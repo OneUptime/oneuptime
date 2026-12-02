@@ -11,6 +11,7 @@ import useResizableColumns, {
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
   SUMMARY_TABLE_VALUE_CLASS_NAME,
@@ -20,6 +21,8 @@ import {
 } from "./SummaryFacts";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -77,7 +80,7 @@ const DnsMonitorView: FunctionComponent<ComponentProps> = (
   return (
     <SummaryView dataTestId="dns-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(
@@ -86,7 +89,11 @@ const DnsMonitorView: FunctionComponent<ComponentProps> = (
         />
         <SummaryFact
           title="Response Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         <SummaryFact
           title="Monitored At"
@@ -95,7 +102,7 @@ const DnsMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.probeMonitorResponse.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
@@ -106,7 +113,11 @@ const DnsMonitorView: FunctionComponent<ComponentProps> = (
           <SummaryFact
             isWide={true}
             title="Error"
-            value={props.probeMonitorResponse.failureCause.toString()}
+            value={
+              <ProbeMessageLine
+                message={props.probeMonitorResponse.failureCause.toString()}
+              />
+            }
           />
         ) : (
           <></>
@@ -180,7 +191,11 @@ const DnsMonitorView: FunctionComponent<ComponentProps> = (
                           {record.value}
                         </td>
                         <td className="px-4 py-2 text-sm text-gray-500">
-                          {record.ttl !== undefined ? record.ttl : "-"}
+                          {record.ttl !== undefined ? (
+                            record.ttl
+                          ) : (
+                            <TableEmptyValue />
+                          )}
                         </td>
                       </tr>
                     );

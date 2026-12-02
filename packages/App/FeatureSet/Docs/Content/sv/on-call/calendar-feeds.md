@@ -24,7 +24,7 @@ flowchart TB
 - Åsidosättningar respekteras. När någon täcker upp för dig flyttas händelsen till den personen (`(covering for <Name>)` läggs till) och förblir samma händelse i din kalenderapp, så den uppdateras på plats i stället för att dupliceras. En partiell åsidosättning delar passet i händelser som ligger kant i kant.
 - Två dagars historik och 90 dagar framåt som standard. Du kan utöka det till 60 dagar bakåt och 180 dagar framåt; ett flöde som skulle överstiga 5 000 händelser kortas och säger det i kalenderns beskrivning.
 - Händelser markeras som lediga (`TRANSP:TRANSPARENT`), så ett prenumererat flöde blockerar aldrig din tillgänglighet, och inget markeras som privat, så en delad teamkalender visar titlarna för alla som kan se den.
-- Tider skickas i UTC och räknas om av din kalenderapp; beskrivningen skriver ut klockslaget i schemats zon och i din. Ange din egen tidszon som **Tidszon** på din **Profil** (din bild uppe till höger i instrumentpanelen), och schemats i dess kort **Schemats tidszon** på dess sida **Lager**. Ett schema utan tidszon räknas ut i serverns zon, som vid larm, och händelsen säger det.
+- Tider skickas i UTC och räknas om av din kalenderapp; beskrivningen skriver ut klockslaget i schemats zon och i din. Ange din egen tidszon som **Tidszon** på din **Användarprofil** (din bild uppe till höger i instrumentpanelen), och schemats i dess kort **Schemats tidszon** på dess sida **Lager**. Ett schema utan tidszon räknas ut i serverns zon, som vid larm, och händelsen säger det.
 
 Fasta tilldelningar — en användare eller ett team som nämns direkt i en regel i en eskaleringspolicy — har ingen start eller slut och visas inte i något flöde. På OneUptime Cloud följer flöden samma plan som jourscheman (Growth); ett projekt under den planen får en tom kalender i stället för ett fel.
 
@@ -32,9 +32,9 @@ Fasta tilldelningar — en användare eller ett team som nämns direkt i en rege
 
 | Länk | Vem skapar den | Vad den innehåller | Var |
 | --- | --- | --- | --- |
-| **Personligt flöde** | Varje användare, en per projekt | Dina pass i alla scheman i det projektet, plus de pass där du täcker upp för någon (valfritt) | **Användarinställningar** > **Kalender** > **Kalenderflöde** |
+| **Personligt flöde** | Varje användare, en per projekt | Dina pass i alla scheman i det projektet, plus de pass där du täcker upp för någon (valfritt) | **Användarinställningar** > **Profil och kalender** > **Kalenderflöde** |
 | **Schemaflöde** | Alla som kan redigera schemat; alla som kan läsa det kan kopiera länken | Allas pass i ett schema, med valfria händelser för täckningsluckor | Schemats sida, kortet **Prenumerera på det här schemat** |
-| **Projektflöde** | Alla som kan redigera jourscheman; alla som kan läsa dem kan kopiera länken | Allas pass i alla scheman i projektet, med valfria händelser för täckningsluckor | **Jourtjänst** > **Kalenderflöden** |
+| **Projektflöde** | Alla som kan redigera jourscheman; alla som kan läsa dem kan kopiera länken | Allas pass i alla scheman i projektet, med valfria händelser för täckningsluckor | **Jour** > **Kalenderflöden** |
 
 Länkarna ser ut så här:
 
@@ -54,7 +54,7 @@ Personliga flöden är per projekt: ett andra projekt får en andra länk och en
 :::steps
 ### Öppna ditt kalenderflöde
 
-Öppna **Användarinställningar** > **Kalender** > **Kalenderflöde** i det projekt vars pass du vill ha. **Kalender** är ett avsnitt i sidomenyn som börjar hopfällt.
+Öppna **Användarinställningar** > **Profil och kalender** > **Kalenderflöde** i det projekt vars pass du vill ha. **Profil och kalender** är ett avsnitt i sidomenyn som börjar hopfällt.
 
 ### Skapa länken
 
@@ -184,7 +184,7 @@ Flödes-URL:er omdirigerar aldrig. De svarar `200` på det schema som når OneUp
 Kalenderappar levererar inte alarm från prenumererade flöden — Google slänger dem, Apple tar bort dem som standard, Outlook plattar till dem — så OneUptime skickar sina egna.
 
 :::steps
-1. Öppna **Användarinställningar** > **Kalender** > **Kalenderflöde**.
+1. Öppna **Användarinställningar** > **Profil och kalender** > **Kalenderflöde**.
 2. Välj på kortet **Påminn mig före pass** hur lång tid i förväg: **1 vecka**, **1 dag**, **1 timme**, **15 min** eller, med **Anpassad**, ett eget värde mellan 15 minuter och 14 dagar. Du kan välja flera samtidigt.
 3. Välj hur påminnelser når dig under **Innan mitt jourpass börjar** på **Användarinställningar** > **Aviseringsinställningar** (fliken Jour). E-post och push är påslagna som standard.
 :::
@@ -206,7 +206,7 @@ På ett schemas sida har kortet **Prenumerera på det här schemat** två halvor
 
 ### Projektflöde
 
-**Jourtjänst** > **Kalenderflöden** har kortet **Allas pass i det här projektet (delad länk)** — en delad länk som täcker alla scheman i projektet — med samma åtgärder för att publicera, skapa på nytt och inaktivera, och en länk till sidan för ditt personliga flöde.
+**Jour** > **Kalenderflöden** har kortet **Allas pass i det här projektet (delad länk)** — en delad länk som täcker alla scheman i projektet — med samma åtgärder för att publicera, skapa på nytt och inaktivera, och en länk till sidan för ditt personliga flöde.
 
 ### Inställningar för delade länkar
 
@@ -233,7 +233,7 @@ När en person lämnar sitt sista team i ett projekt tar OneUptime också bort p
 
 ## Planering, inte revision
 
-Flödet visar rotationen **som den är inställd nu**, även för tidigare dagar: en åsidosättning som läggs in i efterhand skriver om historiken i kalendern. För timmar som faktiskt har tillbringats med jour, rättvisegranskningar och ersättning använder du **Jourtjänst** > **Rapporter** > **Användarens jourtid**, som bygger på vad personsökaren faktiskt gjorde. Se [Användarens jourtid](/docs/on-call/readiness#användarens-jourtid).
+Flödet visar rotationen **som den är inställd nu**, även för tidigare dagar: en åsidosättning som läggs in i efterhand skriver om historiken i kalendern. För timmar som faktiskt har tillbringats med jour, rättvisegranskningar och ersättning använder du **Jour** > **Rapporter** > **Användarens jourtid**, som bygger på vad personsökaren faktiskt gjorde. Se [Användarens jourtid](/docs/on-call/readiness#användarens-jourtid).
 
 ## Säkerhet
 
@@ -246,7 +246,7 @@ Flödet visar rotationen **som den är inställd nu**, även för tidigare dagar
 OneUptimes egen Nginx håller flödesförfrågningar borta från sina loggar:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Därför hamnar en token aldrig i en loggfil bredvid en klientadress; programmet
 
 ## Konfiguration för egen drift
 
-Inget behöver slås på: flöden fungerar i alla installationer. Fyra miljövariabler styr dem, inställda i `config.env` för Docker Compose eller under `onCallCalendarFeed` i Helm-värdena (se diagrammets [konfigurationsreferens](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Inget behöver slås på: flöden fungerar i alla installationer. Fyra miljövariabler styr dem, inställda i `config.env` för Docker Compose eller under `onCallCalendarFeed` i Helm-värdena (se diagrammets [konfigurationsreferens](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variabel | Helm-värde | Standard | Effekt |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Inget behöver slås på: flöden fungerar i alla installationer. Fyra miljövar
 Också relevant:
 
 - **`HOST` och `HTTP_PROTOCOL`** bygger länkarna. Om `HOST` är tom eller `localhost`, eller om `HTTP_PROTOCOL` är `http`, visar flödessidan en varning och länkarna fungerar inte utifrån. Om `HOST` är en privat adress — `10.x`, `172.16–31.x`, `192.168.x`, ett namn utan punkt som ett containernamn, eller ett namn under `.internal`, `.local`, `.lan` och liknande — säger sidan att Google Kalender och Outlook på webben inte kan nå länken; appar på en dator i samma nätverk kan fortfarande det.
-- **`TRUSTED_PROXY_HOPS`** avgör vilken adress som gränsen per adress räknar. Standardvärdet `1` är rätt för de medföljande uppsättningarna för Docker Compose och Helm; lägg till ett för varje egen proxy — en CDN, WAF eller lastbalanserare — som lägger till i `X-Forwarded-For`, annars ser varje kalenderklient ut som samma adress och delar en budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i diagrammets dokumentation.
+- **`TRUSTED_PROXY_HOPS`** avgör vilken adress som gränsen per adress räknar. Standardvärdet `1` är rätt för de medföljande uppsättningarna för Docker Compose och Helm; lägg till ett för varje egen proxy — en CDN, WAF eller lastbalanserare — som lägger till i `X-Forwarded-For`, annars ser varje kalenderklient ut som samma adress och delar en budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i diagrammets dokumentation.
 - **Redis** stöder cacharna och hastighetsbegränsaren. Båda faller tillbaka snyggt: utan Redis byggs flöden fortfarande, bara långsammare, och begränsaren släpper igenom förfrågningar.
 - I Helm-diagrammets delade läge (`worker.enabled: true`) byggs flöden på API-nivån, så dimensionera den nivån för en topp av kalenderklienter som hämtar vid varje hel timme.
 - Undantaget för Nginx-åtkomstloggen ovan är en del av den medföljande `packages/Nginx/default.conf.template`; behåll det om du anpassar mallen.
@@ -315,7 +315,7 @@ Länken är okänd, har tagits bort, eller dess frist har gått ut. Skapa en ny 
 :::
 
 :::details Länken svarar 503
-Antingen är `DISABLE_ON_CALL_CALENDAR_FEED` inställd, eller så är servern upptagen: högst några få flöden byggs åt gången, och ett schema som tar mycket lång tid att räkna ut avbryts. När det finns en tidigare kopia av flödet levererar servern den i stället, med en `Warning: 110`-rubrik, så en 503 betyder att det inte fanns något att falla tillbaka på. Klienter behåller sin senaste kopia och försöker igen efter intervallet i `Retry-After`. Fastmail inaktiverar en prenumeration efter fem fel i rad; lägg till den igen när servern fungerar. Måttet `oncall_calendar_render_duration_ms` visar driftpersonalen vilka flöden som är långsamma.
+Antingen är `DISABLE_ON_CALL_CALENDAR_FEED` inställd, eller så är servern upptagen: högst några få flöden byggs åt gången, och ett schema som tar mycket lång tid att räkna ut avbryts. När det finns en tidigare kopia av flödet levererar servern den i stället, med en `Warning: 110`-rubrik, så en 503 betyder att det inte fanns något att falla tillbaka på. Klienter behåller sin senaste kopia och försöker igen efter intervallet i `Retry-After`. Fastmail inaktiverar en prenumeration efter fem fel i rad; lägg till den igen när servern fungerar. Mätvärdet `oncall_calendar_render_duration_ms` visar driftpersonalen vilka flöden som är långsamma.
 :::
 
 :::details 429 eller "too many requests"
@@ -327,7 +327,7 @@ De här apparna validerar TLS på enheten. Importera din interna CA i enhetens f
 :::
 
 :::details Tiderna är fel
-Alla tider i filen är UTC; kalenderappen räknar om till sin egen zon. Om passen ser förskjutna ut med en fast skillnad kontrollerar du schemats tidszon (**Schemats tidszon** på dess sida **Lager**) och din egen (**Tidszon** på din **Profil**). Ett schema utan tidszon räknas ut i serverns zon, och händelsen säger det.
+Alla tider i filen är UTC; kalenderappen räknar om till sin egen zon. Om passen ser förskjutna ut med en fast skillnad kontrollerar du schemats tidszon (**Schemats tidszon** på dess sida **Lager**) och din egen (**Tidszon** på din **Användarprofil**). Ett schema utan tidszon räknas ut i serverns zon, och händelsen säger det.
 :::
 
 :::details Flödet säger att det har kortats

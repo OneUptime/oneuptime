@@ -4,6 +4,8 @@ Um **Ambiente de nuvem** é o lugar onde seus contêineres rodam em uma platafor
 
 Os ambientes são listados em Plataformas de aplicativos, um produto próprio: **Plataformas de aplicativos → Visão geral** os agrupa por plataforma e mostra primeiro os que pararam de enviar dados, **Plataformas de aplicativos → Todos os apps** lista cada app que eles executam, e **Plataformas de aplicativos → Todos os ambientes** lista todos eles. Os recursos das suas contas de nuvem, como máquinas virtuais, buckets e bancos de dados gerenciados, ficam em Nuvem: veja [Recursos de nuvem](/docs/telemetry/cloud-resources).
 
+Para ver os ambientes ou os apps de uma conta de nuvem, filtre **Todos os ambientes** ou **Todos os apps** com o chip de filtro **Conta de nuvem**: ele lista cada conta em que os ambientes estão, sob a sua nuvem, e mantém as contas que você escolher, ou todas as outras. Em **Nuvem → Visão geral**, o cartão **Plataformas de aplicativos** conta os ambientes e os apps das suas contas de nuvem conectadas, e cada contagem abre a sua lista com o chip já definido para essas contas. Remova o chip para ver a lista inteira.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Tarefas no Fargate ou no EC2, com a CPU e a memória de cada tarefa.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Serviços e jobs, também listados como funções serverless.
@@ -32,6 +34,7 @@ flowchart TB
 - **O ambiente agrupa tudo.** Toda carga de trabalho com a mesma plataforma, a mesma conta e a mesma região cai em um único ambiente. Os serviços mantêm suas próprias linhas em **Serviços**.
 - **Cada tarefa em execução é uma instância.** A aba **Instâncias** do ambiente lista suas tarefas, instâncias ou réplicas em execução, com CPU e memória ao vivo quando a plataforma consegue fornecê-las.
 - **Cada serviço é um app.** Um serviço do ECS, um serviço do Cloud Run ou um Container App é um app do seu ambiente, e o OneUptime guarda as revisões que ele executa: veja [Apps e implantações](#apps-e-implantações).
+- **Os logs do CloudWatch transmitidos também contam.** Uma conta AWS que [transmite os logs do CloudWatch](/docs/telemetry/cloud-streaming) coloca os logs dos seus serviços do App Runner, ambientes do Elastic Beanstalk, e tarefas e clusters do ECS na aba **Registros** do ambiente deles, e o ambiente aparece com eles se nenhum app tiver enviado dados para ele ainda. Eles não criam nenhum app: um app recebe o nome da própria telemetria.
 
 ## Antes de começar
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | detector de recursos | `faas.instance` | [Outras plataformas de nuvem](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | detector de recursos | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | à mão | `host.name` | [Outras plataformas de nuvem](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | detector de recursos | `host.id` | [Outras plataformas de nuvem](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | detector de recursos | `azure.app_service.instance.id` | [Outras plataformas de nuvem](/docs/telemetry/cloud-other-platforms) |
 
 - **Detector de recursos:** um detector de recursos do OpenTelemetry, no SDK ou no processador `resourcedetection` do Collector, define os atributos `cloud.*` para você.
 - **À mão:** não existe detector, então você coloca os atributos em `OTEL_RESOURCE_ATTRIBUTES`. A página da plataforma mostra a linha exata.
-- **Os detectores do Azure sabem menos.** Os detectores do Container Apps não conhecem nem a região nem a assinatura, e os do App Service não conhecem a assinatura: defina você o que faltar.
+- **Os detectores do Azure sabem menos.** Os detectores do Container Apps não conhecem nem a região nem a assinatura, e os do App Service para Node.js e .NET não conhecem a assinatura (o do Collector conhece): defina você o que faltar.
 - **As grafias do Azure com ponto funcionam.** Os detectores do Azure para Node.js e .NET escrevem `azure.container_apps` e `azure.app_service`. O OneUptime os reescreve para os valores com sublinhado acima ao recebê-los.
 
 ## Como o OneUptime identifica um ambiente
@@ -85,10 +88,11 @@ Dentro de um ambiente, cada tarefa, instância ou réplica em execução ganha u
 2. `aws.ecs.task.arn` (encurtado para o ID da tarefa)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 A identidade própria da plataforma vem primeiro de propósito. Um coletor sidecar e o SDK da aplicação a enxergam, e ela sobrevive a reinicializações. Um SDK costuma inventar um `service.instance.id` novo para cada processo (o SDK do Node.js faz isso por padrão), então usá-lo como chave dividiria uma tarefa do ECS em duas linhas. `service.instance.id` é usado quando a plataforma não define uma identidade própria. A coluna **Identidade da instância** em [Plataformas compatíveis](#plataformas-compatíveis) indica o atributo que uma configuração típica usa em cada plataforma.
 
@@ -98,7 +102,7 @@ A ingestão cria os ambientes para você, então não há nada para digitar. Abr
 
 ## Apps e implantações
 
-Cada serviço que um ambiente executa é um app dele, com o nome que o console da plataforma dá a ele. **Plataformas de aplicativos → Todos os apps** lista cada app com a revisão que ele executa e as suas requisições, a sua taxa de erro e a sua latência p95 da última hora, e a aba **Apps** de um ambiente lista os dele.
+Cada serviço que um ambiente executa é um app dele, com o nome que o console da plataforma dá a ele. **Plataformas de aplicativos → Todos os apps** lista cada app com a revisão que ele executa e as suas requisições, a sua taxa de erro e a sua latência p95 da última hora, e a aba **Apps** de um ambiente lista os dele. Um app do App Service que não envia traços mostra ali, no lugar, os números do site dele no Azure Monitor: as requisições que o Azure contou, a parcela respondida com status 5xx e o tempo de resposta médio. O mesmo faz um app no Container Apps, no Cloud Run, no App Engine ou no App Runner, com os números que a nuvem dele mede; as requisições de um app do ECS vêm só dos traços dele.
 
 | Plataforma | App | Separado por | Revisão |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ O primeiro atributo que a telemetria traz dá nome ao app, então um app numa pl
 - **Ambos são mudanças.** Cada um é uma linha tracejada nos gráficos do app e do ambiente, uma linha no **Feed** do ambiente e um [evento de mudança](/docs/telemetry/change-events) que a OneUptime AI lê quando investiga um incidente no ambiente. **Implantações recentes** em **Plataformas de aplicativos → Visão geral** lista as mais novas.
 - **No máximo 12 revisões novas de um app são registradas em uma hora.** Caso contrário, uma `service.version` que muda a cada build seria uma implantação por minuto.
 
-A página de um app tem uma **Visão geral** com as suas requisições, erros, latência, instâncias e as revisões em execução agora, uma aba **Revisões** com os números de cada revisão, e as abas **Instâncias**, **Registros** e **Traços** filtradas para o app. **Configurar alertas** abre os monitores recomendados do serviço do app, em **Serviços**.
+A página de um app tem uma **Visão geral** com as suas requisições, erros, latência, instâncias e as revisões em execução agora, uma aba **Revisões** com os números de cada revisão, as abas **Instâncias**, **Registros** e **Traços** filtradas para o app, e uma aba **Recomendações** com os monitores que o OneUptime recomenda para ele: operações com falha, picos de erros, tráfego que para e requisições lentas, lidos dos spans do próprio app e da sua `http.server.request.duration`, cada um vinculado ao ambiente do app. **Configurar alertas** abre essa aba; para um app cujo nome é longo demais para filtrar a telemetria dele, abre em vez disso os monitores recomendados do serviço do app, em **Serviços**.
+
+Um número que o app nunca enviou não aparece como 0. Os blocos de requisições, taxa de erros e latência de um app que não enviou traços mostram **Nenhum traço recebido**, e o bloco **Instâncias** de um app em execução cuja telemetria não nomeia nenhuma instância mostra **Não reportado**. Até o app enviar traços, registros, uma instância e uma versão, a sua **Visão geral** começa com uma **Verificação da configuração**: uma linha para cada tipo de telemetria, **Recebido**, **Não recebido** ou **Precisa de configuração**, e o que adicionar.
 
 Um app que não envia nada por 30 dias é removido com as suas revisões, assim como uma revisão que nenhuma instância reporta por 30 dias, a menos que o app ainda a execute. Num OneUptime auto-hospedado, `CLOUD_APP_RETENTION_DAYS` define esses 30.
 

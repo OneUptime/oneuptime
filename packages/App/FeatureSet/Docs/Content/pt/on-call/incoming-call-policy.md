@@ -38,13 +38,14 @@ flowchart TB
 :::steps
 ### Adicione sua conta do Twilio
 
-Vá em **Configurações do projeto** > **Notificações** > **Configurações de notificação** e abra **Mais configurações**. No cartão **Configuração do Twilio**, clique em **Criar configuração do Twilio** e preencha o formulário:
+Vá em **Configurações do projeto** > **Notificações** > **Canais de notificação** e abra **Mais configurações**. No cartão **Configuração do Twilio**, clique em **Criar configuração do Twilio** e preencha o formulário:
 
 - **Nome** e **Descrição**: para que serve a conta, por exemplo "Linha de suporte".
+- **Usar esta conta para**: **Chamadas e SMS**, ou **Somente chamadas** quando os números da conta não enviam SMS. As chamadas recebidas funcionam com qualquer uma das duas.
 - **SID da Conta Twilio**: do console do Twilio. Começa com `AC`.
 - **Token de Autenticação Twilio**: do console do Twilio.
-- **Número de Telefone Principal do Twilio**: um número dessa conta, para os SMS e as chamadas que ela envia. Em **Mais campos**, opcionais: números para destinatários de outros países e números de SMS quando os números da conta só fazem chamadas (veja [Números separados para chamadas e SMS](/docs/self-hosted/twilio-integration#números-separados-para-chamadas-e-sms)).
-- **Definir como padrão do projeto**: ligado para a primeira configuração do Twilio do projeto, para que os SMS e as chamadas para os membros do projeto também passem por esta conta. Desligue se esta conta for só para chamadas recebidas.
+- **Número de Telefone Principal do Twilio**: um número dessa conta, para as chamadas que ela faz, e para os SMS dela quando ela os envia. Em **Mais campos**, opcionais: números para destinatários de outros países e números de SMS quando os números da conta só fazem chamadas (veja [Números separados para chamadas e SMS](/docs/self-hosted/twilio-integration#números-separados-para-chamadas-e-sms)).
+- **Definir como padrão do projeto**: ligado para a primeira configuração do Twilio do projeto, para que as chamadas para os membros do projeto também passem por esta conta, e os SMS deles quando ela é usada para **Chamadas e SMS**. Desligue se esta conta for só para chamadas recebidas.
 
 ### Crie a política
 
@@ -52,7 +53,7 @@ Vá em **Plantão** > **Políticas de chamadas recebidas** e clique em **Criar: 
 
 ### Escolha a conta do Twilio
 
-A **Visão geral** da política mostra um cartão **Configuração** com três passos numerados. No primeiro, clique em **Selecionar**, escolha a conta em **Configuração do Twilio** e clique em **Salvar**.
+A **Visão geral** da política mostra um cartão **Configuração** com três passos numerados. No primeiro, clique em **Selecionar**, escolha a conta em **Configuração do Twilio** e clique em **Salvar**. A lista oferece apenas as configurações usadas para **Chamadas e SMS** ou **Somente chamadas**. Uma política cuja configuração passa depois a **Somente SMS** a mantém, e o cartão dela diz o que mudar.
 
 ### Adicione um número de telefone
 
@@ -143,7 +144,7 @@ Um número cujas chamadas já vão para outro lugar avisa isso com "Currently ha
 
 O OneUptime define o webhook de voz do número como `https://<your host>/notification/incoming-call/voice`, montado a partir de `HOST` e `HTTP_PROTOCOL` em uma instalação auto-hospedada. Para passar uma política para outra conta do Twilio, libere antes os números dela: a conta só pode mudar enquanto a política não tem nenhum.
 
-Para liberar um número, clique em **Liberar** ao lado dele e confirme com **Liberar número**.
+Para liberar um número, clique em **Liberar número** ao lado dele e confirme com **Liberar número**.
 
 > [!CAUTION]
 > Liberar um número o devolve ao Twilio, mesmo um número trazido com **Usar número de telefone existente**, e talvez você não o recupere. Excluir uma política, ou a configuração do Twilio que ela usa, também libera os números dela.
@@ -153,14 +154,14 @@ Para liberar um número, clique em **Liberar** ao lado dele e confirme com **Lib
 Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebidas neste projeto, e pula quem não tem nenhum. Cada pessoa adiciona o seu:
 
 :::steps
-1. Abra **Configurações do usuário** > **Política de chamadas recebidas** > **Números de telefone recebidos**. **Política de chamadas recebidas** é uma seção do menu lateral que começa recolhida.
+1. Abra **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**. **Acionamentos e chamadas** é uma seção do menu lateral que começa recolhida.
 2. No cartão **Números de telefone para roteamento de chamadas recebidas**, clique em **Adicionar: Número de telefone para roteamento de chamadas recebidas** e digite o número com o código do país, por exemplo `+15551234567`.
-3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número em **Código de verificação** e clique em **Verificar**. **Send a new code** envia outro.
+3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número, no idioma em que você usa o OneUptime, em **Código de verificação** e clique em **Verificar**. **Enviar um novo código** envia outro.
 :::
 
 Cada pessoa pode ter um número verificado por projeto. Para trocá-lo, exclua antes o número antigo. Esses números são separados dos números de telefone em **Métodos de notificação**, que os acionamentos de plantão usam. Veja [Métodos de notificação](/docs/notifications/notification-methods).
 
-Os números para chamadas recebidas são verificados por SMS, então o **SMS** precisa estar ligado no projeto antes. Um proprietário do projeto ou alguém com o papel **Administrador de cobrança** ou a permissão **Manage Billing** o liga no cartão **Canais de notificação** de **Configurações do projeto > Notificações > Configurações de notificação**.
+Os números para chamadas recebidas são verificados por SMS, então o **SMS** precisa estar ligado no projeto antes. Um Proprietário do projeto ou alguém com o papel **Administrador de cobrança** ou a permissão **Manage Billing** o liga no cartão **Canais de notificação** de **Configurações do projeto > Notificações > Canais de notificação**.
 
 ## Mensagens de voz e configurações da política
 
@@ -168,21 +169,28 @@ Abra a política e escolha **Configurações** em **Avançado** no menu lateral 
 
 - **Atender chamadas**: **Atender as chamadas para os números desta política** é salvo assim que você o muda. Desligado, quem liga ouve que a linha não está disponível e ninguém é chamado; os números, as regras e os registros de chamadas são mantidos. Desligar pede confirmação antes, com **Parar de atender chamadas**. Enquanto está desligado, a **Visão geral** da política o indica, com **Voltar a atender chamadas** para religá-lo.
 - **Política de Repetição**: o que acontece quando ninguém atende depois da última regra. **Editar** pergunta **Se ninguém atender depois da última regra**: **Encerrar a chamada**, ou **Tocar de novo a partir da primeira regra** e **Quantas vezes mais?**.
-- **Mensagens de voz**: o que quem liga ouve. **Editar mensagens** as muda.
+- **Mensagens de voz**: o que quem liga ouve, e o idioma em que estão escritas. **Editar mensagens** as muda.
 
 | Configuração | O que faz | Em uma política nova |
 | --- | --- | --- |
 | **Mensagem de Saudação** | Lida quando alguém liga, antes de chamar qualquer pessoa. | "Please wait while we connect you to the on-call engineer." |
 | **Mensagem de Sem Resposta** | Lida quando todas as regras tocaram e ninguém atendeu, antes de a chamada terminar. | "No one is available. Please try again later." |
 | **Mensagem de Ninguém Disponível** | Lida quando não é possível chamar ninguém, por exemplo quando ninguém está de plantão. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Idioma** | O idioma em que as mensagens estão escritas, no qual quem liga as ouve. Em **Mais campos** de **Editar mensagens**. | Inglês |
 | **Atender as chamadas para os números desta política** | Desligado, cada pessoa que liga ouve "Sorry, this service is currently disabled." e a chamada termina. | Ligado |
 | **Se ninguém atender depois da última regra** | **Encerrar a chamada**, ou **Tocar de novo a partir da primeira regra**. | **Encerrar a chamada** |
 
-O Twilio lê as mensagens com uma voz sintetizada, então escreva-as do jeito que quer que soem. Uma mensagem deixada vazia é lida com as palavras do OneUptime, que o cartão mostra no lugar dela.
+O Twilio lê as mensagens com uma voz sintetizada, então escreva-as do jeito que quer que soem. Uma mensagem deixada vazia é lida com as palavras do OneUptime, que o cartão mostra no lugar dela. Essas palavras, e uma mensagem que você não mudou desde que a política foi criada, ficam marcadas como **Padrão**.
+
+### Mensagens no seu idioma
+
+Escreva as mensagens no idioma da sua equipe e escolha-o em **Idioma**: quem liga as ouve com uma voz desse idioma, uma voz feminina se a configuração do Twilio da política fala com uma voz feminina e uma masculina se fala com uma masculina. As próprias palavras do OneUptime na chamada também são ditas nele: uma mensagem deixada vazia, "Conectando você ao próximo engenheiro disponível." antes de a próxima pessoa ser chamada, e a frase de uma política que não atende chamadas. Abaixo do idioma, o cartão diz a voz que o fala, como **Lido por Vicki · Amazon Polly.**
+
+Uma configuração do Twilio que mantém a voz padrão da conta só fala inglês, então as chamadas dela são em inglês qualquer que seja o idioma, e o cartão diz isso. Escolha uma voz para ela em **Voz das chamadas**: veja [A voz com que as chamadas falam](/docs/self-hosted/twilio-integration#a-voz-com-que-as-chamadas-falam). Todo idioma em que uma chamada pode ser falada é oferecido; o persa não, porque nenhuma voz o fala. Uma política cujo idioma é o inglês, como toda política até você escolher outro, soa como sempre soou.
 
 ## Registros de chamadas
 
-Toda chamada aparece na página **Registros de chamadas** da política, em **Registros** no menu lateral dela: o **Chamador**, o **Número chamado**, o **Status** dela, quem atendeu (**Atendida por**), a **Duração** e quando ela começou (**Iniciado em**). Clique em **Ver linha do tempo** em uma chamada para ver a **Linha do tempo da chamada**: cada pessoa que tocou, em qual número e como cada tentativa terminou.
+Toda chamada aparece na página **Registros de chamadas** da política, em **Básico** no menu lateral dela: o **Chamador**, o **Número chamado**, o **Status** dela, quem atendeu (**Atendida por**), a **Duração** e quando ela começou (**Iniciado em**). Clique em **Ver linha do tempo** em uma chamada para ver a **Linha do tempo da chamada**: cada pessoa que tocou, em qual número e como cada tentativa terminou.
 
 | Status | O que aconteceu |
 | --- | --- |
@@ -198,7 +206,7 @@ Uma chamada é perdida quando termina sem alcançar ninguém: o status dela é *
 
 ### Quem é avisado
 
-Quando uma chamada é perdida, o OneUptime avisa os proprietários da política: os usuários e os membros das equipes adicionados na página **Proprietários** da política. Se a política não tiver proprietários, os proprietários do projeto são avisados no lugar.
+Quando uma chamada é perdida, o OneUptime avisa os proprietários da política: os usuários e os membros das equipes adicionados na página **Proprietários** da política. Se a política não tiver proprietários, os Proprietários do projeto são avisados no lugar.
 
 O aviso diz quem ligou, qual número foi discado, por que ninguém atendeu, e quem tocou e como cada tentativa terminou. Ele traz um link para a chamada no registro de chamadas.
 
@@ -208,15 +216,15 @@ Os proprietários recebem um e-mail por padrão. Cada pessoa pode escolher outro
 
 Os registros de chamadas recebidas estão disponíveis como gatilhos de fluxos de trabalho:
 
-- **On Create Incoming Call Log** é executado quando uma chamada chega.
-- **On Update Incoming Call Log** é executado conforme a chamada avança. A atualização que define **Ended At** é o fim da chamada.
+- **Ao criar: Registro de chamada recebida** é executado quando uma chamada chega.
+- **Ao atualizar: Registro de chamada recebida** é executado conforme a chamada avança. A atualização que define **Ended At** é o fim da chamada.
 
 Para agir só sobre chamadas perdidas, por exemplo para publicá-las no Slack ou no Microsoft Teams ou abrir um ticket:
 
 :::steps
-1. Adicione o gatilho **On Update Incoming Call Log**. Defina **Fields to watch** como **Ended At** e selecione os campos que quer usar, como **Status**, **Caller Phone Number** e **Routing Phone Number**.
-2. Adicione um passo **If / Else**. Confira o **Status** do gatilho, com a comparação **não é igual a** e `Completed`.
-3. Ligue os seus passos à porta **Yes**.
+1. Adicione o gatilho **Ao atualizar: Registro de chamada recebida**. Defina **Campos a observar** como **Ended At** e selecione os campos que quer usar, como **Status**, **Caller Phone Number** e **Routing Phone Number**.
+2. Adicione um passo **Se / Senão**. Confira o **Status** do gatilho, com a comparação **não é igual a** e `Completed`.
+3. Ligue os seus passos à porta **Sim**.
 :::
 
 Um fluxo de trabalho pode ler registros de chamadas com **Find One** e **Find Many**, mas não pode criá-los nem alterá-los.
@@ -228,7 +236,7 @@ Os números de telefone de uma política seguem os mesmos papéis da própria po
 - **Pesquisar números** - procurar no Twilio um número para reservar, ou listar os números que sua conta do Twilio já tem - exige permissão para ler políticas de chamadas recebidas e para ler configurações de chamadas e SMS, porque lê sua conta do Twilio por meio de uma delas. **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Visualizador**, **Administrador de configurações**, **Membro de configurações** e **Visualizador de configurações** têm as duas. Em um papel personalizado, são **Read Incoming Call Policy** e **Read Call and SMS**.
 - **Reservar um número, usar um existente e liberar um** exigem permissão para editar políticas de chamadas recebidas: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações** e **Membro de configurações**, ou **Edit Incoming Call Policy** em um papel personalizado. Eles mudam os números de uma política que você pode editar: com um papel limitado a alguns rótulos, as políticas que têm esses rótulos.
 
-Um bloqueio de equipe sem rótulos em uma dessas permissões a retira. Para qualquer outra pessoa, **Adicionar número de telefone** e **Liberar** continuam na página, bloqueados, e a dica deles diz o que é preciso. A API recusa a requisição com uma frase que diz o que é preciso: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." ou "Adding or releasing a phone number needs permission to edit incoming call policies." Reservar um número é cobrado na sua própria conta do Twilio, não no seu saldo do OneUptime, então não exige permissão de faturamento.
+Um bloqueio de equipe sem rótulos em uma dessas permissões a retira. Para qualquer outra pessoa, **Adicionar número de telefone** e **Liberar número** continuam na página, bloqueados, e a dica deles diz o que é preciso. A API recusa a requisição com uma frase que diz o que é preciso: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." ou "Adding or releasing a phone number needs permission to edit incoming call policies." Reservar um número é cobrado na sua própria conta do Twilio, não no seu saldo do OneUptime, então não exige permissão de faturamento.
 
 ## Criar políticas com a API ou o Terraform
 
@@ -240,6 +248,8 @@ Um bloqueio de equipe sem rótulos em uma dessas permissões a retira. Para qual
 | Registros de chamadas, só leitura | `/api/incoming-call-log` |
 
 Uma regra criada pela API sem `escalateAfterSeconds` toca por 20 segundos, assim como uma que o Terraform cria sem `escalate_after_seconds`.
+
+As mensagens de uma política são os campos `greetingMessage`, `noAnswerMessage` e `noOneAvailableMessage` dela, e o idioma delas é o campo `greetingLanguage`: `de`, `ja`, `zh-TW` ou outro idioma em que uma chamada pode ser falada, ou vazio para inglês. Um idioma em que nenhuma chamada pode ser falada é recusado.
 
 ### Configurações de uma regra de escalonamento
 
@@ -259,7 +269,7 @@ Uma regra criada pela API sem `escalateAfterSeconds` toca por 20 segundos, assim
 :::
 
 :::details A chamada é atendida, mas ninguém toca
-O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se o agendamento de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Política de chamadas recebidas** > **Números de telefone recebidos**, neste projeto. As regras só fazem tocar membros do projeto.
+O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se o agendamento de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**, neste projeto. As regras só fazem tocar membros do projeto.
 :::
 
 :::details As chamadas acabam na caixa postal
@@ -275,7 +285,7 @@ A conta só pode mudar enquanto a política não tem números de telefone: a pá
 :::
 
 :::details O código para o número de uma pessoa não chega
-O SMS precisa estar ligado no projeto. No OneUptime Cloud, um projeto sem uma configuração do Twilio padrão própria paga os SMS com o saldo dele, que precisa passar de 1 USD. Os códigos podem levar um minuto para chegar; clique em **Send a new code** para enviar outro, e **Configurações do projeto** > **Notificações** > **Logs de notificação** mostra o que aconteceu com ele.
+O SMS precisa estar ligado no projeto. No OneUptime Cloud, um projeto sem uma configuração do Twilio padrão própria paga os SMS com o saldo dele, que precisa passar de 1 USD. Os códigos podem levar um minuto para chegar; clique em **Enviar um novo código** para enviar outro, e **Configurações do projeto** > **Notificações** > **Logs de notificação** mostra o que aconteceu com ele. Quem pode ler esses logs vê **Abrir Logs de notificação** na caixa, que abre a aba de SMS deles.
 :::
 
 ## Próximos passos

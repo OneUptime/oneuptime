@@ -22,16 +22,17 @@ import { describe, expect, test } from "@jest/globals";
  *      `.description`, `.rootCause`, `.note`, `.notes`, `.remediationNotes`,
  *      `.postmortemNote` - is never placed into a template literal or joined
  *      with "+" as it is: it goes in through a PromptText call. A log line,
- *      an error, and feed Markdown written with mdText are not prompts. A
- *      field that is OneUptime's own words goes in ALLOWED with its reason;
- *      the list only shrinks.
+ *      an error, feed Markdown written with mdText, and a text AI memory
+ *      compares by meaning (MeaningMatch) are not prompts. A field that is
+ *      OneUptime's own words goes in ALLOWED with its reason; the list only
+ *      shrinks.
  *   B. Every file that calls AIService.executeWithLogging is listed below
  *      with the record text it sends and how that text is held. A new
  *      prompt builder fails here until it is read and listed.
  *   C. Only the coding agent's completion keeps embedded data
  *      (keepEmbeddedData): its messages are source files.
  *   D. Negative controls: the scan finds a raw field in a snippet, and lets
- *      a PromptText call, a log line and mdText through.
+ *      a PromptText call, a log line, mdText and a meaning match through.
  *
  * ee/ is scanned when it is there (Common Test runs without it).
  */
@@ -76,9 +77,17 @@ const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set<string>([
   "postmortemNote",
 ]);
 
-// Calls whose template literals are a log line or an error, not a prompt.
+/*
+ * Calls whose template literals are a log line or an error, not a prompt,
+ * or a text AI memory compares by meaning: MeaningMatch.read and compare,
+ * and AIMemory.rankByMeaning, which hands each of its texts to
+ * MeaningMatch.read. MeaningMatch holds what it reads through
+ * PromptText.field itself (MeaningMatch.test.ts: "an embedded screenshot is
+ * left out, and a long text is read only so far") and sends nothing to a
+ * model.
+ */
 const NOT_A_PROMPT_CALLEE: RegExp =
-  /^(?:logger|console)\.\w+$|(?:Error|Exception)$/;
+  /^(?:logger|console)\.\w+$|(?:Error|Exception)$|^(?:MeaningMatch\.(?:read|compare)|AIMemory\.rankByMeaning)$/;
 
 /*
  * Free-text fields placed as they are on purpose: by file, the expression
@@ -124,12 +133,6 @@ const ALLOWED: Array<AllowedField> = [
     };
   }),
   {
-    file: "packages/Common/Server/Utils/AI/Toolbox/TimelineTools.ts",
-    expression: "item.rootCause",
-    reason:
-      "Part of a tool row's entry: ToolResultSerializer.serializeRows leaves embedded data out of every field and holds it to MAX_FIELD_LENGTH.",
-  },
-  {
     file: "packages/Common/Server/Utils/AI/SRE/IncidentInvestigationRunner.ts",
     expression: "contextData.incident.rootCause",
     reason:
@@ -154,8 +157,8 @@ const PROMPT_BUILDERS: Record<string, string> = {
     "Postmortem and note drafts: IncidentAIContextBuilder, every field a draftField.",
   "packages/Common/Server/API/AlertAPI.ts":
     "Note drafts: AlertAIContextBuilder.formatAlertContextForNote, every field a draftField.",
-  "packages/Common/Server/API/DataSecurityAPI.ts":
-    "Explain on a Data Security issue: DataSecurityIssuePrompt, the check's own words, and the store's name, cloud id and the evidence each a field - never a finding's samples.",
+  "packages/Common/Server/Utils/AI/DataSecurity/DataSecurityAiCall.ts":
+    "Every Data Security model call - Explain on an issue, the field suggestions, the data type drafts from a group of fields or a person's sentence (#10371) - takes only a prompt DataSecurityAiInput built (#10365): the check's own words, and the store's name, cloud id, the evidence, a finding's location and a field's name each held to a length, cleaned of secrets and embedded files, as one JSON value of data under a system message that holds every instruction - never a finding's samples, a record or a connection string.",
   "packages/Common/Server/Utils/AI/TelemetryAi/ExceptionExplanation.ts":
     "Explain an exception: ExceptionExplanationPrompt cuts its message, stack trace, span names, log bodies and deploy titles to fixed lengths before ExceptionSanitizer scrubs them, and sends only allowlisted span attributes.",
   "packages/Common/Server/Utils/AI/TelemetryAi/ExceptionDuplicateCheck.ts":
@@ -188,12 +191,12 @@ const PROMPT_BUILDERS: Record<string, string> = {
     "The coding agent's own messages: source files, sent as they are (keepEmbeddedData).",
   "packages/Common/Server/Utils/AI/CallSummary/IncidentCallSummary.ts":
     "An incident call's transcript: CallSummaryPrompt, each line redacted through redactAndOmitEmbeddedData, the incident's title and description as fields.",
-  "packages/Common/Server/Utils/AI/DataSecurity/FieldSuggestion.ts":
-    "Data Security's field suggestions: FieldSuggestionPrompt sends the names of fields no detector placed and of the fields beside them, and the shapes of their values (UnplacedFields: letters as a or A, digits as 9 - never a value), each held to a length, as one JSON value of data under a system message that holds every instruction.",
   "packages/Common/Server/Utils/DataObservability/DataCheckFromSentence.ts":
     "A data check from a person's rule: the sentence held to MAX_SENTENCE_LENGTH, the table's name and its columns' names and types from the catalog (never a row), as the user message under a system message that holds every instruction; the model's answer is checked as Custom SQL before anyone sees it.",
   "packages/Common/Server/Utils/AI/Security/DetectionRuleDraft.ts":
     "A detection rule from a person's description: the description as a field of DETECTION_RULE_DRAFT_DESCRIPTION_MAX_LENGTH, the Rule Library's own examples, and the model's own YAML back with the parser's error.",
+  "packages/Common/Server/Utils/AI/ObservabilityImport/ImportQueryConversion.ts":
+    "One query of a file a person imports (Grafana, Prometheus, Datadog): the query as a field of IMPORT_QUERY_MAX_LENGTH and the dashboard's variable names, each a field of a name's length, as one JSON value under a system message that holds every instruction; no record of the project is read, and the model's answer is parsed as PromQL before anyone sees it.",
 };
 
 // The one caller that may keep embedded data (rule C).
@@ -481,7 +484,7 @@ describe("the scan itself (negative controls)", () => {
     ]);
   });
 
-  test("lets a PromptText call, a log line, an error and feed Markdown through", () => {
+  test("lets a PromptText call, a log line, an error, feed Markdown and a meaning match through", () => {
     expect(
       findRawFields(
         "snippet.ts",
@@ -492,6 +495,9 @@ describe("the scan itself (negative controls)", () => {
           "throw new BadDataException(`bad ${runbook.description}`);",
           "const c = mdText`**${incident.description}**`;",
           "const d = `${incident.title} ${monitor.name}`;",
+          "const e = MeaningMatch.read(`${alert.title} ${alert.description}`);",
+          "const f = MeaningMatch.compare(`${incident.description}`, cause);",
+          "const g = AIMemory.rankByMeaning(`${data.title} ${data.description}`, causes);",
         ].join("\n"),
       ),
     ).toEqual([]);

@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -80,7 +82,16 @@ export const getHeaderNamesSql: (tableAlias: string) => string = (
  *   - while it investigates a new incident or alert, the tools the server
  *     marks read-only - an investigation never changes anything;
  *   - while it fixes one, those, and the tools that may change something,
- *     the way the auto remediation rule's Approval says.
+ *     the way the auto remediation rule's Approval says;
+ *   - in Ask AI and an incident's or alert's conversation, for the person
+ *     asking: the tools that only read at once, any other once that person
+ *     approves the call (ChatMcpAccess, issue #10879);
+ *   - in its answers in Slack and Microsoft Teams, for the person who
+ *     asked: the tools that only read (issue #11082).
+ *
+ * A tool "only reads" by its server's word (readOnlyHint), or by a Project
+ * Admin's mark on a tool its server says nothing about, while the server
+ * has not changed it (ExternalMcpToolReadOnlyMark, issue #11081).
  *
  * An investigation rule and an auto remediation rule may name the servers
  * OneUptime AI may use for what they match; none named is all of them
@@ -106,6 +117,18 @@ export const getHeaderNamesSql: (tableAlias: string) => string = (
   update: ADMINS,
 })
 @CrudApiEndpoint(new Route("/external-mcp-server"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_EXTERNALMCPSERVER_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "ExternalMcpServer",
 })
@@ -115,7 +138,7 @@ export const getHeaderNamesSql: (tableAlias: string) => string = (
   pluralName: "External MCP Servers",
   icon: IconProp.PuzzlePiece,
   tableDescription:
-    "MCP servers outside OneUptime - such as AWS, Azure or GitHub - whose tools OneUptime AI may use while it investigates and fixes incidents and alerts.",
+    "MCP servers outside OneUptime - such as AWS, Azure or GitHub - whose tools OneUptime AI may use in Ask AI and while it investigates and fixes incidents and alerts.",
 })
 export default class ExternalMcpServer extends BaseModel {
   @ColumnAccessControl({
@@ -169,6 +192,7 @@ export default class ExternalMcpServer extends BaseModel {
     read: READERS,
     update: ADMINS,
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -491,7 +515,7 @@ export default class ExternalMcpServer extends BaseModel {
     type: TableColumnType.JSON,
     title: "Tools",
     description:
-      "The tools the server offered when OneUptime last connected: each one's name, description and whether the server marks it read-only.",
+      "The tools the server offered when OneUptime last connected: each one's name, description and argument names, whether the server marks it read-only or as a change, and the fingerprint of its definition that a Project Admin's read-only mark holds.",
   })
   @Column({
     nullable: true,
@@ -583,47 +607,4 @@ export default class ExternalMcpServer extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this MCP server.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this MCP server.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -24,8 +24,10 @@ Begin bij de vraag die de tegel moet beantwoorden:
 | Wat gebeurt er op dit moment? | **Logstroom**, **Tracelijst**, **Incidentenlijst** of **Waarschuwingslijst** |
 | Zijn al onze sites in de lucht? | **Monitorlijst** |
 | Halen we de betrouwbaarheid die we hebben beloofd? | **SLO** of **SLO-lijst** |
+| Komen mensen door een flow heen, en komen ze terug? | **Trechter** of **Gebruikersretentie** |
 | In welke toestand zijn onze clusters en hosts? | Een widget uit de groep Infrastructuur |
 | Waar ter wereld ligt ons netwerk, en wat ligt er plat? | **Netwerkkaart** |
+| Wat kosten onze clouds, en welk team geeft het uit? | **Cloudkosten** |
 | Een kop, een notitie, de tijd op een ander kantoor? | **Tekst** of **Klok** |
 | Gegevens die buiten OneUptime staan? | Een widget uit de groep Externe gegevensbronnen |
 | Iets wat geen enkele widget dekt? | **HTML**, zodra je zeker weet dat geen andere widget het doet |
@@ -48,25 +50,29 @@ Deze vier widgets lezen een metrics-query, opgebouwd zoals de metrics-verkenner 
 
 ### Grafiek
 
-Een tijdreeks van een of meer metrics-query's over het tijdsbereik van het dashboard. **Chart Type** tekent haar als lijn-, staaf-, vlak-, gestapelde vlak- of cirkeldiagram. **Additional Queries** legt meer metrics op dezelfde assen, en **Formulas** combineert ze met `+`, `-`, `*`, `/`, `%`, `^` en haakjes, zoals in `(1 - a) * 100`. De weergave-instellingen van elke query voegen een legenda en een eenheid toe, een kleur, waarschuwings- en kritieke lijnen, en een snelheid per seconde voor tellers die alleen maar groeien.
+Een tijdreeks van een of meer metrics-query's over het tijdsbereik van het dashboard. **Grafiektype** tekent haar als lijn-, staaf-, vlak-, gestapelde vlak- of cirkeldiagram. **Query toevoegen** voegt nog een metrics-query toe, en **Formule toevoegen** een formule om ze te combineren met `+`, `-`, `*`, `/`, `%`, `^` en haakjes, zoals in `(1 - a) * 100`. De **Weergave-instellingen** van elke query voegen een legenda en een eenheid toe, een kleur, waarschuwings- en kritieke lijnen, en een snelheid per seconde voor tellers die alleen maar groeien.
+
+Elke query tekent een eigen grafiek, onder elkaar in de widget. Om een query in plaats daarvan in de grafiek van de query ervoor te tekenen, als extra lijnen op dezelfde assen, zet je **Over de vorige query leggen** aan in de **Weergave-instellingen** ervan: bijvoorbeeld `mem_used` en `mem_total` in één grafiek. Elke query na de eerste heeft deze schakelaar, en elke query waarbij hij aan staat, komt in dezelfde grafiek, zodat drie of meer query's er één kunnen delen. Zet hem uit om de query weer een eigen grafiek te geven.
+
+Een over elkaar gelegde grafiek neemt zijn titel, zijn grafiektype en zijn linker waardeas over van zijn eerste query, dus een query erin wordt waar dat kan gelezen in de eenheid van die query. Een query in een andere eenheid van dezelfde soort wordt getekend in de eenheid van de grafiek, zoals megabytes in een grafiek in gigabytes, of seconden in een grafiek in milliseconden. Een query in een eenheid van een andere soort, zoals bytes in een grafiek in procenten, wordt tegen een tweede waardeas aan de rechterkant van de grafiek getekend, in zijn eigen eenheid, en de schakelaar zegt dat. De legenda onder de grafiek noemt de eenheid van elke as en de as waartegen elke reeks wordt getekend. Alleen een derde soort eenheid past op geen van beide assen: die wordt op een eigen schaal getekend, zonder as, en de grafiek en de schakelaar zeggen dat allebei. Lees de waarden af in de legenda en de tooltip, of geef zo'n query een eigen grafiek om hem tegen een as af te lezen.
 
 Gebruik hem als de vorm van de lijn het verhaal vertelt: latentie, fouten, doorvoer of de lengte van een wachtrij.
 
 ### Waarde
 
-Eén groot getal met een sparkline: de waarde van de query over het hele tijdsbereik, opgeteld voor een som of een telling, de hoogste voor een maximum, de laagste voor een minimum, en anders het gemiddelde. Een pijl vergelijkt de tweede helft van het bereik met de eerste, elke helft op dezelfde manier berekend, gekleurd volgens **Trend Direction**: of een hogere waarde beter of slechter is, of afgeleid uit de naam van de metric. Wijs de pijl aan om de waarde van beide helften te zien, en de sparkline om de waarde en het tijdstip van elk punt af te lezen. **Warning Threshold** maakt de achtergrond geel en **Critical Threshold** rood zodra de waarde ze bereikt.
+Eén groot getal met een sparkline: de waarde van de query over het hele tijdsbereik, opgeteld voor een som of een telling, de hoogste voor een maximum, de laagste voor een minimum, en anders het gemiddelde. Een pijl vergelijkt de tweede helft van het bereik met de eerste, elke helft op dezelfde manier berekend, gekleurd volgens **Trendrichting**: of een hogere waarde beter of slechter is, of afgeleid uit de naam van de metric. Wijs de pijl aan om de waarde van beide helften te zien, en de sparkline om de waarde en het tijdstip van elk punt af te lezen. **Waarschuwingsdrempel** maakt de achtergrond geel en **Kritieke drempel** rood zodra de waarde ze bereikt.
 
 Gebruik hem als één getal de vraag beantwoordt: het foutpercentage, de P95-latentie, of het aantal verzoeken dat vandaag is afgehandeld.
 
 ### Meter
 
-Een wijzerplaat tussen een minimum en een maximum, 0 en 100 tenzij je ze instelt, met een gele zone vanaf **Warning Threshold** en een rode zone vanaf **Critical Threshold**.
+Een wijzerplaat tussen een minimum en een maximum, 0 en 100 tenzij je ze instelt, met een gele zone vanaf **Waarschuwingsdrempel** en een rode zone vanaf **Kritieke drempel**.
 
 Gebruik hem als de waarde binnen een bekend bereik valt: CPU- of schijfgebruik in procenten, of de capaciteit van een wachtrij.
 
 ### Tabel
 
-Metric-waarden als rijen. **Group By Attributes** geeft één rij per waarde, zoals één per `host.name`; zonder groepering is elke rij een tijdsblok. **Metrics & Columns** bepaalt de kolommen: metrics, en formules daarover, zoals beschikbaarheid in procenten. Als je groepeert, maakt **Reduce across time** van de reeks van elke rij één waarde: de laatste waarde, het gemiddelde, de som, het minimum of het maximum.
+Metric-waarden als rijen. **Groeperen op attributen** geeft één rij per waarde, zoals één per `host.name`; zonder groepering is elke rij een tijdsblok. **Metrieken en kolommen** bepaalt de kolommen: metrics, en formules daarover, zoals beschikbaarheid in procenten. Als je groepeert, maakt **Samenvatten over de tijd** van de reeks van elke rij één waarde: de laatste waarde, het gemiddelde, de som, het minimum of het maximum.
 
 Zet **Kleuren op drempels** aan in een kolom om de waarden te kleuren: een waarde die de **Waarschuwingsdrempel** bereikt, wordt amber, met een driehoek, en een waarde die de **Kritieke drempel** bereikt, wordt rood en vet, met een cirkel. Een procentkolom begint bij 80 en 90. Kies voor een kolom waarin lage waarden het probleem zijn, zoals vrije schijfruimte, **Lager is slechter** onder **Richting**.
 
@@ -119,11 +125,11 @@ De widget laadt opnieuw telkens als het dashboard vernieuwt, dus een widget die 
 
 #### Machtigingen
 
-**Run JavaScript** (standaard aan) voert je script uit. Zet het uit om alleen opmaak en stijlen weer te geven: het script wordt dan helemaal uit de widget weggelaten, in plaats van alleen geblokkeerd.
+**JavaScript uitvoeren** (standaard aan) voert je script uit. Zet het uit om alleen opmaak en stijlen weer te geven: het script wordt dan helemaal uit de widget weggelaten, in plaats van alleen geblokkeerd.
 
-**Open links in a new tab** (standaard aan) laat links en `window.open` een browsertabblad openen. Links openen altijd in een nieuw tabblad; de widget kan het dashboard zelf nooit laten navigeren.
+**Links in een nieuw tabblad openen** (standaard aan) laat links en `window.open` een browsertabblad openen. Links openen altijd in een nieuw tabblad; de widget kan het dashboard zelf nooit laten navigeren.
 
-**Allow forms to submit** (standaard uit) laat een `<form>` in de widget verzenden.
+**Formulieren laten versturen** (standaard uit) laat een `<form>` in de widget verzenden.
 
 Wie het dashboard kan bewerken, bepaalt wat deze widget uitvoert, en iedereen die het dashboard bekijkt, voert het uit: op een openbaar dashboard horen daar anonieme bezoekers bij. Behandel bewerktoegang tot een dashboard met een HTML-widget zoals je toegang tot elke andere code die je uitbrengt zou behandelen.
 
@@ -145,8 +151,8 @@ De tracewidgets tellen alleen rootspans, net als de trace-verkenner, tenzij je o
 
 | Widget | Wat hij toont | Filters |
 | --- | --- | --- |
-| **Incidentenlijst** | Incidenten met hun toestand en ernst. | Onopgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
-| **Waarschuwingslijst** | Waarschuwingen met hun toestand en ernst. | Onopgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
+| **Incidentenlijst** | Incidenten met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
+| **Waarschuwingslijst** | Waarschuwingen met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
 | **Monitorlijst** | Monitors met hun huidige status. | Operationeel of niet, status, monitortype en labels, of een **Labelvariabele** die kijkers in de werkbalk kiezen. |
 
 Net als de meeste lijstwidgets kunnen deze drie een honingraat tekenen van cellen gekleurd naar status in plaats van een tabel: kies dat onder **Weergavemodus**. Ze tonen de huidige toestand, wat het tijdsbereik van het dashboard ook is.
@@ -159,7 +165,7 @@ Eén serviceniveaudoelstelling (SLO), getekend als één getal of als een lijn i
 
 **Instellingen**: welke SLO, of de SLO die in een dashboardvariabele is gekozen; welke van de drie getallen (SLI, Error Budget Remaining of Burn Rate); weergave als Tile of als Grafiek; en een optionele titel.
 
-- **Tile** toont het huidige getal, plus een tweede regel als die er is: het doel onder de SLI, de resterende minuten onder het error budget. Een statuslabel kleurt het geheel.
+- **Tegel** toont het huidige getal, plus een tweede regel als die er is: het doel onder de SLI, de resterende minuten onder het error budget. Een statuslabel kleurt het geheel.
 - **Grafiek** tekent hetzelfde getal over het tijdsbereik van het dashboard, met het doel als stippellijn op de SLI-reeks. De geschiedenis wordt om de paar minuten weggeschreven door de evaluatieworker, dus een gloednieuwe SLO toont een lege grafiek totdat hij voor het eerst is geëvalueerd.
 
 Gebruik hem als het dashboard antwoord geeft op "halen we wat we hebben beloofd?" in plaats van op "wat gebeurt er nu?".
@@ -170,23 +176,34 @@ De SLO-widget werkt op [openbare dashboards](/docs/dashboards/sharing). Wat er w
 
 Elke SLO met zijn status, SLI, error budget en burn rate, met het minste resterende budget bovenaan. Filter hem op status of labels, of met een **Labelvariabele** die kijkers in de werkbalk kiezen. [SLO-metrics en -dashboards](/docs/slo/metrics) laat beide SLO-widgets in actie zien.
 
+## Productanalyse
+
+| Widget | Wat hij toont |
+| --- | --- |
+| **Trechter** | Een trechter die is opgeslagen op de pagina **Trechters** van een RUM-applicatie: van de mensen die de eerste stap deden in het tijdsbereik van het dashboard, hoeveel er doorgingen naar elke volgende stap. |
+| **Gebruikersretentie** | Een retentietabel die is opgeslagen op haar pagina **Gebruikersretentie**: mensen gegroepeerd naar wanneer ze haar startgebeurtenis voor het eerst deden, en het aandeel van elke groep dat in elk tijdvak daarna terugkwam, met **Alle cohorten** erboven. |
+
+Sla de trechter of de retentietabel eerst op haar pagina op (zie [Opgeslagen trechters en retentietabellen](/docs/rum/product-analytics#opgeslagen-trechters-en-retentietabellen)) en kies hem dan in de instellingen van de widget. De widget neemt zijn naam als titel, tenzij je hem er een geeft, en leest hem bij elke verversing opnieuw, zodat een wijziging die op de pagina is opgeslagen op het dashboard verschijnt. **Openen in Trechters** of **Openen in Gebruikersretentie** opent hem op zijn pagina, in het tijdsbereik van het dashboard. Hem zien vraagt wat de pagina zien vraagt. Een openbaar dashboard toont alleen zijn titel: zijn cijfers tellen de eindgebruikers van je applicatie. Is de widget te smal voor alle perioden van zijn tabel, dan toont hij de eerste die passen en staat onder de tabel hoeveel er nog zijn; ook die regel opent de tabel op zijn pagina.
+
 ## Infrastructuur
 
 Elk van deze widgets toont de resources die een agent of een collector aan OneUptime rapporteert. Verfijn ze in hun filters op cluster, host of naamruimte, en toon ze als lijst of als honingraat.
 
 | Groep | Widgets | Gevuld door |
 | --- | --- | --- |
-| **Hosts** | **Hosts**, met hun verbindingsstatus, OS, CPU en geheugen | Elke OpenTelemetry-collector die `host.name` verstuurt |
+| **Hosts** | **Hosts**, met hun verbindingsstatus, OS, CPU en geheugen | De collector op elke host: zie [Wat als host telt](/docs/telemetry/hosts#wat-als-host-telt) |
 | **Kubernetes** | **Pods**, **Knooppunten**, **Naamruimten**, **Implementaties**, **StatefulSets**, **DaemonSets**, **Taken**, **CronJobs** | De [Kubernetes-agent](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Hosts**, **Containers**, **Images**, **Netwerken**, **Volumes** | De Docker-agent |
 | **Docker Swarm** | **Knooppunten**, **Services** | De Docker Swarm-agent |
 | **Podman** | **Hosts**, **Containers**, **Images**, **Netwerken**, **Volumes** | De Podman-agent |
 | **Proxmox** | **Knooppunten**, **Gasten** | De Proxmox-agent |
 | **VMware** | **Hosts**, **Virtuele machines** | De VMware-agent, of een vCenter die je koppelt |
+| **XCP-ng** | **Hosts**, **VM's** | De XCP-ng-agent |
 | **Ceph** | **OSD's**, als muur gekleurd naar toestand, en **Pools** | De Ceph-agent |
-| **Opslagarrays** | **Volumes**, en **Hardware** als muur gekleurd naar status | De Storage Array-agent |
+| **Opslagarrays** | **Volumes**, en **Hardware** als muur gekleurd naar status | De Opslagarray-agent |
+| **Cloudkosten** | **Cloudkosten**, een totaal, een uitsplitsing of een trend van de uitgaven | De kosten die uw [cloudaccounts](/docs/telemetry/cloud-accounts) melden |
 
-Gebruik ze voor één pagina die de toestand van je infrastructuur combineert met de telemetrie van de workloads die erop draaien.
+Gebruik ze voor één pagina die de toestand van je infrastructuur combineert met de telemetrie van de workloads die erop draaien. De widget Cloudkosten is geen lijst: zie [Kosten van de cloud](#kosten-van-de-cloud).
 
 ### Network Map
 
@@ -199,6 +216,19 @@ Boven de kaart staat hoeveel sites er plat liggen, omdat een rood puntje van twe
 **Instellingen**: titel, kaart- of lijstweergave, maximaal aantal getekende sites, of sitenamen worden getoond, en filters op sitetype en status. Sitenamen verdwijnen automatisch als de kaart te vol wordt om ze te lezen; de tooltip noemt nog steeds elke markering.
 
 Een site verschijnt alleen als hij coördinaten heeft. Voeg breedte- en lengtegraad toe aan de site (of importeer ze uit een CSV) om hem vast te zetten.
+
+## Kosten van de cloud
+
+### Cloudkosten
+
+Wat uw clouds kosten, naast de services die het uitgeven, voor de periode van het dashboard. De widget leest dezelfde cijfers als **Cloud → Uitgaven → Kosten** en de pagina van een kostengroep, op dezelfde dagen.
+
+- **Dekt**: alle accounts, één **Account**, een **Kostengroep** of een **Kostenweergave**. Kies het account, de groep of de weergave in de instelling eronder.
+- **Tonen**: een totaal tegenover de periode ervoor, een uitsplitsing van de grootste delen of een trend van de uitgaven per dag.
+- **Uitsplitsen naar**: services, regio's, accounts of resources. De uitsplitsing van een kostenweergave toont haar groepen, en wat geen groep opneemt.
+- **Kostenbasis**: gefactureerd, geamortiseerd of netto. Leeg is het die van het project, waarmee Kosten opent.
+
+De cijfers staan in de valuta waarin de meeste van uw accounts worden gefactureerd. Om de widget te zien is nodig wat nodig is om Kosten te zien: ieder ziet wat hij mag lezen. Een openbaar dashboard toont alleen de titel. Zie [Cloudkosten en besparingen](/docs/telemetry/cloud-costs#rapporten-en-exports) voor rapporten en exports van dezelfde cijfers.
 
 ## Externe gegevensbronnen
 
@@ -235,8 +265,8 @@ Via de API en Terraform is de volgorde de `arguments.sort` van de widget: een ko
 
 Een [openbaar dashboard](/docs/dashboards/sharing) tekent de meeste widgets voor zijn bezoekers, en elk toont alleen wat hij moest tonen. Een paar kunnen niet worden weergegeven zonder aangemelde sessie:
 
-- **Logboekgrafiek**, **Tracegrafiek**, **Tracetabel**, **Beveiligingsgebeurtenissen** en **Stroom van beveiligingsgebeurtenissen** melden op hun plek dat ze niet beschikbaar zijn op openbare dashboards.
-- De widgets van Externe gegevensbronnen worden helemaal weggelaten uit een openbaar dashboard, omdat hun instellingen de query zelf zijn.
+- **Logboekgrafiek**, **Tracegrafiek**, **Tracetabel**, **Beveiligingsgebeurtenissen**, **Stroom van beveiligingsgebeurtenissen**, **Trechter**, **Gebruikersretentie** en **Cloudkosten** melden op hun plek dat ze niet beschikbaar zijn op openbare dashboards.
+- De widgets van Externe gegevensbronnen tonen hun gegevens wanneer ze **Metrieken van dit project (PromQL)** lezen, nooit hun query's. Een widget met een externe gegevensbron wordt helemaal weggelaten uit een openbaar dashboard.
 
 ## Als een widget niet kan worden weergegeven
 

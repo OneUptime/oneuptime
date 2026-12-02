@@ -1,43 +1,141 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
+import { postFilteredList, type ListFilter } from "./recordFilters";
 import type {
   ListResponse,
   MonitorItem,
   MonitorStatusItem,
   FeedItem,
 } from "./types";
+import {
+  getDisabledMonitorsQuery,
+  getListedMonitorsQuery,
+  getMonitorIssuesQuery,
+  getMonitorRowStatusSelect,
+} from "../utils/monitorHealth";
 
+/*
+ * What the Monitors screen and a monitor's own screen read of a monitor: the
+ * monitor, and every field the row rule reads (utils/monitorHealth) - the
+ * flags that say nothing checks it, whether anything has measured it yet,
+ * when it was created and how often it is checked - so the app says of it
+ * what the web says: Waiting for data, No results yet, Paused, Probes Not
+ * Enabled or Probes Disconnected where no check stands behind its status.
+ */
+function getMonitorSelect(withProjectId: boolean): Record<string, unknown> {
+  const rowStatusSelect: Record<string, unknown> = getMonitorRowStatusSelect();
+
+  return {
+    _id: true,
+    name: true,
+    description: true,
+    ...rowStatusSelect,
+    currentMonitorStatus: {
+      _id: true,
+      ...(rowStatusSelect["currentMonitorStatus"] as Record<string, unknown>),
+    },
+    ...(withProjectId ? { projectId: true } : {}),
+  };
+}
+
+/*
+ * What the app read before, for a server older than Monitor.firstMeasuredAt
+ * (#8899): such a server refuses a select that names a column it does not
+ * have, as a bad request. Its monitors are read without firstMeasuredAt, so
+ * each one says its status as it always did.
+ */
+function getLegacyMonitorSelect(
+  withProjectId: boolean,
+): Record<string, unknown> {
+  return {
+    _id: true,
+    name: true,
+    description: true,
+    monitorType: true,
+    currentMonitorStatus: {
+      _id: true,
+      name: true,
+      color: true,
+      isOperationalState: true,
+    },
+    disableActiveMonitoring: true,
+    createdAt: true,
+    ...(withProjectId ? { projectId: true } : {}),
+  };
+}
+
+// A page of monitors, read as the row rule needs them, or as before.
+async function postMonitorList(data: {
+  projectId: string;
+  url: string;
+  getQuery: () => Record<string, unknown>;
+  sort: Record<string, unknown>;
+  withProjectId: boolean;
+}): Promise<AxiosResponse> {
+  const post: (select: Record<string, unknown>) => Promise<AxiosResponse> = (
+    select: Record<string, unknown>,
+  ): Promise<AxiosResponse> => {
+    return apiClient.post(
+      data.url,
+      { query: data.getQuery(), select: select, sort: data.sort },
+      { headers: { tenantid: data.projectId } },
+    );
+  };
+
+  try {
+    return await post(getMonitorSelect(data.withProjectId));
+  } catch (error: unknown) {
+    if (!isRefusedSelect(error)) {
+      throw error;
+    }
+
+    return await post(getLegacyMonitorSelect(data.withProjectId));
+  }
+}
+
+/*
+ * The Monitors screen's list. Archived monitors are left out, as from every
+ * monitor list on the web: the count Home shows for Monitors leaves them out
+ * too, and Monitor issues counts none of them, so the screen a count opens
+ * lists the monitors it counted (utils/monitorHealth).
+ */
 export async function fetchMonitors(
   projectId: string,
-  options: { skip?: number; limit?: number } = {},
+  options: {
+    skip?: number;
+    limit?: number;
+    // The list's filters, asked of the server (api/recordFilters.ts).
+    filter?: ListFilter;
+  } = {},
 ): Promise<ListResponse<MonitorItem>> {
-  const { skip = 0, limit = 100 } = options;
+  const { skip = 0, limit = 100, filter } = options;
 
-  const response: AxiosResponse = await apiClient.post(
-    `/api/monitor/get-list?skip=${skip}&limit=${limit}`,
-    {
-      query: {},
-      select: {
-        _id: true,
-        name: true,
-        description: true,
-        monitorType: true,
-        currentMonitorStatus: {
-          _id: true,
-          name: true,
-          color: true,
-          isOperationalState: true,
-        },
-        disableActiveMonitoring: true,
-        createdAt: true,
-        projectId: true,
+  const post: (query: Record<string, unknown>) => Promise<AxiosResponse> = (
+    query: Record<string, unknown>,
+  ): Promise<AxiosResponse> => {
+    return postMonitorList({
+      projectId: projectId,
+      url: `/api/monitor/get-list?skip=${skip}&limit=${limit}`,
+      getQuery: (): Record<string, unknown> => {
+        return { ...query };
       },
       sort: { createdAt: "DESC" },
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+      withProjectId: true,
+    });
+  };
+
+  const response: AxiosResponse = filter
+    ? await postFilteredList({
+        projectId: projectId,
+        list: "monitors",
+        filters: filter.filters,
+        owners: filter.owners,
+        baseQuery: getListedMonitorsQuery(),
+        post: post,
+        limit: limit,
+      })
+    : await post(getListedMonitorsQuery());
   return response.data;
 }
 
@@ -45,30 +143,15 @@ export async function fetchMonitorById(
   projectId: string,
   monitorId: string,
 ): Promise<MonitorItem | null> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/monitor/get-list?skip=0&limit=1",
-    {
-      query: { _id: monitorId },
-      select: {
-        _id: true,
-        name: true,
-        description: true,
-        monitorType: true,
-        currentMonitorStatus: {
-          _id: true,
-          name: true,
-          color: true,
-          isOperationalState: true,
-        },
-        disableActiveMonitoring: true,
-        createdAt: true,
-      },
-      sort: {},
+  const response: AxiosResponse = await postMonitorList({
+    projectId: projectId,
+    url: "/api/monitor/get-list?skip=0&limit=1",
+    getQuery: (): Record<string, unknown> => {
+      return { _id: monitorId };
     },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+    sort: {},
+    withProjectId: false,
+  });
 
   /*
    * `null` for a row that is not there, and never `undefined`.
@@ -230,13 +313,14 @@ export async function fetchMonitorProbes(
   return response.data.data;
 }
 
+// Every listed monitor: the archived ones are not (utils/monitorHealth).
 export async function fetchMonitorCount(
   projectId: string,
 ): Promise<ListResponse<MonitorItem>> {
   const response: AxiosResponse = await apiClient.post(
     "/api/monitor/get-list?skip=0&limit=1",
     {
-      query: {},
+      query: getListedMonitorsQuery(),
       select: {
         _id: true,
       },
@@ -249,13 +333,14 @@ export async function fetchMonitorCount(
   return response.data;
 }
 
+// The listed monitors whose monitoring is turned off.
 export async function fetchDisabledMonitorCount(
   projectId: string,
 ): Promise<ListResponse<MonitorItem>> {
   const response: AxiosResponse = await apiClient.post(
     "/api/monitor/get-list?skip=0&limit=1",
     {
-      query: { disableActiveMonitoring: true },
+      query: getDisabledMonitorsQuery(),
       select: {
         _id: true,
       },
@@ -268,15 +353,19 @@ export async function fetchDisabledMonitorCount(
   return response.data;
 }
 
+/*
+ * Home's Monitor issues: a status that is not operational, among the monitors
+ * that are checked - not archived, monitoring on. A monitor whose monitoring
+ * is off holds only the status its last check saw, so it is no issue, as on
+ * the web (Common/Utils/Monitor/NotOperationalMonitorQuery).
+ */
 export async function fetchInoperationalMonitorCount(
   projectId: string,
 ): Promise<ListResponse<MonitorItem>> {
   const response: AxiosResponse = await apiClient.post(
     "/api/monitor/get-list?skip=0&limit=1",
     {
-      query: {
-        currentMonitorStatus: { isOperationalState: false },
-      },
+      query: getMonitorIssuesQuery(),
       select: {
         _id: true,
       },
@@ -287,4 +376,27 @@ export async function fetchInoperationalMonitorCount(
     },
   );
   return response.data;
+}
+
+/**
+ * Pause (`disableActiveMonitoring: true`) or resume (`false`) active checks
+ * on a monitor so an on-call responder can silence a flapping check without
+ * leaving the mobile app.
+ */
+export async function setMonitorActiveMonitoringDisabled(
+  projectId: string,
+  monitorId: string,
+  disableActiveMonitoring: boolean,
+): Promise<void> {
+  await apiClient.put(
+    `/api/monitor/${monitorId}`,
+    {
+      data: {
+        disableActiveMonitoring,
+      },
+    },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
 }

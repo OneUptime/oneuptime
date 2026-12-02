@@ -25,6 +25,7 @@ import {
   test,
 } from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
 /*
  * The records these tests name are their project's own: the services check
@@ -120,7 +121,7 @@ describe("AlertEpisodeMember first-member create permissions", () => {
     jest.restoreAllMocks();
   });
 
-  test("a project admin can create the first member after the service stamps it notified", async () => {
+  test("a Project Admin can create the first member after the service stamps it notified", async () => {
     const input: CreateBy<AlertEpisodeMember> = createBy();
     const result: OnCreate<AlertEpisodeMember> =
       await callOnBeforeCreate(input);
@@ -131,6 +132,8 @@ describe("AlertEpisodeMember first-member create permissions", () => {
         AlertEpisodeMember,
         result.createBy.data,
         result.createBy.props,
+        // What the service stamped is the create's own: its hooks wrote it.
+        columnsTheCreateWrote(result.createBy.data),
       );
     }).not.toThrow();
   });

@@ -1,9 +1,9 @@
 # OpenStack-agent
 
-OneUptimes OpenStack-agent overvåger en OpenStack-cloud: dens tjenester og agenter, hypervisorer, instanser, netværk, routere, volumener, lagerpuljer, images og projekter i alle regioner. Den læser cloudens API'er med en legitimation, du selv vælger, og sender det, den finder, til OneUptime, hvor clouden vises med sine regioner, hypervisorer og projekter. [OpenStack-monitorer](/docs/monitor/openstack-monitor) giver advarsler ud fra det, der kommer ind, og en [probe](/docs/telemetry/openstack-agentless) kan indsamle fra en cloud uden at noget skal installeres.
+OneUptimes OpenStack-agent overvåger en OpenStack-cloud: dens tjenester og agenter, hypervisorer, instanser, netværk, routere, volumener, lagerpuljer, images og projekter i alle regioner. Den læser cloudens API'er med en legitimation, du selv vælger, og sender det, den finder, til OneUptime, hvor clouden vises med sine regioner, hypervisorer og projekter. [OpenStack-monitorer](/docs/monitor/openstack-monitor) giver advarsler ud fra det, der kommer ind, og en [sonde](/docs/telemetry/openstack-agentless) kan indsamle fra en cloud uden at noget skal installeres.
 
 :::cards
-- [Probe eller agent?](/docs/telemetry/openstack-agentless#sonde-eller-agent): Hvilken du skal vælge, hvis en cloud kan bruge begge.
+- [Sonde eller agent?](/docs/telemetry/openstack-agentless#sonde-eller-agent): Hvilken du skal vælge, hvis en cloud kan bruge begge.
 - [Vælg, hvor meget den ser](#vælg-hvor-meget-agenten-ser): OpenStack har ingen global skrivebeskyttet rolle, så der er tre niveauer.
 - [Installér agenten](#installér-agenten): En legitimation, derefter installationsscriptet, Docker Compose eller helt uden Docker.
 - [Hvad den koster din cloud](#hvad-den-koster-din-cloud): Hvad hver indstilling læser, og hvordan du ændrer den.
@@ -11,10 +11,10 @@ OneUptimes OpenStack-agent overvåger en OpenStack-cloud: dens tjenester og agen
 - [Forbrug](#forbrug): Hvem der bruger hvad, hvad det løber op i til dine priser eller som CloudKitty har afregnet det, og hvad der kunne frigives.
 - [Statussider og besked til projekter](#statussider-og-besked-til-projekter): En side pr. region i ét trin, og besked kun til de projekter, en fejl rammer.
 - [Tjenesteprotokoller](#tjenesteprotokoller): Fortolket, med en forespørgsel fulgt på tværs af tjenester.
-- [Livscyklushændelser](#livscyklushændelser): Instanshandlinger i feedet og på diagrammer, fra notifikationer eller en probe.
+- [Livscyklushændelser](#livscyklushændelser): Instanshandlinger i feedet og på diagrammer, fra notifikationer eller en sonde.
 - [Hvem gjorde hvad](#hvem-gjorde-hvad): Revisionsspor ind i sikkerhedshændelser.
 - [Spor en forespørgsel](#spor-forespørgsler-gennem-kontrolplanet): Én signeret forespørgsel, fulgt på tværs af kontrolplanet.
-- [Tjek udefra](#tjek-clouden-udefra): Om nogen faktisk kan starte en instans, fra en probe uden for clouden.
+- [Tjek udefra](#tjek-clouden-udefra): Om nogen faktisk kan starte en instans, fra en sonde uden for clouden.
 - [Uden internet](#uden-internet): Agentens fire images, og hvordan du kopierer dem til dit eget register.
 - [Efter udrulningsværktøj](/docs/telemetry/openstack-deployment-tools): Kolla-Ansible, OpenStack-Ansible, OpenStack-Helm, Atmosphere, Sunbeam, Red Hat og Mirantis.
 - [Fejlfinding](#fejlfinding): Et diagnosescript og de sædvanlige problemer.
@@ -39,7 +39,7 @@ Clouden registrerer sig selv med sine første data, under det navn, agenten stem
 - Docker Engine 20.10 eller nyere med Docker Compose v2-pluginet, eller, hvis du vil køre uden Docker, en Linux-maskine (x86_64 eller arm64) med systemd 235 eller nyere, glibc 2.34 eller nyere (RHEL 9, Ubuntu 22.04, Debian 12) og root.
 - En rute fra den maskine til Keystone og til hver tjenestes offentlige endpoint.
 - Kommandolinjen `openstack`, som en person der kan oprette legitimationen nedenfor.
-- En indlæsningsnøgle. Opret en under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** og kopiér dens værdi.
+- En indtagelsesnøgle. Opret en under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** og kopiér dens værdi.
 - Udgående HTTPS fra den maskine til din OneUptime-URL.
 
 ### Hvor agenten skal køre
@@ -244,7 +244,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 
 Agenten ser det projekts rækker fra Cinder og Neutron og ingen infrastruktur. Tre ting at vide, før du vælger dette:
 
-- **Gennem agenten viser den slet ingen instanser.** Exporteren beder Nova om alle projekters servere, Nova afviser en almindelig reader, og den læsning fejler helt. Kun en OneUptime-probe, der indsamler uden denne agent, kan liste ét projekts instanser.
+- **Gennem agenten viser den slet ingen instanser.** Exporteren beder Nova om alle projekters servere, Nova afviser en almindelig reader, og den læsning fejler helt. Kun en OneUptime-sonde, der indsamler uden denne agent, kan liste ét projekts instanser.
 - **Den kan måske skrive.** På en cloud hvor Cinder har `enforce_new_defaults` slået fra, kan almindelig `reader` også oprette volumener i sit projekt. På Epoxy, Flamingo og Gazpacho kunne den (`202`), og på Hibiscus blev det afvist (`403`), fordi DevStack kun slår `enforce_new_defaults` til der. Cinders egen standard er slået fra.
 - **Placement ser ud, som om den ikke svarer.** Hvert kald, den foretager, afvises, og exporteren rapporterer det på samme måde som en stoppet Placement: `openstack_placement_up 0`, på alle fem clouds vi har optaget. Siderne kan se det ud fra, hvad der ellers er lukket for denne legitimation, og siger det. Skabelonen [Placement API Down](/docs/monitor/openstack-monitor#færdige-advarselsskabeloner) kan ikke, så udelad den på dette niveau.
 :::
@@ -260,7 +260,7 @@ curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
 bash install.sh
 ```
 
-Scriptet spørger efter din OneUptime-URL, indlæsningsnøglen, et stabilt navn til clouden, Keystones auth-URL, regionsnavnene, applikationslegitimationen (et brugernavn og en adgangskode, hvis du svarer nej til den) og en privat CA-fil, hvis clouden har sin egen certifikatudsteder. Intet hemmeligt gentages på skærmen eller havner på en kommandolinje. Det tjekker legitimationen hos Keystone, før det skriver eller starter noget, installerer i `/opt/oneuptime-openstack-agent`, eller i `oneuptime-openstack-agent` i din hjemmemappe, hvis du ikke har rettigheder på `/opt` (det kræver kun gruppen `docker`), skriver `.env` og `clouds.yaml` med tilstand `0600` og starter agenten med Docker Compose. Hvert svar virker også som en miljøvariabel, og når scriptet køres igen, genbruger det dem i stedet for at spørge igen, og sådan [opgraderer du agenten](#opgradering-af-agenten).
+Scriptet spørger efter din OneUptime-URL, indtagelsesnøglen, et stabilt navn til clouden, Keystones auth-URL, regionsnavnene, applikationslegitimationen (et brugernavn og en adgangskode, hvis du svarer nej til den) og en privat CA-fil, hvis clouden har sin egen certifikatudsteder. Intet hemmeligt gentages på skærmen eller havner på en kommandolinje. Det tjekker legitimationen hos Keystone, før det skriver eller starter noget, installerer i `/opt/oneuptime-openstack-agent`, eller i `oneuptime-openstack-agent` i din hjemmemappe, hvis du ikke har rettigheder på `/opt` (det kræver kun gruppen `docker`), skriver `.env` og `clouds.yaml` med tilstand `0600` og starter agenten med Docker Compose. Hvert svar virker også som en miljøvariabel, og når scriptet køres igen, genbruger det dem i stedet for at spørge igen, og sådan [opgraderer du agenten](#opgradering-af-agenten).
 @tab Docker Compose
 Download `docker-compose.yml` og `otel-collector-config.yaml` fra din OneUptime ned i en ny mappe:
 
@@ -288,10 +288,16 @@ Derefter en `.env`-fil:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` lister hver region, i firkantede parenteser, og `COMPOSE_PROFILES` starter den medfølgende exporter og [AI-agenten](#ai-agent). Begge filer indeholder hemmeligheder. Exporteren kører som uid 65532 og skal være den ene konto, der kan læse `clouds.yaml`. Start agenten:
@@ -359,7 +365,7 @@ Installationsscriptet skriver dem til `/opt/oneuptime-openstack-agent/.env`; en 
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indlæsningsnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Cloudens navn i OneUptime, stemplet på hver metrik som ressourceattributten `openstack.cloud.name`. Hold det stabilt: en ændring registrerer en ny cloud. Er som standard `openstack`. |
 | `OPENSTACK_AUTH_URL` | Medfølgende exporter | Et svar til installationsscriptet: Keystones auth-URL. `/v3` tilføjes, hvis det mangler. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Regionerne, i firkantede parenteser, såsom `[RegionOne,RegionTwo]`, hver navnet på en post i `clouds.yaml`. Er som standard `[RegionOne]`. |
@@ -380,6 +386,12 @@ Installationsscriptet skriver dem til `/opt/oneuptime-openstack-agent/.env`; en 
 | `OPENSTACK_AGENT_SERVICES` | Nej | Hvilke tjenester denne agent læser, til [deling af en cloud mellem agenter](/docs/telemetry/openstack-very-large-clouds#deling-af-en-cloud-mellem-indsamlere), såsom `compute\|placement`. Er som standard dem alle. |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | Nej | Hvad collectoren må holde i hukommelsen. Indsamlingen fra en meget stor cloud tager mere end standarden på `512`. |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | Nej | `openstack_database_exporter`, til [databasestien](/docs/telemetry/openstack-very-large-clouds#databasestien): `[openstack-database-exporter:9180]`. Er som standard ingen. Den stis øvrige indstillinger står opført der. |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | Nej | Collectorens containernavn. Er som standard `oneuptime-openstack-agent`. En anden clouds agent på samme maskine skal have sine egne navne: se [Overvågning af flere clouds](#overvågning-af-flere-clouds). Installationsscriptet navngiver en ny agents containere efter dens mappe, medmindre du angiver dem, og beholder dem, når du kører scriptet igen. |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | Nej | Den medfølgende exporters containernavn. Er som standard `oneuptime-openstack-exporter`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-openstack-exporter-cloud2`. |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | Nej | Kvote-exporterens containernavn. Er som standard `oneuptime-openstack-quota-exporter`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-openstack-quota-exporter-cloud2`. |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | Nej | Database-exporterens containernavn. Er som standard `oneuptime-openstack-database-exporter`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-openstack-database-exporter-cloud2`. |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | Nej | Workerstatus-exporterens containernavn. Er som standard `oneuptime-openstack-worker-state-exporter`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-openstack-worker-state-exporter-cloud2`. |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | Nej | AI-agentens containernavn. Er som standard `oneuptime-openstack-ai-agent`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-openstack-ai-agent-cloud2`. |
 
 Installationsscriptet læser også legitimationen fra miljøet for at springe sine spørgsmål over: `OPENSTACK_APPLICATION_CREDENTIAL_ID` og `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`, eller `OPENSTACK_USERNAME`, `OPENSTACK_PASSWORD`, `OPENSTACK_PROJECT_NAME`, `OPENSTACK_USER_DOMAIN_NAME` og `OPENSTACK_PROJECT_DOMAIN_NAME`. De har egne navne i stedet for de `OS_*`, en openrc-fil sætter, så en admins indlæste openrc aldrig bliver agentens legitimation uden at nogen bliver spurgt. En applikationslegitimation er bedre end et brugernavn og en adgangskode: den kan begrænses til læsning og kan udløbe.
 
@@ -499,7 +511,7 @@ Tre åbne upstream-sager former alt dette, og projektet har også [bedt om vedli
 
 ## Bare metal
 
-Hvis din cloud kører Ironic, får den en sektion **Bare Metal** med hver node, Ironic viser legitimationen: hvor den er i Ironics tilstandsmaskine, dens strøm, om nogen har sat den i vedligeholdelse og hvorfor, dens ressourceklasse og hvornår Ironic sidst så den bevæge sig. En cloud uden Ironic har ingen sådan sektion, ingen advarsel om det og ingen linje på nogen side.
+Hvis din cloud kører Ironic, får dens sektion **Beregning** en side **Bare Metal** med hver node, Ironic viser legitimationen: hvor den er i Ironics tilstandsmaskine, dens strøm, om nogen har sat den i vedligeholdelse og hvorfor, dens ressourceklasse og hvornår Ironic sidst så den bevæge sig. En cloud uden Ironic har ingen sådan side, ingen advarsel om det og ingen linje på nogen side.
 
 En node er ikke en hypervisor, selv om Nova og Placement begge lister den som en under dens UUID, så den tælles ikke som et sted at køre en virtuel maskine. Hvor mange noder af hver ressourceklasse der kunne tage en instans, står på siden Bare Metal, for de noder Ironic viser denne legitimation, og på siden [Kapacitet](#kapacitet), for hver node Placement rummer.
 
@@ -517,8 +529,8 @@ Hvad der kræver nogen, på de samme linjer som [advarselsskabelonerne](/docs/mo
 Hver af disse blev optaget på en rigtig DevStack, og hver side siger det, hvor det betyder noget:
 
 - **Ironic viser et projekt kun de noder, det ejer.** Placement svarer alle, så hvor den rummer en node, Ironic ikke listede, siger siden, at listen ikke er hele cloudens. Efter Ironics standardpolicy læser kun en legitimation med systemscope hver node, eller en hvis rolle har `baremetal:node:list_all`.
-- **Exporteren medbringer ikke, hvorfor en node fejlede.** Den har en vedligeholdelsesårsag og ingen `last_error`, og Ironic kan alligevel tømme `last_error` inden for omkring et minut, mens noden stadig er fejlet: det gjorde den for en fejlet clean og lod en fejlet deploys stå. Så kig med det samme med `openstack baremetal node show <node> -c last_error`, eller i conductorens log. En [probe](/docs/telemetry/openstack-agentless) læser `last_error` og beholder den sidste, den så.
-- **Exporteren har ingen conductors.** Kun en probe læser dem, og Ironic afviser et projekts legitimation listen, medmindre dens policy siger andet (`baremetal:conductor:get`).
+- **Exporteren medbringer ikke, hvorfor en node fejlede.** Den har en vedligeholdelsesårsag og ingen `last_error`, og Ironic kan alligevel tømme `last_error` inden for omkring et minut, mens noden stadig er fejlet: det gjorde den for en fejlet clean og lod en fejlet deploys stå. Så kig med det samme med `openstack baremetal node show <node> -c last_error`, eller i conductorens log. En [sonde](/docs/telemetry/openstack-agentless) læser `last_error` og beholder den sidste, den så.
+- **Exporteren har ingen conductors.** Kun en sonde læser dem, og Ironic afviser et projekts legitimation listen, medmindre dens policy siger andet (`baremetal:conductor:get`).
 - **En stoppet Ironic læses som ingen Ironic.** Spurgt om en, der er stoppet, svarer exporteren en tom 200, som den gør for en cloud, der aldrig har haft den. Så en side siger kun, at den ikke har hørt fra Ironic, og at noderne er, som de sidst blev læst. Den siger aldrig nede. To uger efter at resten af clouden sidst rapporterede uden den, forsvinder de rækker, og de kommer tilbage, hvis den gør.
 
 ## Kapacitet
@@ -529,19 +541,19 @@ Alt på den er allokering: hvad der er lovet, ikke hvad der er travlt. En ledig 
 
 **Hvad kapacitet er.** For hver ressourceudbyder og ressourceklasse er kapaciteten `(total - reserved) x allocation_ratio`, og allokeret er det, Placement har lovet. Det lægges sammen efter zone, aggregat, region og cloud. En vært, hvis `nova-compute` er nede, bliver ved med at rapportere sine sidste tal, og en deaktiveret tager intet nyt på, så ingen af dem tæller som plads. Det, de rummer, er der stadig, og en prognose tæller det med.
 
-**Bare metal.** En node tager én instans hel, så en cloud med Ironic får en tabel for sig, efter ressourceklasse: hvor mange noder, hvor mange der kunne tage en instans, hvor mange der er i brug, og hvor mange der er holdt tilbage, fordi Novas Ironic-driver ikke kan bruge dem lige nu. Det er Placements egne tal, så de er hele cloudens, også hvor Ironic kun viser et projekt det, det ejer, og de indgår ikke i vCPU'erne og hukommelsen ovenfor. En probe læser, hvilken klasse en flavor beder om, og tæller den mod disse. Agentens exporter siger det ikke, så på agenten tæller en bare metal-flavor som sine vCPU'er, sin hukommelse og sin disk, på værter.
+**Bare metal.** En node tager én instans hel, så en cloud med Ironic får en tabel for sig, efter ressourceklasse: hvor mange noder, hvor mange der kunne tage en instans, hvor mange der er i brug, og hvor mange der er holdt tilbage, fordi Novas Ironic-driver ikke kan bruge dem lige nu. Det er Placements egne tal, så de er hele cloudens, også hvor Ironic kun viser et projekt det, det ejer, og de indgår ikke i vCPU'erne og hukommelsen ovenfor. En sonde læser, hvilken klasse en flavor beder om, og tæller den mod disse. Agentens exporter siger det ikke, så på agenten tæller en bare metal-flavor som sine vCPU'er, sin hukommelse og sin disk, på værter.
 
 **Hvor mange flere der kan være.** Hver flavor tælles vært for vært, fordi en instans skal have alt, den beder om, på én vært. Ved siden af tallet står det, det ville være, hvis alt ledigt var på én vært, og sådan skelnes en fuld cloud fra en fragmenteret. En flavor, ingen vært kunne rumme selv tom, siger **For stor til hver vært**, og intet advarer nogensinde om den. Tal gælder en instans startet fra et image: en startet fra en volumen beder ikke om nogen rodisk.
 
 Siden siger, hvor hvert tal kom fra:
 
-| | Gennem en probe | Gennem agenten |
+| | Gennem en sonde | Gennem agenten |
 | --- | --- | --- |
 | **Talt fra** | `GET /allocation_candidates`, som er det, Novas scheduler spørger om, ligesom [StackHPC's os-capacity](https://github.com/stackhpc/os-capacity) gør. Inventar fyldes ind, til en flavors tur kommer rundt | De Placement-serier, exporteren allerede sender: `openstack_placement_resource_{total,reserved,allocation_ratio,usage}` |
 | **Ser traits og indlejrede udbydere** | Ja. En flavors extra specs spørges der også om, så `trait:` og `resources:` tæller | Nej: exporterens flavor-serie har ingen extra specs, så en flavor, der kræver en trait, tæller hver vært, og siden siger det |
 | **En værts `max_unit`** | Placements egen | Regnet som værtens total, hvilket er det, Nova sætter |
 
-En probe spørger forsigtigt, fordi dette er den ene læsning, der får Placement til at arbejde. Den spørger om én flavor-form ad gangen, så flavors, der beder om det samme, er ét spørgsmål, og højst 4 pr. indsamling, på skift, uanset hvor mange flavors der er. Så en cloud med 40 flavors indsamlet hvert 2. minut koster 2 kald i minuttet og går rundt på 20 minutter. Hvert svar er begrænset til 1.000 værter, hvilket er Novas eget `max_placement_results`: ét starts arbejde. Et tal fra et så langt svar er et gulv, og siden siger **Mindst**. Den spørger om intet ved sin første indsamling, intet når Placement har været langsom den indsamling, og i en time intet, når en legitimation er blevet afvist, fordi tallet fra inventar er der alligevel. En applikationslegitimation eller rollen `oneuptime_monitoring` kræver, at `/allocation_candidates` er tilladt: den står i `access/application-credential-access-rules.json` og `access/policy/placement.yaml`.
+En sonde spørger forsigtigt, fordi dette er den ene læsning, der får Placement til at arbejde. Den spørger om én flavor-form ad gangen, så flavors, der beder om det samme, er ét spørgsmål, og højst 4 pr. indsamling, på skift, uanset hvor mange flavors der er. Så en cloud med 40 flavors indsamlet hvert 2. minut koster 2 kald i minuttet og går rundt på 20 minutter. Hvert svar er begrænset til 1.000 værter, hvilket er Novas eget `max_placement_results`: ét starts arbejde. Et tal fra et så langt svar er et gulv, og siden siger **Mindst**. Den spørger om intet ved sin første indsamling, intet når Placement har været langsom den indsamling, og i en time intet, når en legitimation er blevet afvist, fordi tallet fra inventar er der alligevel. En applikationslegitimation eller rollen `oneuptime_monitoring` kræver, at `/allocation_candidates` er tilladt: den står i `access/application-credential-access-rules.json` og `access/policy/placement.yaml`.
 
 **Ved siden af det, værterne virkelig bruger.** Hvor [reelt forbrug](#reelt-forbrug) når OneUptime, sætter siden det forhold, du har sat, ved siden af det, værterne virkelig bruger på deres højdepunkt over et døgn, og det forhold, hvor de ville nå den 90 %-grænse, som **Hypervisor CPU Saturated** og **Hypervisor Memory Pressure** tegner. Det er en ret linje ud fra ét døgn af én arbejdsbyrde, så det siger, hvor langt et forhold kunne flyttes, ikke at du skal flytte det. Den siger intet, før over halvdelen af en zones værter rapporterer.
 
@@ -558,7 +570,7 @@ nova-manage placement audit --verbose --delete
 
 **Advarsler.** **Flavor Can No Longer Be Placed**, **Capacity Forecast Under 14 Days** og **Reserved Headroom Gone** læser serier, OneUptime skriver ud fra det samme resumé. De står i [monitorens skabeloner](/docs/monitor/openstack-monitor#færdige-advarselsskabeloner) og på cloudens side **Anbefalinger**.
 
-**Hvad det koster.** Intet på agenten. En probe tilføjer kaldene ovenfor. OneUptime skriver omkring 2 serier for hver zones ressourceklasse, hvert eksternt netværk og hver lagerpulje, og én for hver flavor, folk kan bede om, hvert andet minut, faktureret som enhver anden metrik.
+**Hvad det koster.** Intet på agenten. En sonde tilføjer kaldene ovenfor. OneUptime skriver omkring 2 serier for hver zones ressourceklasse, hvert eksternt netværk og hver lagerpulje, og én for hver flavor, folk kan bede om, hvert andet minut, faktureret som enhver anden metrik.
 
 ## Forbrug
 
@@ -587,9 +599,9 @@ En pris på nul betyder ingen pris, ikke en gratis cloud. Det, der ikke har noge
 
 ### CloudKitty
 
-Hvis clouden kører [CloudKitty](https://github.com/openstack/cloudkitty), erstatter det, den har afregnet, beregningen, projekt for projekt, og siden siger, hvilken den brugte. En probe spørger én gang i timen, for denne måned og sidste, og det spørges af `GET /v2/summary`, eller `GET /v1/report/summary` på en CloudKitty, der er for gammel til den. Det er højst to forespørgsler pr. 1.000 projekter i timen, plus en forespørgsel om dens version hver gang, den læses.
+Hvis clouden kører [CloudKitty](https://github.com/openstack/cloudkitty), erstatter det, den har afregnet, beregningen, projekt for projekt, og siden siger, hvilken den brugte. En sonde spørger én gang i timen, for denne måned og sidste, og det spørges af `GET /v2/summary`, eller `GET /v1/report/summary` på en CloudKitty, der er for gammel til den. Det er højst to forespørgsler pr. 1.000 projekter i timen, plus en forespørgsel om dens version hver gang, den læses.
 
-- **Kun en [probe](/docs/telemetry/openstack-agentless) kan læse den.** Agentens exporter har ingen serie for CloudKitty, så en cloud forbundet gennem en agent beregner og siger det.
+- **Kun en [sonde](/docs/telemetry/openstack-agentless) kan læse den.** Agentens exporter har ingen serie for CloudKitty, så en cloud forbundet gennem en agent beregner og siger det.
 - **Det, den ser, er det, legitimationen må se.** CloudKittys egen policy viser en admins legitimation hvert projekt, med adgangsregler eller uden, og alt mindre kun dens eget. De projekter, den ikke afregner, bliver ved med at blive beregnet ud fra dine priser.
 - **En CloudKitty pr. region lægges sammen.** Hver læses i sin egen tid, og et projekts tal er det, de afregnede imellem sig. En CloudKitty, som kataloget lister for flere regioner, spørges én gang.
 - **Dens tal er den eneste del af dette, der er telemetri.** De når OneUptime som `openstack_cloudkitty_rated`, ét datapunkt pr. projekt og måned, én gang i timen: 20.000 i timen ved 10.000 projekter, hvilket er næsten intet ved siden af resten af en cloud af den størrelse.
@@ -610,11 +622,11 @@ Cloudens side **Anbefalinger** lister, hvad der er efterladt ubrugt, hvad hver v
 | Hypervisorer, der kunne tømmes | 20 % eller mindre af dens vCPU'er og hukommelse er allokeret, alt på den passer på de andre værter i dens zone og aggregater, og zonen kunne stadig miste en vært bagefter | Hele værten | `openstack hypervisor list --long` |
 | Instanser slukket i lang tid | Slukket i 30 dage | Deres vCPU'er, hukommelse og lokale disk | `openstack server list --all-projects --status SHUTOFF --long` |
 | Volumener tilsluttet intet | Ledig i 30 dage, tilsluttet intet og ikke en af Cinders egne `image-<id>`-volumener, som kommandoen også lister | Deres lagerplads | `openstack volume list --all-projects --status available --long` |
-| Gamle volumen-snapshots | Lavet for 90 dage siden. Kun probe | Deres lagerplads | `openstack volume snapshot list --all-projects --long` |
-| Images, intet blev startet fra | Private eller delte, 30 dage gamle, ikke beskyttede, og ingen instans eller volumen kom fra dem. Kun probe | Deres lagerplads | `openstack image list --long` |
+| Gamle volumen-snapshots | Lavet for 90 dage siden. Kun sonde | Deres lagerplads | `openstack volume snapshot list --all-projects --long` |
+| Images, intet blev startet fra | Private eller delte, 30 dage gamle, ikke beskyttede, og ingen instans eller volumen kom fra dem. Kun sonde | Deres lagerplads | `openstack image list --long` |
 | Flydende IP'er, intet bruger | Utilknyttet i 7 dage | En adresse | `openstack floating ip list --status DOWN --long` |
 
-Intet i brug nævnes nogensinde. Hvor længe noget har været sådan, kommer fra cloudens eget ur, hvor en probe rapporterer et. Gennem en agent er det, hvor længe OneUptime har set det sådan, så den dag, du forbinder en cloud, er intet gammelt endnu. En regel, der ikke kan være sikker, siger det i stedet for at gætte: agenten kan ikke sige, hvilket image en instans blev startet fra, så et image i brug ville se ubrugt ud, og den kan ikke liste snapshots, så de to regler venter på en probe. En vært nævnes ud fra det, der er allokeret, frem for hvor travl den er, den nævnes aldrig i en zone med en tabt eller deaktiveret vært, og værter tages tomste først, så alt, der nævnes, kan gøres. Den kan ikke se traits eller andet, en instans kræver af en vært.
+Intet i brug nævnes nogensinde. Hvor længe noget har været sådan, kommer fra cloudens eget ur, hvor en sonde rapporterer et. Gennem en agent er det, hvor længe OneUptime har set det sådan, så den dag, du forbinder en cloud, er intet gammelt endnu. En regel, der ikke kan være sikker, siger det i stedet for at gætte: agenten kan ikke sige, hvilket image en instans blev startet fra, så et image i brug ville se ubrugt ud, og den kan ikke liste snapshots, så de to regler venter på en sonde. En vært nævnes ud fra det, der er allokeret, frem for hvor travl den er, den nævnes aldrig i en zone med en tabt eller deaktiveret vært, og værter tages tomste først, så alt, der nævnes, kan gøres. Den kan ikke se traits eller andet, en instans kræver af en vært.
 
 ### Ved hver størrelse
 
@@ -740,7 +752,7 @@ En dels sprængradius er det, den tager med sig, efter antal og efter projekt:
 
 En dels side viser den. En advarsel eller hændelse på delen siger den i sin beskrivelse, såsom "3 instanser i 2 projekter", med deres navne.
 
-Exporteren siger ikke, hvilket netværk en instans er på, eller hvilken pulje en volumen ligger i, så ingen af dem tegnes for en cloud, agenten indsamler. Kortet siger det, og en lagerpuljes sprængradius siger, at den ikke kan se det, frem for at svare ingen. En [probe](/docs/telemetry/openstack-agentless) siger begge dele. Kortet forbinder så en volumen med dens pulje, når Cinder behandler dens legitimation som admin, og en puljes sprængradius tæller dens volumener og de instanser, de er tilsluttet. Det forbinder også en instans med hvert netværk, den har en adresse på. Nova navngiver de netværk kun ved navn, og Neutron tillader to med ét navn, så kortet leder efter et i instansens projekt, derefter et delt med det, derefter ethvert med det navn, og tegner ingen forbindelse, når to er lige sandsynlige. Det, der stadig er ukendt, står i kortets meddelelse.
+Exporteren siger ikke, hvilket netværk en instans er på, eller hvilken pulje en volumen ligger i, så ingen af dem tegnes for en cloud, agenten indsamler. Kortet siger det, og en lagerpuljes sprængradius siger, at den ikke kan se det, frem for at svare ingen. En [sonde](/docs/telemetry/openstack-agentless) siger begge dele. Kortet forbinder så en volumen med dens pulje, når Cinder behandler dens legitimation som admin, og en puljes sprængradius tæller dens volumener og de instanser, de er tilsluttet. Det forbinder også en instans med hvert netværk, den har en adresse på. Nova navngiver de netværk kun ved navn, og Neutron tillader to med ét navn, så kortet leder efter et i instansens projekt, derefter et delt med det, derefter ethvert med det navn, og tegner ingen forbindelse, når to er lige sandsynlige. Det, der stadig er ukendt, står i kortets meddelelse.
 
 ## Statussider og besked til projekter
 
@@ -823,7 +835,7 @@ Det, hver kilde siger om en pulje, afgør, hvordan den linker:
 
 | Kilde | Hvad den siger | Hvad der sker |
 | --- | --- | --- |
-| En [probe](/docs/telemetry/openstack-agentless) på niveauet Fuld visning | Cinders RBD-driver nævner Ceph-klyngens fsid og pulje i `location_info` | Den linker af sig selv, når én [Ceph-klynge](/docs/telemetry/ceph) her rapporterer den fsid. En Ceph-klynge rapporterer den kun med `ceph.cluster.fsid` sat i sin agents konfiguration |
+| En [sonde](/docs/telemetry/openstack-agentless) på niveauet Fuld visning | Cinders RBD-driver nævner Ceph-klyngens fsid og pulje i `location_info` | Den linker af sig selv, når én [Ceph-klynge](/docs/telemetry/ceph) her rapporterer den fsid. En Ceph-klynge rapporterer den kun med `ceph.cluster.fsid` sat i sin agents konfiguration |
 | Agentens exporter | Puljens navn, dens backends navn og dens leverandør, som lyder `Open Source` for både LVM og RBD | Intet siger, at den er på Ceph. En Ceph-pulje med samme navn i præcis én klynge tilbydes, så nogen kan bekræfte det én gang på pulje-siden, medmindre en anden Cinder-pulje også har det navn. Uden et sådant match kan de vælge en klynge eller sige, at den ikke er på Ceph |
 
 Når den er linket, siger pulje-siden, hvordan dens klynge ser ud, og `HEALTH_WARN` eller `HEALTH_ERR` vises i cloudens **Kræver opmærksomhed**. Et forslag, ingen bekræftede, rejser intet. Et svar, nogen gav, kan ændres på pulje-siden. Kun legitimationen med Fuld visning kan overhovedet se puljer: se [Vælg, hvor meget agenten ser](#vælg-hvor-meget-agenten-ser).
@@ -838,7 +850,7 @@ En cloud med Heat får **Stacks** under **Orkestrering**, og en med Magnum får 
 
 Exporteren siger mindre om disse tjenester, end en læsning af deres API'er gør, og ingen af tjenesterne viser andre end en admin hele clouden. Så hver side siger, hvad din clouds collector ikke kan se.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Alt mindre |
 | --- | --- | --- | --- |
 | Hvert projekts stacks og deres status | Ja | Ja | Højst sit eget projekts, uden projekt på dem, og ingen fejl siger det |
 | Hvis en stack er | Ja | Ja | Nej |
@@ -852,9 +864,9 @@ Exporteren siger mindre om disse tjenester, end en læsning af deres API'er gør
 To fejl læses forskelligt, og begge er det, en rigtig cloud gør:
 
 - **En stoppet `heat-engine`** læses som **Orchestration API Down**, på begge collectorer. Heats API beder en engine om sine lister, så når ingen er tilbage, kan den ikke besvare dem, efter et minuts ventetid på en RPC-timeout. En stack, en engine efterlod i gang, kan forblive i gang, efter engine'en kommer tilbage, og læses **Stack Stuck In Progress**, når to timer er gået.
-- **En stoppet `magnum-conductor`** vises ingen steder på en cloud, agenten indsamler, fordi Magnums API bliver ved med at svare uden en, og exporteren ikke læser conductors. Dens klynger holder simpelthen op med at bevæge sig. En probe med en legitimation med Fuld visning læser dem, hvilket er den eneste måde at se dette på, eller kør `openstack coe service list`.
+- **En stoppet `magnum-conductor`** vises ingen steder på en cloud, agenten indsamler, fordi Magnums API bliver ved med at svare uden en, og exporteren ikke læser conductors. Dens klynger holder simpelthen op med at bevæge sig. En sonde med en legitimation med Fuld visning læser dem, hvilket er den eneste måde at se dette på, eller kør `openstack coe service list`.
 
-Hvilke instanser og volumener en stack ejer, ligger i endnu en læsning af den stack, som agentens exporter ikke foretager. På en cloud, en probe indsamler, lister en stacks side dem, og en instans' eller en volumens side og advarsler nævner stacken. En legitimation med Fuld visning får svar om hvert projekts stacks. Alt mindre får et andet projekts afvist, og en stacks side siger, når intet har læst den. På en cloud, agenten indsamler, kør `openstack stack resource list`.
+Hvilke instanser og volumener en stack ejer, ligger i endnu en læsning af den stack, som agentens exporter ikke foretager. På en cloud, en sonde indsamler, lister en stacks side dem, og en instans' eller en volumens side og advarsler nævner stacken. En legitimation med Fuld visning får svar om hvert projekts stacks. Alt mindre får et andet projekts afvist, og en stacks side siger, når intet har læst den. På en cloud, agenten indsamler, kør `openstack stack resource list`.
 
 ### En klynge med Kubernetes-agenten på
 
@@ -876,7 +888,7 @@ Hvis en tjeneste forlader Keystones katalog, forsvinder dens rækker omkring 15 
 
 Hvis din cloud kører Manila, får en cloud **Shares** under **Lagerplads** af sig selv, og en, der ikke gør, viser intet spor af det. Hver share har sin status i Manilas eget ord, hvad den har plads til, sin protokol og hvis den er, og en side for sig. En share i en fejltilstand når **Kræver opmærksomhed** ved navn, og det gør også en, der stadig er undervejs efter en time: Manila har ingen egen timeout for en langsom backend, så en, der hang, læses som en, der er langsom, indtil da. En share under migrering eller sikkerhedskopiering lades i fred, fordi de varer, så længe dens data tager at kopiere.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Alt mindre |
 | --- | --- | --- | --- |
 | Hvert projekts shares og deres status | Ja | Ja | Højst sit eget projekts, og overvågningsrollen ingen, og ingen fejl siger det |
 | Hvilken backend der rummer en share, og om dens adgangsregler er i kraft | Nej. Kør `openstack share show` | Ja | Nej |
@@ -884,7 +896,7 @@ Hvis din cloud kører Manila, får en cloud **Shares** under **Lagerplads** af s
 | Hvor meget af en share der er brugt | Nej: kun dens backend ved det | Nej | Nej |
 | `manila-share`, `manila-scheduler` og `manila-data` på **Tjenester** | Nej. Kør `openstack share service list` | Ja | Nej |
 
-Manilas API bliver ved med at svare uden sine andre tjenester, så på en cloud, agenten indsamler, vises en stoppet `manila-share` ingen steder: dens shares holder simpelthen op med at ændre sig, og **Share Stuck** er det, der til sidst siger det. En probe med en legitimation med Fuld visning læser dem, og **Manila Service Down** siger det så. Manila siger `stopped` for en tjeneste, der lukkede rent ned, og `down` kun for en, der døde, når dens heartbeat er blevet gammel.
+Manilas API bliver ved med at svare uden sine andre tjenester, så på en cloud, agenten indsamler, vises en stoppet `manila-share` ingen steder: dens shares holder simpelthen op med at ændre sig, og **Share Stuck** er det, der til sidst siger det. En sonde med en legitimation med Fuld visning læser dem, og **Manila Service Down** siger det så. Manila siger `stopped` for en tjeneste, der lukkede rent ned, og `down` kun for en, der døde, når dens heartbeat er blevet gammel.
 
 En cloud uden Manila koster intet for den: exporteren svarer med intet, og det giver ingen række. Hvis Manila forlader Keystones katalog, forsvinder dens rækker omkring 15 minutter efter, det begynder, som [Heats og Magnums gør](#heat-og-magnum).
 
@@ -898,8 +910,8 @@ En load balancer i `ERROR`, en der sidder fast i `PENDING_UPDATE` eller `PENDING
 | --- | --- | --- |
 | Hvert projekts load balancere og puljer, med begge statusser | Ja | Højst sit eget projekts, og overvågningsrollen ingen |
 | Amphorae, deres rolle, deres instans og deres certifikat | Ja | Nej: Octavia lader kun en admin liste dem |
-| Lyttere og medlemmer | Nej: exporteren har ingen serier for dem. En [probe](/docs/telemetry/openstack-agentless) læser dem | En probe: sit eget projekts |
-| Trafik: forbindelser, bytes, forespørgselsfejl | Nej: exporteren har ingen `stats_*`-serier, og Octavias API er det eneste sted, der siger det. En probe læser det og viser raten mellem to aflæsninger i et diagram | En probe: sit eget projekts |
+| Lyttere og medlemmer | Nej: exporteren har ingen serier for dem. En [sonde](/docs/telemetry/openstack-agentless) læser dem | En sonde: sit eget projekts |
+| Trafik: forbindelser, bytes, forespørgselsfejl | Nej: exporteren har ingen `stats_*`-serier, og Octavias API er det eneste sted, der siger det. En sonde læser det og viser raten mellem to aflæsninger i et diagram | En sonde: sit eget projekts |
 | Octavias egne workers på **Tjenester** | Nej: intet, agenten læser, lister dem | Nej |
 
 En pulje, hvis medlemmer alle fejler deres helbredstjek, er `ERROR` i driftsstatus, mens den og dens load balancer forbliver `ACTIVE` i provisionering, optaget, så en side, der kun læste provisionering, ville ikke vise noget galt. En load balancer i provisionering `ERROR` viser drift `OFFLINE`. OVN-udbyderen rapporterer 0 for hver trafiktæller, hvilket ikke er en fejl.
@@ -912,7 +924,7 @@ En cloud, der kører Designate, får **DNS-zoner** under **Netværk** af sig sel
 
 En zone i `ERROR` når **Kræver opmærksomhed** ved navn, og det gør også en, der er `PENDING` efter en halv time. Designates worker giver op af sig selv længe før det, så det, der forbliver `PENDING`, har intet, der arbejder på det. En zones egne `SOA` og `NS` læses `ERROR` sammen med den, så det siges én gang, af zonen.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Alt mindre |
 | --- | --- | --- | --- |
 | Hvert projekts zoner og deres status | Ja | Ja | Intet: se nedenfor |
 | Recordsets, der ikke er `ACTIVE` | Ja | Ja, af op til 50 zoner pr. indsamling | Nej |
@@ -922,7 +934,7 @@ En zone i `ERROR` når **Kræver opmærksomhed** ved navn, og det gør også en,
 
 To ting læses anderledes end hver anden tjeneste her, begge optaget:
 
-- **En stoppet Designate API siger slet intet.** Exporteren læser dens versioner først, får intet svar og svarer en tom `200`, præcis som for en cloud uden Designate. Så intet fra exporteren kan skelne de to, og OneUptime påstår ikke at kunne. En cloud, der havde Designate, læses som gået stille efter 20 minutter, på **Tjenester** og i **Kræver opmærksomhed**. Dens rækker forsvinder efter to uger af det og kommer tilbage, hvis den gør. Ingen advarsel kan sige dette på en cloud, agenten indsamler. En probe læser selv Keystones katalog, så **DNS API Down** kan.
+- **En stoppet Designate API siger slet intet.** Exporteren læser dens versioner først, får intet svar og svarer en tom `200`, præcis som for en cloud uden Designate. Så intet fra exporteren kan skelne de to, og OneUptime påstår ikke at kunne. En cloud, der havde Designate, læses som gået stille efter 20 minutter, på **Tjenester** og i **Kræver opmærksomhed**. Dens rækker forsvinder efter to uger af det og kommer tilbage, hvis den gør. Ingen advarsel kan sige dette på en cloud, agenten indsamler. En sonde læser selv Keystones katalog, så **DNS API Down** kan.
 - **`openstack_designate_up` der læses 0 betyder en afvisning.** Exporteren beder om hvert projekts zoner, hvilket kun en admin må. Så en legitimation, der aldrig har læst dem, får det at vide frem for, at Designate er nede, og tilbydes ikke Designates advarsler.
 
 En stoppet `designate-worker` lader Designates API svare og dens egen liste læses `UP` et stykke tid, fordi den går efter en heartbeat. Ændringer accepteres og udføres ikke, og **DNS Zone Stuck Pending** er det, der siger det.
@@ -931,14 +943,14 @@ En stoppet `designate-worker` lader Designates API svare og dens egen liste læs
 
 En cloud, der kører Trove, får **Databaser** af sig selv, og en, der ikke gør, viser intet spor af det. Hver database har sin status i Troves eget ord, hvad den kører, sin volumen og hvis den er, og en side for sig. En i en fejltilstand når **Kræver opmærksomhed** ved navn, og det gør også en, der stadig er undervejs efter en time, eller en over 85 % af sin volumen.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Alt mindre |
 | --- | --- | --- | --- |
 | Hvert projekts databaser og deres status | Ja | Ja | Slet intet: se nedenfor |
 | Hvor fuld en kørende databases volumen er | Ja | Ja | Nej |
 | Hvorfor en database fejlede, og hvad den lavede | Nej. Kør `openstack database instance show` | Ja | Nej |
 | `trove-taskmanager` og `trove-conductor` | Nej: Trove har ingen liste over dem | Nej | Nej |
 
-Exporteren læser Troves mgmt-API, som kun en admin må. Trove afviser alt mindre, og exporteren læser en afvisning på samme måde som en stoppet Trove: `openstack_trove_up` læses 0, og intet andet siges. Så en legitimation, der aldrig én gang har læst Trove, får det at vide frem for, at Trove er nede, og tilbydes ikke Troves advarsler. En probe læser den samme liste og skelner de to: Trove svarede, så dens API læses som oppe, og forbindelsestesten siger, at den blev afvist. Når den først har læst Trove, læses et 0 som nede, hvilket også er, hvad en legitimation, der siden har mistet sin adgang, læses som.
+Exporteren læser Troves mgmt-API, som kun en admin må. Trove afviser alt mindre, og exporteren læser en afvisning på samme måde som en stoppet Trove: `openstack_trove_up` læses 0, og intet andet siges. Så en legitimation, der aldrig én gang har læst Trove, får det at vide frem for, at Trove er nede, og tilbydes ikke Troves advarsler. En sonde læser den samme liste og skelner de to: Trove svarede, så dens API læses som oppe, og forbindelsestesten siger, at den blev afvist. Når den først har læst Trove, læses et 0 som nede, hvilket også er, hvad en legitimation, der siden har mistet sin adgang, læses som.
 
 En stoppet `trove-taskmanager` vises ingen steder, fordi Troves lister svarer uden den, og den har ingen liste over workers: det, den arbejdede på, holder simpelthen op med at bevæge sig, og **Database Instance Stuck** er det, der siger det. Trove giver op på en gæst af sig selv længe før den time.
 
@@ -946,16 +958,16 @@ Intet er optaget om en database, der nåede `ACTIVE`, fordi Nova afviste gæsten
 
 ## Gnocchi
 
-En cloud, der kører Gnocchi, får dens API på **Tjenester** af sig selv, og en, der ikke gør, viser intet spor af det. Gnocchi har ingen dele, nogen åbner én ad gangen, så det, den siger, står på det API's egen side: hvor mange målinger og metrikker der venter, og hvor mange processorer den har.
+En cloud, der kører Gnocchi, får dens API på **Tjenester** af sig selv, og en, der ikke gør, viser intet spor af det. Gnocchi har ingen dele, nogen åbner én ad gangen, så det, den siger, står på det API's egen side: hvor mange metrikker og metrikker der venter, og hvor mange processorer den har.
 
 Ingen processorer når **Kræver opmærksomhed**, og det gør også en bagstand over 10.000 målinger. Gnocchis API bliver ved med at svare og tage imod målinger med `gnocchi-metricd` stoppet, optaget, så dens processorer er det eneste sted, der viser det. Intet går tabt, så længe det varer, men intet nyere kan læses.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Alt mindre |
 | --- | --- | --- | --- |
 | Om dens API svarer | Ja | Ja | Intet: se nedenfor |
-| Hvor mange målinger og metrikker der venter, og hvor mange processorer den har | Ja | Ja | Nej |
+| Hvor mange metrikker og metrikker der venter, og hvor mange processorer den har | Ja | Ja | Nej |
 
-Exporteren læser Gnocchis status, som kun en admin må. Gnocchi afviser alt mindre, og exporteren læser en afvisning på samme måde som en stoppet Gnocchi: `openstack_gnocchi_up` læses 0. Så en legitimation, der aldrig én gang har læst Gnocchi, får det at vide frem for, at Gnocchi er nede, og tilbydes ikke dens advarsler. En probe skelner de to: Gnocchi svarede, så dens API læses oppe, og forbindelsestesten siger, at den blev afvist.
+Exporteren læser Gnocchis status, som kun en admin må. Gnocchi afviser alt mindre, og exporteren læser en afvisning på samme måde som en stoppet Gnocchi: `openstack_gnocchi_up` læses 0. Så en legitimation, der aldrig én gang har læst Gnocchi, får det at vide frem for, at Gnocchi er nede, og tilbydes ikke dens advarsler. En sonde skelner de to: Gnocchi svarede, så dens API læses oppe, og forbindelsestesten siger, at den blev afvist.
 
 **Gnocchi Backlog Growing** læser en linje gennem de seneste to timer. En travl clouds bagstand læses aldrig 0, så en stor, der falder, er i orden, og en, der ikke falder, er det, den siger. Vores testclouds nåede kun nogensinde en bagstand på 10 målinger, så dens linje er kun tjekket på opdigtede tal.
 
@@ -963,28 +975,28 @@ Exporteren læser Gnocchis status, som kun en admin må. Gnocchi afviser alt min
 
 En cloud, der kører Swift, får **Objektlager** under **Lagerplads** af sig selv, og en, der ikke gør, viser intet spor af det. Den lister legitimationens eget projekts containere, hvor meget hver rummer og hvor mange objekter, og hver har en side for sig.
 
-| Hvad | Agent, Fuld visning | Probe, Fuld visning | Probe, med `ResellerAdmin` | Alt mindre |
+| Hvad | Agent, Fuld visning | Sonde, Fuld visning | Sonde, med `ResellerAdmin` | Alt mindre |
 | --- | --- | --- | --- | --- |
 | Denne legitimations eget projekts containere, og hvor meget hver rummer | Ja, uden projekt | Ja | Ja | Intet: se nedenfor |
 | Om dens proxy svarer | Ja | Ja | Ja | Nej |
 | Et andet projekts containere | Nej | Nej | Ja, op til 200 projekter pr. indsamling | Nej |
 | En stoppet objekt-, container- eller kontoserver | Nej | Nej | Nej | Nej |
 
-Swift holder hvert projekts konto fra alle andre projekters legitimationer, optaget, så uden `ResellerAdmin` er denne liste aldrig hele cloudens. Exporteren beder kun om sin egen konto i begge tilfælde. En probe, hvis legitimation har den rolle, læser hvert projekts på skift, én læsning pr. konto, og siger, hvis hver container er.
+Swift holder hvert projekts konto fra alle andre projekters legitimationer, optaget, så uden `ResellerAdmin` er denne liste aldrig hele cloudens. Exporteren beder kun om sin egen konto i begge tilfælde. En sonde, hvis legitimation har den rolle, læser hvert projekts på skift, én læsning pr. konto, og siger, hvis hver container er.
 
-En legitimation, Swift afviser, læser `openstack_object_store_up` 0, ligesom en stoppet proxy gør. Så en legitimation, der aldrig én gang har læst Swift, får det at vide frem for, at Swift er nede, og tilbydes ikke dens advarsler. En probe skelner de to: Swift svarede, så dens API læses oppe, og forbindelsestesten siger, at den blev afvist. En applikationslegitimation med adgangsregler kræver også `include_service_catalog = True` i `proxy-server.conf`.
+En legitimation, Swift afviser, læser `openstack_object_store_up` 0, ligesom en stoppet proxy gør. Så en legitimation, der aldrig én gang har læst Swift, får det at vide frem for, at Swift er nede, og tilbydes ikke dens advarsler. En sonde skelner de to: Swift svarede, så dens API læses oppe, og forbindelsestesten siger, at den blev afvist. En applikationslegitimation med adgangsregler kræver også `include_service_catalog = True` i `proxy-server.conf`.
 
 En stoppet objektserver ændrer intet, exporteren siger, optaget: Swifts lister kommer fra dens konto- og containerservere, og dens proxy bliver ved med at svare. Kun det, hver lagerserver siger gennem sin egen `/recon`, siger det, og den står ikke i Keystones katalog.
 
-Så en probe læser den, hvor du navngiver dem: under **Hvad den læser ud over standarden** i kortet **Dataindsamling** lister du hver lagerservers `/recon`-port som `host:port`. Det tager 5 kald pr. server ved hver indsamling, og ingen legitimation går til dem. Du får så **Swift Storage Server Not Answering**, **Swift Rings Differ** og **Swift Replication Stale**, og hvad de summer til, på Swifts egen side. En optagelse havde kun én server at læse, så ringe, der er forskellige, er kun tjekket på opdigtede tal. Det er forældet replikering også, som på en testcloud er færdig hvert par minutter.
+Så en sonde læser den, hvor du navngiver dem: under **Hvad den læser ud over standarden** i kortet **Dataindsamling** lister du hver lagerservers `/recon`-port som `host:port`. Det tager 5 kald pr. server ved hver indsamling, og ingen legitimation går til dem. Du får så **Swift Storage Server Not Answering**, **Swift Rings Differ** og **Swift Replication Stale**, og hvad de summer til, på Swifts egen side. En optagelse havde kun én server at læse, så ringe, der er forskellige, er kun tjekket på opdigtede tal. Det er forældet replikering også, som på en testcloud er færdig hvert par minutter.
 
 **Object Container Growth Forecast** læser en linje gennem den seneste uge for hver container og ser en uge frem. Swift siger intet her om, hvor meget plads en cloud har, så dens grænse på 1 TiB er en at høre om frem for en, noget går i stykker ved. Ændr den, så den passer til din cloud. Ingen testcloud rummer en uges vækst, så den er kun tjekket på opdigtede tal.
 
 ## Barbican
 
-Exporteren har ingen læser til Barbican: at bede den om `key-manager` er en `400`, optaget. Så en cloud, agenten indsamler, viser intet spor af den, uanset om den kører den eller ej, og kun en [probe](/docs/telemetry/openstack-agentless) siger noget.
+Exporteren har ingen læser til Barbican: at bede den om `key-manager` er en `400`, optaget. Så en cloud, agenten indsamler, viser intet spor af den, uanset om den kører den eller ej, og kun en [sonde](/docs/telemetry/openstack-agentless) siger noget.
 
-En probe læser Barbican, hvor Keystones katalog nævner den, og sætter den på **Tjenester**: om dens API svarer, og hvor mange hemmeligheder, ordrer og containere denne legitimations eget projekt rummer. Barbican svarer om ét projekt ad gangen, også en admin, så de er aldrig cloudens. OneUptime læser ingen hemmelighed: en liste siger kun, at en findes, og den beder om den ene række, der skal til for at få totalen.
+En sonde læser Barbican, hvor Keystones katalog nævner den, og sætter den på **Tjenester**: om dens API svarer, og hvor mange hemmeligheder, ordrer og containere denne legitimations eget projekt rummer. Barbican svarer om ét projekt ad gangen, også en admin, så de er aldrig cloudens. OneUptime læser ingen hemmelighed: en liste siger kun, at en findes, og den beder om den ene række, der skal til for at få totalen.
 
 Barbican afviser en almindelig reader, og det læses som det, det er: dens API svarede, så den læses som oppe, og tallene siger intet.
 
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Uden argument kigger scriptet på maskinen og spørger, hvis det ikke kan se det. Det spørger efter din OneUptime-URL, indlæsningsnøglen, cloudens navn, som skal være det navn, clouden har i OneUptime, og den region, denne maskine betjener. Hvert svar virker også som en miljøvariabel, så en kørsel på tværs af en flåde spørger ikke om noget: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. At køre det igen er opgraderingen og beholder hvert svar.
+Uden argument kigger scriptet på maskinen og spørger, hvis det ikke kan se det. Det spørger efter din OneUptime-URL, indtagelsesnøglen, cloudens navn, som skal være det navn, clouden har i OneUptime, og den region, denne maskine betjener. Hvert svar virker også som en miljøvariabel, så en kørsel på tværs af en flåde spørger ikke om noget: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. At køre det igen er opgraderingen og beholder hvert svar.
 
 | Variabel | Hvad den er til |
 | --- | --- |
@@ -1025,6 +1037,7 @@ Uden argument kigger scriptet på maskinen og spørger, hvis det ikke kan se det
 | `OPENSTACK_LOGS_DIRECTORY` | Hvor Kolla-Ansibles logs er, hvis ikke i dens sædvanlige Docker-volumen |
 | `OPENSTACK_LOGS_TIMEZONE` | Den zone, oslo.log skriver sine tider i. Er som standard `UTC` |
 | `OPENSTACK_LOGS_UNITS` | Journalens units, der skal læses, i firkantede parenteser. Er som standard hver OpenStack-tjenestes |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | Collectorens containernavn, med Docker. Er som standard `oneuptime-openstack-logs`. Når du kører scriptet igen, beholdes det |
 
 Filprofilen læser OpenStacks tjenester ved navn, så RabbitMQ, MariaDB, HAProxy og libvirt i den samme mappe lades i fred. En collector genstartet senere fortsætter fra den linje, den var nået til.
 
@@ -1069,7 +1082,7 @@ En cloud skriver en hel masse, ingen læser. Første gang et projekts OpenStack-
 | **OpenStack: health checks** | En load balancer, der spørger hvert API om `/` eller `/healthcheck`: en linje hvert par sekunder, pr. API, pr. controller | Ved ét tjek hvert 2. sekund 43.200 linjer om dagen for hvert API på hver controller. Ved de 220 til 490 bytes, de linjer var på vores testclouds, er det 10 til 21 MB om dagen. Dette er regnestykke ud fra en linjes størrelse: vores testclouds har ingen load balancer | Intet, et menneske læser. Den samme linje fra et menneske ser ens ud |
 | **OpenStack: routine notifications** | `metrics.update` og hver `*.exists` og `*.usage`. Se [Livscyklushændelser](#livscyklushændelser) | Ikke målt: vores optagelser er for korte til at rumme mange. Det vokser med antallet af instanser | Intet, der siger, at noget ændrede sig. Slå dette fra for at beholde hver notifikation |
 
-Disse filtre matcher kun det, OneUptime læste fra en clouds logs, så intet andet i et projekt berøres.
+Disse filtre matcher kun det, OneUptime læste fra en clouds logs, så intet andet i et projekt berøres. Sådan som OneUptime lavede dem, beholder de hver linje, [sikkerhedshændelser](/docs/telemetry/security-events) læser: et login, et angreb i en forespørgsel, en auditpost. Ændrer du et af dem, kasserer det alt, hvad det matcher, ligesom dine egne filtre.
 
 ### Hemmeligheder i logs
 
@@ -1116,9 +1129,9 @@ Lad `notify_on_state_change` være, som den er. Den tilføjer kun `instance.upda
 
 ### Uden notifikationer
 
-En cloud, hvis konfiguration ikke er din at ændre, kan stadig få fejlede handlinger. En [probe](/docs/telemetry/openstack-agentless) læser `os-instance-actions` for de instanser, der ændrede sig siden sidste kig, og siger hver ting som den notifikation, Nova ville have sendt, med den årsag, Nova angiver. Det koster ét kald pr. instans, der ændrede sig, højst nogle få pr. indsamling, og en stille cloud ingen overhovedet. Den forholder sig stille, når en clouds egne notifikationer ankommer, så intet siges to gange.
+En cloud, hvis konfiguration ikke er din at ændre, kan stadig få fejlede handlinger. En [sonde](/docs/telemetry/openstack-agentless) læser `os-instance-actions` for de instanser, der ændrede sig siden sidste kig, og siger hver ting som den notifikation, Nova ville have sendt, med den årsag, Nova angiver. Det koster ét kald pr. instans, der ændrede sig, højst nogle få pr. indsamling, og en stille cloud ingen overhovedet. Den forholder sig stille, når en clouds egne notifikationer ankommer, så intet siges to gange.
 
-Nova gemmer disse kun pr. instans, og uden en registrering, der ændrede sig, tager intet dem op. En fejlet volumentilslutning kan lade sin instans være, som den var, så en probe kan ikke se den. Notifikationer kan.
+Nova gemmer disse kun pr. instans, og uden en registrering, der ændrede sig, tager intet dem op. En fejlet volumentilslutning kan lade sin instans være, som den var, så en sonde kan ikke se den. Notifikationer kan.
 
 Nova kan også afskrive en build uden noget på dens handling: på vores testclouds lod en build, der fejlede på sin compute-vært, handlingen se fin ud og årsagen stå i instansens fault. Så den nyeste handling for en instans i `ERROR` tæller som fejlet, med den fault som årsag.
 
@@ -1428,7 +1441,7 @@ Dette blev kørt på DevStack på 2026.2, fra en rigtig start til en kørende On
 
 ## Tjek clouden udefra
 
-Hver tjeneste kan rapportere sund, mens ingen kan starte en instans, så den sandeste test er at gøre det, brugerne gør, derfra hvor de er. En probe gør det udefra clouden, fordi et tjek inde i en cloud, der er gået ned, siger intet. Kør disse på [en probe af din egen](/docs/probe/custom-probe), et sted der når cloudens offentlige endpoints, som dine brugere gør. På OneUptime Cloud modtager delte prober aldrig OpenStack-legitimationer.
+Hver tjeneste kan rapportere sund, mens ingen kan starte en instans, så den sandeste test er at gøre det, brugerne gør, derfra hvor de er. En sonde gør det udefra clouden, fordi et tjek inde i en cloud, der er gået ned, siger intet. Kør disse på [en sonde af din egen](/docs/probe/custom-probe), et sted der når cloudens offentlige endpoints, som dine brugere gør. På OneUptime Cloud modtager delte sonder aldrig OpenStack-legitimationer.
 
 Begge er på cloudens side **Tjek**. [OpenStack-monitorens skabeloner](/docs/monitor/openstack-monitor#tjek-udefra) omsætter det, de finder, til hændelser.
 
@@ -1436,7 +1449,7 @@ Begge er på cloudens side **Tjek**. [OpenStack-monitorens skabeloner](/docs/mon
 
 Hvert minut som standard og skrivebeskyttet. Keystone udsteder et token, hver tjeneste i kataloget besvarer en autentificeret læsning af én række, og hvert endpoints certifikat læses for, hvornår det udløber. Det, kataloget nævner, er det, der spørges om, så der er ingen liste at vedligeholde.
 
-En cloud, en probe allerede indsamler, kræver ét klik: **Slå API-kontroller til** bruger den samme probe, adresse og legitimation. En cloud, agenten indsamler, har intet af det på en probe, så den spørger efter dem. Enhver legitimation, der kan logge ind, duer, fordi en tjeneste, der afviser den, stadig har svaret.
+En cloud, en sonde allerede indsamler, kræver ét klik: **Slå API-kontroller til** bruger den samme sonde, adresse og legitimation. En cloud, agenten indsamler, har intet af det på en sonde, så den spørger efter dem. Enhver legitimation, der kan logge ind, duer, fordi en tjeneste, der afviser den, stadig har svaret.
 
 Det koster ét login og én lille læsning pr. tjeneste pr. region, hvert minut, uden gentagne forsøg. En legitimation, Keystone afviser, spørges igen senere frem for hvert minut, fordi det er gentagelser, der låser en konto.
 
@@ -1519,16 +1532,18 @@ En applikationslegitimation er bedre end en adgangskode her, fordi den ikke kan 
 
 #### Spor en langsom start
 
-Gem din [OSProfiler](#spor-forespørgsler-gennem-kontrolplanet)-nøgle på siden **Tjek**, og hvert trins skrivninger signeres, hvert trin sit eget spor, så en langsom start har et spor med starten og intet andet. Ventetiderne signeres ikke, fordi en signeret forespørgsel gør mere arbejde i hver tjeneste, den krydser. Nøglen er krypteret og kun til skrivning, som legitimationen: den går til denne probe og ind i hver signatur og kommer ikke tilbage fra nogen steder.
+Gem din [OSProfiler](#spor-forespørgsler-gennem-kontrolplanet)-nøgle på siden **Tjek**, og hvert trins skrivninger signeres, hvert trin sit eget spor, så en langsom start har et spor med starten og intet andet. Ventetiderne signeres ikke, fordi en signeret forespørgsel gør mere arbejde i hver tjeneste, den krydser. Nøglen er krypteret og kun til skrivning, som legitimationen: den går til denne sonde og ind i hver signatur og kommer ikke tilbage fra nogen steder.
 
 #### Slå det fra
 
-Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver proben ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet. At slette clouden i OneUptime glemmer dem med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
+Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver sonden ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet. At slette clouden i OneUptime glemmer dem med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
+
+At arkivere clouden slår intet af dette fra. En arkiveret cloud er kun skjult i listerne: den indsamles stadig, og dens API-tjek og livscyklustjekket bliver ved med at køre. Slå et tjek fra for at stoppe det.
 
 ## AI-agent
 
@@ -1639,9 +1654,23 @@ Cloudens side **AI-agent** tilbyder en runbook for hver af disse, som du kan til
 | RabbitMQ-partition | I hånden, på maskinerne: RabbitMQ er under OpenStack, og ingen kommando, OneUptime AI har, når den |
 | Galera mistede quorum | I hånden, på maskinerne, fra noden med den højeste `wsrep_last_committed` |
 
-### Rettelser fra en workflow
+### Rettelser fra en arbejdsgang
 
-En workflow kan starte fra en OpenStack-advarsel og foreslå en rettelse: trinnet **Propose an OpenStack fix** tager advarslen eller hændelsen og kommandoen. Det går gennem den samme policy, det samme skriveomfang og den samme læsning af, hvad en ændring rører, som en rettelse OneUptime AI foreslår, det kræver ingen AI-model, og en person godkender det på advarslen. En workflow kan ikke selv foretage ændringen eller godkende det, den foreslår, uanset cloudens rettelsestilstand. Skabelonen **Propose taking a failing OpenStack compute service out of scheduling** er et sted at begynde.
+En arbejdsgang kan starte fra en OpenStack-advarsel og foreslå en rettelse: trinnet **Foreslå en OpenStack-rettelse** tager advarslen eller hændelsen og kommandoen. Det går gennem den samme policy, det samme skriveomfang og den samme læsning af, hvad en ændring rører, som en rettelse OneUptime AI foreslår, det kræver ingen AI-model, og en person godkender det på advarslen. En arbejdsgang kan ikke selv foretage ændringen eller godkende det, den foreslår, uanset cloudens rettelsestilstand. Skabelonen **Propose taking a failing OpenStack compute service out of scheduling** er et sted at begynde.
+
+## Overvågning af flere clouds
+
+Én agent læser én cloud. For at overvåge flere fra den samme maskine skal du installere hver i sin egen mappe, med sin egen `.env` og sine egne containernavne, for to containere kan ikke dele et navn:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+Scriptet navngiver agentens containere efter mappen: `oneuptime-openstack-agent-cloud2`, `oneuptime-openstack-exporter-cloud2`, `oneuptime-openstack-quota-exporter-cloud2`, `oneuptime-openstack-database-exporter-cloud2`, `oneuptime-openstack-worker-state-exporter-cloud2` og `oneuptime-openstack-ai-agent-cloud2`. For at vælge dem selv skal du sætte `OPENSTACK_AGENT_CONTAINER_NAME` og de øvrige i tabellen ovenfor, når du kører det. Det gemmer navnene i den agents `.env`, så når du kører scriptet igen for at opgradere agenten, beholdes navnene, og en agent, hvis `container_name` du engang redigerede i `docker-compose.yml`, beholder det navn. Giv hver mappe sit eget navn: Docker Compose navngiver et projekt efter dets mappe alene, så scriptet afviser en mappe, der hedder det samme som en, der allerede kører en agent et andet sted. Med Docker Compose sætter du i stedet navnene i hver agents `.env`.
+
+Navnene gælder med Docker: en installation uden Docker kører ingen container. Collectorerne til logs og spor læser deres egne navne fra `.env` på samme måde: `OPENSTACK_LOGS_CONTAINER_NAME` og `OPENSTACK_TRACES_CONTAINER_NAME`.
+
+Agentens systemd-unit antager `/opt/oneuptime-openstack-agent`: til en anden mappe skal du gemme den under et andet navn, fx `oneuptime-openstack-agent-cloud2.service`, og ændre dens `WorkingDirectory`. Giv mappen til diagnosescriptet med `-d`.
 
 ## Kør som en systemd-tjeneste
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 Agenten rapporterer versionen af sine filer som sin **Agentversion**: den collectorversion, de låser fast, hvor det sidste tal hæves, hver gang filerne ændres på den collector. Når den er ældre end den version, denne OneUptime-udgave låser fast, vises et advarselstegn ved siden af den. Vælg det for at se disse kommandoer.
 
-Collector-imaget er låst fast i `docker-compose.yml`, og dens konfiguration er en fil ved siden af, så at hente alene flytter ikke agenten frem. Kør `install.sh` igen, med `sudo` hvis du installerede uden Docker: det genbruger hver værdi i din eksisterende `.env` og legitimationen i `clouds.yaml` (intet spørges om igen), tjekker legitimationen hos Keystone, opdaterer agentens filer (en fil, du har redigeret, beholdes som `<file>.bak.<timestamp>`), henter imagene og genskaber agenten, så collectoren læser sin nye konfiguration.
+Collector-imaget er låst fast i `docker-compose.yml`, og dens konfiguration er en fil ved siden af, så at hente alene flytter ikke agenten frem. Kør `install.sh` igen, med `sudo` hvis du installerede uden Docker: det genbruger hver værdi i din eksisterende `.env` og legitimationen i `clouds.yaml` (intet spørges om igen), tjekker legitimationen hos Keystone, opdaterer agentens filer (en fil, du har redigeret, beholdes som `<file>.bak.<timestamp>`), henter imagene og genskaber agenten, så collectoren læser sin nye konfiguration. En agent, der er installeret uden for `/opt/oneuptime-openstack-agent`, skal have sin mappe, `INSTALL_DIR=<folder> bash install.sh`, og beholder sine containernavne.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ Imagene er låst fast i `docker-compose.yml`, så det, du spejler, er præcis de
 
 | Image | Hvor det kommer fra | Hvad det er til |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Den medfølgende exporter og den, der læser projektkvoter. Ikke nødvendig, hvis du [kører din egen exporter](#installér-og-start-agenten) |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | [AI-agenten](#ai-agent). Ikke nødvendig, hvis du tager dens tjeneste ud af `docker-compose.yml`. Tagget `release` flytter sig med hver OneUptime-udgivelse, så kopiér det igen, når du opgraderer |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Kun [databasestien](/docs/telemetry/openstack-very-large-clouds#databasestien) |
@@ -1720,7 +1749,7 @@ Imagene er låst fast i `docker-compose.yml`, så det, du spejler, er præcis de
 De to, der nævner en digest, kopieres efter digest, så et spejl, der beholder digesten, rummer de samme bytes. På en maskine, der når internettet og dit register, beholder `crane copy` den (`skopeo copy --all --preserve-digests` gør det også). Eller gem dem i en fil med `docker save`, bær den over, og `docker load` den på agentens maskine.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```
@@ -1734,7 +1763,7 @@ OneUptimes egne images krydser gabet på en anden måde: [Installation i et air-
 ## Fejlfinding
 
 :::details Kør først diagnosescriptet
-Agenten leveres med et script, [`troubleshoot.sh`](https://oneuptime.com/install/openstack-agent/troubleshoot.sh), der tjekker hele kæden på den netværkssti, agenten bruger: containerne eller tjenesterne, `clouds.yaml`, exporteren, DNS, TLS, Keystone, hver tjeneste i kataloget, cloudens navn, og om OneUptime accepterer indlæsningsnøglen. OneUptime afviser en dårlig nøgle med `401` (`422` for en deaktiveret nøgle eller en browsernøgle), og collectoren dropper hver afvist batch med en enkelt logglinje, `Exporting failed`, som er let at overse.
+Agenten leveres med et script, [`troubleshoot.sh`](https://oneuptime.com/install/openstack-agent/troubleshoot.sh), der tjekker hele kæden på den netværkssti, agenten bruger: containerne eller tjenesterne, `clouds.yaml`, exporteren, DNS, TLS, Keystone, hver tjeneste i kataloget, cloudens navn, og om OneUptime accepterer indtagelsesnøglen. OneUptime afviser en dårlig nøgle med `401` (`422` for en deaktiveret nøgle eller en browsernøgle), og collectoren dropper hver afvist batch med en enkelt logglinje, `Exporting failed`, som er let at overse.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent/troubleshoot.sh -o troubleshoot.sh
@@ -1745,7 +1774,7 @@ Det læser hver sti, agenten har brug for, med den rigtige legitimation, én lil
 :::
 
 :::details Ingen cloud vises i OneUptime
-1. Læs collectorens logs: `docker logs oneuptime-openstack-agent`, eller `journalctl -u oneuptime-openstack-agent` uden Docker. En `401` ved eksport betyder en dårlig indlæsningsnøgle; connection refused betyder en forkert `ONEUPTIME_URL`.
+1. Læs collectorens logs: `docker logs oneuptime-openstack-agent`, eller `journalctl -u oneuptime-openstack-agent` uden Docker. En `401` ved eksport betyder en dårlig indtagelsesnøgle; connection refused betyder en forkert `ONEUPTIME_URL`.
 2. Tjek, at exporteren svarer. Den medfølgende exporter udgiver ikke sin port på værten, så spørg inde fra dens netværk: `docker run --rm --network container:oneuptime-openstack-exporter curlimages/curl -s "http://localhost:9180/probe?cloud=RegionOne&include_services=identity" | head` bør udskrive `openstack_identity_*`-linjer.
 3. Giv det ét scrape-interval: 2 minutter for compute, 5 for identity.
 :::
@@ -1779,7 +1808,7 @@ Neutron og Cinder svarer alle andre end en admin med en `200` og kun dens eget p
 :::
 
 :::details Ingen instanser på niveau 3
-Exporteren beder Nova om alle projekters servere, Nova afviser en almindelig reader, og den læsning fejler helt. Brug niveau 1 eller 2, eller en [probe](/docs/telemetry/openstack-agentless), som kan liste ét projekts instanser.
+Exporteren beder Nova om alle projekters servere, Nova afviser en almindelig reader, og den læsning fejler helt. Brug niveau 1 eller 2, eller en [sonde](/docs/telemetry/openstack-agentless), som kan liste ét projekts instanser.
 :::
 
 :::details Én tjenestes data mangler
@@ -1791,7 +1820,7 @@ På Flamingo og Epoxy rejser oslo.policy en fejl ved hvert tjek, når en policy-
 :::
 
 :::details En clouds tjenestelogs ankommer ikke
-Læs collectorens log: `docker logs oneuptime-openstack-logs` for filprofilen, eller `journalctl -u oneuptime-openstack-logs` for journalens. En `401` betyder en dårlig indlæsningsnøgle. Hvis linjer ankommer under ingen cloud, er `OPENSTACK_CLOUD_NAME` ikke det navn, clouden har i OneUptime: kør `install-logs.sh` igen med det rigtige.
+Læs collectorens log: `docker logs oneuptime-openstack-logs` for filprofilen, eller `journalctl -u oneuptime-openstack-logs` for journalens. En `401` betyder en dårlig indtagelsesnøgle. Hvis linjer ankommer under ingen cloud, er `OPENSTACK_CLOUD_NAME` ikke det navn, clouden har i OneUptime: kør `install-logs.sh` igen med det rigtige.
 :::
 
 :::details Linjer ankommer uden niveau, forespørgsel eller tjeneste
@@ -1799,13 +1828,13 @@ OneUptime læser oslo.logs egne formater. En cloud, der ændrede `logging_contex
 :::
 
 :::details Feedet forbliver tomt
-Hver tjeneste skal have `driver = log` og en genstart, og Nova også `notification_format = versioned`: se [Slå notifikationer til](#slå-notifikationer-til). For at tjekke en tjeneste skal du grep'e dens log efter `oslo.messaging.notification`. Hvis der intet er, så se på `default_log_levels`: et niveau over `INFO` for `oslo.messaging` dæmper de fleste af dem. En cloud, hvis konfiguration ikke er din at ændre, kan bruge en [probe](#uden-notifikationer).
+Hver tjeneste skal have `driver = log` og en genstart, og Nova også `notification_format = versioned`: se [Slå notifikationer til](#slå-notifikationer-til). For at tjekke en tjeneste skal du grep'e dens log efter `oslo.messaging.notification`. Hvis der intet er, så se på `default_log_levels`: et niveau over `INFO` for `oslo.messaging` dæmper de fleste af dem. En cloud, hvis konfiguration ikke er din at ændre, kan bruge en [sonde](#uden-notifikationer).
 :::
 
 ## Næste trin
 
 :::cards
 - [OpenStack-monitor](/docs/monitor/openstack-monitor): Advarsler om tjenester, hypervisorer, instanser, netværk og lagerpuljer.
-- [OpenStack uden en agent](/docs/telemetry/openstack-agentless): Indsaml fra en cloud med en probe, uden noget at installere.
+- [OpenStack uden en agent](/docs/telemetry/openstack-agentless): Indsaml fra en cloud med en sonde, uden noget at installere.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Visningen på OS-niveau af hver controller og hypervisor.
 :::

@@ -21,11 +21,12 @@ import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 
 /*
- * A threat-intel feed reads one of three sources: a list of indicators, a
- * TAXII collection or Google SecOps. The feed form asks for the source
- * first and then only that source's own fields; the Free Lists card adds a
- * free blocklist in one click. The feeds table is mocked to capture its
- * props; the Free Lists card renders for real, against a stubbed API.
+ * A threat-intel feed reads one of four sources: a list of indicators, a
+ * TAXII collection, Google SecOps or a CrowdSec Local API's decisions
+ * (#11521). The feed form asks for the source first and then only that
+ * source's own fields; the Free Lists card adds a free blocklist in one
+ * click. The feeds table is mocked to capture its props; the Free Lists
+ * card renders for real, against a stubbed API.
  */
 
 type CapturedField = Record<string, unknown> & {
@@ -37,6 +38,11 @@ type CapturedField = Record<string, unknown> & {
   customValidation?: (values: Record<string, unknown>) => string | null;
   doNotShowWhenEditing?: boolean;
   defaultValue?: unknown;
+  onChange?: (
+    value: unknown,
+    currentValues: Record<string, unknown>,
+    setNewFormValues: (values: Record<string, unknown>) => void,
+  ) => void;
   radioButtonOptions?: Array<{
     value: string;
     title: string;
@@ -63,6 +69,11 @@ type CapturedTableProps = {
   createInitialValues?: Record<string, unknown>;
   refreshToggle?: string;
   onBeforeUpdate?: (item: Record<string, unknown>) => Promise<unknown>;
+  onBeforeCreate?: (
+    item: Record<string, unknown>,
+    miscDataProps: Record<string, unknown>,
+    formValues: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
   onItemDeleted?: (item: Record<string, unknown>) => void;
   cardProps?: { title: string; description: string };
 };
@@ -97,6 +108,8 @@ import ThreatIntelRecommendedLists, {
 import {
   RECOMMENDED_THREAT_INTEL_LIST_TEXTS,
   THREAT_INTEL_FEED_TYPE_TEXTS,
+  getDefaultPollIntervalInMinutes,
+  getPollIntervalAfterSourceChange,
   getThreatIntelFeedSource,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/ThreatIntelSourcesCopy";
 import ThreatIntelFeed from "../../../Models/DatabaseModels/ThreatIntelFeed";
@@ -109,9 +122,13 @@ import Route from "../../../Types/API/Route";
 import ThreatIntelFeedType, {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_FEED_TYPE_DEFINITIONS,
   ThreatIntelFeedTypeDefinition,
 } from "../../../Types/SecurityEvent/ThreatIntelFeedType";
+import { THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES } from "../../../Types/SecurityEvent/ThreatIntelConstants";
+import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import BadDataException from "../../../Types/Exception/BadDataException";
 
@@ -189,16 +206,29 @@ function fields(): Array<CapturedField> {
   return capturedFeedTableProps?.formFields || [];
 }
 
-function byColumn(column: string): CapturedField {
-  const found: CapturedField | undefined = fields().find(
+/*
+ * The one field that asks for a column, on the step given. A CrowdSec feed
+ * keeps its Local API and bouncer key in the columns a TAXII feed keeps its
+ * root and token in, and its confidence in a list's, each asked on its own
+ * step: a column two steps ask for is named with its step.
+ */
+function byColumn(column: string, stepId?: string): CapturedField {
+  const found: Array<CapturedField> = fields().filter(
     (field: CapturedField): boolean => {
-      return Object.keys(field.field || {})[0] === column;
+      return (
+        Object.keys(field.field || {})[0] === column &&
+        (stepId === undefined || field.stepId === stepId)
+      );
     },
   );
 
-  expect(found).toBeDefined();
+  expect({ column, stepId, fields: found.length }).toEqual({
+    column,
+    stepId,
+    fields: 1,
+  });
 
-  return found!;
+  return found[0]!;
 }
 
 function isRequired(
@@ -213,6 +243,7 @@ function isRequired(
 const LIST: Record<string, unknown> = { feedType: "list" };
 const TAXII: Record<string, unknown> = { feedType: "taxii" };
 const SECOPS: Record<string, unknown> = { feedType: "google-secops" };
+const CROWDSEC: Record<string, unknown> = { feedType: "crowdsec" };
 
 beforeEach(() => {
   capturedFeedTableProps = null;
@@ -230,7 +261,7 @@ afterEach(() => {
 });
 
 describe("a new feed's source", () => {
-  test("is the first question: a list of indicators, a TAXII collection or Google SecOps", async () => {
+  test("is the first question: a list of indicators, a TAXII collection, Google SecOps or CrowdSec's decisions", async () => {
     await renderPage();
 
     const source: CapturedField = byColumn("feedType");
@@ -251,56 +282,255 @@ describe("a new feed's source", () => {
       ["list", "List of indicators"],
       ["taxii", "TAXII collection"],
       ["google-secops", "Google SecOps"],
+      ["crowdsec", "CrowdSec decisions"],
     ]);
   });
 
   test("each source asks only for its own fields, and requires them", async () => {
     await renderPage();
 
+    // Each source's own fields, as "step/column".
     const sourceFields: Array<string> = [
-      "listUrl",
-      "indicatorConfidence",
-      "apiRootUrl",
-      "collectionId",
-      "securityEventConnection",
+      "list/listUrl",
+      "list/indicatorConfidence",
+      "taxii-server/apiRootUrl",
+      "taxii-server/collectionId",
+      "google-secops/securityEventConnection",
+      "crowdsec/apiRootUrl",
+      "crowdsec/apiToken",
+      "crowdsec/indicatorConfidence",
     ];
 
     const asked: (values: Record<string, unknown>) => {
       shown: Array<string>;
       required: Array<string>;
     } = (values: Record<string, unknown>) => {
-      const own: Array<CapturedField> = sourceFields.map(byColumn);
+      const own: Array<[string, CapturedField]> = sourceFields.map(
+        (name: string): [string, CapturedField] => {
+          const [stepId, column] = name.split("/") as [string, string];
+
+          return [name, byColumn(column, stepId)];
+        },
+      );
 
       return {
         shown: own
-          .filter((field: CapturedField) => {
+          .filter(([, field]: [string, CapturedField]) => {
             return !field.showIf || field.showIf(values);
           })
-          .map((field: CapturedField) => {
-            return Object.keys(field.field || {})[0]!;
+          .map(([name]: [string, CapturedField]) => {
+            return name;
           }),
         required: own
-          .filter((field: CapturedField) => {
+          .filter(([, field]: [string, CapturedField]) => {
             return isRequired(field, values);
           })
-          .map((field: CapturedField) => {
-            return Object.keys(field.field || {})[0]!;
+          .map(([name]: [string, CapturedField]) => {
+            return name;
           }),
       };
     };
 
     expect(asked(LIST)).toEqual({
-      shown: ["listUrl", "indicatorConfidence"],
-      required: ["listUrl"],
+      shown: ["list/listUrl", "list/indicatorConfidence"],
+      required: ["list/listUrl"],
     });
     expect(asked(TAXII)).toEqual({
-      shown: ["apiRootUrl", "collectionId"],
-      required: ["apiRootUrl", "collectionId"],
+      shown: ["taxii-server/apiRootUrl", "taxii-server/collectionId"],
+      required: ["taxii-server/apiRootUrl", "taxii-server/collectionId"],
     });
     expect(asked(SECOPS)).toEqual({
-      shown: ["securityEventConnection"],
-      required: ["securityEventConnection"],
+      shown: ["google-secops/securityEventConnection"],
+      required: ["google-secops/securityEventConnection"],
     });
+    expect(asked(CROWDSEC)).toEqual({
+      shown: [
+        "crowdsec/apiRootUrl",
+        "crowdsec/apiToken",
+        "crowdsec/indicatorConfidence",
+      ],
+      required: ["crowdsec/apiRootUrl", "crowdsec/apiToken"],
+    });
+  });
+
+  /*
+   * A CrowdSec feed (#11521) reads its Local API as a bouncer does: the
+   * address in a bouncer's api_url, and the key of a bouncer of OneUptime's
+   * own, the command that adds it named where the key is asked.
+   */
+  test("a CrowdSec feed asks for its Local API and a bouncer's key of its own, never read back", async () => {
+    await renderPage();
+
+    const address: CapturedField = byColumn("apiRootUrl", "crowdsec");
+    const key: CapturedField = byColumn("apiToken", "crowdsec");
+
+    expect({
+      title: address.title,
+      type: address["fieldType"],
+      placeholder: address["placeholder"],
+      folded: Boolean(address["collapsibleSection"]),
+    }).toEqual({
+      title: "Local API URL",
+      type: FormFieldSchemaType.URL,
+      placeholder: "http://127.0.0.1:8080",
+      folded: false,
+    });
+    expect({
+      title: key.title,
+      type: key["fieldType"],
+      neverReadBack: key.doNotShowWhenEditing,
+      folded: Boolean(key["collapsibleSection"]),
+    }).toEqual({
+      title: "Bouncer API Key",
+      type: FormFieldSchemaType.Password,
+      neverReadBack: true,
+      folded: false,
+    });
+    expect(String(key["description"])).toContain(
+      THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+    );
+    // The TAXII server's root is asked in TAXII's words, on its own step.
+    expect(byColumn("apiRootUrl", "taxii-server").title).toBe(
+      "TAXII API Root URL",
+    );
+  });
+
+  test("a CrowdSec feed's confidence waits under its own More fields, 1 to 100, empty for Medium", async () => {
+    await renderPage();
+
+    const confidence: CapturedField = byColumn(
+      "indicatorConfidence",
+      "crowdsec",
+    );
+
+    expect(confidence.title).toBe("Confidence");
+    expect(isRequired(confidence, CROWDSEC)).toBe(false);
+    expect(confidence["validation"]).toEqual({ minValue: 1, maxValue: 100 });
+    expect(confidence["collapsibleSection"]).toBeDefined();
+    // Not the list's fold, nor the source step's.
+    expect(confidence["collapsibleSection"]).not.toBe(
+      byColumn("indicatorConfidence", "list")["collapsibleSection"],
+    );
+    expect(confidence["collapsibleSection"]).not.toBe(
+      byColumn("description")["collapsibleSection"],
+    );
+  });
+
+  /*
+   * A TAXII token answer outlives a change of source in the form: a
+   * CrowdSec feed never asks for the TAXII token on top of its key, nor a
+   * list's or a TAXII server's username and password.
+   */
+  test("a CrowdSec feed asks no TAXII token and no username or password, whatever answer the form kept", async () => {
+    await renderPage();
+
+    const taxiiToken: CapturedField = byColumn("apiToken", "sign-in");
+    const username: CapturedField = byColumn("basicAuthUsername", "sign-in");
+    const password: CapturedField = byColumn("basicAuthPassword", "sign-in");
+
+    for (const left of [
+      { taxiiSignIn: "api-token" },
+      { taxiiSignIn: "basic-auth" },
+      { listSignIn: "basic-auth" },
+    ]) {
+      const values: Record<string, unknown> = { ...CROWDSEC, ...left };
+
+      expect({
+        left,
+        shown: [taxiiToken, username, password].some(
+          (field: CapturedField): boolean => {
+            return Boolean(field.showIf?.(values));
+          },
+        ),
+        required: [taxiiToken, username, password].some(
+          (field: CapturedField): boolean => {
+            return isRequired(field, values);
+          },
+        ),
+      }).toEqual({ left, shown: false, required: false });
+    }
+
+    // A TAXII collection still asks for its token when it signs in with one.
+    expect(taxiiToken.showIf!({ ...TAXII, taxiiSignIn: "api-token" })).toBe(
+      true,
+    );
+    expect(isRequired(taxiiToken, { ...TAXII, taxiiSignIn: "api-token" })).toBe(
+      true,
+    );
+  });
+
+  test("a new CrowdSec feed keeps its bouncer's key and no password a list's answer left", async () => {
+    await renderPage();
+
+    const created: Record<string, unknown> = await capturedFeedTableProps!
+      .onBeforeCreate!(
+      {
+        feedType: "crowdsec",
+        apiRootUrl: "https://lapi.example.com:8080",
+        apiToken: "bouncer-key",
+        basicAuthUsername: "console-user",
+        basicAuthPassword: "console-password",
+      },
+      {},
+      { ...CROWDSEC, listSignIn: "basic-auth" },
+    );
+
+    expect(created["apiToken"]).toBe("bouncer-key");
+    expect(created["apiRootUrl"]).toBe("https://lapi.example.com:8080");
+    expect("basicAuthUsername" in created).toBe(false);
+    expect("basicAuthPassword" in created).toBe(false);
+  });
+
+  /*
+   * A CrowdSec feed reads what changed every few minutes, as its bouncers
+   * do: picking it moves the form's poll interval to its default, unless
+   * the person typed one of their own.
+   */
+  test("picking CrowdSec starts its feed on a 5-minute poll interval, and keeps one the person typed", async () => {
+    await renderPage();
+
+    const source: CapturedField = byColumn("feedType");
+    const picked: (
+      value: string,
+      current: Record<string, unknown>,
+    ) => Record<string, unknown> = (
+      value: string,
+      current: Record<string, unknown>,
+    ): Record<string, unknown> => {
+      let next: Record<string, unknown> = current;
+
+      source.onChange!(value, current, (values: Record<string, unknown>) => {
+        next = values;
+      });
+
+      return next;
+    };
+
+    expect(THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES).toBe(5);
+    expect(
+      capturedFeedTableProps?.createInitialValues?.["pollIntervalInMinutes"] ??
+        byColumn("pollIntervalInMinutes").defaultValue,
+    ).toBe(THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES);
+
+    // From a list's default to CrowdSec's, and back.
+    expect(
+      picked("crowdsec", { ...LIST, pollIntervalInMinutes: 60 }),
+    ).toMatchObject({ feedType: "crowdsec", pollIntervalInMinutes: 5 });
+    expect(
+      picked("list", { ...CROWDSEC, pollIntervalInMinutes: 5 }),
+    ).toMatchObject({ feedType: "list", pollIntervalInMinutes: 60 });
+    // An interval the person typed stays.
+    expect(
+      picked("crowdsec", { ...LIST, pollIntervalInMinutes: 30 }),
+    ).toMatchObject({ feedType: "crowdsec", pollIntervalInMinutes: 30 });
+    // An empty one takes the new source's default.
+    expect(
+      picked("crowdsec", { ...TAXII, pollIntervalInMinutes: "" }),
+    ).toMatchObject({ feedType: "crowdsec", pollIntervalInMinutes: 5 });
+    // From one source to another of the same default, nothing moves.
+    expect(
+      picked("taxii", { ...LIST, pollIntervalInMinutes: 60 }),
+    ).toMatchObject({ feedType: "taxii", pollIntervalInMinutes: 60 });
   });
 
   test("a Google SecOps feed picks one of the project's Google SecOps connections, or connects one", async () => {
@@ -324,7 +554,7 @@ describe("a new feed's source", () => {
 
     expect(
       pollInterval.customValidation!({ ...LIST, pollIntervalInMinutes: 5 }),
-    ).toBe("A list is read every 15 minutes at most.");
+    ).toBe("A list is read every 15\u00A0minutes at most.");
     expect(
       pollInterval.customValidation!({ ...LIST, pollIntervalInMinutes: 15 }),
     ).toBeNull();
@@ -341,7 +571,7 @@ describe("a new feed's source", () => {
   test("a list asks for its address alone; how sure the list is waits under More fields", async () => {
     await renderPage();
 
-    const confidence: CapturedField = byColumn("indicatorConfidence");
+    const confidence: CapturedField = byColumn("indicatorConfidence", "list");
     const address: CapturedField = byColumn("listUrl");
 
     expect(confidence.stepId).toBe("list");
@@ -367,12 +597,13 @@ describe("a new feed's source", () => {
     );
   });
 
-  test("a list's indicators all have the list's confidence: no confidence floor", async () => {
+  test("a list's and a CrowdSec feed's indicators all have the feed's confidence: no confidence floor", async () => {
     await renderPage();
 
     const floor: CapturedField = byColumn("minimumConfidence");
 
     expect(floor.showIf!(LIST)).toBe(false);
+    expect(floor.showIf!(CROWDSEC)).toBe(false);
     expect(floor.showIf!(TAXII)).toBe(true);
     expect(floor.showIf!(SECOPS)).toBe(true);
   });
@@ -421,6 +652,7 @@ describe("the feeds table", () => {
       [{ name: "Partner list", feedType: "list" }, "List of indicators"],
       [{ name: "Partner list", feedType: "google-secops" }, "Google SecOps"],
       [{ name: "Partner list", feedType: "taxii" }, "TAXII collection"],
+      [{ name: "Partner list", feedType: "crowdsec" }, "CrowdSec decisions"],
       [{ name: "Partner list" }, "TAXII collection"],
     ] as Array<[Record<string, unknown>, string]>) {
       const { unmount } = render(column!.getElement!(item));
@@ -466,11 +698,11 @@ describe("the feeds table", () => {
     await renderPage();
 
     expect(capturedFeedTableProps?.emptyState?.description).toBe(
-      "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection or Google SecOps.",
+      "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.",
     );
   });
 
-  test("offers Update Credentials on a TAXII feed only", async () => {
+  test("offers Update Credentials on a feed that signs in itself: a TAXII collection, a list and a CrowdSec feed", async () => {
     await renderPage();
 
     const update: { isVisible?: (item: Record<string, unknown>) => boolean } =
@@ -482,7 +714,11 @@ describe("the feeds table", () => {
 
     expect(update.isVisible!({ feedType: "taxii" })).toBe(true);
     expect(update.isVisible!({})).toBe(true);
-    expect(update.isVisible!({ feedType: "list" })).toBe(false);
+    // A list behind a sign-in, such as a CrowdSec blocklist integration (#11158).
+    expect(update.isVisible!({ feedType: "list" })).toBe(true);
+    // A CrowdSec feed's bouncer key (#11521).
+    expect(update.isVisible!({ feedType: "crowdsec" })).toBe(true);
+    // Google SecOps signs in with its connection.
     expect(update.isVisible!({ feedType: "google-secops" })).toBe(false);
   });
 
@@ -490,7 +726,7 @@ describe("the feeds table", () => {
     await renderPage();
 
     expect(capturedFeedTableProps?.cardProps?.description).toBe(
-      "Where your indicators come from: lists of indicators, TAXII 2.1 collections and Google SecOps. Matching events get threat.* attributes, and a match opens a case, as a detection rule does.",
+      "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.",
     );
   });
 });
@@ -820,6 +1056,62 @@ describe("the words the page shows for Common's definitions", () => {
         },
       ).sort(),
     );
+  });
+
+  test("a source's default poll interval, and the one a change of source leaves", () => {
+    expect(getDefaultPollIntervalInMinutes(ThreatIntelFeedType.CrowdSec)).toBe(
+      THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+    );
+
+    for (const source of [
+      ThreatIntelFeedType.List,
+      ThreatIntelFeedType.Taxii,
+      ThreatIntelFeedType.GoogleSecOps,
+    ]) {
+      expect(getDefaultPollIntervalInMinutes(source)).toBe(
+        THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+      );
+    }
+
+    const after: (
+      from: ThreatIntelFeedType,
+      to: ThreatIntelFeedType,
+      interval: unknown,
+    ) => number | null = (
+      from: ThreatIntelFeedType,
+      to: ThreatIntelFeedType,
+      interval: unknown,
+    ): number | null => {
+      return getPollIntervalAfterSourceChange({ from, to, interval });
+    };
+
+    expect(
+      after(ThreatIntelFeedType.List, ThreatIntelFeedType.CrowdSec, 60),
+    ).toBe(5);
+    // A number field's value may come as text.
+    expect(
+      after(ThreatIntelFeedType.List, ThreatIntelFeedType.CrowdSec, "60"),
+    ).toBe(5);
+    expect(
+      after(ThreatIntelFeedType.CrowdSec, ThreatIntelFeedType.Taxii, 5),
+    ).toBe(60);
+    expect(
+      after(ThreatIntelFeedType.List, ThreatIntelFeedType.CrowdSec, undefined),
+    ).toBe(5);
+    expect(
+      after(ThreatIntelFeedType.List, ThreatIntelFeedType.CrowdSec, null),
+    ).toBe(5);
+    // Typed by the person: kept.
+    expect(
+      after(ThreatIntelFeedType.List, ThreatIntelFeedType.CrowdSec, 15),
+    ).toBeNull();
+    expect(
+      after(ThreatIntelFeedType.CrowdSec, ThreatIntelFeedType.List, 10),
+    ).toBeNull();
+    // The same source: nothing to change.
+    expect(
+      after(ThreatIntelFeedType.CrowdSec, ThreatIntelFeedType.CrowdSec, 60),
+    ).toBeNull();
   });
 
   test("a feed's source is read from its values, a TAXII collection when it has none", () => {

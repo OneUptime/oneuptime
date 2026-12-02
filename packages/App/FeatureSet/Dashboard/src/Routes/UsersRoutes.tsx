@@ -6,6 +6,7 @@ import UserCustomFields from "../Pages/Users/CustomFields";
 import UsersViewLayout from "../Pages/Users/View/Layout";
 import UsersViewIndex from "../Pages/Users/View/Index";
 import UsersViewTeams from "../Pages/Users/View/Teams";
+import UsersViewEffectivePermissions from "../Pages/Users/View/EffectivePermissions";
 import UsersViewNotificationRules from "../Pages/Users/View/NotificationRules";
 import UsersViewOnCallLayout from "../Pages/Users/View/OnCall/Layout";
 import UsersViewOnCallReadiness from "../Pages/Users/View/OnCall/Readiness";
@@ -50,6 +51,19 @@ const UsersRoutes: FunctionComponent<ComponentProps> = (
             <UsersViewTeams
               {...props}
               pageRoute={RouteMap[PageMap.USER_VIEW_TEAMS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS,
+          )}
+          element={
+            <UsersViewEffectivePermissions
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS] as Route
+              }
             />
           }
         />

@@ -8,7 +8,7 @@ A Server / VM monitor watches one machine through the OneUptime infrastructure a
 :::cards
 - [Connect the agent](#connect-the-agent): Install it, give it the monitor's secret key and start it.
 - [What the agent reports](#what-the-agent-reports): CPU, memory, disks, load, network and processes.
-- [Monitoring criteria](#monitoring-criteria): Decide when the server counts as online or offline.
+- [Criteria](#criteria): Decide when the server counts as online or offline.
 - [Troubleshooting](#troubleshooting): The agent does not report, or the monitor never goes offline.
 :::
 
@@ -209,7 +209,7 @@ Every report carries the server's hostname and:
 
 Values the operating system does not provide are left out, and a criteria on a value the report does not have is not met: a missing value is not 0. The monitor's **Metrics** tab charts availability, CPU, memory, disk usage and I/O, load averages, swap, network traffic and errors, connections, uptime and the process count.
 
-## Monitoring criteria
+## Criteria
 
 Criteria decide when the monitor is online, degraded or offline, and when it opens an alert or incident. Each filter in a criteria has a **Filter Type**, a **Filter Condition** and, for most types, a value.
 
@@ -232,7 +232,7 @@ Criteria decide when the monitor is online, degraded or offline, and when it ope
 
 ### Evaluate over a period of time
 
-**Evaluate this criteria over a period of time** is a separate checkbox on the criteria form rather than a filter condition. It is available for **Is Online** and every numeric filter type. Turn it on to compare an aggregate — chosen under **Evaluate** (Average, Sum, Maximum Value, Minimum Value, All Values, Any Value) over the window set by **For the last (in minutes)** — instead of the value from the latest check. On an **Is Online** filter, the window is how long the agent may stay silent before the server counts as offline.
+**Evaluate this criteria over a period of time** is a separate checkbox on the criteria form rather than a filter condition. It is available for **Is Online** and every numeric filter type. Turn it on to compare an aggregate — chosen under **Evaluate** (Average, Sum, Maximum Value, Minimum Value, Percentile, All Values, Any Value, Count, Percentage, Status Changes, Previous Check) over the window set by **For the last** — instead of the value from the latest check. On an **Is Online** filter, the window is how long the agent may stay silent before the server counts as offline.
 
 **All Values** only matches once the window is genuinely covered by data. A monitor that has just been created, or one whose checks stopped being recorded, does not have enough history to say anything about the last N minutes, so the criteria waits rather than matching on the one reading it does have. **Any Value** is the setting for "tell me the moment a single check breaches" and still fires immediately.
 

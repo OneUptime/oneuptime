@@ -6,7 +6,7 @@
 - [グローバルオプション](#グローバルオプション): すべてのコマンドが受け付けるオプション。
 - [ログインとコンテキスト](#ログインとコンテキスト): login と context のコマンド。
 - [リソースのコマンド](#リソースのコマンド): すべてのリソースの操作、フィールド、アクション。
-- [その他のコマンド](#その他のコマンド): deploy、dbt upload、data-checks apply、whoami、resources、version、help。
+- [その他のコマンド](#その他のコマンド): deploy、dbt upload、dsym upload、data-checks apply、whoami、resources、version、help。
 :::
 
 ## コマンドの全体像
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-API キーとアドレスをコンテキストとして保存し、現在のコンテキストにします。[ログインする](/docs/cli/authentication#ログインする)を参照してください。
+API キーとアドレスを検証してコンテキストとして保存し、現在のコンテキストに設定します。[ログインする](/docs/cli/authentication#ログインする)を参照してください。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引数またはオプション | 必須 | 内容 | 既定値 |
 | --- | --- | --- | --- |
-| `<api-key>` | はい | プロジェクトの API キー | |
-| `<instance-url>` | はい | OneUptime のアドレス(`https://oneuptime.com` など) | |
+| `[api-key]` | いいえ | プロジェクトの API キー（省略時は入力を求めます） | |
+| `[instance-url]` | いいえ | OneUptime のアドレス(`https://oneuptime.com` など) | |
 | `--context-name <name>` | いいえ | コンテキストを保存する名前 | `default` |
+| `--api-key-stdin` | いいえ | 標準入力から API キーを読み取ります | |
+| `--skip-verify` | いいえ | OneUptime での検証を行わずに認証情報を保存します | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-レコードを新しい順に一覧表示します。ラベルは代わりに名前順で、番号付きのラベルが先に並びます（`2. Team` は `10. Owner` の前）。
+レコードを新しい順に一覧表示します。ラベルは代わりに名前順で、番号付きのラベルが先に並びます（`2. Team` は `10. Owner` の前）。ドラッグで並べ替えるレコード（インシデントの状態など）は、その順に並びます。
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-確認せずに、レコードをすぐに削除します。
+レコードを削除します。ターミナルでは確認を求め、非対話モードでは `--force` または `-y` が必要です。
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 引数またはオプション | 必須 | 内容 |
 | --- | --- | --- |
 | `<id>` | はい | レコードの ID |
-| `--force` | いいえ | 受け付けますが何も変わりません: `delete` は確認を求めません |
+| `--force` | いいえ | 確認を省略します（非対話モードでは必須） |
+| `-y, --yes` | いいえ | 確認を省略します（`--force` の別名） |
+| `--workflows-run-as <value>` | いいえ | カスタムロールのみ: ロールを削除したあと、そのロールとして実行されていたワークフローを何として実行するか。`Default` または `CustomRole`。ワークフローが実行に使っているロールは、これを付けたときだけ削除されます |
+| `--workflows-run-as-custom-role-id <id>` | いいえ | カスタムロールのみ: `--workflows-run-as CustomRole` と一緒に指定する、ワークフローを実行する別のカスタムロール |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-定期メンテナンスのイベントをプロジェクトの進行中の状態に移します。
+メンテナンスイベントをプロジェクトの進行中の状態に移します。
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-定期メンテナンスのイベントをプロジェクトの終了状態に移します。
+メンテナンスイベントをプロジェクトの終了状態に移します。
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-インシデント、アラート、それらのエピソード、または定期メンテナンスのイベントにメモを追加します。
+インシデント、アラート、それらのエピソード、またはメンテナンスイベントにメモを追加します。
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | はい | レコードの ID |
 | `--note <markdown>` | はい | Markdown のメモ |
 | `--public` | いいえ | レコードのステータスページにメモを載せ、購読者に知らせます。インシデント、そのエピソード、定期メンテナンスのみ |
+
+### `oneuptime <resource> breakdown`
+
+`cloud-cost` のみ。期間のクラウドのコストを **クラウド → 支出 → コスト** と同じように分け、各行の隣に前の期間を並べて表示します。サービス、リージョン、アカウント、リソース、アプリプラットフォームの環境、アプリ、タグの値、またはコストビューのグループ別です。キーがコストを読める範囲で読み取ります。[レポートとエクスポート](/docs/telemetry/cloud-costs#レポートとエクスポート) を参照してください。
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--by <dimension>` | いいえ | 支出を分ける基準: `service`、`region`、`account`、`resource`、`environment`、`app`、`tag` または `group` | `service` |
+| `--tag-key <key>` | `--by tag` のとき | 値ごとに支出を分けるタグ (`team` など) | |
+| `--view <id>` | `--by group` のとき | グループごとに支出を分けるコストビュー | |
+| `--period <period>` | いいえ | 読み取る日: `this-month`、`last-month`、`last-week`、`last-30-days` のいずれか (UTC の暦で) | `this-month` |
+| `--start-date <date>` | いいえ | 最初の日 (`2026-11-01` など)。`--period` の代わりに指定します | |
+| `--end-date <date>` | いいえ | 最後の日 (`2026-11-30` など)。`--start-date` と一緒に指定します | |
+| `--account <id...>` | いいえ | このクラウド アカウントのコストだけ。複数指定するには繰り返します | すべてのアカウント |
+| `--currency <code>` | いいえ | 通貨 (`USD` など) | ほとんどのアカウントの請求通貨 |
+| `--basis <basis>` | いいえ | コスト基準: `billed`、`amortized`、`net` のいずれか | プロジェクトの基準 |
+| `--no-compare` | いいえ | 前の期間を省きます | |
+| `--csv` | いいえ | 「コスト」ページの **CSV をダウンロード** と同じ CSV を出力します | |
+
+### `oneuptime <resource> export`
+
+`cloud-cost` のみ。期間のすべてのコストを、FOCUS を読み取る財務ツール向けに FOCUS 1.2 ファイルとして出力します。一度に最大 93 日分です。[FOCUS](/docs/telemetry/cloud-costs#focus) を参照してください。
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--period <period>` | いいえ | エクスポートする日: `this-month`、`last-month`、`last-week`、`last-30-days` のいずれか | `last-month` |
+| `--start-date <date>` | いいえ | 最初の日 (`2026-10-01` など)。`--period` の代わりに指定します | |
+| `--end-date <date>` | いいえ | 最後の日 (`2026-12-31` など)。`--start-date` と一緒に指定します | |
+| `--account <id...>` | いいえ | このクラウド アカウントのコストだけ。複数指定するには繰り返します | すべてのアカウント |
+| `--file <path>` | いいえ | ファイルをここに書き込みます | 標準出力 |
 
 ### リソース
 
@@ -275,7 +320,7 @@ CLI は OneUptime と一緒にリリースされるため、`oneuptime resources
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | なし |
+| `delete` | `DELETE /api/<path>/<id>/` | なし、または `--workflows-run-as` を付けたときは `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 アクションは、プロジェクトの状態とレコードを読み取ってから、ダッシュボードのボタンと同じようにレコードの状態タイムラインに行を作成します。インシデントに対する `acknowledge` は `incident-state-timeline` を作成します。`add-note` は `incident-internal-note` を作成し、`--public` を付けると `incident-public-note` を作成します。メールのフラグは、まずそのアドレスを持つプロジェクトのチームメンバーを一覧表示します。キーが読み取れないフィールドを OneUptime が拒否した場合、一覧や読み取りはそのフィールドを除いて要求し直します。
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | いいえ | dbt プロジェクトの名前。マニフェストを送らないときにだけ必要です | マニフェストのプロジェクト |
 | `--ingestion-key <key>` | いいえ | プロジェクトのテレメトリ取り込みキー | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+ビルドの後に、CI や Xcode のビルドフェーズから iOS アプリの dSYM を送ります。これにより、**例外** に表示されるクラッシュとハングのフレームが関数名で示され、リリースが変わっても関数ごとにグループ化されます。各 dSYM はお使いのマシン上で読み取ります。読み取れるのは、`.dSYM` バンドル、アーカイブの `dSYMs` フォルダーのようにそれらを含むフォルダー、App Store Connect が提供する形のそれらの zip、または dSYM の DWARF ファイルです。送信するのは各バイナリの UUID、アーキテクチャ、関数名だけで、書き込みには API キーではなくテレメトリ取り込みキーを使います。関数が取り除かれたバイナリは、警告を出して除外されます。[dSYM をアップロードする](/docs/rum/mobile-setup#dsym-をアップロードする)を参照してください。
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--app <name>` | いいえ | dSYM の対象アプリ。その `service.name` で指定し、dSYM とともに保存されます | |
+| `--ingestion-key <key>` | いいえ | プロジェクトのテレメトリ取り込みキー | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 プロジェクトのデータチェックを YAML ファイルに一致させます。チェックをリポジトリで管理し、コードと同じようにレビューできます。ファイル内のどこかに誤りがあると、何も適用されず、エラーで終了します。ファイルの形式は [チェックと照合](/docs/data-observability/checks) にあります。
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 CLI にコマンドがあるすべてのレコードの種類を、コマンド、単数形と複数形の名前、種類、API パス、そして合計とともに一覧表示します。JSON では、それぞれの `name`、`singularName`、`pluralName`、`modelType`、`apiPath`、`operations`、`actions` が得られます。
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | オプション | 必須 | 内容 | 既定値 |
 | --- | --- | --- | --- |
 | `--type <type>` | いいえ | レコードなら `database`、テレメトリなら `analytics` | 両方 |
+| `--search <term>` | いいえ | コマンド名、単数形・複数形名、または API パスでリソースを絞り込みます | |
+
+### `oneuptime doctor`
+
+CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証、および管理者キー使用時の `/api/admin/health/doctor` を診断します。
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+サービス、重大度、時間範囲、テキスト検索でアプリケーション ログを検索・追跡します。
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--service <name>` | いいえ | サービス名または UUID で絞り込みます | |
+| `--severity <level>` | いいえ | 重大度で絞り込みます: `Trace`、`Debug`、`Information`、`Warning`、`Error`、`Fatal` | |
+| `--since <duration>` | いいえ | `15m`、`1h`、`24h`、`7d` などの相対期間、または ISO タイムスタンプ | `1h` |
+| `--search <text>` | いいえ | このテキストに一致するログ本文を絞り込みます | |
+| `--limit <n>` | いいえ | クエリごとに取得する最大ログ件数 | `50` |
+| `-f, --follow` | いいえ | 中断されるまで新しいログを継続的に取得します | |
+| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒） | `2` |
+
+### `oneuptime completion`
+
+`bash`、`zsh`、`fish` 用のシェル補完スクリプトを生成します。
+
+```bash
+oneuptime completion <shell>
+```
+
+| 引数 | 必須 | 内容 |
+| --- | --- | --- |
+| `<shell>` | はい | 対象シェル: `bash`、`zsh`、`fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | `--api-key` フラグで指定されていないときの API キー |
 | `ONEUPTIME_URL` | `--url` フラグで指定されていないときの OneUptime のアドレス |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | `--ingestion-key` フラグで指定されていないときに `oneuptime deploy` が書き込みに使うテレメトリ取り込みキー |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | `--ingestion-key` フラグで指定されていないときに `oneuptime deploy`、`oneuptime dbt upload`、`oneuptime dsym upload` が書き込みに使うテレメトリ取り込みキー |
 | `NO_COLOR` | 任意の値を設定すると色が消えます |
 
 ## ファイル

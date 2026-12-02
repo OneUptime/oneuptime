@@ -87,7 +87,7 @@ import { describe, expect, it } from "@jest/globals";
  * (KEPT_AS_WRITTEN). A new bold word on these English pages fails "know
  * every bold word" until it is a label or listed.
  *
- * The Service Catalog (docs task 37) links its Pinned Service Name to the
+ * The Services page (docs task 37) links its Pinned Service Name to the
  * Ingestion Keys page in every language: that link is held here too.
  */
 
@@ -120,7 +120,7 @@ const WIDEST_DIAGRAM_LINE: Record<string, ReadonlyArray<number>> = {
 };
 
 /*
- * The link the Service Catalog's "An ingestion key can name the service."
+ * The link the Services page's "An ingestion key can name the service."
  * bullet ends on, in every language: the Ingestion Keys section that
  * explains the Pinned Service Name.
  */
@@ -435,7 +435,7 @@ function navGroup(title: string): NavGroup {
   }) as NavGroup;
 }
 
-// The line of the Service Catalog that says a key can name the service.
+// The line of the Services page that says a key can name the service.
 function pinnedNameLine(language: string): string {
   const english: Array<string> = englishPage(SERVICES).split("\n");
   const index: number = english.findIndex((line: string): boolean => {
@@ -699,7 +699,7 @@ describe("the English pages", () => {
     },
   );
 
-  it("the Service Catalog links its Pinned Service Name to the Ingestion Keys section that explains it", () => {
+  it("the Services page links its Pinned Service Name to the Ingestion Keys section that explains it", () => {
     const line: string = pinnedNameLine("en");
 
     expect(line).toContain("**Pinned Service Name**");
@@ -989,7 +989,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
     },
   );
 
-  it("the Service Catalog links its Pinned Service Name to the same Ingestion Keys section, in this language", () => {
+  it("the Services page links its Pinned Service Name to the same Ingestion Keys section, in this language", () => {
     const line: string = pinnedNameLine(language);
     const expected: string | null = expectedLink(
       language,
@@ -1026,10 +1026,13 @@ describe("the helpers, on these pages' shapes", () => {
   });
 
   it("tell the Dashboard's labels from the words a page keeps", () => {
-    // A tab no locale words is kept, not drawn.
-    expect(dashboardLabels(TOPOLOGY)).not.toContain("Service Map");
+    // A status every locale words since #8260 is drawn, not kept.
+    expect(dashboardLabels(TOPOLOGY)).toContain("Entry point");
+    expect(drawnActionLabel("de", "Entry point")).toBe("Einstiegspunkt");
     // A tab a locale words is drawn.
     expect(dashboardLabels(TOPOLOGY)).toContain("Infrastructure");
+    expect(dashboardLabels(TOPOLOGY)).toContain("Service Map");
+    expect(drawnActionLabel("de", "Service Map")).toBe("Dienstkarte");
     // A create button is drawn from "Create {{itemName}}" with its thing.
     expect(dashboardLabels(DROP_FILTERS_AND_SCRUB_RULES)).toContain(
       "Create Log Drop Filter",
@@ -1038,9 +1041,7 @@ describe("the helpers, on these pages' shapes", () => {
       "Create Log Drop Filter",
     );
     // A card's edit button is drawn from "Edit {{itemName}}".
-    expect(dashboardLabels(INGESTION_KEYS)).toContain(
-      "Edit Telemetry Ingestion Key",
-    );
+    expect(dashboardLabels(INGESTION_KEYS)).toContain("Edit Ingestion Key");
     // An Admin Dashboard label is read from the Admin Dashboard's locale.
     expect(dashboardLabels(DATA_RETENTION)).not.toContain(
       "Monitor Log Retention (Days)",
@@ -1070,9 +1071,9 @@ describe("the helpers, on these pages' shapes", () => {
   });
 
   it("name every link's anchor by the heading in the English heading's place, in the reader's language", () => {
-    expect(expectedLink("en", INGESTION_KEYS, "#server-or-browser")).toBe(
-      "#server-or-browser",
-    );
+    expect(
+      expectedLink("en", INGESTION_KEYS, "#server-browser-or-mobile"),
+    ).toBe("#server-browser-or-mobile");
     // An anchor that names no heading is kept as written, not made "#null".
     expect(expectedLink("fa", TOPOLOGY, "#no-such-heading")).toBe(
       "#no-such-heading",

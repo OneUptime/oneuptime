@@ -1,13 +1,19 @@
 import { listProductFiles } from "../../Helpers/CodeScanning";
-import { REPOSITORY_DIRECTORY } from "../../Helpers/TagStripScan";
+import {
+  REPOSITORY_DIRECTORY,
+  SKIPPED_FOLDER_NAMES,
+} from "../../Helpers/TagStripScan";
 import escapeRegExp from "../../../Utils/RegExpEscape";
+import { isShippedSecretValue } from "../../../Server/EnvironmentConfig";
 import { INSTALLATION_CLUSTER_KEY_LABEL } from "../../../Server/Middleware/ClusterKeyAuthorization";
 import {
   CLUSTER_KEY_MIDDLEWARES,
   CLUSTER_KEY_ROUTE_CALLERS,
+  CLUSTER_KEY_ROUTE_TOOL_CALLERS,
   ClusterKeyMiddlewareUse,
   ClusterKeyRoute,
   ClusterKeyRouteCaller,
+  ClusterKeyRouteToolCaller,
   SERVICE_MIDDLEWARE,
   findClusterKeyMiddlewareUses,
   findClusterKeyRoutes,
@@ -20,6 +26,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import ts from "typescript";
+import vm from "vm";
 
 /*
  * ONE PLACE DECIDES WHICH CLUSTER KEY IS PRESENTED AND ACCEPTED.
@@ -42,16 +49,25 @@ import ts from "typescript";
  *     ClusterKeyAuthorization's one check, never by wrapping or storing it;
  *   - what let the shared Runner register with the cluster key, or with a
  *     key of its own, is gone, and no product code names it;
- *   - every route that takes it is called by OneUptime's own code, and every
- *     file that presents it presents it to such a route, in the header, in a
- *     request that follows a redirect only on the server it was sent to
+ *   - every route that takes it is called by OneUptime's own code or by one
+ *     of the installation's own tools on the server, and every file that
+ *     presents it presents it to such a route, in the header, in a request
+ *     that follows a redirect only on the server it was sent to
  *     (sameServerRedirectsOnly - an HTTP client hands a redirected request's
  *     headers to wherever the redirect points);
- *   - only the app's own code (App, Common) presents the key, because only
- *     processes that load the installation's token signing key at boot
- *     (App/Index.ts) know the key an installation that kept a shipped value
- *     derives; no Runner presents it - every Runner proves who it is with its
- *     own id and key;
+ *   - of the product's code, only the app's own (App, Common) presents the
+ *     key, because only processes that load the installation's token signing
+ *     key at boot (App/Index.ts) know the key an installation that kept a
+ *     shipped value derives; no Runner presents it - every Runner proves who
+ *     it is with its own id and key;
+ *   - outside the product's code, only the installation's own tools present
+ *     it - `npm run doctor`, diagnose.sh and `npm run backup`'s report, with
+ *     the ONEUPTIME_SECRET of the installation's own configuration,
+ *     URI-encoded as the app presents and compares its own - to the doctor's
+ *     POST and the backup run's alone, at an address of the server itself,
+ *     never to HOST (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there
+ *     names the key's header but tests, documentation and a KEDA parameter
+ *     nothing uses;
  *   - the check counts the different wrong keys a client sends
  *     (WrongClusterKeyLimit) in one place, after the key is compared and
  *     before the request is answered as right or wrong, and nothing else
@@ -131,15 +147,31 @@ const PRESENTERS: Record<string, string> = {
  */
 const TOKEN_SIGNING_KEY_USERS: Array<string> = [
   "packages/App/FeatureSet/Identity/Utils/ProjectSsoSignInConfirmation.ts",
+  // Derives, under a label of its own, the key a Sign In Again SAML request's ID is signed with.
+  "packages/App/FeatureSet/Identity/Utils/SignInAgain.ts",
   "packages/App/FeatureSet/Identity/Utils/VerificationEmailResendToken.ts",
   "packages/Common/Server/Middleware/ClusterKeyAuthorization.ts",
+  // Derives, under a label of its own, the key a code file version's fingerprint is made with.
+  "packages/Common/Server/Utils/AI/Toolbox/CodeFilesSeen.ts",
+  // Derives, under a label of its own, the key a workflow step's fingerprint is made with.
+  "packages/Common/Server/Utils/AI/Toolbox/WorkflowBuilderTools.ts",
+  // Derives, under a label of its own, the key a custom domain's readiness proof is signed with.
+  "packages/Common/Server/Utils/CustomDomain/CustomDomainServerReadiness.ts",
   "packages/Common/Server/Utils/JsonWebToken.ts",
   "packages/Common/Server/Utils/Mcp/McpOAuthSignedToken.ts",
   // Derives, under a label of its own, the key a wrong component key's digest is made with.
   "packages/Common/Server/Utils/RateLimit/WrongComponentKeyLimit.ts",
+  // Derives, under a label of its own, the key a wrong incoming request secret's digest is made with.
+  "packages/Common/Server/Utils/RateLimit/WrongIncomingRequestSecretLimit.ts",
+  // Signs an invitation's project SSO sign-in link: its own purpose first, the fields joined by colons.
+  "packages/Common/Server/Utils/TeamMember/InvitationSsoSignInLink.ts",
   "packages/Common/Server/Utils/TokenSigningKey.ts",
   // Derives, under a label of its own, the key Mattermost button contexts are signed with.
   "packages/Common/Server/Utils/Workspace/Mattermost/MattermostActionContext.ts",
+  // Derives, under a label of its own, the key a public note approval button's value is signed with.
+  "packages/Common/Server/Utils/Workspace/WorkspacePublicNoteApproval.ts",
+  // Derives, under a label of its own, the key a playbook step approval button's value is signed with (#10341).
+  "packages/Common/Server/Utils/Workspace/WorkspaceSecurityPlaybookApproval.ts",
 ];
 
 const TOKEN_SIGNING_KEY_USE: RegExp = /\bTokenSigningKey\.(?:get|deriveKey)\(/;
@@ -642,15 +674,21 @@ describe("the routes that take the cluster key, and who calls them", () => {
      */
     const hasEe: boolean = fs.existsSync(path.join(REPOSITORY_DIRECTORY, "ee"));
     const called: Array<string> = Array.from(
-      new Set(
-        CLUSTER_KEY_ROUTE_CALLERS.filter(
+      new Set([
+        ...CLUSTER_KEY_ROUTE_CALLERS.filter(
           (entry: ClusterKeyRouteCaller): boolean => {
             return hasEe || !entry.route.file.startsWith("ee/");
           },
         ).map((entry: ClusterKeyRouteCaller) => {
           return routeKey(entry.route);
         }),
-      ),
+        // The installation's own tools on the server: the doctor's POST.
+        ...CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
+          (entry: ClusterKeyRouteToolCaller): string => {
+            return routeKey(entry.route);
+          },
+        ),
+      ]),
     ).sort();
 
     expect(found.length).toBeGreaterThan(0);
@@ -828,6 +866,1499 @@ describe("the routes that take the cluster key, and who calls them", () => {
     }
 
     expect(handedOn).toEqual([]);
+  });
+});
+
+/*
+ * THE INSTALLATION'S OWN TOOLS PRESENT IT TO THE DOCTOR ALONE, ON THE SERVER.
+ *
+ * `npm run doctor` (Scripts/Install/Doctor.js) on a Docker Compose host and
+ * HelmChart/Public/diagnose.sh inside the app pod ask the app what is wrong
+ * with it, with the key the installation's own configuration holds
+ * (CLUSTER_KEY_ROUTE_TOOL_CALLERS, #6826). The checks above read the
+ * product's TypeScript and never see them, so these hold them at least as
+ * strictly as the app's own callers: the key goes in the clusterkey header
+ * of one POST, to the doctor's path - or, for `npm run backup`'s report
+ * (#7026), the backup run's, with a body that says how the run went - at an
+ * address of the server itself, in a request that follows no redirect -
+ * never to HOST or any other address, never in a URL or a body - and to no
+ * other route. It goes URI-encoded, as
+ * ClusterKeyAuthorization.getClusterKey() presents the app's own key and
+ * isAcceptedClusterKey compares what it is sent: the key as written is
+ * refused whenever encoding changes it (+ / = @ & %, a space, a letter
+ * beyond ASCII), and Node's http will not send a letter beyond Latin-1 in a
+ * header at all. App's Tests/ClusterKey/ClusterKeyToolsOverHttp runs both
+ * tools against that comparison. Nothing else outside the product's
+ * TypeScript names the key's header, so a new script that presents it fails
+ * here until it is listed and held to the same.
+ */
+
+// What a file's name says holds no text: images, fonts, sounds, video, archives.
+const BINARY_FILE: RegExp =
+  /\.(?:png|jpe?g|gif|webp|ico|bmp|avif|ttf|otf|woff2?|eot|wav|mp3|mp4|ogg|webm|zip|gz|tgz|tar|pdf|jar|wasm)$/i;
+
+// The folders tests and their fixtures are kept in, as TagStripScan's isTestCode names them.
+const TEST_FOLDER_NAMES: Array<string> = ["Tests", "tests", "__tests__"];
+const TEST_FILE_NAME: RegExp = /\.(?:test|spec)\.[A-Za-z0-9]+$/;
+
+// A chart's templates: what Helm renders into a cluster.
+const CHART_TEMPLATE: RegExp = /^HelmChart\/(?:[^/]+\/)*templates\/[^/]+$/;
+
+// The line a KEDA TriggerAuthentication of the chart names the key's header in.
+const KEDA_KEY_PARAMETER: string = "- parameter: clusterkey";
+
+// A ScaledObject's trigger that uses a TriggerAuthentication.
+const KEDA_AUTHENTICATION_USE: RegExp = /^\s*authenticationRef\s*:/m;
+
+// What makes a line of Markdown a request rather than words: an address, a command, a header flag.
+const REQUEST_ON_A_LINE: RegExp =
+  /https?:\/\/|\bcurl\b|\bwget\b|\bfetch\(|(?:^|\s)-H\b|--header\b/i;
+
+// A fence that opens or closes a Markdown code block.
+const MARKDOWN_FENCE: RegExp = /^\s*(?:```|~~~)/;
+
+// The configured key's names: ONEUPTIME_SECRET, the chart's oneuptime-secret and oneuptimeSecret.
+const CONFIGURED_KEY_NAME: RegExp = /oneuptime[-_]?secret/i;
+
+// How Doctor.js makes its requests: with Node's http and https, which follow no redirect.
+const NODE_HTTP_REQUEST: Record<string, string> = {
+  request: "const request = given.request || defaultRequest;",
+  client: 'const client = url.indexOf("https:") === 0 ? https : http;',
+  http: 'const http = require("http");',
+  https: 'const https = require("https");',
+};
+
+const DOCTOR_ROUTE_KEY: string =
+  'POST packages/App/API/AdminHealth.ts "/doctor"';
+
+// `npm run backup` saying it ran (#7026): the other route a tool may call.
+const BACKUP_RUN_ROUTE_KEY: string =
+  'POST packages/App/API/AdminHealth.ts "/backup-run"';
+
+// The routes the installation's own tools call, and no others.
+const TOOL_ROUTE_KEYS: Array<string> = [DOCTOR_ROUTE_KEY, BACKUP_RUN_ROUTE_KEY];
+
+// How the key travels: URI-encoded with JavaScript's own function, as getClusterKey() encodes it.
+const URI_ENCODING: string = "encodeURIComponent";
+
+// Where App/Index.ts mounts AdminHealth's router.
+const ADMIN_HEALTH_MOUNT: string = "/api/admin/health";
+
+function textOf(relativePath: string): string {
+  return fs.readFileSync(path.join(REPOSITORY_DIRECTORY, relativePath), "utf8");
+}
+
+function oneLine(text: string): string {
+  return text.split(/\s+/).join(" ").trim();
+}
+
+/*
+ * Every file of the repository the checks above do not read - all but the
+ * product's TypeScript under packages/ and ee/ - by its path from the root.
+ * Hidden folders but .github (the workflows), and the folders of
+ * dependencies, builds and test reports, hold none of the repository's own
+ * files, and a binary file names nothing.
+ */
+function filesBesidesTheProductTypeScript(): Array<string> {
+  const readAbove: Set<string> = new Set<string>(
+    listProductFiles(REPOSITORY_DIRECTORY, ["packages", "ee"]).filter(
+      (relativePath: string): boolean => {
+        return CODE_FILE.test(relativePath);
+      },
+    ),
+  );
+  const files: Array<string> = [];
+
+  const walk: (directory: string) => void = (directory: string): void => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const fullPath: string = path.join(directory, entry.name);
+      const relativePath: string = path
+        .relative(REPOSITORY_DIRECTORY, fullPath)
+        .split(path.sep)
+        .join("/");
+
+      if (entry.isDirectory()) {
+        if (
+          !SKIPPED_FOLDER_NAMES.has(entry.name) &&
+          (!entry.name.startsWith(".") || entry.name === ".github")
+        ) {
+          walk(fullPath);
+        }
+      } else if (
+        entry.isFile() &&
+        !BINARY_FILE.test(entry.name) &&
+        !readAbove.has(relativePath)
+      ) {
+        files.push(relativePath);
+      }
+    }
+  };
+
+  walk(REPOSITORY_DIRECTORY);
+
+  return files.sort();
+}
+
+/*
+ * A test, or a test's fixture or helper: a file in a Tests, tests or
+ * __tests__ folder, a *.test.* or *.spec.* file, or a file of packages/E2E.
+ */
+function isTestFile(relativePath: string): boolean {
+  const parts: Array<string> = relativePath.split("/");
+
+  return (
+    relativePath.startsWith("packages/E2E/") ||
+    TEST_FILE_NAME.test(parts[parts.length - 1]!) ||
+    parts.slice(0, -1).some((folder: string): boolean => {
+      return TEST_FOLDER_NAMES.includes(folder);
+    })
+  );
+}
+
+/*
+ * Documentation that names the key's header in words alone: each line of
+ * it that names the header is outside a code block and asks nothing of any
+ * address.
+ */
+function namesTheHeaderInWordsAlone(
+  relativePath: string,
+  text: string,
+): boolean {
+  if (!relativePath.endsWith(".md")) {
+    return false;
+  }
+
+  let isInCodeBlock: boolean = false;
+
+  for (const line of text.split("\n")) {
+    if (MARKDOWN_FENCE.test(line)) {
+      isInCodeBlock = !isInCodeBlock;
+      continue;
+    }
+
+    if (
+      CLUSTER_KEY_WORD.test(line) &&
+      (isInCodeBlock || REQUEST_ON_A_LINE.test(line))
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// A chart template that names the key's header only as a KEDA TriggerAuthentication's parameter.
+function namesTheHeaderAsAKedaParameterAlone(
+  relativePath: string,
+  text: string,
+): boolean {
+  return (
+    CHART_TEMPLATE.test(relativePath) &&
+    text
+      .split("\n")
+      .filter((line: string): boolean => {
+        return CLUSTER_KEY_WORD.test(line);
+      })
+      .every((line: string): boolean => {
+        return line.trim() === KEDA_KEY_PARAMETER;
+      })
+  );
+}
+
+/*
+ * A tool's script - its file, or what one of its shell variables holds
+ * (NAME='...') - and the shell around it. The tool's file as it is, unless
+ * a test hands it another text.
+ */
+function scriptOfTool(
+  entry: ClusterKeyRouteToolCaller,
+  text: string = textOf(entry.tool),
+): {
+  script: string;
+  shell: string;
+} {
+  if (entry.script === null) {
+    return { script: text, shell: "" };
+  }
+
+  // The shell's single quotes hold it whole: it has none of its own (Tests/Ops/DiagnoseServerFindings).
+  const assignment: RegExpExecArray | null = new RegExp(
+    `^${escapeRegExp(entry.script)}='([^']*)'$`,
+    "m",
+  ).exec(text);
+
+  return {
+    script: assignment ? assignment[1]! : "",
+    shell: assignment ? text.replace(assignment[0], "") : text,
+  };
+}
+
+// A property's name as written, when it is a name or a string; what it is otherwise.
+function nameOfProperty(
+  property: ts.ObjectLiteralElementLike,
+  sourceFile: ts.SourceFile,
+): string {
+  if (
+    ts.isPropertyAssignment(property) &&
+    (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+  ) {
+    return property.name.text;
+  }
+
+  // A spread, a shorthand, a method or a computed name.
+  return `(${property.getText(sourceFile).slice(0, 60)})`;
+}
+
+// Whether a binding - a name, or a destructuring - declares this name.
+function bindsName(binding: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(binding)) {
+    return binding.text === name;
+  }
+
+  const elements: ReadonlyArray<ts.ArrayBindingElement> = binding.elements;
+
+  return elements.some((element: ts.ArrayBindingElement): boolean => {
+    return !ts.isOmittedExpression(element) && bindsName(element.name, name);
+  });
+}
+
+/*
+ * What a name used at a node refers to, as JavaScript's scopes make it: a
+ * parameter of an enclosing function, or a const, let, var, function or
+ * class of the nearest enclosing block that declares it. Null when none
+ * does.
+ */
+function declarationOf(name: string, from: ts.Node): ts.Node | null {
+  for (let scope: ts.Node | undefined = from; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope)) {
+      for (const parameter of scope.parameters) {
+        if (bindsName(parameter.name, name)) {
+          return parameter;
+        }
+      }
+    }
+
+    if (ts.isBlock(scope) || ts.isSourceFile(scope)) {
+      for (const statement of scope.statements) {
+        if (ts.isVariableStatement(statement)) {
+          for (const declaration of statement.declarationList.declarations) {
+            if (bindsName(declaration.name, name)) {
+              return declaration;
+            }
+          }
+        } else if (
+          (ts.isFunctionDeclaration(statement) ||
+            ts.isClassDeclaration(statement)) &&
+          statement.name?.text === name
+        ) {
+          return statement;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+// The statement that makes a declaration, as written, on one line (its first `limit` characters).
+function statementTextOf(
+  declaration: ts.Node | null,
+  sourceFile: ts.SourceFile,
+  limit: number = 160,
+): string {
+  if (!declaration) {
+    return "(not declared)";
+  }
+
+  let statement: ts.Node = declaration;
+
+  while (
+    statement.parent &&
+    !ts.isBlock(statement.parent) &&
+    !ts.isSourceFile(statement.parent)
+  ) {
+    statement = statement.parent;
+  }
+
+  return oneLine(statement.getText(sourceFile)).slice(0, limit);
+}
+
+// The parts of a condition that must all hold: `a && (b && !c)` is a, b and !c.
+function conjunctsOf(expression: ts.Expression): Array<ts.Expression> {
+  if (ts.isParenthesizedExpression(expression)) {
+    return conjunctsOf(expression.expression);
+  }
+
+  if (
+    ts.isBinaryExpression(expression) &&
+    expression.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  ) {
+    return [...conjunctsOf(expression.left), ...conjunctsOf(expression.right)];
+  }
+
+  return [expression];
+}
+
+// The nearest `if` a node sits in the then-branch of.
+function ifGuarding(node: ts.Node): ts.IfStatement | undefined {
+  for (let at: ts.Node | undefined = node; at; at = at.parent) {
+    if (ts.isIfStatement(at) && isWithin(node, at.thenStatement)) {
+      return at;
+    }
+  }
+
+  return undefined;
+}
+
+function isWithin(node: ts.Node, ancestor: ts.Node): boolean {
+  for (let at: ts.Node | undefined = node; at; at = at.parent) {
+    if (at === ancestor) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Whether an identifier uses a name, rather than being a property's name or a declaration's own.
+function usesAName(identifier: ts.Identifier): boolean {
+  const parent: ts.Node = identifier.parent;
+
+  return !(
+    ((ts.isPropertyAccessExpression(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isVariableDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isFunctionDeclaration(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isMethodDeclaration(parent)) &&
+      parent.name === identifier) ||
+    (ts.isBindingElement(parent) &&
+      (parent.name === identifier || parent.propertyName === identifier))
+  );
+}
+
+// The names a declaration written on its own declares (const a = ...; const { b } = ...).
+function namesDeclaredBy(line: string): Array<string> {
+  const statement: ts.Statement | undefined = ts.createSourceFile(
+    "line.js",
+    line,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  ).statements[0];
+  const names: Array<string> = [];
+
+  const collect: (binding: ts.BindingName) => void = (
+    binding: ts.BindingName,
+  ): void => {
+    if (ts.isIdentifier(binding)) {
+      names.push(binding.text);
+      return;
+    }
+
+    const elements: ReadonlyArray<ts.ArrayBindingElement> = binding.elements;
+
+    for (const element of elements) {
+      if (!ts.isOmittedExpression(element)) {
+        collect(element.name);
+      }
+    }
+  };
+
+  if (statement && ts.isVariableStatement(statement)) {
+    for (const declaration of statement.declarationList.declarations) {
+      collect(declaration.name);
+    }
+  }
+
+  return names;
+}
+
+/*
+ * What is wrong with how a tool presents the key, against how it is listed:
+ * nothing, or each rule it breaks. The tool's file as it is, unless a test
+ * hands it another text.
+ */
+function problemsOfTool(
+  entry: ClusterKeyRouteToolCaller,
+  text?: string | undefined,
+): Array<string> {
+  const problems: Array<string> = [];
+  const scripted: { script: string; shell: string } = scriptOfTool(
+    entry,
+    text === undefined ? textOf(entry.tool) : text,
+  );
+  const script: string = scripted.script;
+  const shell: string = scripted.shell;
+
+  if (!script.trim()) {
+    return [`${entry.script || entry.tool} holds no script`];
+  }
+
+  const sourceFile: ts.SourceFile = ts.createSourceFile(
+    entry.script ? `${entry.script}.js` : path.basename(entry.tool),
+    script,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  const code: string = ts
+    .createPrinter({ removeComments: true })
+    .printFile(sourceFile);
+  const where: (node: ts.Node) => string = (node: ts.Node): string => {
+    return placeOf(entry.script || entry.tool, sourceFile, node);
+  };
+
+  // The shell around a tool's script names neither the key's header nor the key.
+  const shellCode: string = shell
+    .split("\n")
+    .filter((line: string): boolean => {
+      return !line.trim().startsWith("#");
+    })
+    .join("\n");
+
+  if (CLUSTER_KEY_WORD.test(shellCode) || CONFIGURED_KEY_NAME.test(shellCode)) {
+    problems.push(
+      `${entry.tool} names the key or its header outside ${entry.script}`,
+    );
+  }
+
+  // The key's header: named once in the code, as one property of a request's headers.
+  const mentions: number = (
+    code.match(new RegExp(CLUSTER_KEY_WORD.source, "gi")) || []
+  ).length;
+
+  if (mentions !== 1) {
+    problems.push(
+      `its code names the key's header ${mentions} times, not once`,
+    );
+  }
+
+  const headers: Array<ts.PropertyAssignment> = [];
+  const keyReads: Array<ts.Node> = [];
+  const fetchCalls: Array<ts.CallExpression> = [];
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isPropertyAssignment(node) &&
+      CLUSTER_KEY_WORD.test(nameOfProperty(node, sourceFile))
+    ) {
+      headers.push(node);
+    }
+
+    if (
+      (ts.isStringLiteralLike(node) && node.text === "ONEUPTIME_SECRET") ||
+      (ts.isPropertyAccessExpression(node) &&
+        node.name.text === "ONEUPTIME_SECRET")
+    ) {
+      keyReads.push(node);
+    }
+
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "fetch"
+    ) {
+      fetchCalls.push(node);
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+
+  const header: ts.PropertyAssignment | undefined =
+    headers.length === 1 ? headers[0] : undefined;
+
+  if (!header) {
+    problems.push(
+      `its code has ${headers.length} properties named for the key's header, not one`,
+    );
+    return problems;
+  }
+
+  const headersObject: ts.Node = header.parent;
+  const headersProperty: ts.Node = headersObject.parent;
+  const options: ts.Node = headersProperty.parent;
+  const request: ts.Node = options.parent;
+
+  if (
+    !ts.isObjectLiteralExpression(headersObject) ||
+    !ts.isPropertyAssignment(headersProperty) ||
+    nameOfProperty(headersProperty, sourceFile) !== "headers" ||
+    !ts.isObjectLiteralExpression(options) ||
+    !ts.isCallExpression(request) ||
+    request.arguments.length !== 2 ||
+    request.arguments[1] !== options
+  ) {
+    problems.push(
+      `the key is not in the headers of a request's options: ${where(header)}`,
+    );
+    return problems;
+  }
+
+  /*
+   * The clusterkey header, as ClusterKeyAuthorization reads it, and no
+   * other - but the Host header of a tool listed with one, which names the
+   * ingress by the name it serves OneUptime under (#10024).
+   */
+  const headerNames: Array<string> = headersObject.properties.map(
+    (property: ts.ObjectLiteralElementLike): string => {
+      return nameOfProperty(property, sourceFile);
+    },
+  );
+  const listedHeaderNames: Array<string> = entry.host
+    ? ["Host", "clusterkey"]
+    : ["clusterkey"];
+
+  if (headerNames.join(", ") !== listedHeaderNames.join(", ")) {
+    problems.push(
+      `its request's headers are ${headerNames.join(", ")}, not ${entry.host ? "the Host header and then the clusterkey header" : "the clusterkey header alone"}`,
+    );
+  }
+
+  /*
+   * The Host header's value: as listed, and made of the declarations listed
+   * for it alone, each declared as written - the ingress's own name, which
+   * changes nothing of where the request goes, never the key.
+   */
+  if (entry.host) {
+    const hostHeader: ts.ObjectLiteralElementLike | undefined =
+      headersObject.properties.find(
+        (property: ts.ObjectLiteralElementLike): boolean => {
+          return nameOfProperty(property, sourceFile) === "Host";
+        },
+      );
+    const hostValue: ts.Expression | null =
+      hostHeader && ts.isPropertyAssignment(hostHeader)
+        ? hostHeader.initializer
+        : null;
+
+    if (!hostValue || hostValue.getText(sourceFile) !== entry.host.value) {
+      problems.push(
+        `its Host header is ${hostValue ? hostValue.getText(sourceFile) : "not a value of its own"}, not ${entry.host.value}`,
+      );
+    } else {
+      const hostListedNames: Array<string> = [];
+
+      for (const line of entry.host.declarations) {
+        for (const name of namesDeclaredBy(line)) {
+          hostListedNames.push(name);
+
+          const written: string = statementTextOf(
+            declarationOf(name, hostValue),
+            sourceFile,
+          );
+
+          if (written !== oneLine(line)) {
+            problems.push(
+              `${name}, of the Host header, is declared as ${written}, not ${line}`,
+            );
+          }
+        }
+      }
+
+      const hostNames: Array<string> = [];
+
+      const collectHostNames: (node: ts.Node) => void = (
+        node: ts.Node,
+      ): void => {
+        if (ts.isIdentifier(node) && usesAName(node)) {
+          hostNames.push(node.text);
+        }
+
+        ts.forEachChild(node, collectHostNames);
+      };
+
+      collectHostNames(hostValue);
+
+      for (const name of hostNames) {
+        if (!hostListedNames.includes(name)) {
+          problems.push(
+            `the Host header is made of ${name}, which is not listed`,
+          );
+        }
+      }
+    }
+  }
+
+  /*
+   * A POST to the address listed, with no body but the one listed - what
+   * the tool says, never the key (the key's uses are held below).
+   */
+  const optionNames: Array<string> = options.properties
+    .map((property: ts.ObjectLiteralElementLike): string => {
+      return nameOfProperty(property, sourceFile);
+    })
+    .sort();
+  const expectedOptionNames: Array<string> = (
+    entry.client === "fetch"
+      ? ["headers", "method", "redirect"]
+      : ["headers", "method"]
+  )
+    .concat(entry.body ? ["body"] : [])
+    .sort();
+
+  if (optionNames.join(", ") !== expectedOptionNames.join(", ")) {
+    problems.push(
+      `its request's options are ${optionNames.join(", ")}, not ${expectedOptionNames.join(", ")}`,
+    );
+  }
+
+  const optionText: (name: string) => string | null = (
+    name: string,
+  ): string | null => {
+    for (const property of options.properties) {
+      if (
+        ts.isPropertyAssignment(property) &&
+        nameOfProperty(property, sourceFile) === name
+      ) {
+        return property.initializer.getText(sourceFile);
+      }
+    }
+
+    return null;
+  };
+
+  if (optionText("method") !== '"POST"') {
+    problems.push(`its request is not a POST (method ${optionText("method")})`);
+  }
+
+  if (entry.body && optionText("body") !== entry.body) {
+    problems.push(
+      `its request's body is ${optionText("body")}, not ${entry.body}`,
+    );
+  }
+
+  const address: ts.Expression = request.arguments[0]!;
+
+  if (address.getText(sourceFile) !== entry.calls) {
+    problems.push(
+      `it presents the key to ${address.getText(sourceFile)}, not ${entry.calls}`,
+    );
+  }
+
+  // The address: each name it is made of declared as listed - an address of the server itself, and the route's path.
+  const listedNames: Array<string> = [];
+
+  for (const line of entry.address) {
+    for (const name of namesDeclaredBy(line)) {
+      listedNames.push(name);
+
+      const written: string = statementTextOf(
+        declarationOf(name, request),
+        sourceFile,
+      );
+
+      if (written !== oneLine(line)) {
+        problems.push(
+          `${name}, of the address it calls, is declared as ${written}, not ${line}`,
+        );
+      }
+    }
+  }
+
+  const addressNames: Array<string> = [];
+
+  const collectNames: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && usesAName(node)) {
+      addressNames.push(node.text);
+    }
+
+    ts.forEachChild(node, collectNames);
+  };
+
+  collectNames(address);
+
+  for (const name of addressNames) {
+    if (!listedNames.includes(name)) {
+      problems.push(
+        `the address it calls is made of ${name}, which is not listed`,
+      );
+    }
+  }
+
+  if (
+    ![entry.calls, ...entry.address].some((text: string): boolean => {
+      return text.includes(JSON.stringify(entry.path));
+    })
+  ) {
+    problems.push(`the address it calls has no path ${entry.path}`);
+  }
+
+  // A request that follows no redirect, which would hand the header to wherever it points.
+  const callee: string = request.expression.getText(sourceFile);
+
+  if (entry.client === "fetch") {
+    if (callee !== "fetch" || optionText("redirect") !== '"manual"') {
+      problems.push(
+        `its request is not a fetch that follows no redirect (${callee}, redirect ${optionText("redirect")})`,
+      );
+    }
+  } else {
+    const defaultRequest: ts.Node | null = declarationOf(
+      "defaultRequest",
+      request,
+    );
+    const clientRequests: Array<ts.CallExpression> = [];
+
+    const findClientRequest: (node: ts.Node) => void = (
+      node: ts.Node,
+    ): void => {
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(sourceFile) === "client.request"
+      ) {
+        clientRequests.push(node);
+      }
+
+      ts.forEachChild(node, findClientRequest);
+    };
+
+    if (defaultRequest) {
+      findClientRequest(defaultRequest);
+    }
+
+    const clientRequest: ts.CallExpression | undefined =
+      clientRequests.length === 1 ? clientRequests[0] : undefined;
+
+    const made: Record<string, string> = {
+      request: statementTextOf(declarationOf(callee, request), sourceFile),
+      client: clientRequest
+        ? statementTextOf(declarationOf("client", clientRequest), sourceFile)
+        : "(no client.request in defaultRequest)",
+      http: clientRequest
+        ? statementTextOf(declarationOf("http", clientRequest), sourceFile)
+        : "(no client.request in defaultRequest)",
+      https: clientRequest
+        ? statementTextOf(declarationOf("https", clientRequest), sourceFile)
+        : "(no client.request in defaultRequest)",
+    };
+
+    for (const name of Object.keys(NODE_HTTP_REQUEST)) {
+      if (made[name] !== NODE_HTTP_REQUEST[name]) {
+        problems.push(
+          `its request is not made with Node's http and https: ${name} is ${made[name]}, not ${NODE_HTTP_REQUEST[name]}`,
+        );
+      }
+    }
+
+    // fetch would follow a redirect to any address.
+    for (const fetchCall of fetchCalls) {
+      problems.push(`it calls fetch: ${where(fetchCall)}`);
+    }
+  }
+
+  /*
+   * The key as it travels: URI-encoded, as ClusterKeyAuthorization's
+   * getClusterKey() presents the app's own and isAcceptedClusterKey compares
+   * what it is sent. The header's value is a call of the global
+   * encodeURIComponent on the key alone, whatever the tool is listed with,
+   * and nothing else in the code names encodeURIComponent, so nothing
+   * declares, shadows or replaces it.
+   */
+  const value: ts.Expression = header.initializer;
+  const encoded: ts.Expression | null =
+    ts.isCallExpression(value) &&
+    value.questionDotToken === undefined &&
+    ts.isIdentifier(value.expression) &&
+    value.expression.text === URI_ENCODING &&
+    value.arguments.length === 1 &&
+    !ts.isSpreadElement(value.arguments[0]!)
+      ? value.arguments[0]!
+      : null;
+  const encodings: number = (
+    code.match(new RegExp(`\\b${URI_ENCODING}\\b`, "g")) || []
+  ).length;
+
+  if (!encoded) {
+    problems.push(
+      `it presents the key as ${value.getText(sourceFile)}, not URI-encoded as ${URI_ENCODING}(the key), as ClusterKeyAuthorization.getClusterKey() presents it`,
+    );
+  }
+
+  if (encodings !== 1) {
+    problems.push(
+      `its code names ${URI_ENCODING} ${encodings} times, not once, where it encodes the key`,
+    );
+  }
+
+  if (value.getText(sourceFile) !== entry.presents) {
+    problems.push(
+      `its header's value is ${value.getText(sourceFile)}, not ${entry.presents}`,
+    );
+  }
+
+  // The key: read once, from the installation's own configuration, for the header alone.
+  const presented: ts.Expression = encoded || value;
+  let keyExpression: ts.Expression = presented;
+  let keyDeclaration: ts.VariableDeclaration | null = null;
+
+  if (ts.isIdentifier(presented)) {
+    const declaration: ts.Node | null = declarationOf(
+      presented.text,
+      presented,
+    );
+
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer &&
+      ts.isIdentifier(declaration.name) &&
+      (declaration.parent.flags & ts.NodeFlags.Const) !== 0
+    ) {
+      keyDeclaration = declaration;
+      keyExpression = declaration.initializer;
+    } else {
+      problems.push(
+        `the header's value is not a const: ${statementTextOf(declaration, sourceFile)}`,
+      );
+    }
+  }
+
+  if (keyExpression.getText(sourceFile) !== entry.key) {
+    problems.push(
+      `it reads the key as ${keyExpression.getText(sourceFile)}, not ${entry.key}`,
+    );
+  }
+
+  if (keyReads.length !== 1 || !isWithin(keyReads[0]!, keyExpression)) {
+    problems.push(
+      `its code reads ONEUPTIME_SECRET ${keyReads.length} times, not once where it reads the key: ${keyReads.map(where).join("; ")}`,
+    );
+  }
+
+  if (!keyDeclaration || !ts.isIdentifier(keyDeclaration.name)) {
+    problems.push(
+      `it presents the key without asking ${entry.check} first: the header's value is not a const it can ask about`,
+    );
+    return problems;
+  }
+
+  const name: string = keyDeclaration.name.text;
+  const declaration: ts.VariableDeclaration = keyDeclaration;
+
+  // Only the check made before the request, that there is a key that is no value this repository ships.
+  const guard: ts.IfStatement | undefined = ifGuarding(request);
+
+  /*
+   * And the request is made only when the key is no such value (#7588):
+   * in the then-branch of an `if` whose condition, a chain of &&, holds
+   * !<check>(<the key>).
+   */
+  const isAskedFirst: boolean = (
+    guard ? conjunctsOf(guard.expression) : []
+  ).some((conjunct: ts.Expression): boolean => {
+    if (
+      !ts.isPrefixUnaryExpression(conjunct) ||
+      conjunct.operator !== ts.SyntaxKind.ExclamationToken
+    ) {
+      return false;
+    }
+
+    const asked: ts.Expression = conjunct.operand;
+
+    return (
+      ts.isCallExpression(asked) &&
+      asked.questionDotToken === undefined &&
+      asked.expression.getText(sourceFile) === entry.check &&
+      asked.arguments.length === 1 &&
+      ts.isIdentifier(asked.arguments[0]!) &&
+      asked.arguments[0].text === name &&
+      declarationOf(name, asked.arguments[0]) === declaration
+    );
+  });
+
+  if (!isAskedFirst) {
+    problems.push(
+      `it presents the key without asking ${entry.check} first: its request is not in the branch of an if whose condition holds !${entry.check}(${name})`,
+    );
+  }
+
+  /*
+   * The check is the one listed: declared in the script as written there
+   * (diagnose.sh's copy of EnvironmentConfig.isShippedSecretValue, which a
+   * test below runs beside the original), or else taken from
+   * ReplacePlaceholderSecrets, whose rule Tests/Ops/ReplacePlaceholderSecrets
+   * ties to EnvironmentConfig's.
+   */
+  const checkDeclaration: ts.Node | null = declarationOf(entry.check, request);
+
+  if (entry.checkDeclaration) {
+    const written: string = statementTextOf(
+      checkDeclaration,
+      sourceFile,
+      Number.MAX_SAFE_INTEGER,
+    );
+
+    if (written !== oneLine(entry.checkDeclaration)) {
+      problems.push(
+        `${entry.check}, which it asks before the request, is declared as ${written.slice(0, 200)}, not ${entry.checkDeclaration}`,
+      );
+    }
+  } else if (
+    !checkDeclaration ||
+    !ts.isVariableDeclaration(checkDeclaration) ||
+    !ts.isObjectBindingPattern(checkDeclaration.name) ||
+    checkDeclaration.initializer?.getText(sourceFile) !==
+      'require("./ReplacePlaceholderSecrets")'
+  ) {
+    problems.push(
+      `${entry.check}, which it asks before the request, is not ReplacePlaceholderSecrets': ${statementTextOf(checkDeclaration, sourceFile)}`,
+    );
+  }
+
+  const checkUse: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isIdentifier(node) &&
+      node.text === name &&
+      node !== presented &&
+      usesAName(node) &&
+      declarationOf(name, node) === declaration
+    ) {
+      const parent: ts.Node = node.parent;
+      const isTheCheck: boolean =
+        guard !== undefined &&
+        isWithin(node, guard.expression) &&
+        ((ts.isBinaryExpression(parent) &&
+          parent.operatorToken.kind ===
+            ts.SyntaxKind.AmpersandAmpersandToken) ||
+          (ts.isCallExpression(parent) &&
+            parent.expression.getText(sourceFile) === entry.check &&
+            parent.arguments.length === 1));
+
+      if (!isTheCheck) {
+        problems.push(
+          `the key is used besides its header and the check before the request: ${where(parent)}`,
+        );
+      }
+    }
+
+    ts.forEachChild(node, checkUse);
+  };
+
+  checkUse(sourceFile);
+
+  return problems;
+}
+
+/*
+ * The copy a tool keeps of EnvironmentConfig.isShippedSecretValue, as its
+ * script declares it, run on its own: null when the script declares none.
+ */
+function shippedValueCheckOfTool(
+  entry: ClusterKeyRouteToolCaller,
+): ((value: unknown) => boolean) | null {
+  if (!entry.checkDeclaration) {
+    return null;
+  }
+
+  const sourceFile: ts.SourceFile = ts.createSourceFile(
+    `${entry.script || "tool"}.js`,
+    scriptOfTool(entry).script,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  let found: ts.VariableStatement | null = null;
+
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isVariableStatement(statement) &&
+      statement.declarationList.declarations.some(
+        (declaration: ts.VariableDeclaration): boolean => {
+          return bindsName(declaration.name, entry.check);
+        },
+      )
+    ) {
+      found = statement;
+    }
+  }
+
+  if (!found) {
+    return null;
+  }
+
+  return vm.runInNewContext(
+    `(() => { ${found.getText(sourceFile)} return ${entry.check}; })()`,
+  ) as (value: unknown) => boolean;
+}
+
+describe("the installation's own tools present the key to the doctor alone, on the server", () => {
+  const tools: Array<string> = CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
+    (entry: ClusterKeyRouteToolCaller): string => {
+      return entry.tool;
+    },
+  );
+
+  test("no file besides the product's TypeScript names the key's header but a listed tool, a test, documentation in words, or a KEDA parameter nothing uses", () => {
+    const files: Array<string> = filesBesidesTheProductTypeScript();
+
+    /*
+     * A KEDA TriggerAuthentication of the chart hands a trigger the key as
+     * its clusterkey parameter, which no ScaledObject uses: their triggers
+     * read the app's metrics without one. Were one to use it, KEDA would
+     * present the key, and it would need listing here as a tool does.
+     */
+    const isKedaAuthenticationUsed: boolean = files
+      .filter((relativePath: string): boolean => {
+        return CHART_TEMPLATE.test(relativePath);
+      })
+      .some((relativePath: string): boolean => {
+        return KEDA_AUTHENTICATION_USE.test(textOf(relativePath));
+      });
+
+    const naming: Record<string, string> = {};
+
+    for (const relativePath of files) {
+      /*
+       * Tests and their fixtures: they present the key only to servers
+       * they start themselves (Tests/Ops runs the doctor and diagnose.sh's
+       * script against one), and never ship.
+       */
+      if (isTestFile(relativePath)) {
+        continue;
+      }
+
+      const text: string = textOf(relativePath);
+
+      if (!CLUSTER_KEY_WORD.test(text)) {
+        continue;
+      }
+
+      naming[relativePath] = tools.includes(relativePath)
+        ? "a listed tool"
+        : namesTheHeaderInWordsAlone(relativePath, text)
+          ? "documentation, in words"
+          : !isKedaAuthenticationUsed &&
+              namesTheHeaderAsAKedaParameterAlone(relativePath, text)
+            ? "a KEDA parameter nothing uses"
+            : "names the key's header: list it in CLUSTER_KEY_ROUTE_TOOL_CALLERS and hold it to the doctor's rules, or take the header out";
+    }
+
+    // Guards the guard: the walk reads Scripts/ and HelmChart/, and finds every listed tool.
+    expect(files.length).toBeGreaterThan(1000);
+    expect(
+      tools.filter((tool: string): boolean => {
+        return naming[tool] !== "a listed tool";
+      }),
+    ).toEqual([]);
+
+    expect(
+      Object.keys(naming).filter((relativePath: string): boolean => {
+        return naming[relativePath]!.startsWith("names the key's header");
+      }),
+    ).toEqual([]);
+  });
+
+  test("each tool presents the key only in the clusterkey header of one POST to the doctor's path, at an address of the server itself, following no redirect, read from the installation's own configuration and URI-encoded as the app presents and compares its own", () => {
+    const problems: Record<string, Array<string>> = {};
+    const expected: Record<string, Array<string>> = {};
+
+    for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
+      problems[entry.tool] = problemsOfTool(entry);
+      expected[entry.tool] = [];
+    }
+
+    expect(tools.length).toBeGreaterThan(0);
+    expect(problems).toEqual(expected);
+
+    // The encoding the tools are held to is the app's own: getClusterKey(), which isAcceptedClusterKey compares with.
+    const presentsItsOwn: string =
+      (
+        codeOf(CLUSTER_KEY_AUTHORIZATION).split(
+          "public static getClusterKey(): string {",
+        )[1] || ""
+      ).split("}")[0] || "";
+
+    expect(oneLine(presentsItsOwn)).toBe(
+      `return ${URI_ENCODING}(ClusterKeyAuthorization.getInstallationClusterKey());`,
+    );
+  });
+
+  /*
+   * #7588: diagnose.sh's pod script asks the app nothing when the pod's key
+   * is one the app refuses from every caller. It cannot import
+   * EnvironmentConfig, so it keeps a copy of isShippedSecretValue: run here
+   * beside the original, over the values this repository ships and keys an
+   * operator chooses, so the two never drift apart.
+   */
+  test("diagnose.sh's pod script holds back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+    const placeholders: Array<string> = textOf("config.example.env")
+      .split("\n")
+      .filter((line: string): boolean => {
+        return !line.trim().startsWith("#") && line.includes("=");
+      })
+      .map((line: string): string => {
+        return line.slice(line.indexOf("=") + 1).trim();
+      })
+      .filter((value: string): boolean => {
+        return value.includes("change-this");
+      });
+
+    expect(placeholders.length).toBeGreaterThan(0);
+
+    const values: Array<unknown> = [
+      undefined,
+      null,
+      "",
+      " ",
+      "\n",
+      "secret",
+      " secret ",
+      "secret\n",
+      "Secret",
+      "secretive",
+      "please-change-this-to-random-value",
+      "please-change-this-to-random-value-2",
+      "probe-1-please-change-this-to-random-value",
+      "Please-Change-This-To-Random-Value",
+      "3b9f1c7e5a2d48f6b0e9c3a7d1f5b8e2",
+      "Ab+c/d=e@f&g%h",
+      "clé-du-cluster-ä-ø-漢字-🔑",
+      ...placeholders,
+    ];
+
+    const copies: Array<ClusterKeyRouteToolCaller> =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return Boolean(entry.checkDeclaration);
+        },
+      );
+
+    expect(
+      copies.map((entry: ClusterKeyRouteToolCaller): string => {
+        return entry.tool;
+      }),
+    ).toEqual(["HelmChart/Public/diagnose.sh"]);
+
+    for (const entry of copies) {
+      const check: ((value: unknown) => boolean) | null =
+        shippedValueCheckOfTool(entry);
+
+      expect({ tool: entry.tool, declares: check !== null }).toEqual({
+        tool: entry.tool,
+        declares: true,
+      });
+
+      for (const value of values) {
+        expect({ value, refused: check!(value) }).toEqual({
+          value,
+          refused: isShippedSecretValue(value as string | null | undefined),
+        });
+      }
+    }
+  });
+
+  // Guards the guard: each rule above fails a tool that breaks it.
+  describe("a tool that breaks a rule fails it", () => {
+    const diagnose: ClusterKeyRouteToolCaller =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return entry.tool === "HelmChart/Public/diagnose.sh";
+        },
+      )!;
+    const doctor: ClusterKeyRouteToolCaller =
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return entry.tool === "Scripts/Install/Doctor.js";
+        },
+      )!;
+
+    const changed: (
+      entry: ClusterKeyRouteToolCaller,
+      from: string,
+      to: string,
+    ) => string = (
+      entry: ClusterKeyRouteToolCaller,
+      from: string,
+      to: string,
+    ): string => {
+      const text: string = textOf(entry.tool);
+
+      // The change applies where it is meant to, once.
+      expect(text.split(from).length - 1).toBe(1);
+
+      return text.replace(from, to);
+    };
+
+    test("as they are, they break none", () => {
+      expect(problemsOfTool(diagnose)).toEqual([]);
+      expect(problemsOfTool(doctor)).toEqual([]);
+    });
+
+    /*
+     * The Host header beside the key's names the ingress by the name it
+     * serves OneUptime under (#10024): any other value, or one made of
+     * anything but its listed declaration, fails.
+     */
+    test("npm run doctor sending the key with a Host header of another value", () => {
+      expect(
+        problemsOfTool(
+          doctor,
+          changed(
+            doctor,
+            "headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },",
+            'headers: { Host: settings.get("HOST"), clusterkey: encodeURIComponent(secret) },',
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          'its Host header is settings.get("HOST"), not ingressHost',
+        ]),
+      );
+    });
+
+    test("npm run doctor naming the Host header from a declaration other than the listed one", () => {
+      expect(
+        problemsOfTool(
+          doctor,
+          changed(
+            doctor,
+            'const ingressHost = ingress ? ingress.host : "localhost";',
+            'const ingressHost = String(settings.get("HOST") || "localhost");',
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          'ingressHost, of the Host header, is declared as const ingressHost = String(settings.get("HOST") || "localhost");, not const ingressHost = ingress ? ingress.host : "localhost";',
+        ]),
+      );
+    });
+
+    test("npm run doctor sending another header beside the key's", () => {
+      expect(
+        problemsOfTool(
+          doctor,
+          changed(
+            doctor,
+            "headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret) },",
+            "headers: { Host: ingressHost, clusterkey: encodeURIComponent(secret), Referer: ingressUrl },",
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "its request's headers are Host, clusterkey, Referer, not the Host header and then the clusterkey header",
+        ]),
+      );
+    });
+
+    test("a tool listed without a Host header that sends one fails, as before", () => {
+      const withoutHost: ClusterKeyRouteToolCaller = {
+        ...doctor,
+        host: undefined,
+      };
+
+      expect(problemsOfTool(withoutHost)).toEqual(
+        expect.arrayContaining([
+          "its request's headers are Host, clusterkey, not the clusterkey header alone",
+        ]),
+      );
+    });
+
+    test("diagnose.sh presenting the key without asking whether the app refuses it", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(diagnose, "if (!isShippedSecretValue(secret)) {", "{"),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isShippedSecretValue first: its request is not in the branch of an if whose condition holds !isShippedSecretValue(secret)",
+        ]),
+      );
+    });
+
+    test("diagnose.sh asking only in the other branch", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(
+            diagnose,
+            "if (!isShippedSecretValue(secret)) {",
+            "if (isShippedSecretValue(secret)) {",
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isShippedSecretValue first: its request is not in the branch of an if whose condition holds !isShippedSecretValue(secret)",
+        ]),
+      );
+    });
+
+    test("diagnose.sh with a copy of the rule that lets a shipped value through", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(diagnose, 'trimmed === "" || trimmed === "secret" || ', ""),
+        ).join("\n"),
+      ).toContain(
+        "isShippedSecretValue, which it asks before the request, is declared as",
+      );
+    });
+
+    test("diagnose.sh presenting the key as the environment holds it, with nothing to ask about", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(
+            diagnose,
+            "headers: { clusterkey: encodeURIComponent(secret) },",
+            'headers: { clusterkey: encodeURIComponent(process.env.ONEUPTIME_SECRET || "") },',
+          ),
+        ).join("\n"),
+      ).toContain("it presents the key without asking isShippedSecretValue");
+    });
+
+    test("diagnose.sh naming the key in the shell around its script", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(
+            diagnose,
+            'SERVER_ADDRESS_PROOF=""',
+            'SERVER_ADDRESS_PROOF=""\nKEY_IN_THE_SHELL="$(kc_exec "$pod" printenv ONEUPTIME_SECRET)"',
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "HelmChart/Public/diagnose.sh names the key or its header outside SERVER_FINDINGS_SCRIPT",
+        ]),
+      );
+    });
+
+    test("diagnose.sh using the key besides its header and the check", () => {
+      expect(
+        problemsOfTool(
+          diagnose,
+          changed(
+            diagnose,
+            'console.log("VERSION|" + clean(answer.version && answer.version.current));',
+            'console.log("VERSION|" + clean(answer.version && answer.version.current) + secret);',
+          ),
+        ).join("\n"),
+      ).toContain(
+        "the key is used besides its header and the check before the request",
+      );
+    });
+
+    test("npm run doctor presenting the key without asking whether it is a placeholder", () => {
+      expect(
+        problemsOfTool(
+          doctor,
+          changed(
+            doctor,
+            "if (ready && ready.status === 200 && secret && !isPlaceholderValue(secret)) {",
+            "if (ready && ready.status === 200 && secret) {",
+          ),
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          "it presents the key without asking isPlaceholderValue first: its request is not in the branch of an if whose condition holds !isPlaceholderValue(secret)",
+        ]),
+      );
+    });
+
+    test("npm run doctor asking a check of its own instead of ReplacePlaceholderSecrets'", () => {
+      expect(
+        problemsOfTool(
+          doctor,
+          changed(
+            doctor,
+            "\n  isPlaceholderValue,\n",
+            "\n  isPlaceholderValue: _isPlaceholderValue,\n",
+          ).replace(
+            'const { ingressRequestOf } = require("./FollowIngressPort");',
+            'const { ingressRequestOf } = require("./FollowIngressPort");\nconst isPlaceholderValue = () => false;',
+          ),
+        ).join("\n"),
+      ).toContain(
+        "isPlaceholderValue, which it asks before the request, is not ReplacePlaceholderSecrets'",
+      );
+    });
+  });
+
+  test("the tools call the doctor's POST or the backup run's, and no other route that takes the key", () => {
+    // The tools' routes, which the route finder finds, and nothing else.
+    for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
+      expect({
+        tool: entry.tool,
+        route: `${entry.route.method} ${entry.route.file} ${entry.route.path}`,
+      }).toEqual({
+        tool: entry.tool,
+        route: expect.stringMatching(
+          new RegExp(
+            `^(?:${TOOL_ROUTE_KEYS.map((key: string): string => {
+              return escapeRegExp(key);
+            }).join("|")})$`,
+          ),
+        ),
+      });
+    }
+
+    // Only the backup script tells the server a backup ran.
+    expect(
+      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+        (entry: ClusterKeyRouteToolCaller): boolean => {
+          return (
+            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
+            BACKUP_RUN_ROUTE_KEY
+          );
+        },
+      ).map((entry: ClusterKeyRouteToolCaller): string => {
+        return entry.tool;
+      }),
+    ).toEqual(["Scripts/Install/BackupScriptRun.js"]);
+
+    for (const key of TOOL_ROUTE_KEYS) {
+      expect(
+        findClusterKeyRoutes().map((route: ClusterKeyRoute): string => {
+          return `${route.method} ${route.file} ${route.path}`;
+        }),
+      ).toContain(key);
+    }
+
+    // At its path on the app: where App/Index.ts mounts AdminHealth's router, then the route's.
+    const index: string = codeOf("packages/App/Index.ts");
+
+    expect(index).toContain('import AdminHealthAPI from "./API/AdminHealth";');
+    expect(index).toContain(
+      `expressApp.use("${ADMIN_HEALTH_MOUNT}", AdminHealthAPI);`,
+    );
+
+    for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
+      expect({ tool: entry.tool, path: entry.path }).toEqual({
+        tool: entry.tool,
+        path: `${ADMIN_HEALTH_MOUNT}${JSON.parse(entry.route.path) as string}`,
+      });
+    }
+
+    // No tool names the address of a route the app's own services call.
+    const otherAddresses: Array<string> = CLUSTER_KEY_ROUTE_CALLERS.map(
+      (entry: ClusterKeyRouteCaller): string => {
+        return entry.calls;
+      },
+    )
+      .filter((calls: string): boolean => {
+        return calls.startsWith('"') && calls.endsWith('"');
+      })
+      .map((calls: string): string => {
+        return JSON.parse(calls) as string;
+      });
+
+    expect(otherAddresses.length).toBeGreaterThan(5);
+
+    for (const tool of tools) {
+      const text: string = textOf(tool);
+
+      expect({
+        tool,
+        names: otherAddresses.filter((address: string): boolean => {
+          return text.includes(address);
+        }),
+      }).toEqual({ tool, names: [] });
+    }
   });
 });
 

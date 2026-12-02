@@ -40,7 +40,7 @@ No painel da Vercel, abra **Integrations**, depois **Browse Marketplace**, e enc
 
 ### Escolher um plano
 
-Escolha **Grátis**, **Growth** ou **Scale**. Os planos são os do próprio OneUptime, com os preços de [oneuptime.com/pricing](https://oneuptime.com/pricing).
+Escolha **Free**, **Growth** ou **Scale**. Os planos são os do próprio OneUptime, com os preços de [oneuptime.com/pricing](https://oneuptime.com/pricing).
 
 ### Dar um nome ao recurso e escolher as configurações dele
 
@@ -148,7 +148,7 @@ Se já existe uma conta do OneUptime com esse endereço de e-mail, é nela que v
 
 | | Como funciona |
 | --- | --- |
-| Planos | **Grátis**, **Growth** e **Scale**, com os preços de oneuptime.com: o preço do plano por usuário, monitores ativos a $1 por monitor por mês, e telemetria por GB. |
+| Planos | **Free**, **Growth** e **Scale**, com os preços de oneuptime.com: o preço do plano por usuário, monitores ativos a $1 por monitor por mês, e telemetria por GB. |
 | Onde você paga | Na sua fatura da Vercel, uma vez por mês, para cada recurso. A Vercel mostra no recurso o uso do mês até agora, atualizado a cada hora. |
 | Períodos de teste | Nenhuma cobrança enquanto durar o período de teste do plano: nem pelos usuários, nem pelos monitores, nem pela telemetria. |
 | Mudar de plano | Na Vercel, no recurso, ou no OneUptime em **Configurações do projeto → Cobrança e faturas → Cobrança**. A mudança feita em um dos lugares vale para os dois. |
@@ -188,7 +188,7 @@ O mesmo drain personalizado funciona no OneUptime Cloud, com `oneuptime.com` com
 A Vercel mostra a resposta do OneUptime às entregas do drain:
 
 - `403` com `x-vercel-signature` na mensagem: a Vercel não assinou a entrega com a chave que ela envia. Para um drain personalizado, verifique o cabeçalho `x-oneuptime-token` dele e defina o segredo de assinatura dele com a mesma chave.
-- `401`: o OneUptime não conhece nenhum projeto com a chave que o drain envia: ela foi excluída, ou digitada errado nos dois lugares. Use uma chave de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**.
+- `401`: o OneUptime não conhece nenhum projeto com a chave que o drain envia: ela foi excluída, ou digitada errado. Use uma chave de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**.
 - `422`: a chave foi desativada. Ative-a de novo na mesma página, ou use outra.
 :::
 

@@ -25,7 +25,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
+- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en Projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
 - **Een Uptime-API-token van Better Stack.** Gebruik een teamgebonden Uptime-token: het leest de monitoren, heartbeats en statuspagina's van dat team. De import schrijft nooit naar Better Stack.
 - **Een betaalmethode, in OneUptime Cloud.** Monitoren die controles uitvoeren, worden naar gebruik gefactureerd, ook met het Free-abonnement. Voeg er daarom vóór de import een toe onder **Projectinstellingen** > **Facturering en facturen** > **Facturering**. Zonder betaalmethode worden die monitoren getoond als niet overgenomen.
 
@@ -58,7 +58,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 | Status pages | Statuspagina's | Elke pagina wordt overgenomen met haar secties als groepen en de monitoren en heartbeats die ze toont. Een item dat u met de hand bijhoudt, wordt een handmatige monitor. Een pagina met een wachtwoord of een IP-allowlist wordt privé overgenomen. |
 | Email subscribers | Statuspagina-abonnees | Bevestigde e-mailabonnees worden overgenomen zodra u bevestigt dat u ze mag overzetten, en volgen dezelfde bronnen. Er wordt niemand gemaild, en elke update die ze van OneUptime krijgen, bevat een link om zich af te melden. |
 
-- **Status-, expected-status-code-, keyword- en keyword-absence-monitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een JSON-body sturen. Een statusmonitor is beschikbaar bij elk 2xx-antwoord, en een expected-status-code-monitor bij de codes die hij noemt.
+- **Status-, expected-status-code-, keyword- en keyword-absence-monitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een body sturen. Een statusmonitor is beschikbaar bij elk 2xx-antwoord, en een expected-status-code-monitor bij de codes die hij noemt.
 - **Ping- en TCP-monitoren** worden ping- en poortmonitoren. **SMTP-, POP- en IMAP-monitoren** worden poortmonitoren op hun poort: OneUptime controleert of de poort antwoordt, niet het mailgesprek.
 - **DNS-monitoren** worden DNS-monitoren voor de naam die ze opvragen, bij dezelfde server.
 - **Heartbeats** worden inkomende-verzoekmonitoren, die uitvallen als er gedurende de periode en de respijttijd geen verzoek is gekomen. Elk heeft een nieuw adres in OneUptime.
@@ -82,7 +82,7 @@ Eén import maakt hooguit 2.000 records aan: hooguit 1.000 monitoren en 50 statu
 
 In OneUptime Cloud hebben monitoren die controles uitvoeren een betaalmethode nodig, en wat niet meer in uw abonnement past, wordt getoond als niet overgenomen, met wat het nodig heeft.
 
-Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en projectbeheerders zien de voortgang en het rapport van elke import.
+Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en Projectbeheerders zien de voortgang en het rapport van elke import.
 
 ## Rond de overstap af
 
@@ -91,10 +91,10 @@ Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, ka
 Open elke monitor onder **Monitoren** en controleer de eerste resultaten. Een heartbeatmonitor heeft een nieuw adres: laat de taak die hem aanroept daarnaar wijzen.
 
 ### Kies wie er bericht krijgt
-Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheidsdienst** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
+Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheid** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
 
 ### Laat het adres van uw statuspagina naar OneUptime wijzen
-Open de pagina onder **Statuspagina's**, voeg uw domein toe onder **Aangepaste domeinen** en wijzig daarna het DNS-record. Uw bezoekers en abonnees komen dan op de nieuwe pagina.
+Open de pagina onder **Statuspagina's**, voeg uw domein toe onder **Aangepaste domeinen** en wijzig daarna het DNS-record. Uw bezoekers en abonnees komen dan op de nieuwe pagina. Tot die tijd toont het rapport waar elke overgenomen pagina live staat op OneUptime, met **Link kopiëren**.
 
 ### Schakel de controles in Better Stack uit
 Zodra OneUptime hetzelfde controleert, pauzeert u de controles in Better Stack, zodat niemand twee keer bericht krijgt.

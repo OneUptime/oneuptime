@@ -4,6 +4,7 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import OneUptimeDate from "../../Types/Date";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import { ON_CALL_RUN_SCHEDULED_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallRunStart";
 import { OnCallPolicyAiHoldOutcome } from "../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import UserNotificationEventType from "../../Types/UserNotification/UserNotificationEventType";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -23,15 +24,23 @@ import OnCallDutyPolicyEscalationRuleTeamService from "./OnCallDutyPolicyEscalat
 import QueryHelper from "../Types/Database/QueryHelper";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEscalationRuleScheduleService";
+import OnDutyPoliciesCache from "../Utils/OnCall/OnDutyPoliciesCache";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import WorkspaceNotificationRuleService, {
   MessageBlocksByWorkspaceType,
   WorkspaceChannelsCreated,
 } from "./WorkspaceNotificationRuleService";
 import ChannelMembersNotAddedNotice from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceRuleOwnersOnCreate from "../Utils/Workspace/WorkspaceRuleOwnersOnCreate";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import logger, { LogAttributes } from "../Utils/Logger";
 import ProductAnalytics from "../Utils/ProductAnalytics";
 import OnCallDutyPolicyWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/OnCallDutyPolicy";
@@ -41,6 +50,7 @@ import { Green500 } from "../../Types/BrandColors";
 import OnCallDutyPolicyLabelRuleEngineService from "./OnCallDutyPolicyLabelRuleEngineService";
 import OnCallDutyPolicyOwnerRuleEngineService from "./OnCallDutyPolicyOwnerRuleEngineService";
 import OnCallDutyPolicyEscalationRuleService from "./OnCallDutyPolicyEscalationRuleService";
+import OnCallDutyPolicyTimeLogService from "./OnCallDutyPolicyTimeLogService";
 import TeamMemberService from "./TeamMemberService";
 import CreateBy from "../Types/Database/CreateBy";
 import CreatePermission from "../Types/Database/Permissions/CreatePermission";
@@ -58,12 +68,16 @@ import PositiveNumber from "../../Types/PositiveNumber";
 import { JSONObject } from "../../Types/JSON";
 import { DEFAULT_ESCALATE_AFTER_IN_MINUTES } from "../../Types/OnCallDutyPolicy/EscalationRuleDefaults";
 import {
-  EVERY_NEW_ALERT_RULE_DESCRIPTION,
-  EVERY_NEW_INCIDENT_RULE_DESCRIPTION,
+  getEveryNewAlertRuleDescription,
   getEveryNewAlertRuleName,
+  getEveryNewIncidentRuleDescription,
   getEveryNewIncidentRuleName,
+  readEveryNewEventRulesLanguage,
   readPageForEveryNewIncidentAndAlert,
 } from "../../Types/OnCallDutyPolicy/EveryNewEventRules";
+import { Translator } from "../../Types/Translator";
+import { getRecordWordsTranslator } from "../Utils/ServerTranslation";
+import UserLanguage from "../Utils/Notification/UserLanguage";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
@@ -82,6 +96,16 @@ import {
   ON_CALL_POLICY_REPEAT_COLUMNS,
   getOnCallPolicyRepeatRefusal,
 } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";
+import UniqueNameInProject, {
+  UniqueNameRules,
+} from "../Utils/Database/UniqueNameInProject";
+import {
+  ARCHIVED_ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+  ON_CALL_POLICIES_RENAMED_TOGETHER_REFUSAL,
+  ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+  getNameTakenRefusalText,
+} from "../../Types/Database/UniqueName";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
 
 // A join row of a new policy's first escalation rule, and its model.
 interface FirstResponderJoin {
@@ -99,6 +123,43 @@ export const ON_CALL_POLICY_REPEAT_RULE: ColumnRule = {
   getRefusal: (values: Record<string, unknown>): string | null => {
     return getOnCallPolicyRepeatRefusal(values);
   },
+};
+
+/*
+ * The escalation rules that page someone in a project, by kind: their own,
+ * their teams' and their schedules' (getOnCallPoliciesWhereUserIsOnCallDuty).
+ */
+export interface OnDutyPolicies {
+  escalationRulesByUser: Array<OnCallDutyPolicyEscalationRuleUser>;
+  escalationRulesByTeam: Array<OnCallDutyPolicyEscalationRuleTeam>;
+  escalationRulesBySchedule: Array<OnCallDutyPolicyEscalationRuleSchedule>;
+}
+
+// A project's answers are kept and handed back by its id, lower-cased.
+const projectKeyOf: (projectId: ObjectID) => string = (
+  projectId: ObjectID,
+): string => {
+  return projectId.toString().toLowerCase();
+};
+
+// What a project where nothing pages the person answers.
+const noOnDutyPolicies: () => OnDutyPolicies = (): OnDutyPolicies => {
+  return {
+    escalationRulesByUser: [],
+    escalationRulesByTeam: [],
+    escalationRulesBySchedule: [],
+  };
+};
+
+// What onBeforeCreate hands to onCreateSuccess.
+type OnCallDutyPolicyCreateCarryForward = {
+  /*
+   * The moment the policy's create began, taken before it is written - so
+   * before anything about it can be. Its "On-Call Policy Created" entry is
+   * filed at it: the first line of its feed, ahead of the owners added
+   * before it is written - its owner rules', and its creator (#11224).
+   */
+  feedStartsAt: Date;
 };
 
 export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
@@ -158,7 +219,23 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
       });
     }
 
-    const createdPolicy: OnCallDutyPolicy = await super.create(createBy);
+    /*
+     * Its creator is made its owner as the create returns
+     * (autoOwnerOnCreate): its notification rules wait a moment for that
+     * before they are matched, so a rule that names the creator posts its
+     * "On-Call Policy Created" (WorkspaceRuleOwnersOnCreate, #11224). Told
+     * once they are in - also when the create fails, which leaves nothing to
+     * wait for.
+     */
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);
+
+    let createdPolicy: OnCallDutyPolicy;
+
+    try {
+      createdPolicy = await super.create(createBy);
+    } finally {
+      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Create);
+    }
 
     if (firstResponders) {
       await this.addFirstEscalationRule({
@@ -172,10 +249,35 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
       await this.addEveryNewEventRules({
         policy: createdPolicy,
         props: createBy.props,
+        translator: getRecordWordsTranslator(
+          await this.readEveryNewEventRulesLanguage(createBy),
+        ),
       });
     }
 
     return createdPolicy;
+  }
+
+  /*
+   * THE LANGUAGE THE TWO RULES ARE WORDED IN (#7995): the one the create
+   * says it was made in (EVERY_NEW_EVENT_RULES_LANGUAGE_KEY - the language
+   * the Dashboard is read in, or Ask AI's request's), else the creator's
+   * saved language (User.language), else English. A language OneUptime does
+   * not write in is not one: the saved one, or English, stands. A read that
+   * fails is English: a policy is never held back for its rules' words.
+   */
+  public async readEveryNewEventRulesLanguage(
+    createBy: Pick<CreateBy<OnCallDutyPolicy>, "miscDataProps" | "props">,
+  ): Promise<string> {
+    const requested: string | undefined = readEveryNewEventRulesLanguage(
+      createBy.miscDataProps,
+    );
+
+    if (requested) {
+      return requested;
+    }
+
+    return await UserLanguage.getLanguage(createBy.props.userId);
   }
 
   /*
@@ -221,15 +323,19 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
     );
   }
 
-  // The incident on-call rule that pages `policy` for every new incident.
+  /*
+   * The incident on-call rule that pages `policy` for every new incident,
+   * named and described by `translator` (English without one).
+   */
   private getEveryNewIncidentRule(data: {
     projectId: ObjectID;
     policy: OnCallDutyPolicy;
+    translator?: Translator | undefined;
   }): IncidentOnCallRule {
     const rule: IncidentOnCallRule = new IncidentOnCallRule();
     rule.projectId = data.projectId;
-    rule.name = getEveryNewIncidentRuleName(data.policy.name);
-    rule.description = EVERY_NEW_INCIDENT_RULE_DESCRIPTION;
+    rule.name = getEveryNewIncidentRuleName(data.policy.name, data.translator);
+    rule.description = getEveryNewIncidentRuleDescription(data.translator);
     rule.isEnabled = true;
     // No monitors, severities, labels or patterns: it matches every incident.
     rule.onCallDutyPolicies = [this.getPolicyReference(data.policy)];
@@ -241,11 +347,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
   private getEveryNewAlertRule(data: {
     projectId: ObjectID;
     policy: OnCallDutyPolicy;
+    translator?: Translator | undefined;
   }): AlertOnCallRule {
     const rule: AlertOnCallRule = new AlertOnCallRule();
     rule.projectId = data.projectId;
-    rule.name = getEveryNewAlertRuleName(data.policy.name);
-    rule.description = EVERY_NEW_ALERT_RULE_DESCRIPTION;
+    rule.name = getEveryNewAlertRuleName(data.policy.name, data.translator);
+    rule.description = getEveryNewAlertRuleDescription(data.translator);
     rule.isEnabled = true;
     rule.onCallDutyPolicies = [this.getPolicyReference(data.policy)];
 
@@ -266,12 +373,14 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
    * caller, with the same checks as adding it on its Rules page, and on
    * its own: one that fails is logged and the other still added. Never
    * throws: the policy is saved already, and it shows on the Rules pages
-   * whether it is paged.
+   * whether it is paged. Named and described by `translator`, in the
+   * creator's language (readEveryNewEventRulesLanguage); English without.
    */
   @CaptureSpan()
   public async addEveryNewEventRules(data: {
     policy: OnCallDutyPolicy;
     props: DatabaseCommonInteractionProps;
+    translator?: Translator | undefined;
   }): Promise<void> {
     const policyId: ObjectID | null | undefined = data.policy.id;
     const projectId: ObjectID | undefined = data.policy.projectId;
@@ -293,6 +402,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
         data: this.getEveryNewIncidentRule({
           projectId: new ObjectID(projectId.toString()),
           policy: data.policy,
+          translator: data.translator,
         }),
         props: data.props,
       });
@@ -308,6 +418,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
         data: this.getEveryNewAlertRule({
           projectId: new ObjectID(projectId.toString()),
           policy: data.policy,
+          translator: data.translator,
         }),
         props: data.props,
       });
@@ -368,7 +479,6 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
       const join: FirstResponderJoin = this.getFirstResponderJoin({
         key: key,
         projectId: projectId,
-        props: data.props,
       });
 
       CreatePermission.checkCreatePermissions(
@@ -467,7 +577,6 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
         const join: FirstResponderJoin = this.getFirstResponderJoin({
           key: key,
           projectId: data.projectId,
-          props: data.props,
         });
 
         join.row.setColumnValue("onCallDutyPolicyId", data.policyId);
@@ -507,11 +616,17 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
    * A join row of the first rule as the rule service writes it for one kind
    * of responder (addUser, addTeam, addOnCallSchedules), with placeholder
    * ids: what the permission check reads is which columns are written.
+   *
+   * Without its creator: who created a row is OneUptime's to stamp, after
+   * the create's permission checks (DatabaseService.sanitizeCreateOrUpdate),
+   * and a create made as a person takes out any creator its row names
+   * before they are asked (UserAttribution), so its checks never ask about
+   * the column. Asked here, it would be refused to everyone: nobody may
+   * give a new record its creator.
    */
   private getFirstResponderJoin(data: {
     key: FirstResponderKey;
     projectId: ObjectID;
-    props: DatabaseCommonInteractionProps;
   }): FirstResponderJoin {
     const placeholderId: ObjectID = ObjectID.getZeroObjectID();
 
@@ -537,10 +652,6 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
     join.row.setColumnValue("projectId", data.projectId);
     join.row.setColumnValue("onCallDutyPolicyId", placeholderId);
     join.row.setColumnValue("onCallDutyPolicyEscalationRuleId", placeholderId);
-
-    if (data.props.userId) {
-      join.row.setColumnValue("createdByUserId", data.props.userId);
-    }
 
     return join;
   }
@@ -809,6 +920,68 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
     });
   }
 
+  /*
+   * A POLICY'S NAME IS ONE POLICY'S IN ITS PROJECT (#9742), as a team's is
+   * (#9674): a policy is picked by its name alone - an incident or alert
+   * on-call rule's policies, a monitor criteria's, a workflow that pages
+   * one, Readiness, the Slack and Microsoft Teams commands - so two policies
+   * called "Primary" could not be told apart in any of them. Compared as it
+   * reads, whatever its case or spacing (Types/Database/UniqueName).
+   *
+   * Asked of a person's or an API key's create and rename - the Dashboard,
+   * the API, Terraform, a workflow, an import - once they may make it
+   * (UniqueNameInProject). OneUptime's own writes are trusted. An archived
+   * policy keeps its name, and the refusal says where to unarchive it:
+   * unarchived, it would be a twin of the new one. Policies that already
+   * share a name keep it, can still be edited, and are marked on the list
+   * so they can be renamed apart.
+   */
+  private getUniqueNameRules(): UniqueNameRules<OnCallDutyPolicy> {
+    return {
+      service: this,
+      takenRefusal: ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+      renamedTogetherRefusal: ON_CALL_POLICIES_RENAMED_TOGETHER_REFUSAL,
+      clashSelect: {
+        isArchived: true,
+      },
+      // A policy in service is named before an archived one.
+      clashSort: {
+        isArchived: SortOrder.Ascending,
+      },
+      describeClash: (data: {
+        clash: OnCallDutyPolicy;
+        name: string;
+      }): string | null => {
+        return data.clash.isArchived
+          ? getNameTakenRefusalText(
+              ARCHIVED_ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+              data.name,
+            )
+          : null;
+      },
+    };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeCreateUniqueCheck(
+    createBy: CreateBy<OnCallDutyPolicy>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseCreateClash({
+      rules: this.getUniqueNameRules(),
+      createBy: createBy,
+    });
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdateUniqueCheck(
+    updateBy: UpdateBy<OnCallDutyPolicy>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseRenameClash({
+      rules: this.getUniqueNameRules(),
+      updateBy: updateBy,
+    });
+  }
+
   // Refuses a write whose acknowledgement timeout cannot be one.
   public static assertAcknowledgementTimeout(data: unknown): void {
     if (!data || typeof data !== "object") {
@@ -824,12 +997,44 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
     }
   }
 
+  @CaptureSpan()
+  protected override async onBeforeCreate(
+    createBy: CreateBy<OnCallDutyPolicy>,
+  ): Promise<OnCreate<OnCallDutyPolicy>> {
+    await super.onBeforeCreate(createBy);
+
+    /*
+     * When the policy's feed starts (OnCallDutyPolicyCreateCarryForward):
+     * now, before the policy is written and so before any entry about it
+     * can be. The base hook checks the create's references to the project
+     * and hands the same createBy back.
+     */
+    const carryForward: OnCallDutyPolicyCreateCarryForward = {
+      feedStartsAt: OneUptimeDate.getCurrentDate(),
+    };
+
+    return { createBy: createBy, carryForward: carryForward };
+  }
+
+  // When the policy's feed starts, as onBeforeCreate handed it over.
+  private getFeedStartsAt(
+    onCreate: OnCreate<OnCallDutyPolicy>,
+  ): Date | undefined {
+    const carryForward: Partial<OnCallDutyPolicyCreateCarryForward> | null =
+      (onCreate.carryForward as Partial<OnCallDutyPolicyCreateCarryForward> | null) ||
+      null;
+
+    return carryForward?.feedStartsAt instanceof Date
+      ? carryForward.feedStartsAt
+      : undefined;
+  }
+
   protected override async onCreateSuccess(
     onCreate: OnCreate<OnCallDutyPolicy>,
     createdItem: OnCallDutyPolicy,
   ): Promise<OnCallDutyPolicy> {
     if (!createdItem.id) {
-      throw new BadDataException("On Call Policy id not found.");
+      throw new BadDataException("The new on-call policy has no ID.");
     }
 
     // Activation event for marketing funnels.
@@ -841,23 +1046,129 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
       },
     });
 
-    if (createdItem.projectId) {
-      try {
-        await OnCallDutyPolicyLabelRuleEngineService.applyRulesToOnCallDutyPolicy(
-          createdItem,
-        );
-        await OnCallDutyPolicyOwnerRuleEngineService.applyRulesToOnCallDutyPolicy(
-          createdItem,
-        );
-      } catch (error) {
-        logger.error(
-          `Error applying on-call duty policy rules in OnCallDutyPolicyService.onCreateSuccess: ${error}`,
-          {
-            projectId: createdItem.projectId?.toString(),
-            onCallDutyPolicyId: createdItem.id?.toString(),
-          } as LogAttributes,
-        );
+    /*
+     * Every other message about the policy - "Added team Platform to the
+     * On-Call Policy as the owner" - waits for "On-Call Policy Created", on
+     * every App server, and follows it in the order it was made
+     * (WorkspaceCreatedMessageFirst): its channels hear of the policy first,
+     * then of what happened to it. Held since the policy was written
+     * (DatabaseService.create, before even a creator whose role creates only
+     * what they own is made its owner, #11352), so before anything can know
+     * of the policy. This hook takes the hold over here, and it is let go
+     * once the policy is announced, however that ends
+     * (announceCreatedPolicy).
+     */
+    await WorkspaceCreatedMessageFirst.hold({
+      onCallDutyPolicyId: createdItem.id,
+    });
+
+    /*
+     * Its label and owner rules, before the create returns, as always: the
+     * policy the create hands back has what they add, and so does what its
+     * On Create workflows read. Their notification rules match on it, and
+     * the owners they add wait for "On-Call Policy Created". Never throws.
+     */
+    await this.applyLabelAndOwnerRules(createdItem);
+
+    /*
+     * Then its announcement, once the create has returned and its creator
+     * is its owner (announceCreatedPolicy, #11224): set off here, and not
+     * waited for by the create, as every other kind's create chain is.
+     * Never throws.
+     */
+    void this.announceCreatedPolicy(onCreate, createdItem);
+
+    return createdItem;
+  }
+
+  // The policy's label rules, then its owner rules. Never throws.
+  private async applyLabelAndOwnerRules(
+    createdItem: OnCallDutyPolicy,
+  ): Promise<void> {
+    if (!createdItem.projectId) {
+      return;
+    }
+
+    try {
+      await OnCallDutyPolicyLabelRuleEngineService.applyRulesToOnCallDutyPolicy(
+        createdItem,
+      );
+      await OnCallDutyPolicyOwnerRuleEngineService.applyRulesToOnCallDutyPolicy(
+        createdItem,
+      );
+    } catch (error) {
+      logger.error(
+        `Error applying on-call policy rules in OnCallDutyPolicyService.onCreateSuccess: ${error}`,
+        {
+          projectId: createdItem.projectId?.toString(),
+          onCallDutyPolicyId: createdItem.id?.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * A NEW POLICY IS ANNOUNCED ONCE ITS OWNERS ARE IN (#11224).
+   *
+   * Its channels are opened, "On-Call Policy Created" is posted and the
+   * note under it, once everything a notification rule's conditions read is
+   * on the policy: the labels and owners its rules added before the create
+   * returned, and its creator, made its owner as the create returns
+   * (autoOwnerOnCreate) - waited for a moment, in a project with a rule that
+   * asks who owns an on-call policy, as the owners the code that made it
+   * adds right after are (WorkspaceRuleOwnersOnCreate). The announcement
+   * used to run inside the create hook, before the creator was an owner: a
+   * rule "On-Call Policy Owner is any of Ana" missed "On-Call Policy
+   * Created" for the policy Ana made, and its channel heard first that she
+   * was added.
+   *
+   * What waited for "On-Call Policy Created" - the owners above, and
+   * anything said about the policy meanwhile on any App server - goes out
+   * right after it, in the order it was made, and also when the announcement
+   * stops short. Never throws: a step that fails is logged.
+   */
+  private async announceCreatedPolicy(
+    onCreate: OnCreate<OnCallDutyPolicy>,
+    createdItem: OnCallDutyPolicy,
+  ): Promise<void> {
+    try {
+      if (createdItem.projectId && createdItem.id) {
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId,
+          eventType: NotificationRuleEventType.OnCallDutyPolicy,
+          recordId: createdItem.id,
+        });
       }
+
+      await this.postPolicyCreated(onCreate, createdItem);
+    } catch (error) {
+      logger.error(
+        `Announcing a new on-call policy failed in OnCallDutyPolicyService.onCreateSuccess: ${error}`,
+        {
+          projectId: createdItem.projectId?.toString(),
+          onCallDutyPolicyId: createdItem.id?.toString(),
+        } as LogAttributes,
+      );
+    } finally {
+      // What waited for "On-Call Policy Created", in the order it was made.
+      await WorkspaceCreatedMessageFirst.postHeld({
+        onCallDutyPolicyId: createdItem.id!,
+      });
+    }
+  }
+
+  /*
+   * A new policy's channels and "On-Call Policy Created" entry - filed when
+   * its feed starts, the first line of its feed ahead of the owners added
+   * before it is written (onBeforeCreate) - and the note under it.
+   */
+  private async postPolicyCreated(
+    onCreate: OnCreate<OnCallDutyPolicy>,
+    createdItem: OnCallDutyPolicy,
+  ): Promise<void> {
+    if (!createdItem.id) {
+      throw new BadDataException("The new on-call policy has no ID.");
     }
 
     const onCallPolicy: OnCallDutyPolicy | null = await this.findOneById({
@@ -876,13 +1187,17 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicy> {
     });
 
     if (!onCallPolicy) {
-      throw new BadDataException("On Call Policy not found.");
+      throw new BadDataException(
+        "The new on-call policy was not found. It may have been deleted.",
+      );
     }
 
     const createdByUserId: ObjectID | undefined | null =
       createdItem.createdByUserId || createdItem.createdByUser?.id;
 
-    let feedInfoInMarkdown: string = mdText`#### 📞 On Call Policy Created: 
+    const feedStartsAt: Date | undefined = this.getFeedStartsAt(onCreate);
+
+    let feedInfoInMarkdown: string = mdText`#### 📞 On-Call Policy Created: 
               
 **${onCallPolicy.name || "No name provided."}**:
     
@@ -933,9 +1248,11 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       displayColor: Green500,
       feedInfoInMarkdown: feedInfoInMarkdown,
       userId: createdByUserId || undefined,
+      ...(feedStartsAt ? { postedAt: feedStartsAt } : {}),
       workspaceNotification: {
         appendMessageBlocks: onCallDutyPolicyCreateMessageBlocks,
         sendWorkspaceNotification: true,
+        announcesRecord: true,
       },
     });
 
@@ -944,8 +1261,56 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       projectId: createdItem.projectId,
       membersNotAdded: workspaceResult?.membersNotAdded,
     });
+  }
 
-    return createdItem;
+  /*
+   * While a project requires an on-call policy when declaring an incident
+   * (#11488), deleting or archiving its last active on-call policy is refused.
+   * Only active (non-archived) policies being removed are checked, grouped by
+   * project.
+   */
+  private static async assertActivePoliciesRemainForRemoval(
+    policies: ReadonlyArray<OnCallDutyPolicy>,
+  ): Promise<void> {
+    const activeIdsByProject: Map<string, Array<string>> = new Map();
+
+    for (const policy of policies) {
+      if (!policy.projectId || !policy.id || policy.isArchived === true) {
+        continue;
+      }
+
+      const projectId: string = policy.projectId.toString();
+      const ids: Array<string> = activeIdsByProject.get(projectId) || [];
+      ids.push(policy.id.toString());
+      activeIdsByProject.set(projectId, ids);
+    }
+
+    for (const [projectId, excludedPolicyIds] of activeIdsByProject.entries()) {
+      await IncidentOnCallPolicyRequirementReader.assertActivePoliciesRemain({
+        projectId: new ObjectID(projectId),
+        excludedPolicyIds: excludedPolicyIds,
+      });
+    }
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<OnCallDutyPolicy>,
+  ): Promise<OnUpdate<OnCallDutyPolicy>> {
+    await super.onBeforeUpdate(updateBy);
+
+    if (updateBy.data.isArchived === true) {
+      const updating: Array<OnCallDutyPolicy> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          _id: true,
+          projectId: true,
+          isArchived: true,
+        });
+
+      await Service.assertActivePoliciesRemainForRemoval(updating);
+    }
+
+    return { updateBy, carryForward: null };
   }
 
   @CaptureSpan()
@@ -955,21 +1320,31 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     /*
      * A delete that names one policy by its id - the policy's own Delete -
      * archives the policy's workspace channels. A delete that names no
-     * single policy, such as a cleanup of several, archives none, and is
-     * left as it is.
+     * single policy, such as a cleanup of several, archives none, but still
+     * enforces that a requiring project keeps at least one active policy
+     * (#11488).
      */
     if (!Service.getOneRowIdNamedBy(deleteBy.query)) {
+      const deleting: Array<OnCallDutyPolicy> =
+        await this.findRowsAndHoldDeleteToThem(deleteBy, {
+          _id: true,
+          projectId: true,
+          isArchived: true,
+        });
+
+      await Service.assertActivePoliciesRemainForRemoval(deleting);
       return { deleteBy, carryForward: null };
     }
 
     /*
-     * The policy, and the delete held to it. Its channels are found through
-     * it, so they are archived before it is gone.
+     * The policy, and the delete held to it. Checked before archiving its
+     * channels so a refused delete leaves workspace channels untouched.
      */
     const found: { row: OnCallDutyPolicy | null; deletesMore: boolean } =
       await this.findOneRowAndHoldDeleteToIt(deleteBy, {
         _id: true,
         projectId: true,
+        isArchived: true,
       });
 
     const policy: OnCallDutyPolicy | null = found.row;
@@ -977,6 +1352,8 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     if (!policy || !policy.id || !policy.projectId) {
       return { deleteBy, carryForward: null };
     }
+
+    await Service.assertActivePoliciesRemainForRemoval([policy]);
 
     try {
       await WorkspaceNotificationRuleService.archiveWorkspaceChannels({
@@ -996,7 +1373,48 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       );
     }
 
-    return { deleteBy, carryForward: null };
+    // Its project, for the people on duty for it (onDeleteSuccess).
+    return { deleteBy, carryForward: { projectId: policy.projectId } };
+  }
+
+  /*
+   * A policy deleted takes its escalation rules with it, by the database's
+   * own cascade: nobody is on duty for it any more (OnDutyPoliciesCache).
+   * The rows that named its people, teams and schedules go the same way,
+   * so none of their hooks ends the on-call time logs they kept: every log
+   * still open on the policy ends now, or its people would be counted on
+   * call from then on (#10970). Never in the way of the delete, which is
+   * done: a failure is logged.
+   */
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<OnCallDutyPolicy>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<OnCallDutyPolicy>> {
+    await OnDutyPoliciesCache.forgetProjects([
+      (onDelete.carryForward as { projectId?: ObjectID } | null)?.projectId,
+      onDelete.deleteBy.props.tenantId,
+    ]);
+
+    try {
+      await OnCallDutyPolicyTimeLogService.endTimeForPolicies({
+        onCallDutyPolicyIds: itemIdsBeforeDelete,
+        endsAt: OneUptimeDate.getCurrentDate(),
+      });
+    } catch (error) {
+      logger.error(
+        `Error ending the on-call time logs of deleted on-call policies ${itemIdsBeforeDelete
+          .map((policyId: ObjectID): string => {
+            return policyId.toString();
+          })
+          .join(", ")}: ${error}`,
+        {
+          projectId: onDelete.deleteBy.props.tenantId?.toString(),
+        } as LogAttributes,
+      );
+    }
+
+    return onDelete;
   }
 
   @CaptureSpan()
@@ -1091,6 +1509,12 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       waitingStatusMessage?: string | undefined;
       // Held while OneUptime AI works (OnCallPolicyAiHold).
       isAiHold?: boolean | undefined;
+      /*
+       * Pages its people as observers (OnCallObserverPage): kept informed,
+       * and answering only says they have seen it. Left out, they are paged
+       * as responders, as every run always was.
+       */
+      isObserverPage?: boolean | undefined;
     },
   ): Promise<void> {
     // execute this policy
@@ -1101,7 +1525,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       !options.triggeredByIncidentId
     ) {
       throw new BadDataException(
-        "triggeredByIncidentId is required when userNotificationEventType is IncidentCreated",
+        "An on-call policy run for a new incident must name the incident.",
       );
     }
 
@@ -1111,7 +1535,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       !options.triggeredByAlertId
     ) {
       throw new BadDataException(
-        "triggeredByAlertId is required when userNotificationEventType is AlertCreated",
+        "An on-call policy run for a new alert must name the alert.",
       );
     }
 
@@ -1121,7 +1545,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       !options.triggeredByAlertEpisodeId
     ) {
       throw new BadDataException(
-        "triggeredByAlertEpisodeId is required when userNotificationEventType is AlertEpisodeCreated",
+        "An on-call policy run for a new alert episode must name the episode.",
       );
     }
 
@@ -1131,7 +1555,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       !options.triggeredByIncidentEpisodeId
     ) {
       throw new BadDataException(
-        "triggeredByIncidentEpisodeId is required when userNotificationEventType is IncidentEpisodeCreated",
+        "An on-call policy run for a new incident episode must name the episode.",
       );
     }
 
@@ -1148,7 +1572,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
 
     if (!policy) {
       throw new BadDataException(
-        `On-Call Duty Policy with id ${policyId.toString()} not found`,
+        `The on-call policy ${policyId.toString()} no longer exists. It may have been deleted.`,
       );
     }
 
@@ -1165,7 +1589,7 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     log.projectId = policy.projectId!;
     log.onCallDutyPolicyId = policyId;
     log.userNotificationEventType = options.userNotificationEventType;
-    log.statusMessage = "Scheduled.";
+    log.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
     log.status = OnCallDutyPolicyStatus.Scheduled;
 
     // Held until later: created waiting, as the log service checks again.
@@ -1201,6 +1625,10 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
       log.triggeredByIncidentEpisodeId = options.triggeredByIncidentEpisodeId;
     }
 
+    if (options.isObserverPage) {
+      log.isObserverPage = true;
+    }
+
     await OnCallDutyPolicyExecutionLogService.create({
       data: log,
       props: {
@@ -1209,130 +1637,264 @@ ${FeedMarkdown.asMarkdown(onCallPolicy.description || "No description provided."
     });
   }
 
+  /*
+   * The escalation rules that page the person in the project: by their own
+   * name, through a team they are in, or through a schedule whose roster
+   * they are on (a rule that pages the next person in a schedule's rotation
+   * does not page its on-call person). The dashboard's header asks it on
+   * every page.
+   *
+   * Kept a minute per person and project, and built again at once when a
+   * change can change it (OnDutyPoliciesCache says which). The three kinds
+   * of rule are read side by side, each after what it needs: the person's
+   * own rules at once, their teams' after their teams, their schedules'
+   * after their schedules - two round trips, where five reads used to run
+   * one after another. A team or schedule list that is empty reads no
+   * rules.
+   *
+   * The answer is shared between requests and must not be changed.
+   */
   public async getOnCallPoliciesWhereUserIsOnCallDuty(data: {
     projectId: ObjectID;
     userId: ObjectID;
-  }): Promise<{
-    escalationRulesByUser: Array<OnCallDutyPolicyEscalationRuleUser>;
-    escalationRulesByTeam: Array<OnCallDutyPolicyEscalationRuleTeam>;
-    escalationRulesBySchedule: Array<OnCallDutyPolicyEscalationRuleSchedule>;
-  }> {
-    // get all schedules where user is on call duty.
-    const onCallSchedules: Array<OnCallDutyPolicySchedule> =
-      await OnCallDutyPolicyScheduleService.getOnCallSchedulesWhereUserIsOnCallDuty(
-        data,
-      );
+  }): Promise<OnDutyPolicies> {
+    const answers: Map<string, OnDutyPolicies> =
+      await this.getOnCallPoliciesWhereUserIsOnCallDutyInProjects({
+        projectIds: [data.projectId],
+        userId: data.userId,
+      });
 
-    const teams: Array<Team> = await TeamService.getTeamsUserIsAPartOf({
+    return answers.get(projectKeyOf(data.projectId)) || noOnDutyPolicies();
+  }
+
+  /*
+   * The same in each of the projects, by lower-cased project id - every
+   * project asked for has an answer, empty where nothing pages the person.
+   * My On-Call Policies asks it for every project the person may open, in
+   * one request (#8124). The projects whose answers are kept are answered
+   * from them; the rest are read together, by the same five reads one
+   * project takes - by the person and any of the projects, then by their
+   * teams' and schedules' ids - whatever the number of projects, where each
+   * project used to cost a request of its own. Each answer is then kept as
+   * the project's own request keeps it.
+   */
+  public async getOnCallPoliciesWhereUserIsOnCallDutyInProjects(data: {
+    projectIds: Array<ObjectID>;
+    userId: ObjectID;
+  }): Promise<Map<string, OnDutyPolicies>> {
+    if (data.projectIds.length === 0) {
+      return new Map<string, OnDutyPolicies>();
+    }
+
+    return await OnDutyPoliciesCache.getOrBuildMany<OnDutyPolicies>({
+      projectIds: data.projectIds,
       userId: data.userId,
-      projectId: data.projectId,
+      build: (
+        projectIds: Array<ObjectID>,
+      ): Promise<Map<string, OnDutyPolicies>> => {
+        return this.readOnCallPoliciesWhereUserIsOnCallDuty({
+          projectIds: projectIds,
+          userId: data.userId,
+        });
+      },
     });
+  }
 
-    // get escalationPolicies by user, team and schedule.
-    const escalationRulesByUser: Array<OnCallDutyPolicyEscalationRuleUser> =
-      await OnCallDutyPolicyEscalationRuleUserService.findBy({
-        query: {
-          userId: data.userId!,
-          projectId: data.projectId!,
-        },
-        select: {
-          onCallDutyPolicyEscalationRule: {
-            name: true,
-            _id: true,
-            order: true,
-          },
-          onCallDutyPolicy: {
-            name: true,
-            _id: true,
-          },
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
+  private async readOnCallPoliciesWhereUserIsOnCallDuty(data: {
+    projectIds: Array<ObjectID>;
+    userId: ObjectID;
+  }): Promise<Map<string, OnDutyPolicies>> {
+    const [
+      escalationRulesByUser,
+      escalationRulesByTeam,
+      escalationRulesBySchedule,
+    ]: [
+      Array<OnCallDutyPolicyEscalationRuleUser>,
+      Array<OnCallDutyPolicyEscalationRuleTeam>,
+      Array<OnCallDutyPolicyEscalationRuleSchedule>,
+    ] = await Promise.all([
+      this.readEscalationRulesOfUser(data),
+      TeamService.getTeamsUserIsAPartOf({
+        userId: data.userId,
+        projectIds: data.projectIds,
+      }).then((teams: Array<Team>) => {
+        return this.readEscalationRulesOfTeams({
+          projectIds: data.projectIds,
+          teams,
+        });
+      }),
+      OnCallDutyPolicyScheduleService.getOnCallSchedulesWhereUserIsOnCallDuty(
+        data,
+      ).then((onCallSchedules: Array<OnCallDutyPolicySchedule>) => {
+        return this.readEscalationRulesOfSchedules({
+          projectIds: data.projectIds,
+          onCallSchedules,
+        });
+      }),
+    ]);
 
-    // do the same for teams.
-    const escalationRulesByTeam: Array<OnCallDutyPolicyEscalationRuleTeam> =
-      await OnCallDutyPolicyEscalationRuleTeamService.findBy({
-        query: {
-          teamId: QueryHelper.any(
-            teams.map((team: Team) => {
-              return team.id!;
-            }),
-          ),
-          projectId: data.projectId!,
-        },
-        select: {
-          onCallDutyPolicy: {
-            name: true,
-            _id: true,
-          },
-          onCallDutyPolicyEscalationRule: {
-            name: true,
-            _id: true,
-            order: true,
-          },
-          team: {
-            name: true,
-            _id: true,
-          },
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
+    const answers: Map<string, OnDutyPolicies> = new Map<
+      string,
+      OnDutyPolicies
+    >();
+
+    for (const projectId of data.projectIds) {
+      answers.set(projectKeyOf(projectId), noOnDutyPolicies());
+    }
 
     /*
-     * Do the same for schedules: the rules that page whoever is on call in
-     * them. A rule that pages the next person in a schedule's rotation does
-     * not page its on-call person, so it is not one they are on call for.
+     * A row goes to the project it was read in: the one asked for, or -
+     * across several - the one it names.
      */
-    const escalationRulesBySchedule: Array<OnCallDutyPolicyEscalationRuleSchedule> =
-      await OnCallDutyPolicyEscalationRuleScheduleService.findBy({
-        query: {
-          onCallDutyPolicyScheduleId: QueryHelper.any(
-            onCallSchedules.map((schedule: OnCallDutyPolicySchedule) => {
-              return schedule.id!;
-            }),
-          ),
-          projectId: data.projectId!,
-        },
-        select: {
-          onCallDutyPolicy: {
-            name: true,
-            _id: true,
-          },
-          onCallDutyPolicyEscalationRule: {
-            name: true,
-            _id: true,
-            order: true,
-          },
-          onCallDutyPolicySchedule: {
-            name: true,
-            _id: true,
-          },
-          pageNextInRotation: true,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
+    const answerOf: (row: BaseModel) => OnDutyPolicies | undefined = (
+      row: BaseModel,
+    ): OnDutyPolicies | undefined => {
+      if (data.projectIds.length === 1) {
+        return answers.get(projectKeyOf(data.projectIds[0]!));
+      }
 
-    return {
-      escalationRulesByUser: escalationRulesByUser,
-      escalationRulesByTeam: escalationRulesByTeam,
-      escalationRulesBySchedule: escalationRulesBySchedule.filter(
-        (escalationRule: OnCallDutyPolicyEscalationRuleSchedule): boolean => {
-          return !escalationRule.pageNextInRotation;
-        },
-      ),
+      const projectId: unknown = (row as { projectId?: unknown }).projectId;
+
+      return projectId
+        ? answers.get(String(projectId).toLowerCase())
+        : undefined;
     };
+
+    for (const rule of escalationRulesByUser) {
+      answerOf(rule)?.escalationRulesByUser.push(rule);
+    }
+
+    for (const rule of escalationRulesByTeam) {
+      answerOf(rule)?.escalationRulesByTeam.push(rule);
+    }
+
+    for (const rule of escalationRulesBySchedule) {
+      // The rotation's next person is paged by it, not its on-call person.
+      if (!rule.pageNextInRotation) {
+        answerOf(rule)?.escalationRulesBySchedule.push(rule);
+      }
+    }
+
+    return answers;
+  }
+
+  // The rules that page the person by their own name.
+  private async readEscalationRulesOfUser(data: {
+    projectIds: Array<ObjectID>;
+    userId: ObjectID;
+  }): Promise<Array<OnCallDutyPolicyEscalationRuleUser>> {
+    return await OnCallDutyPolicyEscalationRuleUserService.findBy({
+      query: {
+        userId: data.userId!,
+        projectId: QueryHelper.any(data.projectIds),
+      },
+      select: {
+        projectId: true,
+        onCallDutyPolicyEscalationRule: {
+          name: true,
+          _id: true,
+          order: true,
+        },
+        onCallDutyPolicy: {
+          name: true,
+          _id: true,
+        },
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  // The rules that page one of these teams; none read for no team.
+  private async readEscalationRulesOfTeams(data: {
+    projectIds: Array<ObjectID>;
+    teams: Array<Team>;
+  }): Promise<Array<OnCallDutyPolicyEscalationRuleTeam>> {
+    if (data.teams.length === 0) {
+      return [];
+    }
+
+    return await OnCallDutyPolicyEscalationRuleTeamService.findBy({
+      query: {
+        teamId: QueryHelper.any(
+          data.teams.map((team: Team) => {
+            return team.id!;
+          }),
+        ),
+        projectId: QueryHelper.any(data.projectIds),
+      },
+      select: {
+        projectId: true,
+        onCallDutyPolicy: {
+          name: true,
+          _id: true,
+        },
+        onCallDutyPolicyEscalationRule: {
+          name: true,
+          _id: true,
+          order: true,
+        },
+        team: {
+          name: true,
+          _id: true,
+        },
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * The rules that page whoever is on call in one of these schedules (and
+   * the ones that page the next person in a rotation, filtered out by the
+   * caller); none read for no schedule.
+   */
+  private async readEscalationRulesOfSchedules(data: {
+    projectIds: Array<ObjectID>;
+    onCallSchedules: Array<OnCallDutyPolicySchedule>;
+  }): Promise<Array<OnCallDutyPolicyEscalationRuleSchedule>> {
+    if (data.onCallSchedules.length === 0) {
+      return [];
+    }
+
+    return await OnCallDutyPolicyEscalationRuleScheduleService.findBy({
+      query: {
+        onCallDutyPolicyScheduleId: QueryHelper.any(
+          data.onCallSchedules.map((schedule: OnCallDutyPolicySchedule) => {
+            return schedule.id!;
+          }),
+        ),
+        projectId: QueryHelper.any(data.projectIds),
+      },
+      select: {
+        projectId: true,
+        onCallDutyPolicy: {
+          name: true,
+          _id: true,
+        },
+        onCallDutyPolicyEscalationRule: {
+          name: true,
+          _id: true,
+          order: true,
+        },
+        onCallDutyPolicySchedule: {
+          name: true,
+          _id: true,
+        },
+        pageNextInRotation: true,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
   }
 }
 export default new Service();

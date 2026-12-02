@@ -7,6 +7,7 @@ O OneUptime chega até você de duas formas. Ele aciona você quando um incident
 - [Onde encontrá-los](#onde-encontrá-los): As páginas das configurações do usuário, seção por seção.
 - [Com o que você começa](#com-o-que-você-começa): Os métodos, regras e configurações que um novo membro recebe.
 - [Quando nenhuma regra corresponde](#quando-nenhuma-regra-corresponde): Como um acionamento chega até você mesmo assim, e quem fica sabendo.
+- [O idioma dos seus acionamentos](#o-idioma-dos-seus-acionamentos): Acionamentos no idioma que você escolheu, e o que fica em inglês.
 :::
 
 ## Como funciona
@@ -28,7 +29,7 @@ flowchart TB
 | Página | O que ela guarda | A pergunta que ela responde |
 | --- | --- | --- |
 | **Métodos de notificação** | Seus endereços de e-mail, números de telefone, números do WhatsApp, contas do Telegram, Slack, Microsoft Teams e Mattermost, dispositivos push e webhooks | Onde o OneUptime pode me encontrar? |
-| **Regras de Plantão** | Para cada tipo de acionamento e cada gravidade, qual método tentar e depois de quanto tempo | Como sou acionado enquanto estou de plantão? |
+| **Como me contatar** | Para cada tipo de acionamento e cada gravidade, qual método tentar e depois de quanto tempo | Como sou acionado enquanto estou de plantão? |
 | **Configurações de notificação** | Para cada evento sobre um registro seu ou sobre os seus turnos, quais canais usar | Do que mais fico sabendo, e onde? |
 
 Elas são separadas de propósito. Ativar todos os canais em **Configurações de notificação** nunca aciona você, e um método que você não verificou nunca é usado, seja o que for que suas regras digam.
@@ -42,27 +43,25 @@ Abra **Configurações do usuário**, à direita da barra abaixo da barra superi
 
 | Seção | Páginas |
 | --- | --- |
-| **Primeiros passos** | **Lista de configuração**: o que falta configurar, na ordem que importa |
-| **Alertas e notificações** | **Métodos de notificação**, **Regras de Plantão**, **Configurações de notificação** e **Preferências de e-mail**, que define quantos e-mails as suas novidades somam |
-| **Registros de plantão** | **Registros de plantão**: cada vez que você foi acionado neste projeto, e o que foi enviado |
-| **Política de chamadas recebidas** | **Números de telefone recebidos**: o número em que uma política de chamadas recebidas liga para você |
-| **Calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem |
-| **Perfil** | **Campos personalizados**: dados que o seu projeto pede aos membros |
+| **Primeiros passos** | **Integração guiada**: um passo a passo de como o OneUptime alcança você; **Lista de configuração**: o que falta configurar, na ordem que importa |
+| **Alertas e notificações** | **Métodos de notificação**, **Como me contatar**, **Configurações de notificação** e **Preferências de e-mail**, que define quantos e-mails as suas novidades somam |
+| **Acionamentos e chamadas** | **Registros de plantão**: cada vez que você foi acionado neste projeto, e o que foi enviado; **Números de telefone recebidos**: o número em que uma política de chamadas recebidas liga para você |
+| **Perfil e calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem; **Campos personalizados**: dados que o seu projeto pede aos membros |
 | **Espaço de trabalho** | **Slack**, **Microsoft Teams** e **Mattermost**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
 
 **Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams ou o Mattermost.
 
-Proprietários e administradores do projeto também podem ver a sua configuração: em **Usuários**, eles abrem a sua linha e a seção **Plantão** dela, com **Prontidão**, **Métodos de notificação** e **Regras de Plantão**. Eles podem adicionar um método para você ali, mas o código vai para o próprio método, então só você pode verificá-lo.
+Proprietários do projeto e Administradores do projeto também podem ver a sua configuração: em **Usuários**, eles abrem a sua linha e a seção **Plantão** dela, com **Prontidão**, **Métodos de notificação** e **Como me contatar**. Eles podem adicionar um método para você ali, mas o código vai para o próprio método, então só você pode verificá-lo.
 
 ## Com o que você começa
 
 Quando você entra em um projeto com um e-mail de login verificado, o OneUptime configura você para que um acionamento sempre consiga chegar até você:
 
 1. O seu e-mail de login é adicionado como método de e-mail verificado.
-2. Para cada gravidade, em cada uma das quatro abas de **Regras de Plantão**, uma regra envia um e-mail assim que você é acionado.
+2. Para cada gravidade, em cada uma das quatro abas de **Como me contatar**, uma regra envia um e-mail assim que você é acionado.
 3. Um conjunto de novidades sobre o que é seu, e sobre os seus turnos, fica ativado por e-mail. Veja [Configurações de notificação](/docs/notifications/notification-settings#o-que-fica-ativado-para-um-novo-membro).
 
-Cada método que você verificar depois recebe as mesmas regras: uma regra para cada gravidade, enviada assim que você é acionado. Então verificar um número de telefone para SMS significa que todo acionamento também manda um SMS para você. Para deixar o SMS só para acionamentos críticos, exclua as regras de SMS das outras gravidades. Veja [Regras de Plantão pessoais](/docs/notifications/on-call-rules#as-regras-com-que-você-começa).
+Cada método que você verificar depois recebe as mesmas regras: uma regra para cada gravidade, enviada assim que você é acionado. Então verificar um número de telefone para SMS significa que todo acionamento também manda um SMS para você. Para deixar o SMS só para acionamentos críticos, exclua as regras de SMS das outras gravidades. Veja [Como me contatar](/docs/notifications/on-call-rules#as-regras-com-que-você-começa). Quando o seu projeto tem uma sequência padrão, o seu e-mail e cada método que você verificar a seguem em vez disso: veja [A sequência padrão](/docs/notifications/on-call-rules#a-sequência-padrão).
 
 ## A lista de configuração
 
@@ -71,7 +70,7 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 | Seção | O que ela verifica |
 | --- | --- |
 | **So we can reach you** | Você tem um método, cada método adicionado está verificado, e pelo menos um deles está em um canal que o projeto ativou |
-| **How you want to be paged** | Cada gravidade tem uma regra, em cada uma das quatro abas de **Regras de Plantão** |
+| **How you want to be paged** | Cada gravidade tem uma regra, em cada uma das quatro abas de **Como me contatar** |
 | **Staying informed** | Você fica sabendo quando um turno começa, e cada canal que você ativou em **Configurações de notificação** tem um método verificado por trás |
 | **Nice to have** | Um número para chamadas recebidas, as suas contas do Slack e do Microsoft Teams, um link de calendário e os seus campos de perfil |
 
@@ -86,6 +85,10 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 | **Ainda não há como entrar em contato com você** | Nenhum dos seus métodos pode ser usado: nenhum está verificado, ou cada um verificado está em um canal que este projeto desativou |
 | **Você está configurado e não está de plantão agora** | Tudo está pronto para o dia em que uma política nomear você |
 
+Enquanto restar um passo, as **Configurações do usuário** abrem nesta lista, e em **Métodos de notificação** quando não restar nada essencial. Um link para qualquer outra página das **Configurações do usuário** continua abrindo essa página.
+
+Quando você está em uma política de plantão e a sua configuração não está concluída, o sino no topo de cada página mostra **Conclua a configuração das suas notificações**, e por quê: nada consegue chegar até você, uma gravidade não tem regra, ou o seu projeto pede um método de telefone que você não verificou. Ele abre esta lista, ou **Como me contatar** para o telefone. **Ocultar por uma semana** esconde o aviso neste navegador, e ele some sozinho assim que a sua configuração estiver concluída.
+
 ## Quando nenhuma regra corresponde
 
 Um acionamento pode chegar até você para um tipo e uma gravidade para os quais você não tem regra: por exemplo, uma gravidade adicionada depois que você entrou. O OneUptime aciona você mesmo assim, pelo que você verificou:
@@ -94,16 +97,33 @@ Um acionamento pode chegar até você para um tipo e uma gravidade para os quais
 2. Se você não tem nenhum desses, um método pago, nesta ordem: SMS, uma chamada telefônica, WhatsApp, Telegram. É o primeiro que você verificou, em um canal que o projeto ativou.
 3. Se você também não tem nenhum desses, um webhook.
 
-Você recebe um e-mail avisando, e também os proprietários da política de plantão, ou os do projeto se a política não tiver. Se não houver nada verificado, o acionamento não pode ser entregue, e o e-mail diz isso. Esses e-mails ficam retidos enquanto os acionamentos continuam chegando, para que uma tempestade de acionamentos não vire uma tempestade de e-mails. Para adicionar a regra que falta, veja [Regras de Plantão pessoais](/docs/notifications/on-call-rules#quando-uma-gravidade-não-tem-regra).
+Você recebe um e-mail avisando, e também os proprietários da política de plantão, ou os Proprietários do projeto se a política não tiver. Se não houver nada verificado, o acionamento não pode ser entregue, e o e-mail diz isso. Esses e-mails ficam retidos enquanto os acionamentos continuam chegando, para que uma tempestade de acionamentos não vire uma tempestade de e-mails. Para adicionar a regra que falta, veja [Como me contatar](/docs/notifications/on-call-rules#quando-uma-gravidade-não-tem-regra).
+
+## O idioma dos seus acionamentos
+
+Seus acionamentos são escritos no seu idioma: o que você escolhe no menu de idiomas no rodapé de qualquer página, ou em **Idioma** em **Perfil do usuário**. Até você escolher um, eles ficam em inglês.
+
+| Canal | Idioma |
+| --- | --- |
+| E-mail, SMS, notificações push e Telegram | Seu idioma |
+| Suas próprias mensagens no Slack, Microsoft Teams e Mattermost | Seu idioma |
+| Ligações telefônicas | Seu idioma, quando a conta do Twilio que liga fala com uma das vozes do OneUptime; caso contrário, inglês. Veja [O que uma chamada diz](/docs/notifications/on-call-rules#o-que-uma-chamada-diz) |
+| WhatsApp | Inglês |
+
+O que muda são as palavras do OneUptime: assuntos, títulos, botões e frases, e os nomes com que todo projeto novo começa, como Identificado e Incidente crítico. O que a sua equipe escreveu fica como foi escrito: títulos, descrições, causas raiz e os nomes de projetos, equipes e estados que o seu projeto nomeou. Um SMS em um idioma com escrita própria, como russo, japonês ou persa, ocupa mais partes do que um em inglês.
 
 ## Solução de problemas
 
 :::details Eu estava de plantão, mas nada chegou até mim
-Abra **Configurações do usuário → Registros de plantão**. Nenhuma linha para o incidente significa que a política de plantão dele nunca acionou você: verifique as regras de escalonamento dela e quem estava de plantão. Em uma linha com o status **Erro**, **Ver mensagem de status** diz por quê, por exemplo um canal que o projeto desativou. Depois confira se os seus métodos estão verificados e se **Your setup checklist** não tem nada pendente em **So we can reach you**.
+Abra **Configurações do usuário → Acionamentos e chamadas → Registros de plantão**. Nenhuma linha para o incidente significa que a política de plantão dele nunca acionou você: verifique as regras de escalonamento dela e quem estava de plantão. Em uma linha com o status **Erro**, **Ver mensagem de status** diz por quê, por exemplo um canal que o projeto desativou. Depois confira se os seus métodos estão verificados e se **Your setup checklist** não tem nada pendente em **So we can reach you**.
 :::
 
 :::details Recebo e-mails sobre registros que nunca pedi
-Você é proprietário do registro, diretamente ou por meio de uma equipe, ou o registro não tem proprietários e você é proprietário do projeto. Desative o evento em **Configurações do usuário → Configurações de notificação**, ou reduza o volume em **Configurações do usuário → Preferências de e-mail**.
+Você é proprietário do registro, diretamente ou por meio de uma equipe, ou o registro não tem proprietários e você é Proprietário do projeto. Desative o evento em **Configurações do usuário → Configurações de notificação**, ou reduza o volume em **Configurações do usuário → Preferências de e-mail**.
+:::
+
+:::details Meus acionamentos estão em inglês, mas o painel não
+O painel segue o seu navegador até você escolher um idioma. Escolha-o no menu de idiomas no rodapé de qualquer página, ou em **Idioma** em **Perfil do usuário**. Mensagens do WhatsApp ficam em inglês, assim como ligações telefônicas por uma conta do Twilio que mantém a voz padrão.
 :::
 
 :::details Adicionei um número de telefone, mas ele não está nas minhas regras
@@ -114,7 +134,7 @@ Um número entra nas suas regras quando é verificado. Clique em **Verificar** n
 
 :::cards
 - [Métodos de notificação](/docs/notifications/notification-methods): Adicione e verifique os endereços em que o OneUptime pode encontrar você.
-- [Regras de Plantão pessoais](/docs/notifications/on-call-rules): Decida qual método cada acionamento tenta, e quando.
+- [Como me contatar](/docs/notifications/on-call-rules): Decida qual método cada acionamento tenta, e quando.
 - [Configurações de notificação](/docs/notifications/notification-settings): Escolha as novidades de que você fica sabendo, e por quais canais.
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Como uma política de plantão decide quem é acionado, nível por nível.
 :::

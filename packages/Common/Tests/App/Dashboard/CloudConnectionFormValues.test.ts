@@ -4,12 +4,21 @@ import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
   AZURE_SECRET_EXPIRES_AT_KEY,
   CloudConnectionAuthMethod,
+  CloudConnectionCatalog,
   CloudConnectionDefinition,
   CloudConnectionField,
+  DATA_SECURITY_FIELD_KEY,
+  DATA_SECURITY_RESPONSE_FIELD_KEY,
   READ_SCOPE_FIELD_KEY,
+  SAVINGS_ACTIONS_FIELD_KEY,
+  SECURITY_CASE_CHECKS_FIELD_KEY,
+  WAF_BLOCKLIST_FIELD_KEY,
   getCloudConnectionDefinition,
 } from "../../../Types/CloudConnection/CloudConnectionCatalog";
-import { CloudConnectionSetupScope } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import {
+  CloudConnectionSetupScope,
+  getCloudConnectionCommandSettings,
+} from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import { CloudConnectionTestResult } from "../../../Types/CloudConnection/CloudConnectionTest";
 import HashedString from "../../../Types/HashedString";
 import { JSONObject } from "../../../Types/JSON";
@@ -21,11 +30,14 @@ import {
   applyCloudConnectionPaste,
   cloudConnectionTestBody,
   configFieldName,
+  getCommandSettingFields,
+  getCredentialsMoreFields,
   getMissingCloudConnectionFields,
   getPastedFieldTitles,
   getReadScopeField,
   isCredentialValueField,
   readCloudConnectionForm,
+  readFormCommandSettings,
   readFormScope,
   readFormText,
   secretFieldName,
@@ -500,5 +512,199 @@ describe("what a connection reads: one account or the organization", () => {
       readScope: CloudConnectionSetupScope.Organization,
       [AZURE_SECRET_EXPIRES_AT_KEY]: "2027-04-01T00:00:00.000Z",
     });
+  });
+});
+
+/*
+ * What the Access step's command is written from (#10336): the settings
+ * the form would save, read as the server reads them - so the command is
+ * never written from a value the form shows but would not save, nor
+ * misses one it would.
+ */
+describe("what the command is written from", () => {
+  const securityKey: string = configFieldName(DATA_SECURITY_FIELD_KEY);
+  const responseKey: string = configFieldName(DATA_SECURITY_RESPONSE_FIELD_KEY);
+  const scopeKey: string = configFieldName(READ_SCOPE_FIELD_KEY);
+  const checksKey: string = configFieldName(SECURITY_CASE_CHECKS_FIELD_KEY);
+
+  test("the form's picks, as it would save them", () => {
+    expect(
+      readFormCommandSettings(AZURE, {
+        [scopeKey]: CloudConnectionSetupScope.Organization,
+        [securityKey]: "content",
+        [responseKey]: "block",
+      }),
+    ).toEqual({
+      scope: CloudConnectionSetupScope.Organization,
+      dataSecurity: "content",
+      dataSecurityResponse: "block",
+      // AWS's alone, and off on every other cloud (#10344).
+      wafBlocklist: "off",
+      // AWS's alone too: Azure has no IAM users of AWS's to read back (#10900).
+      securityCaseChecks: "off",
+      // Every cloud's, off until someone lets OneUptime act on savings (#11010).
+      savingsActions: "off",
+    });
+    // Nothing picked yet: the one account, every setting off.
+    expect(readFormCommandSettings(GCP, {})).toEqual({
+      scope: CloudConnectionSetupScope.Account,
+      dataSecurity: "off",
+      dataSecurityResponse: "off",
+      wafBlocklist: "off",
+      securityCaseChecks: "off",
+      savingsActions: "off",
+    });
+    // Security case checks picked on AWS: the command grants the reads.
+    expect(
+      readFormCommandSettings(AWS, {
+        [AUTH_METHOD_FIELD]: CloudConnectionAuthMethod.AwsRole,
+        [checksKey]: "on",
+      }),
+    ).toEqual({
+      scope: CloudConnectionSetupScope.Account,
+      dataSecurity: "off",
+      dataSecurityResponse: "off",
+      wafBlocklist: "off",
+      securityCaseChecks: "on",
+      savingsActions: "off",
+    });
+  });
+
+  test("is exactly what is saved, read as the server reads it, whatever shape the form holds a value in", () => {
+    const forms: Array<JSONObject> = [
+      {
+        [securityKey]: { label: "Configuration only", value: "configuration" },
+        [responseKey]: {
+          label: "Close exposures and fix settings",
+          value: "block",
+        },
+      },
+      // A picker's value with space around it is saved trimmed, and read so.
+      { [securityKey]: " content ", [responseKey]: " block " },
+      { [securityKey]: "everything", [responseKey]: "on" },
+      { [scopeKey]: " organization " },
+      // Security case checks, as a picker holds them and as typed.
+      { [checksKey]: { label: "On", value: "on" } },
+      { [checksKey]: " on " },
+      { [checksKey]: "On" },
+      { [checksKey]: true },
+    ];
+
+    for (const values of forms) {
+      for (const definition of [AWS, AZURE, GCP]) {
+        expect(readFormCommandSettings(definition, values)).toEqual(
+          getCloudConnectionCommandSettings(
+            readCloudConnectionForm(definition, values).config,
+          ),
+        );
+      }
+    }
+
+    expect(
+      readFormCommandSettings(AZURE, {
+        [securityKey]: " content ",
+        [responseKey]: " block ",
+      }),
+    ).toMatchObject({ dataSecurity: "content", dataSecurityResponse: "block" });
+    expect(
+      readFormCommandSettings(AZURE, { [scopeKey]: " organization " }).scope,
+    ).toBe(CloudConnectionSetupScope.Organization);
+  });
+
+  test("an AWS access key's command is its own account's, whatever the form held, and keeps Data Security's settings", () => {
+    const values: JSONObject = {
+      [AUTH_METHOD_FIELD]: CloudConnectionAuthMethod.AwsAccessKey,
+      [scopeKey]: CloudConnectionSetupScope.Organization,
+      [securityKey]: "configuration",
+      [responseKey]: "block",
+    };
+
+    expect(readFormCommandSettings(AWS, values)).toEqual({
+      scope: CloudConnectionSetupScope.Account,
+      dataSecurity: "configuration",
+      dataSecurityResponse: "block",
+      wafBlocklist: "off",
+      securityCaseChecks: "off",
+      savingsActions: "off",
+    });
+    // Security case checks are kept too: the access key's user joins their group.
+    expect(
+      readFormCommandSettings(AWS, { ...values, [checksKey]: "on" })
+        .securityCaseChecks,
+    ).toBe("on");
+    // Blocking addresses in AWS WAF is kept too: the access key's command grants it.
+    expect(
+      readFormCommandSettings(AWS, {
+        ...values,
+        [configFieldName(WAF_BLOCKLIST_FIELD_KEY)]: "rule",
+      }).wafBlocklist,
+    ).toBe("rule");
+    expect(readFormScope(AWS, values)).toBe(CloudConnectionSetupScope.Account);
+  });
+
+  test("the first step folds the settings that change the command under it - Savings actions, Data Security's two, the blocklist's and, on AWS, Security case checks; the Credentials step's More fields keeps the rest", () => {
+    for (const definition of CloudConnectionCatalog) {
+      const command: Array<string> = getCommandSettingFields(definition).map(
+        (field: CloudConnectionField): string => {
+          return field.key;
+        },
+      );
+      const credentials: Array<string> = getCredentialsMoreFields(
+        definition,
+      ).map((field: CloudConnectionField): string => {
+        return field.key;
+      });
+      const folded: Array<string> = definition.configFields
+        .filter((field: CloudConnectionField): boolean => {
+          return Boolean(field.isAdvanced);
+        })
+        .map((field: CloudConnectionField): string => {
+          return field.key;
+        });
+
+      // Blocking addresses in AWS WAF, Azure WAF or Cloud Armor changes the command on every cloud.
+      expect({ cloud: definition.provider, command }).toEqual({
+        cloud: definition.provider,
+        command: [
+          // What OneUptime may change for savings, every cloud's (#11010).
+          SAVINGS_ACTIONS_FIELD_KEY,
+          DATA_SECURITY_FIELD_KEY,
+          DATA_SECURITY_RESPONSE_FIELD_KEY,
+          WAF_BLOCKLIST_FIELD_KEY,
+          // Reading IAM users back for security cases, AWS's (#10900).
+          ...(definition.provider === CloudProvider.AWS
+            ? [SECURITY_CASE_CHECKS_FIELD_KEY]
+            : []),
+        ],
+      });
+      // Every folded setting in one of the two, none in both, in the catalog's order.
+      expect([...credentials, ...command].sort()).toEqual([...folded].sort());
+      expect(
+        credentials.filter((key: string): boolean => {
+          return command.includes(key);
+        }),
+      ).toEqual([]);
+      expect(credentials).toEqual(
+        folded.filter((key: string): boolean => {
+          return !command.includes(key);
+        }),
+      );
+    }
+  });
+
+  test("no setting the command is written from is asked on the Credentials step", () => {
+    for (const definition of CloudConnectionCatalog) {
+      const asked: Array<CloudConnectionField> = [
+        ...definition.configFields,
+        ...definition.secretFields,
+      ].filter(isCredentialValueField);
+
+      expect(
+        asked.filter((field: CloudConnectionField): boolean => {
+          return Boolean(field.changesSetupCommand);
+        }),
+      ).toEqual([]);
+      expect(titles(asked)).not.toContain("What to read");
+    }
   });
 });

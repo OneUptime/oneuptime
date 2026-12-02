@@ -21,6 +21,7 @@ import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import Probe from "./Probe";
 import Project from "./Project";
 import ProxmoxCluster from "./ProxmoxCluster";
+import XcpNgPool from "./XcpNgPool";
 import OpenStackCloud from "./OpenStackCloud";
 import VMwareVCenter from "./VMwareVCenter";
 import IoTFleet from "./IoTFleet";
@@ -44,6 +45,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import MultiTenentQueryAllowed from "../../Types/Database/MultiTenentQueryAllowed";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -130,12 +132,39 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @Index(["projectId", "currentAlertStateId"]) // Active-alert counters on dashboard
 /*
+ * The Alerts list, newest first - the order every read of alerts takes
+ * when it asks for none (DatabaseService.getReadSort): the page's ids are
+ * read in this index's order, ten at a time, instead of sorting every
+ * alert of the project. It also serves every read by project and
+ * the ON DELETE CASCADE of a project, which is why the column has no bare
+ * index of its own.
+ */
+@Index(["projectId", "createdAt"])
+/*
  * The alerts an investigation rule makes OneUptime AI wait on: a handful at
  * any moment, so the index holds only them, and the rule-wait job's "wait
  * ended" read (aiInvestigationWaitUntil <= now) implies its predicate.
  */
 @Index(["aiInvestigationWaitUntil"], {
   where: '"aiInvestigationWaitUntil" IS NOT NULL AND "deletedAt" IS NULL',
+})
+/*
+ * The alerts a grouping rule holds back until enough matching alerts are
+ * ongoing to open an episode (issue #5374), newest first by group: what the
+ * grouping engine reads when the next alert of the group arrives. Only
+ * alerts that waited are in it.
+ */
+@Index(["groupingWaitKey", "createdAt"], {
+  where: '"groupingWaitKey" IS NOT NULL AND "deletedAt" IS NULL',
+})
+/*
+ * The alerts whose owners' "Alert Created" notification is held for their
+ * owners (CreatedNotificationHold): the few being created at any moment, so
+ * the index holds only them, and the Created job's read of a hold nobody
+ * let go (createdNotificationHeldAt <= then) implies its predicate.
+ */
+@Index(["createdNotificationHeldAt"], {
+  where: '"createdNotificationHeldAt" IS NOT NULL AND "deletedAt" IS NULL',
 })
 export default class Alert extends BaseModel {
   @ColumnAccessControl({
@@ -201,7 +230,12 @@ export default class Alert extends BaseModel {
     ],
     update: [],
   })
-  @Index()
+  /*
+   * No bare @Index() here on purpose: the composites on the class lead with
+   * this column ("projectId", "createdAt" first), and serve every read by it
+   * and the ON DELETE CASCADE of a project. Another would cost every insert
+   * and every state change one more index write for nothing.
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -456,52 +490,6 @@ export default class Alert extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
   // monitor this alert was created for.
 
   @ColumnAccessControl({
@@ -627,8 +615,9 @@ export default class Alert extends BaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policies",
-    description: "List of on-call duty policies affected by this alert.",
+    title: "On-Call Policies",
+    description: "List of on-call policies affected by this alert.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1090,6 +1079,60 @@ export default class Alert extends BaseModel {
     },
   })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.CreateAlert,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlert,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.EditAlert,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: XcpNgPool,
+    title: "XCP-ng Pools",
+    description: "List of XCP-ng pools affected by this alert.",
+  })
+  @ManyToMany(
+    () => {
+      return XcpNgPool;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "AlertXcpNgPool",
+    inverseJoinColumn: {
+      name: "xcpNgPoolId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "alertId",
+      referencedColumnName: "_id",
+    },
+  })
+  public xcpNgPools?: Array<XcpNgPool> = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -1782,6 +1825,7 @@ export default class Alert extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1888,6 +1932,7 @@ export default class Alert extends BaseModel {
     title: "Current Alert State ID",
     description: "Current Alert State ID",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -2105,6 +2150,7 @@ export default class Alert extends BaseModel {
     type: TableColumnType.JSON,
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.JSON,
@@ -2142,6 +2188,28 @@ export default class Alert extends BaseModel {
   @Column({ type: ColumnType.Date, nullable: true })
   public aiInvestigationWaitUntil?: Date = undefined;
 
+  /*
+   * While a grouping rule holds this alert back until enough matching alerts
+   * are ongoing to open an episode (issue #5374): the rule and the group it
+   * waits in, as one keyed hash (GroupingRuleEpisodeWait), so no title is
+   * kept in it. Cleared when the rule opens the episode with it. Null for
+   * every other alert. Read through the partial index above.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Grouping Wait Key",
+    description:
+      "Internal: while a grouping rule waits for more matching alerts before it opens an episode, the rule and group this alert waits in.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public groupingWaitKey?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -2173,6 +2241,29 @@ export default class Alert extends BaseModel {
     default: false,
   })
   public isOwnerNotifiedOfAlertCreation?: boolean = undefined;
+
+  /*
+   * While the owners' "Alert Created" notification is held for the alert's
+   * owners (CreatedNotificationHold): when the hold began, as the alert was
+   * written. Cleared when the hold is let go - every owner its create adds
+   * is in - and when the Created job takes it. A hold nobody lets go,
+   * because the process that made the alert stopped, ends by itself: the
+   * job takes it once it is old enough. Null for every other alert.
+   * Written by the create's hook - which is why it is computed: no
+   * caller's create is refused for it - and by nobody else.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Created Notification Held At",
+    description:
+      "Internal: while the owners' Alert Created notification waits for every owner the alert's create adds, when it started waiting.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public createdNotificationHeldAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -2359,6 +2450,42 @@ export default class Alert extends BaseModel {
   })
   public monitorSummary?: JSONObject = undefined;
 
+  /*
+   * Why the monitor opened this alert: the criteria that matched, each
+   * filter's condition with what the check found, and a short excerpt of
+   * the response around the match - redacted and bounded when it was
+   * captured (Common/Types/Monitor/MonitorEvaluationDetails). Absent for
+   * alerts opened by hand, and for those from before it was kept.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlert,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    computed: true,
+    title: "Evaluation Details",
+    description:
+      "Why the monitor opened this alert: the criteria and filters that matched, what the check found, and a redacted excerpt of the response.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public evaluationDetails?: JSONObject = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -2536,15 +2663,13 @@ export default class Alert extends BaseModel {
   })
   public telemetryQuery?: TelemetryQuery = undefined;
 
+  /*
+   * The alert's number in its project: taken from the project's counter on
+   * every create (AlertService.onBeforeCreate), so nobody may give a new alert
+   * one (#8907), as for an incident's.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.AlertAdmin,
-      Permission.AlertMember,
-      Permission.CreateAlert,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2735,8 +2860,9 @@ export default class Alert extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Private?",
     description:
-      "If true, this alert is only visible to its owners (users in 'owner users' and members of 'owner teams'), project admins, and project owners.",
+      "If true, this alert is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners.",
     defaultValue: false,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,

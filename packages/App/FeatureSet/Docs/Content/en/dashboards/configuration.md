@@ -60,6 +60,7 @@ Who can view a dashboard outside the project is one choice on its **Sharing** pa
 1. **Only people in this project** (the default) — the dashboard has no public link; its public address shows a not-found page.
 2. **Anyone with the link** — anyone who has the public link can see it, without signing in.
 3. **Anyone with the link and a password** — visitors enter a password before the dashboard appears.
+4. **Only people who sign in** — only the private users you invite, and the people your single sign-on lets in, see it once they sign in.
 
 Under **More settings** on the same page, the **IP Allowlist** (Scale plan) rejects requests to the public link from any IP address that is not on it. The most locked-down public setup is **Anyone with the link and a password** with an IP allowlist — useful for partner portals where you want both layers.
 
@@ -96,7 +97,7 @@ Archiving is the reversible alternative to deleting: reach for it first when you
 
 ## Deleting a dashboard
 
-Open the dashboard's **Delete** page. Deleting can't be undone: the dashboard, its widgets and variables, and any custom domains attached to it are removed. Your telemetry is not touched.
+Open the dashboard's **Delete Dashboard** page. Deleting can't be undone: the dashboard, its widgets and variables, and any custom domains attached to it are removed. Your telemetry is not touched.
 
 If the dashboard is public on a custom domain, the address stops answering as soon as you delete it. To keep serving the address, add the domain to another dashboard after deleting this one: a domain belongs to one dashboard at a time.
 

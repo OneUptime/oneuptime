@@ -50,7 +50,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       items: [
         {
           link: {
-            title: "All Events",
+            title: "All Maintenance Events",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SCHEDULED_MAINTENANCE_EVENTS] as Route,
             ),
@@ -59,7 +59,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Ongoing Events",
+            title: "Ongoing Maintenance Events",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ONGOING_SCHEDULED_MAINTENANCE_EVENTS] as Route,
             ),
@@ -78,17 +78,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               } as any)
             : undefined,
         },
-      ],
-    },
-    /*
-     * The calendar, a page of its own: every event by month, week or day,
-     * with the calendars from outside the project beside them. It used to
-     * be a List | Calendar switch on All Events. Open, like Overview: people
-     * plan maintenance on it.
-     */
-    {
-      title: "Calendar",
-      items: [
+        /*
+         * The calendar, a page of its own: every event by month, week or day,
+         * with the calendars from outside the project beside them. It used to
+         * be a List | Calendar switch on All Maintenance Events, then a section
+         * of its own, "Calendar" (#9216). In Overview, open: people plan
+         * maintenance on it.
+         */
         {
           link: {
             title: "Maintenance Calendar",
@@ -155,6 +151,21 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.Bell,
         },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS
+              ] as Route,
+            ),
+          },
+          icon: IconProp.List,
+        },
       ],
     },
     {
@@ -163,7 +174,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       items: [
         {
           link: {
-            title: "Event State",
+            title: "Maintenance State",
             to: RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_STATE
@@ -174,7 +185,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Event Templates",
+            title: "Maintenance Templates",
             to: RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_TEMPLATES
@@ -193,6 +204,22 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           },
           icon: IconProp.Pencil,
+        },
+        /*
+         * Whether public notes wait for approval before they are published,
+         * and who approves them: beside the note templates.
+         */
+        {
+          link: {
+            title: "Public Note Approval",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap
+                  .SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
+              ] as Route,
+            ),
+          },
+          icon: IconProp.ShieldCheck,
         },
         {
           link: {

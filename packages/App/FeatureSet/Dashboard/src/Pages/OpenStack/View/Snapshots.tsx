@@ -155,7 +155,7 @@ const OpenStackCloudSnapshots: FunctionComponent<
               ? translator.formatNumber(snapshotTotal)
               : listed.data
                 ? translator.formatNumber(listed.data.snapshots)
-                : "—"
+                : undefined
           }
           sublabel={
             snapshotTotal !== null
@@ -173,13 +173,18 @@ const OpenStackCloudSnapshots: FunctionComponent<
           value={
             listed.data && listed.data.backups > 0
               ? translator.formatNumber(listed.data.backups)
-              : "—"
+              : undefined
           }
           sublabel={
             backupBytes !== null
-              ? translator.translateTemplate("{{size}}, listed by a probe", {
-                  size: formatOpenStackBytes(backupBytes),
-                })
+              ? translator.translateTemplate(
+                  "{{size}}, listed by a probe",
+                  {
+                    size: formatOpenStackBytes(backupBytes),
+                  },
+                  // "۶٫۰ TiB" reads with its number first in a Persian sentence.
+                  { setsValuesApart: true },
+                )
               : "Only a probe reports backups"
           }
           description="How many volume backups this cloud has, and what they add up to. Only a probe reports these: the agent's exporter has no backups."

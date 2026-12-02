@@ -65,7 +65,7 @@ En tilstand, du tilføjer, er et trin, dit team går igennem, som de tre forudop
 :::steps
 ### Åbn listen over tilstande
 
-Gå til **Advarsler → Indstillinger → Advarselsstatus**. Kortet **Advarsel Tilstande** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en advarsel i den **Tæller som**, og sin beskrivelse.
+Gå til **Advarsler → Indstillinger → Advarselsstatus**. Kortet **Advarselsstatusser** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en advarsel i den **Tæller som**, og sin beskrivelse.
 
 ### Opret tilstanden
 
@@ -85,7 +85,7 @@ Du flytter en advarsel til en af dine egne tilstande fra menuen **⋯** i advars
 
 ## Rækkefølgen håndhæves
 
-Hvert tilstandsskift for en advarsel kontrolleres mod listen, uanset hvem der foretager det: dashboardet, Slack, Microsoft Teams, API'et, Terraform, et workflow eller OneUptime selv.
+Hvert tilstandsskift for en advarsel kontrolleres mod listen, uanset hvem der foretager det: dashboardet, Slack, Microsoft Teams, API'et, Terraform, en arbejdsgang eller OneUptime selv.
 
 - **Skift baglæns afvises** med en besked, der nævner begge tilstande: "Alert cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of alert states."
 - **Et skift til den tilstand, den allerede er i, afvises**: "Alert state cannot be same as previous state."
@@ -106,32 +106,32 @@ Hændelser starter med tre alvorsgrader og advarsler med to. Når skabelonen i e
 
 ## Rediger alvorsgrader
 
-Gå til **Advarsler → Indstillinger → Advarselsalvor**. Kortet **Advarsel Alvorligheder** viser dem med den mest alvorlige først; træk en række for at ændre dens rang. **Opret Advarselsalvor** tilføjer en sidst i listen, som den mindst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farve** som en tilstand.
+Gå til **Advarsler → Indstillinger → Advarselsalvor**. Kortet **Alvorlighedsgrader for advarsler** viser dem med den mest alvorlige først; træk en række for at ændre dens rang. **Opret Advarselsalvor** tilføjer en sidst i listen, som den mindst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farve** som en tilstand.
 
 Rangen afgør, hvilken alvorsgrad der vinder, hvor OneUptime sammenligner dem: En episodes alvorsgrad stiger til den mest alvorlige advarsel, der slutter sig til den. Alvorsgrader har ingen flag og ingen slettelås: Enhver alvorsgrad kan slettes, også de to forudoprettede.
 
-En alvorsgrad tilkalder ingen af sig selv. For at tilkalde efter alvorsgrad tilføjer du en vagtregel, hvis **Advarsel Alvorligheder** matcher den: se [Advarselsregler og indstillinger](/docs/alerts/settings). Ændrer du en advarsels alvorsgrad, skrives en post i dens feed, og dens påmindelsesregel matches igen.
+En alvorsgrad tilkalder ingen af sig selv. For at tilkalde efter alvorsgrad tilføjer du en vagtregel, hvis **Alvorlighedsgrader for advarsler** matcher den: se [Advarselsregler og indstillinger](/docs/alerts/settings). Ændrer du en advarsels alvorsgrad, skrives en post i dens feed, og dens påmindelsesregel matches igen.
 
-## Arkivér en status eller alvorsgrad
+## Arkiver en status eller alvorsgrad
 
-Arkivér en status eller alvorsgrad, som dit team ikke længere skal bruge, i stedet for at slette den. Arkivering ændrer ingen advarsel. Sletning af en status fjerner dens rækker fra hver advarsels historik, og en alvorsgrad kan ikke slettes, så længe advarsler har den.
+Arkiver en status eller alvorsgrad, som dit team ikke længere skal bruge, i stedet for at slette den. Arkivering ændrer ingen advarsel. Sletning af en status fjerner dens rækker fra hver advarsels historik, og en alvorsgrad kan ikke slettes, så længe advarsler har den.
 
 - **Arkiver** findes i rækkens menu **⋯**. Den spørger først og viser de regler, målinger, monitorkriterier og arbejdsgange, der er sat op til at bruge værdien: De bliver ved med at bruge den, indtil du ændrer dem.
-- **Personernes egne vagtregler bliver.** For en alvorlighed siger dialogen også, hvor mange personer der har vagtregler for den. De regler forbliver, som de er, så advarsler med den tilkalder stadig de personer. På hver persons side **Vagtregler** kommer den arkiverede alvorlighed sidst, markeret med **Arkiveret**: Dens regler kan ændres eller fjernes, men der kan ikke tilføjes nye.
+- **Personernes egne vagtregler bliver.** For en alvorlighed siger dialogen også, hvor mange personer der har vagtregler for den. De regler forbliver, som de er, så advarsler med den tilkalder stadig de personer. På hver persons side **Sådan når man mig** kommer den arkiverede alvorlighed sidst, markeret med **Arkiveret**: Dens regler kan ændres eller fjernes, men der kan ikke tilføjes nye.
 - **Ingen kan vælge den igen.** **Skift tilstand**, advarslens overskrift, Slack, Microsoft Teams, regler og monitorkriterier udelader den. API'et, Terraform og MCP afviser den og nævner værdien og hvor den kan fjernes fra arkivet.
 - **Advarsler beholder den.** En advarsel, der har den, beholder den ved enhver senere redigering, dens tidslinje over statusser viser den stadig, og du kan stadig filtrere efter den.
-- **Arkiverede værdier vises for sig**, i den sammenfoldede sektion **Arkiverede advarselsstatusser** eller **Arkiverede advarselsalvorsgrader** under tabellen, med hvem der arkiverede hver enkelt og hvornår. **Fjern fra arkiv** sætter en tilbage, som den var.
+- **Arkiverede værdier vises for sig**, i den sammenfoldede sektion **Arkiverede advarselsstatusser** eller **Arkiverede advarselsalvorsgrader** under tabellen, med hvem der arkiverede hver enkelt og hvornår. **Fjern fra arkivet** sætter en tilbage, som den var.
 - **Nogle kan ikke arkiveres.** Den oprettede, den kvitterede og den løste status samt projektets sidste alvorsgrad, der ikke er arkiveret. Deres **Arkiver** er låst, med begrundelsen.
 
-**Slet** fortæller først, hvad den ville gøre. Så længe advarsler eller episoder har værdien, afvises sletningen, og dialogen viser dem. Ellers viser den, hvad sletningen ville ændre, og tilbyder **Arkivér i stedet**. For at slette flere på én gang skal du vælge dem og vælge **Slet** under **Massehandlinger**: Dialogen siger først det samme for dem alle, dem, der ikke kan slettes, forbliver, som de er, og resten slettes.
+**Slet** fortæller først, hvad den ville gøre. Så længe advarsler eller episoder har værdien, afvises sletningen, og dialogen viser dem. Ellers viser den, hvad sletningen ville ændre, og tilbyder **Arkiver i stedet**. For at slette flere på én gang skal du vælge dem og vælge **Slet** under **Massehandlinger**: Dialogen siger først det samme for dem alle, dem, der ikke kan slettes, forbliver, som de er, og resten slettes.
 
 ## Flyt en advarsel gennem dens tilstande
 
 | Måde                 | Hvor                                                                                      | Hvad den spørger om                                                                                                                  |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i hovedet** | Advarslens hoved: **Bekræft**, **Løs** og **Skift tilstand til** i dens menu **⋯**          | En kort bekræftelse, **Bekræft advarsel**, **Løs advarsel** eller **Markér advarsel som {{state}}**, med en valgfri note under **Tilføj en privat note**. |
-| **State timeline**   | **Tilstandstidslinje** i advarslens sidemenu                                              | En række, du tilføjer i hånden, med **Advarselsstatus** og **Begynder den**.                                                          |
-| **Listens række** | Menuen **⋯** på en advarsels række i listen over advarsler: **Bekræft**, **Løs** og **Skift tilstand** | Hovedets bekræftelse, der nævner advarslen. En advarsel, som en anden ændring har flyttet imens, lades urørt, og dialogen siger hvorfor. |
+| **Knapper i hovedet** | Advarslens hoved: **Bekræft**, **Løs** og **Skift tilstand til** i dens menu **⋯**          | En kort bekræftelse, **Bekræft advarsel**, **Løs advarsel** eller **Markér advarsel som {{state}}**, med en valgfri note under **Tilføj en privat note**. En løsning folder også en valgfri grundårsag sammen under **Tilføj grundårsagen**. |
+| **Tilstandstidslinje**   | **Tilstandstidslinje** i advarslens sidemenu                                              | En række, du tilføjer i hånden, med **Advarselsstatus** og **Begynder den**.                                                          |
+| **Listens række** | Menuen **⋯** på en advarsels række i listen over advarsler: **Bekræft**, **Løs** og **Skift tilstand** | Hovedets bekræftelse, der nævner advarslen. En advarsel, som en anden ændring har flyttet imens, lades urørt, og dialogen siger hvorfor. Den beder ikke om grundårsagen. |
 | **Masseskift**       | **Bekræft**, **Løs** eller **Skift tilstand** på et udvalg i listen over advarsler                                   | Tilstanden og én privat note, der føjes til hver advarsel. Advarsler, der allerede er i eller efter tilstanden, springes over.        |
 | **Automatisk**       | En monitor, en episode, en tilknyttet hændelse eller din egen kode                        | **Løs advarsel automatisk** i en monitors kriterier, en episodes tilstandsskift, hændelseskontakterne på [Tilknyttede advarsler](/docs/incidents/linked-alerts) eller en række oprettet på `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ En advarsel er løst, når den flytter til din løste tilstand eller til en tils
 - **Dens monitor kan udløse en ny advarsel.** Et kriterium holder én åben advarsel ad gangen; når den er løst, åbner det næste match en ny.
 
 At gå videre fra **Løst** til en tilstand efter den, for eksempel "Lukket", ændrer intet af dette: Advarslen var allerede løst.
+
+## Skriv grundårsagen, når du løser
+
+Når advarslens hoved løser den, med **Løs** eller med **Skift tilstand til** en løst tilstand, folder bekræftelsen en valgfri **Grundårsag** sammen under **Tilføj grundårsagen**: hvorfor den skete. Det, du skriver der, bliver advarslens grundårsag, som om du havde skrevet det på dens side **Grundårsag**, og OneUptime AI's undersøgelse af advarslen holdes op mod det (se [Hvor godt OneUptime AI klarer sig](/docs/ai/ai-sre#hvor-godt-oneuptime-ai-klarer-sig)). Lader du det stå tomt, løses advarslen som før og beholder den grundårsag, den har.
+
+At skrive den kræver tilladelse til at redigere advarslen, ud over tilladelsen til at skifte dens tilstand: den, der ikke har den, får ikke tilbudt **Tilføj grundårsagen**, og et tilstandsskift, vedkommende sender med en grundårsag, afvises helt, så advarslen beholder sin tilstand. Via API'et sender du den med rækken, du opretter på `/api/alert-state-timeline`, som `writtenRootCause` i `miscDataProps`.
 
 ## Tilstandstidslinjen
 

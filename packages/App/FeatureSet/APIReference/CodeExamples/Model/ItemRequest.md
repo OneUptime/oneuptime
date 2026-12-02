@@ -1,12 +1,10 @@
 Request Headers:
 
-ApiKey: {secret-api-key}
-ProjectID: {project-id}
+Content-Type: application/json
+ApiKey: YOUR_API_KEY
 
 Request Body:
 
 {
-"select": {
-// select object (optional, if left optional it'll only fetch ID).
-},
+    "select": {}
 }

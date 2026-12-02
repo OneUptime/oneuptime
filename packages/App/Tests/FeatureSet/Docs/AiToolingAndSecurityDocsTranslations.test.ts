@@ -29,6 +29,7 @@ import {
 } from "./DocsContentSupport";
 import {
   drawnActionLabel,
+  drawnLabelOnPage,
   drawnCreateButton,
   isActionLabel,
 } from "./DocsDashboardLabels";
@@ -67,6 +68,11 @@ import {
 } from "./DocsTranslationChecks";
 import { anchorInLanguage } from "./NetworkDocsLabels";
 import { describe, expect, it } from "@jest/globals";
+import { isStepNameOnPage } from "./DocsWorkflowStepNames";
+import {
+  DETECTION_RULE_LIBRARY,
+  DetectionRuleLibraryEntry,
+} from "Common/Types/SecurityEvent/DetectionRuleLibrary";
 
 /*
  * Docs overhaul task 24b: the rest of the AI Observability group (Gemini
@@ -97,9 +103,12 @@ import { describe, expect, it } from "@jest/globals";
  *
  * What every Dashboard draws in English stays English (KEPT_AS_WRITTEN): a
  * workflow step's own names (its title, settings and dots, as the workflow
- * pages keep them), the monitor criteria's filter types and conditions, and
- * the value picker's glyph. A new bold word on these English pages fails
- * "know every bold word" until it is a Dashboard label or listed here.
+ * pages keep them), the value picker's glyph and a Rule Library rule's title
+ * (RULE_TITLES). The monitor criteria's
+ * filter types and conditions are labels like any other: every one is a key
+ * of the Dashboard's locales since 31eadaee92e (CriteriaFilterTerms), so
+ * "Security Event Count" is drawn. A new bold word on these English pages
+ * fails "know every bold word" until it is a Dashboard label or listed here.
  */
 
 const LANGUAGES: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
@@ -161,12 +170,16 @@ const CREATE_BUTTONS: Record<string, Array<string>> = {
 };
 
 /*
- * A workflow step's own names, which the workflow builder draws as the step
- * names them and the workflow pages keep in English: the trigger and the
- * blocks the circuit breaker uses, their settings, and their dots. "Error"
- * is also a span status on that page, which a translation draws as its
- * Dashboard does; the dot keeps it in English. AiToolingDocsFacts holds
- * each to the workflow components that define it.
+ * A workflow step's own names: the trigger and the blocks the circuit
+ * breaker uses, their settings, and their dots. AiToolingDocsFacts holds
+ * each to the workflow components that define it. The builder looks each
+ * up in the Dashboard's locale, so a translation names the ones a locale
+ * has a word for as its builder draws them - the URL, Request Headers and
+ * Request Body settings, the Success, Yes, No and Error dots (#7511,
+ * WorkflowStepNamesAsDrawnDocs), the steps' titles (#8359) and the On
+ * Create Alert trigger, drawn as the sentence it was built from (#8708) -
+ * and keeps the rest as written. "Error" is also a span status on that
+ * page, drawn the same.
  *
  * If / Else's Value to check, Comparison and Compare with are not among
  * them: its editor draws them in the reader's language (ConditionModel),
@@ -190,20 +203,19 @@ export const WORKFLOW_STEP_NAMES: Record<string, Array<string>> = {
   ],
 };
 
-/*
- * The monitor criteria's filter types (CheckOn), which no Dashboard locale
- * translates. SecurityDocsFacts holds each to its enum. Their conditions
- * (FilterType: Greater Than, Greater Than Or Equal To) are labels since
- * adc8421a1b, drawn like any other. The circuit breaker's monitors are set
- * up as one rule (When to alert), whose words are all labels.
- */
-export const CRITERIA_NAMES: Record<string, Array<string>> = {
-  [SECURITY_EVENTS]: ["Security Event Count"],
-};
-
 // The workflow value picker's button, a glyph.
 const GLYPHS: Record<string, Array<string>> = {
   [CIRCUIT_BREAKER]: ["{ }"],
+};
+
+/*
+ * A Rule Library rule a page names by its title. The Rule Library draws
+ * each title as the library writes it, in every language (RuleLibraryTable),
+ * so a translation keeps it in English, in bold, for a reader to find it.
+ */
+const RULE_TITLES: Record<string, Array<string>> = {
+  [SECURITY_GETTING_STARTED]: ["Sensitive file served"],
+  [SECURITY_EVENTS]: ["Sensitive file served", "Scanning for sensitive files"],
 };
 
 /*
@@ -278,15 +290,23 @@ function listed(
 // Bold words a translation keeps exactly as the English page writes them.
 function keptAsWritten(page: string): Array<string> {
   return [
-    ...listed(WORKFLOW_STEP_NAMES, page),
-    ...listed(CRITERIA_NAMES, page),
+    ...listed(WORKFLOW_STEP_NAMES, page).filter((name: string): boolean => {
+      return !isStepNameOnPage(page, name);
+    }),
     ...listed(GLYPHS, page),
+    ...listed(RULE_TITLES, page),
   ];
 }
 
-// Whether a list accounts for a bold English word on a page.
+/*
+ * Whether a list accounts for a bold English word on a page: a step's own
+ * name that is no Dashboard label (a record step's title, built from its
+ * model's name) is held by WorkflowStepNamesAsDrawnDocs.
+ */
 function accountedFor(page: string, span: string): boolean {
   return (
+    (listed(WORKFLOW_STEP_NAMES, page).includes(span) &&
+      !isActionLabel(span)) ||
     keptAsWritten(page).includes(span) ||
     listed(MENU_ITEMS, page).includes(span) ||
     listed(CREATE_BUTTONS, page).includes(span)
@@ -314,7 +334,7 @@ function englishBoldDrawings(
 ): Array<[string, string]> {
   return [
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      return [`**${label}**`, `**${drawnLabelOnPage(language, page, label)}**`];
     }),
     ...listed(CREATE_BUTTONS, page).map((button: string): [string, string] => {
       return [`**${button}**`, `**${drawnCreateButton(language, button)}**`];
@@ -447,8 +467,8 @@ describe("the lists this test keeps", () => {
       MENU_ITEMS,
       CREATE_BUTTONS,
       WORKFLOW_STEP_NAMES,
-      CRITERIA_NAMES,
       GLYPHS,
+      RULE_TITLES,
       WIDEST_DIAGRAM_LINE,
     ]) {
       for (const page of Object.keys(lists)) {
@@ -484,11 +504,29 @@ describe("the lists this test keeps", () => {
     }
   });
 
+  it("name each rule by the title the Rule Library gives it", () => {
+    const titles: Array<string> = DETECTION_RULE_LIBRARY.map(
+      (entry: DetectionRuleLibraryEntry): string => {
+        return entry.title;
+      },
+    );
+
+    for (const page of PAGE_NAMES) {
+      for (const title of listed(RULE_TITLES, page)) {
+        expect({ page, title, inLibrary: titles.includes(title) }).toEqual({
+          page,
+          title,
+          inLibrary: true,
+        });
+      }
+    }
+  });
+
   it("keep in English only what no Dashboard locale has as a label, or a step's own name", () => {
     for (const page of PAGE_NAMES) {
       for (const name of [
-        ...listed(CRITERIA_NAMES, page),
         ...listed(GLYPHS, page),
+        ...listed(RULE_TITLES, page),
       ]) {
         expect({ page, name, label: isActionLabel(name) }).toEqual({
           page,
@@ -791,7 +829,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = [
         ...dashboardLabels(entry.page).map((label: string): string => {
-          return drawnActionLabel(language, label);
+          return drawnLabelOnPage(language, entry.page, label);
         }),
         ...listed(CREATE_BUTTONS, entry.page).map((button: string): string => {
           return drawnCreateButton(language, button);
@@ -865,7 +903,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       expect(missing).toEqual([]);
     });
 
-    it("keeps in English a workflow step's own names, the criteria's filter types and conditions, and the picker's glyph", () => {
+    it("keeps in English a workflow step's own names, the picker's glyph and a Rule Library rule's title", () => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = keptAsWritten(entry.page).filter(
         (name: string): boolean => {
@@ -912,8 +950,20 @@ describe("the helpers, on these pages' shapes", () => {
     expect(drawnPathSegment("da", ["Monitors", "Create Monitor"], 0)).toBe(
       drawnMenuItem("da", "Monitors"),
     );
-    expect(drawnMenuItem("da", "Monitors")).not.toBe(
+    // The menu says its page's title since #8229 (it said Overvågninger).
+    expect(drawnMenuItem("da", "Monitors")).toBe(
       drawnActionLabel("da", "Monitors"),
+    );
+    /*
+     * The Persian menu said "Chat" in its own word over the Ask AI panel
+     * until #7474; it says the panel's name now, as every menu entry says
+     * the name of the page it opens.
+     */
+    expect(drawnPathSegment("fa", ["Ask AI", "Monitors"], 0)).toBe(
+      drawnMenuItem("fa", "Ask AI"),
+    );
+    expect(drawnMenuItem("fa", "Ask AI")).toBe(
+      drawnActionLabel("fa", "Ask AI"),
     );
   });
 

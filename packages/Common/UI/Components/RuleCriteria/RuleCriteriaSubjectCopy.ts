@@ -39,11 +39,10 @@ export const RULE_CRITERIA_SUBJECT_COPY: Readonly<
     all: translationKey("All alert episodes"),
     matching: translationKey("Only alert episodes that match conditions"),
   },
+  // One record of Scheduled Maintenance is a maintenance event (#6817).
   [RuleCriteriaSubject.ScheduledMaintenanceEvents]: {
-    all: translationKey("All scheduled maintenance events"),
-    matching: translationKey(
-      "Only scheduled maintenance events that match conditions",
-    ),
+    all: translationKey("All maintenance events"),
+    matching: translationKey("Only maintenance events that match conditions"),
   },
   [RuleCriteriaSubject.Monitors]: {
     all: translationKey("All monitors"),
@@ -86,6 +85,10 @@ export const RULE_CRITERIA_SUBJECT_COPY: Readonly<
   [RuleCriteriaSubject.ProxmoxClusters]: {
     all: translationKey("All Proxmox clusters"),
     matching: translationKey("Only Proxmox clusters that match conditions"),
+  },
+  [RuleCriteriaSubject.XcpNgPools]: {
+    all: translationKey("All XCP-ng pools"),
+    matching: translationKey("Only XCP-ng pools that match conditions"),
   },
   [RuleCriteriaSubject.OpenStackClouds]: {
     all: translationKey("All OpenStack clouds"),
@@ -165,9 +168,21 @@ export const RULE_CRITERIA_SUBJECT_COPY: Readonly<
     all: translationKey("All tables"),
     matching: translationKey("Only tables that match conditions"),
   },
+  [RuleCriteriaSubject.DataPipelines]: {
+    all: translationKey("All pipelines"),
+    matching: translationKey("Only pipelines that match conditions"),
+  },
   [RuleCriteriaSubject.CloudEnvironments]: {
     all: translationKey("All cloud environments"),
     matching: translationKey("Only cloud environments that match conditions"),
+  },
+  [RuleCriteriaSubject.DataSecurityIssues]: {
+    all: translationKey("All issues"),
+    matching: translationKey("Only issues that match conditions"),
+  },
+  [RuleCriteriaSubject.CloudSavings]: {
+    all: translationKey("All savings"),
+    matching: translationKey("Only savings that match conditions"),
   },
 };
 

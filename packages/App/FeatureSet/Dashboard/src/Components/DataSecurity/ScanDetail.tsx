@@ -1,4 +1,11 @@
+import {
+  formatReaderNumber,
+  formatUnitAmount,
+  getReaderNumberLocale,
+  UnitAmount,
+} from "Common/Types/DateLanguage";
 import DataSecurityScan from "Common/Models/DatabaseModels/DataSecurityScan";
+import { translateScanWarning } from "Common/Types/DataSecurity/ScanWarnings";
 import {
   Blue500,
   Gray500,
@@ -18,6 +25,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * ONE DATA SECURITY SCAN, AS ITS HISTORY SHOWS IT.
@@ -27,7 +35,10 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  * Succeeded, Partly succeeded, Failed or Skipped, having read so many
  * objects, rows and bytes and made so many findings. What it read is kept
  * by name - never the contents - with what it could not read and why:
- * folded under each scan until someone opens it.
+ * folded under each scan until someone opens it. What it could not read is
+ * drawn in the reader's language: each warning a content or telemetry scan
+ * or the names-and-addresses model wrote is read back as its sentence and
+ * values (Types/DataSecurity/ScanWarnings), and any other as written.
  */
 
 // What a scan read, and how it ended: the values the server writes.
@@ -68,6 +79,42 @@ const BYTE_UNITS: ReadonlyArray<string> = [
   "petabyte",
 ];
 
+/*
+ * An amount of `unit` in the reader's language, the number held to its
+ * unit (formatUnitAmount): in `language`, else the page's own, else the
+ * number in the page's digits beside the unit's symbol.
+ */
+const writeScanAmount: (data: {
+  value: number;
+  unit: string;
+  symbol: string;
+  maximumFractionDigits: number;
+  language: string;
+}) => string = (data: {
+  value: number;
+  unit: string;
+  symbol: string;
+  maximumFractionDigits: number;
+  language: string;
+}): string => {
+  const amount: Omit<UnitAmount, "locale"> = {
+    value: data.value,
+    unit: data.unit,
+    unitDisplay: "short",
+    maximumFractionDigits: data.maximumFractionDigits,
+  };
+
+  return (
+    formatUnitAmount({ ...amount, locale: data.language }) ||
+    formatUnitAmount({ ...amount, locale: getReaderNumberLocale() }) ||
+    `${formatReaderNumber(data.value, {
+      maximumFractionDigits: data.maximumFractionDigits,
+    })}\u00A0${data.symbol}`
+  );
+};
+
+const BYTE_SYMBOLS: ReadonlyArray<string> = ["B", "kB", "MB", "GB", "TB", "PB"];
+
 // Bytes as the reader's language writes them: "4.2 MB", "4,2 MB".
 export function formatScanBytes(bytes: number, language: string): string {
   let value: number = Math.max(0, bytes);
@@ -78,18 +125,13 @@ export function formatScanBytes(bytes: number, language: string): string {
     unit++;
   }
 
-  const options: Intl.NumberFormatOptions = {
-    style: "unit",
+  return writeScanAmount({
+    value: value,
     unit: BYTE_UNITS[unit] || "byte",
-    unitDisplay: "short",
+    symbol: BYTE_SYMBOLS[unit] || "B",
     maximumFractionDigits: unit > 0 && value < 10 ? 1 : 0,
-  };
-
-  try {
-    return new Intl.NumberFormat(language, options).format(value);
-  } catch {
-    return new Intl.NumberFormat(undefined, options).format(value);
-  }
+    language: language,
+  });
 }
 
 // How long a scan took: "850 ms" under a second, "2m 5s" in English after.
@@ -98,18 +140,13 @@ export function formatScanDuration(
   language: string,
 ): string {
   if (durationInMs < 1000) {
-    const options: Intl.NumberFormatOptions = {
-      style: "unit",
+    return writeScanAmount({
+      value: durationInMs,
       unit: "millisecond",
-      unitDisplay: "short",
+      symbol: "ms",
       maximumFractionDigits: 0,
-    };
-
-    try {
-      return new Intl.NumberFormat(language, options).format(durationInMs);
-    } catch {
-      return new Intl.NumberFormat(undefined, options).format(durationInMs);
-    }
+      language: language,
+    });
   }
 
   return formatDurationCompactInLanguage(
@@ -194,7 +231,7 @@ export const ScanReadSummary: FunctionComponent<{
   }
 
   if (parts.length === 0) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <EmptyValue />;
   }
 
   /*
@@ -229,7 +266,7 @@ export const ScanDetails: FunctionComponent<{
   const error: string = props.scan.errorMessage || "";
 
   if (warnings.length === 0 && readLog.length === 0 && !error) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <EmptyValue />;
   }
 
   const summary: Array<string> = [];
@@ -293,7 +330,9 @@ export const ScanDetails: FunctionComponent<{
                   (warning: string, index: number): ReactElement => {
                     return (
                       <li key={index} className="[overflow-wrap:anywhere]">
-                        <IsolatedText text={warning} />
+                        <IsolatedText
+                          text={translateScanWarning(warning, translator)}
+                        />
                       </li>
                     );
                   },

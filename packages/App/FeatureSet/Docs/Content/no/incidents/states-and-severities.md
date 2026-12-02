@@ -37,7 +37,7 @@ flowchart TB
 
 Modellen `IncidentState` har `name`, `description`, `color` og `order`, pluss tre booleans: `isCreatedState`, `isAcknowledgedState` og `isResolvedState`. Alt produktet gjør med tilstander, tar utgangspunkt i de booleans og i `order` — aldri i tilstandens navn. Derfor kan du gi **Løst** navnet "Closed" uten at noe går i stykker: flagget følger med raden.
 
-Modellen `IncidentSeverity` har `name`, `description`, `color` og `order` og ingenting annet. Det finnes ingen flagg. Ingenting i OneUptime behandler av seg selv **Critical Incident** annerledes enn **Minor Incident** — alvorlighetsgraden betyr bare noe der du peker noe på den, som treffkriteriet **Hendelse Alvorligheter** i en vaktregel.
+Modellen `IncidentSeverity` har `name`, `description`, `color` og `order` og ingenting annet. Det finnes ingen flagg. Ingenting i OneUptime behandler av seg selv **Kritisk hendelse** annerledes enn **Mindre hendelse** — alvorlighetsgraden betyr bare noe der du peker noe på den, som treffkriteriet **Alvorlighetsgrader for hendelser** i en vaktregel.
 
 Noen raske regler:
 
@@ -65,7 +65,7 @@ Tre tilstander opprettes med prosjektet, i denne rekkefølgen. Opprettelsen er i
 
 | Flagg                 | Formål                                                                                                                                                                                               |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isCreatedState`      | Tilstanden en hendelse får når ingen har valgt en. Har ingen tilstand i prosjektet dette flagget, feiler opprettelsen av en hendelse med en feil som ber deg legge til en opprettelsestilstand for hendelser fra innstillingene. |
+| `isCreatedState`      | Tilstanden en hendelse får når ingen har valgt en — med mindre prosjektet lar hendelser erklært for hånd starte som bekreftet, og en slik hendelse ikke tilkaller noen vaktpolicy: se [Hendelser erklært for hånd](#hendelser-erklært-for-hånd). Har ingen tilstand i prosjektet dette flagget, feiler opprettelsen av en hendelse med en feil som ber deg legge til en opprettelsestilstand for hendelser fra innstillingene. |
 | `isAcknowledgedState` | Markerer prosjektets bekreftede tilstand: den **Bekreft** flytter en hendelse til, og som statistikkflisen for bekreftelse er oppkalt etter. En hendelse i den, i en senere tilstand, eller løst, er bekreftet — **Bekreft** tilbys ikke lenger for den, vakten slutter å tilkalle for den, og SLA-en merkes som besvart. |
 | `isResolvedState`     | Markerer prosjektets løste tilstand: den **Løs** flytter en hendelse til, og som statistikkflisen for løsning viser. En hendelse i den, eller i en senere tilstand, er løst — den forsvinner fra **Aktive hendelser** og fra den aktive delen av en statusside, og SLA-en merkes som løst. |
 
@@ -76,6 +76,28 @@ Det forventes bare én tilstand per prosjekt med hvert flagg — oppslagene hent
 
 Fordi grensesnittet leser tilstandsnavn dynamisk, endrer et nytt navn det du ser overalt — statistikkflisene (**Bekreftet etter** og **Løst etter** med de forhåndsopprettede navnene), bekreftelsen **Merk hendelse som …** for en egen tilstand og merket i listen over hendelser følger alle navnet du ga raden.
 
+## Hendelser erklært for hånd
+
+Hver ny hendelse starter i opprettelsestilstanden din og venter der på å bli bekreftet. Når du erklærer en selv, er det som regel du som tar deg av den: du blir Hendelsesleder for den idet du erklærer den, og å bekrefte den er bare ett klikk til. Et prosjekt kan i stedet la slike hendelser starte som bekreftet.
+
+:::steps
+1. Åpne **Hendelser → Innstillinger → Hendelsesstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+2. Slå på **Start manuelt erklærte hendelser som bekreftet** under listen over tilstander. Den lagres så snart du slår den om.
+:::
+
+Den er slått av i alle prosjekter til du slår den på, så en oppgradering endrer aldri hvem som blir tilkalt. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.
+
+Så lenge den er slått på, starter en hendelse som erklæres for hånd — med **Erklær hendelse**, uansett hvor du åpner den, eller med hendelsesskjemaet i Slack eller Microsoft Teams — i den bekreftede tilstanden din når begge disse vilkårene er oppfylt:
+
+- **Ingen tilstand er valgt for den**, verken av deg eller av malen den erklæres fra. En valgt tilstand vinner, som alltid.
+- **Den tilkaller ingen vaktpolicy**, verken en du har valgt, eller en fra malen dens. Velger du en policy, starter hendelsen i opprettelsestilstanden din, som før, slik at policyen tilkaller personene sine.
+
+Når den starter som bekreftet, tilkaller den ingen: som for enhver hendelse som [erklæres allerede bekreftet](/docs/incidents/declaring-incidents#erklært-allerede-bekreftet-eller-løst), kjører ingen vaktpolicy, heller ikke en som en vaktregel legger til. SLA-en starter allerede som besvart, og tiden til bekreftelse er null, noe som teller med i MTTA-en din.
+
+**Erklær hendelse** sier det før du erklærer: under **Innledende tilstand**, under **Vaktpolicy** så lenge ingen er valgt, og i sammendraget, som da alltid nevner **Innledende tilstand**. Det fyller aldri ut **Innledende tilstand** for deg: en tilstand som er valgt der, vinner, så vaktpolicyene du velger i det siste trinnet, ville ikke tilkalle noen. Slack og Microsoft Teams sier det under vaktpolicyene sine og i meldingen som bekrefter hendelsen.
+
+Hendelser som ingen erklærer for hånd — åpnet av monitorer eller av hendelsesregler for varsler, via API-et, Terraform, arbeidsflyter eller skjemaer, fra en sikkerhetssak eller av OneUptime AI — starter i opprettelsestilstanden din, som før. Via API-et er bryteren prosjektets `startIncidentsDeclaredByHandAcknowledged`.
+
 ## Legg til dine egne tilstander
 
 En tilstand du legger til, er et trinn i responsen din som de tre forhåndsopprettede ikke nevner: "Investigating", "Mitigated", "Monitoring", "Closed".
@@ -83,7 +105,7 @@ En tilstand du legger til, er et trinn i responsen din som de tre forhåndsoppre
 :::steps
 ### Åpne listen over tilstander
 
-Gå til **Hendelser → Innstillinger → Hendelsesstatus**. Kortet **Hendelse Tilstander** viser tilstandene dine i rekkefølge, én rad hver: et grep å dra den i, fargen og navnet, hva en hendelse i den **Teller som**, og beskrivelsen. Setningen under tittelen sier det rett ut: hendelser beveger seg bare nedover i denne listen.
+Gå til **Hendelser → Innstillinger → Hendelsesstatus**. Kortet **Hendelsesstatuser** viser tilstandene dine i rekkefølge, én rad hver: et grep å dra den i, fargen og navnet, hva en hendelse i den **Teller som**, og beskrivelsen. Setningen under tittelen sier det rett ut: hendelser beveger seg bare nedover i denne listen.
 
 ### Opprett tilstanden
 
@@ -115,16 +137,22 @@ Du kan ikke sette de tre flaggene fra dette skjemaet — de hører til de forhå
 
 ## Rekkefølgen er en reell begrensning, ikke en visningspreferanse
 
-Rekkefølgen håndheves når en tilstandsendring skrives, ikke bare når listen tegnes:
+Rekkefølgen håndheves når en tilstandsendring skrives, ikke bare når listen tegnes. Én regel gjelder for hver tilstandsendring av en hendelse, et varsel, en hendelses- eller varselepisode og en vedlikeholdshendelse, uansett hvem som gjør den — dashbordet, Slack, Microsoft Teams, API-et, Terraform, en arbeidsflyt eller OneUptime selv — og uansett om den sendes som en rad på postens tilstandstidslinje eller som en oppdatering av den gjeldende tilstanden:
 
-- **Overganger bakover avvises.** Å flytte en hendelse til en tilstand som står tidligere i rekkefølgen enn den nåværende, feiler med en feil som nevner begge tilstandene.
+- **Overganger bakover avvises.** Å flytte en hendelse til en tilstand som står tidligere i rekkefølgen enn den nåværende, feiler med en feil som nevner begge tilstandene: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." En episode er bundet av den samme regelen som hendelsene den grupperer, med sin egen feilmelding ("Episode cannot transition to …"), så en løst episode flyttes ikke tilbake til en tidligere tilstand — og heller ikke, gjennom den, hendelsene dens. En oppdatering som ville flyttet en post tilbake, avvises før noe lagres.
 - **Å velge den gjeldende tilstanden på nytt avvises.** Å sette en hendelse i tilstanden den allerede er i, feiler med "Incident state cannot be same as previous state."
 - **En tilbakedatert rad kan ikke gjenta naboen.** Å sette inn en tidslinjerad der tilstanden er den samme som raden etter, avvises også.
-- **Knappene i overskriften følger plasseringen til de flaggede tilstandene i rekkefølgen.** **Bekreft** og **Løs** tilbys ut fra hvor den gjeldende tilstanden står i den sorterte listen. En egen tilstand som er plassert *etter* den løste tilstanden, viser aldri en knapp **Løs**, fordi en hendelse i den allerede teller som løst.
+- **Knappene i overskriften følger plasseringen til de flaggede tilstandene i rekkefølgen.** **Bekreft** og **Løs** tilbys ut fra hvor den gjeldende tilstanden står i den sorterte listen. En egen tilstand som er plassert *etter* den løste tilstanden, viser aldri en knapp **Løs**, fordi en hendelse i den allerede teller som løst. Overskriftens tilstandsmeny og skjemaet for tilstandsendring i Slack og Microsoft Teams tilbyr bare tilstandene etter den gjeldende; for en post i listens siste tilstand sier Slack og Teams "There is no later state to move this incident to." i stedet for å åpne et tomt skjema.
 
 Så når du legger til en tilstand, plasser den der en hendelse faktisk ville passert den. Å ordne den feil ser ikke bare rart ut — det gjør overganger umulige. Å flytte en tilstand lenger ned endrer hva hendelsene som allerede er i den, teller som, i det øyeblikket du slipper den.
 
-Via API-et og Terraform er rekkefølgen kolonnen `order`: lavere tall kommer først. En tilstand som opprettes uten, havner rett over den løste tilstanden; en som opprettes eller oppdateres med et tall, tar den plassen, og tilstandene i veien flytter én plass ned. Tall ingen andre har, beholdes slik de er skrevet, så en tilstand som styres av Terraform, leser tilbake tallet den fikk.
+En episode flytter bare hendelsene sine dit de kan gå. Når en episode endrer tilstand, flyttes hver av hendelsene dens bare med hvis hendelsens egen rekkefølge tillater endringen: En hendelse som allerede er i den tilstanden, eller forbi den — løst på egen hånd, eller i en egen tilstand etter den løste tilstanden — blir der den er.
+
+Én endring går opp i listen igjen: en grupperingsregels gjenåpning. En regel som er satt til å gjenåpne nylig løste episoder, gjenåpner en løst episode når en samsvarende hendelse kommer innenfor tidsvinduet dens, og flytter episoden tilbake til opprettelsestilstanden din. Det er OneUptimes egen endring — ingenting du sender, kan be om den — og den gjenåpner ikke episodens hendelser.
+
+For å rette opp en tilstand som er satt ved en feil, sletter du raden dens på siden med postens tilstandstidslinje (se [Tilstandstidslinjen](#tilstandstidslinjen)). Posten går tilbake til tilstanden i den siste gjenværende raden; en episode der du sletter raden som løste den, er åpen igjen, og løsningstidspunktet dens tømmes.
+
+Via API-et og Terraform er rekkefølgen kolonnen `order`: lavere tall kommer først. En tilstand som opprettes uten, havner rett over den løste tilstanden. Et tall du skriver, beholdes slik det er skrevet, og flytter ingen annen tilstand, så en tilstand som styres av Terraform, leser tilbake tallet den fikk; av to tilstander med samme tall vises den eldste først. De innebygde tilstandene beholder likevel rekkefølgen sin: en skriving som ville gi to av dem samme tall eller bringe dem ut av rekkefølge, avvises.
 
 ## De forhåndsopprettede alvorlighetsgradene
 
@@ -132,9 +160,9 @@ Tre alvorlighetsgrader opprettes med prosjektet, i denne rekkefølgen, den mest 
 
 | Alvorlighetsgrad      | `order` | Farge     | Forhåndsopprettet beskrivelse                                                                                                                                                             |
 | --------------------- | ------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Critical Incident** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
-| **Major Incident**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
-| **Minor Incident**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
+| **Kritisk hendelse** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
+| **Større hendelse**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
+| **Mindre hendelse**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
 
 Alvorlighetsgraden er påkrevd når du erklærer en hendelse, og den er påkrevd i hver hendelsesspesifikasjon i kriteriene til en monitor, så hver hendelse — manuell eller automatisk — kommer med en. Se [Opprette en hendelse](/docs/incidents/declaring-incidents) for erklæringsflyten og [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating) for veien via monitorer.
 
@@ -149,19 +177,19 @@ To forskjeller fra tilstander:
 - **Det finnes ingen beskyttelse mot sletting.** Enhver alvorlighetsgrad kan slettes, også de tre forhåndsopprettede.
 - **Det finnes ingen flagg å arve og ingen "Teller som".** En ny alvorlighetsgrad oppfører seg nøyaktig som de forhåndsopprettede — den er en etikett med en farge og en rang.
 
-Der alvorlighetsgraden gjør mer enn å beskrive: under **Hendelser → Regler → Vaktregler** er feltet **Hendelse Alvorligheter** i en regel et treffkriterium. Å oppgi **Critical Incident** der er hvordan "tilkall databaseteamet ved alt kritisk" uttrykkes — vaktpolicyen sitter på regelen, ikke på alvorlighetsgraden.
+Der alvorlighetsgraden gjør mer enn å beskrive: under **Hendelser → Regler → Vaktregler** er feltet **Alvorlighetsgrader for hendelser** i en regel et treffkriterium. Å oppgi **Kritisk hendelse** der er hvordan "tilkall databaseteamet ved alt kritisk" uttrykkes — vaktpolicyen sitter på regelen, ikke på alvorlighetsgraden.
 
-**Å endre alvorlighetsgraden til en hendelse** — under **Rediger** på hendelsens kort **Hendelsesdetaljer**, via API-et eller Terraform (`incidentSeverityId`), med en arbeidsflyt eller med KI-verktøyene — gjør de samme fire tingene uansett hvordan det sendes: hendelsens feed får en oppføring **Incident updated** som nevner den nye alvorlighetsgraden, hendelsens SLA-frister regnes ut på nytt, påminnelsesregelen samsvares på nytt, og hendelsesmetrikkene teller én endring av alvorlighetsgrad. Å lagre alvorlighetsgraden hendelsen allerede har, gjør ingen av dem, så redigerer du bare tittelen på en hendelse, blir SLA-fristene, påminnelsene og antallet endringer av alvorlighetsgrad som de var. Alvorlighetsgraden til et varsel fungerer på samme måte for feedoppføringen og påminnelsene.
+**Å endre alvorlighetsgraden til en hendelse** — under **Rediger** på hendelsens kort **Hendelsesdetaljer**, via API-et eller Terraform (`incidentSeverityId`), med en arbeidsflyt eller med KI-verktøyene — gjør de samme fire tingene uansett hvordan det sendes: hendelsens feed får en oppføring **Incident updated** som nevner den nye alvorlighetsgraden, hendelsens SLA-frister regnes ut på nytt, påminnelsesregelen samsvares på nytt, og hendelsesmålingene teller én endring av alvorlighetsgrad. Å lagre alvorlighetsgraden hendelsen allerede har, gjør ingen av dem, så redigerer du bare tittelen på en hendelse, blir SLA-fristene, påminnelsene og antallet endringer av alvorlighetsgrad som de var. Alvorlighetsgraden til et varsel fungerer på samme måte for feedoppføringen og påminnelsene.
 
 ## Arkivere en status eller alvorlighetsgrad
 
 Arkiver en status eller alvorlighetsgrad som teamet ditt ikke lenger skal bruke, i stedet for å slette den. Arkivering endrer ingen hendelse. Sletting av en status fjerner radene dens fra hver hendelses historikk, og en alvorlighetsgrad kan ikke slettes så lenge hendelser har den.
 
 - **Arkiver** ligger i radens meny **⋯**. Den spør først og viser reglene, malene, målingene, monitorkriteriene og arbeidsflytene som er satt opp til å bruke verdien: De fortsetter å bruke den til du endrer dem.
-- **Personenes egne vaktregler blir værende.** For en alvorlighetsgrad sier dialogen også hvor mange personer som har vaktregler for den. De reglene forblir som de er, så hendelser med den varsler fortsatt de personene. På hver persons side **Vaktregler** kommer den arkiverte alvorlighetsgraden sist, merket **Arkivert**: Reglene kan endres eller fjernes, men det kan ikke legges til nye.
+- **Personenes egne vaktregler blir værende.** For en alvorlighetsgrad sier dialogen også hvor mange personer som har vaktregler for den. De reglene forblir som de er, så hendelser med den varsler fortsatt de personene. På hver persons side **Slik når man meg** kommer den arkiverte alvorlighetsgraden sist, merket **Arkivert**: Reglene kan endres eller fjernes, men det kan ikke legges til nye.
 - **Ingen kan velge den igjen.** Meldeskjemaet, **Endre tilstand**, hendelsens topptekst, Slack, Microsoft Teams, regler, maler og monitorkriterier utelater den. API-et, Terraform og MCP avviser den og nevner verdien og hvor den kan fjernes fra arkivet.
 - **Hendelser beholder den.** En hendelse som har den, beholder den ved hver senere redigering, statustidslinjen viser den fortsatt, og du kan fortsatt filtrere på den.
-- **Arkiverte verdier vises for seg**, i den sammenslåtte delen **Arkiverte hendelsesstatuser** eller **Arkiverte alvorlighetsgrader for hendelser** under tabellen, med hvem som arkiverte hver enkelt og når. **Fjern fra arkiv** setter en tilbake slik den var.
+- **Arkiverte verdier vises for seg**, i den sammenslåtte delen **Arkiverte hendelsesstatuser** eller **Arkiverte alvorlighetsgrader for hendelser** under tabellen, med hvem som arkiverte hver enkelt og når. **Fjern fra arkivet** setter en tilbake slik den var.
 - **Noen kan ikke arkiveres.** Den opprettede, den bekreftede og den løste statusen, og prosjektets siste alvorlighetsgrad som ikke er arkivert. Deres **Arkiver** er låst, med begrunnelsen.
 
 **Slett** forteller først hva den ville gjøre. Så lenge hendelser eller episoder har verdien, avvises slettingen, og dialogen viser dem. Ellers viser den hva slettingen ville endre, og tilbyr **Arkiver i stedet**. For å slette flere samtidig velger du dem og velger **Slett** under **Massehandlinger**: Dialogen sier først det samme for alle, de som ikke kan slettes, forblir som de er, og resten slettes.
@@ -172,9 +200,9 @@ Det er fem måter en hendelse skifter tilstand på:
 
 | Måte                | Hvor                                                                                        | Hva den spør om                                                                                                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i overskriften** | Hendelsens overskrift: **Bekreft** og **Løs**, og **Endre tilstand til** i menyen **⋯** | En kort bekreftelse — **Bekreft hendelse** eller **Løs hendelse** — med **Varsle statussideabonnenter** og, brettet sammen under **Legg til et offentlig notat**, det valgfrie **Offentlig notat** med velgeren **Velg notatmal** (når prosjektet har notatmaler). |
+| **Knapper i overskriften** | Hendelsens overskrift: **Bekreft** og **Løs**, og **Endre tilstand til** i menyen **⋯** | En kort bekreftelse — **Bekreft hendelse** eller **Løs hendelse** — med **Varsle statussideabonnenter** og, brettet sammen under **Legg til et offentlig notat**, det valgfrie **Offentlig notat** med velgeren **Velg notatmal** (når prosjektet har notatmaler). En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
 | **Tilstandstidslinje** | **Tilstandstidslinje** i hendelsens sidemeny                                             | En rad som legges til for hånd, med **Hendelsesstatus**, **Begynner den** og **Varsle statussideabonnenter**.                                                                                               |
-| **Rad i listen** | Menyen **⋯** på en hendelses rad i listen over hendelser: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner hendelsen. En hendelse som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. |
+| **Rad i listen** | Menyen **⋯** på en hendelses rad i listen over hendelser: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner hendelsen. En hendelse som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. Den spør ikke om rotårsaken. |
 | **Masseendring**    | **Bekreft**, **Løs** eller **Endre tilstand** på et utvalg i listen over hendelser                                     | Én side med tilstanden, **Varsle statussideabonnenter** og det samme sammenbrettede **Legg til et offentlig notat**.                                                                                        |
 | **Automatisk**      | Et monitorkriterium eller din egen kode                                                     | Et kriterium med **Løs hendelse automatisk** slått på løser hendelsen når kriteriet ikke lenger er oppfylt. API-et endrer tilstanden ved å opprette en rad på `/api/incident-state-timeline`.               |
 
@@ -189,7 +217,7 @@ En hendelse er bekreftet fra det øyeblikket den går inn i den bekreftede tilst
 - **Bekreft tilbys ikke lenger.** Ikke i hendelsens overskrift, ikke i mobilappen (knappen og sveipet), ikke i Slack eller Microsoft Teams og ikke via `acknowledge_incident` på OneUptime MCP-serveren. Å bekrefte den likevel — fra en tilkallingsside, Slack eller Teams — avvises med "Incident is already acknowledged." (eller "Incident is already resolved."), i stedet for å flytte den opp i listen igjen.
 - **Vakten slutter å tilkalle for den.** En vakthavende som bekrefter tilkallingen sin etter at en kollega har bekreftet hendelsen eller flyttet den videre, får tilkallingen sin bekreftet, og hendelsen blir værende der den er.
 - **SLA-en merkes som besvart** ved den første slike flyttingen; å gå videre gjennom senere tilstander beholder det tidspunktet.
-- **Tiden til bekreftelse løper til den første flyttingen** — statistikkflisen på hendelsens **Oversikt**, metrikken **Time to Acknowledge**, en måling som slutter når **Hendelsen blir bekreftet**, og MTTA i sammendragene i Slack og Microsoft Teams. En hendelse som gikk rett fra **Identifisert** til **Investigating**, ble bekreftet da; en som ble løst med en gang, ble bekreftet da den ble løst.
+- **Tiden til bekreftelse løper til den første flyttingen** — statistikkflisen på hendelsens **Oversikt**, målingen **Time to Acknowledge**, en måling som slutter når **Hendelsen blir bekreftet**, og MTTA i sammendragene i Slack og Microsoft Teams. En hendelse som gikk rett fra **Identifisert** til **Investigating**, ble bekreftet da; en som ble løst med en gang, ble bekreftet da den ble løst.
 - **Et filter Bekreftet** — på widgeten med en hendelsesliste på et dashbord for eksempel — viser hendelsene i den bekreftede tilstanden din og i enhver senere tilstand, opp til løst.
 
 Varsler og episoder følger samme regel, med varseltilstandene dine.
@@ -198,10 +226,16 @@ Varsler og episoder følger samme regel, med varseltilstandene dine.
 
 En hendelse er løst når den går fra en tilstand over den løste tilstanden din inn i den løste tilstanden, eller inn i en senere tilstand — uansett hvilken av de fem måtene ovenfor som flytter den. Hver løsning:
 
-- **Gir fra seg monitorene hendelsen holder.** En hendelse som erklæres åpen, holder monitorene sine: den satte dem i statusen fra **Endre overvåkingsstatus til**, når den nevner en, og satte, når den ble erklært for hånd, overvåkingen deres på pause. En redigering mens den er åpen — å legge til monitorer eller endre den statusen — får den også til å holde dem. Løsningen gjenopptar overvåkingen og setter dem tilbake til operativ, med mindre en annen åpen hendelse fortsatt ligger på dem, og fra da av holder hendelsen ingenting. Så en hendelse som erklæres allerede løst, gir ingenting fra seg, og det gjør heller ikke en ny løsning etter en gjenåpning: en status monitorene fikk i mellomtiden — fra probene, fra vedlikehold eller satt for hånd — blir stående.
+- **Gir fra seg monitorene hendelsen holder.** En hendelse som erklæres åpen, holder monitorene sine: den satte dem i statusen fra **Endre monitorstatus til**, når den nevner en, og satte, når den ble erklært for hånd med **Sett overvåkingen på pause** avkrysset, overvåkingen deres på pause, unntatt på monitorer som er satt til å fortsette overvåkingen under hendelser. En redigering mens den er åpen — å legge til monitorer eller endre den statusen — får den også til å holde dem. Løsningen gjenopptar overvåkingen og setter dem tilbake til operativ, med mindre en annen åpen hendelse fortsatt ligger på dem, og fra da av holder hendelsen ingenting. En monitor som en annen åpen hendelse erklært for hånd fortsatt holder på pause, forblir på pause; en hendelse som er gjenåpnet siden løsningen, holder ingenting, så den holder ingenting på pause. Så en hendelse som erklæres allerede løst, gir ingenting fra seg, og det gjør heller ikke en ny løsning etter en gjenåpning: en status monitorene fikk i mellomtiden — fra sondene, fra vedlikehold eller satt for hånd — blir stående. Se [Overvåking mens en hendelse er åpen](/docs/incidents/declaring-incidents#overvåking-mens-en-hendelse-er-åpen).
 - **Merker SLA-en som løst** og skriver, når OneUptime AIs utkast til etteranalyser er slått på, et utkast til en etteranalyse.
 
 Å gå videre fra **Løst** til en senere tilstand — **Closed** for eksempel — er ikke en ny løsning: ingenting av dette kjører igjen, og ingen ny SLA starter. En hendelse som ble erklært før OneUptime begynte å registrere dette, gir fra seg monitorene ved neste løsning, som før.
+
+## Skriv rotårsaken når du løser
+
+Når overskriften til hendelsen løser den, med **Løs** eller med **Endre tilstand til** en løst tilstand, folder bekreftelsen sammen en valgfri **Rotårsak** under **Legg til rotårsaken**: hvorfor den skjedde. Det du skriver der, blir hendelsens rotårsak, som om du hadde skrevet det på siden **Rotårsak**, og undersøkelsen til OneUptime AI av hendelsen måles mot det (se [Hvor godt OneUptime AI gjør det](/docs/ai/ai-sre#hvor-godt-oneuptime-ai-gjør-det)). Lar du det stå tomt, løses hendelsen som før og beholder rotårsaken den har.
+
+Å skrive den krever tillatelse til å redigere hendelsen, i tillegg til tillatelsen til å endre tilstanden: den som ikke har den, får ikke tilbud om **Legg til rotårsaken**, og en tilstandsendring vedkommende sender med en rotårsak, avvises helt, så hendelsen beholder tilstanden. Via API-et sender du den med raden du oppretter på `/api/incident-state-timeline`, som `writtenRootCause` i `miscDataProps`.
 
 ## Tilstandstidslinjen
 
@@ -209,14 +243,14 @@ Hendelsens side **Tilstandstidslinje** i hendelsens sidemeny er revisjonssporet 
 
 - **Båndet** viser hver tilstand som et stykke i sin farge, så langt som hendelsen var i den, slik at forløpet kan leses med ett blikk. Så lenge hendelsen er åpen, går båndet frem til **Nå**; når den er løst, slutter båndet like etter den siste endringen. Pek på et stykke for å se når det begynte og hvor lenge det varte, og klikk på det for å finne endringen i listen. Endringer som ligger for tett til å skilles, tegnes som ett stripete stykke: klikk på det, eller dra over båndet, for å zoome inn, og **Tilbakestill zoom** går tilbake.
 - **Over båndet** står hver tilstand med tiden hendelsen var i den.
-- **Under båndet** står hver endring, nyeste først, gruppert etter dag og i din tidssone: når den begynte og sluttet, hvor lenge den varte, hvem som gjorde den og under den **Abonnenter på statussiden:** om statussidevarselet for endringen ble sendt, hoppet over eller fortsatt venter, med en lenke **flere detaljer** og — når sendingen mislyktes — en handling **Prøv på nytt**. **Prøv på nytt** sender tilstandsendringen på nytt til hver statusside hendelsen når nå, også til abonnentene som allerede har fått den.
+- **Under båndet** står hver endring, nyeste først, gruppert etter dag og i din tidssone: når den begynte og sluttet, hvor lenge den varte, hvem som gjorde den og under den **Abonnenter på statussiden:** om statussidevarslingen for endringen ble sendt, hoppet over eller fortsatt venter, med en lenke **flere detaljer** og — når sendingen mislyktes — en handling **Prøv på nytt**. **Prøv på nytt** sender tilstandsendringen på nytt til hver statusside hendelsen når nå, også til abonnentene som allerede har fått den.
 
 Hver endring har to handlinger:
 
 - **Vis årsak** — åpner en dialog **Rotårsak** som viser Markdown-en som ble registrert med tilstandsendringen.
 - **Vis logger** — åpner en dialog som forklarer hvorfor statusen endret seg, med en visning **Hendelsestilstandslogg**.
 
-**Tidslinje** og **Tabell** i kortets overskrift bytter mellom tidslinjen og tabellen siden var før: en rad per endring med **Begynner den**, **Slutter den** og **Varighet**, filtre, lagrede visninger og massehandlinger. Valget ditt lagres i nettleseren, for alle statustidslinjer. Varsler, episoder og planlagte vedlikeholdshendelser tegner sine tilstandstidslinjer på samme måte. En monitors og en nettverkslokasjons **Statustidslinje** åpner i stedet på den siste måneden, valgt som et hvilket som helst annet tidsintervall, med perioden før og etter ett klikk unna.
+**Tidslinje** og **Tabell** i kortets overskrift bytter mellom tidslinjen og tabellen siden var før: en rad per endring med **Begynner den**, **Slutter den** og **Varighet**, filtre, lagrede visninger og massehandlinger. Valget ditt lagres i nettleseren, for alle statustidslinjer. Varsler, episoder og vedlikeholdshendelser tegner sine tilstandstidslinjer på samme måte. En monitors og en nettverkslokasjons **Statustidslinje** åpner i stedet på den siste måneden, valgt som et hvilket som helst annet tidsintervall, med perioden før og etter ett klikk unna.
 
 I dashbordet kan tidslinjerader legges til og slettes, men ikke redigeres; en hendelse beholder alltid minst én rad. Via API-et kan `startsAt` for en rad rettes, og hver måling som regnes ut fra tidslinjen, følger med.
 
@@ -259,7 +293,7 @@ Varsling bestilles per tidslinjerad med **Varsle statussideabonnenter** (`should
 
 **Én ting til som endrer utfallet.** Skriver du et **Offentlig notat** i dialogen for tilstandsendringer (under **Legg til et offentlig notat**) eller i massehandlingen **Endre tilstand** mens **Varsle statussideabonnenter** er slått på, merkes tidslinjeraden som allerede varslet i stedet for å bli satt i kø, og statusmeldingen sier at notatet bar den. Det er selve notatet som når abonnentene, så de får én melding i stedet for to. Et notat med bare mellomrom publiseres ikke, og raden settes i kø som vanlig. Tilstandsendringer for planlagt vedlikehold fungerer på samme måte. Hendelsestypen bak den vanlige meldingen om en tilstandsendring er `Subscriber Incident State Changed`.
 
-**Notatet sier hva hendelsen er nå.** Fordi notatet er den ene meldingen, nevner det den nye tilstanden på hver kanal, slik meldingen om tilstandsendringen ville gjort: e-postens emne lyder `[Resolved Incident] <title>`, og detaljene viser en rad **Status** i tilstandens farge, SMS-en sier `Incident <title> on <status page> is Resolved.`, meldinger i Slack og Microsoft Teams har en linje `**Status:** Resolved`, og webhookens payload `IncidentNoteCreated` har `incidentState` i `data`. Et notat som publiseres for seg selv, beholder sin vanlige melding, og det gjør også oppdateringsvarselet for en redigering.
+**Notatet sier hva hendelsen er nå.** Fordi notatet er den ene meldingen, nevner det den nye tilstanden på hver kanal, slik meldingen om tilstandsendringen ville gjort: e-postens emne lyder `[Resolved Incident] <title>`, og detaljene viser en rad **Status** i tilstandens farge, SMS-en sier `Incident <title> on <status page> is Resolved.`, meldinger i Slack og Microsoft Teams har en linje `**Status:** Resolved`, og webhookens payload `IncidentNoteCreated` har `incidentState` i `data`. Et notat som publiseres for seg selv, beholder sin vanlige melding, og det gjør også oppdateringsvarslingen for en redigering.
 
 **Å publisere notatet krever sin egen tillatelse.** Å endre tilstanden og å publisere et offentlig notat er separate tillatelser (**Create Incident State Timeline** og **Create Incident Status Page Note** i en egendefinert rolle; de innebygde hendelses- og prosjektrollene har begge). Å endre tilstanden krever ingen tillatelse til å redigere hendelsen: se [Endre en tilstand](/docs/permissions/index#endre-en-tilstand). Noen som kan endre tilstanden til en hendelse, men ikke publisere offentlige notater, får ikke tilbudt **Legg til et offentlig notat** i dialogen eller i massehandlingen **Endre tilstand**. En tilstandsendring de sender med et notat via API-et, avvises i sin helhet med en melding som sier at tilstanden ikke ble endret, og hvorfor, slik at en endring aldri registreres som meddelt av et notat som aldri ble publisert. Utelat notatet, så går endringen gjennom. Varsler, varselepisoder og hendelsesepisoder tilbyr i stedet et privat notat med en tilstandsendring (**Legg til et privat notat**), og det fungerer på samme måte: å publisere det krever notatets egen tillatelse (**Create Alert Internal Note**, **Create Alert Episode Internal Note** eller **Create Incident Episode Internal Note** i en egendefinert rolle; de innebygde varsel-, hendelses- og prosjektrollene har dem), og en tilstandsendring som sendes med et privat notat av noen uten den tillatelsen, avvises i sin helhet, så tilstanden ikke endres.
 
@@ -278,7 +312,7 @@ Fire separate ting avgjør om en hendelse i det hele tatt står på en offentlig
 - **Siden er innenfor hendelsens rekkevidde.** Siden viser en av hendelsens monitorer og er, hvis hendelsen er begrenset til noen statussider, en av dem. En side med **Vis bare hendelser som er begrenset til denne siden** slått på viser bare hendelsene som er begrenset til den. Se [Én statusside per målgruppe](/docs/status-pages/one-status-page-per-audience).
 - **Den gjeldende tilstanden står over den løste tilstanden.** Det er dette som fjerner en hendelse fra den aktive delen: statussidens spørring henter hendelser der den gjeldende tilstanden står over den løste tilstanden din, så den løste tilstanden og enhver senere tilstand tar hendelsen bort. Du arkiverer eller lukker ingenting — du løser den, og den går over i historikken.
 
-**Private hendelser vises aldri.** Å slå på **Privat hendelse** skjuler hendelsen for alle statussider, uansett bryterne ovenfor, og begrenser den til eierne pluss prosjektadministratorer og prosjekteiere. Ingenting om den når heller en abonnent på en statusside: ikke opprettelsen, ikke tilstandsendringene, ikke de offentlige notatene og ikke etteranalysen. Bildene i beskrivelsen, etteranalysen, de egendefinerte feltene og de offentlige notatene kan ikke ses av alle mens den er privat. Den tar heller ingen offentlige notater: se [Private hendelser tar bare private notater](/docs/incidents/notes-owners-and-feed#private-hendelser-tar-bare-private-notater).
+**Private hendelser vises aldri.** Å slå på **Privat hendelse** skjuler hendelsen for alle statussider, uansett bryterne ovenfor, og begrenser den til eierne pluss Prosjektadministratorer og Prosjekteiere. Ingenting om den når heller en abonnent på en statusside: ikke opprettelsen, ikke tilstandsendringene, ikke de offentlige notatene og ikke etteranalysen. Bildene i beskrivelsen, etteranalysen, de egendefinerte feltene og de offentlige notatene kan ikke ses av alle mens den er privat. Den tar heller ingen offentlige notater: se [Private hendelser tar bare private notater](/docs/incidents/notes-owners-and-feed#private-hendelser-tar-bare-private-notater).
 
 De to bryterne holdes i takt, så hendelsens side **Innstillinger** alltid viser hva statussidene gjør:
 
@@ -290,7 +324,7 @@ Dette gjelder uansett hvordan hendelsen skrives: dashbordet, API-et, Terraform, 
 **Episoder følger samme regel.** En privat hendelsesepisode er skjult for alle statussider, uansett hva bryteren **Synlig på statussiden** sier, og abonnentene hører ingenting om den. På episodens side **Innstillinger** sier bryteren det og forblir slått av mens episoden er privat. En privat hendelse bringer aldri episoden sin inn på en statusside: en episode når bare en side gjennom hendelser som ikke er private.
 
 :::details Oppgradering fra en versjon uten disse reglene
-Hendelser og episoder som er lagret som private med **Synlig på statussiden** fortsatt slått på fra før disse reglene, får den slått av når du oppgraderer. Ingenting sendes til noen. Bildene en slik hendelse eller episode hadde gjort synlige for alle, gjøres private igjen, med mindre noe statussidene dine viser, fortsatt har dem i seg. Det samme gjelder bildene i offentlige notater på hendelser, episoder og planlagte vedlikeholdshendelser som statussidene dine ikke viser, og som før forble synlige for alle.
+Hendelser og episoder som er lagret som private med **Synlig på statussiden** fortsatt slått på fra før disse reglene, får den slått av når du oppgraderer. Ingenting sendes til noen. Bildene en slik hendelse eller episode hadde gjort synlige for alle, gjøres private igjen, med mindre noe statussidene dine viser, fortsatt har dem i seg. Det samme gjelder bildene i offentlige notater på hendelser, episoder og vedlikeholdshendelser som statussidene dine ikke viser, og som før forble synlige for alle.
 :::
 
 Hvor mye løst historikk siden beholder, er en innstilling på statussiden, ikke på hendelsen. Se [Statusside – ressurser og grupper](/docs/status-pages/resources-and-groups) for hvordan monitorer på siden avgjør hvilke hendelser som i det hele tatt vises.

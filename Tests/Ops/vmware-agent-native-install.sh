@@ -269,7 +269,7 @@ def double_quoted(value):
 
 for old, new in {
     "ONEUPTIME_URL=YOUR_ONEUPTIME_URL": "ONEUPTIME_URL=http://127.0.0.1:4318",
-    "ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN": f"ONEUPTIME_TELEMETRY_INGESTION_KEY={key}",
+    "ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN": f"ONEUPTIME_INGESTION_KEY={key}",
     "VMWARE_VCENTER_NAME=my-vcenter": f"VMWARE_VCENTER_NAME={name}",
     "VCENTER_ENDPOINT=https://vcsa.example.com": "VCENTER_ENDPOINT=https://127.0.0.1:8989",
     'VCENTER_USERNAME="oneuptime@vsphere.local"': "VCENTER_USERNAME=" + double_quoted(user),
@@ -365,7 +365,12 @@ PY
 # with a slow mirror (2026-10-29), though everything this test needs is up
 # within a second. Nothing here installs a package after the build, so the
 # cache is masked off.
-docker build -q -t "${IMAGE_TAG}" - >/dev/null <<DOCKERFILE
+#
+# The build says nothing while it works. When it fails, its last lines say
+# why - apt's or dnf's own error - where a quiet build gave only "exit code:
+# 100" (2026-11-11, twice, on Ubuntu 24.04).
+IMAGE_BUILD_LOG="${WORK_DIR}/image-build.log"
+if ! docker build --progress=plain -t "${IMAGE_TAG}" - >"${IMAGE_BUILD_LOG}" 2>&1 <<DOCKERFILE
 FROM ${BASE_IMAGE}
 RUN if command -v apt-get >/dev/null; then \\
       apt-get update \\
@@ -384,6 +389,11 @@ RUN if command -v apt-get >/dev/null; then \\
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKERFILE
+then
+  fail "could not build the machine from ${BASE_IMAGE}; the build's last lines:"
+  tail -n 40 "${IMAGE_BUILD_LOG}"
+  exit 1
+fi
 
 docker run -d --name "${CONTAINER}" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
@@ -494,11 +504,11 @@ for needle in "vmware.vcenter.name" "${VCENTER_NAME}" "oneuptime.agent.version" 
     fail "no metrics carry ${needle}"
   fi
 done
-PIN="$(sed -n 's/^ *image: otel\/opentelemetry-collector-contrib:\([0-9.]*\)$/\1/p' "${AGENT_DIR}/docker-compose.yml")"
-if in_container "python3 /e2e/check_requests.py /otlp/v1/metrics '\"${PIN}\" in r[\"body\"]'"; then
-  pass "and the agent version ${PIN} the files pin"
+AGENT_VERSION="$(grep -A1 'key: oneuptime.agent.version' "${AGENT_DIR}/otel-collector-config.yaml" | sed -n 's/^ *value: "\(.*\)"$/\1/p')"
+if [ -n "${AGENT_VERSION}" ] && in_container "python3 /e2e/check_requests.py /otlp/v1/metrics '\"${AGENT_VERSION}\" in r[\"body\"]'"; then
+  pass "and the agent version ${AGENT_VERSION} the config stamps"
 else
-  fail "the agent version ${PIN} is not stamped"
+  fail "the agent version ${AGENT_VERSION} is not stamped"
 fi
 if in_container "python3 /e2e/check_requests.py /otlp/v1/metrics '\"service.name\" in r[\"body\"]'"; then
   fail "a metric carries service.name, which would register a phantom Service"

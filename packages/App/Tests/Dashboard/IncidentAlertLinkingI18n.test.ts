@@ -1,5 +1,6 @@
 import { AlertFeedEventType } from "Common/Models/DatabaseModels/AlertFeed";
 import { IncidentFeedEventType } from "Common/Models/DatabaseModels/IncidentFeed";
+import { readUnexplainedError } from "Common/Types/Exception/UnexplainedError";
 import { INCIDENT_ALERT_ALREADY_LINKED_MESSAGE } from "Common/Types/Incident/IncidentAlertLink";
 import { getFeedEventTypeLabel } from "Common/UI/Components/Feed/FeedOptions";
 import { describe, expect, test } from "@jest/globals";
@@ -384,8 +385,8 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
       expect(NEW_KEYS).not.toContain(key);
     }
 
-    // Exactly 17 Dashboard locales: English and the sixteen translations.
-    expect(localeFiles.length).toBe(17);
+    // Exactly 18 Dashboard locales: English and the seventeen translations.
+    expect(localeFiles.length).toBe(18);
   });
 
   test("no locale keeps a key the feature no longer renders", () => {
@@ -476,7 +477,10 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
       readCommon("UI", "Components", "FormModal", "BasicFormModal.tsx"),
     ).toContain("<Modal {...props}");
 
-    // FormField translates the field's title, description and placeholder.
+    /*
+     * FormField translates the field's title and description, and the
+     * control that draws it its placeholder.
+     */
     expect(dialog).toContain("title: props.fieldTitle");
     expect(dialog).toContain("description: props.fieldDescription");
     expect(dialog).toContain("placeholder: props.placeholder");
@@ -492,9 +496,17 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
     );
     expect(dialog).toContain("error: error || undefined");
 
-    // BasicForm shows its error in the Alert banner, which translates it.
+    /*
+     * BasicForm shows its error in the Alert banner, which translates it.
+     * Since #7266 a failure nobody explained is drawn as an ErrorExplanation
+     * instead; the already-linked message is a sentence of the product's
+     * own, not one of those, so it still reaches the Alert as it is.
+     */
+    expect(
+      readUnexplainedError(INCIDENT_ALERT_ALREADY_LINKED_MESSAGE),
+    ).toBeNull();
     expect(readCommon("UI", "Components", "Forms", "BasicForm.tsx")).toContain(
-      "<Alert title={props.error} type={AlertType.DANGER} />",
+      "<Alert title={ isUnexplainedErrorMessage(props.error) ? ( <ErrorExplanation message={props.error} whatFailed={props.whatFailed} /> ) : ( props.error ) } type={AlertType.DANGER} />",
     );
   });
 
@@ -665,14 +677,19 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
     };
 
     const linkedRun: Array<string> = run("Linked Alerts", "Linked Resources");
-    expect(linkedRun).toEqual([
+
+    for (const label of [
       "Linked Alerts",
       "Linked At",
       "Linked By",
       "Linked Incidents",
       "Linked Monitors",
       "Linked Resources",
-    ]);
+    ]) {
+      expect(linkedRun).toContain(label);
+    }
+
+    expect(linkedRun).toEqual([...linkedRun].sort());
 
     const eventLabels: Array<string> = run(
       "Added to Episode",
@@ -688,13 +705,26 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
 
   test("the components that show these strings look them up by their English text", () => {
     const expectations: Array<[Array<string>, string]> = [
+      /*
+       * A side menu entry draws its title as a crumb's is (#8225): looked
+       * up once, unless it is a record's name or in the reader's words.
+       */
       [
         ["UI", "Components", "SideMenu", "SideMenuItem.tsx"],
-        "translateString(props.link.title)",
+        "getCrumbTitle(props.link, translateString)",
       ],
+      /*
+       * The trail hands a crumb's title to getCrumbTitle, which looks it up
+       * once - unless it is a record's name or already in the reader's
+       * words (#8075) - for the trail, the browser tab and the phone's menu.
+       */
       [
         ["UI", "Components", "Breadcrumbs", "Breadcrumbs.tsx"],
-        "translateString(link.title)",
+        "getCrumbTitle( link, translateString, )",
+      ],
+      [
+        ["UI", "Components", "Page", "RecordNameInTrail.ts"],
+        "return translateString(link.title) || link.title;",
       ],
       [
         ["UI", "Components", "Card", "Card.tsx"],
@@ -727,9 +757,18 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
         ["UI", "Components", "Modal", "ConfirmModal.tsx"],
         "translateValue(props.description)",
       ],
+      // ErrorMessage draws its message's words with ErrorMessageText.
       [
         ["UI", "Components", "ErrorMessage", "ErrorMessage.tsx"],
-        "translateValue(props.message)",
+        "<ErrorMessageText message={props.message}",
+      ],
+      /*
+       * It says a message the way ErrorLine and ErrorInSentence do: looked
+       * up, and a refusal with a value said around its value (#8280).
+       */
+      [
+        ["UI", "Components", "ErrorMessage", "ErrorMessageText.tsx"],
+        "sayErrorMessage(props.message, translator)",
       ],
       [
         ["UI", "Components", "Alerts", "Alert.tsx"],
@@ -747,9 +786,18 @@ describe("Linking alerts to incidents: Dashboard translations", () => {
         ["UI", "Components", "Forms", "Fields", "FormField.tsx"],
         "translateValue(props.field.description)",
       ],
+      /*
+       * FormField hands a placeholder over as written, and the control that
+       * draws it - the link dialog's EntityDropdown - looks it up, once
+       * (#7663).
+       */
       [
         ["UI", "Components", "Forms", "Fields", "FormField.tsx"],
-        "translateString( props.field.placeholder, )",
+        "const fieldPlaceholder: string | undefined = props.field.placeholder;",
+      ],
+      [
+        ["UI", "Components", "EntityDropdown", "EntityDropdown.tsx"],
+        'translator.translateText(props.placeholder || "Select...")',
       ],
       [
         ["UI", "Components", "Table", "TableHeader.tsx"],

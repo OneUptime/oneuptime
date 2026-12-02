@@ -23,7 +23,7 @@ Cada minuto, OneUptime sondea cada conexión habilitada cuyo intervalo de sondeo
 
 ## Antes de empezar
 
-- En OneUptime, el rol Project Owner, Project Admin o Security Admin. Los roles Security Member y Security Viewer pueden ver las conexiones y su historial de ejecuciones, pero no cambiarlas.
+- En OneUptime, el rol Propietario del proyecto, Administrador del proyecto o Administrador de seguridad. Los roles Miembro de seguridad y Visor de seguridad pueden ver las conexiones y su historial de ejecuciones, pero no cambiarlas.
 - Un search head con Splunk Enterprise 9.0.1 o posterior, o Splunk Cloud Platform. OneUptime habla con su API REST en el puerto de gestión, normalmente `8089`. Splunk Web, en el puerto `8000`, no sirve la API REST.
 - Un usuario de Splunk para OneUptime, cuyo rol tenga la capacidad `search` y pueda leer el índice que lee la búsqueda: `notable` para los eventos notables. Los roles `ess_analyst` y `ess_user` de Enterprise Security conceden ambas cosas. La conexión solo lee, así que el rol no necesita nada más.
 - Un search head al que OneUptime pueda llegar por HTTPS. OneUptime Cloud se conecta desde internet, así que el search head necesita una dirección pública: las direcciones privadas se rechazan. Un OneUptime autoalojado se conecta desde sus contenedores de aplicación y de workers, y puede llegar a un search head de tu red privada, salvo que `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` sea `true`.
@@ -44,7 +44,7 @@ Para autenticarte con una contraseña en su lugar, sáltate este paso y ten a ma
 
 ### Añadir la conexión en OneUptime
 
-Abre **Productos → Eventos de seguridad → Conexiones** (`/dashboard/{projectId}/security-events/connections`), haz clic en **Añadir conexión**, elige **Splunk Enterprise Security** y haz clic en **Siguiente**. Rellena los ajustes de la tabla de abajo, haz clic en **Siguiente** y pega el token en **Authentication token**, o la contraseña en **Contraseña**.
+Abre **Productos → Eventos de seguridad → Conexiones** (`/dashboard/{projectId}/security-events/connections`), haz clic en **Añadir conexión**, elige **Splunk Enterprise Security** y haz clic en **Siguiente**. Rellena los ajustes de la tabla de abajo, haz clic en **Siguiente** y pega el token en **Token de autenticación**, o la contraseña en **Contraseña**.
 
 ### Probarla antes de guardar
 
@@ -53,13 +53,13 @@ Haz clic en **Probar esta configuración** en **Probar antes de guardar**. La pr
 
 | Ajuste | Qué introducir |
 | --- | --- |
-| **Splunk management URL** | La API REST del search head, por ejemplo `https://splunk.example.com:8089`. Debe usar `https`, sin cadena de consulta. Se conserva una ruta, para un proxy inverso que sirva la API bajo una ruta. |
-| **Buscar** | La búsqueda que elige qué importar, `index=notable` mientras no la cambies. Restríngela, por ejemplo con `index=notable urgency IN (high, critical)`. OneUptime añade el intervalo de tiempo por sí mismo, así que la búsqueda no puede fijar `earliest` ni `latest`, ni empezar con una barra vertical. Se quita un `search` inicial. |
+| **URL de administración de Splunk** | La API REST del search head, por ejemplo `https://splunk.example.com:8089`. Debe usar `https`, sin cadena de consulta. Se conserva una ruta, para un proxy inverso que sirva la API bajo una ruta. |
+| **Consulta de búsqueda** | La búsqueda que elige qué importar, `index=notable` mientras no la cambies. Restríngela, por ejemplo con `index=notable urgency IN (high, critical)`. OneUptime añade el intervalo de tiempo por sí mismo, así que la búsqueda no puede fijar `earliest` ni `latest`, ni empezar con una barra vertical. Se quita un `search` inicial. |
 | **Nombre de usuario** | El nombre del usuario de Splunk, solo si se autentica con contraseña. |
-| **Authentication token** | El token del primer paso. Cuando hay un token guardado, es el que se usa, y no el nombre de usuario ni la contraseña. |
+| **Token de autenticación** | El token del primer paso. Cuando hay un token guardado, es el que se usa, y no el nombre de usuario ni la contraseña. |
 | **Contraseña** | La contraseña del usuario de Splunk, solo cuando no se usa ningún token. |
 
-**Authentication token** y **Contraseña** se cifran, la API nunca los devuelve y nunca se vuelven a mostrar. Sustituye uno con **Actualizar credenciales** en la conexión. Para pasar de una forma de autenticación a la otra, escribe la nueva ahí y activa **Remove the stored Authentication token** o **Remove the stored Password**.
+**Token de autenticación** y **Contraseña** se cifran, la API nunca los devuelve y nunca se vuelven a mostrar. Sustituye uno con **Actualizar credenciales** en la conexión. Para pasar de una forma de autenticación a la otra, escribe la nueva ahí y activa **Eliminar el campo Token de autenticación almacenado** o **Eliminar el campo Contraseña almacenado**.
 
 El paso **Sondeo** también tiene una **Descripción** opcional, el **Intervalo de sondeo (minutos)**, un número entero de `1` a `1440` que empieza en `5`, y **Habilitado**, que empieza activado.
 
@@ -101,7 +101,7 @@ POST {Splunk management URL}/services/search/v2/jobs/export
 - **La hora de creación es el cursor.** La ventana va sobre `_time`, que para un evento notable es cuando la búsqueda de correlación lo creó, no cuando ocurrió la actividad que encontró. Una búsqueda que se ejecuta cada hora fecha sus eventos notables a la hora de su ejecución, así que ninguno queda detrás del cursor.
 - **El primer sondeo mira 24 horas atrás**, para que una conexión nueva muestre enseguida sus eventos notables recientes.
 - **Cada sondeo posterior empieza 1 minuto antes del cursor guardado**, para que nunca se pierda una fila creada en el límite entre dos ventanas.
-- **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas, y su **Salud** indica **Catching up**.
+- **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas, y su **Salud** indica **Poniéndose al día**.
 - **Los duplicados se descartan por `event_id`**, o por los `_bkt` y `_cd` propios de Splunk, dentro del proyecto, para que el solapamiento, una ventana reintentada y una importación nunca guarden una fila dos veces.
 
 Un search head anterior a 9.0.1 responde `404` a la solicitud a `search/v2/jobs/export`. Entonces OneUptime la envía a `search/jobs/export`, que está obsoleto, y la ejecución lo dice en un aviso. Actualiza el search head: las versiones actuales desactivan ese endpoint.
@@ -114,7 +114,7 @@ Un sondeo lee como mucho 10.000 filas. Cuando una ventana contiene más, la ejec
 Stopped after collecting 10000 records; the window holds more. Records are read oldest first, and the last one read was created at 2026-09-14T08:12:44.000Z, where the next poll can resume.
 ```
 
-La búsqueda ordena la ventana por `_time`, de más antiguas a más nuevas, así que OneUptime mueve el cursor a la hora de creación de la última fila leída, y el siguiente sondeo empieza ahí, con la misma longitud de ventana. Un search head con mucha actividad se pone al día 10.000 filas por sondeo, en lugar de volver a leer las mismas. Las filas creadas en el mismo instante se leen dos veces, y la comprobación de duplicados descarta la segunda copia. Splunk ordena toda la ventana antes de devolver una fila, así que una búsqueda en **Buscar** que encuentra mucho más de lo necesario ralentiza cada sondeo. Mantenla acotada.
+La búsqueda ordena la ventana por `_time`, de más antiguas a más nuevas, así que OneUptime mueve el cursor a la hora de creación de la última fila leída, y el siguiente sondeo empieza ahí, con la misma longitud de ventana. Un search head con mucha actividad se pone al día 10.000 filas por sondeo, en lugar de volver a leer las mismas. Las filas creadas en el mismo instante se leen dos veces, y la comprobación de duplicados descarta la segunda copia. Splunk ordena toda la ventana antes de devolver una fila, así que una **Consulta de búsqueda** que encuentra mucho más de lo necesario ralentiza cada sondeo. Mantenla acotada.
 
 Cuando una ejecución no consigue avanzar en absoluto más allá del cursor guardado, OneUptime acorta la ventana en su lugar:
 
@@ -129,7 +129,7 @@ Una ejecución que falla del todo, con un error de Splunk, conserva el cursor y 
 Haz clic en **Diagnósticos** en una conexión para ver sus ejecuciones recientes y trabajar con ella a mano. Quien puede cambiar la conexión puede iniciar estas acciones; quien puede verla puede leer el historial.
 
 - **Ejecutar ahora** inicia un sondeo de inmediato, con el cursor habitual, incluso cuando la conexión no está **Habilitado**.
-- **Preview notable events** lee un intervalo de tiempo de hasta 7 días y no importa nada.
+- **Vista previa de eventos notables** lee un intervalo de tiempo de hasta 7 días y no importa nada.
 - **Importar este intervalo de tiempo** importa un intervalo de hasta 7 días, después de que lo confirmes, sin mover el cursor. Las filas ya importadas se omiten.
 - **Copiar diagnósticos** en una ejecución copia su informe para soporte. Nunca incluye credenciales.
 
@@ -141,8 +141,8 @@ Haz clic en **Diagnósticos** en una conexión para ver sus ejecuciones reciente
 | --- | --- |
 | **Configuración** | Cada ajuste está presente y bien formado. No se contacta con nada cuando esto falla. |
 | **Authenticate with Splunk** | Splunk acepta el token, o el nombre de usuario y la contraseña, y nombra al usuario y sus roles, para que los compares con el rol que querías conceder. |
-| **Run the search on Splunk** | La búsqueda de **Buscar** se ejecuta sobre las últimas 24 horas, para una fila, e indica qué endpoint de exportación respondió. |
-| **Notable events available to import** | Cuántas filas encuentra la búsqueda de **Buscar** en las últimas 24 horas y en los últimos 7 días. Ninguna en 7 días es un aviso, no un fallo. |
+| **Run the search on Splunk** | Tu **Consulta de búsqueda** se ejecuta sobre las últimas 24 horas, para una fila, e indica qué endpoint de exportación respondió. |
+| **Notable events available to import** | Cuántas filas encuentra tu **Consulta de búsqueda** en las últimas 24 horas y en los últimos 7 días. Ninguna en 7 días es un aviso, no un fallo. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | El lado del propio OneUptime: un proceso toma los trabajos de la cola Worker, el trabajo de sondeo se ejecuta cada minuto y el almacén de eventos de seguridad responde. |
 | **Sondeo programado** | Para una conexión guardada: el sondeo está activado, ninguna ejecución está atascada esperando a un worker y los sondeos se ejecutan a tiempo. |
 
@@ -177,13 +177,13 @@ El **Último error** de la conexión guarda el mensaje de error completo, con la
 :::details Último error empieza por `Splunk Enterprise Security authentication request`
 - `Splunk Enterprise Security authentication request failed (HTTP ...)`: Splunk se negó a decir quién es el que llama.
   - `HTTP 401`: Splunk no aceptó las credenciales. El token es incorrecto, caducó o se eliminó, la autenticación por token está desactivada en el search head, o el nombre de usuario o la contraseña son incorrectos. Crea un token nuevo y guárdalo con **Actualizar credenciales**.
-  - `HTTP 404`: la **Splunk management URL** no es la API REST. Apunta a Splunk Web en el puerto `8000`, o tiene una ruta que el search head no sirve.
+  - `HTTP 404`: la **URL de administración de Splunk** no es la API REST. Apunta a Splunk Web en el puerto `8000`, o tiene una ruta que el search head no sirve.
 - `Splunk Enterprise Security authentication request returned ...`: respondió algo distinto de la API REST del search head, por ejemplo el HTML de Splunk Web en el puerto `8000` o la página de un proxy. Apunta la URL al puerto de gestión.
 :::
 
 :::details Último error empieza por `Splunk Enterprise Security search export` o `Splunk Enterprise Security count search`
 - `Splunk Enterprise Security search export failed (HTTP ...)`: Splunk se negó a ejecutar la búsqueda.
-  - `HTTP 400`: Splunk no puede analizar la búsqueda. Ejecuta la búsqueda de **Buscar** en Splunk Web para leer su error.
+  - `HTTP 400`: Splunk no puede analizar la búsqueda. Ejecuta tu **Consulta de búsqueda** en Splunk Web para leer su error.
   - `HTTP 403`: al rol del usuario le falta la capacidad `search`, o no puede leer el índice. Añade `notable`, o tu índice, a los índices en los que el rol puede buscar.
   - `HTTP 404`: ninguno de los dos endpoints de exportación existe en esa URL, así que no es el puerto de gestión de un search head.
   - `HTTP 429` o `HTTP 5xx`: Splunk está limitando al usuario, está sobrecargado, o la búsqueda alcanzó uno de sus límites. El siguiente sondeo lo vuelve a intentar.
@@ -193,7 +193,7 @@ El **Último error** de la conexión guarda el mensaje de error completo, con la
 :::
 
 :::details Último error termina en `did not complete`
-`Splunk Enterprise Security search export did not complete`, y lo mismo para los demás pasos, significa que la solicitud no obtuvo respuesta: un tiempo de espera agotado, un nombre que no se resuelve, un certificado en el que OneUptime no confía, o una dirección privada rechazada. Comprueba que la aplicación de OneUptime y los workers pueden abrir una conexión HTTPS al puerto de gestión. Un search head que responde a otras solicitudes pero agota el tiempo en la búsqueda está ordenando demasiado: el siguiente sondeo lee una ventana de la mitad de larga, y una búsqueda más acotada en **Buscar** lo arregla del todo.
+`Splunk Enterprise Security search export did not complete`, y lo mismo para los demás pasos, significa que la solicitud no obtuvo respuesta: un tiempo de espera agotado, un nombre que no se resuelve, un certificado en el que OneUptime no confía, o una dirección privada rechazada. Comprueba que la aplicación de OneUptime y los workers pueden abrir una conexión HTTPS al puerto de gestión. Un search head que responde a otras solicitudes pero agota el tiempo en la búsqueda está ordenando demasiado: el siguiente sondeo lee una ventana de la mitad de larga, y una **Consulta de búsqueda** más acotada lo arregla del todo.
 :::
 
 :::details Último sondeo indica Never y Último error está vacío
@@ -201,12 +201,12 @@ Ningún sondeo ha terminado para esta conexión. Ejecuta **Probar conexión**: s
 :::
 
 :::details Una ejecución es Parcial
-- `Stopped after collecting 10000 records; the window holds more`: la ventana contenía más que las 10.000 filas que lee una ejecución. No se pierde nada: el siguiente sondeo empieza después de la última fila leída. Una conexión que sigue **Parcial** sondeo tras sondeo se está poniendo al día con un atraso, y su **Último sondeo** y su **Último evento importado** siguen avanzando. Si nunca se pone al día, la búsqueda de **Buscar** encuentra más de 10.000 filas por intervalo de sondeo: restríngela, o acorta el **Intervalo de sondeo (minutos)**.
+- `Stopped after collecting 10000 records; the window holds more`: la ventana contenía más que las 10.000 filas que lee una ejecución. No se pierde nada: el siguiente sondeo empieza después de la última fila leída. Una conexión que sigue **Parcial** sondeo tras sondeo se está poniendo al día con un atraso, y su **Último sondeo** y su **Último evento importado** siguen avanzando. Si nunca se pone al día, tu **Consulta de búsqueda** encuentra más de 10.000 filas por intervalo de sondeo: restríngela, o acorta el **Intervalo de sondeo (minutos)**.
 - `More records were created in the one minute from ... than one poll can read`: el sondeo pasó de largo ese minuto. Impórtalo con **Importar este intervalo de tiempo** en **Diagnósticos**. Una importación lee tanto como un sondeo.
 :::
 
 :::details La prueba pasa, pero no se importa nada
-Lee **Notable events available to import** en el informe de la prueba. `0` en los últimos 7 días significa que la búsqueda de **Buscar** no encontró nada en Splunk: comprueba en Incident Review que las búsquedas de correlación están habilitadas y crean eventos notables, y que la búsqueda de **Buscar** no es más estrecha de lo que querías.
+Lee **Notable events available to import** en el informe de la prueba. `0` en los últimos 7 días significa que tu **Consulta de búsqueda** no encontró nada en Splunk: comprueba en Incident Review que las búsquedas de correlación están habilitadas y crean eventos notables, y que la **Consulta de búsqueda** no es más estrecha de lo que querías.
 :::
 
 ## Qué obtienes

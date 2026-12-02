@@ -15,7 +15,9 @@ import IncidentStateTimelineService from "../../../Server/Services/IncidentState
 import MutableMetricService from "../../../Server/Services/MutableMetricService";
 import MeasurementMetricWriter from "../../../Server/Utils/Measurement/MeasurementMetricWriter";
 import ProjectService from "../../../Server/Services/ProjectService";
+import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import { AcknowledgeIncidentTool } from "../../../Server/Utils/AI/Toolbox/IncidentWriteTools";
 import { ToolContext } from "../../../Server/Utils/AI/Toolbox/ToolTypes";
 import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
@@ -655,6 +657,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     // The member's membership of a team, replaced.
@@ -670,18 +674,19 @@ describePostgres(
         [teamId.toString(), memberId.toString()],
       );
 
-      if (membership === "none") {
-        return;
+      if (membership !== "none") {
+        await insert("TeamMember", {
+          _id: ObjectID.generate(),
+          projectId: projectId,
+          teamId: teamId,
+          userId: memberId,
+          hasAcceptedInvitation: membership === "accepted",
+          version: 1,
+        });
       }
 
-      await insert("TeamMember", {
-        _id: ObjectID.generate(),
-        projectId: projectId,
-        teamId: teamId,
-        userId: memberId,
-        hasAcceptedInvitation: membership === "accepted",
-        version: 1,
-      });
+      TeamMemberService.forgetTeamIdsForUser(memberId, projectId);
+      UserPermissionUtil.clearL1Cache();
     };
 
     const applyConfig: (config: Config) => Promise<void> = async (
@@ -1311,7 +1316,7 @@ describePostgres(
 
           expect(outcome.error).toBeInstanceOf(NotAuthorizedException);
           expect((outcome.error as Error).message).toBe(
-            "You do not have permission to update this incident. It is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a project admin to give one of the teams that own it this permission, or to add you as an owner.",
+            "You do not have permission to update this incident. It is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
           );
           expect(
             await readColumn("Incident", inc17.id, "description"),
@@ -1645,7 +1650,7 @@ describePostgres(
 
         expect(outcome.error).toBeInstanceOf(NotAuthorizedException);
         expect((outcome.error as Error).message).toBe(
-          "You do not have permission to delete this incident internal note. The incident it belongs to is private, so it is changed only with the permissions of the teams that own that incident and of the people named as its owners, and none of them lets you do this. Ask a project admin to give one of the teams that own it this permission, or to add you as an owner.",
+          "You do not have permission to delete this incident internal note. The incident it belongs to is private, so it is changed only with the permissions of the teams that own that incident and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
         );
       });
 
@@ -1681,7 +1686,7 @@ describePostgres(
         }
       });
 
-      test("once a project admin names Test User 2 an owner of INC-17, Team 1's permission reaches it", async () => {
+      test("once a Project Admin names Test User 2 an owner of INC-17, Team 1's permission reaches it", async () => {
         await applyConfig({
           team1: { membership: "accepted", grant: "member" },
           team2: { membership: "accepted", grant: "viewer" },

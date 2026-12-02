@@ -2,6 +2,14 @@ import { expect, Locator, Page, TestInfo, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  dropdownControl,
+  dropdownIn,
+  listDropdownOptions,
+  pickDropdownOption,
+  shownDropdownValue,
+} from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Create a dashboard, in a real browser, with the real template catalog,
@@ -46,6 +54,9 @@ const RECOMMENDED: Array<string> = [
 const TEMPLATES: Array<{ type: string; name: string }> = [
   { type: "Monitor", name: "Monitor Dashboard" },
   { type: "Metrics", name: "Metrics Dashboard" },
+  { type: "Logs", name: "Logs Overview Dashboard" },
+  { type: "Traces", name: "APM & Traces Dashboard" },
+  { type: "Exceptions", name: "Exceptions & Errors Dashboard" },
   { type: "Rum", name: "Real User Monitoring Dashboard" },
   { type: "Slo", name: "SLO Dashboard" },
   { type: "Incident", name: "Incident Dashboard" },
@@ -55,6 +66,7 @@ const TEMPLATES: Array<{ type: string; name: string }> = [
   { type: "Host", name: "Hosts Dashboard" },
   { type: "Proxmox", name: "Proxmox Dashboard" },
   { type: "VMware", name: "VMware Dashboard" },
+  { type: "XcpNg", name: "XCP-ng Dashboard" },
   { type: "OpenStack", name: "OpenStack Dashboard" },
   { type: "Ceph", name: "Ceph Dashboard" },
   { type: "StorageArray", name: "Storage Array Dashboard" },
@@ -302,8 +314,10 @@ test.describe("Create a dashboard", () => {
     );
 
     // Start from scratch sits above the templates, and spans the step.
-    const scratchBox: Box = await boxOf(scratch);
-    const listBox: Box = await boxOf(dialog.getByRole("listbox"));
+    const [scratchBox, listBox] = (await boxesInOneFrame([
+      scratch,
+      dialog.getByRole("listbox"),
+    ])) as [FrameBox, FrameBox];
 
     expect(scratchBox.y + scratchBox.height).toBeLessThan(listBox.y);
     expect(scratchBox.width).toBeGreaterThanOrEqual(listBox.width - 1);
@@ -334,8 +348,10 @@ test.describe("Create a dashboard", () => {
     await expect(useButton(dialog)).toHaveText("Use this template");
 
     // The details open inside the picked row, and fit it.
-    const rowBox: Box = await boxOf(row);
-    const detailsBox: Box = await boxOf(details);
+    const [rowBox, detailsBox] = (await boxesInOneFrame([row, details])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(detailsBox.x).toBeGreaterThanOrEqual(rowBox.x);
     expect(detailsBox.x + detailsBox.width).toBeLessThanOrEqual(
@@ -607,9 +623,11 @@ test.describe("Create a dashboard", () => {
     await screenshot(page, `dashboard-search-miss-${widthName(page)}-light`);
 
     await search.fill("ceph");
-    await dialog
-      .getByTestId("dashboard-template-view-select")
-      .selectOption("Incident Response");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("dashboard-template-view-select")),
+      "Incident Response",
+    );
 
     await expect(
       dialog.getByTestId("dashboard-template-search-everywhere"),
@@ -623,17 +641,17 @@ test.describe("Create a dashboard", () => {
     await expect(page.getByRole("dialog")).toHaveCount(1);
   });
 
-  test("the category select: each category its own templates, All templates all sixteen under three headings", async ({
+  test("the category select: each category its own templates, All templates all seventeen under three headings", async ({
     page,
   }: {
     page: Page;
   }) => {
     const dialog: Locator = await openDashboardDialog(page);
-    const select: Locator = dialog.getByTestId(
-      "dashboard-template-view-select",
+    const select: Locator = dropdownIn(
+      dialog.getByTestId("dashboard-template-view-select"),
     );
 
-    await expect(select.locator("option")).toHaveText([
+    expect(await listDropdownOptions(page, select)).toEqual([
       "Recommended",
       "Monitoring & APM",
       "Incident Response",
@@ -641,10 +659,11 @@ test.describe("Create a dashboard", () => {
       "All templates",
     ]);
 
-    await select.selectOption("Infrastructure");
-    await expect(templateRows(dialog)).toHaveCount(10);
+    // Infrastructure's eleven, XCP-ng's after VMware's (#11093).
+    await pickDropdownOption(page, select, "Infrastructure");
+    await expect(templateRows(dialog)).toHaveCount(11);
 
-    await select.selectOption("all");
+    await pickDropdownOption(page, select, "All templates");
     await expect(templateRows(dialog)).toHaveCount(TEMPLATES.length);
     await expect(dialog.getByRole("listbox").getByRole("group")).toHaveCount(3);
   });
@@ -655,11 +674,11 @@ test.describe("Create a dashboard", () => {
     page: Page;
   }) => {
     const dialog: Locator = await openDashboardDialog(page);
-    const select: Locator = dialog.getByTestId(
-      "dashboard-template-view-select",
+    const select: Locator = dropdownIn(
+      dialog.getByTestId("dashboard-template-view-select"),
     );
 
-    await select.selectOption("Infrastructure");
+    await pickDropdownOption(page, select, "Infrastructure");
     await templateRow(dialog, "Proxmox Dashboard").dblclick();
     await expect(dialog.getByTestId("dashboard-name-input")).toHaveValue(
       "Proxmox Dashboard",
@@ -667,7 +686,9 @@ test.describe("Create a dashboard", () => {
 
     await dialog.getByTestId("dashboard-wizard-back").click();
 
-    await expect(select).toHaveValue("Infrastructure");
+    await expect(
+      shownDropdownValue(dialog.getByTestId("dashboard-template-view-select")),
+    ).toHaveText("Infrastructure");
     await expect(templateRow(dialog, "Proxmox Dashboard")).toHaveAttribute(
       "aria-selected",
       "true",
@@ -778,15 +799,11 @@ test.describe("Create a dashboard", () => {
     );
     expect(dialogBox.height).toBeLessThanOrEqual(viewport.height);
 
-    const heading: Box = await boxOf(
+    const [heading, search, select] = (await boxesInOneFrame([
       dialog.getByRole("heading", { name: "Or start from a template" }),
-    );
-    const search: Box = await boxOf(
       dialog.getByRole("combobox", { name: "Search templates…" }),
-    );
-    const select: Box = await boxOf(
       dialog.getByTestId("dashboard-template-view-select"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     const center: (box: Box) => number = (box: Box): number => {
       return box.y + box.height / 2;
     };
@@ -835,16 +852,12 @@ test.describe("Create a dashboard", () => {
     await page.setViewportSize({ width: 768, height: 900 });
 
     const dialog: Locator = await openDashboardDialog(page, "&lang=de");
-    const heading: Box = await boxOf(
+    const [heading, search, select, list] = (await boxesInOneFrame([
       dialog.locator("#dashboard-template-list-heading"),
-    );
-    const search: Box = await boxOf(
       dialog.getByTestId("dashboard-template-search"),
-    );
-    const select: Box = await boxOf(
       dialog.getByTestId("dashboard-template-view-select"),
-    );
-    const list: Box = await boxOf(dialog.getByRole("listbox"));
+      dialog.getByRole("listbox"),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     // German's heading on one line, the select beside it.
     expect(heading.height).toBeLessThanOrEqual(LINE_HEIGHT * 1.5);
@@ -880,7 +893,7 @@ test.describe("Create a dashboard", () => {
       dialog,
       dialog.getByTestId("dashboard-start-from-scratch"),
       dialog.getByRole("combobox", { name: "Search templates…" }),
-      dialog.getByTestId("dashboard-template-view-select"),
+      dropdownControl(dialog.getByTestId("dashboard-template-view-select")),
       templateRow(dialog, "Kubernetes Dashboard"),
       dialog.getByTestId("dashboard-template-details-widget").first(),
     ]) {
@@ -911,9 +924,12 @@ test.describe("Create a dashboard", () => {
     await expect(
       dialog.getByTestId("dashboard-start-from-scratch"),
     ).toContainText("Ohne Vorlage beginnen");
-    await expect(
-      dialog.getByTestId("dashboard-template-view-select").locator("option"),
-    ).toHaveText([
+    expect(
+      await listDropdownOptions(
+        page,
+        dropdownIn(dialog.getByTestId("dashboard-template-view-select")),
+      ),
+    ).toEqual([
       "Empfohlen",
       "Überwachung & APM",
       "Reaktion auf Vorfälle",
@@ -979,14 +995,12 @@ test.describe("in every language", () => {
         await expect(page.locator("html")).toHaveAttribute("lang", language);
 
         const where: string = `${which.prefix}, ${language}`;
-        const heading: Box = await boxOf(
+        const [heading, searchBox, select, dialogBox] = (await boxesInOneFrame([
           dialog.locator(`#${which.prefix}-template-list-heading`),
-        );
-        const searchBox: Box = await boxOf(search);
-        const select: Box = await boxOf(
+          search,
           dialog.getByTestId(`${which.prefix}-template-view-select`),
-        );
-        const dialogBox: Box = await boxOf(dialog);
+          dialog,
+        ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
         const fit: PromptFit = await promptFit(search);
 
         // Soft: one language that does not fit leaves the others still read.
@@ -1046,20 +1060,15 @@ test.describe("Create a dashboard, beside Create a workflow", () => {
   }
 
   async function measure(dialog: Locator, prefix: string): Promise<Measures> {
-    const scratch: Box = await boxOf(
-      dialog.getByTestId(`${prefix}-start-from-scratch`),
-    );
-    const row: Box = await boxOf(templateRows(dialog).first());
-    const search: Box = await boxOf(
-      dialog.getByTestId(`${prefix}-template-search`),
-    );
-    const select: Box = await boxOf(
-      dialog.getByTestId(`${prefix}-template-view-select`),
-    );
-    const heading: Box = await boxOf(
-      dialog.getByRole("heading", { name: "Or start from a template" }),
-    );
-    const list: Box = await boxOf(dialog.getByRole("listbox"));
+    const [scratch, row, search, select, heading, list] =
+      (await boxesInOneFrame([
+        dialog.getByTestId(`${prefix}-start-from-scratch`),
+        templateRows(dialog).first(),
+        dialog.getByTestId(`${prefix}-template-search`),
+        dropdownControl(dialog.getByTestId(`${prefix}-template-view-select`)),
+        dialog.getByRole("heading", { name: "Or start from a template" }),
+        dialog.getByRole("listbox"),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
     return {
       dialogWidth: Math.round((await boxOf(dialog)).width),
@@ -1089,10 +1098,18 @@ test.describe("Create a dashboard, beside Create a workflow", () => {
     expect(dashboardMeasures.dialogWidth).toBe(workflowMeasures.dialogWidth);
     expect(dashboardMeasures.rowHeight).toBe(workflowMeasures.rowHeight);
     expect(dashboardMeasures.searchHeight).toBe(workflowMeasures.searchHeight);
-    expect(dashboardMeasures.selectHeight).toBe(workflowMeasures.selectHeight);
-    expect(dashboardMeasures.headingToList).toBe(
-      workflowMeasures.headingToList,
-    );
+    /*
+     * The category picker is the shared Dropdown in both: its box lands on
+     * a fraction of a pixel, so the two may round a pixel apart.
+     */
+    expect(
+      Math.abs(dashboardMeasures.selectHeight - workflowMeasures.selectHeight),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(
+        dashboardMeasures.headingToList - workflowMeasures.headingToList,
+      ),
+    ).toBeLessThanOrEqual(1);
 
     // The card's line is the dialog's own, so it may wrap differently on a phone.
     if ((page.viewportSize()?.width || 0) >= 640) {

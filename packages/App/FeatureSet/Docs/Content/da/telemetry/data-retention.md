@@ -38,10 +38,12 @@ Helt præcist læser OneUptime disse indstillinger i denne rækkefølge, og den 
 - **Indstilling 1 til 5 er tilsidesættelser af opbevaringen.** De er en del af [Enterprise Edition](/docs/self-hosted/enterprise), og af Scale-abonnementet på OneUptime Cloud. Uden dem opbevares hver post efter projektets standard.
 - **En ændring gælder for ny telemetri.** En post beholder den dato, den blev stemplet med: en kortere opbevaring sletter den ikke tidligere, og en længere opbevarer den ikke længere. Nye poster følger en ændring inden for cirka fem minutter.
 - **Undtagelser følger det, de blev fundet i.** En undtagelse opbevares lige så længe som det span eller den logpost, den kom fra. Session Replays har deres egen opbevaring: se [Andre data med deres egen opbevaring](#andre-data-med-deres-egen-opbevaring).
+- **Sikkerhedshændelser opbevares på samme måde.** Detektionsregler, Kør på tidligere hændelser og hunts læser kun så langt tilbage, som sikkerhedshændelser opbevares, og siger det, hvor de ville have brug for mere: se [Sikkerhedshændelser](/docs/telemetry/security-events).
+- **Serverdækkende maksimal opbevaring.** På en selvhostet installation kan instansadministratoren angive **Maksimal telemetriopbevaring (dage)** og **Standard telemetriopbevaring (dage)** i Admin Dashboard (med valgfrie projektundtagelser). Nye poster overstiger aldrig det gældende maksimum, mens gemte indstillinger bevares uændrede.
 
 ## Før du begynder
 
-- **En rolle, der ændrer projektet.** Project Owner eller Project Admin ændrer projektets opbevaring. En tjenestes eller ressources opbevaring kræver den rolle, der ændrer dens andre indstillinger.
+- **En rolle, der ændrer projektet.** Projektejer eller Projektadministrator ændrer projektets opbevaring. En tjenestes eller ressources opbevaring kræver den rolle, der ændrer dens andre indstillinger.
 - **Til tilsidesættelser, Enterprise Edition eller Scale-abonnementet.** En selvhostet installation kræver en Enterprise-licens, og et OneUptime Cloud-projekt Scale-abonnementet eller højere. Projektets standardopbevaring findes i alle udgaver og abonnementer.
 
 ## Ændr projektets opbevaring
@@ -53,7 +55,7 @@ Gå til **Projektindstillinger → Telemetri og APM → Dataopbevaring**. **Tele
 
 ### Angiv antallet af dage
 
-Klik på **Edit Retention Settings**, indtast antallet af dage, mindst 1, og klik på **Gem ændringer**.
+Klik på **Rediger opbevaringsindstillinger**, indtast antallet af dage, mindst 1, og klik på **Gem ændringer**.
 :::
 
 Det nye tal gælder for hver post, der ankommer fra da af og ikke har sin egen tilsidesættelse.
@@ -64,14 +66,14 @@ Tilsidesættelser opbevarer det, du har brug for, længere og resten kortere: fe
 
 ### For hele projektet
 
-Under standarden, sammenklappet under **Yderligere indstillinger**, angiver kortet **Opbevaring efter telemetritype** dage for hver type telemetri. Klik på **Edit Overrides**, udfyld de felter, du har brug for, og lad resten stå tomme:
+Under standarden, sammenklappet under **Yderligere indstillinger**, angiver kortet **Opbevaring efter telemetritype** dage for hver type telemetri. Klik på **Rediger tilsidesættelser**, udfyld de felter, du har brug for, og lad resten stå tomme:
 
 | Type | Felter |
 | --- | --- |
-| Protokoller | **Logs default (days)**, og ét felt for hver logalvorlighed |
-| Spor | **Traces default (days)**, og ét felt for hver span-status: Fejl, Ok og Ikke angivet |
-| Metrikker | **Metrics default (days)** |
-| Profiler | **Profiles default (days)** |
+| Protokoller | **Standard for logs (dage)**, og ét felt for hver logalvorlighed |
+| Spor | **Standard for traces (dage)**, og ét felt for hver span-status: Fejl, Ok og Ikke angivet |
+| Metrikker | **Standard for metrikker (dage)** |
+| Profiler | **Standard for profiler (dage)** |
 
 Et felt, der står tomt, falder tilbage på den næste indstilling i rækkefølgen ovenfor, så en alvorlighed uden egne dage opbevarer sine protokoller efter standarden for protokoller.
 
@@ -79,7 +81,7 @@ Et felt, der står tomt, falder tilbage på den næste indstilling i rækkefølg
 
 Åbn tjenestens eller ressourcens side **Indstillinger** og derefter **Yderligere indstillinger**. Dens kort **Opbevaring af telemetridata** indeholder **Bevar telemetridata i (dage)**, ét tal for alt, hvad den sender, og dens kort **Opbevaring efter telemetritype** har de samme felter som projektets. Lad et felt stå tomt for at bruge projektets indstillinger.
 
-Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-, Proxmox- og Ceph-klynger, lagersystemer, vCentre, databaser, serverless-funktioner, cloud-miljøer, RUM-applikationer og IoT-flåder har alle disse kort. Se [Tjenestekataloget](/docs/telemetry/services#skift-en-tjeneste) for en tjenestes side **Indstillinger**.
+Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-, Proxmox- og Ceph-klynger, lagersystemer, vCentre, databaser, serverless-funktioner, cloud-miljøer, RUM-applikationer og IoT-flåder har alle disse kort. Se [Tjenester](/docs/telemetry/services#skift-en-tjeneste) for en tjenestes side **Indstillinger**.
 
 ### Når abonnementet eller licensen ikke længere omfatter tilsidesættelser
 
@@ -91,12 +93,14 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 | Data | Opbevares i | Hvor det ændres |
 | --- | --- | --- |
 | Session Replays | 7 dage, medmindre det ændres | RUM-applikationens replaypolitik: se [Administrer applikationer](/docs/rum/applications#opbevaring-af-sessionsafspilninger). |
-| Monitorprotokoller, én række pr. tjek | 1 dag, medmindre det ændres | På en selvhostet installation, **Opbevaring af overvågningslogfiler (dage)** i Admin Dashboard |
-| Monitormetrikker, og de metrikker, SLO'er registrerer | 30 dage, medmindre det ændres | På en selvhostet installation, **Opbevaring af overvågningsmålinger (dage)** i Admin Dashboard |
+| Monitorprotokoller, én række pr. tjek | 1 dag, medmindre det ændres | På en selvhostet installation, **Opbevaring af monitorlogfiler (dage)** i Admin Dashboard |
+| Monitormetrikker, og de metrikker, SLO'er registrerer | 30 dage, medmindre det ændres | På en selvhostet installation, **Opbevaring af monitormetrikker (dage)** i Admin Dashboard |
+| [Telemetriforbrug](/docs/telemetry/usage), én optælling pr. ressource, signal og dag | 120 dage, medmindre det ændres | På en selvhostet installation, **Opbevaring af telemetriforbrug (dage)** i Admin Dashboard |
+| Løste hændelser og advarsler, med deres tidslinjer, noter og filer | Indtil projektet vælger en periode | **Hændelser → Indstillinger → Dataopbevaring** og **Advarsler → Indstillinger → Dataopbevaring**: se [Dataopbevaring](/docs/incidents/settings#dataopbevaring). På en selvhostet installation holder **Behold i højst** i Admin Dashboard alle projekter til en grænse |
 
 ## Hvad opbevaring koster
 
-- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. **Projektindstillinger → Fakturering og fakturaer → Brugshistorik** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
+- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. **Projektindstillinger → Telemetri og APM → Forbrug** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
 - **Ved selvhosting** ligger telemetrien i ClickHouse, og opbevaringen ganger dens diskforbrug. Se [Dimensionering](/docs/installation/sizing#opbevaring-og-hvordan-den-påvirker-lageret).
 
 Telemetri, du ikke har brug for, koster intet, hvis den aldrig gemmes: [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) kasserer den, når den ankommer.
@@ -120,6 +124,6 @@ Udløbne poster holder op med at vise sig i søgninger, grafer og lister, så sn
 :::cards
 - [Indtagelsesnøgler](/docs/telemetry/ingestion-keys): Send telemetri til dit projekt.
 - [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules): Behold kun den telemetri, du har brug for.
-- [Tjenestekatalog](/docs/telemetry/services): Angiv en tjenestes egen opbevaring.
+- [Tjenester](/docs/telemetry/services): Angiv en tjenestes egen opbevaring.
 - [Enterprise Edition](/docs/self-hosted/enterprise): Hvad tilsidesættelser af opbevaringen følger med.
 :::

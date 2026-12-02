@@ -30,6 +30,8 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import Checkbox from "Common/UI/Components/Checkbox/Checkbox";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Input from "Common/UI/Components/Input/Input";
 import Link from "Common/UI/Components/Link/Link";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
@@ -279,6 +281,8 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
             ? translator.translateText("Copy failed")!
             : translator.translateText("Copy OID")!
       }
+      // Translated here: drawn as given, never looked up again (#8067).
+      isUserContent={true}
       onClick={() => {
         clipboard.copy(row.oid).catch(() => {
           // useClipboardCopy says itself when the browser refused.
@@ -297,6 +301,8 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
             "Collect on every device using {{template}}",
             { template: target.templateName },
           )}
+          // In the reader's words already, the template's name as written.
+          isUserContent={true}
           isDisabled={Boolean(props.collectingOid)}
           onClick={() => {
             props.onCollectOnTemplate(row, target);
@@ -327,26 +333,28 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
             {labels.title}
           </span>
           {labels.titleModule ? (
-            <span className="text-xs text-gray-400">{labels.titleModule}</span>
+            <span className="text-xs text-gray-500">{labels.titleModule}</span>
           ) : (
             <></>
           )}
           {collectedCount > 0 ? (
-            <span
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700"
-              data-testid="multi-snmp-walk-row-collected"
-            >
-              <Icon icon={IconProp.Check} className="h-3 w-3" />
-              {isCollectedEverywhere
-                ? translator.translateText("Collected")
-                : translator.translateTemplate(
-                    "Collected on {{collected}} of {{total}}",
-                    {
-                      collected: translator.formatNumber(collectedCount),
-                      total: translator.formatNumber(answeredCount),
-                    },
-                  )}
-            </span>
+            <Pill
+              dataTestId="multi-snmp-walk-row-collected"
+              text={
+                isCollectedEverywhere
+                  ? translator.translateText("Collected") ?? "Collected"
+                  : translator.translateTemplate(
+                      "Collected on {{collected}} of {{total}}",
+                      {
+                        collected: translator.formatNumber(collectedCount),
+                        total: translator.formatNumber(answeredCount),
+                      },
+                    )
+              }
+              isUserContent={true}
+              tone={PillTone.Success}
+              icon={IconProp.Check}
+            />
           ) : (
             <></>
           )}
@@ -439,10 +447,11 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
               },
               collect.collectableDeviceIds.length,
             )}
+            isTitleTranslated={true}
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.NORMAL}
             dataTestId="multi-snmp-walk-row-collect"
-            className="!ml-0 !w-auto whitespace-nowrap !text-sm"
+            className="whitespace-nowrap !text-sm"
             isLoading={isCollecting}
             disabled={Boolean(props.collectingOid) && !isCollecting}
             tooltip="Collect this OID on every poll of the devices that answer it, so it is charted and can be alerted on."
@@ -460,6 +469,7 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
           ariaLabel={translator.translateTemplate("More actions for {{oid}}", {
             oid: row.oid,
           })}
+          isAriaLabelTranslated={true}
           menuIcon={IconProp.EllipsisHorizontal}
           isMenuPortaled={true}
           dataTestId="multi-snmp-walk-row-more"
@@ -571,10 +581,11 @@ const ComparisonResultRow: FunctionComponent<RowProps> = (
                     </span>
                   )}
                   {isCollectedHere ? (
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">
-                      <Icon icon={IconProp.Check} className="h-3 w-3" />
-                      {translator.translateText("Collected")}
-                    </span>
+                    <Pill
+                      text="Collected"
+                      tone={PillTone.Success}
+                      icon={IconProp.Check}
+                    />
                   ) : (
                     <></>
                   )}
@@ -742,9 +753,10 @@ const MultiDeviceSnmpWalkResults: FunctionComponent<ComponentProps> = (
                 ),
               ),
             })}
+            isTitleTranslated={true}
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.NORMAL}
-            className="!ml-0 !w-auto !text-sm"
+            className="!text-sm"
             dataTestId="multi-snmp-walk-show-more"
             onClick={() => {
               setShownCount((count: number) => {

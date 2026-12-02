@@ -16,6 +16,7 @@ import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners
 import User from "Common/Models/DatabaseModels/User";
 import UserElement from "../../Components/User/User";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const NetworkDeviceArchivedPage: FunctionComponent<
   PageComponentProps
@@ -108,7 +109,42 @@ const NetworkDeviceArchivedPage: FunctionComponent<
           );
         }}
         searchableFields={["name", "description"]}
-        filters={[]}
+        // A link made when the Vendor filter read `vendor` still filters (#9363).
+        renamedFilterKeys={{ vendor: "manufacturer" }}
+        /*
+         * The same filters as the Devices list's (issue #9304), beside the
+         * Owner and Labels chips above, so archived devices are found the
+         * way live ones are.
+         */
+        filters={[
+          {
+            field: {
+              name: true,
+            },
+            title: "Name",
+            type: FieldType.Text,
+          },
+          {
+            field: {
+              hostname: true,
+            },
+            title: "Hostname",
+            type: FieldType.Text,
+          },
+          {
+            /*
+             * The maker the Devices list shows for a device (issue #9363),
+             * which the server keeps on it: the vendor saved on it or read by
+             * its poll, or else what its SNMP identity, its controller or the
+             * Discovered Devices list names.
+             */
+            field: {
+              manufacturer: true,
+            },
+            title: "Vendor",
+            type: FieldType.Text,
+          },
+        ]}
         columns={[
           {
             field: {
@@ -128,7 +164,7 @@ const NetworkDeviceArchivedPage: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -197,7 +233,7 @@ const NetworkDeviceArchivedPage: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: NetworkDevice): ReactElement => {
               if (!item["archivedByUser"]) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return <UserElement user={item["archivedByUser"] as User} />;
             },

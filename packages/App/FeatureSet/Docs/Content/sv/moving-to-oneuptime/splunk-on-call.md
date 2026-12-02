@@ -25,7 +25,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
+- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och Projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
 - **Ditt API ID för Splunk On-Call och en skrivskyddad API-nyckel.** Båda finns under **Integrations** > **API** i Splunk On-Call. Importen skriver aldrig till Splunk On-Call, så en skrivskyddad nyckel räcker.
 
 ## Importera ditt Splunk On-Call-konto
@@ -54,9 +54,9 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | I Splunk On-Call | I OneUptime | Hur |
 | --- | --- | --- |
 | Användare | Projektmedlemmar | Matchas på e-postadress. Alla som inte är med i projektet ännu bjuds in till teamet du väljer. |
-| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. |
-| Rotationer | Jourscheman | Varje rotation blir ett schema ägt av sitt team, och varje pass i den ett lager med samma personer, samma start, samma överlämning och samma jourdagar och jourtimmar. Den som har jour i Splunk On-Call nu har jour i OneUptime också. |
-| Eskaleringspolicyer | Jourpolicyer | Ägda av policyns team. Varje steg blir en eskaleringsregel som larmar samma rotationer och användare. Ett stegs tidsgräns blir väntetiden före steget, och steg utan tidsgräns mellan sig larmar tillsammans. |
+| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. Har två team samma namn, förs det andra objektet över med ett nummer, till exempel `Platform 2`, och rapporten visar namnet det skapades med. |
+| Rotationer | Jourscheman | Varje rotation blir ett schema ägt av sitt team, och varje pass i den ett lager med samma personer, samma start, samma överlämning och samma jourdagar och jourtimmar. Den som har jour i Splunk On-Call nu har jour i OneUptime också. Har två rotationer samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
+| Eskaleringspolicyer | Jourpolicyer | Ägda av policyns team. Varje steg blir en eskaleringsregel som larmar samma rotationer och användare. Ett stegs tidsgräns blir väntetiden före steget, och steg utan tidsgräns mellan sig larmar tillsammans. Har två eskaleringspolicyer samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
 
 Pass i en rotation som har jour samtidigt blir var sitt OneUptime-schema, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade rotationen larmar alla. Schemat behåller tidszonen från rotationens första pass, och ett pass i en annan tidszon får sina timmar omräknade till den.
 
@@ -74,16 +74,19 @@ En import skapar högst 2 000 poster: högst 500 personer, 200 team, 200 joursch
 
 I OneUptime Cloud visas poster som ditt abonnemang inte omfattar som inte överförda, med det abonnemang de kräver.
 
-En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och projektadministratörer ser förloppet och rapporten för varje import.
+En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och Projektadministratörer ser förloppet och rapporten för varje import.
 
 ## Slutför bytet
 
 :::steps
 ### Kontrollera jourschemana
-Öppna varje schema under **Jourtjänst** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
+Öppna varje schema under **Jour** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
 
 ### Se till att alla kan larmas
-Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jourtjänst** > **Beredskap** visar vem som inte kan nås än.
+Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jour** > **Beredskap** visar vem som inte kan nås än.
+
+### Skicka ett testlarm
+Välj **Testa den här policyn** i rapporten för att larma en överförd policy en gång, utan en incident: varje meddelande säger TEST. Med flera policyer väljer du först en.
 
 ### Fortsätt dina incidentnummer
 Om ditt team hänvisar till incidenter med nummer, låt numren i OneUptime börja efter ditt sista i Splunk On-Call: under **Incidenter** > **Inställningar** > **Numrering** sätter du **Nästa incidentnummer** på kortet **Nästa nummer** till numret efter det. Ett nummer betyder då aldrig två olika incidenter.

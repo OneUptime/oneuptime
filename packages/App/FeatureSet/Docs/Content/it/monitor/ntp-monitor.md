@@ -29,11 +29,11 @@ Dai quattro timestamp la sonda calcola lo **scostamento dell'orologio**, ((T2 �
 > [!NOTE]
 > Lo scostamento è misurato rispetto all'orologio della sonda stessa. Le sonde di OneUptime Cloud mantengono i loro orologi sincronizzati. Su una [sonda personalizzata](/docs/probe/custom-probe), mantieni sincronizzato anche l'orologio dell'host, con chrony o systemd-timesyncd, altrimenti un avviso di scostamento potrebbe riguardare la sonda e non il server.
 
-A un server che risponde non viene chiesto di nuovo, anche quando risponde senza un'ora affidabile. Il silenzio, una porta rifiutata e una ricerca DNS non riuscita vengono ritentati con una nuova richiesta. Quando il server non risponde affatto, la sonda traccia anche il percorso fino a esso e allega ciò che ha trovato come **Network Path at Time of Failure**. Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il tuo server come offline.
+A un server che risponde non viene chiesto di nuovo, anche quando risponde senza un'ora affidabile. Il silenzio, una porta rifiutata e una ricerca DNS non riuscita vengono ritentati con una nuova richiesta. Quando il server non risponde affatto, la sonda traccia anche il percorso fino a esso e allega ciò che ha trovato come **Percorso di rete al momento dell'errore**. Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il tuo server come offline.
 
 ## Prima di iniziare
 
-- **Un ruolo che possa creare monitor**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, oppure un ruolo personalizzato con il permesso Create Monitor.
+- **Un ruolo che possa creare monitor**: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore dei monitor o Membro dei monitor, oppure un ruolo personalizzato con il permesso Create Monitor.
 - **Una sonda che raggiunga la porta UDP 123 del server.** Qualsiasi sonda può controllare un server dell'ora pubblico. Per un server su una rete privata, usa una [sonda personalizzata](/docs/probe/custom-probe) all'interno di quella rete. Un firewall davanti al server deve lasciar passare UDP, non solo TCP, dagli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses) o dalla tua sonda personalizzata.
 
 ## Creare un monitor NTP
@@ -43,21 +43,21 @@ A un server che risponde non viene chiesto di nuovo, anche quando risponde senza
 
 Vai su **Monitor** e fai clic su **Crea monitor**. In **Tipo di monitor**, digita `ntp` nella casella di ricerca e scegli **NTP**. È elencato anche in **Altri tipi di monitor**, nel gruppo Rete.
 
-### Dargli un nome
-
-Inserisci un **Nome**, come `Server dell'ora GPS`, quindi fai clic su **Avanti**.
-
 ### Inserire il server
 
-In **Server NTP**, inserisci il nome host o l'indirizzo IP del server, come `time.example.com` o `192.168.1.10`. La richiesta va alla porta 123. Per usare un'altra porta, apri **Altri campi** e imposta **Porta**.
+In **Server NTP**, inserisci il nome host o l'indirizzo IP del server, come `time.example.com` o `192.168.1.10`. La richiesta va alla porta 123.
+
+### Dargli un nome
+
+Il **Nome** si compila con ciò che hai inserito, ad esempio `time.example.com`. Tienilo o inseriscine uno tuo, come `Server dell'ora GPS`, quindi fai clic su **Avanti**.
 
 ### Testarlo
 
-Fai clic su **Testa il monitor**, scegli una sonda in **Seleziona sonda** e fai clic su **Esegui test**. **Risultato del test del monitor** mostra se il server ha risposto, se è sincronizzato, il suo stratum e di quanto si discosta il suo orologio.
+Per usare un'altra porta, apri **Altri campi** in **Destinazione del monitor** e imposta **Porta**. Fai clic su **Testa il monitor**: il test parte da una sonda che controlla il monitor. Se vuoi, scegline un'altra in **Seleziona sonda**, quindi fai clic su **Esegui test**. **Risultato del test del monitor** mostra se il server ha risposto, se è sincronizzato, il suo stratum e di quanto si discosta il suo orologio. Dice anche quale criterio soddisfa la risposta e cosa ne seguirebbe: lo stato, l'incidente o l'avviso, e chi viene avvisato.
 
 ### Rivedere i criteri
 
-**Criteri del monitor** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando il server non fornisce un'ora affidabile, online quando la fornisce. Modificali se necessario, quindi fai clic su **Avanti**.
+**Criteri** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando il server non fornisce un'ora affidabile, online quando la fornisce. Modificali se necessario, quindi fai clic su **Avanti**.
 
 ### Scegliere le sonde e creare
 
@@ -112,14 +112,14 @@ Con due o più filtri, **Condizione di corrispondenza** decide se devono corrisp
 
 Un nuovo monitor NTP parte con due criteri:
 
-- **Offline** — il server non risponde, non è sincronizzato o il suo orologio è a `1000` ms o più da quello della sonda. Il monitor viene segnato come **Offline** e viene creato un incidente chiamato "_nome del monitor_ is not serving good time". Si risolve da solo quando il server torna a fornire un'ora affidabile.
+- **Offline** — il server non risponde, non è sincronizzato o il suo orologio è a `1000` ms o più da quello della sonda. Il monitor viene segnato come **Offline** e viene creato un incidente chiamato "_nome del monitor_ non fornisce un'ora affidabile". Si risolve da solo quando il server torna a fornire un'ora affidabile.
 - **Online** — il server risponde, è sincronizzato e il suo orologio è entro `1000` ms da quello della sonda. Il monitor viene segnato come **Operativo**.
 
 I criteri vengono verificati dall'alto verso il basso, e il primo che corrisponde decide cosa succede. Un server che risponde con l'ora sbagliata viene trattato di proposito come non disponibile: ogni client che lo segue prenderebbe anche quell'ora.
 
 ### Valutare su un periodo di tempo
 
-**Valuta questo criterio su un periodo di tempo** è una casella di controllo sotto ogni filtro NTP. Attivala per giudicare una finestra di controlli passati invece dell'ultimo: scegli un'aggregazione in **Valuta** e una finestra, da 2 a 60 minuti, in **Per gli ultimi (in minuti)**. Solo i controlli a cui il server ha risposto hanno uno stratum, uno scostamento e una dispersione radice, quindi una finestra di silenzio non ha dati per quei filtri, e **Se nessun dato** decide cosa succede.
+**Valuta questo criterio su un periodo di tempo** è una casella di controllo sotto ogni filtro NTP. Attivala per giudicare una finestra di controlli passati invece dell'ultimo: scegli un'aggregazione in **Valuta** e una finestra, da 2 minuti a 24 ore, in **Nell'ultimo periodo di**. Solo i controlli a cui il server ha risposto hanno uno stratum, uno scostamento e una dispersione radice, quindi una finestra di silenzio non ha dati per quei filtri, e **Se nessun dato** decide cosa succede.
 
 ### Criteri di esempio
 
@@ -133,7 +133,7 @@ I criteri vengono verificati dall'alto verso il basso, e il primo che corrispond
 ## Risoluzione dei problemi
 
 :::details Il server funziona, ma il monitor dice che non ha risposto
-La richiesta o la risposta è andata persa lungo il percorso. Un firewall che consente TCP ma non UDP, una regola `restrict` di ntpd o `allow` di chrony che esclude l'indirizzo della sonda, o un server che ascolta solo su un'interfaccia interna producono tutti questo sintomo. **Network Path at Time of Failure** mostra fin dove è arrivato il percorso. Lascia passare la sonda, oppure controlla il server da una [sonda personalizzata](/docs/probe/custom-probe) all'interno della rete.
+La richiesta o la risposta è andata persa lungo il percorso. Un firewall che consente TCP ma non UDP, una regola `restrict` di ntpd o `allow` di chrony che esclude l'indirizzo della sonda, o un server che ascolta solo su un'interfaccia interna producono tutti questo sintomo. **Percorso di rete al momento dell'errore** mostra fin dove è arrivato il percorso. Lascia passare la sonda, oppure controlla il server da una [sonda personalizzata](/docs/probe/custom-probe) all'interno della rete.
 :::
 
 :::details Il monitor dice che il server ha rifiutato la richiesta

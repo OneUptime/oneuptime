@@ -25,7 +25,7 @@ As duas aceitam até 100 incidentes selecionados. O resultado informa quantos fo
 
 ## O que a adição faz
 
-- **Uma única entrada no feed do episódio** nomeia cada incidente adicionado: os 20 primeiros por número e título, depois quantos mais. Ela é publicada uma só vez no canal do Slack ou do Microsoft Teams do episódio, não uma vez por incidente. Um incidente privado é nomeado apenas pelo número.
+- **Uma única entrada no feed do episódio** nomeia cada incidente adicionado: os 20 primeiros por número e título, depois quantos mais. Ela é publicada uma só vez no canal do Slack ou do Microsoft Teams do episódio, não uma vez por incidente, e, para um episódio criado com eles, vem depois da mensagem de criação do episódio nesse canal. Um incidente privado é nomeado apenas pelo número.
 - **O feed de cada incidente** informa a qual episódio ele foi adicionado.
 - **A gravidade do episódio** sobe para a do incidente mais grave adicionado a um episódio existente e nunca desce. Um episódio novo começa com a gravidade que você escolher.
 - **Um episódio resolvido continua resolvido.** Adicionar a ele não o reabre, e adicionar nunca muda o estado de um incidente.
@@ -37,7 +37,7 @@ Em **Incidentes de membros**, **Remover** em uma linha, ou nas linhas selecionad
 
 ## Um só episódio por incidente
 
-Um incidente pode estar em vários episódios ao mesmo tempo. Para manter cada incidente em no máximo um episódio, ative **Um incidente só pode estar em um episódio** em **Incidentes → Configurações → Participação em episódios**. Para alertas, o interruptor é **Um alerta só pode estar em um episódio**, em **Alertas → Configurações → Participação em episódios**. Os dois ficam desativados até você ativá-los, e só Project Owners e Project Admins podem alterá-los.
+Um incidente pode estar em vários episódios ao mesmo tempo. Para manter cada incidente em no máximo um episódio, ative **Um incidente só pode estar em um episódio** em **Incidentes → Configurações → Participação em episódios**. Para alertas, o interruptor é **Um alerta só pode estar em um episódio**, em **Alertas → Configurações → Participação em episódios**. Os dois ficam desativados até você ativá-los, e só Proprietários do projeto e Administradores do projeto podem alterá-los.
 
 Enquanto ele está ativado, um incidente que está em um episódio não é adicionado a nenhum outro:
 
@@ -51,7 +51,7 @@ Ativá-lo não tira nenhum incidente de um episódio: um incidente que já está
 
 ## Quem pode adicionar
 
-Adicionar exige permissão para adicionar incidentes a um episódio, que os papéis Project Owner, Project Admin, Project Member, Incident Admin e Incident Member têm, assim como um papel personalizado com Create Incident Episode Member. Você só pode adicionar incidentes que consegue ver: um incidente privado só pode ser adicionado por seus proprietários e pelos proprietários e administradores do projeto. Adicionar a um novo episódio também exige permissão para criar um episódio. Quando você não pode usar uma ação, ela fica bloqueada, e a dica dela nomeia a permissão que falta.
+Adicionar exige permissão para adicionar incidentes a um episódio, que os papéis Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes e Membro de incidentes têm, assim como um papel personalizado com Create Incident Episode Member. Você só pode adicionar incidentes que consegue ver: um incidente privado só pode ser adicionado por seus proprietários e pelos Proprietários do projeto e Administradores do projeto. Adicionar a um novo episódio também exige permissão para criar um episódio. Quando você não pode usar uma ação, ela fica bloqueada, e a dica dela nomeia a permissão que falta.
 
 ## Com a API
 
@@ -85,3 +85,11 @@ A resposta nomeia cada incidente enviado, uma única vez: adicionado, já no epi
 Em um projeto que permite um incidente em um só episódio, um incidente que está em outro episódio volta em `notAdded`, com `Already in another episode. An incident can be in only one episode in this project.` como motivo.
 
 Para alertas, envie `alertEpisodeId` e `alertIds` para `/api/alert-episode-member/add-alerts`. Para criar um episódio com incidentes dentro, envie os IDs deles com a requisição que cria o episódio, `POST /api/incident-episode`, como `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; para um episódio de alertas, `POST /api/alert-episode` com `alertIdsToAdd`. Se algum deles não puder ser adicionado, nenhum episódio é criado.
+
+## Quem lidera um episódio de incidentes
+
+A **Visão geral** de um episódio de incidentes mostra no cabeçalho o seu **Comandante do incidente**, quem tem a função principal do seu projeto nas **Funções do episódio**, ao lado dos seus **Proprietários**. Enquanto ninguém tem essa função e o episódio está aberto, **Atribuir** abre logo abaixo uma lista das pessoas do seu projeto. Enquanto o episódio está aberto, o nome do comandante passa a função adiante: aponte para ele e **Clique para reatribuir** aparece embaixo; depois clique nele, ou pressione Enter sobre ele, e quem você escolher assume a função em um só passo, no episódio e em cada incidente dele. Passar uma função adiante exige permissão para alterar as funções do episódio: as funções **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de incidentes** e **Membro de incidentes**, ou **Edit Incident Episode Role Member** em uma função personalizada, quando a permissão dela alcança este episódio. Para qualquer outra pessoa, e em um episódio resolvido, o nome é só texto. Episódios de alertas não têm funções.
+
+## Registrar a causa raiz
+
+A página **Causa raiz** de um episódio é onde você registra por que ele aconteceu, uma só vez para todos os seus incidentes. Ao lado da causa raiz, ela traça as métricas por trás do episódio: as do seu primeiro incidente, o declarado mais cedo, como o cartão de telemetria da **Visão geral** do episódio as traça, em torno do início do episódio e com os momentos do próprio episódio marcados. Escolha outro intervalo, arraste sobre um gráfico para ampliar, ou mude e adicione métricas ali mesmo; o endereço da página guarda o que você mudou, então um link para ela abre os mesmos gráficos. Quando esse incidente não guardou nenhum instantâneo de uma verificação de métricas (um declarado à mão em um monitor de métricas, por exemplo), a página traça as métricas desse monitor como o monitor as lê agora, e avisa. Um episódio cujo primeiro incidente não tem métricas por trás mostra só a causa raiz.

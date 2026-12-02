@@ -16,6 +16,7 @@ import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners
 import User from "Common/Models/DatabaseModels/User";
 import UserElement from "../../Components/User/User";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ServerlessArchivedPage: FunctionComponent<
   PageComponentProps
@@ -109,6 +110,10 @@ const ServerlessArchivedPage: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: ServerlessFunction): string | undefined => {
+              return item.name;
+            },
             getElement: (item: ServerlessFunction): ReactElement => {
               const id: string = (item.functionIdentifier as string) || "";
               const name: string = (item.name as string) || "";
@@ -125,7 +130,7 @@ const ServerlessArchivedPage: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {name || "—"}
+                    {name || <TableEmptyValue />}
                   </AppLink>
                   {showId && (
                     <div className="text-xs text-gray-500 font-mono truncate">
@@ -193,7 +198,7 @@ const ServerlessArchivedPage: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: ServerlessFunction): ReactElement => {
               if (!item["archivedByUser"]) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return <UserElement user={item["archivedByUser"] as User} />;
             },

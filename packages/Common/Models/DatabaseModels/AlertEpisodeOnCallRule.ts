@@ -74,7 +74,7 @@ import {
   pluralName: "Alert Episode On-Call Rules",
   icon: IconProp.Call,
   tableDescription:
-    "Configure rules for automatically executing on-call duty policies when matching alert episodes are created",
+    "Configure rules for automatically executing on-call policies when matching alert episodes are created",
 })
 export default class AlertEpisodeOnCallRule extends OnCallRuleBaseModel {
   @ColumnAccessControl({
@@ -454,9 +454,9 @@ export default class AlertEpisodeOnCallRule extends OnCallRuleBaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policies",
+    title: "On-Call Policies",
     description:
-      "On-call duty policies to execute when an alert episode matches this rule.",
+      "On-call policies to execute when an alert episode matches this rule.",
   })
   @ManyToMany(
     () => {
@@ -547,50 +547,4 @@ export default class AlertEpisodeOnCallRule extends OnCallRuleBaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

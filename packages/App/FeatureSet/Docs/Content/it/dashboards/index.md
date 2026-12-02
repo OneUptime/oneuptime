@@ -1,6 +1,6 @@
 # Panoramica delle dashboard
 
-Una dashboard è una pagina di widget che disponi tu: grafici delle tue metriche, dei log e delle tracce, elenchi di incidenti, avvisi e monitor, i tuoi SLO e la tua infrastruttura, perfino dati di sistemi esterni a OneUptime. Creane una per lo schermo del turno di reperibilità, per il controllo mattutino di un team o come pagina per i tuoi clienti, e condividila con il tuo progetto o con chiunque abbia il link.
+Una dashboard è una pagina di widget che disponi tu: grafici delle tue metriche, dei log e delle tracce, elenchi di incidenti, avvisi e monitor, i tuoi SLO e la tua infrastruttura, perfino dati di sistemi esterni a OneUptime. Creane una per lo schermo del turno di reperibilità, per il controllo mattutino di un team o come pagina per i tuoi clienti, e condividila con il tuo progetto o con chiunque abbia il link. Per scegliere tra una dashboard, una dashboard pubblica e una pagina di stato, vedi [Quale usare?](/docs/introduction/which-one#dashboard-dashboard-pubblica-o-pagina-di-stato).
 
 :::cards
 - [Come funziona una dashboard](#come-funziona-una-dashboard): Da dove arrivano i suoi dati, e chi la vede.
@@ -59,12 +59,14 @@ Apri una dashboard, e il suo menu laterale ha queste pagine. Ogni sezione tranne
 | **Dashboard** | La dashboard stessa. Leggila, o modificala dal suo menu **⋯**. |
 | **Panoramica** | Il suo nome, la descrizione e le etichette. |
 | **Condivisione** | Chi può vederla, il suo link pubblico e una lista di IP consentiti in Altre impostazioni. |
-| **Proprietari** | Gli utenti e i team a cui appartiene. |
 | **Branding** | Titolo della pagina, descrizione, logo, tema e favicon della dashboard pubblica. |
 | **Domini personalizzati** | Ospitare la dashboard pubblica sul tuo dominio. |
+| **Utenti privati** | Le persone che possono accedere al link pubblico, quando solo chi accede può vederla. |
+| **Single Sign-On** | I provider SAML e OpenID Connect con cui accedono, e **Richiedi l'SSO per l'accesso**. |
 | **Impostazioni** | Duplicare, esportare o archiviare la dashboard. |
-| **Registri di audit** | Ogni modifica fatta alla dashboard, e chi l'ha fatta. |
-| **Elimina** | Eliminare la dashboard per sempre. |
+| **Proprietari** | Gli utenti e i team a cui appartiene. |
+| **Log di audit** | Ogni modifica fatta alla dashboard, e chi l'ha fatta. |
+| **Elimina dashboard** | Eliminare la dashboard per sempre. |
 
 ## Creare la tua prima dashboard
 
@@ -94,7 +96,7 @@ L'obiettivo: una pagina per il servizio di checkout, con la sua latenza, il tass
 - **I monitor e la telemetria** sono da dove arrivano i dati. Ogni metrica, log e traccia che invii può finire in un widget.
 - **Gli incidenti e gli avvisi** compaiono nei widget **Elenco incidenti** ed **Elenco avvisi**. Una dashboard si limita a mostrarli: ci lavori sulle loro pagine.
 - **Le pagine di stato** dicono ai tuoi clienti se il tuo servizio funziona. Le dashboard mostrano nel dettaglio come si comporta. Le due cose lavorano fianco a fianco.
-- **I workflow** agiscono su ciò che succede. Le dashboard sono dove lo leggi.
+- **I flussi di lavoro** agiscono su ciò che succede. Le dashboard sono dove lo leggi.
 
 ## Passaggi successivi
 
@@ -103,4 +105,5 @@ L'obiettivo: una pagina per il servizio di checkout, con la sua latenza, il tass
 - [Widget della dashboard](/docs/dashboards/widgets): Ogni widget, e quale scegliere.
 - [Variabili e filtri della dashboard](/docs/dashboards/variables): Una dashboard per ogni servizio, host o cliente.
 - [Condivisione e dashboard pubbliche](/docs/dashboards/sharing): Link pubblici, password, liste di IP consentiti e domini personalizzati.
+- [Importare da Grafana e Datadog](/docs/dashboards/import): Porta una dashboard, o le regole di avviso, che hai creato in Grafana o Datadog.
 :::

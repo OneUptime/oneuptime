@@ -11,7 +11,7 @@ OneUptime encuentra amenazas en datos que ya tiene - sus registros, las herramie
 
 ## Antes de empezar
 
-Configurar la seguridad requiere el rol Project Owner, Project Admin o Security Admin. Los roles Security Member y Security Viewer consultan lo que se encuentra; consulte [Roles](/docs/permissions/reference#roles).
+Configurar la seguridad requiere el rol Propietario del proyecto, Administrador del proyecto o Administrador de seguridad. Los roles Miembro de seguridad y Visor de seguridad consultan lo que se encuentra; consulte [Roles](/docs/permissions/reference#roles).
 
 ## Configurarlo
 
@@ -50,6 +50,8 @@ flowchart LR
 
 En la parte superior de **Vista general**, bajo lo que necesita a alguien, cada parte muestra sus cifras: los orígenes y sus eventos de las últimas 24 horas, las reglas activas, los casos abiertos y los playbooks que responden. Una parte sin configurar lo indica y abre la página donde configurarla.
 
+Debajo, **Vista general** nombra cada regla recomendada que su proyecto aún no tiene, con lo que detecta y **Activar**, que la añade como lo hace la Biblioteca de reglas. Una regla que pase a ser recomendada más adelante también aparece allí. En un proyecto que tenía activadas todas las demás reglas recomendadas, la actualización activó **Sensitive file served**, y **Vista general** lo indica durante un mes, con **Desactivar**.
+
 ## Encontrar eventos de seguridad en sus registros
 
 La tarjeta **Tus registros**, en la parte superior de **Conexiones**, no necesita ninguna instalación. Con **Encontrar eventos de seguridad en tus registros** activado, OneUptime lee cada minuto los registros nuevos del proyecto y convierte en eventos de seguridad las líneas que reconoce:
@@ -62,6 +64,7 @@ La tarjeta **Tus registros**, en la parte superior de **Conexiones**, no necesit
 | AWS CloudTrail | Inicios de sesión en la consola, cambios en sus cuentas de AWS y llamadas que AWS rechazó |
 | Registros de auditoría de Google Cloud | Cambios en sus proyectos de Google Cloud, llamadas que Google rechazó e inicios de sesión de Google Workspace compartidos con Google Cloud |
 | Registros de actividad de Azure y de Entra ID | Cambios en sus suscripciones de Azure, alertas de Defender for Cloud, e inicios de sesión y cambios de directorio de Microsoft Entra ID |
+| Registros de Azure Key Vault, Storage y SQL | Secretos de Key Vault leídos y cambiados, solicitudes de almacenamiento rechazadas, anónimas o que cambian datos con una SAS, e inicios de sesión, rechazos y cambios de permisos de Azure SQL |
 | Registro de auditoría de OpenStack | Inicios de sesión fallidos, concesiones de roles y cambios en Keystone, lo que el filtro de auditoría vio de cada API, grupos de seguridad abiertos al mundo e imágenes hechas públicas |
 | CEF | Amenazas, conexiones bloqueadas e inicios de sesión de firewalls, IDS, WAF y otros productos de seguridad que envían Common Event Format |
 | LEEF | Lo mismo de los productos que envían Log Event Extended Format, como hacen muchos para IBM QRadar |
@@ -69,9 +72,11 @@ La tarjeta **Tus registros**, en la parte superior de **Conexiones**, no necesit
 | Fortinet FortiGate | Hallazgos de IPS y antivirus, tráfico denegado, inicios de sesión de VPN y de administradores, y cambios de configuración del propio syslog de FortiGate |
 | Cisco ASA | Conexiones denegadas, hallazgos de detección de amenazas y de IPS, inicios de sesión de VPN y de administradores, y comandos de Cisco ASA y Firepower Threat Defense |
 | Registros de auditoría de Kubernetes | Cambios en el clúster, shells abiertos en pods, secretos leídos y solicitudes rechazadas |
-| Ataques web | Solicitudes del registro de acceso de un servidor web que intentan inyección SQL, recorrido de rutas o Log4Shell |
+| Ataques web | Solicitudes del registro de acceso de un servidor web que intentan inyección SQL, recorrido de rutas o Log4Shell, solicitudes de archivos sensibles como `/.env` o `/.git/config` que su sitio rechazó o no tiene, y un archivo con secretos que su sitio sirvió |
 
 Sus registros quedan como están. Solo las líneas que importan para la seguridad se convierten en eventos: nunca cada página que sirvió un servidor web ni cada lectura de una API.
+
+Un archivo con secretos que su sitio sirvió, como `/.env`, es una fuga, y la regla **Sensitive file served** de la Biblioteca de reglas abre un caso crítico sobre él. La página que una aplicación de una sola página devuelve para una ruta que no tiene nunca lo es. Consulte [Un archivo sensible que tu sitio sirvió](/docs/telemetry/security-events#un-archivo-sensible-que-tu-sitio-sirvió).
 
 Una amenaza que un producto de seguridad escribe en sus registros, como un hallazgo CEF o LEEF o un hallazgo de IPS de un FortiGate, abre un caso como lo hace la alerta de un producto conectado. **Abrir casos a partir de**, en **Tus registros**, indica a partir de qué gravedad: **Alta y superior** salvo que elija otra, o **Nunca**.
 
@@ -84,7 +89,7 @@ Si su equipo ya trabaja en un SIEM, OneUptime también envía allí lo que encue
 ## Solución de problemas
 
 :::details Turn on recommended aparece desactivado
-Su rol no puede añadir reglas de detección, playbooks ni el origen de registros. Pida ayuda a un Project Owner, un Project Admin o un Security Admin, o pídale que le asigne el rol Security Admin.
+Su rol no puede añadir reglas de detección, playbooks ni el origen de registros. Pida ayuda a un Propietario del proyecto, un Administrador del proyecto o un Administrador de seguridad, o pídale que le asigne el rol Administrador de seguridad.
 :::
 
 :::details Turn on recommended no pudo activarlo todo

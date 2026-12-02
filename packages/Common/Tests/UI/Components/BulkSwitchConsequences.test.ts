@@ -10,6 +10,7 @@ import {
   BulkSwitchConsequence,
   getBulkSwitchConsequence,
 } from "../../../UI/Components/BulkUpdate/BulkSwitchConsequences";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * Every bulk switch says what it does to the records it turns - "A disabled
@@ -38,24 +39,7 @@ const DASHBOARD_LOCALES: string = path.join(
   "Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 type ModelClass = { new (): BaseModel };
 
@@ -135,7 +119,9 @@ describe("BulkSwitchConsequences: the catalog", () => {
         "SecurityPlaybook.isEnabled:off",
         "LogPipeline.isEnabled:off",
         "TracePipeline.isEnabled:off",
+        "LogDropFilter.isEnabled:on",
         "LogDropFilter.isEnabled:off",
+        "TraceDropFilter.isEnabled:on",
         "TraceDropFilter.isEnabled:off",
         "MonitorProbe.isEnabled:off",
         "CloudBudget.isEnabled:off",
@@ -288,13 +274,54 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     expect(monitorService).toContain(
       "disableActiveMonitoring: false, // do not fetch if disabled is true.",
     );
-    expect(
-      readSource("App/FeatureSet/Telemetry/API/ProbeIngest/Monitor.ts"),
-    ).toContain("...MonitorService.getEnabledMonitorQuery(),");
+    /*
+     * The probes' claim hands out only monitor probes its one rule says may
+     * be probed (MonitorProbeService.getProbeableSql), and every pause flag
+     * is in it.
+     */
+    const monitorProbeService: string = readSource(
+      "Common/Server/Services/MonitorProbeService.ts",
+    );
+    expect(monitorProbeService).toContain(
+      '            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    );
+    expect(monitorProbeService).toContain(
+      '`m."disableActiveMonitoring" = false`,',
+    );
     expect(
       readSource("Common/Server/Utils/Monitor/MonitorResource.ts"),
     ).toContain(
       "throw new BadDataException(ExceptionMessages.MonitorDisabled);",
+    );
+  });
+
+  test("a monitor disabled resolves its open incidents and alerts set to auto-resolve: the update hook hands every monitor it turns off to MonitorTurnedOff, which keeps only those", () => {
+    const monitorService: string = readSource(
+      "Common/Server/Services/MonitorService.ts",
+    );
+
+    // The monitors the update turns off are found before it is saved...
+    expect(monitorService).toContain(
+      "} = await this.findMonitorIdsSwitched(updateBy);",
+    );
+    expect(monitorService).toContain(
+      "carryForward.monitorIdsTurnedOff = switched.monitorIdsTurnedOff;",
+    );
+    // ...and each one's incidents and alerts resolved after.
+    expect(monitorService).toContain(
+      "await MonitorTurnedOff.resolveWhatItWouldHaveResolved({",
+    );
+
+    const turnedOff: string = readSource(
+      "Common/Server/Utils/Monitor/MonitorTurnedOff.ts",
+    );
+
+    // Only what auto-resolve would have resolved: the monitor's own rule.
+    expect(turnedOff).toContain(
+      "return MonitorIncident.isAutoResolveConfiguredForIncident({",
+    );
+    expect(turnedOff).toContain(
+      "return MonitorAlert.isAutoResolveConfiguredForAlert({",
     );
   });
 
@@ -404,10 +431,31 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     },
   );
 
+  test.each([
+    [
+      "LogDropFilter",
+      "App/FeatureSet/Telemetry/Services/LogDropFilterService.ts",
+    ],
+    [
+      "TraceDropFilter",
+      "App/FeatureSet/Telemetry/Services/TraceDropFilterService.ts",
+    ],
+  ])(
+    "%s: an enabled filter drops what it matches within a minute - ingest reads the filters again every 60 seconds",
+    (_tableName: string, service: string) => {
+      expect(readSource(service)).toContain(
+        "const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds",
+      );
+    },
+  );
+
   test("a disabled probe stops checking the monitor: a probe fetches only the rows enabled for it", () => {
+    // The rows the claim's one statement takes (#10819).
     expect(
-      readSource("App/FeatureSet/Telemetry/API/ProbeIngest/Monitor.ts"),
-    ).toContain("probeId: probeId,\n    isEnabled: true,");
+      readSource("Common/Server/Services/MonitorProbeService.ts"),
+    ).toContain(
+      'WHERE mp."probeId" = $1\n            AND mp."isEnabled" = true\n            AND mp."nextPingAt" <= $2\n            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    );
   });
 
   test("an unsubscribed subscriber gets nothing more, and stays in the list for its Edit form", () => {

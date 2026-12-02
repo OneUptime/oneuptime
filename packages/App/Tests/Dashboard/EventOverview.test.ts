@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
+import { StateListType } from "Common/Utils/StateOrder";
 import Timezone from "Common/Types/Timezone";
 import { EventStateTimelineDate } from "../../FeatureSet/Dashboard/src/Utils/EventDuration";
 import {
@@ -361,16 +363,18 @@ describe("getTimeToStateText", () => {
   test("formats the time from the start to the state", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: START,
         reachedAt: minutesAfterStart(65),
         fallbackStateName: "acknowledged",
       }),
-    ).toBe("1 hour, 5 minutes");
+    ).toBe("1\u00A0hour, 5\u00A0minutes");
   });
 
   test("says less than a minute for an immediate response", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: START,
         reachedAt: new Date(START.getTime() + 20 * 1000),
         fallbackStateName: "acknowledged",
@@ -381,6 +385,7 @@ describe("getTimeToStateText", () => {
   test("never reports a gap for a state entry stamped before the start", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: START,
         reachedAt: minutesAfterStart(-90),
         fallbackStateName: "resolved",
@@ -388,19 +393,44 @@ describe("getTimeToStateText", () => {
     ).toBe("less than a minute");
   });
 
-  test("uses the project's own state name, lowercased, before the state is reached", () => {
+  /*
+   * A name the project gave its state is its own and reads as written
+   * (Common/Utils/DefaultRecordNames, #8064); only OneUptime's own names
+   * are cased for the middle of the sentence.
+   */
+  test("uses the project's own state name, as written, before the state is reached", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: START,
         stateName: "Mitigated",
         fallbackStateName: "resolved",
       }),
-    ).toBe("Not yet mitigated");
+    ).toBe("Not yet Mitigated");
+  });
+
+  test("a default name is OneUptime's word, cased for the middle of the sentence", () => {
+    expect(
+      getTimeToStateText({
+        stateList: StateListType.IncidentState,
+        startedAt: START,
+        stateName: "Acknowledged",
+        fallbackStateName: "Acknowledged",
+      }),
+    ).toBe("Not yet acknowledged");
+    expect(
+      getTimeToStateText({
+        stateList: StateListType.AlertState,
+        stateName: " Resolved ",
+        fallbackStateName: "Resolved",
+      }),
+    ).toBe("Not yet resolved");
   });
 
   test("falls back to the default name when the project has no such state", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: START,
         stateName: "   ",
         fallbackStateName: "acknowledged",
@@ -408,6 +438,7 @@ describe("getTimeToStateText", () => {
     ).toBe("Not yet acknowledged");
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         fallbackStateName: "resolved",
       }),
     ).toBe("Not yet resolved");
@@ -416,10 +447,11 @@ describe("getTimeToStateText", () => {
   test("shows a dash when the state was reached but there is no start to count from", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         reachedAt: START,
         fallbackStateName: "resolved",
       }),
-    ).toBe("-");
+    ).toBe(EMPTY_VALUE_MARK);
   });
 });
 
@@ -540,11 +572,12 @@ describe("the time to acknowledge after paging", () => {
   test("keeps the time from the start, and adds the time from the first page", () => {
     expect(
       getTimeToStateText({
+        stateList: StateListType.IncidentState,
         startedAt: pagedInTheMorning.startedAt,
         reachedAt: pagedInTheMorning.acknowledgedAt,
         fallbackStateName: "acknowledged",
       }),
-    ).toBe("10 hours, 4 minutes");
+    ).toBe("10\u00A0hours, 4\u00A0minutes");
 
     expect(
       getAcknowledgedAfterPagingText(
@@ -554,7 +587,7 @@ describe("the time to acknowledge after paging", () => {
         },
         ENGLISH,
       ),
-    ).toBe("4 minutes after paging");
+    ).toBe("4\u00A0minutes after paging");
   });
 
   test("says nothing for a record nobody was paged about", () => {
@@ -612,7 +645,7 @@ describe("the time to acknowledge after paging", () => {
         },
         ENGLISH,
       ),
-    ).toBe("1 hour after paging");
+    ).toBe("1\u00A0hour after paging");
   });
 
   test("says less than a minute for an answer within the minute, and an answer at the page itself", () => {
@@ -643,7 +676,7 @@ describe("the time to acknowledge after paging", () => {
         },
         ENGLISH,
       ),
-    ).toBe("1 day, 2 hours after paging");
+    ).toBe("1\u00A0day, 2\u00A0hours after paging");
     expect(
       getAcknowledgedAfterPagingText(
         {
@@ -652,7 +685,7 @@ describe("the time to acknowledge after paging", () => {
         },
         ENGLISH,
       ),
-    ).toBe("2 hours, 59 minutes after paging");
+    ).toBe("2\u00A0hours, 59\u00A0minutes after paging");
   });
 
   test("reads in the reader's language when the Dashboard words the sentence", () => {
@@ -664,7 +697,7 @@ describe("the time to acknowledge after paging", () => {
         },
         GERMAN,
       ),
-    ).toBe("4 Minuten nach der Alarmierung");
+    ).toBe("4\u00A0Minuten nach der Alarmierung");
     expect(
       getAcknowledgedAfterPagingText(
         {
@@ -689,7 +722,7 @@ describe("the time to acknowledge after paging", () => {
         },
         untranslated,
       ),
-    ).toBe("4 minutes after paging");
+    ).toBe("4\u00A0minutes after paging");
   });
 });
 
@@ -786,7 +819,7 @@ describe("how long impact had gone on when the record started", () => {
         },
         ENGLISH,
       ),
-    ).toBe("3 minutes after impact began");
+    ).toBe("3\u00A0minutes after impact began");
     expect(
       getImpactBeforeStartParts({
         impactStartedAt: minutesAfterStart(0),
@@ -804,7 +837,7 @@ describe("how long impact had gone on when the record started", () => {
         },
         ENGLISH,
       ),
-    ).toBe("1 day, 2 hours after impact began");
+    ).toBe("1\u00A0day, 2\u00A0hours after impact began");
   });
 
   test("says less than a minute for a declaration within the minute", () => {
@@ -862,7 +895,7 @@ describe("how long impact had gone on when the record started", () => {
         },
         german,
       ),
-    ).toBe("3 Minuten nach Beginn der Auswirkungen");
+    ).toBe("3\u00A0Minuten nach Beginn der Auswirkungen");
   });
 });
 
@@ -885,7 +918,7 @@ describe("the start tile's time", () => {
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ),
-    ).toBe(`Sep${NBSP}14, 06:01${NBSP}PM UTC`);
+    ).toBe(`Sep${NBSP}14, 6:01${NBSP}PM UTC`);
   });
 
   test("gives the tile the date and time, and the zone it draws smaller after them", () => {
@@ -899,7 +932,7 @@ describe("the start tile's time", () => {
         new Date("2026-09-14T18:01:00.000Z"),
         new Date("2026-09-14T18:20:00.000Z"),
       ),
-    ).toEqual({ dateTime: `Sep${NBSP}14, 06:01${NBSP}PM`, zone: "UTC" });
+    ).toEqual({ dateTime: `Sep${NBSP}14, 6:01${NBSP}PM`, zone: "UTC" });
   });
 
   test("adds the year for a record from another year", () => {
@@ -913,7 +946,7 @@ describe("the start tile's time", () => {
         new Date("2025-12-31T23:30:00.000Z"),
         new Date("2026-01-01T00:10:00.000Z"),
       ),
-    ).toBe(`Dec${NBSP}31${NBSP}2025, 11:30${NBSP}PM UTC`);
+    ).toBe(`Dec${NBSP}31,${NBSP}2025, 11:30${NBSP}PM UTC`);
   });
 
   test("follows a 24-hour clock and the reader's own time zone, daylight saving included", () => {
@@ -949,7 +982,7 @@ describe("the start tile's time", () => {
         new Date("2025-12-31T12:00:00.000Z"),
         new Date("2025-12-31T13:00:00.000Z"),
       ),
-    ).toBe(`Jan${NBSP}01, 01:00 NZDT`);
+    ).toBe(`Jan${NBSP}1, 01:00 NZDT`);
   });
 
   test("breaks after the date's comma and before the zone, never inside the date, the time or the zone", () => {
@@ -963,7 +996,7 @@ describe("the start tile's time", () => {
       new Date("2026-09-14T18:20:00.000Z"),
     );
 
-    expect(text.split(" ")).toEqual([`Sep${NBSP}14,`, `06:01${NBSP}PM`, "UTC"]);
+    expect(text.split(" ")).toEqual([`Sep${NBSP}14,`, `6:01${NBSP}PM`, "UTC"]);
     expect(NBSP).toBe(String.fromCharCode(0xa0));
   });
 

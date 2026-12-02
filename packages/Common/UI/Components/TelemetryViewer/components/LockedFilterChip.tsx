@@ -19,6 +19,8 @@ import {
   TelemetrySignal,
 } from "../../../../Utils/Telemetry/LockedFilterSearch";
 import {
+  composedValue,
+  ComposedValue,
   PluralTemplate,
   TemplateValues,
   translatableTerm,
@@ -28,6 +30,10 @@ import {
   translationKey,
 } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
+import { LABEL_WITH_COLON } from "../../../Utils/LabelWithColon";
+import DictionaryFilterSentence, {
+  formatDictionaryFilterSentence,
+} from "../../Dictionary/DictionaryFilterSentence";
 
 /*
  * The grey lock chip every telemetry explorer shows for a filter its host
@@ -51,8 +57,15 @@ import useTranslator from "../../../Utils/UseTranslator";
 
 export const COPIED_FEEDBACK_MS: number = 1500;
 
+/*
+ * Never wider than its row: a long value - an Azure resource's id on a
+ * phone - wraps inside the chip (LOCKED_FILTER_CHIP_VALUE_CLASS_NAME)
+ * rather than pushing the page sideways.
+ */
 export const LOCKED_FILTER_CHIP_CLASS_NAME: string =
-  "inline-flex items-center gap-1 rounded-md border border-gray-300 bg-gray-100 py-0.5 pl-2 pr-2 text-xs text-gray-700";
+  "inline-flex max-w-full items-center gap-1 rounded-md border border-gray-300 bg-gray-100 py-0.5 pl-2 pr-2 text-xs text-gray-700";
+
+export const LOCKED_FILTER_CHIP_VALUE_CLASS_NAME: string = "min-w-0 break-all";
 
 export const COPIED_SEARCH_SYNTAX_ANNOUNCEMENT: string = translationKey(
   "Copied search syntax",
@@ -84,6 +97,40 @@ const SCOPED_LOCKED_FILTER_LABEL: PluralTemplate = {
   one: "{{key}}: {{value}}, locked filter matching any of {{count}} value",
   other: "{{key}}: {{value}}, locked filter matching any of {{count}} values",
 };
+/*
+ * The same, for a chip that says its filter as one sentence: an attribute
+ * filter that holds an operator ("http.route matches /api/*", #8309).
+ */
+const LOCKED_FILTER_SENTENCE_LABEL: string = translationKey(
+  "{{filter}}, locked filter",
+);
+const LOCKED_FILTER_SENTENCE_LABEL_WITH_COPY_HINT: string = translationKey(
+  "{{filter}}, locked filter. Press Enter to copy its search syntax.",
+);
+const APPLIED_FILTER_SENTENCE_TITLE: string = translationKey(
+  "{{filter}} (applied filter)",
+);
+
+/*
+ * A chip's filter as one sentence, in the language of the sentence it goes
+ * into: its key as the chip names it, its value as stored.
+ */
+export const getLockedFilterSentence: (
+  displayKey: string,
+  filterValue: unknown,
+) => ComposedValue = (
+  displayKey: string,
+  filterValue: unknown,
+): ComposedValue => {
+  return composedValue((sentence: Translator): string => {
+    return formatDictionaryFilterSentence({
+      attributeKey: sentence.translateText(displayKey) || displayKey,
+      value: filterValue,
+      translator: sentence,
+    });
+  });
+};
+
 const SCOPED_LOCKED_FILTER_LABEL_WITH_COPY_HINT: PluralTemplate = {
   one: "{{key}}: {{value}}, locked filter matching any of {{count}} value. Press Enter to copy its search syntax.",
   other:
@@ -163,6 +210,10 @@ type GetLockedFilterChipAriaLabelFunction = (
   displayValue: string,
   hasSearchToken?: boolean | undefined,
   scopeValueCount?: number | undefined,
+  // An attribute filter's stored value: the name says it as one sentence.
+  filterValue?: unknown,
+  // The reader's, as the chip reads it; the Dashboard's own without one.
+  translator?: Translator | undefined,
 ) => string;
 
 /**
@@ -177,7 +228,25 @@ export const getLockedFilterChipAriaLabel: GetLockedFilterChipAriaLabelFunction 
     displayValue: string,
     hasSearchToken?: boolean | undefined,
     scopeValueCount?: number | undefined,
+    filterValue?: unknown,
+    translator?: Translator | undefined,
   ): string => {
+    if (
+      filterValue !== undefined &&
+      !(scopeValueCount && scopeValueCount > 0)
+    ) {
+      const template: string = hasSearchToken
+        ? LOCKED_FILTER_SENTENCE_LABEL_WITH_COPY_HINT
+        : LOCKED_FILTER_SENTENCE_LABEL;
+      const values: TemplateValues = {
+        filter: getLockedFilterSentence(displayKey, filterValue),
+      };
+
+      return translator
+        ? translator.translateTemplate(template, values)
+        : translateTemplate(template, values);
+    }
+
     const values: TemplateValues = {
       key: translatableTerm(displayKey),
       value: displayValue,
@@ -345,7 +414,7 @@ const SearchSyntaxRow: FunctionComponent<SearchSyntaxRowProps> = (
           <span>{translator.translateText(copyButtonText(feedback))}</span>
         </button>
       </div>
-      <p className="text-[11px] text-gray-400">
+      <p className="text-xs text-gray-500">
         {explorerLabel
           ? translator.translateTemplate(
               "Paste into the {{explorer}} explorer search bar.",
@@ -376,7 +445,7 @@ const ScopeMatchesSection: FunctionComponent<ScopeMatchesSectionProps> = (
   return (
     <div className="space-y-2" data-testid="locked-filter-scope">
       <p
-        className="text-[11px] text-gray-600"
+        className="text-xs text-gray-600"
         data-testid="locked-filter-scope-summary"
       >
         {translator.translateText(props.summary || DEFAULT_SCOPE_SUMMARY)}
@@ -390,18 +459,18 @@ const ScopeMatchesSection: FunctionComponent<ScopeMatchesSectionProps> = (
               data-testid="locked-filter-scope-match"
             >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+                <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">
                   {translator.translateText(match.label)}
                 </span>
                 <span
-                  className="text-[10px] tabular-nums text-gray-400"
+                  className="text-xs tabular-nums text-gray-500"
                   data-testid="locked-filter-scope-match-count"
                 >
                   {match.values.length}
                 </span>
               </div>
               {match.description ? (
-                <p className="text-[11px] text-gray-400">
+                <p className="text-xs text-gray-500">
                   {translator.translateText(match.description)}
                 </p>
               ) : (
@@ -458,7 +527,7 @@ export const LockedFilterTooltipContent: FunctionComponent<
         />
         {detail.searchToken ? (
           <div className="space-y-1 border-t border-gray-100 pt-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+            <div className="text-xs font-semibold uppercase tracking-wider text-gray-500">
               {translator.translateText("Search syntax")}
             </div>
             <SearchSyntaxRow
@@ -478,7 +547,7 @@ export const LockedFilterTooltipContent: FunctionComponent<
       className="w-80 max-w-full space-y-1 p-1 text-left text-xs"
       data-testid="locked-filter-tooltip"
     >
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+      <div className="text-xs font-semibold uppercase tracking-wider text-gray-500">
         {translator.translateText("Search syntax")}
       </div>
       {detail.searchToken ? (
@@ -487,7 +556,7 @@ export const LockedFilterTooltipContent: FunctionComponent<
           signal={props.signal}
         />
       ) : (
-        <p className="text-[11px] text-gray-400">
+        <p className="text-xs text-gray-500">
           {translator.translateText(
             detail.searchTokenUnavailableReason || NO_SEARCH_SYNTAX_REASON,
           )}
@@ -509,6 +578,12 @@ export interface LockedFilterChipProps {
    * operable by neither.
    */
   trailing?: ReactNode;
+  /*
+   * An attribute filter's stored value, when it holds an operator: the chip
+   * says the filter as one sentence in the reader's language, in place of
+   * "key: value" (ActiveFilter.filterValue, #8309).
+   */
+  filterValue?: unknown;
 }
 
 interface LockedFilterChipBodyProps {
@@ -522,6 +597,8 @@ interface LockedFilterChipBodyProps {
    * value says there is more behind it — the list of what it matches.
    */
   hasScopeMatches?: boolean | undefined;
+  // An attribute filter's stored value: the chip says it as one sentence.
+  filterValue?: unknown;
 }
 
 const LockedFilterChipBody: FunctionComponent<LockedFilterChipBodyProps> = (
@@ -547,10 +624,40 @@ const LockedFilterChipBody: FunctionComponent<LockedFilterChipBodyProps> = (
               : "text-gray-400"
         }`}
       />
-      <span className="font-medium text-gray-500">
-        {translator.translateText(props.displayKey)}:
-      </span>
-      <span>{props.displayValue}</span>
+      {props.filterValue !== undefined ? (
+        /*
+         * A filter that holds an operator, as one sentence in the reader's
+         * language: "http.route stimmt überein /api/*", its key and value as
+         * written, its words where the language puts them (#8309).
+         */
+        <span
+          className={LOCKED_FILTER_CHIP_VALUE_CLASS_NAME}
+          data-testid="locked-filter-chip-value"
+        >
+          <DictionaryFilterSentence
+            attributeKey={
+              translator.translateText(props.displayKey) || props.displayKey
+            }
+            value={props.filterValue}
+            keyClassName="font-medium text-gray-500"
+            dataTestId="locked-filter-chip-sentence"
+          />
+        </span>
+      ) : (
+        <>
+          <span className="shrink-0 font-medium text-gray-500">
+            {translator.translateTemplate(LABEL_WITH_COLON, {
+              label: translatableTerm(props.displayKey),
+            })}
+          </span>
+          <span
+            className={LOCKED_FILTER_CHIP_VALUE_CLASS_NAME}
+            data-testid="locked-filter-chip-value"
+          >
+            {props.displayValue}
+          </span>
+        </>
+      )}
       {props.hasScopeMatches ? (
         <span
           className="inline-flex items-center"
@@ -575,6 +682,7 @@ interface DetailedLockedFilterChipProps {
   lockedDetail: LockedFilterDetail;
   signal?: TelemetrySignal | undefined;
   trailing?: ReactNode;
+  filterValue?: unknown;
 }
 
 /*
@@ -601,12 +709,14 @@ const DetailedLockedFilterChip: FunctionComponent<
   const control: ReactElement = (
     <button
       type="button"
-      className="inline-flex cursor-help items-center gap-1 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      className="inline-flex min-w-0 max-w-full cursor-help items-center gap-1 rounded text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
       aria-label={getLockedFilterChipAriaLabel(
         props.displayKey,
         props.displayValue,
         Boolean(searchToken),
         scopeValueCount,
+        props.filterValue,
+        translator,
       )}
       onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
         /*
@@ -628,6 +738,7 @@ const DetailedLockedFilterChip: FunctionComponent<
         copied={feedback.copied}
         failed={feedback.failed}
         hasScopeMatches={scopeValueCount > 0}
+        filterValue={scopeValueCount > 0 ? undefined : props.filterValue}
       />
     </button>
   );
@@ -669,13 +780,22 @@ const LockedFilterChip: FunctionComponent<LockedFilterChipProps> = (
     return (
       <span
         className={LOCKED_FILTER_CHIP_CLASS_NAME}
-        title={translator.translateTemplate(
-          "{{key}}: {{value}} (applied filter)",
-          {
-            key: translatableTerm(props.displayKey),
-            value: props.displayValue,
-          },
-        )}
+        title={
+          props.filterValue !== undefined
+            ? translator.translateTemplate(APPLIED_FILTER_SENTENCE_TITLE, {
+                filter: getLockedFilterSentence(
+                  props.displayKey,
+                  props.filterValue,
+                ),
+              })
+            : translator.translateTemplate(
+                "{{key}}: {{value}} (applied filter)",
+                {
+                  key: translatableTerm(props.displayKey),
+                  value: props.displayValue,
+                },
+              )
+        }
         data-testid="locked-filter-chip"
       >
         <LockedFilterChipBody
@@ -683,6 +803,7 @@ const LockedFilterChip: FunctionComponent<LockedFilterChipProps> = (
           displayValue={props.displayValue}
           copied={false}
           failed={false}
+          filterValue={props.filterValue}
         />
         {props.trailing}
       </span>
@@ -696,6 +817,7 @@ const LockedFilterChip: FunctionComponent<LockedFilterChipProps> = (
       lockedDetail={props.lockedDetail}
       signal={props.signal}
       trailing={props.trailing}
+      filterValue={props.filterValue}
     />
   );
 };

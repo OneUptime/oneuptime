@@ -133,8 +133,8 @@ export default function useOpenStackDomainFilter(data: {
         </span>
         <div className="w-48 text-left">
           <Dropdown
-            ariaLabel={translator.translateText("Domain")}
-            placeholder={translator.translateText("Any domain")}
+            ariaLabel="Domain"
+            placeholder="Any domain"
             options={options}
             value={options.find((option: DropdownOption): boolean => {
               return option.value === domainId;

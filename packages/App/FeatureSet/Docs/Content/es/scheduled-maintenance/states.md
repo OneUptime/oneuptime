@@ -1,6 +1,6 @@
 # Estados del mantenimiento
 
-Cada evento de mantenimiento programado está en un **estado**: en qué punto está el trabajo, de planificado a aprobado. Los estados deciden qué hace OneUptime con el evento: cuándo dejan de comprobarse sus monitores, qué muestran tus páginas de estado, cuándo paran sus recordatorios. Esta página cubre los cuatro estados con los que empieza cada proyecto, qué mueve un evento entre ellos y cómo añadir pasos propios.
+Cada evento de mantenimiento está en un **estado**: en qué punto está el trabajo, de planificado a aprobado. Los estados deciden qué hace OneUptime con el evento: cuándo dejan de comprobarse sus monitores, qué muestran tus páginas de estado, cuándo paran sus recordatorios. Esta página cubre los cuatro estados con los que empieza cada proyecto, qué mueve un evento entre ellos y cómo añadir pasos propios.
 
 :::cards
 - [Los estados iniciales](#los-estados-iniciales): Programado, En curso, Finalizado y Completado.
@@ -37,7 +37,7 @@ flowchart TB
 El modelo `ScheduledMaintenanceState` tiene `name`, `description`, `color` y `order`, más cuatro indicadores: `isScheduledState`, `isOngoingState`, `isEndedState` y `isResolvedState`. OneUptime lee los indicadores y el orden, nunca el nombre, así que puedes cambiar el nombre de **Completado** a «Aprobado» sin que nada se rompa.
 
 > [!TIP]
-> La lista está en **Mantenimiento programado → Ajustes → Estado del evento**. **Ajustes** empieza plegado en el menú lateral: despliégalo primero.
+> La lista está en **Mantenimiento programado → Ajustes → Estado del mantenimiento**. **Ajustes** empieza plegado en el menú lateral: despliégalo primero.
 
 ## Los estados iniciales
 
@@ -72,9 +72,9 @@ Los botones de la cabecera llevan el nombre de tus estados. Mientras el evento e
 
 Un evento empieza cuando pasa de un estado en el que espera a **En curso**, o directamente a un estado propio situado entre **En curso** y **Finalizado**. Entonces:
 
-- **Sus monitores dejan de comprobarse** y pasan a su **Cambiar el estado del monitor a**, si tiene uno. Un monitor que añades al evento mientras está en marcha también cambia.
+- **Sus monitores dejan de comprobarse** y pasan a su **Cambiar el estado del monitor a**, si tiene uno, salvo que un incidente declarado a mano u otro evento retenga a uno de ellos en un estado más grave. Un monitor que añades al evento mientras está en marcha también cambia. Si no tiene ninguno, conservan su estado, y su tiempo de actividad, sus páginas de estado y sus SLO excluyen ese tiempo hasta que termina el evento.
 - **Sus páginas de estado lo muestran en curso**, y se avisa a sus suscriptores: a su hora si **Cuando empieza el evento** está activado, y a mano según indique **Notificar a suscriptores de la página de estado** en el diálogo.
-- **Se avisa a sus propietarios**, si activaron la notificación de cambio de estado, y el evento aparece en **Eventos en curso**.
+- **Se avisa a sus propietarios**, si activaron la notificación de cambio de estado, y el evento aparece en **Eventos de mantenimiento en curso**.
 
 Un evento termina cuando pasa de un estado en el que está en curso a **Finalizado**, **Completado** o un estado propio situado después de **Finalizado**. Entonces sus monitores se vuelven a comprobar y regresan a «operativo», salvo que otro evento en curso todavía los retenga, y se avisa a sus suscriptores del mismo modo: a su hora si **Cuando termina el evento** está activado, y a mano según indique el diálogo.
 
@@ -106,7 +106,7 @@ Un estado que añades es un paso por el que pasa tu equipo y que los cuatro inic
 :::steps
 ### Abrir la lista de estados
 
-Ve a **Mantenimiento programado → Ajustes → Estado del evento**. La tarjeta **Estados de mantenimiento programado** lista tus estados en su orden. Cada fila muestra su color y su nombre, qué cuenta como un evento que está en él (columna **Cuenta como**) y su descripción.
+Ve a **Mantenimiento programado → Ajustes → Estado del mantenimiento**. La tarjeta **Estados de mantenimiento programado** lista tus estados en su orden. Cada fila muestra su color y su nombre, qué cuenta como un evento que está en él (columna **Cuenta como**) y su descripción.
 
 ### Crear el estado
 

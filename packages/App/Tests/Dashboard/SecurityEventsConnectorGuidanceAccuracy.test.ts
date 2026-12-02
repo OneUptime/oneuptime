@@ -1736,10 +1736,34 @@ describe("Full-error guidance matches retention, redaction and copy controls", (
     expect(clientSource).not.toMatch(DIAGNOSTIC_SLICE_PATTERN);
 
     for (const template of clientHttpErrorTemplates) {
+      /*
+       * #9983: a token exchange Google refused in its JSON is said as every
+       * Google sign-in says it - its code, its words and what to do - and
+       * anything else is kept whole and redacted, as every other template.
+       */
+      if (template.startsWith("Google token exchange failed (HTTP ")) {
+        expect(template).toContain(
+          "${GoogleSecOpsClient.describeTokenExchangeFailure(",
+        );
+        continue;
+      }
+
       expect(template).toContain(
         "${GoogleSecOpsClient.redactErrorBody(responseText)}",
       );
     }
+
+    const describer: string = sliceBetween(
+      clientSource,
+      "public static describeTokenExchangeFailure(",
+      "private static isGoogleErrorAnswer(",
+    );
+
+    expect(describer).toContain(
+      "return GoogleSecOpsClient.redactErrorBody(data.body);",
+    );
+    expect(describer).toContain("redactLogString(");
+    expect(describer).toContain("secrets: data.secrets");
   });
 
   test("streamed Google errors retain their structured details", () => {
@@ -1772,7 +1796,9 @@ describe("Full-error guidance matches retention, redaction and copy controls", (
     expect(connectionsTableSource).toContain('title: "View Error"');
     expect(connectionsTableSource).not.toContain("View Full Error");
     expect(connectionsTableSource).toContain('label="Copy Error"');
-    expect(connectionsTableSource).toContain('aria-label="Full error message"');
+    expect(connectionsTableSource).toContain(
+      'aria-label={translator.translateText("Full error message")}',
+    );
   });
 
   for (const guidance of guidanceTexts) {
@@ -1973,7 +1999,23 @@ describe('"Never" really means no poll has finished', () => {
       "if (error instanceof RecordedConnectionPollFailure)",
     );
     expect(recordedFailureGuard).toContain("continue;");
-    expect(countOccurrences(pollAllDueConnectionsBody, "continue;")).toBe(2);
+
+    /*
+     * Every other skip comes before the attempt: a product that sends its
+     * alerts (CrowdSec, #11158) is never polled, and a connection not due
+     * yet waits for its turn.
+     */
+    const beforeTheAttempt: string = pollAllDueConnectionsBody.slice(
+      0,
+      pollAllDueConnectionsBody.indexOf("try {"),
+    );
+    expect(beforeTheAttempt).toContain(
+      "if (areSecurityEventConnectorAlertsPushed(connection.provider)) {",
+    );
+    expect(countOccurrences(pollAllDueConnectionsBody, "continue;")).toBe(
+      countOccurrences(beforeTheAttempt, "continue;") +
+        countOccurrences(recordedFailureGuard, "continue;"),
+    );
     expect(
       pollConnectionBody.indexOf("throw new RecordedConnectionPollFailure("),
     ).toBeGreaterThan(
@@ -2262,6 +2304,17 @@ describe("Test connection guidance names the checks that ship, in order", () => 
     "Scheduled polling",
   ];
 
+  /*
+   * Checks the platform health module reports only for a product that
+   * sends its alerts (CrowdSec, #11158), in place of Scheduled polling: a
+   * Google SecOps connection is polled and never reports them, so its page
+   * does not name them, and the product's own guide does.
+   */
+  const PUSHED_PRODUCT_CHECK_NAMES: Record<string, string> = {
+    "Alerts received":
+      "App/FeatureSet/Docs/Content/en/integrations/crowdsec.md",
+  };
+
   const docsTestSection: string = sliceBetween(
     docsSource,
     "\n## Test connection",
@@ -2303,10 +2356,23 @@ describe("Test connection guidance names the checks that ship, in order", () => 
     expect(literalNames.length).toBeGreaterThan(0);
 
     for (const name of new Set(literalNames)) {
+      const guide: string | undefined = PUSHED_PRODUCT_CHECK_NAMES[name];
+
       expect({
         name,
-        documented: DOCUMENTED_CHECK_NAMES.includes(name),
+        documented: guide
+          ? readRepoFile(guide).includes(`| **${name}** |`) &&
+            !DOCUMENTED_CHECK_NAMES.includes(name)
+          : DOCUMENTED_CHECK_NAMES.includes(name),
       }).toEqual({ name, documented: true });
+    }
+
+    // The pushed products' checks are reported, so the map cannot outlive them.
+    for (const name of Object.keys(PUSHED_PRODUCT_CHECK_NAMES)) {
+      expect({ name, reported: literalNames.includes(name) }).toEqual({
+        name,
+        reported: true,
+      });
     }
   });
 

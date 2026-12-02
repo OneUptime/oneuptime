@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import IncidentElement from "../../../Components/Incident/Incident";
@@ -40,6 +41,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pill from "Common/UI/Components/Pill/Pill";
 import Card from "Common/UI/Components/Card/Card";
 import {
@@ -65,8 +67,11 @@ import {
   UnattendedTriggerText,
   getUnattendedTriggerText,
 } from "../../../Components/Runbook/Triggers/RunbookExecutionTrigger";
+import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import {
   RUNBOOK_ADD_STEPS_BUTTON_TEST_ID,
+  RUNBOOK_EXECUTIONS_TABLE_ID,
+  RUNBOOK_FAILED_RUNS_LINK_TEST_ID,
   RUNBOOK_LAST_RUN_LINK_TEST_ID,
   RUNBOOK_LAST_RUN_TILE_TEST_ID,
   RUNBOOK_NO_STEPS_TEST_ID,
@@ -83,8 +88,16 @@ import RunbookTriggersSummaryElement, {
   RUNBOOK_TRIGGERS_SUMMARY_SELECT,
   RunbookTriggersSummaryCopy,
 } from "../../../Components/Runbook/Triggers/RunbookTriggersSummary";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import Link from "Common/UI/Components/Link/Link";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * The Activity card's tiles. Last Run and Total Runs are the Overview's way
@@ -125,7 +138,7 @@ function statusPill(status: RunbookExecutionStatus | undefined): ReactElement {
     case RunbookExecutionStatus.Scheduled:
       return <Pill text="Scheduled" color={Gray500} isMinimal={true} />;
     default:
-      return <Pill text="—" color={Gray500} isMinimal={true} />;
+      return <TableEmptyValue />;
   }
 }
 
@@ -178,7 +191,9 @@ function triggerSourceElement(
               { modelId: new ObjectID(sm._id as string) },
             )}
           >
-            <span>{sm.title || translateText("View")}</span>
+            <span>
+              {getValueOrQuietDash(sm.title || translateText("View"))}
+            </span>
           </AppLink>
         </span>
       );
@@ -186,7 +201,7 @@ function triggerSourceElement(
     return (
       <span className="text-sm text-gray-700">
         {translateTemplate("Maintenance: {{title}}", {
-          title: sm.title || "—",
+          title: sm.title || EMPTY_VALUE_MARK,
         })}
       </span>
     );
@@ -410,6 +425,14 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
     RouteMap[PageMap.RUNBOOK_VIEW_EXECUTIONS] as Route,
     { modelId },
   );
+  // The runs "N failed" counts: the Executions, its Status filter on Failed.
+  const failedRunsRoute: Route = new Route(
+    executionsRoute.toString(),
+  ).addQueryParams(
+    TableFilterUrlState.getLinkQueryParams(RUNBOOK_EXECUTIONS_TABLE_ID, {
+      filter: { status: RunbookExecutionStatus.Failed },
+    }),
+  );
 
   return (
     <Fragment>
@@ -504,7 +527,13 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     <Pill text="Enabled" color={Green500} isMinimal={true} />
                   );
                 }
-                return <Pill text="Disabled" color={Red500} isMinimal={true} />;
+                return (
+                  <Pill
+                    text="Disabled"
+                    tone={PillTone.Paused}
+                    isMinimal={true}
+                  />
+                );
               },
             },
             {
@@ -550,13 +579,9 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title={RunbookOverviewCopy.noStepsTitle}
               description={RunbookOverviewCopy.noStepsDescription}
               icon={IconProp.List}
-              paddingClassName="py-8"
+              size={EmptyStateSize.Inline}
               footer={
-                /*
-                 * Button keeps a dialog footer's left margin (md:ml-3), which
-                 * would push it off the centre here, so its wrapper clears it.
-                 */
-                <div className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+                <div>
                   <Button
                     title={RunbookOverviewCopy.addStepsButton}
                     icon={IconProp.Add}
@@ -620,7 +645,7 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 )}
               </div>
               {!stats.isLoaded ? (
-                <div className="text-sm text-gray-400">
+                <div className="text-sm text-gray-500">
                   {translator.translateText("Loading…")}
                 </div>
               ) : lastExec ? (
@@ -629,7 +654,11 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     {statusPill(lastExec.status as RunbookExecutionStatus)}
                   </div>
                   <div className="text-sm text-gray-700">
-                    {lastStartedAt ? OneUptimeDate.fromNow(lastStartedAt) : "—"}
+                    {lastStartedAt ? (
+                      OneUptimeDate.fromNow(lastStartedAt)
+                    ) : (
+                      <EmptyValue />
+                    )}
                   </div>
                   <div className="text-xs text-gray-500">
                     {lastStartedAt
@@ -681,7 +710,7 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 </Link>
               </div>
               <div className="text-3xl font-semibold text-gray-900">
-                {stats.isLoaded ? stats.totalRuns : "—"}
+                {stats.isLoaded ? stats.totalRuns : <EmptyFigure />}
               </div>
               <div className="text-xs text-gray-500 mt-1">
                 {translator.translateText("All executions on record")}
@@ -700,7 +729,7 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 <div className="flex items-center gap-1">
                   <span className="inline-block w-2 h-2 rounded-full bg-green-500"></span>
                   <span className="font-semibold text-gray-900">
-                    {stats.isLoaded ? stats.successRuns : "—"}
+                    {stats.isLoaded ? stats.successRuns : <EmptyValue />}
                   </span>
                   <span className="text-gray-500">
                     {translator.translateText("completed")}
@@ -708,12 +737,36 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="inline-block w-2 h-2 rounded-full bg-red-500"></span>
-                  <span className="font-semibold text-gray-900">
-                    {stats.isLoaded ? stats.failedRuns : "—"}
-                  </span>
-                  <span className="text-gray-500">
-                    {translator.translateText("failed")}
-                  </span>
+                  {/*
+                   * "2 failed" opens those two runs (#9597): the
+                   * Executions, filtered to Failed.
+                   */}
+                  {stats.isLoaded && stats.failedRuns > 0 ? (
+                    <Link
+                      to={failedRunsRoute}
+                      dataTestId={RUNBOOK_FAILED_RUNS_LINK_TEST_ID}
+                      /*
+                       * A link of its own words, not stretched over the
+                       * tile: the completed count beside it opens nothing.
+                       */
+                      className="rounded font-medium text-red-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    >
+                      {/* One sentence, its count in the reader's digits. */}
+                      {translator.translatePlural(
+                        { one: "{{count}} failed", other: "{{count}} failed" },
+                        stats.failedRuns,
+                      )}
+                    </Link>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-gray-900">
+                        {stats.isLoaded ? stats.failedRuns : <EmptyValue />}
+                      </span>
+                      <span className="text-gray-500">
+                        {translator.translateText("failed")}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="text-xs text-gray-500 mt-2">
@@ -728,6 +781,8 @@ const Overview: FunctionComponent<PageComponentProps> = (): ReactElement => {
         <ConfirmModal
           title="Could not start runbook"
           description={error}
+          // Its title says what failed: the explanation does not again (#7680).
+          titleSaysWhatFailed={true}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {

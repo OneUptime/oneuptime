@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import LoginScreen from "./LoginScreen";
 import type { LoginResponse } from "../../api/auth";
+import { UNREACHABLE_SENTENCE } from "../../utils/error";
 import type { MockedFunction } from "jest-mock";
 
 /*
@@ -86,8 +87,33 @@ jest.mock("@react-navigation/native", () => {
 
 jest.mock("../../storage/serverUrl", () => {
   return {
+    DEFAULT_SERVER_URL: "https://oneuptime.com",
     getServerUrl: async (): Promise<string> => {
       return "https://oneuptime.com";
+    },
+    isDefaultCloudServerUrl: (url: string): boolean => {
+      return (
+        url.trim().replace(/\/+$/, "").toLowerCase() === "https://oneuptime.com"
+      );
+    },
+    subscribeServerUrlChange: (): (() => void) => {
+      return (): void => {};
+    },
+  };
+});
+
+jest.mock("../../api/sso", () => {
+  return {
+    fetchServerSignInMethods: async (): Promise<{
+      isGoogleSignInEnabled: boolean;
+      isMicrosoftSignInEnabled: boolean;
+      isSsoRequired: boolean;
+    }> => {
+      return {
+        isGoogleSignInEnabled: false,
+        isMicrosoftSignInEnabled: false,
+        isSsoRequired: false,
+      };
     },
   };
 });
@@ -194,11 +220,11 @@ async function renderScreen(): Promise<void> {
   await render(<LoginScreen />);
 
   /*
-   * The server URL is read from storage in an effect, so it is the cheapest
-   * proof that the first asynchronous paint has landed. Skipping this wait
+   * The server URL is read from storage in an effect; for OneUptime Cloud the
+   * self-hosted switch link appears once that read settles. Skipping this wait
    * makes every test in the file race the effect.
    */
-  await screen.findByText("https://oneuptime.com");
+  await screen.findByTestId("self-hosted-change-server");
 }
 
 /** Types both credentials and presses Sign In. */
@@ -394,7 +420,8 @@ describe("A password step the server refuses", () => {
     /*
      * A rejection with no response at all is the offline case. Reporting it as
      * a credential problem sends an on-call engineer hunting for a password
-     * that was never the issue.
+     * that was never the issue. The app's sentence for it names the
+     * connection and the server URL instead.
      */
     mockLogin.mockRejectedValue({
       isAxiosError: true,
@@ -404,7 +431,7 @@ describe("A password step the server refuses", () => {
     await renderScreen();
     await signIn();
 
-    expect(await screen.findByText(/network error/i)).toBeTruthy();
+    expect(await screen.findByText(UNREACHABLE_SENTENCE)).toBeTruthy();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 });

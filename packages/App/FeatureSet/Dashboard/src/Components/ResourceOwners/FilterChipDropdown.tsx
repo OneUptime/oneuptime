@@ -12,9 +12,9 @@ import {
   FilterChipDropdownOption,
   FilterOperator,
   FILTER_OPERATOR_LABELS,
+  getFilterChipOptionLabel,
 } from "./FilterChipDropdownTypes";
 import {
-  FILTER_CHIP_OPERATOR_SELECT_CLASSES,
   FILTER_CHIP_PLACE_CLASSES,
   FILTER_CHIP_POPOVER_CLASSES,
   FILTER_CHIP_TEXT_CLASSES,
@@ -24,6 +24,7 @@ import { COULD_NOT_LOAD_THIS_LIST } from "Common/UI/Components/Table/EmptyTableM
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import FilterChipButton from "./FilterChipButton";
+import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
 import useChipPopoverShift from "./useChipPopoverShift";
 import {
   translatableTerm,
@@ -39,6 +40,16 @@ import React, {
   useRef,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+} from "Common/UI/Components/Dropdown/SharedNameOptionLines";
+import {
+  SharedNameMark,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "Common/UI/Utils/SharedNameOptions";
 
 export {
   FILTER_OPERATOR_LABELS,
@@ -86,9 +97,11 @@ export interface ComponentProps {
   onChange: (value: string | Array<string> | null) => void;
   isMultiSelect?: boolean | undefined;
   /**
-   * Hint shown in the search input inside the popover.
+   * Hint shown in the search input inside the popover. In English, looked
+   * up here - or, said so, in the reader's words already (#7682).
    */
   searchPlaceholder?: string | undefined;
+  isSearchPlaceholderTranslated?: boolean | undefined;
   /**
    * Width of the popover. Defaults to 16rem.
    */
@@ -418,16 +431,16 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
       return "";
     }
     if (selectedOptions.length === 1) {
-      return selectedOptions[0]!.label;
+      return getFilterChipOptionLabel(selectedOptions[0]!, translator);
     }
     const visible: Array<string> = selectedOptions
       .slice(0, 2)
       .map((o: FilterChipDropdownOption) => {
-        return o.label;
+        return getFilterChipOptionLabel(o, translator);
       });
     const extra: number = selectedOptions.length - visible.length;
     return `${visible.join(", ")}${extra > 0 ? ` +${extra}` : ""}`;
-  }, [selectedOptions]);
+  }, [selectedOptions, translator.language]);
 
   // In async mode, the server already filtered — don't re-filter client-side.
   const filteredOptions: Array<FilterChipDropdownOption> =
@@ -446,6 +459,14 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
         );
       });
     }, [isAsync, searchText, loadedOptions]);
+
+  /*
+   * Teams or labels of the list that share a name (#10064), each with the
+   * pill its list draws and what sets it apart (SharedNameOptions).
+   */
+  const sharedNameMarks: Map<string, SharedNameMark> = useMemo(() => {
+    return getSharedNameMarks(loadedOptions, translator);
+  }, [loadedOptions, translator.language]);
 
   const groupedOptions: Array<{
     group: string | undefined;
@@ -576,15 +597,28 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                * Spaces rather than margins around the dot, so the words
                * read "Monitor · ..." aloud and under the pointer too.
                */}
-              <span className="text-indigo-300">{" · "}</span>
+              <span className="text-indigo-300">
+                <InlineSeparator />
+              </span>
+              {/*
+               * What is picked, set apart from the chip's name: an account
+               * id after a Persian name ("4109-2277-8841") kept its digit
+               * groups in the wrong order, and a Latin name its words.
+               */}
               <span className="font-semibold">
-                {isEmptyOperator
-                  ? translator.translateText(FILTER_OPERATOR_LABELS[operator])
-                  : operator === "is_not"
-                    ? translator.translateTemplate("not {{value}}", {
-                        value: displayValue,
-                      })
-                    : displayValue}
+                {isEmptyOperator ? (
+                  translator.translateText(FILTER_OPERATOR_LABELS[operator])
+                ) : operator === "is_not" ? (
+                  translator.translateTemplate(
+                    "not {{value}}",
+                    {
+                      value: displayValue,
+                    },
+                    { setsValuesApart: true },
+                  )
+                ) : (
+                  <bdi data-testid="filter-chip-value">{displayValue}</bdi>
+                )}
               </span>
             </span>
           </>
@@ -617,31 +651,14 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
           role="dialog"
         >
           {supportedOperators.length > 1 && (
-            <div className="flex items-center gap-1.5 border-b border-gray-100 px-2 py-1.5 text-xs text-gray-500">
-              <span className="shrink-0">
-                {translator.translateTerm(props.label, { inSentence: true })}
-              </span>
-              <select
-                value={operator}
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                  if (props.onOperatorChange) {
-                    props.onOperatorChange(e.target.value as FilterOperator);
-                  }
-                }}
-                className={FILTER_CHIP_OPERATOR_SELECT_CLASSES}
-                aria-label={translator.translateTemplate("{{label}} operator", {
-                  label: translatableTerm(props.label),
-                })}
-              >
-                {supportedOperators.map((op: FilterOperator) => {
-                  return (
-                    <option key={op} value={op}>
-                      {translator.translateText(FILTER_OPERATOR_LABELS[op])}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            <FilterChipOperatorPicker
+              label={props.label}
+              operator={operator}
+              operators={supportedOperators}
+              onChange={(next: FilterOperator): void => {
+                props.onOperatorChange?.(next);
+              }}
+            />
           )}
           {!isEmptyOperator && (
             <div className="border-b border-gray-100 p-2">
@@ -659,7 +676,9 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                     setSearchText(e.target.value);
                   }}
                   placeholder={
-                    translator.translateText(props.searchPlaceholder) ||
+                    (props.isSearchPlaceholderTranslated
+                      ? props.searchPlaceholder
+                      : translator.translateText(props.searchPlaceholder)) ||
                     translator.translateTemplate("Search {{label}}...", {
                       label: translatableTerm(props.label, {
                         inSentence: true,
@@ -729,7 +748,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                       searchText.trim() ? "No matches" : "Nothing to show",
                     )}
                   </p>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-500">
                     {translator.translateText(
                       searchText.trim()
                         ? "Try a different search term"
@@ -762,7 +781,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                      */}
                     {hasAnyGroup && section.group && (
                       <div
-                        className="sticky top-0 bg-white px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400"
+                        className="sticky top-0 bg-white px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-500"
                         data-testid="filter-chip-group-heading"
                       >
                         {translator.translateText(section.group) ||
@@ -773,6 +792,12 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                       const optionValue: string = option.value;
                       const isSelected: boolean =
                         selectedValues.includes(optionValue);
+                      const sharedNameMark: SharedNameMark | undefined =
+                        option.sharedName
+                          ? sharedNameMarks.get(
+                              getSharedNameOptionKey(optionValue),
+                            )
+                          : undefined;
                       return (
                         <button
                           key={optionValue}
@@ -796,15 +821,41 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                              * it under the pointer.
                              */}
                             <span className="min-w-0">
-                              <span
-                                className="block truncate font-medium"
-                                onMouseEnter={showFullValueWhenCutShort}
-                              >
-                                {option.label}
-                              </span>
+                              {sharedNameMark ? (
+                                /*
+                                 * One of records that share a name: the
+                                 * pill its list draws, and under it what
+                                 * sets this one apart (#10064).
+                                 */
+                                <>
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span
+                                      className="block min-w-0 truncate font-medium"
+                                      onMouseEnter={showFullValueWhenCutShort}
+                                    >
+                                      {getFilterChipOptionLabel(
+                                        option,
+                                        translator,
+                                      )}
+                                    </span>
+                                    <SharedNamePill mark={sharedNameMark} />
+                                  </span>
+                                  <SharedNameDetail
+                                    mark={sharedNameMark}
+                                    className="block truncate text-xs text-gray-500"
+                                  />
+                                </>
+                              ) : (
+                                <span
+                                  className="block truncate font-medium"
+                                  onMouseEnter={showFullValueWhenCutShort}
+                                >
+                                  {getFilterChipOptionLabel(option, translator)}
+                                </span>
+                              )}
                               {option.sublabel && (
                                 <span
-                                  className="block truncate text-xs text-gray-400"
+                                  className="block truncate text-xs text-gray-500"
                                   onMouseEnter={showFullValueWhenCutShort}
                                 >
                                   {option.sublabel}

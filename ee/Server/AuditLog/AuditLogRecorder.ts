@@ -11,32 +11,103 @@ import AnalyticsDatabaseService from "Common/Server/Services/AnalyticsDatabaseSe
 import CoreAuditLogService from "Common/Server/Services/AuditLogService";
 import DatabaseService from "Common/Server/Services/DatabaseService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import TeamMemberService from "Common/Server/Services/TeamMemberService";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "Common/Server/Utils/TeamMember/PendingInviteeProfiles";
 import UserService from "Common/Server/Services/UserService";
 import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
+import {
+  AuditLogColumnSummarizer,
+  AuditLogValueSummary,
+  getAuditLogColumnSummarizer,
+} from "Common/Server/Utils/AuditLog/AuditLogColumnSummaries";
+import { getAuditLogResourceName } from "Common/Server/Utils/AuditLog/AuditLogResourceNames";
 import ColumnValueChange from "Common/Server/Utils/Database/ColumnValueChange";
 import RelationValueUtil from "Common/Server/Utils/Database/RelationValueUtil";
 import logger from "Common/Server/Utils/Logger";
 import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "Common/Models/DatabaseModels/Project";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
+import {
+  AUDIT_LOG_SESSION_RESOURCE_TYPE,
+  AUDIT_LOG_SESSION_ROOT_RESOURCE_TYPE,
+  isSessionAuditLogAction,
+  SessionAuditEvent,
+} from "Common/Types/AuditLog/AuditLogSessionEvent";
+import {
+  AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE,
+  isSignInFailureReason,
+  SignInFailureAuditEvent,
+} from "Common/Types/AuditLog/AuditLogSignInFailure";
+import {
+  AUDIT_LOG_SIGN_IN_SETTINGS_CLEARED_RESOURCE_TYPE,
+  getSignInSettingsClearedChanges,
+  SignInSettingsClearedAuditEvent,
+} from "Common/Types/AuditLog/AuditLogSignInSettingsCleared";
+import {
+  AUDIT_LOG_STATUS_PAGE_READER_ACTOR_TYPE,
+  AUDIT_LOG_STATUS_PAGE_SESSION_RESOURCE_TYPE,
+  AUDIT_LOG_STATUS_PAGE_SESSION_ROOT_RESOURCE_TYPE,
+  StatusPageSessionAuditEvent,
+} from "Common/Types/AuditLog/AuditLogStatusPageSession";
+import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import {
+  AUDIT_LOG_SECRET_COLUMNS,
+  looksLikeSecretColumn,
+} from "Common/Types/AuditLog/AuditLogCoverage";
+import {
+  AUDIT_LOG_NAME_COLUMNS,
+  AUDIT_LOG_UNRECORDED_COLUMNS,
+} from "Common/Types/AuditLog/AuditLogRecordedColumns";
 import {
   getAuditLogRedactedColumns,
   redactAuditLogValue,
 } from "Common/Types/AuditLog/AuditLogRedaction";
+import {
+  getAuditLogRetentionDate,
+  readAuditLogRetentionInDays,
+} from "Common/Types/AuditLog/AuditLogRetention";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { AuditLogRootResource } from "Common/Types/BaseDatabase/EnableAuditLogOn";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { getColumnAccessControlForAllColumns } from "Common/Types/Database/AccessControl/ColumnAccessControl";
 import { TableColumnMetadata } from "Common/Types/Database/TableColumn";
 import TableColumnType from "Common/Types/Database/TableColumnType";
-import { JSONArray, JSONObject } from "Common/Types/JSON";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import UserType from "Common/Types/UserType";
+import {
+  WorkflowRunAsAuditColumns,
+  getWorkflowRunAsAuditColumns,
+} from "Common/Types/Workflow/WorkflowRunAs";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  describeLargeJson,
+  getJsonChangeLines,
+  getJsonLength,
+  isJsonStructure,
+  isLargeJson,
+  limitChangedText,
+  limitText,
+  redactSecretsInJson,
+} from "Common/Utils/AuditLog/AuditLogValues";
+import {
+  getAuditLogHeldValue,
+  readAuditLogValue,
+} from "Common/Utils/AuditLog/AuditLogTypedValues";
+import {
+  getDeviceName,
+  getSessionEntryChanges,
+  getSessionEntryResourceName,
+  getSignInFailureEntryChanges,
+  getStatusPageSessionEntryChanges,
+} from "./AuditLogSessionEntries";
 
 /*
  * The recording half of the audit log (OneUptime Enterprise).
@@ -66,11 +137,49 @@ import OneUptimeDate from "Common/Types/Date";
  *     as a license is activated. An unknown license state counts as active,
  *     so a license read error never drops entries.
  *   - Then, everywhere, the project's own settings: audit logging switched on,
- *     and system events only when the project stores them.
+ *     and system events only when the project stores them. The change that
+ *     switches audit logging on or off is itself always recorded
+ *     (withAuditSwitchRecorded): who turned the audit log off is the one
+ *     entry an audit log must never lose.
+ *
+ * WHAT AN ENTRY SAYS OF A VALUE (shapeSnapshotValue / shapeUpdateChange):
+ *   - a typed value - a phone number, an email address, a URL, a port - is
+ *     what people read, "+14155550100", as an id and a time are, never the
+ *     { _type, value } JSON it is written as; a hash is "[REDACTED]"
+ *     (Common/Utils/AuditLog/AuditLogTypedValues);
+ *   - a column described rather than copied - a workflow's graph - is the
+ *     lines of what changed, with the values before and after in a few words
+ *     (Common/Server/Utils/AuditLog/AuditLogColumnSummaries); a save that
+ *     changes nothing a workflow does (a card moved) is no change at all;
+ *   - JSON has every value under a secret-looking key redacted, comes with
+ *     the paths that changed, and is recorded by its size when it is large;
+ *   - long text keeps the part around the first difference
+ *     (Common/Utils/AuditLog/AuditLogValues).
+ *
+ * PEOPLE'S SESSIONS (recordSessionEvents, issue #6762): a sign-in, a
+ * sign-out, a session timed out or revoked - filed in every project the
+ * person is a member of that records audit logs, as theirs, whether or not
+ * the project stores system events (AuditLogSessionEntries says what each
+ * entry holds). A failed sign-in on an existing account (recordSignInFailures,
+ * issue #6788) is filed the same way, and a private status page's reader's
+ * session (recordStatusPageSessionEvents, issue #6790) in that status page's
+ * project alone.
+ *
+ * WHAT A WRITE ROUND THE HOOKS RECORDS (recordUpdate's includeColumns): a
+ * write OneUptime makes for a person outside DatabaseService - a merge of
+ * exceptions, a webhook URL reset - records the change itself, and names
+ * the columns that say what the person did. They are recorded although the
+ * model's configuration leaves them out as OneUptime's own bookkeeping, on
+ * that entry only; one nobody may read, or a secret, as changed and never
+ * with its value. The row's id and timestamps are never recorded.
  */
 
-// Where an entry is written: core's AuditLog analytics service by default.
-export type AuditLogStore = Pick<AnalyticsDatabaseService<AuditLog>, "create">;
+/*
+ * Where an entry is written: core's AuditLog analytics service by default.
+ * Session events write in batches through createMany when the store has it.
+ */
+export type AuditLogStore = Pick<AnalyticsDatabaseService<AuditLog>, "create"> &
+  Partial<Pick<AnalyticsDatabaseService<AuditLog>, "createMany">>;
 
 export interface AuditLogRecorderOptions {
   // Defaults to core's AuditLogService instance, read when an entry is written.
@@ -86,21 +195,25 @@ const USER_CACHE_TTL_MS: number = 5 * 60 * 1000;
  */
 const MAX_RELATION_NAME_LOOKUPS: number = 100;
 
-const SKIPPED_FIELDS: ReadonlySet<string> = new Set<string>([
-  "_id",
-  "id",
-  "createdAt",
-  "updatedAt",
-  "deletedAt",
-  "version",
-  "slug",
-]);
+/*
+ * How many people's project memberships one query reads, and how many pages
+ * of them at most: a sweep ends sessions of up to 500 people at a time.
+ */
+const MEMBERSHIP_LOOKUP_USERS_PER_QUERY: number = 50;
+const MAX_MEMBERSHIP_LOOKUP_PAGES: number = 20;
 
-const NAME_CANDIDATE_FIELDS: ReadonlyArray<string> = [
-  "name",
-  "title",
-  "displayName",
-];
+// How many session entries one insert writes.
+const MAX_ENTRIES_PER_INSERT: number = 1000;
+
+/*
+ * What no entry records, and what names one: the lists the audit log's
+ * reads hold entries to their readers by as well (AuditLogRecordedColumns).
+ */
+const SKIPPED_FIELDS: ReadonlySet<string> = new Set<string>(
+  AUDIT_LOG_UNRECORDED_COLUMNS,
+);
+
+const NAME_CANDIDATE_FIELDS: ReadonlyArray<string> = AUDIT_LOG_NAME_COLUMNS;
 
 type RelatedModelType = { new (): BaseModel };
 
@@ -121,6 +234,14 @@ interface CachedUser {
 interface RootResourcePointer {
   rootResourceType: string | null;
   rootResourceId: ObjectID | null;
+}
+
+// What one project's entry about an event of a person's is built from.
+interface MemberProjectEntryInput<TEvent> {
+  event: TEvent;
+  projectId: ObjectID;
+  person: { name: string | null; email: string | null } | null;
+  retentionInDays: number;
 }
 
 /*
@@ -207,6 +328,7 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     updatedFields: JSONObject;
     itemId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    includeColumns?: Array<string> | undefined;
   }): Promise<void> {
     try {
       /*
@@ -219,6 +341,7 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
         model: data.model,
         before: data.before,
         updatedFields: data.updatedFields,
+        includeColumns: data.includeColumns,
       });
 
       if (changes.length === 0) {
@@ -238,7 +361,16 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
       const settings: CachedProjectSettings | null =
         await this.getProjectSettings(projectId);
 
-      if (!this.isEligible(settings, data.props)) {
+      if (
+        !this.isEligible(
+          this.withAuditSwitchRecorded({
+            settings,
+            model: data.model,
+            changes,
+          }),
+          data.props,
+        )
+      ) {
         return;
       }
 
@@ -375,6 +507,574 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     }
   }
 
+  /*
+   * PEOPLE'S SESSIONS (issue #6762): who signed in, how and from where, and
+   * how each session ended (Common/Types/AuditLog/AuditLogSessionEvent).
+   *
+   * A sign-in is to OneUptime, so each event is filed in every project its
+   * person is a member of - they accepted an invitation to one of its teams
+   * - and that records audit logs: eligible as any entry is (the plan or the
+   * license, and the project's switch), and recorded whether or not the
+   * project stores system events. A session is its person's, whoever or
+   * whatever ended it, so its entries are theirs: the actor is the person,
+   * and filtering by their email finds every one.
+   *
+   * The entry is about the session: a User Session, by its id - which its
+   * sign-in and its end share - named by the device it signed in from, and
+   * rolling up to its person (User, by their id). What else it says is
+   * AuditLogSessionEntries'.
+   *
+   * Events come several at once from a revocation or a sweep that ends many
+   * sessions: their people's projects are read together, each project's
+   * settings once (the same cache every entry reads), and the entries
+   * written in batches.
+   */
+  public async recordSessionEvents(
+    events: Array<SessionAuditEvent>,
+  ): Promise<void> {
+    try {
+      const recordable: Array<SessionAuditEvent> = (events || []).filter(
+        (event: SessionAuditEvent): boolean => {
+          return Boolean(
+            event &&
+              event.userId &&
+              event.sessionId &&
+              isSessionAuditLogAction(event.action),
+          );
+        },
+      );
+
+      await this.insertMany(
+        await this.buildEntriesInMemberProjects({
+          events: recordable,
+          getUserId: (event: SessionAuditEvent): ObjectID => {
+            return event.userId;
+          },
+          buildEntry: (data: MemberProjectEntryInput<SessionAuditEvent>) => {
+            return this.buildSessionEntry(data);
+          },
+        }),
+      );
+    } catch (err) {
+      logger.warn("AuditLog: failed to record session events");
+      logger.warn(err);
+    }
+  }
+
+  /*
+   * FAILED SIGN-INS (issue #6788): an attempt on an existing account that
+   * failed (Common/Types/AuditLog/AuditLogSignInFailure), as core's
+   * FailedSignInAuditLog hands it over once its bound let it through.
+   *
+   * Filed as a sign-in is: in every project the account's person is a
+   * member of that records audit logs, whether or not it stores system
+   * events - and nowhere else, so nobody outside the person's projects
+   * learns anything about the account from an entry. The entry is about the
+   * attempt: a Sign-In Attempt, by the attempt's id - every project's entry
+   * about it shares it - named by the device it came from, rolling up to
+   * the account (User, by its id). Its actor is the account; what else it
+   * says is AuditLogSessionEntries'.
+   */
+  public async recordSignInFailures(
+    events: Array<SignInFailureAuditEvent>,
+  ): Promise<void> {
+    try {
+      const recordable: Array<SignInFailureAuditEvent> = (events || []).filter(
+        (event: SignInFailureAuditEvent): boolean => {
+          return Boolean(
+            event &&
+              event.userId &&
+              event.attemptId &&
+              isSignInFailureReason(event.reason),
+          );
+        },
+      );
+
+      if (recordable.length === 0) {
+        return;
+      }
+
+      await this.insertMany(
+        await this.buildEntriesInMemberProjects({
+          events: recordable,
+          getUserId: (event: SignInFailureAuditEvent): ObjectID => {
+            return event.userId;
+          },
+          buildEntry: (
+            data: MemberProjectEntryInput<SignInFailureAuditEvent>,
+          ) => {
+            return this.buildSignInFailureEntry(data);
+          },
+        }),
+      );
+    } catch (err) {
+      logger.warn("AuditLog: failed to record failed sign-ins");
+      logger.warn(err);
+    }
+  }
+
+  /*
+   * SIGN-IN SETTINGS SOMEBODY CLEARED (issue #9762): a person's password,
+   * passkeys, security keys, authenticator apps, backup codes and
+   * two-factor authentication, removed by a master admin in the Admin
+   * Dashboard, or by an owner of every project the person is in, from a
+   * project's SSO page (#9820)
+   * (Common/Types/AuditLog/AuditLogSignInSettingsCleared).
+   *
+   * Filed as a person's session is: in every project they are a member of
+   * that records audit logs, whether or not it stores system events - a
+   * person did it by hand. The entry is an Update of the person (a User, by
+   * their id, named by their name or email); its actor is whoever cleared
+   * it, so filtering by their email finds every clear they made; its fields
+   * are what was removed, never a value of it. A clear that removed nothing
+   * makes no entry.
+   */
+  public async recordSignInSettingsCleared(
+    events: Array<SignInSettingsClearedAuditEvent>,
+  ): Promise<void> {
+    try {
+      const recordable: Array<SignInSettingsClearedAuditEvent> = (
+        events || []
+      ).filter((event: SignInSettingsClearedAuditEvent): boolean => {
+        return Boolean(
+          event &&
+            event.userId &&
+            event.clearedByUserId &&
+            event.cleared &&
+            getSignInSettingsClearedChanges(event.cleared).length > 0,
+        );
+      });
+
+      if (recordable.length === 0) {
+        return;
+      }
+
+      // Each master admin who cleared some, looked up once.
+      const actors: Map<
+        string,
+        { name: string | null; email: string | null } | null
+      > = new Map();
+
+      for (const event of recordable) {
+        const key: string = event.clearedByUserId.toString().toLowerCase();
+
+        if (!actors.has(key)) {
+          actors.set(key, await this.getUserInfo(event.clearedByUserId));
+        }
+      }
+
+      await this.insertMany(
+        await this.buildEntriesInMemberProjects({
+          events: recordable,
+          getUserId: (event: SignInSettingsClearedAuditEvent): ObjectID => {
+            return event.userId;
+          },
+          buildEntry: (
+            data: MemberProjectEntryInput<SignInSettingsClearedAuditEvent>,
+          ) => {
+            return this.buildSignInSettingsClearedEntry({
+              ...data,
+              clearedBy:
+                actors.get(
+                  data.event.clearedByUserId.toString().toLowerCase(),
+                ) || null,
+            });
+          },
+        }),
+      );
+    } catch (err) {
+      logger.warn("AuditLog: failed to record cleared sign-in settings");
+      logger.warn(err);
+    }
+  }
+
+  /*
+   * A PRIVATE STATUS PAGE'S READERS' SESSIONS (issue #6790): a reader's
+   * sign-in, sign-out or a session OneUptime ended
+   * (Common/Types/AuditLog/AuditLogStatusPageSession).
+   *
+   * Filed in the status page's project alone - a reader belongs to no
+   * other - when it records audit logs, eligible as a member's session
+   * events are. The entry is about the session, by its id, named by its
+   * device, rolling up to the status page; its actor is the reader, by
+   * their address, with no user id: they are no OneUptime user.
+   */
+  public async recordStatusPageSessionEvents(
+    events: Array<StatusPageSessionAuditEvent>,
+  ): Promise<void> {
+    try {
+      const entries: Array<AuditLog> = [];
+
+      for (const event of events || []) {
+        if (
+          !event ||
+          !event.sessionId ||
+          !event.projectId ||
+          !event.statusPageId ||
+          !isSessionAuditLogAction(event.action) ||
+          (event.action as AuditLogAction) === AuditLogAction.SignInFailed
+        ) {
+          continue;
+        }
+
+        const settings: CachedProjectSettings | null =
+          await this.getProjectSettings(event.projectId);
+
+        if (!this.isSessionEventEligible(settings)) {
+          continue;
+        }
+
+        entries.push(
+          this.buildStatusPageSessionEntry({
+            event,
+            retentionInDays: settings!.retentionInDays,
+          }),
+        );
+      }
+
+      await this.insertMany(entries);
+    } catch (err) {
+      logger.warn("AuditLog: failed to record status page session events");
+      logger.warn(err);
+    }
+  }
+
+  /*
+   * One entry for each event in every project its person is a member of
+   * that records audit logs: their projects read together, each project's
+   * settings once (the cache every entry reads), and each person looked up
+   * once, only when one of their projects records it.
+   */
+  private async buildEntriesInMemberProjects<TEvent>(data: {
+    events: Array<TEvent>;
+    getUserId: (event: TEvent) => ObjectID;
+    buildEntry: (input: MemberProjectEntryInput<TEvent>) => AuditLog;
+  }): Promise<Array<AuditLog>> {
+    const projectIdsByUser: Map<
+      string,
+      Array<ObjectID>
+    > = await this.getMemberProjectIds(data.events.map(data.getUserId));
+
+    const entries: Array<AuditLog> = [];
+
+    for (const event of data.events) {
+      const userId: ObjectID = data.getUserId(event);
+      const projectIds: Array<ObjectID> =
+        projectIdsByUser.get(userId.toString().toLowerCase()) || [];
+
+      if (projectIds.length === 0) {
+        continue;
+      }
+
+      let person: { name: string | null; email: string | null } | null = null;
+
+      for (const projectId of projectIds) {
+        const settings: CachedProjectSettings | null =
+          await this.getProjectSettings(projectId);
+
+        if (!this.isSessionEventEligible(settings)) {
+          continue;
+        }
+
+        if (!person) {
+          person = await this.getUserInfo(userId);
+        }
+
+        entries.push(
+          data.buildEntry({
+            event,
+            projectId,
+            person,
+            retentionInDays: settings!.retentionInDays,
+          }),
+        );
+      }
+    }
+
+    return entries;
+  }
+
+  /*
+   * Whether a project records session events: eligible as for any entry
+   * (the plan or the license, and its switch), with no question of system
+   * events - a session is always its person's.
+   */
+  private isSessionEventEligible(
+    settings: CachedProjectSettings | null,
+  ): boolean {
+    if (!settings) {
+      return false;
+    }
+
+    if (!this.isEditionEligible(settings)) {
+      return false;
+    }
+
+    return settings.enableAuditLogs;
+  }
+
+  /*
+   * The projects each person is a member of - an accepted invitation to one
+   * of its teams - by user id, lowercased. Read in groups of people, a page
+   * at a time, so a sweep that ends sessions of hundreds of people reads
+   * them in a few queries.
+   */
+  private async getMemberProjectIds(
+    userIds: Array<ObjectID>,
+  ): Promise<Map<string, Array<ObjectID>>> {
+    const projectIdsByUser: Map<string, Map<string, ObjectID>> = new Map();
+
+    const uniqueUserIds: Array<ObjectID> = [];
+    const seen: Set<string> = new Set();
+
+    for (const userId of userIds) {
+      const key: string = userId.toString().toLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueUserIds.push(userId);
+      }
+    }
+
+    for (
+      let start: number = 0;
+      start < uniqueUserIds.length;
+      start += MEMBERSHIP_LOOKUP_USERS_PER_QUERY
+    ) {
+      const chunk: Array<ObjectID> = uniqueUserIds.slice(
+        start,
+        start + MEMBERSHIP_LOOKUP_USERS_PER_QUERY,
+      );
+
+      for (let page: number = 0; page < MAX_MEMBERSHIP_LOOKUP_PAGES; page++) {
+        const members: Array<TeamMember> = await TeamMemberService.findBy({
+          query: {
+            userId: QueryHelper.any(chunk),
+            hasAcceptedInvitation: true,
+          } as Query<TeamMember>,
+          select: {
+            _id: true,
+            userId: true,
+            projectId: true,
+          },
+          limit: LIMIT_MAX,
+          skip: page * LIMIT_MAX,
+          props: { isRoot: true },
+        });
+
+        for (const member of members) {
+          if (!member.userId || !member.projectId) {
+            continue;
+          }
+
+          const userKey: string = member.userId.toString().toLowerCase();
+          let projects: Map<string, ObjectID> | undefined =
+            projectIdsByUser.get(userKey);
+
+          if (!projects) {
+            projects = new Map<string, ObjectID>();
+            projectIdsByUser.set(userKey, projects);
+          }
+
+          projects.set(
+            member.projectId.toString().toLowerCase(),
+            member.projectId,
+          );
+        }
+
+        if (members.length < LIMIT_MAX) {
+          break;
+        }
+      }
+    }
+
+    const result: Map<string, Array<ObjectID>> = new Map();
+
+    for (const [userKey, projects] of projectIdsByUser) {
+      result.set(userKey, Array.from(projects.values()));
+    }
+
+    return result;
+  }
+
+  // One project's entry about a failed sign-in.
+  private buildSignInFailureEntry(
+    data: MemberProjectEntryInput<SignInFailureAuditEvent>,
+  ): AuditLog {
+    const auditLog: AuditLog = new AuditLog();
+
+    auditLog.projectId = data.projectId;
+    auditLog.resourceType = AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE;
+    auditLog.resourceId = data.event.attemptId;
+    auditLog.resourceName = getDeviceName(data.event.device);
+    auditLog.rootResourceType = AUDIT_LOG_SESSION_ROOT_RESOURCE_TYPE;
+    auditLog.rootResourceId = data.event.userId;
+    auditLog.action = AuditLogAction.SignInFailed;
+
+    // The account the attempt was made on.
+    this.setPersonAsActor({
+      auditLog,
+      userId: data.event.userId,
+      person: data.person,
+    });
+
+    auditLog.changes = getSignInFailureEntryChanges({
+      event: data.event,
+      projectId: data.projectId,
+    });
+    auditLog.retentionDate = this.computeRetentionDate(data.retentionInDays);
+
+    return auditLog;
+  }
+
+  // One project's entry about a person whose sign-in settings were cleared.
+  private buildSignInSettingsClearedEntry(
+    data: MemberProjectEntryInput<SignInSettingsClearedAuditEvent> & {
+      clearedBy: { name: string | null; email: string | null } | null;
+    },
+  ): AuditLog {
+    const auditLog: AuditLog = new AuditLog();
+
+    auditLog.projectId = data.projectId;
+    auditLog.resourceType = AUDIT_LOG_SIGN_IN_SETTINGS_CLEARED_RESOURCE_TYPE;
+    auditLog.resourceId = data.event.userId;
+
+    const resourceName: string | null =
+      data.person?.name || data.person?.email || null;
+
+    if (resourceName) {
+      auditLog.resourceName = resourceName;
+    }
+
+    auditLog.rootResourceType =
+      AUDIT_LOG_SIGN_IN_SETTINGS_CLEARED_RESOURCE_TYPE;
+    auditLog.rootResourceId = data.event.userId;
+    auditLog.action = AuditLogAction.Update;
+
+    // The master admin who cleared them.
+    this.setPersonAsActor({
+      auditLog,
+      userId: data.event.clearedByUserId,
+      person: data.clearedBy,
+    });
+
+    auditLog.changes = getSignInSettingsClearedChanges(data.event.cleared);
+    auditLog.retentionDate = this.computeRetentionDate(data.retentionInDays);
+
+    return auditLog;
+  }
+
+  // The status page's project's entry about a reader's session event.
+  private buildStatusPageSessionEntry(data: {
+    event: StatusPageSessionAuditEvent;
+    retentionInDays: number;
+  }): AuditLog {
+    const auditLog: AuditLog = new AuditLog();
+
+    auditLog.projectId = data.event.projectId;
+    auditLog.resourceType = AUDIT_LOG_STATUS_PAGE_SESSION_RESOURCE_TYPE;
+    auditLog.resourceId = data.event.sessionId;
+    auditLog.resourceName = getDeviceName(data.event.device);
+    auditLog.rootResourceType =
+      AUDIT_LOG_STATUS_PAGE_SESSION_ROOT_RESOURCE_TYPE;
+    auditLog.rootResourceId = data.event.statusPageId;
+    auditLog.action = data.event.action;
+
+    // The reader: no OneUptime user, so no user id - only their address.
+    auditLog.userType = AUDIT_LOG_STATUS_PAGE_READER_ACTOR_TYPE;
+
+    const readerEmail: string | undefined = data.event.readerEmail?.trim();
+
+    if (readerEmail) {
+      auditLog.userEmail = readerEmail;
+    }
+
+    auditLog.changes = getStatusPageSessionEntryChanges(data.event);
+    auditLog.retentionDate = this.computeRetentionDate(data.retentionInDays);
+
+    return auditLog;
+  }
+
+  // A person as an entry's actor: by their id, name and address, as a user.
+  private setPersonAsActor(data: {
+    auditLog: AuditLog;
+    userId: ObjectID;
+    person: { name: string | null; email: string | null } | null;
+  }): void {
+    data.auditLog.userId = data.userId;
+    data.auditLog.userType = UserType.User;
+
+    if (data.person?.name) {
+      data.auditLog.userName = data.person.name;
+    }
+
+    if (data.person?.email) {
+      data.auditLog.userEmail = data.person.email;
+    }
+  }
+
+  // One project's entry about a session event.
+  private buildSessionEntry(
+    data: MemberProjectEntryInput<SessionAuditEvent>,
+  ): AuditLog {
+    const auditLog: AuditLog = new AuditLog();
+
+    auditLog.projectId = data.projectId;
+    auditLog.resourceType = AUDIT_LOG_SESSION_RESOURCE_TYPE;
+    auditLog.resourceId = data.event.sessionId;
+    auditLog.resourceName = getSessionEntryResourceName(data.event);
+    auditLog.rootResourceType = AUDIT_LOG_SESSION_ROOT_RESOURCE_TYPE;
+    auditLog.rootResourceId = data.event.userId;
+    auditLog.action = data.event.action;
+
+    // The person whose session it is.
+    this.setPersonAsActor({
+      auditLog,
+      userId: data.event.userId,
+      person: data.person,
+    });
+
+    auditLog.changes = getSessionEntryChanges({
+      event: data.event,
+      projectId: data.projectId,
+    });
+    auditLog.retentionDate = this.computeRetentionDate(data.retentionInDays);
+
+    return auditLog;
+  }
+
+  /*
+   * Writes entries, as root, in batches: through the store's createMany when
+   * it has one (core's AuditLogService does), one by one otherwise.
+   */
+  private async insertMany(entries: Array<AuditLog>): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+
+    const store: AuditLogStore = this.getStore();
+
+    for (
+      let start: number = 0;
+      start < entries.length;
+      start += MAX_ENTRIES_PER_INSERT
+    ) {
+      const batch: Array<AuditLog> = entries.slice(
+        start,
+        start + MAX_ENTRIES_PER_INSERT,
+      );
+
+      if (store.createMany) {
+        await store.createMany({ items: batch, props: { isRoot: true } });
+        continue;
+      }
+
+      for (const entry of batch) {
+        await store.create({ data: entry, props: { isRoot: true } });
+      }
+    }
+  }
+
   private async insert<TModel extends BaseModel>(params: {
     projectId: ObjectID;
     model: TModel;
@@ -471,6 +1171,37 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
       auditLog.workflowName = params.props.workflowName;
     }
 
+    /*
+     * WHAT that workflow ran as, and WITH WHOSE PERMISSIONS (#9766): Default,
+     * Project Owner or a custom role by its name, and for the last two the
+     * person or project API key that gave them - as the run checked them
+     * when it started (WorkflowPrincipal.getRunAsAudit). Only on a
+     * workflow's entry: the record rides beside its workflowId.
+     */
+    if (params.props.workflowId) {
+      const ranAs: WorkflowRunAsAuditColumns | null =
+        getWorkflowRunAsAuditColumns(params.props.workflowRunAsAudit);
+
+      if (ranAs) {
+        auditLog.workflowRunAs = ranAs.workflowRunAs;
+
+        if (ranAs.workflowRunAsCustomRoleName) {
+          auditLog.workflowRunAsCustomRoleName =
+            ranAs.workflowRunAsCustomRoleName;
+        }
+        if (ranAs.workflowRunAsGiverUserId) {
+          auditLog.workflowRunAsGiverUserId = ranAs.workflowRunAsGiverUserId;
+        }
+        if (ranAs.workflowRunAsGiverApiKeyId) {
+          auditLog.workflowRunAsGiverApiKeyId =
+            ranAs.workflowRunAsGiverApiKeyId;
+        }
+        if (ranAs.workflowRunAsGiverName) {
+          auditLog.workflowRunAsGiverName = ranAs.workflowRunAsGiverName;
+        }
+      }
+    }
+
     auditLog.changes = params.changes;
     auditLog.retentionDate = this.computeRetentionDate(params.retentionInDays);
 
@@ -484,9 +1215,21 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     return this.store || CoreAuditLogService;
   }
 
+  /*
+   * When the entry recorded now is deleted: the project's retention in
+   * calendar days, read by the one rule
+   * (Common/Types/AuditLog/AuditLogRetention). A failing export reads this
+   * stamp back - the soonest among the entries it has not sent - so its
+   * "will start losing entries" email goes a day before this moment,
+   * whatever the stored value and whatever the retention is changed to
+   * later (#6563); only when it cannot read the stamps does it reckon the
+   * moment by the same rule.
+   */
   private computeRetentionDate(retentionInDays: number): Date {
-    const days: number = Math.max(1, Math.min(retentionInDays || 7, 180));
-    return OneUptimeDate.addRemoveDays(OneUptimeDate.getCurrentDate(), days);
+    return getAuditLogRetentionDate({
+      recordedAt: OneUptimeDate.getCurrentDate(),
+      retentionInDays,
+    });
   }
 
   private isEligible(
@@ -535,6 +1278,34 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     return EnterpriseEdition.isFeatureActive(EnterpriseFeature.AuditLogs);
   }
 
+  /*
+   * The project's settings as the entry for this change reads them. The
+   * change that turns audit logging on or off is recorded either way: on its
+   * way off it is the last entry the project gets, and on its way on the
+   * first - and the settings read here may already say either, depending on
+   * whether they were cached before the write. Everything else about
+   * eligibility (the plan, the license, system events) still applies.
+   */
+  private withAuditSwitchRecorded<TModel extends BaseModel>(data: {
+    settings: CachedProjectSettings | null;
+    model: TModel;
+    changes: JSONArray;
+  }): CachedProjectSettings | null {
+    if (!data.settings || data.model.tableName !== "Project") {
+      return data.settings;
+    }
+
+    const turnsTheSwitch: boolean = data.changes.some(
+      (change: unknown): boolean => {
+        return (change as JSONObject)["field"] === "enableAuditLogs";
+      },
+    );
+
+    return turnsTheSwitch
+      ? { ...data.settings, enableAuditLogs: true }
+      : data.settings;
+  }
+
   private isSystemEvent(props: DatabaseCommonInteractionProps): boolean {
     /*
      * A system event is one not initiated by a user — no userType is set and
@@ -574,7 +1345,9 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
 
     const settings: CachedProjectSettings = {
       enableAuditLogs: Boolean(project.enableAuditLogs),
-      retentionInDays: project.auditLogsRetentionInDays ?? 7,
+      retentionInDays: readAuditLogRetentionInDays(
+        project.auditLogsRetentionInDays,
+      ),
       storeSystemEventsInAuditLogs: Boolean(
         project.storeSystemEventsInAuditLogs,
       ),
@@ -718,22 +1491,93 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
   /*
    * Everything an entry leaves out: bookkeeping fields, columns nobody may read
    * (read ACL `[]`, so recording them would leak them to audit readers), and
-   * the model's ignored columns.
+   * the model's ignored columns - but for the columns a write round the hooks
+   * names as what a person did (`included`, see getIncludedColumns).
    */
   private getExcludedFields<TModel extends BaseModel>(
     model: TModel,
+    included: ReadonlySet<string> = new Set<string>(),
   ): Set<string> {
     const excluded: Set<string> = new Set<string>(SKIPPED_FIELDS);
 
     for (const field of this.getRedactedFields(model)) {
-      excluded.add(field);
+      if (!included.has(field)) {
+        excluded.add(field);
+      }
     }
 
     for (const field of model.enableAuditLogOn?.ignoreColumns || []) {
-      excluded.add(field);
+      if (!included.has(field)) {
+        excluded.add(field);
+      }
     }
 
     return excluded;
+  }
+
+  /*
+   * The included columns whose values an entry never carries: one nobody
+   * may read (a runbook's webhook key), and one holding a secret by the
+   * rules the defaults redact by - its type or its name says so, or
+   * AUDIT_LOG_SECRET_COLUMNS lists it. The defaults leave a secret only
+   * OneUptime writes out of entries (a data product's badge token), so they
+   * never list it to redact; included, it is redacted here. Each is recorded
+   * as changed - who reset it, and when - never with its value.
+   */
+  private getIncludedSecrets<TModel extends BaseModel>(
+    model: TModel,
+    included: ReadonlySet<string>,
+  ): Set<string> {
+    const secrets: Set<string> = new Set<string>();
+
+    if (included.size === 0) {
+      return secrets;
+    }
+
+    const unreadable: Set<string> = this.getRedactedFields(model);
+    const listed: ReadonlyArray<string> =
+      (model.tableName &&
+      Object.prototype.hasOwnProperty.call(
+        AUDIT_LOG_SECRET_COLUMNS,
+        model.tableName,
+      )
+        ? AUDIT_LOG_SECRET_COLUMNS[model.tableName]
+        : undefined) || [];
+
+    for (const column of included) {
+      if (
+        unreadable.has(column) ||
+        listed.includes(column) ||
+        looksLikeSecretColumn(
+          column,
+          model.getTableColumnMetadata(column)?.type,
+        )
+      ) {
+        secrets.add(column);
+      }
+    }
+
+    return secrets;
+  }
+
+  /*
+   * The columns of `includeColumns` that are the model's own. Its id,
+   * timestamps and version stay out of every entry whoever names them
+   * (SKIPPED_FIELDS, which getExcludedFields always leaves out).
+   */
+  private getIncludedColumns<TModel extends BaseModel>(
+    model: TModel,
+    includeColumns: Array<string> | undefined,
+  ): Set<string> {
+    const included: Set<string> = new Set<string>();
+
+    for (const column of includeColumns || []) {
+      if (typeof column === "string" && model.isTableColumn(column)) {
+        included.add(column);
+      }
+    }
+
+    return included;
   }
 
   private getRedactedFields<TModel extends BaseModel>(
@@ -780,26 +1624,163 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
         continue;
       }
 
+      // A secret is recorded as set, never with its value (AuditLogRedaction).
+      if (redactedFields.has(column)) {
+        changes.push({
+          field: column,
+          [data.valueKey]: redactAuditLogValue(value),
+        } as JSONObject);
+        continue;
+      }
+
+      const summarizer: AuditLogColumnSummarizer | null =
+        getAuditLogColumnSummarizer(data.model.tableName, column);
+
+      if (summarizer) {
+        const described: { value: JSONValue; summary: Array<string> } =
+          summarizer.summarizeSnapshot(value);
+
+        changes.push({
+          field: column,
+          [data.valueKey]: described.value,
+          summary: described.summary,
+        } as JSONObject);
+        continue;
+      }
+
+      const serialized: unknown = this.serializeValue(
+        data.model,
+        column,
+        value,
+      );
+
       changes.push({
         field: column,
-        // A secret is recorded as set, never with its value (AuditLogRedaction).
-        [data.valueKey]: redactedFields.has(column)
-          ? redactAuditLogValue(value)
-          : this.serializeValue(data.model, column, value),
+        [data.valueKey]: this.getRelationMetadata(data.model, column)
+          ? serialized
+          : this.shapeSnapshotValue(serialized),
       } as JSONObject);
     }
 
     return changes;
   }
 
+  /*
+   * A value of a created or deleted record as its entry keeps it: JSON with
+   * its secrets redacted, or by its size when it is too large to read; text
+   * up to the limit.
+   */
+  private shapeSnapshotValue(value: unknown): unknown {
+    if (typeof value === "string") {
+      return limitText(value);
+    }
+
+    if (!isJsonStructure(value)) {
+      return value;
+    }
+
+    if (isLargeJson(value)) {
+      return describeLargeJson(getJsonLength(value));
+    }
+
+    return redactSecretsInJson(value);
+  }
+
+  /*
+   * One changed field as its entry keeps it. JSON comes with the paths that
+   * changed (keys named, values never quoted), its secrets redacted, and is
+   * recorded by its size when either side is too large to read; two texts
+   * keep the part around where they first differ.
+   */
+  private shapeUpdateChange(data: {
+    field: string;
+    oldValue: unknown;
+    newValue: unknown;
+  }): JSONObject {
+    const { field, oldValue, newValue } = data;
+
+    if (isJsonStructure(oldValue) || isJsonStructure(newValue)) {
+      const summary: Array<string> = getJsonChangeLines({
+        before: oldValue,
+        after: newValue,
+      });
+      const isLarge: boolean = isLargeJson(oldValue) || isLargeJson(newValue);
+
+      const shapeSide: (value: unknown) => unknown = (
+        value: unknown,
+      ): unknown => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+
+        if (!isJsonStructure(value)) {
+          return typeof value === "string" ? limitText(value) : value;
+        }
+
+        return isLarge
+          ? describeLargeJson(getJsonLength(value))
+          : redactSecretsInJson(value);
+      };
+
+      const change: JSONObject = {
+        field,
+        oldValue: shapeSide(oldValue) as JSONValue,
+        newValue: shapeSide(newValue) as JSONValue,
+      };
+
+      if (summary.length > 0) {
+        change["summary"] = summary;
+      }
+
+      return change;
+    }
+
+    if (typeof oldValue === "string" || typeof newValue === "string") {
+      const limited: { before: string; after: string } = limitChangedText({
+        before: typeof oldValue === "string" ? oldValue : "",
+        after: typeof newValue === "string" ? newValue : "",
+      });
+
+      return {
+        field,
+        oldValue:
+          typeof oldValue === "string"
+            ? limited.before
+            : (oldValue as JSONValue),
+        newValue:
+          typeof newValue === "string"
+            ? limited.after
+            : (newValue as JSONValue),
+      };
+    }
+
+    return {
+      field,
+      oldValue: oldValue as JSONValue,
+      newValue: newValue as JSONValue,
+    };
+  }
+
   private buildUpdateDiff<TModel extends BaseModel>(data: {
     model: TModel;
     before: TModel;
     updatedFields: JSONObject;
+    includeColumns?: Array<string> | undefined;
   }): JSONArray {
     const changes: JSONArray = [];
-    const excludedFields: Set<string> = this.getExcludedFields(data.model);
+    const included: Set<string> = this.getIncludedColumns(
+      data.model,
+      data.includeColumns,
+    );
+    const excludedFields: Set<string> = this.getExcludedFields(
+      data.model,
+      included,
+    );
     const redactedFields: Set<string> = getAuditLogRedactedColumns(data.model);
+
+    for (const field of this.getIncludedSecrets(data.model, included)) {
+      redactedFields.add(field);
+    }
     const beforeRecord: Record<string, unknown> =
       data.before as unknown as Record<string, unknown>;
 
@@ -835,11 +1816,54 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
         continue;
       }
 
-      changes.push({
+      const summarizer: AuditLogColumnSummarizer | null =
+        getAuditLogColumnSummarizer(data.model.tableName, field);
+
+      if (summarizer) {
+        const described: AuditLogValueSummary | null =
+          summarizer.summarizeUpdate(oldValue, newValue);
+
+        // The two do the same thing (a workflow's cards moved): no change.
+        if (!described) {
+          continue;
+        }
+
+        changes.push({
+          field,
+          oldValue: described.oldValue ?? null,
+          newValue: described.newValue ?? null,
+          summary: described.summary,
+        } as JSONObject);
+        continue;
+      }
+
+      const serializedOld: unknown = this.serializeValue(
+        data.model,
         field,
-        oldValue: this.serializeValue(data.model, field, oldValue),
-        newValue: this.serializeValue(data.model, field, newValue),
-      } as JSONObject);
+        oldValue,
+      );
+      const serializedNew: unknown = this.serializeValue(
+        data.model,
+        field,
+        newValue,
+      );
+
+      if (this.getRelationMetadata(data.model, field)) {
+        changes.push({
+          field,
+          oldValue: serializedOld,
+          newValue: serializedNew,
+        } as JSONObject);
+        continue;
+      }
+
+      changes.push(
+        this.shapeUpdateChange({
+          field,
+          oldValue: serializedOld,
+          newValue: serializedNew,
+        }),
+      );
     }
 
     return changes;
@@ -855,6 +1879,12 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
    * order, and a relation naming the same rows (whatever else the
    * before-row's join or the payload carried with them) are all the same
    * value. A field the write sends as undefined writes nothing.
+   *
+   * A typed value is compared as what it holds (getAuditLogHeldValue): a
+   * Phone written back as its { _type, value } JSON or its text is the same
+   * number, as an entry would read it, and two different numbers in the
+   * same shape are two numbers. A hash is compared by its hash, so a
+   * changed secret is still a change. A relation is compared as it is.
    */
   private areValuesEqual<TModel extends BaseModel>(data: {
     model: TModel;
@@ -865,11 +1895,18 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     // A field that is not a column has none: compared as of no known type.
     const metadata: TableColumnMetadata | undefined =
       data.model.getTableColumnMetadata(data.field);
+    const isRelation: boolean =
+      metadata?.type === TableColumnType.Entity ||
+      metadata?.type === TableColumnType.EntityArray;
 
     return !ColumnValueChange.isChanged({
       columnType: metadata?.type,
-      storedValue: data.oldValue,
-      writtenValue: data.newValue,
+      storedValue: isRelation
+        ? data.oldValue
+        : getAuditLogHeldValue(data.oldValue),
+      writtenValue: isRelation
+        ? data.newValue
+        : getAuditLogHeldValue(data.newValue),
     });
   }
 
@@ -964,11 +2001,21 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     ) {
       return value;
     }
+
+    let json: unknown;
+
     try {
-      return JSON.parse(JSON.stringify(value));
+      json = JSON.parse(JSON.stringify(value));
     } catch {
       return String(value);
     }
+
+    /*
+     * A typed value - a Phone, an Email, a URL - is written as
+     * { _type, value }: it is recorded as what it holds, "+14155550100", as
+     * an id and a time are above (AuditLogTypedValues).
+     */
+    return readAuditLogValue(json);
   }
 
   /*
@@ -1127,10 +2174,26 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     const relatedModel: BaseModel = new data.modelType();
 
     if (relatedModel instanceof User) {
+      /*
+       * Someone only invited to the project is named as the project knows
+       * them - the name typed for them, else the address they were invited
+       * at (#10175) - never by their account's own name, or the address it
+       * has moved to, which it does not see until they join (#9823,
+       * PendingInviteeProfiles).
+       */
+      const withheld: Map<string, WithheldProfile> =
+        await PendingInviteeProfiles.readWithheldProfilesInProject({
+          userIds: ids,
+          projectId: data.projectId,
+        });
+
       for (const id of ids) {
         const user: { name: string | null; email: string | null } | null =
           await this.getUserInfo(new ObjectID(id));
-        const name: string | null = user?.name || user?.email || null;
+        const profile: WithheldProfile | undefined = withheld.get(id);
+        const name: string | null = profile
+          ? profile.inviteeName || profile.inviteeEmail || user?.email || null
+          : user?.name || user?.email || null;
 
         if (name) {
           names.set(id, name);
@@ -1195,9 +2258,21 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     return service;
   }
 
+  /*
+   * The type an entry is stored under: the model's name as the API keeps it
+   * (apiSingularName, Common/Utils/ModelApiName), so a model renamed on
+   * screen keeps one type across its old entries and its new ones. A model
+   * renamed outright (formerSingularName: a status page's subscriber
+   * notification template, #10664) is recorded under its new name, and its
+   * older entries keep the old one, which the reads and the export still
+   * find it by (getAuditLogResourceTypesOfModel).
+   */
   private getResourceType<TModel extends BaseModel>(model: TModel): string {
-    if (model.singularName) {
-      return model.singularName;
+    const storedName: string | null =
+      model.apiSingularName || model.singularName;
+
+    if (storedName) {
+      return storedName;
     }
     return (model as unknown as { constructor: { name: string } }).constructor
       .name;
@@ -1210,9 +2285,15 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
       string,
       unknown
     >;
+    /*
+     * A name nobody may read does not name the entry either: the entry is
+     * read by people who may not read the row, and its name would be the
+     * one field of it they could.
+     */
+    const unreadable: Set<string> = this.getRedactedFields(item);
 
     for (const field of NAME_CANDIDATE_FIELDS) {
-      if (!item.isTableColumn(field)) {
+      if (!item.isTableColumn(field) || unreadable.has(field)) {
         continue;
       }
 
@@ -1240,6 +2321,13 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
 
     if (ownName) {
       return ownName;
+    }
+
+    const columnsName: string | null =
+      await this.getResourceNameFromColumns(data);
+
+    if (columnsName) {
+      return columnsName;
     }
 
     const relation: string | undefined =
@@ -1288,6 +2376,92 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
       logger.warn(err);
       return null;
     }
+  }
+
+  /*
+   * The name of a row with no name of its own, from the columns that name it
+   * (EnableAuditLogOn.resourceNameColumns): an exception by its type and the
+   * start of its message, a run by its runbook (AuditLogResourceNames). A
+   * column nobody may read names nothing, as everywhere else. A write round
+   * the hooks hands the recorder a row with only its id and project - an
+   * exception merged - so a column the row does not carry is read, inside
+   * the row's project. Best effort: an entry is never lost for want of a
+   * name.
+   */
+  private async getResourceNameFromColumns<TModel extends BaseModel>(data: {
+    model: TModel;
+    item: TModel;
+    projectId: ObjectID;
+  }): Promise<string | null> {
+    const unreadable: Set<string> = this.getRedactedFields(data.model);
+    const columns: Array<string> = (
+      data.model.enableAuditLogOn?.resourceNameColumns || []
+    ).filter((column: string): boolean => {
+      return data.model.isTableColumn(column) && !unreadable.has(column);
+    });
+
+    if (columns.length === 0) {
+      return null;
+    }
+
+    const values: Record<string, unknown> = {};
+    const itemRecord: Record<string, unknown> = data.item as unknown as Record<
+      string,
+      unknown
+    >;
+
+    for (const column of columns) {
+      values[column] = itemRecord[column];
+    }
+
+    const tenantColumn: string | null = data.model.getTenantColumn();
+
+    if (
+      data.item.id &&
+      tenantColumn &&
+      columns.some((column: string): boolean => {
+        return values[column] === undefined;
+      })
+    ) {
+      try {
+        const select: Record<string, boolean> = { _id: true };
+
+        for (const column of columns) {
+          select[column] = true;
+        }
+
+        const row: BaseModel | null = await this.getRelatedModelService(
+          (data.model as unknown as { constructor: RelatedModelType })
+            .constructor,
+        ).findOneBy({
+          query: {
+            _id: data.item.id,
+            [tenantColumn]: data.projectId,
+          } as Query<BaseModel>,
+          select: select as Select<BaseModel>,
+          props: { isRoot: true, ignoreHooks: true },
+        });
+
+        for (const column of columns) {
+          if (values[column] === undefined && row) {
+            values[column] = (row as unknown as Record<string, unknown>)[
+              column
+            ];
+          }
+        }
+      } catch (err) {
+        logger.warn(
+          "AuditLog: could not read what names the resource; recording the entry without a name",
+        );
+        logger.warn(err);
+      }
+    }
+
+    return getAuditLogResourceName({
+      tableName: data.model.tableName,
+      columns,
+      values,
+    });
   }
 
   /*

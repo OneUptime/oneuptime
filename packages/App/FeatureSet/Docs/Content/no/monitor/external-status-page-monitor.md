@@ -1,4 +1,4 @@
-# Ekstern statusside-overvåking
+# Ekstern statusside-monitor
 
 En monitor for eksterne statussider følger med på den offentlige statussiden til en tjeneste du er avhengig av — AWS, GCP, Azure, GitHub, OpenAI, Anthropic og mange flere — og varsler deg når leverandøren melder om et driftsavbrudd eller redusert ytelse. Bruk den til å få vite om problemer hos leverandørene dine så snart de melder dem, og til å skille dem fra dine egne.
 
@@ -14,7 +14,7 @@ Den leser også statussider som er laget med OneUptime, ressurs for ressurs, og 
 
 ## Slik fungerer det
 
-Ved hver kontroll henter en sonde statussiden, finner ut hvilket format den bruker, og leser den samlede statusen, komponentene og de aktive hendelsene. Hvis du har valgt komponenter eller en komponentgruppe, teller bare de. Deretter avgjør kriteriene om monitoren er online eller frakoblet.
+Ved hver kontroll henter en sonde statussiden, finner ut hvilket format den bruker, og leser den samlede statusen, komponentene og de aktive hendelsene. Hvis du har valgt komponenter eller en komponentgruppe, teller bare de. Deretter avgjør kriteriene om monitoren er online eller offline.
 
 ```mermaid title="Én kontroll av en ekstern statusside"
 flowchart TB
@@ -66,7 +66,7 @@ Kontrollen av om siden kan nås, er også utveien når en leverandør du har val
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klikk på **Opprett monitor**. Under **Monitortype** klikker du på **Flere monitortyper** og velger **External Status Page** under **Grunnleggende overvåking**, eller skriver `statuspage` i søkefeltet. Skriv inn et **Navn**, og klikk deretter på **Neste**.
+Gå til **Monitorer**, og klikk på **Opprett monitor**. Under **Monitortype** klikker du på **Flere monitortyper** og velger **Ekstern statusside** under **Grunnleggende overvåking**, eller skriver `statuspage` i søkefeltet. Skriv inn et **Navn**, og klikk deretter på **Neste**.
 
 ### Skriv inn URL-en til statussiden
 
@@ -82,7 +82,7 @@ Klikk på **Test monitor** for å hente siden én gang, og sjekk leverandøren, 
 
 ### Gå gjennom kriteriene
 
-Kriterietrinnet starter med [standardkriteriene](#standardkriterier), som markerer monitoren som frakoblet når leverandøren melder om en aktiv hendelse eller et driftsavbrudd innenfor avgrensningen. Endre dem hvis du trenger det, og klikk deretter på **Neste**.
+Kriterietrinnet starter med [standardkriteriene](#standardkriterier), som markerer monitoren som offline når leverandøren melder om en aktiv hendelse eller et driftsavbrudd innenfor avgrensningen. Endre dem hvis du trenger det, og klikk deretter på **Neste**.
 
 ### Velg sonder, og opprett
 
@@ -102,7 +102,7 @@ Velg **Sonder** og et **Overvåkingsintervall** — det starter på **Hvert 5. m
 
 ### Komponenter
 
-Velg komponentene du er avhengig av, så følger monitoren bare med på dem: **External Status Page Component Status** sammenligner bare statusene deres, den samlede statusen er den verste av deres, og **External Status Page Active Incidents** teller bare hendelsene som rammer minst én av dem. Det er fortsatt én kontroll av siden, uansett hvor mange du velger.
+Velg komponentene du er avhengig av, så følger monitoren bare med på dem: **Komponentstatus på ekstern statusside** sammenligner bare statusene deres, den samlede statusen er den verste av deres, og **Aktive hendelser på ekstern statusside** teller bare hendelsene som rammer minst én av dem. Det er fortsatt én kontroll av siden, uansett hvor mange du velger.
 
 Når du åpner **Komponenter**, leser nettleseren din sidens egen liste fra en Atlassian Statuspage, en incident.io-side eller en OneUptime-statusside og viser den i sidens grupper; hver komponent som ikke er i drift, sier hvordan det står til. Et navn du velger, følger med på komponenten med nøyaktig det navnet, uten hensyn til store og små bokstaver: `Copilot` på GitHubs side er ikke `Copilot AI Model Providers`.
 
@@ -125,17 +125,17 @@ Filtrering på komponentgruppe støttes for leverandørene **Atlassian Statuspag
 
 ## Overvåkingskriterier
 
-Du kan konfigurere kriterier som avgjør når den eksterne tjenesten regnes som online eller frakoblet, ut fra:
+Du kan konfigurere kriterier som avgjør når den eksterne tjenesten regnes som online eller offline, ut fra:
 
 | Filtertype | Hva den sjekker | Filtervilkår |
 | --- | --- | --- |
-| **External Status Page Is Online** | Om statussiden kan nås og returnerer statusdata | Sann eller Usann |
-| **External Status Page Overall Status** | Den samlede statusen siden melder | Lik, Ikke lik, Inneholder, Inneholder ikke, Starter med, Slutter med |
-| **External Status Page Component Status** | Statusen til hver komponent innenfor avgrensningen (de valgte komponentene, eller gruppens, når de er angitt): I drift, Under vedlikehold, Redusert ytelse, Delvis driftsavbrudd, Større driftsavbrudd eller Fullt driftsavbrudd | Lik, Ikke lik, Inneholder, Inneholder ikke, Starter med, Slutter med |
-| **External Status Page Active Incidents** | Antallet aktive hendelser statussiden melder om nå (bare de som rammer en komponent innenfor avgrensningen, når komponenter eller en gruppe er valgt) | Lik, Ikke lik og de numeriske sammenligningene |
-| **External Status Page Response Time (in ms)** | Hvor lang tid det tar å hente dataene fra statussiden | Større enn, Mindre enn, Større enn eller lik, Mindre enn eller lik |
+| **Ekstern statusside er tilkoblet** | Om statussiden kan nås og returnerer statusdata | Sann eller Usann |
+| **Samlet status for ekstern statusside** | Den samlede statusen siden melder | Lik, Ikke lik, Inneholder, Inneholder ikke, Starter med, Slutter med |
+| **Komponentstatus på ekstern statusside** | Statusen til hver komponent innenfor avgrensningen (de valgte komponentene, eller gruppens, når de er angitt): I drift, Under vedlikehold, Redusert ytelse, Delvis driftsavbrudd, Større driftsavbrudd eller Fullt driftsavbrudd | Lik, Ikke lik, Inneholder, Inneholder ikke, Starter med, Slutter med |
+| **Aktive hendelser på ekstern statusside** | Antallet aktive hendelser statussiden melder om nå (bare de som rammer en komponent innenfor avgrensningen, når komponenter eller en gruppe er valgt) | Lik, Ikke lik og de numeriske sammenligningene |
+| **Svartid for ekstern statusside (i ms)** | Hvor lang tid det tar å hente dataene fra statussiden | Større enn, Mindre enn, Større enn eller lik, Mindre enn eller lik |
 
-Den samlede statusen er det siden sier, så verdiene varierer med leverandøren: en Atlassian Statuspage melder sin egen beskrivelse, som `All Systems Operational`; en OneUptime-statusside den verste statusen blant komponentene i omfanget, som `under_maintenance`; en feed melder `operational` eller `degraded_performance`; kontrollen av om siden kan nås, melder `reachable` eller `unreachable`. Med valgte komponenter eller en gruppe er det den verste statusen blant dem, på hvilken som helst side. Disse sammenligningene skiller mellom store og små bokstaver. Monitorens sammendrag viser den samlede statusen i ord og farge, slik det viser hver komponents (`under_maintenance` står som **Under vedlikehold**), mens kriteriene sammenligner verdien siden melder. For å varsle om driftsavbrudd er **External Status Page Active Incidents** og **External Status Page Component Status** som regel mer pålitelige.
+Den samlede statusen er det siden sier, så verdiene varierer med leverandøren: en Atlassian Statuspage melder sin egen beskrivelse, som `All Systems Operational`; en OneUptime-statusside den verste statusen blant komponentene i omfanget, som `under_maintenance`; en feed melder `operational` eller `degraded_performance`; kontrollen av om siden kan nås, melder `reachable` eller `unreachable`. Med valgte komponenter eller en gruppe er det den verste statusen blant dem, på hvilken som helst side. Disse sammenligningene skiller mellom store og små bokstaver. Monitorens sammendrag viser den samlede statusen i ord og farge, slik det viser hver komponents (`under_maintenance` står som **Under vedlikehold**), mens kriteriene sammenligner verdien siden melder. For å varsle om driftsavbrudd er **Aktive hendelser på ekstern statusside** og **Komponentstatus på ekstern statusside** som regel mer pålitelige.
 
 På en RSS- eller Atom-feed regnes elementene fra de siste 24 timene som aktive hendelser: et RSS-element ut fra publiseringsdatoen, et Atom-element ut fra oppdateringsdatoen. Et element som er datert fram i tid, regnes først fra datoen sin.
 
@@ -145,7 +145,7 @@ Som standard oppretter OneUptime kriterier ut fra det som virkelig betyr noe for
 
 | Kriterium | Filtre | Virkning |
 | --- | --- | --- |
-| Offline | **Hvilken som helst** av: siden er ikke online; det finnes minst én aktiv hendelse innenfor avgrensningen; en komponent innenfor avgrensningen melder Redusert ytelse, Delvis driftsavbrudd, Større driftsavbrudd eller Fullt driftsavbrudd | Markerer monitoren som frakoblet og erklærer en hendelse, som løser seg selv når kriteriet slutter å samsvare |
+| Offline | **Hvilken som helst** av: siden er ikke online; det finnes minst én aktiv hendelse innenfor avgrensningen; en komponent innenfor avgrensningen melder Redusert ytelse, Delvis driftsavbrudd, Større driftsavbrudd eller Fullt driftsavbrudd | Markerer monitoren som offline og erklærer en hendelse, som løser seg selv når kriteriet slutter å samsvare |
 | Online | **Alle** av: siden er online; det finnes ingen aktive hendelser innenfor avgrensningen | Markerer monitoren som online |
 
 Fordi antallet aktive hendelser og statusene til komponentene tar hensyn til de valgte komponentene og gruppen, treffer disse standardkriteriene automatisk bare komponentene du bryr deg om.
@@ -168,8 +168,11 @@ Statusen til en komponent er verdien som statusen på siden står for, så krite
 | En status som heter `Maintenance` | `under_maintenance` |
 | En hvilken som helst annen status | `degraded_performance` |
 | En status siden skjuler, med **Show current status** slått av | `unknown` |
+| En ressurs siden viser som **Ikke overvåket**, med overvåkingen slått av | `unknown` |
 
-Mens en pågående planlagt vedlikeholdshendelse berører en ressurs, fordi den nevner en av monitorene til ressursen eller en monitor i monitorgruppen dens, er komponenten `under_maintenance`, uansett hvilken status monitorene har: en monitor blir ikke kontrollert mens en hendelse holder den. En hendelse som ikke har begynt ennå, eller som er over, endrer ingenting. De aktive hendelsene på siden regnes for ressursene de berører.
+En ressurs siden viser som **Ikke overvåket**, sjekkes ikke av noe, så den teller ikke for noen samlet status, slik som på sidens eget banner. Når ingen av komponentene monitoren følger med på, overvåkes, og ingen av dem har en åpen hendelse, er den samlede statusen `unknown`.
+
+Mens en pågående vedlikeholdshendelse berører en ressurs, fordi den nevner en av monitorene til ressursen eller en monitor i monitorgruppen dens, er komponenten `under_maintenance`, uansett hvilken status monitorene har: en monitor blir ikke kontrollert mens en hendelse holder den. En hendelse som ikke har begynt ennå, eller som er over, endrer ingenting. De aktive hendelsene på siden regnes for ressursene de berører.
 
 [Standardkriteriene](#standardkriterier) tar aldri vedlikehold for et driftsavbrudd: monitoren forblir online under det planlagte arbeidet til det andre prosjektet.
 
@@ -178,7 +181,7 @@ Mens en pågående planlagt vedlikeholdshendelse berører en ressurs, fordi den 
 :::steps
 ### Legg til kriteriet
 
-Klikk **Legg til kriterier** i kriteriene til monitoren. Gi det filteret **External Status Page Component Status**, **Lik**, **Under vedlikehold**, og velg vedlikeholdsstatusen din i **Endre overvåkingsstatus til**.
+Klikk **Legg til kriterier** i kriteriene til monitoren. Gi det filteret **Komponentstatus på ekstern statusside**, **Lik**, **Under vedlikehold**, og velg vedlikeholdsstatusen din i **Endre monitorstatus til**.
 
 ### Flytt det helt øverst
 
@@ -248,11 +251,11 @@ Her er en liste over statussidene til populære tjenester. Mange av dem bruker A
 
 ## Feilsøking
 
-:::details Monitoren er frakoblet, men hendelsen gjelder en del av tjenesten jeg ikke bruker
+:::details Monitoren er offline, men hendelsen gjelder en del av tjenesten jeg ikke bruker
 Velg komponentene du er avhengig av i **Komponenter**, eller én gruppe i **Komponentgruppefilter**. Antallet aktive hendelser og statusene til komponentene teller da bare dem; en hendelse som ikke nevner noen komponent, teller ikke.
 :::
 
-:::details Monitoren blir aldri frakoblet, selv under et driftsavbrudd
+:::details Monitoren blir aldri offline, selv under et driftsavbrudd
 Et valgt navn samsvarer kanskje ikke med noe på siden, noe som ser friskt ut, eller siden får kanskje bare kontrollen av om den kan nås. Kjør **Test monitor**: den viser leverandøren og komponentene den fant, og nevner hver valgt komponent siden ikke viser.
 :::
 
@@ -276,6 +279,6 @@ En sonde avviser adresser i private nettverk med mindre den har lov til å nå d
 
 :::cards
 - [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating): Sett statusen til leverandøren inn i titlene på hendelsene dine.
-- [API-overvåking](/docs/monitor/api-monitor): Sjekk dine egne endepunkter ved siden av statusen til leverandøren din.
+- [API-monitor](/docs/monitor/api-monitor): Sjekk dine egne endepunkter ved siden av statusen til leverandøren din.
 - [Opprett en monitor](/docs/monitor/create-monitor): Trinnene alle monitortyper har felles.
 :::

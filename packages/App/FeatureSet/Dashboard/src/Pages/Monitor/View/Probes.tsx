@@ -1,13 +1,16 @@
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import MonitoringIntervalCard from "../../../Components/Monitor/MonitoringIntervalCard";
 import ProbeAgreementCard from "../../../Components/Monitor/ProbeAgreementCard";
 import ProbesAndIntervalCopy, {
   NOT_CHECKED_BY_PROBES_TEST_ID,
 } from "../../../Components/Monitor/ProbesAndIntervalCopy";
 import ProbeStatusElement from "../../../Components/Probe/ProbeStatus";
+import ProbesTooOldWarning from "../../../Components/Monitor/ProbesTooOldWarning";
 import ProbeUtil from "../../../Utils/Probe";
 import PageComponentProps from "../../PageComponentProps";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import MonitorType, {
@@ -15,7 +18,6 @@ import MonitorType, {
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -79,6 +81,9 @@ const MonitorProbes: FunctionComponent<
 
   const [monitor, setMonitor] = useState<Monitor | null>(null);
 
+  // How many times the probes list was read: the warning reads with it.
+  const [probesReadCount, setProbesReadCount] = useState<number>(0);
+
   /*
    * Bumped by every read. The page stays mounted when the reader follows a
    * link from one monitor's page to another's, so it reads again for the new
@@ -128,6 +133,8 @@ const MonitorProbes: FunctionComponent<
           monitorType: true,
           monitoringInterval: true,
           minimumProbeAgreement: true,
+          // Whether its steps need one-time codes, which old probes cannot make.
+          monitorSteps: true,
         },
       });
 
@@ -187,15 +194,32 @@ const MonitorProbes: FunctionComponent<
           tableId: "monitor-view-probes-table",
         }}
         /*
-         * Which probe a row points at is fixed once the row exists
-         * (MonitorProbe.probe/probeId are create-only), so removing the row is
-         * the only way to undo attaching the wrong probe. Without this the
-         * table could add probes and never take one away.
+         * Keep deletion enabled so a probe can be removed as well as swapped
+         * in place via Edit.
          */
         isDeleteable={true}
         getItemName={getProbeName}
         bulkActions={{
           buttons: [...switchBulkActions],
+        }}
+        /*
+         * The probes too old for what this monitor's steps need - a
+         * one-time code (#9759), or a request body that is a JSON array, a
+         * single value or text (#10788) - read again whenever the list is:
+         * a probe added, removed, or switched on or off.
+         */
+        topContent={
+          <ProbesTooOldWarning
+            monitorSteps={monitor?.monitorSteps}
+            monitorType={monitorType}
+            monitorId={modelId}
+            refreshToggle={String(probesReadCount)}
+          />
+        }
+        onFetchSuccess={() => {
+          setProbesReadCount((count: number): number => {
+            return count + 1;
+          });
         }}
         isEditable={true}
         isCreateable={true}
@@ -203,6 +227,7 @@ const MonitorProbes: FunctionComponent<
           title: "Probes",
           description:
             "The probes that check this monitor. Add one to check it from another location.",
+          titleGlossaryTerm: GlossaryTerm.Probe,
         }}
         noItemsMessage={
           "No probes check this monitor. Add a probe to start checking it."
@@ -244,17 +269,8 @@ const MonitorProbes: FunctionComponent<
               probe: true,
             },
             title: "Probe",
-            description: "Which probe do you want to use?",
-            /*
-             * MonitorProbe.probe is create-only, so ModelForm drops this field
-             * from an Update form - and from the request - with no error. The
-             * modal used to render a "Save Changes" button over a Probe
-             * dropdown that was silently missing, so a user who came here to
-             * change which probe watches the resource found no control and no
-             * explanation. Say so up front instead: to point a row at a
-             * different probe, delete it and add the right one.
-             */
-            doNotShowWhenEditing: true,
+            description:
+              "Which probe checks this monitor? Changing it switches checks to the new probe.",
             fieldType: FormFieldSchemaType.Dropdown,
             dropdownOptions: probes.map((probe: Probe) => {
               if (!probe.name || !probe._id) {
@@ -264,6 +280,8 @@ const MonitorProbes: FunctionComponent<
               return {
                 label: probe.name,
                 value: probe._id,
+                // A probe's name is its owner's, drawn as written.
+                isUserContent: true,
               };
             }),
             required: true,
@@ -325,6 +343,17 @@ const MonitorProbes: FunctionComponent<
             field: {
               probe: {
                 connectionStatus: true,
+                // When a disconnected one was last seen (#9597).
+                lastAlive: true,
+                /*
+                 * Whether it is behind on its monitor checks, since when
+                 * and by how much: a probe handed no monitors to check said
+                 * Connected here for twelve hours. Its device polls are not
+                 * this monitor's.
+                 */
+                checksLateSince: true,
+                checksLastLateAt: true,
+                checksLastLateDueAt: true,
               },
             },
             title: "Probe Status",
@@ -365,7 +394,7 @@ const MonitorProbes: FunctionComponent<
     }
 
     if (isLoading || !monitor || !monitorType) {
-      return <ComponentLoader />;
+      return <PageSkeleton shape="table" />;
     }
 
     if (!MonitorTypeHelper.isProbableMonitor(monitorType)) {

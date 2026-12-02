@@ -17,7 +17,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -33,6 +33,7 @@ import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetri
 import { KubernetesJobObject } from "../Utils/KubernetesObjectParser";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
@@ -59,6 +60,10 @@ import {
   getKubernetesPartRoutes,
 } from "../Utils/KubernetesPartRoutes";
 import { getKubernetesPartDetailsCard } from "../Utils/KubernetesPartFacts";
+import { getKubernetesJobFailedPodsAttention } from "../Utils/KubernetesPartCounts";
+import { getKubernetesProblemRowsLoader } from "../Utils/KubernetesProblemLoader";
+import ResourceAttentionPill from "../../../Components/ResourcePart/ResourceAttentionPill";
+import { ResourcePartChipAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 
 const KubernetesClusterJobDetail: FunctionComponent<
   PageComponentProps
@@ -166,7 +171,7 @@ const KubernetesClusterJobDetail: FunctionComponent<
   const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -194,12 +199,12 @@ const KubernetesClusterJobDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "job_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU utilization for pods in job {{jobName}}",
         { jobName: jobName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -226,12 +231,12 @@ const KubernetesClusterJobDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "job_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pods in job {{jobName}}",
         { jobName: jobName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -254,6 +259,24 @@ const KubernetesClusterJobDetail: FunctionComponent<
     getSeries: getSeries,
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
   };
+
+  /*
+   * Its failed pods, with why each ended and what Kubernetes reported about
+   * it lately: what both its hero's "3 pods failed" and its Failed count
+   * below open (#9595).
+   */
+  const failedPodsAttention: ResourcePartChipAttention | undefined =
+    partState.read
+      ? getKubernetesJobFailedPodsAttention({
+          read: partState.read,
+          translator: translator,
+          routeFor: routes.getPartRoute,
+          loadRows: getKubernetesProblemRowsLoader({
+            clusterIdentifier: clusterIdentifier,
+            routeFor: routes.getPartRoute,
+          }),
+        })
+      : undefined;
 
   /*
    * What Kubernetes reports about it, in one Details card under the hero,
@@ -280,12 +303,12 @@ const KubernetesClusterJobDetail: FunctionComponent<
       {
         title: "Completions",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.jobCompletions,
-        value: String(jobObject.spec.completions ?? "N/A"),
+        value: formatKubernetesCount(jobObject.spec.completions),
       },
       {
         title: "Parallelism",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.jobParallelism,
-        value: String(jobObject.spec.parallelism ?? "N/A"),
+        value: formatKubernetesCount(jobObject.spec.parallelism),
       },
       {
         title: "Backoff Limit",
@@ -323,16 +346,25 @@ const KubernetesClusterJobDetail: FunctionComponent<
       {
         title: "Failed",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.jobFailed,
-        value: (
-          <StatusBadge
-            text={String(jobObject.status.failed ?? 0)}
-            type={
-              (jobObject.status.failed ?? 0) > 0
-                ? StatusBadgeType.Danger
-                : StatusBadgeType.Neutral
-            }
-          />
-        ),
+        value:
+          (jobObject.status.failed ?? 0) > 0 && failedPodsAttention ? (
+            <ResourceAttentionPill
+              testId="kubernetes-job-failed-count"
+              label={translator.formatNumber(jobObject.status.failed ?? 0)}
+              tone={failedPodsAttention.tone}
+              hint={failedPodsAttention.hint}
+              dialog={failedPodsAttention.dialog}
+            />
+          ) : (
+            <StatusBadge
+              text={translator.formatNumber(jobObject.status.failed ?? 0)}
+              type={
+                (jobObject.status.failed ?? 0) > 0
+                  ? StatusBadgeType.Danger
+                  : StatusBadgeType.Neutral
+              }
+            />
+          ),
       },
       {
         title: "Start Time",
@@ -426,10 +458,11 @@ const KubernetesClusterJobDetail: FunctionComponent<
         name={jobName}
         read={partState.read}
         clusterName={cluster.name || clusterIdentifier}
+        clusterIdentifier={clusterIdentifier}
         routes={routes}
         namespace={namespaceParam}
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="Job" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

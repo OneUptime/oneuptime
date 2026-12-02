@@ -8,6 +8,7 @@ En efteranalys är genomgången efter en incident: vad som hände, varför, vad 
 - [Publicera den på din statussida](#publicera-den-på-din-statussida): Visa den för kunderna och meddela prenumeranter en gång.
 - [Följ hur långt varje efteranalys har kommit](#följ-hur-långt-varje-efteranalys-har-kommit): Inte påbörjad, Utkast, Slutförd eller en egen status.
 - [Se alla efteranalyser](#se-alla-efteranalyser): Filtrera på ägare, allvarlighetsgrad och status för att hitta dem som fortfarande saknas.
+- [Följ upp åtgärdspunkter](#följ-upp-åtgärdspunkter): Vad teamet ska göra, vem som äger varje punkt och vad den blev till.
 - [Efteranalyser för episoder](#efteranalyser-för-episoder): En genomgång för en grupp incidenter.
 :::
 
@@ -53,7 +54,7 @@ Klicka på **Spara ändringar**. Kortet visar anteckningen och bilagorna. Eftera
 
 Varje ändring av anteckningen registreras i incidentens flöde och postas i incidentens Slack- eller Microsoft Teams-kanal om den har en. Så länge efteranalysen inte är publicerad får ingen prenumerant på statussidan höra om den.
 
-Att skriva en efteranalys kräver rollen Project Owner, Project Admin, Project Member, Incident Admin eller Incident Member, eller en anpassad roll med behörigheten Edit Incident. Alla som kan läsa incidenten kan läsa dess efteranalys.
+Att skriva en efteranalys kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Edit Incident. Alla som kan läsa incidenten kan läsa dess efteranalys.
 
 ## Börja från en mall eller ett AI-utkast
 
@@ -67,11 +68,11 @@ Klicka på **Börja från mall**, eller på **Tillämpa mall** i menyn **⋯**, 
 
 ### Generera den med AI
 
-Klicka på **Generate with AI**. Dialogen **Generate Postmortem with AI** erbjuder en disposition under **Välj mall**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, och sedan dina egna mallar för efteranalys. **Template Preview** visar dispositionen, och du kan ändra den innan du genererar.
+Klicka på **Generate with AI**. Dialogen **Skapa efteranalys med AI** erbjuder en disposition under **Välj mall**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, och sedan dina egna mallar för efteranalys. **Template Preview** visar dispositionen, och du kan ändra den innan du genererar.
 
 Klicka på **Generate with AI** längst ned i dialogen. OneUptime AI läser incidenten (dess beskrivning, grundorsak och åtgärd, dess statustidslinje, dess offentliga och privata anteckningar, meddelandena i dess Slack- eller Microsoft Teams-kanal och vad som sades i [dess samtal](/docs/workspace-connections/video-calls#transkriptioner-av-samtal)) och skriver efteranalysen enligt din disposition. Sedan öppnas redigeraren med resultatet.
 
-Att generera kräver att AI är påslaget för projektet, under **Projektinställningar → AI → AI-funktioner**, och en LLM-leverantör: se [LLM-leverantörer](/docs/ai/llm-provider). Det kräver också rollen Project Owner eller Project Admin, eller en anpassad roll med behörigheten Edit Incident: andra roller kan skriva efteranalysen men inte generera den.
+Att generera kräver att AI är påslaget för projektet, under **Projektinställningar → AI → AI-funktioner**, och en LLM-leverantör: se [LLM-leverantörer](/docs/ai/llm-provider). Det kräver också rollen Projektägare eller Projektadministratör, eller en anpassad roll med behörigheten Edit Incident: andra roller kan skriva efteranalysen men inte generera den.
 
 ### Låt OneUptime AI skriva ett utkast när en incident löses
 
@@ -91,7 +92,7 @@ Utan regler får varje löst incident ett utkast i OneUptime AI:s standardupplä
 - Dess **LLM-leverantör**, under **Fler fält**, är den leverantör som OneUptime AI skriver utkastet och väljer dess mall med. Med ingen vald är det projektets standardleverantör, annars den globala. Utkastets inlägg i flödet nämner den leverantör som en regel valde, eller den som användes i stället, och varför. Se [Vilken LLM-leverantör en regel använder](/docs/ai/ai-sre#vilken-llm-leverantör-en-regel-använder).
 - Den första aktiverade regeln som matchar incidenten avgör, räknat från toppen av listan: dra en regel för att flytta den. En incident som ingen regel matchar får inget utkast, och det får ingen incident så länge reglerna inte kan läsas.
 - **Skriv ett utkast till efteranalys när en incident är löst** är fortfarande den enda brytaren som stänger av utkast. Regler avgör bara de utkast som OneUptime AI skriver på egen hand: **Generate with AI** erbjuder alla upplägg, oavsett vad reglerna säger.
-- Att skapa, redigera och ordna om regler kräver rollen Project Owner eller Project Admin. På OneUptime Cloud kräver mallar Growth-planen: under den avgör reglerna fortfarande vilka incidenter som får ett utkast, och varje utkast följer standardupplägget.
+- Att skapa, redigera och ordna om regler kräver rollen Projektägare eller Projektadministratör. På OneUptime Cloud kräver mallar Growth-planen: under den avgör reglerna fortfarande vilka incidenter som får ett utkast, och varje utkast följer standardupplägget.
 
 ## Publicera den på din statussida
 
@@ -157,7 +158,7 @@ Har din process ett eget steg, till exempel en granskning, lägger du till en st
 
 Var en status står avgör vad den räknas som, vilket visas under **Räknas som**: ovanför **Utkast** som **Inte påbörjad**, från **Utkast** och nedåt som **Pågår**, från **Slutförd** och nedåt som **Klar**, och då saknas den inte längre. **Under granskning**, mellan dem, saknas fortfarande; **Behövs inte**, under **Slutförd**, gör det inte.
 
-**Inte påbörjad**, **Utkast** och **Slutförd** är inbyggda, eftersom OneUptime flyttar efteranalyser till dem: du kan byta namn och färg på dem, men inte ta bort eller arkivera dem, och de behåller sin ordning. Arkivera en status som du inte använder längre från menyn **⋯** på dess rad: ingen kan flytta en efteranalys dit igen, efteranalyserna i den stannar kvar tills någon flyttar dem, och listan filtrerar fortfarande på den. **Arkiverade efteranalysstatusar**, hopfällt under tabellen, visar dem, med **Avarkivera** för att hämta tillbaka en. Att skapa, redigera och ta bort statusar kräver rollen Project Owner, Project Admin eller Incident Admin, eller en anpassad roll med motsvarande behörighet för efteranalysstatusar.
+**Inte påbörjad**, **Utkast** och **Slutförd** är inbyggda, eftersom OneUptime flyttar efteranalyser till dem: du kan byta namn och färg på dem, men inte ta bort eller arkivera dem, och de behåller sin ordning. Arkivera en status som du inte använder längre från menyn **⋯** på dess rad: ingen kan flytta en efteranalys dit igen, efteranalyserna i den stannar kvar tills någon flyttar dem, och listan filtrerar fortfarande på den. **Arkiverade efteranalysstatusar**, hopfällt under tabellen, visar dem, med **Avarkivera** för att hämta tillbaka en. Att skapa, redigera och ta bort statusar kräver rollen Projektägare, Projektadministratör eller Incidentadministratör, eller en anpassad roll med motsvarande behörighet för efteranalysstatusar.
 
 ## Se alla efteranalyser
 
@@ -169,13 +170,56 @@ Filtrera listan med chippen ovanför: **Ägare**, en person eller ett team; **Al
 
 För att ändra många samtidigt markerar du dem och öppnar **Massåtgärder**: **Ändra efteranalysstatus** flyttar alla till en status, till exempel **Behövs inte** för incidenter som inte behöver någon, och **Lägg till ägare** och **Ta bort ägare** ändrar vem som äger dem.
 
+## Följ upp åtgärdspunkter
+
+Åtgärdspunkterna i en efteranalys är det som ditt team ska göra för att incidenten inte ska hända igen. Var och en är en post på incidenten, med en ägare, ett förfallodatum och en status, så att ingen av dem blir kvar som en rad i anteckningen som ingen följer upp. Kortet **Åtgärdspunkter** finns under kortet **Efteranalys** på incidentens sida **Efteranalys**.
+
+- För att lägga till en skriver du den på raden under listan och klickar på **Lägg till åtgärdspunkt**.
+- För att ge en punkt en ägare väljer du **Tilldela mig** eller **Tilldela någon annan** i dess meny **⋯**.
+- För att ge en punkt ett förfallodatum väljer du **Redigera åtgärdspunkt** i dess meny **⋯** och anger dess **Förfallodatum**. En öppen åtgärdspunkt vars förfallodatum har passerat visar i rött att den är försenad.
+- För att stänga en kryssar du i dess ruta när den är klar. **Markera som ”Görs inte”** i dess meny **⋯** stänger den när teamet bestämmer sig för att inte göra den, och **Öppna igen** öppnar den på nytt. Varje stängd punkt visar vem som stängde den och när.
+
+Kortet visar hur många som är klara, utan att räkna med dem som är markerade som **Görs inte**. Att lägga till, stänga och lämna över en åtgärdspunkt registreras i incidentens flöde.
+
+### Följ upp åtgärdspunkterna som anteckningen listar
+
+OneUptime AI:s utkast och varje mall för efteranalys slutar med ett avsnitt med åtgärdspunkter: en checklista, eller en tabell med kolumnerna `Owner` och `Due Date`. När anteckningen har ett sådant avsnitt visar kortet de punkter som incidenten ännu inte följer upp, med en knapp som följer upp dem alla. Var och en blir en åtgärdspunkt:
+
+- en ikryssad ruta registreras som klar;
+- ett förfallodatum som anteckningen skriver som ett datum, till exempel 2026-11-20, blir dess förfallodatum, i din tidszon;
+- en punkt som redan följs upp, sett till titeln, hoppas över, så att en ny uppföljning inte lägger till något.
+
+Avsnittets rubrik kan vara `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It`, eller samma ord på något annat av instrumentpanelens språk.
+
+### Gör en åtgärdspunkt till en pull request, ett test eller en monitor
+
+Varje öppen åtgärdspunkt kan bli det som den efterfrågar, via dess meny **⋯**:
+
+| Åtgärd | Vad som händer |
+| --- | --- |
+| **Öppna pull request med AI** | OneUptime AI gör ändringen i ett repository som du väljer och öppnar en pull request för granskning. Incidenten och dess efteranalys följer med i uppdraget. |
+| **Skriv ett test med AI** | OneUptime AI skriver ett test som skulle ha fångat incidenten, i repositoryts eget testramverk, och öppnar en pull request med testet. |
+| **Skapa monitor** | **Skapa monitor** öppnas med åtgärdspunktens titel som namn. När monitorn har skapats nämner åtgärdspunkten den och är klar. |
+
+Åtgärdspunkten visar sedan vad den blev till: uppgiftens fas, till exempel **Uppgift pågår** eller **Pull request öppen**, med en länk till uppgiften i [Kod](/docs/ai/ai-agent), och dess pull request; eller monitorn. När pull requesten mergas blir åtgärdspunkten klar av sig själv, och incidentens flöde säger det.
+
+De två AI-åtgärderna kräver att AI är påslaget för projektet och ett repository som OneUptime AI kan arbeta i. Är inget anslutet erbjuder menyn **Anslut ett kodförråd** i stället. Att be om dem kräver samma sak som att be om något i Kod, och behörighet att redigera åtgärdspunkten.
+
+För en privat incident läses uppgiften och dess pull request bara av dem som får läsa incidenten. Begäran nämner incidenten bara med dess nummer och ber OneUptime AI att hålla den utanför pull requesten, som alla med åtkomst till kodförrådet läser.
+
+### Se alla åtgärdspunkter
+
+**Incidenter → Åtgärdspunkter** visar åtgärdspunkterna från alla efteranalyser i projektet, den som förfaller först överst, med varje punkts incident, ägare, förfallodatum och status. Filtrera listan på **Status**, **Ägare** och **Förfallodatum**, och **Visa** på en rad öppnar incidentens sida **Efteranalys**.
+
+Att läsa åtgärdspunkter kräver samma sak som att läsa incidenten. Att lägga till, ändra och ta bort dem kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med motsvarande behörighet för åtgärdspunkter. En privat incidents åtgärdspunkter är, precis som incidenten, bara synliga för användarna som äger den, medlemmarna i teamen som äger den, Projektadministratörer och Projektägare.
+
 ## Efteranalyser för episoder
 
 En incidentepisod har också en sida **Efteranalys**, under **Utredning**: en genomgång för varje incident i episoden. Klicka på **Redigera obduktion** för att skriva den. **Tillämpa mall** och **Generate with AI** fungerar som på en incident, och AI läser episoden och dess medlemsincidenter.
 
-En episods efteranalys är bara anteckningen: den har inga bilagor, och ingen statussida visar den. OneUptime AI skriver inget utkast av sig själv när en episod löses. Att generera en kräver rollen Project Owner eller Project Admin, eller en anpassad roll med behörigheten Edit Incident Episode. Den har inte heller någon status, och listan över efteranalyser utelämnar den.
+En episods efteranalys är bara anteckningen: den har inga bilagor, och ingen statussida visar den. OneUptime AI skriver inget utkast av sig själv när en episod löses. Att generera en kräver rollen Projektägare eller Projektadministratör, eller en anpassad roll med behörigheten Edit Incident Episode. Den har inte heller någon status, och listan över efteranalyser utelämnar den.
 
-Larm och schemalagda underhållshändelser har ingen efteranalys.
+Larm och underhållshändelser har ingen efteranalys.
 
 ## Via API:et
 
@@ -191,6 +235,8 @@ En efteranalys är en uppsättning fält på incidenten, som läses och skrivs v
 
 Att skriva `showPostmortemOnStatusPage` som `true` över en skriven `postmortemNote` publicerar efteranalysen, precis som dialogen gör. Det flyttar också efteranalysen till **Slutförd**, om inte samma skrivning sätter `postmortemStatusId`.
 
+Åtgärdspunkterna i en efteranalys är egna poster, under `/api/incident-postmortem-action-item`: var och en med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` och `status` (`Open`, `Done` eller `WontDo`). Arbetsflöden kan starta när en åtgärdspunkt skapas, ändras eller tas bort.
+
 ## Felsökning
 
 :::details Tillämpa mall finns inte på kortet
@@ -198,7 +244,7 @@ Projektet har ännu ingen mall för efteranalys, eller så kan din roll inte lä
 :::
 
 :::details Generate with AI säger att AI är avstängt, eller att du saknar behörighet
-Slå på AI under **Projektinställningar → AI → AI-funktioner**. Att generera kräver rollen Project Owner eller Project Admin, eller en anpassad roll med behörigheten Edit Incident, även för den som kan redigera efteranalysen.
+Slå på AI under **Projektinställningar → AI → AI-funktioner**. Att generera kräver rollen Projektägare eller Projektadministratör, eller en anpassad roll med behörigheten Edit Incident, även för den som kan redigera efteranalysen.
 :::
 
 :::details Efteranalysen visas inte på statussidan

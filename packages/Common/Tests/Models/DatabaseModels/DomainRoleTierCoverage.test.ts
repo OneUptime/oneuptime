@@ -103,10 +103,19 @@ const DOMAIN_BY_MODEL: Record<string, string> = {
 const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   /*
    * The telemetry ingestion key is the credential a collector authenticates
-   * with, and usage billing is billing. Neither is telemetry data.
+   * with: not telemetry data. (TelemetryUsageBilling left this list when
+   * usage was counted where billing is off too, issue #5916: how much
+   * telemetry a project sends is read by the Telemetry roles now, and only
+   * its cost column stays with the billing readers.)
    */
   "TelemetryIngestionKey",
-  "TelemetryUsageBilling",
+
+  /*
+   * What ingest refused from an ingestion key (issue #6378) is read with
+   * the key, by the same people: a row names the key and what was refused
+   * from it, so a role kept from the keys is kept from their refusals too.
+   */
+  "TelemetryIngestionKeyRefusal",
 
   /*
    * Secrets and credentials. These hold the values a monitor or runbook step
@@ -115,6 +124,21 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
    * one, until they were removed.)
    */
   "MonitorSecret",
+  /*
+   * Which network devices each Network Device monitor's steps name, kept by
+   * Postgres from the steps for the poll and trap fan-out to look monitors
+   * up by device. Nobody reads it but the server, as root: the monitors'
+   * readers read the same thing in the steps themselves.
+   */
+  "MonitorNetworkDevice",
+  /*
+   * A change of many monitors' template, and how far it got (#11260,
+   * #11266). Nobody reads this table through the API: its access lists are
+   * empty, the server writes every row as root, and the change's own route
+   * (MonitorTemplateChangeAPI) reads it and decides who may see and act on
+   * which change, as NetworkDeviceDiscoveryImport's does.
+   */
+  "MonitorTemplateChange",
   /*
    * Runbook variables hold the secrets runbook steps sign in with (runbook
    * secrets became variables). A Runbook Admin reads them, to name them in
@@ -138,6 +162,18 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
    * API at all - its access lists are empty and the service reaches it as root.
    */
   "StatusPagePrivateUserSession",
+
+  /*
+   * The groups of Data Security issues one mistake made (#10370). Nobody
+   * reads this table through the API either: its access lists are empty, and
+   * Data Security's own route (Server/Utils/DataSecurity/DataSecurityIssueGroups)
+   * reads it as root and answers it to whoever reads Data Security issues -
+   * the Security tiers among them - across the whole project. A group's name
+   * and facts come from many stores' tags and names, so a reader held to some
+   * labels gets none: a generic read would tell them of stores they may not
+   * read.
+   */
+  "DataSecurityIssueGroup",
 
   /*
    * The inbound call policy, its attached phone numbers, and its escalation

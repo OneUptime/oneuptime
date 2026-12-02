@@ -48,7 +48,7 @@ Os navegadores são Chromium e Firefox.
 :::steps
 ### Começar um novo monitor
 
-Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Synthetic Monitor** em **Monitoramento sintético**, ou digite `playwright` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
+Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Monitor sintético** em **Monitoramento sintético**, ou digite `playwright` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
 
 ### Adicionar o script
 
@@ -128,7 +128,7 @@ Os dados retornados pelo script são serializados em JSON antes de serem armazen
 
 ### Alertar sobre os dados retornados
 
-O que o script retorna como `data` é o **Result Value** do monitor, que um critério pode comparar. Quando `data` é um objeto ou um array, preencha **Caminho do campo (opcional)** no filtro Result Value para comparar um campo dele: por exemplo `status`, `timings.loadTime` ou `errors[0].message`. O filtro é verificado com os dados de cada navegador e tamanho de tela em que o monitor roda, e corresponde quando qualquer um deles corresponde. Veja [Alertar sobre os dados retornados](/docs/monitor/custom-code-monitor#alertar-sobre-os-dados-retornados) para entender como funcionam caminhos e condições.
+O que o script retorna como `data` é o **Valor do resultado** do monitor, que um critério pode comparar. Quando `data` é um objeto ou um array, preencha **Caminho do campo (opcional)** no filtro Valor do resultado para comparar um campo dele: por exemplo `status`, `timings.loadTime` ou `errors[0].message`. O filtro é verificado com os dados de cada navegador e tamanho de tela em que o monitor roda, e corresponde quando qualquer um deles corresponde. Veja [Alertar sobre os dados retornados](/docs/monitor/custom-code-monitor#alertar-sobre-os-dados-retornados) para entender como funcionam caminhos e condições.
 
 ## Capturas de tela
 
@@ -156,8 +156,15 @@ return {
 
 Uma execução mantém até 20 capturas de tela, cada uma com até 10 MB e 50 MB no total. Uma captura também pode aparecer no incidente ou alerta aberto por uma execução que falhou (na página dele e nos e-mails sobre ele) se você a colocar na descrição de incidente ou de alerta do monitor. Veja [Mostrar uma captura de tela](/docs/monitor/incident-alert-templating#mostrar-uma-captura-de-tela).
 
+Quando uma execução esgota o tempo, a sonda também tira uma captura de tela de cada página que o script ainda tem aberta, para que você veja onde ele parou. A captura da primeira página se chama `timed-out-page`, e as das outras `timed-out-page-2`, `timed-out-page-3` e assim por diante, na ordem em que as páginas foram abertas. O resumo do monitor as mostra como “Página quando o tempo limite do script esgotou” e “Página 2 quando o tempo limite do script esgotou”, e a descrição de um incidente ou alerta pode mostrá-las como qualquer outra captura. Elas contam nos limites acima, depois das capturas do próprio script.
+
+As capturas de tela de uma verificação ficam nos registros do próprio monitor, não nos registros de um incidente ou de um alerta nem nas mudanças de status de um monitor: esses guardam o resto da verificação, e cada execução cujas capturas foram omitidas indica isso (`areScreenshotsOmitted`). Depois da atualização, uma tarefa que roda a cada hora apaga aos poucos as capturas já guardadas ali, até não restar nenhuma.
+
+> [!NOTE]
+> Em uma instalação auto-hospedada, o PostgreSQL reutiliza o espaço deixado pelas capturas apagadas, mas não o devolve ao disco. Para reduzir o banco de dados depois que elas forem apagadas, execute `VACUUM FULL` nas maiores tabelas durante uma janela de manutenção, já que ele bloqueia cada tabela enquanto a reescreve, ou use `pg_repack`, que não bloqueia.
+
 :::details Retornar capturas de tela (forma legada)
-Por compatibilidade, você também pode retornar capturas de tela do script como parte do valor de retorno. Capturas retornadas assim **só** são mantidas quando o script termina normalmente: elas se perdem se o script lançar um erro. Prefira o canal paralelo descrito acima quando quiser evidências das falhas.
+Por compatibilidade, você também pode retornar capturas de tela do script como parte do valor de retorno. Capturas retornadas assim **só** são mantidas quando o script termina normalmente: elas se perdem se o script lançar um erro ou esgotar o tempo. Prefira o canal paralelo descrito acima quando quiser evidências das falhas.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Para criar um segredo e escolher quais monitores podem usá-lo, veja [Segredos do monitor](/docs/monitor/monitor-secrets).
+
+Um segredo de código de uso único guarda a chave de configuração de dois fatores de um site em vez de um valor. O `{{monitorSecrets.NAME}}` dele é o código do momento em que o script começa, e `await oneuptime.getTotpCode("NAME")` gera um código novo quando o script pede, o que serve para um login que chega ao pedido do código algumas páginas depois. Veja [Entrar com um código de uso único](/docs/monitor/monitor-secrets#entrar-com-um-código-de-uso-único).
 
 ## Métricas personalizadas
 
@@ -232,10 +241,10 @@ Uma execução pode capturar no máximo 100 métricas, só com valores numérico
 | Tipo de filtro | O que verifica |
 | --- | --- |
 | **Erro** | O erro que uma execução lançou, se houver. |
-| **Result Value** | Os `data` que uma execução retornou. |
+| **Valor do resultado** | Os `data` que uma execução retornou. |
 | **Tempo de execução (em ms)** | Quanto tempo uma execução levou. |
 | **Tipo de navegador** | O navegador que uma execução usou: **Igual a** ou **Diferente de**. |
-| **Screen Size** | O tamanho de tela que uma execução usou: **Igual a** ou **Diferente de**. |
+| **Tamanho de tela** | O tamanho de tela que uma execução usou: **Igual a** ou **Diferente de**. |
 
 Cada filtro é verificado em cada execução, e corresponde quando uma única execução corresponde. Os filtros são verificados separadamente, não execução por execução: **Erro** Não está vazio junto com **Tipo de navegador** Igual a `Firefox` corresponde quando qualquer execução falhou e uma das execuções usou o Firefox, não só quando a execução do Firefox falhou. Para acompanhar um navegador sozinho, dê a ele um monitor próprio.
 
@@ -253,6 +262,7 @@ Nos modelos de incidente e de alerta, cada execução está em `{{syntheticRespo
 | `crypto` | Uma implementação para workers de navegador de hashes SHA-256, HMAC-SHA-256, `randomBytes`, `randomInt` e `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` e `error`. As mensagens ficam guardadas com cada execução. |
 | `oneuptime.captureMetric` | Captura uma métrica personalizada. Veja [Métricas personalizadas](#métricas-personalizadas). |
+| `oneuptime.getTotpCode` | Gera o código atual de um segredo de código de uso único: `await oneuptime.getTotpCode("NAME")`. Veja [Usar segredos do monitor](#usar-segredos-do-monitor). |
 | `http` | Uma fachada de compatibilidade com buffer, só do lado do cliente, que aceita `request`, `get` e `Agent`. |
 | `https` | O equivalente HTTPS da fachada `http` só do lado do cliente. |
 | `Buffer`, `setTimeout`, `setInterval` | E as funções `clear` correspondentes. |
@@ -284,7 +294,7 @@ Listeners de eventos não conseguem atravessar a fronteira de isolamento. Use `p
 :::
 
 :::details A execução estoura o tempo
-Espere elementos específicos com `page.waitForSelector(...)` e um `timeout` menor que o limite do próprio script, para que a execução falhe na etapa lenta, com um erro claro.
+**Mostrar mais detalhes** no resumo do monitor mostra “Página quando o tempo limite do script esgotou”: a página em que o script estava quando o tempo dele acabou. Para que a execução falhe na própria etapa lenta, com um erro claro, espere elementos específicos com `page.waitForSelector(...)` e um `timeout` menor que o limite do próprio script.
 :::
 
 :::details Uma sonda auto-hospedada diz que não encontrou o executável do navegador

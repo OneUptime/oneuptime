@@ -1,8 +1,8 @@
 /*
  * WHICH WAY A LANGUAGE IS READ.
  *
- * Persian - the one such language OneUptime is translated into today - is
- * written from right to left, like Arabic, Hebrew and Urdu; every other
+ * Persian and Arabic - the two such languages OneUptime is translated into
+ * today - are written from right to left, like Hebrew and Urdu; every other
  * language of the product from left to right. A page says which on <html
  * dir> (Common/UI/Utils/PageLanguage), and its layout follows: rows and
  * grids run from the right, and Tailwind's left and right utilities mean
@@ -132,8 +132,19 @@ export const TEXT_DIRECTION_SCAN_LENGTH: number = 4096;
 
 const FIRST_LETTER_REGEX: RegExp = /\p{L}/u;
 
+/*
+ * A letter of a script written from right to left, by the scripts that use
+ * it (its script extensions), as the bidi algorithm reads it: the Arabic
+ * Tatweel (U+0640, "ـ") is a letter of no one script - Arabic, Syriac,
+ * Mandaic and Adlam stretch their words with it - and the bidi algorithm
+ * draws it as an Arabic letter. Arabic writes it after the article or a
+ * preposition put in front of a Latin name ("أحداث الـ CronJob", "لـ
+ * SMTP"): read by its script alone, it was a Latin letter, and the line
+ * came out left to right, its Arabic words in the wrong order. No other
+ * letter is used by these scripts without being of one of them.
+ */
 const RIGHT_TO_LEFT_LETTER_REGEX: RegExp =
-  /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Mandaic}\p{Script=Samaritan}]/u;
+  /[\p{Script_Extensions=Arabic}\p{Script_Extensions=Hebrew}\p{Script_Extensions=Syriac}\p{Script_Extensions=Thaana}\p{Script_Extensions=Nko}\p{Script_Extensions=Adlam}\p{Script_Extensions=Hanifi_Rohingya}\p{Script_Extensions=Mandaic}\p{Script_Extensions=Samaritan}]/u;
 
 // One letter, of any script.
 const LETTER_REGEX: RegExp = /^\p{L}$/u;
@@ -148,22 +159,77 @@ const LETTER_REGEX: RegExp = /^\p{L}$/u;
  * right, their full stop at their end. A tie goes to the first letter.
  * Null when there is no letter, so the text follows the page; only the
  * first TEXT_DIRECTION_SCAN_LENGTH characters are read.
+ *
+ * What reads as it is written in any language decides nothing about the
+ * words round it: what a text sets apart in a Unicode isolate (LRI, RLI or
+ * FSI ... PDI) - the Unicode bidi algorithm itself skips an isolate when it
+ * looks for a paragraph's first letter - and a web address. An Arabic
+ * sentence that names a path, set apart to read as written
+ * (Types/CodeInSentence), and an address has more Latin letters than
+ * Arabic ones: counted, they turned the whole sentence round, laid out
+ * from the left with its words in the wrong order. A text that is nothing
+ * but isolates and addresses is read by the letters in them.
  */
-export const getTextReadingDirectionByMostLetters: (
-  text: string | null | undefined,
-) => ReadingDirection | null = (
-  text: string | null | undefined,
+interface LetterCount {
+  rightToLeft: number;
+  leftToRight: number;
+  first: ReadingDirection | null;
+}
+
+// Each isolate's opening mark: LRI, RLI, FSI.
+const ISOLATE_INITIATOR_REGEX: RegExp = /^[\u{2066}-\u{2068}]$/u;
+
+/*
+ * A web address: a scheme from the start of a word ("https://",
+ * "s3://"), up to the next space or isolate mark.
+ */
+const WEB_ADDRESS_REGEX: RegExp =
+  /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s\u{2066}-\u{2069}]*/gu;
+
+const getDirectionByCount: (count: LetterCount) => ReadingDirection | null = (
+  count: LetterCount,
 ): ReadingDirection | null => {
-  if (!text) {
-    return null;
+  if (count.rightToLeft === count.leftToRight) {
+    return count.first;
   }
 
-  let rightToLeftLetters: number = 0;
-  let leftToRightLetters: number = 0;
-  let firstLetterDirection: ReadingDirection | null = null;
+  return count.rightToLeft > count.leftToRight ? RIGHT_TO_LEFT : LEFT_TO_RIGHT;
+};
+
+interface LetterCounts {
+  // The text's own words: its letters outside isolates and addresses.
+  outside: LetterCount;
+  // The letters inside them.
+  inside: LetterCount;
+}
+
+const countLetters: (text: string) => LetterCounts = (
+  text: string,
+): LetterCounts => {
+  const outside: LetterCount = { rightToLeft: 0, leftToRight: 0, first: null };
+  const inside: LetterCount = { rightToLeft: 0, leftToRight: 0, first: null };
+  // How many isolates the scan is in.
+  let depth: number = 0;
+  // Each address counted as if it were set apart.
+  const scanned: string = text
+    .slice(0, TEXT_DIRECTION_SCAN_LENGTH)
+    .replace(WEB_ADDRESS_REGEX, (address: string): string => {
+      return `${FIRST_STRONG_ISOLATE}${address}${POP_DIRECTIONAL_ISOLATE}`;
+    });
 
   // By code point, so a letter outside the Basic Multilingual Plane counts once.
-  for (const character of text.slice(0, TEXT_DIRECTION_SCAN_LENGTH)) {
+  for (const character of scanned) {
+    if (ISOLATE_INITIATOR_REGEX.test(character)) {
+      depth++;
+      continue;
+    }
+
+    // A PDI with no isolate open closes nothing.
+    if (character === POP_DIRECTIONAL_ISOLATE) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+
     if (!LETTER_REGEX.test(character)) {
       continue;
     }
@@ -173,23 +239,242 @@ export const getTextReadingDirectionByMostLetters: (
     )
       ? RIGHT_TO_LEFT
       : LEFT_TO_RIGHT;
+    const count: LetterCount = depth > 0 ? inside : outside;
 
     if (direction === RIGHT_TO_LEFT) {
-      rightToLeftLetters++;
+      count.rightToLeft++;
     } else {
-      leftToRightLetters++;
+      count.leftToRight++;
     }
 
-    firstLetterDirection = firstLetterDirection || direction;
+    count.first = count.first || direction;
   }
 
-  if (rightToLeftLetters === leftToRightLetters) {
-    return firstLetterDirection;
+  return { outside, inside };
+};
+
+export const getTextReadingDirectionByMostLetters: (
+  text: string | null | undefined,
+) => ReadingDirection | null = (
+  text: string | null | undefined,
+): ReadingDirection | null => {
+  if (!text) {
+    return null;
   }
 
-  return rightToLeftLetters > leftToRightLetters
-    ? RIGHT_TO_LEFT
-    : LEFT_TO_RIGHT;
+  const counts: LetterCounts = countLetters(text);
+
+  return (
+    getDirectionByCount(counts.outside) || getDirectionByCount(counts.inside)
+  );
+};
+
+/*
+ * WHETHER A TEXT HAS WORDS OF A RIGHT-TO-LEFT SCRIPT OF ITS OWN: a letter
+ * of one outside what it sets apart - an isolate, a web address - counted
+ * as getTextReadingDirectionByMostLetters counts. An Arabic or Persian
+ * sentence has, however many names, paths and commands it gives in Latin
+ * letters ("Microsoft Teams غير متصل بعد!"); an English sentence has not,
+ * nor one that sets a Persian name apart. Only the first
+ * TEXT_DIRECTION_SCAN_LENGTH characters are read.
+ */
+export const hasRightToLeftWords: (
+  text: string | null | undefined,
+) => boolean = (text: string | null | undefined): boolean => {
+  return Boolean(text) && countLetters(text as string).outside.rightToLeft > 0;
+};
+
+/*
+ * WHETHER A TEXT HAS ENGLISH WORDS OF ITS OWN: whether it is an English
+ * sentence, not a name or a label in Latin letters. An answer from the
+ * server is English, and it may quote a name someone typed in Arabic or
+ * Persian ("A custom channel named قناة الطوارئ already exists."), so it
+ * has right-to-left letters of its own too (hasRightToLeftWords). What
+ * tells it from an Arabic sentence that names products ("Microsoft Teams
+ * غير متصل بعد!") are the small words an English sentence is made of: "is",
+ * "the", "already", "not" (ENGLISH_SENTENCE_WORDS). One counts when it is
+ * written in lower case outside what the text sets apart in an isolate,
+ * quotes, marks as code or in bold, or leaves to a value ({{name}}), and
+ * is not inside a name written in Title Case ("Red Hat OpenStack Services
+ * on OpenShift", "Add an Integration"). Only the first
+ * TEXT_DIRECTION_SCAN_LENGTH characters are read.
+ */
+const ENGLISH_SENTENCE_WORDS: ReadonlySet<string> = new Set<string>([
+  "already",
+  "also",
+  "an",
+  "and",
+  "another",
+  "any",
+  "are",
+  "aren't",
+  "as",
+  "at",
+  "be",
+  "been",
+  "but",
+  "by",
+  "can",
+  "can't",
+  "cannot",
+  "could",
+  "couldn't",
+  "did",
+  "do",
+  "does",
+  "doesn't",
+  "don't",
+  "each",
+  "every",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "here",
+  "how",
+  "if",
+  "in",
+  "into",
+  "is",
+  "isn't",
+  "it",
+  "it's",
+  "its",
+  "may",
+  "must",
+  "no",
+  "not",
+  "of",
+  "on",
+  "only",
+  "or",
+  "other",
+  "our",
+  "please",
+  "should",
+  "so",
+  "some",
+  "than",
+  "that",
+  "the",
+  "their",
+  "then",
+  "there",
+  "these",
+  "they",
+  "this",
+  "those",
+  "to",
+  "too",
+  "was",
+  "wasn't",
+  "we",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "will",
+  "with",
+  "won't",
+  "would",
+  "yet",
+  "you",
+  "your",
+]);
+
+/*
+ * What a text quotes, marks as code or in bold, or leaves to a value: not
+ * its own words. Each kind opens with its own sign and is read no further
+ * than 256 characters for its close.
+ */
+const QUOTED_OR_CODE_REGEX: RegExp =
+  /\{\{[^{}]{0,256}\}\}|`[^`]{0,256}`|\*\*[^*]{0,256}\*\*|\u{00AB}[^\u{00AB}\u{00BB}]{0,256}\u{00BB}|\u{201C}[^\u{201C}\u{201D}]{0,256}\u{201D}|"[^"]{0,256}"/gu;
+
+const SPACES_REGEX: RegExp = /\s+/u;
+
+const CURLY_APOSTROPHE_REGEX: RegExp = /\u{2019}/gu;
+
+// A Latin letter, or an apostrophe inside a word ("isn't", "it’s").
+const isWordCharacter: (character: string) => boolean = (
+  character: string,
+): boolean => {
+  return (
+    (character >= "a" && character <= "z") ||
+    (character >= "A" && character <= "Z") ||
+    character === "'" ||
+    character === "\u{2019}"
+  );
+};
+
+// A piece of text between spaces without the signs round it: "exists." is "exists".
+const getWordOf: (piece: string) => string = (piece: string): string => {
+  let start: number = 0;
+  let end: number = piece.length;
+
+  while (start < end && !isWordCharacter(piece.charAt(start))) {
+    start++;
+  }
+
+  while (end > start && !isWordCharacter(piece.charAt(end - 1))) {
+    end--;
+  }
+
+  return piece.slice(start, end).replace(CURLY_APOSTROPHE_REGEX, "'");
+};
+
+const isTitleCaseWord: (word: string | undefined) => boolean = (
+  word: string | undefined,
+): boolean => {
+  const first: string = word ? word.charAt(0) : "";
+
+  return first >= "A" && first <= "Z";
+};
+
+export const hasEnglishWords: (text: string | null | undefined) => boolean = (
+  text: string | null | undefined,
+): boolean => {
+  if (!text) {
+    return false;
+  }
+
+  /*
+   * The text outside its isolates, with a space where each was. A web
+   * address holds no word of its own: it runs to the next space.
+   */
+  let ownText: string = "";
+  let depth: number = 0;
+
+  for (const character of text.slice(0, TEXT_DIRECTION_SCAN_LENGTH)) {
+    if (ISOLATE_INITIATOR_REGEX.test(character)) {
+      ownText += depth === 0 ? " " : "";
+      depth++;
+      continue;
+    }
+
+    if (character === POP_DIRECTIONAL_ISOLATE) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+
+    if (depth === 0) {
+      ownText += character;
+    }
+  }
+
+  const words: Array<string> = ownText
+    .replace(QUOTED_OR_CODE_REGEX, " ")
+    .split(SPACES_REGEX)
+    .map(getWordOf);
+
+  return words.some((word: string, index: number): boolean => {
+    return (
+      ENGLISH_SENTENCE_WORDS.has(word) &&
+      !(isTitleCaseWord(words[index - 1]) && isTitleCaseWord(words[index + 1]))
+    );
+  });
 };
 
 /*
@@ -259,6 +544,93 @@ export const setApartInSentence: (
   return isSetApartInSentence(value, sentenceDirection)
     ? `${FIRST_STRONG_ISOLATE}${value}${POP_DIRECTIONAL_ISOLATE}`
     : value;
+};
+
+/*
+ * A NUMBER KEEPS THE SIGNS A SENTENCE WRITES AGAINST IT.
+ *
+ * The bidi algorithm reads two numbers with one separator between them as
+ * one number - a slash, a colon, a full stop or a comma (its common
+ * separators), a plus or a minus (its European separators): "3/5",
+ * "09:30", "1.2" - and a number sign in front of a number as part of it:
+ * "#42". To the sentence around it an isolate is one sign of its own, so a
+ * number set apart in one is cut off from the signs beside it: "الأجهزة
+ * المتصلة: {{online}}/{{count}}", each count set apart, was drawn "5/3"
+ * where it reads "3/5", and Persian's "حادثه #{{number}}", whose
+ * right-to-left mark (U+200F) before the sign keeps it in front of the
+ * number ("#۴۲"), was drawn "۴۲#".
+ *
+ * So a value that is a number and nothing else, joined to another number
+ * by one separator or written after a number sign, is not set apart (the
+ * Translator's setsValuesApart): it is drawn with its sign the way the
+ * sentence writes it - "3/5", "09:30", the Persian "#۴۲" and the Arabic
+ * "42#" - as where no value is set apart. A name, an address or a time
+ * beside it is still set apart, and so is a number written apart from its
+ * signs. Whether two numbers join is read from the sentence with its
+ * values as they are (`before` and `after`): a sign between a number and a
+ * name joins nothing.
+ *
+ * A number with a percent or a currency sign stays set apart. After
+ * Arabic or Persian words the bidi algorithm reads its sign with the
+ * sentence, from the right ("%45", "5$"), but at the start of a sentence
+ * it reads the two left to right ("45%"): left as they are, "{{kept}}%
+ * kept, {{discarded}}% dropped" drew its first percent "45%" and its
+ * second "%55". Set apart, every one is drawn as the sentence reads.
+ */
+
+// The bidi algorithm's common and European separators: one between two numbers joins them.
+const NUMBER_SEPARATOR_REGEX: RegExp =
+  /^[+,\-./:\u{00A0}\u{060C}\u{202F}\u{2044}\u{207A}\u{207B}\u{208A}\u{208B}\u{2212}\u{FB29}\u{FE50}\u{FE52}\u{FE55}\u{FE62}\u{FE63}\u{FF0B}\u{FF0C}\u{FF0D}\u{FF0E}\u{FF0F}\u{FF1A}]$/u;
+
+// A number sign - "#", and its small and full-width forms: in front of a number, part of it.
+const NUMBER_SIGN_REGEX: RegExp = /^[#\u{FE5F}\u{FF03}]$/u;
+
+/*
+ * A number and nothing else, as Intl writes one in any language: "42",
+ * "1,234.5", "1.234,5", "1 234", "1'234", "۱٬۲۳۴٫۵", and a negative one
+ * with the mark Intl puts in front of its sign - a left-to-right mark
+ * (U+200E) in Persian and Arabic with Latin digits, an Arabic letter mark
+ * (U+061C) with Arabic ones, a right-to-left mark (U+200F) in Sorani -
+ * and after it in Pashto.
+ */
+const NUMBER_ALONE_REGEX: RegExp =
+  /^[\u{200E}\u{200F}\u{061C}]?(?:[+\-\u{2212}][\u{200E}\u{200F}\u{061C}]?)?\p{Nd}+(?:[,.'\u{00A0}\u{066B}\u{066C}\u{2009}\u{2019}\u{202F}]\p{Nd}+)*$/u;
+
+// No number Intl writes is longer: a longer value is not read as one.
+const NUMBER_ALONE_LENGTH: number = 64;
+
+// Whether `value` is a number and nothing else.
+export const isNumberAlone: (value: string) => boolean = (
+  value: string,
+): boolean => {
+  return value.length <= NUMBER_ALONE_LENGTH && NUMBER_ALONE_REGEX.test(value);
+};
+
+/*
+ * Whether `value`, a number written in a sentence between the text
+ * `before` it and the text `after` it (the sentence's values filled in as
+ * they are), is drawn as one with a sign written against it: one
+ * separator between it and a digit, or a number sign in front of it.
+ */
+export const isNumberJoinedToASign: (
+  value: string,
+  before: string,
+  after: string,
+) => boolean = (value: string, before: string, after: string): boolean => {
+  if (!isNumberAlone(value)) {
+    return false;
+  }
+
+  const signBefore: string = before.charAt(before.length - 1);
+  const signAfter: string = after.charAt(0);
+
+  return (
+    NUMBER_SIGN_REGEX.test(signBefore) ||
+    (NUMBER_SEPARATOR_REGEX.test(signBefore) &&
+      DIGIT_REGEX.test(before.charAt(before.length - 2))) ||
+    (NUMBER_SEPARATOR_REGEX.test(signAfter) &&
+      DIGIT_REGEX.test(after.charAt(1)))
+  );
 };
 
 export const getTextReadingDirection: (

@@ -1,6 +1,6 @@
 # Sondas personalizadas
 
-Uma sonda personalizada é um pequeno agente que você executa dentro da sua própria rede. Ela verifica os monitores aos quais você a adiciona, como sites internos, APIs e servidores atrás do seu firewall, e envia os resultados ao OneUptime. Ela só abre conexões de saída, por HTTPS, então nada na sua rede precisa aceitar conexões vindas da internet.
+Uma sonda personalizada é um pequeno agente que você executa dentro da sua própria rede. Ela verifica os monitores aos quais você a adiciona, como sites internos, APIs e servidores atrás do seu firewall, e envia os resultados ao OneUptime. Ela só abre conexões de saída, por HTTPS, então nada na sua rede precisa aceitar conexões vindas da internet. Para escolher entre uma sonda, um agente, um coletor e um Runner, veja [Qual devo usar?](/docs/introduction/which-one#sonda-agente-coletor-ou-runner).
 
 :::cards
 - [Como funciona](#como-funciona): O que a sonda faz e como o OneUptime sabe que ela está rodando.
@@ -25,12 +25,12 @@ sequenceDiagram
 
 - **A sonda se conecta para fora.** Cada requisição vai da sonda para `ONEUPTIME_URL` por HTTPS. Nada precisa alcançar a sonda de fora da sua rede.
 - **Ela verifica só os próprios monitores.** A sonda pede ao OneUptime os monitores aos quais foi adicionada, verifica cada um quando chega a hora e devolve o resultado. O OneUptime decide pelos resultados se o status de um monitor muda.
-- **O OneUptime acompanha se ela está rodando.** Cada requisição da sonda conta como sinal de vida, e a sonda envia pelo menos uma por minuto. Depois de cerca de três minutos sem nenhuma, a sonda mostra **Desconectado** e seus proprietários são avisados. Uma sonda sem proprietários avisa os proprietários do projeto. Para ser acionado como em qualquer interrupção, com um único incidente até ela voltar, adicione um [monitor de status de sondas](/docs/monitor/probe-status-monitor): **Monitorar esta sonda**, na página da sonda, cria um.
+- **O OneUptime acompanha se ela está rodando.** Cada requisição da sonda conta como sinal de vida, e a sonda envia pelo menos uma por minuto. Depois de cerca de três minutos sem nenhuma, a sonda mostra **Desconectado** e seus proprietários são avisados. Uma sonda sem proprietários avisa os Proprietários do projeto. Para ser acionado como em qualquer interrupção, com um único incidente até ela voltar, adicione um [monitor de status de sondas](/docs/monitor/probe-status-monitor): **Monitorar esta sonda**, na página da sonda, cria um.
 
 ## Antes de começar
 
 - **O plano Growth, no OneUptime Cloud.** Criar uma sonda exige esse plano. Uma instalação auto-hospedada não tem limites de plano.
-- **Permissão para criar sondas.** Os proprietários, administradores e membros do projeto têm, assim como qualquer pessoa cuja função permita criar sondas.
+- **Permissão para criar sondas.** Os Proprietários do projeto, Administradores do projeto e Membros do projeto têm, assim como qualquer pessoa cuja função permita criar sondas.
 - **Uma máquina na rede que você quer monitorar.** Ela precisa de Docker, Docker Compose ou Kubernetes, de uma rota até os serviços que a sonda vai verificar e de HTTPS de saída para `ONEUPTIME_URL`.
 
 ## Instalar uma sonda
@@ -42,13 +42,15 @@ Abra **Monitores → Configurações → Sondas** e clique em **Criar: Sonda**. 
 
 ### Copiar o ID e a chave
 
-A sonda precisa do seu ID e da sua chave para se conectar. Para copiá-los, abra o menu da sonda na tabela **Sondas personalizadas** e escolha **Mostrar ID e chave**. Qualquer pessoa que vê a tabela pode copiar o ID de uma sonda; a chave só é mostrada aos proprietários e administradores do projeto, que veem **Mostrar ID e chave** onde os demais veem **Mostrar ID**.
+A sonda precisa do seu ID e da sua chave para se conectar. Para copiá-los, abra o menu da sonda na tabela **Sondas personalizadas** e escolha **Mostrar ID e chave**. Qualquer pessoa que vê a tabela pode copiar o ID de uma sonda; a chave só é mostrada aos Proprietários do projeto e Administradores do projeto, que veem **Mostrar ID e chave** onde os demais veem **Mostrar ID**.
 
-Os proprietários e administradores do projeto também podem clicar na sonda: o cartão **Set up your Custom Probe** da página dela mostra o comando Docker com o ID e a chave já preenchidos.
+Os Proprietários do projeto e Administradores do projeto também podem clicar na sonda: o cartão **Set up your Custom Probe** da página dela mostra o comando Docker com o ID e a chave já preenchidos.
 
 ### Executar a sonda
 
 Execute-a na máquina escolhida, com o ID e a chave da sonda. Se você hospeda o OneUptime por conta própria, defina `ONEUPTIME_URL` com a URL da sua instalação em vez de `https://oneuptime.com`.
+
+Cada instância do OneUptime fornece o script de instalação da própria versão: o comando abaixo o baixa de `https://oneuptime.com`, então em uma instância auto-hospedada substitua esse endereço pela sua URL. O script de instalação é salvo primeiro como `install.sh`, para que você possa lê-lo antes de executá-lo.
 
 :::tabs
 @tab Docker
@@ -99,12 +101,26 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 Depois aplique-a com `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 A rede do host (`--network host`, `network_mode: host`) permite que a sonda use a própria rede do host, IPv6 incluído. Leia [Monitorar destinos IPv6](#monitorar-destinos-ipv6) antes de executá-la sem a rede do host.
+
+Sem a rede do host, como no Deployment do Kubernetes acima ou com Docker em uma rede bridge, as verificações da sonda saem da máquina pelo endereço do próprio host, que a sonda não consegue ver de dentro do seu contêiner. `PROBE_HOST_IP_ADDRESSES` informa esse endereço a ela, para que [Eventos de segurança](/docs/telemetry/security-events) reconheça as consultas, descobertas e verificações de monitores da sonda como trabalho dela. O Deployment do Kubernetes o define a partir de `status.hostIPs`, que contém os dois endereços de um nó dual-stack; no Kubernetes anterior à 1.29, use `status.hostIP`. Em uma rede bridge do Docker, informe você mesmo o endereço do host, por exemplo `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
 ### Verificar se ela se conecta
 
@@ -122,7 +138,50 @@ Os monitores que as sondas não verificam (Manual, Requisição recebida, E-mail
 :::
 
 > [!TIP]
-> Uma sonda que deve verificar endereços privados, como `http://10.0.0.5/health`, precisa de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. As sondas recusam endereços privados até que você os permita: veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
+> Uma sonda que deve verificar endereços privados, como `http://10.0.0.5/health`, precisa de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. As sondas recusam endereços privados até que você os permita: veja [Acesso à rede privada](/docs/self-hosted/private-network-access). Se você não precisar de coleta passiva de Syslog ou fluxos nas portas do host, defina `PROBE_SYSLOG_RECEIVER_ENABLED=false` e `PROBE_NETFLOW_RECEIVER_ENABLED=false` (ou use o script `/install/probe` do seu servidor, que os desativa por padrão).
+
+## Atualizar uma sonda
+
+Uma sonda executa a versão da imagem a partir da qual foi iniciada, então, para atualizá-la, inicie-a de novo a partir de uma imagem mais recente com o mesmo ID e a mesma chave de sonda. A imagem `oneuptime/probe:release` é sempre a versão mais recente.
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+Depois, execute de novo o comando de [Executar a sonda](#executar-a-sonda).
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+Substitua `<version>` pela versão a executar, como `17.1.0`, e escreva a mesma imagem em `oneuptime-probe.yaml`, para que ela continue ao aplicar o arquivo de novo.
+:::
+
+A página da sonda mostra a versão que ela executa, em **Status da sonda**. Uma sonda anterior à 17.1.0 não consegue gerar os códigos de um [segredo de código de uso único](/docs/monitor/monitor-secrets#entrar-com-um-código-de-uso-único): a página dela diz isso, assim como o formulário de um monitor que ela verifica. O mesmo vale para uma sonda antiga demais para enviar o corpo da requisição de um monitor de API que seja um array JSON, um único valor ou texto.
+
+Quando uma sonda fica uma versão principal ou mais atrás do OneUptime, seus proprietários são avisados uma vez, com o que falta a ela e um link para esta seção; uma sonda sem proprietários avisa os Proprietários do projeto. Eles só são avisados de novo quando ela fica atrás de uma versão principal posterior, ou quando volta a ficar atrás depois de ser atualizada. Cada pessoa escolhe como fica sabendo com **Sonda uma versão principal atrás**, em **Configurações do usuário → Configurações de notificação**: de início, por e-mail. Uma sonda atrás apenas em versões secundárias mostra isso na sua página, e ninguém é avisado.
+
+## O que uma sonda envia quando se comunica
+
+Cada solicitação da sonda leva seu ID e sua chave, a versão que ela executa e o que ela sabe fazer, e uma vez por minuto ela se comunica com os endereços pelos quais se conhece. Nada mais sobre a sua rede é enviado, além dos resultados das suas verificações.
+
+| Campo | Enviado | O que o OneUptime faz com ele |
+| --- | --- | --- |
+| `probeVersion` | Em cada solicitação | Guarda a versão que a sonda executa. A página dela e **Sondas personalizadas** mostram quando ela é mais antiga que o OneUptime, e seus proprietários são avisados uma vez quando ela fica uma versão principal atrás. |
+| `probeCapabilities` | Em cada solicitação | Entrega à sonda só o trabalho que ela sabe fazer. Uma verificação que precisa de uma sonda mais nova falha, com uma frase dizendo para atualizá-la. |
+| `probeInterfaceAddresses` | Uma vez por minuto | Guarda os endereços das interfaces de rede da sonda, e os que `PROBE_HOST_IP_ADDRESSES` informa a ela. [Eventos de segurança](/docs/telemetry/security-events) reconhece por eles as consultas, descobertas e verificações de monitores da própria sonda nos seus fluxos de rede, e a lista de bloqueio nunca os bloqueia. Endereços de loopback, link-local e multicast ficam de fora. |
+
+O OneUptime também guarda o endereço a partir do qual a sonda se comunica, como ele o vê: o NAT da sua rede, quando houver. A página da sonda mostra os dois em **Status da sonda**, como **Endereço de comunicação** e **Endereços das interfaces**, a quem pode ler a sonda, e nenhum dos dois para uma sonda que ainda não se comunicou.
+
+O que uma sonda diz dos próprios endereços é a palavra dela, e qualquer um que tenha a sua chave poderia informar qualquer endereço. Por isso Eventos de segurança nunca deixa tráfego de lado só pelo endereço: cada host e cada porta alcançados também precisam ser dos que a sonda deve alcançar, e tudo o que vai além é relatado, nomeando a sonda.
 
 ## Conectar através de um proxy
 
@@ -195,13 +254,17 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
 O que passa pelo proxy:
 
 - **As próprias requisições da sonda ao OneUptime.**
-- **As verificações HTTP dos monitores**: monitores Website, API, External Status Page, Custom Code, de certificado SSL, sintéticos e de domínio. Os monitores de certificado SSL e sintéticos usam `HTTPS_PROXY_URL`, ou `HTTP_PROXY_URL` quando só essa está definida.
+- **As verificações HTTP dos monitores**: monitores Website, API, Página de status externa, Custom Code, de certificado SSL, sintéticos e de domínio. Os monitores de certificado SSL e sintéticos usam `HTTPS_PROXY_URL`, ou `HTTP_PROXY_URL` quando só essa está definida.
 - **Não as outras verificações.** Ping, Port, DNS, SNMP e as demais verificações que não são HTTP se conectam diretamente.
 
 Uma entrada de `NO_PROXY` é um nome de host (`api.internal`), um domínio com um ponto inicial ou `*.` para todos os nomes abaixo dele (`.internal.example.com`), qualquer um deles com uma `:port`, ou `*` para tudo. Faixas de IP não são lidas: liste cada endereço. Os nomes em minúsculas `http_proxy`, `https_proxy` e `no_proxy`, e também `HTTP_PROXY` e `HTTPS_PROXY`, funcionam igualmente.
@@ -280,14 +343,15 @@ A sonda lê suas configurações do próprio ambiente ao iniciar: altere uma e r
 
 | Variável | Padrão | O que faz |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Quantos lotes de monitores a sonda verifica ao mesmo tempo. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Quantos monitores há em um lote. |
+| `PROBE_MONITORING_WORKERS` | `10` | Quantos lotes de monitores a sonda verifica ao mesmo tempo. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Quantos monitores há em um lote. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Novas tentativas depois da primeira tentativa de uma verificação que falhou, usadas quando uma etapa não define o próprio número, ou seja, até 4 tentativas. `0` desativa as novas tentativas. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Prazo para verificar um monitor, após o qual a verificação é abandonada e repetida no próximo ciclo. O padrão aumenta quando o tempo limite dos scripts sintéticos é elevado, para que um script nunca seja interrompido. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tempo limite dos scripts de monitores sintéticos, em milissegundos. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Defina como `true` para executar o Chromium, nos monitores sintéticos, dentro do seu próprio sandbox. Ative-a só quando o contêiner da sonda rodar com um perfil seccomp que permita o sandbox, como o do Playwright: sem um, o Chromium não consegue iniciar. Enquanto estiver desativada, a sonda registra um aviso ao iniciar. |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tempo limite dos scripts de monitores Custom Code, em milissegundos. |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Defina como `true` para que os monitores Website, API, External Status Page e Custom Code desta sonda possam alcançar endereços privados. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access). |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Defina como `true` para que os monitores Website, API, Página de status externa e Custom Code desta sonda possam alcançar endereços privados. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access). |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | Os monitores Certificado SSL, Website e API desta sonda perguntam ao emissor de um certificado se ele revogou o certificado, como os navegadores fazem. Defina como `false` para parar de perguntar, por exemplo em uma sonda sem acesso à internet. Um emissor que a sonda não consegue alcançar nunca é tomado como uma revogação: a sonda espera alguns segundos por cada respondedor que não consegue alcançar, mais ou menos uma vez a cada 5 minutos. Veja [Monitor de certificado SSL](/docs/monitor/ssl-certificate-monitor). |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Quantos dispositivos de rede a sonda consulta ao mesmo tempo. Aumente-a para uma sonda que consulta muitos dispositivos. |
 
 Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, sua memória e seu disco) estão na página [Monitor sintético](/docs/monitor/synthetic-monitor).
@@ -299,6 +363,13 @@ Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, 
 | `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY` | nenhum | As configurações de proxy: veja [Conectar através de um proxy](#conectar-através-de-um-proxy). |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Prazo de cada requisição que a sonda envia ao OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Registrar um aviso para as requisições ao OneUptime mais lentas que isso. |
+| `PROBE_HOST_IP_ADDRESSES` | nenhum | Os endereços IP do host, separados por vírgulas, para uma sonda sem a rede do host: listados ao lado dos da sonda cada vez que ela se comunica. Veja [Executar a sonda](#executar-a-sonda). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Número máximo de resultados de verificação agrupados pela sonda em uma solicitação em lote para o OneUptime, de 1 a 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Espera máxima em milissegundos antes de a sonda enviar um lote parcial de resultados, de 0 a 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Número máximo de resultados não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Número máximo de resultados de sondagem de dispositivos de rede agrupados pela sonda em uma solicitação em lote para o OneUptime, de 1 a 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Espera máxima em milissegundos antes de a sonda enviar um lote parcial de resultados de dispositivos de rede, de 0 a 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de rede não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 20000. |
 
 ### Descoberta de rede
 
@@ -383,10 +454,28 @@ As requisições que têm sucesso mas levam mais que `PROBE_API_SLOW_REQUEST_THR
 
 No lado do servidor do OneUptime, uma requisição de sonda respondida devagar, ou que a sonda abandonou antes de uma resposta ser enviada, também é registrada, com o id da sonda. Esses dois logs juntos dizem de que lado da conexão está o problema.
 
+### Uma sonda está atrasada
+
+Uma sonda fica com o status **Atrasado** quando seus monitores esperam mais de um minuto além do horário de verificação, então são verificados com menos frequência do que o configurado. O **Status** dela na tabela **Sondas personalizadas** passa a mostrar quanto ela está atrasada, por exemplo 15 minutos: quanto o monitor dela que espera há mais tempo esperou além do horário de verificação. A página dela diz o mesmo, e desde quando, em **Verificações dos monitores**. Para as sondas que um OneUptime auto-hospedado executa por conta própria, a Integridade do OneUptime no Painel do administrador também avisa, com quanto atraso e desde quando. O mesmo vale para os dispositivos de rede que ela consulta: quando eles esperam mais de um minuto além do horário de consulta, o **Status** dela também mostra **Atrasado**, e a página dela mostra **Consultas de dispositivos de rede** com quanto atraso e desde quando. Os administradores principais são avisados quando uma sonda global fica atrasada, e um [monitor de status de sondas](/docs/monitor/probe-status-monitor) pode gerar um alerta quando uma das suas fica.
+
+Uma sonda também pode se atrasar porque o OneUptime não está entregando o trabalho a ela: as réplicas do App do OneUptime recusam a maioria dos pedidos de trabalho das sondas por falta de capacidade, e todas as sondas se atrasam ao mesmo tempo. A página dela diz isso, e desde quando, no lugar do que mudar na sonda. Nada precisa mudar na sonda, e ela se atualiza assim que o OneUptime voltar a distribuir o trabalho. Em um OneUptime auto-hospedado, a Integridade do OneUptime no Painel do administrador nomeia essas réplicas do App e diz o que fazer, a começar por reiniciá-las. Os administradores principais são avisados pelas [Notificações de interrupção](/docs/emails/email-providers#ser-avisado-quando-o-e-mail-ou-as-sondas-param), e cada uma dessas réplicas escreve uma linha `Probe alarm:` no log dela.
+
+Uma sonda verifica até `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitores ao mesmo tempo, 10 com as configurações padrão, e pede mais assim que tem espaço. Ela pede os monitores no mesmo momento de cada minuto, e quando dar conta do que está pendente invade o minuto seguinte, passa a pedir mais cedo no minuto a partir de então, para que os monitores dela continuem sendo verificados a cada minuto. Ela se atrasa quando há mais monitores pendentes do que consegue verificar, por exemplo quando muitas das verificações duram até o tempo limite. Para que ela se recupere:
+
+- Atualize a sonda. Uma sonda mais antiga pede seus monitores só uma vez por minuto, então verifica no máximo `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitores por minuto.
+- Deixe que ela verifique mais monitores ao mesmo tempo: aumente `PROBE_MONITORING_WORKERS` e reinicie a sonda. Para as sondas que um OneUptime auto-hospedado executa, é `GLOBAL_PROBE_1_MONITORING_WORKERS` no `config.env` com Docker Compose, ou o `monitoringWorkers` da sonda nos valores do chart do Helm.
+- Dê a ela mais CPU e memória, ou execute outra cópia com o mesmo `PROBE_ID` e o mesmo `PROBE_KEY`: as cópias dividem os monitores dela.
+
+Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos de rede ao mesmo tempo, 25 com as configurações padrão, e pede mais assim que tem espaço. Ela se atrasa com eles quando há mais dispositivos pendentes do que consegue consultar, por exemplo quando muitos não respondem e as consultas deles duram até o tempo limite. Para que ela se recupere:
+
+- Atualize a sonda. Uma sonda mais antiga pede seus dispositivos apenas uma vez por minuto, então consulta no máximo `NETWORK_DEVICE_POLL_FETCH_LIMIT` dispositivos por minuto, 250 por padrão.
+- Deixe que ela consulte mais dispositivos ao mesmo tempo: aumente `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` e reinicie a sonda. Para as sondas que um OneUptime auto-hospedado executa, é `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` no `config.env` com Docker Compose, ou o `networkDevicePollConcurrency` da sonda nos valores do chart do Helm.
+- Mova alguns dos dispositivos dela para outra sonda.
+
 ### Outros problemas
 
 :::details A sonda para logo depois de iniciar
-O log dela diz o que falta: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set` ou `PROBE_ID or REGISTER_PROBE_KEY should be set`. Quando as três estão definidas mas o ID e a chave não correspondem a nenhuma sonda, a sonda tenta 10 vezes, com 30 segundos de intervalo, e então para com `Unable to register probe after 10 attempts`. Copie o ID e a chave de novo com **Mostrar ID e chave**.
+O log dela diz o que falta: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` ou `PROBE_ID is not set`. Quando as três estão definidas mas o ID e a chave não correspondem a nenhuma sonda, a sonda tenta 10 vezes, com 30 segundos de intervalo, e então para com `Unable to register probe after 10 attempts`. Copie o ID e a chave de novo com **Mostrar ID e chave**.
 :::
 
 :::details A sonda funcionava até alguém redefinir a chave dela

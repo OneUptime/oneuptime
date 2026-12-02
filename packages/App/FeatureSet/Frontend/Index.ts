@@ -36,6 +36,10 @@ import {
   STATUS_PAGE_THEME_FALLBACK,
 } from "Common/Types/StatusPage/StatusPageTheme";
 import {
+  getStatusPageStyleHeadSetting,
+  STATUS_PAGE_VISUAL_THEME_FALLBACK,
+} from "Common/Types/StatusPage/StatusPageVisualTheme";
+import {
   getStatusPageLanguageHead,
   StatusPageLanguageHead,
 } from "Common/Types/StatusPage/StatusPageLanguage";
@@ -45,10 +49,10 @@ import {
   PublicDashboardData,
 } from "./Utils/PublicDashboard";
 import { getDashboardThemeHead } from "Common/Types/Dashboard/DashboardTheme";
-import DashboardDomainService from "Common/Server/Services/DashboardDomainService";
-import DashboardDomain from "Common/Models/DatabaseModels/DashboardDomain";
-import FormDomainService from "Common/Server/Services/FormDomainService";
+import CustomDomainResolutionCache from "Common/Server/Utils/CustomDomain/CustomDomainResolutionCache";
+import OnCallCalendarFeedRateLimit from "Common/Server/Middleware/OnCallCalendarFeedRateLimit";
 import FormService from "Common/Server/Services/FormService";
+import { createHash } from "crypto";
 import { resolveClientIp } from "Common/Server/Utils/ClientIp";
 import { getRequestHost } from "Common/Server/Utils/RequestHost";
 import {
@@ -64,12 +68,18 @@ import {
   shouldSkipStatusPageDomainFallbackRoute,
 } from "./RouteReservations";
 import { sendFrontendEnvironmentResponse } from "Common/Server/Utils/FrontendEnvironment";
+import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
+import {
+  HelpAndSupportSettings,
+  shouldCarryHelpAndSupport,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
 import { getProductBrandingViewVariables } from "Common/Server/Utils/ProductBrandingViewVariables";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import { ProductBranding } from "Common/Types/Branding/ProductBranding";
 import { getBrandedDashboardManifest } from "./BrandedManifest";
 import { sendToRegisterBeforeFirstAccount } from "../Identity/Utils/FirstAccount";
 import StatusPageMaintenanceCalendarFeed from "Common/Server/Utils/StatusPage/StatusPageMaintenanceCalendarFeed";
+import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import fsp from "fs/promises";
 
 const app: ExpressApplication = Express.getExpressApp();
@@ -185,6 +195,9 @@ const StatusPageFrontendConfig: FrontendConfig = {
           statusPageData.isSearchEngineIndexingEnabled,
         // The page's theme, applied before its first paint.
         statusPageTheme: getStatusPageThemeHead(statusPageData.theme),
+        statusPageStyle: getStatusPageStyleHeadSetting(
+          statusPageData.visualTheme,
+        ),
       };
     }
 
@@ -219,6 +232,9 @@ const StatusPageFrontendConfig: FrontendConfig = {
        * starts from. The app reads the page's own theme once it loads.
        */
       statusPageTheme: getStatusPageThemeHead(STATUS_PAGE_THEME_FALLBACK),
+      statusPageStyle: getStatusPageStyleHeadSetting(
+        STATUS_PAGE_VISUAL_THEME_FALLBACK,
+      ),
     };
   },
 };
@@ -287,15 +303,15 @@ const DashboardRootPwaFileMap: Array<{ route: string; file: string }> = [
   { route: "/browserconfig.xml", file: "browserconfig.xml" },
 ];
 
+/*
+ * A host without its port, in lower case: HOST, or the host a request names.
+ * The ingress names its primary server by the same rule
+ * (envsubst-on-templates.sh), so both take the same requests for their own.
+ * A bracketed IPv6 address keeps its brackets, as Express's req.hostname
+ * keeps them: cut at its first ":", "[2001:db8::1]:8080" was "[2001" (#7889).
+ */
 const normalizeHostname: (host: string) => string = (host: string): string => {
-  const hostParts: Array<string> = host.split(":");
-  const hostPart: string | undefined = hostParts[0];
-
-  if (!hostPart) {
-    return "";
-  }
-
-  return hostPart.trim().toLowerCase();
+  return HostAddressUtil.stripPort(host).trim().toLowerCase();
 };
 
 const getPrimaryHosts: () => Set<string> = (): Set<string> => {
@@ -354,17 +370,34 @@ const isPrimaryHostRequest: (req: ExpressRequest) => boolean = (
   return PrimaryHosts.has(requestHost);
 };
 
+/*
+ * A frontend's env.js. The Dashboard's and the sign-in pages' also say where
+ * this server sends its people for help (Types/HelpAndSupport/
+ * HelpAndSupport, #10864-#10866), read here, where the database is, from the
+ * copy every env.js is served from (HelpAndSupportServerSettings); the other
+ * frontends never ask for it.
+ */
 const sendFrontendEnvScript: (
   req: ExpressRequest,
   res: ExpressResponse,
   next: NextFunction,
+  frontend: string,
 ) => Promise<void> = async (
   req: ExpressRequest,
   res: ExpressResponse,
   next: NextFunction,
+  frontend: string,
 ): Promise<void> => {
   try {
-    sendFrontendEnvironmentResponse(req, res);
+    const helpAndSupport: HelpAndSupportSettings | null =
+      shouldCarryHelpAndSupport(frontend)
+        ? await HelpAndSupportServerSettings.getSettings()
+        : null;
+
+    sendFrontendEnvironmentResponse(req, res, {
+      frontend: frontend,
+      helpAndSupport: helpAndSupport,
+    });
   } catch (err) {
     next(err);
   }
@@ -420,11 +453,29 @@ const ensureMasterAdminAccess: (
   });
 };
 
+const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =
+  /[\\/]dist[\\/].+-[A-Z0-9]{8,}\.(js|css)$/;
+const IMMUTABLE_VERSIONED_ASSET_PATTERN: RegExp =
+  /[\\/]assets[\\/](js[\\/]tailwind-[0-9.]+\.js|fonts[\\/].+\.woff2)$/;
+
 const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
   frontendConfig: FrontendConfig,
 ): void => {
   const staticHandler: RequestHandler = ExpressStatic(
     frontendConfig.publicPath,
+    {
+      setHeaders: (res: ExpressResponse, filePath: string): void => {
+        if (
+          IMMUTABLE_DIST_CHUNK_PATTERN.test(filePath) ||
+          IMMUTABLE_VERSIONED_ASSET_PATTERN.test(filePath)
+        ) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          return;
+        }
+
+        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+      },
+    },
   ) as RequestHandler;
 
   /*
@@ -460,7 +511,7 @@ const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
         return next();
       }
 
-      return sendFrontendEnvScript(req, res, next);
+      return sendFrontendEnvScript(req, res, next, frontendConfig.routePrefix);
     },
   );
 
@@ -502,28 +553,7 @@ const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
 const isDashboardDomain: (hostname: string) => Promise<boolean> = async (
   hostname: string,
 ): Promise<boolean> => {
-  try {
-    const dashboardDomain: DashboardDomain | null =
-      await DashboardDomainService.findOneBy({
-        query: {
-          fullDomain: hostname,
-        },
-        select: {
-          _id: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-    return dashboardDomain !== null;
-  } catch (err) {
-    logger.error("Error checking if domain is a dashboard domain:", {
-      service: "frontend",
-    });
-    logger.error(err, { service: "frontend" });
-    return false;
-  }
+  return await CustomDomainResolutionCache.isDashboardDomain(hostname);
 };
 
 /*
@@ -632,7 +662,7 @@ const registerCustomDomainFallback: () => void = (): void => {
 
       if (
         formDomainHostname &&
-        (await FormDomainService.isFormDomain(formDomainHostname))
+        (await CustomDomainResolutionCache.isFormDomain(formDomainHostname))
       ) {
         return serveFormDomainPage({
           req,
@@ -746,7 +776,37 @@ const registerDashboardRootPwaFiles: () => void = (): void => {
   }
 };
 
+const rssFeedRateLimit: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = OnCallCalendarFeedRateLimit.getMiddleware({
+  resolveTokenKey: (req: ExpressRequest): string => {
+    const page: string =
+      StatusPageMaintenanceCalendarFeed.getStatusPageIdOrDomain(req);
+
+    if (!page) {
+      return "r:none";
+    }
+
+    return `r:${createHash("sha256")
+      .update(page.toLowerCase(), "utf8")
+      .digest("hex")
+      .slice(0, 16)}`;
+  },
+});
+
 const init: PromiseVoidFunction = async (): Promise<void> => {
+  app.use(
+    ["/rss", "/status-page/:statusPageId/rss"],
+    (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+      if (req.path !== "/") {
+        return next();
+      }
+
+      return rssFeedRateLimit(req, res, next);
+    },
+  );
   app.get("/rss", handleRSS);
   app.get("/status-page/:statusPageId/rss", handleRSS);
 

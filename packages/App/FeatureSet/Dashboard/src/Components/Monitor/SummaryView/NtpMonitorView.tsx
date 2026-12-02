@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import NtpLeapIndicator from "Common/Types/Monitor/NtpMonitor/NtpLeapIndicator";
@@ -10,9 +11,11 @@ import NtpMonitorUtil, {
 import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
 import React, { FunctionComponent, ReactElement } from "react";
 import NetworkPathView from "./NetworkPathView";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
 
 export interface ComponentProps {
@@ -45,7 +48,7 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
   const host: string = response.monitorDestination?.toString() || "";
   const server: string = host
     ? HostAddressUtil.formatHostAndPort({ host: host, port: port })
-    : "-";
+    : EMPTY_VALUE_MARK;
   // The address a name resolved to, when it is not what was typed.
   const serverAddress: string | undefined =
     ntpResponse?.serverAddress && ntpResponse.serverAddress !== host
@@ -56,24 +59,25 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
     value: number | undefined,
   ): string => {
     return value === undefined || value === null
-      ? "-"
-      : NtpMonitorUtil.formatMilliseconds(value);
+      ? EMPTY_VALUE_MARK
+      : formatMilliseconds(translator, value, {
+          maximumFractionDigits:
+            NtpMonitorUtil.getMillisecondsFractionDigits(value),
+        });
   };
 
   const getOffsetText: () => string = (): string => {
     const offset: number | undefined = ntpResponse?.clockOffsetInMs;
 
     if (offset === undefined || offset === null) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
 
     if (offset === 0) {
       return translator.translateTemplate("In step with the probe");
     }
 
-    const formatted: string = NtpMonitorUtil.formatMilliseconds(
-      Math.abs(offset),
-    );
+    const formatted: string = formatMs(Math.abs(offset));
 
     return offset > 0
       ? translator.translateTemplate("{{offset}} ahead of the probe", {
@@ -88,7 +92,7 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
     const stratum: number | undefined = ntpResponse?.stratum;
 
     if (stratum === undefined || stratum === null) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
 
     if (stratum === 0) {
@@ -105,12 +109,12 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
 
     if (stratum <= NTP_MAX_SYNCHRONIZED_STRATUM) {
       return translator.translateTemplate("{{stratum}} (secondary server)", {
-        stratum: String(stratum),
+        stratum: translator.formatNumber(stratum),
       });
     }
 
     return translator.translateTemplate("{{stratum}} (not synchronized)", {
-      stratum: String(stratum),
+      stratum: translator.formatNumber(stratum),
     });
   };
 
@@ -125,7 +129,7 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
       case NtpLeapIndicator.Unsynchronized:
         return translator.translateTemplate("Alarm: not synchronized");
       default:
-        return "-";
+        return EMPTY_VALUE_MARK;
     }
   };
 
@@ -133,13 +137,13 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
     iso: string | undefined,
   ): string => {
     if (!iso) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
 
     const date: Date = new Date(iso);
 
     return isNaN(date.getTime())
-      ? "-"
+      ? EMPTY_VALUE_MARK
       : OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(date);
   };
 
@@ -148,10 +152,11 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
       <SummaryFacts>
         <SummaryFact
           isWide={true}
+          readsLeftToRight={true}
           title="NTP Server"
           value={serverAddress ? `${server} (${serverAddress})` : server}
         />
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(
@@ -166,7 +171,7 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
               ? translator.translateTemplate(
                   ntpResponse?.isSynchronized ? "Yes" : "No",
                 )
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
@@ -176,14 +181,16 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   response.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {response.failureCause ? (
           <SummaryFact
             isWide={true}
             title={isAnswered ? "Not Synchronized" : "Error"}
-            value={response.failureCause.toString()}
+            value={
+              <ProbeMessageLine message={response.failureCause.toString()} />
+            }
           />
         ) : (
           <></>
@@ -205,7 +212,7 @@ const NtpMonitorView: FunctionComponent<ComponentProps> = (
           <SummaryFact
             title="Reference"
             tooltip="What the server synchronizes to: a source such as GPS at stratum 1, or its upstream server's address."
-            value={ntpResponse.referenceId || "-"}
+            value={ntpResponse.referenceId}
           />
           <SummaryFact
             title="Response Time"

@@ -1,5 +1,5 @@
 import Tippy from "@tippyjs/react";
-import { Placement } from "tippy.js";
+import { Placement, Plugin } from "tippy.js";
 import React, {
   cloneElement,
   FunctionComponent,
@@ -10,21 +10,46 @@ import React, {
 import "tippy.js/dist/tippy.css";
 import "tippy.js/themes/light-border.css";
 import "tippy.js/animations/shift-away-subtle.css";
+import "./Tooltip.css";
 import useTranslateValue from "../../Utils/Translation";
 import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
 import { TOOLTIP_PLUGINS } from "./TooltipEscape";
+import { getTooltipLayer, keepTabOrder } from "./TooltipLayer";
+import { showOnFirstTap } from "./TooltipTap";
 
 export interface ComponentProps {
+  // In English, looked up here - unless one of the two flags below is set.
   text?: string | undefined;
+  /*
+   * The text is in the reader's words already: a sentence the page built
+   * around a value, a front end's own keyed text, or words a control looked
+   * up itself and hands on (Button's tooltip). Drawn as given, never looked
+   * up again (#8226): looked up again, a translation that is also an
+   * English key reads as another word, as the Spanish "Red" (Network) read
+   * "Rojo". The looked-up-once guard (PlaceholderLookedUpOnceEverywhere)
+   * holds every <Tooltip text> to this flag.
+   */
+  isTextTranslated?: boolean | undefined;
+  /*
+   * The text is words someone wrote - a label's description reads as its
+   * owner wrote it (#8067) - drawn as given, never looked up: a
+   * description that is also an English key read as another word. A
+   * badge's hover tip marked as written (Pill's isTooltipUserContent) comes
+   * here too.
+   */
+  isTextUserContent?: boolean | undefined;
   children: ReactElement;
   richContent?: ReactElement | undefined;
   // Large collections can wait to create a tooltip until first opened.
   lazy?: boolean | undefined;
   /*
-   * Rich tooltips are interactive by default, and Tippy mounts an interactive
-   * tooltip inside the trigger's parent - where an overflow-clipped ancestor
-   * (a scrolling grid, say) cuts it off. Pass false for rich content that has
-   * nothing to click: it then mounts on <body> and hides on mouse-out.
+   * Rich tooltips are interactive by default: the pointer can move onto one
+   * to read, select or press what is in it, and Tab goes through its links
+   * and buttons as if it sat right after its trigger (TooltipLayer's
+   * keepTabOrder). Pass false for rich content with nothing to click or
+   * select: it then hides as the pointer leaves its trigger. Interactive or
+   * not, every tooltip is drawn on the page's body, where no table cell,
+   * scrolling list or card its trigger is in can cut it off (#9769).
    */
   interactive?: boolean | undefined;
   /*
@@ -61,6 +86,24 @@ export interface ComponentProps {
    * reason again before it could be read.
    */
   isShownOnPress?: boolean | undefined;
+  /*
+   * For a trigger inside something that opens on a tap - an owner's avatar
+   * in a list's card, which opens the record. On a touch screen the first
+   * tap on the trigger shows the tooltip and is its alone: the card does
+   * not open. It stays once the finger lifts; a second tap on the trigger,
+   * or a tap anywhere else on the card, goes on to the card as before, and
+   * puts the tooltip away (TooltipTap, #9866). A mouse hovers first, and
+   * its click goes on to the card as it always did.
+   */
+  isShownOnFirstTap?: boolean | undefined;
+  /*
+   * Put away, and not shown again while true: for a trigger whose own
+   * press opens something right beside it - the header's commander, whose
+   * "Click to reassign" would otherwise hang over the list it just opened
+   * for as long as the pointer stayed on the name. Shown again on the next
+   * hover or focus once false.
+   */
+  isHidden?: boolean | undefined;
 }
 
 interface PopupProps extends ComponentProps {
@@ -69,6 +112,21 @@ interface PopupProps extends ComponentProps {
 
 // What a focus-triggered show says it was triggered by (Tippy's onTrigger).
 const FOCUS_TRIGGERS: Array<string> = ["focus", "focusin"];
+
+/*
+ * Escape puts it away (TooltipEscape), and drawn on the body it keeps its
+ * place in the Tab order (TooltipLayer).
+ */
+const SHARED_TOOLTIP_PLUGINS: Array<Plugin> = [
+  ...TOOLTIP_PLUGINS,
+  keepTabOrder,
+];
+
+// And a tap that is the tooltip's own (isShownOnFirstTap).
+const FIRST_TAP_TOOLTIP_PLUGINS: Array<Plugin> = [
+  ...SHARED_TOOLTIP_PLUGINS,
+  showOnFirstTap,
+];
 
 const TooltipPopup: FunctionComponent<PopupProps> = (
   props: PopupProps,
@@ -85,17 +143,17 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
   const tooltipContent: ReactElement = props.richContent ? (
     props.richContent
   ) : (
-    <span>{translateString(props.text) ?? props.text}</span>
+    <span>
+      {props.isTextTranslated || props.isTextUserContent
+        ? props.text
+        : translateString(props.text) ?? props.text}
+    </span>
   );
 
   const isRich: boolean = Boolean(props.richContent);
 
   const themeProps: { theme: string } | Record<string, never> = isRich
     ? { theme: "light-border" }
-    : {};
-
-  const animationProps: { animation: string } | Record<string, never> = isRich
-    ? { animation: "shift-away-subtle" }
     : {};
 
   const keyboardFocusOnlyProps:
@@ -138,24 +196,46 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
       /*
        * Escape closes it, however it was opened, and leaves the focus where
        * it was; the Escape that closed it does not also close a dialog, menu
-       * or panel around its trigger (TooltipEscape, WCAG 1.4.13).
+       * or panel around its trigger (TooltipEscape, WCAG 1.4.13). Tab goes
+       * through what it holds as if it sat right after its trigger
+       * (TooltipLayer).
        */
-      plugins={TOOLTIP_PLUGINS}
+      plugins={
+        props.isShownOnFirstTap
+          ? FIRST_TAP_TOOLTIP_PLUGINS
+          : SHARED_TOOLTIP_PLUGINS
+      }
+      /*
+       * Drawn on the page's body, interactive or not - never inside its
+       * trigger's parent, Tippy's own place for an interactive one, where a
+       * table's cell, a list that scrolls sideways or a card cut it off
+       * (#9769). Placed from there against the window's edges: it flips to
+       * the other side, or slides along, where it has no room.
+       */
+      appendTo={getTooltipLayer}
       {...(props.reference
         ? { reference: props.reference, showOnCreate: true }
         : { children: props.children })}
+      // Put away while what the trigger opened shows (isHidden).
+      {...(props.isHidden ? { disabled: true } : {})}
       interactive={props.interactive ?? isRich}
       /*
        * A press shows it and keeps it until the next press (see
-       * isShownOnPress); everything else shows on hover and focus.
+       * isShownOnPress), or until a press on it or anywhere else (see
+       * isShownOnFirstTap); everything else shows on hover and focus.
        */
       trigger={
-        props.isShownOnPress ? "mouseenter focus click" : "mouseenter focus"
+        props.isShownOnPress || props.isShownOnFirstTap
+          ? "mouseenter focus click"
+          : "mouseenter focus"
       }
-      hideOnClick={props.isShownOnPress ? "toggle" : false}
+      hideOnClick={
+        props.isShownOnPress ? "toggle" : Boolean(props.isShownOnFirstTap)
+      }
       maxWidth={isRich ? 380 : 350}
       delay={isRich ? [120, 80] : [0, 0]}
-      duration={[200, 150]}
+      duration={[150, 110]}
+      animation="shift-away-subtle"
       placement={props.placement || "top"}
       {...(props.fallbackPlacements && props.fallbackPlacements.length > 0
         ? {
@@ -172,7 +252,6 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
           }
         : {})}
       {...themeProps}
-      {...animationProps}
       {...keyboardFocusOnlyProps}
       aria={{
         content: props.isTriggerAlreadyDescribed ? null : "describedby",

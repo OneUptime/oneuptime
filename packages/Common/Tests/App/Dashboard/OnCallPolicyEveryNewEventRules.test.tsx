@@ -30,14 +30,35 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * for every new incident and alert", on to start with, and sends the answer
  * as misc data the server turns into the two rules (EveryNewEventRules):
  *
- *   - offered only for the project's first policy, to someone who may add
- *     on-call rules, and only once the counts say so;
+ *   - offered, to someone who may add on-call rules once the counts say
+ *     so: on for the project's first policy, off for a later one (#7371);
  *   - on, it asks for the rules; off, or not offered, nothing is sent - not
  *     even the switch's own "on" while it is hidden;
- *   - the project's counts are read only when the list comes back empty.
+ *   - the project's counts are read only when the list comes back empty
+ *     (the list's own count of the policies it shows is read as the page
+ *     opens: while there are none, On-Call explains itself under the
+ *     table - ProductOnboarding).
  */
 
 let permissionsForTest: Array<string> = [];
+
+/*
+ * The list asks the server which of its records share a name (#9746,
+ * Components/SharedName): none here.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SharedName/SharedNamesApi",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        read: async (): Promise<{ groups: Array<Array<string>> }> => {
+          return { groups: [] };
+        },
+      },
+    };
+  },
+);
 
 jest.mock("../../../UI/Utils/Permission", () => {
   return {
@@ -153,11 +174,17 @@ import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRul
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import Route from "../../../Types/API/Route";
 import { JSONObject } from "../../../Types/JSON";
-import { PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY } from "../../../Types/OnCallDutyPolicy/EveryNewEventRules";
+import {
+  EVERY_NEW_EVENT_RULES_LANGUAGE_KEY,
+  PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY,
+} from "../../../Types/OnCallDutyPolicy/EveryNewEventRules";
+import { createTranslator } from "../../../Types/Translator";
+import * as TranslateTemplate from "../../../UI/Utils/TranslateTemplate";
 import Permission from "../../../Types/Permission";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 
 jest.setTimeout(30000);
@@ -188,8 +215,32 @@ interface ProjectState {
 
 let project: ProjectState;
 
+/*
+ * The list's own count, of the policies it shows: whether the page explains
+ * On-Call under its empty table (ProductOnboarding). It is read as the page
+ * opens, whatever the list holds, and is not the ask's.
+ */
+function isListFirstRunCount(call: Array<any>): boolean {
+  const params: { modelType: unknown; query: JSONObject } = call[0] as {
+    modelType: unknown;
+    query: JSONObject;
+  };
+
+  return (
+    params.modelType === OnCallDutyPolicy &&
+    JSON.stringify(params.query) === JSON.stringify({ isArchived: false })
+  );
+}
+
+// The ask's counts: everything but the list's own.
+function askCounts(): Array<Array<any>> {
+  return countMock.mock.calls.filter((call: Array<any>): boolean => {
+    return !isListFirstRunCount(call);
+  });
+}
+
 function countedModels(): Array<string> {
-  return countMock.mock.calls.map((call: Array<any>): string => {
+  return askCounts().map((call: Array<any>): string => {
     return (call[0] as { modelType: { name: string } }).modelType.name;
   });
 }
@@ -214,6 +265,16 @@ beforeEach(() => {
 
   getJestSpyOn(Navigation, "navigate").mockImplementation((): void => {
     return undefined;
+  });
+
+  /*
+   * Once typing stops, the form asks the server whether another policy has
+   * the name typed (DuplicateNameNotice, #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
   });
 
   getListMock.mockImplementation(async (params: any): Promise<any> => {
@@ -371,6 +432,8 @@ describe("a new project's first on-call policy", () => {
 
     expect(miscDataProps).toEqual({
       [PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY]: true,
+      // The language the form is read in: the server words the rules in it (#7995).
+      [EVERY_NEW_EVENT_RULES_LANGUAGE_KEY]: "en",
     });
 
     // The switch is not a column of the policy.
@@ -379,6 +442,19 @@ describe("a new project's first on-call policy", () => {
         PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY
       ],
     ).toBeUndefined();
+  });
+
+  test("sends the language the form is read in, for the server to word the two rules in (#7995)", async () => {
+    jest
+      .spyOn(TranslateTemplate, "getGlobalTranslator")
+      .mockReturnValue(createTranslator(undefined, "de"));
+
+    const modal: HTMLElement = await openCreateForm();
+
+    expect(await createNamed(modal, "Bereitschaft Zahlungen")).toEqual({
+      [PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY]: true,
+      [EVERY_NEW_EVENT_RULES_LANGUAGE_KEY]: "de",
+    });
   });
 
   test("switched off, asks for nothing", async () => {
@@ -399,8 +475,10 @@ describe("a new project's first on-call policy", () => {
     expect(countedModels().sort()).toEqual(
       ["AlertOnCallRule", "IncidentOnCallRule", "OnCallDutyPolicy"].sort(),
     );
+    // Besides the list's own count, once.
+    expect(countMock.mock.calls.filter(isListFirstRunCount)).toHaveLength(1);
 
-    for (const call of countMock.mock.calls) {
+    for (const call of askCounts()) {
       const query: JSONObject = (call[0] as { query: JSONObject }).query;
 
       // The whole project: no isArchived filter, so an archived policy counts.
@@ -410,49 +488,74 @@ describe("a new project's first on-call policy", () => {
   });
 });
 
-describe("a project that is not new", () => {
-  test("with a policy in the list: nothing is counted, nothing offered, nothing sent", async () => {
+/*
+ * ISSUE #7371: a project's second policy hid the switch, and nothing took
+ * its place - the policy was saved paging nobody, and the dialog never said
+ * so. A later policy is offered the switch too, off to start with (two
+ * policies paged for every new incident and alert is a choice to make, not
+ * a default), with the sentence that says a policy pages nobody until a
+ * rule or a monitor triggers it.
+ */
+describe("a project that is not new (#7371)", () => {
+  test("with a policy in the list: offered off, saying it pages nobody until a rule triggers it, before it is saved", async () => {
     project.listedPolicies = 1;
     project.policyCount = 1;
 
     const modal: HTMLElement = await openCreateForm();
 
-    expect(countMock).not.toHaveBeenCalled();
-    expect(switchIn(modal)).toBeNull();
+    // The ask counts nothing; the list counts what it shows, as it opens.
+    expect(askCounts()).toEqual([]);
+    expect(countMock.mock.calls.filter(isListFirstRunCount)).toHaveLength(1);
+    expect(switchIn(modal)).not.toBeNull();
+    expect(switchIn(modal)).toHaveAttribute("aria-checked", "false");
+    expect(
+      within(modal).getByText(
+        PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_DESCRIPTION,
+      ),
+    ).toBeInTheDocument();
+    expect(modal).toHaveTextContent(
+      "A policy pages nobody until a rule or a monitor triggers it.",
+    );
+    // A project with a policy is not explained On-Call under its list.
+    expect(screen.queryByTestId("product-showcase")).toBeNull();
 
-    /*
-     * The hidden switch still holds its "on": the page drops it from the
-     * request (UseEveryNewEventRulesOffer.prepareCreate).
-     */
+    // Left off, nothing asks for the rules.
     expect(await createNamed(modal, "Search on-call")).toEqual({});
   });
 
-  test("with only an archived policy", async () => {
+  test("turned on, a later policy asks for the two rules too", async () => {
+    project.listedPolicies = 1;
     project.policyCount = 1;
 
     const modal: HTMLElement = await openCreateForm();
 
-    expect(switchIn(modal)).toBeNull();
-    expect(await createNamed(modal, "Search on-call")).toEqual({});
+    fireEvent.click(switchIn(modal)!);
+
+    await waitFor(() => {
+      expect(switchIn(modal)).toHaveAttribute("aria-checked", "true");
+    });
+
+    expect(await createNamed(modal, "Search on-call")).toEqual({
+      [PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY]: true,
+      [EVERY_NEW_EVENT_RULES_LANGUAGE_KEY]: "en",
+    });
   });
 
-  test("with an incident on-call rule", async () => {
-    project.incidentRuleCount = 1;
+  test.each([
+    ["with only an archived policy", { policyCount: 1 }],
+    ["with an incident on-call rule", { incidentRuleCount: 1 }],
+    ["with an alert on-call rule", { alertRuleCount: 2 }],
+  ])(
+    "%s: offered off, and nothing sent unless it is turned on",
+    async (_name: string, counts: Record<string, number>) => {
+      project = { ...project, ...counts };
 
-    const modal: HTMLElement = await openCreateForm();
+      const modal: HTMLElement = await openCreateForm();
 
-    expect(switchIn(modal)).toBeNull();
-    expect(await createNamed(modal, "Search on-call")).toEqual({});
-  });
-
-  test("with an alert on-call rule", async () => {
-    project.alertRuleCount = 2;
-
-    const modal: HTMLElement = await openCreateForm();
-
-    expect(switchIn(modal)).toBeNull();
-    expect(await createNamed(modal, "Search on-call")).toEqual({});
-  });
+      expect(switchIn(modal)).toHaveAttribute("aria-checked", "false");
+      expect(await createNamed(modal, "Search on-call")).toEqual({});
+    },
+  );
 });
 
 describe("when the answer is not known, or not theirs to give", () => {

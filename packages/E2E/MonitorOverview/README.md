@@ -92,7 +92,7 @@ another monitor lands on a plain, healthy one.
 | `?state=`        | comma separated. The status: `operational` (default), `offline` (for 12 minutes), `degraded` (for 25 minutes). Plus any of: `disabled`, `maintenance`, `no-probes`, `probes-off`, `disconnected` (every probe), `one-disconnected` (Singapore went offline 3 days ago, and its last result and next check stayed there; the other two probes report on time), `stale` (last results 38 minutes old; for `kubernetes`, the worker still stamps the monitor every minute but the newest evaluation in `MonitorLog` is 14 minutes old), `awaiting` (created 2 minutes ago, nothing received). `disabled,probes-off` is a disabled monitor whose probes are all switched off. |
 | `?history=`      | `full` (default, created in March), `new` (created 12 days ago), `flapping` (an outage every 6h40m for three months)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `?role=`         | `owner` (default, ProjectOwner), `viewer`, `monitor-viewer`, `read-project-monitor`. Reads of a model the role cannot read are refused the way the API refuses them, and so is a select that names a column the role cannot read (the secret keys).                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `?fail=`         | comma separated: `uptime-summary` (the first request fails), `incidents` (every Incident list), `probes` (every MonitorProbe list), `monitor` (the first overview read of the Monitor row; the layout's and header's reads succeed), `refresh-status` (every request), `change-status` (every status event a manual monitor's Change status sends), `maintenance` (every ScheduledMaintenance list)                                                                                                                                                                                                                                                                       |
+| `?fail=`         | comma separated: `uptime-summary` (the first request fails), `incidents` (every Incident list), `probes` (every MonitorProbe list), `monitor` (the first overview read of the Monitor row; the layout's and header's reads succeed), `refresh-status` (every request), `change-status` (every status event a manual monitor's Change status sends), `maintenance` (every ScheduledMaintenance list), `who-is-told` (the first request: a gateway's 502), `who-is-told-recheck` (the first Recheck of When this goes down: a gateway's 502, #7308)                                                                                                                         |
 | `?maintenance=`  | `1`: the subject monitor has scheduled maintenance on its uptime strip (#5236): a database upgrade, completed, two days ago, and load balancer patching in progress now. Without it the monitor has none; the project's four maintenance states are always there                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `?nav=1`         | links to every fixture monitor in the header, to move between monitors on the same, still-mounted route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `?billing=`      | `true` sets `BILLING_ENABLED` (handled by server.js): the page then reads the plan's limit on active monitors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -102,6 +102,29 @@ another monitor lands on a plain, healthy one.
 | `?probes=`       | the probes the Probe Status picker finds (`ProbeUtil.getAllProbes`): `custom` (default, the workspace's three probes), `self-hosted` (no custom probe, one global probe, as an installation's bundled probe), `both`                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `?cloud=`        | `suggest`: two cloud resources answer on the subject monitor's host (a CDN on the host itself, a load balancer its CNAME points to), so `GET /monitor/cloud-resource-suggestions/:monitorId` offers them on its Linked Resources card; otherwise nothing is offered. `?fail=cloud-suggestions` fails that read, `?fail=cloud-link` refuses the link                                                                                                                                                                                                                                                                                                                       |
 | `?components=`   | `chosen`: the `external-status-page` monitor watches two chosen components of its Core group (issue #5156), the Checkout API and a Payments API the page does not list, and its check counts none of the page's one other incident                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+`?whoIsTold=` shapes what When this goes down answers (`GET /who-is-told/monitor/:monitorId`):
+`pages` (default), `nobody`, `no-policy`, `hidden`, `rules`, `gaps`, and `own-rules` - what a
+record's own rules make of it: an incident a privacy rule makes private, labelled by a label
+rule and naming two owners no Created email reaches, and an alert an alert incident rule turns
+into an incident after 30 minutes, shown on a status page through the monitor group Checkout
+(#7212 - #7572). `POST /who-is-told/draft`, which Create Monitor's criteria ask (#7055), answers
+as the default does, for the form's name, its online and offline criteria under the draft's
+own criteria ids.
+
+`?monitorTest=` shapes what Test Monitor's probe answers on Create Monitor's criteria step
+(#7985, #7074): `online` (default: a 200 in 182 ms) or `offline` (a 503). The test row is
+created as `MonitorTest` creates it and answers on its first read, judged by the tested
+steps' criteria as the server judges it (`MonitorTestEvaluation`): the first criteria, top to
+bottom, whose name says online for an answer that is up, or offline for one that is down.
+
+When this goes down ends with the monitor's last fire drill (#9386), which it reads once its
+answer is in (`GET /on-call-test-page/fire-drill/last/:monitorId`, as
+`OnCallFireDrillHistoryService` answers it): by default no monitor has been drilled, so nothing
+is drawn; `?fireDrill=last` gives the subject monitor the drill Ben Ito ran yesterday - its
+Offline failure, a Critical incident - whose one test, Primary On-Call's, Ana Lopez acknowledged
+by SMS 42 seconds after it paged. `WhenThisGoesDown.spec.ts` checks both: the read, and the
+drill at the card's end with each policy's test under Show details.
 
 `?fail=owner-add` refuses every owner the hero's Add owners list adds ("This team is
 already an owner of this monitor."), as the server refuses a second row for an owner.
@@ -251,6 +274,18 @@ Desktop, and with no browser picked Next says so by the button and goes nowhere;
 Failure and Request Timeout say what they are in one line, and the retry rule waits in the
 (i) by the title, wrapped inside the window.
 
+Probes' title is a defined term (issue #7543): only a press on the word opens its
+definition, and it stays open once the pointer moves away; a click on the empty end of the
+title's row, under the arrow every title has, leaves it closed. The dropdown is still named
+Probes, and so is the word. While the definition shows, the dropdown is still named Probes
+alone (issue #7561): the definition is drawn by the word but after the title's row, which
+names the dropdown, and Tab goes from the word to Read more and back.
+
+The Criteria card's title is a defined term too. While its definition shows, the card's
+heading still holds its title alone (issue #7594): the definition is drawn by the word but
+right after the heading, and Tab goes from the word to Read more, then on to the card's
+Learn more.
+
 At the plan's limit on active monitors (`?billing=true&monitorLimit=`), a notice above the
 form says which limit, how many active monitors the project has, what to do (with the plan
 a click away) and what counts; past the limit it says the monitors keep running and when the
@@ -298,7 +333,8 @@ model, and on any request the network fence had to abort.
 `window.__monitorOverviewFixture` holds `getItemRequests`, `listRequests` (analytics lists
 carry `analytics: true`), `countRequests`, `aggregateRequests`, `apiRequests` (with
 `headers`), `updates`, `creates` (Create Monitor's create: the monitor's JSON and its misc
-data, such as the probes picked; and a manual monitor's status events) and `unhandled`,
+data, such as the probes picked; Test Monitor's test row; and a manual monitor's status
+events) and `unhandled`,
 plus `monitors` (id, name and secret key per type). A monitor create is answered with the
 id `70000000-0000-4000-8000-000000000100`, whose page is a stub
 (`data-page="created-monitor"`). A status event is recorded the way the server records one:

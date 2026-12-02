@@ -14,14 +14,18 @@ Suchen Sie die Meldung, die Terraform ausgegeben hat, oder das, was Sie beobacht
 | Meldung oder Symptom | Was zu tun ist |
 | --- | --- |
 | `Missing API Key` | Geben Sie dem Provider seinen Schlüssel: siehe [`Missing API Key` oder `Invalid API Key`](#missing-api-key-oder-invalid-api-key) |
-| `Invalid API Key` | Kopieren Sie den Schlüssel erneut, oder legen Sie einen neuen an: siehe [`Missing API Key` oder `Invalid API Key`](#missing-api-key-oder-invalid-api-key) |
+| `Invalid API Key` | Prüfen Sie den Schlüssel, oder setzen Sie ihn zurück, um einen neuen zu erhalten: siehe [`Missing API Key` oder `Invalid API Key`](#missing-api-key-oder-invalid-api-key) |
 | `ProjectId required` | Verwenden Sie einen API-Schlüssel des Projekts, keinen Master-Schlüssel: siehe [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | Geben Sie dem Schlüssel die Berechtigung, die die Meldung nennt: siehe [Dem Schlüssel fehlt eine Berechtigung](#dem-schlüssel-fehlt-eine-berechtigung) |
+| `You do not have permission to create monitors` | Geben Sie dem Schlüssel die Berechtigung, die die Meldung nennt: siehe [Dem Schlüssel fehlt eine Berechtigung](#dem-schlüssel-fehlt-eine-berechtigung) |
 | `API keys need the Growth plan` | Bringen Sie das Projekt zurück auf den Tarif Growth: siehe [Zahlung erforderlich](#zahlung-erforderlich) |
 | `402` für eine Ressource oder eine Einstellung | Wechseln Sie in einen höheren Tarif, oder lassen Sie die Einstellung auf ihrem Standardwert: siehe [Zahlung erforderlich](#zahlung-erforderlich) |
 | `This project has been blocked` | Bitten Sie einen Master-Administrator, das Projekt freizugeben: siehe [Ein gesperrtes Projekt](#ein-gesperrtes-projekt) |
 | `references records that are not in this project` | Verwenden Sie die ID eines Datensatzes Ihres eigenen Projekts: siehe [IDs aus einem anderen Projekt](#ids-aus-einem-anderen-projekt) |
 | `Not Found` oder `Ambiguous Match` aus einer Datenquelle | Korrigieren Sie die Argumente der Suche: siehe [Suchen, die keinen oder mehrere finden](#suchen-die-keinen-oder-mehrere-finden) |
+| `and the project requires unique names` | Geben Sie ihm einen Namen, den kein anderer Datensatz derselben Art hat, benennen Sie zuerst den anderen um, oder importieren Sie den Datensatz, der ihn hat: siehe [Namen, die schon ein anderer Datensatz hat](#namen-die-schon-ein-anderer-datensatz-hat) |
+| `There is already a team called` (eine Beschriftung, eine Bereitschaftsrichtlinie, ein Bereitschaftsplan) | Geben Sie ihm einen Namen, den kein anderer Datensatz derselben Art hat, oder benennen Sie zuerst den anderen um: siehe [Namen, die schon ein anderer Datensatz hat](#namen-die-schon-ein-anderer-datensatz-hat) |
+| `with the same name already exists` | Geben Sie ihm einen Namen, den kein anderer Datensatz derselben Art hat, oder importieren Sie den Datensatz, der ihn hat: siehe [Namen, die schon ein anderer Datensatz hat](#namen-die-schon-ein-anderer-datensatz-hat) |
+| `already exists` für eine Domain oder einen Hostnamen | Geben Sie ihm einen Wert, den kein anderer Datensatz hat, oder importieren Sie den Datensatz, der ihn hat: siehe [Domains und Kennungen, die schon ein anderer Datensatz hat](#domains-und-kennungen-die-schon-ein-anderer-datensatz-hat) |
 | `Cannot import non-existent remote object` | Prüfen Sie die ID und die Berechtigungen des Schlüssels: siehe [Ressourcen importieren](/docs/terraform/importing-resources#fehlerbehebung) |
 | `Provider produced inconsistent result after apply` | Aktualisieren Sie den Provider: siehe [Inkonsistentes Ergebnis nach dem Apply](#inkonsistentes-ergebnis-nach-dem-apply) |
 | Ein Plan legt eine Ressource an, die Sie nicht hinzugefügt haben | Der Schlüssel kann sie nicht mehr lesen, und OneUptime hat mit `404` geantwortet: Geben Sie dem Schlüssel den Lesezugriff zurück, dann importieren Sie die Ressource mit `terraform import`: siehe [Eine Ressource verlässt den State, und das nächste Apply legt sie erneut an](#eine-ressource-verlässt-den-state-und-das-nächste-apply-legt-sie-erneut-an) |
@@ -33,6 +37,7 @@ Suchen Sie die Meldung, die Terraform ausgegeben hat, oder das, was Sie beobacht
 | `Not an ID` | Verweisen Sie auf den Datensatz, statt ihn zu nennen: siehe [Ein Name, wo eine ID hingehört](#ein-name-wo-eine-id-hingehört) |
 | JSON aus dem Dashboard in einer `.tf`-Datei | Schreiben Sie es als HCL: siehe [JSON aus dem Dashboard](#json-aus-dem-dashboard) |
 | `no available releases match the given constraints` | Verwenden Sie einen Versionsbereich, nicht eine einzelne Version: siehe [Eine Version, die nie veröffentlicht wurde](#eine-version-die-nie-veröffentlicht-wurde) |
+| `checksum list has unexpected SHA-256 hash` | Verwenden Sie eine andere Version des Providers: siehe [Eine Version, deren Prüfsummen nicht passen](#eine-version-deren-prüfsummen-nicht-passen) |
 | `x509: certificate signed by unknown authority` | Vertrauen Sie Ihrer Zertifizierungsstelle: siehe [Zertifikate](#zertifikate) |
 | `invalid character '<' looking for beginning of value` | Richten Sie `oneuptime_url` auf Ihre OneUptime-Instanz selbst: siehe [Eine Webseite statt der API](#eine-webseite-statt-der-api) |
 | `connection refused` oder `Client.Timeout exceeded` | Prüfen Sie die Adresse, das Netzwerk und jeden Proxy: siehe [Verbindungen, die scheitern](#verbindungen-die-scheitern) |
@@ -60,7 +65,7 @@ Der Provider nennt, was er gerade tat: `Unable to create monitor` und `Unable to
 
 `Missing API Key` hält den Provider an, bevor er irgendeine Anfrage stellt: Weder `api_key` im Provider-Block noch die Umgebungsvariable `ONEUPTIME_API_KEY` ist gesetzt. Exportieren Sie die Variable in der Shell, in der Sie Terraform ausführen, oder übergeben Sie den Schlüssel in einer als `sensitive` markierten Variablen.
 
-`Invalid API Key` ist die Antwort von OneUptime auf einen Schlüssel, den es nicht kennt: einen vertippten, abgelaufenen oder gelöschten, oder einen einer anderen OneUptime-Instanz als der, auf die `oneuptime_url` zeigt. Kopieren Sie den Schlüssel erneut von seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel**, oder legen Sie einen neuen an.
+`Invalid API Key` ist die Antwort von OneUptime auf einen Schlüssel, den es nicht kennt: einen vertippten, abgelaufenen oder gelöschten, oder einen einer anderen OneUptime-Instanz als der, auf die `oneuptime_url` zeigt. Vergleichen Sie ihn damit, wie der Schlüssel auf seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel** endet, oder setzen Sie ihn dort zurück, um einen neuen zu erhalten.
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ Der Provider braucht einen API-Schlüssel des Projekts, das er verwaltet: Von do
 
 ### Dem Schlüssel fehlt eine Berechtigung
 
-`You do not have permissions to create Monitor` und ähnliche Meldungen kommen mit dem Status `422`: Der Schlüssel darf das mit dieser Art von Datensatz nicht tun. Sie nennen die Berechtigungen, die es erlauben würden. Öffnen Sie die Seite des Schlüssels unter **Projekteinstellungen → Erweitert → API-Schlüssel** und geben Sie ihm eine davon, oder **Projektadministrator**. Ein Import braucht nur die Berechtigung zum Lesen.
+`You do not have permission to create monitors` und ähnliche Meldungen kommen mit dem Status `422`: Der Schlüssel darf das mit dieser Art von Datensatz nicht tun. Sie nennen die Berechtigungen, die es erlauben würden. Öffnen Sie die Seite des Schlüssels unter **Projekteinstellungen → Erweitert → API-Schlüssel** und geben Sie ihm eine davon, oder **Projektadministrator**. Ein Import braucht nur die Berechtigung zum Lesen.
 
 ### Zahlung erforderlich
 
@@ -103,6 +108,26 @@ Meist wurde eine ID aus der Konfiguration oder dem State eines anderen Projekts 
 
 Eine Datenquelle findet genau einen Datensatz, oder sie hält den Plan an. `Not Found` sagt, dass kein Datensatz die `id` hat oder keiner zu den gesetzten Argumenten passt; `Ambiguous Match` sagt, dass mehrere passen. Korrigieren Sie die Argumente, setzen Sie weitere, um die Suche auf einen einzugrenzen, oder suchen Sie den Datensatz über seine `id`. [Lesen, was schon existiert](/docs/terraform/complete-guide#lesen-was-schon-existiert) nennt die Regeln.
 
+### Namen, die schon ein anderer Datensatz hat
+
+Teams, Beschriftungen, Bereitschaftsrichtlinien und Bereitschaftspläne haben in einem Projekt jeweils einen eigenen Namen, unabhängig von Groß- und Kleinschreibung und Leerzeichen, und ebenso viele andere Arten, etwa Schweregrade von Vorfällen, Monitorstatus und Statusseiten. Ein Anlegen oder Umbenennen auf einen Namen, den schon ein anderer Datensatz derselben Art hat, wird mit `400` beantwortet, etwa `There is already an on-call policy called Primary in this project. Pick another name.` oder `Incident Severity with the same name already exists.` Datensätze, die sich schon vorher einen Namen geteilt haben, behalten ihn, und die Listen der Teams, Beschriftungen, Bereitschaftsrichtlinien und Bereitschaftspläne im Dashboard markieren sie.
+
+Ein Projekt, das eindeutige Namen verlangt, wie es ein neues Projekt tut, unter **Projekteinstellungen → Grundlegend → Projekt → Eindeutige Namen**, hält Monitore, Vorlagen, API-Schlüssel und die meisten anderen Arten, die Sie benennen, an dieselbe Regel: `Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` Datensätze, die sich einen Namen teilten, bevor das Projekt es verlangte, behalten ihn, bis sie umbenannt werden: Diese Karte listet sie auf, und ihre eigenen Listen markieren sie.
+
+Terraform nimmt die Änderungen eines Apply parallel vor, daher kann ein Anlegen oder eine Umbenennung auf einen Namen, den eine andere Ressource im selben Apply durch eine Umbenennung oder ein Löschen aufgibt, abgelehnt werden, solange diese ihn noch hat. Der Provider fragt dann bis zu 30 Sekunden lang erneut an, sodass eine Kette von Umbenennungen, etwa A zu B, während B zu C wird, in einem Apply durchgeht, und ebenso eine Ressource, die den Namen einer Ressource übernimmt, die das Apply löscht. Ein Tausch, A zu B und B zu A, oder jede Kette von Umbenennungen, die dort endet, wo sie begann, geht nie durch, und ebenso wenig ein Name, den ein Datensatz außerhalb der Konfiguration hat, etwa ein Schweregrad, den OneUptime mit dem Projekt angelegt hat: Nach 30 Sekunden schlägt das Apply fehl mit `The name was still taken after asking again for 30 seconds.` Geben Sie der Ressource einen Namen, den niemand hat, oder importieren Sie den Datensatz, der den Namen hat, mit `terraform import`. Wenn Ihr API-Schlüssel diesen Datensatz lesen darf, nennt ihn der Fehler und gibt die auszuführende Zeile an, etwa `terraform import oneuptime_monitor.<name> <id>`: in die Ressource, die das Apply gerade anlegte, oder in eine eigene Ressource, wenn das Apply eine Ressource umbenannte. Bei einem Tausch benennen Sie eine davon in einen Namen um, den niemand hat, wenden Sie an, und nehmen Sie dann den Rest der Änderung vor.
+
+Ein archivierter Datensatz behält seinen Namen, und nichts, was ein Apply mit den Datensätzen in Dienst tut, gibt ihn frei. Ein Anlegen oder Umbenennen auf diesen Namen schlägt sofort fehl, und die Meldung sagt, wo Sie den Datensatz aus dem Archiv holen: Holen Sie ihn aus dem Archiv, oder wählen Sie einen anderen Namen.
+
+Mit einem älteren Provider oder einem älteren OneUptime lässt schon die erste Ablehnung das Apply fehlschlagen: Wenden Sie erneut an, oder geben Sie der Ressource, die den Namen übernimmt, ein `depends_on` auf die Ressource, die ihn aufgibt.
+
+### Domains und Kennungen, die schon ein anderer Datensatz hat
+
+Die Domain einer Statusseite, eines Dashboards oder eines Formulars, eine Projekt-Domain und die Kennung eines Hosts oder eines Kubernetes-Clusters gehören ebenfalls jeweils nur einem Datensatz, unabhängig von Groß- und Kleinschreibung. Ein Anlegen oder eine Änderung auf einen solchen Wert, den schon ein anderer Datensatz hat, wird mit `400` beantwortet, etwa `Status Page Domain with the same fullDomain already exists.`
+
+Der Provider fragt auch hier bis zu 30 Sekunden lang erneut an, sodass das Verschieben einer Domain von einer Ressource zu einer anderen in einem Apply, das die eine löscht und die andere parallel anlegt, in einem Apply durchgeht. Ein Tausch zweier Werte geht nie durch, und ebenso wenig ein Wert, den ein Datensatz außerhalb der Konfiguration hat: Nach 30 Sekunden schlägt das Apply fehl mit `The value was still taken after asking again for 30 seconds.` Geben Sie der Ressource einen Wert, den niemand hat, oder importieren Sie den Datensatz, der den Wert hat, mit `terraform import`. Bei einem Tausch geben Sie einer davon einen vorübergehenden Wert, wenden an, und nehmen dann den Rest der Änderung vor.
+
+Ein Wert, den nur ein archivierter Datensatz hat, etwa der Hostname eines archivierten Hosts, schlägt sofort fehl, und die Meldung sagt, was zu tun ist: Holen Sie diesen Datensatz aus dem Archiv, oder wählen Sie einen anderen Wert.
+
 ## Pläne, die nicht zur Ruhe kommen
 
 ### Inkonsistentes Ergebnis nach dem Apply
@@ -131,9 +156,13 @@ Das passiert, wenn der Schlüssel, der eine Ressource verwaltet, sie nicht mehr 
 
 ### Eine Priorität oder Reihenfolge, die wandert
 
-Monitorstatus, Status und Schweregrade von Vorfällen und Warnungen sowie die anderen Listen, die Sie im Dashboard ordnen, vergeben jede Nummer nur einmal. Eine Nummer, die keine andere hat, bleibt so, wie sie geschrieben ist. Eine Nummer, die eine andere schon hat, wird übernommen, und die, die im Weg stehen, rücken eine Stelle nach unten, wie beim Ziehen im Dashboard. Zwei, die mit derselben Nummer konfiguriert sind, tauschen also bei jedem Apply die Plätze.
+Jede Liste, die Sie im Dashboard ordnen, behält die Nummer, die jede Ressource bekommt: Monitorstatus (`priority`), Status und Schweregrade von Vorfällen und Warnungen, benutzerdefinierte Felder, Log-Pipelines und Drop-Filter (`sort_order`), Gruppen und Ressourcen von Statusseiten, Eskalationsregeln, Ebenen von Dienstplänen und die übrigen. Eine gesetzte Nummer platziert diese Ressource und verschiebt keine andere, sodass eine Konfiguration, die eine ganze Liste nummeriert, etwa `order = index(local.severities, each.key) + 1` über ein `for_each` von `local.severities`, genau so angewendet wird, wie sie geschrieben ist, in welcher Reihenfolge die Schreibvorgänge des Providers auch ankommen, und der nächste Plan leer ist.
 
-Geben Sie jeder eine eigene Nummer mit Lücken dazwischen, etwa `101`, `102` und `103`, und ordnen Sie die, die Terraform verwaltet, in Terraform neu, nicht durch Ziehen im Dashboard.
+- Geben Sie jeder Ressource eine eigene Nummer: Zwei mit derselben Nummer behalten sie beide, nebeneinander, in einer Reihenfolge, die Sie nicht bestimmen.
+- Eine ohne Nummer angelegte Ressource kommt ans Ende ihrer Liste. Ein neuer Status von Vorfällen oder Warnungen kommt stattdessen direkt über den behobenen Status, ein neuer Monitorstatus direkt über den Offline-Status.
+- Das Löschen einer Ressource hinterlässt eine Lücke in den Nummern, was nichts ändert: Eine Liste richtet sich nach ihren Nummern, nicht nach dem Abzählen.
+- Das Ziehen einer Ressource im OneUptime-Dashboard nummeriert ihre ganze Liste von oben neu, und der nächste Plan zeigt das als Änderungen. Ordnen Sie die Ressourcen, die Terraform verwaltet, in Terraform.
+- Die eingebauten Status behalten ihre Reihenfolge: Eine Änderung, die zwei von ihnen auf dieselbe Nummer oder aus der Reihenfolge brächte, wird mit Begründung abgelehnt. Verschiebt ein Apply eingebaute Status über die alten Nummern der anderen hinweg, kann einer seiner Schreibvorgänge zuerst ankommen und auf diese Ablehnung treffen; führen Sie das Apply erneut aus, dann wird es abgeschlossen.
 
 ### Schreibgeschützte Attribute
 
@@ -158,7 +187,7 @@ moved {
 
 ### Monitore aus der Zeit vor Schritt-IDs
 
-Die IDs in den Schritten eines Monitors - die jedes Schritts, jedes Kriteriums und jeder Vorlage für Vorfälle und Warnungen - vergibt der Server. Ältere OneUptime-Versionen vergaben nur IDs für Kriterien, und bei jedem Schreiben neue, sodass ein über die API geschriebener Monitor, wie jeder, den der Provider anlegte, mit einem Schritt ohne ID gespeichert wurde. Seine Probes prüften ihn trotzdem, und sein Status änderte sich trotzdem, aber die Seite des Monitors fand seine Prüfungen nicht, seine Vorfälle konnten sich nicht selbst lösen, und jedes `terraform apply`, das `monitor_steps` änderte, löste offene Vorfälle von ihren Kriterien.
+Die IDs in den Schritten eines Monitors - die jedes Schritts, jedes Kriteriums und jeder Vorlage für Vorfälle und Warnungen - vergibt der Server. Ältere OneUptime-Versionen vergaben nur IDs für Kriterien, und bei jedem Schreiben neue, sodass ein über die API geschriebener Monitor, wie jeder, den der Provider anlegte, mit einem Schritt ohne ID gespeichert wurde. Seine Sonden prüften ihn trotzdem, und sein Status änderte sich trotzdem, aber die Seite des Monitors fand seine Prüfungen nicht, seine Vorfälle konnten sich nicht selbst lösen, und jedes `terraform apply`, das `monitor_steps` änderte, löste offene Vorfälle von ihren Kriterien.
 
 Aktuelle OneUptime-Versionen vergeben jedem davon beim Anlegen eine ID, behalten sie über jedes Apply hinweg und ergänzen die fehlenden bestehender Monitore beim Upgrade. An Ihrer Konfiguration ändert sich nichts: Es gibt weiterhin keine IDs zu schreiben. Ein Vorfall, den das alte Verhalten offen gelassen hat, schließt sich bei der nächsten Erholung des Monitors, solange das Kriterium, das ihn geöffnet hat, noch da ist; einen, dessen Kriterium ein früheres Apply ersetzt hat, müssen Sie einmal von Hand lösen.
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 Bei einer selbst gehosteten OneUptime-Instanz begrenzen Sie den Bereich auf die Version Ihrer Instanz, wie [Selbst gehostete Einrichtung](/docs/terraform/self-hosted#die-provider-version-wählen) zeigt. [Registry-Verwendung](/docs/terraform/registry#wie-versionen-nummeriert-werden) erklärt, wie Versionen nummeriert werden.
+
+### Eine Version, deren Prüfsummen nicht passen
+
+`checksum list has unexpected SHA-256 hash` bedeutet, dass die Dateien, die das Release für diese Version ausliefert, nicht die sind, die die Registry gelesen hat, als die Version veröffentlicht wurde. Die Registry behält die Prüfsummen, die sie damals gelesen hat, und `init` prüft jeden Download gegen sie. Die Dateien von 14.3.0, 16.0.0, 17.0.0, 17.1.0 und 17.2.0 sowie einiger älterer Versionen von 11.x bis 14.0.x wurden ein zweites Mal gebaut und hochgeladen, nachdem die Registrys sie gelesen hatten, daher lehnt `init` diese Versionen auf jeder Plattform ab, unter Terraform wie unter OpenTofu. Eine Lock-Datei kommt daran nicht vorbei: `init` vergleicht die Prüfsumme der Registry mit der des Releases, bevor es die Lock-Datei liest.
+
+Verwenden Sie eine andere Version: 17.3.0 oder neuer, oder 15.0.0. Ein Bereich, der eine neuere Version zulässt, nimmt sie mit `terraform init -upgrade`. Wird eine solche Version erneut veröffentlicht, dann als nächste Patch-Version, etwa 17.2.1 für 17.2.0, mit demselben Provider darin, und ein Bereich, der diesen Patch zulässt, nimmt ihn mit.
+
+Um eine Version zu prüfen, bevor Sie sie verwenden, siehe [Die Prüfsummen einer Version prüfen](/docs/terraform/registry#die-prüfsummen-einer-version-prüfen).
 
 ## Verbindung zu einer selbst gehosteten OneUptime-Instanz
 

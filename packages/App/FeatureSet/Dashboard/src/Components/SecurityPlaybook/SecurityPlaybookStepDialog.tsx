@@ -1,8 +1,10 @@
 import {
   CONNECTION_FIELD_BY_PROVIDER,
-  RUN_ALWAYS,
   RUN_ALWAYS_LABEL,
   RUN_IF_KEY,
+  RUN_IF_MATCH_KEY,
+  RUN_WHEN_ALL_LABEL,
+  RUN_WHEN_ANY_LABEL,
   STEP_ACTION_KEY,
   describeRunIfFormValue,
   formValuesToStep,
@@ -10,8 +12,24 @@ import {
   getRunIfOptions,
   getStepDialogWords,
   isApprovalSwitchOffered,
+  readRunIfFormValues,
   stepToFormValues,
+  waitsOnSeveralResults,
 } from "./SecurityPlaybookStepForm";
+import { SecurityPlaybookConditionMatch } from "Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition";
+import {
+  SECURITY_BLOCK_EXPIRING_DURATIONS,
+  SecurityBlockAction,
+  SecurityBlockDuration,
+} from "Common/Types/SecurityBlocklist/SecurityBlock";
+import { getBlockDurationOptions } from "../SecurityEvents/Blocklist/BlockAddressModal";
+import {
+  ACTION_BLOCK_OPTION,
+  ACTION_CHALLENGE_OPTION,
+  ACTION_FIELD_DESCRIPTION,
+  ACTION_FIELD_TITLE,
+  EXPIRES_FIELD_TITLE,
+} from "../SecurityEvents/Blocklist/BlocklistCopy";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IconProp from "Common/Types/Icon/IconProp";
 import Label from "Common/Models/DatabaseModels/Label";
@@ -21,6 +39,12 @@ import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { JSONObject } from "Common/Types/JSON";
+import {
+  CA_CERTIFICATE_PLACEHOLDER,
+  CaCertificatePemProblem,
+  CaCertificateProblem,
+  getCaCertificatePemShapeProblem,
+} from "Common/Types/Runbook/HttpStepCertificates";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import SecurityCaseStatus from "Common/Models/DatabaseModels/SecurityCaseStatus";
 import SecurityCaseStage from "Common/Types/SecurityCase/SecurityCaseStage";
@@ -45,6 +69,7 @@ import {
   DefenderIsolationType,
   ENTITY_ACTIVITY_LOOKBACK_MAX_HOURS,
   ENTITY_ACTIVITY_LOOKBACK_MIN_HOURS,
+  SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH,
   SecurityPlaybookStep,
   TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookStep";
@@ -96,12 +121,48 @@ export interface ComponentProps {
   onSubmit: (step: SecurityPlaybookStep) => Promise<void>;
 }
 
+/*
+ * Each category's heading in the picker, which the picker translates: the
+ * categories are Common's own words, so each is a key here, and a category
+ * added later must say its heading too.
+ */
+export const ACTION_CATEGORY_HEADINGS: Readonly<
+  Record<SecurityPlaybookActionCategory, string>
+> = {
+  [SecurityPlaybookActionCategory.Case]: translationKey("Case"),
+  [SecurityPlaybookActionCategory.Investigate]: translationKey("Investigate"),
+  [SecurityPlaybookActionCategory.Notify]: translationKey("Notify"),
+  [SecurityPlaybookActionCategory.Escalate]: translationKey("Escalate"),
+  [SecurityPlaybookActionCategory.Contain]: translationKey("Contain"),
+  [SecurityPlaybookActionCategory.Automate]: translationKey("Automate"),
+  [SecurityPlaybookActionCategory.FlowControl]: translationKey("Flow control"),
+};
+
 // Every action as a card, grouped the way a response goes.
+/*
+ * Under a Send Webhook step's CA certificate, while it is not one a save
+ * takes: the save refuses it, and says the same (SecurityPlaybookStep).
+ */
+const PLAYBOOK_CA_CERTIFICATE_PROBLEMS: Record<
+  CaCertificatePemProblem,
+  string
+> = {
+  [CaCertificateProblem.NotACertificate]: translationKey(
+    "Paste a certificate in PEM, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.",
+  ),
+  [CaCertificateProblem.PrivateKey]: translationKey(
+    "This holds a private key. Paste only the certificate: everyone who may read this playbook can read its steps.",
+  ),
+  [CaCertificateProblem.TooLong]: translationKey(
+    "This is longer than a CA certificate can be. Paste only the certificate of the CA that signed the server's certificate.",
+  ),
+};
+
 export function getActionCardGroups(): Array<CardSelectOptionGroup> {
   return SECURITY_PLAYBOOK_ACTION_CATEGORIES.map(
     (category: SecurityPlaybookActionCategory): CardSelectOptionGroup => {
       return {
-        label: category,
+        label: ACTION_CATEGORY_HEADINGS[category],
         options: SECURITY_PLAYBOOK_ACTIONS.filter(
           (action: SecurityPlaybookActionDefinition): boolean => {
             return action.category === category;
@@ -231,8 +292,35 @@ function connectionOptions(
       return connection.provider === provider;
     })
     .map((connection: PlaybookConnectionOption): DropdownOption => {
-      return { label: connection.name, value: connection.id };
+      return {
+        label: connection.name,
+        isUserContent: true,
+        value: connection.id,
+      };
     });
+}
+
+export const PLAYBOOK_BLOCK_EXPIRES_DESCRIPTION: string = translationKey(
+  "A playbook's block always ends by itself. Lift it sooner from the case or the Blocklist.",
+);
+
+/*
+ * How long a playbook's block lasts (#10342): a choice that ends by itself
+ * - a playbook's block always does - in the reader's words when the
+ * dialog has them, as the Blocklist offers them.
+ */
+export function getPlaybookBlockDurationOptions(
+  translator: Translator | undefined,
+): Array<DropdownOption> {
+  if (translator) {
+    return getBlockDurationOptions(translator);
+  }
+
+  return SECURITY_BLOCK_EXPIRING_DURATIONS.map(
+    (duration: SecurityBlockDuration): DropdownOption => {
+      return { value: duration, label: duration };
+    },
+  );
 }
 
 /*
@@ -656,6 +744,16 @@ export function getStepSettingsFields(
       ),
     ),
     connectionField(
+      SecurityEventConnectorProvider.NeuVector,
+      [
+        SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+        SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+      ],
+      translationKey(
+        "The NeuVector connection to act through. Add its Controller URL and API key under Sources > Connections.",
+      ),
+    ),
+    connectionField(
       SecurityEventConnectorProvider.MicrosoftEntraId,
       [
         SecurityPlaybookActionType.DisableEntraIdUser,
@@ -698,6 +796,41 @@ export function getStepSettingsFields(
           values,
           SecurityPlaybookActionType.IsolateDefenderDevice,
         );
+      },
+    },
+    // Block the address (#10342): block or challenge it, and for how long - a day unless chosen.
+    {
+      field: { blockAction: true },
+      title: ACTION_FIELD_TITLE,
+      description: ACTION_FIELD_DESCRIPTION,
+      fieldType: FormFieldSchemaType.Dropdown,
+      stepId: "settings",
+      dropdownOptions: [
+        { value: SecurityBlockAction.Block, label: ACTION_BLOCK_OPTION },
+        {
+          value: SecurityBlockAction.Challenge,
+          label: ACTION_CHALLENGE_OPTION,
+        },
+      ],
+      required: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.BlockAddress);
+      },
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.BlockAddress);
+      },
+    },
+    {
+      field: { duration: true },
+      title: EXPIRES_FIELD_TITLE,
+      description: PLAYBOOK_BLOCK_EXPIRES_DESCRIPTION,
+      fieldType: FormFieldSchemaType.Dropdown,
+      stepId: "settings",
+      dropdownOptions: getPlaybookBlockDurationOptions(translator),
+      required: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.BlockAddress);
+      },
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.BlockAddress);
       },
     },
     {
@@ -837,6 +970,25 @@ export function getStepSettingsFields(
       },
     },
     {
+      /*
+       * Stop the run: why, in the playbook's own words, said on the case's
+       * timeline when the run stops here. Nothing else to set.
+       */
+      field: { reason: true },
+      title: "Why It Stops",
+      description: "Said on the case's timeline when the run stops here.",
+      fieldType: FormFieldSchemaType.Text,
+      stepId: "settings",
+      required: false,
+      placeholder: "e.g. Threat intel knows nothing of the user",
+      validation: {
+        maxLength: SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH,
+      },
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.StopRun);
+      },
+    },
+    {
       field: { requiresApproval: true },
       title: "Needs Approval",
       description:
@@ -845,10 +997,14 @@ export function getStepSettingsFields(
       stepId: "settings",
       required: false,
       showHorizontalRuleAbove: true,
+      // A step that stops the run does nothing to approve.
       showIf: (values: FormValues<JSONObject>): boolean => {
-        return isApprovalSwitchOffered(
-          values[STEP_ACTION_KEY],
-          options.mayTurnOffContainmentApproval,
+        return (
+          !isAction(values, SecurityPlaybookActionType.StopRun) &&
+          isApprovalSwitchOffered(
+            values[STEP_ACTION_KEY],
+            options.mayTurnOffContainmentApproval,
+          )
         );
       },
     },
@@ -874,12 +1030,66 @@ export function getStepSettingsFields(
         );
       },
     },
+    /*
+     * How the webhook's certificate is checked, under More fields as a
+     * Runbook HTTP step's and a workflow API step's are (#10440), named and
+     * worded as there: the switch skips every check, and the CA certificate,
+     * the safer way, is shown while the switch is off.
+     */
+    {
+      field: { allowSelfSignedCertificates: true },
+      title: "Allow self-signed certificates",
+      description:
+        "Skips certificate checks for this step's request, so self-signed certificates work, but anyone on the network path could read or change the request.",
+      fieldType: FormFieldSchemaType.Toggle,
+      stepId: "settings",
+      required: false,
+      collapsibleSection: howItRuns,
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return isAction(values, SecurityPlaybookActionType.SendWebhook);
+      },
+    },
+    {
+      field: { caCertificate: true },
+      title: "CA certificate",
+      description:
+        "The step trusts only this certificate (PEM): that of the CA that signed the server's certificate, or the server's own when it is self-signed.",
+      fieldType: FormFieldSchemaType.LongText,
+      stepId: "settings",
+      placeholder: CA_CERTIFICATE_PLACEHOLDER,
+      required: false,
+      collapsibleSection: howItRuns,
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return (
+          isAction(values, SecurityPlaybookActionType.SendWebhook) &&
+          values["allowSelfSignedCertificates"] !== true
+        );
+      },
+      // The save refuses what this says, in the same words.
+      customValidation: (values: FormValues<JSONObject>): string | null => {
+        const text: string =
+          typeof values["caCertificate"] === "string"
+            ? (values["caCertificate"] as string).trim()
+            : "";
+        const problem: CaCertificatePemProblem | null = text
+          ? getCaCertificatePemShapeProblem(text)
+          : null;
+
+        if (!problem) {
+          return null;
+        }
+
+        const message: string = PLAYBOOK_CA_CERTIFICATE_PROBLEMS[problem];
+
+        return translator?.translateText(message) || message;
+      },
+    },
     {
       field: { [RUN_IF_KEY]: true },
       title: "Run This Step",
       description:
-        "Always, or only after an earlier step's result: contain only what threat intel knows is bad, and do something else when it finds nothing.",
-      fieldType: FormFieldSchemaType.Dropdown,
+        "Always, or only after earlier steps' results: contain only what threat intel knows is bad, and do something else when it finds nothing.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
       stepId: "settings",
       dropdownOptions: translator
         ? getRunIfOptions({
@@ -888,11 +1098,10 @@ export function getStepSettingsFields(
             translator,
           })
         : [],
-      defaultValue: RUN_ALWAYS,
       /*
-       * It always says when the step runs: Always, unless a branch is
-       * picked. So it carries no "(Optional)", and cleared with its × it
-       * reads Always - which is what a step with nothing picked does.
+       * It always says when the step runs: Always, unless results are
+       * picked. So it carries no "(Optional)", and cleared it reads Always
+       * - which is what a step with nothing picked does.
        */
       required: false,
       hideOptionalLabel: true,
@@ -904,6 +1113,7 @@ export function getStepSettingsFields(
             getFoldedValue: (values: FormValues<JSONObject>): string | null => {
               return describeRunIfFormValue({
                 value: values[RUN_IF_KEY],
+                match: values[RUN_IF_MATCH_KEY],
                 earlierSteps,
                 translator,
               });
@@ -914,8 +1124,35 @@ export function getStepSettingsFields(
       showIf: (values: FormValues<JSONObject>): boolean => {
         return (
           earlierSteps.length > 0 ||
-          Boolean(values[RUN_IF_KEY] && values[RUN_IF_KEY] !== RUN_ALWAYS)
+          readRunIfFormValues(values[RUN_IF_KEY]).length > 0
         );
+      },
+    },
+    {
+      /*
+       * Two results or more: whether the step waits for all of them, or
+       * runs on any one. Asked only then.
+       */
+      field: { [RUN_IF_MATCH_KEY]: true },
+      title: "Run When",
+      fieldType: FormFieldSchemaType.RadioButton,
+      stepId: "settings",
+      radioButtonOptions: [
+        {
+          value: SecurityPlaybookConditionMatch.All,
+          title: RUN_WHEN_ALL_LABEL,
+        },
+        {
+          value: SecurityPlaybookConditionMatch.Any,
+          title: RUN_WHEN_ANY_LABEL,
+        },
+      ],
+      defaultValue: SecurityPlaybookConditionMatch.All,
+      required: false,
+      hideOptionalLabel: true,
+      collapsibleSection: howItRuns,
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return waitsOnSeveralResults(values as JSONObject);
       },
     },
     {
@@ -927,6 +1164,10 @@ export function getStepSettingsFields(
       stepId: "settings",
       required: false,
       collapsibleSection: howItRuns,
+      // A step that stops the run never fails.
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return !isAction(values, SecurityPlaybookActionType.StopRun);
+      },
     },
   ];
 }
@@ -984,7 +1225,8 @@ const SecurityPlaybookStepDialog: FunctionComponent<ComponentProps> = (
           : {
               requiresApproval: false,
               continueOnFailure: false,
-              [RUN_IF_KEY]: RUN_ALWAYS,
+              [RUN_IF_KEY]: [],
+              [RUN_IF_MATCH_KEY]: SecurityPlaybookConditionMatch.All,
             },
         onChange: (
           values: FormValues<JSONObject>,

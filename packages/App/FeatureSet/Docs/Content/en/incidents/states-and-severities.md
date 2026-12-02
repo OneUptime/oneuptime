@@ -65,7 +65,7 @@ Three states are created with the project, in this order. The seeding is idempot
 
 | Flag                  | Purpose                                                                                                                                                                                              |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isCreatedState`      | The state an incident gets when nobody picked one. If no state in the project carries this flag, creating an incident fails with an error telling you to add a created incident state from settings. |
+| `isCreatedState`      | The state an incident gets when nobody picked one — unless the project starts incidents declared by hand acknowledged and one declared by hand pages no on-call policy: see [Incidents declared by hand](#incidents-declared-by-hand). If no state in the project carries this flag, creating an incident fails with an error telling you to add a created incident state from settings. |
 | `isAcknowledgedState` | Marks the project's acknowledged state: the one **Acknowledge** moves an incident to and the acknowledged stat tile is named after. An incident in it, in any state after it, or resolved, is acknowledged — **Acknowledge** is no longer offered for it, on-call stops paging for it, and its SLA is marked responded. |
 | `isResolvedState`     | Marks the project's resolved state: the one **Resolve** moves an incident to and the resolved stat tile shows. An incident in it, or in any state after it, is resolved — it leaves **Active Incidents** and a status page's active section, and its SLA is marked resolved. |
 
@@ -75,6 +75,28 @@ Only one state per project is expected to hold each flag — the lookups fetch t
 - **They cannot be deleted.** Their **Delete** stays in the row's menu, locked, with the reason. A bulk delete skips them and lists them as not deleted. The API refuses to delete a project's last created, acknowledged or resolved state too.
 
 Because the UI reads state names dynamically, renaming a state changes what you see everywhere — the stat tiles (**Acknowledged in** and **Resolved in** with the seeded names), the **Mark Incident as …** confirmation of a custom state, and the pill on the incidents list all follow the name you gave the row.
+
+## Incidents declared by hand
+
+Every new incident starts in your created state and waits there to be acknowledged. When you declare one yourself, you are usually the one responding: you become its Incident Commander as you declare it, and acknowledging it is one more click. A project can start those incidents acknowledged instead.
+
+:::steps
+1. Open **Incidents → Settings → Incident State** (`/dashboard/{projectId}/incidents/settings/state`).
+2. Under the list of states, turn on **Start incidents declared by hand acknowledged**. It saves as soon as you flip it.
+:::
+
+It is off in every project until you turn it on, so an upgrade never changes who is paged. Only Project Owners and Project Admins can change it; for everyone else the switch is locked and says which permission it needs.
+
+While it is on, an incident declared by hand — with **Declare Incident**, wherever you open it, or with the incident form in Slack or Microsoft Teams — starts in your acknowledged state when both of these hold:
+
+- **No state is picked for it**, by you or by the template it is declared from. A state picked wins, as always.
+- **It pages no on-call policy**, picked by you or by its template. Pick a policy and the incident starts in your created state, as before, so the policy pages its people.
+
+Starting acknowledged, it pages no one: as for any incident [declared already acknowledged](/docs/incidents/declaring-incidents#declared-already-acknowledged-or-resolved), no on-call policy runs, not even one an on-call rule adds. Its SLA starts already responded to, and its time to acknowledge is zero, which your MTTA counts in.
+
+**Declare Incident** says so before you declare: under **Initial State**, under **On-Call Policy** while none is picked, and on the summary, which then always lists **Initial State**. It never fills **Initial State** in for you: a state picked there wins, so the on-call policies you pick on the last step would page no one. Slack and Microsoft Teams say so under their on-call policies, and in the message that confirms the incident.
+
+Incidents nobody declares by hand — opened by monitors or alert incident rules, through the API, Terraform, workflows or forms, from a security case, or by OneUptime AI — start in your created state, as before. Over the API, the switch is the project's `startIncidentsDeclaredByHandAcknowledged`.
 
 ## Adding your own states
 
@@ -115,7 +137,7 @@ You cannot set the three flags from this form — they belong to the seeded rows
 
 ## Order is a real constraint, not a display preference
 
-The order is enforced when a state change is written, not just when the list is drawn. One rule holds every state change of an incident, an alert, an incident or alert episode and a scheduled maintenance event, whoever makes it — the dashboard, Slack, Microsoft Teams, the API, Terraform, a workflow or OneUptime itself — and whether it is sent as a row of the record's state timeline or as an update of its current state:
+The order is enforced when a state change is written, not just when the list is drawn. One rule holds every state change of an incident, an alert, an incident or alert episode and a maintenance event, whoever makes it — the dashboard, Slack, Microsoft Teams, the API, Terraform, a workflow or OneUptime itself — and whether it is sent as a row of the record's state timeline or as an update of its current state:
 
 - **Backwards transitions are rejected.** Moving an incident to a state that sits earlier in the order than its current state fails with an error naming both states: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." An episode is held to it exactly as the incidents it groups are, in its own name ("Episode cannot transition to …"), so a resolved episode is not moved back to an earlier state — nor, through it, are its incidents. An update that would move a record back is refused before anything is saved.
 - **Re-selecting the current state is rejected.** Setting an incident to the state it is already in fails with "Incident state cannot be same as previous state."
@@ -130,7 +152,7 @@ One move goes back up the list: a grouping rule's reopen. A rule set to reopen r
 
 To put right a state set by mistake, delete its row on the record's state timeline page (see [The state timeline](#the-state-timeline)). The record goes back to the state of its latest remaining row; an episode whose resolving row you delete is open again, and its resolved time is cleared.
 
-Through the API and Terraform the order is the `order` column: lower numbers come first. A state created without one goes just above the resolved state; one created or updated with a number takes that place, and the states in the way step down. Numbers nobody else holds are kept as written, so a Terraform-managed state reads back the number it was given.
+Through the API and Terraform the order is the `order` column: lower numbers come first. A state created without one goes just above the resolved state. A number you write is kept as written and moves no other state, so a Terraform-managed state reads back the number it was given; of two states at one number, the older is shown first. The built-in states still keep their order: a write that would put two of them at one number, or out of order, is refused.
 
 ## The seeded severities
 
@@ -164,7 +186,7 @@ Where severity does more than describe: on **Incidents → Rules → On-Call Rul
 Archive a state or severity that your team should stop using, instead of deleting it. Archiving changes no incident. Deleting a state takes its rows out of every incident's history, and a severity can't be deleted while incidents have it.
 
 - **Archive** is in the row's **⋯** menu. It asks first, and lists the rules, templates, measurements, monitor criteria and workflows set up to use the value: they keep using it until you change them.
-- **People's own on-call rules stay.** For a severity, the dialog also says how many people have on-call rules for it. Those rules stay as they are, so incidents with it still page those people. On each person's **On-Call Rules** page the archived severity comes last, marked **Archived**: its rules can be changed or removed, but no new one added.
+- **People's own rules stay.** For a severity, the dialog also says how many people have rules for it in How to Reach Me. Those rules stay as they are, so incidents with it still page those people. On each person's **How to Reach Me** page the archived severity comes last, marked **Archived**: its rules can be changed or removed, but no new one added.
 - **Nobody can pick it again.** The declare form, **Change State**, the incident's header, Slack, Microsoft Teams, rules, templates and monitor criteria leave it out. The API, Terraform and MCP refuse it, naming the value and where to unarchive it.
 - **Incidents keep it.** An incident that has it keeps it through every later edit, its state timeline still shows it, and you can still filter by it.
 - **Archived values are listed apart**, in the folded **Archived Incident States** or **Archived Incident Severities** section under the table, with who archived each and when. **Unarchive** puts one back as it was.
@@ -178,9 +200,9 @@ There are five ways an incident changes state:
 
 | Way                 | Where                                                                                       | What it asks                                                                                                                                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Header buttons**  | The incident's header: **Acknowledge** and **Resolve**, and **Change state to** in its **⋯** menu | A short confirmation — **Acknowledge Incident** or **Resolve Incident** — with **Notify Status Page Subscribers** and, folded under **Add a public note**, the optional **Public Note** and its **Select Note Template** picker (when the project has note templates). |
+| **Header buttons**  | The incident's header: **Acknowledge** and **Resolve**, and **Change state to** in its **⋯** menu | A short confirmation — **Acknowledge Incident** or **Resolve Incident** — with **Notify Status Page Subscribers** and, folded under **Add a public note**, the optional **Public Note** and its **Select Note Template** picker (when the project has note templates). A resolve also folds an optional root cause under **Add the root cause**. |
 | **State timeline**  | **State Timeline** in the incident side menu                                                | A row added by hand, with **Incident Status**, **Starts At** and **Notify Status Page Subscribers**.                                                                                                        |
-| **List row** | The **⋯** menu on an incident's row in the incidents list: **Acknowledge**, **Resolve** and **Change State** | The header's confirmation, naming the incident. An incident another change moved on meanwhile is left alone, and the dialog says why. |
+| **List row** | The **⋯** menu on an incident's row in the incidents list: **Acknowledge**, **Resolve** and **Change State** | The header's confirmation, naming the incident. An incident another change moved on meanwhile is left alone, and the dialog says why. It does not ask for the root cause. |
 | **Bulk change**     | **Acknowledge**, **Resolve** or **Change State** on a selection in the incidents list                                       | One page with the state, **Notify Status Page Subscribers** and the same folded **Add a public note**.                                                                                                      |
 | **Automatically**   | A monitor criterion, or your own code                                                       | A criterion with **Auto Resolve Incident** enabled resolves its incident when the criterion is no longer met. The API changes the state by creating a row at `/api/incident-state-timeline`.               |
 
@@ -204,10 +226,16 @@ Alerts and episodes follow the same rule, with your alert states.
 
 An incident is resolved when it moves from a state above your resolved state into the resolved state, or into any state after it — whichever of the five ways above moves it. Each resolve:
 
-- **Gives back the monitors the incident holds.** An incident declared open holds its monitors: it put them in its **Change Monitor Status to** status, when it names one, and, declared by hand, paused their monitoring. An edit while it is open — adding monitors, or changing that status — makes it hold them too. Resolving resumes their monitoring and returns them to operational, unless another open incident is still on them, and from then on the incident holds nothing. So an incident declared already resolved gives nothing back, and neither does a second resolve after a reopen: a status its monitors got in between — from their probes, from maintenance or set by hand — stays.
+- **Gives back the monitors the incident holds.** An incident declared open holds its monitors: it put them in its **Change Monitor Status to** status, when it names one, and, declared by hand with **Pause Monitoring** ticked, paused their monitoring, except on monitors set to keep monitoring during incidents. An edit while it is open — adding monitors, or changing that status — makes it hold them too. Resolving resumes their monitoring and returns them to operational, unless another open incident is still on them, and from then on the incident holds nothing. A monitor another open incident declared by hand still pauses stays paused; one reopened since its resolve holds nothing, so it keeps nothing paused. So an incident declared already resolved gives nothing back, and neither does a second resolve after a reopen: a status its monitors got in between — from their probes, from maintenance or set by hand — stays. See [Monitoring while an incident is open](/docs/incidents/declaring-incidents#monitoring-while-an-incident-is-open).
 - **Marks the SLA resolved** and, when OneUptime AI postmortem drafts are on, drafts a postmortem.
 
 Moving on from **Resolved** to a state after it — **Closed**, say — is not a second resolve: none of this runs again, and no new SLA starts. An incident declared before OneUptime started recording this gives its monitors back on its next resolve, as before.
+
+## Writing the root cause as you resolve
+
+When the incident's header resolves it, with **Resolve** or with **Change state to** a resolved state, the confirmation folds an optional **Root Cause** under **Add the root cause**: why it happened. What you write there becomes the incident's root cause, as if you had written it on its **Root Cause** page, and OneUptime AI's investigation of the incident is graded against it (see [How well OneUptime AI is doing](/docs/ai/ai-sre#how-well-oneuptime-ai-is-doing)). Leave it empty and the incident resolves as before, keeping the root cause it has.
+
+Writing it needs permission to edit the incident, apart from the permission to change its state: someone without it is not offered **Add the root cause**, and a state change they send with a root cause is refused whole, so the incident keeps its state. Through the API, send it with the row you create at `/api/incident-state-timeline`, as `writtenRootCause` in `miscDataProps`.
 
 ## The state timeline
 
@@ -222,7 +250,7 @@ Each change has two actions:
 - **View Cause** — opens a **Root Cause** modal rendering the markdown recorded with that state change.
 - **View Logs** — opens a modal explaining why the status changed, with an **Incident State Log** viewer.
 
-**Timeline** and **Table**, in the card's header, switch between the timeline and the table the page used to be: a row per change with **Starts At**, **Ends At** and **Duration**, filters, saved views and bulk actions. Your choice is kept in your browser, for every status timeline. Alerts, episodes and scheduled maintenance events draw their state timelines the same way. A monitor's and a network site's **Status Timeline** open on the past month instead, picked as any other time range is, with the period before and after it a click away.
+**Timeline** and **Table**, in the card's header, switch between the timeline and the table the page used to be: a row per change with **Starts At**, **Ends At** and **Duration**, filters, saved views and bulk actions. Your choice is kept in your browser, for every status timeline. Alerts, episodes and maintenance events draw their state timelines the same way. A monitor's and a network site's **Status Timeline** open on the past month instead, picked as any other time range is, with the period before and after it a click away.
 
 In the dashboard, timeline rows can be added and deleted, but not edited; an incident always keeps at least one row. Through the API, a row's `startsAt` can be corrected, and every measurement worked out from the timeline follows it.
 
@@ -284,7 +312,7 @@ Four separate things decide whether an incident is on a public page at all, and 
 - **The page is in the incident's reach.** The page lists one of the incident's monitors and, if the incident is limited to some status pages, is one of them. A page with **Only Show Incidents Scoped to This Page** on shows only the incidents limited to it. See [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience).
 - **The current state sits above the resolved state.** This is what removes an incident from the active section: the status page query fetches incidents whose current state is above your resolved state, so the resolved state and any state after it take the incident off. You do not archive or close anything — you resolve it, and it moves into history.
 
-**Private incidents never appear.** Turning on **Private Incident** hides the incident from every status page, regardless of the toggles above, and restricts it to its owners plus project admins and owners. Nothing about it reaches a status page subscriber either: not its creation, its state changes, its public notes or its postmortem. The images in its description, postmortem, custom fields and public notes are not viewable by everyone while it is private. It takes no public notes either: see [Private incidents take private notes only](/docs/incidents/notes-owners-and-feed#private-incidents-take-private-notes-only).
+**Private incidents never appear.** Turning on **Private Incident** hides the incident from every status page, regardless of the toggles above, and restricts it to its owners plus Project Admins and Project Owners. Nothing about it reaches a status page subscriber either: not its creation, its state changes, its public notes or its postmortem. The images in its description, postmortem, custom fields and public notes are not viewable by everyone while it is private. It takes no public notes either: see [Private incidents take private notes only](/docs/incidents/notes-owners-and-feed#private-incidents-take-private-notes-only).
 
 The two switches are kept in step, so the incident's **Settings** page always shows what status pages do:
 
@@ -296,7 +324,7 @@ This holds however the incident is written: the dashboard, the API, Terraform, a
 **Episodes follow the same rule.** A private incident episode is hidden from every status page, whatever its **Visible on Status Page** switch says, and its subscribers hear nothing about it. On the episode's **Settings** page the switch says so, and stays off while the episode is private. A private incident never brings its episode onto a status page: an episode reaches a page only through incidents that are not private.
 
 :::details Upgrading from a version without these rules
-Incidents and episodes stored private with **Visible on Status Page** still on, from before these rules, have it switched off when you upgrade. Nothing is sent to anyone. The images such an incident or episode had made viewable by everyone are made private again, unless something your status pages show still has them in it. So are the images in public notes of incidents, episodes and scheduled maintenance events your status pages do not show, which stayed viewable by everyone before.
+Incidents and episodes stored private with **Visible on Status Page** still on, from before these rules, have it switched off when you upgrade. Nothing is sent to anyone. The images such an incident or episode had made viewable by everyone are made private again, unless something your status pages show still has them in it. So are the images in public notes of incidents, episodes and maintenance events your status pages do not show, which stayed viewable by everyone before.
 :::
 
 How much resolved history the page keeps is a status page setting, not an incident one. See [Status Page Resources & Groups](/docs/status-pages/resources-and-groups) for how monitors on the page decide which incidents show up at all.

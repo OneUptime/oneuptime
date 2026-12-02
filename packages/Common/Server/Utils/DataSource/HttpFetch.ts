@@ -6,8 +6,12 @@ import {
   DATA_SOURCE_MAX_RESPONSE_SIZE_IN_BYTES,
   DATA_SOURCE_QUERY_TIMEOUT_IN_MS,
 } from "../../../Types/DataSource/DataSourceLimits";
+import { withRequestErrorCause } from "../../../Utils/RequestErrorCode";
 import OutboundUserAgent from "../OutboundUserAgent";
-import DataSourceEgressGuard, { EgressGuardOptions } from "./EgressGuard";
+import DataSourceEgressGuard, {
+  EgressGuardOptions,
+  TargetTlsOptions,
+} from "./EgressGuard";
 import { DataSourceConnectionSettings } from "./Types";
 
 /*
@@ -19,6 +23,10 @@ import { DataSourceConnectionSettings } from "./Types";
  *    validated addresses into the socket lookup — the address that was
  *    checked is the address that gets dialed, closing the DNS-rebind
  *    window while TLS still verifies against the original hostname;
+ *  - goes through the outbound proxy the operator configured (HTTPS_PROXY,
+ *    HTTP_PROXY, ALL_PROXY), as every other request of the server does,
+ *    whether it is named by address or by host name; a host in NO_PROXY is
+ *    dialled directly, at the address that was checked;
  *  - refuses redirects (maxRedirects: 0) — a 3xx from the target could
  *    otherwise bounce the request to an unvalidated host;
  *  - caps response size and wall-clock time;
@@ -55,6 +63,13 @@ export interface DataSourceHttpRequest {
   // Test seam — forwarded to the egress guard.
   egressOptions?: EgressGuardOptions | undefined;
   /*
+   * How the target's certificate is checked, for this request alone: a
+   * self-managed search cluster's own CA, or none for one whose
+   * certificate no authority signed (Data Security, #11140). Unset, it is
+   * checked as every request's is.
+   */
+  tls?: TargetTlsOptions | undefined;
+  /*
    * Answer every status as a response instead of throwing for anything
    * outside 2xx: for a client that reads the status and headers itself - a
    * 429's Retry-After, a redirect's Location (still never followed here: a
@@ -84,6 +99,23 @@ export interface DataSourceHttpResponse {
    * Optional so hand-built responses (test fixtures) stay minimal.
    */
   headers?: Dictionary<string> | undefined;
+}
+
+/*
+ * What the transport throws for an answer outside 2xx: its status and the
+ * start of its body, where Prometheus or Elasticsearch put the real reason
+ * ("parse error at char 5"). Other code reads the status back from these
+ * words (LlmProviderError, the security connectors' clients), so a caller
+ * that asks for every status and judges it itself (AwsApi) throws the very
+ * same error.
+ */
+export function getDataSourceHttpStatusError(
+  statusCode: number,
+  body: string,
+): BadDataException {
+  return new BadDataException(
+    `Data source responded with HTTP ${statusCode}: ${body.substring(0, 500)}`,
+  );
 }
 
 export default class DataSourceHttpFetch {
@@ -127,6 +159,7 @@ export default class DataSourceHttpFetch {
       await DataSourceEgressGuard.assertUrlAllowedAndPin(
         request.url,
         request.egressOptions,
+        request.tls ? { tls: request.tls } : undefined,
       );
 
     const headers: Dictionary<string> = OutboundUserAgent.withDefault(
@@ -160,6 +193,12 @@ export default class DataSourceHttpFetch {
     }
 
     const axiosOptions: AxiosRequestConfig = {
+      /*
+       * The pinned agents are what make the checked address the dialled
+       * one, and only Node's http adapter uses agents: named, so the pin
+       * never rests on axios picking it from the environment.
+       */
+      adapter: "http",
       method: request.method,
       url: url.toString(),
       headers: headers,
@@ -195,6 +234,8 @@ export default class DataSourceHttpFetch {
       },
       httpAgent: httpAgent,
       httpsAgent: httpsAgent,
+      // The agents go through the outbound proxy themselves.
+      proxy: false,
     };
 
     try {
@@ -244,15 +285,22 @@ export default class DataSourceHttpFetch {
             : Buffer.isBuffer(error.response.data)
               ? error.response.data.toString("utf8")
               : JSON.stringify(error.response.data ?? "");
-        throw new BadDataException(
-          `Data source responded with HTTP ${error.response.status}: ${responseBody.substring(0, 500)}`,
-        );
+        throw getDataSourceHttpStatusError(error.response.status, responseBody);
       }
 
-      throw new BadDataException(
-        `Could not reach data source: ${API.getFriendlyErrorMessage(
-          error as Error,
-        )}`,
+      /*
+       * The error the request failed with stays its cause, so a caller that
+       * words a refused certificate reads its TLS code (getRequestErrorCode)
+       * rather than this sentence: CrowdSec's Local API client says which
+       * certificate failed (#11517).
+       */
+      throw withRequestErrorCause(
+        new BadDataException(
+          `Could not reach data source: ${API.getFriendlyErrorMessage(
+            error as Error,
+          )}`,
+        ),
+        error,
       );
     } finally {
       httpAgent.destroy();

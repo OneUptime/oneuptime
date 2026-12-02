@@ -25,6 +25,10 @@ import {
 } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import {
+  ON_CALL_PAGE_CHANNELS,
+  OnCallPageChannelInfo,
+} from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import {
   isOnCallPolicyRunEndedWhileWaiting,
   isOnCallPolicyRunWaitingForWorkingHours,
 } from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
@@ -39,6 +43,7 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
 } from "../../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
+import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import DatabaseConfig from "../../../DatabaseConfig";
 import AlertEpisodeService from "../../../Services/AlertEpisodeService";
 import AlertService from "../../../Services/AlertService";
@@ -63,8 +68,20 @@ import { WorkspaceSendMessageResponse } from "../WorkspaceBase";
 import WorkspaceMessageTime from "../WorkspaceMessageTime";
 import { readAwayUntil } from "../../../../Types/OnCallDutyPolicy/AwayTimelineMessage";
 import { ALREADY_PAGED_TIMELINE_MESSAGE } from "../../../../Types/OnCallDutyPolicy/AlreadyPagedTimelineMessage";
+import {
+  OnCallPageCoverName,
+  readOnCallPageMergedLine,
+} from "../../../../Types/OnCallDutyPolicy/OnCallPageMerge";
 import { isOnCallDirectPage } from "../../../../Types/OnCallDutyPolicy/OnCallDirectPage";
+import {
+  getOnCallLevelAfter,
+  getOnCallRunCurrentLevel,
+  getOnCallRunNextLevel,
+  hasOnCallRunStartedALevel,
+} from "../../../../Types/OnCallDutyPolicy/OnCallRunLevel";
 import { isOnCallPersonPage } from "../../../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import { isOnCallPolicyStartedByHand } from "../../../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import { isOnCallObserverPage } from "../../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { isOnCallPageAgainRun } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { isOnCallEmptyLevelMovedOnAtOnce } from "../../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
 import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
@@ -90,23 +107,22 @@ const TRAILING_FULL_STOP: RegExp = /\.\s*$/;
  */
 const YOU_HAVE_PREFIX: RegExp = /^you have\s+/i;
 
-// How each notification method reads in a list, in the order it is listed.
+/*
+ * How each notification method reads in a list, in the order it is listed:
+ * the channels' short names, which the record's feed names in full
+ * (OnCallPageChannel) - "by call and push" here, "via phone call and push
+ * notification" there.
+ */
 const METHOD_LABELS: Array<{
   field: keyof UserOnCallLogTimeline;
   label: string;
-}> = [
-  { field: "userCallId", label: "call" },
-  { field: "userSmsId", label: "SMS" },
-  { field: "userWhatsAppId", label: "WhatsApp" },
-  { field: "userTelegramId", label: "Telegram" },
-  { field: "userPushId", label: "push" },
-  { field: "userEmailId", label: "email" },
-  { field: "userSlackId", label: "Slack" },
-  { field: "userMicrosoftTeamsId", label: "Microsoft Teams" },
-  { field: "userMattermostId", label: "Mattermost" },
-  { field: "userWebhookId", label: "webhook" },
-  { field: "customNotificationChannelId", label: "custom channel" },
-];
+}> = ON_CALL_PAGE_CHANNELS.map(
+  (
+    info: OnCallPageChannelInfo,
+  ): { field: keyof UserOnCallLogTimeline; label: string } => {
+    return { field: info.field, label: info.shortName };
+  },
+);
 
 /*
  * What one escalation rule's steps came to (buildRun). "nobody next" is a
@@ -360,6 +376,8 @@ export default class OnCallPolicyRunMessage {
               }),
               ...(endedAs ? { endedAs: endedAs } : {}),
             },
+            // Only where a rule posts Paging (NotificationRuleUpdates).
+            updateKinds: [NotificationRuleUpdateKind.Paging],
           })),
         );
       } else {
@@ -420,6 +438,8 @@ export default class OnCallPolicyRunMessage {
             notificationText: alarm.text,
             workspaceNotification: {
               sendWorkspaceNotification: true,
+              // Where the run's message goes: where a rule posts Paging.
+              updateKinds: [NotificationRuleUpdateKind.Paging],
             },
           },
         );
@@ -770,6 +790,13 @@ export default class OnCallPolicyRunMessage {
           },
           // What the person who paged wrote (OnCallPersonPage).
           pageMessage: true,
+          // An observer's page (OnCallObserverPage).
+          isObserverPage: true,
+          /*
+           * A test page is no policy started by hand
+           * (OnCallPolicyStartedByHand), though a person sent it.
+           */
+          userNotificationEventType: true,
         },
         props: {
           isRoot: true,
@@ -848,6 +875,9 @@ export default class OnCallPolicyRunMessage {
             email: true,
           },
           onCallDutyPolicyEscalationRuleId: true,
+          // The level a line is about, as it was: names a deleted one (#9036).
+          escalationRuleOrder: true,
+          escalationRuleName: true,
           onCallDutyScheduleId: true,
           onCallDutySchedule: {
             name: true,
@@ -958,7 +988,8 @@ export default class OnCallPolicyRunMessage {
      */
     const hasStarted: boolean =
       run.outcome !== OnCallPolicyRunOutcome.Paging ||
-      Boolean(executionLog.lastExecutedEscalationRuleId) ||
+      // A level started - one deleted since included (OnCallRunLevel, #9036).
+      hasOnCallRunStartedALevel(executionLog) ||
       (isDirectPage &&
         executionLog.status === OnCallDutyPolicyStatus.Executing);
 
@@ -1013,6 +1044,31 @@ export default class OnCallPolicyRunMessage {
   }
 
   /*
+   * The name of a level deleted while the run was on it (issue #9036), as
+   * its lines recorded it when they were written: the newest line at its
+   * place whose rule is gone. None when no line recorded one.
+   */
+  public static getDeletedLevelName(data: {
+    timeline: Array<OnCallDutyPolicyExecutionLogTimeline>;
+    order: number;
+  }): string | undefined {
+    for (let index: number = data.timeline.length - 1; index >= 0; index--) {
+      const line: OnCallDutyPolicyExecutionLogTimeline = data.timeline[index]!;
+      const name: string = (line.escalationRuleName || "").trim();
+
+      if (
+        !line.onCallDutyPolicyEscalationRuleId &&
+        line.escalationRuleOrder === data.order &&
+        name
+      ) {
+        return name;
+      }
+    }
+
+    return undefined;
+  }
+
+  /*
    * The run's message, from what its execution log and its timeline say -
    * everything but how it ended (getOutcome), which may need the record.
    */
@@ -1056,24 +1112,39 @@ export default class OnCallPolicyRunMessage {
       });
     };
 
+    /*
+     * The level the run is on, among the policy's levels now
+     * (OnCallRunLevel). One deleted while the run paged (issue #9036) is no
+     * level of the policy now: the run waits out its wait, then pages the
+     * first level after its place. The message says so - the deleted level
+     * by the number it recorded and the name its lines recorded - and never
+     * names a level at or after its place as the one paging.
+     */
     const currentRuleModel: OnCallDutyPolicyEscalationRule | undefined =
-      ruleById(executionLog.lastExecutedEscalationRuleId) ||
-      data.rules.find((rule: OnCallDutyPolicyEscalationRule) => {
-        return (
-          executionLog.lastExecutedEscalationRuleOrder !== undefined &&
-          executionLog.lastExecutedEscalationRuleOrder !== null &&
-          rule.order === executionLog.lastExecutedEscalationRuleOrder
-        );
-      });
+      getOnCallRunCurrentLevel({ run: executionLog, levels: data.rules }) ||
+      undefined;
 
-    const currentRule: OnCallPolicyRunRule | undefined =
-      toRule(currentRuleModel);
+    const recordedOrder: number | null | undefined =
+      executionLog.lastExecutedEscalationRuleOrder;
+
+    const currentRule: OnCallPolicyRunRule | undefined = currentRuleModel
+      ? toRule(currentRuleModel)
+      : hasOnCallRunStartedALevel(executionLog) &&
+          typeof recordedOrder === "number"
+        ? {
+            order: recordedOrder,
+            name: this.getDeletedLevelName({
+              timeline: data.timeline,
+              order: recordedOrder,
+            }),
+            isDeleted: true,
+          }
+        : undefined;
 
     const nextRule: OnCallPolicyRunRule | undefined = currentRule
       ? toRule(
-          data.rules.find((rule: OnCallDutyPolicyEscalationRule) => {
-            return (rule.order || 0) > currentRule.order;
-          }),
+          getOnCallRunNextLevel({ run: executionLog, levels: data.rules }) ||
+            undefined,
         )
       : undefined;
 
@@ -1301,6 +1372,35 @@ export default class OnCallPolicyRunMessage {
           status === OnCallDutyExecutionLogTimelineStatus.PassedOn
         ) {
           person.timesPaged++;
+        } else if (
+          status === OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
+        ) {
+          /*
+           * Another run's page of them stands for this run's
+           * (OnCallPageMerge): the line says which policy - or who, or
+           * which workflow, paged them directly (#8859) - once each. A
+           * line that cannot be read is null: another page, of whichever
+           * kind.
+           */
+          const by: OnCallPageCoverName | null = readOnCallPageMergedLine(
+            step.statusMessage,
+          );
+          const alreadyPagedBy: Array<OnCallPageCoverName | null> =
+            person.alreadyPagedBy || [];
+
+          if (
+            !alreadyPagedBy.some(
+              (known: OnCallPageCoverName | null): boolean => {
+                return known && by
+                  ? known.kind === by.kind && known.name === by.name
+                  : known === by;
+              },
+            )
+          ) {
+            alreadyPagedBy.push(by);
+          }
+
+          person.alreadyPagedBy = alreadyPagedBy;
         } else {
           // Started or Executing: the page is still going out.
           person.isBeingPaged = true;
@@ -1545,7 +1645,9 @@ export default class OnCallPolicyRunMessage {
 
     /*
      * The level the run moved on to at once from a rule that reached
-     * nobody: the one after it, when there is one. Said only where the
+     * nobody: the one after it, when there is one - the first after it in
+     * the policy's order, whatever its number (OnCallRunLevel): a policy's
+     * levels can leave gaps, and two can share a place. Said only where the
      * rule's own line says the run did not wait (OnCallEmptyLevel) - a rule
      * of a run from before that was waited out.
      */
@@ -1561,14 +1663,8 @@ export default class OnCallPolicyRunMessage {
         return undefined;
       }
 
-      const order: number = rule.order;
-
       return toRule(
-        data.rules.find(
-          (candidate: OnCallDutyPolicyEscalationRule): boolean => {
-            return candidate.order === order + 1;
-          },
-        ),
+        getOnCallLevelAfter({ level: rule, levels: data.rules }) || undefined,
       );
     };
 
@@ -1598,13 +1694,17 @@ export default class OnCallPolicyRunMessage {
       }
     }
 
-    // How each person's pages reached them.
+    /*
+     * How each person's pages reached them. A call that rang and was not
+     * picked up reached them too: "paged once · by call".
+     */
     for (const delivery of data.deliveries) {
       if (
         !delivery.userId ||
         (delivery.status !== UserNotificationStatus.Sent &&
           delivery.status !== UserNotificationStatus.Acknowledged &&
-          delivery.status !== UserNotificationStatus.PassedOn)
+          delivery.status !== UserNotificationStatus.PassedOn &&
+          delivery.status !== UserNotificationStatus.NotAnswered)
       ) {
         continue;
       }
@@ -1664,9 +1764,10 @@ export default class OnCallPolicyRunMessage {
       currentRuleModel &&
       typeof currentRuleModel.order === "number" &&
       stepsByRuleId.get(currentRuleModel.id?.toString() || "")?.movedOnAtOnce
-        ? data.rules.find((rule: OnCallDutyPolicyEscalationRule): boolean => {
-            return rule.order === currentRuleModel.order! + 1;
-          })
+        ? getOnCallRunNextLevel({
+            run: executionLog,
+            levels: data.rules,
+          }) || undefined
         : undefined;
 
     const shownRule: OnCallPolicyRunRule | undefined = levelMovingOnTo
@@ -1744,6 +1845,7 @@ export default class OnCallPolicyRunMessage {
       ...waiting,
       ...(startedEarlyReason ? { startedEarlyReason: startedEarlyReason } : {}),
       ...(pageMessage ? { pageMessage: pageMessage } : {}),
+      ...(isOnCallObserverPage(executionLog) ? { isObserverPage: true } : {}),
       ...(isOnCallPageAgainRun(executionLog)
         ? { pageAgainNumber: Number(executionLog.pageAgainNumber) }
         : {}),
@@ -1833,15 +1935,25 @@ export default class OnCallPolicyRunMessage {
         ) {
           /*
            * A page a person asked for goes on whether or not somebody else
-           * acknowledges the record (OnCallPersonPage). Ending with nobody
-           * answering while somebody is on the record, it went unanswered:
-           * nobody needs to take the record. Read once, as it ends: the
-           * ending is kept as it was first told (keepEnding).
+           * acknowledges the record (OnCallPersonPage), and so does a policy
+           * a person started by hand (OnCallPolicyStartedByHand). Ending
+           * with nobody answering while somebody is on the record, it went
+           * unanswered: nobody needs to take the record. Read once, as it
+           * ends: the ending is kept as it was first told (keepEnding).
            */
           if (
-            isOnCallPersonPage(executionLog) &&
+            (isOnCallPersonPage(executionLog) ||
+              isOnCallPolicyStartedByHand(executionLog)) &&
             (await data.record.isAcknowledged())
           ) {
+            return { outcome: OnCallPolicyRunOutcome.NobodyAnswered };
+          }
+
+          /*
+           * An observer's page (OnCallObserverPage) is not the record's
+           * response: nobody answering it leaves nobody needing to take it.
+           */
+          if (isOnCallObserverPage(executionLog)) {
             return { outcome: OnCallPolicyRunOutcome.NobodyAnswered };
           }
 

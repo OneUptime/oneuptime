@@ -58,11 +58,11 @@ import {
 import { EventStateTimelineDate } from "../../Utils/EventDuration";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
-  translatableTerm,
-  TranslatableTerm,
+  TemplateValue,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   episodeId: ObjectID;
@@ -416,9 +416,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
 
   /*
    * The modal looks its title, description and button text up; the ones
-   * that name the chosen state are filled in here, in the reader's language.
+   * that name the chosen state are filled in here, in the reader's language,
+   * the state's name read by its list (Common/Utils/DefaultRecordNames).
    */
-  const selectedStateName: TranslatableTerm = translatableTerm(
+  const selectedStateName: TemplateValue = recordNameInSentence(
+    StateListType.IncidentState,
     selectedIncidentState?.name || "",
   );
 
@@ -466,13 +468,13 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
    * of theirs, so the confirm says so.
    */
   if (isAcknowledgeTarget) {
-    modalTitle = translationKey("Acknowledge Episode");
+    modalTitle = translator.translateText("Acknowledge Episode") as string;
     modalSubmitButtonText = translationKey("Acknowledge");
     modalDescription = translationKey(
       "This records an acknowledgement on the episode timeline and also updates all incidents in this episode. Any on-call escalation for the episode and its incidents stops.",
     );
   } else if (isResolveTarget) {
-    modalTitle = translationKey("Resolve Episode");
+    modalTitle = translator.translateText("Resolve Episode") as string;
     modalSubmitButtonText = translationKey("Resolve");
     modalDescription = translationKey(
       "This marks the episode as resolved on the episode timeline and also updates all incidents in this episode.",
@@ -571,6 +573,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           modelType={IncidentEpisodeStateTimeline}
           name={"create-episode-state-timeline"}
           title={modalTitle}
+          isTitleTranslated={true}
           description={modalDescription}
           onClose={() => {
             setShowModal(false);

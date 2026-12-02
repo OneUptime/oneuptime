@@ -1,6 +1,6 @@
 # Conectar una base de datos
 
-Observabilidad de datos lee cada base de datos con un usuario que solo lee su catálogo: qué tablas y vistas contiene, sus columnas, filas y tamaño, y cuándo cambiaron. Esta página indica lo mínimo que necesita cada motor, y cómo mantener la cadena de conexión dentro de tu red con una sonda.
+Observabilidad de datos lee cada base de datos con un usuario que solo lee su catálogo: qué tablas y vistas contiene, sus columnas, filas y tamaño, y cuándo cambiaron. Esta página indica lo mínimo que necesita cada motor, cómo mantener la cadena de conexión dentro de tu red con una sonda o con el Database Agent que ya ejecutas, y cómo cambiar, quitar o eliminar una base de datos más adelante.
 
 ## Antes de empezar
 
@@ -13,12 +13,21 @@ En **Observabilidad de datos > Bases de datos**, elige **Conectar una base de da
 
 - **OneUptime se conecta**: pega una cadena de conexión. Se guarda cifrada, solo la usan los workers de OneUptime y no se vuelve a mostrar nunca.
 - **Una sonda de mi red se conecta**: elige una de tus sondas e indica la variable de entorno de la sonda que contiene la cadena de conexión, como `ORDERS_DB_URL`. La cadena de conexión nunca sale de tu red. Consulta [Sondas personalizadas](/docs/probe/custom-probe).
+- **Mi agente de bases de datos se conecta**: elige el servidor de bases de datos junto al que ya se ejecuta su [Database Agent](/docs/telemetry/databases) e indica la base de datos que se leerá en él. El agente la lee con usuarios de su propio entorno, así que no se guarda ningún usuario en OneUptime. Consulta [A través de un Database Agent](#a-través-de-un-database-agent).
 
 Una base de datos ya conectada para Seguridad de datos también se vigila, sin nada que conectar, igual que cada conjunto de datos de BigQuery que encontró tu [conexión a la nube](/docs/telemetry/cloud-accounts).
 
 ## Bases de datos que podrías conectar
 
 **Bases de datos que podrías conectar**, en **Bases de datos**, muestra lo que tu proyecto ya conoce y nadie ha conectado: bases de datos con las que hablan tus trazas, las de tus cuentas en la nube y las que vigila Database Monitoring. **Conectar** abre el formulario a partir de lo que se sabe de cada una, con una cadena de conexión que debes rellenar. **Descartar** evita que una vuelva a aparecer. No se lee nada hasta que la conectes.
+
+## A través de un Database Agent
+
+Un Database Agent ya llega a su servidor de bases de datos y envía sus métricas. También puede leer las bases de datos PostgreSQL, MySQL y MariaDB de ese servidor para Observabilidad de datos, en cuanto su responsable lo active: añade `ONEUPTIME_DATA_OBSERVABILITY=true` al `.env` del agente y ejecuta `docker compose up -d`. Hasta entonces, el agente aparece con **Observabilidad de datos desactivada**, y una base de datos conectada a través de él indica qué hacer.
+
+OneUptime le dice al agente qué base de datos leer y qué comprobaciones tocan, cada una con su tipo y la tabla y las columnas que lee. Nunca envía una sentencia ni un usuario. El agente construye cada sentencia él mismo, a partir de las mismas formas fijas que usan los colectores de OneUptime, y ejecuta cada una en una transacción de solo lectura con un límite de 30 segundos. Solo ejecuta una comprobación cuando cada tabla y columna que nombra está en el catálogo que acaba de leer, vincula cada valor con el que compara la comprobación y devuelve un número por comprobación, nunca una fila. Las comprobaciones **SQL personalizado** y **Filas con error** solo se ejecutan donde el responsable del agente define `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; en los demás casos lo indican, y todas las demás comprobaciones se ejecutan.
+
+El agente lee el catálogo con `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, o con el usuario del colector, y ejecuta las comprobaciones con `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, o con el usuario del catálogo: concede a cada uno solo lo que indican para él las pestañas de abajo. El README del agente enumera todas las variables.
 
 ## Un usuario de solo lectura por motor
 
@@ -134,6 +143,22 @@ db.createUser({
 ```
 
 MongoDB se lee con su propio driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, o `mongodb://` con los hosts de un replica set. Una base de datos en la ruta es la única que se vigila; sin ella, se vigila cada base de datos que el usuario puede leer, y `{ role: "read", db: "orders" }` en lugar de `readAnyDatabase` lo limita a una. Los documentos, el tamaño y las escrituras de cada colección vienen de `$collStats`, y cuándo recibió su último documento, de su `_id` más reciente. Sus campos vienen del esquema JSON de su validador o, si no, de los nombres y tipos de los campos de sus 100 documentos más recientes, calculados en la base de datos para que ningún valor salga de ella. Los documentos se leen en un secundario cuando lo hay, y una comprobación personalizada es un pipeline de agregación, en JSON.
+@tab Microsoft Dataverse
+OneUptime inicia sesión en el entorno como aplicación. Registra una en Microsoft Entra ID y dale un secreto de cliente. Luego añádela al entorno como usuario de aplicación: en el Power Platform admin center, abre el entorno y luego **Settings** > **Users + permissions** > **Application users** > **New app user**. Dale un rol de seguridad que pueda leer las tablas que vigilas.
+
+Conéctate con JSON:
+
+```json
+{ "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47", "clientId": "11111111-2222-3333-4444-555555555555", "clientSecret": "..." }
+```
+
+O con una cadena de conexión de Dataverse, tal como la aceptan sus SDK: `AuthType=ClientSecret;Url=https://contoso.crm.dynamics.com;ClientId=...;ClientSecret=...`. Omite el inquilino y el entorno indica en cuál está.
+
+Un entorno contiene cientos de tablas propias, así que solo se vigilan estas: las tablas de negocio principales (`account`, `contact`, `lead`, `opportunity`, `quote`, `salesorder`, `invoice`, `product`, `incident`, `email`, `phonecall`, `appointment`, `task` y `annotation`) y tus propias tablas personalizadas. Las tablas de las aplicaciones de Microsoft, cuyos nombres empiezan por `msdyn_`, `adx_` u otro prefijo `ms`, se dejan fuera. Indica cualquier otra tabla por su nombre lógico para vigilarla también: `"tables": ["msdyn_workorder", "systemuser"]`.
+
+Cada cinco minutos, la Web API da la definición de cada tabla, sus filas y su `modifiedon` más reciente, que indica cuándo cambió por última vez. Las filas vienen del recuento que Dataverse hace una vez al día, así que pueden ir hasta un día por detrás. Las columnas se leen una vez por hora. Cada recopilación hace dos solicitudes, y una más por cada tabla vigilada, que cuentan para el límite de la aplicación de 6.000 solicitudes en cinco minutos. Una solicitud que falla un momento en Dataverse, o para la que Dataverse pide esperar unos segundos, se vuelve a enviar, dos veces como máximo; cuando pide esperar más, las demás lecturas esperan a la siguiente recopilación. Si Dataverse no puede leer una tabla, solo esa tabla se deja fuera, con el código y el mensaje de error del propio Dataverse, y se omite hasta su próximo intento: una hora después, luego a las dos horas, luego a las cuatro, hasta un día. La página de la base de datos muestra las tablas omitidas en **Tablas omitidas**. **Recopilar ahora** las vuelve a consultar todas de inmediato, y también lo hace un cambio en las tablas del entorno o en la aplicación que las lee. Excluye una tabla para dejar de leerla.
+
+Las comprobaciones se ejecutan como SQL de solo lectura en el endpoint TDS del entorno, en el puerto 1433 o 5558, iniciando sesión como la misma aplicación. El endpoint está activado salvo que un administrador lo haya desactivado. Donde está activado su control de acceso a nivel de usuario, el rol de la aplicación necesita el privilegio **Allow user to access TDS endpoint**. Su SQL no tiene expresiones regulares, ni `WITH`, ni muestras, así que una comprobación allí lee todas las filas.
 :::
 
 ## Qué se lee y con qué frecuencia
@@ -144,7 +169,19 @@ MongoDB se lee con su propio driver: `mongodb+srv://oneuptime_reader:...@cluster
 | Comprobaciones | Cada 15 minutos, cada hora, cada 6 horas o cada día, según indique cada una |
 | Linaje y últimas lecturas del historial de consultas | Una vez por hora, desde la última lectura |
 
-Cada sentencia se ejecuta en solo lectura, con un tiempo de espera de sentencia y de bloqueo donde el motor los tiene. La cadena de conexión nunca se registra y se elimina de cada error. Una estadística que el usuario no puede leer se omite con una advertencia en la base de datos, nunca con una recopilación fallida. Las conexiones a direcciones privadas se rechazan en OneUptime Cloud: usa una sonda.
+Cada sentencia se ejecuta en solo lectura, con un tiempo de espera de sentencia y de bloqueo donde el motor los tiene. Si Snowflake, Databricks, BigQuery, Athena, ClickHouse o Dataverse rechaza una solicitud o falla por un momento, con un 429, un 503 o su propia respuesta de que está demasiado ocupado, la solicitud se vuelve a enviar, dos veces como máximo y con un minuto de espera como mucho por recopilación, y nunca de forma que una sentencia pueda ejecutarse dos veces. La cadena de conexión nunca se registra y se elimina de cada error. Una estadística que el usuario no puede leer se omite con una advertencia en la base de datos, nunca con una recopilación fallida. Las conexiones a direcciones privadas se rechazan en OneUptime Cloud: usa una sonda.
+
+## Gestionar una base de datos
+
+Cada base de datos tiene una página **Ajustes**: elige **Ajustes** en su fila de **Bases de datos** o en su menú.
+
+- **Editar detalles** le cambia el nombre. Seguridad de datos muestra el mismo nombre.
+- **Cambiar conexión** le da un usuario nuevo, otra sonda o un Database Agent. Una cadena de conexión guardada no se vuelve a mostrar nunca: deja el campo vacío para conservarla. Pasar una base de datos a un Database Agent elimina su cadena de conexión guardada, salvo que Seguridad de datos tome muestras del contenido de la base de datos con ella.
+- **Dejar de vigilar**, en su **Vista general**, deja de leerla durante un tiempo y conserva sus tablas y su historial. **Volver a vigilar** la reanuda.
+- **Quitar de Observabilidad de datos** deja de leerla y olvida sus tablas, sus comprobaciones y su historial. Seguridad de datos conserva la base de datos, su conexión y lo que encontraron sus escaneos, y se vuelve a ofrecer en **Bases de datos que podrías conectar**.
+- **Eliminar base de datos** la elimina de OneUptime, junto con lo que Observabilidad de datos y Seguridad de datos guardan de ella. La confirmación enumera antes lo que se va.
+
+Una base de datos aquí es también un almacén de datos de Seguridad de datos. Mientras Seguridad de datos dependa de ella (encontró la base de datos, alguien la añadió allí, o tiene hallazgos, problemas, escaneos, propietarios o un registro de tratamiento suyos), solo puede eliminarla alguien con permiso para eliminar almacenes de datos de Seguridad de datos, y solo alguien con permiso para editarlos puede cambiar la conexión con la que Seguridad de datos toma muestras del contenido. Ajustes lo indica junto a su botón. Los monitores que vigilan una base de datos se conservan cuando esta desaparece: elimínalos en **Monitores**.
 
 ## Réplicas de lectura
 
@@ -158,10 +195,14 @@ Cada ruta aparece entonces en **Tablas**: su objeto más reciente es cuándo cam
 
 ## Solución de problemas
 
-- **La base de datos muestra el estado Fallido.** Su mensaje dice por qué: un host al que OneUptime no llega, un usuario rechazado, un modo TLS que el servidor no acepta. Si la base de datos está dentro de tu red, conéctala a través de una sonda.
+- **La base de datos muestra el estado Agente de bases de datos no listo.** El agente no puede leerla ahora, y la página de la base de datos dice por qué: su servidor no tiene ningún Database Agent conectado, o el agente está desactivado para Observabilidad de datos (`ONEUPTIME_DATA_OBSERVABILITY=true` lo activa), no da señales de vida, es demasiado antiguo (vuelve a ejecutar su `install.sh`) o está en un servidor que no es PostgreSQL ni MySQL.
+- **La base de datos muestra el estado Fallido.** Su mensaje dice por qué: un host al que OneUptime no llega, un usuario rechazado, un modo TLS que el servidor no acepta. Si la base de datos está dentro de tu red, conéctala a través de una sonda. En Snowflake, Databricks, BigQuery, Athena, ClickHouse y Dataverse, el mensaje indica qué se estaba leyendo, el código y el mensaje de error del propio servicio, y el ID de solicitud o de consulta que su soporte puede rastrear, cuando el servicio lo proporciona. **Recopilar ahora** lo vuelve a intentar de inmediato, y la página muestra cómo ha ido.
 - **Las tablas no muestran ningún último cambio.** El usuario no puede leer las estadísticas del motor: concede lo que indica la pestaña de tu motor, o espera a que las filas de una tabla cambien dos veces.
 - **Falta una tabla.** Está en un esquema que el usuario no puede usar, o está excluida en la base de datos. Concede `USAGE` sobre su esquema o quita la exclusión.
 - **Una tabla de MySQL no tiene columnas.** El usuario necesita `REFERENCES`, como se indica arriba: muestra las columnas de una tabla sin dar ninguna lectura de sus filas.
+- **Un entorno de Dataverse dice que rechazó la aplicación.** Añade la aplicación al entorno como usuario de aplicación, con un rol de seguridad que pueda leer las tablas, como en la pestaña Microsoft Dataverse.
+- **Se omite una tabla de Dataverse.** Dataverse no pudo leerla, y **Tablas omitidas**, en la página de la base de datos, dice por qué, con las propias palabras de Dataverse. Si el rol de seguridad de la aplicación no puede leer la tabla, dale acceso de lectura y luego elige **Recopilar ahora**: todas las tablas omitidas se vuelven a consultar de inmediato.
+- **Falta una tabla de Dataverse.** Solo se vigilan las tablas de negocio principales y tus propias tablas personalizadas. Indícala en `tables`, por su nombre lógico.
 
 ## Próximos pasos
 

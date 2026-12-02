@@ -189,6 +189,7 @@ import MicrosoftTeamsReplies, {
   MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE,
 } from "../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsReplies";
 import WorkspaceActionAuthorization from "../../../../Server/Utils/Workspace/WorkspaceActionAuthorization";
+import WorkspaceIncidentDeclaredByHand from "../../../../Server/Utils/Workspace/WorkspaceIncidentDeclaredByHand";
 import WorkspaceMemberActions, {
   WorkspaceEvent,
   WorkspaceEventRecord,
@@ -245,6 +246,10 @@ import MonitorStatus from "../../../../Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import ScheduledMaintenance from "../../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenancePublicNote from "../../../../Models/DatabaseModels/ScheduledMaintenancePublicNote";
+import PublicNoteApprovalEngine from "../../../../Server/Utils/Notes/PublicNoteApprovalEngine";
+import { PublicNoteApprovalWaitingFor } from "../../../../Server/Utils/Notes/PublicNoteApprovalFeed";
+import PublicNoteApprovalPolicy from "../../../../Server/Utils/Notes/PublicNoteApprovalPolicy";
+import WorkspaceActionAnswers from "../../../../Server/Utils/Workspace/WorkspaceActionAnswers";
 import TeamMember from "../../../../Models/DatabaseModels/TeamMember";
 import WorkspaceProjectAuthToken from "../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import URL from "../../../../Types/API/URL";
@@ -264,7 +269,13 @@ import {
   ExpressRequest,
   ExpressResponse,
 } from "../../../../Server/Utils/Express";
+import {
+  NO_STATUS_PAGE_SUBSCRIBERS_LINE,
+  stubSubscriberAudience,
+  subscriberAudienceOf,
+} from "./WorkspaceSubscriberAudienceTestHelpers";
 import logger, { LogAttributes } from "../../../../Server/Utils/Logger";
+import { everyServerProductIsOn } from "../../TestingUtils/ServerProductsOn";
 import {
   Activity,
   CloudAdapter,
@@ -1594,10 +1605,26 @@ beforeEach(() => {
 
   realAdapter = installRealCloudAdapter();
   projectId = ObjectID.generate();
+  // A command and an action ask what the server has switched off: every product is on.
+  everyServerProductIsOn();
+  /*
+   * Whether the project starts incidents declared by hand acknowledged
+   * (WorkspaceIncidentDeclaredByHand): read with the card's other reads,
+   * and not what these tests are about - off, as every project starts.
+   * WorkspaceIncidentDeclaredByHand.test and the card tests pin it.
+   */
+  jest
+    .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+    .mockResolvedValue({
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    });
   stubTenantAndInstallCapture(projectId);
   stubSenderCheck(projectId);
   stubDashboardUrl();
   keepConnectRequestsInMemory();
+  // A declared incident's monitors are on no status page.
+  stubSubscriberAudience(subscriberAudienceOf({ hasMonitors: true }));
 
   loggedErrors = [];
   loggedErrorCalls = [];
@@ -2143,7 +2170,8 @@ describe("'create incident' (#4111): one form Teams accepts, one answer, HTTP 20
     },
     {
       command: "create maintenance",
-      what: "a scheduled maintenance event",
+      // A maintenance event, as the model has named it since #6817.
+      what: "a maintenance event",
       createRoute: "/scheduled-maintenance-events/create",
       hasDashboardUrl: true,
     },
@@ -2259,7 +2287,7 @@ describe("'create incident' (#4111): one form Teams accepts, one answer, HTTP 20
     },
     {
       command: "create maintenance",
-      purpose: "create a scheduled maintenance event",
+      purpose: "create a maintenance event",
       again: "maintenance",
     },
     {
@@ -2269,7 +2297,7 @@ describe("'create incident' (#4111): one form Teams accepts, one answer, HTTP 20
     },
     {
       command: "Maintenance Database upgrade",
-      purpose: "create a scheduled maintenance event",
+      purpose: "create a maintenance event",
       again: "maintenance",
     },
   ])(
@@ -2538,7 +2566,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
         .spyOn(WorkspaceActionAuthorization, "assertCanCreate")
         .mockRejectedValue(
           new NotAuthorizedException(
-            "You do not have permission to create a scheduled maintenance event.",
+            "You do not have permission to create a maintenance event.",
           ),
         );
       const activityId: string = nextActivityId("shared-chat-form");
@@ -2564,7 +2592,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
       expect(answerOf(view.bubbles[0]!)).toBe(
         sharedChat.command === "create incident"
           ? "🔗 **Connect your Microsoft Teams account to declare an incident.** It takes one click. Then type **incident** again."
-          : "🔗 **Connect your Microsoft Teams account to create a scheduled maintenance event.** It takes one click. Then type **maintenance** again.",
+          : "🔗 **Connect your Microsoft Teams account to create a maintenance event.** It takes one click. Then type **maintenance** again.",
       );
       expectOneClickConnect(view.bubbles[0]);
       expect(
@@ -2607,7 +2635,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
 
       expect(view.httpStatuses).toEqual([200]);
       expect(answersOf(view.bubbles)).toEqual([
-        "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.",
+        "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.",
       ]);
       // The one checked is the sender, in this project, from the database.
       expect(TeamMemberService.findBy).toHaveBeenCalledTimes(1);
@@ -2642,7 +2670,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
     expect(view.httpStatuses).toEqual([200]);
     // The same refusal a submit would get (see the maintenance submit tests).
     expect(answersOf(view.bubbles)).toEqual([
-      "You do not have permission to create a scheduled maintenance event. You do not have permissions to create Scheduled Maintenance Event. You need one of these permissions: Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Create Scheduled Maintenance",
+      "You do not have permission to create a maintenance event. You do not have permission to create maintenance events. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Create Scheduled Maintenance.",
     ]);
     expect(WorkspaceActionAuthorization.assertCanCreate).toHaveBeenCalledTimes(
       1,
@@ -2650,7 +2678,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
     expect(WorkspaceActionAuthorization.assertCanCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         modelType: ScheduledMaintenance,
-        action: "create a scheduled maintenance event",
+        action: "create a maintenance event",
       }),
     );
     expect(MonitorService.findBy).not.toHaveBeenCalled();
@@ -2673,7 +2701,7 @@ describe("who is checked before the form (#4111 review): the sender of a persona
     expect(view.httpStatuses).toEqual([200]);
     // The same refusal a submit would get (see the incident submit tests).
     expect(answersOf(view.bubbles)).toEqual([
-      "You do not have permission to declare an incident. You do not have permissions to create Incident. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident",
+      "You do not have permission to declare an incident. You do not have permission to create incidents. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident.",
     ]);
     expect(TeamMemberService.findBy).toHaveBeenCalledTimes(1);
     expect(WorkspaceActionAuthorization.assertCanCreate).toHaveBeenCalledTimes(
@@ -3410,9 +3438,12 @@ describe("submitting the form (#4111): confirmed first, then the form is removed
     return (firstCall?.[0] as { data: Incident }).data;
   }
 
-  // What the user reads once the incident exists.
+  /*
+   * What the user reads once the incident exists: with whether status page
+   * subscribers will be told - the form's monitors are on no status page.
+   */
   function incidentCreatedConfirmation(): string {
-    return `✅ Incident created successfully. [View incident](${dashboardLink(`/incidents/${CREATED_INCIDENT_ID.toString()}`)})`;
+    return `✅ Incident created successfully. [View incident](${dashboardLink(`/incidents/${CREATED_INCIDENT_ID.toString()}`)})\n\n${NO_STATUS_PAGE_SUBSCRIBERS_LINE}`;
   }
 
   test("the confirmation is posted, then the form is deleted; the incident has what the form offered and the user chose", async () => {
@@ -3890,7 +3921,7 @@ describe("submitting the form (#4111): confirmed first, then the form is removed
     ).toEqual([
       [
         "POST",
-        "You do not have permission to declare an incident. You do not have permissions to create Incident. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident",
+        "You do not have permission to declare an incident. You do not have permission to create incidents. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident.",
         200,
       ],
     ]);
@@ -3963,7 +3994,7 @@ describe("submitting the form (#4111): confirmed first, then the form is removed
 
     expect(view.httpStatuses).toEqual([200]);
     expect(answersOf(view.bubbles)).toEqual([
-      "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.",
+      "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.",
     ]);
     expect(IncidentService.create).not.toHaveBeenCalled();
     expect(view.deletes).toEqual([]);
@@ -4099,7 +4130,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
     ).toEqual([
       [
         "POST",
-        `✅ Scheduled maintenance created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (${SENDER_TIMEZONE})\n\n**Ends:** ${dayAsRead}, 16:00 (${SENDER_TIMEZONE})\n\n[View scheduled maintenance](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
+        `✅ Maintenance event created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (${SENDER_TIMEZONE})\n\n**Ends:** ${dayAsRead}, 16:00 (${SENDER_TIMEZONE})\n\n[View maintenance event](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
         200,
       ],
       ["DELETE", "msg-maintenance-form", 200],
@@ -4161,7 +4192,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
      */
     expect(view.httpStatuses).toEqual([200]);
     expect(labelsOf(view.bubbles)).toEqual([
-      `✅ Scheduled maintenance created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (UTC+05:30)\n\n**Ends:** ${dayAsRead}, 16:00 (UTC+05:30)\n\nMicrosoft Teams did not say which time zone you are in, so these times were read at your current offset, UTC+05:30. If daylight saving time changes before then, check them in OneUptime.\n\n[View scheduled maintenance](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
+      `✅ Maintenance event created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (UTC+05:30)\n\n**Ends:** ${dayAsRead}, 16:00 (UTC+05:30)\n\nMicrosoft Teams did not say which time zone you are in, so these times were read at your current offset, UTC+05:30. If daylight saving time changes before then, check them in OneUptime.\n\n[View maintenance event](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
     ]);
 
     // 14:00 at UTC+05:30 is 08:30 UTC.
@@ -4211,7 +4242,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
       [
         "POST",
         GROUP_CONVERSATION_ID,
-        `✅ Scheduled maintenance created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (${SENDER_TIMEZONE})\n\n**Ends:** ${dayAsRead}, 16:00 (${SENDER_TIMEZONE})\n\n[View scheduled maintenance](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
+        `✅ Maintenance event created successfully.\n\n**Starts:** ${dayAsRead}, 14:00 (${SENDER_TIMEZONE})\n\n**Ends:** ${dayAsRead}, 16:00 (${SENDER_TIMEZONE})\n\n[View maintenance event](${dashboardLink(`/scheduled-maintenance-events/${CREATED_MAINTENANCE_ID.toString()}`)})`,
       ],
       ["DELETE", GROUP_CONVERSATION_ID, "msg-maintenance-form-group"],
     ]);
@@ -4253,14 +4284,14 @@ describe("submitting the maintenance form: start and end are read in the zone th
       description: "4:59 ago: the event is created, starting now",
       arrivesAt: "14:04:59",
       endTime: "16:00",
-      reply: `✅ Scheduled maintenance created successfully.\n\n**Starts:** Oct 6, 2026, 14:04 (${SENDER_TIMEZONE})\n\n**Ends:** Oct 6, 2026, 16:00 (${SENDER_TIMEZONE})\n\n[View scheduled maintenance](`,
+      reply: `✅ Maintenance event created successfully.\n\n**Starts:** Oct 6, 2026, 14:04 (${SENDER_TIMEZONE})\n\n**Ends:** Oct 6, 2026, 16:00 (${SENDER_TIMEZONE})\n\n[View maintenance event](`,
       startsAt: "2026-10-06T18:04:59.000Z",
     },
     {
       description: "exactly 5:00 ago: still created, starting now",
       arrivesAt: "14:05:00",
       endTime: "16:00",
-      reply: `✅ Scheduled maintenance created successfully.\n\n**Starts:** Oct 6, 2026, 14:05 (${SENDER_TIMEZONE})\n\n**Ends:** Oct 6, 2026, 16:00 (${SENDER_TIMEZONE})\n\n[View scheduled maintenance](`,
+      reply: `✅ Maintenance event created successfully.\n\n**Starts:** Oct 6, 2026, 14:05 (${SENDER_TIMEZONE})\n\n**Ends:** Oct 6, 2026, 16:00 (${SENDER_TIMEZONE})\n\n[View maintenance event](`,
       startsAt: "2026-10-06T18:05:00.000Z",
     },
     {
@@ -4333,7 +4364,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
 
   test("a submit that picks a label deleted since the form was sent: the create's own reference check refuses it, and the one '❌' reply says so in fixed words; nothing is created, HTTP 200", async () => {
     const deletedLabelId: string = ObjectID.generate().toString();
-    const reason: string = `This scheduled maintenance event references records that are not in this project: Label "${deletedLabelId}". Please pick values from this project and try again.`;
+    const reason: string = `This maintenance event references records that are not in this project: Label "${deletedLabelId}". Please pick values from this project and try again.`;
     // What the create, made as the member, answers a label the project no longer has.
     jest
       .spyOn(ScheduledMaintenanceService, "create")
@@ -4367,7 +4398,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
     ).toEqual([
       [
         "POST",
-        `❌ Could not create the scheduled maintenance event: ${MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE}`,
+        `❌ Could not create the maintenance event: ${MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE}`,
         200,
       ],
     ]);
@@ -4382,7 +4413,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
       }),
     ).toEqual([deletedLabelId]);
     expect(loggedErrors).toEqual([
-      `Could not create a scheduled maintenance event from Microsoft Teams: ProjectScopedReferenceException: ${reason}`,
+      `Could not create a maintenance event from Microsoft Teams: ProjectScopedReferenceException: ${reason}`,
       `Error: ${reason}`,
     ]);
     expect(loggedErrorCalls[1]?.message).toBeInstanceOf(
@@ -4395,7 +4426,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
     stubMaintenanceCreate();
     // What ScheduledMaintenanceService.onBeforeCreate throws in that case.
     const refusal: BadDataException = new BadDataException(
-      "Scheduled state not found for this project. Please add an scheduled event state from settings.",
+      "This project has no scheduled state, so a new maintenance event has no state to start in. See Scheduled Maintenance > Settings > Maintenance State.",
     );
     jest
       .spyOn(ScheduledMaintenanceService, "create")
@@ -4417,12 +4448,12 @@ describe("submitting the maintenance form: start and end are read in the zone th
 
     expect(view.httpStatuses).toEqual([200]);
     expect(labelsOf(view.bubbles)).toEqual([
-      `❌ Could not create the scheduled maintenance event: ${refusal.message}`,
+      `❌ Could not create the maintenance event: ${refusal.message}`,
     ]);
     expect(view.deletes).toEqual([]);
     // The class it was refused as, from the constructor: its name is Error's.
     expect(loggedErrors).toEqual([
-      `Could not create a scheduled maintenance event from Microsoft Teams: BadDataException: ${refusal.message}`,
+      `Could not create a maintenance event from Microsoft Teams: BadDataException: ${refusal.message}`,
       `Error: ${refusal.message}`,
     ]);
     expectFailureLogged({
@@ -4456,11 +4487,11 @@ describe("submitting the maintenance form: start and end are read in the zone th
 
     expect(view.httpStatuses).toEqual([200]);
     expect(labelsOf(view.bubbles)).toEqual([
-      `❌ Could not create the scheduled maintenance event because of an unexpected error. Please try again, or create it in OneUptime: ${dashboardLink("/scheduled-maintenance-events/create")}`,
+      `❌ Could not create the maintenance event because of an unexpected error. Please try again, or create it in OneUptime: ${dashboardLink("/scheduled-maintenance-events/create")}`,
     ]);
     expect(view.deletes).toEqual([]);
     expect(loggedErrors).toEqual([
-      "Could not create a scheduled maintenance event from Microsoft Teams: Error: simulated database failure",
+      "Could not create a maintenance event from Microsoft Teams: Error: simulated database failure",
       "Error: simulated database failure",
     ]);
     expectFailureLogged({
@@ -4491,7 +4522,7 @@ describe("submitting the maintenance form: start and end are read in the zone th
 
     expect(view.httpStatuses).toEqual([200]);
     expect(labelsOf(view.bubbles)).toEqual([
-      "You do not have permission to create a scheduled maintenance event. You do not have permissions to create Scheduled Maintenance Event. You need one of these permissions: Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Create Scheduled Maintenance",
+      "You do not have permission to create a maintenance event. You do not have permission to create maintenance events. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Create Scheduled Maintenance.",
     ]);
     expect(WorkspaceActionAuthorization.assertCanCreate).toHaveBeenCalledTimes(
       1,
@@ -5404,5 +5435,237 @@ describe("Add Note on a private incident: one kind of note, and the card says wh
     ]);
     expect(labelsOf(view.deletes)).toEqual([formId]);
     expect(loggedErrors).toEqual([]);
+  });
+});
+
+/*
+ * ADD NOTE WHILE PUBLIC NOTES NEED APPROVAL, THROUGH THE REAL BOTBUILDER
+ * STACK (#6254).
+ *
+ * A public note sent from the Add Note card while the project asks for
+ * public notes to be approved is held: posted to no channel until it is
+ * approved. Its one answer said "Note added successfully" as if it were on
+ * the status page; now it says the note was sent for approval, is published
+ * once approved, and who it waits for. The card's public option says the
+ * note is posted once approved while approval is on.
+ */
+describe("Add Note while public notes need approval: the answer says it waits, and for whom", () => {
+  const RECORD: string = ObjectID.generate().toString();
+  const NOTE: string = "We are rolling back the deploy.";
+  const WAITING_FOR: PublicNoteApprovalWaitingFor = {
+    position: {
+      step: { id: "s1", name: "Support", order: 1, userIds: [], teamIds: [] },
+      number: 1,
+      count: 2,
+      isFinal: false,
+      isAskedAgain: false,
+    },
+    approverNames: ["Bob", "Platform"],
+  };
+  const RECORD_LINK: string = "https://oneuptime.example/record";
+
+  function submit(
+    value: JSONObject,
+    formId: string,
+  ): Promise<Array<DeliveryRecord>> {
+    return deliverLikeTeams(
+      buildCardSubmitActivity({
+        id: nextActivityId("held-note-submit"),
+        replyToId: formId,
+        value: value,
+      }),
+    );
+  }
+
+  function press(value: JSONObject): Promise<Array<DeliveryRecord>> {
+    return deliverLikeTeams(
+      buildCardSubmitActivity({
+        id: nextActivityId("held-note-press"),
+        replyToId: `msg-record-card-${nextActivityId("card")}`,
+        value: value,
+      }),
+    );
+  }
+
+  function written<T extends { isPublished?: boolean | undefined }>(
+    note: T,
+    isPublished: boolean,
+  ): T {
+    note.isPublished = isPublished;
+    return note;
+  }
+
+  function stubRecordName(label: string): void {
+    jest
+      .spyOn(WorkspaceActionAnswers, "getRecordName")
+      .mockResolvedValue({ label: label, link: RECORD_LINK });
+  }
+
+  beforeEach(() => {
+    stubPrivateRecords();
+    jest
+      .spyOn(PublicNoteApprovalEngine, "getWaitingForNote")
+      .mockResolvedValue(WAITING_FOR);
+    jest.spyOn(PublicNoteApprovalPolicy, "isRequired").mockResolvedValue(true);
+    jest
+      .spyOn(WorkspaceMemberActions, "findEventForMember")
+      .mockImplementation((async (data: { event: WorkspaceEvent }) => {
+        return {
+          record: new Incident(),
+          event: {
+            type: data.event.type,
+            id: data.event.id,
+            projectId: projectId,
+            currentStateId: undefined,
+            number: 42,
+            numberWithPrefix: "INC-42",
+          },
+        };
+      }) as never);
+  });
+
+  test("incident: held, one answer says it waits and for whom - not that it was added - and the card is removed", async () => {
+    stubRecordName("Incident INC-42");
+    const publicAdd: SpyInstance<typeof IncidentPublicNoteService.addNote> =
+      jest
+        .spyOn(IncidentPublicNoteService, "addNote")
+        .mockResolvedValue(written(new IncidentPublicNote(), false));
+    const formId: string = `msg-form-${nextActivityId("held-incident-note")}`;
+
+    const view: TeamsView = viewOf(
+      await submit(
+        {
+          action: MicrosoftTeamsIncidentActionType.SubmitIncidentNote,
+          actionValue: RECORD,
+          noteType: "public",
+          note: NOTE,
+        },
+        formId,
+      ),
+    );
+
+    expect(view.httpStatuses).toEqual([200]);
+    expect(publicAdd).toHaveBeenCalledTimes(1);
+    expect(publicAdd.mock.calls[0]![0]).toMatchObject({
+      note: NOTE,
+      props: { userId: ONEUPTIME_USER_ID },
+    });
+    expect(view.bubbles).toHaveLength(1);
+    expect(answersOf(view.bubbles)).toEqual([
+      `⏳ Sent for approval: your public note on **[Incident INC-42](${RECORD_LINK})** is published on status pages once it is approved. It waits for step 1 of 2 (Support): Bob, Platform.`,
+    ]);
+    expect(labelsOf(view.deletes)).toEqual([formId]);
+    expect(loggedErrors).toEqual([]);
+  });
+
+  test("scheduled maintenance: held, the same one answer, and the card is removed", async () => {
+    stubRecordName("Scheduled Maintenance #7");
+    const maintenance: ScheduledMaintenance = new ScheduledMaintenance();
+    maintenance.id = new ObjectID(RECORD);
+    maintenance.projectId = projectId;
+    maintenance.title = "Database upgrade";
+    jest
+      .spyOn(ScheduledMaintenanceService, "findOneBy")
+      .mockResolvedValue(maintenance);
+    jest
+      .spyOn(ScheduledMaintenancePublicNoteService, "addNote")
+      .mockResolvedValue(written(new ScheduledMaintenancePublicNote(), false));
+    const formId: string = `msg-form-${nextActivityId("held-maintenance-note")}`;
+
+    const view: TeamsView = viewOf(
+      await submit(
+        {
+          action:
+            MicrosoftTeamsScheduledMaintenanceActionType.SubmitScheduledMaintenanceNote,
+          scheduledMaintenanceId: RECORD,
+          noteType: "public",
+          note: NOTE,
+        },
+        formId,
+      ),
+    );
+
+    expect(view.httpStatuses).toEqual([200]);
+    expect(answersOf(view.bubbles)).toEqual([
+      `⏳ Sent for approval: your public note on **[Scheduled Maintenance #7](${RECORD_LINK})** is published on status pages once it is approved. It waits for step 1 of 2 (Support): Bob, Platform.`,
+    ]);
+    expect(labelsOf(view.deletes)).toEqual([formId]);
+  });
+
+  test("a public note published as it was posted is confirmed as it always was", async () => {
+    jest
+      .spyOn(IncidentPublicNoteService, "addNote")
+      .mockResolvedValue(written(new IncidentPublicNote(), true));
+    const formId: string = `msg-form-${nextActivityId("published-note")}`;
+
+    const view: TeamsView = viewOf(
+      await submit(
+        {
+          action: MicrosoftTeamsIncidentActionType.SubmitIncidentNote,
+          actionValue: RECORD,
+          noteType: "public",
+          note: NOTE,
+        },
+        formId,
+      ),
+    );
+
+    expect(labelsOf(view.bubbles)).toEqual(["✅ Note added successfully."]);
+  });
+
+  test("incident: the card's public option says the note is posted once approved", async () => {
+    const view: TeamsView = viewOf(
+      await press({
+        action: MicrosoftTeamsIncidentActionType.ViewAddIncidentNote,
+        actionValue: RECORD,
+      }),
+    );
+
+    const card: JSONObject = cardOf(view.bubbles[0]);
+
+    expect(getChoices(card, "noteType")).toEqual([
+      {
+        title: "Public Note (Posted on Status Page once approved)",
+        value: "public",
+      },
+      {
+        title:
+          "Private Note (Only people who can see the incident can read it)",
+        value: "private",
+      },
+    ]);
+  });
+
+  test("scheduled maintenance: the card's public option says it too, and as always once approval is off", async () => {
+    const maintenance: ScheduledMaintenance = new ScheduledMaintenance();
+    maintenance.id = new ObjectID(RECORD);
+    maintenance.projectId = projectId;
+    jest
+      .spyOn(ScheduledMaintenanceService, "findOneBy")
+      .mockResolvedValue(maintenance);
+
+    const pressAddNote: () => Promise<Array<DeliveryRecord>> = () => {
+      return press({
+        action:
+          MicrosoftTeamsScheduledMaintenanceActionType.ViewAddScheduledMaintenanceNote,
+        scheduledMaintenanceId: RECORD,
+      });
+    };
+
+    const held: JSONObject = cardOf(viewOf(await pressAddNote()).bubbles[0]);
+
+    expect(getChoices(held, "noteType")[0]).toEqual({
+      title: "Public Note (Posted on Status Page once approved)",
+      value: "public",
+    });
+
+    jest.spyOn(PublicNoteApprovalPolicy, "isRequired").mockResolvedValue(false);
+
+    const open: JSONObject = cardOf(viewOf(await pressAddNote()).bubbles[0]);
+
+    expect(getChoices(open, "noteType")[0]).toEqual({
+      title: "Public Note (Will be posted on Status Page)",
+      value: "public",
+    });
   });
 });

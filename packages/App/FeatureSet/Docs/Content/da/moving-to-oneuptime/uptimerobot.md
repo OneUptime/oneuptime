@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
+- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og Projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
 - **En UptimeRobot-API-nøgle.** Read-only API key er nok: Importen skriver aldrig til UptimeRobot. Main API key virker også, men en nøgle til én monitor læser kun den monitor.
 - **En betalingsmetode, i OneUptime Cloud.** Monitorer, der udfører kontroller, faktureres efter forbrug, også på Free-abonnementet, så tilføj en under **Projektindstillinger** > **Fakturering og fakturaer** > **Fakturering**, før du importerer. Uden en vises de monitorer som ikke overført.
 
@@ -57,7 +57,7 @@ Rapporten tæller, hvad der blev oprettet og ikke overført, og viser hvert elem
 | Monitors | Monitorer | Hver monitor bliver en monitor af samme type, med samme adresse, interval og timeout og de samme statuskoder, der tæller som oppe. |
 | Public status pages | Statussider | Hver side viser de samme monitorer: dem, den nævner, dem med dens tags eller dem alle, med oppetid og historikbjælker, som den viste dem. En side med adgangskode overføres som privat. |
 
-- **HTTP(S)- og nøgleordsmonitorer** bliver webstedsmonitorer, eller API-monitorer, når de sender en anden metode, headers eller en JSON-body. En nøgleordsmonitor går ned, når dens nøgleord dukker op eller mangler, som i UptimeRobot, og matcher det præcist, inklusive store bogstaver.
+- **HTTP(S)- og nøgleordsmonitorer** bliver webstedsmonitorer, eller API-monitorer, når de sender en anden metode, headers eller en body. En nøgleordsmonitor går ned, når dens nøgleord dukker op eller mangler, som i UptimeRobot, og matcher det præcist, inklusive store bogstaver.
 - **Ping- og portmonitorer** bliver ping- og portmonitorer.
 - **Heartbeat-monitorer** bliver monitorer for indgående anmodninger, som går ned, når der ikke er kommet en anmodning i intervallet og henstandsperioden. Hver får en ny adresse i OneUptime.
 - **DNS- og API-monitorer** bliver DNS- og API-monitorer.
@@ -82,7 +82,7 @@ Hver monitor kontrolleres fra dit projekts sonder, ligesom en, du selv opretter.
 
 I OneUptime Cloud kræver monitorer, der udfører kontroller, en betalingsmetode, og det, dit abonnement ikke har plads til, vises som ikke overført, med det, det kræver.
 
-En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og projektadministratorer ser forløbet og rapporten for hver import.
+En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og Projektadministratorer ser forløbet og rapporten for hver import.
 
 ## Gør skiftet færdigt
 
@@ -91,10 +91,10 @@ En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan mar
 Åbn hver enkelt under **Monitorer**, og tjek de første resultater. En heartbeat-monitor har en ny adresse: Peg det job, der kalder den, derhen.
 
 ### Vælg, hvem der får besked
-Tilføj ejere til dine monitorer eller en vagtpolitik under **Vagtordning** > **Vagtpolitikker** til de hændelser, de åbner, så de rigtige personer får besked, når noget går ned.
+Tilføj ejere til dine monitorer eller en vagtpolitik under **Vagt** > **Vagtpolitikker** til de hændelser, de åbner, så de rigtige personer får besked, når noget går ned.
 
 ### Peg din statussides adresse på OneUptime
-Åbn siden under **Statussider**, tilføj dit domæne under **Brugerdefinerede domæner**, og ret derefter dets DNS-post. Så når dine besøgende og abonnenter den nye side.
+Åbn siden under **Statussider**, tilføj dit domæne under **Brugerdefinerede domæner**, og ret derefter dets DNS-post. Så når dine besøgende og abonnenter den nye side. Indtil da viser rapporten, hvor hver overført side er live på OneUptime, med **Kopiér link**.
 
 ### Slå kontrollerne fra i UptimeRobot
 Når OneUptime kontrollerer de samme ting, så sæt dem på pause i UptimeRobot, så ingen får besked to gange.

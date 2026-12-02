@@ -4,10 +4,13 @@ import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import RealtimeReaders from "./RealtimeReaders";
 import RealtimeSessions from "./RealtimeSessions";
+import UserPermissionUtil from "../UserPermission/UserPermission";
+import type ProjectMiddlewareType from "../../Middleware/ProjectAuthorization";
 import type { Service as GlobalConfigServiceType } from "../../Services/GlobalConfigService";
 import type { ProjectService as ProjectServiceType } from "../../Services/ProjectService";
 import type { TeamMemberService as TeamMemberServiceType } from "../../Services/TeamMemberService";
 import type { Service as UserServiceType } from "../../Services/UserService";
+import type { Service as UserSessionServiceType } from "../../Services/UserSessionService";
 import ObjectID from "../../../Types/ObjectID";
 
 /*
@@ -25,8 +28,8 @@ import ObjectID from "../../../Types/ObjectID";
  * So the change is announced: the server that makes it applies it to
  * itself at once and publishes it on a Valkey channel every server
  * listens to (listen, from Realtime.init). Each one then forgets what it
- * held for that person, and ends the live updates of sessions that have
- * ended. When a project's sign-in rules change (it now requires SSO, or
+ * held for that person, and refuses the access tokens and ends the live
+ * updates of sessions that have ended. When a project's sign-in rules change (it now requires SSO, or
  * another provider, or one of its SSO providers was turned off, on or
  * deleted), each one reads them again and asks the sockets it holds in
  * that project again, as their joins were asked. When a master admin
@@ -37,12 +40,22 @@ import ObjectID from "../../../Types/ObjectID";
  * makes a server read again: nothing in a message can give anyone more
  * than their reads already give them.
  *
+ * One message is no change to access at all, only a reason to read again:
+ * what a project uses changed (ProjectUsageChanged, from ProjectUsageCache
+ * when a product's first record is created, its records are deleted or a
+ * telemetry product's first data is kept, #8626). Each server tells the
+ * Dashboard pages it holds in that project, which ask for the project's
+ * products again - through the API, as every other read. The message
+ * carries the project alone, and nothing is sent but "ask again".
+ *
  * When the channel cannot be reached, a change still applies on the server
  * that made it, and the others catch up as their entries run out: 30
  * seconds for permissions, a minute for a block (of a person or of a
- * project) or a sign-in rule, and the access token's lifetime for a
- * session, whose sockets end when it expires (RealtimeSessions), and for a
- * socket that joined under the old rules, whose renewal joins again.
+ * project), a sign-in rule or an ended session's access token
+ * (UserSessionService.isSessionLive), and the access token's lifetime for
+ * an ended session's sockets, which end when it expires (RealtimeSessions),
+ * and for a socket that joined under the old rules, whose renewal joins
+ * again.
  */
 
 export enum RealtimeAccessChangeKind {
@@ -50,7 +63,10 @@ export enum RealtimeAccessChangeKind {
   PermissionsChanged = "PermissionsChanged",
   // Their account changed: blocked or unblocked, made or no longer a server admin.
   AccountChanged = "AccountChanged",
-  // Sessions ended: signed out, revoked, or every session of a person.
+  /*
+   * Sessions ended: signed out, revoked, or every session of a person. Their
+   * access tokens are refused at once, and their live updates end.
+   */
   SessionsEnded = "SessionsEnded",
   /*
    * A project's sign-in rules changed (Require SSO, the provider it pins, a
@@ -66,13 +82,26 @@ export enum RealtimeAccessChangeKind {
    * the next request it checks.
    */
   SessionLengthsChanged = "SessionLengthsChanged",
+  /*
+   * What a project uses changed (ProjectUsageCache): every server tells the
+   * pages it holds in the project to ask for its products again.
+   */
+  ProjectUsageChanged = "ProjectUsageChanged",
+  /*
+   * The instance-wide master API key was rotated, hashed, or switched on or
+   * off (GlobalConfigService, HashMasterApiKey): every server forgets its
+   * cached master API key config immediately rather than waiting out the
+   * 60-second TTL.
+   */
+  MasterApiKeyChanged = "MasterApiKeyChanged",
 }
 
 export type RealtimeAccessChange =
   | {
       kind: RealtimeAccessChangeKind.PermissionsChanged;
-      userId: string;
-      // Absent: every project.
+      // Absent: every member of `projectId` (e.g. a team permission or custom role edit).
+      userId?: string | undefined;
+      // Absent: every project of `userId`.
       projectId?: string | undefined;
     }
   | {
@@ -97,6 +126,13 @@ export type RealtimeAccessChange =
     }
   | {
       kind: RealtimeAccessChangeKind.SessionLengthsChanged;
+    }
+  | {
+      kind: RealtimeAccessChangeKind.ProjectUsageChanged;
+      projectId: string;
+    }
+  | {
+      kind: RealtimeAccessChangeKind.MasterApiKeyChanged;
     };
 
 /*
@@ -117,6 +153,12 @@ export type ProjectBlockChangedListener = (projectId: string) => void;
  * change. Realtime registers it (onSessionLengthsChanged).
  */
 export type SessionLengthsChangedListener = () => void;
+
+/*
+ * What a server does with the pages it holds in a project whose usage
+ * changed. Realtime registers it (onProjectUsageChanged).
+ */
+export type ProjectUsageChangedListener = (projectId: string) => void;
 
 interface RealtimeAccessChangeMessage {
   // The server that announced it, which has applied it already.
@@ -164,6 +206,9 @@ export default class RealtimeAccessChanges {
   private static sessionLengthsChangedListener: SessionLengthsChangedListener | null =
     null;
 
+  private static projectUsageChangedListener: ProjectUsageChangedListener | null =
+    null;
+
   /*
    * Who asks this server's sockets again when sign-in rules change. One
    * listener: Realtime, which holds the sockets.
@@ -192,6 +237,16 @@ export default class RealtimeAccessChanges {
     listener: SessionLengthsChangedListener | null,
   ): void {
     RealtimeAccessChanges.sessionLengthsChangedListener = listener;
+  }
+
+  /*
+   * Who tells this server's pages in a project that its usage changed. One
+   * listener: Realtime, which holds the sockets.
+   */
+  public static onProjectUsageChanged(
+    listener: ProjectUsageChangedListener | null,
+  ): void {
+    RealtimeAccessChanges.projectUsageChangedListener = listener;
   }
 
   /*
@@ -432,13 +487,24 @@ export default class RealtimeAccessChanges {
     try {
       switch (change.kind) {
         case RealtimeAccessChangeKind.PermissionsChanged: {
-          RealtimeReaders.forgetUser(change.userId, change.projectId);
+          if (change.userId) {
+            RealtimeReaders.forgetUser(change.userId, change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForUser(
+              change.userId,
+              change.projectId,
+            );
 
-          // Their teams, for the Owned scope: in the project, or in every one.
-          RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
-            new ObjectID(change.userId),
-            change.projectId ? new ObjectID(change.projectId) : undefined,
-          );
+            // Their teams, for the Owned scope: in the project, or in every one.
+            RealtimeAccessChanges.getTeamMemberService().forgetTeamIdsForUser(
+              new ObjectID(change.userId),
+              change.projectId ? new ObjectID(change.projectId) : undefined,
+            );
+          } else if (change.projectId) {
+            RealtimeReaders.forgetProject(change.projectId);
+            UserPermissionUtil.forgetCachedPermissionsForProject(
+              change.projectId,
+            );
+          }
 
           return;
         }
@@ -453,6 +519,13 @@ export default class RealtimeAccessChanges {
         }
 
         case RealtimeAccessChangeKind.SessionsEnded: {
+          /*
+           * First, as it closes a door: the access tokens of these
+           * sessions are refused here from their next request, not when
+           * they expire (UserSessionService.isSessionLive, #9534).
+           */
+          RealtimeAccessChanges.refuseEndedSessions(change);
+
           RealtimeSessions.endWhere({
             userId: change.userId,
             sessionIds: change.sessionIds,
@@ -511,9 +584,51 @@ export default class RealtimeAccessChanges {
 
           return;
         }
+
+        case RealtimeAccessChangeKind.ProjectUsageChanged: {
+          RealtimeAccessChanges.projectUsageChangedListener?.(change.projectId);
+
+          return;
+        }
+
+        case RealtimeAccessChangeKind.MasterApiKeyChanged: {
+          RealtimeAccessChanges.getProjectMiddleware().forgetMasterApiKeyConfig();
+
+          return;
+        }
       }
     } catch (err) {
       logger.error("Realtime: an access change could not be applied here.");
+      logger.error(err);
+    }
+  }
+
+  /*
+   * The access tokens of sessions that ended are refused on this server
+   * from their next request (UserSessionService.forgetEndedSessions,
+   * forgetSessionsOfUser). A step of its own: should it fail, the live
+   * updates still end, and the sessions are read again here within
+   * LIVE_SESSION_CACHE_TTL_MS.
+   */
+  private static refuseEndedSessions(change: {
+    userId?: string | undefined;
+    sessionIds?: Array<string> | undefined;
+  }): void {
+    try {
+      const userSessionService: UserSessionServiceType =
+        RealtimeAccessChanges.getUserSessionService();
+
+      if (change.sessionIds) {
+        userSessionService.forgetEndedSessions(change.sessionIds);
+      }
+
+      if (change.userId) {
+        userSessionService.forgetSessionsOfUser(change.userId);
+      }
+    } catch (err) {
+      logger.error(
+        "Realtime: ended sessions could not be refused here at once; this server refuses them once it reads them again.",
+      );
       logger.error(err);
     }
   }
@@ -596,13 +711,17 @@ export default class RealtimeAccessChanges {
 
     switch (change["kind"]) {
       case RealtimeAccessChangeKind.PermissionsChanged:
-        if (!isId(userId) || (projectId !== undefined && !isId(projectId))) {
+        if (
+          (userId !== undefined && !isId(userId)) ||
+          (projectId !== undefined && !isId(projectId)) ||
+          (userId === undefined && projectId === undefined)
+        ) {
           return null;
         }
 
         return {
           kind: RealtimeAccessChangeKind.PermissionsChanged,
-          userId: userId,
+          userId: isId(userId) ? userId : undefined,
           projectId: isId(projectId) ? projectId : undefined,
         };
 
@@ -662,6 +781,19 @@ export default class RealtimeAccessChanges {
       case RealtimeAccessChangeKind.SessionLengthsChanged:
         return { kind: RealtimeAccessChangeKind.SessionLengthsChanged };
 
+      case RealtimeAccessChangeKind.ProjectUsageChanged:
+        if (!isId(projectId)) {
+          return null;
+        }
+
+        return {
+          kind: RealtimeAccessChangeKind.ProjectUsageChanged,
+          projectId,
+        };
+
+      case RealtimeAccessChangeKind.MasterApiKeyChanged:
+        return { kind: RealtimeAccessChangeKind.MasterApiKeyChanged };
+
       default:
         return null;
     }
@@ -672,9 +804,18 @@ export default class RealtimeAccessChanges {
    * extend DatabaseService, which imports Realtime, which imports this
    * module (see RealtimeReaders). Only their types are imported above.
    */
+  private static getProjectMiddleware(): typeof ProjectMiddlewareType {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    return require("../../Middleware/ProjectAuthorization").default;
+  }
   private static getUserService(): UserServiceType {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     return require("../../Services/UserService").default;
+  }
+
+  private static getUserSessionService(): UserSessionServiceType {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    return require("../../Services/UserSessionService").default;
   }
 
   private static getTeamMemberService(): TeamMemberServiceType {

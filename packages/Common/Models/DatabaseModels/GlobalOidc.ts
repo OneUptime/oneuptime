@@ -251,6 +251,34 @@ export default class GlobalOIDC extends BaseModel {
   })
   public restrictToAttachedProjects?: boolean = undefined;
 
+  /*
+   * Whether signing out of OneUptime signs the person out of this provider
+   * too (Types/SSO/IdentityProviderSignOut, #9535): for shared computers.
+   * Off by default, since on a single-user laptop it also signs the person
+   * out of every other app that uses the provider. Turning it on asks the
+   * provider's discovery document for its end_session_endpoint first
+   * (Utils/SSO/IdentityProviderSignOutCheck), and is refused without one.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Sign Out of the Identity Provider Too",
+    description:
+      "When enabled, signing out of OneUptime also signs the person out of this identity provider (OpenID Connect RP-initiated sign-out), so the next person on a shared computer signs in as themselves. It also signs them out of every other app that uses the provider. The provider must publish an end_session_endpoint and allow OneUptime's sign-in page as a sign-out redirect URI (post_logout_redirect_uri).",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: false,
+  })
+  public signOutOfIdentityProvider?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -344,52 +372,4 @@ export default class GlobalOIDC extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

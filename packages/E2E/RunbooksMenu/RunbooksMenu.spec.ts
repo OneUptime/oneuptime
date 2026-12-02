@@ -9,6 +9,7 @@ import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The Runbooks side menu, after AI Access went.
@@ -40,6 +41,8 @@ const RUNNERS: string = `${RUNBOOKS}/runners`;
 const GLOBAL_VARIABLES: string = `${RUNBOOKS}/settings/variables`;
 const OWNER_RULES: string = `${RUNBOOKS}/settings/owner-rules`;
 const LABEL_RULES: string = `${RUNBOOKS}/settings/label-rules`;
+// Who changed the rules above, what and when (#10462).
+const RULE_AUDIT_LOGS: string = `${RUNBOOKS}/settings/rules-audit-logs`;
 // The pages' old addresses: AI Access, and Runner Credentials before it.
 const AI_ACCESS: string = `${RUNBOOKS}/runner-credentials`;
 const PROJECT_SETTINGS: string = `/dashboard/${PROJECT_ID}/settings`;
@@ -121,15 +124,20 @@ async function open(
 }
 
 /*
- * The laptop menu, by the name it gives itself: "Main navigation", or what
- * the reader's language calls it.
+ * The laptop menu, by the name it gives itself: "Pages in this section",
+ * or what the reader's language calls it.
  */
-function desktopMenu(page: Page, name: string = "Main navigation"): Locator {
+function desktopMenu(
+  page: Page,
+  name: string = "Pages in this section",
+): Locator {
   return page.locator(`aside[role='navigation'][aria-label='${name}']`);
 }
 
 function phoneMenu(page: Page): Locator {
-  return page.locator("div[role='navigation'][aria-label='Main navigation']");
+  return page.locator(
+    "div[role='navigation'][aria-label='Pages in this section']",
+  );
 }
 
 // A section's toggle, by its heading's text (CSS draws it in capitals).
@@ -260,13 +268,17 @@ test.describe("at a laptop's 1280 pixels", () => {
       runnersBox!.y + runnersBox!.height,
     );
 
-    // Settings holds the variables and the rules, out of sight while folded.
+    /*
+     * Settings holds the variables, the rules and who changed the rules,
+     * out of sight while folded.
+     */
     const settings: Locator = await sectionBody(menu, "Settings");
 
     expect(await entries(settings)).toEqual([
       { href: GLOBAL_VARIABLES, text: "Global Variables" },
       { href: OWNER_RULES, text: "Owner Rules" },
       { href: LABEL_RULES, text: "Label Rules" },
+      { href: RULE_AUDIT_LOGS, text: "Rule Audit Logs" },
     ]);
     await expect(link(menu, GLOBAL_VARIABLES)).toBeHidden();
 
@@ -381,7 +393,7 @@ test.describe("at a laptop's 1280 pixels", () => {
     page: Page;
   }) => {
     await open(page, `${RUNNERS}?lang=de`);
-    const menu: Locator = desktopMenu(page, "Hauptnavigation");
+    const menu: Locator = desktopMenu(page, "Seiten in diesem Bereich");
 
     await expect(link(menu, RUNNERS)).toHaveText(GERMAN_RUNNERS);
     expect(await isMarked(link(menu, RUNNERS))).toBe(true);
@@ -489,4 +501,18 @@ test.describe("at a phone's 390 pixels", () => {
     );
     await expectNoSidewaysScroll(page);
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return language === "en" ? RUNBOOKS : `${RUNBOOKS}?lang=${language}`;
+  },
 });

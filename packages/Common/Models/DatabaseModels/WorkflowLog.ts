@@ -7,6 +7,7 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
+import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -14,11 +15,13 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
+import { WorkflowRunAs } from "../../Types/Workflow/WorkflowRunAs";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
@@ -64,6 +67,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Logs of the workflows executed",
 })
 @Index(["workflowStatus", "createdAt"]) // Worker sweep for scheduled/timed-out runs
+@Index(["projectId", "createdAt"]) // Per-project workflow logs list, newest first (#11747)
+/*
+ * BRIN("createdAt") for cross-project retention purges (OlderRowsPurge, #11747).
+ * Built online by 1809188131748-AddShortRetentionLogBrinIndexes; TypeORM cannot
+ * express USING BRIN, so UNSYNCHRONIZED_INDEX keeps the schema builder from
+ * dropping it.
+ */
+@Index("IDX_WORKFLOWLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class WorkflowLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -555,49 +566,209 @@ export default class WorkflowLog extends BaseModel {
   })
   public startedByUserId?: ObjectID = undefined;
 
+  /*
+   * What this run's steps acted as (Types/Workflow/WorkflowRunAs, #9695):
+   * the workflow's Run As when the run started, or when it carried on after
+   * a Sleep step. OneUptime records it as the run starts; no request writes
+   * it. Empty for a run that never got that far, and for every run from
+   * before Run As existed, which all ran as Default.
+   */
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
     update: [],
   })
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(WorkflowRunAs),
+    computed: true,
+    title: "Ran As",
     description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
+      "What the run's steps could do in the project: Default, ProjectOwner or CustomRole (runAsCustomRoleName names the role). Set by OneUptime as the run starts.",
+    example: WorkflowRunAs.Default,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public runAs?: WorkflowRunAs = undefined;
+
+  /*
+   * The custom role the run acted as, by the name it had then, so the run
+   * still says what it ran as once the role is renamed or deleted.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    computed: true,
+    title: "Ran As Custom Role",
+    description:
+      "The name of the custom role the run's steps acted as, as it was when the run started. Empty unless the run ran as a custom role.",
+    example: "Team Provisioner",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public runAsCustomRoleName?: string = undefined;
+
+  /*
+   * The person whose permissions a run that acted as more than Default ran
+   * with (Workflow.runAsGivenByUserId when it started). Empty for a run
+   * that acted as Default.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "runAsGivenByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+    title: "Ran As Given by User",
+    description:
+      "The person whose permissions the run ran with, when it ran as more than Default.",
   })
   @ManyToOne(
     () => {
       return User;
     },
     {
-      cascade: false,
       eager: false,
       nullable: true,
       onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
+  @JoinColumn({ name: "runAsGivenByUserId" })
+  public runAsGivenByUser?: User = undefined;
 
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
     update: [],
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
+    title: "Ran As Given by User ID",
     description:
-      "User ID who deleted this object (if this object was deleted by a User)",
+      "ID of the person whose permissions the run ran with, when it ran as more than Default.",
   })
   @Column({
     type: ColumnType.ObjectID,
     nullable: true,
     transformer: ObjectID.getDatabaseTransformer(),
   })
-  public deletedByUserId?: ObjectID = undefined;
+  public runAsGivenByUserId?: ObjectID = undefined;
+
+  /*
+   * The project API key whose permissions a run that acted as more than
+   * Default ran with, when a key gave them (#9765: Workflow
+   * .runAsGivenByApiKeyId when it started), with the key's name then, so the
+   * run still says which key it was once the key is renamed or deleted.
+   * Kept as the run read it, with no key to ApiKey: a run's record is
+   * history, and deleting a key leaves its runs as they were.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    computed: true,
+    title: "Ran As Given by API Key ID",
+    description:
+      "ID of the project API key whose permissions the run ran with, when it ran as more than Default and a key gave them.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public runAsGivenByApiKeyId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflowLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    computed: true,
+    title: "Ran As Given by API Key Name",
+    description:
+      "The name of the project API key whose permissions the run ran with, as it was when the run started. Empty unless a key gave them.",
+    example: "Terraform",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public runAsGivenByApiKeyName?: string = undefined;
 }

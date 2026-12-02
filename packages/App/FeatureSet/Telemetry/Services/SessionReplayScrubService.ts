@@ -1,13 +1,27 @@
-import { ScrubRegExp } from "Common/Types/Telemetry/ScrubRule";
+import {
+  ScrubRegExp,
+  scrubRegExpUnderKeys,
+} from "Common/Types/Telemetry/ScrubRule";
 import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import LogScrubAction from "Common/Types/Log/LogScrubAction";
 import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import crypto from "crypto";
 import LogScrubRuleService from "./LogScrubRuleService";
 import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
+import ScrubAction from "Common/Server/Utils/Telemetry/ScrubAction";
+import { getScrubRulesOfRecord } from "Common/Types/Telemetry/ScrubRuleScope";
+import { getHintsOfKey } from "Common/Utils/Telemetry/ScrubBuiltInPatterns";
+import {
+  MAX_NAMING_KEY_LENGTH,
+  SessionReplayFormFieldNames,
+} from "../Utils/SessionReplayFormFields";
+import { findSensitiveKeyNumbers } from "Common/Utils/Telemetry/ScrubSensitiveKeyNumbers";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
+import { CompiledScrubRule as EngineCompiledScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
+import LogScrubEngine from "Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
+import { SessionReplayCustomEventTag } from "Common/Types/Rum/SessionReplayCustomEvents";
 
 /*
  * Server-side second net over a decoded rrweb event tree.
@@ -39,16 +53,17 @@ import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
  */
 
 /*
- * Structurally identical to the (unexported) CompiledRule in
- * LogScrubRuleService, so the array that method returns assigns to this
- * without a cast. Loading is delegated there deliberately: the pattern
- * table, the custom-regex compilation and the 60s cache all stay in one
- * place, and only the walker and the action application are new here.
+ * A rule as LogScrubRuleService compiles it - the one log engine's own
+ * type - so the array that method returns is this, keys and all. Loading
+ * is delegated there deliberately: the pattern table, the custom-regex
+ * compilation and the 60s cache all stay in one place, and only the walker
+ * and the action application are new here. A session's tags are run
+ * through that engine itself (scrubTags), as a log's attributes are.
  */
-export interface CompiledScrubRule {
-  rule: LogScrubRule;
-  regex: ScrubRegExp;
-}
+export type CompiledScrubRule = EngineCompiledScrubRule<LogScrubRule>;
+
+// rrweb's custom event: what the recorders' markers are, a tag and a payload.
+const RRWEB_CUSTOM_EVENT_TYPE: number = 5;
 
 /*
  * Depth ceiling, counted in JSON nesting levels rather than DOM levels.
@@ -76,8 +91,28 @@ const MAX_DEPTH: number = 512;
  */
 const MAX_NODES: number = 250_000;
 
-/* Yield roughly every 2,000 nodes visited. */
-const YIELD_EVERY_NODES: number = 2000;
+/*
+ * The event loop is handed back by the time the walk's work took, not
+ * every 2,000 nodes: a node's work grows with its text - up to
+ * MAX_SCANNED_STRING_LENGTH read by every rule of the project - so 2,000
+ * nodes of inlined text held the loop for seconds. One budget for each
+ * walk, asked before each node (Common/Server/Utils/EventLoop.ts, #8925).
+ */
+const walkBudgets: WeakMap<SessionReplayScrubResult, EventLoopBudget> =
+  new WeakMap<SessionReplayScrubResult, EventLoopBudget>();
+
+/*
+ * The form fields a walk has seen, by node id, and the attributes that name
+ * each one's value (#11501): what an input event for that node is read
+ * under. The session's (#11563): those its earlier chunks serialized too,
+ * when the caller hands them (SessionReplayFormFields), so a chunk the
+ * recorder's timer cut reads the input events of a field another chunk's
+ * snapshot serialized under its names. A walk of its own otherwise.
+ */
+const formFieldsOfWalks: WeakMap<
+  SessionReplayScrubResult,
+  SessionReplayFormFieldNames
+> = new WeakMap<SessionReplayScrubResult, SessionReplayFormFieldNames>();
 
 /*
  * Strings longer than this are not regex-scanned. A 2MB inlined stylesheet
@@ -199,6 +234,40 @@ const PLUMBING_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set<string>([
 
 const DATA_URI_PREFIX: RegExp = /^data:/i;
 
+/*
+ * ---- What names a form field's value (#11501). ----
+ *
+ * A pattern rule reads a value under the key it is held under, as Data
+ * Security reads a field's name (ScrubRegExp.underKey, #11383): a Phone
+ * Number rule hides a national number under `data-phone`. But a form
+ * field's typed value is recorded under `value`, and as an input event's
+ * `text`, while what names it sits beside it: `<input name="phone">`,
+ * `type="tel"`, `autocomplete="postal-code"`, `id="customerPhone"`. So a
+ * form field's value - in its serialized node, in a mutation of its
+ * attributes and in the input events rrweb records for it by node id - is
+ * read under each of these attributes too, as its key: a Sensitive
+ * Attribute Keys rule hides the value of an input named `api_token`.
+ */
+const FORM_FIELD_TAGS: ReadonlySet<string> = new Set<string>([
+  "input",
+  "textarea",
+  "select",
+]);
+
+// The attributes of a form field that name its value, in the order they are read.
+const VALUE_NAMING_ATTRIBUTES: ReadonlyArray<string> = [
+  "name",
+  "id",
+  "autocomplete",
+  "type",
+];
+
+// The attribute of a form field that holds what was typed or chosen in it.
+const VALUE_ATTRIBUTE: string = "value";
+
+// rrweb's incremental source of an input event: { source: 5, id, text }.
+const INPUT_EVENT_SOURCE: number = 5;
+
 interface WalkContext {
   /*
    * True while walking the `attributes` map of a serialized node or an
@@ -206,6 +275,11 @@ interface WalkContext {
    * plumbing list applies instead of the structural one.
    */
   isAttributeMap: boolean;
+  /*
+   * In a form field's attributes map: the attributes that name its value,
+   * as keys its `value` is read under too (#11501).
+   */
+  valueKeys?: ReadonlyArray<string> | undefined;
 }
 
 export interface SessionReplayScrubResult {
@@ -237,11 +311,191 @@ export default class SessionReplayScrubService {
    * empty rule array; for replay that would mean writing an unscrubbed
    * recording because Postgres was briefly unreachable. The caller must
    * treat a throw as "drop the chunk".
+   *
+   * Only the rules that apply to the replay's RUM application: a rule that
+   * names a service scrubs that service's logs alone, and a replay is no
+   * service's (Types/Telemetry/ScrubRuleScope, #10433).
    */
   public static async loadRules(
     projectId: ObjectID,
+    rumApplicationId?: ObjectID | string | null | undefined,
   ): Promise<Array<CompiledScrubRule>> {
-    return await LogScrubRuleService.loadScrubRules(projectId);
+    return getScrubRulesOfRecord(
+      await LogScrubRuleService.loadScrubRules(projectId),
+      rumApplicationId,
+    );
+  }
+
+  /*
+   * A session's tags (setTags(), addTag()) as the project's rules leave
+   * them (#11458). The tags are the one host-supplied string the recorder
+   * never masks - they exist to be searched - and everyone who can list
+   * sessions reads them, so a tag holding an email is a leak Data Security
+   * finds (sessions.tags.<key>), and Scrub It's rule for it must reach it.
+   *
+   * So the tags are read as a log record's attributes are, by the one log
+   * engine (Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine): a
+   * pattern rule whose fields reach attributes finds its matches in their
+   * values, a Sensitive Attribute Keys rule hides every tag under a key
+   * that looks secret, and a Named Attributes rule the whole value of each
+   * tag it names - exactly what Data Security's coverage says a rule does
+   * to a tag (TelemetryScrubCoverage, through TelemetryScrubTarget). Only
+   * the application's own rules, those for every service and app
+   * (loadRules).
+   *
+   * Each value a rule changes is counted under the application and the
+   * session's app version (`appVersion`), the version the fix watch reads
+   * sessions in (#10832), so a code fix is never proven by a rule hiding
+   * what the code still writes. `countValues` false counts nothing: the
+   * recording's own copy of the same tags (scrubTagMarkers). A copy - the
+   * map handed in is left as it is - and the keys stay as the page wrote
+   * them.
+   */
+  public static scrubTags(data: {
+    tags: Record<string, string>;
+    compiledRules: Array<CompiledScrubRule>;
+    rumApplicationId: ObjectID | string;
+    appVersion?: string | undefined;
+    countValues?: boolean | undefined;
+  }): Record<string, string> {
+    const keys: Array<string> = Object.keys(data.tags);
+
+    if (data.compiledRules.length === 0 || keys.length === 0) {
+      return data.tags;
+    }
+
+    /*
+     * The keys are the page's, so each is written as the copy's own key:
+     * one named "__proto__" is kept, never set as the copy's prototype.
+     */
+    const attributes: JSONObject = {};
+
+    for (const key of keys) {
+      writeOwnValue(attributes, key, data.tags[key]!);
+    }
+
+    const record: JSONObject = {
+      primaryEntityId: data.rumApplicationId.toString(),
+      attributes,
+    };
+
+    LogScrubEngine.scrubLog(record, data.compiledRules, null, {
+      countValues: data.countValues !== false,
+      serviceVersion: data.appVersion || "",
+    });
+
+    const left: JSONObject = record["attributes"] as JSONObject;
+    const scrubbed: Record<string, string> = {};
+
+    for (const key of keys) {
+      const value: JSONValue | undefined = readOwnValue(left, key);
+
+      writeOwnValue(
+        scrubbed,
+        key,
+        typeof value === "string" ? value : data.tags[key]!,
+      );
+    }
+
+    return scrubbed;
+  }
+
+  /*
+   * The recording's own copy of a session's tags (#11458): each
+   * oneuptime.tags marker the recorders write when setTags() or addTag()
+   * changes the map - the browser's { tags: {...} }, React Native's the
+   * map itself - given what scrubTags leaves of it, in place. The walker
+   * already ran each value past the pattern and key rules; this adds what
+   * only the log engine does, a Named Attributes rule's keys, so the
+   * recording never keeps a tag its session's tags no longer do. Counts
+   * nothing: the session's tags were counted. Returns the tags it changed.
+   */
+  public static scrubTagMarkers(
+    events: Array<JSONValue>,
+    compiledRules: Array<CompiledScrubRule>,
+  ): number {
+    if (compiledRules.length === 0) {
+      return 0;
+    }
+
+    let changed: number = 0;
+
+    for (const event of events) {
+      const data: JSONObject | null = this.tagMarkerDataOf(event);
+
+      if (!data) {
+        continue;
+      }
+
+      const payload: unknown = data["payload"];
+      const nested: unknown =
+        payload && typeof payload === "object" && !Array.isArray(payload)
+          ? (payload as JSONObject)["tags"]
+          : undefined;
+      // The browser's payload holds the map under `tags`; React Native's is the map.
+      const map: unknown = this.isStringMap(nested) ? nested : payload;
+
+      if (!this.isStringMap(map)) {
+        continue;
+      }
+
+      const tags: Record<string, string> = map as Record<string, string>;
+      const scrubbed: Record<string, string> = this.scrubTags({
+        tags,
+        compiledRules,
+        rumApplicationId: "",
+        countValues: false,
+      });
+
+      for (const key of Object.keys(tags)) {
+        if (scrubbed[key] !== tags[key]) {
+          tags[key] = scrubbed[key]!;
+          changed++;
+        }
+      }
+    }
+
+    return changed;
+  }
+
+  // An rrweb custom event's data, when the event is a oneuptime.tags marker.
+  private static tagMarkerDataOf(
+    event: JSONValue | undefined,
+  ): JSONObject | null {
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      return null;
+    }
+
+    const record: JSONObject = event as JSONObject;
+    const data: unknown = record["data"];
+
+    if (
+      record["type"] !== RRWEB_CUSTOM_EVENT_TYPE ||
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      (data as JSONObject)["tag"] !== SessionReplayCustomEventTag.Tags
+    ) {
+      return null;
+    }
+
+    return data as JSONObject;
+  }
+
+  // A map of texts with at least one entry, as a recorder writes a session's tags.
+  private static isStringMap(value: unknown): boolean {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return false;
+    }
+
+    const values: Array<unknown> = Object.values(value as JSONObject);
+
+    return (
+      values.length > 0 &&
+      values.every((entry: unknown): boolean => {
+        return typeof entry === "string";
+      })
+    );
   }
 
   /*
@@ -250,10 +504,15 @@ export default class SessionReplayScrubService {
    * In place, rather than returning a copy, because the tree is already the
    * only copy the worker holds and duplicating a multi-hundred-KB structure
    * per chunk would double the worker's peak memory for no benefit.
+   *
+   * `formFields`: the session's form fields its earlier chunks serialized,
+   * which the walk reads its input events under and adds the chunk's own
+   * to (#11563). A walk of its own when left out.
    */
   public static async scrubEvents(
     events: Array<JSONValue>,
     compiledRules: Array<CompiledScrubRule>,
+    formFields?: SessionReplayFormFieldNames | undefined,
   ): Promise<SessionReplayScrubResult> {
     const state: SessionReplayScrubResult = {
       isComplete: true,
@@ -274,11 +533,126 @@ export default class SessionReplayScrubService {
       return state;
     }
 
+    walkBudgets.set(state, new EventLoopBudget());
+    formFieldsOfWalks.set(
+      state,
+      formFields || new SessionReplayFormFieldNames(),
+    );
+
     await this.walkArray(events, compiledRules, 0, state, {
       isAttributeMap: false,
     });
 
+    // A session's tags in the recording too, as its tags column has them (#11458).
+    if (state.isComplete) {
+      state.stringsScrubbed += this.scrubTagMarkers(events, compiledRules);
+    }
+
     return state;
+  }
+
+  /*
+   * The attributes of a form field's map that name its value - its name,
+   * id, autocomplete and type, as written (#11501) - none for a map that
+   * names nothing.
+   */
+  private static namingKeysOf(attributes: JSONObject): Array<string> {
+    // Each naming attribute's value, by its name in lower case: the first one written.
+    const byName: Map<string, string> = new Map<string, string>();
+
+    for (const attribute of Object.keys(attributes)) {
+      const value: JSONValue | undefined = attributes[attribute];
+      const name: string = attribute.toLowerCase();
+
+      if (
+        typeof value === "string" &&
+        VALUE_NAMING_ATTRIBUTES.includes(name) &&
+        !byName.has(name)
+      ) {
+        byName.set(name, value);
+      }
+    }
+
+    const keys: Array<string> = [];
+
+    for (const name of VALUE_NAMING_ATTRIBUTES) {
+      const key: string = (byName.get(name) || "")
+        .trim()
+        .slice(0, MAX_NAMING_KEY_LENGTH);
+
+      if (key && !keys.includes(key)) {
+        keys.push(key);
+      }
+    }
+
+    return keys;
+  }
+
+  /*
+   * What names the value of a node being walked, when it is a form field's
+   * (#11501): a serialized input, textarea or select - remembered by its
+   * node id for the input events after it - or a mutation of one's
+   * attributes, by the id it names.
+   */
+  private static valueKeysOfNode(
+    node: JSONObject,
+    state: SessionReplayScrubResult,
+  ): ReadonlyArray<string> | undefined {
+    const attributes: JSONValue | undefined = node["attributes"];
+
+    if (
+      !attributes ||
+      typeof attributes !== "object" ||
+      Array.isArray(attributes)
+    ) {
+      return undefined;
+    }
+
+    const fields: SessionReplayFormFieldNames | undefined =
+      formFieldsOfWalks.get(state);
+    const id: JSONValue | undefined = node["id"];
+    const tagName: JSONValue | undefined = node["tagName"];
+    const own: Array<string> = this.namingKeysOf(attributes as JSONObject);
+
+    if (typeof tagName === "string") {
+      if (!FORM_FIELD_TAGS.has(tagName.toLowerCase())) {
+        return undefined;
+      }
+
+      // Within the session's MAX_REMEMBERED_FORM_FIELDS (SessionReplayFormFields).
+      if (typeof id === "number" && fields) {
+        fields.remember(id, own);
+      }
+
+      return own;
+    }
+
+    // A mutation of a node's attributes: { id, attributes }, of a field seen before.
+    const known: ReadonlyArray<string> | undefined =
+      typeof id === "number" ? fields?.get(id) : undefined;
+
+    if (!known) {
+      return undefined;
+    }
+
+    return Array.from(new Set<string>([...own, ...known]));
+  }
+
+  /*
+   * What names the text of an input event, { source: 5, id, text }: the
+   * form field of its node id, when the walk saw it (#11501).
+   */
+  private static textKeysOfNode(
+    node: JSONObject,
+    state: SessionReplayScrubResult,
+  ): ReadonlyArray<string> | undefined {
+    const id: JSONValue | undefined = node["id"];
+
+    if (node["source"] !== INPUT_EVENT_SOURCE || typeof id !== "number") {
+      return undefined;
+    }
+
+    return formFieldsOfWalks.get(state)?.get(id);
   }
 
   private static async walkArray(
@@ -356,6 +730,14 @@ export default class SessionReplayScrubService {
       return;
     }
 
+    // A form field's, or an input event's: what names the value it holds (#11501).
+    const valueKeys: ReadonlyArray<string> | undefined = context.isAttributeMap
+      ? undefined
+      : this.valueKeysOfNode(node, state);
+    const textKeys: ReadonlyArray<string> | undefined = context.isAttributeMap
+      ? undefined
+      : this.textKeysOfNode(node, state);
+
     for (const key of Object.keys(node)) {
       if (!(await this.visitNode(state))) {
         return;
@@ -382,7 +764,19 @@ export default class SessionReplayScrubService {
           continue;
         }
 
-        node[key] = this.scrubValueForKey(key, value, compiledRules, state);
+        node[key] = this.scrubValueForKey(
+          key,
+          value,
+          compiledRules,
+          state,
+          this.keysAlsoNaming(key, context, textKeys),
+        );
+        continue;
+      }
+
+      // A number under a key that names what it is: a custom event's {phone: 2012345678} (#11500).
+      if (typeof value === "number") {
+        node[key] = this.scrubNumberForKey(key, value, compiledRules, state);
         continue;
       }
 
@@ -403,10 +797,31 @@ export default class SessionReplayScrubService {
           compiledRules,
           depth + 1,
           state,
-          { isAttributeMap: key === "attributes" },
+          key === "attributes"
+            ? { isAttributeMap: true, valueKeys }
+            : { isAttributeMap: false },
         );
       }
     }
+  }
+
+  /*
+   * The keys besides its own a string is read under (#11501): a form
+   * field's `value` under the attributes that name it, and an input event's
+   * `text` under its field's - none for any other.
+   */
+  private static keysAlsoNaming(
+    key: string,
+    context: WalkContext,
+    textKeys: ReadonlyArray<string> | undefined,
+  ): ReadonlyArray<string> | undefined {
+    if (context.isAttributeMap) {
+      return key.toLowerCase() === VALUE_ATTRIBUTE
+        ? context.valueKeys
+        : undefined;
+    }
+
+    return key === "text" ? textKeys : undefined;
   }
 
   private static isStructuralKey(key: string, context: WalkContext): boolean {
@@ -422,8 +837,9 @@ export default class SessionReplayScrubService {
   }
 
   /*
-   * Count a visited node, yielding to the event loop periodically and
-   * signalling the caller to stop once the node cap is hit.
+   * Count a visited node, handing the event loop back once the walk's work
+   * since the last time took its budget, and signalling the caller to stop
+   * once the node cap is hit.
    */
   private static async visitNode(
     state: SessionReplayScrubResult,
@@ -435,8 +851,10 @@ export default class SessionReplayScrubService {
       return false;
     }
 
-    if (state.nodesVisited % YIELD_EVERY_NODES === 0) {
-      await EventLoop.yieldToEventLoop();
+    const eventLoopBudget: EventLoopBudget | undefined = walkBudgets.get(state);
+
+    if (eventLoopBudget !== undefined && eventLoopBudget.isSpent()) {
+      await eventLoopBudget.handBack();
     }
 
     return true;
@@ -456,6 +874,8 @@ export default class SessionReplayScrubService {
     value: string,
     compiledRules: Array<CompiledScrubRule>,
     state: SessionReplayScrubResult,
+    // What else names the value: a form field's name, id, autocomplete and type (#11501).
+    alsoKeys?: ReadonlyArray<string> | undefined,
   ): string {
     let result: string = value;
 
@@ -466,26 +886,120 @@ export default class SessionReplayScrubService {
         continue;
       }
 
-      if (compiled.regex.test(key)) {
+      if (
+        compiled.regex.test(key) ||
+        (alsoKeys || []).some((naming: string): boolean => {
+          return compiled.regex.test(naming);
+        })
+      ) {
         state.stringsScrubbed++;
 
         return this.applyScrubAction(
           result,
           (compiled.rule.scrubAction as string) || LogScrubAction.Redact,
           LogScrubPatternType.SensitiveKeys,
+          compiled.rule.projectId,
         );
       }
     }
 
-    result = this.scrubString(result, compiledRules, state);
+    result = this.scrubString(result, compiledRules, state, key, alsoKeys);
 
     return result;
   }
 
+  /*
+   * A number under a key, as a log rule reads one (#11383, #11500): kept,
+   * unless a pattern rule reads a number under that key - a Phone Number
+   * rule under `phone`, an SSN rule under `ssn` - and hides some of its
+   * text: then the rule's text, as a string. A key that names nothing
+   * keeps its number, as an id or a position must - but for one whose
+   * digits alone the rule's type's detectors find a value in, a card
+   * number (#11565). Under a key that looks secret, a Sensitive Attribute
+   * Keys rule hides a number Data Security finds sensitive data in, and
+   * keeps every other (ScrubSensitiveKeyNumbers).
+   */
+  private static scrubNumberForKey(
+    key: string,
+    value: number,
+    compiledRules: Array<CompiledScrubRule>,
+    state: SessionReplayScrubResult,
+  ): JSONValue {
+    if (!Number.isFinite(value)) {
+      return value;
+    }
+
+    const text: string = String(value);
+    let result: string = text;
+
+    for (const compiled of compiledRules) {
+      const patternType: string = (compiled.rule.patternType as string) || "";
+
+      if (patternType === LogScrubPatternType.SensitiveKeys) {
+        if (
+          compiled.regex.test(key) &&
+          findSensitiveKeyNumbers(key, value)?.(text)
+        ) {
+          state.stringsScrubbed++;
+
+          return this.applyScrubAction(
+            text,
+            (compiled.rule.scrubAction as string) || LogScrubAction.Redact,
+            LogScrubPatternType.SensitiveKeys,
+            compiled.rule.projectId,
+          );
+        }
+
+        continue;
+      }
+
+      const regex: ScrubRegExp = scrubRegExpUnderKeys(
+        compiled.regex,
+        [key],
+        value,
+      );
+
+      if (regex === compiled.regex) {
+        continue;
+      }
+
+      const action: string =
+        (compiled.rule.scrubAction as string) || LogScrubAction.Redact;
+      const replaced: string = regex.replace(
+        result,
+        (match: string): string => {
+          return this.applyScrubAction(
+            match,
+            action,
+            patternType,
+            compiled.rule.projectId,
+            regex,
+          );
+        },
+      );
+
+      if (replaced !== result) {
+        state.stringsScrubbed++;
+        result = replaced;
+      }
+    }
+
+    return result === text ? value : result;
+  }
+
+  /*
+   * The value-shaped rules over one string. `key`: the property or DOM
+   * attribute it is the value of, when it is one - a pattern rule reads it
+   * as that key says (ScrubRegExp.underKey, #11383), as a log rule reads an
+   * attribute: a Phone Number rule hides 02012345678 under `data-phone`.
+   */
   private static scrubString(
     value: string,
     compiledRules: Array<CompiledScrubRule>,
     state: SessionReplayScrubResult,
+    key?: string | undefined,
+    // Read under these too, as its keys: what names a form field's value (#11501).
+    alsoKeys?: ReadonlyArray<string> | undefined,
   ): string {
     if (!value) {
       return value;
@@ -504,6 +1018,10 @@ export default class SessionReplayScrubService {
     PatternWorkScope.handOverRecord(value);
 
     let result: string = value;
+    const readUnder: Array<string> = this.keysReadApart([
+      key,
+      ...(alsoKeys || []),
+    ]);
 
     for (const compiled of compiledRules) {
       const patternType: string = (compiled.rule.patternType as string) || "";
@@ -515,11 +1033,22 @@ export default class SessionReplayScrubService {
 
       const action: string =
         (compiled.rule.scrubAction as string) || LogScrubAction.Redact;
+      const regex: ScrubRegExp = scrubRegExpUnderKeys(
+        compiled.regex,
+        readUnder,
+        result,
+      );
 
-      const replaced: string = compiled.regex.replace(
+      const replaced: string = regex.replace(
         result,
         (match: string): string => {
-          return this.applyScrubAction(match, action, patternType);
+          return this.applyScrubAction(
+            match,
+            action,
+            patternType,
+            compiled.rule.projectId,
+            regex,
+          );
         },
       );
 
@@ -533,90 +1062,58 @@ export default class SessionReplayScrubService {
   }
 
   /*
+   * The keys a value is read under, one for each set of types they name
+   * (#11501): a pattern rule reads a value under a key by the types the key
+   * names (ScrubBuiltInPatterns' readsUnderKey), and a Custom Regex rule
+   * reads a text alike under any key, so a field's `name="phone"` and
+   * `type="tel"` read it alike - and a long value typed into a field named
+   * for a phone is read once under them, not once for each name.
+   */
+  private static keysReadApart(
+    keys: ReadonlyArray<string | undefined>,
+  ): Array<string> {
+    const named: Set<string> = new Set<string>();
+    const apart: Array<string> = [];
+
+    for (const key of keys) {
+      if (!key) {
+        continue;
+      }
+
+      const types: string = Array.from(getHintsOfKey(key)).sort().join(",");
+
+      if (!named.has(types)) {
+        named.add(types);
+        apart.push(key);
+      }
+    }
+
+    return apart;
+  }
+
+  /*
    * Same three actions and the same output shapes as the log scrubber, so a
-   * customer's rules mean the same thing wherever they are applied. Kept
-   * local because the log service's version is private; the shapes are
-   * pinned by SessionReplayScrubService.test.ts.
+   * customer's rules mean the same thing wherever they are applied: the log,
+   * trace and session replay scrubbers all ask the one module
+   * (Common/Server/Utils/Telemetry/ScrubAction). A Hash rule makes its
+   * project's token there (ScrubHashToken, #10394), as a log rule does -
+   * the same rule hashes a value alike in a recording and in a log line.
+   * `pattern`: the rule's compiled pattern, which says how a match it found
+   * in a reading reads (#11199), as a log rule's does.
    */
   private static applyScrubAction(
     match: string,
     action: string,
     patternType: string,
+    projectId?: ObjectID | string | null | undefined,
+    pattern?: ScrubRegExp | undefined,
   ): string {
-    switch (action) {
-      case LogScrubAction.Redact:
-        return "[REDACTED]";
-
-      case LogScrubAction.Hash: {
-        const hash: string = crypto
-          .createHash("sha256")
-          .update(match)
-          .digest("hex")
-          .substring(0, 8);
-        return `[HASHED:${hash}]`;
-      }
-
-      case LogScrubAction.Mask:
-        return this.maskValue(match, patternType);
-
-      default:
-        return "[REDACTED]";
-    }
-  }
-
-  private static maskValue(value: string, patternType: string): string {
-    switch (patternType) {
-      case LogScrubPatternType.Email: {
-        const atIndex: number = value.indexOf("@");
-
-        if (atIndex > 0) {
-          const dotIndex: number = value.lastIndexOf(".");
-
-          if (dotIndex > atIndex) {
-            return value[0] + "***@***" + value.substring(dotIndex);
-          }
-        }
-
-        return "***@***.***";
-      }
-
-      case LogScrubPatternType.CreditCard: {
-        const digits: string = value.replace(/[-\s]/g, "");
-
-        if (digits.length >= 4) {
-          return "****-****-****-" + digits.substring(digits.length - 4);
-        }
-
-        return "****-****-****-****";
-      }
-
-      case LogScrubPatternType.SSN:
-        return "***-**-" + value.substring(value.length - 4);
-
-      case LogScrubPatternType.PhoneNumber: {
-        const phoneDigits: string = value.replace(/[^0-9]/g, "");
-
-        if (phoneDigits.length >= 4) {
-          return "***-***-" + phoneDigits.substring(phoneDigits.length - 4);
-        }
-
-        return "***-***-****";
-      }
-
-      case LogScrubPatternType.IPAddress:
-        return "***.***.***.***";
-
-      default: {
-        if (value.length <= 2) {
-          return "***";
-        }
-
-        return (
-          value[0] +
-          "*".repeat(Math.max(value.length - 2, 3)) +
-          value[value.length - 1]!
-        );
-      }
-    }
+    return ScrubAction.apply({
+      match: match,
+      action: action,
+      patternType: patternType,
+      projectId: projectId,
+      pattern: pattern,
+    });
   }
 }

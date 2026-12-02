@@ -9,12 +9,18 @@ import {
   translateFormFieldDefaults,
 } from "Common/Types/Form/FormField";
 import FormTargetType, {
-  DEFAULT_FORM_TARGET_TYPE,
   FORM_TARGET_TYPE_TEXT,
   FORM_TARGET_TYPES,
   readFormTargetType,
 } from "Common/Types/Form/FormTargetType";
-import IconProp from "Common/Types/Icon/IconProp";
+import {
+  FORM_TARGET_ICONS,
+  getCreateFormDisabledReason,
+  getDefaultFormTargetToOffer,
+  getFormTargetsToOffer,
+} from "../../Components/FormBuilder/OnSubmit/FormTargetChoices";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { JSONArray } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
@@ -26,6 +32,11 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 /*
  * Forms: every form of the project, what each one creates and whether it is
@@ -38,24 +49,37 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
  * next step is obvious: adjust the questions, then share the link.
  */
 
-const TARGET_ICONS: Record<FormTargetType, IconProp> = {
-  [FormTargetType.Incident]: IconProp.Alert,
-  [FormTargetType.ScheduledMaintenance]: IconProp.Clock,
-};
-
 const Forms: FunctionComponent<PageComponentProps> = (
   _props: PageComponentProps,
 ): ReactElement => {
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<Form>({
+    modelType: Form,
+  });
   const { translateString } = useTranslateValue();
 
   const tx: (text: string) => string = (text: string): string => {
     return translateString(text) || text;
   };
 
+  /*
+   * Every target the reader may set a form up for (#10760, #10943): one
+   * known to be refused is left out, Create Form starts on the first one
+   * offered, and when none is offered Create Form is locked with why.
+   */
+  const offeredTargets: Array<FormTargetType> = getFormTargetsToOffer();
+  const defaultTarget: FormTargetType | undefined =
+    getDefaultFormTargetToOffer(offeredTargets);
+  const createDisabledReason: string | undefined =
+    getCreateFormDisabledReason(offeredTargets);
+
   return (
     <Fragment>
       <ModelTable<Form>
         modelType={Form}
+        refreshToggle={firstRun.refreshToken}
+        showCreateForm={firstRun.showCreateForm}
+        emptyState={createDisabledReason ? undefined : firstRun.getEmptyState()}
         // Enable or Disable in each row's ⋯ menu: the one that changes the row.
         rowSwitch={{ column: "isEnabled" }}
         id="forms-table"
@@ -67,6 +91,7 @@ const Forms: FunctionComponent<PageComponentProps> = (
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}
+        createDisabledReason={createDisabledReason}
         isViewable={true}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
@@ -82,9 +107,13 @@ const Forms: FunctionComponent<PageComponentProps> = (
           targetType: true,
           isEnabled: true,
         }}
-        createInitialValues={{
-          targetType: DEFAULT_FORM_TARGET_TYPE,
-        }}
+        createInitialValues={
+          defaultTarget
+            ? {
+                targetType: defaultTarget,
+              }
+            : undefined
+        }
         showViewIdButton={true}
         formFields={[
           {
@@ -105,18 +134,23 @@ const Forms: FunctionComponent<PageComponentProps> = (
             description: FormsCopy.createsDescription,
             fieldType: FormFieldSchemaType.CardSelect,
             cardSelectSingleColumn: true,
-            cardSelectOptions: FORM_TARGET_TYPES.map(
+            /*
+             * Every target the reader may set a form up for: each target
+             * takes permission to create that kind of record
+             * (getFormTargetsToOffer).
+             */
+            cardSelectOptions: offeredTargets.map(
               (target: FormTargetType): CardSelectOption => {
                 return {
                   value: target,
                   title: FORM_TARGET_TYPE_TEXT[target].title,
                   description: FORM_TARGET_TYPE_TEXT[target].description,
-                  icon: TARGET_ICONS[target],
+                  icon: FORM_TARGET_ICONS[target],
                 };
               },
             ),
             required: true,
-            defaultValue: DEFAULT_FORM_TARGET_TYPE,
+            defaultValue: defaultTarget,
           },
           {
             field: {
@@ -149,6 +183,7 @@ const Forms: FunctionComponent<PageComponentProps> = (
           return item;
         }}
         onCreateSuccess={async (item: Form): Promise<Form> => {
+          firstRun.onRecordCreated();
           // A new form opens on its builder: its questions are the next step.
           if (item._id) {
             Navigation.navigate(
@@ -216,12 +251,12 @@ const Forms: FunctionComponent<PageComponentProps> = (
               );
 
               return (
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
-                  data-testid="form-creates"
-                >
-                  {tx(FORM_TARGET_TYPE_TEXT[target].title)}
-                </span>
+                <Pill
+                  text={FORM_TARGET_TYPE_TEXT[target].title}
+                  tone={PillTone.Neutral}
+                  isDotHidden={true}
+                  dataTestId="form-creates"
+                />
               );
             },
             getExportValue: (item: Form): string => {
@@ -261,6 +296,14 @@ const Forms: FunctionComponent<PageComponentProps> = (
           },
         ]}
       />
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.Forms}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={createDisabledReason ? undefined : firstRun.startButton}
+        />
+      )}
     </Fragment>
   );
 };

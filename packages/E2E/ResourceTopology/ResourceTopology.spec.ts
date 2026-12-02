@@ -3,6 +3,8 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Every resource's Topology page, in a browser, against the offline fixture
@@ -32,8 +34,9 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * tree with every call drawn, a picked pod's line to its node, the keys
  * moving through the tree, a page read from right to left drawn mirrored, a
  * large estate staying quick, the small print going when zoomed far out,
- * the list a phone gets, dark mode, German and Persian - with screenshots of
- * each in output/playwright/resource-topology-ui.
+ * the list a phone gets, a part Tab reaches on a phone's map panned fully
+ * onto its canvas, dark mode, German and Persian - with screenshots of each
+ * in output/playwright/resource-topology-ui.
  */
 
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
@@ -187,10 +190,10 @@ async function boxOf(locator: Locator): Promise<{
 
 // Whether a part is drawn wholly inside the map's canvas.
 async function isInsideCanvas(page: Page, locator: Locator): Promise<boolean> {
-  const canvas: { x: number; y: number; width: number; height: number } =
-    await boxOf(byTestId(page, "resource-topology-canvas"));
-  const part: { x: number; y: number; width: number; height: number } | null =
-    await locator.boundingBox();
+  const [canvas, part] = (await boxesInOneFrame([
+    byTestId(page, "resource-topology-canvas"),
+    locator,
+  ])) as [FrameBox, FrameBox];
 
   return Boolean(
     part &&
@@ -283,10 +286,10 @@ function panel(page: Page): Locator {
 
 // How far below the canvas's top edge a part is drawn.
 async function gapAbove(page: Page, locator: Locator): Promise<number> {
-  const canvas: { y: number } = await boxOf(
+  const [canvas, part] = (await boxesInOneFrame([
     byTestId(page, "resource-topology-canvas"),
-  );
-  const part: { y: number } = await boxOf(locator);
+    locator,
+  ])) as [FrameBox, FrameBox];
 
   return part.y - canvas.y;
 }
@@ -360,15 +363,13 @@ test.describe("a vCenter's Topology page", () => {
       ),
     ).toHaveAttribute("data-open", "false");
     // The resource at the top; its datacenters under it, a little in.
-    const root: { x: number; y: number; height: number } = await boxOf(
+    const [root, amsterdam] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-card-vcenter"),
-    );
-    const amsterdam: { x: number; y: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.datacenter:datacenter/Amsterdam",
       ),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(amsterdam.y).toBeGreaterThan(root.y + root.height);
     expect(amsterdam.x).toBeGreaterThan(root.x);
@@ -458,12 +459,10 @@ test.describe("a vCenter's Topology page", () => {
       })
       .toBe("rgb(99, 102, 241)");
     // The zoom buttons sit where a line starts: the bottom left.
-    const canvasBox: { x: number } = await boxOf(
+    const [canvasBox, controlsBox] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-canvas"),
-    );
-    const controlsBox: { x: number } = await boxOf(
       page.locator(".react-flow__controls"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(controlsBox.x - canvasBox.x).toBeLessThan(40);
 
@@ -547,12 +546,10 @@ test.describe("a vCenter's Topology page", () => {
     await expect(byTestId(page, "resource-topology-panel")).toBeVisible();
 
     // The panel's buttons keep their distance from its header.
-    const header: { y: number; height: number } = await boxOf(
+    const [header, firstAction] = (await boxesInOneFrame([
       byTestId(page, "side-over-description"),
-    );
-    const firstAction: { y: number } = await boxOf(
       byTestId(page, "resource-topology-panel-open"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(firstAction.y - (header.y + header.height)).toBeGreaterThanOrEqual(
       40,
     );
@@ -720,15 +717,11 @@ test.describe("a Kubernetes cluster's Topology page", () => {
      * Search, Needs attention, Group by and Map | List share one line at
      * 1280: Map | List no longer drops alone under the others.
      */
-    const filter: { y: number; height: number } = await boxOf(
+    const [filter, display, search] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-filter"),
-    );
-    const display: { y: number; height: number } = await boxOf(
       byTestId(page, "resource-topology-display-map"),
-    );
-    const search: { y: number; height: number } = await boxOf(
       byTestId(page, "resource-topology-search"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(display.y - filter.y)).toBeLessThan(filter.height);
     expect(
@@ -896,9 +889,11 @@ test.describe("a host's Topology page", () => {
 
     await expect(callers).toBeVisible();
     await expect(calls).toBeVisible();
-    const left: { x: number; width: number } = await boxOf(callers);
-    const middle: { x: number; width: number } = await boxOf(host);
-    const right: { x: number; width: number } = await boxOf(calls);
+    const [left, middle, right] = (await boxesInOneFrame([
+      callers,
+      host,
+      calls,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(left.x + left.width).toBeLessThan(middle.x);
     expect(middle.x + middle.width).toBeLessThan(right.x);
@@ -1004,6 +999,223 @@ test.describe("every resource that holds parts", () => {
       await screenshot(page, `${product}-1280-light`);
     });
   }
+});
+
+// Every card the Connections view draws, where the browser drew it.
+async function connectionParts(page: Page): Promise<Array<Box>> {
+  return await page.evaluate((): Array<Box> => {
+    return Array.from(
+      document.querySelectorAll(
+        '[data-testid^="resource-topology-connections-node-"]',
+      ),
+    ).map((element: Element, index: number): Box => {
+      const box: DOMRect = element.getBoundingClientRect();
+
+      return {
+        id: `${element.getAttribute("title") || ""} #${index}`,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height,
+      };
+    });
+  });
+}
+
+// A card on the Connections view, by the name it starts its title with.
+function connectionCard(page: Page, name: string): Locator {
+  return page.locator(
+    `[data-testid^="resource-topology-connections-node-"][title^="${name}"]`,
+  );
+}
+
+function connectionsCanvas(page: Page): Locator {
+  return byTestId(page, "resource-topology-connections");
+}
+
+test.describe("a cloud account's Connections", () => {
+  test("draws the account's most connected parts around it, and a click moves a part to the middle", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(topologyUrl("cloud", "view=connections"));
+    await expect(connectionsCanvas(page)).toBeVisible();
+    await expect(
+      byTestId(page, "resource-topology-display-connections"),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "overview",
+    );
+    // The account in the middle, its networks and machines around it.
+    await expect(
+      byTestId(page, "resource-topology-connections-node-center"),
+    ).toContainText("production");
+    await expect(connectionCard(page, "main")).toBeVisible();
+    await expect(connectionCard(page, "web-alb")).toBeVisible();
+    // A bucket connected to nothing is on the map, never here.
+    await expect(connectionCard(page, "acme-assets")).toHaveCount(0);
+    expect(stacked(await connectionParts(page))).toEqual([]);
+    expect(await mapScale(page)).toBeGreaterThanOrEqual(0.6);
+    await screenshot(page, "cloud-connections-1280-light");
+
+    // The VPC to the middle: its subnets around it, their machines further out.
+    await connectionCard(page, "main").click();
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "part",
+    );
+    await expect(page).toHaveURL(/node=/);
+    await expect(
+      byTestId(page, "resource-topology-connections-center"),
+    ).toContainText("Showing what main is connected to.");
+    await expect(
+      page.locator(
+        '[data-testid="resource-topology-connections-node-ring"][title^="subnet-a"]',
+      ),
+    ).toBeVisible();
+    await expect(
+      page.locator(
+        '[data-testid="resource-topology-connections-node-outer"][title^="web-1"]',
+      ),
+    ).toBeVisible();
+    // A line's words, once nothing is hovered: a subnet "Runs in" the VPC.
+    await page.mouse.move(1, 1);
+    await expect(
+      page.locator(".react-flow__edge-text").filter({ hasText: "Runs in" }),
+    ).not.toHaveCount(0);
+    expect(stacked(await connectionParts(page))).toEqual([]);
+    await screenshot(page, "cloud-connections-vpc-1280-light");
+
+    // Back to the account's own view.
+    await byTestId(page, "resource-topology-connections-clear").click();
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "overview",
+    );
+  });
+
+  test("a search gathers what it finds, and Needs attention what needs it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(topologyUrl("cloud", "view=connections"));
+    await expect(connectionsCanvas(page)).toBeVisible();
+
+    await byTestId(page, "resource-topology-search").fill("web");
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "search",
+    );
+    await expect(
+      byTestId(page, "resource-topology-connections-node-center"),
+    ).toContainText("web");
+    await expect(
+      page.locator('[data-testid="resource-topology-connections-node-ring"]'),
+    ).toHaveCount(4);
+    await screenshot(page, "cloud-connections-search-1280-light");
+
+    await byTestId(page, "resource-topology-search").fill("");
+    await byTestId(page, "resource-topology-filter-attention").click();
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "attention",
+    );
+    // The database with an open incident, and the subnet it runs in.
+    await expect(
+      page.locator(
+        '[data-testid="resource-topology-connections-node-ring"][title^="orders-db"]',
+      ),
+    ).toContainText("1 open incident");
+    await expect(
+      page.locator(
+        '[data-testid="resource-topology-connections-node-outer"][title^="subnet-b"]',
+      ),
+    ).toBeVisible();
+  });
+
+  test("the keyboard reaches every part, Enter moves it to the middle, and the middle opens its panel", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(topologyUrl("cloud", "view=connections"));
+    await expect(connectionsCanvas(page)).toBeVisible();
+
+    await connectionCard(page, "web-alb").focus();
+    await page.keyboard.press("Enter");
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "part",
+    );
+    // The load balancer sends traffic to both web machines.
+    await expect(connectionCard(page, "web-1")).toBeVisible();
+    await expect(connectionCard(page, "web-2")).toBeVisible();
+    await expect(byTestId(page, "resource-topology-panel")).toHaveCount(0);
+
+    // The middle opens its panel, with the way to its own page.
+    await byTestId(page, "resource-topology-connections-node-center").click();
+    await expect(byTestId(page, "resource-topology-panel")).toBeVisible();
+    await expect(panel(page)).toContainText("web-alb");
+    await expect(byTestId(page, "resource-topology-panel-open")).toBeVisible();
+  });
+
+  test("the part picked on the map is the one in the middle", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTopology(page, "cloud");
+    await byTestId(page, "resource-topology-search").fill("orders-db");
+    await partNamed(page, "orders-db").first().click();
+    await expect(byTestId(page, "resource-topology-panel")).toBeVisible();
+    await expect(page).toHaveURL(/node=/);
+
+    // The address keeps the part picked: Connections opens on it.
+    const picked: string =
+      new URL(page.url()).searchParams.get("node") || "missing";
+
+    await page.goto(topologyUrl("cloud", `node=${picked}&view=connections`));
+    await expect(connectionsCanvas(page)).toHaveAttribute(
+      "data-center",
+      "part",
+    );
+    await expect(
+      byTestId(page, "resource-topology-connections-node-center"),
+    ).toContainText("orders-db");
+    // Its panel stays closed until the middle is clicked.
+    await expect(byTestId(page, "resource-topology-panel")).toHaveCount(0);
+  });
+
+  test("reads in dark mode and from right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(topologyUrl("cloud", "view=connections&theme=dark"));
+    await expect(connectionsCanvas(page)).toBeVisible();
+    expect(stacked(await connectionParts(page))).toEqual([]);
+    await screenshot(page, "cloud-connections-1280-dark");
+
+    await page.goto(topologyUrl("cloud", "view=connections&lang=fa"));
+    await expect(connectionsCanvas(page)).toBeVisible();
+    expect(stacked(await connectionParts(page))).toEqual([]);
+    await screenshot(page, "cloud-connections-1280-fa");
+  });
+
+  test("every other product, which says nothing of connections, is not offered them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTopology(page, "vmware", "view=connections");
+    await expect(
+      byTestId(page, "resource-topology-display-connections"),
+    ).toHaveCount(0);
+    await expect(byTestId(page, "resource-topology-canvas")).toBeVisible();
+  });
 });
 
 test.describe("an OpenStack cloud with a compute service stopped", () => {
@@ -1289,21 +1501,17 @@ test.describe("a page read from right to left", () => {
     await expect(canvas).toHaveAttribute("data-direction", "rtl");
     await mapScale(page);
 
-    const root: { x: number; width: number } = await boxOf(
+    const [root, amsterdam, cluster] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-card-vcenter"),
-    );
-    const amsterdam: { x: number; width: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.datacenter:datacenter/Amsterdam",
       ),
-    );
-    const cluster: { x: number; width: number } = await boxOf(
       byTestId(
         page,
         "resource-topology-card-vmware.cluster:cluster/Amsterdam/ams-prod",
       ),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Each level stands to the left of the one that holds it.
     expect(amsterdam.x + amsterdam.width).toBeLessThan(root.x + root.width);
@@ -1316,10 +1524,10 @@ test.describe("a page read from right to left", () => {
       "vmware.datacenter:datacenter/Amsterdam",
     );
     // The zoom buttons sit where a line starts: the bottom right.
-    const frame: { x: number; width: number } = await boxOf(canvas);
-    const zoomButtons: { x: number; width: number } = await boxOf(
+    const [frame, zoomButtons] = (await boxesInOneFrame([
+      canvas,
       page.locator(".react-flow__controls"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(zoomButtons.x).toBeGreaterThan(frame.x + frame.width / 2);
     expect(
@@ -1335,15 +1543,11 @@ test.describe("a page read from right to left", () => {
   }) => {
     await openTopology(page, "host", "lang=fa");
     await mapScale(page);
-    const callers: { x: number } = await boxOf(
+    const [callers, host, calls] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-lane-section:callers"),
-    );
-    const host: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-card-host"),
-    );
-    const calls: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-lane-section:calls"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(callers.x).toBeGreaterThan(host.x + host.width);
     expect(calls.x + calls.width).toBeLessThan(host.x);
@@ -1414,6 +1618,103 @@ test.describe("on a phone, in dark mode and in German", () => {
     await screenshot(page, "host-390-dark");
   });
 
+  /*
+   * A phone's map, zoomed in to read, leaves most parts off the canvas. Tab
+   * still reaches each one, and the map pans it in, fully inside the canvas
+   * (#6958). Chromium scrolls React Flow's box to show the part before it
+   * tells of the focus; left alone, that scroll slid the drawing and the
+   * zoom buttons out of their corner.
+   */
+  test("on a phone's map, Tab onto a part off the canvas brings it fully inside, and the zoom buttons stay put", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTopology(page, "vmware", "view=map");
+    await expect(byTestId(page, "resource-topology-canvas")).toBeVisible();
+    await mapScale(page);
+
+    /*
+     * Zoomed in a step, with React Flow's own button: the whole drawing was
+     * framed to fit, so a step in puts its edges off the canvas while a part
+     * still fits on it (24px in from the edge it came past, or centred where
+     * the canvas has less room than that).
+     */
+    await page.locator(".react-flow__controls-zoomin").click();
+    await page.waitForTimeout(400);
+
+    const controls: Locator = page.locator(".react-flow__controls");
+    const controlsBefore: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    } = await boxOf(controls);
+    // The parts the zoom put off the canvas, wholly or in part, that fit on it.
+    const offCanvas: Array<string> = await page.evaluate((): Array<string> => {
+      const canvas: DOMRect = document
+        .querySelector('[data-testid="resource-topology-canvas"]')!
+        .getBoundingClientRect();
+
+      return Array.from(
+        document.querySelectorAll(
+          '[data-testid^="resource-topology-select-"], [data-testid^="resource-topology-chip-"]',
+        ),
+      )
+        .filter((element: Element): boolean => {
+          const box: DOMRect = element.getBoundingClientRect();
+          const fits: boolean =
+            box.width <= canvas.width && box.height <= canvas.height;
+
+          return (
+            fits &&
+            (box.left < canvas.left ||
+              box.top < canvas.top ||
+              box.right > canvas.right ||
+              box.bottom > canvas.bottom)
+          );
+        })
+        .map((element: Element): string => {
+          return element.getAttribute("data-testid") || "";
+        });
+    });
+
+    expect(offCanvas.length).toBeGreaterThan(0);
+
+    // Tab on from the resource's card until the keyboard reaches one of them.
+    await byTestId(page, "resource-topology-select-vcenter").focus();
+
+    let reached: string | null = null;
+
+    for (let step: number = 0; step < 80 && !reached; step++) {
+      await page.keyboard.press("Tab");
+
+      const focused: string | null = await page.evaluate((): string | null => {
+        return document.activeElement?.getAttribute("data-testid") || null;
+      });
+
+      if (focused && offCanvas.includes(focused)) {
+        reached = focused;
+      }
+    }
+
+    expect(reached).not.toBeNull();
+    expect(await isInsideCanvas(page, byTestId(page, reached!))).toBe(true);
+    // React Flow's box never scrolled: the map was panned instead.
+    expect(
+      await page.evaluate((): Array<number> => {
+        const flow: Element = document.querySelector(".react-flow")!;
+
+        return [flow.scrollLeft, flow.scrollTop];
+      }),
+    ).toEqual([0, 0]);
+    // The zoom buttons are where they were.
+    expect(await boxOf(controls)).toEqual(controlsBefore);
+
+    await screenshot(page, "vmware-390-map-tab-to-a-part");
+  });
+
   test("dark mode draws every map on dark surfaces", async ({
     page,
   }: {
@@ -1468,12 +1769,10 @@ test.describe("when there is nothing, or the read fails", () => {
       "The inventory could not be read",
     );
     // The way forward sits centred under the message, as on every list.
-    const alert: { x: number; width: number } = await boxOf(
+    const [alert, retry] = (await boxesInOneFrame([
       byTestId(page, "resource-topology-error"),
-    );
-    const retry: { x: number; width: number } = await boxOf(
       byTestId(page, "resource-topology-retry"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(
       Math.abs(retry.x + retry.width / 2 - (alert.x + alert.width / 2)),
@@ -1521,4 +1820,18 @@ test.describe("when there is nothing, or the read fails", () => {
     await page.keyboard.press("Enter");
     await expect(panel(page)).toContainText("Frankfurt");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return topologyUrl("host", language === "en" ? "" : `lang=${language}`);
+  },
 });

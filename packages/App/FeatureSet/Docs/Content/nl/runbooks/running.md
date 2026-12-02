@@ -39,9 +39,9 @@ Een nieuwe uitvoering staat op **Gepland** tot een Worker haar oppakt en als **A
 
 Een runbook-uitvoering ontstaat op vijf manieren:
 
-1. **Automatisch via een regel**: een [runbook-regel](/docs/runbooks/rules) start haar wanneer een overeenkomend incident, overeenkomende waarschuwing of overeenkomend gepland onderhoudsevenement ontstaat. Ook een AI-regel kan er een starten; zie [AI SRE](/docs/ai/ai-sre).
-2. **Handmatig vanuit een evenement**: klik op een incident, waarschuwing of gepland onderhoudsevenement op **Runbook uitvoeren**. De uitvoering hangt aan dat evenement.
-3. **Handmatig vanaf de runbookpagina**: klik op de pagina **Overzicht** van een runbook op **Nu uitvoeren**. De uitvoering hangt aan geen enkel incident, geen waarschuwing en geen gepland onderhoudsevenement.
+1. **Automatisch via een regel**: een [runbook-regel](/docs/runbooks/rules) start haar wanneer een overeenkomend incident, overeenkomende waarschuwing of overeenkomende onderhoudsgebeurtenis ontstaat. Ook een AI-regel kan er een starten; zie [AI SRE](/docs/ai/ai-sre).
+2. **Handmatig vanuit een evenement**: klik op een incident, waarschuwing of onderhoudsgebeurtenis op **Runbook uitvoeren**. De uitvoering hangt aan dat evenement.
+3. **Handmatig vanaf de runbookpagina**: klik op de pagina **Overzicht** van een runbook op **Nu uitvoeren**. De uitvoering hangt aan geen enkel incident, geen waarschuwing en geen onderhoudsgebeurtenis.
 4. **Volgens een schema**: het schema van het runbook start haar op vaste tijden. Zie [Uitvoeren volgens een schema](/docs/runbooks/triggers#uitvoeren-volgens-een-schema).
 5. **Vanuit een ander hulpmiddel**: een `POST` naar de webhook-URL van het runbook start haar, met de waarden die de aanroep verstuurt. Zie [De webhook aanroepen](/docs/runbooks/triggers#de-webhook-aanroepen).
 
@@ -49,7 +49,7 @@ Zo start u er een met de hand:
 
 :::tabs
 @tab Vanuit een evenement
-1. Open het incident, de waarschuwing of het geplande onderhoudsevenement en ga naar de pagina **Runbooks** ervan.
+1. Open het incident, de waarschuwing of de onderhoudsgebeurtenis en ga naar de pagina **Runbooks** ervan.
 2. Klik op **Runbook uitvoeren**. Het dialoogvenster **Een runbook uitvoeren** toont de runbooks van het project die zijn ingeschakeld.
 3. Klik naast het runbook op **Uitvoeren**. De uitvoering verschijnt in de lijst van het evenement: klik op **Bekijken** om haar te openen.
 @tab Vanuit het runbook
@@ -58,7 +58,7 @@ Zo start u er een met de hand:
 3. De uitvoeringspagina opent.
 :::
 
-Een uitvoering starten vereist Project Owner, Project Admin, Project Member, Runbook Admin of Runbook Member, of de machtiging **Create Runbook Execution**. Runbook Viewer en Viewer zien **Nu uitvoeren** vergrendeld, met de reden. Zie [Machtigingen](/docs/runbooks/configuration#machtigingen).
+Een uitvoering starten vereist Projecteigenaar, Projectbeheerder, Projectlid, Runbookbeheerder of Runbooklid, of de machtiging **Create Runbook Execution**. Runbookkijker en Kijker zien **Nu uitvoeren** vergrendeld, met de reden. Zie [Machtigingen](/docs/runbooks/configuration#machtigingen).
 
 ## De uitvoeringsweergave
 
@@ -88,6 +88,8 @@ Terwijl de uitvoering pauzeert, kunt u ook een latere geautomatiseerde stap over
 | Elke stap, terwijl er stappen lopen | Nee | Nee |
 
 Voltooien, goedkeuren, overslaan en annuleren vereisen dezelfde rollen als een uitvoering starten, of de machtiging **Edit Runbook Execution**.
+
+De pagina **Auditlogboeken** van het runbook legt vast wie elke uitvoering startte, wie elk van de stappen goedkeurde, voltooide of oversloeg, en wie de uitvoering annuleerde. Een stap staat er als wat ermee gedaan is, zoals `Approved "Restart the API" (step 3)`, nooit met wat de stap uitvoerde of de notitie die erbij is achtergelaten.
 
 ## Handmatige en geautomatiseerde stappen afwisselen
 
@@ -119,14 +121,14 @@ Een uitvoering is een eenmalig, onveranderlijk record. Klik om het runbook opnie
 
 | Waar | Wat het toont |
 | --- | --- |
-| De **Logboeken → Uitvoeringen** van een runbook | Elke uitvoering van dat runbook, met filters op status en startdatum, en een kolom **Geactiveerd door**. |
+| De **Geavanceerd → Uitvoeringen** van een runbook | Elke uitvoering van dat runbook, met filters op status en startdatum, en een kolom **Geactiveerd door**. |
 | **Runbooks → Uitvoeringen** | Elke uitvoering van elk runbook in het project. |
 | De pagina **Runbooks** van een incident, waarschuwing of evenement | De gekoppelde uitvoeringen. Het overzicht van het evenement toont ze ook, zodra er een is. |
 
 ## Problemen oplossen
 
 :::details Run Now is vergrendeld
-Uw rol leest runbooks maar voert ze niet uit: de knop zegt "Je hebt geen toestemming om in dit project runbook-uitvoeringen te starten." Vraag om Runbook Member, of om de machtiging **Create Runbook Execution**.
+Uw rol leest runbooks maar voert ze niet uit: de knop zegt "Je hebt geen toestemming om in dit project runbook-uitvoeringen te starten." Vraag om Runbooklid, of om de machtiging **Create Runbook Execution**.
 :::
 
 :::details Een uitvoering starten mislukt met "Runbook is disabled" of "Runbook has no steps to run"

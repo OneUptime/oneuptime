@@ -1,3 +1,5 @@
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import { VMwareHealthRules } from "Common/Types/VMware/VMwareHealthRules";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -6,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import Route from "Common/Types/API/Route";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
@@ -26,21 +29,23 @@ import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import ValueFormatter from "Common/Utils/ValueFormatter";
-import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import ResourcePartAlertsCard from "../../ResourcePart/ResourcePartAlertsCard";
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import {
-  VMWARE_HOST_SATURATION_PERCENT,
-  getVMwareAttentionItems,
-  getVMwareAttentionKey,
+  getVMwareRulesOf,
+  getVMwareThresholdLine,
   getVMwareHostState,
   isVMwareIssueAbout,
   knowsVMwareHostVirtualMachineStates,
@@ -48,7 +53,6 @@ import {
   VMwareHostState,
 } from "../../../Pages/VMware/Utils/VMwareHealth";
 import { VMWARE_HOST_ALERT_TEMPLATE_IDS } from "../../../Pages/VMware/Utils/VMwarePartFacts";
-import { getVMwarePartRoutes } from "../Part/VMwarePartRoutes";
 import ResourceAiAgentStatusSummaryCard from "../../ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../ResourceAiAgent/ResourceAiAgentDescriptors";
 import AutoRefreshControl from "../../TelemetryResource/AutoRefreshControl";
@@ -83,18 +87,22 @@ import {
   VMwareHostNetworkAdaptersCard,
   VMwareHostStorageDevicesCard,
 } from "./VMwareHostDeviceTables";
-
-// How the host's own row reads in its Needs attention card.
-const THIS_HOST: string = translationKey("This host");
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
- * A tile's bar turns amber where the host's alerts and Needs attention do,
- * past 90%, and never red: a busy host is one to look at.
+ * A tile's bar turns amber where the host's Needs attention does - past
+ * 90%, or the line the project's rule sets, none when it turned the rule
+ * off - and never red: a busy host is one to look at.
  */
-const SATURATION_THRESHOLDS: { warn: number; danger: number } = {
-  warn: VMWARE_HOST_SATURATION_PERCENT,
-  danger: Number.POSITIVE_INFINITY,
-};
+function saturationThresholds(threshold: number | null): {
+  warn: number;
+  danger: number;
+} {
+  return {
+    warn: getVMwareThresholdLine(threshold),
+    danger: Number.POSITIVE_INFINITY,
+  };
+}
 
 /*
  * An ESXi host's Overview: the same story the host page outside VMware
@@ -125,6 +133,12 @@ export interface ComponentProps {
   // The host's datacenter: what tells a host that reports no usage apart.
   datacenterRow: VMwareResourceModel | null;
   virtualMachineRows: Array<VMwareResourceModel>;
+  /*
+   * What needs attention on the host and the VMs it runs: the page reads
+   * it once (getVMwarePartAttention) for this card and for the hero's
+   * status.
+   */
+  attention: ResourcePartAttention;
   virtualMachineSummary: VMwareHostVirtualMachineSummary;
   clusterRoute?: Route | undefined;
   getVirtualMachineRoute: (externalId: string) => Route;
@@ -146,16 +160,19 @@ interface ChartWindow {
 
 function formatBytesPerSecond(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
 
-  return ValueFormatter.formatValue(value, "By/s");
+  return ValueFormatter.formatValue(value, "By/s", {
+    language: getDateDisplayLanguage(),
+  });
 }
 
 const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const ruleBook: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -285,20 +302,10 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
     : undefined;
 
   const row: VMwareResourceModel | null = props.row;
-
-  /*
-   * What on this host and the VMs it runs needs attention, by the
-   * vCenter's one set of rules: its own row reads "This host".
-   */
-  const attentionItems: Array<ResourceAttentionItem> = row
-    ? getVMwareAttentionItems({
-        rows: [row, ...props.virtualMachineRows],
-        contextRows: props.datacenterRow ? [props.datacenterRow] : [],
-        now: OneUptimeDate.getCurrentDate(),
-        routeFor: getVMwarePartRoutes(props.vcenterId).getPartRoute,
-        listRouteFor: getVMwarePartRoutes(props.vcenterId).getListRoute,
-      })
-    : [];
+  // The host's own rules, or its cluster's or vCenter's (#11469).
+  const rules: VMwareHealthRules = row
+    ? getVMwareRulesOf(ruleBook, row)
+    : ruleBook.project;
 
   /*
    * A host vCenter cannot reach, or one that is off or in standby, reports
@@ -386,7 +393,7 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
               : undefined
           }
           percent={tiles.cpuPercent}
-          thresholds={SATURATION_THRESHOLDS}
+          thresholds={saturationThresholds(rules.hostCpuWarningPercent)}
           description={VMWARE_METRIC_DESCRIPTIONS.hostCpu}
         />
         <GoldenMetricTile
@@ -402,14 +409,17 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
               : undefined
           }
           percent={tiles.memoryPercent}
-          thresholds={SATURATION_THRESHOLDS}
+          thresholds={saturationThresholds(rules.hostMemoryWarningPercent)}
           description={VMWARE_METRIC_DESCRIPTIONS.hostMemory}
         />
         <GoldenMetricTile
           title="Disk latency"
           icon={IconProp.Database}
           iconColor="amber"
-          value={formatVMwareMilliseconds(tiles.highestDiskLatencyMs)}
+          value={formatVMwareMilliseconds(
+            tiles.highestDiskLatencyMs,
+            translator,
+          )}
           sublabel={
             tiles.highestDiskLatencyMs !== null ? "slowest disk" : undefined
           }
@@ -443,7 +453,10 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
   const percentFormatter: (value: number) => string = (
     value: number,
   ): string => {
-    return `${Math.round(value)}%`;
+    return formatReaderFigure(Math.round(value), {
+      decimals: 0,
+      isPercent: true,
+    });
   };
 
   const renderCharts: () => ReactElement = (): ReactElement => {
@@ -535,7 +548,7 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
           syncId={syncId}
           yLegend="ms"
           yFormatter={(value: number): string => {
-            return formatVMwareMilliseconds(value);
+            return formatVMwareMilliseconds(value, translator);
           }}
           loading={isLoading}
           description={VMWARE_METRIC_DESCRIPTIONS.hostPageDiskLatencyChart}
@@ -568,12 +581,9 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
     <TimeRangeZoomScope timeRange={timeRange} onTimeRangeChange={setTimeRange}>
       <NeedsAttentionCard
         testId="vmware-host-attention"
-        items={attentionItems}
-        current={{
-          key: getVMwareAttentionKey(VMwareResourceKind.Host, props.externalId),
-          label: THIS_HOST,
-        }}
-        description="What about this host and the VMs it runs is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">

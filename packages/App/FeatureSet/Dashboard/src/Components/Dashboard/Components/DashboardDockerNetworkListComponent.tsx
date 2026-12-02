@@ -10,6 +10,7 @@ import DashboardDockerNetworkListComponent from "Common/Types/Dashboard/Dashboar
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
@@ -29,6 +30,7 @@ import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDockerNetworkListComponent;
@@ -148,9 +150,9 @@ const DashboardDockerNetworkListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = networks.map(
     (n: DockerResource): HoneycombTile => {
       const id: string = (n._id as string) || "";
-      const name: string = (n.name as string) || "Unnamed";
-      const driverScope: string = (n.state as string) || "—";
-      const hostName: string = (n.dockerHost?.name as string) || "—";
+      const name: string = (n.name as string) || getUnnamedText();
+      const driverScope: string | undefined = n.state as string;
+      const hostName: string | undefined = n.dockerHost?.name as string;
 
       return {
         id: id || name,
@@ -169,20 +171,27 @@ const DashboardDockerNetworkListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = networks.map((n: DockerResource) => {
     const id: string = (n._id as string) || "";
-    const name: string = (n.name as string) || "Unnamed";
-    const driverScope: string = (n.state as string) || "—";
-    const hostName: string = (n.dockerHost?.name as string) || "—";
+    const name: string = (n.name as string) || getUnnamedText();
+    const driverScope: string | undefined = n.state as string;
+    const hostName: string | undefined = n.dockerHost?.name as string;
 
     return (
       <tr
         key={id}
         className="hover:bg-gray-50/50 transition-colors duration-100 group"
       >
-        <td className="px-3 py-2 text-xs text-gray-700 truncate">{name}</td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate font-mono">
-          {driverScope}
-        </td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate">{hostName}</td>
+        <ResourceListNameCell
+          name={name}
+          className="px-3 py-2 text-xs text-gray-700 truncate"
+        />
+        <ResourceListNameCell
+          name={driverScope}
+          className="px-3 py-2 text-xs text-gray-500 truncate font-mono"
+        />
+        <ResourceListNameCell
+          name={hostName}
+          className="px-3 py-2 text-xs text-gray-500 truncate"
+        />
       </tr>
     );
   });
@@ -190,7 +199,10 @@ const DashboardDockerNetworkListComponentElement: FunctionComponent<
   return (
     <DashboardResourceListBase
       title={args.title}
-      pluralLabel="networks"
+      countLabel={{
+        one: "{{count}} network",
+        other: "{{count}} networks",
+      }}
       columns={COLUMNS}
       count={networks.length}
       isLoading={isLoading}

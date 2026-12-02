@@ -3,7 +3,7 @@
 Envie os alertas do [Grafana](https://grafana.com) para o OneUptime, para que cada alerta disparado vire um incidente que chama a sua equipe de plantão e seja resolvido quando o alerta se recuperar. O Grafana envia os alertas por um ponto de contato webhook, então não há nada a instalar em nenhum dos lados.
 
 :::cards
-- [Escolher como o OneUptime recebe os alertas](#escolher-como-o-oneuptime-recebe-os-alertas): Um monitor Incoming Request ou um workflow próprio.
+- [Escolher como o OneUptime recebe os alertas](#escolher-como-o-oneuptime-recebe-os-alertas): Um monitor de requisições recebidas ou um workflow próprio.
 - [Receber alertas com um monitor](#receber-alertas-com-um-monitor): Um incidente por alerta, resolvido na recuperação.
 - [Configurar o Grafana](#configurar-o-grafana): Um ponto de contato webhook e a política que o usa.
 - [Solução de problemas](#solução-de-problemas): Quando os alertas não chegam ou os incidentes continuam abertos.
@@ -33,19 +33,19 @@ Configure primeiro o OneUptime: ele lhe dá a URL para a qual o Grafana envia.
 
 | Caminho | Use quando |
 | --- | --- |
-| Um monitor Incoming Request (recomendado) | Você quer que cada alerta seja um incidente que chama o plantão e é resolvido quando o alerta se recupera. Não há nada a construir. |
+| Um monitor de requisições recebidas (recomendado) | Você quer que cada alerta seja um incidente que chama o plantão e é resolvido quando o alerta se recupera. Não há nada a construir. |
 | Um workflow com um gatilho Webhook | Você precisa de uma lógica própria: filtrar alertas, remodelá-los ou chamar outros sistemas antes. Um workflow abre um incidente por notificação, não por alerta, e não o resolve na recuperação. |
 
 Os dois recebem o mesmo JSON do mesmo ponto de contato, então você pode começar com um e trocar depois mudando uma URL no Grafana.
 
 ## Receber alertas com um monitor
 
-Um [monitor Incoming Request](/docs/monitor/incoming-request-monitor) lhe dá uma URL, e os critérios dele decidem o que cada notificação faz.
+Um [monitor de requisições recebidas](/docs/monitor/incoming-request-monitor) lhe dá uma URL, e os critérios dele decidem o que cada notificação faz.
 
 :::steps
 ### Criar o monitor
 
-Vá em **Monitores** e clique em **Criar monitor**. Escolha **Incoming Request** em **Tipo de monitor**, dê o nome `Grafana` e clique em **Próximo**.
+Vá em **Monitores** e clique em **Criar monitor**. Escolha **Requisição recebida** em **Tipo de monitor**, dê o nome `Grafana` e clique em **Próximo**.
 
 ### Declarar um incidente para cada alerta disparado
 
@@ -59,13 +59,13 @@ Na etapa **Critérios**, abra o primeiro critério, o que marca o monitor como o
 
 ### Abrir um incidente por alerta
 
-No mesmo critério, abra **Configurações** e ative **Group incidents and alerts by a payload field**. Preencha como abaixo, para que cada alerta tenha o próprio incidente e a recuperação dele o resolva:
+No mesmo critério, abra **Configurações** e ative **Agrupar incidentes e alertas por um campo da carga útil**. Preencha como abaixo, para que cada alerta tenha o próprio incidente e a recuperação dele o resolva:
 
 | Campo | Valor |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Abrir um incidente separado para cada…** | `requestBody.alerts[*].fingerprint` |
+| **Campo que sinaliza a recuperação** | `requestBody.alerts[*].status` |
+| **Valor que significa recuperado** | `resolved` |
 
 ### Colocar o monitor online de novo
 
@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 Uma instalação auto-hospedada tem o próprio host no lugar de `oneuptime.com`.
 :::
 
-Cada alerta de uma notificação abre o próprio incidente, até o limite de **Max incidents per request** (`100`, a menos que você o mude), e o `status` de cada alerta decide quando o incidente dele é resolvido. O `fingerprint` do Grafana identifica um alerta pelos rótulos dele, então é o valor pelo qual agrupar. Veja [Receber alertas de outro sistema](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema) para o que cada configuração faz.
+Cada alerta de uma notificação abre o próprio incidente, até o limite de **Máximo de incidentes por requisição** (`100`, a menos que você o mude), e o `status` de cada alerta decide quando o incidente dele é resolvido. O `fingerprint` do Grafana identifica um alerta pelos rótulos dele, então é o valor pelo qual agrupar. Veja [Receber alertas de outro sistema](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema) para o que cada configuração faz.
 
 > [!WARNING]
 > Não agrupe por um rótulo que todos os alertas de uma notificação compartilham. A política de notificação padrão do Grafana agrupa os alertas por `grafana_folder` e `alertname`, então todos os alertas de uma notificação têm o mesmo `alertname`: agrupar por `requestBody.alerts[*].labels.alertname` junta a notificação inteira em um incidente.
@@ -103,7 +103,7 @@ Dê ao ponto de contato o nome `OneUptime`, escolha **Webhook** em **Integration
 Vá em **Alerting → Notification policies**. Defina `OneUptime` como ponto de contato da política padrão, ou adicione uma política filha que corresponda aos alertas que o OneUptime deve receber, com `OneUptime` como ponto de contato.
 :::
 
-O Grafana envia `Content-Type: application/json`, de que o monitor precisa para ler os campos de uma notificação. A configuração **Max Alerts** do ponto de contato limita os alertas de uma notificação: deixe-a em `0`, sem limite, ou no máximo no **Max incidents per request** do monitor.
+O Grafana envia `Content-Type: application/json`, de que o monitor precisa para ler os campos de uma notificação. A configuração **Max Alerts** do ponto de contato limita os alertas de uma notificação: deixe-a em `0`, sem limite, ou no máximo no **Máximo de incidentes por requisição** do monitor.
 
 ## Testar
 
@@ -125,11 +125,11 @@ Clique no bloco tracejado **Escolha o que inicia este fluxo de trabalho** e esco
 
 ### Verificar que a notificação está disparando
 
-Clique em **Adicionar componente**, adicione um bloco **If / Else** e ligue a ele o ponto **Out** do gatilho. Defina **Value to check** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** como **is equal to** e **Compare with** como `firing`.
+Clique em **Adicionar componente**, adicione um bloco **Se / Senão** e ligue a ele o ponto **Saída** do gatilho. Defina **Valor a verificar** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparação** como **é igual a** e **Comparar com** como `firing`.
 
 ### Declarar o incidente
 
-Adicione um bloco **Create One Incident** e ligue a ele o lado **Yes** do bloco **If / Else**. Em **Incident Template**, escolha um modelo que defina a gravidade e as políticas de plantão a acionar (veja [Modelos de incidentes](/docs/incidents/settings#modelos-de-incidentes)). Em **JSON Object**, defina o que vem do Grafana:
+Adicione um bloco **Criar: Incidente (um registro)** e ligue a ele o lado **Sim** do bloco **Se / Senão**. Em **Modelo de incidente**, escolha um modelo que defina a gravidade e as políticas de plantão a acionar (veja [Modelos de incidentes](/docs/incidents/settings#modelos-de-incidentes)). Em **Objeto JSON**, defina o que vem do Grafana:
 
 ```json
 {
@@ -138,14 +138,14 @@ Adicione um bloco **Create One Incident** e ligue a ele o lado **Yes** do bloco 
 }
 ```
 
-Sem modelo, **JSON Object** também precisa de `incidentSeverityId`, o ID de uma das gravidades de incidente do projeto.
+Sem modelo, **Objeto JSON** também precisa de `incidentSeverityId`, o ID de uma das gravidades de incidente do projeto.
 
 ### Ativar o workflow
 
 Ative **Habilitado** no topo do **Construtor**. Um workflow desativado responde ao Grafana com `400`.
 :::
 
-Uma execução trata uma notificação, então declara um único incidente, não importa quantos alertas a notificação tenha. Uma notificação `resolved` segue pelo lado **No** do bloco **If / Else**, onde nada está ligado, então a execução termina ali. Para um incidente por alerta, resolvido na recuperação, use o monitor.
+Uma execução trata uma notificação, então declara um único incidente, não importa quantos alertas a notificação tenha. Uma notificação `resolved` segue pelo lado **Não** do bloco **Se / Senão**, onde nada está ligado, então a execução termina ali. Para um incidente por alerta, resolvido na recuperação, use o monitor.
 
 ## Solução de problemas
 
@@ -157,7 +157,7 @@ Uma execução trata uma notificação, então declara um único incidente, não
 
 :::details Os incidentes abrem mas nunca são resolvidos
 - O incidente do critério precisa de **Resolver incidente automaticamente**, em **Mais campos**.
-- **Field that signals recovery** deve ser `requestBody.alerts[*].status`, e **Value that means recovered** exatamente `resolved`. A comparação diferencia maiúsculas de minúsculas.
+- **Campo que sinaliza a recuperação** deve ser `requestBody.alerts[*].status`, e **Valor que significa recuperado** exatamente `resolved`. A comparação diferencia maiúsculas de minúsculas.
 - Os caminhos de agrupamento devem começar com `requestBody.`, e só o primeiro `[*]` de um caminho lê uma lista. Um caminho que quebra qualquer uma das regras não corresponde a nada, sem nenhum erro.
 :::
 
@@ -166,7 +166,7 @@ Você agrupou por um rótulo que é igual para todos os alertas de uma notifica�
 :::
 
 :::details O incidente mostra uma referência em vez de um valor
-Uma referência a um campo que a notificação não tem fica como está escrita, com as chaves. Compare o nome do campo com o que o Grafana enviou: para um workflow, abra a execução em **Registros → Execuções** e compare com o que o gatilho recebeu.
+Uma referência a um campo que a notificação não tem fica como está escrita, com as chaves. Compare o nome do campo com o que o Grafana enviou: para um workflow, abra a execução em **Execuções** e compare com o que o gatilho recebeu.
 :::
 
 O guia do [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager#solução-de-problemas) cobre mais casos, e eles também valem para as notificações do Grafana.

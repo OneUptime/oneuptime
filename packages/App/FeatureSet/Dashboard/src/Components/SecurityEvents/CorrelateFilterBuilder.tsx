@@ -11,9 +11,12 @@ import Input from "Common/UI/Components/Input/Input";
 import AutocompleteTextInput from "Common/UI/Components/AutocompleteTextInput/AutocompleteTextInput";
 import IconProp from "Common/Types/Icon/IconProp";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   CorrelationCondition,
   CorrelationConnector,
+  CorrelationConnectorWords,
   CorrelationFieldDefinition,
   CorrelationFieldDefinitions,
   CorrelationFieldKey,
@@ -77,8 +80,35 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const t: (value: string) => string = (value: string): string => {
     return translateString(value) || value;
+  };
+  // "Condition 2 value": each editor named for a screen reader in its language.
+  const conditionLabel: (
+    index: number,
+    part: "field" | "operator" | "value",
+  ) => string = (
+    index: number,
+    part: "field" | "operator" | "value",
+  ): string => {
+    const number: string = translator.formatNumber(index + 1);
+
+    if (part === "field") {
+      return translator.translateTemplate("Condition {{number}} field", {
+        number,
+      });
+    }
+
+    if (part === "operator") {
+      return translator.translateTemplate("Condition {{number}} operator", {
+        number,
+      });
+    }
+
+    return translator.translateTemplate("Condition {{number}} value", {
+      number,
+    });
   };
 
   const updateCondition: (
@@ -109,7 +139,8 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
       return (
         <Dropdown
           dataTestId={`correlate-condition-value-${index}`}
-          ariaLabel={`Condition ${index + 1} value`}
+          ariaLabel={conditionLabel(index, "value")}
+          isAriaLabelTranslated={true}
           options={valueOptions}
           value={valueOptions.find((option: DropdownOption) => {
             return option.value === condition.value;
@@ -129,7 +160,7 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
       return (
         <AutocompleteTextInput
           dataTestId={`correlate-condition-value-${index}`}
-          ariaLabel={`Condition ${index + 1} value`}
+          ariaLabel={conditionLabel(index, "value")}
           value={condition.value}
           suggestions={definition.valueSuggestions}
           placeholder={definition.placeholder}
@@ -144,7 +175,7 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
       <Input
         isSearchOrFilter={true}
         dataTestId={`correlate-condition-value-${index}`}
-        ariaLabel={`Condition ${index + 1} value`}
+        ariaLabel={conditionLabel(index, "value")}
         value={condition.value}
         placeholder={definition.placeholder}
         onEnterPress={props.onSubmit}
@@ -248,7 +279,7 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
                         : "bg-indigo-50 text-indigo-600 border-indigo-200"
                     }`}
                   >
-                    {props.connector === "or" ? "OR" : "AND"}
+                    {CorrelationConnectorWords[props.connector]}
                   </span>
                 </div>
               )}
@@ -256,7 +287,8 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
                 <Dropdown
                   dataTestId={`correlate-condition-field-${index}`}
                   isClearable={false}
-                  ariaLabel={`Condition ${index + 1} field`}
+                  ariaLabel={conditionLabel(index, "field")}
+                  isAriaLabelTranslated={true}
                   options={fieldDropdownOptions}
                   value={fieldDropdownOptions.find((option: DropdownOption) => {
                     return option.value === condition.field;
@@ -293,7 +325,8 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
                 <Dropdown
                   dataTestId={`correlate-condition-operator-${index}`}
                   isClearable={false}
-                  ariaLabel={`Condition ${index + 1} operator`}
+                  ariaLabel={conditionLabel(index, "operator")}
+                  isAriaLabelTranslated={true}
                   options={operatorOptions}
                   value={operatorOptions.find((option: DropdownOption) => {
                     return option.value === condition.operator;
@@ -316,7 +349,11 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
               </div>
               <Button
                 dataTestId={`correlate-condition-delete-${index}`}
-                ariaLabel={`${t("Remove condition")} ${index + 1}`}
+                ariaLabel={translator.translateTemplate(
+                  "Remove condition {{number}}",
+                  { number: translator.formatNumber(index + 1) },
+                )}
+                isAriaLabelTranslated={true}
                 icon={IconProp.Trash}
                 buttonStyle={ButtonStyleType.ICON}
                 buttonSize={ButtonSize.Small}
@@ -340,20 +377,19 @@ const CorrelateFilterBuilder: FunctionComponent<ComponentProps> = (
       )}
 
       {/*
-       * Button carries md:ml-3 and w-full md:w-auto for modal footers. The
-       * [&_button] overrides keep both footer buttons (ours and the parent's
-       * footerAction) flush with the rows above, and sized to their labels
-       * once the footer becomes a row at sm.
+       * Both footer buttons (ours and the parent's footerAction) sit flush
+       * with the rows above, sized to their labels once the footer becomes
+       * a row at sm: a Button has no margin or width of its own.
        */}
       <div
         data-testid="correlate-builder-footer"
-        className="flex flex-col gap-2 border-t border-gray-200 pt-3 sm:flex-row sm:items-center sm:justify-between [&_button]:ml-0 [&_button]:sm:w-auto"
+        className="flex flex-col gap-2 border-t border-gray-200 pt-3 sm:flex-row sm:items-center sm:justify-between"
       >
         <Button
           dataTestId="correlate-add-condition"
           title="Add condition"
           icon={IconProp.Add}
-          buttonStyle={ButtonStyleType.NORMAL}
+          buttonStyle={ButtonStyleType.OUTLINE}
           buttonSize={ButtonSize.Small}
           onClick={() => {
             props.onChange(

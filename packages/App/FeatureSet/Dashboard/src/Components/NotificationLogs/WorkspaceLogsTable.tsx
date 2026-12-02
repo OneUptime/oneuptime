@@ -10,20 +10,15 @@ import WorkspaceNotificationLog from "Common/Models/DatabaseModels/WorkspaceNoti
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Columns from "Common/UI/Components/ModelTable/Columns";
 import Pill from "Common/UI/Components/Pill/Pill";
-import {
-  Green,
-  Red,
-  Blue,
-  Purple,
-  Orange,
-  Yellow,
-} from "Common/Types/BrandColors";
-import WorkspaceNotificationStatus from "Common/Types/Workspace/WorkspaceNotificationStatus";
+import { Green, Blue, Purple, Orange, Yellow } from "Common/Types/BrandColors";
 import WorkspaceNotificationActionType from "Common/Types/Workspace/WorkspaceNotificationActionType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Filter from "Common/UI/Components/ModelFilter/Filter";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
-import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "Common/Types/Workspace/WorkspaceType";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -32,11 +27,46 @@ import Query from "Common/Types/BaseDatabase/Query";
 import BaseModel from "Common/Types/Workflow/Components/BaseModel";
 import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import WorkspaceLogReason, {
+  getWorkspaceLogReason,
+  getWorkspaceLogStatusText,
+} from "./WorkspaceLogReason";
+import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import {
+  getNotificationLogStatusFilterOptions,
+  NotificationLogKind,
+  NOTIFICATION_LOGS_DOCUMENTATION,
+} from "./NotificationLogStatus";
 
 export interface WorkspaceLogsTableProps {
   query?: Query<BaseModel>;
   singularName?: string;
 }
+
+/*
+ * A workspace by its product's name - "Microsoft Teams", never the stored
+ * "MicrosoftTeams" - in the Workspace filter's menu, its chip and the
+ * Workspace column alike. A product's name reads as it is written in every
+ * language, so it is no key of the locales.
+ */
+const getWorkspaceName: (
+  workspaceType: WorkspaceType | undefined,
+) => string | undefined = (
+  workspaceType: WorkspaceType | undefined,
+): string | undefined => {
+  return workspaceType ? getWorkspaceTypeDisplayName(workspaceType) : undefined;
+};
+
+const WORKSPACE_FILTER_OPTIONS: Array<DropdownOption> = Object.values(
+  WorkspaceType,
+).map((workspaceType: WorkspaceType): DropdownOption => {
+  return {
+    value: workspaceType,
+    label: getWorkspaceTypeDisplayName(workspaceType),
+    isUserContent: true,
+  };
+});
 
 const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
   props: WorkspaceLogsTableProps,
@@ -50,7 +80,14 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
       field: { workspaceType: true },
       title: "Workspace",
       type: FieldType.Text,
-      noValueMessage: "-",
+      getLineText: (item: WorkspaceNotificationLog): string | undefined => {
+        return getWorkspaceName(item.workspaceType);
+      },
+      getElement: (item: WorkspaceNotificationLog): ReactElement => {
+        const name: string | undefined = getWorkspaceName(item.workspaceType);
+
+        return name ? <IsolatedText text={name} /> : <TableEmptyValue />;
+      },
     },
     {
       field: { actionType: true },
@@ -96,11 +133,15 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
         );
       },
     },
+    /*
+     * A row in no channel - a summary that cannot be sent as it is set up
+     * (#7116) - shows the quiet dash an empty cell has, as User does: a
+     * "-" of its own was drawn as dark as a channel's name.
+     */
     {
       field: { channelName: true },
       title: "Channel",
       type: FieldType.Text,
-      noValueMessage: "-",
     },
     {
       field: {
@@ -113,10 +154,9 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
       title: "User",
       type: FieldType.Text,
       hideOnMobile: true,
-      noValueMessage: "-",
       getElement: (item: WorkspaceNotificationLog): ReactElement => {
         if (!item["user"]) {
-          return <p>-</p>;
+          return <TableEmptyValue />;
         }
 
         return <UserElement user={item["user"] as User} />;
@@ -127,21 +167,55 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
       field: { status: true },
       title: "Status",
       type: FieldType.Text,
+      // What the status means: the action went through, or Reason says why not (#11138).
       getElement: (item: WorkspaceNotificationLog): ReactElement => {
-        if (item["status"]) {
-          return (
-            <Pill
-              isMinimal={false}
-              color={
-                item["status"] === WorkspaceNotificationStatus.Success
-                  ? Green
-                  : Red
-              }
-              text={item["status"] as string}
-            />
-          );
-        }
-        return <></>;
+        return (
+          <NotificationLogStatusPill
+            kind={NotificationLogKind.Workspace}
+            status={item.status}
+            statusMessage={item.statusMessage}
+          />
+        );
+      },
+    },
+    /*
+     * Why a post failed, in the row (#7121): the workspace's refusal in
+     * OneUptime's words, two lines at most and the whole of it under the
+     * pointer (WorkspaceLogReason). It was only under the row's ⋯ > View
+     * Status Message, so a page of Error rows could not be read for which
+     * were the same problem. A row that went out has none. On a narrow
+     * table, or a phone's card, it gives way first: under the row's
+     * Status.
+     */
+    {
+      field: { statusMessage: true },
+      title: "Reason",
+      type: FieldType.Element,
+      disableSort: true,
+      wrapContent: true,
+      hideBelowLargeScreen: true,
+      foldInto: "status",
+      getElement: (item: WorkspaceNotificationLog): ReactElement => {
+        return (
+          <WorkspaceLogReason
+            status={item.status}
+            statusMessage={item.statusMessage}
+            workspaceType={item.workspaceType}
+          />
+        );
+      },
+      getExportValue: (item: WorkspaceNotificationLog): string => {
+        return getWorkspaceLogReason({
+          status: item.status,
+          statusMessage: item.statusMessage,
+          workspaceType: item.workspaceType,
+        })
+          ? getWorkspaceLogStatusText({
+              status: item.status,
+              statusMessage: item.statusMessage,
+              workspaceType: item.workspaceType,
+            })
+          : "";
       },
     },
   ];
@@ -152,16 +226,15 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
       field: { status: true },
       title: "Status",
       type: FieldType.Dropdown,
-      filterDropdownOptions: DropdownUtil.getDropdownOptionsFromEnum(
-        WorkspaceNotificationStatus,
+      filterDropdownOptions: getNotificationLogStatusFilterOptions(
+        NotificationLogKind.Workspace,
       ),
     },
     {
       field: { workspaceType: true },
       title: "Workspace",
       type: FieldType.Dropdown,
-      filterDropdownOptions:
-        DropdownUtil.getDropdownOptionsFromEnum(WorkspaceType),
+      filterDropdownOptions: WORKSPACE_FILTER_OPTIONS,
     },
   ];
 
@@ -199,18 +272,23 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
             profilePictureId: true,
           },
         }}
+        /*
+         * Mattermost's posts are listed too: it said "Messages sent to
+         * Slack / Teams." Worded as the other logs' are ("Emails sent for
+         * this project.").
+         */
         cardProps={{
           title: "Workspace Logs",
           description: props.singularName
             ? translator.translateTemplate(
-                "Messages sent to Slack / Teams for this {{itemName}}.",
+                "Slack, Microsoft Teams and Mattermost messages sent for this {{itemName}}.",
                 {
                   itemName: translatableTerm(props.singularName, {
                     inSentence: true,
                   }),
                 },
               )
-            : "Messages sent to Slack / Teams.",
+            : "Slack, Microsoft Teams and Mattermost messages sent for this project.",
         }}
         noItemsMessage={
           props.singularName
@@ -225,6 +303,7 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
             : "No Workspace logs."
         }
         showRefreshButton={true}
+        documentationLink={NOTIFICATION_LOGS_DOCUMENTATION}
         columns={defaultColumns}
         filters={defaultFilters}
         actionButtons={[
@@ -250,7 +329,18 @@ const WorkspaceLogsTable: FunctionComponent<WorkspaceLogsTableProps> = (
               item: WorkspaceNotificationLog,
               onCompleteAction: VoidFunction,
             ) => {
-              setModalText(item["statusMessage"] as string);
+              /*
+               * The whole of it: a failure's reason with what the
+               * workspace answered after it - an old row's raw code said
+               * in words too (getWorkspaceLogStatusText).
+               */
+              setModalText(
+                getWorkspaceLogStatusText({
+                  status: item.status,
+                  statusMessage: item.statusMessage,
+                  workspaceType: item.workspaceType,
+                }),
+              );
               setModalTitle("Status Message");
               setShowModal(true);
               onCompleteAction();

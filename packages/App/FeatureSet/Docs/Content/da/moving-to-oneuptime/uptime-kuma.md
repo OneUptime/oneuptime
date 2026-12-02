@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
+- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og Projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
 - **En fil fra Uptime Kuma.** I Uptime Kuma 1 indeholder JSON-backuppen hver monitor med dens indstillinger. Uptime Kuma 2 har ingen backup, så gem i stedet dens metrikside: Den angiver hver monitors navn, type og adresse, men ikke hvor ofte den kontrolleres, eller hvad den leder efter.
 - **En betalingsmetode, i OneUptime Cloud.** Monitorer, der udfører kontroller, faktureres efter forbrug, også på Free-abonnementet, så tilføj en under **Projektindstillinger** > **Fakturering og fakturaer** > **Fakturering**, før du importerer. Uden en vises de monitorer som ikke overført.
 
@@ -56,7 +56,7 @@ Rapporten tæller, hvad der blev oprettet og ikke overført, og viser hvert elem
 | --- | --- | --- |
 | Monitors | Monitorer | Fra en backup bliver hver monitor en monitor af samme type, med samme adresse, interval, timeout og de samme statuskoder, der tæller som oppe. Fra metriksiden overføres hver enkelt med en kontrol hvert femte minut: Tjek dem hver især efter importen. |
 
-- **HTTP(S)- og nøgleordsmonitorer** bliver webstedsmonitorer, eller API-monitorer, når de sender en anden metode, headers eller en JSON-body, med nøgleordet, hvor det skal være.
+- **HTTP(S)- og nøgleordsmonitorer** bliver webstedsmonitorer, eller API-monitorer, når de sender en anden metode, headers eller en body, med nøgleordet, hvor det skal være.
 - **JSON-forespørgselsmonitorer** bliver API-monitorer, uden forespørgslen: Tilføj den som kriterium i OneUptime.
 - **Ping-, port- og DNS-monitorer** bliver ping-, port- og DNS-monitorer.
 - **Push-monitorer** bliver monitorer for indgående anmodninger, som går ned, når der ikke er kommet en anmodning i intervallet og dets genforsøg. Hver får en ny adresse i OneUptime.
@@ -80,7 +80,7 @@ Hver monitor kontrolleres fra dit projekts sonder, ligesom en, du selv opretter.
 
 I OneUptime Cloud kræver monitorer, der udfører kontroller, en betalingsmetode, og det, dit abonnement ikke har plads til, vises som ikke overført, med det, det kræver.
 
-En forhåndsvisning gemmes i en dag. Kun den person, der læste filen, kan markere elementer og starte importen. Projektejere og projektadministratorer ser forløbet og rapporten for hver import.
+En forhåndsvisning gemmes i en dag. Kun den person, der læste filen, kan markere elementer og starte importen. Projektejere og Projektadministratorer ser forløbet og rapporten for hver import.
 
 ## Gør skiftet færdigt
 
@@ -89,7 +89,7 @@ En forhåndsvisning gemmes i en dag. Kun den person, der læste filen, kan marke
 Åbn hver enkelt under **Monitorer**, og tjek de første resultater. En heartbeat-monitor har en ny adresse: Peg det job, der kalder den, derhen.
 
 ### Vælg, hvem der får besked
-Tilføj ejere til dine monitorer eller en vagtpolitik under **Vagtordning** > **Vagtpolitikker** til de hændelser, de åbner, så de rigtige personer får besked, når noget går ned.
+Tilføj ejere til dine monitorer eller en vagtpolitik under **Vagt** > **Vagtpolitikker** til de hændelser, de åbner, så de rigtige personer får besked, når noget går ned.
 
 ### Slå kontrollerne fra i Uptime Kuma
 Når OneUptime kontrollerer de samme ting, så sæt dem på pause i Uptime Kuma, så ingen får besked to gange.

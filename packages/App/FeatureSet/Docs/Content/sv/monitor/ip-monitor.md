@@ -23,7 +23,7 @@ flowchart TB
     trace --> criteria
 ```
 
-När en kontroll misslyckas spårar sonden också vägen till adressen och bifogar det den hittade till resultatet som **Network Path at Time of Failure**, så att du ser var vägen bröts.
+När en kontroll misslyckas spårar sonden också vägen till adressen och bifogar det den hittade till resultatet som **Nätverksväg vid felet**, så att du ser var vägen bröts.
 
 Vilken du ska använda:
 
@@ -39,7 +39,7 @@ En sond som har förlorat sin egen nätverksanslutning rapporterar inget resulta
 
 ## Innan du börjar
 
-- **En roll som kan skapa monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en anpassad roll med behörigheten Create Monitor.
+- **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
 - **En sond som når adressen**, med ICMP tillåtet på vägen. Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför den tillåter du ICMP-ekobegäranden från [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). En privat adress behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, och en IPv6-adress behöver en sond med IPv6-anslutning.
 
 ## Skapa en IP-monitor
@@ -49,21 +49,21 @@ En sond som har förlorat sin egen nätverksanslutning rapporterar inget resulta
 
 Gå till **Monitorer** och klicka på **Skapa monitor**. Klicka på **Fler monitortyper** under **Monitortyp** och välj **IP** under **Grundläggande övervakning**.
 
-### Namnge den
-
-Ange ett **Namn**, som `Office gateway`, och klicka sedan på **Nästa**.
-
 ### Ange adressen
 
 Ange under **IP-adress** den IPv4- eller IPv6-adress som ska kontrolleras, som `192.168.1.1` eller `2001:db8::1`. Ett värdnamn godtas inte: fältet visar ett fel. För att pinga en värd via namn använder du en [ping-monitor](/docs/monitor/ping-monitor).
 
+### Namnge den
+
+**Namn** fylls i utifrån det du angav, som `192.168.1.1`. Behåll det eller ange ett eget, som `Office gateway`, och klicka sedan på **Nästa**.
+
 ### Testa den
 
-Klicka på **Testa monitor**, välj en sond under **Välj sond** och klicka på **Kör test**. **Resultat av övervakningstest** visar de tur och retur-tider och den paketförlust som sonden såg.
+Klicka på **Testa monitor**: testet börjar på en sond som kontrollerar monitorn. Välj en annan under **Välj sond** om du vill, och klicka sedan på **Kör test**. **Resultat av övervakningstest** visar de tur och retur-tider och den paketförlust som sonden såg. Det säger också vilket kriterium svaret uppfyller och vad som skulle följa: statusen, incidenten eller larmet, och vem som får besked.
 
 ### Gå igenom kriterierna
 
-**Monitorkriterier** börjar med [standardkriterierna](#standardkriterier): offline när adressen inte svarar, online när den gör det. Ändra dem vid behov och klicka sedan på **Nästa**.
+**Kriterier** börjar med [standardkriterierna](#standardkriterier): offline när adressen inte svarar, online när den gör det. Ändra dem vid behov och klicka sedan på **Nästa**.
 
 ### Välj sonder och skapa
 
@@ -86,11 +86,11 @@ Kriterier avgör när adressen räknas som online, försämrad eller offline, oc
 
 | Filter | Villkor | Vad det kontrollerar |
 | --- | --- | --- |
-| **Is Online** | **Sant**, **Falskt** | Om minst en ekobegäran fick svar. |
+| **Är online** | **Sant**, **Falskt** | Om minst en ekobegäran fick svar. |
 | **Svarstid (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Svarens genomsnittliga tur och retur-tid. |
-| **Packet Loss (in %)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Andelen av de fem ekobegäranden som inte fick svar. |
-| **Jitter (in ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Standardavvikelsen för tur och retur-tiderna över paketen i en kontroll. |
-| **Is Request Timeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. |
+| **Paketförlust (i %)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Andelen av de fem ekobegäranden som inte fick svar. |
+| **Jitter (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Standardavvikelsen för tur och retur-tiderna över paketen i en kontroll. |
+| **Är begärandetimeout** | **Sant**, **Falskt** | Om pingen nådde tidsgränsen vid varje försök. |
 
 Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste matcha eller om **Valfri** av dem räcker. Ett kriteriums **Åtgärder** avgör vad det gör: ändrar monitorns status, skapar ett larm, deklarerar en incident eller flera av dessa.
 
@@ -98,24 +98,26 @@ Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste match
 
 En ny IP-monitor börjar med två kriterier:
 
-- **Offline** — adressen svarar inte på någon av ekobegärandena, eller kan inte nås alls, efter alla återförsök. Monitorn markeras som **Offline** och en incident som heter "_monitor name_ is offline" skapas. Incidenten löser sig själv när adressen svarar igen.
+- **Offline** — adressen svarar inte på någon av ekobegärandena, eller kan inte nås alls, efter alla återförsök. Monitorn markeras som **Offline** och en incident som heter "_monitornamn_ är offline" skapas. Incidenten löser sig själv när adressen svarar igen.
 - **Uppe** — adressen svarar. Monitorn markeras som **Fungerar**.
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. När inget matchar visar monitorn sin standardstatus: **Fungerar**, om du inte väljer en annan under **Fler fält** under kriterierna.
 
 ### Utvärdering över en tidsperiod
 
-**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under ett filter, som erbjuds för **Is Online**, **Svarstid (i ms)**, **Packet Loss (in %)**, **Jitter (in ms)** och **Is Request Timeout**. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för bara den senaste: välj en aggregering under **Utvärdera** och ett fönster från 2 till 60 minuter under **Under de senaste (i minuter)**.
+**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under ett filter, som erbjuds för **Är online**, **Svarstid (i ms)**, **Paketförlust (i %)**, **Jitter (i ms)** och **Är begärandetimeout**. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för bara den senaste: välj en aggregering under **Utvärdera** och ett fönster från 2 minuter till 24 timmar under **Under de senaste**.
 
 | Aggregering | Matchar när |
 | --- | --- |
-| **Genomsnitt**, **Summa**, **Maximum Value**, **Minimum Value** | Det värdet över fönstret uppfyller villkoret. Bara numeriska filter. |
-| **All Values** | Varje kontroll i fönstret uppfyller villkoret. |
-| **Any Value** | Minst en kontroll i fönstret uppfyller villkoret. |
+| **Genomsnitt**, **Summa**, **Maxvärde**, **Minvärde**, **Percentil** | Det värdet över fönstret uppfyller villkoret, till exempel p95-svarstiden. Bara numeriska filter. |
+| **Alla värden** | Varje kontroll i fönstret uppfyller villkoret. |
+| **Minst ett värde** | Minst en kontroll i fönstret uppfyller villkoret. |
+| **Antal**, **Procentandel**, **Statusbyten** | Hur många kontroller som uppfyllde villkoret, deras andel eller hur ofta de växlade mellan att uppfylla det och inte, jämförs med talet som anges under. |
+| **Föregående kontroll** | Den här kontrollen jämförd med sondens föregående kontroll, som angivet under **Förändring från föregående kontroll**: till exempel en svarstid som ligger mer än 50 % över den. Ett filter som är sant eller falskt matchar vid den kontroll som började uppfylla villkoret. |
 
-**All Values** matchar först när fönstret verkligen täcks av data. En monitor som just skapats, eller en vars kontroller slutade registreras, har inte tillräcklig historik för att säga något om de senaste N minuterna, så kriteriet väntar i stället för att matcha på den enda mätning det har. **Any Value** är inställningen för "säg till direkt när en enda kontroll går över gränsen" och utlöses fortfarande omedelbart.
+**Alla värden** matchar först när fönstret verkligen täcks av data. En monitor som just skapats, eller en vars kontroller slutade registreras, har inte tillräcklig historik för att säga något om de senaste N minuterna, så kriteriet väntar i stället för att matcha på den enda mätning det har. **Minst ett värde** är inställningen för "säg till direkt när en enda kontroll går över gränsen" och utlöses fortfarande omedelbart.
 
-**Is Request Timeout** är inte ett tal som OneUptime registrerar. OneUptime registrerar därför om filtret matchade vid varje kontroll, och bedömer fönstret utifrån den registreringen med **All Values** eller **Any Value**.
+**Är begärandetimeout** är inte ett tal som OneUptime registrerar. OneUptime registrerar därför om filtret matchade vid varje kontroll, och bedömer fönstret utifrån den registreringen med **Alla värden** eller **Minst ett värde**. Eller så räknar OneUptime den med **Antal**, **Procentandel** eller **Statusbyten**. Med **Föregående kontroll** matchar filtret vid den kontroll då det började matcha.
 
 Gör fönstret längre än övervakningsintervallet så att det rymmer flera kontroller: en monitor som kontrolleras var 5:e minut har bara en kontroll i varje fönster på 5 minuter.
 
@@ -131,19 +133,19 @@ Gör fönstret längre än övervakningsintervallet så att det rymmer flera kon
 
 | Mål | Filter | Villkor | Värde |
 | --- | --- | --- | --- |
-| Offline när adressen inte kan nås | **Is Online** | **Falskt** | — |
+| Offline när adressen inte kan nås | **Är online** | **Falskt** | — |
 | Larma när latensen är hög | **Svarstid (i ms)** | **Större än** | `100` |
-| Markera adressen som försämrad på en länk med förluster | **Packet Loss (in %)** | **Större än** | `20` |
-| Larma vid en instabil anslutning | **Jitter (in ms)** | **Större än** | `30` |
+| Markera adressen som försämrad på en länk med förluster | **Paketförlust (i %)** | **Större än** | `20` |
+| Larma vid en instabil anslutning | **Jitter (i ms)** | **Större än** | `30` |
 
 ## Felsökning
 
 :::details Adressen är uppe, men monitorn säger offline
-Adressen, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på den adressen med en [portmonitor](/docs/monitor/port-monitor). **Network Path at Time of Failure** på den misslyckade kontrollen visar hur långt vägen nådde.
+Adressen, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på den adressen med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
 :::
 
 :::details En IPv6-adress misslyckas alltid
-Sonden som körde kontrollen saknar IPv6-anslutning; felet säger det. Kör monitorn på en sond med IPv6: se [Anpassade probes](/docs/probe/custom-probe).
+Sonden som körde kontrollen saknar IPv6-anslutning; felet säger det. Kör monitorn på en sond med IPv6: se [Anpassade sonder](/docs/probe/custom-probe).
 :::
 
 :::details Paketförlust och jitter är tomma
@@ -155,6 +157,6 @@ Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stäl
 :::cards
 - [Ping-övervakning](/docs/monitor/ping-monitor): Pinga en värd via namn och följ DNS-ändringar.
 - [Portövervakning](/docs/monitor/port-monitor): Kontrollera en tjänst på adressen, inte bara adressen.
-- [Anpassade probes](/docs/probe/custom-probe): Kontrollera privata adresser och IPv6-adresser från ditt eget nätverk.
+- [Anpassade sonder](/docs/probe/custom-probe): Kontrollera privata adresser och IPv6-adresser från ditt eget nätverk.
 - [Incidenter](/docs/incidents/index): Vad som händer efter att monitorn har deklarerat en.
 :::

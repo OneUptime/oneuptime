@@ -4,7 +4,10 @@ import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import { getAllCephAlertTemplates } from "../../../Types/Monitor/CephAlertTemplates";
 import { getAllDockerAlertTemplates } from "../../../Types/Monitor/DockerAlertTemplates";
 import { getAllDockerSwarmAlertTemplates } from "../../../Types/Monitor/DockerSwarmAlertTemplates";
-import { getAllHostAlertTemplates } from "../../../Types/Monitor/HostAlertTemplates";
+import {
+  getAllHostAlertTemplates,
+  getAndroidHostAlertTemplates,
+} from "../../../Types/Monitor/HostAlertTemplates";
 import { getAllIoTAlertTemplates } from "../../../Types/Monitor/IotAlertTemplates";
 import { getAllKubernetesAlertTemplates } from "../../../Types/Monitor/KubernetesAlertTemplates";
 import { getAllKubernetesEventAlertTemplates } from "../../../Types/Monitor/KubernetesEventAlertTemplates";
@@ -15,6 +18,7 @@ import { getAllPodmanAlertTemplates } from "../../../Types/Monitor/PodmanAlertTe
 import { getAllProxmoxAlertTemplates } from "../../../Types/Monitor/ProxmoxAlertTemplates";
 import { getAllProxmoxNotificationAlertTemplates } from "../../../Types/Monitor/ProxmoxNotificationAlertTemplates";
 import { getAllStorageArrayAlertTemplates } from "../../../Types/Monitor/StorageArrayAlertTemplates";
+import { getAllStorageArrayLogAlertTemplates } from "../../../Types/Monitor/StorageArrayLogAlertTemplates";
 import { getAllVMwareAlertTemplates } from "../../../Types/Monitor/VMwareAlertTemplates";
 import MonitorRecommendationCatalog from "../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
 import {
@@ -52,7 +56,14 @@ const CATALOGS: Array<Catalog> = [
   {
     name: "Host",
     resourceType: MonitorRecommendationResourceType.Host,
-    templates: getAllHostAlertTemplates(),
+    /*
+     * A server's templates, and an Android device's own (#9802), which a
+     * host whose OS is Android is offered beside the ones it answers.
+     */
+    templates: [
+      ...getAllHostAlertTemplates(),
+      ...getAndroidHostAlertTemplates(),
+    ],
   },
   {
     name: "Docker",
@@ -110,7 +121,11 @@ const CATALOGS: Array<Catalog> = [
   {
     name: "Storage Array",
     resourceType: MonitorRecommendationResourceType.StorageArray,
-    templates: getAllStorageArrayAlertTemplates(),
+    // Its metric templates and the Logs monitors on a PowerStore's own alerts (#11002).
+    templates: [
+      ...getAllStorageArrayAlertTemplates(),
+      ...getAllStorageArrayLogAlertTemplates(),
+    ],
   },
   {
     name: "IoT",

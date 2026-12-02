@@ -15,6 +15,7 @@ import {
   withPrivateRecordGateOptions,
 } from "Common/UI/Utils/PrivateRecordScope";
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
 import React, {
   FunctionComponent,
@@ -27,7 +28,13 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
+import Route from "Common/Types/API/Route";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
@@ -39,7 +46,10 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
-import { getStateChangeFormFields } from "../EventView/StateChangeFormFields";
+import {
+  getStateChangeFormFields,
+  getStateChangeRootCauseFields,
+} from "../EventView/StateChangeFormFields";
 import EventHeaderSkeleton from "../EventView/EventHeaderSkeleton";
 import {
   BulkStateChangeNoteType,
@@ -67,11 +77,11 @@ import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
-  translatableTerm,
-  TranslatableTerm,
+  TemplateValue,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   incidentId: ObjectID;
@@ -112,6 +122,17 @@ export interface ComponentProps {
    * on screen while it reads.
    */
   refreshToken?: number | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast.
+   */
+  onPostUpdate?: (() => void) | undefined;
+  /*
+   * Optional override for clicking "View progress" / "View full report" in
+   * the AI investigation notice (e.g., to switch to the Telemetry & AI tab
+   * before scrolling to the panel).
+   */
+  onViewAIInvestigation?: (() => void) | undefined;
 }
 
 /*
@@ -148,6 +169,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const notifySubscribersByDefault: boolean =
     props.notifyStatusPageSubscribersByDefault ?? true;
@@ -486,6 +508,94 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     durationPrefix = translationKey("Lasted");
   }
 
+  /*
+   * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an incident
+   * stops on-call paging immediately without a blocking modal. Resolve and
+   * other states keep the modal for resolution notes, root cause, and
+   * subscriber updates.
+   */
+  const acknowledgeImmediately: (
+    targetState: IncidentState,
+  ) => Promise<void> = async (targetState: IncidentState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | undefined | null =
+      ProjectUtil.getCurrentProject()?.id;
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: IncidentStateTimeline = new IncidentStateTimeline();
+      timeline.projectId = projectId;
+      timeline.incidentId = props.incidentId;
+      timeline.incidentStateId = targetState.id;
+      timeline.shouldStatusPageSubscribersBeNotified = props.isPrivate
+        ? false
+        : notifySubscribersByDefault;
+
+      await ModelAPI.create<IncidentStateTimeline>({
+        model: timeline,
+        modelType: IncidentStateTimeline,
+      });
+
+      try {
+        await fetchIncidentStateTimelines();
+      } catch (err: unknown) {
+        setError(API.getFriendlyMessage(err as Exception));
+      }
+
+      props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Incident acknowledged") as string) ||
+          "Incident acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
   const openModalForState: (stateId: string) => void = (
     stateId: string,
   ): void => {
@@ -494,6 +604,16 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         return state.id?.toString() === stateId;
       },
     );
+
+    if (
+      incidentState &&
+      ackState?.id &&
+      incidentState.id?.toString() === ackState.id.toString() &&
+      !isAcknowledgedStateId(currentStateId)
+    ) {
+      void acknowledgeImmediately(incidentState);
+      return;
+    }
 
     setSelectedIncidentState(incidentState);
     setShowModal(true);
@@ -519,9 +639,11 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
 
   /*
    * The modal looks its title, description and button text up; the ones
-   * that name the chosen state are filled in here, in the reader's language.
+   * that name the chosen state are filled in here, in the reader's language,
+   * the state's name read by its list (Common/Utils/DefaultRecordNames).
    */
-  const selectedStateName: TranslatableTerm = translatableTerm(
+  const selectedStateName: TemplateValue = recordNameInSentence(
+    StateListType.IncidentState,
     selectedIncidentState?.name || "",
   );
 
@@ -564,13 +686,13 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    * so the confirm says so.
    */
   if (isAcknowledgeTarget) {
-    modalTitle = translationKey("Acknowledge Incident");
+    modalTitle = translator.translateText("Acknowledge Incident") as string;
     modalSubmitButtonText = translationKey("Acknowledge");
     modalDescription = translationKey(
       "This records an acknowledgement on the incident timeline and stops any on-call escalation for this incident.",
     );
   } else if (isResolveTarget) {
-    modalTitle = translationKey("Resolve Incident");
+    modalTitle = translator.translateText("Resolve Incident") as string;
     modalSubmitButtonText = translationKey("Resolve");
     modalDescription = translationKey(
       "This marks the incident as resolved on the incident timeline.",
@@ -619,6 +741,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         actions={actions}
         onActionClick={openModalForState}
         onStateSelect={openModalForState}
+        isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
         facts={props.facts}
         headerNoticeTone="ai"
@@ -631,7 +754,9 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               status={props.aiInvestigationStatus!}
               summary={props.aiInvestigationSummary}
               verdict={props.aiInvestigationVerdict}
-              onViewProgress={scrollToAIInvestigationPanel}
+              onViewProgress={
+                props.onViewAIInvestigation || scrollToAIInvestigationPanel
+              }
             />
           ) : undefined
         }
@@ -642,6 +767,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
           modelType={IncidentStateTimeline}
           name={"create-incident-state-timeline"}
           title={modalTitle}
+          isTitleTranslated={true}
           description={modalDescription}
           onClose={() => {
             setShowModal(false);
@@ -684,6 +810,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
             return model;
           }}
           onSuccess={async (): Promise<void> => {
+            const wasResolveTarget: boolean = isResolveTarget;
             setShowModal(false);
 
             try {
@@ -691,6 +818,34 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               await fetchIncidentStateTimelines();
             } catch (err: unknown) {
               setError(API.getFriendlyMessage(err as Exception));
+            }
+
+            if (wasResolveTarget) {
+              const postmortemRoute: Route = RouteUtil.populateRouteParams(
+                RouteMap[PageMap.INCIDENT_VIEW_POSTMORTEM] as Route,
+                { modelId: props.incidentId },
+              );
+
+              Toast.success(
+                translator.translateText("Incident resolved") ||
+                  "Incident resolved",
+                {
+                  description:
+                    translator.translateText(
+                      "Capture what happened and follow-up action items in a postmortem.",
+                    ) ||
+                    "Capture what happened and follow-up action items in a postmortem.",
+                  action: {
+                    title:
+                      translator.translateText("Write Postmortem") ||
+                      "Write Postmortem",
+                    onClick: () => {
+                      Navigation.navigate(postmortemRoute);
+                    },
+                  },
+                  dataTestId: "incident-resolved-postmortem-toast",
+                },
+              );
             }
 
             props.onActionComplete();
@@ -709,39 +864,57 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
              * page subscriber (Common/Types/StatusPage/PrivateRecordPublicNotes):
              * its dialog folds a private note under "Add a private note", as
              * an alert's does, and asks nothing about subscribers.
+             *
+             * Resolving it asks for its root cause too, folded under "Add the
+             * root cause" (#7765), offered only to someone who may edit the
+             * incident.
              */
-            fields: getStateChangeFormFields<IncidentStateTimeline>({
-              ...(props.isPrivate
-                ? {
-                    noteType: BulkStateChangeNoteType.Private,
-                    noteDescription: translationKey(
-                      "Post a private note about this state change.",
-                    ),
-                    // Offered only to someone who may post a private note.
-                    noteModel: new IncidentInternalNote(),
-                    noteGateOptions: privateRecordOptions,
-                  }
-                : {
-                    noteType: BulkStateChangeNoteType.Public,
-                    noteDescription: translationKey(
-                      "Post a public note about this state change to the status page.",
-                    ),
-                    notifySubscribers: {
-                      byDefault: notifySubscribersByDefault,
-                      quietDescription:
-                        PublicNoteSubscriberNotificationDefault.quietIncidentDescription,
-                    },
-                    // Offered only to someone who may post a public note.
-                    noteModel: new IncidentPublicNote(),
-                    noteGateOptions: privateRecordOptions,
-                  }),
-              noteTemplates: incidentNoteTemplates.map(
-                toBulkStateChangeNoteTemplate,
+            fields: [
+              ...getStateChangeFormFields<IncidentStateTimeline>({
+                ...(props.isPrivate
+                  ? {
+                      noteType: BulkStateChangeNoteType.Private,
+                      noteDescription: translationKey(
+                        "Post a private note about this state change.",
+                      ),
+                      // Offered only to someone who may post a private note.
+                      noteModel: new IncidentInternalNote(),
+                      noteGateOptions: privateRecordOptions,
+                    }
+                  : {
+                      noteType: BulkStateChangeNoteType.Public,
+                      noteDescription: translationKey(
+                        "Post a public note about this state change to the status page.",
+                      ),
+                      notifySubscribers: {
+                        byDefault: notifySubscribersByDefault,
+                        quietDescription:
+                          PublicNoteSubscriberNotificationDefault.quietIncidentDescription,
+                      },
+                      // Offered only to someone who may post a public note.
+                      noteModel: new IncidentPublicNote(),
+                      noteGateOptions: privateRecordOptions,
+                    }),
+                noteTemplates: incidentNoteTemplates.map(
+                  toBulkStateChangeNoteTemplate,
+                ),
+                fillTemplate: (note: string): string => {
+                  return fillNoteTemplate(note, noteTemplateVariables);
+                },
+              }),
+              // Offered only to someone who may edit the incident.
+              ...getStateChangeRootCauseFields<IncidentStateTimeline>(
+                isResolveTarget
+                  ? {
+                      description: translationKey(
+                        "Why did this incident happen? It is saved as the incident's root cause, and OneUptime AI's investigation is graded against it.",
+                      ),
+                      recordModel: new Incident(),
+                      recordGateOptions: privateRecordOptions,
+                    }
+                  : undefined,
               ),
-              fillTemplate: (note: string): string => {
-                return fillNoteTemplate(note, noteTemplateVariables);
-              },
-            }),
+            ],
             formType: FormType.Create,
           }}
         />

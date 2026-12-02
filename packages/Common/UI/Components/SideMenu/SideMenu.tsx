@@ -9,7 +9,11 @@ import React, {
   useEffect,
 } from "react";
 import PageTrailEndContext from "../Page/PageTrailEnd";
-import { getRecordCrumbName } from "../Page/RecordNameInTrail";
+import {
+  getCrumbTitle,
+  getCrumbTitleEnglish,
+  getRecordCrumbName,
+} from "../Page/RecordNameInTrail";
 import {
   fitSideMenuCard,
   getSideMenuFadeClassName,
@@ -35,6 +39,7 @@ import SideMenuSection, {
 } from "./SideMenuSection";
 import {
   entriesInMenuChildren,
+  getSideMenuFoldMemoryKey,
   MenuEntryRoutes,
   MenuRoute,
   routesInMenuChildren,
@@ -57,12 +62,18 @@ export interface SideMenuItemProps {
   link: Link;
   // Use a different route for selection when the link target also changes query state.
   activeRoute?: Link["to"] | undefined;
+  // Additional routes (such as preserved tab deep links) that also light this entry.
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: boolean;
   showWarning?: boolean;
   badge?: number;
   badgeType?: BadgeType;
+  // What the badge's count means, for a screen reader, in the reader's language (SideMenuItem).
+  badgeLabel?: string | undefined;
   icon?: IconProp;
   className?: string;
+  groupLabel?: string | undefined;
+  subtitle?: string | undefined;
   subItemLink?: Link | undefined;
   subItemIcon?: IconProp;
   // For CountModelSideMenuItem support
@@ -73,7 +84,10 @@ export interface SideMenuItemProps {
 }
 
 export interface SideMenuSectionProps {
+  // In English, looked up where it is drawn - unless isTitleTranslated says otherwise.
   title: string;
+  // The title is in the reader's words already (SideMenuSection's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   items: SideMenuItemProps[];
   icon?: IconProp;
   defaultCollapsed?: boolean;
@@ -155,6 +169,7 @@ function mapSectionElements(
 function withActiveSections(
   children: ReactElement | Array<ReactElement>,
   currentPath: string,
+  foldMemoryKey: string,
 ): Array<ReactElement> {
   const sectionRoutes: Array<Array<MenuRoute>> = [];
 
@@ -177,16 +192,33 @@ function withActiveSections(
       sectionIndex++;
 
       if (section.props.isActive !== undefined) {
-        return section;
+        return section.props.foldMemoryKey !== undefined
+          ? section
+          : React.cloneElement(section, { foldMemoryKey });
       }
 
-      return React.cloneElement(section, { isActive, currentPath });
+      return React.cloneElement(section, {
+        isActive,
+        currentPath,
+        foldMemoryKey: section.props.foldMemoryKey ?? foldMemoryKey,
+      });
     },
   );
 }
 
 const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const { translateString, language } = useTranslateValue();
+  /*
+   * The menu's name, which a screen reader says as it lists the page's
+   * landmarks: what it holds, the pages of the section the page is in
+   * (#7963). It was "Main navigation", which named a project's Settings
+   * menu as the product's main navigation, while the bar along the top that
+   * moves between products had no name. That bar is the main menu now
+   * (NavBar), and no name holds the landmark's own word, navigation, which
+   * a screen reader says after it (WAI-ARIA's landmark naming).
+   */
+  const menuName: string =
+    translateString("Pages in this section") || "Pages in this section";
   // The Page's last breadcrumb, for a page none of the entries read here is for.
   const pageTrailEnd: Link | null = useContext(PageTrailEndContext);
   const [isMobile, setIsMobile] = useState<boolean>(false);
@@ -217,13 +249,32 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   ];
   const rowList: Route | null = getRowListRoute(menuEntries) || null;
 
+  /*
+   * Which menu this is, for the folds its reader chose by hand (#6816): the
+   * address of its first entry, with the ids taken out, so every record's
+   * own menu of one kind shares one memory.
+   */
+  const firstEntry: MenuEntryRoutes | undefined = menuEntries[0];
+  const foldMemoryKey: string = getSideMenuFoldMemoryKey({
+    firstRoute:
+      firstEntry?.link?.to ||
+      (firstEntry ? routesOfMenuEntry(firstEntry)[0] : undefined),
+    sectionTitles: (props.sections || []).map(
+      (section: SideMenuSectionProps): string => {
+        return section.title;
+      },
+    ),
+  });
+
   // Whether an entry is lit: for the page itself, or holding it as a row.
   const isEntryLit: (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }) => boolean = (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }): boolean => {
     const matchRoute: Link["to"] | undefined =
       entry.activeRoute || entry.link?.to;
@@ -231,6 +282,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     return Boolean(
       entry.link &&
         ((matchRoute && Navigation.isOnThisPage(matchRoute)) ||
+          entry.activeRoutes?.some((route: Link["to"]): boolean => {
+            return Navigation.isOnThisPage(route);
+          }) ||
           isRowListLink(entry.link, rowList)),
     );
   };
@@ -277,7 +331,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   // Close mobile menu when clicking on a menu item
   /*
    * Following a link closes the phone menu; opening or closing a section
-   * must not. The handler sits on the whole <nav>, so a tap on a section's
+   * must not. The handler sits on the whole list, so a tap on a section's
    * header used to close the menu too: a folded section (Advanced, or a
    * product's Settings) could never be opened on a phone, and its pages were
    * out of reach from the menu.
@@ -308,18 +362,34 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    */
   type ActiveMenuItem = {
     sectionTitle?: string;
-    itemTitle?: string;
+    /*
+     * The section's title is in the reader's words already
+     * (SideMenuSection's isTitleTranslated).
+     */
+    isSectionTitleTranslated?: boolean;
+    /*
+     * The entry's link, whose title is drawn as the entry draws it: looked
+     * up when English, as given when it is a record's name or in the
+     * reader's words already (getCrumbTitle, #8225).
+     */
+    itemLink?: Link;
     icon?: IconProp;
+  };
+
+  // The section an entry is found in, as its element says it.
+  type ActiveMenuSection = {
+    title: string;
+    isTitleTranslated?: boolean | undefined;
   };
 
   type FindActiveInChildrenFunction = (
     children: ReactElement | Array<ReactElement> | undefined,
-    sectionTitle?: string | undefined,
+    section?: ActiveMenuSection | undefined,
   ) => ActiveMenuItem;
 
   const findActiveInChildren: FindActiveInChildrenFunction = (
     children: ReactElement | Array<ReactElement> | undefined,
-    sectionTitle?: string | undefined,
+    section?: ActiveMenuSection | undefined,
   ): ActiveMenuItem => {
     if (!children) {
       return {};
@@ -335,12 +405,14 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         activeRoute?: Link["to"] | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
+        isTitleTranslated?: boolean | undefined;
         children?: ReactElement | Array<ReactElement> | undefined;
       } = child.props as {
         link?: Link | undefined;
         activeRoute?: Link["to"] | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
+        isTitleTranslated?: boolean | undefined;
         children?: ReactElement | Array<ReactElement> | undefined;
       };
 
@@ -351,10 +423,11 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        * list holds the page as one of its rows is lit too (isEntryLit).
        */
       if (childProps.link && isEntryLit(childProps)) {
-        const result: ActiveMenuItem = { itemTitle: childProps.link.title };
+        const result: ActiveMenuItem = { itemLink: childProps.link };
 
-        if (sectionTitle) {
-          result.sectionTitle = sectionTitle;
+        if (section) {
+          result.sectionTitle = section.title;
+          result.isSectionTitleTranslated = Boolean(section.isTitleTranslated);
         }
         if (childProps.icon) {
           result.icon = childProps.icon;
@@ -366,10 +439,15 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       if (childProps.children) {
         const nested: ActiveMenuItem = findActiveInChildren(
           childProps.children,
-          childProps.title || sectionTitle,
+          childProps.title
+            ? {
+                title: childProps.title,
+                isTitleTranslated: childProps.isTitleTranslated,
+              }
+            : section,
         );
 
-        if (nested.itemTitle) {
+        if (nested.itemLink) {
           return nested;
         }
       }
@@ -379,27 +457,16 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   };
 
   // Function to find the active menu item and section - much simpler now!
-  const findActiveMenuItem: () => {
-    sectionTitle?: string;
-    itemTitle?: string;
-    icon?: IconProp;
-  } = (): {
-    sectionTitle?: string;
-    itemTitle?: string;
-    icon?: IconProp;
-  } => {
+  const findActiveMenuItem: () => ActiveMenuItem = (): ActiveMenuItem => {
     // Check sections first
     if (props.sections) {
       for (const section of props.sections) {
         for (const item of section.items) {
           if (isEntryLit(item)) {
-            const result: {
-              sectionTitle: string;
-              itemTitle: string;
-              icon?: IconProp;
-            } = {
+            const result: ActiveMenuItem = {
               sectionTitle: section.title,
-              itemTitle: item.link.title,
+              isSectionTitleTranslated: Boolean(section.isTitleTranslated),
+              itemLink: item.link,
             };
             if (item.icon) {
               result.icon = item.icon;
@@ -414,11 +481,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     if (props.items) {
       for (const item of props.items) {
         if (isEntryLit(item)) {
-          const result: {
-            itemTitle: string;
-            icon?: IconProp;
-          } = {
-            itemTitle: item.link.title,
+          const result: ActiveMenuItem = {
+            itemLink: item.link,
           };
           if (item.icon) {
             result.icon = item.icon;
@@ -447,17 +511,18 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     return findActiveInChildren(props.children);
   };
 
-  const activeItem: {
-    sectionTitle?: string;
-    itemTitle?: string;
-    icon?: IconProp;
-  } = findActiveMenuItem();
-  const translatedSectionTitle: string | undefined = translateString(
-    activeItem.sectionTitle,
-  );
-  const translatedItemTitle: string | undefined = translateString(
-    activeItem.itemTitle,
-  );
+  const activeItem: ActiveMenuItem = findActiveMenuItem();
+  /*
+   * Looked up once, as the menu draws them (#8225): English here, a title
+   * in the reader's words already - and an entry's record name - as given.
+   */
+  const translatedSectionTitle: string | undefined =
+    activeItem.isSectionTitleTranslated
+      ? activeItem.sectionTitle
+      : translateString(activeItem.sectionTitle);
+  const translatedItemTitle: string | undefined = activeItem.itemLink
+    ? getCrumbTitle(activeItem.itemLink, translateString)
+    : undefined;
   /*
    * "Section / Page" names where the reader is - except when the page is
    * named like its section (a monitor's Overview, under Overview), which
@@ -476,9 +541,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    */
   const pageTrailEndTitle: string | undefined = pageTrailEnd
     ? getRecordCrumbName(pageTrailEnd) ||
-      (pageTrailEnd.isRecordName
-        ? pageTrailEnd.title
-        : translateString(pageTrailEnd.title))
+      getCrumbTitle(pageTrailEnd, translateString)
     : undefined;
   // The section named before the page, when the summary names one.
   const summarySection: string | undefined =
@@ -490,14 +553,21 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     pageTrailEndTitle ||
     translateString("Navigation") ||
     "Navigation";
-  // The English the page's name was drawn from, to tell its language by.
-  const summaryPageEnglish: string | undefined = translatedItemTitle
-    ? activeItem.itemTitle
-    : pageTrailEnd
-      ? getRecordCrumbName(pageTrailEnd) || pageTrailEnd.title
-      : "Navigation";
+  /*
+   * The English the page's name was drawn from, to tell its language by. A
+   * title in the reader's words already (Link.isTitleTranslated) was drawn
+   * from none: it is in their language.
+   */
+  const summaryPageEnglish: string | undefined =
+    translatedItemTitle && activeItem.itemLink
+      ? getCrumbTitleEnglish(activeItem.itemLink)
+      : pageTrailEnd
+        ? getRecordCrumbName(pageTrailEnd) || getCrumbTitleEnglish(pageTrailEnd)
+        : "Navigation";
   const summarySectionLanguage: string | undefined = getDrawnLanguage({
-    english: activeItem.sectionTitle,
+    english: activeItem.isSectionTitleTranslated
+      ? undefined
+      : activeItem.sectionTitle,
     drawn: summarySection,
     language: language,
   });
@@ -616,16 +686,22 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           const sectionProps: {
             key: string;
             title: string;
+            isTitleTranslated?: boolean;
             icon?: IconProp;
             defaultCollapsed?: boolean;
             collapsible?: boolean;
             isActive: boolean;
+            foldMemoryKey: string;
           } = {
             key: `section-${sectionIndex}`,
             title: section.title,
             isActive: Boolean(holdsCurrentPage[sectionIndex]),
+            foldMemoryKey: foldMemoryKey,
           };
 
+          if (section.isTitleTranslated) {
+            sectionProps.isTitleTranslated = true;
+          }
           if (section.icon) {
             sectionProps.icon = section.icon;
           }
@@ -664,12 +740,16 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       key={`section-${sectionIndex}-item-${itemIndex}`}
                       link={item.link}
                       activeRoute={item.activeRoute}
+                      activeRoutes={item.activeRoutes}
                       showAlert={item.showAlert}
                       showWarning={item.showWarning}
                       badge={item.badge}
                       badgeType={item.badgeType}
+                      badgeLabel={item.badgeLabel}
                       icon={item.icon}
                       className={item.className}
+                      groupLabel={item.groupLabel}
+                      subtitle={item.subtitle}
                       subItemLink={item.subItemLink}
                       subItemIcon={item.subItemIcon}
                     />
@@ -708,12 +788,16 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               key={`item-${itemIndex}`}
               link={item.link}
               activeRoute={item.activeRoute}
+              activeRoutes={item.activeRoutes}
               showAlert={item.showAlert}
               showWarning={item.showWarning}
               badge={item.badge}
               badgeType={item.badgeType}
+              badgeLabel={item.badgeLabel}
               icon={item.icon}
               className={item.className}
+              groupLabel={item.groupLabel}
+              subtitle={item.subtitle}
               subItemLink={item.subItemLink}
               subItemIcon={item.subItemIcon}
             />,
@@ -724,7 +808,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
     // Support legacy children prop for backward compatibility
     if (props.children) {
-      withActiveSections(props.children, currentPath).forEach(
+      withActiveSections(props.children, currentPath, foldMemoryKey).forEach(
         (child: ReactElement, index: number) => {
           if (React.isValidElement(child)) {
             content.push(React.cloneElement(child, { key: `child-${index}` }));
@@ -789,7 +873,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
              * edge.
              */}
             <div className="min-w-0 text-start">
-              <p className="text-xs text-gray-400 font-medium">
+              <p className="text-xs text-gray-500 font-medium">
                 {translateString("Navigate to")}
               </p>
               <h3 className="text-sm font-semibold text-gray-900 break-words">
@@ -848,7 +932,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             className={`
               flex items-center justify-center
               w-6 h-6 rounded-md
-              transition-all duration-200
+              transition-colors duration-150 ease-out motion-reduce:transition-none
               ${isMobileMenuVisible ? "bg-indigo-100 text-indigo-600" : "bg-gray-100 text-gray-500"}
             `}
           >
@@ -864,7 +948,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           <>
             {/* Backdrop */}
             <div
-              className="fixed inset-0 bg-black/20 z-40 animate-in fade-in duration-200"
+              className="fixed inset-0 bg-black/20 z-40 ou-animate-fade-in"
               onClick={() => {
                 setIsMobileMenuOpen(false);
               }}
@@ -881,10 +965,11 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 border border-gray-200
                 shadow-xl
                 overflow-hidden
-                animate-in slide-in-from-top-2 fade-in duration-200
+                origin-top
+                ou-animate-menu-in
               `}
               role="navigation"
-              aria-label={translateString("Main navigation")}
+              aria-label={menuName}
             >
               {/* Optional Header */}
               {props.header && (
@@ -898,7 +983,14 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                * the lit entry is brought into sight with the next one
                * peeking past it (SideMenuScroll).
                */}
+              {/*
+               * The list keeps its tag, which the browser suites and its
+               * scroll find it by; role="none" leaves the panel one landmark,
+               * its own, rather than a navigation with no name inside a
+               * named one.
+               */}
               <nav
+                role="none"
                 ref={mobileListRef}
                 className={`p-2 max-h-[60vh] overflow-y-auto ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
                   mobileList.hiddenEdges,
@@ -944,7 +1036,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        */
       className={`max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10 ${props.className || ""}`}
       role="navigation"
-      aria-label={translateString("Main navigation")}
+      aria-label={menuName}
     >
       {/*
        * Stick below the app header, not at the top of the viewport. The header
@@ -997,7 +1089,12 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
            * scrollbar shows only while it scrolls on many screens - and the
            * keyboard's focus stays clear of the fades (SideMenuScroll).
            */}
+          {/*
+           * The list keeps its tag; role="none" leaves the menu one
+           * landmark, the aside's, never an unnamed navigation in it.
+           */}
           <nav
+            role="none"
             ref={desktopListRef}
             className={`p-2 min-h-0 overflow-y-auto ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
               desktopList.hiddenEdges,

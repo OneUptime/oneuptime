@@ -1,24 +1,58 @@
-import LayerDateTimeFieldElement from "./LayerDateTimeFieldElement";
-import RestrictionTimesFieldElement from "./RestrictionTimesFieldElement";
+import LayerDateTimeFieldElement, {
+  TIME_ZONE_NOTE_CLASS_NAME,
+} from "./LayerDateTimeFieldElement";
+import {
+  RotationCadence,
+  computeAlignedHandOffTime,
+  ensureHandOffAtOrAfterStart,
+  getHandOffClockPartsInTimezone,
+  getHandOffDayInTimezone,
+  getRotationCadence,
+  getRotationForCadence,
+  isWeeklyInterval,
+} from "./LayerRotationUtil";
+import { cloneScheduleLayer } from "./LayersDraft";
+import RestrictionTimesFieldElement, {
+  getDayOfWeekMenuOptions,
+  getShownTimezone,
+} from "./RestrictionTimesFieldElement";
+import OneUptimeDate from "Common/Types/Date";
+import DayOfWeek from "Common/Types/Day/DayOfWeek";
 import Recurring from "Common/Types/Events/Recurring";
+import { JSONObject } from "Common/Types/JSON";
 import RestrictionTimes, {
   RestrictionType,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import WeeklyWindowDays from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
+import TimezoneAlias from "Common/Types/TimezoneAlias";
+import Typeof from "Common/Types/Typeof";
+import Dropdown, {
+  DropdownOption,
+} from "Common/UI/Components/Dropdown/Dropdown";
 import RecurringFieldElement from "Common/UI/Components/Events/RecurringFieldElement";
-import ModelForm, { FormType } from "Common/UI/Components/Forms/ModelForm";
-import {
-  CustomElementProps,
-  FormFieldCollapsibleSection,
-} from "Common/UI/Components/Forms/Types/Field";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
+import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
+import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
+import Input, { InputType } from "Common/UI/Components/Input/Input";
+import TextArea from "Common/UI/Components/TextArea/TextArea";
+import TimePicker from "Common/UI/Components/TimePicker/Index";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import OneUptimeDate from "Common/Types/Date";
-import { JSONObject } from "Common/Types/JSON";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useId,
+  useState,
+} from "react";
+
+export interface LayerConfigValidationErrors {
+  name?: string | undefined;
+  handOffTime?: string | undefined;
+  restrictionTimes?: string | undefined;
+}
 
 export interface ComponentProps {
   layer: OnCallDutyPolicyScheduleLayer;
@@ -30,225 +64,606 @@ export interface ComponentProps {
    */
   timezone?: string | undefined;
   onLayerChange: (layer: OnCallDutyPolicyScheduleLayer) => void;
+  /*
+   * Put the cursor in Layer name when the form opens: for a layer just made
+   * with Add Layer, to be named right away. Every other layer's form leaves
+   * focus and the page's scroll where they are (#7812): the page opens its
+   * first layer by itself, and a form that took focus scrolled the window
+   * down to that layer's name, past the header and the people in the layer.
+   */
+  focusesNameOnOpen?: boolean | undefined;
+  disabled?: boolean | undefined;
+  validationErrors?: LayerConfigValidationErrors | undefined;
 }
 
-// The layer's description, folded: most layers are known by their name.
-const MORE_LAYER_FIELDS: FormFieldCollapsibleSection<OnCallDutyPolicyScheduleLayer> =
-  getAdvancedFormSection<OnCallDutyPolicyScheduleLayer>();
+/*
+ * A LAYER IS SAVED WITH THE DAYS ITS WINDOWS SHOW (#11455). A weekly
+ * window's menus show the days it is on call - the days its times fall on
+ * (getShownDay) - and Save stores those days with it, so a window whose
+ * times fall on other days than it was saved with keeps paging where it
+ * does until a person picks other days, and the server's check of a
+ * window's days takes it. A window that already agrees is saved as it is.
+ */
+export const withDaysShown: (
+  layer: OnCallDutyPolicyScheduleLayer,
+  timezone: string | undefined,
+) => OnCallDutyPolicyScheduleLayer = (
+  layer: OnCallDutyPolicyScheduleLayer,
+  timezone: string | undefined,
+): OnCallDutyPolicyScheduleLayer => {
+  if (!layer.restrictionTimes) {
+    return layer;
+  }
+
+  let restrictionTimes: RestrictionTimes;
+
+  try {
+    restrictionTimes = RestrictionTimes.fromJSON(
+      layer.restrictionTimes as RestrictionTimes | JSONObject,
+    );
+  } catch {
+    return layer;
+  }
+
+  const stamped: RestrictionTimes = WeeklyWindowDays.withDaysOfTheirTimes(
+    restrictionTimes,
+    getShownTimezone(timezone),
+  );
+
+  if (stamped !== restrictionTimes) {
+    layer.restrictionTimes = stamped;
+  }
+
+  return layer;
+};
 
 /*
- * A single form that edits every configuration field of a layer (name,
- * description, rotation start, rotation interval, hand-off time and active-hour
- * restrictions) with ONE save button.
- *
- * This replaces the previous design where each of these was its own ModelForm
- * with its own "Save Changes" button. Splitting them meant a user had to save
- * four separate forms to configure a single layer, and each form re-fetched the
- * model on save which could clobber unsaved edits in the sibling forms.
+ * Validates a layer's draft settings before unified Save (and for live inline
+ * feedback). Kept pure so both LayerConfigForm and Layers' unified save bar
+ * enforce identical rules.
+ */
+export const validateLayerConfig: (
+  layer: OnCallDutyPolicyScheduleLayer,
+  translator: Translator,
+) => LayerConfigValidationErrors = (
+  layer: OnCallDutyPolicyScheduleLayer,
+  translator: Translator,
+): LayerConfigValidationErrors => {
+  const errors: LayerConfigValidationErrors = {};
+
+  if (!layer.name || layer.name.toString().trim().length === 0) {
+    errors.name = translator.translateTemplate("Layer name is required.");
+  }
+
+  if (layer.startsAt && layer.handOffTime) {
+    const start: Date = OneUptimeDate.getStartOfMinute(
+      OneUptimeDate.fromString(layer.startsAt),
+    );
+    const handoff: Date = OneUptimeDate.getStartOfMinute(
+      OneUptimeDate.fromString(layer.handOffTime),
+    );
+
+    if (OneUptimeDate.isBefore(handoff, start)) {
+      errors.handOffTime = translator.translateTemplate(
+        "The first hand-off time must be at or after the rotation start.",
+      );
+    }
+  }
+
+  if (layer.restrictionTimes) {
+    let parsed: RestrictionTimes | null = null;
+
+    try {
+      parsed = RestrictionTimes.fromJSON(
+        layer.restrictionTimes as RestrictionTimes | JSONObject,
+      );
+    } catch {
+      parsed = null;
+    }
+
+    if (
+      parsed &&
+      parsed.restrictionType === RestrictionType.Daily &&
+      parsed.dayRestrictionTimes &&
+      parsed.dayRestrictionTimes.startTime &&
+      parsed.dayRestrictionTimes.endTime
+    ) {
+      const restrictionStart: Date = OneUptimeDate.fromString(
+        parsed.dayRestrictionTimes.startTime,
+      );
+      const restrictionEnd: Date = OneUptimeDate.fromString(
+        parsed.dayRestrictionTimes.endTime,
+      );
+
+      if (
+        restrictionStart.getHours() === restrictionEnd.getHours() &&
+        restrictionStart.getMinutes() === restrictionEnd.getMinutes() &&
+        restrictionStart.getSeconds() === restrictionEnd.getSeconds()
+      ) {
+        errors.restrictionTimes = translator.translateTemplate(
+          "From and To cannot be the same time. Choose a longer window, or No Restrictions to be on call around the clock.",
+        );
+      }
+    }
+
+    if (
+      parsed &&
+      parsed.restrictionType === RestrictionType.Weekly &&
+      (!parsed.weeklyRestrictionTimes ||
+        parsed.weeklyRestrictionTimes.length === 0)
+    ) {
+      errors.restrictionTimes = translator.translateTemplate(
+        "Select at least one day or active window, or choose No Restrictions to be on call around the clock.",
+      );
+    }
+  }
+
+  return errors;
+};
+
+/*
+ * Live-editing configuration form for a schedule layer. Every change updates
+ * the schedule's unified draft immediately (feeding the live Final Schedule
+ * preview and saved together via the bottom Save bar — no separate per-layer
+ * Save Layer button).
  */
 const LayerConfigForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const baseId: string = useId();
+  const layer: OnCallDutyPolicyScheduleLayer = props.layer;
+
+  const derivedCadence: RotationCadence = getRotationCadence(layer.rotation);
+  const [selectedCadence, setSelectedCadence] =
+    useState<RotationCadence>(derivedCadence);
+
+  useEffect(() => {
+    setSelectedCadence(getRotationCadence(layer.rotation));
+  }, [
+    layer.rotation?.intervalType,
+    layer.rotation?.intervalCount?.toNumber?.(),
+  ]);
+
+  const inlineErrors: LayerConfigValidationErrors =
+    props.validationErrors || validateLayerConfig(layer, translator);
+
+  const emitChange: (
+    mutate: (draft: OnCallDutyPolicyScheduleLayer) => void,
+  ) => void = (
+    mutate: (draft: OnCallDutyPolicyScheduleLayer) => void,
+  ): void => {
+    const next: OnCallDutyPolicyScheduleLayer = cloneScheduleLayer(layer);
+    mutate(next);
+    props.onLayerChange(next);
+  };
+
+  const dayOptions: Array<DropdownOption> = getDayOfWeekMenuOptions(translator);
+
+  const currentHandOffDay: DayOfWeek = getHandOffDayInTimezone(
+    layer.handOffTime,
+    props.timezone,
+  );
+  const currentHandOffDayOption: DropdownOption | undefined = dayOptions.find(
+    (option: DropdownOption): boolean => {
+      return option.value === currentHandOffDay;
+    },
+  );
+
+  const currentHandOffClock: { hour: number; minute: number } =
+    getHandOffClockPartsInTimezone(layer.handOffTime, props.timezone);
+
+  const handOffTimePickerValue: string = OneUptimeDate.toString(
+    OneUptimeDate.getDateWithCustomTime({
+      hours: currentHandOffClock.hour,
+      minutes: currentHandOffClock.minute,
+      seconds: 0,
+    }),
+  );
+
+  const cadenceOptions: Array<{
+    value: RotationCadence;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      value: RotationCadence.Daily,
+      label: translationKey("Daily"),
+      testId: "rotation-cadence-daily",
+    },
+    {
+      value: RotationCadence.Weekly,
+      label: translationKey("Weekly"),
+      testId: "rotation-cadence-weekly",
+    },
+    {
+      value: RotationCadence.Custom,
+      label: translationKey("Custom"),
+      testId: "rotation-cadence-custom",
+    },
+  ];
+
+  const showHandOffDay: boolean = isWeeklyInterval(layer.rotation);
+
+  const nameLabelId: string = `${baseId}-name-label`;
+  const nameHelpId: string = `${baseId}-name-help`;
+  const descriptionLabelId: string = `${baseId}-description-label`;
+  const effectiveFromLabelId: string = `${baseId}-effective-from-label`;
+  const effectiveFromHelpId: string = `${baseId}-effective-from-help`;
+  const handOffDayLabelId: string = `${baseId}-handoff-day-label`;
+  const handOffTimeLabelId: string = `${baseId}-handoff-time-label`;
+
+  const descriptionText: string = layer.description?.toString() || "";
+  const effectiveFromDisplay: string | undefined = layer.startsAt
+    ? OneUptimeDate.getDateAsFormattedStringInTimezone({
+        date: OneUptimeDate.fromString(layer.startsAt),
+        timezone: props.timezone,
+        showWeekday: true,
+        hideZone: true,
+      })
+    : undefined;
+
   return (
-    <ModelForm<OnCallDutyPolicyScheduleLayer>
-      modelType={OnCallDutyPolicyScheduleLayer}
-      name="Layer Configuration"
-      /*
-       * Unique per layer: several layers can be expanded at once, and a static
-       * id would produce duplicate DOM ids (and colliding submit-button ids).
-       */
-      id={`layer-configuration-${props.layer.id?.toString() || "new"}`}
-      fields={[
-        {
-          field: {
-            name: true,
-          },
-          sectionTitle: "Layer details",
-          title: "Layer name",
-          description: "What the layer covers.",
-          fieldType: FormFieldSchemaType.Name,
-          placeholder: "e.g. Weekday Primary",
-          required: true,
-          hideColumnDescription: true,
-        },
-        {
-          field: {
-            description: true,
-          },
-          title: "Description",
-          fieldType: FormFieldSchemaType.LongText,
-          placeholder: "What is this layer responsible for?",
-          required: false,
-          hideColumnDescription: true,
-          // Rarely needed: folded under More fields, like every Description.
-          collapsibleSection: MORE_LAYER_FIELDS,
-        },
-        {
-          field: {
-            startsAt: true,
-          },
-          sectionTitle: "Rotation schedule",
-          sectionDescription: "When turns start, and how long each lasts.",
-          title: "Rotation starts at",
-          description: "When the first person in the layer goes on call.",
-          fieldType: FormFieldSchemaType.CustomComponent,
-          required: true,
-          getCustomElement: (
-            value: FormValues<OnCallDutyPolicyScheduleLayer>,
-            fieldProps: CustomElementProps,
-          ) => {
-            return (
-              <LayerDateTimeFieldElement
-                {...fieldProps}
-                value={value.startsAt as Date}
-                timezone={props.timezone}
-              />
-            );
-          },
-        },
-        {
-          field: {
-            rotation: true,
-          },
-          title: "Rotate every",
-          description: "How long each turn lasts.",
-          fieldType: FormFieldSchemaType.CustomComponent,
-          getCustomElement: (
-            value: FormValues<OnCallDutyPolicyScheduleLayer>,
-            fieldProps: CustomElementProps,
-          ) => {
-            return (
+    <div
+      id={`layer-configuration-${layer.id?.toString() || "new"}`}
+      data-testid="layer-config-form"
+      className="space-y-6"
+    >
+      {/* Section 1: Layer details */}
+      <div className="space-y-4">
+        <div>
+          <h4 className="text-sm font-semibold text-gray-900">
+            {translator.translateText("Layer details")}
+          </h4>
+        </div>
+
+        <div>
+          <FieldLabelElement
+            id={nameLabelId}
+            htmlFor={`${baseId}-name-input`}
+            title="Layer name"
+            description="What the layer covers."
+            descriptionId={nameHelpId}
+            required={true}
+          />
+          <div className="mt-1.5">
+            <Input
+              id={`${baseId}-name-input`}
+              dataTestId="layer-name-input"
+              ariaLabelledby={nameLabelId}
+              ariaDescribedby={nameHelpId}
+              type={InputType.TEXT}
+              value={layer.name?.toString() || ""}
+              placeholder="e.g. Weekday Primary"
+              autoFocus={Boolean(props.focusesNameOnOpen)}
+              disabled={props.disabled}
+              error={inlineErrors.name}
+              onChange={(value: string) => {
+                emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                  draft.name = value;
+                });
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Section 2: Rotation schedule */}
+      <div className="space-y-4 border-t border-gray-200 pt-5">
+        <div>
+          <h4 className="text-sm font-semibold text-gray-900">
+            {translator.translateText("Rotation schedule")}
+          </h4>
+          <p className="mt-0.5 text-sm text-gray-500">
+            {translator.translateText(
+              "When turns start, and how long each lasts.",
+            )}
+          </p>
+        </div>
+
+        {/* Cadence selector: Daily / Weekly / Custom */}
+        <div>
+          <FieldLabelElement
+            title="Cadence"
+            description="How long each turn lasts."
+            required={true}
+          />
+          <div
+            className="mt-1.5 flex flex-wrap gap-1.5"
+            role="group"
+            aria-label={translator.translateText("Cadence")}
+          >
+            {cadenceOptions.map(
+              (option: {
+                value: RotationCadence;
+                label: string;
+                testId: string;
+              }): ReactElement => {
+                const isSelected: boolean = selectedCadence === option.value;
+
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={isSelected}
+                    disabled={props.disabled}
+                    data-testid={option.testId}
+                    onClick={() => {
+                      setSelectedCadence(option.value);
+                      const nextRotation: Recurring = getRotationForCadence(
+                        option.value,
+                        layer.rotation,
+                      );
+                      emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                        draft.rotation = nextRotation;
+                        draft.handOffTime = computeAlignedHandOffTime({
+                          startsAt: draft.startsAt,
+                          rotation: nextRotation,
+                          handOffDay: currentHandOffDay,
+                          hour: currentHandOffClock.hour,
+                          minute: currentHandOffClock.minute,
+                          timezone: props.timezone,
+                        });
+                      });
+                    }}
+                    className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                      isSelected
+                        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                        : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    {translator.translateText(option.label)}
+                  </button>
+                );
+              },
+            )}
+          </div>
+        </div>
+
+        {selectedCadence === RotationCadence.Custom && (
+          <div data-testid="rotation-custom-interval">
+            <FieldLabelElement title="Rotate every" required={true} />
+            <div className="mt-1.5">
               <RecurringFieldElement
-                {...fieldProps}
-                initialValue={value.rotation as Recurring}
+                initialValue={layer.rotation}
+                onChange={(value: Recurring) => {
+                  emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                    draft.rotation = Recurring.fromJSON(value.toJSON());
+                    if (draft.startsAt && draft.handOffTime) {
+                      const aligned: Date | undefined =
+                        ensureHandOffAtOrAfterStart({
+                          startsAt: draft.startsAt,
+                          handOffTime: draft.handOffTime,
+                          rotation: draft.rotation,
+                          timezone: props.timezone,
+                        });
+                      if (aligned) {
+                        draft.handOffTime = aligned;
+                      }
+                    }
+                  });
+                }}
               />
-            );
-          },
-          required: true,
-        },
-        {
-          field: {
-            handOffTime: true,
-          },
-          title: "First hand-off time",
-          description:
-            "When the first turn passes to the next person. Later hand-offs follow every turn.",
-          fieldType: FormFieldSchemaType.CustomComponent,
-          required: true,
-          getCustomElement: (
-            value: FormValues<OnCallDutyPolicyScheduleLayer>,
-            fieldProps: CustomElementProps,
-          ) => {
-            return (
-              <LayerDateTimeFieldElement
-                {...fieldProps}
-                value={value.handOffTime as Date}
-                timezone={props.timezone}
+            </div>
+          </div>
+        )}
+
+        {/* Handoff day & time */}
+        <div>
+          <FieldLabelElement
+            title={showHandOffDay ? "Handoff day and time" : "Handoff time"}
+            description="When each turn passes to the next person."
+            required={true}
+          />
+          <div className="mt-1.5 flex flex-wrap items-end gap-x-4 gap-y-3">
+            {showHandOffDay && (
+              <div className="min-w-[10rem]">
+                <p
+                  id={handOffDayLabelId}
+                  className="mb-1 text-xs font-medium text-gray-500"
+                >
+                  {translator.translateText("Day")}
+                </p>
+                <Dropdown
+                  ariaLabelledby={handOffDayLabelId}
+                  isClearable={false}
+                  options={dayOptions}
+                  value={currentHandOffDayOption}
+                  onChange={(value: unknown) => {
+                    if (!value || Array.isArray(value)) {
+                      return;
+                    }
+                    const pickedDay: DayOfWeek = value.toString() as DayOfWeek;
+                    emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                      draft.handOffTime = computeAlignedHandOffTime({
+                        startsAt: draft.startsAt,
+                        rotation: draft.rotation,
+                        handOffDay: pickedDay,
+                        hour: currentHandOffClock.hour,
+                        minute: currentHandOffClock.minute,
+                        timezone: props.timezone,
+                      });
+                    });
+                  }}
+                />
+              </div>
+            )}
+            <div>
+              <p
+                id={handOffTimeLabelId}
+                className="mb-1 text-xs font-medium text-gray-500"
+              >
+                {translator.translateText("Time")}
+              </p>
+              <TimePicker
+                ariaLabelledby={handOffTimeLabelId}
+                value={handOffTimePickerValue}
+                onChange={(value: unknown) => {
+                  let date: Date = OneUptimeDate.getCurrentDate();
+                  if (value instanceof Date) {
+                    date = value;
+                  } else if (typeof value === Typeof.String) {
+                    date = OneUptimeDate.fromString(value as string);
+                  }
+
+                  const storedInScheduleTz: Date = props.timezone
+                    ? OneUptimeDate.getInstantFromLocalWallClockInTimezone(
+                        date,
+                        props.timezone,
+                      )
+                    : date;
+                  const pickedClock: { hour: number; minute: number } =
+                    getHandOffClockPartsInTimezone(
+                      storedInScheduleTz,
+                      props.timezone,
+                    );
+
+                  emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                    draft.handOffTime = computeAlignedHandOffTime({
+                      startsAt: draft.startsAt,
+                      rotation: draft.rotation,
+                      handOffDay: currentHandOffDay,
+                      hour: pickedClock.hour,
+                      minute: pickedClock.minute,
+                      timezone: props.timezone,
+                    });
+                  });
+                }}
               />
-            );
-          },
-        },
-        {
-          field: {
-            restrictionTimes: true,
-          },
-          sectionTitle: "Active hours",
-          sectionDescription:
-            "Limit the hours this layer is on call. Outside these hours, lower layers take over.",
-          title: "Restrictions",
-          // The section says what it limits; "Restrict this layer to these times" said it again.
-          hideColumnDescription: true,
-          fieldType: FormFieldSchemaType.CustomComponent,
-          required: true,
-          getCustomElement: (
-            value: FormValues<OnCallDutyPolicyScheduleLayer>,
-            fieldProps: CustomElementProps,
-          ) => {
-            return (
-              <RestrictionTimesFieldElement
-                {...fieldProps}
-                value={value.restrictionTimes as RestrictionTimes}
-                timezone={props.timezone}
+            </div>
+          </div>
+          <p className={TIME_ZONE_NOTE_CLASS_NAME}>
+            {props.timezone
+              ? translator.translateTemplate(
+                  "This time is in the schedule's timezone: {{timezone}}.",
+                  {
+                    timezone: TimezoneAlias.getCanonicalTimezone(
+                      props.timezone,
+                    ),
+                  },
+                )
+              : translator.translateTemplate(
+                  "This time is in your local timezone: {{timezone}}.",
+                  { timezone: OneUptimeDate.getCurrentTimezoneString() },
+                )}
+          </p>
+          {inlineErrors.handOffTime && (
+            <FieldError message={inlineErrors.handOffTime} announce="none" />
+          )}
+        </div>
+      </div>
+
+      {/* Section 3: Active hours */}
+      <div className="space-y-3 border-t border-gray-200 pt-5">
+        <div>
+          <h4 className="text-sm font-semibold text-gray-900">
+            {translator.translateText("Active hours")}
+          </h4>
+          <p className="mt-0.5 text-sm text-gray-500">
+            {translator.translateText(
+              "Limit the hours this layer is on call. Outside these hours, lower layers take over.",
+            )}
+          </p>
+        </div>
+
+        <div>
+          <FieldLabelElement title="Restrictions" required={true} />
+          <div className="mt-1.5">
+            <RestrictionTimesFieldElement
+              value={layer.restrictionTimes}
+              timezone={props.timezone}
+              marksWindowsToCheck={true}
+              error={inlineErrors.restrictionTimes}
+              onChange={(value: RestrictionTimes) => {
+                emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                  draft.restrictionTimes = value;
+                });
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Folded More fields: Description & Effective from */}
+      <div className="border-t border-gray-200 pt-4">
+        <FoldedSection
+          title={MORE_FIELDS_SECTION_TITLE}
+          defaultCollapsed={true}
+          items={[
+            {
+              key: "description",
+              title: "Description",
+              isSet: Boolean(descriptionText),
+            },
+            {
+              key: "startsAt",
+              title: "Effective from",
+              isSet: Boolean(effectiveFromDisplay),
+              value: effectiveFromDisplay,
+            },
+          ]}
+        >
+          <div className="mt-4 space-y-4">
+            <div>
+              <FieldLabelElement
+                id={descriptionLabelId}
+                htmlFor={`${baseId}-description-input`}
+                title="Description"
+                required={false}
               />
-            );
-          },
-        },
-      ]}
-      onValidate={(values: FormValues<OnCallDutyPolicyScheduleLayer>) => {
-        const errors: JSONObject = {};
+              <div className="mt-1.5">
+                <TextArea
+                  id={`${baseId}-description-input`}
+                  ariaLabelledby={descriptionLabelId}
+                  value={descriptionText}
+                  placeholder="What is this layer responsible for?"
+                  autoGrow={true}
+                  onChange={(value: string) => {
+                    emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                      draft.description = value;
+                    });
+                  }}
+                />
+              </div>
+            </div>
 
-        const startsAt: Date | undefined = values.startsAt as Date | undefined;
-        const handOffTime: Date | undefined = values.handOffTime as
-          | Date
-          | undefined;
-
-        /*
-         * The first hand-off must not precede the rotation start. A hand-off
-         * before the start is almost always a misconfiguration (the engine
-         * silently moves it forward to the first real boundary, which is
-         * confusing). We intentionally allow hand-off == start, and we do NOT
-         * validate weekly restriction windows here — a "start day/time after
-         * end day/time" window is a supported wrap-around (e.g. Fri -> Mon)
-         * coverage feature, not an error.
-         */
-        if (startsAt && handOffTime) {
-          const start: Date = OneUptimeDate.fromString(startsAt as any);
-          const handoff: Date = OneUptimeDate.fromString(handOffTime as any);
-
-          if (OneUptimeDate.isBefore(handoff, start)) {
-            errors["handOffTime"] = translator.translateTemplate(
-              "The first hand-off time must be at or after the rotation start.",
-            );
-          }
-        }
-
-        /*
-         * Reject a zero-length Daily restriction window (From == To). Such a
-         * window is active 0 seconds/day, so the layer produces no on-call
-         * events and silently pages nobody for its coverage — with no error at
-         * save time (audit F22). Weekly windows are intentionally NOT validated
-         * here (a start day/time after the end is a supported wrap-around).
-         */
-        const restrictionTimes: RestrictionTimes | undefined =
-          values.restrictionTimes as RestrictionTimes | undefined;
-
-        if (
-          restrictionTimes &&
-          restrictionTimes.restictionType === RestrictionType.Daily &&
-          restrictionTimes.dayRestrictionTimes &&
-          restrictionTimes.dayRestrictionTimes.startTime &&
-          restrictionTimes.dayRestrictionTimes.endTime
-        ) {
-          const restrictionStart: Date = OneUptimeDate.fromString(
-            restrictionTimes.dayRestrictionTimes.startTime as any,
-          );
-          const restrictionEnd: Date = OneUptimeDate.fromString(
-            restrictionTimes.dayRestrictionTimes.endTime as any,
-          );
-
-          // Compare time-of-day; a matching From/To is a zero-length window.
-          if (
-            restrictionStart.getHours() === restrictionEnd.getHours() &&
-            restrictionStart.getMinutes() === restrictionEnd.getMinutes() &&
-            restrictionStart.getSeconds() === restrictionEnd.getSeconds()
-          ) {
-            errors["restrictionTimes"] = translator.translateTemplate(
-              "From and To cannot be the same time. Choose a longer window, or No Restrictions to be on call around the clock.",
-            );
-          }
-        }
-
-        return errors;
-      }}
-      onSuccess={(item: OnCallDutyPolicyScheduleLayer) => {
-        props.onLayerChange(item);
-      }}
-      submitButtonText={"Save Layer"}
-      formType={FormType.Update}
-      modelIdToEdit={props.layer.id!}
-      maxPrimaryButtonWidth={false}
-    />
+            <div>
+              <FieldLabelElement
+                id={effectiveFromLabelId}
+                title="Effective from"
+                description="When the first person in the layer goes on call."
+                descriptionId={effectiveFromHelpId}
+                required={false}
+              />
+              <div className="mt-1.5">
+                <LayerDateTimeFieldElement
+                  dataTestId="layer-effective-from"
+                  ariaLabelledby={effectiveFromLabelId}
+                  ariaDescribedby={effectiveFromHelpId}
+                  value={layer.startsAt}
+                  timezone={props.timezone}
+                  onChange={(value: Date) => {
+                    emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                      draft.startsAt = value;
+                      const aligned: Date | undefined =
+                        ensureHandOffAtOrAfterStart({
+                          startsAt: value,
+                          handOffTime: draft.handOffTime,
+                          rotation: draft.rotation,
+                          timezone: props.timezone,
+                        });
+                      if (aligned) {
+                        draft.handOffTime = aligned;
+                      }
+                    });
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        </FoldedSection>
+      </div>
+    </div>
   );
 };
 

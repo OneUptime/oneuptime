@@ -1,4 +1,3 @@
-import User from "../../Models/DatabaseModels/User";
 import ObjectID from "../../Types/ObjectID";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
@@ -14,8 +13,18 @@ import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/E
 import ScheduledMaintenanceService from "./ScheduledMaintenanceService";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 
+/*
+ * A MAINTENANCE EVENT'S OWNERS, AND WHAT ITS CHANNELS HEAR OF THEM
+ * (#11223).
+ *
+ * A person made an owner of an event, or taken off as one, writes a line to
+ * the event's feed, which is posted to its Slack, Microsoft Teams and
+ * Mattermost channels too - as every other kind of record's owner lines
+ * are, through the feed entry's workspace notification
+ * (ScheduledMaintenanceOwnerTeamService says what that brings).
+ */
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -59,18 +68,19 @@ export class Service extends ProjectReferencesService<Model> {
       const userId: ObjectID | undefined = item.userId;
 
       if (scheduledMaintenanceId && userId && projectId) {
-        const user: User | null = await UserService.findOneById({
-          id: userId,
-          select: {
-            name: true,
-            email: true,
-          },
-          props: {
-            isRoot: true,
-          },
+        /*
+         * The entry is the channels' line too: the owner is named as the
+         * added entry names them, linked to their page - someone only
+         * invited by the name typed for them, never by an address, and no
+         * address after anybody's name (FeedPersonName, #10668). A member
+         * with no name is no longer taken off without a word.
+         */
+        const owner: MarkdownText = await UserService.getUserMarkdownString({
+          userId: userId,
+          projectId: projectId,
         });
 
-        if (user && user.name) {
+        if (!owner.isEmpty()) {
           await ScheduledMaintenanceFeedService.createScheduledMaintenanceFeedItem(
             {
               scheduledMaintenanceId: scheduledMaintenanceId,
@@ -79,8 +89,17 @@ export class Service extends ProjectReferencesService<Model> {
                 ScheduledMaintenanceFeedEventType.OwnerUserRemoved,
               displayColor: Red500,
               feedInfoInMarkdown:
-                mdText`Removed **${user.name.toString()}** (${user.email?.toString()}) from the scheduled maintenance as the owner.`.toString(),
+                mdText`👨🏻‍💻 Removed **${owner}** from the ${await ScheduledMaintenanceService.getScheduledMaintenanceMarkdownLink(
+                  {
+                    projectId: projectId,
+                    scheduledMaintenanceId: scheduledMaintenanceId,
+                  },
+                )} as the owner.`.toString(),
               userId: deleteByUserId || undefined,
+              workspaceNotification: {
+                sendWorkspaceNotification: true,
+                leadWithAuthor: true,
+              },
             },
           );
         }
@@ -114,11 +133,20 @@ export class Service extends ProjectReferencesService<Model> {
               ScheduledMaintenanceFeedEventType.OwnerUserAdded,
             displayColor: Gray500,
             feedInfoInMarkdown:
-              mdText`Added **${await UserService.getUserMarkdownString({
+              mdText`👨🏻‍💻 Added **${await UserService.getUserMarkdownString({
                 userId: userId,
                 projectId: projectId,
-              })}** to the scheduled maintenance as the owner.`.toString(),
+              })}** to the ${await ScheduledMaintenanceService.getScheduledMaintenanceMarkdownLink(
+                {
+                  projectId: projectId,
+                  scheduledMaintenanceId: scheduledMaintenanceId,
+                },
+              )} as the owner.`.toString(),
             userId: createdByUserId || undefined,
+            workspaceNotification: {
+              sendWorkspaceNotification: true,
+              leadWithAuthor: true,
+            },
           },
         );
       }

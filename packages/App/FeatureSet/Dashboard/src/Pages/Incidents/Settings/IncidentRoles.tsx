@@ -25,6 +25,7 @@ import React, {
   ReactElement,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 /*
  * A project starts with one role, Incident Commander, and adds the others it
@@ -87,7 +88,7 @@ const IncidentRoles: FunctionComponent<
           ...archive.query,
         }}
         id="incident-roles-table"
-        name="Incidents > Settings > Incident Roles"
+        name="Incidents > Settings > Fields & Workflow"
         userPreferencesKey="incident-roles-table"
         saveFilterProps={{
           tableId: "incident-roles-table",
@@ -197,6 +198,8 @@ const IncidentRoles: FunctionComponent<
             },
             title: IncidentRoleSettingsCopy.nameFieldTitle,
             type: FieldType.Text,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: IncidentRole): ReactElement => {
               return (
                 <RoleLabel
@@ -212,7 +215,6 @@ const IncidentRoles: FunctionComponent<
             field: {
               description: true,
             },
-            noValueMessage: "-",
             title: IncidentRoleSettingsCopy.descriptionFieldTitle,
             type: FieldType.LongText,
           },

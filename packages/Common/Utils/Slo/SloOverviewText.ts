@@ -2,11 +2,13 @@ import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../Types/ServiceLevelObjective/SloWindowType";
+import { Translator } from "../../Types/Translator";
 import {
   DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
   DEFAULT_ROLLING_WINDOW_DAYS,
 } from "./SloHealth";
 import { formatSloPercent } from "./SloWidgetFormat";
+import { withDurationWordsHeld } from "../../Types/NoBreakSpaces";
 
 /**
  * Plain-language copy for the SLO overview.
@@ -60,6 +62,11 @@ const pluralize: PluralizeFunction = (
   return `${count} ${count === 1 ? singular : `${singular}s`}`;
 };
 
+// "30 days", its number held to its word: a chip or a row draws it (#8811).
+const pluralizeDays: (count: number) => string = (count: number): string => {
+  return withDurationWordsHeld(pluralize(count, "day"));
+};
+
 /** "Rolling 30 days" / "Calendar month (Europe/Berlin)" — a chip or a row value. */
 export type GetSloWindowTextFunction = (data: SloWindowTextData) => string;
 
@@ -70,7 +77,7 @@ export const getSloWindowText: GetSloWindowTextFunction = (
     return `Calendar month (${data.timezone || "UTC"})`;
   }
 
-  return `Rolling ${pluralize(getWindowDays(data.windowDays), "day")}`;
+  return `Rolling ${pluralizeDays(getWindowDays(data.windowDays))}`;
 };
 
 /**
@@ -86,7 +93,7 @@ export const getSloWindowPhrase: GetSloWindowPhraseFunction = (
     return `this calendar month (${data.timezone || "UTC"})`;
   }
 
-  return `the last ${pluralize(getWindowDays(data.windowDays), "day")}`;
+  return `the last ${pluralizeDays(getWindowDays(data.windowDays))}`;
 };
 
 /** "Target 99.9%", or null when the target is unknown. */
@@ -106,13 +113,19 @@ export const getSloTargetText: GetSloTargetTextFunction = (
  * A budget below zero is exceeded, not a useful negative percentage left.
  * Classify before rounding so even a small overage cannot read as 0%.
  * The signed value remains available to calculations and history charts.
+ *
+ * With the reader's Translator the percentage is written their way ("42,5 %",
+ * "<0,1 %"); the words for a spent budget stay English here, for the
+ * Dashboard to look up (getSloBudgetRemainingTextInLanguage).
  */
 export type GetSloBudgetRemainingTextFunction = (
   percentage: number | undefined | null,
+  translator?: Translator | undefined,
 ) => string | null;
 
 export const getSloBudgetRemainingText: GetSloBudgetRemainingTextFunction = (
   percentage: number | undefined | null,
+  translator?: Translator | undefined,
 ): string | null => {
   const remaining: number | null = toFiniteNumber(percentage);
 
@@ -129,10 +142,10 @@ export const getSloBudgetRemainingText: GetSloBudgetRemainingTextFunction = (
   }
 
   if (remaining < 0.1) {
-    return "<0.1%";
+    return `<${formatSloPercent(0.1, 1, translator)}`;
   }
 
-  return formatSloPercent(Math.min(remaining, 100), 1);
+  return formatSloPercent(Math.min(remaining, 100), 1, translator);
 };
 
 /** "No monitors" / "1 monitor" / "12 monitors". */
@@ -223,7 +236,7 @@ export const getSloMultiMonitorModeText: GetSloMultiMonitorModeTextFunction = (
   };
 };
 
-/** "Monitor uptime" / "Metric". */
+/** "Monitor uptime" / "Request success" / "Request latency" / "Metric". */
 export type GetSliTypeTextFunction = (
   sliType: SliType | undefined | null,
 ) => string;
@@ -235,7 +248,15 @@ export const getSliTypeText: GetSliTypeTextFunction = (
     return "Metric";
   }
 
-  // MonitorUptime is the column default and the only type the worker evaluates.
+  if (sliType === SliType.RequestSuccess) {
+    return "Request success";
+  }
+
+  if (sliType === SliType.RequestLatency) {
+    return "Request latency";
+  }
+
+  // MonitorUptime is the column default.
   return "Monitor uptime";
 };
 
@@ -266,6 +287,14 @@ export const getSloHeadline: GetSloHeadlineFunction = (
 
   if (data.isEnabled === false) {
     return "Disabled — not being measured";
+  }
+
+  /*
+   * Set up right, and measured from its monitors' first check (#9354): the
+   * banner's own words, never "Cannot be evaluated".
+   */
+  if (data.sloStatus === SloStatus.Waiting) {
+    return "Waiting for the first check";
   }
 
   if (data.sloStatus === SloStatus.Misconfigured) {

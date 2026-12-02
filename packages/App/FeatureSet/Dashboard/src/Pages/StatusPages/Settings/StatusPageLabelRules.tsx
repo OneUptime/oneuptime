@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,29 +12,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import StatusPageLabelRule from "Common/Models/DatabaseModels/StatusPageLabelRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
-const statusPageLabelDocumentation: string = `
-### How Status Page Label Rules Work
-
-Status Page Label Rules attach labels to a status page automatically when it matches your criteria — so you don't have to remember to tag new status pages.
-
-### Match Criteria
-
-A rule matches a status page only when **all** specified criteria pass. Empty criteria are skipped.
-
-- **Status Page Labels** (prerequisite) — any-of
-- **Name / Description Pattern** — case-insensitive regex
-
-### Action
-
-When a rule matches, every label listed in \`Labels to Add\` is attached to the status page. Already-attached labels are not duplicated. Multiple matching rules all fire — the union of their labels ends up attached.
-`;
+const statusPageLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "status page", plural: "status pages" },
+});
 
 const StatusPageLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
@@ -97,11 +84,7 @@ const StatusPageLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
            */
           type: FieldType.Element,
           getElement: (item: StatusPageLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

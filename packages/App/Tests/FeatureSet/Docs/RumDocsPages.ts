@@ -17,13 +17,20 @@ export interface RumDocsPageEntry {
 export const RUM_INDEX: string = "rum/index";
 export const BROWSER_SETUP: string = "rum/browser-setup";
 export const MOBILE_SETUP: string = "rum/mobile-setup";
+/*
+ * Issue #9533: a native Android app with OpenTelemetry Android, from the
+ * dependency to a kiosk fleet configured from its MDM. RumAndroidDocsFacts
+ * holds the English page to the product and to the SDK's own source.
+ */
+export const ANDROID_SETUP: string = "rum/android-setup";
 export const WEB_VITALS: string = "rum/web-vitals";
 
-// The RUM nav group's first four links, in nav order.
+// The RUM nav group's first five links, in nav order.
 export const RUM_SETUP_PAGES: ReadonlyArray<RumDocsPageEntry> = [
   { page: RUM_INDEX, navTitle: "RUM Overview" },
   { page: BROWSER_SETUP, navTitle: "Browser Setup" },
   { page: MOBILE_SETUP, navTitle: "Mobile Setup" },
+  { page: ANDROID_SETUP, navTitle: "Android Setup" },
   { page: WEB_VITALS, navTitle: "Core Web Vitals" },
 ];
 
@@ -49,9 +56,23 @@ export const RUM_REPLAY_PAGES: ReadonlyArray<RumDocsPageEntry> = [
   { page: RUM_TROUBLESHOOTING, navTitle: "RUM Troubleshooting" },
 ];
 
+/*
+ * Issue #6444: the application's Product Analytics pages - Users and
+ * Sessions, and in part two Events, Funnels and User Retention with the
+ * events and metrics a page sends - between the setup pages and the replay
+ * pages in the nav. RumProductAnalyticsDocsFacts holds the English page to
+ * the product.
+ */
+export const PRODUCT_ANALYTICS: string = "rum/product-analytics";
+
+export const RUM_ANALYTICS_PAGES: ReadonlyArray<RumDocsPageEntry> = [
+  { page: PRODUCT_ANALYTICS, navTitle: "Product Analytics" },
+];
+
 // Every page of the RUM nav group, in nav order.
 export const RUM_PAGES: ReadonlyArray<RumDocsPageEntry> = [
   ...RUM_SETUP_PAGES,
+  ...RUM_ANALYTICS_PAGES,
   ...RUM_REPLAY_PAGES,
 ];
 
@@ -124,30 +145,49 @@ export const APPLICATION_SIDE_MENU: ReadonlyArray<{
   },
   { section: "Observability", items: ["Metrics", "Logs", "Traces", "Clients"] },
   {
+    section: "Product Analytics",
+    items: [
+      "Users",
+      "Sessions",
+      "Events",
+      "Funnels",
+      "User Retention",
+      "User Flows",
+      "Analytics Settings",
+    ],
+  },
+  {
     section: "Session Replay",
     items: [
       "Session Replay",
-      "User Flows",
       "Replay Users",
       "Health",
       "Replay Policy",
+      "Frustration Signals",
       "Replay Access Log",
       "Documentation",
     ],
   },
-  { section: "Settings", items: ["Settings"] },
-  { section: "Developer", items: ["Terraform", "API", "CLI", "AI Assistants"] },
-  { section: "Advanced", items: ["Delete Application"] },
+  {
+    section: "Developer",
+    items: ["Terraform", "Crossplane", "API", "CLI", "AI Assistants"],
+  },
+  // Settings joined Advanced when its one-entry section went (#9218).
+  {
+    section: "Advanced",
+    items: ["Settings", "Audit Logs", "Delete Application"],
+  },
 ];
 
 /*
  * A table's create button, drawn as translateNamedAction draws it
- * (drawnCreateButton): the Telemetry Ingestion Keys table's.
+ * (drawnCreateButton): the Ingestion Keys table's.
  */
 export const CREATE_BUTTONS: Readonly<Record<string, ReadonlyArray<string>>> = {
   [RUM_INDEX]: ["Create Ingestion Key"],
   [BROWSER_SETUP]: ["Create Ingestion Key"],
   [MOBILE_SETUP]: ["Create Ingestion Key"],
+  [ANDROID_SETUP]: ["Create Ingestion Key"],
   // The RUM Applications table's own.
   [RUM_APPLICATIONS]: ["Create RUM Application"],
   [SESSION_REPLAY]: ["Create Ingestion Key"],
@@ -169,17 +209,18 @@ export const SESSION_REPLAY_BUDGET_RECOMMENDATION_NAMES: ReadonlyArray<string> =
  * Bold names every language's Dashboard draws in English, so every page
  * keeps them as written:
  *
- *   - a permission's name, as the team and API key permission pickers list
- *     it (Permission.ts's title, which no locale translates);
  *   - the Core Web Vitals card's rating chips and its INP by route title,
  *     which the card writes with no translation lookup;
  *   - the metric explorer's P75 aggregation, an enum value;
  *   - the web vital recommendations' names, which a recommendation card
  *     draws as the template writes them.
+ *
+ * A permission's name is written without bold: "Create Ingestion Key" is
+ * the permission and the Ingestion Keys table's create button (#6817), and
+ * only the button is a label each language draws.
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [BROWSER_SETUP]: ["Create Telemetry Ingestion Key"],
     [WEB_VITALS]: [
       ...WEB_VITAL_RATING_LABELS,
       "P75",
@@ -189,38 +230,58 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     // A row's More menu, which is a symbol in every language.
     [RUM_APPLICATIONS]: ["⋯"],
     /*
+     * An iOS hang's exception type, as Exceptions lists it, and the
+     * heading its stack trace draws over the binaries, as ingest writes
+     * it (MetricKitCallStack): text the reader finds as it is (#9712).
+     * And the daily recommendations, as their cards name them: a card
+     * draws the template's name as written (#9924).
+     */
+    [MOBILE_SETUP]: [
+      "Hang",
+      "Binary Images",
+      "Daily Crash Rate",
+      "Daily ANR Rate",
+    ],
+    /*
+     * A mobile app's recommendations, as their cards name them: a card
+     * draws the template's name as written (#9711, #9716, #9924).
+     */
+    [ANDROID_SETUP]: [
+      "App Crash Rate",
+      "App ANR Rate",
+      "Daily Crash Rate",
+      "Daily ANR Rate",
+      "Device Stopped Reporting",
+      "App Stopped Reporting",
+    ],
+    /*
      * A status at the head of a paragraph: the code is the lead, in every
      * language (the 413 one is what OtlpIngestDocsClaims reads).
      */
     [RUM_TROUBLESHOOTING]: ["`401`.", "`404`.", "`413`.", "`422`.", "`429`."],
     /*
-     * - the player's, the session list's and the Health page's words that
-     *   their components write with no translation lookup: the back link,
-     *   the other-sessions menu's steps, the ended card's buttons, the
-     *   stage fit's 1:1, the shortcuts button, the More menu, the flow
-     *   map's Other pages and the Health page's four stages;
+     * - the player's and the session list's words that have no translation:
+     *   the other-sessions menu's steps (icon buttons the page names Older
+     *   and Newer), the stage fit's 1:1, the shortcuts button and the More
+     *   menu;
      * - links a span's and a log's details draw the same way;
      * - the budget recommendations, as their cards name them;
-     * - the monitor form's Maximum Value and Ignore, enum values;
+     * - the monitor form's If No Data choice Ignore, an enum value;
      * - a permission's Owned scope, as the team permission picker lists it.
+     * (The back link, the ended card's buttons and the Health page's four
+     * stages are translated since #6369, and the criterion's aggregation
+     * Maximum Value since 31eadaee92e, and the flow map's Other pages
+     * since the UI review of #6658, so every language names them as its
+     * own Dashboard draws them.)
      */
     [SESSION_REPLAY]: [
       "⋯",
       "View session replay",
-      "Other pages",
-      "All recordings",
       "Older",
       "Newer",
-      "Next session by this user",
-      "Watch again",
       "1:1",
       "?",
-      "Recorder loaded",
-      "Recording allowed",
-      "Chunks received",
-      "Sessions in 24h",
       ...SESSION_REPLAY_BUDGET_RECOMMENDATION_NAMES,
-      "Maximum Value",
       "Ignore",
       "Owned",
     ],
@@ -233,6 +294,10 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
  * its Network panel's type filters) and a Power Pages site's settings.
  */
 export const OTHER_PRODUCTS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  // App Store Connect's button that hands back a build's dSYMs.
+  [MOBILE_SETUP]: ["Download dSYMs"],
+  // Esper's console, where a blueprint holds an app's managed configuration.
+  [ANDROID_SETUP]: ["Managed Configuration"],
   [SESSION_REPLAY_TROUBLESHOOTING]: [
     "Network",
     "Img",
@@ -271,6 +336,18 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "mobile",
   ],
   [BROWSER_SETUP]: ["backend"],
+  [PRODUCT_ANALYTICS]: [
+    "A signed-in user counts once",
+    "An anonymous browser counts once",
+    "A session from an older recorder",
+    "13 months.",
+    "No names stored.",
+    "Erased on request.",
+    // Part two (issue #6444): how the recorder sends events.
+    "Every session, recorded or not.",
+    "Masked as the recording is.",
+    "In small batches",
+  ],
   [WEB_VITALS]: [
     "mean",
     "one value per page load",

@@ -1,12 +1,13 @@
-# Personliga jourregler
+# Så når man mig
 
-Dina jourregler avgör hur ett larm når dig: vilka av dina aviseringsmetoder OneUptime försöker med, och hur lång tid efter att larmet startade. Varje typ av larm har egna regler, en uppsättning per allvarlighetsgrad, så att en kritisk incident kan ringa dig direkt medan ett lågt larm väntar på ett e-postmeddelande. Du ställer in dem under **Användarinställningar → Jourregler**.
+Dina jourregler avgör hur ett larm når dig: vilka av dina aviseringsmetoder OneUptime försöker med, och hur lång tid efter att larmet startade. Varje typ av larm har egna regler, en uppsättning per allvarlighetsgrad, så att en kritisk incident kan ringa dig direkt medan ett lågt larm väntar på ett e-postmeddelande. Du ställer in dem under **Användarinställningar → Så når man mig**.
 
 > [!NOTE]
 > De här reglerna är bara dina. **Jourregler** under **Incidenter → Regler** och **Larm → Regler** är något annat: de avgör vilka jourpolicyer en ny incident eller ett nytt larm kör.
 
 :::cards
 - [Så når ett larm dig](#så-når-ett-larm-dig): Dina regler för ett larm, steg för steg.
+- [En ordning för allt](#en-ordning-för-allt): Stegen varje larm provar, inställda en gång.
 - [Reglerna du börjar med](#reglerna-du-börjar-med): Vad varje verifierad metod lägger till, och hur du skalar ned det.
 - [Lägg till en regel](#lägg-till-en-regel): En metod och en väntetid för en allvarlighetsgrad.
 - [Push-regler](#push-regler): Ta dig igenom tyst läge, och upprepa tills någon bekräftar.
@@ -24,18 +25,69 @@ flowchart TB
     ack["Du bekräftar"] -.->|"stoppar resten"| third
 ```
 
-De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och om det levererades.
+De flesta meddelanden kan bekräfta larmet: e-post, SMS och meddelanden i WhatsApp, Telegram, Slack, Microsoft Teams och Mattermost har en bekräftelselänk, och ett samtal ber dig trycka 1. Kan du inte ta ett larm kan du eskalera det från samma meddelanden, och ett samtal ber dig trycka 2: policyn larmar nästa nivå direkt, och du larmas inte om det igen. Se [Eskalera ett larm](/docs/on-call/escalation-rules#eskalera-ett-larm). Varje larm du får finns under **Användarinställningar → Jourloggar**, där **Visa tidslinje** visar varje skickat meddelande och vad som hände med det, så som dess aviseringslogg säger det: **Levererade** för ett SMS som operatören har levererat, **Läst** för ett WhatsApp-meddelande som du har öppnat, och **Ringer** medan ett samtal fortfarande ringer.
+
+### Vad ett samtal säger
+
+Ett samtal säger vem det kommer från, vad som har hänt, hur allvarligt det är och vilket nummer det har, sedan vilken knapp som gör vad och till sist titeln. Du kan trycka på en knapp när som helst, även medan samtalet fortfarande talar. Trycker du inte på någon säger samtalet detaljerna och knapparna en gång till, väntar i 10 sekunder och lägger på, och larmet förblir obekräftat:
+
+```text
+This is a call from Acme Production.
+A new Critical Incident has been created: I N C 42.
+Press 1 to acknowledge, or 2 to escalate.
+Checkout API is down for customers in Europe.
+(5 seconds)
+A new Critical Incident has been created: I N C 42.
+Checkout API is down for customers in Europe.
+Press 1 to acknowledge, or 2 to escalate.
+(10 seconds)
+You did not press a key, so this incident is not acknowledged. Good bye.
+```
+
+Trycker du på en knapp som samtalet inte erbjöd, till exempel 3, # eller *, säger samtalet "That key does nothing." och ber dig trycka igen. Det frågar igen högst två gånger, lika många gånger som det säger knapparna när du inte trycker på någon; därefter avslutar ett tryck på fel knapp samtalet, och larmet förblir obekräftat. Knapparna 1 och 2 fungerar som de alltid har gjort.
+
+Samtalet nämner ditt projekt. Ett samtal som inte hör till ett projekt, till exempel en verifieringskod, nämner OneUptime eller det namn som din självhostade installation använder. En titel på mer än ungefär 100 tecken kortas efter ett helt ord, och OneUptime sparar hela titeln. Bokstäverna i ett nummer som `INC-42` sägs en i taget, så att rösten aldrig läser dem som ett ord.
+
+Ett samtal är på det språk du använder OneUptime på när Twilio-kontot som det går ut genom talar med en av OneUptimes röster: allt det säger, svaren på dina knapptryck inräknade, med en röst på ditt språk, en kvinnoröst om kontots röst är en kvinnoröst och en mansröst om den är en mansröst. Knapparna är desamma: 1 för att bekräfta, 2 för att eskalera. Ett samtal via ett konto som behåller sin standardröst är på engelska, och det är också ett samtal till någon som använder OneUptime på persiska, som ingen röst talar: se [Rösten som samtalen använder](/docs/self-hosted/twilio-integration#rösten-som-samtalen-använder).
+
+Samtalet som verifierar ditt telefonnummer är också på ditt språk: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller SMS:et med din verifieringskod: koden står i slutet som vanliga siffror, och det ryms i ett enda SMS oavsett språk. Ett samtal via installationens egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får sina ord på ditt språk, och gatewayen väljer rösten.
+
+## En ordning för allt
+
+**Användarinställningar → Så når man mig** öppnas med din ordning: numrerade steg som varje larm provar i tur och ordning, för incidenter, larm och episoder av alla allvarlighetsgrader. Varje steg är en tidpunkt, till exempel direkt eller efter 5 minuter, med de verifierade metoder som går ut tillsammans då. Ett senare steg går bara ut om ingen har bekräftat larmet innan dess.
+
+:::steps
+### Lägg till ett sätt att nå dig
+
+Klicka på **Lägg till** vid ett steg för att skicka en av dina verifierade metoder vid stegets tidpunkt, eller på **Lägg till steg** för att börja ett nytt steg efter det sista. Ett nummer eller en adress som fortfarande väntar på sin kod står under **Inte verifierad än**, med **Verifiera**. Utan att lämna sidan skickar **Lägg till din telefon** under stegen en kod till ditt nummer, och när det är verifierat larmar numret dig via SMS och telefonsamtal; **Använd den här webbläsaren** och **Skaffa appen** lägger till push på samma sätt.
+
+### Välj när den används
+
+Klicka på ett stegs tidpunkt, till exempel **Direkt**, och välj en annan, upp till en timme: hela steget flyttas. Ett push-steg säger också hur det låter och om det upprepas: se [Push-regler](#push-regler).
+
+### Spara den
+
+Klicka på **Spara ändringar**, som visas så snart något har ändrats. Det skriver samma regler i varje kort på varje flik: de regler du skulle lägga till i varje kort för hand.
+:::
+
+**Testa dina larm**, längst ned på sidan, skickar ett testlarm till dig genom dem.
+
+När din server inte kan skicka e-post, sms eller telefonsamtal just nu är ett steg av det slaget märkt **Skickas inte just nu**, och sidan säger en gång vem som kan konfigurera det.
+
+När en allvarlighetsgrad förtjänar något annat öppnar **Annorlunda för vissa allvarlighetsgrader**, knappen bredvid rubriken, flikarna och korten som beskrivs nedan. Ett kort som avviker från din ordning är märkt **Avviker från ordningen**. Sidan öppnas fortfarande på dina steg och visar under dem varje kort som avviker och vad det gör i stället. **Spara ändringar** låter de korten vara som de är; **Använd den här ordningen för alla allvarlighetsgrader**, sist i listan, ger dem också din ordning, efter att ha nämnt de kort som förlorar sin avvikelse. En allvarlighetsgrad som ditt projekt har arkiverat behåller sina egna regler.
+
+En jourpolicy bestämmer vem som larmas och när dess nästa nivå kommer. Hur du nås är den här ordningen, för varje policy som larmar dig.
 
 ## De fyra flikarna
 
-**Användarinställningar → Jourregler** har en flik för varje typ av larm. Varje flik har ett kort per allvarlighetsgrad, med det namn och den färg som ditt projekt har gett den:
+**Användarinställningar → Så når man mig** har en flik för varje typ av larm. Varje flik har ett kort per allvarlighetsgrad, med det namn och den färg som ditt projekt har gett den:
 
 | Flik | Larm för | Kort för |
 | --- | --- | --- |
 | **Incidenter** | Incidenter | Allvarlighetsgrader för incidenter |
-| **Incident Episoder** | Episoder som samlar incidenter | Allvarlighetsgrader för incidenter |
+| **Incidentepisoder** | Episoder som samlar incidenter | Allvarlighetsgrader för incidenter |
 | **Larm** | Larm | Allvarlighetsgrader för larm |
-| **Larm Episoder** | Episoder som samlar larm | Allvarlighetsgrader för larm |
+| **Larmepisoder** | Episoder som samlar larm | Allvarlighetsgrader för larm |
 
 En episod larmar dig genom sina egna jourpolicyer, separat från incidenterna eller larmen i den, så dess regler har en egen flik. Sidans adress anger den öppna fliken, till exempel `/dashboard/{projectId}/user-settings/on-call-rules?type=alerts`; de andra värdena är `incident-episodes` och `alert-episodes`, och utan `type` öppnas sidan på **Incidenter**.
 
@@ -43,7 +95,7 @@ En allvarlighetsgrad som ditt projekt har arkiverat kommer efter de andra, marke
 
 ## Reglerna du börjar med
 
-Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig.
+Varje metod som du verifierar får en regel på varje kort på varje flik, skickad så snart du larmas. Din inloggnings-e-post har dem sedan dagen du gick med, så att ett larm alltid når dig. Verifiera ett telefonnummer för SMS, så skickar varje larm också ett SMS till dig. När ditt projekt har en standardordning följer en metod som du verifierar den i stället: se [Standardordningen](#standardordningen).
 
 Det är en säker början, och oftast för mycket. Skala ned det till vad varje allvarlighetsgrad förtjänar:
 
@@ -55,16 +107,28 @@ Det är en säker början, och oftast för mycket. Skala ned det till vad varje 
 
 Dina egna regler har inga tysta timmar: håll låga allvarlighetsgrader på e-post, eller på en push-regel inställd på **Normal**, så att de aldrig väcker dig. För att låta larmet för en låg allvarlighetsgrad vänta på arbetstid för alla ställer du jourregeln som larmar på **Endast under arbetstid**: se [Jourregler](/docs/alerts/settings#jourregler).
 
+## Standardordningen
+
+Ett projekt kan ha en standardordning: hur en medlem larmas när den verifierar ett sätt att nås på. En Projektägare eller Projektadministratör ställer in den i **Standardordning för nya medlemmar**, hopfälld under **Fler inställningar** på **Projektinställningar → Aviseringar → Aviseringskanaler**, med kanaler i stället för någons egna enheter: till exempel push direkt och ett telefonsamtal efter 5 minuter.
+
+Med en standardordning får en metod som du verifierar en regel vid varje steg i sin kanal, på varje kort på varje flik, och en kanal som ordningen utelämnar får ingen. Regler som du redan har ändras aldrig, och ett larm som inte hittar någon regel faller fortfarande tillbaka på dina verifierade metoder.
+
+För att ge den till medlemmar som redan har regler använder en administratör **Använd standardordning** på sidan Beredskap: se [Använd standardordningen](/docs/on-call/readiness#använd-standardordningen). Var och en av dem får ett e-postmeddelande.
+
+För att följa den själv klickar du på **Börja från projektets standardordning**, bredvid **Annorlunda för vissa allvarlighetsgrader**. Dina steg blir standardens, med dina egna verifierade metoder: ett sätt som du inte har verifierat utelämnas och nämns, och du behåller dina egna steg i stället. Ingenting ändras förrän du klickar på **Spara ändringar**.
+
+**Telefon för personer i jour**, bredvid, ber alla i jour att ha ett verifierat nummer för SMS, telefonsamtal eller WhatsApp. Så länge du inte har något säger den här sidan det ovanför **Lägg till din telefon**, och Beredskap och Inställningarnas hälsa nämner dig. Ingen blir utelåst.
+
 ## Lägg till en regel
 
 :::steps
 ### Öppna kortet
 
-Gå till **Användarinställningar → Jourregler**, öppna fliken för typen av larm och hitta kortet för allvarlighetsgraden.
+Gå till **Användarinställningar → Så når man mig**, öppna fliken för typen av larm och hitta kortet för allvarlighetsgraden.
 
 ### Välj metoden
 
-Klicka på **Lägg till Avisering Regel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte.
+Klicka på **Lägg till aviseringsregel**. Välj under **Aviseringsmetod** en av dina verifierade metoder; en metod som du inte har verifierat erbjuds inte.
 
 ### Välj hur en push låter
 
@@ -72,7 +136,7 @@ För en telefon väljer du under **Push-avisering** antingen **Kritiskt larm** e
 
 ### Ställ in väntetiden
 
-Välj **Avisera mig efter**: **Omedelbart**, **5 minuter**, **10 minuter**, **15 minuter**, **30 minuter** eller **1 timme**. Klicka sedan på **Lägg till Avisering Regel** i dialogen.
+Välj **Avisera mig efter**: **Omedelbart**, **5 minuter**, **10 minuter**, **15 minuter**, **30 minuter** eller **1 timme**. Klicka sedan på **Lägg till aviseringsregel** i dialogen.
 :::
 
 Kortet listar sina regler i ordning efter väntetid, med **Aviseringsmetod** och **Avisera efter** för var och en.
@@ -92,11 +156,11 @@ En regel som larmar en telefon bestämmer hur dess push låter:
 | **Kritiskt larm** | Ringer även när telefonen är på ljudlöst eller i Stör ej, när Critical On-Call Alerts är påslaget i appen OneUptime On-Call. En ny telefonregel börjar här. |
 | **Normal** | Följer telefonens inställningar för ljud, ljudlöst och Stör ej. |
 
-En push-regel, för en telefon eller en webbläsare, kan också skicka sin push igen tills någon bekräftar: **Upprepa inte**, standardvalet, eller **Varje minut**, **Varannan minut**, **Var 3:e minut**, **Var 5:e minut**, **Var 10:e minut**, **Var 15:e minut** eller **Var 30:e minut**. Den upprepas upp till 10 gånger till och stoppar så snart incidenten, larmet eller episoden har bekräftats. Se [Kritiska jourlarm](/docs/self-hosted/push-notifications#kritiska-jourlarm-åsidosätter-tyst-läge).
+En push-regel, för en telefon eller en webbläsare, kan också skicka sin push igen tills någon bekräftar: **Upprepa inte**, standardvalet, eller **Varje minut**, **Varannan minut**, **Var 3:e minut**, **Var 5:e minut**, **Var 10:e minut**, **Var 15:e minut** eller **Var 30:e minut**. Den upprepas upp till 10 gånger till och stoppar så snart incidenten, larmet eller episoden har bekräftats. Ett larm som fortsätter efter en bekräftelse, som ett nytt larm, upprepas tills någon det har larmat svarar eller incidenten, larmet eller episoden är löst: [När flera policyer larmar](/docs/on-call/policies#när-flera-policyer-larmar) räknar upp dem. Se [Kritiska jourlarm](/docs/self-hosted/push-notifications#kritiska-jourlarm-åsidosätter-tyst-läge).
 
 ## När en allvarlighetsgrad saknar regel
 
-En allvarlighetsgrad som ditt projekt lägger till senare får regler inom några minuter, skapade utifrån de val du redan har gjort på den fliken: samma metoder, efter samma väntetider. Hade du inga regler på den fliken får den din verifierade e-post, direkt.
+En allvarlighetsgrad som ditt projekt lägger till senare får regler inom några minuter, skapade utifrån de val du redan har gjort på den fliken: samma metoder, efter samma väntetider, och en push som låter och upprepas på samma sätt. Hade du inga regler på den fliken får den din verifierade e-post, direkt. När ditt projekt har en standardordning följer din e-post den i stället: se [Standardordningen](#standardordningen).
 
 Ett larm som ändå inte hittar någon regel skickas till dina verifierade metoder i alla fall, och du får ett e-postmeddelande om det; se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
 
@@ -105,12 +169,12 @@ API:et kan spara en avregistreringsregel, med `isOptOut` satt och utan metod: d�
 :::
 
 :::details Stäng av reservlösningen för ett helt projekt
-En projektägare, eller någon med **Manage Billing**, kan ställa in projektets `disableOnCallNotificationFallback` via API:et. Ett larm som inte hittar någon regel levereras då inte, och dess logg säger att användaren ska lägga till regler under **Användarinställningar → Jourregler**.
+En Projektägare, eller någon med **Manage Billing**, kan ställa in projektets `disableOnCallNotificationFallback` via API:et. Ett larm som inte hittar någon regel levereras då inte, och dess logg säger att användaren ska lägga till regler under **Användarinställningar → Så når man mig**.
 :::
 
 ## En kollegas regler
 
-Projektägare och administratörer kan se och ändra samma sida för alla i projektet: under **Användare** öppnar de personen och sedan **Jourregler** i avsnittet **Jour**. **Beredskap**, bredvid, visar om varje allvarlighetsgrad når personen. När någon annan lägger till, ändrar eller tar bort dina regler får du ett e-postmeddelande om det, och varje ändring finns i projektets granskningslogg.
+Projektägare och Projektadministratörer kan se och ändra samma sida för alla i projektet: under **Användare** öppnar de personen och sedan **Så når man mig** i avsnittet **Jour**. **Beredskap**, bredvid, visar om varje allvarlighetsgrad når personen. När någon annan lägger till, ändrar eller tar bort dina regler får du ett e-postmeddelande om det, och varje ändring finns i projektets granskningslogg.
 
 ## Felsökning
 

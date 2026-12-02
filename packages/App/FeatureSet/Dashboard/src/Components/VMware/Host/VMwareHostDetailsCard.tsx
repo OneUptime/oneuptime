@@ -1,4 +1,5 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import Route from "Common/Types/API/Route";
 import VMwareResourceModel from "Common/Models/DatabaseModels/VMwareResource";
 import Card from "Common/UI/Components/Card/Card";
@@ -11,7 +12,7 @@ import {
   getDetailGridClassName,
 } from "Common/UI/Components/Detail/DetailGridLayout";
 import Link from "Common/UI/Components/Link/Link";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
@@ -148,15 +149,18 @@ const VMwareHostDetailsCard: FunctionComponent<ComponentProps> = (
         props.virtualMachines.total === 0
           ? tx("None")
           : props.virtualMachineStatesKnown === false
-            ? String(props.virtualMachines.total)
+            ? translator.formatNumber(props.virtualMachines.total)
             : translator.translateTemplate(
                 "{{total}} ({{running}} running, {{off}} off)",
                 {
-                  total: props.virtualMachines.total,
-                  running: props.virtualMachines.running,
-                  off:
+                  total: translator.formatNumber(props.virtualMachines.total),
+                  running: translator.formatNumber(
+                    props.virtualMachines.running,
+                  ),
+                  off: translator.formatNumber(
                     props.virtualMachines.poweredOff +
-                    props.virtualMachines.unknown,
+                      props.virtualMachines.unknown,
+                  ),
                 },
               ),
     });
@@ -165,7 +169,7 @@ const VMwareHostDetailsCard: FunctionComponent<ComponentProps> = (
       rows.push({
         key: "templates",
         label: "VM templates",
-        value: String(props.virtualMachines.templates),
+        value: translator.formatNumber(props.virtualMachines.templates),
       });
     }
   }
@@ -204,14 +208,13 @@ const VMwareHostDetailsCard: FunctionComponent<ComponentProps> = (
                   <dt
                     className={`flex justify-start ${DETAIL_FIELD_LABEL_CLASS_NAME}`}
                   >
-                    <span className="inline-flex items-center gap-1">
-                      {tx(row.label)}
-                      {row.description ? (
-                        <InfoTooltip label={row.label} text={row.description} />
-                      ) : (
-                        <></>
-                      )}
-                    </span>
+                    {/* The (i) after the label's last word (issue #7348). */}
+                    <WordsWithInfoTooltip
+                      className="min-w-0"
+                      text={tx(row.label)}
+                      label={row.label}
+                      description={row.description}
+                    />
                   </dt>
                   <dd
                     className={`${DETAIL_VALUE_CLASS_NAME} flex items-start gap-2`}
@@ -219,7 +222,7 @@ const VMwareHostDetailsCard: FunctionComponent<ComponentProps> = (
                     <div
                       className={`min-w-0 break-all${row.mono ? " font-mono" : ""}`}
                     >
-                      {row.value}
+                      {getValueOrQuietDash(row.value)}
                     </div>
                     {/*
                      * Beside the value and always in view, as on every

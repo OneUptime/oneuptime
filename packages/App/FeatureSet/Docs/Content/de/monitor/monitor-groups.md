@@ -1,6 +1,6 @@
 # Monitor-Gruppen
 
-Eine Monitor-Gruppe fasst mehrere Monitore zu einem Status zusammen. Gruppieren Sie die Monitore, die zusammen einen Dienst bilden, etwa Checkout: seine API, seinen Zahlungsdienst und seine Web-App. Die Gruppe zeigt den schlimmsten Status unter ihnen, hat eine eigene Verfügbarkeit, und eine Statusseite kann die ganze Gruppe als eine Zeile anzeigen.
+Eine Monitor-Gruppe fasst mehrere Monitore zu einem Status zusammen. Gruppieren Sie die Monitore, die zusammen einen Dienst bilden, etwa Checkout: seine API, seinen Zahlungsdienst und seine Web-App. Die Gruppe zeigt den schlimmsten Status unter ihnen, hat eine eigene Verfügbarkeit, und eine Statusseite kann die ganze Gruppe als eine Zeile anzeigen. Um zwischen einer Monitor-Gruppe, einem Dienst und einer Beschriftung zu wählen, lesen Sie [Was nehme ich wann?](/docs/introduction/which-one#monitor-gruppe-dienst-oder-beschriftung).
 
 :::cards
 - [Wie der Status einer Gruppe ermittelt wird](#wie-der-status-einer-gruppe-ermittelt-wird): Der schlimmste Status unter ihren Monitoren.
@@ -27,7 +27,9 @@ flowchart TB
 ```
 
 - **Archivierte Monitore zählen nicht.** Ein archivierter Monitor wird nicht geprüft, sein Status ist also eingefroren; die Gruppe lässt ihn aus.
+- **Monitore mit ausgeschalteter Überwachung zählen nicht.** Einen Monitor, dessen Überwachung ausgeschaltet ist, prüft nichts, sein Status ist also nur, was seine letzte Prüfung sah. Die Gruppe lässt ihn aus ihrem Status aus: Ein Monitor, der beim Ausschalten seiner Überwachung **Offline** war, macht die Gruppe nicht **Offline**. Verfügbarkeit und **Verfügbarkeits-Diagramm** der Gruppe behalten den Verlauf des Monitors bis zum Ausschalten seiner Überwachung und lassen die Zeit danach aus, im Dashboard wie auf Statusseiten. Wieder eingeschaltet, zählt der Monitor ab diesem Moment wieder.
 - **Eine leere Gruppe ist betriebsbereit.** Eine Gruppe ohne Monitore, oder nur mit archivierten, zeigt Ihren betriebsbereiten Status. Bis Sie einen Monitor hinzufügen, zeigt das Dashboard an Stelle ihres Status **Noch keine Monitore**.
+- **Ausgeschaltete Überwachung zeigt Deaktiviert.** Ist die Überwachung für jeden Monitor einer Gruppe ausgeschaltet, prüft nichts diese Monitore, und das Dashboard zeigt an Stelle des Gruppenstatus **Deaktiviert**; ihr **Verfügbarkeits-Diagramm** und ihre Verfügbarkeit enden dort, wo die Überwachung für den letzten von ihnen ausgeschaltet wurde. Eine Statusseite zeigt die Gruppe als **Nicht überwacht**. An jedem Tag, an dem alle ausgeschaltet bleiben, zeigen beide den Balken dieses Tages als Tag mit ausgeschalteter Überwachung, nicht als Tag ohne Daten.
 - **Die Reihenfolge bestimmen Sie.** Welcher Status der schlimmste ist, folgt der Reihenfolge unter **Monitore → Einstellungen → Monitor-Status**. Siehe [Monitorstatus](/docs/monitor/criteria-and-statuses#monitorstatus).
 
 Eine Monitor-Gruppe ist keine Statusseitengruppe. Eine Statusseitengruppe ist eine Überschrift auf einer Statusseite, die Zeilen enthält. Eine Monitor-Gruppe ist eine Zeile, die für mehrere Monitore steht, und jede Statusseite kann sie anzeigen.
@@ -35,19 +37,19 @@ Eine Monitor-Gruppe ist keine Statusseitengruppe. Eine Statusseitengruppe ist ei
 ## Bevor Sie beginnen
 
 - **Ihr Plan.** In OneUptime Cloud erfordern Monitor-Gruppen den Scale-Plan.
-- **Der Schalter.** Monitor-Gruppen sind ausgeblendet, bis **Monitor-Gruppen** für das Projekt eingeschaltet ist (siehe unten). Das Einschalten erfordert die Rolle Project Owner oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Project oder Manage Billing.
-- **Ihre Rolle.** Gruppen erstellen, ändern und löschen können die Rollen Project Owner, Project Admin, Project Member, Monitor Admin oder Monitor Member oder eine benutzerdefinierte Rolle mit den passenden Berechtigungen für Monitor-Gruppen. Ein Viewer kann Gruppen sehen, aber nicht ändern.
+- **Der Schalter.** Monitor-Gruppen sind ausgeblendet, bis **Monitor-Gruppen** für das Projekt eingeschaltet ist (siehe unten). Das Einschalten erfordert die Rolle Projektinhaber oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Project oder Manage Billing.
+- **Ihre Rolle.** Gruppen erstellen, ändern und löschen können die Rollen Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit den passenden Berechtigungen für Monitor-Gruppen. Ein Betrachter kann Gruppen sehen, aber nicht ändern.
 
 ## Monitor-Gruppen einschalten
 
 :::steps
-### Feature-Flags öffnen
+### Produkte öffnen
 
-Gehen Sie zu **Projekteinstellungen → Erweitert → Feature-Flags**. **Erweitert** ist im Seitenmenü eingeklappt: Klappen Sie es zuerst auf.
+Gehen Sie zu **Projekteinstellungen → Grundlegend → Produkte**.
 
 ### Den Schalter umlegen
 
-Legen Sie den Schalter **Monitor-Gruppen** um. Er speichert sofort: **Monitor-Gruppen** erscheint im Seitenmenü **Monitore**, und der Eintrag **Monitore** jeder Statusseite heißt nun **Ressourcen**, wo Sie eine Gruppe hinzufügen können.
+Legen Sie den Schalter **Monitor-Gruppen** unter **Monitore** um. Er speichert sofort: **Monitor-Gruppen** erscheint im Seitenmenü **Monitore**, und der Eintrag **Monitore** jeder Statusseite heißt nun **Ressourcen**, wo Sie eine Gruppe hinzufügen können.
 :::
 
 Wenn Sie den Schalter wieder ausschalten, verschwindet **Monitor-Gruppen** aus dem Menü. Keine Gruppe wird gelöscht.
@@ -80,7 +82,7 @@ Um einen Monitor aus der Gruppe zu nehmen, klicken Sie in **Monitore in der Grup
 
 | Seite | Was sie zeigt |
 | --- | --- |
-| **Übersicht** | **Details der Überwachungsgruppe**, **Aktueller Status** und **Verfügbarkeits-Diagramm** mit der Verfügbarkeit der Gruppe in Prozent über die letzten 90 Tage. Eine Gruppe ohne Monitore bietet statt des Diagramms **Monitore hinzufügen** an. |
+| **Übersicht** | **Details der Überwachungsgruppe**, **Aktueller Status**, **Überwachung** und **Verfügbarkeits-Diagramm** mit der Verfügbarkeit der Gruppe in Prozent über die letzten 90 Tage. Eine Gruppe ohne Monitore bietet statt des Diagramms **Monitore hinzufügen** an. |
 | **Monitore** | **Monitore in der Gruppe**, mit **Monitore hinzufügen** und **Entfernen**. |
 | **Vorfälle** | Die Vorfälle auf einem beliebigen Monitor der Gruppe. |
 | **Warnungen** | Die Warnungen auf einem beliebigen Monitor der Gruppe. |
@@ -90,7 +92,22 @@ Um einen Monitor aus der Gruppe zu nehmen, klicken Sie in **Monitore in der Grup
 
 Die Verfügbarkeit in der **Übersicht** zählt jeden Status außer dem betriebsbereiten als Ausfallzeit. Eine Statusseite zählt nur die Status in ihrer eigenen Liste **Zählt als Ausfallzeit**: siehe [Auswählen, was auf der Seite angezeigt wird](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint).
 
+Jeder Balken des Verfügbarkeits-Diagramms, hier und auf einer Statusseite, zeigt, wie lange die Gruppe selbst an diesem Tag in jedem Status war: In jedem Moment hat sie den schlechtesten Status ihrer Monitore, sodass eine Stunde, in der zwei von ihnen gleichzeitig offline sind, eine Stunde der Gruppe ist und ein Tag nie mehr als einen Tag ergibt. Die Tage sind Ihre eigenen: Das Dashboard zeichnet sie in der Zeitzone Ihrer Benutzereinstellungen, eine Statusseite in der jedes Besuchers. Die Zeit eines Monitors vor seiner ersten Prüfung ist nicht darin enthalten: Bis etwas einen Monitor geprüft hat, ist sein Status nur der betriebsbereite, in dem jeder Monitor angelegt wird, daher lassen die Balken und die Verfügbarkeit der Gruppe diese Zeit aus. Das Dashboard misst sie aus jeder Statusänderung der Monitore der Gruppe, wie viele es auch sind, so wie eine Statusseite.
+
 Die Liste **Monitor-Gruppen** kann Gruppen nach Eigentümer und Label filtern, Labels und Eigentümer für viele Gruppen auf einmal setzen und Gruppen als JSON exportieren oder importieren.
+
+Die **Übersicht** hat außerdem eine Karte **Verwendet von**: die Statusseiten, die die Gruppe zeigen, und die SLOs, die ihre Monitore messen. Zeigt keine Statusseite sie, sagt die Karte es und verlinkt zu den Statusseiten. Wer die Gruppe löscht, auf ihrer Seite oder aus der Liste, sieht zuerst, welche Statusseiten sie zeigen.
+
+## Überwachung für eine ganze Gruppe ausschalten
+
+Die Karte **Überwachung** in der **Übersicht** einer Gruppe schaltet die Überwachung für alle Monitore der Gruppe auf einmal aus oder wieder ein.
+
+- **Überwachung ausschalten** fragt zuerst nach. Danach prüft nichts die Monitore der Gruppe, bis die Überwachung wieder eingeschaltet wird. Sie öffnen also keine Vorfälle oder Warnungen, und die Gruppe zeigt an Stelle ihres Status **Deaktiviert**.
+- **Überwachung einschalten** speichert sofort. Die nächste Prüfung jedes Monitors setzt seinen Status wieder.
+
+Das Ausschalten der Überwachung behebt auch die offenen Vorfälle und Warnungen der Monitore, die auf automatisches Beheben eingestellt sind, so wie es jeder Monitor bei seiner Erholung getan hätte. Von Hand gemeldete Vorfälle und Warnungen, oder solche, deren Kriterien nicht automatisch beheben, bleiben offen. Die Überwachung eines einzelnen Monitors auf seiner Seite **Einstellungen** auszuschalten, bewirkt dasselbe.
+
+Die Karte ändert die Monitore, nicht die Gruppe: Die eigene Karte **Überwachung** jedes Monitors zeigt die Änderung, und ein Monitor, der später zur Gruppe hinzukommt, behält seine eigene Einstellung. Archivierte Monitore bleiben, wie sie sind. Solange die Überwachung nur bei einigen der Monitore ausgeschaltet ist, sagt die Karte, bei wie vielen, und bietet beide Schaltflächen an.
 
 ## Eine Gruppe auf einer Statusseite anzeigen
 
@@ -108,9 +125,11 @@ Klicken Sie auf **Monitor hinzufügen**. Klicken Sie unter dem Monitor-Auswahlfe
 Wählen Sie die Gruppe. **Anzeigename**, der Name, den Besucher lesen, übernimmt den Namen der Gruppe, bis Sie einen eigenen eintippen. Klicken Sie auf **Monitor hinzufügen**: Die Zeile erscheint auf der Seite mit dem Status der Gruppe.
 :::
 
+Eine Zeile, die einen Monitor zeigt, kann stattdessen eine Gruppe zeigen: Öffnen Sie ihr **Ressource bearbeiten**, den Stift an der Zeile, und klicken Sie unter der Auswahlliste auf **Zeigen Sie stattdessen eine Monitor-Gruppe an.** In der Zeile einer Gruppe öffnet sich **Ressource bearbeiten** mit der Gruppe ausgewählt, und **Zeigen Sie stattdessen einen Monitor an.** richtet die Zeile auf einen Monitor. Das Speichern leert, was die Zeile vorher zeigte: Eine Zeile zeigt einen Monitor oder eine Monitor-Gruppe, nie beides.
+
 Auf der Statusseite steht die Zeile für jeden Monitor der Gruppe:
 
-- **Ihr Status.** Es ist der Status der Gruppe: der schlimmste ihrer Monitore.
+- **Ihr Status.** Es ist der Status der Gruppe: der schlimmste ihrer Monitore mit eingeschalteter Überwachung. Ist die Überwachung für alle ausgeschaltet, zeigt die Zeile **Nicht überwacht** und zählt weder für die Überschrift darüber noch für den Gesamtstatus der Seite.
 - **Ihre Vorfälle.** Ein Vorfall auf einem beliebigen Monitor der Gruppe erscheint auf der Seite, und die Gruppe wird unter den betroffenen Ressourcen genannt.
 - **Ihre Abonnenten.** Ein Abonnent, der die Gruppe wählt, erfährt von jedem Monitor darin. Siehe [Abonnenten Ressourcen und Ereignistypen wählen lassen](/docs/status-pages/subscribers#abonnenten-ressourcen-und-ereignistypen-wählen-lassen).
 
@@ -126,7 +145,7 @@ Eine Gruppe ist `/api/monitor-group`, und jeder Monitor darin ist eine Zeile von
 ## Fehlerbehebung
 
 :::details Monitor-Gruppen fehlt im Menü Monitore
-Der Schalter **Monitor-Gruppen** ist aus. Schalten Sie ihn unter **Projekteinstellungen → Erweitert → Feature-Flags** ein. In OneUptime Cloud erfordern Gruppen außerdem den Scale-Plan.
+Der Schalter **Monitor-Gruppen** ist aus. Schalten Sie ihn unter **Projekteinstellungen → Grundlegend → Produkte** ein. In OneUptime Cloud erfordern Gruppen außerdem den Scale-Plan.
 :::
 
 :::details Die Gruppe zeigt Offline, aber die meisten ihrer Monitore laufen
@@ -140,7 +159,7 @@ Das ist die Regel: Die Gruppe zeigt ihren schlimmsten Monitor. Öffnen Sie **Mon
 ## Nächste Schritte
 
 :::cards
-- [Monitorkriterien & Status](/docs/monitor/criteria-and-statuses): Was den Status jedes Monitors setzt.
+- [Kriterien & Status](/docs/monitor/criteria-and-statuses): Was den Status jedes Monitors setzt.
 - [Statusseiten – Ressourcen & Gruppen](/docs/status-pages/resources-and-groups): Die Zeilen einer Statusseite anordnen.
 - [Abonnenten & Ankündigungen](/docs/status-pages/subscribers): Kunden über die Vorfälle einer Gruppe informieren.
 :::

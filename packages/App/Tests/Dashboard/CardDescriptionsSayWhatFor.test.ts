@@ -114,23 +114,23 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
     "This project's invoices, as they are issued. Download one for your records, or pay one that is still open.",
   ],
   [
-    "Pages/StatusPages/View/EmailSubscribers.tsx",
+    "Components/StatusPage/SubscriberListChannels.ts",
     "People who get this status page's updates by email. Visitors subscribe on the status page, or you can add them here.",
   ],
   [
-    "Pages/StatusPages/View/SMSSubscribers.tsx",
+    "Components/StatusPage/SubscriberListChannels.ts",
     "Phone numbers that get this status page's updates by text message. Visitors subscribe on the status page, or you can add them here.",
   ],
   [
-    "Pages/StatusPages/View/SlackSubscribers.tsx",
+    "Components/StatusPage/SubscriberListChannels.ts",
     "Slack channels that get this status page's updates. Visitors subscribe on the status page, or you can add them here.",
   ],
   [
-    "Pages/StatusPages/View/MicrosoftTeamsSubscribers.tsx",
+    "Components/StatusPage/SubscriberListChannels.ts",
     "Microsoft Teams channels that get this status page's updates. Visitors subscribe on the status page, or you can add them here.",
   ],
   [
-    "Pages/StatusPages/View/WebhookSubscribers.tsx",
+    "Components/StatusPage/SubscriberListChannels.ts",
     "URLs that get each of this status page's updates as a JSON POST request, for your own tools. Visitors subscribe on the status page, or you can add them here.",
   ],
   [
@@ -155,7 +155,8 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/UserSettings/OnCallLogsTimeline.tsx",
-    "Each notification sent to you, how it was sent and whether it was delivered. If one failed, its status message says why.",
+    // What became of it: delivered, on its way, not answered, failed (#11416).
+    "Each notification sent to you, how it was sent and what became of it. If one failed, its status message says why.",
   ],
   [
     "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
@@ -215,28 +216,29 @@ const OTHER_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/Global/UserProfile/Index.tsx",
-    "Your name and email as your team sees them, and the time zone OneUptime shows times in.",
+    "Your name and email as your team sees them, and the time zone, time format and language OneUptime uses with you.",
   ],
   /*
    * The two balance pages' Current Balance cards: asking someone who may
-   * recharge to, and telling everyone else who can (both kept in the
-   * balance copy, which each page picks from by the reader's permissions).
+   * add to the balance to, and telling everyone else who can (both kept in
+   * the balance copy, which each page picks from by the reader's
+   * permissions).
    */
   [
     "Components/ProjectBalance/ProjectBalanceCopy.ts",
-    "SMS, calls, WhatsApp and Telegram messages are paid from this balance, in USD. Recharge it, or turn on Auto Recharge so it never runs out.",
+    "SMS, calls, WhatsApp and Telegram messages are paid from this balance, in USD. Add to it, or turn on Auto Recharge so it never runs out.",
   ],
   [
     "Components/ProjectBalance/ProjectBalanceCopy.ts",
-    "SMS, calls, WhatsApp and Telegram messages are paid from this balance, in USD. A project owner or someone with Manage Billing can recharge it, or turn on Auto Recharge so it never runs out.",
+    "SMS, calls, WhatsApp and Telegram messages are paid from this balance, in USD. A Project Owner or someone with Manage Billing can add to it, or turn on Auto Recharge so it never runs out.",
   ],
   [
     "Components/ProjectBalance/ProjectBalanceCopy.ts",
-    "AI features are paid from this balance, in USD. Recharge it, or turn on Auto Recharge so it never runs out.",
+    "AI features are paid from this balance, in USD. Add to it, or turn on Auto Recharge so it never runs out.",
   ],
   [
     "Components/ProjectBalance/ProjectBalanceCopy.ts",
-    "AI features are paid from this balance, in USD. A project owner or someone with Manage Billing can recharge it, or turn on Auto Recharge so it never runs out.",
+    "AI features are paid from this balance, in USD. A Project Owner or someone with Manage Billing can add to it, or turn on Auto Recharge so it never runs out.",
   ],
   [
     "Components/ApiKey/ApiKeyPermissionTable.tsx",
@@ -253,6 +255,20 @@ const OTHER_DESCRIPTIONS: Array<[string, string]> = [
   [
     "Pages/MonitorGroup/View/Index.tsx",
     "This group's status over the last 90 days, one bar per day.",
+  ],
+  /*
+   * The same card while monitoring is off for some of the group's monitors,
+   * and for every one of them: each monitor counts only while its
+   * monitoring is on, so the graph keeps its history up to when it was
+   * turned off (#6478, #6987).
+   */
+  [
+    "Pages/MonitorGroup/View/Index.tsx",
+    "This group's status over the last 90 days, one bar per day. Each monitor counts only while its monitoring is on.",
+  ],
+  [
+    "Pages/MonitorGroup/View/Index.tsx",
+    "This group's status over the last 90 days, one bar per day, up to when monitoring was turned off for all of its monitors.",
   ],
   [
     "Pages/Monitor/Settings/MonitorProbes.tsx",
@@ -331,11 +347,6 @@ const SHARED_DESCRIPTIONS: Array<[string, string]> = [
     "Everything that has happened to this monitor, newest first.",
   ],
   [
-    "Components/TelemetryService/TelemetryServiceTable.tsx",
-    // The Services page.
-    "The applications and microservices you run. Each service brings together its logs, traces, metrics, exceptions, incidents and owners in one place.",
-  ],
-  [
     /*
      * The Final Schedule card on a schedule's Overview and Layers page, and
      * the layer form's preview, all take it from here. The timezone is said
@@ -405,8 +416,8 @@ describe("cards, feeds and dialogs say what they show", () => {
 });
 
 describe("every new sentence is translated in every language", () => {
-  test("there are sixteen languages besides English", () => {
-    expect(NON_ENGLISH).toHaveLength(16);
+  test("there are seventeen languages besides English", () => {
+    expect(NON_ENGLISH).toHaveLength(17);
   });
 
   test.each(
@@ -441,7 +452,10 @@ const TITLE_SAYS_IT_ALL: Array<[string, string]> = [
     "Pages/OnCallDuty/IncomingCallPolicy/Index.tsx",
     "Incoming Call Policy Details",
   ],
-  ["Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx", "On-Call Policy Details"],
+  /*
+   * OnCallDutyPolicy/Index.tsx now opens with ResourceHeroLayout instead of a
+   * CardModelDetail "On-Call Policy Details" card (#11675).
+   */
   ["Pages/Code/Repository/Settings.tsx", "Repository Details"],
   [
     "Pages/StatusPages/AnnouncementView.tsx",

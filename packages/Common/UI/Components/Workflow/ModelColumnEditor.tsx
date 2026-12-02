@@ -19,8 +19,8 @@
  */
 
 import CodeEditor from "../CodeEditor/CodeEditor";
+import TableSkeleton from "../Skeleton/TableSkeleton";
 import FieldError from "../Forms/Fields/FieldError";
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import {
   DictionaryEntryValue,
   getOperatorOption,
@@ -54,6 +54,7 @@ import useCustomFields, {
 } from "./CustomFields/UseCustomFields";
 import { WorkflowViewOnlyContext } from "./WorkflowViewOnly";
 import WorkflowViewOnlyFieldset from "./WorkflowViewOnlyFieldset";
+import ErrorSentence from "../ErrorMessage/ErrorSentence";
 import CodeType from "../../../Types/Code/CodeType";
 import Dictionary from "../../../Types/Dictionary";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -78,6 +79,7 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 
 export enum ModelColumnEditorMode {
   /** Conditions that select records: column, operator, value. */
@@ -576,7 +578,7 @@ const ModelColumnEditor: FunctionComponent<ComponentProps> = (
   }, [isLoadingColumns, columns]);
 
   if (isLoadingColumns || rows === null) {
-    return <ComponentLoader />;
+    return <TableSkeleton rows={4} columns={3} />;
   }
 
   const isLockedToJson: boolean = !compatibility.compatible;
@@ -704,16 +706,18 @@ const ModelColumnEditor: FunctionComponent<ComponentProps> = (
             className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500"
           />
           <p className="text-sm text-red-700">
-            {translator.translateTemplate(
-              isViewOnly
-                ? isQuery
-                  ? "Couldn't load this model's columns ({{error}}). The query is shown as JSON."
-                  : "Couldn't load this model's columns ({{error}}). These fields are shown as JSON."
-                : isQuery
-                  ? "Couldn't load this model's columns ({{error}}). You can still write the query as JSON."
-                  : "Couldn't load this model's columns ({{error}}). You can still write these fields as JSON.",
-              { error: schema.error },
-            )}
+            <ErrorSentence
+              template={
+                isViewOnly
+                  ? isQuery
+                    ? "Couldn't load this model's columns. {{error}} The query is shown as JSON."
+                    : "Couldn't load this model's columns. {{error}} These fields are shown as JSON."
+                  : isQuery
+                    ? "Couldn't load this model's columns. {{error}} You can still write the query as JSON."
+                    : "Couldn't load this model's columns. {{error}} You can still write these fields as JSON."
+              }
+              error={schema.error}
+            />
           </p>
         </div>
       )}
@@ -783,7 +787,7 @@ const ModelColumnEditor: FunctionComponent<ComponentProps> = (
                   )}
               {emptyRequiredCount > 0 && (
                 <span className="text-amber-600">
-                  {" · "}
+                  <InlineSeparator />
                   {translator.translatePlural(
                     {
                       one: "{{count}} required field still empty",

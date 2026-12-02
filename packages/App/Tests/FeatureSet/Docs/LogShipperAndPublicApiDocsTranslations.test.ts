@@ -28,6 +28,7 @@ import {
   tableShape,
   toLatinDigits,
 } from "./DocsTranslationChecks";
+import { pathWithArrows } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -153,10 +154,17 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "The status page ID.",
     "The base URL.",
     "Which incidents a page returns.",
+    // How the answers lay incidents out, grouped by episode or not (#10767).
+    "How a page lays its incidents out.",
     "RSS.",
     "llms.txt.",
     "MCP.",
     "The REST API.",
+    /*
+     * A status page's word, not the Dashboard's: each language names it as
+     * its status page draws it (LogShipperAndPublicApiDocsFacts).
+     */
+    "Not monitored yet",
   ],
 };
 
@@ -169,7 +177,11 @@ const PROSE: Record<string, Array<string>> = {};
 
 /*
  * The limits and defaults the pages give in their text rather than in code:
- * Fluentd's 10-second flush, and the status page API's 14-day lists,
+ * Fluent Bit's 30 seconds between tries, its 72 hours and 512 MB;
+ * Fluentd's 10-second flush, its 30 seconds at most between tries, the 72
+ * hours it tries for, the 512 MB its buffer keeps at most and the year
+ * 2000 a record's time is read from, and
+ * the status page API's 14-day lists,
  * 15-second overview and 90-day uptime range. A translation writes each as
  * often as the English page does, in its own digits (the Persian pages
  * write Persian ones). The 1 MB the Syslog and Fluentd pages give is not
@@ -177,7 +189,8 @@ const PROSE: Record<string, Array<string>> = {};
  * count says nothing; the facts suite holds it to the ingress instead.
  */
 const PROSE_NUMBERS: Record<string, Array<string>> = {
-  [FLUENTD]: ["10"],
+  [FLUENT_BIT]: ["30", "72", "512"],
+  [FLUENTD]: ["10", "30", "72", "512", "2000"],
   [PUBLIC_API]: ["14", "15", "90"],
 };
 
@@ -847,11 +860,12 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = boldPaths(english)
         .map((segments: Array<string>): string => {
-          return segments
-            .map((segment: string): string => {
+          return pathWithArrows(
+            segments.map((segment: string): string => {
               return drawnActionLabel(language, segment);
-            })
-            .join(PATH_SEPARATOR);
+            }),
+            language,
+          );
         })
         .filter((localized: string): boolean => {
           return !translated.includes(`**${localized}**`);

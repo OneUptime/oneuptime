@@ -1,7 +1,17 @@
-import { getEnglishOf } from "./DateLanguage";
+import escapeRegExp from "../Utils/RegExpEscape";
+import OldestKeyMap from "../Utils/OldestKeyMap";
+import { ComposedWords, composedWordsOf } from "./ComposedWords";
+import { getEnglishOf, getNumberLocale } from "./DateLanguage";
+import { getWordOfMeaningKey, withMeaningKeyAsItsWord } from "./MeaningKeys";
+import {
+  withDurationWordsHeld,
+  withNoBreakSpaces,
+  withNumbersKeptWithUnits,
+} from "./NoBreakSpaces";
 import {
   FIRST_STRONG_ISOLATE,
   getReadingDirection,
+  isNumberJoinedToASign,
   LEFT_TO_RIGHT,
   POP_DIRECTIONAL_ISOLATE,
   ReadingDirection,
@@ -55,6 +65,11 @@ import {
  * of it yet - the English of that text goes in instead, so "Checked
  * {{time}}" never reads "Checked vor 5 Stunden".
  *
+ * A key that names its meaning - "View (database object)", a database's
+ * view beside the View buttons' verb (Common/Types/MeaningKeys) - reads as
+ * its word, "View", wherever the reader's language has no wording of it:
+ * in English, and as a value of an English sentence.
+ *
  * It needs nothing but Common's Types - no i18next, no browser, no server:
  * a translator is handed its lookup (createTranslator). A front end's comes
  * from i18next (Common/UI/Utils/TranslateTemplate, which re-exports all of
@@ -71,7 +86,8 @@ import {
  * model's singular or plural name, a verb. `inSentence` asks for the casing a
  * word takes in the middle of a sentence in the reader's language: "No
  * incidents yet." in English and French, "Noch keine Vorfälle." in German,
- * whose nouns keep their capital.
+ * whose nouns keep their capital. Where the reader's sentence starts with
+ * it, it starts with a capital ("Incidents are raised...").
  */
 export interface TranslatableTerm {
   readonly translatableTerm: string;
@@ -105,6 +121,31 @@ export interface PluralTemplate {
 }
 
 /*
+ * A plural form a locale holds, with the plural category of the key it is
+ * held under: "one" for the key plus "_one", "few" for "_few", and "other"
+ * for the key itself - the language's general form.
+ */
+interface StoredPluralForm {
+  text: string;
+  category: string;
+}
+
+/*
+ * A plural's one form that a language words exactly as English does, on
+ * purpose - French "{{count}} signal" beside its "{{count}} signaux",
+ * Portuguese "{{count}} monitor" - is marked as the language's own by one
+ * more entry: the "_one" key plus this suffix, holding the same text.
+ * Unmarked, a one form that reads as English's is English left in the
+ * locale (isEnglishPlaceholder in createTranslator), and French at 0 or
+ * Russian at 21 read English's "0 signals". No locale file holds a mark:
+ * the language's same-as-English list says which forms are its own, and
+ * the lookup answers with them - the Dashboard's bundle carries them
+ * (UI/esbuild-locales.js), the server's translator reads its own list
+ * (Server/Utils/ServerTranslation).
+ */
+export const SAME_AS_ENGLISH_MARK: string = "_sameAsEnglish";
+
+/*
  * Looks a fixed string up by its English text and answers with the reader's
  * wording, or with the text itself when there is none - useTranslateValue()'s
  * translateString, or i18next's t() with keySeparator and nsSeparator off.
@@ -120,10 +161,12 @@ export interface TermOptions {
  * How a sentence is filled.
  *
  * setsValuesApart: each value is set apart from the sentence in a Unicode
- * isolate where it could move the words around it (setApartValues) - a name
- * in Latin letters and the time or the count after it in a Persian
+ * isolate where it could move the words around it (fillSettingValuesApart) -
+ * a name in Latin letters and the time or the count after it in a Persian
  * sentence, a Persian name in an English one - so the browser draws every
- * word where the sentence puts it. Only for a sentence that is drawn on the
+ * word where the sentence puts it; a number written against a sign of its
+ * own ("{{online}}/{{count}}", "#{{number}}") is left with it, so "3/5" stays
+ * "3/5" in an Arabic sentence. Only for a sentence that is drawn on the
  * page and nothing else (TranslatedSentence, translateTemplateAround): the
  * isolate's marks are characters, and a sentence that becomes a record's
  * name, a field's value or a request would carry them.
@@ -200,7 +243,7 @@ export const translationKey: <T extends string>(text: T) => T = <
 export const DEFAULT_LANGUAGE: string = "en";
 
 // The language part of a code: "zh-CN" -> "zh", "pt" -> "pt".
-const getBaseLanguage: (language: string | undefined) => string = (
+export const getBaseLanguage: (language: string | undefined) => string = (
   language: string | undefined,
 ): string => {
   return (language || DEFAULT_LANGUAGE).split(/[-_]/)[0]!.toLowerCase();
@@ -208,47 +251,150 @@ const getBaseLanguage: (language: string | undefined) => string = (
 
 /*
  * Languages that capitalize every noun, so a name keeps its capital in the
- * middle of a sentence. Languages without letter case (Japanese, Chinese,
- * Korean, Hindi, Persian) are unaffected by lower-casing either way.
+ * middle of a sentence.
  */
-const LANGUAGES_THAT_CAPITALIZE_NOUNS: Array<string> = ["de", "lb"];
+const LANGUAGES_THAT_CAPITALIZE_NOUNS: ReadonlyArray<string> = ["de", "lb"];
+
+/*
+ * Languages whose own script has no letter case: Arabic, Persian, Hindi,
+ * Japanese, Korean and Chinese, the product's, and Hebrew, Urdu and Thai.
+ * Their words have no capital to lower, but their translations carry Latin
+ * words - "Kubernetes Pod", "Namespace", "Deployment", "AWS" - and write each
+ * one with the capital the translator chose for that sentence: Japanese
+ * writes "Pod" 408 times to once. Lowering those would write a Japanese
+ * reader "このKubernetes podには" (#7951), so a term in one of these
+ * languages is left as its translation writes it, as it is in German. The
+ * capitals of a label in English, a Latin-script language or Russian are
+ * title case, and a sentence there still lowers them.
+ */
+const LANGUAGES_WITHOUT_LETTER_CASE: ReadonlyArray<string> = [
+  "ar", // Arabic
+  "fa", // Persian
+  "he", // Hebrew
+  "hi", // Hindi
+  "ja", // Japanese
+  "ko", // Korean
+  "th", // Thai
+  "ur", // Urdu
+  "zh", // Chinese
+];
+
+/*
+ * Whether `language`'s script has no letter case (LANGUAGES_WITHOUT_LETTER_CASE):
+ * no word of its own takes a capital, so a capital at the start of one of
+ * its sentences is never the translator's.
+ */
+const hasNoLetterCase: (language: string | undefined) => boolean = (
+  language: string | undefined,
+): boolean => {
+  return LANGUAGES_WITHOUT_LETTER_CASE.includes(getBaseLanguage(language));
+};
+
+/*
+ * Whether a term keeps the case its translation writes in the middle of a
+ * sentence in `language`: in a language that capitalizes every noun, and in
+ * one whose script has no letter case.
+ */
+const keepsTermsAsWritten: (language: string | undefined) => boolean = (
+  language: string | undefined,
+): boolean => {
+  return (
+    LANGUAGES_THAT_CAPITALIZE_NOUNS.includes(getBaseLanguage(language)) ||
+    hasNoLetterCase(language)
+  );
+};
 
 /*
  * Proper nouns that keep their capital wherever they appear. Acronyms
  * ("API", "SLOs") and words with a capital inside them ("OneUptime",
  * "GitHub", "IoT") are kept without being listed.
+ *
+ * Among them every vendor the product names (issue #7692): the cloud vendors
+ * of CloudPlatform, the network vendors of the device catalog (the SNMP
+ * vendor templates, the traffic and events setups, the Meraki dashboard) and
+ * the integrations - a name said in a sentence ("Meraki devices") is never
+ * "meraki". A word that is also a word of its own ("Extreme", "Elastic",
+ * "Alto" - "high" in Spanish and Italian) is not listed: it would keep its
+ * capital as that word too.
  */
 const PROPER_NOUNS: Array<string> = [
+  "Alertmanager",
+  "Alibaba",
+  "Arista",
+  "Aruba",
   "Azure",
+  "Cambium",
   "Ceph",
+  "Cisco",
+  "Datadog",
+  "Dell",
   "Discord",
   "Docker",
+  "Fortinet",
   "Google",
   "Grafana",
+  "Huawei",
   "Huntress",
   "Jira",
+  "Juniper",
   "Kubernetes",
   "Linux",
+  "Mattermost",
+  "Meraki",
   "Microsoft",
   "Okta",
   "OpenTelemetry",
+  "Opsgenie",
   "Podman",
   "Prometheus",
   "Proxmox",
   "OpenStack",
   "Slack",
+  "Sophos",
+  "Splunk",
   "Swarm",
   "Telegram",
+  "Tencent",
   "Terraform",
   "Twilio",
+  "Ubiquiti",
+  "Vercel",
   "Windows",
+  "Xen",
+  "Zabbix",
 ];
 
 /*
  * Proper nouns of two words: the second keeps its capital after the first
  * ("Google Cloud project", but "cloud resources").
  */
-const PROPER_NOUN_PAIRS: Array<[string, string]> = [["Google", "Cloud"]];
+const PROPER_NOUN_PAIRS: Array<[string, string]> = [
+  ["Alibaba", "Cloud"],
+  ["Google", "Cloud"],
+  ["Microsoft", "Teams"],
+  ["Tencent", "Cloud"],
+  ["Xen", "Orchestra"],
+];
+
+/*
+ * Names their makers write all in lower case, which keep it at the start of
+ * a label or a sentence too: "kubectl command", never "Kubectl command"
+ * (#8252). keepsItsCase keeps an acronym ("eBPF") and a capital inside a
+ * word ("vCenter"), but a name with no capital at all read as a word to
+ * raise. "gpt" is the start of a model id ("gpt-4o").
+ */
+const LOWER_CASE_NAMES: ReadonlyArray<string> = [
+  "containerd",
+  "curl",
+  "etcd",
+  "gpt",
+  "journald",
+  "kubectl",
+  "kubelet",
+  "npm",
+  "pnpm",
+  "systemd",
+];
 
 // "API", "SLOs": two capitals in a row.
 const ACRONYM_PATTERN: RegExp = /\p{Lu}{2,}/u;
@@ -256,19 +402,24 @@ const ACRONYM_PATTERN: RegExp = /\p{Lu}{2,}/u;
 // "OneUptime", "GitHub", "iOS": a capital after the first letter.
 const INNER_CAPITAL_PATTERN: RegExp = /^.+\p{Lu}/u;
 
+// A word's letters and digits before anything else: "kubectl" of "kubectl's".
+const LEADING_WORD_PATTERN: RegExp = /^[\p{L}\p{N}]+/u;
+
 const keepsItsCase: (part: string) => boolean = (part: string): boolean => {
   return (
     ACRONYM_PATTERN.test(part) ||
     INNER_CAPITAL_PATTERN.test(part) ||
-    PROPER_NOUNS.includes(part)
+    PROPER_NOUNS.includes(part) ||
+    LOWER_CASE_NAMES.includes(LEADING_WORD_PATTERN.exec(part)?.[0] || "")
   );
 };
 
 /*
  * A label as it is written in the middle of a sentence in `language`:
  * "On-Call Duty Policies" -> "on-call duty policies", "API Keys" -> "API
- * keys", "Kubernetes Clusters" -> "Kubernetes clusters"; unchanged in German.
- * Runs of spaces collapse and the ends are trimmed.
+ * keys", "Kubernetes Clusters" -> "Kubernetes clusters"; unchanged in German
+ * and in a language whose script has no letter case ("Kubernetes Pod" in
+ * Japanese). Runs of spaces collapse and the ends are trimmed.
  */
 export const toSentenceTerm: (text: string, language?: string) => string = (
   text: string,
@@ -276,7 +427,7 @@ export const toSentenceTerm: (text: string, language?: string) => string = (
 ): string => {
   const words: Array<string> = text.trim().split(/\s+/).filter(Boolean);
 
-  if (LANGUAGES_THAT_CAPITALIZE_NOUNS.includes(getBaseLanguage(language))) {
+  if (keepsTermsAsWritten(language)) {
     return words.join(" ");
   }
 
@@ -318,6 +469,47 @@ export const toSentenceTerm: (text: string, language?: string) => string = (
         .join("-");
     })
     .join(" ");
+};
+
+// A lower-case letter at the very start: the "c" of "clúster de Kubernetes".
+const LOWER_CASE_START: RegExp = /^\p{Ll}/u;
+
+/*
+ * A word or name as it starts a label - a row's name, a chip, a line of a
+ * card - in `language`: its first letter upper-cased the way the language
+ * writes a capital. A locale words a name the way the sentences that say it
+ * take it ("Este clúster de Kubernetes...", "Этот кластер Kubernetes..."),
+ * so where the same key names a row it starts lower-case; drawn through
+ * this, it reads "Clúster de Kubernetes", "Кластер Kubernetes". The
+ * counterpart of toSentenceTerm, which writes a label for the middle of a
+ * sentence.
+ *
+ * Unchanged when the text starts with anything but a lower-case letter - a
+ * capital, a digit, a sign, a letter of a script without case (Chinese,
+ * Japanese, Korean, Persian, Arabic, Hindi) - and when its first word keeps
+ * its own case ("vCenter", "iOS", "eBPF", and the names written all in lower
+ * case: "kubectl", "systemd", LOWER_CASE_NAMES). For a label of words, never
+ * a code or a name someone typed.
+ */
+export const toLabelTerm: (text: string, language?: string) => string = (
+  text: string,
+  language?: string,
+): string => {
+  const first: string | undefined = LOWER_CASE_START.exec(text)?.[0];
+
+  if (!first || keepsItsCase(text.split(/[\s-]/)[0] || "")) {
+    return text;
+  }
+
+  let capital: string;
+
+  try {
+    capital = first.toLocaleUpperCase(language || DEFAULT_LANGUAGE);
+  } catch {
+    capital = first.toUpperCase();
+  }
+
+  return `${capital}${text.slice(first.length)}`;
 };
 
 /*
@@ -382,6 +574,28 @@ export const getTemplatePlaceholders: (template: string) => Array<string> = (
   return names;
 };
 
+/*
+ * Whether a plural's one form says exactly one: its English other form
+ * names the count and its one form does not - "Fired once" beside "Fired
+ * {{count}} times", "Show the host" beside "Show every host ({{count}})".
+ * A language's "one" form is said for every count it calls one (21 and 31
+ * in Russian, 0 in French), so such a one form is said for one only
+ * (translatePlural).
+ *
+ * Not a pair that names the count in neither form: a word drawn beside a
+ * number shown on its own ("day", "metric" under "21") or a number another
+ * value holds ("{{number}} event") - its one form is the language's form
+ * for that number ("21 день", never "21 дней").
+ */
+export const isOneFormOnlyForOne: (template: PluralTemplate) => boolean = (
+  template: PluralTemplate,
+): boolean => {
+  return (
+    getTemplatePlaceholders(template.other).includes("count") &&
+    !getTemplatePlaceholders(template.one).includes("count")
+  );
+};
+
 // Whether a template has words of its own besides its placeholders.
 const LETTER: RegExp = /\p{L}/u;
 
@@ -389,18 +603,531 @@ const hasWords: (template: string) => boolean = (template: string): boolean => {
   return LETTER.test(template.replace(PLACEHOLDER, ""));
 };
 
-// A value as the English sentence shows it.
-const englishValue: (value: TemplateValue) => string = (
+/*
+ * WHERE A VALUE STARTS A SENTENCE.
+ *
+ * A word cased for the middle of a sentence (an inSentence term: "le
+ * collecteur OneUptime", "monitors") takes a capital where the reader's
+ * sentence starts with it: French says "Configurez le collecteur OneUptime"
+ * and "Le collecteur OneUptime ne remonte plus de données", Dutch "Monitors
+ * zoeken…" (issue #7692). A language puts a value where its grammar wants
+ * it, so only the filled sentence knows where it starts one.
+ *
+ * A placeholder starts a sentence where, past any opening quote, bracket or
+ * Spanish opening mark, a line starts, or a sentence's end - ". ", "! ",
+ * "? ", "… ", with any closing quote or bracket - comes right before it; or
+ * where it starts the template, and the template reads as a sentence: it
+ * ends as one does (". ! ? … :"), or holds a sentence's end before more
+ * words. A template that does neither is a piece of another sentence -
+ * "{{kind}} {{name}}", "{{names}} and {{count}} more" - whose values are
+ * cased where that sentence puts them. The full stop of an abbreviation
+ * ends no sentence (NOT_A_SENTENCE_END).
+ */
+
+/*
+ * The words a language shortens before the value they introduce, in lower
+ * case: "pr. time" (per hour), "kl. 12" (at 12 o'clock), "ca. 5", "z. B.",
+ * "bijv.", "máx. 10", "Serienr. 123". Their full stop never ends a
+ * sentence: Danish fixes one resource "pr. hændelse", never with a capital.
+ * Not a unit after a number ("5 min.", "3 Std."), whose full stop may end
+ * one: "Checked every 5 min. 2 more checks are off."
+ */
+const SHORTENED_BEFORE_A_VALUE: ReadonlyArray<string> = [
+  "ad es", // Italian: for example ("es" alone is Spanish "is")
+  "aprox", // Spanish: about
+  "bijv", // Dutch: for example
+  "ca", // Danish: about
+  "col", // Spanish: column
+  "ex", // French, Portuguese: for example ("par ex.", "por ex.")
+  "gem", // Dutch: on average
+  "gns", // Danish: on average
+  "kl", // Danish, Norwegian, Swedish: at (a time)
+  "lín", // Spanish: line
+  "maks", // Danish, Norwegian: at most
+  "max", // German, French, Dutch: at most
+  "máx", // Spanish, Portuguese: at most
+  "moy", // French: on average
+  "n", // Italian: number
+  "nr", // Dutch: number
+  "pr", // Danish: per
+  "prom", // Spanish: on average
+  "serienr", // Danish, Dutch, Norwegian: serial number
+  "seriennr", // German: serial number
+  "z. b", // German: for example ("B." alone may end a sentence: "plan B.")
+  "админ", // Russian: administrative
+  "макс", // Russian: at most
+  "сред", // Russian: on average
+];
+
+// Those words as a pattern.
+const SHORTENED_WORDS: string =
+  SHORTENED_BEFORE_A_VALUE.map(escapeRegExp).join("|");
+
+/*
+ * Right before a full stop that ends no sentence: an abbreviation with a
+ * full stop inside ("e.g.", "z.B.", "f.eks.", "т.е."), or one of the words
+ * above as a word of its own, in either case ("Ca. 5 timer").
+ */
+const NOT_A_SENTENCE_END: string = `(?<!\\p{L}\\.\\p{L}{1,3})(?<!(?:^|\\P{L})(?:${SHORTENED_WORDS}))`;
+
+const SENTENCE_END: string = `(?:${NOT_A_SENTENCE_END}\\.|[!?…])["'»”’)\\]]*`;
+
+// What a sentence may open with before its first word.
+const OPENING_MARKS_AT_END: RegExp = /["'«“„‘‚([¿¡]+$/u;
+
+// A sentence's end and a space, or a line break, right before a placeholder.
+const SENTENCE_END_BEFORE: RegExp = new RegExp(
+  `(?:${SENTENCE_END}\\s|\\n)\\s*$`,
+  "iu",
+);
+
+// A template ending as a sentence does.
+const ENDS_AS_A_SENTENCE: RegExp = new RegExp(
+  `(?:${SENTENCE_END}|:)\\s*$`,
+  "iu",
+);
+
+// A sentence's end before more words, inside a template.
+const SENTENCE_END_INSIDE: RegExp = new RegExp(`${SENTENCE_END}\\s+\\S`, "iu");
+
+const startsASentence: (template: string, at: number) => boolean = (
+  template: string,
+  at: number,
+): boolean => {
+  const before: string = template
+    .slice(0, at)
+    .replace(OPENING_MARKS_AT_END, "");
+
+  if (before.trim() === "") {
+    return (
+      ENDS_AS_A_SENTENCE.test(template) || SENTENCE_END_INSIDE.test(template)
+    );
+  }
+
+  return SENTENCE_END_BEFORE.test(before);
+};
+
+/*
+ * WHICH ENDS OF A SENTENCE ARE ONEUPTIME'S OWN WORDS.
+ *
+ * A sentence can hold another as a value (composedValue): a criteria
+ * filter's summary is a comparison around "the average value of ..."
+ * around a check's name. In Chinese and Japanese a space the outer
+ * sentence puts beside such a value is dropped where both sides are their
+ * words (WHERE A TERM MEETS CHINESE OR JAPANESE WORDS), but only where the
+ * inner sentence's letter on that side is OneUptime's own - its words, or
+ * a term - and never a name someone typed: "过去 5 分钟内的磁盘使用率的平均值
+ * 大于 90%" read "... 的平均值 大于 ..." (#8532), while a typed name keeps the
+ * space the template wrote beside it.
+ *
+ * So each sentence filled in a language that writes no space between its
+ * words is remembered, by its text, with whether its first and its last
+ * piece are OneUptime's own words; a composed value with that text closes
+ * up on those sides. A composed value that is not one sentence (a list of
+ * names, facts set side by side) is never remembered, so its spaces stay.
+ * Kept for the most recent sentences only, as DateLanguage keeps the
+ * English of its texts.
+ */
+interface OwnWordsEdges {
+  // The first letter is OneUptime's own words, or a term's.
+  atStart: boolean;
+  // The last letter is.
+  atEnd: boolean;
+}
+
+export const MAX_REMEMBERED_SENTENCE_EDGES: number = 5000;
+
+const sentenceEdges: OldestKeyMap<string, OwnWordsEdges> = new OldestKeyMap<
+  string,
+  OwnWordsEdges
+>();
+
+const rememberSentenceEdges: (text: string, edges: OwnWordsEdges) => void = (
+  text: string,
+  edges: OwnWordsEdges,
+): void => {
+  if (!text || (!edges.atStart && !edges.atEnd)) {
+    return;
+  }
+
+  // The newest last, so the oldest is the first to go.
+  sentenceEdges.delete(text);
+  sentenceEdges.set(text, edges);
+
+  if (sentenceEdges.size > MAX_REMEMBERED_SENTENCE_EDGES) {
+    const oldest: string | undefined = sentenceEdges.oldestKey();
+
+    if (oldest !== undefined) {
+      sentenceEdges.delete(oldest);
+    }
+  }
+};
+
+// For tests: forget every remembered sentence.
+export const forgetRememberedSentenceEdges: () => void = (): void => {
+  sentenceEdges.clear();
+};
+
+/*
+ * A value as text where it goes into a sentence: as the middle of one takes
+ * it, and as it reads where it starts one (startsASentence); and whether its
+ * first and last letters are OneUptime's own words - a term's, or those of
+ * a sentence it was composed as (closeSpacesBesideTerms).
+ */
+interface SentenceValue {
+  text: string;
+  atSentenceStart: string;
+  closesAtStart: boolean;
+  closesAtEnd: boolean;
+}
+
+/*
+ * `text`, the value as the middle of a sentence in `language` takes it, with
+ * its form where it starts one: an inSentence term takes a capital there
+ * (toLabelTerm); anything else - a name, a number, a term as written, a
+ * composed value - is the same wherever it goes. In a language whose script
+ * has no letter case the term starts a sentence as its translation writes
+ * it, as it reads in the middle of one (toSentenceTerm): Persian words a
+ * plural "persistent volume claimها" and Arabic "cron مخصص", and a capital
+ * there is one the translator did not write (#8252).
+ */
+const toSentenceValue: (
   value: TemplateValue,
+  text: string,
+  language: string,
+) => SentenceValue = (
+  value: TemplateValue,
+  text: string,
+  language: string,
+): SentenceValue => {
+  const isTerm: boolean = isTranslatableTerm(value);
+  const edges: OwnWordsEdges | undefined = isComposedValue(value)
+    ? sentenceEdges.get(text)
+    : undefined;
+
+  return {
+    text,
+    atSentenceStart:
+      isTranslatableTerm(value) &&
+      value.inSentence &&
+      !hasNoLetterCase(language)
+        ? toLabelTerm(text, language)
+        : text,
+    closesAtStart: isTerm || Boolean(edges?.atStart),
+    closesAtEnd: isTerm || Boolean(edges?.atEnd),
+  };
+};
+
+/*
+ * WHERE A TERM MEETS CHINESE OR JAPANESE WORDS.
+ *
+ * Chinese and Japanese write no space between their words. The Dashboard's
+ * zh-CN, zh-TW and ja files put one between their words and Latin text, a
+ * number or a {{placeholder}} (Dashboard/src/Locales/README.md), which reads
+ * right beside a name in Latin letters - "请设置 OneUptime Kubernetes
+ * Agent，只需几分钟。" - and wrong beside a term the language words in its
+ * own script: "请设置 设备或网关上的 OpenTelemetry 导出器，", "此操作会撤销
+ * 数据库 AI 代理 的密钥。" (issue #7864). One key can take a name of either
+ * kind - a host's collector is "OpenTelemetry Collector" or "OneUptime
+ * 收集器" - so no spacing written into the key reads right for both.
+ *
+ * So in a sentence of a language that writes no space between its words, a
+ * space the template puts between a term (translatableTerm) and a Chinese or
+ * Japanese letter is dropped where the term's own letter on that side is
+ * Chinese or Japanese too: "请设置设备或网关上的 OpenTelemetry 导出器，",
+ * "OneUptime 收集器已不再上报数据", "撤销数据库 AI 代理的密钥". A space
+ * beside a Latin letter, a digit or a sign stays ("请设置 OneUptime
+ * 收集器"), and so does one beside any other value - a name someone typed, a
+ * number, a date, a slot - which the space sets apart as the template wrote
+ * it. Two terms side by side meet the same way: "{{action}} {{itemName}}"
+ * reads "更新监控器". No space is ever added: a key that writes none reads
+ * as it is written.
+ */
+
+// The languages that write no space between their words: Chinese, Japanese.
+const LANGUAGES_WITHOUT_WORD_SPACES: ReadonlyArray<string> = ["ja", "zh"];
+
+/*
+ * One letter of Chinese or Japanese - a Han character or a kana - by the
+ * scripts that use it (its script extensions), as ReadingDirection reads a
+ * right-to-left letter: the prolonged sound mark that ends "コレクター"
+ * (U+30FC) is a letter of both kana scripts and of neither alone. Not their
+ * punctuation ("。", "、", "「"): the space beside it is the template's.
+ */
+const CHINESE_OR_JAPANESE_LETTER: RegExp =
+  /^(?=[\p{L}\p{Nl}])[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]$/u;
+
+// Whether `text` starts with a letter of Chinese or Japanese.
+const startsInChineseOrJapanese: (text: string) => boolean = (
+  text: string,
+): boolean => {
+  const first: number | undefined = text.codePointAt(0);
+
+  return (
+    first !== undefined &&
+    CHINESE_OR_JAPANESE_LETTER.test(String.fromCodePoint(first))
+  );
+};
+
+// Whether `text` ends with a letter of Chinese or Japanese.
+const endsInChineseOrJapanese: (text: string) => boolean = (
+  text: string,
+): boolean => {
+  // Its last character, whole where it is a surrogate pair ("𠀀").
+  const last: string = Array.from(text.slice(-2)).pop() || "";
+
+  return CHINESE_OR_JAPANESE_LETTER.test(last);
+};
+
+// How many spaces `text` starts with, and how many it ends with.
+const countLeadingSpaces: (text: string) => number = (text: string): number => {
+  let count: number = 0;
+
+  while (text[count] === " ") {
+    count++;
+  }
+
+  return count;
+};
+
+const countTrailingSpaces: (text: string) => number = (
+  text: string,
+): number => {
+  let count: number = 0;
+
+  while (count < text.length && text[text.length - 1 - count] === " ") {
+    count++;
+  }
+
+  return count;
+};
+
+// A piece of a filled template: its own words, or a value where it goes.
+interface FilledPiece {
+  text: string;
+  isValue: boolean;
+  /*
+   * A value whose first or last letter is OneUptime's own words - a term,
+   * or a sentence it was composed as (SentenceValue's closesAtStart and
+   * closesAtEnd); its own words always are.
+   */
+  closesAtStart: boolean;
+  closesAtEnd: boolean;
+}
+
+/*
+ * The pieces of a filled template (fillPieces), in `language`: in one that
+ * writes no space between its words, each space its words put between a
+ * term and a letter of Chinese or Japanese is dropped where the term's own
+ * letter on that side is one too (WHERE A TERM MEETS CHINESE OR JAPANESE
+ * WORDS), and so is one beside a sentence composed of OneUptime's own
+ * words on that side (WHICH ENDS OF A SENTENCE ARE ONEUPTIME'S OWN WORDS).
+ * The words beside any other value keep their spaces.
+ */
+const closeSpacesBesideTerms: (
+  pieces: Array<FilledPiece>,
+  language: string,
+) => Array<FilledPiece> = (
+  pieces: Array<FilledPiece>,
+  language: string,
+): Array<FilledPiece> => {
+  if (!LANGUAGES_WITHOUT_WORD_SPACES.includes(getBaseLanguage(language))) {
+    return pieces;
+  }
+
+  return pieces.map((piece: FilledPiece, index: number): FilledPiece => {
+    if (piece.isValue || !piece.text) {
+      return piece;
+    }
+
+    // The values either side of these words: pieces take turns.
+    const before: FilledPiece | undefined = pieces[index - 1];
+    const after: FilledPiece | undefined = pieces[index + 1];
+    const leading: number = countLeadingSpaces(piece.text);
+
+    // Spaces and nothing else, between two values: two terms meet.
+    if (leading === piece.text.length) {
+      const termsMeet: boolean = Boolean(
+        before?.closesAtEnd &&
+          after?.closesAtStart &&
+          endsInChineseOrJapanese(before.text) &&
+          startsInChineseOrJapanese(after.text),
+      );
+
+      return termsMeet ? { ...piece, text: "" } : piece;
+    }
+
+    let text: string = piece.text;
+
+    if (
+      leading > 0 &&
+      before?.closesAtEnd &&
+      endsInChineseOrJapanese(before.text) &&
+      startsInChineseOrJapanese(text.slice(leading))
+    ) {
+      text = text.slice(leading);
+    }
+
+    const trailing: number = countTrailingSpaces(text);
+    const words: string = text.slice(0, text.length - trailing);
+
+    if (
+      trailing > 0 &&
+      after?.closesAtStart &&
+      startsInChineseOrJapanese(after.text) &&
+      endsInChineseOrJapanese(words)
+    ) {
+      text = words;
+    }
+
+    return text === piece.text ? piece : { ...piece, text };
+  });
+};
+
+/*
+ * `template` filled with `values`, in pieces: its words and its values by
+ * turns, words first and last (empty where a value starts or ends it). Each
+ * value goes in the form its place takes (startsASentence), literally; a
+ * placeholder with no value is left among the words as it is. Beside a
+ * term, the words keep only the spaces `language` writes
+ * (closeSpacesBesideTerms).
+ */
+const fillPieces: (
+  template: string,
+  values: Record<string, SentenceValue>,
+  language: string,
+) => Array<FilledPiece> = (
+  template: string,
+  values: Record<string, SentenceValue>,
+  language: string,
+): Array<FilledPiece> => {
+  const pieces: Array<FilledPiece> = [];
+  let words: string = "";
+  let at: number = 0;
+
+  for (const match of template.matchAll(PLACEHOLDER)) {
+    const start: number = match.index ?? 0;
+    const name: string = match[1] || "";
+
+    words += template.slice(at, start);
+    at = start + match[0].length;
+
+    if (!Object.prototype.hasOwnProperty.call(values, name)) {
+      words += match[0];
+      continue;
+    }
+
+    const value: SentenceValue = values[name] as SentenceValue;
+
+    pieces.push({
+      text: words,
+      isValue: false,
+      closesAtStart: false,
+      closesAtEnd: false,
+    });
+    pieces.push({
+      text: startsASentence(template, start)
+        ? value.atSentenceStart
+        : value.text,
+      isValue: true,
+      closesAtStart: value.closesAtStart,
+      closesAtEnd: value.closesAtEnd,
+    });
+    words = "";
+  }
+
+  pieces.push({
+    text: words + template.slice(at),
+    isValue: false,
+    closesAtStart: false,
+    closesAtEnd: false,
+  });
+
+  return closeSpacesBesideTerms(pieces, language);
+};
+
+/*
+ * Whether the filled sentence's first and last letters are OneUptime's own
+ * words: its own, or a value's that are (closesAtStart, closesAtEnd).
+ */
+const getOwnWordsEdges: (pieces: Array<FilledPiece>) => OwnWordsEdges = (
+  pieces: Array<FilledPiece>,
+): OwnWordsEdges => {
+  const drawn: Array<FilledPiece> = pieces.filter(
+    (piece: FilledPiece): boolean => {
+      return piece.text.length > 0;
+    },
+  );
+  const first: FilledPiece | undefined = drawn[0];
+  const last: FilledPiece | undefined = drawn[drawn.length - 1];
+
+  return {
+    atStart: Boolean(first && (!first.isValue || first.closesAtStart)),
+    atEnd: Boolean(last && (!last.isValue || last.closesAtEnd)),
+  };
+};
+
+/*
+ * The filled sentence's text, remembered with its ends in a language that
+ * writes no space between its words, so a sentence it goes into as a
+ * composed value closes up beside them.
+ */
+const joinPieces: (pieces: Array<FilledPiece>, language: string) => string = (
+  pieces: Array<FilledPiece>,
+  language: string,
+): string => {
+  const text: string = pieces
+    .map((piece: FilledPiece): string => {
+      return piece.text;
+    })
+    .join("");
+
+  if (LANGUAGES_WITHOUT_WORD_SPACES.includes(getBaseLanguage(language))) {
+    rememberSentenceEdges(text, getOwnWordsEdges(pieces));
+  }
+
+  return text;
+};
+
+/*
+ * `template` with each {{placeholder}} filled from `values`, in the form its
+ * place takes (startsASentence), as a sentence in `language` holds it
+ * (closeSpacesBesideTerms). A placeholder with no value is left as it is,
+ * and each value goes in literally.
+ */
+const fillSentenceValues: (
+  template: string,
+  values: Record<string, SentenceValue>,
+  language: string,
+) => string = (
+  template: string,
+  values: Record<string, SentenceValue>,
+  language: string,
+): string => {
+  return joinPieces(fillPieces(template, values, language), language);
+};
+
+/*
+ * A value as the English sentence shows it: a composed one composed in
+ * English, on a page as a page's English is (drawsOnPage, #8770).
+ */
+const englishValue: (value: TemplateValue, onPage?: boolean) => string = (
+  value: TemplateValue,
+  onPage: boolean = false,
 ): string => {
   if (isTranslatableTerm(value)) {
+    // A key that names its meaning goes in as its word (MeaningKeys).
+    const term: string = withMeaningKeyAsItsWord(value.translatableTerm);
+
     return value.inSentence
-      ? toSentenceTerm(value.translatableTerm, DEFAULT_LANGUAGE)
-      : value.translatableTerm.trim();
+      ? toSentenceTerm(term, DEFAULT_LANGUAGE)
+      : term.trim();
   }
 
   if (isComposedValue(value)) {
-    return value.compose(getEnglishTranslator());
+    return value.compose(
+      onPage ? getEnglishPageTranslator() : getEnglishTranslator(),
+    );
   }
 
   return String(value);
@@ -429,72 +1156,137 @@ const englishDateValues: (values: TemplateValues) => TemplateValues = (
  * Every value as the English sentence shows it, as text: a date in the
  * reader's language goes back to its English (englishDateValues).
  */
-const englishTextValues: (values: TemplateValues) => Record<string, string> = (
+const englishTextValues: (
   values: TemplateValues,
-): Record<string, string> => {
+  onPage?: boolean,
+) => Record<string, SentenceValue> = (
+  values: TemplateValues,
+  onPage: boolean = false,
+): Record<string, SentenceValue> => {
   const dated: TemplateValues = englishDateValues(values);
-  const result: Record<string, string> = {};
+  const result: Record<string, SentenceValue> = {};
 
   for (const key of Object.keys(dated)) {
-    result[key] = englishValue(dated[key] as TemplateValue);
+    const value: TemplateValue = dated[key] as TemplateValue;
+
+    result[key] = toSentenceValue(
+      value,
+      englishValue(value, onPage),
+      DEFAULT_LANGUAGE,
+    );
   }
 
   return result;
 };
 
 /*
- * The values as a sentence that reads `direction` holds them: each set
- * apart in a Unicode isolate where it could move the words around it
- * (ReadingDirection's setApartInSentence) - in a Persian sentence a name in
- * Latin letters, an address, a time or a count; in an English one a
- * Persian name. A slot's marker (TranslatedSentence, translateTemplateAround)
- * is set apart in a sentence read right to left when asked to
- * (SentenceOptions' setsSlotsApart), so what is drawn there as an element is
- * too; otherwise it is left as it is.
+ * `template` filled with `values` as a sentence that reads `direction`
+ * holds them: each set apart in a Unicode isolate where it could move the
+ * words around it (ReadingDirection's setApartInSentence) - in a Persian
+ * sentence a name in Latin letters, an address, a time or a count; in an
+ * English one a Persian name.
+ *
+ * A number the sentence writes against a sign the bidi algorithm reads
+ * with it - "{{online}}/{{count}}", "{{hours}}:{{minutes}}", Persian's
+ * "#{{number}}" behind its right-to-left mark - is left as it is: set
+ * apart, it was cut off from its sign, and "3/5" was drawn "5/3"
+ * (ReadingDirection's isNumberJoinedToASign, read on the sentence with
+ * every value as it is).
+ *
+ * A slot's marker (TranslatedSentence, translateTemplateAround) is set
+ * apart in a sentence read right to left when asked to (SentenceOptions'
+ * setsSlotsApart), so what is drawn there as an element is too; otherwise
+ * it is left as it is. As in fillSentenceValues, each value goes in the
+ * form its place takes (startsASentence), with the spaces beside a term
+ * that `language` writes (closeSpacesBesideTerms), a placeholder with no
+ * value is left as it is, and each value goes in literally.
  */
-const setApartValues: (
-  values: Record<string, string>,
+const fillSettingValuesApart: (
+  template: string,
+  values: Record<string, SentenceValue>,
   direction: ReadingDirection,
   setsSlotsApart: boolean,
-) => Record<string, string> = (
-  values: Record<string, string>,
+  language: string,
+) => string = (
+  template: string,
+  values: Record<string, SentenceValue>,
   direction: ReadingDirection,
   setsSlotsApart: boolean,
-): Record<string, string> => {
-  const result: Record<string, string> = {};
+  language: string,
+): string => {
+  const pieces: Array<FilledPiece> = fillPieces(template, values, language);
+  // The sentence with every value as it is: what a number's signs are read in.
+  let filled: string = "";
+  // Where each piece starts in it.
+  const starts: Array<number> = [];
 
-  for (const key of Object.keys(values)) {
-    const value: string = values[key] as string;
-
-    if (isSlotMarker(value)) {
-      result[key] =
-        setsSlotsApart && direction === RIGHT_TO_LEFT
-          ? `${FIRST_STRONG_ISOLATE}${value}${POP_DIRECTIONAL_ISOLATE}`
-          : value;
-      continue;
-    }
-
-    result[key] = setApartInSentence(value, direction);
+  for (const piece of pieces) {
+    starts.push(filled.length);
+    filled += piece.text;
   }
 
-  return result;
+  return pieces
+    .map((piece: FilledPiece, index: number): string => {
+      if (!piece.isValue) {
+        return piece.text;
+      }
+
+      if (isSlotMarker(piece.text)) {
+        return setsSlotsApart && direction === RIGHT_TO_LEFT
+          ? `${FIRST_STRONG_ISOLATE}${piece.text}${POP_DIRECTIONAL_ISOLATE}`
+          : piece.text;
+      }
+
+      const start: number = starts[index] as number;
+      const end: number = start + piece.text.length;
+
+      if (
+        direction === RIGHT_TO_LEFT &&
+        isNumberJoinedToASign(
+          piece.text,
+          filled.slice(Math.max(0, start - 2), start),
+          filled.slice(end, end + 2),
+        )
+      ) {
+        return piece.text;
+      }
+
+      return setApartInSentence(piece.text, direction);
+    })
+    .join("");
 };
 
 /*
- * Fills {{key}} placeholders from values. A placeholder with no value is left
- * as it is, which a test notices and a reader at least recognises as a slot.
- * Each value goes in literally: braces or "$t(" inside a name are never
- * looked up again.
+ * Fills {{key}} placeholders from values, as an English sentence takes them:
+ * a word cased for the middle of a sentence takes a capital where it starts
+ * one (startsASentence). A placeholder with no value is left as it is, which
+ * a test notices and a reader at least recognises as a slot. Each value goes
+ * in literally: braces or "$t(" inside a name are never looked up again.
  */
 export const fillTemplate: (
   template: string,
   values?: TemplateValues,
-) => string = (template: string, values: TemplateValues = {}): string => {
-  return template.replace(PLACEHOLDER, (match: string, key: string) => {
-    return Object.prototype.hasOwnProperty.call(values, key)
-      ? englishValue(values[key] as TemplateValue)
-      : match;
-  });
+  onPage?: boolean,
+) => string = (
+  template: string,
+  values: TemplateValues = {},
+  onPage: boolean = false,
+): string => {
+  return template.replace(
+    PLACEHOLDER,
+    (match: string, key: string, at: number): string => {
+      if (!Object.prototype.hasOwnProperty.call(values, key)) {
+        return match;
+      }
+
+      const value: TemplateValue = values[key] as TemplateValue;
+      const text: string = englishValue(value, onPage);
+
+      return startsASentence(template, at)
+        ? toSentenceValue(value, text, DEFAULT_LANGUAGE).atSentenceStart
+        : text;
+    },
+  );
 };
 
 /*
@@ -531,14 +1323,134 @@ export interface Translator {
   formatNumber: (value: number) => string;
 }
 
+/*
+ * WHAT STANDS BETWEEN TWO FACTS ON ONE LINE.
+ *
+ * A middle dot with a space either side: "12 incidents · 3 alerts", "Uptime
+ * · 24 hours". Persian writes its zero as a dot ("۰"), about the size of a
+ * middle dot and at its height, so beside Persian digits the separator read
+ * as a digit: "۱۲ حادثه · ۳ هشدار" looked like "۳ ۰", and "زمان کارکرد ·
+ * ۲۴ ساعت" like "۰۲۴". A language whose zero is a dot takes a bullet there,
+ * " • ", larger than any digit and read as the separator it is.
+ */
+export const INLINE_SEPARATOR: string = " \u{00B7} ";
+
+export const DOT_ZERO_INLINE_SEPARATOR: string = " \u{2022} ";
+
+// The zeros written as a dot: Persian's ("۰") and Arabic-Indic's ("٠").
+const DOT_ZEROS: ReadonlyArray<string> = ["\u{06F0}", "\u{0660}"];
+
+const dotZeroCache: Map<string, boolean> = new Map<string, boolean>();
+
+/*
+ * Whether `language` writes its zero as a dot, as Persian does ("۰"). Arabic
+ * writes Latin digits in OneUptime (DateLanguage's LATIN_DIGIT_LANGUAGES), so
+ * its zero is a "0" and its line takes the middle dot.
+ */
+export const writesZeroAsADot: (language: string | undefined) => boolean = (
+  language: string | undefined,
+): boolean => {
+  const code: string = language || DEFAULT_LANGUAGE;
+  const cached: boolean | undefined = dotZeroCache.get(code);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let isDot: boolean = false;
+
+  try {
+    isDot = DOT_ZEROS.includes((0).toLocaleString(getNumberLocale(code)));
+  } catch {
+    isDot = false;
+  }
+
+  dotZeroCache.set(code, isDot);
+
+  return isDot;
+};
+
+// What a line in `language` puts between two facts: " · ", or " • " in Persian.
+export const getInlineSeparator: (language: string | undefined) => string = (
+  language: string | undefined,
+): string => {
+  return writesZeroAsADot(language)
+    ? DOT_ZERO_INLINE_SEPARATOR
+    : INLINE_SEPARATOR;
+};
+
+/*
+ * OneUptime's own words as `language` punctuates a line: each " · " the
+ * words hold is a bullet in a language whose zero is a dot. Never a value's:
+ * a monitor named "API · EU" is named as written.
+ */
+const punctuateInLanguage: (words: string, language: string) => string = (
+  words: string,
+  language: string,
+): string => {
+  if (!writesZeroAsADot(language) || !words.includes(INLINE_SEPARATOR)) {
+    return words;
+  }
+
+  return words.split(INLINE_SEPARATOR).join(DOT_ZERO_INLINE_SEPARATOR);
+};
+
+/*
+ * How a translator is used. drawsOnPage: what it words is a page's line,
+ * so English's own sentence holds a duration's figure to its word too
+ * ("Every 5\u00A0minutes", #8770), as a wording in any other language
+ * always does. Without it - English OneUptime writes into a record, a root
+ * cause, a status message the Dashboard reads back by its English - English
+ * holds a unit's symbol only, and what is stored still matches.
+ */
+export interface TranslatorOptions {
+  drawsOnPage?: boolean | undefined;
+}
+
 export const createTranslator: (
   lookup: TextLookup | undefined,
   language?: string | undefined,
+  options?: TranslatorOptions,
 ) => Translator = (
   lookup: TextLookup | undefined,
   language?: string | undefined,
+  options?: TranslatorOptions,
 ): Translator => {
   const activeLanguage: string = language || DEFAULT_LANGUAGE;
+  const holdsEnglishDurations: boolean = Boolean(options?.drawsOnPage);
+
+  // OneUptime's words, punctuated as the reader's language punctuates a line.
+  const punctuate: (words: string) => string = (words: string): string => {
+    return punctuateInLanguage(words, activeLanguage);
+  };
+
+  /*
+   * The reader's language's own wording of `english`, as it sets a line:
+   * punctuated, each number kept with its unit, and French's marks kept
+   * with their words (Types/NoBreakSpaces). Never a value's: it is set
+   * before the values go in.
+   */
+  const setWording: (wording: string, english: string) => string = (
+    wording: string,
+    english: string,
+  ): string => {
+    return withNoBreakSpaces(punctuate(wording), english, activeLanguage);
+  };
+
+  /*
+   * An English sentence as it sets a line: punctuated, and each number it
+   * writes beside a unit kept with it - "Every 5\u00A0min", "411\u00A0ms"
+   * (#8302), and beside a duration's word on a page ("Every 5\u00A0minutes",
+   * drawsOnPage, #8770). Only a template, OneUptime's own English, is set:
+   * an English text with no wording anywhere (translateText) may be a
+   * value, and goes out as written - on a page with its durations held
+   * (#8811), nothing else.
+   */
+  const setEnglish: (english: string) => string = (english: string): string => {
+    return withNumbersKeptWithUnits(punctuate(english), english, {
+      durationWords: holdsEnglishDurations,
+    });
+  };
 
   // The stored wording for `key`, or undefined when nothing has one.
   const find: (key: string) => string | undefined = (
@@ -551,12 +1463,30 @@ export const createTranslator: (
     try {
       const result: string | undefined = lookup(key);
 
-      return typeof result === "string" && result.length > 0 && result !== key
-        ? result
-        : undefined;
+      /*
+       * Neither the key itself nor the word a key that names its meaning
+       * reads as (MeaningKeys) is a wording of its own: a lookup that
+       * already went back to the word (the front ends' translateString)
+       * leaves the key as untranslated as one that did not.
+       */
+      if (
+        typeof result === "string" &&
+        result.length > 0 &&
+        result !== key &&
+        result !== getWordOfMeaningKey(key)
+      ) {
+        return result;
+      }
     } catch {
       return undefined;
     }
+
+    /*
+     * Words built in code from a name ("Find One Incident"), which no
+     * locale has a key for: the sentence they were built from, worded by
+     * the language, with the names as its terms (ComposedWords, #8642).
+     */
+    return composedWording(key);
   };
 
   const translateText: (text: string | undefined) => string | undefined = (
@@ -566,7 +1496,23 @@ export const createTranslator: (
       return text;
     }
 
-    return find(text) ?? text;
+    const stored: string | undefined = find(text);
+
+    if (stored !== undefined) {
+      return setWording(stored, text);
+    }
+
+    /*
+     * A text with no wording of its own may be a value: as it is. A key
+     * that names its meaning reads as its word (MeaningKeys). On a page -
+     * an English key drawn as written, OneUptime's English where the
+     * reader's language has not worded it yet - each number is held to the
+     * duration's word after it, as a wording holds it ("usually within 15
+     * minutes", #8811); a value a page draws is drawn, not stored.
+     */
+    const asWritten: string = withMeaningKeyAsItsWord(text);
+
+    return holdsEnglishDurations ? withDurationWordsHeld(asWritten) : asWritten;
   };
 
   const hasTranslation: (text: string) => boolean = (text: string): boolean => {
@@ -581,7 +1527,11 @@ export const createTranslator: (
       return "";
     }
 
-    const translated: string = find(text) ?? text;
+    const stored: string | undefined = find(text);
+    const translated: string =
+      stored === undefined
+        ? withMeaningKeyAsItsWord(text)
+        : withNoBreakSpaces(stored, text, activeLanguage);
 
     if (!options?.inSentence) {
       return translated.trim();
@@ -589,30 +1539,37 @@ export const createTranslator: (
 
     /*
      * Cased the reader's way, translated or not: a German noun spelled as in
-     * English ("Labels", "Monitor") keeps its capital in a German sentence.
-     * An English sentence never comes here - it is filled by fillTemplate.
+     * English ("Labels", "Monitor") keeps its capital in a German sentence,
+     * and so does Japanese's "Kubernetes Pod", which its file writes as
+     * English does. An English sentence never comes here - it is filled by
+     * fillTemplate.
      */
     return toSentenceTerm(translated, activeLanguage);
   };
 
   // Every value as the translated sentence shows it.
-  const translatedValues: (values: TemplateValues) => Record<string, string> = (
+  const translatedValues: (
     values: TemplateValues,
-  ): Record<string, string> => {
-    const result: Record<string, string> = {};
+  ) => Record<string, SentenceValue> = (
+    values: TemplateValues,
+  ): Record<string, SentenceValue> => {
+    const result: Record<string, SentenceValue> = {};
 
     for (const key of Object.keys(values)) {
       const value: TemplateValue = values[key] as TemplateValue;
+      let text: string;
 
       if (isTranslatableTerm(value)) {
-        result[key] = translateTerm(value.translatableTerm, {
+        text = translateTerm(value.translatableTerm, {
           inSentence: value.inSentence,
         });
       } else if (isComposedValue(value)) {
-        result[key] = value.compose(translator);
+        text = value.compose(translator);
       } else {
-        result[key] = String(value);
+        text = String(value);
       }
+
+      result[key] = toSentenceValue(value, text, activeLanguage);
     }
 
     return result;
@@ -626,11 +1583,13 @@ export const createTranslator: (
    * English one; then its terms are translated too. Otherwise the English
    * sentence is filled with the English terms - except for a template with no
    * words of its own ("{{action}} {{itemName}}"), which belongs to no
-   * language and always takes the reader's words.
+   * language and always takes the reader's words. A word cased for the
+   * middle of a sentence takes a capital where the sentence starts with it
+   * (startsASentence).
    *
    * Asked to (SentenceOptions), each value is set apart from the sentence
-   * where it could move the words around it (setApartValues), by the way the
-   * sentence reads: the reader's language's, or English's.
+   * where it could move the words around it (fillSettingValuesApart), by the
+   * way the sentence reads: the reader's language's, or English's.
    */
   const fill: (
     stored: string | undefined,
@@ -647,41 +1606,88 @@ export const createTranslator: (
     const setsSlotsApart: boolean = Boolean(options?.setsSlotsApart);
 
     if (stored === undefined || stored === english) {
+      /*
+       * An English sentence on a Persian page holds Persian digits too (its
+       * counts are written the reader's way): its separators are punctuated
+       * the reader's way, and its numbers kept with their units, its values
+       * never.
+       */
       if (hasWords(english)) {
         return setsValuesApart
-          ? fillTemplate(
-              english,
-              setApartValues(
-                englishTextValues(values),
-                LEFT_TO_RIGHT,
-                setsSlotsApart,
-              ),
+          ? fillSettingValuesApart(
+              setEnglish(english),
+              englishTextValues(values, holdsEnglishDurations),
+              LEFT_TO_RIGHT,
+              setsSlotsApart,
+              DEFAULT_LANGUAGE,
             )
-          : fillTemplate(english, englishDateValues(values));
+          : fillTemplate(
+              setEnglish(english),
+              englishDateValues(values),
+              holdsEnglishDurations,
+            );
       }
 
-      return fillTemplate(
-        english,
-        setsValuesApart
-          ? setApartValues(
-              translatedValues(values),
-              readerDirection,
-              setsSlotsApart,
-            )
-          : translatedValues(values),
-      );
-    }
-
-    return fillTemplate(
-      stored,
-      setsValuesApart
-        ? setApartValues(
+      // No words of its own: the reader's words, as their sentence holds them.
+      return setsValuesApart
+        ? fillSettingValuesApart(
+            punctuate(english),
             translatedValues(values),
             readerDirection,
             setsSlotsApart,
+            activeLanguage,
           )
-        : translatedValues(values),
-    );
+        : fillSentenceValues(
+            punctuate(english),
+            translatedValues(values),
+            activeLanguage,
+          );
+    }
+
+    return setsValuesApart
+      ? fillSettingValuesApart(
+          setWording(stored, english),
+          translatedValues(values),
+          readerDirection,
+          setsSlotsApart,
+          activeLanguage,
+        )
+      : fillSentenceValues(
+          setWording(stored, english),
+          translatedValues(values),
+          activeLanguage,
+        );
+  };
+
+  /*
+   * The language's wording of words composeWords built ("Find One
+   * Incident"), or nothing while it has not worded the sentence they were
+   * built from, so they stay English, word for word.
+   */
+  const composedWording: (key: string) => string | undefined = (
+    key: string,
+  ): string | undefined => {
+    const composed: ComposedWords | undefined = composedWordsOf(key);
+
+    if (!composed) {
+      return undefined;
+    }
+
+    const wording: string | undefined = find(composed.template);
+
+    if (wording === undefined) {
+      return undefined;
+    }
+
+    const values: TemplateValues = {};
+
+    for (const name of Object.keys(composed.terms)) {
+      values[name] = translatableTerm(composed.terms[name] as string, {
+        inSentence: composed.inSentence,
+      });
+    }
+
+    return fill(wording, composed.template, values);
   };
 
   const translateTemplate: (
@@ -698,7 +1704,8 @@ export const createTranslator: (
 
   const formatNumber: (value: number) => string = (value: number): string => {
     try {
-      return value.toLocaleString(activeLanguage);
+      // In the digits the language writes: Latin ones in Arabic too.
+      return value.toLocaleString(getNumberLocale(activeLanguage));
     } catch {
       return value.toLocaleString();
     }
@@ -707,23 +1714,82 @@ export const createTranslator: (
   /*
    * The form for `count` the way i18next resolves it: the language's own
    * category ("few" for 3 in Russian) under the key plus "_few", else the key
-   * itself, which holds the language's general (other) form.
+   * itself, which holds the language's general (other) form - with the
+   * category of the key it came from ("other" for the key itself).
+   *
+   * A language's "one" form is said for every count its language calls one
+   * - 21 and 31 in Russian, 0 in French. A one form that says exactly one
+   * (oneFormSaysOnlyOne: "Fired once" beside "Fired {{count}} times") is
+   * said for one only: any other count of that category reads the general
+   * form instead, which names the count ("Срабатываний: 21", not
+   * "Сработало один раз").
    */
-  const findPlural: (key: string, count: number) => string | undefined = (
+  const findPlural: (
     key: string,
     count: number,
-  ): string | undefined => {
+    oneFormSaysOnlyOne?: boolean,
+  ) => StoredPluralForm | undefined = (
+    key: string,
+    count: number,
+    oneFormSaysOnlyOne: boolean = false,
+  ): StoredPluralForm | undefined => {
     const category: string = getPluralCategory(activeLanguage, count);
+    const saysOnlyOne: boolean =
+      category === "one" && oneFormSaysOnlyOne && count !== 1;
 
-    if (category !== "other") {
+    if (category !== "other" && !saysOnlyOne) {
       const form: string | undefined = find(`${key}_${category}`);
 
       if (form !== undefined) {
-        return form;
+        return { text: form, category };
       }
     }
 
-    return find(key);
+    const general: string | undefined = find(key);
+
+    return general === undefined
+      ? undefined
+      : { text: general, category: "other" };
+  };
+
+  /*
+   * Whether a plural form a locale holds is English left in it - a
+   * placeholder, not a translation. A form is read against the English text
+   * of its own key, never the other form's: a language's plural can read
+   * like English's singular - Italian's "{{count}} host" for 3 hosts, the
+   * "{{count}} VM" of French, Spanish, Hindi and Persian for 3 VMs.
+   *
+   * - A "_one" form is English left in the locale when it reads as
+   *   English's one form, en.json's text for that key: Russian puts 21 in
+   *   its "one" form, French puts 0 there, and neither may borrow the
+   *   English "1 row" for it. Unless the language's general form reads the
+   *   same: the language then words the sentence alike for every count, and
+   *   the form is its own - French's "0 VM". A general form left English is
+   *   never that witness: the lookup gives nothing for a key that maps to
+   *   itself. Or unless the locale marks the form as its own
+   *   (SAME_AS_ENGLISH_MARK): French says "0 signal" beside its "3 signaux".
+   * - Every other form - the general one, and a "_few", "_many", "_two" or
+   *   "_zero" one, which en.json has none of - is English left in the
+   *   locale when it reads as English's other form, what English writes for
+   *   every count but one. English's one form there is the language's own,
+   *   as in its general form.
+   */
+  const isEnglishPlaceholder: (
+    form: StoredPluralForm,
+    template: PluralTemplate,
+  ) => boolean = (
+    form: StoredPluralForm,
+    template: PluralTemplate,
+  ): boolean => {
+    if (form.category !== "one") {
+      return form.text === template.other;
+    }
+
+    return (
+      form.text === template.one &&
+      find(template.other) !== form.text &&
+      find(`${template.other}_one${SAME_AS_ENGLISH_MARK}`) !== form.text
+    );
   };
 
   const translatePlural: (
@@ -739,16 +1805,21 @@ export const createTranslator: (
   ): string => {
     // English has two forms: exactly one, and everything else.
     const english: string = count === 1 ? template.one : template.other;
-    const stored: string | undefined = findPlural(template.other, count);
+    const stored: StoredPluralForm | undefined = findPlural(
+      template.other,
+      count,
+      isOneFormOnlyForOne(template),
+    );
 
     /*
-     * An English form left in a locale is a placeholder, not a translation:
-     * the sentence is English, in English's form for the count. Russian puts
-     * 21 in its "one" form, French puts 0 there - neither may borrow the
-     * English "1 row" for it.
+     * An English form left in a locale is a placeholder, not a translation
+     * (isEnglishPlaceholder): the sentence is English, in English's form for
+     * the count.
      */
     const translated: string | undefined =
-      stored === template.one || stored === template.other ? undefined : stored;
+      stored === undefined || isEnglishPlaceholder(stored, template)
+        ? undefined
+        : stored.text;
 
     // {{count}} is written the reader's way unless the caller passes its own.
     return fill(
@@ -790,8 +1861,22 @@ const getEnglishTranslator: () => Translator = (): Translator => {
   return englishTranslator;
 };
 
+// The same, for an English sentence a page draws (drawsOnPage, #8770).
+let englishPageTranslator: Translator | null = null;
+
+const getEnglishPageTranslator: () => Translator = (): Translator => {
+  if (!englishPageTranslator) {
+    englishPageTranslator = createTranslator(undefined, DEFAULT_LANGUAGE, {
+      drawsOnPage: true,
+    });
+  }
+
+  return englishPageTranslator;
+};
+
 // How a language separates a list's items, where it is not a comma.
 const LIST_SEPARATORS: Record<string, string> = {
+  ar: "، ",
   fa: "، ",
   ja: "、",
   zh: "、",
@@ -799,7 +1884,7 @@ const LIST_SEPARATORS: Record<string, string> = {
 
 /*
  * What a language puts between two items of a list with no "and" or "or":
- * ", " in most, "، " in Persian, "、" in Japanese and Chinese. For a list
+ * ", " in most, "، " in Persian and Arabic, "、" in Japanese and Chinese. For a list
  * drawn item by item (IsolatedTextList), which formatList cannot join.
  */
 export const getListSeparator: (language: string | undefined) => string = (
@@ -820,6 +1905,20 @@ export const formatList: (
   translator: Translator,
 ): string => {
   return names.join(getListSeparator(translator.language));
+};
+
+/*
+ * Facts on one line, each set off from the next as the reader's language
+ * does (getInlineSeparator): "12 incidents · 3 alerts", "۱۲ حادثه • ۳ هشدار".
+ */
+export const formatInline: (
+  parts: ReadonlyArray<string>,
+  translator: Translator,
+) => string = (
+  parts: ReadonlyArray<string>,
+  translator: Translator,
+): string => {
+  return parts.join(getInlineSeparator(translator.language));
 };
 
 /*
@@ -999,9 +2098,12 @@ export const getSentencePartsAndLanguage: (
 
   return {
     parts: split(
-      fillTemplate(
+      fillSettingValuesApart(
         englishTemplate,
-        setApartValues(englishTextValues(englishValues), LEFT_TO_RIGHT, false),
+        englishTextValues(englishValues),
+        LEFT_TO_RIGHT,
+        false,
+        DEFAULT_LANGUAGE,
       ),
     ) || [
       {

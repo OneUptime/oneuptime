@@ -1,11 +1,15 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
 import Card from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import Route from "Common/Types/API/Route";
@@ -50,7 +54,7 @@ import {
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
 import { HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/HostMetricDescriptions";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -85,18 +89,60 @@ import {
   detectSystemdStateTransitions,
   systemdPlotRankLabel,
   systemdStatePlotRank,
-  unitTypeLabel,
+  unitTypeOf,
 } from "../Utils/SystemdUnits";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   TemplateValues,
-  translatableTerm,
   Translator,
+  translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import SystemdUnitKind from "../../../Components/Host/SystemdUnitKind";
+import SystemdUnitFailedPill from "../../../Components/Host/SystemdUnitFailedPill";
+import { RESOURCE_ATTENTION_VIEW_LINK_CLASS_NAME } from "../../../Components/ResourcePart/ResourceAttentionDialog";
+import {
+  getResourceAttentionSinceText,
+  getResourceAttentionText,
+} from "../../../Components/ResourcePart/ResourceAttentionRow";
+import {
+  SYSTEMD_UNIT_JOURNAL_WINDOW_DAYS,
+  SYSTEMD_UNIT_RECENT_LINES_SHOWN,
+  SystemdUnitFailure,
+  SystemdUnitJournalLine,
+  getSystemdFailureReason,
+  getSystemdUnitFailureSince,
+  getSystemdUnitLogsRoute,
+  readSystemdUnitFailure,
+} from "../Utils/SystemdUnitFailure";
+import {
+  SystemdUnitJournalWindow,
+  getSystemdUnitJournalWindow,
+  readSystemdUnitJournal,
+} from "../Utils/SystemdUnitJournal";
+import HostServiceMonitorsCard from "../../../Components/Host/HostServiceMonitorsCard";
+import { HostServiceKind } from "../../../Utils/HostServiceMonitorPrefill";
+
+const RECENT_LOGS_TITLE: string = translationKey("Recent logs");
+const RECENT_LOGS_DESCRIPTION: string = translationKey(
+  "What this unit and systemd wrote about it in the last {{days}} days, newest first.",
+);
+const RECENT_LOGS_EMPTY: string = translationKey(
+  "Nothing from this unit in the last {{days}} days. OneUptime's default collector config sends each journal line with its unit.",
+);
+const OPEN_IN_LOGS: string = translationKey("Open in Logs");
+const RECENT_LOGS_READ_FAILED: string = translationKey(
+  "Couldn't read this unit's journal.",
+);
 
 interface UnitIdentity {
   latestSampleAt: Date | null;
   currentState: string | null;
+  /*
+   * Read for a range that ends now - every range but a custom one or a
+   * zoom, which end when they were drawn - so currentState is the unit's.
+   */
+  isAsOfNow: boolean;
 }
 
 /*
@@ -141,8 +187,11 @@ interface StatTileProps {
   title: string;
   icon: IconProp;
   iconColor: keyof typeof colorClasses;
-  value: string | ReactElement;
+  // No reading is no value: the tile draws the figure's quiet dash (#8264).
+  value?: string | ReactElement | null | undefined;
   sublabel?: string | undefined;
+  // The sublabel is in the reader's words already: drawn as given.
+  isSublabelTranslated?: boolean | undefined;
   percent?: number | null | undefined;
   barClassName?: string | undefined;
   // What the tile shows, in an (i) tooltip beside the title.
@@ -164,11 +213,13 @@ const StatTile: FunctionComponent<StatTileProps> = (
   return (
     <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between mb-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {translator.translateText(props.title)}
-          </span>
-          <InfoTooltip label={props.title} text={props.description} />
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={translator.translateText(props.title) || props.title}
+            label={props.title}
+            description={props.description}
+          />
         </div>
         <div
           className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -177,14 +228,19 @@ const StatTile: FunctionComponent<StatTileProps> = (
         </div>
       </div>
       <div className="text-2xl font-semibold text-gray-900 leading-none">
-        {props.value}
+        {getFigure(props.value)}
       </div>
       {props.sublabel ? (
-        <div className="mt-1 text-xs text-gray-500">
-          {translator.translateText(props.sublabel)}
+        <div
+          className="mt-1 text-xs text-gray-500"
+          data-testid="stat-tile-sublabel"
+        >
+          {props.isSublabelTranslated
+            ? props.sublabel
+            : translator.translateText(props.sublabel)}
         </div>
       ) : (
-        <div className="mt-1 text-xs text-gray-400">&nbsp;</div>
+        <div className="mt-1 text-xs text-gray-500">&nbsp;</div>
       )}
       {props.percent !== undefined && props.percent !== null && (
         <div className="mt-3 w-full bg-gray-100 rounded-full h-1.5">
@@ -233,9 +289,16 @@ const HostSystemdUnitView: FunctionComponent<
   const unitName: string = decodeUnitNameFromUrl(
     Navigation.getLastParamAsString(),
   );
+  // The unit's kind as systemd writes it: "service", "timer" ("" for none).
+  const unitKind: string = unitTypeOf(unitName);
 
   const [host, setHost] = useState<Host | null>(null);
   const [identity, setIdentity] = useState<UnitIdentity | null>(null);
+  /*
+   * Whether the unit is failed now, as the last read of a range ending now
+   * found it: a zoom into the past leaves it as it was.
+   */
+  const [isFailedNow, setIsFailedNow] = useState<boolean>(false);
   const [samples, setSamples] = useState<Array<SystemdUnitSample>>([]);
   const [transitions, setTransitions] = useState<Array<SystemdStateTransition>>(
     [],
@@ -378,10 +441,17 @@ const HostSystemdUnitView: FunctionComponent<
       const latest: SystemdUnitSample | null =
         parsed.length > 0 ? parsed[parsed.length - 1]! : null;
 
+      const isAsOfNow: boolean = timeRange.range !== TimeRange.CUSTOM;
+
       setIdentity({
         latestSampleAt: latest ? latest.time : null,
         currentState: latest ? latest.state : null,
+        isAsOfNow: isAsOfNow,
       });
+
+      if (isAsOfNow) {
+        setIsFailedNow(latest?.state === "failed");
+      }
       setSamples(parsed);
       setTransitions(newTransitions);
 
@@ -449,6 +519,86 @@ const HostSystemdUnitView: FunctionComponent<
     };
   }, [autoRefreshInterval]);
 
+  /*
+   * The hero's Failed is the unit's now when the samples drawn were read
+   * for a range that ends now: only then is the unit's latest failure in
+   * its journal the one the hero shows.
+   */
+  const isFailed: boolean = Boolean(identity?.isAsOfNow) && isFailedNow;
+
+  /*
+   * The unit's journal (#9748): why it failed, as systemd said it, and the
+   * last lines it printed - always the latest, whatever the range. Read when
+   * the page opens, when the unit fails or comes back and on Refresh - not on
+   * a tick of the metrics' auto-refresh, nor on a zoom.
+   */
+  const [journal, setJournal] = useState<{
+    state: "idle" | "loading" | "loaded" | "failed";
+    lines: Array<SystemdUnitJournalLine>;
+    window: SystemdUnitJournalWindow | null;
+    error: string;
+  }>({ state: "idle", lines: [], window: null, error: "" });
+  const [journalRefresh, setJournalRefresh] = useState<number>(0);
+  const hostIdentifier: string = (host?.hostIdentifier as string) || "";
+
+  useEffect(() => {
+    if (!hostIdentifier) {
+      return undefined;
+    }
+
+    let isCancelled: boolean = false;
+    const journalWindow: SystemdUnitJournalWindow = getSystemdUnitJournalWindow(
+      OneUptimeDate.getCurrentDate(),
+    );
+
+    setJournal(
+      (current: {
+        state: "idle" | "loading" | "loaded" | "failed";
+        lines: Array<SystemdUnitJournalLine>;
+        window: SystemdUnitJournalWindow | null;
+        error: string;
+      }) => {
+        // What it holds stays drawn while it reads again.
+        return { ...current, state: "loading" };
+      },
+    );
+
+    readSystemdUnitJournal({
+      hostIdentifier: hostIdentifier,
+      unitName: unitName,
+      window: journalWindow,
+    })
+      .then((lines: Array<SystemdUnitJournalLine>) => {
+        if (!isCancelled) {
+          setJournal({
+            state: "loaded",
+            lines: lines,
+            window: journalWindow,
+            error: "",
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!isCancelled) {
+          setJournal({
+            state: "failed",
+            lines: [],
+            window: journalWindow,
+            error: API.getFriendlyMessage(err),
+          });
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [hostIdentifier, unitName, isFailedNow, journalRefresh]);
+
+  const failure: SystemdUnitFailure | null =
+    journal.state === "loaded" || journal.lines.length > 0
+      ? readSystemdUnitFailure(journal.lines)
+      : null;
+
   const onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void = (
     interval: AutoRefreshInterval,
   ): void => {
@@ -466,6 +616,10 @@ const HostSystemdUnitView: FunctionComponent<
         onManualRefresh={() => {
           fetchDataRef.current().catch((err: Error) => {
             setError(API.getFriendlyMessage(err));
+          });
+          // And the unit's journal, which the auto-refresh leaves alone.
+          setJournalRefresh((count: number): number => {
+            return count + 1;
           });
         }}
         isRefreshing={isRefreshing}
@@ -502,12 +656,15 @@ const HostSystemdUnitView: FunctionComponent<
       translator.translateTerm("host");
 
     const chips: Array<{ icon: IconProp; label: string }> = [];
-    chips.push({
-      icon: IconProp.Cog,
-      label: translator.translateTemplate("Type: {{type}}", {
-        type: translatableTerm(unitTypeLabel(unitName)),
-      }),
-    });
+    // The kind as systemd writes it (service, timer), never a looked-up word.
+    if (unitKind) {
+      chips.push({
+        icon: IconProp.Cog,
+        label: translator.translateTemplate("Type: {{type}}", {
+          type: unitKind,
+        }),
+      });
+    }
     if (identity?.latestSampleAt) {
       chips.push({
         icon: IconProp.Clock,
@@ -546,7 +703,22 @@ const HostSystemdUnitView: FunctionComponent<
                     <h1 className="text-xl font-semibold text-gray-900 truncate">
                       {unitName}
                     </h1>
-                    {identity && <StatePill state={identity.currentState} />}
+                    {/*
+                     * Failed opens why (#9748): systemd's result and exit
+                     * status, since when, and what the unit printed.
+                     */}
+                    {identity && isFailed && hostIdentifier ? (
+                      <SystemdUnitFailedPill
+                        hostIdentifier={hostIdentifier}
+                        unitName={unitName}
+                        isCurrentUnit={true}
+                        testId="systemd-unit-failed"
+                      />
+                    ) : identity ? (
+                      <StatePill state={identity.currentState} />
+                    ) : (
+                      <></>
+                    )}
                   </div>
                   <div className="mt-1 text-xs text-gray-500">
                     <Link
@@ -581,16 +753,13 @@ const HostSystemdUnitView: FunctionComponent<
                     idx: number,
                   ): ReactElement => {
                     return (
-                      <span
+                      <Pill
                         key={`chip-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        <span className="font-medium">{chip.label}</span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
                 )}
@@ -606,7 +775,7 @@ const HostSystemdUnitView: FunctionComponent<
     if (isInitialLoading) {
       return (
         <div className="mb-6">
-          <PageLoader isVisible={true} />
+          <StatTilesSkeleton kind="golden" />
         </div>
       );
     }
@@ -626,6 +795,26 @@ const HostSystemdUnitView: FunctionComponent<
     const availability: SystemdAvailability =
       computeSystemdAvailability(samples);
 
+    /*
+     * Under Failed, why and since when, as systemd said it and as the
+     * dialog behind Failed says it (#9748): "Exited with code 1 · Failed
+     * 2 hours ago".
+     */
+    const failedLine: string | null =
+      isFailed && failure
+        ? [
+            getResourceAttentionText(
+              translator,
+              getSystemdFailureReason(failure),
+            ),
+            getResourceAttentionSinceText(
+              translator,
+              getSystemdUnitFailureSince(failure),
+              OneUptimeDate.getCurrentDate(),
+            ),
+          ].join(" · ")
+        : null;
+
     return (
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
@@ -643,12 +832,16 @@ const HostSystemdUnitView: FunctionComponent<
             activeStateMeta(identity.currentState).label,
           )}
           sublabel={
-            identity.latestSampleAt
-              ? translator.translateTemplate("as of {{time}}", {
-                  time: OneUptimeDate.fromNow(identity.latestSampleAt),
-                })
-              : "no samples in range"
+            failedLine
+              ? failedLine
+              : identity.latestSampleAt
+                ? translator.translateTemplate("as of {{time}}", {
+                    time: OneUptimeDate.fromNow(identity.latestSampleAt),
+                  })
+                : "no samples in range"
           }
+          // Why it failed, or when it was read: worded here. Else English.
+          isSublabelTranslated={Boolean(failedLine || identity.latestSampleAt)}
         />
         <StatTile
           title="Availability"
@@ -657,8 +850,11 @@ const HostSystemdUnitView: FunctionComponent<
           iconColor="blue"
           value={
             availability.percent === null
-              ? "—"
-              : `${availability.percent.toFixed(1)}%`
+              ? undefined
+              : formatReaderFigure(availability.percent, {
+                  decimals: 1,
+                  isPercent: true,
+                })
           }
           sublabel={
             truncatedFrom
@@ -668,7 +864,11 @@ const HostSystemdUnitView: FunctionComponent<
                     other: "active in {{active}} of {{count}} samples (capped)",
                   },
                   availability.totalSampleCount,
-                  { active: availability.activeSampleCount },
+                  {
+                    active: translator.formatNumber(
+                      availability.activeSampleCount,
+                    ),
+                  },
                 )
               : translator.translatePlural(
                   {
@@ -676,9 +876,15 @@ const HostSystemdUnitView: FunctionComponent<
                     other: "active in {{active}} of {{count}} samples",
                   },
                   availability.totalSampleCount,
-                  { active: availability.activeSampleCount },
+                  {
+                    active: translator.formatNumber(
+                      availability.activeSampleCount,
+                    ),
+                  },
                 )
           }
+          // A count of samples, worded here.
+          isSublabelTranslated={true}
           percent={availability.percent}
           barClassName={
             availability.percent === null
@@ -691,7 +897,11 @@ const HostSystemdUnitView: FunctionComponent<
           description={HOST_METRIC_DESCRIPTIONS.unitType}
           icon={IconProp.Cog}
           iconColor="violet"
-          value={translator.translateTerm(unitTypeLabel(unitName))}
+          value={
+            unitKind ? (
+              <SystemdUnitKind kind={unitKind} isFigure={true} />
+            ) : undefined
+          }
           sublabel="systemd unit type"
         />
         <StatTile
@@ -708,7 +918,116 @@ const HostSystemdUnitView: FunctionComponent<
                 )
               : "in selected range"
           }
+          // Since when, worded here. Else English, looked up by the tile.
+          isSublabelTranslated={Boolean(truncatedFrom)}
         />
+      </div>
+    );
+  };
+
+  /*
+   * What the unit and systemd wrote about it lately (#9748), newest first -
+   * a failed unit's last words among them - a step from the host's Logs on
+   * exactly these lines.
+   */
+  const renderRecentLogs: () => ReactElement = (): ReactElement => {
+    if (
+      isInitialLoading ||
+      !hostIdentifier ||
+      !journal.window ||
+      journal.state === "idle" ||
+      (journal.state === "loading" && journal.lines.length === 0)
+    ) {
+      return <Fragment />;
+    }
+
+    const days: TemplateValues = {
+      days: translator.formatNumber(SYSTEMD_UNIT_JOURNAL_WINDOW_DAYS),
+    };
+    const lines: Array<SystemdUnitJournalLine> = journal.lines.slice(
+      0,
+      SYSTEMD_UNIT_RECENT_LINES_SHOWN,
+    );
+
+    // A unit with nothing to say and nothing wrong takes no room.
+    if (journal.state === "loaded" && lines.length === 0 && !isFailed) {
+      return <Fragment />;
+    }
+
+    const logsRoute: Route = getSystemdUnitLogsRoute({
+      hostLogsRoute: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.HOST_VIEW_LOGS] as Route,
+        { modelId: modelId },
+      ),
+      unitName: unitName,
+      startTime: journal.window.startTime,
+      endTime: journal.window.endTime,
+    });
+
+    return (
+      <div className="mb-6" data-testid="systemd-unit-recent-logs">
+        <Card
+          title={RECENT_LOGS_TITLE}
+          description={translator.translateTemplate(
+            RECENT_LOGS_DESCRIPTION,
+            days,
+          )}
+          rightElement={
+            <Link
+              to={logsRoute}
+              dataTestId="systemd-unit-open-in-logs"
+              className={RESOURCE_ATTENTION_VIEW_LINK_CLASS_NAME}
+            >
+              <>
+                {translator.translateText(OPEN_IN_LOGS)}
+                <Icon icon={IconProp.ChevronRight} className="h-3.5 w-3.5" />
+              </>
+            </Link>
+          }
+        >
+          {journal.state === "failed" ? (
+            <ErrorMessage
+              message={journal.error}
+              whatFailed={
+                translator.translateText(RECENT_LOGS_READ_FAILED) ||
+                RECENT_LOGS_READ_FAILED
+              }
+              onRefreshClick={() => {
+                setJournalRefresh((count: number): number => {
+                  return count + 1;
+                });
+              }}
+            />
+          ) : lines.length === 0 ? (
+            <p
+              className="text-sm text-gray-600"
+              data-testid="systemd-unit-recent-logs-empty"
+            >
+              {translator.translateTemplate(RECENT_LOGS_EMPTY, days)}
+            </p>
+          ) : (
+            <ul className="divide-y divide-gray-100">
+              {lines.map(
+                (line: SystemdUnitJournalLine, index: number): ReactElement => {
+                  return (
+                    <li
+                      key={`${line.time.getTime()}-${index}`}
+                      data-testid="systemd-unit-recent-log"
+                      className="flex flex-col gap-0.5 py-2 sm:flex-row sm:gap-3"
+                    >
+                      <span className="flex-none text-xs text-gray-500 sm:w-44">
+                        {OneUptimeDate.getDateAsLocalFormattedString(line.time)}
+                      </span>
+                      <span className="min-w-0 font-mono text-xs text-gray-800 [overflow-wrap:anywhere]">
+                        <bdi>{line.body}</bdi>
+                      </span>
+                    </li>
+                  );
+                },
+              )}
+            </ul>
+          )}
+        </Card>
       </div>
     );
   };
@@ -782,14 +1101,17 @@ const HostSystemdUnitView: FunctionComponent<
       <div className="group/zoomhint mb-6">
         <div className="mb-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1">
-              <h2 className="text-sm font-semibold text-gray-900">
-                {translator.translateText("State timeline")}
+            <div className="flex min-w-0">
+              <h2 className="min-w-0 text-sm font-semibold text-gray-900">
+                <WordsWithInfoTooltip
+                  text={
+                    translator.translateText("State timeline") ||
+                    "State timeline"
+                  }
+                  label="State timeline"
+                  description={HOST_METRIC_DESCRIPTIONS.unitStateTimeline}
+                />
               </h2>
-              <InfoTooltip
-                label="State timeline"
-                text={HOST_METRIC_DESCRIPTIONS.unitStateTimeline}
-              />
             </div>
             <TimeRangeZoomHint revealOnHover={true} />
           </div>
@@ -797,7 +1119,7 @@ const HostSystemdUnitView: FunctionComponent<
             {truncatedFrom
               ? translator.translateTemplate(
                   "Worst observed state per interval, from the most recent {{limit}} samples. Exact changes are listed under State Changes.",
-                  { limit: SAMPLE_FETCH_LIMIT },
+                  { limit: translator.formatNumber(SAMPLE_FETCH_LIMIT) },
                 )
               : translator.translateText(
                   "Worst observed state per interval over the selected time range. Exact changes are listed under State Changes.",
@@ -841,11 +1163,12 @@ const HostSystemdUnitView: FunctionComponent<
       ? OneUptimeDate.getDateAsLocalFormattedString(truncatedFrom)
       : "";
     const isListCapped: boolean = transitions.length > MAX_TRANSITIONS_SHOWN;
+    // Every number in the reader's digits, as {{count}} is: "۲٬۰۰۰" in Persian.
     const listValues: TemplateValues = {
       date: cappedSince,
-      limit: SAMPLE_FETCH_LIMIT,
-      shown: MAX_TRANSITIONS_SHOWN,
-      total: transitions.length,
+      limit: translator.formatNumber(SAMPLE_FETCH_LIMIT),
+      shown: translator.formatNumber(MAX_TRANSITIONS_SHOWN),
+      total: translator.formatNumber(transitions.length),
     };
     let transitionsDescription: string = "";
 
@@ -908,7 +1231,7 @@ const HostSystemdUnitView: FunctionComponent<
                       />
                       <StatePill state={transition.toState} />
                     </span>
-                    <span className="ml-auto text-xs text-gray-400">
+                    <span className="ml-auto text-xs text-gray-500">
                       {OneUptimeDate.fromNow(transition.time)}
                     </span>
                   </div>
@@ -944,7 +1267,7 @@ const HostSystemdUnitView: FunctionComponent<
   };
 
   if (isInitialLoading && !host) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error && !host) {
@@ -957,10 +1280,33 @@ const HostSystemdUnitView: FunctionComponent<
    * double-click on it, or Reset zoom beside the hero's picker, puts the
    * range from before the zoom back.
    */
+  /*
+   * Issue #10296, as on a Windows service's page: under its state, the
+   * monitors that watch this unit on this host, and Create Monitor - a Host
+   * monitor of this unit, filled in, that opens an incident when it is not
+   * active.
+   */
+  const renderMonitors: () => ReactElement = (): ReactElement => {
+    if (!hostIdentifier) {
+      return <Fragment />;
+    }
+
+    return (
+      <HostServiceMonitorsCard
+        kind={HostServiceKind.SystemdUnit}
+        serviceName={unitName}
+        hostId={modelId}
+        hostIdentifier={hostIdentifier}
+      />
+    );
+  };
+
   return (
     <TimeRangeZoomScope timeRange={timeRange} onTimeRangeChange={setTimeRange}>
       {renderHero()}
       {renderSummaryTiles()}
+      {renderMonitors()}
+      {renderRecentLogs()}
       {renderStateChart()}
       {renderTransitions()}
       {renderNoDataNote()}

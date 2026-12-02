@@ -58,6 +58,7 @@ Ya no existe el indicador de entorno `RUNBOOK_BASH_ENABLED`. Que estos pasos fun
 | Salida por paso | **50 KB**. La salida más larga se corta con una marca. | Cada paso automatizado |
 | Tiempo de espera de ejecución | **30 segundos** por defecto | Pasos JavaScript, Bash, SSH y kubectl |
 | Tiempo de espera de la solicitud | **30 segundos** por defecto | Pasos de solicitud HTTP |
+| Respuesta por solicitud | **10 MB**. Una respuesta mayor no se lee y hace fallar el paso. | Pasos de solicitud HTTP |
 | Tiempo de espera de reclamación | **2 minutos** por defecto: cuánto espera el Worker a que el Runner elegido tome el trabajo antes de darlo por fallido | Pasos JavaScript, Bash, SSH y kubectl |
 | Rango de los tiempos de espera | **1 segundo a 1 hora** | Cada tiempo de espera |
 | Espera de una persona | Sin límite | Pasos Manual y aprobaciones |
@@ -86,7 +87,7 @@ Para saber cómo se combinan los roles y los permisos granulares, consulta [Usua
 
 ## Cola y worker
 
-Las ejecuciones de runbook se ejecutan en la cola de BullMQ `Runbook`. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez; el número está fijado en el código, no lo define una variable de entorno.
+Las ejecuciones de runbooks se procesan en la cola BullMQ `Runbook`. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez por defecto; configura `RUNBOOK_CONCURRENCY` para subirlo o bajarlo.
 
 Cuando se marca un paso manual a través de la API, la ejecución se vuelve a poner en cola para continuar desde el siguiente paso. Espera como `Scheduled` hasta que un Worker la retoma, y una ejecución en cola nunca falla por esperar.
 

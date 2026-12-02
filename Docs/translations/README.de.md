@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime ist eine Open-Source-Observability-Plattform. Sie prüft, ob Ihre Webs
 Sie können [OneUptime Cloud](https://oneuptime.com) nutzen oder OneUptime auf Ihren eigenen Servern betreiben.
 
 <p align="center">
-  <img alt="OneUptime während eines Vorfalls: seine Zeitleiste, wer Bereitschaft hat, die Statusseite und die Untersuchung durch OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime während eines Vorfalls: was Aufmerksamkeit braucht, die Ursache, die OneUptime AI gefunden hat, und der Pull-Request mit der Korrektur, den es geöffnet hat" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Was OneUptime kann
@@ -47,19 +47,25 @@ Sie können [OneUptime Cloud](https://oneuptime.com) nutzen oder OneUptime auf I
 - **[API, CLI und Terraform](https://oneuptime.com/docs/de/api-reference/api-reference)**: OneUptime aus Ihren Skripten und Ihrer CI automatisieren und Monitore, Statusseiten und Bereitschaft als Code verwalten.
 - **[MCP-Server](https://oneuptime.com/docs/de/ai/mcp-server)** (`https://oneuptime.com/mcp`): Verbinden Sie Claude, Cursor, VS Code mit GitHub Copilot oder einen anderen Client des Model Context Protocol (MCP), und bitten Sie ihn, einen Vorfall zu untersuchen, Logs und Traces abzufragen, eine Warnung zu bestätigen oder einen Monitor einzurichten.
 
+Schritt-für-Schritt-Anleitungen führen Sie durch eine Aufgabe von Anfang bis Ende, in OneUptime Cloud oder auf Ihrem eigenen Server: [Erfahren, wenn Ihre Website oder API ausfällt](https://oneuptime.com/docs/de/guides/website-down), [Per Anruf, SMS oder Push alarmiert werden](https://oneuptime.com/docs/de/guides/paging) und [Eine Statusseite veröffentlichen](https://oneuptime.com/docs/de/guides/status-page).
+
 Alles Weitere steht in der [Dokumentation](https://oneuptime.com/docs/de/introduction/getting-started).
 
 ## Loslegen
 
 ### OneUptime Cloud
 
-[Registrieren Sie sich](https://oneuptime.com/accounts/register) und legen Sie ein Projekt an. Für den kostenlosen Tarif brauchen Sie keine Kreditkarte.
+[Registrieren Sie sich](https://oneuptime.com/accounts/register) und legen Sie ein Projekt an. Ein Projekt braucht keine Karte. Im Free-Tarif erfordert das Prüfen einer Website eine Zahlungsmethode.
 
 ### Selbst hosten mit Docker Compose
 
-Sie brauchen einen Linux-Server mit mindestens 8 GB Arbeitsspeicher sowie Docker, Docker Compose, Git und Node.js.
+Sie brauchen einen Linux-Server mit mindestens 8 GB Arbeitsspeicher. Auf einem neuen Ubuntu-, Debian- oder RHEL-basierten Server installiert ein einziger Befehl Docker, Git und Node.js, wo sie fehlen, fragt nach der Adresse, über die OneUptime erreicht werden soll, und startet OneUptime:
 
-Setzen Sie vor Schritt 3 `HOST` in `config.env` auf den Domainnamen oder die IP-Adresse, über die OneUptime erreicht werden soll, ohne `http://`. Behalten Sie `localhost` nur, um OneUptime auf Ihrem eigenen Rechner auszuprobieren.
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+Oder Schritt für Schritt, mit installiertem Docker, Docker Compose, Git und Node.js: Ersetzen Sie in Schritt 3 `<your-address>` durch den Domainnamen oder die IP-Adresse, über die OneUptime erreicht werden soll, ohne `http://`. Das ist `HOST` in `config.env`. Behalten Sie `localhost` nur, um OneUptime auf Ihrem eigenen Rechner auszuprobieren.
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start` prüft den Server, gibt jedem Geheimnis in `config.env` einen eigenen Zufallswert und startet OneUptime. Wenn `npm start` **OneUptime is up!** ausgibt, öffnen Sie `http://localhost` oder die Adresse Ihres Servers und registrieren Sie sich. Das erste Konto wird zum Admin der Instanz.
 
-Die [Docker-Compose-Anleitung](https://oneuptime.com/docs/de/installation/docker-compose) behandelt Servergrößen, HTTPS, Backups und Updates.
+Folgen Sie dann der [Anleitung zum Selbsthosten](https://oneuptime.com/docs/de/installation/self-hosting-guide) über HTTPS, E-Mail und SMS, bis OneUptime Sie alarmieren kann. Die [Docker-Compose-Anleitung](https://oneuptime.com/docs/de/installation/docker-compose) behandelt Servergrößen, Backups und Updates.
 
 ### Kubernetes mit Helm
 

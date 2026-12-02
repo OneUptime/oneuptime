@@ -49,8 +49,8 @@
  *   ?role=      read: a custom role holding only the OpenStack read permissions; none: one
  *               holding none of them. Every read and write is then held to the model's own lists
  *               of who may, which are what the server's permission checks read
- *   ?lang=      de or fa reads the German or Persian locale file (Persian lays the page
- *               out right to left)
+ *   ?lang=      de, fa or ar reads the German, Persian or Arabic locale file (Persian and
+ *               Arabic lay the page out right to left)
  *   ?theme=     dark adds html.dark (server.js)
  *   ?region=    is the product's own: which region the pages read
  *
@@ -72,9 +72,10 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import CloudLayout from "../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Layout";
 import CloudOverview from "../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/View/Index";
 import CloudAiInsights from "../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/View/AI/Insights";
@@ -174,6 +175,8 @@ import OwnerRules from "../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Se
 import LabelRules from "../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Settings/LabelRules";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import OpenStackBudget from "Common/Models/DatabaseModels/OpenStackBudget";
 import Project from "Common/Models/DatabaseModels/Project";
 import Color from "Common/Types/Color";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -190,6 +193,12 @@ import Search from "Common/Types/BaseDatabase/Search";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import {
+  MONITOR_RECOMMENDATION_COVERAGE_PATH,
+  MonitorRecommendationCoverageMatcher,
+  readCoverageQuestions,
+} from "Common/Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";
+import MonitorRecommendationCreateUtil from "Common/Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
@@ -316,7 +325,7 @@ const FAILS = new Set((params.get("fail") || "").split(",").filter(Boolean));
 const TRACES = hasTraceRecording(params.get("traces"))
   ? params.get("traces")
   : "";
-const LANGUAGE = ["de", "fa"].includes(params.get("lang"))
+const LANGUAGE = ["de", "fa", "ar"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
@@ -699,6 +708,63 @@ const monitors = monitorIds
     return monitorFor(recommendationId, index + 1);
   })
   .filter(Boolean);
+
+/*
+ * Which recommended alerts the cloud has already (POST /monitor/recommendation-coverage,
+ * #11074), answered from these monitors as MonitorRecommendationCoverageQuery answers it:
+ * for each monitor type asked about, the monitors of that type by name, each matched by the
+ * server's own matcher, the first by name covering a recommendation. The route's refusals
+ * are the server's too: a role that may not read monitors, and questions it cannot read.
+ */
+function answerRecommendationCoverage(body) {
+  const refusal = "You do not have permission to read this project's monitors.";
+  if (ALERTS === "denied") {
+    return new HTTPErrorResponse(403, { message: refusal }, {});
+  }
+  try {
+    refuseUnlessRoleMay(Monitor, "read");
+  } catch {
+    return new HTTPErrorResponse(403, { message: refusal }, {});
+  }
+
+  let questions;
+  try {
+    questions = readCoverageQuestions(body);
+  } catch (error) {
+    return new HTTPErrorResponse(400, { message: error.message }, {});
+  }
+
+  const covered = {};
+  const monitorTypes = new Set(
+    questions.map((question) => {
+      return question.monitorType;
+    }),
+  );
+  for (const monitorType of monitorTypes) {
+    const matcher = new MonitorRecommendationCoverageMatcher(
+      questions.filter((question) => {
+        return question.monitorType === monitorType;
+      }),
+    );
+    const byName = monitors
+      .filter((monitor) => {
+        return monitor.monitorType === monitorType;
+      })
+      .sort((a, b) => {
+        return a.name.localeCompare(b.name) || a._id.localeCompare(b._id);
+      });
+    for (const monitor of byName) {
+      matcher.addMonitor(
+        monitor._id,
+        MonitorRecommendationCreateUtil.getExistingMonitorSteps([monitor]),
+      );
+    }
+    for (const [key, monitorId] of matcher.getAnswer()) {
+      covered[key] = monitorId;
+    }
+  }
+  return ok({ covered });
+}
 
 /*
  * ---------------------------------------------------------------------------
@@ -2180,7 +2246,11 @@ function answerProjectNotice(pathname, body) {
   }
   if (pathname.includes("/turn-on/")) {
     if (body.previewToken !== "the-token-its-preview-gave") {
-      return new HTTPErrorResponse(400, { message: "See who this tells first" }, {});
+      return new HTTPErrorResponse(
+        400,
+        { message: "See who this tells first" },
+        {},
+      );
     }
     Object.assign(noticeOf(), { isEnabled: true });
     return ok({});
@@ -2216,7 +2286,12 @@ function answerProjectNotice(pathname, body) {
     return ok({
       events:
         params.get("maintenance") === "on"
-          ? [{ id: "73000000-0000-4000-8000-000000000001", title: "Kernel upgrade" }]
+          ? [
+              {
+                id: "73000000-0000-4000-8000-000000000001",
+                title: "Kernel upgrade",
+              },
+            ]
           : [],
     });
   }
@@ -2245,6 +2320,23 @@ async function handleApi(method, options) {
   });
 
   if (method === "POST") {
+    if (parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")) {
+      const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+      return ok({
+        hasExemplars: Object.fromEntries(
+          names.map((name) => {
+            return [name, false];
+          }),
+        ),
+      });
+    }
+    if (
+      parsed.pathname.endsWith(
+        `/monitor${MONITOR_RECOMMENDATION_COVERAGE_PATH}`,
+      )
+    ) {
+      return answerRecommendationCoverage(body);
+    }
     if (parsed.pathname.endsWith("/resource-ai-access/status")) {
       return ok(
         getAiAccessStatus({
@@ -2550,6 +2642,37 @@ async function handleApi(method, options) {
     }
   }
 
+  /*
+   * A form's name, asked about as it is typed - a new cloud's, a budget's
+   * (#10761): no other record of its kind in the project has it.
+   */
+  if (method === "GET") {
+    const names = answerUniqueNames({ url });
+    if (names) {
+      return ok(names);
+    }
+
+    /*
+     * Which budgets share a name (#11021): a cloud's budgets list asks with
+     * every read of its rows, to mark them - from the budgets it holds now,
+     * one a test made among them.
+     */
+    const twins = answerSharedNames({
+      url,
+      kinds: [
+        {
+          modelType: OpenStackBudget,
+          records: () => {
+            return store.OpenStackBudget;
+          },
+        },
+      ],
+    });
+    if (twins) {
+      return ok(twins);
+    }
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -2576,14 +2699,33 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German, Persian and Arabic are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+  ar: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ar.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 followLanguageForDates(i18next);

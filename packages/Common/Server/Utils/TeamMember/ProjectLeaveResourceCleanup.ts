@@ -15,6 +15,7 @@ import CloudResourceOwnerUserService from "../../Services/CloudResourceOwnerUser
 import DashboardOwnerUserService from "../../Services/DashboardOwnerUserService";
 import DataAssetOwnerUserService from "../../Services/DataAssetOwnerUserService";
 import DataStoreOwnerUserService from "../../Services/DataStoreOwnerUserService";
+import DataPipelineOwnerUserService from "../../Services/DataPipelineOwnerUserService";
 import DatabaseService from "../../Services/DatabaseService";
 import DatabaseServerOwnerUserService from "../../Services/DatabaseServerOwnerUserService";
 import DockerHostOwnerUserService from "../../Services/DockerHostOwnerUserService";
@@ -35,6 +36,7 @@ import MessageQueueOwnerUserService from "../../Services/MessageQueueOwnerUserSe
 import MonitorGroupOwnerUserService from "../../Services/MonitorGroupOwnerUserService";
 import MonitorOwnerUserService from "../../Services/MonitorOwnerUserService";
 import NetworkDeviceOwnerUserService from "../../Services/NetworkDeviceOwnerUserService";
+import NetworkSiteOwnerUserService from "../../Services/NetworkSiteOwnerUserService";
 import OnCallDutyPolicyOwnerUserService from "../../Services/OnCallDutyPolicyOwnerUserService";
 import OnCallDutyPolicyScheduleOwnerUserService from "../../Services/OnCallDutyPolicyScheduleOwnerUserService";
 import PodmanHostOwnerUserService from "../../Services/PodmanHostOwnerUserService";
@@ -44,6 +46,7 @@ import OpenStackCloudOwnerUserService from "../../Services/OpenStackCloudOwnerUs
 import RumApplicationOwnerUserService from "../../Services/RumApplicationOwnerUserService";
 import RunbookOwnerUserService from "../../Services/RunbookOwnerUserService";
 import RunnerOwnerUserService from "../../Services/RunnerOwnerUserService";
+import TeamOwnerUserService from "../../Services/TeamOwnerUserService";
 import ScheduledMaintenanceOwnerUserService from "../../Services/ScheduledMaintenanceOwnerUserService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../Services/ScheduledMaintenanceStateService";
@@ -54,6 +57,7 @@ import ServiceOwnerUserService from "../../Services/ServiceOwnerUserService";
 import StatusPageOwnerUserService from "../../Services/StatusPageOwnerUserService";
 import StorageArrayOwnerUserService from "../../Services/StorageArrayOwnerUserService";
 import VMwareVCenterOwnerUserService from "../../Services/VMwareVCenterOwnerUserService";
+import XcpNgPoolOwnerUserService from "../../Services/XcpNgPoolOwnerUserService";
 import WorkflowOwnerUserService from "../../Services/WorkflowOwnerUserService";
 import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -156,6 +160,7 @@ export default class ProjectLeaveResourceCleanup {
       ownerUserTable(CloudResourceOwnerUserService, "cloudResourceId"),
       ownerUserTable(DashboardOwnerUserService, "dashboardId"),
       ownerUserTable(DataAssetOwnerUserService, "dataAssetId"),
+      ownerUserTable(DataPipelineOwnerUserService, "dataPipelineId"),
       ownerUserTable(DataStoreOwnerUserService, "dataStoreId"),
       ownerUserTable(DatabaseServerOwnerUserService, "databaseServerId"),
       ownerUserTable(DockerHostOwnerUserService, "dockerHostId"),
@@ -175,6 +180,7 @@ export default class ProjectLeaveResourceCleanup {
       ownerUserTable(MonitorGroupOwnerUserService, "monitorGroupId"),
       ownerUserTable(MonitorOwnerUserService, "monitorId"),
       ownerUserTable(NetworkDeviceOwnerUserService, "networkDeviceId"),
+      ownerUserTable(NetworkSiteOwnerUserService, "networkSiteId"),
       ownerUserTable(OnCallDutyPolicyOwnerUserService, "onCallDutyPolicyId"),
       ownerUserTable(
         OnCallDutyPolicyScheduleOwnerUserService,
@@ -187,6 +193,7 @@ export default class ProjectLeaveResourceCleanup {
       ownerUserTable(RumApplicationOwnerUserService, "rumApplicationId"),
       ownerUserTable(RunbookOwnerUserService, "runbookId"),
       ownerUserTable(RunnerOwnerUserService, "runnerId"),
+      ownerUserTable(TeamOwnerUserService, "ownedTeamId"),
       ownerUserTable(
         ScheduledMaintenanceTemplateOwnerUserService,
         "scheduledMaintenanceTemplateId",
@@ -204,6 +211,7 @@ export default class ProjectLeaveResourceCleanup {
       ownerUserTable(StorageArrayOwnerUserService, "storageArrayId"),
       ownerUserTable(VMwareVCenterOwnerUserService, "vmwareVCenterId"),
       ownerUserTable(WorkflowOwnerUserService, "workflowId"),
+      ownerUserTable(XcpNgPoolOwnerUserService, "xcpNgPoolId"),
     ];
   }
 

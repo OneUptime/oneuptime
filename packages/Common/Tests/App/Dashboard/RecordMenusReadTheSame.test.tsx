@@ -33,6 +33,14 @@ import {
   sectionTitlesInOrder,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/security-case-task/count", "/security-playbook-run/count"]);
 
 jest.mock("react-i18next", () => {
   return {
@@ -55,6 +63,11 @@ jest.mock("react-i18next", () => {
  * notification logs, the notes) sat in a different place on each, under a
  * different heading. They now have an incident's sections, where they have
  * pages for them, in an incident's order, folded as an incident's are.
+ *
+ * Since #9216 a menu has no section for a single entry whose heading only
+ * repeats it: an episode's members sit in its Overview, and where a record
+ * has only Owners for a Team, or only Private Notes for its Notes, that one
+ * page sits in the neighbouring section instead (each record's movedPages).
  */
 
 const MODEL_ID: ObjectID = new ObjectID("0193c0de-4444-4aaa-8bbb-000000000004");
@@ -64,9 +77,6 @@ const INCIDENT_SECTION_ORDER: ReadonlyArray<string> = [
   "Overview",
   "Investigation",
   "Team",
-  // An episode's own members: its incidents, or its alerts.
-  "Incidents",
-  "Alerts",
   "Notifications",
   "Notes",
   "Developer",
@@ -78,8 +88,6 @@ const OPEN_SECTIONS: ReadonlyArray<string> = [
   "Overview",
   "Investigation",
   "Team",
-  "Incidents",
-  "Alerts",
   "Notes",
 ];
 
@@ -88,6 +96,11 @@ interface RecordMenu {
   menu: ReactElement;
   overviewPage: PageMap;
   sections: Array<string>;
+  /*
+   * Pages this record keeps somewhere other than PAGE_SECTIONS says, because
+   * it has no section of that name: the section each one is in instead.
+   */
+  movedPages?: Readonly<Record<string, string>>;
 }
 
 const RECORD_MENUS: ReadonlyArray<RecordMenu> = [
@@ -109,25 +122,26 @@ const RECORD_MENUS: ReadonlyArray<RecordMenu> = [
     name: "alert",
     menu: <AlertSideMenu modelId={MODEL_ID} />,
     overviewPage: PageMap.ALERT_VIEW,
+    // Private Notes was a Notes section of its own (#9216).
     sections: [
       "Overview",
       "Investigation",
       "Team",
       "Notifications",
-      "Notes",
       "Developer",
       "Advanced",
     ],
+    movedPages: { "Private Notes": "Investigation" },
   },
   {
     name: "incident episode",
     menu: <IncidentEpisodeSideMenu modelId={MODEL_ID} />,
     overviewPage: PageMap.INCIDENT_EPISODE_VIEW,
+    // Member Incidents was an Incidents section of its own (#9216).
     sections: [
       "Overview",
       "Investigation",
       "Team",
-      "Incidents",
       "Notes",
       "Developer",
       "Advanced",
@@ -137,29 +151,31 @@ const RECORD_MENUS: ReadonlyArray<RecordMenu> = [
     name: "alert episode",
     menu: <AlertEpisodeSideMenu modelId={MODEL_ID} />,
     overviewPage: PageMap.ALERT_EPISODE_VIEW,
-    sections: [
-      "Overview",
-      "Investigation",
-      "Team",
-      "Alerts",
-      "Notes",
-      "Developer",
-      "Advanced",
-    ],
+    /*
+     * Member Alerts, Owners and Private Notes were each a section of their
+     * own - Alerts, Team and Notes (#9216).
+     */
+    sections: ["Overview", "Investigation", "Developer", "Advanced"],
+    movedPages: { Owners: "Overview", "Private Notes": "Investigation" },
   },
   {
     name: "scheduled maintenance event",
     menu: <ScheduledMaintenanceSideMenu modelId={MODEL_ID} />,
     overviewPage: PageMap.SCHEDULED_MAINTENANCE_VIEW,
-    // An event is planned, not investigated: no Investigation section.
-    sections: [
-      "Overview",
-      "Team",
-      "Notifications",
-      "Notes",
-      "Developer",
-      "Advanced",
-    ],
+    /*
+     * An event is planned, not investigated: no Investigation section, so its
+     * Description and Runbooks are under Overview. Its Owners were a Team
+     * section of their own until #9216, and it has no AI rules or remediation
+     * so AI Logs was removed and Notification Logs sits in Advanced rather
+     * than in a one-entry Notifications section (#11676).
+     */
+    sections: ["Overview", "Notes", "Developer", "Advanced"],
+    movedPages: {
+      Description: "Overview",
+      Runbooks: "Overview",
+      Owners: "Overview",
+      "Notification Logs": "Advanced",
+    },
   },
   {
     /*
@@ -175,9 +191,8 @@ const RECORD_MENUS: ReadonlyArray<RecordMenu> = [
 ];
 
 /*
- * Where each page sits, on every record that has it. A maintenance event has
- * no Investigation section, so its Description and Runbooks are under
- * Overview; everywhere else a page has one place.
+ * Where each page sits, on every record that has it, unless the record lists
+ * it in its movedPages.
  */
 const PAGE_SECTIONS: Readonly<Record<string, string>> = {
   Overview: "Overview",
@@ -188,7 +203,6 @@ const PAGE_SECTIONS: Readonly<Record<string, string>> = {
   Description: "Investigation",
   "Root Cause": "Investigation",
   Remediation: "Investigation",
-  "Remediation Notes": "Investigation",
   Runbooks: "Investigation",
   Postmortem: "Investigation",
   "Linked Alerts": "Investigation",
@@ -207,10 +221,11 @@ const PAGE_SECTIONS: Readonly<Record<string, string>> = {
   Roles: "Team",
   "On-Call Executions": "Team",
   Owners: "Team",
-  "Member Incidents": "Incidents",
-  "Member Alerts": "Alerts",
+  // An episode's own members, next to its overview (#9216).
+  "Member Incidents": "Overview",
+  "Member Alerts": "Overview",
   "Notification Logs": "Notifications",
-  "AI Logs": "Notifications",
+  "AI Activity": "Notifications",
   "Private Notes": "Notes",
   "Public Notes": "Notes",
   "Custom Fields": "Advanced",
@@ -219,14 +234,9 @@ const PAGE_SECTIONS: Readonly<Record<string, string>> = {
   "Delete Incident": "Advanced",
   "Delete Alert": "Advanced",
   "Delete Episode": "Advanced",
-  "Delete Event": "Advanced",
+  "Delete Maintenance Event": "Advanced",
   "Delete Case": "Advanced",
 };
-
-const MAINTENANCE_OVERVIEW_PAGES: ReadonlyArray<string> = [
-  "Description",
-  "Runbooks",
-];
 
 function pageRoute(page: PageMap): string {
   return RouteUtil.populateRouteParams(RouteMap[page] as Route, {
@@ -290,10 +300,7 @@ describe("every record's side menu has an incident's sections", () => {
 
         for (const link of linksIn(section)) {
           const expected: string | undefined =
-            record.name === "scheduled maintenance event" &&
-            MAINTENANCE_OVERVIEW_PAGES.includes(link.title)
-              ? "Overview"
-              : PAGE_SECTIONS[link.title];
+            record.movedPages?.[link.title] ?? PAGE_SECTIONS[link.title];
 
           expect({ page: link.title, section }).toEqual({
             page: link.title,
@@ -377,7 +384,7 @@ describe("pages they share are named the same", () => {
         "On-Call Executions",
         "Owners",
         "Notification Logs",
-        "AI Logs",
+        "AI Activity",
         "Private Notes",
         "Custom Fields",
         "Settings",
@@ -397,6 +404,11 @@ describe("pages they share are named the same", () => {
         title: "State Timeline",
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_STATE_TIMELINE),
       },
+      {
+        title: "Member Alerts",
+        href: pageRoute(PageMap.ALERT_EPISODE_VIEW_ALERTS),
+      },
+      { title: "Owners", href: pageRoute(PageMap.ALERT_EPISODE_VIEW_OWNERS) },
     ]);
     expect(linksIn("Investigation")).toEqual([
       {
@@ -408,20 +420,9 @@ describe("pages they share are named the same", () => {
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_ROOT_CAUSE),
       },
       {
-        title: "Remediation Notes",
+        title: "Remediation",
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_REMEDIATION),
       },
-    ]);
-    expect(linksIn("Team")).toEqual([
-      { title: "Owners", href: pageRoute(PageMap.ALERT_EPISODE_VIEW_OWNERS) },
-    ]);
-    expect(linksIn("Alerts")).toEqual([
-      {
-        title: "Member Alerts",
-        href: pageRoute(PageMap.ALERT_EPISODE_VIEW_ALERTS),
-      },
-    ]);
-    expect(linksIn("Notes")).toEqual([
       {
         title: "Private Notes",
         href: pageRoute(PageMap.ALERT_EPISODE_VIEW_INTERNAL_NOTE),
@@ -460,8 +461,6 @@ describe("pages they share are named the same", () => {
         title: "Runbooks",
         href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_RUNBOOKS),
       },
-    ]);
-    expect(linksIn("Team")).toEqual([
       {
         title: "Owners",
         href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_OWNERS),
@@ -477,6 +476,37 @@ describe("pages they share are named the same", () => {
         href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_PUBLIC_NOTE),
       },
     ]);
+    expect(linksIn("Advanced")).toEqual([
+      {
+        title: "Custom Fields",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_CUSTOM_FIELDS),
+      },
+      {
+        title: "Settings",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_SETTINGS),
+      },
+      {
+        title: "Notification Logs",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS),
+      },
+      {
+        title: "Audit Logs",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_AUDIT_LOGS),
+      },
+      {
+        title: "Delete Maintenance Event",
+        href: pageRoute(PageMap.SCHEDULED_MAINTENANCE_VIEW_DELETE),
+      },
+    ]);
+    // Scheduled maintenance has no AI rules or remediation (#11676).
+    const allTitles: Array<string> = sectionTitlesInOrder().flatMap(
+      (section: string): Array<string> => {
+        return linksIn(section).map((link: MenuLink): string => {
+          return link.title;
+        });
+      },
+    );
+    expect(allTitles).not.toContain("AI Logs");
   });
 });
 
@@ -490,24 +520,24 @@ describe("a page opens the section it is in", () => {
       "Owners",
     ],
     [
-      "an alert's AI Logs",
+      "an alert's AI Activity",
       PageMap.ALERT_VIEW_AI_LOGS,
       <AlertSideMenu key="alert" modelId={MODEL_ID} />,
       "Notifications",
-      "AI Logs",
+      "AI Activity",
     ],
     [
       "an alert episode's Owners",
       PageMap.ALERT_EPISODE_VIEW_OWNERS,
       <AlertEpisodeSideMenu key="alert-episode" modelId={MODEL_ID} />,
-      "Team",
+      "Overview",
       "Owners",
     ],
     [
       "a maintenance event's Notification Logs",
       PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS,
       <ScheduledMaintenanceSideMenu key="maintenance" modelId={MODEL_ID} />,
-      "Notifications",
+      "Advanced",
       "Notification Logs",
     ],
   ] as Array<[string, PageMap, ReactElement, string, string]>)(

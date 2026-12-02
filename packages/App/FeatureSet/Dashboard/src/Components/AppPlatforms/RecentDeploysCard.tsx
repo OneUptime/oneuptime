@@ -4,7 +4,9 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import CloudAppRevision from "Common/Models/DatabaseModels/CloudAppRevision";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
@@ -22,7 +24,6 @@ import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -36,6 +37,7 @@ import {
   getShortRevision,
 } from "../../Pages/AppPlatforms/Utils/CloudApps";
 import CloudAppFacts, { CloudAppFact } from "./CloudAppFacts";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * App Platforms' Overview: the newest deploys of every app - which app,
@@ -164,7 +166,7 @@ const RecentDeploysCard: FunctionComponent<ComponentProps> = (
       />
     );
   } else if (!deploys) {
-    body = <PageLoader isVisible={true} />;
+    body = <TableSkeleton rows={4} />;
   } else if (deploys.length === 0) {
     body = (
       <p className="text-sm text-gray-500" data-testid="recent-deploys-empty">
@@ -224,15 +226,21 @@ const RecentDeploysCard: FunctionComponent<ComponentProps> = (
                     to={route}
                     className="break-words text-sm font-medium text-gray-900 hover:underline"
                   >
-                    <bdi>{appName || "—"}</bdi>
+                    <bdi>{appName || <EmptyValue />}</bdi>
                   </AppLink>
+                  {/*
+                   * The revision before, then this one, each set apart so
+                   * the arrow points the way the page reads.
+                   */}
                   <span className="font-mono text-sm text-gray-600">
                     <bdi>
                       {getShortRevision({
                         revision: deploy.previousRevision,
                         appName,
                       })}
-                      {" → "}
+                    </bdi>{" "}
+                    <DirectionArrow />{" "}
+                    <bdi>
                       {getShortRevision({ revision: deploy.revision, appName })}
                     </bdi>
                   </span>

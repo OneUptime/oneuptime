@@ -1,5 +1,20 @@
+import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import SmsService from "../Services/SmsService";
-import crypto from "crypto";
+import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
+import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import {
+  findTwilioAccountThatSigned,
+  getTwilioCallbackRefusedMessage,
+  TwilioSignatureCheck,
+} from "Common/Server/Utils/TwilioWebhookSignature";
+import { WebhookRequest } from "Common/Types/Call/CallProvider";
+import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import Select from "Common/Server/Types/Database/Select";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDeliveryStatus,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
 import TwilioPhoneNumbers, {
@@ -21,7 +36,6 @@ import UserNotificationStatus from "Common/Types/UserNotification/UserNotificati
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
 import SmsLogService from "Common/Server/Services/SmsLogService";
-import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -40,28 +54,8 @@ import TestSendAccess, {
 } from "Common/Server/API/TestSendAccess";
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
-import UserOnCallLogTimeline from "Common/Models/DatabaseModels/UserOnCallLogTimeline";
 
 const router: ExpressRouter = Express.getRouter();
-
-// Constant-time comparison of the per-message status-callback token.
-const isStatusCallbackTokenValid: (
-  provided: string,
-  expected: string,
-) => boolean = (provided: string, expected: string): boolean => {
-  const providedBuffer: Buffer = Buffer.from(provided);
-  const expectedBuffer: Buffer = Buffer.from(expected);
-
-  // timingSafeEqual throws on length mismatch, so guard first.
-  if (providedBuffer.length !== expectedBuffer.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(
-    providedBuffer as Uint8Array,
-    expectedBuffer as Uint8Array,
-  );
-};
 
 router.post(
   "/send",
@@ -107,10 +101,62 @@ router.post(
 );
 
 /*
+ * What the delivery-status callback reads of an SMS log: its project too,
+ * whose Twilio configs - with the server's own account - are the accounts
+ * that may have signed the callback.
+ */
+export const SMS_LOG_STATUS_CALLBACK_SELECT: Select<SmsLog> = {
+  _id: true,
+  projectId: true,
+  status: true,
+  statusCallbackToken: true,
+  userOnCallLogTimelineId: true,
+  createdAt: true,
+};
+
+/*
+ * How many times a callback writes its status when the log keeps changing
+ * under it: each try reads the log again, and another callback that wrote
+ * first has decided what this one finds.
+ */
+export const MAX_STATUS_WRITE_ATTEMPTS: number = 3;
+
+const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
+  SmsStatus.Delivered,
+  SmsStatus.Undelivered,
+  SmsStatus.Failed,
+];
+
+/*
+ * Whether a status a callback brings is older than the log's: one still on
+ * the way (Sending, Sent) after the SMS reached a final one.
+ */
+export function isStaleSmsStatus(data: {
+  current: SmsStatus | null | undefined;
+  next: SmsStatus;
+}): boolean {
+  return Boolean(
+    data.current &&
+      FINAL_SMS_STATUSES.includes(data.current) &&
+      !FINAL_SMS_STATUSES.includes(data.next),
+  );
+}
+
+/*
  * Twilio delivery-status callback. Configured as the `statusCallback` URL on each
  * outbound message in SmsService. This is a public webhook (Twilio is unauthenticated),
- * so it is secured by an unguessable per-message token embedded in the URL — never by
- * user/cluster auth. It only advances the delivery status of the single referenced SMS log.
+ * so it is held to two locks - never to user/cluster auth: the unguessable per-message
+ * token embedded in the URL, which says which SMS it is about, and Twilio's signature
+ * (X-Twilio-Signature), made with the auth token of the account the SMS went out on -
+ * the project's own Twilio config, or the OneUptime server's (TwilioWebhookSignature).
+ * The token travels in a URL - Twilio's request logs, a proxy's access log, a
+ * screenshot of the Twilio console - so alone it no longer writes a delivery report: a
+ * request that fails either lock is refused (403), leaves the log as it was, and is
+ * logged with why. It only advances the delivery status of the single referenced SMS log.
+ *
+ * A failure to read or write - the database's - is answered with a 5xx (next(err)),
+ * which the URL asks Twilio to send again on (StatusCallbackRetry): every write here
+ * is a compare-and-set and an SMS is counted once, so a callback sent again is safe.
  */
 router.post(
   "/status-callback/:smsLogId/:token",
@@ -129,12 +175,7 @@ router.post(
 
       const smsLog: SmsLog | null = await SmsLogService.findOneById({
         id: new ObjectID(smsLogId),
-        select: {
-          _id: true,
-          status: true,
-          statusCallbackToken: true,
-          userOnCallLogTimelineId: true,
-        },
+        select: SMS_LOG_STATUS_CALLBACK_SELECT,
         props: {
           isRoot: true,
         },
@@ -149,13 +190,31 @@ router.post(
         return Response.sendEmptySuccessResponse(req, res);
       }
 
-      // Authenticate the callback against the per-message token.
+      // The per-message token in the URL: which SMS it is about.
       if (
         !smsLog.statusCallbackToken ||
         !isStatusCallbackTokenValid(token, smsLog.statusCallbackToken)
       ) {
         logger.warn(
           `SMS status callback with invalid token for log: ${smsLogId}`,
+        );
+        res.status(403).send("Forbidden");
+        return;
+      }
+
+      // Twilio's signature, by the account the SMS went out on.
+      const signed: TwilioSignatureCheck = await findTwilioAccountThatSigned({
+        request: req as unknown as WebhookRequest,
+        projectId: smsLog.projectId,
+        urlSecrets: [token],
+      });
+
+      if (!signed.account) {
+        logger.warn(
+          getTwilioCallbackRefusedMessage({
+            callback: `the SMS status callback for log ${smsLogId}`,
+            reason: signed.refusalReason,
+          }),
         );
         res.status(403).send("Forbidden");
         return;
@@ -174,23 +233,6 @@ router.post(
         return Response.sendEmptySuccessResponse(req, res);
       }
 
-      /*
-       * Provider callbacks can occasionally arrive out of order. Don't let a stale
-       * non-terminal status (Sending/Sent) regress an already-terminal one.
-       */
-      const terminalStatuses: Array<SmsStatus> = [
-        SmsStatus.Delivered,
-        SmsStatus.Undelivered,
-        SmsStatus.Failed,
-      ];
-      if (
-        smsLog.status &&
-        terminalStatuses.includes(smsLog.status) &&
-        !terminalStatuses.includes(mappedStatus)
-      ) {
-        return Response.sendEmptySuccessResponse(req, res);
-      }
-
       const errorCode: string | undefined = req.body["ErrorCode"]
         ? String(req.body["ErrorCode"])
         : undefined;
@@ -198,76 +240,147 @@ router.post(
         ? String(req.body["MessageSid"])
         : undefined;
 
-      let statusMessage: string = `Delivery status: ${mappedStatus}.`;
-      if (messageSid) {
-        statusMessage += ` Message ID: ${messageSid}.`;
-      }
-      if (errorCode) {
-        statusMessage += ` Provider error code: ${errorCode}.`;
-      }
+      const statusMessage: string = getProviderDeliveryStatusMessage({
+        status: mappedStatus,
+        messageId: messageSid,
+        errorCode: errorCode,
+      });
 
       /*
        * Per-delivery-callback bookkeeping stamp. SmsLog has update workflows
        * disabled and no audit/realtime decorators or service update hooks,
        * so skip the full update pipeline.
+       *
+       * Written only while the log still says what was read, in one
+       * statement: Twilio's callbacks for one message can arrive together -
+       * "sent" and "delivered" a moment apart - and out of order. The one
+       * that finds the log changed reads it again and decides again, so a
+       * stale status never overwrites a final one, and a final status is
+       * moved into once.
        */
-      await SmsLogService.updateColumnsByIdWithoutHooks({
-        id: smsLog.id!,
-        data: {
-          status: mappedStatus,
-          statusMessage: statusMessage,
-          ...(errorCode ? { errorCode: errorCode } : {}),
-        },
-      });
+      let current: SmsLog = smsLog;
+      let isWritten: boolean = false;
+
+      for (
+        let attempt: number = 0;
+        attempt < MAX_STATUS_WRITE_ATTEMPTS && !isWritten;
+        attempt++
+      ) {
+        if (attempt > 0) {
+          const latest: SmsLog | null = await SmsLogService.findOneById({
+            id: smsLog.id!,
+            select: SMS_LOG_STATUS_CALLBACK_SELECT,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          if (!latest) {
+            return Response.sendEmptySuccessResponse(req, res);
+          }
+
+          current = latest;
+        }
+
+        /*
+         * Provider callbacks can occasionally arrive out of order. Don't let a stale
+         * non-terminal status (Sending/Sent) regress an already-terminal one.
+         */
+        if (isStaleSmsStatus({ current: current.status, next: mappedStatus })) {
+          return Response.sendEmptySuccessResponse(req, res);
+        }
+
+        isWritten = await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
+          id: smsLog.id!,
+          data: {
+            status: mappedStatus,
+            statusMessage: statusMessage,
+            ...(errorCode ? { errorCode: errorCode } : {}),
+          },
+          expectedData: {
+            // A log with no status yet is expected to have none still.
+            status: (current.status || null) as SmsStatus,
+          },
+        });
+      }
+
+      if (!isWritten) {
+        logger.warn(
+          `SMS status callback could not write the delivery status of log ${smsLogId}: it kept changing.`,
+        );
+        return Response.sendEmptySuccessResponse(req, res);
+      }
+
+      /*
+       * The SMS reached its final status now: how it ended, for the
+       * platform's operator - once, as only the callback that moved the log
+       * into it gets here (notification.delivery.count).
+       */
+      const deliveryStatus: NotificationDeliveryStatus | null =
+        NotificationDeliveryMetrics.getDeliveryStatusOfSms(mappedStatus);
+
+      if (
+        deliveryStatus &&
+        !NotificationDeliveryMetrics.getDeliveryStatusOfSms(current.status)
+      ) {
+        NotificationDeliveryMetrics.recordDelivery({
+          channel: NotificationDeliveryChannel.SMS,
+          provider: NotificationDeliveryProvider.Twilio,
+          providerConfig: getProviderConfigOfCallback(req.query),
+          isOnCallPage: Boolean(current.userOnCallLogTimelineId),
+          status: deliveryStatus,
+          // The log is written just before the SMS is handed to Twilio.
+          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+            current.createdAt,
+          ),
+        });
+      }
 
       /*
        * Reflect a failed delivery back onto the linked on-call timeline entry — the
        * optimistic "Sent" recorded at submit time was wrong. Only correct the optimistic
-       * "Sending"/"Sent" states; never clobber a user action (Acknowledged) or an
-       * intentional Skipped.
+       * "Sending"/"Sent" states, in the same statement as the check; never clobber a
+       * user action (Acknowledged) or an intentional Skipped (OnCallNotificationStatus).
+       * The send writes the timeline only while it still says Sending, so a callback
+       * that lands first is not undone by it.
+       *
+       * A failure Twilio sends again lands here again too - Twilio does when the
+       * first was answered with an error (StatusCallbackRetry) - so a correction
+       * that could not be written the first time, the database failing, is
+       * written now, and one written already is not written again (issue #6874).
+       *
+       * A failed/undelivered on-call SMS could trigger escalation to the next rule
+       * here in the future. Intentionally not implemented yet.
        */
       if (
         smsLog.userOnCallLogTimelineId &&
         SmsService.isFailureStatus(mappedStatus)
       ) {
-        const timeline: UserOnCallLogTimeline | null =
-          await UserOnCallLogTimelineService.findOneById({
-            id: smsLog.userOnCallLogTimelineId,
-            select: {
-              _id: true,
-              status: true,
-            },
-            props: {
-              isRoot: true,
-            },
-          });
+        await recordProviderReport({
+          userOnCallLogTimelineId: smsLog.userOnCallLogTimelineId,
+          status: UserNotificationStatus.Error,
+          statusMessage: statusMessage,
+        });
+      }
 
-        const correctableStatuses: Array<UserNotificationStatus> = [
-          UserNotificationStatus.Sent,
-          UserNotificationStatus.Sending,
-        ];
-
-        if (
-          timeline &&
-          timeline.status &&
-          correctableStatuses.includes(timeline.status)
-        ) {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: smsLog.userOnCallLogTimelineId,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: statusMessage,
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-
-          /*
-           * A failed/undelivered on-call SMS could trigger escalation to the next rule
-           * here in the future. Intentionally not implemented yet.
-           */
-        }
+      /*
+       * A delivered SMS says so on the linked on-call timeline entry too
+       * (#11525), so a person's On-Call Logs draw it Delivered, as its log
+       * does (NotificationLogStatus's readPageNotificationLogStatus): Sent,
+       * with the carrier's report, in place of the message's id alone.
+       * Under the same rule as a failure - over Sent or Sending only - and
+       * Sent once a delivery is reported, so a send that writes its result
+       * after this callback (Sending only) leaves the report in place.
+       */
+      if (
+        smsLog.userOnCallLogTimelineId &&
+        mappedStatus === SmsStatus.Delivered
+      ) {
+        await recordProviderReport({
+          userOnCallLogTimelineId: smsLog.userOnCallLogTimelineId,
+          status: UserNotificationStatus.Sent,
+          statusMessage: statusMessage,
+        });
       }
 
       return Response.sendEmptySuccessResponse(req, res);

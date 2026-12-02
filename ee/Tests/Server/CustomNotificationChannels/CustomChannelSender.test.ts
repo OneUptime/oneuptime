@@ -61,6 +61,7 @@ import SignedWebhookPost, {
   SIGNED_WEBHOOK_MAX_ATTEMPTS,
   SIGNED_WEBHOOK_REQUEST_TIMEOUT_MS,
   SIGNED_WEBHOOK_RETRY_DELAYS_MS,
+  SIGNED_WEBHOOK_TARGET_VALIDATION,
 } from "App/FeatureSet/Notification/Utils/SignedWebhookPost";
 import CustomNotificationChannelService from "Common/Server/Services/CustomNotificationChannelService";
 import { CustomChannelDeliveryResult } from "Common/Server/Services/CustomNotificationChannelDeliveryService";
@@ -68,6 +69,10 @@ import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTi
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import { CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE } from "Common/Server/Utils/Notification/CustomChannelEdition";
 import SSRFProtection from "Common/Server/Utils/SSRFProtection";
+import {
+  APPROVED_WEBHOOK_ADDRESS,
+  approveEveryWebhookAddress,
+} from "Common/Tests/Server/TestingUtils/WebhookAddressCheck";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -79,7 +84,10 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
-import API from "Common/Utils/API";
+import API, { RequestOptions } from "Common/Utils/API";
+import SafeWebhookRequest, {
+  WebhookTarget,
+} from "Common/Server/Utils/SafeWebhookRequest";
 import FakeEnterpriseModule, {
   createEditionStateCases,
   createLicenseSnapshot,
@@ -92,6 +100,10 @@ import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillin
 import EnterpriseFeature, {
   ALL_ENTERPRISE_FEATURES,
 } from "Common/Server/Enterprise/EnterpriseFeature";
+import OnCallTimelineRows, {
+  StoredOnCallNotification,
+} from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
+import { STUCK_NOTIFICATION_STATUS_MESSAGE } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import crypto from "crypto";
 
 const CHANNEL_ID: ObjectID = new ObjectID(
@@ -135,10 +147,15 @@ let find: jest.SpiedFunction<
   typeof CustomNotificationChannelService.findOneById
 >;
 let post: jest.SpiedFunction<typeof API.post>;
-let ssrf: jest.SpiedFunction<typeof SSRFProtection.validateWebhookTargetIsSafe>;
-let updateTimeline: jest.SpiedFunction<
-  typeof UserOnCallLogTimelineService.updateOneById
+let ssrf: jest.SpiedFunction<
+  typeof SSRFProtection.validateAndResolveWebhookTarget
 >;
+/*
+ * The notification's on-call log row: read with its version, and written
+ * only while it holds the status and the version read
+ * (OnCallNotificationStatus.recordSendResult).
+ */
+let timeline: OnCallTimelineRows;
 let sleep: jest.SpiedFunction<typeof SignedWebhookPost.sleep>;
 
 async function send(
@@ -167,13 +184,27 @@ function headersOf(index: number = 0): Record<string, string> {
   return request(index)["headers"] as Record<string, string>;
 }
 
-// What the sender wrote on the notification's on-call log row.
+// What the sender wrote on the notification's on-call log row, and how.
 function timelineWrites(): Array<Record<string, unknown>> {
-  return updateTimeline.mock.calls.map(
-    (call: Array<unknown>): Record<string, unknown> => {
-      return call[0] as Record<string, unknown>;
-    },
-  );
+  return jest
+    .mocked(UserOnCallLogTimelineService.updateOneBy)
+    .mock.calls.map((call: Array<unknown>): Record<string, unknown> => {
+      const write: Record<string, unknown> = call[0] as Record<string, unknown>;
+      const query: Record<string, unknown> = write["query"] as Record<
+        string,
+        unknown
+      >;
+
+      return {
+        id: new ObjectID(String(query["_id"])),
+        data: write["data"],
+        props: write["props"],
+      };
+    });
+}
+
+function row(): StoredOnCallNotification {
+  return timeline.get(TIMELINE_ID)!;
 }
 
 beforeEach(() => {
@@ -184,12 +215,15 @@ beforeEach(() => {
     .spyOn(CustomNotificationChannelService, "findOneById")
     .mockResolvedValue(channel());
   post = jest.spyOn(API, "post").mockResolvedValue(ok() as never);
-  ssrf = jest
-    .spyOn(SSRFProtection, "validateWebhookTargetIsSafe")
-    .mockResolvedValue(undefined as never);
-  updateTimeline = jest
-    .spyOn(UserOnCallLogTimelineService, "updateOneById")
-    .mockResolvedValue(undefined as never);
+  // The check every send runs, approving each URL (WebhookAddressCheck).
+  ssrf = approveEveryWebhookAddress() as unknown as jest.SpiedFunction<
+    typeof SSRFProtection.validateAndResolveWebhookTarget
+  >;
+  timeline = new OnCallTimelineRows();
+  timeline.add(TIMELINE_ID, UserNotificationStatus.Sending, {
+    statusMessage: "Sending to CorpoApp.",
+  });
+  timeline.standIn(UserOnCallLogTimelineService);
   sleep = jest.spyOn(SignedWebhookPost, "sleep").mockResolvedValue(undefined);
 });
 
@@ -213,10 +247,45 @@ describe("what is sent", () => {
     );
     expect(headersOf()["User-Agent"]).toBe(CUSTOM_CHANNEL_USER_AGENT);
     expect(CUSTOM_CHANNEL_USER_AGENT).toBe("OneUptime-CustomChannel/1.0");
-    expect(request()["options"]).toEqual({
+    expect(request()["options"]).toMatchObject({
       timeout: SIGNED_WEBHOOK_REQUEST_TIMEOUT_MS,
       doNotFollowRedirects: true,
+      // Exactly the URL that was checked, on Node's http adapter (issue 6611).
+      dispatchUrl: URL_TEXT,
+      useNodeHttpAdapter: true,
     });
+  });
+
+  test("the channel's URL is checked with the installation's own rule, and every attempt dials what that check approved (issue 6611)", async () => {
+    post
+      .mockResolvedValueOnce(
+        new HTTPErrorResponse(503, { message: "restarting" }, {}) as never,
+      )
+      .mockResolvedValueOnce(ok() as never);
+    const sendSpy: jest.SpiedFunction<typeof SafeWebhookRequest.send> =
+      jest.spyOn(SafeWebhookRequest, "send");
+
+    await send();
+
+    expect(ssrf).toHaveBeenCalledTimes(1);
+    expect(ssrf.mock.calls[0]![1]).toBe(SIGNED_WEBHOOK_TARGET_VALIDATION);
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+
+    const target: WebhookTarget = sendSpy.mock.calls[0]![0];
+
+    expect(target.url.href).toBe(URL_TEXT);
+    expect(target.addresses).toEqual([
+      { address: APPROVED_WEBHOOK_ADDRESS, family: 4 },
+    ]);
+    expect(sendSpy.mock.calls[1]![0]).toBe(target);
+
+    for (const call of post.mock.calls) {
+      const options: RequestOptions = (call[0] as { options: RequestOptions })
+        .options;
+
+      expect(options.httpAgent).toBeDefined();
+      expect(options.httpsAgent).toBeDefined();
+    }
   });
 
   test("signed with the channel's own secret, over the exact body", async () => {
@@ -312,7 +381,7 @@ describe("delivered", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(updateTimeline).not.toHaveBeenCalled();
+    expect(timeline.writes).toEqual([]);
   });
 
   test("a channel with no name is called the custom channel", async () => {
@@ -590,6 +659,124 @@ describe("nothing people read names the URL", () => {
   });
 });
 
+/*
+ * Issue #7082: the result is written over Sending only, at the version
+ * read. The company's app may show the page - and the person acknowledge or
+ * escalate it from there, or from another of its messages - before the
+ * channel's service has answered the request; that answer stays theirs.
+ */
+describe("written over Sending only", () => {
+  test("written at the status and the version read, as root", async () => {
+    await send();
+
+    expect(
+      jest.mocked(UserOnCallLogTimelineService.updateOneBy).mock.calls[0]![0],
+    ).toEqual({
+      query: {
+        _id: TIMELINE_ID.toString(),
+        status: UserNotificationStatus.Sending,
+        version: 1,
+      },
+      data: {
+        status: UserNotificationStatus.Sent,
+        statusMessage: "Sent to CorpoApp (HTTP 200).",
+      },
+      props: { isRoot: true },
+    });
+    expect(row()).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: "Sent to CorpoApp (HTTP 200).",
+      version: 2,
+    });
+  });
+
+  test.each([
+    [UserNotificationStatus.Acknowledged, "Notification Acknowledged"],
+    [UserNotificationStatus.PassedOn, "Escalated from this notification."],
+    [UserNotificationStatus.Skipped, "Skipped."],
+  ])(
+    "a page already %s - from the app, or another of its messages - stays: the result is not written over it",
+    async (status: UserNotificationStatus, statusMessage: string) => {
+      row().status = status;
+      row().statusMessage = statusMessage;
+
+      const result: CustomChannelDeliveryResult = await send();
+
+      // The answer to whoever sent it is the same.
+      expect(result).toEqual({
+        ok: true,
+        statusCode: 200,
+        message: "Sent to CorpoApp (HTTP 200).",
+      });
+      expect(row()).toMatchObject({
+        status: status,
+        statusMessage: statusMessage,
+        version: 1,
+      });
+      expect(timeline.writes).toEqual([]);
+    },
+  );
+
+  test("an undelivered page acknowledged meanwhile stays acknowledged: Error is not written over the answer", async () => {
+    row().status = UserNotificationStatus.Acknowledged;
+    row().statusMessage = "Notification Acknowledged";
+    post.mockResolvedValue(refused(400) as never);
+
+    const result: CustomChannelDeliveryResult = await send();
+
+    expect(result.ok).toBe(false);
+    expect(row()).toMatchObject({
+      status: UserNotificationStatus.Acknowledged,
+      statusMessage: "Notification Acknowledged",
+    });
+  });
+
+  test("an acknowledgement landing between the read and the write stays: read again, and left", async () => {
+    timeline.whenRead((stored: StoredOnCallNotification) => {
+      stored.status = UserNotificationStatus.Acknowledged;
+      stored.statusMessage = "Notification Acknowledged";
+    });
+
+    await send();
+
+    expect(row()).toMatchObject({
+      status: UserNotificationStatus.Acknowledged,
+      statusMessage: "Notification Acknowledged",
+    });
+    expect(timeline.writes).toEqual([]);
+    expect(UserOnCallLogTimelineService.findOneById).toHaveBeenCalledTimes(2);
+  });
+
+  test("the stuck check's verdict is replaced: the result came late, and says how it went", async () => {
+    row().status = UserNotificationStatus.Error;
+    row().statusMessage = STUCK_NOTIFICATION_STATUS_MESSAGE;
+
+    await send();
+
+    expect(row()).toMatchObject({
+      status: UserNotificationStatus.Sent,
+      statusMessage: "Sent to CorpoApp (HTTP 200).",
+    });
+  });
+
+  test("an Error written already - not the stuck check's - stays", async () => {
+    row().status = UserNotificationStatus.Error;
+    row().statusMessage = "Not sent: this project is blocked.";
+
+    await send();
+
+    expect(row().statusMessage).toBe("Not sent: this project is blocked.");
+    expect(timeline.writes).toEqual([]);
+  });
+
+  test("a row that is gone: nothing is written, and the answer is the same", async () => {
+    timeline.rows.clear();
+
+    await expect(send()).resolves.toMatchObject({ ok: true });
+    expect(UserOnCallLogTimelineService.updateOneBy).not.toHaveBeenCalled();
+  });
+});
+
 describe("asked again whether custom channels are active", () => {
   test("on the Community Edition nothing is read, checked or sent, and the log row says why", async () => {
     uninstallEnterpriseModule();
@@ -650,7 +837,7 @@ describe("asked again whether custom channels are active", () => {
 
     expect(result.message).toBe(CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE);
     expect(post).not.toHaveBeenCalled();
-    expect(updateTimeline).not.toHaveBeenCalled();
+    expect(timeline.writes).toEqual([]);
   });
 
   test("a license that names custom channels alone is enough", async () => {

@@ -8,7 +8,9 @@ import {
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
+import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Renders the real monitor overview page (Pages/Monitor/View/Layout and
@@ -436,6 +438,21 @@ function headline(page: Page): Locator {
   return page.getByTestId("monitor-overview-headline");
 }
 
+/*
+ * The status badge of a monitor whose status says something is wrong: a
+ * button named by the status that opens what made it so (#9592), with
+ * "Show why" as its hint for a screen reader and under the pointer.
+ */
+async function expectStatusWhy(page: Page, status: string): Promise<void> {
+  const why: Locator = page
+    .getByTestId("monitor-overview-badge")
+    .getByRole("button", { name: status, exact: true });
+
+  await expect(why).toHaveText(status);
+  await expect(why).toHaveAttribute("aria-haspopup", "dialog");
+  await expect(why).toHaveAccessibleDescription("Show why");
+}
+
 function statBar(page: Page): Locator {
   return page.getByRole("group", { name: "Uptime and open work", exact: true });
 }
@@ -517,6 +534,13 @@ async function factValue(page: Page, label: string): Promise<string> {
   return pair ? pair.value : "";
 }
 
+/*
+ * Each stat tile as it is drawn: its label, figure and description, without
+ * the words only a screen reader reads (.sr-only). A figure the monitor has
+ * no reading for is EmptyFigure (#8647): a quiet dash on screen, "Not set"
+ * out loud. Read whole, its textContent was "—Not set", which no one sees or
+ * hears (#8735); statFigureWords reads what is heard.
+ */
 async function statCells(page: Page): Promise<Array<StatCell>> {
   return statBar(page)
     .locator(":scope > div")
@@ -524,7 +548,11 @@ async function statCells(page: Page): Promise<Array<StatCell>> {
       return cells.map((cell: Element): StatCell => {
         const parts: Array<string> = Array.from(cell.children).map(
           (child: Element): string => {
-            return (child.textContent || "").trim();
+            const drawn: Element = child.cloneNode(true) as Element;
+            drawn.querySelectorAll(".sr-only").forEach((words: Element) => {
+              words.remove();
+            });
+            return (drawn.textContent || "").trim();
           },
         );
         const result: StatCell = {
@@ -535,6 +563,40 @@ async function statCells(page: Page): Promise<Array<StatCell>> {
           result.description = parts[2];
         }
         return result;
+      });
+    });
+}
+
+// What a screen reader hears of a stat tile's figure, and whether it is EmptyFigure.
+interface StatFigureWords {
+  heard: string;
+  isEmptyFigure: boolean;
+}
+
+/*
+ * Each stat tile's figure as a screen reader reads it: its text without
+ * what is hidden from one (aria-hidden), the quiet dash among it.
+ */
+async function statFigureWords(page: Page): Promise<Array<StatFigureWords>> {
+  return statBar(page)
+    .locator(":scope > div")
+    .evaluateAll((cells: Array<Element>): Array<StatFigureWords> => {
+      return cells.map((cell: Element): StatFigureWords => {
+        const figure: Element | undefined = cell.children[1];
+        if (!figure) {
+          return { heard: "", isEmptyFigure: false };
+        }
+        const heard: Element = figure.cloneNode(true) as Element;
+        heard
+          .querySelectorAll('[aria-hidden="true"]')
+          .forEach((hidden: Element) => {
+            hidden.remove();
+          });
+        return {
+          heard: (heard.textContent || "").trim(),
+          isEmptyFigure:
+            figure.querySelector('[data-testid="empty-figure"]') !== null,
+        };
       });
     });
 }
@@ -671,12 +733,21 @@ async function skeletonWasSeen(page: Page): Promise<boolean> {
  * ---------------------------------------------------------------------------
  */
 
+/*
+ * How long the monitor has been Operational, by its two largest units: each
+ * number held to its unit by a no-break space (#8669), which a pattern
+ * matches as written.
+ */
+const OPERATIONAL_FOR: RegExp = new RegExp(
+  `^Operational for ${withUnit(3, "days")}, ${withUnit(4, "hours")}`,
+);
+
 test.describe("probe checks", () => {
   test("api operational desktop", async ({ page }: { page: Page }) => {
     await openReady(page);
     await expectSettled(page);
 
-    await expect(headline(page)).toHaveText(/^Operational for 3 days, 4 hours/);
+    await expect(headline(page)).toHaveText(OPERATIONAL_FOR);
     await expect(page.getByTestId("monitor-overview-badge")).toHaveText(
       "Operational",
     );
@@ -690,8 +761,14 @@ test.describe("probe checks", () => {
       "Probes",
       "Owners",
     ]);
-    expect(await factValue(page, "Latest result")).toBe(
-      "Up · 182 ms · HTTP 200from Frankfurt (eu-central-1)",
+    /*
+     * Read as a string, so the space is held: the response time keeps its
+     * unit on its line (#8302), as the product writes it (#8689).
+     */
+    expect(withSpacesShown(await factValue(page, "Latest result"))).toBe(
+      withSpacesShown(
+        `Up · ${withUnit(182, "ms")} · HTTP 200from Frankfurt (eu-central-1)`,
+      ),
     );
     expect(await factValue(page, "Probes")).toBe("3 of 3 reporting");
 
@@ -706,13 +783,17 @@ test.describe("probe checks", () => {
     // Four stat cells, in order, from the server's uptime summary.
     expect(await statCells(page)).toEqual([
       {
-        label: "Uptime · 24 hours",
+        label: `Uptime · ${withUnit(24, "hours")}`,
         value: "100%",
         description: "No downtime",
       },
-      { label: "Uptime · 7 days", value: "99.652%", description: "Down 35m" },
       {
-        label: "Uptime · 30 days",
+        label: `Uptime · ${withUnit(7, "days")}`,
+        value: "99.652%",
+        description: "Down 35m",
+      },
+      {
+        label: `Uptime · ${withUnit(30, "days")}`,
         value: "99.703%",
         description: "Down 2h 8m",
       },
@@ -735,13 +816,25 @@ test.describe("probe checks", () => {
       "Monitor Summary",
       "Recent activity",
     ]);
+    // When this goes down (#6810) follows the open work on every monitor.
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
-      "Recent status changes",
-      "Probes",
-      "Details",
-      "Linked Resources",
+      "When this goes down",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Probes");
+    // Secondary reference cards live inside the folded Details & Connections section.
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
     /*
      * What the monitor watches beyond its own configuration (the cluster,
      * hosts, databases or services behind it), on its own card under
@@ -789,7 +882,13 @@ test.describe("probe checks", () => {
     await openReady(page);
     await expectSettled(page);
 
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
     const details: Locator = card(sideColumn(page), "Details");
+    await expect(details).toBeVisible();
     const labels: Array<string> = (
       await details.locator("label").allInnerTexts()
     )
@@ -813,7 +912,8 @@ test.describe("probe checks", () => {
     await expect(created.getByTestId("detail-created-at-label")).toHaveText(
       "Created",
     );
-    await expect(createdValue).toHaveText("Mar 02 2026, 09:30 AM GMT");
+    // In the browser's zone, UTC, named as it is (#8475).
+    await expect(createdValue).toHaveText("Mar 2, 2026, 9:30 AM UTC");
     await expect(createdValue).toHaveAttribute(
       "datetime",
       "2026-03-02T09:30:00.000Z",
@@ -847,7 +947,7 @@ test.describe("probe checks", () => {
     // The time to the second, on hover.
     await createdValue.hover();
     await expect(page.getByRole("tooltip")).toHaveText(
-      "Mar 02 2026, 09:30:00 AM GMT",
+      "Mar 2, 2026, 9:30:00 AM UTC",
     );
   });
 
@@ -858,16 +958,19 @@ test.describe("probe checks", () => {
     await expect(page.getByTestId("monitor-overview-icon")).toHaveClass(
       /bg-red-50/,
     );
-    await expect(page.getByTestId("monitor-overview-badge")).toHaveText(
-      "Offline",
-    );
+    // Every probe sees it down, so the badge says why when pressed.
+    await expectStatusWhy(page, "Offline");
     expect(
       await backgroundColor(page.getByTestId("monitor-overview-status-dot")),
     ).toBe(OFFLINE_RGB);
     await expect(headline(page)).toHaveText("Offline for 12 minutes");
 
     const latest: string = await factValue(page, "Latest result");
-    expect(latest.startsWith("Down · 94 ms · HTTP 503")).toBe(true);
+    expect(withSpacesShown(latest)).toMatch(
+      new RegExp(
+        `^${escapeRegExp(withSpacesShown(`Down · ${withUnit(94, "ms")} · HTTP 503`))}`,
+      ),
+    );
     expect(latest).toContain(
       "HTTP 503 Service Unavailable: upstream connect error before headers.",
     );
@@ -969,7 +1072,7 @@ test.describe("probe checks", () => {
     await expectSettled(page);
 
     await expect(page.getByTestId("monitor-overview-badge")).toHaveText(
-      "Probes Not Enabled",
+      "No Probe Enabled",
     );
     await expect(headline(page)).toHaveText(
       "Every probe is turned off for this monitor",
@@ -979,7 +1082,7 @@ test.describe("probe checks", () => {
     );
     // The hero owns the state: no red banner repeats it.
     await expect(
-      page.getByText("Probes Not Enabled", { exact: true }),
+      page.getByText("No Probe Enabled", { exact: true }),
     ).toHaveCount(1);
     await expect(
       page.getByText(/not being monitored because all probes/),
@@ -1008,7 +1111,7 @@ test.describe("probe checks", () => {
     );
     await expect(
       page.getByTestId("monitor-overview-secondary-badge"),
-    ).toHaveText(["Probes Not Enabled"]);
+    ).toHaveText(["No Probe Enabled"]);
     await expect(headline(page)).toHaveText("Monitoring is turned off");
     await expect(page.getByTestId("monitor-overview-last-known")).toHaveText(
       "Last recorded status: Operational",
@@ -1127,6 +1230,38 @@ test.describe("probe checks", () => {
     expect(await factValue(page, "Probes")).toBe("3 enabledChecks paused");
   });
 
+  /*
+   * Turning monitoring off starts a status event with the status the
+   * monitor holds (issue #6480): six hours ago here. Recent status changes
+   * marks it, so the two Operational rows read as one status with
+   * monitoring turned off, not as the same status twice.
+   */
+  test("a disabled monitor's recent status changes mark the time with monitoring off", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, { query: "state=disabled" });
+
+    const statusChanges: Locator = page.getByTestId(
+      "monitor-status-change-row",
+    );
+    const newest: Locator = statusChanges.first();
+
+    await expect(newest).toContainText("Operational");
+    await expect(newest.getByTestId("monitoring-off-indicator")).toHaveText(
+      "Monitoring Off",
+    );
+    await expect(
+      newest.getByTestId("currently-active-indicator"),
+    ).toBeVisible();
+    await expect(newest).toContainText("for 6 hours · started 6 hours ago");
+    await expect(statusChanges.nth(1)).toContainText("Operational");
+    await expect(
+      statusChanges.getByTestId("monitoring-off-indicator"),
+    ).toHaveCount(1);
+  });
+
   test("stale", async ({ page }: { page: Page }) => {
     await openReady(page, { query: "state=stale" });
 
@@ -1162,8 +1297,8 @@ test.describe("probe checks", () => {
     await expect(page.getByTestId("monitor-overview-icon")).toHaveClass(
       /bg-amber-50/,
     );
-    expect(await factValue(page, "Latest result")).toContain(
-      "Up · 2410 ms · HTTP 200",
+    expect(withSpacesShown(await factValue(page, "Latest result"))).toContain(
+      withSpacesShown(`Up · ${withUnit("2,410", "ms")} · HTTP 200`),
     );
   });
 
@@ -1200,7 +1335,7 @@ test.describe("probe checks", () => {
     await expect(page.getByTestId("monitor-overview-badge")).toHaveText(
       "Operational",
     );
-    await expect(headline(page)).toHaveText(/^Operational for 3 days, 4 hours/);
+    await expect(headline(page)).toHaveText(OPERATIONAL_FOR);
     await expect(
       page.getByTestId("monitor-overview-secondary-badge"),
     ).toHaveCount(0);
@@ -1255,6 +1390,13 @@ test.describe("probe checks", () => {
     await expect(headline(page)).toHaveText("Waiting for the first check");
     await expect(page.getByTestId("monitor-overview-explanation")).toHaveText(
       "3 probes check this every 5 minutes. The first result usually arrives within a few minutes.",
+    );
+    /*
+     * Nothing has been checked, so no status was recorded: Operational is
+     * only the status it was created in (#7464).
+     */
+    await expect(page.getByTestId("monitor-overview-last-known")).toHaveCount(
+      0,
     );
     // Bars for a monitor that never reported would all say "No data".
     await expect(statBar(page)).toHaveCount(0);
@@ -1409,11 +1551,18 @@ test.describe("other monitor families", () => {
 
     expect(await factLabels(page)).toEqual([
       "Missing-request window",
-      "Last missing-request check",
+      "Missing-request check",
       "Owners",
     ]);
     expect(await factValue(page, "Missing-request window")).toBe(
-      "30 minutesFrom this monitor's criteria",
+      `${withUnit(30, "minutes")}From this monitor's criteria`,
+    );
+    /*
+     * Checked 40 seconds ago, on the sweep's schedule: the fact says the
+     * schedule, not a stamp written only every few minutes (#8123).
+     */
+    expect(await factValue(page, "Missing-request check")).toBe(
+      `Every ${withUnit(30, "seconds")}`,
     );
     await expect(page.getByTestId("monitor-overview-pulse")).toContainText(
       "Last request 7 minutes ago",
@@ -1496,9 +1645,13 @@ test.describe("other monitor families", () => {
     );
     expect(await factLabels(page)).toEqual([
       "Missing-email window",
-      "Last missing-email check",
+      "Missing-email check",
       "Owners",
     ]);
+    // Checked on the sweep's schedule, as an incoming request is (#8123).
+    expect(await factValue(page, "Missing-email check")).toBe(
+      `Every ${withUnit(30, "seconds")}`,
+    );
   });
 
   test("server awaiting", async ({ page }: { page: Page }) => {
@@ -1547,12 +1700,22 @@ test.describe("other monitor families", () => {
     );
     await expect(card(page, "Probes")).toHaveCount(0);
     await expect(card(page, "Response time")).toHaveCount(0);
+    // When this goes down (#6810) follows the open work on every monitor.
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
-      "Recent status changes",
-      "Details",
-      "Linked Resources",
+      "When this goes down",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Linked Resources")).toBeVisible();
   });
 
   test("kubernetes whose evaluations stopped landing", async ({
@@ -1730,6 +1893,12 @@ test.describe("roles", () => {
         "—|No access to status history",
         "—|No access to status history",
       ]);
+    // Each dash is the quiet one, heard as "Not set" (#8735).
+    expect((await statFigureWords(page)).slice(0, 3)).toEqual([
+      { heard: "Not set", isEmptyFigure: true },
+      { heard: "Not set", isEmptyFigure: true },
+      { heard: "Not set", isEmptyFigure: true },
+    ]);
     const history: Locator = card(page, "Uptime history");
     await expect(history.getByTestId("monitor-uptime-forbidden")).toContainText(
       "Uptime history is hidden",
@@ -1775,15 +1944,25 @@ test.describe("failures", () => {
       "The uptime history could not be computed.",
     );
     expect((await statCells(page))[0]).toEqual({
-      label: "Uptime · 24 hours",
+      label: `Uptime · ${withUnit(24, "hours")}`,
       value: "—",
       description: "Uptime is unavailable",
+    });
+    // The quiet dash, heard as "Not set" (#8735).
+    expect((await statFigureWords(page))[0]).toEqual({
+      heard: "Not set",
+      isEmptyFigure: true,
     });
 
     await history.getByRole("button", { name: "Try again" }).click();
     await expect(uptimeBars(page)).toHaveCount(90);
     await expect(error).toHaveCount(0);
     expect((await statCells(page))[0]?.value).toBe("100%");
+    // A figure is heard as it is drawn.
+    expect((await statFigureWords(page))[0]).toEqual({
+      heard: "100%",
+      isEmptyFigure: false,
+    });
     expect(await apiRequestsTo(page, "/monitor/uptime-summary/")).toHaveLength(
       2,
     );
@@ -1874,9 +2053,13 @@ test.describe("failures", () => {
  * ---------------------------------------------------------------------------
  */
 
-// The database upgrade's window, 08:00 to 10:00 UTC two days ago.
+/*
+ * The database upgrade's window, 08:00 to 10:00 UTC two days ago, on the
+ * reader's clock: the browser runs in UTC, which the Dashboard names UTC
+ * (#8475; moment's guess, Africa/Abidjan, read GMT until then).
+ */
 const MAINTENANCE_WINDOW_TEXT: RegExp =
-  /^Sep 19, (08:00|8:00 AM) – (10:00|10:00 AM) (UTC|GMT)$/;
+  /^Sep 19, (08:00|8:00 AM) – (10:00|10:00 AM) UTC$/;
 
 // The list reads of scheduled maintenance, and of its states.
 const SCHEDULED_MAINTENANCE_LIST: RegExp = /^ScheduledMaintenance$/;
@@ -1945,7 +2128,7 @@ test.describe("scheduled maintenance on the uptime strip", () => {
 
     await expect(bars.nth(87)).toHaveAttribute(
       "aria-label",
-      /1 scheduled maintenance event$/,
+      /1 maintenance event$/,
     );
 
     await expect(
@@ -1996,7 +2179,7 @@ test.describe("scheduled maintenance on the uptime strip", () => {
     await expect(dialog).toContainText(
       "No incidents were reported on this day.",
     );
-    // On the reader's clock: the browser runs in UTC, which moment names GMT.
+    // On the reader's clock: the browser runs in UTC, named UTC.
     await expect(
       dialog.getByTestId("uptime-day-maintenance-window"),
     ).toHaveText(MAINTENANCE_WINDOW_TEXT);
@@ -2193,6 +2376,14 @@ test.describe("refresh and polling", () => {
     const summaryUrl: URL = new URL(
       (await apiRequestsTo(page, "/monitor/uptime-summary/"))[0]!.url,
     );
+    /*
+     * The zone every other time on the Dashboard is shown in (f46caf43d95):
+     * User Settings', else the browser's. moment-timezone reads the
+     * browser's own name only when it is longer than three letters, so it
+     * guessed this browser's UTC from its clock as Africa/Abidjan; the
+     * Dashboard takes the browser's own "UTC" where the guess keeps its
+     * clock (#8475), and the page sends that.
+     */
     expect(summaryUrl.searchParams.get("timezone")).toBe("UTC");
 
     // The monitor's own probe rows, not every probe in the project.
@@ -2642,10 +2833,11 @@ test.describe("the hero's actions", () => {
     // The server starts it at its own now.
     expect(creates[0]!.data["startsAt"]).toBeUndefined();
 
-    // The page reads the monitor again and shows the new status.
-    await expect(page.getByTestId("monitor-overview-badge")).toHaveText(
-      "Offline",
-    );
+    /*
+     * The page reads the monitor again and shows the new status, which
+     * says why when pressed.
+     */
+    await expectStatusWhy(page, "Offline");
     await expect(headline(page)).toHaveText(/^Offline/);
     await expect(page.getByTestId("monitor-overview-icon")).toHaveClass(
       /bg-red-50/,
@@ -2850,21 +3042,23 @@ async function openLogs(page: Page, type: MonitorTypeKey): Promise<void> {
   await expect(page.getByTestId("synthetic-banner")).toBeVisible({
     timeout: 60000,
   });
-  await expect(card(page, "Monitor Logs")).toBeVisible({ timeout: 30000 });
+  await expect(card(page, "Monitoring Logs")).toBeVisible({ timeout: 30000 });
   await expect(page.getByTestId("row-actions").first()).toBeVisible({
     timeout: 30000,
   });
 }
 
 function logRows(page: Page): Locator {
-  return card(page, "Monitor Logs")
+  return card(page, "Monitoring Logs")
     .locator("tbody tr")
     .filter({ has: page.getByTestId("row-actions") });
 }
 
 async function columnTitles(page: Page): Promise<Array<string>> {
   return (
-    await card(page, "Monitor Logs").getByRole("columnheader").allInnerTexts()
+    await card(page, "Monitoring Logs")
+      .getByRole("columnheader")
+      .allInnerTexts()
   ).map((title: string): string => {
     return title.trim();
   });
@@ -2962,7 +3156,7 @@ test.describe("monitoring logs", () => {
       await page.setViewportSize({ width, height: 900 });
       await openLogs(page, "incoming-email");
 
-      const table: Locator = card(page, "Monitor Logs");
+      const table: Locator = card(page, "Monitoring Logs");
       /*
        * The table's own box. It scrolls (overflow-x-auto) only while its
        * rows are wider than the card, so it is found by its test id.
@@ -3347,6 +3541,19 @@ test.describe("responsive", () => {
         await openReady(page, { type });
         await expectSettled(page);
 
+        /*
+         * Details & Connections starts folded on the monitor overview (#11673);
+         * open it so its inner Details and Linked Resources sections are checked
+         * alongside the top-level cards.
+         */
+        const detailsFold: Locator = page
+          .getByTestId("monitor-overview-details-connections-card")
+          .getByTestId("folded-section");
+        if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+          await detailsFold.getByTestId("folded-section-header").click();
+          await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+        }
+
         const cards: Locator = page
           .getByTestId("card")
           .filter({ has: page.getByTestId("card-header-actions") })
@@ -3484,8 +3691,10 @@ test.describe("owners, added from the hero", () => {
         "Checkout SRE",
         "Platform",
       ]);
-    const control: Box = (await add.boundingBox())!;
-    const popup: Box = (await list.boundingBox())!;
+    const [control, popup] = (await boxesInOneFrame([add, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(popup.y, "under Add owners").toBeGreaterThanOrEqual(
       control.y + control.height - 0.5,
     );
@@ -3568,9 +3777,13 @@ test.describe("owners, added from the hero", () => {
       .toEqual(["Jordan Patel", "Platform"]);
     await list.getByRole("option", { name: /Jordan Patel/ }).click();
 
-    await expect(
-      owners.getByRole("img", { name: "Jordan Patel" }),
-    ).toBeVisible();
+    /*
+     * His avatar: an image named by its owner (#9769), with his profile
+     * picture drawn inside it.
+     */
+    const avatar: Locator = owners.getByLabel("Jordan Patel", { exact: true });
+    await expect(avatar).toHaveAttribute("role", "img");
+    await expect(avatar).toBeVisible();
     await expect
       .poll(async (): Promise<Array<string>> => {
         return listedNames(list);

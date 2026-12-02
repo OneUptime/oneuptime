@@ -50,10 +50,15 @@ import DataConfidence from "../../../../Types/DataSecurity/DataConfidence";
 import DataSensitivity from "../../../../Types/DataSecurity/DataSensitivity";
 import DataSecurityIssueStatus from "../../../../Types/DataSecurity/DataSecurityIssueStatus";
 import DataStoreEnvironment from "../../../../Types/DataSecurity/DataStoreEnvironment";
-import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
+import {
+  DECLARED_DATA_STORE_KINDS,
+  DataStoreKind,
+} from "../../../../Types/DataSecurity/DataStoreKind";
+import { declaredDataStoreKey } from "../../../../Types/DataSecurity/DataStoreKey";
 import {
   DataStoreExposure,
   DataStorePostureFacts,
+  DataStorePostureReadFrom,
 } from "../../../../Types/DataSecurity/DataStorePosture";
 import * as CheckCatalog from "../../../../Types/DataSecurity/DataSecurityCheckCatalog";
 import { ResidencyRuleInput } from "../../../../Types/DataSecurity/DataSecurityResidency";
@@ -566,6 +571,7 @@ function factsOf(overrides: Partial<StoreFacts> = {}): StoreFacts {
   return {
     findings: [],
     unscrubbedDataTypeIds: new Set(),
+    containedDataTypeIds: new Set(),
     hasOwner: true,
     readers: new Set(),
     unusedReaders: new Map(),
@@ -687,8 +693,9 @@ describe("DataSecurityEvaluator.evaluateStore", () => {
           { readAt: NOW.toISOString(), publicRead: false },
           DataStoreExposure.Private,
         ],
-        [{ publicRead: true }, DataStoreExposure.Unknown],
-        [undefined, DataStoreExposure.Unknown],
+        // Nothing read yet of a bucket its connection reads (#11140).
+        [{ publicRead: true }, DataStoreExposure.NotChecked],
+        [undefined, DataStoreExposure.NotChecked],
       ];
 
     for (const [index, [posture, exposure]] of cases.entries()) {
@@ -768,6 +775,52 @@ describe("DataSecurityEvaluator.evaluateStore", () => {
       "secrets-in-telemetry",
       "sensitive-data-in-telemetry",
     ]);
+  });
+
+  test("data a scrub rule only hides reaches the reconciler as a contained check, on a telemetry store only (#10368)", async () => {
+    const logs: DataStore = storeOf({
+      name: "checkout · Logs",
+      kind: DataStoreKind.TelemetryLogs,
+      storeKey: "telemetry:service-1:Logs",
+    });
+    const bucket: DataStore = storeOf({ name: "support-attachments" });
+    const reconcileSpy: jest.SpyInstance = jest.spyOn(
+      DataSecurityIssueReconciler,
+      "reconcileStore",
+    );
+    const facts: () => StoreFacts = (): StoreFacts => {
+      return factsOf({
+        findings: [
+          EMAIL_HIGH,
+          { dataTypeId: "generic-secret", confidence: DataConfidence.High },
+        ],
+        // The email is hidden at ingest; the secret is not, and still fails.
+        unscrubbedDataTypeIds: new Set(["generic-secret"]),
+        containedDataTypeIds: new Set(["email-address"]),
+      });
+    };
+    const lastInput: () => ReconcileStoreInput = (): ReconcileStoreInput => {
+      return reconcileSpy.mock.calls[
+        reconcileSpy.mock.calls.length - 1
+      ]![0] as ReconcileStoreInput;
+    };
+
+    await evaluateOne({ store: logs, facts: facts() });
+
+    expect([...(lastInput().containedCheckIds || [])]).toEqual([
+      "sensitive-data-in-telemetry",
+    ]);
+    expect(
+      checkOn("checkout · Logs", "sensitive-data-in-telemetry")?.result.status,
+    ).toBe(CheckCatalog.DataSecurityCheckStatus.Pass);
+    expect(
+      checkOn("checkout · Logs", "secrets-in-telemetry")?.result.status,
+    ).toBe(CheckCatalog.DataSecurityCheckStatus.Fail);
+
+    // A bucket's findings are never scrubbed, so nothing of it is contained.
+    await evaluateOne({ store: bucket, facts: facts() });
+
+    expect(lastInput().containedCheckIds).toBeUndefined();
   });
 
   test("residency rules the store's region or replicas break reach the checks", async () => {
@@ -863,6 +916,102 @@ describe("DataSecurityEvaluator.evaluateStore", () => {
       "Plain-text passwords in public.users.password.",
     );
     expect(checkRunOf("orders-db").input.plaintextPasswordFields).toEqual([]);
+  });
+
+  test("a store's exposure before anything reads it is its kind's: not checked yet, not checkable, or OneUptime's own", async () => {
+    const cases: Array<
+      [DataStoreKind, DataStorePostureFacts | undefined, DataStoreExposure]
+    > = [
+      [DataStoreKind.Elasticsearch, undefined, DataStoreExposure.NotChecked],
+      [DataStoreKind.OpenSearch, undefined, DataStoreExposure.NotChecked],
+      [DataStoreKind.PostgreSql, undefined, DataStoreExposure.CannotBeChecked],
+      [DataStoreKind.MongoDb, undefined, DataStoreExposure.CannotBeChecked],
+      [DataStoreKind.AwsAthena, undefined, DataStoreExposure.CannotBeChecked],
+      [DataStoreKind.TelemetryLogs, undefined, DataStoreExposure.Private],
+      // Asked at its own address from inside the network: the internet's reach cannot be told.
+      [
+        DataStoreKind.Elasticsearch,
+        {
+          readAt: NOW.toISOString(),
+          readFrom: DataStorePostureReadFrom.Network,
+          anonymousRead: false,
+          anonymousWrite: false,
+          publicRead: false,
+          publicWrite: false,
+          publicNetworkAccess: null,
+          openToAllAddresses: null,
+          unknowableFacts: ["publicNetworkAccess", "openToAllAddresses"],
+        },
+        DataStoreExposure.Unknown,
+      ],
+      // Reached by OneUptime Cloud's servers, over the internet.
+      [
+        DataStoreKind.OpenSearch,
+        {
+          readAt: NOW.toISOString(),
+          readFrom: DataStorePostureReadFrom.Internet,
+          anonymousRead: false,
+          anonymousWrite: false,
+          publicRead: false,
+          publicWrite: false,
+          publicNetworkAccess: true,
+          openToAllAddresses: null,
+        },
+        DataStoreExposure.InternetReachable,
+      ],
+    ];
+
+    for (const [index, [kind, posture, exposure]] of cases.entries()) {
+      const store: DataStore = storeOf({
+        name: `store-${index}`,
+        kind,
+        storeKey: `manual:store-${index}`,
+        posture,
+      });
+
+      await evaluateOne({ store, facts: factsOf({ findings: [EMAIL_HIGH] }) });
+
+      expect(summaryOf(store)["exposure"]).toBe(exposure);
+    }
+  });
+
+  test("a store asked at its own address never has its readers counted: who holds access to it was not read", async () => {
+    const readers: Set<string> = new Set(["reader-a", "reader-b"]);
+    const store: DataStore = storeOf({
+      name: "search-cluster",
+      kind: DataStoreKind.Elasticsearch,
+      storeKey: "manual:search-cluster",
+      posture: {
+        readAt: NOW.toISOString(),
+        readFrom: DataStorePostureReadFrom.Network,
+        anonymousRead: false,
+        anonymousWrite: false,
+      },
+    });
+
+    await evaluateOne({
+      store,
+      facts: factsOf({
+        findings: [
+          { dataTypeId: "credit-card-number", confidence: DataConfidence.High },
+        ],
+        readers,
+        unusedReaders: new Map([["reader-b", "reader-b"]]),
+      }),
+    });
+
+    expect(checkRunOf("search-cluster").input.readerCount).toBeNull();
+    expect(checkRunOf("search-cluster").input.unusedReaderNames).toBeNull();
+    expect(checkOn("search-cluster", "many-readers")?.result.status).toBe(
+      CheckCatalog.DataSecurityCheckStatus.Unknown,
+    );
+    expect(checkOn("search-cluster", "unused-access")?.result.status).toBe(
+      CheckCatalog.DataSecurityCheckStatus.Unknown,
+    );
+    // What it answered is checked: it asks for credentials.
+    expect(
+      checkOn("search-cluster", "readable-without-credentials")?.result.status,
+    ).toBe(CheckCatalog.DataSecurityCheckStatus.Pass);
   });
 
   test("readers are counted once the store's configuration has been read, and not before", async () => {
@@ -1154,6 +1303,65 @@ describe("DataSecurityEvaluator.evaluateProject: what it reads", () => {
     expect(findingsSpy).not.toHaveBeenCalled();
     expect(risksSpy).not.toHaveBeenCalled();
     expect(integrationsSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Security Events, Network Flows and the address vault hold IP addresses
+   * because that is what they are for (#10398): never checked, never an
+   * issue, and what they hold stays as OneUptime declared it, never
+   * worked out again from findings they never have.
+   */
+  test("a store OneUptime declares is never checked, raises no issue, and keeps what it holds", async () => {
+    const declared: Array<DataStore> = DECLARED_DATA_STORE_KINDS.map(
+      (kind: DataStoreKind): DataStore => {
+        return storeOf({
+          name: kind,
+          kind,
+          storeKey: declaredDataStoreKey(kind),
+          environment: DataStoreEnvironment.Production,
+        });
+      },
+    );
+    const scanned: DataStore = storeOf({ name: "customer-exports" });
+    fixture.stores = [...declared, scanned];
+
+    // Findings of a declared store's data type, which it never has, change nothing.
+    fixture.findings.push(findingOf(declared[0]!, "email-address"));
+
+    await evaluate();
+
+    for (const store of declared) {
+      expect([store.name, openedFor(store)]).toEqual([store.name, []]);
+      expect([store.name, summaries.has(store.id!.toString())]).toEqual([
+        store.name,
+        false,
+      ]);
+    }
+
+    // The store a scan found is evaluated as ever, alone.
+    expect(checkRunOf("customer-exports")).toBeDefined();
+    expect(summarySpy).toHaveBeenCalledTimes(1);
+    expect(summaries.has(scanned.id!.toString())).toBe(true);
+  });
+
+  test("a project whose only stores OneUptime declares reads nothing else", async () => {
+    fixture.stores = DECLARED_DATA_STORE_KINDS.map(
+      (kind: DataStoreKind): DataStore => {
+        return storeOf({
+          name: kind,
+          kind,
+          storeKey: declaredDataStoreKey(kind),
+        });
+      },
+    );
+
+    await evaluate();
+
+    expect(flowsSpy).not.toHaveBeenCalled();
+    expect(findingsSpy).not.toHaveBeenCalled();
+    expect(integrationsSpy).not.toHaveBeenCalled();
+    expect(summarySpy).not.toHaveBeenCalled();
+    expect(createdIssues).toEqual([]);
   });
 
   test("reads the project's stores that are not archived, as root, a page at a time", async () => {

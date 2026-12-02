@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#in-every-language
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -81,6 +82,12 @@ export const ALLOWED_ENUM_VALUES: ReadonlyArray<AllowedEnumValue> = [
     file: "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveredHostFilter.ts",
     enumName: "DiscoveredHostNameFilter",
     drawnAs: '"All" (getDiscoveredHostNameFilterLabel)',
+  },
+  {
+    file: "packages/Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition.ts",
+    enumName: "SecurityPlaybookConditionMatch",
+    drawnAs:
+      '"When any one of them happened" (RUN_WHEN_ANY_LABEL), and on a step\'s card "Only if ... or ..." (RUN_IF_SEVERAL_TEMPLATES in the Dashboard\'s SecurityPlaybookStepForm)',
   },
 ];
 

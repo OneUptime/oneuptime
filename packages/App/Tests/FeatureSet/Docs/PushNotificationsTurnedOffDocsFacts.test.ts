@@ -89,7 +89,11 @@ describe("the section on turning push off", () => {
       at,
     );
 
-    expect(entry).toContain('title: "Push Notifications"');
+    // Translated since #9218: the key, and the English the key reads.
+    expect(entry).toContain('title: t("sideMenu.settingsPushNotifications")');
+    expect(locale["sideMenu"]!["settingsPushNotifications"]).toBe(
+      "Push Notifications",
+    );
 
     expect(readAdminSource("Utils/RouteMap.ts")).toContain(
       "[PageMap.SETTINGS_PUSH_NOTIFICATIONS]: new Route(\n    `/admin/settings/push-notifications`,\n  ),",
@@ -161,8 +165,8 @@ describe("the section on turning push off", () => {
     expect(notice?.[1]).toBe(PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE);
   });
 
-  test("says on-call rules offer no push devices, as the rules table does", () => {
-    expect(SECTION).toContain("on-call rules offer no push devices");
+  test("says How to Reach Me offers no push devices, as the rules table does", () => {
+    expect(SECTION).toContain("How to Reach Me offers no push devices");
 
     const rulesTable: string = readDashboardSource(
       "Components/NotificationRule/OnCallRulesTable.tsx",

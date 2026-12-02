@@ -1,9 +1,12 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import {
+  TOOL_IMPORT_NOTE_TEMPLATES,
   TOOL_IMPORT_TOOL_COPY,
   ToolImportToolCopy,
 } from "../../../FeatureSet/Dashboard/src/Components/ToolImport/ToolImportText";
+import { getNumberedName } from "Common/Types/Database/UniqueName";
+import { ToolImportNoteCode } from "Common/Types/ToolImport/ToolImportNote";
 import {
   getToolImportSourceDefinition,
   isToolImportAddressGiven,
@@ -321,17 +324,25 @@ describe.each(AllToolImportSources)(
         names.push(
           "Tick them too",
           "Invite new people to",
-          "On-Call Duty",
+          "On-Call",
           "On-Call Schedules",
           "Readiness",
+          // The report's test page of a policy it brought over (#7032).
+          "Test this policy",
         );
       } else {
         if (!isToolImportStatusPageHost(definition)) {
-          names.push("Monitors", "On-Call Duty", "On-Call Policies");
+          names.push("Monitors", "On-Call", "On-Call Policies");
         }
 
         if (definition.kinds.includes(ToolImportResourceKind.StatusPage)) {
-          names.push("Tick them too", "Status Pages", "Custom Domains");
+          names.push(
+            "Tick them too",
+            "Status Pages",
+            "Custom Domains",
+            // Beside each imported page's address in the report (#7032).
+            "Copy link",
+          );
         }
       }
 
@@ -527,5 +538,260 @@ describe("what the pages promise in English", () => {
         },
       ),
     ).toEqual(["A", "B"]);
+    expect(
+      finishStepsOf(
+        "## A\n:::steps\n### One\nx\n:::\n## Finish\n:::steps\n### Two\ny\n\n### Three\nz\n:::\n",
+      ),
+    ).toEqual([
+      { heading: "Two", body: "y" },
+      { heading: "Three", body: "z" },
+    ]);
   });
+});
+
+/*
+ * The report's last steps prove the switch works (#7032), and the pages'
+ * Finish the switch says them as the report does: an on-call tool's sends
+ * a test page once everyone can be paged, before the incident numbers;
+ * a status page tool's says, in the step that moves the page to the team's
+ * domain, where each imported page is live until then. Each in every
+ * language, with the step and the button as that language's Dashboard
+ * names them.
+ */
+interface FinishStep {
+  heading: string;
+  body: string;
+}
+
+// The steps of a page's last steps block: Finish the switch.
+function finishStepsOf(markdown: string): Array<FinishStep> {
+  const blocks: Array<string> = markdown.split(":::steps");
+  const last: string = (blocks[blocks.length - 1] || "").split("\n:::")[0]!;
+
+  return last
+    .split("\n### ")
+    .slice(1)
+    .map((part: string): FinishStep => {
+      const [heading, ...rest] = part.split("\n");
+
+      return { heading: heading!.trim(), body: rest.join("\n").trim() };
+    });
+}
+
+describe("Finish the switch ends on the report's next step", () => {
+  const onCallTools: Array<ToolImportSource> = AllToolImportSources.filter(
+    (source: ToolImportSource): boolean => {
+      return (
+        getToolImportSourceDefinition(source).category ===
+        ToolImportCategory.OnCall
+      );
+    },
+  );
+  const statusPageTools: Array<ToolImportSource> = AllToolImportSources.filter(
+    (source: ToolImportSource): boolean => {
+      return getToolImportSourceDefinition(source).kinds.includes(
+        ToolImportResourceKind.StatusPage,
+      );
+    },
+  );
+
+  test("the five on-call tools and the three status page tools have such a step", () => {
+    expect(onCallTools).toEqual([
+      ToolImportSource.OpsGenie,
+      ToolImportSource.PagerDuty,
+      ToolImportSource.IncidentIo,
+      ToolImportSource.SplunkOnCall,
+      ToolImportSource.GrafanaOnCall,
+    ]);
+    expect(statusPageTools).toEqual([
+      ToolImportSource.UptimeRobot,
+      ToolImportSource.AtlassianStatuspage,
+      ToolImportSource.BetterStack,
+    ]);
+  });
+
+  test.each(onCallTools)(
+    "%s: Send a test page comes after making sure everyone can be paged, and names Test this policy, in every language",
+    (source: ToolImportSource) => {
+      for (const lang of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const locale: Record<string, string> = readDashboardLocale(lang);
+        const steps: Array<FinishStep> = finishStepsOf(readPage(lang, source));
+        const at: number = steps.findIndex((step: FinishStep): boolean => {
+          return step.heading === locale["Send a test page"];
+        });
+
+        expect({
+          lang,
+          steps: steps.length,
+          at,
+          afterReadiness: (steps[at - 1]?.body || "").includes(
+            `**${locale["Readiness"]}**`,
+          ),
+          button: (steps[at]?.body || "").includes(
+            `**${locale["Test this policy"]}**`,
+          ),
+          says: (steps[at]?.body || "").includes(
+            lang === "en" ? "every message says TEST" : "",
+          ),
+        }).toEqual({
+          lang,
+          steps: 6,
+          at: 2,
+          afterReadiness: true,
+          button: true,
+          says: true,
+        });
+      }
+    },
+  );
+
+  test.each(statusPageTools)(
+    "%s: the step that moves the page to your domain says where it is live until then, with Copy link, in every language",
+    (source: ToolImportSource) => {
+      for (const lang of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const locale: Record<string, string> = readDashboardLocale(lang);
+        const domainSteps: Array<FinishStep> = finishStepsOf(
+          readPage(lang, source),
+        ).filter((step: FinishStep): boolean => {
+          return step.body.includes(`**${locale["Custom Domains"]}**`);
+        });
+
+        expect({
+          lang,
+          domainSteps: domainSteps.length,
+          copyLink: (domainSteps[0]?.body || "").includes(
+            `**${locale["Copy link"]}**`,
+          ),
+        }).toEqual({ lang, domainSteps: 1, copyLink: true });
+      }
+
+      expect(
+        finishStepsOf(readPage("en", source)).find((step: FinishStep) => {
+          return (
+            step.heading === "Point your status page's address at OneUptime"
+          );
+        })?.body,
+      ).toContain(
+        "Until then, the report shows where each page you brought over is live on OneUptime, with **Copy link**.",
+      );
+    },
+  );
+
+  test("a tool that brings no status page or policy says neither", () => {
+    for (const source of [
+      ToolImportSource.Pingdom,
+      ToolImportSource.StatusCake,
+      ToolImportSource.UptimeKuma,
+    ]) {
+      const page: string = readPage("en", source);
+
+      expect(page).not.toContain("**Test this policy**");
+      expect(page).not.toContain("**Copy link**");
+    }
+  });
+});
+
+/*
+ * TWO RECORDS OF ONE IMPORT CALLED ALIKE (#9857).
+ *
+ * A team's, a schedule's and a policy's name is one record's in a project
+ * (#9674, #9742), and another tool may call two alike. The import creates
+ * the second numbered, as Duplicate numbers a copy (ToolImportApplier
+ * .createNamed, through createWithFreeName and getNumberedName), and the
+ * report says so on that item (ToolImportNoteCode.NameNumbered). Each
+ * on-call tool's page says it in its Teams, Schedules and policies rows,
+ * in every language, with the example numbered as the import numbers it.
+ */
+describe("two teams, schedules or policies of one import called alike", () => {
+  const NUMBERED_KINDS: Array<ToolImportResourceKind> = [
+    ToolImportResourceKind.Team,
+    ToolImportResourceKind.OnCallSchedule,
+    ToolImportResourceKind.OnCallPolicy,
+  ];
+
+  // The name the second of two is made with, as the import makes it.
+  const EXAMPLES: Record<string, string> = {
+    [ToolImportResourceKind.Team]: getNumberedName({
+      name: "Platform",
+      number: 2,
+    }),
+    [ToolImportResourceKind.OnCallSchedule]: getNumberedName({
+      name: "Primary",
+      number: 2,
+    }),
+    [ToolImportResourceKind.OnCallPolicy]: getNumberedName({
+      name: "Primary",
+      number: 2,
+    }),
+  };
+
+  const tools: Array<ToolImportSource> = AllToolImportSources.filter(
+    (source: ToolImportSource): boolean => {
+      return NUMBERED_KINDS.every((kind: ToolImportResourceKind): boolean => {
+        return getToolImportSourceDefinition(source).kinds.includes(kind);
+      });
+    },
+  );
+
+  test("are brought by the five on-call tools, numbered from 2, with a note on the report", () => {
+    expect(tools).toEqual([
+      ToolImportSource.OpsGenie,
+      ToolImportSource.PagerDuty,
+      ToolImportSource.IncidentIo,
+      ToolImportSource.SplunkOnCall,
+      ToolImportSource.GrafanaOnCall,
+    ]);
+    expect(Object.values(EXAMPLES)).toEqual([
+      "Platform 2",
+      "Primary 2",
+      "Primary 2",
+    ]);
+    expect(TOOL_IMPORT_NOTE_TEMPLATES[ToolImportNoteCode.NameNumbered]).toBe(
+      "Its name was already taken in this project, so it was created as {{name}}.",
+    );
+  });
+
+  test.each(tools)(
+    "%s: each of the three rows says the second comes over numbered, in every language",
+    (source: ToolImportSource) => {
+      const kinds: Array<ToolImportResourceKind> =
+        getToolImportSourceDefinition(source).kinds;
+
+      const dataRows: (lang: string) => Array<string> = (
+        lang: string,
+      ): Array<string> => {
+        // The header row, then one row per kind, in the catalog's order.
+        return tableRowsIn(
+          sectionsOf(readPage(lang, source))[SECTION_INDEX.comesOver]!.body,
+        )
+          .filter((row: string): boolean => {
+            return !TABLE_SEPARATOR.test(row);
+          })
+          .slice(1);
+      };
+
+      for (const lang of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const rows: Array<string> = dataRows(lang);
+
+        for (const kind of NUMBERED_KINDS) {
+          const row: string = rows[kinds.indexOf(kind)] || "";
+
+          expect({
+            lang,
+            kind,
+            numbered: row.includes(`\`${EXAMPLES[kind]}\``),
+          }).toEqual({ lang, kind, numbered: true });
+        }
+      }
+
+      // And in English, what the report says of it.
+      const english: Array<string> = dataRows("en");
+
+      for (const kind of NUMBERED_KINDS) {
+        expect(english[kinds.indexOf(kind)]).toContain(
+          `the second comes over numbered, such as \`${EXAMPLES[kind]}\`, and the report says the name it was created with.`,
+        );
+      }
+    },
+  );
 });

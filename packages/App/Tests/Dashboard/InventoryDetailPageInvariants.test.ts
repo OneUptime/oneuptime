@@ -213,8 +213,25 @@ describe("the relationships view", () => {
   });
 
   test("phrases each edge from this item's end", () => {
+    expect(relationships).toMatch(
+      /getRelationshipPhrase\( ?row\.relationshipType, directionOf\(row\),? ?\)/,
+    );
+  });
+
+  test("draws each edge as one sentence with the other item in it (#7326)", () => {
+    /*
+     * The phrase is a template with the other item as {{item}}, so the
+     * item goes where the reader's language puts it, never after a
+     * phrase read on its own.
+     */
+    expect(relationships).toMatch(
+      /<TranslatedSentence template=\{getRelationshipPhrase\(/,
+    );
     expect(relationships).toContain(
-      "getRelationshipPhrase(row.relationshipType, directionOf(row))",
+      "slots={{ [RELATIONSHIP_ITEM_SLOT]: otherItem }}",
+    );
+    expect(relationships).not.toMatch(
+      /translateText\( ?getRelationshipPhrase\(/,
     );
   });
 
@@ -270,7 +287,7 @@ describe("addressable telemetry pages", () => {
     );
 
     expect(shell).toContain("useInventoryItem(modelId)");
-    expect(shell).toContain("<ComponentLoader");
+    expect(shell).toContain("<PageSkeleton");
     expect(shell).toContain("<ErrorMessage");
     expect(shell).toContain("item?.entityKey");
   });
@@ -370,7 +387,7 @@ describe("the settings page", () => {
       expect(guardIndex).toBeLessThan(firstControlIndex);
     }
 
-    expect(settings).toContain("<ComponentLoader");
+    expect(settings).toContain("<PageSkeleton");
     expect(settings).toContain("<ErrorMessage message={error}");
     expect(settings).toContain("This inventory item could not be found.");
   });
@@ -442,7 +459,7 @@ describe("the delete page", () => {
   });
 
   test("renders explicit loading, failure and not-found states", () => {
-    expect(remove).toContain("<ComponentLoader");
+    expect(remove).toContain("<PageSkeleton");
     expect(remove).toContain("<ErrorMessage message={error}");
     expect(remove).toContain("This inventory item could not be found.");
   });

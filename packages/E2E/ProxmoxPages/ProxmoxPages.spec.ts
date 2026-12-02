@@ -4,6 +4,7 @@ import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * A Proxmox VE cluster's pages, in a browser, against the offline fixture
@@ -244,8 +245,7 @@ async function colourOf(locator: Locator): Promise<string> {
   });
 }
 
-// Tailwind's gray-600, red-700 and amber-700, as computed colours.
-const GREY_600: string = "rgb(75, 85, 99)";
+// Tailwind's red-700 and amber-700, as computed colours.
 const RED_700: string = "rgb(185, 28, 28)";
 const AMBER_700: string = "rgb(180, 83, 9)";
 
@@ -454,6 +454,66 @@ test.describe("the cluster's Overview", () => {
     await expect(page.getByTestId("proxmox-needs-attention")).toHaveCount(0);
   });
 
+  /*
+   * Issue #7439: the agent runs, but cannot read the Proxmox VE API. The
+   * cluster used to say Connected for as long as the agent ran; it now says
+   * the API cannot be read, and what to check - not that the agent stopped.
+   */
+  test("an agent that cannot read the API says so: not Connected, not stopped", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openOverview(page, "collector=unreadable");
+
+    await expect(page.getByTestId("proxmox-hero-connection")).toHaveText(
+      "Can't read API",
+    );
+    // Its last read is no longer the truth either.
+    await expect(page.getByTestId("proxmox-hero-health")).toHaveText(
+      "Health Unknown",
+    );
+    await expect(page.getByTestId("proxmox-needs-attention")).toHaveCount(0);
+
+    const card: Locator = page.getByTestId("resource-connection-guide");
+    await expect(card).toHaveAttribute("data-variant", "unreadable");
+    await expect(
+      card.getByRole("heading", {
+        name: "The agent can't read the Proxmox VE API",
+      }),
+    ).toBeVisible();
+    await expect(card).toContainText(
+      "it last read the cluster from the Proxmox VE API 25 minutes ago",
+    );
+    await expect(
+      card.getByTestId("resource-connection-guide-step"),
+    ).toHaveCount(3);
+    await expect(card).toContainText(
+      "docker logs oneuptime-pve-api-failover --tail 20",
+    );
+    await screenshot(page, "overview-cannot-read-api");
+  });
+
+  test("before its first read the agent waits for data, with the checks for when it stays", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page, CLUSTER_PATH, "collector=waiting");
+
+    await expect(page.getByTestId("proxmox-hero-connection")).toHaveText(
+      "Waiting for data",
+    );
+    const card: Locator = page.getByTestId("resource-connection-guide");
+    await expect(card).toHaveAttribute("data-variant", "waiting-for-read");
+    await expect(
+      card.getByRole("heading", {
+        name: "The agent has not read the cluster yet",
+      }),
+    ).toBeVisible();
+    await screenshot(page, "overview-waiting-for-first-read");
+  });
+
   test("twenty-four nodes: the first eight, and a way to all of them", async ({
     page,
   }: {
@@ -568,7 +628,7 @@ test.describe("the cluster's Details card says what the hero does not", () => {
       cells.map((cell: DetailCell): string => {
         return `${cell.label}: ${cell.value}`;
       }),
-    ).toEqual(["PVE Version: 9.0.10", "Agent Version: 0.161.1"]);
+    ).toEqual(["PVE Version: 9.0.10", "Agent Version: 0.161.2"]);
     // Side by side: one row, two columns.
     expect(cells[0]!.y).toBe(cells[1]!.y);
     expect(cells[1]!.x).toBeGreaterThan(cells[0]!.x);
@@ -998,14 +1058,17 @@ test.describe("a node's page", () => {
       "Turn on 5 alerts",
     );
     // Not set up reads grey, never five amber warnings.
-    expect(
-      await colourOf(
-        page
-          .getByTestId("proxmox-node-alerts-item")
-          .first()
-          .getByText("Not set up"),
-      ),
-    ).toBe(GREY_600);
+    /*
+     * Read by the shared Pill's tone (#9255), never the shade it paints:
+     * the Pill draws its words in a tone-derived colour of its own.
+     */
+    await expect(
+      page
+        .getByTestId("proxmox-node-alerts-item")
+        .first()
+        .getByTestId("pill")
+        .filter({ hasText: "Not set up" }),
+    ).toHaveAttribute("data-tone", "neutral");
     await page.getByTestId("proxmox-node-alerts-turn-on").click();
 
     const selected: Array<string> = await selectedRecommendations(page);
@@ -1671,4 +1734,20 @@ test.describe("the cluster's side menu", () => {
     }
     await screenshot(page, "menu-recommendations-768");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? CLUSTER_PATH
+      : `${CLUSTER_PATH}?lang=${language}`;
+  },
 });

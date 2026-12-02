@@ -120,6 +120,21 @@ const EXPECTED_PRODUCTS: Array<{
     category: "Identity",
   },
   {
+    provider: SecurityEventConnectorProvider.Cloudflare,
+    title: "Cloudflare",
+    category: "Cloud security",
+  },
+  {
+    provider: SecurityEventConnectorProvider.CrowdSec,
+    title: "CrowdSec",
+    category: "Network security",
+  },
+  {
+    provider: SecurityEventConnectorProvider.NeuVector,
+    title: "NeuVector",
+    category: "EDR / XDR",
+  },
+  {
     provider: SecurityEventConnectorProvider.GoogleSecOps,
     title: "Google SecOps",
     category: "SIEM",
@@ -156,7 +171,9 @@ beforeAll(async (): Promise<void> => {
           "What you'll need": "Was Sie brauchen",
           "A read-only credential": "Ein schreibgeschützter Zugang",
           "Add connection": "Verbindung hinzufügen",
-          Connect: "Verbinden",
+          // Each one sentence, the product where German puts it (#8483).
+          "Connect {{provider}}": "{{provider}} verbinden",
+          "{{provider}} Setup guide": "Einrichtungsanleitung für {{provider}}",
           "Setup guide": "Einrichtungsanleitung",
           "(opens in a new tab)": "(öffnet in einem neuen Tab)",
           // Bait: neither of these may be looked up.
@@ -323,7 +340,7 @@ describe("SecurityEventConnectionsEmptyState", () => {
       expect(title.tagName).toBe("H3");
       expect(hero()).toContainElement(title);
       expect(screen.getByTestId(`${ID}-description`)).toHaveTextContent(
-        "Connect a SIEM, EDR / XDR, cloud security or identity product and OneUptime polls it on a schedule, importing each new alert, finding or log event as an OCSF security event.",
+        "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
       );
       expect(hero()).toContainElement(screen.getByTestId(`${ID}-description`));
     });
@@ -414,8 +431,8 @@ describe("SecurityEventConnectionsEmptyState", () => {
       expect(hero()).toContainElement(button);
       expect(button).toBeEnabled();
       expect(button).toHaveClass("bg-indigo-600");
-      // Cancels the variant's modal-footer margin so it sits on the centre line.
-      expect(button).toHaveClass("md:!ml-0");
+      // It sits on the centre line: a Button carries no margin of its own (#9128).
+      expect(button.className).not.toMatch(/(^|\s)(sm:|md:)?!?m[ls]-/u);
       expect(svgMarkup(button)).toBe(iconMarkup(IconProp.Add));
 
       fireEvent.click(button);
@@ -543,15 +560,15 @@ describe("SecurityEventConnectionsEmptyState", () => {
         ).not.toBeInTheDocument();
         expect(root().querySelectorAll("svg")).toHaveLength(
           /*
-           * Badge, Add icon, 10 external-link icons, 2 requirements, and the
-           * 10 products' marks: each drawn inline, in one colour, as an icon
+           * Badge, Add icon, 13 external-link icons, 2 requirements, and the
+           * 13 products' marks: each drawn inline, in one colour, as an icon
            * is (the brands that allow no logo here by an icon of OneUptime's).
            */
-          1 + 1 + 10 + 2 + 10,
+          1 + 1 + 13 + 2 + 13,
         );
         expect(root().querySelectorAll("img")).toHaveLength(0);
         expect(root().querySelectorAll("[data-provider-logo]")).toHaveLength(
-          10,
+          13,
         );
       },
     );
@@ -675,10 +692,10 @@ describe("SecurityEventConnectionsEmptyState", () => {
       ).not.toBeInTheDocument();
     });
 
-    test("show all ten products, in catalog order", () => {
+    test("show all thirteen products, in catalog order", () => {
       renderEmptyState();
 
-      expect(SecurityEventConnectorCatalog).toHaveLength(10);
+      expect(SecurityEventConnectorCatalog).toHaveLength(13);
       expect(tiles()).toHaveLength(EXPECTED_PRODUCTS.length);
       tiles().forEach((tile: HTMLElement, index: number): void => {
         const expected: {
@@ -987,7 +1004,7 @@ describe("SecurityEventConnectionsEmptyState", () => {
     });
 
     test.each([true, false])(
-      "the only links are the ten setup guides, one per tile (canCreate: %s)",
+      "the only links are the twelve setup guides, one per tile (canCreate: %s)",
       (canCreate: boolean) => {
         renderEmptyState({ canCreate });
 
@@ -1168,11 +1185,11 @@ describe("SecurityEventConnectionsEmptyState", () => {
       renderEmptyState({ translations: german });
 
       expect(
-        screen.getByRole("button", { name: "Verbinden Microsoft Sentinel" }),
+        screen.getByRole("button", { name: "Microsoft Sentinel verbinden" }),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("link", {
-          name: "Microsoft Sentinel Einrichtungsanleitung (öffnet in einem neuen Tab)",
+          name: "Einrichtungsanleitung für Microsoft Sentinel (öffnet in einem neuen Tab)",
         }),
       ).toBeInTheDocument();
       expect(

@@ -2,6 +2,9 @@
 
 OneUptime Kubernetes 代理程式是一個 Helm Chart，它會收集叢集的指標、事件和 Pod 日誌、透過 eBPF 擷取的應用程式追蹤，以及每個節點的作業系統指標，並傳送到 OneUptime。只需一次 `helm install` 即可部署，不必修改應用程式的程式碼。[Kubernetes 監測器](/docs/monitor/kubernetes-monitor) 會根據它傳送的資料發出警示。
 
+> [!NOTE]
+> 本頁與 Kubernetes 代理程式 安裝的是同一個 OneUptime Kubernetes Agent Helm Chart。若要依平台預設快速分步進行 Helm 安裝，請使用本頁；若需要完整的權威參考（所有選項、Amazon EKS 附加元件、OpenShift 與 Kubernetes AI 代理程式），請開啟 [Kubernetes 代理程式](/docs/telemetry/kubernetes-agent)。
+
 :::cards
 - [安裝代理程式](#安裝代理程式): 使用 Helm 的四個步驟。
 - [選擇預設組合](#選擇預設組合): 標準叢集、GKE Autopilot、EKS Fargate 或 OpenShift。
@@ -30,8 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | 叢集收集器 | Deployment | 從 Kubernetes API 收集叢集指標、Kubernetes 事件，以及 Pod、節點和工作負載的完整規格。 | 是 |
 | 節點收集器 | DaemonSet | 來自 `/var/log/pods` 的 Pod 日誌、kubelet 和 cAdvisor 指標，以及節點的作業系統指標。 | 是 |
-| eBPF 檢測(OBI) | DaemonSet | 來自每個 Pod 的 HTTP、gRPC、SQL 和 Redis 追蹤與請求指標，以及服務地圖。 | 是 |
-| Kubernetes AI 代理程式 | Deployment | 讓 OneUptime AI 在調查此叢集上的事件或警示時執行唯讀的 `kubectl`。 | 是 |
+| eBPF 檢測(OBI) | DaemonSet | 來自每個 Pod 的 HTTP、gRPC、SQL 和 Redis 追蹤與請求指標，以及服務地圖。 | 否 |
+| Kubernetes AI 代理程式 | Deployment | 讓 OneUptime AI 在調查此叢集上的事件或警示時執行唯讀的 `kubectl`。 | 否 |
+| 成本引擎和輪詢器 | Deployments | 每個命名空間和工作負載的成本：OpenCost、它所需的小型 Prometheus，以及傳送它們計算結果的成本代理程式。 | 是，但 `gke-autopilot` 和 `eks-fargate` 預設組合除外 |
 | 日誌追蹤器 | Deployment | 在節點收集器無法讀取的地方，透過 Kubernetes API 取得 Pod 日誌。 | 在 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 預設組合中 |
 | eBPF 剖析器 | DaemonSet | 每個處理程序的持續 CPU 火焰圖。 | 否 |
 | kube-state-metrics | Deployment | Pod 階段、容器等待原因和資源配額。 | 否 |
@@ -64,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -107,7 +111,7 @@ GKE Autopilot 和 EKS Fargate 也會拒絕 eBPF 檢測和剖析所需的特權 P
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -115,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -124,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -133,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -150,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -162,7 +166,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -314,7 +318,7 @@ ebpf:
 
 | 選項 | 預設值 | 作用 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | 執行 eBPF DaemonSet。`false` 則不部署它。 |
+| `ebpf.enabled` | `false` | 執行 eBPF DaemonSet。`false` 則不部署它。 |
 | `ebpf.image.tag` | `v0.14.0` | OBI 映像檔。OBI 還處於 1.0 之前：請固定你測試過的版本，更換前再測試一次。 |
 | `ebpf.autoTargetExe` | `*` | 要檢測的執行檔的萬用字元模式，以逗號分隔。縮小範圍(例如 `*/python,*/java`)可以檢測較少的執行階段。 |
 | `ebpf.excludeExePaths` | Shell、叢集基礎元件、服務網格 sidecar、CNI 代理程式、瀏覽器、ClickHouse、收集器和 OBI 本身 | 要略過的執行檔的萬用字元模式，以逗號分隔。範圍過廣的模式也會略過你自己的二進位檔。 |
@@ -331,7 +335,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 ## 持續 CPU 剖析
 
-[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) 也可以在每個節點上執行，使用 `otel/opentelemetry-collector-ebpf-profiler` 映像檔。它以每秒 19 次的頻率對每個處理程序正在執行的內容取樣，支援 Go、Java、.NET、Python、Ruby、Node.js、PHP、Perl、C、C++ 和 Rust，並把剖析資料傳送到 OneUptime。這些資料會顯示在 **產品 → 效能設定檔** 下，也會作為火焰圖顯示在每個追蹤 Span 上。
+[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) 也可以在每個節點上執行，使用 `otel/opentelemetry-collector-ebpf-profiler` 映像檔。它以每秒 19 次的頻率對每個處理程序正在執行的內容取樣，支援 Go、Java、.NET、Python、Ruby、Node.js、PHP、Perl、C、C++ 和 Rust，並把剖析資料傳送到 OneUptime。這些資料會顯示在 **產品 → 效能剖析** 下，也會作為火焰圖顯示在每個追蹤 Span 上。
 
 **剖析預設關閉：** 它每個節點耗用的 CPU 和記憶體比 eBPF 檢測更多。用 `--set profiling.enabled=true` 開啟它。
 
@@ -354,21 +358,21 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | --- | --- | --- |
 | `hostMetrics.enabled` | 開啟 | 每個節點來自 `/proc` 和 `/sys` 的作業系統指標：磁碟 I/O 佇列、檔案系統 inode、網路介面錯誤、分頁和平均負載。在節點收集器中執行，不需要額外的 Pod。 |
 | `kubeletstats.utilizationMetrics.enabled` | 開啟 | 容器和 Pod 的 CPU 與記憶體佔其 request 和 limit 的百分比，Pod CPU Saturating Container Limit 和 Pod Memory Saturating Container Limit 範本會讀取這些資料。沒有 limit（或 request）的容器沒有這些序列，Pod 只有在其每個容器都設定了時才有。 |
-| `kubeletstats.volumeMetrics.enabled` | 開啟 | 每個 PVC 的可用空間和總空間(`k8s.volume.available`、`k8s.volume.capacity`)，供你自己的圖表和指標監測器使用：沒有內建範本會讀取它們。每個 Pod 的每個 PVC 一個序列。 |
+| `kubeletstats.volumeMetrics.enabled` | 開啟 | 每個 PVC 的可用空間和總空間(`k8s.volume.available`、`k8s.volume.capacity`)，依其宣告命名：持久卷宣告頁面上的已用、可用和容量，以及 PVC Almost Full 範本讀取的資料。使用率達到 80% 的宣告會列在叢集的「需要注意」中。僅針對存放資料的磁碟區（宣告、emptyDir、hostPath），每個磁碟區、每個 Pod 幾個序列：Pod 的 configMap、secret、downwardAPI 和服務帳戶權杖磁碟區會在節點上被捨棄。 |
 | `cadvisor.enabled` | 開啟 | 來自每個 kubelet 的 `/metrics/cadvisor` 的 CPU 節流和 OOM 終止：`container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total` 和 `container_oom_events_total`，沒有其他內容。 |
 | `kubeStateMetrics.enabled` | 關閉 | 來自 kube-state-metrics 的 Pod 階段(Pending、Terminating)、無法排程的 Pod、容器等待原因(CrashLoopBackOff、ImagePullBackOff)和資源配額使用情況。`kubeStateMetrics.mode: bundled`(預設)會為你執行一個小型 kube-state-metrics；`external` 則讀取你已在執行的執行個體，位於 `kubeStateMetrics.endpoint`。 |
 | `auditLogs.enabled` | 關閉 | Kubernetes 稽核日誌 `/var/log/kubernetes/audit.log`：對 API 的每個請求，由誰發出、針對什麼。僅限自行管理的叢集：受管理的叢集(EKS、GKE、AKS、DOKS)會把它傳送給雲端供應商。 |
 | `csi.enabled` | 關閉 | 來自帶有 `app=csi-driver` 或 `app.kubernetes.io/component=csi-driver` 標籤之 Pod 的 CSI 儲存驅動程式指標：磁碟區掛接和卸離時間、佈建失敗、IOPS。 |
 | `coreDns.enabled` | 關閉 | `:9153/metrics` 上的 CoreDNS 指標：查詢速率、延遲、快取命中和錯誤。 |
 | `controlPlane.enabled` | 關閉 | API 伺服器（在其叢集內位址上），以及 etcd、排程器和控制器管理員（在你列出的端點上）（[啟用控制平面監控](/docs/telemetry/kubernetes-agent#啟用控制平面監控)）。僅限自行管理的叢集：受管理的叢集不會公開這些元件。 |
-| `cost.enabled` | 關閉 | 每個工作負載的成本。請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)。 |
+| `cost.enabled` | `false` | 每個命名空間和工作負載的成本，含閒置容量和效率，也以可設定警示的指標形式提供：除 `gke-autopilot` 和 `eks-fargate` 預設組合外皆為開啟；設為 `false` 即可關閉。請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)。 |
 
 ## 常用選項
 
 | 選項 | 預設值 | 作用 |
 | --- | --- | --- |
 | `oneuptime.url` | (必填) | 你的 OneUptime URL。 |
-| `oneuptime.apiKey` | (必填) | 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰**。作為 `x-oneuptime-token` 標頭傳送；專案 API 金鑰無法使用。 |
+| `oneuptime.ingestionKey` | (必填) | 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰**。作為 `x-oneuptime-token` 標頭傳送；專案 API 金鑰無法使用。 舊別名：`oneuptime.apiKey`。 |
 | `clusterName` | (必填) | 叢集的名稱，在專案中唯一。每筆記錄都把它作為 `k8s.cluster.name` 攜帶。 |
 | `preset` | (空白：`standard`) | `standard`、`gke-autopilot`、`eks-fargate`、`openshift` 或 `openshift-restricted`。請參閱 [選擇預設組合](#選擇預設組合)。 |
 | `oneuptime.labels` | `{}` | 此代理程式傳送的每筆記錄的標籤。請參閱 [為叢集加上標籤](#為叢集加上標籤)。 |
@@ -380,12 +384,13 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.mode` | (來自 `preset`) | `daemonset`、`api` 或 `disabled`。覆寫預設組合。 |
 | `logs.windowsPods.enabled` | `false` | 同時追蹤 Windows 節點上的 Pod。請參閱 [混合作業系統叢集](#混合作業系統叢集windows-節點集區)。 |
 | `logs.api.replicas` | `1` | 在 `api` 模式下日誌追蹤器的副本數。 |
-| `ebpf.enabled` | `true` | eBPF 追蹤和請求指標。請參閱 [使用 eBPF 的應用程式追蹤](#使用-ebpf-的應用程式追蹤)。 |
+| `logs.extraOperators` | `[]` | 你自己的 Collector operators，用於代理程式讀取不了的日誌格式，在 `daemonset` 模式下生效。請參閱 [讀取自訂日誌格式](/docs/telemetry/kubernetes-agent#讀取自訂日誌格式)。 |
+| `ebpf.enabled` | `false` | eBPF 追蹤和請求指標。請參閱 [使用 eBPF 的應用程式追蹤](#使用-ebpf-的應用程式追蹤)。 |
 | `profiling.enabled` | `false` | CPU 火焰圖。請參閱 [持續 CPU 剖析](#持續-cpu-剖析)。 |
 | `kubeStateMetrics.enabled` | `false` | 來自 kube-state-metrics 的叢集狀態。 |
-| `aiAgent.enabled` | `true` | Kubernetes AI 代理程式。它可以做什麼，請參閱 [Kubernetes AI 代理程式](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理程式)。 |
+| `aiAgent.enabled` | `false` | Kubernetes AI 代理程式。它可以做什麼，請參閱 [Kubernetes AI 代理程式](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理程式)。 |
 
-Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/kubernetes-agent/values.yaml) 列出並說明了每個選項，[Kubernetes 代理程式](/docs/telemetry/kubernetes-agent) 則介紹了篩選、取樣以及如何控制資料量。
+Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) 列出並說明了每個選項，[Kubernetes 代理程式](/docs/telemetry/kubernetes-agent) 則介紹了篩選、取樣以及如何控制資料量。
 
 ## 升級
 

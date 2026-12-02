@@ -2,17 +2,19 @@
 
 Un monitor comprueba algo que usted opera, como un sitio web, una API, un host o un clúster de Kubernetes, y le avisa cuando deja de funcionar. **Crear monitor** pregunta primero qué monitorear, luego qué comprobar y después con qué frecuencia. Todo, salvo el tipo, el nombre y lo que se comprueba, empieza con valores predeterminados que sirven para la mayoría de los monitores.
 
+Para un sitio web o una API, una configuración guiada le lleva en su lugar desde su dirección hasta un aviso de prueba: haga clic en **Configuración guiada** en la lista vacía de **Monitores**, o en **Cómo funciona**. **Crear monitor** también la ofrece, en cuanto elija **Sitio web** o **API**. Consulte [Saber cuándo tu sitio web o tu API deja de funcionar](/docs/guides/website-down).
+
 > [!NOTE]
-> Para crear un monitor necesita el rol Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, o un rol personalizado con el permiso Create Monitor.
+> Para crear un monitor necesita el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
 
-## Información del monitor
+## Qué monitorear
 
-El primer paso pregunta qué monitorear y cómo llamarlo.
+El primer paso pregunta qué monitorear, dónde está y cómo llamarlo.
 
 :::steps
 ### Abrir Crear monitor
 
-Vaya a **Monitores** y haga clic en **Crear monitor**. El formulario se abre en su primer paso, **Información del monitor**.
+Vaya a **Monitores** y haga clic en **Crear monitor**. El formulario se abre en su primer paso, **Qué monitorear**.
 
 ### Elegir el tipo de monitor
 
@@ -24,9 +26,13 @@ La primera pregunta es el **Tipo de monitor**: ¿qué quiere monitorear?
 
 El tipo elegido se reduce a una línea. Haga clic en **Cambiar** para elegir otro; pulse **Escape** mientras elige para conservar el tipo que tenía.
 
+### Introducir dónde está
+
+Un tipo cuya comprobación es de una dirección la pide justo después del tipo: la **URL del sitio web** de un sitio web o de un certificado SSL, la **URL de API** de una API, el host o la dirección IP a la que hacer ping, un host y su **Puerto**, o un servidor NTP. El cuadro muestra un ejemplo. Bajo la dirección de un sitio web o de una API, **Evitar cachés en cada comprobación** explica cómo poner en ella un valor que cambia en cada comprobación. Los demás tipos preguntan dónde mirar en el paso siguiente, como el dominio de un monitor DNS o la conexión de una base de datos.
+
 ### Poner nombre al monitor
 
-Rellene el **Nombre**. Se usa en las alertas y en los títulos de los incidentes. **Descripción** y **Etiquetas** son opcionales y esperan en **Más campos**.
+Rellene el **Nombre**. Tras una dirección se rellena solo, por ejemplo con `example.com`, hasta que escriba uno propio. Se usa en las alertas y en los títulos de los incidentes. **Descripción** y **Etiquetas** son opcionales y esperan en **Más campos**.
 
 Un monitor **Manual** no necesita nada más, así que **Crear monitor** está en este paso. Para cualquier otro tipo, haga clic en **Siguiente**.
 :::
@@ -38,13 +44,13 @@ El segundo paso pregunta qué comprobar y decide qué cuenta como un problema.
 :::steps
 ### Introducir qué comprobar
 
-Este paso se abre en lo que hay que comprobar. Para un sitio web es su URL, con un ejemplo en el cuadro; otros tipos piden un host, una consulta, un clúster o un filtro de registros. Los ajustes que la mayoría de los monitores nunca cambian, como los tiempos de espera y los reintentos, están plegados en **Más campos**.
+Este paso se abre en el resto de lo que lee la comprobación. Un monitor de una dirección la muestra en **Destino del monitor**, con lo demás que necesita, como el método de solicitud de una API; otros tipos piden aquí un dominio, una consulta, un clúster o un filtro de registros. Los ajustes que la mayoría de los monitores nunca cambian, como los tiempos de espera y los reintentos, están plegados en **Más campos**.
 
-En un monitor que comprueban las sondas, **Probar monitor** ejecuta la comprobación una vez antes de guardarlo: elija una sonda en **Seleccionar sonda** y haga clic en **Ejecutar prueba**. La respuesta se abre en **Resultado de la prueba del monitor**.
+En un monitor que comprueban las sondas, **Probar monitor** ejecuta la comprobación una vez antes de guardarlo, en una sonda que comprueba el monitor: haga clic en **Ejecutar prueba**, o elija antes otra sonda en **Seleccionar sonda**. **Resultado de la prueba del monitor** dice qué criterio cumple la respuesta y qué vendría después (el estado, el incidente o la alerta y a quién se avisa), y luego muestra lo que encontró la sonda.
 
 ### Revisar los criterios
 
-Debajo, los **Criterios del monitor** deciden cuándo el monitor cambia de estado, declara un incidente o crea una alerta. Un monitor nuevo empieza con criterios que sirven para la mayoría de los monitores, cada uno plegado en una línea que dice qué comprueba y qué hace. Un monitor de sitio web nuevo, por ejemplo, se marca sin conexión y declara un incidente cuando el sitio no responde o responde con un código de estado de error.
+Debajo, los **Criterios** deciden cuándo el monitor cambia de estado, declara un incidente o crea una alerta. Un monitor nuevo empieza con criterios que sirven para la mayoría de los monitores, cada uno plegado en una línea que dice qué comprueba y qué hace. Un monitor de sitio web nuevo, por ejemplo, se marca sin conexión y declara un incidente cuando el sitio no responde o responde con un código de estado de error.
 
 Haga clic en un criterio para abrirlo y cambiarlo. **Añadir criterios** añade uno, abierto y listo para rellenar. Para cambiar el orden, arrastre un criterio por el asa de su izquierda.
 
@@ -57,7 +63,7 @@ Haga clic en **Siguiente**. Nada en este paso se marca como pendiente hasta que 
 
 ### Cómo se evalúan los criterios
 
-El resultado de cada comprobación pasa por los criterios de arriba abajo, y el primero que coincide decide qué ocurre. Ese criterio puede cambiar el estado del monitor, declarar un incidente, crear una alerta o cualquier combinación de las tres cosas. Cuando ninguno coincide, el monitor muestra su **Estado de monitor predeterminado**, que se configura en **Más campos** debajo de los criterios (**Operativo** salvo que elija otro).
+El resultado de cada comprobación pasa por los criterios de arriba abajo, y el primero que coincide decide qué ocurre. Ese criterio puede cambiar el estado del monitor, declarar un incidente, crear una alerta o cualquier combinación de las tres cosas. Uno que no cambia ningún estado no decide ninguno: lo fija el primer criterio de debajo que coincide y cambia el estado. Cuando ninguno coincide, el monitor muestra su **Estado de monitor predeterminado**, que se configura en **Más campos** debajo de los criterios (**Operativo** salvo que elija otro).
 
 ```mermaid title="De una comprobación a un estado, un incidente o una alerta"
 flowchart TB
@@ -72,11 +78,11 @@ flowchart TB
     end
 ```
 
-Los incidentes y las alertas configurados para resolverse automáticamente, como los de los criterios predeterminados, se resuelven solos en cuanto su criterio deja de coincidir. Un monitor que comprueba más de una sonda solo cambia cuando sus sondas están de acuerdo: de forma predeterminada, cada sonda activada y conectada debe llegar al mismo resultado. Para exigir menos, configure **Acuerdo de sondas** en la página **Configuración → Sondas e intervalo** del monitor. Para todo lo que puede contener un criterio y los estados que puede mostrar un monitor, consulte [Criterios y estados de monitores](/docs/monitor/criteria-and-statuses).
+Los incidentes y las alertas configurados para resolverse automáticamente, como los de los criterios predeterminados, se resuelven solos en cuanto su criterio deja de coincidir. Un monitor que comprueba más de una sonda solo cambia cuando sus sondas están de acuerdo: de forma predeterminada, cada sonda activada y conectada debe llegar al mismo resultado. Para exigir menos, configure **Acuerdo de sondas** en la página **Configuración → Sondas e intervalo** del monitor. Para todo lo que puede contener un criterio y los estados que puede mostrar un monitor, consulte [Criterios y estados](/docs/monitor/criteria-and-statuses).
 
 ## Sondas e intervalo
 
-Los monitores que comprueban las sondas terminan con este paso: Sitio web, API, Ping, IP, Puerto, Certificado SSL, DNS, DNSSEC, NTP, Dominio, Consulta SQL, Salud de la base de datos, Monitor sintético, Custom JavaScript Code y Página de estado externa. Las **Sondas** son las máquinas que ejecutan las comprobaciones, y las sondas predeterminadas de su proyecto empiezan seleccionadas. El **Intervalo de monitoreo** empieza en **Cada 5 minutos**.
+Los monitores que comprueban las sondas terminan con este paso: Sitio web, API, Ping, IP, Puerto, Certificado SSL, DNS, DNSSEC, NTP, Dominio, Consulta SQL, Salud de la base de datos, Monitor sintético, Código JavaScript personalizado y Página de estado externa. Las **Sondas** son las máquinas que ejecutan las comprobaciones, y las sondas predeterminadas de su proyecto empiezan seleccionadas. El **Intervalo de monitoreo** empieza en **Cada 5 minutos**.
 
 :::steps
 ### Elegir las sondas
@@ -85,11 +91,11 @@ Conserve las **Sondas** seleccionadas o elija otras. Un monitor sin sondas nunca
 
 ### Elegir cada cuánto comprobar
 
-Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Custom JavaScript Code y Certificado SSL se les ofrecen intervalos de 5 minutos o más.
+Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Código JavaScript personalizado y Certificado SSL se les ofrecen intervalos de 5 minutos o más.
 
 ### Crear el monitor
 
-Haga clic en **Crear monitor**. Se abre la página del nuevo monitor. Para cambiar sus sondas o su intervalo más adelante, abra **Configuración → Sondas e intervalo** en esa página.
+Haga clic en **Crear monitor**. Se abre la página del nuevo monitor. Slack y Microsoft Teams se enteran de él una vez que se han añadido sus propietarios y etiquetas, así que una regla de notificación que pregunta quién es el propietario de un monitor, o cómo está etiquetado, publica su mensaje de creación, y su primer estado sigue a ese mensaje. Para cambiar sus sondas o su intervalo más adelante, abra **Configuración → Sondas e intervalo** en esa página.
 :::
 
 Todos los demás tipos, excepto Manual, se crean desde el paso **Criterios**.
@@ -103,7 +109,7 @@ Cada tipo de monitor tiene su propia página con sus ajustes, sus criterios pred
 :::cards
 - [Monitor de sitio web](/docs/monitor/website-monitor): Comprobar que una página carga, y qué responde.
 - [Monitor de API](/docs/monitor/api-monitor): Llamar a un endpoint con un método, encabezados y un cuerpo.
-- [Criterios y estados de monitores](/docs/monitor/criteria-and-statuses): Qué fija el estado de cada monitor.
+- [Criterios y estados](/docs/monitor/criteria-and-statuses): Qué fija el estado de cada monitor.
 - [Plantillas de monitor](/docs/monitor/monitor-templates): Crear muchos monitores a partir de una configuración y mantenerlos sincronizados.
 - [Grupos de monitores](/docs/monitor/monitor-groups): Reunir varios monitores en un solo estado.
 - [Incidentes](/docs/incidents/index): Qué ocurre después de que un monitor declara un incidente.

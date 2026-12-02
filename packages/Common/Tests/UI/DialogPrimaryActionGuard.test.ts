@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#dialogs-and-confirmations
 import {
   analyzeDialogSource,
   ButtonGroupWithTwoFilled,
@@ -84,7 +85,8 @@ interface AllowedRepeatedButton {
 const ALLOWED_REPEATED_FILLED_BUTTONS: Array<AllowedRepeatedButton> = [
   {
     file: "packages/App/FeatureSet/Dashboard/src/Components/DataObservability/DataAlertExplanationCard.tsx",
-    label: "button.feedback",
+    // Titled by each answer's words (Useful, Expected), not its stored value.
+    label: "button.label",
     reason:
       "A choice of one answer, not a list of actions: only the answer the alert already has is drawn filled.",
   },
@@ -93,6 +95,12 @@ const ALLOWED_REPEATED_FILLED_BUTTONS: Array<AllowedRepeatedButton> = [
     label: "Watch it",
     reason:
       "Written inside the live checks' map, but only the row for the 'playable' check, once it is done, gets the button: one per page.",
+  },
+  {
+    file: "packages/Common/UI/Components/MemberRoleAssignment/MemberRoleAssignment.tsx",
+    label: "Save",
+    reason:
+      "Written inside the roles' map, but only the role whose member picker is open (activeRoleDropdown) draws it, and one picker is open at a time.",
   },
   {
     file: "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/View/ExecutionView.tsx",
@@ -129,6 +137,12 @@ const ALLOWED_BUTTON_GROUPS: Array<AllowedButtonGroup> = [
     reason:
       "One main button in two states: Try again takes Turn on recommended's place once a click left something undone (showTurnOn is `!showTryAgain && ...`), so the card never draws both.",
   },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Components/ResourceShowcase/ResourceShowcaseCard.tsx",
+    labels: "props.setupButton.title | props.addButton.title",
+    reason:
+      "A product's explanation offers its guided setup as the one primary button, and Create beside it NORMAL while there is one (`props.setupButton ? NORMAL : PRIMARY`, #7148); Create is filled only when no setup is drawn.",
+  },
 ];
 
 /*
@@ -143,8 +157,9 @@ const EXPECTED_DIALOGS: Array<{ file: string; title: string }> = [
   },
   {
     file: "packages/Common/UI/Components/Workflow/RunModal.tsx",
-    // "Run this workflow now?", kept with the panel's other words.
-    title: "RunModalCopy.confirmTitle",
+    // "Run this workflow now?" / dry-run title, kept with the panel's other words.
+    title:
+      "isDryRun\n                ? RunModalCopy.confirmDryRunTitle\n                : RunModalCopy.confirmTitle",
   },
   {
     file: "packages/App/FeatureSet/Dashboard/src/Components/TelemetryResource/ArchiveResourceCard.tsx",
@@ -160,11 +175,13 @@ const EXPECTED_DIALOGS: Array<{ file: string; title: string }> = [
 const EXPECTED_ENTERPRISE_DIALOGS: Array<{ file: string; title: string }> = [
   {
     file: "ee/Dashboard/AuditLogs/AuditLogChangesModal.tsx",
-    title: "… · … — … / … · …",
+    // One line in the reader's language, built by getAuditLogChangesTitle (#8076).
+    title: "title",
   },
   {
     file: "ee/AdminDashboard/Health/BackgroundQueues.tsx",
-    title: "Failed jobs · … queue",
+    // Its English key: the walk reads a Translator's first argument.
+    title: "Failed jobs · {{queue}} queue",
   },
 ];
 
@@ -441,7 +458,7 @@ describe("the guard catches the faults the audit fixed", () => {
             submitButtonType={ButtonStyleType.PRIMARY}`,
       `props.onClose();
             }}
-            submitButtonType={ButtonStyleType.SUCCESS}`,
+            submitButtonType={ButtonStyleType.SUCCESS_OUTLINE}`,
     );
 
     expect(
@@ -450,7 +467,9 @@ describe("the guard catches the faults the audit fixed", () => {
           return `${finding.title} ${finding.rule}`;
         },
       ),
-    ).toEqual(["RunModalCopy.confirmTitle action-not-primary"]);
+    ).toEqual([
+      "isDryRun\n                ? RunModalCopy.confirmDryRunTitle\n                : RunModalCopy.confirmTitle action-not-primary",
+    ]);
   });
 
   test("a primary Close beside a Cancel in a notice", () => {
@@ -486,9 +505,9 @@ describe("the guard catches the faults the audit fixed", () => {
     const reverted: string = revert(
       read(file),
       `title={isStarting ? "Starting..." : "Run"}
-                        buttonStyle={ButtonStyleType.NORMAL}`,
+                            buttonStyle={ButtonStyleType.NORMAL}`,
       `title={isStarting ? "Starting..." : "Run"}
-                        buttonStyle={ButtonStyleType.PRIMARY}`,
+                            buttonStyle={ButtonStyleType.PRIMARY}`,
     );
 
     expect(

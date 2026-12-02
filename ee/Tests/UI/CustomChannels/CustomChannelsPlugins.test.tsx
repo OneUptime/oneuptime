@@ -49,6 +49,7 @@ import WhiteLabelPlugins from "../../../AdminDashboard/WhiteLabel/Plugins";
 import {
   ENTERPRISE_SETTINGS_AREAS,
   EnterpriseSettingsNotificationSideMenuItems,
+  EnterpriseSettingsServerSideMenuItems,
   EnterpriseSettingsSideMenuItems,
 } from "../../../AdminDashboard/EnterpriseSettings";
 import AdminCommunityPlugins from "@oneuptime/admin-dashboard/Enterprise/CommunityPlugins";
@@ -119,6 +120,7 @@ function sourceFilesOf(directory: string): Array<string> {
 
 const NOTIFICATIONS: string = "sideMenu.settingsNotifications";
 const BASIC: string = "sideMenu.basic";
+const SERVER: string = "sideMenu.settingsServer";
 
 // The page the reader is on, as the Admin Dashboard's router sets it.
 function goTo(address: string): void {
@@ -282,8 +284,10 @@ describe("Settings > Custom Channels in the Enterprise Admin Dashboard", () => {
     render(<SettingsSideMenu />);
 
     const entries: Array<HTMLElement> = screen.getAllByText("Custom Channels");
-    const pushNotifications: HTMLElement =
-      screen.getByText("Push Notifications");
+    // Looked up in the reader's language, as its neighbours are (#9134).
+    const pushNotifications: HTMLElement = screen.getByText(
+      "sideMenu.settingsPushNotifications",
+    );
     const notifications: HTMLElement = screen
       .getByText("sideMenu.settingsNotifications")
       .closest("div.mb-2") as HTMLElement;
@@ -314,11 +318,13 @@ describe("Settings > Custom Channels in the Enterprise Admin Dashboard", () => {
     expect(document.querySelector('a[href*="white-label"]')).toBeNull();
   });
 
-  test("the Basic Enterprise entries leave it to Notifications", () => {
+  test("the Basic and Server Enterprise entries leave it to Notifications", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
     render(<EnterpriseSettingsSideMenuItems />);
+    expect(screen.queryByText("Custom Channels")).toBeNull();
 
+    render(<EnterpriseSettingsServerSideMenuItems />);
     expect(screen.queryByText("Custom Channels")).toBeNull();
     expect(screen.getByText("Backups")).toBeInTheDocument();
   });
@@ -366,13 +372,13 @@ describe("the Settings menu on the Custom Channels page", () => {
     expect(body).not.toHaveClass("max-h-0");
   });
 
-  test("on Backups, an Enterprise page under Basic, Notifications stays folded", () => {
+  test("on Backups, an Enterprise page under Server, Notifications stays folded", () => {
     goTo("/admin/settings/backups");
 
     render(<SettingsSideMenu />);
 
-    expect(expandedTitles()).toEqual([BASIC]);
-    expect(drawnSection(BASIC).lit).toEqual(["/admin/settings/backups"]);
+    expect(expandedTitles()).toEqual([BASIC, SERVER]);
+    expect(drawnSection(SERVER).lit).toEqual(["/admin/settings/backups"]);
     expect(drawnSection(NOTIFICATIONS).lit).toEqual([]);
   });
 

@@ -7,19 +7,20 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RouteParams from "../../Utils/RouteParams";
 import StatusPageUtil from "../../Utils/StatusPage";
+import UserUtil from "../../Utils/User";
 import {
   canRenderStatusPageCustomHtml,
   canUseStatusPageCustomizations,
   getPermittedStatusPageCustomization,
   releaseCredentialsBeforeCustomCode,
 } from "../../Utils/StatusPageCustomizations";
+import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import {
   AddressNotSetUpError,
   AddressNotSetUpFacts,
   getAddressNotSetUpFacts,
   isNoStatusPageAnswer,
 } from "../../Utils/AddressNotSetUp";
-import AddressNotSetUp from "../AddressNotSetUp/AddressNotSetUp";
 import Banner from "../Banner/Banner";
 import Footer from "../Footer/Footer";
 import Header from "../Header/Header";
@@ -41,7 +42,9 @@ import { BILLING_ENABLED, HOST, env } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, {
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -54,7 +57,25 @@ import StatusPagePrivateUser from "Common/Models/DatabaseModels/StatusPagePrivat
 import { applyStatusPageLanguageSettings } from "../../Utils/i18n";
 import StatusPageThemeUtil from "../../Utils/StatusPageTheme";
 import { parseStatusPageTheme } from "Common/Types/StatusPage/StatusPageTheme";
+import { parseStatusPageVisualTheme } from "Common/Types/StatusPage/StatusPageVisualTheme";
 import PublicPageTheme from "Common/Types/Theme/PublicPageTheme";
+
+/*
+ * The page an address shows when nothing is set up there (AddressNotSetUp):
+ * drawn only where no status page answers - a new install opened at its
+ * server's address, say - and never on a status page a visitor opens. So it
+ * is a file of its own, which that address loads, with the page's loading
+ * shape in its place until it arrives (about 1 KiB gzipped of every status
+ * page's first load, packages/Common/Scripts/first-load-budgets.js).
+ */
+type AddressNotSetUpModule =
+  typeof import("../AddressNotSetUp/AddressNotSetUp");
+
+const AddressNotSetUp: React.LazyExoticComponent<
+  AddressNotSetUpModule["default"]
+> = lazy((): Promise<AddressNotSetUpModule> => {
+  return import("../AddressNotSetUp/AddressNotSetUp");
+});
 
 export interface ComponentProps {
   children: ReactElement | Array<ReactElement>;
@@ -121,10 +142,23 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
 
   /*
    * Pages shown on their own, without the page's header, navigation and
-   * footer: the sign-in pages, and the unsubscribe page, which a subscriber
-   * of a private status page reaches without signing in and which must show
-   * them nothing of the page but its name and logo.
+   * footer: the sign-in pages, the unsubscribe page, and - on a private
+   * status page when the visitor has not signed in - token-authenticated
+   * subscription confirmation and management pages, so nothing of the
+   * private page's chrome or custom HTML is exposed.
    */
+  const currentRoutePath: string = Navigation.getCurrentRoute().toString();
+  const isPrivateVisitorSignedIn: boolean = Boolean(
+    statusPageId &&
+      (UserUtil.isLoggedIn(statusPageId) ||
+        (StatusPageUtil.requiresMasterPassword() &&
+          StatusPageUtil.isMasterPasswordValidated())),
+  );
+  const isTokenSubscriptionPage: boolean =
+    currentRoutePath.includes("/confirm-subscription") ||
+    currentRoutePath.includes(
+      `/${StatusPageSubscriberUnsubscribe.MANAGE_PAGE_ROUTE_SEGMENT}`,
+    );
   const isShownOnItsOwn: boolean =
     Navigation.getCurrentRoute().toString().includes("login") ||
     Navigation.getCurrentRoute().toString().includes("forgot-password") ||
@@ -133,7 +167,10 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     Navigation.getCurrentRoute().toString().includes("magic-link") ||
     Navigation.getCurrentRoute().toString().includes("forbidden") ||
     Navigation.getCurrentRoute().toString().includes("master-password") ||
-    Navigation.getCurrentRoute().toString().includes("/unsubscribe");
+    Navigation.getCurrentRoute().toString().includes("/unsubscribe") ||
+    (props.isPrivateStatusPage &&
+      !isPrivateVisitorSignedIn &&
+      isTokenSubscriptionPage);
 
   /*
    * The page's custom header and footer HTML, where it may show: never on a
@@ -318,11 +355,17 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
 
       setStatusPage(statusPage);
 
+      // The name every page of it names the browser tab after (#7467).
+      StatusPageUtil.setStatusPageName(statusPage.pageTitle);
+
       /*
        * The page's theme, from its settings: what the server sent the page's
        * HTML in when it could read them, and the light page otherwise.
        */
       StatusPageThemeUtil.setPageTheme(parseStatusPageTheme(statusPage.theme));
+      StatusPageThemeUtil.setVisualTheme(
+        parseStatusPageVisualTheme(statusPage.visualTheme),
+      );
 
       // Apply language settings (default language + enabled languages).
       applyStatusPageLanguageSettings({
@@ -391,7 +434,11 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
   }
 
   if (addressNotSetUp) {
-    return <AddressNotSetUp facts={addressNotSetUp} />;
+    return (
+      <Suspense fallback={<ShellSkeleton />}>
+        <AddressNotSetUp facts={addressNotSetUp} />
+      </Suspense>
+    );
   }
 
   if (error) {
@@ -419,6 +466,19 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
       "statusPage.darkThemeLogoFile",
     ) as BaseModel) || undefined;
 
+  // This page's overview, its id filled in on the preview.
+  const overviewRoute: Route = RouteUtil.populateRouteParams(
+    props.isPreview
+      ? RouteMap[PageMap.PREVIEW_OVERVIEW]!
+      : RouteMap[PageMap.OVERVIEW]!,
+  );
+
+  /*
+   * The page's name as visitors read it: the server sends its Page Title,
+   * else its name, as pageTitle (StatusPageAPI.readMasterPage, #7467).
+   */
+  const publicName: string = (statusPage?.pageTitle || "").trim();
+
   const links: Array<Link> = (
     (JSONFunctions.getJSONValueInPath(
       masterPageData || {},
@@ -432,94 +492,91 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
     };
   });
 
+  const coverImageFile: BaseModel =
+    (JSONFunctions.getJSONValueInPath(
+      masterPageData || {},
+      "statusPage.coverImageFile",
+    ) as BaseModel) || undefined;
+
   return (
-    <div className="flex min-h-screen flex-col">
-      <div className="mx-auto flex w-full max-w-5xl grow flex-col px-3 sm:px-5">
-        <a
-          href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-indigo-600 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg"
-        >
-          {t("a11y.skipToMainContent", {
-            defaultValue: "Skip to main content",
-          })}
-        </a>
-        {
-          <div>
-            <Banner
-              file={
-                (JSONFunctions.getJSONValueInPath(
-                  masterPageData || {},
-                  "statusPage.coverImageFile",
-                ) as BaseModel) || undefined
+    <div className="status-page-shell flex min-h-screen flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-gray-900 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg"
+      >
+        {t("a11y.skipToMainContent", {
+          defaultValue: "Skip to main content",
+        })}
+      </a>
+
+      {/*
+       * Full-width brand masthead: customer logo/name, header links, and the
+       * flush underline section strip anchor the top of every page. Stays
+       * outside MasterPage so it remains visible above the offline card.
+       */}
+      <div className="status-page-masthead w-full border-b border-gray-200 bg-white">
+        <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
+          {!canRenderCustomHtml || !headerHtml ? (
+            <Header
+              logo={logo}
+              darkLogo={darkLogo}
+              logoAltText={
+                statusPage?.logoAltText || publicName || t("common.statusPage")
               }
+              name={publicName}
+              overviewRoute={overviewRoute}
+              links={links}
+              onLogoClicked={() => {
+                Navigation.navigate(overviewRoute);
+              }}
+            />
+          ) : (
+            <div
+              dangerouslySetInnerHTML={{
+                __html: headerHtml as string,
+              }}
+            />
+          )}
+          <NavBar
+            isPrivateStatusPage={props.isPrivateStatusPage}
+            show={true}
+            isPreview={props.isPreview}
+            enableEmailSubscribers={props.enableEmailSubscribers}
+            enableSMSSubscribers={props.enableSMSSubscribers}
+            enableSlackSubscribers={props.enableSlackSubscribers || false}
+            enableMicrosoftTeamsSubscribers={
+              props.enableMicrosoftTeamsSubscribers || false
+            }
+            enableWebhookSubscribers={props.enableWebhookSubscribers || false}
+            showIncidentsOnStatusPage={
+              statusPage?.showIncidentsOnStatusPage || false
+            }
+            showAnnouncementsOnStatusPage={
+              statusPage?.showAnnouncementsOnStatusPage || false
+            }
+            showScheduledMaintenanceEventsOnStatusPage={
+              statusPage?.showScheduledMaintenanceEventsOnStatusPage || false
+            }
+            showSubscriberPageOnStatusPage={
+              statusPage?.showSubscriberPageOnStatusPage || false
+            }
+          />
+        </div>
+      </div>
+
+      <MasterPage
+        makeTopSectionUnstick={true}
+        isLoading={props.isLoading || false}
+        error={props.error || ""}
+        disableMainContentWrapper={true}
+        className="flex grow flex-col"
+      >
+        <>
+          <div className="mx-auto flex w-full max-w-5xl grow flex-col px-4 sm:px-6">
+            <Banner
+              file={coverImageFile}
               alt={statusPage?.coverImageAltText || ""}
             />
-          </div>
-        }
-        {/*
-         * The page's header and its tabs sit outside MasterPage, so while
-         * the browser is offline they stay above the "You're offline" card
-         * that takes the page's place, as the Dashboard's header and
-         * product bar do: the visitor still sees whose page this is.
-         */}
-        {!canRenderCustomHtml || !headerHtml ? (
-          <Header
-            logo={logo}
-            darkLogo={darkLogo}
-            logoAltText={
-              statusPage?.logoAltText || statusPage?.pageTitle || "Status Page"
-            }
-            links={links}
-            onLogoClicked={() => {
-              // This page's overview, its id filled in on the preview.
-              Navigation.navigate(
-                RouteUtil.populateRouteParams(
-                  props.isPreview
-                    ? RouteMap[PageMap.PREVIEW_OVERVIEW]!
-                    : RouteMap[PageMap.OVERVIEW]!,
-                ),
-              );
-            }}
-          />
-        ) : (
-          <div
-            dangerouslySetInnerHTML={{
-              __html: headerHtml as string,
-            }}
-          />
-        )}
-        <NavBar
-          isPrivateStatusPage={props.isPrivateStatusPage}
-          show={true}
-          isPreview={props.isPreview}
-          enableEmailSubscribers={props.enableEmailSubscribers}
-          enableSMSSubscribers={props.enableSMSSubscribers}
-          enableSlackSubscribers={props.enableSlackSubscribers || false}
-          enableMicrosoftTeamsSubscribers={
-            props.enableMicrosoftTeamsSubscribers || false
-          }
-          enableWebhookSubscribers={props.enableWebhookSubscribers || false}
-          showIncidentsOnStatusPage={
-            statusPage?.showIncidentsOnStatusPage || false
-          }
-          showAnnouncementsOnStatusPage={
-            statusPage?.showAnnouncementsOnStatusPage || false
-          }
-          showScheduledMaintenanceEventsOnStatusPage={
-            statusPage?.showScheduledMaintenanceEventsOnStatusPage || false
-          }
-          showSubscriberPageOnStatusPage={
-            statusPage?.showSubscriberPageOnStatusPage || false
-          }
-        />
-        <MasterPage
-          makeTopSectionUnstick={true}
-          isLoading={props.isLoading || false}
-          error={props.error || ""}
-          disableMainContentWrapper={true}
-          className="flex grow flex-col"
-        >
-          <>
             <main
               id="main-content"
               tabIndex={-1}
@@ -527,42 +584,46 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
             >
               {props.children}
             </main>
-            {!canRenderCustomHtml || !footerHtml ? (
-              <Footer
-                hidePoweredByOneUptimeBranding={hidePoweredByOneUptimeBranding}
-                enabledLanguages={statusPage?.enabledLanguages || null}
-                className="mt-8 w-full border-t border-gray-200"
-                innerClassName="w-full gap-4 py-6 md:flex md:items-center md:justify-between"
-                copyrightClassName="mt-5 md:order-1 md:mt-0"
-                copyright={
-                  (JSONFunctions.getJSONValueInPath(
-                    masterPageData || {},
-                    "statusPage.copyrightText",
-                  ) as string) || ""
-                }
-                links={(
-                  (JSONFunctions.getJSONValueInPath(
-                    masterPageData || {},
-                    "footerLinks",
-                  ) as Array<JSONObject>) || []
-                ).map((link: JSONObject) => {
-                  return {
-                    title: link["title"] as string,
-                    to: link["link"] as URL,
-                    openInNewTab: true,
-                  };
-                })}
-              />
-            ) : (
+          </div>
+          {!canRenderCustomHtml || !footerHtml ? (
+            <Footer
+              hidePoweredByOneUptimeBranding={hidePoweredByOneUptimeBranding}
+              enabledLanguages={statusPage?.enabledLanguages || null}
+              isPrivateStatusPage={props.isPrivateStatusPage}
+              isPreview={props.isPreview}
+              className="status-page-footer-band mt-auto w-full border-t border-gray-200 bg-white"
+              innerClassName="mx-auto w-full max-w-5xl gap-4 px-4 py-6 sm:px-6 md:flex md:items-center md:justify-between"
+              copyrightClassName="mt-5 md:order-1 md:mt-0"
+              copyright={
+                (JSONFunctions.getJSONValueInPath(
+                  masterPageData || {},
+                  "statusPage.copyrightText",
+                ) as string) || ""
+              }
+              links={(
+                (JSONFunctions.getJSONValueInPath(
+                  masterPageData || {},
+                  "footerLinks",
+                ) as Array<JSONObject>) || []
+              ).map((link: JSONObject) => {
+                return {
+                  title: link["title"] as string,
+                  to: link["link"] as URL,
+                  openInNewTab: true,
+                };
+              })}
+            />
+          ) : (
+            <div className="mx-auto w-full max-w-5xl px-4 sm:px-6">
               <div
                 dangerouslySetInnerHTML={{
                   __html: footerHtml as string,
                 }}
               />
-            )}
-          </>
-        </MasterPage>
-      </div>
+            </div>
+          )}
+        </>
+      </MasterPage>
     </div>
   );
 };

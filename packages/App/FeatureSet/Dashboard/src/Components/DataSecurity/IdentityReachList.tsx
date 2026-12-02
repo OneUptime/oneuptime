@@ -1,4 +1,5 @@
 import AppLink from "../AppLink/AppLink";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import { SensitivityPill } from "./DataSecurityPills";
 import {
   AccessLevelPill,
@@ -7,7 +8,9 @@ import {
 } from "./IdentityCells";
 import { getStoreViewRoute } from "./IssueListRoute";
 import IssueMoment from "./IssueMoment";
+import DataStore from "Common/Models/DatabaseModels/DataStore";
 import DataStoreAccess from "Common/Models/DatabaseModels/DataStoreAccess";
+import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import DataSensitivity, {
   DATA_SENSITIVITY_RANK,
@@ -19,11 +22,13 @@ import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Pill from "Common/UI/Components/Pill/Pill";
 import LocalTable from "Common/UI/Components/Table/LocalTable";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import Column from "Common/UI/Components/Table/Types/Column";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -104,6 +109,23 @@ export interface ComponentProps {
   principal: string;
 }
 
+/*
+ * What the list reads of each grant and its store. The store's sensitivity
+ * is read through a grant only by who may read the store (#10281): for
+ * anyone else it is left out of the read, and so is its column
+ * (PermissionGate.getSelectReadableThroughRelations).
+ */
+export const IDENTITY_REACH_SELECT: Select<DataStoreAccess> = {
+  _id: true,
+  dataStoreId: true,
+  accessLevel: true,
+  grantedVia: true,
+  isSeenInTraces: true,
+  lastUsedAt: true,
+  isUnused: true,
+  dataStore: { name: true, kind: true, sensitivity: true },
+};
+
 const IdentityReachList: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -112,6 +134,12 @@ const IdentityReachList: FunctionComponent<ComponentProps> = (
   const [rows, setRows] = useState<Array<DataStoreAccess> | null>(null);
   const [count, setCount] = useState<number>(0);
   const [error, setError] = useState<string>("");
+
+  // Whether the reader may read the store's sensitivity through a grant.
+  const showsSensitivity: boolean = PermissionGate.canReadThroughRelation(
+    new DataStore(),
+    "sensitivity",
+  );
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -127,16 +155,10 @@ const IdentityReachList: FunctionComponent<ComponentProps> = (
       },
       limit: MAX_REACH_ROWS,
       skip: 0,
-      select: {
-        _id: true,
-        dataStoreId: true,
-        accessLevel: true,
-        grantedVia: true,
-        isSeenInTraces: true,
-        lastUsedAt: true,
-        isUnused: true,
-        dataStore: { name: true, kind: true, sensitivity: true },
-      },
+      select: PermissionGate.getSelectReadableThroughRelations(
+        DataStoreAccess,
+        IDENTITY_REACH_SELECT,
+      ),
       sort: { createdAt: SortOrder.Ascending },
     })
       .then((result: ListResult<DataStoreAccess>): void => {
@@ -165,7 +187,7 @@ const IdentityReachList: FunctionComponent<ComponentProps> = (
         {error ? (
           <ErrorMessage message={error} />
         ) : rows === null ? (
-          <PageLoader isVisible={true} />
+          <TableSkeleton />
         ) : (
           <>
             <LocalTable<DataStoreAccess>
@@ -221,17 +243,35 @@ const IdentityReachList: FunctionComponent<ComponentProps> = (
                     );
                   },
                 },
-                {
-                  key: "dataStore",
-                  title: "Sensitivity",
-                  type: FieldType.Element,
-                  disableSort: true,
-                  getElement: (access: DataStoreAccess): ReactElement => {
-                    return (
-                      <SensitivityPill sensitivity={sensitivityOf(access)} />
-                    );
-                  },
-                },
+                ...(showsSensitivity
+                  ? [
+                      {
+                        key: "dataStore",
+                        title: "Sensitivity",
+                        type: FieldType.Element,
+                        disableSort: true,
+                        getElement: (access: DataStoreAccess): ReactElement => {
+                          /*
+                           * Only a sensitivity read is drawn: one left out
+                           * of a store the reader's labels, owners or
+                           * blocks do not let them read it on (#10472) is
+                           * no "Public".
+                           */
+                          if (
+                            !isDataSensitivity(access.dataStore?.sensitivity)
+                          ) {
+                            return <TableEmptyValue />;
+                          }
+
+                          return (
+                            <SensitivityPill
+                              sensitivity={sensitivityOf(access)}
+                            />
+                          );
+                        },
+                      } as Column<DataStoreAccess>,
+                    ]
+                  : []),
                 {
                   key: "accessLevel",
                   title: "Access Level",

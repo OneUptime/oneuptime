@@ -1,7 +1,15 @@
 import { VoidFunction } from "Common/Types/FunctionTypes";
+import StatusPageGroupStatusAggregation, {
+  MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
-import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatList,
+  getGlobalTranslator,
+  TemplateValues,
+} from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * Pure CSV parsing + import planning for the Status Page > Groups bulk
@@ -54,6 +62,8 @@ export interface ParsedStatusPageGroupRow {
   rowAxisValues: string;
   columnAxisLabel: string;
   columnAxisValues: string;
+  statusAggregation: StatusPageGroupStatusAggregation | undefined;
+  offlineThresholdPercent: number | undefined;
 }
 
 export interface StatusPageGroupCsvError {
@@ -80,6 +90,8 @@ export const STATUS_PAGE_GROUP_CSV_COLUMNS: Array<string> = [
   "rowAxisValues",
   "columnAxisLabel",
   "columnAxisValues",
+  "statusAggregation",
+  "offlineThresholdPercent",
 ];
 
 const REQUIRED_COLUMNS: Array<string> = ["name"];
@@ -96,9 +108,9 @@ const REQUIRED_COLUMNS: Array<string> = ["name"];
  */
 export const STATUS_PAGE_GROUP_CSV_EXAMPLE: string = [
   STATUS_PAGE_GROUP_CSV_COLUMNS.join(","),
-  "Core Services,,The services everything else runs on,true,true,true,ONE_DECIMAL,List,,,,",
-  "API,Core Services,,true,true,false,,List,,,,",
-  '"Regional Availability",,,true,true,false,,Grid,Service,"Auth, API, Database",Region,"US-East, EU-West"',
+  "Core Services,,The services everything else runs on,true,true,true,ONE_DECIMAL,List,,,,,,",
+  "API,Core Services,,true,true,false,,List,,,,,Partial Outage,",
+  '"Regional Availability",,,true,true,false,,Grid,Service,"Auth, API, Database",Region,"US-East, EU-West",,',
 ].join("\n");
 
 // The grid layout columns, which only mean anything when viewMode is Grid.
@@ -108,6 +120,19 @@ const GRID_ONLY_COLUMNS: Array<string> = [
   "columnAxisLabel",
   "columnAxisValues",
 ];
+
+/*
+ * A problem with the file, in the reader's language. Each one is drawn in
+ * the import dialog's list and nowhere else, so the values in it - a
+ * column's name, the cell as it was written - are set apart: an Arabic
+ * 'isExpandedByDefault "maybe"' keeps its quotes around the value instead
+ * of one flipped to the far end of the Latin run.
+ */
+function translateCsvError(template: string, values: TemplateValues): string {
+  return getGlobalTranslator().translateTemplate(template, values, {
+    setsValuesApart: true,
+  });
+}
 
 interface CsvRecord {
   // 1-based line the record starts on (quoted fields may span lines).
@@ -196,7 +221,10 @@ function lexCsv(text: string): CsvLexResult {
   if (inQuotes) {
     errors.push({
       line: recordStartLine,
-      message: "Unterminated quoted field — a closing quote is missing.",
+      message: translateCsvError(
+        "Unterminated quoted field — a closing quote is missing.",
+        {},
+      ),
     });
     return { records: records, errors: errors };
   }
@@ -229,7 +257,7 @@ function parseHeader(
     if (!canonical) {
       errors.push({
         line: record.line,
-        message: translateTemplate(
+        message: translateCsvError(
           'Unknown column "{{column}}" in header. Expected columns: {{columns}}.',
           {
             column: cell.trim(),
@@ -243,7 +271,7 @@ function parseHeader(
     if (headerIndex.has(canonical)) {
       errors.push({
         line: record.line,
-        message: translateTemplate('Duplicate column "{{column}}" in header.', {
+        message: translateCsvError('Duplicate column "{{column}}" in header.', {
           column: canonical,
         }),
       });
@@ -257,7 +285,7 @@ function parseHeader(
     if (!headerIndex.has(required)) {
       errors.push({
         line: record.line,
-        message: translateTemplate(
+        message: translateCsvError(
           'Missing required column "{{column}}" in header.',
           { column: required },
         ),
@@ -311,7 +339,10 @@ function parseBoolean(raw: string, column: string): BooleanParseResult {
 
   return {
     value: undefined,
-    error: `${column} "${raw.trim()}" is not a true/false value. Use true or false (yes/no and 1/0 also work).`,
+    error: translateCsvError(
+      '{{column}} "{{value}}" is not a true/false value. Use true or false (yes/no and 1/0 also work).',
+      { column: column, value: raw.trim() },
+    ),
   };
 }
 
@@ -355,9 +386,17 @@ function parseEnumCell<TEnumValue extends string>(data: {
   if (matched === undefined) {
     return {
       value: undefined,
-      error: `Unknown ${data.column} "${data.raw.trim()}". Valid values: ${Object.keys(
-        data.enumObject,
-      ).join(", ")}.`,
+      error: translateCsvError(
+        'Unknown {{column}} "{{value}}". Valid values: {{values}}.',
+        {
+          column: data.column,
+          value: data.raw.trim(),
+          values: formatList(
+            Object.keys(data.enumObject),
+            getGlobalTranslator(),
+          ),
+        },
+      ),
     };
   }
 
@@ -382,7 +421,10 @@ export function parseStatusPageGroupCsv(
   }
 
   if (records.length === 0) {
-    errors.push({ line: 0, message: "The CSV is empty." });
+    errors.push({
+      line: 0,
+      message: translateCsvError("The CSV is empty.", {}),
+    });
     return { rows: [], errors: errors };
   }
 
@@ -396,7 +438,7 @@ export function parseStatusPageGroupCsv(
   if (dataRecords.length === 0) {
     errors.push({
       line: 0,
-      message: "The CSV has a header but no data rows.",
+      message: translateCsvError("The CSV has a header but no data rows.", {}),
     });
     return { rows: [], errors: errors };
   }
@@ -410,11 +452,13 @@ export function parseStatusPageGroupCsv(
     if (record.cells.length > headerRecord.cells.length) {
       errors.push({
         line: record.line,
-        message: translateTemplate(
+        message: translateCsvError(
           "Row has {{values}} values but the header has {{columns}} columns.",
           {
-            values: record.cells.length,
-            columns: headerRecord.cells.length,
+            values: getGlobalTranslator().formatNumber(record.cells.length),
+            columns: getGlobalTranslator().formatNumber(
+              headerRecord.cells.length,
+            ),
           },
         ),
       });
@@ -423,12 +467,14 @@ export function parseStatusPageGroupCsv(
 
     const name: string = cellAt(record, headerIndex, "name");
     if (name === "") {
-      rowErrors.push("name is required.");
+      rowErrors.push(translateCsvError("name is required.", {}));
     }
 
     const parentName: string = cellAt(record, headerIndex, "parentName");
     if (name !== "" && parentName === name) {
-      rowErrors.push("A group cannot be its own parent.");
+      rowErrors.push(
+        translateCsvError("A group cannot be its own parent.", {}),
+      );
     }
 
     const description: string = cellAt(record, headerIndex, "description");
@@ -510,10 +556,80 @@ export function parseStatusPageGroupCsv(
 
       if (suppliedGridColumns.length > 0) {
         rowErrors.push(
-          `${suppliedGridColumns.join(
-            ", ",
-          )} only applies when viewMode is ${StatusPageGroupViewMode.Grid}.`,
+          getGlobalTranslator().translatePlural(
+            {
+              one: "{{columns}} only applies when viewMode is {{grid}}.",
+              other: "{{columns}} only apply when viewMode is {{grid}}.",
+            },
+            suppliedGridColumns.length,
+            {
+              columns: formatList(suppliedGridColumns, getGlobalTranslator()),
+              grid: StatusPageGroupViewMode.Grid,
+            },
+            { setsValuesApart: true },
+          ),
         );
+      }
+    }
+
+    const statusAggregation: EnumParseResult<StatusPageGroupStatusAggregation> =
+      parseEnumCell<StatusPageGroupStatusAggregation>({
+        raw: cellAt(record, headerIndex, "statusAggregation"),
+        column: "statusAggregation",
+        enumObject: StatusPageGroupStatusAggregation as unknown as Record<
+          string,
+          StatusPageGroupStatusAggregation
+        >,
+      });
+    if (statusAggregation.error) {
+      rowErrors.push(statusAggregation.error);
+    }
+
+    const rawOfflineThreshold: string = cellAt(
+      record,
+      headerIndex,
+      "offlineThresholdPercent",
+    ).trim();
+    let offlineThresholdPercent: number | undefined = undefined;
+
+    if (rawOfflineThreshold !== "") {
+      const wholeNumberPattern: RegExp = /^\d+$/;
+      const parsedThreshold: number = Number(rawOfflineThreshold);
+      const isWholePercent: boolean =
+        wholeNumberPattern.test(rawOfflineThreshold) &&
+        Number.isInteger(parsedThreshold) &&
+        parsedThreshold >= MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT &&
+        parsedThreshold <= MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT;
+
+      if (!isWholePercent) {
+        rowErrors.push(
+          translateCsvError(
+            'offlineThresholdPercent "{{value}}" must be a whole number between {{min}} and {{max}}.',
+            {
+              value: rawOfflineThreshold,
+              min: getGlobalTranslator().formatNumber(
+                MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+              ),
+              max: getGlobalTranslator().formatNumber(
+                MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+              ),
+            },
+          ),
+        );
+      } else if (
+        !statusAggregation.error &&
+        statusAggregation.value !== StatusPageGroupStatusAggregation.Threshold
+      ) {
+        rowErrors.push(
+          translateCsvError(
+            "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.",
+            {
+              threshold: StatusPageGroupStatusAggregation.Threshold,
+            },
+          ),
+        );
+      } else {
+        offlineThresholdPercent = parsedThreshold;
       }
     }
 
@@ -521,7 +637,13 @@ export function parseStatusPageGroupCsv(
       const firstLine: number | undefined = firstLineByName.get(name);
       if (firstLine !== undefined) {
         rowErrors.push(
-          `Duplicate group name "${name}" (first used on line ${firstLine}).`,
+          translateCsvError(
+            'Duplicate group name "{{name}}" (first used on line {{line}}).',
+            {
+              name: name,
+              line: getGlobalTranslator().formatNumber(firstLine),
+            },
+          ),
         );
       } else {
         firstLineByName.set(name, record.line);
@@ -558,6 +680,8 @@ export function parseStatusPageGroupCsv(
       rowAxisValues: rowAxisValues,
       columnAxisLabel: columnAxisLabel,
       columnAxisValues: columnAxisValues,
+      statusAggregation: statusAggregation.value,
+      offlineThresholdPercent: offlineThresholdPercent,
     });
   }
 
@@ -619,7 +743,10 @@ export function planStatusPageGroupImport(
     if (depthByName.has(row.name)) {
       skipped.push({
         row: row,
-        reason: `A group named "${row.name}" already exists on this status page.`,
+        reason: translateCsvError(
+          'A group named "{{name}}" already exists on this status page.',
+          { name: row.name },
+        ),
       });
     } else {
       pending.push(row);
@@ -658,7 +785,16 @@ export function planStatusPageGroupImport(
          */
         skipped.push({
           row: row,
-          reason: `Nesting "${row.name}" under "${row.parentName}" would be more than ${MAX_GROUP_NESTING_DEPTH} levels deep.`,
+          reason: translateCsvError(
+            'Nesting "{{name}}" under "{{parent}}" would be more than {{depth}} levels deep.',
+            {
+              name: row.name,
+              parent: row.parentName,
+              depth: getGlobalTranslator().formatNumber(
+                MAX_GROUP_NESTING_DEPTH,
+              ),
+            },
+          ),
         });
         continue;
       }
@@ -706,8 +842,13 @@ export function planStatusPageGroupImport(
     skipped.push({
       row: row,
       reason: namesInFile.has(row.parentName)
-        ? `Parent group "${row.parentName}" could not be created.`
-        : `Parent group "${row.parentName}" was not found in the file or on this status page.`,
+        ? translateCsvError('Parent group "{{parent}}" could not be created.', {
+            parent: row.parentName,
+          })
+        : translateCsvError(
+            'Parent group "{{parent}}" was not found in the file or on this status page.',
+            { parent: row.parentName },
+          ),
     });
   }
 

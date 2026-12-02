@@ -13,6 +13,7 @@ import { createInstance, i18n } from "i18next";
 import path from "path";
 import React from "react";
 import { I18nextProvider } from "react-i18next";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 /*
  * THE INFRASTRUCTURE PAGES' TILES, AND EVERY CHART CARD'S LINES, IN THE
@@ -84,6 +85,12 @@ import {
   getTileTitleWordsClassName,
   TILE_TITLE_LONG_WORDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/TileTitleWords";
+import { translatableTerm } from "../../../UI/Utils/TranslateTemplate";
+import { getStorageArrayInventoryTileWords } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/StorageArrayKindWords";
+import { StorageArrayPlatform } from "../../../Types/StorageArray/StorageArrayPlatform";
+import StorageArrayPlatformRegistry from "../../../Types/StorageArray/StorageArrayPlatformRegistry";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const DASHBOARD: string = path.resolve(
   __dirname,
@@ -92,24 +99,7 @@ const DASHBOARD: string = path.resolve(
 const SOURCE: string = path.join(DASHBOARD, "src");
 const LOCALES_DIR: string = path.join(SOURCE, "Locales");
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 // ResourceOverview's own tile, which translates its tiles itself.
 const OWN_TILE_FILES: ReadonlyArray<string> = [
@@ -126,6 +116,18 @@ const TITLES_FROM_A_TABLE: ReadonlyArray<string> = [
   "Pages/OpenStack/View/Capacity.tsx",
   "Components/OpenStack/Part/OpenStackServiceOverview.tsx",
 ];
+/*
+ * A storage array's Overview ends with a tile of its platform's main kind
+ * (StorageArrayPlatform.overview.inventoryTile, #11000) - a FlashArray's
+ * volumes, a FlashBlade's file systems - titled by that kind's words
+ * (StorageArrayKindWords), so a platform added to the registry needs no
+ * tile of its own. That one tile is let through by its title; the title
+ * each platform gives it is held to every rule a literal one is.
+ */
+const PLATFORM_TILE: { file: string; title: RegExp } = {
+  file: "Pages/StorageArray/View/Index.tsx",
+  title: /^<GoldenMetricTile\s+title=\{tileWords\.title\}/,
+};
 const LITERAL_SUBLABEL: RegExp = /\bsublabel="([^"]+)"/g;
 const LOOKED_UP_PROP: RegExp =
   /\b(title|sublabel)=\{\s*(tx|translator\.translateText|translateText)\(/;
@@ -141,10 +143,17 @@ function readJson(file: string): unknown {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+// The locale's words as the page draws them: each number with its unit (NoBreakSpaces).
 function drawn(language: string, english: string): string {
   const value: unknown = locales[language]?.[english];
 
-  return typeof value === "string" && value.length > 0 ? value : english;
+  if (typeof value !== "string" || value.length === 0) {
+    return english;
+  }
+
+  return value === english
+    ? value
+    : withNoBreakSpaces(value, english, language);
 }
 
 function isKeptAsWritten(language: string, english: string): boolean {
@@ -201,9 +210,30 @@ function pageTiles(): Array<PageTile> {
   return tiles;
 }
 
-// Every English title and line a page hands a tile as a literal.
+function isPlatformTile(tile: PageTile): boolean {
+  return (
+    tile.file === PLATFORM_TILE.file && PLATFORM_TILE.title.test(tile.element)
+  );
+}
+
+// The title each registered storage platform gives its Overview's last tile.
+function platformTileTitles(): Array<string> {
+  return StorageArrayPlatformRegistry.getPlatforms().flatMap(
+    (platform: StorageArrayPlatform): Array<string> => {
+      const tile: StorageArrayPlatform["overview"]["inventoryTile"] =
+        platform.overview.inventoryTile;
+
+      return tile ? [getStorageArrayInventoryTileWords(tile.kind).title] : [];
+    },
+  );
+}
+
+/*
+ * Every English title and line a page hands a tile as a literal, and the
+ * titles the storage platforms give theirs.
+ */
 function handedWords(): { titles: Set<string>; sublabels: Set<string> } {
-  const titles: Set<string> = new Set<string>();
+  const titles: Set<string> = new Set<string>(platformTileTitles());
   const sublabels: Set<string> = new Set<string>();
 
   for (const tile of pageTiles()) {
@@ -313,6 +343,7 @@ describe("the pages hand their tiles English", () => {
       .filter((tile: PageTile): boolean => {
         return (
           !LITERAL_TITLE.test(tile.element) &&
+          !isPlatformTile(tile) &&
           !TITLES_FROM_A_TABLE.some((table: string): boolean => {
             return tile.file.endsWith(table);
           })
@@ -323,6 +354,15 @@ describe("the pages hand their tiles English", () => {
       });
 
     expect(withoutLiteral).toEqual([]);
+  });
+
+  test("the storage array Overview's platform tile is one tile, titled by each platform as a literal would be", () => {
+    expect(pageTiles().filter(isPlatformTile)).toHaveLength(1);
+
+    // A FlashArray counts its volumes, a FlashBlade its file systems.
+    expect(platformTileTitles()).toEqual(
+      expect.arrayContaining(["Volumes", "File Systems"]),
+    );
   });
 
   test("every title and literal line is a key of the English locale", () => {
@@ -478,16 +518,35 @@ describe("a golden metric tile", () => {
     expect(titleElement()).not.toHaveAttribute("lang");
   });
 
+  /*
+   * A Persian page drew a size's figure after its unit, "GiB ۲۵", the
+   * unit's Latin letters and the Persian digits laid out right to left
+   * (issue #7106): the value is an isolate of its own, as the hosts list
+   * and the Filesystems table set theirs apart.
+   */
+  test("its value is set apart: a size reads number first on a Persian page", () => {
+    renderTile("fa", { value: "۲۵ GiB" });
+
+    const value: HTMLElement = screen.getByTestId("golden-metric-tile-value");
+
+    expect(value).toHaveTextContent("۲۵ GiB");
+    expect(value.querySelector("bdi")?.textContent).toBe("۲۵ GiB");
+  });
+
   test.each(LANGUAGES)(
     "%s: the (i) beside the title names the title in the same words",
     (language: string) => {
       renderTile(language, { title: "Capacity Used" });
 
-      const template: string = drawn(language, "About {{label}}");
-      const name: string =
-        template === "About {{label}}"
-          ? "About Capacity Used"
-          : template.replace("{{label}}", drawn(language, "Capacity Used"));
+      /*
+       * As the (i) fills it (InfoTooltip): the title a term of the sentence,
+       * so a Chinese or Japanese sentence keeps no space where the title and
+       * its words meet in their own script, "使用容量について" (#7864).
+       */
+      const name: string = dashboardTranslator(language).translateTemplate(
+        "About {{label}}",
+        { label: translatableTerm("Capacity Used") },
+      );
 
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     },
@@ -526,7 +585,14 @@ describe("a golden metric tile", () => {
     renderTile("en", { title: "Unhealthy Hardware" });
 
     expect(titleElement().className).not.toContain("hyphens-auto");
-    expect(titleElement().querySelector("span")).toBeNull();
+    // No word in a box of its own: the only box is the (i)'s glue.
+    expect(
+      Array.from(titleElement().querySelectorAll("span")).map(
+        (span: Element): boolean => {
+          return span.hasAttribute("data-info-glue");
+        },
+      ),
+    ).toEqual([true]);
   });
 
   test("the icon keeps its size beside a long title", () => {

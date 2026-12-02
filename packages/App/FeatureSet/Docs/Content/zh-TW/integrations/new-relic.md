@@ -43,7 +43,7 @@ New Relic 工作流程用它的篩選器挑選要傳送的問題，並在問題�
 
 ### 工作流程做什麼
 
-在 **Webhook** 觸發器之後， **Check With JavaScript** 步驟 `read-event-1` 讀取 New Relic 傳送的 `state`，再由 **Incident From Another Tool**（警示範本中為 **Alert From Another Tool** ）依問題的 ID 執行它所代表的操作。事件把該 ID 保存在其自訂欄位 `newRelicIssueId` 中。
+在 **Webhook** 觸發器之後， **用 JavaScript 檢查** 步驟 `read-event-1` 讀取 New Relic 傳送的 `state`，再由 **來自其他工具的事件**（警示範本中為 **來自其他工具的警示** ）依問題的 ID 執行它所代表的操作。事件把該 ID 保存在其自訂欄位 `newRelicIssueId` 中。
 
 | New Relic 傳送的內容 | 工作流程做什麼 |
 | --- | --- |
@@ -51,7 +51,7 @@ New Relic 工作流程用它的篩選器挑選要傳送的問題，並在問題�
 | `state` 為 `ACTIVATED` 且 `isAcknowledged` 為 `true` | 確認問題的事件，待命上報隨之停止。原因記錄在它的時間軸上。 |
 | `state` 為 `CLOSED` | 解決問題的事件，除非它已經解決。原因記錄在它的時間軸上。 |
 
-沒有事件的問題收到確認或關閉，不會改變任何東西。其他任何內容，例如來自其他工具的請求，都會原樣保留： `read-event-1` 走 **No**，執行的 **步驟** 會說明原因。不會有任何內容回到 New Relic：它會在訊號恢復時自行關閉其問題，而這就是解決事件的原因。
+沒有事件的問題收到確認或關閉，不會改變任何東西。其他任何內容，例如來自其他工具的請求，都會原樣保留： `read-event-1` 走 **否**，執行的 **步驟** 會說明原因。不會有任何內容回到 New Relic：它會在訊號恢復時自行關閉其問題，而這就是解決事件的原因。
 
 ### 優先順序與呼叫
 
@@ -151,7 +151,7 @@ curl -X POST "<url>" \
 
 會開啟一個標題為 `New Relic: High CPU on checkout-service` 的事件，並呼叫你選擇的待命策略。把 `isAcknowledged` 設為 `true` 後傳送同樣的請求，事件就會被確認。把 `state` 設為 `CLOSED` 後傳送，事件就會被解決。
 
-然後從 New Relic 測試：開啟工作流程的 Webhook 訊息，點選 **Send test notification**。要確認它已到達，請開啟 OneUptime 工作流程的 **日誌 → 執行記錄**。
+然後從 New Relic 測試：開啟工作流程的 Webhook 訊息，點選 **Send test notification**。要確認它已到達，請開啟 OneUptime 工作流程的 **執行記錄**。
 
 ## 疑難排解
 
@@ -162,7 +162,7 @@ curl -X POST "<url>" \
 :::
 
 :::details 工作流程執行了，但沒有建立任何東西
-在 **日誌 → 執行記錄** 中開啟該次執行。其 **步驟** 中的 `read-event-1` 項目會說明它為什麼走 **No**。
+在 **執行記錄** 中開啟該次執行。其 **步驟** 中的 `read-event-1` 項目會說明它為什麼走 **否**。
 
 - `New Relic named no issue ID`：保持酬載中的 `"id": {{ json issueId }},` 這一行。
 - `is in no state`：保持酬載中的 `"state": {{ json state }},` 這一行。
@@ -175,7 +175,7 @@ curl -X POST "<url>" \
 
 :::details 事件被建立但從未被解決
 - New Relic 中的工作流程必須在 **Notify when** 下保持 **Closed** 開啟。
-- 在 **日誌 → 執行記錄** 中開啟關閉的那次執行：它的最後一個步驟會說明原因。關閉的 `id` 必須是問題的 ID，所以請保持酬載中的 `"id": {{ json issueId }},` 不變。
+- 在 **執行記錄** 中開啟關閉的那次執行：它的最後一個步驟會說明原因。關閉的 `id` 必須是問題的 ID，所以請保持酬載中的 `"id": {{ json issueId }},` 不變。
 :::
 
 :::details 待命人員被呼叫得太多
@@ -197,7 +197,7 @@ curl -X POST "<url>" \
 
 :::cards
 - [工作流程範本](/docs/workflows/authoring): 從範本建立工作流程，並在建構器中修改它。
-- [Datadog](/docs/integrations/datadog): 相同的範本，適用於 Datadog 監控器。
+- [Datadog](/docs/integrations/datadog): 相同的範本，適用於 Datadog 監測器。
 - [上報規則](/docs/on-call/escalation-rules): 決定待命策略呼叫誰、何時呼叫。
 - [整合總覽](/docs/integrations/index): 你可以連接的其他工具。
 :::

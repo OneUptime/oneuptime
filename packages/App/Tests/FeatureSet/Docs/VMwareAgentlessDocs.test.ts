@@ -9,6 +9,8 @@ import {
   getLocalizedNav,
 } from "../../../FeatureSet/Docs/Utils/I18n";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
+import { VMWARE_COLLECTION_OVERDUE_AFTER_IN_MS } from "../../../FeatureSet/Dashboard/src/Components/VMware/VMwareProbeCollectionView";
+import { pathWithArrows } from "./DocsPageShape";
 import VMwareCollectionErrorCode, {
   VMwareCollectionErrorUtil,
 } from "Common/Types/VMware/VMwareCollectionError";
@@ -66,6 +68,12 @@ const LABELS: Array<string> = [
   "Data Collection",
   "Checking",
   "Collecting",
+  // When no probe comes, or none may, and when one comes next (#8331).
+  "Not collecting",
+  "Next collection",
+  "Due now",
+  "Overdue",
+  "Not scheduled",
   "Test connection",
   "Trust this certificate",
   "Collect With a Probe",
@@ -247,6 +255,16 @@ describe("the docs page on VMware without an agent", () => {
     expect(settingsCard).toContain('title: "Edit Connection"');
     expect(view).toContain('translateText("Checking")');
     expect(view).toContain('translateText("Collecting")');
+    expect(view).toContain('translateText("Not collecting")');
+    expect(statusCard).toContain('translateText("Next collection")');
+
+    const nextClaimWords: string = readSource(
+      "Components/Probe/NextClaimWords.ts",
+    );
+
+    for (const word of ["Due now", "Overdue", "Not scheduled"]) {
+      expect(nextClaimWords).toContain(`translateText("${word}")`);
+    }
     expect(readSource("Pages/VMware/SideMenu.tsx")).toContain(
       'title: "All vCenters"',
     );
@@ -270,8 +288,13 @@ describe("the docs page on VMware without an agent", () => {
         }).toEqual({ label, named: true });
       }
 
-      // Where to start, and the button that both opens and saves the form.
-      expect(page).toContain(`**VMware → ${drawn(lang, "All vCenters")}**`);
+      /*
+       * Where to start ("←" before a Persian step, #7611), and the button
+       * that both opens and saves the form.
+       */
+      expect(page).toContain(
+        `**${pathWithArrows(["VMware", drawn(lang, "All vCenters")], lang)}**`,
+      );
       expect(page.split(`**${connectButton(lang)}**`).length - 1).toBe(2);
 
       // The message collection stops with when vCenter's certificate changes.
@@ -316,8 +339,15 @@ describe("the docs page on VMware without an agent", () => {
       ];
 
       // Probe or agent: the largest vCenter a probe collects.
-      expect(comparison).toHaveLength(5);
+      expect(comparison).toHaveLength(6);
       expect(numbersIn(comparison[3]![1]!)).toEqual([MAX_PAYLOAD_IN_MIB]);
+      /*
+       * And whether a VM is swapping now (#11468): a probe reads vSphere's
+       * own swap rates, the agent's collector cannot.
+       */
+      expect(comparison[5]![1]).toContain("`mem.swapoutRate`");
+      expect(comparison[5]![1]).toContain("`mem.swapinRate`");
+      expect(comparison[5]![2]).not.toContain("`mem.swap");
 
       expect(reference).toHaveLength(4);
 
@@ -348,6 +378,50 @@ describe("the docs page on VMware without an agent", () => {
     },
   );
 
+  /*
+   * A vCenter no probe has come for is Not collecting after
+   * VMWARE_COLLECTION_OVERDUE_AFTER_IN_MS, and its Next collection Overdue
+   * (#8331), as OpenStackAgentlessDocs pins OpenStack's 15 minutes.
+   */
+  it("says how long a vCenter waits for a probe before it is not collecting, from the card's own rule", () => {
+    const minutes: number = VMWARE_COLLECTION_OVERDUE_AFTER_IN_MS / 60_000;
+
+    expect(minutes).toBe(20);
+
+    const page: string = readPage("en");
+
+    expect(page).toContain(
+      `If no probe comes for the vCenter for ${minutes} minutes`,
+    );
+    expect(page).toContain(
+      `**Overdue** once none has come for ${minutes} minutes`,
+    );
+  });
+
+  it.each(LANGUAGES)(
+    "%s: says the same minutes, and that an archived vCenter is still collected",
+    (lang: string) => {
+      const minutes: number = VMWARE_COLLECTION_OVERDUE_AFTER_IN_MS / 60_000;
+      const page: string = readPage(lang);
+      const paragraph: string | undefined = page
+        .split("\n\n")
+        .find((block: string): boolean => {
+          return block.includes(`**${drawn(lang, "Next collection")}**`);
+        });
+
+      expect(paragraph).toBeDefined();
+      // Both waits: before Not collecting, and before Overdue.
+      expect(
+        numbersIn(paragraph!).filter((value: number): boolean => {
+          return value === minutes;
+        }),
+      ).toHaveLength(2);
+      expect(
+        paragraph!.split(`**${drawn(lang, "Not collecting")}**`).length - 1,
+      ).toBe(2);
+    },
+  );
+
   it("is linked from the agent's install guide and the monitor page, in English and Persian", () => {
     for (const lang of ["en", "fa"]) {
       for (const page of ["telemetry/vmware", "monitor/vmware-monitor"]) {
@@ -360,5 +434,14 @@ describe("the docs page on VMware without an agent", () => {
         }).toEqual({ lang, page, links: true });
       }
     }
+  });
+
+  it("says the agent's data for a vCenter a probe collects is left out from then on (#11317)", () => {
+    const english: string = readPage("en");
+
+    expect(english).toContain(
+      "Stop the VMware Agent once the first probe collection succeeds. From then on, OneUptime leaves out the metrics the agent still sends for the vCenter, so none arrives twice, and the vCenter's feed says so once a day while they keep coming.",
+    );
+    expect(english).not.toContain("every metric arrives twice");
   });
 });

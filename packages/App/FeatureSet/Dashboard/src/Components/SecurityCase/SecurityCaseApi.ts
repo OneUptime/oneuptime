@@ -1,8 +1,14 @@
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  SecurityCaseAiResponseView,
+  parseSecurityCaseAiResponse,
+} from "./AiResponse/SecurityCaseAiResponseModel";
+import Timezone from "Common/Types/Timezone";
 import {
   DeclaredIncident,
   EntityActivity,
@@ -25,14 +31,17 @@ import {
 import {
   parseIncidentSecurity,
   parseResourceSecurity,
+  parseResourceSecurityScope,
   parseSecurityConnections,
   parseSecurityTelemetryMentions,
 } from "../SecurityConnections/SecurityConnectionsModel";
 import {
   IncidentSecurityJson,
   ResourceSecurityJson,
+  ResourceSecurityScopeJson,
   SecurityConnectionKind,
   SecurityConnectionsJson,
+  SecurityLogOwner,
   SecurityTelemetryMentionsJson,
 } from "Common/Types/SecurityCase/SecurityConnection";
 import { SecurityEntity } from "Common/Types/SecurityCase/SecurityEntity";
@@ -51,6 +60,14 @@ import {
   SecurityCaseEventsAddResult,
   readSecurityCaseEventsAddResult,
 } from "Common/Types/SecurityCase/SecurityCaseEventEvidence";
+import {
+  SecurityEventLateArrivals,
+  parseLateArrivals,
+} from "Common/Types/SecurityEvent/SecurityEventLateArrival";
+import {
+  SecurityEventRetentionStatus,
+  parseSecurityEventRetentionStatus,
+} from "Common/Types/SecurityEvent/SecurityEventRetention";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 
@@ -59,7 +76,8 @@ export type { DeclaredIncident, EntityActivity, SecurityOverview };
 /*
  * What Connected Signals is asked about: a case, by its id; or an event's
  * or an entity's values around a time, with the records its log lines were
- * sent under, when known - or, for an entity, read from its events.
+ * sent under and the cloud resource or function whose own line or span it
+ * was (#10033), when known - or, for an entity, read from its events.
  */
 export type SecurityConnectionsRequest =
   | { caseId: ObjectID }
@@ -67,6 +85,7 @@ export type SecurityConnectionsRequest =
       entities: Array<SecurityEntity>;
       time?: Date | undefined;
       logResources?: Array<SecurityLogResource> | undefined;
+      logOwners?: Array<SecurityLogOwner> | undefined;
       readLogResources?: boolean | undefined;
     };
 
@@ -149,8 +168,18 @@ export default class SecurityCaseApi {
     };
   }
 
+  /*
+   * In the reader's zone: the cases-opened and detections bars count the
+   * reader's days, as every other day chart does (issue #7925). A zone the
+   * list does not name is not sent, and those days stay UTC's.
+   */
   public static async getOverview(): Promise<SecurityOverview> {
-    return parseOverview(await post("/security-case/overview", {}));
+    const timezone: Timezone | undefined =
+      AggregationIntervalUtil.getListedReaderTimezone();
+
+    return parseOverview(
+      await post("/security-case/overview", timezone ? { timezone } : {}),
+    );
   }
 
   public static async getEntityActivity(data: {
@@ -213,6 +242,15 @@ export default class SecurityCaseApi {
                     ),
                   }
                 : {}),
+              ...(request.logOwners && request.logOwners.length > 0
+                ? {
+                    logOwners: request.logOwners.map(
+                      (owner: SecurityLogOwner): JSONObject => {
+                        return { kind: owner.kind, value: owner.value };
+                      },
+                    ),
+                  }
+                : {}),
               ...(request.readLogResources ? { readLogResources: true } : {}),
             },
       ),
@@ -251,6 +289,22 @@ export default class SecurityCaseApi {
   }): Promise<ResourceSecurityJson> {
     return parseResourceSecurity(
       await post("/security-case/resource-security", {
+        kind: data.kind,
+        id: data.id.toString(),
+      }),
+    );
+  }
+
+  /*
+   * What a record's own Security Events page reads under: the events naming
+   * its identities, or read from its own logs (issue #5769).
+   */
+  public static async getResourceSecurityScope(data: {
+    kind: SecurityConnectionKind;
+    id: ObjectID;
+  }): Promise<ResourceSecurityScopeJson> {
+    return parseResourceSecurityScope(
+      await post("/security-case/resource-security-scope", {
         kind: data.kind,
         id: data.id.toString(),
       }),
@@ -345,6 +399,59 @@ export default class SecurityCaseApi {
     });
   }
 
+  /*
+   * OneUptime AI working the case (#10352): where it stands, its log - every
+   * step it took, asked about or left, and why - and what stops Respond
+   * with AI (SecurityCaseResponseStatus).
+   */
+  public static async getAiResponse(
+    caseId: ObjectID,
+  ): Promise<SecurityCaseAiResponseView> {
+    return parseSecurityCaseAiResponse(
+      await post(`/security-case/${caseId.toString()}/ai-response`, {}),
+    );
+  }
+
+  // Respond with AI: asks OneUptime AI to work the case.
+  public static async startAiResponse(caseId: ObjectID): Promise<string> {
+    const body: JSONObject = await post(
+      `/security-case/${caseId.toString()}/ai-response/start`,
+      {},
+    );
+
+    return String(body["runId"] || "");
+  }
+
+  // Take Over: OneUptime AI stops working the case, which is the person's.
+  public static async takeOverFromAi(caseId: ObjectID): Promise<void> {
+    await post(`/security-case/${caseId.toString()}/ai-response/take-over`, {});
+  }
+
+  /*
+   * Page now (#10353): the people OneUptime AI holds a new case's alerts
+   * from while it responds first are alerted at once.
+   */
+  public static async pageNowForAiHold(caseId: ObjectID): Promise<void> {
+    await post(`/security-case/${caseId.toString()}/ai-response/page-now`, {});
+  }
+
+  /*
+   * A person's answer to what OneUptime AI asked on the card: taking the
+   * case, a step it would mark done, an exception for the case's rule.
+   */
+  public static async decideAiAction(data: {
+    caseId: ObjectID;
+    actionId: string;
+    isApproved: boolean;
+  }): Promise<void> {
+    await post(
+      `/security-case/${data.caseId.toString()}/ai-response/actions/${data.actionId}/${
+        data.isApproved ? "approve" : "decline"
+      }`,
+      {},
+    );
+  }
+
   // Triage with AI: asks OneUptime AI to triage the case now.
   public static async startAiTriage(caseId: ObjectID): Promise<string> {
     const body: JSONObject = await post(
@@ -390,6 +497,27 @@ export default class SecurityCaseApi {
   }
 
   /*
+   * The security events that arrived more than a day after they happened
+   * in the last week (POST /detection-rule/late-arrivals, #10491), which no
+   * rule's run checked: how many, from which sources, and when. Null when
+   * the answer is not one.
+   */
+  public static async getLateArrivals(): Promise<SecurityEventLateArrivals | null> {
+    return parseLateArrivals(await post("/detection-rule/late-arrivals", {}));
+  }
+
+  /*
+   * How long the project keeps its security events, and the enabled rules
+   * that read further back (POST /detection-rule/retention, #10432). Null
+   * when the answer is not one.
+   */
+  public static async getSecurityEventRetention(): Promise<SecurityEventRetentionStatus | null> {
+    return parseSecurityEventRetentionStatus(
+      await post("/detection-rule/retention", {}),
+    );
+  }
+
+  /*
    * Security events kept on a case as evidence (POST
    * /security-case-evidence/add-events), read by OneUptime as the person
    * asking: which were kept, which the case kept already, and which were
@@ -399,6 +527,8 @@ export default class SecurityCaseApi {
     caseId: ObjectID;
     events: Array<{ eventUid: string; time: Date }>;
     huntId?: ObjectID | undefined;
+    // The detection on the case the events were matched by (#9622).
+    detectionId?: ObjectID | undefined;
   }): Promise<SecurityCaseEventsAddResult> {
     return readSecurityCaseEventsAddResult(
       await post("/security-case-evidence/add-events", {
@@ -412,6 +542,9 @@ export default class SecurityCaseApi {
           },
         ),
         ...(data.huntId ? { securityHuntId: data.huntId.toString() } : {}),
+        ...(data.detectionId
+          ? { securityDetectionId: data.detectionId.toString() }
+          : {}),
       }),
     );
   }

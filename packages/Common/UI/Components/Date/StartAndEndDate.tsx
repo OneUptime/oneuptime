@@ -175,6 +175,12 @@ const StartAndEndDate: DateFilterFunction = (
                 value={startDateTime || ""}
                 placeholder={`Start Date`}
                 type={inputType}
+                /*
+                 * To the second, unlike a time people schedule with: this
+                 * is a telemetry time range, read against the timestamps of
+                 * logs, traces and metrics, which a narrowed range can be
+                 * seconds wide around.
+                 */
                 showSecondsForDateTime={
                   props.type === StartAndEndDateType.DateTime
                 }
@@ -214,6 +220,7 @@ const StartAndEndDate: DateFilterFunction = (
                 value={endDateTime || ""}
                 placeholder={`End Date`}
                 type={inputType}
+                // To the second, as From above.
                 showSecondsForDateTime={
                   props.type === StartAndEndDateType.DateTime
                 }
@@ -222,12 +229,9 @@ const StartAndEndDate: DateFilterFunction = (
           </div>
         </div>
 
-        {/*
-         * md:-ml-3 takes back the buttons' own md:ml-3. Below md they have
-         * no margin, and a bare -ml-3 put the row 12px left of the gutter.
-         */}
+        {/* The row spaces the presets: a Button has no margin of its own. */}
         {!props.hideTimeButtons && (
-          <div className="mt-1 flex space-x-2 md:-ml-3">
+          <div className="mt-1 flex flex-wrap gap-2">
             {props.type === StartAndEndDateType.DateTime && (
               <Button
                 buttonStyle={

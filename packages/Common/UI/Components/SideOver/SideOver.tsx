@@ -1,9 +1,13 @@
+import readAsWritten from "../IsolatedText/ReadAsWritten";
+import useTranslator from "../../Utils/UseTranslator";
+import { Translator } from "../../Utils/TranslateTemplate";
 import Button, { ButtonStyleType } from "../Button/Button";
 import Icon from "../Icon/Icon";
 import { CardSurface, CardSurfaceContext } from "../Card/CardSurface";
 import { CardMenuExtrasContext } from "../Card/CardMenuExtras";
 import { DetailValueContext } from "../Detail/DetailValueContext";
 import { TableCellContext } from "../Table/TableCellContext";
+import { GlossaryMarksPage } from "../Glossary/GlossaryMarks";
 import IconProp from "../../../Types/Icon/IconProp";
 import { PAGE_DOCK_END_CLASS_NAME } from "../../Utils/PageDock";
 import { usePageScrollLock } from "../../Utils/PageScrollLock";
@@ -24,13 +28,26 @@ export enum SideOverSize {
 }
 
 export interface ComponentProps {
+  // In English, looked up here - unless isTitleTranslated says otherwise.
   title: string;
+  /*
+   * The title is in the reader's words already - a sentence the page built
+   * around a value - or is a record's own name ("checkout-api"), and is
+   * drawn as given: looked up again, a translation, or a name, that is
+   * itself an English key reads as another word (#8633).
+   */
+  isTitleTranslated?: boolean | undefined;
+  // In English, looked up here - unless isDescriptionTranslated says otherwise.
   description: string;
+  // The description is in the reader's words already, drawn as given.
+  isDescriptionTranslated?: boolean | undefined;
   onClose: () => void;
   onSubmit?: (() => void) | undefined;
   children: ReactElement | Array<ReactElement>;
   submitButtonDisabled?: boolean | undefined;
   submitButtonText?: string | undefined;
+  // The submit button's text is in the reader's words already, drawn as given (Button's isTitleTranslated).
+  isSubmitButtonTextTranslated?: boolean | undefined;
   /*
    * Spinner on the submit button, and a disable that comes with it — the same
    * affordance Modal has always forwarded to its footer. Without it a panel
@@ -94,6 +111,7 @@ const SideOver: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   let widthClass: string = "max-w-2xl";
 
   if (props.size === SideOverSize.Small) {
@@ -208,7 +226,9 @@ const SideOver: FunctionComponent<ComponentProps> = (
                     id={titleId}
                     data-testid="side-over-title"
                   >
-                    {translateString(props.title) ?? props.title}
+                    {props.isTitleTranslated
+                      ? props.title
+                      : translateString(props.title) ?? props.title}
                   </h2>
                   {/* A panel with nothing to add under its title says nothing. */}
                   {props.description ? (
@@ -217,7 +237,13 @@ const SideOver: FunctionComponent<ComponentProps> = (
                       id={descriptionId}
                       data-testid="side-over-description"
                     >
-                      {translateString(props.description) ?? props.description}
+                      {readAsWritten(
+                        props.isDescriptionTranslated
+                          ? props.description
+                          : translateString(props.description) ??
+                              props.description,
+                        translator.language,
+                      )}
                     </p>
                   ) : (
                     <></>
@@ -277,13 +303,15 @@ const SideOver: FunctionComponent<ComponentProps> = (
                  * what it draws a value of the detail card it was opened
                  * from (DetailValueContext), nor a cell of the table it was
                  * opened from (TableCellContext), nor are its options that
-                 * card's (CardMenuExtrasContext).
+                 * card's (CardMenuExtrasContext). It is a page of its own
+                 * for the words it marks too: they are counted apart from
+                 * the page's (GlossaryMarks).
                  */}
                 <CardSurfaceContext.Provider value={CardSurface.Page}>
                   <CardMenuExtrasContext.Provider value={null}>
                     <DetailValueContext.Provider value={false}>
                       <TableCellContext.Provider value={false}>
-                        {props.children}
+                        <GlossaryMarksPage>{props.children}</GlossaryMarksPage>
                       </TableCellContext.Provider>
                     </DetailValueContext.Provider>
                   </CardMenuExtrasContext.Provider>
@@ -319,6 +347,10 @@ const SideOver: FunctionComponent<ComponentProps> = (
                 {props.onSubmit && (
                   <Button
                     title={props.submitButtonText || "Save"}
+                    isTitleTranslated={
+                      Boolean(props.submitButtonText) &&
+                      props.isSubmitButtonTextTranslated
+                    }
                     disabled={props.submitButtonDisabled}
                     isLoading={props.submitButtonIsLoading}
                     onClick={() => {

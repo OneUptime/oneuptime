@@ -2,6 +2,9 @@
 
 Une ressource est une ligne de votre page de statut : un moniteur ou un groupe de moniteurs, avec un nom que vos clients comprennent, son statut actuel et, si vous le souhaitez, sa disponibilité et son historique. Les groupes sont des sections qui contiennent des ressources, si bien qu'une page de quarante moniteurs se lit comme « API », « Application web » et « Pipeline de données » plutôt que comme une liste sans fin. Vous construisez les deux sur un seul écran : ouvrez une page de statut et choisissez **Ressources** dans son menu latéral.
 
+> [!TIP]
+> Vous débutez ? Suivez d'abord le guide : [Publier une page de statut](/docs/guides/status-page).
+
 :::cards
 - [Ajouter un moniteur](#ajouter-un-moniteur): Mettre un moniteur sur la page, avec le nom que lisent les visiteurs.
 - [Groupes](#groupes): Diviser la page en sections, et les imbriquer.
@@ -30,8 +33,10 @@ flowchart TB
 Une ressource décide de plus que la couleur de sa ligne :
 
 - **Les moniteurs archivés ne sont pas affichés.** Un moniteur archivé n'est plus vérifié, son dernier statut est donc figé ; la page omet sa ligne (et l'écarte du statut d'un groupe de moniteurs) plutôt que d'afficher ce statut figé comme s'il était actuel. La ligne est conservée : désarchiver le moniteur la fait revenir immédiatement.
+- **Un moniteur dont la surveillance est désactivée affiche Non surveillé.** Rien ne le vérifie, le dernier statut qu'il avait ne dit donc plus rien : sa ligne affiche **Non surveillé** en gris et ne compte ni pour le groupe au-dessus d'elle ni pour la bannière du statut global. Ses barres d'historique gardent son historique jusqu'à la désactivation de sa surveillance et écartent le temps qui suit : un jour où elle était désactivée indique **Non surveillé**, et non une absence de données, et un jour où elle l'était en partie dit pendant combien de temps. Un groupe de moniteurs ne compte que ses moniteurs dont la surveillance est activée, et affiche **Non surveillé** quand elle est désactivée pour tous ; ses barres et sa disponibilité écartent, pour chaque moniteur, le temps où sa surveillance est désactivée, et un jour où elle l'était pour tous indique aussi **Non surveillé**. Quand rien sur la page n'est surveillé, la bannière le dit. Les barres et la disponibilité excluent de la même façon le temps pendant lequel un incident déclaré à la main ou un événement de maintenance a mis un moniteur en pause sans le mettre dans un statut : son statut n'était que ce que sa dernière vérification avait vu, et un jour qu'une telle pause a exclu indique **Mis en pause par un incident** ou **Mis en pause pour une maintenance planifiée**, et non **Non surveillé**. Une pause par un incident ou un événement qui a mis le moniteur dans un statut compte comme ce statut. Voir [Surveillance pendant qu'un incident est ouvert](/docs/incidents/declaring-incidents#surveillance-pendant-quun-incident-est-ouvert) et [Ce qu'un événement affecte](/docs/scheduled-maintenance/index#ce-quun-événement-affecte).
+- **Un moniteur que rien n'a encore vérifié affiche Pas encore surveillé.** Tout moniteur démarre dans un statut opérationnel : tant que sa première vérification n'est pas revenue, sa ligne affiche **Pas encore surveillé** en gris plutôt que ce statut, et ne compte ni pour le groupe au-dessus d'elle ni pour la bannière du statut global. Un groupe de moniteurs écarte de son statut ses moniteurs que rien n'a encore vérifiés, et affiche **Pas encore surveillé** quand aucun d'eux n'a été vérifié. Ses barres d'historique et sa disponibilité commencent aussi à la première vérification : un jour antérieur indique une absence de données, et non un jour en service, et une ressource que rien n'a encore vérifiée affiche un tiret comme disponibilité et est écartée de la disponibilité du groupe au-dessus d'elle et du pourcentage de disponibilité global. Un statut qu'un incident ou une personne a fixé avant la première vérification est affiché, et compté dans la disponibilité, tel quel. Quand rien sur la page n'a encore été vérifié, la bannière le dit.
 - **Les ressources décident des incidents que la page affiche.** Un incident apparaît ici, et les abonnés de la page en sont informés, quand l'un des moniteurs de l'incident est une ressource de la page, directement ou via un groupe de moniteurs. Mettez le même moniteur sur plusieurs pages et ses incidents les atteignent toutes, sauf si un incident est limité à certaines de ces pages. Voir [Une page de statut par public](/docs/status-pages/one-status-page-per-audience).
-- **La ligne d'un groupe de moniteurs représente chaque moniteur qu'il contient, y compris pour les abonnés.** Sur une page qui laisse les abonnés choisir des ressources, quelqu'un qui s'abonne à un groupe de moniteurs est informé des incidents, des maintenances planifiées et des annonces de n'importe quel moniteur du groupe, comme s'il avait choisi ce moniteur. Voir [Abonnés et annonces](/docs/status-pages/subscribers#laisser-les-abonnés-choisir-ressources-et-types-dévénements).
+- **La ligne d'un groupe de moniteurs représente chaque moniteur qu'il contient, y compris pour les abonnés.** Sur une page qui laisse les abonnés choisir des ressources, quelqu'un qui s'abonne à un groupe de moniteurs est informé des incidents, des événements de maintenance et des annonces de n'importe quel moniteur du groupe, comme s'il avait choisi ce moniteur. Voir [Abonnés et annonces](/docs/status-pages/subscribers#laisser-les-abonnés-choisir-ressources-et-types-dévénements).
 
 ## L'écran Ressources
 
@@ -41,7 +46,7 @@ L'écran est divisé en deux :
 
 | Partie | Ce qu'elle contient |
 | ---- | ------------- |
-| **Navigateur de groupes** (à gauche) | Chaque groupe de la page, en arbre, avec un champ **Search groups...** au-dessus et un décompte en dessous, comme `3 groups · 12 resources`. Une longue liste se termine par un bouton **Show N more of M**. |
+| **Navigateur de groupes** (à gauche) | Chaque groupe de la page, en arbre, avec un champ **Rechercher des groupes...** au-dessus et un décompte en dessous, comme `3 groups · 12 resources`. Une longue liste se termine par un bouton **Show N more of M**. |
 | **Haut de la page** | La première ligne du navigateur : les ressources sans groupe, que les visiteurs voient en premier, au-dessus de chaque groupe. Sur une page sans groupe, le volet de droite s'intitule plutôt **Toutes les ressources**. |
 | **Volet des ressources** (à droite) | Les ressources du groupe sélectionné. Son en-tête contient **Modifier le groupe**, le bouton principal **Ajouter un moniteur** et un menu **Plus d'actions**. |
 | En-tête de la carte | **Nouveau groupe**, et un menu à trois points avec **Importer des groupes depuis un CSV** et **Actualiser**. |
@@ -75,7 +80,9 @@ Cliquez sur **Ajouter un moniteur**. La ligne apparaît dans le groupe, et sur l
 Dans un groupe en grille, la boîte de dialogue demande aussi la ligne et la colonne où va le moniteur, au-dessus de **Plus de champs** ; voir [Disposition en liste ou en grille](#disposition-en-liste-ou-en-grille).
 
 > [!TIP]
-> Pour afficher plusieurs vérifications sur une seule ligne, ajoutez un [groupe de moniteurs](/docs/monitor/monitor-groups). Avec le commutateur **Groupes de moniteurs** activé (**Paramètres du projet** > **Avancé** > **Drapeaux de fonctionnalités**, qui s'enregistre dès que vous le basculez), un lien sous la liste déroulante indique **Ajoutez plutôt un groupe de moniteurs.** Cliquez dessus et **Moniteur** devient **Groupe de moniteurs** (**Sélectionner le groupe de moniteurs**) ; **Ajoutez plutôt un moniteur.** revient en arrière.
+> Pour afficher plusieurs vérifications sur une seule ligne, ajoutez un [groupe de moniteurs](/docs/monitor/monitor-groups). Avec le commutateur **Groupes de moniteurs** activé (**Paramètres du projet** > **Basique** > **Produits**, qui s'enregistre dès que vous le basculez), un lien sous la liste déroulante indique **Ajoutez plutôt un groupe de moniteurs.** Cliquez dessus et **Moniteur** devient **Groupe de moniteurs** (**Sélectionner le groupe de moniteurs**) ; **Ajoutez plutôt un moniteur.** revient en arrière.
+
+**Modifier la ressource**, le crayon d'une ligne, s'ouvre sur ce que montre la ligne : la ligne d'un groupe de moniteurs sur **Groupe de moniteurs**, avec le groupe choisi, et celle d'un moniteur sur **Moniteur**. Avec le commutateur **Groupes de moniteurs** activé, le lien sous la liste déroulante indique **Affichez plutôt un moniteur.** sur la ligne d'un groupe et **Affichez plutôt un groupe de moniteurs.** sur celle d'un moniteur. Il échange la liste déroulante dans cette boîte de dialogue seulement, et l'enregistrement fait montrer à la ligne ce que vous avez choisi à la place. **Nom d'affichage** suit le nouveau choix tant qu'il est encore le nom de ce que la ligne montrait, et reste tel quel si vous avez renommé la ligne. Dans la liste, la ligne d'un groupe dont le nom d'affichage est celui du groupe indique **Identique au nom du groupe de moniteurs**.
 
 ### En ajouter plusieurs à la fois
 
@@ -83,13 +90,17 @@ Dans un groupe en grille, la boîte de dialogue demande aussi la ligne et la col
 
 La sélection multiple a un onglet **Étiquettes** : cliquez sur une étiquette et chaque moniteur qui la porte est sélectionné d'un coup.
 
+Les groupes de moniteurs s'ajoutent de la même façon. Avec l'interrupteur **Groupes de moniteurs** activé, **Plus d'actions** propose aussi **Ajouter plusieurs groupes de moniteurs**, qui ouvre **Ajouter plusieurs groupes de moniteurs** : une sélection multiple **Groupes de moniteurs**, puis les mêmes **Plus de champs** repliés. Chaque ressource prend son nom d'affichage et sa description de son groupe de moniteurs, et **Ajouter des groupes de moniteurs** les ajoute tous ; un groupe de moniteurs déjà sur la page reste tel quel et est listé sous **Déjà ajoutés**. Le lien sous la sélection multiple, **Ajoutez plutôt des groupes de moniteurs.** ou **Ajoutez plutôt des moniteurs.**, passe d'une boîte de dialogue à l'autre en gardant les options d'affichage choisies. Dans un groupe vide, **Ajouter plusieurs** s'ouvre sur les groupes de moniteurs quand **Ajouter un moniteur** a été basculé vers eux.
+
 ### Ajouter deux fois par étiquette est sans risque
 
 Une page de statut ne liste un moniteur qu'une fois. L'ajout est idempotent : choisir de nouveau la même étiquette après avoir étiqueté quelques nouveaux moniteurs n'ajoute que les nouveaux – les moniteurs déjà sur la page restent exactement tels quels, avec le nom d'affichage et les options que vous leur avez donnés.
 
-Le résumé à la fin de l'ajout groupé le dit : les moniteurs ajoutés sont listés sous **Ajouté**, et ceux qui étaient déjà là sous **Already Added**. Rien n'est signalé comme un échec, et rien n'est écrit pour eux.
+Le résumé à la fin de l'ajout groupé le dit : les moniteurs ajoutés sont listés sous **Ajouté**, et ceux qui étaient déjà là sous **Déjà ajoutés**. Rien n'est signalé comme un échec, et rien n'est écrit pour eux.
 
 La même règle vaut partout où une ressource est créée. Ajouter un moniteur déjà présent sur la page depuis le formulaire d'ajout unique, ou faire pointer une ressource existante vers lui depuis le formulaire de modification, est refusé avec *« This monitor is already added to this status page »* – y compris quand la ressource existante se trouve dans un autre groupe, car un visiteur verrait quand même le moniteur deux fois. Pour afficher un moniteur dans un autre groupe, supprimez la ressource qu'il a déjà et ajoutez-le là où vous le voulez.
+
+Une ressource montre un moniteur ou un groupe de moniteurs, jamais les deux et jamais aucun des deux. Diriger une ressource vers l'un vide l'autre : passer une ligne d'un moniteur à un groupe de moniteurs se fait en une seule modification. Par l'API, une ressource qui nomme les deux est refusée avec *« A status page resource shows a monitor or a monitor group, not both. Send one of them. »*, et une ressource qui n'en nomme aucun, ou une modification qui ne lui en laisserait aucun, avec *« A status page resource needs a monitor or a monitor group to show »*.
 
 ## Options d'affichage d'une ressource
 
@@ -107,15 +118,17 @@ La section **Plus de champs** est la même dans le formulaire d'ajout unique et 
 
 ## Pourcentages de disponibilité et graphiques d'historique
 
-**Afficher le % de disponibilité** et **Afficher le graphique de l'historique des états** lisent tous deux un réglage valable pour toute la page : le nombre de jours qu'ils couvrent. C'est **Historique de disponibilité** dans la carte **Ce que montre votre page de statut** de **Pages de statut → votre page → Avancé → Paramètres avancés**. Il accepte de 1 à 90 jours et vaut 90 par défaut. Activez donc les commutateurs ressource par ressource, puis fixez la fenêtre une fois pour toute la page.
+**Afficher le % de disponibilité** et **Afficher le graphique de l'historique des états** lisent tous deux un réglage valable pour toute la page : le nombre de jours qu'ils couvrent. C'est **Historique de disponibilité** dans la carte **Ce que montre votre page de statut** de **Pages de statut → votre page → Avancé → Paramètres**. Il accepte de 1 à 90 jours et vaut 90 par défaut. Activez donc les commutateurs ressource par ressource, puis fixez la fenêtre une fois pour toute la page.
 
 **La précision est une question de jugement.** **Sélectionner la précision de disponibilité** propose `99% (No Decimal)`, `99.9% (One Decimal)`, `99.99% (Two Decimal)` et `99.999% (Three Decimal)`. Plus de décimales ont l'air précises et invitent à discuter de la troisième ; si vous publiez un SLA à trois neuf, alignez-vous dessus, sans plus.
 
 Les groupes ont leurs propres copies de ces commutateurs (voir plus bas) : un groupe peut ainsi afficher un pourcentage consolidé pendant que les moniteurs qu'il contient restent discrets, ou l'inverse.
 
-Les couleurs des barres du graphique d'historique se règlent sous **Plus de paramètres** sur la page **Image de marque**, et les statuts de moniteur qui comptent comme « en panne » dans **Compte comme indisponibilité**, dans la carte **Ce que montre votre page de statut** des **Paramètres avancés** – les deux sont décrits dans [Personnalisation et domaines de la page de statut](/docs/status-pages/branding-and-domains).
+Les couleurs des barres du graphique d'historique se règlent sous **Plus de paramètres** sur la page **Image de marque**, et les statuts de moniteur qui comptent comme « en panne » dans **Compte comme indisponibilité**, dans la carte **Ce que montre votre page de statut** des **Paramètres** – les deux sont décrits dans [Personnalisation et domaines de la page de statut](/docs/status-pages/branding-and-domains).
 
-Chaque barre correspond à un jour. Survolez une barre ou cliquez dessus (touchez-la sur un téléphone, ou appuyez sur Entrée au clavier) pour lire la journée : sa disponibilité, la durée de chaque statut, les incidents déclarés ce jour-là et la maintenance planifiée qui s'y est déroulée, chacun avec un lien vers sa propre page. Un jour de maintenance planifiée porte une bande bleue en haut de sa barre, et tant qu'un événement est en cours, chaque ressource de ses moniteurs affiche « En maintenance » à côté de son nom. La maintenance ne change ni la couleur d'une barre ni la disponibilité, qui viennent des statuts du moniteur : pour que les travaux planifiés ne comptent pas dans la disponibilité, choisissez pour l'événement, dans **Changer le statut du moniteur en**, un statut qui ne fait pas partie de ceux de **Compte comme indisponibilité** sur la page. Voir [Ce qu'un événement affecte](/docs/scheduled-maintenance/index#ce-quun-événement-affecte).
+Chaque barre correspond à un jour. Survolez une barre ou cliquez dessus (touchez-la sur un téléphone, ou appuyez sur Entrée au clavier) pour lire la journée : sa disponibilité, la durée de chaque statut, les incidents déclarés ce jour-là et la maintenance planifiée qui s'y est déroulée, chacun avec un lien vers sa propre page. Sur une page qui montre les épisodes mais pas les incidents, la journée liste à la place l'épisode auquel appartient chacun de ses incidents, une seule fois, avec un lien vers la page de l'épisode. Un jour de maintenance planifiée porte une bande bleue en haut de sa barre, et tant qu'un événement est en cours, chaque ressource de ses moniteurs affiche « En maintenance » à côté de son nom. La maintenance ne change ni la couleur d'une barre ni la disponibilité, qui viennent des statuts du moniteur. Un événement avec un **Changer le statut du moniteur en** compte son temps comme ce statut : pour compter les travaux planifiés comme disponibles, donnez-lui un statut qui ne fait pas partie de ceux de **Compte comme indisponibilité** sur la page. Un événement sans statut exclut son temps des barres et de la disponibilité, comme le temps avec la surveillance désactivée en est exclu : rien n'a vérifié le moniteur, donc le statut dans lequel il a été laissé ne dit rien des travaux. Un jour entièrement couvert par ce temps indique **Mis en pause pour une maintenance planifiée**, et non **Non surveillé**. Voir [Ce qu'un événement affecte](/docs/scheduled-maintenance/index#ce-quun-événement-affecte).
+
+Chaque barre est une journée dans le fuseau horaire du lecteur, celui dans lequel la page affiche toutes les autres heures, si bien que la dernière barre est son aujourd'hui. La barre d'un groupe de moniteurs montre combien de temps le groupe lui-même est resté dans chaque statut ce jour-là : à chaque instant, le groupe a le pire statut parmi ses moniteurs, si bien que les statuts d'une journée totalisent le temps pendant lequel au moins un de ses moniteurs était vérifié, et jamais plus que la journée.
 
 ## Groupes
 
@@ -132,38 +145,39 @@ Saisissez le **Nom du groupe** : le titre de section que voient les visiteurs.
 
 ### L'imbriquer, s'il appartient à un autre groupe
 
-Choisissez un **Parent Group**, ou laissez **Aucun groupe parent (premier niveau)**. **Ajouter un sous-groupe** dans les menus d'un groupe le remplit pour vous.
+Choisissez un **Groupe parent**, ou laissez **Aucun groupe parent (premier niveau)**. **Ajouter un sous-groupe** dans les menus d'un groupe le remplit pour vous.
 
 ### Créer le groupe
 
 Cliquez sur **Créer un groupe de page de statut**. Le groupe apparaît dans le navigateur, prêt à recevoir des moniteurs.
 :::
 
-Les deux champs sont **Nom du groupe** (`name`) et **Parent Group** (`parentStatusPageGroupId`). Les deux sections repliées contiennent tout le reste :
+Les deux champs sont **Nom du groupe** (`name`) et **Groupe parent** (`parentStatusPageGroupId`). Les deux sections repliées contiennent tout le reste :
 
 - **Mise en page** – son en-tête replié indique **Liste** ou **Grille**. Elle contient **Mode d'affichage** et les axes d'une grille (voir [Disposition en liste ou en grille](#disposition-en-liste-ou-en-grille)), et s'ouvre d'elle-même pour un groupe en grille.
 - **Plus de champs** – les copies, au niveau du groupe, des options de ressource :
   - **Description du groupe** (`description`) – Markdown facultatif, affiché sous le titre. Une image qui s'y trouve est montrée à chaque visiteur.
   - **Développer par défaut sur la page de statut** (`isExpandedByDefault`) – activé par défaut : si la section commence ouverte ou repliée pour les visiteurs.
   - **Afficher l'état actuel du groupe** (`showCurrentStatus`) – activé par défaut. Affiche un statut à côté du titre du groupe.
+  - **Agrégation du statut** (`statusAggregation`) – **Pire statut** par défaut : comment le groupe agrège les statuts de ses ressources (**Pire statut**, **Panne partielle**, **Seuil hors ligne** ou **Meilleur statut**), avec **Seuil hors ligne (%)** (`offlineThresholdPercent`) dès que **Seuil hors ligne** est choisi.
   - **Afficher le % de disponibilité** (`showUptimePercent`) – désactivé par défaut, avec **Sélectionner la précision de disponibilité** dès qu'il est activé.
 
-Pour modifier un groupe, utilisez **Modifier le groupe** dans l'en-tête du volet, ou **Modifier le groupe** dans le menu de ligne du navigateur : **Modifier le groupe de la page de statut** s'ouvre, avec un bouton **Enregistrer les modifications**. L'en-tête du volet affiche des pastilles pour les réglages activés – **Grille**, **Réduit par défaut**, **Uptime %** –, pour que vous voyiez comment un groupe est configuré sans ouvrir le formulaire.
+Pour modifier un groupe, utilisez **Modifier le groupe** dans l'en-tête du volet, ou **Modifier le groupe** dans le menu de ligne du navigateur : **Modifier le groupe de la page de statut** s'ouvre, avec un bouton **Enregistrer les modifications**. L'en-tête du volet affiche des pastilles pour les réglages activés – **Grille**, **Réduit par défaut**, **Disponibilité %** –, pour que vous voyiez comment un groupe est configuré sans ouvrir le formulaire.
 
 ### Gérer un groupe
 
 | Où | Actions |
 | ----- | ------- |
 | Le menu de ligne du navigateur | **Modifier le groupe**, **Monter**, **Descendre**, **Afficher l'ID**, **Supprimer le groupe** |
-| Le menu **Plus d'actions** du volet | **Modifier ce groupe**, **Ajouter un sous-groupe**, **Monter le groupe**, **Descendre le groupe**, **Show group ID**, **Actualiser**, **Supprimer ce groupe** |
+| Le menu **Plus d'actions** du volet | **Modifier ce groupe**, **Ajouter un sous-groupe**, **Monter le groupe**, **Descendre le groupe**, **Afficher l'ID du groupe**, **Actualiser**, **Supprimer ce groupe** |
 
-Un groupe enregistré sans nom s'affiche comme **Untitled group**, bon signe que vous vouliez saisir quelque chose.
+Un groupe enregistré sans nom s'affiche comme **Groupe sans titre**, bon signe que vous vouliez saisir quelque chose.
 
 ## Imbriquer des groupes
 
-Les groupes s'imbriquent : définissez **Parent Group** sur l'enfant, ou utilisez **Ajouter un sous-groupe dans ce groupe** dans le navigateur. Le texte d'aide du formulaire décrit la forme pour laquelle il est conçu – quelque chose comme Unités › Région › Marché –, et chaque niveau montre le statut et la disponibilité consolidés de tout ce qui se trouve en dessous.
+Les groupes s'imbriquent : définissez **Groupe parent** sur l'enfant, ou utilisez **Ajouter un sous-groupe dans ce groupe** dans le navigateur. Le texte d'aide du formulaire décrit la forme pour laquelle il est conçu – quelque chose comme Unités › Région › Marché –, et chaque niveau montre le statut et la disponibilité consolidés de tout ce qui se trouve en dessous.
 
-Quand un groupe a des enfants, le volet des ressources affiche une rangée de pastilles **Sub groups** qui mène directement à chacun, pour que vous parcouriez la hiérarchie sans revenir au navigateur.
+Quand un groupe a des enfants, le volet des ressources affiche une rangée de pastilles **Sous-groupes** qui mène directement à chacun, pour que vous parcouriez la hiérarchie sans revenir au navigateur.
 
 L'imbrication est rentable sur les grandes pages : un hébergeur avec des régions au sein de produits, ou un distributeur avec des marchés au sein d'unités commerciales. Sur une page de douze moniteurs, un seul niveau plat est plus accueillant.
 
@@ -188,7 +202,7 @@ Choisissez **Grille** et quatre champs de plus apparaissent :
 Chaque moniteur d'un groupe en grille occupe une cellule : **Ajouter un moniteur** et la boîte de dialogue groupée demandent donc la ligne et la colonne en plus du moniteur, avec vos propres libellés d'axes.
 
 > [!IMPORTANT]
-> Définissez les axes avant d'ajouter des moniteurs. Un groupe en grille sans lignes ni colonnes affiche un avis indiquant qu'il n'y a encore nulle part où placer un moniteur, avec un bouton **Set up the grid** qui ouvre le formulaire du groupe sur sa section **Mise en page**, et son bouton **Ajouter un moniteur** est retiré jusqu'à ce que ce soit fait.
+> Définissez les axes avant d'ajouter des moniteurs. Un groupe en grille sans lignes ni colonnes affiche un avis indiquant qu'il n'y a encore nulle part où placer un moniteur, avec un bouton **Configurer la grille** qui ouvre le formulaire du groupe sur sa section **Mise en page**, et son bouton **Ajouter un moniteur** est retiré jusqu'à ce que ce soit fait.
 
 ## Ordonner ce que voient les visiteurs
 
@@ -243,7 +257,7 @@ Une ligne par groupe. Seul `name` est obligatoire ; les colonnes sont listées c
 
 ### Téléverser et prévisualiser
 
-Cliquez sur **Choisir un fichier CSV**, choisissez votre fichier, puis **Preview Import** pour vérifier ce qui sera créé avant que quoi que ce soit ne soit écrit.
+Cliquez sur **Choisir un fichier CSV**, choisissez votre fichier, puis **Aperçu de l'import** pour vérifier ce qui sera créé avant que quoi que ce soit ne soit écrit.
 
 ### Importer
 
@@ -264,6 +278,8 @@ Lancez l'import. Un tableau **Résultats de l'import** liste chaque ligne comme 
 | `rowAxisValues` | Les valeurs des lignes, pour un groupe en grille. |
 | `columnAxisLabel` | Le nom de la dimension des colonnes, pour un groupe en grille. |
 | `columnAxisValues` | Les valeurs des colonnes, pour un groupe en grille. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` ou `Best Status`. |
+| `offlineThresholdPercent` | Pourcentage hors ligne (de 1 à 100), lorsque `statusAggregation` vaut `Threshold`. |
 
 L'import crée des groupes, pas des ressources : ajoutez ensuite des moniteurs avec **Ajouter un moniteur**, **Ajouter plusieurs** ou une règle de moniteurs.
 
@@ -273,12 +289,16 @@ L'import crée des groupes, pas des ressources : ajoutez ensuite des moniteurs a
 Une page liste chaque moniteur une seule fois, même d'un groupe à l'autre. Le moniteur a déjà une ressource, peut-être dans un autre groupe ou ajoutée par une règle de moniteurs. Cherchez-le dans le navigateur, supprimez cette ressource et ajoutez le moniteur là où vous le voulez.
 :::
 
+:::details « A status page resource needs a monitor or a monitor group to show »
+L'API, Terraform ou un script a envoyé une ressource sans moniteur ni groupe de moniteurs, ou une modification qui vide ce qu'elle montre. Envoyez `monitorId` ou `monitorGroupId`, l'un des deux. Pour diriger une ressource vers l'autre type, envoyez le nouveau dans la même modification : l'ancien est vidé. Les ressources qui ne montraient ni l'un ni l'autre avant cette règle n'ont jamais été montrées aux visiteurs, et une mise à niveau les supprime.
+:::
+
 :::details Un moniteur que j'ai ajouté n'apparaît pas sur la page de statut
 Vérifiez si le moniteur est archivé : la ligne d'un moniteur archivé est omise jusqu'à ce que vous le désarchiviez. Vérifiez aussi le groupe : un groupe configuré pour commencer replié (**Développer par défaut sur la page de statut** désactivé) cache ses lignes jusqu'à ce qu'un visiteur l'ouvre.
 :::
 
 :::details Il n'y a pas de bouton Ajouter un moniteur dans un groupe en grille
-La grille n'a encore ni lignes ni colonnes. Cliquez sur **Set up the grid**, ajoutez les valeurs des axes dans la section **Mise en page**, et **Ajouter un moniteur** revient.
+La grille n'a encore ni lignes ni colonnes. Cliquez sur **Configurer la grille**, ajoutez les valeurs des axes dans la section **Mise en page**, et **Ajouter un moniteur** revient.
 :::
 
 :::details Je ne peux pas faire glisser les lignes

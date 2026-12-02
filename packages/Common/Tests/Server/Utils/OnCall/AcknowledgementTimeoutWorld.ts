@@ -4,7 +4,6 @@ import IncidentState from "../../../../Models/DatabaseModels/IncidentState";
 import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRule from "../../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
-import OnCallDutyPolicyExecutionLogTimeline from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
 import UserOnCallLog from "../../../../Models/DatabaseModels/UserOnCallLog";
 import URL from "../../../../Types/API/URL";
 import IncidentFeedService from "../../../../Server/Services/IncidentFeedService";
@@ -26,7 +25,7 @@ import OnCallEscalationAdvance from "../../../../Server/Utils/OnCall/OnCallEscal
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
-import { isOnCallPageAgainRun } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
+import { isOnCallPageEndedOnlyByAnAnswer } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgePage";
 import {
   getOnCallPolicyRunRecordHandledMessage,
   getOnCallPolicyRunRecordResolvedMessage,
@@ -38,12 +37,14 @@ import UserNotificationExecutionStatus from "../../../../Types/UserNotification/
 import UserNotificationStatus from "../../../../Types/UserNotification/UserNotificationStatus";
 import FeedMarkdown from "../../../../Utils/Markdown/FeedMarkdown";
 import { FakeRow, matchesQuery } from "./OnCallResolverTestHarness";
+import { meetsCondition } from "../../TestingUtils/QueryConditions";
 import PassOnWorld, {
   INCIDENT_ID,
   NAMES,
   POLICY_ID,
   PROJECT_ID,
   RUN_ID,
+  START,
   nextId,
 } from "./PassOnWorld";
 
@@ -148,17 +149,60 @@ export interface WorldFeedEntry {
   at: Date;
 }
 
+/*
+ * When the policy was last changed before the world's clock starts: set up
+ * the day before, and left alone since.
+ */
+export const POLICY_SET_UP_AT: Date = new Date(
+  START.getTime() - 24 * 60 * MINUTE_IN_MS,
+);
+
+// What changing a policy may change, in the world (changePolicy).
+export interface WorldPolicyChange {
+  name?: string | undefined;
+  acknowledgementTimeoutInMinutes?: number | null | undefined;
+  isArchived?: boolean | undefined;
+}
+
 export default class AcknowledgementTimeoutWorld extends PassOnWorld {
   // The policy as it is now: every read of a run reads it again.
   public policy: {
     name: string;
     acknowledgementTimeoutInMinutes: number | null;
     isArchived: boolean;
+    /*
+     * When it was last changed, as the database stamps every update of it
+     * (updatedAt): changePolicy moves it to the world's now.
+     */
+    updatedAt: Date;
   } = {
     name: "Payments",
     acknowledgementTimeoutInMinutes: 30,
     isArchived: false,
+    updatedAt: new Date(POLICY_SET_UP_AT),
   };
+
+  /*
+   * The policy is changed now - in the Dashboard, through the API or
+   * Terraform - as the database writes it: what changed, and its updatedAt
+   * stamped with the moment of the write, whatever column changed.
+   */
+  public changePolicy(change: WorldPolicyChange): void {
+    if (change.name !== undefined) {
+      this.policy.name = change.name;
+    }
+
+    if (change.acknowledgementTimeoutInMinutes !== undefined) {
+      this.policy.acknowledgementTimeoutInMinutes =
+        change.acknowledgementTimeoutInMinutes;
+    }
+
+    if (change.isArchived !== undefined) {
+      this.policy.isArchived = change.isArchived;
+    }
+
+    this.policy.updatedAt = new Date(this.clock);
+  }
 
   public states: Array<IncidentState> = [
     state(CREATED, 1, "Created", { created: true }),
@@ -213,6 +257,7 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
       (policy as unknown as Record<string, unknown>)[
         "acknowledgementTimeoutInMinutes"
       ] = this.policy.acknowledgementTimeoutInMinutes;
+      policy.updatedAt = new Date(this.policy.updatedAt);
       policy.repeatPolicyIfNoOneAcknowledges = this.repeatsAllowed > 0;
       policy.repeatPolicyIfNoOneAcknowledgesNoOfTimes = this.repeatsAllowed;
       return policy;
@@ -498,31 +543,8 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
             return matchesQuery(data.query, row as unknown as FakeRow);
           })
           .map((row: UserOnCallLog) => {
-            const log: UserOnCallLog = copy(row);
-            const run: OnCallDutyPolicyExecutionLog | undefined = this.findRun(
-              row.onCallDutyPolicyExecutionLogId,
-            );
-
-            if (run) {
-              log.onCallDutyPolicyExecutionLog = copy(run);
-            }
-
-            // And the run's line for them, as PassOnWorld reads it.
-            const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
-              this.steps.find(
-                (candidate: OnCallDutyPolicyExecutionLogTimeline) => {
-                  return sameKey(
-                    candidate._id,
-                    row.onCallDutyPolicyExecutionLogTimelineId,
-                  );
-                },
-              );
-
-            if (step) {
-              log.onCallDutyPolicyExecutionLogTimeline = copy(step);
-            }
-
-            return log;
+            // With their run and the run's line for them (PassOnWorld).
+            return this.readLog(row);
           });
       },
     );
@@ -531,9 +553,10 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
       UserOnCallLogTimelineService,
       "findBy",
       async (data: { query: Record<string, unknown> }) => {
+        // By id, or by the ids an update wrote (QueryHelper.any).
         const log: UserOnCallLog | undefined = this.logs.find(
           (row: UserOnCallLog) => {
-            return sameKey(`delivery-of-${row._id}`, data.query["_id"]);
+            return meetsCondition(data.query["_id"], `delivery-of-${row._id}`);
           },
         );
 
@@ -589,6 +612,14 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
   public async changeState(
     stateId: ObjectID,
     byUserId: ObjectID | null,
+    options?: {
+      /*
+       * Tell the clock who made the change, as the state timeline does
+       * (changedByUserId): their own pages that go on until answered are
+       * answered by it (OnCallPersonPageAnswer).
+       */
+      tellsWho?: boolean | undefined;
+    },
   ): Promise<void> {
     const previous: ObjectID | null = this.incident?.stateId || null;
 
@@ -605,6 +636,7 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
       projectId: PROJECT_ID,
       stateId: stateId,
       previousStateId: previous,
+      ...(options?.tellsWho ? { changedByUserId: byUserId } : {}),
     });
   }
 
@@ -692,8 +724,9 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
   /*
    * The escalation worker's tick, for every run still paging, as
    * ExecutePendingExecutions runs it: a run whose record is handled ends -
-   * acknowledged or resolved, or for a page again, resolved - and a run
-   * whose rule's wait is over moves on.
+   * acknowledged or resolved, or, for a run only an answer ends (a page
+   * again, a policy a person started by hand: isOnCallPageEndedOnlyByAnAnswer),
+   * resolved - and a run whose rule's wait is over moves on.
    */
   public async escalationTick(): Promise<void> {
     for (const row of [...this.runs]) {
@@ -703,7 +736,7 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
         continue;
       }
 
-      const isOver: boolean = isOnCallPageAgainRun(run)
+      const isOver: boolean = isOnCallPageEndedOnlyByAnAnswer(run)
         ? this.isIncidentInState(["resolved"])
         : this.isIncidentInState(["acknowledged", "resolved"]);
 
@@ -712,7 +745,7 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
           id: run.id!,
           data: {
             status: OnCallDutyPolicyStatus.Completed,
-            statusMessage: isOnCallPageAgainRun(run)
+            statusMessage: isOnCallPageEndedOnlyByAnAnswer(run)
               ? getOnCallPolicyRunRecordResolvedMessage("incident")
               : getOnCallPolicyRunRecordHandledMessage("incident"),
           },
@@ -764,14 +797,24 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
     }
 
     const acknowledgedAt: Date = new Date(this.clock);
+    const notificationId: string = `delivery-of-${log._id}`;
 
+    /*
+     * As OnCallNotificationStatus.recordAcknowledgement writes it: at the
+     * status and the version read, handing the hook the notification it
+     * wrote.
+     */
     await (
       UserOnCallLogTimelineService as unknown as Record<string, AnyFunction>
     )["onUpdateSuccess"]!.call(
       UserOnCallLogTimelineService,
       {
         updateBy: {
-          query: { _id: `delivery-of-${log._id}` },
+          query: {
+            _id: notificationId,
+            status: UserNotificationStatus.Sent,
+            version: 1,
+          },
           data: {
             acknowledgedAt: acknowledgedAt,
             isAcknowledged: true,
@@ -782,7 +825,7 @@ export default class AcknowledgementTimeoutWorld extends PassOnWorld {
         },
         carryForward: null,
       },
-      [],
+      [new ObjectID(notificationId)],
     );
   }
 

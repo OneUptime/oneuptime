@@ -205,7 +205,9 @@ type PagePluginKey = Exclude<
   | "LicenseDetails"
   | "SettingsPages"
   | "SettingsSideMenuItems"
+  | "SettingsAuthSideMenuItems"
   | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems"
 >;
 
 const installPlugin: (key: PagePluginKey) => string = (
@@ -541,10 +543,10 @@ describe("Health > Overview (the landing page)", () => {
 
     await screen.findByText("Available on every edition");
     await waitFor(() => {
-      expect(apiGet).toHaveBeenCalledTimes(2);
+      expect(apiGet).toHaveBeenCalledTimes(3);
     });
 
-    // ClickHouse capacity, and where people sign in from (VisitorAddressesSummary).
+    // What needs attention (#6826), ClickHouse capacity, and where people sign in from.
     const routes: Array<string> = apiGet.mock.calls
       .map((call: Array<unknown>): string => {
         const pathname: string = new URL(
@@ -557,6 +559,7 @@ describe("Health > Overview (the landing page)", () => {
 
     expect(routes).toEqual([
       "/admin/health/clickhouse-capacity",
+      "/admin/health/doctor",
       "/admin/health/visitor-addresses",
     ]);
   });
@@ -568,9 +571,22 @@ describe("Health > Overview (the landing page)", () => {
 
     render(<HealthLanding />);
 
+    /*
+     * The capacity card says it - and so does What needs attention above
+     * it, whose read failed the same way and says the server's answer too.
+     */
+    const shown: Array<HTMLElement> = await screen.findAllByText(
+      "ClickHouse capacity is unavailable",
+    );
+    const whatNeedsAttention: HTMLElement = await screen.findByTestId(
+      "installation-health",
+    );
+
     expect(
-      await screen.findByText("ClickHouse capacity is unavailable"),
-    ).toBeInTheDocument();
+      shown.filter((element: HTMLElement): boolean => {
+        return !whatNeedsAttention.contains(element);
+      }),
+    ).toHaveLength(1);
   });
 
   test("says when ClickHouse cannot be reached", async () => {
@@ -647,10 +663,10 @@ describe("summarizeClickhouseCapacity", () => {
 
   test("formatBytes", () => {
     expect(formatBytes(null)).toBe("—");
-    expect(formatBytes(0)).toBe("0 B");
-    expect(formatBytes(1536)).toBe("1.5 KB");
-    expect(formatBytes(5 * 1024 * 1024 * 1024)).toBe("5.0 GB");
-    expect(formatBytes(20 * 1024 * 1024 * 1024)).toBe("20 GB");
+    expect(formatBytes(0)).toBe("0\u00A0B");
+    expect(formatBytes(1536)).toBe("1.5\u00A0KB");
+    expect(formatBytes(5 * 1024 * 1024 * 1024)).toBe("5.0\u00A0GB");
+    expect(formatBytes(20 * 1024 * 1024 * 1024)).toBe("20\u00A0GB");
   });
 });
 

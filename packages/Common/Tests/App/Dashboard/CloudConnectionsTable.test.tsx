@@ -10,6 +10,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -32,12 +33,13 @@ import { MemoryRouter } from "react-router-dom";
  *     and how many resources its last read found, as the way to them, with
  *     the first two regions and how many more;
  *   - its actions: View error only while it is not working, Read now and
- *     Turn off while it is on, Turn on while it is off, Test, Edit, and on
- *     an AWS connection Stream metrics and logs - and Stop streaming once
- *     it has a key, asked first, with the command that deletes the stacks -
+ *     Turn off while it is on, Turn on while it is off, Test, Edit, Stream
+ *     metrics and logs on an AWS or Azure connection, Stream logs on a
+ *     Google Cloud one - and Stop streaming once it streams, asked first,
+ *     in its cloud's words, with the command that deletes what streams -
  *     each greyed, with why, without the right to change connections;
- *   - an AWS connection with a stream key says how streaming is doing under
- *     how it is read;
+ *   - a connection that streams says how streaming is doing under how it
+ *     is read, in its cloud's words;
  *   - Read now queues a read, and the row says it is reading - Read now
  *     put away - until the connection's last read time moves, asked of the
  *     one connection now and then, when the list loads again by itself; it
@@ -59,6 +61,8 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 });
 
 import CloudConnectionsTable from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionsTable";
+import { LinkedConnectionState } from "../../../../App/FeatureSet/Dashboard/src/Components/Connections/LinkedConnection";
+import { CLOUD_STREAM_COMMAND_MAX_HEIGHT } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudStreamParts";
 import {
   READ_NOW_GIVE_UP_MS,
   READ_NOW_POLL_MS,
@@ -71,7 +75,17 @@ import splitActionButtons, {
 } from "../../../UI/Components/ActionButton/SplitActionButtons";
 import Route from "../../../Types/API/Route";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
+import { AWS_STREAM_TEMPLATE_VERSION } from "../../../Types/Cloud/CloudKeyMetrics";
 import { CloudConnectionFailureKind } from "../../../Types/CloudConnection/CloudConnectionTest";
+import {
+  AWS_ROLE_WITHOUT_EXTERNAL_ID_REFUSAL,
+  AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS,
+} from "../../../Types/CloudConnection/AwsRoleExternalIdRefusal";
+import {
+  getAwsExternalIdConditionText,
+  getAwsExternalIdForProject,
+} from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import { getRefusalText } from "../../../Types/Exception/RefusalWithValues";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -196,12 +210,14 @@ async function tick(milliseconds: number): Promise<void> {
 function renderTable(
   updateGate: PermissionGateResult = { isAllowed: true },
   onEdit: MockFunction = getJestMockFunction(),
+  linkedConnection?: LinkedConnectionState | undefined,
 ): void {
   render(
     <MemoryRouter>
       <CloudConnectionsTable
         refreshToggle="0"
         updateGate={updateGate}
+        linkedConnection={linkedConnection}
         resourcesRoute={RESOURCES_ROUTE}
         onEdit={onEdit}
         onConnectionsLoaded={getJestMockFunction()}
@@ -261,8 +277,12 @@ describe("what the list reads", () => {
         "lastPulledAt",
         "lastSuccessfulPullAt",
         "provider",
-        // When its stream key was made, and what its streams delivered.
+        /*
+         * When its stream key was made, what its streams delivered, and
+         * for Azure whose event hubs are read.
+         */
         "streamKeyCreatedAt",
+        "streamState",
         "streamSummary",
       ],
     );
@@ -279,6 +299,78 @@ describe("what the list reads", () => {
         },
       ),
     ).toEqual(["Account", "Status", "Resources"]);
+  });
+});
+
+/*
+ * #11553: a security case's link names the AWS connection it means. For a
+ * reader who may only see connections, the page opens the list on it: the
+ * list reads that one connection, and says which it is, with the way back
+ * to all of them.
+ */
+describe("a list opened on the connection a link names (#11553)", () => {
+  const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
+
+  function linked(
+    connection: LinkedConnectionState["connection"],
+    showAll: MockFunction = getJestMockFunction(),
+  ): LinkedConnectionState {
+    return {
+      filterId: LINKED_ID,
+      connection,
+      showAll: showAll as unknown as () => void,
+    };
+  }
+
+  test("reads that one connection of this project, and names it above its row, with Show all connections", () => {
+    const showAll: MockFunction = getJestMockFunction();
+
+    renderTable(
+      { isAllowed: false, disabledReason: "Read only." },
+      getJestMockFunction(),
+      linked({ id: LINKED_ID, name: "Production" }, showAll),
+    );
+
+    const query: JSONObject = tableProps()["query"] as JSONObject;
+
+    expect(query["projectId"]?.toString()).toBe(PROJECT_ID);
+    expect(query["_id"]).toBe(LINKED_ID);
+
+    const { container } = render(
+      <MemoryRouter>
+        {tableProps()["topContent"] as React.ReactElement}
+      </MemoryRouter>,
+    );
+    const notice: HTMLElement = within(container).getByTestId(
+      "cloud-connections-linked-connection",
+    );
+
+    expect(notice).toHaveTextContent(
+      "Showing Production, the connection a security case links to.",
+    );
+    expect(notice).toHaveTextContent("Show all connections");
+
+    fireEvent.click(within(notice).getByRole("button"));
+
+    expect(showAll).toHaveBeenCalledTimes(1);
+  });
+
+  test("while its name is read the list is on it already, and says nothing yet", () => {
+    renderTable(
+      { isAllowed: false, disabledReason: "Read only." },
+      getJestMockFunction(),
+      linked(null),
+    );
+
+    expect((tableProps()["query"] as JSONObject)["_id"]).toBe(LINKED_ID);
+    expect(tableProps()["topContent"]).toBeUndefined();
+  });
+
+  test("with no link, every connection of the project, and no notice", () => {
+    renderTable();
+
+    expect(tableProps()["query"] as JSONObject).not.toHaveProperty("_id");
+    expect(tableProps()["topContent"]).toBeUndefined();
   });
 });
 
@@ -500,6 +592,113 @@ describe("a row", () => {
         }),
       ),
     ).toHaveTextContent("Every hour");
+  });
+
+  test("a read that worked but left something out: how many warnings, under when it was read, opening what they say", async () => {
+    renderTable();
+    const warnings: Array<string> = [
+      "Azure Monitor could not read ThrottledRequests of 2 resources: Metric is not available.",
+      "sb-orders has 1,000 or more queues, topics or event hubs: a read takes the metrics of 1,000 of them. The collector's azure_monitor receiver can read the rest.",
+    ];
+
+    const cell: HTMLElement = drawCell(
+      "Status",
+      connection({
+        name: "Contoso production",
+        provider: CloudProvider.Azure,
+        lastPulledAt: READ_AT,
+        lastSuccessfulPullAt: READ_AT,
+        lastPullResult: readResult({ status: "partial", warnings }),
+      }),
+    );
+
+    // Still working: the read did not fail.
+    expect(cell).toHaveTextContent("Working");
+    const button: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-warnings",
+    );
+    expect(button.tagName).toBe("BUTTON");
+    expect(button).toHaveAttribute("type", "button");
+    expect(button).toHaveAttribute("aria-haspopup", "dialog");
+    expect(button).toHaveTextContent("2 warnings");
+    expect(
+      within(cell)
+        .getByTestId("cloud-connection-last-read")
+        .compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await act(async () => {
+      button.click();
+    });
+
+    expect(screen.getByTestId("modal-title")).toHaveTextContent("Warnings");
+    expect(
+      screen.getByText(
+        "What the last read of Contoso production could not read, or left for the next one. It read the rest.",
+      ),
+    ).toBeInTheDocument();
+    const items: Array<HTMLElement> = screen.getAllByTestId(
+      "cloud-connection-warning",
+    );
+    expect(
+      items.map((item: HTMLElement): string => {
+        return item.textContent || "";
+      }),
+    ).toEqual(warnings);
+    // English, from the read: each starts where an English sentence does.
+    for (const item of items) {
+      expect(item).toHaveAttribute("dir", "auto");
+    }
+  });
+
+  test("one warning says so; none, or a read that failed, says nothing of warnings", () => {
+    renderTable();
+
+    expect(
+      within(
+        drawCell(
+          "Status",
+          connection({
+            lastPulledAt: READ_AT,
+            lastSuccessfulPullAt: READ_AT,
+            lastPullResult: readResult({
+              warnings: ["Could not read the metrics of 1 resource this time."],
+            }),
+          }),
+        ),
+      ).getByTestId("cloud-connection-warnings"),
+    ).toHaveTextContent("1 warning");
+
+    expect(
+      within(
+        drawCell(
+          "Status",
+          connection({
+            lastPulledAt: READ_AT,
+            lastSuccessfulPullAt: READ_AT,
+            lastPullResult: readResult({}),
+          }),
+        ),
+      ).queryByTestId("cloud-connection-warnings"),
+    ).toBeNull();
+
+    // Not working: View error says why its last read failed.
+    expect(
+      within(
+        drawCell(
+          "Status",
+          connection({
+            lastError: "AccessDenied",
+            lastPulledAt: READ_AGAIN_AT,
+            lastSuccessfulPullAt: READ_AT,
+            lastPullResult: readResult({
+              status: "failed",
+              warnings: ["Could not read the metrics of 1 resource this time."],
+            }),
+          }),
+        ),
+      ).queryByTestId("cloud-connection-warnings"),
+    ).toBeNull();
   });
 });
 
@@ -908,9 +1107,104 @@ describe("its actions", () => {
     ).toHaveTextContent(
       "Signed in, but this access cannot read what OneUptime needs.",
     );
-    expect(screen.getByTestId("cloud-connection-error")).toHaveTextContent(
+    /*
+     * The cloud's own answer is folded under Details (#7268): the test's
+     * words say what it means, and the answer is a press away, as written.
+     */
+    expect(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("cloud-connection-error-details-words"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    );
+
+    expect(
+      screen.getByTestId("cloud-connection-error-details-words"),
+    ).toHaveTextContent(
       "AccessDenied: User is not authorized to perform sts:AssumeRole",
     );
+  });
+
+  test("View error of a failure of no known kind shows the cloud's own answer open, as it is all there is to read", async () => {
+    renderTable();
+
+    await act(async () => {
+      await action("View error").onClick(
+        connection({
+          // No read summary: a failure of no kind OneUptime words.
+          lastError: "Something the cloud said that OneUptime has no words for",
+          lastPulledAt: new Date("2026-10-21T10:00:00Z"),
+        }),
+        getJestMockFunction(),
+      );
+    });
+
+    expect(
+      screen.queryByTestId("cloud-connection-error-words"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByTestId("cloud-connection-error-details-words").textContent,
+    ).toBe("Something the cloud said that OneUptime has no words for");
+  });
+
+  /*
+   * An AWS role that lets OneUptime in without the project's external id
+   * (#10405) is said with words of its own (#10425), not as a setting the
+   * form names, and the stored refusal under them names the condition to
+   * add.
+   */
+  test("View error says an AWS role without the project's external ID in words of its own, the condition under them", async () => {
+    const condition: string = getAwsExternalIdConditionText(
+      getAwsExternalIdForProject(PROJECT_ID),
+    );
+    const refusal: string = getRefusalText(
+      AWS_ROLE_WITHOUT_EXTERNAL_ID_REFUSAL,
+      { condition },
+    );
+
+    renderTable();
+
+    await act(async () => {
+      await action("View error").onClick(
+        connection({
+          lastError: refusal,
+          lastPulledAt: new Date("2026-10-21T10:00:00Z"),
+          lastPullResult: readResult({
+            status: "failed",
+            failureKind: CloudConnectionFailureKind.Settings,
+          }),
+        }),
+        getJestMockFunction(),
+      );
+    });
+
+    const words: HTMLElement = screen.getByTestId(
+      "cloud-connection-error-words",
+    );
+
+    expect(words).toHaveTextContent(
+      AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS.headline,
+    );
+    expect(words).toHaveTextContent(AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS.advice);
+    expect(words).not.toHaveTextContent("A setting is not right.");
+
+    fireEvent.click(
+      screen.getByTestId("cloud-connection-error-details-toggle"),
+    );
+
+    expect(
+      screen.getByTestId("cloud-connection-error-details-words"),
+    ).toHaveTextContent(condition);
+    expect(
+      screen.getByTestId("cloud-connection-error-details-words").textContent,
+    ).toBe(refusal);
   });
 
   test("Edit hands the connection to the page's form", async () => {
@@ -933,7 +1227,7 @@ describe("streaming an AWS connection's metrics and logs", () => {
     return new Date(Date.now() - minutes * 60 * 1000).toISOString();
   }
 
-  test("only an AWS connection streams; Stop streaming only once it has a key", () => {
+  test("AWS and Azure stream metrics and logs, Google Cloud its logs; Stop streaming only once it streams", () => {
     renderTable();
 
     const aws: CloudConnection = connection();
@@ -942,20 +1236,29 @@ describe("streaming an AWS connection's metrics and logs", () => {
     });
     const azure: CloudConnection = connection({
       provider: CloudProvider.Azure,
-      streamKeyCreatedAt: STREAM_KEY_MADE_AT,
     });
+    const gcp: CloudConnection = connection({ provider: CloudProvider.GCP });
 
     expect(action("Stream metrics and logs").isVisible!(aws)).toBe(true);
     expect(action("Stream metrics and logs").isVisible!(streaming)).toBe(true);
-    expect(action("Stream metrics and logs").isVisible!(azure)).toBe(false);
-    expect(
-      action("Stream metrics and logs").isVisible!(
-        connection({ provider: CloudProvider.GCP }),
-      ),
-    ).toBe(false);
+    expect(action("Stream metrics and logs").isVisible!(azure)).toBe(true);
+    // Cloud Monitoring has no export that pushes metrics.
+    expect(action("Stream metrics and logs").isVisible!(gcp)).toBe(false);
+    expect(action("Stream logs").isVisible!(gcp)).toBe(true);
+    expect(action("Stream logs").isVisible!(aws)).toBe(false);
+    expect(action("Stream logs").isVisible!(azure)).toBe(false);
     expect(action("Stop streaming").isVisible!(aws)).toBe(false);
-    expect(action("Stop streaming").isVisible!(streaming)).toBe(true);
     expect(action("Stop streaming").isVisible!(azure)).toBe(false);
+    expect(action("Stop streaming").isVisible!(gcp)).toBe(false);
+    expect(action("Stop streaming").isVisible!(streaming)).toBe(true);
+
+    for (const provider of [CloudProvider.Azure, CloudProvider.GCP]) {
+      expect(
+        action("Stop streaming").isVisible!(
+          connection({ provider, streamKeyCreatedAt: STREAM_KEY_MADE_AT }),
+        ),
+      ).toBe(true);
+    }
     // Neither is the row's button: Read now stays it.
     expect(
       splitActionButtons<CloudConnection>({
@@ -965,6 +1268,91 @@ describe("streaming an AWS connection's metrics and logs", () => {
         item: streaming,
       }).primary?.button.title,
     ).toBe("Read now");
+  });
+
+  /*
+   * A stack made before OneUptime streamed every key metric streams only
+   * the first ones, and the connection reads the rest from CloudWatch
+   * until the command is run again: while it streams, its row says Update
+   * the stream, which opens the streaming dialog.
+   */
+  test("a stream of an older template's stacks says Update the stream, which opens the dialog", async () => {
+    renderTable();
+
+    const older: CloudConnection = connection({
+      streamKeyCreatedAt: STREAM_KEY_MADE_AT,
+      streamSummary: {
+        lastDeliveryAt: minutesAgo(1),
+        metricSources: [
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            namespaces: ["AWS/EC2"],
+            lastAt: minutesAgo(1),
+          },
+        ],
+        logSources: [],
+      },
+    });
+    const cell: HTMLElement = drawCell("Status", older);
+    const update: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-stream-update",
+    );
+
+    expect(update).toHaveTextContent("Update the stream");
+    expect(update).toHaveAttribute(
+      "title",
+      "The stacks in us-east-1 were made before OneUptime streamed every key metric, so it reads the newer ones from CloudWatch, which bills each read. Update them to stream those every minute too.",
+    );
+
+    await act(async () => {
+      update.click();
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toBeInTheDocument();
+  });
+
+  test("a stream of the current template's stacks, or one gone quiet, says nothing of updating", () => {
+    renderTable();
+
+    const source: (fields: JSONObject) => CloudConnection = (
+      fields: JSONObject,
+    ): CloudConnection => {
+      return connection({
+        streamKeyCreatedAt: STREAM_KEY_MADE_AT,
+        streamSummary: {
+          lastDeliveryAt: (fields["lastAt"] as string) || minutesAgo(1),
+          metricSources: [
+            {
+              accountId: "123456789012",
+              region: "us-east-1",
+              namespaces: ["AWS/EC2"],
+              lastAt: minutesAgo(1),
+              ...fields,
+            },
+          ],
+          logSources: [],
+        },
+      });
+    };
+
+    for (const item of [
+      source({
+        templateVersion: AWS_STREAM_TEMPLATE_VERSION,
+        everyMetric: false,
+      }),
+      source({ templateVersion: 1, everyMetric: true }),
+      source({ lastAt: minutesAgo(30) }),
+    ]) {
+      cleanup();
+      renderTable();
+
+      expect(
+        within(drawCell("Status", item)).queryByTestId(
+          "cloud-connection-stream-update",
+        ),
+      ).not.toBeInTheDocument();
+    }
   });
 
   test("Stream metrics and logs opens the dialog on the connection, and closing it reads the list again", async () => {
@@ -1067,6 +1455,86 @@ describe("streaming an AWS connection's metrics and logs", () => {
     expect(code).toContain("for REGION in ap-southeast-2 us-east-1; do");
   });
 
+  test("an organization's connection: Stop streaming's command is for its management account, and deletes the StackSet's stacks too", () => {
+    renderTable();
+
+    const confirmation: ReturnType<
+      NonNullable<CapturedAction["getConfirmation"]>
+    > = action("Stop streaming").getConfirmation!(
+      connection({
+        streamKeyCreatedAt: STREAM_KEY_MADE_AT,
+        config: {
+          authMethod: "aws-role",
+          roleArn: "arn:aws:iam::111111111111:role/OneUptimeRead",
+          readScope: "organization",
+        },
+        lastPullResult: readResult({
+          resourceCount: 2,
+          regions: [{ region: "us-east-1", count: 2 }],
+        }),
+      }),
+    )!;
+
+    const { container } = render(confirmation.details!);
+    const code: string = container.querySelector("pre code")?.textContent || "";
+
+    /*
+     * One paragraph that ends at the command: where to run it, and that
+     * the member accounts' stacks go too - not one account's sentence
+     * ending in a colon, then another before the command.
+     */
+    const paragraphs: Array<HTMLParagraphElement> = Array.from(
+      container.querySelectorAll("p"),
+    );
+
+    expect(paragraphs).toHaveLength(1);
+    expect(paragraphs[0]).toHaveAttribute(
+      "data-testid",
+      "cloud-connection-stop-streaming-organization",
+    );
+    expect(paragraphs[0]).toHaveTextContent(
+      "The streams stay in AWS, and AWS bills them, until their stacks are deleted. To delete them, the member accounts' too, run this in AWS CloudShell in the management account 111111111111:",
+    );
+    // The management account's own stacks, then the StackSet's when there is one.
+    expect(code).toContain("for REGION in us-east-1; do");
+    expect(code).toContain(
+      "aws cloudformation describe-stack-set --stack-set-name OneUptimeStream-20000000",
+    );
+    expect(code).toContain("aws cloudformation delete-stack-set");
+  });
+
+  test("a connection that reads one account: no word of an organization", () => {
+    renderTable();
+
+    const confirmation: ReturnType<
+      NonNullable<CapturedAction["getConfirmation"]>
+    > = action("Stop streaming").getConfirmation!(
+      connection({
+        streamKeyCreatedAt: STREAM_KEY_MADE_AT,
+        config: {
+          authMethod: "aws-role",
+          roleArn: "arn:aws:iam::111111111111:role/OneUptimeRead",
+          readScope: "account",
+        },
+      }),
+    )!;
+
+    const { container } = render(confirmation.details!);
+
+    expect(
+      container.querySelector(
+        "[data-testid='cloud-connection-stop-streaming-organization']",
+      ),
+    ).toBeNull();
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    expect(container.querySelector("p")).toHaveTextContent(
+      "The streams stay in AWS, and AWS bills them, until their stacks are deleted. To delete them, run this in AWS CloudShell:",
+    );
+    expect(
+      container.querySelector("pre code")?.textContent || "",
+    ).not.toContain("stack-set");
+  });
+
   test("Stop streaming stops every key of the connection, and the list reads again", async () => {
     renderTable();
 
@@ -1094,7 +1562,7 @@ describe("streaming an AWS connection's metrics and logs", () => {
   test("Stop streaming that is refused says why in its own dialog", async () => {
     postSpy.mockRejectedValue(
       new Error(
-        "Project owners and project administrators can connect, test and read cloud accounts.",
+        "Project Owners and Project Admins can connect, test and read cloud accounts.",
       ),
     );
     renderTable();
@@ -1113,7 +1581,7 @@ describe("streaming an AWS connection's metrics and logs", () => {
     expect(done).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]![0] as Error).message).toBe(
-      "Project owners and project administrators can connect, test and read cloud accounts.",
+      "Project Owners and Project Admins can connect, test and read cloud accounts.",
     );
   });
 
@@ -1130,14 +1598,15 @@ describe("streaming an AWS connection's metrics and logs", () => {
         "cloud-connection-stream",
       ),
     ).not.toBeInTheDocument();
-    // Not AWS: never a stream line, whatever is stored.
+    // A cloud no stream is written for: never a stream line, whatever is stored.
     expect(
       within(
         drawCell(
           "Status",
           connection({
             ...read,
-            provider: CloudProvider.Azure,
+            // Not a cloud OneUptime knows, as a row could still hold it.
+            provider: "oracle" as unknown as CloudProvider,
             streamKeyCreatedAt: STREAM_KEY_MADE_AT,
           }),
         ),
@@ -1206,5 +1675,248 @@ describe("streaming an AWS connection's metrics and logs", () => {
     expect(refused.getAttribute("title")).toContain(
       "This connection is turned off.",
     );
+  });
+});
+
+describe("streaming an Azure subscription and a Google Cloud project", () => {
+  const STARTED_AT: Date = new Date("2026-11-01T09:00:00.000Z");
+  const SUB_A: string = "11111111-aaaa-4aaa-8aaa-111111111111";
+  const SUB_B: string = "22222222-bbbb-4bbb-8bbb-222222222222";
+
+  function azure(fields: Partial<CloudConnection> = {}): CloudConnection {
+    return connection({
+      name: "Contoso production",
+      provider: CloudProvider.Azure,
+      config: {
+        authMethod: "azure-client-secret",
+        clientId: "00001111-aaaa-2222-bbbb-3333cccc4444",
+        readIntervalInMinutes: "5",
+      },
+      lastPullResult: readResult({ accounts: [SUB_A] }),
+      ...fields,
+    });
+  }
+
+  function gcp(fields: Partial<CloudConnection> = {}): CloudConnection {
+    return connection({
+      name: "Google Cloud acme-prod",
+      provider: CloudProvider.GCP,
+      config: {
+        authMethod: "gcp-service-account-key",
+        keyProjectId: "acme-prod",
+        readIntervalInMinutes: "5",
+      },
+      lastPullResult: readResult({ accounts: ["acme-prod", "acme-data"] }),
+      ...fields,
+    });
+  }
+
+  function minutesAgo(minutes: number): string {
+    return new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  }
+
+  function stopDetails(item: CloudConnection): {
+    description: string;
+    text: string;
+    code: string;
+  } {
+    const confirmation: ReturnType<
+      NonNullable<CapturedAction["getConfirmation"]>
+    > = action("Stop streaming").getConfirmation!(item)!;
+
+    expect(confirmation.title).toBe("Stop streaming");
+    expect(confirmation.submitButtonType).toBe(ButtonStyleType.DANGER);
+
+    const { container } = render(confirmation.details!);
+
+    return {
+      description: confirmation.description as string,
+      text: container.textContent || "",
+      code: container.querySelector("pre code")?.textContent || "",
+    };
+  }
+
+  test("Stream metrics and logs opens Azure's dialog, Stream logs Google Cloud's", async () => {
+    renderTable();
+
+    await act(async () => {
+      await action("Stream metrics and logs").onClick(
+        azure(),
+        getJestMockFunction(),
+      );
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "azure",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Turn on reading");
+
+    cleanup();
+    mockCapturedTableProps.length = 0;
+    renderTable();
+
+    await act(async () => {
+      await action("Stream logs").onClick(gcp(), getJestMockFunction());
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "gcp",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Stream logs");
+  });
+
+  test("Stop streaming on Azure says reading stops, and deletes the event hubs where they are read", () => {
+    renderTable();
+
+    const stop: { description: string; text: string; code: string } =
+      stopDetails(
+        azure({
+          streamKeyCreatedAt: STARTED_AT,
+          streamState: { hostSubscriptionId: SUB_B, offsets: {} },
+        }),
+      );
+
+    expect(stop.description).toBe(
+      "OneUptime stops reading the event hubs of Contoso production at once, and the connection reads all its metrics on its schedule again. What was read stays.",
+    );
+    expect(stop.text).toContain(
+      "The event hubs and the diagnostic settings stay in Azure, and Azure bills them, until they are deleted. To delete them, run this in Azure Cloud Shell:",
+    );
+    // The subscription the event hubs are read in, first, then the one the connection reads.
+    expect(stop.code).toContain(`for SUB in '${SUB_B}' '${SUB_A}'; do`);
+    expect(stop.code).toContain("az group delete");
+    expect(stop.code).not.toContain("cloudformation");
+  });
+
+  test("Stop streaming on Google Cloud says pushes are refused, and deletes the sinks and the topic", () => {
+    renderTable();
+
+    const stop: { description: string; text: string; code: string } =
+      stopDetails(gcp({ streamKeyCreatedAt: STARTED_AT }));
+
+    expect(stop.description).toBe(
+      "Every stream key of Google Cloud acme-prod stops working at once, and what Pub/Sub pushes is refused from now on. What was delivered stays.",
+    );
+    expect(stop.text).toContain("run this in Google Cloud Shell:");
+    expect(stop.code).toContain("for SOURCE in 'acme-prod' 'acme-data'; do");
+    expect(stop.code).toContain(
+      "gcloud logging sinks delete oneuptime-stream-20000000",
+    );
+    expect(stop.code).toContain(
+      "gcloud pubsub topics delete oneuptime-stream-20000000 --project 'acme-prod' --quiet",
+    );
+  });
+
+  test("Stop streaming's command is drawn as tall as the streaming dialogs' at most, whichever cloud it deletes in", () => {
+    renderTable();
+
+    for (const item of [
+      connection({ streamKeyCreatedAt: STARTED_AT }),
+      azure({
+        streamKeyCreatedAt: STARTED_AT,
+        streamState: { hostSubscriptionId: SUB_A, offsets: {} },
+      }),
+      gcp({ streamKeyCreatedAt: STARTED_AT }),
+    ]) {
+      const { container } = render(
+        action("Stop streaming").getConfirmation!(item)!.details!,
+      );
+      // The box that scrolls: Azure's runs to twenty lines, and the question stays in view.
+      const box: HTMLElement | null | undefined =
+        container.querySelector("pre")?.parentElement;
+
+      expect(box?.style.maxHeight).toBe(CLOUD_STREAM_COMMAND_MAX_HEIGHT);
+      cleanup();
+    }
+  });
+
+  test("Stop streaming stops either the same way, and the list reads again", async () => {
+    renderTable();
+
+    for (const item of [
+      azure({ streamKeyCreatedAt: STARTED_AT }),
+      gcp({ streamKeyCreatedAt: STARTED_AT }),
+    ]) {
+      postSpy.mockClear();
+      const toggleBefore: unknown = tableProps()["refreshToggle"];
+
+      await act(async () => {
+        await action("Stop streaming").onClick(
+          item,
+          getJestMockFunction(),
+          getJestMockFunction(),
+        );
+      });
+
+      expect(postSpy.mock.calls[0]![0].url.toString()).toMatch(
+        new RegExp(`/cloud-connection/${CONNECTION_ID}/stop-streaming$`),
+      );
+      expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+    }
+  });
+
+  test("its status says how streaming is doing in its cloud's words: Azure's failing read, Google Cloud's refused push", () => {
+    renderTable();
+
+    const read: Partial<CloudConnection> = {
+      lastPulledAt: READ_AT,
+      lastSuccessfulPullAt: READ_AT,
+    };
+    const failing: HTMLElement = within(
+      drawCell(
+        "Status",
+        azure({
+          ...read,
+          streamKeyCreatedAt: STARTED_AT,
+          streamSummary: {
+            lastRefusal: {
+              reason: CloudStreamRefusalReason.NoAccess,
+              at: minutesAgo(1),
+            },
+          },
+        }),
+      ),
+    ).getByTestId("cloud-connection-stream");
+
+    expect(failing).toHaveAttribute("data-state", "refused");
+    expect(failing).toHaveTextContent("Stream failing");
+    expect(failing.getAttribute("title")).toContain(
+      "The connection's app may not read the event hubs.",
+    );
+
+    const refused: HTMLElement = within(
+      drawCell(
+        "Status",
+        gcp({
+          ...read,
+          streamKeyCreatedAt: STARTED_AT,
+          streamSummary: {
+            lastRefusal: {
+              reason: CloudStreamRefusalReason.WrongToken,
+              at: minutesAgo(1),
+            },
+          },
+        }),
+      ),
+    ).getByTestId("cloud-connection-stream");
+
+    expect(refused).toHaveTextContent("Stream refused");
+    expect(refused.getAttribute("title")).toContain(
+      "A push was not signed by Google for this connection's push service account.",
+    );
+
+    // Waiting for the first events, before reading was ever turned on: nothing.
+    expect(
+      within(drawCell("Status", azure(read))).queryByTestId(
+        "cloud-connection-stream",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(
+        drawCell("Status", azure({ ...read, streamKeyCreatedAt: STARTED_AT })),
+      ).getByTestId("cloud-connection-stream"),
+    ).toHaveTextContent("Stream waiting");
   });
 });

@@ -24,8 +24,10 @@ Start from the question the tile has to answer:
 | What is happening right now? | **Log Stream**, **Trace List**, **Incident List** or **Alert List** |
 | Are all our sites up? | **Monitor List** |
 | Are we keeping the reliability we promised? | **SLO** or **SLO List** |
+| Do people get through a flow, and come back? | **Funnel** or **User Retention** |
 | What state are our clusters and hosts in? | A widget of the Infrastructure group |
 | Where in the world is our network, and what is down? | **Network Map** |
+| What do our clouds cost, and which team spends it? | **Cloud Cost** |
 | A heading, a note, the time in another office? | **Text** or **Clock** |
 | Data kept outside OneUptime? | A widget of the External Data Sources group |
 | Something no widget covers? | **HTML**, once you are sure no other widget does it |
@@ -48,7 +50,11 @@ These four widgets read a metric query, built the way the metric explorer builds
 
 ### Chart
 
-A time series of one or more metric queries over the dashboard's time range. **Chart Type** draws it as a line, bar, area, stacked area or pie chart. **Additional Queries** overlay more metrics on the same axes, and **Formulas** combine them with `+`, `-`, `*`, `/`, `%`, `^` and parentheses, as in `(1 - a) * 100`. Each query's display settings add a legend and unit, a color, warning and critical lines, and a per-second rate for counters that only ever grow.
+A time series of one or more metric queries over the dashboard's time range. **Chart Type** draws it as a line, bar, area, stacked area or pie chart. **Add Query** adds another metric query, and **Add Formula** a formula to combine them with `+`, `-`, `*`, `/`, `%`, `^` and parentheses, as in `(1 - a) * 100`. Each query's **Display Settings** add a legend and unit, a color, warning and critical lines, and a per-second rate for counters that only ever grow.
+
+Each query draws a chart of its own, one under another in the widget. To draw a query on the chart of the query before it instead, as more lines on the same axes, turn on **Overlay with previous query** in its **Display Settings**: `mem_used` and `mem_total` on one chart, for example. Every query after the first has the switch, and each query that has it on joins the same chart, so three or more queries can share one. Turn it off to give the query its own chart again.
+
+An overlaid chart takes its title, its chart type and its left value axis from its first query, so a query on it is read in that query's unit where it can be. A query in another unit of the same kind is drawn in the chart's unit, such as megabytes on a chart in gigabytes, or seconds on a chart in milliseconds. A query in a unit of another kind, such as bytes on a chart in percent, is drawn against a second value axis on the chart's right, in its own unit, and the switch says so. The legend under the chart names each axis's unit and the axis each series is drawn against. Only a third kind of unit fits neither axis: it is drawn to a scale of its own, with no axis, and the chart and the switch both say so. Read its values in the legend and the tooltip, or give such a query its own chart to read it against an axis.
 
 Use it when the shape of the line tells the story: latency, errors, throughput or queue depth.
 
@@ -170,23 +176,34 @@ The SLO widget works on [public dashboards](/docs/dashboards/sharing). What gets
 
 Every SLO with its status, SLI, error budget and burn rate, the least budget left first. Filter it by status or labels, or by a **Label Variable** that viewers pick in the toolbar. [SLO Metrics and Dashboards](/docs/slo/metrics) shows both SLO widgets at work.
 
+## Product analytics
+
+| Widget | What it shows |
+| --- | --- |
+| **Funnel** | A funnel saved on a RUM application's **Funnels** page: of the people who did its first step in the dashboard's time range, how many went on to each next step. |
+| **User Retention** | A retention table saved on its **User Retention** page: people grouped by when they first did its start event, and the share of each group that came back in each period after, with **All cohorts** above them. |
+
+Save the funnel or the retention table on its page first (see [Saved funnels and retention tables](/docs/rum/product-analytics#saved-funnels-and-retention-tables)), then pick it in the widget's settings. The widget takes its name as its title unless you give it one, and reads it again at each refresh, so a change saved on the page shows on the dashboard. **Open in Funnels** or **Open in User Retention** opens it on its page, in the dashboard's time range. Seeing it takes what seeing the page takes. A public dashboard shows only its title: its numbers count your application's end users. A widget too narrow for every period of its table draws the first ones that fit and says under the table how many more there are; that line opens the table on its page too.
+
 ## Infrastructure
 
 Each of these lists the resources that an agent or a collector reports to OneUptime. Narrow them by cluster, host or namespace in their filters, and show them as a list or as a honeycomb.
 
 | Group | Widgets | Filled in by |
 | --- | --- | --- |
-| **Hosts** | **Hosts**, with their connection status, OS, CPU and memory | Any OpenTelemetry collector that sends `host.name` |
+| **Hosts** | **Hosts**, with their connection status, OS, CPU and memory | The collector on each host: see [What counts as a host](/docs/telemetry/hosts#what-counts-as-a-host) |
 | **Kubernetes** | **Pods**, **Nodes**, **Namespaces**, **Deployments**, **StatefulSets**, **DaemonSets**, **Jobs**, **CronJobs** | The [Kubernetes Agent](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Hosts**, **Containers**, **Images**, **Networks**, **Volumes** | The Docker Agent |
 | **Docker Swarm** | **Nodes**, **Services** | The Docker Swarm Agent |
 | **Podman** | **Hosts**, **Containers**, **Images**, **Networks**, **Volumes** | The Podman Agent |
 | **Proxmox** | **Nodes**, **Guests** | The Proxmox Agent |
 | **VMware** | **Hosts**, **Virtual Machines** | The VMware Agent, or a vCenter you connect |
+| **XCP-ng** | **Hosts**, **VMs** | The XCP-ng Agent |
 | **Ceph** | **OSDs**, as a wall colored by state, and **Pools** | The Ceph Agent |
 | **Storage Arrays** | **Volumes**, and **Hardware** as a wall colored by status | The Storage Array Agent |
+| **Cloud Costs** | **Cloud Cost**, a total, a breakdown or a trend of the spend | The costs your [cloud accounts](/docs/telemetry/cloud-accounts) report |
 
-Use them for one page that mixes the state of your infrastructure with the telemetry of the workloads on it.
+Use them for one page that mixes the state of your infrastructure with the telemetry of the workloads on it. The Cloud Cost widget is no list: see [Cloud costs](#cloud-costs).
 
 ### Network Map
 
@@ -199,6 +216,19 @@ Above the map it prints how many sites are down, because a two-pixel red dot amo
 **Settings**: title, map or list view, maximum sites drawn, whether to print site names, and filters by site type and by status. Site names come off automatically when the map gets too busy for them to be readable; the tooltip still names every marker.
 
 A site only appears if it has coordinates. Add latitude and longitude on the site (or import them from CSV) to pin it.
+
+## Cloud costs
+
+### Cloud Cost
+
+What your clouds cost, beside the services that spend it, for the dashboard's time range. It reads the same figures as **Cloud → Spend → Costs** and a cost group's page, on the same days.
+
+- **Covers**: every account, one **Account**, a **Cost Group** or a **Cost View**. Pick the account, group or view in the setting below it.
+- **Show**: a total against the period before, a breakdown of its biggest parts, or a trend of each day's spend.
+- **Break Down By**: services, Regions, accounts or resources. A cost view's breakdown lists its groups, and what no group takes.
+- **Cost Basis**: billed, amortized or net. Empty, it is the project's, as Costs opens on.
+
+The figures are in the currency most of your accounts are billed in. Seeing it takes what seeing Costs takes: each viewer sees what they may read. A public dashboard shows only its title. See [Cloud Costs and Savings](/docs/telemetry/cloud-costs#reports-and-exports) for reports and exports of the same figures.
 
 ## External data sources
 
@@ -235,8 +265,8 @@ Through the API and Terraform, the order is the widget's `arguments.sort`: a col
 
 A [public dashboard](/docs/dashboards/sharing) draws most widgets for its visitors, each showing only what it was set up to show. A few cannot be shown without a signed-in session:
 
-- **Log Chart**, **Trace Chart**, **Trace Table**, **Security Events** and **Security Events Flow** say in their place that they are not available on public dashboards.
-- The External Data Sources widgets are left out of a public dashboard altogether, because their settings are the query itself.
+- **Log Chart**, **Trace Chart**, **Trace Table**, **Security Events**, **Security Events Flow**, **Funnel**, **User Retention** and **Cloud Cost** say in their place that they are not available on public dashboards.
+- The External Data Sources widgets show their data when they read **This project's metrics (PromQL)**, never their queries. A widget on an external data source is left out of a public dashboard altogether.
 
 ## When a widget can't be shown
 

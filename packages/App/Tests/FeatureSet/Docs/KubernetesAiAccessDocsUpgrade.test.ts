@@ -837,8 +837,8 @@ describe("the aiAgent values the docs list", () => {
     // Harness guard: values.yaml has an aiAgent block.
     expect(block.length).toBeGreaterThan(0);
 
-    expect(getBlockValue(block, [], "enabled")).toBe("true");
-    expect(getTableDefault(KUBERNETES_AGENT_PAGE, "enabled")).toBe("`true`");
+    expect(getBlockValue(block, [], "enabled")).toBe("false");
+    expect(getTableDefault(KUBERNETES_AGENT_PAGE, "enabled")).toBe("`false`");
 
     expect(getBlockValue(block, ["image"], "repository")).toBe(
       KUBERNETES_AI_AGENT_IMAGE_REPOSITORY,

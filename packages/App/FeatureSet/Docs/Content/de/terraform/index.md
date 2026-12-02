@@ -85,7 +85,7 @@ Die Listenseiten (zum Beispiel **Vorfälle** oder **Monitore**) haben denselben 
 
 Geheimnisse werden auf diesen Seiten nie angezeigt. Braucht die Konfiguration eines (zum Beispiel den `Authorization`-Header eines Monitors), liest sie es aus einer als `sensitive` markierten Terraform-Variablen. Geheimnisse, die sie nicht braucht, bleiben weg, und Terraform lässt sie in OneUptime, wie sie sind.
 
-Derselbe Bereich hat eine Seite **API** mit `curl`-Befehlen für die Ressource, eine Seite **CLI** mit denselben Anfragen als `oneuptime`-Befehle und eine Seite **KI-Assistenten**, die Claude, GitHub Copilot oder Cursor mit dem [MCP-Server](/docs/ai/mcp-server) verbindet.
+Derselbe Bereich hat eine Seite **Crossplane** mit der Ressource als Manifest für den [Crossplane-Provider](/docs/crossplane/index), eine Seite **API** mit `curl`-Befehlen für die Ressource, eine Seite **CLI** mit denselben Anfragen als `oneuptime`-Befehle und eine Seite **KI-Assistenten**, die Claude, GitHub Copilot oder Cursor mit dem [MCP-Server](/docs/ai/mcp-server) verbindet.
 
 ## Was Sie verwalten können
 
@@ -105,7 +105,7 @@ Der Provider hat für jede Art von Datensatz, die Sie über die OneUptime-API an
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | Vorfälle, ihre Schweregrade und ihre Status |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | Warnungen, ihre Schweregrade und ihre Status |
 | `oneuptime_scheduled_maintenance_event` | Ein geplantes Wartungsfenster |
-| `oneuptime_probe` | Eine eigene Probe, die aus Ihrem Netzwerk prüft |
+| `oneuptime_probe` | Eine eigene Sonde, die aus Ihrem Netzwerk prüft |
 
 Die [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) listet jede Ressource mit jedem ihrer Attribute.
 

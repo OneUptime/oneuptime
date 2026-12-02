@@ -3,6 +3,7 @@ import HTTPMethod from "../../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import URL from "../../../../Types/API/URL";
 import Dictionary from "../../../../Types/Dictionary";
+import APIException from "../../../../Types/Exception/ApiException";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import BadRequestException from "../../../../Types/Exception/BadRequestException";
 import { JSONArray, JSONObject, JSONValue } from "../../../../Types/JSON";
@@ -28,22 +29,37 @@ import WorkspaceMessagePayload, {
 import WorkspaceChannelInvitationPayload from "../../../../Types/Workspace/WorkspaceChannelInvitationPayload";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import { DropdownOption } from "../../../../UI/Components/Dropdown/Dropdown";
-import API from "../../../../Utils/API";
 import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 import { fitTextToLength } from "../../../../Utils/MessageFit";
 import WorkspaceChannelName from "../../../../Utils/Workspace/WorkspaceChannelName";
+import WorkspaceRefusal from "../../../../Utils/Workspace/WorkspaceRefusal";
+import ProductBrandingText from "../../ProductBrandingText";
 import { AppApiClientUrl } from "../../../EnvironmentConfig";
 import logger, { LogAttributes } from "../../Logger";
-import SSRFProtection from "../../SSRFProtection";
+import SafeWebhookRequest, {
+  WEBHOOK_MAX_RESPONSE_BYTES,
+  WebhookAnswerTooLargeException,
+  WebhookTarget,
+} from "../../SafeWebhookRequest";
+import { WebhookTargetValidationOptions } from "../../SSRFProtection";
+import WorkspaceMessageTime from "../WorkspaceMessageTime";
+import WorkspaceMentions from "../WorkspaceMentions";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import { NotificationProviderConfig } from "../../Telemetry/NotificationDeliveryMetrics";
 import WorkspaceBase, {
   WorkspaceChannel,
   WorkspaceChannelToCreate,
+  WorkspaceDirectMessageLocation,
   WorkspaceMessageLocation,
   WorkspaceSendMessageResponse,
   WorkspaceThread,
 } from "../WorkspaceBase";
+import WorkspaceDeliveryMetrics, {
+  WorkspaceChannelPost,
+  WorkspaceChannelPosts,
+} from "../WorkspaceDeliveryMetrics";
 import WorkspaceInlineImages from "../WorkspaceInlineImages";
+import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
 import MattermostActionContext, {
   MAX_ACTIONS_PER_CONTEXT,
   MattermostAction,
@@ -99,13 +115,27 @@ const EMAIL_PATH_BREAKERS: RegExp = /[\s/?#%\\]/;
  */
 const WORD_JOINER: string = "⁠";
 
-// A channel as Mattermost describes one, with what OneUptime reads of it.
+/*
+ * A channel as Mattermost describes one, with what OneUptime reads of it -
+ * its team (WorkspaceChannel.teamId) among it: a channel of a team names
+ * the team, a direct or group message none.
+ */
 export interface MattermostChannel extends WorkspaceChannel {
   displayName: string;
   // "O" for a public channel, "P" for a private one, "D" / "G" for direct and group messages.
   type: string;
   // Archived: Mattermost keeps the channel and everybody in it.
   isArchived?: boolean | undefined;
+}
+
+/*
+ * What the buttons of a post are signed for (MattermostActionContext): the
+ * team of the channel it is in, or - in a direct or group message, which
+ * belongs to no team - its channel, with the connection's team beside it.
+ */
+export interface MattermostPostSigning {
+  teamId: string;
+  directMessageChannelId?: string | undefined;
 }
 
 // A Mattermost account, as OneUptime reads one.
@@ -156,7 +186,12 @@ export class MattermostRequestError extends BadRequestException {
  * reads as OneUptime writes it - with the buttons in an attachment under it.
  */
 type MattermostPiece =
-  | { piece: "markdown"; text: string }
+  | {
+      piece: "markdown";
+      text: string;
+      // The usernames its text mentions on purpose (issue #7968).
+      mentions?: Array<string> | undefined;
+    }
   | {
       piece: "actions";
       buttons: Array<MattermostButtonPiece>;
@@ -202,6 +237,17 @@ export default class MattermostUtil extends WorkspaceBase {
   // How long one call to a Mattermost server may take before it is given up.
   public static readonly REQUEST_TIMEOUT_IN_MS: number = 15000;
 
+  /*
+   * The most of an answer a call to a Mattermost server reads (issue
+   * #8875). Its answers are small JSON and lists of at most 200 entries,
+   * but one is not paged at all: the channels the bot is in, on a team
+   * (listChannels), which a bot that opens a channel per incident can be in
+   * thousands of. A listing's limit, then, as a Git server's is
+   * (CODE_HOST_MAX_RESPONSE_BYTES): a larger answer is not read, and the
+   * call fails saying so.
+   */
+  public static readonly SERVER_MAX_RESPONSE_BYTES: number = 8 * 1024 * 1024;
+
   // How many channels Mattermost lists in one page.
   private static readonly CHANNELS_PER_PAGE: number = 200;
 
@@ -218,11 +264,12 @@ export default class MattermostUtil extends WorkspaceBase {
    *
    * The server's address was typed by a member of the project, so it is
    * held to what outbound requests from OneUptime may reach before every
-   * call (SSRFProtection) - eligible for the private-network exception a
-   * self-hosted operator may turn on, since Mattermost often runs on the
-   * same private network as OneUptime - and a redirect is never followed:
-   * a public server could otherwise send the call, and the bot's token,
-   * to an internal address.
+   * call (SERVER_TARGET_VALIDATION) - eligible for the private-network
+   * exception a self-hosted operator may turn on, since Mattermost often
+   * runs on the same private network as OneUptime. The call then dials an
+   * address that check approved, and a redirect is never followed
+   * (SafeWebhookRequest): a public server could otherwise send the call,
+   * and the bot's token, to an internal address.
    */
   @CaptureSpan()
   public static async callServer<T extends JSONObject | JSONArray>(data: {
@@ -236,65 +283,47 @@ export default class MattermostUtil extends WorkspaceBase {
     // Whether a call that failed may be made again: only for calls that change nothing, or change nothing twice.
     retry?: boolean | undefined;
   }): Promise<T> {
-    const url: URL = URL.fromString(`${data.serverUrl}${data.path}`);
+    if (!MattermostUtil.SERVER_METHODS.includes(data.method)) {
+      throw new BadDataException(
+        `Mattermost is not called with ${data.method}.`,
+      );
+    }
 
-    await MattermostUtil.assertServerIsReachable(data.serverUrl);
+    const target: WebhookTarget = await MattermostUtil.resolveServerTarget(
+      `${data.serverUrl}${data.path}`,
+    );
 
-    const requestOptions: {
-      url: URL;
-      headers: Dictionary<string>;
-      params?: Dictionary<string>;
-      data?: JSONObject | JSONArray;
-      options: {
-        retries: number;
-        exponentialBackoff: boolean;
-        retryOnlyOnRetryableErrors: boolean;
-        timeout: number;
-        doNotFollowRedirects: boolean;
-      };
-    } = {
-      url: url,
-      headers: {
-        Authorization: `Bearer ${data.accessToken}`,
-        "Content-Type": "application/json",
-        "X-Requested-With": "XMLHttpRequest",
-      },
-      options: {
+    /*
+     * The call dials an address the check approved and no other
+     * (SafeWebhookRequest), so the server's name cannot resolve somewhere
+     * else - with the bot's token on the request - between the check and
+     * the connection. An answer larger than SERVER_MAX_RESPONSE_BYTES is
+     * not read, nor asked for again.
+     */
+    let response: HTTPResponse<T> | HTTPErrorResponse;
+
+    try {
+      response = await SafeWebhookRequest.send<T>(target, {
+        method: data.method,
+        headers: {
+          Authorization: `Bearer ${data.accessToken}`,
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        params: data.query,
+        data: data.body,
         retries: data.retry ? 2 : 0,
         exponentialBackoff: true,
         retryOnlyOnRetryableErrors: true,
         timeout: MattermostUtil.REQUEST_TIMEOUT_IN_MS,
-        doNotFollowRedirects: true,
-      },
-    };
+        maxContentLength: MattermostUtil.SERVER_MAX_RESPONSE_BYTES,
+      });
+    } catch (err) {
+      if (err instanceof WebhookAnswerTooLargeException) {
+        throw new APIException(err.describe("Mattermost's answer"), err);
+      }
 
-    if (data.query) {
-      requestOptions.params = data.query;
-    }
-
-    if (data.body !== undefined) {
-      requestOptions.data = data.body;
-    }
-
-    let response: HTTPResponse<T> | HTTPErrorResponse;
-
-    switch (data.method) {
-      case HTTPMethod.GET:
-        response = await API.get<T>(requestOptions);
-        break;
-      case HTTPMethod.POST:
-        response = await API.post<T>(requestOptions);
-        break;
-      case HTTPMethod.PUT:
-        response = await API.put<T>(requestOptions);
-        break;
-      case HTTPMethod.DELETE:
-        response = await API.delete<T>(requestOptions);
-        break;
-      default:
-        throw new BadDataException(
-          `Mattermost is not called with ${data.method}.`,
-        );
+      throw err;
     }
 
     if (response instanceof HTTPErrorResponse) {
@@ -304,19 +333,37 @@ export default class MattermostUtil extends WorkspaceBase {
     return response.jsonData as T;
   }
 
+  // The methods the server is called with: what Mattermost's API needs.
+  private static readonly SERVER_METHODS: ReadonlyArray<HTTPMethod> = [
+    HTTPMethod.GET,
+    HTTPMethod.POST,
+    HTTPMethod.PUT,
+    HTTPMethod.DELETE,
+  ];
+
   /*
-   * The server's address, refused when OneUptime may not call it: an
-   * address on this machine, the cloud metadata service, or - unless the
-   * operator allowed it - a private network.
+   * The policy the server's address is held to: an address a member of the
+   * project typed, so a private one is allowed where the operator allows
+   * private networks (Mattermost often runs on the same network as
+   * OneUptime), and an address on this machine or the cloud metadata
+   * service never is.
    */
-  public static async assertServerIsReachable(
-    serverUrl: string,
-  ): Promise<void> {
+  public static readonly SERVER_TARGET_VALIDATION: WebhookTargetValidationOptions =
+    {
+      allowPrivateNetworkTargets: true,
+      targetLabel: "Mattermost server address",
+    };
+
+  /*
+   * A URL on the server, checked and resolved: refused, with why, when
+   * OneUptime may not call it (SERVER_TARGET_VALIDATION).
+   */
+  public static async resolveServerTarget(url: string): Promise<WebhookTarget> {
     try {
-      await SSRFProtection.validateWebhookTargetIsSafe(serverUrl, {
-        allowPrivateNetworkTargets: true,
-        targetLabel: "Mattermost server address",
-      });
+      return await SafeWebhookRequest.resolveTarget(
+        url,
+        MattermostUtil.SERVER_TARGET_VALIDATION,
+      );
     } catch (err) {
       throw new BadDataException(WorkspaceBase.getSendErrorMessage(err));
     }
@@ -336,13 +383,27 @@ export default class MattermostUtil extends WorkspaceBase {
     const errorId: string =
       typeof body["id"] === "string" ? (body["id"] as string) : "";
 
-    const message: string =
+    const said: string =
       (typeof body["message"] === "string" && (body["message"] as string)) ||
       response.message ||
-      `Mattermost answered with HTTP status ${response.statusCode}.`;
+      "";
 
+    /*
+     * OneUptime's words for the refusal, then what Mattermost said
+     * (WorkspaceRefusal): "OneUptime's bot is not allowed to do this in
+     * Mattermost. … Mattermost said: You do not have the appropriate
+     * permissions." It read "Error from Mattermost: …", Mattermost's
+     * words alone, which say what went wrong for Mattermost, not what to
+     * change.
+     */
     return new MattermostRequestError({
-      message: `Error from Mattermost: ${message}`,
+      message: ProductBrandingText.brandText(
+        WorkspaceRefusal.describeMattermostRefusal({
+          statusCode: response.statusCode,
+          errorId: errorId,
+          message: said,
+        }),
+      ),
       statusCode: response.statusCode,
       errorId: errorId,
     });
@@ -408,6 +469,11 @@ export default class MattermostUtil extends WorkspaceBase {
     return MattermostUtil.readUser(user);
   }
 
+  /*
+   * The teams the bot account is a member of, each once: those OneUptime
+   * can post in (MattermostTeams). An archived team, which Mattermost may
+   * still list, and an entry OneUptime cannot read are left out.
+   */
   @CaptureSpan()
   public static async getTeamsOfBot(data: {
     serverUrl: string;
@@ -421,14 +487,29 @@ export default class MattermostUtil extends WorkspaceBase {
       retry: true,
     });
 
+    if (!Array.isArray(teams)) {
+      throw new BadDataException(
+        "Mattermost answered with a list of teams OneUptime could not read.",
+      );
+    }
+
+    const seen: Set<string> = new Set<string>();
+
     return teams
       .map((team: JSONValue): MattermostTeam | null => {
         const json: JSONObject = (team || {}) as JSONObject;
         const id: unknown = json["id"];
+        const deletedAt: unknown = json["delete_at"];
 
-        if (!MattermostConnection.isMattermostId(id)) {
+        if (
+          !MattermostConnection.isMattermostId(id) ||
+          seen.has(id) ||
+          (typeof deletedAt === "number" && deletedAt > 0)
+        ) {
           return null;
         }
+
+        seen.add(id);
 
         return {
           id: id,
@@ -628,16 +709,20 @@ export default class MattermostUtil extends WorkspaceBase {
   }
 
   /*
-   * Names Mattermost creates by the same handle are one channel: asked to
-   * create it a second time, Mattermost answers that it exists.
+   * Names Mattermost creates by the same handle, in the same team, are one
+   * channel: asked to create it a second time, Mattermost answers that it
+   * exists. Another team has names of its own. The teams are as the rules
+   * service reads them (MattermostTeams.getTeamIdOfRuleChannel): a rule's,
+   * or the default team.
    */
   public static override isSameChannelToCreate(
     channel: WorkspaceChannelToCreate,
     otherChannel: WorkspaceChannelToCreate,
   ): boolean {
     return (
+      (channel.teamId || undefined) === (otherChannel.teamId || undefined) &&
       this.getChannelNameToCreate(channel.channelName) ===
-      this.getChannelNameToCreate(otherChannel.channelName)
+        this.getChannelNameToCreate(otherChannel.channelName)
     );
   }
 
@@ -650,15 +735,24 @@ export default class MattermostUtil extends WorkspaceBase {
     );
   }
 
+  /*
+   * Creates a channel in the team `teamId` names - a rule's - else in the
+   * connection's default team (MattermostTeams).
+   */
   @CaptureSpan()
   public static override async createChannel(data: {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
     isPrivate?: boolean;
+    teamId?: string | undefined;
   }): Promise<WorkspaceChannel> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
+
+    const teamId: string = data.teamId
+      ? MattermostConnection.assertMattermostId(data.teamId, "team")
+      : connection.teamId;
 
     const name: string = MattermostUtil.getChannelNameToCreate(
       data.channelName,
@@ -668,19 +762,73 @@ export default class MattermostUtil extends WorkspaceBase {
       projectId: data.projectId?.toString(),
     });
 
-    const channel: JSONObject = await MattermostUtil.callServer<JSONObject>({
-      ...connection,
-      method: HTTPMethod.POST,
-      path: "/api/v4/channels",
-      body: {
-        team_id: connection.teamId,
-        name: name,
-        display_name: name,
-        type: data.isPrivate ? "P" : "O",
-      },
-    });
+    let channel: JSONObject;
+
+    try {
+      channel = await MattermostUtil.callServer<JSONObject>({
+        ...connection,
+        method: HTTPMethod.POST,
+        path: "/api/v4/channels",
+        body: {
+          team_id: teamId,
+          name: name,
+          display_name: name,
+          type: data.isPrivate ? "P" : "O",
+        },
+      });
+    } catch (err) {
+      if (!MattermostUtil.isForbiddenError(err)) {
+        throw err;
+      }
+
+      // Another team than the default: most likely one the bot is not in (any more).
+      if (teamId !== connection.teamId) {
+        throw new BadDataException(
+          "OneUptime's bot may not create channels in the Mattermost team this rule names. Add the bot to that team in Mattermost, or choose another team in the rule, then try again.",
+        );
+      }
+
+      // The default team: said so only when the bot was taken out of it.
+      if (
+        await MattermostUtil.isBotOutOfTeam({
+          connection: connection,
+          teamId: teamId,
+        })
+      ) {
+        throw new BadDataException(
+          "OneUptime's bot is no longer a member of the project's default Mattermost team, so it may not create channels there. Add the bot back to that team in Mattermost, or make another team the default in Project Settings > Workspace > Mattermost, then try again.",
+        );
+      }
+
+      throw err;
+    }
 
     return MattermostUtil.readChannel(channel);
+  }
+
+  /*
+   * Whether the server no longer lists the bot in a team: what a refusal
+   * in that team most likely means. False when the server would not say -
+   * the refusal is then passed on as Mattermost gave it.
+   */
+  private static async isBotOutOfTeam(data: {
+    connection: MattermostConnectionData;
+    teamId: string;
+  }): Promise<boolean> {
+    try {
+      return !(
+        await MattermostUtil.getTeamsOfBot({
+          serverUrl: data.connection.serverUrl,
+          accessToken: data.connection.accessToken,
+        })
+      ).some((team: MattermostTeam): boolean => {
+        return team.id === data.teamId;
+      });
+    } catch (err) {
+      logger.debug("The Mattermost server did not list its bot's teams.");
+      logger.debug(err);
+      return false;
+    }
   }
 
   @CaptureSpan()
@@ -720,12 +868,14 @@ export default class MattermostUtil extends WorkspaceBase {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
+    // A rule's team (findChannelByName).
     teamId?: string;
   }): Promise<boolean> {
     return Boolean(
       await MattermostUtil.findChannelByName({
         authToken: data.authToken,
         channelName: data.channelName,
+        teamId: data.teamId,
       }),
     );
   }
@@ -735,16 +885,21 @@ export default class MattermostUtil extends WorkspaceBase {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
+    teamId?: string | undefined;
   }): Promise<WorkspaceChannel> {
     const channel: MattermostChannel | null =
       await MattermostUtil.findChannelByName({
         authToken: data.authToken,
         channelName: data.channelName,
+        teamId: data.teamId,
       });
 
     if (!channel) {
       throw new BadDataException(
-        `The Mattermost channel ${data.channelName} was not found. If it is a private channel, add OneUptime's bot to it in Mattermost.`,
+        WorkspaceChannelNotFound.getReason({
+          workspaceType: WorkspaceType.Mattermost,
+          channelName: data.channelName,
+        }),
       );
     }
 
@@ -752,17 +907,39 @@ export default class MattermostUtil extends WorkspaceBase {
   }
 
   /*
-   * A channel of the connection's team by its name - its handle, as in
-   * ~incidents, or its display name, as in "Incidents" - or null when the
-   * bot can see none of that name. A "#" or "~" in front is left out.
+   * A channel by its name - its handle, as in ~incidents, or its display
+   * name, as in "Incidents" - or null when the bot can see none of that
+   * name. A "#" or "~" in front is left out.
+   *
+   * It is looked for in the team `teamId` names - a rule's - and only
+   * there. Without one, in the connection's default team first, then in
+   * the other teams the bot is a member of, asked for only then
+   * (MattermostTeams): by handle in each team, then by display name in
+   * each, so a handle in another team comes before a display name in the
+   * default one. A team that is not a Mattermost id names none, and is
+   * never sent: a rule's team written through the API before rules could
+   * name one, when it was not read.
+   *
+   * A team the bot was taken out of refuses it its channels. The team named
+   * is then an error saying so, rather than Mattermost's refusal. The
+   * default team is looked past to the bot's other teams, and is that error
+   * only when none of them has the channel either - it may be in the
+   * default team, where the bot cannot see it.
    */
   @CaptureSpan()
   public static async findChannelByName(data: {
     authToken: string;
     channelName: string;
+    teamId?: string | undefined;
   }): Promise<MattermostChannel | null> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
+
+    const namedTeamId: string | undefined = MattermostConnection.isMattermostId(
+      data.teamId,
+    )
+      ? data.teamId
+      : undefined;
 
     const typed: string = (data.channelName || "").trim().replace(/^[#~]/, "");
 
@@ -771,43 +948,178 @@ export default class MattermostUtil extends WorkspaceBase {
     }
 
     const handle: string = typed.toLowerCase();
+    const firstTeamId: string = namedTeamId || connection.teamId;
+
+    /*
+     * The bot's teams, asked for once: when the first team holds no such
+     * channel and no team is named, or the first team refused the bot.
+     */
+    let botTeamIds: Array<string> | null = null;
+
+    const getBotTeamIds: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      if (botTeamIds === null) {
+        botTeamIds = (
+          await MattermostUtil.getTeamsOfBot({
+            serverUrl: connection.serverUrl,
+            accessToken: connection.accessToken,
+          })
+        ).map((team: MattermostTeam): string => {
+          return team.id;
+        });
+      }
+
+      return botTeamIds;
+    };
+
+    // The bot's other teams: looked in only when no team is named.
+    const getOtherTeamIds: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      if (namedTeamId) {
+        return [];
+      }
+
+      return (await getBotTeamIds()).filter((teamId: string): boolean => {
+        return teamId !== firstTeamId;
+      });
+    };
+
+    /*
+     * Whether the server no longer lists the bot in a team. Not known -
+     * false - when it would not say: the refusal is passed on as it is.
+     */
+    const isBotOutOf: (teamId: string) => Promise<boolean> = async (
+      teamId: string,
+    ): Promise<boolean> => {
+      try {
+        return !(await getBotTeamIds()).includes(teamId);
+      } catch (err) {
+        logger.debug("The Mattermost server did not list its bot's teams.");
+        logger.debug(err);
+        return false;
+      }
+    };
+
+    // The first team refused the bot its channels: one it was taken out of.
+    let isBotOutOfFirstTeam: boolean = false;
 
     if (MattermostConnection.isChannelName(handle)) {
-      try {
-        const channel: JSONObject = await MattermostUtil.callServer<JSONObject>(
-          {
-            ...connection,
-            method: HTTPMethod.GET,
-            path: `/api/v4/teams/${connection.teamId}/channels/name/${handle}`,
-            retry: true,
-          },
-        );
+      const inFirstTeam: MattermostChannel | null =
+        await MattermostUtil.findChannelByHandle({
+          connection: connection,
+          teamId: firstTeamId,
+          handle: handle,
+        });
 
-        return MattermostUtil.readChannel(channel);
-      } catch (err) {
-        if (
-          !MattermostUtil.isNotFoundError(err) &&
-          !MattermostUtil.isForbiddenError(err)
-        ) {
-          throw err;
+      if (inFirstTeam) {
+        return inFirstTeam;
+      }
+
+      for (const teamId of await getOtherTeamIds()) {
+        const inTeam: MattermostChannel | null =
+          await MattermostUtil.findChannelByHandle({
+            connection: connection,
+            teamId: teamId,
+            handle: handle,
+          });
+
+        if (inTeam) {
+          return inTeam;
         }
       }
     }
 
     // Its display name, as people see it: among the channels the bot can post in.
-    const channels: Array<MattermostChannel> =
-      await MattermostUtil.listChannels(connection);
+    const byDisplayName: (
+      teamId: string,
+    ) => Promise<MattermostChannel | null> = async (
+      teamId: string,
+    ): Promise<MattermostChannel | null> => {
+      let channels: Array<MattermostChannel>;
 
-    for (const channel of channels) {
-      if (
-        channel.name === handle ||
-        (channel.displayName || "").toLowerCase() === handle
-      ) {
-        return channel;
+      try {
+        channels = await MattermostUtil.listChannels(connection, teamId);
+      } catch (err) {
+        // A refusal the bot's membership does not explain is passed on.
+        if (
+          teamId !== firstTeamId ||
+          !MattermostUtil.isForbiddenError(err) ||
+          !(await isBotOutOf(teamId))
+        ) {
+          throw err;
+        }
+
+        isBotOutOfFirstTeam = true;
+        return null;
+      }
+
+      return (
+        channels.find((channel: MattermostChannel): boolean => {
+          return (
+            channel.name === handle ||
+            (channel.displayName || "").toLowerCase() === handle
+          );
+        }) || null
+      );
+    };
+
+    const shownInFirstTeam: MattermostChannel | null =
+      await byDisplayName(firstTeamId);
+
+    if (shownInFirstTeam) {
+      return shownInFirstTeam;
+    }
+
+    // The other teams are asked for only when the first has no such channel.
+    for (const teamId of await getOtherTeamIds()) {
+      const shownInTeam: MattermostChannel | null = await byDisplayName(teamId);
+
+      if (shownInTeam) {
+        return shownInTeam;
       }
     }
 
+    if (isBotOutOfFirstTeam) {
+      throw new BadDataException(
+        namedTeamId
+          ? `OneUptime's bot is not a member of the Mattermost team chosen for the channel ${typed}, so it cannot look for the channel there. Add the bot to that team in Mattermost, or choose another team, then try again.`
+          : `OneUptime's bot is no longer a member of the project's default Mattermost team, so it cannot look for the channel ${typed} there, and its other teams do not have it. Add the bot back to that team in Mattermost, then try again.`,
+      );
+    }
+
     return null;
+  }
+
+  /*
+   * A channel of one team by its handle, or null when the bot cannot see
+   * one: none of that name, or a private one it is not in.
+   */
+  private static async findChannelByHandle(data: {
+    connection: MattermostConnectionData;
+    teamId: string;
+    handle: string;
+  }): Promise<MattermostChannel | null> {
+    try {
+      const channel: JSONObject = await MattermostUtil.callServer<JSONObject>({
+        ...data.connection,
+        method: HTTPMethod.GET,
+        path: `/api/v4/teams/${data.teamId}/channels/name/${data.handle}`,
+        retry: true,
+      });
+
+      return MattermostUtil.readChannel(channel);
+    } catch (err) {
+      if (
+        !MattermostUtil.isNotFoundError(err) &&
+        !MattermostUtil.isForbiddenError(err)
+      ) {
+        throw err;
+      }
+
+      return null;
+    }
   }
 
   @CaptureSpan()
@@ -846,9 +1158,9 @@ export default class MattermostUtil extends WorkspaceBase {
   }
 
   /*
-   * Every channel of the connection's team the bot can post in: its public
-   * channels, which it joins when it first posts in one, and the private
-   * channels it has been added to. Keyed by channel id.
+   * Every channel of the connection's default team the bot can post in:
+   * its public channels, which it joins when it first posts in one, and the
+   * private channels it has been added to. Keyed by channel id.
    */
   @CaptureSpan()
   public static override async getAllWorkspaceChannels(data: {
@@ -866,10 +1178,19 @@ export default class MattermostUtil extends WorkspaceBase {
     return channels;
   }
 
-  // The channels getAllWorkspaceChannels lists, each once, in the order Mattermost gave them.
+  /*
+   * The channels getAllWorkspaceChannels lists, each once, in the order
+   * Mattermost gave them: of the team `teamId` names, else of the
+   * connection's default team.
+   */
   public static async listChannels(
     connection: MattermostConnectionData,
+    teamId?: string | undefined,
   ): Promise<Array<MattermostChannel>> {
+    const team: string = teamId
+      ? MattermostConnection.assertMattermostId(teamId, "team")
+      : connection.teamId;
+
     const channels: Map<string, MattermostChannel> = new Map<
       string,
       MattermostChannel
@@ -899,7 +1220,7 @@ export default class MattermostUtil extends WorkspaceBase {
       const list: JSONArray = await MattermostUtil.callServer<JSONArray>({
         ...connection,
         method: HTTPMethod.GET,
-        path: `/api/v4/teams/${connection.teamId}/channels`,
+        path: `/api/v4/teams/${team}/channels`,
         query: {
           page: page.toString(),
           per_page: MattermostUtil.CHANNELS_PER_PAGE.toString(),
@@ -919,7 +1240,7 @@ export default class MattermostUtil extends WorkspaceBase {
       await MattermostUtil.callServer<JSONArray>({
         ...connection,
         method: HTTPMethod.GET,
-        path: `/api/v4/users/${connection.botUserId}/teams/${connection.teamId}/channels`,
+        path: `/api/v4/users/${connection.botUserId}/teams/${team}/channels`,
         retry: true,
       });
 
@@ -940,6 +1261,8 @@ export default class MattermostUtil extends WorkspaceBase {
     const name: string =
       typeof channel["name"] === "string" ? (channel["name"] as string) : id;
     const deletedAt: unknown = channel["delete_at"];
+    // A direct or group message names no team: its team_id is empty.
+    const teamId: unknown = channel["team_id"];
 
     return {
       id: id,
@@ -951,9 +1274,35 @@ export default class MattermostUtil extends WorkspaceBase {
       type:
         typeof channel["type"] === "string" ? (channel["type"] as string) : "",
       workspaceType: WorkspaceType.Mattermost,
+      ...(MattermostConnection.isMattermostId(teamId)
+        ? { teamId: teamId }
+        : {}),
       ...(typeof deletedAt === "number" && deletedAt > 0
         ? { isArchived: true }
         : {}),
+    };
+  }
+
+  /*
+   * What the buttons of a post in a channel are signed for: the channel's
+   * team, or - a direct or group message - the channel itself. A channel
+   * that names no team of its own is the connection's default team's.
+   */
+  public static getPostSigning(data: {
+    connection: MattermostConnectionData;
+    channel: MattermostChannel;
+  }): MattermostPostSigning {
+    if (data.channel.type === "D" || data.channel.type === "G") {
+      return {
+        teamId: data.connection.teamId,
+        directMessageChannelId: data.channel.id,
+      };
+    }
+
+    return {
+      teamId: MattermostConnection.isMattermostId(data.channel.teamId)
+        ? data.channel.teamId
+        : data.connection.teamId,
     };
   }
 
@@ -1025,6 +1374,41 @@ export default class MattermostUtil extends WorkspaceBase {
     }
 
     return Array.from(members.values()).slice(0, data.max);
+  }
+
+  /*
+   * A post only `userId` sees, in `channelId`: Mattermost's ephemeral post,
+   * shown to them as "(Only visible to you)" and gone when they reload. It
+   * answers a form somebody sent - the form closes when it is done and
+   * says nothing itself - where they opened it, as a press's
+   * `ephemeral_text` answers a press. Held to what a post takes, with its
+   * mentions broken (getMessageText).
+   */
+  @CaptureSpan()
+  public static async postEphemeral(data: {
+    authToken: string;
+    userId: string;
+    channelId: string;
+    markdown: string;
+  }): Promise<void> {
+    const connection: MattermostConnectionData =
+      MattermostConnection.fromAuthToken(data.authToken);
+
+    await MattermostUtil.callServer<JSONObject>({
+      ...connection,
+      method: HTTPMethod.POST,
+      path: "/api/v4/posts/ephemeral",
+      body: {
+        user_id: MattermostConnection.assertMattermostId(data.userId, "user"),
+        post: {
+          channel_id: MattermostConnection.assertMattermostId(
+            data.channelId,
+            "channel",
+          ),
+          message: MattermostUtil.getMessageText(data.markdown),
+        },
+      },
+    });
   }
 
   // The bot joins a public channel, so it may post there.
@@ -1272,6 +1656,18 @@ export default class MattermostUtil extends WorkspaceBase {
 
   // MESSAGES
 
+  /*
+   * Posts a message in each channel it names, once a channel, as the
+   * project's bot. Each post is recorded for the platform's operator
+   * (WorkspaceChannelPosts): a success or a failure for every channel it
+   * was posted in or not - one that could not be found or read among them
+   * - and, when the message fails as a whole before every channel was
+   * tried, a failure for each left.
+   *
+   * A channel named is looked for in the team the payload names - a
+   * rule's - else in the default team first (findChannelByName). Each
+   * post's buttons are signed for the team of the channel it is in.
+   */
   @CaptureSpan()
   public static override async sendMessage(data: {
     workspaceMessagePayload: WorkspaceMessagePayload;
@@ -1280,6 +1676,29 @@ export default class MattermostUtil extends WorkspaceBase {
     projectId: ObjectID;
     teamId?: string;
   }): Promise<WorkspaceSendMessageResponse> {
+    const posts: WorkspaceChannelPosts = new WorkspaceChannelPosts({
+      workspaceType: WorkspaceType.Mattermost,
+      payload: data.workspaceMessagePayload,
+    });
+
+    try {
+      return await MattermostUtil.postMessageInChannels(data, posts);
+    } catch (err) {
+      posts.recordRestAsFailed();
+      throw err;
+    }
+  }
+
+  private static async postMessageInChannels(
+    data: {
+      workspaceMessagePayload: WorkspaceMessagePayload;
+      authToken: string;
+      userId: string;
+      projectId: ObjectID;
+      teamId?: string;
+    },
+    posts: WorkspaceChannelPosts,
+  ): Promise<WorkspaceSendMessageResponse> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
 
@@ -1299,12 +1718,6 @@ export default class MattermostUtil extends WorkspaceBase {
       },
     );
 
-    const post: JSONObject = MattermostUtil.toPost({
-      blocks: blocks,
-      teamId: connection.teamId,
-      text: data.workspaceMessagePayload.text,
-    });
-
     const response: WorkspaceSendMessageResponse = {
       threads: [],
       workspaceType: WorkspaceType.Mattermost,
@@ -1319,21 +1732,27 @@ export default class MattermostUtil extends WorkspaceBase {
           await MattermostUtil.findChannelByName({
             authToken: data.authToken,
             channelName: channelName,
+            teamId: data.workspaceMessagePayload.teamId,
           });
 
         if (channel) {
           channels.push(channel);
         } else {
+          posts.recordChannelNotFound();
           response.errors!.push({
             channel: {
               id: "",
               name: channelName,
               workspaceType: WorkspaceType.Mattermost,
             },
-            error: `The Mattermost channel ${channelName} was not found. If it is a private channel, add OneUptime's bot to it in Mattermost.`,
+            error: WorkspaceChannelNotFound.getReason({
+              workspaceType: WorkspaceType.Mattermost,
+              channelName: channelName,
+            }),
           });
         }
       } catch (err) {
+        posts.recordChannelNotFound();
         response.errors!.push({
           channel: {
             id: "",
@@ -1354,6 +1773,8 @@ export default class MattermostUtil extends WorkspaceBase {
           }),
         );
       } catch (err) {
+        // Not posted in - unless it is a channel the message is not for.
+        posts.recordChannelNotFound(channelId);
         response.errors!.push({
           channel: {
             id: channelId,
@@ -1380,15 +1801,26 @@ export default class MattermostUtil extends WorkspaceBase {
 
       postedChannelIds.add(channel.id);
 
+      const channelPost: WorkspaceChannelPost = posts.startPost();
+
       try {
         const thread: WorkspaceThread = await MattermostUtil.postInChannel({
           connection: connection,
           channel: channel,
-          post: post,
+          post: MattermostUtil.toPost({
+            blocks: blocks,
+            ...MattermostUtil.getPostSigning({
+              connection: connection,
+              channel: channel,
+            }),
+            text: data.workspaceMessagePayload.text,
+          }),
         });
 
+        channelPost.succeeded();
         response.threads.push(thread);
       } catch (err) {
+        channelPost.failed();
         logger.error(
           `Could not post in Mattermost channel ${channel.id}.`,
           logAttributes,
@@ -1483,6 +1915,7 @@ export default class MattermostUtil extends WorkspaceBase {
             id: data.channel.id,
             name: data.channel.name,
             workspaceType: WorkspaceType.Mattermost,
+            ...(data.channel.teamId ? { teamId: data.channel.teamId } : {}),
           }
         : {
             id: data.channelId,
@@ -1513,7 +1946,10 @@ export default class MattermostUtil extends WorkspaceBase {
       channel: channel,
       post: MattermostUtil.toPost({
         blocks: data.blocks,
-        teamId: connection.teamId,
+        ...MattermostUtil.getPostSigning({
+          connection: connection,
+          channel: channel,
+        }),
         text: data.text,
       }),
     });
@@ -1521,7 +1957,10 @@ export default class MattermostUtil extends WorkspaceBase {
 
   /*
    * Edits a post the bot made, in place: it keeps its place in the
-   * channel, and nobody is notified again.
+   * channel, and nobody is notified again. Its buttons are signed as a new
+   * post's in its channel would be (getPostSigning): for the team the
+   * location names, else as the channel says - read for it, so a direct
+   * message's buttons keep working after an edit.
    */
   @CaptureSpan()
   public static override async updateMessage(data: {
@@ -1540,13 +1979,20 @@ export default class MattermostUtil extends WorkspaceBase {
       "post",
     );
 
+    const signing: MattermostPostSigning =
+      await MattermostUtil.getPostSigningOfLocation({
+        connection: connection,
+        authToken: data.authToken,
+        location: data.location,
+      });
+
     const post: JSONObject = MattermostUtil.toPost({
       blocks: this.getBlocksFromWorkspaceMessagePayload({
         messageBlocks: WorkspaceInlineImages.splitMessageBlocks(
           data.messageBlocks,
         ),
       }),
-      teamId: connection.teamId,
+      ...signing,
       text: data.text,
     });
 
@@ -1562,18 +2008,90 @@ export default class MattermostUtil extends WorkspaceBase {
     });
   }
 
+  /*
+   * What a kept post's buttons are signed for: the team its location names,
+   * else as its channel says (getPostSigning). A channel that cannot be
+   * read is the connection's default team's: the edit itself then says
+   * what became of the post.
+   */
+  private static async getPostSigningOfLocation(data: {
+    connection: MattermostConnectionData;
+    authToken: string;
+    location: WorkspaceMessageLocation;
+  }): Promise<MattermostPostSigning> {
+    if (MattermostConnection.isMattermostId(data.location.teamId)) {
+      return { teamId: data.location.teamId };
+    }
+
+    try {
+      return MattermostUtil.getPostSigning({
+        connection: data.connection,
+        channel: await MattermostUtil.getChannel({
+          authToken: data.authToken,
+          channelId: data.location.channelId,
+        }),
+      });
+    } catch (err) {
+      logger.debug(
+        "Could not read the Mattermost channel of a post being edited; its buttons are signed for the default team.",
+      );
+      logger.debug(err);
+      return { teamId: data.connection.teamId };
+    }
+  }
+
+  /*
+   * Deletes a post the bot made. One Mattermost answers as not found
+   * (isMessageGoneError) was deleted already.
+   */
+  @CaptureSpan()
+  public static override async deleteMessage(data: {
+    authToken: string;
+    projectId: ObjectID;
+    location: WorkspaceMessageLocation;
+    messageId: string;
+  }): Promise<void> {
+    const connection: MattermostConnectionData =
+      MattermostConnection.fromAuthToken(data.authToken);
+
+    const postId: string = MattermostConnection.assertMattermostId(
+      data.messageId,
+      "post",
+    );
+
+    try {
+      await MattermostUtil.callServer<JSONObject>({
+        ...connection,
+        method: HTTPMethod.DELETE,
+        path: `/api/v4/posts/${postId}`,
+        retry: true,
+      });
+    } catch (error) {
+      if (this.isMessageGoneError(error)) {
+        return;
+      }
+
+      throw error;
+    }
+  }
+
   // A post somebody deleted is answered as not found: a new one has to be posted.
   public static override isMessageGoneError(error: unknown): boolean {
     return MattermostUtil.isNotFoundError(error);
   }
 
-  // A direct message from the bot to an account.
+  /*
+   * A direct message from the bot to an account. Its buttons are signed for
+   * its own channel (MattermostActionContext): a press in a direct message
+   * names no team. Says where it landed: the direct message channel and the
+   * post's id, what an edit of it names.
+   */
   @CaptureSpan()
   public static override async sendDirectMessageToUser(data: {
     authToken: string;
     workspaceUserId: string;
     messageBlocks: Array<WorkspaceMessageBlock>;
-  }): Promise<void> {
+  }): Promise<WorkspaceDirectMessageLocation | null> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
 
@@ -1582,7 +2100,7 @@ export default class MattermostUtil extends WorkspaceBase {
       workspaceUserId: data.workspaceUserId,
     });
 
-    await MattermostUtil.postToChannel({
+    const thread: WorkspaceThread = await MattermostUtil.postToChannel({
       connection: connection,
       channelId: channelId,
       post: MattermostUtil.toPost({
@@ -1592,8 +2110,13 @@ export default class MattermostUtil extends WorkspaceBase {
           ),
         }),
         teamId: connection.teamId,
+        directMessageChannelId: channelId,
       }),
     });
+
+    return thread.threadId
+      ? { channelId: channelId, messageId: thread.threadId }
+      : null;
   }
 
   // The direct message channel between the bot and an account, made if it has none.
@@ -1637,6 +2160,17 @@ export default class MattermostUtil extends WorkspaceBase {
     authToken: string;
     triggerId: string;
     modalBlock: WorkspaceModalBlock;
+    /*
+     * The direct message the press that opens it was made in: the form is
+     * held to its channel, as the message's buttons are.
+     */
+    directMessageChannelId?: string | undefined;
+    /*
+     * The team the press that opens it came from: its submission names the
+     * team it is sent from, which the form is signed for. The default team
+     * for none.
+     */
+    teamId?: string | undefined;
   }): Promise<void> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
@@ -1651,7 +2185,10 @@ export default class MattermostUtil extends WorkspaceBase {
 
     const dialog: JSONObject = MattermostUtil.getDialog({
       modalBlock: data.modalBlock,
-      teamId: connection.teamId,
+      teamId: data.teamId
+        ? MattermostConnection.assertMattermostId(data.teamId, "team")
+        : connection.teamId,
+      directMessageChannelId: data.directMessageChannelId,
     });
 
     await MattermostUtil.callServer<JSONObject>({
@@ -1667,32 +2204,55 @@ export default class MattermostUtil extends WorkspaceBase {
   }
 
   /*
+   * The rule an incoming webhook's address is held to: strict, public
+   * addresses only, since nothing says a member of the project typed it.
+   */
+  public static readonly INCOMING_WEBHOOK_TARGET_VALIDATION: WebhookTargetValidationOptions =
+    {
+      targetLabel: "Mattermost webhook URL",
+    };
+
+  /*
    * Posts Markdown to an incoming webhook a Mattermost admin made: the
    * message a status page subscriber or a workflow sends. The webhook's
    * address was typed by a person, so it is held to what OneUptime may
-   * reach (SSRFProtection), strictly unless the caller says it was typed by
-   * a member of the project, and a redirect is never followed.
+   * reach (INCOMING_WEBHOOK_TARGET_VALIDATION), the post dials an address
+   * that check approved and no other, and a redirect is never followed
+   * (SafeWebhookRequest). Recorded for the platform's operator
+   * (WorkspaceDeliveryMetrics): a success when Mattermost took it, a
+   * failure when it did not, or the address was refused.
    */
   @CaptureSpan()
   public static override async sendMessageToChannelViaIncomingWebhook(data: {
     url: URL;
     text: string;
+    // Whose webhook it is: a project's, unless said otherwise.
+    providerConfig?: NotificationProviderConfig | undefined;
+    // False for a post that is no notification (a workflow's step): not counted.
+    isNotification?: boolean | undefined;
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
-    await SSRFProtection.validateWebhookTargetIsSafe(data.url.toString(), {
-      targetLabel: "Mattermost webhook URL",
-    });
-
-    return await API.post<JSONObject>({
-      url: data.url,
-      data: {
-        text: MattermostUtil.getMessageText(data.text),
+    return await WorkspaceDeliveryMetrics.measureIncomingWebhookPost(
+      {
+        workspaceType: WorkspaceType.Mattermost,
+        providerConfig: data.providerConfig,
+        isNotification: data.isNotification,
       },
-      options: {
-        retries: 3,
-        exponentialBackoff: true,
-        doNotFollowRedirects: true,
+      async (): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+        return await SafeWebhookRequest.post<JSONObject>(
+          data.url,
+          {
+            text: MattermostUtil.getMessageText(data.text),
+          },
+          {
+            validation: MattermostUtil.INCOMING_WEBHOOK_TARGET_VALIDATION,
+            retries: 3,
+            exponentialBackoff: true,
+            // Mattermost answers "ok": an endless answer is a failure, unread.
+            maxContentLength: WEBHOOK_MAX_RESPONSE_BYTES,
+          },
+        );
       },
-    });
+    );
   }
 
   // RENDERING
@@ -1708,17 +2268,30 @@ export default class MattermostUtil extends WorkspaceBase {
    * nobody (neutralizeMentions), and held to what a post takes, ending
    * with a note when it was cut (MESSAGE_MAX_LENGTH).
    *
+   * A moment in it is the time in UTC (WorkspaceMessageTime.toPlainText):
+   * Mattermost has no way to show one in each reader's own zone, and showed
+   * "{{TIME(2026-11-13T17:50:00Z)}}" as it was written - an on-call
+   * handoff's "until" among them (issue #7549).
+   *
    * It is cut first and its mentions broken after, in one pass each, so a
    * text of any length is handled in time linear in what is posted.
+   *
+   * A mention OneUptime makes on purpose - the person who comes on call, on
+   * a rule that asks for it (issue #7968) - is kept whole: `keepMentionsOf`
+   * names its usernames. Every other "@" is broken as before, "@channel"
+   * included.
    */
-  public static getMessageText(markdown: string): string {
+  public static getMessageText(
+    markdown: string,
+    keepMentionsOf?: Array<string> | undefined,
+  ): string {
     const cut: string = fitTextToLength(
-      markdown || "",
+      WorkspaceMessageTime.toPlainText(markdown || ""),
       MattermostUtil.MESSAGE_MAX_LENGTH,
     );
 
     return fitTextToLength(
-      MattermostUtil.neutralizeMentions(cut),
+      MattermostUtil.neutralizeMentions(cut, keepMentionsOf),
       MattermostUtil.MESSAGE_MAX_LENGTH,
     );
   }
@@ -1728,9 +2301,13 @@ export default class MattermostUtil extends WorkspaceBase {
    * invisible word joiner: "@" at the start of a word, before a letter or a
    * digit. "alice@example.com" is no mention and keeps its characters, and
    * so does an "@" in a web address ("https://example.com/@alice"), which a
-   * joiner would break. Scanned with a loop: the text can be long.
+   * joiner would break. Scanned with a loop: the text can be long. A
+   * mention of one of `keepMentionsOf`, whole, is kept.
    */
-  public static neutralizeMentions(text: string): string {
+  public static neutralizeMentions(
+    text: string,
+    keepMentionsOf?: Array<string> | undefined,
+  ): string {
     // What a request sent may be anything: only a string's length bounds the loop.
     if (typeof text !== "string") {
       return "";
@@ -1772,7 +2349,16 @@ export default class MattermostUtil extends WorkspaceBase {
       if (
         next !== undefined &&
         MattermostUtil.isLetterOrDigit(next) &&
-        !MattermostUtil.isWordCharacter(previous || "")
+        !MattermostUtil.isWordCharacter(previous || "") &&
+        !(
+          keepMentionsOf &&
+          keepMentionsOf.length > 0 &&
+          WorkspaceMentions.isMattermostMentionAt({
+            text: text,
+            index: index,
+            usernames: keepMentionsOf,
+          })
+        )
       ) {
         result += text.slice(copiedUpTo, index + 1) + WORD_JOINER;
         copiedUpTo = index + 1;
@@ -1816,16 +2402,21 @@ export default class MattermostUtil extends WorkspaceBase {
   /*
    * The post a message's pieces make: their Markdown as its message, and
    * their buttons, links and menu in an attachment under it. Each button
-   * and menu carries a context signed for the connection's team
-   * (MattermostActionContext); Mattermost POSTs it back when it is pressed.
+   * and menu carries a context signed for the team of the channel it is
+   * posted in, or a direct message's channel (MattermostActionContext);
+   * Mattermost POSTs it back when it is pressed.
    */
   public static toPost(data: {
     blocks: Array<JSONObject>;
     teamId: string;
     // What a notification shows when the post has no Markdown of its own.
     text?: string | undefined;
+    // A direct message's channel: its buttons are signed for it.
+    directMessageChannelId?: string | undefined;
   }): JSONObject {
     const texts: Array<string> = [];
+    // The usernames the post mentions on purpose: kept whole (issue #7968).
+    const mentions: Array<string> = [];
     const actions: Array<JSONObject> = [];
     const links: Array<string> = [];
     const integrationUrl: string = MattermostUtil.getIntegrationUrl(
@@ -1838,6 +2429,7 @@ export default class MattermostUtil extends WorkspaceBase {
       if (piece.piece === "markdown") {
         if (piece.text) {
           texts.push(piece.text);
+          mentions.push(...(piece.mentions || []));
         }
 
         continue;
@@ -1865,6 +2457,7 @@ export default class MattermostUtil extends WorkspaceBase {
             url: integrationUrl,
             context: MattermostActionContext.toContext({
               teamId: data.teamId,
+              channelId: data.directMessageChannelId,
               actions: [{ actionId: button.actionId, value: button.value }],
             }),
           },
@@ -1896,6 +2489,7 @@ export default class MattermostUtil extends WorkspaceBase {
             url: integrationUrl,
             context: MattermostActionContext.toContext({
               teamId: data.teamId,
+              channelId: data.directMessageChannelId,
               actions: menu.map((option: MattermostButtonPiece) => {
                 return { actionId: option.actionId, value: option.value };
               }),
@@ -1905,7 +2499,10 @@ export default class MattermostUtil extends WorkspaceBase {
       }
     }
 
-    let message: string = MattermostUtil.getMessageText(texts.join("\n\n"));
+    let message: string = MattermostUtil.getMessageText(
+      texts.join("\n\n"),
+      mentions,
+    );
 
     if (!message.trim() && data.text) {
       message = MattermostUtil.getMessageText(data.text);
@@ -1950,7 +2547,12 @@ export default class MattermostUtil extends WorkspaceBase {
   public static override getMarkdownBlock(data: {
     payloadMarkdownBlock: WorkspacePayloadMarkdown;
   }): JSONObject {
-    return MattermostUtil.markdownPiece(data.payloadMarkdownBlock.text || "");
+    return MattermostUtil.markdownPiece(
+      data.payloadMarkdownBlock.text || "",
+      WorkspaceMentions.getMattermostUsernames(
+        data.payloadMarkdownBlock.mentions,
+      ),
+    );
   }
 
   @CaptureSpan()
@@ -2037,8 +2639,13 @@ export default class MattermostUtil extends WorkspaceBase {
     };
   }
 
-  private static markdownPiece(text: string): JSONObject {
-    return { piece: "markdown", text: text } as unknown as JSONObject;
+  private static markdownPiece(
+    text: string,
+    mentions?: Array<string> | undefined,
+  ): JSONObject {
+    return (mentions && mentions.length > 0
+      ? { piece: "markdown", text: text, mentions: mentions }
+      : { piece: "markdown", text: text }) as unknown as JSONObject;
   }
 
   /*
@@ -2104,11 +2711,16 @@ export default class MattermostUtil extends WorkspaceBase {
   public static getDialog(data: {
     modalBlock: WorkspaceModalBlock;
     teamId: string;
+    // Opened from a direct message: held to its channel.
+    directMessageChannelId?: string | undefined;
   }): JSONObject {
     return {
       ...MattermostUtil.getDialogWithoutState(data.modalBlock),
       state: MattermostActionContext.toDialogState({
         teamId: data.teamId,
+        ...(data.directMessageChannelId
+          ? { channelId: data.directMessageChannelId }
+          : {}),
         actionId: data.modalBlock.actionId,
         value: data.modalBlock.actionValue || "",
       }),
@@ -2338,8 +2950,9 @@ export default class MattermostUtil extends WorkspaceBase {
     return MattermostUtil.elementPiece({
       ...MattermostUtil.getElementBase(block),
       type: "bool",
+      // Written beside the box: its own words, or the field's name.
       placeholder: MattermostUtil.cutPlainText(
-        block.label,
+        block.optionLabel || block.label,
         MattermostUtil.DIALOG_TEXT_MAX_LENGTH,
       ),
       default: block.initialValue ? "true" : "false",

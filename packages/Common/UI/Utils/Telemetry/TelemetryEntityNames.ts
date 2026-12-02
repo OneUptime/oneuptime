@@ -1,30 +1,4 @@
-import Alert from "../../../Models/DatabaseModels/Alert";
-import CephCluster from "../../../Models/DatabaseModels/CephCluster";
-import StorageArray from "../../../Models/DatabaseModels/StorageArray";
-import CloudResource from "../../../Models/DatabaseModels/CloudResource";
-import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
-import DataStore from "../../../Models/DatabaseModels/DataStore";
-import DataPipeline from "../../../Models/DatabaseModels/DataPipeline";
-import DataProduct from "../../../Models/DatabaseModels/DataProduct";
-import DataReconciliation from "../../../Models/DatabaseModels/DataReconciliation";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import DockerHost from "../../../Models/DatabaseModels/DockerHost";
-import DockerSwarmCluster from "../../../Models/DatabaseModels/DockerSwarmCluster";
-import Host from "../../../Models/DatabaseModels/Host";
-import Incident from "../../../Models/DatabaseModels/Incident";
-import IoTFleet from "../../../Models/DatabaseModels/IoTFleet";
-import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
-import Monitor from "../../../Models/DatabaseModels/Monitor";
-import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
-import PodmanHost from "../../../Models/DatabaseModels/PodmanHost";
-import ProxmoxCluster from "../../../Models/DatabaseModels/ProxmoxCluster";
-import OpenStackCloud from "../../../Models/DatabaseModels/OpenStackCloud";
-import RumApplication from "../../../Models/DatabaseModels/RumApplication";
-import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
-import ServerlessFunction from "../../../Models/DatabaseModels/ServerlessFunction";
-import Service from "../../../Models/DatabaseModels/Service";
-import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
-import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import Query from "../../../Types/BaseDatabase/Query";
@@ -32,8 +6,17 @@ import Select from "../../../Types/BaseDatabase/Select";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
+import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
+import ArchiveSwitchSelect from "../ArchiveSwitchSelect";
 import ModelAPI from "../ModelAPI/ModelAPI";
 import { UNKNOWN_SERVICE_NAME } from "../TelemetryService";
+import {
+  ResolvedTelemetryEntity,
+  TELEMETRY_ENTITY_RESOLUTION_ORDER,
+  TELEMETRY_ENTITY_TYPES,
+  TelemetryEntityNameMap,
+  TelemetryEntityTypeConfig,
+} from "./TelemetryEntityDisplay";
 
 /*
  * Resolve telemetry entity ids to human-readable names.
@@ -46,269 +29,36 @@ import { UNKNOWN_SERVICE_NAME } from "../TelemetryService";
  *
  * Every viewer used to resolve that id against the Service table only, so
  * a scope chip on a RUM application page read "Service: 84858d6c-…". This
- * module is the one place that knows every table an id can live in, what
- * the entity is called, and how to label its type — so chips, table
- * columns and legends can show "RUM Application: checkout-web" instead.
+ * module and TelemetryEntityDisplay are the one place that knows every
+ * table an id can live in, what the entity is called, and how to label its
+ * type — so chips, table columns and legends can show "RUM Application:
+ * checkout-web" instead. This module reads the names
+ * (TelemetryEntityNameResolver); TelemetryEntityDisplay says what they are
+ * called and how a chip is drawn, and reads nothing.
  *
  * Filtering still uses the stable id. This is display only.
  */
 
-export interface ResolvedTelemetryEntity {
-  id: string;
-  name: string;
-  entityType: ServiceType;
-  // Human label for the entity's type, e.g. "RUM Application".
-  typeLabel: string;
-}
-
-export type TelemetryEntityNameMap = Record<string, ResolvedTelemetryEntity>;
-
-interface TelemetryEntityTypeConfig {
-  label: string;
-  // Table the id lives in. Unknown has no table: its id is the projectId.
-  modelType?: { new (): BaseModel } | undefined;
-  // Columns tried in order for the display name.
-  nameFields: Array<string>;
-}
-
-export const TELEMETRY_ENTITY_TYPES: Record<
-  ServiceType,
-  TelemetryEntityTypeConfig
-> = {
-  [ServiceType.OpenTelemetry]: {
-    label: "Service",
-    modelType: Service,
-    nameFields: ["name"],
-  },
-  [ServiceType.RealUserMonitor]: {
-    label: "RUM Application",
-    modelType: RumApplication,
-    nameFields: ["name", "appIdentifier"],
-  },
-  [ServiceType.Host]: {
-    label: "Host",
-    modelType: Host,
-    nameFields: ["name", "hostIdentifier"],
-  },
-  [ServiceType.DockerHost]: {
-    label: "Docker Host",
-    modelType: DockerHost,
-    nameFields: ["name", "hostIdentifier"],
-  },
-  [ServiceType.PodmanHost]: {
-    label: "Podman Host",
-    modelType: PodmanHost,
-    nameFields: ["name", "hostIdentifier"],
-  },
-  [ServiceType.KubernetesCluster]: {
-    label: "Kubernetes Cluster",
-    modelType: KubernetesCluster,
-    nameFields: ["name", "clusterIdentifier"],
-  },
-  [ServiceType.ProxmoxCluster]: {
-    label: "Proxmox Cluster",
-    modelType: ProxmoxCluster,
-    nameFields: ["name"],
-  },
-  [ServiceType.OpenStackCloud]: {
-    label: "OpenStack Cloud",
-    modelType: OpenStackCloud,
-    nameFields: ["name"],
-  },
-  [ServiceType.CephCluster]: {
-    label: "Ceph Cluster",
-    modelType: CephCluster,
-    nameFields: ["name"],
-  },
-  [ServiceType.StorageArray]: {
-    label: "Storage Array",
-    modelType: StorageArray,
-    nameFields: ["name"],
-  },
-  [ServiceType.DockerSwarmCluster]: {
-    label: "Docker Swarm Cluster",
-    modelType: DockerSwarmCluster,
-    nameFields: ["name"],
-  },
-  [ServiceType.VMwareVCenter]: {
-    label: "vCenter",
-    modelType: VMwareVCenter,
-    nameFields: ["name"],
-  },
-  /*
-   * ServiceType.IoTDevice rows carry the IoT *fleet* id, not a device id
-   * (OtelIngestBaseService stamps data.iotFleetId), so resolve the fleet.
-   */
-  [ServiceType.IoTDevice]: {
-    label: "IoT Fleet",
-    modelType: IoTFleet,
-    nameFields: ["name"],
-  },
-  [ServiceType.ServerlessFunction]: {
-    label: "Serverless Function",
-    modelType: ServerlessFunction,
-    nameFields: ["name", "functionIdentifier"],
-  },
-  [ServiceType.CloudResource]: {
-    label: "Cloud Resource",
-    modelType: CloudResource,
-    nameFields: ["name", "resourceIdentifier"],
-  },
-  [ServiceType.DatabaseServer]: {
-    label: "Database",
-    modelType: DatabaseServer,
-    nameFields: ["name"],
-  },
-  // Data Observability's table health rows: the data store whose tables they describe.
-  [ServiceType.DataStore]: {
-    label: "Data Store",
-    modelType: DataStore,
-    nameFields: ["name"],
-  },
-  // Data Observability's pipeline run rows: the pipeline whose runs they describe.
-  [ServiceType.DataPipeline]: {
-    label: "Data Pipeline",
-    modelType: DataPipeline,
-    nameFields: ["jobName"],
-  },
-  // Data Observability's data product rows: the product whose freshness they describe.
-  [ServiceType.DataProduct]: {
-    label: "Data Product",
-    modelType: DataProduct,
-    nameFields: ["name"],
-  },
-  // Data Observability's reconciliation rows: the reconciliation whose comparisons they describe.
-  [ServiceType.DataReconciliation]: {
-    label: "Data Reconciliation",
-    modelType: DataReconciliation,
-    nameFields: ["name"],
-  },
-  [ServiceType.NetworkDevice]: {
-    label: "Network Device",
-    modelType: NetworkDevice,
-    nameFields: ["name", "hostname"],
-  },
-  [ServiceType.Monitor]: {
-    label: "Monitor",
-    modelType: Monitor,
-    nameFields: ["name"],
-  },
-  [ServiceType.Incident]: {
-    label: "Incident",
-    modelType: Incident,
-    nameFields: ["title"],
-  },
-  [ServiceType.Alert]: {
-    label: "Alert",
-    modelType: Alert,
-    nameFields: ["title"],
-  },
-  [ServiceType.ScheduledMaintenance]: {
-    label: "Scheduled Maintenance",
-    modelType: ScheduledMaintenance,
-    nameFields: ["title"],
-  },
-  // The oneuptime.slo.* series carry the SLO id (SloMetricUtil).
-  [ServiceType.ServiceLevelObjective]: {
-    label: "SLO",
-    modelType: ServiceLevelObjective,
-    nameFields: ["name"],
-  },
-  // Unattributed telemetry: the id is the projectId and there is no row.
-  [ServiceType.Unknown]: {
-    label: "Service",
-    modelType: undefined,
-    nameFields: [],
-  },
-};
-
 /*
- * Order ids of unknown type are tried in. Service first — it is by far the
- * most common primary entity, so most lookups finish in one request — then
- * every other table in parallel for whatever is still unresolved.
+ * The display half lives in TelemetryEntityDisplay (#11576), which loads
+ * without the resolver, ModelAPI and PermissionGate: a chip helper takes
+ * it from there. Every name it had here is still read from here too.
  */
-export const TELEMETRY_ENTITY_RESOLUTION_ORDER: Array<ServiceType> = [
-  ServiceType.OpenTelemetry,
-  ServiceType.RealUserMonitor,
-  ServiceType.Host,
-  ServiceType.DockerHost,
-  ServiceType.PodmanHost,
-  ServiceType.KubernetesCluster,
-  ServiceType.ServerlessFunction,
-  ServiceType.CloudResource,
-  ServiceType.DatabaseServer,
-  ServiceType.DataStore,
-  ServiceType.DataPipeline,
-  ServiceType.DataProduct,
-  ServiceType.DataReconciliation,
-  ServiceType.IoTDevice,
-  ServiceType.ProxmoxCluster,
-  ServiceType.OpenStackCloud,
-  ServiceType.CephCluster,
-  ServiceType.StorageArray,
-  ServiceType.DockerSwarmCluster,
-  ServiceType.VMwareVCenter,
-  ServiceType.NetworkDevice,
-  ServiceType.Monitor,
-  ServiceType.Incident,
-  ServiceType.Alert,
-  ServiceType.ScheduledMaintenance,
-  ServiceType.ServiceLevelObjective,
-];
-
-// Chip key used for a primaryEntityId chip whose entity is not resolved yet.
-export const DEFAULT_TELEMETRY_ENTITY_LABEL: string = "Service";
-
-const isServiceType: (value: string) => value is ServiceType = (
-  value: string,
-): value is ServiceType => {
-  return Object.prototype.hasOwnProperty.call(TELEMETRY_ENTITY_TYPES, value);
-};
-
-export const getTelemetryEntityTypeLabel: (
-  entityType: ServiceType | string | null | undefined,
-) => string = (entityType: ServiceType | string | null | undefined): string => {
-  if (!entityType) {
-    return DEFAULT_TELEMETRY_ENTITY_LABEL;
-  }
-  const key: string = entityType.toString();
-  if (!isServiceType(key)) {
-    return DEFAULT_TELEMETRY_ENTITY_LABEL;
-  }
-  return TELEMETRY_ENTITY_TYPES[key].label;
-};
-
-/*
- * Display for a chip / label that names a telemetry entity by id. `key` is
- * the entity's type label once resolved ("RUM Application"), else the
- * caller's fallback (the facet title, normally "Service"). `value` is the
- * entity name once resolved, else the fallback display value, else the id.
- */
-export const getTelemetryEntityDisplay: (data: {
-  id: string;
-  nameMap: TelemetryEntityNameMap | undefined;
-  fallbackKey?: string | undefined;
-  fallbackValue?: string | undefined;
-}) => { key: string; value: string } = (data: {
-  id: string;
-  nameMap: TelemetryEntityNameMap | undefined;
-  fallbackKey?: string | undefined;
-  fallbackValue?: string | undefined;
-}): { key: string; value: string } => {
-  const resolved: ResolvedTelemetryEntity | undefined = data.nameMap?.[data.id];
-  const fallbackKey: string =
-    data.fallbackKey || DEFAULT_TELEMETRY_ENTITY_LABEL;
-  if (!resolved) {
-    return {
-      key: fallbackKey,
-      value: data.fallbackValue || data.id,
-    };
-  }
-  return {
-    key: resolved.typeLabel || fallbackKey,
-    value: resolved.name,
-  };
-};
+export {
+  DEFAULT_TELEMETRY_ENTITY_LABEL,
+  TELEMETRY_ENTITY_RESOLUTION_ORDER,
+  TELEMETRY_ENTITY_TYPES,
+  getTelemetryEntityChipMarks,
+  getTelemetryEntityDisplay,
+  getTelemetryEntityTypeLabel,
+  withTelemetryEntityChipMarks,
+} from "./TelemetryEntityDisplay";
+export type {
+  ResolvedTelemetryEntity,
+  TelemetryEntityChipMarks,
+  TelemetryEntityNameMap,
+  TelemetryEntityTypeConfig,
+} from "./TelemetryEntityDisplay";
 
 const readNameFromModel: (
   model: BaseModel,
@@ -329,12 +79,51 @@ const readNameFromModel: (
   return undefined;
 };
 
+/*
+ * A table's records are read with their archive switch when they can be
+ * archived and the reader may read it (ArchiveSwitchSelect): the server
+ * refuses a whole read that selects a column its reader may not read, and
+ * then not one of the table's records would be named (#10921, #11561).
+ */
+
 const CACHE_TTL_IN_MS: number = 60 * 1000;
 export const MISS_CACHE_TTL_IN_MS: number = 20 * 1000;
 
 interface CacheEntry {
   entity: ResolvedTelemetryEntity;
   expiresAt: number;
+}
+
+/*
+ * An id looked up and not found: until when the miss is kept, and whether
+ * every table it was looked up in answered (settled) - one whose table
+ * failed (a role that may not read hosts) may still be in that table, so
+ * it is never said to be gone.
+ */
+interface MissEntry {
+  expiresAt: number;
+  isSettled: boolean;
+}
+
+// What a lookup found: the names, and the ids that name nothing it may read.
+export interface TelemetryEntityLookupResult {
+  names: TelemetryEntityNameMap;
+  /*
+   * The ids every table they were looked up in answered without - deleted,
+   * or out of the reader's reach (#11213). An id a failed read left
+   * unanswered is in neither list.
+   */
+  notFound: Array<string>;
+}
+
+/*
+ * One table's answer: the entities it named, the ids of every row it held
+ * (one with no name is there all the same), and whether it failed.
+ */
+interface TableAnswer {
+  entities: Array<ResolvedTelemetryEntity>;
+  presentIds: Array<string>;
+  isFailed: boolean;
 }
 
 export default class TelemetryEntityNameResolver {
@@ -352,8 +141,11 @@ export default class TelemetryEntityNameResolver {
    * across every table again each time a live view's id set changes. The
    * TTL is short so a resource created a moment ago still shows up soon.
    */
-  private static missCache: Record<string, number> = {};
-  private static inFlight: Record<string, Promise<TelemetryEntityNameMap>> = {};
+  private static missCache: Record<string, MissEntry> = {};
+  private static inFlight: Record<
+    string,
+    Promise<TelemetryEntityLookupResult>
+  > = {};
 
   public static clearCache(): void {
     TelemetryEntityNameResolver.cache = {};
@@ -380,9 +172,22 @@ export default class TelemetryEntityNameResolver {
     typeHints?: Record<string, ServiceType | undefined> | undefined;
     entityTypes?: Array<ServiceType> | undefined;
   }): Promise<TelemetryEntityNameMap> {
+    return (await TelemetryEntityNameResolver.lookup(data)).names;
+  }
+
+  /*
+   * resolve(), and the ids it settled as naming nothing (#11213): every
+   * table each was looked up in answered, and none named it.
+   */
+  public static async lookup(data: {
+    ids: Array<ObjectID | string | null | undefined>;
+    projectId: ObjectID | string | null | undefined;
+    typeHints?: Record<string, ServiceType | undefined> | undefined;
+    entityTypes?: Array<ServiceType> | undefined;
+  }): Promise<TelemetryEntityLookupResult> {
     const projectId: string = data.projectId ? data.projectId.toString() : "";
     if (!projectId) {
-      return {};
+      return { names: {}, notFound: [] };
     }
 
     const uniqueIds: Array<string> = Array.from(
@@ -405,7 +210,7 @@ export default class TelemetryEntityNameResolver {
     ).sort();
 
     if (uniqueIds.length === 0) {
-      return {};
+      return { names: {}, notFound: [] };
     }
 
     const allowedTypes: Array<ServiceType> = (
@@ -438,13 +243,13 @@ export default class TelemetryEntityNameResolver {
       hints,
     });
 
-    const pending: Promise<TelemetryEntityNameMap> | undefined =
+    const pending: Promise<TelemetryEntityLookupResult> | undefined =
       TelemetryEntityNameResolver.inFlight[requestKey];
     if (pending) {
       return pending;
     }
 
-    const promise: Promise<TelemetryEntityNameMap> =
+    const promise: Promise<TelemetryEntityLookupResult> =
       TelemetryEntityNameResolver.resolveUncached({
         projectId,
         ids: uniqueIds,
@@ -471,7 +276,7 @@ export default class TelemetryEntityNameResolver {
     allowedTypes: Array<ServiceType>;
     allowUnknown: boolean;
     hints: Record<string, ServiceType>;
-  }): Promise<TelemetryEntityNameMap> {
+  }): Promise<TelemetryEntityLookupResult> {
     const result: TelemetryEntityNameMap = {};
     const now: number = Date.now();
     let unresolved: Array<string> = [];
@@ -480,6 +285,10 @@ export default class TelemetryEntityNameResolver {
     const missKeyFor: (id: string) => string = (id: string): string => {
       return `${data.projectId}:${id}:${data.allowedTypes.join("|")}`;
     };
+    // Ids a recent lookup settled as naming nothing: gone, still.
+    const knownMissing: Array<string> = [];
+    // Ids a table that failed to answer was asked about.
+    const unanswered: Set<string> = new Set<string>();
 
     for (const id of data.ids) {
       if (data.allowUnknown && id === data.projectId) {
@@ -508,21 +317,71 @@ export default class TelemetryEntityNameResolver {
         }
       }
 
-      const missExpiresAt: number | undefined =
+      const miss: MissEntry | undefined =
         TelemetryEntityNameResolver.missCache[missKeyFor(id)];
-      if (missExpiresAt !== undefined && missExpiresAt > now) {
+      if (miss !== undefined && miss.expiresAt > now) {
+        if (miss.isSettled) {
+          knownMissing.push(id);
+        }
         continue;
       }
 
       unresolved.push(id);
     }
 
-    const rememberMisses: () => void = (): void => {
-      const expiresAt: number = Date.now() + MISS_CACHE_TTL_IN_MS;
-      for (const id of unresolved) {
-        TelemetryEntityNameResolver.missCache[missKeyFor(id)] = expiresAt;
+    // Ids a table answered with a row that has no name: there, unnamed.
+    const present: Set<string> = new Set<string>();
+
+    const queryType: (
+      entityType: ServiceType,
+      ids: Array<string>,
+    ) => Promise<Array<ResolvedTelemetryEntity>> = async (
+      entityType: ServiceType,
+      ids: Array<string>,
+    ): Promise<Array<ResolvedTelemetryEntity>> => {
+      const answer: TableAnswer = await TelemetryEntityNameResolver.queryType({
+        entityType,
+        ids,
+        projectId: data.projectId,
+      });
+
+      if (answer.isFailed) {
+        for (const id of ids) {
+          unanswered.add(id);
+        }
       }
+
+      for (const id of answer.presentIds) {
+        present.add(id);
+      }
+
+      return answer.entities;
     };
+
+    // What the lookup settled: every id asked that no table named or failed on.
+    const settle: () => TelemetryEntityLookupResult =
+      (): TelemetryEntityLookupResult => {
+        const expiresAt: number = Date.now() + MISS_CACHE_TTL_IN_MS;
+        const notFound: Array<string> = [...knownMissing];
+        // A lookup that asked no table settles nothing.
+        const asksATable: boolean = data.allowedTypes.length > 0;
+
+        for (const id of unresolved) {
+          const isSettled: boolean =
+            asksATable && !unanswered.has(id) && !present.has(id);
+
+          TelemetryEntityNameResolver.missCache[missKeyFor(id)] = {
+            expiresAt,
+            isSettled,
+          };
+
+          if (isSettled) {
+            notFound.push(id);
+          }
+        }
+
+        return { names: result, notFound: notFound.sort() };
+      };
 
     const absorb: (entities: Array<ResolvedTelemetryEntity>) => void = (
       entities: Array<ResolvedTelemetryEntity>,
@@ -553,11 +412,7 @@ export default class TelemetryEntityNameResolver {
       const hinted: Array<Array<ResolvedTelemetryEntity>> = await Promise.all(
         Array.from(hintedByType.entries()).map(
           ([entityType, ids]: [ServiceType, Array<string>]) => {
-            return TelemetryEntityNameResolver.queryType({
-              entityType,
-              ids,
-              projectId: data.projectId,
-            });
+            return queryType(entityType, ids);
           },
         ),
       );
@@ -565,12 +420,11 @@ export default class TelemetryEntityNameResolver {
     }
 
     if (unresolved.length === 0) {
-      return result;
+      return settle();
     }
 
     if (data.allowedTypes.length === 0) {
-      rememberMisses();
-      return result;
+      return settle();
     }
 
     /*
@@ -588,54 +442,51 @@ export default class TelemetryEntityNameResolver {
     // 2. Service first — the common case resolves in a single request.
     const [firstType, ...otherTypes] = data.allowedTypes;
     if (firstType) {
-      absorb(
-        await TelemetryEntityNameResolver.queryType({
-          entityType: firstType,
-          ids: idsNotHintedTo(firstType),
-          projectId: data.projectId,
-        }),
-      );
+      absorb(await queryType(firstType, idsNotHintedTo(firstType)));
     }
 
     if (unresolved.length === 0) {
-      return result;
+      return settle();
     }
 
     if (otherTypes.length === 0) {
-      rememberMisses();
-      return result;
+      return settle();
     }
 
     // 3. Everything else in parallel for what is still unresolved.
     const rest: Array<Array<ResolvedTelemetryEntity>> = await Promise.all(
       otherTypes.map((entityType: ServiceType) => {
-        return TelemetryEntityNameResolver.queryType({
-          entityType,
-          ids: idsNotHintedTo(entityType),
-          projectId: data.projectId,
-        });
+        return queryType(entityType, idsNotHintedTo(entityType));
       }),
     );
     absorb(rest.flat());
-    rememberMisses();
 
-    return result;
+    return settle();
   }
 
   private static async queryType(data: {
     entityType: ServiceType;
     ids: Array<string>;
     projectId: string;
-  }): Promise<Array<ResolvedTelemetryEntity>> {
+  }): Promise<TableAnswer> {
     const config: TelemetryEntityTypeConfig =
       TELEMETRY_ENTITY_TYPES[data.entityType];
     if (!config.modelType || data.ids.length === 0) {
-      return [];
+      return { entities: [], presentIds: [], isFailed: false };
     }
 
     const select: Record<string, true> = { _id: true };
     for (const field of config.nameFields) {
       select[field] = true;
+    }
+
+    // An archived record's chip says so (#11213), to a reader who may know.
+    const readsArchived: boolean = ArchiveSwitchSelect.isReadable(
+      config.modelType,
+    );
+
+    if (readsArchived) {
+      select[ARCHIVED_COLUMN] = true;
     }
 
     try {
@@ -653,11 +504,13 @@ export default class TelemetryEntityNameResolver {
 
       const requested: Set<string> = new Set(data.ids);
       const entities: Array<ResolvedTelemetryEntity> = [];
+      const presentIds: Array<string> = [];
       for (const model of list.data || []) {
         const id: string | undefined = model.id?.toString();
         if (!id || !requested.has(id)) {
           continue;
         }
+        presentIds.push(id);
         const name: string | undefined = readNameFromModel(
           model,
           config.nameFields,
@@ -670,12 +523,17 @@ export default class TelemetryEntityNameResolver {
           name,
           entityType: data.entityType,
           typeLabel: config.label,
+          ...(readsArchived &&
+          (model as unknown as Record<string, unknown>)[ARCHIVED_COLUMN] ===
+            true
+            ? { isArchived: true }
+            : {}),
         });
       }
-      return entities;
+      return { entities, presentIds, isFailed: false };
     } catch {
       // Non-critical: e.g. no read permission on this table.
-      return [];
+      return { entities: [], presentIds: [], isFailed: true };
     }
   }
 }

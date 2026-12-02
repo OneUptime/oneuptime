@@ -1,4 +1,4 @@
-import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -12,6 +12,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 interface ComponentProps {
   onApply: () => Promise<void>;
@@ -91,22 +92,14 @@ const EmailNoiseCard: FunctionComponent<ComponentProps> = (
             )}
           </Link>
         </p>
-        <button
-          type="button"
+        <Button
+          title={isBusy ? "Saving email preferences…" : "Reduce routine emails"}
+          buttonStyle={ButtonStyleType.PRIMARY}
           onClick={apply}
-          disabled={isBusy || props.disabled}
-          className={`mt-4 rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 ${getHandDrawnButtonStateClassName(
-            {
-              isLocked: props.disabled,
-              isBusy: isBusy,
-              hoverClassName: "hover:bg-indigo-700",
-            },
-          )}`}
-        >
-          {translateString(
-            isBusy ? "Saving email preferences…" : "Reduce routine emails",
-          )}
-        </button>
+          disabled={props.disabled}
+          isLoading={isBusy}
+          className="mt-4"
+        />
         {isApplied ? (
           <p role="status" className="mt-3 text-sm text-emerald-700">
             {translateString("Routine emails turned off.")}{" "}
@@ -122,7 +115,7 @@ const EmailNoiseCard: FunctionComponent<ComponentProps> = (
         ) : null}
         {error ? (
           <p role="alert" className="mt-3 text-sm text-red-700">
-            {error}
+            <ErrorInSentence message={error} showWhereToLook={true} />
           </p>
         ) : null}
       </React.Fragment>

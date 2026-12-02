@@ -3,6 +3,7 @@ import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemb
 import AlertEpisodeOnCallRuleEngineService from "../../../Server/Services/AlertEpisodeOnCallRuleEngineService";
 import AlertEpisodeOwnerRuleEngineService from "../../../Server/Services/AlertEpisodeOwnerRuleEngineService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentEpisodeLabelRuleEngineService from "../../../Server/Services/IncidentEpisodeLabelRuleEngineService";
 import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpisodeMemberService";
 import IncidentEpisodeOnCallRuleEngineService from "../../../Server/Services/IncidentEpisodeOnCallRuleEngineService";
@@ -450,11 +451,11 @@ describePostgres(
        * The feed entries are written for real; what would be posted to Slack
        * and Microsoft Teams is kept to be read.
        */
+      jest
+        .spyOn(DatabaseService.prototype, "onTriggerWorkflow")
+        .mockResolvedValue(undefined as never);
       for (const kind of KINDS) {
         for (const service of [kind.memberService, kind.episodeService]) {
-          jest
-            .spyOn(service, "onTriggerWorkflow")
-            .mockResolvedValue(undefined as never);
           jest
             .spyOn(service, "onTriggerRealtime")
             .mockResolvedValue(undefined as never);
@@ -689,12 +690,18 @@ describePostgres(
       return rows[0]!;
     }
 
+    /*
+     * An episode's feed in the order the Dashboard reads it: by when each
+     * entry is filed (postedAt). Its Created entry is written once its
+     * members are in, but filed when the create began (#11208), so it is
+     * the feed's first line.
+     */
     async function episodeFeed(
       kind: Kind,
       episodeId: ObjectID,
     ): Promise<Array<string>> {
       const rows: Array<{ markdown: string }> = await database.query(
-        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "${kind.name}EpisodeFeed" WHERE "${kind.episodeIdColumn}" = $1 ORDER BY "createdAt", "postedAt"`,
+        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "${kind.name}EpisodeFeed" WHERE "${kind.episodeIdColumn}" = $1 ORDER BY "postedAt", "createdAt"`,
         [episodeId.toString()],
       );
       return rows.map((row: { markdown: string }): string => {

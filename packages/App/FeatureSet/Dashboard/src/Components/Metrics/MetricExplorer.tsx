@@ -39,6 +39,14 @@ import useAutoRefresh from "../TelemetryResource/useAutoRefresh";
 import { AutoRefreshInterval } from "Common/Types/Dashboard/DashboardViewConfig";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import MetricSavedView from "Common/Models/DatabaseModels/MetricSavedView";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import ChartTimeReferenceLineProps from "Common/UI/Components/Charts/Types/TimeReferenceLineProps";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
+import {
+  TraceMarkerContext,
+  buildTraceTimeReferenceLine,
+  parseTraceMarkerFromQuery,
+} from "./Utils/TraceMetricMarker";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import TelemetrySavedViewType from "Common/Types/Telemetry/TelemetrySavedViewType";
 import Query from "Common/Types/BaseDatabase/Query";
@@ -706,6 +714,110 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
     return PermissionGate.check(new Dashboard(), ModelAction.Update);
   }, []);
 
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  /*
+   * When opened from a Trace Detail metric link, keep a vertical hairline
+   * marker at the trace's timestamp so the spike stands out immediately.
+   */
+  const traceMarker: TraceMarkerContext | null = useMemo(() => {
+    return parseTraceMarkerFromQuery((name: string): string | null => {
+      return Navigation.getQueryStringByName(name);
+    });
+  }, []);
+
+  const allTimeReferenceLines: Array<ChartTimeReferenceLineProps> =
+    useMemo(() => {
+      const lines: Array<ChartTimeReferenceLineProps> = [
+        ...eventReferenceLines,
+      ];
+      if (traceMarker) {
+        lines.push(
+          buildTraceTimeReferenceLine({
+            marker: traceMarker,
+            translator,
+            onOpenTrace: (route: Route) => {
+              Navigation.navigate(route);
+            },
+          }),
+        );
+      }
+      return lines;
+    }, [eventReferenceLines, traceMarker, translator]);
+
+  const navigateToDeclareIncident: () => Promise<void> =
+    async (): Promise<void> => {
+      const metricNames: Array<string> = metricViewData.queryConfigs
+        .map((q: MetricQueryConfigData): string => {
+          return (
+            q.metricQueryData?.filterData?.metricName?.toString().trim() || ""
+          );
+        })
+        .filter((name: string): boolean => {
+          return Boolean(name);
+        });
+
+      const extraction: MetricScopeFilterExtraction =
+        extractScopeFiltersFromQueryConfigs(metricViewData.queryConfigs);
+
+      let singleServiceId: string | undefined = undefined;
+      const singleServiceName: string | undefined =
+        extraction.serviceNames.length === 1
+          ? extraction.serviceNames[0]
+          : undefined;
+
+      if (singleServiceName) {
+        try {
+          const resolved: Dictionary<string> = await resolveServiceIdsByNames([
+            singleServiceName,
+          ]);
+          singleServiceId = resolved[singleServiceName];
+        } catch {
+          // Best-effort service lookup.
+        }
+      }
+
+      const summaryLines: Array<string> = [];
+      if (metricNames.length > 0) {
+        summaryLines.push(
+          `**Metrics:** ${metricNames
+            .map((n: string) => {
+              return `\`${n}\``;
+            })
+            .join(", ")}`,
+        );
+      }
+
+      const targetUrl: URL = buildTelemetryIncidentUrl({
+        context: {
+          signal: "metrics",
+          title:
+            metricNames.length > 0
+              ? singleServiceName
+                ? translator.translateTemplate(
+                    "Metric anomaly: {{metric}} ({{service}})",
+                    {
+                      metric: metricNames[0]!,
+                      service: singleServiceName,
+                    },
+                  )
+                : translator.translateTemplate("Metric anomaly: {{metric}}", {
+                    metric: metricNames[0]!,
+                  })
+              : translator.translateTemplate("Metric anomaly"),
+          serviceId: singleServiceId,
+          serviceName: singleServiceName,
+          summaryLines,
+          explorerUrl: ExplorerLink.buildExplorerUrl(metricViewData).toString(),
+        },
+        currentUrl: Navigation.getCurrentURL(),
+      });
+
+      Navigation.navigate(targetUrl);
+    };
+
   return (
     /*
      * Issue #4105: every chart in the explorer zooms the explorer. A drag
@@ -752,9 +864,10 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                   "Related telemetry signals",
                 )}
               >
-                <Tooltip text="Open the logs explorer scoped to this time window and filters">
+                <Tooltip text="View Logs for this service and time window">
                   <button
                     type="button"
+                    data-testid="metric-pivot-logs"
                     aria-label={translator.translateText(
                       "View logs for this time window and filters",
                     )}
@@ -767,9 +880,10 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                     <span>{translator.translateText("Logs")}</span>
                   </button>
                 </Tooltip>
-                <Tooltip text="Open the traces explorer scoped to this time window and filters">
+                <Tooltip text="View Traces in this window with active filters">
                   <button
                     type="button"
+                    data-testid="metric-pivot-traces"
                     aria-label={translator.translateText(
                       "View traces for this time window and filters",
                     )}
@@ -947,11 +1061,25 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                         ? undefined
                         : addToDashboardGate.disabledReason
                     }
+                    isTooltipTranslated={true}
                     onClick={() => {
                       if (!addToDashboardGate.isAllowed) {
                         return;
                       }
                       setShowAddToDashboardModal(true);
+                    }}
+                  />
+                ) : (
+                  <></>
+                )}
+                {canDeclareIncident ? (
+                  <MoreMenuItem
+                    key="declare-incident"
+                    icon={IconProp.Alert}
+                    text="Declare incident"
+                    dataTestId="metric-explorer-declare-incident"
+                    onClick={() => {
+                      void navigateToDeclareIncident();
                     }}
                   />
                 ) : (
@@ -992,7 +1120,7 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
           refreshNonce={refreshNonce}
           compareWithPreviousPeriod={showCompare}
           timeReferenceLines={
-            eventReferenceLines.length > 0 ? eventReferenceLines : undefined
+            allTimeReferenceLines.length > 0 ? allTimeReferenceLines : undefined
           }
           onIsFetchingResultsChange={(isFetching: boolean) => {
             setIsFetchingResults(isFetching);

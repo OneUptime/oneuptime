@@ -1,7 +1,9 @@
 import FormMessage from "../../FeatureSet/Accounts/src/Utils/FormMessage";
+import FormFollowUpMessage from "../../FeatureSet/Accounts/src/Utils/FormFollowUpMessage";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { RouteAttributes, pageRoutesIn, routesAt } from "../Helpers/PageRoutes";
 
 /*
  * ---------------------------------------------------------------------------
@@ -116,20 +118,25 @@ const fieldBuilderSource: string = readCode(
 );
 
 describe("the routes", () => {
-  const ROUTE: string = 'path="/accounts/form/:shareKey"';
-  const OLD_ROUTE: string = 'path="/accounts/incident-form/:shareKey"';
+  // The Accounts app mounts react-router's <Route> by its own name.
+  const routes: Array<RouteAttributes> = pageRoutesIn(
+    nodePath.join(ACCOUNTS_SRC, "App.tsx"),
+    "Route",
+  );
+  const ROUTE: string = '"/accounts/form/:shareKey"';
+  const OLD_ROUTE: string = '"/accounts/incident-form/:shareKey"';
 
   test("the form's page is registered once, lazily like every Accounts page", () => {
-    expect(countOccurrences(appSource, ROUTE)).toBe(1);
-    expect(appSource).toContain(`${ROUTE} element={<FormPage />}`);
+    expect(routesAt(routes, ROUTE)).toEqual([
+      { path: ROUTE, element: "<FormPage />" },
+    ]);
     expect(appSource).toContain('return import("./Pages/Form");');
   });
 
   test("an incident form link from before Forms forwards to the same form, replacing the old address", () => {
-    expect(countOccurrences(appSource, OLD_ROUTE)).toBe(1);
-    expect(appSource).toContain(
-      `${OLD_ROUTE} element={<LegacyIncidentFormRedirect />}`,
-    );
+    expect(routesAt(routes, OLD_ROUTE)).toEqual([
+      { path: OLD_ROUTE, element: "<LegacyIncidentFormRedirect />" },
+    ]);
 
     const redirect: string = sliceBetween(
       appSource,
@@ -150,17 +157,22 @@ describe("the routes", () => {
   });
 
   test("both come before the catch-all, which would otherwise answer every link", () => {
-    const catchAll: number = appSource.indexOf('path="*"');
+    const paths: Array<string | undefined> = routes.map(
+      (route: RouteAttributes): string | undefined => {
+        return route["path"];
+      },
+    );
+    const catchAll: number = paths.indexOf('"*"');
 
     for (const route of [ROUTE, OLD_ROUTE]) {
-      expect(appSource.indexOf(route)).toBeGreaterThan(-1);
-      expect(catchAll).toBeGreaterThan(appSource.indexOf(route));
+      expect(paths.indexOf(route)).toBeGreaterThan(-1);
+      expect(catchAll).toBeGreaterThan(paths.indexOf(route));
     }
   });
 
   test("have no key-less twin: the key never leaves the path", () => {
-    expect(appSource).not.toContain('path="/accounts/form"');
-    expect(appSource).not.toContain('path="/accounts/incident-form"');
+    expect(routesAt(routes, '"/accounts/form"')).toEqual([]);
+    expect(routesAt(routes, '"/accounts/incident-form"')).toEqual([]);
   });
 
   test("are not token routes, so the bootstrap never strips the key", () => {
@@ -245,9 +257,12 @@ describe("the page talks to the server through its own client only", () => {
     expect(
       sliceBetween(clientSource, "public static override handleError(", "}"),
     ).toContain("return error;");
-    // Nothing between the braces: no storage cleared, no request, no navigation.
+    /*
+     * Nothing but a sign-out already over (BaseAPI waits for one, issue
+     * #9508): no storage cleared, no request, no navigation.
+     */
     expect(clientSource).toContain(
-      "public static override logoutUser(): void {}",
+      "public static override logoutUser(): Promise<void> { return Promise.resolve(); }",
     );
 
     const headers: string = sliceBetween(
@@ -498,8 +513,9 @@ const MARKDOWN_VIEWER_WORDS: Array<string> = ["Opens in a new tab"];
 /*
  * The file picker's words, for a form's file questions: what it offers,
  * what it takes (the hints the questions hand it), the files it holds, and
- * why it refuses one - a file too large, of a type it does not take, one too
- * many. Flat keys, as the picker looks them up, in the page's locale.
+ * why it leaves one out - a file too large, of a type it does not take, one
+ * too many, one it had no room for (issue #8041). Flat keys, as the picker
+ * looks them up, in the page's locale.
  */
 const FILE_PICKER_SENTENCES: Array<string> = [
   "Upload a file",
@@ -510,19 +526,47 @@ const FILE_PICKER_SENTENCES: Array<string> = [
   // A File question takes one file, and says so.
   "Click to choose a file or drag & drop.",
   "Click to add more or drag & drop.",
-  "PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP, up to 10 MB.",
-  "Up to 10 files of 10 MB each: PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP.",
+  "PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP, up to {{size}}.",
+  "Up to {{count}} files of {{size}} each: PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP.",
+  "Up to {{count}} files of {{size}} each: PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP._one",
   "Chosen files",
   "Remove",
   "Replace",
   "File {{number}}",
-  '"{{fileName}}" exceeds the 10MB limit.',
-  "These files exceed the 10MB limit: {{fileNames}}.",
+  '"{{fileName}}" exceeds the {{size}} limit.',
+  "These files exceed the {{size}} limit: {{fileNames}}.",
   '"{{fileName}}" is not a type of file this field takes.',
   "These files are not a type this field takes: {{fileNames}}.",
   "Add one file at a time.",
   "This field holds up to {{count}} files. Remove one to add another.",
+  "This field holds up to {{count}} files. Remove one to add another._one",
+  '"{{fileName}}" was not added: this field holds up to {{count}} files.',
+  '"{{fileName}}" was not added: this field holds up to {{count}} files._one',
+  "These files were not added, as this field holds up to {{count}} files: {{fileNames}}.",
+  "These files were not added, as this field holds up to {{count}} files: {{fileNames}}._one",
 ];
+
+/*
+ * The picker's count-dependent sentences (issue #7421): the question's own
+ * most files, said in the words for that count. The "_one" key holds the
+ * sentence for exactly one file, which English words its own way - with no
+ * {{count}} - so each is checked against that sentence, not its key.
+ */
+const PLURAL_ONE_FORMS: Record<string, string> = {
+  "Up to {{count}} files of {{size}} each: PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP._one":
+    "One file of up to {{size}}: PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP.",
+  "This field holds up to {{count}} files. Remove one to add another._one":
+    "This field holds one file. Remove it to add another.",
+  '"{{fileName}}" was not added: this field holds up to {{count}} files._one':
+    '"{{fileName}}" was not added: this field holds one file.',
+  "These files were not added, as this field holds up to {{count}} files: {{fileNames}}._one":
+    "These files were not added, as this field holds one file: {{fileNames}}.",
+};
+
+// What English says for a flat key: the key itself, or a plural's one form.
+function englishOf(key: string): string {
+  return PLURAL_ONE_FORMS[key] || key;
+}
 
 /*
  * What a screen reader calls each callout (MarkdownQuote's
@@ -545,6 +589,11 @@ const DOCS_LOCALES_DIR: string = nodePath.join(
   "Docs",
   "Locales",
 );
+
+// Whether the docs are written in a language (Arabic's are not, yet).
+function hasDocsLocale(code: string): boolean {
+  return fs.existsSync(nodePath.join(DOCS_LOCALES_DIR, `${code}.json`));
+}
 
 // The docs' own callout names (calloutNote, calloutTip, ...) in a language.
 function docsCalloutNames(code: string): Record<string, string> {
@@ -593,6 +642,8 @@ function docsCalloutNames(code: string): Record<string, string> {
 
 const FLAT_SENTENCES: Array<string> = [
   ...(Object.values(FormMessage) as Array<string>),
+  // A request's own refusals, the server's words (Components/FormFollowUp).
+  ...(Object.values(FormFollowUpMessage) as Array<string>),
   ...SHARED_FORM_SENTENCES,
   ...MARKDOWN_EDITOR_SENTENCES,
   ...MARKDOWN_TOOLBAR_WORDS,
@@ -649,8 +700,8 @@ function placeholders(text: string): Array<string> {
 }
 
 describe("the page's copy exists in every Accounts locale", () => {
-  test("all seventeen locales are checked", () => {
-    expect(localeCodes).toHaveLength(17);
+  test("all eighteen locales are checked", () => {
+    expect(localeCodes).toHaveLength(18);
     expect(localeCodes).toContain("en");
   });
 
@@ -735,7 +786,19 @@ describe("the sentences the page looks up whole", () => {
     const en: Record<string, unknown> = readLocale("en");
 
     for (const sentence of FLAT_SENTENCES) {
-      expect(en[sentence]).toBe(sentence);
+      expect(en[sentence]).toBe(englishOf(sentence));
+    }
+  });
+
+  test("a count-dependent sentence's one form names no count, and follows its key", () => {
+    for (const key of Object.keys(PLURAL_ONE_FORMS)) {
+      const general: string = key.replace(/_one$/, "");
+
+      expect(FLAT_SENTENCES.indexOf(key)).toBe(
+        FLAT_SENTENCES.indexOf(general) + 1,
+      );
+      expect(general).toContain("{{count}}");
+      expect(englishOf(key)).not.toContain("{{count}}");
     }
   });
 
@@ -750,10 +813,12 @@ describe("the sentences the page looks up whole", () => {
 
         expect(typeof value).toBe("string");
         expect((value as string).trim().length).toBeGreaterThan(0);
-        expect(placeholders(value as string)).toEqual(placeholders(sentence));
+        expect(placeholders(value as string)).toEqual(
+          placeholders(englishOf(sentence)),
+        );
 
         if (!sameAsEnglish.includes(sentence)) {
-          expect(value).not.toBe(sentence);
+          expect(value).not.toBe(englishOf(sentence));
         }
       }
     },
@@ -777,14 +842,36 @@ describe("the sentences the page looks up whole", () => {
     );
   });
 
+  test("only Arabic has no docs to take the callouts' names from yet", () => {
+    expect(
+      translatedLocaleCodes.filter((code: string): boolean => {
+        return !hasDocsLocale(code);
+      }),
+    ).toEqual(["ar"]);
+  });
+
   test.each(translatedLocaleCodes)(
     "%s names each callout as its docs do",
     (code: string) => {
-      const names: unknown = readLocale(code)["markdownCallouts"];
+      const names: Record<string, string> = readLocale(code)[
+        "markdownCallouts"
+      ] as Record<string, string>;
 
-      expect(Object.keys(names as Record<string, string>)).toEqual(
-        Object.keys(MARKDOWN_CALLOUT_NAMES),
-      );
+      expect(Object.keys(names)).toEqual(Object.keys(MARKDOWN_CALLOUT_NAMES));
+
+      if (!hasDocsLocale(code)) {
+        // No docs in this language yet: its own words, never the English.
+        for (const [kind, english] of Object.entries(MARKDOWN_CALLOUT_NAMES)) {
+          expect({ kind, name: names[kind] }).not.toEqual({
+            kind,
+            name: english,
+          });
+          expect((names[kind] || "").trim()).not.toBe("");
+        }
+
+        return;
+      }
+
       expect(names).toEqual(docsCalloutNames(code));
     },
   );

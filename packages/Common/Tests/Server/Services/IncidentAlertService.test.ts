@@ -45,6 +45,8 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredException";
 import {
   INCIDENT_ALERT_ALREADY_LINKED_MESSAGE,
+  INCIDENT_ALERT_IDS_TO_LINK_KEY,
+  INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
   MAX_ALERTS_PER_INCIDENT_LINK_ACTION,
 } from "../../../Types/Incident/IncidentAlertLink";
 import { JSONObject } from "../../../Types/JSON";
@@ -57,6 +59,10 @@ import UserType from "../../../Types/UserType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { FindOperator } from "typeorm";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import {
+  OwnerAddOutcome,
+  OwnersAdded,
+} from "../../../Server/Utils/Rules/OwnerRuleAssignment";
 import { stubReadableParents } from "../TestingUtils/ReadableParents";
 import { idsNamedBy } from "../TestingUtils/QueryConditions";
 import {
@@ -1486,7 +1492,7 @@ describe("privacy: link rows are narrowed to incidents AND alerts the caller can
     expectBothFilters(findBy.mock.calls[0]![0].query);
   });
 
-  test("project admins, and root, are not narrowed", async () => {
+  test("Project Admins, and root, are not narrowed", async () => {
     for (const props of [
       userProps(Permission.ProjectAdmin),
       { isRoot: true },
@@ -2135,9 +2141,17 @@ describe("copyAlertOwnersToIncident", () => {
         ownerTeam(OTHER_TEAM_ID),
         ownerTeam(TEAM_ID),
       ] as never);
+    // Adds everyone it is asked to, as a project's members and teams are.
     addOwners = jest
       .spyOn(IncidentService, "addOwners")
-      .mockResolvedValue(undefined as never);
+      .mockImplementation((async (
+        _projectId: ObjectID,
+        _incidentId: ObjectID,
+        userIds: Array<ObjectID>,
+        teamIds: Array<ObjectID>,
+      ): Promise<OwnersAdded> => {
+        return { userIds: userIds, teamIds: teamIds, notAdded: [] };
+      }) as never);
     stubProjectDirectory({});
   });
 
@@ -2233,6 +2247,42 @@ describe("copyAlertOwnersToIncident", () => {
     expect(ownerUsers).not.toHaveBeenCalled();
     expect(ownerTeams).not.toHaveBeenCalled();
     expect(addOwners).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #9933: an alert's owner who has since left the project, or a team that
+   * is not one of its teams, is skipped by addOwners - and is not answered
+   * as an owner the incident got.
+   */
+  test("answers only the owners the incident got, not the ones skipped", async () => {
+    addOwners.mockResolvedValue({
+      userIds: [USER_ID],
+      teamIds: [TEAM_ID],
+      notAdded: [
+        {
+          ownerColumn: "userId",
+          id: OTHER_USER_ID,
+          reason: OwnerAddOutcome.NotProjectMember,
+        },
+        {
+          ownerColumn: "teamId",
+          id: OTHER_TEAM_ID,
+          reason: OwnerAddOutcome.NotProjectRecord,
+        },
+      ],
+    } as never);
+
+    const result: { userIds: Array<ObjectID>; teamIds: Array<ObjectID> } =
+      await copy();
+
+    // Asked for all of them...
+    expect(addOwners.mock.calls[0]![2].map(String)).toEqual([
+      USER_ID.toString(),
+      OTHER_USER_ID.toString(),
+    ]);
+    // ...and answered with the ones added.
+    expect(result.userIds.map(String)).toEqual([USER_ID.toString()]);
+    expect(result.teamIds.map(String)).toEqual([TEAM_ID.toString()]);
   });
 });
 
@@ -2439,4 +2489,77 @@ describe("a duplicate caught by the unique index answers like the unique-togethe
       expect(result.failed).toEqual([]);
     });
   });
+});
+
+/*
+ * #10867: whether the owners of the alerts an incident is declared from
+ * become its owners - on by default for a declaration from alerts, off when
+ * the declaration says false (the dashboard, whose Owners field holds them),
+ * and refused when it is not true or false, or true without alerts.
+ */
+describe("readCarryOverAlertOwnersForNewIncident", () => {
+  function read(value: unknown, alertIds: Array<ObjectID>): boolean {
+    return IncidentAlertService.readCarryOverAlertOwnersForNewIncident({
+      carryOverAlertOwners: value,
+      alertIds: alertIds,
+    });
+  }
+
+  test.each([
+    ["left out", undefined],
+    ["null", null],
+    ["true", true],
+  ])(
+    "%s, with alerts, carries the owners over",
+    (_label: string, value: unknown) => {
+      expect(read(value, [ALERT_ID])).toBe(true);
+      expect(read(value, [ALERT_ID, ALERT_ID_2])).toBe(true);
+    },
+  );
+
+  test("false, with alerts, carries none over", () => {
+    expect(read(false, [ALERT_ID])).toBe(false);
+  });
+
+  test.each([
+    ["left out", undefined],
+    ["null", null],
+    ["false", false],
+  ])(
+    "%s, without alerts, carries none over",
+    (_label: string, value: unknown) => {
+      expect(read(value, [])).toBe(false);
+    },
+  );
+
+  test("true without alerts is refused, naming the key the alerts go in", () => {
+    expect(() => {
+      return read(true, []);
+    }).toThrow(BadDataException);
+    expect(() => {
+      return read(true, []);
+    }).toThrow(
+      `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} only applies when the incident is declared from alerts: send the alert ids in ${INCIDENT_ALERT_IDS_TO_LINK_KEY}.`,
+    );
+  });
+
+  test.each([
+    ["text", "true"],
+    ["an empty string", ""],
+    ["a number", 1],
+    ["zero", 0],
+    ["a list", [false]],
+    ["an object", {}],
+  ])(
+    "%s is refused, with or without alerts",
+    (_label: string, value: unknown) => {
+      for (const alertIds of [[ALERT_ID], []]) {
+        expect(() => {
+          return read(value, alertIds);
+        }).toThrow(
+          `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} must be true or false.`,
+        );
+      }
+    },
+  );
 });

@@ -18,7 +18,7 @@ Cuando creas una programación en la página **Programaciones de guardia**, el f
 
 :::steps
 1. Ve a **Guardia** > **Programaciones de guardia** y haz clic en **Crear programación de guardia**.
-2. Escribe un **Nombre**.
+2. Escribe un **Nombre**. Se rechaza un nombre que ya tenga otra programación del proyecto, sin importar mayúsculas, minúsculas ni espacios, para que todo selector distinga las programaciones.
 3. En **¿Quiénes se turnan?**, haz clic en **Añadir usuario** y elige a las personas, en el orden en que se turnan.
 4. Si quieres, abre **Más campos** para cambiar cuánto dura cada turno, la zona horaria, la descripción o las etiquetas.
 5. Haz clic en **Crear programación de guardia**. La nueva programación se abre después en su página **Capas**, donde puedes cambiar la rotación o añadir más capas.
@@ -40,11 +40,13 @@ Todo lo demás espera en **Más campos**, plegado hasta que lo abras:
 | Campo | Qué hace |
 | --- | --- |
 | **Cada turno dura** | **1 día**, **1 semana**, **2 semanas** o **1 mes**, y **1 semana** si no lo cambias. Se pregunta en cuanto alguien se turna. Cada persona está de guardia ese tiempo y luego toma el relevo la siguiente, a la hora del día en que se creó la programación. |
-| **Zona horaria** | La zona horaria en la que se guardan las horas de relevo y las horas de guardia. Empieza con la tuya. |
+| **Zona horaria** | La zona horaria en la que se guardan las horas de relevo y las horas de guardia. Empieza con la tuya. Cambiarla más tarde deja cada hora tal como se lee: un relevo a las 09:00 sigue a las 09:00, y una franja del lunes sigue en lunes. Cada zona horaria sigue las reglas actuales de su región: America/Vancouver (Columbia Británica) se queda en UTC-7 todo el año desde 2026. |
 | **Descripción** | Notas sobre la programación. |
 | **Etiquetas** | Etiquetas para encontrar y agrupar la programación. |
 
 Mientras alguien se turna y no se cambia nada en **Más campos**, su encabezado plegado dice lo que pasará: cada persona está de guardia una semana y luego toma el relevo la siguiente.
+
+Alguien invitado al proyecto que aún no se ha unido también puede turnarse, pero nada le avisa hasta que acepta su invitación, y no se le dice nada. Su turno es un hueco de cobertura, y los canales y el feed de cada política de guardia que avisa a la programación lo dicen, nombrándole por el nombre escrito con su invitación, nunca por su dirección de correo: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." `/oneuptime oncall` en Slack y `oncall` en Microsoft Teams también lo dicen. Cuando se une, los avisos le llegan, se le dice qué políticas de guardia le avisan ahora, y los canales oyen "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Hasta entonces, [Preparación e informes](/docs/on-call/readiness) lo muestra, con lo que hay que hacer.
 
 ## Capas
 
@@ -67,15 +69,30 @@ flowchart TB
 | **La rotación empieza el** | La fecha y hora en que empieza la rotación de la capa. |
 | **Rotar cada** | Cada cuánto pasa la guardia a la siguiente persona de la capa. |
 | **Hora del primer relevo** | El primer relevo a la siguiente persona, en el inicio o después. Los relevos posteriores siguen cada intervalo de rotación. |
-| **Restricciones** | Las horas en que la capa está de guardia: **Sin restricciones**, **Horas específicas del día** u **Horas específicas de la semana**, en la zona horaria de la programación. Fuera de ellas, toman el relevo las capas inferiores. |
+| **Restricciones** | Las horas en que la capa está de guardia (**Horas activas**): **Sin restricciones**, **Horas específicas del día** u **Horas específicas de la semana**, en la zona horaria de la programación. Fuera de ellas, toman el relevo las capas inferiores. |
 
-Para cambiar qué capa va primero, usa **Subir capa (mayor prioridad)** o **Bajar capa (menor prioridad)** en el menú de una capa.
+Una franja de **Horas específicas de la semana** va del día y la hora de **Desde:** al día y la hora de **Hasta:**, y los días que muestra son los días en que está de guardia. Una franja cuyas horas caen en días distintos de aquellos con los que se guardó, como una escrita mediante la API con sus horas fechadas en otros días, o una guardada antes de que cambiara la zona horaria de su programación, se marca con **Horas activas por revisar** en su capa, y debajo indica con qué días se guardó. Sigue de guardia los días mostrados, y **Guardar capa** la deja ahí: elige los días que quieres antes de guardar.
+
+Con horas activas, cada franja es un turno propio. De 17:00 a 07:00 es un turno, que termina a las 07:00 de la mañana siguiente: en la **Cronología de la programación**, en los correos, en la aplicación móvil y en Slack y Microsoft Teams por igual, en la zona horaria de la programación y también las noches en que cambia la hora. El turno de una persona son todas sus franjas hasta el siguiente relevo, y se le avisa una vez en cada sentido: "You are now on-call" cuando empieza la primera franja de su turno, con cuándo termina esa franja y cuándo termina su turno, y "You are no longer on-call" cuando termina su última franja, no en cada franja. Para que te lo recuerden antes de cada franja, elige una hora en **Recordarme antes de los turnos**, como describe [Feeds de calendario](/docs/on-call/calendar-feeds#recordatorios-y-avisos-de-reasignación). Cuando otra persona está de guardia entre dos de sus franjas, por una sustitución o una capa inferior, o un cambio en las capas da la franja siguiente a otra persona, eso es un relevo y se avisa como tal. Su tiempo de guardia se sigue registrando franja a franja, y los canales y el feed de la política de guardia siguen diciendo cada vez quién está de guardia.
+
+Para cambiar qué capa va primero, usa las flechas de la tarjeta de una capa: **Subir capa (mayor prioridad)** o **Bajar capa (menor prioridad)**.
+
+Los cambios en quién se turna esperan a que los guardes, así que puedes hacer varios y revisarlos antes de que cambie el turno de nadie. Arrastra personas a un nuevo orden, añade o quita personas, sube o baja una capa o elimina una, y la página muestra cada cambio antes de guardarlo:
+
+- Quien añadiste aparece marcado como **Nuevo**, y quien arrastraste a otro lugar, como **Movido**. Las personas que quitaste aparecen en **Se quitan al guardar**, cada una con **Deshacer**.
+- Una capa que eliminas indica que se eliminará al guardar, con **Deshacer**.
+- Cada capa y la programación final muestran la rotación como quedará. La programación final aparece marcada con **Incluye cambios sin guardar**.
+- Una barra al pie de la página enumera los cambios, con **Guardar cambios** y **Descartar**.
+
+**Guardar cambios** guarda todos los cambios a la vez. Quién está de guardia se calcula entonces una sola vez, para las capas tal como quedan guardadas: quien entra o sale de guardia, o es el siguiente, recibe el aviso una vez, no una por cada cambio. **Descartar** devuelve las capas a como estaban la última vez que se guardaron. Salir de la página antes de guardar te pregunta primero: **Guardar cambios** guarda y luego sale, **Seguir editando** te deja en ella, y **Descartar cambios** sale sin guardar.
+
+Si otra persona cambió las capas después de que abrieras la página, tus cambios no se guardan encima de los suyos. La barra lo indica, y **Recargar capas** muestra las capas como están ahora, para que vuelvas a hacer tus cambios. **Añadir capa** añade su capa al momento, y los ajustes de una capa se guardan con su propio botón **Guardar capa**.
 
 Cada persona conserva un mismo color en todas partes, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**.
 
 ## Cuando alguien está ausente
 
-Cuando alguien se va de vacaciones, omítelo hasta que vuelva. En la página **Capas** de la programación, despliega una capa y haz clic en **Omitir hasta…** junto a su nombre. Se abre el formulario de ausencias con esa persona en **¿Quién está ausente?**, **Siguiente persona de la rotación** en **¿Quién cubre?** y **Empieza** desde ahora: pon en **Finaliza** cuándo vuelve y guárdalo.
+Cuando alguien se va de vacaciones, omítelo hasta que vuelva. En la página **Capas** de la programación, despliega una capa y haz clic en **Omitir hasta…** junto a su nombre. Se abre el formulario de ausencias con esa persona en **¿Quién está ausente?**, **Siguiente persona de la rotación** en **¿Quién cubre?** y **Empieza** desde ahora: pon en **Finaliza** cuándo vuelve y guárdalo. Si ya tiene una ausencia a esas horas, el formulario lo dice junto a las horas mientras las eliges, con **Editar esa sustitución** para cambiar esa en su lugar.
 
 Mientras está ausente:
 
@@ -86,9 +103,11 @@ Mientras está ausente:
 
 Si eliges a alguien en **¿Quién cubre?**, esa persona recibe todos sus avisos, de cada programación y cada política, en lugar de que la rotación se quede con sus turnos.
 
-Una ausencia añadida así se aplica a todas las políticas de guardia, por lo que requiere el permiso de sustituciones sobre todo el proyecto. Si el rol de tu equipo está limitado a sus propias políticas o a algunas etiquetas, se añade en su lugar en las políticas de esta programación en las que puedes añadir sustituciones, con una sustitución por política, que aparece en la página **Sustituciones de usuarios** de cada política; si son varias, las marcas en **Políticas de guardia**. **Omitir hasta…** solo está bloqueado y dice por qué donde no puedes en ninguna. Aparece en **Guardia** > **Avanzado** > **Sustituciones de usuarios**, donde puedes eliminarla para que vuelva antes. Para omitir a alguien en una sola política, añade la sustitución en la página **Sustituciones de usuarios** de esa política y deja **¿Quién cubre?** como está. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
+Una ausencia añadida así se aplica a todas las políticas de guardia, por lo que requiere el permiso de sustituciones sobre todo el proyecto. Si el rol de tu equipo está limitado a sus propias políticas o a algunas etiquetas, se añade en su lugar en las políticas de esta programación en las que puedes añadir sustituciones, con una sustitución por política, que aparece en la página **Sustituciones de usuarios** de cada política; si son varias, las marcas en **Políticas de guardia**. **Omitir hasta…** solo está bloqueado y dice por qué donde no puedes en ninguna. Aparece en **Guardia** > **Programaciones** > **Sustituciones de usuarios**, y entre las sustituciones de usuarios de la programación en su página **Capas**, donde **Terminar ahora** hace que vuelva antes. Para omitir a alguien en una sola política, añade la sustitución en la página **Sustituciones de usuarios** de esa política y deja **¿Quién cubre?** como está. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
 
 Con la API, una sustitución de usuario (`/api/on-call-duty-policy-user-override`) creada sin `routeAlertsToUserId` omite a la persona de `overrideUserId` desde `startsAt` hasta `endsAt`.
+
+La **Vista general** de una programación tiene una tarjeta **Usado por**: las políticas de guardia cuyas reglas de escalado avisan a quien está de guardia, con las reglas que lo hacen. Si ninguna lo hace, lo dice y enlaza a las políticas de guardia. Eliminar la programación, en su página o desde la lista, dice primero qué políticas avisan a través de ella. Las políticas que no puedes abrir se cuentan, pero no se nombran. Una programación que tiene el mismo nombre que otra programación, de cuando los nombres no tenían que ser distintos, aparece marcada como **Mismo nombre que otra programación** en la lista **Programaciones de guardia**, que indica cuántas hay: compara sus capas y luego cambia el nombre de una con **Cambiar nombre** en su fila.
 
 ## Crear programaciones con la API o Terraform
 
@@ -96,7 +115,16 @@ Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`
 
 - Crear una programación con `firstLayerUsers` (una lista de identificadores de usuario, en el orden en que se turnan) en sus `miscDataProps` le da su primera capa, como hace el panel: **Layer 1**, de guardia desde ahora, las 24 horas. `firstLayerRotation` indica cuánto dura cada turno, como una rotación del tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; sin ella, una semana. Cada usuario debe ser miembro del proyecto y quien llama debe poder crear capas; si no, la programación no se crea.
 - Una programación creada sin ellos no tiene capas, como antes; el recurso de programaciones de Terraform no los envía.
-- Una capa creada sin `rotation` hace el relevo a diario, como siempre.
+- Una capa creada sin `rotation` hace el relevo cada semana, y una sin `restrictionTimes` está de guardia a todas horas, como empieza una capa nueva en el panel.
+- Los `restrictionTimes` de una capa, sus horas activas, nombran su tipo en `restrictionType`: `None` (de guardia a todas horas), `Daily` o `Weekly`. También se lee `restictionType`, su grafía antigua sin la segunda "r", y cada respuesta lleva el tipo en ambas, así que un cliente o una configuración de Terraform escritos con cualquiera de ellas siguen funcionando; la capa se guarda con `restrictionType`. `restictionType` en las respuestas está obsoleto: las respuestas lo llevan hasta la primera versión principal publicada el 1 de junio de 2027 o después, y las escrituras siempre lo leerán. Escribe `restrictionType`.
+- Una franja `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, está de guardia los días que nombra: su `startTime` y su `endTime` deben caer en su `startDay` y su `endDay` en la zona horaria de la programación. Una franja cuya hora cae en otro día se rechaza con un `400` que nombra la franja, el día en que cae su hora y una hora del día nombrado para enviar en su lugar. Un día que se omite es el día en que cae su hora. Una franja que se devuelve exactamente como la tiene la capa no se vuelve a juzgar, así que un cliente que lee una capa y la vuelve a escribir no se rechaza por ello. En una programación sin zona horaria, cuyas horas se leen en la del servidor, una hora solo se rechaza cuando no cae en su día en ninguna zona horaria.
+- Al actualizar OneUptime, cada franja guardada cuyas horas caen en días distintos de los que nombra, y en ninguna zona horaria en esos días, se mueve a los días que nombra a la misma hora del día, y se vuelve a calcular quién está de guardia. Una franja cuyas horas caen en sus días en otra zona horaria, como puede pasar con una fijada en otra zona o guardada antes de que cambiara la zona horaria de su programación, se deja como está, avisando como hasta ahora, y se marca con **Horas activas por revisar**.
+- Cambiar la `timezone` de una programación de una zona a otra lleva los `startsAt`, `handOffTime` y `restrictionTimes` de sus capas al reloj de la nueva zona: cada uno marca allí la misma fecha, el mismo día y la misma hora del día que antes. Dar a una programación su primera zona horaria, o quitársela, mantiene los instantes como están.
+- Una escritura que dejaría una capa de guardia en ningún momento se rechaza con un `400` que nombra la clave: un tipo que falta, desconocido o distinto en las dos grafías (una actualización toma el que difiere del tipo actual de la capa); una franja `Daily` cuyos `startTime` y `endTime` no son fechas y horas (`"09:00"` solo se rechaza); una restricción `Weekly` sin `weeklyRestrictionTimes`; o una franja que empieza y termina a la misma hora. Una `rotation` cuyo `intervalType` no es `Hour`, `Day`, `Week`, `Month` ni `Year` se rechaza del mismo modo.
+- Una capa guardada antes de que se rechazaran estas escrituras, sin un tipo que se leyera, nunca estaba de guardia. Al actualizar OneUptime, cada una de esas capas se lee según las horas que contiene, se guarda así y se vuelve a calcular quién está de guardia en su programación, de modo que a sus personas se les avisa desde entonces y se les informa de ello.
+- Un cambio en las capas de una programación y en las personas que contienen, hecho con la API o Terraform, se avisa como un solo cambio: quién está de guardia se calcula cuando las capas llevan medio minuto sin cambios, y quien entra o sale de guardia, o es el siguiente, recibe el aviso una vez, no una por cada capa o persona escrita. Las alertas van a quien las capas ponen de guardia en cuanto se guarda cada cambio.
+- Para cambiar de una vez quién hace turnos en las capas de una programación, como hace **Guardar cambios** en la página **Capas**, lee las capas con `GET /api/on-call-duty-policy-schedule/<schedule-id>/layers` y devuélvelas, cambiadas, a `POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`. Enumeran cada capa que la programación conserva, la de mayor prioridad primero, cada una con sus personas en el orden de sus turnos: quien ya está en una capa, por su `layerUserId`; quien se añade, solo por su `userId`. `deletedLayerIds` enumera las capas que se eliminan.
+- Un guardado se escribe entero o no se escribe, y quién está de guardia se calcula una sola vez, en el acto. Uno hecho después de que otra persona cambiara las capas se rechaza con 409, porque su `basedOnVersion` ya no es el de las capas: vuelve a leer las capas y haz el cambio sobre lo que hay ahora. El recurso de Terraform `oneuptime_on_call_schedule_layers` guarda así las capas de una programación.
 
 ```bash
 curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
@@ -115,11 +143,75 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
   }'
 ```
 
+```bash
+curl -X POST https://oneuptime.com/api/on-call-duty-schedule-layer \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "name": "Nights",
+      "onCallDutyPolicyScheduleId": "<schedule-id>",
+      "startsAt": "2026-11-23T08:00:00.000Z",
+      "handOffTime": "2026-11-30T08:00:00.000Z",
+      "rotation": {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": {"_type": "PositiveNumber", "value": 1}}},
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Daily",
+        "dayRestrictionTimes": {
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T17:00:00+01:00"},
+          "endTime": {"_type": "DateTime", "value": "2026-01-05T07:00:00+01:00"}
+        }
+      }}
+    }
+  }'
+```
+
+```bash
+curl -X PUT https://oneuptime.com/api/on-call-duty-schedule-layer/<layer-id> \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Weekly",
+        "weeklyRestrictionTimes": [{
+          "startDay": "Monday",
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T09:00:00+01:00"},
+          "endDay": "Friday",
+          "endTime": {"_type": "DateTime", "value": "2026-01-09T17:00:00+01:00"}
+        }]
+      }}
+    }
+  }'
+```
+
+```bash
+curl https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/layers \
+  -H "apikey: $ONEUPTIME_API_KEY"
+
+curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/save-layers \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basedOnVersion": "<the version the read answered>",
+    "layers": [
+      {
+        "layerId": "<layer-id>",
+        "users": [
+          {"layerUserId": "<row-of-user-2>", "userId": "<user-id-2>"},
+          {"layerUserId": "<row-of-user-1>", "userId": "<user-id-1>"},
+          {"userId": "<user-id-4>"}
+        ]
+      }
+    ],
+    "deletedLayerIds": []
+  }'
+```
+
 ## Próximos pasos
 
 :::cards
 - [Reglas de escalado](/docs/on-call/escalation-rules): Haz que un nivel de una política de guardia avise a esta programación.
 - [Línea de tiempo de guardias](/docs/on-call/schedule-timeline): Ve todas las programaciones lado a lado, con sus huecos de cobertura.
 - [Feeds de calendario](/docs/on-call/calendar-feeds): Lleva los turnos a Google Calendar, Outlook o el Calendario de Apple.
-- [Reglas de guardia personales](/docs/notifications/on-call-rules): Decide cómo te llega un aviso mientras estás de guardia.
+- [Cómo contactarme](/docs/notifications/on-call-rules): Decide cómo te llega un aviso mientras estás de guardia.
 :::

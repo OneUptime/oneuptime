@@ -79,6 +79,16 @@ Cada instancia de OneUptime sirve sus propios instaladores, así que una instanc
 El último paso del diálogo indica cuándo se conecta el host, con un enlace a él. En la lista aparece como **Iniciando** hasta que llegan sus primeras métricas, normalmente en menos de un minuto, y después con su salud, **En buen estado** cuando nada en él necesita revisión, y su recolector **En ejecución**. La página **Topología** del host dibuja en un solo mapa lo que se ejecuta en él, lo que lo llama y lo que llama: consulte [Topología](/docs/telemetry/topology#abrir-el-mapa-propio-de-un-recurso).
 :::
 
+## Qué cuenta como host
+
+La lista **Hosts** muestra las máquinas que envían su propia telemetría desde un recolector en la máquina. Otra telemetría también nombra una máquina en `host.name`, pero nunca añade un host:
+
+- la de un host de Docker o Podman, que lleva `container.runtime`: está en **Docker** o **Podman**;
+- la de un clúster, un nodo o un pod de Kubernetes, que lleva `k8s.cluster.name`, `k8s.node.name` o `k8s.pod.name`: está en **Kubernetes**;
+- la propia de un contenedor, que lleva `container.id`, y la de una aplicación, que lleva `telemetry.sdk.name`: está en el servicio de la aplicación.
+
+Las versiones anteriores añadían algunas de estas máquinas como hosts: hosts de Docker y Podman, nodos y pods de Kubernetes, y un host por cada pod de una aplicación que exporta directamente a OneUptime, uno más con cada despliegue. La actualización los archivó, cada uno con una entrada en su feed que explica por qué. Conservó todos los hosts que añadiste tú mismo, todos los hosts cuyo recolector gestiona OneUptime y todos los hosts que enviaron las lecturas propias de un host. Los archivados están en **Avanzado → Archivado** de la lista **Hosts**, donde **Desarchivar** recupera uno.
+
 ## Ver qué hosts requieren atención
 
 La lista **Hosts** empieza con **Requiere atención**: cada host que está roto o necesita revisión, primero lo más urgente, cada uno con el motivo y un paso a su página. Un host que dejó de informar dice cuándo lo hizo por última vez. Cuando nada requiere atención, no hay tarjeta.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Crea una configuración del recolector
 
-Abre **Productos → Infraestructura → Hosts → Configuraciones del recolector** y selecciona **Crear Configuración del recolector**. Dale un nombre, el sistema de los hosts a los que va dirigida y, para llegar solo a algunos, sus etiquetas. Su configuración empieza como la predeterminada de OneUptime para ese sistema.
+Abre **Productos → Infraestructura → Hosts → Configuración → Configuraciones del recolector** y selecciona **Crear Configuración del recolector**. Dale un nombre, el sistema de los hosts a los que va dirigida y, para llegar solo a algunos, sus etiquetas. Su configuración empieza como la predeterminada de OneUptime para ese sistema.
 
 ### Edita su config.yaml
 
-En la página de la configuración, selecciona **Editar configuración**, cambia el YAML y guarda. OneUptime lo comprueba primero y rechaza, explicando el motivo, una configuración que no puede enviar: consulta [Qué puede hacer una configuración](#qué-puede-hacer-una-configuración).
+En la página de la configuración, selecciona **Editar configuración**, cambia el YAML y guarda. OneUptime lo comprueba primero y rechaza, explicando el motivo, una configuración que no puede enviar: consulta [Qué puede hacer una configuración](#qué-puede-hacer-una-configuración). En una configuración de Linux, conserva los `operators` del receiver `journald`: archivan cada línea del journal bajo su unidad de systemd, y la página de una unidad que falló dice por qué falló a partir de ellos. Una configuración escrita sin ellos puede tomarlos de **Ver configuración** en la configuración predeterminada de Linux.
 
 ### Comprueba que llega a los hosts
 
-Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la reciben en menos de un minuto. La lista **Hosts** de la configuración muestra cada host, el estado de su recolector y la versión que ejecuta.
+Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la reciben en menos de un minuto. La pestaña **Hosts** de la configuración muestra cada host, el estado de su recolector y la versión que ejecuta.
 :::
 
-Un host ejecuta la primera configuración de la lista que se le aplica: arrastra las filas en **Configuraciones del recolector** para cambiar el orden. Pon primero las configuraciones más específicas, como una para los servidores web con `env:production`, y las generales, como una para todos los hosts Linux, después. La tarjeta **Configuraciones predeterminadas de OneUptime** bajo la lista muestra lo que ejecuta un host cuando no se le aplica ninguna configuración.
+Un host ejecuta la primera configuración de la lista que se le aplica: arrastra las filas en **Configuraciones del recolector** para cambiar el orden. Pon primero las configuraciones más específicas, como una para los servidores web con `env:production`, y las generales, como una para todos los hosts Linux, después. Cada fila indica cuántos hosts ejecutan la configuración y en cuántos falló. La tarjeta **Configuraciones predeterminadas de OneUptime** bajo la lista muestra lo que ejecuta un host cuando no se le aplica ninguna configuración, y cuántos hosts lo ejecutan. Para cambiarlo en un sistema, selecciona **Ver configuración** en su predeterminada y luego **Crear una configuración a partir de esta**.
 
 ### Versiones y restauración
 
-La lista **Versiones** de una configuración guarda cada cambio, el más reciente primero, con quién lo guardó y cuándo. Selecciona **Ver** para leer una versión y **Restaurar** para enviarla de nuevo a los hosts: se guarda como una versión nueva que indica cuál restauró, así que la lista siempre dice qué recibió cada host.
+La pestaña **Versiones** de una configuración guarda cada cambio, el más reciente primero, con quién lo guardó y cuándo. Selecciona **Ver** para leer una versión y **Restaurar** para enviarla de nuevo a los hosts: se guarda como una versión nueva que indica cuál restauró, así que la lista siempre dice qué recibió cada host.
 
 ### Elige una configuración para un solo host
 
@@ -205,7 +215,7 @@ Vuelve a ejecutar el comando para cambiar cualquiera de estas opciones, o para p
 | `--key KEY` | `-Key KEY` | Una clave de ingesta de telemetría de tu proyecto. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etiqueta el host. Repítela para más etiquetas; en Windows, enuméralas separadas por comas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Da al recolector una variable de entorno, para configuraciones que leen `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.161.0 por defecto. |
+| `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.165.0 por defecto. |
 | `--download-url URL` | `-DownloadUrl URL` | Descarga las versiones desde un espejo con la misma estructura de carpetas que la de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Envía las descargas y todo el tráfico del recolector a través de un proxy HTTP. |
 | `--replace-existing` | `-ReplaceExisting` | Detiene y desactiva un recolector instalado a mano. |
@@ -234,6 +244,10 @@ El host se queda en OneUptime con su historial: archívalo o elimínalo en la li
 
 :::details El comando dice que OneUptime rechazó la clave
 HTTP `401`: la clave es incorrecta, ha caducado o se eliminó. HTTP `422`: está desactivada, es una clave de navegador o está fijada a un solo servicio. Elige una clave de servidor activa en **Añadir host** y vuelve a ejecutar el comando: reemplaza la clave en el host.
+:::
+
+:::details El comando dice que no se encontró OneUptime
+HTTP `404`: la dirección en la que el recolector pide su configuración, tu URL de OneUptime seguida de `/telemetry/opamp/v1`, no llega a OneUptime. Comprueba que `--url` (`-Url` en Windows) es la dirección en la que abres OneUptime, sin nada detrás. Si delante de OneUptime hay un proxy o un balanceador de carga tuyo, haz que envíe `/telemetry/opamp/v1` a OneUptime, igual que envía `/otlp`. El recolector sigue preguntando cada 30 segundos, así que el host se conecta en cuanto la dirección funciona.
 :::
 
 :::details El host no aparece

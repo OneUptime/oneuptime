@@ -7,7 +7,7 @@ import {
   NotificationSlackWebhookOnSubscriptionUpdate,
   getAllEnvVars,
 } from "../EnvironmentConfig";
-import AllMeteredPlans from "../Types/Billing/MeteredPlan/AllMeteredPlans";
+import { MeteredPlanUtil } from "../Types/Billing/MeteredPlan/AllMeteredPlans";
 import PayAsYouGoBillingService from "./PayAsYouGoBillingService";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus, {
@@ -18,6 +18,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
@@ -62,6 +63,7 @@ import TeamPermissionService from "./TeamPermissionService";
 import TeamService from "./TeamService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserService from "./UserService";
 import SubscriptionPlan, {
   PlanType,
@@ -87,6 +89,23 @@ import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import OneUptimeDate from "../../Types/Date";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../Types/Exception/ProjectGoneException";
+import {
+  getAdjustmentTooLargeMessage,
+  getDeductMoreThanBalanceMessage,
+  getProjectGoneMessage,
+  getUnknownBalanceTypeMessage,
+  getUnknownPlanMessage,
+  ProjectBillingRefusals,
+} from "../../Types/Billing/ProjectBillingRefusals";
+import {
+  getCallVoice,
+  getCallVoiceError,
+  toStoredCallVoice,
+} from "../../Types/Call/CallVoice";
+import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
+import GlobalConfigService from "./GlobalConfigService";
+import NameTakenException from "../../Types/Exception/NameTakenException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
@@ -94,6 +113,7 @@ import ObjectID from "../../Types/ObjectID";
 import RealtimeAccessChanges, {
   RealtimeAccessChangeKind,
 } from "../Utils/Realtime/RealtimeAccessChanges";
+import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import ProjectSsoProviderStanding from "../Utils/ProjectSsoProviderStanding";
 import SsoRequirementChanges from "../Utils/SsoRequirementChanges";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
@@ -108,10 +128,52 @@ import ProjectAiDailyLimits, {
   ProjectAiDailyLimitColumn,
   ProjectAiDailyLimitReachedAtColumn,
 } from "../../Types/AI/ProjectAiDailyLimits";
+import ProjectAiRunLimits, {
+  PROJECT_AI_RUN_LIMIT_COLUMNS,
+  ProjectAiRunLimitColumn,
+} from "../../Types/AI/ProjectAiRunLimits";
 import { AiContextOwner, getAiContextProblem } from "../../Types/AI/AiContext";
+import {
+  getDiscoveredDeviceRetentionProblem,
+  toDiscoveredDeviceRetentionInDays,
+} from "../../Types/NetworkDevice/DiscoveredDeviceRetention";
+import {
+  KEEP_EVERY_RESOLVED_RECORD,
+  ResolvedRecordKind,
+  ResolvedRecordRetentionServerLimits,
+  getKeptPostmortemStatusIdsProblem,
+  getResolvedRecordRetentionProblem,
+  readKeptPostmortemStatusIds,
+  toResolvedRecordRetentionInDays,
+} from "../../Types/Retention/ResolvedRecordRetention";
+import ResolvedRecordRetention from "../Utils/Retention/ResolvedRecordRetention";
 import { NetworkTopologyLayoutUtil } from "../../Types/NetworkDevice/NetworkTopologyLayout";
+import { DefaultTableColumnsUtil } from "../../Types/Table/DefaultTableColumns";
+import {
+  getPagingLadderDefaultProblem,
+  readPagingLadderDefault,
+  toPagingLadderDefaultJSON,
+} from "../../Types/NotificationRule/PagingLadderDefault";
 import { coerceNumericColumnValue } from "../../Types/Database/NumericColumnValue";
+import {
+  AUDIT_LOG_DEFAULT_RETENTION_IN_DAYS,
+  AUDIT_LOG_MIN_RETENTION_IN_DAYS,
+  getAuditLogRetentionError,
+  readAuditLogRetentionInDays,
+} from "../../Types/AuditLog/AuditLogRetention";
 import { getRiskCaseThresholdError } from "../../Utils/SecurityCase/SecurityEntityRiskScore";
+import {
+  getSecurityAutomaticResponseHourlyLimitError,
+  readSecurityAutomaticResponseHourlyLimit,
+} from "../../Types/SecurityAutomaticResponse/SecurityAutomaticResponsePolicy";
+import {
+  getTrustedProxyListError,
+  readTrustedProxyList,
+} from "../../Utils/SecurityEvent/ClientAddressTrust";
+import {
+  MAX_ACCESS_LOG_FORMAT_LENGTH,
+  getAccessLogFormatError,
+} from "../../Utils/SecurityEvent/LogParsers/AccessLogFormat";
 import NumberPrefixUtil, {
   NUMBER_PREFIX_COLUMNS,
   NumberPrefixColumn,
@@ -153,6 +215,24 @@ import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import TeamPermission from "../../Models/DatabaseModels/TeamPermission";
 import User from "../../Models/DatabaseModels/User";
 import Select from "../Types/Database/Select";
+import CallerPermission from "../Utils/Permission/CallerPermission";
+import { TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS } from "../../Types/SecurityPlaybook/SecurityPlaybookStep";
+import {
+  SECURITY_CASE_AI_CONTAINMENT_AREAS,
+  SECURITY_CASE_AI_MODE_COLUMNS,
+  SECURITY_CASE_AI_ON_ITS_OWN_REFUSED_MESSAGE,
+  SECURITY_CASE_AI_STAMPS_COLUMN,
+  SecurityCaseAiArea,
+  SecurityCaseAiMode,
+  SecurityCaseAiOnItsOwnStamps,
+  readSecurityCaseAiOnItsOwnStamps,
+} from "../../Types/SecurityCase/SecurityCaseAi";
+import {
+  SECURITY_CASE_AI_HOLD_MINUTES_MAX,
+  SECURITY_CASE_AI_HOLD_MINUTES_MIN,
+} from "../../Types/SecurityCase/SecurityCaseAiHold";
+import SecurityCasePriority from "../../Models/DatabaseModels/SecurityCasePriority";
+import SecurityCasePriorities from "../../Utils/SecurityCase/SecurityCasePriorities";
 import TeamPermissionHolders, {
   TeamMembershipRow,
   TeamPermissionRow,
@@ -173,9 +253,33 @@ import DatabaseConfig from "../DatabaseConfig";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
 import ActiveMonitorLimitUtil from "../../Types/Monitor/ActiveMonitorLimit";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
+import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
+import IncomingRequestSecretPolicy from "../Utils/Monitor/IncomingRequestSecretPolicy";
+import IncomingRequestSecretService, {
+  NO_COVERING_INCOMING_REQUEST_SECRET_MESSAGE,
+  NO_INCOMING_REQUEST_SECRET_TO_REQUIRE_MESSAGE,
+} from "./IncomingRequestSecretService";
+import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngestionBudgetSettings";
+import TelemetryIngestAttributionSettings from "../Utils/Telemetry/TelemetryIngestAttributionSettings";
+import TelemetryIngestionBudgetValidation, {
+  isTelemetryIngestionBudgetProjectColumnTouched,
+  isTelemetryIngestionBudgetProjectShareColumnTouched,
+} from "../Utils/Telemetry/TelemetryIngestionBudgetValidation";
+import TelemetryRetentionLimits, {
+  isProjectTelemetryRetentionColumnTouched,
+} from "../Utils/Telemetry/TelemetryRetentionLimits";
+import OTelIngestService from "./OpenTelemetryIngestService";
+import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "../../Types/Telemetry/TelemetryRetentionConfig";
+import { TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES } from "../../Types/Telemetry/TelemetryIngestionBudget";
+import {
+  getNewProjectWelcomeChecklistState,
+  toWelcomeChecklistStateJSON,
+} from "../../Types/WelcomeChecklist/WelcomeChecklistState";
 import { IsNull, Repository, UpdateResult } from "typeorm";
 import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
@@ -206,6 +310,14 @@ export interface ProjectBalanceAdjustmentResult {
   previousBalanceInUSDCents: number;
   newBalanceInUSDCents: number;
 }
+
+/*
+ * Why a write of the postmortem statuses that keep an incident is refused
+ * when one of them is not the project's (issue #6945): one of another
+ * project, or none at all, gets the same answer.
+ */
+export const KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE: string =
+  "One of the postmortem statuses that keep an incident is not one of this project's. Pick them from the project's own postmortem statuses.";
 
 // The project columns that hold a prepaid balance, in cents.
 export type ProjectBalanceColumnName =
@@ -244,11 +356,18 @@ export const MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS: number = 10_000 * 100;
  * (enableAutomaticLogRemediation, Logs → AI → Settings), and improving
  * metrics and adding missing ones (enableAutomaticMetricRemediation,
  * Metrics → AI → Settings).
+ *
+ * Working on new Data Security issues (enableAutomaticDataSecurityAi,
+ * #10364) starts on too: out of the box it analyzes Critical and High
+ * issues and proposes everything else for approval - nothing changes
+ * without asking unless the change proves it is safe
+ * (Types/DataSecurity/DataSecurityAi).
  */
 export type NewProjectAiDefaultColumn =
   | "enableAutomaticIncidentInvestigation"
   | "enableAutomaticAlertInvestigation"
   | "enableAutomaticSecurityCaseTriage"
+  | "enableAutomaticSecurityCaseResponse"
   | "enableAutomaticPostmortemDraft"
   | "enableAiInsights"
   | "enableInsightFixTasks"
@@ -257,6 +376,7 @@ export type NewProjectAiDefaultColumn =
   | "enableAutomaticExceptionRemediation"
   | "enableAutomaticLogRemediation"
   | "enableAutomaticMetricRemediation"
+  | "enableAutomaticDataSecurityAi"
   | "autoArchiveNonActionableExceptions";
 
 export const NEW_PROJECT_AI_DEFAULT_COLUMNS: ReadonlyArray<NewProjectAiDefaultColumn> =
@@ -264,6 +384,15 @@ export const NEW_PROJECT_AI_DEFAULT_COLUMNS: ReadonlyArray<NewProjectAiDefaultCo
     "enableAutomaticIncidentInvestigation",
     "enableAutomaticAlertInvestigation",
     "enableAutomaticSecurityCaseTriage",
+    /*
+     * Working security cases end to end (#10352): on for a new project,
+     * within the recommended limits its columns default to - Case and Code
+     * on its own, Edge, Accounts, Hosts and Close asking first
+     * (Types/SecurityCase/SecurityCaseAi). A project that existed keeps it
+     * off until an owner turns it on.
+     */
+    "enableAutomaticSecurityCaseResponse",
+    "enableAutomaticDataSecurityAi",
     "enableAutomaticPostmortemDraft",
     "enableAiInsights",
     "enableInsightFixTasks",
@@ -302,17 +431,19 @@ export const DEFAULT_PROJECT_AUDIT_LOG_SETTINGS: Readonly<ProjectAuditLogSetting
   {
     enableAuditLogs: false,
     storeSystemEventsInAuditLogs: false,
-    auditLogsRetentionInDays: 7,
+    auditLogsRetentionInDays: AUDIT_LOG_DEFAULT_RETENTION_IN_DAYS,
   };
 
 /*
  * The narrowest settings there are. A write that widens even these could
- * widen some project's; one that does not can only keep or narrow.
+ * widen some project's; one that does not can only keep or narrow. No
+ * project keeps its entries for less than the shortest retention, whatever
+ * it stores (readAuditLogRetentionInDays).
  */
 const NARROWEST_AUDIT_LOG_SETTINGS: Readonly<ProjectAuditLogSettings> = {
   enableAuditLogs: false,
   storeSystemEventsInAuditLogs: false,
-  auditLogsRetentionInDays: Number.NEGATIVE_INFINITY,
+  auditLogsRetentionInDays: AUDIT_LOG_MIN_RETENTION_IN_DAYS,
 };
 
 /*
@@ -329,7 +460,10 @@ const isSwitchedOn: (value: unknown) => boolean = (value: unknown): boolean => {
  * Whether writing `requested` over `current` widens audit logging: switches
  * it on, starts recording system events, or keeps entries for longer.
  * Switching off, recording less and shortening retention never widen, and
- * neither does writing the value a project already has.
+ * neither does writing the value a project already has. Retentions are
+ * compared as the recorder keeps them (readAuditLogRetentionInDays): a
+ * project that stores -3 keeps its entries 7 days, so writing 7 over it
+ * keeps them no longer, and writing 180 over a stored 500 neither.
  */
 export const widensAuditLogging: (
   requested: Record<string, unknown>,
@@ -363,13 +497,15 @@ export const widensAuditLogging: (
       ? requestedRetention
       : Number(requestedRetention);
 
-  const currentDays: number =
-    typeof current.auditLogsRetentionInDays === "number"
-      ? current.auditLogsRetentionInDays
-      : DEFAULT_PROJECT_AUDIT_LOG_SETTINGS.auditLogsRetentionInDays;
-
   // A value that is not a number cannot be judged: treat it as widening.
-  return !Number.isFinite(requestedDays) || requestedDays > currentDays;
+  if (!Number.isFinite(requestedDays)) {
+    return true;
+  }
+
+  return (
+    readAuditLogRetentionInDays(requestedDays) >
+    readAuditLogRetentionInDays(current.auditLogsRetentionInDays)
+  );
 };
 
 /*
@@ -389,6 +525,20 @@ export const OWNER_EMAIL_TIMEOUT_IN_MS: number = 60 * 1000;
 export const BLOCKED_PROJECT_CACHE_TTL_MS: number = 60_000;
 
 /*
+ * How long one server keeps a project's sign-in rule (getRequireSsoForLogin,
+ * getRequireSsoWithSsoProviderId): the longest a change of it takes to reach
+ * a server that was not told of it (forgetSignInRules).
+ */
+export const SIGN_IN_RULE_CACHE_TTL_MS: number = 60_000;
+
+/*
+ * At most how many projects one statement reads the access rules of
+ * (loadAccessRules): someone in more projects than this costs one statement
+ * per this many, never one per project.
+ */
+export const ACCESS_RULES_READ_BATCH_SIZE: number = 1000;
+
+/*
  * Where a project created from a reseller's promo code was bought: the
  * reseller, the plan it sold and the license, as the promo code holds them.
  * OneUptime writes them (onCreatePermitted); no caller may.
@@ -401,17 +551,40 @@ export interface ProjectResellerFromPromoCode {
 
 // What onBeforeCreate hands the hooks after it: who is creating the project.
 export interface ProjectCreateCarryForward {
-  // The creator is a master admin, whom the server's Require SSO for Login does not hold.
+  // The creator is a master admin, whom the server's Require SSO to Sign In does not hold.
   isCreatorMasterAdmin: boolean;
   // Where it was bought, when it is created from a reseller's promo code.
   resellerFromPromoCode?: ProjectResellerFromPromoCode | undefined;
 }
 
+// A project's case priorities and statuses (#10353), loaded when needed for the same reason.
+function loadSecurityCaseValues(): typeof import("../Utils/SecurityCase/SecurityCaseValues").default {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  return require("../Utils/SecurityCase/SecurityCaseValues").default;
+}
+
+/*
+ * OneUptime AI responding first to security cases (#10353): loaded when it
+ * is needed - its module reads this service, and so do the many modules
+ * this one is loaded with.
+ */
+function loadSecurityCaseAiHold(): typeof import("../Utils/SecurityCase/SecurityCaseAiHold").default {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  return require("../Utils/SecurityCase/SecurityCaseAiHold").default;
+}
+
 export class ProjectService extends ProjectReferencesService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot Project row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    ProjectService.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "project-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -630,6 +803,44 @@ export class ProjectService extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Runs on every create and update, before the write, for each of the
+   * project's own limits on one AI run the data carries (Types/AI/
+   * ProjectAiRunLimits): a blank one is stored as null - no cap, or the
+   * default time limit, which is what clearing the field in the dashboard
+   * means - a typed "50" as the number it is, and a limit must otherwise be
+   * a whole number within its bounds.
+   */
+  public applyAiRunLimitRules(
+    data: Partial<Record<ProjectAiRunLimitColumn, unknown>>,
+  ): void {
+    const values: Record<string, unknown> = data as Record<string, unknown>;
+
+    for (const column of PROJECT_AI_RUN_LIMIT_COLUMNS) {
+      if (values[column] === undefined) {
+        continue;
+      }
+
+      if (
+        typeof values[column] === "string" &&
+        (values[column] as string).trim().length === 0
+      ) {
+        values[column] = null;
+      }
+
+      values[column] = coerceNumericColumnValue(values[column]);
+
+      const error: string | null = ProjectAiRunLimits.getWriteError(
+        column,
+        values[column],
+      );
+
+      if (error) {
+        throw new BadDataException(error);
+      }
+    }
+  }
+
+  /*
    * Runs on every create and update that writes the project's AI context
    * (Types/AI/AiContext): text, or nothing, and no more than
    * PROJECT_AI_CONTEXT_MAX_CHARACTERS - the limit the settings card counts
@@ -659,6 +870,226 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
 
     data.securityRiskCaseThreshold = value;
+  }
+
+  /*
+   * The hourly limit of automatic blocks a project sets (#10746, Security
+   * Events > Playbooks > Automatic Response, under More settings): a whole
+   * number from 1 to 500, written as a number. Anything else is refused with
+   * the reason, never stored and read as the default later.
+   */
+  public applySecurityAutomaticResponseLimitRules(data: {
+    securityAutomaticResponseMaxBlocksPerHour?: unknown;
+  }): void {
+    if (data.securityAutomaticResponseMaxBlocksPerHour === undefined) {
+      return;
+    }
+
+    const value: unknown = coerceNumericColumnValue(
+      data.securityAutomaticResponseMaxBlocksPerHour,
+    );
+    const error: string | null =
+      getSecurityAutomaticResponseHourlyLimitError(value);
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    // The number it is, however it was written.
+    data.securityAutomaticResponseMaxBlocksPerHour =
+      readSecurityAutomaticResponseHourlyLimit(value);
+  }
+
+  /*
+   * How long OneUptime AI holds a new security case's alerts while it
+   * responds first (#10353, Security Events -> AI -> Settings): a whole
+   * number of minutes from 1 to 30, written as a number. Anything else is
+   * refused with the reason, never stored and read as a bound later. A
+   * create cannot name the priority it holds cases below: a new project
+   * has no priorities yet.
+   */
+  public applySecurityCaseAiHoldRules(
+    data: {
+      securityCaseAiHoldMinutes?: unknown;
+      securityCaseAiHoldBelowPriorityId?: unknown;
+    },
+    options: { isCreate: boolean },
+  ): void {
+    if (
+      options.isCreate &&
+      data.securityCaseAiHoldBelowPriorityId !== undefined &&
+      data.securityCaseAiHoldBelowPriorityId !== null
+    ) {
+      throw new BadDataException(
+        "Pick the priority OneUptime AI responds first below once the project has its case priorities.",
+      );
+    }
+
+    if (data.securityCaseAiHoldMinutes === undefined) {
+      return;
+    }
+
+    const value: unknown = coerceNumericColumnValue(
+      data.securityCaseAiHoldMinutes,
+    );
+
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < SECURITY_CASE_AI_HOLD_MINUTES_MIN ||
+      value > SECURITY_CASE_AI_HOLD_MINUTES_MAX
+    ) {
+      throw new BadDataException(
+        `OneUptime AI holds a case's alerts for a whole number of minutes from ${SECURITY_CASE_AI_HOLD_MINUTES_MIN} to ${SECURITY_CASE_AI_HOLD_MINUTES_MAX}.`,
+      );
+    }
+
+    data.securityCaseAiHoldMinutes = value;
+  }
+
+  /*
+   * The priority OneUptime AI responds first below (#10353): one of the
+   * project's own case priorities, and one still offered - or nothing, for
+   * the built-in High. A priority of another project's, or archived, is
+   * refused with the reason.
+   */
+  private async checkSecurityCaseAiHoldPriority(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const picked: unknown = (updateBy.data as Record<string, unknown>)[
+      "securityCaseAiHoldBelowPriorityId"
+    ];
+
+    if (picked === undefined || picked === null) {
+      return;
+    }
+
+    const pickedId: string = picked.toString();
+
+    if (!ObjectID.isValidUUID(pickedId)) {
+      throw new BadDataException(
+        "Pick one of this project's case priorities for OneUptime AI to respond first below.",
+      );
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      { _id: true } as Select<Model>,
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      const priorities: Array<SecurityCasePriority> = (
+        await loadSecurityCaseValues().getForProject(project.id)
+      ).priorities;
+      const priority: SecurityCasePriority | null = SecurityCasePriorities.find(
+        priorities,
+        pickedId,
+      );
+
+      if (!priority) {
+        throw new BadDataException(
+          "Pick one of this project's case priorities for OneUptime AI to respond first below.",
+        );
+      }
+
+      if (priority.isArchived) {
+        throw new BadDataException(
+          `${priority.name || "This priority"} is archived. Pick a priority your cases still use for OneUptime AI to respond first below.`,
+        );
+      }
+    }
+  }
+
+  /*
+   * The proxies Security Events trusts to forward a client's address
+   * (Security Events > Connections, under More settings; #10416): one IP
+   * address or range a line. Refused with the reason when an entry is
+   * neither or there are too many, never stored and read as no proxy later.
+   * Kept one way - each address or range as NetworkAddressBlock writes it,
+   * once, a line each - and a blank list as none.
+   */
+  public applySecurityTrustedProxyRules(data: {
+    securityTrustedProxies?: unknown;
+  }): void {
+    if (data.securityTrustedProxies === undefined) {
+      return;
+    }
+
+    if (data.securityTrustedProxies === null) {
+      return;
+    }
+
+    if (typeof data.securityTrustedProxies !== "string") {
+      throw new BadDataException(
+        "Trusted Proxies must be text: one IP address or range a line.",
+      );
+    }
+
+    const error: string | null = getTrustedProxyListError(
+      data.securityTrustedProxies,
+    );
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    const blocks: Array<string> = readTrustedProxyList(
+      data.securityTrustedProxies,
+    ).blocks.map((block: { text: string }): string => {
+      return block.text;
+    });
+
+    data.securityTrustedProxies = blocks.length > 0 ? blocks.join("\n") : null;
+  }
+
+  /*
+   * The format the project's access logs are written in (#11048, Security
+   * Events > Connections > Access Logs): an nginx log_format OneUptime can
+   * read a line by, kept as given. Refused with the reason when it is not
+   * one - no field, a quote that never closes, no address that connected,
+   * an X-Forwarded-For whose end cannot be told - never stored and read
+   * later as no format. A blank one is none.
+   */
+  public applySecurityAccessLogFormatRules(data: {
+    securityAccessLogFormat?: unknown;
+  }): void {
+    if (
+      data.securityAccessLogFormat === undefined ||
+      data.securityAccessLogFormat === null
+    ) {
+      return;
+    }
+
+    if (typeof data.securityAccessLogFormat !== "string") {
+      throw new BadDataException(
+        "Your access log format must be text: an nginx log_format.",
+      );
+    }
+
+    const format: string = data.securityAccessLogFormat.trim();
+
+    if (!format) {
+      data.securityAccessLogFormat = null;
+      return;
+    }
+
+    if (format.length > MAX_ACCESS_LOG_FORMAT_LENGTH) {
+      throw new BadDataException(
+        getAccessLogFormatError(format) || "Your log format is too long.",
+      );
+    }
+
+    const error: string | null = getAccessLogFormatError(format);
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    data.securityAccessLogFormat = format;
   }
 
   public applyAiContextRules(data: { aiContext?: unknown }): void {
@@ -708,6 +1139,187 @@ export class ProjectService extends ProjectReferencesService<Model> {
     );
   }
 
+  /*
+   * How long a device the project's network saw stays on the Discovered
+   * Devices list once nothing sees it (issue #6389): one of the choices in
+   * Types/NetworkDevice/DiscoveredDeviceRetention, or 0 to keep every
+   * device, stored as a number. Anything else is refused with the choices -
+   * null too, since the column always holds a value. A write that leaves it
+   * out is not judged on it.
+   */
+  public applyDiscoveredDeviceRetentionRules(data: {
+    discoveredDeviceRetentionInDays?: unknown;
+  }): void {
+    if (data.discoveredDeviceRetentionInDays === undefined) {
+      return;
+    }
+
+    const problem: string | null = getDiscoveredDeviceRetentionProblem(
+      data.discoveredDeviceRetentionInDays,
+    );
+
+    if (problem) {
+      throw new BadDataException(problem);
+    }
+
+    data.discoveredDeviceRetentionInDays = toDiscoveredDeviceRetentionInDays(
+      data.discoveredDeviceRetentionInDays,
+    );
+  }
+
+  /*
+   * How long a resolved incident and a resolved alert stay (issue #6903):
+   * each one of the choices in Types/Retention/ResolvedRecordRetention, or 0
+   * to keep every one, stored as a number. Anything else is refused with the
+   * choices - null too, since the columns always hold a value, and a number
+   * that is not a choice, which must never delete more than was meant. A
+   * write that leaves a column out is not judged on it.
+   *
+   * The server's maximum (issue #6941) does not refuse a longer length or
+   * Never: it holds them where incidents are deleted, so an API client that
+   * writes what it always wrote keeps working, and a project gets back what
+   * it picked once the maximum is lifted.
+   *
+   * The postmortem statuses that keep an incident (issue #6945) are a list
+   * of ids, never empty - stored lower case, each once - or null for the
+   * Completed status; assertKeptPostmortemStatusesAreTheProjects checks they
+   * are the project's own.
+   */
+  public applyResolvedRecordRetentionRules(data: {
+    incidentRetentionInDays?: unknown;
+    alertRetentionInDays?: unknown;
+    keepIncidentsInPostmortemStatusIds?: unknown;
+  }): void {
+    if (data.keepIncidentsInPostmortemStatusIds !== undefined) {
+      const problem: string | null = getKeptPostmortemStatusIdsProblem(
+        data.keepIncidentsInPostmortemStatusIds,
+      );
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data.keepIncidentsInPostmortemStatusIds =
+        readKeptPostmortemStatusIds(data.keepIncidentsInPostmortemStatusIds) ||
+        null;
+    }
+
+    const columns: Array<{
+      column: "incidentRetentionInDays" | "alertRetentionInDays";
+      kind: ResolvedRecordKind;
+    }> = [
+      { column: "incidentRetentionInDays", kind: ResolvedRecordKind.Incident },
+      { column: "alertRetentionInDays", kind: ResolvedRecordKind.Alert },
+    ];
+
+    for (const { column, kind } of columns) {
+      if (data[column] === undefined) {
+        continue;
+      }
+
+      const problem: string | null = getResolvedRecordRetentionProblem(
+        data[column],
+        kind,
+      );
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[column] = toResolvedRecordRetentionInDays(data[column]);
+    }
+  }
+
+  /*
+   * The columns the project's lists show everyone who has not chosen their
+   * own (Project.defaultTableColumns): lists' keys to layouts of column ids,
+   * within DefaultTableColumnsUtil's limits, stored tidied (each id once, no
+   * empty layout) - or nothing, null or an object with no layout, stored as
+   * null, which hands every list back its own columns. Anything else is
+   * refused with what is wrong, never stored for the lists to ignore later.
+   * A write that leaves it out is not judged on it.
+   */
+  public applyDefaultTableColumnsRules(data: {
+    defaultTableColumns?: unknown;
+  }): void {
+    if (data.defaultTableColumns === undefined) {
+      return;
+    }
+
+    const problem: string | null = DefaultTableColumnsUtil.getProblem(
+      data.defaultTableColumns,
+    );
+
+    if (problem) {
+      throw new BadDataException(problem);
+    }
+
+    data.defaultTableColumns = DefaultTableColumnsUtil.toJSON(
+      DefaultTableColumnsUtil.parse(data.defaultTableColumns),
+    );
+  }
+
+  /*
+   * The project's default ladder (Project.defaultPagingLadder, #7449): steps
+   * of a channel a default may name and a wait, within
+   * getPagingLadderDefaultProblem's limits, stored tidied (in paging order,
+   * a channel at one wait once) - or nothing, null or no steps, stored as
+   * null, which turns the default off. Anything else is refused with what is
+   * wrong, never stored for a verification to page somebody wrongly by later.
+   * A write that leaves it out is not judged on it.
+   */
+  public applyDefaultPagingLadderRules(data: {
+    defaultPagingLadder?: unknown;
+  }): void {
+    if (data.defaultPagingLadder === undefined) {
+      return;
+    }
+
+    const problem: string | null = getPagingLadderDefaultProblem(
+      data.defaultPagingLadder,
+    );
+
+    if (problem) {
+      throw new BadDataException(problem);
+    }
+
+    data.defaultPagingLadder = toPagingLadderDefaultJSON(
+      readPagingLadderDefault(data.defaultPagingLadder),
+    );
+  }
+
+  /*
+   * The audit log retention a project sets (Project Settings > Audit Logs >
+   * Settings, or the API): a whole number of days from 7 to 180
+   * (Types/AuditLog/AuditLogRetention), the range the settings form checks,
+   * stored as a number. Anything else - a negative, 0, a fraction, 500, no
+   * value, text - is refused with that range, never stored for the recorder
+   * and a failing export to read as something else later. Who may write it
+   * is still the column's access control and, on OneUptime Cloud, its plan.
+   * A write that leaves it out is not judged on it, so a project that holds
+   * a value from before the server checked keeps saving everything else; it
+   * reads as the nearest retention in the range.
+   */
+  public applyAuditLogRetentionRules(data: {
+    auditLogsRetentionInDays?: unknown;
+  }): void {
+    if (data.auditLogsRetentionInDays === undefined) {
+      return;
+    }
+
+    const error: string | null = getAuditLogRetentionError(
+      data.auditLogsRetentionInDays,
+    );
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    data.auditLogsRetentionInDays = coerceNumericColumnValue(
+      data.auditLogsRetentionInDays,
+    );
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     data: CreateBy<Model>,
@@ -715,20 +1327,84 @@ export class ProjectService extends ProjectReferencesService<Model> {
     await super.onBeforeCreate(data);
 
     if (!data.data.name) {
-      throw new BadDataException("Project name is required");
+      throw new BadDataException("Give the project a name.");
     }
 
     this.applyDataResidencyRules(data.data);
     this.applyNumberPrefixRules(data.data);
     this.applyNextNumberRules(data.data);
     this.applyAiDailyLimitRules(data.data);
+    this.applyAiRunLimitRules(data.data);
+    TelemetryIngestionBudgetValidation.applyBudgetColumnRules(
+      data.data as unknown as Record<string, unknown>,
+      { allowZero: true },
+    );
+    TelemetryIngestionBudgetValidation.applyProjectSignalShareColumnRules(
+      data.data as unknown as Record<string, unknown>,
+    );
+    TelemetryRetentionLimits.applyProjectMaxOverrideRule(
+      data.data as unknown as Record<string, unknown>,
+    );
+    if (!data.props.isRoot) {
+      await TelemetryRetentionLimits.assertProjectTelemetryRetentionWithinLimit(
+        {
+          patch: data.data as unknown as Record<string, unknown>,
+        },
+      );
+    }
     this.applyAiContextRules(data.data as { aiContext?: unknown });
     this.applySecurityRiskRules(
       data.data as { securityRiskCaseThreshold?: unknown },
     );
+    this.applySecurityAutomaticResponseLimitRules(
+      data.data as { securityAutomaticResponseMaxBlocksPerHour?: unknown },
+    );
+    this.applySecurityCaseAiHoldRules(
+      data.data as {
+        securityCaseAiHoldMinutes?: unknown;
+        securityCaseAiHoldBelowPriorityId?: unknown;
+      },
+      { isCreate: true },
+    );
+    this.applySecurityTrustedProxyRules(
+      data.data as { securityTrustedProxies?: unknown },
+    );
+    this.applySecurityAccessLogFormatRules(
+      data.data as { securityAccessLogFormat?: unknown },
+    );
     this.applyDefaultNetworkTopologyLayoutRules(
       data.data as { defaultNetworkTopologyLayout?: unknown },
     );
+    this.applyDiscoveredDeviceRetentionRules(
+      data.data as { discoveredDeviceRetentionInDays?: unknown },
+    );
+    this.applyResolvedRecordRetentionRules(
+      data.data as {
+        incidentRetentionInDays?: unknown;
+        alertRetentionInDays?: unknown;
+        keepIncidentsInPostmortemStatusIds?: unknown;
+      },
+    );
+    this.applyDefaultTableColumnsRules(
+      data.data as { defaultTableColumns?: unknown },
+    );
+    this.applyDefaultPagingLadderRules(
+      data.data as { defaultPagingLadder?: unknown },
+    );
+    this.applyAuditLogRetentionRules(
+      data.data as { auditLogsRetentionInDays?: unknown },
+    );
+
+    /*
+     * The Welcome checklist starts here, whatever the caller sent: a new
+     * project never had the checklist before it, so it is never looked at
+     * as one that did (Types/WelcomeChecklist/WelcomeChecklistState), and
+     * nobody has chosen its goals yet.
+     */
+    data.data.welcomeChecklistState = toWelcomeChecklistStateJSON(
+      getNewProjectWelcomeChecklistState(),
+    );
+    delete data.data.goals;
 
     if (data.props.userId) {
       RelationIdUtil.stamp(
@@ -738,7 +1414,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
     } else {
       throw new NotAuthorizedException(
-        "User should be logged in to create the project.",
+        "You must be signed in to create a project.",
       );
     }
 
@@ -860,12 +1536,14 @@ export class ProjectService extends ProjectReferencesService<Model> {
           // check if the same user is creating the project.
           if (promoCode.userEmail?.toString() !== user.email?.toString()) {
             throw new BadDataException(
-              "This promocode is assigned to a different user and cannot be used.",
+              "This promo code belongs to another account. Leave Promo Code empty to create the project without it.",
             );
           }
 
           if (promoCode.isPromoCodeUsed) {
-            throw new BadDataException("This promocode has already been used.");
+            throw new BadDataException(
+              "This promo code has already been used. Leave Promo Code empty to create the project without it.",
+            );
           }
 
           if (promoCode.resellerPlan?.monitorLimit) {
@@ -907,7 +1585,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
           data.data.paymentProviderPromoCode,
         ))
       ) {
-        throw new BadDataException("Promo code is invalid.");
+        throw new BadDataException(
+          "This promo code is not valid. Check it for typos, or leave Promo Code empty to create the project without it.",
+        );
       }
 
       // check if promocode is valid.
@@ -916,22 +1596,26 @@ export class ProjectService extends ProjectReferencesService<Model> {
     // check if the user has the project with the same name. If yes, reject.
 
     let existingProjectWithSameNameCount: number = 0;
+
+    // The caller's own projects with the name, as the check reads them.
+    const ownProjectWithSameName: Query<Model> = {
+      _id: QueryHelper.any(
+        data.props.userGlobalAccessPermission?.projectIds.map(
+          (item: ObjectID) => {
+            return item.toString();
+          },
+        ) || [],
+      ),
+      name: QueryHelper.findWithSameText(data.data.name!),
+    };
+
     if (
       data.props.userGlobalAccessPermission &&
       data.props.userGlobalAccessPermission?.projectIds.length > 0
     ) {
       existingProjectWithSameNameCount = (
         await this.countBy({
-          query: {
-            _id: QueryHelper.any(
-              data.props.userGlobalAccessPermission?.projectIds.map(
-                (item: ObjectID) => {
-                  return item.toString();
-                },
-              ) || [],
-            ),
-            name: QueryHelper.findWithSameText(data.data.name!),
-          },
+          query: ownProjectWithSameName,
           props: {
             isRoot: true,
           },
@@ -939,8 +1623,27 @@ export class ProjectService extends ProjectReferencesService<Model> {
       ).toNumber();
     }
 
+    /*
+     * With the code a program tells a taken name by (#10065), and the
+     * project that has it, by its id (NameTakenBy, #11397). It is one of the
+     * person's own: the check's query holds it to the projects their access
+     * says they belong to, and every member reads their project (Project
+     * User, which membership itself grants, is one of its reads). A new
+     * project is asked for outside any project, so the props of the request
+     * hold no permission in that one: it is read as OneUptime, by that
+     * query alone.
+     */
     if (existingProjectWithSameNameCount > 0) {
-      throw new BadDataException("Project with the same name already exists");
+      throw new NameTakenException(
+        "You already have a project with the same name. Choose another name.",
+        await NameTakenBy.find({
+          service: this,
+          query: ownProjectWithSameName,
+          props: {
+            isRoot: true,
+          },
+        }),
+      );
     }
 
     data.data.createdOwnerName = user.name!;
@@ -981,6 +1684,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     this.applyNewProjectAiDefaults(data.data);
     this.applyNewProjectSecurityDefaults(data.data);
+    this.applyNewProjectNameDefaults(data.data);
 
     const carryForward: ProjectCreateCarryForward = {
       isCreatorMasterAdmin: user.isMasterAdmin === true,
@@ -1001,7 +1705,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
    *     columns alone;
    *   - a project that would require SSO - itself, or because the whole
    *     server does - needs a provider that signs people in to it, as an
-   *     update to Require SSO for Login does
+   *     update to Require SSO to Sign In does
    *     (Utils/SsoRequirementChanges.beforeProjectCreate). Checked under the
    *     lock on the server's sign-in rules, held until the project is
    *     written (onCreateSuccess) or its create fails (onCreateError) - kept
@@ -1120,15 +1824,51 @@ export class ProjectService extends ProjectReferencesService<Model> {
    * On unless the create request set it itself. The column's database
    * default stays false, so a project that existed before opens no case
    * from risk until someone turns it on.
+   *
+   * And it trusts no private address as a proxy unlisted (#11389,
+   * Project.securityTrustPrivateAddresses): a TCP proxy at one would pass on
+   * the X-Forwarded-For a client wrote. Off unless the create request set it
+   * itself. That column's database default stays on, so a project that
+   * existed before keeps trusting its HTTP proxies inside its network as it
+   * did, until someone turns it off.
    */
   public applyNewProjectSecurityDefaults(data: {
     enableSecurityRiskCases?: boolean | null | undefined;
+    securityTrustPrivateAddresses?: boolean | null | undefined;
   }): void {
     if (
       data.enableSecurityRiskCases === undefined ||
       data.enableSecurityRiskCases === null
     ) {
       data.enableSecurityRiskCases = true;
+    }
+
+    if (
+      data.securityTrustPrivateAddresses === undefined ||
+      data.securityTrustPrivateAddresses === null
+    ) {
+      data.securityTrustPrivateAddresses = false;
+    }
+  }
+
+  /*
+   * A new project requires unique names (#10761): two monitors, templates or
+   * other records of one kind never share a name in it, so a name picks one
+   * record wherever it is shown, searched or looked up - a Terraform data
+   * source by name included. On unless the create request set it itself (a
+   * request that says false keeps false). The column's database default
+   * stays false, so a project that existed before keeps letting names repeat
+   * until an owner turns it on under Project Settings > Project: its API
+   * clients and Terraform configurations may rely on them.
+   */
+  public applyNewProjectNameDefaults(data: {
+    requireUniqueNames?: boolean | null | undefined;
+  }): void {
+    if (
+      data.requireUniqueNames === undefined ||
+      data.requireUniqueNames === null
+    ) {
+      data.requireUniqueNames = true;
     }
   }
 
@@ -1177,6 +1917,41 @@ export class ProjectService extends ProjectReferencesService<Model> {
     this.invalidateAuditLogSettingsCache(updateData, updatedItemIds);
 
     /*
+     * A project's ingestion budget or signal share changed: this server's
+     * ingest reads it again at once, every other server within
+     * TelemetryIngestionBudgetSettings' minute.
+     */
+    if (isTelemetryIngestionBudgetProjectColumnTouched(updateData)) {
+      for (const projectId of updatedItemIds) {
+        TelemetryIngestionBudgetSettings.clearProjectCache(projectId);
+        // Its team and label budgets are held to it (#6386).
+        TelemetryIngestAttributionSettings.forgetProject(projectId);
+      }
+    }
+
+    /*
+     * A project's telemetry retention or maximum override changed: drop this
+     * server's and Redis's cached project retention context immediately so new
+     * telemetry picks up the new retention right away (issue #11838).
+     */
+    if (isProjectTelemetryRetentionColumnTouched(updateData)) {
+      for (const projectId of updatedItemIds) {
+        await OTelIngestService.invalidateProjectRetentionCache(projectId);
+      }
+    }
+
+    /*
+     * Its usage started or stopped being published as metrics (#6355): this
+     * server's telemetry worker reads it again at once, every other server's
+     * within TelemetryIngestAttributionSettings' minute.
+     */
+    if (updateData["publishTelemetryUsageMetrics"] !== undefined) {
+      for (const projectId of updatedItemIds) {
+        TelemetryIngestAttributionSettings.forgetProject(projectId);
+      }
+    }
+
+    /*
      * The active monitor limit is read and cached with the plan
      * (getCurrentPlan): a new one - a reseller's change of tier, or a master
      * admin's edit - holds this server's monitor creates at once, and every
@@ -1185,6 +1960,17 @@ export class ProjectService extends ProjectReferencesService<Model> {
     if (updateData["activeMonitorsLimit"] !== undefined) {
       for (const projectId of updatedItemIds) {
         this.forgetCurrentPlan(projectId);
+      }
+    }
+
+    /*
+     * Require Incoming Request Secret turned on or off: the next request to
+     * the project's Incoming Request monitors is judged by it, on every
+     * server (IncomingRequestSecretPolicy keeps it in Redis).
+     */
+    if (updateData["requireIncomingRequestSecret"] !== undefined) {
+      for (const projectId of updatedItemIds) {
+        await IncomingRequestSecretPolicy.forget(projectId);
       }
     }
 
@@ -1229,6 +2015,24 @@ export class ProjectService extends ProjectReferencesService<Model> {
           isAiTurnedOff: isAiTurnedOff,
           isIncidentFixingTurnedOff: isIncidentFixingTurnedOff,
           isAlertFixingTurnedOff: isAlertFixingTurnedOff,
+        });
+      }
+    }
+
+    /*
+     * Letting OneUptime AI respond first to security cases, working them end
+     * to end, or AI itself turned off (#10353): every case OneUptime AI
+     * holds goes to people at once, saying why (SecurityCaseAiHold).
+     * Turned on, nothing changes - holds start with new cases.
+     */
+    if (
+      isAiTurnedOff ||
+      updateData["enableAutomaticSecurityCaseResponse"] === false ||
+      updateData["enableSecurityCaseAiRespondsFirst"] === false
+    ) {
+      for (const projectId of updatedItemIds) {
+        await loadSecurityCaseAiHold().onProjectSettingsChanged({
+          projectId: projectId,
         });
       }
     }
@@ -1370,6 +2174,61 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * The voice the project's calls speak with through the server's Twilio
+   * account (#11065, Types/Call/ProjectCallVoice): one of OneUptime's, or
+   * none - the server's voice - stored as the list writes it, or null. A
+   * voice the list does not hold is refused, as on a Twilio config
+   * (#10948); so is a voice while the server does not let projects choose
+   * one - never on OneUptime Cloud - so a write through the API says it
+   * would change nothing, rather than "saved". OneUptime's own writes
+   * (isRoot) are not asked.
+   */
+  @CaptureSpan()
+  public async applyCallVoiceRules(
+    data: { callVoice?: unknown },
+    props: DatabaseCommonInteractionProps | undefined,
+  ): Promise<void> {
+    /*
+     * Only a write that carries the voice itself is rewritten, so its
+     * caller is held to the column's update list for what they sent: the
+     * test is on the payload's own column, as the hook scan reads it
+     * (Tests/Helpers/HookColumnWriteScan).
+     */
+    if (data.callVoice === undefined) {
+      return;
+    }
+
+    const value: unknown = data.callVoice;
+    const error: string | null = getCallVoiceError(value);
+
+    if (error) {
+      throw new BadDataException(error);
+    }
+
+    if (!props?.isRoot && getCallVoice(value)) {
+      /*
+       * The master admin's switch, or GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_
+       * CALL_VOICE once it is set (#11462): never read on OneUptime Cloud.
+       */
+      const canChoose: boolean = IsBillingEnabled
+        ? false
+        : await GlobalConfigService.canProjectsChooseCallVoice();
+
+      const refusal: string | null = ProjectCallVoice.getWriteError({
+        value: value,
+        isBillingEnabled: IsBillingEnabled,
+        letProjectsChooseCallVoice: canChoose,
+      });
+
+      if (refusal) {
+        throw new BadDataException(refusal);
+      }
+    }
+
+    data.callVoice = toStoredCallVoice(value);
+  }
+
   @CaptureSpan()
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
@@ -1392,12 +2251,70 @@ export class ProjectService extends ProjectReferencesService<Model> {
     this.applyNumberPrefixRules(updateBy.data);
     this.applyNextNumberRules(updateBy.data);
     this.applyAiDailyLimitRules(updateBy.data);
+    this.applyAiRunLimitRules(updateBy.data);
+
+    /*
+     * The project's ingestion budgets, which only a master admin writes (the
+     * columns' update list is empty): valid values, 0 meaning "no limit for
+     * this project". Project Owners and Admins can also split daily budgets
+     * per signal (project<Signal>DailyIngestionBudgetInGB, issue #11838), each
+     * positive and no higher than the project's effective total or signal cap.
+     */
+    TelemetryIngestionBudgetValidation.applyBudgetColumnRules(
+      updateBy.data as unknown as Record<string, unknown>,
+      { allowZero: true },
+    );
+    TelemetryIngestionBudgetValidation.applyProjectSignalShareColumnRules(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
+    TelemetryRetentionLimits.applyProjectMaxOverrideRule(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
     this.applyAiContextRules(updateBy.data as { aiContext?: unknown });
     this.applySecurityRiskRules(
       updateBy.data as { securityRiskCaseThreshold?: unknown },
     );
+    this.applySecurityAutomaticResponseLimitRules(
+      updateBy.data as { securityAutomaticResponseMaxBlocksPerHour?: unknown },
+    );
+    this.applySecurityCaseAiHoldRules(
+      updateBy.data as {
+        securityCaseAiHoldMinutes?: unknown;
+        securityCaseAiHoldBelowPriorityId?: unknown;
+      },
+      { isCreate: false },
+    );
+    this.applySecurityTrustedProxyRules(
+      updateBy.data as { securityTrustedProxies?: unknown },
+    );
+    this.applySecurityAccessLogFormatRules(
+      updateBy.data as { securityAccessLogFormat?: unknown },
+    );
     this.applyDefaultNetworkTopologyLayoutRules(
       updateBy.data as { defaultNetworkTopologyLayout?: unknown },
+    );
+    this.applyDiscoveredDeviceRetentionRules(
+      updateBy.data as { discoveredDeviceRetentionInDays?: unknown },
+    );
+    this.applyResolvedRecordRetentionRules(
+      updateBy.data as {
+        incidentRetentionInDays?: unknown;
+        alertRetentionInDays?: unknown;
+        keepIncidentsInPostmortemStatusIds?: unknown;
+      },
+    );
+    this.applyDefaultTableColumnsRules(
+      updateBy.data as { defaultTableColumns?: unknown },
+    );
+    this.applyDefaultPagingLadderRules(
+      updateBy.data as { defaultPagingLadder?: unknown },
+    );
+    this.applyAuditLogRetentionRules(
+      updateBy.data as { auditLogsRetentionInDays?: unknown },
+    );
+    await this.applyCallVoiceRules(
+      updateBy.data as { callVoice?: unknown },
+      updateBy.props,
     );
 
     await this.assertAuditLogSettingsChangeIsLicensed({
@@ -1412,6 +2329,28 @@ export class ProjectService extends ProjectReferencesService<Model> {
         });
       },
     });
+
+    // Public note approval turns on only with somebody to approve.
+    await this.assertPublicNoteApprovalCanTurnOn(updateBy);
+
+    // Requiring an on-call policy on declare turns on only with an active policy.
+    await this.assertRequireOnCallPolicyWhenDeclaringIncidentCanTurnOn(
+      updateBy,
+    );
+
+    // Requiring an incoming request secret turns on only with a secret to send.
+    await this.assertIncomingRequestSecretCanTurnOn(updateBy);
+
+    // The postmortem statuses that keep an incident are the project's own.
+    await this.assertKeptPostmortemStatusesAreTheProjects(updateBy);
+
+    // Project-admin signal shares can only subdivide the project's daily limits.
+    await this.assertProjectSignalSharesWithinProject(updateBy);
+
+    // Telemetry retention settings cannot exceed the server or project maximum.
+    if (!updateBy.props.isRoot) {
+      await this.assertProjectTelemetryRetentionWithinLimit(updateBy);
+    }
 
     if (IsBillingEnabled) {
       if (
@@ -1429,10 +2368,265 @@ export class ProjectService extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Turning on a project's public note approval needs an approval step
+   * that names somebody (PublicNoteApprovalPolicy.assertCanTurnOn): read
+   * only when the write turns one of its switches on, for the projects the
+   * update writes - the ones its caller may write, in its own window - with
+   * the update held to them, so no project is turned on that was not
+   * checked, and none the update does not write is asked about.
+   */
+  /*
+   * Require Incoming Request Secret (issue #7526) refuses every request to the
+   * project's Incoming Request monitors that sends none of its incoming
+   * request secrets. Turned on with no secret, it would refuse every request
+   * at once - every heartbeat monitor going offline together - so it turns on
+   * only once the project has a secret for its senders to send, and one that
+   * covers some monitor (a secret limited to monitors or labels, issue #8501,
+   * may name none).
+   */
+  /*
+   * The postmortem statuses that keep an incident from the incident
+   * retention (keepIncidentsInPostmortemStatusIds, issue #6945) must be
+   * statuses of each project the update writes - read for the projects the
+   * caller may write, with the update held to them - so no project keeps
+   * its incidents by another project's status, or by one that does not
+   * exist. The list's shape was checked by applyResolvedRecordRetentionRules.
+   */
+  private async assertKeptPostmortemStatusesAreTheProjects(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const statusIds: Array<string> | undefined = readKeptPostmortemStatusIds(
+      updateBy.data.keepIncidentsInPostmortemStatusIds,
+    );
+
+    if (!statusIds) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      const found: number = (
+        await IncidentPostmortemStatusService.countBy({
+          query: {
+            projectId: project.id,
+            _id: QueryHelper.any(statusIds),
+          },
+          props: {
+            isRoot: true,
+          },
+        })
+      ).toNumber();
+
+      if (found !== statusIds.length) {
+        throw new BadDataException(
+          KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE,
+        );
+      }
+    }
+  }
+
+  private async assertProjectSignalSharesWithinProject(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    if (!isTelemetryIngestionBudgetProjectShareColumnTouched(updateData)) {
+      return;
+    }
+
+    const hasNumericShare: boolean =
+      TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES.some(
+        (column: string): boolean => {
+          return typeof updateData[column] === "number";
+        },
+      );
+
+    if (!hasNumericShare) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      await TelemetryIngestionBudgetValidation.assertProjectSignalSharesWithinProject(
+        {
+          projectId: project.id,
+          patch: updateData,
+        },
+      );
+    }
+  }
+
+  private async assertProjectTelemetryRetentionWithinLimit(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    if (
+      updateData["defaultTelemetryRetentionInDays"] === undefined &&
+      updateData["telemetryRetentionConfig"] === undefined
+    ) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      await TelemetryRetentionLimits.assertProjectTelemetryRetentionWithinLimit(
+        {
+          projectId: project.id,
+          patch: updateData,
+        },
+      );
+    }
+  }
+
+  private async assertIncomingRequestSecretCanTurnOn(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (updateBy.data.requireIncomingRequestSecret !== true) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    for (const project of projects) {
+      if (!project.id) {
+        continue;
+      }
+
+      const secretCount: number =
+        await IncomingRequestSecretService.countSecretsOfProject(project.id);
+
+      if (secretCount < 1) {
+        throw new BadDataException(
+          NO_INCOMING_REQUEST_SECRET_TO_REQUIRE_MESSAGE,
+        );
+      }
+
+      /*
+       * Secrets limited to some monitors (issue #8501) that name none cover
+       * nothing: requiring one then refuses every request just the same.
+       */
+      const coveringCount: number =
+        await IncomingRequestSecretService.countCoveringSecretsOfProject(
+          project.id,
+        );
+
+      if (coveringCount < 1) {
+        throw new BadDataException(NO_COVERING_INCOMING_REQUEST_SECRET_MESSAGE);
+      }
+    }
+  }
+
+  private async assertPublicNoteApprovalCanTurnOn(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (
+      updateBy.data.requireApprovalForIncidentPublicNotes !== true &&
+      updateBy.data.requireApprovalForScheduledMaintenancePublicNotes !== true
+    ) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    await PublicNoteApprovalPolicy.assertCanTurnOn({
+      projectIds: projects
+        .map((project: Model): ObjectID | undefined => {
+          return project.id || undefined;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+      written: {
+        requireApprovalForIncidentPublicNotes:
+          updateBy.data.requireApprovalForIncidentPublicNotes,
+        requireApprovalForScheduledMaintenancePublicNotes:
+          updateBy.data.requireApprovalForScheduledMaintenancePublicNotes,
+      },
+    });
+  }
+
+  /*
+   * Turning on "Require an on-call policy when declaring an incident" (#11488)
+   * needs at least one active (unarchived) on-call policy in each project
+   * being updated: with none, nobody could declare open incidents by hand.
+   */
+  private async assertRequireOnCallPolicyWhenDeclaringIncidentCanTurnOn(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (updateBy.data.requireOnCallPolicyWhenDeclaringIncident !== true) {
+      return;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+      },
+    );
+
+    await IncidentOnCallPolicyRequirementReader.assertCanTurnOn({
+      projectIds: projects
+        .map((project: Model): ObjectID | undefined => {
+          return project.id || undefined;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+      written: {
+        requireOnCallPolicyWhenDeclaringIncident:
+          updateBy.data.requireOnCallPolicyWhenDeclaringIncident,
+      },
+    });
+  }
+
+  /*
    * The last steps before an update is written, once the caller has passed
    * every permission check:
    *
-   *   - writing Require SSO for Login on, or naming the provider the
+   *   - writing Require SSO to Sign In on, or naming the provider the
    *     project requires - turning it on, or saving back the rule it has -
    *     needs an SSO provider that signs people in to the project
    *     (Utils/SsoRequirementChanges). Checked under the project's lock -
@@ -1456,6 +2650,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
     await this.checkNumbersStartAboveHighest(updateBy);
+
+    await this.stampSecurityCaseAiOnItsOwn(updateBy);
+
+    await this.checkSecurityCaseAiHoldPriority(updateBy);
 
     await SsoRequirementChanges.beforeProjectUpdate({ updateBy });
 
@@ -1552,6 +2750,125 @@ export class ProjectService extends ProjectReferencesService<Model> {
   }
 
   /*
+   * WHO LET ONEUPTIME AI CONTAIN ON ITS OWN (#10352). Setting Edge,
+   * Accounts or Hosts of a project's Security Case AI settings to On its own
+   * lets OneUptime AI block an address, suspend a user or isolate a host
+   * without asking anyone: what a playbook's containment step does with
+   * Needs Approval off, so it takes the same authority - a Security Admin's,
+   * which Project Owners and Admins hold too
+   * (TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS) - and is stamped with who
+   * did it and when (securityCaseAiOnItsOwnStamps), as such a step is.
+   * Every containment step OneUptime AI then runs without asking carries
+   * that stamp. Setting one back to Ask or Off takes its stamp away.
+   *
+   * Edge counts as On its own only once it is stamped
+   * (getEdgeOnItsOwnClearance): the stamp is the Security Admin's
+   * confirmation the setting asks for, given in the dialog that sets it.
+   *
+   * A mode sent as it is stored is no change: Terraform sends every value
+   * on each apply, and its stamp stays as it was. Read once the caller has
+   * passed every permission check, for the rows the update writes.
+   */
+  private async stampSecurityCaseAiOnItsOwn(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const values: Record<string, unknown> = updateBy.data as Record<
+      string,
+      unknown
+    >;
+
+    const changing: Array<SecurityCaseAiArea> =
+      SECURITY_CASE_AI_CONTAINMENT_AREAS.filter(
+        (area: SecurityCaseAiArea): boolean => {
+          return values[SECURITY_CASE_AI_MODE_COLUMNS[area]] !== undefined;
+        },
+      );
+
+    if (changing.length === 0) {
+      return;
+    }
+
+    const select: Record<string, boolean> = {
+      _id: true,
+      [SECURITY_CASE_AI_STAMPS_COLUMN]: true,
+    };
+
+    for (const area of changing) {
+      select[SECURITY_CASE_AI_MODE_COLUMNS[area]] = true;
+    }
+
+    const projects: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      select as Select<Model>,
+    );
+
+    if (projects.length === 0) {
+      return;
+    }
+
+    // One project's stamps are written with its own update.
+    if (projects.length > 1) {
+      throw new BadDataException(
+        "Change what OneUptime AI may do on security cases one project at a time.",
+      );
+    }
+
+    const project: Record<string, unknown> = projects[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    const stored: SecurityCaseAiOnItsOwnStamps =
+      readSecurityCaseAiOnItsOwnStamps(project[SECURITY_CASE_AI_STAMPS_COLUMN]);
+    const next: SecurityCaseAiOnItsOwnStamps = { ...stored };
+    let isChanged: boolean = false;
+
+    for (const area of changing) {
+      const column: string = SECURITY_CASE_AI_MODE_COLUMNS[area];
+      const isOnItsOwn: boolean =
+        values[column] === SecurityCaseAiMode.OnItsOwn;
+
+      if (!isOnItsOwn) {
+        if (next[area]) {
+          delete next[area];
+          isChanged = true;
+        }
+        continue;
+      }
+
+      // Already on its own and stamped: sent again as it is stored.
+      if (project[column] === SecurityCaseAiMode.OnItsOwn && next[area]) {
+        continue;
+      }
+
+      if (
+        !(
+          Boolean(updateBy.props.isRoot || updateBy.props.isMasterAdmin) ||
+          CallerPermission.holdsAnyOf(
+            updateBy.props,
+            TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS,
+          )
+        )
+      ) {
+        throw new NotAuthorizedException(
+          SECURITY_CASE_AI_ON_ITS_OWN_REFUSED_MESSAGE,
+        );
+      }
+
+      next[area] = {
+        ...(updateBy.props.userId
+          ? { byUserId: updateBy.props.userId.toString() }
+          : {}),
+        at: OneUptimeDate.getCurrentDate().toISOString(),
+      };
+      isChanged = true;
+    }
+
+    if (isChanged) {
+      values[SECURITY_CASE_AI_STAMPS_COLUMN] = next as unknown as JSONObject;
+    }
+  }
+
+  /*
    * Turning auto recharge on tops the balance up at once when it is already
    * below the threshold - the SMS and call balance, and the AI credits alike.
    * A charge is never made for a change that is refused, so it is made here:
@@ -1559,6 +2876,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
    * columns need Manage Billing), for the projects the update is narrowed to
    * - and still before the write, so a charge that fails (no card, say)
    * refuses the change, as it always has for SMS and calls.
+   *
+   * The charge is the caller's own, as Add to Balance is: a failure is told
+   * to them by the refusal, which the Dashboard's dialog, the API and
+   * Terraform show. The owners are not emailed that Auto Recharge failed -
+   * it is still off, or as it was - and Auto Recharge does not wait an hour
+   * before its next try for it (#11090).
    */
   private async chargeAutoRechargeTurnedOn(
     updateBy: UpdateBy<Model>,
@@ -1587,7 +2910,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       /*
        * Saving Auto Recharge is somebody trying the card on purpose, so it
        * is tried at once, whatever failed before (ignoreRecentFailure), for
-       * both balances alike.
+       * both balances alike - and what fails is theirs (the change given).
        */
       if (updateBy.data.enableAutoRechargeSmsOrCallBalance) {
         await NotificationService.rechargeIfBalanceIsLow(project.id, {
@@ -1813,7 +3136,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!plan) {
-      throw new BadDataException("Invalid plan");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     await this.updateOneById({
@@ -1900,7 +3231,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     for (const subscriptionId of [
@@ -1995,9 +3328,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     paymentProviderPlanId: string;
     endTrialAt?: Date | null;
+    /*
+     * False only when a master admin moves the project from the Admin
+     * Dashboard (ProjectAPI's admin-change-plan): the customer need not have
+     * a payment method on file. A customer's own change always does.
+     */
+    requirePaymentMethod?: boolean | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(ProjectBillingRefusals.billingNotEnabled);
     }
 
     const project: Model | null = await this.findOneById({
@@ -2040,7 +3379,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     /*
@@ -2057,26 +3398,28 @@ export class ProjectService extends ProjectReferencesService<Model> {
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     // Check if customer has payment methods before attempting to change plan
     if (!project.paymentProviderCustomerId) {
-      throw new BadDataException("Payment Provider customer not found");
+      throw new BadDataException(ProjectBillingRefusals.noCustomer);
     }
 
-    const hasPaymentMethods: boolean = await BillingService.hasPaymentMethods(
-      project.paymentProviderCustomerId,
-    );
+    const requirePaymentMethod: boolean = params.requirePaymentMethod !== false;
 
-    if (!hasPaymentMethods) {
-      throw new BadDataException(Errors.BillingService.NO_PAYMENTS_METHODS);
+    if (requirePaymentMethod) {
+      const hasPaymentMethods: boolean = await BillingService.hasPaymentMethods(
+        project.paymentProviderCustomerId,
+      );
+
+      if (!hasPaymentMethods) {
+        throw new BadDataException(Errors.BillingService.NO_PAYMENTS_METHODS);
+      }
     }
 
     const plan: SubscriptionPlan | undefined =
@@ -2086,7 +3429,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!plan) {
-      throw new BadDataException("Invalid plan");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     let seats: number | undefined = project.paymentProviderSubscriptionSeats;
@@ -2116,11 +3467,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id!,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: plan,
       quantity: seats,
       isYearly: plan.getYearlyPlanId() === params.paymentProviderPlanId,
       endTrialAt: endTrialAt,
+      requirePaymentMethod: requirePaymentMethod,
     });
 
     const subscriptionState: SubscriptionStatus | null =
@@ -2329,7 +3681,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     extendedByUserId?: ObjectID | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(ProjectBillingRefusals.billingNotEnabled);
     }
 
     const project: Model | null = await this.findOneById({
@@ -2346,17 +3698,17 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(params.projectId.toString()),
+      );
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     await BillingService.extendTrial({
@@ -2694,7 +4046,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     void OperatorSlackNotice.post({
@@ -2802,7 +4154,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
         new ScheduledMaintenanceState();
       endedScheduledMaintenanceState.name = "Ended";
       endedScheduledMaintenanceState.description =
-        "Scheduled maintenance events switch to this state when they end.";
+        "Maintenance events switch to this state when they end.";
       endedScheduledMaintenanceState.color = new Color("#4A4A4A");
       endedScheduledMaintenanceState.isEndedState = true;
       endedScheduledMaintenanceState.projectId = projectId;
@@ -2892,7 +4244,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
         await BillingService.subscribeToPlan({
           projectId: createdItem.id!,
           customerId,
-          serverMeteredPlans: AllMeteredPlans,
+          serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
           plan,
           quantity: 1,
           isYearly:
@@ -2970,13 +4322,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
       this.addDefaultSecurityCaseStatuses(createdItem),
     ]);
 
+    // How long it keeps resolved incidents and alerts: the server's default.
+    await this.applyServerRetentionDefaults(createdItem.id!);
+
     if (createdItem.createdOwnerEmail) {
       ProductAnalytics.capture({
         event: "server/project_created",
         distinctId: createdItem.createdOwnerEmail.toString(),
+        /*
+         * No project name: no event carries a name (issue #6830,
+         * Docs/analytics/activation.md). The id joins it to the project.
+         */
         properties: {
           project_id: createdItem.id?.toString() || "",
-          project_name: createdItem.name?.toString() || "",
           plan: createdItem.planName?.toString() || "",
           ...utmAnalyticsProperties(createdItem as unknown as JSONObject),
           click_ids: createdItem.clickIds || {},
@@ -2987,6 +4345,79 @@ export class ProjectService extends ProjectReferencesService<Model> {
     await this.sendProjectCreatedSlackNotification(createdItem.id!);
 
     return createdItem;
+  }
+
+  /*
+   * A new project's retention of resolved incidents and alerts (issue
+   * #6941): the server's default for each, set on Admin Dashboard >
+   * Settings > Data Retention - Never, as every project before, when the
+   * server has none. Written as OneUptime once the project exists: nobody
+   * gives a new project these columns (they take no value on create), and
+   * its owners change them afterwards like any other project's. Best-effort:
+   * a project the write misses keeps everything, the safe way to be wrong.
+   */
+  public async applyServerRetentionDefaults(
+    projectId: ObjectID,
+  ): Promise<void> {
+    const data: {
+      incidentRetentionInDays?: number;
+      alertRetentionInDays?: number;
+      defaultTelemetryRetentionInDays?: number;
+    } = {};
+
+    try {
+      const incident: ResolvedRecordRetentionServerLimits =
+        await ResolvedRecordRetention.getServerLimits(
+          ResolvedRecordKind.Incident,
+        );
+      const alert: ResolvedRecordRetentionServerLimits =
+        await ResolvedRecordRetention.getServerLimits(ResolvedRecordKind.Alert);
+
+      if (incident.defaultInDays !== KEEP_EVERY_RESOLVED_RECORD) {
+        data.incidentRetentionInDays = incident.defaultInDays;
+      }
+
+      if (alert.defaultInDays !== KEEP_EVERY_RESOLVED_RECORD) {
+        data.alertRetentionInDays = alert.defaultInDays;
+      }
+    } catch (err) {
+      logger.error(
+        `Project ${projectId.toString()} was created without the server's default retention of resolved incidents and alerts, so it keeps every one until its owners pick a length: ${String(err)}`,
+      );
+    }
+
+    try {
+      const telemetryDefaultInDays: number =
+        await TelemetryRetentionLimits.getNewProjectDefaultRetentionInDays();
+
+      if (
+        telemetryDefaultInDays !== HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS
+      ) {
+        data.defaultTelemetryRetentionInDays = telemetryDefaultInDays;
+      }
+    } catch (err) {
+      logger.error(
+        `Project ${projectId.toString()} was created without the server's default telemetry retention, so it starts at ${HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS} days: ${String(err)}`,
+      );
+    }
+
+    if (Object.keys(data).length === 0) {
+      return;
+    }
+
+    try {
+      await this.updateOneById({
+        id: projectId,
+        data: data,
+        props: {
+          isRoot: true,
+        },
+      });
+    } catch (err) {
+      logger.error(
+        `Project ${projectId.toString()} failed to save the server's default retention settings: ${String(err)}`,
+      );
+    }
   }
 
   /*
@@ -3025,7 +4456,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     void OperatorSlackNotice.post({
@@ -3778,7 +5209,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     ownerTeam.isTeamEditable = false;
     ownerTeam.isTeamDeleteable = false;
     ownerTeam.description =
-      "This team is for project owners. Adding team members to this team will give them root level permissions.";
+      "This team is for Project Owners. Adding team members to this team will give them root level permissions.";
 
     ownerTeam = await TeamService.create({
       data: ownerTeam,
@@ -3827,7 +5258,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     adminTeam.isTeamDeleteable = false;
     adminTeam.isTeamEditable = false;
     adminTeam.description =
-      "This team is for project admins. Admins can invite members to any team and create project resources.";
+      "This team is for Project Admins. Admins can invite members to any team and create project resources.";
 
     await TeamService.create({
       data: adminTeam,
@@ -3904,42 +5335,91 @@ export class ProjectService extends ProjectReferencesService<Model> {
         user.id!,
         createdItem.id!,
       );
+
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
+        user.id!,
+        createdItem.id!,
+      );
     }
 
     return createdItem;
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   @CaptureSpan()
   public async updateLastActive(projectId: ObjectID): Promise<void> {
-    const key: string = projectId.toString();
+    const key: string = projectId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window instead of all firing in parallel.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, ProjectService.LAST_ACTIVE_THROTTLE_MS);
+
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: ProjectService.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for Project.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
 
     /*
-     * Fire-and-forget — `lastActive` is a soft-real-time field and the
-     * caller (auth middleware) shouldn't pay a Postgres round-trip for it.
+     * Hook-free single-statement UPDATE matching ProbeService.updateLastAlive:
+     * skips hooks, pre-read, version bump, and updatedAt churn on the hot
+     * Project row.
      */
-    void this.updateOneById({
-      id: projectId,
-      data: {
-        lastActive: OneUptimeDate.getCurrentDate(),
-      },
-      props: {
-        isRoot: true,
-      },
-    }).catch((err: Error) => {
-      // Drop the cache entry so a retry can fire within the same TTL window.
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: projectId,
+        data: {
+          lastActive: OneUptimeDate.getCurrentDate(),
+        },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      // Drop both throttle entries so a retry can fire within the same TTL window.
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(
+            ProjectService.LAST_ACTIVE_CACHE_NAMESPACE,
+            key,
+          );
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for Project.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update Project.lastActive for ${key}: ${err.message}`,
+        `Failed to update Project.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
   /**
@@ -3951,6 +5431,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
    *
    * A project that does not exist is reported as not blocked: this answers
    * the blocked question only.
+   *
+   * Read with the project's sign-in rule, by the same statement
+   * (readAccessRules): a request in a project asks both at once, and the
+   * row is read once for the two.
    */
   @CaptureSpan()
   public async isProjectBlocked(projectId: ObjectID): Promise<boolean> {
@@ -3969,38 +5453,222 @@ export class ProjectService extends ProjectReferencesService<Model> {
       return inFlight;
     }
 
-    const lookup: Promise<boolean> = this.findOneById({
-      id: projectId,
-      select: { isBlocked: true },
-      props: { isRoot: true, ignoreHooks: true },
-    })
-      .then((project: Model | null): boolean => {
-        const isBlocked: boolean = Boolean(project?.isBlocked);
+    this.readAccessRules([projectId]);
 
-        /*
-         * Only cached if this lookup is still the current one. A block written
-         * while it was on the wire clears the slot (forgetBlockedStatus), and
-         * the answer this lookup read may predate that write.
-         */
-        if (this.blockedProjectLookups.get(key) === lookup) {
-          this.blockedProjectCache.set(
-            key,
-            isBlocked,
-            BLOCKED_PROJECT_CACHE_TTL_MS,
-          );
-        }
+    return this.blockedProjectLookups.get(key)!;
+  }
 
-        return isBlocked;
-      })
-      .finally((): void => {
-        if (this.blockedProjectLookups.get(key) === lookup) {
-          this.blockedProjectLookups.delete(key);
-        }
+  /*
+   * Whether each project is blocked and its sign-in rule, kept on this
+   * server as isProjectBlocked and getRequireSsoForLogin keep them, read by
+   * one statement for every project of the list whose answers are not kept
+   * (one per ACCESS_RULES_READ_BATCH_SIZE projects) - so a request across
+   * someone's projects reads their rows once, however many there are, and
+   * asks each project's questions of this server's memory after.
+   *
+   * A read that fails throws, and keeps nothing: the request is refused
+   * with it, as it is when one project's answer cannot be read. A project
+   * that does not exist is kept as not blocked, and its sign-in rule is not
+   * kept - asked for, it is looked for again (getRequireSsoForLogin).
+   */
+  @CaptureSpan()
+  public async loadAccessRules(projectIds: Array<ObjectID>): Promise<void> {
+    const read: Promise<unknown> | null = this.readAccessRules(projectIds);
+
+    if (read) {
+      await read;
+    }
+  }
+
+  /*
+   * Reads the rows of the projects whose blocked status or sign-in rule
+   * this server neither keeps nor is reading already, and puts a lookup of
+   * each answer still wanted in its slot (blockedProjectLookups,
+   * signInRuleLookups): a question asked while the read is on the wire
+   * shares it, and an answer is kept only while its lookup is still the
+   * project's current one - a block or a rule change written meanwhile
+   * clears the slot (forgetBlockedStatus, forgetSignInRules), and the
+   * answer read may predate that write. A project already being read for
+   * one answer is read again here only for the other.
+   *
+   * Returns the read, or null when nothing needed reading. Every lookup it
+   * puts in a slot is answered by the read: a read that fails fails them,
+   * and whoever asked through one is told.
+   */
+  private readAccessRules(
+    projectIds: Array<ObjectID>,
+  ): Promise<Map<string, Model>> | null {
+    const wanted: Map<
+      string,
+      { projectId: ObjectID; isBlockedWanted: boolean; isRuleWanted: boolean }
+    > = new Map();
+
+    for (const projectId of projectIds) {
+      const key: string = projectId.toString().toLowerCase();
+
+      if (wanted.has(key)) {
+        continue;
+      }
+
+      const isBlockedWanted: boolean =
+        this.blockedProjectCache.get(key) === undefined &&
+        !this.blockedProjectLookups.has(key);
+
+      const isRuleWanted: boolean =
+        !this.signInRuleCache.get(key) && !this.signInRuleLookups.has(key);
+
+      if (isBlockedWanted || isRuleWanted) {
+        wanted.set(key, { projectId, isBlockedWanted, isRuleWanted });
+      }
+    }
+
+    if (wanted.size === 0) {
+      return null;
+    }
+
+    const read: Promise<Map<string, Model>> = this.readAccessRuleRows(
+      Array.from(wanted.values()).map(
+        (entry: { projectId: ObjectID }): ObjectID => {
+          return entry.projectId;
+        },
+      ),
+    );
+
+    for (const [key, entry] of wanted) {
+      if (entry.isBlockedWanted) {
+        const lookup: Promise<boolean> = read
+          .then((rows: Map<string, Model>): boolean => {
+            const isBlocked: boolean = Boolean(rows.get(key)?.isBlocked);
+
+            // Only while this lookup is still the current one (see above).
+            if (this.blockedProjectLookups.get(key) === lookup) {
+              this.blockedProjectCache.set(
+                key,
+                isBlocked,
+                BLOCKED_PROJECT_CACHE_TTL_MS,
+              );
+            }
+
+            return isBlocked;
+          })
+          .finally((): void => {
+            if (this.blockedProjectLookups.get(key) === lookup) {
+              this.blockedProjectLookups.delete(key);
+            }
+          });
+
+        this.blockedProjectLookups.set(key, lookup);
+
+        // Its failure is the read's, told to whoever asked through it.
+        lookup.catch((): void => {});
+      }
+
+      if (entry.isRuleWanted) {
+        const lookup: Promise<ProjectSignInRule> = read
+          .then((rows: Map<string, Model>): ProjectSignInRule => {
+            const project: Model | undefined = rows.get(key);
+
+            if (!project) {
+              /*
+               * Don't cache "not found" — let the caller decide how to
+               * handle it, by the refusal's type (#11704).
+               */
+              throw new ProjectGoneException(key);
+            }
+
+            const rule: ProjectSignInRule = {
+              requireSsoForLogin: Boolean(project.requireSsoForLogin),
+              requireSsoWithSsoProviderId: project.requireSsoWithSsoProviderId
+                ? project.requireSsoWithSsoProviderId.toString()
+                : null,
+            };
+
+            // Only while this read is still the current one (see signInRuleLookups).
+            if (this.signInRuleLookups.get(key) === lookup) {
+              this.signInRuleCache.set(key, rule, SIGN_IN_RULE_CACHE_TTL_MS);
+            }
+
+            return rule;
+          })
+          .finally((): void => {
+            if (this.signInRuleLookups.get(key) === lookup) {
+              this.signInRuleLookups.delete(key);
+            }
+          });
+
+        this.signInRuleLookups.set(key, lookup);
+
+        lookup.catch((): void => {});
+      }
+    }
+
+    return read;
+  }
+
+  /*
+   * The rows of these projects that exist, with what isProjectBlocked and
+   * getRequireSsoForLogin answer from - by lower-cased id. One project is
+   * read by its id; more, ACCESS_RULES_READ_BATCH_SIZE at a time by one
+   * statement each.
+   */
+  private async readAccessRuleRows(
+    projectIds: Array<ObjectID>,
+  ): Promise<Map<string, Model>> {
+    const rows: Map<string, Model> = new Map<string, Model>();
+
+    if (projectIds.length === 1) {
+      const projectId: ObjectID = projectIds[0]!;
+
+      const project: Model | null = await this.findOneById({
+        id: projectId,
+        select: {
+          isBlocked: true,
+          requireSsoForLogin: true,
+          requireSsoWithSsoProviderId: true,
+        },
+        props: { isRoot: true, ignoreHooks: true },
       });
 
-    this.blockedProjectLookups.set(key, lookup);
+      if (project) {
+        rows.set(projectId.toString().toLowerCase(), project);
+      }
 
-    return lookup;
+      return rows;
+    }
+
+    for (
+      let start: number = 0;
+      start < projectIds.length;
+      start += ACCESS_RULES_READ_BATCH_SIZE
+    ) {
+      const batch: Array<ObjectID> = projectIds.slice(
+        start,
+        start + ACCESS_RULES_READ_BATCH_SIZE,
+      );
+
+      const projects: Array<Model> = await this.findBy({
+        query: {
+          _id: QueryHelper.any(batch),
+        },
+        select: {
+          _id: true,
+          isBlocked: true,
+          requireSsoForLogin: true,
+          requireSsoWithSsoProviderId: true,
+        },
+        limit: batch.length,
+        skip: 0,
+        props: { isRoot: true, ignoreHooks: true },
+      });
+
+      for (const project of projects) {
+        if (project.id) {
+          rows.set(project.id.toString().toLowerCase(), project);
+        }
+      }
+    }
+
+    return rows;
   }
 
   // Drops this server's answer, so the next request reads the row.
@@ -4012,7 +5680,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
   }
 
   /**
-   * Returns whether the given project requires SSO for login. Cached for
+   * Returns whether the given project requires SSO to sign in. Cached for
    * 60s in-process — middleware calls this on every authenticated request.
    * Throws when the project does not exist, and when it cannot be read.
    */
@@ -4041,9 +5709,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
   }
 
   /*
-   * A project's sign-in rule, kept for 60s, or read from its row - by one
-   * read for every caller asking at once. A read that fails, or finds no
-   * project, throws to each of them and keeps nothing.
+   * A project's sign-in rule, kept for SIGN_IN_RULE_CACHE_TTL_MS, or read
+   * from its row - with whether it is blocked (readAccessRules), by one read
+   * for every caller asking at once. A read that fails, or finds no project,
+   * throws to each of them and keeps nothing.
    */
   private getSignInRule(projectId: ObjectID): Promise<ProjectSignInRule> {
     const key: string = projectId.toString().toLowerCase();
@@ -4060,40 +5729,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
       return inFlight;
     }
 
-    const lookup: Promise<ProjectSignInRule> = this.findOneById({
-      id: projectId,
-      select: { requireSsoForLogin: true, requireSsoWithSsoProviderId: true },
-      props: { isRoot: true },
-    })
-      .then((project: Model | null): ProjectSignInRule => {
-        if (!project) {
-          // Don't cache "not found" — let the caller decide how to handle it.
-          throw new BadDataException("Project not found");
-        }
+    this.readAccessRules([projectId]);
 
-        const rule: ProjectSignInRule = {
-          requireSsoForLogin: Boolean(project.requireSsoForLogin),
-          requireSsoWithSsoProviderId: project.requireSsoWithSsoProviderId
-            ? project.requireSsoWithSsoProviderId.toString()
-            : null,
-        };
-
-        // Only while this read is still the current one (see signInRuleLookups).
-        if (this.signInRuleLookups.get(key) === lookup) {
-          this.signInRuleCache.set(key, rule, 60_000);
-        }
-
-        return rule;
-      })
-      .finally((): void => {
-        if (this.signInRuleLookups.get(key) === lookup) {
-          this.signInRuleLookups.delete(key);
-        }
-      });
-
-    this.signInRuleLookups.set(key, lookup);
-
-    return lookup;
+    return this.signInRuleLookups.get(key)!;
   }
 
   /*
@@ -4107,8 +5745,25 @@ export class ProjectService extends ProjectReferencesService<Model> {
    */
   @CaptureSpan()
   public async getOwners(projectId: ObjectID): Promise<Array<User>> {
+    return await this.getUsersHolding(projectId, Permission.ProjectOwner);
+  }
+
+  /*
+   * The people who hold `permission` in the project, as getOwners reads
+   * Project Owner for it: every team row of the project for the permission
+   * (allows and blocks), the accepted members of those teams, and each
+   * person once. An automatic response policy pages the project's Security
+   * Admins at its hourly limit (#10350) through it.
+   */
+  @CaptureSpan()
+  public async getUsersHolding(
+    projectId: ObjectID,
+    permission: Permission,
+  ): Promise<Array<User>> {
     if (!projectId) {
-      throw new BadDataException("Project ID is required");
+      throw new BadDataException(
+        "The request did not say which project to read, so nobody was read. Say which project, then try again.",
+      );
     }
 
     // Every team row of the project for Project Owner: allows and blocks.
@@ -4116,7 +5771,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       await TeamPermissionService.findBy({
         query: {
           projectId: projectId,
-          permission: Permission.ProjectOwner,
+          permission: permission,
         },
         props: {
           isRoot: true,
@@ -4187,12 +5842,13 @@ export class ProjectService extends ProjectReferencesService<Model> {
           email: true,
           name: true,
           timezone: true,
+          clockFormat: true,
         } as Select<User>,
       },
     });
 
     const holderIds: Array<string> = TeamPermissionHolders.getHolderIds({
-      permission: Permission.ProjectOwner,
+      permission: permission,
       rows: teamPermissions
         .filter((row: TeamPermission): boolean => {
           return Boolean(row.teamId);
@@ -4200,7 +5856,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
         .map((row: TeamPermission): TeamPermissionRow => {
           return {
             teamId: row.teamId!,
-            permission: row.permission || Permission.ProjectOwner,
+            permission: row.permission || permission,
             isBlockPermission: row.isBlockPermission,
             labelIds: (row.labels || []).map((label: Label): ObjectID => {
               return label.id!;
@@ -4550,12 +6206,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     if (!project) {
       // Don't cache "not found" — let the caller surface a fresh error.
-      throw new BadDataException("Project ID is invalid");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     if (!project.paymentProviderPlanId) {
       // Don't cache "no plan" — the project may be mid-onboarding.
-      throw new BadDataException("Project does not have any plans");
+      throw new BadDataException(ProjectBillingRefusals.noPlanYet);
     }
 
     const plan: PlanType = SubscriptionPlan.getPlanType(
@@ -4741,7 +6397,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (balance === null) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     return balance;
@@ -4807,7 +6465,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       amountInUSDCents < 0
     ) {
       throw new BadDataException(
-        `A balance amount must be a whole, non-negative number of cents: ${amountInUSDCents}`,
+        `${amountInUSDCents} is not a whole, non-negative number of cents, so the balance was not changed.`,
       );
     }
   }
@@ -5032,21 +6690,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     if (!project.paymentProviderCustomerId) {
-      throw new BadDataException("Payment Provider customer not found");
+      throw new BadDataException(ProjectBillingRefusals.noCustomer);
     }
 
     if (!project.paymentProviderSubscriptionId) {
-      throw new BadDataException("Payment Provider subscription not found");
+      throw new BadDataException(ProjectBillingRefusals.noSubscription);
     }
 
     if (!project.paymentProviderMeteredSubscriptionId) {
-      throw new BadDataException(
-        "Payment Provider metered subscription not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noUsageSubscription);
     }
 
     /*
@@ -5058,13 +6714,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
       (await TeamMemberService.getUniqueTeamMemberCountInProject(projectId));
 
     if (!seats) {
-      throw new BadDataException(
-        "Payment Provider subscription seats not found",
-      );
+      throw new BadDataException(ProjectBillingRefusals.noSeats);
     }
 
     if (!project.paymentProviderPlanId) {
-      throw new BadDataException("Payment Provider plan id not found");
+      throw new BadDataException(ProjectBillingRefusals.noPlan);
     }
 
     const subscriptionPlan: SubscriptionPlan | undefined =
@@ -5074,7 +6728,15 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
 
     if (!subscriptionPlan) {
-      throw new BadDataException("Subscription plan not found");
+      throw new BadDataException(
+        getUnknownPlanMessage(
+          SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).map(
+            (subscriptionPlan: SubscriptionPlan): string => {
+              return subscriptionPlan.getName();
+            },
+          ),
+        ),
+      );
     }
 
     /*
@@ -5103,7 +6765,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       projectId: project.id as ObjectID,
       subscriptionId: project.paymentProviderSubscriptionId,
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
-      serverMeteredPlans: AllMeteredPlans,
+      serverMeteredPlans: MeteredPlanUtil.getAllMeteredPlans(),
       newPlan: subscriptionPlan,
       quantity: seats,
       isYearly: SubscriptionPlan.isYearlyPlan(project.paymentProviderPlanId),
@@ -5288,14 +6950,16 @@ export class ProjectService extends ProjectReferencesService<Model> {
     adjustedByUserId?: ObjectID | undefined;
   }): Promise<ProjectBalanceAdjustmentResult> {
     if (!IsBillingEnabled) {
-      throw new BadDataException("Billing is not enabled for this server");
+      throw new BadDataException(
+        ProjectBillingRefusals.balanceBillingNotEnabled,
+      );
     }
 
     if (
       typeof data.amountInUSDCents !== "number" ||
       !Number.isFinite(data.amountInUSDCents)
     ) {
-      throw new BadDataException("Adjustment amount is not a valid number");
+      throw new BadDataException(ProjectBillingRefusals.amountNotANumber);
     }
 
     /*
@@ -5303,13 +6967,11 @@ export class ProjectService extends ProjectReferencesService<Model> {
      * balance disagree with the amount the audit log records.
      */
     if (!Number.isInteger(data.amountInUSDCents)) {
-      throw new BadDataException(
-        "Adjustment amount must be a whole number of cents",
-      );
+      throw new BadDataException(ProjectBillingRefusals.amountNotWholeCents);
     }
 
     if (data.amountInUSDCents < 0) {
-      throw new BadDataException("Adjustment amount cannot be negative");
+      throw new BadDataException(ProjectBillingRefusals.amountNegative);
     }
 
     /*
@@ -5320,21 +6982,19 @@ export class ProjectService extends ProjectReferencesService<Model> {
       data.adjustmentType !== BalanceAdjustmentType.Set &&
       data.amountInUSDCents === 0
     ) {
-      throw new BadDataException("Adjustment amount must be greater than zero");
+      throw new BadDataException(ProjectBillingRefusals.amountZero);
     }
 
     if (data.amountInUSDCents > MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS) {
       throw new BadDataException(
-        `Adjustment amount cannot be more than ${
-          MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS / 100
-        } USD in a single adjustment`,
+        getAdjustmentTooLargeMessage(MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS),
       );
     }
 
     const reason: string = (data.reason || "").trim();
 
     if (!reason) {
-      throw new BadDataException("A reason is required to adjust the balance");
+      throw new BadDataException(ProjectBillingRefusals.noReason);
     }
 
     const balanceColumnName: ProjectBalanceColumnName =
@@ -5352,7 +7012,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        getProjectGoneMessage(data.projectId.toString()),
+      );
     }
 
     const previousBalanceInUSDCents: number = project[balanceColumnName] || 0;
@@ -5374,9 +7036,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
        */
       if (newBalanceInUSDCents < 0) {
         throw new BadDataException(
-          `Cannot deduct ${data.amountInUSDCents / 100} USD - the balance is only ${
-            previousBalanceInUSDCents / 100
-          } USD`,
+          getDeductMoreThanBalanceMessage({
+            amountInUSDCents: data.amountInUSDCents,
+            balanceInUSDCents: previousBalanceInUSDCents,
+          }),
         );
       }
     }
@@ -5552,7 +7215,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
       return "aiCurrentBalanceInUSDCents";
     }
 
-    throw new BadDataException(`Invalid balance type: ${balanceType}`);
+    throw new BadDataException(
+      getUnknownBalanceTypeMessage({
+        balanceType: String(balanceType),
+        balanceTypes: Object.values(ProjectBalanceType),
+      }),
+    );
   }
 
   /*
@@ -5579,7 +7247,12 @@ export class ProjectService extends ProjectReferencesService<Model> {
       };
     }
 
-    throw new BadDataException(`Invalid balance type: ${balanceType}`);
+    throw new BadDataException(
+      getUnknownBalanceTypeMessage({
+        balanceType: String(balanceType),
+        balanceTypes: Object.values(ProjectBalanceType),
+      }),
+    );
   }
 
   /*
@@ -5613,7 +7286,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
         metadata.findColumnWithPropertyName(propertyName);
 
       if (!column) {
-        throw new BadDataException(`Unknown Project column: ${propertyName}`);
+        throw new BadDataException(
+          `Projects have no ${propertyName} column, so no number was taken. Report this to OneUptime: it is a fault in OneUptime, not in your project.`,
+        );
       }
 
       return `"${column.databaseName}"`;
@@ -5652,7 +7327,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
     if (number === null) {
       throw new BadDataException(
-        `Could not read ${info.counterColumn} for project ${projectId.toString()}`,
+        `OneUptime could not read the next number (${info.counterColumn}) of project ${projectId.toString()}, so none was taken. Try again.`,
       );
     }
 
@@ -5740,7 +7415,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     const row: Record<string, unknown> = project as unknown as Record<
@@ -5819,7 +7494,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
 
       if (!project || project.aiRunCounter === undefined) {
         throw new BadDataException(
-          `Could not read aiRunCounter for project ${projectId.toString()}`,
+          `OneUptime could not read how many AI runs project ${projectId.toString()} has had, so this run was not numbered. Try again.`,
         );
       }
 
@@ -5844,7 +7519,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(getProjectGoneMessage(projectId.toString()));
     }
 
     return Boolean(project.enableSmsNotifications);

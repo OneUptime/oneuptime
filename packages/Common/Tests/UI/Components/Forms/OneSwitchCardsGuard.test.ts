@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#settings-and-danger
 import { describe, expect, test } from "@jest/globals";
 import path from "path";
 import {
@@ -492,7 +493,7 @@ describe("one-switch cards in the frontends", () => {
       /*
        * Who can see a status page: one choice on Access
        * (Components/StatusPage/StatusPageAccessCard), and the SSO page's
-       * Require SSO for Login switch (StatusPageRequireSsoCard).
+       * Require SSO to Sign In switch (StatusPageRequireSsoCard).
        */
       {
         file: `${DASHBOARD}/Pages/StatusPages/View/AuthenticationSettings.tsx`,
@@ -694,7 +695,8 @@ describe("one-switch cards in the frontends", () => {
         column: "letCustomerSupportAccessProject",
       },
       {
-        file: `${DASHBOARD}/Pages/Settings/FeatureFlags.tsx`,
+        // Feature Flags' one switch, on Products under Monitors now (#7324).
+        file: `${DASHBOARD}/Pages/Settings/Products.tsx`,
         column: "isFeatureFlagMonitorGroupsEnabled",
       },
       {

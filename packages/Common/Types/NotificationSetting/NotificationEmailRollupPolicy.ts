@@ -41,10 +41,34 @@ export const NEVER_ROLLED_UP_EVENT_TYPES: ReadonlySet<NotificationSettingEventTy
      * three-minute warning would arrive after the target it warns of.
      */
     NotificationSettingEventType.SEND_SECURITY_CASE_TARGET_NOTIFICATION,
+    /*
+     * A step of a security case that stopped holding: the attacker is getting
+     * through again, now. Held back five minutes, they would have had five
+     * more minutes.
+     */
+    NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION,
+    /*
+     * A case OneUptime AI handed to people (#10352): nobody is working it
+     * until a person picks it up.
+     */
+    NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION,
+    /*
+     * A public note waiting for the person's approval: it is published only
+     * once somebody approves it, and the customers it is written for are
+     * waiting for it - often in the middle of an incident. Held back five
+     * minutes, the update would reach them five minutes late.
+     */
+    NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION,
+    /*
+     * A scheduled cloud cost report (#11009): it carries its figures as a
+     * CSV, which a rollup's rows have no room for, and it comes once a week
+     * or a month - there is no burst to coalesce.
+     */
+    NotificationSettingEventType.SEND_CLOUD_COST_REPORT_NOTIFICATION,
   ]);
 
 /*
- * SHRINK-ONLY. These two carry ON_CALL in their member name and are still
+ * SHRINK-ONLY. These carry ON_CALL in their member name and are still
  * rollup-eligible, which is the one place in this feature where the obvious
  * reading of "never delay on-call mail" is deliberately not followed. The
  * reasoning, in full, because anyone auditing this file will stop here:
@@ -68,11 +92,20 @@ export const NEVER_ROLLED_UP_EVENT_TYPES: ReadonlySet<NotificationSettingEventTy
  * Common/Tests/Types/NotificationSetting/NotificationEmailRollupPolicy.test.ts,
  * which pins its exact membership. That is on purpose: the next member someone
  * is tempted to add here is far more likely to be a page than these two are.
+ *
+ * Two were added that way (#9700), and they are no pages either: being made
+ * an OWNER of an on-call policy or of an on-call schedule. They carry ON_CALL
+ * because of what they are about, not because anyone is paged: no deadline,
+ * nothing to acknowledge, and the same fan-out - an owner rule adding a team
+ * to fifty policies is fifty emails per member. Being made the owner of an
+ * incoming call policy is the same notice, without ON_CALL in its name.
  */
 export const ROLLUP_ELIGIBLE_ON_CALL_ADMIN_EVENT_TYPES: ReadonlySet<NotificationSettingEventType> =
   new Set<NotificationSettingEventType>([
     NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY,
     NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY,
+    NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+    NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION,
   ]);
 
 /*

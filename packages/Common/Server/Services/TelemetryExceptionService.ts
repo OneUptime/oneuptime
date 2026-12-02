@@ -10,13 +10,16 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
 import PaymentRequiredException from "../../Types/Exception/PaymentRequiredException";
 import CodeTaskAccess from "../Utils/AI/CodeTask/CodeTaskAccess";
 import AIRunType from "../../Types/AI/AIRunType";
-import AIRunStatus, { AIRunStatusHelper } from "../../Types/AI/AIRunStatus";
+import AIRunStatus from "../../Types/AI/AIRunStatus";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../Types/AI/CodeFixTaskType";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import AIRunService from "./AIRunService";
 import FixRunBudget from "../Utils/AI/CodeFix/FixRunBudget";
+import CodeFixOnItsWay, {
+  CodeFixProblem,
+} from "../Utils/AI/CodeFix/CodeFixOnItsWay";
 import AIService from "./AIService";
 import CodeFixReadiness from "../Utils/AI/CodeFix/CodeFixReadiness";
 import ServiceService from "./ServiceService";
@@ -31,6 +34,8 @@ import TelemetryService from "../../Models/DatabaseModels/Service";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import HashedAddressSearch from "../Utils/Telemetry/HashedAddressSearch";
+import { HashedAddressSignal } from "../../Types/Telemetry/HashedAddressSearch";
 import Query from "../Types/Database/Query";
 import Select from "../Types/Database/Select";
 import Includes from "../../Types/BaseDatabase/Includes";
@@ -76,7 +81,10 @@ import TelemetryExceptionActivityService, {
   TelemetryExceptionActivityEntry,
 } from "./TelemetryExceptionActivityService";
 import CacheGenerations from "../Infrastructure/CacheGenerations";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import crypto from "crypto";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import {
   MAX_MERGED_FINGERPRINTS_PER_EXCEPTION,
@@ -96,7 +104,7 @@ export const EXCLUDED_FINGERPRINT_LIMIT: number = 5000;
  * for a fix: refused in these words (createCodeFixRunForException).
  */
 export const EXCEPTION_FIX_NOT_ALLOWED_MESSAGE: string =
-  "You can read this exception. Fixing it with AI works in its repository, and takes permission to edit that repository - ask a project admin for it.";
+  "You can read this exception. Fixing it with AI works in its repository, and takes permission to edit that repository - ask a Project Admin for it.";
 
 export interface CreateCodeFixRunForExceptionParams {
   telemetryExceptionId: ObjectID;
@@ -109,6 +117,13 @@ export interface CreateCodeFixRunForExceptionParams {
    * Code says what started it, and its pull request says why it opened.
    */
   triggeredByAiInsightId?: ObjectID | undefined;
+  /*
+   * The security case the fix is for (#10347): Fix With AI asks for it from
+   * the case's playbook. Stamped on the run, and from the run on the pull
+   * request it opens (CodeFixPullRequestRecord), so the case finds its
+   * fixes and its Fix step's check reads whether one shipped.
+   */
+  triggeredBySecurityCaseId?: ObjectID | undefined;
   /*
    * The repositories the run may be queued on (the AI rules' that started
    * it): the exception resolves only to one of them. Left out, to any.
@@ -222,6 +237,12 @@ const GROUP_FINGERPRINTS_GENERATION_TTL_SECONDS: number = 24 * 60 * 60;
  */
 const MAX_EXCEPTIONS_OF_ONE_FINGERPRINT: number = 20;
 
+const RESOLVED_OR_ARCHIVED_CACHE_MAX_ENTRIES: number = 10000;
+const RESOLVED_OR_ARCHIVED_CACHE_TTL_MS: number = 60 * 1000;
+const RESOLVED_OR_ARCHIVED_CACHE_TTL_SECONDS: number = 60;
+const RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE: string =
+  "exception-excluded-fingerprints";
+
 export class Service extends ProjectReferencesService<Model> {
   /*
    * The fingerprints merged into each exception, by project, generation
@@ -230,6 +251,16 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private groupFingerprints: InMemoryTTLCache<Array<string>> =
     new InMemoryTTLCache<Array<string>>(MAX_KEPT_GROUP_FINGERPRINTS);
+
+  /*
+   * Excluded (resolved / archived) exception fingerprints per
+   * (projectId, generation, serviceScopeHash, resolved, archived) for
+   * exception monitor evaluations (#11746). Generation is shared with
+   * groupFingerprints and bumped whenever isResolved, isArchived, or
+   * mergedIntoTelemetryExceptionId changes.
+   */
+  private resolvedOrArchivedFingerprintsCache: InMemoryTTLCache<Array<string>> =
+    new InMemoryTTLCache<Array<string>>(RESOLVED_OR_ARCHIVED_CACHE_MAX_ENTRIES);
 
   /*
    * Each project's generation of the group fingerprints kept: the shared
@@ -263,6 +294,10 @@ export class Service extends ProjectReferencesService<Model> {
    * unattributed ones), and a block with labels takes away the groups of the
    * resources carrying them. The occurrences behind a group (ExceptionInstance)
    * follow the same scope, so the list, its counts and the occurrences agree.
+   *
+   * A search for an IP address in a group's message also finds the groups
+   * whose address an IP Address rule hashed, by the project's token for it,
+   * as the occurrences' search does (HashedAddressSearch, #10418).
    */
   @CaptureSpan()
   protected override async onBeforeFind(
@@ -270,7 +305,9 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnFind<Model>> {
     findBy.query = await this.addExceptionScope(
       Service.hideMergedExceptions(
-        await this.withMergedFingerprintAliases(findBy.query),
+        await this.withMergedFingerprintAliases(
+          await Service.bindHashedAddressSearch(findBy.query, findBy.props),
+        ),
       ),
       findBy.props,
       DatabaseRequestType.Read,
@@ -285,13 +322,31 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<PositiveNumber> {
     countBy.query = await this.addExceptionScope(
       Service.hideMergedExceptions(
-        await this.withMergedFingerprintAliases(countBy.query),
+        await this.withMergedFingerprintAliases(
+          await Service.bindHashedAddressSearch(countBy.query, countBy.props),
+        ),
       ),
       countBy.props,
       DatabaseRequestType.Read,
     );
 
     return super.countBy(countBy);
+  }
+
+  // A read's message search, bound to the project's IP Address tokens (#10418).
+  private static async bindHashedAddressSearch<TQuery>(
+    query: TQuery,
+    props: DatabaseCommonInteractionProps | undefined,
+  ): Promise<TQuery> {
+    if (!query || props?.ignoreHooks) {
+      return query;
+    }
+
+    return await HashedAddressSearch.bindQuery({
+      query,
+      props,
+      signal: HashedAddressSignal.Exceptions,
+    });
   }
 
   /*
@@ -851,6 +906,24 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Read the project's current exception cache generation (CacheGenerations).
+   * Bumped on merge, unmerge, rekey, or status changes so ingest-side caches
+   * (e.g., merged-exception alias lookups and known-active occurrence buffers)
+   * invalidate cleanly across pods without extra Postgres reads.
+   */
+  @CaptureSpan()
+  public async getGroupFingerprintsGeneration(
+    projectId: ObjectID | string,
+  ): Promise<string> {
+    const key: string = Service.normalizeExceptionId(projectId);
+    if (!key) {
+      return "";
+    }
+
+    return await this.generations.get(key);
+  }
+
+  /*
    * After a merge or an unmerge in these projects (TelemetryExceptionMerge):
    * no group fingerprints kept of their exceptions before it are served
    * again - here at once, and in every other process through Redis. Never
@@ -878,6 +951,7 @@ export class Service extends ProjectReferencesService<Model> {
   // Drops every group fingerprint this process keeps. For tests.
   public clearGroupFingerprints(): void {
     this.groupFingerprints.clear();
+    this.resolvedOrArchivedFingerprintsCache.clear();
     this.generations.clear();
   }
 
@@ -940,6 +1014,12 @@ export class Service extends ProjectReferencesService<Model> {
    * the data means rather than who may see it - unless the query names them:
    * by id (an exception's own page, a link to it), or by the column itself
    * (the exceptions merged into one, which its page lists).
+   *
+   * Nor is a row that only keeps an exception's former fingerprint
+   * (#10619), which is always merged into its exception's group: left out
+   * by its own column too, so it stays out of every list even if the
+   * exception it was merged into is deleted and purged, which unmerges what
+   * was merged into it.
    */
   public static hideMergedExceptions<TQuery>(query: TQuery): TQuery {
     const record: Record<string, unknown> = (query || {}) as Record<
@@ -950,7 +1030,8 @@ export class Service extends ProjectReferencesService<Model> {
     if (
       "_id" in record ||
       "id" in record ||
-      "mergedIntoTelemetryExceptionId" in record
+      "mergedIntoTelemetryExceptionId" in record ||
+      "formerFingerprintOfTelemetryExceptionId" in record
     ) {
       return query;
     }
@@ -958,6 +1039,7 @@ export class Service extends ProjectReferencesService<Model> {
     return {
       ...record,
       mergedIntoTelemetryExceptionId: QueryHelper.isNull(),
+      formerFingerprintOfTelemetryExceptionId: QueryHelper.isNull(),
     } as TQuery;
   }
 
@@ -1089,6 +1171,31 @@ export class Service extends ProjectReferencesService<Model> {
       });
     }
 
+    /*
+     * When resolution, archive, or merge state changes, bump the project's
+     * cache generation so ingest pods immediately bypass buffered
+     * occurrence-count coalescing and detect regressions without waiting for
+     * TTL expiry (#11741).
+     */
+    if (
+      "isResolved" in write ||
+      "isArchived" in write ||
+      "mergedIntoTelemetryExceptionId" in write
+    ) {
+      const affectedProjectIds: Array<ObjectID> = [];
+      for (const updatedId of updatedItemIds) {
+        const row: ExceptionRowBeforeUpdate | undefined = before.get(
+          updatedId.toString().toLowerCase(),
+        );
+        if (row?.projectId) {
+          affectedProjectIds.push(row.projectId);
+        }
+      }
+      if (affectedProjectIds.length > 0) {
+        await this.forgetGroupFingerprints(affectedProjectIds);
+      }
+    }
+
     return onUpdate;
   }
 
@@ -1103,6 +1210,30 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     return { deleteBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    const projectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onDelete.deleteBy.props?.tenantId) {
+      projectIds.push(onDelete.deleteBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onDelete.deleteBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      projectIds.push(queryProjectId);
+    }
+    if (projectIds.length > 0) {
+      await this.forgetGroupFingerprints(projectIds);
+    }
+    return onDelete;
   }
 
   /*
@@ -1388,6 +1519,7 @@ export class Service extends ProjectReferencesService<Model> {
               _id: true,
               runnerId: true,
               isGlobalRunnerPicked: true,
+              repositoryHostedAt: true,
             },
             props: {
               isRoot: true,
@@ -1429,6 +1561,7 @@ export class Service extends ProjectReferencesService<Model> {
               projectId,
               runnerId: resolvedRepository.runnerId,
               isGlobalRunnerPicked: resolvedRepository.isGlobalRunnerPicked,
+              repositoryHostedAt: resolvedRepository.repositoryHostedAt,
             }
           : undefined,
       });
@@ -1734,10 +1867,11 @@ export class Service extends ProjectReferencesService<Model> {
        * FixException run must not block queuing a WriteRegressionTest run
        * and vice versa.
        */
-      await this.validateNoActiveCodeFixRunExists(
+      await this.validateNoActiveCodeFixRunExists({
+        projectId: telemetryException.projectId,
         telemetryExceptionId,
         taskType,
-      );
+      });
 
       /*
        * Cross-group duplicate guard: interpolated dynamic values (garbage
@@ -1779,6 +1913,11 @@ export class Service extends ProjectReferencesService<Model> {
       // The finding it is for, and the provider its AI rules picked.
       if (params.triggeredByAiInsightId) {
         run.triggeredByAiInsightId = params.triggeredByAiInsightId;
+      }
+
+      // The security case it fixes, so the case finds its pull request.
+      if (params.triggeredBySecurityCaseId) {
+        run.triggeredBySecurityCaseId = params.triggeredBySecurityCaseId;
       }
 
       if (params.llmProviderId) {
@@ -1828,38 +1967,28 @@ export class Service extends ProjectReferencesService<Model> {
     return createdRun;
   }
 
+  /*
+   * One task of a recipe at a time per exception, by the rule every fix
+   * holds to (CodeFixOnItsWay): a task of the exception and the recipe -
+   * a null recipe is an exception fix (rows from before recipes) - whose
+   * turn is queued or running, its first turn, a fix asked again or a reply
+   * someone sent in Code alike. Refused saying what is on its way, and
+   * where to follow it.
+   */
   @CaptureSpan()
-  private async validateNoActiveCodeFixRunExists(
-    telemetryExceptionId: ObjectID,
-    taskType: CodeFixTaskType,
-  ): Promise<void> {
-    const existingRun: AIRun | null = await AIRunService.findOneBy({
-      query: {
-        runType: AIRunType.CodeFix,
-        triggeredByTelemetryExceptionId: telemetryExceptionId,
-        /*
-         * A null codeFixTaskType means FixException (rows created before
-         * task recipes existed), so the FixException guard must also match
-         * legacy null rows.
-         */
-        codeFixTaskType:
-          taskType === CodeFixTaskType.FixException
-            ? QueryHelper.equalToOrNull(CodeFixTaskType.FixException)
-            : taskType,
-        status: QueryHelper.notIn(AIRunStatusHelper.terminalStatuses()),
-      },
-      select: {
-        _id: true,
-      },
-      props: {
-        isRoot: true,
-      },
+  private async validateNoActiveCodeFixRunExists(data: {
+    projectId: ObjectID;
+    telemetryExceptionId: ObjectID;
+    taskType: CodeFixTaskType;
+  }): Promise<void> {
+    const problem: CodeFixProblem = CodeFixOnItsWay.ofException({
+      projectId: data.projectId,
+      telemetryExceptionId: data.telemetryExceptionId,
+      taskTypes: [data.taskType],
     });
 
-    if (existingRun) {
-      throw new BadDataException(
-        `An AI agent task (${taskType}) is already in progress for this exception. Please wait for it to complete before creating a new one.`,
-      );
+    if (await CodeFixOnItsWay.findTurn(problem)) {
+      throw new BadDataException(CodeFixOnItsWay.getRefusal(problem));
     }
   }
 
@@ -1868,11 +1997,12 @@ export class Service extends ProjectReferencesService<Model> {
    * for the fix lane when their exceptionType and NORMALIZED message match
    * (normalizeExceptionText replaces UUIDs, IDs, emails, paths' dynamic
    * segments, timestamps...). Candidates are the exceptions behind
-   * (a) non-terminal CodeFix runs of the same recipe, and (b) OPEN
-   * AI-authored pull requests — a completed run whose PR is still open
-   * must keep blocking, or every interpolated variant re-fixes the same
-   * root cause (observed: 15 near-identical PRs for one invalid-uuid
-   * throw site).
+   * (a) tasks of the same recipe still on their way - a turn queued or
+   * running, a reply in Code included (CodeFixOnItsWay) - and (b) OPEN
+   * AI-authored pull requests, whichever turn of the task opened them — a
+   * completed run whose PR is still open must keep blocking, or every
+   * interpolated variant re-fixes the same root cause (observed: 15
+   * near-identical PRs for one invalid-uuid throw site).
    */
   @CaptureSpan()
   private async validateNoOpenFixForSimilarException(data: {
@@ -1882,29 +2012,16 @@ export class Service extends ProjectReferencesService<Model> {
     message: string;
     exceptionType: string;
   }): Promise<void> {
-    // (a) Exceptions with a non-terminal run of the same recipe.
-    const activeRuns: Array<AIRun> = await AIRunService.findBy({
-      query: {
+    /*
+     * (a) Exceptions with a task of the same recipe on its way - a null
+     * recipe is FixException, as for validateNoActiveCodeFixRunExists.
+     */
+    const activeExceptionIds: Array<ObjectID> =
+      await CodeFixOnItsWay.findExceptionIds({
         projectId: data.projectId,
-        runType: AIRunType.CodeFix,
-        /*
-         * A null codeFixTaskType means FixException (rows created before
-         * task recipes existed) — same legacy-null matching as
-         * validateNoActiveCodeFixRunExists.
-         */
-        codeFixTaskType:
-          data.taskType === CodeFixTaskType.FixException
-            ? QueryHelper.equalToOrNull(CodeFixTaskType.FixException)
-            : data.taskType,
-        status: QueryHelper.notIn(AIRunStatusHelper.terminalStatuses()),
-      },
-      select: {
-        triggeredByTelemetryExceptionId: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: { isRoot: true },
-    });
+        taskTypes: [data.taskType],
+        limit: LIMIT_MAX,
+      });
 
     // (b) Exceptions behind still-open AI pull requests.
     const openPullRequests: Array<AIAgentTaskPullRequest> =
@@ -1926,7 +2043,7 @@ export class Service extends ProjectReferencesService<Model> {
      * candidate-scan truncation instead of quietly missing duplicates.
      */
     if (
-      activeRuns.length >= LIMIT_MAX ||
+      activeExceptionIds.length >= LIMIT_MAX ||
       openPullRequests.length >= LIMIT_MAX
     ) {
       logger.warn(
@@ -1942,26 +2059,12 @@ export class Service extends ProjectReferencesService<Model> {
         return Boolean(runId);
       });
 
-    const openPrRuns: Array<AIRun> =
-      openPrRunIds.length > 0
-        ? await AIRunService.findBy({
-            query: {
-              _id: new Includes(openPrRunIds),
-              projectId: data.projectId,
-              runType: AIRunType.CodeFix,
-              codeFixTaskType:
-                data.taskType === CodeFixTaskType.FixException
-                  ? QueryHelper.equalToOrNull(CodeFixTaskType.FixException)
-                  : data.taskType,
-            },
-            select: {
-              triggeredByTelemetryExceptionId: true,
-            },
-            limit: LIMIT_MAX,
-            skip: 0,
-            props: { isRoot: true },
-          })
-        : [];
+    const openPrExceptionIds: Array<ObjectID> =
+      await this.findExceptionsOfPullRequestTasks({
+        projectId: data.projectId,
+        taskType: data.taskType,
+        runIds: openPrRunIds,
+      });
 
     /*
      * The target exception is deliberately NOT excluded: its own COMPLETED
@@ -1972,15 +2075,8 @@ export class Service extends ProjectReferencesService<Model> {
     const candidateExceptionIds: Array<ObjectID> = [];
     const seenIds: Set<string> = new Set<string>();
 
-    for (const run of [...activeRuns, ...openPrRuns]) {
-      const exceptionId: ObjectID | undefined =
-        run.triggeredByTelemetryExceptionId;
-
-      if (!exceptionId) {
-        continue;
-      }
-
-      const idString: string = exceptionId.toString();
+    for (const exceptionId of [...activeExceptionIds, ...openPrExceptionIds]) {
+      const idString: string = exceptionId.toString().toLowerCase();
 
       if (seenIds.has(idString)) {
         continue;
@@ -2032,6 +2128,79 @@ export class Service extends ProjectReferencesService<Model> {
         `A similar exception (same type and normalized message, exception ${candidate._id?.toString()}) already has an AI agent task in progress or an open AI pull request. Review that pull request instead of opening another one for the same root cause.`,
       );
     }
+  }
+
+  /*
+   * The exceptions behind the pull requests the runs `runIds` opened, for
+   * fixes of the recipe (a null recipe is FixException). A pull request is
+   * its task's, whichever turn opened it: a reply someone sent in Code
+   * carries no exception or recipe of its own, so each run is read with its
+   * task's first turn, and whichever of the two is a fix of the recipe names
+   * the exception.
+   */
+  private async findExceptionsOfPullRequestTasks(data: {
+    projectId: ObjectID;
+    taskType: CodeFixTaskType;
+    runIds: Array<ObjectID>;
+  }): Promise<Array<ObjectID>> {
+    if (data.runIds.length === 0) {
+      return [];
+    }
+
+    const runs: Array<AIRun> = await AIRunService.findBy({
+      query: {
+        _id: new Includes(data.runIds),
+        projectId: data.projectId,
+        runType: AIRunType.CodeFix,
+      },
+      select: {
+        _id: true,
+        codeTaskId: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const turnAndTaskIds: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const run of runs) {
+      for (const id of [run.id, run.codeTaskId]) {
+        if (id) {
+          turnAndTaskIds.set(id.toString().toLowerCase(), id);
+        }
+      }
+    }
+
+    if (turnAndTaskIds.size === 0) {
+      return [];
+    }
+
+    const fixes: Array<AIRun> = await AIRunService.findBy({
+      query: {
+        _id: new Includes(Array.from(turnAndTaskIds.values())),
+        projectId: data.projectId,
+        runType: AIRunType.CodeFix,
+        codeFixTaskType:
+          data.taskType === CodeFixTaskType.FixException
+            ? QueryHelper.equalToOrNull(CodeFixTaskType.FixException)
+            : data.taskType,
+      },
+      select: {
+        triggeredByTelemetryExceptionId: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    return fixes
+      .map((fix: AIRun): ObjectID | undefined => {
+        return fix.triggeredByTelemetryExceptionId;
+      })
+      .filter((exceptionId: ObjectID | undefined): exceptionId is ObjectID => {
+        return Boolean(exceptionId);
+      });
   }
 
   @CaptureSpan()
@@ -2177,6 +2346,59 @@ export class Service extends ProjectReferencesService<Model> {
       return [];
     }
 
+    const useCache: boolean = Redis.isConnected();
+    let cacheKey: string | null = null;
+
+    if (useCache) {
+      const projectIdStr: string = Service.normalizeExceptionId(data.projectId);
+      const generation: string = await this.generations.get(projectIdStr);
+      const serviceScope: string =
+        data.telemetryServiceIds && data.telemetryServiceIds.length > 0
+          ? crypto
+              .createHash("sha256")
+              .update(
+                data.telemetryServiceIds
+                  .map((id: ObjectID): string => {
+                    return id.toString().toLowerCase();
+                  })
+                  .sort()
+                  .join(","),
+              )
+              .digest("hex")
+              .slice(0, 16)
+          : "all";
+      cacheKey = `${projectIdStr}:${generation}:${serviceScope}:${data.resolved ? 1 : 0}:${data.archived ? 1 : 0}`;
+
+      const l1Hit: Array<string> | undefined =
+        this.resolvedOrArchivedFingerprintsCache.get(cacheKey);
+      if (l1Hit !== undefined) {
+        return [...l1Hit];
+      }
+
+      try {
+        const redisHit: string | null = await GlobalCache.getString(
+          RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE,
+          cacheKey,
+        );
+        if (redisHit !== null) {
+          const parsed: Array<string> = JSON.parse(redisHit) as Array<string>;
+          if (Array.isArray(parsed)) {
+            this.resolvedOrArchivedFingerprintsCache.set(
+              cacheKey,
+              parsed,
+              RESOLVED_OR_ARCHIVED_CACHE_TTL_MS,
+            );
+            return [...parsed];
+          }
+        }
+      } catch (err) {
+        logger.debug(
+          "TelemetryException excluded fingerprints Redis read failed; falling back to DB",
+        );
+        logger.debug(err);
+      }
+    }
+
     // resolved-OR-archived needs two indexed lookups — findBy has no OR.
     const resultsPerStatus: Array<Array<Model>> = await Promise.all(
       statusFilters.map(
@@ -2272,7 +2494,32 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    return Array.from(fingerprints);
+    const result: Array<string> = Array.from(fingerprints);
+
+    if (useCache && cacheKey) {
+      this.resolvedOrArchivedFingerprintsCache.set(
+        cacheKey,
+        result,
+        RESOLVED_OR_ARCHIVED_CACHE_TTL_MS,
+      );
+      try {
+        await GlobalCache.setString(
+          RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE,
+          cacheKey,
+          JSON.stringify(result),
+          {
+            expiresInSeconds: RESOLVED_OR_ARCHIVED_CACHE_TTL_SECONDS,
+          },
+        );
+      } catch (err) {
+        logger.debug(
+          "TelemetryException excluded fingerprints Redis write failed",
+        );
+        logger.debug(err);
+      }
+    }
+
+    return [...result];
   }
 
   /*
@@ -2410,6 +2657,10 @@ export class Service extends ProjectReferencesService<Model> {
       .andWhere(`"TelemetryException"."deletedAt" IS NULL`)
       // A merged exception counts in the one it was merged into.
       .andWhere(`"TelemetryException"."mergedIntoTelemetryExceptionId" IS NULL`)
+      // And a former fingerprint is no exception (hideMergedExceptions).
+      .andWhere(
+        `"TelemetryException"."formerFingerprintOfTelemetryExceptionId" IS NULL`,
+      )
       .andWhere(`"TelemetryException"."primaryEntityId" IS NOT NULL`)
       .groupBy(`"TelemetryException"."primaryEntityId"`)
       .addGroupBy(`"TelemetryException"."primaryEntityType"`)

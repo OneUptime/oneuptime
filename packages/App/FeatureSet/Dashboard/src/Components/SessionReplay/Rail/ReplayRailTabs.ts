@@ -1,5 +1,12 @@
 import { ReplayTimelineEventKind } from "../ReplayTimelineTypes";
 import {
+  PluralTemplate,
+  Translator,
+  createTranslator,
+  translationKey,
+} from "Common/Types/Translator";
+import { getArrowOn } from "Common/Types/DirectionArrow";
+import {
   ReplayBackendSignalKind,
   ReplayBackendSignalsSlot,
   ReplayBackendSignalsState,
@@ -75,32 +82,49 @@ export interface ReplayRailGlyph {
 }
 
 /*
+ * A kind's glyph and the noun a screen reader says for it, a key worded in
+ * the reader's language (#6516). A null label is
+ * the arrow that points on, the way the line reads (getArrowOn): a request
+ * goes out, and on a page read from the right it points left, as an icon
+ * that points along the line turns round there.
+ */
+interface ReplayKindGlyph {
+  label: string | null;
+  noun: string;
+}
+
+/*
  * The one marker with a glyph of its own: a recording pause is where the
  * footage stops and starts again, which a viewer scanning the merged
  * stream should not have to read every title to find.
  */
-const IDLE_PAUSE_GLYPH: { label: string; noun: string } = {
+const IDLE_PAUSE_GLYPH: ReplayKindGlyph = {
   label: "‖",
-  noun: "recording pause",
+  noun: translationKey("recording pause"),
 };
 
-const KIND_GLYPHS: Record<ReplaySignalKind, { label: string; noun: string }> = {
-  console: { label: "·", noun: "console" },
-  network: { label: "→", noun: "request" },
-  navigation: { label: "↗", noun: "navigation" },
-  interaction: { label: "○", noun: "click" },
-  frustration: { label: "z", noun: "frustration" },
+// A reader without a language of their own reads the rail in English.
+const ENGLISH: Translator = createTranslator(undefined, undefined, {
+  drawsOnPage: true,
+});
+
+const KIND_GLYPHS: Record<ReplaySignalKind, ReplayKindGlyph> = {
+  console: { label: "·", noun: translationKey("console") },
+  network: { label: null, noun: translationKey("request") },
+  navigation: { label: "↗", noun: translationKey("navigation") },
+  interaction: { label: "○", noun: translationKey("click") },
+  frustration: { label: "z", noun: translationKey("frustration") },
   /*
    * An hourglass: what a performance row measures is time. It was a circled
    * c (ⓒ), which every font draws as the copyright sign.
    */
-  performance: { label: "⧗", noun: "performance" },
-  "client-error": { label: "!", noun: "client error" },
-  "server-error": { label: "‼", noun: "server exception" },
-  log: { label: "=", noun: "log" },
-  span: { label: "/", noun: "trace" },
-  custom: { label: "*", noun: "custom event" },
-  marker: { label: "#", noun: "marker" },
+  performance: { label: "⧗", noun: translationKey("performance") },
+  "client-error": { label: "!", noun: translationKey("client error") },
+  "server-error": { label: "‼", noun: translationKey("server exception") },
+  log: { label: "=", noun: translationKey("log") },
+  span: { label: "/", noun: translationKey("trace") },
+  custom: { label: "*", noun: translationKey("custom event") },
+  marker: { label: "#", noun: translationKey("marker") },
 };
 
 /*
@@ -124,7 +148,9 @@ export function getRailStatusWords(signal: ReplaySignal): string | null {
   }
 
   if (signal.kind === "performance") {
-    return signal.detail["kind"] === "web-vital" ? null : "over budget";
+    return signal.detail["kind"] === "web-vital"
+      ? null
+      : translationKey("over budget");
   }
 
   if (signal.kind === "client-error" || signal.kind === "server-error") {
@@ -132,14 +158,26 @@ export function getRailStatusWords(signal: ReplaySignal): string | null {
   }
 
   if (signal.kind === "network") {
-    return signal.severity === "error" ? "failed" : "warning";
+    return signal.severity === "error"
+      ? translationKey("failed")
+      : translationKey("warning");
   }
 
-  return signal.severity === "error" ? "error" : "warning";
+  return signal.severity === "error"
+    ? translationKey("error")
+    : translationKey("warning");
 }
 
-export function glyphForSignal(signal: ReplaySignal): ReplayRailGlyph {
-  const glyph: { label: string; noun: string } =
+/*
+ * A signal's glyph, for a rail read in the translator's language: its
+ * noun and what its colour says, in the reader's words - "Anfrage
+ * fehlgeschlagen" in German (#6516).
+ */
+export function glyphForSignal(
+  signal: ReplaySignal,
+  translator: Translator = ENGLISH,
+): ReplayRailGlyph {
+  const glyph: ReplayKindGlyph =
     signal.kind === "marker" && signal.detail["markerKind"] === "idle-pause"
       ? IDLE_PAUSE_GLYPH
       : KIND_GLYPHS[signal.kind] || KIND_GLYPHS.marker;
@@ -159,11 +197,17 @@ export function glyphForSignal(signal: ReplaySignal): ReplayRailGlyph {
   }
 
   const statusWords: string | null = getRailStatusWords(signal);
+  const noun: string = translator.translateText(glyph.noun) ?? glyph.noun;
 
   return {
-    label: glyph.label,
+    label: glyph.label ?? getArrowOn(translator.language),
     className: className,
-    description: statusWords ? `${glyph.noun} ${statusWords}` : glyph.noun,
+    description: statusWords
+      ? translator.translateTemplate("{{kind}} {{status}}", {
+          kind: noun,
+          status: translator.translateText(statusWords) ?? statusWords,
+        })
+      : noun,
   };
 }
 
@@ -340,9 +384,21 @@ export function tabsWithTruncatedRecordingRows(
  * Null once every segment is loaded (nothing to qualify) or when the
  * total is unknown (a claim about M we cannot make).
  */
+/*
+ * How much of the footage the recording rows come from, while it loads.
+ * Counted by the whole, so a language words its own "one" and other forms.
+ */
+export const RAIL_COVERAGE_NOTE: PluralTemplate = {
+  one: "Recording rows come from {{loaded}} of {{count}} segment loaded so far; they fill in as footage loads",
+  other:
+    "Recording rows come from {{loaded}} of {{count}} segments loaded so far; they fill in as footage loads",
+};
+
 export function describeRailCoverage(args: {
   loadedChunkCount: number | null | undefined;
   totalChunkCount: number | null | undefined;
+  // The reader's; without one, the English it always was.
+  translator?: Translator | undefined;
 }): string | null {
   const loaded: number | null =
     typeof args.loadedChunkCount === "number" &&
@@ -361,6 +417,12 @@ export function describeRailCoverage(args: {
 
   if (loaded >= total) {
     return null;
+  }
+
+  if (args.translator) {
+    return args.translator.translatePlural(RAIL_COVERAGE_NOTE, total, {
+      loaded: args.translator.formatNumber(loaded),
+    });
   }
 
   const noun: string = total === 1 ? "segment" : "segments";

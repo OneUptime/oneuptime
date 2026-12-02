@@ -15,6 +15,8 @@ import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
 import { sortLabelNames } from "../../../../Utils/LabelOrder";
 import { isOnCallDirectPage } from "../../../../Types/OnCallDutyPolicy/OnCallDirectPage";
+import { getOnCallPageStatusLabel } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import UserNotificationEventType from "../../../../Types/UserNotification/UserNotificationEventType";
 import {
   AIChatCitationTargetType,
   AIChatWidgetColumn,
@@ -33,12 +35,48 @@ import Select from "../../../Types/Database/Select";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
 import {
+  EscalationRuleCardData,
+  getOnCallPolicyCardWords,
+  getOnCallScheduleCardWords,
+} from "./ReadCardWords";
+import {
   ObservabilityTool,
   ToolArgs,
   ToolContext,
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  AI_READ_CARD_LINES,
+  AIActionSentence,
+  AIActionSentenceValue,
+  AIActionTableCell,
+  aiActionPluralSentence,
+  aiActionSentence,
+  describeAIActionTableCell,
+  AI_READ_CARD_NAME,
+  aiActionFigure,
+  aiActionList,
+  aiActionTerm,
+  describeAIActionSentence,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_RECORD_TABLE_CELLS,
+  AI_READ_RECORD_TABLE_LINES,
+  AI_READ_RECORD_TABLE_PLURAL_SENTENCES,
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+  AI_READ_ESCALATION_CHAIN,
+  AI_READ_ESCALATION_CHAIN_TERMS,
+  AI_READ_ON_CALL_PAGE_STATUSES,
+  AI_READ_NOTIFICATION_STATUSES,
+} from "../../../../Types/AI/AIReadTableWords";
+import {
+  citationSentence,
+  countFigure,
+  respondersValue,
+} from "./ReadTableWords";
 
 /*
  * Derived from the model ACLs so the tool gates can never drift from RBAC.
@@ -80,7 +118,7 @@ const resolveExecutionLogReadPermissions: () => Array<Permission> =
  * "Nobody on call" is a state worth naming, not missing data — an uncovered
  * schedule must never render as a silent blank the model glosses over.
  */
-const NO_ONE_ON_CALL: string = "No one is on call";
+const NO_ONE_ON_CALL: string = AI_READ_CARD_LINES.noOneOnCall;
 
 /*
  * What a rule that pages the next person in a schedule's rotation pages, for
@@ -90,7 +128,7 @@ const NO_ONE_ON_CALL: string = "No one is on call";
 export const NEXT_IN_ROTATION_TARGET_NOTE: string =
   "next in rotation: the person after whoever is on call, passing over anyone away";
 const SCHEDULE_NOT_ACCESSIBLE: string =
-  "Schedule not accessible (no read access or deleted)";
+  AI_READ_RECORD_TABLE_CELLS.scheduleNotAccessible;
 
 function nameOf(user: User | undefined | null): string | undefined {
   const displayName: string = user?.name?.toString().trim() || "";
@@ -104,6 +142,11 @@ interface EscalationRuleTargets {
   users: Array<string>;
   teams: Array<string>;
   schedules: Array<string>;
+  /*
+   * The schedules a rule pages the next in rotation of, by their entry in
+   * `schedules` ("Primary (next in rotation: ...)"): the table words them.
+   */
+  nextInRotation?: Set<string> | undefined;
 }
 
 interface PolicyEscalationData {
@@ -266,28 +309,23 @@ async function fetchEscalationData(
     const scheduleName: string =
       link.onCallDutyPolicySchedule?.name || "Unknown schedule";
 
-    getOrCreateTargets(data.targetsByRuleId, ruleKey).schedules.push(
-      link.pageNextInRotation
-        ? `${scheduleName} (${NEXT_IN_ROTATION_TARGET_NOTE})`
-        : scheduleName,
+    const targets: EscalationRuleTargets = getOrCreateTargets(
+      data.targetsByRuleId,
+      ruleKey,
     );
+    const entry: string = link.pageNextInRotation
+      ? `${scheduleName} (${NEXT_IN_ROTATION_TARGET_NOTE})`
+      : scheduleName;
+
+    targets.schedules.push(entry);
+
+    if (link.pageNextInRotation) {
+      targets.nextInRotation = targets.nextInRotation || new Set<string>();
+      targets.nextInRotation.add(entry);
+    }
   }
 
   return data;
-}
-
-function formatRuleTargets(targets: EscalationRuleTargets | undefined): string {
-  const parts: Array<string> = [];
-  if (targets && targets.users.length > 0) {
-    parts.push(`users [${targets.users.join(", ")}]`);
-  }
-  if (targets && targets.teams.length > 0) {
-    parts.push(`teams [${targets.teams.join(", ")}]`);
-  }
-  if (targets && targets.schedules.length > 0) {
-    parts.push(`schedules [${targets.schedules.join(", ")}]`);
-  }
-  return parts.join(", ") || "no targets";
 }
 
 function formatEscalationChain(
@@ -295,20 +333,147 @@ function formatEscalationChain(
   targetsByRuleId: Map<string, EscalationRuleTargets>,
 ): string {
   if (rules.length === 0) {
-    return "No escalation rules configured";
+    return AI_READ_RECORD_TABLE_CELLS.noEscalationRules;
   }
 
   return rules
     .map((rule: OnCallDutyPolicyEscalationRule): string => {
-      const targetText: string = formatRuleTargets(
-        targetsByRuleId.get(rule.id?.toString() || ""),
+      return describeAIActionSentence(
+        getEscalationRuleWords(
+          rule,
+          targetsByRuleId.get(rule.id?.toString() || ""),
+        ),
       );
-      const escalateText: string = rule.escalateAfterInMinutes
-        ? ` (escalates after ${rule.escalateAfterInMinutes}m)`
-        : "";
-      return `${rule.order ?? "?"}. ${rule.name || "Unnamed rule"}: ${targetText}${escalateText}`;
     })
     .join(" | ");
+}
+
+/*
+ * One rule of a policy's chain, as words (issue #8313): its place, its
+ * name, whom it pages - "users [Ana]", the kinds in the reader's language
+ * and the names as named - and when it escalates. Its English is what
+ * formatEscalationChain says of it to the model.
+ */
+export function getEscalationRuleWords(
+  rule: Pick<
+    OnCallDutyPolicyEscalationRule,
+    "order" | "name" | "escalateAfterInMinutes"
+  >,
+  targets: EscalationRuleTargets | undefined,
+): AIActionSentence {
+  const names: (list: Array<string>) => AIActionSentenceValue = (
+    list: Array<string>,
+  ): AIActionSentenceValue => {
+    return aiActionList(
+      list.map((name: string): AIActionSentence => {
+        return aiActionSentence(AI_READ_CARD_NAME, { name });
+      }),
+    );
+  };
+  const groups: Array<AIActionSentence> = [];
+
+  if (targets && targets.users.length > 0) {
+    groups.push(
+      aiActionSentence(AI_READ_ESCALATION_CHAIN.users, {
+        names: names(targets.users),
+      }),
+    );
+  }
+
+  if (targets && targets.teams.length > 0) {
+    groups.push(
+      aiActionSentence(AI_READ_ESCALATION_CHAIN.teams, {
+        names: names(targets.teams),
+      }),
+    );
+  }
+
+  if (targets && targets.schedules.length > 0) {
+    const suffix: string = ` (${NEXT_IN_ROTATION_TARGET_NOTE})`;
+
+    groups.push(
+      aiActionSentence(AI_READ_ESCALATION_CHAIN.schedules, {
+        names: aiActionList(
+          targets.schedules.map((entry: string): AIActionSentence => {
+            return targets.nextInRotation?.has(entry) && entry.endsWith(suffix)
+              ? aiActionSentence(AI_READ_ESCALATION_CHAIN.nextInRotation, {
+                  name: entry.slice(0, -suffix.length),
+                })
+              : aiActionSentence(AI_READ_CARD_NAME, { name: entry });
+          }),
+        ),
+      }),
+    );
+  }
+
+  const values: Record<string, AIActionSentenceValue> = {
+    order:
+      typeof rule.order === "number" && Number.isFinite(rule.order)
+        ? aiActionFigure(rule.order)
+        : "?",
+    name: rule.name || aiActionTerm(AI_READ_ESCALATION_CHAIN_TERMS.unnamedRule),
+    targets:
+      groups.length > 0
+        ? aiActionList(groups)
+        : aiActionTerm(AI_READ_ESCALATION_CHAIN_TERMS.noTargets),
+  };
+
+  return rule.escalateAfterInMinutes
+    ? aiActionSentence(AI_READ_ESCALATION_CHAIN.ruleEscalates, {
+        ...values,
+        minutes: aiActionFigure(rule.escalateAfterInMinutes),
+      })
+    : aiActionSentence(AI_READ_ESCALATION_CHAIN.rule, values);
+}
+
+/*
+ * A policy's chain as the table's cell (issue #8313): each rule's words, in
+ * a list the reader's language joins; no rules said so.
+ */
+export function getEscalationChainCell(
+  rules: Array<OnCallDutyPolicyEscalationRule>,
+  targetsByRuleId: Map<string, EscalationRuleTargets>,
+): AIActionSentence {
+  if (rules.length === 0) {
+    return aiActionSentence(AI_READ_RECORD_TABLE_CELLS.noEscalationRules);
+  }
+
+  return aiActionSentence(AI_READ_CARD_NAME, {
+    name: aiActionList(
+      rules.map((rule: OnCallDutyPolicyEscalationRule): AIActionSentence => {
+        return getEscalationRuleWords(
+          rule,
+          targetsByRuleId.get(rule.id?.toString() || ""),
+        );
+      }),
+    ),
+  });
+}
+
+/*
+ * Who a page notified, and how it went, as words (issue #8313): "Ana:
+ * Completed (acknowledged)" - the status in the reader's language when it
+ * is one of OneUptime's, else as stored. One they escalated, stored
+ * "Passed On", reads "Escalated", as the logs say it.
+ */
+export function getNotifiedPersonWords(data: {
+  name: string;
+  status: string;
+  isAcknowledged: boolean;
+}): AIActionSentence {
+  const label: string = getOnCallPageStatusLabel(data.status);
+  const status: AIActionSentenceValue = AI_READ_NOTIFICATION_STATUSES.includes(
+    label,
+  )
+    ? aiActionTerm(label)
+    : data.status;
+
+  return aiActionSentence(
+    data.isAcknowledged
+      ? AI_READ_ESCALATION_CHAIN.notifiedPersonAcknowledged
+      : AI_READ_ESCALATION_CHAIN.notifiedPerson,
+    { name: data.name, status },
+  );
 }
 
 /*
@@ -317,7 +482,7 @@ function formatEscalationChain(
  * one; read by id, one is still returned, flagged, with this said alongside.
  */
 export const ARCHIVED_ON_CALL_POLICY_NOTE: string =
-  "This on-call policy is archived, so it pages no one: incidents and alerts that list it notify nobody through it. Unarchive it to use it again.";
+  AI_READ_RECORD_TABLE_LINES.onCallPolicyArchived;
 
 /*
  * ---------------------------------------------------------------------------
@@ -327,7 +492,7 @@ export const ARCHIVED_ON_CALL_POLICY_NOTE: string =
 export const QueryOnCallPoliciesTool: ObservabilityTool = {
   name: "query_on_call_policies",
   description:
-    "Query on-call duty policies in this project — who gets paged and in what order. List mode returns each policy (id, name, description) with its escalation rule chain: rule order plus the users, teams and schedules each rule pages. Pass onCallPolicyId to get full details of one policy. Archived policies page no one and are left out of the list. Use this to find the id to pass to page_on_call_policy, get_on_call_status or query_on_call_pages.",
+    "Query on-call policies in this project — who gets paged and in what order. List mode returns each policy (id, name, description) with its escalation rule chain: rule order plus the users, teams and schedules each rule pages. Pass onCallPolicyId to get full details of one policy. Archived policies page no one and are left out of the list. Use this to find the id to pass to page_on_call_policy, get_on_call_status or query_on_call_pages.",
   inputSchema: {
     type: "object",
     properties: {
@@ -423,17 +588,18 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
       const serialized: SerializedResult =
         ToolResultSerializer.serializeRows(rows);
 
-      const ruleFields: Array<{ label: string; value: string }> = rules.map(
-        (rule: OnCallDutyPolicyEscalationRule) => {
-          const targetText: string = formatRuleTargets(
-            escalation.targetsByRuleId.get(rule.id?.toString() || ""),
-          );
-          const escalateText: string = rule.escalateAfterInMinutes
-            ? ` (escalates after ${rule.escalateAfterInMinutes}m)`
-            : "";
+      // Each rule as the card says it: whom it pages, by kind and name.
+      const ruleCards: Array<EscalationRuleCardData> = rules.map(
+        (rule: OnCallDutyPolicyEscalationRule): EscalationRuleCardData => {
+          const targets: EscalationRuleTargets | undefined =
+            escalation.targetsByRuleId.get(rule.id?.toString() || "");
           return {
-            label: `Rule ${rule.order ?? "?"}${rule.name ? ` — ${rule.name}` : ""}`,
-            value: `${targetText}${escalateText}`,
+            order: rule.order,
+            name: rule.name,
+            users: targets?.users || [],
+            teams: targets?.teams || [],
+            schedules: targets?.schedules || [],
+            escalateAfterInMinutes: rule.escalateAfterInMinutes,
           };
         },
       );
@@ -444,7 +610,9 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
             ? `${ARCHIVED_ON_CALL_POLICY_NOTE}\n${serialized.text}`
             : serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `On-call policy '${policy?.name || onCallPolicyId.toString()}'`,
+        ...citationSentence(AI_READ_CITATIONS.onCallPolicy, {
+          policy: policy?.name || onCallPolicyId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.OnCallPolicyView,
           params: { onCallDutyPolicyId: onCallPolicyId.toString() },
@@ -454,22 +622,13 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
         widget: policy
           ? WidgetBuilder.resourceCard({
               title: `On-call policy: ${policy.name || ""}`.trim(),
-              resourceType: "On-Call Policy",
               heading: policy.name || onCallPolicyId.toString(),
-              subheading: policy.description,
-              fields: [
-                ...(policy.isArchived === true
-                  ? [{ label: "Archived", value: "Yes - pages no one" }]
-                  : []),
-                ...(ruleFields.length > 0
-                  ? ruleFields
-                  : [
-                      {
-                        label: "Escalation rules",
-                        value: "None configured",
-                      },
-                    ]),
-              ],
+              // In the reader's language (issue #7175).
+              words: getOnCallPolicyCardWords({
+                description: policy.description || undefined,
+                isArchived: policy.isArchived === true,
+                rules: ruleCards,
+              }),
               link: {
                 type: AIChatCitationTargetType.OnCallPolicyView,
                 params: { onCallDutyPolicyId: onCallPolicyId.toString() },
@@ -529,6 +688,16 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
       ctx,
     );
 
+    // Each policy's chain, as words (issue #8313), row by row.
+    const chainCells: Array<AIActionSentence> = policies.map(
+      (policy: OnCallDutyPolicy): AIActionSentence => {
+        return getEscalationChainCell(
+          escalation.rulesByPolicyId.get(policy.id?.toString() || "") || [],
+          escalation.targetsByRuleId,
+        );
+      },
+    );
+
     const rows: Array<JSONObject> = policies.map((policy: OnCallDutyPolicy) => {
       const rules: Array<OnCallDutyPolicyEscalationRule> =
         escalation.rulesByPolicyId.get(policy.id?.toString() || "") || [];
@@ -555,9 +724,15 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
     return {
       dataForLlm: dataForLlm,
       rowCount: serialized.rowCount,
-      citationLabel: hasMore
-        ? `On-call policies (${rows.length} of ${total})`
-        : `On-call policies (${serialized.rowCount} found)`,
+      // In the reader's language (issue #7980).
+      ...(hasMore
+        ? citationSentence(AI_READ_CITATIONS.onCallPoliciesPaged, {
+            count: countFigure(rows.length),
+            total: countFigure(total),
+          })
+        : citationSentence(AI_READ_CITATIONS.onCallPolicies, {
+            count: countFigure(serialized.rowCount),
+          })),
       citationTarget: {
         type: AIChatCitationTargetType.OnCallPolicies,
       },
@@ -566,7 +741,24 @@ export const QueryOnCallPoliciesTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `On-call policies (${rows.length})`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.onCallPolicies,
+                  { count: countFigure(rows.length) },
+                ),
+                /*
+                 * Each chain in the reader's language (issue #8313): its
+                 * kinds of target and its escalation, the names as named.
+                 */
+                cells: chainCells.map(
+                  (
+                    escalationChain: AIActionSentence,
+                  ): Record<string, AIActionTableCell> => {
+                    return { escalationChain };
+                  },
+                ),
+              },
               columns: [
                 { key: "name", title: translationKey("Policy"), type: "text" },
                 {
@@ -624,21 +816,83 @@ const scheduleRosterSelect: Select<OnCallDutyPolicySchedule> = {
   rosterNextStartAt: true,
 };
 
-function scheduleStatusRow(
+/*
+ * The rows of "who is on call now", and the cells of each that are
+ * OneUptime's words (issue #7977): which schedule or rule a row is, and
+ * "No one is on call" - said in the reader's language by the chat's
+ * table, the names in them as named. Each row's text is its words in
+ * English, so the model reads what the table stores.
+ */
+interface WordedRows {
+  rows: Array<JSONObject>;
+  cells: Array<Record<string, AIActionTableCell>>;
+}
+
+function pushWordedRow(
+  target: WordedRows,
+  row: JSONObject,
+  cells: Record<string, AIActionTableCell>,
+): void {
+  const stored: JSONObject = { ...row };
+
+  for (const key of Object.keys(cells)) {
+    stored[key] = describeAIActionTableCell(cells[key]!);
+  }
+
+  target.rows.push(stored);
+  target.cells.push(cells);
+}
+
+// A rule's place in its policy's order, as a figure; "?" when it has none.
+function ruleOrderValue(
+  rule: OnCallDutyPolicyEscalationRule,
+): AIActionSentenceValue {
+  return typeof rule.order === "number" ? countFigure(rule.order) : "?";
+}
+
+function scheduleSentence(
   schedule: OnCallDutyPolicySchedule,
-  source?: string,
-): JSONObject {
+): AIActionSentence {
+  return aiActionSentence(AI_READ_RECORD_TABLE_CELLS.schedule, {
+    name: schedule.name || "",
+  });
+}
+
+function pushScheduleStatusRow(
+  target: WordedRows,
+  schedule: OnCallDutyPolicySchedule,
+  source?: AIActionSentence,
+): void {
   const currentName: string | undefined = nameOf(schedule.currentUserOnRoster);
-  return {
-    scheduleId: schedule.id?.toString(),
-    source: source ?? `Schedule '${schedule.name || ""}'`,
-    onCallNow: currentName || NO_ONE_ON_CALL,
-    onCallUserId: schedule.currentUserOnRoster?.id?.toString(),
-    onCallSince: schedule.rosterStartAt,
-    handsOffAt: schedule.rosterHandoffAt,
-    nextUp: nameOf(schedule.nextUserOnRoster),
-    nextStartsAt: schedule.rosterNextStartAt,
-  };
+
+  pushWordedRow(
+    target,
+    {
+      scheduleId: schedule.id?.toString(),
+      // Its words below, in English.
+      source: "",
+      onCallNow: currentName || "",
+      onCallUserId: schedule.currentUserOnRoster?.id?.toString(),
+      onCallSince: schedule.rosterStartAt,
+      handsOffAt: schedule.rosterHandoffAt,
+      nextUp: nameOf(schedule.nextUserOnRoster),
+      nextStartsAt: schedule.rosterNextStartAt,
+    },
+    {
+      source: source ?? scheduleSentence(schedule),
+      ...(currentName
+        ? {}
+        : { onCallNow: aiActionSentence(AI_READ_CARD_LINES.noOneOnCall) }),
+    },
+  );
+}
+
+function scheduleStatusRow(schedule: OnCallDutyPolicySchedule): JSONObject {
+  const target: WordedRows = { rows: [], cells: [] };
+
+  pushScheduleStatusRow(target, schedule);
+
+  return target.rows[0]!;
 }
 
 /*
@@ -664,10 +918,6 @@ function countResponders(rows: Array<JSONObject>): number {
     }
   }
   return responderKeys.size;
-}
-
-function respondersLabel(count: number): string {
-  return `${count} ${count === 1 ? "responder" : "responders"}`;
 }
 
 const onCallStatusColumns: Array<AIChatWidgetColumn> = [
@@ -741,34 +991,12 @@ export const GetOnCallStatusTool: ObservabilityTool = {
       const onCallNow: string =
         (rows[0]?.["onCallNow"] as string | undefined) || NO_ONE_ON_CALL;
 
-      const cardFields: Array<{ label: string; value: string }> = [];
-      if (schedule?.rosterStartAt) {
-        cardFields.push({
-          label: "On call since",
-          value: schedule.rosterStartAt.toISOString(),
-        });
-      }
-      if (schedule?.rosterHandoffAt) {
-        cardFields.push({
-          label: "Hands off at",
-          value: schedule.rosterHandoffAt.toISOString(),
-        });
-      }
-      const nextUp: string | undefined = nameOf(schedule?.nextUserOnRoster);
-      if (nextUp) {
-        cardFields.push({ label: "Next up", value: nextUp });
-      }
-      if (schedule?.rosterNextStartAt) {
-        cardFields.push({
-          label: "Next shift starts",
-          value: schedule.rosterNextStartAt.toISOString(),
-        });
-      }
-
       return {
         dataForLlm: serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `On-call now: '${schedule?.name || scheduleId.toString()}'`,
+        ...citationSentence(AI_READ_CITATIONS.onCallNowForSchedule, {
+          schedule: schedule?.name || scheduleId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.OnCallPolicies,
         },
@@ -777,13 +1005,18 @@ export const GetOnCallStatusTool: ObservabilityTool = {
         widget: schedule
           ? WidgetBuilder.resourceCard({
               title: `On-call schedule '${schedule.name || ""}'`.trim(),
-              resourceType: "On-Call Schedule",
               heading: schedule.name || scheduleId.toString(),
-              subheading:
-                onCallNow === NO_ONE_ON_CALL
-                  ? NO_ONE_ON_CALL
-                  : `On call now: ${onCallNow}`,
-              fields: cardFields,
+              /*
+               * In the reader's language (issue #7175): who is on call by
+               * name, and the shift's moments in the reader's time zone.
+               */
+              words: getOnCallScheduleCardWords({
+                onCallNow: onCallNow === NO_ONE_ON_CALL ? undefined : onCallNow,
+                rosterStartAt: schedule.rosterStartAt || undefined,
+                rosterHandoffAt: schedule.rosterHandoffAt || undefined,
+                nextUp: nameOf(schedule.nextUserOnRoster),
+                rosterNextStartAt: schedule.rosterNextStartAt || undefined,
+              }),
               link: { type: AIChatCitationTargetType.OnCallPolicies },
             })
           : undefined,
@@ -807,7 +1040,8 @@ export const GetOnCallStatusTool: ObservabilityTool = {
           dataForLlm:
             "(no rows found) — on-call policy not found or not accessible. Find valid ids with query_on_call_policies.",
           rowCount: 0,
-          citationLabel: "On-call now (policy not found)",
+          // In the reader's language (issue #8311).
+          ...citationSentence(AI_TOOL_CITATIONS.onCallNowPolicyNotFound),
           citationTarget: {
             type: AIChatCitationTargetType.OnCallPolicies,
           },
@@ -866,22 +1100,33 @@ export const GetOnCallStatusTool: ObservabilityTool = {
       const rules: Array<OnCallDutyPolicyEscalationRule> =
         escalation.rulesByPolicyId.get(onCallPolicyId.toString()) || [];
 
-      const rows: Array<JSONObject> = [];
+      // Each row with the cells of it that are OneUptime's words (#7977).
+      const worded: WordedRows = { rows: [], cells: [] };
+      const rows: Array<JSONObject> = worded.rows;
 
       for (const rule of rules) {
         const ruleKey: string = rule.id?.toString() || "";
-        const ruleLabel: string = `Rule ${rule.order ?? "?"}`;
+        const order: AIActionSentenceValue = ruleOrderValue(rule);
 
         for (const link of escalation.ruleUsers) {
           if (link.onCallDutyPolicyEscalationRuleId?.toString() !== ruleKey) {
             continue;
           }
-          rows.push({
-            source: `${ruleLabel} — direct responder`,
-            onCallNow: nameOf(link.user) || "Unknown user",
-            onCallUserId: link.user?.id?.toString(),
-            note: "Paged whenever this rule fires",
-          });
+          pushWordedRow(
+            worded,
+            {
+              source: "",
+              onCallNow: nameOf(link.user) || "Unknown user",
+              onCallUserId: link.user?.id?.toString(),
+              note: "Paged whenever this rule fires",
+            },
+            {
+              source: aiActionSentence(
+                AI_READ_RECORD_TABLE_CELLS.ruleDirectResponder,
+                { order },
+              ),
+            },
+          );
         }
 
         for (const link of escalation.ruleTeams) {
@@ -889,11 +1134,24 @@ export const GetOnCallStatusTool: ObservabilityTool = {
             continue;
           }
           const teamName: string = link.team?.name || "Unknown team";
-          rows.push({
-            source: `${ruleLabel} — team '${teamName}'`,
-            onCallNow: `All members of '${teamName}'`,
-            note: "Every team member is paged when this rule fires",
-          });
+          pushWordedRow(
+            worded,
+            {
+              source: "",
+              onCallNow: "",
+              note: "Every team member is paged when this rule fires",
+            },
+            {
+              source: aiActionSentence(AI_READ_RECORD_TABLE_CELLS.ruleTeam, {
+                order,
+                team: teamName,
+              }),
+              onCallNow: aiActionSentence(
+                AI_READ_RECORD_TABLE_CELLS.allMembersOfTeam,
+                { team: teamName },
+              ),
+            },
+          );
         }
 
         for (const link of escalation.ruleSchedules) {
@@ -916,26 +1174,54 @@ export const GetOnCallStatusTool: ObservabilityTool = {
               schedule.currentUserOnRoster,
             );
 
-            rows.push({
-              scheduleId: schedule.id?.toString(),
-              source: `${ruleLabel} — next in rotation of schedule '${schedule.name || ""}'`,
-              onCallNow: onCallName
-                ? `The person after ${onCallName} in the rotation`
-                : NO_ONE_ON_CALL,
-              note: `Pages the ${NEXT_IN_ROTATION_TARGET_NOTE}`,
-            });
+            pushWordedRow(
+              worded,
+              {
+                scheduleId: schedule.id?.toString(),
+                source: "",
+                onCallNow: "",
+                note: `Pages the ${NEXT_IN_ROTATION_TARGET_NOTE}`,
+              },
+              {
+                source: aiActionSentence(
+                  AI_READ_RECORD_TABLE_CELLS.ruleNextInRotation,
+                  { order, schedule: schedule.name || "" },
+                ),
+                onCallNow: onCallName
+                  ? aiActionSentence(
+                      AI_READ_RECORD_TABLE_CELLS.personAfterInRotation,
+                      { name: onCallName },
+                    )
+                  : aiActionSentence(AI_READ_CARD_LINES.noOneOnCall),
+              },
+            );
           } else if (schedule) {
-            rows.push(
-              scheduleStatusRow(
-                schedule,
-                `${ruleLabel} — schedule '${schedule.name || ""}'`,
-              ),
+            pushScheduleStatusRow(
+              worded,
+              schedule,
+              aiActionSentence(AI_READ_RECORD_TABLE_CELLS.ruleSchedule, {
+                order,
+                schedule: schedule.name || "",
+              }),
             );
           } else {
-            rows.push({
-              source: `${ruleLabel} — schedule '${link.onCallDutyPolicySchedule?.name || linkedScheduleId}'`,
-              onCallNow: SCHEDULE_NOT_ACCESSIBLE,
-            });
+            pushWordedRow(
+              worded,
+              { source: "", onCallNow: "" },
+              {
+                source: aiActionSentence(
+                  AI_READ_RECORD_TABLE_CELLS.ruleSchedule,
+                  {
+                    order,
+                    schedule:
+                      link.onCallDutyPolicySchedule?.name || linkedScheduleId,
+                  },
+                ),
+                onCallNow: aiActionSentence(
+                  AI_READ_RECORD_TABLE_CELLS.scheduleNotAccessible,
+                ),
+              },
+            );
           }
         }
       }
@@ -955,7 +1241,10 @@ export const GetOnCallStatusTool: ObservabilityTool = {
           ? `${ARCHIVED_ON_CALL_POLICY_NOTE}\n${serialized.text}`
           : serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `On-call now for '${policy.name || onCallPolicyId.toString()}' (${respondersLabel(countResponders(rows))})`,
+        ...citationSentence(AI_READ_CITATIONS.onCallNowForPolicy, {
+          policy: policy.name || onCallPolicyId.toString(),
+          responders: respondersValue(countResponders(rows)),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.OnCallPolicyView,
           params: { onCallDutyPolicyId: onCallPolicyId.toString() },
@@ -965,10 +1254,21 @@ export const GetOnCallStatusTool: ObservabilityTool = {
         widget:
           rows.length > 0
             ? WidgetBuilder.table({
-                title: `On-call now: ${policy.name || ""}`.trim(),
-                description: isArchivedPolicy
-                  ? ARCHIVED_ON_CALL_POLICY_NOTE
-                  : "Who each escalation rule pages, in order",
+                // In the reader's language (issue #7977).
+                words: {
+                  title: policy.name
+                    ? aiActionSentence(
+                        AI_READ_RECORD_TABLE_TITLES.onCallNowForPolicy,
+                        { policy: policy.name },
+                      )
+                    : aiActionSentence(AI_READ_RECORD_TABLE_TITLES.onCallNow),
+                  description: aiActionSentence(
+                    isArchivedPolicy
+                      ? AI_READ_RECORD_TABLE_LINES.onCallPolicyArchived
+                      : AI_READ_RECORD_TABLE_LINES.onCallPolicyRules,
+                  ),
+                  cells: worded.cells,
+                },
                 columns: onCallStatusColumns,
                 rows: rows,
                 link: {
@@ -992,11 +1292,14 @@ export const GetOnCallStatusTool: ObservabilityTool = {
         props: ctx.props,
       });
 
-    const rows: Array<JSONObject> = schedules.map(
-      (schedule: OnCallDutyPolicySchedule) => {
-        return scheduleStatusRow(schedule);
-      },
-    );
+    // Each schedule's row, and its cells that are OneUptime's words (#7977).
+    const worded: WordedRows = { rows: [], cells: [] };
+
+    for (const schedule of schedules) {
+      pushScheduleStatusRow(worded, schedule);
+    }
+
+    const rows: Array<JSONObject> = worded.rows;
 
     const serialized: SerializedResult =
       ToolResultSerializer.serializeRows(rows);
@@ -1004,7 +1307,9 @@ export const GetOnCallStatusTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `On-call now (${respondersLabel(countResponders(rows))})`,
+      ...citationSentence(AI_READ_CITATIONS.onCallNow, {
+        responders: respondersValue(countResponders(rows)),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.OnCallPolicies,
       },
@@ -1013,7 +1318,14 @@ export const GetOnCallStatusTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `On-call now (${rows.length} ${rows.length === 1 ? "schedule" : "schedules"})`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionPluralSentence(
+                  AI_READ_RECORD_TABLE_PLURAL_SENTENCES.onCallNowSchedules,
+                  rows.length,
+                ),
+                cells: worded.cells,
+              },
               columns: onCallStatusColumns,
               rows: rows,
               link: { type: AIChatCitationTargetType.OnCallPolicies },
@@ -1039,20 +1351,38 @@ export const GetOnCallStatusTool: ObservabilityTool = {
  * with a guess.
  */
 export const DIRECT_PAGE_POLICY_LABEL: string =
-  "Direct page (no on-call policy)";
+  AI_READ_RECORD_TABLE_CELLS.directPage;
 
-function formatTrigger(log: OnCallDutyPolicyExecutionLog): string | undefined {
+/*
+ * What started a page, as a sentence the chat's table says in the
+ * reader's language (issue #7977): the incident or alert by its number and
+ * title, or the person who paged.
+ */
+function getTriggerWords(
+  log: OnCallDutyPolicyExecutionLog,
+): AIActionSentence | undefined {
   if (log.triggeredByIncident) {
-    const incidentNumber: string = log.triggeredByIncident.incidentNumber
-      ? ` #${log.triggeredByIncident.incidentNumber}`
-      : "";
-    return `Incident${incidentNumber}: ${log.triggeredByIncident.title || ""}`.trim();
+    const title: string = (log.triggeredByIncident.title || "").trim();
+
+    return log.triggeredByIncident.incidentNumber
+      ? aiActionSentence(AI_READ_RECORD_TABLE_CELLS.triggeredByIncident, {
+          number: `#${log.triggeredByIncident.incidentNumber}`,
+          title,
+        })
+      : aiActionSentence(
+          AI_READ_RECORD_TABLE_CELLS.triggeredByIncidentUnnumbered,
+          { title },
+        );
   }
   if (log.triggeredByAlert) {
-    return `Alert: ${log.triggeredByAlert.title || ""}`.trim();
+    return aiActionSentence(AI_READ_RECORD_TABLE_CELLS.triggeredByAlert, {
+      title: (log.triggeredByAlert.title || "").trim(),
+    });
   }
   if (log.triggeredByUser) {
-    return `Manually triggered by ${nameOf(log.triggeredByUser) || "a user"}`;
+    return aiActionSentence(AI_READ_RECORD_TABLE_CELLS.triggeredByUser, {
+      name: nameOf(log.triggeredByUser) || "a user",
+    });
   }
   return undefined;
 }
@@ -1132,6 +1462,14 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
 
     const query: Query<OnCallDutyPolicyExecutionLog> = {
       createdAt: QueryHelper.inBetween(startTime, endTime),
+      /*
+       * Test pages (OnCallTestPage) are not pages about anything: they are
+       * left out of what OneUptime AI counts and lists as the on-call
+       * history, as they are left out of every on-call report.
+       */
+      userNotificationEventType: QueryHelper.notEquals(
+        UserNotificationEventType.TestPage,
+      ),
     };
     if (onCallPolicyId) {
       query.onCallDutyPolicyId = onCallPolicyId;
@@ -1235,26 +1573,81 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
       string,
       Array<string>
     >();
+    // The same, as words (issue #8313): a person's status in the reader's language.
+    const notifiedWordsByExecutionId: Map<
+      string,
+      Array<AIActionSentence>
+    > = new Map<string, Array<AIActionSentence>>();
     for (const userLog of userLogs) {
       const executionKey: string =
         userLog.onCallDutyPolicyExecutionLogId?.toString() || "";
       if (!executionKey) {
         continue;
       }
+      const words: AIActionSentence = getNotifiedPersonWords({
+        name: nameOf(userLog.user) || "Unknown user",
+        status: userLog.status || "Unknown",
+        isAcknowledged: Boolean(userLog.acknowledgedAt),
+      });
       const entries: Array<string> =
         notifiedByExecutionId.get(executionKey) || [];
-      entries.push(
-        `${nameOf(userLog.user) || "Unknown user"}: ${userLog.status || "Unknown"}${
-          userLog.acknowledgedAt ? " (acknowledged)" : ""
-        }`,
-      );
+      entries.push(describeAIActionSentence(words));
       notifiedByExecutionId.set(executionKey, entries);
+      notifiedWordsByExecutionId.set(executionKey, [
+        ...(notifiedWordsByExecutionId.get(executionKey) || []),
+        words,
+      ]);
     }
 
+    /*
+     * Each page's cells that are OneUptime's words (issue #7977): a direct
+     * page's policy, what started it, and that nobody was notified one by
+     * one - in the row as their English, for the model.
+     */
+    const cells: Array<Record<string, AIActionTableCell>> = logs.map(
+      (
+        log: OnCallDutyPolicyExecutionLog,
+      ): Record<string, AIActionTableCell> => {
+        const trigger: AIActionSentence | undefined = getTriggerWords(log);
+        const notifiedWords: Array<AIActionSentence> =
+          notifiedWordsByExecutionId.get(log.id?.toString() || "") || [];
+        const hasNotified: boolean = notifiedWords.length > 0;
+        // The page's status, as the pages list says it (issue #8313).
+        const status: string | undefined =
+          typeof log.status === "string" &&
+          AI_READ_ON_CALL_PAGE_STATUSES.includes(log.status)
+            ? log.status
+            : undefined;
+
+        return {
+          ...(status ? { status: aiActionTerm(status) } : {}),
+          ...(!log.onCallDutyPolicy?.name && isOnCallDirectPage(log)
+            ? {
+                policy: aiActionSentence(AI_READ_RECORD_TABLE_CELLS.directPage),
+              }
+            : {}),
+          ...(trigger ? { trigger } : {}),
+          ...(hasNotified
+            ? {
+                notified: aiActionSentence(AI_READ_CARD_NAME, {
+                  name: aiActionList(notifiedWords),
+                }),
+              }
+            : {
+                notified: aiActionSentence(
+                  AI_READ_RECORD_TABLE_CELLS.noNotificationsRecorded,
+                ),
+              }),
+        };
+      },
+    );
+
     const rows: Array<JSONObject> = logs.map(
-      (log: OnCallDutyPolicyExecutionLog) => {
+      (log: OnCallDutyPolicyExecutionLog, index: number) => {
         const notified: Array<string> =
           notifiedByExecutionId.get(log.id?.toString() || "") || [];
+        const trigger: AIActionTableCell | undefined =
+          cells[index]?.["trigger"];
         return {
           id: log.id?.toString(),
           triggeredAt: log.createdAt,
@@ -1262,7 +1655,7 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
             log.onCallDutyPolicy?.name ||
             (isOnCallDirectPage(log) ? DIRECT_PAGE_POLICY_LABEL : undefined),
           policyId: log.onCallDutyPolicy?.id?.toString(),
-          trigger: formatTrigger(log),
+          trigger: trigger ? describeAIActionTableCell(trigger) : undefined,
           /*
            * Who started a direct page: the workflow whose step did, or the
            * person who paged from a chat.
@@ -1280,7 +1673,7 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
           notified:
             notified.length > 0
               ? notified.join(", ")
-              : "No individual notifications recorded",
+              : AI_READ_RECORD_TABLE_CELLS.noNotificationsRecorded,
         };
       },
     );
@@ -1296,10 +1689,11 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
       1,
       Math.round((endTime.getTime() - startTime.getTime()) / (60 * 60 * 1000)),
     );
-    const windowLabel: string =
-      windowHours >= 48 && windowHours % 24 === 0
-        ? `${windowHours / 24}d`
-        : `${windowHours}h`;
+    const isWindowInDays: boolean = windowHours >= 48 && windowHours % 24 === 0;
+    // The window's length, as a figure the reader's language writes.
+    const windowValue: Record<string, AIActionSentenceValue> = isWindowInDays
+      ? { days: countFigure(windowHours / 24) }
+      : { hours: countFigure(windowHours) };
 
     const total: number = totalCount.toNumber();
     const hasMore: boolean = total > rows.length && rows.length > 0;
@@ -1310,9 +1704,21 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
     return {
       dataForLlm: dataForLlm,
       rowCount: serialized.rowCount,
-      citationLabel: hasMore
-        ? `On-call pages, last ${windowLabel} (${rows.length} of ${total})`
-        : `On-call pages, last ${windowLabel} (${serialized.rowCount} found)`,
+      // In the reader's language (issue #7980).
+      ...citationSentence(
+        hasMore
+          ? isWindowInDays
+            ? AI_READ_CITATIONS.onCallPagesInDaysPaged
+            : AI_READ_CITATIONS.onCallPagesInHoursPaged
+          : isWindowInDays
+            ? AI_READ_CITATIONS.onCallPagesInDays
+            : AI_READ_CITATIONS.onCallPagesInHours,
+        {
+          ...windowValue,
+          count: countFigure(hasMore ? rows.length : serialized.rowCount),
+          ...(hasMore ? { total: countFigure(total) } : {}),
+        },
+      ),
       citationTarget: onCallPolicyId
         ? {
             type: AIChatCitationTargetType.OnCallPolicyView,
@@ -1326,8 +1732,20 @@ export const QueryOnCallPagesTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `On-call pages (${rows.length})`,
-              description: `Policy executions and direct pages in the last ${windowLabel}`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.onCallPages,
+                  { count: countFigure(rows.length) },
+                ),
+                description: aiActionSentence(
+                  isWindowInDays
+                    ? AI_READ_RECORD_TABLE_LINES.onCallPagesInDays
+                    : AI_READ_RECORD_TABLE_LINES.onCallPagesInHours,
+                  windowValue,
+                ),
+                cells,
+              },
               columns: [
                 {
                   key: "triggeredAt",

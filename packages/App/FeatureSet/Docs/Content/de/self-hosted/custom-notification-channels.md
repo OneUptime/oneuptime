@@ -79,6 +79,7 @@ Jeder Alarm ist eine `POST`-Anfrage mit einem JSON-Body:
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -95,9 +96,10 @@ Jeder Alarm ist eine `POST`-Anfrage mit einem JSON-Body:
 | `title`, `message` | Fertig zum Anzeigen, so wie eine Push-Benachrichtigung sie zeigen würde |
 | `user` | Für wen der Alarm ist. Finden Sie das Konto in Ihrer App über `email` oder `id`. |
 | `team` | Das Team, über das die Person alarmiert wurde, oder `null`, wenn sie direkt alarmiert wurde |
-| `recordType`, `record` | Worum es im Alarm geht: ein `incident`, `alert`, `incidentEpisode` oder `alertEpisode` |
+| `recordType`, `record` | Worum es in der Warnung geht: ein `incident`, `alert`, `incidentEpisode` oder `alertEpisode` |
 | `onCallPolicy`, `escalationRule` | Die Richtlinie und die Stufe, die die Person alarmiert haben |
 | `isPageAgain` | `true`, wenn der Datensatz vor einer Weile bestätigt wurde und noch immer nicht behoben ist |
+| `isObserverPage` | `true`, wenn die Person als Beobachter alarmiert wird: Sie wird auf dem Laufenden gehalten, während andere reagieren. Bestätigt sie ihre Alarmierung, heißt das nur, dass sie sie gesehen hat |
 | `actions` | Die Links, die Ihr Dienst aufruft, um [auf den Alarm zu reagieren](#auf-einen-alarm-reagieren) |
 
 Ein Alarm an mehrere Personen ist eine Anfrage pro Person, jede mit den eigenen Links dieser Person, damit OneUptime weiß, wer geantwortet hat. Titel, Nachricht und Beschreibung sind zusammen auf 16.384 Zeichen begrenzt; eine längere Beschreibung wird gekürzt und endet mit „… (truncated — see OneUptime for the full text)“.
@@ -127,7 +129,7 @@ Drückt die Person in Ihrer App eine Schaltfläche, sendet Ihr Dienst eine `POST
 
 | Aktion | Was sie bewirkt |
 | --- | --- |
-| `acknowledge` | Bestätigt den Alarm der Person und damit den Vorfall, die Warnung oder die Episode |
+| `acknowledge` | Bestätigt die Warnung der Person und damit den Vorfall, die Warnung oder die Episode |
 | `escalate` | Die Person kann ihn nicht übernehmen: alarmiert sofort die nächste Stufe der Bereitschaftsrichtlinie und hört auf, sie zu alarmieren |
 | `resolve` | Behebt den Vorfall, die Warnung oder die Episode, wenn die eigenen Berechtigungen der Person es erlauben |
 
@@ -170,6 +172,7 @@ Eine Benachrichtigung geht an jeden eingeschalteten Kanal, als eine Anfrage pro 
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ Eine Benachrichtigung geht an jeden eingeschalteten Kanal, als eine Anfrage pro 
 
 ## Zustellung und Wiederholungen
 
-Eine Anfrage gilt als zugestellt, wenn Ihr Dienst innerhalb von 10 Sekunden mit einem 2xx-Status antwortet. Eine Anfrage, auf die er nicht oder mit 408, 429 oder einem 5xx-Status geantwortet hat, wird nach 1 Sekunde und nach weiteren 4 Sekunden erneut gesendet: insgesamt drei Versuche. Bei jedem anderen 4xx-Status wird sie nicht erneut gesendet.
+Eine Anfrage gilt als zugestellt, wenn Ihr Dienst innerhalb von 10 Sekunden mit einem 2xx-Status antwortet. Eine Anfrage, auf die er nicht oder mit 408, 429 oder einem 5xx-Status geantwortet hat, wird nach 1 Sekunde und nach weiteren 4 Sekunden erneut gesendet: insgesamt drei Versuche. Bei jedem anderen 4xx-Status wird sie nicht erneut gesendet. Wie jede Nachricht ausging, wird in den [Metriken zur Benachrichtigungszustellung](/docs/self-hosted/notification-delivery-metrics) gezählt, nach ID und Name des Kanals.
 
 Das Ergebnis jedes Versuchs steht im Bereitschaftsprotokoll der Person, mit dem Namen des Kanals und dem Status, mit dem Ihr Dienst geantwortet hat, nie mit der URL. Ein nicht zugestellter Alarm hält die Bereitschaftsrichtlinie nicht an: Bestätigt niemand, eskaliert sie wie gewohnt. Behalten Sie weiter hinten in Ihren Regeln eine E-Mail- oder SMS-Regel, wenn Ihr Dienst der einzige Weg ist, Personen zu erreichen.
 

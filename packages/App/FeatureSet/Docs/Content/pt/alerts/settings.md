@@ -6,7 +6,7 @@ A configuração dos alertas fica dentro de **Alertas**, não em **Configuraçõ
 - [As regras pelas quais um novo alerta passa](#as-regras-pelas-quais-um-novo-alerta-passa): Em ordem, e o que cada uma faz.
 - [Regras de plantão](#regras-de-plantão): Acione as pessoas certas sem escolher uma política a cada vez.
 - [Regras de lembrete](#regras-de-lembrete): Lembre os proprietários enquanto um alerta continua aberto.
-- [Configurações](#configurações): Modelos de notas, campos personalizados, medições, participação em episódios e numeração.
+- [Configurações](#configurações): Modelos de notas, campos personalizados, medições, participação em episódios, numeração e retenção de dados.
 :::
 
 ## Onde ficam as configurações de alertas
@@ -16,7 +16,7 @@ Abra **Alertas** no menu **Produtos** da barra superior. As seções **Regras** 
 | Página de regras             | O que faz                                                                                      |
 | ---------------------------- | ---------------------------------------------------------------------------------------------- |
 | **Regras de agrupamento**    | Reúne alertas relacionados em episódios. Veja [Episódios de alertas e regras de agrupamento](/docs/alerts/episodes). |
-| **Regras de Plantão**        | Executa políticas de plantão para os alertas e episódios correspondentes.                      |
+| **Regras de plantão**        | Executa políticas de plantão para os alertas e episódios correspondentes.                      |
 | **Regras de incidentes** | Declara um incidente a partir dos alertas correspondentes, na hora ou quando um alerta continua sem resolução. |
 | **Regras de proprietário**   | Adiciona proprietários aos alertas e episódios correspondentes.                                |
 | **Regras de runbook**        | Inicia runbooks para os alertas correspondentes.                                               |
@@ -24,7 +24,7 @@ Abra **Alertas** no menu **Produtos** da barra superior. As seções **Regras** 
 | **Regras de Rótulos**        | Adiciona rótulos aos alertas e episódios correspondentes.                                      |
 | **Regras de lembrete**           | Lembra os proprietários em intervalos enquanto um alerta está aberto.                          |
 
-A seção **Configurações** contém **Estado do alerta** e **Severidade do alerta**, tratados em [Estados e severidades de alertas](/docs/alerts/states-and-severities), e depois **Modelos de notas**, **Campos personalizados**, **Medições**, **Participação em episódios** e **Numeração**, tratados abaixo.
+A seção **Configurações** contém **Estado do alerta** e **Severidade do alerta**, tratados em [Estados e severidades de alertas](/docs/alerts/states-and-severities), e depois **Modelos de notas**, **Campos personalizados**, **Medições**, **Participação em episódios**, **Numeração** e **Retenção de dados**, tratados abaixo.
 
 Outras duas seções atuam sobre os alertas. **Alertas → IA → Configurações** decide o que o OneUptime AI faz por conta própria: **Investigar novos alertas**, ativado em projetos novos, e **Corrigir novos alertas automaticamente**, desativado até você ativá-lo. Veja [AI SRE](/docs/ai/ai-sre). **Alertas → Espaço de trabalho** contém as regras do Slack e do Microsoft Teams que publicam alertas e episódios em canais, e sua aba **Resumo**. Veja [Slack](/docs/workspace-connections/slack).
 
@@ -56,9 +56,9 @@ flowchart TB
 As regras diferem na forma como várias correspondências são resolvidas:
 
 - **Regras de agrupamento**, **Regras de incidentes** e **Regras de lembrete** são verificadas de cima para baixo na lista, e a primeira correspondência vence. Arraste uma regra para mudar sua posição; uma regra nova vai para o fim.
-- **Regras de Plantão**, **Regras de proprietário**, **Regras de Rótulos**, **Regras de privacidade** e **Regras de runbook** atuam todas quando correspondem. Políticas de plantão, proprietários e rótulos que várias regras adicionam são adicionados uma única vez.
+- **Regras de plantão**, **Regras de proprietário**, **Regras de Rótulos**, **Regras de privacidade** e **Regras de runbook** atuam todas quando correspondem. Políticas de plantão, proprietários e rótulos que várias regras adicionam são adicionados uma única vez.
 
-**Regras de Plantão**, **Regras de proprietário**, **Regras de Rótulos** e **Regras de privacidade** têm duas abas: **Alert Rules**, para alertas, e **Episode Rules**, que atuam da mesma forma sobre cada novo episódio de alerta. Uma regra nova começa habilitada; desative **Habilitado** no formulário de edição para pausá-la, e a lista mostra um **Habilitado** verde ou um **Desabilitado** vermelho para cada regra.
+**Regras de plantão**, **Regras de proprietário**, **Regras de Rótulos** e **Regras de privacidade** têm duas abas: **Regras de alertas**, para alertas, e **Regras de episódios**, que atuam da mesma forma sobre cada novo episódio de alerta. Uma regra nova começa habilitada; desative **Habilitado** no formulário de edição para pausá-la, e a lista mostra um **Habilitado** verde ou um **Desabilitado** cinza para cada regra.
 
 A maioria das regras atua sobre alertas e episódios criados depois que você as salva. Para aplicar uma regra de proprietário, de rótulos ou de privacidade aos que você já tem, use **Executar agora**: veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now). As regras de lembrete são a exceção: salvar uma faz todos os alertas abertos corresponderem novamente.
 
@@ -68,32 +68,40 @@ As condições de uma regra decidem sobre quais alertas ela atua, e se leem como
 
 | Condição                                                      | Compara com                                                                                                    |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **Monitores**, **Alerta Severidades**, **Rótulos de alerta**, **Rótulos do Monitor** | **Tem algum de**, **Tem todos os** ou **Não tem nenhum de** os valores que você escolher.         |
+| **Monitores**, **Severidades dos alertas**, **Rótulos de alerta**, **Rótulos do Monitor** | **Tem algum de**, **Tem todos os** ou **Não tem nenhum de** os valores que você escolher.         |
 | **Título do alerta**, **Descrição do alerta**, **Nome do Monitor**, **Descrição do Monitor** | **Contém**, **Não contém**, **Igual a**, **Diferente de**, **Começa com**, **Termina com**, sem diferenciar maiúsculas, ou **Corresponde ao padrão** e **Não corresponde ao padrão**, para uma expressão regular ou um curinga `*`. |
 
 Com duas ou mais condições, escolha **Corresponder a todas**, em que todas precisam valer, ou **Corresponder a qualquer**, em que uma basta. As regras de episódio correspondem, em vez disso, à gravidade, aos rótulos, ao título e à descrição de um episódio.
 
 ## Regras de plantão
 
-**Alertas → Regras → Regras de Plantão** torna os acionamentos automáticos. Cada regra correspondente adiciona suas políticas ao novo alerta, e o alerta as executa junto com as políticas que já tinha, cada uma uma vez.
+**Alertas → Regras → Regras de plantão** torna os acionamentos automáticos. Cada regra correspondente adiciona suas políticas ao novo alerta, e o alerta as executa junto com as políticas que já tinha, cada uma uma vez.
 
 :::steps
 ### Escolher os alertas
 
-Clique em **Criar: Alert On-Call Rule**. Em **Corresponder**, **Todos os alertas**, onde uma regra nova começa, corresponde a todo alerta novo. Para restringi-la, escolha **Somente os alertas que atendem às condições** e adicione as condições que um alerta precisa atender.
+Clique em **Criar: Regra de plantão de alertas**. Em **Corresponder**, **Todos os alertas**, onde uma regra nova começa, corresponde a todo alerta novo. Para restringi-la, escolha **Somente os alertas que atendem às condições** e adicione as condições que um alerta precisa atender.
 
 ### Escolher as políticas
 
 Em **Políticas de plantão**, escolha as **Políticas de plantão** que a regra aciona. O **Nome** dela as acompanha, como "Acionar Platform on-call", até você digitar um próprio, e uma **Descrição** fica em **Mais campos**. Depois crie a regra.
 :::
 
-Uma gravidade sozinha não aciona ninguém: uma regra de plantão que corresponde a **Alerta Severidades** é a forma de configurar "acionar a equipe de banco de dados para cada alerta High". Para ver o que foi executado para um alerta, abra a página **Execuções de plantão** dele. Cada pessoa é então contatada do jeito que configurou em **Configurações do usuário → Regras de Plantão**, na aba **Alertas**; veja [Regras de escalonamento](/docs/on-call/escalation-rules).
+Uma gravidade sozinha não aciona ninguém: uma regra de plantão que corresponde a **Severidades dos alertas** é a forma de configurar "acionar a equipe de banco de dados para cada alerta High". Para ver o que foi executado para um alerta, abra a página **Execuções de plantão** dele. Cada pessoa é então contatada do jeito que configurou em **Configurações do usuário → Como me contatar**, na aba **Alertas**; veja [Regras de escalonamento](/docs/on-call/escalation-rules).
+
+Uma regra de plantão também pode verificar quem é o proprietário do alerta. **Proprietário do alerta** com **É um de** vale quando uma das pessoas e equipes que você escolher está entre os proprietários do alerta, e com **Não é nenhum de** quando nenhuma está. Contam apenas as pessoas e equipes adicionadas como proprietárias: ser membro de uma equipe proprietária não conta. Muitas vezes os proprietários são adicionados depois que o alerta é criado, manualmente, por um workflow ou pelo Slack. Quando um proprietário é adicionado a um alerta não resolvido ou removido dele, as regras com uma condição **Proprietário do alerta** são verificadas de novo: uma regra à qual o alerta agora corresponde aciona suas políticas, uma vez, e o feed do alerta diz por quê. **Quando cair** compara essas regras com os proprietários que terá um alerta aberto por um monitor: as pessoas e equipes que seus critérios indicam, os proprietários do dispositivo de rede que ele observa e os que as regras de proprietário adicionam.
 
 Uma regra aciona assim que um alerta corresponde a ela. Para que ela aguarde o horário comercial, responda **Quando esta regra deve acionar?** em **Mais campos** com **Somente em horário comercial**. O **Horário comercial** começa de segunda a sexta, das 09:00 às 17:00, no seu próprio fuso horário: escolha outros dias, outra **Hora de início** ou **Horário de término**, ou outro **Fuso horário**, e uma frase abaixo da opção diz o que vai acontecer. Na lista, a regra mostra o horário abaixo do nome. Um alerta que corresponde fora desse horário recebe uma execução que aguarda e não aciona ninguém; quando o horário começa, a política aciona sua primeira regra de escalonamento e escala como de costume. Se o alerta for confirmado ou resolvido antes, ninguém é acionado. Se o alerta mudar enquanto aguarda e passar a corresponder a uma regra que aciona imediatamente, por exemplo porque sua gravidade foi elevada, a execução começa a acionar na hora, e o feed do alerta diz por quê. Duas regras que acionam a mesma política a acionam assim que qualquer uma delas permitir: uma regra para as gravidades mais altas que aciona imediatamente, ao lado de uma regra para o resto que aguarda o horário comercial, mantém as noites tranquilas.
 
+O horário comercial escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `workingHoursTimezone` da regra, ou a escrita é recusada com um `400` que nomeia a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário, e um novo `workingHoursTimezone` escrito sem o horário o mantém no seu relógio, como faz o formulário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed de cada política de plantão que a regra aciona. Uma janela que um fuso horário podia explicar foi deixada como estava, acionando como antes: a regra mostra **Horário comercial a verificar** abaixo do nome, e o formulário da regra diz como a janela foi salva. Escolha os dias que pretende e depois salve a regra.
+
+Uma regra aciona as pessoas das suas políticas para que respondam: confirmar o acionamento confirma o alerta. Para manter uma equipe informada enquanto outra responde, responda **Acionar as pessoas destas políticas como** em **Mais campos** com **Observadores**. O acionamento delas diz que são observadoras, e confirmá-lo só diz que o viram: o alerta não é confirmado e o acionamento de mais ninguém para. O acionamento delas continua até que uma delas responda ou o alerta seja resolvido, e na lista a regra diz abaixo do nome que aciona como observadores. Uma política que uma regra correspondente aciona para responder e outra como observadores aciona para responder.
+
+Uma regra pode pertencer a equipes. **Equipes responsáveis**, sob **Mais campos**, reserva a regra às equipes que você escolher: só os membros delas e os Administradores do projeto podem editá-la ou excluí-la, e todos os outros que veem as regras a veem como somente leitura. Uma regra que não pertence a nenhuma equipe pode ser alterada por todos que podem editar regras de plantão, e as regras de episódio também podem pertencer a equipes. Veja [Regras que pertencem a equipes](/docs/permissions/index#regras-que-pertencem-a-equipes).
+
 ## Regras de incidentes
 
-**Alertas → Regras → Regras de incidentes** transforma alertas em incidentes por conta própria. A primeira regra que corresponde a um alerta novo, de cima para baixo na lista, declara um incidente a partir dele, como faria **Declarar incidente** na página do alerta, e vincula o alerta a ele.
+**Alertas → Regras → Regras de incidentes** transforma alertas em incidentes por conta própria. A primeira regra que corresponde a um alerta novo, de cima para baixo na lista, declara um incidente a partir dele, como faria **Declarar incidente** na página do alerta, e vincula o alerta a ele. O incidente começa com os proprietários do alerta como seus proprietários, que ficam sabendo dele uma vez, pela notificação **Incidente criado** do incidente.
 
 :::steps
 ### Escolher os alertas afetados
@@ -119,7 +127,7 @@ As **Regras de proprietário** adicionam usuários e equipes proprietários aos 
 
 ## Regras de privacidade e de runbook
 
-As **Regras de privacidade** tornam privados os novos alertas que correspondem, antes que qualquer outra coisa seja executada: só seus proprietários e os administradores e proprietários do projeto podem vê-los. Uma regra tem duas etapas: **Corresponder**, os alertas que ela torna privados, e depois **Nome**, já preenchido como "Tornar privados os alertas". Veja [Alertas privados](/docs/alerts/index#alertas-privados).
+As **Regras de privacidade** tornam privados os novos alertas que correspondem, antes que qualquer outra coisa seja executada: só seus proprietários e os Administradores do projeto e Proprietários do projeto podem vê-los. Uma regra tem duas etapas: **Corresponder**, os alertas que ela torna privados, e depois **Nome**, já preenchido como "Tornar privados os alertas". Veja [Alertas privados](/docs/alerts/index#alertas-privados).
 
 As **Regras de runbook** iniciam um runbook quando um novo alerta corresponde, a menos que o alerta tenha sido criado resolvido. Veja [Regras de runbook](/docs/runbooks/rules).
 
@@ -130,7 +138,7 @@ As **Regras de runbook** iniciam um runbook quando um novo alerta corresponde, a
 :::steps
 ### Escolher sobre quais alertas lembrar
 
-Clique em **Criar: Alert Reminder Rule**. Em **Corresponder**, deixe **Todos os alertas** selecionado para lembrar sobre todo alerta, ou escolha **Somente os alertas que atendem às condições** e depois as **Alerta Severidades** e os **Rótulos** aos quais ela se aplica.
+Clique em **Criar: Alert Reminder Rule**. Em **Corresponder**, deixe **Todos os alertas** selecionado para lembrar sobre todo alerta, ou escolha **Somente os alertas que atendem às condições** e depois as **Severidades dos alertas** e os **Rótulos** aos quais ela se aplica.
 
 ### Definir o intervalo
 
@@ -143,7 +151,7 @@ Os proprietários recebem cada lembrete como **Lembrete de alerta**, que fica at
 
 ### Modelos de notas
 
-**Alertas → Configurações → Modelos de notas** contém textos prontos para notas privadas. O cartão **Modelos de nota privada para alertas** os lista; **Criar: Alerta Nota Modelo** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota privada em um alerta ou episódio, e quando confirma ou resolve um, e seu texto pode ser editado antes de ser publicado. Os modelos de notas de alerta são texto simples: ao contrário dos modelos de notas de incidente, eles não preenchem variáveis.
+**Alertas → Configurações → Modelos de notas** contém textos prontos para notas privadas. O cartão **Modelos de nota privada para alertas** os lista; **Criar: Modelo de nota de alerta** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota privada em um alerta ou episódio, e quando confirma ou resolve um, e seu texto pode ser editado antes de ser publicado. Os modelos de notas de alerta são texto simples: ao contrário dos modelos de notas de incidente, eles não preenchem variáveis.
 
 ### Campos personalizados
 
@@ -157,7 +165,7 @@ O **Tempo até a confirmação após o acionamento** conta a partir de **Alguém
 
 ### Participação em episódios
 
-**Alertas → Configurações → Participação em episódios** decide se um alerta pode estar em mais de um episódio. Ative **Um alerta só pode estar em um episódio** e um alerta que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo, e só Project Owners e Project Admins podem alterá-lo. Ativá-lo não tira nenhum alerta de um episódio. Veja [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente), que funciona da mesma forma para alertas.
+**Alertas → Configurações → Participação em episódios** decide se um alerta pode estar em mais de um episódio. Ative **Um alerta só pode estar em um episódio** e um alerta que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo, e só Proprietários do projeto e Administradores do projeto podem alterá-lo. Ativá-lo não tira nenhum alerta de um episódio. Veja [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente), que funciona da mesma forma para alertas.
 
 ### Numeração
 
@@ -165,16 +173,20 @@ O **Tempo até a confirmação após o acionamento** conta a partir de **Alguém
 
 O cartão **Próximo número** abaixo define o número que o próximo alerta e o próximo episódio recebem, para continuar os números de outra ferramenta: **Atualizar** abre **Próximo número de alerta** e **Próximo número de episódio de alerta**, cada um maior que o mais alto usado até agora. Veja [Próximos números](/docs/incidents/settings#próximos-números).
 
+### Retenção de dados
+
+**Alertas → Configurações → Retenção de dados** exclui os alertas depois que estão resolvidos há tempo suficiente, como [Retenção de dados](/docs/incidents/settings#retenção-de-dados) faz com os incidentes. O cartão **Alertas resolvidos** pergunta **Excluir após**, **Nunca** até você escolher um período, e pede confirmação antes de excluir mais, com **Excluir alertas antigos**, dizendo quantos alertas isso exclui agora. Um alerta é excluído com sua linha do tempo, suas notas e os arquivos anexados a elas, a menos que outra coisa ainda use um arquivo. Um alerta fica enquanto não estiver resolvido, enquanto estiver em um episódio ainda aberto ou resolvido há menos tempo, e enquanto ficar um incidente ao qual está vinculado. Só Proprietários do projeto e Administradores do projeto podem alterá-la; na API, é `alertRetentionInDays` do projeto. Em um servidor auto-hospedado, um administrador master pode sujeitar todos os projetos a um limite e escolher como os novos projetos começam: veja [Um limite para o servidor inteiro](/docs/incidents/settings#um-limite-para-o-servidor-inteiro).
+
 > [!NOTE]
 > No OneUptime Cloud, os modelos de notas e os campos personalizados exigem o plano **Growth** ou superior.
 
 ## Workflows
 
-Cada modelo de alerta tem gatilhos e ações de workflow com o seu nome: **On Create Alert**, **On Update Alert**, **On Create or Update Alert** e **On Delete Alert**, o mesmo para **Alerta Episódio**, **Alerta Estado Linha do tempo** e os demais, e ações como **Create One Alert** e **Update One Alert**. As definições de campos personalizados de alerta são a única exceção: elas não têm gatilhos de workflow. Veja [Visão geral dos workflows](/docs/workflows/index).
+Cada modelo de alerta tem gatilhos e ações de workflow com o seu nome: **Ao criar: Alerta**, **Ao atualizar: Alerta**, **Ao criar ou atualizar: Alerta** e **Ao excluir: Alerta**, o mesmo para **Episódio de alertas**, **Linha do tempo de estado do alerta** e os demais, e ações como **Criar: Alerta (um registro)** e **Atualizar: Alerta (um registro)**. As definições de campos personalizados de alerta são a única exceção: elas não têm gatilhos de workflow. Veja [Visão geral dos workflows](/docs/workflows/index).
 
 ## Quem pode alterar isso
 
-Regras, campos personalizados e medições exigem um Project Owner ou Project Admin, ou uma função personalizada com a permissão própria dessa regra. **Membro de alertas** trabalha com alertas e episódios, suas notas, proprietários e linhas do tempo de estado, e com os modelos de notas, e **Administrador de alertas** também gerencia os estados e as gravidades de alertas. Veja [Usuários, equipes e permissões](/docs/permissions/index).
+Regras, campos personalizados e medições exigem um Proprietário do projeto ou Administrador do projeto, ou uma função personalizada com a permissão própria dessa regra. **Membro de alertas** trabalha com alertas e episódios, suas notas, proprietários e linhas do tempo de estado, e com os modelos de notas, e **Administrador de alertas** também gerencia os estados e as gravidades de alertas. Veja [Usuários, equipes e permissões](/docs/permissions/index).
 
 ## Próximos passos
 

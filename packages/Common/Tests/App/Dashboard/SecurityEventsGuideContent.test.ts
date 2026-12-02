@@ -7,6 +7,7 @@ jest.mock("isolated-vm", () => {
 });
 
 import { describe, expect, test } from "@jest/globals";
+import { readStatementValues } from "../../Helpers/StatementEcho";
 import { DETECTION_REAL_TIME_RULES_MAX } from "../../../Types/SecurityEvent/RealTimeDetection";
 import { Lexer, Token, Tokens } from "marked";
 import { markdownTableCell } from "../../../Utils/Markdown/MarkdownTableCell";
@@ -32,6 +33,7 @@ import DetectionRulesGuide, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/HowItWorks/DetectionRulesGuide";
 import ThreatIntelGuide, {
   INDICATOR_TYPE_DOCS,
+  RANGE_PATTERN_EXAMPLES,
   SUPPORTED_COMBINED_PATTERN_EXAMPLES,
   THREAT_INTEL_SIGMA_EXAMPLE_YAML,
   THREAT_LEVEL_BANDS,
@@ -45,6 +47,9 @@ import ThreatIntelGuide, {
 import {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+  THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS,
   THREAT_INTEL_FEED_TYPE_DEFINITIONS,
   THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS,
   THREAT_INTEL_GOOGLE_SECOPS_VALID_DAYS,
@@ -61,6 +66,10 @@ import {
   guideToMarkdown,
   markdownTable,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/HowItWorks/SecurityEventsGuide";
+import readHelpDocument, {
+  HelpDocument,
+  HelpSection,
+} from "../../../UI/Components/Help/HelpDocument";
 import SigmaRuleParser from "../../../Utils/SecurityEvent/Sigma/SigmaRuleParser";
 import SigmaRuleSetParser, {
   sigmaRulesOf,
@@ -83,6 +92,7 @@ import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import StixPatternParser, {
   ParsedIndicatorValue,
 } from "../../../Utils/SecurityEvent/ThreatIntel/StixPatternParser";
+import { readIndicatorRange } from "../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 import SigmaRule, {
   SIGMA_DEFAULT_LEVEL,
   SIGMA_LEVEL_TO_OCSF_SEVERITY,
@@ -126,6 +136,8 @@ import {
   THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_DEFAULT_VALID_DAYS,
   THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES,
+  THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH,
+  THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH,
   THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES,
   THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION,
   THREAT_INTEL_MINIMUM_CONFIDENCE_MAX,
@@ -300,7 +312,7 @@ function compileLine(line: string): Statement {
 }
 
 function paramValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function yamlBlocks(markdown: string): Array<string> {
@@ -473,19 +485,35 @@ describe("guideToMarkdown", () => {
     let lastIndex: number = -1;
 
     for (const section of DetectionRulesGuide.sections) {
-      const headingIndex: number = markdown.indexOf(`### ${section.title}\n`);
+      const headingIndex: number = markdown.indexOf(`\n## ${section.title}\n`);
       expect(headingIndex).toBeGreaterThan(lastIndex);
       expect(markdown).toContain(section.markdown.trim());
       lastIndex = headingIndex;
     }
   });
 
-  test("separates sections with a rule", () => {
-    const markdown: string = guideToMarkdown(ThreatIntelGuide);
+  /*
+   * The help dialog reads the document as what it says in short and its
+   * topics (HelpDocument): the guide's summary, then one topic per
+   * section, and no rule drawn between them - the dialog draws its own.
+   */
+  test("reads in the help dialog as the guide's summary, then one topic per section", () => {
+    for (const guide of [DetectionRulesGuide, ThreatIntelGuide]) {
+      const document: HelpDocument = readHelpDocument(guideToMarkdown(guide));
 
-    expect(markdown.split("\n\n---\n\n")).toHaveLength(
-      ThreatIntelGuide.sections.length,
-    );
+      expect(document.summary).toBe(guide.summary);
+      expect(
+        document.sections.map((section: HelpSection): string => {
+          return section.title;
+        }),
+      ).toEqual(
+        guide.sections.map((section: SecurityEventsGuideSection): string => {
+          return section.title;
+        }),
+      );
+      // No rule drawn before a topic: a YAML sample's "---" is code.
+      expect(guideToMarkdown(guide)).not.toMatch(/\n---\n+## /);
+    }
   });
 });
 
@@ -914,8 +942,10 @@ describe("Detection Rules guide: the modifier table", () => {
      */
     expand: (statement: Statement) => {
       expect(statement.query).toContain("lowerUTF8(");
-      expect(statement.query).toContain(" IN {");
-      expect(statement.query).toContain(" LIKE {");
+      expect(statement.query).toContain(
+        " IN (SELECT arrayJoin(CAST(unhex(identity(",
+      );
+      expect(statement.query).toContain(" LIKE unhex(identity(");
       expect(paramValues(statement)).toEqual(
         expect.arrayContaining([["alice@example.com"], "svc-%"]),
       );
@@ -1082,7 +1112,7 @@ describe("Detection Rules guide: evaluation", () => {
       `from ${DETECTION_EVALUATION_INTERVAL_MIN_IN_MINUTES} to ${DETECTION_EVALUATION_INTERVAL_MAX_IN_MINUTES}`,
     );
     expect(evaluation).toContain(
-      `last ${DETECTION_MAX_LOOKBACK_IN_MINUTES / 60} hours`,
+      `last ${DETECTION_MAX_LOOKBACK_IN_MINUTES / 60}\u00A0hours`,
     );
     expect(evaluation).toContain(
       `At most ${DETECTION_MAX_GROUPS_PER_EVALUATION} groups`,
@@ -1101,13 +1131,31 @@ describe("Detection Rules guide: evaluation", () => {
 
     expect(evaluation).toContain("#### Rules that run in real time");
     expect(evaluation).toContain(
-      "a **Match Count Threshold** of 1, no **Distinct Count Field**, no `re` modifier, not a correlation",
+      "Any rule but one with a `re` modifier can run in real time instead",
     );
     expect(evaluation).toContain(
       "turn on **Run in Real Time** under **More fields** on the **On Match** step.",
     );
     expect(evaluation).toContain(
       `A project runs at most ${DETECTION_REAL_TIME_RULES_MAX} rules in real time.`,
+    );
+  });
+
+  test("says how a rule that counts runs in real time: its schedule's windows, at most once each, and catching up after it was off", () => {
+    const evaluation: string = sectionMarkdown(
+      DetectionRulesGuide,
+      "evaluation",
+    );
+
+    expect(evaluation).toContain(
+      "- **A rule that fires on one event** - a **Match Count Threshold** of 1 and no **Distinct Count Field** - opens its case, alert and finding within seconds of each match",
+    );
+    expect(evaluation).toContain(
+      "- **A rule that counts, and a correlation,** count in the windows their schedule reads: back to back, as long as the **Evaluation Interval**",
+    );
+    expect(evaluation).toContain("and at most once a window");
+    expect(evaluation).toContain(
+      `A real-time rule disabled and enabled again first reads the time it was off, up to the last ${DETECTION_MAX_LOOKBACK_IN_MINUTES / 60}\u00A0hours, as a scheduled rule does.`,
     );
   });
 
@@ -1428,6 +1476,70 @@ describe("Threat Intel guide: indicators", () => {
     },
   );
 
+  // #11518: a pattern that names a range is one indicator, never skipped.
+  test.each(RANGE_PATTERN_EXAMPLES)(
+    "the range example %s parses to one range of its family",
+    (pattern: string) => {
+      const parsed: Array<ParsedIndicatorValue> | null =
+        StixPatternParser.parse(pattern);
+
+      expect(parsed).toHaveLength(1);
+      expect(readIndicatorRange(parsed![0]!.value)).toMatchObject({
+        kind: "range",
+        type: parsed![0]!.type,
+        value: parsed![0]!.value,
+      });
+    },
+  );
+
+  test("the range examples are one of each family", () => {
+    expect(
+      RANGE_PATTERN_EXAMPLES.map((pattern: string): unknown => {
+        return StixPatternParser.parse(pattern)?.[0];
+      }),
+    ).toEqual([
+      { type: ThreatIntelIndicatorType.Ipv4Address, value: "198.51.100.0/24" },
+      { type: ThreatIntelIndicatorType.Ipv6Address, value: "2001:db8::/32" },
+    ]);
+  });
+
+  test("the Indicators tab shows the range examples, and the floor a range is kept at", () => {
+    const indicators: string = sectionMarkdown(ThreatIntelGuide, "indicators");
+
+    expect(indicators).toContain("#### Address ranges");
+    for (const pattern of RANGE_PATTERN_EXAMPLES) {
+      expect(indicators).toContain(pattern);
+    }
+
+    expect(indicators).toContain(
+      `A range wider than \`/${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH}\` (IPv4) or \`/${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH}\` (IPv6)`,
+    );
+    // The floor the guide states is the one ranges are read at.
+    expect(
+      readIndicatorRange(
+        `10.0.0.0/${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH}`,
+      )?.kind,
+    ).toBe("range");
+    expect(
+      readIndicatorRange(
+        `10.0.0.0/${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH - 1}`,
+      )?.kind,
+    ).toBe("too-broad");
+    expect(
+      readIndicatorRange(`2001::/${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH}`)
+        ?.kind,
+    ).toBe("range");
+    expect(
+      readIndicatorRange(
+        `2000::/${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH - 1}`,
+      )?.kind,
+    ).toBe("too-broad");
+    // What was said when a range was skipped is gone.
+    expect(guideToMarkdown(ThreatIntelGuide)).not.toContain(
+      "and address ranges are skipped",
+    );
+  });
+
   test("the Indicators tab shows every example and the default validity", () => {
     const indicators: string = sectionMarkdown(ThreatIntelGuide, "indicators");
 
@@ -1440,7 +1552,9 @@ describe("Threat Intel guide: indicators", () => {
       expect(indicators).toContain(pattern);
     }
 
-    expect(indicators).toContain(`${THREAT_INTEL_DEFAULT_VALID_DAYS} days`);
+    expect(indicators).toContain(
+      `${THREAT_INTEL_DEFAULT_VALID_DAYS}\u00A0days`,
+    );
     expect(indicators).toContain(`\`${THREAT_INTEL_MINIMUM_CONFIDENCE_MIN}\``);
   });
 });
@@ -1523,10 +1637,10 @@ describe("Threat Intel guide: enrichment and matching", () => {
     );
 
     expect(enrichment).toContain(
-      `last ${THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES} minutes`,
+      `last ${THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES}\u00A0minutes`,
     );
     expect(enrichment).toContain(
-      `last ${THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES / 60} hours`,
+      `last ${THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES / 60}\u00A0hours`,
     );
     expect(enrichment).toContain(
       `at most ${THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION} indicator values`,
@@ -1572,14 +1686,19 @@ describe("Threat Intel guide: every source a feed can read", () => {
           return definition.title;
         },
       ),
-    ).toEqual(["List of indicators", "TAXII collection", "Google SecOps"]);
+    ).toEqual([
+      "List of indicators",
+      "TAXII collection",
+      "Google SecOps",
+      "CrowdSec decisions",
+    ]);
 
     // The card says where indicators come from, not only TAXII.
     expect(ThreatIntelGuide.summary).toContain(
-      "lists, TAXII collections and Google SecOps",
+      "lists, TAXII collections, Google SecOps and CrowdSec",
     );
     expect(ThreatIntelGuide.steps[0]?.description).toContain(
-      "downloads the list, polls the TAXII 2.1 collection or reads what Google SecOps found",
+      "downloads the list, polls the TAXII 2.1 collection, or reads what Google SecOps found or CrowdSec decided",
     );
     // What the guide said when every feed was a TAXII collection is gone.
     expect(ThreatIntelGuide.summary).not.toContain(
@@ -1634,10 +1753,10 @@ describe("Threat Intel guide: every source a feed can read", () => {
       `at most ${THREAT_INTEL_LIST_MAX_INDICATORS.toLocaleString("en-US")} indicators`,
     );
     expect(feeds).toContain(
-      `every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES} minutes at most`,
+      `every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES}\u00A0minutes at most`,
     );
     expect(feeds).toContain(
-      `active for ${THREAT_INTEL_LIST_VALID_DAYS} days after the poll that last read it`,
+      `active for ${THREAT_INTEL_LIST_VALID_DAYS}\u00A0days after the poll that last read it`,
     );
   });
 
@@ -1648,12 +1767,54 @@ describe("Threat Intel guide: every source a feed can read", () => {
     );
 
     expect(feeds).toContain(
-      `the first poll reads the last ${THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS} days`,
+      `the first poll reads the last ${THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS}\u00A0days`,
     );
     expect(feeds).toContain(
-      `active for ${THREAT_INTEL_GOOGLE_SECOPS_VALID_DAYS} days after Google SecOps last saw it`,
+      `active for ${THREAT_INTEL_GOOGLE_SECOPS_VALID_DAYS}\u00A0days after Google SecOps last saw it`,
     );
     expect(feeds).toContain("Chronicle API Viewer role");
+  });
+
+  test("how CrowdSec's decisions are read: its full read, its default interval, its own bouncer, and OneUptime's bans left out", () => {
+    const feeds: string = sectionMarkdown(
+      ThreatIntelGuide,
+      "feeds-and-polling",
+    );
+
+    expect(feeds).toContain("#### Reading CrowdSec's decisions");
+    expect(feeds).toContain(
+      `every decision in force on its first poll and once every ${THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS}\u00A0hours`,
+    );
+    expect(feeds).toContain(`\`${THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND}\``);
+    expect(feeds).toContain(
+      "OneUptime's own bans in CrowdSec are never read back as indicators",
+    );
+    // CrowdSec's terms: its decisions are the project's own to use.
+    expect(feeds).toContain(
+      "matched against its own project's events, and never shared with another project",
+    );
+    expect(sectionMarkdown(ThreatIntelGuide, "overview")).toContain(
+      `default ${THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES}, ${THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES} for CrowdSec`,
+    );
+  });
+
+  test("troubleshooting covers a CrowdSec feed that fails, in its errors' own words", () => {
+    const troubleshooting: string = sectionMarkdown(
+      ThreatIntelGuide,
+      "troubleshooting",
+    );
+
+    expect(troubleshooting).toContain("#### A CrowdSec feed fails");
+    for (const words of [
+      "The CrowdSec Local API refused the bouncer API key",
+      "The CrowdSec Local API could not be reached",
+      "The CrowdSec Local API has no decision stream at this address",
+    ]) {
+      expect(troubleshooting).toContain(`*${words}*`);
+    }
+    expect(troubleshooting).toContain(
+      `\`${THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND}\``,
+    );
   });
 
   test("troubleshooting covers a list and a Google SecOps feed that fail", () => {
@@ -1670,10 +1831,10 @@ describe("Threat Intel guide: every source a feed can read", () => {
 
   test("a schedule is said in its largest whole unit", () => {
     expect(describeListSchedule(60)).toBe("Every hour");
-    expect(describeListSchedule(120)).toBe("Every 2 hours");
+    expect(describeListSchedule(120)).toBe("Every 2\u00A0hours");
     expect(describeListSchedule(1440)).toBe("Every day");
-    expect(describeListSchedule(2880)).toBe("Every 2 days");
-    expect(describeListSchedule(15)).toBe("Every 15 minutes");
+    expect(describeListSchedule(2880)).toBe("Every 2\u00A0days");
+    expect(describeListSchedule(15)).toBe("Every 15\u00A0minutes");
     expect(describeListSchedule(1)).toBe("Every minute");
   });
 });

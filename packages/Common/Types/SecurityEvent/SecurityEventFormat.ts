@@ -16,6 +16,20 @@ enum SecurityEventFormat {
    */
   GoogleSecOpsAlert = "google-secops-alert",
 
+  /*
+   * CrowdSec alerts, as its http notification plugin sends them with its
+   * default format ({{.|toJson}}), or as `cscli alerts list -o json`
+   * prints them (#11158).
+   */
+  CrowdSec = "crowdsec",
+
+  /*
+   * NeuVector (SUSE Security) JSON webhook and syslog payloads: runtime
+   * threats, network policy violations, process/file/privilege incidents,
+   * CVE scan reports, compliance findings and exposure reports (#11811).
+   */
+  NeuVector = "neuvector",
+
   // Anything else — best-effort field mapping.
   Generic = "generic",
 }

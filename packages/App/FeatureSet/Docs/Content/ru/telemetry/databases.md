@@ -211,13 +211,13 @@ OneUptime Database Agent — это преднастроенный OpenTelemetry
 
 **Один агент отслеживает один сервер баз данных.** Идентификация проставляется на всё, что отправляет агент, поэтому запускайте один агент (один каталог установки) на сервер и по одному на реплику, если хотите видеть реплики на отдельных страницах.
 
-Агент находится в [каталоге DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent): `docker-compose.yml`, по одной конфигурации коллектора на приёмник (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` и юнит systemd. Форк или совместимая замена запускает конфигурацию своего семейства и сообщает собственное имя: `DATABASE_SYSTEM=mariadb` запускает `configs/mysql.yaml`, и база данных отображается как MariaDB.
+Агент находится в [каталоге DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent): `docker-compose.yml`, по одной конфигурации коллектора на приёмник (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` и юнит systemd. Форк или совместимая замена запускает конфигурацию своего семейства и сообщает собственное имя: `DATABASE_SYSTEM=mariadb` запускает `configs/mysql.yaml`, и база данных отображается как MariaDB.
 
 ### Перед началом
 
 - Docker Engine 20.10 или новее с плагином Docker Compose v2 на машине, которая может достучаться до порта базы данных (или кластер Kubernetes: см. [Kubernetes](#kubernetes)).
 - Учётная запись в базе данных, которая может создать пользователя для мониторинга и выдать ему перечисленные ниже права на статистику.
-- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приема** и скопируйте значение.
+- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приёма** и скопируйте значение.
 
 :::steps
 ### Создание пользователя для мониторинга
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | URL вашего экземпляра OneUptime (например, `https://oneuptime.com` или ваш собственный хост) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приема** |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма** |
 | `DATABASE_SYSTEM` | Да | Движок, проставляется как `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` или `memcached`. `install.sh` принимает распространённые написания и скачивает соответствующую конфигурацию |
 | `DATABASE_ENDPOINT` | Да | `host:port`, к которому подключается агент. Используйте `host.docker.internal:<port>`, когда агент работает на машине базы данных (см. [Устранение неполадок](#устранение-неполадок), если подключение отклоняется). Для Elasticsearch / OpenSearch это URL: `http://host:9200` или `https://` для TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | Хост из `DATABASE_ENDPOINT` отдельно; приёмник SQL Server принимает хост и порт раздельно. Его записывает `install.sh` |
@@ -454,8 +454,19 @@ sudo systemctl enable --now oneuptime-database-agent
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Пакет УЦ в формате PEM, смонтированный в контейнер (см. закомментированные `volumes` у `oneuptime-database-ai-agent`), по которому проверяется сертификат сервера, когда `DATABASE_TLS_INSECURE=false` |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | идентификация коллектора | Регистрирует ИИ-агента как другую базу данных, чем у коллектора: её id в OneUptime или `<engine>\|<address>:<port>`. Оставьте пустым |
 | `LOG_LEVEL` | `info` | Уровень журналирования ИИ-агента: `debug`, `info`, `warn` или `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` позволяет агенту читать базы данных этого сервера для Наблюдаемости данных; любое другое значение оставляет это выключенным |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | учётная запись мониторинга | Учётная запись, под которой Наблюдаемость данных читает каталог. Записывается как есть: её `$` не удваиваются |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | Пароль этой учётной записи; заключите его в одинарные кавычки |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` не выполняет ни одной проверки данных: только каталог |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | учётная запись каталога | Учётная запись, под которой проверки данных читают строки |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | Пароль этой учётной записи; заключите его в одинарные кавычки |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` выполняет проверки «Свой SQL» и «Строки с ошибками» |
 
 Что он может выполнять, как работают исправления и как устранять его неполадки: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#серверы-баз-данных).
+
+### Наблюдаемость данных через тот же агент
+
+Тот же агент может читать базы данных PostgreSQL, MySQL и MariaDB этого сервера для [Наблюдаемости данных](/docs/data-observability/index): их таблицы и столбцы, актуальность и объём, изменения схемы и проверки, которые вы настроите. Он работает только на чтение, под учётными записями из своего окружения и с командами, которые строит сам, и не возвращает ни строк, ни учётных записей. Он выключен, пока вы не зададите `ONEUPTIME_DATA_OBSERVABILITY=true` в том же `.env`. В разделе [Подключение базы данных](/docs/data-observability/connect#через-database-agent) описано, как выбрать агент и какие учётные записи ему дать.
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ sudo systemctl enable --now oneuptime-database-agent
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ processors:
 Монитор, который вы создаёте сами, привязывает свои оповещения и инциденты к базе данных, когда называет её:
 
 - **По id.** Монитор **Метрики** по метрике движка или монитор **Журналы** по её событиям запросов и файлу журнала, который фильтрует по `oneuptime.database.server.id`, id на вкладке **Документация** базы данных. Чтобы следить за многими базами данных одним монитором, вместо этого группируйте запрос по `oneuptime.database.server.id`: тогда каждый ряд привязывается к своей базе данных и заглушается только плановым обслуживанием этой базы данных.
-- **По конечной точке.** Мониторы **Database Health** и **SQL Query** привязываются к базе данных, конечные точки которой включают хост и порт, к которым они подключаются (для именованного экземпляра SQL Server, `host\instance`, это его хост и экземпляр: драйвер игнорирует порт для именованного экземпляра и запрашивает у SQL Browser собственный порт экземпляра), как и мониторы метрик и **Трассировки**, которые фильтруют по `server.address`, вместе с `server.port`, а иначе с портом по умолчанию того движка, который называет фильтр по `db.system.name` или метрика приёмника (`postgresql.backends`). Монитор трассировок по неудачным вызовам к `orders-db.example.com` принадлежит этой базе данных. Адрес читается так же, как адрес спана, поэтому фильтр по `k8s.namespace.name` или `k8s.cluster.name` рядом с локальным для кластера именем дополняет и уточняет его; зонд не несёт кластера, поэтому совпадает с именем, которое разрешается только внутри одного кластера, только пока у базы данных оно есть и в неуточнённом виде (проект с одним кластером Kubernetes).
+- **По конечной точке.** Мониторы **Состояние базы данных** и **SQL-запрос** привязываются к базе данных, конечные точки которой включают хост и порт, к которым они подключаются (для именованного экземпляра SQL Server, `host\instance`, это его хост и экземпляр: драйвер игнорирует порт для именованного экземпляра и запрашивает у SQL Browser собственный порт экземпляра), как и мониторы метрик и **Трассировки**, которые фильтруют по `server.address`, вместе с `server.port`, а иначе с портом по умолчанию того движка, который называет фильтр по `db.system.name` или метрика приёмника (`postgresql.backends`). Монитор трассировок по неудачным вызовам к `orders-db.example.com` принадлежит этой базе данных. Адрес читается так же, как адрес спана, поэтому фильтр по `k8s.namespace.name` или `k8s.cluster.name` рядом с локальным для кластера именем дополняет и уточняет его; зонд не несёт кластера, поэтому совпадает с именем, которое разрешается только внутри одного кластера, только пока у базы данных оно есть и в неуточнённом виде (проект с одним кластером Kubernetes).
 
 Быстрее всего создать монитор с самого графика: у графика, открытого с вкладки **Метрики** базы данных, есть **Создать монитор**, который открывает новый монитор метрик по этой метрике (с агрегацией, фильтрами атрибутов и диапазоном времени графика), отфильтрованный по `oneuptime.database.server.id` базы данных, поэтому он с самого начала принадлежит базе данных. Подобранный gauge, который график суммирует по рядам (подключения по базам данных, по одному агенту на участника набора реплик), становится монитором, который оповещает по каждому ряду (монитор не умеет складывать ряды), а тот, чей график показывает наибольший или наименьший из своих рядов, читается с Max или Min; об этом говорит строка под кнопкой. Кнопка отключена и объясняет причину для накопительного счётчика (график показывает его скорость, а у монитора нет скорости) и для метрики, которая не несёт id базы данных: метрики `db.client.*` от приложений, которые к ней обращаются, или CPU и память подов и контейнеров, в которых она работает. Такие мониторы создавайте в обозревателе метрик.
 
@@ -747,7 +758,7 @@ OneUptime относит пакет к базе данных, только ко�
 Данные приёмника баз данных принадлежат базе данных, даже когда приёмник делит коллектор (и конвейер) с метриками хоста или Kubernetes: каждый приёмник выдаёт собственный ресурс, поэтому приёмник PostgreSQL, добавленный в конвейер агента метрик хоста или Kubernetes, относится к своей базе данных, а не к хосту или кластеру, и не регистрирует хост инвентаря и не поддерживает его жизнь с помощью heartbeat. Хостом остаётся только отдельный ресурс, который сам также несёт метрики `system.*` или `process.*`. Коллекторы, настроенные так до появления базы данных, теперь отправляют эти данные в базу данных (созданную автоматически, когда это позволяет её адрес), поэтому:
 
 - к ним применяется срок хранения базы данных (задайте его на вкладке **Настройки** базы данных), а пока вы его не задали, значение проекта по умолчанию, а не срок хранения хоста или кластера;
-- их строки несут `oneuptime.database.server.id`, а не `oneuptime.host.id`: монитор или дашборд, который группировал такие метрики по `oneuptime.host.id`, должен вместо этого фильтровать или группировать по `oneuptime.database.server.id`.
+- их строки несут `oneuptime.database.server.id`, а не `oneuptime.host.id`: монитор или панель, группировавшие такие метрики по `oneuptime.host.id`, должны вместо этого фильтровать или группировать по `oneuptime.database.server.id`.
 
 ### Две базы данных для одного сервера
 

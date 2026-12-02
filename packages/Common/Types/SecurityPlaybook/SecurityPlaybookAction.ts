@@ -6,7 +6,7 @@ import { SecurityEntityType } from "../SecurityCase/SecurityEntity";
  * What a playbook step can do. Each action is one verb an analyst would
  * otherwise do by hand on a case: change the case, look something up, tell
  * somebody, escalate it, contain a threat through a connected product, or
- * hand the case to something else.
+ * hand the case to something else - or, for the run itself, stop it there.
  */
 export enum SecurityPlaybookActionType {
   // Case
@@ -38,6 +38,7 @@ export enum SecurityPlaybookActionType {
   EndOktaSessions = "End Okta Sessions",
   ContainCrowdStrikeHost = "Contain CrowdStrike Host",
   IsolateDefenderDevice = "Isolate Defender Device",
+  QuarantineNeuVectorWorkload = "Quarantine NeuVector Workload",
   DisableEntraIdUser = "Disable Entra ID User",
   SignOutEntraIdUser = "Sign Out Entra ID User",
   SuspendGoogleWorkspaceUser = "Suspend Google Workspace User",
@@ -45,16 +46,22 @@ export enum SecurityPlaybookActionType {
   UnsuspendOktaUser = "Unsuspend Okta User",
   LiftCrowdStrikeContainment = "Lift CrowdStrike Containment",
   ReleaseDefenderDevice = "Release Defender Device",
+  UnquarantineNeuVectorWorkload = "Unquarantine NeuVector Workload",
   EnableEntraIdUser = "Enable Entra ID User",
   UnsuspendGoogleWorkspaceUser = "Unsuspend Google Workspace User",
   BlockDataStorePublicAccess = "Block Data Store Public Access",
   RevokeDataStoreSharing = "Revoke Data Store Sharing",
+  BlockAddress = "Block Address",
+  LiftAddressBlock = "Lift Address Block",
 
   // Automate
   SendWebhook = "Send Webhook",
   RunWorkflow = "Run Workflow",
   RunRunbook = "Run Runbook",
   FixWithAi = "Fix With AI",
+
+  // Flow control
+  StopRun = "Stop Run",
 }
 
 export enum SecurityPlaybookActionCategory {
@@ -64,9 +71,11 @@ export enum SecurityPlaybookActionCategory {
   Escalate = "Escalate",
   Contain = "Contain",
   Automate = "Automate",
+  // What the run itself does next: stop there.
+  FlowControl = "Flow control",
 }
 
-// The order the step picker shows the categories in: the order of a response.
+// The order the step picker shows the categories in: the order of a response, then the run's own.
 export const SECURITY_PLAYBOOK_ACTION_CATEGORIES: ReadonlyArray<SecurityPlaybookActionCategory> =
   [
     SecurityPlaybookActionCategory.Case,
@@ -75,6 +84,7 @@ export const SECURITY_PLAYBOOK_ACTION_CATEGORIES: ReadonlyArray<SecurityPlaybook
     SecurityPlaybookActionCategory.Escalate,
     SecurityPlaybookActionCategory.Contain,
     SecurityPlaybookActionCategory.Automate,
+    SecurityPlaybookActionCategory.FlowControl,
   ];
 
 export interface SecurityPlaybookActionDefinition {
@@ -90,11 +100,16 @@ export interface SecurityPlaybookActionDefinition {
    * unless a Security Admin turned that off (doesStepNeedApproval).
    */
   isDisruptive: boolean;
-  // The connected product it acts through, for the actions that act on one.
+  /*
+   * The connected product it acts through, for the actions that act on one.
+   * A block of an address has none: it is written to the project's
+   * blocklist, and the blocklist's destinations enforce it (#10342).
+   */
   connectionProvider?: SecurityEventConnectorProvider | undefined;
   /*
    * The kind of entity it acts on, for the actions that act on the case's
-   * users or hosts: only the ones the case is about (SecurityPlaybookTargets).
+   * users, hosts or addresses: only the ones the case is about
+   * (SecurityPlaybookTargets).
    */
   entityType?: SecurityEntityType | undefined;
   // For an action that undoes a containment action: the action it undoes.
@@ -297,6 +312,17 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       entityType: SecurityEntityType.Host,
     },
     {
+      type: SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+      title: "Quarantine the container in NeuVector",
+      description:
+        "Quarantine the container or Kubernetes pod the case is about in NeuVector, blocking all network traffic until it is released.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.Cube,
+      isDisruptive: true,
+      connectionProvider: SecurityEventConnectorProvider.NeuVector,
+      entityType: SecurityEntityType.Container,
+    },
+    {
       type: SecurityPlaybookActionType.DisableEntraIdUser,
       title: "Disable the user in Microsoft Entra ID",
       description:
@@ -377,6 +403,18 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       undoes: SecurityPlaybookActionType.IsolateDefenderDevice,
     },
     {
+      type: SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+      title: "Release the container in NeuVector",
+      description:
+        "Release the container or Kubernetes pod the case is about from NeuVector quarantine, so it reaches the network again.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.LockOpen,
+      isDisruptive: false,
+      connectionProvider: SecurityEventConnectorProvider.NeuVector,
+      entityType: SecurityEntityType.Container,
+      undoes: SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+    },
+    {
       type: SecurityPlaybookActionType.EnableEntraIdUser,
       title: "Enable the user in Microsoft Entra ID",
       description:
@@ -428,6 +466,36 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       isDisruptive: false,
       needsApprovalByDefault: true,
     },
+    /*
+     * An address, blocked or challenged on the project's blocklist (#10342):
+     * the blocklist's destinations - Cloudflare, AWS WAF, a firewall that
+     * reads the list - enforce it, so it acts through no connection of its
+     * own, as Block public access to data stores does not. Every block goes
+     * through SecurityBlockService, which refuses a protected or own
+     * address and expires it; the step waits for approval as every step
+     * that cuts somebody off does.
+     */
+    {
+      type: SecurityPlaybookActionType.BlockAddress,
+      title: "Block the address",
+      description:
+        "Block or challenge the address the case is about at every destination that enforces your blocklist: Cloudflare, AWS WAF or a firewall that reads a list. The block expires unless someone keeps it.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.NoSymbol,
+      isDisruptive: true,
+      entityType: SecurityEntityType.IpAddress,
+    },
+    {
+      type: SecurityPlaybookActionType.LiftAddressBlock,
+      title: "Lift the block on the address",
+      description:
+        "Lift the block on the address the case is about, so its requests reach your app again: the undo of Block the address.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.LockOpen,
+      isDisruptive: false,
+      entityType: SecurityEntityType.IpAddress,
+      undoes: SecurityPlaybookActionType.BlockAddress,
+    },
     {
       type: SecurityPlaybookActionType.SendWebhook,
       title: "Send a webhook",
@@ -460,9 +528,22 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       type: SecurityPlaybookActionType.FixWithAi,
       title: "Fix the code with AI",
       description:
-        "Ask OneUptime AI to fix the code behind the exceptions the case's requests threw, as a pull request on the repository that holds it.",
+        "Ask OneUptime AI to fix the code behind the exceptions the case's requests threw, as a pull request on the repository that holds it. On a Data Security case, it asks for the one pull request that fixes the cause its issues share, and a pull request of its own for each of its other issues.",
       category: SecurityPlaybookActionCategory.Automate,
       icon: IconProp.Sparkles,
+      isDisruptive: false,
+    },
+    /*
+     * The run's own: end it there, as done - with Run This Step, only after
+     * a result, such as when threat intel found nothing to contain.
+     */
+    {
+      type: SecurityPlaybookActionType.StopRun,
+      title: "Stop the run",
+      description:
+        "End the run here, as done: the steps after it do not run. With Run This Step, stop only after a result, such as when threat intel found nothing.",
+      category: SecurityPlaybookActionCategory.FlowControl,
+      icon: IconProp.StopCircle,
       isDisruptive: false,
     },
   ];
@@ -477,11 +558,34 @@ export function getSecurityPlaybookAction(
   );
 }
 
-// Whether a step of this action acts on the case's users or hosts through a connected product.
+/*
+ * Whether a step of this action acts on the case's users, hosts or
+ * addresses: a containment action, or its undo, with a kind of entity -
+ * through a connected product (suspend in Okta, contain in CrowdStrike) or
+ * the project's blocklist (block an address, #10342). Its targets are
+ * picked by the target rule (SecurityPlaybookTargets), and an approver
+ * sees them and may leave any out.
+ */
 export function actsOnSecurityEntities(
   definition: SecurityPlaybookActionDefinition | undefined,
 ): boolean {
-  return Boolean(definition?.connectionProvider && definition.entityType);
+  return Boolean(
+    definition?.entityType &&
+      definition.category === SecurityPlaybookActionCategory.Contain,
+  );
+}
+
+/*
+ * Whether a step of this action acts through the project's blocklist rather
+ * than a connection: a block of an address and its lift (#10342).
+ */
+export function actsThroughBlocklist(
+  type: SecurityPlaybookActionType | string | undefined | null,
+): boolean {
+  return (
+    type === SecurityPlaybookActionType.BlockAddress ||
+    type === SecurityPlaybookActionType.LiftAddressBlock
+  );
 }
 
 /*
@@ -516,12 +620,14 @@ export function getSecurityPlaybookUndoAction(
 
 /*
  * The categories whose steps only read and write the case inside OneUptime:
- * nobody is told, paged or escalated to, and nothing outside is changed.
+ * nobody is told, paged or escalated to, and nothing outside is changed. A
+ * step that stops the run does neither.
  */
 export const SECURITY_PLAYBOOK_INSIDE_CATEGORIES: ReadonlyArray<SecurityPlaybookActionCategory> =
   [
     SecurityPlaybookActionCategory.Case,
     SecurityPlaybookActionCategory.Investigate,
+    SecurityPlaybookActionCategory.FlowControl,
   ];
 
 /*

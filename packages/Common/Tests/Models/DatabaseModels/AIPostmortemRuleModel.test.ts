@@ -16,6 +16,8 @@ import {
 } from "../../../Types/Rules/RuleCriteriaSubject";
 import { describe, expect, it } from "@jest/globals";
 import { TELEMETRY_AI_RULE_CRITERIA_FIELDS } from "../../../Types/AI/AiRuleCriteria";
+import { DATA_SECURITY_AI_RULE_ISSUE_CRITERIA_FIELDS } from "../../../Types/DataSecurity/DataSecurityAi";
+import { CLOUD_SAVINGS_AI_RULE_CRITERIA_FIELDS } from "../../../Types/Cloud/CloudSavingsAi";
 import { getMetadataArgsStorage } from "typeorm";
 import type { JoinTableMetadataArgs } from "typeorm/metadata-args/JoinTableMetadataArgs";
 
@@ -156,15 +158,21 @@ describe("AIPostmortemRule", () => {
 
     /*
      * The AI rule's share for incidents, in the same order: neither the
-     * alerts' severities nor the service conditions a telemetry product's
-     * AI rules match on (Types/AI/TelemetryAi).
+     * alerts' severities, nor the service conditions a telemetry product's
+     * AI rules match on (Types/AI/TelemetryAi), nor the conditions a Data
+     * Security issue's AI rules match on - its check, severity, store and
+     * data (#10494, Types/DataSecurity/DataSecurityAi), nor the ones a
+     * savings AI rule matches on - the kind of change, the resource's
+     * environment and its cloud (#11010, Types/Cloud/CloudSavingsAi).
      */
     expect(
       (getRuleCriteriaFieldsForModel("AutoRemediationRule") || []).filter(
         (field: string): boolean => {
           return (
             field !== "alertSeverities" &&
-            !TELEMETRY_AI_RULE_CRITERIA_FIELDS.includes(field)
+            !TELEMETRY_AI_RULE_CRITERIA_FIELDS.includes(field) &&
+            !DATA_SECURITY_AI_RULE_ISSUE_CRITERIA_FIELDS.includes(field) &&
+            !CLOUD_SAVINGS_AI_RULE_CRITERIA_FIELDS.includes(field)
           );
         },
       ),
@@ -200,11 +208,8 @@ describe("AIPostmortemRule", () => {
 
   it("never moves to another project, and never says who deleted it", () => {
     expect(model.getColumnAccessControlFor("projectId")?.update).toEqual([]);
-    expect(model.getColumnAccessControlFor("deletedByUserId")).toEqual({
-      create: [],
-      read: [],
-      update: [],
-    });
+    // A rule is deleted outright, so no column says who deleted it (#10469).
+    expect(model.hasColumn("deletedByUserId")).toBe(false);
   });
 
   it("keeps each list it names in a join table of its own", () => {

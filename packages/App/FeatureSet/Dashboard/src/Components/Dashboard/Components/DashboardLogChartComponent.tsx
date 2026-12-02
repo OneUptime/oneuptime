@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   Area,
   AreaChart,
@@ -31,8 +32,8 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { APP_API_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import JSONFunctions from "Common/Types/JSONFunctions";
@@ -59,8 +60,6 @@ import DashboardWidgetTimeRangeZoom, {
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import useDashboardHistogramZoom from "../Utils/UseDashboardHistogramZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
-import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardLogChartComponent;
@@ -69,7 +68,6 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const translator: Translator = useTranslator();
   const [buckets, setBuckets] = useState<Array<LogHistogramBucket>>([]);
   const [chartTimeRange, setChartTimeRange] =
     useState<LogChartTimeRange | null>(null);
@@ -382,7 +380,7 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
                   className="inline-block h-2 w-2 rounded-[2px]"
                   style={{ backgroundColor: color.fill }}
                 />
-                <span className="text-[10px] text-gray-500">
+                <span className="text-xs text-gray-500">
                   {color.label || severity}
                 </span>
               </div>
@@ -407,7 +405,7 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
       >
         {isLoading && buckets.length === 0 && (
           <div className="flex h-full items-center justify-center">
-            <ComponentLoader />
+            <ChartSkeleton hasLegend={false} fillsHeight={true} />
           </div>
         )}
         {!isLoading &&
@@ -419,14 +417,17 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
           (DashboardResourceList.isPublic() ? (
             <WidgetPlaceholder icon={IconProp.Logs} message={error} />
           ) : (
-            <ErrorMessage message={error} />
+            <DashboardWidgetError icon={IconProp.Logs} error={error} />
           ))}
+        {/*
+         * Nothing in the window: the widget's icon over the shared no-data
+         * line (#8038), inside the box that still takes the double-click.
+         */}
         {!isLoading && !error && pivotedData.length === 0 && (
-          <div className="flex h-full items-center justify-center text-xs text-gray-400">
-            {translator.translateText(
-              "No logs for the selected time range and filters",
-            )}
-          </div>
+          <DashboardWidgetEmpty
+            icon={IconProp.Logs}
+            message="No logs for the selected time range and filters"
+          />
         )}
         {isChartShown && (
           /*

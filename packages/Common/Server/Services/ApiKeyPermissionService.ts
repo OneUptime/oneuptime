@@ -13,6 +13,7 @@ import DatabaseCommonInteractionPropsUtil, {
 import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ValueTakenException from "../../Types/Exception/ValueTakenException";
 import Exception from "../../Types/Exception/Exception";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import Model from "../../Models/DatabaseModels/ApiKeyPermission";
@@ -22,7 +23,12 @@ import Permission, {
   PermissionHelper,
   UserPermission,
 } from "../../Types/Permission";
-import { getApiKeyRoleCopyChangeRefusedMessage } from "../../Types/Team/CustomRole";
+import {
+  getApiKeyRoleCopyChangeRefusedMessage,
+  getPermissionTitleForSentence,
+  getTenantPermissionProblem,
+  PermissionHolder,
+} from "../../Types/Team/CustomRole";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import CacheGenerations from "../Infrastructure/CacheGenerations";
@@ -42,6 +48,24 @@ const PERMISSIONS_TTL_MS: number = 60 * 1000;
 export const API_KEY_PERMISSIONS_GENERATION_NAMESPACE: string =
   "api-key-permissions-generation";
 const GENERATION_TTL_SECONDS: number = 24 * 60 * 60;
+
+/*
+ * Why someone may not reset an API key (assertCallerCanTakeKey): the key's
+ * new value would give them a permission they could not give it themselves.
+ */
+export const getApiKeyTakeRefusedMessage: (data: {
+  apiKeyName: string;
+  permission: Permission;
+}) => string = (data: {
+  apiKeyName: string;
+  permission: Permission;
+}): string => {
+  const key: string = data.apiKeyName
+    ? `the API key "${data.apiKeyName}"`
+    : "this API key";
+
+  return `You can't reset ${key}: it has ${getPermissionTitleForSentence(data.permission)}, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do, so ask someone who has all of its permissions, such as a Project Owner, to reset it.`;
+};
 
 const API_KEY_REFERENCE_KEYS: Array<string> = ["apiKeyId", "apiKey"];
 const PROJECT_REFERENCE_KEYS: Array<string> = ["projectId", "project"];
@@ -435,6 +459,35 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * A key is given only what the permission picker offers
+   * (getTenantPermissionProblem), allow or block, by everyone - a project
+   * owner and a master admin too, whom the grant ceiling lets give
+   * anything. The rest are OneUptime's own to give (every key already holds
+   * Logged in User, User and Public), retired, or no permission at all. Only
+   * OneUptime's own writes (root: data migrations) are trusted with what
+   * they write; the copies of a custom role's rows are written without
+   * hooks (CustomRoleSync), and a role holds only what a team may be given.
+   * A row already stored is still deleted as any other.
+   */
+  private assertApiKeyMayBeGiven(
+    permission: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const problem: string | null = getTenantPermissionProblem({
+      permission: permission,
+      holder: PermissionHolder.ApiKey,
+    });
+
+    if (problem) {
+      throw new BadDataException(problem);
+    }
+  }
+
   // The projects of these rows, each once.
   private getProjectIdsOf(rows: Array<Model>): Array<ObjectID> {
     const projectIds: Map<string, ObjectID> = new Map<string, ObjectID>();
@@ -510,6 +563,71 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * Refuses `props` taking the key `apiKeyId` - resetting it, which answers
+   * them its new value (ApiKeyService.onUpdatePermitted) - unless they
+   * could give it every permission it allows: its own and its custom
+   * roles' copies alike, at their labels, as when each was given
+   * (assertCallerCanGrantPermission). Its blocks only take away, and ask
+   * nothing. The refusal names the key and the first permission they lack.
+   */
+  @CaptureSpan()
+  public async assertCallerCanTakeKey(data: {
+    apiKeyId: ObjectID;
+    apiKeyName: string;
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    if (data.props.isRoot || data.props.isMasterAdmin) {
+      return;
+    }
+
+    const allows: Array<Model> = await this.findBy({
+      query: {
+        apiKeyId: data.apiKeyId,
+        projectId: data.projectId,
+        isBlockPermission: false,
+      },
+      select: {
+        permission: true,
+        labels: {
+          _id: true,
+        },
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    for (const allow of allows) {
+      if (!allow.permission) {
+        continue;
+      }
+
+      try {
+        this.assertCallerCanGrantPermission({
+          permission: allow.permission,
+          labels: allow.labels,
+          projectId: data.projectId,
+          props: data.props,
+        });
+      } catch (err) {
+        if (err instanceof NotAuthorizedException) {
+          throw new NotAuthorizedException(
+            getApiKeyTakeRefusedMessage({
+              apiKeyName: data.apiKeyName,
+              permission: allow.permission,
+            }),
+          );
+        }
+
+        throw err;
+      }
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
@@ -521,6 +639,9 @@ export class Service extends ProjectReferencesService<Model> {
     if (!createBy.data.permission) {
       throw new BadDataException("Permission is required to create permission");
     }
+
+    // Refused before anything is read: whatever the key, it may not hold it.
+    this.assertApiKeyMayBeGiven(createBy.data.permission, createBy.props);
 
     const references: { apiKeyId: ObjectID; projectId: ObjectID } =
       this.normalizeReferencesForCreate(createBy);
@@ -559,9 +680,11 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
+    // With the code a program tells a taken value by (#10319).
     if (existingPermission) {
-      throw new BadDataException(
+      throw new ValueTakenException(
         "This permission is already assigned to this API Key",
+        { field: "permission" },
       );
     }
 
@@ -684,8 +807,13 @@ export class Service extends ProjectReferencesService<Model> {
     for (const existingPermission of existingPermissions) {
       const projectId: ObjectID | undefined = existingPermission.projectId;
       const apiKeyId: ObjectID | undefined = existingPermission.apiKeyId;
+      // What the row holds once the change is written, whatever it changes.
       const permission: Permission | undefined =
-        updatedPermission || existingPermission.permission;
+        updatedPermission === undefined
+          ? existingPermission.permission
+          : updatedPermission;
+
+      this.assertApiKeyMayBeGiven(permission, updateBy.props);
 
       if (!projectId || !apiKeyId || !permission) {
         throw new BadDataException("Invalid API Key permission");
@@ -741,9 +869,11 @@ export class Service extends ProjectReferencesService<Model> {
           },
         });
 
+        // With the code a program tells a taken value by (#10319).
         if (duplicatePermission) {
-          throw new BadDataException(
+          throw new ValueTakenException(
             "This permission is already assigned to this API Key",
+            { field: "permission" },
           );
         }
       }

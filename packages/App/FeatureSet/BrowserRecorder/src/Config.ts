@@ -3,6 +3,7 @@ import {
   SESSION_REPLAY_RECORDER_CAPABILITIES,
   SESSION_REPLAY_USER_REF_HEADER,
   SessionReplayConfigResponse,
+  toSessionReplayAppVersion,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
@@ -107,6 +108,43 @@ export function getRecorderCapabilities(options?: {
 /* Where the public recorder artifacts live. */
 export const ARTIFACT_PATH_PREFIX: string = "/telemetry/session-replay";
 
+export const IMMUTABLE_RECORDER_HASH_PATTERN: RegExp = /^[A-Za-z0-9_-]{12,64}$/;
+
+/*
+ * The artifact the loader injects. Returns null rather than a best-effort
+ * URL when the version is not an accepted artifact label. The caller then
+ * loads nothing, which is the same fail-closed outcome as a config fetch
+ * that failed: a <script src> assembled from an unvalidated config value is
+ * a request to an attacker-chosen path on the ingest origin.
+ *
+ * When the config supplies a validated content hash (`recorderArtifactHash`),
+ * the loader fetches the content-hashed immutable URL so browsers and CDNs
+ * cache the ~105 KB bundle for a year across page loads; otherwise it falls
+ * back to the backward-compatible `/latest/recorder.js` URL.
+ *
+ * A standalone function rather than a Config static, as getChunkUrl is,
+ * the other way round: only the LOADER injects the artifact, and as a
+ * static it rode along in the artifact itself as dead weight (#8019).
+ */
+export function getArtifactUrl(
+  options: RecorderInitOptions,
+  recorderVersion: string,
+  artifactHash?: string,
+): string | null {
+  if (!Config.isValidRecorderVersion(recorderVersion)) {
+    return null;
+  }
+
+  if (
+    typeof artifactHash === "string" &&
+    IMMUTABLE_RECORDER_HASH_PATTERN.test(artifactHash)
+  ) {
+    return `${options.host}${ARTIFACT_PATH_PREFIX}/latest/recorder.${artifactHash}.js`;
+  }
+
+  return `${options.host}${ARTIFACT_PATH_PREFIX}/latest/recorder.js`;
+}
+
 export const LATEST_RECORDER_VERSION: string = "latest";
 
 /*
@@ -144,6 +182,7 @@ const TRUTHY_OPTION_PATTERN: RegExp = /^(1|true|yes|on)$/i;
  */
 export interface LoaderConfig extends SessionReplayConfigResponse {
   recorderIntegrity?: string;
+  recorderArtifactHash?: string;
 
   /*
    * The config body exactly as received, UNVALIDATED. The loader stub
@@ -204,6 +243,17 @@ export interface RecorderInitOptions {
    * data-oneuptime-offline-storage="false" or on the init global.
    */
   offlineStorage?: boolean;
+
+  /*
+   * The version of the page's own app - "2.3.1", a build id - sent with the
+   * session's metadata and every product analytics event, so Product
+   * Analytics can break a web app's sessions and events down by release
+   * (issue #6625). Optional: left out, nothing about the recording changes.
+   * Trimmed and cut to 64 characters, as the server keeps it; a value with
+   * a control character in it is dropped (toSessionReplayAppVersion). Set
+   * it with data-oneuptime-app-version or on the init global.
+   */
+  appVersion?: string;
 }
 
 export default class Config {
@@ -326,6 +376,7 @@ export default class Config {
         : undefined,
       debug: tag.getAttribute("data-oneuptime-debug"),
       offlineStorage: tag.getAttribute("data-oneuptime-offline-storage"),
+      appVersion: tag.getAttribute("data-oneuptime-app-version"),
     };
 
     return Config.normaliseOptions(dataset, "script-tag");
@@ -441,6 +492,17 @@ export default class Config {
       options.userRef = userRef;
     }
 
+    /*
+     * Kept as the server keeps it, and only when there is one: an absent,
+     * empty or unprintable value leaves the option out, as before it
+     * existed.
+     */
+    const appVersion: string = toSessionReplayAppVersion(raw["appVersion"]);
+
+    if (appVersion) {
+      options.appVersion = appVersion;
+    }
+
     return options;
   }
 
@@ -468,24 +530,6 @@ export default class Config {
 
   public static isValidRecorderVersion(value: unknown): value is string {
     return value === LATEST_RECORDER_VERSION;
-  }
-
-  /*
-   * Returns null rather than a best-effort URL when the version is not a
-   * accepted artifact label. The caller then loads nothing,
-   * which is the same fail-closed outcome as a config fetch that failed:
-   * a <script src> assembled from an unvalidated config value is a request
-   * to an attacker-chosen path on the ingest origin.
-   */
-  public static getArtifactUrl(
-    options: RecorderInitOptions,
-    recorderVersion: string,
-  ): string | null {
-    if (!Config.isValidRecorderVersion(recorderVersion)) {
-      return null;
-    }
-
-    return `${options.host}${ARTIFACT_PATH_PREFIX}/latest/recorder.js`;
   }
 
   public static getIngestHeaders(
@@ -754,6 +798,7 @@ export default class Config {
         : Config.readNumber(raw["samplePercentage"], 0);
 
     const integrity: unknown = raw["recorderIntegrity"];
+    const artifactHash: unknown = raw["recorderArtifactHash"];
 
     const config: LoaderConfig = {
       enabled: true,
@@ -789,6 +834,13 @@ export default class Config {
 
     if (typeof integrity === "string" && integrity) {
       config.recorderIntegrity = integrity;
+    }
+
+    if (
+      typeof artifactHash === "string" &&
+      IMMUTABLE_RECORDER_HASH_PATTERN.test(artifactHash)
+    ) {
+      config.recorderArtifactHash = artifactHash;
     }
 
     /*

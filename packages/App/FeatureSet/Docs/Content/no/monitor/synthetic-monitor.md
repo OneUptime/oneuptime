@@ -1,4 +1,4 @@
-# Syntetisk overvåking
+# Syntetisk monitor
 
 En syntetisk monitor styrer webappen din i en ekte nettleser, etter en tidsplan, med et Playwright-skript du skriver selv: den åpner sider, fyller ut skjemaer og klikker seg gjennom en brukerreise, og den mislykkes når reisen gjør det. Bruk den til å fange feil som en oppetidskontroll ikke ser — en pålogging som ikke lenger virker, en betalingsknapp som ikke gjør noe, et dashbord som aldri blir ferdig med å laste.
 
@@ -6,7 +6,7 @@ En syntetisk monitor styrer webappen din i en ekte nettleser, etter en tidsplan,
 - [Opprett monitoren](#opprett-en-syntetisk-monitor): Skriv et skript, og velg nettlesere og skjermstørrelser.
 - [Skriv skriptet](#skriv-skriptet): En kjørbar påloggingsreise å starte fra.
 - [Skjermbilder](#skjermbilder): Se hvordan siden så ut da en kjøring mislyktes.
-- [Hva skriptet kan bruke](#moduler-som-er-tilgjengelige-i-skriptet): Playwright, HTTP, kryptografi og metrikker.
+- [Hva skriptet kan bruke](#moduler-som-er-tilgjengelige-i-skriptet): Playwright, HTTP, kryptografi og målinger.
 :::
 
 ## Slik fungerer det
@@ -41,14 +41,14 @@ Nettleserne er Chromium og Firefox.
 ## Før du begynner
 
 - En **sonde** som når webappen din. Bruk en [egendefinert sonde](/docs/probe/custom-probe) for en app inne i nettverket ditt. Sondens Docker-bilde inneholder Chromium og Firefox; en sonde som kjører utenfor Docker, må ha dem installert.
-- Alle passord og tokener reisen trenger, lagret som [overvåkingshemmeligheter](/docs/monitor/monitor-secrets).
+- Alle passord og tokener reisen trenger, lagret som [monitorhemmeligheter](/docs/monitor/monitor-secrets).
 
 ## Opprett en syntetisk monitor
 
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klikk på **Opprett monitor**. Under **Monitortype** klikker du på **Flere monitortyper** og velger **Synthetic Monitor** under **Syntetisk overvåking**, eller skriver `playwright` i søkefeltet. Skriv inn et **Navn**, og klikk deretter på **Neste**.
+Gå til **Monitorer**, og klikk på **Opprett monitor**. Under **Monitortype** klikker du på **Flere monitortyper** og velger **Syntetisk monitor** under **Syntetisk overvåking**, eller skriver `playwright` i søkefeltet. Skriv inn et **Navn**, og klikk deretter på **Neste**.
 
 ### Legg til skriptet
 
@@ -64,7 +64,7 @@ Klikk på **Test monitor** for å kjøre skriptet én gang fra en sonde, og sjek
 
 ### Gå gjennom kriteriene
 
-Monitoren starter med to kriterier: den er frakoblet og erklærer en hendelse når en kjøring mislykkes, og online når ingen gjør det. Endre dem, eller legg til dine egne — se [Kriterier](#kriterier) — og klikk deretter på **Neste**.
+Monitoren starter med to kriterier: den er offline og erklærer en hendelse når en kjøring mislykkes, og online når ingen gjør det. Endre dem, eller legg til dine egne — se [Kriterier](#kriterier) — og klikk deretter på **Neste**.
 
 ### Velg sonder, og opprett
 
@@ -120,7 +120,7 @@ Syntetiske skript kjører ikke i Node.js-prosessen til sonden. Verdier krysser k
 
 `page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` og `page.setDefaultNavigationTimeout(...)` støttes. `page.waitForEvent(...)` venter på `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` og `response`. Evalueringsfunksjoner som gis til metoder som `page.evaluate()`, kjøres i den overvåkede nettlesersiden, aldri i sondeprosessen. Hver kjøring kan bruke opptil åtte sider.
 
-Nettlesertillatelser er begrenset til geolokasjon og varsler. Utklippstavle, kamera, mikrofon, MIDI, lokale skrifter og andre tillatelser for vertens enheter er ikke tilgjengelige for overvåkingsskript.
+Nettlesertillatelser er begrenset til geolokasjon og varslinger. Utklippstavle, kamera, mikrofon, MIDI, lokale skrifter og andre tillatelser for vertens enheter er ikke tilgjengelige for monitorskript.
 
 ### Hva skriptet returnerer
 
@@ -128,7 +128,7 @@ Data som returneres fra skriptet, serialiseres til JSON før de lagres: i vanlig
 
 ### Varsling på de returnerte dataene
 
-Det skriptet returnerer som `data`, er monitorens **Result Value**, som et kriterium kan sammenligne. Når `data` er et objekt eller en matrise, fyller du inn **Feltsti (valgfritt)** på Result Value-filteret for å sammenligne ett felt — for eksempel `status`, `timings.loadTime` eller `errors[0].message`. Filteret sjekkes mot dataene fra hver nettleser og skjermstørrelse monitoren kjører på, og samsvarer når én av dem gjør det. Se [Varsling på de returnerte dataene](/docs/monitor/custom-code-monitor#varsling-på-de-returnerte-dataene) for hvordan stier og vilkår fungerer.
+Det skriptet returnerer som `data`, er monitorens **Resultatverdi**, som et kriterium kan sammenligne. Når `data` er et objekt eller en matrise, fyller du inn **Feltsti (valgfritt)** på Resultatverdi-filteret for å sammenligne ett felt — for eksempel `status`, `timings.loadTime` eller `errors[0].message`. Filteret sjekkes mot dataene fra hver nettleser og skjermstørrelse monitoren kjører på, og samsvarer når én av dem gjør det. Se [Varsling på de returnerte dataene](/docs/monitor/custom-code-monitor#varsling-på-de-returnerte-dataene) for hvordan stier og vilkår fungerer.
 
 ## Skjermbilder
 
@@ -156,8 +156,15 @@ return {
 
 En kjøring beholder opptil 20 skjermbilder, hvert på opptil 10 MB og 50 MB til sammen. Et skjermbilde kan også vises i hendelsen eller varselet som en mislykket kjøring åpner — på siden og i e-postene om den — ved å plassere det i monitorens beskrivelse for hendelser eller varsler. Se [Vis et skjermbilde](/docs/monitor/incident-alert-templating#vis-et-skjermbilde).
 
+Når en kjøring får tidsavbrudd, tar sonden også et skjermbilde av hver side skriptet fortsatt har åpen, slik at du kan se hvor det stoppet. Skjermbildet av den første siden heter `timed-out-page`, og de andres `timed-out-page-2`, `timed-out-page-3` og så videre, i den rekkefølgen sidene ble åpnet. Monitorens sammendrag viser dem som «Side da skriptet fikk tidsavbrudd» og «Side 2 da skriptet fikk tidsavbrudd», og beskrivelsen av en hendelse eller et varsel kan vise dem som et hvilket som helst annet skjermbilde. De teller med i grensene ovenfor, etter skriptets egne skjermbilder.
+
+En kontrolls skjermbilder lagres i monitorens egne logger, ikke i loggene til en hendelse eller et varsel eller i en monitors statusendringer: de tar vare på resten av kontrollen, og hver kjøring der skjermbildene ble utelatt, sier det (`areScreenshotsOmitted`). Skjermbilder som allerede er lagret der, slettes etter oppgraderingen av en jobb som kjører hver time, litt om gangen, til det ikke er noen igjen.
+
+> [!NOTE]
+> På en selvdriftet installasjon gjenbruker PostgreSQL plassen de slettede skjermbildene etterlater, men gir den ikke tilbake til disken. For å krympe databasen når de er slettet, kjører du `VACUUM FULL` på de største tabellene i et vedlikeholdsvindu, siden den låser hver tabell mens den skriver den på nytt, eller bruker `pg_repack`, som ikke gjør det.
+
 :::details Returnere skjermbilder (eldre metode)
-For bakoverkompatibilitet kan du også returnere skjermbilder fra skriptet som en del av returverdien. Skjermbilder som returneres slik, tas **bare** vare på når skriptet fullføres normalt — de går tapt hvis skriptet kaster en feil. Foretrekk sidekanalmønsteret ovenfor når du vil ha bevis på feil.
+For bakoverkompatibilitet kan du også returnere skjermbilder fra skriptet som en del av returverdien. Skjermbilder som returneres slik, tas **bare** vare på når skriptet fullføres normalt — de går tapt hvis skriptet kaster en feil eller får tidsavbrudd. Foretrekk sidekanalmønsteret ovenfor når du vil ha bevis på feil.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -171,7 +178,7 @@ return {
 ```
 :::
 
-## Bruk av overvåkingshemmeligheter
+## Bruk av monitorhemmeligheter
 
 Henvis til en hemmelighet som `{{monitorSecrets.NAME}}` hvor som helst i skriptet. OneUptime erstatter henvisningen med verdien til hemmeligheten, som ren tekst, før skriptet når sonden. Sett derfor en hemmelighet i anførselstegn for å bruke den som en streng, og la den stå uten anførselstegn for å bruke den som et tall eller en boolsk verdi:
 
@@ -184,11 +191,13 @@ const retryLimit = {{monitorSecrets.RetryLimit}};
 const verbose = {{monitorSecrets.Verbose}};
 ```
 
-Se [Overvåkingshemmeligheter](/docs/monitor/monitor-secrets) for å opprette en hemmelighet og velge hvilke monitorer som kan bruke den.
+Se [Monitorhemmeligheter](/docs/monitor/monitor-secrets) for å opprette en hemmelighet og velge hvilke monitorer som kan bruke den.
 
-## Egendefinerte metrikker
+En engangskodehemmelighet inneholder et nettsteds oppsettsnøkkel for tofaktorautentisering i stedet for en verdi. Dens `{{monitorSecrets.NAME}}` er koden som gjelder når skriptet starter, og `await oneuptime.getTotpCode("NAME")` genererer en ny kode når skriptet ber om den, noe som passer for en pålogging som først ber om koden noen sider inn. Se [Logg inn med en engangskode](/docs/monitor/monitor-secrets#logg-inn-med-en-engangskode).
 
-Du kan samle inn egendefinerte metrikker fra skriptet ditt med funksjonen `oneuptime.captureMetric()`. Disse metrikkene lagres i OneUptime og kan vises i grafer på dashbord med Metric Explorer.
+## Egendefinerte målinger
+
+Du kan samle inn egendefinerte målinger fra skriptet ditt med funksjonen `oneuptime.captureMetric()`. Disse målingene lagres i OneUptime og kan vises i grafer på dashbord med Metric Explorer.
 
 ```javascript
 oneuptime.captureMetric(name, value, attributes);
@@ -196,8 +205,8 @@ oneuptime.captureMetric(name, value, attributes);
 
 | Parameter | Type | Beskrivelse |
 | --- | --- | --- |
-| `name` | string, påkrevd | Navnet på metrikken (f.eks. `"dashboard.load.time"`). Det lagres automatisk med prefikset `custom.monitor.`. |
-| `value` | number, påkrevd | Den numeriske verdien til metrikken. |
+| `name` | string, påkrevd | Navnet på målingen (f.eks. `"dashboard.load.time"`). Det lagres automatisk med prefikset `custom.monitor.`. |
+| `value` | number, påkrevd | Den numeriske verdien til målingen. |
 | `attributes` | object, valgfritt | Nøkkel-verdi-par med ekstra kontekst. |
 
 ### Eksempel
@@ -223,19 +232,19 @@ return {
 };
 ```
 
-Når de er samlet inn, vises disse metrikkene i Metric Explorer under navn som `custom.monitor.dashboard.load.time`, og på monitorens side **Målinger** under **Egendefinerte metrikker**. OneUptime legger til monitoren og sonden på hvert datapunkt; for å filtrere etter nettleser eller skjermstørrelse gir du dem med som attributter, slik eksempelet gjør.
+Når de er samlet inn, vises disse målingene i Metric Explorer under navn som `custom.monitor.dashboard.load.time`, og på monitorens side **Målinger** under **Egendefinerte målinger**. OneUptime legger til monitoren og sonden på hvert datapunkt; for å filtrere etter nettleser eller skjermstørrelse gir du dem med som attributter, slik eksempelet gjør.
 
-En kjøring kan samle inn høyst 100 metrikker, bare med numeriske verdier, og OneUptime beholder høyst 100 per kontroll på tvers av alle kjøringene. Som for en monitor med egendefinert kode er noen attributtnavn [reservert](/docs/monitor/custom-code-monitor#reserverte-attributtnøkler) og forkastes hvis et skript setter dem.
+En kjøring kan samle inn høyst 100 målinger, bare med numeriske verdier, og OneUptime beholder høyst 100 per kontroll på tvers av alle kjøringene. Som for en monitor med egendefinert kode er noen attributtnavn [reservert](/docs/monitor/custom-code-monitor#reserverte-attributtnøkler) og forkastes hvis et skript setter dem.
 
 ## Kriterier
 
 | Filtertype | Hva den sjekker |
 | --- | --- |
 | **Feil** | Feilen en kjøring kastet, hvis noen. |
-| **Result Value** | `data` som en kjøring returnerte. |
+| **Resultatverdi** | `data` som en kjøring returnerte. |
 | **Kjøretid (i ms)** | Hvor lang tid en kjøring tok. |
 | **Nettlesertype** | Nettleseren en kjøring brukte: **Lik** eller **Ikke lik**. |
-| **Screen Size** | Skjermstørrelsen en kjøring brukte: **Lik** eller **Ikke lik**. |
+| **Skjermstørrelse** | Skjermstørrelsen en kjøring brukte: **Lik** eller **Ikke lik**. |
 
 Hvert filter sjekkes mot hver kjøring og samsvarer når én kjøring samsvarer med det. Filtrene sjekkes hver for seg, ikke kjøring for kjøring: **Feil** Er ikke tom sammen med **Nettlesertype** Lik `Firefox` samsvarer når en kjøring mislyktes og en av kjøringene brukte Firefox — ikke bare når Firefox-kjøringen mislyktes. For å følge med på én nettleser for seg gir du den en egen monitor.
 
@@ -252,7 +261,8 @@ I hendelses- og varslingsmaler ligger hver kjøring i `{{syntheticResponses}}`: 
 | `axios` | En promise-basert HTTP-klient som støtter Axios som funksjon pluss `request`, `get`, `head`, `options`, `post`, `put`, `patch`, `delete` og `create`. En forespørselstekst kan være opptil 1 MB og et svar opptil 5 MB; den følger opptil 5 omdirigeringer og får tidsavbrudd etter høyst 30 sekunder. Egendefinerte transporter, adaptere, sokler, agenter og overstyring av proxy er ikke tilgjengelige. |
 | `crypto` | En implementering i en nettleser-worker av SHA-256-hasher, HMAC-SHA-256, `randomBytes`, `randomInt` og `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` og `error`. Meldingene beholdes sammen med hver kjøring. |
-| `oneuptime.captureMetric` | Samler inn en egendefinert metrikk. Se [Egendefinerte metrikker](#egendefinerte-metrikker). |
+| `oneuptime.captureMetric` | Samler inn en egendefinert måling. Se [Egendefinerte målinger](#egendefinerte-målinger). |
+| `oneuptime.getTotpCode` | Genererer den gjeldende koden for en engangskodehemmelighet: `await oneuptime.getTotpCode("NAME")`. Se [Bruk av monitorhemmeligheter](#bruk-av-monitorhemmeligheter). |
 | `http` | En bufret kompatibilitetsfasade bare for klienter, som støtter `request`, `get` og `Agent`. |
 | `https` | HTTPS-motstykket til fasaden `http` som bare er for klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Og `clear`-funksjonene deres. |
@@ -284,7 +294,7 @@ Hendelseslyttere kan ikke krysse isolasjonsgrensen. Bruk `page.waitForEvent(...)
 :::
 
 :::details Kjøringen får tidsavbrudd
-Vent på bestemte elementer med `page.waitForSelector(...)` og en `timeout` som er kortere enn skriptets egen grense, slik at kjøringen mislykkes på det trinnet som er tregt, med en tydelig feil.
+**Vis flere detaljer** i monitorens sammendrag viser «Side da skriptet fikk tidsavbrudd»: siden skriptet var på da tiden løp ut. Vent på bestemte elementer med `page.waitForSelector(...)` og en `timeout` som er kortere enn skriptets egen grense, slik at kjøringen mislykkes på det trinnet som er tregt, med en tydelig feil.
 :::
 
 :::details En selvhostet sonde sier at nettleserens kjørbare fil ikke ble funnet
@@ -294,7 +304,7 @@ Sonden kjører utenfor Docker-bildet sitt, uten Chromium eller Firefox installer
 ## Neste trinn
 
 :::cards
-- [Egendefinert kode-overvåking](/docs/monitor/custom-code-monitor): Sjekk API-er med et skript, uten nettleser.
+- [Egendefinert kode-monitor](/docs/monitor/custom-code-monitor): Sjekk API-er med et skript, uten nettleser.
 - [Vis et skjermbilde](/docs/monitor/incident-alert-templating#vis-et-skjermbilde): Sett skjermbildet fra den mislykkede kjøringen inn i hendelsen.
-- [Overvåkingshemmeligheter](/docs/monitor/monitor-secrets): Hold påloggingsinformasjon utenfor skriptet ditt.
+- [Monitorhemmeligheter](/docs/monitor/monitor-secrets): Hold påloggingsinformasjon utenfor skriptet ditt.
 :::

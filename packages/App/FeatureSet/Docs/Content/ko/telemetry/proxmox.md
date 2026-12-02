@@ -48,7 +48,7 @@ flowchart TB
 
 ### 에이전트를 실행할 위치
 
-에이전트는 네트워크를 통해 Proxmox VE API를 쿼리하므로 클러스터 노드에 있을 필요가 없으며, 있어서도 안 됩니다. 노드 장애에서 살아남는 머신(별도 하드웨어의 작은 모니터링 VM, 관리 호스트)에서 실행하거나, `PVE_HOST`가 노드 하나의 주소 대신 가상 IP나 라운드 로빈 DNS 이름을 가리키게 하세요. 에이전트의 API 대상이 방금 죽은 노드라면 모니터링도 함께 죽습니다. `PVE_NODES`는 다릅니다. 모든 노드를 각자의 주소로 나열하며, 가상 IP는 절대 쓰지 않습니다([에이전트가 수집하는 것](#에이전트가-수집하는-것) 참조). 유일한 예외는 선택 사항인 journald 로그 파이프라인으로, Proxmox VE 노드에서 실행해야 합니다([Proxmox 서비스 로그 전송](#선택-사항-proxmox-서비스-로그-전송) 참조).
+에이전트는 네트워크를 통해 Proxmox VE API를 쿼리하므로 클러스터 노드에 있을 필요가 없으며, 있어서도 안 됩니다. 노드 장애에서 살아남는 머신(별도 하드웨어의 작은 모니터링 VM, 관리 호스트, 또는 Proxmox HA가 다른 노드에서 다시 시작하는 VM)에서 실행하세요. 에이전트는 `PVE_HOST`에서 클러스터를 읽고, 그 노드가 다운되면 `PVE_NODES`의 다음 노드에서 읽으므로 가상 IP가 필요 없습니다([노드가 다운될 때](#노드가-다운될-때) 참조). `PVE_NODES`는 모든 노드를 각자의 주소로 나열하며, 가상 IP는 절대 쓰지 않습니다([에이전트가 수집하는 것](#에이전트가-수집하는-것) 참조). 유일한 예외는 선택 사항인 journald 로그 파이프라인으로, Proxmox VE 노드에서 실행해야 합니다([Proxmox 서비스 로그 전송](#선택-사항-proxmox-서비스-로그-전송) 참조).
 
 ## 에이전트 설치
 
@@ -105,13 +105,17 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES`는 모든 노드를 각자의 주소로 대괄호 안에 나열하고, `COMPOSE_PROFILES=pve-exporter`는 번들 익스포터도 시작합니다. 에이전트를 시작하세요:
@@ -134,7 +138,7 @@ docker compose ps
 docker logs -f oneuptime-proxmox-agent
 ```
 
-`docker compose ps`는 Collector(`oneuptime-proxmox-agent`), 번들 익스포터(자체 익스포터를 쓰지 않는 한 `oneuptime-pve-exporter`), AI 에이전트(`oneuptime-proxmox-ai-agent`)를 나열합니다. Collector가 시작되면 로그에 이 줄이 표시되어야 합니다:
+`docker compose ps`는 Collector(`oneuptime-proxmox-agent`), 노드 장애 조치(`oneuptime-pve-api-failover`), 번들 익스포터(자체 익스포터를 쓰지 않는 한 `oneuptime-pve-exporter`), AI 에이전트(`oneuptime-proxmox-ai-agent`)를 나열합니다. Collector가 시작되면 로그에 이 줄이 표시되어야 합니다:
 
 ```text
 Everything is ready. Begin running and processing data.
@@ -152,19 +156,23 @@ Everything is ready. Begin running and processing data.
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | OneUptime URL(예: `https://oneuptime.com` 또는 자체 호스팅 인스턴스). 인스턴스가 HTTP 전용이면 `http://`와 해당 포트를 사용하세요. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**의 수집 키. |
 | `PROXMOX_CLUSTER_NAME` | 예 | OneUptime에서의 클러스터 이름으로, 모든 메트릭에 `proxmox.cluster.name` 리소스 속성으로 붙습니다. 바꾸지 마세요. 나중에 바꾸면 별도의 클러스터가 등록됩니다. 기본값은 `proxmox-cluster`입니다. |
-| `PVE_HOST` | 예 | 익스포터가 클러스터를 읽고 AI 에이전트가 쿼리하는 Proxmox VE API 호스트로, 아무 노드나 노드 사이에서 전환되는 가상 IP가 됩니다. 예: `192.168.1.10`. |
-| `PVE_NODES` | 클러스터인 경우 | 각 노드 자체의 API 주소를 쉼표로 구분해 대괄호 안에 넣습니다. 예: `[192.168.1.10,192.168.1.11,192.168.1.12]`. 익스포터는 부팅 시 시작, 복제, 구독을 자신이 묻는 노드에 대해서만 읽으므로 각 노드에 차례로 묻습니다. 기본값은 `PVE_HOST` 하나뿐이며, 단일 노드라면 이것으로 충분합니다. |
+| `PVE_HOST` | 예 | 익스포터가 클러스터를 읽고 AI 에이전트가 쿼리하는 Proxmox VE API를 가진 노드입니다. 예: `192.168.1.10`. 그 API가 응답하지 않는 동안에는 둘 다 `PVE_NODES`에서 응답하는 다음 노드를 사용합니다. |
+| `PVE_NODES` | 클러스터인 경우 | 각 노드 자체의 API 주소를 쉼표로 구분해 대괄호 안에 넣습니다. 예: `[192.168.1.10,192.168.1.11,192.168.1.12]`. 익스포터는 부팅 시 시작, 복제, 구독을 자신이 묻는 노드에 대해서만 읽으므로 각 노드에 차례로 묻고, `PVE_HOST`가 다운되면 에이전트는 이 중 다음 노드에서 클러스터를 읽습니다. 기본값은 `PVE_HOST` 하나뿐이며, 단일 노드라면 이것으로 충분합니다. |
 | `PVE_EXPORTER_URL` | 아니요 | prometheus-pve-exporter의 주소(`host:port`, 스킴 없음). 기본값은 번들 익스포터인 `pve-exporter:9221`입니다. |
 | `PVE_API_TOKEN_ID` | 번들 익스포터 또는 AI 에이전트 | 전체 Proxmox API 토큰 ID(예: `monitoring@pam!oneuptime`). AI 에이전트는 자체 토큰(`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`)이 없으면 이것으로 API를 읽습니다. |
 | `PVE_API_TOKEN_SECRET` | 번들 익스포터 또는 AI 에이전트 | Proxmox API 토큰 시크릿. |
 | `PVE_VERIFY_SSL` | 아니요 | Proxmox API의 TLS 인증서를 검증합니다(익스포터와 AI 에이전트). Proxmox가 자체 서명 인증서를 제공하므로 기본값은 `false`입니다. |
 | `COMPOSE_PROFILES` | 아니요 | 번들 익스포터 컨테이너를 시작하려면 `pve-exporter`로 설정하세요. |
+| `PROXMOX_AGENT_CONTAINER_NAME` | 아니요 | Collector의 컨테이너 이름입니다. 기본값은 `oneuptime-proxmox-agent`입니다. 같은 머신에 있는 두 번째 클러스터의 에이전트에는 고유한 이름이 필요합니다. [여러 클러스터 모니터링](#여러-클러스터-모니터링)을 참고하세요. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 컨테이너 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다. |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 아니요 | API 장애 조치 사이드카의 컨테이너 이름입니다. 기본값은 `oneuptime-pve-api-failover`이고, 두 번째 에이전트에서는 `oneuptime-pve-api-failover-cluster2`처럼 Collector 이름과 나란한 이름이 됩니다. |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 아니요 | 번들 익스포터의 컨테이너 이름입니다. 기본값은 `oneuptime-pve-exporter`이고, 두 번째 에이전트에서는 `oneuptime-pve-exporter-cluster2`처럼 Collector 이름과 나란한 이름이 됩니다. |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 아니요 | AI 에이전트의 컨테이너 이름입니다. 기본값은 `oneuptime-proxmox-ai-agent`이고, 두 번째 에이전트에서는 `oneuptime-proxmox-ai-agent-cluster2`처럼 Collector 이름과 나란한 이름이 됩니다. |
 
 ## 에이전트가 수집하는 것
 
-Collector는 30초마다 익스포터를 스크레이프합니다. 클러스터 수집기는 `PVE_HOST`에서 한 번, 노드 수집기는 `PVE_NODES`의 각 노드마다 한 번입니다. 클러스터 수집기(기본으로 켜져 있는 `backup-info` 포함)는 어느 노드든 클러스터 전체에 대해 응답합니다. 노드 수집기(부팅 시 시작을 위한 `config`와 `replication`)는 익스포터가 묻는 노드만 읽으므로, `PVE_NODES`에 없는 노드는 **Guest Down**에 필요한 게스트의 부팅 시 시작 플래그도, 복제 작업도 보내지 않습니다. 모든 시계열에는 리소스를 가리키는 `id` 레이블이 있습니다: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>`, `storage/<node>/<storage>`.
+Collector는 30초마다 익스포터를 스크레이프합니다. 클러스터 수집기는 `PVE_HOST`(또는 `PVE_HOST`가 다운된 동안 클러스터를 읽는 노드)에서 한 번, 노드 수집기는 `PVE_NODES`의 각 노드마다 한 번입니다. 클러스터 수집기(기본으로 켜져 있는 `backup-info` 포함)는 어느 노드든 클러스터 전체에 대해 응답합니다. 노드 수집기(부팅 시 시작을 위한 `config`와 `replication`)는 익스포터가 묻는 노드만 읽으므로, `PVE_NODES`에 없는 노드는 **Guest Down**에 필요한 게스트의 부팅 시 시작 플래그도, 복제 작업도 보내지 않습니다. 모든 시계열에는 리소스를 가리키는 `id` 레이블이 있습니다: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>`, `storage/<node>/<storage>`.
 
 | 범주 | 메트릭 |
 | --- | --- |
@@ -177,7 +185,7 @@ Collector는 30초마다 익스포터를 스크레이프합니다. 클러스터 
 | 부팅 시 시작 | 게스트마다 시계열 하나인 `pve_onboot_status`. 게스트가 부팅 시 시작하도록 설정되어 있으면 1입니다. **Guest Down**은 이 게스트에 대해서만 알립니다. |
 | 복제 | 스토리지 복제 작업별 `pve_replication_failed_syncs`, `pve_replication_duration_seconds`, `pve_replication_last_sync_timestamp_seconds`, `pve_replication_last_try_timestamp_seconds`, `pve_replication_next_sync_timestamp_seconds`, `pve_replication_info`. 이 시계열의 `id` 레이블은 리소스가 아니라 작업 ID(예: `100-0`)입니다. |
 
-모니터 조건과 속성 필터는 접두사가 아니라 일치 여부로 비교하므로, Collector의 `transform/pve-identity` 프로세서는 `id`를 세 가지 속성으로도 나눕니다. 기본 제공 Proxmox 알림 템플릿은 이 속성으로 필터링하므로, 구성을 사용자 지정하더라도 이 프로세서는 유지하세요:
+모니터 기준과 속성 필터는 접두사가 아니라 일치 여부로 비교하므로, Collector의 `transform/pve-identity` 프로세서는 `id`를 세 가지 속성으로도 나눕니다. 기본 제공 Proxmox 경고 템플릿은 이 속성으로 필터링하므로, 구성을 사용자 지정하더라도 이 프로세서는 유지하세요:
 
 | 속성 | 값 | `qemu/100`의 경우 |
 | --- | --- | --- |
@@ -186,6 +194,12 @@ Collector는 30초마다 익스포터를 스크레이프합니다. 클러스터 
 | `pve.id` | `id`의 첫 `/` 뒤의 모든 것(`pve1`, `100`, `pve1/local`) | `100` |
 
 원래 `id` 레이블은 그대로 유지됩니다.
+
+## 노드가 다운될 때
+
+에이전트는 노드 하나의 API를 통해 클러스터 전체를 읽습니다. `PVE_HOST`가 응답하는 동안에는 그 API입니다. 15초마다 `oneuptime-pve-api-failover` 컨테이너가 그 노드를 확인하고, 그 API가 응답하지 않게 되면 Collector는 `PVE_HOST`가 다시 응답할 때까지 `PVE_NODES`에서 응답하는 다음 노드에서 클러스터를 읽습니다. `.env`에 API 토큰이 있으면 응답은 하지만 클러스터의 쿼럼이 있는 쪽에서 끊긴 노드도 건너뜁니다. 그런 노드의 시각에서는 다른 모든 노드가 다운된 것으로 보고되기 때문입니다. [AI 에이전트](#ai-에이전트)도 호출할 때마다 같은 일을 합니다. 따라서 노드에 장애가 나면 그 노드에 대해 **Node Offline**이 발생하고 클러스터의 나머지는 계속 보고하며, 설정할 가상 IP도 없습니다. `docker logs oneuptime-pve-api-failover`는 클러스터를 어느 노드에서 읽고 있는지와 그 이유를 알려 줍니다.
+
+다룰 수 없는 것은 에이전트가 실행되는 머신입니다. 그 머신이 다운되면 클러스터 전체가 조용해지고 **Cluster Stopped Reporting**이 발생합니다. 에이전트를 클러스터 밖에서 실행하거나, Proxmox HA가 다른 노드에서 다시 시작하는 VM(`ha-manager add vm:<vmid>`, 공유 스토리지 사용)에서 실행하세요. 또한 클러스터마다 에이전트를 하나만 실행하세요. 각 에이전트가 클러스터 전체를 읽으므로, 두 번째 에이전트가 있으면 모든 리소스가 두 번 보고됩니다.
 
 ## Proxmox VE 통지 보내기
 
@@ -248,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 기본 `otel/opentelemetry-collector-contrib` 이미지는 `FROM scratch`로 빌드되어 journald 리시버가 실행하는 `journalctl`이 없고, 저널을 읽을 수 없는 사용자로 실행됩니다. 이 래퍼를 빌드하고 `docker-compose.yml`의 `image:`가 이를 가리키게 하세요:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -292,7 +306,7 @@ Proxmox VE 9.0 이상에는 노드, 게스트, 스토리지 메트릭을 OTLP/HT
 한 번만 추가하면 클러스터의 모든 노드가 자체 메트릭을 푸시합니다. OneUptime은 푸시를 인식해 에이전트가 보내는 것과 같은 `pve_*` 시계열로 변환하므로:
 
 - 클러스터는 Proxmox 클러스터 이름으로(독립 실행형 노드는 노드 이름으로) 스스로 등록되며, *Resource Attributes*에서 설정한 `proxmox.cluster.name`이 있으면 계속 그 값이 대신 사용됩니다.
-- 노드, 게스트, 스토리지 페이지, 개요 차트, 메트릭 카탈로그, CPU·메모리·스토리지 알림 템플릿이 에이전트와 똑같이 작동합니다.
+- 노드, 게스트, 스토리지 페이지, 개요 차트, 메트릭 카탈로그, CPU·메모리·스토리지 경고 템플릿이 에이전트와 똑같이 작동합니다.
 - 원래의 `proxmox_node_*`, `proxmox_vm_*`, `proxmox_storage_*` 시계열은 Proxmox VE가 보고하는 그 밖의 정보(부하 평균, 스왑, 압력 정지, NIC별 트래픽)를 위해 [메트릭 탐색기](/docs/monitor/metrics-monitor)에 남습니다.
 
 ### 노드가 보고를 멈출 때
@@ -301,15 +315,15 @@ Proxmox VE 9.0 이상에는 노드, 게스트, 스토리지 메트릭을 OTLP/HT
 
 - 마지막 보고 후 약 2분이 지나면 노드 페이지에서 노드가 **오프라인**으로 표시됩니다. 노드 자체 페이지의 **마지막 확인**은 자체 마지막 보고 시간을 유지합니다.
 - 약 5분 후 그 노드에 대해 **Node Offline**이 발생합니다. **Cluster Quorum at Risk**도 그 노드를 오프라인으로 셉니다. 이 템플릿에는 5분 기간 전체의 보고가 필요하므로, 노드가 조용해진 지 약 7~9분 후에 발생합니다.
-- 다음 보고와 함께 다시 **온라인**이 되고 알림이 복구됩니다.
+- 다음 보고와 함께 다시 **온라인**이 되고 경고가 복구됩니다.
 
 여기서 오프라인은 노드가 보고를 멈췄다는 뜻이지, 반드시 다운되었다는 뜻은 아닙니다. 노드가 켜져 있지만 `pvestatd`가 멈추거나 종료된 경우, 클러스터 파일 시스템(`pmxcfs`)이 다운된 경우, OneUptime으로 가는 네트워크가 끊긴 경우도 같은 방식으로 보고됩니다.
 
 다룰 수 없는 경우:
 
-- 독립 실행형 호스트, 또는 클러스터 전체가 한꺼번에 조용해지는 경우: 보고할 노드가 남지 않으므로 노드별 알림이 발생하지 않습니다. 대신 에이전트가 멈출 때처럼 클러스터가 **연결 끊김**으로 바뀝니다.
-- 7일 넘게 조용한 노드는 더 이상 보고되지 않습니다. 알림이 해결되고 노드 페이지에서 사라집니다. 자체 호스팅 OneUptime에서는 `PVE_SILENT_NODE_RETENTION_HOURS`로 7일을 바꿀 수 있습니다.
-- 클러스터에서 뺀 노드는 죽은 노드와 똑같아 보입니다. 그 페이지에서 **노드 제거**를 사용하세요. 노드가 사라지고 알림이 해결됩니다. 그렇지 않으면 최대 7일 동안 오프라인으로 남습니다.
+- 독립 실행형 호스트, 또는 클러스터 전체가 한꺼번에 조용해지는 경우: 보고할 노드가 남지 않으므로 노드별 경고가 발생하지 않습니다. 대신 에이전트가 멈출 때처럼 클러스터가 **연결 끊김**으로 바뀝니다.
+- 7일 넘게 조용한 노드는 더 이상 보고되지 않습니다. 경고가 해결되고 노드 페이지에서 사라집니다. 자체 호스팅 OneUptime에서는 `PVE_SILENT_NODE_RETENTION_HOURS`로 7일을 바꿀 수 있습니다.
+- 클러스터에서 뺀 노드는 죽은 노드와 똑같아 보입니다. 그 페이지에서 **노드 제거**를 사용하세요. 노드가 사라지고 경고가 해결됩니다. 그렇지 않으면 최대 7일 동안 오프라인으로 남습니다.
 - 노드의 게스트와 스토리지: 오프라인으로 유지되는 것은 노드 자체뿐입니다. 그 VM, 컨테이너, 스토리지는 마지막 보고 후 약 15분이 지나면 각 페이지에서 사라지며, HA가 다른 노드에서 다시 시작한 게스트는 그 노드 아래에 다시 나타납니다.
 
 OneUptime 수집이 중단된 뒤에는, 새로 조용해진 노드는 다른 노드 중 하나가 다시 2분 동안 푸시한 뒤에야 보고되므로, 중단 자체로 모든 노드에 대해 호출이 발생하지는 않습니다. 이미 오프라인이던 노드는 짧은 중단 동안 오프라인으로 남고 알림도 유지됩니다. 5분보다 긴 중단 후에는 다른 노드가 2분 동안 푸시하면 다시 보고됩니다.
@@ -330,6 +344,18 @@ OneUptime 수집이 중단된 뒤에는, 새로 조용해진 노드는 다른 �
 
 백업 결과, 펜싱된 노드, 실패한 복제는 그래도 OneUptime에 도착합니다. [Proxmox VE 통지를 보내세요](#proxmox-ve-통지-보내기). 네이티브 푸시와도 함께 작동합니다.
 
+## 여러 클러스터 모니터링
+
+에이전트 하나는 클러스터 하나를 읽습니다. 같은 머신에서 여러 클러스터를 모니터링하려면 두 컨테이너가 같은 이름을 가질 수는 없으므로 각 에이전트를 전용 `.env`와 고유한 컨테이너 이름을 가진 전용 폴더에 설치하세요:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+스크립트는 폴더 이름을 따서 에이전트의 컨테이너 이름을 `oneuptime-proxmox-agent-cluster2`, `oneuptime-pve-api-failover-cluster2`, `oneuptime-pve-exporter-cluster2`, `oneuptime-proxmox-ai-agent-cluster2`로 짓습니다. 직접 정하려면 스크립트를 실행할 때 `PROXMOX_AGENT_CONTAINER_NAME`과 위 표의 나머지 변수를 설정하세요. 스크립트는 그 이름을 해당 에이전트의 `.env`에 보관하므로 에이전트를 업그레이드하려고 스크립트를 다시 실행해도 이름이 유지되며, `container_name`을 예전에 `docker-compose.yml`에서 직접 수정한 에이전트도 그 이름을 유지합니다. 폴더마다 고유한 이름을 붙이세요. Docker Compose는 폴더 이름만으로 프로젝트 이름을 짓기 때문에, 스크립트는 다른 곳에서 이미 에이전트를 실행 중인 폴더와 같은 이름의 폴더를 거부합니다. Docker Compose를 쓴다면 대신 각 에이전트의 `.env`에 이름을 설정하세요.
+
+systemd 유닛은 `/opt/oneuptime-proxmox-agent`를 가정합니다. 다른 폴더라면 `oneuptime-proxmox-agent-cluster2.service`처럼 다른 이름으로 저장하고 `WorkingDirectory`를 바꾸세요. 진단 스크립트에는 `-d`로 폴더를 넘기세요.
+
 ## systemd 서비스로 실행
 
 머신과 함께 에이전트를 시작하고 실패하면 다시 시작하려면 systemd 유닛을 설치하세요. 설치 스크립트가 에이전트를 두는 `/opt/oneuptime-proxmox-agent`에 에이전트가 있다고 가정합니다:
@@ -344,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 에이전트는 파일이 고정한 Collector 버전을 **에이전트 버전**으로 보고합니다. 그것이 이 OneUptime 릴리스가 고정한 버전보다 오래되었으면 클러스터의 **개요**에서 그 옆에 경고 표시가 나타납니다. 표시를 선택하면 이 명령들이 보입니다. 파일이 버전을 보고하기 전에 설치된 에이전트는 이 방법으로 업그레이드할 때까지 버전이 표시되지 않습니다.
 
-Collector 이미지는 `docker-compose.yml`에 고정되어 있고 구성은 그 옆의 파일이므로, 가져오기만으로는 에이전트가 새 버전이 되지 않습니다. `install.sh`를 다시 실행하세요. 기존 `.env`의 모든 값을 재사용하고(아무것도 다시 묻지 않음), `docker-compose.yml`과 `otel-collector-config.yaml`을 새로 고치며(편집한 파일은 `<file>.bak.<timestamp>`로 보관), 이미지를 가져와 에이전트를 다시 만들므로 Collector가 새 구성을 읽습니다. `PVE_NODES` 이전의 `.env`는 계속 `PVE_HOST`만 읽으며, 스크립트가 추가해야 할 노드를 알려 줍니다.
+Collector 이미지는 `docker-compose.yml`에 고정되어 있고 구성은 그 옆의 파일이므로, 가져오기만으로는 에이전트가 새 버전이 되지 않습니다. `install.sh`를 다시 실행하세요. 기존 `.env`의 모든 값을 재사용하고(아무것도 다시 묻지 않음), `docker-compose.yml`과 `otel-collector-config.yaml`을 새로 고치며(편집한 파일은 `<file>.bak.<timestamp>`로 보관), 이미지를 가져와 에이전트를 다시 만들므로 Collector가 새 구성을 읽습니다. `PVE_NODES` 이전의 `.env`는 계속 `PVE_HOST`만 읽으며, 스크립트가 추가해야 할 노드를 알려 줍니다. `/opt/oneuptime-proxmox-agent` 밖에 설치한 에이전트에는 폴더를 지정해야 하며(`INSTALL_DIR=<folder> bash install.sh`), 컨테이너 이름은 유지됩니다.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh
@@ -371,9 +397,9 @@ docker compose down
 
 ## AI 에이전트
 
-에이전트의 `docker-compose.yml`은 **Proxmox AI 에이전트**인 `oneuptime-proxmox-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 알림을 조사하는 동안 이를 통해 읽기 전용 `pvesh` 명령(`pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20`)을 실행하고, 허용한 경우에만 게스트 시작이나 재부팅 같은 수정을 적용합니다. 안에 `pvesh` 바이너리는 없습니다. 각 명령은 같은 `.env`의 토큰으로 `PVE_HOST`의 Proxmox VE API를 정확히 한 번 호출하는 것이 됩니다. Collector처럼 `PROXMOX_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI 에이전트** 페이지에 나타납니다.
+에이전트의 `docker-compose.yml`은 **Proxmox AI 에이전트**인 `oneuptime-proxmox-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `pvesh` 명령(`pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20`)을 실행하고, 허용한 경우에만 게스트 시작이나 재부팅 같은 수정을 적용합니다. 안에 `pvesh` 바이너리는 없습니다. 각 명령은 같은 `.env`의 토큰으로 `PVE_HOST`의 Proxmox VE API를 정확히 한 번 호출하는 것이 됩니다. Collector처럼 `PROXMOX_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI 에이전트** 페이지에 나타납니다.
 
-- **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 클러스터의 인시던트와 알림을 조사하며, 클러스터의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
+- **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 클러스터의 인시던트와 경고를 조사하며, 클러스터의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - API 토큰이 절대적인 한계입니다. 조사는 읽기만 하고 다른 것은 할 수 없는 Collector의 PVEAuditor 토큰(`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`)을 사용합니다. 자체 익스포터를 실행하고 `.env`에 토큰이 없다면 추가하세요. 수정에는 게스트 전원을 제어할 수 있는 AI 에이전트 전용 토큰(`VM.PowerMgmt`, 예를 들어 `/vms`나 풀 하나에 대한 `PVEVMUser` 역할)이 필요하며, `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`으로 설정합니다.
 - `ONEUPTIME_AI_ALLOW_WRITES=true`를 설정하지 않는 한 읽기 전용입니다. `ONEUPTIME_AI_WRITE_TARGETS`(`100,101` 같은 VMID와, 노드 서비스의 경우 `<node>/<service>`)가 수정이 건드릴 수 있는 대상을 제한합니다. 에이전트가 이 클러스터의 게스트에서 실행된다면 그 게스트의 VMID를 `ONEUPTIME_AI_PROTECTED_TARGETS`에 넣으세요. 같은 `.env`의 `ONEUPTIME_AI_FIXES`가 수정 실행 방식, 즉 `ask-for-approval`(사람이 하나씩 승인), `automatic`, `bypass-approval` 중 하나를 정하며, AI 에이전트 페이지에는 읽기 전용으로 표시됩니다([에이전트가 설정하는 AI가 할 수 있는 작업](/docs/ai/infrastructure-ai-agents#ai가-할-수-있는-일-에이전트가-설정)).
 - 익스포터처럼 `PVE_VERIFY_SSL=true`를 설정하거나 `PVE_CA_FILE`이 클러스터의 CA(`/etc/pve/pve-root-ca.pem`, 컨테이너에 마운트)를 가리키게 하지 않는 한 API의 자체 서명 인증서를 검증하지 않습니다.
@@ -402,6 +428,10 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-p
 
 :::details 익스포터가 401 또는 595 오류를 반환함
 API 토큰이 잘못되었거나 권한이 부족합니다. 토큰 ID 형식(`user@realm!tokenname`), 시크릿, 그리고 토큰과 그 사용자에 대해 경로 `/`에 **PVEAuditor** 역할이 있는지 확인하세요. 익스포터 자체의 로그에 API의 응답이 나옵니다: `docker logs oneuptime-pve-exporter`.
+:::
+
+:::details 클러스터에 "API를 읽을 수 없음"이 표시됨
+에이전트는 실행 중이지만 15분 이상 Proxmox VE API에서 클러스터를 읽지 못해, 클러스터에 **연결됨** 대신 **API를 읽을 수 없음**이 표시됩니다. 원인은 읽어 오는 노드가 다운되고 `PVE_NODES`의 다른 노드도 응답하지 않거나, API 토큰이 취소되었거나 **PVEAuditor** 역할을 잃었거나, 에이전트의 머신이 어떤 노드의 포트 `8006`에도 연결할 수 없는 경우입니다. 각 페이지에는 마지막으로 읽은 내용이 남아 있습니다. 위의 진단 스크립트가 이 원인을 각각 확인하며, `docker logs oneuptime-pve-api-failover`는 에이전트가 어느 노드에서 읽는지와 다른 노드를 건너뛴 이유를 알려 줍니다.
 :::
 
 :::details 노드 메트릭만 있고 게스트 메트릭이 없음
@@ -434,7 +464,7 @@ OneUptime은 Proxmox 클러스터를 `proxmox.cluster.name`으로 등록하며, 
 ## 다음 단계
 
 :::cards
-- [Proxmox 모니터](/docs/monitor/proxmox-monitor): 노드, 게스트, 스토리지, HA, 백업, 복제에 대해 알림을 보냅니다.
+- [Proxmox 모니터](/docs/monitor/proxmox-monitor): 노드, 게스트, 스토리지, HA, 백업, 복제에 대해 경고를 보냅니다.
 - [Ceph 에이전트](/docs/telemetry/ceph): Proxmox 클러스터 아래의 Ceph 스토리지를 모니터링합니다.
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Proxmox AI 에이전트가 실행할 수 있는 것과 수정 방식.
 - [호스트 OpenTelemetry 수집기](/docs/telemetry/host-otel-collector): 각 노드의 OS 수준 보기.

@@ -7,10 +7,23 @@ export function getUserSettingsBreadcrumbs(
   path: string,
 ): Array<Link> | undefined {
   const breadcrumpLinksMap: Dictionary<Link[]> = {
+    /*
+     * User Settings' own address, while it picks the first page (#7039,
+     * Pages/UserSettings/Landing).
+     */
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS, [
+      "Project",
+      "User Settings",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_SETUP, [
       "Project",
       "User Settings",
       "Setup Checklist",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_ONBOARDING, [
+      "Project",
+      "User Settings",
+      "Guided Onboarding",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
@@ -23,7 +36,7 @@ export function getUserSettingsBreadcrumbs(
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_ON_CALL_RULES, [
       "Project",
       "User Settings",
-      "On-Call Rules",
+      "How to Reach Me",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_SLACK_INTEGRATION, [
       "Project",

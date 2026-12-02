@@ -29,13 +29,13 @@ flowchart TB
 Alle API-Anfragen werden mit einem API-Schlüssel authentifiziert. Ein Schlüssel gehört zu einem Projekt und tut, was seine Berechtigungen erlauben.
 
 :::steps
-### Einen API-Schlüssel anlegen
+### Einen API-Schlüssel erstellen
 
 Öffnen Sie **Projekteinstellungen → Erweitert → API-Schlüssel** und klicken Sie auf **API-Schlüssel erstellen**. Geben Sie ihm einen **Name** und wählen Sie unter **Zugriff**, was er tun darf: **Projektadministrator**, **Projektmitglied**, **Betrachter** oder **Berechtigungen später wählen**, um auf der Seite des Schlüssels einzelne Berechtigungen hinzuzufügen. Der Schlüssel läuft in einem Jahr ab, es sei denn, Sie wählen unter **Erweitert** ein anderes Datum.
 
 ### Den Schlüssel kopieren
 
-Die Seite des Schlüssels öffnet sich. Kopieren Sie den **API-Schlüssel** aus der Karte **API-Schlüssel-Details** und halten Sie ihn aus Ihrem Code heraus:
+OneUptime zeigt den Schlüssel einmal an, im Dialog **Kopieren Sie Ihren API-Schlüssel**: Kopieren Sie ihn, bevor Sie auf **Fertig** klicken, denn keine Seite zeigt ihn wieder. Halten Sie ihn aus Ihrem Code heraus:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -89,11 +89,13 @@ Eine Liste oder eine Zählung nimmt eine `query`. Ein Feld mit einem Wert passt 
 | `Includes` | Einen der Werte in `value` |
 | `IsNull`, `NotNull` | Keinen Wert oder einen beliebigen Wert |
 
-Ein Feld eines Datensatzes, den die Ressource nennt, wird unter seiner Beziehung gefiltert: `"user": { "name": { "_type": "Search", "value": "ada" } }` findet die Teammitglieder, deren Benutzer einen Namen hat, der „ada“ enthält. Nach einem Feld zu filtern erfordert die Berechtigung, es zu lesen, über eine Beziehung wie an der Ressource selbst: Ein Filter auf ein Feld, das Sie nicht lesen dürfen, wird mit einem `422` abgelehnt, der das Feld nennt.
+Ein Feld eines Datensatzes, den die Ressource nennt, wird unter seiner Beziehung gefiltert: `"user": { "name": { "_type": "Search", "value": "ada" } }` findet die Teammitglieder, deren Benutzer einen Namen hat, der „ada“ enthält. Nach einem Feld zu filtern erfordert die Berechtigung, es zu lesen, über eine Beziehung wie an der Ressource selbst: Ein Filter auf ein Feld, das Sie nicht lesen dürfen, wird mit einem `422` abgelehnt, der das Feld nennt. Über eine Beziehung wird ein Feld, das nur die Person selbst lesen darf, etwa die Zeitzone eines Benutzers oder seine Benachrichtigungsmethoden und Bereitschaftsprotokolle, für alle abgelehnt, in einem Filter wie in einer Sortierung, denn die Beziehung kann den Datensatz jeder beliebigen Person nennen.
 
 Eine Ressource mit Eigentümern - ein Monitor, ein Vorfall, eine Bereitschaftsrichtlinie und jede andere mit Benutzer- und Team-Eigentümern - wird auch danach gefiltert, wem sie gehört, unter `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` findet die Datensätze, die einer oder mehreren dieser Personen und Teams gehören. `match` ist `AnyOf`, solange Sie nichts anderes setzen: `NoneOf` findet die Datensätze, die keinem von ihnen gehören, Datensätze ohne Eigentümer eingeschlossen, und `AnyOwner` und `NoOwner` finden die Datensätze mit irgendeinem Eigentümer oder ohne einen und nennen niemanden. Die Mitglieder eines Teams sind keine Eigentümer dessen, was dem Team gehört. Ein Filter nennt höchstens 1.000 Personen und Teams zusammen, eine Ressource ohne Eigentümer lehnt ihn mit einem `400` ab, und nach Eigentümern zu filtern, ohne sie lesen zu dürfen, wird mit einem `422` abgelehnt.
 
-`select` nennt die Felder, die zurückkommen sollen, und `_id` kommt immer zurück. `sort` ordnet sie, `ASC` oder `DESC`; ohne Sortierung kommen die neuesten zuerst. Eine Liste gibt 10 Datensätze zurück, solange Sie kein `limit` setzen, bis zu 10.000, und `skip` überspringt zuerst so viele: Erhöhen Sie `skip` immer weiter um `limit`, bis Sie `count` davon haben. Hängen Sie `?output-type=csv` an eine Listenanfrage an, um CSV statt JSON zu erhalten.
+`select` nennt die Felder, die zurückkommen sollen, und `_id` kommt immer zurück. `sort` ordnet sie, `ASC` oder `DESC`; ohne Sortierung kommen die neuesten zuerst. Eine Liste gibt 10 Datensätze zurück, solange Sie kein `limit` setzen, bis zu 10.000, und `skip` überspringt zuerst so viele: Erhöhen Sie `skip` immer weiter um `limit`, bis Sie `count` davon haben. Auf einer langen Liste kostet es Zeit, jeden Treffer zu zählen: Fügen Sie `countUpTo` hinzu, etwa `10000`, dann hört die Zählung dort auf, oder am Ende der Seite, wenn das weiter ist. Passen mehr Datensätze, ist `count` die Zahl, bei der sie aufgehört hat, und die Antwort enthält zusätzlich `"isCountCapped": true`: Mit `"countUpTo": 1` sagt das, ob nach der Seite weitere Datensätze folgen. Hängen Sie `?output-type=csv` an eine Listenanfrage an, um CSV statt JSON zu erhalten.
+
+Die Reihenfolge eines Felds kann auch sagen, wohin die Datensätze ohne Wert darin kommen: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` stellt die neuesten an den Anfang und die ohne Wert ans Ende, und `FIRST` stellt sie an den Anfang. Eine Beziehung zu einem Datensatz sortiert nach einem Feld des Datensatzes, den sie nennt: `{ "incidentSeverity": { "order": "ASC" } }` listet Vorfälle in der Reihenfolge ihrer Schweregrade. Eine Beziehung, die nur eine Richtung bekommt, wie in `{ "incidentSeverity": "DESC" }`, wird mit einem `400` abgelehnt, der stattdessen ein Feld zum Sortieren nennt, und ebenso eine Beziehung zu vielen Datensätzen, etwa die `labels` eines Vorfalls: Jeder Vorfall hat eine Liste davon, und eine Liste hat keinen einzelnen Wert, nach dem sich Vorfälle ordnen ließen. Nach einem Feld zu sortieren erfordert ebenfalls die Berechtigung, es zu lesen, über eine Beziehung wie an der Ressource selbst: Eine Sortierung nach einem Feld, das Sie nicht lesen dürfen, wird mit einem `422` abgelehnt.
 
 Zum Beispiel die Monitore, deren Name „checkout“ enthält und die seit Anfang 2026 angelegt wurden, die neuesten zuerst:
 
@@ -128,6 +130,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 | `400` | Die Anfrage ist falsch: Der API-Schlüssel ist ungültig, ein Wert ist nicht erlaubt, ein Feld kann nicht geschrieben werden, ein genannter Datensatz ist nicht Ihrer, oder sie ändert mehrere Projekte auf einmal. Die Meldung sagt, was falsch ist. | [Datensätze, die eine Anfrage nennt](#datensätze-die-eine-anfrage-nennt) |
 | `402` | Der Tarif des Projekts enthält nicht, was die Anfrage nutzt. Die Meldung nennt den Tarif. | [Funktionen, die Ihr Tarif nicht enthält](#funktionen-die-ihr-tarif-nicht-enthält) |
 | `404` | Der Datensatz existiert nicht, liegt in einem anderen Projekt oder ist einer, den Sie nicht lesen dürfen: dieselbe Antwort für jeden Fall. | [Einen Datensatz ändern oder löschen, den Sie nicht lesen dürfen](#einen-datensatz-ändern-oder-löschen-den-sie-nicht-lesen-dürfen) |
+| `413` | Der Body ist größer, als OneUptime in der Anfrage annimmt: 1 MB mit höchstens 100.000 JSON-Werten bei den meisten Anfragen und 50 MB bei einer, die eine Datei, ein Dashboard oder eine Statusseite sendet. Die Meldung nennt die Grenze. Auf einem Server, den Sie selbst betreiben, heben `REQUEST_BODY_MAX_BYTES` und `REQUEST_BODY_MAX_JSON_VALUES` die Grenze der meisten Anfragen an. | [Anfragen und Antworten](#anfragen-und-antworten) |
 | `422` | Sie dürfen das nicht tun: Der API-Schlüssel hat keine Berechtigung für diese Art von Datensatz, Sie dürfen den Datensatz lesen, aber nicht ändern, oder die Labels einer Berechtigung schließen ihn aus. Die Meldung sagt, warum. | [Einen Datensatz ändern oder löschen, den Sie nicht lesen dürfen](#einen-datensatz-ändern-oder-löschen-den-sie-nicht-lesen-dürfen) |
 | `500` | Auf dem Server ist etwas fehlgeschlagen. Wenn der Eigentümer eines neuen Datensatzes nicht geschrieben werden kann, wird der Datensatz wieder entfernt, sodass das Anlegen erneut versucht werden kann. | [Datensätze, die eine Anfrage nennt](#datensätze-die-eine-anfrage-nennt) |
 
@@ -156,9 +159,9 @@ In OneUptime Cloud funktionieren die API-Schlüssel eines Projekts nur, solange 
 
 Nichts wird gelöscht oder ausgeschaltet. Die Schlüssel und Verbindungen bleiben erhalten, und sie funktionieren wieder vollständig, so wie sie sind, sobald das Projekt wieder im Tarif ist: keine neuen Schlüssel anzulegen, nichts im Identitätsanbieter neu einzurichten. Eine Tarifänderung wirkt innerhalb einer Minute.
 
-Unterhalb von **Growth** listet **Projekteinstellungen** > **Erweitert** > **API-Schlüssel** die Schlüssel auf, die das Projekt noch hat, und sagt, dass sie angehalten wurden, sodass jeder von ihnen in jedem Tarif gelöscht (widerrufen) werden kann. Schlüssel anzulegen oder zu ändern braucht **Growth**. **Projekteinstellungen** > **Abrechnung und Rechnungen** > **Abrechnung** nennt, wie viele API-Schlüssel ein niedrigerer Tarif anhält und wie viele SCIM-Verbindungen er einschränkt, für jeden Tarif, den Sie wählen können, und was der Tarif des Projekts angehalten hat; die Eigentümer des Projekts erhalten eine E-Mail, wenn eine Tarifänderung sie anhält. Die Eigentümer von Projekten, die bereits unter diesen Tarifen lagen, als dies begann, erhalten eine einzige E-Mail, die sagt, was angehalten wurde und wie man es wieder einschaltet.
+Unterhalb von **Growth** listet **Projekteinstellungen** > **Erweitert** > **API-Schlüssel** die Schlüssel auf, die das Projekt noch hat, und sagt, dass sie angehalten wurden, sodass jeder von ihnen in jedem Tarif gelöscht (widerrufen) werden kann. Schlüssel anzulegen oder zu ändern braucht **Growth**. **Projekteinstellungen** > **Abrechnung und Rechnungen** > **Abrechnung** nennt, wie viele API-Schlüssel ein niedrigerer Tarif anhält und wie viele SCIM-Verbindungen er einschränkt, für jeden Tarif, den Sie wählen können, und was der Tarif des Projekts angehalten hat; die Projektinhaber erhalten eine E-Mail, wenn eine Tarifänderung sie anhält. Die Eigentümer von Projekten, die bereits unter diesen Tarifen lagen, als dies begann, erhalten eine einzige E-Mail, die sagt, was angehalten wurde und wie man es wieder einschaltet.
 
-Betroffen sind nur die API-Schlüssel und SCIM-Verbindungen eines Projekts. Personen sind nicht betroffen: Die Anmeldung im Dashboard und MCP-Clients, die per Anmeldung verbunden sind, funktionieren wie zuvor. Telemetrie-Ingestion-Schlüssel, Probe-Schlüssel und Agent-Schlüssel sind keine API-Schlüssel und funktionieren weiter. Selbst gehostete Installationen haben keine Tarife, für sie ändert sich also nichts.
+Betroffen sind nur die API-Schlüssel und SCIM-Verbindungen eines Projekts. Personen sind nicht betroffen: Die Anmeldung im Dashboard und MCP-Clients, die per Anmeldung verbunden sind, funktionieren wie zuvor. Telemetrie-Ingestion-Schlüssel, Sondenschlüssel und Agent-Schlüssel sind keine API-Schlüssel und funktionieren weiter. Selbst gehostete Installationen haben keine Tarife, für sie ändert sich also nichts.
 
 ## Datensätze benennen und schreiben
 
@@ -168,7 +171,7 @@ Anfragen, die eine Ressource lesen, ändern oder löschen, nennen sie über ihre
 
 ### Datensätze, die eine Anfrage nennt
 
-Viele Ressourcen nennen andere Datensätze: ein Monitor seine Labels und Probes, ein Abonnent einer Statusseite seine Statusseite, ein Netzwerkgerät seinen Standort, das Mitglied eines Vorfalls den Vorfall und die Rolle. Jede Regel unten gilt für die API, Terraform und Workflows gleichermaßen:
+Viele Ressourcen nennen andere Datensätze: ein Monitor seine Labels und Sonden, ein Abonnent einer Statusseite seine Statusseite, ein Netzwerkgerät seinen Standort, das Mitglied eines Vorfalls den Vorfall und die Rolle. Jede Regel unten gilt für die API, Terraform und Workflows gleichermaßen:
 
 | Wenn eine Anfrage | muss sie | Sonst |
 | --- | --- | --- |
@@ -188,11 +191,11 @@ Jede ID, die Sie für einen Datensatz senden, den eine Ressource nennt, muss ein
 This network device references records that are not in this project: Network Site "…". Please pick values from this project and try again.
 ```
 
-Personen werden über ihre Mitgliedschaft geprüft: Wer kein Mitglied des Projekts ist, wird auf dieselbe Weise abgelehnt. Eine globale Probe, die jedes Projekt nutzen kann, zählt als die Ihres Projekts. Eine Änderung an einer Ressource prüft nur die IDs, die die Änderung hinzufügt, sodass eine Ressource, die etwas nennt, das inzwischen verschwunden ist, weiterhin gespeichert werden kann.
+Personen werden über ihre Mitgliedschaft geprüft: Wer kein Mitglied des Projekts ist, wird auf dieselbe Weise abgelehnt. Eine globale Sonde, die jedes Projekt nutzen kann, zählt als die Ihres Projekts. Eine Änderung an einer Ressource prüft nur die IDs, die die Änderung hinzufügt, sodass eine Ressource, die etwas nennt, das inzwischen verschwunden ist, weiterhin gespeichert werden kann.
 
 #### Datensätze, die über einen anderen gelesen werden
 
-Ein Datensatz, der über einen anderen gelesen wird - die Notizen und die Status-Zeitleiste eines Vorfalls oder einer Warnung, die Ankündigungen, Domains und Gruppen einer Statusseite -, muss ebenfalls einen nennen, den Sie lesen dürfen, nach der Regel, der ein Lesen von ihm folgt: Ein Vorfall außerhalb der Labels oder Eigentümer, die Ihre Berechtigung zum Lesen von Vorfällen erreicht, der ein Label trägt, das eine Sperre beim Lesen von Vorfällen wegnimmt, oder der als privat markiert ist, ohne dass Sie zu seinen Eigentümern gehören, direkt oder über ein Team (Projekteigentümer und -administratoren sehen jeden privaten Vorfall, jede private Warnung und Episode), wird mit demselben `400` abgelehnt, und nichts wird geschrieben. Jede Statusseite, die eine Ankündigung nennt, muss eine sein, die Sie lesen dürfen, und ein Schlüssel, dessen Berechtigung zum Lesen von Statusseiten nur einige von ihnen erreicht, muss mindestens eine nennen. Eine Berechtigung, einen solchen Datensatz anzulegen, braucht eine, den Datensatz zu lesen, unter dem er angelegt wird; ohne sie wird das Anlegen mit einem `422` abgelehnt, das die Berechtigungen nennt, die es zulassen würden:
+Ein Datensatz, der über einen anderen gelesen wird - die Notizen und die Status-Zeitleiste eines Vorfalls oder einer Warnung, die Ankündigungen, Domains und Gruppen einer Statusseite -, muss ebenfalls einen nennen, den Sie lesen dürfen, nach der Regel, der ein Lesen von ihm folgt: Ein Vorfall außerhalb der Labels oder Eigentümer, die Ihre Berechtigung zum Lesen von Vorfällen erreicht, der ein Label trägt, das eine Sperre beim Lesen von Vorfällen wegnimmt, oder der als privat markiert ist, ohne dass Sie zu seinen Eigentümern gehören, direkt oder über ein Team (Projektinhaber und Projektadministratoren sehen jeden privaten Vorfall, jede private Warnung und Episode), wird mit demselben `400` abgelehnt, und nichts wird geschrieben. Jede Statusseite, die eine Ankündigung nennt, muss eine sein, die Sie lesen dürfen, und ein Schlüssel, dessen Berechtigung zum Lesen von Statusseiten nur einige von ihnen erreicht, muss mindestens eine nennen. Eine Berechtigung, einen solchen Datensatz anzulegen, braucht eine, den Datensatz zu lesen, unter dem er angelegt wird; ohne sie wird das Anlegen mit einem `422` abgelehnt, das die Berechtigungen nennt, die es zulassen würden:
 
 ```text
 You do not have permissions to create Incident Internal Note. It is read through its Incident, and you need one of these permissions to read Incidents: …
@@ -206,9 +209,9 @@ Die Eigentümer einer Ressource - die Benutzer- und Team-Eigentümer-Datensätze
 
 #### Datensätze, die ein Schreibzugriff auflistet oder nennt
 
-Die Datensätze, die ein Anlegen oder eine Änderung auflistet - die Monitore und Bereitschaftsrichtlinien eines Vorfalls, die Dienste einer Warnung, die Statusseiten eines geplanten Wartungsereignisses, die Runbooks einer Regel -, halten sich an Ihre Berechtigung, diese Art Datensatz zu lesen, wenn Sie eine haben, und in jedem Fall an eine Sperre mit Labels beim Lesen: Einer außerhalb davon wird mit demselben `400` abgelehnt. Eine Änderung prüft nur die Datensätze, die sie einer Liste hinzufügt, sodass die bleiben, die die Liste bereits enthält.
+Die Datensätze, die ein Anlegen oder eine Änderung auflistet - die Monitore und Bereitschaftsrichtlinien eines Vorfalls, die Dienste einer Warnung, die Statusseiten eines Wartungsereignisses, die Runbooks einer Regel -, halten sich an Ihre Berechtigung, diese Art Datensatz zu lesen, wenn Sie eine haben, und in jedem Fall an eine Sperre mit Labels beim Lesen: Einer außerhalb davon wird mit demselben `400` abgelehnt. Eine Änderung prüft nur die Datensätze, die sie einer Liste hinzufügt, sodass die bleiben, die die Liste bereits enthält.
 
-Der eine Datensatz, den ein Anlegen oder eine Änderung in einem eigenen Feld nennt - der Monitor einer Warnung, der Monitor, den eine Statusseiten-Ressource zeigt, der Dienst eines Kostenbudgets, der Vorfall, mit dem ein Runbook-Lauf verknüpft ist -, folgt derselben Regel, unter jedem seiner beiden Namen: Einer außerhalb Ihrer Berechtigung, diese Art Datensatz zu lesen, oder einer mit einem Label, das eine Sperre beim Lesen wegnimmt, wird mit demselben `400` abgelehnt. Eine Änderung prüft ihn nur, wenn sie einen anderen Datensatz nennt als den, den das Feld bereits enthält. Die globalen Probes und KI-Agenten von OneUptime, die jedes Projekt nutzen kann, bleiben für jedes Projekt offen. Die Datensätze, die eine Vorlage für Sie ausfüllt, werden auf dieselbe Weise geprüft, sobald sie ausgefüllt sind, bevor irgendetwas gespeichert wird: Die Monitore, Statusseiten und Bereitschaftsrichtlinien, die eine Vorfallvorlage einem aus ihr gemeldeten Vorfall hinzufügt, müssen solche sein, die Sie lesen dürfen, als hätten Sie sie ausgewählt.
+Der eine Datensatz, den ein Anlegen oder eine Änderung in einem eigenen Feld nennt - der Monitor einer Warnung, der Monitor, den eine Statusseiten-Ressource zeigt, der Dienst eines Kostenbudgets, der Vorfall, mit dem ein Runbook-Lauf verknüpft ist -, folgt derselben Regel, unter jedem seiner beiden Namen: Einer außerhalb Ihrer Berechtigung, diese Art Datensatz zu lesen, oder einer mit einem Label, das eine Sperre beim Lesen wegnimmt, wird mit demselben `400` abgelehnt. Eine Änderung prüft ihn nur, wenn sie einen anderen Datensatz nennt als den, den das Feld bereits enthält. Die globalen Sonden und KI-Agenten von OneUptime, die jedes Projekt nutzen kann, bleiben für jedes Projekt offen. Die Datensätze, die eine Vorlage für Sie ausfüllt, werden auf dieselbe Weise geprüft, sobald sie ausgefüllt sind, bevor irgendetwas gespeichert wird: Die Monitore, Statusseiten und Bereitschaftsrichtlinien, die eine Vorfallvorlage einem aus ihr gemeldeten Vorfall hinzufügt, müssen solche sein, die Sie lesen dürfen, als hätten Sie sie ausgewählt.
 
 #### Einstellungen, die Zugangsdaten enthalten
 
@@ -244,15 +247,83 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 Beide Namen werden auf dieselbe Weise geprüft. Die Regeln für den Datensatz, den Sie nennen, gelten, unter welchem Namen Sie ihn auch senden: Die übergeordnete Gruppe einer Statusseitengruppe muss auf derselben Statusseite liegen, eine Statusseite nimmt höchstens drei Kopfzeilen-Links, und der Name einer Gruppe muss auf ihrer Statusseite eindeutig sein.
 
+#### Namen, die schon ein anderer Datensatz hat
+
+Teams, Labels, Bereitschaftsrichtlinien und Bereitschaftspläne haben in einem Projekt jeweils einen eigenen Namen, unabhängig von Groß- und Kleinschreibung und Leerzeichen: `Primary`, ` primary` und `PRIMARY` sind ein Name. Ein Anlegen oder ein Update, das einen davon umbenennt, auf einen Namen, den schon ein anderer derselben Art hat, wird mit einem `400` abgelehnt, das genau das sagt:
+
+```text
+There is already an on-call policy called Primary in this project. Pick another name.
+```
+
+Auch viele andere Arten haben einen eigenen Namen, etwa Schweregrade von Vorfällen, Monitorstatus, Statusseiten und Workflows, und lehnen einen vergebenen Namen auf dieselbe Weise ab, beim Anlegen wie beim Umbenennen:
+
+```text
+Incident Severity with the same name already exists.
+```
+
+Neben der Meldung enthält jede solche Ablehnung einen `refusalCode`, der sagt, was den Namen hat. Erkennen Sie die Ablehnung an diesem Code, nicht am Satz, der umformuliert werden kann:
+
+- `"refusalCode": "name_taken"`: Ein Datensatz, der in Dienst ist, hat ihn. Es wurde nichts geschrieben, daher kann dieselbe Anfrage erneut gesendet werden, sobald dieser Datensatz den Namen aufgibt: Der Terraform-Provider fragt bis zu 30 Sekunden lang erneut an.
+- `"refusalCode": "name_taken_by_archived"`: Nur ein archivierter Datensatz hat ihn. Holen Sie diesen Datensatz aus dem Archiv, oder wählen Sie einen anderen Namen: Die Anfrage erneut zu senden hilft nicht, und der Terraform-Provider tut es nicht.
+
+Jede solche Ablehnung enthält außerdem `takenById`, die ID des Datensatzes, der den Namen hat, wenn Ihr Schlüssel ihn lesen darf, sodass ein Programm diesen Datensatz öffnen oder in Terraform importieren kann, statt nach ihm zu suchen. Bei einem Datensatz, den Ihr Schlüssel nicht lesen darf, sagt die Ablehnung nur, dass der Name vergeben ist.
+
+Ein Update, das den eigenen Namen eines Datensatzes erneut sendet, in welcher Schreibweise auch immer, ist keine Umbenennung, sodass Datensätze, die sich vorher einen Namen geteilt haben, weiterhin geändert und so umbenannt werden können, dass sie sich unterscheiden, aber nie in den Namen eines anderen Datensatzes. Für Teams, Labels, Bereitschaftsrichtlinien und Bereitschaftspläne beantwortet `GET /api/shared-names/team` (oder `label`, `on-call-policy`, `on-call-schedule`), welche sich einen Namen teilen: `{"groups": [["<id>", "<id>"]]}`, jede Gruppe die IDs der Datensätze mit gleich lautenden Namen, die Ihr Schlüssel lesen darf. Archivierte Labels und Bereitschaftsrichtlinien werden ausgelassen.
+
+Ein Projekt, das eindeutige Namen verlangt, wie es ein neues Projekt tut, hält die meisten anderen Arten, die Sie benennen, an dieselbe Regel, darunter Monitore, Monitorgruppen, Sonden, Vorlagen, API-Schlüssel und Pipelines, mit denselben Codes. Das `requireUniqueNames` des Projekts sagt, ob es das tut, und ein Projektinhaber oder Projektadministrator ändert es in den Projekteinstellungen im Dashboard:
+
+```text
+Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
+```
+
+Datensätze, die sich einen Namen teilten, bevor das Projekt eindeutige Namen verlangte, behalten ihn, bis sie umbenannt werden, und ein Update kann mehreren Datensätzen derselben Art nicht denselben Namen geben. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` beantwortet, ob ein Name vergeben ist, bevor Sie ihn senden, und `GET /api/unique-names/duplicates` listet die Namen auf, die das Projekt mehr als einmal hat, Art für Art. `GET /api/shared-names/Monitor`, oder der Tabellenname jeder anderen Art, für die die Einstellung gilt, beantwortet, welche ihrer Datensätze sich einen Namen teilen, so wie die Listen im Dashboard sie markieren: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, jede Gruppe zwei oder mehr Datensätze, die Ihr Schlüssel lesen darf, mit dem Zeitpunkt, zu dem jeder angelegt wurde. Archivierte Datensätze werden getrennt von denen gruppiert, die in Dienst sind.
+
+#### Werte, die schon ein anderer Datensatz hat
+
+Auch manche Werte, die kein Name sind, gehören jeweils nur einem Datensatz: die Domain einer Statusseite, eines Dashboards oder eines Formulars, eine Projekt-Domain, die Kennung eines Hosts oder eines Kubernetes-Clusters und die Berechtigung eines API-Schlüssels, unter anderem. Ein Anlegen, oder ein Update, das einen davon ändert, auf einen Wert, den schon ein anderer Datensatz hat, wird mit einem `400` abgelehnt, der das sagt:
+
+```text
+Status Page Domain with the same fullDomain already exists.
+```
+
+Neben der Meldung enthält die Ablehnung einen `refusalCode`, der sagt, was den Wert hat, und ein `field`, das das Feld nennt, dessen Wert vergeben ist, etwa `"field": "fullDomain"`. Ein Wert aus mehreren Feldern zusammen kommt ohne `field`. Erkennen Sie die Ablehnung am Code, nicht am Satz, der umformuliert werden kann:
+
+- `"refusalCode": "value_taken"`: Ein Datensatz, der in Dienst ist, hat ihn. Es wurde nichts geschrieben, daher kann dieselbe Anfrage erneut gesendet werden, sobald dieser Datensatz den Wert aufgibt: Der Terraform-Provider fragt bis zu 30 Sekunden lang erneut an.
+- `"refusalCode": "value_taken_by_archived"`: Nur ein archivierter Datensatz hat ihn. Holen Sie diesen Datensatz aus dem Archiv, oder wählen Sie einen anderen Wert: Die Anfrage erneut zu senden hilft nicht, und der Terraform-Provider tut es nicht.
+
+Ein Update, das den eigenen Wert eines Datensatzes erneut sendet, in welcher Schreibweise auch immer, ist keine Änderung, sodass Datensätze, die sich vorher einen Wert geteilt haben, weiterhin geändert werden und jeweils einen eigenen Wert bekommen können.
+
 ### Schalter
 
-Ein Feld, das an oder aus ist - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` und jedes andere `true`- oder `false`-Feld -, nimmt `true` oder `false`. Text und Zahlen, die die Datenbank als einen dieser Werte liest, werden als dieser Wert übernommen, auf dieselbe Weise für die API, Terraform und Workflows: `"true"`, `"yes"`, `"on"`, `"1"` und `1` sind `true`, und `"false"`, `"no"`, `"off"`, `"0"` und `0` sind `false`, in jeder Schreibweise. Alles, was OneUptime mit dem Datensatz tut, behandelt ihn ebenfalls als diesen Wert: Ein geplantes Wartungsereignis, das mit `"isVisibleOnStatusPage": "true"` gesendet wird, zeigt seine Bilder auf der Statusseite, und `"isEnabled": "false"` schaltet eine Ressource unterhalb ihres Tarifs aus wie `false`. Jeder andere Wert, etwa `"maybe"`, `""` oder `2`, wird mit einem `400` abgelehnt, das das Feld nennt:
+Ein Feld, das an oder aus ist - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` und jedes andere `true`- oder `false`-Feld -, nimmt `true` oder `false`. Text und Zahlen, die die Datenbank als einen dieser Werte liest, werden als dieser Wert übernommen, auf dieselbe Weise für die API, Terraform und Workflows: `"true"`, `"yes"`, `"on"`, `"1"` und `1` sind `true`, und `"false"`, `"no"`, `"off"`, `"0"` und `0` sind `false`, in jeder Schreibweise. Alles, was OneUptime mit dem Datensatz tut, behandelt ihn ebenfalls als diesen Wert: Ein Wartungsereignis, das mit `"isVisibleOnStatusPage": "true"` gesendet wird, zeigt seine Bilder auf der Statusseite, und `"isEnabled": "false"` schaltet eine Ressource unterhalb ihres Tarifs aus wie `false`. Jeder andere Wert, etwa `"maybe"`, `""` oder `2`, wird mit einem `400` abgelehnt, das das Feld nennt:
 
 ```text
 isVisibleOnStatusPage must be true or false.
 ```
 
-Ein Update, das die Werte eines Datensatzes so schreibt, wie sie bereits sind, ändert nichts: Es startet die Workflows **On Update** des Datensatzes nicht, sendet keine Live-Aktualisierungen und fügt keinen Audit-Protokolleintrag hinzu. `false` über `false` geschrieben zählt als derselbe Wert, ebenso `"false"` über `false` geschrieben, eine als Text geschriebene Zahl, eine Zeit, die als derselbe Zeitpunkt in einem anderen Format geschrieben wird, und Labels, die als dieselben Labels in beliebiger Reihenfolge geschrieben werden. Wenn ein Update einige Werte ändert und andere so zurückschreibt, wie sie sind, listet sein Audit-Protokolleintrag nur die geänderten Werte auf, und **Fields to watch** eines Workflows hört nur diese.
+Ein Update, das die Werte eines Datensatzes so schreibt, wie sie bereits sind, ändert nichts: Es startet die Workflows **On Update** des Datensatzes nicht, sendet keine Live-Aktualisierungen und fügt keinen Audit-Protokolleintrag hinzu. `false` über `false` geschrieben zählt als derselbe Wert, ebenso `"false"` über `false` geschrieben, eine als Text geschriebene Zahl, eine Zeit, die als derselbe Zeitpunkt in einem anderen Format geschrieben wird, und Labels, die als dieselben Labels in beliebiger Reihenfolge geschrieben werden. Wenn ein Update einige Werte ändert und andere so zurückschreibt, wie sie sind, listet sein Audit-Protokolleintrag nur die geänderten Werte auf, und **Beobachtete Felder** eines Workflows hört nur diese.
+
+### Als JSON geschriebene Werte
+
+Manche Felder enthalten einen JSON-Wert mit eigener Form, etwa `rotation` und `restrictionTimes` einer Ebene eines Bereitschaftsplans; die API-Referenz führt jede Form bei ihren Datentypen auf. OneUptime liest nur die Schlüssel dieser Form, daher wird ein Wert, der den Schlüssel weglässt, der sagt, was er bedeutet, diesen Schlüssel anders schreibt oder ihm einen Wert gibt, den OneUptime nicht kennt, mit einem `400` abgelehnt, der den Schlüssel nennt, statt als Wert gespeichert zu werden, der nichts bewirkt:
+
+```text
+restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
+```
+
+Ein umbenannter Schlüssel wird weiterhin unter seinem alten Namen gelesen: Die Art der Einschränkung einer Ebene wird unter `restrictionType` geschrieben oder unter der älteren Schreibweise `restictionType`, und eine Antwort enthält beide. Die ältere Schreibweise ist in Antworten veraltet: Antworten enthalten sie bis zur ersten Hauptversion, die am oder nach dem 1. Juni 2027 erscheint. Schreibvorgänge lesen sie immer.
+
+Ein Wert wird außerdem beim Wort genommen. Das wöchentliche Zeitfenster einer Ebene hat an den Tagen Bereitschaft, die es nennt, daher müssen seine `startTime` und `endTime` in der Zeitzone des Plans auf seinen `startDay` und `endDay` fallen. Ein Fenster, das auf andere Tage datiert ist, wird mit einem `400` abgelehnt, der das Fenster nennt und eine Zeit am genannten Tag angibt, die stattdessen gesendet werden kann:
+
+```text
+restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+Die `workingHours` einer Bereitschaftsregel und die `activeHours` eines Monitorkriteriums enthalten wöchentliche Zeitfenster derselben Form und werden auf dieselbe Weise an ihre Tage gebunden: in der `workingHoursTimezone` der Regel oder der `activeHoursTimezone` des Kriteriums. Die Ablehnung eines Kriteriums nennt zuerst das Kriterium. Die einer Regel lautet:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
 
 ### Wo ein Projekt gekauft wurde
 
@@ -268,6 +339,40 @@ OneUptime erfasst, wer einen Datensatz angelegt hat — und wer ihn archiviert, 
 
 Die API-Referenz kennzeichnet diese Felder als schreibgeschützt. Ein Wert, den eine Anfrage neben anderen Änderungen für eines davon sendet, wird ignoriert, sodass der Rest der Änderung durchgeht; ein Update, das sonst nichts sendet, wird mit einer Meldung abgelehnt, die die Felder nennt. Datensätze, die OneUptime selbst im Namen von jemandem anlegt — eine aus Slack oder Microsoft Teams gepostete Notiz, ein durch eine Einladung entstandenes Konto —, nennen diese Person.
 
+### Felder, die nur OneUptime schreibt
+
+Manche Felder schreibt allein OneUptime: wann ein Telemetrie-Monitor zuletzt lief und wann er als Nächstes läuft, was ein Agent zuletzt gemeldet hat, die Fristen eines SLA, wann ein SCIM-Client-Secret abläuft. Die API-Referenz kennzeichnet sie als schreibgeschützt und lässt sie aus den Bodys zum Anlegen und Aktualisieren weg. Ein Anlegen, das eines davon sendet, wie es die Kopie eines gelesenen Datensatzes tut, geht ohne dieses Feld durch, und der neue Datensatz erhält den Wert von OneUptime. Ein Update, das eines davon sendet, wird abgelehnt, und die Antwort nennt jedes solche Feld, das es gesendet hat:
+
+```text
+User is not allowed to update on telemetryMonitorLastMonitorAt column of Monitor. No permission allows it: the column is changed by the server, not by a request.
+```
+
+Lassen Sie diese Felder in einem Update weg. Die wenigen, die eine Person ändert, haben eine eigene Anfrage: Ein SCIM-Client-Secret zu rotieren legt fest, wann es abläuft, und `POST /api/host/:id/try-collector-config-again` sendet einem Host die Collector-Konfiguration, die auf ihm fehlgeschlagen ist, erneut. Ein Feld, das Sie und OneUptime beide ändern, etwa die `labels` eines Datensatzes, zu denen Beschriftungsregeln weitere hinzufügen, setzen Sie wie bisher selbst.
+
+Ein Anlegen, das ein Feld weggelassen hat, nennt es im Header `X-OneUptime-Fields-Left-Out` der Antwort, die Felder durch Kommas getrennt; eine Antwort, in der nichts weggelassen wurde, hat keinen solchen Header. Die CLI gibt die Felder in einem Hinweis aus, die Antwort des MCP-Servers listet sie in `fieldsLeftOut` auf, und der Terraform-Provider zeigt sie in einer Warnung.
+
+### Einträge zu einer Liste hinzufügen und wieder entfernen
+
+Eine Änderung kann einer Liste Datensätze hinzufügen oder einige daraus entfernen, ohne die ganze Liste zu senden: `addToList` und `removeFromList` nennen die IDs, die hinzugefügt und entfernt werden sollen, Liste für Liste. Jeder Eintrag, den die Änderung nicht nennt, bleibt, auch einer, den jemand anderes oder eine Beschriftungsregel im selben Moment hinzufügt:
+
+```json
+{
+  "data": { "name": "Checkout API" },
+  "addToList": { "labels": ["<label-id>"] },
+  "removeFromList": { "labels": ["<other-label-id>"] }
+}
+```
+
+An `PUT /api/monitor/<id>` gesendet, benennt dies den Monitor um, fügt ihm ein Label hinzu und entfernt ein anderes. Lassen Sie `data` weg, wenn die Änderung nur Einträge hinzufügt und entfernt. Ein Eintrag ist die ID des Datensatzes oder ein Objekt mit seiner `_id`, wie in `data`, und einen Eintrag hinzuzufügen, den die Liste schon enthält, oder einen zu entfernen, den sie nicht enthält, ändert nichts.
+
+Die Listen, die eine Änderung nennen kann, sind die, die die vollständige API-Referenz unter `addToList` für die `PUT`-Anfrage der Ressource aufführt. Eine so gemachte Änderung wird nach den Regeln oben geprüft, als sendete sie die ganze Liste, die sie hinterlässt: Ihre Berechtigung, die Liste zu ändern, dass jeder Datensatz, den sie hinzufügt, einer Ihres Projekts ist, den Sie lesen dürfen, und die Labels, an die eine auf Labels beschränkte Berechtigung gebunden ist. Eine Liste, die sowohl ganz, in `data`, als auch in `addToList` oder `removeFromList` gesendet wird, wird mit einem `400` abgelehnt:
+
+```text
+labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList.
+```
+
+Der Terraform- und der Crossplane-Provider ändern die Labels eines Datensatzes auf diese Weise, sodass ein Label, das eine Regel hinzufügt, während sie laufen, bleibt: siehe [Beschriftungen und andere Listen, die OneUptime selbst ergänzt](/docs/terraform/complete-guide#beschriftungen-und-andere-listen-die-oneuptime-selbst-ergänzt).
+
 ## Status und Episoden
 
 ### Der Status, in dem ein neuer Datensatz beginnt
@@ -276,7 +381,7 @@ Ein Vorfall, eine Warnung, eine Vorfall-Episode und eine Warnungs-Episode könne
 
 ### Den Status eines Datensatzes ändern
 
-Der Status eines Datensatzes ändert sich durch eine Zeile seiner Status-Zeitleiste - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` oder `/api/scheduled-maintenance-state-timeline` - oder durch ein Update, das seinen aktuellen Status schreibt (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId` oder die Beziehung), was dieselbe Zeile erfasst. So oder so gilt für den Wechsel eine Regel, für eine Episode wie für einen Vorfall, eine Warnung oder ein geplantes Wartungsereignis: Ein Status, der in der Reihenfolge Ihres Projekts vor dem aktuellen des Datensatzes liegt, wird abgelehnt, bevor irgendetwas gespeichert wird, ebenso der Status, in dem er sich bereits befindet:
+Der Status eines Datensatzes ändert sich durch eine Zeile seiner Status-Zeitleiste - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` oder `/api/scheduled-maintenance-state-timeline` - oder durch ein Update, das seinen aktuellen Status schreibt (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId` oder die Beziehung), was dieselbe Zeile erfasst. So oder so gilt für den Wechsel eine Regel, für eine Episode wie für einen Vorfall, eine Warnung oder ein Wartungsereignis: Ein Status, der in der Reihenfolge Ihres Projekts vor dem aktuellen des Datensatzes liegt, wird abgelehnt, bevor irgendetwas gespeichert wird, ebenso der Status, in dem er sich bereits befindet:
 
 ```text
 Episode cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.
@@ -332,6 +437,44 @@ Incident not found.
 
 Früher antwortete es mit `200` und einem leeren Body. Eine Liste (`get-list`) und eine Zählung antworten weiterhin mit `200` und den Datensätzen, die Sie lesen dürfen, ohne Datensätze, wenn es keine gibt. Der Terraform-Provider liest ein `404` beim Aktualisieren als eine Ressource, die weg ist, und entfernt sie aus dem State, sodass der nächste Plan sie wieder anlegt: Geben Sie dem API-Schlüssel, den er verwendet, die Berechtigungen und die Labels, um jede Ressource zu lesen, die er verwaltet. Die MCP-Tools beantworten ein `404` mit einem Fehler, der auf das passende Listen-Tool verweist, und die CLI endet mit dem Code `3`.
 
+### Bilder im Markdown eines Datensatzes
+
+Ein Bild, das in Markdown eingefügt wurde, etwa ein Screenshot in der Beschreibung eines Vorfalls, einem benutzerdefinierten Markdown-Feld oder einer Notiz, ist eine private Datei. Seine Adresse (`/file/image/access-token/...`) öffnet es nur für eine Person, die im Projekt angemeldet ist und einen Datensatz lesen darf, der es zeigt, oder die es hinzugefügt hat, daher liest ein API-Schlüssel es stattdessen über den Datensatz, der es zeigt:
+
+```bash
+curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
+  -H "ApiKey: $ONEUPTIME_API_KEY"
+```
+
+Der Datensatz wird als der Schlüssel gelesen, so wie `get-item` ihn liest: Der Schlüssel braucht die Berechtigung, ihn zu lesen, und seine Labels. Die Antwort enthält jedes Bild, das das Markdown des Datensatzes zeigt, in der Reihenfolge, in der es sie zeigt: `name`, `mimeType`, `sizeInBytes`, die Daten in `base64`, eine `contentId` für einen eingebetteten E-Mail-Anhang, die `urls`, unter denen das Markdown es zeigt, und die `fields`, in denen es steht. Unter `leftOut` stehen die Dateien, die das Markdown zeigt, die aber nicht herausgegeben werden, jeweils mit einem `reason`:
+
+```json
+{
+  "files": [
+    {
+      "name": "screenshot.png",
+      "mimeType": "image/png",
+      "sizeInBytes": 48213,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "contentId": "image-3f9a1c0d5e7b2a4c6d8e0f12",
+      "urls": ["https://oneuptime.com/file/image/access-token/9e1c..."],
+      "fields": ["description"]
+    }
+  ],
+  "leftOut": [
+    {
+      "name": "diagram.svg",
+      "urls": ["https://oneuptime.com/file/image/access-token/4b7d..."],
+      "fields": ["description"],
+      "reason": "NotAPicture",
+      "message": "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out."
+    }
+  ]
+}
+```
+
+Herausgegeben werden nur Bilder, die in das eigene Projekt des Datensatzes hochgeladen wurden, bis zu 20 und insgesamt 10 MB, und nie ein SVG. Jede Art von Datensatz mit Markdown hat dieselbe Anfrage, etwa `/api/incident-public-note/<id>/markdown-files` oder `/api/alert/<id>/markdown-files`. Ein Datensatz, der nicht existiert oder den der Schlüssel nicht lesen darf, antwortet `404`, wie `get-item`, und `422`, wenn der Schlüssel diese Art von Datensatz überhaupt nicht lesen darf. Ein Workflow liest dieselben Bilder mit [Dateien aus Markdown abrufen](/docs/workflows/components#get-files-from-markdown) und die Dateien, die ein Datensatz enthält, etwa die Anhänge einer Notiz und ihre benutzerdefinierten Dateifelder, mit [Anhänge aus Datensatz abrufen](/docs/workflows/components#get-attachments-from-record).
+
 ## Die vollständige Endpunkt-Referenz
 
 Jede Ressource, jeder Endpunkt und jedes Feld steht in der [OneUptime-API-Referenz](/reference). Sie ist in mehreren Sprachen verfügbar: Ihre Sprache wird aus Ihrem Browser übernommen, und Sie können sie jederzeit mit der Auswahl oben auf der Seite wechseln.
@@ -339,15 +482,15 @@ Jede Ressource, jeder Endpunkt und jedes Feld steht in der [OneUptime-API-Refere
 ## Fehlerbehebung
 
 :::details Jede Anfrage antwortet mit 400 Invalid API Key
-Der Header `ApiKey` ist leer, ist kein Schlüssel oder nennt einen Schlüssel, der abgelaufen ist oder zurückgesetzt wurde. Kopieren Sie den Schlüssel erneut von seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel**, wo auch sein Datum unter **Läuft ab** steht.
+Der Header `ApiKey` ist leer, ist kein Schlüssel oder nennt einen Schlüssel, der abgelaufen ist oder zurückgesetzt wurde. Suchen Sie den Schlüssel unter **Projekteinstellungen → Erweitert → API-Schlüssel** daran, wie er endet, und prüfen Sie sein Datum unter **Läuft ab**. Ein Schlüssel, den Sie nicht mehr haben, kann nicht erneut angezeigt werden: Setzen Sie ihn auf seiner Seite zurück, um einen neuen zu erhalten.
 :::
 
 :::details Jede Anfrage antwortet mit 402 Payment Required
 In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tarif **Growth** oder höher ist. Die Schlüssel bleiben erhalten und funktionieren wieder so, wie sie sind, sobald das Projekt wieder im Tarif ist: siehe [API-Schlüssel und SCIM unterhalb ihres Tarifs](#api-schlüssel-und-scim-unterhalb-ihres-tarifs).
 :::
 
-:::details Jede Anfrage antwortet mit 422 You do not have permissions
-Der API-Schlüssel hat keine Berechtigung für diese Art von Datensatz. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Öffnen Sie ihn unter **Projekteinstellungen → Erweitert → API-Schlüssel** und klicken Sie dann auf **Rolle hinzufügen** oder **Berechtigung hinzufügen**. Die Meldung nennt die Berechtigungen, mit denen die Anfrage durchkäme.
+:::details Jede Anfrage antwortet mit 422 You do not have permission
+Der API-Schlüssel hat keine Berechtigung für diese Art von Datensatz. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Öffnen Sie ihn unter **Projekteinstellungen → Erweitert → API-Schlüssel** und klicken Sie dann auf **Rolle hinzufügen** oder **Berechtigung hinzufügen**. Die Meldung nennt die Berechtigungen, mit denen die Anfrage durchkäme, und wer eine vergeben kann.
 :::
 
 :::details Ein Datensatz, den ich im Dashboard sehe, antwortet mit 404

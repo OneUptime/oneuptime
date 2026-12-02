@@ -1,6 +1,6 @@
 # Visión general de las alertas
 
-Una alerta avisa a tu equipo de un problema que conviene revisar antes de que tus usuarios lo noten: un disco que se llena, un certificado a punto de caducar, una tasa de errores que va subiendo. Puede avisar a quien esté de guardia y notificar a sus propietarios, pero nunca aparece en una página de estado ni avisa a tus suscriptores. Esta página explica de dónde vienen las alertas, dónde están en el panel y cómo trabaja tu equipo con ellas.
+Una alerta avisa a tu equipo de un problema que conviene revisar antes de que tus usuarios lo noten: un disco que se llena, un certificado a punto de caducar, una tasa de errores que va subiendo. Puede avisar a quien esté de guardia y notificar a sus propietarios, pero nunca aparece en una página de estado ni avisa a tus suscriptores. Esta página explica de dónde vienen las alertas, dónde están en el panel y cómo trabaja tu equipo con ellas. ¿No sabes si un problema es una alerta o un incidente? [¿Cuál uso?](/docs/introduction/which-one#incidente-alerta-u-otro-tipo-de-problema) los compara lado a lado.
 
 :::cards
 - [Alertas e incidentes](#alertas-e-incidentes): Cuál de los dos debería ser un problema y cómo se relacionan.
@@ -33,7 +33,7 @@ Ambos registran un problema y ambos pueden avisar a quien esté de guardia. Lo q
 | -------------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **Qué es**                       | Un problema que tu equipo debe revisar antes de que afecte a los usuarios | Un problema que afecta a tus usuarios, como una caída |
 | **En páginas de estado**         | Nunca                                                  | Puede aparecer y avisa a los suscriptores         |
-| **Notas**                        | Notas privadas, solo para tu equipo                    | Notas públicas para los clientes y notas privadas |
+| **Notas**                        | Notas privadas, solo para quien puede ver la alerta                    | Notas públicas para los clientes y notas privadas |
 | **Estados iniciales**            | **Identificado**, **Reconocido**, **Resuelto**         | **Identificado**, **Reconocido**, **Resuelto**    |
 | **Gravedades iniciales**         | **Alta**, **Baja**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Números en un proyecto nuevo** | `ALT-42`, y `AE-42` para los episodios                 | `INC-42`, y `IE-42` para los episodios            |
@@ -42,13 +42,13 @@ Genera una alerta cuando tu equipo deba mirar antes de que nadie de fuera lo not
 
 ## De dónde vienen las alertas
 
-- **Los criterios de un monitor.** En las **Acciones** de un criterio, activa **Cuando los filtros coinciden, crear una alerta.** y completa la alerta que crea: **Título de la alerta** y **Gravedad**, y después, cada uno plegado, **Descripción**, **Propiedad y etiquetas**, **De guardia** y **Más campos**, que contiene **Resolver alerta automáticamente**, **Alerta privada** y **Notas de remediación**. Un criterio mantiene una sola alerta abierta a la vez, una por serie en un monitor que agrupa por un campo, y **Resolver alerta automáticamente** la resuelve cuando el criterio deja de coincidir. Consulta [Crear un monitor](/docs/monitor/create-monitor) y [Plantillas de incidentes y alertas](/docs/monitor/incident-alert-templating).
+- **Los criterios de un monitor.** En las **Acciones** de un criterio, activa **Cuando los filtros coinciden, crear una alerta.** y completa la alerta que crea: **Título de la alerta** y **Gravedad**, y después, cada uno plegado, **Descripción**, **Propiedad y etiquetas**, **Guardia** y **Más campos**, que contiene **Resolver alerta automáticamente**, **Alerta privada** y **Notas de remediación**. Un criterio mantiene una sola alerta abierta a la vez, una por serie en un monitor que agrupa por un campo, y **Resolver alerta automáticamente** la resuelve cuando el criterio deja de coincidir. Consulta [Crear un monitor](/docs/monitor/create-monitor) y [Plantillas de incidentes y alertas](/docs/monitor/incident-alert-templating).
 - **A mano.** Haz clic en **Crear alerta** en la lista de alertas, o en la pestaña **Alertas** de un monitor, un host, un dispositivo de red u otro recurso, que elige ese recurso por ti. Consulta [Crear una alerta a mano](#crear-una-alerta-a-mano).
 - **Preguntar a la IA.** En [Preguntar a la IA](/docs/ai/ask-ai), pide una alerta: la crea en tu nombre, vinculada al recurso desde cuya página preguntaste, como la de un host. Para registrar un problema del que alguien ya se ocupa, o que ya ha terminado, pídela reconocida o resuelta: empieza en ese estado y no avisa a nadie. Consulta [Creada ya reconocida o resuelta](#creada-ya-reconocida-o-resuelta).
 - **La tasa de consumo de un SLO.** Una regla de tasa de consumo puede crear una alerta cuando un SLO gasta su presupuesto de errores demasiado rápido. Consulta [Alertas e incidentes de tasa de consumo](/docs/slo/burn-rate-alerts).
 - **Sitios de red y eventos de seguridad.** Un sitio de red configurado para alertar cuando no está sano abre una alerta cuando su resumen deja de estar operativo, y tus reglas de detección de eventos de seguridad también abren alertas. Consulta [Sitios de red (resumen de salud y tiempo de actividad)](/docs/monitor/network-sites) y [Eventos de seguridad (SIEM)](/docs/telemetry/security-events).
 - **Un aviso.** `/oneuptime page` en Slack o Microsoft Teams, en cualquier lugar salvo el canal propio de un incidente o de una alerta, abre una alerta cuyo título es tu mensaje y avisa a las personas que nombres. Los bloques de aviso de un flujo de trabajo hacen lo mismo con el título y el mensaje que les des. Consulta [Avisar a alguien desde Slack](/docs/workspace-connections/slack#avisar-a-alguien-desde-slack) y [Paging](/docs/workflows/components#paging).
-- **La API, Terraform y los flujos de trabajo.** Las alertas son un recurso como cualquier otro: `/api/alert`, el recurso de Terraform `oneuptime_alert` y el paso **Create One Alert** de un flujo de trabajo.
+- **La API, Terraform y los flujos de trabajo.** Las alertas son un recurso como cualquier otro: `/api/alert`, el recurso de Terraform `oneuptime_alert` y el paso **Crear Alerta (individual)** de un flujo de trabajo.
 
 ## Dónde están las alertas en el panel
 
@@ -58,10 +58,10 @@ Abre **Alertas** desde el menú **Productos** de la barra superior. La lista de 
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alertas**            | **Todas las alertas** y **Alertas activas**, cuya insignia roja cuenta las alertas que aún no se han resuelto.              |
 | **Episodios** | **Todos los episodios** y **Episodios activos**: alertas relacionadas, agrupadas en un solo problema en el que trabajar. |
-| **IA**                 | **Análisis**, **Registros** y **Ajustes**: lo que OneUptime AI ha aprendido de tus alertas, todo lo que ha hecho y lo que puede hacer. |
+| **IA**                 | **Hallazgos**, **Actividad** y **Ajustes**: lo que OneUptime AI ha aprendido de tus alertas, todo lo que ha hecho y lo que puede hacer. |
 | **Espacio de trabajo** | **Slack**, **Microsoft Teams** y **Mattermost**, según lo que haya conectado el proyecto, o **Conectar un espacio de trabajo** si no tiene ninguno. |
-| **Reglas**             | **Reglas de agrupación**, **Reglas de guardia**, **Reglas de incidentes**, **Reglas del propietario**, **Reglas de runbook**, **Reglas de privacidad**, **Reglas de etiquetas**, **Reglas de recordatorio**. |
-| **Ajustes**            | **Estado de la alerta**, **Gravedad de la alerta**, **Plantillas de notas**, **Campos personalizados**, **Mediciones**, **Pertenencia a episodios**, **Numeración**. |
+| **Reglas** | **Todas las reglas**, **Reglas de agrupación**, **Reglas de guardia**, **Reglas de incidentes**, **Reglas del propietario**, **Reglas de runbook**, **Reglas de privacidad**, **Reglas de etiquetas**, **Reglas de recordatorio**, **Registros de auditoría**. |
+| **Ajustes** | **Estados y gravedades**, **Plantillas y campos**, **Numeración**, **Retención de datos**. |
 
 **Alertas** y **Episodios** están abiertas; **IA**, **Espacio de trabajo**, **Reglas**, **Ajustes** y **Desarrolladores** empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. La configuración de las alertas está aquí, no en **Ajustes del proyecto**.
 
@@ -97,14 +97,16 @@ En cuanto se crea una alerta, OneUptime recorre estos pasos, en este orden:
 
 1. **Recibe un número y un estado.** El número de alerta sale de un contador por proyecto y se muestra con tu prefijo (`ALT-42`). La alerta empieza en tu estado de creación, salvo que el formulario, la API, un flujo de trabajo o Preguntar a la IA hayan elegido otro.
 2. **Las reglas de privacidad se ejecutan primero**, para que todo lo que viene después sepa si la alerta es privada.
-3. **El feed y tus herramientas de chat se enteran.** Se escribe una entrada **Alerta creada** en el **Feed de la alerta**, y se avisa a los canales que nombran tus reglas de Slack y Microsoft Teams; una regla puede crear un canal para la alerta.
-4. **Se añaden propietarios y etiquetas**: los que nombran los criterios del monitor o la solicitud, y después los de las reglas de propietario y de etiquetas que coinciden.
+3. **Se añaden propietarios y etiquetas**: los que nombran los criterios del monitor o la solicitud, y después los de las reglas de propietario y de etiquetas que coinciden.
+4. **El feed y tus herramientas de chat se enteran.** Se escribe una entrada **Alerta creada** como primera entrada del **Feed de la alerta**, y se avisa a los canales que nombran tus reglas de Slack y Microsoft Teams; una regla puede crear un canal para la alerta. Las reglas ven los propietarios y las etiquetas con los que se creó la alerta, así que una regla que pregunta quién es el propietario de una alerta, o cómo está etiquetada, también la publica. Lo que se haya dicho de la alerta mientras tanto, como los propietarios recién añadidos, sigue a **Alerta creada** en esos canales.
 5. **Las reglas de guardia añaden sus políticas**, y después las reglas de runbook ponen en marcha los runbooks que coinciden.
 6. **Se ejecutan las políticas de guardia.** Cada política de la alerta avisa a sus personas en paralelo; si una falla, no detiene a las demás. Después, la primera regla de incidentes que coincide declara un incidente a partir de la alerta, en el acto o cuando termina su espera.
 7. **Las reglas de agrupación la meten en un episodio**, cuando alguna coincide. Consulta [Episodios de alertas y reglas de agrupación](/docs/alerts/episodes).
 8. **Se programan los recordatorios**, cuando coincide una regla de recordatorio, y **OneUptime AI** investiga la alerta cuando **Investigar las alertas nuevas** está activado en **Alertas → IA → Ajustes**, y la corrige cuando **Corregir automáticamente las alertas nuevas** está activado. Consulta [AI SRE](/docs/ai/ai-sre).
 
-Un trabajo en segundo plano avisa a los propietarios de la alerta en menos de un minuto, y el disparador de flujo de trabajo **On Create Alert** inicia cualquier flujo de trabajo basado en él.
+Un trabajo en segundo plano avisa a los propietarios de la alerta alrededor de un minuto después de crearse, a todos los que tenga para entonces, y el disparador de flujo de trabajo **Al crear Alerta** inicia cualquier flujo de trabajo basado en él.
+
+Para que personas y equipos sean propietarios de la alerta desde que se crea, de modo que este aviso les llegue a ellos y no a los Propietarios del proyecto, entrégalos con la creación: por la API, envía sus ids en `miscDataProps`, como `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, con `POST /api/alert`; en un flujo de trabajo, elígelos en **Usuarios propietarios** y **Equipos propietarios** de **Crear Alerta (individual)**; por MCP, pasa `ownerUsers` y `ownerTeams` a `create_alert`. Una solicitud cuyo autor no puede añadir esos propietarios se rechaza antes de guardar nada. Los propietarios que una solicitud aparte añade después de la creación solo se enteran si se añaden dentro de ese minuto.
 
 ### Creada ya reconocida o resuelta
 
@@ -124,7 +126,7 @@ Abre la alerta. Su cabecera muestra su estado, su gravedad, cuánto ha durado, s
 - **Cambiar el estado a**, en el menú **⋯** junto a ellos, la lleva a un estado propio, como "Investigando".
 - **Declarar incidente** abre un incidente nuevo rellenado a partir de la alerta, cuando el problema resulta afectar a los usuarios. Consulta [Alertas vinculadas](/docs/incidents/linked-alerts).
 
-Pasar a otro estado te pide confirmación, con una nota privada opcional plegada en **Añadir una nota privada**. Lo que hace cada estado está en [Estados y severidades de alertas](/docs/alerts/states-and-severities).
+Pasar a otro estado te pide confirmación, con una nota privada opcional plegada en **Añadir una nota privada**. Al resolverla desde su cabecera también se pliega **Añadir la causa raíz**: por qué ocurrió, que pasa a ser la causa raíz de la alerta y aquello según lo cual se califica la investigación de OneUptime AI. Lo que hace cada estado está en [Estados y severidades de alertas](/docs/alerts/states-and-severities).
 
 Mientras trabajas en ella, anota lo que vayas aprendiendo como **Notas privadas**, completa sus páginas **Causa raíz** y **Remediación** y añade **Propietarios**. El menú **Acciones** del **Feed de la alerta** también ejecuta un runbook con **Ejecutar runbook** o avisa a más personas con **Ejecutar política de guardia**.
 
@@ -133,23 +135,23 @@ Mientras trabajas en ella, anota lo que vayas aprendiendo como **Notas privadas*
 | Sección del menú lateral | Páginas                                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | **Vista general** | **Vista general** y **Cronología de estados** |
-| **Investigación** | **Descripción**, **Causa raíz**, **Remediación**, **Runbooks**, **Incidentes vinculados** |
+| **Investigación** | **Descripción**, **Causa raíz**, **Remediación**, **Runbooks**, **Incidentes vinculados**, **Notas privadas** |
 | **Equipo** | **Ejecuciones de guardia** y **Propietarios**: a quién se avisó por la alerta y quién es su propietario |
-| **Notificaciones**            | **Registros de notificación** y **Registros de IA**: cada mensaje enviado sobre la alerta y todo lo que la IA hizo por ella |
-| **Notas**      | **Notas privadas**                                                                                          |
-| **Desarrolladores**      | **Terraform**, **API**, **CLI** y **Asistentes de IA**: la alerta gestionada desde código                  |
+| **Notificaciones**            | **Registros de notificación** y **Actividad de IA**: cada mensaje enviado sobre la alerta y todo lo que la IA hizo por ella |
+| **Desarrolladores**      | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: la alerta gestionada desde código                  |
 | **Avanzado** | **Campos personalizados**, **Ajustes**, **Registros de auditoría**, **Eliminar alerta** |
 
-**Vista general**, **Investigación**, **Equipo** y **Notas** están abiertas; las demás secciones empiezan plegadas hasta que haces clic en ellas.
+**Vista general**, **Investigación** y **Equipo** están abiertas; las demás secciones empiezan plegadas hasta que haces clic en ellas.
 
-- **Vista general** — la cabecera nombra a los **Propietarios** de la alerta, primero los equipos, junto a su monitor y su episodio. El recuadro **Creado** muestra cuándo y por qué se creó, y otros dos cuánto tardó en ser reconocida y resuelta; cuánto ha durado es el primer dato de la cabecera. La tarjeta **Qué pasó** encabeza la página —la descripción de la alerta y su **Causa raíz**—, después la tarjeta **OneUptime AI**, con **Preguntar a OneUptime AI** al pie, y el **Feed de la alerta** registra todo lo que le ha pasado a la alerta. A su lado están la tarjeta **Recursos afectados**, la tarjeta **Detalles de la alerta** y las mediciones de la alerta.
+- **Vista general** — la cabecera nombra a los **Propietarios** de la alerta, primero los equipos, junto a su monitor y su episodio. El recuadro **Creado** muestra cuándo y por qué se creó, y otros dos cuánto tardó en ser reconocida y resuelta; cuánto ha durado es el primer dato de la cabecera. La tarjeta **Qué pasó** encabeza la página —la descripción de la alerta y su **Causa raíz**—, después la tarjeta **OneUptime AI**, con **Preguntar a OneUptime AI** al pie, y el **Feed de la alerta** registra todo lo que le ha pasado a la alerta. Cuando un monitor creó la alerta, la sección **Detalles de la evaluación**, bajo su causa raíz, nombra los filtros que coincidieron y qué encontró cada uno, y **Mostrar detalles** añade un extracto de la respuesta y la propia comprobación. Consulte [Qué conserva un incidente o una alerta de la comprobación](/docs/monitor/criteria-and-statuses#qué-conserva-un-incidente-o-una-alerta-de-la-comprobación). Cuando un monitor de métricas creó la alerta, su tarjeta de telemetría traza las métricas que vigilaba el monitor alrededor del inicio de la alerta, con el valor con el que el monitor las comparaba dibujado como una línea y los momentos de la propia alerta marcados: elige otro intervalo de tiempo, arrastra sobre un gráfico para hacer zoom, o cambia y añade métricas ahí mismo, y sus otras pestañas siguen el mismo intervalo. Cuando la creó un monitor de registros, trazas o excepciones, la tarjeta lista lo que encontró la consulta del monitor en la ventana que evaluó: elige otro intervalo alrededor de la alerta, o uno propio, y todas las pestañas lo siguen; arrastra sobre el gráfico de volumen para hacer zoom, y **Restablecer** vuelve a lo que vio el monitor. A su lado están la tarjeta **Recursos afectados**, la tarjeta **Detalles de la alerta** y las mediciones de la alerta.
 - **Cronología de estados** — cada estado en el que ha estado la alerta, cuándo y durante cuánto tiempo. Consulta [La cronología de estados](/docs/alerts/states-and-severities#la-cronología-de-estados).
+- **Descripción**, **Causa raíz**, **Remediación** — tres páginas en Markdown. La página Causa raíz también traza las métricas que hay detrás de la alerta, como hace la tarjeta de telemetría de la vista general, para que puedas leerlas en cualquier intervalo alrededor de la alerta mientras escribes por qué se disparó. Cuando la alerta no guardó ninguna instantánea de una comprobación de métricas (una creada a mano sobre un monitor de métricas, por ejemplo), la página traza las métricas de ese monitor tal como el monitor las lee ahora, y lo indica.
 - **Incidentes vinculados** — los incidentes de los que forma parte esta alerta, con **Vincular incidente** y **Declarar incidente**.
 - **Ajustes** — **Quién puede ver esta alerta**, con el interruptor **Alerta privada**, y **Recordatorios**, con **Enviar recordatorios**. Cada interruptor guarda en el momento en que lo cambias.
 
 ## Alertas privadas
 
-Una alerta privada solo la ven sus propietarios, es decir, los usuarios propietarios y los miembros de sus equipos propietarios, y los administradores y propietarios de tu proyecto. Nadie más en el proyecto puede abrirla.
+Una alerta privada solo la ven sus propietarios, es decir, los usuarios propietarios y los miembros de sus equipos propietarios, y los Administradores del proyecto y Propietarios del proyecto. Nadie más en el proyecto puede abrirla.
 
 Haz privada una alerta con **Alerta privada** en **Más campos** del formulario de creación o en los criterios de un monitor, con **Alertas → Reglas → Reglas de privacidad**, o más tarde en su página **Ajustes**, que pregunta **¿Hacer privada esta alerta?** antes de ocultarla. Si no eres ninguna de esas personas, también pierdes el acceso.
 
@@ -157,9 +159,10 @@ Un episodio que abre una alerta privada no es privado, así que nunca muestra el
 
 ## Quién se entera de una alerta
 
-- **La guardia.** Las políticas de guardia de la alerta avisan a sus personas, cada una como lo haya configurado en **Ajustes de usuario → Reglas de guardia**, en la pestaña **Alertas**. Responder al aviso reconoce la alerta y los avisos se detienen.
-- **Sus propietarios.** Por correo electrónico, salvo que hayan elegido otros canales en **Ajustes de usuario → Ajustes de notificaciones**, en la pestaña **Alertas**: **Alerta creada**, **El estado de la alerta ha cambiado** y **Recordatorio de alerta** están activados por defecto, y **Nota de alerta publicada** y **Añadido como propietario de la alerta** están desactivados hasta que alguien los active. Una alerta sin propietarios notifica en su lugar a los propietarios del proyecto.
+- **La guardia.** Las políticas de guardia de la alerta avisan a sus personas, cada una como lo haya configurado en **Ajustes de usuario → Cómo contactarme**, en la pestaña **Alertas**. Responder al aviso reconoce la alerta y los avisos se detienen.
+- **Sus propietarios.** Por correo electrónico, salvo que hayan elegido otros canales en **Ajustes de usuario → Ajustes de notificaciones**, en la pestaña **Alertas**: **Alerta creada**, **El estado de la alerta ha cambiado** y **Recordatorio de alerta** están activados por defecto, y **Nota de alerta publicada** y **Añadido como propietario de la alerta** están desactivados hasta que alguien los active. Una alerta sin propietarios notifica en su lugar a los Propietarios del proyecto. A quien ya le haya llegado el aviso de guardia de la alerta no se le vuelve a notificar que se creó. Si OneUptime se detiene mientras envía una notificación, las personas a las que aún no había llegado la reciben cuando OneUptime vuelve, unos minutos tarde, y nadie la recibe dos veces.
 - **Tus herramientas de chat.** **Alertas → Espacio de trabajo** contiene las reglas de Slack y Microsoft Teams que publican alertas y episodios en canales. Consulta [Slack](/docs/workspace-connections/slack) y [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **A quién se avisó.** La **Vista general** de una alerta tiene una tarjeta **A quién se avisó**: a quién avisó OneUptime de la alerta, por qué medio y qué falló, según ocurrió, una línea por persona y canal, con cada aviso y notificación bajo **Mostrar detalles**. Se vuelve a leer mientras la alerta está abierta y solo muestra lo que ya puedes leer: las notificaciones que no puedes abrir se cuentan, nunca se nombran.
 
 ## Solución de problemas
 
@@ -172,7 +175,7 @@ Un criterio mantiene una sola alerta abierta a la vez. Hasta que esa alerta se r
 :::
 
 :::details Un compañero puede abrir una alerta que yo no encuentro
-Probablemente la alerta es privada. Pide a un administrador del proyecto que te añada como propietario o que desactive **Alerta privada** en la página **Ajustes** de la alerta.
+Probablemente la alerta es privada. Pide a un Administrador del proyecto que te añada como propietario o que desactive **Alerta privada** en la página **Ajustes** de la alerta.
 :::
 
 ## Próximos pasos

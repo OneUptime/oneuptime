@@ -19,9 +19,11 @@ export interface LlmProviderRequest {
   transport: LlmConnectorTransport;
   /*
    * PATCH: a cloud connection's response actions, which change one setting;
-   * PUT: the same, for a resource a cloud changes only whole.
+   * PUT: the same, for a resource a cloud changes only whole; DELETE: an
+   * address group the blocklist made in Cloud Armor (#10349), taken away
+   * once no policy uses it.
    */
-  method: "GET" | "POST" | "PATCH" | "PUT";
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   url: string;
   headers?: Dictionary<string> | undefined;
   // A JSON body (POST), sent as written when it is a string.
@@ -30,6 +32,12 @@ export interface LlmProviderRequest {
   timeoutInMs?: number | undefined;
   // Keep the body's bytes in the answer's bodyBytes: a file, not text.
   keepBodyBytes?: boolean | undefined;
+  /*
+   * Answer every status rather than throw for one outside 2xx, with its
+   * headers: for a client that reads the answer itself before it says
+   * whether the request failed (AWS's, which asks again as the AWS SDKs do).
+   */
+  acceptAnyStatus?: boolean | undefined;
   // What the request is for, in the error: "usage report".
   step: string;
   providerTitle: string;
@@ -116,6 +124,7 @@ export default class LlmProviderHttp {
           formUrlEncoded: request.formUrlEncoded,
           timeoutInMs: timeoutInMs,
           ...(request.keepBodyBytes ? { keepBodyBytes: true } : {}),
+          ...(request.acceptAnyStatus ? { acceptAnyStatus: true } : {}),
         }),
         deadline,
       ]);

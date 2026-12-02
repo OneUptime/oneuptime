@@ -41,7 +41,7 @@ jest.mock("Common/Server/Services/MonitorService", () => {
     __esModule: true,
     default: {
       findOneById: jest.fn(),
-      findAllBy: jest.fn(),
+      findBy: jest.fn(),
       updateColumnsByIdWithoutHooks: jest.fn(),
       getEnabledMonitorQuery: jest.fn(),
     },
@@ -107,7 +107,7 @@ const supportBot: ObjectID = ObjectID.generate();
 
 const findOneById: jest.Mock =
   MonitorService.findOneById as unknown as jest.Mock;
-const findAllBy: jest.Mock = MonitorService.findAllBy as unknown as jest.Mock;
+const findBy: jest.Mock = MonitorService.findBy as unknown as jest.Mock;
 const monitorResource: jest.Mock =
   MonitorResourceUtil.monitorResource as unknown as jest.Mock;
 const countAnswers: jest.Mock =
@@ -187,7 +187,7 @@ async function runOnce(): Promise<void> {
 beforeEach(() => {
   ReceivingCoverage.clearCache();
   findOneById.mockReset();
-  findAllBy.mockReset().mockResolvedValue([]);
+  findBy.mockReset().mockResolvedValue([]);
   monitorResource.mockReset().mockResolvedValue({});
   countAnswers
     .mockReset()
@@ -313,6 +313,28 @@ describe("monitorLlm: one check of an AI / LLM monitor", () => {
     expect(lastCount().startTime.getTime()).toBe(until.getTime() - 5 * MINUTE);
   });
 
+  // #11334: an answer that started on the window's end is the next check's.
+  test("counts its window from its start up to its end, not included", async () => {
+    const until: Date = new Date(Date.now() - 7 * MINUTE);
+
+    const response: LlmMonitorResponse = await monitorLlm({
+      monitorStep: llmStep({ lastXSecondsOfCalls: 300 }),
+      monitorId,
+      projectId,
+      evaluateUntil: until,
+    });
+
+    expect(lastCount().includesEnd).toBe(false);
+
+    // The span query an incident links to reads the same window.
+    const linked: InBetween<Date> = (
+      response.llmSpanQuery as unknown as { startTime: InBetween<Date> }
+    ).startTime;
+
+    expect(linked.includesEnd).toBe(false);
+    expect(linked.endValue.getTime()).toBe(until.getTime());
+  });
+
   test("no answers is 0% bad, never a division by zero", async () => {
     countAnswers.mockResolvedValue({ answerCount: 0, badAnswerCount: 0 });
 
@@ -407,7 +429,7 @@ describe("The telemetry scheduler", () => {
     await enqueueDueTelemetryMonitorEvaluationJobs();
 
     const query: Record<string, unknown> = (
-      findAllBy.mock.calls[0]![0] as { query: Record<string, unknown> }
+      findBy.mock.calls[0]![0] as { query: Record<string, unknown> }
     ).query;
     const operator: { objectLiteralParameters?: Record<string, unknown> } =
       query["monitorType"] as {

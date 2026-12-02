@@ -10,6 +10,7 @@ import {
   routeParamFromExternalId,
 } from "../Utils/ProxmoxResourceUtils";
 import {
+  PROXMOX_NODE_DISK_COLUMNS,
   getProxmoxNodeColumns,
   toProxmoxListResource,
 } from "../../../Components/Proxmox/ProxmoxResourceColumns";
@@ -20,7 +21,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
@@ -69,7 +70,7 @@ const ProxmoxClusterNodes: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -98,6 +99,7 @@ const ProxmoxClusterNodes: FunctionComponent<
         age: PROXMOX_METRIC_DESCRIPTIONS.nodesTableUptime,
       }}
       tableIdPrefix="proxmox"
+      storageUsageColumns={PROXMOX_NODE_DISK_COLUMNS}
       emptyMessage="No nodes reported yet. Make sure the Proxmox agent is sending metrics."
       columns={getProxmoxNodeColumns({ rows: rows, translator: translator })}
       getViewRoute={(resource: InfrastructureResource) => {

@@ -2,6 +2,9 @@
 
 En webstedsmonitor tjekker, at en webside svarer. Ved hvert tjek anmoder en sonde om sidens URL, og monitoren går offline og erklærer en hændelse, når siden ikke svarer eller svarer med en fejl. For at kalde et endpoint med en metode, headere eller en brødtekst bruger du i stedet en [API-monitor](/docs/monitor/api-monitor).
 
+> [!TIP]
+> Ny her? Følg guiden først: [Få besked, når dit websted eller API går ned](/docs/guides/website-down).
+
 :::cards
 - [Opret monitoren](#opret-en-webstedsmonitor): Seks trin i dashboardet.
 - [Konfigurationsmuligheder](#konfigurationsmuligheder): URL-pladsholdere, omdirigeringer, certifikater, timeouts og genforsøg.
@@ -25,13 +28,15 @@ flowchart TB
     criteria -->|"2xx eller 3xx"| up["I drift"]
 ```
 
-Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript Expression**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge.
+Når ingen af monitorens kriterier læser svarets brødtekst (et filter **Svarets brødtekst** eller **JavaScript-udtryk**), sender sonden en anmodning `HEAD` i stedet for et `GET` og gentager den som `GET`, hvis serveren afviser `HEAD`. Din servers adgangslogge kan vise begge.
+
+Sonden kontrollerer webstedets certifikat, som en browser gør, også om udstederen har tilbagekaldt det. Et tilbagekaldt certifikat får kontrollen til at mislykkes ligesom et udløbet: monitoren går offline, og fejlårsagen siger, at certifikatet blev tilbagekaldt. **Tillad selvsignerede certifikater** slår disse kontroller fra for monitorens eget værtsnavn.
 
 En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet resultat, så den kan ikke markere dit websted som offline.
 
 ## Før du starter
 
-- **En rolle, der kan oprette monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member eller en brugerdefineret rolle med tilladelsen Create Monitor.
+- **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
 - **En sonde, der kan nå webstedet.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran webstedet, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et websted på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 
 ## Opret en webstedsmonitor
@@ -41,21 +46,21 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 
 Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **Websted** under **Monitortype**.
 
-### Navngiv den
-
-Angiv et **Navn**, som `Marketing site`, og klik så på **Næste**.
-
 ### Angiv URL'en
 
-Angiv sidens fulde adresse under **Websteds-URL**, inklusive `https://`, som `https://example.com`. For at ændre omdirigeringer, certifikater, timeout eller genforsøg åbner du **Flere felter** nedenunder (se [Konfigurationsmuligheder](#konfigurationsmuligheder)).
+Angiv sidens fulde adresse under **Websteds-URL**, inklusive `https://`, som `https://example.com`.
+
+### Navngiv den
+
+**Navn** udfyldes ud fra det, du angav, som `example.com`. Behold det, eller angiv dit eget, som `Marketing site`, og klik så på **Næste**.
 
 ### Test den
 
-Klik på **Test monitor**, vælg en sonde under **Vælg sonde**, og klik på **Kør test**. **Overvågningstestresultat** viser, hvad sonden fik tilbage.
+For at ændre omdirigeringer, certifikater, timeout eller genforsøg åbner du **Flere felter** under **Monitor-mål** (se [Konfigurationsmuligheder](#konfigurationsmuligheder)). Klik på **Test monitor**: testen starter på en sonde, der tjekker monitoren. Vælg en anden under **Vælg sonde**, hvis du vil, og klik så på **Kør test**. **Monitortestresultat** viser, hvad sonden fik tilbage. Det fortæller også, hvilket kriterium svaret opfylder, og hvad der ville følge: status, hændelsen eller advarslen, og hvem der får besked.
 
 ### Gennemgå kriterierne
 
-**Monitorkriterier** starter med [standardkriterierne](#standardkriterier): offline, når webstedet ikke svarer eller svarer med en fejl, online ved enhver status `2xx` eller `3xx`. Ret dem efter behov, og klik så på **Næste**.
+**Kriterier** starter med [standardkriterierne](#standardkriterier): offline, når webstedet ikke svarer eller svarer med en fejl, online ved enhver status `2xx` eller `3xx`. Ret dem efter behov, og klik så på **Næste**.
 
 ### Vælg sonder, og opret
 
@@ -66,7 +71,7 @@ Behold eller ret **Sonder** og **Overvågningsinterval** (det starter på **Hver
 
 ### Websteds-URL
 
-Siden, der skal tjekkes, som fuld URL med skema: `https://example.com`, `https://example.com/pricing` eller `http://example.com:8080/health`. Du kan sætte en [monitorhemmelighed](/docs/monitor/monitor-secrets) ind i URL'en som `{{monitorSecrets.NAME}}`, for eksempel et token i forespørgselsstrengen.
+Siden, der skal tjekkes, som fuld URL med skema: `https://example.com`, `https://example.com/pricing` eller `http://example.com:8080/health`. Du kan sætte en [monitorhemmelighed](/docs/monitor/monitor-secrets) ind i URL'en som `{{monitorSecrets.NAME}}`, for eksempel et token i forespørgselsstrengen. Fejlen fra et mislykket tjek nævner kun URL'ens skema, vært og port, som `https://example.com`, så hemmeligheden vises aldrig.
 
 ### Dynamiske URL-pladsholdere
 
@@ -94,7 +99,7 @@ Brug `{{random}}` på samme måde: `https://example.com/health?nocache={{random}
 
 ### Flere felter
 
-Disse indstillinger er foldet sammen under **Flere felter** under URL'en. Den sammenfoldede overskrift nævner dem og viser, hvilke du har ændret.
+Disse indstillinger er foldet sammen under **Flere felter** i **Monitor-mål**. Den sammenfoldede overskrift nævner dem og viser, hvilke du har ændret.
 
 | Felt | Standard | Hvad det gør |
 | --- | --- | --- |
@@ -142,14 +147,14 @@ Kriterier afgør, hvornår webstedet tæller som online, forringet eller offline
 
 | Filter | Betingelser | Hvad det tjekker |
 | --- | --- | --- |
-| **Is Online** | **Sand**, **Falsk** | Om webstedet overhovedet svarede, uanset statuskode. |
+| **Er online** | **Sand**, **Falsk** | Om webstedet overhovedet svarede, uanset statuskode. |
 | **Svarstatuskode** | **Lig med**, **Ikke lig med**, **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | HTTP-statuskoden. |
 | **Svartid (i ms)** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Hvor lang tid anmodningen tog, omdirigeringer medregnet. |
 | **Svarets brødtekst** | **Indeholder**, **Indeholder ikke** | Tekst i svarets brødtekst. Der skelnes mellem store og små bogstaver. |
-| **Response Header** | **Indeholder**, **Indeholder ikke** | Om svaret har en header med dette navn. Angiv navnet med små bogstaver, som `x-cache`. |
-| **Response Header Value** | **Indeholder**, **Indeholder ikke** | Om en header har præcis denne værdi, sammenlignet med små bogstaver, som `no-store`. |
-| **JavaScript Expression** | **Evaluates To True** | Et udtryk over svaret. Se [JavaScript-udtryk](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Sand**, **Falsk** | Om anmodningen fik timeout ved hvert forsøg. |
+| **Svar-header** | **Indeholder**, **Indeholder ikke** | Om svaret har en header med dette navn. Angiv navnet med små bogstaver, som `x-cache`. |
+| **Svar-headerværdi** | **Indeholder**, **Indeholder ikke** | Om en header har præcis denne værdi, sammenlignet med små bogstaver, som `no-store`. |
+| **JavaScript-udtryk** | **Evalueres til sand** | Et udtryk over svaret. Se [JavaScript-udtryk](/docs/monitor/javascript-expression). |
+| **Timeout for anmodning** | **Sand**, **Falsk** | Om anmodningen fik timeout ved hvert forsøg. |
 
 **Tilføj kriterier** tilføjer et kriterium, der allerede er navngivet efter sit filter, for eksempel _Response Time (in ms) is above 3000_. Navnet ændrer sig med filtrene, indtil du skriver dit eget. En beskrivelse er valgfri: for at tilføje en åbner du kriteriets **Indstillinger**.
 
@@ -162,7 +167,7 @@ En ny webstedsmonitor starter med to kriterier, så den virker uden ændringer:
 - **Offline** — webstedet svarer ikke eller svarer med en statuskode på `400` eller derover (eller under `200`). Monitoren markeres som **Offline**, og der oprettes en hændelse. Hændelsen løser sig selv, når webstedet er tilbage.
 - **Oppe** — webstedet svarer med en hvilken som helst statuskode `2xx` eller `3xx`, som `200`, `204` eller `301`. Monitoren markeres som **I drift**.
 
-På listen over kriterier er de navngivet efter monitoren: _Check if (name) is offline_ og _Check if (name) is online_.
+På listen over kriterier er de navngivet efter monitoren: "Tjek, om _monitornavn_ er offline" og "Tjek, om _monitornavn_ er online".
 
 En side, der svarer `204 No Content`, eller en omdirigering, du holder øje med, mens **Følg ikke omdirigeringer** er slået til, tæller altså som oppe. Hvis kun én statuskode betyder sund for dig, så ret begge kriterier på monitorens side **Konfiguration → Kriterier**: for eksempel **Svarstatuskode** / **Lig med** / `200` i online-kriteriet og **Ikke lig med** / `200` i offline-kriteriet, i stedet for de to statuskodefiltre, hvert af dem har.
 
@@ -174,17 +179,19 @@ Monitorer, der blev oprettet, før OneUptime ændrede disse standarder, beholder
 
 ### Evaluering over en periode
 
-**Evaluér disse kriterier over en periode** er et afkrydsningsfelt under et filter, der tilbydes for **Is Online**, **Svarstatuskode**, **Svartid (i ms)**, **Svarets brødtekst**, **Response Header**, **Response Header Value**, **JavaScript Expression** og **Is Request Timeout**. Slå det til for at bedømme et vindue af tidligere tjek i stedet for kun det seneste: vælg en aggregering under **Evaluér** og et vindue fra 2 til 60 minutter under **For de seneste (i minutter)**.
+**Evaluér disse kriterier over en periode** er et afkrydsningsfelt under et filter, der tilbydes for **Er online**, **Svarstatuskode**, **Svartid (i ms)**, **Svarets brødtekst**, **Svar-header**, **Svar-headerværdi**, **JavaScript-udtryk** og **Timeout for anmodning**. Slå det til for at bedømme et vindue af tidligere tjek i stedet for kun det seneste: vælg en aggregering under **Evaluér** og et vindue fra 2 minutter til 24 timer under **For de seneste**.
 
 | Aggregering | Matcher, når |
 | --- | --- |
-| **Gennemsnit**, **Sum**, **Maximum Value**, **Minimum Value** | Den værdi over vinduet opfylder betingelsen. Kun numeriske filtre. |
-| **All Values** | Hvert tjek i vinduet opfylder betingelsen. |
-| **Any Value** | Mindst ét tjek i vinduet opfylder betingelsen. |
+| **Gennemsnit**, **Sum**, **Maksimumværdi**, **Minimumværdi**, **Percentil** | Den værdi over vinduet opfylder betingelsen, for eksempel p95-svartiden. Kun numeriske filtre. |
+| **Alle værdier** | Hvert tjek i vinduet opfylder betingelsen. |
+| **Vilkårlig værdi** | Mindst ét tjek i vinduet opfylder betingelsen. |
+| **Antal**, **Procentdel**, **Statusskift** | Hvor mange kontroller der opfyldte betingelsen, deres andel, eller hvor ofte de skiftede mellem at opfylde den og ikke at opfylde den, sammenlignes med tallet, der er angivet nedenunder. |
+| **Forrige kontrol** | Denne kontrol sammenlignet med sondens forrige kontrol, som angivet under **Ændring fra den forrige kontrol**: fx en svartid, der ligger mere end 50 % over den. Et filter, der er sandt eller falsk, matcher ved den kontrol, der begyndte at opfylde betingelsen. |
 
-**All Values** matcher først, når vinduet virkelig er dækket af data. En monitor, der lige er oprettet, eller en, hvis tjek ikke længere er blevet registreret, har ikke nok historik til at sige noget om de seneste N minutter, så kriteriet venter i stedet for at matche på den ene måling, det har. **Any Value** er indstillingen for "sig det med det samme, når et enkelt tjek overskrider grænsen" og udløses stadig med det samme.
+**Alle værdier** matcher først, når vinduet virkelig er dækket af data. En monitor, der lige er oprettet, eller en, hvis tjek ikke længere er blevet registreret, har ikke nok historik til at sige noget om de seneste N minutter, så kriteriet venter i stedet for at matche på den ene måling, det har. **Vilkårlig værdi** er indstillingen for "sig det med det samme, når et enkelt tjek overskrider grænsen" og udløses stadig med det samme.
 
-En body, en header, en headerværdi eller et udtryk er ikke et tal, OneUptime registrerer. For de filtre og for **Is Request Timeout** registrerer OneUptime derfor, om filteret passede ved hvert tjek, og bedømmer vinduet ud fra den registrering med **All Values** eller **Any Value**. Sådan kommer en monitor igennem en genstart. En app, der er ved at starte, svarer måske `200` med en midlertidig side som `Application starting...`; med **All Values** sætter et filter **Svarets brødtekst**, der leder efter appens titel, først monitoren offline, når den midlertidige side har varet hele vinduet.
+En body, en header, en headerværdi eller et udtryk er ikke et tal, OneUptime registrerer. For de filtre og for **Timeout for anmodning** registrerer OneUptime derfor, om filteret passede ved hvert tjek, og bedømmer vinduet ud fra den registrering med **Alle værdier** eller **Vilkårlig værdi**. Eller OneUptime tæller den med **Antal**, **Procentdel** eller **Statusskift**. Sådan kommer en monitor igennem en genstart. En app, der er ved at starte, svarer måske `200` med en midlertidig side som `Application starting...`; med **Alle værdier** sætter et filter **Svarets brødtekst**, der leder efter appens titel, først monitoren offline, når den midlertidige side har varet hele vinduet. Med **Forrige kontrol** matcher filteret ved den kontrol, hvor det begyndte at matche.
 
 Gør vinduet længere end overvågningsintervallet, så det rummer flere tjek: en monitor, der tjekkes hvert 5. minut, har kun ét tjek i et vindue på 5 minutter.
 
@@ -202,10 +209,10 @@ Gør vinduet længere end overvågningsintervallet, så det rummer flere tjek: e
 | --- | --- | --- | --- |
 | Markér webstedet som forringet, når det er langsomt | **Svartid (i ms)** | **Større end** | `3000` |
 | Fang en fejlside, der leveres med `200` | **Svarets brødtekst** | **Indeholder ikke** | `Welcome` |
-| Tjek, at en CDN-header er til stede | **Response Header** | **Indeholder** | `x-cache` |
+| Tjek, at en CDN-header er til stede | **Svar-header** | **Indeholder** | `x-cache` |
 | Accepter kun `200` som sund | **Svarstatuskode** | **Lig med** | `200` |
 
-For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en periode** til for filteret på svarets brødtekst og vælge **All Values** over 15 minutter.
+For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en periode** til for filteret på svarets brødtekst og vælge **Alle værdier** over 15 minutter.
 
 ## Fejlfinding
 
@@ -218,7 +225,7 @@ Sonden fik et andet svar end din browser. Hændelsens grundårsag og **Overvågn
 :::
 
 :::details Tjekket fejler med "Remote response exceeded the allowed size."
-Sonden læser højst 512 KiB af et svar, og denne side er større. Peg monitoren på en mindre side, som et health-endpoint, eller fjern filtrene **Svarets brødtekst** og **JavaScript Expression**, så sonden kun behøver headerne.
+Sonden læser højst 512 KiB af et svar, og denne side er større. Peg monitoren på en mindre side, som et health-endpoint, eller fjern filtrene **Svarets brødtekst** og **JavaScript-udtryk**, så sonden kun behøver headerne.
 :::
 
 :::details Tjekket fejler med "Monitor target exceeded 10 redirects."

@@ -36,8 +36,8 @@ L'explorateur a cinq onglets :
 
 ## Avant de commencer
 
-- **Des journaux qui arrivent.** Envoyez-les avec [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) ou [Syslog](/docs/telemetry/syslog). L'onglet **Guide de configuration** montre la configuration pour votre langage ou votre collecteur.
-- **Un rôle qui peut lire la télémétrie.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou un rôle personnalisé avec la permission Read Telemetry Service Log. Sa portée décide de quels journaux vous voyez : voir [Télémétrie](/docs/permissions/index#télémétrie).
+- **Des journaux qui arrivent.** Envoyez-les avec [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) ou [Syslog](/docs/telemetry/syslog). L'onglet **Guide de configuration** montre la configuration pour votre langage ou votre collecteur. Tant que les premières données ne sont pas arrivées, cette page propose **Configuration guidée**, qui vous mène de vos premiers journaux, métriques et traces jusqu'aux alertes sur ces données, à côté de **Envoyer vos premiers journaux**, le guide de configuration seul. Pour vérifier le point de terminaison et votre clé avant de configurer une application, ouvrez **Envoyer un journal de test** à la première étape du guide : cela envoie un journal du service `oneuptime-test`, que vous pourrez supprimer ensuite.
+- **Un rôle qui peut lire la télémétrie.** Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, Administrateur de la télémétrie, Membre de la télémétrie ou Lecteur de la télémétrie, ou un rôle personnalisé avec la permission Read Logs. Sa portée décide de quels journaux vous voyez : voir [Télémétrie](/docs/permissions/index#télémétrie).
 
 ## Trouver une ligne de journal
 
@@ -63,7 +63,7 @@ Cliquez sur une valeur de la barre latérale **Filtres** pour l'ajouter comme pu
 Cliquez sur une ligne. Ses détails s'ouvrent à côté de la liste.
 :::
 
-Votre recherche, vos puces et la plage de temps sont gardées dans l'adresse de la page : un rafraîchissement, un favori ou un lien partagé ouvre les mêmes journaux.
+Votre recherche, vos puces et la plage de temps sont gardées dans l'adresse de la page : un rafraîchissement, un favori ou un lien partagé ouvre les mêmes journaux. Un lien vers une seule ligne de journal, comme **Voir la ligne de journal** d'un événement de sécurité, ouvre cette ligne au-dessus de la liste, lue avec vos propres permissions. **Copier le lien**, dans le détail d'une ligne, copie un tel lien, avec en dessous la liste d'où vous l'avez copié, sur la même plage de temps. Chaque ligne de la liste a aussi **Copier le lien**, à côté de son message : vous copiez ainsi le lien d'une ligne sans l'ouvrir.
 
 ## Lire un journal
 
@@ -112,7 +112,9 @@ Les vues enregistrées appartiennent au projet, tout le monde y voit donc les m�
 
 ## Représenter vos journaux en graphiques
 
-Passez la liste en **Analytique** pour compter les journaux au lieu de les lire. Choisissez une série temporelle, un classement ou un tableau ; comptez chaque journal, ou les valeurs uniques d'un champ ; et regroupez par gravité, service, trace, span ou n'importe quel attribut, puis par un second champ. Un classement ou un tableau montre les 5, 10, 25 ou 50 premiers groupes.
+Passez la liste en **Analytique** pour représenter les journaux en graphiques au lieu de les lire. Choisissez une série temporelle, un classement ou un tableau, et ce qu'il mesure : chaque journal compté, les valeurs uniques d'un champ, ou la somme, la moyenne, la médiane, le P90, le P95, le P99, le minimum ou le maximum d'un attribut numérique, comme le P95 de `duration_ms`. Regroupez par gravité, service, trace, span ou n'importe quel attribut, puis par un second champ. Un classement ou un tableau montre les 5, 10, 25 ou 50 premiers groupes.
+
+Un attribut numérique n'est lu que là où sa valeur est un nombre : un entier ou un décimal, avec ou sans signe, en notation scientifique ou non, comme `42`, `-7`, `3.14` ou `1e3`. Un journal sans l'attribut, ou contenant autre chose, comme `12ms` ou `n/a`, est laissé de côté au lieu d'être lu comme 0. Un percentile est calculé à partir de 8 192 valeurs au plus par point : pour un point de plus de journaux, c'est une estimation proche plutôt que la valeur exacte.
 
 Cliquez sur **Liste** pour revenir aux lignes elles-mêmes.
 
@@ -141,7 +143,7 @@ OneUptime enregistre trois types de constats :
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
-| **Journal d'erreur** | Un service a journalisé un même message en Error ou Fatal 20 fois ou plus dans l'heure, un message avec des mots à lui et sans exception. Un message journalisé avec une exception, ou contenant une trace de pile, est suivi dans le [Suivi des exceptions](/docs/telemetry/exceptions) à la place. | Corrige la raison pour laquelle l'erreur est journalisée, ou la journalise au niveau qu'elle mérite. |
+| **Journal d'erreur** | Un service a journalisé un même message en Error ou Fatal 20 fois ou plus dans l'heure, un message avec des mots à lui et sans exception. Un message journalisé avec une exception, ou contenant une trace de pile, est suivi dans le [Exceptions](/docs/telemetry/exceptions) à la place. | Corrige la raison pour laquelle l'erreur est journalisée, ou la journalise au niveau qu'elle mérite. |
 | **Journalisation manquante** | Au moins 20 spans d'une opération ont échoué dans l'heure, 5 % ou plus d'entre eux, alors qu'au moins 100 journaux du service portent un identifiant de trace, et aucune des 20 requêtes en échec les plus récentes de l'opération n'a écrit de ligne de journal. Ou un service a envoyé 500 journaux ou plus et 100 spans ou plus dans l'heure, et moins de 1 % de ses journaux portent un identifiant de trace. | Journalise l'échec là où il se produit, ou fait porter l'identifiant de trace aux journaux du service. |
 | **Journal bruyant** | Un message journalisé sous Error représente 25 % ou plus des lignes d'un service dans l'heure, soit quelque 10 000 lignes ou plus. | Journalise la ligne moins souvent : en Debug, une fois par lot, ou plus du tout. |
 
@@ -170,7 +172,7 @@ Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs M
 ### Voir ce qu'il a fait
 
 - **Journaux → IA → Analyses** liste ce qu'OneUptime a trouvé, chaque constat avec ses preuves et **Ouvrir dans Journaux**, qui ouvre les lignes concernées, de l'heure où il a été trouvé, dans le **Lecteur**. Un échec qui n'écrit aucune ligne de journal n'a pas de lignes à ouvrir : **Ouvrir dans Traces** ouvre plutôt ses spans en échec. Sur un journal d'erreur, **Créer un moniteur** configure un moniteur de journaux qui compte les lignes du message.
-- **Journaux → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune. Une investigation terminée dit aussi ce qu'OneUptime AI a trouvé, par exemple la cause d'une erreur en dehors du code, ce qui explique que ce journal d'erreur n'ait reçu aucune pull request de lui-même.
+- **Journaux → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune. Une investigation terminée dit aussi ce qu'OneUptime AI a trouvé, par exemple la cause d'une erreur en dehors du code, ce qui explique que ce journal d'erreur n'ait reçu aucune pull request de lui-même. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
 - Dans Code, la tâche indique qu'OneUptime l'a lancée, avec un lien vers son constat, et la pull request explique pourquoi elle a été ouverte.
 
 ## Ce qui arrive aux journaux à leur arrivée
@@ -192,6 +194,7 @@ Appuyez sur `?` dans le Lecteur pour les voir.
 | --- | --- |
 | `j` / `k` | Passer au journal suivant ou précédent. |
 | Enter | Ouvrir ou fermer le journal sélectionné. |
+| `l` | Copier un lien vers le journal sélectionné. |
 | Esc | Fermer le panneau de détails. |
 | `/` | Aller à la zone de recherche. |
 | ⌘ + Enter ou Ctrl + Enter | Appliquer la recherche. |

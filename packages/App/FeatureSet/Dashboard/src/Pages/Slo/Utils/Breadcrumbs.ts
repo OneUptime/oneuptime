@@ -37,6 +37,25 @@ export function getSloBreadcrumbs(path: string): Array<Link> | undefined {
       "Label Rules",
       "View Label Rule",
     ]),
+    // The Workspace section: each workspace's rules, and the page that connects one.
+    ...BuildBreadcrumbLinksByTitles(PageMap.SLOS_WORKSPACE_CONNECTION_SLACK, [
+      "Project",
+      "SLOs",
+      "Slack",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
+      ["Project", "SLOs", "Microsoft Teams"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+      ["Project", "SLOs", "Mattermost"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SLOS_WORKSPACE_CONNECTIONS, [
+      "Project",
+      "SLOs",
+      "Workspace",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SLO_VIEW, [
       "Project",
       "SLOs",
@@ -67,11 +86,23 @@ export function getSloBreadcrumbs(path: string): Array<Link> | undefined {
       "View SLO",
       "Burn Rate Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SLO_VIEW_ERROR_BUDGET_POLICY, [
+      "Project",
+      "SLOs",
+      "View SLO",
+      "Error Budget Policy",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SLO_VIEW_METRICS, [
       "Project",
       "SLOs",
       "View SLO",
       "Metrics",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SLO_VIEW_MONTHLY_REPORT, [
+      "Project",
+      "SLOs",
+      "View SLO",
+      "Monthly Report",
     ]),
     // Off the side menu, but still reachable from bookmarks.
     ...BuildBreadcrumbLinksByTitles(PageMap.SLO_VIEW_CHARTS, [

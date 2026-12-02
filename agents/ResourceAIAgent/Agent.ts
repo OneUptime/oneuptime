@@ -33,7 +33,17 @@ import {
   describeProxyEnvironment,
   enableProxyFromEnvironment,
 } from "./Proxy";
+import ProxmoxGuestTaskReporter, {
+  GUEST_TASKS_INTERVAL_ENV,
+} from "./ProxmoxGuestTasks";
 import { AgentIdentity, AgentSession } from "./Registration";
+import DataObservabilityCollector from "./DataObservability/DataObservabilityCollector";
+import {
+  DATA_OBSERVABILITY_ENV,
+  DataObservabilitySettings,
+  getDataObservabilityPosture,
+  resolveDataObservabilitySettings,
+} from "./DataObservability/DataObservabilitySettings";
 import { SleepFunction, sleep as defaultSleep } from "./Sleep";
 import AiResourceType, {
   AI_RESOURCE_TYPE_INFO,
@@ -157,6 +167,15 @@ export default class ResourceAiAgent {
   private session: AgentSession | null = null;
   private heartbeat: HeartbeatLoop | null = null;
   private jobLoop: JobLoop | null = null;
+  // A Proxmox cluster's: who or what stopped each stopped guest (#10017).
+  private guestTasks: ProxmoxGuestTaskReporter | null = null;
+  /*
+   * A database server's: whether, and with which logins, it reads its
+   * databases for Data Observability (#11148) - read once, reported in the
+   * posture - and the loop that does it while it is on.
+   */
+  private readonly dataObservabilitySettings: DataObservabilitySettings | null;
+  private dataObservability: DataObservabilityCollector | null = null;
   private healthServer: http.Server | null = null;
   private shuttingDown: Promise<void> | null = null;
   // Asking the executor for the resource's name again, after a failure.
@@ -188,6 +207,15 @@ export default class ResourceAiAgent {
     this.status.resourceType = this.config.resourceType;
     this.status.resourceIdentifier = this.config.resourceIdentifier;
     this.status.agentVersion = this.config.agentVersion;
+
+    this.dataObservabilitySettings =
+      this.config.resourceType === AiResourceType.DatabaseServer
+        ? resolveDataObservabilitySettings(options.env)
+        : null;
+  }
+
+  public getDataObservability(): DataObservabilityCollector | null {
+    return this.dataObservability;
   }
 
   public getHealthServer(): http.Server | null {
@@ -235,6 +263,13 @@ export default class ResourceAiAgent {
       resourceType,
       resourceIdentifier,
       probe,
+      ...(this.dataObservabilitySettings
+        ? {
+            dataObservability: getDataObservabilityPosture(
+              this.dataObservabilitySettings,
+            ),
+          }
+        : {}),
     });
   }
 
@@ -349,6 +384,58 @@ export default class ResourceAiAgent {
     void this.session.ensureRegistered();
     this.heartbeat.start();
     this.jobLoop.start();
+
+    /*
+     * A Proxmox cluster's agent also reads, every few minutes, the task log
+     * of each guest that is stopped, and sends who or what stopped it with
+     * the cluster's metrics: reads only, whatever OneUptime AI may do
+     * (ProxmoxGuestTasks).
+     */
+    if (resourceType === AiResourceType.ProxmoxCluster) {
+      this.guestTasks = new ProxmoxGuestTaskReporter({
+        config: this.config,
+        env: this.options.env,
+        logger: Logger,
+      });
+      if (this.guestTasks.isEnabled()) {
+        this.guestTasks.start();
+      } else {
+        Logger.info(
+          `Not reading the guests' task log: ${GUEST_TASKS_INTERVAL_ENV} is 0.`,
+        );
+      }
+    }
+
+    /*
+     * A database server's agent also reads its databases for Data
+     * Observability when OneUptime hands it one and its owner turned that on
+     * (DataObservability/DataObservabilityCollector): reads only, with its
+     * own statements and logins, whatever OneUptime AI may do.
+     */
+    if (resourceType === AiResourceType.DatabaseServer) {
+      this.dataObservability = new DataObservabilityCollector({
+        env: this.options.env,
+        client: this.client,
+        session: this.session,
+        logger: Logger,
+      });
+
+      if (this.dataObservability.isEnabled()) {
+        this.dataObservability.start();
+      } else if (this.dataObservability.settings.offReason) {
+        Logger.warn(
+          `Not reading databases for Data Observability: ${this.dataObservability.settings.offReason}`,
+        );
+      } else {
+        Logger.info(
+          `Not reading databases for Data Observability: ${DATA_OBSERVABILITY_ENV} is not true.`,
+        );
+      }
+    }
+  }
+
+  public getGuestTasks(): ProxmoxGuestTaskReporter | null {
+    return this.guestTasks;
   }
 
   // Idempotent: every caller shares the one shutdown.
@@ -396,7 +483,7 @@ export default class ResourceAiAgent {
           this.status.configProblems = [];
           this.status.phase = "starting";
           Logger.info(
-            `Read this ${AI_RESOURCE_TYPE_INFO[resourceType].displayName}'s name after ${attempts} attempts; starting.`,
+            `Read this ${AI_RESOURCE_TYPE_INFO[resourceType].sentenceName}'s name after ${attempts} attempts; starting.`,
           );
           await this.startServing(resourceType);
           return;
@@ -432,8 +519,8 @@ export default class ResourceAiAgent {
     const info: AiResourceTypeInfo = AI_RESOURCE_TYPE_INFO[resourceType];
     const isCloud: boolean = isCloudAiResourceType(resourceType);
     const missing: string = isCloud
-      ? `${info.identityEnvVars.join(" / ")} is not set, and the agent could not ask its cloud which ${info.displayName} it is in. Set it (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to the ${info.displayName} the agent serves.`
-      : `${info.identityEnvVars.join(" / ")} is not set, and the agent could not read this ${info.displayName}'s name itself. Set it (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to the name the ${info.displayName}'s collector reports.`;
+      ? `${info.identityEnvVars.join(" / ")} is not set, and the agent could not ask its cloud which ${info.sentenceName} it is in. Set it (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to the ${info.sentenceName} the agent serves.`
+      : `${info.identityEnvVars.join(" / ")} is not set, and the agent could not read this ${info.sentenceName}'s name itself. Set it (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to the name the ${info.sentenceName}'s collector reports.`;
 
     if (typeof this.executor.resolveResourceIdentifier !== "function") {
       return { problem: missing, retry: false };
@@ -450,9 +537,12 @@ export default class ResourceAiAgent {
       };
 
       if (options.quiet) {
-        Logger.debug(`Could not read this ${info.displayName}'s name`, details);
+        Logger.debug(
+          `Could not read this ${info.sentenceName}'s name`,
+          details,
+        );
       } else {
-        Logger.warn(`Could not read this ${info.displayName}'s name`, details);
+        Logger.warn(`Could not read this ${info.sentenceName}'s name`, details);
       }
 
       return { problem: retrying, retry: true };
@@ -467,7 +557,7 @@ export default class ResourceAiAgent {
 
     if (identifier.length > MAX_POSTURE_STRING_LENGTH) {
       return {
-        problem: `This ${info.displayName}'s own name is ${identifier.length} characters long; OneUptime accepts at most ${MAX_POSTURE_STRING_LENGTH}. Set ${info.identityEnvVars.join(" / ")} (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to a shorter name the collector also reports.`,
+        problem: `This ${info.sentenceName}'s own name is ${identifier.length} characters long; OneUptime accepts at most ${MAX_POSTURE_STRING_LENGTH}. Set ${info.identityEnvVars.join(" / ")} (or ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}) to a shorter name the collector also reports.`,
         retry: false,
       };
     }
@@ -478,8 +568,8 @@ export default class ResourceAiAgent {
 
     Logger.info(
       isCloud
-        ? `${info.identityEnvVars.join(" / ")} is not set; serving the ${info.displayName} "${identifier}", the one its cloud says it is in.`
-        : `${info.identityEnvVars.join(" / ")} is not set; serving this ${info.displayName} under its own name "${identifier}". It must match the name the collector reports.`,
+        ? `${info.identityEnvVars.join(" / ")} is not set; serving the ${info.sentenceName} "${identifier}", the one its cloud says it is in.`
+        : `${info.identityEnvVars.join(" / ")} is not set; serving this ${info.sentenceName} under its own name "${identifier}". It must match the name the collector reports.`,
     );
 
     const placeholder: string | null = describeDefaultIdentity({
@@ -533,6 +623,12 @@ export default class ResourceAiAgent {
         this.jobLoop ? this.jobLoop.stop(graceMs) : Promise.resolve(true),
         this.heartbeat ? this.heartbeat.stop(graceMs) : Promise.resolve(true),
         this.session ? this.session.stop(graceMs) : Promise.resolve(true),
+        // A round of reads left unfinished is read again by the next agent.
+        this.guestTasks ? this.guestTasks.stop(graceMs) : Promise.resolve(true),
+        // A database left unread is claimed again once its claim runs out.
+        this.dataObservability
+          ? this.dataObservability.stop(graceMs)
+          : Promise.resolve(true),
       ]);
 
     if (!jobFinished) {
@@ -643,18 +739,18 @@ export default class ResourceAiAgent {
     });
 
     if (posture.aiSettings) {
-      Logger.info(`What OneUptime AI may do on this ${info.displayName}`, {
+      Logger.info(`What OneUptime AI may do on this ${info.sentenceName}`, {
         investigation: posture.aiSettings.investigation ? "on" : "off",
         fixes: AGENT_AI_FIXES_SETTING_VALUES[posture.aiSettings.fixes],
         setBy: posture.aiSettings.isConfigured
           ? `this agent's .env (${AI_INVESTIGATION_ENV}, ${AI_FIXES_ENV})`
-          : `the agent's defaults: the .env sets neither ${AI_INVESTIGATION_ENV} nor ${AI_FIXES_ENV}, so a ${info.displayName} whose settings were chosen on its AI agent page keeps them`,
+          : `the agent's defaults: the .env sets neither ${AI_INVESTIGATION_ENV} nor ${AI_FIXES_ENV}, so the settings chosen on this ${info.sentenceName}'s AI agent page are kept`,
       });
     }
 
     if (!posture.reachable) {
       Logger.warn(
-        `The agent cannot reach this ${info.displayName} right now, so its commands will fail: ${
+        `The agent cannot reach this ${info.sentenceName} right now, so its commands will fail: ${
           posture.reachError || "no reason was given"
         }`,
       );

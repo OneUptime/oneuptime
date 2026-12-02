@@ -3,6 +3,9 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A step asks for approval before it runs, and every step's options are
@@ -148,13 +151,34 @@ async function foldedLine(fold: Locator): Promise<Array<string>> {
     .allInnerTexts();
 }
 
+/*
+ * "Changes saved", said in the corner where the Dashboard says a change
+ * worked: a toast, not a "Saved" dialog to click away (#9120).
+ */
+function changesSavedToast(page: Page): Locator {
+  return page.getByTestId("toast").filter({
+    has: page
+      .getByTestId("toast-title")
+      .getByText("Changes saved", { exact: true }),
+  });
+}
+
 async function saveSteps(page: Page): Promise<Array<SavedStep>> {
+  const before: number = (await recorded(page)).updates.length;
   await page.getByRole("button", { name: "Save Steps" }).click();
-  await expect(page.getByTestId("modal")).toBeVisible();
-  await page
-    .getByTestId("modal")
-    .getByRole("button", { name: "Got it" })
-    .click();
+  await expect
+    .poll(async (): Promise<number> => {
+      return (await recorded(page)).updates.length;
+    })
+    .toBe(before + 1);
+  // The page says it saved, without a dialog over the steps.
+  const saved: Locator = changesSavedToast(page);
+  await expect(saved).toBeVisible();
+  await expect(saved).toHaveAttribute("data-toast-type", "success");
+  await expect(page.getByTestId("modal")).toHaveCount(0);
+  // Closed, so the next save's toast is its own.
+  await saved.getByTestId("toast-dismiss").click();
+  await expect(saved).toHaveCount(0);
 
   const updates: Recorded["updates"] = (await recorded(page)).updates;
 
@@ -178,8 +202,10 @@ async function boxOf(locator: Locator): Promise<Box> {
 
 // `inner` is drawn within `outer`'s box, on both sides.
 async function expectInside(inner: Locator, outer: Locator): Promise<void> {
-  const innerBox: Box = await boxOf(inner);
-  const outerBox: Box = await boxOf(outer);
+  const [innerBox, outerBox] = (await boxesInOneFrame([inner, outer])) as [
+    FrameBox,
+    FrameBox,
+  ];
 
   expect(innerBox.x).toBeGreaterThanOrEqual(outerBox.x - 1);
   expect(innerBox.x + innerBox.width).toBeLessThanOrEqual(
@@ -228,7 +254,17 @@ test.describe("a runbook's steps, at a laptop's width", () => {
         "Runner: Global Runner",
         ["Description", "Timeouts"],
       ],
-      [2, "Page the database team", null, ["Headers (JSON): 1", "Description"]],
+      /*
+       * Its headers, then how it checks the server's certificate (#10277):
+       * the two switches, Headers and Allow self-signed certificates, then
+       * "3 more" - the CA certificate, Description and Timeouts.
+       */
+      [
+        2,
+        "Page the database team",
+        null,
+        ["Headers (JSON): 1", "Allow self-signed certificates"],
+      ],
       [
         3,
         "Capture the database's state",
@@ -366,10 +402,10 @@ test.describe("a runbook's steps, at a laptop's width", () => {
 
     await openStep(page, "Page the database team");
     const httpFold: Locator = await openMoreFields(page, 2);
-    const httpTimeout: Box = await boxOf(
+    const [httpTimeout, httpFoldBox] = (await boxesInOneFrame([
       httpFold.getByLabel(/^Request timeout/),
-    );
-    const httpFoldBox: Box = await boxOf(httpFold);
+      httpFold,
+    ])) as [FrameBox, FrameBox];
     expect(httpTimeout.width).toBeLessThan(httpFoldBox.width * 0.6);
 
     // The same width as a script step's Execution timeout.
@@ -402,9 +438,9 @@ test.describe("a runbook's steps, at a laptop's width", () => {
     await expect(page.locator("#runbook-step-2-http-body")).toHaveCount(1);
 
     // A new request starts as a GET: no body to send, so no Body.
+    await page.getByTestId("runbook-add-step").click();
     await page
-      .getByText("Add another step")
-      .locator("xpath=..")
+      .getByRole("dialog")
       .getByRole("button", { name: /^HTTP/ })
       .click();
     await expect(header(page, "HTTP request")).toBeVisible();
@@ -423,6 +459,96 @@ test.describe("a runbook's steps, at a laptop's width", () => {
     await page.getByRole("option", { name: "POST", exact: true }).click();
     await expect(page.locator("#runbook-step-7-http-body")).toHaveCount(1);
     await screenshot(page, "steps-http-post");
+  });
+
+  /*
+   * How an HTTP request checks the server's certificate (#10277), after its
+   * headers under More fields: the switch, named and worded as a monitor's,
+   * off; while it is off, the CA certificate it trusts instead. On, the CA
+   * certificate goes, the folded line says so, and Save sends it on that
+   * step alone.
+   */
+  test("an HTTP request folds how it checks the server's certificate: the switch, then the CA certificate while it is off", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openSteps(page);
+
+    await openStep(page, "Page the database team");
+    const fold: Locator = await openMoreFields(page, 2);
+    const toggle: Locator = fold.getByRole("switch", {
+      name: "Allow self-signed certificates",
+    });
+
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(
+      fold.getByText(
+        "Skips certificate checks for this step's request, so self-signed certificates work, but anyone on the network path could read or change the request.",
+      ),
+    ).toBeVisible();
+
+    const ca: Locator = fold.getByLabel("CA certificate", { exact: true });
+    await expect(ca).toBeVisible();
+
+    // Text that is not a certificate says so under its box.
+    await ca.fill("my internal CA");
+    await expect(
+      fold.getByText(
+        "Paste a certificate in PEM, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.",
+      ),
+    ).toBeVisible();
+    await screenshot(page, "steps-http-certificates");
+    await ca.fill("");
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(
+      fold.getByLabel("CA certificate", { exact: true }),
+    ).toHaveCount(0);
+    await screenshot(page, "steps-http-allow-self-signed-on");
+
+    await moreFieldsButton(page, 2).click();
+    await expect(foldedLine(fold)).resolves.toContain(
+      "Allow self-signed certificates: On",
+    );
+
+    const steps: Array<SavedStep> = await saveSteps(page);
+
+    for (const step of steps) {
+      expect({
+        title: step.title,
+        allows: step.config["allowSelfSignedCertificates"] === true,
+        hasCa: "caCertificate" in step.config,
+      }).toEqual({
+        title: step.title,
+        allows: step.title === "Page the database team",
+        hasCa: false,
+      });
+    }
+  });
+
+  test("in German, in the dark, on a phone, the certificate fields keep to the card", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSteps(page, "lang=de&theme=dark");
+
+    await openStep(page, "Page the database team");
+    const fold: Locator = await openMoreFields(page, 2);
+
+    await expect(
+      fold.getByRole("switch", {
+        name: GERMAN["Allow self-signed certificates"]!,
+      }),
+    ).toBeVisible();
+    await expect(
+      fold.getByLabel(GERMAN["CA certificate"]!, { exact: true }),
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "steps-http-certificates-phone-de-dark");
   });
 
   test("a runbook a client still saves the old way reads as it runs, and Save writes it the new way", async ({
@@ -668,12 +794,12 @@ test.describe("on every screen", () => {
     });
     const skip: Locator = card.getByRole("button", { name: "Skip" });
 
-    const words: Box = await boxOf(
+    const [words, approveBox, skipBox, headingBox] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-2-words"),
-    );
-    const approveBox: Box = await boxOf(approve);
-    const skipBox: Box = await boxOf(skip);
-    const headingBox: Box = await boxOf(heading);
+      approve,
+      skip,
+      heading,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     // Under the step's words, not squeezing them into a column.
     expect(approveBox.y).toBeGreaterThan(headingBox.y);
@@ -702,12 +828,10 @@ test.describe("on every screen", () => {
     const laterCard: Locator = page.getByRole("listitem").filter({
       has: page.getByRole("heading", { name: "Post the all-clear" }),
     });
-    const laterWords: Box = await boxOf(
+    const [laterWords, laterSkip] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-4-words"),
-    );
-    const laterSkip: Box = await boxOf(
       laterCard.getByRole("button", { name: "Skip" }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(laterSkip.width).toBeLessThan(laterWords.width / 2);
     expect(
       Math.abs(
@@ -781,8 +905,10 @@ test.describe("on every screen", () => {
         .filter({ has: moveOn })
         .getByRole("button", { name: GERMAN["Skip"]! });
 
-      const moveOnBox: Box = await boxOf(moveOn);
-      const skipBox: Box = await boxOf(skip);
+      const [moveOnBox, skipBox] = (await boxesInOneFrame([moveOn, skip])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
       // One line: as high as Skip, whose one word never wraps.
       expect(Math.abs(moveOnBox.height - skipBox.height)).toBeLessThanOrEqual(
@@ -804,15 +930,13 @@ test.describe("on every screen", () => {
       await page.setViewportSize({ width, height: 900 });
       await openRun(page, "wait=approval");
 
-      const line: Box = await boxOf(
+      const [line, dot] = (await boxesInOneFrame([
         page.getByTestId("runbook-execution-timeline-line"),
-      );
-      const dot: Box = await boxOf(
         page
           .getByTestId("runbook-execution-step-0-dot")
           .locator("span")
           .first(),
-      );
+      ])) as [FrameBox, FrameBox];
 
       expect({
         width,
@@ -838,7 +962,9 @@ test.describe("on every screen", () => {
     const elapsed: Locator = page.getByTestId("runbook-execution-elapsed");
 
     // The fixture's run started ten minutes ago.
-    await expect(elapsed).toHaveText(/^10 mins( \d+ secs?)?$/);
+    await expect(elapsed).toHaveText(
+      new RegExp(`^10${NO_BREAK_SPACE}mins( \\d+${NO_BREAK_SPACE}secs?)?$`),
+    );
     await expect(elapsed).toHaveAttribute("role", "timer");
 
     const first: string = (await elapsed.textContent()) || "";
@@ -929,15 +1055,11 @@ test.describe("on every screen", () => {
       const card: Locator = waitingCard(page, "Promote the replica");
       const approveLabel: string =
         language === "de" ? GERMAN["Approve and run"]! : "Approve and run";
-      const words: Box = await boxOf(
+      const [words, actions, approve] = (await boxesInOneFrame([
         page.getByTestId("runbook-execution-step-2-words"),
-      );
-      const actions: Box = await boxOf(
         page.getByTestId("runbook-execution-step-2-actions"),
-      );
-      const approve: Box = await boxOf(
         card.getByRole("button", { name: approveLabel }),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       // The words have the card's width, the buttons a line under them.
       expect({ language, wide: words.width > 400 }).toEqual({
@@ -961,18 +1083,23 @@ test.describe("on every screen", () => {
 
     /*
      * A Manual step that has started: when it started is with its words, so
-     * the buttons come last - read, then act.
+     * the buttons come last - read, then act. Mark complete and Skip are
+     * narrower than Approve and run and Skip: since f8d33e2202e drew every
+     * button's words at text-sm at every width (they were text-base below
+     * md), the two fit beside the step's words' 16rem on a tablet 700px
+     * wide. On one 660px wide they do not, and wrap under the words.
      */
+    await page.setViewportSize({ width: 660, height: 900 });
     await openRun(page, "wait=manual");
 
     const manualCard: Locator = waitingCard(
       page,
       "Confirm writes reach the new primary",
     );
-    const started: Box = await boxOf(manualCard.getByText(/^Started /));
-    const markComplete: Box = await boxOf(
+    const [started, markComplete] = (await boxesInOneFrame([
+      manualCard.getByText(/^Started /),
       manualCard.getByRole("button", { name: "Mark complete" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(markComplete.y).toBeGreaterThanOrEqual(started.y + started.height);
 
@@ -980,12 +1107,10 @@ test.describe("on every screen", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await openRun(page, "wait=approval");
 
-    const wideWords: Box = await boxOf(
+    const [wideWords, wideActions] = (await boxesInOneFrame([
       page.getByTestId("runbook-execution-step-2-words"),
-    );
-    const wideActions: Box = await boxOf(
       page.getByTestId("runbook-execution-step-2-actions"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(wideActions.x).toBeGreaterThan(wideWords.x + wideWords.width - 1);
     expect(Math.abs(wideActions.y - wideWords.y)).toBeLessThan(12);
@@ -1005,10 +1130,10 @@ test.describe("on every screen", () => {
     );
 
     // Not squeezed beside the buttons: on one line, under them.
-    const descriptionBox: Box = await boxOf(description);
-    const cancelBox: Box = await boxOf(
+    const [descriptionBox, cancelBox] = (await boxesInOneFrame([
+      description,
       page.getByRole("button", { name: "Cancel Execution" }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(descriptionBox.y).toBeGreaterThanOrEqual(
       cancelBox.y + cancelBox.height - 1,
     );
@@ -1074,4 +1199,18 @@ test.describe("on every screen", () => {
     ).toBeVisible();
     await screenshot(page, "run-german");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return `/?page=steps${language === "en" ? "" : `&lang=${language}`}`;
+  },
 });

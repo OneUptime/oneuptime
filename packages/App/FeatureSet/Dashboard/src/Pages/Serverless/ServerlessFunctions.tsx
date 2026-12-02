@@ -21,10 +21,14 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Green, Red } from "Common/Types/BrandColors";
+import {
+  ServerlessFunctionStatusDescription,
+  describeServerlessFunctionStatus,
+} from "Common/Types/Serverless/ServerlessFunctionStatus";
+import { getServerlessFunctionStatusPillColor } from "../../Components/Serverless/ServerlessFunctionStatusColor";
 import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -41,6 +45,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ServerlessFunctions: FunctionComponent<
   PageComponentProps
@@ -106,7 +111,7 @@ const ServerlessFunctions: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   /*
@@ -162,6 +167,8 @@ const ServerlessFunctions: FunctionComponent<
           cloudProvider: true,
           cloudRegion: true,
           functionVersion: true,
+          // The Status column reads it too, even with Last Seen hidden.
+          lastSeenAt: true,
         }}
         cardProps={{
           title: "Serverless Functions",
@@ -216,6 +223,10 @@ const ServerlessFunctions: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: ServerlessFunction): string | undefined => {
+              return item.name;
+            },
             getElement: (item: ServerlessFunction): ReactElement => {
               const id: string = (item.functionIdentifier as string) || "";
               const name: string = (item.name as string) || "";
@@ -232,7 +243,7 @@ const ServerlessFunctions: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {name || "—"}
+                    {name || <TableEmptyValue />}
                   </AppLink>
                   {showId && (
                     <div className="text-xs text-gray-500 font-mono truncate">
@@ -254,7 +265,7 @@ const ServerlessFunctions: FunctionComponent<
               const platform: string = (item.cloudPlatform as string) || "";
               const region: string = (item.cloudRegion as string) || "";
               if (!platform && !region) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <div className="text-sm text-gray-700">
@@ -276,13 +287,23 @@ const ServerlessFunctions: FunctionComponent<
             },
             title: "Status",
             type: FieldType.Element,
+            /*
+             * What is true, not "Disconnected" in red: a function nothing
+             * has invoked for a while sends nothing, and says so in grey
+             * (ServerlessFunctionStatus, issue #6269). Hovering says what
+             * the status means and what, if anything, to do.
+             */
             getElement: (item: ServerlessFunction): ReactElement => {
-              const isConnected: boolean =
-                item.otelCollectorStatus === "connected";
+              const status: ServerlessFunctionStatusDescription =
+                describeServerlessFunctionStatus({
+                  otelCollectorStatus: item.otelCollectorStatus,
+                  lastSeenAt: item.lastSeenAt,
+                });
               return (
                 <Pill
-                  text={isConnected ? "Connected" : "Disconnected"}
-                  color={isConnected ? Green : Red}
+                  text={status.label}
+                  color={getServerlessFunctionStatusPillColor(status.tone)}
+                  tooltip={status.description}
                 />
               );
             },

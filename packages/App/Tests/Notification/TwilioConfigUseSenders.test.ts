@@ -11,6 +11,8 @@ import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import SmsLogService from "Common/Server/Services/SmsLogService";
+import TestSendAccess from "Common/Server/API/TestSendAccess";
+import UserLanguage from "Common/Server/Utils/Notification/UserLanguage";
 import BlockedProjectNotifications from "Common/Server/Utils/Notification/BlockedProjectNotifications";
 import NotificationService from "Common/Server/Services/NotificationService";
 import Response from "Common/Server/Utils/Response";
@@ -367,6 +369,10 @@ beforeEach(() => {
   jest
     .spyOn(SmsLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never);
+  // The send's result is written only while the log still says Sending.
+  jest
+    .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+    .mockResolvedValue(true as never);
   jest.spyOn(CallLogService, "create").mockImplementation(((data: {
     data: CallLog;
   }) => {
@@ -433,6 +439,13 @@ describe("a config used for SMS only", () => {
         getNoTwilioAccountMessage(TwilioMessageKind.Call, {
           projectConfigUse: TwilioConfigUse.SmsOnly,
         }),
+      );
+      // The call log says what most such projects need: a config for calls only, the default for calls (#6603).
+      expect(callLogs[0]!.statusMessage).toMatch(
+        /^This project's default Twilio config is used for SMS only, and no other Twilio account is set up to make phone calls\. /,
+      );
+      expect(callLogs[0]!.statusMessage).toContain(
+        "make a config used for calls only the project default for calls (Set as Project Default for Calls in its row's menu)",
       );
     }
   });
@@ -512,6 +525,61 @@ describe("a config used for calls only", () => {
 
     expect(createMessage).not.toHaveBeenCalled();
     expect(smsLogs[0]!.status).toBe(SmsStatus.LowBalance);
+  });
+
+  test("the project's default, with no server account that sends SMS: its log suggests a config for SMS only as the default for SMS (#6603)", async () => {
+    serverAccount = serverAccountUsedFor(TwilioConfigUse.CallsOnly);
+
+    await expect(
+      SmsService.sendSms(new Phone(SG_RECIPIENT), "Incident created", {
+        projectId: PROJECT_ID,
+        customTwilioConfig: callsOnlyConfig(),
+      }),
+    ).rejects.toThrow(BadDataException);
+
+    expect(smsLogs[0]!.statusMessage).toMatch(
+      /^This project's default Twilio config is used for calls only, and no other Twilio account is set up to send SMS\. /,
+    );
+    expect(smsLogs[0]!.statusMessage).toContain(
+      "(Set as Project Default for SMS in its row's menu)",
+    );
+  });
+
+  /*
+   * A status page's subscriber SMS go through the page's own config
+   * (StatusPage.callSmsConfig), which can be one used for calls only - the
+   * page keeps the config it named when the config is changed. A project
+   * default would not change what the page sends, so its log names the
+   * page's config, and suggests no default (#6603).
+   */
+  test("a status page's own config, with no server account that sends SMS: its log names the page's config, and no project default", async () => {
+    serverAccount = serverAccountUsedFor(TwilioConfigUse.CallsOnly);
+
+    await expect(
+      SmsService.sendSms(new Phone(SG_RECIPIENT), "Incident created", {
+        projectId: PROJECT_ID,
+        customTwilioConfig: callsOnlyConfig(),
+        statusPageId: new ObjectID("4e000000-0000-4000-8000-0000000000f1"),
+      }),
+    ).rejects.toThrow(
+      getNoTwilioAccountMessage(TwilioMessageKind.SMS, {
+        projectConfigUse: TwilioConfigUse.CallsOnly,
+        isStatusPageConfig: true,
+      }),
+    );
+
+    expect(createMessage).not.toHaveBeenCalled();
+    expect(smsLogs[0]!.status).toBe(SmsStatus.Error);
+    expect(smsLogs[0]!.statusMessage).toBe(
+      getNoTwilioAccountMessage(TwilioMessageKind.SMS, {
+        projectConfigUse: TwilioConfigUse.CallsOnly,
+        isStatusPageConfig: true,
+      }),
+    );
+    expect(smsLogs[0]!.statusMessage).toMatch(
+      /^This status page's Twilio config is used for calls only, and no other Twilio account is set up to send SMS\. /,
+    );
+    expect(smsLogs[0]!.statusMessage).not.toMatch(/default/i);
   });
 });
 
@@ -743,6 +811,69 @@ describe("Send Test SMS and Send Test Call", () => {
     expect(answered()).toEqual([
       { [TEST_SEND_FROM_PHONE_NUMBER_FIELD]: US_NUMBER },
     ]);
+  });
+
+  /*
+   * #11461: Send Test Call is said in the language of the member who sends
+   * it - read from their account - beside its English, by the config's own
+   * voice's kind in that language.
+   */
+  test("the test call is said in the language of the member who sends it, by the config's voice's kind", async () => {
+    const config: ProjectCallSMSConfig = storedConfig(
+      TwilioConfigUse.CallsOnly,
+    );
+    const member: ObjectID = new ObjectID(
+      "4e000000-0000-4000-8000-000000011461",
+    );
+
+    config.twilioCallVoice = "Polly.Joanna-Neural";
+    jest
+      .spyOn(ProjectCallSMSConfigService, "findOneById")
+      .mockResolvedValue(config as never);
+    (
+      TestSendAccess.assertMaySendTest as unknown as Mock<
+        (...args: Array<unknown>) => Promise<unknown>
+      >
+    ).mockResolvedValueOnce({
+      projectId: new ObjectID(CALLER_PROJECT_ID),
+      userId: member,
+    } as never);
+    const language: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(UserLanguage, "getLanguage")
+      .mockResolvedValue("ja");
+
+    expect(
+      await callRoute(handlerOf("/test", 1), {
+        callSMSConfigId: CONFIG_ID.toString(),
+        toPhone: SG_RECIPIENT,
+      }),
+    ).toBeUndefined();
+
+    expect(String(language.mock.calls[0]![0])).toBe(member.toString());
+
+    const twiml: string = String(
+      (createCall.mock.calls[0]![0] as JSONObject)["twiml"],
+    );
+
+    expect(twiml).toContain(
+      '<Say voice="Polly.Kazuha-Neural" language="ja-JP">One Uptime からのテスト通話です。</Say>',
+    );
+    expect(twiml).not.toContain("This is a test call");
+  });
+
+  test("the test call to a member who reads English, or through a config with no voice: the English call, as before", async () => {
+    storedAs(TwilioConfigUse.CallsOnly);
+    jest.spyOn(UserLanguage, "getLanguage").mockResolvedValue("de");
+
+    await callRoute(handlerOf("/test", 1), {
+      callSMSConfigId: CONFIG_ID.toString(),
+      toPhone: SG_RECIPIENT,
+    });
+
+    // No voice chosen: the account's default voice, English only.
+    expect(
+      String((createCall.mock.calls[0]![0] as JSONObject)["twiml"]),
+    ).toContain("<Say>This is a test call from One Uptime.</Say>");
   });
 
   test("a config used for calls and SMS without a number is still refused for a missing number", async () => {

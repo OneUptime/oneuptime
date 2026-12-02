@@ -53,6 +53,30 @@ jest.mock(
   },
 );
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/IncomingCallNumber",
+  () => {
+    return { __esModule: true, default: stub("incoming-call-methods") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Slack/SlackIntegration",
+  () => {
+    return { __esModule: true, default: stub("slack-connection") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegration",
+  () => {
+    return { __esModule: true, default: stub("teams-connection") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Mattermost/MattermostIntegration",
+  () => {
+    return { __esModule: true, default: stub("mattermost-connection") };
+  },
+);
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/WhatsApp",
   () => {
     return { __esModule: true, default: stub("whatsapp-methods") };
@@ -142,6 +166,9 @@ function vars(disablePushNotifications: boolean): GlobalConfigVars {
   return {
     disableUserProjectCreation: false,
     disablePushNotifications: disablePushNotifications,
+    // The server sends email; only its push is in question here.
+    canSendEmail: true,
+    canProjectsChooseCallVoice: false,
   };
 }
 
@@ -360,7 +387,7 @@ describe("User Settings > Notification Methods", () => {
 
     await renderTabs();
 
-    expect(screen.getByTestId("bar-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(tabNames()).toEqual([]);
 
     await act(async () => {

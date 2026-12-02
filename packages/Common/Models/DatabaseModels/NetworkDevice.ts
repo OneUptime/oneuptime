@@ -25,10 +25,12 @@ import AccessControlColumn from "../../Types/Database/AccessControlColumn";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -112,12 +114,32 @@ import {
  * polled, and it only changes when a device actually changes state, so it is
  * cheap to keep sorted.
  *
- * `lastSeenAt` rides along as a fourth column for the Overview's "devices
- * needing attention" list, which asks for the unreachable devices LONGEST out
- * of contact. Without it the ordering cannot come from the index and every
- * down device in the project is fetched and top-N sorted to return eight.
+ * Not `lastSeenAt`, though the Overview's "devices needing attention" list
+ * asks for the unreachable devices longest out of contact (OneUptime issue
+ * #7921). Every poll that reaches a device moves its `lastSeenAt`, and an
+ * update that changes a column any index names cannot be HOT: it writes an
+ * entry into every index on this table and leaves a dead one in each for
+ * vacuum to find. With `lastSeenAt` here, every reachable poll's verdict did
+ * that. Without it, the verdict of a device whose state did not change can
+ * be HOT, and the list sorts the project's down devices to return eight. On
+ * 80,000 devices that read 5,700 buffers with 5,700 down and 7,100 with
+ * 22,600 down, where the index read 10: about one pass over the table, as
+ * the fleet tally on the same page already makes. Nor a partial index on
+ * the unreachable devices: a partial index's columns block HOT like any
+ * other's, whichever rows it holds.
+ *
+ * `isSnmpReachable` is the fourth column (OneUptime issue #8091), for the
+ * Overview's "SNMP failing" list and the device list's SNMP facet: the
+ * reachable devices whose last walk failed. With three columns both read
+ * the heap row of every reachable device to find the few whose walk is
+ * failing - about one pass over the table. The verdict writes it on every
+ * poll, but its value changes only when a walk starts or stops failing,
+ * and HOT is blocked only by a changed value, so the verdict of a device
+ * whose state did not change stays HOT. Not `lastSnmpSeenAt`, which every
+ * successful walk moves. The three-column prefix still serves the Status
+ * facet and the summary strip's counts.
  */
-@Index(["projectId", "isArchived", "isReachable", "lastSeenAt"])
+@Index(["projectId", "isArchived", "isReachable", "isSnmpReachable"])
 /*
  * Every per-site rollup, the hierarchy drill-down, and the "unassigned
  * devices" count. A device's site almost never changes, so this is close to
@@ -263,7 +285,13 @@ export default class NetworkDevice extends BaseModel {
     ],
     update: [],
   })
-  @Index()
+  /*
+   * No bare @Index() here on purpose: five composites declared on the class
+   * lead with this column, and serve every read by it and the ON DELETE
+   * CASCADE of a project. Another would cost every update this table cannot
+   * make HOT - every poll's claim - one more index write for nothing
+   * (OneUptime issue #7921).
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -633,6 +661,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "The name a discovery scan gave this device. While the device is still called exactly this, a later scan that finds a better name for it (its own name instead of its DNS name or IP address) renames it. Rename the device yourself and discovery never changes its name again.",
     example: "WB0024KDS03",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -671,6 +700,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "Where the discovered name came from: system-name (the name the device reports over SNMP), netbios-name (the computer name a Windows or Samba host reports over NetBIOS), dns-name (its reverse-DNS record) or address (its IP address). Empty for devices discovery did not name.",
     example: "netbios-name",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -678,6 +708,61 @@ export default class NetworkDevice extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public discoveredNameSource?: string = undefined;
+
+  /*
+   * The name a naming rule gave this device (OneUptime issue #6619), kept so
+   * the rules can tell their own names from a person's: while the device is
+   * still called exactly this, the rules decide its name - applying them
+   * again after a rule changes renames it, and a later scan's better
+   * discovered name leaves it alone. Rename the device yourself and it is
+   * yours: the rules list it as named by a person, unticked.
+   *
+   * Created with the same access as `discoveredName`, for the same reason:
+   * the import names a device with its operator's permissions. Never UPDATED
+   * by anyone but the server: applying the rules writes it beside the name as
+   * root, after asking the person may rename every device. Were it editable,
+   * a user could mark a name they typed as the rules' own. Left out of the
+   * Terraform configuration the dashboard writes: it is the server's record,
+   * not a setting.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateNetworkDevice,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    // Server-managed after create: see above.
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Rule-Assigned Name",
+    description:
+      "The name a naming rule gave this device. While the device is still called exactly this, applying the naming rules again may rename it when the rules change. Rename the device yourself and the naming rules leave it alone unless you choose to rename it.",
+    example: "UN1216MNUPLR01",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public ruleAssignedName?: string = undefined;
 
   /*
    * What discovery found out about this device, where and when (OneUptime
@@ -745,6 +830,7 @@ export default class NetworkDevice extends BaseModel {
         readAt: "2026-10-23T09:00:00.000Z",
       },
     },
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -814,6 +900,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "MAC address of this device. Lets the topology map find the switch port it is plugged into from the forwarding tables of walked switches, for a device that speaks neither LLDP nor CDP (one monitored by ping alone). Optional: a device whose hostname is an IP address that a walked router's ARP table resolves is matched by address, and the MAC learned that way is stored here.",
     example: "aa:bb:cc:dd:ee:ff",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     nullable: true,
@@ -870,6 +957,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "True when the MAC Address was filled in from a walked device's ARP table rather than typed. A learned MAC is corrected when a later walk binds the device's address to a different MAC; a typed one is never touched.",
     defaultValue: false,
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -1052,6 +1140,7 @@ export default class NetworkDevice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Network Site ID",
     description: "ID of the Network Site this network device belongs to",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -1320,6 +1409,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Current Monitor Status ID",
     description:
       "Whats the current status ID of this network device? Stamped from the monitor that polls it.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -1702,18 +1792,31 @@ export default class NetworkDevice extends BaseModel {
       Permission.EditNetworkDevice,
     ],
   })
+  /*
+   * THE DEVICE'S SNMP CREDENTIALS ARE KEPT ENCRYPTED AT REST (#9014), as a
+   * credential profile's are: this community string, the two v3 keys below
+   * and the legacy snmpV3Auth object's keys. DatabaseService encrypts each on
+   * every write and decrypts it on every read, so the probe's poll
+   * (NetworkDeviceHydrationUtil), the Settings form and both import paths
+   * read them as written; they stay readable to whom reads them today. All
+   * of them together, and the discovery scans' they are copied from too, so
+   * no copy of a credential is left as written beside its encrypted one. The
+   * EncryptSnmpCredentials data migration encrypts the values stored before.
+   * Text, as a ciphertext is longer than its value.
+   */
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP Community String",
-    description: "Community string used for SNMP v1/v2c polling",
+    description:
+      "Community string used for SNMP v1/v2c polling. Kept encrypted at rest.",
     example: "public",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
   })
   public snmpCommunityString?: string = undefined;
 
@@ -1768,14 +1871,17 @@ export default class NetworkDevice extends BaseModel {
       Permission.SettingsMember,
       Permission.CreateNetworkDevice,
     ],
+    /*
+     * The narrow list snmpV3AuthKey and snmpV3PrivKey have: this object
+     * carries the same two keys. Viewer and Settings Viewer, who read the
+     * device but not its credentials, read them here until #9014.
+     */
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.ProjectMember,
-      Permission.Viewer,
       Permission.SettingsAdmin,
       Permission.SettingsMember,
-      Permission.SettingsViewer,
       Permission.ReadNetworkDevice,
     ],
     update: [
@@ -1787,13 +1893,16 @@ export default class NetworkDevice extends BaseModel {
       Permission.EditNetworkDevice,
     ],
   })
+  // Its two keys kept encrypted at rest, its other fields as written.
   @TableColumn({
     secret: true,
+    encrypted: true,
+    encryptedFields: ["authKey", "privKey"],
     type: TableColumnType.JSON,
     required: false,
     title: "SNMP v3 Authentication",
     description:
-      "Deprecated: SNMP v3 auth is now stored in the snmpV3* columns below. Retained for reading legacy devices.",
+      "Deprecated: SNMP v3 auth is now stored in the snmpV3* columns below. Retained for reading legacy devices. Its authKey and privKey are kept encrypted at rest.",
   })
   @Column({
     type: ColumnType.JSON,
@@ -1954,16 +2063,18 @@ export default class NetworkDevice extends BaseModel {
       Permission.EditNetworkDevice,
     ],
   })
+  // Kept encrypted at rest, as snmpCommunityString is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP v3 Authentication Key",
-    description: "SNMP v3 authentication passphrase",
+    description: "SNMP v3 authentication passphrase. Kept encrypted at rest.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.LongText,
+    type: ColumnType.VeryLongText,
   })
   public snmpV3AuthKey?: string = undefined;
 
@@ -2035,18 +2146,78 @@ export default class NetworkDevice extends BaseModel {
       Permission.EditNetworkDevice,
     ],
   })
+  // Kept encrypted at rest, as snmpCommunityString is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP v3 Privacy Key",
-    description: "SNMP v3 privacy (encryption) passphrase",
+    description:
+      "SNMP v3 privacy (encryption) passphrase. Kept encrypted at rest.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.LongText,
+    type: ColumnType.VeryLongText,
   })
   public snmpV3PrivKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateNetworkDevice,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditNetworkDevice,
+    ],
+  })
+  /*
+   * Which SNMPv3 context the device is polled in. Not a credential: it names
+   * the device, not who reads it. A Brocade chassis with Virtual Fabrics
+   * answers each logical switch only in its own context ("VF:128"), so each
+   * logical switch is a device of its own, at the chassis's address, with
+   * its context here. It applies whichever credential the device's SNMPv3
+   * user comes from (its own, its credential profile or its site's), and
+   * only to SNMPv3: v1 and v2c have no context. Empty, the agent's default
+   * context. Through a relation, only the device's own readers read it, as
+   * nobody else reads its other SNMPv3 settings (#11234): an alert's or an
+   * incident's readers see which device it is, not how it is polled.
+   */
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "SNMP v3 Context",
+    description:
+      "SNMPv3 context the device is polled in, such as VF:128 for a Brocade logical switch. Empty for the agent's default context.",
+    example: "VF:128",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public snmpV3ContextName?: string = undefined;
 
   /*
    * --- Polling configuration ---
@@ -2394,6 +2565,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Next Poll At",
     description:
       "When the assigned probe should next poll this device. Advanced by the claim cycle; a device created now is due immediately.",
+    serverOwned: ServerOwned.Always,
   })
   /*
    * NOT NULL, defaulting to now — and that is a performance decision as much
@@ -2471,6 +2643,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "System description (sysDescr) enriched from SNMP walks of this device",
     example: "Cisco IOS Software, C2960 Software",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2505,6 +2678,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "System name (sysName) enriched from SNMP walks of this device",
     example: "core-sw-01.example.com",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2539,6 +2713,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "sysObjectID — the vendor's registered OID for this device model, enriched from SNMP walks. Used to fingerprint the vendor and suggest an OID template.",
     example: "1.3.6.1.4.1.9.1.1208",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2546,6 +2721,48 @@ export default class NetworkDevice extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public sysObjectId?: string = undefined;
+
+  /*
+   * The SNMP engine ID the device's own agent answered with when its probe
+   * last polled it over SNMPv3 (OneUptime issue #11172), as hex in
+   * capitals. An agent sends its traps as that engine, so it tells apart
+   * the devices that send SNMPv3 traps from one address - behind a NAT, or
+   * blades behind their chassis's address - when they share a credential
+   * too (SnmpTrapDeviceSelection). Read from the poll every time, so a
+   * replaced device's new ID is taken at its next poll, and never typed:
+   * a device that is not polled over SNMPv3 has none. Read on the device's
+   * own pages only, never through a relation.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: false,
+    title: "SNMPv3 Engine ID",
+    description:
+      "The SNMP engine ID the device's agent answered with when it was last polled over SNMPv3, as hex. Tells apart devices that send SNMPv3 traps from one address. Set by OneUptime.",
+    example: "800000090300C0FFEE0001",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public snmpEngineId?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -2573,6 +2790,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "System location (sysLocation) enriched from SNMP walks of this device",
     example: "DC1, Rack 14",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2606,6 +2824,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "System contact (sysContact) enriched from SNMP walks of this device",
     example: "netops@example.com",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2640,6 +2859,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "Hardware vendor, from ENTITY-MIB or derived from sysObjectID. Managed by the probe.",
     example: "Cisco",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2647,6 +2867,54 @@ export default class NetworkDevice extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public vendor?: string = undefined;
+
+  /*
+   * Who made the device, as OneUptime names it everywhere (issue #9363): the
+   * maker the Devices list's Vendor / Model column, the device's page and
+   * its Inventory item show, worked out by the very function they draw it
+   * with (Utils/NetworkDevice/NetworkDeviceStoredManufacturer). That is the
+   * vendor above when it names a maker, and otherwise what the device's SNMP
+   * identity, its network controller or the Discovered Devices list names -
+   * a printer imported from that list is "Sunnovo International" here and
+   * has no vendor at all above.
+   *
+   * Kept, not worked out on each read, because Postgres cannot work it out:
+   * part of it is read off the sysDescr and the sysObjectID by OneUptime's own
+   * rules. The service writes it again whenever one of the columns it is
+   * worked out from changes (NetworkDeviceService.refreshManufacturer), so the
+   * lists' Vendor filter and sort - which read this column - find each device
+   * under the maker they show for it. Nobody writes it but the server.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Manufacturer",
+    description:
+      "Who made the device, as OneUptime shows it: the vendor saved on the device or read by its SNMP poll, or else the maker its SNMP identity, its network controller or the Discovered Devices list names. Worked out by the server from the device's details and kept up to date as they change; read-only.",
+    example: "Cisco",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public manufacturer?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -2670,10 +2938,12 @@ export default class NetworkDevice extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
-    title: "Model",
+    // Named "Model" in the API, and as a machine's model on screen (MeaningKeys).
+    title: "Model (hardware model)",
     description:
       "Hardware model from ENTITY-MIB (entPhysicalModelName). Managed by the probe.",
     example: "WS-C2960X-48TS-L",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2707,6 +2977,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "Chassis serial number from ENTITY-MIB (entPhysicalSerialNum). Managed by the probe.",
     example: "FOC1932X0K1",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2740,6 +3011,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "Firmware revision from ENTITY-MIB (entPhysicalFirmwareRev). Managed by the probe.",
     example: "15.2(2)E7",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2773,6 +3045,7 @@ export default class NetworkDevice extends BaseModel {
     description:
       "Operating system / software revision from ENTITY-MIB (entPhysicalSoftwareRev). Managed by the probe.",
     example: "15.2(2)E7",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2806,6 +3079,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Last Rebooted At",
     description:
       "Device boot time computed from sysUpTime on each walk. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2837,6 +3111,7 @@ export default class NetworkDevice extends BaseModel {
     title: "CDP Neighbors",
     description:
       "CDP neighbors discovered on the last SNMP walk, complementing LLDP for the topology graph. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2868,6 +3143,7 @@ export default class NetworkDevice extends BaseModel {
     title: "LLDP Neighbors",
     description:
       "LLDP neighbors discovered on the last SNMP walk, used to build the network topology graph. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2899,6 +3175,7 @@ export default class NetworkDevice extends BaseModel {
     title: "SNMP Table Snapshot",
     description:
       "The rows of every SNMP table collected on the last successful walk - tunnels, radios, neighbours and so on - with their values. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2930,6 +3207,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Transceiver Snapshot",
     description:
       "The transceivers (SFP, SFP+, QSFP and similar optics) in this device's ports: who made each one, its temperature, supply voltage, bias current and transmit and receive power against the device's own warning and alarm thresholds, its health, whether it is still detected, and a month of daily received power averages. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2961,6 +3239,7 @@ export default class NetworkDevice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When SNMP data was last received from this device",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -2993,12 +3272,55 @@ export default class NetworkDevice extends BaseModel {
     title: "Last Polled At",
     description:
       'When the assigned probe last ATTEMPTED an SNMP walk of this device, whether or not the device answered. Paired with lastSeenAt (which only moves on a successful walk) this is what separates "the device did not answer" from "we have not asked recently". Managed by the probe.',
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
     type: ColumnType.Date,
   })
   public lastPolledAt?: Date = undefined;
+
+  /*
+   * The receipt time of the poll whose verdict the row holds, which is what
+   * keeps an older poll from overwriting a newer one (OneUptime issue #7389).
+   * Written with the verdict, in one statement that only writes a poll
+   * received after this time (NetworkDeviceService.writePollVerdict) - and
+   * with the poll's rate baseline and SNMP table and transceiver snapshots,
+   * which ride in the same statement (issue #7393).
+   *
+   * lastPolledAt cannot do this job. It is stamped when OneUptime processed
+   * the poll, because the stale-poll check, the topology and the stale pill
+   * all read it to tell whether polls are still coming through, and a queue
+   * backlog does not stop them.
+   *
+   * Read-only for everyone: only the poll pipeline writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Last Poll Received At",
+    description:
+      "When OneUptime received the poll whose result this device shows (isReachable, isSnmpReachable, the interface counts, the SNMP table and transceiver snapshots). A poll received earlier never overwrites that result: a retried poll, or one that waited longer in the queue than the poll after it. Managed by OneUptime.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public lastPollReceivedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -3025,6 +3347,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Is Reachable",
     description:
       "Whether the most recent SNMP walk reached this device. NULL means it has never been polled. This — not the age of lastSeenAt — is what the device list, the topology graph and the site rollup read, so a device whose last poll succeeded is never shown as down just because the probe is behind schedule. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -3057,6 +3380,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Is SNMP Reachable",
     description:
       "Whether the most recent SNMP walk of this device succeeded. Separate from isReachable, which is the ping verdict: a device that answers ping but not SNMP is Up with a failing SNMP walk, which almost always means wrong credentials or SNMP disabled on the device. NULL means no walk was attempted — the device has no usable SNMP credentials (it is pinged only) or has never been polled. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -3089,6 +3413,7 @@ export default class NetworkDevice extends BaseModel {
     title: "Last SNMP Seen At",
     description:
       "When the last SUCCESSFUL SNMP walk of this device completed — the moment its interfaces, inventory and health OIDs were last refreshed. Only moves on a successful walk, so it stays honest while lastSeenAt keeps moving on ping alone. Managed by the probe.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -3155,6 +3480,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Number,
     title: "Interfaces Total",
     description: "Cached total count of interfaces on this device",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -3185,6 +3511,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Number,
     title: "Interfaces Up",
     description: "Cached count of operationally up interfaces on this device",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -3215,6 +3542,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Number,
     title: "Interfaces Down",
     description: "Cached count of operationally down interfaces on this device",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -3434,70 +3762,6 @@ export default class NetworkDevice extends BaseModel {
   public archivedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkDevice,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkDevice,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -3531,6 +3795,7 @@ export default class NetworkDevice extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {

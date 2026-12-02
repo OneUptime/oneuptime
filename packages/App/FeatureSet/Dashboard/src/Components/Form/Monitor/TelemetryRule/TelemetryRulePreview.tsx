@@ -45,6 +45,7 @@ import {
   getPreviewVerdict,
   TelemetryRuleCopy,
 } from "../../../../Utils/Form/Monitor/TelemetryRule/TelemetryRuleText";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * What a Logs, Traces or Exceptions rule would have caught: the monitor's
@@ -208,13 +209,13 @@ const TelemetryRulePreview: FunctionComponent<ComponentProps> = (
         role="status"
       >
         <span className="min-w-0">
-          {translator.translateTemplate(
-            "The preview could not be loaded: {{reason}}",
-            { reason: error },
-          )}
+          <ErrorSentence
+            template="The preview could not be loaded: {{reason}}"
+            error={error}
+            errorPlaceholder="reason"
+          />
         </span>
-        {/* md:-ml-3 takes back the Button's own md:ml-3. */}
-        <div className="md:-ml-3">
+        <div>
           <Button
             title="Try again"
             buttonSize={ButtonSize.Small}
@@ -403,12 +404,13 @@ const TelemetryRulePreview: FunctionComponent<ComponentProps> = (
               },
             )}
           </p>
-          {/* The wrapper takes off the Button's own dialog-footer margin. */}
-          <div className="flex-none [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+          {/* The wrapper keeps the button its own size beside the words. */}
+          <div className="flex-none">
             <Button
               title={translator.translateTemplate("Use {{value}}", {
                 value: translator.formatNumber(suggestion),
               })}
+              isTitleTranslated={true}
               buttonSize={ButtonSize.Small}
               buttonStyle={ButtonStyleType.NORMAL}
               icon={IconProp.Bolt}

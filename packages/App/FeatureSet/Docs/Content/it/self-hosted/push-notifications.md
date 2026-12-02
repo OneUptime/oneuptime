@@ -102,7 +102,7 @@ Imposta `vapid.privateKey` o `vapid.existingSecret.name`, non entrambi: il chart
 | OneUptime → servizio push del browser | L'endpoint HTTPS memorizzato nell'iscrizione push del browser | HTTPS / di norma TCP 443 | Web Push. |
 | App mobile o browser → OneUptime | Il tuo nome host di OneUptime | HTTPS / TCP 443 | Accedere, registrare il dispositivo e aprire i link delle notifiche. |
 
-Se modifichi `PUSH_NOTIFICATION_RELAY_URL`, consenti il suo nome host di destinazione e la porta configurata. Un relay personalizzato deve implementare l'API di relay di OneUptime. Questi valori predefiniti e il passaggio tra relay e consegna diretta sono definiti nella [configurazione di OneUptime](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) e nel [servizio push](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts). Le richieste dirette a Expo usano l'endpoint documentato nella [guida all'invio di Expo](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime legge le ricevute di consegna dal relay allo stesso indirizzo, con `/receipts` al posto di `/send`. Un relay senza quella route consegna comunque i push; un dispositivo la cui app è stata rimossa viene allora notato solo quando un push successivo verso di esso viene rifiutato.
+Se modifichi `PUSH_NOTIFICATION_RELAY_URL`, consenti il suo nome host di destinazione e la porta configurata. Un relay personalizzato deve implementare l'API di relay di OneUptime. Questi valori predefiniti e il passaggio tra relay e consegna diretta sono definiti nella [configurazione di OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) e nel [servizio push](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Le richieste dirette a Expo usano l'endpoint documentato nella [guida all'invio di Expo](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime legge le ricevute di consegna dal relay allo stesso indirizzo, con `/receipts` al posto di `/send`. Un relay senza quella route consegna comunque i push; un dispositivo la cui app è stata rimossa viene allora notato solo quando un push successivo verso di esso viene rifiutato.
 
 Un server OneUptime self-hosted inoltra i push di altri server solo con `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` e un proprio `EXPO_ACCESS_TOKEN`; senza questa impostazione risponde 404 a quell'indirizzo. Attivala solo sul server attraverso cui inviano gli altri tuoi server OneUptime, e lascia che solo quei server raggiungano quell'indirizzo.
 
@@ -118,7 +118,11 @@ La connettività dei dispositivi è un requisito a parte. I dispositivi iOS hann
 3. Controlla gli errori del relay, di Expo o del Web Push nei log di OneUptime; un invio riuscito all'API non conferma da solo la consegna al dispositivo.
 :::
 
-Per i push mobili, OneUptime legge anche la ricevuta di consegna di Expo circa 15 minuti dopo ogni push: un push che non ha mai raggiunto il dispositivo compare allora come non consegnato nel registro dei push e, per un avviso di reperibilità, nella cronologia della reperibilità.
+Per i push mobili, OneUptime legge anche la ricevuta di consegna di Expo circa 15 minuti dopo ogni push: un push che non ha mai raggiunto il dispositivo compare allora come non consegnato nel log dei push e, per un avviso di reperibilità, nella cronologia della reperibilità.
+
+## Inviare un push di prova
+
+Un master admin può controllare i push dal lato del server: **Invia push di prova**, in **Admin Dashboard > Impostazioni > Notifiche push**, invia un push di prova ai telefoni e ai browser che ha registrato, e a nessun altro. Quando non può partire nulla, dice perché: i push sono disattivati, non c'è nulla di registrato o il server non ha chiavi VAPID per un browser.
 
 ## Disattivare i push per l'intero server
 
@@ -128,7 +132,7 @@ Finché i push sono disattivati:
 
 - Nulla viene inviato via push a telefoni o browser, in nessun progetto.
 - Nessun dispositivo può essere registrato. La scheda **Notifiche push** di ogni persona, in **Impostazioni utente > Metodi di notifica**, indica che i push sono disattivati, e le regole di reperibilità non offrono dispositivi push.
-- Un avviso tramite una regola push non viene inviato. Il registro di reperibilità della persona riporta `Push notification not sent: Push notifications are turned off on this server.`
+- Un avviso tramite una regola push non viene inviato. Il log di reperibilità della persona riporta `Push notification not sent: Push notifications are turned off on this server.`
 - La prontezza della reperibilità considera inutilizzabili i dispositivi push, e il ripiego li salta. Chi ha come unico metodo verificato un dispositivo push risulta irraggiungibile.
 
 Per continuare a raggiungere le persone sul telefono, aggiungi un [canale personalizzato](/docs/self-hosted/custom-notification-channels) per la tua app o il tuo gateway. Ogni server OneUptime rilegge l'interruttore entro 10 secondi da una modifica. Quando i push vengono riattivati, i dispositivi si registrano di nuovo dall'app mobile al suo prossimo avvio, oppure dal browser.
@@ -159,7 +163,7 @@ flowchart TB
 Perché un avviso superi la modalità silenziosa devono essere vere quattro condizioni. Se ne manca anche una, l'avviso viene comunque consegnato – solo in silenzio.
 
 1. **La persona l'ha attivato per quel dispositivo.** Memorizzato per dispositivo, disattivato per impostazione predefinita, in `UserPush.isCriticalAlertEnabled`. Il telefono e il tablet di una stessa persona sono decisioni separate. Le versioni dell'app successive alla 1.6.0 lo comunicano di nuovo a ogni apertura, come disattivato finché le impostazioni del telefono stesso non consentono gli avvisi critici, così l'elenco dei dispositivi mostra ciò che il telefono farà davvero.
-2. **La regola di reperibilità che ha inviato l'avviso lo chiede.** In **Impostazioni utente > Regole di reperibilità**, ogni regola che notifica un telefono è impostata su «Avviso critico», il valore predefinito, o su «Standard», che segue le impostazioni audio del telefono – così una persona può essere svegliata per un incidente critico e avvisata in silenzio per uno minore. Memorizzato per regola in `UserNotificationRule.pushNotificationLevel`.
+2. **La regola di reperibilità che ha inviato l'avviso lo chiede.** In **Impostazioni utente > Come contattarmi**, ogni regola che notifica un telefono è impostata su «Avviso critico», il valore predefinito, o su «Standard», che segue le impostazioni audio del telefono – così una persona può essere svegliata per un incidente critico e avvisata in silenzio per uno minore. Memorizzato per regola in `UserNotificationRule.pushNotificationLevel`.
 3. **Il server contrassegna l'avviso come critico.** Invia il payload del suono critico di APNs più `interruptionLevel: critical` per iOS, e punta a un canale di notifica critico per Android: `oncall_critical`, o il canale proprio dell'allarme scelto (vedi [Scegliere il suono di allarme](#scegliere-il-suono-di-allarme)).
 4. **Il sistema operativo lo consente**, ed è qui che le due piattaforme differiscono.
 
@@ -204,7 +208,7 @@ Un dispositivo mantiene il suono di sistema finché non esegue una versione dell
 
 ### Ripetere un avviso fino al riconoscimento
 
-Una regola push può inviare di nuovo il suo avviso finché qualcuno non lo riconosce. In **Impostazioni utente > Regole di reperibilità**, imposta **Ripeti fino al riconoscimento** quando aggiungi una regola push, o cambialo in seguito nella riga della regola: ogni minuto, oppure ogni 2, 3, 5, 10, 15 o 30 minuti. L'avviso viene inviato di nuovo a quell'intervallo, al massimo altre 10 volte, e si ferma non appena l'incidente, l'avviso o l'episodio viene riconosciuto. Memorizzato per regola in `UserNotificationRule.repeatEveryMinutes`, dove 0, il valore predefinito, invia l'avviso una sola volta.
+Una regola push può inviare di nuovo il suo avviso finché qualcuno non lo riconosce. In **Impostazioni utente > Come contattarmi**, imposta **Ripeti fino al riconoscimento** quando aggiungi una regola push, o cambialo in seguito nella riga della regola: ogni minuto, oppure ogni 2, 3, 5, 10, 15 o 30 minuti. L'avviso viene inviato di nuovo a quell'intervallo, al massimo altre 10 volte, e si ferma non appena l'incidente, l'avviso o l'episodio viene riconosciuto. Un avviso che continua dopo un riconoscimento, come un nuovo avviso, si ripete finché non risponde qualcuno che ha avvisato o finché l'incidente, l'avviso o l'episodio non viene risolto: [Quando avvisano più policy](/docs/on-call/policies#quando-avvisano-più-policy) li elenca. Memorizzato per regola in `UserNotificationRule.repeatEveryMinutes`, dove 0, il valore predefinito, invia l'avviso una sola volta.
 
 ## Risoluzione dei problemi
 
@@ -225,7 +229,7 @@ Una regola push può inviare di nuovo il suo avviso finché qualcuno non lo rico
 ### Gli avvisi critici non superano la modalità silenziosa
 
 - Controlla che l'interruttore sia attivo per **quel** dispositivo – l'impostazione è per dispositivo, e una reinstallazione o un nuovo telefono configurato da zero crea una nuova registrazione del dispositivo (un telefono configurato da un backup del vecchio subentra nella registrazione del vecchio telefono non appena questo non riceve più notifiche, con l'impostazione che aveva l'app)
-- Controlla la regola di reperibilità di quella gravità in **Impostazioni utente > Regole di reperibilità**: una regola push impostata su «Standard» segue le impostazioni audio del telefono, qualunque cosa dica l'interruttore del dispositivo
+- Controlla la regola di reperibilità di quella gravità in **Impostazioni utente > Come contattarmi**: una regola push impostata su «Standard» segue le impostazioni audio del telefono, qualunque cosa dica l'interruttore del dispositivo
 - **iOS**: conferma che la build abbia l'entitlement degli avvisi critici di Apple (vedi sopra), e che Critical Alerts sia consentito in iOS Settings > Notifications > OneUptime On-Call
 - **Android**: conferma che l'app abbia l'accesso a Non disturbare in Settings > Notifications > Do Not Disturb access
 - **Android**: se hai scelto un suono di allarme, anche il suo canale di notifica deve poter superare Non disturbare; la schermata Alarm sound dell'app indica quando non può
@@ -233,24 +237,28 @@ Una regola push può inviare di nuovo il suo avviso finché qualcuno non lo rico
 
 ### Push contrassegnati come «non consegnati»
 
-Che Expo accetti un push non significa che abbia raggiunto il dispositivo: Apple o Google possono ancora rifiutarlo. OneUptime legge la ricevuta di consegna di ogni push mobile circa 15 minuti dopo l'invio, tramite il relay push quando `EXPO_ACCESS_TOKEN` non è impostato. Quando la ricevuta segnala un errore, il registro dei push e la cronologia della reperibilità dell'avviso passano da inviato a **Push notification not delivered**, con il codice di errore di Expo:
+Che Expo accetti un push non significa che abbia raggiunto il dispositivo: Apple o Google possono ancora rifiutarlo. OneUptime legge la ricevuta di consegna di ogni push mobile circa 15 minuti dopo l'invio, tramite il relay push quando `EXPO_ACCESS_TOKEN` non è impostato. Quando la ricevuta segnala un errore, il log dei push e la cronologia della reperibilità dell'avviso passano da inviato a **Push notification not delivered**, con il codice di errore di Expo:
 
 - `DeviceNotRegistered`: l'app mobile è stata rimossa dal dispositivo, oppure il suo token push non è più valido. Vedi la sezione successiva.
 - `MessageRateExceeded`: al dispositivo sono state inviate troppe notifiche in poco tempo. I push successivi verso di esso vengono inviati come di consueto.
 - `MessageTooBig`: la notifica era più grande di quanto accettino i servizi push. OneUptime accorcia le notifiche perché ci stiano, quindi non dovrebbe succedere; segnalalo se succede.
 - `InvalidCredentials` o `MismatchSenderId`: le credenziali push del progetto Expo che ha inviato il push non sono valide. Con `EXPO_ACCESS_TOKEN`, controlla le credenziali push del tuo progetto Expo; con il relay predefinito, contatta il supporto di OneUptime.
 
-Quando Expo rifiuta subito un push, il registro dei push ne riporta immediatamente il motivo. Tramite il relay push funziona allo stesso modo: il relay trasmette il codice di errore di Expo invece di rispondere con un errore del server.
+Quando Expo rifiuta subito un push, il log dei push ne riporta immediatamente il motivo. Tramite il relay push funziona allo stesso modo: il relay trasmette il codice di errore di Expo invece di rispondere con un errore del server.
 
 ### Errori «DeviceNotRegistered» nei log
 
-Expo segnala `DeviceNotRegistered` quando l'app mobile è stata rimossa dal dispositivo o il token push del dispositivo non è più valido. Di solito lo indica nella ricevuta di consegna di un push, che OneUptime legge circa 15 minuti dopo il push, e a volte rifiuta subito il push. In entrambi i casi OneUptime smette di inviare a quel dispositivo. Viene contrassegnato come non più in grado di ricevere notifiche invece di essere eliminato, quindi le sue regole di notifica restano, e il registro dei push e la cronologia della reperibilità dell'avviso non arrivato ne indicano il motivo. **Impostazioni utente > Metodi di notifica > Notifiche push** lo mostra come **Non riceve notifiche**. Gli altri dispositivi e metodi di notifica del suo proprietario continuano a ricevere gli avvisi.
+Expo segnala `DeviceNotRegistered` quando l'app mobile è stata rimossa dal dispositivo o il token push del dispositivo non è più valido. Di solito lo indica nella ricevuta di consegna di un push, che OneUptime legge circa 15 minuti dopo il push, e a volte rifiuta subito il push. In entrambi i casi OneUptime smette di inviare a quel dispositivo. Viene contrassegnato come non più in grado di ricevere notifiche invece di essere eliminato, quindi le sue regole di notifica restano, e il log dei push e la cronologia della reperibilità dell'avviso non arrivato ne indicano il motivo. **Impostazioni utente > Metodi di notifica > Notifiche push** lo mostra come **Non riceve notifiche**. Gli altri dispositivi e metodi di notifica del suo proprietario continuano a ricevere gli avvisi.
 
 Per recuperare il dispositivo, aprici l'app mobile con l'accesso effettuato. L'app si registra di nuovo, il che rinnova il suo token push presso Expo, e il dispositivo torna a ricevere le notifiche con le sue regole. Se l'app è stata rimossa, reinstallala ed effettua l'accesso. Una ricevuta per un push inviato prima che l'app si registrasse di nuovo non contrassegna il dispositivo. Quando un'app mobile aggiornata viene configurata su un nuovo telefono da un backup del vecchio, comunica a OneUptime il token push che aveva prima; se il dispositivo del vecchio telefono non riceve più notifiche, il nuovo telefono subentra con le sue regole.
 
 Tramite il relay push (senza `EXPO_ACCESS_TOKEN`) funziona allo stesso modo: il relay segnala `DeviceNotRegistered` quando invia un push, e legge le ricevute di consegna che la tua istanza gli chiede.
 
 Se nulla di tutto questo aiuta, scrivici a [hello@oneuptime.com](mailto:hello@oneuptime.com) con gli errori dei tuoi log di OneUptime.
+
+### L'Admin Dashboard dice che i push non funzionano
+
+L'Admin Dashboard dice che i push non funzionano quando le notifiche push del server non partono più: il relay push, Expo Push o Web Push le ha rifiutate o non era raggiungibile. Indica da quando e che cosa è stato risposto. Un push rifiutato da un solo dispositivo, come uno verso un'app disinstallata, non conta. Appena un push riparte, i push risultano funzionanti. Invia un push di prova per verificarlo.
 
 ## Passaggi successivi
 
@@ -259,4 +267,5 @@ Se nulla di tutto questo aiuta, scrivici a [hello@oneuptime.com](mailto:hello@on
 - [Risoluzione dei problemi dell'app mobile](/docs/mobile-desktop-apps/faq-troubleshooting): Risolvi i problemi di accesso e di notifica sul telefono.
 - [Regole di escalation](/docs/on-call/escalation-rules): Decidi chi viene avvisato, e quando.
 - [Accesso alla rete privata](/docs/self-hosted/private-network-access): Che cosa può raggiungere il tuo server nella tua rete.
+- [Metriche di consegna delle notifiche](/docs/self-hosted/notification-delivery-metrics): Contare le notifiche push che Apple e Google accettano e quelle che rifiutano.
 :::

@@ -101,11 +101,23 @@ const PROJECT_FREE_ALLOWLIST: Array<ProjectFreeAllowlistEntry> = [
       "TOTP enrolment for the signed-in user's own login. This page is under Global/UserProfile precisely because it is not project scoped.",
   },
   {
+    file: "Components/TwoFactorAuth/TwoFactorAuthSetupState.ts",
+    reason:
+      "Where the signed-in user stands on two-factor authentication (#9666): their own login's setting and second steps, taken from the session, the same in every project.",
+  },
+  {
+    file: "Components/UserProfile/SignInManagement.tsx",
+    reason:
+      "Whether the server's single sign-on manages the signed-in user's sign-in (#9688): a server-wide rule and their own master-admin standing, taken from the session, the same in every project.",
+  },
+  {
     /*
      * Only this route: the file's other requests register a browser in one
-     * project and are swept like any other.
+     * project and are swept like any other. The one way a browser is
+     * registered, for Push.tsx's Register Device and the on-call setup's
+     * "Use this browser" (#7149).
      */
-    file: "Components/NotificationMethods/Push.tsx",
+    file: "Components/NotificationMethods/RegisterThisBrowser.ts",
     routes: ["/user-push/subscription-change"],
     reason:
       "A browser's renewed push subscription belongs to the signed-in user's browser, not to one project: the route takes the user from the session and moves every device they registered with the old subscription - one per project they are a member of - onto the new one.",

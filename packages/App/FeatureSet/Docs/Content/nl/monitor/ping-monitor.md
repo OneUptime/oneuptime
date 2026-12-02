@@ -23,7 +23,7 @@ flowchart TB
     trace --> criteria
 ```
 
-Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Network Path at Time of Failure**, zodat u ziet waar de route brak.
+Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Netwerkpad op het moment van de storing**, zodat u ziet waar de route brak.
 
 > [!NOTE]
 > Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, controleert in plaats daarvan TCP-poort `80` op de host, zodat de monitor toch zegt of de host bereikbaar is. Pakketverlies en jitter worden dan niet gemeten.
@@ -32,7 +32,7 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 
 ## Voordat u begint
 
-- **Een rol die monitoren mag maken**: Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die de host kan bereiken**, met ICMP toegestaan onderweg. De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de host, sta dan ICMP-echoverzoeken toe van de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses). Een host in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig.
 
 ## Een pingmonitor maken
@@ -42,21 +42,21 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies onder **Monitortype** het type **Ping**.
 
-### Hem een naam geven
-
-Vul een **Naam** in, zoals `Core router`, en klik dan op **Volgende**.
-
 ### De host invullen
 
 Vul onder **Hostnaam of IP-adres** de hostnaam of het IPv4- of IPv6-adres in dat gepingd moet worden, zoals `example.com` of `192.168.1.1`. Vul alleen de host in, zonder `http://` en zonder poort.
 
+### Hem een naam geven
+
+De **Naam** wordt ingevuld met wat u invulde, zoals `example.com`. Houd die of vul uw eigen naam in, zoals `Core router`, en klik dan op **Volgende**.
+
 ### Hem testen
 
-Klik op **Monitor testen**, kies een sonde onder **Selecteer sonde** en klik op **Test uitvoeren**. **Testresultaat van monitor** toont de roundtriptijden en het pakketverlies dat de sonde zag.
+Klik op **Monitor testen**: de test begint op een sonde die de monitor controleert. Kies desgewenst een andere onder **Selecteer sonde** en klik dan op **Test uitvoeren**. **Testresultaat van monitor** toont de roundtriptijden en het pakketverlies dat de sonde zag. Het zegt ook aan welk criterium het antwoord voldoet en wat er zou volgen: de status, het incident of de waarschuwing, en wie bericht krijgt.
 
 ### De criteria nakijken
 
-**Monitorcriteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de host niet antwoordt, online wanneer hij wel antwoordt. Wijzig ze indien nodig en klik dan op **Volgende**.
+**Criteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de host niet antwoordt, online wanneer hij wel antwoordt. Wijzig ze indien nodig en klik dan op **Volgende**.
 
 ### Sondes kiezen en maken
 
@@ -81,11 +81,11 @@ Criteria bepalen wanneer de host als online, verminderd of offline telt, en of d
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
-| **Is Online** | **Waar**, **Onwaar** | Of minstens één echoverzoek een antwoord kreeg. |
+| **Is online** | **Waar**, **Onwaar** | Of minstens één echoverzoek een antwoord kreeg. |
 | **Reactietijd (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De gemiddelde roundtriptijd van de antwoorden. |
-| **Packet Loss (in %)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het deel van de vijf echoverzoeken dat geen antwoord kreeg. |
+| **Pakketverlies (in %)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het deel van de vijf echoverzoeken dat geen antwoord kreeg. |
 | **Jitter (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De standaardafwijking van de roundtriptijden over de pakketten van één controle. |
-| **Is Request Timeout** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de ping bij elke poging een time-out bereikte. |
 
 Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** moeten overeenkomen of dat **Minstens één** filter volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident melden, of meerdere daarvan.
 
@@ -93,24 +93,26 @@ Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** moeten o
 
 Een nieuwe pingmonitor begint met twee criteria:
 
-- **Offline** — de host beantwoordt geen van de echoverzoeken, of is na alle nieuwe pogingen helemaal niet bereikbaar. De monitor wordt als **Offline** gemarkeerd en er wordt een incident met de naam "_monitor name_ is offline" gemaakt. Het incident lost zichzelf op wanneer de host weer antwoordt.
+- **Offline** — de host beantwoordt geen van de echoverzoeken, of is na alle nieuwe pogingen helemaal niet bereikbaar. De monitor wordt als **Offline** gemarkeerd en er wordt een incident met de naam "_monitornaam_ is offline" gemaakt. Het incident lost zichzelf op wanneer de host weer antwoordt.
 - **Bereikbaar** — de host antwoordt. De monitor wordt als **Operationeel** gemarkeerd.
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Komt er geen overeen, dan toont de monitor zijn standaardstatus: **Operationeel**, tenzij u onder **Meer velden** onder de criteria een andere kiest.
 
 ### Over een periode evalueren
 
-**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is Online**, **Reactietijd (in ms)**, **Packet Loss (in %)**, **Jitter (in ms)** en **Is Request Timeout**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 tot 60 minuten, onder **Voor de laatste (in minuten)**.
+**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Reactietijd (in ms)**, **Pakketverlies (in %)**, **Jitter (in ms)** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
 
 | Aggregatie | Komt overeen wanneer |
 | --- | --- |
-| **Gemiddelde**, **Som**, **Maximum Value**, **Minimum Value** | Dat getal, over het venster, aan de voorwaarde voldoet. Alleen numerieke filters. |
-| **All Values** | Elke controle in het venster aan de voorwaarde voldoet. |
-| **Any Value** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Gemiddelde**, **Som**, **Maximale waarde**, **Minimale waarde**, **Percentiel** | Dat getal, over het venster, aan de voorwaarde voldoet, zoals de p95-reactietijd. Alleen numerieke filters. |
+| **Alle waarden** | Elke controle in het venster aan de voorwaarde voldoet. |
+| **Willekeurige waarde** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Aantal**, **Percentage**, **Statuswijzigingen** | Hoeveel controles aan de voorwaarde voldeden, hun aandeel, of hoe vaak ze wisselden tussen wel en niet voldoen, wordt vergeleken met het getal dat eronder is ingesteld. |
+| **Vorige controle** | Deze controle, vergeleken met de vorige controle van de sonde zoals ingesteld onder **Verschil met de vorige controle**: bijvoorbeeld een reactietijd die meer dan 50% hoger ligt. Een filter dat waar of onwaar is, voldoet bij de controle die aan de voorwaarde begon te voldoen. |
 
-**All Values** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Any Value** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
+De optie **Alle waarden** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Willekeurige waarde** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
 
-**Is Request Timeout** is geen getal dat OneUptime vastlegt. OneUptime legt daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **All Values** of **Any Value**.
+**Time-out van aanvraag** is geen getal dat OneUptime vastlegt. OneUptime legt daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **Alle waarden** of **Willekeurige waarde**. Of het telt dat met **Aantal**, **Percentage** of **Statuswijzigingen**. Met **Vorige controle** voldoet het filter bij de controle waarbij het begon te voldoen.
 
 Maak het venster langer dan het monitoringinterval, zodat het meerdere controles bevat: een monitor die elke 5 minuten wordt gecontroleerd, heeft in elk venster van 5 minuten maar één controle.
 
@@ -126,17 +128,17 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 
 | Doel | Filter | Voorwaarde | Waarde |
 | --- | --- | --- | --- |
-| Offline wanneer de host onbereikbaar is | **Is Online** | **Onwaar** | — |
+| Offline wanneer de host onbereikbaar is | **Is online** | **Onwaar** | — |
 | Waarschuwen bij hoge latentie | **Reactietijd (in ms)** | **Groter dan** | `200` |
-| De host als verminderd markeren op een verbinding met verlies | **Packet Loss (in %)** | **Groter dan** | `20` |
+| De host als verminderd markeren op een verbinding met verlies | **Pakketverlies (in %)** | **Groter dan** | `20` |
 | Waarschuwen bij een instabiele verbinding | **Jitter (in ms)** | **Groter dan** | `30` |
 
-Om alleen te waarschuwen wanneer de latentie hoog blijft, zet u **Evalueer deze criteria over een bepaalde periode** aan voor het reactietijdfilter en kiest u **All Values** over **5** minuten.
+Om alleen te waarschuwen wanneer de latentie hoog blijft, zet u **Evalueer deze criteria over een bepaalde periode** aan voor het reactietijdfilter en kiest u **Alle waarden** over **5** minuten.
 
 ## Problemen oplossen
 
 :::details De host draait, maar de monitor meldt offline
-De host, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Veel servers en cloudnetwerken laten ping standaard vallen. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op de host met een [poortmonitor](/docs/monitor/port-monitor). **Network Path at Time of Failure**, bij de mislukte controle, toont hoe ver de route kwam.
+De host, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Veel servers en cloudnetwerken laten ping standaard vallen. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op de host met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
 :::
 
 :::details De controle mislukt met "This probe could not resolve" voor de host
@@ -152,6 +154,6 @@ De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde
 :::cards
 - [IP-monitor](/docs/monitor/ip-monitor): Een vast IPv4- of IPv6-adres bewaken.
 - [Poort-monitor](/docs/monitor/port-monitor): Een dienst op de host controleren, niet alleen de host.
-- [Aangepaste probes](/docs/probe/custom-probe): Hosts in uw eigen netwerk pingen.
+- [Aangepaste sondes](/docs/probe/custom-probe): Hosts in uw eigen netwerk pingen.
 - [Incidenten](/docs/incidents/index): Wat er gebeurt nadat de monitor er een meldt.
 :::

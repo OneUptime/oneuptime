@@ -6,6 +6,8 @@ Send OneUptime's email through your own mail server. A project adds SMTP configs
 - **OAuth 2.0**: for Microsoft 365 and Google Workspace, where basic authentication is often turned off.
 - **None**: for relay servers that don't require authentication.
 
+To send through Amazon SES, SendGrid, Mailgun, Postmark or Resend instead of a mail server, see [Email Providers](/docs/emails/email-providers).
+
 ```mermaid title="Which mail server sends what"
 flowchart TB
     SP["A status page's email"] --> Q{"Custom SMTP Config<br/>picked for the page?"}
@@ -17,7 +19,7 @@ flowchart TB
 On a self-hosted installation, OneUptime's own mail server is the one set in the Admin Dashboard. A status page picks its SMTP config on its **Subscriber Settings** page, in the **Custom SMTP** card.
 
 :::cards
-- [Add a mail server](#adding-an-smtp-server): Two steps, with everything else folded away.
+- [Add a mail server](#adding-an-smtp-server): A few steps, with everything else folded away.
 - [Microsoft 365](#microsoft-365-configuration): OAuth with an Entra app registration.
 - [Google Workspace](#google-workspace-configuration): OAuth with a service account.
 - [Troubleshooting](#troubleshooting): Common errors and what they mean.
@@ -25,25 +27,29 @@ On a self-hosted installation, OneUptime's own mail server is the one set in the
 
 ## Adding an SMTP Server
 
-Add a project's mail server on **Project Settings > Notifications > Notification Settings**, in the **Custom SMTP Configs** card under **More settings**. On a self-hosted installation, the server OneUptime itself sends from is set on **Admin Dashboard > Settings > Notifications > Emails**, in the **Custom Email and SMTP Settings** card. Both forms ask for the same things, in two steps.
+Add a project's mail server on **Project Settings > Notifications > Notification Channels**, in the **Custom SMTP Configs** card under **More settings**. On a self-hosted installation, the server OneUptime itself sends from is set on **Admin Dashboard > Settings > Notifications > Emails**, in the **Custom Email and SMTP Settings** card. Both forms ask for the server and the sender; a project's form first asks for its **Provider**.
 
 :::steps
 ### Open the form
 
 :::tabs
 @tab Project
-On **Project Settings > Notifications > Notification Settings**, open **More settings** and click **Create SMTP Config** in the **Custom SMTP Configs** card.
+On **Project Settings > Notifications > Notification Channels**, open **More settings** and click **Create SMTP Config** in the **Custom SMTP Configs** card.
 @tab Self-hosted instance
 In the Admin Dashboard, open **Settings**, then **Notifications > Emails** in the side menu (**Notifications** starts folded). In the **Email Server Settings** card, click **Edit Server** and set **Email Server Type** to `Custom SMTP`. Then click **Edit SMTP Config** in the **Custom Email and SMTP Settings** card, which appears below it.
 :::
 
+### Pick the provider
+
+A project's form opens on the **Provider** step: enter the **Name**, and keep **SMTP Server** picked to send through a mail server. To send through Microsoft Graph or an [email provider](/docs/emails/email-providers) instead, pick it here. The **Description**, a note for your team, is folded under **More fields**. The instance's form has no **Provider** step.
+
 ### Fill in the Server step
 
-On the **Server** step, enter the **Name** (project configs only), **Hostname**, **Port** (a new project config starts on `587`), **Username** and **Password**.
+On the **Server** step, enter the **Hostname**, **Port** (a new project config starts on `587`), **Username** and **Password**.
 
 ### Check More fields
 
-Everything else is folded under **More fields** at the end of the **Server** step. While it is folded, its header says how mail is sent, for example "Mail is sent over SMTP, signing in with the username and password. TLS is required." Open it only if you need to change one of the settings in the table below.
+The server's other settings are folded under **More fields** at the end of the **Server** step. While it is folded, its header says how mail is sent, for example "Mail is sent over SMTP, signing in with the username and password. TLS is required." Open it only if you need to change one of the settings in the table below. On a project's form, the OAuth fields have an **OAuth** step of their own, after **Server**.
 
 ### Fill in the Sender step
 
@@ -60,13 +66,15 @@ These are the settings under **More fields**:
 
 | Field                   | What it does                                                                                                                                                                                                                              |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Transport**           | `SMTP` (the default), or `Microsoft Graph` for a Microsoft 365 tenant that has SMTP AUTH turned off. Picking Microsoft Graph hides the hostname, port, username and password, and shows the OAuth fields.                                 |
+| **Transport**           | `SMTP` (the default), or `Microsoft Graph` for a Microsoft 365 tenant that has SMTP AUTH turned off. Picking Microsoft Graph hides the hostname, port, username and password, and shows the OAuth fields. On the instance's form only: a project picks its **Provider** instead.                                |
 | **Require TLS**         | On for a new project config. Send mail only over an encrypted connection with a valid certificate. When off, the certificate is not checked. Port 465 is always encrypted. When it is off, mail on other ports is encrypted only if the server offers it. |
 | **Authentication Type** | `Username and Password` (the default), `OAuth`, or `None` for a relay that needs no sign-in.                                                                                                                                              |
-| **OAuth fields**        | **OAuth Provider Type**, **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, shown once OAuth or Microsoft Graph is picked.                                                                            |
-| **Description**         | A note for your team (project configs only).                                                                                                                                                                                              |
+| **OAuth fields**        | **OAuth Provider Type**, **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, shown once OAuth or Microsoft Graph is picked. A project's form asks for them on its **OAuth** step.                                                                           |
+| **Description**         | A note for your team (project configs only), on the **Provider** step.                                                                                                                                                                                              |
 
-**Microsoft Graph.** Open **More fields**, set **Transport** to `Microsoft Graph`, and fill in an Azure app that has the **Mail.Send** application permission: its client ID and client secret, the token URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` and the scope `https://graph.microsoft.com/.default`. Mail is sent from the **From Email** mailbox, which must be a licensed mailbox in your tenant.
+**Microsoft Graph.** On a project's form, pick `Microsoft Graph` as the **Provider**; on the instance's form, open **More fields** and set **Transport** to `Microsoft Graph`. Then fill in an Azure app that has the **Mail.Send** application permission: its client ID and client secret, the token URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` and the scope `https://graph.microsoft.com/.default`. Mail is sent from the **From Email** mailbox, which must be a licensed mailbox in your tenant.
+
+**Terraform.** A project's SMTP configs are also the `oneuptime_smtp_config` resource of the [Terraform provider](/docs/terraform/index). The password, the OAuth client secret and the email providers' keys are sensitive, so plans, logs and outputs never print them. They are write-only too: OneUptime keeps them encrypted and never returns them, so Terraform keeps the values you configured, and a key changed outside Terraform does not show in a plan. An older provider still asks for them when it reads a config, and is refused: run `terraform init -upgrade`. A status page's `smtp_config_id` takes a config's `id`.
 
 > [!NOTE]
 > On OneUptime Cloud, a project's mail server must be reachable over the internet: a host that resolves to a private or internal address is refused. On a self-hosted installation, private addresses are allowed unless `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` is `true`; loopback and link-local addresses are always refused. The instance's own mail server is not checked this way.
@@ -90,7 +98,7 @@ sequenceDiagram
     O->>M: Send the email
 ```
 
-**Authentication Type** and the OAuth fields are under **More fields** on the form's Server step. To sign in with OAuth, fill in:
+**Authentication Type** is under **More fields** on the form's Server step. The OAuth fields are there too on the instance's form, and on the **OAuth** step on a project's. To sign in with OAuth, fill in:
 
 | Field                     | Description                                                                         |
 | ------------------------- | ----------------------------------------------------------------------------------- |
@@ -270,20 +278,20 @@ Then use **Send Test Email** to check it.
 
 ### Other problems
 
-:::details "Cannot send email. Please check your SMTP config."
-**Send Test Email** says this when a server that signs in with a username and password, or without signing in, does not take the email. Check the **Hostname**, **Port**, **Username** and **Password**. If your server does not offer TLS, or its certificate is not valid for its hostname, turn **Require TLS** off under **More fields** and try again. The server's own answer is kept with the test: open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row.
+:::details "The SMTP server did not take the test email."
+**Send Test Email** says this when a server that signs in with a username and password, or without signing in, does not take the email. Check the **Hostname**, **Port**, **Username** and **Password**. If your server does not offer TLS, or its certificate is not valid for its hostname, turn **Require TLS** off under **More fields** and try again. The server's own answer is under **Details**, below the message.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-The OAuth sign-in failed, and the message ends with the error your provider returned. Check the **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, that the application has the permissions above, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set **Transport** to `Microsoft Graph` instead.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+The OAuth sign-in failed, and the error your provider returned is under **Details**, below the message. Check the **OAuth Client ID**, **OAuth Client Secret**, **OAuth Token URL** and **OAuth Scope**, that the application has the permissions above, and that admin consent was granted. If your Microsoft 365 tenant has SMTP AUTH turned off, set **Transport** to `Microsoft Graph` instead.
 :::
 
-:::details "Microsoft Graph send failed"
-A config whose **Transport** is `Microsoft Graph` says this when Graph does not take the email, followed by Microsoft's own error. Check that the app has the **Mail.Send** application permission with admin consent granted, that **OAuth Scope** is `https://graph.microsoft.com/.default`, and that the **From Email** is a licensed mailbox in your tenant.
+:::details "Microsoft Graph did not take the test email."
+A config whose **Transport** is `Microsoft Graph` says this when Graph does not take the email, with Microsoft's own error under **Details**. Check that the app has the **Mail.Send** application permission with admin consent granted, that **OAuth Scope** is `https://graph.microsoft.com/.default`, and that the **From Email** is a licensed mailbox in your tenant.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime refused to connect to the project's mail server. On OneUptime Cloud, a hostname that does not resolve, or resolves to a private, loopback or link-local address, is refused with this message, which never says which it was: use the mail server's public hostname. On a self-hosted installation, and for a mail server given as an IP address, the message says why instead. **Send Test Email** shows it only for an OAuth config; for the others, find it under **View Status Message** on the **Email** tab of the notification logs.
+OneUptime refused to connect to the project's mail server. On OneUptime Cloud, a hostname that does not resolve, or resolves to a private, loopback or link-local address, is refused with this message, which never says which it was: use the mail server's public hostname. On a self-hosted installation, and for a mail server given as an IP address, the message says why instead. **Send Test Email** shows it under **Details**, below its message.
 :::
 
 :::details The test email does not arrive
@@ -309,6 +317,7 @@ Check the **From Email**: your server must allow sending from it. Then look in t
 ## Next steps
 
 :::cards
+- [Email Providers](/docs/emails/email-providers): Send through Amazon SES, SendGrid, Mailgun, Postmark or Resend instead.
 - [Notification Email Rollup](/docs/emails/notification-rollup): How OneUptime batches bursts of owner email.
 - [Subscribers & Announcements](/docs/status-pages/subscribers): Send a status page's subscriber email through a project's SMTP config.
 :::

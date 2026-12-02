@@ -3,19 +3,42 @@ import Dictionary from "../../Types/Dictionary";
 import HeldPermissionsUtil, {
   HeldPermissions,
   HeldPermissionsOptions,
+  TeamGrants,
 } from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
 import Permission, {
   PermissionHelper,
   PermissionProps,
+  UserPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
+import { isProductLevelPermission } from "../../Types/Product/ProductLevels";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
+import Select from "../../Types/BaseDatabase/Select";
+import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
+import RelationReadersUtil from "../../Types/Database/RelationReadersUtil";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionUtil from "./Permission";
 import { getListSeparator } from "./ListSeparator";
+import { joinSentences } from "./SentenceSeparator";
 import PrivateRecordHeld from "../../Types/PrivateRecord/PrivateRecordHeld";
+import LabelAccess, {
+  LabelGrant,
+  LabelRuleRows,
+} from "../../Types/LabelAccess/LabelAccess";
+import KindsWithOwners, {
+  OwnedKindModel,
+} from "../../Types/Database/AccessControl/KindsWithOwners";
+import TeamOwnedRuleHeld from "../../Types/TeamOwnedRule/TeamOwnedRuleHeld";
+import {
+  getRecordAccessGateOptions,
+  RecordAccessScope,
+  RecordGateAccess,
+  RecordGateOperation,
+} from "./RecordAccessScope";
 import {
   getGlobalTranslator,
+  SentenceOptions,
   translatableTerm,
   translationKey,
   Translator,
@@ -43,11 +66,60 @@ const MISSING_PERMISSION_TEMPLATES: Record<string, string> = {
 /*
  * The tooltip's second sentence when a team's block is what refuses: the
  * user may well hold one of the permissions the operation asks for, so
- * listing them would only puzzle them.
+ * listing them would only puzzle them. When the blocking team's name is known,
+ * name the team directly so the user knows which team carries the block.
  */
 export const BLOCKED_PERMISSION_TEMPLATE: string = translationKey(
   "A team you are on blocks {{permissions}}.",
 );
+
+export const BLOCKED_BY_TEAM_PERMISSION_TEMPLATE: string = translationKey(
+  "Team {{team}} blocks {{permissions}}.",
+);
+
+export const BLOCKED_BY_TEAMS_PERMISSION_TEMPLATE: string = translationKey(
+  "Teams {{teams}} block {{permissions}}.",
+);
+
+export const SUGGESTED_ROLE_WITH_PERMISSION_ADMIN_TEMPLATE: string =
+  translationKey(
+    "Ask a Project Admin for the {{role}} role (needs {{permission}}).",
+  );
+
+export const SUGGESTED_ROLE_WITH_PERMISSION_OWNER_TEMPLATE: string =
+  translationKey(
+    "Ask a Project Owner for the {{role}} role (needs {{permission}}).",
+  );
+
+export const SUGGESTED_ROLE_ONLY_ADMIN_TEMPLATE: string = translationKey(
+  "Ask a Project Admin for the {{role}} role.",
+);
+
+export const SUGGESTED_ROLE_ONLY_OWNER_TEMPLATE: string = translationKey(
+  "Ask a Project Owner for the {{role}} role.",
+);
+
+export const ACCESS_REQUEST_ROLE_WITH_PERMISSION_TEMPLATE: string =
+  translationKey(
+    "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role (needs {{permission}})?",
+  );
+
+export const ACCESS_REQUEST_ROLE_ONLY_TEMPLATE: string = translationKey(
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me the {{role}} role?",
+);
+
+export const ACCESS_REQUEST_PERMISSION_ONLY_TEMPLATE: string = translationKey(
+  "Hi, I need access to {{page}} ({{url}}). Could you grant me {{permission}}?",
+);
+
+export const ACCESS_REQUEST_BLOCKED_TEMPLATE: string = translationKey(
+  "Hi, my access to {{page}} ({{url}}) is blocked: {{reason}}",
+);
+
+export interface SuggestedBuiltInRole {
+  permission: Permission;
+  title: string;
+}
 
 /*
  * THE TOOLTIP'S SECOND SENTENCE: WHAT WOULD ALLOW IT, IN AS FEW NAMES AS
@@ -94,6 +166,22 @@ export const NEEDS_ONE_OF_ROLES_TEMPLATE: string = translationKey(
   "You need one of these roles: {{roles}}.",
 );
 
+/*
+ * A LOCK IS DRAWN, NEVER STORED: ITS NAMES ARE SET APART.
+ *
+ * Every sentence of a lock - its first, the permissions or roles that
+ * would allow it, the team block that refuses it - is a tooltip's, a
+ * locked row's or a no-access state's words, and nothing else. So its
+ * values are set apart from its words as a drawn sentence's are
+ * (SentenceOptions' setsValuesApart): in a Persian sentence a permission's
+ * English title - "Read Runbook Execution", "Manage Billing, Edit
+ * Project" - is a value of its own, read left to right where the sentence
+ * reads right to left, and a title that ends in a bracket or a digit keeps
+ * it at its end. A name the sentence's language writes (a role's Persian
+ * name) reads with the sentence, with no mark.
+ */
+const LOCK_SENTENCE_OPTIONS: SentenceOptions = { setsValuesApart: true };
+
 // What a lock names: the permissions' titles in English, and of what kind.
 export interface PermissionsToName {
   titles: Array<string>;
@@ -126,6 +214,13 @@ export interface PermissionGateResult {
    * button with an empty reason.
    */
   disabledReason?: string | undefined;
+  /*
+   * Refused by what the server says of the record the page is open on
+   * (PermissionGateOptions.recordAccess), not by the reader's own
+   * permissions: they hold what the operation asks, and naming it again
+   * would only puzzle them.
+   */
+  isRefusedOnRecord?: boolean | undefined;
 }
 
 /*
@@ -136,6 +231,11 @@ export interface PermissionGateResult {
  */
 export interface PermissionCheckableModel {
   singularName: string | null;
+  /*
+   * A database model's table, by which the server's answer for the record
+   * a page is open on is read (PermissionGateOptions.recordAccess).
+   */
+  tableName?: string | null | undefined;
   hasCreatePermissions: (permissions: Array<Permission>) => boolean;
   hasReadPermissions: (permissions: Array<Permission>) => boolean;
   hasUpdatePermissions: (permissions: Array<Permission>) => boolean;
@@ -182,6 +282,46 @@ export interface PermissionCheckableFormField {
   showEvenIfPermissionDoesNotExist?: boolean | undefined;
 }
 
+/*
+ * A model whose records may carry labels of their own: a database model
+ * names its labels column (getAccessControlColumn); an analytics model has
+ * none.
+ */
+export interface LabelledGateModel extends PermissionCheckableModel {
+  getAccessControlColumn?: (() => string | null) | undefined;
+}
+
+/*
+ * Where a column whose read is granted limited to labels is read: on the
+ * records carrying one of `labelIds` alone, while the model itself is read
+ * further (PermissionGate.getColumnKeptToLabels, #11437).
+ */
+export interface ColumnKeptToLabelsOnClient {
+  column: string;
+  labelIds: Array<string>;
+}
+
+/*
+ * Where the reader's grants of one model action reach, read off their
+ * permission rows (PermissionGate.getActionReach).
+ */
+export interface PermissionGateActionReach {
+  // A grant that reaches every record of the project.
+  isProjectWide: boolean;
+  // The labels a grant limited to labels reaches.
+  labelIds: Array<string>;
+  // A grant limited to owned records reaches the records the reader owns.
+  reachesOwned: boolean;
+  // The labels a block with labels takes away, whatever else grants them.
+  blockedLabelIds: Array<string>;
+  /*
+   * The teams whose records a grant limited to owned records reaches: the
+   * teams of the rows that grant it, never the reader's other teams
+   * (UserPermission.scope).
+   */
+  ownedScopeTeamIds: Array<string>;
+}
+
 export interface PermissionGateOptions extends HeldPermissionsOptions {
   /*
    * Overrides the permissions read from storage with a flat list of
@@ -224,6 +364,18 @@ export interface PermissionGateOptions extends HeldPermissionsOptions {
    * allow it, or the team block that refuses it, follow as usual.
    */
   sentence?: string | undefined;
+  /*
+   * What the server says the reader may do on the record the page is open
+   * on and on its parts (RecordAccessScope, #10272), read for the table of
+   * the model asked about - so options a page built for its record serve
+   * the gates of the record's parts too: an operation it refuses is
+   * locked, with its reason after the lock's first sentence, though the
+   * reader's own permissions allow it somewhere in the project - their
+   * grant is limited to labels the record does not carry, to records they
+   * do not own, a team blocks it on the record's labels. While it is read
+   * for a reader it may narrow, nothing of the record is offered.
+   */
+  recordAccess?: RecordAccessScope | undefined;
 }
 
 /*
@@ -302,6 +454,9 @@ export default class PermissionGate {
       }),
       blocked: rows.blocked,
       blockedForSomeLabels: rows.blockedForSomeLabels,
+      ...(rows.blockedTeamNames
+        ? { blockedTeamNames: rows.blockedTeamNames }
+        : {}),
     };
   }
 
@@ -349,11 +504,43 @@ export default class PermissionGate {
   }
 
   /*
+   * Whether the reader's permissions may reach some records of the project
+   * and not others: a grant limited to labels or to the records they own,
+   * or a team's block on some labels (HeldPermissionsUtil.fromRows keeps
+   * them apart from what reaches the whole project). Only then can what the
+   * server says of one record (RecordAccessScope) lock what their own
+   * permissions allow, so only then does a record's page hold its changes
+   * back while it asks. A master admin's reach every record; a snapshot
+   * not landed yet may hold anything, and nothing is offered on it anyway.
+   */
+  public static mayReachSomeRecordsOnly(
+    options?: PermissionGateOptions | undefined,
+  ): boolean {
+    if (User.isMasterAdmin()) {
+      return false;
+    }
+
+    const held: HeldPermissions = this.getHeldPermissions(options);
+
+    if (!this.isLoaded(held)) {
+      return true;
+    }
+
+    return (
+      held.blockedForSomeLabels.length > 0 ||
+      held.allowed.some((permission: Permission): boolean => {
+        return !held.allowedProjectWide.includes(permission);
+      })
+    );
+  }
+
+  /*
    * Whether `held` is a snapshot at all (HeldPermissionsUtil.isLoaded):
    * anything in it, a block included - a member whose every row is a block
-   * has a snapshot, and it refuses. An empty one has not landed yet.
+   * has a snapshot, and it refuses. An empty one has not landed yet. Read by
+   * the record locks too (RecordLocks).
    */
-  private static isLoaded(held: HeldPermissions): boolean {
+  public static isLoaded(held: HeldPermissions): boolean {
     return HeldPermissionsUtil.isLoaded(held);
   }
 
@@ -449,7 +636,11 @@ export default class PermissionGate {
      * is standing in front of - nor, with a team's block, looser.
      */
     if (this.snapshotAllows(model, action, { ...options, held: held })) {
-      return { isAllowed: true };
+      return this.weighRecordAccess({
+        model: model,
+        action: action,
+        options: options,
+      });
     }
 
     /*
@@ -467,11 +658,14 @@ export default class PermissionGate {
     ) {
       return {
         isAllowed: false,
-        disabledReason: `${this.buildFirstSentence({
-          singularName: options?.singularName || model.singularName || "item",
-          verb: (options?.verb?.trim() || action).toLowerCase(),
-          sentence: options?.sentence,
-        })} ${options.privateRecordReason}`,
+        disabledReason: joinSentences([
+          this.buildFirstSentence({
+            singularName: options?.singularName || model.singularName || "item",
+            verb: (options?.verb?.trim() || action).toLowerCase(),
+            sentence: options?.sentence,
+          }),
+          options.privateRecordReason,
+        ]),
       };
     }
 
@@ -485,6 +679,81 @@ export default class PermissionGate {
         held: held,
       }),
     };
+  }
+
+  /*
+   * An operation the reader's own permissions allow, weighed against what
+   * the server says of it on the record the page is open on (#10272): held
+   * back - not offered, nothing said - while that answer is read for a
+   * reader it may narrow; locked, with the server's reason after the lock's
+   * first sentence, where it refuses it; allowed otherwise. Only a write is
+   * weighed: whoever opened the record's page reads it.
+   */
+  private static weighRecordAccess(data: {
+    model: PermissionCheckableModel;
+    action: ModelAction;
+    options?: PermissionGateOptions | undefined;
+  }): PermissionGateResult {
+    const access: RecordGateAccess | undefined = getRecordAccessGateOptions(
+      data.options?.recordAccess || null,
+      data.model,
+    );
+
+    if (!access || data.action === ModelAction.Read) {
+      return { isAllowed: true };
+    }
+
+    /*
+     * Held back - the whole answer while it is read, or one operation while
+     * who owns the record is (#11436): not offered, nothing said.
+     */
+    if (
+      access.isHeldBack ||
+      access.heldBackOperations?.includes(data.action as RecordGateOperation)
+    ) {
+      return { isAllowed: false };
+    }
+
+    const reason: string | undefined =
+      access.refusals[data.action as RecordGateOperation];
+
+    if (!reason) {
+      return { isAllowed: true };
+    }
+
+    return {
+      isAllowed: false,
+      disabledReason: this.getRefusedOnRecordReason({
+        model: data.model,
+        action: data.action,
+        reason: reason,
+        options: data.options,
+      }),
+      isRefusedOnRecord: true,
+    };
+  }
+
+  /*
+   * A lock refused on one record - by what the server says of it, or by its
+   * labels (Utils/RecordLabelLock) - worded as every such lock is: the
+   * lock's first sentence ("You do not have permission to delete this
+   * monitor."), then `reason`, which says why on this record.
+   */
+  public static getRefusedOnRecordReason(data: {
+    model: PermissionCheckableModel;
+    action: ModelAction;
+    reason: string;
+    options?: PermissionGateOptions | undefined;
+  }): string {
+    return joinSentences([
+      this.buildFirstSentence({
+        singularName:
+          data.options?.singularName || data.model.singularName || "item",
+        verb: (data.options?.verb?.trim() || data.action).toLowerCase(),
+        sentence: data.options?.sentence,
+      }),
+      data.reason,
+    ]);
   }
 
   /*
@@ -516,6 +785,130 @@ export default class PermissionGate {
   }
 
   /*
+   * WHAT THE READER HOLDS ON ONE RULE TEAMS OWN (TeamOwnedRuleHeld): null
+   * when it is all they hold - a rule no team owns, a Project Owner or
+   * Project Admin over the whole project, or a master admin - and otherwise
+   * what their blocks and the rows of their teams that own it hold. Read
+   * from the stored snapshot, as every gate reads it.
+   */
+  public static getHeldOnTeamOwnedRule(data: {
+    owningTeamIds: ReadonlyArray<string>;
+  }): HeldPermissions | null {
+    if (User.isMasterAdmin()) {
+      return null;
+    }
+
+    return TeamOwnedRuleHeld.getHeldOnRule({
+      rows: PermissionUtil.getProjectPermissions()?.permissions || [],
+      globalPermissions:
+        PermissionUtil.getGlobalPermissions()?.globalPermissions || [],
+      owningTeamIds: data.owningTeamIds,
+    });
+  }
+
+  /*
+   * Whether the reader changes every rule teams own, whichever teams own it:
+   * a master admin, or a Project Owner or Project Admin over the whole
+   * project (TeamOwnedRuleHeld). Who owns a rule locks nothing of theirs, so
+   * a page has nothing to wait for before offering them its changes.
+   */
+  public static actsOnEveryTeamOwnedRule(): boolean {
+    if (User.isMasterAdmin()) {
+      return true;
+    }
+
+    return TeamOwnedRuleHeld.actsOnEveryTeamOwnedRule(
+      HeldPermissionsUtil.fromRows({
+        rows: PermissionUtil.getProjectPermissions()?.permissions || [],
+        globalPermissions:
+          PermissionUtil.getGlobalPermissions()?.globalPermissions || [],
+      }),
+    );
+  }
+
+  /*
+   * A change of one rule teams own (TeamOwnedRuleHeld): allowed when the
+   * reader's own permissions allow it and - on a rule some teams own - the
+   * teams of theirs that own it allow it too, or they change every rule.
+   * Refused by their own permissions, it says what check says. Refused only
+   * by who owns the rule, it says so with `reason` (the teams named) after
+   * the lock's first sentence - also for a reader on none of the teams that
+   * own it, who holds nothing on the rule at all.
+   *
+   * Asked while the page is still reading who owns the rule (owningTeamIds
+   * undefined), it holds the change back with nothing to say yet - as check
+   * does while the permission snapshot loads - so the page offers no change
+   * it may be about to lock. Unless who owns the rule cannot matter: the
+   * reader's own permissions refuse the change, which it says as ever, or
+   * they change every rule.
+   */
+  public static checkTeamOwnedRule(
+    model: PermissionCheckableModel,
+    action: ModelAction.Update | ModelAction.Delete,
+    data: {
+      owningTeamIds: ReadonlyArray<string> | undefined;
+      reason: string;
+      options?: PermissionGateOptions | undefined;
+    },
+  ): PermissionGateResult {
+    const ownResult: PermissionGateResult = this.check(
+      model,
+      action,
+      data.options,
+    );
+
+    if (!ownResult.isAllowed || User.isMasterAdmin()) {
+      return ownResult;
+    }
+
+    if (data.owningTeamIds === undefined) {
+      return this.actsOnEveryTeamOwnedRule() ? ownResult : { isAllowed: false };
+    }
+
+    const held: HeldPermissions | null = this.getHeldOnTeamOwnedRule({
+      owningTeamIds: data.owningTeamIds,
+    });
+
+    if (
+      !held ||
+      (this.isLoaded(held) &&
+        this.snapshotAllows(model, action, { ...data.options, held: held }))
+    ) {
+      return ownResult;
+    }
+
+    return {
+      isAllowed: false,
+      disabledReason: `${this.buildFirstSentence({
+        singularName:
+          data.options?.singularName || model.singularName || "item",
+        verb: (data.options?.verb?.trim() || action).toLowerCase(),
+        sentence: data.options?.sentence,
+      })} ${data.reason}`,
+    };
+  }
+
+  /*
+   * The teams whose allow rows give the reader `permission`, as the stored
+   * snapshot names them, by the one rule (HeldPermissionsUtil
+   * .getTeamGrants) - each with whether one of its rows reaches the whole
+   * project. For a permission that reaches the people of the team it is
+   * given to (Manage On-Call Policy User Overrides for Own Team). Whether
+   * the reader holds it at all, blocks weighed, is holdsAnyOf's to say.
+   */
+  public static getTeamGrants(
+    permission: Permission,
+    options?: { rows?: ReadonlyArray<UserPermission> | undefined },
+  ): TeamGrants {
+    return HeldPermissionsUtil.getTeamGrants(
+      options?.rows ||
+        PermissionUtil.getProjectPermissions()?.permissions ||
+        [],
+      permission,
+    );
+  }
+
+  /*
    * The ids of the teams the reader's permissions are granted on
    * (UserPermission.teamId), as the stored snapshot names them: the teams
    * whose permissions they act with.
@@ -533,6 +926,326 @@ export default class PermissionGate {
     }
 
     return teamIds;
+  }
+
+  /*
+   * WHERE THE READER'S GRANTS OF ONE MODEL ACTION REACH (#7517), for a page
+   * that offers records by whether the reader may act on each one - the
+   * status page setup's list of the pages a person may change. The rows of
+   * the action's own permissions, or its operational-resource wildcard,
+   * that grant it and those that take it away, as the server counts them
+   * (HeldPermissionsUtil), read for the reach each one gives
+   * (PermissionGateActionReach). Whether the reader may take the action at
+   * all is check's to say; this says where.
+   */
+  public static getActionReach(
+    model: PermissionCheckableModel,
+    action: ModelAction,
+  ): PermissionGateActionReach {
+    const modelPermissions: Array<Permission> = this.getModelPermissions(
+      model,
+      action,
+    );
+    const wildcard: Permission | null = HeldPermissionsUtil.getModelWildcard({
+      isOperationalResource: model.isOperationalResource,
+      operation: action,
+    });
+    const held: HeldPermissions = this.getHeldPermissions();
+    const granting: Array<Permission> =
+      HeldPermissionsUtil.getGrantingPermissions(held, {
+        modelPermissions: modelPermissions,
+        wildcard: wildcard,
+      });
+    const blocking: Array<Permission> =
+      HeldPermissionsUtil.getLabelBlockingPermissions(held, {
+        modelPermissions: modelPermissions,
+        wildcard: wildcard,
+      });
+    const reach: PermissionGateActionReach = {
+      isProjectWide: granting.some((permission: Permission): boolean => {
+        return held.allowedProjectWide.includes(permission);
+      }),
+      labelIds: [],
+      reachesOwned: false,
+      blockedLabelIds: [],
+      ownedScopeTeamIds: [],
+    };
+
+    const rows: Array<UserPermission> =
+      PermissionUtil.getProjectPermissions()?.permissions || [];
+
+    for (const row of rows) {
+      if (!row || !row.permission) {
+        continue;
+      }
+
+      const labelIds: Array<string> = (row.labelIds || [])
+        .map(PermissionGate.idText)
+        .filter(Boolean);
+
+      if (HeldPermissionsUtil.isBlockRow(row)) {
+        if (blocking.includes(row.permission)) {
+          reach.blockedLabelIds.push(...labelIds);
+        }
+        continue;
+      }
+
+      // The team of a row that grants the action limited to owned records.
+      const teamId: string = PermissionGate.idText(row.teamId);
+
+      if (
+        row.scope === PermissionScope.Owned &&
+        (modelPermissions.includes(row.permission) ||
+          row.permission === wildcard) &&
+        teamId &&
+        !reach.ownedScopeTeamIds.includes(teamId)
+      ) {
+        reach.ownedScopeTeamIds.push(teamId);
+      }
+
+      if (!granting.includes(row.permission)) {
+        continue;
+      }
+
+      if (PermissionHelper.isLimitedToLabels(row)) {
+        reach.labelIds.push(...labelIds);
+      } else if (
+        row.scope === PermissionScope.Owned &&
+        PermissionHelper.isScopeApplicable(row.permission)
+      ) {
+        reach.reachesOwned = true;
+      }
+    }
+
+    return reach;
+  }
+
+  /*
+   * WHETHER THE READER READS ONE COLUMN ON FEWER OF A LABELLED MODEL'S
+   * RECORDS THAN THE MODEL ITSELF (#11437) - a monitor's secret keys, a
+   * runner's key, for a Viewer over the whole project who is a Project
+   * Member on one label - by the rule the server leaves such a column out of
+   * the other records by, and refuses an order by it
+   * (AccessControlPermission.getColumnsKeptToLabels,
+   * checkSortOnColumnsKeptToLabels): the column's read granted limited to
+   * labels alone, and the model's read not kept to those labels already.
+   * The labels it is read on, or null. A grant scoped to Owned beside the
+   * column's labels leaves where it is read to the records' owners: null,
+   * and the server keeps the last word.
+   */
+  public static getColumnKeptToLabels(
+    model: ColumnPermissionCheckableModel & LabelledGateModel,
+    column: string,
+  ): ColumnKeptToLabelsOnClient | null {
+    if (User.isMasterAdmin() || !model.getAccessControlColumn?.()) {
+      return null;
+    }
+
+    const readPermissions: Array<Permission> =
+      model.getColumnAccessControlForAllColumns()[column]?.read || [];
+
+    if (readPermissions.length === 0 || !this.canReadColumn(model, column)) {
+      return null;
+    }
+
+    const rows: Array<UserPermission> = this.getSnapshotRows();
+    const held: HeldPermissions = HeldPermissionsUtil.fromRows({ rows: rows });
+
+    if (!this.isLoaded(held)) {
+      return null;
+    }
+
+    const labelRows: LabelRuleRows = LabelAccess.readRows(rows);
+
+    const columnGrant: LabelGrant = LabelAccess.getGrant({
+      rows: labelRows,
+      permissions: HeldPermissionsUtil.getGrantingPermissions(held, {
+        modelPermissions: readPermissions,
+        wildcard: HeldPermissionsUtil.getColumnWildcard({
+          isOperationalResource: model.isOperationalResource,
+          operation: "read",
+          tablePermissions: this.getTablePermissions(model, "read"),
+          columnPermissions: readPermissions,
+        }),
+      }),
+      ownedScopeNarrows: (): boolean => {
+        return true;
+      },
+    });
+
+    if (columnGrant.labelIds.length === 0 || columnGrant.ownedTeamIds) {
+      return null;
+    }
+
+    const tableReadPermissions: Array<Permission> = this.getTablePermissions(
+      model,
+      "read",
+    );
+
+    const readGrant: LabelGrant = LabelAccess.getGrant({
+      rows: labelRows,
+      permissions: HeldPermissionsUtil.getGrantingPermissions(held, {
+        modelPermissions: tableReadPermissions,
+        wildcard: HeldPermissionsUtil.getModelWildcard({
+          isOperationalResource: model.isOperationalResource,
+          operation: ModelAction.Read,
+        }),
+      }),
+      ownedScopeNarrows: (): boolean => {
+        return true;
+      },
+    });
+
+    if (
+      readGrant.labelIds.length > 0 &&
+      LabelAccess.isGrantWithin(readGrant, columnGrant)
+    ) {
+      return null;
+    }
+
+    return {
+      column: column,
+      labelIds: columnGrant.labelIds.map((labelId: ObjectID): string => {
+        return LabelAccess.readId(labelId);
+      }),
+    };
+  }
+
+  /*
+   * WHETHER THE READER READS ONE COLUMN ONLY ON THE RECORDS THEY OR THEIR
+   * TEAMS OWN (#11437), however far their read of the model reaches - a
+   * runner's key, for a Viewer over the whole project who is a Runbook
+   * Admin scoped to Owned - by the rule the server leaves such a column out
+   * of the other records by, and refuses an order or a filter by it
+   * (OwnedScopePermission.getColumnsKeptToOwners): a kind with owners, a
+   * column only those who may change the kind read, every grant that lets
+   * the reader read it scoped to Owned, and the model's read not kept to
+   * those grants' teams' records already.
+   */
+  public static isColumnKeptToOwners(
+    model: ColumnPermissionCheckableModel & LabelledGateModel & OwnedKindModel,
+    column: string,
+  ): boolean {
+    if (User.isMasterAdmin() || !KindsWithOwners.hasOwners(model)) {
+      return false;
+    }
+
+    const readPermissions: Array<Permission> =
+      model.getColumnAccessControlForAllColumns()[column]?.read || [];
+    const changePermissions: Array<Permission> =
+      model.getUpdatePermissions() || [];
+
+    if (
+      readPermissions.length === 0 ||
+      !readPermissions.every((permission: Permission): boolean => {
+        return changePermissions.includes(permission);
+      }) ||
+      !this.canReadColumn(model, column)
+    ) {
+      return false;
+    }
+
+    const rows: Array<UserPermission> = this.getSnapshotRows();
+    const grantingRows: Array<UserPermission> = rows.filter(
+      (row: UserPermission): boolean => {
+        return (
+          Boolean(row && row.permission) &&
+          !HeldPermissionsUtil.isBlockRow(row) &&
+          readPermissions.includes(row.permission)
+        );
+      },
+    );
+
+    if (
+      grantingRows.length === 0 ||
+      !grantingRows.every((row: UserPermission): boolean => {
+        return (
+          PermissionHelper.isScopeApplicable(row.permission) &&
+          row.scope === PermissionScope.Owned
+        );
+      })
+    ) {
+      return false;
+    }
+
+    // The read keeps to owned records already, of teams that are all the column's.
+    if (!KindsWithOwners.leavesReadsAlone(model)) {
+      const held: HeldPermissions = HeldPermissionsUtil.fromRows({
+        rows: rows,
+      });
+      const readOnlyOwned: Array<UserPermission> | null =
+        LabelAccess.getOwnedOnlyRows(
+          LabelAccess.readRows(rows),
+          HeldPermissionsUtil.getGrantingPermissions(held, {
+            modelPermissions: this.getTablePermissions(model, "read"),
+            wildcard: HeldPermissionsUtil.getModelWildcard({
+              isOperationalResource: model.isOperationalResource,
+              operation: ModelAction.Read,
+            }),
+          }),
+        );
+
+      if (readOnlyOwned) {
+        const columnTeams: Set<string> = new Set<string>(
+          HeldPermissionsUtil.getTeamIdsOfRows(grantingRows).map(
+            (teamId: ObjectID): string => {
+              return LabelAccess.readId(teamId);
+            },
+          ),
+        );
+
+        if (
+          HeldPermissionsUtil.getTeamIdsOfRows(readOnlyOwned).every(
+            (teamId: ObjectID): boolean => {
+              return columnTeams.has(LabelAccess.readId(teamId));
+            },
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /*
+   * The reader's rows in the project this tab shows, allow and block, with
+   * their global permissions as rows with no labels - the rows the server's
+   * request carries (DatabaseCommonInteractionPropsUtil.getPermissionRows).
+   * What the record locks weigh as well (RecordLocks).
+   */
+  public static getSnapshotRows(): Array<UserPermission> {
+    return [
+      ...(PermissionUtil.getProjectPermissions()?.permissions || []),
+      ...(PermissionUtil.getGlobalPermissions()?.globalPermissions || []).map(
+        (permission: Permission): UserPermission => {
+          return {
+            _type: "UserPermission",
+            permission: permission,
+            labelIds: [],
+            isBlockPermission: false,
+          };
+        },
+      ),
+    ];
+  }
+
+  // An id as a permission row carries it, compared in any case.
+  private static idText(value: unknown): string {
+    if (!value) {
+      return "";
+    }
+
+    // An ObjectID read back from storage without its type: { value }.
+    if (
+      typeof value === "object" &&
+      "value" in (value as Record<string, unknown>)
+    ) {
+      return String((value as { value: unknown }).value).toLowerCase();
+    }
+
+    return String(value).toLowerCase();
   }
 
   /*
@@ -649,8 +1362,13 @@ export default class PermissionGate {
     columnPermissions: Array<Permission>;
     options?: PermissionGateOptions | undefined;
   }): PermissionGateResult {
+    /*
+     * Refused on the record the page is open on, the reader holds what the
+     * column asks: the record's reason stands (weighRecordAccess).
+     */
     if (
       !data.recordGate.disabledReason ||
+      data.recordGate.isRefusedOnRecord ||
       data.columnPermissions.length === 0
     ) {
       return data.recordGate;
@@ -843,11 +1561,38 @@ export default class PermissionGate {
 
     const translator: Translator = getGlobalTranslator();
 
+    const sentence: string =
+      translator.translateText(options.sentence) || options.sentence;
+
+    /*
+     * Refused on a private record that the reader's own permissions would
+     * allow: the teams of theirs that own it may not (PrivateRecordScope),
+     * as check says it - naming a permission they hold would only puzzle
+     * them. A fix OneUptime AI proposed for a private incident, say (#8913).
+     */
+    if (
+      options.privateRecordReason &&
+      HeldPermissionsUtil.holdsAnyOf(
+        this.getHeldPermissions({
+          ...options,
+          held: undefined,
+          permissions: undefined,
+        }),
+        permissions,
+        options,
+      )
+    ) {
+      return {
+        isAllowed: false,
+        // Two whole sentences, each looked up whole, run together as the reader's script runs them.
+        disabledReason: joinSentences([sentence, options.privateRecordReason]),
+      };
+    }
+
     return {
       isAllowed: false,
       disabledReason: this.appendPermissionsToSentence({
-        sentence:
-          translator.translateText(options.sentence) || options.sentence,
+        sentence: sentence,
         permissions: [...permissions],
         held: held,
       }),
@@ -913,15 +1658,20 @@ export default class PermissionGate {
     return ownSentence
       ? translator.translateText(ownSentence) || ownSentence
       : template
-        ? translator.translateTemplate(template, {
-            itemName: translatableTerm(singularName),
-          })
+        ? translator.translateTemplate(
+            template,
+            {
+              itemName: translatableTerm(singularName),
+            },
+            LOCK_SENTENCE_OPTIONS,
+          )
         : translator.translateTemplate(
             "You do not have permission to {{action}} this {{itemName}}.",
             {
               action: translatableTerm(verb),
               itemName: translatableTerm(singularName),
             },
+            LOCK_SENTENCE_OPTIONS,
           );
   }
 
@@ -948,18 +1698,41 @@ export default class PermissionGate {
   }
 
   /*
+   * What would let the reader see or do what is refused, where the refusal
+   * has a title of its own instead of a first sentence - a no-access
+   * state's lock and "You don't have access to this list": the team block
+   * that refuses it ("A team you are on blocks Read Runbook Execution."),
+   * or else what would allow it ("You need this permission: Read Runbook
+   * Execution.", getNeededPermissionsSentence). Empty when there is nothing
+   * to name.
+   */
+  public static getAllowingSentence(data: {
+    permissions: ReadonlyArray<Permission>;
+    options?: PermissionGateOptions | undefined;
+    translator?: Translator | undefined;
+  }): string {
+    return this.appendPermissionsToSentence({
+      sentence: "",
+      permissions: [...data.permissions],
+      held: this.getHeldPermissions(data.options),
+      translator: data.translator,
+    }).trim();
+  }
+
+  /*
    * A refusal's first sentence, already in the reader's language, then -
-   * when a team's block is what refuses - "A team you are on blocks ...";
-   * otherwise, when there are permissions to name, what would allow it
-   * (getNeededPermissionsSentence).
+   * when a team's block is what refuses - "A team you are on blocks ..."
+   * (naming the blocking team(s) when known); otherwise, when there are
+   * permissions to name, what would allow it (getNeededPermissionsSentence).
    */
   private static appendPermissionsToSentence(data: {
     sentence: string;
     permissions: Array<Permission>;
     held: HeldPermissions;
+    translator?: Translator | undefined;
   }): string {
     const sentence: string = data.sentence;
-    const translator: Translator = getGlobalTranslator();
+    const translator: Translator = data.translator || getGlobalTranslator();
 
     const blockedPermissions: Array<Permission> = data.permissions.filter(
       (permission: Permission): boolean => {
@@ -968,15 +1741,54 @@ export default class PermissionGate {
     );
 
     if (blockedPermissions.length > 0) {
-      return `${sentence} ${translator.translateTemplate(
-        BLOCKED_PERMISSION_TEMPLATE,
-        {
-          permissions: this.translateTitles(
-            this.getPermissionTitles(blockedPermissions),
-            translator,
-          ),
-        },
-      )}`;
+      const blockingTeams: Array<string> = [];
+
+      if (data.held.blockedTeamNames) {
+        for (const permission of blockedPermissions) {
+          for (const teamName of data.held.blockedTeamNames[permission] || []) {
+            if (teamName && !blockingTeams.includes(teamName)) {
+              blockingTeams.push(teamName);
+            }
+          }
+        }
+      }
+
+      const translatedPermissions: string = this.translateTitles(
+        this.getPermissionTitles(blockedPermissions),
+        translator,
+      );
+
+      let blockSentence: string;
+
+      if (blockingTeams.length === 1) {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_BY_TEAM_PERMISSION_TEMPLATE,
+          {
+            team: blockingTeams[0]!,
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      } else if (blockingTeams.length > 1) {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_BY_TEAMS_PERMISSION_TEMPLATE,
+          {
+            teams: blockingTeams.join(getListSeparator(blockingTeams)),
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      } else {
+        blockSentence = translator.translateTemplate(
+          BLOCKED_PERMISSION_TEMPLATE,
+          {
+            permissions: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      }
+
+      return `${sentence} ${blockSentence}`;
     }
 
     const needed: string = this.getNeededPermissionsSentence(
@@ -988,12 +1800,38 @@ export default class PermissionGate {
   }
 
   /*
+   * A permission a lock names as a role: a built-in role, or a product's
+   * level (Cloud Admin, Network Viewer: Types/Product/ProductLevels), which
+   * is a project-wide role kept to one product's records.
+   */
+  private static isNamedAsRole(
+    permissionProps: PermissionProps | undefined,
+  ): boolean {
+    return Boolean(
+      permissionProps &&
+        (permissionProps.isRolePermission ||
+          isProductLevelPermission(permissionProps.permission)),
+    );
+  }
+
+  // A permission of a list's own, which a team or a custom role can be given.
+  private static isOwnPermission(
+    permissionProps: PermissionProps | undefined,
+  ): boolean {
+    return Boolean(
+      permissionProps &&
+        !this.isNamedAsRole(permissionProps) &&
+        permissionProps.isAssignableToTenant,
+    );
+  }
+
+  /*
    * What a lock names of a list of permissions that would allow it, in the
    * list's order (see NEEDS_PERMISSION_TEMPLATE): the permissions of its
-   * own that a team or a custom role can be given; the built-in roles when
-   * it has none; and when it has neither (Public, Logged in User), every
-   * title it has, as before. Unknown permissions are skipped
-   * (getPermissionTitles).
+   * own that a team or a custom role can be given; the built-in roles and
+   * the products' levels when it has none; and when it has neither
+   * (Public, Logged in User), every title it has, as before. Unknown
+   * permissions are skipped (getPermissionTitles).
    */
   public static getPermissionsToName(
     permissions: ReadonlyArray<Permission>,
@@ -1002,13 +1840,7 @@ export default class PermissionGate {
 
     const own: Array<Permission> = permissions.filter(
       (permission: Permission): boolean => {
-        const permissionProps: PermissionProps | undefined = props[permission];
-
-        return Boolean(
-          permissionProps &&
-            !permissionProps.isRolePermission &&
-            permissionProps.isAssignableToTenant,
-        );
+        return this.isOwnPermission(props[permission]);
       },
     );
 
@@ -1018,7 +1850,7 @@ export default class PermissionGate {
 
     const roles: Array<Permission> = permissions.filter(
       (permission: Permission): boolean => {
-        return Boolean(props[permission]?.isRolePermission);
+        return this.isNamedAsRole(props[permission]);
       },
     );
 
@@ -1030,6 +1862,277 @@ export default class PermissionGate {
       titles: this.getPermissionTitles([...permissions]),
       areRoles: false,
     };
+  }
+
+  /*
+   * What a list of a model's records names to someone who may read none of
+   * it (the table's no-access state): of the model's read list, the
+   * permissions of its own kind - in the groups its create, edit and delete
+   * permissions are in. Probe's read list holds 22 permissions a team can
+   * be given, 21 of them a monitor's, a network device's, a discovery
+   * scan's, a network site's or a vCenter's, which let a picker show the
+   * project's probes; the one to ask for to read the Probes list is Read
+   * Probe. Project User - held by every member - leaves the lists of teams
+   * and labels the same way. The whole read list, as before, where the
+   * model writes nothing of its own or none of its readers is of its kind.
+   */
+  public static getReadPermissionsOfItsKind(
+    model: PermissionCheckableModel,
+  ): Array<Permission> {
+    const props: Dictionary<PermissionProps> = getPermissionProps();
+    const read: Array<Permission> = model.getReadPermissions() || [];
+
+    const isOwn: (permission: Permission) => boolean = (
+      permission: Permission,
+    ): boolean => {
+      return this.isOwnPermission(props[permission]);
+    };
+
+    const kinds: Set<PermissionProps["group"]> = new Set(
+      [
+        ...(model.getCreatePermissions() || []),
+        ...(model.getUpdatePermissions() || []),
+        ...(model.getDeletePermissions() || []),
+      ]
+        .filter(isOwn)
+        .map((permission: Permission): PermissionProps["group"] => {
+          return (props[permission] as PermissionProps).group;
+        }),
+    );
+
+    const ofItsKind: Array<Permission> = read.filter(
+      (permission: Permission): boolean => {
+        return (
+          isOwn(permission) &&
+          kinds.has((props[permission] as PermissionProps).group)
+        );
+      },
+    );
+
+    return ofItsKind.length > 0 ? ofItsKind : read;
+  }
+
+  /*
+   * Narrowest / least-privileged built-in role (domain role or product level,
+   * else project-wide role) that grants an operation from `permissions`.
+   * Ranked least-privileged first so blocked users are told the safest role
+   * to request (e.g. Incident Member instead of Project Owner).
+   */
+  public static getNearestBuiltInRole(
+    permissions: ReadonlyArray<Permission>,
+  ): SuggestedBuiltInRole | null {
+    const props: Dictionary<PermissionProps> = getPermissionProps();
+
+    const rankOf: (permission: Permission, title: string) => number = (
+      permission: Permission,
+      title: string,
+    ): number => {
+      if (permission === Permission.ProjectOwner) {
+        return 70;
+      }
+
+      if (permission === Permission.ProjectAdmin) {
+        return 60;
+      }
+
+      if (permission === Permission.ProjectMember) {
+        return 50;
+      }
+
+      if (permission === Permission.Viewer) {
+        return 40;
+      }
+
+      // Area / product-level roles: Viewer < Member < Admin.
+      if (title.endsWith(" Viewer")) {
+        return 10;
+      }
+
+      if (title.endsWith(" Member")) {
+        return 20;
+      }
+
+      if (title.endsWith(" Admin")) {
+        return 30;
+      }
+
+      return 35;
+    };
+
+    let best: { role: SuggestedBuiltInRole; rank: number } | null = null;
+
+    for (const permission of permissions) {
+      const permissionProp: PermissionProps | undefined = props[permission];
+
+      if (!this.isNamedAsRole(permissionProp) || !permissionProp) {
+        continue;
+      }
+
+      const rank: number = rankOf(permission, permissionProp.title);
+
+      if (!best || rank < best.rank) {
+        best = {
+          role: { permission: permission, title: permissionProp.title },
+          rank: rank,
+        };
+      }
+    }
+
+    return best ? best.role : null;
+  }
+
+  /*
+   * Suggests the nearest built-in role alongside the granular permission name
+   * so blocked users know which role to ask a Project Admin / Owner for
+   * (e.g. "Ask a Project Admin for the Incident Member role (needs Create Incident).").
+   */
+  public static getSuggestedRoleSentence(
+    permissions: ReadonlyArray<Permission>,
+    translator?: Translator | undefined,
+    preferredPermissions?: ReadonlyArray<Permission> | undefined,
+  ): string {
+    const words: Translator = translator || getGlobalTranslator();
+    const nearestRole: SuggestedBuiltInRole | null =
+      this.getNearestBuiltInRole(permissions);
+
+    if (!nearestRole) {
+      return "";
+    }
+
+    const canAdminGrant: boolean = permissions.includes(
+      Permission.ProjectAdmin,
+    );
+    const translatedRole: string =
+      words.translateText(nearestRole.title) || nearestRole.title;
+
+    const named: PermissionsToName = this.getPermissionsToName(
+      preferredPermissions && preferredPermissions.length > 0
+        ? preferredPermissions
+        : permissions,
+    );
+
+    if (!named.areRoles && named.titles.length > 0) {
+      const translatedPermissions: string = this.translateTitles(
+        named.titles.slice(0, 2),
+        words,
+      );
+
+      return words.translateTemplate(
+        canAdminGrant
+          ? SUGGESTED_ROLE_WITH_PERMISSION_ADMIN_TEMPLATE
+          : SUGGESTED_ROLE_WITH_PERMISSION_OWNER_TEMPLATE,
+        {
+          role: translatedRole,
+          permission: translatedPermissions,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    return words.translateTemplate(
+      canAdminGrant
+        ? SUGGESTED_ROLE_ONLY_ADMIN_TEMPLATE
+        : SUGGESTED_ROLE_ONLY_OWNER_TEMPLATE,
+      {
+        role: translatedRole,
+      },
+      LOCK_SENTENCE_OPTIONS,
+    );
+  }
+
+  /*
+   * Builds a copy-ready access request message containing the page/resource
+   * name, URL, nearest built-in role (and granular permission), or the active
+   * team block reason, so a blocked user can paste it straight to an admin.
+   */
+  public static buildAccessRequestText(data: {
+    pageTitle: string;
+    pageUrl: string;
+    permissions: ReadonlyArray<Permission>;
+    preferredPermissions?: ReadonlyArray<Permission> | undefined;
+    held?: HeldPermissions | undefined;
+    translator?: Translator | undefined;
+  }): string {
+    const words: Translator = data.translator || getGlobalTranslator();
+    const held: HeldPermissions = data.held || this.getHeldPermissions();
+    const page: string = data.pageTitle.trim() || "this page";
+    const url: string = data.pageUrl.trim() || "/";
+
+    const blockedPermissions: Array<Permission> = data.permissions.filter(
+      (permission: Permission): boolean => {
+        return held.blocked.includes(permission);
+      },
+    );
+
+    if (blockedPermissions.length > 0) {
+      const blockReason: string = this.appendPermissionsToSentence({
+        sentence: "",
+        permissions: [...data.permissions],
+        held: held,
+        translator: words,
+      }).trim();
+
+      return words.translateTemplate(
+        ACCESS_REQUEST_BLOCKED_TEMPLATE,
+        {
+          page: page,
+          url: url,
+          reason: blockReason,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    const nearestRole: SuggestedBuiltInRole | null = this.getNearestBuiltInRole(
+      data.permissions,
+    );
+    const named: PermissionsToName = this.getPermissionsToName(
+      data.preferredPermissions && data.preferredPermissions.length > 0
+        ? data.preferredPermissions
+        : data.permissions,
+    );
+    const translatedPermissions: string =
+      !named.areRoles && named.titles.length > 0
+        ? this.translateTitles(named.titles.slice(0, 2), words)
+        : "";
+
+    if (nearestRole) {
+      const translatedRole: string =
+        words.translateText(nearestRole.title) || nearestRole.title;
+
+      if (translatedPermissions) {
+        return words.translateTemplate(
+          ACCESS_REQUEST_ROLE_WITH_PERMISSION_TEMPLATE,
+          {
+            page: page,
+            url: url,
+            role: translatedRole,
+            permission: translatedPermissions,
+          },
+          LOCK_SENTENCE_OPTIONS,
+        );
+      }
+
+      return words.translateTemplate(
+        ACCESS_REQUEST_ROLE_ONLY_TEMPLATE,
+        {
+          page: page,
+          url: url,
+          role: translatedRole,
+        },
+        LOCK_SENTENCE_OPTIONS,
+      );
+    }
+
+    return words.translateTemplate(
+      ACCESS_REQUEST_PERMISSION_ONLY_TEMPLATE,
+      {
+        page: page,
+        url: url,
+        permission: translatedPermissions || page,
+      },
+      LOCK_SENTENCE_OPTIONS,
+    );
   }
 
   /*
@@ -1055,19 +2158,29 @@ export default class PermissionGate {
 
     if (named.areRoles) {
       return named.titles.length === 1
-        ? words.translateTemplate(NEEDS_ROLE_TEMPLATE, { role: titles })
-        : words.translateTemplate(NEEDS_ONE_OF_ROLES_TEMPLATE, {
-            roles: titles,
-          });
+        ? words.translateTemplate(
+            NEEDS_ROLE_TEMPLATE,
+            { role: titles },
+            LOCK_SENTENCE_OPTIONS,
+          )
+        : words.translateTemplate(
+            NEEDS_ONE_OF_ROLES_TEMPLATE,
+            { roles: titles },
+            LOCK_SENTENCE_OPTIONS,
+          );
     }
 
     return named.titles.length === 1
-      ? words.translateTemplate(NEEDS_PERMISSION_TEMPLATE, {
-          permission: titles,
-        })
-      : words.translateTemplate(NEEDS_ONE_OF_PERMISSIONS_TEMPLATE, {
-          permissions: titles,
-        });
+      ? words.translateTemplate(
+          NEEDS_PERMISSION_TEMPLATE,
+          { permission: titles },
+          LOCK_SENTENCE_OPTIONS,
+        )
+      : words.translateTemplate(
+          NEEDS_ONE_OF_PERMISSIONS_TEMPLATE,
+          { permissions: titles },
+          LOCK_SENTENCE_OPTIONS,
+        );
   }
 
   /*
@@ -1132,9 +2245,9 @@ export default class PermissionGate {
    * The table's own list for an operation, which decides whether a column
    * that lets in everyone it does accepts the table's operational-resource
    * wildcard (HeldPermissionsUtil.getColumnWildcard), as the server's column
-   * check reads it.
+   * check reads it - here and in a record's column lock (RecordLocks).
    */
-  private static getTablePermissions(
+  public static getTablePermissions(
     model: ColumnPermissionCheckableModel,
     operation: ColumnOperation,
   ): Array<Permission> {
@@ -1270,6 +2383,67 @@ export default class PermissionGate {
         columnPermissions: columnPermissions,
       },
     );
+  }
+
+  /*
+   * Whether the user may read one column of a record a relation reaches -
+   * `{ dataStore: { sensitivity: true } }` on a data asset - as the server
+   * decides a select through the relation (RelationReadersUtil
+   * .mayReadThroughRelation, QueryPermission.checkRelationQueryPermission):
+   * a label every reader of the relation reads; a column held to its own
+   * read only when the user may read it on the related record (#10281); an
+   * id or a time by the related record's read; nothing else. On a person's
+   * own records CurrentUser is never counted, as the server never counts it
+   * through a relation the read is not pinned to them by. A master admin
+   * reads everything.
+   *
+   * Before the snapshot has landed nothing tells a column the user may read
+   * from one they may not, so this answers yes and the server decides, as a
+   * table asks for its secondary fields (BaseModelTable): answering no would
+   * leave the column out of a read for the readers who may read it too,
+   * with nothing to read it again once the snapshot lands.
+   */
+  public static canReadThroughRelation(
+    relatedModel: BaseModel,
+    column: string,
+    options?: PermissionGateOptions | undefined,
+  ): boolean {
+    if (User.isMasterAdmin() || !this.hasPermissionSnapshot(options)) {
+      return true;
+    }
+
+    const isPersonsOwnRecord: boolean =
+      relatedModel.tableName === "User" ||
+      Boolean(relatedModel.getUserColumn());
+
+    return RelationReadersUtil.mayReadThroughRelation({
+      relatedModel: relatedModel,
+      column: column,
+      held: this.getHeldPermissions(options),
+      notCounted: isPersonsOwnRecord ? [Permission.CurrentUser] : [],
+    });
+  }
+
+  /*
+   * A select as this user sends it: every column of a related record that
+   * a relation reads only for those who may read it on the record itself,
+   * and this user may not (canReadThroughRelation), left out - so a page
+   * reads the rest in one request, rather than being refused all of it for
+   * one column (RelationReadersUtil.getSelectReadableThroughRelations,
+   * #10281). The select handed in is never changed.
+   */
+  public static getSelectReadableThroughRelations<TBaseModel extends BaseModel>(
+    modelType: { new (): TBaseModel },
+    select: Select<TBaseModel>,
+    options?: PermissionGateOptions | undefined,
+  ): Select<TBaseModel> {
+    return RelationReadersUtil.getSelectReadableThroughRelations<TBaseModel>({
+      model: new modelType(),
+      select: select,
+      mayRead: (relatedModel: BaseModel, column: string): boolean => {
+        return this.canReadThroughRelation(relatedModel, column, options);
+      },
+    });
   }
 
   /*

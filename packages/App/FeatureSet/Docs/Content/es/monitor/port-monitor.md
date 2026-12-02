@@ -31,7 +31,7 @@ Cuando una comprobación falla, la sonda también traza la ruta hasta el host y 
 
 ## Antes de empezar
 
-- **Un rol que pueda crear monitores**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, o un rol personalizado con el permiso Create Monitor.
+- **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
 - **Una sonda que pueda llegar al puerto.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege el servicio, permita que las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses) se conecten al puerto. Un servicio en una red privada, como una base de datos, necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red.
 
 ## Crear un monitor de puerto
@@ -41,21 +41,21 @@ Cuando una comprobación falla, la sonda también traza la ruta hasta el host y 
 
 Vaya a **Monitores** y haga clic en **Crear monitor**. En **Tipo de monitor**, elija **Puerto**.
 
-### Ponerle nombre
-
-Introduzca un **Nombre**, como `Orders database`, y haga clic en **Siguiente**.
-
 ### Introducir el host y el puerto
 
 En **Nombre de host o dirección IP**, introduzca el host en el que está el puerto, como `db.example.com` o `10.0.0.12`. En **Puerto**, introduzca el número de puerto, como `5432`.
 
+### Ponerle nombre
+
+El **Nombre** se rellena con lo que introdujo, por ejemplo `db.example.com:5432`. Consérvelo o introduzca uno propio, como `Orders database`, y haga clic en **Siguiente**.
+
 ### Probarlo
 
-Haga clic en **Probar monitor**, elija una sonda en **Seleccionar sonda** y haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra si se abrió la conexión y cuánto tardó cada parte.
+Haga clic en **Probar monitor**: la prueba empieza en una sonda que comprueba el monitor. Si quiere, elija otra en **Seleccionar sonda** y luego haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra si se abrió la conexión y cuánto tardó cada parte. También dice qué criterio cumple la respuesta y qué vendría después: el estado, el incidente o la alerta, y a quién se avisa.
 
 ### Revisar los criterios
 
-**Criterios del monitor** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando el puerto no acepta una conexión, en línea cuando la acepta. Cámbielos si lo necesita y haga clic en **Siguiente**.
+**Criterios** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando el puerto no acepta una conexión, en línea cuando la acepta. Cámbielos si lo necesita y haga clic en **Siguiente**.
 
 ### Elegir sondas y crear
 
@@ -108,11 +108,11 @@ Los criterios deciden cuándo el puerto cuenta como en línea, degradado o sin c
 
 | Filtro | Condiciones | Qué comprueba |
 | --- | --- | --- |
-| **Is Online** | **Verdadero**, **Falso** | Si el puerto aceptó una conexión. |
+| **En línea** | **Verdadero**, **Falso** | Si el puerto aceptó una conexión. |
 | **Tiempo de conexión total (DNS + TCP) (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | El tiempo de conexión completo, incluida la resolución DNS de un nombre de host. |
-| **Port DNS Lookup Time (in ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La resolución DNS antes del primer intento TCP. No tiene valor cuando el destino es una dirección IP. |
-| **Port TCP Connect Time (in ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Desde el primer intento TCP hasta que se acepta la conexión, incluida la alternancia entre IPv6 e IPv4. |
-| **Is Request Timeout** | **Verdadero**, **Falso** | Si la resolución DNS o la conexión TCP superó el tiempo de espera, en todos los intentos. |
+| **Tiempo de resolución DNS del puerto (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La resolución DNS antes del primer intento TCP. No tiene valor cuando el destino es una dirección IP. |
+| **Tiempo de conexión TCP del puerto (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Desde el primer intento TCP hasta que se acepta la conexión, incluida la alternancia entre IPv6 e IPv4. |
+| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si la resolución DNS o la conexión TCP superó el tiempo de espera, en todos los intentos. |
 
 Un criterio de resolución DNS no tiene nada que evaluar cuando el destino es una dirección IP. Para criterios que deben funcionar igual con nombres de host y direcciones IP, use el tiempo total o el tiempo de conexión TCP.
 
@@ -122,24 +122,26 @@ Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir
 
 Un monitor de puerto nuevo empieza con dos criterios:
 
-- **Sin conexión** — el puerto no acepta una conexión, después de todos los reintentos. El monitor se marca como **Sin conexión** y se crea un incidente llamado «_monitor name_ is offline». El incidente se resuelve solo cuando el puerto vuelve a aceptar conexiones.
+- **Sin conexión** — el puerto no acepta una conexión, después de todos los reintentos. El monitor se marca como **Sin conexión** y se crea un incidente llamado «_nombre del monitor_ está sin conexión». El incidente se resuelve solo cuando el puerto vuelve a aceptar conexiones.
 - **En línea** — el puerto acepta una conexión. El monitor se marca como **Operativo**.
 
 Los criterios se comprueban de arriba abajo, y el primero que coincide decide qué ocurre. Cuando ninguno coincide, el monitor muestra su estado predeterminado: **Operativo**, salvo que elija otro en **Más campos**, debajo de los criterios.
 
 ### Evaluar durante un periodo de tiempo
 
-**Evaluar estos criterios durante un periodo de tiempo** es una casilla debajo de un filtro, disponible para **Is Online**, **Tiempo de conexión total (DNS + TCP) (en ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** y **Is Request Timeout**. Actívela para juzgar una ventana de comprobaciones anteriores en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 a 60 minutos, en **Durante los últimos (en minutos)**.
+**Evaluar estos criterios durante un periodo de tiempo** es una casilla debajo de un filtro, disponible para **En línea**, **Tiempo de conexión total (DNS + TCP) (en ms)**, **Tiempo de resolución DNS del puerto (en ms)**, **Tiempo de conexión TCP del puerto (en ms)** y **Tiempo de espera de la solicitud agotado**. Actívela para juzgar una ventana de comprobaciones anteriores en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 minutos a 24 horas, en **En el último período de**.
 
 | Agregación | Coincide cuando |
 | --- | --- |
-| **Promedio**, **Suma**, **Maximum Value**, **Minimum Value** | Esa cifra, en la ventana, cumple la condición. Solo filtros numéricos. |
-| **All Values** | Cada comprobación de la ventana cumple la condición. |
-| **Any Value** | Al menos una comprobación de la ventana cumple la condición. |
+| **Promedio**, **Suma**, **Valor máximo**, **Valor mínimo**, **Percentil** | Esa cifra, en la ventana, cumple la condición, como el tiempo de respuesta p95. Solo filtros numéricos. |
+| **Todos los valores** | Cada comprobación de la ventana cumple la condición. |
+| **Cualquier valor** | Al menos una comprobación de la ventana cumple la condición. |
+| **Recuento**, **Porcentaje**, **Cambios de estado** | Cuántas comprobaciones cumplieron la condición, su proporción o cuántas veces pasaron de cumplirla a no cumplirla se compara con el número definido debajo. |
+| **Comprobación anterior** | Esta comprobación, comparada con la comprobación anterior de la sonda según **Cambio respecto a la comprobación anterior**: un tiempo de respuesta más de un 50 % por encima, por ejemplo. Un filtro verdadero o falso coincide en la comprobación que empezó a cumplir la condición. |
 
-**All Values** solo coincide cuando la ventana está realmente cubierta por datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Any Value** es el ajuste para «avísame en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
+La opción **Todos los valores** solo coincide cuando la ventana está realmente cubierta por datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Cualquier valor** es el ajuste para «avísame en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
 
-**Is Request Timeout** no es un número que OneUptime registre, así que registra si el filtro coincidió en cada comprobación, y juzga la ventana a partir de ese registro con **All Values** o **Any Value**.
+**Tiempo de espera de la solicitud agotado** no es un número que OneUptime registre, así que registra si el filtro coincidió en cada comprobación, y juzga la ventana a partir de ese registro con **Todos los valores** o **Cualquier valor**. También puede contarlo con **Recuento**, **Porcentaje** o **Cambios de estado**. Con **Comprobación anterior**, el filtro coincide en la comprobación en la que empezó a coincidir.
 
 Elija una ventana más larga que el intervalo de supervisión, para que contenga varias comprobaciones: un monitor que se comprueba cada 5 minutos tiene una sola comprobación en cualquier ventana de 5 minutos.
 
@@ -155,11 +157,11 @@ Elija una ventana más larga que el intervalo de supervisión, para que contenga
 
 | Objetivo | Filtro | Condición | Valor |
 | --- | --- | --- | --- |
-| Sin conexión cuando el puerto está cerrado | **Is Online** | **Falso** | — |
+| Sin conexión cuando el puerto está cerrado | **En línea** | **Falso** | — |
 | Alertar cuando la conexión es lenta | **Tiempo de conexión total (DNS + TCP) (en ms)** | **Mayor que** | `500` |
 | Marcar el servicio como degradado cuando tarda en conectar | **Tiempo de conexión total (DNS + TCP) (en ms)** | **Mayor que** | `200` |
-| Alertar cuando el DNS es lento | **Port DNS Lookup Time (in ms)** | **Mayor que** | `100` |
-| Alertar cuando el handshake TCP es lento | **Port TCP Connect Time (in ms)** | **Mayor que** | `250` |
+| Alertar cuando el DNS es lento | **Tiempo de resolución DNS del puerto (en ms)** | **Mayor que** | `100` |
+| Alertar cuando el handshake TCP es lento | **Tiempo de conexión TCP del puerto (en ms)** | **Mayor que** | `250` |
 
 ## Solución de problemas
 
@@ -168,7 +170,7 @@ La sonda no pudo abrir una conexión: un cortafuegos la descarta, el servicio so
 :::
 
 :::details El tiempo de resolución DNS siempre está vacío
-El destino es una dirección IP, así que no hay nada que resolver. Use en su lugar **Tiempo de conexión total (DNS + TCP) (en ms)** o **Port TCP Connect Time (in ms)**.
+El destino es una dirección IP, así que no hay nada que resolver. Use en su lugar **Tiempo de conexión total (DNS + TCP) (en ms)** o **Tiempo de conexión TCP del puerto (en ms)**.
 :::
 
 :::details Necesito comprobar un servicio UDP

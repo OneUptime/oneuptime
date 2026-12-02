@@ -590,13 +590,19 @@ describe("switching reports on", () => {
     expect(lines[StatusPageReportsCopy.nextReportTitle]).toContain(
       shownDate("2026-10-12T08:00:00.000Z"),
     );
-    expect(lines[StatusPageReportsCopy.howOftenTitle]).toBe("Every 2 weeks");
-    expect(lines[StatusPageReportsCopy.coversTitle]).toBe("A rolling 14 days");
+    expect(lines[StatusPageReportsCopy.howOftenTitle]).toBe(
+      "Every 2\u00A0weeks",
+    );
+    expect(lines[StatusPageReportsCopy.coversTitle]).toBe(
+      "A rolling 14\u00A0days",
+    );
   });
 
   test("a switch the server refuses moves back, says why, and shows no schedule", async () => {
     updateByIdMock.mockRejectedValue(
-      new Error("Please upgrade your plan to Growth to access this feature"),
+      new Error(
+        "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+      ),
     );
 
     await renderCard();
@@ -604,7 +610,7 @@ describe("switching reports on", () => {
 
     await waitFor(() => {
       expect(within(switchRow()).getByRole("alert")).toHaveTextContent(
-        "Please upgrade your plan to Growth to access this feature",
+        "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
       );
     });
     expect(reportsSwitch()).toHaveAttribute("aria-checked", "false");

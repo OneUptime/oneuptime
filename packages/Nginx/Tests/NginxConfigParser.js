@@ -252,14 +252,67 @@ function ingressListenEnvironment({
 }
 
 /**
- * What envsubst-on-templates.sh exports to name the primary server by: HOST
- * without its port, which is all of a Host header that nginx compares with a
- * server name.
+ * The names the primary server lists before HOST's
+ * (`server_name localhost ingress ${HOST_SERVER_NAME};`).
+ */
+const PRIMARY_SERVER_FIXED_NAMES = ["localhost", "ingress"];
+
+/**
+ * What envsubst-on-templates.sh exports to name the primary server by.
+ *
+ * HOST_WITHOUT_PORT is HOST without its port, which is all of a Host header
+ * that nginx compares with a server name. A bracketed IPv6 address keeps its
+ * brackets, as nginx keeps them in a Host ("[::1]:8080" is "[::1]"); one
+ * without brackets has no port, as all its colons are its own.
+ *
+ * HOST_SERVER_NAME is what the primary's server_name lists after localhost
+ * and ingress: HOST_WITHOUT_PORT, or nothing when it is one of those two, in
+ * any case (nginx reads server names in lower case), so that no name is
+ * listed twice (#8023).
  *
  * PrimaryServerName.test.js runs the real script and holds it to this.
  */
 function primaryServerNameEnvironment(host = "") {
-  return { HOST_WITHOUT_PORT: host.split(":")[0] };
+  const closingBracket = host.indexOf("]");
+  const colon = host.indexOf(":");
+  let hostWithoutPort = host;
+
+  if (host.startsWith("[") && closingBracket !== -1) {
+    hostWithoutPort = host.slice(0, closingBracket + 1);
+  } else if (colon !== -1 && colon === host.lastIndexOf(":")) {
+    hostWithoutPort = host.slice(0, colon);
+  }
+
+  return {
+    HOST_WITHOUT_PORT: hostWithoutPort,
+    HOST_SERVER_NAME: PRIMARY_SERVER_FIXED_NAMES.includes(
+      hostWithoutPort.toLowerCase(),
+    )
+      ? ""
+      : hostWithoutPort,
+  };
+}
+
+/**
+ * The settings of NGINX_HTTP2 that turn HTTP/2 off for HOST, in lower case.
+ */
+const PRIMARY_HTTP2_OFF_SETTINGS = ["off", "false", "no", "0"];
+
+/**
+ * What envsubst-on-templates.sh exports for NGINX_HTTP2, which the primary
+ * server's `http2` directive reads (`http2  ${NGINX_HTTP2};`): "off" for off,
+ * false, no or 0, in any case and with spaces around; "on" for anything else,
+ * the setting unset or empty included. A value the script does not know
+ * keeps HTTP/2 on, as it always was, and the script warns of it.
+ *
+ * PrimaryServerHttp2.test.js runs the real script and holds it to this.
+ */
+function primaryHttp2Environment(setting = "") {
+  const normalized = String(setting).replace(/\s/g, "").toLowerCase();
+
+  return {
+    NGINX_HTTP2: PRIMARY_HTTP2_OFF_SETTINGS.includes(normalized) ? "off" : "on",
+  };
 }
 
 function readNginxConf() {
@@ -273,7 +326,10 @@ module.exports = {
   readTemplate,
   readNginxConf,
   ingressListenEnvironment,
+  PRIMARY_SERVER_FIXED_NAMES,
   primaryServerNameEnvironment,
+  PRIMARY_HTTP2_OFF_SETTINGS,
+  primaryHttp2Environment,
   stripComments,
   findBlocks,
   getServerBlocks,

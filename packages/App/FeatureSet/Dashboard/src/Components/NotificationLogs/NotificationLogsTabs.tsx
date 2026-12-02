@@ -8,8 +8,15 @@ import WorkspaceLogsTable from "./WorkspaceLogsTable";
 import WhatsAppLogsTable from "./WhatsAppLogsTable";
 import TelegramLogsTable from "./TelegramLogsTable";
 import WebhookLogsTable from "./WebhookLogsTable";
+import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NOTIFICATION_LOGS_TAB_QUERY_PARAM,
+  NotificationLogsTab,
+  readNotificationLogsTab,
+} from "./NotificationLogsTabQuery";
 import Query from "Common/Types/BaseDatabase/Query";
 import BaseModel from "Common/Types/Workflow/Components/BaseModel";
+import Navigation from "Common/UI/Utils/Navigation";
 
 export interface NotificationLogsTabsProps {
   singularName?: string; // e.g., "incident", "alert", "scheduled maintenance", "status page" - optional for global logs
@@ -27,9 +34,21 @@ const NotificationLogsTabs: FunctionComponent<NotificationLogsTabsProps> = (
     query: props.query || {},
   };
 
+  /*
+   * The tab the address asks for (?tab=sms: NotificationLogsTabQuery), as
+   * the verify dialog's link to what became of a code opens it (#7374).
+   */
+  const requestedTab: NotificationLogsTab | null = readNotificationLogsTab(
+    Navigation.getQueryStringByName(NOTIFICATION_LOGS_TAB_QUERY_PARAM),
+  );
+
   return (
     <div>
       <Tabs
+        label="Notification Logs"
+        initialTabName={
+          requestedTab ? NOTIFICATION_LOGS_TAB_NAMES[requestedTab] : undefined
+        }
         tabs={[
           {
             name: "Email",
@@ -51,12 +70,18 @@ const NotificationLogsTabs: FunctionComponent<NotificationLogsTabsProps> = (
             name: "Webhook",
             children: <WebhookLogsTable {...commonProps} />,
           },
+          /*
+           * A phone call and a push notification, by keys that name their
+           * meaning (#11418): the bare "Call" is a function call in Chinese
+           * (调用), Korean (호출) and Russian (Вызов), and the bare "Push" a
+           * payment in Arabic (الدفع). English reads "Call" and "Push".
+           */
           {
-            name: "Call",
+            name: "Call (phone call)",
             children: <CallLogsTable {...commonProps} />,
           },
           {
-            name: "Push",
+            name: "Push (push notification)",
             children: <PushLogsTable {...commonProps} />,
           },
           {

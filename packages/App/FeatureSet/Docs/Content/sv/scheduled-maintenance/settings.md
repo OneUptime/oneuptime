@@ -19,10 +19,11 @@ Konfigurationen av underhåll finns i **Schemalagt underhåll**, inte i **Projek
 | **Runbook-regler** | Startar runbooks för matchande händelser.                           |
 | **Etikettregler**  | Lägger till etiketter på matchande händelser.                       |
 | **Påminnelseregler** | Påminner ägarna med ett intervall tills en händelse är slutförd.    |
+| **Granskningsloggar** | Visar vem som skapade, ändrade eller tog bort någon av dessa regler, och när. |
 
-Avsnittet **Inställningar** rymmer **Händelsestatus**, som beskrivs på [Underhållsstatusar](/docs/scheduled-maintenance/states), **Händelsemallar**, som beskrivs på [Mallar och återkommande händelser](/docs/scheduled-maintenance/templates), och sedan **Anteckningsmallar**, **Anpassade fält**, **Mätningar**, **Kalenderinställningar** och **Numrering**. **Kalenderinställningar** beskrivs på [Underhållskalender](/docs/scheduled-maintenance/calendar#externa-kalendrar), resten nedan.
+Avsnittet **Inställningar** rymmer **Underhållsstatus**, som beskrivs på [Underhållsstatusar](/docs/scheduled-maintenance/states), **Underhållsmallar**, som beskrivs på [Mallar och återkommande händelser](/docs/scheduled-maintenance/templates), och sedan **Anteckningsmallar**, **Godkännande av offentliga anteckningar**, **Anpassade fält**, **Mätningar**, **Kalenderinställningar** och **Numrering**. **Kalenderinställningar** beskrivs på [Underhållskalender](/docs/scheduled-maintenance/calendar#externa-kalendrar), resten nedan.
 
-Avsnittet **Arbetsyta** rymmer Slack- och Microsoft Teams-reglerna som publicerar händelser i kanaler. Se [Slack](/docs/workspace-connections/slack#aviseringsregler) och [Microsoft Teams](/docs/workspace-connections/microsoft-teams#aviseringsregler).
+Avsnittet **Arbetsyta** rymmer Slack- och Microsoft Teams-reglerna som publicerar händelser i kanaler: varje händelse när den skapas, sedan dess tillståndsändringar, anteckningar, ägare som läggs till och tas bort samt påminnelser, så som varje regel väljer i sitt steg **Uppdateringar**. Se [Slack](/docs/workspace-connections/slack#aviseringsregler) och [Microsoft Teams](/docs/workspace-connections/microsoft-teams#aviseringsregler).
 
 ## Reglerna som en ny händelse passerar
 
@@ -39,18 +40,18 @@ Reglerna skiljer sig åt i hur flera träffar avgörs:
 - **Ägarregler**, **Etikettregler** och **Runbook-regler** verkar alla när de matchar. Ägare och etiketter som flera regler lägger till läggs till en gång.
 - **Påminnelseregler** kontrolleras uppifrån och ned i sin lista, och den första träffen vinner. Dra en regel för att ändra dess plats; en ny regel hamnar sist.
 
-En ny regel börjar aktiverad; stäng av **Aktiverad** i dess redigeringsformulär för att pausa den, och listan visar en grön **Aktiverad** eller en röd **Inaktiverad** för varje regel. Ägar-, etikett- och runbook-regler verkar på händelser som skapas efter att du har sparat dem. För att tillämpa en ägar- eller etikettregel på de händelser du redan har använder du **Kör nu**: se [Köra regler på befintliga resurser](/docs/configuration/run-rules-now).
+En ny regel börjar aktiverad; stäng av **Aktiverad** i dess redigeringsformulär för att pausa den, och listan visar en grön **Aktiverad** eller en grå **Inaktiverad** för varje regel. Ägar-, etikett- och runbook-regler verkar på händelser som skapas efter att du har sparat dem. För att tillämpa en ägar- eller etikettregel på de händelser du redan har använder du **Kör nu**: se [Köra regler på befintliga resurser](/docs/configuration/run-rules-now).
 
 ## Ägar- och etikettregler
 
 **Ägarregler** lägger till ägaranvändare och ägarteam på nya händelser som matchar, och **Etikettregler** lägger till etiketter. Att skapa en tar två steg: **Matcha**, villkoren, och sedan **Ägare** eller **Etiketter**, det som regeln lägger till.
 
-| Villkor                                                         | Matchar                                                                    |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitorer**, **Händelseetiketter**, **Övervakningsetiketter** | Händelser med någon av de monitorer eller etiketter du väljer.             |
-| **Händelsetitel**, **Händelsebeskrivning**, **Övervakningsnamn**, **Övervakningsbeskrivning** | Ett mönster, som ett reguljärt uttryck, utan hänsyn till skiftläge. |
+I steget **Matcha** börjar **Gäller för** på **Alla underhållshändelser**: regeln verkar på varje ny händelse. För att snäva in den väljer du **Endast underhållshändelser som uppfyller villkoren**, fyller i villkoret som öppnas och klickar sedan på **Lägg till villkor** för vart och ett av de andra. Med två eller fler villkor väljer du **Matcha alla**, där vart och ett måste gälla, eller **Matcha något**, där ett räcker.
 
-En regel matchar bara när varje villkor du fyller i stämmer; ett villkor som lämnas tomt hoppas över.
+| Villkor                                                         | Jämför med                                                                 |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitorer**, **Händelseetiketter**, **Övervakningsetiketter** | **Har någon av**, **Har alla** eller **Har ingen av** de monitorer eller etiketter som du väljer. |
+| **Händelsetitel**, **Händelsebeskrivning**, **Övervakningsnamn**, **Övervakningsbeskrivning** | **Innehåller**, **Innehåller inte**, **Lika med**, **Inte lika med**, **Börjar med**, **Slutar med**, utan hänsyn till skiftläge, eller **Matchar mönster** och **Matchar inte mönster**, för ett reguljärt uttryck eller ett jokertecken `*`. |
 
 - **En regel kan ärva.** Hopfällda under **Ärv ägare** eller **Ärv etiketter** för sex reglage vidare ägarna eller etiketterna från händelsens monitorer, värdar, Kubernetes-kluster, Docker-värdar, Podman-värdar och tjänster.
 - **En ny regel måste lägga till något**: välj minst en ägare eller etikett, eller slå på ett reglage.
@@ -69,7 +70,7 @@ En regel matchar bara när varje villkor du fyller i stämmer; ett villkor som l
 :::steps
 ### Välj vilka händelser det ska påminnas om
 
-Klicka på **Skapa Scheduled Maintenance Reminder Rule**. Under **Matcha** låter du **Alla schemalagda underhållshändelser** vara valt för att påminna om varje händelse, eller väljer **Endast schemalagda underhållshändelser som uppfyller villkoren** och sedan de **Etiketter** den gäller för.
+Klicka på **Skapa Scheduled Maintenance Reminder Rule**. Under **Matcha** låter du **Alla underhållshändelser** vara valt för att påminna om varje händelse, eller väljer **Endast underhållshändelser som uppfyller villkoren** och sedan de **Etiketter** den gäller för.
 
 ### Ställ in intervallet
 
@@ -92,7 +93,11 @@ De här påminnelserna är för ditt team. De påminnelser som dina statussidepr
 
 ### Anteckningsmallar
 
-**Schemalagt underhåll → Inställningar → Anteckningsmallar** rymmer färdigskriven text för uppdateringar om underhåll. Kortet **Mallar för offentliga eller privata anteckningar för schemalagda underhållshändelser** listar dem; **Skapa Schemalagd Underhåll Anteckning Mall** frågar efter ett **Mallnamn**, en **Mallbeskrivning** och **Anteckning**. En mall erbjuds när någon skriver en offentlig eller privat anteckning på en händelse, och när de ändrar dess tillstånd, och dess text kan redigeras innan den publiceras. Till skillnad från anteckningsmallar för incidenter fyller anteckningsmallar för underhåll inte i några variabler.
+**Schemalagt underhåll → Inställningar → Anteckningsmallar** rymmer färdigskriven text för uppdateringar om underhåll. Kortet **Mallar för offentliga eller privata anteckningar för underhållshändelser** listar dem; **Skapa Anteckningsmall för schemalagt underhåll** frågar efter ett **Mallnamn**, en **Mallbeskrivning** och **Anteckning**. En mall erbjuds när någon skriver en offentlig eller privat anteckning på en händelse, och när de ändrar dess tillstånd, och dess text kan redigeras innan den publiceras. Till skillnad från anteckningsmallar för incidenter fyller anteckningsmallar för underhåll inte i några variabler.
+
+### Godkännande av offentliga anteckningar
+
+**Schemalagt underhåll → Inställningar → Godkännande av offentliga anteckningar** låter de offentliga anteckningarna på underhållshändelser godkännas innan de publiceras. Sidan fungerar som incidenternas, med en egen brytare och egna steg: slå på **Kräv godkännande innan offentliga anteckningar publiceras** och välj under **Vem godkänner** vem som godkänner. Så kan underhållsanteckningar kräva godkännande medan incidentanteckningar inte gör det, eller godkännas av andra personer. Bara **Projektägare** och **Projektadministratör** kan ändra den. Se [Godkännande av offentliga anteckningar](/docs/incidents/settings#godkännande-av-offentliga-anteckningar) för stegen, och [Godkännande av offentliga anteckningar](/docs/incidents/notes-owners-and-feed#godkännande-av-offentliga-anteckningar) för vad en anteckning gör medan den väntar.
 
 ### Anpassade fält
 
@@ -113,7 +118,7 @@ Kortet **Nästa nummer** under det anger numret som nästa händelse får, för 
 
 ## Arbetsflöden
 
-Varje underhållsmodell har arbetsflödesutlösare och åtgärder som är namngivna efter den: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** och **On Delete Scheduled Maintenance Event**, samma sak för **Scheduled Maintenance State Timeline** och de andra, och åtgärder som **Create One Scheduled Maintenance Event** och **Update One Scheduled Maintenance Event**. Definitioner av anpassade fält och mätvärden är undantagen: de har inga arbetsflödessteg. Se [Översikt över arbetsflöden](/docs/workflows/index).
+Varje underhållsmodell har arbetsflödesutlösare och åtgärder som är namngivna efter den: **Vid skapande: Underhållshändelse**, **Vid uppdatering: Underhållshändelse**, **Vid skapande eller uppdatering: Underhållshändelse** och **Vid borttagning: Underhållshändelse**, samma sak för **Scheduled Maintenance State Timeline** och de andra, och åtgärder som **Skapa Underhållshändelse (en post)** och **Uppdatera Underhållshändelse (en post)**. Definitioner av anpassade fält och mätvärden är undantagen: de har inga arbetsflödessteg. Se [Översikt över arbetsflöden](/docs/workflows/index).
 
 ## Vem som kan ändra dem
 
@@ -128,7 +133,7 @@ Regler, anpassade fält och mätningar kräver **Projektägare** eller **Projekt
 ## Felsökning
 
 :::details En ägarregel lade inte till någon på en ny händelse
-Öppna regeln och kontrollera dess villkor: varje villkor du har fyllt i måste stämma. Ett titelmönster är ett reguljärt uttryck, så `db upgrade` matchar inte "DB-Upgrade"; skriv `db.upgrade`. En regel verkar också bara på händelser som skapats efter att den sparades: använd **Kör nu** för dem du redan har.
+Öppna regeln och kontrollera dess villkor: med **Matcha alla** måste vart och ett stämma. Text jämförs som den är skriven, bortsett från skiftläge, så **Innehåller** `db upgrade` matchar inte "DB-Upgrade"; välj **Matchar mönster** och skriv `db.upgrade`. En regel verkar också bara på händelser som skapats efter att den sparades: använd **Kör nu** för dem du redan har.
 :::
 
 :::details Ägarna fick ingen påminnelse
@@ -138,8 +143,8 @@ Kontrollera att en påminnelseregel matchar händelsens etiketter, att händelse
 ## Nästa steg
 
 :::cards
-- [Underhållsstatusar](/docs/scheduled-maintenance/states): Sidan Händelsestatus, och vad varje tillstånd gör.
-- [Mallar och återkommande händelser](/docs/scheduled-maintenance/templates): Sidan Händelsemallar, på djupet.
+- [Underhållsstatusar](/docs/scheduled-maintenance/states): Sidan Underhållsstatus, och vad varje tillstånd gör.
+- [Mallar och återkommande händelser](/docs/scheduled-maintenance/templates): Sidan Underhållsmallar, på djupet.
 - [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules): Regelformuläret, steg för steg.
 - [Aviseringsinställningar](/docs/notifications/notification-settings): Hur varje ägare väljer vad som når fram till dem.
 :::

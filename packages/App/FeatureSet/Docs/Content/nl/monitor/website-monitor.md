@@ -2,6 +2,9 @@
 
 Een websitemonitor controleert of een webpagina antwoordt. Bij elke controle vraagt een sonde de URL van de pagina op, en de monitor gaat offline en meldt een incident wanneer de pagina niet antwoordt of met een fout antwoordt. Om een endpoint aan te roepen met een methode, headers of een body, gebruikt u in plaats daarvan een [API-monitor](/docs/monitor/api-monitor).
 
+> [!TIP]
+> Nieuw hier? Volg eerst de handleiding: [Weten wanneer uw website of API uitvalt](/docs/guides/website-down).
+
 :::cards
 - [De monitor maken](#een-websitemonitor-maken): Zes stappen in het dashboard.
 - [Configuratieopties](#configuratieopties): URL-plaatshouders, omleidingen, certificaten, time-outs en nieuwe pogingen.
@@ -25,13 +28,15 @@ flowchart TB
     criteria -->|"2xx of 3xx"| up["Operationeel"]
 ```
 
-Wanneer geen van de criteria van de monitor de body van het antwoord leest (een filter **Antwoordlichaam** of **JavaScript Expression**), stuurt de sonde een aanvraag `HEAD` in plaats van een `GET`, en herhaalt die als `GET` als de server `HEAD` weigert. De toegangslogboeken van uw server kunnen beide tonen.
+Wanneer geen van de criteria van de monitor de body van het antwoord leest (een filter **Antwoordlichaam** of **JavaScript-expressie**), stuurt de sonde een aanvraag `HEAD` in plaats van een `GET`, en herhaalt die als `GET` als de server `HEAD` weigert. De toegangslogboeken van uw server kunnen beide tonen.
+
+De sonde controleert het certificaat van de site zoals een browser dat doet, ook of de uitgever het heeft ingetrokken. Een ingetrokken certificaat laat de controle mislukken zoals een verlopen certificaat: de monitor gaat offline en de oorzaak van de fout zegt dat het certificaat is ingetrokken. **Zelfondertekende certificaten toestaan** zet deze controles uit voor de eigen hostnaam van de monitor.
 
 Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw site dus niet als offline markeren.
 
 ## Voordat u begint
 
-- **Een rol die monitoren mag maken**: Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die de site kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de site, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een site in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 
 ## Een websitemonitor maken
@@ -41,21 +46,21 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies onder **Monitortype** het type **Website**.
 
-### Hem een naam geven
-
-Vul een **Naam** in, zoals `Marketing site`, en klik dan op **Volgende**.
-
 ### De URL invullen
 
-Vul onder **Website-URL** het volledige adres van de pagina in, inclusief `https://`, zoals `https://example.com`. Om omleidingen, certificaten, de time-out of nieuwe pogingen te wijzigen, opent u **Meer velden** eronder (zie [Configuratieopties](#configuratieopties)).
+Vul onder **Website-URL** het volledige adres van de pagina in, inclusief `https://`, zoals `https://example.com`.
+
+### Hem een naam geven
+
+De **Naam** wordt ingevuld met wat u invulde, zoals `example.com`. Houd die of vul uw eigen naam in, zoals `Marketing site`, en klik dan op **Volgende**.
 
 ### Hem testen
 
-Klik op **Monitor testen**, kies een sonde onder **Selecteer sonde** en klik op **Test uitvoeren**. **Testresultaat van monitor** toont wat de sonde terugkreeg.
+Om omleidingen, certificaten, de time-out of nieuwe pogingen te wijzigen, opent u **Meer velden** onder **Monitordoel** (zie [Configuratieopties](#configuratieopties)). Klik op **Monitor testen**: de test begint op een sonde die de monitor controleert. Kies desgewenst een andere onder **Selecteer sonde** en klik dan op **Test uitvoeren**. **Testresultaat van monitor** toont wat de sonde terugkreeg. Het zegt ook aan welk criterium het antwoord voldoet en wat er zou volgen: de status, het incident of de waarschuwing, en wie bericht krijgt.
 
 ### De criteria nakijken
 
-**Monitorcriteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de site niet of met een fout antwoordt, online bij elke status `2xx` of `3xx`. Wijzig ze indien nodig en klik dan op **Volgende**.
+**Criteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de site niet of met een fout antwoordt, online bij elke status `2xx` of `3xx`. Wijzig ze indien nodig en klik dan op **Volgende**.
 
 ### Sondes kiezen en maken
 
@@ -66,7 +71,7 @@ Houd of wijzig de **Sondes** en het **Bewakingsinterval** (het begint bij **Elke
 
 ### Website-URL
 
-De pagina die gecontroleerd wordt, als volledige URL met schema: `https://example.com`, `https://example.com/pricing` of `http://example.com:8080/health`. U kunt een [monitorgeheim](/docs/monitor/monitor-secrets) in de URL zetten als `{{monitorSecrets.NAME}}`, bijvoorbeeld een token in de querystring.
+De pagina die gecontroleerd wordt, als volledige URL met schema: `https://example.com`, `https://example.com/pricing` of `http://example.com:8080/health`. U kunt een [monitorgeheim](/docs/monitor/monitor-secrets) in de URL zetten als `{{monitorSecrets.NAME}}`, bijvoorbeeld een token in de querystring. De fout van een mislukte controle noemt de URL alleen met schema, host en poort, zoals `https://example.com`, dus het geheim wordt nooit getoond.
 
 ### Dynamische URL-plaatshouders
 
@@ -94,7 +99,7 @@ Gebruik `{{random}}` op dezelfde manier: `https://example.com/health?nocache={{r
 
 ### Meer velden
 
-Deze instellingen zijn ingeklapt onder **Meer velden**, onder de URL. De ingeklapte kop noemt ze en toont welke u hebt gewijzigd.
+Deze instellingen zijn ingeklapt onder **Meer velden**, in **Monitordoel**. De ingeklapte kop noemt ze en toont welke u hebt gewijzigd.
 
 | Veld | Standaard | Wat het doet |
 | --- | --- | --- |
@@ -142,14 +147,14 @@ Criteria bepalen wanneer de website als online, verminderd of offline telt, en o
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
-| **Is Online** | **Waar**, **Onwaar** | Of de site überhaupt antwoordde, ongeacht de statuscode. |
+| **Is online** | **Waar**, **Onwaar** | Of de site überhaupt antwoordde, ongeacht de statuscode. |
 | **Reactiestatuscode** | **Gelijk aan**, **Niet gelijk aan**, **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De HTTP-statuscode. |
 | **Reactietijd (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Hoe lang de aanvraag duurde, omleidingen inbegrepen. |
 | **Antwoordlichaam** | **Bevat**, **Bevat niet** | Tekst in de body van het antwoord. De vergelijking is hoofdlettergevoelig. |
-| **Response Header** | **Bevat**, **Bevat niet** | Of het antwoord een header met deze naam heeft. Vul de naam in kleine letters in, zoals `x-cache`. |
-| **Response Header Value** | **Bevat**, **Bevat niet** | Of een header precies deze waarde heeft, vergeleken in kleine letters, zoals `no-store`. |
-| **JavaScript Expression** | **Evaluates To True** | Een expressie over het antwoord. Zie [JavaScript-expressies](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Waar**, **Onwaar** | Of de aanvraag bij elke poging een time-out bereikte. |
+| **Reactieheader** | **Bevat**, **Bevat niet** | Of het antwoord een header met deze naam heeft. Vul de naam in kleine letters in, zoals `x-cache`. |
+| **Waarde van reactieheader** | **Bevat**, **Bevat niet** | Of een header precies deze waarde heeft, vergeleken in kleine letters, zoals `no-store`. |
+| **JavaScript-expressie** | **Resulteert in waar** | Een expressie over het antwoord. Zie [JavaScript-expressies](/docs/monitor/javascript-expression). |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de aanvraag bij elke poging een time-out bereikte. |
 
 **Criteria toevoegen** voegt een criterium toe dat al naar zijn filter is genoemd, bijvoorbeeld _Response Time (in ms) is above 3000_. De naam verandert mee met de filters totdat u zelf een naam typt. Een beschrijving is optioneel: om er een toe te voegen, opent u de **Instellingen** van het criterium.
 
@@ -162,7 +167,7 @@ Een nieuwe websitemonitor begint met twee criteria, zodat hij werkt zonder dat u
 - **Offline** — de website antwoordt niet, of antwoordt met een statuscode van `400` of hoger (of lager dan `200`). De monitor wordt als **Offline** gemarkeerd en er wordt een incident gemaakt. Het incident lost zichzelf op wanneer de website terug is.
 - **Bereikbaar** — de website antwoordt met een willekeurige statuscode `2xx` of `3xx`, zoals `200`, `204` of `301`. De monitor wordt als **Operationeel** gemarkeerd.
 
-In de lijst met criteria zijn ze naar de monitor genoemd: _Check if (name) is offline_ en _Check if (name) is online_.
+In de lijst met criteria zijn ze naar de monitor genoemd: "Controleer of _monitornaam_ offline is" en "Controleer of _monitornaam_ online is".
 
 Een pagina die `204 No Content` antwoordt, of een omleiding die u bewaakt met **Omleidingen niet volgen** aan, telt dus als bereikbaar. Betekent voor u maar één statuscode gezond, wijzig dan beide criteria op de pagina **Configuratie → Criteria** van de monitor: bijvoorbeeld **Reactiestatuscode** / **Gelijk aan** / `200` in het online-criterium en **Niet gelijk aan** / `200` in het offline-criterium, in plaats van de twee statuscodefilters die elk heeft.
 
@@ -174,17 +179,19 @@ Monitoren die zijn gemaakt voordat OneUptime deze standaarden wijzigde, houden d
 
 ### Over een periode evalueren
 
-**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is Online**, **Reactiestatuscode**, **Reactietijd (in ms)**, **Antwoordlichaam**, **Response Header**, **Response Header Value**, **JavaScript Expression** en **Is Request Timeout**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 tot 60 minuten, onder **Voor de laatste (in minuten)**.
+**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Reactiestatuscode**, **Reactietijd (in ms)**, **Antwoordlichaam**, **Reactieheader**, **Waarde van reactieheader**, **JavaScript-expressie** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
 
 | Aggregatie | Komt overeen wanneer |
 | --- | --- |
-| **Gemiddelde**, **Som**, **Maximum Value**, **Minimum Value** | Dat getal, over het venster, aan de voorwaarde voldoet. Alleen numerieke filters. |
-| **All Values** | Elke controle in het venster aan de voorwaarde voldoet. |
-| **Any Value** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Gemiddelde**, **Som**, **Maximale waarde**, **Minimale waarde**, **Percentiel** | Dat getal, over het venster, aan de voorwaarde voldoet, zoals de p95-reactietijd. Alleen numerieke filters. |
+| **Alle waarden** | Elke controle in het venster aan de voorwaarde voldoet. |
+| **Willekeurige waarde** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Aantal**, **Percentage**, **Statuswijzigingen** | Hoeveel controles aan de voorwaarde voldeden, hun aandeel, of hoe vaak ze wisselden tussen wel en niet voldoen, wordt vergeleken met het getal dat eronder is ingesteld. |
+| **Vorige controle** | Deze controle, vergeleken met de vorige controle van de sonde zoals ingesteld onder **Verschil met de vorige controle**: bijvoorbeeld een reactietijd die meer dan 50% hoger ligt. Een filter dat waar of onwaar is, voldoet bij de controle die aan de voorwaarde begon te voldoen. |
 
-**All Values** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Any Value** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
+De optie **Alle waarden** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Willekeurige waarde** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
 
-Een body, een header, een headerwaarde of een expressie is geen getal dat OneUptime vastlegt. Voor die filters en voor **Is Request Timeout** legt OneUptime daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **All Values** of **Any Value**. Zo doorstaat een monitor een herstart. Een app die opstart, antwoordt misschien met `200` en een tijdelijke pagina zoals `Application starting...`; met **All Values** zet een filter **Antwoordlichaam** dat naar de titel van de app zoekt de monitor pas offline als de tijdelijke pagina het hele venster heeft geduurd.
+Een body, een header, een headerwaarde of een expressie is geen getal dat OneUptime vastlegt. Voor die filters en voor **Time-out van aanvraag** legt OneUptime daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **Alle waarden** of **Willekeurige waarde**. Of het telt dat met **Aantal**, **Percentage** of **Statuswijzigingen**. Zo doorstaat een monitor een herstart. Een app die opstart, antwoordt misschien met `200` en een tijdelijke pagina zoals `Application starting...`; met **Alle waarden** zet een filter **Antwoordlichaam** dat naar de titel van de app zoekt de monitor pas offline als de tijdelijke pagina het hele venster heeft geduurd. Met **Vorige controle** voldoet het filter bij de controle waarbij het begon te voldoen.
 
 Maak het venster langer dan het monitoringinterval, zodat het meerdere controles bevat: een monitor die elke 5 minuten wordt gecontroleerd, heeft in elk venster van 5 minuten maar één controle.
 
@@ -202,10 +209,10 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 | --- | --- | --- | --- |
 | De site als verminderd markeren wanneer hij traag is | **Reactietijd (in ms)** | **Groter dan** | `3000` |
 | Een foutpagina opvangen die met `200` wordt geleverd | **Antwoordlichaam** | **Bevat niet** | `Welcome` |
-| Controleren of een CDN-header aanwezig is | **Response Header** | **Bevat** | `x-cache` |
+| Controleren of een CDN-header aanwezig is | **Reactieheader** | **Bevat** | `x-cache` |
 | Alleen `200` als gezond accepteren | **Reactiestatuscode** | **Gelijk aan** | `200` |
 
-Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde periode** aan voor het filter op de antwoordbody en kies **All Values** over 15 minuten.
+Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde periode** aan voor het filter op de antwoordbody en kies **Alle waarden** over 15 minuten.
 
 ## Problemen oplossen
 
@@ -218,7 +225,7 @@ De sonde kreeg een ander antwoord dan uw browser. De hoofdoorzaak van het incide
 :::
 
 :::details De controle mislukt met "Remote response exceeded the allowed size."
-De sonde leest hoogstens 512 KiB van een antwoord, en deze pagina is groter. Richt de monitor op een kleinere pagina, zoals een health-endpoint, of verwijder de filters **Antwoordlichaam** en **JavaScript Expression** zodat de sonde alleen de headers nodig heeft.
+De sonde leest hoogstens 512 KiB van een antwoord, en deze pagina is groter. Richt de monitor op een kleinere pagina, zoals een health-endpoint, of verwijder de filters **Antwoordlichaam** en **JavaScript-expressie** zodat de sonde alleen de headers nodig heeft.
 :::
 
 :::details De controle mislukt met "Monitor target exceeded 10 redirects."

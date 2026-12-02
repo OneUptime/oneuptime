@@ -10,6 +10,7 @@ import EmailVerificationToken from "../../Models/DatabaseModels/EmailVerificatio
 import DatabaseConfig from "../DatabaseConfig";
 import EmailVerificationTokenService from "../Services/EmailVerificationTokenService";
 import CaptureSpan from "./Telemetry/CaptureSpan";
+import { REGISTRATION_TOKEN_EXPIRY_IN_DAYS } from "./UserRegistrationTokenExpiry";
 
 /*
  * An invited user exists in the database before they have ever authenticated.
@@ -33,19 +34,18 @@ import CaptureSpan from "./Telemetry/CaptureSpan";
  * the account verified on the way through.
  */
 
-/*
- * Invitations are read when the person gets round to them, not when they are
- * sent, so these live longer than the 24 hours an email-verification link gets.
- * Expiring in a week still bounds how long a leaked invite mail stays useful.
- */
-export const REGISTRATION_TOKEN_EXPIRY_IN_DAYS: number = 7;
+// How long an invitation's sign-up link lives: UserRegistrationTokenExpiry's.
+export { REGISTRATION_TOKEN_EXPIRY_IN_DAYS };
 
 export default class UserRegistrationToken {
   /*
    * Mint a token for `email` and return it. The caller is responsible for
    * putting it somewhere only the mailbox owner will see -- which in practice
    * means a link in an email addressed to that same mailbox, and nowhere else.
-   * It must never be written into an API response.
+   * It must never be written into an API response, with one exception: a
+   * master admin's (InvitationLink), on a server that cannot send the
+   * email, who could set the account's password from the Admin Dashboard
+   * anyway.
    */
   @CaptureSpan()
   public static async generateRegistrationToken(data: {
@@ -135,6 +135,48 @@ export default class UserRegistrationToken {
     email: Email;
   }): Promise<boolean> {
     const savedToken: EmailVerificationToken | null =
+      await UserRegistrationToken.findLiveToken(data);
+
+    if (!savedToken) {
+      return false;
+    }
+
+    const deletedCount: number =
+      await EmailVerificationTokenService.deleteOneBy({
+        query: {
+          _id: savedToken._id!,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return deletedCount === 1;
+  }
+
+  /*
+   * Whether a token would be spent: it exists, was minted for this exact
+   * address and has not expired - and it is left as it is. The sign-up page
+   * an invitation opens asks, to say which project invited the person and
+   * fill in what the invitation knows (Identity's SignUpInvitation): the
+   * token is the proof that whoever asks holds the invited mailbox, as it is
+   * when the sign-up spends it. The same `false` for every failure, as
+   * consumeRegistrationToken gives.
+   */
+  @CaptureSpan()
+  public static async isRegistrationTokenLive(data: {
+    token: ObjectID;
+    email: Email;
+  }): Promise<boolean> {
+    return Boolean(await UserRegistrationToken.findLiveToken(data));
+  }
+
+  // The token's row, when it is minted for this address and has not expired.
+  private static async findLiveToken(data: {
+    token: ObjectID;
+    email: Email;
+  }): Promise<EmailVerificationToken | null> {
+    const savedToken: EmailVerificationToken | null =
       await EmailVerificationTokenService.findOneBy({
         query: {
           token: data.token,
@@ -150,7 +192,7 @@ export default class UserRegistrationToken {
       });
 
     if (!savedToken || !savedToken.email || !savedToken.expires) {
-      return false;
+      return null;
     }
 
     /*
@@ -160,23 +202,13 @@ export default class UserRegistrationToken {
      * string comparison is already case-insensitive.
      */
     if (savedToken.email.toString() !== data.email.toString()) {
-      return false;
+      return null;
     }
 
     if (OneUptimeDate.hasExpired(savedToken.expires)) {
-      return false;
+      return null;
     }
 
-    const deletedCount: number =
-      await EmailVerificationTokenService.deleteOneBy({
-        query: {
-          _id: savedToken._id!,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-    return deletedCount === 1;
+    return savedToken;
   }
 }

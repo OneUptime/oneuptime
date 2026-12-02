@@ -97,7 +97,7 @@ Plus la fenêtre est longue, plus chaque intervalle de temps est large, si bien 
 ## Comment il est évalué
 
 - **Chaque minute.** Un moniteur de métriques n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
-- **Les requêtes, puis les formules.** Chaque requête renvoie un point de données par intervalle de temps de la plage, selon son **Agréger par**. Les formules sont calculées pour chaque intervalle à partir des points de données des requêtes.
+- **Les requêtes, puis les formules.** Chaque requête renvoie un point de données par intervalle de temps de la plage, selon son **Agréger par**. Les formules sont calculées pour chaque intervalle à partir des points de données des requêtes. Une requête qui compte ce qui s'est passé, la somme ou le nombre d'un compteur ou d'un histogramme, compte 0 dans un intervalle où elle n'a aucun point de données, une fois l'intervalle terminé depuis une minute, si bien qu'une part d'échecs vaut 0 % là où rien n'a échoué. Une jauge, une moyenne ou un centile sans point de données est inconnu, et la formule laisse cet intervalle de côté.
 - **Puis la mesure de la règle.** La règle réduit les points de données de sa métrique à ce qu'elle compare à sa valeur, comme l'indique **Mesuré comme** :
 
 | Mesuré comme | Dans les critères personnalisés | La condition est vérifiée sur… |
@@ -111,12 +111,13 @@ Plus la fenêtre est longue, plus chaque intervalle de temps est large, si bien 
 
 - **Les critères de haut en bas.** Sur un moniteur sans Group By, le premier critère qui correspond décide ; placez donc le plus grave en premier. Un moniteur regroupé vérifie chaque critère pour chaque série – voir [L'évaluation des critères diffère](#lévaluation-des-critères-diffère).
 - **L'absence de données n'est pas zéro.** Quand la requête ne renvoie aucun point de données sur la plage de temps, la règle fait ce que dit **S'il n'y a pas de données**, sous **Plus de champs** dans **Quand alerter** : **Rien** (la valeur par défaut – la règle ne correspond pas), **Compter comme zéro** ou **Alerter, comme si elle correspondait**.
+- **Une série qui s'arrête équivaut à une absence de données.** Quand le récepteur Prometheus d'un collecteur ne peut plus lire une série, parce que sa collecte a échoué ou que la série a disparu, il envoie un marqueur d'obsolescence : un point de données sans valeur. La série s'arrête là. Un marqueur n'est jamais une valeur de 0 : un intervalle qui ne contient que des marqueurs n'a aucun point de données, et un marqueur à côté de valeurs réelles n'en modifie aucune. Ainsi, une collecte qui échoue ne déclenche jamais une règle qui alerte en dessous d'un seuil, et une règle qui alerte sur le silence se déclenche dès que la plage de temps ne contient plus que des marqueurs.
 - **Chaque valeur a besoin de toute la plage de temps.** Une série ne remplit une règle mesurée comme **Chaque valeur (toute la fenêtre)** qu'une fois que ses points de données couvrent la plage de temps, de son début à maintenant, sans trou de plus d'un point de données manquant. Les données qui continuent d'arriver en retard (celles de CloudWatch, ou celles d'un collecteur dont l'horloge retarde) comptent jusqu'où elles vont, et l'alerte ou l'incident indique avec quel retard elles arrivent. Un hôte, un conteneur ou un deployment qui vient de commencer à envoyer des données, ou qui est resté silencieux un moment, attend d'avoir des données sur toute une plage de temps, et le journal d'évaluation indique où il en est : `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Une série dont l'alerte ou l'incident est déjà ouvert est jugée sur ses seuls points de données, si bien qu'un court trou dans ses données ne le résout pas. Si la métrique envoie des données moins souvent que la durée de la plage de temps, un point de données isolé compte pour toute la plage dès qu'il a quelques minutes ; pour juger combien de temps une valeur dure, la plage de temps doit couvrir au moins deux intervalles d'envoi.
 - **L'indisponibilité d'OneUptime lui-même n'est pas un silence.** Tant que la plage de temps contient une période où OneUptime lui-même ne recevait pas de données – il redémarrait, était mis à jour ou rattrapait un retard –, la vérification attend : le statut ne change pas, et aucun incident ni aucune alerte n'est ouvert ni résolu, quoi que dise **S'il n'y a pas de données**. Voir [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Critères
 
-Ces moniteurs évaluent toujours la **Metric Value** – la valeur agrégée de la requête de métriques ou de la formule configurée. **Quand alerter** configure un critère à partir de **Mesuré comme**, **Fenêtre de temps**, **Condition** et **Valeur**. Quand la métrique a une unité, choisissez l'unité de la valeur à côté. Sa **Condition** est **Au-dessus de**, **Supérieur ou égal à**, **En dessous de**, **Inférieur ou égal à**, **Exactement**, **Anormalement haut**, **Anormalement bas**, **Anormalement haut ou bas**, **Devrait dépasser** ou **Devrait passer sous**. Pour plusieurs critères, comme des paliers de gravité, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Métrique**, une **Agrégation**, une **Condition** et un **Seuil**.
+Ces moniteurs évaluent toujours la **Valeur de la métrique** – la valeur agrégée de la requête de métriques ou de la formule configurée. **Quand alerter** configure un critère à partir de **Mesuré comme**, **Fenêtre de temps**, **Condition** et **Valeur**. Quand la métrique a une unité, choisissez l'unité de la valeur à côté. Sa **Condition** est **Au-dessus de**, **Supérieur ou égal à**, **En dessous de**, **Inférieur ou égal à**, **Exactement**, **Tout sauf**, **Anormalement haut**, **Anormalement bas**, **Anormalement haut ou bas**, **Devrait dépasser** ou **Devrait passer sous**. Pour plusieurs critères, comme des paliers de gravité, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Métrique**, une **Agrégation**, une **Condition** et un **Seuil**.
 
 | Condition | Correspond quand la valeur est… |
 | --- | --- |
@@ -125,9 +126,10 @@ Ces moniteurs évaluent toujours la **Metric Value** – la valeur agrégée de 
 | **Inférieur à** | en dessous du seuil |
 | **Inférieur ou égal à** | égale ou inférieure au seuil |
 | **Égal à** | exactement le seuil |
-| **Anomalously High** | au-dessus de la plage attendue pour cette heure de la semaine |
-| **Anomalously Low** | en dessous de cette plage |
-| **Anomalous** | hors de cette plage, dans un sens ou dans l'autre |
+| **Différent de** | tout sauf le seuil |
+| **Anormalement élevé** | au-dessus de la plage attendue pour cette heure de la semaine |
+| **Anormalement bas** | en dessous de cette plage |
+| **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 | **Devrait dépasser** | se dirige au-dessus du seuil : sa tendance le dépasse d'ici la fin de **Horizon** |
 | **Devrait passer sous** | se dirige sous le seuil, d'ici la fin de **Horizon** |
 | **Aucune donnée** | absente, car la requête n'a rien envoyé dans la fenêtre |
@@ -148,7 +150,7 @@ Une somme ou un décompte n'est considéré comme bas que sur un point de donné
 
 Un moniteur de métriques créé dans « Créer un moniteur » commence avec une règle sur sa première requête : **La moyenne** sur **Dernières 5 minutes**, **Au-dessus de** la **Valeur** saisie, et **Créer une alerte**.
 
-Un nouveau moniteur de métriques créé via l'API ou Terraform sans critères commence avec deux critères sur sa première requête, tous deux avec l'agrégation **Any Value** :
+Un nouveau moniteur de métriques créé via l'API ou Terraform sans critères commence avec deux critères sur sa première requête, tous deux avec l'agrégation **Au moins une valeur** :
 
 | Critère | Condition | Effet |
 | --- | --- | --- |
@@ -193,10 +195,24 @@ Sans Group By, le même moniteur est un scalaire unique : la requête réduit to
 
 Chaque alerte par groupe suit son propre groupe. Quand l'hôte A repasse sous le seuil, son alerte se résout de son côté, et l'alerte de l'hôte B reste ouverte jusqu'à ce que l'hôte B se rétablisse. Le rétablissement d'un groupe ne ferme jamais l'alerte d'un autre.
 
+### Chaque série dans la vue d'ensemble
+
+La **Vue d'ensemble** du moniteur liste dans **Séries** chaque série que sa dernière vérification a lue : les libellés de la série, tels que ses alertes les nomment, sa dernière valeur, les critères qu'elle satisfait et son incident ou son alerte ouverts. Une série qui conserve le statut du moniteur affiche **Conserve le statut**. Un moniteur qui a beaucoup de séries en liste 50, d'abord celles qui conservent le statut ou satisfont un critère, et indique combien il y en a.
+
+### Ce que garde chaque alerte
+
+Chaque alerte ou incident ouvert pour un groupe ne garde la vérification qui l'a ouvert que pour ce groupe : sa série, ses points et le résumé de l'évaluation. Aucune vérification conservée ne dépasse 256 KB, et les journaux de celle qui a dû être réduite pour tenir l'indiquent.
+
+Les alertes et les incidents ouverts auparavant gardaient tous les groupes de l'évaluation, jusqu'à des dizaines de mégaoctets chacun, sur l'enregistrement et de nouveau sur chacun de ses changements d'état. Après la mise à jour, une tâche qui s'exécute toutes les heures les réduit petit à petit, en gardant le groupe propre à chaque enregistrement, jusqu'à ce qu'il n'en reste plus.
+
+> [!NOTE]
+> Sur une installation auto-hébergée, PostgreSQL réutilise l'espace laissé par les vérifications réduites, mais ne le rend pas au disque. Pour réduire la base de données une fois qu'elles sont réduites, exécutez `VACUUM FULL` sur les plus grosses tables pendant une fenêtre de maintenance, car il verrouille chaque table pendant qu'il la réécrit, ou utilisez `pg_repack`, qui ne le fait pas.
+
 ### L'évaluation des critères diffère
 
-- **Les moniteurs regroupés évaluent chaque critère.** Des niveaux de gravité peuvent donc se déclencher sur différents groupes en même temps : avec « Critical – supérieur à 95 » au-dessus de « Warning – supérieur à 80 », un hôte à 96 % ouvre une alerte critique tandis qu'un hôte à 85 % ouvre un avertissement, lors de la même vérification. Un hôte qui dépasse les deux niveaux ne reçoit toujours qu'une alerte – celle du premier critère qui correspond ; **ordonnez donc les critères du plus grave au moins grave**.
+- **Les moniteurs regroupés évaluent chaque critère.** Des niveaux de gravité peuvent donc se déclencher sur différents groupes en même temps : avec « Critical – supérieur à 95 » au-dessus de « Warning – supérieur à 80 », un hôte à 96 % ouvre une alerte critique tandis qu'un hôte à 85 % ouvre un avertissement, lors de la même vérification. Un hôte qui dépasse les deux niveaux ne reçoit toujours qu'une alerte – celle du premier critère qui correspond ; **ordonnez donc les critères du plus grave au moins grave**. Ces niveaux sont des critères sur la même métrique qui ne diffèrent que par leurs seuils. Des critères sur des métriques différentes ouvrent chacun leur propre alerte : un hôte qui dépasse son seuil de CPU et son seuil de mémoire lors d'une même vérification reçoit deux alertes.
 - **Les moniteurs non regroupés s'arrêtent au premier critère qui correspond.** Seul ce critère se déclenche, ce qui est une raison de plus de placer le critère d'alerte au-dessus du critère sain : un critère sain large placé en premier correspond à presque chaque vérification et empêche le critère d'alerte en dessous d'être jamais évalué.
+- **Le statut d'un moniteur regroupé revient avec les séries qui l'ont changé.** Le moniteur a un seul statut, fixé par le premier critère qui correspond parmi ceux qui changent le statut : un avertissement qui ne fait qu'alerter n'en fixe aucun. Un critère qui le ramène seulement à son **État du moniteur par défaut**, sans ouvrir d'alerte ni d'incident, attend les séries qui ont satisfait un critère fixant un autre statut, et correspond une fois que chacune d'elles le satisfait : un hôte qui n'a jamais été près du seuil ne ramène pas le moniteur. D'ici là, le moniteur conserve son statut, même quand aucun critère qui change le statut ne correspond ; un critère sain un peu en dessous du seuil empêche donc une série qui oscille autour de lui de faire basculer le statut. L'alerte de chaque série se résout toujours de son côté.
 
 | Hôte | Disque utilisé | Critical (> 95) | Warning (> 80) | Alerte levée |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Regroupez par un attribut qui identifie vraiment une chose distincte pour laquel
 Ne regroupez pas une métrique qui est déjà un scalaire unique pour tout le système – un indicateur de leader à l'échelle du cluster, un arriéré d'ordonnanceur, ou le CPU d'un seul hôte sur un moniteur mono-hôte. Les regrouper produit exactement une série et ne change rien, à part les titres des alertes.
 
 Les valeurs de l'attribut de regroupement sont aussi disponibles comme [variables de modèle](/docs/monitor/incident-alert-templating) dans le titre, la description et les notes de remédiation de l'alerte ou de l'incident – regrouper par `host.name` permet au titre de dire `Disk almost full on {{host.name}}`.
+
+## Alerter sur une expression PromQL
+
+Une étape peut surveiller une expression PromQL au lieu de requêtes de métriques : le langage de requête de Prometheus, sur les métriques de votre projet, comme sur la page [PromQL](/docs/telemetry/promql). Chaque série que renvoie l'expression est jugée à part, comme celles d'une requête groupée : elle ouvre sa propre alerte ou son propre incident, qui se résout quand cette série se rétablit ou n'est plus renvoyée.
+
+:::steps
+### Passer à PromQL
+
+Dans **Métrique à surveiller**, cliquez sur **PromQL**. **Générateur de requêtes** revient aux requêtes de métriques.
+
+### Écrire l'expression
+
+Saisissez-la, par exemple `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou partez de **Ajouter un nom de métrique**. Le graphique en dessous trace chaque série sur la fenêtre de temps et indique ce qui ne va pas dans une expression qui ne s'exécute pas.
+
+### Définir la règle
+
+Dans **Quand alerter**, choisissez dans **Mesuré comme** comment chaque série est mesurée, puis une **Fenêtre de temps**, une **Condition** et une **Valeur**, comme pour les requêtes de métriques. L'expression est évaluée à chaque minute de la fenêtre, donc **Chaque valeur (toute la fenêtre)** sur **Dernières 5 minutes** demande à une série de dépasser pendant cinq minutes, comme `for: 5m` dans une règle d'alerte Prometheus.
+:::
+
+- **Une comparaison dans l'expression** ne garde que les séries pour lesquelles elle est vraie : `rate(errors_total[5m]) > 0.1` renvoie les séries au-dessus de 0.1, et aucune autre. Cliquez sur **Déplacer vers Quand alerter** pour en faire la comparaison de la règle : le graphique montre alors chaque série, et la règle les juge une à une.
+- **Au plus 100 séries par vérification.** Quand l'expression en renvoie davantage, une vérification en juge 100 : d'abord les séries dont une alerte ou un incident est ouvert, puis les autres dans l'ordre de leurs labels. Les autres ne sont pas jugées à cette vérification, rien ne s'ouvre ni ne se résout pour elles, et l'éditeur indique que l'expression en renvoie trop. Agrégez-la avec `sum by (...)`, ou ajoutez des sélecteurs de labels.
+- **Les limites de toute requête PromQL s'appliquent**, sur les métriques des services que nomme le moniteur, ou de tout le projet s'il n'en nomme aucun.
+- **Ses graphiques tracent l'expression.** La carte en haut de la page **Vue d'ensemble** du moniteur trace chaque série que renvoie l'expression, et un incident ou une alerte qu'il ouvre trace la seule série qui l'a déclenché, avec la valeur du critère en ligne et le côté qui alerte ombré. Ils la lisent comme vous pouvez la lire, avec les mêmes limites que la page [PromQL](/docs/telemetry/promql).
+- **Ses changements de statut renvoient vers les journaux et les traces de la série.** **Voir la cause** dans la **Chronologie de statut** du moniteur, et la notification du changement, se terminent par des liens vers les journaux et les traces de la série qui a fixé le statut. Ces liens filtrent par les attributs dont sont issus les labels de la série, tels que les journaux et les spans les conservent : `resource_host_name` est `resource.host.name`, et `job` est le nom de son service. Un label qui ne vient pas d'un seul attribut est laissé de côté : celui que l'expression a créé, comme le fait `label_replace`, celui que seules les métriques portent, comme `le` et `quantile`, et celui que deux attributs aux noms différents ont produit. Chaque lien indique par quoi il filtre et ce qu'il laisse de côté.
+- **Les conditions d'anomalie ne sont pas proposées** : une expression n'a pas d'historique propre auquel se comparer. Les conditions de prévision, si.
 
 ## Dépannage
 

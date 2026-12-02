@@ -39,7 +39,7 @@ Dra ett kort i dess handtag för att flytta det, eller använd **Flytta upp** oc
 
 ### Spara formuläret
 
-**Spara ändringar** sparar alla ändringar på en gång. Tills du sparar säger byggaren **Osparade ändringar** och erbjuder **Kasta ändringar**, och webbläsaren frågar innan du lämnar sidan.
+**Spara ändringar** sparar alla ändringar på en gång. Tills du sparar säger byggaren **Osparade ändringar** och erbjuder **Kasta ändringar**. Att lämna byggaren innan du har sparat frågar först. En länk i sidomenyn, brödsmulorna eller det övre fältet, eller webbläsarens bakåt- och framåtknappar, öppnar **Lämna utan att spara?** med tre val: **Spara ändringar** sparar frågorna och går sedan vidare till sidan du var på väg till, **Fortsätt redigera** stannar i byggaren med dina ändringar, och **Kasta ändringar** går vidare utan att spara. Stänger eller laddar du om fliken frågar webbläsaren med sin egen dialogruta.
 :::
 
 - **Formulärets sidhuvud** visar dess namn och beskrivning som den offentliga sidan kommer att göra. **Redigera namn och beskrivning** ändrar dem.
@@ -57,7 +57,7 @@ Hopfällt visar avsnittet **Logotyp** och **Favicon** — visade som angivna så
 | Fält | Vad det är |
 | --- | --- |
 | **Logotyp** | Visas högst upp på formulärets sida, ovanför dess namn, i stället för OneUptimes logotyp. En PNG-, JPEG-, GIF-, WebP- eller SVG-bild på högst 512 KB. Ta bort den för att gå tillbaka till OneUptimes logotyp. |
-| **Logo Alt Text** | Vad logotypen säger, uppläst av skärmläsare: oftast din organisations namn. Efterfrågas så snart det finns en logotyp. Lämna den tom så hoppar skärmläsare över logotypen — formulärets namn följer efter den ändå. Att ta bort logotypen tömmer även den. |
+| **Alternativ text för logotyp** | Vad logotypen säger, uppläst av skärmläsare: oftast din organisations namn. Efterfrågas så snart det finns en logotyp. Lämna den tom så hoppar skärmläsare över logotypen — formulärets namn följer efter den ändå. Att ta bort logotypen tömmer även den. |
 | **Favicon** | Ikonen i webbläsarfliken medan formuläret är öppet, i stället för OneUptimes favicon. En PNG-, JPEG-, GIF-, WebP-, SVG- eller ICO-bild på högst 128 KB; en kvadratisk PNG, SVG eller ICO fungerar bäst. Ta bort den för att gå tillbaka till OneUptimes favicon. |
 
 Logotypen behåller höjden på den OneUptime-logotyp den ersätter, och en bred logotyp anpassas till sidans bredd. Varje bild kontrolleras när den sparas — från instrumentpanelen, API:et, Terraform eller ett arbetsflöde: den måste ha laddats upp i formulärets eget projekt, vara av en av typerna ovan och inte vara större än sin gräns. En logotyp som inte är någon av de bilderna avvisas med "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", en som är för stor med "The logo must be 512 KB or smaller.", och en vars uppladdning är borta — eller som laddades upp i ett annat projekt — med "The logo's file could not be found. Upload the logo again." En favicon avvisas på samma sätt, med "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." och "The favicon's file could not be found. Upload the favicon again."
@@ -66,7 +66,7 @@ Logotypen behåller höjden på den OneUptime-logotyp den ersätter, och en bred
 
 ## Vad du kan lägga till
 
-**Lägg till en fråga** visar fyra grupper: formulärets egna **Frågor**, **Incidentfält** eller **Fält för schemalagt underhåll** för det formuläret skapar, **Anpassade fält** och **Inlämnare**.
+**Lägg till en fråga** visar fyra grupper: formulärets egna **Frågor**, **Incidentfält**, **Larmfält** eller **Fält för schemalagt underhåll** för det formuläret skapar, **Anpassade fält** och **Inlämnare**.
 
 ### Formulärets egna frågor
 
@@ -92,7 +92,7 @@ En fråga av typen **Fil** eller **Flera filer** tar filer från inlämnarens da
 
 ### Fält på det formuläret skapar
 
-Fälten på en incident, eller på en schemalagd underhållshändelse, som en inlämnare kan besvara. Svaret blir fältets värde.
+Fälten på en incident, ett larm eller en underhållshändelse som en inlämnare kan besvara. Svaret blir fältets värde.
 
 | Incidentfält | Besvaras med |
 | --- | --- |
@@ -100,6 +100,15 @@ Fälten på en incident, eller på en schemalagd underhållshändelse, som en in
 | **Beskrivning** | Formaterad text, upp till 20 000 tecken. |
 | **Allvarlighetsgrad** | En av dina allvarlighetsgrader för incidenter. |
 | **Monitorer** | Vilka som helst av de monitorer du erbjuder — incidentens berörda monitorer. |
+| **Etiketter** | Vilka som helst av de etiketter du erbjuder. |
+| **Påverkan började** | Ett datum och en tid: när problemet började, som inlämnaren minns det. |
+
+| Larmfält | Besvaras med |
+| --- | --- |
+| **Titel** | En rad, upp till 500 tecken. |
+| **Beskrivning** | Formaterad text, upp till 20 000 tecken. |
+| **Allvarlighetsgrad** | En av dina allvarlighetsgrader för larm. |
+| **Monitor** | En av de monitorer du erbjuder — larmets monitor. Ett larm gäller en enda monitor. |
 | **Etiketter** | Vilka som helst av de etiketter du erbjuder. |
 | **Påverkan började** | Ett datum och en tid: när problemet började, som inlämnaren minns det. |
 
@@ -115,11 +124,11 @@ Fälten på en incident, eller på en schemalagd underhållshändelse, som en in
 
 Varje fält kan bara efterfrågas en gång; listan markerar de som redan finns på formuläret med **Tillagd**. Ett fält som formuläret inte frågar efter — eller som lämnas tomt — fylls i från formulärets [inställningar Vid inlämning](/docs/forms/on-submit).
 
-**Erbjudna val.** En offentlig sida får inte visa hela ditt projekt för främlingar, så ett fält som besvaras genom att välja poster erbjuder bara de som du väljer. **Monitorer**, **Etiketter** och **Statussidor** visar exakt de val som du erbjuder, och efterfrågas inte förrän du erbjuder minst ett. **Allvarlighetsgrad** erbjuder alla allvarlighetsgrader för incidenter om du inte begränsar det, eftersom allvarlighetsgrader inte är hemliga. Svar utanför de erbjudna valen avvisas.
+**Erbjudna val.** En offentlig sida får inte visa hela ditt projekt för främlingar, så ett fält som besvaras genom att välja poster erbjuder bara de som du väljer. **Monitorer**, **Monitor**, **Etiketter** och **Statussidor** visar exakt de val som du erbjuder, och efterfrågas inte förrän du erbjuder minst ett. **Allvarlighetsgrad** erbjuder alla allvarlighetsgrader för incidenter, eller alla allvarlighetsgrader för larm i ett larmformulär, om du inte begränsar det, eftersom allvarlighetsgrader inte är hemliga. Svar utanför de erbjudna valen avvisas.
 
 ### Anpassade fält
 
-Dina anpassade fält för incidenter — eller för schemalagt underhåll, i ett underhållsformulär — var och en en fråga vars svar blir fältets värde. Frågan tar sin typ och sina alternativ från det anpassade fältet, och börjar med dess namn som fråga och dess beskrivning som hjälptext, som du kan ändra. Ett anpassat fält av typen **Fil** eller **Flera filer** ställs som en filfråga, och dess filer hamnar i fältet.
+Dina anpassade fält för incidenter — eller för larm, i ett larmformulär, och för schemalagt underhåll, i ett underhållsformulär — var och en en fråga vars svar blir fältets värde. Frågan tar sin typ och sina alternativ från det anpassade fältet, och börjar med dess namn som fråga och dess beskrivning som hjälptext, som du kan ändra. Ett anpassat fält av typen **Fil** eller **Flera filer** ställs som en filfråga, och dess filer hamnar i fältet.
 
 Ett formulär frågar bara efter de anpassade fält som du lägger till i det, vad **Visa vid skapande** än säger: varje fält som ett formulär frågar efter visar sitt namn, sin beskrivning och sina alternativ för alla med länken. När ett anpassat fält tas bort ligger dess fråga kvar på formuläret men efterfrågas inte längre, och dess kort säger det — ta bort frågan. Ett fält som skapas igen med samma namn är ett nytt fält: lägg till det igen.
 
@@ -231,6 +240,7 @@ Efter inlämningen säger sidan "Tack — ditt svar har skickats." och anger num
 | Svar | Gräns |
 | --- | --- |
 | En incidents **Titel** | 500 tecken, utan att räkna mellanslag i början och slutet. |
+| Ett larms **Titel** | 500 tecken, utan att räkna mellanslag i början och slutet. |
 | En underhållshändelses **Titel** | 100 tecken. |
 | **Beskrivning** | 20 000 tecken. |
 | Vilket annat textsvar som helst | 10 000 tecken. |
@@ -246,6 +256,7 @@ En inlämning som bryter mot en gräns, utelämnar ett obligatoriskt svar eller 
 
 :::cards
 - [Vad en inlämning skapar](/docs/forms/on-submit): Hur svaren och inställningarna Vid inlämning blir en incident eller en underhållshändelse.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 - [Delning & säkerhet](/docs/forms/sharing-and-security): Dela länken, en länk för varje mall, och vad som skyddar dem.
 - [Incidentinställningar och automatisering](/docs/incidents/settings): Anpassade fält och mallar för incidenter.
 :::

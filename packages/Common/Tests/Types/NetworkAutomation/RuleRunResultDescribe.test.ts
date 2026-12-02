@@ -128,7 +128,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       monitorsCreated: 2,
     });
     expect(summary).toContain(
-      "Created 2 active Network Device monitors from the selected Monitor Template.",
+      "Created 2 active monitors from the selected Monitor Template.",
     );
   });
 
@@ -138,9 +138,113 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       hostsMatched: 2,
       monitorsWouldCreate: 2,
     });
+    expect(summary).toContain("It would also create 2 active monitors");
+  });
+
+  /*
+   * ISSUE #9510. A rule's template may be a Ping, IP, Port or NTP one now,
+   * so the report never calls its monitors Network Device monitors, and a
+   * skipped one says what the device already had.
+   */
+  it("names the monitors a rule makes, and why it skipped some, whatever the template's kind", () => {
+    const summary: string = describe_({
+      devicesCreated: 1,
+      hostsMatched: 3,
+      hostsSkippedAlreadyRegistered: 2,
+      monitorsCreated: 1,
+      monitorsSkippedAlreadyExisting: 2,
+    });
+
     expect(summary).toContain(
-      "It would also create 2 active Network Device monitors",
+      "Created 1 active monitor from the selected Monitor Template.",
     );
+    expect(summary).toContain(
+      "2 requested active monitors were skipped because the device already had one: from the same template, or of the same kind and checking the same thing.",
+    );
+    expect(summary).not.toContain("active Network Device");
+  });
+
+  /*
+   * ISSUE #10990. A hand-made Network Device monitor, or one whose template
+   * was deleted, is no reason to skip a device any more, so the report no
+   * longer offers it as one.
+   */
+  it("never says a monitor made by hand is why a device was skipped", () => {
+    const summary: string = describe_({
+      hostsMatched: 2,
+      hostsSkippedAlreadyRegistered: 2,
+      monitorsSkippedAlreadyExisting: 2,
+    });
+
+    expect(summary).not.toContain("by hand");
+  });
+
+  /*
+   * ISSUE #10990. A dry run over hosts that are all devices already is about
+   * their monitors, and its first sentence says so: "This rule would import
+   * nothing" read as "there is nothing to do" right above the monitors it
+   * would make.
+   */
+  it("a dry run over devices that need only their monitors leads with the monitors", () => {
+    const summary: string = describe_({
+      isDryRun: true,
+      hostsEvaluated: 2940,
+      hostsMatched: 2856,
+      hostsSkippedAlreadyRegistered: 2856,
+      monitorsWouldCreate: 500,
+    });
+
+    expect(summary).toContain(
+      "This rule would import no new network devices: the 2856 hosts it matched are devices already. Nothing was written — this was a dry run.",
+    );
+    expect(summary).toContain(
+      "It would create 500 active monitors from the selected Monitor Template.",
+    );
+    expect(summary).not.toContain("would import nothing");
+    expect(summary).not.toContain("also create");
+  });
+
+  it("a dry run that imports and monitors says it would also create the monitors", () => {
+    const summary: string = describe_({
+      isDryRun: true,
+      hostsMatched: 2937,
+      hostsSkippedAlreadyRegistered: 2856,
+      monitorsWouldCreate: 500,
+    });
+
+    expect(summary).toContain("This rule would import 81 hosts");
+    expect(summary).toContain(
+      "It would also create 500 active monitors from the selected Monitor Template.",
+    );
+  });
+
+  it("a dry run with nothing to import and nothing to monitor still says it would import nothing", () => {
+    const summary: string = describe_({
+      isDryRun: true,
+      hostsEvaluated: 4,
+      hostsMatched: 3,
+      hostsSkippedAlreadyRegistered: 3,
+      monitorsSkippedAlreadyExisting: 3,
+    });
+
+    expect(summary).toContain("This rule would import nothing.");
+    expect(summary).not.toContain("devices already. Nothing");
+  });
+
+  it("says a monitor-backed device takes its status from its bound monitor, not that it lacks SNMP", () => {
+    expect(
+      describe_({ hostsMatched: 1, monitorsSkippedUnsupportedHost: 1 }),
+    ).toContain(
+      "1 active monitor was not made because the device takes its status from a monitor bound to it, which a Network Device monitor cannot read.",
+    );
+
+    const several: string = describe_({
+      hostsMatched: 3,
+      monitorsSkippedUnsupportedHost: 3,
+    });
+
+    expect(several).toContain("3 active monitors were not made because");
+    expect(several).not.toContain("SNMP-capable");
   });
 
   it("reports exclusions, already-registered hosts, and failures", () => {
@@ -300,7 +404,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       });
 
       expect(summary).toContain(
-        "Stopped at the run cap with 409 active Network Device monitors still to create.",
+        "Stopped at the run cap with 409 active monitors still to create.",
       );
       // The device half is not claimed as pending — it was already imported.
       expect(summary).not.toContain("still to import");
@@ -316,7 +420,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
           monitorsPendingCreation: 3,
         }),
       ).toContain(
-        "12 hosts still to import and 3 active Network Device monitors still to create",
+        "12 hosts still to import and 3 active monitors still to create",
       );
     });
 
@@ -329,7 +433,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       });
 
       expect(summary).toContain("1 host still to import");
-      expect(summary).toContain("1 active Network Device monitor still to");
+      expect(summary).toContain("1 active monitor still to");
     });
 
     /*
@@ -383,7 +487,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       });
 
       expect(summary).toContain(
-        "Stopped at the run cap without creating anything, with 409 active Network Device monitors still to create.",
+        "Stopped at the run cap without creating anything, with 409 active monitors still to create.",
       );
       expect(summary).toContain("would repeat the same failures");
       expect(summary).not.toContain("Run again to continue");
@@ -404,7 +508,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
     /*
      * A monitor backfill over an already-imported estate creates no devices
      * at all. "No devices were imported" read as total failure directly
-     * above "Created 500 active Network Device monitors".
+     * above "Created 500 active monitors".
      */
     it("does not read a monitor backfill as an import that did nothing", () => {
       const summary: string = describe_({
@@ -417,7 +521,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
 
       expect(summary).toContain("No new network devices were imported.");
       expect(summary).toContain(
-        "Created 500 active Network Device monitors from the selected Monitor Template.",
+        "Created 500 active monitors from the selected Monitor Template.",
       );
     });
 
@@ -439,7 +543,7 @@ describe("RuleRunResultUtil.describeAutoImportRun", () => {
       );
 
       expect(progress).toContain(
-        "500 hosts imported, 500 active Network Device monitors created so far",
+        "500 hosts imported, 500 active monitors created so far",
       );
       expect(progress).toContain("leave this open");
     });

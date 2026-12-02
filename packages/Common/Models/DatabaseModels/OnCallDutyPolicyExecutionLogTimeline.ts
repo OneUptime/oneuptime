@@ -25,6 +25,7 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import OnCallDutyExecutionLogTimelineStatus from "../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
+import { OnCallPageChannel } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import Permission from "../../Types/Permission";
 import UserNotificationEventType from "../../Types/UserNotification/UserNotificationEventType";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -66,10 +67,13 @@ import IncidentEpisode from "./IncidentEpisode";
 @Index(["alertSentToUserId", "projectId"])
 @TableMetadata({
   tableName: "OnCallDutyPolicyExecutionLogTimeline",
-  singularName: "On-Call Duty Execution Log Timeline",
-  pluralName: "On-Call Duty Execution Log Timeline",
+  singularName: "On-Call Policy Execution Log Timeline",
+  pluralName: "On-Call Policy Execution Log Timeline",
+  // Its names before #6817, which the API, the CLI and MCP keep.
+  apiSingularName: "On-Call Duty Execution Log Timeline",
+  apiPluralName: "On-Call Duty Execution Log Timeline",
   icon: IconProp.Call,
-  tableDescription: "Timeline events for on-call duty policy execution log.",
+  tableDescription: "Timeline events for on-call policy execution log.",
 })
 export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   @ColumnAccessControl({
@@ -155,8 +159,7 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
     title: "OnCallDutyPolicy",
-    description:
-      "Relation to on-call duty policy Resource in which this object belongs",
+    description: "Relation to the on-call policy this object belongs to",
   })
   @ManyToOne(
     () => {
@@ -190,9 +193,9 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
-    title: "OnCallDutyPolicy ID",
+    title: "On-Call Policy ID",
     description:
-      "ID of your OneUptime on-call duty policy in which this object belongs. Empty for a step of a direct page, which has no on-call policy.",
+      "ID of your OneUptime on-call policy in which this object belongs. Empty for a step of a direct page, which has no on-call policy.",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -557,7 +560,11 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the escalation rule keeps this row and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -594,6 +601,72 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
+  /*
+   * The level this line is about - its place in the policy and its name -
+   * as they were when the line was written (issue #9036). The rule itself
+   * may be deleted later, which clears onCallDutyPolicyEscalationRuleId
+   * and keeps the line: these still say which level it was ("Level 2:
+   * Database (deleted)"). Empty on a direct page's lines, and on lines
+   * written before they were recorded. Written once, with the line: in no
+   * index.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadProjectOnCallDutyPolicyExecutionLogTimeline,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Escalation Rule Order",
+    description:
+      "The level of the escalation rule this timeline event belongs to (1 for the first), as it was when the event was written. Kept when the rule is deleted later. Empty for a step of a direct page.",
+    example: 2,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public escalationRuleOrder?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadProjectOnCallDutyPolicyExecutionLogTimeline,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Escalation Rule Name",
+    description:
+      "The name of the escalation rule this timeline event belongs to, as it was when the event was written. Kept when the rule is deleted later. Empty for a step of a direct page.",
+    example: "Database on-call",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public escalationRuleName?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -622,7 +695,11 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting this person's account keeps this row
+       * and clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -648,7 +725,7 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(UserNotificationEventType),
     title: "Notification Event Type",
-    description: "Type of event that triggered this on-call duty policy.",
+    description: "Type of event that triggered this on-call policy.",
     canReadOnRelationQuery: false,
   })
   @Column({
@@ -712,7 +789,11 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the team keeps this row and clears the
+       * reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -775,7 +856,11 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the schedule keeps this row and clears
+       * the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -905,6 +990,46 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
   })
   public status?: OnCallDutyExecutionLogTimelineStatus = undefined;
 
+  /*
+   * The channels this step's page went out to its person by - a phone call,
+   * an SMS, an email, a push notification - for the run's Execution
+   * Timeline. The person's own notifications (UserOnCallLogTimeline) say
+   * the same, but only that person can read them; whoever can read the run
+   * can read this. Kept by OneUptime alone
+   * (OnCallDutyPolicyExecutionLogTimelineService.refreshNotificationChannels):
+   * worked out again from the step's notifications whenever one is written
+   * or changes status, so one that could not be sent is not listed. Empty
+   * for a page that reached nobody; not set on steps written before it was
+   * kept.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.OnCallViewer,
+      Permission.ReadProjectOnCallDutyPolicyExecutionLogTimeline,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Notified Via",
+    description:
+      "The channels this step's page went out to its person by - phone call, SMS, email, push notification and so on - as the person's own notifications say. Kept by OneUptime as the notifications go out, so a notification that could not be sent is not listed. Empty when the page reached nobody, and not set on steps written before OneUptime kept it.",
+    canReadOnRelationQuery: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.JSON,
+  })
+  public notificationChannels?: Array<OnCallPageChannel> = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -970,34 +1095,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1050,24 +1147,6 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1095,7 +1174,11 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting this person's account keeps this row
+       * and clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )

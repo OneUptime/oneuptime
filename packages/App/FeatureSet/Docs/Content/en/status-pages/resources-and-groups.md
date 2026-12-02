@@ -2,6 +2,9 @@
 
 A resource is one row on your status page: a monitor, or a monitor group, with a name your customers understand, its current status and, if you like, its uptime and history. Groups are sections that hold resources, so a page with forty monitors reads as "API", "Web app" and "Data pipeline" instead of one endless list. You build both on one screen: open a status page and pick **Resources** in its side menu.
 
+> [!TIP]
+> New here? Follow the guide first: [Publish a Status Page](/docs/guides/status-page).
+
 :::cards
 - [Add a monitor](#add-a-monitor): Put a monitor on the page, with the name visitors read.
 - [Groups](#groups): Split the page into sections, and nest them.
@@ -30,8 +33,10 @@ flowchart TB
 A resource decides more than the color of its row:
 
 - **Archived monitors are not shown.** A monitor that is archived is no longer checked, so its last status is frozen; the page leaves its row out (and leaves it out of a monitor group's status) rather than show that frozen status as if it were live. The row is kept, so unarchiving the monitor puts it straight back.
+- **A monitor whose monitoring is off shows Not monitored.** Nothing checks it, so the status it last had says nothing now: its row shows **Not monitored** in gray, and counts toward neither the group above it nor the overall status banner. Its history bars keep its history up to when its monitoring was turned off and leave out the time after: a day it was off reads **Not monitored**, not no data, and a day it was off for in part says for how long. A monitor group counts only its monitors whose monitoring is on, and shows **Not monitored** when it is off for all of them; its bars and uptime leave out each monitor's time with monitoring off, and a day it was off for all of them reads **Not monitored** too. When nothing on the page is monitored, the banner says so. The bars and uptime leave out, the same way, the time an incident declared by hand or a maintenance event paused a monitor without putting it in a status: its status was only what its last check saw, and a day such a pause left out reads **Paused by an incident** or **Paused for scheduled maintenance**, not **Not monitored**. A pause by an incident or an event that put the monitor in a status counts as that status. See [Monitoring while an incident is open](/docs/incidents/declaring-incidents#monitoring-while-an-incident-is-open) and [What an event affects](/docs/scheduled-maintenance/index#what-an-event-affects).
+- **A monitor nothing has checked yet shows Not monitored yet.** Every monitor starts in the operational status, so until its first check comes back, its row shows **Not monitored yet** in gray rather than that status, and counts toward neither the group above it nor the overall status banner. A monitor group leaves its monitors nothing has checked yet out of its status, and shows **Not monitored yet** when none of them has been checked. Its history bars and uptime start at the first check too: a day before it reads as no data, not as a day up, and a resource nothing has checked yet shows a dash for its uptime and is left out of the uptime of the group above it and of the overall uptime percent. A status an incident or a person set before the first check is shown, and counted in the uptime, as it is. When nothing on the page has been checked yet, the banner says so.
 - **Resources decide which incidents the page shows.** An incident appears here, and the page's subscribers hear about it, when one of the incident's monitors is a resource on the page, directly or through a monitor group. Put the same monitor on several pages and its incidents reach all of them, unless an incident is limited to some of those pages. See [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience).
-- **A monitor group row stands for every monitor in it, for subscribers too.** On a page that lets subscribers choose resources, someone who subscribes to a monitor group hears about incidents, scheduled maintenance events and announcements on any monitor in the group, as if they had picked that monitor. See [Subscribers & Announcements](/docs/status-pages/subscribers#letting-subscribers-choose-resources-and-event-types).
+- **A monitor group row stands for every monitor in it, for subscribers too.** On a page that lets subscribers choose resources, someone who subscribes to a monitor group hears about incidents, maintenance events and announcements on any monitor in the group, as if they had picked that monitor. See [Subscribers & Announcements](/docs/status-pages/subscribers#letting-subscribers-choose-resources-and-event-types).
 
 ## The Resources screen
 
@@ -75,13 +80,17 @@ Click **Add Monitor**. The row appears in the group, and on the status page.
 In a grid group, the dialog also asks for the row and the column the monitor goes in, above **More fields**; see [List layout vs grid layout](#list-layout-vs-grid-layout).
 
 > [!TIP]
-> To show several checks as one row, add a [monitor group](/docs/monitor/monitor-groups). With the **Monitor Groups** switch on (**Project Settings** > **Advanced** > **Feature Flags**, which saves as soon as you flip it), a link under the dropdown reads **Add a Monitor Group instead.** Click it and **Monitor** becomes **Monitor Group** (**Select Monitor Group**); **Add a Monitor instead.** switches back.
+> To show several checks as one row, add a [monitor group](/docs/monitor/monitor-groups). With the **Monitor Groups** switch on (**Project Settings** > **Basic** > **Products**, which saves as soon as you flip it), a link under the dropdown reads **Add a Monitor Group instead.** Click it and **Monitor** becomes **Monitor Group** (**Select Monitor Group**); **Add a Monitor instead.** switches back.
+
+**Edit resource**, the pencil on a row, opens on what the row shows: a monitor group's row on **Monitor Group**, with the group picked, and a monitor's row on **Monitor**. With the **Monitor Groups** switch on, the link under the dropdown reads **Show a Monitor instead.** on a group's row and **Show a Monitor Group instead.** on a monitor's. It swaps the dropdown in that dialog only, and saving points the row at what you picked instead. **Display Name** follows the new pick while it is still the name of what the row showed, and stays as it is when you renamed the row. In the list, a group's row whose display name is the group's own says **Same as the monitor group name**.
 
 ### Adding several at once
 
 **Add Multiple** (also **Add multiple monitors** in the **More actions** menu) opens **Add Multiple Monitors**. It is one page too: a **Monitors** multi-select, then the same folded **More fields**, whose display options apply to every monitor you pick. Each resource takes its display name and description from its monitor, and **Add Monitors** adds them all. This is the fastest way to seed a new page.
 
 The multi-select has a **Labels** tab: click a label and every monitor carrying it is selected at once.
+
+Monitor groups are added the same way. With the **Monitor Groups** switch on, **More actions** also has **Add multiple monitor groups**, which opens **Add Multiple Monitor Groups**: a **Monitor Groups** multi-select, then the same folded **More fields**. Each resource takes its display name and description from its monitor group, and **Add Monitor Groups** adds them all; a monitor group already on the page is left as it is and listed under **Already Added**. The link under the multi-select, **Add Monitor Groups instead.** or **Add Monitors instead.**, switches between the two dialogs and keeps the display options you set. In an empty group, **Add Multiple** opens on monitor groups when **Add Monitor** has been switched to them.
 
 ### Adding by label twice is safe
 
@@ -90,6 +99,8 @@ A status page lists a monitor once. Adding is idempotent, so picking the same la
 The summary at the end of the bulk add says so: added monitors are listed under **Added**, and the ones that were already there under **Already Added**. Nothing is reported as a failure, and nothing is written for them.
 
 The same rule holds everywhere else a resource is created. Adding a monitor that is already on the page from the single-add form, or pointing an existing resource at one from the edit form, is refused with *"This monitor is already added to this status page"* — including when the existing resource already sits in a different group, because a visitor would still see the monitor twice. To show a monitor in a different group, delete the resource it already has and add it where you want it.
+
+A resource shows one monitor or one monitor group, never both and never neither. Pointing a resource at one clears the other, so moving a row from a monitor to a monitor group is one change. Through the API, a resource that names both is refused with *"A status page resource shows a monitor or a monitor group, not both. Send one of them."*, and one that names neither, or a change that would leave it with neither, with *"A status page resource needs a monitor or a monitor group to show"*.
 
 ## Display options on a resource
 
@@ -107,15 +118,17 @@ The **More fields** section is the same on the single-add form and the bulk moda
 
 ## Uptime percentages and history charts
 
-**Show Uptime %** and **Show Status History Chart** both read one page-wide setting: how many days they cover. That is **Uptime History** in the **What your status page shows** card on **Status Pages → your page → Advanced → Advanced Settings**. It accepts 1 to 90 days and defaults to 90. So turn the switches on per resource, then set the window once for the whole page.
+**Show Uptime %** and **Show Status History Chart** both read one page-wide setting: how many days they cover. That is **Uptime History** in the **What your status page shows** card on **Status Pages → your page → Advanced → Settings**. It accepts 1 to 90 days and defaults to 90. So turn the switches on per resource, then set the window once for the whole page.
 
 **Precision is a judgment call.** **Select Uptime Precision** offers `99% (No Decimal)`, `99.9% (One Decimal)`, `99.99% (Two Decimal)` and `99.999% (Three Decimal)`. More decimals look precise and invite arguments about the third one; if you publish an SLA at three nines, match it and no more.
 
 Groups have their own copies of these switches (see below), so a group can show a rolled-up percentage while the monitors inside it stay quiet, or the other way round.
 
-The colors of the history chart bars are set under **More settings** on the **Branding** page, and which monitor statuses count as "down" in **Counts as downtime**, in the **What your status page shows** card on **Advanced Settings**, both covered in [Status Page Branding & Domains](/docs/status-pages/branding-and-domains).
+The colors of the history chart bars are set under **More settings** on the **Branding** page, and which monitor statuses count as "down" in **Counts as downtime**, in the **What your status page shows** card on **Settings**, both covered in [Status Page Branding & Domains](/docs/status-pages/branding-and-domains).
 
-Each bar is one day. Point at a bar, or click it (tap it on a phone, or press Enter on it with the keyboard), to read the day: its uptime, how long each status lasted, the incidents declared that day and the scheduled maintenance that ran on it, each linked to its own page. A day with scheduled maintenance has a blue band across the top of its bar, and while an event is in progress, each resource of its monitors says "Under maintenance" beside its name. Maintenance changes neither a bar's color nor the uptime, which come from the monitor's statuses: to keep planned work out of the uptime, give the event a **Change Monitor Status to** that is not one of the page's **Counts as downtime** statuses. See [What an event affects](/docs/scheduled-maintenance/index#what-an-event-affects).
+Each bar is one day. Point at a bar, or click it (tap it on a phone, or press Enter on it with the keyboard), to read the day: its uptime, how long each status lasted, the incidents declared that day and the scheduled maintenance that ran on it, each linked to its own page. On a page that shows episodes but not incidents, the day lists instead the episode each of its incidents belongs to, once, linked to the episode's page. A day with scheduled maintenance has a blue band across the top of its bar, and while an event is in progress, each resource of its monitors says "Under maintenance" beside its name. Maintenance changes neither a bar's color nor the uptime, which come from the monitor's statuses. An event with a **Change Monitor Status to** counts its time as that status: to count planned work as up, give it a status that is not one of the page's **Counts as downtime** statuses. An event with none leaves its time out of the bars and the uptime, as time with monitoring off is left out: nothing checked the monitor, so the status it was left in says nothing about the work. A day it fills reads **Paused for scheduled maintenance**, not **Not monitored**. See [What an event affects](/docs/scheduled-maintenance/index#what-an-event-affects).
+
+Every bar is a day in the reader's own time zone, the same one the page shows every other time in, so the last bar is their today. A monitor group's bar shows how long the group itself spent in each status that day: at each moment the group has the worst status among its monitors, so a day's statuses add up to the time at least one of its monitors was checked, and never to more than the day.
 
 ## Groups
 
@@ -146,6 +159,7 @@ The two fields are **Group Name** (`name`) and **Parent Group** (`parentStatusPa
   - **Group Description** (`description`) — optional markdown, shown under the heading. An image in it is shown to every visitor.
   - **Expand on Status Page by Default** (`isExpandedByDefault`) — on by default: whether the section starts open or collapsed for visitors.
   - **Show Current Group Status** (`showCurrentStatus`) — on by default. Shows a status beside the group heading.
+  - **Status Aggregation** (`statusAggregation`) — **Worst status** by default: how the group rolls up its resources' statuses (**Worst status**, **Partial outage**, **Offline threshold** or **Best status**), with **Offline Threshold (%)** (`offlineThresholdPercent`) once **Offline threshold** is picked.
   - **Show Uptime %** (`showUptimePercent`) — off by default, with **Select Uptime Precision** once it is on.
 
 To change a group, use **Edit Group** in the pane header, or **Edit group** in the navigator's row menu: **Edit Status Page Group** opens, with a **Save Changes** button. The pane header shows chips for the settings that are on — **Grid**, **Collapsed by default**, **Uptime %** — so you can see how a group is set up without opening the form.
@@ -264,6 +278,8 @@ Run the import. An **Import results** table lists every row as **Created**, **Fa
 | `rowAxisValues` | The row values, for a grid group. |
 | `columnAxisLabel` | The column dimension's name, for a grid group. |
 | `columnAxisValues` | The column values, for a grid group. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` or `Best Status`. |
+| `offlineThresholdPercent` | Offline percentage (1 to 100), when `statusAggregation` is `Threshold`. |
 
 The import creates groups, not resources: add monitors afterwards with **Add Monitor**, **Add Multiple** or a monitor rule.
 
@@ -271,6 +287,10 @@ The import creates groups, not resources: add monitors afterwards with **Add Mon
 
 :::details "This monitor is already added to this status page"
 A page lists each monitor once, even across groups. The monitor already has a resource, perhaps in another group or added by a monitor rule. Search the navigator for it, delete that resource, and add the monitor where you want it.
+:::
+
+:::details "A status page resource needs a monitor or a monitor group to show"
+The API, Terraform or a script sent a resource with no monitor and no monitor group, or a change that clears the one it shows. Send `monitorId` or `monitorGroupId`, one of the two. To point a resource at the other kind, send the new one in the same change: the old one is cleared. Resources that showed neither before this rule were never shown to visitors, and an upgrade deletes them.
 :::
 
 :::details A monitor I added does not show on the status page

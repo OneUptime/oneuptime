@@ -1,4 +1,5 @@
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -18,7 +19,6 @@ import useTimeRangeZoom, {
 import useHistogramRangeSelection, {
   HistogramRangeSelectionState,
 } from "Common/UI/Components/Charts/Utils/useHistogramRangeSelection";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -66,9 +66,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
   TranslatableTerm,
+  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export const EXCEPTION_TREND_COLORS: { unhandled: string; handled: string } = {
   unhandled: "#ef4444",
@@ -112,6 +114,13 @@ function formatTick(time: string, isIntraday: boolean): string {
   return OneUptimeDate.getDateAsLocalDayMonthString(date);
 }
 
+/*
+ * A tooltip's line for one kind of occurrence, "Unhandled: 3": the label
+ * and its count as one sentence, the count where the reader's language puts
+ * it. It read the label and then the count in English's order (#8290).
+ */
+export const TOOLTIP_COUNT: string = translationKey("{{label}}: {{count}}");
+
 const TrendTooltip: FunctionComponent<TrendTooltipProps> = (
   props: TrendTooltipProps,
 ): ReactElement => {
@@ -144,8 +153,10 @@ const TrendTooltip: FunctionComponent<TrendTooltipProps> = (
                 className="h-2 w-2 rounded-sm"
                 style={{ backgroundColor: EXCEPTION_TREND_COLORS.unhandled }}
               />
-              {translator.translateText("Unhandled")}{" "}
-              {formatOccurrenceCount(row.unhandled)}
+              {translator.translateTemplate(TOOLTIP_COUNT, {
+                label: translatableTerm("Unhandled"),
+                count: formatOccurrenceCount(row.unhandled),
+              })}
             </div>
           )}
           {row.handled > 0 && (
@@ -154,8 +165,10 @@ const TrendTooltip: FunctionComponent<TrendTooltipProps> = (
                 className="h-2 w-2 rounded-sm"
                 style={{ backgroundColor: EXCEPTION_TREND_COLORS.handled }}
               />
-              {translator.translateText("Handled")}{" "}
-              {formatOccurrenceCount(row.handled)}
+              {translator.translateTemplate(TOOLTIP_COUNT, {
+                label: translatableTerm("Handled"),
+                count: formatOccurrenceCount(row.handled),
+              })}
             </div>
           )}
         </div>
@@ -408,7 +421,9 @@ const ExceptionOccurrenceTrend: FunctionComponent<ComponentProps> = (
           <p className="text-sm font-medium text-gray-700">
             {translator.translateText("Could not load the occurrence trend")}
           </p>
-          <p className="text-xs text-gray-500">{error}</p>
+          <p className="text-xs text-gray-500">
+            <ErrorInSentence message={error} showWhereToLook={true} />
+          </p>
         </div>
       );
     }
@@ -426,7 +441,7 @@ const ExceptionOccurrenceTrend: FunctionComponent<ComponentProps> = (
           className="flex h-44 select-none items-center justify-center"
           {...selection.placeholderProps}
         >
-          <ComponentLoader />
+          <ChartSkeleton heightInPx={176} hasLegend={false} />
         </div>
       );
     }

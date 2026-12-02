@@ -12,6 +12,9 @@ import NumberUtil from "Common/Utils/Number";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
+import ProbeMessageLine from "./ProbeMessageLine";
+import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
+import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
 
 export interface ComponentProps {
   serverMonitorResponse: ServerMonitorResponse;
@@ -48,12 +51,12 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                   props.serverMonitorResponse.basicInfrastructureMetrics
                     .cpuMetrics.percentUsed,
                 ).toString()
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
           title="CPU Cores"
-          value={cpuCores !== undefined ? cpuCores.toString() : "-"}
+          value={cpuCores !== undefined ? cpuCores.toString() : undefined}
         />
       </SummaryFacts>
     );
@@ -70,7 +73,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                   props.serverMonitorResponse.basicInfrastructureMetrics
                     .memoryMetrics.total,
                 ).toString()
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
@@ -81,7 +84,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                   props.serverMonitorResponse.basicInfrastructureMetrics
                     .memoryMetrics.percentUsed,
                 ).toString()
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
@@ -92,7 +95,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                   props.serverMonitorResponse.basicInfrastructureMetrics
                     .memoryMetrics.percentFree,
                 ).toString()
-              : "-"
+              : undefined
           }
         />
       </SummaryFacts>
@@ -127,7 +130,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                   value={
                     diskMetric.total.toString()
                       ? MemoryUtil.convertToGb(diskMetric.total).toString()
-                      : "-"
+                      : undefined
                   }
                 />
                 <SummaryFact
@@ -137,7 +140,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                       ? NumberUtil.convertToTwoDecimalPlaces(
                           diskMetric.percentUsed,
                         ).toString()
-                      : "-"
+                      : undefined
                   }
                 />
                 <SummaryFact
@@ -147,7 +150,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
                       ? NumberUtil.convertToTwoDecimalPlaces(
                           diskMetric.percentFree,
                         ).toString()
-                      : "-"
+                      : undefined
                   }
                 />
               </SummaryFacts>
@@ -178,7 +181,7 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
       <SummaryFacts>
         <SummaryFact
           title="Hostname"
-          value={props.serverMonitorResponse?.hostname || "-"}
+          value={props.serverMonitorResponse?.hostname}
         />
         <SummaryFact
           title="Last Ping At"
@@ -187,14 +190,29 @@ const ServerMonitorSummaryView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.serverMonitorResponse.requestReceivedAt,
                 )
-              : "-"
+              : undefined
           }
         />
+        {Boolean(props.serverMonitorResponse?.agentVersion) && (
+          <SummaryFact
+            title="Agent Version"
+            value={
+              <AgentVersion
+                kind={AgentKind.InfrastructureAgent}
+                version={props.serverMonitorResponse.agentVersion}
+              />
+            }
+          />
+        )}
         {props.serverMonitorResponse.failureCause ? (
           <SummaryFact
             isWide={true}
             title="Error"
-            value={props.serverMonitorResponse.failureCause.toString()}
+            value={
+              <ProbeMessageLine
+                message={props.serverMonitorResponse.failureCause.toString()}
+              />
+            }
           />
         ) : (
           <></>

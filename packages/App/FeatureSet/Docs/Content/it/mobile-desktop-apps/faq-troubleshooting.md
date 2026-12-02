@@ -34,19 +34,19 @@ Sì. Ogni telefono o tablet è un dispositivo push a sé, con le sue regole di r
 :::details Cosa posso fare nell'app?
 - **Home**: ciò che richiede attenzione nel progetto: incidenti e avvisi attivi, casi di sicurezza aperti se il tuo ruolo ti permette di vederli, monitor con problemi ed eventi raggruppati.
 - **Monitors**: tutti i monitor, filtrati per stato, con i loro dettagli.
-- **Inbox**: incidenti e avvisi, e gli episodi che li raggruppano. Aprine uno per usare **Acknowledge**, **Resolve** o **Add Note**. Se il tuo ruolo ti permette di vedere i casi di sicurezza del progetto, **Security** elenca quelli aperti: aprine uno per usare **Approve** o **Reject** su un passo di playbook in attesa di approvazione, prendere in carico il caso con **Assign to me** o usare **Close case**.
+- **Inbox**: incidenti e avvisi, e gli episodi che li raggruppano. Aprine uno per usare **Acknowledge**, **Resolve** o **Add Note**. Se il tuo ruolo ti permette di vedere i casi di sicurezza del progetto, **Security** elenca quelli aperti: aprine uno per usare **Approve** o **Reject** su un passo di playbook in attesa di approvazione, prendere in carico il caso con **Assign to me** o usare **Close case**. Un passo in attesa di approvazione mostra cosa farà e le prove che ci sono dietro, e **Undo** rilascia ciò che un playbook ha contenuto.
 - **On-Call**: se sei reperibile e fino a quando, chi altro lo è, gli avvisi inviati a te, e **Cover for me**, che passa i tuoi avvisi a un collega per un po'.
-- **Settings**: i tuoi progetti e il single sign-on, l'aspetto, gli avvisi critici e il suono di allarme, **Biometrics Login**, il tuo feed di calendario della reperibilità, e **Log Out**.
+- **Settings**: i tuoi progetti e il single sign-on, l'aspetto, gli avvisi critici e il suono di allarme, **Biometric Unlock**, il tuo feed di calendario della reperibilità, e **Sign Out**.
 
 Tutto il resto è nella dashboard.
 :::
 
 :::details Posso confermare un avviso dalla notifica?
-No. Tocca la notifica: l'app apre l'incidente, l'avviso, l'episodio o il caso di sicurezza a cui si riferisce, nel progetto giusto, e lo confermi lì. Se l'app è bloccata o non hai effettuato l'accesso, apre l'avviso appena entri.
+Sì. Tieni premuta la notifica su un iPhone, o espandila su Android: un avviso di reperibilità offre **Acknowledge** ed **Escalate**, un avviso che ti tiene solo informato offre **I've seen it**, e un avviso di prova offre **Acknowledge test page**. Ogni azione apre l'app sul record appena il telefono è sbloccato e fa ciò che fa il pulsante del record stesso; prima di inoltrare al livello successivo, chiede conferma. Se tocchi la notifica stessa, l'app apre l'incidente, l'avviso, l'episodio o il caso di sicurezza a cui si riferisce, nel progetto giusto. Se l'app è bloccata o non hai effettuato l'accesso, apre l'avviso appena entri.
 :::
 
 :::details Il mio accesso è al sicuro sul telefono?
-L'app parla con il tuo OneUptime solo in HTTPS. Il tuo accesso è conservato nella memoria propria dell'app sul telefono, e **Log Out** lo cancella e chiude anche la sessione sul server. Attiva **Biometrics Login** perché l'app ti chieda volto, impronta o codice a ogni avvio.
+L'app parla con il tuo OneUptime solo in HTTPS. Il tuo accesso è conservato nella memoria propria dell'app sul telefono, e **Sign Out** lo cancella e chiude anche la sessione sul server. Attiva **Biometric Unlock** perché l'app ti chieda volto, impronta o codice a ogni avvio.
 :::
 
 :::details L'app funziona offline?
@@ -109,7 +109,7 @@ L'app non è riuscita a raggiungere `https://<your-oneuptime>/api/status`. Contr
 :::
 
 :::details «No SSO configuration found for the email»
-Nessuno dei progetti di cui fa parte quell'email ha configurato il single sign-on, oppure l'email non ha un account su questo OneUptime. Controlla l'email, o accedi con la password. I provider che l'amministratore ha configurato per tutta l'installazione sono elencati prima del campo email.
+Nessun progetto di questo OneUptime offre ancora il single sign-on per il dominio di quell'email: un Proprietario del progetto o un Amministratore del progetto aggiunge il dominio al provider SSO del progetto, chiunque sia il titolare dell'email. Controlla l'email, o accedi con la password. I provider che l'amministratore ha configurato per tutta l'installazione sono elencati prima del campo email.
 :::
 
 :::details Una chiave di sicurezza è il tuo unico secondo fattore
@@ -126,7 +126,7 @@ Le passkey richiedono che l'indirizzo del tuo OneUptime inizi con `https://`, e 
 - Controlla che il telefono consenta le notifiche di OneUptime On-Call, e che Non disturbare o una modalità Full immersion non le trattengano.
 - In **Impostazioni utente → Metodi di notifica**, scheda **Notifiche push**, controlla che il telefono sia elencato, e inviagli una **Notifica di test**.
 - Se è segnato **Non riceve notifiche**, apri l'app da connesso: vedi [Quando un telefono deve registrarsi di nuovo](#quando-un-telefono-deve-registrarsi-di-nuovo).
-- Controlla le tue regole di reperibilità in **Impostazioni utente → Regole di reperibilità**: decidono quali avvisi raggiungono quale metodo.
+- Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**: decidono quali avvisi raggiungono quale metodo.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).
 :::
 
@@ -135,7 +135,7 @@ Imposta l'utilizzo della batteria dell'app su **Senza restrizioni** nelle impost
 :::
 
 :::details Gli avvisi critici non suonano in modalità silenziosa
-Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca su quel telefono. Poi controlla in **Impostazioni utente → Regole di reperibilità** che la regola di reperibilità che ha inviato l'avviso sia impostata su **Avviso critico**, non su **Standard**. Ogni telefono ha il suo interruttore.
+Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca su quel telefono. Poi controlla in **Impostazioni utente → Come contattarmi** che la regola di reperibilità che ha inviato l'avviso sia impostata su **Avviso critico**, non su **Standard**. Ogni telefono ha il suo interruttore.
 :::
 
 ### App desktop

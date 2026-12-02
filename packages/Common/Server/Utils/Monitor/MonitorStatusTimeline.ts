@@ -12,11 +12,12 @@ import MonitorStatusTimelineService, {
 import MonitorStatusService from "../../Services/MonitorStatusService";
 import ServerException from "../../../Types/Exception/ServerException";
 import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceValidator";
-import { toStorableJson } from "../Database/PostgresStorableValue";
-import { JSONObject } from "../../../Types/JSON";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataToProcess from "./DataToProcess";
+import MonitorRecordEvidence from "./MonitorRecordEvidence";
+import MonitorStoredCheck from "./MonitorStoredCheck";
 
 export default class MonitorStatusTimelineUtil {
   @CaptureSpan()
@@ -24,10 +25,17 @@ export default class MonitorStatusTimelineUtil {
     criteriaInstance: MonitorCriteriaInstance;
     monitor: Monitor;
     dataToProcess: DataToProcess;
+    // The step the check ran: the log names the destination it configures.
+    monitorStep?: MonitorStep | undefined;
     rootCause: string;
     props: {
       telemetryQuery?: TelemetryQuery | undefined;
     };
+    /*
+     * The series of a grouped check the evaluation matched: what the log of
+     * the change keeps first (MonitorStoredCheck.boundSeries).
+     */
+    seriesActedOn?: ReadonlySet<string> | undefined;
   }): Promise<MonitorStatusTimeline | null> {
     // criteria filters are met, now process the actions.
 
@@ -174,10 +182,20 @@ export default class MonitorStatusTimelineUtil {
       /*
        * Storable copy: a NUL in the payload (a binary response body, say)
        * would make Postgres refuse the jsonb and fail the status change.
+       * Everyone who reads the monitor reads it, for as long as the
+       * timeline is kept, so it is cut as the monitor's logs are
+       * (MonitorRecordEvidence), and never past its size limit
+       * (MonitorStoredCheck): a grouped monitor's evaluation can hold
+       * thousands of series.
        */
-      monitorStatusTimeline.statusChangeLog = toStorableJson(
-        input.dataToProcess,
-      ) as unknown as JSONObject;
+      monitorStatusTimeline.statusChangeLog = MonitorStoredCheck.toStoredCheck({
+        dataToProcess: input.dataToProcess,
+        keepResponseContent: MonitorRecordEvidence.keepsResponseContent(
+          input.monitor,
+        ),
+        monitorStep: input.monitorStep,
+        firstFingerprints: input.seriesActedOn,
+      });
       monitorStatusTimeline.rootCause = input.rootCause;
 
       try {

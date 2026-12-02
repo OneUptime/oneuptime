@@ -6,10 +6,12 @@ import {
   expect,
   test,
 } from "@playwright/test";
+import { readFileSync } from "fs";
 import { mkdir } from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { dropdownIn, listDropdownOptions } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 const artifacts: string = path.resolve(
   __dirname,
@@ -251,9 +253,12 @@ test("uses the shared table and groups replay navigation in its own category", a
   await expect(
     page.getByTestId("session-pagination").locator(".."),
   ).toHaveClass(/bg-gray-50/);
-  await expect(
-    page.getByTestId("pagination-items-on-page-select").locator("option"),
-  ).toHaveText(["20", "50", "100"]);
+  expect(
+    await listDropdownOptions(
+      page,
+      dropdownIn(page.getByTestId("pagination-items-on-page-select")),
+    ),
+  ).toEqual(["20", "50", "100"]);
   await expect(
     page.getByRole("button", { name: "Users", exact: true }),
   ).toHaveCount(0);
@@ -267,15 +272,29 @@ test("uses the shared table and groups replay navigation in its own category", a
     .locator("..");
   await expect(section.getByRole("link")).toHaveText([
     "Session Replay",
-    "User Flows",
     "Replay Users",
     "Health",
     "Replay Policy",
+    "Frustration Signals",
     "Replay Access Log",
     "Documentation",
   ]);
+  /*
+   * User Flows is product analytics: it sits in the Product Analytics
+   * section, beside Events, Funnels and User Retention, not with replay.
+   * Product Analytics starts folded while viewing Session Replay, so expand
+   * it to inspect its links.
+   */
+  const productAnalytics: Locator = page
+    .locator("h6")
+    .filter({ hasText: /^Product Analytics$/ })
+    .locator("../..")
+    .locator("..");
+  await productAnalytics
+    .getByRole("button", { name: /^Product Analytics$/ })
+    .click();
   await expect(
-    section.getByRole("link", { name: "User Flows" }),
+    productAnalytics.getByRole("link", { name: "User Flows" }),
   ).toHaveAttribute("href", userFlowsRoute);
   await expect(
     section.getByRole("link", { name: "Replay Users" }),
@@ -292,6 +311,12 @@ test("uses the shared table and groups replay navigation in its own category", a
   await expect(
     section.getByRole("link", { name: "Replay Policy" }),
   ).toHaveAttribute("href", `${applicationRoute}/session-replay-settings`);
+  await expect(
+    section.getByRole("link", { name: "Frustration Signals" }),
+  ).toHaveAttribute(
+    "href",
+    `${applicationRoute}/session-replay-frustration-signals`,
+  );
   await expect(
     section.getByRole("link", { name: "Replay Access Log" }),
   ).toHaveAttribute("href", `${applicationRoute}/session-replay-audit`);
@@ -1564,11 +1589,11 @@ test("the recording fills a laptop viewport with the transport above the fold", 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPlayer(page);
 
-  const stage: ElementBox = await boxOf(page.getByTestId("replay-stage"));
-  const frame: ElementBox = await boxOf(page.getByTestId("replay-stage-frame"));
-  const controls: ElementBox = await boxOf(
+  const [stage, frame, controls] = (await boxesInOneFrame([
+    page.getByTestId("replay-stage"),
+    page.getByTestId("replay-stage-frame"),
     page.getByTestId("replay-play-pause"),
-  );
+  ])) as [FrameBox, FrameBox, FrameBox];
 
   /*
    * The number this redesign exists for. A 1200x760 recording was drawn
@@ -1678,10 +1703,10 @@ test("the stage fit control switches between fit, width and actual size", async 
   await expect(stage).toHaveAttribute("data-replay-fit", "width");
   expect(await stageScalePercent(page)).toBeGreaterThanOrEqual(containPercent);
 
-  const stageBox: ElementBox = await boxOf(stage);
-  const widthFrame: ElementBox = await boxOf(
+  const [stageBox, widthFrame] = (await boxesInOneFrame([
+    stage,
     page.getByTestId("replay-stage-frame"),
-  );
+  ])) as [FrameBox, FrameBox];
 
   expect(widthFrame.width).toBeGreaterThan(stageBox.width - 20);
   expect(
@@ -1815,8 +1840,10 @@ test("the overflow menu stays reachable inside theater mode", async ({
 
   await expect(menu).toBeVisible();
 
-  const menuBox: ElementBox = await boxOf(menu);
-  const rootBox: ElementBox = await boxOf(page.getByTestId("replay-player"));
+  const [menuBox, rootBox] = (await boxesInOneFrame([
+    menu,
+    page.getByTestId("replay-player"),
+  ])) as [FrameBox, FrameBox];
 
   /* Drawn upwards, and wholly inside the surface that clips it. */
   expect(menuBox.y).toBeGreaterThanOrEqual(rootBox.y - 1);
@@ -1936,7 +1963,7 @@ test("the tab strip leads with the tabs that are still open", async ({
 
   await expect(page.getByTestId("replay-tab-switcher")).toBeVisible();
   await expect(page.getByTestId("replay-tab-summary")).toHaveText(
-    "8 tabs · 2 open · 5 closed · 1 without footage",
+    "8 tabs · 2 still open · 5 closed · 1 without footage",
   );
 
   const pills: Locator = page.getByTestId("replay-tab-pill");
@@ -1957,7 +1984,7 @@ test("the tab strip leads with the tabs that are still open", async ({
   expect(statuses.length).toBeLessThanOrEqual(6);
   expect(statuses).toEqual(["open", "open", "closed"]);
   await expect(page.getByTestId("replay-tab-strip-divider")).toHaveText(
-    "Closed",
+    "Closed tabs",
   );
 
   /* Each pill says which page its tab was on. */
@@ -1981,10 +2008,11 @@ test("the tab picker groups every tab and searches them by page and number", asy
   await openPlayer(page, "?tabs=many");
   await openTabPicker(page);
 
+  /* Each heading counts its tabs, as the summary line does. */
   await expect(page.getByTestId("replay-tab-group")).toHaveText([
-    "Open · 2",
-    "Closed · 5",
-    "No footage · 1",
+    "2 still open",
+    "5 closed",
+    "1 without footage",
   ]);
   await expect(page.getByTestId("replay-tab-option")).toHaveCount(8);
   /* A tab that stored nothing is listed, and cannot be opened. */
@@ -2199,6 +2227,600 @@ test("the tab switcher fits a narrow viewport", async ({
 });
 
 /*
+ * #7096 and #7098, in the real player, drawn from the Dashboard's shipped
+ * locale files (?lang= loads them, ?identity=hidden leaves the end user's
+ * identity out of the manifest as the server does for a role without the
+ * grant).
+ */
+const DASHBOARD_LOCALES: string = path.resolve(
+  __dirname,
+  "../../App/FeatureSet/Dashboard/src/Locales",
+);
+const readDashboardLocale: (language: string) => Record<string, string> = (
+  language: string,
+): Record<string, string> => {
+  if (language === "en") {
+    return {};
+  }
+
+  return JSON.parse(
+    readFileSync(path.join(DASHBOARD_LOCALES, `${language}.json`), "utf8"),
+  ) as Record<string, string>;
+};
+// The marks the translator wraps a filled-in value in, so it reads in order.
+const ISOLATE_MARKS: RegExp = /[\u2066-\u2069]/g;
+const withoutIsolateMarks: (text: string) => string = (
+  text: string,
+): string => {
+  return text.replace(ISOLATE_MARKS, "");
+};
+const LATIN_DIGIT: RegExp = /[0-9]/;
+const PERSIAN_OPENED: RegExp = /باز شده در [۰-۹]+:[۰-۹]{2}/;
+const IDENTITY_GRANT: string = "Watch Session Replays";
+// A sentence as `language` words it, the grant filled in.
+const wordedIn: (language: string, sentence: string) => string = (
+  language: string,
+  sentence: string,
+): string => {
+  const words: string | undefined = readDashboardLocale(language)[sentence];
+
+  if (language !== "en") {
+    expect({ language, sentence, worded: Boolean(words) }).toEqual({
+      language,
+      sentence,
+      worded: true,
+    });
+  }
+
+  return (words || sentence).split("{{permission}}").join(IDENTITY_GRANT);
+};
+/*
+ * openPlayer in any language: the phase marker is worded in the reader's
+ * language, so this waits on the stage's own data-replay-phase.
+ */
+const openPlayerIn: (page: Page, query: string) => Promise<void> = async (
+  page: Page,
+  query: string,
+): Promise<void> => {
+  await page.goto(`${playerRoute}${query}`);
+  await expect(page.getByTestId("replay-stage")).toHaveAttribute(
+    "data-replay-phase",
+    "playing",
+    { timeout: 30000 },
+  );
+  await expect(
+    page
+      .frameLocator('[data-testid="replay-stage"] iframe')
+      .getByText("Complete your order"),
+  ).toBeVisible();
+};
+
+/*
+ * #7098: the tab picker is 448px wide, and it hung off the page wherever
+ * its button sat too close to the far edge for it - at a phone's width,
+ * and in Arabic and Persian, where the switcher sits at the other end of
+ * the strip. It now opens inside the page at every width, both ways, and
+ * the element painted at each of its corners is the picker itself, not
+ * whatever an ancestor's overflow left there.
+ */
+interface TabPageAsDrawn {
+  text: string;
+  readsAsWritten: boolean;
+}
+/*
+ * Each tab's page as the strip and the picker draw it, and whether its
+ * slash is drawn left of the letter after it, as "/cart" is written. On an
+ * Arabic or Persian page, laid out the page's way, it came out as "cart/".
+ * Pages hidden at this width (the pills' below sm) are left out.
+ */
+const tabPagesAsDrawn: (page: Page) => Promise<Array<TabPageAsDrawn>> = async (
+  page: Page,
+): Promise<Array<TabPageAsDrawn>> => {
+  return page
+    .getByTestId("replay-tab-switcher")
+    .evaluate((switcher: HTMLElement): Array<TabPageAsDrawn> => {
+      const drawn: Array<TabPageAsDrawn> = [];
+
+      for (const element of Array.from(
+        switcher.querySelectorAll<HTMLElement>(
+          '[data-testid="replay-tab-pill-page"], [data-testid="replay-tab-option-page"]',
+        ),
+      )) {
+        const walker: TreeWalker = document.createTreeWalker(
+          element,
+          NodeFilter.SHOW_TEXT,
+        );
+
+        for (
+          let node: Node | null = walker.nextNode();
+          node;
+          node = walker.nextNode()
+        ) {
+          const text: string = node.textContent || "";
+          const slash: number = text.indexOf("/");
+
+          if (slash < 0 || slash + 1 >= text.length) {
+            continue;
+          }
+
+          const boxOfCharacter: (index: number) => DOMRect = (
+            index: number,
+          ): DOMRect => {
+            const range: Range = document.createRange();
+
+            range.setStart(node as Node, index);
+            range.setEnd(node as Node, index + 1);
+
+            return range.getBoundingClientRect();
+          };
+          const slashBox: DOMRect = boxOfCharacter(slash);
+          const letterBox: DOMRect = boxOfCharacter(slash + 1);
+
+          if (slashBox.width > 0 && letterBox.width > 0) {
+            drawn.push({
+              text: text.trim(),
+              readsAsWritten: slashBox.x < letterBox.x,
+            });
+          }
+        }
+      }
+
+      return drawn;
+    });
+};
+for (const language of ["de", "ar", "fa"]) {
+  test(`the tab picker opens inside the page in ${language}, at a laptop's width and a phone's`, async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openPlayerIn(page, `?tabs=many&lang=${language}`);
+      await expect(page.locator("html")).toHaveAttribute(
+        "dir",
+        language === "de" ? "ltr" : "rtl",
+      );
+      await openTabPicker(page);
+      await expect(page.getByTestId("replay-tab-option")).toHaveCount(8);
+
+      const picker: ElementBox = await boxOf(
+        page.getByTestId("replay-tab-picker"),
+      );
+
+      expect({ language, width, left: picker.x >= -1 }).toEqual({
+        language,
+        width,
+        left: true,
+      });
+      expect({
+        language,
+        width,
+        right: picker.x + picker.width <= width + 1,
+      }).toEqual({ language, width, right: true });
+      expect(picker.width).toBeLessThanOrEqual(449);
+      // At a laptop's width it keeps its full 28rem.
+      if (width === 1280) {
+        expect(picker.width).toBeGreaterThanOrEqual(447);
+      }
+
+      const search: ElementBox = await boxOf(
+        page.getByTestId("replay-tab-picker-search"),
+      );
+      const painted: Array<boolean> = await page
+        .getByTestId("replay-tab-picker")
+        .evaluate(
+          (
+            element: HTMLElement,
+            points: Array<{ x: number; y: number }>,
+          ): Array<boolean> => {
+            return points.map((point: { x: number; y: number }): boolean => {
+              const hit: Element | null = document.elementFromPoint(
+                point.x,
+                point.y,
+              );
+
+              return Boolean(hit && element.contains(hit));
+            });
+          },
+          [
+            { x: picker.x + 4, y: search.y + search.height / 2 },
+            {
+              x: picker.x + picker.width - 4,
+              y: search.y + search.height / 2,
+            },
+          ],
+        );
+
+      expect({ language, width, painted }).toEqual({
+        language,
+        width,
+        painted: [true, true],
+      });
+
+      /*
+       * Every page the strip and the picker name reads "/cart", in Arabic
+       * and Persian too (each in an isolate of its own), at both widths.
+       */
+      const pagesDrawn: Array<TabPageAsDrawn> = await tabPagesAsDrawn(page);
+
+      expect(pagesDrawn.length).toBeGreaterThanOrEqual(7);
+      expect({
+        language,
+        width,
+        reversed: pagesDrawn.filter((drawn: TabPageAsDrawn): boolean => {
+          return !drawn.readsAsWritten;
+        }),
+      }).toEqual({ language, width, reversed: [] });
+
+      await expectNoSidewaysScroll(page, { tolerance: 1 });
+      await screenshot(page, `session-replay-tab-picker-${language}-${width}`);
+    }
+  });
+}
+
+/*
+ * #7098: a Persian page counted the tabs in Persian digits while each
+ * tab's name read "زبانه 2" and its opening "باز شده در 0:30". Every
+ * figure the switcher writes is now in Persian digits, and a number typed
+ * in them finds the tab.
+ */
+test("a Persian reader reads every tab's number, opening and counts in Persian digits", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPlayerIn(page, "?tabs=many&lang=fa");
+  await openTabPicker(page);
+  await expect(page.getByTestId("replay-tab-option")).toHaveCount(8);
+
+  const figures: Array<string> = await page
+    .getByTestId("replay-tab-switcher")
+    .evaluate((switcher: HTMLElement): Array<string> => {
+      const texts: Array<string> = [];
+
+      for (const element of [
+        switcher,
+        ...Array.from(switcher.querySelectorAll<HTMLElement>("*")),
+      ]) {
+        for (const name of ["title", "aria-label"]) {
+          const value: string | null = element.getAttribute(name);
+
+          // A page address is the end user's own text.
+          if (value && !value.startsWith("https://")) {
+            texts.push(value);
+          }
+        }
+
+        if (
+          element.matches(
+            '[data-testid="replay-tab-pill"], [data-testid="replay-tab-option"], [data-testid="replay-tab-group"], [data-testid="replay-tab-summary"], [data-testid="replay-tab-picker-button"], [data-testid="replay-tab-option-errors"], [data-testid="replay-tab-option-frustrations"]',
+          )
+        ) {
+          texts.push(element.textContent || "");
+        }
+      }
+
+      return texts;
+    });
+
+  expect(figures.length).toBeGreaterThan(16);
+  expect(
+    figures.filter((text: string): boolean => {
+      return LATIN_DIGIT.test(text);
+    }),
+  ).toEqual([]);
+  await expect(tabOption(page, 4)).toContainText("زبانه ۴");
+  await expect(tabOption(page, 4)).toContainText(PERSIAN_OPENED);
+  await expect(
+    tabOption(page, 4).getByTestId("replay-tab-option-errors"),
+  ).toHaveText("۲");
+  await expect(
+    tabOption(page, 7).getByTestId("replay-tab-option-frustrations"),
+  ).toHaveText("۱");
+  await screenshot(page, "session-replay-tab-picker-fa-digits");
+
+  const search: Locator = page.getByTestId("replay-tab-picker-search");
+
+  // The number as the reader sees it, and as a Latin keyboard types it.
+  await search.fill("۷");
+  await expect(page.getByTestId("replay-tab-option")).toHaveCount(1);
+  await expect(tabOption(page, 7)).toBeVisible();
+  await search.fill("7");
+  await expect(page.getByTestId("replay-tab-option")).toHaveCount(1);
+  await expect(tabOption(page, 7)).toBeVisible();
+});
+
+/*
+ * #7318: around the tab switcher the player still drew "0:01 / 0:30",
+ * "0:00.7", "10s", "1x", "1200x760 -> 43%", "13:47:53", the rail's
+ * "0:03.0" and the timeline's hover time in Latin digits on a Persian
+ * page. Every figure the player writes is in Persian digits now, and each
+ * clock pair still reads left to right: the playhead before the length.
+ */
+const PERSIAN_DIGIT: RegExp = /[\u{06F0}-\u{06F9}]/u;
+const ARABIC_INDIC_DIGIT: RegExp = /[\u{0660}-\u{0669}]/u;
+// What a reader sees or hears of every figure the player draws itself.
+const playerFigures: (page: Page) => Promise<Array<string>> = async (
+  page: Page,
+): Promise<Array<string>> => {
+  const track: Locator = page.getByTestId("timeline-track");
+  const box: { x: number; y: number; width: number; height: number } | null =
+    await track.boundingBox();
+
+  expect(box).not.toBeNull();
+  await page.mouse.move(
+    (box?.x || 0) + (box?.width || 0) / 2,
+    (box?.y || 0) + (box?.height || 0) / 2,
+  );
+  await expect(page.getByTestId("timeline-hover-time")).toBeVisible();
+
+  return page.evaluate((): Array<string> => {
+    const ids: Array<string> = [
+      "replay-time",
+      "replay-seek-back",
+      "replay-seek-forward",
+      "replay-speed",
+      "replay-header-wall-clock",
+      "replay-header-offset",
+      "replay-viewport-chip",
+      "timeline-track",
+      "timeline-hover-time",
+      "rail-row-time",
+      "rail-now-divider",
+    ];
+    const texts: Array<string> = [];
+
+    for (const id of ids) {
+      for (const element of Array.from(
+        document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`),
+      )) {
+        for (const text of [
+          element.textContent || "",
+          element.getAttribute("aria-label") || "",
+          element.getAttribute("aria-valuetext") || "",
+        ]) {
+          if (text) {
+            texts.push(`${id}: ${text.replace(/[⁦-⁩]/g, "")}`);
+          }
+        }
+      }
+    }
+
+    return texts;
+  });
+};
+
+test("a Persian reader reads the player's clocks, buttons, chip, rail and timeline in Persian digits", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openPlayerIn(page, "?lang=fa");
+  await page.getByTestId("replay-play-pause").click();
+  await expect(page.getByTestId("replay-stage")).toHaveAttribute(
+    "data-replay-phase",
+    "paused",
+  );
+
+  const figures: Array<string> = await playerFigures(page);
+
+  for (const id of [
+    "replay-time",
+    "replay-seek-back",
+    "replay-speed",
+    "replay-header-offset",
+    "timeline-hover-time",
+    "rail-row-time",
+  ]) {
+    expect({
+      id,
+      drawn: figures.some((text: string): boolean => {
+        return text.startsWith(`${id}: `);
+      }),
+    }).toEqual({ id, drawn: true });
+  }
+
+  expect(
+    figures.filter((text: string): boolean => {
+      return LATIN_DIGIT.test(text);
+    }),
+  ).toEqual([]);
+  await expect(page.getByTestId("replay-seek-back")).toContainText("۱۰ ثانیه");
+  await expect(page.getByTestId("replay-speed")).toContainText("۱x");
+
+  /*
+   * The rail's rows say what happened in Persian, around what the page
+   * recorded, and a request's own figures are Persian digits (#6516).
+   */
+  const clickRow: Locator = page
+    .getByTestId("rail-row")
+    .filter({ hasText: "Place order" })
+    .first();
+
+  await expect(clickRow).toContainText("کلیک روی");
+  await expect(clickRow).not.toContainText("Click");
+  await expect(
+    page.getByTestId("rail-row").filter({ hasText: "/api/checkout" }).first(),
+  ).toContainText("۴۸۲ms");
+  // Paused: the clock carries its tenth, after Persian's decimal sign.
+  await expect(page.getByTestId("replay-time")).toContainText(
+    /^[۰-۹]+(:[۰-۹]{2})+٫[۰-۹] \/ [۰-۹]+(:[۰-۹]{2})+$/,
+  );
+
+  // On a page read from the right, the playhead still comes first.
+  const clock: Locator = page.getByTestId("replay-time");
+  const halves: Array<number> = await clock.evaluate(
+    (element: HTMLElement): Array<number> => {
+      return Array.from(element.children).map((child: Element): number => {
+        return child.getBoundingClientRect().left;
+      });
+    },
+  );
+
+  expect(
+    await page.evaluate((): string => {
+      return document.dir;
+    }),
+  ).toBe("rtl");
+  expect(halves).toHaveLength(2);
+  expect(halves[0] as number).toBeLessThan(halves[1] as number);
+  await screenshot(page, "session-replay-player-fa-digits");
+});
+
+test("an Arabic reader reads the player's figures in Latin digits", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openPlayerIn(page, "?lang=ar");
+  await page.getByTestId("replay-play-pause").click();
+
+  const figures: Array<string> = await playerFigures(page);
+
+  expect(figures.length).toBeGreaterThan(6);
+  expect(
+    figures.filter((text: string): boolean => {
+      return PERSIAN_DIGIT.test(text) || ARABIC_INDIC_DIGIT.test(text);
+    }),
+  ).toEqual([]);
+  await expect(page.getByTestId("replay-seek-back")).toContainText("10 ث");
+});
+
+/*
+ * #7096: where the player says the end user's identity is hidden, it said
+ * it "needs the identity permission" - a permission no roles screen lists.
+ * The header's tooltip and the session details' End user row now name
+ * Watch Session Replays, the grant the server shows the identity behind,
+ * in each language's words and quotes. The role is named as the role
+ * picker draws it (#8520).
+ */
+const IDENTITY_TOOLTIP: string =
+  'Your role cannot read end-user identity. Ask a Project Admin for the "{{permission}}" permission.';
+const IDENTITY_ROW: string =
+  'Hidden - your role needs the "{{permission}}" permission';
+const IDENTITY_HINT: string =
+  'The exact reference your page passed to identify(). Needs the "{{permission}}" permission; never written to the URL.';
+
+test("with the identity hidden, the header and the session details name the grant that shows it", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  for (const language of ["en", "de", "ar", "fa"]) {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await openPlayerIn(page, `?identity=hidden&lang=${language}`);
+
+      const user: Locator = page.getByTestId("replay-header-user");
+
+      await expect(user).toHaveText(wordedIn(language, "Identity hidden"));
+      expect(
+        withoutIsolateMarks((await user.getAttribute("title")) || ""),
+      ).toBe(wordedIn(language, IDENTITY_TOOLTIP));
+
+      await page.getByTestId("replay-open-details").click();
+
+      const row: Locator = page.getByTestId("replay-details-end-user");
+
+      await expect(row).toBeVisible();
+      expect(withoutIsolateMarks(await row.innerText())).toContain(
+        wordedIn(language, IDENTITY_ROW),
+      );
+
+      for (const text of [
+        (await user.getAttribute("title")) || "",
+        await row.innerText(),
+      ]) {
+        expect(text).toContain(IDENTITY_GRANT);
+        expect(text).not.toContain("identity permission");
+        expect(text).not.toContain("{{permission}}");
+      }
+
+      await expectNoSidewaysScroll(page, { tolerance: 1 });
+      await screenshot(
+        page,
+        `session-replay-identity-hidden-${language}-${width}`,
+      );
+    }
+  }
+});
+
+test("the User filter's hint names the grant that shows who a session belongs to", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  for (const language of ["en", "de", "fa"]) {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openList(page, `?lang=${language}`);
+    await page.getByTestId("session-replay-more").click();
+    await page.getByTestId("session-open-filters").click();
+
+    const row: Locator = page.getByTestId(
+      "session-filter-row-identifiedUserRef",
+    );
+
+    await expect(row).toBeVisible();
+
+    const hint: string = withoutIsolateMarks(
+      await row.locator("p").first().innerText(),
+    );
+
+    expect(hint).toBe(wordedIn(language, IDENTITY_HINT));
+    expect(hint).not.toContain("identity permission");
+
+    /*
+     * "identify()" is drawn as it is written, its brackets after its name,
+     * on the Persian page too: the fixture sets code in an Arabic or
+     * Persian sentence apart as the Dashboard does.
+     */
+    const bracketAfterName: boolean = await row
+      .locator("p")
+      .first()
+      .evaluate((paragraph: HTMLElement): boolean => {
+        const walker: TreeWalker = document.createTreeWalker(
+          paragraph,
+          NodeFilter.SHOW_TEXT,
+        );
+
+        for (
+          let node: Node | null = walker.nextNode();
+          node;
+          node = walker.nextNode()
+        ) {
+          const at: number = (node.textContent || "").indexOf("identify()");
+
+          if (at >= 0) {
+            const xOf: (index: number) => number = (index: number): number => {
+              const range: Range = document.createRange();
+
+              range.setStart(node as Node, index);
+              range.setEnd(node as Node, index + 1);
+
+              return range.getBoundingClientRect().x;
+            };
+
+            // The "y" of identify, then its "(".
+            return xOf(at + 7) < xOf(at + 8);
+          }
+        }
+
+        return false;
+      });
+
+    expect({ language, bracketAfterName }).toEqual({
+      language,
+      bracketAfterName: true,
+    });
+    await screenshot(page, `session-replay-filter-user-hint-${language}`);
+  }
+});
+
+/*
  * Issue #5181, in the real player: a prerendered page's vitals say they were
  * measured from when the visitor opened it, and a CLS reported again when it
  * grew links both ways to its other report - the link opens that row, its
@@ -2232,7 +2854,8 @@ test("a prerendered page's vitals name their view, and a CLS reported again link
   const fcpDetail: Locator =
     vitalRow("FCP 68ms good").getByTestId("rail-row-detail");
 
-  await expect(fcpDetail).toContainText("View");
+  /* The fact is labelled Navigation: "View" reads as a verb in most languages. */
+  await expect(fcpDetail).toContainText("Navigation");
   await expect(fcpDetail).toContainText(
     "Prerendered page load (measured from when it was opened)",
   );

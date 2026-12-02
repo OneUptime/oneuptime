@@ -8,6 +8,7 @@ import SideMenu, {
 } from "Common/UI/Components/SideMenu/SideMenu";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Project from "Common/Models/DatabaseModels/Project";
+import NotOperationalMonitorQuery from "Common/Utils/Monitor/NotOperationalMonitorQuery";
 import React, { FunctionComponent, ReactElement } from "react";
 import { addDeveloperSideMenuSection } from "../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../Components/DeveloperDocs/DeveloperDocsPages";
@@ -58,6 +59,29 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               },
             ]
           : []),
+        /*
+         * Monitors someone disabled on purpose. A choice, not a fault, so it
+         * sits with the monitors rather than under Attention Required, and
+         * its count is grey with the pause icon the monitor's own banner
+         * shows (DisabledWarning). A red count that never goes away taught
+         * people to ignore red (#9126).
+         */
+        {
+          link: {
+            title: "Disabled",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.MONITORS_DISABLED] as Route,
+            ),
+          },
+          icon: IconProp.Pause,
+          badgeType: BadgeType.PAUSED,
+          modelType: Monitor,
+          countQuery: {
+            projectId: props.project?._id,
+            isArchived: false,
+            disableActiveMonitoring: true,
+          },
+        },
       ],
     },
     {
@@ -73,33 +97,15 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon: IconProp.Alert,
           badgeType: BadgeType.DANGER,
           modelType: Monitor,
+          // What the list shows: monitors with monitoring off are Disabled.
           countQuery: {
             projectId: props.project?._id,
-            isArchived: false,
-            currentMonitorStatus: {
-              isOperationalState: false,
-            },
+            ...NotOperationalMonitorQuery.getQuery(props.project?._id),
           },
         },
         {
           link: {
-            title: "Disabled",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.MONITORS_DISABLED] as Route,
-            ),
-          },
-          icon: IconProp.Error,
-          badgeType: BadgeType.DANGER,
-          modelType: Monitor,
-          countQuery: {
-            projectId: props.project?._id,
-            isArchived: false,
-            disableActiveMonitoring: true,
-          },
-        },
-        {
-          link: {
-            title: "Probe Disconnected",
+            title: "Probes Disconnected",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS_PROBE_DISCONNECTED] as Route,
             ),
@@ -113,9 +119,15 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             isAllProbesDisconnectedFromThisMonitor: true,
           },
         },
+        /*
+         * Monitors no enabled probe checks: every probe of theirs is
+         * disabled, or they have none. It was "Probe Disabled", which read
+         * as one probe being switched off (#9126). The same words as the
+         * monitor's own badge (MonitorRowStatus).
+         */
         {
           link: {
-            title: "Probe Disabled",
+            title: "No Probe Enabled",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS_PROBE_DISABLED] as Route,
             ),
@@ -132,6 +144,49 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       ],
     },
     ...(workspaceSection ? [workspaceSection] : []),
+    /*
+     * Rules run by themselves once written, so they fold away under a
+     * section of their own, as Incidents, Alerts and Maintenance file
+     * theirs. Their addresses did not move (settings/owner-rules), as
+     * Incidents' did not, so bookmarks keep working.
+     */
+    {
+      title: "Rules",
+      defaultCollapsed: true,
+      items: [
+        {
+          link: {
+            title: "Owner Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.MONITORS_SETTINGS_OWNER_RULES] as Route,
+            ),
+          },
+          icon: IconProp.User,
+        },
+        {
+          link: {
+            title: "Label Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.MONITORS_SETTINGS_LABEL_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Tag,
+        },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS] as Route,
+            ),
+          },
+          icon: IconProp.List,
+        },
+      ],
+    },
     {
       title: "Settings",
       defaultCollapsed: true,
@@ -156,12 +211,23 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Secrets",
+            title: "Outbound Monitor Secrets",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS_SETTINGS_SECRETS] as Route,
             ),
           },
           icon: IconProp.Lock,
+        },
+        {
+          link: {
+            title: "Inbound Webhook Secrets",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS
+              ] as Route,
+            ),
+          },
+          icon: IconProp.Key,
         },
         {
           link: {
@@ -171,24 +237,6 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           },
           icon: IconProp.Template,
-        },
-        {
-          link: {
-            title: "Owner Rules",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.MONITORS_SETTINGS_OWNER_RULES] as Route,
-            ),
-          },
-          icon: IconProp.User,
-        },
-        {
-          link: {
-            title: "Label Rules",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.MONITORS_SETTINGS_LABEL_RULES] as Route,
-            ),
-          },
-          icon: IconProp.Tag,
         },
         {
           link: {

@@ -7,6 +7,10 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import {
+  FIRST_STRONG_ISOLATE,
+  POP_DIRECTIONAL_ISOLATE,
+} from "Common/Types/ReadingDirection";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -1185,9 +1189,12 @@ test.describe("a case's Connected Signals", () => {
       await expect(connected(page)).toContainText("سیگنال‌های مرتبط");
 
       const runner: Locator = record(page, "build-runner-07");
+      // The host the case named, set apart from the sentence read from the right.
       await expect(
         runner.getByTestId("security-connected-record-reason"),
-      ).toHaveText("با نام build-runner-07 شناسایی شد؛ نامی که گزارش می‌کند.");
+      ).toHaveText(
+        `با نام ${FIRST_STRONG_ISOLATE}build-runner-07${POP_DIRECTIONAL_ISOLATE} شناسایی شد؛ نامی که گزارش می‌کند.`,
+      );
 
       // The record's icon starts the line on the right, its name to its left.
       const card: { left: number; right: number } = await connected(
@@ -1852,10 +1859,16 @@ test.describe("In your logs and traces", () => {
     const error: Locator = page.getByTestId("security-telemetry-error");
     await expect(error).toBeVisible({ timeout: 30000 });
     await expect(page.getByTestId("security-connected-error")).toHaveCount(0);
-    // Said as a signal that could not be searched is, then why, then Try again.
+    /*
+     * Said as a signal that could not be searched is, then why, then Try
+     * again. The fixture's answer says nothing ("Server Error"), so why is
+     * that the server could not explain it (#6836) - said once: the line
+     * already says the search did not finish, and Try again is its button.
+     */
     await expect(error).toHaveText(
-      "Logs and Traces could not be searched just now. Server Error Try again",
+      "Logs and Traces could not be searched just now. The server ran into a problem it could not explain. Try again",
     );
+    await expect(error).not.toContainText("Server Error");
     await expect(telemetry(page).getByRole("heading", { level: 3 })).toHaveText(
       "In your logs and traces",
     );

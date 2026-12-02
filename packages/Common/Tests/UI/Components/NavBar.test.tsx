@@ -1,8 +1,10 @@
 import Navbar, {
   ComponentProps,
+  HOME_NAV_BAR_ITEM_ID,
   MoreMenuItem,
   NavItem,
 } from "../../../UI/Components/Navbar/NavBar";
+import NavBarOfItems from "../../../UI/Components/Navbar/NavBarOfItems";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import "@testing-library/jest-dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -76,6 +78,46 @@ describe("Navbar", () => {
     expect(screen.getByText("Child 2")).toBeInTheDocument();
   });
 
+  /*
+   * A bar handed children is NavBarOfItems, which a status page draws on
+   * its own, without the products menu's code: the same bar either way.
+   */
+  it("draws a bar handed children as NavBarOfItems draws it", () => {
+    const rightElement: NavItem = {
+      id: "test-right-element",
+      title: "Right Element",
+      icon: IconProp.User,
+      route: new Route("/test"),
+    };
+
+    const barProps: Array<Pick<ComponentProps, "className" | "rightElement">> =
+      [
+        {},
+        { className: "custom-class" },
+        { className: "custom-class", rightElement },
+      ];
+
+    for (const props of barProps) {
+      const viaNavbar: string = render(
+        <Navbar {...props}>
+          <div>Child 1</div>
+        </Navbar>,
+      ).container.innerHTML;
+      cleanup();
+
+      const onItsOwn: string = render(
+        <NavBarOfItems {...props}>
+          <div>Child 1</div>
+        </NavBarOfItems>,
+      ).container.innerHTML;
+      cleanup();
+
+      expect(onItsOwn).toBe(viaNavbar);
+      expect(onItsOwn).toContain('aria-label="Main menu"');
+      expect(onItsOwn).toContain('data-testid="nav-children"');
+    }
+  });
+
   it("uses a product's section-wide active route in the mobile selector", () => {
     const projectId: string = "10000000-0000-4000-8000-000000000001";
     const path: string = `/dashboard/${projectId}/exceptions/overview`;
@@ -112,6 +154,82 @@ describe("Navbar", () => {
     expect(screen.getByTestId("mobile-nav-toggle")).toBeInTheDocument();
     expect(screen.getByText("Exceptions")).toBeInTheDocument();
     expect(screen.queryByText("Home")).not.toBeInTheDocument();
+  });
+
+  /*
+   * The Admin Dashboard's Home is /admin, the start of every Admin page's
+   * address. The desktop's trail lights Home only on Home itself; the
+   * phone's header matched Home by prefix, found it first, and said "Home"
+   * on Users, Projects and Settings alike (#9043).
+   */
+  describe("an app whose Home starts every page's address, on a phone", () => {
+    function renderAdminAt(pathname: string): void {
+      Navigation.setLocation({
+        pathname: pathname,
+        search: "",
+        hash: "",
+        state: null,
+        key: "admin",
+      } as Location);
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 390,
+      });
+
+      const home: NavItem = {
+        id: HOME_NAV_BAR_ITEM_ID,
+        title: "Home",
+        icon: IconProp.Home,
+        route: new Route("/admin"),
+        activeRoute: new Route("/admin"),
+      };
+      const users: MoreMenuItem = {
+        title: "Users",
+        description: "Manage all users across the instance.",
+        icon: IconProp.User,
+        route: new Route("/admin/users"),
+        activeRoute: new Route("/admin/users"),
+      };
+      const settings: MoreMenuItem = {
+        title: "Settings",
+        description: "Authentication, notifications, probes and more.",
+        icon: IconProp.Settings,
+        route: new Route("/admin/settings/host"),
+        activeRoute: new Route("/admin/settings"),
+      };
+
+      render(<Navbar items={[home]} moreMenuItems={[users, settings]} />);
+
+      expect(screen.getByTestId("mobile-nav-toggle")).toBeInTheDocument();
+    }
+
+    it("names the page it is on: Users", () => {
+      renderAdminAt("/admin/users");
+
+      expect(screen.getByText("Users")).toBeInTheDocument();
+      expect(screen.queryByText("Home")).not.toBeInTheDocument();
+    });
+
+    it("names the section a page is in: Settings, on one of its pages", () => {
+      renderAdminAt("/admin/settings/authentication");
+
+      expect(screen.getByText("Settings")).toBeInTheDocument();
+      expect(screen.queryByText("Home")).not.toBeInTheDocument();
+    });
+
+    it("says Home on Home itself", () => {
+      renderAdminAt("/admin");
+
+      expect(screen.getByText("Home")).toBeInTheDocument();
+      expect(screen.queryByText("Users")).not.toBeInTheDocument();
+    });
+
+    it("says Home on a page no item names, as before", () => {
+      renderAdminAt("/admin/logout");
+
+      expect(screen.getByText("Home")).toBeInTheDocument();
+    });
   });
 
   it("uses a product's additional active routes in the mobile selector", () => {

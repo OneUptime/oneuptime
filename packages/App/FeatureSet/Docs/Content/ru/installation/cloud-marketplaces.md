@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Листинг | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) |
+| Листинг | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Работает на | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Установка через | Helm, из реестра листинга | Портал Azure | Консоль Google Cloud |
 | OneUptime отправляет отчёты через | Роль IAM своего сервисного аккаунта Kubernetes | Управляемое удостоверение, которое Azure выдаёт установке | Секрет для отчётов, который Google Cloud Marketplace создаёт для развёртывания |
@@ -127,8 +127,8 @@ kubectl get service --namespace <namespace>
 | Что происходит | Что показывает метка редакции |
 | --- | --- |
 | Маркетплейс принимает ежечасные отчёты | Enterprise Edition, лицензированную через ваш маркетплейс. |
-| Ни один отчёт не принимался 72 часа | **Enterprise Edition (Marketplace Reports Failing)**: все корпоративные функции продолжают работать в течение 30-дневного льготного периода. |
-| Маркетплейс сообщает, что у установки нет подписки, или льготный период закончился | **Enterprise Edition (Marketplace Subscription Ended)**: корпоративные функции останавливаются, как при [истечении лицензии](/docs/self-hosted/enterprise#когда-лицензия-истекла-или-отсутствует). |
+| Ни один отчёт не принимался 72 часа | **Enterprise Edition (отчёты в маркетплейс не проходят)**: все корпоративные функции продолжают работать в течение 30-дневного льготного периода. |
+| Маркетплейс сообщает, что у установки нет подписки, или льготный период закончился | **Enterprise Edition (подписка в маркетплейсе закончилась)**: корпоративные функции останавливаются, как при [истечении лицензии](/docs/self-hosted/enterprise#когда-лицензия-истекла-или-отсутствует). |
 
 Маркетплейс отклоняет отменённую или приостановленную подписку, а также установку, отличную от той, что вы купили. Мониторинг, оповещения, инциденты, дежурства и страницы статуса продолжают работать в любом случае, и ничего не удаляется. Оформите подписку снова, и следующий принятый отчёт снова лицензирует Enterprise Edition, без перезапуска.
 
@@ -162,7 +162,7 @@ OneUptime выполняет миграцию своей базы данных �
 
 ## Устранение неполадок
 
-:::details Метка редакции показывает Enterprise Edition (Marketplace Reports Failing)
+:::details Метка редакции показывает Enterprise Edition (отчёты в маркетплейс не проходят)
 OneUptime не может отправлять отчёты маркетплейсу. Каждая строка, которую он пишет об этом в лог, начинается с `OneUptime Enterprise marketplace billing`; строка, где сказано, что использование «cannot be reported», называет то, чего не хватает. Типичные причины:
 
 - **AWS:** у сервисного аккаунта `oneuptime` нет роли IAM, или у роли нет политики `AWSMarketplaceMeteringFullAccess` (`AWSMarketplaceMeteringRegisterUsage` недостаточно). Подключите политику к роли или создайте роль командой `eksctl` из раздела [AWS Marketplace](#aws-marketplace), а затем перезапустите поды OneUptime командой `kubectl rollout restart deployment --namespace oneuptime`.
@@ -173,7 +173,7 @@ OneUptime не может отправлять отчёты маркетплей
 Данные об использовании сохраняются, пока вы устраняете проблему, и оплачиваются, как только OneUptime снова сможет отправлять отчёты. Использование старше 30 дней не оплачивается.
 :::
 
-:::details Метка редакции показывает Enterprise Edition (Marketplace Subscription Ended)
+:::details Метка редакции показывает Enterprise Edition (подписка в маркетплейсе закончилась)
 Маркетплейс отклонил установку: подписка была отменена или приостановлена, либо это не та установка, которую купили в маркетплейсе. Проверьте подписку в маркетплейсе и оформите её снова; следующий принятый отчёт снова лицензирует Enterprise Edition. Та же метка появляется, если отчёты не проходили в течение всего льготного периода.
 :::
 

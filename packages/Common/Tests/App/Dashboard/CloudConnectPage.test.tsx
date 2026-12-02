@@ -22,6 +22,7 @@ import Route from "../../../Types/API/Route";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudConnectionAwsRoleSetup } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import { JSONObject } from "../../../Types/JSON";
+import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
@@ -31,6 +32,7 @@ import PermissionGate, {
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import CloudConnectPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Connect";
+import { LinkedConnectionState } from "../../../../App/FeatureSet/Dashboard/src/Components/Connections/LinkedConnection";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
 /*
@@ -49,12 +51,15 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
  *   - saving says what happens next and reads everything again;
  *   - without the right to connect, the tiles are disabled and say why,
  *     and nothing is asked about roles;
+ *   - an address naming a connection opens its form to edit, for someone
+ *     who may (#11039);
  *   - a plan without telemetry says so and reads nothing.
  */
 
 type TableProps = {
   refreshToggle: string;
   updateGate: PermissionGateResult;
+  linkedConnection?: LinkedConnectionState | undefined;
   onEdit: (connection: CloudConnection) => void;
   onConnectionsLoaded: (totalCount: number) => void;
 };
@@ -92,7 +97,20 @@ jest.mock(
             "data-testid": "connections-table",
             "data-refresh": props.refreshToggle,
             "data-can-update": String(props.updateGate.isAllowed),
+            // The connection a link opened the list on (#11553).
+            "data-filter-id": props.linkedConnection?.filterId || "",
+            "data-linked-name": props.linkedConnection?.connection?.name || "",
           },
+          ReactActual.createElement(
+            "button",
+            {
+              type: "button",
+              onClick: () => {
+                props.linkedConnection?.showAll();
+              },
+            },
+            "Show all connections",
+          ),
           ReactActual.createElement(
             "button",
             {
@@ -466,30 +484,32 @@ describe("saving", () => {
     });
   });
 
-  test("a new AWS connection hears that it can stream its metrics and logs; another cloud does not", async () => {
+  test("a new connection hears how its cloud streams: AWS and Azure their metrics and logs, Google Cloud its logs", async () => {
     await openPage();
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("cloud-connection-tile-aws"));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText("Save the connection"));
-    });
+    for (const [tile, said] of [
+      [
+        "aws",
+        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
+      ],
+      [
+        "azure",
+        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and resource logs, choose Stream metrics and logs in its row.",
+      ],
+      [
+        "gcp",
+        "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For its logs as they are written, choose Stream logs in its row.",
+      ],
+    ] as Array<[string, string]>) {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(`cloud-connection-tile-${tile}`));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText("Save the connection"));
+      });
 
-    expect(screen.getByTestId("cloud-connect-saved")).toHaveTextContent(
-      "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
-    );
-
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("cloud-connection-tile-gcp"));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText("Save the connection"));
-    });
-
-    expect(screen.getByTestId("cloud-connect-saved")).not.toHaveTextContent(
-      "Stream metrics and logs",
-    );
+      expect(screen.getByTestId("cloud-connect-saved")).toHaveTextContent(said);
+    }
   });
 
   test("an edit from the list: the form is the connection's, and saving says it is read again", async () => {
@@ -521,7 +541,7 @@ describe("rights and plans", () => {
   test("without the right to connect: tiles disabled, why said in words, no role asked about", async () => {
     createGate = {
       isAllowed: false,
-      disabledReason: "Ask a project admin to connect a cloud account.",
+      disabledReason: "Ask a Project Admin to connect a cloud account.",
     };
 
     await openPage();
@@ -532,7 +552,7 @@ describe("rights and plans", () => {
       ).toBeDisabled();
     }
     expect(screen.getByTestId("cloud-connect-locked")).toHaveTextContent(
-      "Ask a project admin to connect a cloud account.",
+      "Ask a Project Admin to connect a cloud account.",
     );
     expect(getSpy).not.toHaveBeenCalled();
   });
@@ -555,9 +575,291 @@ describe("rights and plans", () => {
     await openPage({ ...pageProps, currentProject: project });
 
     expect(document.body).toHaveTextContent(
-      "Telemetry features are disabled for this project.",
+      "Your plan does not include cloud monitoring",
     );
     expect(getListSpy).not.toHaveBeenCalled();
     expect(getSpy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A LINK NAMING A CONNECTION (#11039): a security case's step links to the
+ * AWS connection to turn Security case checks on for, as
+ * ?connection=<id>. The page reads that connection - its name, its cloud
+ * and its settings, never its credentials - and opens its form to edit
+ * it, for someone who may; anyone else sees the list.
+ */
+describe("a link naming a connection (#11039)", () => {
+  const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
+  let getItemSpy: jest.SpyInstance<any, any>;
+  let linkedForTest: CloudConnection | null | Error = null;
+
+  beforeEach(() => {
+    const linked: CloudConnection = connection(CloudProvider.AWS);
+    linked.id = new ObjectID(LINKED_ID);
+    linked.name = "Production";
+    linked.config = { authMethod: "aws-role", securityCaseChecks: "off" };
+    linkedForTest = linked;
+
+    getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
+      async (): Promise<unknown> => {
+        if (linkedForTest instanceof Error) {
+          throw linkedForTest;
+        }
+
+        return linkedForTest;
+      },
+    );
+  });
+
+  test("opens that connection's form to edit, read with its name, cloud and settings - never its credentials", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connection-form")).toHaveAttribute(
+        "data-editing",
+        "true",
+      );
+    });
+    expect(screen.getByTestId("connection-form")).toHaveAttribute(
+      "data-provider",
+      "aws",
+    );
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    const asked: {
+      modelType: unknown;
+      id: ObjectID;
+      select: JSONObject;
+    } = getItemSpy.mock.calls[0]![0];
+
+    expect(asked.modelType).toBe(CloudConnection);
+    expect(asked.id.toString()).toBe(LINKED_ID);
+    expect(asked.select).toEqual({
+      _id: true,
+      name: true,
+      provider: true,
+      config: true,
+    });
+  });
+
+  test("closing the form forgets the link: a refresh opens nothing", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connection-form")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Close the form"));
+    });
+
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+    expect(window.location.search).toBe("");
+  });
+
+  /*
+   * #11553: for someone who may only see connections the link opened the
+   * whole list, with nothing to say which connection the case meant.
+   */
+  test("for someone who may only see connections, the list opens on it, named: its name and cloud alone are read, and no form opens", async () => {
+    updateGate = { isAllowed: false, disabledReason: "Read only." };
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connections-table")).toHaveAttribute(
+        "data-linked-name",
+        "Production",
+      );
+    });
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      LINKED_ID,
+    );
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-can-update",
+      "false",
+    );
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    const asked: { id: ObjectID; select: JSONObject } =
+      getItemSpy.mock.calls[0]![0];
+
+    expect(asked.id.toString()).toBe(LINKED_ID);
+    expect(asked.select).toEqual({ _id: true, name: true, provider: true });
+  });
+
+  test("the list is on that connection from the start, before its name is read: never every connection first", async () => {
+    updateGate = { isAllowed: false, disabledReason: "Read only." };
+    getItemSpy.mockImplementation((): Promise<unknown> => {
+      return new Promise<unknown>(() => {
+        // Never answered: the name is still being read.
+      });
+    });
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      LINKED_ID,
+    );
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-linked-name",
+      "",
+    );
+  });
+
+  test("Show all connections lists every connection and forgets the link", async () => {
+    updateGate = { isAllowed: false, disabledReason: "Read only." };
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connections-table")).toHaveAttribute(
+        "data-linked-name",
+        "Production",
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Show all connections"));
+    });
+
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      "",
+    );
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-linked-name",
+      "",
+    );
+    expect(window.location.search).toBe("");
+  });
+
+  test("for someone who may only see connections, one gone since, unreadable or no cloud's is no filter: every connection, as before", async () => {
+    updateGate = { isAllowed: false, disabledReason: "Read only." };
+
+    const notACloud: CloudConnection = connection(CloudProvider.AWS);
+    notACloud.id = new ObjectID(LINKED_ID);
+    notACloud.name = "Somewhere else";
+    notACloud.provider = "not-a-cloud" as unknown as CloudProvider;
+
+    for (const linked of [null, new Error("Not found"), notACloud]) {
+      linkedForTest = linked;
+      getItemSpy.mockClear();
+      goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+      await openPage();
+
+      await waitFor(() => {
+        expect(screen.getByTestId("connections-table")).toHaveAttribute(
+          "data-filter-id",
+          "",
+        );
+      });
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("connections-table")).toHaveAttribute(
+        "data-linked-name",
+        "",
+      );
+      cleanup();
+    }
+  });
+
+  test("for someone who may edit connections, the list is never filtered: the link opens the connection's form", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("connection-form")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("connections-table")).toHaveAttribute(
+      "data-filter-id",
+      "",
+    );
+  });
+
+  // The page, opened on a link to the connection, once it has asked for it.
+  async function openOnTheLink(): Promise<void> {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  test("an id that is no connection's opens nothing, and asks for nothing", async () => {
+    goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=not-an-id`);
+
+    await openPage();
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+  });
+
+  test("a connection gone since opens nothing", async () => {
+    linkedForTest = null;
+
+    await openOnTheLink();
+
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+  });
+
+  test("a connection that cannot be read opens nothing", async () => {
+    linkedForTest = new Error("Not found");
+
+    await openOnTheLink();
+
+    expect(screen.queryByTestId("connection-form")).not.toBeInTheDocument();
+  });
+
+  test("a link naming a cloud as well opens that cloud's form, and the connection waits", async () => {
+    goTo(
+      `/dashboard/${PROJECT_ID}/cloud/connect?cloud=gcp&connection=${LINKED_ID}`,
+    );
+
+    await openPage();
+
+    await waitFor(() => {
+      expect(getItemSpy).toHaveBeenCalled();
+    });
+    expect(screen.getByTestId("connection-form")).toHaveAttribute(
+      "data-provider",
+      "gcp",
+    );
+    expect(screen.getByTestId("connection-form")).toHaveAttribute(
+      "data-editing",
+      "false",
+    );
+  });
+
+  test("a plan without telemetry reads no connection, whoever follows the link", async () => {
+    const project: Project = new Project();
+    project.reseller = { enableTelemetryFeatures: false } as never;
+
+    for (const gate of [
+      { isAllowed: true },
+      { isAllowed: false, disabledReason: "Read only." },
+    ]) {
+      updateGate = gate;
+      goTo(`/dashboard/${PROJECT_ID}/cloud/connect?connection=${LINKED_ID}`);
+
+      await openPage({ ...pageProps, currentProject: project });
+
+      expect(getItemSpy).not.toHaveBeenCalled();
+      cleanup();
+    }
   });
 });

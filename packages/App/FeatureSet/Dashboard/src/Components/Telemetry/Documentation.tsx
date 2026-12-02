@@ -13,6 +13,7 @@ import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestion
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { APP_API_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -28,15 +29,62 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import OneUptimeDate from "Common/Types/Date";
+import ProductKey from "Common/Types/Product/ProductKey";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import AppLink from "../AppLink/AppLink";
 import IngestionKeySelector from "./IngestionKeySelector";
+import TelemetryTestLogFold from "./TelemetryTestLogFold";
+import ResourceConnectionWatch from "../ResourceOnboarding/ResourceConnectionWatch";
+import Service from "Common/Models/DatabaseModels/Service";
 import FrameworkGuideLinks from "./FrameworkGuideLinks";
+import {
+  getFirstDataMilestonesOfProducts,
+  getProductsSetUpByGuide,
+} from "./TelemetryGuideProducts";
 import { TelemetryGuideLanguageKey } from "Common/Types/Telemetry/OpenTelemetryGuides";
 import { SetupGuideStepVariants } from "../SetupGuide/SetupGuideSteps";
 import SetupGuideTopics from "../SetupGuide/SetupGuideTopics";
 import { getKubernetesAgentUpgradeCommand } from "../../Pages/Kubernetes/Utils/DocumentationMarkdown";
+import {
+  COMPATIBLE_INGEST_CONFIGURE_TITLE,
+  COMPATIBLE_INGEST_DESCRIPTION,
+  COMPATIBLE_INGEST_HEADING,
+  COMPATIBLE_INGEST_NOTES_DESCRIPTION,
+  COMPATIBLE_INGEST_NOTES_TITLE,
+  CompatibleIngestEndpoint,
+  CompatibleIngestGuideCopy,
+  CompatibleIngestMethod,
+  CompatibleIngestSnippet,
+  SENTRY_RUNTIME_CAPTION,
+  SENTRY_RUNTIME_LABELS,
+  SentryRuntime,
+  getCompatibleIngestEndpointValue,
+  getCompatibleIngestGuide,
+  getCompatibleIngestGuides,
+  getCompatibleIngestSnippets,
+  isCompatibleIngestMethod,
+} from "./CompatibleIngestGuide";
+import {
+  FluentdRunsIn,
+  getFluentBitConfig,
+  getFluentBitDockerCompose,
+  getFluentBitHostCommands,
+  getFluentdConfig,
+  getFluentdDockerCompose,
+  getFluentdHostCommands,
+} from "./LogShipperSnippets";
+import {
+  OTEL_SIGNALS,
+  OtelSignal,
+  getEnvVarSnippet,
+  getOtelConfigSnippet,
+  getOtelInstallSnippet,
+  replacePlaceholders,
+} from "./OtelSdkSnippets";
+import { canCarryServiceName, withServiceName } from "./ServiceNameSnippet";
+
+export { canCarryServiceName, withServiceName };
 
 /*
  * The Kubernetes agent's own eBPF profiler (kubernetes-agent values
@@ -53,8 +101,67 @@ export type TelemetryType =
   | "exceptions"
   | "profiles";
 
+/*
+ * THE SETUP GUIDE TAB'S LAST STEP (issue #6806): the wait the first-run
+ * dialog has (TelemetryFirstRunShowcase), so a Setup Guide tab notices the
+ * first data too, and links to it on the service that sent it - or, for
+ * data that names no service (FluentBit's logs), the picked key's first
+ * data (#7754) or the project's first data of the guide's signal, whichever
+ * key sent it (#7888), and the product's explorer. Profiles listen for
+ * their first profile in the guide itself, so they have none.
+ */
+export const SETUP_GUIDE_FIRST_DATA_TITLE: string = translationKey(
+  "Wait for the first data",
+);
+
+export const SETUP_GUIDE_FIRST_DATA_VIEWS: Record<
+  Exclude<TelemetryType, "profiles">,
+  { page: PageMap; text: string; dataPage: PageMap }
+> = {
+  logs: {
+    page: PageMap.SERVICE_VIEW_LOGS,
+    text: translationKey("View logs"),
+    dataPage: PageMap.LOGS,
+  },
+  metrics: {
+    page: PageMap.SERVICE_VIEW_METRICS,
+    text: translationKey("View metrics"),
+    dataPage: PageMap.METRICS,
+  },
+  traces: {
+    page: PageMap.SERVICE_VIEW_TRACES,
+    text: translationKey("View traces"),
+    dataPage: PageMap.TRACES,
+  },
+  exceptions: {
+    page: PageMap.SERVICE_VIEW_EXCEPTIONS,
+    text: translationKey("View exceptions"),
+    dataPage: PageMap.EXCEPTIONS,
+  },
+};
+
+/*
+ * The signals a guide's OpenTelemetry snippets set up: its own (issue
+ * #7927). Exceptions travel as span events, so their guide sets up traces.
+ */
+export const OTEL_SIGNALS_FOR_TYPE: Record<
+  Exclude<TelemetryType, "profiles">,
+  ReadonlyArray<OtelSignal>
+> = {
+  logs: ["logs"],
+  metrics: ["metrics"],
+  traces: ["traces"],
+  exceptions: ["traces"],
+};
+
 export interface ComponentProps {
   telemetryType?: TelemetryType | undefined;
+  /*
+   * A guide for a whole service rather than one product (Services' guided
+   * setup, a service just created): its OpenTelemetry snippets set up
+   * traces, metrics and logs, and a key it creates is not named for one.
+   */
+  everySignal?: boolean | undefined;
   onClose?: (() => void) | undefined;
   /*
    * The service the snippets are for (a service Create Service just
@@ -63,6 +170,13 @@ export interface ComponentProps {
   serviceName?: string | undefined;
   // Only the guide, in a dialog that has its own title.
   isBare?: boolean | undefined;
+  /*
+   * The key the snippets carry, as it is picked: a dialog that draws its
+   * own last step (TelemetrySetupModal) watches it for the first data.
+   */
+  onSelectedKeyChange?:
+    | ((key: TelemetryIngestionKey | null) => void)
+    | undefined;
 }
 
 /*
@@ -76,6 +190,9 @@ const NEW_KEY_NAME_FOR_TYPE: Record<TelemetryType, string> = {
   exceptions: translationKey("Exceptions key"),
   profiles: translationKey("Profiles key"),
 };
+
+// What a key created from a guide for every signal is called.
+const NEW_KEY_NAME_FOR_EVERY_SIGNAL: string = translationKey("Telemetry key");
 
 /*
  * The languages a reader can pick. Common's catalog of the website's
@@ -157,6 +274,12 @@ type IntegrationMethod =
   | "alloy"
   | "kubernetes";
 
+/*
+ * A way the guide can show: one of its own, or the way another tool's
+ * agent or SDK sends here unchanged (CompatibleIngestGuide).
+ */
+type SetupMethod = IntegrationMethod | CompatibleIngestMethod;
+
 interface IntegrationOption {
   key: IntegrationMethod;
   label: string;
@@ -169,695 +292,6 @@ interface IntegrationOption {
    */
   logo?: ProviderLogo | undefined;
   icon?: IconProp | undefined;
-}
-
-// Helper to replace placeholders in code snippets
-function replacePlaceholders(
-  code: string,
-  otlpUrl: string,
-  otlpHost: string,
-  token: string,
-  pyroscopeUrl: string,
-): string {
-  return code
-    .replace(/<YOUR_ONEUPTIME_URL>/g, otlpUrl)
-    .replace(/<YOUR_ONEUPTIME_PYROSCOPE_URL>/g, pyroscopeUrl)
-    .replace(/<YOUR_ONEUPTIME_OTLP_HOST>/g, otlpHost)
-    .replace(/<YOUR_ONEUPTIME_TOKEN>/g, token);
-}
-
-/*
- * A service name the snippets can carry: letters, marks and digits of any
- * script, spaces, and . _ : / @ + , ( ) & -, as names like "User
- * Authentication API" or "team/orders.v2" have. Every quote in the snippets
- * takes such a name as it is. Anything else - a quote, a backslash, a $ -
- * keeps the examples, for the reader to replace.
- */
-const SERVICE_NAME_IN_SNIPPETS: RegExp = /^[\p{L}\p{M}\p{N} ._:/@+,()&-]+$/u;
-
-/*
- * Where a shell reads the name bare (-Dotel.service.name=my-service,
- * export PYROSCOPE_APPLICATION_NAME=my-service), one with anything else in
- * it - a space, a bracket, a non-ASCII letter - goes in double quotes.
- */
-const BARE_SHELL_WORD: RegExp = /^[A-Za-z0-9._:/@+,-]+$/;
-
-// The names the snippets give the service until it is known.
-const EXAMPLE_SERVICE_NAMES: Array<string> = [
-  "my-service",
-  "my-react-app",
-  "my-angular-app",
-];
-
-const EXAMPLE_SERVICE_NAME: RegExp = new RegExp(
-  EXAMPLE_SERVICE_NAMES.join("|"),
-  "g",
-);
-
-// Whether withServiceName writes this name into the snippets.
-export function canCarryServiceName(serviceName: string | undefined): boolean {
-  return SERVICE_NAME_IN_SNIPPETS.test((serviceName || "").trim());
-}
-
-/**
- * A snippet with the service's own name in place of the examples', when
- * the guide knows it and the snippets can carry it: as it is inside the
- * snippets' quotes, and in quotes where a shell reads it bare. In one pass,
- * so a name with an example in it ("my-react-app-web") is not replaced again.
- */
-export function withServiceName(
-  code: string,
-  serviceName: string | undefined,
-): string {
-  const name: string = (serviceName || "").trim();
-
-  if (!canCarryServiceName(name)) {
-    return code;
-  }
-
-  return code.replace(
-    EXAMPLE_SERVICE_NAME,
-    (_example: string, offset: number): string => {
-      const before: string = code.charAt(offset - 1);
-      const isQuoted: boolean = before === '"' || before === "'";
-
-      return isQuoted || BARE_SHELL_WORD.test(name) ? name : `"${name}"`;
-    },
-  );
-}
-
-// --- OpenTelemetry code snippets per language ---
-
-function getOtelInstallSnippet(lang: Language): {
-  code: string;
-  language: string;
-} {
-  switch (lang) {
-    case "node":
-      return {
-        code: `npm install @opentelemetry/sdk-node \\
-  @opentelemetry/auto-instrumentations-node \\
-  @opentelemetry/exporter-trace-otlp-proto \\
-  @opentelemetry/exporter-metrics-otlp-proto \\
-  @opentelemetry/exporter-logs-otlp-proto`,
-        language: "bash",
-      };
-    case "python":
-      return {
-        code: `pip install opentelemetry-api \\
-  opentelemetry-sdk \\
-  opentelemetry-exporter-otlp-proto-http \\
-  opentelemetry-instrumentation`,
-        language: "bash",
-      };
-    case "go":
-      return {
-        code: `go get go.opentelemetry.io/otel \\
-  go.opentelemetry.io/otel/sdk \\
-  go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp \\
-  go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp \\
-  go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp`,
-        language: "bash",
-      };
-    case "java":
-      return {
-        code: `# Download the OpenTelemetry Java Agent
-curl -L -o opentelemetry-javaagent.jar \\
-  https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar`,
-        language: "bash",
-      };
-    case "dotnet":
-      return {
-        code: `dotnet add package OpenTelemetry
-dotnet add package OpenTelemetry.Exporter.OpenTelemetryProtocol
-dotnet add package OpenTelemetry.Extensions.Hosting
-dotnet add package OpenTelemetry.Instrumentation.AspNetCore
-dotnet add package OpenTelemetry.Instrumentation.Http`,
-        language: "bash",
-      };
-    case "rust":
-      return {
-        code: `# Add to Cargo.toml
-[dependencies]
-opentelemetry = "0.22"
-opentelemetry_sdk = { version = "0.22", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.15", features = ["http-proto", "reqwest-client"] }
-tracing = "0.1"
-tracing-opentelemetry = "0.23"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-reqwest = { version = "0.11", features = ["blocking"] }`,
-        language: "bash",
-      };
-    case "php":
-      return {
-        code: `composer require open-telemetry/sdk \\
-  open-telemetry/exporter-otlp \\
-  open-telemetry/transport-http`,
-        language: "bash",
-      };
-    case "ruby":
-      return {
-        code: `# Add to Gemfile
-gem 'opentelemetry-sdk'
-gem 'opentelemetry-exporter-otlp'
-gem 'opentelemetry-instrumentation-all'
-
-# Then run:
-bundle install`,
-        language: "bash",
-      };
-    case "elixir":
-      return {
-        code: `# Add to mix.exs deps
-defp deps do
-  [
-    {:opentelemetry, "~> 1.4"},
-    {:opentelemetry_sdk, "~> 1.4"},
-    {:opentelemetry_exporter, "~> 1.7"},
-    {:opentelemetry_phoenix, "~> 1.2"},
-    {:opentelemetry_ecto, "~> 1.2"}
-  ]
-end
-
-# Then run:
-mix deps.get`,
-        language: "bash",
-      };
-    case "cpp":
-      return {
-        code: `# Using vcpkg
-vcpkg install opentelemetry-cpp[otlp-http]
-
-# Or using CMake FetchContent:
-# include(FetchContent)
-# FetchContent_Declare(opentelemetry-cpp
-#   GIT_REPOSITORY https://github.com/open-telemetry/opentelemetry-cpp.git
-#   GIT_TAG v1.14.0)
-# set(WITH_OTLP_HTTP ON)
-# FetchContent_MakeAvailable(opentelemetry-cpp)`,
-        language: "bash",
-      };
-    case "swift":
-      return {
-        code: `// Add to Package.swift dependencies:
-.package(url: "https://github.com/open-telemetry/opentelemetry-swift.git", from: "1.9.0")
-
-// And add to target dependencies:
-.product(name: "OpenTelemetryApi", package: "opentelemetry-swift"),
-.product(name: "OpenTelemetrySdk", package: "opentelemetry-swift"),
-.product(name: "OtlpHttpSpanExporting", package: "opentelemetry-swift"),`,
-        language: "bash",
-      };
-    case "react":
-      return {
-        code: `npm install @opentelemetry/api \\
-  @opentelemetry/sdk-trace-web \\
-  @opentelemetry/sdk-trace-base \\
-  @opentelemetry/exporter-trace-otlp-http \\
-  @opentelemetry/instrumentation-document-load \\
-  @opentelemetry/instrumentation-fetch \\
-  @opentelemetry/instrumentation-xml-http-request \\
-  @opentelemetry/context-zone`,
-        language: "bash",
-      };
-    case "angular":
-      return {
-        code: `npm install @opentelemetry/api \\
-  @opentelemetry/sdk-trace-web \\
-  @opentelemetry/sdk-trace-base \\
-  @opentelemetry/exporter-trace-otlp-http \\
-  @opentelemetry/instrumentation-document-load \\
-  @opentelemetry/instrumentation-fetch \\
-  @opentelemetry/instrumentation-xml-http-request \\
-  @opentelemetry/context-zone`,
-        language: "bash",
-      };
-  }
-}
-
-function getOtelConfigSnippet(lang: Language): {
-  code: string;
-  language: string;
-} {
-  switch (lang) {
-    case "node":
-      return {
-        code: `// tracing.ts - Run with: node --require ./tracing.ts app.ts
-import { NodeSDK } from '@opentelemetry/sdk-node';
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
-import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
-import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
-import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
-import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs';
-
-const sdk = new NodeSDK({
-  serviceName: 'my-service',
-  traceExporter: new OTLPTraceExporter({
-    url: '<YOUR_ONEUPTIME_URL>/v1/traces',
-    headers: { 'x-oneuptime-token': '<YOUR_ONEUPTIME_TOKEN>' },
-  }),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter({
-      url: '<YOUR_ONEUPTIME_URL>/v1/metrics',
-      headers: { 'x-oneuptime-token': '<YOUR_ONEUPTIME_TOKEN>' },
-    }),
-  }),
-  logRecordProcessors: [
-    new BatchLogRecordProcessor(
-      new OTLPLogExporter({
-        url: '<YOUR_ONEUPTIME_URL>/v1/logs',
-        headers: { 'x-oneuptime-token': '<YOUR_ONEUPTIME_TOKEN>' },
-      })
-    ),
-  ],
-  instrumentations: [getNodeAutoInstrumentations()],
-});
-
-sdk.start();`,
-        language: "typescript",
-      };
-    case "python":
-      return {
-        code: `# tracing.py
-from opentelemetry import trace, metrics
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-from opentelemetry.sdk.resources import Resource
-
-resource = Resource.create({"service.name": "my-service"})
-
-# Traces
-trace_provider = TracerProvider(resource=resource)
-trace_provider.add_span_processor(
-    BatchSpanProcessor(
-        OTLPSpanExporter(
-            endpoint="<YOUR_ONEUPTIME_URL>",
-            headers={"x-oneuptime-token": "<YOUR_ONEUPTIME_TOKEN>"},
-        )
-    )
-)
-trace.set_tracer_provider(trace_provider)
-
-# Metrics
-metric_reader = PeriodicExportingMetricReader(
-    OTLPMetricExporter(
-        endpoint="<YOUR_ONEUPTIME_URL>",
-        headers={"x-oneuptime-token": "<YOUR_ONEUPTIME_TOKEN>"},
-    )
-)
-metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[metric_reader]))`,
-        language: "python",
-      };
-    case "go":
-      return {
-        code: `package main
-
-import (
-    "context"
-    "go.opentelemetry.io/otel"
-    "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-    "go.opentelemetry.io/otel/sdk/resource"
-    sdktrace "go.opentelemetry.io/otel/sdk/trace"
-    semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
-)
-
-func initTracer() (*sdktrace.TracerProvider, error) {
-    ctx := context.Background()
-
-    exporter, err := otlptracehttp.New(ctx,
-        otlptracehttp.WithEndpoint("<YOUR_ONEUPTIME_OTLP_HOST>"),
-        otlptracehttp.WithHeaders(map[string]string{
-            "x-oneuptime-token": "<YOUR_ONEUPTIME_TOKEN>",
-        }),
-    )
-    if err != nil {
-        return nil, err
-    }
-
-    tp := sdktrace.NewTracerProvider(
-        sdktrace.WithBatcher(exporter),
-        sdktrace.WithResource(resource.NewWithAttributes(
-            semconv.SchemaURL,
-            semconv.ServiceName("my-service"),
-        )),
-    )
-    otel.SetTracerProvider(tp)
-    return tp, nil
-}`,
-        language: "go",
-      };
-    case "java":
-      return {
-        code: `# Run your Java application with the OpenTelemetry agent:
-java -javaagent:opentelemetry-javaagent.jar \\
-  -Dotel.service.name=my-service \\
-  -Dotel.exporter.otlp.endpoint=<YOUR_ONEUPTIME_URL> \\
-  -Dotel.exporter.otlp.headers="x-oneuptime-token=<YOUR_ONEUPTIME_TOKEN>" \\
-  -Dotel.exporter.otlp.protocol=http/protobuf \\
-  -Dotel.metrics.exporter=otlp \\
-  -Dotel.logs.exporter=otlp \\
-  -jar my-app.jar`,
-        language: "bash",
-      };
-    case "dotnet":
-      return {
-        code: `// Program.cs
-using OpenTelemetry;
-using OpenTelemetry.Trace;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Logs;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Exporter;
-
-var builder = WebApplication.CreateBuilder(args);
-
-var resourceBuilder = ResourceBuilder.CreateDefault()
-    .AddService("my-service");
-
-// Traces
-builder.Services.AddOpenTelemetry()
-    .WithTracing(tracing => tracing
-        .SetResourceBuilder(resourceBuilder)
-        .AddAspNetCoreInstrumentation()
-        .AddHttpClientInstrumentation()
-        .AddOtlpExporter(options => {
-            options.Endpoint = new Uri("<YOUR_ONEUPTIME_URL>");
-            options.Headers = "x-oneuptime-token=<YOUR_ONEUPTIME_TOKEN>";
-            options.Protocol = OtlpExportProtocol.HttpProtobuf;
-        })
-    )
-    .WithMetrics(metrics => metrics
-        .SetResourceBuilder(resourceBuilder)
-        .AddAspNetCoreInstrumentation()
-        .AddOtlpExporter(options => {
-            options.Endpoint = new Uri("<YOUR_ONEUPTIME_URL>");
-            options.Headers = "x-oneuptime-token=<YOUR_ONEUPTIME_TOKEN>";
-            options.Protocol = OtlpExportProtocol.HttpProtobuf;
-        })
-    );
-
-// Logs
-builder.Logging.AddOpenTelemetry(logging => {
-    logging.SetResourceBuilder(resourceBuilder);
-    logging.AddOtlpExporter(options => {
-        options.Endpoint = new Uri("<YOUR_ONEUPTIME_URL>");
-        options.Headers = "x-oneuptime-token=<YOUR_ONEUPTIME_TOKEN>";
-        options.Protocol = OtlpExportProtocol.HttpProtobuf;
-    });
-});
-
-var app = builder.Build();
-app.Run();`,
-        language: "csharp",
-      };
-    case "rust":
-      return {
-        code: `use opentelemetry::global;
-use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_sdk::{trace as sdktrace, Resource};
-use opentelemetry::KeyValue;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use std::collections::HashMap;
-
-fn init_tracer() -> sdktrace::TracerProvider {
-    let mut headers = HashMap::new();
-    headers.insert(
-        "x-oneuptime-token".to_string(),
-        "<YOUR_ONEUPTIME_TOKEN>".to_string(),
-    );
-
-    let exporter = opentelemetry_otlp::new_exporter()
-        .http()
-        .with_endpoint("<YOUR_ONEUPTIME_URL>")
-        .with_headers(headers);
-
-    opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(exporter)
-        .with_trace_config(
-            sdktrace::Config::default()
-                .with_resource(Resource::new(vec![
-                    KeyValue::new("service.name", "my-service"),
-                ])),
-        )
-        .install_batch(opentelemetry_sdk::runtime::Tokio)
-        .unwrap()
-}`,
-        language: "rust",
-      };
-    case "php":
-      return {
-        code: `<?php
-// bootstrap.php
-use OpenTelemetry\\API\\Globals;
-use OpenTelemetry\\SDK\\Trace\\TracerProviderBuilder;
-use OpenTelemetry\\SDK\\Trace\\SpanProcessor\\BatchSpanProcessor;
-use OpenTelemetry\\Contrib\\Otlp\\SpanExporter;
-use OpenTelemetry\\SDK\\Common\\Attribute\\Attributes;
-use OpenTelemetry\\SDK\\Resource\\ResourceInfo;
-use OpenTelemetry\\SemConv\\ResourceAttributes;
-use OpenTelemetry\\Contrib\\Otlp\\HttpTransportFactory;
-
-$transport = (new HttpTransportFactory())->create(
-    '<YOUR_ONEUPTIME_URL>/v1/traces',
-    'application/x-protobuf',
-    ['x-oneuptime-token' => '<YOUR_ONEUPTIME_TOKEN>']
-);
-
-$exporter = new SpanExporter($transport);
-
-$resource = ResourceInfo::create(Attributes::create([
-    ResourceAttributes::SERVICE_NAME => 'my-service',
-]));
-
-$tracerProvider = (new TracerProviderBuilder())
-    ->addSpanProcessor(new BatchSpanProcessor($exporter))
-    ->setResource($resource)
-    ->build();
-
-Globals::registerTracerProvider($tracerProvider);`,
-        language: "php",
-      };
-    case "ruby":
-      return {
-        code: `# config/initializers/opentelemetry.rb
-require 'opentelemetry/sdk'
-require 'opentelemetry/exporter/otlp'
-require 'opentelemetry/instrumentation/all'
-
-OpenTelemetry::SDK.configure do |c|
-  c.service_name = 'my-service'
-
-  c.add_span_processor(
-    OpenTelemetry::SDK::Trace::Export::BatchSpanProcessor.new(
-      OpenTelemetry::Exporter::OTLP::Exporter.new(
-        endpoint: '<YOUR_ONEUPTIME_URL>/v1/traces',
-        headers: { 'x-oneuptime-token' => '<YOUR_ONEUPTIME_TOKEN>' }
-      )
-    )
-  )
-
-  c.use_all # Auto-instrument all available libraries
-end`,
-        language: "ruby",
-      };
-    case "elixir":
-      return {
-        code: `# config/runtime.exs
-config :opentelemetry,
-  resource: %{service: %{name: "my-service"}},
-  span_processor: :batch,
-  traces_exporter: :otlp
-
-config :opentelemetry_exporter,
-  otlp_protocol: :http_protobuf,
-  otlp_endpoint: "<YOUR_ONEUPTIME_URL>",
-  otlp_headers: [{"x-oneuptime-token", "<YOUR_ONEUPTIME_TOKEN>"}]
-
-# In application.ex, add to children:
-# {OpentelemetryPhoenix, []},
-# {OpentelemetryEcto, repo: MyApp.Repo}`,
-        language: "elixir",
-      };
-    case "cpp":
-      return {
-        code: `#include <opentelemetry/sdk/trace/tracer_provider_factory.h>
-#include <opentelemetry/exporters/otlp/otlp_http_exporter_factory.h>
-#include <opentelemetry/sdk/trace/batch_span_processor_factory.h>
-#include <opentelemetry/sdk/resource/resource.h>
-#include <opentelemetry/trace/provider.h>
-
-namespace trace = opentelemetry::trace;
-namespace sdktrace = opentelemetry::sdk::trace;
-namespace otlp = opentelemetry::exporter::otlp;
-
-void initTracer() {
-    otlp::OtlpHttpExporterOptions opts;
-    opts.url = "<YOUR_ONEUPTIME_URL>/v1/traces";
-    opts.http_headers = {{"x-oneuptime-token", "<YOUR_ONEUPTIME_TOKEN>"}};
-
-    auto exporter = otlp::OtlpHttpExporterFactory::Create(opts);
-
-    sdktrace::BatchSpanProcessorOptions bspOpts;
-    auto processor = sdktrace::BatchSpanProcessorFactory::Create(
-        std::move(exporter), bspOpts);
-
-    auto resource = opentelemetry::sdk::resource::Resource::Create({
-        {"service.name", "my-service"}
-    });
-
-    auto provider = sdktrace::TracerProviderFactory::Create(
-        std::move(processor), resource);
-
-    trace::Provider::SetTracerProvider(std::move(provider));
-}`,
-        language: "cpp",
-      };
-    case "swift":
-      return {
-        code: `import OpenTelemetryApi
-import OpenTelemetrySdk
-import OtlpHttpSpanExporting
-
-func initTracer() {
-    let exporter = OtlpHttpSpanExporter(
-        endpoint: URL(string: "<YOUR_ONEUPTIME_URL>/v1/traces")!,
-        config: OtlpConfiguration(
-            headers: [("x-oneuptime-token", "<YOUR_ONEUPTIME_TOKEN>")]
-        )
-    )
-
-    let spanProcessor = BatchSpanProcessor(spanExporter: exporter)
-
-    let tracerProvider = TracerProviderBuilder()
-        .add(spanProcessor: spanProcessor)
-        .with(resource: Resource(attributes: [
-            ResourceAttributes.serviceName.rawValue: AttributeValue.string("my-service")
-        ]))
-        .build()
-
-    OpenTelemetry.registerTracerProvider(tracerProvider: tracerProvider)
-}`,
-        language: "swift",
-      };
-    case "react":
-      return {
-        code: `// src/tracing.ts - Import this file in your index.tsx before ReactDOM.render()
-import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { ZoneContextManager } from '@opentelemetry/context-zone';
-import { registerInstrumentations } from '@opentelemetry/instrumentation';
-import { DocumentLoadInstrumentation } from '@opentelemetry/instrumentation-document-load';
-import { FetchInstrumentation } from '@opentelemetry/instrumentation-fetch';
-import { XMLHttpRequestInstrumentation } from '@opentelemetry/instrumentation-xml-http-request';
-import { Resource } from '@opentelemetry/resources';
-
-const provider = new WebTracerProvider({
-  resource: new Resource({
-    'service.name': 'my-react-app',
-  }),
-});
-
-provider.addSpanProcessor(
-  new BatchSpanProcessor(
-    new OTLPTraceExporter({
-      url: '<YOUR_ONEUPTIME_URL>/v1/traces',
-      // This file is served to your users, so this token is public.
-      // It must be a Browser ingestion key, never a Server one.
-      headers: { 'x-oneuptime-token': '<YOUR_ONEUPTIME_TOKEN>' },
-    })
-  )
-);
-
-provider.register({
-  contextManager: new ZoneContextManager(),
-});
-
-registerInstrumentations({
-  instrumentations: [
-    new DocumentLoadInstrumentation(),
-    new FetchInstrumentation({
-      propagateTraceHeaderCorsUrls: [/.*/],
-    }),
-    new XMLHttpRequestInstrumentation({
-      propagateTraceHeaderCorsUrls: [/.*/],
-    }),
-  ],
-});
-
-// In index.tsx:
-// import './tracing';  // Must be first import
-// import React from 'react';
-// ...`,
-        language: "typescript",
-      };
-    case "angular":
-      return {
-        code: `// src/tracing.ts
-import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { ZoneContextManager } from '@opentelemetry/context-zone';
-import { registerInstrumentations } from '@opentelemetry/instrumentation';
-import { DocumentLoadInstrumentation } from '@opentelemetry/instrumentation-document-load';
-import { FetchInstrumentation } from '@opentelemetry/instrumentation-fetch';
-import { XMLHttpRequestInstrumentation } from '@opentelemetry/instrumentation-xml-http-request';
-import { Resource } from '@opentelemetry/resources';
-
-const provider = new WebTracerProvider({
-  resource: new Resource({
-    'service.name': 'my-angular-app',
-  }),
-});
-
-provider.addSpanProcessor(
-  new BatchSpanProcessor(
-    new OTLPTraceExporter({
-      url: '<YOUR_ONEUPTIME_URL>/v1/traces',
-      // This file is served to your users, so this token is public.
-      // It must be a Browser ingestion key, never a Server one.
-      headers: { 'x-oneuptime-token': '<YOUR_ONEUPTIME_TOKEN>' },
-    })
-  )
-);
-
-provider.register({
-  contextManager: new ZoneContextManager(),
-});
-
-registerInstrumentations({
-  instrumentations: [
-    new DocumentLoadInstrumentation(),
-    new FetchInstrumentation({
-      propagateTraceHeaderCorsUrls: [/.*/],
-    }),
-    new XMLHttpRequestInstrumentation({
-      propagateTraceHeaderCorsUrls: [/.*/],
-    }),
-  ],
-});
-
-// In main.ts, import before bootstrapping:
-// import './tracing';  // Must be first import
-// import { platformBrowserDynamic } from '@angular/platform-browser-dynamic';
-// ...`,
-        language: "typescript",
-      };
-  }
-}
-
-function getEnvVarSnippet(): string {
-  return `# Alternatively, configure via environment variables (works with any language):
-export OTEL_SERVICE_NAME="my-service"
-export OTEL_EXPORTER_OTLP_ENDPOINT="<YOUR_ONEUPTIME_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="x-oneuptime-token=<YOUR_ONEUPTIME_TOKEN>"
-export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"`;
 }
 
 function getOneuptimeServiceLabelsSnippet(): string {
@@ -1155,95 +589,20 @@ services:
       - /etc/alloy/config.alloy`;
 }
 
-// --- FluentBit snippets ---
-
-function getFluentBitSnippet(): string {
-  return `# fluent-bit.conf
-[SERVICE]
-    Flush        5
-    Log_Level    info
-    Parsers_File parsers.conf
-
-[INPUT]
-    Name         tail
-    Path         /var/log/*.log
-    Tag          app.logs
-
-[OUTPUT]
-    Name         opentelemetry
-    Match        *
-    Host         <YOUR_ONEUPTIME_OTLP_HOST>
-    Port         443
-    Tls          On
-    Header       x-oneuptime-token <YOUR_ONEUPTIME_TOKEN>
-    Logs_uri     /v1/logs`;
-}
-
-function getFluentBitDockerSnippet(): string {
-  return `# docker-compose.yml
-services:
-  fluent-bit:
-    image: fluent/fluent-bit:latest
-    volumes:
-      - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf
-      - /var/log:/var/log:ro
-    environment:
-      - FLB_ES_HOST=<YOUR_ONEUPTIME_OTLP_HOST>`;
-}
-
-// --- Fluentd snippets ---
-
-function getFluentdSnippet(): string {
-  return `# fluentd.conf
-<source>
-  @type forward
-  port 24224
-  bind 0.0.0.0
-</source>
-
-<source>
-  @type tail
-  path /var/log/*.log
-  pos_file /var/log/fluentd.pos
-  tag app.logs
-  <parse>
-    @type json
-  </parse>
-</source>
-
-<match **>
-  @type http
-  endpoint https://<YOUR_ONEUPTIME_OTLP_HOST>/v1/logs
-  headers {"x-oneuptime-token":"<YOUR_ONEUPTIME_TOKEN>"}
-  json_array true
-  <format>
-    @type json
-  </format>
-  <buffer>
-    @type memory
-    flush_interval 5s
-  </buffer>
-</match>`;
-}
-
-function getFluentdDockerSnippet(): string {
-  return `# docker-compose.yml
-services:
-  fluentd:
-    image: fluent/fluentd:latest
-    volumes:
-      - ./fluentd.conf:/fluentd/etc/fluentd.conf
-      - /var/log:/var/log:ro
-    ports:
-      - "24224:24224"`;
-}
-
 // --- Main Component ---
 
 const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * A step's title and description, the ways to send and the guide's own
+   * heading are English keys (translationKey), drawn in the reader's
+   * language here.
+   */
+  const translate: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
   /*
    * The captions above the language buttons and the ways to send: each
    * names its buttons as a group, so a screen reader announces "Select
@@ -1252,9 +611,21 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
   const languagePickerCaptionId: string = useId();
   const methodPickerCaptionId: string = useId();
   const [selectedLanguage, setSelectedLanguage] = useState<Language>("node");
-  const [selectedMethod, setSelectedMethod] = useState<IntegrationMethod>(
+  const [selectedMethod, setSelectedMethod] = useState<SetupMethod>(
     props.telemetryType === "profiles" ? "alloy" : "opentelemetry",
   );
+  const compatiblePickerCaptionId: string = useId();
+  const sentryRuntimeCaptionId: string = useId();
+  // Where the app a Sentry SDK runs in is: a browser app gets a Browser key.
+  const [sentryRuntime, setSentryRuntime] = useState<SentryRuntime>(
+    SentryRuntime.Server,
+  );
+  /*
+   * The tabs picked in the Fluentd guide, most recent first: its file and
+   * its run step each offer "On the host" and "Docker Compose", and a pick
+   * in one switches both, since the file differs between them (#8007).
+   */
+  const [fluentdTabs, setFluentdTabs] = useState<Array<string>>([]);
 
   /*
    * The key every snippet on this page is rendered with. Owned here
@@ -1285,6 +656,12 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
   const showLogCollectors: boolean = telemetryType === "logs";
   const isProfiles: boolean = telemetryType === "profiles";
 
+  // The signals the OpenTelemetry snippets set up.
+  const otelSignals: ReadonlyArray<OtelSignal> =
+    props.everySignal || telemetryType === "profiles"
+      ? OTEL_SIGNALS
+      : OTEL_SIGNALS_FOR_TYPE[telemetryType];
+
   /*
    * The two languages whose snippet is compiled into a bundle and served to
    * end users. Everything else on this page runs on infrastructure the
@@ -1296,14 +673,19 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
    * would tell someone configuring a log shipper to go and make a browser key.
    */
   const isBrowserSdkGuide: boolean =
-    selectedMethod === "opentelemetry" &&
-    !isProfiles &&
-    (selectedLanguage === "react" || selectedLanguage === "angular");
+    (selectedMethod === "opentelemetry" &&
+      !isProfiles &&
+      (selectedLanguage === "react" || selectedLanguage === "angular")) ||
+    // A Sentry DSN in a browser app ships to its users, as a snippet does.
+    (selectedMethod === CompatibleIngestMethod.Sentry &&
+      sentryRuntime === SentryRuntime.Browser);
 
-  // Compute OTLP URL and host
+  /*
+   * The OTLP endpoint: the step's OTLP Endpoint, and every SDK snippet's
+   * <YOUR_ONEUPTIME_URL> (OtelSdkSnippets).
+   */
   const httpProtocol: string =
     HTTP_PROTOCOL === Protocol.HTTPS ? "https" : "http";
-  const otlpHost: string = HOST ? HOST : "<YOUR_ONEUPTIME_OTLP_HOST>";
   const otlpUrl: string = HOST
     ? `${httpProtocol}://${HOST}/otlp`
     : "<YOUR_ONEUPTIME_URL>";
@@ -1393,31 +775,47 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
   const tokenValue: string =
     selectedKey?.secretKey?.toString() || "<YOUR_ONEUPTIME_TOKEN>";
   const otlpUrlValue: string = otlpUrl;
-  const otlpHostValue: string = otlpHost;
+
+  /*
+   * Where another tool's agent or SDK is pointed, with the picked key. The
+   * log shippers' files (LogShipperSnippets) are built from it too.
+   */
+  const compatibleEndpoint: CompatibleIngestEndpoint = {
+    protocol: httpProtocol,
+    host: HOST ? HOST : "<YOUR_ONEUPTIME_HOST>",
+    key: tokenValue,
+  };
+
+  const compatibleGuides: Array<CompatibleIngestGuideCopy> = useMemo(() => {
+    return isProfiles ? [] : getCompatibleIngestGuides(telemetryType);
+  }, [telemetryType, isProfiles]);
 
   const integrationMethods: Array<IntegrationOption> = useMemo(() => {
     if (isProfiles) {
       return [
         {
           key: "alloy" as IntegrationMethod,
-          label: "Grafana Alloy (eBPF)",
+          label: translationKey("Grafana Alloy (eBPF)"),
           logo: ProviderLogo.Grafana,
-          description:
+          description: translationKey(
             "Recommended. Zero-code profiling for all languages on Linux using eBPF.",
+          ),
         },
         {
           key: "kubernetes" as IntegrationMethod,
-          label: "Kubernetes agent (eBPF)",
+          label: translationKey("Kubernetes agent (eBPF)"),
           logo: ProviderLogo.Kubernetes,
-          description:
+          description: translationKey(
             "Already run the OneUptime Kubernetes agent? Turn on its profiler: every pod, no code changes.",
+          ),
         },
         {
           key: "opentelemetry" as IntegrationMethod,
-          label: "Language SDK",
+          label: translationKey("Language SDK"),
           icon: IconProp.Code,
-          description:
+          description: translationKey(
             "In-process profiling with Pyroscope SDKs: Go, Node.js, .NET, Python, Ruby, Rust.",
+          ),
         },
       ];
     }
@@ -1426,7 +824,9 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
       {
         key: "opentelemetry",
         label: "OpenTelemetry",
-        description: "Recommended. Auto-instrumentation for most frameworks.",
+        description: translationKey(
+          "Recommended. Auto-instrumentation for most frameworks.",
+        ),
         logo: ProviderLogo.OpenTelemetry,
       },
     ];
@@ -1435,13 +835,17 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
       methods.push({
         key: "fluentbit",
         label: "FluentBit",
-        description: "Lightweight log processor with minimal resource usage.",
+        description: translationKey(
+          "Lightweight log processor with minimal resource usage.",
+        ),
         logo: ProviderLogo.FluentBit,
       });
       methods.push({
         key: "fluentd",
         label: "Fluentd",
-        description: "Mature data collector with rich plugin ecosystem.",
+        description: translationKey(
+          "Mature data collector with rich plugin ecosystem.",
+        ),
         logo: ProviderLogo.Fluentd,
       });
     }
@@ -1450,38 +854,44 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
   }, [showLogCollectors, isProfiles]);
 
   const titleForType: Record<TelemetryType, string> = {
-    logs: "Log Ingestion Setup",
-    metrics: "Metrics Ingestion Setup",
-    traces: "Trace Ingestion Setup",
-    exceptions: "Exception Tracking Setup",
-    profiles: "Profiles Ingestion Setup",
+    logs: translationKey("Log Ingestion Setup"),
+    metrics: translationKey("Metrics Ingestion Setup"),
+    traces: translationKey("Trace Ingestion Setup"),
+    exceptions: translationKey("Exception Ingestion Setup"),
+    profiles: translationKey("Profiles Ingestion Setup"),
   };
 
   const descriptionForType: Record<TelemetryType, string> = {
-    logs: "Send logs from your application to OneUptime using OpenTelemetry, FluentBit, or Fluentd.",
-    metrics:
+    logs: translationKey(
+      "Send logs from your application to OneUptime using OpenTelemetry, FluentBit, or Fluentd.",
+    ),
+    metrics: translationKey(
       "Send metrics from your application to OneUptime using OpenTelemetry SDKs.",
-    traces:
+    ),
+    traces: translationKey(
       "Send distributed traces from your application to OneUptime using OpenTelemetry SDKs.",
-    exceptions:
+    ),
+    exceptions: translationKey(
       "Capture and track exceptions from your application using OpenTelemetry SDKs.",
-    profiles:
+    ),
+    profiles: translationKey(
       "Send continuous profiling data to OneUptime using Grafana Alloy (eBPF), the OneUptime Kubernetes agent or Pyroscope language SDKs.",
+    ),
   };
 
   const installSnippet: { code: string; language: string } = useMemo(() => {
     if (isProfiles) {
       return getProfileInstallSnippet(selectedLanguage);
     }
-    return getOtelInstallSnippet(selectedLanguage);
-  }, [selectedLanguage, isProfiles]);
+    return getOtelInstallSnippet(selectedLanguage, otelSignals);
+  }, [selectedLanguage, isProfiles, otelSignals]);
 
   const configSnippet: { code: string; language: string } = useMemo(() => {
     if (isProfiles) {
       return getProfileConfigSnippet(selectedLanguage);
     }
-    return getOtelConfigSnippet(selectedLanguage);
-  }, [selectedLanguage, isProfiles]);
+    return getOtelConfigSnippet(selectedLanguage, otelSignals);
+  }, [selectedLanguage, isProfiles, otelSignals]);
 
   const handleLanguageSelect: (lang: Language) => void = useCallback(
     (lang: Language) => {
@@ -1515,11 +925,17 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         </div>
         {/* Step content */}
         <div className={`flex-1 min-w-0 ${isLast ? "pb-0" : "pb-8"}`}>
-          <h4 className="text-sm font-semibold text-gray-900 leading-9">
-            {title}
+          {/*
+           * One line is as tall as the step's circle (py-2 + leading-5 =
+           * h-9), so a short title sits level with its number; a title that
+           * wraps ("Ihre Ingestion-Zugangsdaten abrufen" in a phone's
+           * column) keeps normal line spacing instead of a 36px gap.
+           */}
+          <h4 className="py-2 text-sm font-semibold text-gray-900 leading-5">
+            {translate(title)}
           </h4>
           <p className="text-sm text-gray-500 mt-0.5 mb-3 leading-relaxed">
-            {description}
+            {translate(description)}
           </p>
           {content}
         </div>
@@ -1529,18 +945,77 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
   // Token step content (rendered inside Step 1)
   const renderTokenStepContent: () => ReactElement = (): ReactElement => {
+    /*
+     * Another tool's agent or SDK is pointed at its own endpoint - the
+     * remote write URL, the push URL, the DSN - not at OTLP.
+     */
+    const compatibleGuide: CompatibleIngestGuideCopy | null =
+      isCompatibleIngestMethod(selectedMethod)
+        ? getCompatibleIngestGuide(selectedMethod)
+        : null;
+
+    /*
+     * "Send a test log" (#7760), under the endpoint and the key it uses:
+     * the logs guide's own ways (OpenTelemetry, FluentBit, Fluentd), whose
+     * step shows the OTLP endpoint, with a Server key picked. Not for a
+     * browser guide's key, which the server takes only from a page of its
+     * origins, nor for another tool's endpoint, nor in a guide for a whole
+     * service, whose wait is for that service.
+     */
+    const offersTestLog: boolean =
+      telemetryType === "logs" &&
+      !props.everySignal &&
+      !compatibleGuide &&
+      !isBrowserSdkGuide &&
+      Boolean(selectedKey?.secretKey);
+
+    return (
+      <>
+        {renderKeySelector(compatibleGuide)}
+        {offersTestLog ? (
+          <TelemetryTestLogFold otlpUrl={otlpUrlValue} token={tokenValue} />
+        ) : (
+          <></>
+        )}
+      </>
+    );
+  };
+
+  // The key picker, and the endpoint and the token of the key picked.
+  const renderKeySelector: (
+    compatibleGuide: CompatibleIngestGuideCopy | null,
+  ) => ReactElement = (
+    compatibleGuide: CompatibleIngestGuideCopy | null,
+  ): ReactElement => {
     return (
       <IngestionKeySelector
-        endpointLabel={isProfiles ? "Profiling Endpoint" : "OTLP Endpoint"}
+        endpointLabel={
+          compatibleGuide
+            ? compatibleGuide.endpointLabel
+            : isProfiles
+              ? translationKey("Profiling Endpoint")
+              : translationKey("OTLP Endpoint")
+        }
         /*
          * Profiles are ingested over the Pyroscope-compatible API, not
          * OTLP — showing the OTLP URL here would point the user's
          * profiler at an endpoint it cannot push to.
          */
-        endpointValue={isProfiles ? pyroscopeUrl : otlpUrlValue}
+        endpointValue={
+          compatibleGuide
+            ? getCompatibleIngestEndpointValue(
+                compatibleGuide.method,
+                compatibleEndpoint,
+              )
+            : isProfiles
+              ? pyroscopeUrl
+              : otlpUrlValue
+        }
         endpointHint={
           isProfiles
-            ? "Use this as the Pyroscope server address. SDKs and Grafana Alloy append the ingest path to it automatically."
+            ? translationKey(
+                "Use this as the Pyroscope server address. SDKs and Grafana Alloy append the ingest path to it automatically.",
+              )
             : undefined
         }
         /*
@@ -1555,8 +1030,15 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
             ? TelemetryIngestionKeyType.Browser
             : TelemetryIngestionKeyType.Server
         }
-        newKeyName={NEW_KEY_NAME_FOR_TYPE[telemetryType]}
-        onSelectedKeyChange={setSelectedKey}
+        newKeyName={
+          props.everySignal
+            ? NEW_KEY_NAME_FOR_EVERY_SIGNAL
+            : NEW_KEY_NAME_FOR_TYPE[telemetryType]
+        }
+        onSelectedKeyChange={(key: TelemetryIngestionKey | null): void => {
+          setSelectedKey(key);
+          props.onSelectedKeyChange?.(key);
+        }}
       />
     );
   };
@@ -1580,14 +1062,21 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
             className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5"
           />
           <p className="text-sm text-amber-800 leading-relaxed">
-            This file is bundled and served to your users, so the token in it is
-            public — anyone who views source can read it. Use a{" "}
-            <span className="font-semibold">Browser</span> ingestion key here,
-            with the origins your site is served from listed on it. Never paste
-            a <span className="font-semibold">Server</span> ingestion key into
-            browser code: it has full ingest access from anywhere, so whoever
-            finds it can write forged telemetry into this project until you
-            notice and rotate it.
+            <TranslatedSentence
+              template="This file is bundled and served to your users, so the token in it is public — anyone who views source can read it. Use a {{browser}} ingestion key here, with the origins your site is served from listed on it. Never paste a {{server}} ingestion key into browser code: it has full ingest access from anywhere, so whoever finds it can write forged telemetry into this project until you notice and rotate it."
+              slots={{
+                browser: (
+                  <span className="font-semibold">
+                    {translator.translateText("Browser")}
+                  </span>
+                ),
+                server: (
+                  <span className="font-semibold">
+                    {translator.translateText("Server")}
+                  </span>
+                ),
+              }}
+            />
           </p>
         </div>
       </div>
@@ -1659,7 +1148,7 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
   // Integration method selector
   const renderMethodSelector: () => ReactElement = (): ReactElement => {
-    if (integrationMethods.length <= 1) {
+    if (integrationMethods.length <= 1 && compatibleGuides.length === 0) {
       return <></>;
     }
 
@@ -1686,7 +1175,7 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                 onClick={() => {
                   setSelectedMethod(method.key);
                 }}
-                className={`text-left px-4 py-3 rounded-lg border-2 transition-all ${
+                className={`text-start px-4 py-3 rounded-lg border-2 transition-all ${
                   isSelected
                     ? "border-indigo-500 bg-indigo-50"
                     : "border-gray-200 bg-white hover:border-gray-300"
@@ -1715,14 +1204,228 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                     <></>
                   )}
                   {/* The label stays the line's own text, as before the logo. */}
-                  {method.label}
+                  {translate(method.label)}
                 </div>
                 <div className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-                  {method.description}
+                  {translate(method.description)}
                 </div>
               </button>
             );
           })}
+        </div>
+        {renderCompatibleMethodPicker()}
+      </div>
+    );
+  };
+
+  /*
+   * "Already using another tool?": the agents and SDKs that send here
+   * unchanged, under a heading of their own after the guide's own ways, so
+   * someone starting fresh is not asked to choose between tools they do
+   * not run. Smaller than the ways above them, logo first.
+   */
+  const renderCompatibleMethodPicker: () => ReactElement = (): ReactElement => {
+    if (compatibleGuides.length === 0) {
+      return <></>;
+    }
+
+    return (
+      <div className="mt-5" data-testid="compatible-ingest-methods">
+        <p
+          id={compatiblePickerCaptionId}
+          className="text-sm font-medium text-gray-900"
+        >
+          {translate(COMPATIBLE_INGEST_HEADING)}
+        </p>
+        <p className="text-sm text-gray-500 mt-0.5 mb-2 leading-relaxed">
+          {translate(COMPATIBLE_INGEST_DESCRIPTION)}
+        </p>
+        <div
+          role="group"
+          aria-labelledby={compatiblePickerCaptionId}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+        >
+          {compatibleGuides.map((guide: CompatibleIngestGuideCopy) => {
+            const isSelected: boolean = selectedMethod === guide.method;
+
+            return (
+              <button
+                key={guide.method}
+                type="button"
+                aria-pressed={isSelected}
+                data-testid={guide.dataTestId}
+                onClick={() => {
+                  setSelectedMethod(guide.method);
+                }}
+                className={`text-start px-3 py-2.5 rounded-lg border transition-all ${
+                  isSelected
+                    ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500"
+                    : "border-gray-200 bg-white hover:border-gray-300"
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-2 text-sm font-semibold ${isSelected ? "text-indigo-700" : "text-gray-900"}`}
+                >
+                  <ProviderLogoOrIcon
+                    logo={guide.logo}
+                    icon={IconProp.Code}
+                    isBare={true}
+                    size={16}
+                    isDecorative={true}
+                    colorClassName={
+                      isSelected ? "text-indigo-600" : "text-gray-500"
+                    }
+                    iconClassName={`h-4 w-4 flex-shrink-0 ${isSelected ? "text-indigo-600" : "text-gray-500"}`}
+                  />
+                  {guide.label}
+                </div>
+                <div className="text-xs text-gray-500 mt-0.5 leading-relaxed">
+                  {translate(guide.description)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  // Where a Sentry SDK runs: the browser gets a Browser key, as its DSN is public.
+  const renderSentryRuntimePicker: () => ReactElement = (): ReactElement => {
+    return (
+      <div className="mb-6" data-testid="compatible-ingest-sentry-runtime">
+        <p
+          id={sentryRuntimeCaptionId}
+          className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-2"
+        >
+          {translate(SENTRY_RUNTIME_CAPTION)}
+        </p>
+        <div
+          role="group"
+          aria-labelledby={sentryRuntimeCaptionId}
+          className="flex flex-wrap gap-1.5"
+        >
+          {[SentryRuntime.Server, SentryRuntime.Browser].map(
+            (runtime: SentryRuntime) => {
+              const isSelected: boolean = sentryRuntime === runtime;
+
+              return (
+                <button
+                  key={runtime}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setSentryRuntime(runtime);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md border transition-all ${
+                    isSelected
+                      ? "bg-indigo-50 border-indigo-300 text-indigo-700"
+                      : "bg-white border-gray-200 text-gray-600 hover:border-gray-300 hover:text-gray-900"
+                  }`}
+                >
+                  <Icon
+                    icon={
+                      runtime === SentryRuntime.Browser
+                        ? IconProp.Window
+                        : IconProp.Server
+                    }
+                    className="h-4 w-4"
+                  />
+                  {translate(SENTRY_RUNTIME_LABELS[runtime])}
+                </button>
+              );
+            },
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  /*
+   * Another tool's agent or SDK, pointed here: the key and the URL, the
+   * tool's own configuration with both filled in, and what the data
+   * becomes in OneUptime.
+   */
+  const renderCompatibleContent: (
+    method: CompatibleIngestMethod,
+  ) => ReactElement = (method: CompatibleIngestMethod): ReactElement => {
+    const guide: CompatibleIngestGuideCopy = getCompatibleIngestGuide(method);
+    const snippets: Array<CompatibleIngestSnippet> =
+      getCompatibleIngestSnippets(method, compatibleEndpoint, {
+        sentryRuntime: sentryRuntime,
+      });
+
+    const renderSnippet: (snippet: CompatibleIngestSnippet) => ReactElement = (
+      snippet: CompatibleIngestSnippet,
+    ): ReactElement => {
+      return (
+        <CodeBlock
+          code={withServiceName(snippet.code, props.serviceName)}
+          language={snippet.language}
+        />
+      );
+    };
+
+    return (
+      <div data-testid={`${guide.dataTestId}-guide`}>
+        {method === CompatibleIngestMethod.Sentry ? (
+          renderSentryRuntimePicker()
+        ) : (
+          <></>
+        )}
+        <div className="mt-2">
+          {renderStep(
+            1,
+            translationKey("Get Your Ingestion Credentials"),
+            translationKey(
+              "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+            ),
+            renderTokenStepContent(),
+          )}
+
+          {renderStep(
+            2,
+            COMPATIBLE_INGEST_CONFIGURE_TITLE,
+            guide.configureDescription,
+            <div>
+              {renderBrowserKeyWarning()}
+              {snippets.length === 1 ? (
+                renderSnippet(snippets[0]!)
+              ) : (
+                <SetupGuideStepVariants
+                  variants={snippets.map((snippet: CompatibleIngestSnippet) => {
+                    return {
+                      label: translate(snippet.label),
+                      content: renderSnippet(snippet),
+                    };
+                  })}
+                />
+              )}
+            </div>,
+          )}
+
+          {renderStep(
+            3,
+            COMPATIBLE_INGEST_NOTES_TITLE,
+            COMPATIBLE_INGEST_NOTES_DESCRIPTION,
+            <ul className="space-y-2">
+              {guide.notes.map((note: string) => {
+                return (
+                  <li
+                    key={note}
+                    className="flex items-start gap-2 text-sm text-gray-600 leading-relaxed"
+                  >
+                    <Icon
+                      icon={IconProp.CheckCircle}
+                      className="h-4 w-4 text-indigo-500 flex-shrink-0 mt-0.5"
+                    />
+                    <span>{translate(note)}</span>
+                  </li>
+                );
+              })}
+            </ul>,
+            true,
+          )}
         </div>
       </div>
     );
@@ -1743,8 +1446,13 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-green-800">
-                Profiles are flowing! {profileSourceCount}{" "}
-                {profileSourceCount === 1 ? "source" : "sources"} reporting.
+                {translator.translatePlural(
+                  {
+                    one: "Profiles are flowing! {{count}} source reporting.",
+                    other: "Profiles are flowing! {{count}} sources reporting.",
+                  },
+                  profileSourceCount,
+                )}
               </p>
               <AppLink
                 className="mt-3 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shadow-sm"
@@ -1752,7 +1460,7 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                   RouteMap[PageMap.PROFILES] as Route,
                 )}
               >
-                Open the Profiler
+                {translate("Open Profiles")}
               </AppLink>
             </div>
           </div>
@@ -1785,14 +1493,16 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
             ></path>
           </svg>
           <p className="text-sm text-gray-500">
-            Listening for your first profile… data usually appears within a
-            minute of the agent starting.
+            {translator.translateText(
+              "Listening for your first profile… data usually appears within a minute of the agent starting.",
+            )}
           </p>
         </div>
         {hasProfileVerifyError && (
-          <p className="text-xs text-gray-400 mt-2">
-            Couldn&apos;t reach the server on the last check — retrying
-            automatically.
+          <p className="text-xs text-gray-500 mt-2">
+            {translator.translateText(
+              "Couldn't reach the server on the last check — retrying automatically.",
+            )}
           </p>
         )}
       </div>
@@ -1808,27 +1518,31 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         <div className="mt-2">
           {renderStep(
             1,
-            "Get Your Ingestion Credentials",
+            translationKey("Get Your Ingestion Credentials"),
             isBrowserSdkGuide
-              ? "Pick a browser ingestion key, or create one. Only browser keys are listed here — they are the ones safe to publish in a page, because the server accepts them only from the origins you list on them."
-              : "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+              ? translationKey(
+                  "Pick a browser ingestion key, or create one. Only browser keys are listed here — they are the ones safe to publish in a page, because the server accepts them only from the origins you list on them.",
+                )
+              : translationKey(
+                  "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+                ),
             renderTokenStepContent(),
           )}
 
           {renderStep(
             2,
-            "Install Dependencies",
-            isProfiles
-              ? `Install the Pyroscope profiling SDK for ${
+            translationKey("Install Dependencies"),
+            translator.translateTemplate(
+              isProfiles
+                ? "Install the Pyroscope profiling SDK for {{language}}."
+                : "Install the OpenTelemetry SDK and exporters for {{language}}.",
+              {
+                language:
                   languages.find((l: LanguageOption) => {
                     return l.key === selectedLanguage;
-                  })?.label || selectedLanguage
-                }.`
-              : `Install the OpenTelemetry SDK and exporters for ${
-                  languages.find((l: LanguageOption) => {
-                    return l.key === selectedLanguage;
-                  })?.label || selectedLanguage
-                }.`,
+                  })?.label || selectedLanguage,
+              },
+            ),
             <CodeBlock
               code={installSnippet.code}
               language={installSnippet.language}
@@ -1837,10 +1551,19 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
           {renderStep(
             3,
-            isProfiles ? "Configure the Profiler" : "Configure the SDK",
+            // The Pyroscope SDK for profiles, OpenTelemetry's for the rest.
+            translationKey("Configure the SDK"),
             isProfiles
-              ? "Initialize the Pyroscope profiling SDK and point it to your OneUptime instance. Profiles will be continuously captured and sent."
-              : "Initialize OpenTelemetry with the OTLP exporter pointing to your OneUptime instance.",
+              ? translationKey(
+                  "Initialize the Pyroscope profiling SDK and point it to your OneUptime instance. Profiles will be continuously captured and sent.",
+                )
+              : otelSignals.includes("logs")
+                ? translationKey(
+                    "Initialize OpenTelemetry with the OTLP exporter pointing to your OneUptime instance. Logs are what your logger writes, not print or console.log lines.",
+                  )
+                : translationKey(
+                    "Initialize OpenTelemetry with the OTLP exporter pointing to your OneUptime instance.",
+                  ),
             <div>
               {renderBrowserKeyWarning()}
               <CodeBlock
@@ -1848,7 +1571,6 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                   replacePlaceholders(
                     configSnippet.code,
                     otlpUrlValue,
-                    otlpHostValue,
                     tokenValue,
                     pyroscopeUrl,
                   ),
@@ -1863,8 +1585,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
           {isProfiles &&
             renderStep(
               4,
-              "Verify It Is Working",
-              "Leave this page open while your service starts — incoming profiles are detected automatically.",
+              translationKey("Verify It Is Working"),
+              translationKey(
+                "Leave this page open while your service starts — incoming profiles are detected automatically.",
+              ),
               renderProfileVerifyContent(),
               true,
             )}
@@ -1873,27 +1597,32 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         {!isProfiles && (
           <div className="mt-8">
             <SetupGuideTopics
-              title="Advanced"
-              description="Configure with environment variables · Tag this service with project labels"
+              title={translate("Advanced")}
+              description={translate(
+                "Configure with environment variables · Tag this service with project labels",
+              )}
               icon={IconProp.AdjustmentHorizontal}
               testId="telemetry-guide-advanced"
               topics={[
                 {
-                  title: "Configure with environment variables instead",
-                  summary:
+                  title: translate(
+                    "Configure with environment variables instead",
+                  ),
+                  summary: translate(
                     "Point any OpenTelemetry SDK at OneUptime without changing code.",
+                  ),
                   content: (
                     <div>
                       <p className="mb-3 text-sm leading-relaxed text-gray-500">
-                        Every OpenTelemetry SDK reads these variables, so you
-                        can configure the exporter without touching code.
+                        {translator.translateText(
+                          "Every OpenTelemetry SDK reads these variables, so you can configure the exporter without touching code.",
+                        )}
                       </p>
                       <CodeBlock
                         code={withServiceName(
                           replacePlaceholders(
                             getEnvVarSnippet(),
                             otlpUrlValue,
-                            otlpHostValue,
                             tokenValue,
                             pyroscopeUrl,
                           ),
@@ -1905,26 +1634,29 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                   ),
                 },
                 {
-                  title: "Tag this service with project labels",
-                  summary:
+                  title: translate("Tag this service with project labels"),
+                  summary: translate(
                     "Attach labels such as team, environment or region to this service automatically.",
+                  ),
                   content: (
                     <div>
                       <p className="mb-3 text-sm leading-relaxed text-gray-500">
-                        Any resource attribute prefixed{" "}
-                        <code className="rounded border border-gray-200 bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-800">
-                          oneuptime.label.
-                        </code>{" "}
-                        becomes a project label on this service. Use it to tag
-                        services with team, environment, region, or any other
-                        dimension you organize by.
+                        <TranslatedSentence
+                          template="Any resource attribute prefixed {{prefix}} becomes a project label on this service. Use it to tag services with team, environment, region, or any other dimension you organize by."
+                          slots={{
+                            prefix: (
+                              <code className="rounded border border-gray-200 bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-800">
+                                oneuptime.label.
+                              </code>
+                            ),
+                          }}
+                        />
                       </p>
                       <CodeBlock
                         code={withServiceName(
                           replacePlaceholders(
                             getOneuptimeServiceLabelsSnippet(),
                             otlpUrlValue,
-                            otlpHostValue,
                             tokenValue,
                             pyroscopeUrl,
                           ),
@@ -1950,24 +1682,22 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         <div className="mt-2">
           {renderStep(
             1,
-            "Get Your Ingestion Credentials",
-            "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+            translationKey("Get Your Ingestion Credentials"),
+            translationKey(
+              "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+            ),
             renderTokenStepContent(),
           )}
 
           {renderStep(
             2,
-            "Create FluentBit Configuration",
-            "Create a fluent-bit.conf file that reads logs and forwards them to OneUptime via the OpenTelemetry output plugin.",
+            translationKey("Create FluentBit Configuration"),
+            translationKey(
+              "Create a fluent-bit.conf file that reads logs and forwards them to OneUptime via the OpenTelemetry output plugin.",
+            ),
             <CodeBlock
               code={withServiceName(
-                replacePlaceholders(
-                  getFluentBitSnippet(),
-                  otlpUrlValue,
-                  otlpHostValue,
-                  tokenValue,
-                  pyroscopeUrl,
-                ),
+                getFluentBitConfig(compatibleEndpoint),
                 props.serviceName,
               )}
               language="yaml"
@@ -1976,31 +1706,30 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
           {renderStep(
             3,
-            "Run FluentBit",
-            "Start FluentBit with your configuration file, on the host or as a Docker container alongside your application.",
+            translationKey("Run FluentBit"),
+            translationKey(
+              "Start FluentBit with your configuration file, on the host or as a Docker container alongside your application.",
+            ),
             <SetupGuideStepVariants
               variants={[
                 {
-                  label: "On the host",
+                  label: translate("On the host"),
                   content: (
                     <CodeBlock
-                      code="fluent-bit -c fluent-bit.conf"
+                      code={withServiceName(
+                        getFluentBitHostCommands(),
+                        props.serviceName,
+                      )}
                       language="bash"
                     />
                   ),
                 },
                 {
-                  label: "Docker Compose",
+                  label: translate("Docker Compose"),
                   content: (
                     <CodeBlock
                       code={withServiceName(
-                        replacePlaceholders(
-                          getFluentBitDockerSnippet(),
-                          otlpUrlValue,
-                          otlpHostValue,
-                          tokenValue,
-                          pyroscopeUrl,
-                        ),
+                        getFluentBitDockerCompose(),
                         props.serviceName,
                       )}
                       language="yaml"
@@ -2018,59 +1747,99 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
   // Fluentd content
   const renderFluentdContent: () => ReactElement = (): ReactElement => {
+    const onTheHost: string = translate("On the host");
+    const inDockerCompose: string = translate("Docker Compose");
+    const pickFluentdTab: (label: string) => void = (label: string): void => {
+      setFluentdTabs((picked: Array<string>): Array<string> => {
+        return [
+          label,
+          ...picked.filter((other: string): boolean => {
+            return other !== label;
+          }),
+        ];
+      });
+    };
+    /*
+     * The file names a folder for the tail's place that its user owns
+     * where it runs: the host's /var/log/fluent, or the image's
+     * /fluentd/log, which on a host is no folder at all (#8007).
+     */
+    const fluentdConfig: (runsIn: FluentdRunsIn) => ReactElement = (
+      runsIn: FluentdRunsIn,
+    ): ReactElement => {
+      return (
+        <CodeBlock
+          code={withServiceName(
+            getFluentdConfig(compatibleEndpoint, runsIn),
+            props.serviceName,
+          )}
+          language="yaml"
+        />
+      );
+    };
+
     return (
       <div>
         <div className="mt-2">
           {renderStep(
             1,
-            "Get Your Ingestion Credentials",
-            "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+            translationKey("Get Your Ingestion Credentials"),
+            translationKey(
+              "Select an existing ingestion key or create a new one. These credentials authenticate your telemetry data.",
+            ),
             renderTokenStepContent(),
           )}
 
           {renderStep(
             2,
-            "Create Fluentd Configuration",
-            "Create a fluentd.conf file that collects logs and sends them to OneUptime over HTTP.",
-            <CodeBlock
-              code={withServiceName(
-                replacePlaceholders(
-                  getFluentdSnippet(),
-                  otlpUrlValue,
-                  otlpHostValue,
-                  tokenValue,
-                  pyroscopeUrl,
-                ),
-                props.serviceName,
-              )}
-              language="yaml"
+            translationKey("Create Fluentd Configuration"),
+            translationKey(
+              "Create a fluentd.conf file that collects logs and sends them to OneUptime over HTTP.",
+            ),
+            <SetupGuideStepVariants
+              selectedLabels={fluentdTabs}
+              onSelectLabel={pickFluentdTab}
+              variants={[
+                {
+                  label: onTheHost,
+                  content: fluentdConfig(FluentdRunsIn.Host),
+                },
+                {
+                  label: inDockerCompose,
+                  content: fluentdConfig(FluentdRunsIn.DockerCompose),
+                },
+              ]}
             />,
           )}
 
           {renderStep(
             3,
-            "Run Fluentd",
-            "Start Fluentd with your configuration, on the host or as a Docker container.",
+            translationKey("Run Fluentd"),
+            translationKey(
+              "Start Fluentd with your configuration, on the host or as a Docker container.",
+            ),
             <SetupGuideStepVariants
+              selectedLabels={fluentdTabs}
+              onSelectLabel={pickFluentdTab}
               variants={[
                 {
-                  label: "On the host",
-                  content: (
-                    <CodeBlock code="fluentd -c fluentd.conf" language="bash" />
-                  ),
-                },
-                {
-                  label: "Docker Compose",
+                  label: onTheHost,
                   content: (
                     <CodeBlock
                       code={withServiceName(
-                        replacePlaceholders(
-                          getFluentdDockerSnippet(),
-                          otlpUrlValue,
-                          otlpHostValue,
-                          tokenValue,
-                          pyroscopeUrl,
-                        ),
+                        getFluentdHostCommands(),
+                        props.serviceName,
+                      )}
+                      language="bash"
+                    />
+                  ),
+                },
+                {
+                  label: inDockerCompose,
+                  content: (
+                    <CodeBlock
+                      code={withServiceName(
+                        getFluentdDockerCompose(),
                         props.serviceName,
                       )}
                       language="yaml"
@@ -2093,21 +1862,24 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         <div className="mt-2">
           {renderStep(
             1,
-            "Get Your Ingestion Credentials",
-            "Select an existing ingestion key or create a new one. These credentials authenticate your profiling data.",
+            translationKey("Get Your Ingestion Credentials"),
+            translationKey(
+              "Select an existing ingestion key or create a new one. These credentials authenticate your profiling data.",
+            ),
             renderTokenStepContent(),
           )}
 
           {renderStep(
             2,
-            "Create Alloy Configuration",
-            "Create an Alloy configuration file that uses eBPF to collect CPU profiles from all processes on your Linux host — no code changes required. Supports Go, Rust, C/C++, Java, Python, Ruby, PHP, Node.js, and .NET.",
+            translationKey("Create Alloy Configuration"),
+            translationKey(
+              "Create an Alloy configuration file that uses eBPF to collect CPU profiles from all processes on your Linux host — no code changes required. Supports Go, Rust, C/C++, Java, Python, Ruby, PHP, Node.js, and .NET.",
+            ),
             <CodeBlock
               code={withServiceName(
                 replacePlaceholders(
                   getAlloyEbpfSnippet(),
                   otlpUrlValue,
-                  otlpHostValue,
                   tokenValue,
                   pyroscopeUrl,
                 ),
@@ -2119,19 +1891,20 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
           {renderStep(
             3,
-            "Run Alloy",
-            "Run Grafana Alloy as a privileged Docker container with access to the host PID namespace, or directly on the host.",
+            translationKey("Run Alloy"),
+            translationKey(
+              "Run Grafana Alloy as a privileged Docker container with access to the host PID namespace, or directly on the host.",
+            ),
             <SetupGuideStepVariants
               variants={[
                 {
-                  label: "Docker Compose",
+                  label: translate("Docker Compose"),
                   content: (
                     <CodeBlock
                       code={withServiceName(
                         replacePlaceholders(
                           getAlloyDockerSnippet(),
                           otlpUrlValue,
-                          otlpHostValue,
                           tokenValue,
                           pyroscopeUrl,
                         ),
@@ -2142,7 +1915,7 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                   ),
                 },
                 {
-                  label: "On the host",
+                  label: translate("On the host"),
                   content: (
                     <CodeBlock
                       code="alloy run alloy-config.alloy"
@@ -2156,8 +1929,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
           {renderStep(
             4,
-            "Verify It Is Working",
-            "Leave this page open while Alloy starts — incoming profiles are detected automatically.",
+            translationKey("Verify It Is Working"),
+            translationKey(
+              "Leave this page open while Alloy starts — incoming profiles are detected automatically.",
+            ),
             renderProfileVerifyContent(),
             true,
           )}
@@ -2178,8 +1953,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
           <div className="mt-2">
             {renderStep(
               1,
-              "Turn On the Agent's Profiler",
-              "It profiles every container on every Linux node, in any language, with no code changes. It needs privileged pods, so it is not available on GKE Autopilot or EKS Fargate.",
+              translationKey("Turn On Profiling in the Agent"),
+              translationKey(
+                "It profiles every container on every Linux node, in any language, with no code changes. It needs privileged pods, so it is not available on GKE Autopilot or EKS Fargate.",
+              ),
               <div>
                 <CodeBlock
                   code={KUBERNETES_AGENT_PROFILING_COMMAND}
@@ -2189,14 +1966,14 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                   className="mt-3 text-sm text-gray-500"
                   data-testid="profiles-setup-kubernetes-agent-install"
                 >
-                  No agent in the cluster yet?{" "}
+                  {translator.translateText("No agent in the cluster yet?")}{" "}
                   <AppLink
                     className="font-medium text-indigo-600 hover:text-indigo-500"
                     to={RouteUtil.populateRouteParams(
                       RouteMap[PageMap.KUBERNETES_DOCUMENTATION] as Route,
                     )}
                   >
-                    Install it with the Kubernetes setup guide
+                    {translate("Install it with the Kubernetes setup guide")}
                   </AppLink>
                 </p>
               </div>,
@@ -2204,8 +1981,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
 
             {renderStep(
               2,
-              "Verify It Is Working",
-              "Leave this page open while the profiler pods start — incoming profiles are detected automatically.",
+              translationKey("Verify It Is Working"),
+              translationKey(
+                "Leave this page open while the profiler pods start — incoming profiles are detected automatically.",
+              ),
               renderProfileVerifyContent(),
               true,
             )}
@@ -2215,6 +1994,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
     };
 
   const renderActiveContent: () => ReactElement = (): ReactElement => {
+    if (isCompatibleIngestMethod(selectedMethod)) {
+      return renderCompatibleContent(selectedMethod);
+    }
+
     switch (selectedMethod) {
       case "fluentbit":
         return renderFluentBitContent();
@@ -2237,6 +2020,12 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
       </div>
     );
   }
+
+  // What the Setup Guide tab's last step tells the products menu, and waits for.
+  const guideProducts: Array<ProductKey> = getProductsSetUpByGuide({
+    telemetryType: telemetryType,
+    everySignal: props.everySignal,
+  });
 
   return (
     <div className="mb-5">
@@ -2261,10 +2050,10 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
             </div>
             <div className="flex-1">
               <h2 className="text-lg font-semibold text-gray-900">
-                {titleForType[telemetryType]}
+                {translate(titleForType[telemetryType])}
               </h2>
               <p className="text-sm text-gray-500 mt-0.5 leading-relaxed">
-                {descriptionForType[telemetryType]}
+                {translate(descriptionForType[telemetryType])}
               </p>
             </div>
             {props.onClose && (
@@ -2272,7 +2061,7 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
                 type="button"
                 onClick={props.onClose}
                 className="flex-shrink-0 rounded-lg p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
-                title="Close documentation"
+                title={translator.translateText("Close documentation")}
               >
                 <svg
                   className="w-5 h-5"
@@ -2296,6 +2085,29 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
         <div className="px-6 py-6">
           {renderMethodSelector()}
           {renderActiveContent()}
+          {telemetryType === "profiles" ? (
+            <></>
+          ) : (
+            <div
+              className="mt-6"
+              data-testid="telemetry-documentation-first-data"
+            >
+              <h3 className="mb-2 text-sm font-semibold text-gray-900">
+                {translate(SETUP_GUIDE_FIRST_DATA_TITLE)}
+              </h3>
+              <ResourceConnectionWatch
+                modelType={Service}
+                viewPage={SETUP_GUIDE_FIRST_DATA_VIEWS[telemetryType].page}
+                viewText={SETUP_GUIDE_FIRST_DATA_VIEWS[telemetryType].text}
+                ingestionKey={selectedKey}
+                dataPage={SETUP_GUIDE_FIRST_DATA_VIEWS[telemetryType].dataPage}
+                products={guideProducts}
+                firstDataMilestones={getFirstDataMilestonesOfProducts(
+                  guideProducts,
+                )}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

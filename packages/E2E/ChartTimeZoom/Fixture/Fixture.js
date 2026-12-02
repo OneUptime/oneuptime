@@ -26,6 +26,9 @@
  *                                     (ExceptionsViewer)
  *   METRICS                           /dashboard/:projectId/metrics
  *                                     Pages/Metrics/{Layout,Index} (MetricsViewer)
+ *   METRIC_VIEW                       /dashboard/:projectId/metrics/view
+ *                                     Pages/Metrics/View/{Layout,Index}
+ *                                     (MetricExplorer: the explorer's charts)
  *
  * Only the data boundary (ModelAPI / AnalyticsModelAPI / API / Realtime) and
  * the signed-in user are replaced. Every record is fabricated for a generic
@@ -160,13 +163,24 @@ import ExceptionsLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Except
 import ExceptionsUnresolved from "../../../App/FeatureSet/Dashboard/src/Pages/Exceptions/Unresolved";
 import MetricsLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/Layout";
 import MetricsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/Index";
+import MetricsViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/View/Layout";
+import MetricViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/View/Index";
 import RouteMap, {
   RouteUtil,
 } from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import {
+  ingestionBudgetStatus,
+  isIngestionBudgetRead,
+} from "../../SecurityOperations/Fixture/IngestionBudgetFixture.js";
+import { answerCloudHostLinks } from "../../SuiteHelpers/CloudHostLinkAnswers";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import ChangeEvent from "Common/Models/AnalyticsModels/ChangeEvent";
+import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Metric from "Common/Models/AnalyticsModels/Metric";
+import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import Span, { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
@@ -190,6 +204,7 @@ import Project from "Common/Models/DatabaseModels/Project";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
+import ProjectMilestone from "Common/Models/DatabaseModels/ProjectMilestone";
 import Service from "Common/Models/DatabaseModels/Service";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import {
@@ -207,9 +222,11 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color from "Common/Types/Color";
+import OneUptimeDate from "Common/Types/Date";
 import Email from "Common/Types/Email";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import Name from "Common/Types/Name";
@@ -217,6 +234,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import TimeRange from "Common/Types/Time/TimeRange";
+import TimezoneAlias from "Common/Types/TimezoneAlias";
 import { RESOURCE_FACET_CATALOG_KEYS } from "Common/Types/Telemetry/ResourceFacetCatalog";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import API from "Common/UI/Utils/API/API";
@@ -514,6 +532,14 @@ function matchesCondition(actual, condition) {
   }
   if (condition instanceof NotEqual) {
     return String(comparable(actual)) !== String(comparable(condition.value));
+  }
+  /*
+   * A column that holds a value: the exceptions list counts the project's
+   * exceptions a scrub rule split (splitFromTelemetryExceptionId), and no
+   * exception here was split, so it offers no Split by a scrub rule.
+   */
+  if (condition instanceof NotNull) {
+    return actual !== null && actual !== undefined;
   }
   // A value left out ("Service is not ..."): none of them, on a relation too.
   if (condition instanceof IncludesNone) {
@@ -878,10 +904,10 @@ insert(Host, {
   hostIdentifier: HOST_IDENTIFIER,
   otelCollectorStatus: "connected",
   /*
-   * The collector release its config stamps: older than the 0.161.0 the
-   * host guide pins, so its Agent Version carries the sign
-   * (AgentVersionSign.spec.ts). `?hostAgentVersion=` reports another one
-   * for one page load.
+   * The collector release its config stamps: older than the release the
+   * host guide pins (HOST_COLLECTOR_VERSION, 0.165.0), so its Agent Version
+   * carries the sign (AgentVersionSign.spec.ts). `?hostAgentVersion=`
+   * reports another one for one page load.
    */
   agentVersion:
     new window.URLSearchParams(window.location.search).get(
@@ -976,6 +1002,19 @@ NODES.forEach((node, index) => {
   });
   series("k8s.node.memory.usage", nodeAttributes, (time) => {
     return Math.round(wave(time, node.memory));
+  });
+  /*
+   * The Overview's Memory (#9113): the working set - usage less the page
+   * cache the kernel frees - as a share of the memory Kubernetes can hand
+   * out, the node's allocatable 16 GiB.
+   */
+  series("k8s.node.memory.working_set", nodeAttributes, (time) => {
+    return Math.round(
+      wave(time, { ...node.memory, base: node.memory.base * 0.7 }),
+    );
+  });
+  series("k8s.node.allocatable_memory", nodeAttributes, () => {
+    return node.memoryBytes;
   });
   series("k8s.node.filesystem.usage", nodeAttributes, (time) => {
     return Math.round(filesystemUsed(time));
@@ -1204,6 +1243,19 @@ HOST_MOUNTS.forEach((mount, index) => {
     },
   );
 });
+/*
+ * Two spans of time (#10118), in seconds. The gateway's nightly batch job
+ * runs an hour and a half, give or take two seconds: the issue's axis, which
+ * read "1.5000 hours", "1.5003 hours". The host's uptime counts up from twelve
+ * days and five hours at the window's start, a second a second.
+ */
+series("batch.job.duration", { ...hostAttributes }, (time) => {
+  return wave(time, { base: 5400, amplitude: 1.3, period: 13, phase: 0.4 });
+});
+const HOST_BOOTED_AT = NOW.getTime() - 12 * DAY - 5.5 * HOUR;
+series("system.uptime", { ...hostAttributes }, (time) => {
+  return Math.round((time - HOST_BOOTED_AT) / SECOND);
+});
 [
   ["1", "systemd", 0.001],
   ["812", "envoy", 0.18],
@@ -1306,8 +1358,10 @@ const MODELLED_METRICS = new Set(
  */
 const METRIC_UNITS = {
   "k8s.node.allocatable_cpu": "{cpu}",
+  "k8s.node.allocatable_memory": "By",
   "k8s.node.cpu.utilization": "{cpu}",
   "k8s.node.memory.usage": "By",
+  "k8s.node.memory.working_set": "By",
   "k8s.node.filesystem.usage": "By",
   "k8s.node.filesystem.available": "By",
   "k8s.node.network.io": "By",
@@ -1321,6 +1375,8 @@ const METRIC_UNITS = {
   "system.filesystem.usage": "By",
   "system.network.io": "By",
   "process.cpu.utilization": "1",
+  "batch.job.duration": "s",
+  "system.uptime": "s",
 };
 Object.entries(METRIC_UNITS)
   .sort(([left], [right]) => {
@@ -1690,6 +1746,24 @@ EXPLORER_SERVICES.forEach((service) => {
 fixture.dataset.services = EXPLORER_SERVICES.map((service) => {
   return { id: service.id, name: service.name };
 });
+
+/*
+ * The project's first traces, logs and metrics arrived long ago: the marks
+ * the Traces, Logs and Metrics pages read to know they have nothing to
+ * explain (Components/ProductOnboarding/TelemetryFirstRunShowcase).
+ */
+["first_traces_received", "first_logs_received", "first_metrics_received"]
+  .map((milestone, index) => {
+    return { milestone, number: index + 1 };
+  })
+  .forEach((mark) => {
+    insert(ProjectMilestone, {
+      _id: uuid("66000000", mark.number),
+      milestone: mark.milestone,
+      reachedAt: ago(190 * DAY),
+      wasBackfilled: false,
+    });
+  });
 
 // Read by the explorers' resource lists and saved views.
 table(DockerHost);
@@ -2177,7 +2251,42 @@ const REQUEST_SHAPE_FIELDS = new Set([
   "facetKeys",
   "chartType",
   "metric",
+  // The reader's zone, which a day's bar starts in (histogramBars).
+  "timezone",
 ]);
+
+/*
+ * Where a histogram's bars start (#7923, TelemetryHistogramBuckets). The
+ * explorers name the reader's zone (`timezone`), read as the server reads
+ * it: a zone the Timezone list holds - any other the server refuses, and it
+ * lands on `unhandled` here. A bar of exactly a day starts at that zone's
+ * midnight, and the answer names the zone, in its current name
+ * (`bucketTimezone`); every other bar starts on the epoch's grid, whatever
+ * the zone.
+ */
+function histogramBars(body, bucketSizeInMinutes, url) {
+  const bucketMs = bucketSizeInMinutes * MINUTE;
+  let zone = null;
+  if (body.timezone !== undefined && body.timezone !== null) {
+    if (!TimezoneAlias.isListedName(body.timezone)) {
+      fixture.unhandled.push({ kind: "api", url, timezone: body.timezone });
+    } else if (bucketMs === DAY) {
+      zone = TimezoneAlias.getCanonicalTimezone(body.timezone);
+    }
+  }
+  return {
+    startOf: (time) => {
+      return zone
+        ? OneUptimeDate.getStartOfCalendarUnit(
+            new Date(time),
+            "day",
+            zone,
+          ).getTime()
+        : Math.floor(time / bucketMs) * bucketMs;
+    },
+    answer: zone ? { bucketTimezone: zone } : {},
+  };
+}
 
 function bodyFilter(filters, body, url) {
   const active = [];
@@ -2211,15 +2320,16 @@ function bodyWindow(body) {
  * The server's histogram (TraceAggregationService / LogAggregationService
  * .getHistogram): the rows whose minute starts inside the window (the start
  * rounded down to its minute, the end exclusive), re-bucketed on
- * toStartOfInterval(minute, INTERVAL bucketSize SECOND), one entry per
- * bucket and series that has rows, in time order.
+ * toStartOfInterval(minute, INTERVAL bucketSize SECOND) - a day's bar at the
+ * reader's midnight (histogramBars) - one entry per bucket and series that
+ * has rows, in time order.
  */
 function histogramOf(options) {
   const { start, end } = bodyWindow(options.body);
   const bucketSizeInMinutes =
     Number(options.body.bucketSizeInMinutes) ||
     defaultBucketSizeInMinutes(start, end);
-  const bucketMs = bucketSizeInMinutes * MINUTE;
+  const bars = histogramBars(options.body, bucketSizeInMinutes, options.url);
   const matches = bodyFilter(options.filters, options.body, options.url);
   const counts = new Map();
   for (
@@ -2227,7 +2337,7 @@ function histogramOf(options) {
     minute < end;
     minute += MINUTE
   ) {
-    const bucket = Math.floor(minute / bucketMs) * bucketMs;
+    const bucket = bars.startOf(minute);
     for (const row of rowsOfMinute(options.generated, minute)) {
       if (!matches(row)) {
         continue;
@@ -2255,7 +2365,7 @@ function histogramOf(options) {
         count: entry.count,
       };
     });
-  return { bucketSizeInMinutes, buckets };
+  return { bucketSizeInMinutes, buckets, ...bars.answer };
 }
 
 function countBy(rows, valueOf) {
@@ -2444,9 +2554,11 @@ function spanAnalytics(body, url) {
     fixture.unhandled.push({ kind: "api", url, groupBy: body.groupBy });
   }
   const { start, end } = bodyWindow(body);
-  const bucketMs =
-    (Number(body.bucketSizeInMinutes) ||
-      defaultBucketSizeInMinutes(start, end)) * MINUTE;
+  const bars = histogramBars(
+    body,
+    Number(body.bucketSizeInMinutes) || defaultBucketSizeInMinutes(start, end),
+    url,
+  );
   const filterable = { ...body };
   delete filterable.groupBy;
   const matches = bodyFilter(SPAN_BODY_FILTERS, filterable, url);
@@ -2456,7 +2568,7 @@ function spanAnalytics(body, url) {
     minute < end;
     minute += MINUTE
   ) {
-    const bucket = Math.floor(minute / bucketMs) * bucketMs;
+    const bucket = bars.startOf(minute);
     for (const row of rowsOfMinute(GENERATED_TABLES[tableName(Span)], minute)) {
       if (!matches(row)) {
         continue;
@@ -2482,6 +2594,7 @@ function spanAnalytics(body, url) {
           groupValues: {},
         };
       }),
+    ...bars.answer,
   };
 }
 
@@ -2572,7 +2685,12 @@ const EXPLORER_ENDPOINTS = [
       });
       entry.bucketSizeInMinutes = result.bucketSizeInMinutes;
       entry.buckets = result.buckets.length;
-      return { buckets: result.buckets };
+      return {
+        buckets: result.buckets,
+        ...(result.bucketTimezone
+          ? { bucketTimezone: result.bucketTimezone }
+          : {}),
+      };
     },
   },
   {
@@ -2669,10 +2787,10 @@ const EXPLORER_ENDPOINTS = [
       const bucketSizeInMinutes =
         Number(body.bucketSizeInMinutes) ||
         defaultBucketSizeInMinutes(start, end);
-      const bucketMs = bucketSizeInMinutes * MINUTE;
+      const bars = histogramBars(body, bucketSizeInMinutes, url);
       const counts = new Map();
       exceptionGroupsIn(body, url).forEach((row) => {
-        const bucket = Math.floor(toTime(row.lastSeenAt) / bucketMs) * bucketMs;
+        const bucket = bars.startOf(toTime(row.lastSeenAt));
         counts.set(bucket, (counts.get(bucket) || 0) + row.occuranceCount);
       });
       const buckets = Array.from(counts.entries())
@@ -2688,7 +2806,7 @@ const EXPLORER_ENDPOINTS = [
         });
       entry.bucketSizeInMinutes = bucketSizeInMinutes;
       entry.buckets = buckets.length;
-      return { buckets };
+      return { buckets, ...bars.answer };
     },
   },
   {
@@ -2958,11 +3076,24 @@ ModelAPI.updateById = async (options) => {
  */
 table(Metric);
 table(Span);
+/*
+ * The project uses no Security Events: an opened log line's details read
+ * the events naming it (SecurityEventsInSignal), and find none.
+ */
+table(SecurityEvent);
+/*
+ * The cost agent's hourly allocations, which the cluster Overview's Cost
+ * card reads: the cluster has sent none yet, so the table is empty and the
+ * card says how to turn cost monitoring on.
+ */
+table(KubernetesCostAllocation);
 const ANALYTICS_TABLES = [
   tableName(Log),
   tableName(ChangeEvent),
   tableName(Metric),
   tableName(Span),
+  tableName(SecurityEvent),
+  tableName(KubernetesCostAllocation),
 ];
 
 /*
@@ -3044,6 +3175,28 @@ AnalyticsModelAPI.getList = async (options) => {
   ) {
     throw stoppedAtTimeLimit();
   }
+  if (
+    modelName === tableName(Metric) &&
+    options.query &&
+    options.query.name === "k8s.node.cpu.utilization" &&
+    options.query.time instanceof InBetween
+  ) {
+    const startMs = toTime(options.query.time.startValue);
+    const endMs = toTime(options.query.time.endValue);
+    const exemplar = new Metric();
+    exemplar.name = "k8s.node.cpu.utilization";
+    exemplar.value = 0.42;
+    exemplar.time = new Date(Math.floor((startMs + endMs) / 2));
+    exemplar.traceId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    exemplar.spanId = "1234567890abcdef";
+    return {
+      data: [projectRecord(options.modelType, exemplar, options.select)],
+      count: 1,
+      skip,
+      limit,
+      hasMore: false,
+    };
+  }
   const records = sortRecords(
     analyticsRows(options.modelType, options.query, "analytics.getList") || [],
     options.sort,
@@ -3099,11 +3252,16 @@ AnalyticsModelAPI.aggregate = async (options) => {
   const modelName = tableName(options.modelType);
   const aggregateBy = options.aggregateBy || {};
   const query = aggregateBy.query || {};
-  const metricName = String(query.name || "");
+  const batchedNames =
+    query.name instanceof Includes ? query.name.values.map(String) : null;
+  const metricName = batchedNames
+    ? batchedNames[0] || ""
+    : String(query.name || "");
   const entry = record({
     kind: "aggregate",
     modelName,
     metricName,
+    metricNames: batchedNames || (metricName ? [metricName] : []),
     attributes: serialize(query.attributes),
     aggregationType: aggregateBy.aggregationType,
     groupBy: serialize(aggregateBy.groupBy),
@@ -3121,9 +3279,48 @@ AnalyticsModelAPI.aggregate = async (options) => {
           }
         : null,
   });
+  // The Cost card's sums, over a cost table with no rows (above): empty.
+  if (modelName === tableName(KubernetesCostAllocation)) {
+    entry.rows = 0;
+    return { data: [] };
+  }
   if (modelName !== tableName(Metric)) {
     fixture.unhandled.push({ kind: "analytics.aggregate", modelName });
     return { data: [] };
+  }
+  if (batchedNames) {
+    const unknown = batchedNames.filter((name) => {
+      return !MODELLED_METRICS.has(name);
+    });
+    if (unknown.length > 0) {
+      fixture.unhandled.push({
+        kind: "analytics.aggregate",
+        modelName,
+        metricName: unknown.join(","),
+      });
+      return { data: [] };
+    }
+    const allRows = [];
+    let lastInterval = null;
+    for (const name of batchedNames) {
+      const { rows, interval } = aggregateMetric({
+        ...aggregateBy,
+        query: { ...query, name },
+      });
+      lastInterval = interval;
+      for (const row of rows) {
+        allRows.push({ ...row, name });
+      }
+    }
+    entry.interval = lastInterval;
+    entry.rows = allRows.length;
+    return throughGate(
+      fixture.aggregateGate,
+      { seq: entry.seq, metricName, window: entry.window },
+      () => {
+        return { data: allRows };
+      },
+    );
   }
   if (!MODELLED_METRICS.has(metricName)) {
     fixture.unhandled.push({
@@ -3517,6 +3714,65 @@ async function handleApi(method, options) {
     return ok({ link: null });
   }
 
+  /*
+   * The Logs, Traces and Metrics layouts read today's telemetry ingestion
+   * budgets (GET /telemetry-ingestion-budget/project) for the banner each
+   * shows above its explorer while the signal's budget is past its warning
+   * or used up. The project sets no budget, the default: answered as the
+   * server answers then, and the banner stays away.
+   */
+  if (isIngestionBudgetRead(method, parsed.pathname)) {
+    return ok(ingestionBudgetStatus(NOW));
+  }
+
+  /*
+   * Batched exemplar availability check (#11778): report exemplars on
+   * k8s.node.cpu.utilization so ChartTimeZoom exercises the full exemplar
+   * fetch path across zoom and reset.
+   */
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, name === "k8s.node.cpu.utilization"];
+        }),
+      ),
+    });
+  }
+
+  /*
+   * Which cloud VM the host is (#11013): none, as the server answers for a
+   * host whose collector stamped no cloud identity, in a project that
+   * connects no cloud.
+   */
+  const cloudLink = answerCloudHostLinks({
+    method,
+    url,
+    hosts: table(Host),
+    cloudResources: [],
+  });
+  if (cloudLink) {
+    return cloudLink;
+  }
+
+  /*
+   * Which of the host's and the cluster's recommended monitors exist, for
+   * the Recommendations badge in their side menus: none yet.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: table(Monitor),
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return ok({});
 }
@@ -3619,6 +3875,11 @@ function FixtureMetricsLayout() {
   return <MetricsLayout {...pageProps(PageMap.METRICS)} />;
 }
 
+function FixtureMetricViewLayout() {
+  useNavigationHooks();
+  return <MetricsViewLayout {...pageProps(PageMap.METRIC_VIEW)} />;
+}
+
 function StubPage(props) {
   useNavigationHooks();
   const location = useLocation();
@@ -3655,6 +3916,11 @@ function FixtureShell() {
       <div className="mx-auto max-w-[1440px] px-4 sm:px-8">
         <Outlet />
       </div>
+      {/*
+       * Where a page's toasts are said, as the Dashboard's src/Index.tsx
+       * draws it: a log row's Copy Link says "Link copied" there (#9944).
+       */}
+      <ToastRegion />
     </>
   );
 }
@@ -3756,6 +4022,15 @@ createRoot(document.getElementById("root")).render(
           <Route
             index
             element={<MetricsPage {...pageProps(PageMap.METRICS)} />}
+          />
+        </Route>
+        <Route
+          path={RouteMap[PageMap.METRIC_VIEW].toString()}
+          element={<FixtureMetricViewLayout />}
+        >
+          <Route
+            index
+            element={<MetricViewPage {...pageProps(PageMap.METRIC_VIEW)} />}
           />
         </Route>
         <Route

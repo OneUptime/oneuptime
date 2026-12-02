@@ -112,9 +112,19 @@ describe("email subjects", () => {
   });
 
   test.each([
+    // A sign-up that proves its address by email welcomes it after answering (#9816).
+    [
+      "App/FeatureSet/Identity/Utils/EmailProvedSignUp.ts",
+      "subject: `Welcome to ${ProductBrandingText.getProductName()}. Please verify your email.`",
+    ],
+    // A sign-up with an address that already has an account tells its owner (#9816).
+    [
+      "App/FeatureSet/Identity/Utils/AuthenticationEmail.ts",
+      "subject: `You already have a ${ProductBrandingText.getProductName()} account`",
+    ],
     [
       "App/FeatureSet/Identity/API/Authentication.ts",
-      "subject: `Welcome to ${ProductBrandingText.getProductName()}. Please verify your email.`",
+      "subject: `Welcome to ${ProductBrandingText.getProductName()}. Your account is ready.`",
     ],
     [
       "App/FeatureSet/Identity/API/Authentication.ts",
@@ -123,6 +133,11 @@ describe("email subjects", () => {
     [
       "Common/Server/Services/UserService.ts",
       "subject: `Password Reset Request for ${ProductBrandingText.getProductName()}`",
+    ],
+    // A first password, for a user a master admin created (#9139).
+    [
+      "Common/Server/Services/UserService.ts",
+      "subject: `Set Your Password for ${ProductBrandingText.getProductName()}`",
     ],
     [
       "App/FeatureSet/Identity/Utils/AuthenticationEmail.ts",

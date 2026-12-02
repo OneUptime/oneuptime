@@ -52,7 +52,7 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
 });
 
 /*
- * "Require SSO for login" is ordinary configuration in every edition: an
+ * "Require SSO to sign in" is ordinary configuration in every edition: an
  * administrator can switch it on and off (and pick a required provider) on
  * the Community Edition, on the Enterprise Edition in every license state -
  * valid, trial, grace, lapsed, a license that leaves SCIM and audit logs out,
@@ -127,7 +127,7 @@ const masterAdminProps: () => DatabaseCommonInteractionProps =
   };
 
 const ADMINISTRATORS: Array<[string, Caller]> = [
-  ["a project owner", { name: "a project owner", props: ownerProps }],
+  ["a Project Owner", { name: "a Project Owner", props: ownerProps }],
   ["a master admin", { name: "a master admin", props: masterAdminProps }],
 ];
 
@@ -180,6 +180,10 @@ const stubRepository: (
     },
     save: async (): Promise<never> => {
       throw new Error("this update must not go through save()");
+    },
+    // One stored row: no other record has the name a write gives it (#10318).
+    count: async (): Promise<number> => {
+      return 0;
     },
   });
 

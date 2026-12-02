@@ -19,7 +19,9 @@ import SloView from "../Pages/Slo/View/Index";
 import SloMonitors from "../Pages/Slo/View/Monitors";
 import SloMonitorRules from "../Pages/Slo/View/MonitorRules";
 import SloBurnRateRules from "../Pages/Slo/View/BurnRateRules";
+import SloErrorBudgetPolicy from "../Pages/Slo/View/ErrorBudgetPolicy";
 import SloMetrics from "../Pages/Slo/View/Metrics";
+import SloMonthlyReport from "../Pages/Slo/View/MonthlyReport";
 import SloCharts from "../Pages/Slo/View/Charts";
 import SloAlerts from "../Pages/Slo/View/Alerts";
 import SloIncidents from "../Pages/Slo/View/Incidents";
@@ -28,6 +30,10 @@ import SloAuditLogs from "../Pages/Slo/View/AuditLogs";
 import SloOwners from "../Pages/Slo/View/Owners";
 import SloSettings from "../Pages/Slo/View/Settings";
 import SloDelete from "../Pages/Slo/View/Delete";
+import SloWorkspaceConnectionSlack from "../Pages/Slo/WorkspaceConnectionSlack";
+import SloWorkspaceConnectionMicrosoftTeams from "../Pages/Slo/WorkspaceConnectionMicrosoftTeams";
+import SloWorkspaceConnectionMattermost from "../Pages/Slo/WorkspaceConnectionMattermost";
+import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
 import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPages";
@@ -108,6 +114,67 @@ const SloRoutes: FunctionComponent<ComponentProps> = (
           }
         />
 
+        {/*
+         * The rules that post SLOs' error budget policy changes to Slack,
+         * Microsoft Teams and Mattermost, and the page that connects one:
+         * list-layout pages, whose static segments outrank the view's `:id`.
+         */}
+        <PageRoute
+          path={SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_SLACK] || ""}
+          element={
+            <SloWorkspaceConnectionSlack
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SLOS_WORKSPACE_CONNECTION_SLACK] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS] ||
+            ""
+          }
+          element={
+            <SloWorkspaceConnectionMicrosoftTeams
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST] || ""
+          }
+          element={
+            <SloWorkspaceConnectionMattermost
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTIONS] || ""}
+          element={
+            <WorkspaceConnectionsOverview
+              slackPage={PageMap.SLOS_WORKSPACE_CONNECTION_SLACK}
+              microsoftTeamsPage={
+                PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
+              }
+              mattermostPage={PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST}
+            />
+          }
+        />
+
         {getDeveloperDocsRoutes({
           modelType: ServiceLevelObjective,
           scope: DeveloperDocsScope.List,
@@ -180,11 +247,35 @@ const SloRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SLO_VIEW_ERROR_BUDGET_POLICY,
+          )}
+          element={
+            <SloErrorBudgetPolicy
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SLO_VIEW_ERROR_BUDGET_POLICY] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.SLO_VIEW_METRICS)}
           element={
             <SloMetrics
               {...props}
               pageRoute={RouteMap[PageMap.SLO_VIEW_METRICS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SLO_VIEW_MONTHLY_REPORT)}
+          element={
+            <SloMonthlyReport
+              {...props}
+              pageRoute={RouteMap[PageMap.SLO_VIEW_MONTHLY_REPORT] as Route}
             />
           }
         />

@@ -21,3 +21,11 @@ export const PUBLIC_AUTO_REFRESH_MENU_LABEL: string = "Auto-refresh settings";
 
 export const PUBLIC_AUTO_REFRESH_MENU_TEST_ID: string =
   "public-dashboard-auto-refresh";
+
+export const PUBLIC_REFRESH_BUTTON_TEST_ID: string = "public-dashboard-refresh";
+
+export const PUBLIC_LAST_UPDATED_TEST_ID: string =
+  "public-dashboard-last-updated";
+
+export const PUBLIC_FULLSCREEN_BUTTON_TEST_ID: string =
+  "public-dashboard-fullscreen";

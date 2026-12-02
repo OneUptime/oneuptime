@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime is an open-source observability platform. It checks that your websites
 You can use it on [OneUptime Cloud](https://oneuptime.com) or run it on your own servers.
 
 <p align="center">
-  <img alt="OneUptime during an incident: its timeline, who is on call, the status page and OneUptime AI's investigation" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime during an incident: what needs attention, the root cause OneUptime AI found and the pull request it opened with the fix" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## What it does
@@ -47,19 +47,25 @@ You can use it on [OneUptime Cloud](https://oneuptime.com) or run it on your own
 - **[API, CLI and Terraform](https://oneuptime.com/docs/api-reference/api-reference)**: Automate OneUptime from your scripts and CI, and manage monitors, status pages and on-call as code.
 - **[MCP server](https://oneuptime.com/docs/ai/mcp-server)** (`https://oneuptime.com/mcp`): Connect Claude, Cursor, VS Code with GitHub Copilot or any other client of the Model Context Protocol (MCP), and ask it to look into an incident, query logs and traces, acknowledge an alert or set up a monitor.
 
+Step-by-step guides take one job from start to finish, on OneUptime Cloud or your own server: [Know When Your Website or API Is Down](https://oneuptime.com/docs/guides/website-down), [Get Paged by Phone, SMS or Push](https://oneuptime.com/docs/guides/paging) and [Publish a Status Page](https://oneuptime.com/docs/guides/status-page).
+
 Everything else is in the [docs](https://oneuptime.com/docs/introduction/getting-started).
 
 ## Get started
 
 ### OneUptime Cloud
 
-[Sign up](https://oneuptime.com/accounts/register) and create a project. The free plan needs no credit card.
+[Sign up](https://oneuptime.com/accounts/register) and create a project. A project needs no card. On the Free plan, checking a website needs a payment method.
 
 ### Self-host with Docker Compose
 
-You need a Linux server with at least 8 GB of memory, and Docker, Docker Compose, Git and Node.js.
+You need a Linux server with at least 8 GB of memory. On a new Ubuntu, Debian or RHEL-based server, one command installs Docker, Git and Node.js where they are missing, asks for the address people will use and starts OneUptime:
 
-Before step 3, set `HOST` in `config.env` to the domain name or IP address people will use to reach OneUptime, without `http://`. Keep `localhost` only to try OneUptime on your own computer.
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+Or do it step by step, with Docker, Docker Compose, Git and Node.js installed. In step 3, put the domain name or IP address people will use to reach OneUptime in place of `<your-address>`, without `http://`: that is `HOST` in `config.env`. Keep `localhost` only to try OneUptime on your own computer.
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start` checks the server, gives every secret in `config.env` its own random value and starts OneUptime. When it prints **OneUptime is up!**, open `http://localhost`, or your server's address, and sign up. The first account becomes the instance's admin.
 
-The [Docker Compose guide](https://oneuptime.com/docs/installation/docker-compose) covers server sizes, HTTPS, backups and updates.
+Then follow the [Self-Hosting Guide](https://oneuptime.com/docs/installation/self-hosting-guide) through HTTPS, email and SMS to your first page. The [Docker Compose guide](https://oneuptime.com/docs/installation/docker-compose) covers server sizes, backups and updates.
 
 ### Kubernetes with Helm
 

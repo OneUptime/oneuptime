@@ -21,6 +21,12 @@ import ExceptionMonitorResponse, {
 } from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorResponse";
 import ObjectID from "../../../Types/ObjectID";
 import { resolveTelemetryRetentionInDays } from "../../../Types/Telemetry/TelemetryRetentionConfig";
+import {
+  EffectiveTelemetryRetentionMaximum,
+  TelemetryRetentionServerLimits,
+  resolveEffectiveTelemetryRetentionMaximum,
+} from "../../../Types/Telemetry/TelemetryRetentionLimits";
+import TelemetryRetentionLimits from "../Telemetry/TelemetryRetentionLimits";
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
 import ProjectService from "../../Services/ProjectService";
@@ -510,9 +516,18 @@ export default class ExceptionLearnedBaselineUtil {
         createdAt: true,
         defaultTelemetryRetentionInDays: true,
         telemetryRetentionConfig: true,
+        maxTelemetryRetentionInDays: true,
       },
       props: { isRoot: true },
     });
+
+    const serverLimits: TelemetryRetentionServerLimits =
+      await TelemetryRetentionLimits.getServerLimits();
+    const effectiveMax: EffectiveTelemetryRetentionMaximum =
+      resolveEffectiveTelemetryRetentionMaximum({
+        serverMaxInDays: serverLimits.maxInDays,
+        projectMaxOverrideInDays: project?.maxTelemetryRetentionInDays ?? null,
+      });
 
     const getRetentionInDays: (service: Service | undefined) => number = (
       service: Service | undefined,
@@ -525,6 +540,7 @@ export default class ExceptionLearnedBaselineUtil {
         projectConfig: project?.telemetryRetentionConfig ?? null,
         projectRetentionInDays:
           project?.defaultTelemetryRetentionInDays ?? null,
+        maxRetentionInDays: effectiveMax.maxInDays,
       });
     };
 

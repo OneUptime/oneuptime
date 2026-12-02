@@ -2,6 +2,9 @@
 
 Um monitor de site verifica se uma página web responde. A cada verificação, uma sonda requisita a URL da página, e o monitor fica offline e declara um incidente quando a página não responde ou responde com um erro. Para chamar um endpoint com um método, cabeçalhos ou um corpo, use um [monitor de API](/docs/monitor/api-monitor).
 
+> [!TIP]
+> Novo por aqui? Siga primeiro o guia: [Saber quando seu site ou sua API cai](/docs/guides/website-down).
+
 :::cards
 - [Criar o monitor](#criar-um-monitor-de-site): Seis etapas no painel.
 - [Opções de configuração](#opções-de-configuração): Marcadores na URL, redirecionamentos, certificados, tempos limite e novas tentativas.
@@ -25,13 +28,15 @@ flowchart TB
     criteria -->|"2xx ou 3xx"| up["Operacional"]
 ```
 
-Quando nenhum dos critérios do monitor lê o corpo da resposta (um filtro **Corpo da Resposta** ou **JavaScript Expression**), a sonda envia uma requisição `HEAD` em vez de um `GET`, e a repete como `GET` se o servidor rejeitar `HEAD`. Os logs de acesso do seu servidor podem mostrar qualquer uma das duas.
+Quando nenhum dos critérios do monitor lê o corpo da resposta (um filtro **Corpo da Resposta** ou **Expressão JavaScript**), a sonda envia uma requisição `HEAD` em vez de um `GET`, e a repete como `GET` se o servidor rejeitar `HEAD`. Os logs de acesso do seu servidor podem mostrar qualquer uma das duas.
+
+A sonda verifica o certificado do site como um navegador faz, incluindo se o emissor o revogou. Um certificado revogado faz a verificação falhar como um vencido: o monitor fica offline, e a causa da falha diz que o certificado foi revogado. **Permitir certificados autoassinados** desliga essas verificações para o próprio nome de host do monitor.
 
 Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu site como offline.
 
 ## Antes de começar
 
-- **Uma função que possa criar monitores**: Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou uma função personalizada com a permissão Create Monitor.
+- **Uma função que possa criar monitores**: Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de monitores ou Membro de monitores, ou uma função personalizada com a permissão Create Monitor.
 - **Uma sonda que alcance o site.** As sondas padrão do seu projeto são escolhidas para cada monitor novo. Se um firewall protege o site, libere os [endereços IP das sondas do OneUptime Cloud](/docs/configuration/ip-addresses). Um site em uma rede privada precisa de uma [sonda personalizada](/docs/probe/custom-probe) dentro dessa rede, com permissão para alcançar endereços privados: veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
 
 ## Criar um monitor de site
@@ -41,21 +46,21 @@ Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, 
 
 Acesse **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, escolha **Site**.
 
-### Dar um nome a ele
-
-Informe um **Nome**, como `Marketing site`, e clique em **Próximo**.
-
 ### Informar a URL
 
-Em **URL do site**, informe o endereço completo da página, incluindo `https://`, como `https://example.com`. Para alterar redirecionamentos, certificados, o tempo limite ou as novas tentativas, abra **Mais campos** logo abaixo (veja [Opções de configuração](#opções-de-configuração)).
+Em **URL do site**, informe o endereço completo da página, incluindo `https://`, como `https://example.com`.
+
+### Dar um nome a ele
+
+O **Nome** é preenchido com o que você informou, como `example.com`. Mantenha-o ou informe um seu, como `Marketing site`, e clique em **Próximo**.
 
 ### Testá-lo
 
-Clique em **Testar monitor**, escolha uma sonda em **Selecionar Sonda** e clique em **Executar teste**. **Resultado do Teste do Monitor** mostra o que a sonda recebeu.
+Para alterar redirecionamentos, certificados, o tempo limite ou as novas tentativas, abra **Mais campos** em **Alvo do monitor** (veja [Opções de configuração](#opções-de-configuração)). Clique em **Testar monitor**: o teste começa em uma sonda que verifica o monitor. Se quiser, escolha outra em **Selecionar Sonda** e depois clique em **Executar teste**. **Resultado do Teste do Monitor** mostra o que a sonda recebeu. Ele também diz qual critério a resposta atende e o que viria a seguir: o status, o incidente ou alerta, e quem é avisado.
 
 ### Revisar os critérios
 
-**Critérios do monitor** começa com os [critérios padrão](#critérios-padrão): offline quando o site não responde ou responde com um erro, online com qualquer status `2xx` ou `3xx`. Altere-os se precisar e clique em **Próximo**.
+**Critérios** começa com os [critérios padrão](#critérios-padrão): offline quando o site não responde ou responde com um erro, online com qualquer status `2xx` ou `3xx`. Altere-os se precisar e clique em **Próximo**.
 
 ### Escolher as sondas e criar
 
@@ -66,7 +71,7 @@ Mantenha ou altere as **Sondas** e o **Intervalo de monitoramento** (começa em 
 
 ### URL do site
 
-A página a verificar, como URL completa com o esquema: `https://example.com`, `https://example.com/pricing` ou `http://example.com:8080/health`. Você pode colocar um [segredo de monitor](/docs/monitor/monitor-secrets) na URL como `{{monitorSecrets.NAME}}`, por exemplo um token na string de consulta.
+A página a verificar, como URL completa com o esquema: `https://example.com`, `https://example.com/pricing` ou `http://example.com:8080/health`. Você pode colocar um [segredo de monitor](/docs/monitor/monitor-secrets) na URL como `{{monitorSecrets.NAME}}`, por exemplo um token na string de consulta. O erro de uma verificação que falhou cita a URL apenas pelo esquema, host e porta, como `https://example.com`, então o segredo nunca aparece.
 
 ### Marcadores dinâmicos na URL
 
@@ -94,7 +99,7 @@ Use `{{random}}` da mesma forma: `https://example.com/health?nocache={{random}}`
 
 ### Mais campos
 
-Estas configurações ficam recolhidas em **Mais campos**, abaixo da URL. O cabeçalho recolhido as lista e mostra quais você alterou.
+Estas configurações ficam recolhidas em **Mais campos**, dentro de **Alvo do monitor**. O cabeçalho recolhido as lista e mostra quais você alterou.
 
 | Campo | Padrão | O que faz |
 | --- | --- | --- |
@@ -142,14 +147,14 @@ Os critérios decidem quando o site conta como online, degradado ou offline, e s
 
 | Filtro | Condições | O que verifica |
 | --- | --- | --- |
-| **Is Online** | **Verdadeiro**, **Falso** | Se o site respondeu, seja qual for o código de status. |
+| **Online** | **Verdadeiro**, **Falso** | Se o site respondeu, seja qual for o código de status. |
 | **Código de status da resposta** | **Igual a**, **Diferente de**, **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O código de status HTTP. |
 | **Tempo de resposta (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | Quanto a requisição demorou, redirecionamentos incluídos. |
 | **Corpo da Resposta** | **Contém**, **Não contém** | Texto no corpo da resposta. A comparação diferencia maiúsculas de minúsculas. |
-| **Response Header** | **Contém**, **Não contém** | Se a resposta tem um cabeçalho com este nome. Informe o nome em minúsculas, como `x-cache`. |
-| **Response Header Value** | **Contém**, **Não contém** | Se um cabeçalho tem exatamente este valor, comparado em minúsculas, como `no-store`. |
-| **JavaScript Expression** | **Evaluates To True** | Uma expressão sobre a resposta. Veja [Expressões JavaScript](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Verdadeiro**, **Falso** | Se a requisição excedeu o tempo limite em todas as tentativas. |
+| **Cabeçalho da resposta** | **Contém**, **Não contém** | Se a resposta tem um cabeçalho com este nome. Informe o nome em minúsculas, como `x-cache`. |
+| **Valor do cabeçalho da resposta** | **Contém**, **Não contém** | Se um cabeçalho tem exatamente este valor, comparado em minúsculas, como `no-store`. |
+| **Expressão JavaScript** | **Resulta em verdadeiro** | Uma expressão sobre a resposta. Veja [Expressões JavaScript](/docs/monitor/javascript-expression). |
+| **Tempo limite da requisição esgotado** | **Verdadeiro**, **Falso** | Se a requisição excedeu o tempo limite em todas as tentativas. |
 
 **Adicionar critérios** adiciona um critério que já leva o nome do filtro, por exemplo _Response Time (in ms) is above 3000_. O nome muda com os filtros até você digitar um nome seu. A descrição é opcional: para adicionar uma, abra as **Configurações** do critério.
 
@@ -162,7 +167,7 @@ Um monitor de site novo começa com dois critérios, então funciona sem que voc
 - **Offline** — o site não responde, ou responde com um código de status `400` ou maior (ou menor que `200`). O monitor é marcado como **Offline** e um incidente é criado. O incidente se resolve sozinho quando o site volta.
 - **No ar** — o site responde com qualquer código de status `2xx` ou `3xx`, como `200`, `204` ou `301`. O monitor é marcado como **Operacional**.
 
-Na lista de critérios, eles levam o nome do monitor: _Check if (name) is offline_ e _Check if (name) is online_.
+Na lista de critérios, eles levam o nome do monitor: "Verificar se _nome do monitor_ está offline" e "Verificar se _nome do monitor_ está online".
 
 Então uma página que responde `204 No Content`, ou um redirecionamento que você vigia com **Não seguir redirecionamentos** ativado, conta como no ar. Se para você só um código de status significa que está saudável, altere os dois critérios na página **Configuração → Critérios** do monitor: por exemplo **Código de status da resposta** / **Igual a** / `200` no critério online e **Diferente de** / `200` no critério offline, no lugar dos dois filtros de código de status que cada um tem.
 
@@ -174,17 +179,19 @@ Os monitores criados antes de o OneUptime mudar esses padrões mantêm os crité
 
 ### Avaliar durante um período de tempo
 
-**Avaliar este critério durante um período de tempo** é uma caixa de seleção abaixo de um filtro, oferecida para **Is Online**, **Código de status da resposta**, **Tempo de resposta (em ms)**, **Corpo da Resposta**, **Response Header**, **Response Header Value**, **JavaScript Expression** e **Is Request Timeout**. Ative-a para avaliar uma janela de verificações anteriores em vez da última: escolha uma agregação em **Avaliar** e uma janela, de 2 a 60 minutos, em **Nos últimos (em minutos)**.
+**Avaliar este critério durante um período de tempo** é uma caixa de seleção abaixo de um filtro, oferecida para **Online**, **Código de status da resposta**, **Tempo de resposta (em ms)**, **Corpo da Resposta**, **Cabeçalho da resposta**, **Valor do cabeçalho da resposta**, **Expressão JavaScript** e **Tempo limite da requisição esgotado**. Ative-a para avaliar uma janela de verificações anteriores em vez da última: escolha uma agregação em **Avaliar** e uma janela, de 2 minutos a 24 horas, em **No último período de**.
 
 | Agregação | Corresponde quando |
 | --- | --- |
-| **Média**, **Soma**, **Maximum Value**, **Minimum Value** | Esse valor, na janela, atende à condição. Somente filtros numéricos. |
-| **All Values** | Cada verificação na janela atende à condição. |
-| **Any Value** | Pelo menos uma verificação na janela atende à condição. |
+| **Média**, **Soma**, **Valor máximo**, **Valor mínimo**, **Percentil** | Esse valor, na janela, atende à condição, como o tempo de resposta p95. Somente filtros numéricos. |
+| **Todos os valores** | Cada verificação na janela atende à condição. |
+| **Qualquer valor** | Pelo menos uma verificação na janela atende à condição. |
+| **Contagem**, **Porcentagem**, **Mudanças de status** | Quantas verificações atenderam à condição, a proporção delas ou quantas vezes passaram de atendê-la para não atendê-la é comparado com o número definido abaixo. |
+| **Verificação anterior** | Esta verificação, comparada com a verificação anterior da sonda conforme definido em **Variação em relação à verificação anterior**: um tempo de resposta mais de 50% acima dela, por exemplo. Um filtro verdadeiro ou falso corresponde na verificação que começou a atender à condição. |
 
-**All Values** só corresponde quando a janela está realmente coberta por dados. Um monitor recém-criado, ou um cujas verificações deixaram de ser registradas, não tem histórico suficiente para dizer algo sobre os últimos N minutos, então o critério espera em vez de corresponder com a única leitura que tem. **Any Value** é a configuração para "me avise no momento em que uma única verificação ultrapassar o limite" e continua disparando imediatamente.
+A opção **Todos os valores** só corresponde quando a janela está realmente coberta por dados. Um monitor recém-criado, ou um cujas verificações deixaram de ser registradas, não tem histórico suficiente para dizer algo sobre os últimos N minutos, então o critério espera em vez de corresponder com a única leitura que tem. **Qualquer valor** é a configuração para "me avise no momento em que uma única verificação ultrapassar o limite" e continua disparando imediatamente.
 
-Um corpo, um cabeçalho, um valor de cabeçalho ou uma expressão não é um número que o OneUptime registre, por isso, para esses filtros e para **Is Request Timeout**, ele registra se o filtro correspondeu em cada verificação e avalia a janela a partir desse registro com **All Values** ou **Any Value**. É assim que um monitor atravessa uma reinicialização. Um app que está iniciando pode responder `200` com uma página provisória como `Application starting...`; com **All Values**, um filtro **Corpo da Resposta** que procura o título do app só deixa o monitor offline quando a página provisória durou a janela inteira.
+Um corpo, um cabeçalho, um valor de cabeçalho ou uma expressão não é um número que o OneUptime registre, por isso, para esses filtros e para **Tempo limite da requisição esgotado**, ele registra se o filtro correspondeu em cada verificação e avalia a janela a partir desse registro com **Todos os valores** ou **Qualquer valor**. Também pode contá-lo com **Contagem**, **Porcentagem** ou **Mudanças de status**. É assim que um monitor atravessa uma reinicialização. Um app que está iniciando pode responder `200` com uma página provisória como `Application starting...`; com **Todos os valores**, um filtro **Corpo da Resposta** que procura o título do app só deixa o monitor offline quando a página provisória durou a janela inteira. Com **Verificação anterior**, o filtro corresponde na verificação em que começou a corresponder.
 
 Escolha uma janela mais longa que o intervalo de monitoramento, para que ela contenha várias verificações: um monitor verificado a cada 5 minutos tem uma única verificação em qualquer janela de 5 minutos.
 
@@ -202,10 +209,10 @@ Escolha uma janela mais longa que o intervalo de monitoramento, para que ela con
 | --- | --- | --- | --- |
 | Marcar o site como degradado quando estiver lento | **Tempo de resposta (em ms)** | **Maior que** | `3000` |
 | Detectar uma página de erro servida com `200` | **Corpo da Resposta** | **Não contém** | `Welcome` |
-| Verificar se um cabeçalho do CDN está presente | **Response Header** | **Contém** | `x-cache` |
+| Verificar se um cabeçalho do CDN está presente | **Cabeçalho da resposta** | **Contém** | `x-cache` |
 | Aceitar apenas `200` como saudável | **Código de status da resposta** | **Igual a** | `200` |
 
-Para atravessar uma reinicialização, ative **Avaliar este critério durante um período de tempo** no filtro do corpo da resposta e escolha **All Values** em 15 minutos.
+Para atravessar uma reinicialização, ative **Avaliar este critério durante um período de tempo** no filtro do corpo da resposta e escolha **Todos os valores** em 15 minutos.
 
 ## Solução de problemas
 
@@ -218,7 +225,7 @@ A sonda recebeu uma resposta diferente da do seu navegador. A causa raiz do inci
 :::
 
 :::details A verificação falha com "Remote response exceeded the allowed size."
-A sonda lê no máximo 512 KiB de uma resposta, e esta página é maior. Aponte o monitor para uma página menor, como um endpoint de saúde, ou remova os filtros **Corpo da Resposta** e **JavaScript Expression** para que a sonda só precise dos cabeçalhos.
+A sonda lê no máximo 512 KiB de uma resposta, e esta página é maior. Aponte o monitor para uma página menor, como um endpoint de saúde, ou remova os filtros **Corpo da Resposta** e **Expressão JavaScript** para que a sonda só precise dos cabeçalhos.
 :::
 
 :::details A verificação falha com "Monitor target exceeded 10 redirects."

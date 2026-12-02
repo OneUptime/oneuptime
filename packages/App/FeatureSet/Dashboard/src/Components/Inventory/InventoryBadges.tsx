@@ -19,6 +19,7 @@ import {
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * The three pills the Inventory product renders a row's identity with. They
@@ -49,7 +50,7 @@ export const InventoryTypeBadge: FunctionComponent<InventoryTypeBadgeProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   if (!props.entityType) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -80,7 +81,7 @@ export const InventorySourceBadge: FunctionComponent<
 > = (props: InventorySourceBadgeProps): ReactElement => {
   const translator: Translator = useTranslator();
   if (!props.source) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   const descriptor: InventorySourceDescriptor | null =
@@ -105,6 +106,11 @@ export const InventorySourceBadge: FunctionComponent<
 
 export interface InventoryLivenessBadgeProps {
   source: string | undefined;
+  /*
+   * What a mirrored item points at: a managed device's host has a
+   * heartbeat (its check-ins), where other mirrored items have none.
+   */
+  resourceType?: string | undefined | null;
   lastSeenAt: Date | string | undefined | null;
   now?: Date | undefined;
   /** Append "· 4m ago" to the pill. Off in dense table cells. */
@@ -125,12 +131,13 @@ export const InventoryLivenessBadge: FunctionComponent<
   const translator: Translator = useTranslator();
   const result: InventoryLivenessResult = getInventoryLiveness({
     source: props.source,
+    resourceType: props.resourceType,
     lastSeenAt: props.lastSeenAt,
     now: props.now || new Date(),
   });
 
   if (result.liveness === InventoryLiveness.NotTracked) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   const age: string | null =

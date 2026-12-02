@@ -5,6 +5,7 @@ Un modulo è aperto a chiunque abbia il suo link, e ogni invio può chiamare il 
 :::cards
 - [Condividere il link](#condividere-il-link): Copialo, aprilo e reimpostalo quando arriva troppo lontano.
 - [Un link per ogni modello](#un-link-per-ogni-modello): Un segnalibro per caso, un solo modulo dietro a tutti.
+- [Solo chi accede](#solo-chi-accede): Invita le persone che possono aprire il modulo, o lascia che il tuo single sign-on le faccia accedere.
 - [Domini personalizzati](#domini-personalizzati): Pubblica il modulo sul tuo dominio, con un certificato gratuito.
 - [Cosa protegge un modulo](#cosa-protegge-un-modulo): Ogni controllo che una richiesta supera, in ordine.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significa ogni messaggio sulla pagina del modulo, e cosa fare.
@@ -16,6 +17,7 @@ Un modulo è aperto a chiunque abbia il suo link, e ogni invio può chiamare il 
 | --- | --- |
 | **Stato** | **Accetta invii** — se il link del modulo funziona. |
 | **Link di condivisione** | Ogni indirizzo a cui risponde il modulo, ciascuno con **Copia link**, e **Reimposta link**. |
+| **Chi può aprire questo modulo** | **Solo chi accede** — se solo le persone che scegli possono aprire il modulo, dopo aver effettuato l'accesso. |
 | **Dopo l'invio** | Il **Messaggio di ringraziamento** che le persone vedono dopo l'invio, sotto il numero di ciò che il modulo ha creato. |
 | **Altre impostazioni** | La **Lista IP consentiti**, chiusa finché non la apri. |
 
@@ -28,6 +30,8 @@ La scheda **Link di condivisione** elenca ogni indirizzo a cui risponde il modul
 - **Reimposta link** dà al modulo un nuovo link, dopo la tua conferma. Il vecchio link smette subito di funzionare e mostra il messaggio di non disponibilità, quindi tutti quelli con cui l'hai condiviso hanno bisogno di quello nuovo. Usalo quando un link è arrivato più lontano del dovuto. I domini personalizzati del modulo non contengono alcuna chiave, e continuano a funzionare.
 
 Chiunque abbia il link può aprire il modulo e inviarlo, senza un account OneUptime e senza accedere. Aver effettuato l'accesso non cambia nulla: OneUptime sa chi ha inviato solo dal nome e dall'email digitati nel modulo. Quindi tratta il link come un numero di telefono del tuo team di reperibilità. Condividilo dove lo troveranno le persone che devono usarlo — una pagina della intranet, un runbook del supporto, un messaggio fissato in una chat — e non su un sito web pubblico, a meno che tu non voglia invii da chiunque.
+
+Perché solo le persone che scegli aprano e inviino il modulo, attiva **Solo chi accede** — vedi [Solo chi accede](#solo-chi-accede).
 
 Il link contiene una chiave casuale propria, non l'ID del modulo. In un'installazione self-hosted viene servito dal tuo host OneUptime, e funziona solo all'indirizzo configurato da `HTTP_PROTOCOL` e `HOST`: se aperto con un altro nome del server, o con il suo indirizzo IP, le richieste del modulo vengono rifiutate come provenienti da un altro sito web.
 
@@ -49,33 +53,46 @@ Dopo un invio, la pagina dice "Grazie — la tua risposta è stata inviata." e d
 
 Un'immagine nella descrizione o nel messaggio di ringraziamento del modulo viene mostrata a tutti quelli che aprono il link finché il modulo è in **Accetta invii**. Disattiva il modulo, o togli l'immagine, e l'immagine torna privata, a meno che qualcos'altro che tutti vedono la contenga ancora.
 
+## Solo chi accede
+
+Attiva **Solo chi accede**, in **Chi può aprire questo modulo** nella pagina **Condividi** del modulo, perché solo le persone che scegli aprano e inviino il modulo. Attivarlo ti chiede di confermare. Da quel momento, ogni visitatore trova prima una pagina di accesso, sul link del modulo e su ogni dominio personalizzato. Mostra il nome del modulo e nient'altro: né le sue domande, né i suoi modelli, né il suo logo, né chi può accedere. Dopo l'accesso, il modulo dice chi ha effettuato l'accesso, con **Esci** accanto.
+
+Apri **Utenti privati** nel menu laterale del modulo per aggiungere via e-mail le persone che possono accedere. Ognuna riceve via e-mail un invito il cui link le permette di scegliere una password. Il link è valido per 24 ore, e **Password dimenticata?** nella pagina di accesso ne invia uno nuovo. La tabella mostra chi è **Registrato**, quale invito è **Invito inviato** e l'**Ultimo accesso** di ciascuno. Rimuovere qualcuno, o una nuova password, lo disconnette ovunque alla sua richiesta successiva.
+
+Apri **Single Sign-On** perché il tuo provider di identità faccia accedere le persone, con SAML o OpenID Connect. Ogni provider mostra i valori da incollare nel tuo provider di identità. Chiunque il tuo provider di identità ammetta diventa un utente privato al primo accesso. Disattivare un provider, o eliminarlo, disconnette tutti quelli a cui ha dato accesso. **Richiedi l'SSO per l'accesso** disattiva l'accesso con password: allora tutti accedono con il single sign-on, e chi ha effettuato l'accesso con una password viene disconnesso alla sua richiesta successiva.
+
+Un accesso dura finché non resta inutilizzato per 30 giorni. I suoi cookie vengono inviati solo con le richieste del modulo stesso, quindi nessun altro sito può aprire o inviare il modulo con essi né disconnettere qualcuno. I tentativi di accesso sono limitati per ogni indirizzo e ogni account, e le pagine di accesso e di password dimenticata rispondono allo stesso modo, che un indirizzo possa accedere o no.
+
+Un invio nomina solo il nome e l'e-mail scritti nel modulo, come per qualsiasi altro modulo, non l'utente privato che l'ha inviato. Un'immagine nella descrizione o nel messaggio di ringraziamento del modulo resta pubblica al suo indirizzo impossibile da indovinare finché il modulo accetta invii, come su una pagina di stato che chiede ai visitatori di accedere: è così che i browser degli utenti privati la caricano.
+
+Su OneUptime Cloud, il single sign-on e **Richiedi l'SSO per l'accesso** richiedono il piano **Scale**. Nell'API, gli utenti privati e i provider di single sign-on sono record a sé: `/form-private-user`, `/form-sso` e `/form-oidc`, ciascuno con permessi che portano il suo nome.
+
 ## Domini personalizzati
 
 Di base, un modulo è pubblicato al suo link, sull'indirizzo di OneUptime. Per pubblicarlo su un dominio tuo, come `report.acme.com`, apri la pagina **Domini personalizzati** del modulo, subito dopo **Condividi** nel suo menu laterale. Funziona come i [domini personalizzati di una pagina di stato](/docs/status-pages/branding-and-domains#domini-personalizzati).
 
 Portare il modulo sul tuo dominio richiede tre passaggi, e solo i primi due spettano a te:
 
-1. **Aggiungere il dominio**: un sottodominio e uno dei tuoi domini verificati.
-2. **Aggiungere il suo record CNAME** presso il tuo provider DNS. La finestra di dialogo **Configurazione DNS** si apre con il record appena aggiungi il dominio.
+1. **Aggiungere il dominio**: digita l'indirizzo che le persone apriranno, come `report.acme.com`.
+2. **Aggiungere i suoi record DNS** presso il tuo provider DNS. La finestra di dialogo **Configurazione DNS** li mostra: un record CNAME per l'indirizzo e, la prima volta che il progetto usa un dominio, un record TXT che dimostra che il dominio appartiene al progetto.
 3. **Il certificato SSL gratuito viene emesso automaticamente** non appena il record viene trovato. Non c'è nessun pulsante da premere.
 
 Quando il dominio funziona, la scheda **Link di condivisione** lo elenca sopra il link del modulo. Entrambi aprono lo stesso modulo.
 
 ### Aggiungere un dominio
 
-Fai clic su **Crea: Dominio del modulo**. La finestra di dialogo è una sola pagina:
+Fai clic su **Aggiungi dominio personalizzato**. La finestra di dialogo chiede una sola cosa:
 
-- **Sottodominio**: solo l'etichetta, con il testo segnaposto `report (leave blank for root)`. Inserisci solo `report`, non il nome host completo. Lascialo vuoto o inserisci `@` per usare il dominio radice.
-- **Dominio**: uno dei domini verificati in **Impostazioni del progetto** > **Avanzato** > **Domini**, dove dimostri con un record TXT che un dominio è tuo. Il link **Aggiungi un dominio** accanto al campo apre quella pagina in una nuova scheda.
-- **Altri campi**: chiuso. Aprilo solo per usare un certificato tuo: attiva **Carica certificato personalizzato** e incolla il **Certificato** e la sua **Chiave privata del certificato**.
+- **Dominio**: l'indirizzo completo che le persone apriranno, con il testo segnaposto `report.example.com`. Funziona anche un link incollato: viene tenuto solo il suo nome host. Per usare la radice di un dominio, digita il dominio stesso.
+- **Altri campi**: chiuso. Aprilo solo per usare un certificato tuo: attiva **Carica certificato personalizzato** e incolla il **Certificato** e la sua **Chiave privata del certificato**. La chiave viene salvata cifrata e non viene più mostrata. Un certificato e una chiave che non vanno insieme vengono rifiutati, con il motivo sotto il campo sbagliato.
 
-Fai di nuovo clic su **Crea: Dominio del modulo** per aggiungerlo. La finestra si chiude e si apre la **Configurazione DNS** del nuovo dominio. Il nome di un dominio e il suo modulo sono fissati appena viene aggiunto, quindi **Modifica** cambia solo il suo certificato: per cambiare l'uno o l'altro, aggiungi il nuovo dominio ed elimina quello vecchio.
+Fai clic su **Continua**. Se il progetto ha verificato il dominio su cui si trova l'indirizzo, in **Impostazioni del progetto** > **Avanzato** > **Domini**, il dominio viene aggiunto e si apre la sua **Configurazione DNS**. Altrimenti, OneUptime aggiunge quel dominio al progetto e la **Configurazione DNS** si apre anche con il suo record TXT, così lo verifichi lì stesso. Il nome di un dominio e il suo modulo sono fissati appena viene aggiunto, quindi **Modifica** cambia solo il suo certificato: per cambiare l'uno o l'altro, aggiungi il nuovo dominio ed elimina quello vecchio. Su un dominio che serve il tuo certificato, **Chiave privata del certificato** è vuota nella finestra **Modifica**: lasciala vuota per mantenere la chiave salvata, che è tutto ciò che serve a un certificato rinnovato con la stessa chiave, oppure incolla una nuova chiave. Su un dominio con il certificato gratuito, attivare **Carica certificato personalizzato** chiede la chiave.
 
 Un dominio mostra una sola pagina di stato, una sola dashboard o un solo modulo, quindi un nome che uno di essi ha già, in qualsiasi progetto, viene rifiutato: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### Configurazione DNS e Verifica ora
 
-La finestra di dialogo **Configurazione DNS** mostra il record da aggiungere presso il tuo provider DNS, ogni campo con un pulsante per copiarlo: **Tipo** `CNAME`, **Nome** il dominio completo che hai aggiunto, e **Valore** il record CNAME della tua installazione. Per un dominio radice, molti provider DNS non permettono un record CNAME: usa invece il record ALIAS, ANAME o CNAME flattening del tuo provider, con lo stesso valore.
+La finestra di dialogo **Configurazione DNS** mostra ogni record da aggiungere presso il tuo provider DNS, ogni campo con un pulsante per copiarlo: **Tipo** `CNAME`, **Nome** il dominio completo che hai aggiunto, e **Valore** il record CNAME della tua installazione, dopo il record TXT del dominio finché il progetto non l'ha verificato. Sotto ogni record, **Verifica ora** dice cosa ha cercato OneUptime e cosa ha ottenuto. Per un dominio radice, molti provider DNS non permettono un record CNAME: usa invece il record ALIAS, ANAME o CNAME flattening del tuo provider, con lo stesso valore.
 
 OneUptime controlla ogni dominio non verificato ogni 15 minuti, e quando trova il record ordina il certificato Let's Encrypt gratuito del dominio nello stesso controllo. Per controllare subito, fai clic su **Verifica ora**. Finché un dominio non funziona, la sua riga ha un'azione **Configurazione DNS** che apre la stessa finestra, dove **Verifica ora** ordina di nuovo anche un certificato non riuscito o scaduto, al massimo una volta per dominio ogni 15 minuti. Il rinnovo è automatico, molto prima che il certificato scada.
 
@@ -99,7 +116,7 @@ Il server deve rispondere sulla porta 80, dove Let's Encrypt controlla ogni domi
 
 ### Chi può gestire i domini
 
-I proprietari e gli amministratori del progetto, e chiunque abbia **Edit Form**, possono aggiungere i domini di un modulo, controllarli, riemettere i loro certificati ed eliminarli. Possono farlo anche i permessi solo per i domini di un modulo, come **Edit Form Domain**: la [Panoramica dei moduli](/docs/forms/index#autorizzazioni) li elenca. Chiunque possa leggere un modulo vede i suoi domini, il loro **Stato** e il record in **Configurazione DNS**; per loro **Verifica ora** e **Reissue SSL** sono bloccati e dicono quale permesso serve. Una chiave API funziona allo stesso modo su `/form-domain`: `verify-cname`, `order-ssl` e `reissue-ssl` richiedono **Edit Form Domain** o **Edit Form**.
+I Proprietari del progetto e gli Amministratori del progetto, e chiunque abbia **Edit Form**, possono aggiungere i domini di un modulo, controllarli, riemettere i loro certificati ed eliminarli. Possono farlo anche i permessi solo per i domini di un modulo, come **Edit Form Domain**: la [Panoramica dei moduli](/docs/forms/index#autorizzazioni) li elenca. Chiunque possa leggere un modulo vede i suoi domini, il loro **Stato** e il record in **Configurazione DNS**; per loro **Verifica ora** e **Reissue SSL** sono bloccati e dicono quale permesso serve. Una chiave API funziona allo stesso modo su `/form-domain`: `verify-cname`, `order-ssl` e `reissue-ssl` richiedono **Edit Form Domain** o **Edit Form**.
 
 ## Cosa protegge un modulo
 
@@ -120,13 +137,14 @@ Ogni richiesta supera questi controlli, in questo ordine:
 2. Deve rientrare nei limiti di frequenza.
 3. Il modulo deve esistere, essere in **Accetta invii** e appartenere a un progetto con un piano che include i moduli.
 4. Deve arrivare da un indirizzo della **Lista IP consentiti**, quando il modulo ne ha una.
-5. Un invio deve superare il captcha, quando l'istanza ha il captcha attivo.
-6. Ogni risposta deve rientrare nei limiti di dimensione e adattarsi alla sua domanda — vedi [Creare un modulo](/docs/forms/building#limiti-di-dimensione).
-7. Ciò che formano le risposte e le impostazioni deve poter essere creato: un incidente ha bisogno di una gravità, un evento di una fine successiva al suo inizio.
-8. Un invio deve rientrare nella quota oraria del modulo — vedi [Limiti di frequenza](#limiti-di-frequenza).
-9. I suoi file devono rientrare nella quota oraria di file del modulo, subito prima di essere salvati.
+5. Deve arrivare da uno degli utenti privati del modulo, dopo l'accesso, quando il modulo è impostato su **Solo chi accede** — vedi [Solo chi accede](#solo-chi-accede).
+6. Un invio deve superare il captcha, quando l'istanza ha il captcha attivo.
+7. Ogni risposta deve rientrare nei limiti di dimensione e adattarsi alla sua domanda — vedi [Creare un modulo](/docs/forms/building#limiti-di-dimensione).
+8. Ciò che formano le risposte e le impostazioni deve poter essere creato: un incidente o un avviso ha bisogno di una gravità, un evento di una fine successiva al suo inizio.
+9. Un invio deve rientrare nella quota oraria del modulo — vedi [Limiti di frequenza](#limiti-di-frequenza).
+10. I suoi file devono rientrare nella quota oraria di file del modulo, subito prima di essere salvati.
 
-Il logo e la favicon di un modulo fanno parte del modulo: vengono inviati dentro la risposta che lo apre, in base64, solo dopo che ha superato i primi quattro controlli, e mai da un indirizzo proprio. Nessuno può ottenerli senza il modulo, e nessun file può essere ottenuto tramite il suo id attraverso un modulo; i file stessi restano privati. Un modulo mostra solo immagini caricate nel proprio progetto: un file di un altro progetto viene rifiutato quando il modulo viene salvato, e non viene mai inviato alla sua pagina.
+Il logo e la favicon di un modulo fanno parte del modulo: vengono inviati dentro la risposta che lo apre, in base64, solo dopo che ha superato i primi cinque controlli, e mai da un indirizzo proprio. Nessuno può ottenerli senza il modulo, e nessun file può essere ottenuto tramite il suo id attraverso un modulo; i file stessi restano privati. Un modulo mostra solo immagini caricate nel proprio progetto: un file di un altro progetto viene rifiutato quando il modulo viene salvato, e non viene mai inviato alla sua pagina.
 
 ### Lista IP consentiti
 
@@ -188,6 +206,12 @@ Ogni variabile legge anche il suo vecchio nome, con `INCIDENT_FORM_` davanti inv
 
 Quando la tua istanza OneUptime ha hCaptcha attivo, il modulo mostra un captcha, e un invio che non lo ha superato viene rifiutato. Non esiste un'impostazione per modulo. Un'installazione self-hosted attiva il captcha con `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` e `CAPTCHA_SECRET_KEY` — le stesse impostazioni che proteggono la registrazione. Senza di esso, i limiti di frequenza e la lista IP consentiti reggono il carico.
 
+### Scansione antimalware
+
+Un'installazione self-hosted può far analizzare con ClamAV ogni file inviato prima di salvarlo: i file di un modulo e quelli che le persone caricano dopo l'accesso o con una chiave API. Imposta `CLAMAV_HOST` (e `CLAMAV_PORT`, `3310` per impostazione predefinita) sull'indirizzo di un demone ClamAV. Con Docker Compose, `COMPOSE_PROFILES=clamav` e `CLAMAV_HOST=clamav` in `config.env` avviano il ClamAV incluso in OneUptime; con Helm, attiva `clamav.enabled`. Un file segnalato da ClamAV viene rifiutato, indicandone il nome, e nulla dell'invio viene salvato. Finché ClamAV non risponde, ogni file viene rifiutato con "Al momento non è possibile controllare i file per i virus, quindi non sono stati accettati. Riprova tra qualche minuto." (503), così nessun file viene salvato senza controllo. Senza `CLAMAV_HOST` i file non vengono analizzati, come prima.
+
+Il ClamAV incluso in OneUptime scarica le sue firme da `database.clamav.net` all'avvio e le tiene aggiornate: una connessione verso l'esterno della tua rete. In una rete senza accesso a Internet, imposta `CLAMAV_HOST` (`clamav.host` nel chart Helm) sull'indirizzo di un tuo demone ClamAV, tenuto aggiornato da un mirror all'interno di quella rete: vedi [Installazione air-gapped](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Risoluzione dei problemi
 
 :::details Il link dice che il modulo non è disponibile
@@ -220,6 +244,10 @@ Apri la pagina **Domini personalizzati** del modulo e leggi la colonna **Stato**
 Il modulo non chiede una gravità, le sue impostazioni non ne indicano nessuna — o quella indicata è stata eliminata — e nemmeno il suo modello di incidente ne imposta una. Scegli una gravità nella pagina **All'invio** del modulo. Vedi [Senza gravità, niente incidente](/docs/forms/on-submit#come-un-invio-diventa-un-incidente).
 :::
 
+:::details Questo modulo non può creare un avviso perché non ha una gravità
+Il modulo di avvisi non chiede una gravità, e le sue impostazioni non ne indicano nessuna — o quella indicata è stata eliminata. Scegli una gravità nella pagina **All'invio** del modulo. Vedi [Come un invio diventa un avviso](/docs/forms/on-submit#come-un-invio-diventa-un-avviso).
+:::
+
 :::details Un invio viene rifiutato
 Il messaggio dice cosa non va: manca una risposta obbligatoria o contiene solo spazi, una risposta è troppo lunga o non si adatta alla sua domanda, l'indirizzo email non è un solo indirizzo normale, oppure una finestra di manutenzione finisce prima di iniziare. "Verifica captcha non riuscita. Riprova." significa che il captcha non è stato superato, o è scaduto: risolvilo di nuovo. In un'installazione self-hosted in cui ogni invio non supera il captcha, controlla che `CAPTCHA_SITE_KEY` e `CAPTCHA_SECRET_KEY` siano entrambi impostati.
 :::
@@ -237,7 +265,7 @@ La risposta di un modello viene usata solo finché si adatta ancora alla sua dom
 :::
 
 :::details Nessuno è stato chiamato
-L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni e dal suo modello, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente. Senza nessuna di queste, nessuno viene chiamato. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti — per un'etichetta che il modulo aggiunge sempre, per esempio.
+L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni e dal suo modello, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente; l'avviso di un modulo, le policy indicate dalle sue impostazioni e ciò che aggiungono le tue regole di reperibilità degli avvisi. Senza nessuna di queste, nessuno viene chiamato. Un avviso che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno, di proposito. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti o avvisi — per un'etichetta che il modulo aggiunge sempre, per esempio.
 :::
 
 ## Passaggi successivi
@@ -246,4 +274,5 @@ L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue im
 - [Panoramica dei moduli](/docs/forms/index): A cosa servono i moduli, i permessi e l'API.
 - [Creare un modulo](/docs/forms/building): Le domande, le domande nascoste e i modelli.
 - [Cosa crea un invio](/docs/forms/on-submit): L'incidente o l'evento che crea ogni invio.
+- [Seguire un invio](/docs/forms/follow-ups): Chi invia segue la propria richiesta, scrive al tuo team e aggiunge altre persone.
 :::

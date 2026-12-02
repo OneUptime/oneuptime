@@ -1,13 +1,16 @@
-import {
-  SQL,
-  Statement,
-  escapeIlikePattern,
-} from "../Utils/AnalyticsDatabase/Statement";
+import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import HashedAddressSearch, {
+  HashedAddressTokens,
+} from "../Utils/Telemetry/HashedAddressSearch";
+import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import Timezone from "../../Types/Timezone";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
-import ExceptionInstanceService from "./ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "./ExceptionInstanceService";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -19,6 +22,14 @@ import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import { getResourceFacetServiceTypeMap } from "../../Types/Telemetry/ResourceFacetCatalog";
+import { STORED_APP_INSTALL_SQL } from "../../Types/Rum/MobileAppTelemetry";
+
+/*
+ * The install an occurrence names (#9716, #9924): its app.installation.id,
+ * else its device.id, which ingest copies onto it from its span's or log's
+ * resource. Constant keys, written inline.
+ */
+const INSTALL_EXPRESSION: string = STORED_APP_INSTALL_SQL;
 
 export interface HistogramBucket {
   time: string;
@@ -43,6 +54,13 @@ export interface ExceptionFilters {
   traceIds?: Array<string> | undefined;
   escaped?: boolean | undefined;
   messageSearchText?: string | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's free text
+   * names an address and the project hashes addresses out of its logs or
+   * spans: the message search then matches an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
 }
 
 export interface HistogramRequest extends ExceptionFilters {
@@ -50,6 +68,41 @@ export interface HistogramRequest extends ExceptionFilters {
   startTime: Date;
   endTime: Date;
   bucketSizeInMinutes: number;
+  /*
+   * The reader's zone (a name the Timezone list holds): a bar of a day
+   * starts at its midnight, not UTC's (TelemetryHistogramBuckets, #7923).
+   * Every shorter bar, and a day bar without it, is counted from the epoch.
+   */
+  timezone?: Timezone | undefined;
+}
+
+/*
+ * How many sessions the matching exceptions happened in, over a window: a
+ * mobile app's sessions a crash ended, for its crash-free share (#9588).
+ */
+export interface SessionCountRequest extends ExceptionFilters {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  /*
+   * Count the installs too (#9716): the distinct `app.installation.id` an
+   * occurrence's span or log named, which ingest keeps on the occurrence.
+   */
+  countInstalls?: boolean | undefined;
+}
+
+export interface SessionCountResult {
+  // The distinct session ids; an occurrence with none ('') is no session.
+  sessions: number;
+  // Every matching occurrence, with a session or not.
+  occurrences: number;
+  // The distinct installs, when asked for; an occurrence with none is no install.
+  installs?: number | undefined;
+  /*
+   * The occurrences that name their install, when asked for: fewer than
+   * every occurrence means some installs could not be told.
+   */
+  occurrencesWithInstall?: number | undefined;
 }
 
 export interface FacetValue {
@@ -116,6 +169,83 @@ export class ExceptionAggregationService {
     });
   }
 
+  /*
+   * The sessions the matching exceptions happened in, and how many
+   * occurrences matched (SessionCountResult): one row, through the same
+   * filters as the histogram, so "unhandled, ANRs left out" counts the
+   * sessions a crash ended.
+   */
+  @CaptureSpan()
+  public static async getSessionCount(
+    request: SessionCountRequest,
+  ): Promise<SessionCountResult> {
+    const statement: Statement =
+      ExceptionAggregationService.buildSessionCountStatement(request);
+
+    const dbResult: Results =
+      await ExceptionInstanceService.executeQuery(statement);
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const row: JSONObject = (response.data || [])[0] || {};
+
+    return {
+      sessions: Number(row["sessions"] || 0),
+      occurrences: Number(row["cnt"] || 0),
+      ...(request.countInstalls
+        ? {
+            installs: Number(row["installs"] || 0),
+            occurrencesWithInstall: Number(row["withInstall"] || 0),
+          }
+        : {}),
+    };
+  }
+
+  /*
+   * `uniqIf`, as TraceAggregationService counts a scope's sessions and
+   * installs, so the two counts a crash-free share divides are made the
+   * same way.
+   */
+  public static buildSessionCountStatement(
+    request: SessionCountRequest,
+  ): Statement {
+    const statement: Statement = new Statement();
+
+    statement.append(
+      "SELECT uniqIf(sessionId, sessionId != '') AS sessions, count() AS cnt",
+    );
+
+    if (request.countInstalls) {
+      statement.append(
+        `, uniqIf(${INSTALL_EXPRESSION}, ${INSTALL_EXPRESSION} != '') AS installs, countIf(${INSTALL_EXPRESSION} != '') AS withInstall`,
+      );
+    }
+
+    statement.append(SQL`
+      FROM ${ExceptionAggregationService.TABLE_NAME}
+      WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }}
+        AND time >= ${{
+          type: TableColumnType.Date,
+          value: request.startTime,
+        }}
+        AND time <= ${{
+          type: TableColumnType.Date,
+          value: request.endTime,
+        }}
+    `);
+
+    statement.append(" AND retentionDate >= now()");
+
+    ExceptionAggregationService.appendCommonFilters(statement, request);
+
+    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+    return statement;
+  }
+
   @CaptureSpan()
   public static async getFacetValues(
     request: FacetRequest,
@@ -152,14 +282,20 @@ export class ExceptionAggregationService {
   }
 
   private static buildHistogramStatement(request: HistogramRequest): Statement {
-    const intervalSeconds: number = request.bucketSizeInMinutes * 60;
-
+    // A day from the reader's midnight, when the request names their zone.
     const statement: Statement = SQL`
       SELECT
-        toStartOfInterval(time, INTERVAL ${{
-          type: TableColumnType.Number,
-          value: intervalSeconds,
-        }} SECOND) AS bucket,
+        `;
+
+    statement.append(
+      TelemetryHistogramBuckets.buildBucketStatement({
+        timestampExpression: "time",
+        bucketSizeInMinutes: request.bucketSizeInMinutes,
+        timezone: request.timezone,
+      }),
+    );
+
+    statement.append(SQL` AS bucket,
         escaped,
         count() AS cnt
       FROM ${ExceptionAggregationService.TABLE_NAME}
@@ -175,7 +311,7 @@ export class ExceptionAggregationService {
           type: TableColumnType.Date,
           value: request.endTime,
         }}
-    `;
+    `);
 
     /*
      * Read-side retention filter: rows past their per-service retention
@@ -276,7 +412,10 @@ export class ExceptionAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -310,6 +449,9 @@ export class ExceptionAggregationService {
     request: ExceptionFilters,
   ): void {
     TelemetryReadScopeUtil.appendServiceFilter(statement, request);
+
+    // One crash, counted once (ExceptionInstanceService, #9923).
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
 
     if (request.exceptionTypes && request.exceptionTypes.length > 0) {
       statement.append(
@@ -390,11 +532,12 @@ export class ExceptionAggregationService {
        * same treatment here a "disk 100% full" filter counted every exception
        * in the chart while the table below it showed only the matching ones.
        */
-      statement.append(
-        SQL` AND message ILIKE ${{
-          type: TableColumnType.Text,
-          value: `%${escapeIlikePattern(request.messageSearchText.trim())}%`,
-        }}`,
+      statement.append(" AND ").append(
+        HashedAddressSearch.containsCondition({
+          column: "message",
+          text: request.messageSearchText.trim(),
+          tokens: request.hashedAddresses,
+        }),
       );
     }
   }

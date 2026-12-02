@@ -1,4 +1,6 @@
 import {
+  AI_ACTION_CODE_CHANGE_LINES,
+  AIActionEffects,
   AIActionSentence,
   AIActionWords,
   describeAIActionSentence,
@@ -8,11 +10,13 @@ import {
   isKnownAIActionWords,
 } from "Common/Types/AI/AIActionWords";
 import {
+  AI_ACTION_ARGUMENTS_KEPT_BY_ONEUPTIME,
   AIChatToolAction,
   AIChatToolActionStatus,
   AIChatWidget,
   AIChatWidgetType,
 } from "Common/Types/AI/AIChatTypes";
+import { CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolNames";
 import { JSONObject } from "Common/Types/JSON";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
 import { translationKey, Translator } from "Common/Types/Translator";
@@ -45,6 +49,16 @@ export interface DrawnActionSentence {
    * Chinese or Japanese full stop.
    */
   separatorBefore: string;
+  /*
+   * A caution to read before approving, which the card draws on a line of
+   * its own, marked: a code change's line naming the files it would write
+   * over unseen (AI_ACTION_CODE_CHANGE_LINES). A change can carry several,
+   * one a kind - run together in one paragraph, "read in an earlier
+   * answer" and "read earlier in this answer" (issue #6570) read as one
+   * sentence, and the files at their ends were lost in the middle. Left
+   * out for every other sentence.
+   */
+  isCaution?: true | undefined;
 }
 
 // The action's words, when they are sentences this Dashboard can say.
@@ -103,8 +117,31 @@ export function getToolActionTitleLabel(
 }
 
 /*
+ * Why the action was not made, in the reader's language (issue #6982): a
+ * code change Auto-run held back, whose Skipped row says it under its
+ * title - "Not committed: a file changed on the branch after Ask AI read
+ * it." Null for every other row, and for an action saved before its
+ * reasons were words: it reads as it always did, its status and title.
+ */
+export function getToolActionReason(
+  action: AIChatToolAction,
+  translator: Translator,
+): DrawnActionSentence | null {
+  const words: AIActionWords | null = getKnownWords(action);
+
+  if (action.status !== AIChatToolActionStatus.Skipped || !words?.reason) {
+    return null;
+  }
+
+  return drawActionSentence(words.reason, translator, "");
+}
+
+/*
  * The line under the title, sentence by sentence, in the reader's language
- * when it can be: none when the action has no line.
+ * when it can be: none when the action has no line. A code change's
+ * sentences are cautions (isCaution), each drawn on a line of its own; an
+ * action saved before its words is one paragraph of English, as it always
+ * was.
  */
 export function getToolActionDescription(
   action: AIChatToolAction,
@@ -128,11 +165,101 @@ export function getToolActionDescription(
       previous,
     );
 
-    drawn.push(next);
+    drawn.push(
+      AI_ACTION_CODE_CHANGE_LINES.includes(sentence.template)
+        ? { ...next, isCaution: true }
+        : next,
+    );
     previous = next.text;
   }
 
   return drawn;
+}
+
+/*
+ * What the action does, as its card says it under the title (#10378): what
+ * changes, what stops working and what it costs - each section's sentences
+ * in the reader's language, a section with none left empty - and why it
+ * asks in every mode, or null. All empty for an action that says none, and
+ * for one saved before its words: it reads as its title and line, as it
+ * always did.
+ */
+export interface DrawnActionEffects {
+  changes: Array<DrawnActionSentence>;
+  stopsWorking: Array<DrawnActionSentence>;
+  costs: Array<DrawnActionSentence>;
+  asksBecause: DrawnActionSentence | null;
+}
+
+export function getToolActionEffects(
+  action: AIChatToolAction,
+  translator: Translator,
+): DrawnActionEffects {
+  const effects: AIActionEffects | undefined = getKnownWords(action)?.effects;
+  const draw: (
+    sentences: Array<AIActionSentence> | undefined,
+  ) => Array<DrawnActionSentence> = (
+    sentences: Array<AIActionSentence> | undefined,
+  ): Array<DrawnActionSentence> => {
+    const drawn: Array<DrawnActionSentence> = [];
+    let previous: string = "";
+
+    for (const sentence of sentences || []) {
+      const next: DrawnActionSentence = drawActionSentence(
+        sentence,
+        translator,
+        previous,
+      );
+
+      drawn.push(next);
+      previous = next.text;
+    }
+
+    return drawn;
+  };
+
+  return {
+    changes: draw(effects?.changes),
+    stopsWorking: draw(effects?.stopsWorking),
+    costs: draw(effects?.costs),
+    asksBecause: effects?.asksBecause
+      ? drawActionSentence(effects.asksBecause, translator, "")
+      : null,
+  };
+}
+
+// Whether the card has any effect to say (getToolActionEffects).
+export function hasToolActionEffects(effects: DrawnActionEffects): boolean {
+  return (
+    effects.changes.length > 0 ||
+    effects.stopsWorking.length > 0 ||
+    effects.costs.length > 0 ||
+    effects.asksBecause !== null
+  );
+}
+
+/*
+ * Whether the action's line names what its lists stand for, so that the
+ * card's line of arguments leaves them out (leaveOutLists): the resources
+ * a new incident links, a workflow's steps. A code change's lines say
+ * which of its files it would write over unseen (issues #6313, #6330),
+ * never how many files it writes, so a pull request's card keeps its
+ * "Files: 3" beside them (issue #6331) - the commit's title counts them
+ * too. An action saved before its words leaves its lists out whenever it
+ * has a line, as it always did.
+ */
+export function getToolActionLeavesOutLists(action: AIChatToolAction): boolean {
+  const words: AIActionWords | null = getKnownWords(action);
+
+  if (!words) {
+    return Boolean(action.description);
+  }
+
+  return (words.description || []).some(
+    (sentence: AIActionSentence): boolean => {
+      return !AI_ACTION_CODE_CHANGE_LINES.includes(sentence.template);
+    },
+  );
 }
 
 /*
@@ -219,6 +346,15 @@ export const TOOL_ARGUMENT_LABELS: {
   post_incident_status_update: {
     note: translationKey("Status update"),
   },
+  /*
+   * A call of an external MCP server's tool (#10879): what the server is
+   * sent, and why the call is made - which never leaves OneUptime. The
+   * title names the server and the tool.
+   */
+  [CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME]: {
+    arguments: translationKey("Sent to the server"),
+    rationale: translationKey("Why"),
+  },
 };
 
 /*
@@ -295,6 +431,11 @@ export function getActionArgumentParts(
     const value: unknown = args[key];
 
     if (value === undefined || value === null || value === "") {
+      continue;
+    }
+
+    // What OneUptime keeps in the action for itself, not for the person to decide by.
+    if (AI_ACTION_ARGUMENTS_KEPT_BY_ONEUPTIME.includes(key)) {
       continue;
     }
 

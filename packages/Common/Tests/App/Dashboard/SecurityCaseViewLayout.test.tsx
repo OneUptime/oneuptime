@@ -94,6 +94,14 @@ jest.mock("../../../UI/Utils/Realtime", () => {
   return {
     __esModule: true,
     default: {
+      /*
+       * The case's own subscription is what is recorded here. The side menu's
+       * counts (UseLiveCount) join only a connection the app has started, so
+       * none is: they hear nothing, and record nothing.
+       */
+      isStarted: (): boolean => {
+        return false;
+      },
       listenToModelEvent: (
         options: { modelId: { toString: () => string } },
         listener: (modelId: unknown) => void,
@@ -467,6 +475,22 @@ const Probe: (props: { page: string }) => ReactElement = (props: {
       >
         probe-delete
       </button>
+      <button
+        type="button"
+        onClick={() => {
+          view.requestDeclareIncident();
+        }}
+      >
+        probe-declare-incident
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          view.requestClose();
+        }}
+      >
+        probe-close
+      </button>
     </div>
   );
 };
@@ -689,7 +713,7 @@ describe("every page of a case", () => {
     await openCase("playbook-runs");
 
     const menu: HTMLElement = screen.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
 
     expect(within(menu).getByText("Investigation")).toBeInTheDocument();
@@ -834,6 +858,35 @@ describe("the header's actions work from any page", () => {
       "data-playbook",
       PLAYBOOK_ID,
     );
+  });
+
+  /*
+   * The Overview's Response Plan presses the header's own buttons (#9557):
+   * Declare Incident and Close Case open the same dialogs from a page.
+   */
+  test("a page can open Declare Incident, and Close Case into the project's closed status, as the header does", async () => {
+    await openCase();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("probe-declare-incident"));
+    });
+
+    expect(screen.getByTestId("declare-incident-dialog")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("declare-incident-dialog-done"));
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("probe-close"));
+    });
+
+    expect(screen.getByTestId("close-case-dialog")).toHaveAttribute(
+      "data-close-to",
+      "Closed",
+    );
+    // Asked first: nothing saved until the verdict is given.
+    expect(updates).toEqual([]);
   });
 
   test("Declare Incident opens its dialog, and a declared incident is read back with the case", async () => {
@@ -1305,7 +1358,7 @@ describe("a case there is nothing to show of", () => {
     // No side menu and no header: there is no case to work.
     expect(screen.queryByTestId("security-case-header")).toBeNull();
     expect(
-      screen.queryByRole("navigation", { name: "Main navigation" }),
+      screen.queryByRole("navigation", { name: "Pages in this section" }),
     ).toBeNull();
     expect(screen.queryByTestId("case-page")).toBeNull();
 
@@ -1426,7 +1479,7 @@ describe("a case there is nothing to show of", () => {
     await open(`${PRODUCT}/cases/${CASE_ID}/detections`);
 
     expect(
-      screen.getByRole("navigation", { name: "Main navigation" }),
+      screen.getByRole("navigation", { name: "Pages in this section" }),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("security-case-header")).toBeNull();
     expect(screen.queryByTestId("case-page")).toBeNull();

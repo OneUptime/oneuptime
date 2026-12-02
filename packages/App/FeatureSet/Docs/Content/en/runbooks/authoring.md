@@ -29,7 +29,7 @@ Click **Create Runbook**, enter a **Name** and, optionally, a **Description** of
 
 ### Add steps
 
-Under **Start your runbook**, pick the type of the first step; below the last step, **Add another step** offers the same seven types. Each step opens with its **Title** and what its type needs; the rest, such as its **Description** and timeouts, is folded under **More fields**. Once the runbook has a step, **Add Step**, at the top of the card, adds a Manual step.
+Under **Start your runbook**, pick the type of the first step. Once the runbook has a step, **Add Step**, below the last step, opens the same seven types, each with what it does: pick one to add it at the end. Each step opens with its **Title** and what its type needs; the rest, such as its **Description** and timeouts, is folded under **More fields**.
 
 ### Put the steps in order
 
@@ -37,7 +37,7 @@ Steps run **in order**. To change the order, drag a step by the grip at the left
 
 ### Save the steps
 
-Click **Save Steps**. Until you do, the editor says **Unsaved changes**. Once saved, you see **Saved**, and the runbook is ready to [run](/docs/runbooks/running).
+Click **Save Steps**. Until you do, the editor says **Unsaved changes**. Once saved, you see **Saved**, and the runbook is ready to [run](/docs/runbooks/running). Leaving the steps before you save asks first. A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open **Leave without saving?** with three choices: **Save Changes** saves the steps and then goes on to the page you were opening, **Keep Editing** stays on the steps with your changes, and **Discard Changes** goes on without saving. Closing or reloading the tab asks with your browser's own dialog.
 :::
 
 ## Anatomy of a step
@@ -64,7 +64,7 @@ Every step has these fields. An automated step shows its **Title** and its type'
 | [kubectl](#kubectl) | A Runner | A Runner, and a kubeconfig variable or the Runner's own access |
 | [AI](#ai) | The OneUptime Worker | An LLM provider |
 
-In every automated step below, the step's **More fields** holds its **Runner** first, for a step that runs on one, then **Require approval** and **Continue on failure**, then the step's own extra settings - an HTTP request's headers, an SSH step's port, key passphrase and host key, an AI step's provider and context switches - and last the **Description** and the timeouts. Folded, it names the step's Runner, so you see where a step runs without opening it.
+In every automated step below, the step's **More fields** holds its **Runner** first, for a step that runs on one, then **Require approval** and **Continue on failure**, then the step's own extra settings - an HTTP request's headers and certificate settings, an SSH step's port, key passphrase and host key, an AI step's provider and context switches - and last the **Description** and the timeouts. Folded, it names the step's Runner, so you see where a step runs without opening it.
 
 ### Manual
 
@@ -101,6 +101,8 @@ An outbound HTTP call, made by the OneUptime Worker. No Runner is needed.
 | **Method** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` or `HEAD`. | `GET` |
 | **URL** | The endpoint to call. | Empty |
 | **Headers (JSON)** | Under **More fields**. A JSON object, such as `{ "Authorization": "Bearer ..." }`. Headers that are not valid JSON fail the step. | None |
+| **Allow self-signed certificates** | Under **More fields**. If on, the step takes whatever certificate the server shows, so a self-signed one works, but it checks neither the host name nor the dates, and anyone on the network path could read the request, its secrets included, and change the answer. | Off |
+| **CA certificate** | Under **More fields**, while **Allow self-signed certificates** is off. The certificate, in PEM, of the CA that signed the server's certificate, or the server's own when it is self-signed, or one [runbook variable](/docs/runbooks/variables) that holds it. The step then trusts only that certificate, and still checks the host name and the dates. | None |
 | **Body** | Shown for `POST`, `PUT`, `PATCH` and `DELETE`. Sent as JSON when it parses as JSON, and as text otherwise. | None |
 | **Request timeout** | How long to wait for the endpoint to respond before failing the step. | 30 seconds |
 
@@ -114,6 +116,23 @@ Useful for: opening a PagerDuty incident, posting to a Slack webhook, calling yo
 > [!TIP]
 > Keep tokens out of the step. Store them as secret [runbook variables](/docs/runbooks/variables) and write `{{global.variables.NAME}}` where the value goes, in the URL, the headers or the body. OneUptime sends the request itself, so it fills in secrets too, and the response the step records shows `[REDACTED]` in their place. In JSON headers or a JSON body, a value goes inside its string, so a quote or a line break in it does not break the JSON.
 
+A server whose certificate it signed itself, or one your own CA signed, is refused until the step trusts it, and nothing is sent. The step's error says what to change: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Paste the certificate that signed it in **CA certificate**: the CA's, or the server's own when it is self-signed. The step then checks the server's certificate against it, the host name and the dates included, so a server that only pretends to be yours is still refused. Turn on **Allow self-signed certificates** only when you cannot paste one. Either applies to this step's request alone, never to another step, another request of OneUptime or the connection to an outbound proxy.
+
+When many steps call services your own CA signed, keep its certificate in a [runbook variable](/docs/runbooks/variables) and write only `{{global.variables.INTERNAL_CA}}` in **CA certificate**. The step reads the variable each time it runs, so when the CA changes, you change the variable once. A plain variable is enough, since a certificate is not a secret; a secret one works too, and is hidden in what the step records. A variable that is not there, or that holds no certificate, fails the step before anything is sent, and the error names the variable. While **Allow self-signed certificates** is on, the step does not read the variable.
+
+> [!TIP]
+> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `NODE_EXTRA_CA_CERTS` on its containers.
+
+Through the API and Terraform, the switch is the step config's `allowSelfSignedCertificates`, `true` or `false`, and the CA certificate is its `caCertificate`: the PEM as text, or one variable reference alone. A save is refused when `caCertificate` is neither, or holds a private key.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 A bash script, run with `bash -c <script>` on a [Runbook Agent](/docs/runbooks/agents) in your own infrastructure. Bash never runs on the OneUptime Worker.
@@ -121,7 +140,7 @@ A bash script, run with `bash -c <script>` on a [Runbook Agent](/docs/runbooks/a
 | Field | What it does | Default |
 | --- | --- | --- |
 | **Runner** | Under **More fields**. The Runner that runs the step. Only that Runner may claim the job. Global Runners run JavaScript steps only. | The project's default Runner, if you set one |
-| **Bash script** | The script. Output (stdout and stderr) is captured up to 50 KB, and a non-zero exit code fails the step. | — |
+| **Bash script** | The script. Output (stdout and stderr) is captured up to 50 KB, and a non-zero exit code fails the step. It runs with the Runner's environment, without the Runner's own `ONEUPTIME_RUNNER_` settings, its key among them; a key a script prints anyway is stored as `[REDACTED]`. | — |
 | **Execution timeout** | How long the Runner lets the script run before killing it with `SIGKILL`. Raise it for steps that legitimately take minutes. | 30 seconds |
 | **Claim timeout** | How long the Worker waits for the Runner to pick the job up. | 2 minutes |
 
@@ -176,7 +195,7 @@ Run kubectl commands against a cluster. The script runs with bash on the Runner,
 | --- | --- |
 | **Runner** | Under **More fields**. The Runner that runs kubectl. It must be able to reach the cluster's API server. A step that picks none runs on the project's default Runner. |
 | **Kubeconfig** | The secret variable that holds the cluster's kubeconfig, or **The Runner's own access**: the Runner's own kubeconfig, or its service account when it runs in the cluster. The Runner writes a kubeconfig to a file only it can read, and removes it when the script ends. |
-| **Script** | The kubectl commands. Output is captured up to 50 KB, and a non-zero exit code fails the step. |
+| **Script** | The kubectl commands. Output is captured up to 50 KB, and a non-zero exit code fails the step. Like a Bash step's script, it runs without the Runner's own `ONEUPTIME_RUNNER_` settings. |
 | **Execution timeout** | How long the Runner lets the script run before stopping it with `SIGKILL`. Default 30 seconds. |
 | **Claim timeout** | How long the Worker waits for the Runner to pick the job up. Default 2 minutes. |
 
@@ -198,7 +217,7 @@ Ask AI to analyze, summarize or decide something mid-run. The response becomes t
 | **Prompt** | What the AI should do. For example: "Review the output of the previous steps and say whether it is safe to proceed with remediation." |
 | **LLM provider** | Optional. **Project default** uses the project's default provider. Pin a provider when the step needs a specific model, such as a self-hosted one for data that must not leave your network. See [LLM Providers](/docs/ai/llm-provider). |
 | **Include previous step context** | If on, the AI sees everything about the steps that ran before this one: title, type, status, output and error messages. It gets up to 4,000 characters of each step's output. |
-| **Include trigger context** | If on, the AI sees what started the run: the linked incident, alert or scheduled maintenance event (its description, severity, current state, affected monitors, root cause, state timeline and public notes), or who ran the runbook by hand. |
+| **Include trigger context** | If on, the AI sees what started the run: the linked incident, alert or maintenance event (its description, severity, current state, affected monitors, root cause, state timeline and public notes), or who ran the runbook by hand. |
 
 To keep a person in the loop, turn on **Require approval** on the step after an AI step: the AI analyzes, a responder reads its answer, and the remediation step runs only once they approve it.
 

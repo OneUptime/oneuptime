@@ -1,9 +1,9 @@
 import FormsCopy from "./FormsCopy";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import Form from "Common/Models/DatabaseModels/Form";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
@@ -14,6 +14,7 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Whether the form takes submissions, as one switch: flipping it saves at
@@ -105,7 +106,7 @@ const FormStatusCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={1} columns={1} />;
     }
 
     if (isEnabled === null) {
@@ -124,6 +125,8 @@ const FormStatusCard: FunctionComponent<ComponentProps> = (
           value={isEnabled}
           disabled={isSaving || !updateGate.isAllowed}
           tooltip={updateGate.disabledReason}
+          // The permission check words its reason in the reader's language.
+          isTooltipTranslated={true}
           dataTestId="form-accepting-submissions"
           onChange={(value: boolean) => {
             void change(value);
@@ -132,7 +135,11 @@ const FormStatusCard: FunctionComponent<ComponentProps> = (
         {error ? (
           <Alert
             type={AlertType.DANGER}
-            title={<span>{error}</span>}
+            title={
+              <span>
+                <ErrorInSentence message={error} showWhereToLook={true} />
+              </span>
+            }
             dataTestId="form-status-error"
           />
         ) : (

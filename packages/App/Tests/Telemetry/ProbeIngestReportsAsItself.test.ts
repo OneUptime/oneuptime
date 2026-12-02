@@ -1,3 +1,4 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import Response from "Common/Server/Utils/Response";
 import logger from "Common/Server/Utils/Logger";
@@ -11,7 +12,16 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE } from "Common/Server/Utils/Probe/ProbeReportIdentity";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import OneUptimeDate from "Common/Types/Date";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * Every probe ingest route knows which probe a request is from by the probe
@@ -164,7 +174,16 @@ jest.mock("Common/Server/Services/MonitorProbeService", () => {
   return {
     __esModule: true,
     default: {
-      countBy: jest.fn(),
+      countMonitorProbesDueForProbing: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Services/NetworkDeviceService", () => {
+  return {
+    __esModule: true,
+    default: {
+      countDevicesDueForPolling: jest.fn(),
     },
   };
 });
@@ -237,10 +256,11 @@ import ProbeSyslogIngestService from "../../FeatureSet/Telemetry/Services/ProbeS
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
+import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import NetworkFlowDeviceMatcher from "Common/Server/Utils/NetworkFlow/NetworkFlowDeviceMatcher";
 import NetworkFlowIngest from "Common/Server/Utils/NetworkFlow/NetworkFlowIngest";
 
-type AnyMock = jest.Mock<(...args: Array<any>) => any>;
+type AnyMock = Mock<(...args: Array<any>) => any>;
 
 const queueService: {
   addProbeIngestJob: AnyMock;
@@ -270,8 +290,15 @@ const projectService: { getOwners: AnyMock } = ProjectService as unknown as {
   getOwners: AnyMock;
 };
 
-const monitorProbeService: { countBy: AnyMock } =
-  MonitorProbeService as unknown as { countBy: AnyMock };
+const monitorProbeService: { countMonitorProbesDueForProbing: AnyMock } =
+  MonitorProbeService as unknown as {
+    countMonitorProbesDueForProbing: AnyMock;
+  };
+
+const networkDeviceService: { countDevicesDueForPolling: AnyMock } =
+  NetworkDeviceService as unknown as {
+    countDevicesDueForPolling: AnyMock;
+  };
 
 const syslogService: { processSyslogMessages: AnyMock } =
   ProbeSyslogIngestService as unknown as { processSyslogMessages: AnyMock };
@@ -441,10 +468,11 @@ for (const route of RESULT_ROUTES) {
 
       expect(queued).not.toContain(PROBE_KEY);
       expect(queued).not.toContain("probeCapabilities");
+      // Beside a check result: when OneUptime received it (#6647).
       expect(Object.keys(job).sort()).toEqual(
         route.jobType === "monitor-test"
           ? ["jobType", "probeId", "probeMonitorResponse", "testId"]
-          : ["jobType", "probeId", "probeMonitorResponse"],
+          : ["jobType", "probeId", "probeMonitorResponse", "receivedAt"],
       );
     });
 
@@ -563,7 +591,7 @@ for (const route of RESULT_ROUTES) {
         }),
       );
 
-      expectRefused("Probe not found");
+      expectRefused(ProbeConnectionRefusals.unknownProbe);
       expect(route.answered()).not.toHaveBeenCalled();
       expect(queueService.addProbeIngestJob).not.toHaveBeenCalled();
     });
@@ -584,7 +612,7 @@ for (const route of RESULT_ROUTES) {
           }),
         );
 
-        expectRefused("ProbeMonitorResponse not found");
+        expectRefused(ProbeConnectionRefusals.missingMonitorResponse);
         expect(queueService.addProbeIngestJob).not.toHaveBeenCalled();
       }
     });
@@ -627,14 +655,14 @@ describe("POST /probe/snmp-trap: a trap is the receiving probe's", () => {
       makeRequest({ body: probeBody({ snmpTrap }), probe: null }),
     );
 
-    expectRefused("Probe not found");
+    expectRefused(ProbeConnectionRefusals.unknownProbe);
     expect(queueService.addSnmpTrapIngestJob).not.toHaveBeenCalled();
   });
 
   test("a request with no trap is still refused", async () => {
     await callEndpoint(path, makeRequest({ body: probeBody({}) }));
 
-    expectRefused("snmpTrap not found in request body");
+    expectRefused(ProbeConnectionRefusals.missingSnmpTrap);
     expect(queueService.addSnmpTrapIngestJob).not.toHaveBeenCalled();
   });
 });
@@ -689,7 +717,7 @@ describe("POST /probe/status-report/offline: the report is about the probe that 
       }),
     );
 
-    expectRefused("Probe not found");
+    expectRefused(ProbeConnectionRefusals.unknownProbe);
     expect(probeService.findOneBy).not.toHaveBeenCalled();
   });
 });
@@ -699,40 +727,65 @@ describe("POST /metrics/queue-size: the count is the sending probe's", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    networkDeviceService.countDevicesDueForPolling.mockResolvedValue(
+      0 as never,
+    );
   });
 
-  test("counts the authenticated probe's monitors, whatever the body says", async () => {
-    monitorProbeService.countBy.mockResolvedValue({
-      toNumber: () => {
-        return 3;
-      },
-    } as never);
+  test("counts the authenticated probe's monitors and due network devices, whatever the body says", async () => {
+    monitorProbeService.countMonitorProbesDueForProbing.mockResolvedValue(
+      3 as never,
+    );
+    networkDeviceService.countDevicesDueForPolling.mockResolvedValue(
+      4 as never,
+    );
 
     await callEndpoint(
       path,
       makeRequest({ body: { ...probeBody({}), probeId: OTHER.toString() } }),
     );
 
-    expect(monitorProbeService.countBy).toHaveBeenCalledTimes(1);
     expect(
-      (
-        monitorProbeService.countBy.mock.calls[0]![0] as {
-          query: { probeId: ObjectID };
-        }
-      ).query.probeId.toString(),
-    ).toBe(SENDER.toString());
+      monitorProbeService.countMonitorProbesDueForProbing,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      networkDeviceService.countDevicesDueForPolling,
+    ).toHaveBeenCalledTimes(1);
+
+    const counted: { probeId: ObjectID; dueAt: Date } = monitorProbeService
+      .countMonitorProbesDueForProbing.mock.calls[0]![0] as {
+      probeId: ObjectID;
+      dueAt: Date;
+    };
+    const countedDevices: { probeId: ObjectID; dueAt: Date; limit: number } =
+      networkDeviceService.countDevicesDueForPolling.mock.calls[0]![0] as {
+        probeId: ObjectID;
+        dueAt: Date;
+        limit: number;
+      };
+
+    expect(counted.probeId.toString()).toBe(SENDER.toString());
+    expect(countedDevices.probeId.toString()).toBe(SENDER.toString());
+    // Waiting for more than two minutes, not merely due.
+    expect(counted.dueAt.getTime()).toBeLessThan(Date.now() - 60 * 1000);
+    expect(countedDevices.dueAt.getTime()).toBe(counted.dueAt.getTime());
     expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
       expect.anything(),
       mockResponse,
-      { queueSize: 3 },
+      { queueSize: 7 },
     );
   });
 
   test("a request no probe authenticated is refused", async () => {
     await callEndpoint(path, makeRequest({ body: probeBody({}), probe: null }));
 
-    expectRefused("Probe ID not found");
-    expect(monitorProbeService.countBy).not.toHaveBeenCalled();
+    expectRefused(ProbeConnectionRefusals.unknownProbe);
+    expect(
+      monitorProbeService.countMonitorProbesDueForProbing,
+    ).not.toHaveBeenCalled();
+    expect(
+      networkDeviceService.countDevicesDueForPolling,
+    ).not.toHaveBeenCalled();
   });
 });
 
@@ -773,7 +826,7 @@ describe("POST /probe/syslog: the messages are the receiving probe's", () => {
       }),
     );
 
-    expectRefused("Probe ID not found on syslog request");
+    expectRefused(ProbeConnectionRefusals.unknownProbe);
     expect(syslogService.processSyslogMessages).not.toHaveBeenCalled();
   });
 });
@@ -814,7 +867,7 @@ describe("POST /probe/network-flow: the flows are the receiving probe's", () => 
       }),
     );
 
-    expectRefused("Probe ID not found on network flow request");
+    expectRefused(ProbeConnectionRefusals.unknownProbe);
     expect(flowMatcher.getProbe).not.toHaveBeenCalled();
   });
 
@@ -878,5 +931,125 @@ describe("POST /probe/network-flow: the flows are the receiving probe's", () => 
     const built: { addressNames: Map<string, string> } = flowIngest.buildRows
       .mock.calls[0]![0] as never;
     expect(built.addressNames.size).toBe(0);
+  });
+});
+
+/*
+ * WHEN ONEUPTIME RECEIVED A PROBE'S REPORT (dataReceivedAt, issue #6647).
+ *
+ * The route reads the server's clock as a check result or a trap reaches
+ * it - before anything is checked or queued - and queues that moment
+ * beside it: a page its evaluation starts is timed from then, however long
+ * it waited in the queue. Never the probe's own clock (monitoredAt). A
+ * monitor test's result pages nobody, and carries none.
+ *
+ * The clock here moves a second at each read, so a later read would show.
+ */
+describe("when OneUptime received a probe's report", () => {
+  const RECEIVED_AT: Date = new Date("2026-11-10T09:29:20.000Z");
+  const PROBES_CLOCK: string = "2020-01-01T00:00:00.000Z";
+  const snmpTrap: JSONObject = {
+    sourceIpAddress: "10.0.0.7",
+    trapOid: "1.3.6.1.6.3.1.1.5.3",
+  };
+
+  let reads: number;
+  let clock: SpyInstance<typeof OneUptimeDate.getCurrentDate>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    reads = 0;
+
+    clock = jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockImplementation((): Date => {
+        return new Date(RECEIVED_AT.getTime() + 1000 * reads++);
+      });
+  });
+
+  afterEach(() => {
+    clock.mockRestore();
+  });
+
+  test("a check result is queued with the moment it reached the route - not the probe's own clock", async () => {
+    const result: JSONObject = {
+      ...checkResult(asJson(SENDER)),
+      monitoredAt: PROBES_CLOCK,
+    };
+
+    await callEndpoint(
+      "/probe/response/ingest",
+      makeRequest({ body: probeBody({ probeMonitorResponse: result }) }),
+    );
+
+    const job: JSONObject = queuedJob();
+
+    expect(job["receivedAt"]).toBeInstanceOf(Date);
+    expect(job["receivedAt"]).toEqual(RECEIVED_AT);
+    // The result itself is queued as the probe sent it.
+    expect((job["probeMonitorResponse"] as JSONObject)["monitoredAt"]).toBe(
+      PROBES_CLOCK,
+    );
+  });
+
+  test("a body that says when it was received is not believed", async () => {
+    await callEndpoint(
+      "/probe/response/ingest",
+      makeRequest({
+        body: {
+          ...probeBody({ probeMonitorResponse: checkResult(asJson(SENDER)) }),
+          receivedAt: PROBES_CLOCK,
+        },
+      }),
+    );
+
+    expect(queuedJob()["receivedAt"]).toEqual(RECEIVED_AT);
+  });
+
+  test("a monitor test's result pages nobody: queued with no receipt", async () => {
+    await callEndpoint(
+      "/probe/response/monitor-test-ingest/:testId",
+      makeRequest({
+        body: probeBody({ probeMonitorResponse: checkResult(asJson(SENDER)) }),
+        params: { testId: "5c1e3a7d-2f4b-4d6e-8a9c-0b2d4f6a8c33" },
+      }),
+    );
+
+    expect("receivedAt" in queuedJob()).toBe(false);
+  });
+
+  test("a trap is queued with the moment it reached the route", async () => {
+    await callEndpoint(
+      "/probe/snmp-trap",
+      makeRequest({ body: probeBody({ snmpTrap }) }),
+    );
+
+    expect(queueService.addSnmpTrapIngestJob).toHaveBeenCalledTimes(1);
+
+    const job: JSONObject = queueService.addSnmpTrapIngestJob.mock
+      .calls[0]![0] as JSONObject;
+
+    expect(job["receivedAt"]).toEqual(RECEIVED_AT);
+    expect(Object.keys(job).sort()).toEqual([
+      "probeId",
+      "receivedAt",
+      "snmpTrap",
+    ]);
+  });
+
+  test("a report refused is queued with nothing", async () => {
+    await callEndpoint(
+      "/probe/snmp-trap",
+      makeRequest({ body: probeBody({ snmpTrap }), probe: null }),
+    );
+    await callEndpoint(
+      "/probe/response/ingest",
+      makeRequest({
+        body: probeBody({ probeMonitorResponse: checkResult(asJson(OTHER)) }),
+      }),
+    );
+
+    expect(queueService.addSnmpTrapIngestJob).not.toHaveBeenCalled();
+    expect(queueService.addProbeIngestJob).not.toHaveBeenCalled();
   });
 });

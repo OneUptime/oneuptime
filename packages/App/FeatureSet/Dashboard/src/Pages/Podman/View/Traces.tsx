@@ -11,7 +11,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import TracesViewer from "../../../Components/Traces/TracesViewer";
@@ -58,7 +58,7 @@ const PodmanHostTraces: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -76,6 +76,7 @@ const PodmanHostTraces: FunctionComponent<
        * host.name) but show the host's friendly name on the locked chip.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           "resource.host.name": host.hostIdentifier,
         }}

@@ -1,10 +1,17 @@
 import ProxmoxResourceModel from "Common/Models/DatabaseModels/ProxmoxResource";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { InfrastructureResource } from "../../../Components/Infrastructure/ResourceTable";
 import { getProxmoxPartStatus } from "./ProxmoxPartFacts";
+import {
+  getGlobalTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Utils/Milliseconds";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * Shared helpers for the Proxmox list/detail pages. The pages read the
@@ -24,12 +31,25 @@ export const METRIC_STALE_MS: number = 15 * 60 * 1000;
 
 export type ProxmoxResourceKind = "Node" | "Guest" | "Storage";
 
-export function formatBytes(bytes: number | null | undefined): string {
+/*
+ * A size in binary units ("36.2 GiB") and a share ("85.4%"), with the
+ * decimals toFixed wrote: in the reader's digits, decimal sign and percent
+ * sign where a page draws them ("36,2 GiB", "۸۵٫۴٪"; #9646), and in English
+ * for a chart's value axis, which the metric chart writes in the reader's
+ * digits itself (writeFigureInLanguage).
+ */
+function writeBytes(
+  bytes: number | null | undefined,
+  language: string | undefined,
+): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
+    return `${formatReaderFigure(Math.round(bytes), {
+      decimals: 0,
+      language: language,
+    })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -38,17 +58,32 @@ export function formatBytes(bytes: number | null | undefined): string {
     value /= 1024;
     idx++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+    language: language,
+  })}\u00A0${units[idx]}`;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  return writeBytes(bytes, undefined);
 }
 
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
-export function formatUptime(seconds: number | null | undefined): string {
+/*
+ * How long a node or guest has been up: "3d 4h", "4h 12m", "12m" in
+ * English, the reader's short units and digits in their language ("3 T. 4
+ * Std.", "۳ روز ۴ ساعت"; #8455).
+ */
+export function formatUptime(
+  seconds: number | null | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) {
     return "";
   }
@@ -59,16 +94,17 @@ export function formatUptime(seconds: number | null | undefined): string {
   const hours: number = Math.floor((seconds % 86400) / 3600);
   const minutes: number = Math.floor((seconds % 3600) / 60);
   if (days > 0) {
-    return `${days}d ${hours}h`;
+    return formatCompactDuration(translator, { days, hours });
   }
   if (hours > 0) {
-    return `${hours}h ${minutes}m`;
+    return formatCompactDuration(translator, { hours, minutes });
   }
-  return `${minutes}m`;
+  return formatCompactDuration(translator, { minutes });
 }
 
+// English, for a chart's axis: the chart writes it in the reader's digits.
 export function formatBytesForChart(value: number): string {
-  return formatBytes(value);
+  return writeBytes(value, "en");
 }
 
 /*
@@ -160,6 +196,12 @@ const INVENTORY_SELECT: Record<string, boolean> = {
   lastSuccessfulBackupAt: true,
   lastBackupBytes: true,
   lastBackupDurationSeconds: true,
+  // Who or what stopped a stopped guest, from the task log (#10017).
+  lastPowerTaskType: true,
+  lastPowerTaskUser: true,
+  lastPowerTaskStatus: true,
+  lastPowerTaskAt: true,
+  powerTaskReadAt: true,
 };
 
 /**

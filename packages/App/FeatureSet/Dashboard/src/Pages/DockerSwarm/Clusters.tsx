@@ -25,7 +25,7 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -44,6 +44,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { DOCKER_SWARM_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/DockerSwarmMetricDescriptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const DockerSwarmClusters: FunctionComponent<
   PageComponentProps
@@ -110,7 +111,7 @@ const DockerSwarmClusters: FunctionComponent<
   });
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -204,7 +205,7 @@ const DockerSwarmClusters: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -254,7 +255,7 @@ const DockerSwarmClusters: FunctionComponent<
                */
               const total: number = item.nodeCount || 0;
               if (total <= 0) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               const ready: number = item.readyNodeCount || 0;
               const allReady: boolean = ready >= total;
@@ -265,8 +266,8 @@ const DockerSwarmClusters: FunctionComponent<
                   }`}
                 >
                   {translator.translateTemplate("{{ready}}/{{total}} ready", {
-                    ready: ready,
-                    total: total,
+                    ready: translator.formatNumber(ready),
+                    total: translator.formatNumber(total),
                   })}
                 </span>
               );
@@ -283,7 +284,7 @@ const DockerSwarmClusters: FunctionComponent<
             getElement: (item: DockerSwarmCluster): ReactElement => {
               return (
                 <span className="text-sm text-gray-700">
-                  {item.serviceCount || 0}
+                  {translator.formatNumber(item.serviceCount || 0)}
                 </span>
               );
             },
@@ -300,14 +301,17 @@ const DockerSwarmClusters: FunctionComponent<
             getElement: (item: DockerSwarmCluster): ReactElement => {
               const total: number = item.taskCount || 0;
               if (total <= 0) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               const running: number = item.runningTaskCount || 0;
               return (
                 <span className="text-sm text-gray-700">
                   {translator.translateTemplate(
                     "{{running}}/{{total}} running",
-                    { running: running, total: total },
+                    {
+                      running: translator.formatNumber(running),
+                      total: translator.formatNumber(total),
+                    },
                   )}
                 </span>
               );

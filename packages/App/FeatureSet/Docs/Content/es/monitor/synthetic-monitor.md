@@ -128,7 +128,7 @@ Los datos que devuelve el script se serializan a JSON antes de guardarse: en obj
 
 ### Alertar sobre los datos devueltos
 
-Lo que el script devuelve como `data` es el **Result Value** del monitor, que un criterio puede comparar. Cuando `data` es un objeto o un array, rellene **Ruta del campo (opcional)** en el filtro Result Value para comparar uno de sus campos; por ejemplo, `status`, `timings.loadTime` o `errors[0].message`. El filtro se comprueba con los datos de cada navegador y tamaño de pantalla en los que se ejecuta el monitor, y coincide cuando coincide cualquiera de ellos. Consulte [Alertar sobre los datos devueltos](/docs/monitor/custom-code-monitor#alertar-sobre-los-datos-devueltos) para ver cómo funcionan las rutas y las condiciones.
+Lo que el script devuelve como `data` es el **Valor del resultado** del monitor, que un criterio puede comparar. Cuando `data` es un objeto o un array, rellene **Ruta del campo (opcional)** en el filtro Valor del resultado para comparar uno de sus campos; por ejemplo, `status`, `timings.loadTime` o `errors[0].message`. El filtro se comprueba con los datos de cada navegador y tamaño de pantalla en los que se ejecuta el monitor, y coincide cuando coincide cualquiera de ellos. Consulte [Alertar sobre los datos devueltos](/docs/monitor/custom-code-monitor#alertar-sobre-los-datos-devueltos) para ver cómo funcionan las rutas y las condiciones.
 
 ## Capturas de pantalla
 
@@ -156,8 +156,15 @@ return {
 
 Una ejecución conserva hasta 20 capturas de pantalla, cada una de hasta 10 MB y 50 MB en total. Una captura también puede mostrarse en el incidente o la alerta que abre una ejecución fallida (en su página y en los correos sobre ella) si la coloca en la descripción de incidente o de alerta del monitor. Consulte [Mostrar una captura de pantalla](/docs/monitor/incident-alert-templating#mostrar-una-captura-de-pantalla).
 
+Cuando una ejecución agota su tiempo, la sonda también toma una captura de pantalla de cada página que el script sigue teniendo abierta, para que vea dónde se detuvo. La captura de la primera página se llama `timed-out-page`, y las de las demás `timed-out-page-2`, `timed-out-page-3` y así sucesivamente, en el orden en que se abrieron las páginas. El resumen del monitor las muestra como «Página cuando se agotó el tiempo del script» y «Página 2 cuando se agotó el tiempo del script», y la descripción de un incidente o una alerta puede mostrarlas como cualquier otra captura. Cuentan para los límites de arriba, después de las capturas del propio script.
+
+Las capturas de pantalla de una comprobación se conservan en los registros del propio monitor, no en los registros de un incidente o de una alerta ni en los cambios de estado de un monitor: estos conservan el resto de la comprobación, y cada ejecución cuyas capturas se omitieron lo indica (`areScreenshotsOmitted`). Después de la actualización, una tarea que se ejecuta cada hora borra poco a poco las capturas que ya estaban guardadas allí, hasta que no queda ninguna.
+
+> [!NOTE]
+> En una instalación autoalojada, PostgreSQL reutiliza el espacio que dejan las capturas borradas, pero no lo devuelve al disco. Para reducir la base de datos una vez borradas, ejecute `VACUUM FULL` en las tablas más grandes durante una ventana de mantenimiento, ya que bloquea cada tabla mientras la reescribe, o use `pg_repack`, que no la bloquea.
+
 :::details Devolver capturas de pantalla (método heredado)
-Por compatibilidad con versiones anteriores, también puede devolver capturas de pantalla desde el script como parte del valor de retorno. Las capturas devueltas así **solo** se conservan cuando el script termina con normalidad: se pierden si el script lanza un error. Prefiera el canal lateral descrito arriba cuando quiera pruebas de los fallos.
+Por compatibilidad con versiones anteriores, también puede devolver capturas de pantalla desde el script como parte del valor de retorno. Las capturas devueltas así **solo** se conservan cuando el script termina con normalidad: se pierden si el script lanza un error o agota su tiempo. Prefiera el canal lateral descrito arriba cuando quiera pruebas de los fallos.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Para crear un secreto y elegir qué monitores pueden usarlo, consulte [Secretos del monitor](/docs/monitor/monitor-secrets).
+
+Un secreto de código de un solo uso guarda la clave de configuración de dos factores de un sitio en lugar de un valor. Su `{{monitorSecrets.NAME}}` es el código válido en el momento en que empieza el script, y `await oneuptime.getTotpCode("NAME")` genera un código nuevo cuando el script lo pide, lo que encaja con un inicio de sesión que llega a la petición del código unas páginas más adelante. Consulte [Iniciar sesión con un código de un solo uso](/docs/monitor/monitor-secrets#iniciar-sesión-con-un-código-de-un-solo-uso).
 
 ## Métricas personalizadas
 
@@ -232,10 +241,10 @@ Una ejecución puede capturar como máximo 100 métricas, solo con valores numé
 | Tipo de filtro | Qué comprueba |
 | --- | --- |
 | **Error** | El error que lanzó una ejecución, si lo hubo. |
-| **Result Value** | Los `data` que devolvió una ejecución. |
+| **Valor del resultado** | Los `data` que devolvió una ejecución. |
 | **Tiempo de ejecución (en ms)** | Cuánto tardó una ejecución. |
 | **Tipo de navegador** | El navegador que usó una ejecución: **Igual a** o **Distinto de**. |
-| **Screen Size** | El tamaño de pantalla que usó una ejecución: **Igual a** o **Distinto de**. |
+| **Tamaño de pantalla** | El tamaño de pantalla que usó una ejecución: **Igual a** o **Distinto de**. |
 
 Cada filtro se comprueba en cada ejecución, y coincide cuando coincide una sola ejecución. Los filtros se comprueban por separado, no ejecución por ejecución: **Error** No está vacío junto con **Tipo de navegador** Igual a `Firefox` coincide cuando falló cualquier ejecución y una de las ejecuciones usó Firefox, no solo cuando falló la ejecución de Firefox. Para vigilar un navegador por separado, dele su propio monitor.
 
@@ -253,6 +262,7 @@ En las plantillas de incidentes y alertas, cada ejecución está en `{{synthetic
 | `crypto` | Una implementación para workers de navegador de hashes SHA-256, HMAC-SHA-256, `randomBytes`, `randomInt` y `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` y `error`. Los mensajes se conservan con cada ejecución. |
 | `oneuptime.captureMetric` | Captura una métrica personalizada. Consulte [Métricas personalizadas](#métricas-personalizadas). |
+| `oneuptime.getTotpCode` | Genera el código actual de un secreto de código de un solo uso: `await oneuptime.getTotpCode("NAME")`. Consulte [Usar secretos de monitor](#usar-secretos-de-monitor). |
 | `http` | Una fachada de compatibilidad con búfer, solo de cliente, que admite `request`, `get` y `Agent`. |
 | `https` | El equivalente HTTPS de la fachada `http` solo de cliente. |
 | `Buffer`, `setTimeout`, `setInterval` | Y sus funciones `clear`. |
@@ -284,7 +294,7 @@ Los escuchadores de eventos no pueden cruzar la frontera de aislamiento. Use `pa
 :::
 
 :::details La ejecución agota el tiempo
-Espere elementos concretos con `page.waitForSelector(...)` y un `timeout` más corto que el límite del propio script, para que la ejecución falle en el paso lento con un error claro.
+**Mostrar más detalles** en el resumen del monitor muestra «Página cuando se agotó el tiempo del script»: la página en la que estaba el script cuando se le acabó el tiempo. Para que la ejecución falle en el propio paso lento, con un error claro, espere elementos concretos con `page.waitForSelector(...)` y un `timeout` más corto que el límite del propio script.
 :::
 
 :::details Una sonda autoalojada dice que no encuentra el ejecutable del navegador

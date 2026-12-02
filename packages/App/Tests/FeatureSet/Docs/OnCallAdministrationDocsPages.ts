@@ -29,7 +29,7 @@ export const NEW_ON_CALL_PAGES: ReadonlyArray<OnCallDocsPageEntry> = [
   { page: READINESS_AND_REPORTS, navTitle: "Readiness & Reports" },
 ];
 
-export const ON_CALL_NAV_GROUP: string = "On Call";
+export const ON_CALL_NAV_GROUP: string = "On-Call";
 export const ON_CALL_NAV_SECTION: string = "Incident Response";
 
 /*
@@ -54,7 +54,7 @@ export const ON_CALL_GROUP_PAGES: ReadonlyArray<OnCallDocsPageEntry> = [
 ];
 
 /*
- * Nav titles that are a label of the Dashboard's On-Call Duty side menu: in
+ * Nav titles that are a label of the Dashboard's On-Call side menu: in
  * every language the page is titled as that language's Dashboard names the
  * menu entry it documents.
  */
@@ -85,34 +85,39 @@ export const ROLE_NAMES: ReadonlyArray<string> = [
  *
  *   - "Level 1": the name the server gives a policy's first escalation rule
  *     (EscalationRuleDefaults), as the other on-call pages keep it;
- *   - the execution statuses the Dashboard shows in English (Executing,
- *     Execution Completed, Execution Completed - No One Notified): its pill
- *     translates only the statuses its locales hold;
  *   - the workflow builder's "Page an On-Call Policy" step, whose component
  *     titles are not translated;
  *   - the custom permissions' titles, which the permission picker draws as
  *     they are.
+ *
+ * The execution statuses are no longer among them: every one is a key of the
+ * locales (#7781), so a page names Executing, Execution Completed and
+ * Execution Completed - No One Notified as its Dashboard draws them.
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [ON_CALL_OVERVIEW]: ["Level 1", "Execution Completed - No One Notified"],
+    [ON_CALL_OVERVIEW]: ["Level 1"],
     [ON_CALL_POLICIES]: [
       "Level 1",
       "Page an On-Call Policy",
-      "Executing",
-      "Execution Completed",
-      "Execution Completed - No One Notified",
-      "Create On-Call Duty Policy",
-      "Edit On-Call Duty Policy",
-      "Delete On-Call Duty Policy",
-      "Read On-Call Duty Policy",
+      "Create On-Call Policy",
+      "Edit On-Call Policy",
+      "Delete On-Call Policy",
+      "Read On-Call Policy",
     ],
     [USER_OVERRIDES]: [
-      "Create On-Call Duty Policy User Override",
-      "Delete On-Call Duty Policy User Override",
-      "Read On-Call Duty Policy User Override",
+      "Create On-Call Policy User Override",
+      "Edit On-Call Policy User Override",
+      "Delete On-Call Policy User Override",
+      "Read On-Call Policy User Override",
+      // Overrides of one's own team's people only (#9733).
+      "Manage On-Call Policy User Overrides for Own Team",
     ],
-    [READINESS_AND_REPORTS]: ["Edit On-Call Duty Policy"],
+    [READINESS_AND_REPORTS]: [
+      "Edit On-Call Policy",
+      // Applying the project's default ladder to members (#7450).
+      "Edit User Notification Rules",
+    ],
   };
 
 /*

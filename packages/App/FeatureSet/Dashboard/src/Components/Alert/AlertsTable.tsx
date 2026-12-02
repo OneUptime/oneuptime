@@ -30,6 +30,7 @@ import useBulkIncidentLinkActions from "./BulkIncidentLinkActions";
 import useBulkAddToEpisodeActions from "../EpisodeMembers/BulkAddToEpisodeActions";
 import { ALERT_EPISODE_MEMBER_KIND } from "../EpisodeMembers/EpisodeMemberKinds";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -78,12 +79,13 @@ import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline"
 import LiveDuration from "../EventView/LiveDuration";
 import useEventTimelineEndDates from "../EventView/useEventTimelineEndDates";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   CreateFromRecordAddress,
   CreatedRecordKind,
   getCreateFromRecordQuery,
 } from "../CreateFromRecord/CreateFromRecord";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   query?: Query<Alert> | undefined;
@@ -142,6 +144,7 @@ export const getAlertAffectedResources: GetAlertAffectedResourcesFunction = (
     proxmoxClusters: alert.proxmoxClusters || [],
     openStackClouds: alert.openStackClouds || [],
     vmwareVCenters: alert.vmwareVCenters || [],
+    xcpNgPools: alert.xcpNgPools || [],
     cephClusters: alert.cephClusters || [],
     storageArrays: alert.storageArrays || [],
     dockerSwarmClusters: alert.dockerSwarmClusters || [],
@@ -158,6 +161,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in English (a key), said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
   const [visibleAlerts, setVisibleAlerts] = useState<Array<Alert>>([]);
 
@@ -580,6 +588,9 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
           });
         setAlertStates(result.data);
       } catch (err) {
+        setErrorWhatFailed(
+          translationKey("The alert states could not be loaded."),
+        );
         setError(API.getFriendlyMessage(err));
       }
     };
@@ -755,6 +766,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
             _id: true,
             projectId: true,
           },
+          xcpNgPools: {
+            name: true,
+            _id: true,
+            projectId: true,
+          },
           cephClusters: {
             name: true,
             _id: true,
@@ -813,7 +829,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Text,
             getElement: (item: Alert): ReactElement => {
               if (!item.alertNumber) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
 
               const numberLabel: string =
@@ -841,7 +857,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                   {item.isPrivate === true && (
                     <span
                       title={translator.translateText(
-                        "Private alert — visible only to its owners, project admins, and project owners",
+                        "Private alert — visible only to its owners, Project Admins, and Project Owners",
                       )}
                       className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 rounded text-xs font-medium bg-red-50 text-red-700 border border-red-200 align-middle"
                     >
@@ -881,6 +897,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                     isMinimal={true}
                     color={item.currentAlertState.color || Black}
                     text={item.currentAlertState.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.AlertState,
+                      item.currentAlertState.name,
+                    )}
                   />
                 );
               }
@@ -917,6 +937,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                     isMinimal={false}
                     color={item.alertSeverity.color || Black}
                     text={item.alertSeverity.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.AlertSeverity,
+                      item.alertSeverity.name,
+                    )}
                   />
                 );
               }
@@ -963,6 +987,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 projectId: true,
               },
               vmwareVCenters: {
+                name: true,
+                _id: true,
+                projectId: true,
+              },
+              xcpNgPools: {
                 name: true,
                 _id: true,
                 projectId: true,
@@ -1071,7 +1100,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 !item.createdAt ||
                 (isResolved && (isLoadingAlertDurations || !resolvedAt))
               ) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
 
               return (
@@ -1127,6 +1156,11 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title={`Error`}
           description={`${error}`}
+          errorWhatFailed={
+            errorWhatFailed
+              ? translator.translateText(errorWhatFailed) || errorWhatFailed
+              : undefined
+          }
           submitButtonText={"Close"}
           onSubmit={() => {
             return setError("");

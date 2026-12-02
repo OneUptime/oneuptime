@@ -1,7 +1,12 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import ProbeSyslogIngestService from "../../Services/ProbeSyslogIngestService";
+import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -25,6 +30,7 @@ const router: ExpressRouter = Express.getRouter();
 router.post(
   "/probe/syslog",
   TelemetryIngestionDisabled.middleware,
+  ingestMetricsMiddleware("logs", "probe-syslog"),
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,
@@ -38,7 +44,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("syslogMessages not found in request body"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "syslog messages",
+              problem: "syslogMessages is missing or empty",
+            }),
+          ),
         );
       }
 
@@ -49,7 +60,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe ID not found on syslog request"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 

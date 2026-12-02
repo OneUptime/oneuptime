@@ -1,0 +1,247 @@
+# Lightweight defaults, profile=full opt-in, oneuptime.ingestionKey alias,
+# and aiAgent.remediation.namespaces validation (#11688).
+suite: lightweight defaults, ingestionKey alias, and namespace validation
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+tests:
+  # ---------------------------------------------------------------------------
+  # 1. Lightweight defaults: stock install deploys metrics + logs ONLY
+  # ---------------------------------------------------------------------------
+  - it: leaves privileged eBPF, AI agent, and OpenCost/Prometheus/cost-agent OFF by default
+    templates:
+      - templates/deployment.yaml
+      - templates/daemonset.yaml
+      - templates/daemonset-ebpf.yaml
+      - templates/configmap-ebpf.yaml
+      - templates/service.yaml
+      - templates/ai-agent.yaml
+      - templates/deployment-cost-agent.yaml
+      - templates/opencost.yaml
+      - templates/prometheus-cost.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+    asserts:
+      - template: templates/deployment.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/daemonset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/daemonset-ebpf.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/configmap-ebpf.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/service.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/ai-agent.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/deployment-cost-agent.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/opencost.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/prometheus-cost.yaml
+        hasDocuments:
+          count: 0
+
+  # ---------------------------------------------------------------------------
+  # 2. profile=full opts into eBPF, AI agent, and cost monitoring in one flag
+  # ---------------------------------------------------------------------------
+  - it: enables eBPF, AI agent, and cost monitoring together when profile is full
+    templates:
+      - templates/daemonset-ebpf.yaml
+      - templates/ai-agent.yaml
+      - templates/deployment-cost-agent.yaml
+      - templates/opencost.yaml
+      - templates/prometheus-cost.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      profile: full
+    asserts:
+      - template: templates/daemonset-ebpf.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/ai-agent.yaml
+        hasDocuments:
+          count: 4
+      - template: templates/deployment-cost-agent.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/opencost.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/prometheus-cost.yaml
+        hasDocuments:
+          count: 3
+
+  - it: keeps privileged eBPF and cost pods off on gke-autopilot even when profile is full
+    templates:
+      - templates/daemonset-ebpf.yaml
+      - templates/ai-agent.yaml
+      - templates/deployment-cost-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      preset: gke-autopilot
+      profile: full
+    asserts:
+      - template: templates/daemonset-ebpf.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/deployment-cost-agent.yaml
+        hasDocuments:
+          count: 0
+      # AI agent runs unprivileged under restricted PSS, so it stays on under profile=full
+      - template: templates/ai-agent.yaml
+        hasDocuments:
+          count: 4
+
+  # ---------------------------------------------------------------------------
+  # 3. oneuptime.ingestionKey alias + mutual exclusion
+  # ---------------------------------------------------------------------------
+  - it: accepts oneuptime.ingestionKey without setting oneuptime.apiKey and trims whitespace
+    templates:
+      - templates/secret.yaml
+    set:
+      oneuptime.ingestionKey: "  ing-key-456\n"
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: data["api-key"]
+          # base64("ing-key-456")
+          value: aW5nLWtleS00NTY=
+
+  - it: refuses setting both oneuptime.ingestionKey and oneuptime.apiKey
+    templates:
+      - templates/secret.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-456
+      oneuptime.apiKey: api-key-789
+    asserts:
+      - failedTemplate:
+          errorMessage: "oneuptime.apiKey and oneuptime.ingestionKey are both set. Set only one of them (prefer oneuptime.ingestionKey), or use oneuptime.existingSecretName."
+
+  - it: refuses setting both oneuptime.ingestionKey and oneuptime.existingSecretName
+    templates:
+      - templates/secret.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-456
+      oneuptime.existingSecretName: my-ingestion-secret
+    asserts:
+      - failedTemplate:
+          errorMessage: 'oneuptime.ingestionKey and oneuptime.existingSecretName are both set. Set one of them: to read the ingestion key from the Secret my-ingestion-secret, clear ingestionKey (--set oneuptime.ingestionKey="").'
+
+  # ---------------------------------------------------------------------------
+  # 4. aiAgent.remediation.namespaces validation
+  # ---------------------------------------------------------------------------
+  - it: refuses an empty namespace entry in aiAgent.remediation.namespaces (common --set ...={} mistake)
+    templates:
+      - templates/ai-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      aiAgent.enabled: true
+      aiAgent.fixes: ask-for-approval
+      aiAgent.remediation.namespaces:
+        - ""
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation/namespaces/0': minLength: got 0, want 1
+            - at '/aiAgent/remediation/namespaces/0': '' does not match pattern '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+
+  - it: refuses an invalid Kubernetes namespace name in aiAgent.remediation.namespaces
+    templates:
+      - templates/ai-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      aiAgent.enabled: true
+      aiAgent.fixes: ask-for-approval
+      aiAgent.remediation.namespaces:
+        - "Bad_Namespace"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation/namespaces/0': 'Bad_Namespace' does not match pattern '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+
+  - it: renders scoped RoleBindings and no cluster-wide binding for valid namespaces
+    templates:
+      - templates/ai-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      aiAgent.enabled: true
+      aiAgent.fixes: ask-for-approval
+      aiAgent.remediation.namespaces:
+        - payments
+        - checkout
+    asserts:
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: oneuptime-agent-kubernetes-agent-ai-agent-remediation
+          namespace: payments
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: oneuptime-agent-kubernetes-agent-ai-agent-remediation
+          namespace: checkout
+          any: true
+      - not: true
+        containsDocument:
+          kind: ClusterRoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: oneuptime-agent-kubernetes-agent-ai-agent-remediation
+          any: true
+
+  # ---------------------------------------------------------------------------
+  # 5. NOTES deprecation note for legacy oneuptime.apiKey and reserved env guard
+  # ---------------------------------------------------------------------------
+  - it: prints a deprecation note in NOTES.txt when legacy oneuptime.apiKey is used
+    templates:
+      - templates/NOTES.txt
+    set:
+      oneuptime.apiKey: legacy-key-123
+    asserts:
+      - matchRegexRaw:
+          pattern: "oneuptime\\.apiKey is a deprecated alias for oneuptime\\.ingestionKey"
+      - matchRegexRaw:
+          pattern: "<YOUR_INGESTION_KEY>"
+      - notMatchRegexRaw:
+          pattern: "<YOUR_API_KEY>"
+
+  - it: omits the deprecation note in NOTES.txt when oneuptime.ingestionKey is used
+    templates:
+      - templates/NOTES.txt
+    set:
+      oneuptime.ingestionKey: ing-key-123
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "oneuptime\\.apiKey is a deprecated alias"
+      - matchRegexRaw:
+          pattern: "<YOUR_INGESTION_KEY>"
+
+  - it: refuses ONEUPTIME_INGESTION_KEY in aiAgent.extraEnv
+    templates:
+      - templates/ai-agent.yaml
+    set:
+      oneuptime.ingestionKey: ing-key-123
+      aiAgent.enabled: true
+      aiAgent.extraEnv:
+        - name: ONEUPTIME_INGESTION_KEY
+          value: override-key
+    asserts:
+      - failedTemplate:
+          errorMessage: "aiAgent.extraEnv must not set ONEUPTIME_INGESTION_KEY: the chart sets the ingestion key from oneuptime.ingestionKey (or legacy oneuptime.apiKey), or from the Secret oneuptime.existingSecretName names. Remove it from aiAgent.extraEnv."

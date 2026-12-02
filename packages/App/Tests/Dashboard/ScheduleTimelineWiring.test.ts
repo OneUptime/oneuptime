@@ -1,9 +1,10 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
- * The schedule timeline is one component on two pages (On-Call Duty >
+ * The schedule timeline is one component on two pages (On-Call >
  * Schedule Timeline, and Teams > View Team > On-Call Schedules), a button on
  * the schedules list, two side-menu entries, two breadcrumb trails and one
  * API router. None of that wiring is reachable from a unit test - a route
@@ -188,7 +189,7 @@ describe("Breadcrumbs", () => {
 
     expect(onCall).toContain(
       compact(
-        '...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE, [ "Project", "On-Call Duty", "Schedule Timeline", ])',
+        '...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE, [ "Project", "On-Call", "Schedule Timeline", ])',
       ),
     );
     expect(teams).toContain(
@@ -200,7 +201,7 @@ describe("Breadcrumbs", () => {
 });
 
 describe("Side menus", () => {
-  test("On-Call Duty lists Schedule Timeline in the Schedules section, right after the list", () => {
+  test("On-Call lists Schedule Timeline in the Schedules section, right after the list", () => {
     const menu: string = readDashboardCode(
       "Pages",
       "OnCallDuty",
@@ -238,7 +239,7 @@ describe("Side menus", () => {
     );
   });
 
-  test("a team's menu has an On-Call section with its schedules", () => {
+  test("a team's menu has its schedules in Overview, beside its details", () => {
     const menu: string = readDashboardCode(
       "Pages",
       "Teams",
@@ -246,9 +247,17 @@ describe("Side menus", () => {
       "SideMenu.tsx",
     );
 
-    expect(menu).toContain(
+    const code: string = menu;
+    const overview: number = code.indexOf(compact('title: "Overview"'));
+    const members: number = code.indexOf(compact('title: "Members & Access"'));
+
+    // It had an On-Call section of its own, for this one entry (#9216).
+    expect(code).not.toContain(compact('title: "On-Call", items'));
+    expect(overview).toBeGreaterThan(-1);
+    expect(members).toBeGreaterThan(overview);
+    expect(code.slice(overview, members)).toContain(
       compact(
-        '{ title: "On-Call", items: [ { link: { title: "On-Call Schedules", to: RouteUtil.populateRouteParams( RouteMap[PageMap.TEAM_VIEW_ON_CALL_SCHEDULES] as Route, { modelId: props.modelId }, ), }, icon: IconProp.Calendar, }, ], }',
+        '{ link: { title: "On-Call Schedules", to: RouteUtil.populateRouteParams( RouteMap[PageMap.TEAM_VIEW_ON_CALL_SCHEDULES] as Route, { modelId: props.modelId }, ), }, icon: IconProp.Calendar, }',
       ),
     );
   });
@@ -304,25 +313,7 @@ describe("API", () => {
 });
 
 describe("Locales", () => {
-  const LOCALES: Array<string> = [
-    "en",
-    "de",
-    "fr",
-    "es",
-    "it",
-    "pt",
-    "nl",
-    "da",
-    "no",
-    "sv",
-    "ru",
-    "ja",
-    "ko",
-    "zh-CN",
-    "zh-TW",
-    "hi",
-    "fa",
-  ];
+  const LOCALES: Array<string> = ["en", ...DASHBOARD_LANGUAGES];
 
   // Strings rendered through translateString (menus, card and empty-state copy).
   const KEYS: Array<string> = [

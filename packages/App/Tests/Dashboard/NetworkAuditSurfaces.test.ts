@@ -5,7 +5,10 @@ import { isDifferentText } from "../../FeatureSet/Dashboard/src/Components/Netwo
 import {
   DEVICES_WITH_INTERFACES_DOWN_SELECTION,
   DEVICE_INTERFACES_FACET_KEY,
+  DEVICE_STATUS_FACET_KEY,
+  DOWN_DEVICES_FACET_SELECTION,
   DeviceInterfacesFacetValue,
+  DeviceStatusFacetValue,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceFacets";
 
 /*
@@ -49,8 +52,18 @@ const SITE_ENDPOINTS: string = readCode(
   "View",
   "Endpoints.tsx",
 );
+/*
+ * Both pages draw the Discovered Devices list (issue #5775), which holds
+ * their words.
+ */
+const DISCOVERED_DEVICES: string = readCode(
+  "Components",
+  "NetworkDevice",
+  "DiscoveredDevices",
+  "DiscoveredDevicesTable.tsx",
+);
 
-describe("an empty Endpoints page says where endpoints come from", () => {
+describe("an empty Discovered Devices page says where they come from", () => {
   /*
    * Endpoints are collected by a switch or router with Collect Connected
    * Endpoints turned on, a device setting that is off by default. The page
@@ -58,17 +71,32 @@ describe("an empty Endpoints page says where endpoints come from", () => {
    * no such setting.
    */
   test("the network's list names the device setting and where it is", () => {
+    // The project's list: no site, and how long devices stay (issue #6389).
     expect(ENDPOINTS).toContain(
-      'noItemsMessage={ "No endpoints yet. Turn on Collect Connected Endpoints in a switch or router\'s polling settings to see what is plugged into it." }',
+      "<DiscoveredDevicesTable retentionInDays={retentionInDays} />",
     );
-    expect(ENDPOINTS).not.toContain("monitors");
+    expect(DISCOVERED_DEVICES).toContain(
+      'noneYet: translationKey("No discovered devices yet."),',
+    );
+    expect(DISCOVERED_DEVICES).toContain(
+      'howToCollect: translationKey( "Turn on Collect Connected Endpoints in a switch or router\'s polling settings to see what is plugged into it.", ),',
+    );
+    expect(DISCOVERED_DEVICES).toMatch(
+      /description: props\.siteId \? DISCOVERED_DEVICES_COPY\.siteHowToCollect : DISCOVERED_DEVICES_COPY\.howToCollect,/,
+    );
+    expect(DISCOVERED_DEVICES).not.toContain("your switch and router monitors");
   });
 
   test("a site's list does too", () => {
     expect(SITE_ENDPOINTS).toContain(
-      'noItemsMessage="No endpoints at this site yet. Turn on Collect Connected Endpoints in a switch or router\'s polling settings to see what is plugged in."',
+      "<DiscoveredDevicesTable siteId={modelId.toString()} />",
     );
-    expect(SITE_ENDPOINTS).not.toContain("monitors");
+    expect(DISCOVERED_DEVICES).toContain(
+      'siteNoneYet: translationKey("No discovered devices at this site yet."),',
+    );
+    expect(DISCOVERED_DEVICES).toContain(
+      'siteHowToCollect: translationKey( "Turn on Collect Connected Endpoints in a switch or router\'s polling settings to see what is plugged in.", ),',
+    );
   });
 
   test("the labels it names are the ones the device Settings page draws", () => {
@@ -91,13 +119,25 @@ describe("an empty Endpoints page says where endpoints come from", () => {
     );
   });
 
-  test("the list says what an endpoint is, and that nothing ages out on its own", () => {
-    expect(ENDPOINTS).toContain(
-      "What is plugged into your switches and routers, read from their address tables. Nothing is removed on its own: Last Seen says when each was last there.",
+  /*
+   * Devices nothing sees any more are removed now (issue #6389): the line
+   * under the table says when (DiscoveredDeviceRetentionCopy), so the
+   * description no longer promises that nothing is.
+   */
+  test("the list says what a discovered device is, and no longer that nothing ages out", () => {
+    expect(DISCOVERED_DEVICES).toContain(
+      "Every device your switches, routers and network controllers have seen, and when each was last there.",
+    );
+    expect(DISCOVERED_DEVICES).toContain(
+      "Every device this site's switches, routers and network controllers have seen, and when each was last there.",
+    );
+    expect(DISCOVERED_DEVICES).not.toContain("Nothing is removed on its own");
+    expect(DISCOVERED_DEVICES).toContain(
+      "getDiscoveredDeviceRetentionLine(retentionInDays, translator)",
     );
   });
 
-  test("the Overview's Endpoints tile says the same when there are none", () => {
+  test("the Overview's Discovered Devices tile says the same when there are none", () => {
     expect(OVERVIEW).toContain(
       '"None yet: turn on Collect Connected Endpoints on a switch or router."',
     );
@@ -112,10 +152,19 @@ describe("the Overview's tiles and lists go where they talk about", () => {
     return OVERVIEW.slice(start, end === -1 ? undefined : end);
   }
 
-  test("Devices opens the device list", () => {
+  /*
+   * While any device is down, the tile opens only those: "2 down" opens
+   * the two (f477c842983, #9537). With none down, it opens them all.
+   */
+  test("Devices opens the device list, or only the devices down while any are", () => {
     expect(tile("Devices")).toContain(
-      "onClick={() => { Navigation.navigate( RouteUtil.populateRouteParams( RouteMap[PageMap.NETWORK_DEVICES] as Route, ), ); }}",
+      "onClick={() => { Navigation.navigate( fleet.down > 0 ? getDeviceListRouteForFacet(DOWN_DEVICES_FACET_SELECTION) : RouteUtil.populateRouteParams( RouteMap[PageMap.NETWORK_DEVICES] as Route, ), ); }}",
     );
+    expect(DOWN_DEVICES_FACET_SELECTION).toEqual({
+      facetKey: DEVICE_STATUS_FACET_KEY,
+      values: [DeviceStatusFacetValue.Down],
+      operator: "is",
+    });
   });
 
   test("Interfaces Down opens the device list filtered to devices with ports down", () => {
@@ -140,9 +189,9 @@ describe("the Overview's tiles and lists go where they talk about", () => {
     expect(tiles).toContain("DEVICES_WITH_INTERFACES_DOWN_SELECTION");
   });
 
-  test("Sites opens the sites, Endpoints the endpoints", () => {
+  test("Sites opens the sites, Discovered Devices the discovered devices", () => {
     expect(tile("Sites")).toContain("RouteMap[PageMap.NETWORK_SITES] as Route");
-    expect(tile("Endpoints")).toContain(
+    expect(tile("Discovered Devices")).toContain(
       "RouteMap[PageMap.NETWORK_DEVICE_ENDPOINTS] as Route",
     );
   });
@@ -212,9 +261,7 @@ describe("a page with nothing on it draws nothing it cannot fill", () => {
     expect(emptyState).toContain("kind={TableEmptyStateKind.Empty}");
     expect(emptyState).toContain('title="No network topology discovered yet."');
     expect(emptyState).toContain("actionElement={props.footer}");
-    expect(live).toContain(
-      '{translateString("Add a device") || "Add a device"}',
-    );
+    expect(live).toContain('{translateString("Add a device")}');
   });
 
   test("an empty Alert Policies page looks like every other empty page, the recommended policy first", () => {

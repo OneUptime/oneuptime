@@ -11,7 +11,10 @@ import {
   getRollupAggregationExpression,
   isDistributionPointType,
 } from "../Utils/AnalyticsDatabase/DistributionAggregation";
-import { getQuerySettings } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
+import {
+  getQuerySettings,
+  INTERACTIVE_READ_TIME_LIMIT,
+} from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import logger, { LogAttributes } from "../Utils/Logger";
 import MetricHourBaseline, {
@@ -23,6 +26,7 @@ import MetricHourBaseline, {
   MetricHourReading,
 } from "../Utils/Monitor/MetricHourBaseline";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { METRIC_ROW_HAS_RECORDED_VALUE_SQL } from "../../Types/AnalyticsDatabase/MetricRecordedValue";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import AggregatedModel from "../../Types/BaseDatabase/AggregatedModel";
 import AggregationInterval from "../../Types/BaseDatabase/AggregationInterval";
@@ -42,6 +46,7 @@ import { JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
 import MetricSeriesFingerprint from "../../Utils/Metrics/MetricSeriesFingerprint";
+import { writeOwnValue } from "../../Utils/LookupTable";
 import crypto from "crypto";
 
 /**
@@ -103,6 +108,13 @@ export interface MetricBaselineQuery {
   scope?: MetricBaselineScope | undefined;
   // How long the window it judges is: what its hours stay in use for.
   windowInMs?: number | undefined;
+  /*
+   * Never judged by the hourly rollup's cell of samples, which keys on the
+   * metric and its service alone: when the cell holds samples this query must
+   * not be judged by - another step's, on a monitor with several (#10985) - a
+   * series whose own rows cannot say yet is learning, not judged by the cell.
+   */
+  readsOnlyItsOwnRows?: boolean | undefined;
 }
 
 /*
@@ -388,6 +400,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         ${primaryEntityIdClause}
         AND hourOfWeek = ${MetricHourBaseline.toStoredHour(hour)}
         ${this.getEarlierDaysClause({ judgedDay, windowDays })}
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const [resultSet, dayRows]: [
@@ -490,6 +506,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND name = '${metricNameStr}'
         ${primaryEntityIdClause}
         AND day >= today() - INTERVAL ${MetricBaselineService.MAX_WINDOW_DAYS} DAY
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {
@@ -571,6 +591,11 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         GROUP BY name, primaryEntityId
         ORDER BY sampleCount DESC
         LIMIT ${limit}
+        ${getQuerySettings({
+          ...INTERACTIVE_READ_TIME_LIMIT,
+          tier: "interactive",
+          boundScanMemory: true,
+        })}
       `;
 
       const resultSet: {
@@ -696,6 +721,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND hourOfWeek IN (${this.getStoredHours(Array.from(hoursInBand))})
         ${this.getEarlierDaysClause({ judgedDay, windowDays })}
       GROUP BY hourOfWeek
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const [resultSet, dayRows]: [
@@ -924,6 +953,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND time >= toDateTime('${from}')
         AND time < toDateTime('${from}') + INTERVAL 1 HOUR
       LIMIT 1
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {
@@ -990,6 +1023,7 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         interval: read.query?.interval,
         isNarrowedByAttributes: read.query?.isNarrowedByAttributes,
         scope: read.query?.scope,
+        readsOnlyItsOwnRows: read.query?.readsOnlyItsOwnRows,
       }),
     );
 
@@ -1079,6 +1113,9 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
       isDistribution,
     });
 
+    // Whether the cell of samples may judge what the query's own rows cannot.
+    const mayReadCell: boolean = isOnSamplesScale && !query.readsOnlyItsOwnRows;
+
     const source: MetricBaselineSource | null = MetricHourBaseline.getSource({
       isTotal:
         query.aggregationType === AggregationType.Sum ||
@@ -1094,7 +1131,8 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
     if (!source || source === MetricBaselineSource.Samples) {
       return {
         series: {},
-        readsCell: source === MetricBaselineSource.Samples,
+        readsCell:
+          source === MetricBaselineSource.Samples && !query.readsOnlyItsOwnRows,
       };
     }
 
@@ -1118,7 +1156,7 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
       } as LogAttributes);
       logger.error(err);
 
-      return { series: {}, readsCell: isOnSamplesScale, readFailed: true };
+      return { series: {}, readsCell: mayReadCell, readFailed: true };
     }
 
     const baselines: DataPointBaselines = { series: {}, readsCell: false };
@@ -1130,7 +1168,20 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         judgedDay: read.judgedDay,
       });
 
+      /*
+       * Rows of other days of the week, and none of this hour's own: with a
+       * retention under a week a series never holds one. It cannot hold the
+       * weeks either, so it is judged by the cell as below, not left learning
+       * for ever (#10985).
+       */
       if (!cell) {
+        baselines.readsCell =
+          baselines.readsCell ||
+          (mayReadCell &&
+            !MetricHourBaseline.keepsWeeksNeeded({
+              rows,
+              windowDays: read.windowDays,
+            }));
         continue;
       }
 
@@ -1161,7 +1212,7 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
        */
       baselines.readsCell =
         baselines.readsCell ||
-        (isOnSamplesScale &&
+        (mayReadCell &&
           !reading.isReliable &&
           !MetricHourBaseline.keepsWeeksNeeded({
             rows,
@@ -1260,6 +1311,15 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
       })
       .join("");
 
+    /*
+     * A stale marker is no data point of a baseline (#11647,
+     * MetricRecordedValue): the rollups' views leave it out, and so does a
+     * read of the rows.
+     */
+    const recordedValueFilter: string = isRows
+      ? `AND ${METRIC_ROW_HAS_RECORDED_VALUE_SQL}`
+      : "";
+
     const hours: string = MetricHourBaseline.getHourStarts({
       hourOfWeek: read.hourOfWeek,
       judgedDay: read.judgedDay,
@@ -1306,6 +1366,7 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
           ${read.primaryEntityIdClause}
           AND (${hours})
           AND retentionDate >= now()
+          ${recordedValueFilter}
           `);
     statement.append(this.getDataPointFilter({ read, source, entityRollup }));
     statement.append(`
@@ -1316,6 +1377,8 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         maxExecutionTimeInSeconds:
           MetricBaselineService.DATA_POINT_READ_MAX_EXECUTION_SECONDS,
         timeoutOverflowMode: "throw",
+        tier: "interactive",
+        boundScanMemory: true,
       })}
     `);
 
@@ -1371,8 +1434,16 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
 
     const attributes: Dictionary<string> = {};
 
+    /*
+     * As the row's own keys, so a series grouped by an attribute named
+     * __proto__ is found by the fingerprint the worker gave it.
+     */
     data.seriesKeys.forEach((key: string, index: number): void => {
-      attributes[key] = String(data.row[`seriesKey${index}`] ?? "");
+      writeOwnValue(
+        attributes,
+        key,
+        String(data.row[`seriesKey${index}`] ?? ""),
+      );
     });
 
     return MetricSeriesFingerprint.computeFingerprint(
@@ -1419,6 +1490,10 @@ export class MetricBaselineService extends AnalyticsDatabaseService<MetricBaseli
         AND hourOfWeek IN (${this.getStoredHours(data.hoursOfWeek)})
         AND day >= toDate('${data.judgedDay}') - INTERVAL ${data.windowDays} DAY
       GROUP BY rowDay, hourOfWeek
+      ${getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      })}
     `;
 
     const resultSet: {

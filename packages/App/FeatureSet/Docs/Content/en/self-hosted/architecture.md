@@ -58,6 +58,7 @@ flowchart TB
 | PostgreSQL | `postgres` | `postgresql`, or `postgresOperator.cnpg` | Projects, monitors, incidents, users and every other setting and state. |
 | ClickHouse | `clickhouse` | `clickhouse`, or `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profiles and monitor logs. |
 | Valkey | `valkey` | `valkey` | The cache, the job queues and short-lived state such as pending push receipts. |
+| ClamAV | `clamav` | `clamav` (off by default) | Scans the files people send for malware before they are stored. It runs only when you turn it on: `COMPOSE_PROFILES=clamav` with Docker Compose, `clamav.enabled` with Helm. |
 
 All of the app's roles are the same image: Docker Compose runs them in one `app` container, and the Helm chart can run the worker and the telemetry writer as deployments of their own. To size each tier, see [Sizing & Capacity Planning](/docs/installation/sizing).
 
@@ -80,10 +81,12 @@ Everything else reaches out only when you turn it on, and each has a page that n
 | Slack and Microsoft Teams | Workspace notifications and actions | [Slack Integration](/docs/self-hosted/slack-integration) |
 | An LLM provider, such as OpenAI, Anthropic, Microsoft Foundry, or a model you run yourself | OneUptime AI | [LLM Providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Activating an Enterprise license online | [Enterprise Edition](/docs/self-hosted/enterprise) |
+| Let's Encrypt | Certificates OneUptime orders itself: for your install's address with `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), and for status pages' own domains | [Status page certificates](/docs/status-pages/branding-and-domains#ssl-certificates) |
+| ClamAV's signature updates, from `database.clamav.net` | Malware scanning of the files people send, once you turn on the ClamAV bundled with OneUptime | [Malware scanning](/docs/forms/sharing-and-security#malware-scanning) |
 
 Connections the other way - SendGrid delivering inbound email, Slack and Microsoft Teams calling back - need the ingress to be reachable from the internet. Which private addresses the app and the probes may reach is up to you: see [Private Network Access](/docs/self-hosted/private-network-access).
 
-OneUptime's logo travels inside every email it sends, so it shows even on a network without internet access, and opening an email asks no other host for it. A logo you upload yourself, such as your own or a status page's, travels inside the email too when it is a PNG, JPEG or GIF of up to 512 KB. Any other image you upload is shown from your OneUptime URL, which the people who read those emails need to be able to reach.
+OneUptime's logo travels inside every email it sends, so it shows even on a network without internet access, and opening an email asks no other host for it. A logo you upload yourself travels inside the email too: your own logo when it is a PNG, JPEG or GIF, and a status page's logo when it is a PNG, JPEG, GIF, WebP or SVG, which OneUptime makes into an image sized for the email's header. Any other image you upload is shown from your OneUptime URL, which the people who read those emails need to be able to reach, and so is a status page's SVG logo whose words are text rather than shapes.
 
 ## Next steps
 

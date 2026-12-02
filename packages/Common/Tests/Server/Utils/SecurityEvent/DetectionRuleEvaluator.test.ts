@@ -23,12 +23,30 @@ jest.mock("isolated-vm", () => {
 
 import DetectionRuleEvaluator, {
   DETECTION_RULES_PROJECT_WORK,
+  DETECTION_RULE_RUN_LOCK_NAMESPACE,
+  DetectionRuleArrivalRange,
   DetectionRuleEvaluationResult,
+  getArrivalEventTimeBounds,
+  getDetectionFiringKey,
+  getDetectionFormerFiringKeys,
+  getDetectionOverflowFiringKey,
+  getDetectionRetryAt,
+  getDetectionRuleDueTime,
+  getNextStretch,
+  getScheduledArrivalRange,
+  getStretchToJudgeAgain,
+  isCatchingUpAfterFailures,
+  pickArrivalWindows,
 } from "../../../../Server/Utils/SecurityEvent/DetectionRuleEvaluator";
+import Semaphore from "../../../../Server/Infrastructure/Semaphore";
+import DetectionRuleExceptions from "../../../../Server/Utils/SecurityEvent/DetectionRuleExceptions";
+import { MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES } from "../../../../Server/Utils/SecurityEvent/SecurityEventRow";
 import SecurityProjectWork, {
+  SECURITY_PROJECT_WORK_LEASE_TIMEOUT_IN_MS,
   SecurityProjectWorkLease,
 } from "../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
 import DetectionRule from "../../../../Models/DatabaseModels/DetectionRule";
+import SecurityEvent from "../../../../Models/AnalyticsModels/SecurityEvent";
 import Alert from "../../../../Models/DatabaseModels/Alert";
 import AlertSeverity from "../../../../Models/DatabaseModels/AlertSeverity";
 import AlertService from "../../../../Server/Services/AlertService";
@@ -39,10 +57,15 @@ import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentSeverityService from "../../../../Server/Services/IncidentSeverityService";
 import DetectionRuleService from "../../../../Server/Services/DetectionRuleService";
 import DetectionRuleExceptionService from "../../../../Server/Services/DetectionRuleExceptionService";
+import ApiKeyService from "../../../../Server/Services/ApiKeyService";
+import ApiKey from "../../../../Models/DatabaseModels/ApiKey";
 import DetectionRuleException from "../../../../Models/DatabaseModels/DetectionRuleException";
 import { DetectionRuleExceptionKind } from "../../../../Types/SecurityEvent/DetectionRuleException";
 import SecurityEventService, {
+  DetectionArrivalWindow,
   DetectionMatchGroup,
+  DetectionRunArrival,
+  FindDetectionArrivalWindowsData,
   FindDetectionMatchesData,
 } from "../../../../Server/Services/SecurityEventService";
 import OTelIngestService, {
@@ -51,11 +74,17 @@ import OTelIngestService, {
 import logger from "../../../../Server/Utils/Logger";
 import { MAX_CONNECTOR_ERROR_MESSAGE_LENGTH } from "../../../../Server/Utils/SecurityEvent/ConnectorErrorMessage";
 import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
+import DetectionFingerprint, {
+  DetectionFingerprintKind,
+} from "../../../../Server/Utils/SecurityEvent/DetectionFingerprint";
 import {
   DETECTION_EVALUATION_DELAY_IN_SECONDS,
+  DETECTION_LATE_EVENT_WINDOW_IN_MINUTES,
   DETECTION_MAX_FINDINGS_PER_EVALUATION,
   DETECTION_MAX_GROUPS_PER_EVALUATION,
   DETECTION_MAX_LOOKBACK_IN_MINUTES,
+  DETECTION_MAX_WINDOWS_PER_RUN,
+  DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
 } from "../../../../Types/SecurityEvent/DetectionFindingConstants";
 import {
   SIGMA_DEFAULT_LEVEL,
@@ -105,6 +134,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 type Spy = ReturnType<typeof getJestSpyOn>;
 
@@ -260,7 +290,17 @@ function buildOpenIncident(fingerprint: string): Incident {
   return incident;
 }
 
+// A group's fingerprint: keyed in the rule's project (#11130).
 function expectedFingerprint(groupValue: string): string {
+  return `detection-rule:${RULE_ID.toString()}:${DetectionFingerprint.of({
+    projectId: PROJECT_ID,
+    kind: DetectionFingerprintKind.DetectionRule,
+    value: groupValue,
+  })}`;
+}
+
+// The unkeyed fingerprint the same group had before #11130.
+function legacyFingerprint(groupValue: string): string {
   return `detection-rule:${RULE_ID.toString()}:${MetricSeriesFingerprint.computeFingerprint(
     {
       groupValue,
@@ -270,6 +310,7 @@ function expectedFingerprint(groupValue: string): string {
 
 interface EvaluationSpies {
   findDetectionMatches: Spy;
+  findDetectionArrivalWindows: Spy;
   insertJsonRows: Spy;
   alertFindBy: Spy;
   alertCreate: Spy;
@@ -281,6 +322,22 @@ interface EvaluationSpies {
   telemetryServiceFromName: Spy;
 }
 
+/*
+ * One window of what arrived, for a rule that counts: the one the run's
+ * events fall in (SecurityEventService.findDetectionArrivalWindows). Its
+ * own read is pinned in SecurityEventService's suite; here it hands the
+ * run a window to read.
+ */
+function arrivalWindow(
+  windowStart: Date,
+  firstArrivedAt?: Date,
+): DetectionArrivalWindow {
+  return {
+    windowStart,
+    firstArrivedAt: firstArrivedAt || new Date(windowStart.getTime() + 1000),
+  };
+}
+
 function installSpies(
   options: {
     groups?: Array<DetectionMatchGroup>;
@@ -288,12 +345,30 @@ function installSpies(
     openAlerts?: Array<Alert>;
     incidentSeverities?: Array<IncidentSeverity>;
     openIncidents?: Array<Incident>;
+    windows?: Array<DetectionArrivalWindow>;
   } = {},
 ): EvaluationSpies {
   const findDetectionMatches: Spy = getJestSpyOn(
     SecurityEventService,
     "findDetectionMatches",
   ).mockResolvedValue((options.groups || []) as never);
+
+  const findDetectionArrivalWindows: Spy = getJestSpyOn(
+    SecurityEventService,
+    "findDetectionArrivalWindows",
+  ).mockResolvedValue(
+    (options.windows || [
+      arrivalWindow(
+        new Date(
+          Math.floor(
+            OneUptimeDate.getCurrentDate().getTime() / (5 * 60 * 1000),
+          ) *
+            (5 * 60 * 1000) -
+            5 * 60 * 1000,
+        ),
+      ),
+    ]) as never,
+  );
 
   const insertJsonRows: Spy = getJestSpyOn(
     SecurityEventService,
@@ -342,6 +417,7 @@ function installSpies(
 
   return {
     findDetectionMatches,
+    findDetectionArrivalWindows,
     insertJsonRows,
     alertFindBy,
     alertCreate,
@@ -408,6 +484,8 @@ describe("DetectionRuleEvaluator", () => {
     getJestSpyOn(DetectionRuleExceptionService, "findAllBy").mockResolvedValue(
       [] as never,
     );
+    // Nor does any exception name one of the project's API keys (#10630).
+    getJestSpyOn(ApiKeyService, "findAllBy").mockResolvedValue([] as never);
     /*
      * What a match's entities name in OneUptime - the records its alert is
      * linked to - has its own suites (SecurityConnections,
@@ -415,6 +493,30 @@ describe("DetectionRuleEvaluator", () => {
      */
     getJestSpyOn(SecurityConnections, "readEntityLinks").mockResolvedValue(
       [] as never,
+    );
+    /*
+     * A turn runs each rule under its own lock (Valkey), held here as
+     * always free; "a turn runs each rule under its own lock" pins it.
+     */
+    getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
+    getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+    /*
+     * ...and reads the rule again under it: the rules the turn read, as a
+     * test stubbed them.
+     */
+    getJestSpyOn(DetectionRuleService, "findOneById").mockImplementation(
+      (async (args: { id: ObjectID }) => {
+        const rules: Array<DetectionRule> =
+          ((await DetectionRuleService.findBy({} as never)) as unknown as
+            | Array<DetectionRule>
+            | undefined) || [];
+
+        return (
+          rules.find((rule: DetectionRule): boolean => {
+            return rule.id?.toString() === args.id.toString();
+          }) || null
+        );
+      }) as never,
     );
   });
 
@@ -501,6 +603,11 @@ describe("DetectionRuleEvaluator", () => {
     });
 
     test("an alert is linked to the host its group names, read in the run's window", async () => {
+      const now: Date = new Date("2026-09-18T12:00:30.000Z");
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        now as never,
+      );
+
       const links: Spy = linksToHost();
       const rule: DetectionRule = buildRule({
         groupByField: "principalHost",
@@ -534,10 +641,53 @@ describe("DetectionRuleEvaluator", () => {
         { type: SecurityEntityType.Host, value: "web-1" },
         { type: SecurityEntityType.IpAddress, value: "10.0.0.9" },
       ]);
-      // The window the matched events were read in.
+      /*
+       * The window the matched events cover: from where the run's
+       * arrivals start - the run judged what arrived since the rule's
+       * last - to where it judged up to.
+       */
+      const range: DetectionRuleArrivalRange = getScheduledArrivalRange({
+        now,
+        evaluationIntervalInMinutes: rule.evaluationIntervalInMinutes,
+      });
+
       expect(asked.window).toEqual({
-        start: findMatchesArg(spies).startTime,
-        end: findMatchesArg(spies).endTime,
+        start: range.arrivedAfter,
+        end: range.arrivedUntil,
+      });
+      expect(spies.findDetectionMatches).toHaveBeenCalledTimes(1);
+    });
+
+    test("the window reaches back to when the earliest late event it matched happened", async () => {
+      const now: Date = new Date("2026-09-18T12:00:30.000Z");
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        now as never,
+      );
+
+      const links: Spy = linksToHost();
+      const rule: DetectionRule = buildRule({
+        groupByField: "principalHost",
+        shouldWriteDetectionFinding: false,
+      });
+      // A span read when it ended: it happened twenty minutes before it arrived.
+      const happened: Date = new Date("2026-09-18T11:38:00.000Z");
+
+      installSpies({
+        groups: [{ ...buildGroup("web-1", 3), firstSeenAt: happened }],
+        severities: [buildSeverity("0001", "Default")],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      const asked: { window: { start: Date; end: Date } } = links.mock
+        .calls[0]![0] as never;
+
+      expect(asked.window).toEqual({
+        start: happened,
+        end: getScheduledArrivalRange({
+          now,
+          evaluationIntervalInMinutes: rule.evaluationIntervalInMinutes,
+        }).arrivedUntil,
       });
     });
 
@@ -705,7 +855,14 @@ describe("DetectionRuleEvaluator", () => {
 
       expect(updateArg.id.toString()).toBe(RULE_ID.toString());
       expect(updateArg.data["lastError"]).toBe("clickhouse exploded");
-      expect(updateArg.data["lastEvaluatedAt"]).toBeInstanceOf(Date);
+      /*
+       * And the rule stays where it was: the next run judges the same
+       * events again (#10337). A failed run used to move it to the moment
+       * it failed, so its window - and two minutes more - were never read.
+       */
+      expect(
+        Object.prototype.hasOwnProperty.call(updateArg.data, "lastEvaluatedAt"),
+      ).toBe(false);
     });
 
     test("reads the project's enabled rules page by page, in a stable order", async () => {
@@ -874,7 +1031,7 @@ describe("DetectionRuleEvaluator", () => {
       );
       expect(evaluateRuleSpy).not.toHaveBeenCalled();
 
-      // Only what the due check reads, in a stable order, with no cap.
+      // Only what the due check reads (its back-off too, #10490), in a stable order, with no cap.
       expect(findAll).toHaveBeenCalledWith({
         query: { isEnabled: true, isRealTime: false },
         select: {
@@ -882,6 +1039,7 @@ describe("DetectionRuleEvaluator", () => {
           projectId: true,
           evaluationIntervalInMinutes: true,
           lastEvaluatedAt: true,
+          lastFailedAt: true,
         },
         sort: { _id: SortOrder.Ascending },
         props: { isRoot: true },
@@ -960,6 +1118,77 @@ describe("DetectionRuleEvaluator", () => {
       // shouldWriteDetectionFinding=false skips the finding write entirely.
       expect(spies.insertJsonRows).not.toHaveBeenCalled();
       expect(spies.telemetryServiceFromName).not.toHaveBeenCalled();
+    });
+
+    test("an alert still open under the unkeyed fingerprint from before #11130 is its group's: nothing opens twice", async () => {
+      const rule: DetectionRule = buildRule({
+        shouldWriteDetectionFinding: false,
+      });
+
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 3), buildGroup("bob", 1)],
+        severities: [buildSeverity("0001", "Default")],
+        // bob's alert was opened before the fingerprint was keyed.
+        openAlerts: [buildOpenAlert(legacyFingerprint("bob"))],
+      });
+
+      const result: DetectionRuleEvaluationResult =
+        await DetectionRuleEvaluator.evaluateRule(rule);
+
+      expect(result.alertsCreated).toBe(1);
+      expect(createdAlert(spies, 0).seriesFingerprint).toBe(
+        expectedFingerprint("alice"),
+      );
+
+      // The lookup asked for each group's fingerprint, and the one it had before.
+      const query: JSONObject = (
+        spies.alertFindBy.mock.calls[0]![0] as JSONObject
+      )["query"] as JSONObject;
+
+      expect(
+        [...(query["seriesFingerprint"] as Includes).values].sort(),
+      ).toEqual(
+        [
+          expectedFingerprint("alice"),
+          legacyFingerprint("alice"),
+          expectedFingerprint("bob"),
+          legacyFingerprint("bob"),
+        ].sort(),
+      );
+    });
+
+    test("a fingerprint is never the unkeyed SHA-256 of what it groups on, and differs in every project", async () => {
+      const rule: DetectionRule = buildRule({
+        shouldWriteDetectionFinding: false,
+      });
+
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice@example.com", 3)],
+        severities: [buildSeverity("0001", "Default")],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      const fingerprint: string = createdAlert(spies, 0).seriesFingerprint!;
+
+      expect(fingerprint).not.toBe(legacyFingerprint("alice@example.com"));
+      expect(fingerprint).not.toContain(
+        MetricSeriesFingerprint.computeFingerprint({
+          groupValue: "alice@example.com",
+        }),
+      );
+      const inAnotherProject: DetectionRule = buildRule();
+
+      inAnotherProject.projectId = new ObjectID(
+        "22222222-2222-4222-8222-2222222222c9",
+      );
+
+      expect(
+        DetectionRuleEvaluator.buildFingerprints(
+          inAnotherProject,
+          "alice@example.com",
+        ).fingerprint,
+      ).not.toBe(fingerprint);
     });
 
     test("shouldCreateAlert=false skips alert creation but still returns match counts", async () => {
@@ -1349,10 +1578,13 @@ describe("DetectionRuleEvaluator", () => {
         .calls[0]?.[0] as JSONObject;
       const query: JSONObject = findByArg["query"] as JSONObject;
       expect(query["projectId"]).toEqual(PROJECT_ID);
+      // Each group's fingerprint, and the unkeyed one it had before #11130.
       expect(query["seriesFingerprint"]).toEqual(
         new Includes([
           expectedFingerprint("alice"),
+          legacyFingerprint("alice"),
           expectedFingerprint("bob"),
+          legacyFingerprint("bob"),
         ]),
       );
       // Unresolved: in a state above the project's resolved state.
@@ -1361,6 +1593,28 @@ describe("DetectionRuleEvaluator", () => {
       );
       expect(Object.keys(query).sort()).toEqual(
         ["currentIncidentStateId", "projectId", "seriesFingerprint"].sort(),
+      );
+    });
+
+    test("an incident still open under the unkeyed fingerprint from before #11130 is its group's: nothing is declared twice", async () => {
+      const rule: DetectionRule = buildRule({
+        shouldCreateIncident: true,
+        shouldWriteDetectionFinding: false,
+      });
+
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 3), buildGroup("bob", 1)],
+        severities: [buildSeverity("0001", "Default")],
+        incidentSeverities: [buildIncidentSeverity("0001", "Default")],
+        openIncidents: [buildOpenIncident(legacyFingerprint("alice"))],
+      });
+
+      const result: DetectionRuleEvaluationResult =
+        await DetectionRuleEvaluator.evaluateRule(rule);
+
+      expect(result.incidentsCreated).toBe(1);
+      expect(createdIncident(spies, 0).seriesFingerprint).toBe(
+        expectedFingerprint("bob"),
       );
     });
 
@@ -1619,15 +1873,30 @@ describe("DetectionRuleEvaluator", () => {
 
       await DetectionRuleEvaluator.evaluateRule(rule);
 
-      expect(spies.updateOneById).toHaveBeenCalledTimes(1);
+      // The stretch is marked before its matches do anything, then recorded (#10489).
+      expect(spies.updateOneById).toHaveBeenCalledTimes(2);
 
+      const mark: { id: ObjectID; data: JSONObject } = spies.updateOneById.mock
+        .calls[0]?.[0] as { id: ObjectID; data: JSONObject };
       const updateArg: { id: ObjectID; data: JSONObject } = spies.updateOneById
-        .mock.calls[0]?.[0] as { id: ObjectID; data: JSONObject };
+        .mock.calls[1]?.[0] as { id: ObjectID; data: JSONObject };
+
+      expect(mark.id.toString()).toBe(RULE_ID.toString());
+      expect(Object.keys(mark.data).sort()).toEqual([
+        "evaluatingUntil",
+        "lastEvaluatedAt",
+      ]);
+      expect(mark.data["evaluatingUntil"]).toBeInstanceOf(Date);
 
       expect(updateArg.id.toString()).toBe(RULE_ID.toString());
       expect(updateArg.data["lastEvaluatedAt"]).toBeInstanceOf(Date);
       expect(updateArg.data["lastMatchAt"]).toBeInstanceOf(Date);
       expect(updateArg.data["lastError"]).toBeNull();
+      // Recorded where the mark said the stretch judged up to, and the mark is gone.
+      expect(updateArg.data["lastEvaluatedAt"]).toEqual(
+        mark.data["evaluatingUntil"],
+      );
+      expect(updateArg.data["evaluatingUntil"]).toBeNull();
     });
 
     test("does not stamp lastMatchAt when nothing matched", async () => {
@@ -1658,15 +1927,17 @@ describe("DetectionRuleEvaluator", () => {
     });
   });
 
-  describe("evaluation window", () => {
+  describe("what a scheduled run judges", () => {
     /*
-     * The Detection Rules guide tells customers exactly which events a
-     * run sees: the first run looks back one interval, later runs resume
-     * where the previous one stopped, and a gap is caught up at most
-     * DETECTION_MAX_LOOKBACK_IN_MINUTES back. Pinned here so the guide
-     * and the engine cannot drift apart.
+     * The Detection Rules guide tells customers exactly which events a run
+     * sees: what ARRIVED since the rule's last run, up to two minutes ago,
+     * whenever it happened - up to a day before it arrived (#10337). The
+     * first run judges one interval's arrivals, later runs go on where the
+     * one before stopped, and a gap is caught up at most
+     * DETECTION_MAX_LOOKBACK_IN_MINUTES back. Pinned here so the guide and
+     * the engine cannot drift apart.
      */
-    const NOW: Date = new Date("2026-09-18T12:00:00.000Z");
+    const NOW: Date = new Date("2026-09-18T12:00:30.500Z");
 
     function freezeNow(): void {
       getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
@@ -1674,18 +1945,33 @@ describe("DetectionRuleEvaluator", () => {
       );
     }
 
-    /*
-     * A run reads up to DETECTION_EVALUATION_DELAY_IN_SECONDS behind the
-     * clock: an event still on its way in - through the ingest queue, a
-     * connection's poll or the scan of "Your logs" - is in the table before
-     * a rule reads its moment.
-     */
-    const READ_UNTIL: Date = OneUptimeDate.addRemoveSeconds(
-      NOW,
-      -DETECTION_EVALUATION_DELAY_IN_SECONDS,
-    );
+    // Two minutes behind the clock, on the second, as createdAt keeps it.
+    const READ_UNTIL: Date = new Date("2026-09-18T11:58:30.000Z");
 
-    test("a run reads up to two minutes behind the clock", async () => {
+    // The arrivals a rule that fires on each match ANDs into its read, as written to ClickHouse.
+    function arrivalRangeOf(args: FindDetectionMatchesData): {
+      after: unknown;
+      until: unknown;
+    } {
+      const query: string = args.whereFragment.query;
+      const after: RegExpMatchArray | null = query.match(
+        /createdAt > \{(p\d+):DateTime\}/,
+      );
+      const until: RegExpMatchArray | null = query.match(
+        /createdAt <= \{(p\d+):DateTime\}/,
+      );
+
+      return {
+        after: after ? args.whereFragment.query_params[after[1]!] : undefined,
+        until: until ? args.whereFragment.query_params[until[1]!] : undefined,
+      };
+    }
+
+    function asWritten(date: Date): string {
+      return OneUptimeDate.toClickhouseDateTime(date);
+    }
+
+    test("a run judges what arrived up to two minutes behind the clock, on the second", async () => {
       freezeNow();
 
       const spies: EvaluationSpies = installSpies();
@@ -1693,12 +1979,12 @@ describe("DetectionRuleEvaluator", () => {
       await DetectionRuleEvaluator.evaluateRule(buildRule());
 
       expect(DETECTION_EVALUATION_DELAY_IN_SECONDS).toBe(120);
-      expect(findMatchesArg(spies).endTime.getTime()).toBe(
-        READ_UNTIL.getTime(),
+      expect(arrivalRangeOf(findMatchesArg(spies)).until).toBe(
+        asWritten(READ_UNTIL),
       );
     });
 
-    test("the first run looks back one evaluation interval", async () => {
+    test("the first run judges one evaluation interval of arrivals", async () => {
       freezeNow();
 
       const spies: EvaluationSpies = installSpies();
@@ -1707,26 +1993,24 @@ describe("DetectionRuleEvaluator", () => {
         buildRule({ evaluationIntervalInMinutes: 10 }),
       );
 
-      const args: FindDetectionMatchesData = findMatchesArg(spies);
-
-      expect(args.endTime.getTime()).toBe(READ_UNTIL.getTime());
-      expect(args.startTime.getTime()).toBe(
-        OneUptimeDate.addRemoveMinutes(READ_UNTIL, -10).getTime(),
-      );
+      expect(arrivalRangeOf(findMatchesArg(spies))).toEqual({
+        after: asWritten(OneUptimeDate.addRemoveMinutes(READ_UNTIL, -10)),
+        until: asWritten(READ_UNTIL),
+      });
     });
 
-    test("a later run resumes exactly where the previous one stopped", async () => {
+    test("a later run goes on exactly where the previous one stopped", async () => {
       freezeNow();
 
-      const lastEvaluatedAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -37);
+      const lastEvaluatedAt: Date = new Date("2026-09-18T11:23:30.000Z");
       const spies: EvaluationSpies = installSpies();
 
       await DetectionRuleEvaluator.evaluateRule(
         buildRule({ evaluationIntervalInMinutes: 10, lastEvaluatedAt }),
       );
 
-      expect(findMatchesArg(spies).startTime.getTime()).toBe(
-        lastEvaluatedAt.getTime(),
+      expect(arrivalRangeOf(findMatchesArg(spies)).after).toBe(
+        asWritten(lastEvaluatedAt),
       );
     });
 
@@ -1741,16 +2025,56 @@ describe("DetectionRuleEvaluator", () => {
         }),
       );
 
-      expect(findMatchesArg(spies).startTime.getTime()).toBe(
-        OneUptimeDate.addRemoveMinutes(
-          READ_UNTIL,
-          -DETECTION_MAX_LOOKBACK_IN_MINUTES,
-        ).getTime(),
+      expect(arrivalRangeOf(findMatchesArg(spies)).after).toBe(
+        asWritten(
+          OneUptimeDate.addRemoveMinutes(
+            READ_UNTIL,
+            -DETECTION_MAX_LOOKBACK_IN_MINUTES,
+          ),
+        ),
       );
       expect(DETECTION_MAX_LOOKBACK_IN_MINUTES).toBe(24 * 60);
     });
 
-    test("a rule is due on the clock it reads by, so its windows stay as long as its interval", async () => {
+    test("whenever they happened: the read reaches a day before what arrived, and as far ahead as a source's clock may run", async () => {
+      freezeNow();
+
+      const lastEvaluatedAt: Date = new Date("2026-09-18T11:48:30.000Z");
+      const spies: EvaluationSpies = installSpies();
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ evaluationIntervalInMinutes: 10, lastEvaluatedAt }),
+      );
+
+      const args: FindDetectionMatchesData = findMatchesArg(spies);
+
+      expect(args.startTime.getTime()).toBe(
+        OneUptimeDate.addRemoveMinutes(
+          lastEvaluatedAt,
+          -DETECTION_LATE_EVENT_WINDOW_IN_MINUTES,
+        ).getTime(),
+      );
+      expect(args.endTime.getTime()).toBe(
+        OneUptimeDate.addRemoveMinutes(
+          READ_UNTIL,
+          MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES + 1,
+        ).getTime(),
+      );
+      expect(DETECTION_LATE_EVENT_WINDOW_IN_MINUTES).toBe(24 * 60);
+
+      // Each event within a day of when it happened, held to itself.
+      const late: RegExpMatchArray | null = args.whereFragment.query.match(
+        /time >= createdAt - toIntervalSecond\(\{(p\d+):Int32\}\)/,
+      );
+
+      expect(late).not.toBeNull();
+      expect(args.whereFragment.query_params[late![1]!]).toBe(24 * 60 * 60);
+      // Its matches cover events from when the earliest of them happened.
+      expect(args.readFirstSeen).toBe(true);
+      expect(args.arrival).toBeUndefined();
+    });
+
+    test("a rule is due on the clock it reads by, so its runs stay as long as its interval", async () => {
       freezeNow();
 
       const evaluate: Spy = getJestSpyOn(
@@ -1762,7 +2086,13 @@ describe("DetectionRuleEvaluator", () => {
       const dueRule: DetectionRule = buildRule({
         id: new ObjectID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab01"),
         evaluationIntervalInMinutes: 5,
-        lastEvaluatedAt: OneUptimeDate.addRemoveMinutes(READ_UNTIL, -5),
+        lastEvaluatedAt: OneUptimeDate.addRemoveMinutes(
+          OneUptimeDate.addRemoveSeconds(
+            NOW,
+            -DETECTION_EVALUATION_DELAY_IN_SECONDS,
+          ),
+          -5,
+        ),
       });
 
       // Last read up to four minutes before: due in a minute, not now.
@@ -1799,8 +2129,28 @@ describe("DetectionRuleEvaluator", () => {
         .calls[0]?.[0] as { data: JSONObject };
 
       expect((updateArg.data["lastEvaluatedAt"] as Date).getTime()).toBe(
-        findMatchesArg(spies).endTime.getTime(),
+        READ_UNTIL.getTime(),
       );
+      expect(arrivalRangeOf(findMatchesArg(spies)).until).toBe(
+        asWritten(updateArg.data["lastEvaluatedAt"] as Date),
+      );
+    });
+
+    test("a run with nothing new to judge reads nothing and leaves the rule where it is", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies();
+
+      // Its last run already reached past where this one would read up to.
+      const result: DetectionRuleEvaluationResult =
+        await DetectionRuleEvaluator.evaluateRule(
+          buildRule({ lastEvaluatedAt: NOW }),
+        );
+
+      expect(result.matchedGroups).toBe(0);
+      expect(spies.findDetectionMatches).not.toHaveBeenCalled();
+      expect(spies.findDetectionArrivalWindows).not.toHaveBeenCalled();
+      expect(spies.updateOneById).not.toHaveBeenCalled();
     });
 
     test("one group more than a run records is asked for, so it can tell when there were more", async () => {
@@ -1813,6 +2163,701 @@ describe("DetectionRuleEvaluator", () => {
       );
       expect(DETECTION_MAX_FINDINGS_PER_EVALUATION).toBe(10000);
       expect(DETECTION_MAX_GROUPS_PER_EVALUATION).toBe(100);
+    });
+  });
+
+  /*
+   * A rule that counts - a threshold above 1, a distinct count - reads the
+   * windows of its interval on the clock that hold what arrived, each as it
+   * stood when the run's last event arrived, and fires a group the run's
+   * events brought to the count: at most once a window, however its events
+   * arrived (#10337). What the reads say to ClickHouse is pinned in
+   * SecurityEventService's suite; here, which reads a run makes.
+   */
+  describe("what a scheduled run of a rule that counts reads", () => {
+    const NOW: Date = new Date("2026-09-18T12:00:30.500Z");
+    const READ_UNTIL: Date = new Date("2026-09-18T11:58:30.000Z");
+    const LAST_RUN: Date = new Date("2026-09-18T11:48:30.000Z");
+
+    function freezeNow(): void {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        NOW as never,
+      );
+    }
+
+    function countingRule(): DetectionRule {
+      return buildRule({
+        matchCountThreshold: 3,
+        evaluationIntervalInMinutes: 5,
+        lastEvaluatedAt: LAST_RUN,
+        shouldWriteDetectionFinding: false,
+      });
+    }
+
+    function windowsArg(
+      spies: EvaluationSpies,
+      call: number = 0,
+    ): FindDetectionArrivalWindowsData {
+      return spies.findDetectionArrivalWindows.mock.calls[
+        call
+      ]?.[0] as FindDetectionArrivalWindowsData;
+    }
+
+    function matchesArgs(
+      spies: EvaluationSpies,
+    ): Array<FindDetectionMatchesData> {
+      return spies.findDetectionMatches.mock.calls.map(
+        (call: Array<unknown>): FindDetectionMatchesData => {
+          return call[0] as FindDetectionMatchesData;
+        },
+      );
+    }
+
+    function cursorWrites(spies: EvaluationSpies): Array<number> {
+      return spies.updateOneById.mock.calls
+        .map((call: Array<unknown>): unknown => {
+          return (call[0] as { data: JSONObject }).data["lastEvaluatedAt"];
+        })
+        .filter((value: unknown): boolean => {
+          return value instanceof Date;
+        })
+        .map((value: unknown): number => {
+          return (value as Date).getTime();
+        });
+    }
+
+    // Windows whose first events arrived a second apart, from the first second after the last run.
+    function windowsArrivingOneASecond(
+      count: number,
+    ): Array<DetectionArrivalWindow> {
+      return Array.from({ length: count }, (_: unknown, index: number) => {
+        return arrivalWindow(
+          new Date(Date.UTC(2026, 8, 18, 10, 0) + index * 5 * 60 * 1000),
+          new Date(LAST_RUN.getTime() + (index + 1) * 1000),
+        );
+      });
+    }
+
+    test("each window of its interval that holds what arrived, as it stood when the run's last event arrived", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies({
+        windows: [
+          // A late event's window, then the one the run's on-time events fill.
+          arrivalWindow(new Date("2026-09-18T11:15:00.000Z")),
+          arrivalWindow(new Date("2026-09-18T11:50:00.000Z")),
+        ],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(countingRule());
+
+      const windows: FindDetectionArrivalWindowsData = windowsArg(spies);
+
+      expect(spies.findDetectionArrivalWindows).toHaveBeenCalledTimes(1);
+      expect(windows.projectId.toString()).toBe(PROJECT_ID.toString());
+      expect(windows.arrivedAfter.getTime()).toBe(LAST_RUN.getTime());
+      expect(windows.arrivedUntil.getTime()).toBe(READ_UNTIL.getTime());
+      expect(windows.happenedAfter.getTime()).toBe(
+        OneUptimeDate.addRemoveMinutes(
+          LAST_RUN,
+          -DETECTION_LATE_EVENT_WINDOW_IN_MINUTES,
+        ).getTime(),
+      );
+      expect(windows.windowInMinutes).toBe(5);
+      expect(windows.limit).toBe(DETECTION_MAX_WINDOWS_PER_RUN + 1);
+      expect(windows.whereFragment).toBeInstanceOf(Statement);
+
+      expect(
+        matchesArgs(spies).map((args: FindDetectionMatchesData) => {
+          return {
+            from: args.startTime.toISOString(),
+            until: args.endTime.toISOString(),
+            arrival: args.arrival,
+          };
+        }),
+      ).toEqual([
+        {
+          from: "2026-09-18T11:15:00.000Z",
+          until: "2026-09-18T11:20:00.000Z",
+          arrival: {
+            kind: "run",
+            arrivedAfter: LAST_RUN,
+            arrivedUntil: READ_UNTIL,
+            candidateStartTime: new Date("2026-09-18T11:15:00.000Z"),
+            candidateEndTime: new Date("2026-09-18T11:20:00.000Z"),
+          } satisfies DetectionRunArrival,
+        },
+        {
+          from: "2026-09-18T11:50:00.000Z",
+          until: "2026-09-18T11:55:00.000Z",
+          arrival: {
+            kind: "run",
+            arrivedAfter: LAST_RUN,
+            arrivedUntil: READ_UNTIL,
+            candidateStartTime: new Date("2026-09-18T11:50:00.000Z"),
+            candidateEndTime: new Date("2026-09-18T11:55:00.000Z"),
+          } satisfies DetectionRunArrival,
+        },
+      ]);
+
+      // One run: where it got to, recorded once.
+      expect(cursorWrites(spies)).toEqual([READ_UNTIL.getTime()]);
+    });
+
+    test("no window holds what arrived: nothing is counted, and the run still records where it got to", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies({ windows: [] });
+
+      await DetectionRuleEvaluator.evaluateRule(countingRule());
+
+      expect(spies.findDetectionMatches).not.toHaveBeenCalled();
+      expect(cursorWrites(spies)).toEqual([READ_UNTIL.getTime()]);
+    });
+
+    test("a distinct count reads windows too, even at a threshold of 1", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies();
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({
+          distinctCountField: "principalIp",
+          lastEvaluatedAt: LAST_RUN,
+          shouldWriteDetectionFinding: false,
+        }),
+      );
+
+      expect(spies.findDetectionArrivalWindows).toHaveBeenCalledTimes(1);
+      expect(findMatchesArg(spies).arrival?.kind).toBe("run");
+    });
+
+    test("only a rule that fires on each match reads the arrivals alone, with no window", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies();
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ lastEvaluatedAt: LAST_RUN }),
+      );
+
+      expect(spies.findDetectionArrivalWindows).not.toHaveBeenCalled();
+      expect(findMatchesArg(spies).arrival).toBeUndefined();
+    });
+
+    test("arrivals that fill more windows than one run reads are judged up to where they fill that many, and the next run goes on from there", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies();
+      const thirteen: Array<DetectionArrivalWindow> = windowsArrivingOneASecond(
+        DETECTION_MAX_WINDOWS_PER_RUN + 1,
+      );
+
+      spies.findDetectionArrivalWindows
+        .mockResolvedValueOnce(thirteen as never)
+        .mockResolvedValueOnce([thirteen[12]!] as never);
+
+      await DetectionRuleEvaluator.evaluateRule(countingRule());
+
+      // Up to the second before the first window left out started to arrive.
+      const firstStretchEnd: number =
+        thirteen[12]!.firstArrivedAt.getTime() - 1000;
+
+      expect(cursorWrites(spies)).toEqual([
+        firstStretchEnd,
+        READ_UNTIL.getTime(),
+      ]);
+      expect(windowsArg(spies, 1).arrivedAfter.getTime()).toBe(firstStretchEnd);
+      // Twelve windows, then the one left out.
+      expect(spies.findDetectionMatches).toHaveBeenCalledTimes(
+        DETECTION_MAX_WINDOWS_PER_RUN + 1,
+      );
+      expect(
+        matchesArgs(spies)
+          .slice(0, DETECTION_MAX_WINDOWS_PER_RUN)
+          .every((args: FindDetectionMatchesData): boolean => {
+            return (
+              args.arrival?.kind === "run" &&
+              args.arrival.arrivedUntil.getTime() === firstStretchEnd
+            );
+          }),
+      ).toBe(true);
+    });
+
+    test("a turn out of time stops after the stretch it judged, and records it", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies({
+        windows: windowsArrivingOneASecond(DETECTION_MAX_WINDOWS_PER_RUN + 1),
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(countingRule(), {
+        hasTimeLeft: (): boolean => {
+          return false;
+        },
+      });
+
+      expect(spies.findDetectionArrivalWindows).toHaveBeenCalledTimes(1);
+      expect(cursorWrites(spies)).toEqual([LAST_RUN.getTime() + 12 * 1000]);
+    });
+
+    test("when the run's first second alone fills more windows than a run reads, that second is judged whole", async () => {
+      freezeNow();
+
+      const spies: EvaluationSpies = installSpies();
+      const firstSecond: Date = new Date(LAST_RUN.getTime() + 1000);
+      const fifteen: Array<DetectionArrivalWindow> = Array.from(
+        { length: 15 },
+        (_: unknown, index: number): DetectionArrivalWindow => {
+          return arrivalWindow(
+            new Date(Date.UTC(2026, 8, 18, 9, 0) + index * 5 * 60 * 1000),
+            firstSecond,
+          );
+        },
+      );
+
+      spies.findDetectionArrivalWindows
+        .mockResolvedValueOnce(
+          fifteen.slice(0, DETECTION_MAX_WINDOWS_PER_RUN + 1) as never,
+        )
+        .mockResolvedValueOnce(fifteen as never)
+        .mockResolvedValue([] as never);
+
+      await DetectionRuleEvaluator.evaluateRule(countingRule(), {
+        hasTimeLeft: (): boolean => {
+          return false;
+        },
+      });
+
+      // The second read: that one second, without the run's limit.
+      expect(windowsArg(spies, 1).arrivedAfter.getTime()).toBe(
+        LAST_RUN.getTime(),
+      );
+      expect(windowsArg(spies, 1).arrivedUntil.getTime()).toBe(
+        firstSecond.getTime(),
+      );
+      expect(windowsArg(spies, 1).limit).toBeGreaterThan(15);
+      expect(spies.findDetectionMatches).toHaveBeenCalledTimes(15);
+      expect(cursorWrites(spies)).toEqual([firstSecond.getTime()]);
+    });
+  });
+
+  describe("the arrivals a run judges, and the windows it reads", () => {
+    const NOW: Date = new Date("2026-09-18T12:00:30.500Z");
+    const READ_UNTIL: Date = new Date("2026-09-18T11:58:30.000Z");
+
+    test("getScheduledArrivalRange: from the last run, on the second, to two minutes ago", () => {
+      expect(
+        getScheduledArrivalRange({
+          now: NOW,
+          lastEvaluatedAt: new Date("2026-09-18T11:57:29.999Z"),
+          evaluationIntervalInMinutes: 1,
+        }),
+      ).toEqual({
+        arrivedAfter: new Date("2026-09-18T11:57:29.000Z"),
+        arrivedUntil: READ_UNTIL,
+      });
+    });
+
+    test("getScheduledArrivalRange: a rule that never ran, or holds no usable time, judges its last interval", () => {
+      for (const lastEvaluatedAt of [undefined, null, new Date("not a time")]) {
+        expect(
+          getScheduledArrivalRange({
+            now: NOW,
+            lastEvaluatedAt,
+            evaluationIntervalInMinutes: 15,
+          }),
+        ).toEqual({
+          arrivedAfter: OneUptimeDate.addRemoveMinutes(READ_UNTIL, -15),
+          arrivedUntil: READ_UNTIL,
+        });
+      }
+
+      // An interval left out, or under a minute, is a minute.
+      expect(
+        getScheduledArrivalRange({ now: NOW, evaluationIntervalInMinutes: 0 })
+          .arrivedAfter,
+      ).toEqual(OneUptimeDate.addRemoveMinutes(READ_UNTIL, -1));
+    });
+
+    test("getScheduledArrivalRange: a day back at most", () => {
+      expect(
+        getScheduledArrivalRange({
+          now: NOW,
+          lastEvaluatedAt: new Date("2026-08-01T00:00:00.000Z"),
+          evaluationIntervalInMinutes: 5,
+        }).arrivedAfter,
+      ).toEqual(
+        OneUptimeDate.addRemoveMinutes(
+          READ_UNTIL,
+          -DETECTION_MAX_LOOKBACK_IN_MINUTES,
+        ),
+      );
+    });
+
+    test("getArrivalEventTimeBounds: a day before the first arrival, an hour and a minute past the last", () => {
+      expect(
+        getArrivalEventTimeBounds({
+          arrivedAfter: new Date("2026-09-18T11:57:00.000Z"),
+          arrivedUntil: READ_UNTIL,
+        }),
+      ).toEqual({
+        happenedAfter: new Date("2026-09-17T11:57:00.000Z"),
+        happenedBefore: new Date("2026-09-18T12:59:30.000Z"),
+      });
+    });
+
+    test("pickArrivalWindows: every window, by when it starts, when there are no more than a run reads", () => {
+      const range: DetectionRuleArrivalRange = {
+        arrivedAfter: new Date("2026-09-18T11:50:00.000Z"),
+        arrivedUntil: READ_UNTIL,
+      };
+      const late: DetectionArrivalWindow = arrivalWindow(
+        new Date("2026-09-18T09:00:00.000Z"),
+        new Date("2026-09-18T11:55:00.000Z"),
+      );
+      const onTime: DetectionArrivalWindow = arrivalWindow(
+        new Date("2026-09-18T11:50:00.000Z"),
+        new Date("2026-09-18T11:50:01.000Z"),
+      );
+
+      expect(
+        pickArrivalWindows({ windows: [onTime, late], range, maxWindows: 12 }),
+      ).toEqual({
+        judgedUntil: READ_UNTIL,
+        windows: [late, onTime],
+        readFirstSecond: false,
+      });
+    });
+
+    test("pickArrivalWindows: past the limit, up to the second before the first window left out started to arrive", () => {
+      const range: DetectionRuleArrivalRange = {
+        arrivedAfter: new Date("2026-09-18T11:50:00.000Z"),
+        arrivedUntil: READ_UNTIL,
+      };
+      const windows: Array<DetectionArrivalWindow> = [0, 1, 2].map(
+        (index: number): DetectionArrivalWindow => {
+          return arrivalWindow(
+            new Date(Date.UTC(2026, 8, 18, 11, 0) + index * 60 * 1000),
+            new Date(Date.UTC(2026, 8, 18, 11, 51 + index)),
+          );
+        },
+      );
+
+      expect(pickArrivalWindows({ windows, range, maxWindows: 2 })).toEqual({
+        judgedUntil: new Date("2026-09-18T11:52:59.000Z"),
+        windows: windows.slice(0, 2),
+        readFirstSecond: false,
+      });
+    });
+
+    test("pickArrivalWindows: when the first window left out started to arrive in the run's first second, that second is read again whole", () => {
+      const range: DetectionRuleArrivalRange = {
+        arrivedAfter: new Date("2026-09-18T11:50:00.000Z"),
+        arrivedUntil: READ_UNTIL,
+      };
+      const windows: Array<DetectionArrivalWindow> = [0, 1, 2].map(
+        (index: number): DetectionArrivalWindow => {
+          return arrivalWindow(
+            new Date(Date.UTC(2026, 8, 18, 11, 0) + index * 60 * 1000),
+            new Date("2026-09-18T11:50:01.000Z"),
+          );
+        },
+      );
+
+      expect(pickArrivalWindows({ windows, range, maxWindows: 2 })).toEqual({
+        judgedUntil: new Date("2026-09-18T11:50:01.000Z"),
+        windows: [],
+        readFirstSecond: true,
+      });
+    });
+  });
+
+  /*
+   * Two turns of a project can overlap - one whose lease ran out while a
+   * rule was still running, a job BullMQ started again - and each rule's
+   * run takes a lock of its own, so they never judge the same events at
+   * once; under it the rule is read again, so a run that finished since the
+   * turn read it is not repeated.
+   */
+  describe("a turn runs each rule under its own lock", () => {
+    const NOW: Date = new Date("2026-09-18T12:00:30.500Z");
+
+    function freezeNow(): void {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        NOW as never,
+      );
+    }
+
+    function dueRule(id: string): DetectionRule {
+      return buildRule({
+        id: new ObjectID(id),
+        evaluationIntervalInMinutes: 5,
+        lastEvaluatedAt: OneUptimeDate.addRemoveMinutes(NOW, -30),
+      });
+    }
+
+    test("the lock is the rule's own, held as long as a project's lease, and given back", async () => {
+      freezeNow();
+
+      const rule: DetectionRule = dueRule(RULE_ID.toString());
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        rule,
+      ] as never);
+
+      const lock: Spy = getJestSpyOn(Semaphore, "lock").mockResolvedValue({
+        held: true,
+      } as never);
+      const release: Spy = getJestSpyOn(Semaphore, "release").mockResolvedValue(
+        undefined as never,
+      );
+      const evaluate: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(lock).toHaveBeenCalledTimes(1);
+
+      const asked: JSONObject = lock.mock.calls[0]![0] as JSONObject;
+
+      expect(asked["namespace"]).toBe(DETECTION_RULE_RUN_LOCK_NAMESPACE);
+      expect(asked["key"]).toBe(RULE_ID.toString());
+      expect(asked["lockTimeout"]).toBe(
+        SECURITY_PROJECT_WORK_LEASE_TIMEOUT_IN_MS,
+      );
+      // Taken once: a rule another run holds waits for the next turn.
+      expect(asked["acquireAttemptsLimit"]).toBe(1);
+      expect(typeof asked["onLockLost"]).toBe("function");
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith({ held: true });
+    });
+
+    test("a rule another run holds is left for the next turn, and the turn goes on", async () => {
+      freezeNow();
+
+      const held: DetectionRule = dueRule(
+        "aeaeaeae-aeae-4aea-8aea-aeaeaeaeae01",
+      );
+      const free: DetectionRule = dueRule(
+        "aeaeaeae-aeae-4aea-8aea-aeaeaeaeae02",
+      );
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        held,
+        free,
+      ] as never);
+
+      getJestSpyOn(Semaphore, "lock").mockImplementation((async (data: {
+        key: string;
+      }) => {
+        if (data.key === held.id!.toString()) {
+          throw new Error("The lock is held.");
+        }
+
+        return {};
+      }) as never);
+      const release: Spy = getJestSpyOn(Semaphore, "release").mockResolvedValue(
+        undefined as never,
+      );
+      const evaluate: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(
+        evaluate.mock.calls.map((call: Array<unknown>): string => {
+          return (call[0] as DetectionRule).id!.toString();
+        }),
+      ).toEqual([free.id!.toString()]);
+      // Only the lock it took is given back.
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    test("the rule is read again under the lock: a run that finished since the turn read it is not repeated", async () => {
+      freezeNow();
+
+      const stale: DetectionRule = dueRule(RULE_ID.toString());
+      const current: DetectionRule = buildRule({
+        evaluationIntervalInMinutes: 5,
+        // Another turn ran it a moment ago.
+        lastEvaluatedAt: OneUptimeDate.addRemoveSeconds(
+          NOW,
+          -DETECTION_EVALUATION_DELAY_IN_SECONDS,
+        ),
+      });
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        stale,
+      ] as never);
+      const findOne: Spy = getJestSpyOn(
+        DetectionRuleService,
+        "findOneById",
+      ).mockResolvedValue(current as never);
+      const evaluate: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(findOne).toHaveBeenCalledTimes(1);
+      expect(
+        (findOne.mock.calls[0]![0] as { id: ObjectID }).id.toString(),
+      ).toBe(RULE_ID.toString());
+      expect(evaluate).not.toHaveBeenCalled();
+    });
+
+    test("a rule turned off, moved to real time or deleted since the turn read it is left alone", async () => {
+      freezeNow();
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        dueRule(RULE_ID.toString()),
+      ] as never);
+
+      const evaluate: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      const turnedOff: DetectionRule = dueRule(RULE_ID.toString());
+      turnedOff.isEnabled = false;
+      const realTime: DetectionRule = dueRule(RULE_ID.toString());
+      realTime.isRealTime = true;
+
+      for (const current of [turnedOff, realTime, null]) {
+        getJestSpyOn(DetectionRuleService, "findOneById").mockResolvedValue(
+          current as never,
+        );
+
+        await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+      }
+
+      expect(evaluate).not.toHaveBeenCalled();
+    });
+
+    test("a rule that cannot be read again is left to the next turn, and the turn goes on", async () => {
+      freezeNow();
+
+      const unreadable: DetectionRule = dueRule(
+        "afafafaf-afaf-4faf-8faf-afafafafaf01",
+      );
+      const readable: DetectionRule = dueRule(
+        "afafafaf-afaf-4faf-8faf-afafafafaf02",
+      );
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        unreadable,
+        readable,
+      ] as never);
+      getJestSpyOn(DetectionRuleService, "findOneById").mockImplementation(
+        (async (args: { id: ObjectID }) => {
+          if (args.id.toString() === unreadable.id!.toString()) {
+            throw new Error("Postgres is restarting.");
+          }
+
+          return readable;
+        }) as never,
+      );
+      const release: Spy = getJestSpyOn(Semaphore, "release").mockResolvedValue(
+        undefined as never,
+      );
+      const evaluate: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      await expect(
+        DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID),
+      ).resolves.toBeUndefined();
+
+      expect(
+        evaluate.mock.calls.map((call: Array<unknown>): string => {
+          return (call[0] as DetectionRule).id!.toString();
+        }),
+      ).toEqual([readable.id!.toString()]);
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    test("a run whose lock is lost stops after the stretch it is judging, and records it", async () => {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        NOW as never,
+      );
+
+      const lastRun: Date = new Date("2026-09-18T11:48:30.000Z");
+      const rule: DetectionRule = buildRule({
+        matchCountThreshold: 3,
+        evaluationIntervalInMinutes: 5,
+        lastEvaluatedAt: lastRun,
+        shouldWriteDetectionFinding: false,
+      });
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        rule,
+      ] as never);
+
+      let loseLock: (() => void) | null = null;
+
+      getJestSpyOn(Semaphore, "lock").mockImplementation((async (data: {
+        onLockLost: () => void;
+      }) => {
+        loseLock = data.onLockLost;
+        return {};
+      }) as never);
+
+      const spies: EvaluationSpies = installSpies({
+        windows: Array.from(
+          { length: DETECTION_MAX_WINDOWS_PER_RUN + 1 },
+          (_: unknown, index: number): DetectionArrivalWindow => {
+            return arrivalWindow(
+              new Date(Date.UTC(2026, 8, 18, 10, 0) + index * 5 * 60 * 1000),
+              new Date(lastRun.getTime() + (index + 1) * 1000),
+            );
+          },
+        ),
+      });
+
+      spies.findDetectionMatches.mockImplementation((async () => {
+        loseLock?.();
+        return [];
+      }) as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      const written: Array<unknown> = spies.updateOneById.mock.calls
+        .map((call: Array<unknown>): unknown => {
+          return (call[0] as { data: JSONObject }).data["lastEvaluatedAt"];
+        })
+        .filter((value: unknown): boolean => {
+          return value instanceof Date;
+        });
+
+      expect(written).toEqual([new Date(lastRun.getTime() + 12 * 1000)]);
+      expect(spies.findDetectionArrivalWindows).toHaveBeenCalledTimes(1);
+    });
+
+    test("the lock is given back however the run ends", async () => {
+      freezeNow();
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        dueRule(RULE_ID.toString()),
+      ] as never);
+
+      const release: Spy = getJestSpyOn(Semaphore, "release").mockResolvedValue(
+        undefined as never,
+      );
+      installSpies();
+      getJestSpyOn(DetectionRuleEvaluator, "evaluateRule").mockRejectedValue(
+        new Error("clickhouse exploded") as never,
+      );
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(release).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -2294,11 +3339,13 @@ describe("DetectionRuleEvaluator", () => {
       expect(storedError.endsWith("... (truncated)")).toBe(true);
 
       /*
-       * And lastEvaluatedAt is stamped. This is the column whose absence
-       * made the outage unreadable: a rule that never records an attempt
-       * looks identical to a rule nobody ever enabled.
+       * The error is what the rule's row says now: its status reads Run
+       * Failed, so a rule that never got through a run no longer looks
+       * like one nobody enabled. And the rule stays where it was - its
+       * lastEvaluatedAt untouched - so the next run judges the events this
+       * one could not (#10337).
        */
-      expect(write.lastEvaluatedAt).toBeInstanceOf(Date);
+      expect(write.lastEvaluatedAt).toBeUndefined();
     });
 
     test("one rule whose bookkeeping write rejects does not stop the rules after it", async () => {
@@ -2374,10 +3421,10 @@ describe("DetectionRuleEvaluator", () => {
         thirdRule.id!.toString(),
       ]);
 
-      // The two rules behind the poisoned one did get their errors recorded.
+      // The two rules behind the poisoned one did get their errors recorded, and keep their place.
       for (const write of writes.slice(1)) {
         expect(write.lastError).toBe("clickhouse read timed out");
-        expect(write.lastEvaluatedAt).toBeInstanceOf(Date);
+        expect(write.lastEvaluatedAt).toBeUndefined();
       }
     });
 
@@ -2587,9 +3634,17 @@ describe("DetectionRuleEvaluator", () => {
       return record.mock.calls[0]?.[0] as Array<SecurityDetectionSignal>;
     }
 
+    // What the run recorded once it was done: the write that takes the stretch's mark off.
     function storedLastError(spies: EvaluationSpies): unknown {
-      return (spies.updateOneById.mock.calls[0]?.[0] as { data: JSONObject })
-        .data["lastError"];
+      const recorded: Array<JSONObject> = spies.updateOneById.mock.calls
+        .map((call: Array<unknown>): JSONObject => {
+          return (call[0] as { data: JSONObject }).data;
+        })
+        .filter((data: JSONObject): boolean => {
+          return data["evaluatingUntil"] === null;
+        });
+
+      return recorded[recorded.length - 1]?.["lastError"];
     }
 
     test("every group is a finding; the top ones open alerts and cases, the rest share one case", async () => {
@@ -2798,7 +3853,7 @@ describe("DetectionRuleEvaluator", () => {
       expect(args.startTime).toEqual(TEST_START);
       expect(args.endTime).toEqual(TEST_END);
       expect(args.whereFragment.query).toContain(") AND (productName = ");
-      expect(Object.values(args.whereFragment.query_params)).toContain(
+      expect(readStatementValues(args.whereFragment)).toContain(
         "OneUptime setup test",
       );
     });
@@ -3249,7 +4304,7 @@ describe("DetectionRuleEvaluator", () => {
       expect(whereFragment.query).toContain("lowerUTF8(principalUser) = ");
       expect(whereFragment.query).toContain("lowerUTF8(targetUser) = ");
       expect(whereFragment.query).toContain("arrayExists(");
-      expect(Object.values(whereFragment.query_params)).toContain("alice");
+      expect(readStatementValues(whereFragment)).toContain("alice");
 
       expect(result.exceptionsApplied).toBe(1);
       expect(result.matchedGroups).toBe(1);
@@ -3277,6 +4332,42 @@ describe("DetectionRuleEvaluator", () => {
       ).toEqual([RULE_A.toString()]);
       expect(findMatchesArg(spies).whereFragment.query).toContain("NOT ((");
       expect(result.exceptionsApplied).toBe(1);
+    });
+
+    test("an exception that names an API key by its name still skips the key, now named by its id (#10630)", async () => {
+      const keyId: string = "0192f1a0-0000-7000-8000-00000000f001";
+      const apiKey: ApiKey = new ApiKey();
+      apiKey._id = keyId;
+      apiKey.name = "terraform";
+
+      stubFindAll([
+        exception({
+          id: "edededed-eded-4ded-8ded-ededededed09",
+          ruleId: RULE_A,
+          kind: DetectionRuleExceptionKind.Entity,
+          entityType: SecurityEntityType.User,
+          value: "terraform",
+        }),
+      ]);
+      const findKeys: Spy = getJestSpyOn(
+        ApiKeyService,
+        "findAllBy",
+      ).mockResolvedValue([apiKey] as never);
+      const spies: EvaluationSpies = installSpies({ groups: [] });
+
+      await DetectionRuleEvaluator.evaluateRule(buildRule({ id: RULE_A }));
+
+      expect(findKeys).toHaveBeenCalledTimes(1);
+
+      const whereFragment: Statement = findMatchesArg(spies).whereFragment;
+
+      // The name, as events stored before #10630 hold it, and the key's principal.
+      expect(whereFragment.query).toContain("lowerUTF8(principalUser) = ");
+      expect(whereFragment.query).toContain("lowerUTF8(principalUser) IN ");
+      expect(readStatementValues(whereFragment)).toContain("terraform");
+      expect(readStatementValues(whereFragment)).toContainEqual([
+        `api-key:${keyId}`,
+      ]);
     });
 
     test("a rule with no exception reads exactly what it always read", async () => {
@@ -3313,11 +4404,939 @@ describe("DetectionRuleEvaluator", () => {
       const whereFragment: Statement = findMatchesArg(spies).whereFragment;
 
       expect(whereFragment.query).not.toContain("NOT");
-      expect(Object.values(whereFragment.query_params)).toContain(
+      expect(readStatementValues(whereFragment)).toContain(
         "OneUptime setup test",
       );
-      expect(Object.values(whereFragment.query_params)).not.toContain("alice");
+      expect(readStatementValues(whereFragment)).not.toContain("alice");
       expect(result.exceptionsApplied).toBe(0);
+    });
+  });
+
+  /*
+   * EXACTLY ONCE (#10489). A run records where it got to only once it has
+   * done what its matches ask, so a worker that stops in between leaves the
+   * rule where it was. A stretch that found matches is marked on the rule
+   * first (evaluatingUntil), so the next run judges exactly that stretch
+   * again, and every firing is named by its stretch, its window and its
+   * group: its Detection Finding is written under its name, once, and its
+   * case detection and its risk are handed the name, which their own sides
+   * take once (SecurityCaseIngest, SecurityEntityRiskScore).
+   */
+  describe("a run judged again after its worker stopped", () => {
+    const NOW: Date = new Date("2026-09-18T12:00:30.500Z");
+    const LAST_RUN: Date = new Date("2026-09-18T11:50:00.000Z");
+    const MARKED_UNTIL: Date = new Date("2026-09-18T11:55:00.000Z");
+    // Two minutes behind the clock, on the second.
+    const READ_UNTIL: Date = new Date("2026-09-18T11:58:30.000Z");
+
+    function freezeNow(): void {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        NOW as never,
+      );
+    }
+
+    // The arrivals each read of a rule that fires on each match judged, in order.
+    function judgedStretches(
+      spies: EvaluationSpies,
+    ): Array<{ after: unknown; until: unknown }> {
+      return spies.findDetectionMatches.mock.calls.map(
+        (call: Array<unknown>): { after: unknown; until: unknown } => {
+          const args: FindDetectionMatchesData =
+            call[0] as FindDetectionMatchesData;
+          const query: string = args.whereFragment.query;
+          const after: RegExpMatchArray | null = query.match(
+            /createdAt > \{(p\d+):DateTime\}/,
+          );
+          const until: RegExpMatchArray | null = query.match(
+            /createdAt <= \{(p\d+):DateTime\}/,
+          );
+
+          return {
+            after: after ? args.whereFragment.query_params[after[1]!] : null,
+            until: until ? args.whereFragment.query_params[until[1]!] : null,
+          };
+        },
+      );
+    }
+
+    function ruleWrites(spies: EvaluationSpies): Array<JSONObject> {
+      return spies.updateOneById.mock.calls.map(
+        (call: Array<unknown>): JSONObject => {
+          return (call[0] as { data: JSONObject }).data;
+        },
+      );
+    }
+
+    function writtenFindingUids(spies: EvaluationSpies): Array<string> {
+      return spies.insertJsonRows.mock.calls
+        .flatMap((call: Array<unknown>): Array<JSONObject> => {
+          return call[0] as Array<JSONObject>;
+        })
+        .map((row: JSONObject): string => {
+          return String(row["eventUid"]);
+        });
+    }
+
+    function handedSignals(): Array<SecurityDetectionSignal> {
+      return (
+        SecurityCaseIngest.recordDetections as unknown as Spy
+      ).mock.calls.flatMap((call: Array<unknown>) => {
+        return call[0] as Array<SecurityDetectionSignal>;
+      });
+    }
+
+    function handedRisk(): Array<SecurityRiskFinding> {
+      return (
+        SecurityEntityRiskRecorder.record as unknown as Spy
+      ).mock.calls.flatMap((call: Array<unknown>) => {
+        return call[0] as Array<SecurityRiskFinding>;
+      });
+    }
+
+    test("a firing is named by its stretch, its window and its group, the same every time", () => {
+      const stretchStart: Date = LAST_RUN;
+      const windowStart: Date = new Date("2026-09-18T11:45:00.000Z");
+      const alice: string = getDetectionFiringKey({
+        projectId: PROJECT_ID,
+        stretchStart,
+        groupValue: "alice",
+      });
+
+      expect(alice).toBe(
+        getDetectionFiringKey({
+          projectId: PROJECT_ID,
+          stretchStart,
+          groupValue: "alice",
+        }),
+      );
+      // The group's fingerprint keyed in the project (#11130).
+      expect(alice).toBe(
+        `run:${stretchStart.getTime()}:each:${DetectionFingerprint.of({ projectId: PROJECT_ID, kind: DetectionFingerprintKind.DetectionRule, value: "alice" })}`,
+      );
+      // The name it had before, matched so a firing taken under it is taken.
+      expect(
+        getDetectionFormerFiringKeys({
+          projectId: PROJECT_ID,
+          stretchStart,
+          groupValue: "alice",
+        }),
+      ).toEqual([
+        `run:${stretchStart.getTime()}:each:${MetricSeriesFingerprint.computeFingerprint({ groupValue: "alice" })}`,
+      ]);
+      // A group of nothing was never fingerprinted by anything: its name never changed.
+      expect(
+        getDetectionFormerFiringKeys({
+          projectId: PROJECT_ID,
+          stretchStart,
+          groupValue: "",
+        }),
+      ).toEqual([]);
+      expect(
+        getDetectionFiringKey({
+          projectId: PROJECT_ID,
+          stretchStart,
+          groupValue: "",
+        }),
+      ).toBe(
+        `run:${stretchStart.getTime()}:each:${MetricSeriesFingerprint.computeFingerprint({ groupValue: "" })}`,
+      );
+      // Another project names the same firing otherwise.
+      expect(
+        getDetectionFiringKey({
+          projectId: new ObjectID("22222222-2222-4222-8222-2222222222c9"),
+          stretchStart,
+          groupValue: "alice",
+        }),
+      ).not.toBe(alice);
+      // Another group, another stretch, a window: another firing.
+      expect(
+        new Set([
+          alice,
+          getDetectionFiringKey({
+            projectId: PROJECT_ID,
+            stretchStart,
+            groupValue: "bob",
+          }),
+          getDetectionFiringKey({
+            projectId: PROJECT_ID,
+            stretchStart: MARKED_UNTIL,
+            groupValue: "alice",
+          }),
+          getDetectionFiringKey({
+            projectId: PROJECT_ID,
+            stretchStart,
+            windowStart,
+            groupValue: "alice",
+          }),
+          getDetectionOverflowFiringKey({ stretchStart }),
+          getDetectionOverflowFiringKey({ stretchStart, windowStart }),
+        ]).size,
+      ).toBe(6);
+      // Short enough to keep a few dozen of on a detection.
+      expect(alice.length).toBeLessThan(60);
+    });
+
+    test("getStretchToJudgeAgain: the marked stretch, on whole seconds, or none", () => {
+      expect(
+        getStretchToJudgeAgain({
+          lastEvaluatedAt: LAST_RUN,
+          evaluatingUntil: new Date(MARKED_UNTIL.getTime() + 400),
+        }),
+      ).toEqual({ arrivedAfter: LAST_RUN, arrivedUntil: MARKED_UNTIL });
+      expect(getStretchToJudgeAgain({ lastEvaluatedAt: LAST_RUN })).toBeNull();
+      expect(
+        getStretchToJudgeAgain({ evaluatingUntil: MARKED_UNTIL }),
+      ).toBeNull();
+      // A mark at or before where the rule got to is one a run recorded past.
+      expect(
+        getStretchToJudgeAgain({
+          lastEvaluatedAt: MARKED_UNTIL,
+          evaluatingUntil: MARKED_UNTIL,
+        }),
+      ).toBeNull();
+      expect(
+        getStretchToJudgeAgain({
+          lastEvaluatedAt: MARKED_UNTIL,
+          evaluatingUntil: LAST_RUN,
+        }),
+      ).toBeNull();
+    });
+
+    test("a stretch that found matches is marked - where it starts, how far it judged - before any of them does anything", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2)],
+        severities: [buildSeverity("0001", "High")],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ lastEvaluatedAt: LAST_RUN }),
+      );
+
+      const writes: Array<JSONObject> = ruleWrites(spies);
+
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toEqual({
+        lastEvaluatedAt: LAST_RUN,
+        evaluatingUntil: READ_UNTIL,
+      });
+      expect(writes[1]!["lastEvaluatedAt"]).toEqual(READ_UNTIL);
+      expect(writes[1]!["evaluatingUntil"]).toBeNull();
+
+      // The mark first; its alert, finding, case and risk after it; the record last.
+      const markedAt: number = spies.updateOneById.mock.invocationCallOrder[0]!;
+      const recordedAt: number =
+        spies.updateOneById.mock.invocationCallOrder[1]!;
+
+      for (const effect of [
+        spies.alertCreate,
+        spies.insertJsonRows,
+        SecurityCaseIngest.recordDetections as unknown as Spy,
+        SecurityEntityRiskRecorder.record as unknown as Spy,
+      ]) {
+        expect(effect.mock.invocationCallOrder[0]!).toBeGreaterThan(markedAt);
+        expect(effect.mock.invocationCallOrder[0]!).toBeLessThan(recordedAt);
+      }
+    });
+
+    test("a stretch that found nothing is never marked: it does nothing a second pass could repeat", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({ groups: [] });
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ lastEvaluatedAt: LAST_RUN }),
+      );
+
+      const writes: Array<JSONObject> = ruleWrites(spies);
+
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!["lastEvaluatedAt"]).toEqual(READ_UNTIL);
+      expect(writes[0]!["evaluatingUntil"]).toBeNull();
+    });
+
+    test("each firing's finding, case detection and risk carry its name", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2), buildGroup("bob", 1)],
+        severities: [buildSeverity("0001", "High")],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ lastEvaluatedAt: LAST_RUN }),
+      );
+
+      const aliceKey: string = getDetectionFiringKey({
+        projectId: PROJECT_ID,
+        stretchStart: LAST_RUN,
+        groupValue: "alice",
+      });
+      const bobKey: string = getDetectionFiringKey({
+        projectId: PROJECT_ID,
+        stretchStart: LAST_RUN,
+        groupValue: "bob",
+      });
+
+      expect(writtenFindingUids(spies).sort()).toEqual(
+        [
+          `detection:${RULE_ID.toString()}:${expectedFingerprint("alice")}:${aliceKey}`,
+          `detection:${RULE_ID.toString()}:${expectedFingerprint("bob")}:${bobKey}`,
+        ].sort(),
+      );
+
+      const signals: Array<SecurityDetectionSignal> = handedSignals();
+
+      expect(
+        signals.map((signal: SecurityDetectionSignal): unknown => {
+          return [signal.groupValue, signal.firingKey];
+        }),
+      ).toEqual([
+        ["alice", aliceKey],
+        ["bob", bobKey],
+      ]);
+      // Each case detection points at its own finding, under the same name.
+      expect(signals[0]!.eventUid).toContain(aliceKey);
+
+      expect(
+        handedRisk()
+          .map((finding: SecurityRiskFinding): unknown => {
+            return finding.firingKey;
+          })
+          .sort(),
+      ).toEqual([aliceKey, bobKey].sort());
+    });
+
+    test("a rule left marked is judged again on exactly the marked stretch first, then goes on, and the mark goes", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2)],
+        severities: [buildSeverity("0001", "High")],
+      });
+      getJestSpyOn(SecurityEventService, "findBy").mockResolvedValue(
+        [] as never,
+      );
+
+      const rule: DetectionRule = buildRule({ lastEvaluatedAt: LAST_RUN });
+      rule.evaluatingUntil = MARKED_UNTIL;
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      // The marked stretch exactly, though the clock moved on; then the rest.
+      expect(judgedStretches(spies)).toEqual([
+        {
+          after: OneUptimeDate.toClickhouseDateTime(LAST_RUN),
+          until: OneUptimeDate.toClickhouseDateTime(MARKED_UNTIL),
+        },
+        {
+          after: OneUptimeDate.toClickhouseDateTime(MARKED_UNTIL),
+          until: OneUptimeDate.toClickhouseDateTime(READ_UNTIL),
+        },
+      ]);
+
+      const writes: Array<JSONObject> = ruleWrites(spies);
+
+      // The marked stretch is not marked again; it is recorded, and the mark goes.
+      expect(writes[0]).toMatchObject({
+        lastEvaluatedAt: MARKED_UNTIL,
+        evaluatingUntil: null,
+      });
+      // The stretch after it is a new one: marked, then recorded.
+      expect(writes[1]).toEqual({
+        lastEvaluatedAt: MARKED_UNTIL,
+        evaluatingUntil: READ_UNTIL,
+      });
+      expect(writes[2]).toMatchObject({
+        lastEvaluatedAt: READ_UNTIL,
+        evaluatingUntil: null,
+      });
+
+      // The marked stretch's firing has the name its first pass gave it.
+      expect(handedSignals()[0]!.firingKey).toBe(
+        getDetectionFiringKey({
+          projectId: PROJECT_ID,
+          stretchStart: LAST_RUN,
+          groupValue: "alice",
+        }),
+      );
+      expect(handedSignals()[1]!.firingKey).toBe(
+        getDetectionFiringKey({
+          projectId: PROJECT_ID,
+          stretchStart: MARKED_UNTIL,
+          groupValue: "alice",
+        }),
+      );
+    });
+
+    test("judged again, a stretch looks for the findings its first pass wrote and writes only the ones it does not find", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2), buildGroup("bob", 1)],
+        severities: [buildSeverity("0001", "High")],
+      });
+      const aliceUid: string = `detection:${RULE_ID.toString()}:${expectedFingerprint("alice")}:${getDetectionFiringKey({ projectId: PROJECT_ID, stretchStart: LAST_RUN, groupValue: "alice" })}`;
+      const lookedFor: Spy = getJestSpyOn(
+        SecurityEventService,
+        "findBy",
+      ).mockImplementation((async () => {
+        const written: SecurityEvent = new SecurityEvent();
+        written.eventUid = aliceUid;
+        return [written];
+      }) as never);
+
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: LAST_RUN,
+        evaluationIntervalInMinutes: 5,
+      });
+      rule.evaluatingUntil = MARKED_UNTIL;
+      // Nothing more arrives after the marked stretch.
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        new Date(MARKED_UNTIL.getTime() + 2 * 60 * 1000) as never,
+      );
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      // One read for the stretch's findings, by their names, from where it started.
+      expect(lookedFor).toHaveBeenCalledTimes(1);
+      const query: JSONObject = (
+        lookedFor.mock.calls[0]![0] as { query: JSONObject }
+      ).query;
+      expect((query["eventUid"] as Includes).values).toContain(aliceUid);
+      expect(query["projectId"]).toEqual(PROJECT_ID);
+
+      // Alice's finding was written by the first pass: only Bob's is.
+      expect(writtenFindingUids(spies)).toEqual([
+        `detection:${RULE_ID.toString()}:${expectedFingerprint("bob")}:${getDetectionFiringKey({ projectId: PROJECT_ID, stretchStart: LAST_RUN, groupValue: "bob" })}`,
+      ]);
+      // Alice's case detection still points at it.
+      expect(
+        handedSignals().find((signal: SecurityDetectionSignal): boolean => {
+          return signal.groupValue === "alice";
+        })!.eventUid,
+      ).toBe(aliceUid);
+    });
+
+    test("judged again across #11130, a finding its first pass wrote under the unkeyed id is found, never written twice, and its case detection points at it", async () => {
+      freezeNow();
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2), buildGroup("bob", 1)],
+        severities: [buildSeverity("0001", "High")],
+      });
+      const formerFiringKey: string = getDetectionFormerFiringKeys({
+        projectId: PROJECT_ID,
+        stretchStart: LAST_RUN,
+        groupValue: "alice",
+      })[0]!;
+      const formerAliceUid: string = `detection:${RULE_ID.toString()}:${legacyFingerprint("alice")}:${formerFiringKey}`;
+      const lookedFor: Spy = getJestSpyOn(
+        SecurityEventService,
+        "findBy",
+      ).mockImplementation((async () => {
+        const written: SecurityEvent = new SecurityEvent();
+        written.eventUid = formerAliceUid;
+        return [written];
+      }) as never);
+
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: LAST_RUN,
+        evaluationIntervalInMinutes: 5,
+      });
+      rule.evaluatingUntil = MARKED_UNTIL;
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        new Date(MARKED_UNTIL.getTime() + 2 * 60 * 1000) as never,
+      );
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      // Looked for under both names.
+      const query: JSONObject = (
+        lookedFor.mock.calls[0]![0] as { query: JSONObject }
+      ).query;
+      expect((query["eventUid"] as Includes).values).toEqual(
+        expect.arrayContaining([
+          formerAliceUid,
+          `detection:${RULE_ID.toString()}:${expectedFingerprint("alice")}:${getDetectionFiringKey({ projectId: PROJECT_ID, stretchStart: LAST_RUN, groupValue: "alice" })}`,
+        ]),
+      );
+      // Only Bob's finding is written, under the keyed id.
+      expect(writtenFindingUids(spies)).toEqual([
+        `detection:${RULE_ID.toString()}:${expectedFingerprint("bob")}:${getDetectionFiringKey({ projectId: PROJECT_ID, stretchStart: LAST_RUN, groupValue: "bob" })}`,
+      ]);
+
+      const alice: SecurityDetectionSignal = handedSignals().find(
+        (signal: SecurityDetectionSignal): boolean => {
+          return signal.groupValue === "alice";
+        },
+      )!;
+
+      expect(alice.eventUid).toBe(formerAliceUid);
+      // Its case detection is matched by both fingerprints and both firing names.
+      expect(alice.fingerprint).toBe(expectedFingerprint("alice"));
+      expect(alice.formerFingerprints).toEqual([legacyFingerprint("alice")]);
+      expect(alice.formerFiringKeys).toEqual([formerFiringKey]);
+    });
+
+    test("a first pass never looks for findings: its firings are new", async () => {
+      freezeNow();
+      installSpies({
+        groups: [buildGroup("alice", 2)],
+        severities: [buildSeverity("0001", "High")],
+      });
+      const lookedFor: Spy = getJestSpyOn(SecurityEventService, "findBy");
+
+      await DetectionRuleEvaluator.evaluateRule(
+        buildRule({ lastEvaluatedAt: LAST_RUN }),
+      );
+
+      expect(lookedFor).not.toHaveBeenCalled();
+    });
+
+    test("a rule that counts names each firing by its window too, and its marked stretch reads its windows again over exactly that stretch", async () => {
+      freezeNow();
+      const windowStart: Date = new Date("2026-09-18T11:50:00.000Z");
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 5)],
+        severities: [buildSeverity("0001", "High")],
+        windows: [
+          arrivalWindow(windowStart, new Date(LAST_RUN.getTime() + 60000)),
+        ],
+      });
+      getJestSpyOn(SecurityEventService, "findBy").mockResolvedValue(
+        [] as never,
+      );
+
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: LAST_RUN,
+        matchCountThreshold: 5,
+      });
+      rule.evaluatingUntil = MARKED_UNTIL;
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      const windowReads: Array<{ arrivedAfter: Date; arrivedUntil: Date }> =
+        spies.findDetectionArrivalWindows.mock.calls.map(
+          (call: Array<unknown>) => {
+            return call[0] as { arrivedAfter: Date; arrivedUntil: Date };
+          },
+        );
+
+      expect(windowReads[0]!.arrivedAfter).toEqual(LAST_RUN);
+      expect(windowReads[0]!.arrivedUntil).toEqual(MARKED_UNTIL);
+      expect(handedSignals()[0]!.firingKey).toBe(
+        getDetectionFiringKey({
+          projectId: PROJECT_ID,
+          stretchStart: LAST_RUN,
+          windowStart,
+          groupValue: "alice",
+        }),
+      );
+    });
+
+    test("a setup test names no firing and marks nothing", async () => {
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2)],
+      });
+
+      await DetectionRuleEvaluator.evaluateRule(buildRule(), {
+        setupTest: {
+          restrictTo: SQL`1`,
+          startTime: new Date("2026-09-18T11:00:00.000Z"),
+          endTime: new Date("2026-09-18T12:00:00.000Z"),
+        },
+      });
+
+      expect(ruleWrites(spies)).toHaveLength(0);
+      expect(
+        handedSignals().every((signal: SecurityDetectionSignal): boolean => {
+          return signal.firingKey === undefined;
+        }),
+      ).toBe(true);
+    });
+
+    test("a real-time run names no firing: a write's events are judged once as they arrive", async () => {
+      const spies: EvaluationSpies = installSpies({
+        groups: [buildGroup("alice", 2)],
+        severities: [buildSeverity("0001", "High")],
+      });
+
+      await DetectionRuleEvaluator.evaluateRealTime(buildRule(), {
+        restrictTo: SQL`1`,
+        startTime: new Date("2026-09-18T11:00:00.000Z"),
+        endTime: new Date("2026-09-18T12:00:00.000Z"),
+        candidates: [
+          {
+            id: "0192f1a0-0000-7000-8000-000000000001",
+            time: "2026-09-18T11:30:00.000Z",
+          } as never,
+        ],
+      });
+
+      expect(
+        ruleWrites(spies).some((data: JSONObject): boolean => {
+          return data["evaluatingUntil"] !== undefined;
+        }),
+      ).toBe(false);
+      expect(handedSignals()[0]!.firingKey).toBeUndefined();
+      expect(
+        writtenFindingUids(spies)[0]!.endsWith(
+          getDetectionFiringKey({
+            projectId: PROJECT_ID,
+            stretchStart: new Date("2026-09-18T11:00:00.000Z"),
+            groupValue: "alice",
+          }),
+        ),
+      ).toBe(false);
+    });
+  });
+
+  /*
+   * BACKING OFF (#10490). A rule whose run fails stays where it was, so the
+   * next run judges the same events and nothing is lost (#10337) - but it
+   * was then tried every minute, and each try read a longer stretch. Now it
+   * says when it failed (lastFailedAt) and is tried again at its next
+   * interval, or within the hour when its interval is longer; and the run
+   * that works judges everything since its last good run, however long it
+   * failed, a day at a time, so a failure never skips an event.
+   */
+  describe("a rule whose runs keep failing", () => {
+    const FAILED_AT: Date = new Date("2026-09-18T10:00:00.000Z");
+    const MINUTE: number = 60 * 1000;
+    const DELAY: number = DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000;
+
+    test("is tried again at its next interval, or within the hour when that is longer", () => {
+      expect(DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES).toBe(60);
+
+      for (const [interval, minutes] of [
+        [1, 1],
+        [5, 5],
+        [30, 30],
+        [60, 60],
+        [120, 60],
+        [1440, 60],
+      ] as Array<[number, number]>) {
+        expect(
+          getDetectionRetryAt({
+            lastFailedAt: FAILED_AT,
+            evaluationIntervalInMinutes: interval,
+          }),
+        ).toEqual(new Date(FAILED_AT.getTime() + minutes * MINUTE));
+      }
+
+      // A rule whose last run worked has no retry.
+      expect(
+        getDetectionRetryAt({ evaluationIntervalInMinutes: 60 }),
+      ).toBeNull();
+      expect(
+        getDetectionRetryAt({ lastFailedAt: new Date("never") }),
+      ).toBeNull();
+    });
+
+    test("is due no sooner than its retry, on the clock rules are due by", () => {
+      // Its last good run a day and an hour before: due by its interval an hour ago, and it failed.
+      const lastEvaluatedAt: Date = new Date(
+        FAILED_AT.getTime() - 25 * 60 * MINUTE,
+      );
+
+      // Its interval passed long ago; the retry, an hour after it failed, is what it waits for.
+      expect(
+        getDetectionRuleDueTime({
+          lastEvaluatedAt,
+          lastFailedAt: FAILED_AT,
+          evaluationIntervalInMinutes: 1440,
+        }),
+      ).toBe(FAILED_AT.getTime() + 60 * MINUTE - DELAY);
+
+      // A one-minute rule is tried every minute still.
+      expect(
+        getDetectionRuleDueTime({
+          lastEvaluatedAt,
+          lastFailedAt: FAILED_AT,
+          evaluationIntervalInMinutes: 1,
+        }),
+      ).toBe(FAILED_AT.getTime() + MINUTE - DELAY);
+
+      // A rule whose last run worked is due one interval after it, as always.
+      expect(
+        getDetectionRuleDueTime({
+          lastEvaluatedAt,
+          evaluationIntervalInMinutes: 30,
+        }),
+      ).toBe(lastEvaluatedAt.getTime() + 30 * MINUTE);
+      expect(getDetectionRuleDueTime({})).toBe(0);
+
+      // Its next interval, when that comes after the retry.
+      const justRan: Date = new Date(FAILED_AT.getTime() - MINUTE);
+
+      expect(
+        getDetectionRuleDueTime({
+          lastEvaluatedAt: justRan,
+          lastFailedAt: FAILED_AT,
+          evaluationIntervalInMinutes: 90,
+        }),
+      ).toBe(justRan.getTime() + 90 * MINUTE);
+    });
+
+    test("is catching up while its failures are recent: within the day it is tried at least hourly", () => {
+      expect(
+        isCatchingUpAfterFailures({
+          now: new Date(FAILED_AT.getTime() + 30 * MINUTE),
+          lastFailedAt: FAILED_AT,
+        }),
+      ).toBe(true);
+      expect(
+        isCatchingUpAfterFailures({
+          now: new Date(
+            FAILED_AT.getTime() + DETECTION_MAX_LOOKBACK_IN_MINUTES * MINUTE,
+          ),
+          lastFailedAt: FAILED_AT,
+        }),
+      ).toBe(true);
+      // Failed days ago and not tried since: a rule that was off, or workers that were down.
+      expect(
+        isCatchingUpAfterFailures({
+          now: new Date(
+            FAILED_AT.getTime() +
+              (DETECTION_MAX_LOOKBACK_IN_MINUTES + 1) * MINUTE,
+          ),
+          lastFailedAt: FAILED_AT,
+        }),
+      ).toBe(false);
+      expect(isCatchingUpAfterFailures({ now: FAILED_AT })).toBe(false);
+      expect(
+        isCatchingUpAfterFailures({
+          now: FAILED_AT,
+          lastFailedAt: new Date(FAILED_AT.getTime() + MINUTE),
+        }),
+      ).toBe(false);
+    });
+
+    test("catching up, it judges everything since its last good run, past the day a rule otherwise reads back", () => {
+      const now: Date = new Date(FAILED_AT.getTime() + 10 * MINUTE);
+      const lastGoodRun: Date = new Date(now.getTime() - 3 * 24 * 60 * MINUTE);
+
+      expect(
+        getScheduledArrivalRange({
+          now,
+          lastEvaluatedAt: lastGoodRun,
+          evaluationIntervalInMinutes: 60,
+          lastFailedAt: FAILED_AT,
+        }).arrivedAfter,
+      ).toEqual(lastGoodRun);
+
+      // A failure from before it was turned off: a day back at most, as before.
+      expect(
+        getScheduledArrivalRange({
+          now,
+          lastEvaluatedAt: lastGoodRun,
+          evaluationIntervalInMinutes: 60,
+          lastFailedAt: new Date(now.getTime() - 2 * 24 * 60 * MINUTE),
+        }).arrivedAfter,
+      ).toEqual(
+        new Date(
+          Math.floor((now.getTime() - DELAY) / 1000) * 1000 -
+            DETECTION_MAX_LOOKBACK_IN_MINUTES * MINUTE,
+        ),
+      );
+    });
+
+    test("getNextStretch: a day of arrivals at most", () => {
+      const start: Date = new Date("2026-09-15T10:00:00.000Z");
+      const end: Date = new Date("2026-09-18T11:30:00.000Z");
+
+      expect(getNextStretch(start, end)).toEqual({
+        arrivedAfter: start,
+        arrivedUntil: new Date(
+          start.getTime() + DETECTION_MAX_LOOKBACK_IN_MINUTES * MINUTE,
+        ),
+      });
+
+      const near: Date = new Date(start.getTime() + 5 * MINUTE);
+
+      expect(getNextStretch(start, near)).toEqual({
+        arrivedAfter: start,
+        arrivedUntil: near,
+      });
+    });
+
+    test("a run that fails says when, beside why, and leaves the rule where it was", async () => {
+      const now: Date = new Date("2026-09-18T12:00:30.500Z");
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        now as never,
+      );
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        buildRule({ lastEvaluatedAt: new Date("2026-09-18T11:00:00.000Z") }),
+      ] as never);
+
+      const spies: EvaluationSpies = installSpies();
+      spies.findDetectionMatches.mockRejectedValue(
+        new Error("Timeout exceeded") as never,
+      );
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      const written: JSONObject = (
+        spies.updateOneById.mock.calls[0]?.[0] as { data: JSONObject }
+      ).data;
+
+      expect(written["lastError"]).toBe("Timeout exceeded");
+      expect(written["lastFailedAt"]).toEqual(now);
+      expect(
+        Object.prototype.hasOwnProperty.call(written, "lastEvaluatedAt"),
+      ).toBe(false);
+    });
+
+    test("a run that works clears it: the rule is due on its interval again", async () => {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        new Date("2026-09-18T12:00:30.500Z") as never,
+      );
+      const spies: EvaluationSpies = installSpies({ groups: [] });
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: new Date("2026-09-18T11:00:00.000Z"),
+      });
+      rule.lastFailedAt = new Date("2026-09-18T11:30:00.000Z");
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      const recorded: JSONObject = (
+        spies.updateOneById.mock.calls[0]?.[0] as { data: JSONObject }
+      ).data;
+
+      expect(recorded["lastFailedAt"]).toBeNull();
+      expect(recorded["lastError"]).toBeNull();
+    });
+
+    test("a turn leaves a failing rule alone until its retry, then runs it", async () => {
+      const failedAt: Date = new Date("2026-09-18T11:00:00.000Z");
+      const rule: DetectionRule = buildRule({
+        // Its last good run more than a day before: its interval came due, and it failed.
+        lastEvaluatedAt: new Date("2026-09-17T08:00:00.000Z"),
+        evaluationIntervalInMinutes: 1440,
+      });
+      rule.lastFailedAt = failedAt;
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        rule,
+      ] as never);
+      const evaluateRule: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({ ruleId: RULE_ID.toString() } as never);
+      const clock: Spy = getJestSpyOn(OneUptimeDate, "getCurrentDate");
+
+      // Half an hour after it failed: not yet, though it used to be tried every minute.
+      clock.mockReturnValue(
+        new Date(failedAt.getTime() + 30 * MINUTE) as never,
+      );
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+      expect(evaluateRule).not.toHaveBeenCalled();
+
+      // An hour after it failed: tried again.
+      clock.mockReturnValue(
+        new Date(failedAt.getTime() + 60 * MINUTE) as never,
+      );
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+      expect(evaluateRule).toHaveBeenCalledTimes(1);
+    });
+
+    test("the cron queues a project only once one of its failing rules is due again", async () => {
+      const failedAt: Date = new Date("2026-09-18T11:00:00.000Z");
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: new Date("2026-09-17T08:00:00.000Z"),
+        evaluationIntervalInMinutes: 1440,
+      });
+      rule.lastFailedAt = failedAt;
+
+      const findAll: Spy = getJestSpyOn(
+        DetectionRuleService,
+        "findAllBy",
+      ).mockResolvedValue([rule] as never);
+      const enqueue: Spy = getJestSpyOn(
+        SecurityProjectWork,
+        "enqueueProjects",
+      ).mockResolvedValue(0 as never);
+      const clock: Spy = getJestSpyOn(OneUptimeDate, "getCurrentDate");
+
+      clock.mockReturnValue(
+        new Date(failedAt.getTime() + 30 * MINUTE) as never,
+      );
+      await DetectionRuleEvaluator.enqueueProjectsWithDueRules();
+      clock.mockReturnValue(
+        new Date(failedAt.getTime() + 60 * MINUTE) as never,
+      );
+      await DetectionRuleEvaluator.enqueueProjectsWithDueRules();
+
+      expect(
+        (findAll.mock.calls[0]?.[0] as { select: JSONObject }).select[
+          "lastFailedAt"
+        ],
+      ).toBe(true);
+      expect(
+        enqueue.mock.calls.map((call: Array<unknown>): number => {
+          return (call[1] as Array<unknown>).length;
+        }),
+      ).toEqual([0, 1]);
+    });
+
+    test("catching up after days of failures, a run judges them a day at a time and records each", async () => {
+      const now: Date = new Date("2026-09-18T12:00:30.500Z");
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        now as never,
+      );
+      const spies: EvaluationSpies = installSpies({ groups: [] });
+      const lastGoodRun: Date = new Date("2026-09-15T23:00:00.000Z");
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: lastGoodRun,
+        evaluationIntervalInMinutes: 60,
+      });
+      rule.lastFailedAt = new Date(now.getTime() - 61 * MINUTE);
+
+      await DetectionRuleEvaluator.evaluateRule(rule);
+
+      const cursors: Array<unknown> = spies.updateOneById.mock.calls.map(
+        (call: Array<unknown>): unknown => {
+          return (call[0] as { data: JSONObject }).data["lastEvaluatedAt"];
+        },
+      );
+
+      expect(cursors).toEqual([
+        new Date("2026-09-16T23:00:00.000Z"),
+        new Date("2026-09-17T23:00:00.000Z"),
+        new Date("2026-09-18T11:58:30.000Z"),
+      ]);
+    });
+
+    test("a turn reads its rules' exceptions back to the oldest stretch one of them catches up from", async () => {
+      const now: Date = new Date("2026-09-18T12:00:30.500Z");
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        now as never,
+      );
+      const lastGoodRun: Date = new Date("2026-09-15T23:00:00.000Z");
+      const rule: DetectionRule = buildRule({
+        lastEvaluatedAt: lastGoodRun,
+        evaluationIntervalInMinutes: 60,
+      });
+      rule.lastFailedAt = new Date(now.getTime() - 61 * MINUTE);
+
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        rule,
+      ] as never);
+      installSpies({ groups: [] });
+      const loadForProject: Spy = getJestSpyOn(
+        DetectionRuleExceptions,
+        "loadForProject",
+      ).mockResolvedValue(new Map() as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      const read: { from: Date } = loadForProject.mock.calls[0]?.[0] as {
+        from: Date;
+      };
+
+      // A day before the first arrival it judges: the events it judges may have happened then.
+      expect(read.from).toEqual(
+        getArrivalEventTimeBounds({
+          arrivedAfter: lastGoodRun,
+          arrivedUntil: now,
+        }).happenedAfter,
+      );
     });
   });
 });

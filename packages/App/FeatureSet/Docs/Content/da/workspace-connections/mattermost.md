@@ -25,7 +25,7 @@ flowchart TB
 
 To forbindelser får det til at virke:
 
-- **Projektets forbindelse**, lavet én gang: en botkonto på din Mattermost-server, i det team, OneUptime slår op i. Den slår beskederne op, opretter kanalerne og tilføjer folk til dem.
+- **Projektets forbindelse**, lavet én gang: en botkonto på din Mattermost-server, i de teams, OneUptime slår op i. Den slår beskederne op, opretter kanalerne og tilføjer folk til dem.
 - **Hver persons egen forbindelse**: personens Mattermost-konto knyttet til personens OneUptime-konto. Knapper handler som den person, med personens rettigheder i projektet.
 
 Ét Mattermost-team kan være forbundet til mere end ét projekt, for eksempel produktion og staging. En knap handler i projektet for den post, dens besked handler om.
@@ -47,20 +47,34 @@ OneUptime behøver ikke at have noget sat op på sin egen server til Mattermost:
 
 ### Føj botten til dit team
 
-Føj botten til det team, OneUptime skal slå op i, ligesom du ville tilføje en person: **Main Menu** > **Invite People**, og invitér `@oneuptime`. OneUptime opretter kun kanaler og slår kun op i det team.
+Føj botten til hvert team, OneUptime skal slå op i, ligesom du ville tilføje en person: **Main Menu** > **Invite People**, og invitér `@oneuptime`. OneUptime opretter kun kanaler og slår kun op i de teams, botten er medlem af.
 
 ### Forbind projektet
 
-Gå i OneUptime til **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, og klik på **Forbind med Mattermost**. Angiv din servers adresse, for eksempel `https://chat.example.com`, og bottens adgangstoken. OneUptime kontrollerer tokenet hos din server, før den gemmer noget. Hvis botten er i mere end ét team, spørger OneUptime, hvilket den skal slå op i. Indtil et workspace er forbundet, indeholder sektionen **Arbejdsområde** i menuerne Hændelser, Advarsler, Planlagt vedligeholdelse, Monitorer og Vagtordning **Forbind et arbejdsområde**, som også fører hertil.
+Gå i OneUptime til **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, og klik på **Forbind med Mattermost**. Angiv din servers adresse, for eksempel `https://chat.example.com`, og bottens adgangstoken. OneUptime kontrollerer tokenet hos din server, før den gemmer noget. Hvis botten er i mere end ét team, spørger OneUptime, hvilket af dem der er standardteamet: det team, en notifikationsregel, der ikke nævner et team, opretter sine kanaler i. Indtil et workspace er forbundet, indeholder sektionen **Arbejdsområde** i menuerne Hændelser, Advarsler, Planlagt vedligeholdelse, Monitorer og Vagt **Forbind et arbejdsområde**, som også fører hertil.
 
 ### Tilføj en notifikationsregel
 
 Gå til **Hændelser** > **Arbejdsområde** > **Mattermost**, og opret en regel. For eksempel en, der opretter en Mattermost-kanal for hver ny hændelse med alle, der arbejder på den. Se [Notifikationsregler](#notifikationsregler).
 :::
 
-Bottens adgangstoken gemmes kun på OneUptime-serveren, krypteret sammen med projektets andre hemmeligheder, og vises aldrig igen. Serveradressen, teamet og bottens brugernavn vises for alle i projektet på Mattermost-indstillingssiden.
+Bottens adgangstoken gemmes kun på OneUptime-serveren, krypteret sammen med projektets andre hemmeligheder, og vises aldrig igen. Serveradressen, teamene og bottens brugernavn vises for alle i projektet på Mattermost-indstillingssiden.
 
-Et projekt er forbundet med ét Mattermost-team. For at flytte det til et andet team eller en anden server skal du først afbryde forbindelsen: **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, derefter **⋯** > **Afbryd forbindelsen til Mattermost**. At afbryde forbindelsen fjerner også tilknytningen af hvert medlems egen Mattermost-konto, deres Mattermost-notifikationsmetoder og de vagtregler, der bruger dem. Dine notifikationsregler og opsummeringer bevares, til du forbinder igen.
+Et projekt er forbundet med én Mattermost-server. For at flytte det til en anden server skal du først afbryde forbindelsen: **Projektindstillinger** > **Arbejdsområde** > **Mattermost**, derefter **⋯** > **Afbryd forbindelsen til Mattermost**. At afbryde forbindelsen fjerner også tilknytningen af hvert medlems egen Mattermost-konto, deres Mattermost-notifikationsmetoder og de vagtregler, der bruger dem. Dine notifikationsregler og opsummeringer bevares, til du forbinder igen.
+
+## Mere end ét team
+
+OneUptime virker i hvert team på din Mattermost-server, som botten er medlem af:
+
+1. Føj i Mattermost botten til hvert team, der skal bruge OneUptime, ligesom du ville tilføje en person: åbn teamet, og derefter **Main Menu** > **Invite People**.
+2. Kortet **Mattermost-teams** under **Projektindstillinger** > **Arbejdsområde** > **Mattermost** viser disse teams, standardteamet først. Klik på **Opdater**, når du har føjet botten til et nyt team.
+
+- **Hvilket team en regel bruger.** Notifikationsregler vælger det **Mattermost-team**, deres kanaler ligger i. Står feltet tomt, opretter reglen sin kanal i standardteamet og leder først dér efter de kanaler, den nævner, og derefter i bottens andre teams.
+- **Hvilket team en opsummering bruger.** Opsummeringer, på fanen **Oversigt** i **Hændelser** og **Advarsler**, vælger også det **Mattermost-team**, deres kanaler ligger i. Står feltet tomt, leder en opsummering først efter sine kanaler i standardteamet og derefter i bottens andre teams.
+- **Standardteamet.** Det er det team, du forbandt projektet med. **Gør til standard** på kortet gør et andet team til standard, for en rolle, der må forbinde projektet.
+- **Hvor OneUptime virker.** Knapperne i OneUptimes beskeder og de formularer, de åbner, virker i hvert af disse teams. I et team, botten er fjernet fra, siger en knap kun, at teamet ikke længere er forbundet.
+- **Et standardteam, botten er fjernet fra.** Kortet siger det. Tilføj botten igen i Mattermost, eller gør et andet team til standard.
+- **Et team, en regel nævner, som botten er fjernet fra.** Regelens kort siger det, og reglen bruger ikke et andet team i stedet. Tilføj botten til teamet igen i Mattermost, eller vælg et andet team i reglen: dens formular viser stadig det gamle valg, så du kan ændre det.
 
 ## Forbind din egen Mattermost-konto
 
@@ -86,27 +100,27 @@ For at blive tilkaldt via direkte besked, når du har vagt, tilføjer du Matterm
 3. Klik på **Send Test Message** i dens række. Beskeden ankommer som en direkte besked fra projektets bot.
 :::
 
-At tilføje den sætter den straks ind i dine vagtregler, så tilkald når dig i Mattermost fra da af. Ændr, hvilke tilkald den får, under **Brugerindstillinger** > **Vagtregler**. Hvert tilkald har et link til at bekræfte det og et til at eskalere det. Hvis du afbryder forbindelsen til din Mattermost-konto, fjernes denne metode og de vagtregler, der bruger den.
+At tilføje den sætter den straks ind i dine vagtregler, så tilkald når dig i Mattermost fra da af. Ændr, hvilke tilkald den får, under **Brugerindstillinger** > **Sådan når man mig**. Hvert tilkald har et link til at bekræfte det og et til at eskalere det. Hvis du afbryder forbindelsen til din Mattermost-konto, fjernes denne metode og de vagtregler, der bruger den.
 
 ## Notifikationsregler
 
-En notifikationsregel siger, hvilke begivenheder der slås op i Mattermost, og hvor. Hvert produkt har sine egne regler, under **Arbejdsområde** > **Mattermost** i sin menu: **Hændelser** (med **Hændelse Episoder** og en fane **Oversigt**), **Advarsler** (med **Advarsel Episoder** og **Oversigt**), **Planlagt vedligeholdelse**, **Monitorer**, **Vagtordning** og **Sikkerhedshændelser**. De virker som Slacks: se [Notifikationsregler](/docs/workspace-connections/slack#notifikationsregler) for betingelser, destinationer og hvem der kommer med i en kanal.
+En notifikationsregel siger, hvilke begivenheder der slås op i Mattermost, og hvor. Hvert produkt har sine egne regler, under **Arbejdsområde** > **Mattermost** i sin menu: **Hændelser** (med **Hændelsesepisoder** og en fane **Oversigt**), **Advarsler** (med **Advarselsepisoder** og **Oversigt**), **Planlagt vedligeholdelse**, **Monitorer**, **Vagt**, **Sikkerhedshændelser** og **SLOs**. De virker som Slacks: se [Notifikationsregler](/docs/workspace-connections/slack#notifikationsregler) for betingelser, destinationer, de opdateringer en regel slår op, og hvem der kommer med i en kanal. Vagtbeskeder er som i Slack, én linje ved hvert vagtskifte: se [Vagtbeskeder](/docs/workspace-connections/slack#vagtbeskeder). Et tidspunkt i en vagtbesked, fx når en vagt slutter, vises med ord i tidszonen for politikkens tidsplan: "until Sat, Nov 14 at 5:50 PM EST". Uden en tidszone at bruge, og i alle andre beskeder, vises et tidspunkt i UTC: Mattermost kan ikke vise det i hver læsers egen tidszone.
 
 En kanal, som en regel opretter, får navn efter sin post: hændelse INC-42 får `inc-42`. Mattermost tager små bogstaver, tal, `-` og `_`, op til 64 tegn, med et bogstav eller et tal først og sidst, og regelformularen viser navnet, mens du skriver. Findes der allerede en kanal med det navn, fx en arkiveret, tilføjer OneUptime `-2`, `-3` og så videre. En privat hændelse, advarsel eller episode får en privat kanal.
 
-For at slå op i en eksisterende kanal angiver du dens navn, som det står i kanalens adresse, for eksempel `incidents` for `chat.example.com/team/channels/incidents`, eller dens visningsnavn. OneUptime melder sig selv ind i en offentlig kanal første gang, den slår op der. Føj botten til en privat kanal i Mattermost, før en regel slår op i den.
+For at slå op i en eksisterende kanal angiver du dens navn, som det står i kanalens adresse, for eksempel `incidents` for `chat.example.com/team/channels/incidents`, eller dens visningsnavn. OneUptime melder sig selv ind i en offentlig kanal første gang, den slår op der. Føj botten til en privat kanal i Mattermost, før en regel slår op i den. Når botten er i mere end ét team, vælger en regel også det team, dens kanaler ligger i: se [Mere end ét team](#mere-end-ét-team).
 
 Folk kommer med i en regels kanal via den Mattermost-konto, de har forbundet, eller ellers via den Mattermost-konto, der har deres e-mailadresse, når din server viser e-mailadresser for botten (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime nævner dem, den ikke kunne tilføje, i én besked i kanalen, med et link til at forbinde deres konto.
 
-En hændelse, advarsel, episode eller planlagt vedligeholdelse med sin egen kanal har **Åbn i Mattermost** i toppen af sin side i OneUptime, ved siden af tilstandsknapperne. Den åbner kanalen i en ny fane, på din Mattermost-server. En post med to egne kanaler viser dem begge under knappen. En post, der også har kanaler i Slack eller Microsoft Teams, har i stedet én knap, **Åbn kanal**, der viser dem alle. De eksisterende kanaler, dine regler slår op i, tilbydes ikke.
+En hændelse, advarsel, episode eller vedligeholdelseshændelse med sin egen kanal har **Åbn i Mattermost** i toppen af sin side i OneUptime, ved siden af tilstandsknapperne. Den åbner kanalen i en ny fane, på din Mattermost-server. En post med to egne kanaler viser dem begge under knappen. En post, der også har kanaler i Slack eller Microsoft Teams, har i stedet én knap, **Åbn kanal**, der viser dem alle. De eksisterende kanaler, dine regler slår op i, tilbydes ikke.
 
-**Testregel** i en regels række slår en testbesked for den regel op i de kanaler, den nævner, ligesom for Slack.
+**Test regel** i en regels række slår en testbesked for den regel op i de kanaler, den nævner, ligesom for Slack. **Send test nu** på en oversigt svarer som for Slack: **Oversigt sendt**, eller **Testen mislykkedes** med hver kanal, der ikke fik den, og hvorfor. Hvert opslag, og hvorfor et mislykkedes under **Årsag**, vises i **Projektindstillinger** > **Notifikationer** > **Notifikationslogs**, på fanen **Arbejdsområde**.
 
 OneUptimes beskeder underretter ingen gennem det, de citerer: et navn eller en beskrivelse, der indeholder `@channel`, `@here` eller `@someone`, vises, som det er skrevet, og pinger ingen.
 
 ## Hvem der er i en posts kanal
 
-En hændelse, advarsel, episode eller planlagt vedligeholdelse med sin egen Mattermost-kanal har kortet **Mattermost-kanal** på sin side i OneUptime. Kortet viser kanalen, som et link, der åbner den på din Mattermost-server, om den er privat, og hvem der er i den, dig først. Fra kortet, uden en Mattermost-administrator:
+En hændelse, advarsel, episode eller vedligeholdelseshændelse med sin egen Mattermost-kanal har kortet **Mattermost-kanal** på sin side i OneUptime. Kortet viser kanalen, som et link, der åbner den på din Mattermost-server, om den er privat, og hvem der er i den, dig først. Fra kortet, uden en Mattermost-administrator:
 
 - **Deltag i kanal** tilføjer dig, når du ikke er i kanalen.
 - **Tilføj personer** åbner en liste over projektets personer og teams: vælg en person for at tilføje personen, eller et team for at tilføje alle i det.
@@ -114,7 +128,7 @@ En hændelse, advarsel, episode eller planlagt vedligeholdelse med sin egen Matt
 OneUptimes bot tilføjer dem, ligesom den tilføjer personerne i en regels kanal. Botten bliver i de kanaler, den opretter, så det virker også for en privat kanal, som alle har forladt. En post, der også har kanaler i Slack eller Microsoft Teams, viser dem alle på ét kort **Chatkanaler**.
 
 - **Hvem der må tilføje personer.** Den, der må redigere posten: **Projektejer**, **Projektadministrator**, **Projektmedlem**, **Hændelsesadministrator** og **Hændelsesmedlem** for en hændelse, eller **Edit Incident** i en brugerdefineret rolle, og den samme tilladelse for en advarsel, en episode eller en begivenhed (for eksempel **Edit Alert**). Alle andre ser, hvem der er i kanalen, og hvordan de kommer ind.
-- **Hvem der kan tilføjes.** En person, OneUptime kan finde i Mattermost, via den konto, personen har forbundet, eller ellers via e-mailadressen, når din server viser e-mailadresser til botten, og som er i det team, projektet er forbundet med. En gæstekonto i det team kan også tilføjes: Mattermost lader en kanals medlemmer tilføje gæster. Kortet nævner dem, det ikke kunne tilføje, og hvorfor.
+- **Hvem der kan tilføjes.** En person, OneUptime kan finde i Mattermost, via den konto, personen har forbundet, eller ellers via e-mailadressen, når din server viser e-mailadresser til botten, og som er i kanalens team. En gæstekonto i det team kan også tilføjes: Mattermost lader en kanals medlemmer tilføje gæster. Kortet nævner dem, det ikke kunne tilføje, og hvorfor.
 - **Hvad der registreres.** Hvem der blev tilføjet, og af hvem, i postens feed (**Kanalmedlem tilføjet**) og under **Projektindstillinger** > **Notifikationer** > **Notifikationslogs** på fanen **Arbejdsområde**.
 - **En arkiveret kanal.** Kortet viser stadig, hvem der er i den, og tilføjer ingen, før kanalen er gendannet fra arkivet i Mattermost.
 - **En kanal, botten er fjernet fra.** Mattermost viser kun en kanals personer til nogen, der er i den, også for en offentlig kanal, så kortet siger, at det ikke kan se kanalen. En i kanalen kan tilføje botten igen i Mattermost. OneUptime deltager også selv i en offentlig kanal igen, næste gang det slår op der.
@@ -131,11 +145,15 @@ OneUptimes beskeder har knapper og en menu **More actions** til det, færre har 
 | **Hændelsesepisode, advarselsepisode** | **Acknowledge**, **Resolve**, **Add Note**, **Change State**, **Execute On-Call Policy** |
 | **Planlagt vedligeholdelse** | **Mark as Ongoing**, **Mark as Complete**, **Add Note**, **Change State** |
 
-**Add Note**, **Change State**, **Change Severity** og **Execute On-Call Policy** åbner en formular i Mattermost. En note på en hændelse eller en planlagt vedligeholdelsesbegivenhed kan være offentlig, vist på statussiden, eller privat; en note på en privat hændelse er altid privat, og på en advarsel også altid privat. Hver besked har også et link, der åbner dens post i OneUptime, til alt andet.
+**Add Note**, **Change State**, **Change Severity** og **Execute On-Call Policy** åbner en formular i Mattermost. Den politik, som **Execute On-Call Policy** starter, tilkalder sine personer, indtil en af dem svarer, eller hændelsen, advarslen eller episoden er løst, også når nogen allerede har bekræftet den, som formularen siger. En note på en hændelse eller en vedligeholdelseshændelse kan være offentlig, vist på statussiden, eller privat; en note på en privat hændelse er altid privat, og på en advarsel også altid privat. Hver besked har også et link, der åbner dens post i OneUptime, til alt andet. Når projektets offentlige noter kræver godkendelse, venter en offentlig note fra formularen på den, og en besked, kun du ser, siger, hvem den venter på: se [Godkendelse af offentlige noter](/docs/incidents/notes-owners-and-feed#godkendelse-af-offentlige-noter).
 
 Hvis din Mattermost-konto ikke er forbundet endnu, siger en knap det, med et link til **Brugerindstillinger** > **Arbejdsområde** > **Mattermost**. Forbind din konto, og tryk så på knappen igen.
 
 Hvert tryk registreres under **Projektindstillinger** > **Notifikationer** > **Notifikationslogs** på fanen **Arbejdsområde**, med hvem der trykkede.
+
+## Godkend en offentlig note
+
+Når projektets offentlige noter kræver godkendelse, og du slår Mattermost til for **Godkendelse af offentlige noter** i dine notifikationsindstillinger, kommer hver offentlig note, der venter på et trin, du godkender, til dine direkte beskeder med OneUptimes bot: hvem der sendte den, hvilket trin den venter på, noten, **Approve**, **Reject** og et link til noten i OneUptime. **Approve** godkender den for det trin; på det sidste trin hedder den **Approve and publish**, og noten offentliggøres med det samme. **Reject** åbner en formular, der spørger hvorfor: en begrundelse er påkrævet, og notens forfatter ser den. Knapperne handler som dig, efter de samme regler som i OneUptime, og svarer i en besked, som kun du ser. Et tryk, efter at en anden har afgjort, eller efter at noten eller dens trin er ændret, afgør intet og siger, hvad der skete. Når noten er afgjort, ændres hver godkenders besked om den, også din, så den siger, hvad der skete: godkendt for sit trin og hvem den nu venter på, offentliggjort, afvist, ændret eller sendt til godkendelse igen, offentliggjort uden godkendelse eller slettet. Den beholder sit link til noten i OneUptime, og **Approve** og **Reject** er væk. Hvis din Mattermost-konto ikke er forbundet, så forbind den under **Brugerindstillinger** > **Arbejdsområde** > **Mattermost**, og tryk så på knappen igen. Når godkendelsestrinnene ændres, mens en note venter, ændres din besked om den også, hvis noten ikke længere venter på dit trin, eller du ikke længere bliver spurgt, og dem, den nu venter på, får deres egen besked. Se [Godkendelse af offentlige noter](/docs/incidents/notes-owners-and-feed#godkendelse-af-offentlige-noter).
 
 ## Netværk og selvhosting
 
@@ -152,9 +170,14 @@ Hver knap, OneUptime slår op, bærer en signatur, der kontrolleres, når der tr
 | --- | --- |
 | **Mattermost did not accept the access token** | Kopiér bottens token igen. Mattermost viser det kun én gang: opret et nyt under **Integrations** > **Bot Accounts**, hvis du får brug for det. |
 | **The bot account is not a member of any team** | Føj botten til dit team i Mattermost, og forbind så igen. |
+| Et team, du har føjet botten til, står ikke på kortet **Mattermost-teams** | Klik på **Opdater** på kortet. |
+| **OneUptime's bot is not a member of this Mattermost team** | Du har valgt et team, botten har forladt. Føj botten til det i Mattermost, og klik så på **Opdater**. |
+| **OneUptime's bot may not create channels in the Mattermost team this rule names** | Føj botten til det team i Mattermost, eller vælg et andet team i reglen. |
+| **OneUptime's bot is not a member of the Mattermost team chosen for the channel** | Føj botten til det team i Mattermost, eller vælg et andet team i reglen. |
+| **OneUptime's bot is no longer a member of the project's default Mattermost team** | Tilføj botten til det team igen i Mattermost, eller gør et andet team til standard. |
 | **OneUptime could not reach the Mattermost server** | Tjek adressen, og at OneUptime kan nå den. Se [Netværk og selvhosting](#netværk-og-selvhosting). |
 | **The bot is not a member of the private Mattermost channel** | Føj botten til kanalen i Mattermost. |
 | En knap gør intet, eller Mattermost siger, at den ikke kunne fuldføre handlingen | Mattermost kan ikke nå OneUptime. Se [Netværk og selvhosting](#netværk-og-selvhosting). |
 | Der kommer ingen direkte besked med dit link | Tjek brugernavnet, og at botten er i et team, du er med i. |
 | Kanalkortet siger, at OneUptime ikke kan se kanalen | Kanalen er slettet, eller botten er fjernet fra den. Hvis den stadig findes, kan en i kanalen tilføje botten igen i Mattermost. |
-| Kanalkortet siger, at en person ikke er i Mattermost-teamet | Tilføj personen i Mattermost til det team, projektet er forbundet med, og tilføj vedkommende derefter igen. |
+| Kanalkortet siger, at en person ikke er i Mattermost-teamet | Tilføj personen i Mattermost til kanalens team, og tilføj vedkommende derefter igen. |

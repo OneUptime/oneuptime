@@ -16,7 +16,7 @@ OneUptime 可以與你的團隊已經在用的工具配合使用。警示工具�
 ```mermaid title="傳入與傳出"
 flowchart TB
     tool["警示工具或<br/>安全工具"] -->|"傳入"| record["事件或警示，<br/>呼叫待命人員"]
-    record -->|"傳出"| workflow["工作流程，例如<br/>On Create Incident"]
+    record -->|"傳出"| workflow["工作流程，例如<br/>建立事件時"]
     workflow -->|"API 呼叫<br/>或訊息"| other["工單、呼叫<br/>或聊天工具"]
     other -.->|"Webhook 回傳"| record
 ```
@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- | --- |
 | 內建連接 | OneUptime 自己連接的工具。只需填寫表單，無需建置任何東西。 | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[安全性事件](/docs/telemetry/security-events) 連接 |
 | 工作流程範本 | 雙向保持同步的工單工具、監控問題、安全性事件報告，以及聊天訊息。選擇一個範本並填寫幾項設定即可。 | [Jira](/docs/integrations/jira)、[Microsoft Dynamics 365](/docs/integrations/microsoft-dynamics-365)、[Huntress](/docs/integrations/huntress)、[Zabbix](/docs/integrations/zabbix)、[Datadog](/docs/integrations/datadog)、[New Relic](/docs/integrations/new-relic) |
-| Incoming Request 監測器 | 傳送 Webhook 的警示工具。無需工作流程，每條警示對應一個事件，通知待命人員，並在警示恢復時解決。 | [Zabbix](/docs/integrations/zabbix)、[Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager)、[Grafana](/docs/integrations/grafana) |
+| 傳入請求監測器 | 傳送 Webhook 的警示工具。無需工作流程，每條警示對應一個事件，通知待命人員，並在警示恢復時解決。 | [Zabbix](/docs/integrations/zabbix)、[Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager)、[Grafana](/docs/integrations/grafana) |
 | 你自己建置的工作流程 | 任何帶有 Webhook 或 REST API 的工具，以及你自己的任何邏輯。 | [PagerDuty](/docs/integrations/pagerduty)、[Opsgenie](/docs/integrations/opsgenie)、[ServiceNow](/docs/integrations/servicenow) |
 
 從表格頂部開始看：越靠上的方式，需要維護的東西越少。
@@ -61,6 +61,9 @@ flowchart TB
 | [Okta System Log](/docs/integrations/okta) | 傳入 | 把 Okta 登入、帳戶變更和威脅偵測匯入安全性事件。 |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 傳入 | 把 Microsoft Entra ID 登入和目錄變更以及 Microsoft 365 稽核日誌匯入安全性事件。 |
 | [Google Workspace](/docs/integrations/google-workspace) | 傳入 | 把 Google Workspace 登入、管理員變更和 Google 自身的偵測匯入安全性事件。 |
+| [Cloudflare](/docs/integrations/cloudflare) | 傳入 | 把 Cloudflare 防火牆封鎖、質詢和記錄的請求匯入安全性事件，與到達你的應用程式的請求並列。 |
+| [CrowdSec](/docs/integrations/crowdsec) | 傳入 | 把 CrowdSec 警示匯入安全性事件，並在 CrowdSec 中封鎖你封鎖的位址。 |
+| [NeuVector](/docs/integrations/neuvector) | 傳入 | 把 NeuVector 容器執行階段警示與 CVE 掃描報告匯入安全性事件，並透過劇本隔離受感染的容器。 |
 
 ### 工單與 IT 服務管理
 
@@ -112,14 +115,14 @@ flowchart TB
 
 ### 傳入：另一個工具把資料傳送到 OneUptime
 
-對於警示工具，先從 [Incoming Request 監測器](/docs/monitor/incoming-request-monitor#接收其他系統的警示) 開始：它為每條警示建立一個事件，並在恢復時解決，無需建置任何東西。需要自己的邏輯時，再建置工作流程：
+對於警示工具，先從 [傳入請求監測器](/docs/monitor/incoming-request-monitor#接收其他系統的警示) 開始：它為每條警示建立一個事件，並在恢復時解決，無需建置任何東西。需要自己的邏輯時，再建置工作流程：
 
 :::steps
 1. 開啟 **工作流程**，點選 **建立工作流程**，然後點選 **從零開始**。為工作流程命名，然後點選 **建立工作流程**。
 2. 點選虛線的 **選擇啟動此工作流程的方式** 區塊，選擇 **Webhook**。點選該觸發器，然後點選 **複製 URL**。
 3. 在另一個工具中，把它的 Webhook 以 `POST` 請求傳送到該 URL，並帶上 `Content-Type: application/json`。
-4. 新增處理它的區塊。這些區塊透過 `{{local.components.webhook-1.returnValues.request-body.status}}` 這樣的引用讀取請求：用 **If / Else** 區塊檢查某個欄位，再用 **Create One Incident** 宣告事件。
-5. 在 **建構器** 頂部開啟 **已啟用**，從另一個工具傳送一次測試，然後開啟 **日誌 → 執行記錄** 檢視收到了什麼。
+4. 新增處理它的區塊。這些區塊透過 `{{local.components.webhook-1.returnValues.request-body.status}}` 這樣的引用讀取請求：用 **如果 / 否則** 區塊檢查某個欄位，再用 **建立單個事件** 宣告事件。
+5. 在 **建構器** 頂部開啟 **已啟用**，從另一個工具傳送一次測試，然後開啟 **執行記錄** 檢視收到了什麼。
 :::
 
 URL 是唯一的憑證，所以要像對待密碼一樣對待它。請參閱 [Webhook](/docs/workflows/triggers#webhook)。
@@ -128,9 +131,9 @@ URL 是唯一的憑證，所以要像對待密碼一樣對待它。請參閱 [We
 
 :::steps
 1. 按照[下文](#妥善保管憑證)所示，把該工具的 API 金鑰儲存為一個密鑰全域變數。
-2. 建立一個工作流程，點選虛線區塊並選擇一個事件觸發器，例如 **On Create Incident**。點選該觸發器：它的 **Fields to pass on** 已經包含 **標題**，所以點選 **新增欄位**，再選擇要傳送的其他欄位，例如 **描述**。
-3. 點選 **新增元件**，新增一個 **API Post (JSON)** 區塊。把觸發器的 **Success** 點連接到它。
-4. 填寫它的 **URL**，在 **Request Headers** 中填入 `Authorization` 標頭，在 **Request Body** 中填入事件的欄位，例如 `{{local.components.incident-on-create-1.returnValues.model.title}}`。
+2. 建立一個工作流程，點選虛線區塊並選擇一個事件觸發器，例如 **建立事件時**。點選該觸發器：它的 **要傳遞的欄位** 已經包含 **標題**，所以點選 **新增欄位**，再選擇要傳送的其他欄位，例如 **描述**。
+3. 點選 **新增元件**，新增一個 **API 呼叫 POST (JSON)** 區塊。把觸發器的 **成功** 點連接到它。
+4. 填寫它的 **URL**，在 **請求標頭** 中填入 `Authorization` 標頭，在 **請求內文** 中填入事件的欄位，例如 `{{local.components.incident-on-create-1.returnValues.model.title}}`。
 5. 點選 **執行工作流程**，在 **事件** 中選擇一個事件，然後執行。測試執行會真的傳送請求。然後開啟 **已啟用**。
 :::
 
@@ -141,9 +144,9 @@ URL 是唯一的憑證，所以要像對待密碼一樣對待它。請參閱 [We
 永遠不要把 API 金鑰或權杖貼上到區塊中。把它儲存一次，作為密鑰全域變數：
 
 :::steps
-1. 前往 **工作流程 → 全域變數**，點選 **建立工作流程 變數**。
+1. 前往 **工作流程 → 全域變數**，點選 **建立工作流程變數**。
 2. 為它命名，例如 `JIRA_AUTH`，然後點選 **下一步**。
-3. 把金鑰貼上到 **內容** 中，開啟 **密鑰**，然後點選 **建立工作流程 變數**。
+3. 把金鑰貼上到 **內容** 中，開啟 **密鑰**，然後點選 **建立工作流程變數**。
 :::
 
 任何區塊都可以用 `{{global.variables.JIRA_AUTH}}` 讀取它。變數的內容儲存後就無法再讀回，密鑰變數在執行日誌中會被替換為 `[REDACTED]`。對於會過期的權杖，例如 Microsoft Entra ID 的權杖，[OAuth 2.0 變數](/docs/workflows/variables#oauth-20-變數會自動重新整理的權杖) 會自行取得新權杖。請參閱 [工作流程變數](/docs/workflows/variables#全域變數)。

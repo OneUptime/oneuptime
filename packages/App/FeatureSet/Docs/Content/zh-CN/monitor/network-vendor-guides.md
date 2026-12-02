@@ -1,11 +1,13 @@
 # 网络设备厂商指南(Sophos、Extreme、Cambium)
 
-如何用 OneUptime 端到端地监控三种常见环境：带 IPsec 隧道、WAN 链路和 SD-WAN 的 Sophos Firewall（XGS、SFOS）；带 Fabric 的 Extreme Networks 交换机（EXOS / Switch Engine 和 Fabric Engine / VOSS）；以及 Cambium Networks cnMatrix 交换机和 Enterprise Wi-Fi 接入点，细到每个射频的信道和发射功率。
+如何用 OneUptime 端到端地监控三种常见环境：带 IPsec 隧道、WAN 链路和 SD-WAN 的 Sophos Firewall（XGS、SFOS）；带 Fabric 的 Extreme Networks 交换机（EXOS / Switch Engine 和 Fabric Engine / VOSS）；以及 Cambium Networks cnMatrix 交换机和 Enterprise Wi-Fi 接入点，细到每个射频的信道和发射功率。这些指南也涵盖 SAN 交换机（Brocade Fabric OS 和 Cisco MDS 9000），细到每个 Fibre Channel 端口的错误。
 
 :::cards
 - [Sophos Firewall](#sophos-firewall-xgs-sfos): 隧道、WAN 链路、网关和 SD-WAN。
 - [Extreme Networks](#extreme-networks-exos-switch-engine-和-fabric-engine-voss): 交换机、Fabric 及其硬件。
 - [Cambium Networks](#cambium-networks-enterprise-wi-fi-和-cnmatrix): 细到每个射频的接入点，以及 cnMatrix 交换机。
+- [Brocade Fabric OS](#brocade-fabric-os): Fibre Channel 端口、光模块、传感器和 Fabric 事件。
+- [Cisco MDS 9000](#cisco-mds-9000): Fibre Channel 接口、VSAN、慢速排空和端口监控告警。
 :::
 
 ## 工作原理
@@ -30,8 +32,8 @@ flowchart TB
 ```
 
 - 每台设备一个[网络设备](/docs/monitor/network-device-monitor)，由能到达它的探测器轮询，并带有一个厂商模板，提供合适的健康 OID 和 [SNMP 表](/docs/monitor/network-device-monitor#snmp-表)。
-- 每台设备一个用于警报的 Network Device 监视器。从设备页面创建它，[推荐警报](/docs/monitor/network-device-monitor#推荐警报包)就会自动填好，其中包括为每个知道何为健康的表设置的按行警报。对于设备群，[警报策略](/docs/monitor/network-device-monitor#警报策略)会在每台设备上维持一个监视器。
-- 对于厂商只在日志中报告的内容：发送到探测器的 syslog（OneUptime 会自行把它读取为[网络事件](/docs/monitor/network-events)）、按隧道或网关各发一次警报的[带 Group By 的日志监视器](/docs/monitor/logs-monitor#按分组告警group-by)，以及把这些日志中的数字绘制成图表的[日志记录规则](/docs/telemetry/log-recording-rules)。
+- 每台设备一个用于警报的 网络设备 监视器。从设备页面创建它，[推荐警报](/docs/monitor/network-device-monitor#推荐警报包)就会自动填好，其中包括为每个知道何为健康的表设置的按行警报。对于设备群，[警报策略](/docs/monitor/network-device-monitor#警报策略)会在每台设备上维持一个监视器。
+- 对于厂商只在日志中报告的内容：发送到探测器的 syslog（OneUptime 会自行把它读取为[网络事件](/docs/monitor/network-events)）、按隧道或网关各发一次警报的[带 Group By 的日志监视器](/docs/monitor/logs-monitor#按分组警报group-by)，以及把这些日志中的数字绘制成图表的[日志记录规则](/docs/telemetry/log-recording-rules)。
 
 ## Sophos Firewall (XGS / SFOS)
 
@@ -58,13 +60,13 @@ flowchart TB
 
 ### 对每条 IPsec 隧道发出警报
 
-在设备页面上点击**创建监视器**。推荐警报包括 **IPsec Tunnels: row unhealthy**，即在 `ipsec_tunnels` 表上 Row 为 `*` 的 **SNMP Table Row Is Unhealthy** 条件：它为每条非 active 的隧道打开一个以隧道命名的事件，并在隧道恢复时逐个解决。
+在设备页面上点击**创建监视器**。推荐警报包括 **IPsec Tunnels: row unhealthy**，即在 `ipsec_tunnels` 表上 Row 为 `*` 的 **SNMP 表行是否不健康** 条件：它为每条非 active 的隧道打开一个以隧道命名的事件，并在隧道恢复时逐个解决。
 
 Sophos 报告为 active 的隧道只说明其安全关联已建立。要证明有流量通过，请从一个站点的探测器向每条隧道对端的主机添加 [Ping 监视器](/docs/monitor/ping-monitor)，并在**网络 → 拓扑 → 站点链路** 下把隧道绘制为两个[站点](/docs/monitor/network-sites)之间的站点链路，绑定到该监视器：地图上的链路随后会显示该监视器的颜色。
 
 ### WAN 链路
 
-- **端口健康状况。** 接口遍历已经测量了每个 WAN 端口的状态、入站和出站比特、利用率和错误。在防火墙的监视器上，将**接口**设为 WAN 端口名称（或设为 `*` 表示每个端口）的 **SNMP Interface Is Down** 或 **SNMP Interface Utilization (in %)** 条件会按链路发出警报。
+- **端口健康状况。** 接口遍历已经测量了每个 WAN 端口的状态、入站和出站比特、利用率和错误。在防火墙的监视器上，将**接口**设为 WAN 端口名称（或设为 `*` 表示每个端口）的 **SNMP 接口是否宕机** 或 **SNMP 接口利用率（%）** 条件会按链路发出警报。
 - **路径质量。** 每条链路的延迟、丢包率和抖动从防火墙外部测量：从 OneUptime 云探测器到每条 WAN 链路公网地址的 Ping 监视器，以及从站点的探测器到每个 ISP 网关的 Ping 监视器。这些监视器上的丢包率和抖动条件会按链路发出警报，**网络 → 拓扑 → 延迟矩阵** 则可以一眼看到每个探测器与每个监视器的对比。
 - **流量。** SFOS 导出 NetFlow v5。把它发送到探测器的 UDP 2055（探测器的流收集器默认在此监听），设备的 **流量** 页面就会显示每条 WAN 链路上谁在和谁通信；详情见[网络流量](/docs/monitor/network-traffic)。
 
@@ -88,7 +90,7 @@ Sophos 报告为 active 的隧道只说明其安全关联已建立。要证明�
 
 ### Trap
 
-每条 Sophos 通知都是同一个 Trap `sfosNotification`（`1.3.6.1.4.1.2604.5.1.8.1.1`），事件以文本形式放在 `sfosTrapMessage`（`1.3.6.1.4.1.2604.5.1.8.1.2`）中。要对某一类事件发出警报，请把 **SNMP Trap Received (Trap OID)** 等于 `1.3.6.1.4.1.2604.5.1.8.1.1` 与针对该 varbind 的 **SNMP Trap Varbind Value** 组合起来，例如包含 `IPSec`。把防火墙的 Trap 目标设为 SNMP v2c：探测器的 Trap 接收器接收 v1 和 v2c Trap。
+每条 Sophos 通知都是同一个 Trap `sfosNotification`（`1.3.6.1.4.1.2604.5.1.8.1.1`），事件以文本形式放在 `sfosTrapMessage`（`1.3.6.1.4.1.2604.5.1.8.1.2`）中。要对某一类事件发出警报，请把 **收到的 SNMP Trap（Trap OID）** 等于 `1.3.6.1.4.1.2604.5.1.8.1.1` 与针对该 varbind 的 **SNMP Trap Varbind 值** 组合起来，例如包含 `IPSec`。把防火墙的 Trap 目标设为 SNMP v2c：探测器的 Trap 接收器接收 v1 和 v2c Trap。
 
 ## Extreme Networks (EXOS / Switch Engine 和 Fabric Engine / VOSS)
 
@@ -105,7 +107,7 @@ Sophos 报告为 active 的隧道只说明其安全关联已建立。要证明�
 
 ### Fabric 和硬件警报
 
-Fabric Engine 交换机上的推荐警报包括 **Fabric Adjacencies (IS-IS): row unhealthy**，为邻接未建立的每个邻居打开一个事件。Fabric Engine 还会在邻接变化时发送一个 Trap，即 `rcnIsisPlsbAdjStateTrap`（`1.3.6.1.4.1.2272.1.21.0.281`），针对它的 **SNMP Trap Received (Trap OID)** 条件能在几秒内、赶在下一次轮询之前发出警报。
+Fabric Engine 交换机上的推荐警报包括 **Fabric Adjacencies (IS-IS): row unhealthy**，为邻接未建立的每个邻居打开一个事件。Fabric Engine 还会在邻接变化时发送一个 Trap，即 `rcnIsisPlsbAdjStateTrap`（`1.3.6.1.4.1.2272.1.21.0.281`），针对它的 **收到的 SNMP Trap（Trap OID）** 条件能在几秒内、赶在下一次轮询之前发出警报。
 
 电源、风扇、温度传感器和堆叠成员都是声明了健康值的表，所以它们在推荐警报中各有一个按行警报。
 
@@ -129,10 +131,10 @@ IQ Engine（HiveOS）接入点和 ExtremeCloud IQ Controller 有各自的厂商�
 
 | 警报 | 条件 |
 | --- | --- |
-| 射频被关闭 | **SNMP Table Row Is Unhealthy**，属于推荐警报 |
-| 发射功率发生变化 | **SNMP Table Value**，列 TX Power，不等于你规划的功率 |
-| 拥挤的射频 | **SNMP Table Value**，列 Clients，大于你的上限 |
-| 嘈杂的信道 | **SNMP Table Value**，列 Noise Floor，大于 `-80` |
+| 射频被关闭 | **SNMP 表行是否不健康**，属于推荐警报 |
+| 发射功率发生变化 | **SNMP 表值**，列 TX Power，不等于你规划的功率 |
+| 拥挤的射频 | **SNMP 表值**，列 Clients，大于你的上限 |
+| 嘈杂的信道 | **SNMP 表值**，列 Noise Floor，大于 `-80` |
 
 每个数值型射频值也是一个指标（`oneuptime.monitor.snmp.table.value`，每个射频和每列一个序列），所以信道、功率和客户端可以在仪表板上随时间绘制图表；不断变化的信道说明 DFS 在起作用。
 
@@ -145,6 +147,76 @@ Cambium 仅从固件 6.5.3 起报告客户端总数；更早的固件返回 0。
 ### cnMaestro 告警
 
 cnMaestro 可以把它的告警（例如接入点离线）发送到 HTTPS Webhook。把它指向一个 [Incoming Request 监视器](/docs/monitor/incoming-request-monitor)，即可把这些告警变成与 SNMP 数据并列的 OneUptime 事件。
+
+## Brocade Fabric OS
+
+| 你想看到的 | 来自哪里 |
+| --- | --- |
+| 交换机状态、固件、CPU 和内存 | SNMP，使用厂商模板 **Brocade Fabric OS (SAN switches)** |
+| 交换机的状态、传感器和可更换部件（FRU），逐行显示 | 模板的表 `switch_status`、`sensors` 和 `frus` |
+| 每个 Fibre Channel 端口的类型、停机端口停机的原因，以及每秒的错误、丢弃的帧和信用等待 | SW-MIB 和 FCMGMT-MIB，在设备的 **接口** 页面 |
+| 每个光模块的接收和发送功率、温度、电压和偏置电流 | FA-EXT-MIB，在 **收发器** 卡片上 |
+| 交换机间链路断开、Fabric 分裂或重新配置、分区变更、MAPS 警报、FRU 变更 | SNMPv3 trap |
+
+每台运行 Fabric OS 的交换机和导向器都报告 `1.3.6.1.4.1.1588.2.1.1` 下的系统对象 ID，因此模板适用于所有这些设备，而不适用于 Brocade 的其他产品：VDX 和 SLX 交换机保留原有模板。
+
+### 在 Fabric OS 上设置 SNMP
+
+:::steps
+1. 添加一个带认证和加密（SHA 和 AES）的 SNMPv3 用户：`snmpconfig --set snmpv3` 会询问用户、协议和口令。
+2. 用 `snmpconfig --set mibCapability` 开启 FA-MIB。它包含每个端口的 64 位错误计数器及其光模块；没有它，端口只以 32 位计数器报告 CRC 错误、编码错误、丢弃的 3 类帧和信用等待。
+3. 在 OneUptime 中，用交换机的管理地址和该用户添加交换机。开启 **Auto-Apply Vendor Health Template** 时，第一次轮询会应用模板 **Brocade Fabric OS (SAN switches)**；否则在设备的 **设置** 页面的 **Vendor Health Template** 中应用它。
+:::
+
+之后，设备的 **接口** 页面会为每个 Fibre Channel 端口标出类型（例如 E-Port 或 F-Port），并像 `switchshow` 那样说明停机端口停机的原因：No light、No module、Disabled。它的 **Fibre Channel 端口** 卡片按秒绘制每个端口的错误、丢弃的帧和信用计数器。
+
+端口的 CRC 错误、无效传输字、链路故障以及同步和信号丢失就是它的错误：**SNMP 接口错误（每秒）** 据此发出警报，推荐的警报包含 **Fibre Channel port errors**，在十秒超过一个错误时触发。丢弃的帧和信用等待不是错误；要针对其中之一发出警报，请使用 **SNMP Fibre Channel 计数器（每秒）**。
+
+### Virtual Fabrics
+
+启用 Virtual Fabrics 的机箱在各自的 SNMPv3 上下文中应答每个逻辑交换机：`VF:` 加上逻辑交换机的 Fabric ID。为每个逻辑交换机添加一台设备，都使用机箱的管理地址，并为每台设置 **SNMP v3 上下文**（`VF:128`、`VF:20`）；没有上下文的设备读取默认逻辑交换机。
+
+### Brocade trap
+
+Fabric OS 通过 SNMPv3 发送 trap。用 `snmpconfig --set snmpv3` 把探测器添加为 OneUptime 轮询所用用户的 trap 接收方，UDP 端口 162：探测器接收它所轮询设备的用户发来的 SNMPv3 trap（参见 [SNMPv3 trap 和 inform](/docs/monitor/network-device-monitor#snmpv3-trap-和-inform)），每个逻辑交换机的 trap 都带有它的上下文，因此只在它的设备上触发。Fabric OS 升级可能会重新关闭个别 trap：升级后用 `snmpconfig --show mibCapability` 检查，并用 `snmpconfig --enable mibCapability -mib_name SW-MIB -trap_name swFCPortScn` 重新开启。
+
+Brocade 交换机的推荐警报为每个重要的 Fabric 事件各包含一项：**Inter-switch link down**（E-Port 离线）、**Fabric segmented**、**Fabric reconfigured**、**Zone configuration changed**、**MAPS alert** 和 **Field-replaceable unit changed**。
+
+## Cisco MDS 9000
+
+| 你想看到的 | 来自哪里 |
+| --- | --- |
+| CPU 和内存 | SNMP，使用厂商模板 **Cisco MDS 9000 (SAN switches)** |
+| 电源、模块和风扇托盘，逐行显示 | 模板的表 `power_supplies`、`modules` 和 `fan_trays` |
+| 每个 VSAN 及其状态 | 模板的表 `vsans` |
+| 每个 fc 接口的类型、停机接口停机的原因，以及每秒的错误、丢弃的帧、信用丢失和信用等待 | CISCO-FC-FE-MIB，在设备的 **接口** 页面 |
+| 每个光模块的读数和告警阈值 | CISCO-ENTITY-SENSOR-MIB，在 **收发器** 卡片上 |
+| 端口监控告警、链路断开、分区、VSAN、Fabric 和 FRU 变更 | Trap |
+
+MDS 与所有其他 Cisco 设备共用 Cisco 的企业编号，因此 OneUptime 通过型号或以 `Cisco NX-OS(tm) m9` 开头的系统描述识别它：IOS、IOS-XE 和 Nexus 交换机保留原有的 Cisco 模板。
+
+### 在 NX-OS 上设置 SNMP
+
+:::steps
+1. 添加一个只读 SNMPv3 用户：`snmp-server user oneuptime network-operator auth sha <auth-passphrase> priv aes-128 <priv-passphrase>`。`network-operator` 角色只读，不能更改任何内容。
+2. 以该用户向探测器发送 trap：`snmp-server host <probe-address> traps version 3 priv oneuptime`。
+3. 开启默认关闭的 trap：`snmp-server enable traps zone`、`snmp-server enable traps vsan`、`snmp-server enable traps fcdomain`、`snmp-server enable traps fspf`，以及用于光模块的 `snmp-server enable traps link cisco-xcvr-mon-status-chg`。
+4. 在 OneUptime 中，用交换机的管理地址和该用户添加交换机：模板 **Cisco MDS 9000 (SAN switches)** 以同样的方式应用。
+:::
+
+MDS 的推荐警报包含 **Credit loss (slow drain)** 和 **Timeout discards (slow drain)**，每个接口一次：不再返还缓冲区信用的主机或存储阵列会拖慢其后的每条流，而这些计数器最先显示出来。
+
+### 端口监控告警
+
+MDS 的端口监控策略在端口计数器越过阈值时触发 RMON 警报。推荐的警报包含 **Port monitor alarm**，其警报会写明计数器和接口，例如 "Port monitor: Credit loss rising on fc1/5"。一个监视慢速排空的策略：
+
+```text
+port-monitor name slow-drain
+  logical-type edge
+  counter credit-loss-reco poll-interval 1 delta rising-threshold 1 event 4 falling-threshold 0 event 4
+  counter timeout-discards poll-interval 60 delta rising-threshold 200 event 4 falling-threshold 10 event 4
+port-monitor activate slow-drain
+```
 
 ## 故障排查
 

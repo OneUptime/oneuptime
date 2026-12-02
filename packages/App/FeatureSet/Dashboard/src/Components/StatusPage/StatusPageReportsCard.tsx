@@ -1,4 +1,7 @@
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
 import Recurring from "Common/Types/Events/Recurring";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -7,7 +10,6 @@ import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReport
 import { StatusPageReportScheduleWrite } from "Common/Utils/StatusPage/ReportSchedule";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Detail from "Common/UI/Components/Detail/Detail";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
@@ -102,7 +104,7 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
     recurring: Recurring | undefined,
   ): string => {
     if (!recurring) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
 
     const count: number = Math.max(
@@ -168,7 +170,9 @@ const ScheduleLines: FunctionComponent<ScheduleLinesProps> = (
           title: StatusPageReportsCopy.howOftenTitle,
           fieldType: FieldType.Element,
           getElement: (item: ReportScheduleFacts): ReactElement => {
-            return <span>{getHowOften(item.recurring)}</span>;
+            return (
+              <span>{getValueOrQuietDash(getHowOften(item.recurring))}</span>
+            );
           },
         },
         {
@@ -316,7 +320,7 @@ const StatusPageReportsCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={3} columns={1} />;
     }
 
     if (error || !page) {

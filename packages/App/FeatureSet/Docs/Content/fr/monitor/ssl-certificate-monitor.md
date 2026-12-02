@@ -1,17 +1,21 @@
 # Surveillance de certificat SSL
 
-Un moniteur de certificat SSL vérifie les certificats TLS que présentent vos sites et services, comme le fait un navigateur, et vous avertit avant leur expiration. Il met aussi le moniteur hors ligne quand un certificat n'est plus valide : expiré, auto-signé, émis pour un autre nom d'hôte, ou par une autorité à laquelle les navigateurs ne font pas confiance.
+Un moniteur de certificat SSL vérifie les certificats TLS que présentent vos sites et services, comme le fait un navigateur, et vous avertit avant leur expiration. Il met aussi le moniteur hors ligne quand un certificat n'est plus valide : expiré, révoqué par son émetteur, auto-signé, émis pour un autre nom d'hôte, ou par une autorité à laquelle les navigateurs ne font pas confiance.
 
 :::cards
 - [Créer le moniteur](#créer-un-moniteur-de-certificat-ssl): Six étapes dans le tableau de bord.
 - [Critères par défaut](#critères-par-défaut): Un avertissement d'expiration 14 jours à l'avance, sans rien configurer.
-- [Critères de surveillance](#critères-de-surveillance): Validité, expiration et certificats auto-signés.
-- [Dépannage](#dépannage): Certificats auto-signés et internes.
+- [Critères de surveillance](#critères-de-surveillance): Validité, expiration, révocation et certificats auto-signés.
+- [Dépannage](#dépannage): Certificats auto-signés et internes, et vérification de la révocation.
 :::
 
 ## Fonctionnement
 
 À chaque vérification, une sonde ouvre une connexion TLS vers l'hôte et le port de l'URL, le port `443` sauf si l'URL en indique un autre, et vérifie le certificat comme le ferait un navigateur : un émetteur de confiance, un nom d'hôte qui correspond et des dates qui incluent aujourd'hui. Si le certificat échoue à la vérification, la sonde le lit quand même, donc sa date d'expiration, son émetteur et ses empreintes sont enregistrés dans tous les cas. Une connexion qui échoue, expire ou présente un certificat invalide est retentée, dans la limite du nombre de tentatives que vous autorisez. OneUptime passe ensuite le résultat au crible des critères du moniteur.
+
+Un certificat qui passe ces vérifications est aussi contrôlé pour la révocation, comme le fait un navigateur. La sonde lit la réponse OCSP que le serveur envoie avec son certificat, s'il y en a une, puis interroge le répondeur OCSP de l'émetteur indiqué dans le certificat et, seulement s'il ne donne pas de réponse, lit la liste de révocation de certificats (CRL) de l'émetteur. Elle ne fait confiance qu'à une réponse à jour signée par l'émetteur ou par un répondeur que l'émetteur a autorisé, et elle vérifie le certificat du serveur lui-même, pas les certificats intermédiaires. Un certificat révoqué n'est pas valide. Quand aucune réponse signée ne peut être obtenue, le statut de révocation est inconnu et, comme dans un navigateur, le certificat n'est pas traité comme révoqué.
+
+Une réponse est conservée jusqu'à la prochaine mise à jour de l'émetteur, pendant une heure au plus, et une recherche qui a échoué est retentée après 5 minutes. Un nouveau certificat est donc vérifié tout de suite, et un certificat révoqué pendant qu'il est utilisé est détecté en moins d'une heure.
 
 ```mermaid title="Comment les critères par défaut jugent un certificat"
 flowchart TB
@@ -26,7 +30,7 @@ Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, e
 
 ## Avant de commencer
 
-- **Un rôle qui peut créer des moniteurs** : Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou un rôle personnalisé avec l'autorisation Create Monitor.
+- **Un rôle qui peut créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé avec l'autorisation Create Monitor.
 - **Une sonde qui peut joindre l'hôte et le port.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Un service sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau.
 
 ## Créer un moniteur de certificat SSL
@@ -34,23 +38,23 @@ Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, e
 :::steps
 ### Commencer un nouveau moniteur
 
-Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, choisissez **SSL Certificate**.
-
-### Le nommer
-
-Saisissez un **Nom**, comme `example.com certificate`, puis cliquez sur **Suivant**.
+Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, choisissez **Certificat SSL**.
 
 ### Saisir l'URL
 
 Dans **URL du site web**, saisissez le site dont le certificat doit être vérifié, comme `https://example.com`. Pour un service sur un autre port, indiquez-le : `https://example.com:8443`.
 
+### Le nommer
+
+Le **Nom** se remplit à partir de ce que vous avez saisi, par exemple `example.com`. Gardez-le ou saisissez le vôtre, comme `example.com certificate`, puis cliquez sur **Suivant**.
+
 ### Le tester
 
-Cliquez sur **Tester le moniteur**, choisissez une sonde sous **Sélectionner la sonde** et cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre le certificat que la sonde a reçu, avec son émetteur et sa date d'expiration.
+Cliquez sur **Tester le moniteur** : le test démarre sur une sonde qui vérifie le moniteur. Choisissez-en une autre sous **Sélectionner la sonde** si vous le souhaitez, puis cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre le certificat que la sonde a reçu, avec son émetteur et sa date d'expiration. Il dit aussi à quel critère la réponse correspond et ce qui s'ensuivrait : le statut, l'incident ou l'alerte, et qui est prévenu.
 
 ### Passer en revue les critères
 
-**Critères du moniteur** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le certificat n'est pas valide, une alerte quand il expire dans 14 jours ou moins. Modifiez-les si besoin, puis cliquez sur **Suivant**.
+**Critères** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le certificat n'est pas valide, une alerte quand il expire dans 14 jours ou moins. Modifiez-les si besoin, puis cliquez sur **Suivant**.
 
 ### Choisir les sondes et créer
 
@@ -73,14 +77,17 @@ Les critères décident quand le certificat compte comme bon, dégradé ou défa
 
 | Filtre | Conditions | Ce qu'il vérifie |
 | --- | --- | --- |
-| **Is Valid Certificate** | **Vrai**, **Faux** | Le certificat passe les vérifications d'un navigateur : un émetteur de confiance, un nom d'hôte qui correspond et des dates qui incluent aujourd'hui. **Faux** quand le point de terminaison n'a pas répondu. |
-| **Is Not A Valid Certificate** | **Vrai**, **Faux** | Le contraire de **Is Valid Certificate** : **Vrai** quand le certificat échoue à ces vérifications ou n'a pas pu être vérifié. |
-| **Is Expired Certificate** | **Vrai**, **Faux** | La date d'expiration du certificat est passée. |
-| **Is Self Signed Certificate** | **Vrai**, **Faux** | Le certificat, ou l'un de ceux de sa chaîne, est auto-signé. |
-| **Expires In Days** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les jours avant l'expiration du certificat. |
-| **Expires In Hours** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les heures avant l'expiration du certificat. |
+| **Certificat valide** | **Vrai**, **Faux** | Le certificat passe les vérifications d'un navigateur : un émetteur de confiance, un nom d'hôte qui correspond, des dates qui incluent aujourd'hui, et aucune révocation par son émetteur. **Faux** quand le point de terminaison n'a pas répondu. |
+| **Certificat non valide** | **Vrai**, **Faux** | Le contraire de **Certificat valide** : **Vrai** quand le certificat échoue à ces vérifications ou n'a pas pu être vérifié. |
+| **Certificat expiré** | **Vrai**, **Faux** | La date d'expiration du certificat est passée. |
+| **Certificat révoqué** | **Vrai**, **Faux** | L'émetteur du certificat l'a révoqué. **Faux** quand l'émetteur indique qu'il n'est pas révoqué, et quand cela n'a pas pu être vérifié. |
+| **Certificat auto-signé** | **Vrai**, **Faux** | Le certificat, ou l'un de ceux de sa chaîne, est auto-signé. |
+| **Jours avant expiration** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les jours avant l'expiration du certificat. |
+| **Heures avant expiration** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les heures avant l'expiration du certificat. |
 
-**Expires In Days** compte des jours entiers : un certificat qui expire dans 14 jours et 20 heures a encore 14 jours. **Expires In Hours** compte des heures entières de la même manière.
+**Jours avant expiration** compte des jours entiers : un certificat qui expire dans 14 jours et 20 heures a encore 14 jours. **Heures avant expiration** compte des heures entières de la même manière.
+
+**Jours avant expiration** propose aussi **Évaluer ce critère sur une période donnée**, et avec **Vérification précédente** il compare chaque vérification à la précédente de la même sonde. **Inférieur à** avec une **Valeur dans l'unité de la vérification** de `1` correspond quand les jours restants ont baissé de plus d'un depuis la vérification précédente, comme lorsque le certificat a été remplacé par un autre qui expire plus tôt. **Supérieur à** correspond quand ils ont augmenté, comme lorsque le certificat a été renouvelé. Voir [Comparer une vérification à la précédente](/docs/monitor/criteria-and-statuses#comparer-une-vérification-à-la-précédente).
 
 Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** doivent correspondre ou si **Au moins un** suffit. Les **Actions** d'un critère décident de ce qu'il fait : changer l'état du moniteur, créer une alerte, déclarer un incident, ou plusieurs de ces actions.
 
@@ -88,21 +95,21 @@ Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** d
 
 Un nouveau moniteur de certificat SSL commence avec trois critères, donc il vous avertit avant l'expiration d'un certificat sans rien configurer :
 
-1. **Certificat non valide** — le certificat a expiré, est auto-signé, a été émis pour un autre nom d'hôte ou par une autorité non fiable, ou n'a pas pu être vérifié parce que le point de terminaison n'a pas répondu. Le moniteur est marqué **Hors ligne** et un incident appelé « _monitor name_ certificate is not valid » est créé. Sa cause racine indique lequel de ces cas s'est produit. L'incident se résout de lui-même dès que le certificat est de nouveau valide.
-2. **Certificat bientôt expiré** — le certificat est valide mais expire dans 14 jours ou moins. Une **alerte** appelée « _monitor name_ certificate expires soon » est créée.
+1. **Certificat non valide** — le certificat a expiré, a été révoqué par son émetteur, est auto-signé, a été émis pour un autre nom d'hôte ou par une autorité non fiable, ou n'a pas pu être vérifié parce que le point de terminaison n'a pas répondu. Le moniteur est marqué **Hors ligne** et un incident appelé « Le certificat de _nom du moniteur_ n'est pas valide » est créé. Sa cause racine indique lequel de ces cas s'est produit et, pour un certificat révoqué, quand et pourquoi son émetteur l'a révoqué. L'incident se résout de lui-même dès que le certificat est de nouveau valide.
+2. **Certificat bientôt expiré** — le certificat est valide mais expire dans 14 jours ou moins. Une **alerte** appelée « Le certificat de _nom du moniteur_ expire bientôt » est créée.
 3. **Certificat valide** — le moniteur est marqué **Opérationnel**.
 
 L'avertissement « bientôt expiré » est une alerte, pas un incident : il n'apparaît pas sur vos pages de statut, il ne prévient personne tant que vous n'y ajoutez pas une politique d'astreinte, et il ne change pas l'état du moniteur. Il utilise la deuxième gravité d'alerte de votre projet, **Faible** sur un nouveau projet. Quand le certificat renouvelé est pris en compte, le moniteur revient sur « Certificat valide » et l'alerte se résout d'elle-même.
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. C'est pourquoi « bientôt expiré » se trouve au-dessus de « valide » : un certificat qui va expirer est encore valide, il correspondrait donc aux deux.
 
-Pour être averti plus tôt, changez la valeur du filtre **Expires In Days** dans le critère « bientôt expiré », par exemple à `30`. Pour faire prévenir quelqu'un à la place, ouvrez les **Actions** de ce critère : activez **Lorsque les filtres correspondent, déclarer un incident.**, ou gardez l'alerte et ajoutez-lui une politique d'astreinte sous **Politiques d'astreinte**.
+Pour être averti plus tôt, changez la valeur du filtre **Jours avant expiration** dans le critère « bientôt expiré », par exemple à `30`. Pour faire prévenir quelqu'un à la place, ouvrez les **Actions** de ce critère : activez **Lorsque les filtres correspondent, déclarer un incident.**, ou gardez l'alerte et ajoutez-lui une politique d'astreinte sous **Politiques d'astreinte**.
 
 :::details Ajouter l'avertissement à un moniteur créé avant son existence
 Les moniteurs créés avant que OneUptime n'ajoute cet avertissement n'ont pas de critère « bientôt expiré ». Pour l'ajouter :
 
-1. Sur le moniteur, ouvrez **Configuration → Critères** et cliquez sur **Modifier les critères de surveillance**.
-2. Cliquez sur **Ajouter un critère**. Réglez son filtre sur **Is Valid Certificate** / **Vrai**, cliquez sur **Ajouter un filtre** et réglez le second sur **Expires In Days** / **Inférieur ou égal à** / `14`. Laissez **Condition de correspondance** sur **Tous** (il apparaît sous les filtres dès qu'il y en a deux).
+1. Sur le moniteur, ouvrez **Configuration → Critères** et cliquez sur **Modifier les critères**.
+2. Cliquez sur **Ajouter un critère**. Réglez son filtre sur **Certificat valide** / **Vrai**, cliquez sur **Ajouter un filtre** et réglez le second sur **Jours avant expiration** / **Inférieur ou égal à** / `14`. Laissez **Condition de correspondance** sur **Tous** (il apparaît sous les filtres dès qu'il y en a deux).
 3. Sous **Actions**, activez **Lorsque les filtres correspondent, créer une alerte.** et laissez **Lorsque les filtres correspondent, modifier le statut du moniteur.** désactivé, pour qu'il crée une alerte sans changer l'état du moniteur.
 4. Faites glisser le nouveau critère au-dessus du critère qui marque le moniteur en ligne, puis enregistrez.
 :::
@@ -111,12 +118,13 @@ Les moniteurs créés avant que OneUptime n'ajoute cet avertissement n'ont pas d
 
 | Objectif | Filtre | Condition | Valeur |
 | --- | --- | --- | --- |
-| Avertir un mois à l'avance | **Expires In Days** | **Inférieur ou égal à** | `30` |
-| Prévenir quelqu'un le dernier jour | **Expires In Hours** | **Inférieur à** | `24` |
-| Hors ligne seulement une fois le certificat expiré | **Is Expired Certificate** | **Vrai** | — |
-| Signaler un certificat auto-signé | **Is Self Signed Certificate** | **Vrai** | — |
+| Avertir un mois à l'avance | **Jours avant expiration** | **Inférieur ou égal à** | `30` |
+| Prévenir quelqu'un le dernier jour | **Heures avant expiration** | **Inférieur à** | `24` |
+| Hors ligne seulement une fois le certificat expiré | **Certificat expiré** | **Vrai** | — |
+| Signaler un certificat auto-signé | **Certificat auto-signé** | **Vrai** | — |
+| Prévenir l'équipe de sécurité quand l'émetteur révoque le certificat | **Certificat révoqué** | **Vrai** | — |
 
-Un critère sur l'expiration doit se trouver au-dessus du critère qui marque le certificat valide : un certificat sur le point d'expirer est encore valide, et le premier critère qui correspond l'emporte.
+Un critère sur l'expiration doit se trouver au-dessus du critère qui marque le certificat valide : un certificat sur le point d'expirer est encore valide, et le premier critère qui correspond l'emporte. De même, un certificat révoqué n'est pas non plus valide, donc un critère sur **Certificat révoqué** doit se trouver au-dessus du critère « non valide ».
 
 ## Bonnes pratiques
 
@@ -132,17 +140,23 @@ La cause racine de l'incident dit pourquoi. Une cause fréquente est un serveur 
 :::
 
 :::details Je surveille un service interne avec un certificat auto-signé
-Un certificat auto-signé n'est jamais valide, donc les critères par défaut gardent le moniteur hors ligne. **Is Self Signed Certificate**, **Is Expired Certificate** et **Expires In Days** fonctionnent quand même pour lui, alors construisez les critères sur ceux-là. Dans **Configuration → Critères** :
+Un certificat auto-signé n'est jamais valide, donc les critères par défaut gardent le moniteur hors ligne. **Certificat auto-signé**, **Certificat expiré** et **Jours avant expiration** fonctionnent quand même pour lui, alors construisez les critères sur ceux-là. Dans **Configuration → Critères** :
 
-1. Dans le critère « non valide », cliquez sur **Ajouter un filtre**, réglez le nouveau filtre sur **Is Self Signed Certificate** / **Faux**, et réglez **Condition de correspondance** sur **Tous**. Le critère met toujours le moniteur hors ligne quand le point de terminaison ne répond pas, ou que le certificat est faux d'une autre manière.
-2. Ajoutez un critère avec **Is Expired Certificate** / **Vrai** qui marque le moniteur **Hors ligne** et déclare un incident, et faites-le glisser tout en haut.
-3. Dans le critère « bientôt expiré », remplacez **Is Valid Certificate** / **Vrai** par **Is Expired Certificate** / **Faux**, pour que l'avertissement couvre aussi le certificat auto-signé.
+1. Dans le critère « non valide », cliquez sur **Ajouter un filtre**, réglez le nouveau filtre sur **Certificat auto-signé** / **Faux**, et réglez **Condition de correspondance** sur **Tous**. Le critère met toujours le moniteur hors ligne quand le point de terminaison ne répond pas, ou que le certificat est faux d'une autre manière.
+2. Ajoutez un critère avec **Certificat expiré** / **Vrai** qui marque le moniteur **Hors ligne** et déclare un incident, et faites-le glisser tout en haut.
+3. Dans le critère « bientôt expiré », remplacez **Certificat valide** / **Vrai** par **Certificat expiré** / **Faux**, pour que l'avertissement couvre aussi le certificat auto-signé.
 
 Tant que le certificat est à jour, aucun critère ne correspond et le moniteur affiche son état par défaut, **Opérationnel**.
 :::
 
 :::details Le moniteur est hors ligne avec « could not be checked because the endpoint is not reachable »
 La sonde n'a pas pu ouvrir de connexion TLS vers l'hôte et le port. Vérifiez le port dans l'URL, et qu'un pare-feu laisse passer les sondes. Un hôte sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe).
+:::
+
+:::details Le statut de révocation du certificat n'a pas pu être vérifié
+Quand la sonde ne peut pas obtenir de réponse signée de l'émetteur du certificat, le résumé du moniteur affiche **Statut de révocation** à **Vérification impossible**, et **Problème de vérification de la révocation**, sous **Afficher plus de détails**, indique pourquoi : le certificat n'indique aucun répondeur OCSP ni aucune CRL, l'émetteur n'a pas répondu à temps, ou sa réponse n'a pas pu être vérifiée. Comme dans un navigateur, un tel certificat n'est pas traité comme révoqué, et la sonde repose la question après 5 minutes.
+
+Une [sonde personnalisée](/docs/probe/custom-probe) sans accès à Internet ne peut joindre aucun émetteur. Elle vérifie quand même les certificats : elle attend quelques secondes chaque répondeur qu'elle ne peut pas joindre, environ une fois toutes les 5 minutes. Pour qu'elle arrête de les interroger, réglez `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` sur `false` sur la sonde et redémarrez-la.
 :::
 
 ## Étapes suivantes

@@ -1,6 +1,6 @@
 # Alerts Overview
 
-An alert tells your team about a problem to look into before your users notice it: a disk filling up, a certificate about to expire, an error rate creeping up. It can page whoever is on call and notify its owners, but it never shows on a status page and never tells your subscribers. This page explains where alerts come from, where they live in the dashboard and how your team works them.
+An alert tells your team about a problem to look into before your users notice it: a disk filling up, a certificate about to expire, an error rate creeping up. It can page whoever is on call and notify its owners, but it never shows on a status page and never tells your subscribers. This page explains where alerts come from, where they live in the dashboard and how your team works them. Not sure whether a problem is an alert or an incident? [Which One Do I Use?](/docs/introduction/which-one#incident-alert-or-another-kind-of-problem) puts them side by side.
 
 :::cards
 - [Alerts and incidents](#alerts-and-incidents): Which one a problem should be, and how the two connect.
@@ -33,7 +33,7 @@ Both record a problem, and both can page whoever is on call. What differs is who
 | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **What it is**               | A problem for your team to look into before users are affected | A problem that affects your users, such as an outage |
 | **On status pages**          | Never                                                  | Can show, and tells subscribers                   |
-| **Notes**                    | Private notes, for your team only                     | Public notes for customers, and private notes     |
+| **Notes**                    | Private notes, only for people who can see the alert                     | Public notes for customers, and private notes     |
 | **Starting states**          | **Identified**, **Acknowledged**, **Resolved**         | **Identified**, **Acknowledged**, **Resolved**    |
 | **Starting severities**      | **High**, **Low**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Numbers in a new project** | `ALT-42`, and `AE-42` for episodes                     | `INC-42`, and `IE-42` for episodes                |
@@ -58,10 +58,10 @@ Open **Alerts** from the **Products** menu in the top bar. The alerts list is at
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alerts**    | **All Alerts** and **Active Alerts**, whose red badge counts the alerts that are not resolved yet.                          |
 | **Episodes** | **All Episodes** and **Active Episodes**: related alerts grouped into one problem to work on. |
-| **AI**        | **Insights**, **Logs** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
+| **AI**        | **Insights**, **Activity** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
 | **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**, whichever the project has connected, or **Connect a workspace** when it has none. |
-| **Rules**     | **Grouping Rules**, **On-Call Rules**, **Incident Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **Reminder Rules**. |
-| **Settings**  | **Alert State**, **Alert Severity**, **Note Templates**, **Custom Fields**, **Measurements**, **Episode Membership**, **Numbering**.                |
+| **Rules**     | **All Rules**, **Grouping Rules**, **On-Call Rules**, **Incident Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **Reminder Rules**, **Audit Logs**. |
+| **Settings**  | **States & Severities**, **Templates & Fields**, **Numbering**, **Data Retention**. |
 
 **Alerts** and **Episodes** are open; **AI**, **Workspace**, **Rules**, **Settings** and **Developer** start folded, and a section opens by itself when you are on one of its pages. Alert configuration lives here, not in **Project Settings**.
 
@@ -97,14 +97,16 @@ The moment an alert is created, OneUptime works through these steps, in this ord
 
 1. **It gets a number and a state.** The alert number comes from a per-project counter, shown with your prefix (`ALT-42`). The alert starts in your created state unless the form, the API, a workflow or Ask AI picked another.
 2. **Privacy rules run first**, so everything after them sees whether the alert is private.
-3. **The feed and your chat tools hear of it.** An **Alert Created** entry is written to the **Alert Feed**, and the channels your Slack and Microsoft Teams rules name are told; a rule can create a channel for the alert.
-4. **Owners and labels are added**: the ones the monitor's criteria or the request names, then those of matching owner and label rules.
+3. **Owners and labels are added**: the ones the monitor's criteria or the request names, then those of matching owner and label rules.
+4. **The feed and your chat tools hear of it.** An **Alert Created** entry is written to the **Alert Feed**, as its first entry, and the channels your Slack and Microsoft Teams rules name are told; a rule can create a channel for the alert. The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too. Whatever was said about the alert meanwhile, such as the owners just added, follows **Alert Created** in those channels.
 5. **On-call rules add their policies**, then runbook rules start the runbooks that match.
 6. **On-call policies run.** Every policy on the alert pages its people in parallel; one failing does not stop the others. Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.
 7. **Grouping rules put it into an episode**, when one matches. See [Alert Episodes & Grouping Rules](/docs/alerts/episodes).
 8. **Reminders are scheduled**, when a reminder rule matches, and **OneUptime AI** investigates the alert when **Investigate new alerts** is on at **Alerts → AI → Settings**, and fixes it when **Fix new alerts automatically** is on. See [AI SRE](/docs/ai/ai-sre).
 
-A background job tells the alert's owners within a minute, and the **On Create Alert** workflow trigger starts any workflow built on it.
+A background job tells the alert's owners about a minute after it is created, every owner it has by then, and the **On Create Alert** workflow trigger starts any workflow built on it.
+
+To make people and teams the alert's owners as it is created, so that this notification reaches them and not the Project Owners, hand them over with the create: over the API, send their ids in `miscDataProps`, as `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, with `POST /api/alert`; in a workflow, pick them under **Owner Users** and **Owner Teams** of **Create One Alert**; over MCP, pass `ownerUsers` and `ownerTeams` to `create_alert`. A request whose caller may not add those owners is refused before anything is saved. Owners that a separate request adds after the create hear of it only if they are in within that minute.
 
 ### Created already acknowledged or resolved
 
@@ -124,7 +126,7 @@ Open the alert. Its header shows its state, its severity, how long it has lasted
 - **Change state to**, in the **⋯** menu beside them, moves it to a state of your own, such as "Investigating".
 - **Declare Incident** opens a new incident prefilled from the alert, when the problem turns out to affect users. See [Linked Alerts](/docs/incidents/linked-alerts).
 
-A move to another state asks you to confirm, with an optional private note folded under **Add a private note**. What each state does is on [Alert States & Severities](/docs/alerts/states-and-severities).
+A move to another state asks you to confirm, with an optional private note folded under **Add a private note**. Resolving it from its header also folds **Add the root cause**: why it happened, which becomes the alert's root cause and what OneUptime AI's investigation of it is graded against. What each state does is on [Alert States & Severities](/docs/alerts/states-and-severities).
 
 While you work it, write down what you learn as **Private Notes**, fill in its **Root Cause** and **Remediation** pages, and add **Owners**. The **Actions** menu of the **Alert Feed** also runs a runbook with **Execute Runbook**, or pages more people with **Execute On-Call Policy**.
 
@@ -133,23 +135,23 @@ While you work it, write down what you learn as **Private Notes**, fill in its *
 | Side menu section | Pages                                                                                                          |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Overview** | **Overview** and **State Timeline** |
-| **Investigation** | **Description**, **Root Cause**, **Remediation**, **Runbooks**, **Linked Incidents** |
+| **Investigation** | **Description**, **Root Cause**, **Remediation**, **Runbooks**, **Linked Incidents**, **Private Notes** |
 | **Team** | **On-Call Executions** and **Owners**: who was paged for the alert, and who owns it |
-| **Notifications**          | **Notification Logs** and **AI Logs**: every message sent about the alert, and everything AI did for it          |
-| **Notes**   | **Private Notes**                                                                                               |
-| **Developer**     | **Terraform**, **API**, **CLI** and **AI Assistants**: the alert managed from code                              |
+| **Notifications**          | **Notification Logs** and **AI Activity**: every message sent about the alert, and everything AI did for it          |
+| **Developer**     | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: the alert managed from code                              |
 | **Advanced** | **Custom Fields**, **Settings**, **Audit Logs**, **Delete Alert** |
 
-**Overview**, **Investigation**, **Team** and **Notes** are open; the other sections start folded until you click them.
+**Overview**, **Investigation** and **Team** are open; the other sections start folded until you click them.
 
-- **Overview** — the header names the alert's **Owners**, teams first, beside its monitor and episode. Three tiles show when it was **Created** and by what, and how long it took to be acknowledged and resolved; how long it has lasted is the header's first fact. **What happened** leads the page — the alert's description and **Root cause** — then the **OneUptime AI** card, with **Ask OneUptime AI** at its foot, and the **Alert Feed** records everything that happened to the alert. Beside them sit the **Affected Resources** card, the **Alert Details** card and the alert's measurements.
+- **Overview** — the header names the alert's **Owners**, teams first, beside its monitor and episode. Three tiles show when it was **Created** and by what, and how long it took to be acknowledged and resolved; how long it has lasted is the header's first fact. **What happened** leads the page — the alert's description and **Root cause** — then the **OneUptime AI** card, with **Ask OneUptime AI** at its foot, and the **Alert Feed** records everything that happened to the alert. When a monitor created the alert, **Evaluation details** under its root cause names the filters that matched and what each found, and **Show details** adds an excerpt of the response and the check itself. See [What an incident or alert keeps of the check](/docs/monitor/criteria-and-statuses#what-an-incident-or-alert-keeps-of-the-check). When a metrics monitor created the alert, its telemetry card charts the metrics the monitor watched around when the alert started, with the value the monitor compared them with drawn as a line and the alert's own moments marked: pick another time range, drag across a chart to zoom in, or change and add metrics right there, and its other tabs follow the same time range. When a log, trace or exception monitor created it, the card lists what the monitor's query found in the window it evaluated: pick another time range around the alert, or one of your own, and every tab follows, drag across the volume chart to zoom in, and **Reset** goes back to what the monitor saw. Beside them sit the **Affected Resources** card, the **Alert Details** card and the alert's measurements.
 - **State Timeline** — every state the alert has been in, when, and for how long. See [The state timeline](/docs/alerts/states-and-severities#the-state-timeline).
+- **Description**, **Root Cause**, **Remediation** — three markdown pages. The Root Cause page also charts the metrics behind the alert, as the Overview's telemetry card does, so you can read them over any time range around it while you write down why it happened. When the alert kept no snapshot of a metric check (one created by hand on a metrics monitor, say), it charts that monitor's metrics as the monitor reads them now, and says so.
 - **Linked Incidents** — the incidents this alert is part of, with **Link Incident** and **Declare Incident**.
 - **Settings** — **Who can see this alert**, with the **Private Alert** switch, and **Reminders**, with **Send reminders**. Each switch saves the moment you flip it.
 
 ## Private alerts
 
-A private alert is seen only by its owners, the owner users and the members of its owner teams, and by your project's admins and owners. Nobody else in the project can open it.
+A private alert is seen only by its owners, the owner users and the members of its owner teams, and by Project Admins and Project Owners. Nobody else in the project can open it.
 
 Make an alert private with **Private Alert** under **More fields** on the create form or in a monitor's criteria, with **Alerts → Rules → Privacy Rules**, or later on its **Settings** page, which asks **Make this alert private?** before it hides the alert. If you are none of those people, you lose access to it too.
 
@@ -157,9 +159,10 @@ An episode that a private alert opens is not private, so it never shows the aler
 
 ## Who hears about an alert
 
-- **On call.** The alert's on-call policies page their people, each the way they set it up under **User Settings → On-Call Rules**, on the **Alerts** tab. Answering the page acknowledges the alert, and paging stops.
-- **Its owners.** By email, unless they chose other channels under **User Settings → Notification Settings**, on the **Alerts** tab: **Alert created**, **Alert state changed** and **Alert reminder** are on by default, and **Alert note posted** and **Added as alert owner** are off until someone turns them on. An alert with no owners notifies the project's owners instead.
+- **On call.** The alert's on-call policies page their people, each the way they set it up under **User Settings → How to Reach Me**, on the **Alerts** tab. Answering the page acknowledges the alert, and paging stops.
+- **Its owners.** By email, unless they chose other channels under **User Settings → Notification Settings**, on the **Alerts** tab: **Alert created**, **Alert state changed** and **Alert reminder** are on by default, and **Alert note posted** and **Added as alert owner** are off until someone turns them on. An alert with no owners notifies the Project Owners instead. Someone the alert's on-call page has reached already is not notified again that it was created. If OneUptime stops while it is sending a notification, the people it had not got to yet get it once OneUptime is back, a few minutes late, and nobody gets it twice.
 - **Your chat tools.** **Alerts → Workspace** holds the Slack and Microsoft Teams rules that post alerts and episodes to channels. See [Slack](/docs/workspace-connections/slack) and [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **Who was told.** The alert's **Overview** has a **Who Was Told** card: who OneUptime told about the alert, by what, and what failed, as it happened, one line per person and channel, with each page and notification under **Show details**. It reads again while the alert is open, and shows only what you can already read: notifications you can't open are counted, never named.
 
 ## Troubleshooting
 
@@ -172,7 +175,7 @@ A criteria keeps one open alert at a time. Until that alert is resolved, the mon
 :::
 
 :::details A teammate can open an alert that I cannot find
-The alert is probably private. Ask a project admin to add you as an owner, or to turn **Private Alert** off on the alert's **Settings** page.
+The alert is probably private. Ask a Project Admin to add you as an owner, or to turn **Private Alert** off on the alert's **Settings** page.
 :::
 
 ## Next steps

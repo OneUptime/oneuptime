@@ -4,6 +4,12 @@ import {
   PROBE_PACKET_CAPTURE_SETTINGS,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ServerBusy from "../../Utils/ServerBusy";
 import {
   PacketCaptureRunResult,
   RunPacketCaptureOptions,
@@ -46,6 +52,9 @@ import logger from "Common/Server/Utils/Logger";
 
 // How long one upload may take: 25 MB over a slow site link, and then some.
 export const UPLOAD_TIMEOUT_IN_MS: number = 8 * 60 * 1000;
+
+// The work the list hands out, as a busy answer names it (ServerBusy).
+const PACKET_CAPTURES_WORK: string = "packet captures";
 
 interface RunningCapture {
   controller: AbortController;
@@ -131,6 +140,18 @@ export async function fetchPacketCaptures(data: {
         headers: {},
         options: ProbeAPIRequest.getDefaultRequestOptions(url),
       });
+
+    /*
+     * Too busy to hand out captures (issue #8051): nothing was claimed, and
+     * the next tick asks again. Unlike every other work fetch it does not
+     * wait out a Retry-After: this request is also what keeps the running
+     * captures alive on the server. A OneUptime server answers it busy with
+     * the stops alone, never a 429; this is for anything in between.
+     */
+    if (ServerBusy.isBusyAnswer(result)) {
+      ServerBusy.note(PACKET_CAPTURES_WORK);
+      return empty;
+    }
 
     if (result instanceof HTTPErrorResponse) {
       logger.warn(
@@ -372,8 +393,21 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:PacketCaptures",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async (): Promise<void> => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.PacketCaptures,
+          { hasLocalWork: runningCaptures.size > 0 },
+        )
+      ) {
+        return;
+      }
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.PacketCaptures);
       await fetchAndRunPacketCaptures();
     },
   });

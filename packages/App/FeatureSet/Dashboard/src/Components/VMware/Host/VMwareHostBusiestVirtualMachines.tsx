@@ -1,24 +1,32 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import Route from "Common/Types/API/Route";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
 import Link from "Common/UI/Components/Link/Link";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getThresholdBarColor } from "../../Infrastructure/ResourceTable";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
-import { VMWARE_USAGE_BAR_THRESHOLDS } from "../VMwareResourceColumns";
+import { getVMwareUsageBarThresholds } from "../VMwareResourceColumns";
 import {
   VMwareBusyVirtualMachine,
   VMwareHostVirtualMachineSummary,
 } from "../../../Pages/VMware/Utils/VMwareHostData";
 import { getVMwareCpuReadyPercentTone } from "../../../Pages/VMware/Utils/VMwarePartFacts";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
 import {
   formatBytes,
   formatPercent,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
+import {
+  VMwareHealthRuleBook,
+  getVMwareHealthRulesForPart,
+} from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * What is keeping an ESXi host busy: its running virtual machines using the
@@ -48,6 +56,7 @@ const VMwareHostBusiestVirtualMachines: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -86,13 +95,13 @@ const VMwareHostBusiestVirtualMachines: FunctionComponent<ComponentProps> = (
     <div className="mb-6" data-testid="vmware-host-busiest-vms">
       <Card
         title={
-          <span className="inline-flex items-center gap-1">
-            {title}
-            <InfoTooltip
-              label={title}
-              text={VMWARE_METRIC_DESCRIPTIONS.hostPageBusiestVirtualMachines}
-            />
-          </span>
+          <WordsWithInfoTooltip
+            text={title}
+            label={title}
+            description={
+              VMWARE_METRIC_DESCRIPTIONS.hostPageBusiestVirtualMachines
+            }
+          />
         }
         description="The running VMs on this host using the most CPU in the latest inventory."
       >
@@ -147,17 +156,19 @@ const VMwareHostBusiestVirtualMachines: FunctionComponent<ComponentProps> = (
                               />
                             </bdi>
                           </Link>
-                          {getVMwareCpuReadyPercentTone(vm.cpuReadyPercent) ===
-                          "warning" ? (
-                            <span
-                              data-testid="vmware-host-busy-vm-cpu-ready"
-                              className="inline-flex whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200"
-                            >
-                              {translator.translateTemplate(
+                          {getVMwareCpuReadyPercentTone(
+                            vm.cpuReadyPercent,
+                            getVMwareHealthRulesForPart(rules, vm.row || {}),
+                          ) === "warning" ? (
+                            <Pill
+                              text={translator.translateTemplate(
                                 "CPU Ready {{percent}}",
                                 { percent: formatPercent(vm.cpuReadyPercent) },
                               )}
-                            </span>
+                              isUserContent={true}
+                              tone={PillTone.Warning}
+                              dataTestId="vmware-host-busy-vm-cpu-ready"
+                            />
                           ) : (
                             <></>
                           )}
@@ -199,7 +210,12 @@ const VMwareHostBusiestVirtualMachines: FunctionComponent<ComponentProps> = (
                             data-testid="vmware-host-busy-vm-cpu-bar"
                             className={`h-1.5 rounded-full ${getThresholdBarColor(
                               percent,
-                              VMWARE_USAGE_BAR_THRESHOLDS,
+                              getVMwareUsageBarThresholds(
+                                getVMwareHealthRulesForPart(
+                                  rules,
+                                  vm.row || {},
+                                ),
+                              ).cpu,
                               "bg-green-500",
                             )}`}
                             style={{ width: `${percent}%` }}
@@ -207,7 +223,9 @@ const VMwareHostBusiestVirtualMachines: FunctionComponent<ComponentProps> = (
                         </div>
                         <span className="w-12 text-right text-xs tabular-nums text-gray-700">
                           <span className="sr-only">{`${tx("CPU")} `}</span>
-                          {formatPercent(vm.cpuPercent)}
+                          {getValueOrQuietDash(formatPercent(vm.cpuPercent), {
+                            isSmall: true,
+                          })}
                         </span>
                       </div>
                     </li>

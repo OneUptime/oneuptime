@@ -1,5 +1,7 @@
 import SelectFormFields from "../../Types/SelectEntityField";
 import API from "../../Utils/API/API";
+import FormRefusals, { FormRefusalKind } from "../../Utils/FormRefusals";
+import FormSubmitCancelled from "./Types/FormSubmitCancelled";
 import ModelAPI, {
   ListResult,
   ModelAPIHttpResponse,
@@ -10,6 +12,7 @@ import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "../../Utils/PermissionGate";
+import { getColumnSortLock, SortLockModel } from "../../Utils/ColumnSortLock";
 import { HeldPermissions } from "../../../Types/HeldPermissions";
 import User from "../../Utils/User";
 import { ButtonStyleType } from "../Button/Button";
@@ -23,8 +26,15 @@ import Pill, { PillSize } from "../Pill/Pill";
 import {
   addRuleCriteriaToSelect,
   applyRuleCriteriaLegacySafetyShadow,
-  replaceLegacyRuleCriteriaFields,
-} from "../RuleCriteria/RuleCriteriaModelForm";
+  shouldUseRuleCriteriaBuilder,
+} from "../RuleCriteria/RuleCriteriaLegacyFields";
+import ruleCriteriaModelForm, {
+  loadRuleCriteriaModelForm,
+  RuleCriteriaModelFormLibrary,
+} from "../RuleCriteria/LazyRuleCriteriaModelForm";
+import ChunkLoadRecovery, {
+  ChunkLoadRecoveryVariant,
+} from "../NewVersion/ChunkLoadRecovery";
 import { FormErrors, FormProps, FormSummaryConfig } from "./BasicForm";
 import BasicModelForm from "./BasicModelForm";
 import Field from "./Types/Field";
@@ -52,24 +62,39 @@ import Label from "../../../Models/DatabaseModels/Label";
 import URL from "../../../Types/API/URL";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import { Black, VeryLightGray } from "../../../Types/BrandColors";
+import { Black } from "../../../Types/BrandColors";
+import { LOADER_COLOR } from "../Loader/LoaderLayout";
 import Color from "../../../Types/Color";
 import { clearBlankColumnValues } from "../../../Types/Database/BlankColumnValue";
 import { getMaxLengthFromTableColumnType } from "../../../Types/Database/ColumnLength";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
-import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
+import {
+  getColumnTitleKey,
+  TableColumnMetadata,
+} from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { RuleCriteriaSubject } from "../../../Types/Rules/RuleCriteriaSubject";
 import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import { UnexplainedErrorWords } from "../../../Types/Exception/UnexplainedError";
 import { PromiseVoidFunction } from "../../../Types/FunctionTypes";
 import GenericObject from "../../../Types/GenericObject";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import Typeof from "../../../Types/Typeof";
+import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import { compareNaturally } from "../../../Utils/NaturalOrder";
-import React, { MutableRefObject, ReactElement, useRef, useState } from "react";
+import { withDuplicateNameNotice } from "./Utils/DuplicateNameField";
+import ProjectUtil from "../../Utils/Project";
+import { getProjectNameRule } from "../../../Types/Database/ProjectNameRule";
+import React, {
+  MutableRefObject,
+  ReactElement,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   composedValue,
   translatableTerm,
@@ -81,6 +106,17 @@ import Query from "../../../Types/BaseDatabase/Query";
 import Select from "../../../Types/BaseDatabase/Select";
 import Sort from "../../../Types/BaseDatabase/Sort";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import {
+  SharedNameMark,
+  getSharedNameFacts,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+  getSharedNameSelect,
+} from "../../Utils/SharedNameOptions";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+} from "../Dropdown/SharedNameOptionLines";
 
 /*
  * Whether a dropdown's list request was refused because the person may not
@@ -170,6 +206,8 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
   // Whether the step on screen is the last one (see BasicForm).
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  // Whether the reader has unsaved edits in the form (see BasicForm).
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onLoadingChange?: undefined | ((isLoading: boolean) => void);
   initialValues?: FormValues<TBaseModel> | undefined;
   modelIdToEdit?: ObjectID | undefined;
@@ -183,6 +221,25 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   onSubmitError?: ((error: string) => void) | undefined;
   onBeforeCreate?: ModelFormOnBeforeCreate<TBaseModel> | undefined;
   onBeforeUpdate?: ModelFormOnBeforeUpdate<TBaseModel> | undefined;
+  /*
+   * An Update form's record as it was fetched, before the form opens on it:
+   * a form with a field that is no column of the record - a rule's owning
+   * teams, kept in a table of their own and sent as misc data - fills it in
+   * here, so the form opens on what is saved and a save that leaves the
+   * field alone keeps it. What it returns is what the form opens on.
+   */
+  onItemFetched?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
+  /*
+   * Columns an Update form reads into its values, though no field of it
+   * shows or sends them: what a create-time choice the Edit form leaves out
+   * holds - a variable's Secret switch, a BI connection's tool, which
+   * ModelTable's Edit drops with every doNotShowWhenEditing field - so the
+   * fields that are on the form and read it (showIf, required, a step's
+   * showIf) open as the record is, not as if it were unset. Only plain
+   * columns the user may read are read (canReadColumn): a secret never
+   * read back stays out of the fetch, as does a relation.
+   */
+  alsoReadColumns?: Array<string> | undefined;
   saveRequestOptions?: RequestOptions | undefined;
   doNotFetchExistingModel?: boolean | undefined;
   /*
@@ -222,7 +279,19 @@ const ModelForm: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const [fields, setFields] = useState<Fields<TBaseModel>>([]);
   const [isLoading, setLoading] = useState<boolean>(false);
-  const [isFetching, setIsFetching] = useState<boolean>(false);
+  const [isFetching, setIsFetching] = useState<boolean>(
+    props.formType === FormType.Update &&
+      !props.doNotFetchExistingModel &&
+      Boolean(props.modelIdToEdit),
+  );
+  /*
+   * A rule's form, while the condition builder's file is on its way
+   * (LazyRuleCriteriaModelForm), and why it did not arrive if it did not.
+   */
+  const [isLoadingRuleCriteriaForm, setIsLoadingRuleCriteriaForm] =
+    useState<boolean>(false);
+  const [ruleCriteriaFormLoadError, setRuleCriteriaFormLoadError] =
+    useState<Error | null>(null);
   const [isFetchingDropdownOptions, setIsFetchingDropdownOptions] =
     useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -273,6 +342,14 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const pickedColorDefaults: MutableRefObject<Dictionary<string>> = useRef<
     Dictionary<string>
   >({});
+
+  /*
+   * What the record holds, as the edit read it (fetchItem), for a field
+   * whose drawing follows it: a Field.hasNothingStoredWhenEditing that is a
+   * function is handed these. Null until the record is read.
+   */
+  const storedValues: MutableRefObject<FormValues<TBaseModel> | null> =
+    useRef<FormValues<TBaseModel> | null>(null);
 
   const modelAPI: typeof ModelAPI = props.modelAPI || ModelAPI;
 
@@ -455,8 +532,66 @@ const ModelForm: <TBaseModel extends BaseModel>(
       return false;
     }
 
-    return !PermissionGate.canReadColumn(model, fieldName, {
-      held: heldPermissions,
+    if (
+      !PermissionGate.canReadColumn(model, fieldName, {
+        held: heldPermissions,
+      })
+    ) {
+      return true;
+    }
+
+    return isWithheldOnRecord(fieldName);
+  };
+
+  /*
+   * A FIELD THE READER READS ON SOME RECORDS ONLY (#11437): a column they
+   * may read where their grant to read it reaches - the records carrying
+   * some labels, or that they or their teams own - and that the server
+   * leaves out of every other record (getColumnSortLock: kept to labels or
+   * to owners). Read with the record like any field; withheld, it comes
+   * back empty, and a reader who may save the record through another grant
+   * would send that blank over what is stored. On such a record it is drawn
+   * as a write-only field: blank keeps the stored value.
+   */
+  const isKeptPerRecordField: (fieldName: string) => boolean = (
+    fieldName: string,
+  ): boolean => {
+    return (
+      props.formType === FormType.Update &&
+      !props.fetchItemApiUrl &&
+      model.hasColumn(fieldName) &&
+      Boolean(getColumnSortLock(model as unknown as SortLockModel, fieldName))
+    );
+  };
+
+  // Whether the record was read without the value of such a field.
+  const isWithheldOnRecord: (fieldName: string) => boolean = (
+    fieldName: string,
+  ): boolean => {
+    const stored: Record<string, unknown> | null =
+      storedValues.current as unknown as Record<string, unknown> | null;
+
+    if (!stored || !isKeptPerRecordField(fieldName)) {
+      return false;
+    }
+
+    const value: unknown = stored[fieldName];
+
+    return (
+      value === undefined ||
+      value === null ||
+      (typeof value === "string" && value.trim().length === 0)
+    );
+  };
+
+  // Whether a field of the form is read on some records only.
+  const hasKeptPerRecordFields: () => boolean = (): boolean => {
+    return props.fields.some((field: ModelField<TBaseModel>): boolean => {
+      const key: string | undefined = field.field
+        ? Object.keys(field.field)[0]
+        : undefined;
+
+      return Boolean(key && isKeptPerRecordField(key));
     });
   };
 
@@ -467,10 +602,36 @@ const ModelForm: <TBaseModel extends BaseModel>(
       ...getRelationSelect(),
     } as Dictionary<unknown>;
 
+    /*
+     * A field the reader may not read at all is left out; one they read on
+     * some records only (isKeptPerRecordField) is read - the server leaves
+     * it out of the records it is not read on - and drawn by what comes
+     * back.
+     */
     for (const key of Object.keys(select)) {
-      if (isWriteOnlyField(key)) {
+      if (isWriteOnlyField(key) && !isKeptPerRecordField(key)) {
         delete select[key];
       }
+    }
+
+    /*
+     * Read, never sent: the save sends the fields' columns alone
+     * (getSelectFields). Asked fail-closed - before the permission snapshot
+     * lands nothing more is read - since one column the user may not read
+     * would refuse the whole fetch.
+     */
+    for (const key of props.alsoReadColumns || []) {
+      if (
+        select[key] !== undefined ||
+        !model.hasColumn(key) ||
+        model.isEntityColumn(key) ||
+        model.isFileColumn(key) ||
+        !PermissionGate.canReadColumn(model, key, { held: heldPermissions })
+      ) {
+        continue;
+      }
+
+      select[key] = true;
     }
 
     return select as Select<TBaseModel>;
@@ -541,6 +702,36 @@ const ModelForm: <TBaseModel extends BaseModel>(
   };
 
   /*
+   * Whether a write-only field has nothing stored to keep on this edit, so
+   * it is asked for as on a new record (Field.hasNothingStoredWhenEditing):
+   * said by the field, or worked out from what the record holds - as the
+   * edit read it, else the values the form was handed.
+   */
+  const hasNothingStoredWhenEditing: (field: Field<TBaseModel>) => boolean = (
+    field: Field<TBaseModel>,
+  ): boolean => {
+    const rule: Field<TBaseModel>["hasNothingStoredWhenEditing"] =
+      field.hasNothingStoredWhenEditing;
+
+    if (typeof rule === "function") {
+      return rule(
+        storedValues.current ||
+          props.initialValues ||
+          ({} as FormValues<TBaseModel>),
+      );
+    }
+
+    return Boolean(rule);
+  };
+
+  // Whether a field's drawing follows what the record holds (see above).
+  const isAnyFieldDrawnByStoredValues: () => boolean = (): boolean => {
+    return props.fields.some((field: ModelField<TBaseModel>): boolean => {
+      return typeof field.hasNothingStoredWhenEditing === "function";
+    });
+  };
+
+  /*
    * A write-only field is offered only where leaving it blank can keep what
    * is stored. A switch or a checkbox has no blank - drawn off, it would save
    * off over a stored on - so one the user may set but not read is left off
@@ -599,6 +790,24 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const setFormFields: PromiseVoidFunction = async (): Promise<void> => {
     fieldsRunGeneration.current = fieldsRunGeneration.current + 1;
     const generation: number = fieldsRunGeneration.current;
+
+    /*
+     * A rule's form draws its match fields as one condition builder, a file
+     * of its own that only a rule's form loads (LazyRuleCriteriaModelForm).
+     * Asked for now, it arrives while the dropdowns' options are fetched.
+     */
+    const isRuleForm: boolean = shouldUseRuleCriteriaBuilder(
+      model,
+      props.fields,
+    );
+    const ruleCriteriaFormLoading: Promise<RuleCriteriaModelFormLibrary> | null =
+      isRuleForm ? loadRuleCriteriaModelForm() : null;
+
+    // Its failure is handled where it is awaited, below.
+    ruleCriteriaFormLoading?.catch((): void => {});
+    setIsLoadingRuleCriteriaForm(
+      isRuleForm && ruleCriteriaModelForm.getLoaded() === null,
+    );
 
     let fieldsToSet: Fields<TBaseModel> = [];
 
@@ -737,7 +946,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
             props.formType !== FormType.Create
               ? { required: false }
               : {}),
-            ...(isWriteOnlyField(key) && !field.hasNothingStoredWhenEditing
+            ...(isWriteOnlyField(key) && !hasNothingStoredWhenEditing(field)
               ? getWriteOnlyFieldProps(field)
               : {}),
             field: {
@@ -755,9 +964,42 @@ const ModelForm: <TBaseModel extends BaseModel>(
       return;
     }
 
-    fieldsToSet = replaceLegacyRuleCriteriaFields(model, fieldsToSet, {
-      subject: props.ruleCriteriaSubject,
-    });
+    if (ruleCriteriaFormLoading) {
+      let ruleCriteriaForm: RuleCriteriaModelFormLibrary;
+
+      try {
+        ruleCriteriaForm = await ruleCriteriaFormLoading;
+      } catch (loadError: unknown) {
+        /*
+         * Its file did not arrive - usually a new version deployed while the
+         * tab was open. The form says so in its place, as a part of a page
+         * whose code will not download does (ChunkLoadRecovery), rather than
+         * draw the match fields the builder stands for.
+         */
+        if (generation === fieldsRunGeneration.current) {
+          setRuleCriteriaFormLoadError(
+            loadError instanceof Error ? loadError : new Error(`${loadError}`),
+          );
+          setIsLoadingRuleCriteriaForm(false);
+        }
+
+        return;
+      }
+
+      if (generation !== fieldsRunGeneration.current) {
+        return;
+      }
+
+      fieldsToSet = ruleCriteriaForm.replaceLegacyRuleCriteriaFields(
+        model,
+        fieldsToSet,
+        {
+          subject: props.ruleCriteriaSubject,
+        },
+      );
+      setRuleCriteriaFormLoadError(null);
+      setIsLoadingRuleCriteriaForm(false);
+    }
 
     // if there are no fields to set, then show permission error. This is useful when there are no fields to show.
     if (fieldsToSet.length === 0 && props.fields.length > 0) {
@@ -776,10 +1018,12 @@ const ModelForm: <TBaseModel extends BaseModel>(
           setError(
             translator.translateTemplate(
               props.formType === FormType.Create
-                ? "You don't have enough permissions to create {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}"
-                : "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}",
+                ? "You don't have enough permissions to create {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}."
+                : "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.",
               {
-                columnName: translatableTerm(columnMetadata.title || fieldName),
+                columnName: translatableTerm(
+                  getColumnTitleKey(columnMetadata) || fieldName,
+                ),
                 itemName: translatableTerm(model.singularName || ""),
                 permissions: fieldPermissions.join(", "),
               },
@@ -791,6 +1035,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
     setFields(fieldsToSet);
   };
+
+  /*
+   * The fields as this draw works them out, for a run started elsewhere -
+   * the fetch below - that must use the page's latest fields, not those of
+   * the draw it started in.
+   */
+  const latestSetFormFields: MutableRefObject<PromiseVoidFunction> =
+    useRef<PromiseVoidFunction>(setFormFields);
+  latestSetFormFields.current = setFormFields;
 
   useAsyncEffect(async () => {
     // set fields.
@@ -885,6 +1138,14 @@ const ModelForm: <TBaseModel extends BaseModel>(
         }
       }
     }
+
+    if (item && props.onItemFetched) {
+      item = await props.onItemFetched(item as TBaseModel);
+    }
+
+    storedValues.current = item
+      ? (item as unknown as FormValues<TBaseModel>)
+      : null;
 
     setItemToEdit(item as TBaseModel);
   };
@@ -1028,6 +1289,18 @@ const ModelForm: <TBaseModel extends BaseModel>(
           }
 
           /*
+           * A team's, a label's, an on-call policy's or a schedule's
+           * description and when it was made, so records of one name are
+           * told apart in the picker (SharedNameOptions, #10064).
+           */
+          const isListedByName: boolean =
+            field.dropdownModal.labelField === "name";
+
+          if (isListedByName) {
+            Object.assign(select, getSharedNameSelect(tempModel));
+          }
+
+          /*
            * A sorted column is selected too: with the labels relation below
            * the list goes down TypeORM's paginated path, which orders by a
            * column only if it was selected - leaving it out fails the request.
@@ -1047,6 +1320,12 @@ const ModelForm: <TBaseModel extends BaseModel>(
               _id: true,
               name: true,
               color: true,
+              /*
+               * When each label was made, which tells two of one name apart
+               * as categories (#10314). A relation's read takes no
+               * description, so a twin is known by its day here.
+               */
+              createdAt: true,
             } as any;
           }
 
@@ -1072,16 +1351,29 @@ const ModelForm: <TBaseModel extends BaseModel>(
             const dropdownOptions: Array<DropdownOption> = listResult.data.map(
               (item: BaseModel) => {
                 if (!field.dropdownModal) {
-                  throw new BadDataException("Dropdown Modal value mot found");
+                  throw new BadDataException(
+                    "This field's list of choices could not be read. Reload the page, then try again.",
+                  );
                 }
 
+                const label: string = (item as any)[
+                  field.dropdownModal?.labelField
+                ].toString();
+
                 const option: DropdownOption = {
-                  label: (item as any)[
-                    field.dropdownModal?.labelField
-                  ].toString(),
+                  label: label,
                   value: (item as any)[
                     field.dropdownModal?.valueField
                   ].toString(),
+                  /*
+                   * A record's name, drawn as written - a label named
+                   * "Network" is "Network" on a Spanish page, never "Red" -
+                   * unless it is one of OneUptime's default names of the
+                   * record's table, looked up as its badge is: the default
+                   * state "Resolved" reads "Resuelto"
+                   * (Utils/DefaultRecordNames).
+                   */
+                  isUserContent: isRecordNameAsWritten(item.tableName, label),
                 };
 
                 if (colorColumnName && shouldSelectColorColumn) {
@@ -1091,6 +1383,14 @@ const ModelForm: <TBaseModel extends BaseModel>(
                   if (color) {
                     option.color = color;
                   }
+                }
+
+                const sharedName: DropdownOption["sharedName"] = isListedByName
+                  ? getSharedNameFacts(item)
+                  : undefined;
+
+                if (sharedName) {
+                  option.sharedName = sharedName;
                 }
 
                 if (accessControlColumnName) {
@@ -1157,12 +1457,52 @@ const ModelForm: <TBaseModel extends BaseModel>(
                 },
               );
 
+              /*
+               * Labels named alike before names were held to one label each
+               * (#10314): each such category wears its list's pill beside
+               * the label, and the day it was made under it.
+               */
+              const labelMarks: Map<string, SharedNameMark> =
+                getSharedNameMarks(
+                  localLabels.map((label: AccessControlModel) => {
+                    return {
+                      value: label._id?.toString() || "",
+                      label: (label.getColumnValue("name") as string) || "",
+                      sharedName: getSharedNameFacts(label),
+                    };
+                  }),
+                  translator,
+                );
+
               // for each of these labels add category.
 
               for (const label of localLabels) {
+                const labelMark: SharedNameMark | undefined = labelMarks.get(
+                  getSharedNameOptionKey(label._id?.toString() || ""),
+                );
+
                 categories.push({
                   id: label._id?.toString() || "",
-                  title: (
+                  title: labelMark ? (
+                    <span className="mb-1 inline-flex flex-col gap-1">
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        <Pill
+                          size={PillSize.Small}
+                          color={
+                            (label.getColumnValue("color") as Color) || Black
+                          }
+                          text={(label.getColumnValue("name") as string) || ""}
+                          // A label's name is its owner's, drawn as written.
+                          isUserContent={true}
+                        />
+                        <SharedNamePill mark={labelMark} />
+                      </span>
+                      <SharedNameDetail
+                        mark={labelMark}
+                        className="text-xs font-normal text-gray-500"
+                      />
+                    </span>
+                  ) : (
                     <span className="mb-1">
                       <Pill
                         size={PillSize.Small}
@@ -1170,13 +1510,21 @@ const ModelForm: <TBaseModel extends BaseModel>(
                           (label.getColumnValue("color") as Color) || Black
                         }
                         text={(label.getColumnValue("name") as string) || ""}
+                        // A label's name is its owner's, drawn as written.
+                        isUserContent={true}
                       />
                     </span>
                   ),
                 });
               }
 
-              // now populate options.
+              /*
+               * now populate options: each a record, named by whoever made
+               * it, so drawn as written - a monitor named "Network" is
+               * "Network" on a Spanish page, never "Red" - unless it is one
+               * of OneUptime's default names, looked up as the record's
+               * dropdown option is (DropdownUtil, Utils/DefaultRecordNames).
+               */
               const options: Array<CategoryCheckboxOption> = [];
 
               for (const item of listResult.data) {
@@ -1185,27 +1533,31 @@ const ModelForm: <TBaseModel extends BaseModel>(
                   ((item as any)[
                     accessControlColumn
                   ] as Array<AccessControlModel>) || [];
+                const value: string = item.getColumnValue(
+                  field.dropdownModal.valueField,
+                ) as string;
+                const name: string = item.getColumnValue(
+                  field.dropdownModal.labelField,
+                ) as string;
+                const isUserContent: boolean = isRecordNameAsWritten(
+                  item.tableName,
+                  name,
+                );
 
                 if (labels.length > 0) {
                   for (const label of labels) {
                     options.push({
-                      value: item.getColumnValue(
-                        field.dropdownModal.valueField,
-                      ) as string,
-                      label: item.getColumnValue(
-                        field.dropdownModal.labelField,
-                      ) as string,
+                      value: value,
+                      label: name,
+                      isUserContent: isUserContent,
                       categoryId: label._id?.toString() || "",
                     });
                   }
                 } else {
                   options.push({
-                    value: item.getColumnValue(
-                      field.dropdownModal.valueField,
-                    ) as string,
-                    label: item.getColumnValue(
-                      field.dropdownModal.labelField,
-                    ) as string,
+                    value: value,
+                    label: name,
+                    isUserContent: isUserContent,
                     categoryId: "",
                   });
                 }
@@ -1217,8 +1569,9 @@ const ModelForm: <TBaseModel extends BaseModel>(
                   options: options,
                 },
                 accessControlColumnTitle:
-                  tempModel.getTableColumnMetadata(accessControlColumnName)
-                    .title || "",
+                  getColumnTitleKey(
+                    tempModel.getTableColumnMetadata(accessControlColumnName),
+                  ) || "",
               };
             }
           } else {
@@ -1297,6 +1650,17 @@ const ModelForm: <TBaseModel extends BaseModel>(
     setError("");
     try {
       await fetchItem();
+
+      /*
+       * A field drawn by what the record holds - a custom domain's private
+       * key, asked for only while none is stored, a key read on some
+       * records only (#11437) - is drawn again now the record is read,
+       * while the form still shows its loader: it never opens drawn for a
+       * record it is not.
+       */
+      if (isAnyFieldDrawnByStoredValues() || hasKeptPerRecordFields()) {
+        await latestSetFormFields.current();
+      }
     } catch (err) {
       setError(API.getFriendlyMessage(err));
       props.onError?.(API.getFriendlyMessage(err));
@@ -1587,9 +1951,16 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
       onSubmitSuccessful();
     } catch (err) {
-      const message: string = API.getFriendlyMessage(err);
-      setError(message);
-      props.onSubmitError?.(message);
+      /*
+       * A hook that asked the person first and was told no: nothing was
+       * sent and nothing went wrong, so the form says nothing.
+       */
+      if (!FormSubmitCancelled.isCancelled(err)) {
+        const message: string = API.getFriendlyMessage(err);
+        setError(message);
+        props.onSubmitError?.(message);
+        FormRefusals.report(FormRefusalKind.Refused);
+      }
     }
 
     setLoading(false);
@@ -1618,10 +1989,53 @@ const ModelForm: <TBaseModel extends BaseModel>(
    */
   const hasFieldsToRender: boolean = fields.length > 0;
 
-  if (isFetching || (isFetchingDropdownOptions && !hasFieldsToRender)) {
+  /*
+   * The name field of a kind with a name of its own in a project warns as
+   * it takes a name another record has, and says the server's refusal of
+   * one under it (#10761, Utils/DuplicateNameField). On an edit, the
+   * record's own name is no rename.
+   */
+  const nameRuleColumn: string | null =
+    getProjectNameRule(model)?.column || null;
+  const originalName: unknown = nameRuleColumn
+    ? (itemToEdit as unknown as Record<string, unknown> | null)?.[
+        nameRuleColumn
+      ]
+    : undefined;
+  const fieldsToRender: Fields<TBaseModel> = useMemo(() => {
+    return withDuplicateNameNotice({
+      fields: fields,
+      model: model,
+      isInProject: Boolean(ProjectUtil.getCurrentProjectId()),
+      modelIdToEdit:
+        props.formType === FormType.Update ? props.modelIdToEdit : null,
+      originalName:
+        props.formType === FormType.Update ? originalName : undefined,
+    });
+  }, [
+    fields,
+    String(originalName ?? ""),
+    props.formType,
+    props.modelIdToEdit?.toString(),
+  ]);
+
+  if (ruleCriteriaFormLoadError && !hasFieldsToRender) {
+    return (
+      <ChunkLoadRecovery
+        error={ruleCriteriaFormLoadError}
+        variant={ChunkLoadRecoveryVariant.Part}
+      />
+    );
+  }
+
+  if (
+    isFetching ||
+    ((isFetchingDropdownOptions || isLoadingRuleCriteriaForm) &&
+      !hasFieldsToRender)
+  ) {
     return (
       <div className="row flex justify-center mt-20 mb-20">
-        <Loader loaderType={LoaderType.Bar} color={VeryLightGray} size={200} />
+        <Loader loaderType={LoaderType.Bar} color={LOADER_COLOR} size={200} />
       </div>
     );
   }
@@ -1687,7 +2101,8 @@ const ModelForm: <TBaseModel extends BaseModel>(
         )}
         onFormStepChange={props.onFormStepChange}
         onIsLastFormStep={props.onIsLastFormStep}
-        fields={fields}
+        onDirtyChange={props.onDirtyChange}
+        fields={fieldsToRender}
         steps={props.steps}
         onChange={(
           values: FormValues<TBaseModel>,
@@ -1708,6 +2123,20 @@ const ModelForm: <TBaseModel extends BaseModel>(
         onCancel={props.onCancel}
         maxPrimaryButtonWidth={props.maxPrimaryButtonWidth}
         error={error}
+        whatFailed={
+          model.singularName
+            ? translator.translateTemplate(
+                props.formType === FormType.Create
+                  ? UnexplainedErrorWords.createFailed
+                  : UnexplainedErrorWords.saveFailed,
+                {
+                  itemName: translatableTerm(model.singularName, {
+                    inSentence: true,
+                  }),
+                },
+              )
+            : undefined
+        }
         hideSubmitButton={props.hideSubmitButton}
         formRef={props.formRef}
         initialValues={

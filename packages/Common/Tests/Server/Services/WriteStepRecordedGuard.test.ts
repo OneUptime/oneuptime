@@ -22,7 +22,12 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
  * given back while the write may still land. So:
  *
  *   - every repository write in create, update and delete runs through
- *     WriteProgress.write, a save() as one in a transaction of its own;
+ *     WriteProgress.write, a save() as one in a transaction of its own -
+ *     and so is a row's UPDATE held to a rule its project's other records
+ *     decide, which the rule's own transaction writes and commits
+ *     (updateWithinUpdateLimit, below), and the entries an update adds to
+ *     a record's lists and takes off them, which a transaction of their
+ *     own writes and commits (LIST_ENTRY_HELPERS, below);
  *   - none of them reaches the repository another way (a repository kept
  *     in a variable, a transaction of their own);
  *   - every error hook is handed what that progress recorded.
@@ -37,9 +42,9 @@ const DATABASE_SERVICE: ClassSource = readClassSource(
   path.join(COMMON_DIR, "Server", "Services", "DatabaseService.ts"),
 );
 
-// The repository calls that write.
+// The repository calls that write (directly or via createQueryBuilder).
 const REPOSITORY_WRITE: RegExp =
-  /\.getRepository\(\)\s*\.\s*(save|update|delete|insert|upsert|softDelete|softRemove|restore|recover|remove|increment|decrement|clear|query)\s*\(/g;
+  /\.getRepository\(\)\s*\.\s*(?:createQueryBuilder\(\)\s*\.\s*)?(save|update|delete|insert|upsert|softDelete|softRemove|restore|recover|remove|increment|decrement|clear|query)\s*\(/g;
 
 interface WritingMethod {
   method: string;
@@ -72,12 +77,48 @@ const WRITING_METHODS: Array<WritingMethod> = [
   },
 ];
 
+/*
+ * A row's UPDATE held to a rule (DatabaseService.getUpdateLimit): written by
+ * the helper, through the manager of the rule's transaction, and committed
+ * with that transaction's COMMIT - a write in a transaction of its own.
+ */
+const UPDATE_WITHIN_UPDATE_LIMIT: RegExp =
+  /\bthis\.updateWithinUpdateLimit\s*\(/g;
+
+const UPDATE_IN_ITS_OWN_TRANSACTION: string = "updateWithinUpdateLimit";
+
+/*
+ * An update whose lists change entry by entry (#10135, Server/Utils/
+ * Database/ListEntries): the row's UPDATE with the entries its lists add
+ * and take off (updateRowWithListEntries), or the entries alone after the
+ * row's save() (writeListEntries). Each helper writes through the manager
+ * of a transaction of its own, committed with its COMMIT - a write in a
+ * transaction of its own.
+ */
+const LIST_ENTRY_HELPERS: Array<string> = [
+  "updateRowWithListEntries",
+  "writeListEntries",
+];
+
+const LIST_ENTRY_WRITE: RegExp =
+  /\bthis\.(updateRowWithListEntries|writeListEntries)\s*\(/g;
+
 function repositoryWritesIn(text: string): Array<string> {
-  return Array.from(text.matchAll(REPOSITORY_WRITE)).map(
-    (match: RegExpMatchArray): string => {
-      return match[1]!;
-    },
-  );
+  return [
+    ...Array.from(text.matchAll(REPOSITORY_WRITE)).map(
+      (match: RegExpMatchArray): string => {
+        return match[1]!;
+      },
+    ),
+    ...Array.from(text.matchAll(UPDATE_WITHIN_UPDATE_LIMIT)).map((): string => {
+      return UPDATE_IN_ITS_OWN_TRANSACTION;
+    }),
+    ...Array.from(text.matchAll(LIST_ENTRY_WRITE)).map(
+      (match: RegExpMatchArray): string => {
+        return match[1]!;
+      },
+    ),
+  ];
 }
 
 describe.each(WRITING_METHODS)(
@@ -118,7 +159,13 @@ describe.each(WRITING_METHODS)(
         // One kind of write each.
         expect(kinds.size).toBe(1);
         expect(write).toMatch(
-          kinds.has("save") ? /^\s*true\s*,/ : /^\s*false\s*,/,
+          kinds.has("save") ||
+            kinds.has(UPDATE_IN_ITS_OWN_TRANSACTION) ||
+            LIST_ENTRY_HELPERS.some((helper: string): boolean => {
+              return kinds.has(helper);
+            })
+            ? /^\s*true\s*,/
+            : /^\s*false\s*,/,
         );
       }
     });
@@ -146,6 +193,68 @@ describe.each(WRITING_METHODS)(
           `,\\s*${escapeRegExp(entry.progress)}\\.getFailedStatement\\(\\)\\s*,?\\s*$`,
         ),
       );
+    });
+  },
+);
+
+describe("a row's UPDATE held to a rule is written in the rule's transaction", () => {
+  const text: string = methodText(DATABASE_SERVICE, "updateWithinUpdateLimit");
+
+  test("an update is held to one only through the helper, recorded as a write in a transaction of its own", () => {
+    const update: string = methodText(DATABASE_SERVICE, "_updateBy");
+
+    expect(text).not.toBe("");
+    expect(
+      Array.from(update.matchAll(UPDATE_WITHIN_UPDATE_LIMIT)),
+    ).toHaveLength(1);
+    expect(update).toMatch(
+      /progress\.write\(\s*true\s*,\s*async \(\): Promise<UpdateResult> => \{\s*return await this\.updateWithinUpdateLimit\(/,
+    );
+  });
+
+  test("the helper takes the rule's lock, asks the rule, then writes the row - all through the transaction's manager", () => {
+    const lock: number = text.indexOf("ProjectLimitLock.run(");
+    const check: number = text.indexOf("data.updateLimit.check(manager");
+    const write: number = text.search(
+      /manager\s*\.getRepository<TBaseModel>\(this\.modelType\.name\)\s*\.update\(/,
+    );
+
+    expect(lock).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(lock);
+    expect(write).toBeGreaterThan(check);
+
+    // Never through a repository of the pool, outside the transaction and its lock.
+    expect(text).not.toMatch(/this\.getRepository\(\)/);
+  });
+});
+
+describe.each(LIST_ENTRY_HELPERS)(
+  "an update's list entries are written by %s, in a transaction of its own",
+  (helper: string) => {
+    const text: string = methodText(DATABASE_SERVICE, helper);
+
+    test("an update writes through it once, recorded as a write in a transaction of its own", () => {
+      const update: string = methodText(DATABASE_SERVICE, "_updateBy");
+
+      expect(text).not.toBe("");
+      expect(
+        Array.from(
+          update.matchAll(new RegExp(`\\bthis\\.${helper}\\s*\\(`, "g")),
+        ),
+      ).toHaveLength(1);
+      expect(update).toMatch(
+        new RegExp(
+          `progress\\.write\\(\\s*true\\s*,\\s*async \\(\\): Promise<\\w+> => \\{\\s*(?:return )?await this\\.${helper}\\(`,
+        ),
+      );
+    });
+
+    test("it writes them through its own transaction's manager, never a repository of the pool", () => {
+      expect(text).toMatch(
+        /this\.executeTransaction\(\s*async \(manager: EntityManager\)/,
+      );
+      expect(text).toMatch(/ListEntries\.write\(\{\s*manager: manager,/);
+      expect(text).not.toMatch(/this\.getRepository\(\)/);
     });
   },
 );

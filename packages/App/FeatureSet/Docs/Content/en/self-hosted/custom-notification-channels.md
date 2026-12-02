@@ -33,14 +33,14 @@ When an on-call policy pages someone and their on-call rule uses the channel, On
 
 1. In the Admin Dashboard, open **Settings**, then **Notifications > Custom Channels** in the side menu (**Notifications** starts folded), and select **Add**.
 2. On the **Channel** step, fill in:
-   - **Name**: what people see in their notification methods and on-call rules, for example `CorpoApp`.
+   - **Name**: what people see in their notification methods and How to Reach Me, for example `CorpoApp`.
    - **Webhook URL**: where OneUptime sends each page. It can be on your private network.
    - **Signing Secret**: OneUptime makes one for you. Copy it into your service, which checks every request with it. You can see it again by editing the channel.
 3. On the **Delivery** step, save, then select **Send test** to send your service a [test request](#test-requests).
 
-On the **Delivery** step, **Page everyone through this channel** is on. OneUptime then adds the channel to everyone's on-call rules in every project, and to the rules of everyone who joins a project later, and uses it to reach a responder who has no rule for what fired. Turn it off to let people add the channel to their rules themselves.
+On the **Delivery** step, **Page everyone through this channel** is on. OneUptime then adds the channel to everyone's How to Reach Me in every project, and to that of everyone who joins a project later, and uses it to reach a responder who has no step for what fired. Turn it off to let people add the channel to their How to Reach Me themselves.
 
-People see the channel under **User Settings**, then **Notification Methods**, then **Custom Channels**, with a **Send test** button, and pick it in their on-call rules as `Custom Channel: CorpoApp`. They set nothing up: your service is told who each page is for.
+People see the channel under **User Settings**, then **Notification Methods**, then **Custom Channels**, with a **Send test** button, and pick it in How to Reach Me as `Custom Channel: CorpoApp`. They set nothing up: your service is told who each page is for.
 
 To stop sending without changing anyone's rules, choose **Disable** in the channel's ⋯ menu, or edit the channel and turn off **On**; **Enable** in the same menu turns it back on. Pages that would have gone to it are recorded in the on-call log as not sent. Deleting a channel deletes every on-call rule that uses it.
 
@@ -79,6 +79,7 @@ Every page is a `POST` request with a JSON body:
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -98,6 +99,7 @@ Every page is a `POST` request with a JSON body:
 | `recordType`, `record` | What the page is about: an `incident`, `alert`, `incidentEpisode` or `alertEpisode` |
 | `onCallPolicy`, `escalationRule` | The policy and level that paged them |
 | `isPageAgain` | `true` when the record was acknowledged a while ago and is still not resolved |
+| `isObserverPage` | `true` when they are paged as an observer: kept informed while somebody else responds. Acknowledging their page only says they have seen it |
 | `actions` | The links your service calls to [act on the page](#act-on-a-page) |
 
 A page to several people is one request per person, each with that person's own links, so OneUptime knows who answered. The title, message and description together are held to 16,384 characters; a longer description is cut and ends with "… (truncated — see OneUptime for the full text)".
@@ -170,6 +172,7 @@ A notification goes to every channel that is on, as one request per channel, wit
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ A notification goes to every channel that is on, as one request per channel, wit
 
 ## Delivery and Retries
 
-A request counts as delivered when your service answers with a 2xx status within 10 seconds. A request it did not answer, or answered with 408, 429 or a 5xx status, is sent again after 1 second and after 4 seconds more: three attempts in all. Any other 4xx status is not sent again.
+A request counts as delivered when your service answers with a 2xx status within 10 seconds. A request it did not answer, or answered with 408, 429 or a 5xx status, is sent again after 1 second and after 4 seconds more: three attempts in all. Any other 4xx status is not sent again. How each message went is counted in [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics), by the channel's ID and name.
 
 Each attempt's outcome is in the person's on-call log, with the channel's name and the status your service answered, never the URL. A page that is not delivered does not stop the on-call policy: if nobody acknowledges, it escalates as usual. Keep an email or SMS rule later in your rules if your service is the only way people are reached.
 

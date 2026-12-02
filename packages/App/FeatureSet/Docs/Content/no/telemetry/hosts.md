@@ -79,6 +79,16 @@ Hver OneUptime leverer sine egne installasjonsprogrammer, så en selvdriftet One
 Det siste trinnet i dialogen viser når verten kobler til, med en lenke til den. I listen vises den som **Starter** til de første målingene kommer, vanligvis innen et minutt, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
 :::
 
+## Hva som teller som en vert
+
+Listen **Verter** viser maskinene som sender sin egen telemetri fra en innsamler på maskinen. Annen telemetri navngir også en maskin i `host.name`, men legger aldri til en vert:
+
+- telemetrien fra en Docker- eller Podman-vert, som har `container.runtime`: Den hører til under **Docker** eller **Podman**;
+- telemetrien fra en Kubernetes-klynge, -node eller -pod, som har `k8s.cluster.name`, `k8s.node.name` eller `k8s.pod.name`: Den hører til under **Kubernetes**;
+- en containers egen telemetri, som har `container.id`, og en applikasjons, som har `telemetry.sdk.name`: Den hører til under applikasjonens tjeneste.
+
+Tidligere utgivelser la til noen av disse maskinene som verter: Docker- og Podman-verter, Kubernetes-noder og -pods, og en vert for hver pod i en app som eksporterer rett til OneUptime, med én til for hver utrulling. Oppgraderingen arkiverte dem, hver med en oppføring i feeden sin som sier hvorfor. Den beholdt hver vert du la til selv, hver vert der OneUptime administrerer innsamleren, og hver vert som sendte en verts egne målinger. De arkiverte ligger under **Avansert → Arkivert** i listen **Verter**, der **Fjern fra arkivet** henter en tilbake.
+
 ## Se hvilke verter som krever oppmerksomhet
 
 Listen **Verter** begynner med **Krever oppmerksomhet**: hver vert som er ødelagt eller bør sjekkes, den mest akutte først, hver med årsaken og ett steg til siden sin. En vert som har sluttet å rapportere, sier når den sist gjorde det. Krever ingenting oppmerksomhet, er det ikke noe kort.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Opprett en innsamlerkonfigurasjon
 
-Åpne **Produkter → Infrastruktur → Verter → Innsamlerkonfigurasjoner** og velg **Opprett Innsamlerkonfigurasjon**. Gi den et navn, systemet til vertene den er for, og etikettene deres hvis den bare skal nå noen av dem. Konfigurasjonen starter som OneUptimes standard for det systemet.
+Åpne **Produkter → Infrastruktur → Verter → Konfigurasjon → Innsamlerkonfigurasjoner** og velg **Opprett Innsamlerkonfigurasjon**. Gi den et navn, systemet til vertene den er for, og etikettene deres hvis den bare skal nå noen av dem. Konfigurasjonen starter som OneUptimes standard for det systemet.
 
 ### Rediger config.yaml-filen
 
-Velg **Rediger konfigurasjon** på konfigurasjonens side, endre YAML-koden og lagre. OneUptime kontrollerer den først og avviser en konfigurasjon den ikke kan sende, med begrunnelse: se [Hva en konfigurasjon kan gjøre](#hva-en-konfigurasjon-kan-gjøre).
+Velg **Rediger konfigurasjon** på konfigurasjonens side, endre YAML-koden og lagre. OneUptime kontrollerer den først og avviser en konfigurasjon den ikke kan sende, med begrunnelse: se [Hva en konfigurasjon kan gjøre](#hva-en-konfigurasjon-kan-gjøre). I en Linux-konfigurasjon beholder du `operators` i receiveren `journald`: de arkiverer hver journallinje under systemd-enheten sin, og siden til en enhet som feilet, sier ut fra dem hvorfor den feilet. En konfigurasjon skrevet uten dem kan hente dem fra **Vis konfigurasjon** på Linux-standarden.
 
 ### Se den nå vertene
 
-Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen et minutt. Konfigurasjonens liste **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
+Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen et minutt. Konfigurasjonens fane **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
 :::
 
-En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder.
+En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Hver rad viser hvor mange verter som kjører konfigurasjonen, og på hvor mange den mislyktes. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder, og hvor mange verter som kjører det. For å endre det for et system velger du **Vis konfigurasjon** på standarden og deretter **Opprett en konfigurasjon fra den**.
 
 ### Versjoner og gjenoppretting
 
-En konfigurasjons liste **Versjoner** tar vare på hver lagrede endring, nyeste først, med hvem som lagret den og når. Velg **Vis** for å lese en versjon og **Gjenopprett** for å sende den til vertene igjen: Den lagres som en ny versjon som sier hvilken den gjenopprettet, så listen alltid forteller hva hver vert fikk.
+En konfigurasjons fane **Versjoner** tar vare på hver lagrede endring, nyeste først, med hvem som lagret den og når. Velg **Vis** for å lese en versjon og **Gjenopprett** for å sende den til vertene igjen: Den lagres som en ny versjon som sier hvilken den gjenopprettet, så listen alltid forteller hva hver vert fikk.
 
 ### Velg en konfigurasjon for én vert
 
@@ -205,7 +215,7 @@ Kjør kommandoen igjen for å endre noen av disse, eller for å gå over til en 
 | `--key KEY` | `-Key KEY` | En inntaksnøkkel for telemetri fra prosjektet ditt. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Merker verten. Gjenta det for flere etiketter; på Windows lister du dem med komma. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gir innsamleren en miljøvariabel, for konfigurasjoner som leser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Innsamlerutgivelsen som installeres, 0.161.0 som standard. |
+| `--version VERSION` | `-Version VERSION` | Innsamlerutgivelsen som installeres, 0.165.0 som standard. |
 | `--download-url URL` | `-DownloadUrl URL` | Laster ned utgivelsene fra et speil med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender nedlastingene og all trafikken til innsamleren gjennom en HTTP-proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en innsamler som ble installert manuelt. |
@@ -234,6 +244,10 @@ Verten blir værende i OneUptime med historikken: Arkiver eller slett den i list
 
 :::details Kommandoen sier at OneUptime avviste nøkkelen
 HTTP `401`: Nøkkelen er feil, har utløpt eller ble slettet. HTTP `422`: Den er deaktivert, er en nettlesernøkkel eller er låst til én tjeneste. Velg en aktivert servernøkkel i **Legg til vert** og kjør kommandoen igjen: Den erstatter nøkkelen på verten.
+:::
+
+:::details Kommandoen sier at OneUptime ikke ble funnet
+HTTP `404`: Adressen der innsamleren ber om konfigurasjonen sin, OneUptime-URL-en din etterfulgt av `/telemetry/opamp/v1`, når ikke OneUptime. Sjekk at `--url` (`-Url` på Windows) er adressen du åpner OneUptime på, uten noe etter. Hvis en egen proxy eller lastbalanserer står foran OneUptime, la den sende `/telemetry/opamp/v1` til OneUptime, slik den sender `/otlp`. Innsamleren fortsetter å spørre hvert 30. sekund, så verten kobler til så snart adressen virker.
 :::
 
 :::details Verten dukker ikke opp

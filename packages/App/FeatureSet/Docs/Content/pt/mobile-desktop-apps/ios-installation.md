@@ -48,7 +48,7 @@ Use a forma de login da sua conta:
 - **Sign in with SSO**, se a sua organização usa login único. Escolha o seu provedor, ou digite o seu e-mail de trabalho e toque em **Continue**. Um navegador seguro abre, e você volta ao aplicativo assim que fizer login.
 - **Sign in with a passkey**, depois de adicionar uma no painel: veja [Adicionar uma chave de acesso](/docs/introduction/your-account#adicionar-uma-chave-de-acesso). Uma folha do navegador abre para confirmá-la e depois traz você de volta.
 
-Com a autenticação de dois fatores ativada, digite o código de seis dígitos do seu aplicativo autenticador, ou um dos seus códigos de backup. Uma chave de segurança não pode ser usada no aplicativo. Se o seu administrador exige a autenticação de dois fatores e você ainda não a configurou, o aplicativo configura primeiro um aplicativo autenticador com você.
+Com a autenticação de dois fatores ativada, digite o código de seis dígitos do seu app autenticador, ou um dos seus códigos de backup. Uma chave de segurança não pode ser usada no aplicativo. Se o seu administrador exige a autenticação de dois fatores e você ainda não a configurou, o aplicativo configura primeiro um app autenticador com você.
 
 ### Permitir as notificações
 Quando o iOS perguntar se o OneUptime On-Call pode enviar notificações, toque em **Permitir**.
@@ -57,6 +57,8 @@ Depois, o aplicativo registra o iPhone ou iPad em cada um dos seus projetos. Cad
 :::
 
 O aplicativo mostra um projeto por vez: toque no nome do projeto no topo de uma tela para trocar. Um projeto que exige login único aparece como **SSO Required** em **Settings → Manage Projects** até você tocar ali em **Authenticate with SSO**.
+
+Em uma instalação nova, o aplicativo abre depois **Get Ready for On-Call** uma vez: três etapas para que um acionamento chegue ao dispositivo, mesmo à noite no modo silencioso. Permita as notificações, toque em **Turn On Critical Alerts**, depois em **Send Test Page**, e confirme o acionamento de teste pela notificação dele. **Not Now** fecha a tela, e **Settings → Get Ready for On-Call** a abre de novo quando você quiser. Se os alertas críticos precisarem ser permitidos nos Ajustes do iOS, eles são ativados assim que você volta ao aplicativo.
 
 ## Verificar que os acionamentos chegam ao dispositivo
 
@@ -68,7 +70,7 @@ No painel, abra **Configurações do usuário → Métodos de notificação** e 
 Clique em **Notificação de teste** na linha do dispositivo. Uma notificação chega ao dispositivo; toque nela para abrir o aplicativo.
 :::
 
-As suas regras de plantão decidem quais acionamentos vão para o dispositivo, e com que rapidez: veja **Configurações do usuário → Regras de Plantão**. Um dispositivo novo recebe as mesmas regras padrão que qualquer outro método que você adicione.
+As suas regras de plantão decidem quais acionamentos vão para o dispositivo, e com que rapidez: veja **Configurações do usuário → Como me contatar**. Um dispositivo novo recebe as mesmas regras padrão que qualquer outro método que você adicione.
 
 ## Tocar mesmo no modo silencioso
 
@@ -114,12 +116,12 @@ Sem alertas críticos, um Foco ou um resumo podem reter os acionamentos:
 
 ## Bloquear o aplicativo
 
-Ative **Biometrics Login** em **Settings** no aplicativo, e ele pedirá Face ID, Touch ID ou o seu código sempre que abrir. A chave aparece quando o Face ID ou o Touch ID estão configurados no dispositivo. **Appearance**, na mesma tela, escolhe a aparência clara ou escura, ou segue o dispositivo.
+Ative **Biometric Unlock** em **Settings** no aplicativo, e ele pedirá Face ID, Touch ID ou o seu código sempre que abrir. A chave aparece quando o Face ID ou o Touch ID estão configurados no dispositivo. **Appearance**, na mesma tela, escolhe a aparência clara ou escura, ou segue o dispositivo.
 
 ## Atualizar, sair ou apagar o aplicativo
 
 - **Atualizar.** A App Store atualiza o aplicativo; você também pode atualizá-lo pela sua conta na App Store. A versão do aplicativo aparece no fim da tela **Settings** dele.
-- **Sair.** **Settings → Log Out** faz você sair e remove o dispositivo dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
+- **Sair.** **Settings → Sign Out** faz você sair e remove o dispositivo dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
 - **Apagar.** Toque e mantenha pressionado o ícone do aplicativo, depois toque em **Remover App** e em **Apagar App**. Se você ainda estava conectado, o dispositivo continua na sua lista até um push para ele falhar: o OneUptime então o marca como **Não está recebendo notificações**. Se você reinstalar o aplicativo e entrar, essa entrada costuma voltar, com as regras dela; se não usa mais o dispositivo, exclua a entrada com **Excluir**.
 
 ## Solução de problemas
@@ -132,7 +134,7 @@ O aplicativo não conseguiu chegar a `https://<your-oneuptime>/api/status`. Veri
 - Verifique se **Permitir Notificações** está ativado em **Ajustes → Notificações → OneUptime On-Call**, e se nenhum Foco está retendo os acionamentos.
 - Verifique se o dispositivo aparece em **Notificações push** em **Configurações do usuário → Métodos de notificação**, e envie a ele uma **Notificação de teste**.
 - Se o dispositivo está marcado como **Não está recebendo notificações**, abra o aplicativo estando conectado. Ele registra o dispositivo de novo; veja [Quando um celular precisa se registrar de novo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-um-celular-precisa-se-registrar-de-novo).
-- Verifique as suas regras de plantão em **Configurações do usuário → Regras de Plantão**.
+- Verifique as suas regras de plantão em **Configurações do usuário → Como me contatar**.
 - Num OneUptime auto-hospedado, verifique se o seu servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).
 :::
 
@@ -144,7 +146,7 @@ Ative primeiro **Critical On-Call Alerts** no aplicativo: o iOS só adiciona a c
 Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta. Verifique se **Alertas Críticos** está ativado em **Ajustes → Notificações → OneUptime On-Call**, e se o volume na tela **Alarm sound** do aplicativo não está baixo.
 :::
 
-:::details Não há chave Biometrics Login
+:::details Não há chave Biometric Unlock
 A chave aparece quando o Face ID ou o Touch ID estão configurados em **Ajustes → Face ID e Código** ou **Ajustes → Touch ID e Código**.
 :::
 

@@ -57,15 +57,16 @@ const NEW_STRINGS: Array<string> = [
   "The override has to end after it starts.",
   /*
    * The overrides list and its cards, on a policy and for every policy. Each
-   * card names the other User Overrides page with the folded Advanced
-   * section it is in (task on-call-product-texts).
+   * card names the other User Overrides page with the section it is in
+   * (task on-call-product-texts): the global one is under Schedules since
+   * #9701, a policy's own under the policy menu's Advanced.
    */
   "Away",
   "Covered by",
-  "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call Duty > Advanced > User Overrides.",
+  "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Schedules > User Overrides.",
   "While someone is away, their pages from every on-call policy go to whoever covers for them, or to the next person in the rotation. For one policy only, use that policy's User Overrides page, under Advanced.",
   // "Skip until..." on a person in a layer opens the same form as "Skip <name>".
-  "This applies to every on-call policy. To end it early, delete it under On-Call Duty > Advanced > User Overrides.",
+  "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
 ];
 
 /*
@@ -111,7 +112,7 @@ const RETIRED_STRINGS: Array<string> = [
   "They get those alerts until the override ends.",
   "Choose who covers",
   "Choose who covers.",
-  "While someone is away, an override sends their pages from this policy to the person who covers. To cover someone on every policy at once, add the override under On-Call Duty > User Overrides.",
+  "While someone is away, an override sends their pages from this policy to the person who covers. To cover someone on every policy at once, add the override under On-Call > User Overrides.",
   "While someone is away, an override sends their pages from every on-call policy to the person who covers. To cover someone on one policy only, add the override on that policy's User Overrides page.",
   /*
    * Its first wording, replaced in the UI review: "get all of their pages"
@@ -120,17 +121,23 @@ const RETIRED_STRINGS: Array<string> = [
    * covers? says.
    */
   "Each of their turns goes to the next person in the rotation who is not away. Or pick someone to get all of their pages.",
-  "While someone is away, an override sends their pages from this policy to the person who covers - or, with nobody named, skips them, so the next person in the rotation takes each of their turns. To cover someone on every policy at once, add the override under On-Call Duty > User Overrides.",
+  "While someone is away, an override sends their pages from this policy to the person who covers - or, with nobody named, skips them, so the next person in the rotation takes each of their turns. To cover someone on every policy at once, add the override under On-Call > User Overrides.",
   "While someone is away, an override sends their pages from every on-call policy to the person who covers - or, with nobody named, skips them, so the next person in the rotation takes each of their turns. To cover someone on one policy only, add the override on that policy's User Overrides page.",
-  "While {{name}} is away, each of their turns goes to the next person in the rotation, and they are back in their usual place when it ends. It applies to every on-call policy, and is listed under On-Call Duty > User Overrides.",
+  "While {{name}} is away, each of their turns goes to the next person in the rotation, and they are back in their usual place when it ends. It applies to every on-call policy, and is listed under On-Call > User Overrides.",
   /*
    * The cards and the Skip dialog named the global User Overrides page
    * without the folded Advanced section it is in, and the global card named
    * a policy's own page without the policy menu's Advanced section.
    */
-  "While someone is away, their pages from this policy go to the person who covers for them. With nobody named, each of their turns goes to the next person in the rotation. To cover someone on every policy at once, add the override under On-Call Duty > User Overrides.",
+  "While someone is away, their pages from this policy go to the person who covers for them. With nobody named, each of their turns goes to the next person in the rotation. To cover someone on every policy at once, add the override under On-Call > User Overrides.",
   "While someone is away, their pages from every on-call policy go to the person who covers for them. With nobody named, each of their turns goes to the next person in the rotation. To cover someone on one policy only, add the override on that policy's User Overrides page.",
-  "This applies to every on-call policy. When it ends, they are back in their usual place in the rotation. To end it early, delete it under On-Call Duty > User Overrides.",
+  "This applies to every on-call policy. When it ends, they are back in their usual place in the rotation. To end it early, delete it under On-Call > User Overrides.",
+  /*
+   * The global User Overrides page was the first entry of On-Call's folded
+   * Advanced section until #9701 moved it under Schedules.
+   */
+  "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Advanced > User Overrides.",
+  "This applies to every on-call policy. To end it early, delete it under On-Call > Advanced > User Overrides.",
 ];
 
 const SENTENCE_ENDINGS: Array<string> = [".", "。", "।"];
@@ -235,8 +242,8 @@ const findProblems: ProblemsFunction = (
 };
 
 describe("the user override form's strings", () => {
-  test("seventeen locales are checked", () => {
-    expect(LOCALE_FILES).toHaveLength(17);
+  test("eighteen locales are checked", () => {
+    expect(LOCALE_FILES).toHaveLength(18);
     expect(LOCALE_FILES).toContain("en.json");
   });
 

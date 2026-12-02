@@ -14,6 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
 import { formatDateTime, formatRelativeTime } from "../utils/date";
+import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
 import IconBadge from "./IconBadge";
 import SectionHeader from "./SectionHeader";
 import { getToneColors, type StatusTone } from "./StatusPill";
@@ -54,19 +55,37 @@ export function describeResponseAge(
  * Where a record stands for the reader. "pagedAgain": it is acknowledged and
  * still not resolved, and its policy is paging the reader again about it
  * (the acknowledgement timeout) - the reader has a page to answer.
+ * "pagedToHelp": it is acknowledged and still not resolved, and somebody
+ * asked for the reader by hand - a page sent from a chat, a policy started
+ * by hand - so the reader has a page to answer about a record somebody else
+ * is on: paged, not paged again.
+ * "observer": the reader is paged about it only as an observer
+ * (oncall/observerPage.ts) and has not said they have seen it yet - they
+ * are kept informed while others respond, whatever state it is in.
  */
-export type ResponseStage = "open" | "acknowledged" | "pagedAgain" | "resolved";
+export type ResponseStage =
+  | "open"
+  | "acknowledged"
+  | "pagedAgain"
+  | "pagedToHelp"
+  | "observer"
+  | "resolved";
 
 export function getResponseStage(
   isResolved: boolean,
   isAcknowledged: boolean,
   isPagedAgain: boolean = false,
+  isObserver: boolean = false,
+  isPagedToHelp: boolean = false,
 ): ResponseStage {
   if (isResolved) {
     return "resolved";
   }
   if (isAcknowledged && isPagedAgain) {
-    return "pagedAgain";
+    return isPagedToHelp ? "pagedToHelp" : "pagedAgain";
+  }
+  if (isObserver) {
+    return "observer";
   }
   return isAcknowledged ? "acknowledged" : "open";
 }
@@ -94,6 +113,17 @@ const stageAppearance: Record<
     tone: "warning",
     icon: "alarm-outline",
     title: "You're being paged again",
+  },
+  pagedToHelp: {
+    tone: "warning",
+    icon: "alarm-outline",
+    title: "You're being paged",
+  },
+  // The server's own words for an observer's page (oncall/observerPage.ts).
+  observer: {
+    tone: "info",
+    icon: "eye-outline",
+    title: OBSERVER_PAGE_TEXT.label,
   },
   resolved: {
     tone: "success",
@@ -636,6 +666,109 @@ export function ResponseInfoRow({
       >
         {value}
       </Text>
+    </View>
+  );
+}
+
+export function ResponseMonitorsRow({
+  label,
+  monitors,
+  onPressMonitor,
+}: {
+  label: string;
+  monitors: Array<{ _id: string; name: string }>;
+  onPressMonitor: (monitorId: string) => void;
+}): React.JSX.Element {
+  const { theme } = useTheme();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: spacing.lg,
+        minHeight: 44,
+        paddingVertical: spacing.md,
+      }}
+    >
+      <Text
+        style={{
+          ...typography.subhead,
+          width: 96,
+          flexShrink: 0,
+          paddingTop: 2,
+          color: theme.colors.textSecondary,
+        }}
+      >
+        {label}
+      </Text>
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.xs,
+        }}
+      >
+        {monitors.map((monitor: { _id: string; name: string }) => {
+          if (!monitor._id) {
+            return (
+              <Text
+                key={monitor.name}
+                selectable
+                style={{
+                  ...typography.subhead,
+                  fontWeight: "500",
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                {monitor.name}
+              </Text>
+            );
+          }
+
+          return (
+            <Pressable
+              key={monitor._id}
+              testID={`monitor-link-${monitor._id}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Open monitor ${monitor.name}`}
+              onPress={() => {
+                onPressMonitor(monitor._id);
+              }}
+              style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: spacing.xs,
+                  borderRadius: radius.sm,
+                  borderWidth: 1,
+                  borderColor: theme.colors.borderDefault,
+                  backgroundColor: pressed
+                    ? theme.colors.backgroundTertiary
+                    : theme.colors.backgroundPrimary,
+                };
+              }}
+            >
+              <Text
+                style={{
+                  ...typography.subhead,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
+                }}
+              >
+                {monitor.name}
+              </Text>
+              <Ionicons
+                name="chevron-forward"
+                size={14}
+                color={theme.colors.actionPrimary}
+              />
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }

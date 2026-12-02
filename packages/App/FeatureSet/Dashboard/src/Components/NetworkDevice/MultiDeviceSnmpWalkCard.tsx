@@ -1,4 +1,5 @@
 import { getHandDrawnLookClassName } from "Common/UI/Components/Button/ButtonStates";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import MultiDeviceSnmpWalkResults, {
   MultiDeviceSnmpWalkNotice,
 } from "./MultiDeviceSnmpWalkResults";
@@ -77,7 +78,6 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import { DropdownValue } from "Common/UI/Components/Dropdown/Dropdown";
 import EntityDropdown from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -97,6 +97,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   // The devices and the OID the page's address names.
@@ -1323,7 +1324,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
                   },
                 )}
               </span>
-              <div className="[&>button]:ml-0 [&>button]:md:ml-0">
+              <div>
                 <Button
                   title={translator.translateTemplate(
                     "Keep the first {{count}}",
@@ -1333,6 +1334,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
                       ),
                     },
                   )}
+                  isTitleTranslated={true}
                   buttonSize={ButtonSize.Small}
                   buttonStyle={ButtonStyleType.NORMAL}
                   dataTestId="multi-snmp-walk-keep-first"
@@ -1393,7 +1395,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
                 }}
               />
             </div>
-            <div className="[&>button]:ml-0 [&>button]:md:ml-0">
+            <div>
               <Button
                 title="Walk"
                 icon={IconProp.Play}
@@ -1716,7 +1718,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
             </p>
           </div>
           {hasRows ? (
-            <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-none sm:items-center [&>button]:ml-0 [&>button]:md:ml-0 [&>button]:sm:w-auto">
+            <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-none sm:items-center">
               <Button
                 title="Download CSV"
                 icon={IconProp.Download}
@@ -1790,7 +1792,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <TableSkeleton />;
     }
 
     if (loadError) {
@@ -1799,7 +1801,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
           className="text-sm text-red-700"
           data-testid="multi-snmp-walk-load-error"
         >
-          {loadError}
+          <ErrorInSentence message={loadError} showWhereToLook={true} />
         </p>
       );
     }
@@ -1833,7 +1835,7 @@ const MultiDeviceSnmpWalkCard: FunctionComponent<ComponentProps> = (
               <Icon icon={IconProp.Alert} className="h-5 w-5 text-red-600" />
             </div>
             <p className="min-w-0 text-sm text-gray-700 [overflow-wrap:anywhere]">
-              {walkError}
+              <ErrorInSentence message={walkError} showWhereToLook={true} />
             </p>
           </div>
         ) : (

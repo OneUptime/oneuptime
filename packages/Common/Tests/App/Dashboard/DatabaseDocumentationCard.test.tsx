@@ -261,10 +261,10 @@ describe("DatabaseDocumentationCard", () => {
 
       await waitFor(() => {
         expect(joinContinuedLines(container.textContent || "")).toContain(
-          "ONEUPTIME_TELEMETRY_INGESTION_KEY=secret-production DATABASE_SYSTEM=postgresql bash install.sh",
+          "ONEUPTIME_INGESTION_KEY=secret-production DATABASE_SYSTEM=postgresql bash install.sh",
         );
       });
-      expect(container.textContent).not.toContain("<YOUR_API_KEY>");
+      expect(container.textContent).not.toContain("<YOUR_INGESTION_KEY>");
       expect(container.textContent).not.toContain(
         "the ingestion key from step 1",
       );
@@ -272,7 +272,7 @@ describe("DatabaseDocumentationCard", () => {
       // The key follows the guide across a pick.
       fireEvent.click(screen.getByRole("radio", { name: "Redis" }));
       expect(joinContinuedLines(container.textContent || "")).toContain(
-        "ONEUPTIME_TELEMETRY_INGESTION_KEY=secret-production DATABASE_SYSTEM=redis bash install.sh",
+        "ONEUPTIME_INGESTION_KEY=secret-production DATABASE_SYSTEM=redis bash install.sh",
       );
     });
 
@@ -286,9 +286,7 @@ describe("DatabaseDocumentationCard", () => {
       expect(container.textContent).toContain(
         "\nDATABASE_SYSTEM=postgresql bash install.sh",
       );
-      expect(container.textContent).not.toContain(
-        "ONEUPTIME_TELEMETRY_INGESTION_KEY=",
-      );
+      expect(container.textContent).not.toContain("ONEUPTIME_INGESTION_KEY=");
       expect(container.textContent).toContain("the ingestion key from step 1");
     });
 

@@ -7,6 +7,7 @@ import DatabaseModels from "Common/Models/DatabaseModels/Index";
 import AnalyticsModels from "Common/Models/AnalyticsModels/Index";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import SortNulls from "Common/Types/BaseDatabase/SortNulls";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { ModelSchema, ModelSchemaType } from "Common/Utils/Schema/ModelSchema";
 import {
@@ -23,12 +24,15 @@ import {
   withoutFieldDescriptions,
   ZodToJsonSchemaResult,
 } from "./SchemaConverter";
+import { generateDocsTools } from "./DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
   generateHelperTools,
 } from "./HelperTools";
 import { generatePublicStatusPageTools } from "./PublicStatusPageTools";
 import {
+  isOutsideAddressTable,
+  isPublishedTable,
   readOnlyToolAnnotations,
   writeToolAnnotations,
 } from "./ToolAnnotations";
@@ -38,7 +42,21 @@ import {
   SelectableFieldsInfo,
 } from "../Services/SelectFieldGenerator";
 import { LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT } from "../Config/ServerConfig";
+import {
+  getApiPluralName,
+  getApiSingularName,
+} from "Common/Utils/ModelApiName";
 import MCPLogger from "../Utils/MCPLogger";
+import {
+  OWNER_TEAMS_ON_CREATE_KEY,
+  OWNER_USERS_ON_CREATE_KEY,
+  takesOwnersOnCreate,
+} from "Common/Types/Database/OwnersOnCreate";
+import {
+  DeleteChoice,
+  DeleteChoicesOfTable,
+  getDeleteChoices,
+} from "Common/Utils/DeveloperDocs/DeleteChoices";
 
 /*
  * tools/list is one answer that many clients load whole, before anything is
@@ -61,14 +79,64 @@ function buildQueryProperty(): JSONSchemaProperty {
   };
 }
 
-// Any sortable field, ascending or descending: the directions stay checkable.
+const SORT_DIRECTIONS: Array<string> = [
+  SortOrder.Ascending,
+  SortOrder.Descending,
+];
+
+/*
+ * A telemetry list's sort: any field, ascending or descending, which is all
+ * ClickHouse is asked (StatementGenerator.toSortStatement). The directions
+ * stay checkable.
+ */
 function buildSortProperty(exampleField: string): JSONSchemaProperty {
   return {
     type: "object",
     description: `For example {"${exampleField}":"DESC"}.`,
     additionalProperties: {
       type: "string",
-      enum: [SortOrder.Ascending, SortOrder.Descending],
+      enum: SORT_DIRECTIONS,
+    },
+  };
+}
+
+/*
+ * A database list's sort, in the forms the API reads (SortValidator, #8141)
+ * and the OpenAPI spec publishes (ModelSchema.getSortModelSchema, #8840):
+ *
+ *   - a field and its direction: {"createdAt":"DESC"};
+ *   - a field and where the records with no value go:
+ *     {"declaredAt":{"direction":"DESC","nulls":"LAST"}};
+ *   - a relation of one record, by a field of the related record:
+ *     {"incidentSeverity":{"order":"ASC"}}.
+ *
+ * Any field, as the query takes any: which fields and relations a resource
+ * sorts by is oneuptime_describe_resource's to say, asked one resource at a
+ * time, not every tool's on every connection (Tests/ToolListBudget). The
+ * values stay checkable: "UP", a nulls of "NEVER" or a relation's field
+ * given "LAST" is refused before the API is asked.
+ */
+function buildRecordSortProperty(): JSONSchemaProperty {
+  return {
+    type: "object",
+    description:
+      'For example {"createdAt":"DESC"}, or a related record\'s field: {"<relation>":{"<field>":"ASC"}}.',
+    additionalProperties: {
+      anyOf: [
+        { enum: SORT_DIRECTIONS },
+        {
+          type: "object",
+          properties: {
+            direction: { enum: SORT_DIRECTIONS },
+            nulls: { enum: [SortNulls.First, SortNulls.Last] },
+          },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          additionalProperties: { enum: SORT_DIRECTIONS },
+        },
+      ],
     },
   };
 }
@@ -76,24 +144,37 @@ function buildSortProperty(exampleField: string): JSONSchemaProperty {
 /**
  * Annotations per operation type. Clients use readOnlyHint to auto-approve
  * safe calls and destructiveHint to require confirmation; every write is
- * destructive (see ToolAnnotations).
+ * destructive. A write to a published resource is open-world, and so is
+ * creating or changing a resource that points OneUptime at an address
+ * outside it, such as a monitor (see ToolAnnotations).
  */
 function getAnnotationsForOperation(
   operation: OneUptimeOperation,
+  tableName?: string,
 ): ToolAnnotations {
+  const published: boolean =
+    tableName !== undefined && isPublishedTable(tableName);
+  // Only making or changing one points OneUptime outside: deleting one does not.
+  const pointsOutside: boolean =
+    tableName !== undefined && isOutsideAddressTable(tableName);
+
   switch (operation) {
     case OneUptimeOperation.Read:
     case OneUptimeOperation.List:
     case OneUptimeOperation.Count:
       return readOnlyToolAnnotations();
     case OneUptimeOperation.Create:
-      return writeToolAnnotations();
+      return writeToolAnnotations({ openWorld: published || pointsOutside });
     case OneUptimeOperation.Update:
+      return writeToolAnnotations({
+        idempotent: true,
+        openWorld: published || pointsOutside,
+      });
     case OneUptimeOperation.Delete:
-      return writeToolAnnotations({ idempotent: true });
+      return writeToolAnnotations({ idempotent: true, openWorld: published });
     default:
       // An operation this does not know is taken to write.
-      return writeToolAnnotations();
+      return writeToolAnnotations({ openWorld: published || pointsOutside });
   }
 }
 
@@ -155,6 +236,24 @@ export function getWritePolicy(
 }
 
 const WRITE_POLICY: WritePolicy = getWritePolicy(process.env);
+
+// The policy this server runs with, as its operator set it.
+export function getServerWritePolicy(): WritePolicy {
+  return WRITE_POLICY;
+}
+
+/*
+ * What a caller is told when it calls, by name, a tool the write policy
+ * took off this server: which switch did it, and where the change can
+ * still be made. The tool is not run.
+ */
+export function getWritePolicyRefusal(policy: WritePolicy): string {
+  if (policy.readOnly) {
+    return "This OneUptime server's MCP tools only read (its operator set MCP_READ_ONLY), and this tool makes changes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server.";
+  }
+
+  return "This OneUptime server's MCP tools do not delete anything (its operator set MCP_ALLOW_DESTRUCTIVE to false), and this tool deletes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server.";
+}
 
 const WRITE_OPERATIONS: ReadonlySet<OneUptimeOperation> = new Set([
   OneUptimeOperation.Create,
@@ -221,6 +320,10 @@ export function generateAllTools(): McpToolInfo[] {
   // Generate helper tools for discovery and guidance
   const helperTools: McpToolInfo[] = generateHelperTools();
   allTools.push(...helperTools);
+
+  // Generate built-in documentation search/read tools (no API key required)
+  const docsTools: McpToolInfo[] = generateDocsTools();
+  allTools.push(...docsTools);
 
   // Generate public status page tools (no API key required)
   const publicStatusPageTools: McpToolInfo[] = generatePublicStatusPageTools();
@@ -337,6 +440,17 @@ export function generateToolsForDatabaseModel(
 
   const selectInfo: SelectableFieldsInfo = getSelectableFieldsForModel(model);
 
+  /*
+   * An update tool needs a field to change. A resource none of whose fields
+   * a caller may change once it is made, such as an incident's link to an
+   * alert, would get one that takes an id and nothing else: a tool that says
+   * it updates and cannot, which OpenAI's plugin review flags. Such a
+   * resource gets the other five tools.
+   */
+  const updateFields: ZodToJsonSchemaResult = zodToJsonSchema(updateSchema);
+  const takesUpdates: boolean =
+    Object.keys(updateFields.properties || {}).length > 0;
+
   const tools: McpToolInfo[] = [
     createCreateTool(
       modelName,
@@ -347,18 +461,64 @@ export function generateToolsForDatabaseModel(
     ),
     createReadTool(modelName, singularName, pluralName, apiPath, selectInfo),
     createListTool(modelName, singularName, pluralName, apiPath, selectInfo),
-    createUpdateTool(
-      modelName,
-      singularName,
-      pluralName,
-      apiPath,
-      updateSchema,
-    ),
+    ...(takesUpdates
+      ? [
+          createUpdateTool(
+            modelName,
+            singularName,
+            pluralName,
+            apiPath,
+            updateFields,
+          ),
+        ]
+      : []),
     createDeleteTool(modelName, singularName, pluralName, apiPath),
     createCountTool(modelName, singularName, pluralName, apiPath),
   ];
 
-  return { tools, modelInfo };
+  return {
+    tools: tools.map((tool: McpToolInfo): McpToolInfo => {
+      return withKeptToolName(tool, model);
+    }),
+    modelInfo,
+  };
+}
+
+// What each operation's tool name starts with, before the model's name.
+const TOOL_NAME_PREFIXES: Readonly<Record<OneUptimeOperation, string>> = {
+  [OneUptimeOperation.Create]: "create",
+  [OneUptimeOperation.Read]: "get",
+  [OneUptimeOperation.List]: "list",
+  [OneUptimeOperation.Update]: "update",
+  [OneUptimeOperation.Delete]: "delete",
+  [OneUptimeOperation.Count]: "count",
+};
+
+/*
+ * A tool is named by the names the API keeps (Common/Utils/ModelApiName): a
+ * model renamed on screen (#6817: On-Call Duty Policies are On-Call
+ * Policies) keeps the names agents and their allowed tools call
+ * (list_on_call_duty_policies), while the tool's title and description say
+ * what it is called now. A model never renamed is named as it always was.
+ */
+export function withKeptToolName(
+  tool: McpToolInfo,
+  model: DatabaseBaseModel,
+): McpToolInfo {
+  const apiSingularName: string = getApiSingularName(model);
+  const apiPluralName: string = getApiPluralName(model);
+  const isPlural: boolean =
+    tool.operation === OneUptimeOperation.List ||
+    tool.operation === OneUptimeOperation.Count;
+  const name: string = isPlural ? apiPluralName : apiSingularName;
+
+  return {
+    ...tool,
+    name: `${TOOL_NAME_PREFIXES[tool.operation]}_${sanitizeToolName(name)}`,
+    // What the help tools and suggestions name its tools by.
+    ...(apiSingularName !== tool.singularName ? { apiSingularName } : {}),
+    ...(apiPluralName !== tool.pluralName ? { apiPluralName } : {}),
+  };
 }
 
 /**
@@ -415,6 +575,27 @@ export function generateToolsForAnalyticsModel(
 
 // Database Model Tool Creators
 
+/*
+ * The owners an incident or an alert starts with (#8198,
+ * Types/Database/OwnersOnCreate): beside its fields, handed to its create
+ * route as the create's misc data - which asks whether the caller may add
+ * them before anything is saved - so its Created notification reaches them.
+ * Optional, so they say nothing here, as no optional field does:
+ * oneuptime_describe_resource says what they are (Tools/DescribeResource).
+ */
+function buildOwnersOnCreateProperties(): Record<string, JSONSchemaProperty> {
+  return {
+    [OWNER_USERS_ON_CREATE_KEY]: {
+      type: "array",
+      items: { type: "string" },
+    },
+    [OWNER_TEAMS_ON_CREATE_KEY]: {
+      type: "array",
+      items: { type: "string" },
+    },
+  };
+}
+
 function createCreateTool(
   modelName: string,
   singularName: string,
@@ -431,14 +612,22 @@ function createCreateTool(
     inputSchema: {
       type: "object",
       // Only the fields a call cannot leave out say what they mean.
-      properties: withoutFieldDescriptions(
-        schemaProperties.properties || {},
-        schemaProperties.required || [],
-      ),
+      properties: {
+        ...withoutFieldDescriptions(
+          schemaProperties.properties || {},
+          schemaProperties.required || [],
+        ),
+        ...(takesOwnersOnCreate(modelName)
+          ? buildOwnersOnCreateProperties()
+          : {}),
+      },
       required: schemaProperties.required || [],
       additionalProperties: false,
     },
-    annotations: getAnnotationsForOperation(OneUptimeOperation.Create),
+    annotations: getAnnotationsForOperation(
+      OneUptimeOperation.Create,
+      modelName,
+    ),
     modelName,
     operation: OneUptimeOperation.Create,
     modelType: ModelType.Database,
@@ -506,7 +695,7 @@ function createListTool(
           type: "number",
           description: `Default: ${LIST_DEFAULT_LIMIT}, maximum: ${LIST_MAX_LIMIT}.`,
         },
-        sort: buildSortProperty("createdAt"),
+        sort: buildRecordSortProperty(),
       },
       additionalProperties: false,
     },
@@ -526,10 +715,8 @@ function createUpdateTool(
   singularName: string,
   pluralName: string,
   apiPath: string,
-  updateSchema: ModelSchemaType,
+  schemaProperties: ZodToJsonSchemaResult,
 ): McpToolInfo {
-  const schemaProperties: ZodToJsonSchemaResult = zodToJsonSchema(updateSchema);
-
   return {
     name: `update_${sanitizeToolName(singularName)}`,
     title: `Update ${singularName}`,
@@ -546,7 +733,10 @@ function createUpdateTool(
       required: ["id"],
       additionalProperties: false,
     },
-    annotations: getAnnotationsForOperation(OneUptimeOperation.Update),
+    annotations: getAnnotationsForOperation(
+      OneUptimeOperation.Update,
+      modelName,
+    ),
     modelName,
     operation: OneUptimeOperation.Update,
     modelType: ModelType.Database,
@@ -557,7 +747,66 @@ function createUpdateTool(
   };
 }
 
-function createDeleteTool(
+/*
+ * WHAT A DELETE SAYS BESIDES THE RECORD (#9949). A few deletes also say what
+ * becomes of something that depends on the record, in the DELETE's
+ * miscDataProps (Common/Utils/DeveloperDocs/DeleteChoices.ts): OneUptime
+ * deletes a custom role that workflows run as only when the delete says
+ * what they run as instead. A table's delete tool takes an input for each
+ * of its choices, named by its key as the API takes it (workflowsRunAs),
+ * its values as an enum, described with the other choices named by their
+ * inputs; OneUptimeApiService sends them, checked the way the CLI checks its
+ * flags. None for most tables, and none for any MCP tool today: custom
+ * roles have no MCP tools. The day a table with choices gets them, its
+ * delete tool takes its choices from that one copy, as the API reference,
+ * the Terraform provider and the CLI do.
+ */
+export function buildDeleteChoiceProperties(
+  tableName: string,
+): Record<string, JSONSchemaProperty> {
+  const choices: DeleteChoicesOfTable | null = getDeleteChoices(tableName);
+  const properties: Record<string, JSONSchemaProperty> = {};
+
+  for (const choice of choices?.choices || []) {
+    properties[choice.key] = {
+      type: "string",
+      ...(choice.values ? { enum: [...choice.values] } : {}),
+      description: choice.describe((key: string): string => {
+        return key;
+      }),
+    };
+  }
+
+  return properties;
+}
+
+/*
+ * A delete tool's description: the record, by ID, and for a table whose
+ * delete takes choices, when it needs them and that the user chooses: a
+ * choice changes what depends on the record, so an agent asks rather than
+ * picks.
+ */
+export function describeDeleteTool(
+  singularName: string,
+  tableName: string,
+): string {
+  const choices: DeleteChoicesOfTable | null = getDeleteChoices(tableName);
+  const description: string = `Permanently delete one ${singularName} by ID.`;
+
+  if (!choices) {
+    return description;
+  }
+
+  const inputs: string = choices.choices
+    .map((choice: DeleteChoice): string => {
+      return choice.key;
+    })
+    .join(" and ");
+
+  return `${description} ${choices.whenNeeded} Leave ${inputs} out unless the user chose them: a delete that needs them is refused, saying why.`;
+}
+
+export function createDeleteTool(
   modelName: string,
   singularName: string,
   pluralName: string,
@@ -566,7 +815,7 @@ function createDeleteTool(
   return {
     name: `delete_${sanitizeToolName(singularName)}`,
     title: `Delete ${singularName}`,
-    description: `Permanently delete one ${singularName} by ID.`,
+    description: describeDeleteTool(singularName, modelName),
     inputSchema: {
       type: "object",
       properties: {
@@ -574,11 +823,15 @@ function createDeleteTool(
           type: "string",
           description: "ID.",
         },
+        ...buildDeleteChoiceProperties(modelName),
       },
       required: ["id"],
       additionalProperties: false,
     },
-    annotations: getAnnotationsForOperation(OneUptimeOperation.Delete),
+    annotations: getAnnotationsForOperation(
+      OneUptimeOperation.Delete,
+      modelName,
+    ),
     modelName,
     operation: OneUptimeOperation.Delete,
     modelType: ModelType.Database,

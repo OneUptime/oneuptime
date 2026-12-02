@@ -120,7 +120,7 @@ OneUptime 根據這些數字判斷哪個變更是可疑變更，而不是根據�
 
 無論是否有人被呼叫，OneUptime 還會自行檢查每一次部署。部署之後的 30 分鐘過去後，它會依相同的門檻把這 30 分鐘與部署之前的 30 分鐘進行比較；如果服務變差了，一則 [AI 洞察](/docs/ai/ai-sre#洞察主動偵測) 會指出該服務上的這次部署。
 
-OneUptime AI 開啟的修正拉取請求也會以同樣的方式檢查：一旦某次已記錄的部署包含了它的提交，OneUptime 就會在那裡觀察修正的目標——例外、它加快的操作、事件或警示背後的監控器、它新增的遙測——並說明修正是否奏效（請參閱 [自動程式碼修正](/docs/ai/ai-sre#自動程式碼修正)）。只有當服務自身的遙測回報了部署版本時，才會依該版本讀取已部署的修正，否則從部署後 10 分鐘、舊執行個體停止之後開始讀取。
+OneUptime AI 開啟的修正拉取請求也會以同樣的方式檢查：一旦某次已記錄的部署包含了它的提交，OneUptime 就會在那裡觀察修正的目標——例外、它加快的操作、事件或警示背後的監測器、它新增的遙測——並說明修正是否奏效（請參閱 [自動程式碼修正](/docs/ai/ai-sre#自動程式碼修正)）。只有當服務自身的遙測回報了部署版本時，才會依該版本讀取已部署的修正，否則從部署後 10 分鐘、舊執行個體停止之後開始讀取。
 
 在調查中以及在 [詢問 AI](/docs/ai/ask-ai) 中，`recent_changes` 會列出任意時間範圍內的變更，`get_change_details` 會顯示一次部署發布了什麼：自該服務上一次部署以來的提交、它們的作者、拉取請求，以及它們變動的檔案。這需要變更上帶有提交，並且其儲存庫已在程式碼中連線：透過 [GitHub App](/docs/ai/github-app)，或透過 GitLab、Forgejo 或 Gitea 連線（請參閱 [連接儲存庫](/docs/ai/ai-agent#連接儲存庫)）。
 
@@ -148,7 +148,7 @@ OneUptime AI 開啟的修正拉取請求也會以同樣的方式檢查：一旦�
 
 名稱以 `oneuptime.` 開頭的屬性是 OneUptime 自己的屬性，會從管線傳送的內容中捨棄。管線記錄的每個變更都會在 `oneuptime.change.source` 中註明這一點，其值為 `api`。
 
-從雲端帳戶讀取的變更會用 OpenTelemetry 的名稱 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 標明帳戶和資源，並把操作記在 `oneuptime.cloud.operation`，執行者記在 `oneuptime.cloud.actor`，是否失敗記在 `oneuptime.change.status`，資源在 OneUptime 中的名稱記在 `oneuptime.cloud.resource_name`，所屬雲端帳戶記在 `oneuptime.cloud_account.id`。其標題以英文儲存，供 API 和 OneUptime AI 讀取；各頁面根據這些屬性，以讀者的語言顯示標題。OneUptime AI 透過雲端 AI 代理程式所做的變更會在 `oneuptime.change.made_by` 中註明（值為 `oneuptime-ai`），並在 `oneuptime.runner_job.id` 中記錄代理程式的工作，在 `oneuptime.auto_remediation_suggestion.id` 中記錄其修正，在 `oneuptime.ai_run.id` 中記錄規劃它的 AI 執行，在 `oneuptime.ai.step` 中記錄它是修正還是其回滾（`fix` 或 `rollback`），並在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中記錄它修正的事件或警示。
+從雲端帳戶讀取的變更會用 OpenTelemetry 的名稱 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 標明帳戶和資源，並把操作記在 `oneuptime.cloud.operation`，執行者記在 `oneuptime.cloud.actor`，是否失敗記在 `oneuptime.change.status`，資源在 OneUptime 中的名稱記在 `oneuptime.cloud.resource_name`，所屬雲端帳戶記在 `oneuptime.cloud_account.id`。呼叫涉及的每個資源（最多 20 個）都記在 `oneuptime.cloud.resource_ids`，因此一次啟動三個執行個體的呼叫會把三個都列出。其標題以英文儲存，供 API 和 OneUptime AI 讀取；各頁面根據這些屬性，以讀者的語言顯示標題。OneUptime AI 透過雲端 AI 代理程式所做的變更會在 `oneuptime.change.made_by` 中註明（值為 `oneuptime-ai`），並在 `oneuptime.runner_job.id` 中記錄代理程式的工作，在 `oneuptime.auto_remediation_suggestion.id` 中記錄其修正，在 `oneuptime.ai_run.id` 中記錄規劃它的 AI 執行，在 `oneuptime.ai.step` 中記錄它是修正還是其回滾（`fix` 或 `rollback`），並在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中記錄它修正的事件或警示。OneUptime 在登入帳戶角色的工作階段中自己做出的變更（資料安全的一項修正）會在 `oneuptime.change.made_by` 中以 `oneuptime-cloud-connection` 註明。對誰可以還原資料庫快照的變更會在 `oneuptime.cloud.grants_access` 中註明它是否新增了任何人，`true` 或 `false`，但從不註明是哪些帳戶。
 
 ### 限制
 

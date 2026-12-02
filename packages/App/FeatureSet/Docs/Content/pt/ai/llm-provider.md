@@ -107,13 +107,13 @@ Em **Conexão**, o formulário pede só o que esse provedor usa, com a ajuda del
 - **URL base**: o endpoint, necessário para Azure OpenAI, Ollama e OpenAI Compatible; para os outros, só para passar por um proxy ou gateway
 - **Nome do Modelo**: o modelo a usar, como `gpt-5.1`, `claude-sonnet-5-5` ou `llama3.1`. Se ficar vazio, o OneUptime usa o modelo padrão do provedor; um servidor compatível com OpenAI não tem um, então o OneUptime pergunta a ele quais modelos oferece e usa o primeiro que ele lista
 - **Nome**: o nome do provedor até você digitar o seu, como "Production OpenAI" ou "Local Ollama"
-- **Mais campos**, recolhido abaixo dos campos acima: uma **Descrição**, **Definir como padrão**, que fica ativado para um provedor novo porque os recursos de IA só usam o provedor padrão do projeto, e **Parâmetros adicionais**, um objeto JSON opcional de parâmetros extras enviados ao provedor em cada requisição (por exemplo `{"temperature": 0.2}`)
+- **Mais campos**, recolhido abaixo dos campos acima: uma **Descrição**, **Definir como padrão**, que fica ativado para um provedor novo porque os recursos de IA só usam o provedor padrão do projeto, **Parâmetros adicionais**, um objeto JSON opcional de parâmetros extras enviados ao provedor em cada requisição (por exemplo `{"temperature": 0.2}`), e **Tempo limite de resposta (segundos)**, quanto tempo o OneUptime espera o provedor responder a uma requisição, de 10 a 3.600 segundos. Se ficar em branco, o tempo limite é de 120 segundos (300 no Ollama); aumente-o para um modelo lento ou auto-hospedado
 
-**Quem pode ver um provedor.** Os provedores de LLM de um projeto só são lidos pelos membros que podem ler as configurações do projeto: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Visualizador**, **Administrador de configurações**, **Membro de configurações**, **Visualizador de configurações** e **Read LLM**. A **Chave de API** e os **Parâmetros adicionais** de um provedor só são lidos pelos proprietários e administradores do projeto, porque os parâmetros são enviados ao provedor em cada requisição e podem levar um token ou um cabeçalho, assim como a chave. Os outros membros veem se há parâmetros salvos, não quais são. Membros que podem editar um provedor ainda podem substituir a chave de API ou os parâmetros sem lê-los: no formulário de edição esses campos começam vazios, e deixar um em branco mantém o que está salvo. Para remover os parâmetros, salve `{}`. Só proprietários e administradores do projeto podem mudar a **URL base** de um provedor, porque a chave de API e os parâmetros adicionais dele são enviados para esse endereço; os outros membros que podem editar um provedor podem mudar todo o resto. Quem pode ler um provedor pode ler a **URL base** dele, então nunca coloque nela uma chave, um token ou uma senha: use a **Chave de API**. A lista **Provedores de LLM globais** na mesma página, os provedores compartilhados aos quais um projeto recorre, mostra nome, descrição e preço a qualquer pessoa conectada, e nada mais sobre eles.
+**Quem pode ver um provedor.** Os provedores de LLM de um projeto só são lidos pelos membros que podem ler as configurações do projeto: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Visualizador**, **Administrador de configurações**, **Membro de configurações**, **Visualizador de configurações** e **Read LLM**. A **Chave de API** e os **Parâmetros adicionais** de um provedor só são lidos pelos Proprietários do projeto e Administradores do projeto, porque os parâmetros são enviados ao provedor em cada requisição e podem levar um token ou um cabeçalho, assim como a chave. Os outros membros veem se há parâmetros salvos, não quais são. Membros que podem editar um provedor ainda podem substituir a chave de API ou os parâmetros sem lê-los: no formulário de edição esses campos começam vazios, e deixar um em branco mantém o que está salvo. Para remover os parâmetros, salve `{}`. Só Proprietários do projeto e Administradores do projeto podem mudar a **URL base** de um provedor, porque a chave de API e os parâmetros adicionais dele são enviados para esse endereço; os outros membros que podem editar um provedor podem mudar todo o resto. Quem pode ler um provedor pode ler a **URL base** dele, então nunca coloque nela uma chave, um token ou uma senha: use a **Chave de API**. A lista **Provedores de LLM globais** na mesma página, os provedores compartilhados aos quais um projeto recorre, mostra nome, descrição e preço a qualquer pessoa conectada, e nada mais sobre eles.
 
 ### Teste-o
 
-**Testando um provedor.** **Testar**, na página do provedor ou no menu da linha dele, envia ao provedor um prompt curto com a **Chave de API**, o **Nome do Modelo**, a **URL base** e os **Parâmetros adicionais** dele, e diz se ele respondeu e chamou uma ferramenta, algo de que os recursos de IA do OneUptime precisam. Um teste que falha diz primeiro o que verificar e depois o que o provedor respondeu. Quem pode alterar um provedor pode testá-lo: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações**, **Membro de configurações** e **Edit LLM**. Todos os outros que podem ver o provedor encontram **Testar** bloqueado. Um provedor de LLM global é testado por um administrador do servidor, no Admin Dashboard em **Configurações → Provedores de LLM globais**.
+**Testando um provedor.** **Testar**, na página do provedor ou no menu da linha dele, envia ao provedor um prompt curto com a **Chave de API**, o **Nome do Modelo**, a **URL base** e os **Parâmetros adicionais** dele, e diz se ele respondeu e chamou uma ferramenta, algo de que os recursos de IA do OneUptime precisam. Um teste que falha diz primeiro o que verificar e depois o que o provedor respondeu. Quem pode alterar um provedor pode testá-lo: **Proprietário do projeto**, **Administrador do projeto**, **Membro do projeto**, **Administrador de configurações**, **Membro de configurações** e **Edit LLM**. Todos os outros que podem ver o provedor encontram **Testar** bloqueado. Um provedor de LLM global é testado por um administrador do servidor, no Admin Dashboard em **Configurações → Provedores de LLM globais**. O OneUptime lê no máximo 16 MB da resposta de um provedor, num teste e em cada recurso de IA. Uma resposta maior não é lida: a requisição falha, e o teste diz isso.
 :::
 
 ## Configuração específica de cada provedor
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Depois de salvar, use **Testar** no provedor para verificar a conexão, o nome do modelo e a URL base.
 
+**Modelos de raciocínio.** Um modelo de raciocínio, como DeepSeek-R1, QwQ ou um modelo de pensamento do Qwen3, pensa antes de responder. O OneUptime deixa o raciocínio de fora de cada resposta, resumo, postmortem e título, seja quando o seu servidor o envia à parte (vLLM ou SGLang iniciados com um `--reasoning-parser`, a API da DeepSeek, Ollama), seja quando o deixa no texto: entre tags `<think>`, ou antes de um `</think>` que fecha o bloco que o template de chat do modelo abriu. O raciocínio nunca é mostrado nem guardado como a resposta. Os Registros de IA guardam só a resposta, e os tokens do raciocínio continuam contando nos tokens e no custo da chamada. Um modelo que o seu provedor só serve em streaming, como o QwQ no Alibaba Cloud Model Studio, precisa de `{"stream": true}` nos **Parâmetros adicionais**: o OneUptime lê a resposta em streaming inteira.
+
 ### vLLM auto-hospedado no Kubernetes (Helm)
 
 Se você hospeda o OneUptime com o chart do Helm, pode executar o [vLLM](https://docs.vllm.ai), um servidor de inferência compatível com OpenAI, dentro do seu cluster e servir modelos locais nas suas próprias GPUs. Nenhum dado sai da sua infraestrutura.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Com o faturamento ativado, ou com `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` nos valores do Helm), o provedor próprio de um projeto não consegue alcançar este endereço dentro do cluster, que resolve para um IP privado do cluster. Crie em vez disso o provedor no Admin Dashboard em **Configurações → Provedores de LLM globais**, com os mesmos campos: um provedor de LLM global consegue alcançar esse endereço.
 
-Veja o [guia do vLLM do chart do Helm](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) para agendamento de GPU, modelos restritos e opções de ajuste.
+Veja o [guia do vLLM do chart do Helm](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) para agendamento de GPU, modelos restritos e opções de ajuste.
 
 ## Boas práticas
 
 - **Dê nomes claros aos provedores**, como "Production OpenAI" ou "Development Ollama", para que um colega saiba qual é qual.
-- **Guarde as chaves no campo Chave de API.** As chaves de API são criptografadas em repouso, e só os proprietários e administradores do projeto as leem.
+- **Guarde as chaves no campo Chave de API.** As chaves de API são criptografadas em repouso, e só os Proprietários do projeto e Administradores do projeto as leem.
 - **Teste depois de cada mudança**, com **Testar** no provedor.
-- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Registros de IA**.
+- **Acompanhe quanto a IA custa.** Cada chamada é listada com seus tokens e seu custo em **Configurações do projeto → IA → Atividade de IA**. No OneUptime Cloud, os registros de IA são mantidos por 30 dias e depois excluídos; instalações auto-hospedadas os mantêm por tempo indeterminado.
 
 ## Solução de problemas
 
@@ -300,6 +302,10 @@ Verifique a grafia do nome do modelo. No Ollama, baixe primeiro o modelo com `ol
 :::details A janela de contexto é pequena demais
 - **"…the request is larger than the model's context window"**: a requisição não coube na janela de contexto do modelo, geralmente porque uma investigação de IA reuniu muitas evidências. Aumente `num_ctx` nos **Parâmetros adicionais** do provedor, ou `OLLAMA_CONTEXT_LENGTH` no servidor do Ollama; veja [Ollama (auto-hospedado)](#ollama-auto-hospedado)
 - **"no user query found in messages"**: o mesmo problema, como o Qwen o relata. O OneUptime sempre envia a pergunta; o Ollama a descartou para fazer o resto da requisição caber
+:::
+
+:::details O modelo parou sem uma resposta
+**"The model stopped without an answer: its reply was only its reasoning."** Um modelo de raciocínio parou depois de pensar, antes de escrever uma resposta ou chamar uma ferramenta, então não havia resposta para mostrar. Tente de novo, ou escolha outro modelo para o provedor.
 :::
 
 Ainda com problemas? Procure o seu erro nas [issues do GitHub do OneUptime](https://github.com/OneUptime/oneuptime/issues), ou fale com o suporte se o seu plano incluir.

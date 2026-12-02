@@ -6,11 +6,11 @@ import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonito
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import ResourcePartAlertsCard from "../../ResourcePart/ResourcePartAlertsCard";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
@@ -18,13 +18,14 @@ import ResourcePartDetailsCard, {
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import VMwareHostsCard from "../VMwareHostsCard";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import { VMwareHealthRules } from "Common/Types/VMware/VMwareHealthRules";
 import {
+  getVMwareRulesOf,
   VMWARE_CLUSTER_HEADROOM_GAP_WORDS,
-  VMWARE_HOST_SATURATION_PERCENT,
   VMwareClusterHeadroom,
+  getVMwareThresholdLine,
   VMwareClusterHeadroomGap,
-  getVMwareAttentionItems,
-  getVMwareAttentionKey,
   getVMwareClusterHeadroom,
   getVMwareClusterHeadroomGap,
   hasFreshVMwareReadings,
@@ -47,6 +48,7 @@ import {
   formatPercent,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
 import { VMwarePartRoutes } from "./VMwarePartRoutes";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * A cluster's Overview: what in it needs attention (the cluster, its hosts
@@ -56,13 +58,16 @@ import { VMwarePartRoutes } from "./VMwarePartRoutes";
  * it is in trouble, and its details.
  */
 
-// How the cluster's own row reads in its Needs attention card.
-const THIS_CLUSTER: string = translationKey("This cluster");
-
-const SATURATION_THRESHOLDS: { warn: number; danger: number } = {
-  warn: VMWARE_HOST_SATURATION_PERCENT,
-  danger: Number.POSITIVE_INFINITY,
-};
+/*
+ * A tile's bar turns amber where a busy host's does, at the project's
+ * rules (VMware > Settings > Health Rules), and never red.
+ */
+function amberAt(threshold: number | null): { warn: number; danger: number } {
+  return {
+    warn: getVMwareThresholdLine(threshold),
+    danger: Number.POSITIVE_INFINITY,
+  };
+}
 
 export interface ComponentProps {
   vcenterId: ObjectID;
@@ -74,6 +79,12 @@ export interface ComponentProps {
   attentionVirtualMachines: Array<VMwareResource>;
   // The vCenter's datacenters: a host's state reads its datacenter's counts.
   datacenters: Array<VMwareResource>;
+  /*
+   * What needs attention in the cluster, its hosts and the VMs on them:
+   * the page reads it once (getVMwarePartAttention) for this card and for
+   * the hero's status.
+   */
+  attention: ResourcePartAttention;
   routes: VMwarePartRoutes;
   onShowHosts: () => void;
   now: Date;
@@ -84,6 +95,7 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const ruleBook: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -104,13 +116,8 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
     );
   }
 
-  const attentionItems: Array<ResourceAttentionItem> = getVMwareAttentionItems({
-    rows: [row, ...props.hosts, ...props.attentionVirtualMachines],
-    contextRows: props.datacenters,
-    now: props.now,
-    routeFor: props.routes.getPartRoute,
-    listRouteFor: props.routes.getListRoute,
-  });
+  // The cluster's own rules, or its vCenter's, where they differ (#11469).
+  const rules: VMwareHealthRules = getVMwareRulesOf(ruleBook, row);
 
   const fresh: boolean = hasFreshVMwareReadings(row, props.now);
   const total: number | null = fresh ? toVMwareNumber(row.hostCount) : null;
@@ -219,15 +226,9 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
     <div data-testid="vmware-cluster-overview">
       <NeedsAttentionCard
         testId="vmware-cluster-attention"
-        items={attentionItems}
-        current={{
-          key: getVMwareAttentionKey(
-            VMwareResourceKind.Cluster,
-            props.externalId,
-          ),
-          label: THIS_CLUSTER,
-        }}
-        description="What in this cluster is broken or needs a look: the cluster, its hosts and the VMs on them."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -241,7 +242,7 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
           value={
             total !== null && effective !== null
               ? `${translator.formatNumber(effective)}/${translator.formatNumber(total)}`
-              : "—"
+              : undefined
           }
           sublabel={
             total !== null && effective !== null && effective < total
@@ -277,7 +278,7 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
               : undefined
           }
           percent={usage.cpuPercent}
-          thresholds={SATURATION_THRESHOLDS}
+          thresholds={amberAt(rules.hostCpuWarningPercent)}
           description={VMWARE_METRIC_DESCRIPTIONS.clusterCpuInUse}
         />
         <GoldenMetricTile
@@ -295,7 +296,7 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
               : undefined
           }
           percent={usage.memoryPercent}
-          thresholds={SATURATION_THRESHOLDS}
+          thresholds={amberAt(rules.hostMemoryWarningPercent)}
           description={VMWARE_METRIC_DESCRIPTIONS.clusterMemoryInUse}
         />
         <GoldenMetricTile
@@ -307,7 +308,7 @@ const VMwareClusterOverview: FunctionComponent<ComponentProps> = (
               ? headroom.canLoseAHost
                 ? tx("Covered")
                 : tx("Not covered")
-              : "—"
+              : undefined
           }
           sublabel={
             headroom

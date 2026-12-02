@@ -63,6 +63,24 @@ let enterpriseEditionForTest: boolean = true;
   return enterpriseEditionForTest;
 };
 
+/*
+ * The list asks the server which of its records share a name (#9746,
+ * Components/SharedName): none here.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SharedName/SharedNamesApi",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        read: async (): Promise<{ groups: Array<Array<string>> }> => {
+          return { groups: [] };
+        },
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Config", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "../../../UI/Config",
@@ -228,6 +246,7 @@ import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 import {
   hasSetChip,
@@ -286,6 +305,17 @@ beforeEach(() => {
       navigateCalls.push(String(route));
     },
   );
+
+  /*
+   * A team's name is one of its kind in a project, so the form asks the
+   * server whether another team has the name typed (DuplicateNameNotice,
+   * #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
 
   getListMock.mockImplementation(async (): Promise<any> => {
     // A project with no teams of its own yet.
@@ -775,7 +805,7 @@ describe("a role the server refuses", () => {
 });
 
 describe("who is asked what", () => {
-  test("a project admin is offered the role they hold, and Choose permissions later", async () => {
+  test("a Project Admin is offered the role they hold, and Choose permissions later", async () => {
     holding([Permission.ProjectAdmin]);
 
     const modal: HTMLElement = await openCreateForm();

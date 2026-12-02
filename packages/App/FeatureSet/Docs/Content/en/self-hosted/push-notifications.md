@@ -102,7 +102,7 @@ Set `vapid.privateKey` or `vapid.existingSecret.name`, not both: the chart refus
 | OneUptime → browser push service | The HTTPS endpoint stored in the browser's push subscription | HTTPS / normally TCP 443 | Web push. |
 | Mobile app or browser → OneUptime | Your OneUptime hostname | HTTPS / TCP 443 | Sign in, register the device and open notification links. |
 
-If you change `PUSH_NOTIFICATION_RELAY_URL`, allow its destination hostname and configured port. A custom relay must implement OneUptime's relay API. These defaults and the switch between relay and direct delivery are defined in [OneUptime's configuration](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) and [push service](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts). Direct Expo requests use the endpoint documented in [Expo's sending guide](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime reads delivery receipts from the relay at the same address with `/receipts` in place of `/send`. A relay without that route still delivers pushes; a device whose app was removed is then noticed only when a later push to it is refused.
+If you change `PUSH_NOTIFICATION_RELAY_URL`, allow its destination hostname and configured port. A custom relay must implement OneUptime's relay API. These defaults and the switch between relay and direct delivery are defined in [OneUptime's configuration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) and [push service](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Direct Expo requests use the endpoint documented in [Expo's sending guide](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime reads delivery receipts from the relay at the same address with `/receipts` in place of `/send`. A relay without that route still delivers pushes; a device whose app was removed is then noticed only when a later push to it is refused.
 
 A self-hosted OneUptime server relays pushes for other servers only with `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` and its own `EXPO_ACCESS_TOKEN`; without the setting it answers 404 at that address. Turn it on only on the server your other OneUptime servers send through, and let only those servers reach that address.
 
@@ -120,6 +120,10 @@ Device connectivity is a separate requirement. iOS devices need APNs access, typ
 
 For mobile pushes, OneUptime also reads Expo's delivery receipt about 15 minutes after each push: a push that never reached the device then shows as not delivered in the push log and, for an on-call page, on the on-call timeline.
 
+## Sending a Test Push
+
+A master admin can check push from the server's side: **Send test push**, in **Admin Dashboard > Settings > Push Notifications**, pushes a test to the phones and browsers they registered, and to nobody else. When nothing can go out, it says why: push is turned off, nothing is registered, or the server has no VAPID keys for a browser.
+
 ## Turning Push Off for the Whole Server
 
 If nothing may leave your network through Expo, the push relay or a browser's push service, a master admin can turn push off in **Admin Dashboard > Settings > Push Notifications**: turn **Send push notifications** off and confirm.
@@ -127,7 +131,7 @@ If nothing may leave your network through Expo, the push relay or a browser's pu
 While push is off:
 
 - Nothing is pushed to phones or browsers, in any project.
-- No device can be registered. Each person's **Push Notifications** tab under **User Settings > Notification Methods** says that push is off, and on-call rules offer no push devices.
+- No device can be registered. Each person's **Push Notifications** tab under **User Settings > Notification Methods** says that push is off, and How to Reach Me offers no push devices.
 - A page through a push rule is not sent. The person's on-call log says `Push notification not sent: Push notifications are turned off on this server.`
 - On-call readiness counts push devices as unusable, and the fallback skips them. Someone whose only verified method is a push device shows as not reachable.
 
@@ -159,7 +163,7 @@ flowchart TB
 Four things must all be true for a page to override silent mode. If any one is missing, the page is still delivered - just quietly.
 
 1. **The responder turned it on for that device.** Stored per device, off by default, in `UserPush.isCriticalAlertEnabled`. A responder's phone and their tablet are separate decisions. Versions of the app newer than 1.6.0 report it again each time they are opened, as off while the phone's own settings do not allow critical alerts, so the device list shows what the phone will really do.
-2. **The on-call rule that sent the page asks for it.** Under **User Settings > On-Call Rules**, every rule that notifies a phone is set to Critical alert, the default, or Standard, which follows the phone's sound settings - so a responder can be woken for a critical incident and paged quietly for a minor one. Stored per rule in `UserNotificationRule.pushNotificationLevel`.
+2. **The on-call rule that sent the page asks for it.** Under **User Settings > How to Reach Me**, every rule that notifies a phone is set to Critical alert, the default, or Standard, which follows the phone's sound settings - so a responder can be woken for a critical incident and paged quietly for a minor one. Stored per rule in `UserNotificationRule.pushNotificationLevel`.
 3. **The server marks the page critical.** It sends the APNs critical sound payload plus `interruptionLevel: critical` for iOS, and targets a critical notification channel for Android: `oncall_critical`, or the chosen alarm's own channel (see [Choosing the alarm sound](#choosing-the-alarm-sound)).
 4. **The operating system allows it**, which is where the two platforms differ.
 
@@ -204,7 +208,7 @@ A device keeps the system sound until it runs a version of the app that offers t
 
 ### Repeating a page until it is acknowledged
 
-A push rule can send its page again until somebody acknowledges it. Under **User Settings > On-Call Rules**, set **Repeat until acknowledged** when adding a push rule, or change it later on the rule's row: every minute, or every 2, 3, 5, 10, 15 or 30 minutes. The page is sent again at that interval, up to 10 more times, and stops as soon as the incident, alert or episode is acknowledged. It is stored per rule in `UserNotificationRule.repeatEveryMinutes`, where 0, the default, sends the page once.
+A push rule can send its page again until somebody acknowledges it. Under **User Settings > How to Reach Me**, set **Repeat until acknowledged** when adding a push rule, or change it later on the rule's row: every minute, or every 2, 3, 5, 10, 15 or 30 minutes. The page is sent again at that interval, up to 10 more times, and stops as soon as the incident, alert or episode is acknowledged. A page that goes on after an acknowledgement, such as a page again, repeats until somebody it paged answers it or the incident, alert or episode is resolved: [When several policies page](/docs/on-call/policies#when-several-policies-page) lists them. It is stored per rule in `UserNotificationRule.repeatEveryMinutes`, where 0, the default, sends the page once.
 
 ## Troubleshooting
 
@@ -225,7 +229,7 @@ A push rule can send its page again until somebody acknowledges it. Under **User
 ### Critical alerts do not override silent mode
 
 - Check the switch is on for **that** device - the setting is per device, and a reinstall or a new phone set up from scratch creates a new device registration (a phone set up from a backup of the old one takes over the old phone's registration once that no longer receives notifications, with the setting the app had)
-- Check the on-call rule for that severity under **User Settings > On-Call Rules**: a push rule set to Standard follows the phone's sound settings, whatever the device's switch says
+- Check the on-call rule for that severity under **User Settings > How to Reach Me**: a push rule set to Standard follows the phone's sound settings, whatever the device's switch says
 - **iOS**: confirm the build carries Apple's critical alerts entitlement (see above), and that Critical Alerts is allowed under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: confirm the app has Do Not Disturb access under Settings > Notifications > Do Not Disturb access
 - **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm sound screen says when it is not
@@ -252,6 +256,10 @@ Through the push relay (no `EXPO_ACCESS_TOKEN`) this works the same way: the rel
 
 If none of this helps, contact us at [hello@oneuptime.com](mailto:hello@oneuptime.com) with the errors from your OneUptime logs.
 
+### The Admin Dashboard says push is failing
+
+The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It says since when, and what was answered. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working. Send a test push to check.
+
 ## Next steps
 
 :::cards
@@ -259,4 +267,5 @@ If none of this helps, contact us at [hello@oneuptime.com](mailto:hello@oneuptim
 - [Mobile app troubleshooting](/docs/mobile-desktop-apps/faq-troubleshooting): Fix sign-in and notification problems on the phone.
 - [Escalation Rules](/docs/on-call/escalation-rules): Decide who is paged, and when.
 - [Private Network Access](/docs/self-hosted/private-network-access): What your server may reach on your own network.
+- [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics): Count the pushes Apple and Google take, and the ones they refuse.
 :::

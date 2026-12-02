@@ -1,4 +1,6 @@
 import PageMap from "../../Utils/PageMap";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
   getSloBurnDownZoomRange,
@@ -10,10 +12,12 @@ import {
 } from "./SloChartZoomHint";
 import SloOverviewActionLink from "./SloOverviewActionLink";
 import SloOverviewEmptyState from "./SloOverviewEmptyState";
+import { getSloPolicyTierReferenceLines } from "./SloPolicyTier";
 import useSloHistorySeries, {
   UseSloHistorySeriesResult,
 } from "./useSloHistorySeries";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import Route from "Common/Types/API/Route";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
@@ -31,7 +35,9 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
 import DataPoint from "Common/UI/Components/Charts/Types/DataPoint";
-import ChartReferenceLineProps from "Common/UI/Components/Charts/Types/ReferenceLineProps";
+import ChartReferenceLineProps, {
+  ReferenceLineLabelPlacement,
+} from "Common/UI/Components/Charts/Types/ReferenceLineProps";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
 import {
   XAxis as ChartXAxis,
@@ -39,6 +45,7 @@ import {
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import XAxisType from "Common/UI/Components/Charts/Types/XAxis/XAxisType";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
@@ -46,11 +53,10 @@ import XAxisUtil from "Common/UI/Components/Charts/Utils/XAxis";
 import { TimeRangeZoomProvider } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import { TimeRangeZoom } from "Common/UI/Components/Charts/TimeRangeZoom/UseTimeRangeZoom";
 import ResetTimeRangeZoomButton from "Common/UI/Components/Charts/TimeRangeZoom/ResetTimeRangeZoomButton";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { SLO_EVALUATION_CADENCE_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import { DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE } from "Common/Utils/Slo/SloHealth";
-import { getSloWindowPhrase } from "Common/Utils/Slo/SloOverviewText";
+import { sloWindowPhraseValue } from "./SloOverviewTextInLanguage";
 import {
   getSloChartBucketSeconds,
   getSloComplianceWindowRange,
@@ -58,6 +64,7 @@ import {
   SloIdealBurnPoint,
 } from "Common/Utils/Slo/SloProjection";
 import { formatSloPercent } from "Common/Utils/Slo/SloWidgetFormat";
+import ValueFormatter from "Common/Utils/ValueFormatter";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -91,13 +98,20 @@ export interface ComponentProps {
    * the same buckets four times out of five.
    */
   refreshToken: string;
+  /*
+   * The tiers of the SLO's error budget policy, each drawn as a labelled
+   * line at its threshold beside the at-risk line. The page loads them with
+   * the rest of the overview; a disabled tier draws nothing.
+   */
+  policyTiers?: Array<ServiceLevelObjectiveErrorBudgetPolicyTier> | undefined;
 }
 
 /*
  * How the error budget has been spent over the CURRENT compliance window —
  * the span the KPI strip's numbers describe — with the SLO's own at-risk
  * and exhausted lines drawn in, so a dip reads as "that is when it went At
- * Risk" without the reader having to remember the threshold.
+ * Risk" without the reader having to remember the threshold, and a line at
+ * each tier of its error budget policy, named for the tier.
  *
  * Calendar-month SLOs also get the even-burn line from 100% at the start of
  * the month to 0% at the reset: spending exactly at 1x lands on it, so a
@@ -221,15 +235,18 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
     { modelId: props.sloId },
   );
 
-  const windowPhrase: string = getSloWindowPhrase({
-    windowType: slo.windowType,
-    windowDays: slo.windowDays,
-    timezone: slo.timezone,
-  });
-
-  const description: string = isCalendarMonth
-    ? `Error budget left over ${windowPhrase}. The faded line spends the budget evenly by the reset — below it, the month is burning too fast.`
-    : `Error budget left over ${windowPhrase}, with the at-risk and exhausted lines this SLO is judged against.`;
+  const description: string = translator.translateTemplate(
+    isCalendarMonth
+      ? "Error budget left over {{window}}. The faded line spends the budget evenly by the reset — below it, the month is burning too fast."
+      : "Error budget left over {{window}}, with the at-risk and exhausted lines this SLO is judged against.",
+    {
+      window: sloWindowPhraseValue({
+        windowType: slo.windowType,
+        windowDays: slo.windowDays,
+        timezone: slo.timezone,
+      }),
+    },
+  );
 
   type GetBodyFunction = () => ReactElement;
 
@@ -247,7 +264,7 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
     }
 
     if (!series.hasLoaded) {
-      return withSloChartZoomHint(false, <ComponentLoader />);
+      return withSloChartZoomHint(false, <ChartSkeleton />);
     }
 
     if (series.points.length === 0 && zoomedTimeRange) {
@@ -282,7 +299,14 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
               ? "No budget history in this window yet"
               : "No budget history yet"
           }
-          description={`Each evaluation records the remaining budget, every ${SLO_EVALUATION_CADENCE_MINUTES} minutes. The line appears after the next one.`}
+          description={translator.translatePlural(
+            {
+              one: "Each evaluation records the remaining budget, every {{count}} minute. The line appears after the next one.",
+              other:
+                "Each evaluation records the remaining budget, every {{count}} minutes. The line appears after the next one.",
+            },
+            SLO_EVALUATION_CADENCE_MINUTES,
+          )}
         />,
       );
     }
@@ -318,8 +342,22 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
         min: "auto",
         max: 100,
         precision: YAxisPrecision.OneDecimal,
-        formatter: (value: number): string => {
-          return formatSloPercent(value, 1) || "";
+        /*
+         * "42,5 %" in German: the axis and the tooltip in the reader's
+         * figures. A budget that barely moved (99.92% to 100%) is stepped
+         * finer, and written with the figures its step needs (#10079).
+         */
+        formatter: (
+          value: number,
+          axisPrecision?: ValueAxisPrecision,
+        ): string => {
+          return (
+            formatSloPercent(
+              value,
+              ValueFormatter.getDecimalsForStep(axisPrecision?.step) ?? 1,
+              translator,
+            ) || ""
+          );
         },
       },
     };
@@ -351,19 +389,27 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
       });
     }
 
-    const referenceLines: Array<ChartReferenceLineProps> = [
-      {
-        value: 0,
-        label: "Budget exhausted",
-        color: EXHAUSTED_LINE_COLOR,
-      },
-      {
-        value: atRiskThreshold,
-        label: `At risk (${formatSloPercent(atRiskThreshold)})`,
-        color: AT_RISK_LINE_COLOR,
-        strokeDasharray: "4 4",
-      },
-    ];
+    const referenceLines: Array<ChartReferenceLineProps> =
+      getSloPolicyTierReferenceLines({
+        lines: [
+          {
+            value: 0,
+            label: translator.translateTemplate("Budget exhausted"),
+            color: EXHAUSTED_LINE_COLOR,
+          },
+          {
+            value: atRiskThreshold,
+            label: translator.translateTemplate("At risk ({{percent}})", {
+              percent:
+                formatSloPercent(atRiskThreshold, undefined, translator) || "",
+            }),
+            color: AT_RISK_LINE_COLOR,
+            strokeDasharray: "4 4",
+          },
+        ],
+        tiers: props.policyTiers || [],
+        translator: translator,
+      });
 
     return withSloChartZoomHint(
       true,
@@ -387,6 +433,12 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
               : undefined
           }
           referenceLines={referenceLines}
+          /*
+           * The lines are named in a legend under the chart: a label at the
+           * end of its line sat on the budget curve wherever the budget ran
+           * near the line, and "Budget exhausted", at 0%, on the time axis.
+           */
+          referenceLineLabelPlacement={ReferenceLineLabelPlacement.Legend}
         />
       </div>,
     );
@@ -398,6 +450,7 @@ const SloBudgetBurnDownCard: FunctionComponent<ComponentProps> = (
         className="group/zoomhint"
         bodyClassName={SLO_CHART_ZOOM_HINT_BODY_CLASS_NAME}
         title="Error budget burn-down"
+        titleGlossaryTerm={GlossaryTerm.ErrorBudget}
         description={description}
         rightElement={
           <div className="flex items-center gap-2">

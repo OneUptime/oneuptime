@@ -6,7 +6,7 @@
 - [گزینه‌های سراسری](#گزینههای-سراسری): گزینه‌هایی که هر دستور می‌پذیرد.
 - [ورود و زمینه‌ها](#ورود-و-زمینهها): login و دستورهای context.
 - [دستورهای منبع](#دستورهای-منابع): عملیات، فیلدها و کنش‌های هر منبع.
-- [دستورهای دیگر](#دستورهای-دیگر): deploy، dbt upload، data-checks apply، whoami، resources، version و help.
+- [دستورهای دیگر](#دستورهای-دیگر): deploy، dbt upload، dsym upload، data-checks apply، whoami، resources، version و help.
 :::
 
 ## دستورها
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-یک کلید API و یک نشانی را به‌عنوان یک زمینه ذخیره می‌کند و آن را زمینهٔ فعلی می‌کند. [ورود](/docs/cli/authentication#ورود) را ببینید.
+یک کلید API و یک نشانی را راستی‌آزمایی و به‌عنوان زمینه ذخیره می‌کند و آن را فعال می‌سازد. [ورود](/docs/cli/authentication#ورود) را ببینید.
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | آرگومان یا گزینه | الزامی | چیست | پیش‌فرض |
 | --- | --- | --- | --- |
-| `<api-key>` | بله | یک کلید API از پروژهٔ شما | |
-| `<instance-url>` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` | |
+| `[api-key]` | خیر | یک کلید API از پروژهٔ شما (در صورت حذف، پرسیده می‌شود) | |
+| `[instance-url]` | خیر | نشانی OneUptime شما، مانند `https://oneuptime.com` | |
 | `--context-name <name>` | خیر | نامی که زمینه با آن ذخیره می‌شود | `default` |
+| `--api-key-stdin` | خیر | خواندن کلید API از ورودی استاندارد | |
+| `--skip-verify` | خیر | ذخیرهٔ اطلاعات ورود بدون اعتبارسنجی در برابر OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-رکوردها را فهرست می‌کند، تازه‌ترین‌ها در ابتدا. برچسب‌ها در عوض به ترتیب نام فهرست می‌شوند، برچسب‌های شماره‌دار اول (`2. Team` پیش از `10. Owner`).
+رکوردها را فهرست می‌کند، تازه‌ترین‌ها در ابتدا. برچسب‌ها در عوض به ترتیب نام فهرست می‌شوند، برچسب‌های شماره‌دار اول (`2. Team` پیش از `10. Owner`). رکوردهایی که با کشیدن مرتب می‌کنید، مانند وضعیت‌های حادثه، به همان ترتیب فهرست می‌شوند.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-یک رکورد را بی‌درنگ و بدون پرسش حذف می‌کند.
+یک رکورد را حذف می‌کند. در ترمینال تأیید می‌خواهد و در حالت غیرتعاملی به `--force` یا `-y` نیاز دارد.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | آرگومان یا گزینه | الزامی | چیست |
 | --- | --- | --- |
 | `<id>` | بله | شناسهٔ رکورد |
-| `--force` | خیر | پذیرفته می‌شود و چیزی را تغییر نمی‌دهد: `delete` هرگز تأیید نمی‌خواهد |
+| `--force` | خیر | رد کردن تأیید (در حالت غیرتعاملی الزامی است) |
+| `-y, --yes` | خیر | رد کردن تأیید (نام مستعار `--force`) |
+| `--workflows-run-as <value>` | خیر | فقط نقش‌های سفارشی: گردش‌های کاری‌ای که به‌عنوان این نقش اجرا می‌شوند، پس از حذف آن به چه عنوانی اجرا شوند، `Default` یا `CustomRole`. نقشی که گردش‌های کاری به‌عنوان آن اجرا می‌شوند فقط با این پرچم حذف می‌شود |
+| `--workflows-run-as-custom-role-id <id>` | خیر | فقط نقش‌های سفارشی: همراه با `--workflows-run-as CustomRole`، نقش سفارشی دیگری که به‌عنوان آن اجرا شوند |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-یک رویداد تعمیر و نگهداری زمان‌بندی‌شده را به وضعیت در جریانِ پروژهٔ شما می‌برد.
+یک رویداد تعمیر و نگهداری را به وضعیت در جریانِ پروژهٔ شما می‌برد.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-یک رویداد تعمیر و نگهداری زمان‌بندی‌شده را به وضعیت پایان‌یافتهٔ پروژهٔ شما می‌برد.
+یک رویداد تعمیر و نگهداری را به وضعیت پایان‌یافتهٔ پروژهٔ شما می‌برد.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-به یک حادثه، یک هشدار، اپیزودی از یکی از آن‌ها یا یک رویداد تعمیر و نگهداری زمان‌بندی‌شده یادداشتی اضافه می‌کند.
+به یک حادثه، یک هشدار، اپیزودی از یکی از آن‌ها یا یک رویداد تعمیر و نگهداری یادداشتی اضافه می‌کند.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | بله | شناسهٔ رکورد |
 | `--note <markdown>` | بله | یادداشت، به Markdown |
 | `--public` | خیر | آن را روی صفحه‌های وضعیت رکورد منتشر می‌کند، جایی که مشترکانش باخبر می‌شوند. فقط حادثه‌ها، اپیزودهایشان و تعمیر و نگهداری زمان‌بندی‌شده |
+
+### `oneuptime <resource> breakdown`
+
+فقط `cloud-cost`. هزینهٔ ابرها در یک دوره، تفکیک‌شده همان‌طور که **ابر** > **مخارج** > **هزینه‌ها** تفکیکش می‌کند، با دورهٔ قبل کنار هر سطر: بر اساس سرویس، منطقه، حساب، منبع، محیط بسترهای برنامه، برنامه، مقدار یک تگ یا گروه‌های یک نمای هزینه. همان‌طور می‌خواند که کلید اجازهٔ خواندن هزینه‌ها را دارد. [گزارش‌ها و خروجی‌ها](/docs/telemetry/cloud-costs#گزارشها-و-خروجیها) را ببینید.
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--by <dimension>` | خیر | بر چه اساسی مخارج تفکیک شود: `service`، `region`، `account`، `resource`، `environment`، `app`، `tag` یا `group` | `service` |
+| `--tag-key <key>` | با `--by tag` | تگی که مخارج بر اساس مقدارهایش تفکیک می‌شود، مانند `team` | |
+| `--view <id>` | با `--by group` | نمای هزینه‌ای که مخارج بر اساس گروه‌هایش تفکیک می‌شود | |
+| `--period <period>` | خیر | روزهایی که خوانده می‌شوند: `this-month`، `last-month`، `last-week` یا `last-30-days`، بر پایهٔ تقویم UTC | `this-month` |
+| `--start-date <date>` | خیر | روز نخست، مانند `2026-11-01`، به جای `--period` | |
+| `--end-date <date>` | خیر | روز آخر، مانند `2026-11-30`، همراه با `--start-date` | |
+| `--account <id...>` | خیر | فقط هزینه‌های این حساب ابری؛ برای چند حساب تکرارش کنید | همهٔ حساب‌ها |
+| `--currency <code>` | خیر | ارز، مانند `USD` | ارزی که بیشتر حساب‌های شما با آن صورت‌حساب می‌شوند |
+| `--basis <basis>` | خیر | مبنای هزینه: `billed`، `amortized` یا `net` | مبنای پروژه |
+| `--no-compare` | خیر | دورهٔ قبل را کنار می‌گذارد | |
+| `--csv` | خیر | همان CSV را چاپ می‌کند که **دانلود CSV** در صفحهٔ «هزینه‌ها» می‌دهد | |
+
+### `oneuptime <resource> export`
+
+فقط `cloud-cost`. همهٔ هزینه‌های یک دوره به‌صورت یک فایل FOCUS 1.2، برای ابزارهای مالی‌ای که FOCUS می‌خوانند. هر بار حداکثر ۹۳ روز. [FOCUS](/docs/telemetry/cloud-costs#focus) را ببینید.
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--period <period>` | خیر | روزهایی که خروجی گرفته می‌شوند: `this-month`، `last-month`، `last-week` یا `last-30-days` | `last-month` |
+| `--start-date <date>` | خیر | روز نخست، مانند `2026-10-01`، به جای `--period` | |
+| `--end-date <date>` | خیر | روز آخر، مانند `2026-12-31`، همراه با `--start-date` | |
+| `--account <id...>` | خیر | فقط هزینه‌های این حساب ابری؛ برای چند حساب تکرارش کنید | همهٔ حساب‌ها |
+| `--file <path>` | خیر | فایل را اینجا می‌نویسد | خروجی استاندارد |
 
 ### منابع
 
@@ -275,7 +320,7 @@ CLI همراه با OneUptime منتشر می‌شود، پس `oneuptime resourc
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | هیچ |
+| `delete` | `DELETE /api/<path>/<id>/` | هیچ، یا `miscDataProps` با `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 یک کنش وضعیت‌های پروژهٔ شما و رکورد را می‌خواند، سپس همان‌طور که دکمهٔ داشبورد می‌کند، یک سطر در خط زمانی وضعیت رکورد می‌سازد: `acknowledge` روی یک حادثه یک `incident-state-timeline` می‌سازد. `add-note` یک `incident-internal-note` می‌سازد، یا با `--public` یک `incident-public-note`. یک پرچم ایمیل نخست اعضای تیم پروژه را که آن نشانی را دارند فهرست می‌کند. وقتی OneUptime فیلدی را که کلید نمی‌تواند بخواند رد کند، یک list یا یک get بدون آن دوباره می‌خواهد.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | خیر | نام پروژهٔ dbt، که تنها وقتی لازم است که هیچ مانیفستی فرستاده نشود | پروژهٔ مانیفست |
 | `--ingestion-key <key>` | خیر | یک کلید دریافت دادهٔ تله‌متری پروژه | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+پس از یک ساخت، از CI یا یک مرحلهٔ ساخت Xcode، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا فریم‌های کرش‌ها و هنگ‌های آن در **استثناها** با نام تابع‌هایشان نام‌گذاری شوند و از یک انتشار به انتشار بعدی بر اساس همین تابع‌ها گروه‌بندی شوند. هر dSYM را روی دستگاه شما می‌خواند: یک بستهٔ `.dSYM`، پوشه‌ای از آن‌ها مانند پوشهٔ `dSYMs` یک آرشیو، یک فایل zip از آن‌ها به همان شکلی که App Store Connect می‌دهد، یا فایل DWARF یک dSYM. تنها UUID، معماری و نام تابع‌های هر فایل باینری را می‌فرستد، و با یک کلید دریافت دادهٔ تله‌متری می‌نویسد، نه با کلید API. فایل باینری‌ای که تابع‌هایش از آن حذف شده باشد با یک هشدار کنار گذاشته می‌شود. [فایل‌های dSYM را بارگذاری کنید](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) را ببینید.
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--app <name>` | خیر | برنامه‌ای که این فایل‌ها به آن تعلق دارند، به‌صورت `service.name` آن، که کنارشان نگه داشته می‌شود | |
+| `--ingestion-key <key>` | خیر | یک کلید دریافت دادهٔ تله‌متری پروژه | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 بررسی‌های داده پروژه را با یک فایل YAML یکی می‌کند، تا در یک مخزن نگه داشته شوند و مانند کد بازبینی شوند. یک اشتباه در هر جای فایل باعث می‌شود چیزی اعمال نشود و با خطا خارج شود. قالب فایل در [بررسی‌ها و تطبیق‌ها](/docs/data-observability/checks) آمده است.
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 هر نوع رکوردی را که CLI برایش دستور دارد فهرست می‌کند: دستورش، نام‌های مفرد و جمع، نوع و مسیر API، و شمار کل. JSON برای هر کدام `name`، `singularName`، `pluralName`، `modelType`، `apiPath`، `operations` و `actions` را می‌دهد.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | گزینه | الزامی | چیست | پیش‌فرض |
 | --- | --- | --- | --- |
 | `--type <type>` | خیر | `database` برای رکوردها، `analytics` برای تله‌متری | هر دو |
+| `--search <term>` | خیر | منابع را بر اساس نام دستور، نام مفرد یا جمع، یا مسیر API فیلتر می‌کند | |
+
+### `oneuptime doctor`
+
+اطلاعات ورود CLI، دسترس‌پذیری سرور، هماهنگی نسخهٔ CLI و سرور، احراز هویت و `/api/admin/health/doctor` را هنگام استفاده از کلید مدیر بررسی می‌کند.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+لاگ‌های برنامه را با فیلترهای کاربردی برای سرویس، شدت، بازهٔ زمانی و جست‌وجوی متنی پرس‌وجو و دنبال می‌کند.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--service <name>` | خیر | فیلتر بر اساس نام سرویس یا UUID | |
+| `--severity <level>` | خیر | فیلتر بر اساس شدت: `Trace`، `Debug`، `Information`، `Warning`، `Error` یا `Fatal` | |
+| `--since <duration>` | خیر | بازهٔ زمانی نسبی مانند `15m`، `1h`، `24h`، `7d` یا یک برچسب زمانی ISO | `1h` |
+| `--search <text>` | خیر | فیلتر متن لاگ‌هایی که با این عبارت هم‌خوانی دارند | |
+| `--limit <n>` | خیر | بیشینهٔ تعداد ردیف‌های لاگ در هر پرس‌وجو | `50` |
+| `-f, --follow` | خیر | ادامهٔ بررسی برای لاگ‌های جدید تا زمان توقف | |
+| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow` | `2` |
+
+### `oneuptime completion`
+
+اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` تولید می‌کند.
+
+```bash
+oneuptime completion <shell>
+```
+
+| آرگومان | الزامی | چیست |
+| --- | --- | --- |
+| `<shell>` | بله | پوستهٔ هدف: `bash`، `zsh` یا `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | کلید API، وقتی هیچ پرچم `--api-key` کلیدی ندهد |
 | `ONEUPTIME_URL` | نشانی OneUptime شما، وقتی هیچ پرچم `--url` نشانی‌ای ندهد |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | کلید دریافت دادهٔ تله‌متری‌ای که `oneuptime deploy` با آن می‌نویسد، وقتی هیچ پرچم `--ingestion-key` کلیدی ندهد |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | کلید دریافت دادهٔ تله‌متری‌ای که `oneuptime deploy`، `oneuptime dbt upload` و `oneuptime dsym upload` با آن می‌نویسند، وقتی هیچ پرچم `--ingestion-key` کلیدی ندهد |
 | `NO_COLOR` | با هر مقداری، رنگ‌ها را خاموش می‌کند |
 
 ## فایل‌ها

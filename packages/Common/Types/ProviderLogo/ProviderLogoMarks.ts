@@ -51,6 +51,7 @@ export const PROVIDER_LOGO_MARK_BOXES: Readonly<
   [ProviderLogo.OpenAI]: "-0.001 0.001 256.001 259.527",
   [ProviderLogo.Anthropic]: "0 3.54 24 16.92",
   [ProviderLogo.Claude]: "0.009 0 23.982 24",
+  [ProviderLogo.Cursor]: "1.471 0 21.057 24",
   [ProviderLogo.MistralAI]: "0 3.428 24 17.144",
   [ProviderLogo.Ollama]: "2.92 -0.001 18.159 24.001",
   [ProviderLogo.GoogleCalendar]: "-0.001 -0.001 24.001 24.001",
@@ -77,6 +78,7 @@ export const PROVIDER_LOGO_MARK_BOXES: Readonly<
   [ProviderLogo.FluentBit]: "0 3.516 24 16.967",
   [ProviderLogo.Fluentd]: "0 2.194 24 19.611",
   [ProviderLogo.Kubernetes]: "0 0.356 24.001 23.289",
+  [ProviderLogo.Android]: "0 5.008 24 13.982",
   [ProviderLogo.NodeJs]: "1.358 -0.001 21.283 24.001",
   [ProviderLogo.Python]: "-0.06 0 24.121 24",
   [ProviderLogo.Go]: "-0.001 7.516 24.002 8.967",
@@ -121,6 +123,7 @@ export const PROVIDER_LOGO_MARK_BOXES: Readonly<
   [ProviderLogo.Prometheus]: "0 0 24 24",
   [ProviderLogo.Docker]: "-0.001 3.388 24.002 17.224",
   [ProviderLogo.Terraform]: "1.44 0 21.121 24",
+  [ProviderLogo.Crossplane]: "262.503 56.66 373.143 786.68",
   [ProviderLogo.Proxmox]: "0 1.547 24.001 20.906",
   [ProviderLogo.Ceph]: "-0.001 0.256 24.002 23.488",
   [ProviderLogo.GitHub]: "0 0.296 24 23.407",
@@ -163,6 +166,18 @@ export const PROVIDER_LOGO_STAND_IN_ICONS: Readonly<
   [ProviderLogo.AwsSecurityHub]: IconProp.ShieldCheck,
   // CrowdStrike: no display of its marks without its written consent.
   [ProviderLogo.CrowdStrike]: IconProp.Bolt,
+  /*
+   * CrowdSec: no one-colour mark of its own - Simple Icons has none, and
+   * CrowdSec publishes no press kit or brand rules to take one from. A
+   * crowd, for the crowd its signals come from.
+   */
+  [ProviderLogo.CrowdSec]: IconProp.UserGroup,
+  /*
+   * NeuVector (SUSE Security): no one-colour mark of its own in Simple Icons,
+   * and SUSE trademark rules require permission for brand artwork. A cube,
+   * for the containers it protects.
+   */
+  [ProviderLogo.NeuVector]: IconProp.Cube,
   // Groq: its logos are for licensed partners only.
   [ProviderLogo.Groq]: IconProp.Bolt,
   /*

@@ -7,7 +7,12 @@ import MonitorOverviewFamilyUtil, {
   MonitorOverviewLayout,
   MonitorOverviewSetupKind,
 } from "../../../Utils/Monitor/MonitorOverviewFamily";
+import MonitorTypeFamily, {
+  MonitorOverviewFamily as FamilyOfItsOwn,
+} from "../../../Utils/Monitor/MonitorTypeFamily";
 import { describe, expect, it } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * The monitor overview decides everything type-specific through the family
@@ -33,8 +38,8 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     );
   });
 
-  it("covers all 39 monitor types", () => {
-    expect(ALL_TYPES).toHaveLength(39);
+  it("covers all 40 monitor types", () => {
+    expect(ALL_TYPES).toHaveLength(40);
   });
 
   it("ProbeCheck matches isProbableMonitor exactly", () => {
@@ -72,7 +77,7 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     );
   });
 
-  it("family sizes are 15/2/1/7/11/1/1/1", () => {
+  it("family sizes are 15/2/1/7/12/1/1/1", () => {
     expect({
       probeCheck: typesInFamily(MonitorOverviewFamily.ProbeCheck).length,
       heartbeat: typesInFamily(MonitorOverviewFamily.Heartbeat).length,
@@ -88,7 +93,7 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
       heartbeat: 2,
       agent: 1,
       telemetry: 7,
-      infrastructure: 11,
+      infrastructure: 12,
       networkDevice: 1,
       probeStatus: 1,
       manual: 1,
@@ -142,6 +147,15 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     );
   });
 
+  it("XCP-ng pools get the infrastructure overview, like Proxmox clusters", () => {
+    expect(MonitorOverviewFamilyUtil.getFamily(MonitorType.XcpNg)).toBe(
+      MonitorOverviewFamily.Infrastructure,
+    );
+    expect(MonitorOverviewFamilyUtil.getFamily(MonitorType.XcpNg)).toBe(
+      MonitorOverviewFamilyUtil.getFamily(MonitorType.Proxmox),
+    );
+  });
+
   it("storage arrays get the infrastructure overview, like Ceph clusters", () => {
     expect(MonitorOverviewFamilyUtil.getFamily(MonitorType.StorageArray)).toBe(
       MonitorOverviewFamily.Infrastructure,
@@ -155,6 +169,55 @@ describe("MonitorOverviewFamilyUtil.getFamily", () => {
     expect(() => {
       MonitorOverviewFamilyUtil.getFamily("Carrier Pigeon" as MonitorType);
     }).toThrow("has no overview family");
+  });
+});
+
+/*
+ * The rule for a first check that is overdue reads a monitor's family, and
+ * a public dashboard's Monitor List widget draws its rows by that rule
+ * before the page draws. Read from this module, the family brought the
+ * layout's every monitor type's metrics and the database metric catalog
+ * into that first load (packages/Common/Scripts/first-load-budgets.js,
+ * PublicDashboardFirstLoadBuild.test.ts), so it is a module of its own.
+ */
+describe("the family, a module of its own (MonitorTypeFamily)", () => {
+  it("is the family the overview lays out by, for every monitor type", () => {
+    expect(MonitorOverviewFamily).toBe(FamilyOfItsOwn);
+
+    for (const type of ALL_TYPES) {
+      expect({ type, family: MonitorTypeFamily.getFamily(type) }).toEqual({
+        type,
+        family: MonitorOverviewFamilyUtil.getFamily(type),
+      });
+    }
+  });
+
+  it("refuses a value that is not a monitor type", () => {
+    expect(() => {
+      MonitorTypeFamily.getFamily("Carrier Pigeon" as MonitorType);
+    }).toThrow("has no overview family");
+  });
+
+  it("imports the monitor types alone, not their metrics or the database metric catalog", () => {
+    const source: string = fs.readFileSync(
+      path.resolve(__dirname, "../../../Utils/Monitor/MonitorTypeFamily.ts"),
+      "utf8",
+    );
+
+    // `from "x"`, a bare `import "x"`, `import("x")` and `require("x")`.
+    expect(
+      Array.from(
+        source.matchAll(
+          /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\(\s*)"([^"]+)"/g,
+        ),
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ).sort(),
+    ).toEqual([
+      "../../Types/Exception/BadDataException",
+      "../../Types/Monitor/MonitorType",
+    ]);
   });
 });
 
@@ -192,7 +255,7 @@ describe("MonitorOverviewFamilyUtil.getLayout", () => {
     }
   });
 
-  it("previews only for Logs, Metrics, Traces, SecurityEvents", () => {
+  it("previews only for Logs, Traces, SecurityEvents", () => {
     const withPreview: Array<[MonitorType, string | null]> = ALL_TYPES.map(
       (type: MonitorType): [MonitorType, string | null] => {
         return [
@@ -207,10 +270,36 @@ describe("MonitorOverviewFamilyUtil.getLayout", () => {
     expect(withPreview.sort()).toEqual(
       [
         [MonitorType.Logs, "Logs"],
-        [MonitorType.Metrics, "Metrics"],
         [MonitorType.Traces, "Traces"],
         [MonitorType.SecurityEvents, "SecurityEvents"],
       ].sort(),
+    );
+  });
+
+  /*
+   * Issue #5759: a Proxmox monitor's overview charted nothing at all, and a
+   * Metrics monitor's had a preview below its summary. Every metric-backed
+   * monitor charts what it checks, first.
+   */
+  it("charts the metrics of every metric-backed monitor, and only theirs", () => {
+    const withCharts: Array<MonitorType> = ALL_TYPES.filter(
+      (type: MonitorType): boolean => {
+        return MonitorOverviewFamilyUtil.getLayout(type).metricCharts;
+      },
+    );
+
+    expect(withCharts.sort()).toEqual(
+      MonitorTypeHelper.getMetricBackedMonitorTypes().sort(),
+    );
+    expect(MonitorOverviewFamilyUtil.getLayout(MonitorType.Proxmox)).toEqual(
+      expect.objectContaining({
+        family: MonitorOverviewFamily.Infrastructure,
+        metricCharts: true,
+        telemetryPreview: null,
+      }),
+    );
+    expect(MonitorOverviewFamilyUtil.getLayout(MonitorType.Metrics)).toEqual(
+      expect.objectContaining({ metricCharts: true, telemetryPreview: null }),
     );
   });
 

@@ -35,7 +35,7 @@ La [página de precios](https://oneuptime.com/pricing) compara los planes.
 ## Antes de empezar
 
 - **OneUptime Cloud.** La sección **Facturación y facturas** de los **Ajustes del proyecto** solo existe en OneUptime Cloud, y empieza plegada: haga clic en su título para abrirla.
-- **Un rol que pueda leer la facturación.** Los Project Owners, las personas con **Manage Billing** y los tres roles de facturación leen todas las páginas de facturación. Consulte [Quién puede hacer qué](#quién-puede-hacer-qué).
+- **Un rol que pueda leer la facturación.** Los Propietarios del proyecto, las personas con **Manage Billing** y los tres roles de facturación leen todas las páginas de facturación. Consulte [Quién puede hacer qué](#quién-puede-hacer-qué).
 
 ## Su plan y sus asientos
 
@@ -82,8 +82,7 @@ En la tarjeta **Métodos de pago**, haga clic en **Añadir método de pago**.
 Introduzca los datos de pago y haga clic en **Guardar método de pago**. El método que añade pasa a ser el predeterminado, y añadir uno activa el pago por uso. No cambia su plan.
 :::
 
-- **Establecer como predeterminado** convierte otro método de la lista en aquel al que se cargan las facturas.
-- **Volver a sincronizar el pago automático**, en el método predeterminado, corrige una renovación que todavía carga una tarjeta antigua.
+- **Establecer como predeterminado** hace que otro método de la lista sea aquel al que se cargan las facturas y las renovaciones de suscripción.
 - El proyecto conserva al menos un método de pago: añada otro antes de eliminar el último.
 
 ## Dirección de facturación y correo de facturas
@@ -106,7 +105,7 @@ Cuando su banco todavía procesa un pago, OneUptime lo indica: algunos bancos ta
 
 ## Historial de uso
 
-**Ajustes del proyecto → Facturación y facturas → Historial de uso** muestra la telemetría que envió el proyecto, una fila por producto, servicio y día:
+**Ajustes del proyecto → Telemetría y APM → Uso** muestra cuánta telemetría envió el proyecto, por día, señal y recurso: consulte [Uso de telemetría](/docs/telemetry/usage). En OneUptime Cloud, su lista **Historial de uso de telemetría** también indica cuánto costó cada día, una fila por producto, servicio y día:
 
 | Columna | Qué muestra |
 | --- | --- |
@@ -117,7 +116,9 @@ Cuando su banco todavía procesa un pago, OneUptime lo indica: algunos bancos ta
 | **Retención de datos (en días)** | Cuánto tiempo se conserva. |
 | **Costo total** | Lo que costó, en dólares estadounidenses. |
 
-El uso de un día aparece cuando el día termina. Filtre por **Producto**, **Día** o **Servicio** para encontrar lo que creció.
+El uso de un día aparece cuando el día termina, a más tardar hacia las 08:00 UTC del día siguiente. Filtre por **Producto**, **Día** o **Servicio** para encontrar lo que creció.
+
+Para enviar menos, un [filtro de descarte](/docs/telemetry/drop-filters-and-scrub-rules) desecha los registros y spans que nunca lee antes de que se guarden, y lo que descarta no se factura. Antes de que guarde uno, su formulario dice con cuánto de la telemetría del último día coincide y lo que se llevaría de los monitores, paneles, SLO y Eventos de seguridad que leen las mismas entradas: consulte [Lo que un filtro se llevaría](/docs/telemetry/drop-filters-and-scrub-rules#lo-que-un-filtro-se-llevaría).
 
 ## Saldos prepagados
 
@@ -125,32 +126,32 @@ Los mensajes de SMS, llamadas, WhatsApp y Telegram se pagan con el saldo del pro
 
 | Saldo | Dónde |
 | --- | --- |
-| SMS, llamadas, WhatsApp y Telegram | **Ajustes del proyecto → Notificaciones → Ajustes de notificaciones** |
+| SMS, llamadas, WhatsApp y Telegram | **Ajustes del proyecto → Notificaciones → Canales de notificación** |
 | OneUptime AI | **Ajustes del proyecto → IA → Créditos de IA** |
 
 :::steps
-### Recargarlo ahora
+### Añadir saldo ahora
 
-En la tarjeta **Saldo actual** de la página, haga clic en **Recargar saldo**. Introduzca un importe de $20 a $1,000 y haga clic en **Recargar**. El importe se carga a la tarjeta del proyecto.
+En la tarjeta **Saldo actual** de la página, haga clic en **Añadir al saldo**. Introduzca un importe de $20 a $1,000 y haga clic en **Añadir al saldo**. El importe se carga a la tarjeta del proyecto.
 
 ### O dejar que se recargue solo
 
 En la tarjeta **Recarga automática**, haga clic en **Editar recarga automática** y active **Habilitar recarga automática**. Empieza desactivada. Una vez activada, OneUptime añade $20 cada vez que el saldo baja a $10, o los importes que elija.
 :::
 
-Cuando un saldo no alcanza, el mensaje no se envía o OneUptime AI se detiene, y los propietarios del proyecto reciben un correo. Consulte [Cuando un aviso no se envía](/docs/on-call/escalation-rules#cuando-un-aviso-no-se-envía) y [Cuando se agotan los créditos de IA](/docs/ai/ai-sre#cuando-se-agotan-los-créditos-de-ia).
+Cuando un saldo no alcanza, el mensaje no se envía o OneUptime AI se detiene, y los Propietarios del proyecto reciben un correo. Consulte [Cuando un aviso no se envía](/docs/on-call/escalation-rules#cuando-un-aviso-no-se-envía) y [Cuando se agotan los créditos de IA](/docs/ai/ai-sre#cuando-se-agotan-los-créditos-de-ia).
 
 ## Quién puede hacer qué
 
 | Para | Se necesita |
 | --- | --- |
-| Leer las páginas de facturación: el plan, las facturas, el uso, los saldos y los métodos de pago | Project Owner, **Manage Billing**, **Administrador de facturación**, **Miembro de facturación** o **Visor de facturación** |
-| Descargar una factura | Project Owner, Project Admin, **Manage Billing**, **Read Invoices**, **Administrador de facturación** o **Miembro de facturación** |
-| Cambiar la dirección de facturación y el correo de facturas | Project Owner, **Manage Billing**, **Administrador de facturación** o **Miembro de facturación** |
-| Activar o desactivar SMS, llamadas, WhatsApp o Telegram | Project Owner, **Manage Billing** o **Administrador de facturación** |
-| Añadir un método de pago | Project Owner, **Manage Billing** o **Create Payment Method** |
-| Pagar una factura | Project Owner, **Manage Billing** o **Edit Invoices** |
-| Cambiar el plan, recargar un saldo o cambiar la recarga automática | Project Owner o **Manage Billing** |
+| Leer las páginas de facturación: el plan, las facturas, el uso, los saldos y los métodos de pago | Propietario del proyecto, **Manage Billing**, **Administrador de facturación**, **Miembro de facturación** o **Visor de facturación** |
+| Descargar una factura | Propietario del proyecto, Administrador del proyecto, **Manage Billing**, **Read Invoices**, **Administrador de facturación** o **Miembro de facturación** |
+| Cambiar la dirección de facturación y el correo de facturas | Propietario del proyecto, **Manage Billing**, **Administrador de facturación** o **Miembro de facturación** |
+| Activar o desactivar SMS, llamadas, WhatsApp o Telegram | Propietario del proyecto, **Manage Billing** o **Administrador de facturación** |
+| Añadir un método de pago | Propietario del proyecto, **Manage Billing** o **Create Payment Method** |
+| Pagar una factura | Propietario del proyecto, **Manage Billing** o **Edit Invoices** |
+| Cambiar el plan, añadir saldo o cambiar la recarga automática | Propietario del proyecto o **Manage Billing** |
 
 Un botón que no puede usar aparece bloqueado e indica quién puede. Consulte [Usuarios, equipos y permisos](/docs/permissions/index#equipos) para los roles de facturación.
 
@@ -172,7 +173,13 @@ En OneUptime Cloud, estos ajustes de administración necesitan un plan. Una pág
 
 ## Cancelar el plan
 
-Para dejar de pagar por un proyecto, elimínelo: la facturación se detiene cuando se elimina. Consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
+Para dejar de pagar por asientos, cambie el proyecto al plan gratuito. En la tarjeta **Cancelar plan**, haga clic en **Cambiar al plan gratuito**: OneUptime indica lo que deja de funcionar en el plan gratuito y cambia el proyecto cuando vuelve a hacer clic en **Cambiar al plan gratuito**. Como cualquier cambio de plan, requiere un Propietario del proyecto o **Manage Billing**, y un método de pago.
+
+- **No se elimina nada.** Sus monitores, incidentes, páginas de estado y su historial se conservan. Las funciones que el plan gratuito no incluye dejan de funcionar, y vuelven a funcionar cuando cambia de nuevo a un plan que las incluye.
+- **El uso se sigue facturando.** El pago por uso continúa en el plan gratuito: la telemetría que envían sus servicios y cada monitor que no es un monitor manual. Deje de enviar telemetría y elimine los monitores que ya no necesite para detener también esos cargos.
+- **¿Preguntas sobre su factura?** Haga clic en **Contactar con soporte** en la misma tarjeta para escribir a support@oneuptime.com.
+
+Eliminar el proyecto detiene toda la facturación y borra todo lo que contiene para siempre: consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
 
 ## Solución de problemas
 
@@ -188,8 +195,8 @@ Un proyecto con facturas sin pagar queda inactivo, y se elimina si siguen sin pa
 El proyecto aún no tiene método de pago. Añada uno y después cambie el plan.
 :::
 
-:::details El historial de uso está vacío
-El uso se cuenta por día, y un día aparece cuando termina. Un proyecto que no envió telemetría no tiene filas.
+:::details La lista Historial de uso de telemetría está vacía
+El uso se cuenta por día, y un día aparece cuando termina, a más tardar hacia las 08:00 UTC del día siguiente. Un proyecto que no envió telemetría no tiene filas.
 :::
 
 ## Próximos pasos

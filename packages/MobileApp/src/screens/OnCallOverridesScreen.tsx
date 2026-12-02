@@ -6,7 +6,7 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
 import ScreenIntro from "../components/ScreenIntro";
@@ -22,7 +22,22 @@ import GradientButton from "../components/GradientButton";
 import AppText from "../components/AppText";
 import Card from "../components/Card";
 import IconBadge from "../components/IconBadge";
-import { getFriendlyErrorMessage } from "../utils/error";
+import { alertError } from "../utils/errorAlert";
+import { describeEndNow, type EndNowQuestion } from "../oncall/overrideEndNow";
+import { useSelectedProjectId } from "../hooks/useProject";
+import {
+  useOverrideTeamLimits,
+  type OverrideTeamLimitOf,
+} from "../hooks/useOverrideTeamLimits";
+import {
+  useOverrideTeamPeople,
+  type OverrideTeamPeopleState,
+} from "../hooks/useOverrideTeamPeople";
+import {
+  getMemberIdsOfTeams,
+  getOverrideTeamLock,
+  type OverrideTeamLimit,
+} from "../oncall/overrideTeamAccess";
 import type { OnCallStackParamList } from "../navigation/types";
 import type { OnCallOverrideItem } from "../api/types";
 
@@ -37,6 +52,14 @@ type OverridesNavProp = NativeStackNavigationProp<
  * Cancelling is confirmed rather than immediate: an override is the only thing
  * standing between a colleague and a 3am page, and an accidental tap that
  * silently puts it back on them is not a mistake they can see happening.
+ *
+ * Each one that has not ended has Edit (#7897): who covers, and its times
+ * as far as they may still change, held to the dashboard's rules. One under
+ * way has End now - coming back early - asked first like Cancel; Cancel
+ * calls off one that has not started.
+ *
+ * For someone who manages the user overrides of their own teams' people
+ * only, one that names anybody else says why in place of those (#9883).
  */
 export default function OnCallOverridesScreen(): React.JSX.Element {
   const { theme } = useTheme();
@@ -51,6 +74,91 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
     useOnCallOverrides(now);
 
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [endingId, setEndingId] = useState<string | null>(null);
+
+  /*
+   * For someone who manages the user overrides of their own teams' people
+   * only (Manage On-Call Policy User Overrides for Own Team, issue #9883):
+   * the server refuses any change to an override that names anybody outside
+   * those teams, so its card says why in place of Edit, End now and Cancel
+   * (oncall/overrideTeamAccess). An edit and a delete, of a global override
+   * and of a policy's, may each be reached by different grants. Until the
+   * teams' members are known nothing is locked: the server decides.
+   */
+  const projectId: string | null = useSelectedProjectId();
+  const teamLimitOf: OverrideTeamLimitOf = useOverrideTeamLimits(projectId);
+  const teamLimits: Record<
+    "update" | "delete",
+    { global: OverrideTeamLimit | null; policy: OverrideTeamLimit | null }
+  > = {
+    update: {
+      global: teamLimitOf("update", true),
+      policy: teamLimitOf("update", false),
+    },
+    delete: {
+      global: teamLimitOf("delete", true),
+      policy: teamLimitOf("delete", false),
+    },
+  };
+  const limitedTeamIds: Array<string> = Array.from(
+    new Set<string>(
+      [
+        teamLimits.update.global,
+        teamLimits.update.policy,
+        teamLimits.delete.global,
+        teamLimits.delete.policy,
+      ].flatMap((limit: OverrideTeamLimit | null): Array<string> => {
+        return limit ? limit.teamIds : [];
+      }),
+    ),
+  ).sort();
+  const isTeamLimited: boolean = [
+    teamLimits.update.global,
+    teamLimits.update.policy,
+    teamLimits.delete.global,
+    teamLimits.delete.policy,
+  ].some((limit: OverrideTeamLimit | null): boolean => {
+    return Boolean(limit);
+  });
+  const hasChangeableOverrides: boolean =
+    overrides.active.length > 0 || overrides.upcoming.length > 0;
+  const teamPeople: OverrideTeamPeopleState = useOverrideTeamPeople({
+    projectId,
+    teamIds: isTeamLimited && hasChangeableOverrides ? limitedTeamIds : null,
+  });
+
+  // Why an edit (Edit, End now) or the delete (Cancel) of `override` is locked, or null.
+  const getTeamLock: (
+    override: OnCallOverrideItem,
+    action: "update" | "delete",
+  ) => string | null = (
+    override: OnCallOverrideItem,
+    action: "update" | "delete",
+  ): string | null => {
+    if (
+      !projectId ||
+      override.projectId.toLowerCase() !== projectId.toLowerCase()
+    ) {
+      return null;
+    }
+
+    const limit: OverrideTeamLimit | null =
+      override.onCallDutyPolicyId || override.onCallDutyPolicy?._id
+        ? teamLimits[action].policy
+        : teamLimits[action].global;
+
+    return getOverrideTeamLock({
+      action: action,
+      limit: limit,
+      memberIds: limit
+        ? getMemberIdsOfTeams(teamPeople.membersByTeam, limit.teamIds)
+        : null,
+      people: {
+        awayUserId: override.overrideUser?._id,
+        coverUserId: override.routeAlertsToUser?._id,
+      },
+    });
+  };
 
   const { refreshing, onRefresh } = useRefresh(async (): Promise<void> => {
     lightImpact();
@@ -67,7 +175,7 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
       successFeedback();
     } catch (err: unknown) {
       errorFeedback();
-      Alert.alert("Could not cancel override", getFriendlyErrorMessage(err));
+      alertError("Could not cancel override", err);
     } finally {
       setCancellingId(null);
     }
@@ -90,6 +198,54 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
         },
       ],
     );
+  };
+
+  const performEndNow: (override: OnCallOverrideItem) => Promise<void> = async (
+    override: OnCallOverrideItem,
+  ): Promise<void> => {
+    setEndingId(override._id);
+
+    try {
+      await overrides.endOverrideNow(override);
+      successFeedback();
+    } catch (err: unknown) {
+      errorFeedback();
+      alertError("Could not end override", err);
+    } finally {
+      setEndingId(null);
+    }
+  };
+
+  /*
+   * End now (#7897): one question first, as on the dashboard, saying what
+   * happens to the time left and who is paged from then on.
+   */
+  const confirmEndNow: (override: OnCallOverrideItem) => void = (
+    override: OnCallOverrideItem,
+  ): void => {
+    const question: EndNowQuestion = describeEndNow(
+      override,
+      currentUserId,
+      Date.now(),
+    );
+
+    Alert.alert(question.title, question.message, [
+      { text: "Keep it", style: "cancel" },
+      {
+        text: "End now",
+        style: "destructive",
+        onPress: () => {
+          performEndNow(override);
+        },
+      },
+    ]);
+  };
+
+  const openEdit: (override: OnCallOverrideItem) => void = (
+    override: OnCallOverrideItem,
+  ): void => {
+    lightImpact();
+    navigation.navigate("EditOnCallOverride", { override });
   };
 
   const intro: React.JSX.Element = (
@@ -187,8 +343,22 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
                 state={state}
                 currentUserId={currentUserId}
                 now={now}
-                onCancel={state === "past" ? undefined : confirmCancel}
+                /*
+                 * One under way is ended with End now, which keeps its
+                 * record; one to come is called off with Cancel. Neither,
+                 * nor Edit, for one that has ended.
+                 */
+                onCancel={state === "upcoming" ? confirmCancel : undefined}
                 isCancelling={cancellingId === override._id}
+                onEdit={state === "past" ? undefined : openEdit}
+                onEndNow={state === "active" ? confirmEndNow : undefined}
+                isEnding={endingId === override._id}
+                editLockedReason={
+                  state === "past" ? null : getTeamLock(override, "update")
+                }
+                cancelLockedReason={
+                  state === "upcoming" ? getTeamLock(override, "delete") : null
+                }
               />
             );
           })}

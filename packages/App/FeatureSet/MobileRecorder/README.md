@@ -11,6 +11,9 @@ capturing screenshots or readable native text.
 - React Native 0.73 or newer.
 - `@react-native-async-storage/async-storage` installed in the application.
 - A OneUptime RUM application with session replay enabled.
+- An ingestion key: the app's **Mobile** key, the one its OpenTelemetry SDK
+  already sends with, or a **Browser** key that lists the app as
+  `app://com.example.yourapp`.
 - The Android application ID or iOS bundle ID added to that application's
   replay origin allowlist as `app://com.example.yourapp`.
 
@@ -57,7 +60,10 @@ export default function App() {
 `mobileAppIdentifier` is the installed binary's Android `applicationId` or
 iOS bundle identifier. It is canonicalized to lowercase and must contain at
 least two reverse-DNS labels. `appIdentifier` is the OneUptime RUM application
-identifier; the two identifiers are intentionally different.
+identifier; the two identifiers are intentionally different. With a Mobile
+key, `appIdentifier` is the key's Pinned Service Name: a Mobile key records
+only the app it is pinned to, and a recording for any other application is
+refused with a `422`.
 
 For manual lifecycle control, omit `options` from the provider and use the
 singleton:
@@ -70,8 +76,8 @@ await OneUptimeReplay.start({
   token: "YOUR_TELEMETRY_INGESTION_KEY",
   appIdentifier: "YOUR_RUM_APPLICATION_IDENTIFIER",
   mobileAppIdentifier: "com.example.checkout",
-  appName: "Checkout",       // optional metadata override
-  appVersion: "2.4.1",       // optional metadata override
+  appName: "Checkout", // optional metadata override
+  appVersion: "2.4.1", // optional metadata override
   userRef: "support-user-42", // optional targeting reference
 });
 
@@ -128,8 +134,8 @@ await OneUptimeReplay.revokeConsent();
 ```
 
 Revocation stops capture and clears the in-memory buffer, session identifier,
-anonymous visitor identifier, and AsyncStorage outbox. A later grant starts a
-new visit.
+anonymous visitor identifier, AsyncStorage outbox, and the product analytics
+events kept unsent. A later grant starts a new visit.
 
 ## Identity, tags, events, and routes
 
@@ -142,6 +148,7 @@ OneUptimeReplay.identify("support-user-42", {
 OneUptimeReplay.setTags({ build: "2026.09.13", experiment: "checkout-b" });
 OneUptimeReplay.addTag("region", "eu-west");
 OneUptimeReplay.track("checkout_opened", { cartSize: 3 });
+OneUptimeReplay.metric("cart.value", 42.5, { currency: "EUR" });
 
 // Call from the navigation container's state-change callback.
 await OneUptimeReplay.setRoute("/checkout?payment_token=discarded");
@@ -159,12 +166,83 @@ Identity and traits are sent only when the RUM application's policy enables
 user-identity capture. Under mobile's mandatory `MaskAllText`, trait values,
 custom-event property values, and manual-capture reasons use the same coarse
 text masks as the browser recorder. Event names and the explicitly supplied
-user reference stay readable. Tag values deliberately stay readable and
-searchable, matching the browser contract; do not use tags for secrets. All
+user reference stay readable. So does a custom-event property or metric
+attribute whose key the application lists under **Readable event
+properties** on its Replay Policy page, while its value is a short token
+(letters, digits and `_ . : / -`, at most 32 characters); any other value
+under that key is still masked, and traits always are. Tag values deliberately stay readable and
+searchable, matching the browser contract; do not use tags for secrets or
+personal data. Data Security reads an app's session tags as it reads a
+browser's, at `sessions.tags.<key>`, and log scrub rules for every service
+hide what they match in new sessions' tags at ingest. All
 maps remain count/length bounded. Routes always drop query strings and
 fragments and are stored as `app://com.example.checkout/checkout`. The
 remaining path stays readable, so pass stable screen templates rather than
 account names, order numbers, or other sensitive path values.
+
+## Product analytics events and metrics
+
+With **Send product analytics events** on for the RUM application (its
+**Analytics Settings** page in OneUptime), the SDK also sends the
+application's product analytics: the session's start, each screen
+`setRoute()` names as a page view, every `track()` event, and the numbers
+the app measures with `metric()`:
+
+```ts
+OneUptimeReplay.track("checkout_opened", { cartSize: 3 });
+OneUptimeReplay.metric("cart.value", 42.5, { currency: "EUR" });
+```
+
+They feed the application's **Events**, **Funnels** and **User Retention**
+pages, and a `metric()` point is a point of a metric of the application's,
+for charts, dashboards and Metrics monitors. They follow the browser
+recorder's contract (`Common/Types/Rum/ProductAnalyticsEvents.ts`, copied
+in `src/ProductAnalyticsContract.ts` and held to it by `ContractParity`):
+
+- **Every session, recorded or not.** The replay sample decides which
+  sessions are recorded, not which are counted: a session it leaves out
+  still sends its events (`start()` still resolves `false` for it, as
+  before), and those events are what keeps its session alive.
+- **Consent.** When the policy requires consent, events wait for
+  `grantConsent()`, at most 500 of them, and are then filed under the
+  session the grant opens; `revokeConsent()` drops them.
+- **Masked as the recording is.** The SDK always masks text, so property,
+  attribute and trait values arrive masked; event names, keys and metric
+  values are sent as written. A screen is its scrubbed route. A property or
+  attribute whose key the application lists as a readable event property
+  keeps a short token value as written, as the recording's marker does.
+- **Small batches.** Every 5 seconds and as the app leaves the foreground,
+  at most 100 events and 100 metric points each, one session's and one
+  person's per batch. A failed batch is retried with backoff up to 5 minutes
+  (a `Retry-After` is honoured up to 300 seconds), at once when the app
+  returns to the foreground or a `connectivity` source says the device is
+  back online, and nothing is tried while it says the device is offline.
+  A batch sent again says when it was sent again, so its events are filed
+  when they happened. A 204, 400 or 403 stops them until the next `start()`,
+  and drops what was held.
+- **Kept across a relaunch.** What has not been sent is also kept in
+  AsyncStorage, under its own key: an app used offline (on a plane, in a
+  tunnel) and then killed, or stopped by the system in the background, sends
+  those events and metric points after its next `start()`, under the session
+  and the person they happened under, and the batch that was on its way
+  under its own id. It is written a second after a change and at once as the
+  app leaves the foreground, holds at most 500 events and 500 metric points
+  in at most 512 KB (the oldest left out first), and drops what is older
+  than the server's 3 days before sending. Nothing held before a required
+  consent is written, and `revokeConsent()` - or a policy that starts
+  requiring consent - deletes it.
+- **The context** is the one recorded sessions are filed under: `mobile`,
+  or `tablet` from a shorter side of 600 points; the system the native
+  module names; and the `appVersion` start option, or the binary's own.
+- **Diagnostics.** `getDiagnostics().productAnalytics` reports `state`
+  (`off`, `on`, or why they stopped), `pending` (what waits to be sent,
+  what a relaunch brought back included) and `dropped` (events dropped
+  because too many waited, or they waited longer than 3 days); the codes
+  `analytics-started`, `analytics-restored`, `analytics-store-unreadable`,
+  `analytics-stopped`, `metric-analytics-off`, `metric-name-refused` and
+  `metric-value-refused` say what happened.
+
+`metric()` sends nothing while the events are off for the application.
 
 ## Manual and error capture
 
@@ -184,11 +262,47 @@ it can be safely restored. The SDK never takes ownership of an application
 handler it cannot restore. In error-triggered mode a bounded 60-second/2 MiB
 pre-roll is uploaded after a manual or JavaScript error trigger.
 
+## Frustration signals of your own
+
+A RUM application can name signals of its own on its **Frustration Signals**
+page in OneUptime, and this SDK detects four kinds of them with no code change:
+
+| signal | fires when                                                                                                                                                          |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tap    | a tap lands on a view whose `testID` is the one named, or starts with it when the pattern ends in `*` (`product-card-*`), or on anything inside it (case is ignored) |
+| page   | `setRoute()` moves to a route whose path matches the pattern (`*` stands for any characters; case, query and fragment are ignored)                                  |
+| event  | `track()` is called with that event name (case is ignored)                                                                                                          |
+| error  | a JavaScript error or `captureError()` carries a message containing the given words (case is ignored)                                                               |
+
+A hit is recorded as a marker carrying the signal's **name** only - never the
+route, the event's properties, the error's text or a view's `testID`, which
+are only compared on the device - and counted on the chunk. A tap signal's
+marker also says where on the screen the tap was, as the recorded touch does,
+except on a view inside a `ReplayMask`, an image, a web view or another view
+the replay never records. A signal that counts as frustration starts the
+upload in error-triggered mode, like an error. The same name fires at most
+once a second, and a chunk holds at most 50 markers. Nothing is detected while
+capture is paused because nobody is using the app.
+
+A tap is a touch that ends within 10 points of where it started, on the view
+it started on: a finger that slides further was scrolling. Give the views you
+want to name a `testID` (`<Pressable testID="pay-button">`): the SDK reads the
+touched view's `testID` and those of the views around it from the native
+module, so a tap on a label inside a named button is a tap on the button. A
+binary built with an older version of this SDK's native code (a JavaScript-only
+over-the-air update) detects no tap signal and records everything else as
+before.
+
+Signals that react to a click on an element are CSS selectors on a web page,
+and the built-in rage, dead and error clicks and refresh rage are about a mouse
+on a web page: the browser recorder detects those, and this SDK leaves them out.
+
 ## Diagnostics
 
 ```ts
 const diagnostics = OneUptimeReplay.getDiagnostics();
-// status, sessionId, sampled, triggered, consentState, pendingEvents, events
+// status, sessionId, sampled, triggered, consentState, pendingEvents,
+// productAnalytics, events
 ```
 
 Diagnostics contain recorder decisions and fixed reason codes, not view text.

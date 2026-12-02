@@ -36,7 +36,10 @@ import {
 import AlertTemplateConfiguration from "../AlertTemplatePicker/AlertTemplateConfiguration";
 import { DockerSwarmMetricDefinition } from "Common/Types/Monitor/DockerSwarmMetricCatalog";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricQueries from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import InfrastructureMonitorSetup from "../InfrastructureMonitorSetup/InfrastructureMonitorSetup";
 import InfrastructureResourceField from "../InfrastructureMonitorSetup/InfrastructureResourceField";
 import useInfrastructureResources, {
@@ -75,6 +78,7 @@ const aggregationOptions: Array<DropdownOption> = [
 const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [rollingTime, setRollingTime] = React.useState<RollingTime | null>(
     null,
   );
@@ -135,6 +139,9 @@ const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
 
   const resources: InfrastructureResources<DockerSwarmCluster> =
     useInfrastructureResources<DockerSwarmCluster>({
+      valueField: "name",
+      searchFields: ["name"],
+      heldValue: monitorStepDockerSwarmMonitor.clusterIdentifier,
       modelType: DockerSwarmCluster,
       select: {
         _id: true,
@@ -144,6 +151,8 @@ const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
       toOption: (cluster: DockerSwarmCluster): DropdownOption => {
         return {
           label: cluster.name || "Unknown",
+          // Its own name as written; "Unknown" in the reader's words.
+          isUserContent: Boolean(cluster.name),
           value: cluster.name || "",
         };
       },
@@ -313,6 +322,7 @@ const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
             props.defaultIncidentSeverityId || ObjectID.generate(),
           defaultAlertSeverityId:
             props.defaultAlertSeverityId || ObjectID.generate(),
+          translator: translator,
         }),
       );
     }
@@ -331,6 +341,7 @@ const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
         onChange={changeResource}
         isLoading={resources.isLoading}
         lastSeenAtByValue={resources.lastSeenAtByValue}
+        onSearchTextChange={resources.onSearchTextChange}
         addResource={{
           title: DOCKER_SWARM_CLUSTER_ONBOARDING.addTitle,
           renderModal: (input: {
@@ -634,6 +645,15 @@ const DockerSwarmMonitorStepForm: FunctionComponent<ComponentProps> = (
               formulaConfigs:
                 monitorStepDockerSwarmMonitor.metricViewConfig.formulaConfigs,
             }}
+            /*
+             * Charted as the monitor reads them: narrowed to the resource
+             * picked above and its filters, which the worker adds before
+             * each check and the step never saves (issue #6264).
+             */
+            chartQueryConfigs={MonitorStepMetricQueries.getReadQueryConfigs({
+              monitorType: MonitorType.DockerSwarm,
+              settings: monitorStepDockerSwarmMonitor,
+            })}
             hideCardInQueryElements={true}
             hideCardInCharts={true}
             chartCssClass="rounded-lg border border-gray-200 shadow-sm"

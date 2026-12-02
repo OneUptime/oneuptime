@@ -1,3 +1,4 @@
+import ServerOwned from "../../Types/Database/ServerOwned";
 import Label from "./Label";
 import Project from "./Project";
 import User from "./User";
@@ -12,6 +13,7 @@ import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
+import EnableMCP from "../../Types/Database/EnableMCP";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -33,6 +35,7 @@ import {
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 
 @EnableDocumentation()
+@EnableMCP()
 @TableBillingAccessControl({
   create: PlanType.Growth,
   read: PlanType.Growth,
@@ -90,13 +93,24 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Entity({
   name: "OnCallDutyPolicySchedule",
 })
+/*
+ * The schedules whose change made through the API waits to be told
+ * (rosterRefreshDueAt): a handful at most, for half a minute each, which
+ * the Workers read every minute (OnCallDutySchedule:TellLayerChanges).
+ */
+@Index(["rosterRefreshDueAt"], {
+  where: '"rosterRefreshDueAt" IS NOT NULL',
+})
 @TableMetadata({
   tableName: "OnCallDutyPolicySchedule",
-  singularName: "On-Call Policy Schedule",
-  pluralName: "On-Call Duty Policy Schedules",
+  singularName: "On-Call Schedule",
+  pluralName: "On-Call Schedules",
+  // Was "On-Call Policy Schedule" (#6817): oneuptime_on_call_policy_schedule stays.
+  apiSingularName: "On-Call Policy Schedule",
+  apiPluralName: "On-Call Duty Policy Schedules",
   icon: IconProp.Calendar,
   tableDescription:
-    "Manage schedules and rotations for your on-call duty policy.",
+    "Who is on call at any moment: people take turns in layers, and each one hands over to the next.",
 })
 export default class OnCallDutyPolicySchedule extends BaseModel {
   @ColumnAccessControl({
@@ -258,6 +272,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     example: [{ name: "production" }, { name: "critical" }],
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -481,54 +496,6 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -822,4 +789,70 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     default: 0,
   })
   public shiftConfigVersion?: number = undefined;
+
+  /*
+   * When a change made to the schedule's layers through the API is told
+   * (#7813): QUIET_PERIOD after its last write - an API key's (Terraform,
+   * the CLI, a script), an AI client's, a workflow's - for as long as the
+   * change goes on writing. Then who is on call is worked out once, and the
+   * people it reaches, the schedule's Slack and Microsoft Teams channels,
+   * its calendar feeds and reminders hear about the whole change once
+   * (ScheduleLayerChanges), where each row written used to send its own.
+   * Empty when nothing waits; a change made in the Dashboard is told at
+   * once, as before.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Roster Refresh Due At",
+    description:
+      "Internal: while a change made to this schedule's layers through the API waits to be told, when it is told - once its writes have been quiet for half a minute.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public rosterRefreshDueAt?: Date = undefined;
+
+  /*
+   * The rotation turn the roster is in (ScheduleRoster.getRosterTurnKey,
+   * #11270): the person, layer and rotation period - or override - of the
+   * shift on call, kept through the hours between two windows of a layer's
+   * active hours while the next shift is of the same turn. So the person
+   * whose turn it is hears "You are now on-call" when it starts and "You
+   * are no longer on-call" when it ends, not at every window of it. Written
+   * with the roster by its refresh, and empty when nobody's turn is under
+   * way.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.LongText,
+    title: "Roster Turn Key",
+    description:
+      "Internal: the rotation turn the roster is in - the person, layer and rotation period, or override, of the shift on call - kept between the windows of a layer's active hours so a turn is announced once.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public rosterTurnKey?: string = undefined;
 }

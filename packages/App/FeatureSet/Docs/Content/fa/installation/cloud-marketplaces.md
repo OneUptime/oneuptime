@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| صفحهٔ محصول | هنوز عمومی نیست: [با ما تماس بگیرید](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | هنوز عمومی نیست: [با ما تماس بگیرید](https://oneuptime.com/enterprise/demo) |
+| صفحهٔ محصول | هنوز عمومی نیست: [با ما تماس بگیرید](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | محل اجرا | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | روش نصب | Helm، از رجیستری محصول | پورتال Azure | کنسول Google Cloud |
 | اعتبارنامهٔ گزارش‌دهی OneUptime | نقش IAM حساب سرویس Kubernetes آن | هویت مدیریت‌شده‌ای که Azure به نصب می‌دهد | راز گزارش‌دهی‌ای که Google Cloud Marketplace برای استقرار می‌سازد |
@@ -37,7 +37,7 @@ flowchart TB
 ## پیش از شروع
 
 - **یک خوشهٔ Kubernetes** روی ابر همان مارکت‌پلیس، با دست‌کم 3 گره که هر کدام 4 vCPU و 16 GiB حافظه دارند، یک StorageClass پیش‌فرض، و پشتیبانی از سرویس‌های `LoadBalancer`. OneUptime خودش PostgreSQL، ClickHouse و Valkey را درون خوشه اجرا می‌کند؛ برای اندازه‌گذاری آن‌ها، [تعیین اندازه و برنامه‌ریزی ظرفیت](/docs/installation/sizing) را ببینید.
-- **یک نام دامنه** برای OneUptime، مانند `oneuptime.example.com`، که بتوانید آن را به متعادل‌کنندهٔ بار خوشه اشاره دهید.
+- **یک نام دامنه** برای OneUptime، مانند `oneuptime.example.com`، که بتوانید آن را به متعادل‌کننده بار خوشه اشاره دهید.
 - **HTTPS خروجی** از خوشه به مارکت‌پلیس، تا OneUptime بتواند کاربرانش را گزارش دهد: `metering.marketplace.<region>.amazonaws.com` و `sts.<region>.amazonaws.com` در AWS، `marketplaceapi.microsoft.com` در Azure، و `servicecontrol.googleapis.com` و `oauth2.googleapis.com` در Google Cloud.
 
 ## نصب OneUptime
@@ -96,7 +96,7 @@ serviceAccount:
 
 ## باز کردن OneUptime
 
-‏OneUptime کار را با اجرای مهاجرت‌های پایگاه داده‌اش شروع می‌کند، که روی یک نصب تازه چند دقیقه طول می‌کشد. سپس نام دامنهٔ خود را به متعادل‌کنندهٔ بار آن اشاره دهید:
+‏OneUptime کار را با اجرای مهاجرت‌های پایگاه داده‌اش شروع می‌کند، که روی یک نصب تازه چند دقیقه طول می‌کشد. سپس نام دامنهٔ خود را به متعادل‌کننده بار آن اشاره دهید:
 
 ```bash
 kubectl get service --namespace <namespace>
@@ -127,8 +127,8 @@ kubectl get service --namespace <namespace>
 | چه رخ می‌دهد | برچسب نسخه چه نشان می‌دهد |
 | --- | --- |
 | مارکت‌پلیس گزارش‌های ساعتی را می‌پذیرد | نسخهٔ Enterprise Edition، با پروانه‌ای که از مارکت‌پلیس شما می‌آید. |
-| در 72 ساعت گذشته هیچ گزارشی پذیرفته نشده است | **Enterprise Edition (Marketplace Reports Failing)**: همهٔ قابلیت‌های سازمانی در یک دورهٔ مهلت 30 روزه به کار ادامه می‌دهند. |
-| مارکت‌پلیس می‌گوید نصب اشتراک ندارد، یا دورهٔ مهلت تمام می‌شود | **Enterprise Edition (Marketplace Subscription Ended)**: قابلیت‌های سازمانی متوقف می‌شوند، همان‌طور که با [منقضی شدن پروانه](/docs/self-hosted/enterprise#وقتی-پروانه-منقضی-شده-یا-وجود-ندارد) متوقف می‌شوند. |
+| در 72 ساعت گذشته هیچ گزارشی پذیرفته نشده است | **Enterprise Edition (گزارش‌های مارکت‌پلیس ناموفق)**: همهٔ قابلیت‌های سازمانی در یک دورهٔ مهلت 30 روزه به کار ادامه می‌دهند. |
+| مارکت‌پلیس می‌گوید نصب اشتراک ندارد، یا دورهٔ مهلت تمام می‌شود | **Enterprise Edition (اشتراک مارکت‌پلیس پایان یافته)**: قابلیت‌های سازمانی متوقف می‌شوند، همان‌طور که با [منقضی شدن پروانه](/docs/self-hosted/enterprise#وقتی-پروانه-منقضی-شده-یا-وجود-ندارد) متوقف می‌شوند. |
 
 مارکت‌پلیس اشتراکی را که لغو یا تعلیق شده، یا نصبی را که همان نصبی نیست که خریده‌اید، رد می‌کند. پایش، هشدارها، حادثه‌ها، کشیک و صفحه‌های وضعیت در هر حالتی به کار ادامه می‌دهند، و هیچ چیز حذف نمی‌شود. دوباره مشترک شوید تا گزارش پذیرفته‌شدهٔ بعدی، بدون راه‌اندازی دوباره، پروانهٔ Enterprise Edition را برگرداند.
 
@@ -162,7 +162,7 @@ kubectl get service --namespace <namespace>
 
 ## رفع اشکال
 
-:::details برچسب نسخه Enterprise Edition (Marketplace Reports Failing) را نشان می‌دهد
+:::details برچسب نسخه Enterprise Edition (گزارش‌های مارکت‌پلیس ناموفق) را نشان می‌دهد
 ‏OneUptime نمی‌تواند به مارکت‌پلیس گزارش دهد. هر خطی که دربارهٔ آن در لاگ ثبت می‌کند با `OneUptime Enterprise marketplace billing` شروع می‌شود؛ خطی که می‌گوید مصرف «cannot be reported»، نام چیزی را که کم است می‌آورد. علت‌های معمول:
 
 - **AWS:** حساب سرویس `oneuptime` نقش IAM ندارد، یا نقش آن سیاست `AWSMarketplaceMeteringFullAccess` را ندارد (`AWSMarketplaceMeteringRegisterUsage` کافی نیست). سیاست را به نقش وصل کنید، یا نقش را با فرمان `eksctl` در بخش [AWS Marketplace](#aws-marketplace) بسازید و سپس پادهای OneUptime را با `kubectl rollout restart deployment --namespace oneuptime` دوباره راه‌اندازی کنید.
@@ -173,7 +173,7 @@ kubectl get service --namespace <namespace>
 تا وقتی مشکل را رفع کنید، مصرف نگه داشته می‌شود و به محض اینکه OneUptime دوباره بتواند گزارش دهد، هزینه‌اش حساب می‌شود. برای مصرفِ قدیمی‌تر از 30 روز هزینه‌ای حساب نمی‌شود.
 :::
 
-:::details برچسب نسخه Enterprise Edition (Marketplace Subscription Ended) را نشان می‌دهد
+:::details برچسب نسخه Enterprise Edition (اشتراک مارکت‌پلیس پایان یافته) را نشان می‌دهد
 مارکت‌پلیس نصب را رد کرده است: اشتراک لغو یا تعلیق شده، یا نصب همان نصبی نیست که از مارکت‌پلیس خریده شده است. اشتراک را در مارکت‌پلیس بررسی کنید و دوباره مشترک شوید؛ گزارش پذیرفته‌شدهٔ بعدی پروانهٔ Enterprise Edition را برمی‌گرداند. همین برچسب وقتی هم نشان داده می‌شود که گزارش‌ها در تمام دورهٔ مهلت شکست خورده باشند.
 :::
 

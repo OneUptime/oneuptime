@@ -3,7 +3,7 @@
 Stuur [Zabbix](https://www.zabbix.com)-problemen naar OneUptime, zodat elk probleem een incident wordt dat je team met dienst oproept en wordt opgelost wanneer Zabbix herstelt. Kant-en-klare workflowsjablonen houden beide kanten gelijk: wat mensen in Zabbix doen, wordt op het incident genoteerd, en het incident bevestigen of oplossen bevestigt of sluit het probleem in Zabbix. Zabbix stuurt elk probleem via een webhook-mediatype, dus aan geen van beide kanten hoef je iets te installeren.
 
 :::cards
-- [Kiezen hoe OneUptime problemen ontvangt](#kiezen-hoe-oneuptime-problemen-ontvangt): Workflowsjablonen of een Incoming Request-monitor.
+- [Kiezen hoe OneUptime problemen ontvangt](#kiezen-hoe-oneuptime-problemen-ontvangt): Workflowsjablonen of een monitor voor inkomende verzoeken.
 - [Beginnen met de sjablonen](#beginnen-met-de-sjablonen): Zes sjablonen, wat ze doen en wat ze vragen.
 - [Zabbix configureren](#zabbix-configureren): Een mediatype, een gebruiker en een actie.
 - [Problemen oplossen](#problemen-oplossen): Wanneer problemen niet aankomen of incidenten open blijven.
@@ -37,7 +37,7 @@ Stel eerst OneUptime in: dat geeft je de URL waar Zabbix naartoe stuurt.
 | Manier | Gebruik het wanneer |
 | --- | --- |
 | De workflowsjablonen (aanbevolen) | Je wilt elk probleem als een incident of een waarschuwing met de Zabbix-ernst, met de dienst opgeroepen voor High en Disaster, opgelost bij herstel, met wat mensen in Zabbix doen erop genoteerd, en Zabbix bevestigd of gesloten vanuit OneUptime. |
-| Een Incoming Request-monitor | Je wilt incidenten zonder workflow, op elk abonnement, en een monitor waarvan de status Zabbix volgt. Er gaat niets terug naar Zabbix. |
+| Een monitor voor inkomende verzoeken | Je wilt incidenten zonder workflow, op elk abonnement, en een monitor waarvan de status Zabbix volgt. Er gaat niets terug naar Zabbix. |
 
 Beide krijgen dezelfde JSON van hetzelfde mediatype, dus je kunt met de ene beginnen en later overstappen door één URL in Zabbix te wijzigen.
 
@@ -60,14 +60,14 @@ Begin met **Declare an incident for each Zabbix problem**, of met **Create an al
 
 ### Wat de sjablonen vragen
 
-- **Zabbix URL**: het adres waarop je Zabbix opent, zoals `https://zabbix.example.com`, of `https://example.com/zabbix` als Zabbix onder een pad draait. Links naar een probleem gaan daarheen, en de sjablonen die Zabbix aanroepen, sturen hun verzoeken naar zijn `api_jsonrpc.php`. Het veld weigert het adres van een pagina in Zabbix.
+- **Zabbix-URL**: het adres waarop je Zabbix opent, zoals `https://zabbix.example.com`, of `https://example.com/zabbix` als Zabbix onder een pad draait. Links naar een probleem gaan daarheen, en de sjablonen die Zabbix aanroepen, sturen hun verzoeken naar zijn `api_jsonrpc.php`. Het veld weigert het adres van een pagina in Zabbix.
 - **Zabbix API Token**: een API-token van de Zabbix-gebruiker als wie de workflow handelt. [Het API-token maken](#het-api-token-maken) laat zien hoe. Het wordt opgeslagen als geheime variabele en alleen naar Zabbix verstuurd: in de header `Authorization`, of op Zabbix 6.0 in de body van het verzoek.
 
 ### Problemen ontvangen met het sjabloon
 
 :::steps
 1. Ga naar **Workflows** en klik op **Workflow maken**. Kies onder **Of begin met een sjabloon** de categorie **Zabbix**, klik op **Declare an incident for each Zabbix problem** en daarna op **Dit sjabloon gebruiken**.
-2. Vul **Zabbix URL** in. Kies onder **Who to page for High and Disaster problems** het bereikbaarheidsbeleid dat moet worden opgeroepen, of niets om niemand op te roepen, en klik op **Workflow maken**. De workflow opent in de **Bouwer**, uitgeschakeld.
+2. Vul **Zabbix-URL** in. Kies onder **Who to page for High and Disaster problems** het bereikbaarheidsbeleid dat moet worden opgeroepen, of niets om niemand op te roepen, en klik op **Workflow maken**. De workflow opent in de **Bouwer**, uitgeschakeld.
 3. Klik op de trigger **Webhook**, daarna op **URL kopiëren**, en bewaar de URL voor Zabbix.
 4. Zet **Ingeschakeld** aan bovenaan de **Bouwer**. Een workflow die uit staat, antwoordt Zabbix met `400`.
 :::
@@ -76,7 +76,7 @@ Daarna [configureer je Zabbix](#zabbix-configureren) zodat het zijn problemen na
 
 ### Wat de workflow doet
 
-Na de trigger **Webhook** leest de stap **Check With JavaScript** `read-event-1` de `event` die het mediatype stuurt, en **Incident From Another Tool**, of **Alert From Another Tool** in het sjabloon voor waarschuwingen, doet wat die betekent, via de event-ID van het probleem:
+Na de trigger **Webhook** leest de stap **Controleren met JavaScript** `read-event-1` de `event` die het mediatype stuurt, en **Incident uit een andere tool**, of **Waarschuwing uit een andere tool** in het sjabloon voor waarschuwingen, doet wat die betekent, via de event-ID van het probleem:
 
 | Event | Wat de workflow doet |
 | --- | --- |
@@ -84,7 +84,7 @@ Na de trigger **Webhook** leest de stap **Check With JavaScript** `read-event-1`
 | `recovery` | Lost het incident van het probleem op, tenzij het al is opgelost. Waarom staat op de tijdlijn ervan. |
 | `update` | Voegt wat in Zabbix is gedaan als privénotitie aan het incident toe: wie het deed, wat diegene deed en wat diegene schreef. Als de update het probleem bevestigde, bevestigt hij ook het incident, waardoor de dienst niet verder escaleert. |
 
-Al het andere, zoals een verzoek van een ander hulpmiddel, blijft ongemoeid: `read-event-1` neemt **No**, en de **Stappen** van de uitvoering zeggen waarom. Een stap die mislukt, laat de uitvoering mislukken, en zijn vermelding in **Stappen** zegt waarom.
+Al het andere, zoals een verzoek van een ander hulpmiddel, blijft ongemoeid: `read-event-1` neemt **Nee**, en de **Stappen** van de uitvoering zeggen waarom. Een stap die mislukt, laat de uitvoering mislukken, en zijn vermelding in **Stappen** zegt waarom.
 
 ### Ernstniveaus
 
@@ -102,13 +102,13 @@ In een nieuw project wijst het sjabloon de zes ernstniveaus van Zabbix toe aan d
 Met eigen ernstniveaus gaan Disaster en High naar je ernstigste, Average en Warning naar het middelste, en Information en Not classified naar je minst ernstige. Zabbix nummert zijn ernstniveaus van 0 (Not classified) tot 5 (Disaster), en het sjabloon leest het nummer, dus een ernstniveau in Zabbix hernoemen verandert niets.
 
 - Om een ernstniveau op naam aan een van de jouwe toe te wijzen, bewerk je `SEVERITY_BY_NAME` in de stap `read-event-1`, zoals `{ 2: 'Minor Incident' }` voor Warning.
-- Om ook voor Average-problemen op te roepen, zet je **Compare with** van de stap `if-page-1` **If / Else** op `3`.
+- Om ook voor Average-problemen op te roepen, zet je **Vergelijken met** van de stap `if-page-1` **Als / Anders** op `3`.
 
 ### Bevestigingen en notities terugsturen naar Zabbix
 
 :::steps
 1. [Maak het API-token](#het-api-token-maken).
-2. Maak een workflow van **Acknowledge or close the Zabbix problem with the incident**. Vul **Zabbix URL** en **Zabbix API Token** in, klik op **Workflow maken** en zet **Ingeschakeld** aan.
+2. Maak een workflow van **Acknowledge or close the Zabbix problem with the incident**. Vul **Zabbix-URL** en **Zabbix API Token** in, klik op **Workflow maken** en zet **Ingeschakeld** aan.
 3. Wil je de notities ook in Zabbix, doe dan hetzelfde met **Copy incident private notes to the Zabbix problem**.
 :::
 
@@ -126,16 +126,16 @@ Het statussjabloon vraagt Zabbix eerst naar het probleem, dus een probleem dat Z
 
 ### Op Zabbix 6.0
 
-Zabbix 6.0 leest het API-token uit de body van het verzoek, niet uit de header `Authorization`. Zet in de stap **Update Zabbix Problem** van elk sjabloon dat Zabbix aanroept **Zabbix 6.0** aan, onder **Meer velden**. Zabbix 7.2 en later weigeren een token in de body, dus zet het weer uit wanneer je upgradet.
+Zabbix 6.0 leest het API-token uit de body van het verzoek, niet uit de header `Authorization`. Zet in de stap **Zabbix-probleem bijwerken** van elk sjabloon dat Zabbix aanroept **Zabbix 6.0** aan, onder **Meer velden**. Zabbix 7.2 en later weigeren een token in de body, dus zet het weer uit wanneer je upgradet.
 
 ## Problemen ontvangen met een monitor
 
-Een [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) geeft je een URL, en de criteria ervan bepalen wat elk verzoek doet.
+Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) geeft je een URL, en de criteria ervan bepalen wat elk verzoek doet.
 
 :::steps
 ### De monitor maken
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Incoming Request** onder **Monitortype**, noem hem `Zabbix` en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Zabbix` en klik op **Volgende**.
 
 ### Een incident melden voor elk probleem
 
@@ -148,13 +148,13 @@ Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor 
 
 ### Eén incident per probleem openen
 
-Open in hetzelfde criterium **Instellingen** en zet **Group incidents and alerts by a payload field** aan. Vul het in zoals hieronder, zodat elk probleem een eigen incident krijgt en het herstel ervan het oplost:
+Open in hetzelfde criterium **Instellingen** en zet **Incidenten en waarschuwingen groeperen op een veld uit de payload** aan. Vul het in zoals hieronder, zodat elk probleem een eigen incident krijgt en het herstel ervan het oplost:
 
 | Veld | Waarde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.event_id` |
-| **Field that signals recovery** | `requestBody.status` |
-| **Value that means recovered** | `0` |
+| **Een apart incident openen voor elke…** | `requestBody.event_id` |
+| **Veld dat herstel aangeeft** | `requestBody.status` |
+| **Waarde die hersteld betekent** | `0` |
 
 ### De monitor weer online brengen
 
@@ -293,7 +293,7 @@ Om sommige problemen naar het incidentsjabloon en andere naar het waarschuwingss
 ## Het testen
 
 1. Open in Zabbix **Alerts → Media types** en klik op **Test** naast `OneUptime`. Vul de URL in die je hebt gekopieerd, en voorbeeldwaarden zoals `event_id` `12345`, `event_name` `Test problem`, `host` `web-1`, `event_nseverity` `4` en `event_value` `1`. Klik op **Test**: Zabbix toont het antwoord van het script, `OK`, of de fout die het gaf.
-2. Open in OneUptime **Logboeken → Uitvoeringen** van de workflow en bekijk de uitvoering, of open de monitor en controleer of er een incident is geopend.
+2. Open in OneUptime **Uitvoeringen** van de workflow en bekijk de uitvoering, of open de monitor en controleer of er een incident is geopend.
 3. Test opnieuw met `event_value` `0` en dezelfde `event_id`. Het incident wordt opgelost.
 
 Laat daarna een echte trigger afgaan, bijvoorbeeld door een drempel even te verlagen, en kijk hoe het probleem binnenkomt. Om een update te proberen, bevestig je het probleem in Zabbix met een bericht: het incident krijgt een privénotitie en wordt bevestigd.
@@ -320,12 +320,12 @@ Open het mediatype en gebruik **Test**: Zabbix toont het resultaat van het scrip
 
 :::details Incidenten openen, maar worden nooit opgelost
 - De actie heeft **Recovery operations** nodig, anders stuurt Zabbix het herstel nooit.
-- Open met het sjabloon **Logboeken → Uitvoeringen** van de workflow en de uitvoering van het herstel: de laatste stap ervan zegt waarom. Een herstel van een probleem dat geen incident opende, verandert niets.
-- Met de monitor heeft het incident van het criterium **Incident automatisch oplossen** nodig, onder **Meer velden**. **Field that signals recovery** moet `requestBody.status` zijn, en **Value that means recovered** precies `0`.
+- Open met het sjabloon **Uitvoeringen** van de workflow en de uitvoering van het herstel: de laatste stap ervan zegt waarom. Een herstel van een probleem dat geen incident opende, verandert niets.
+- Met de monitor heeft het incident van het criterium **Incident automatisch oplossen** nodig, onder **Meer velden**. **Veld dat herstel aangeeft** moet `requestBody.status` zijn, en **Waarde die hersteld betekent** precies `0`.
 :::
 
 :::details Het Zabbix-probleem wordt niet bevestigd of gesloten
-Open de uitvoering van het statussjabloon in **Logboeken → Uitvoeringen**: de laatste stap ervan zegt wat Zabbix antwoordde.
+Open de uitvoering van het statussjabloon in **Uitvoeringen**: de laatste stap ervan zegt wat Zabbix antwoordde.
 
 - `Not authorized`: het API-token is onjuist, verlopen of uitgeschakeld, of Zabbix is ouder dan 6.4 (zie [Op Zabbix 6.0](#op-zabbix-60)).
 - `Cannot close problem: trigger does not allow manual closing`: zet **Allow manual close** aan op de trigger. Het sjabloon bevestigt zulke problemen al in plaats van ze te sluiten.
@@ -334,7 +334,7 @@ Open de uitvoering van het statussjabloon in **Logboeken → Uitvoeringen**: de 
 :::
 
 :::details Het incident toont een verwijzing in plaats van een waarde
-Een verwijzing naar een veld dat het verzoek niet heeft, blijft staan zoals ze geschreven is, accolades en al, in plaats van te worden leeggemaakt. Controleer of Zabbix `Content-Type: application/json` stuurt en of de veldnamen die je gebruikt (`name`, `host`, `severity`, `status`, `event_id`) overeenkomen met de payload van het script. Open voor een workflow de uitvoering in **Logboeken → Uitvoeringen** en vergelijk met wat de trigger ontving. Zie [Valkuilen](/docs/workflows/variables#valkuilen).
+Een verwijzing naar een veld dat het verzoek niet heeft, blijft staan zoals ze geschreven is, accolades en al, in plaats van te worden leeggemaakt. Controleer of Zabbix `Content-Type: application/json` stuurt en of de veldnamen die je gebruikt (`name`, `host`, `severity`, `status`, `event_id`) overeenkomen met de payload van het script. Open voor een workflow de uitvoering in **Uitvoeringen** en vergelijk met wat de trigger ontving. Zie [Valkuilen](/docs/workflows/variables#valkuilen).
 :::
 
 :::details Elk probleem komt twee keer aan
@@ -344,7 +344,7 @@ Waarschijnlijk heeft de actie twee bewerkingen die naar dezelfde gebruiker sture
 ## Beveiliging
 
 - **Behandel de URL als een wachtwoord.** Iedereen die hem heeft, kan incidenten openen. Lekt hij uit, stel hem dan opnieuw in: **URL opnieuw instellen** in de trigger **Webhook** van de workflow, of **Geheime sleutel voor inkomende aanvraag opnieuw instellen** op de pagina **Instellingen** van de monitor. Werk daarna **Send to** bij in het medium van de Zabbix-gebruiker.
-- **Links gaan naar jouw Zabbix.** Het sjabloon linkt een probleem op de site die zijn **Zabbix URL** noemt, wat een verzoek ook zegt, en schrijft wat Zabbix stuurde als tekst.
+- **Links gaan naar jouw Zabbix.** Het sjabloon linkt een probleem op de site die zijn **Zabbix-URL** noemt, wat een verzoek ook zegt, en schrijft wat Zabbix stuurde als tekst.
 - **Beperk het API-token tot wat de workflow doet.** Het is een geheime variabele, afgeschermd in uitvoeringslogboeken en alleen naar Zabbix verstuurd, in de header `Authorization` tenzij **Zabbix 6.0** aanstaat. Geef de gebruiker ervan een rol met niets meer dan de acties hierboven, en verwijder het token in **Users → API tokens** als het uitlekt.
 - **Stuur alleen wat een incident nodig heeft.** Gebruik de voorwaarden van de actie, of de ernstniveaus van het medium van de gebruiker, om problemen met een lage ernst in Zabbix te houden.
 - **Zelfgehost?** Laat je Zabbix-server je OneUptime via HTTPS door je firewall bereiken. Om een Zabbix op een privénetwerk aan te roepen, heeft de workflow [uitgaande netwerktoegang](/docs/workflows/configuration#uitgaande-netwerktoegang) nodig.

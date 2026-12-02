@@ -4,9 +4,12 @@ import LlmLog from "Common/Models/DatabaseModels/LlmLog";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Columns from "Common/UI/Components/ModelTable/Columns";
 import Pill from "Common/UI/Components/Pill/Pill";
-import Color from "Common/Types/Color";
-import { Green, Red, Yellow } from "Common/Types/BrandColors";
-import LlmLogStatus from "Common/Types/LlmLogStatus";
+import {
+  getLlmLogStatusColor,
+  getLlmLogStatusFilterOptions,
+  getLlmLogStatusLabel,
+  hasLlmLogStatusMessage,
+} from "./LlmLogStatusWords";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Filter from "Common/UI/Components/ModelFilter/Filter";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -26,16 +29,31 @@ import AiTokenCount, {
   AiTokenCountBreakdown,
 } from "Common/Types/AI/AiTokenCount";
 import { getLlmLogCacheFacts } from "./LlmLogTokens";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface LlmLogsTableProps {
   query?: Query<LlmLog>;
+  // The record the logs are about, as a sentence names it: "incident".
   singularName?: string;
+  /*
+   * The table's id, and the key the reader's columns and the project's
+   * default columns for it are saved under. Built from singularName when
+   * not given; a record whose name changed passes the key it had, so
+   * nobody's saved columns are lost with the old name.
+   */
+  tableKey?: string | undefined;
 }
 
 const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
   props: LlmLogsTableProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const tableKey: string =
+    props.tableKey ||
+    (props.singularName
+      ? `${props.singularName.replace(/\s+/g, "-").toLowerCase()}-llm-logs-table`
+      : "llm-logs-table");
   const [showModal, setShowModal] = useState<boolean>(false);
   const [modalText, setModalText] = useState<string>("");
   const [modalTitle, setModalTitle] = useState<string>("");
@@ -45,13 +63,11 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
       field: { llmProviderName: true },
       title: "Provider",
       type: FieldType.Text,
-      noValueMessage: "-",
     },
     {
       field: { feature: true },
       title: "Feature",
       type: FieldType.Text,
-      noValueMessage: "-",
     },
     {
       field: {
@@ -63,10 +79,9 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
       },
       title: "User",
       type: FieldType.Text,
-      noValueMessage: "-",
       getElement: (item: LlmLog): ReactElement => {
         if (!item["user"]) {
-          return <p>-</p>;
+          return <TableEmptyValue />;
         }
 
         return <UserElement user={item["user"] as User} />;
@@ -133,7 +148,7 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
                             aria-hidden="true"
                             className="absolute -left-2 text-gray-300"
                           >
-                            ·
+                            <InlineSeparator markOnly />
                           </span>
                         ) : (
                           <></>
@@ -161,7 +176,7 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
             getElement: (item: LlmLog): ReactElement => {
               const cents: number = item["costInUSDCents"] as number;
               if (cents === undefined || cents === null) {
-                return <p>-</p>;
+                return <TableEmptyValue />;
               }
               const usd: number = cents / 100;
               return <p>${usd.toFixed(4)}</p>;
@@ -180,21 +195,16 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
       type: FieldType.Text,
       getElement: (item: LlmLog): ReactElement => {
         if (item["status"]) {
-          let color: Color = Green;
-          if (item["status"] === LlmLogStatus.Error) {
-            color = Red;
-          }
-          if (
-            item["status"] === LlmLogStatus.InsufficientBalance ||
-            item["status"] === LlmLogStatus.BudgetExceeded
-          ) {
-            color = Yellow;
-          }
+          /*
+           * In the product's words, not as stored: a call a daily AI limit
+           * refused reads "Daily Limit Reached", never "Budget Exceeded"
+           * (issue #6495). The Pill looks the key up.
+           */
           return (
             <Pill
               isMinimal={false}
-              color={color}
-              text={item["status"] as string}
+              color={getLlmLogStatusColor(item["status"] as string)}
+              text={getLlmLogStatusLabel(item["status"] as string)}
             />
           );
         }
@@ -205,7 +215,17 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
 
   const defaultFilters: Array<Filter<LlmLog>> = [
     { field: { createdAt: true }, title: "Time", type: FieldType.Date },
-    { field: { status: true }, title: "Status", type: FieldType.Text },
+    /*
+     * The statuses in the words their pills draw, each finding the logs
+     * that store it: a text filter matched the stored value, which no
+     * longer reads as its pill (issue #6495).
+     */
+    {
+      field: { status: true },
+      title: "Status",
+      type: FieldType.Dropdown,
+      filterDropdownOptions: getLlmLogStatusFilterOptions(),
+    },
     { field: { llmType: true }, title: "Provider Type", type: FieldType.Text },
     { field: { feature: true }, title: "Feature", type: FieldType.Text },
   ];
@@ -214,17 +234,9 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
     <>
       <ModelTable<LlmLog>
         modelType={LlmLog}
-        id={
-          props.singularName
-            ? `${props.singularName.replace(/\s+/g, "-").toLowerCase()}-llm-logs-table`
-            : "llm-logs-table"
-        }
-        userPreferencesKey={
-          props.singularName
-            ? `${props.singularName.replace(/\s+/g, "-").toLowerCase()}-llm-logs-table`
-            : "llm-logs-table"
-        }
-        name="AI Logs"
+        id={tableKey}
+        userPreferencesKey={tableKey}
+        name="AI Activity"
         isDeleteable={false}
         isEditable={false}
         isCreateable={false}
@@ -242,29 +254,29 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
           modelName: true,
         }}
         cardProps={{
-          title: "AI Logs",
+          title: "AI Activity",
           description: props.singularName
             ? translator.translateTemplate(
-                "AI usage logs for this {{itemName}}.",
+                "OneUptime AI activity for this {{itemName}}.",
                 {
                   itemName: translatableTerm(props.singularName, {
                     inSentence: true,
                   }),
                 },
               )
-            : "AI usage logs for this project.",
+            : "OneUptime AI activity for this project.",
         }}
         noItemsMessage={
           props.singularName
             ? translator.translateTemplate(
-                "No AI logs for this {{itemName}}.",
+                "No AI activity yet for this {{itemName}}.",
                 {
                   itemName: translatableTerm(props.singularName, {
                     inSentence: true,
                   }),
                 },
               )
-            : "No AI logs."
+            : "No AI activity yet."
         }
         showRefreshButton={true}
         columns={defaultColumns}
@@ -275,11 +287,7 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             isVisible: (item: LlmLog): boolean => {
-              return (
-                item["status"] === LlmLogStatus.Error ||
-                item["status"] === LlmLogStatus.InsufficientBalance ||
-                item["status"] === LlmLogStatus.BudgetExceeded
-              );
+              return hasLlmLogStatusMessage(item["status"] as string);
             },
             onClick: async (item: LlmLog, onCompleteAction: VoidFunction) => {
               setModalText(

@@ -20,10 +20,11 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
   const { t } = useTranslation();
   return (
     <SideMenu>
-      <SideMenuSection title={t("sideMenu.basic")}>
+      <SideMenuSection title={t("sideMenu.basic")} isTitleTranslated={true}>
         <SideMenuItem
           link={{
             title: t("sideMenu.overview"),
+            isTitleTranslated: true,
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROJECT_VIEW] as Route,
               {
@@ -33,12 +34,47 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
           }}
           icon={IconProp.Info}
         />
+        {/*
+         * What the project sends, on every install: its members see the same
+         * under Project Settings > Telemetry & APM > Usage.
+         */}
+        <SideMenuItem
+          link={{
+            title: t("sideMenu.telemetryUsage"),
+            isTitleTranslated: true,
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.PROJECT_TELEMETRY_USAGE] as Route,
+              {
+                modelId: props.modelId,
+              },
+            ),
+          }}
+          icon={IconProp.ChartBar}
+        />
+        {/*
+         * The budgets the instance admin holds the project to, beside what it
+         * sends: its members see them, read only, on their Usage page.
+         */}
+        <SideMenuItem
+          link={{
+            title: t("sideMenu.ingestionBudgets"),
+            isTitleTranslated: true,
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.PROJECT_INGESTION_BUDGETS] as Route,
+              {
+                modelId: props.modelId,
+              },
+            ),
+          }}
+          icon={IconProp.Gauge}
+        />
       </SideMenuSection>
 
-      <SideMenuSection title={t("sideMenu.members")}>
+      <SideMenuSection title={t("sideMenu.members")} isTitleTranslated={true}>
         <SideMenuItem
           link={{
             title: t("sideMenu.users"),
+            isTitleTranslated: true,
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROJECT_USERS] as Route,
               {
@@ -51,6 +87,7 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
         <SideMenuItem
           link={{
             title: t("sideMenu.teams"),
+            isTitleTranslated: true,
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROJECT_TEAMS] as Route,
               {
@@ -71,10 +108,15 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
        * on its own page.
        */}
       {BILLING_ENABLED ? (
-        <SideMenuSection title={t("sideMenu.billing")} defaultCollapsed={true}>
+        <SideMenuSection
+          title={t("sideMenu.billing")}
+          isTitleTranslated={true}
+          defaultCollapsed={true}
+        >
           <SideMenuItem
             link={{
               title: t("sideMenu.subscription"),
+              isTitleTranslated: true,
               to: RouteUtil.populateRouteParams(
                 RouteMap[PageMap.PROJECT_SUBSCRIPTION] as Route,
                 {
@@ -84,29 +126,22 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
             }}
             icon={IconProp.CreditCard}
           />
-        </SideMenuSection>
-      ) : (
-        <></>
-      )}
-
-      {/*
-       * There is no OneUptime customer support team to grant access to on a
-       * self-hosted install, so this section is hosted-only for the same
-       * reason the subscription section above it is.
-       */}
-      {BILLING_ENABLED ? (
-        <SideMenuSection title={t("sideMenu.support")} defaultCollapsed={true}>
+          {/*
+           * The invoices the payment provider raised for the project, which
+           * staff may void when they waive a charge.
+           */}
           <SideMenuItem
             link={{
-              title: t("sideMenu.customerSupportAccess"),
+              title: t("sideMenu.invoices"),
+              isTitleTranslated: true,
               to: RouteUtil.populateRouteParams(
-                RouteMap[PageMap.PROJECT_SUPPORT] as Route,
+                RouteMap[PageMap.PROJECT_INVOICES] as Route,
                 {
                   modelId: props.modelId,
                 },
               ),
             }}
-            icon={IconProp.Help}
+            icon={IconProp.Invoice}
           />
         </SideMenuSection>
       ) : (
@@ -118,10 +153,39 @@ const SideMenuComponent: FunctionComponent<SideMenuProps> = (
        * SideMenuSection does that by itself only for the English title, and
        * this one is already translated, so it is said here.
        */}
-      <SideMenuSection title={t("sideMenu.advanced")} defaultCollapsed={true}>
+      <SideMenuSection
+        title={t("sideMenu.advanced")}
+        isTitleTranslated={true}
+        defaultCollapsed={true}
+      >
+        {/*
+         * Whether OneUptime's support team may sign in to this project. It
+         * had a Support section of its own, for this one entry (#9216).
+         * There is no OneUptime customer support team to grant access to on
+         * a self-hosted install, so it is hosted-only for the same reason
+         * the subscription section above is.
+         */}
+        {BILLING_ENABLED ? (
+          <SideMenuItem
+            link={{
+              title: t("sideMenu.customerSupportAccess"),
+              isTitleTranslated: true,
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.PROJECT_SUPPORT] as Route,
+                {
+                  modelId: props.modelId,
+                },
+              ),
+            }}
+            icon={IconProp.Help}
+          />
+        ) : (
+          <></>
+        )}
         <SideMenuItem
           link={{
-            title: t("sideMenu.delete"),
+            title: t("sideMenu.deleteProject"),
+            isTitleTranslated: true,
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROJECT_DELETE] as Route,
               {

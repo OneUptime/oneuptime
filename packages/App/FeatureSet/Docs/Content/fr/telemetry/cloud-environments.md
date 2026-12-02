@@ -4,6 +4,8 @@ Un **Environnement cloud** est l'endroit où vos conteneurs tournent sur une pla
 
 Les environnements sont listés dans Plateformes d'applications, un produit à part entière : **Plateformes d'applications → Vue d'ensemble** les regroupe par plateforme et affiche d'abord ceux qui se sont tus, **Plateformes d'applications → Toutes les applications** liste chaque application qu'ils exécutent, et **Plateformes d'applications → Tous les environnements** les liste tous. Les ressources de vos comptes cloud, comme les machines virtuelles, les buckets et les bases de données managées, sont dans Cloud : voir [Ressources cloud](/docs/telemetry/cloud-resources).
 
+Pour voir les environnements ou les applications d'un compte cloud, filtrez **Tous les environnements** ou **Toutes les applications** avec la puce de filtre **Compte cloud** : elle liste chaque compte où se trouvent les environnements, sous son cloud, et garde les comptes que vous choisissez, ou tous les autres. Sur **Cloud → Vue d'ensemble**, la carte **Plateformes d'applications** compte les environnements et les applications de vos comptes cloud connectés, et chaque nombre ouvre sa liste avec la puce déjà réglée sur ces comptes. Retirez la puce pour voir toute la liste.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Des tâches sur Fargate ou EC2, avec le CPU et la mémoire de chaque tâche.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Services et jobs, aussi listés comme fonctions serverless.
@@ -32,6 +34,7 @@ flowchart TB
 - **L'environnement regroupe tout.** Chaque charge de travail ayant la même plateforme, le même compte et la même région arrive dans un seul environnement. Les services gardent leurs propres lignes sous **Services**.
 - **Chaque tâche en cours est une instance.** L'onglet **Instances** de l'environnement liste ses tâches, instances ou réplicas en cours, avec le CPU et la mémoire en direct quand la plateforme peut les fournir.
 - **Chaque service est une application.** Un service ECS, un service Cloud Run ou une Container App est une application de son environnement, et OneUptime conserve les révisions qu'elle exécute : voir [Applications et déploiements](#applications-et-déploiements).
+- **Les journaux CloudWatch diffusés comptent aussi.** Un compte AWS qui [diffuse ses journaux CloudWatch](/docs/telemetry/cloud-streaming) place les journaux de ses services App Runner, de ses environnements Elastic Beanstalk, et de ses tâches et clusters ECS dans l'onglet **Journaux** de leur environnement, et l'environnement apparaît avec eux si aucune application ne lui a encore rien envoyé. Ils ne créent aucune application : une application est nommée par sa propre télémétrie.
 
 ## Avant de commencer
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | détecteur de ressources | `faas.instance` | [Autres plateformes cloud](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | détecteur de ressources | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | à la main | `host.name` | [Autres plateformes cloud](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | détecteur de ressources | `host.id` | [Autres plateformes cloud](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | détecteur de ressources | `azure.app_service.instance.id` | [Autres plateformes cloud](/docs/telemetry/cloud-other-platforms) |
 
 - **Détecteur de ressources :** un détecteur de ressources OpenTelemetry, dans le SDK ou dans le processeur `resourcedetection` du Collector, définit les attributs `cloud.*` pour vous.
 - **À la main :** aucun détecteur n'existe, vous mettez donc les attributs dans `OTEL_RESOURCE_ATTRIBUTES`. La page de la plateforme donne la ligne exacte.
-- **Les détecteurs Azure en savent moins.** Les détecteurs de Container Apps ne connaissent ni la région ni l'abonnement, et ceux d'App Service ne connaissent pas l'abonnement : définissez vous-même ce qui manque.
+- **Les détecteurs Azure en savent moins.** Les détecteurs de Container Apps ne connaissent ni la région ni l'abonnement, et ceux d'App Service pour Node.js et .NET ne connaissent pas l'abonnement (celui du Collector le connaît) : définissez vous-même ce qui manque.
 - **Les écritures Azure avec un point fonctionnent.** Les détecteurs Azure pour Node.js et .NET écrivent `azure.container_apps` et `azure.app_service`. OneUptime les réécrit en valeurs avec tiret bas ci-dessus à la réception.
 
 ## Comment OneUptime identifie un environnement
@@ -85,10 +88,11 @@ Dans un environnement, chaque tâche, instance ou réplica en cours obtient une 
 2. `aws.ecs.task.arn` (raccourci à l'ID de la tâche)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 L'identité propre de la plateforme vient en premier, exprès. Un collecteur sidecar et le SDK de l'application la voient tous les deux, et elle survit aux redémarrages. Un SDK invente généralement un nouveau `service.instance.id` pour chaque processus (le SDK Node.js le fait par défaut), si bien qu'une clé basée dessus partagerait une tâche ECS en deux lignes. `service.instance.id` est utilisé quand la plateforme ne définit aucune identité propre. La colonne **Identité d'instance** de [Plateformes prises en charge](#plateformes-prises-en-charge) indique l'attribut qu'utilise une configuration type sur chaque plateforme.
 
@@ -98,7 +102,7 @@ L'ingestion crée les environnements pour vous : il n'y a donc rien à saisir. O
 
 ## Applications et déploiements
 
-Chaque service qu'un environnement exécute en est une application, nommée comme la console de la plateforme la nomme. **Plateformes d'applications → Toutes les applications** liste chaque application avec la révision qu'elle exécute ainsi que ses requêtes, son taux d'erreur et sa latence p95 sur la dernière heure, et l'onglet **Applications** d'un environnement liste les siennes.
+Chaque service qu'un environnement exécute en est une application, nommée comme la console de la plateforme la nomme. **Plateformes d'applications → Toutes les applications** liste chaque application avec la révision qu'elle exécute ainsi que ses requêtes, son taux d'erreur et sa latence p95 sur la dernière heure, et l'onglet **Applications** d'un environnement liste les siennes. Une application App Service qui n'envoie pas de traces y affiche à la place les chiffres de son site selon Azure Monitor : les requêtes qu'Azure a comptées, la part de réponses avec un statut 5xx et le temps de réponse moyen. Il en va de même d'une application sur Container Apps, Cloud Run, App Engine ou App Runner, avec les chiffres que mesure son cloud ; les requêtes d'une application ECS viennent de ses seules traces.
 
 | Plateforme | Application | Séparée par | Révision |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ Le premier attribut que porte la télémétrie nomme l'application, si bien qu'u
 - **Les deux sont des changements.** Chacun est une ligne pointillée sur les graphiques de l'application et de l'environnement, une ligne dans le **Fil d'activité** de l'environnement et un [événement de changement](/docs/telemetry/change-events) que OneUptime AI lit quand il examine un incident sur l'environnement. **Déploiements récents** dans **Plateformes d'applications → Vue d'ensemble** liste les plus récents.
 - **Au plus 12 nouvelles révisions d'une application sont enregistrées par heure.** Sinon, une `service.version` qui change à chaque build serait un déploiement par minute.
 
-La page d'une application a une **Vue d'ensemble** avec ses requêtes, ses erreurs, sa latence, ses instances et les révisions en cours, un onglet **Révisions** avec les chiffres de chaque révision, et des onglets **Instances**, **Journaux** et **Traces** filtrés sur l'application. **Configurer des alertes** ouvre les moniteurs recommandés du service de l'application, sous **Services**.
+La page d'une application a une **Vue d'ensemble** avec ses requêtes, ses erreurs, sa latence, ses instances et les révisions en cours, un onglet **Révisions** avec les chiffres de chaque révision, des onglets **Instances**, **Journaux** et **Traces** filtrés sur l'application, et un onglet **Recommandations** avec les moniteurs que OneUptime recommande pour elle : opérations en échec, rafales d'erreurs, trafic qui s'arrête et requêtes lentes, lus dans les spans de l'application et dans sa `http.server.request.duration`, chacun lié à l'environnement de l'application. **Configurer des alertes** l'ouvre ; pour une application dont le nom est trop long pour filtrer sa télémétrie, il ouvre à la place les moniteurs recommandés du service de l'application, sous **Services**.
+
+Un nombre que l'application n'a jamais envoyé ne s'affiche pas comme 0. Les tuiles de requêtes, de taux d'erreur et de latence d'une application qui n'a envoyé aucune trace indiquent **Aucune trace reçue**, et la tuile **Instances** d'une application en cours d'exécution dont la télémétrie ne nomme aucune instance indique **Non signalé**. Tant que l'application n'envoie pas de traces, de journaux, d'instance et de version, sa **Vue d'ensemble** commence par une **Vérification de la configuration** : une ligne par type de télémétrie, **Reçu**, **Non reçu** ou **À configurer**, et ce qu'il faut ajouter.
 
 Une application qui n'envoie rien pendant 30 jours est supprimée avec ses révisions, de même qu'une révision qu'aucune instance ne signale pendant 30 jours, sauf si l'application l'exécute encore. Sur un OneUptime auto-hébergé, `CLOUD_APP_RETENTION_DAYS` fixe ces 30.
 

@@ -1,5 +1,6 @@
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallAcknowledgementTimeoutUtil, {
+  CLOCK_RUN_SELECT,
   OnCallAcknowledgementTimeoutStop,
   OnCallPageAgainOutcome,
   OnCallPageAgainResult,
@@ -13,12 +14,14 @@ import {
   OnCallPassOnRefusal,
 } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import OnCallPagePassOn from "../../../../Server/Utils/OnCall/OnCallPagePassOn";
+import { OnCallPageStart } from "../../../../Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import AcknowledgementTimeoutWorld, {
   ACKNOWLEDGED,
   CREATED,
   DASHBOARD_URL,
   INVESTIGATING,
+  POLICY_SET_UP_AT,
   RESOLVED,
   SCHEDULE_ID,
 } from "./AcknowledgementTimeoutWorld";
@@ -272,6 +275,435 @@ describe("acknowledged and not resolved in time: the policy pages again", () => 
         return item.markdown.includes("30 minutes after it was acknowledged.");
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * WHEN A PAGE AGAIN'S TIME TO SEND STARTS (issue #6708): when its clock ran
+ * out, not when a worker got to it - so a page-again worker that fell
+ * behind shows in notification.time_to_send. Each person a page again pages
+ * is paged as its page starts (OnCallPageTiming), and their notifications
+ * are timed from that start.
+ */
+describe("a page again is timed from when its clock ran out", () => {
+  const ACKNOWLEDGED_AT: Date = new Date(START.getTime() + 5 * 60 * 1000);
+  const RAN_OUT_AT: Date = new Date(
+    ACKNOWLEDGED_AT.getTime() + LEVEL_WAIT_IN_MINUTES * 60 * 1000,
+  );
+
+  test("a worker on time: the page again starts at 03:35, for everybody it pages", async () => {
+    await world.startRun();
+    world.advance(5);
+    await world.acknowledgeInDashboard(DANA);
+    world.advance(LEVEL_WAIT_IN_MINUTES);
+
+    const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+      await world.pageAgainTick(),
+    );
+
+    expect(world.pageStartsIn(run.id!)).toEqual([
+      {
+        name: "Dana Kim",
+        at: RAN_OUT_AT,
+        pageStart: {
+          startedAt: RAN_OUT_AT,
+          start: OnCallPageStart.PageStarted,
+        },
+      },
+      {
+        name: "Ana Lopez",
+        at: RAN_OUT_AT,
+        pageStart: {
+          startedAt: RAN_OUT_AT,
+          start: OnCallPageStart.PageStarted,
+        },
+      },
+    ]);
+  });
+
+  test.each([
+    ["a tick", 1, 0],
+    ["seven and a half minutes", 7, 30],
+    ["an hour", 60, 0],
+    ["a day", 24 * 60, 0],
+  ])(
+    "a worker %s late: still 03:35, so the minutes it was late are in the page's time to send",
+    async (_name: string, lateMinutes: number, lateSeconds: number) => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+
+      // No tick until the worker gets to it.
+      world.advance(LEVEL_WAIT_IN_MINUTES + lateMinutes, lateSeconds);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      const pagedAt: Date = new Date(
+        RAN_OUT_AT.getTime() + lateMinutes * 60 * 1000 + lateSeconds * 1000,
+      );
+
+      expect(world.pageStartsIn(run.id!)).toEqual([
+        {
+          name: "Dana Kim",
+          at: pagedAt,
+          pageStart: {
+            startedAt: RAN_OUT_AT,
+            start: OnCallPageStart.PageStarted,
+          },
+        },
+        {
+          name: "Ana Lopez",
+          at: pagedAt,
+          pageStart: {
+            startedAt: RAN_OUT_AT,
+            start: OnCallPageStart.PageStarted,
+          },
+        },
+      ]);
+    },
+  );
+
+  test("an acknowledgement at 03:05:17: its page again starts at 03:35:17, to the second, though the worker ticks on the minute", async () => {
+    await world.startRun();
+    world.advance(5, 17);
+    await world.acknowledgeInDashboard(DANA);
+
+    // 03:35:00 is too soon; 03:36:00 is the tick that pages again.
+    world.advance(LEVEL_WAIT_IN_MINUTES - 1, 43);
+    expect(pagedAgain(await world.pageAgainTick())).toEqual([]);
+    world.advance(1);
+
+    const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+      await world.pageAgainTick(),
+    );
+
+    const pageStarts: Array<Date | null> = world
+      .pageStartsIn(run.id!)
+      .map((page: { pageStart: { startedAt: Date } | null }) => {
+        return page.pageStart?.startedAt || null;
+      });
+
+    expect(minutesAfterStart(world.clock)).toBe(36);
+    expect(pageStarts).toEqual([
+      new Date("2026-10-16T03:35:17.000Z"),
+      new Date("2026-10-16T03:35:17.000Z"),
+    ]);
+  });
+
+  test("a second page again is timed from its own clock: the answer to the first, plus 30 minutes", async () => {
+    await world.startRun();
+    world.advance(5);
+    await world.acknowledgeInDashboard(DANA);
+    world.advance(LEVEL_WAIT_IN_MINUTES);
+
+    const first: OnCallDutyPolicyExecutionLog = pageAgainRun(
+      await world.pageAgainTick(),
+    );
+
+    // Ana answers it at 03:40; its clock runs out at 04:10.
+    world.advance(5);
+    await world.answerPage(ANA, first.id!);
+
+    // The worker gets to it at 04:22.
+    world.advance(LEVEL_WAIT_IN_MINUTES + 12);
+
+    const second: OnCallDutyPolicyExecutionLog = pageAgainRun(
+      await world.pageAgainTick(),
+    );
+
+    expect(second.pageAgainNumber).toBe(2);
+    expect(world.pageStartsIn(second.id!)).toEqual([
+      {
+        name: "Ana Lopez",
+        at: new Date("2026-10-16T04:22:00.000Z"),
+        pageStart: {
+          startedAt: new Date("2026-10-16T04:10:00.000Z"),
+          start: OnCallPageStart.PageStarted,
+        },
+      },
+    ]);
+
+    // The first page again kept its own start.
+    expect(
+      world
+        .pageStartsIn(first.id!)
+        .map((page: { pageStart: { startedAt: Date } | null }) => {
+          return page.pageStart?.startedAt;
+        }),
+    ).toEqual([RAN_OUT_AT, RAN_OUT_AT]);
+  });
+
+  test("two worker replicas ticking late at once: paged again once, from the one moment", async () => {
+    await world.startRun();
+    world.advance(5);
+    await world.acknowledgeInDashboard(DANA);
+    world.advance(LEVEL_WAIT_IN_MINUTES + 3);
+
+    await Promise.all([world.pageAgainTick(), world.pageAgainTick()]);
+
+    expect(world.pagesAgain()).toHaveLength(1);
+    expect(
+      world
+        .pageStartsIn(world.pagesAgain()[0]!.id!)
+        .map((page: { pageStart: { startedAt: Date } | null }) => {
+          return page.pageStart?.startedAt;
+        }),
+    ).toEqual([RAN_OUT_AT, RAN_OUT_AT]);
+  });
+
+  test("its next level, when nobody answers, is an escalation: timed by its send lag, not as a page start", async () => {
+    await world.startRun();
+    world.advance(5);
+    await world.acknowledgeInDashboard(DANA);
+    world.advance(LEVEL_WAIT_IN_MINUTES + 4);
+
+    const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+      await world.pageAgainTick(),
+    );
+
+    world.advance(LEVEL_WAIT_IN_MINUTES);
+    await world.escalationTick();
+
+    expect(
+      world
+        .pageStartsIn(run.id!)
+        .map(
+          (page: {
+            name: string;
+            pageStart: { startedAt: Date } | null;
+          }): [string, Date | null] => {
+            return [page.name, page.pageStart?.startedAt || null];
+          },
+        ),
+    ).toEqual([
+      ["Dana Kim", RAN_OUT_AT],
+      ["Ana Lopez", RAN_OUT_AT],
+      ["Carl Diaz", null],
+    ]);
+  });
+
+  /*
+   * ISSUE #6847: A TIMEOUT CUT PAST ITS MOMENT. A changed number of minutes
+   * applies to a clock already running, so a timeout cut short can run out
+   * at a moment that passed before it was cut. The page again goes out at
+   * the worker's next tick, as before - but it was due from the change,
+   * not from that moment, so it is timed from the change: the minutes
+   * before the new timeout existed are no worker's.
+   */
+  describe("a timeout changed after its clock started (#6847)", () => {
+    // The moments the page again's people are timed from.
+    function startsOf(run: OnCallDutyPolicyExecutionLog): Array<Date | null> {
+      return world
+        .pageStartsIn(run.id!)
+        .map((page: { pageStart: { startedAt: Date } | null }) => {
+          return page.pageStart?.startedAt || null;
+        });
+    }
+
+    test("cut past its moment: timed from the cut, not from the moment that had passed", async () => {
+      /*
+       * Acknowledged at 03:05, the timeout cut to 10 minutes at 03:17: by
+       * the new timeout its clock ran out at 03:15, two minutes before the
+       * cut. The worker pages again at once, timed from 03:17.
+       */
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(12);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 10 });
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(minutesAfterStart(world.clock)).toBe(17);
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:17:00.000Z"),
+        new Date("2026-10-16T03:17:00.000Z"),
+      ]);
+      // Paged as ever: the one who acknowledged, then the level's people.
+      expect(world.pagedIn(run.id!)).toEqual(["Dana Kim", "Ana Lopez"]);
+    });
+
+    test("the issue's own example: cut from 30 to 10 minutes twenty minutes in, the worker at 10:20 shows its own lag, not ten minutes", async () => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+
+      // The cut lands at 03:25:00; the worker's tick comes 40 seconds later.
+      world.advance(20);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 10 });
+      world.advance(0, 40);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      const pageStarts: Array<{
+        at: Date;
+        pageStart: { startedAt: Date } | null;
+      }> = world.pageStartsIn(run.id!);
+
+      for (const page of pageStarts) {
+        // Paged at 03:25:40, timed from 03:25:00: the worker's 40 seconds.
+        expect(page.at.getTime() - page.pageStart!.startedAt.getTime()).toBe(
+          40 * 1000,
+        );
+      }
+      expect(pageStarts).toHaveLength(2);
+    });
+
+    test("a late worker after a cut still shows how late it was after the cut", async () => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(12);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 10 });
+
+      // No tick for seven minutes after the cut.
+      world.advance(7);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:17:00.000Z"),
+        new Date("2026-10-16T03:17:00.000Z"),
+      ]);
+      expect(minutesAfterStart(world.clock)).toBe(24);
+    });
+
+    test("cut, but not past its moment: timed from the new moment, as a timeout never changed is", async () => {
+      // Acknowledged at 03:05, cut to 20 minutes at 03:10: due at 03:25.
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(5);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 20 });
+
+      world.advance(14);
+      expect(pagedAgain(await world.pageAgainTick())).toEqual([]);
+
+      // The worker gets to it three minutes late.
+      world.advance(4);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:25:00.000Z"),
+        new Date("2026-10-16T03:25:00.000Z"),
+      ]);
+    });
+
+    test("made longer: timed from the new moment", async () => {
+      // Acknowledged at 03:05, made 60 minutes at 03:15: due at 04:05.
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(10);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 60 });
+
+      // The worker gets to it two minutes late, at 04:07.
+      world.advance(52);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T04:05:00.000Z"),
+        new Date("2026-10-16T04:05:00.000Z"),
+      ]);
+    });
+
+    test("a policy last changed before its clock started: timed from when the clock ran out, however late the worker", async () => {
+      // Set up the day before, left alone since (POLICY_SET_UP_AT).
+      expect(world.policy.updatedAt).toEqual(POLICY_SET_UP_AT);
+
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(LEVEL_WAIT_IN_MINUTES + 9);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:35:00.000Z"),
+        new Date("2026-10-16T03:35:00.000Z"),
+      ]);
+    });
+
+    test("a policy changed while its clock ran, before its moment, in a way that leaves the timeout alone: timed from the moment", async () => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(10);
+      world.changePolicy({ name: "Payments on call" });
+      world.advance(LEVEL_WAIT_IN_MINUTES - 10 + 6);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:35:00.000Z"),
+        new Date("2026-10-16T03:35:00.000Z"),
+      ]);
+    });
+
+    test("turned off and on again between two ticks, cut short: timed from when it came back on", async () => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+
+      world.advance(12);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: null });
+      world.advance(0, 20);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 5 });
+      world.advance(0, 30);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:17:20.000Z"),
+        new Date("2026-10-16T03:17:20.000Z"),
+      ]);
+    });
+
+    test("a cut with the worker's clock behind the database's: timed from now, never from a moment to come", async () => {
+      await world.startRun();
+      world.advance(5);
+      await world.acknowledgeInDashboard(DANA);
+      world.advance(12);
+      world.changePolicy({ acknowledgementTimeoutInMinutes: 10 });
+      // The database stamped the change three seconds ahead of the worker.
+      world.policy.updatedAt = new Date(world.clock.getTime() + 3 * 1000);
+
+      const run: OnCallDutyPolicyExecutionLog = pageAgainRun(
+        await world.pageAgainTick(),
+      );
+
+      expect(startsOf(run)).toEqual([
+        new Date("2026-10-16T03:17:00.000Z"),
+        new Date("2026-10-16T03:17:00.000Z"),
+      ]);
+    });
+
+    test("the worker reads when the policy was last changed with the clock's run", () => {
+      expect(CLOCK_RUN_SELECT.onCallDutyPolicy).toMatchObject({
+        acknowledgementTimeoutInMinutes: true,
+        updatedAt: true,
+      });
+    });
   });
 });
 
@@ -790,6 +1222,12 @@ describe("the clock stops", () => {
   });
 });
 
+/*
+ * Changed as the Dashboard or the API changes it (changePolicy): its
+ * updatedAt moves too. When the policy pages again is the timeout's to say
+ * alone - only where a page again's timing starts reads the change (see "a
+ * page again is timed from when it was due").
+ */
 describe("a timeout changed while its clock runs", () => {
   test("longer: pages again at the new moment, not the old one", async () => {
     await world.startRun();
@@ -797,7 +1235,7 @@ describe("a timeout changed while its clock runs", () => {
     await world.acknowledgeInDashboard(DANA);
 
     world.advance(10);
-    world.policy.acknowledgementTimeoutInMinutes = 60;
+    world.changePolicy({ acknowledgementTimeoutInMinutes: 60 });
 
     world.advance(20);
     expect(pagedAgain(await world.pageAgainTick())).toEqual([]);
@@ -818,7 +1256,7 @@ describe("a timeout changed while its clock runs", () => {
     await world.acknowledgeInDashboard(DANA);
 
     world.advance(12);
-    world.policy.acknowledgementTimeoutInMinutes = 10;
+    world.changePolicy({ acknowledgementTimeoutInMinutes: 10 });
 
     expect(only(pagedAgain(await world.pageAgainTick())).pageAgainNumber).toBe(
       1,
@@ -1060,6 +1498,8 @@ describe("acknowledging a page again from the Dashboard", () => {
     expect(pages).toHaveLength(1);
     expect(pages[0]!.executionLogId).toBe(run.id!.toString());
     expect(pages[0]!.isPageAgain).toBe(true);
+    // Paged again about a record Ana took: the app says "again".
+    expect("isAskedFor" in pages[0]!).toBe(false);
   });
 
   test("a first run's open page is no page again", async () => {
@@ -1076,5 +1516,6 @@ describe("acknowledging a page again from the Dashboard", () => {
 
     expect(pages).toHaveLength(1);
     expect("isPageAgain" in pages[0]!).toBe(false);
+    expect("isAskedFor" in pages[0]!).toBe(false);
   });
 });

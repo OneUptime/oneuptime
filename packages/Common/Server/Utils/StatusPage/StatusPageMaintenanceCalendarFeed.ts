@@ -12,6 +12,7 @@ import MaintenanceCalendarFeedCache, {
 import { maintenanceDescriptionToPlainText } from "../ScheduledMaintenance/MaintenanceCalendarPlainText";
 import BlockedProjectStatusPages from "./BlockedProjectStatusPages";
 import StatusPageOverviewCache from "./StatusPageOverviewCache";
+import StatusPageReadCache from "./StatusPageReadCache";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -92,7 +93,7 @@ export const STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE: string =
   "Status Page not found";
 
 export const STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE: string =
-  "This scheduled maintenance event is not on this status page.";
+  "This maintenance event is not on this status page.";
 
 export const STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE: string =
   "Sign in to this status page to add its events to your calendar.";
@@ -118,6 +119,20 @@ export interface StatusPageCalendarPage {
 type Handler = (req: ExpressRequest, res: ExpressResponse) => Promise<void>;
 
 export default class StatusPageMaintenanceCalendarFeed {
+  private static readonly PAGE_CACHE_TTL_MS: number = 60_000;
+
+  private static pageCache: StatusPageReadCache<StatusPageCalendarPage | null> =
+    new StatusPageReadCache<StatusPageCalendarPage | null>({
+      kind: "maintenance-calendar-page",
+      ttlMs: StatusPageMaintenanceCalendarFeed.PAGE_CACHE_TTL_MS,
+      maxEntries: 2_000,
+      keepOnlyWhileShared: true,
+    });
+
+  public static clearPageCache(): void {
+    StatusPageMaintenanceCalendarFeed.pageCache.clear();
+  }
+
   /*
    * The page a request names: the id in a /status-page/<id>/... path, else
    * the host the request was made to (the page's own domain).
@@ -316,35 +331,45 @@ export default class StatusPageMaintenanceCalendarFeed {
   public static async readPage(
     statusPageId: ObjectID,
   ): Promise<StatusPageCalendarPage | null> {
-    const statusPage: StatusPage | null = await StatusPageService.findOneBy({
-      query: {
-        _id: statusPageId.toString(),
+    return await StatusPageMaintenanceCalendarFeed.pageCache.getOrRead({
+      statusPageId: statusPageId,
+      readProjectId: (): Promise<ObjectID | null> => {
+        return StatusPageService.getProjectIdOfStatusPage(statusPageId);
       },
-      select: {
-        _id: true,
-        projectId: true,
-        name: true,
-        pageTitle: true,
-        isArchived: true,
-        showScheduledMaintenanceEventsOnStatusPage: true,
-      },
-      props: {
-        isRoot: true,
+      read: async (): Promise<StatusPageCalendarPage | null> => {
+        const statusPage: StatusPage | null = await StatusPageService.findOneBy(
+          {
+            query: {
+              _id: statusPageId.toString(),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              name: true,
+              pageTitle: true,
+              isArchived: true,
+              showScheduledMaintenanceEventsOnStatusPage: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          },
+        );
+
+        if (!statusPage || statusPage.isArchived) {
+          return null;
+        }
+
+        return {
+          statusPageId: statusPageId,
+          projectId: statusPage.projectId || null,
+          name: statusPage.pageTitle || statusPage.name || "",
+          showsMaintenance: Boolean(
+            statusPage.showScheduledMaintenanceEventsOnStatusPage,
+          ),
+        };
       },
     });
-
-    if (!statusPage || statusPage.isArchived) {
-      return null;
-    }
-
-    return {
-      statusPageId: statusPageId,
-      projectId: statusPage.projectId || null,
-      name: statusPage.pageTitle || statusPage.name || "",
-      showsMaintenance: Boolean(
-        statusPage.showScheduledMaintenanceEventsOnStatusPage,
-      ),
-    };
   }
 
   public static renderEmpty(data: {

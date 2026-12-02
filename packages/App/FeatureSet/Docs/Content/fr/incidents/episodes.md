@@ -25,7 +25,7 @@ Les deux acceptent jusqu'à 100 incidents sélectionnés. Le résultat indique c
 
 ## Ce que fait l'ajout
 
-- **Une seule entrée dans le fil de l'épisode** nomme chaque incident ajouté : les 20 premiers par numéro et titre, puis combien d'autres. Elle est publiée une seule fois dans le canal Slack ou Microsoft Teams de l'épisode, et non une fois par incident. Un incident privé n'est désigné que par son numéro.
+- **Une seule entrée dans le fil de l'épisode** nomme chaque incident ajouté : les 20 premiers par numéro et titre, puis combien d'autres. Elle est publiée une seule fois dans le canal Slack ou Microsoft Teams de l'épisode, et non une fois par incident, et, pour un épisode créé avec ces incidents, elle y suit le message de création de l'épisode. Un incident privé n'est désigné que par son numéro.
 - **Le fil de chaque incident** indique à quel épisode il a été ajouté.
 - **La gravité de l'épisode** est relevée au niveau de l'incident le plus grave ajouté à un épisode existant, et n'est jamais abaissée. Un nouvel épisode commence avec la gravité que vous choisissez.
 - **Un épisode résolu reste résolu.** Y ajouter des incidents ne le rouvre pas, et l'ajout ne change jamais l'état d'un incident.
@@ -37,7 +37,7 @@ Dans **Incidents des membres**, **Supprimer** sur une ligne, ou sur les lignes s
 
 ## Un seul épisode par incident
 
-Un incident peut faire partie de plusieurs épisodes à la fois. Pour que chaque incident fasse partie d'un seul épisode au plus, activez **Un incident ne peut faire partie que d'un seul épisode** dans **Incidents → Paramètres → Appartenance aux épisodes**. Pour les alertes, l'interrupteur s'appelle **Une alerte ne peut faire partie que d'un seul épisode**, dans **Alertes → Paramètres → Appartenance aux épisodes**. Les deux sont désactivés tant que vous ne les activez pas, et seuls les Project Owners et les Project Admins peuvent les changer.
+Un incident peut faire partie de plusieurs épisodes à la fois. Pour que chaque incident fasse partie d'un seul épisode au plus, activez **Un incident ne peut faire partie que d'un seul épisode** dans **Incidents → Paramètres → Appartenance aux épisodes**. Pour les alertes, l'interrupteur s'appelle **Une alerte ne peut faire partie que d'un seul épisode**, dans **Alertes → Paramètres → Appartenance aux épisodes**. Les deux sont désactivés tant que vous ne les activez pas, et seuls les Propriétaires du projet et les Administrateurs du projet peuvent les changer.
 
 Tant qu'il est activé, un incident qui fait partie d'un épisode n'est ajouté à aucun autre :
 
@@ -45,13 +45,13 @@ Tant qu'il est activé, un incident qui fait partie d'un épisode n'est ajouté 
 - **Ajouter à un épisode existant** indique combien des incidents sélectionnés font partie d'un autre épisode, et n'ajoute que les autres. Quand tous font déjà partie d'un épisode, la boîte de dialogue indique qu'il n'y a rien à ajouter.
 - **Ajouter à un nouvel épisode** laisse de côté les incidents sélectionnés qui font déjà partie d'un épisode, et indique combien. Quand c'est le cas de tous, elle indique qu'il n'y a rien à ajouter.
 - Les **Règles de regroupement** laissent un incident qui fait déjà partie d'un épisode là où il est.
-- **L'API, les workflows et Terraform** suivent la même règle : l'ajout d'un incident qui fait partie d'un autre épisode est refusé, avec la raison.
+- **L'API, les flux de travail et Terraform** suivent la même règle : l'ajout d'un incident qui fait partie d'un autre épisode est refusé, avec la raison.
 
 L'activer ne retire aucun incident d'un épisode : un incident qui fait déjà partie de plusieurs y reste. Pour déplacer un incident, retirez-le avec **Supprimer** sur la page **Incidents des membres** de son épisode, puis ajoutez-le à l'autre épisode.
 
 ## Qui peut ajouter
 
-Ajouter demande la permission d'ajouter des incidents à un épisode, que possèdent les rôles Project Owner, Project Admin, Project Member, Incident Admin et Incident Member, ainsi qu'un rôle personnalisé avec Create Incident Episode Member. Vous ne pouvez ajouter que des incidents que vous voyez : un incident privé ne peut être ajouté que par ses propriétaires et par les propriétaires et administrateurs du projet. Ajouter à un nouvel épisode demande aussi la permission de créer un épisode. Quand vous ne pouvez pas utiliser une action, elle est verrouillée, et son info-bulle nomme la permission qui manque.
+Ajouter demande la permission d'ajouter des incidents à un épisode, que possèdent les rôles Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des incidents et Membre des incidents, ainsi qu'un rôle personnalisé avec Create Incident Episode Member. Vous ne pouvez ajouter que des incidents que vous voyez : un incident privé ne peut être ajouté que par ses propriétaires et par les Propriétaires du projet et Administrateurs du projet. Ajouter à un nouvel épisode demande aussi la permission de créer un épisode. Quand vous ne pouvez pas utiliser une action, elle est verrouillée, et son info-bulle nomme la permission qui manque.
 
 ## Avec l'API
 
@@ -85,3 +85,11 @@ La réponse nomme chaque incident envoyé, une seule fois : ajouté, déjà dans
 Dans un projet où un incident ne peut faire partie que d'un seul épisode, un incident qui fait partie d'un autre épisode revient dans `notAdded`, avec `Already in another episode. An incident can be in only one episode in this project.` comme raison.
 
 Pour les alertes, envoyez `alertEpisodeId` et `alertIds` à `/api/alert-episode-member/add-alerts`. Pour créer un épisode qui contient des incidents, envoyez leurs identifiants avec la requête de création de l'épisode, `POST /api/incident-episode`, sous la forme `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }` ; pour un épisode d'alertes, `POST /api/alert-episode` avec `alertIdsToAdd`. Si l'un d'eux ne peut pas être ajouté, aucun épisode n'est créé.
+
+## Qui dirige un épisode d'incidents
+
+La **Vue d'ensemble** d'un épisode d'incidents nomme dans son en-tête son **Responsable d'incident**, la personne qui tient le rôle principal de votre projet dans les **Rôles de l'épisode**, à côté de ses **Propriétaires**. Tant que personne ne tient ce rôle et que l'épisode est ouvert, **Attribuer** ouvre juste dessous une liste des personnes de votre projet. Tant que l'épisode est ouvert, le nom du responsable transmet le rôle : pointez-le et **Cliquez pour réattribuer** s'affiche dessous, puis cliquez dessus, ou appuyez sur Entrée dessus, et la personne que vous choisissez reprend le rôle en une seule étape, sur l'épisode et sur chacun de ses incidents. Transmettre un rôle demande l'autorisation de modifier les rôles de l'épisode : les rôles **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Administrateur des incidents** et **Membre des incidents**, ou **Edit Incident Episode Role Member** dans un rôle personnalisé, quand son autorisation atteint cet épisode. Pour tous les autres, et sur un épisode résolu, le nom est un simple texte. Les épisodes d'alertes n'ont pas de rôles.
+
+## Noter la cause racine
+
+La page **Cause racine** d'un épisode est l'endroit où vous notez pourquoi il s'est produit, une fois pour tous ses incidents. À côté de la cause racine, elle trace les métriques derrière l'épisode : celles de son premier incident, le plus tôt déclaré, comme les trace la carte de télémétrie de la **Vue d'ensemble** de l'épisode, autour du début de l'épisode et avec les moments de l'épisode lui-même marqués. Choisissez une autre plage, faites glisser sur un graphique pour zoomer, ou changez et ajoutez des métriques sur place ; l'adresse de la page garde ce que vous avez changé, si bien qu'un lien vers elle ouvre les mêmes graphiques. Quand cet incident n'a gardé aucun instantané d'un contrôle de métriques (un incident déclaré à la main sur un moniteur de métriques, par exemple), la page trace les métriques de ce moniteur telles que le moniteur les lit maintenant, et le dit. Un épisode dont le premier incident n'a aucune métrique derrière lui montre la cause racine seule.

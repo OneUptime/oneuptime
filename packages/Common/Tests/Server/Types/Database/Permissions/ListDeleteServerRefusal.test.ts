@@ -7,6 +7,7 @@ import { getModelTypeByName } from "../../../../../Models/DatabaseModels/Index";
 import StatusPage from "../../../../../Models/DatabaseModels/StatusPage";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
+import HeldPermissionsUtil from "../../../../../Types/HeldPermissions";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   UserPermission,
@@ -177,12 +178,29 @@ describe("every kind of record the lists' Delete dialogs speak about", () => {
       ]);
 
       expect(refusal).toBeInstanceOf(NotAuthorizedException);
-      expect(refusal!.message).toContain("You need one of these permissions");
+      /*
+       * Refused by the table's own delete permissions, in the words
+       * TablePermission writes (#11058): what may not be done, and who can
+       * give which permission that allows it.
+       */
+      expect(refusal!.message).toBe(
+        HeldPermissionsUtil.getMissingPermissionRefusal({
+          operation: DatabaseRequestType.Delete,
+          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          permissions: TablePermission.getTablePermission(
+            modelType,
+            DatabaseRequestType.Delete,
+          ),
+        }),
+      );
+      expect(refusal!.message).toMatch(
+        /^You do not have permission to delete .+\. Ask a Project Owner/,
+      );
     },
   );
 
   test.each(KINDS)(
-    "%s: a project owner's DELETE is let through",
+    "%s: a Project Owner's DELETE is let through",
     (_tableName: string, modelType: ModelType) => {
       expect(deleteRefusal(modelType, [Permission.ProjectOwner])).toBeNull();
     },
@@ -199,7 +217,7 @@ describe("the kinds only a master admin deletes", () => {
   });
 
   test.each(MASTER_ADMIN_KINDS)(
-    "%s: a project owner's DELETE is refused",
+    "%s: a Project Owner's DELETE is refused",
     (_tableName: string, modelType: ModelType) => {
       expect(
         deleteRefusal(modelType, [

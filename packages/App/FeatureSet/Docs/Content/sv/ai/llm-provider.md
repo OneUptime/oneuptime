@@ -13,7 +13,7 @@ En LLM-leverantör är modellen bakom varje AI-funktion i OneUptime: utredningar
 
 - **Utredningar**: OneUptime AI utreder nya incidenter och larm och publicerar en grundorsaksanalys med källor på tidslinjen. Se [AI SRE](/docs/ai/ai-sre).
 - **Frågor**: **Fråga AI** svarar utifrån projektets data, med en källa för varje påstående. Se [Fråga AI](/docs/ai/ask-ai).
-- **Utkast**: **Utkast med AI** i anteckningarna för incidenter, larm och planerat underhåll, samt postmortems, skrivna på begäran eller när en incident löses.
+- **Utkast**: **Utkast med AI** i anteckningarna för incidenter, larm och schemalagt underhåll, samt postmortems, skrivna på begäran eller när en incident löses.
 - **Kod**: pull requests som åtgärdar undantag, långsamma spår och de orsaker som utredningar hittar, från OneUptime eller från GitHub. Se [Kod](/docs/ai/ai-agent).
 - **Allt annat**: triage i AI Insights, AI-stegen i arbetsflöden och runbooks, och svar i Slack och Microsoft Teams.
 
@@ -107,13 +107,13 @@ Under **Anslutning** frågar formuläret bara efter det som leverantören använ
 - **Bas-URL**: slutpunkten, krävs för Azure OpenAI, Ollama och OpenAI Compatible; för de andra bara för att gå via en proxy eller en gateway
 - **Modellnamn**: modellen som ska användas, till exempel `gpt-5.1`, `claude-sonnet-5-5` eller `llama3.1`. Lämnas det tomt använder OneUptime leverantörens standardmodell; en OpenAI-kompatibel server har ingen, så OneUptime frågar den vilka modeller den tillhandahåller och använder den första i listan
 - **Namn**: leverantörens namn tills du skriver ett eget, till exempel "Production OpenAI" eller "Local Ollama"
-- **Fler fält**, hopfällt under fälten ovan: en **Beskrivning**, **Ange som standard**, som är påslaget för en ny leverantör eftersom AI-funktioner bara använder projektets standardleverantör, och **Ytterligare parametrar**, ett valfritt JSON-objekt med extra parametrar som skickas till leverantören med varje begäran (till exempel `{"temperature": 0.2}`)
+- **Fler fält**, hopfällt under fälten ovan: en **Beskrivning**, **Ange som standard**, som är påslaget för en ny leverantör eftersom AI-funktioner bara använder projektets standardleverantör, **Ytterligare parametrar**, ett valfritt JSON-objekt med extra parametrar som skickas till leverantören med varje begäran (till exempel `{"temperature": 0.2}`), och **Svarstidsgräns (sekunder)**, hur länge OneUptime väntar på leverantörens svar på en begäran, från 10 till 3 600 sekunder. Lämnas fältet tomt är det 120 sekunder (300 för Ollama); höj värdet för en långsam eller egenhostad modell
 
-**Vem som kan se en leverantör.** Ett projekts LLM-leverantörer läses bara av de medlemmar som får läsa projektets inställningar: **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Tittare**, **Inställningsadministratör**, **Inställningsmedlem**, **Inställningstittare** och **Read LLM**. En leverantörs **API-nyckel** och **Ytterligare parametrar** läses bara av projektets ägare och administratörer, eftersom parametrarna skickas till leverantören med varje begäran och kan innehålla en token eller en header precis som nyckeln. De andra medlemmarna ser om det finns sparade parametrar, men inte vilka. Medlemmar som får redigera en leverantör kan fortfarande ersätta dess API-nyckel eller parametrar utan att läsa dem: i redigeringsformuläret är de fälten tomma från början, och ett fält som lämnas tomt behåller det sparade. För att ta bort parametrarna sparar du `{}`. Bara projektets ägare och administratörer kan ändra en leverantörs **Bas-URL**, eftersom dess API-nyckel och ytterligare parametrar skickas till den adressen; de andra medlemmarna som får redigera en leverantör kan ändra allt annat. Alla som kan läsa en leverantör kan läsa dess **Bas-URL**, så lägg aldrig en nyckel, en token eller ett lösenord i den: använd **API-nyckel**. Listan **Globala LLM-leverantörer** på samma sida, de delade leverantörer som ett projekt faller tillbaka på, visar deras namn, beskrivning och pris för alla som är inloggade, och inget annat om dem.
+**Vem som kan se en leverantör.** Ett projekts LLM-leverantörer läses bara av de medlemmar som får läsa projektets inställningar: **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Tittare**, **Inställningsadministratör**, **Inställningsmedlem**, **Inställningstittare** och **Read LLM**. En leverantörs **API-nyckel** och **Ytterligare parametrar** läses bara av Projektägare och Projektadministratörer, eftersom parametrarna skickas till leverantören med varje begäran och kan innehålla en token eller en header precis som nyckeln. De andra medlemmarna ser om det finns sparade parametrar, men inte vilka. Medlemmar som får redigera en leverantör kan fortfarande ersätta dess API-nyckel eller parametrar utan att läsa dem: i redigeringsformuläret är de fälten tomma från början, och ett fält som lämnas tomt behåller det sparade. För att ta bort parametrarna sparar du `{}`. Bara Projektägare och Projektadministratörer kan ändra en leverantörs **Bas-URL**, eftersom dess API-nyckel och ytterligare parametrar skickas till den adressen; de andra medlemmarna som får redigera en leverantör kan ändra allt annat. Alla som kan läsa en leverantör kan läsa dess **Bas-URL**, så lägg aldrig en nyckel, en token eller ett lösenord i den: använd **API-nyckel**. Listan **Globala LLM-leverantörer** på samma sida, de delade leverantörer som ett projekt faller tillbaka på, visar deras namn, beskrivning och pris för alla som är inloggade, och inget annat om dem.
 
 ### Testa den
 
-**Testa en leverantör.** **Testa**, på leverantörens sida eller i menyn på dess rad, skickar en kort prompt till leverantören med dess **API-nyckel**, **Modellnamn**, **Bas-URL** och **Ytterligare parametrar**, och säger om den svarade och anropade ett verktyg, vilket OneUptimes AI-funktioner behöver. Ett misslyckat test säger först vad du ska kontrollera och sedan vad leverantören svarade. Den som får ändra en leverantör kan testa den: **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Inställningsadministratör**, **Inställningsmedlem** och **Edit LLM**. Alla andra som kan se leverantören hittar **Testa** låst. En global LLM-leverantör testas av en serveradministratör, i Admin Dashboard under **Inställningar → Globala LLM-leverantörer**.
+**Testa en leverantör.** **Testa**, på leverantörens sida eller i menyn på dess rad, skickar en kort prompt till leverantören med dess **API-nyckel**, **Modellnamn**, **Bas-URL** och **Ytterligare parametrar**, och säger om den svarade och anropade ett verktyg, vilket OneUptimes AI-funktioner behöver. Ett misslyckat test säger först vad du ska kontrollera och sedan vad leverantören svarade. Den som får ändra en leverantör kan testa den: **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Inställningsadministratör**, **Inställningsmedlem** och **Edit LLM**. Alla andra som kan se leverantören hittar **Testa** låst. En global LLM-leverantör testas av en serveradministratör, i Admin Dashboard under **Inställningar → Globala LLM-leverantörer**. OneUptime läser högst 16 MB av en leverantörs svar, i ett test och i varje AI-funktion. Ett större svar läses inte: begäran misslyckas, och testet säger det.
 :::
 
 ## Leverantörsspecifik konfiguration
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Använd efter sparandet leverantörens **Testa** för att kontrollera anslutningen, modellnamnet och bas-URL:en.
 
+**Resonerande modeller.** En resonerande modell, som DeepSeek-R1, QwQ eller en tänkande Qwen3-modell, tänker innan den svarar. OneUptime lämnar tänkandet utanför varje svar, sammanfattning, postmortem och titel, oavsett om din server skickar det separat (vLLM eller SGLang startad med en `--reasoning-parser`, DeepSeeks API, Ollama) eller lämnar det i texten: inom `<think>`-taggar, eller före en `</think>` som stänger blocket som modellens chattmall öppnade. Tänkandet visas eller sparas aldrig som svaret. AI-loggar behåller bara svaret, och tänkandets tokens räknas fortfarande in i anropets tokens och kostnad. En modell som din leverantör bara levererar strömmad, som QwQ på Alibaba Cloud Model Studio, behöver `{"stream": true}` i **Ytterligare parametrar**: OneUptime läser det strömmade svaret i sin helhet.
+
 ### Självhostad vLLM på Kubernetes (Helm)
 
 Om du självhostar OneUptime med Helm-chartet kan du köra [vLLM](https://docs.vllm.ai), en OpenAI-kompatibel inferensserver, i ditt kluster och tillhandahålla lokala modeller på dina egna GPU:er. Ingen data lämnar din infrastruktur.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Med fakturering påslagen, eller med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` i Helm-värdena), kan ett projekts egen leverantör inte nå den här adressen inom klustret, som slås upp till en privat kluster-IP. Skapa i stället leverantören i Admin Dashboard under **Inställningar → Globala LLM-leverantörer**, med samma fält: en global LLM-leverantör kan nå den adressen.
 
-Se [Helm-chartets vLLM-guide](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) för GPU-schemaläggning, åtkomstbegränsade modeller och justeringsalternativ.
+Se [Helm-chartets vLLM-guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) för GPU-schemaläggning, åtkomstbegränsade modeller och justeringsalternativ.
 
 ## God praxis
 
 - **Namnge leverantörer tydligt**, till exempel "Production OpenAI" eller "Development Ollama", så att en kollega vet vilken som är vilken.
-- **Håll nycklar i fältet API-nyckel.** API-nycklar krypteras i vila, och bara projektets ägare och administratörer läser dem.
+- **Håll nycklar i fältet API-nyckel.** API-nycklar krypteras i vila, och bara Projektägare och Projektadministratörer läser dem.
 - **Testa efter varje ändring**, med leverantörens **Testa**.
-- **Håll koll på vad AI kostar.** Varje anrop listas med sina tokens och sin kostnad under **Projektinställningar → AI → AI-loggar**.
+- **Håll koll på vad AI kostar.** Varje anrop listas med sina tokens och sin kostnad under **Projektinställningar → AI → AI-aktivitet**. På OneUptime Cloud sparas AI-loggar i 30 dagar och raderas sedan; självhostade installationer behåller dem på obestämd tid.
 
 ## Felsökning
 
@@ -300,6 +302,10 @@ Kontrollera stavningen av modellnamnet. För Ollama hämtar du först modellen m
 :::details Kontextfönstret är för litet
 - **"…the request is larger than the model's context window"**: begäran fick inte plats i modellens kontextfönster, oftast för att en AI-utredning har samlat mycket bevis. Höj `num_ctx` i leverantörens **Ytterligare parametrar**, eller `OLLAMA_CONTEXT_LENGTH` på Ollama-servern; se [Ollama (självhostat)](#ollama-självhostat)
 - **"no user query found in messages"**: samma problem, så som Qwen rapporterar det. OneUptime skickar alltid frågan; Ollama kastade den för att resten av begäran skulle få plats
+:::
+
+:::details Modellen slutade utan ett svar
+**"The model stopped without an answer: its reply was only its reasoning."** En resonerande modell slutade efter sitt tänkande, innan den skrev ett svar eller anropade ett verktyg, så det fanns inget svar att visa. Försök igen, eller välj en annan modell för leverantören.
 :::
 
 Sitter du fortfarande fast? Sök efter ditt fel bland [OneUptimes GitHub-issues](https://github.com/OneUptime/oneuptime/issues), eller kontakta supporten om din plan omfattar det.

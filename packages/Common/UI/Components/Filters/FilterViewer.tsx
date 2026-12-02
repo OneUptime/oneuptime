@@ -4,26 +4,29 @@ import {
   detectOperatorFromValue,
   getOperatorOption,
 } from "../Dictionary/DictionaryFilterOperator";
+import DictionaryFilterSentence from "../Dictionary/DictionaryFilterSentence";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesAll from "../../../Types/BaseDatabase/IncludesAll";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
 import StartsWith from "../../../Types/BaseDatabase/StartsWith";
 import EndsWith from "../../../Types/BaseDatabase/EndsWith";
 import NotContains from "../../../Types/BaseDatabase/NotContains";
 import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
+import NotEqualOrNull from "../../../Types/BaseDatabase/NotEqualOrNull";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
-import { DropdownOption } from "../Dropdown/Dropdown";
+import { DropdownOption, getDropdownOptionText } from "../Dropdown/Dropdown";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import Modal, { ModalWidth } from "../Modal/Modal";
 import FieldType from "../Types/FieldType";
 import FilterViewerItem from "./FilterViewerItem";
-import AppliedFilters from "./AppliedFilters";
+import AppliedFilters, { AppliedFilterChip } from "./AppliedFilters";
 import FiltersForm from "./FiltersForm";
 import Filter from "./Types/Filter";
 import FilterData from "./Types/FilterData";
@@ -41,7 +44,16 @@ import {
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
+import PhoneNumberText from "../PhoneNumber/PhoneNumberText";
 import React, { ReactElement, useEffect, useState } from "react";
+
+/*
+ * An attribute filter's chip (`host.name = prod-1`). At least 28px tall and
+ * growing with its words; never wider than the line it is on, a long key or
+ * value breaking anywhere rather than running past it.
+ */
+export const FILTER_ATTRIBUTE_CHIP_CLASS_NAME: string =
+  "inline-flex min-h-7 max-w-full items-center rounded-full border-2 border-gray-200 bg-gray-100 px-2 py-1 text-xs text-gray-500 [overflow-wrap:anywhere]";
 
 export interface ComponentProps<T extends GenericObject> {
   filters: Array<Filter<T>>;
@@ -107,6 +119,105 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
       </span>
     );
   };
+  /*
+   * A value under a text operator ("contains", "starts with", "equals" ...)
+   * as its chip's sentence, with the value drawn by `display`; null for any
+   * other value. The text filter's chip, and a dropdown's or an entity
+   * filter's for a value kept from before it was one (#8321).
+   */
+  type RenderTextOperatorChipFunction = (
+    title: string,
+    value: unknown,
+    display: (text: string) => ReactElement | string,
+  ) => ReactElement | null;
+
+  const renderTextOperatorChip: RenderTextOperatorChipFunction = (
+    title: string,
+    value: unknown,
+    display: (text: string) => ReactElement | string,
+  ): ReactElement | null => {
+    type RenderFunction = (template: string, text: string) => ReactElement;
+    const render: RenderFunction = (
+      template: string,
+      text: string,
+    ): ReactElement => {
+      return renderChip(template, title, { value: display(text) });
+    };
+
+    if (value instanceof Search) {
+      return render(
+        translationKey("{{field}} contains {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof NotContains) {
+      return render(
+        translationKey("{{field}} does not contain {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof StartsWith) {
+      return render(
+        translationKey("{{field}} starts with {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof EndsWith) {
+      return render(
+        translationKey("{{field}} ends with {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof InBetween) {
+      return renderChip(
+        translationKey("{{field}} is between {{start}} and {{end}}"),
+        title,
+        {
+          start: String(value.startValue),
+          end: String(value.endValue),
+        },
+      );
+    }
+    if (value instanceof GreaterThanOrEqual) {
+      return render(
+        translationKey("{{field}} is ≥ {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof LessThanOrEqual) {
+      return render(
+        translationKey("{{field}} is ≤ {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof GreaterThan) {
+      return render(
+        translationKey("{{field}} is greater than {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof LessThan) {
+      return render(
+        translationKey("{{field}} is less than {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof NotEqual || value instanceof NotEqualOrNull) {
+      return render(
+        translationKey("{{field}} does not equal {{value}}"),
+        value.toString(),
+      );
+    }
+    if (value instanceof EqualTo) {
+      return render(
+        translationKey("{{field}} equals {{value}}"),
+        value.toString(),
+      );
+    }
+
+    return null;
+  };
+
   const [tempFilterDataForModal, setTempFilterDataForModal] = useState<
     FilterData<T>
   >({});
@@ -134,9 +245,9 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     json: Dictionary<string | number | boolean>,
   ): ReactElement => {
     /*
-     * Ignore entries with empty key or empty value, and translate
-     * operator wrappers into their display symbol so chips like
-     * `host.name != prod-1` or `path contains api` render correctly.
+     * Ignore entries with empty key or empty value, and say each operator
+     * wrapper as its sentence in the reader's language, so a chip reads
+     * `host.name != prod-1` or `path enthält api` (DictionaryFilterSentence).
      */
     const isMeaningfulEntry: (key: string, value: unknown) => boolean = (
       key: string,
@@ -163,35 +274,26 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     );
 
     return (
-      <div className="flex space-x-2 -mt-1">
+      /*
+       * The chips wrap onto as many lines as they need, and a long key or
+       * value breaks inside its chip: in one row that did not wrap, a few
+       * chips ran off a 390px phone and their words were out of reach
+       * (#9136). Every word stays in sight; nothing is cut short.
+       */
+      <div
+        className="flex min-w-0 max-w-full flex-wrap gap-2"
+        data-testid="filter-attribute-chips"
+      >
         {visibleKeys.map((key: string, i: number) => {
-          const rawValue: unknown = json[key];
-          const detected: {
-            operator: DictionaryFilterOperator;
-            rawValue: string;
-          } = detectOperatorFromValue(rawValue);
-          const option: DictionaryFilterOperatorOption = getOperatorOption(
-            detected.operator,
-          );
-
-          let jsonText: string = detected.rawValue;
-          if (typeof rawValue === "boolean") {
-            jsonText = rawValue ? "True" : "False";
-          }
-
           return (
-            <div
-              key={i}
-              className="rounded-full h-7 bg-gray-100 text-gray-500 border-2 border-gray-200 p-1 pr-2 pl-2 text-xs"
-            >
-              <span className="font-medium">{key}</span>{" "}
-              <span>{option.symbol}</span>
-              {!option.hidesValueInput && (
-                <>
-                  {" "}
-                  <span className="font-medium">{jsonText}</span>
-                </>
-              )}
+            <div key={i} className={FILTER_ATTRIBUTE_CHIP_CLASS_NAME}>
+              <DictionaryFilterSentence
+                attributeKey={key}
+                value={json[key]}
+                keyClassName="font-medium"
+                valueClassName="font-medium"
+                dataTestId="filter-attribute-chip"
+              />
             </div>
           );
         })}
@@ -199,31 +301,45 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     );
   };
 
-  type TranslateFilterToTextFunction = <T extends GenericObject>(data: {
-    filters: Array<Filter<T>>;
-    filterData: FilterData<T>;
-  }) => Array<ReactElement>;
+  interface RenderedFilterChip<TModel extends GenericObject> {
+    key: keyof TModel;
+    title: string;
+    element: ReactElement;
+  }
 
-  const translateFilterToText: TranslateFilterToTextFunction = <
-    T extends GenericObject,
+  type TranslateFilterToChipsFunction = <TModel extends GenericObject>(data: {
+    filters: Array<Filter<TModel>>;
+    filterData: FilterData<TModel>;
+  }) => Array<RenderedFilterChip<TModel>>;
+
+  const translateFilterToChips: TranslateFilterToChipsFunction = <
+    TModel extends GenericObject,
   >(data: {
-    filters: Array<Filter<T>>;
-    filterData: FilterData<T>;
-  }): Array<ReactElement> => {
-    const filterTexts: Array<ReactElement | null> = [];
+    filters: Array<Filter<TModel>>;
+    filterData: FilterData<TModel>;
+  }): Array<RenderedFilterChip<TModel>> => {
+    const chips: Array<RenderedFilterChip<TModel>> = [];
 
     for (const filter of data.filters) {
-      filterTexts.push(
-        translateFilterItemToText({
-          filter: filter,
-          filterData: data.filterData,
-        }),
-      );
+      if (!filter.key) {
+        continue;
+      }
+
+      const element: ReactElement | null = translateFilterItemToText({
+        filter: filter,
+        filterData: data.filterData,
+      });
+
+      if (element !== null) {
+        chips.push({
+          key: filter.key,
+          title: filter.title,
+          element: element,
+        });
+      }
     }
 
-    return filterTexts.filter((filterText: ReactElement | null) => {
-      return filterText !== null;
-    }) as Array<ReactElement>;
+    return chips;
   };
 
   type TranslateFilterItemToTextFunction = <T extends GenericObject>(data: {
@@ -276,12 +392,23 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
       const key: keyof T = data.filter.key;
       const value: unknown = data.filterData[key];
 
+      /*
+       * A phone number, or the start of one, reads +4477 on a Persian
+       * page too (PhoneNumberText).
+       */
       type RenderFunction = (template: string, display: string) => ReactElement;
       const render: RenderFunction = (
         template: string,
         display: string,
       ): ReactElement => {
-        return renderChip(template, data.filter.title, { value: display });
+        return renderChip(template, data.filter.title, {
+          value:
+            data.filter.type === FieldType.Phone ? (
+              <PhoneNumberText phoneNumber={display} />
+            ) : (
+              display
+            ),
+        });
       };
 
       if (value instanceof IsNull) {
@@ -296,75 +423,20 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
           data.filter.title,
         );
       }
-      if (value instanceof Search) {
-        return render(
-          translationKey("{{field}} contains {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof NotContains) {
-        return render(
-          translationKey("{{field}} does not contain {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof StartsWith) {
-        return render(
-          translationKey("{{field}} starts with {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof EndsWith) {
-        return render(
-          translationKey("{{field}} ends with {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof InBetween) {
-        return renderChip(
-          translationKey("{{field}} is between {{start}} and {{end}}"),
-          data.filter.title,
-          {
-            start: String(value.startValue),
-            end: String(value.endValue),
-          },
-        );
-      }
-      if (value instanceof GreaterThanOrEqual) {
-        return render(
-          translationKey("{{field}} is ≥ {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof LessThanOrEqual) {
-        return render(
-          translationKey("{{field}} is ≤ {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof GreaterThan) {
-        return render(
-          translationKey("{{field}} is greater than {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof LessThan) {
-        return render(
-          translationKey("{{field}} is less than {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof NotEqual) {
-        return render(
-          translationKey("{{field}} does not equal {{value}}"),
-          value.toString(),
-        );
-      }
-      if (value instanceof EqualTo) {
-        return render(
-          translationKey("{{field}} equals {{value}}"),
-          value.toString(),
-        );
+      const operatorChip: ReactElement | null = renderTextOperatorChip(
+        data.filter.title,
+        value,
+        (text: string): ReactElement | string => {
+          return data.filter.type === FieldType.Phone ? (
+            <PhoneNumberText phoneNumber={text} />
+          ) : (
+            text
+          );
+        },
+      );
+
+      if (operatorChip) {
+        return operatorChip;
       }
       if (value !== undefined && value !== null && value !== "") {
         return render(
@@ -383,15 +455,18 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
       const value: unknown = data.filterData[key];
 
       const shouldOnlyShowDate: boolean = data.filter.type === FieldType.Date;
-      const shouldShowSeconds: boolean =
-        data.filter.type === FieldType.DateTime;
 
+      /*
+       * A date and time reads in hours and minutes, as the filter's own
+       * field shows and takes it (DateFilter, #7593): "Starts is after
+       * Nov 13 2026, 11:15", not "11:15:00", whose seconds were always
+       * the :00 of a time picked to the minute.
+       */
       type FormatFunction = (d: Date) => string;
       const format: FormatFunction = (d: Date): string => {
         return OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
           d,
           shouldOnlyShowDate,
-          shouldShowSeconds,
         );
       };
 
@@ -424,10 +499,26 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
             format(start),
           );
         }
+
+        /*
+         * A date and time range within one day of the reader's zone says
+         * the day once and the zone once (#7721): "Notification Sent At is
+         * between Nov 13, 2026, 9:00 AM and 5:30 PM GMT+08", where both
+         * ends in full ran to three lines on a phone. Across midnight, and
+         * for a date alone, each end is written whole, as before.
+         */
+        const ends: { start: string; end: string } = shouldOnlyShowDate
+          ? { start: format(start), end: format(end) }
+          : OneUptimeDate.getLocalDateTimeRangeEnds({
+              start: start,
+              end: end,
+              style: "long",
+            });
+
         return renderChip(
           translationKey("{{field}} is between {{start}} and {{end}}"),
           data.filter.title,
-          { start: format(start), end: format(end) },
+          { start: ends.start, end: ends.end },
         );
       }
       if (value instanceof GreaterThan) {
@@ -493,8 +584,9 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
         other: "{{field}} are {{value}}",
       };
 
+      // The sentence wraps too, its chips onto lines of their own.
       return (
-        <span className="inline-flex items-center space-x-1">
+        <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
           <TranslatedSentence
             template={jsonTemplate}
             count={nonEmptyEntryCount}
@@ -502,7 +594,11 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
               field: (
                 <span className="font-medium">{tx(data.filter.title)}</span>
               ),
-              value: <span className="font-medium">{formatJson(json)}</span>,
+              value: (
+                <span className="min-w-0 max-w-full font-medium">
+                  {formatJson(json)}
+                </span>
+              ),
             }}
             renderText={(text: string): ReactElement => {
               return <span>{text.trim()}</span>;
@@ -534,6 +630,27 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
         );
       }
 
+      /*
+       * A value typed while this filter was text, kept by a link or a saved
+       * view from before it became a list of values (the audit log's
+       * Resource Type, #7580): it still narrows the list, so it is drawn as
+       * the text filter drew it ("Resource Type contains Monitor"), the
+       * value as it was typed, and Clear Filters clears it. Nothing here
+       * drew it, so the list read filtered with no chip saying why and
+       * nothing to clear (#8321).
+       */
+      const typedChip: ReactElement | null = renderTextOperatorChip(
+        data.filter.title,
+        rawValue,
+        (text: string): string => {
+          return text;
+        },
+      );
+
+      if (typedChip) {
+        return typedChip;
+      }
+
       let items: Array<string> = [];
       type MatchMode = "any" | "all" | "none";
       let matchMode: MatchMode = "any";
@@ -541,7 +658,10 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
       if (rawValue instanceof IncludesAll) {
         items = rawValue.values as Array<string>;
         matchMode = "all";
-      } else if (rawValue instanceof IncludesNone) {
+      } else if (
+        rawValue instanceof IncludesNone ||
+        rawValue instanceof IncludesNoneOrNull
+      ) {
         items = rawValue.values as Array<string>;
         matchMode = "none";
       } else if (rawValue instanceof Includes) {
@@ -568,6 +688,13 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
        * query *before* its labels exist. Returning null there left the user
        * looking at a filtered table with nothing to explain it and no
        * "Clear Filters" button to escape it.
+       *
+       * An option's label reads as its menu reads it, by the one rule on
+       * DropdownOption.isUserContent (getDropdownOptionText): the product's
+       * words in the reader's language, a name as written. The chip drew
+       * every label as written, so a Spanish Health filter read "Con
+       * problemas" in its menu and "Unhealthy" in its chip (#7690). A raw
+       * value with no option is data, drawn as it is.
        */
       const entityNames: string = items
         .map((item: string) => {
@@ -578,7 +705,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
               },
             );
           if (entity) {
-            return entity.label.toString();
+            return getDropdownOptionText(entity, translateString).toString();
           }
           return item.toString();
         })
@@ -609,7 +736,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     return filterText;
   };
 
-  const filterTexts: Array<ReactElement> = translateFilterToText({
+  const filterChips: Array<RenderedFilterChip<T>> = translateFilterToChips({
     filters: props.filters,
     filterData: props.filterData || {},
   });
@@ -618,7 +745,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
     return <ErrorMessage message={props.filterError} />;
   }
 
-  const showViewer: boolean = filterTexts.length > 0;
+  const showViewer: boolean = filterChips.length > 0;
 
   return (
     <div>
@@ -633,9 +760,25 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
                   )
                 : tx("Showing results that match")
             }
-            chips={filterTexts.map(
-              (filterText: ReactElement, index: number): ReactElement => {
-                return <FilterViewerItem key={index} text={filterText} />;
+            chips={filterChips.map(
+              (entry: RenderedFilterChip<T>): AppliedFilterChip => {
+                return {
+                  key: String(entry.key),
+                  content: <FilterViewerItem text={entry.element} />,
+                  removeLabel: translator.translateTemplate(
+                    "Remove {{filter}} filter",
+                    { filter: translatableTerm(entry.title) },
+                  ),
+                  onRemove: props.onFilterChanged
+                    ? () => {
+                        const nextFilterData: FilterData<T> = {
+                          ...(props.filterData || {}),
+                        };
+                        delete nextFilterData[entry.key];
+                        changeFilterData(nextFilterData);
+                      }
+                    : undefined,
+                };
               },
             )}
             onEditFilters={props.onFilterModalOpen}
@@ -660,6 +803,7 @@ const FilterComponent: FilterComponentFunction = <T extends GenericObject>(
                 })
               : tx("Filter results")
           }
+          isTitleTranslated={true}
           description={
             props.pluralLabel
               ? translator.translateTemplate(

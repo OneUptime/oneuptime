@@ -2,13 +2,17 @@ import API from "../../Utils/API/API";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import { ButtonStyleType } from "../Button/Button";
 import PermissionGate, {
-  ModelAction,
+  PermissionGateOptions,
   PermissionGateResult,
 } from "../../Utils/PermissionGate";
+import { useRecordGateOptions } from "../../Utils/PrivateRecordScope";
 import Card from "../Card/Card";
 import ConfirmModal from "../Modal/ConfirmModal";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
+import {
+  getColumnTitleKey,
+  TableColumnMetadata,
+} from "../../../Types/Database/TableColumn";
 import { PromiseVoidFunction } from "../../../Types/FunctionTypes";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
@@ -19,6 +23,7 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import { getDialogWhatFailed } from "../../Utils/DialogWhatFailed";
 import React, { ReactElement, useState } from "react";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
@@ -99,14 +104,26 @@ const ResetObjectID: <TBaseModel extends BaseModel>(
   const tableColumn: TableColumnMetadata | undefined = props.fieldName
     ? model.getTableColumnMetadata(props.fieldName as string)
     : undefined;
+  // Looked up by its key: a title that names its meaning reads as the reader's word.
   const tableColumnName: string =
-    tableColumn?.title || (props.fieldName as string);
+    getColumnTitleKey(tableColumn) || (props.fieldName as string);
   const translator: Translator = useTranslator();
 
-  /* Resetting the id writes to the record, so it is an update. */
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  /*
+   * Resetting the id writes one column of the record: the record's update,
+   * the column's own update list, and - on the record's page - what its
+   * labels leave the reader (#11259): a monitor's secret key is not reset
+   * by someone whose Project Member role reaches other monitors.
+   */
+  const recordOptions: PermissionGateOptions | undefined = useRecordGateOptions(
     model,
-    ModelAction.Update,
+    props.modelId,
+  );
+
+  const updateGate: PermissionGateResult = PermissionGate.checkColumnUpdate(
+    model,
+    props.fieldName as string,
+    recordOptions,
   );
 
   return (
@@ -144,11 +161,14 @@ const ResetObjectID: <TBaseModel extends BaseModel>(
             })
           }
           title={
-            props.confirmTitle ||
-            translator.translateTemplate("Reset {{columnName}}", {
-              columnName: translatableTerm(tableColumnName),
-            })
+            props.confirmTitle
+              ? translator.translateText(props.confirmTitle) ||
+                props.confirmTitle
+              : translator.translateTemplate("Reset {{columnName}}", {
+                  columnName: translatableTerm(tableColumnName),
+                })
           }
+          isTitleTranslated={true}
           onSubmit={async () => {
             await resetKey();
           }}
@@ -167,6 +187,13 @@ const ResetObjectID: <TBaseModel extends BaseModel>(
         <ConfirmModal
           description={error}
           title={`Reset Error`}
+          // What failed is the reset its button started (#7680).
+          errorWhatFailed={getDialogWhatFailed(
+            translator,
+            translator.translateText(props.buttonTitle || props.title) ||
+              props.buttonTitle ||
+              props.title,
+          )}
           onSubmit={() => {
             setShowErrorModal(false);
             setError("");
@@ -191,12 +218,14 @@ const ResetObjectID: <TBaseModel extends BaseModel>(
             )
           }
           title={
-            props.resultTitle ||
-            translateNamedAction(translator, {
-              template: "New {{itemName}}",
-              itemName: tableColumnName,
-            })
+            props.resultTitle
+              ? translator.translateText(props.resultTitle) || props.resultTitle
+              : translateNamedAction(translator, {
+                  template: "New {{itemName}}",
+                  itemName: tableColumnName,
+                })
           }
+          isTitleTranslated={true}
           onSubmit={() => {
             if (props.onUpdateComplete && newId) {
               props.onUpdateComplete(newId);

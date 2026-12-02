@@ -19,8 +19,10 @@
  * still reads, just with less to say.
  */
 
+import DirectionArrow from "../DirectionArrow/DirectionArrow";
 import Icon from "../Icon/Icon";
-import Tooltip from "../Tooltip/Tooltip";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import BreakableCode from "./BreakableCode";
 import {
   StepOutcome,
@@ -50,9 +52,24 @@ import {
   WorkflowStepTraceWarning,
 } from "../../../Types/Workflow/StepTrace";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
-import { Translator, translationKey } from "../../Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import {
+  formatCompactDuration,
+  formatMilliseconds,
+} from "../../../Utils/Milliseconds";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
+
+/*
+ * What a screen reader hears after "Took Yes": the steps it led to, in a
+ * sentence of the reader's language (#8570). Only {{steps}} is drawn; the
+ * words are read.
+ */
+export const LED_TO_SENTENCE: string = translationKey("which led to {{steps}}");
 
 export interface ComponentProps {
   trace: WorkflowStepTrace;
@@ -63,23 +80,36 @@ export interface ComponentProps {
   isRunning?: boolean | undefined;
 }
 
-type FormatDurationFunction = (durationInMs: number) => string;
+type FormatDurationFunction = (
+  durationInMs: number,
+  translator?: Translator,
+) => string;
 
+/*
+ * How long a step took: "12 ms", "1.5s", "1m 30s", in the reader's units
+ * and digits ("1,5 Sek.", "۱ دقیقه ۳۰ ثانیه"; #8455). The milliseconds are
+ * the product's own ("12 ms"), as every other duration under a second.
+ */
 export const formatStepDuration: FormatDurationFunction = (
   durationInMs: number,
+  translator: Translator = getGlobalTranslator(),
 ): string => {
   if (durationInMs < 1000) {
-    return `${durationInMs}ms`;
+    return formatMilliseconds(translator, durationInMs);
   }
 
   if (durationInMs < 60000) {
-    return `${(durationInMs / 1000).toFixed(1)}s`;
+    return formatCompactDuration(
+      translator,
+      { seconds: durationInMs / 1000 },
+      { decimals: 1 },
+    );
   }
 
   const minutes: number = Math.floor(durationInMs / 60000);
   const seconds: number = Math.round((durationInMs % 60000) / 1000);
 
-  return `${minutes}m ${seconds}s`;
+  return formatCompactDuration(translator, { minutes, seconds });
 };
 
 /*
@@ -108,36 +138,16 @@ interface PortChipProps {
 const PortChip: FunctionComponent<PortChipProps> = (
   props: PortChipProps,
 ): ReactElement => {
-  const translator: Translator = useTranslator();
-  const chip: ReactElement = (
-    <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${
-        props.tone === StepPortTone.Error
-          ? "border-red-200 bg-red-50 text-red-700"
-          : "border-indigo-200 bg-indigo-50 text-indigo-700"
-      }`}
-      data-testid="workflow-run-step-port"
-    >
-      {props.isTitleFromSettings
-        ? props.title
-        : translator.translateText(props.title)}
-    </span>
-  );
-
-  if (!props.description) {
-    return chip;
-  }
-
   return (
-    <Tooltip
-      text={
-        props.isTitleFromSettings
-          ? props.description
-          : translator.translateText(props.description) || ""
-      }
-    >
-      {chip}
-    </Tooltip>
+    <Pill
+      text={props.title}
+      isUserContent={props.isTitleFromSettings}
+      tone={props.tone === StepPortTone.Error ? PillTone.Danger : PillTone.Info}
+      isDotHidden={true}
+      tooltip={props.description || undefined}
+      isTooltipUserContent={props.isTitleFromSettings}
+      dataTestId="workflow-run-step-port"
+    />
   );
 };
 
@@ -258,26 +268,51 @@ const StepOutcomeLine: FunctionComponent<StepOutcomeLineProps> = (
       {outcome.kind === StepOutcomeKind.LedTo && (
         <>
           {" "}
-          <span aria-hidden="true" className="text-gray-400">
-            →
-          </span>{" "}
-          <span className="sr-only">
-            {translator.translateText("which led to")}
-          </span>{" "}
-          {outcome.nextSteps.map(
-            (next: StepOutcomeNextStep, nextIndex: number) => {
+          {/*
+           * One sentence for a screen reader, the steps a slot in it, so a
+           * language whose verb comes after them (Japanese, Korean,
+           * Persian) reads them in its own order (#8570). Its words are
+           * read only; the eye sees the arrow and the steps.
+           */}
+          <TranslatedSentence
+            template={LED_TO_SENTENCE}
+            slots={{
+              steps: (
+                <>
+                  <DirectionArrow
+                    isDecorative={true}
+                    className="text-gray-400"
+                  />{" "}
+                  {outcome.nextSteps.map(
+                    (next: StepOutcomeNextStep, nextIndex: number) => {
+                      return (
+                        <React.Fragment key={next.componentId}>
+                          {nextIndex > 0 && " "}
+                          <NextStepLabel
+                            next={next}
+                            notRunLabel={props.notRunLabel}
+                            isFollowed={
+                              nextIndex < outcome.nextSteps.length - 1
+                            }
+                          />
+                        </React.Fragment>
+                      );
+                    },
+                  )}
+                </>
+              ),
+            }}
+            renderText={(text: string): ReactElement => {
               return (
-                <React.Fragment key={next.componentId}>
-                  {nextIndex > 0 && " "}
-                  <NextStepLabel
-                    next={next}
-                    notRunLabel={props.notRunLabel}
-                    isFollowed={nextIndex < outcome.nextSteps.length - 1}
-                  />
-                </React.Fragment>
+                <span
+                  className="sr-only"
+                  data-testid="workflow-run-step-led-to-words"
+                >
+                  {text}
+                </span>
               );
-            },
-          )}
+            }}
+          />
         </>
       )}
       {outcome.kind === StepOutcomeKind.NothingConnected && (
@@ -332,19 +367,12 @@ interface StatusBadgeProps {
 const StatusBadge: FunctionComponent<StatusBadgeProps> = (
   props: StatusBadgeProps,
 ): ReactElement => {
-  const translator: Translator = useTranslator();
-
   return (
-    <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${
-        props.isFailed
-          ? "border-red-200 bg-red-50 text-red-700"
-          : "border-emerald-200 bg-emerald-50 text-emerald-700"
-      }`}
-      data-testid="workflow-run-step-status"
-    >
-      {translator.translateText(props.isFailed ? "Failed" : "Succeeded")}
-    </span>
+    <Pill
+      text={props.isFailed ? "Failed" : "Succeeded"}
+      tone={props.isFailed ? PillTone.Danger : PillTone.Success}
+      dataTestId="workflow-run-step-status"
+    />
   );
 };
 
@@ -461,19 +489,26 @@ const ValueSection: FunctionComponent<ValueSectionProps> = (
                 data-testid="workflow-run-step-value"
               >
                 <dt className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-gray-600 sm:w-44 sm:shrink-0">
-                  <span>{row.name}</span>
+                  {/*
+                   * A setting or a returned value, named by its step's
+                   * catalogue: in the reader's words, as the step's
+                   * settings panel names it. Its id, beside it, is as
+                   * stored.
+                   */}
+                  <span data-testid="workflow-run-step-value-name">
+                    {translator.translateText(row.name) || row.name}
+                  </span>
                   {props.showIds && row.id !== row.name && (
-                    <code className="font-mono text-[11px] font-normal text-gray-500">
+                    <code className="font-mono text-xs font-normal text-gray-500">
                       {row.id}
                     </code>
                   )}
                   {row.unresolvedReferences.length > 0 && (
-                    <span
-                      className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800"
-                      data-testid="workflow-run-step-unresolved"
-                    >
-                      {translator.translateText("Did not resolve")}
-                    </span>
+                    <Pill
+                      text="Did not resolve"
+                      tone={PillTone.Warning}
+                      dataTestId="workflow-run-step-unresolved"
+                    />
                   )}
                 </dt>
                 <dd className="mt-1 min-w-0 sm:mt-0 sm:flex-1">
@@ -592,9 +627,16 @@ const StepItem: FunctionComponent<StepItemProps> = (
             </span>
           </span>
           <span className="flex shrink-0 items-center gap-2">
+            {step.isDryRunSimulated && (
+              <Pill
+                tone={PillTone.Info}
+                text={translationKey("Simulated")}
+                size={PillSize.Small}
+              />
+            )}
             <StatusBadge isFailed={isFailed} />
             <span className="text-xs tabular-nums text-gray-500">
-              {formatStepDuration(durationInMs)}
+              {formatStepDuration(durationInMs, translator)}
             </span>
             <Icon
               icon={IconProp.ChevronDown}
@@ -812,6 +854,28 @@ const StepTraceViewer: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="space-y-3" data-testid="workflow-run-steps">
+      {props.trace.isDryRun && (
+        <div
+          className="flex items-start gap-2 rounded-md border border-indigo-100 bg-indigo-50 px-3 py-2"
+          data-testid="workflow-run-dry-run-note"
+        >
+          <Icon
+            icon={IconProp.Info}
+            className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500"
+          />
+          <div className="min-w-0 text-sm">
+            <p className="font-medium text-indigo-800">
+              {translator.translateText("Dry run (simulated)")}
+            </p>
+            <p className="mt-0.5 text-indigo-700">
+              {translator.translateText(
+                "Triggers, conditions, branches and templates were evaluated. External requests, messages and record writes were skipped.",
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       {singleStepRun && (
         <div
           className="flex items-start gap-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2"

@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#cards-and-the-look-of-a-page
 import {
   BUTTON_STATES_FILE,
   CORE_FRONTEND_DIRECTORIES,
@@ -74,6 +75,14 @@ describe("the classes the guard reads", () => {
     expect(isDisabledVariantClass("peer-disabled:opacity-50")).toBe(false);
     expect(isDisabledVariantClass("group-disabled:opacity-50")).toBe(false);
     expect(isDisabledVariantClass("disabled")).toBe(false);
+  });
+
+  test("not a word of a sentence that ends a clause with a colon, though every utility after one still is", () => {
+    // XCP-ng's topology (#10995): "The host is disabled: XAPI starts no VM on it until it is enabled."
+    expect(isDisabledVariantClass("disabled:")).toBe(false);
+    expect(isDisabledVariantClass("md:disabled:")).toBe(false);
+    expect(isDisabledVariantClass("disabled:opacity-60")).toBe(true);
+    expect(isDisabledVariantClass("md:disabled:opacity-50")).toBe(true);
   });
 
   test("the not-allowed cursor on its own", () => {

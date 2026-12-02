@@ -1,11 +1,14 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
 import Card from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import Route from "Common/Types/API/Route";
@@ -38,6 +41,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -58,7 +62,7 @@ import GoldenMetricTile, {
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
 import { HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/HostMetricDescriptions";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -78,6 +82,11 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
+import { formatHostBytes } from "../Utils/HostFacts";
 /*
  * The OTel hostmetrics `process` scraper attaches per-process identity
  * (pid, executable name, command, owner) to the *resource*, which ingest
@@ -114,39 +123,28 @@ interface ProcessStats {
   openFds: number | null;
 }
 
+// The tiles' figures in the reader's digits (#7106); English as before.
 const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 };
 
 const formatInt: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return Math.round(value).toString();
+  return formatReaderFigure(Math.round(value), { decimals: 0 });
 };
 
-const formatBytes: (value: number | null | undefined) => string = (
-  value: number | null | undefined,
-): string => {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
-  }
-  const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v: number = value;
-  let i: number = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
-};
+// Sizes as every host page writes them: "512 MiB", plain bytes whole (HostFacts).
+const formatBytes: (value: number | null | undefined) => string =
+  formatHostBytes;
 
 /*
  * Tile values use a short recent-window mean regardless of how wide
@@ -877,16 +875,13 @@ const HostProcessView: FunctionComponent<
                     idx: number,
                   ): ReactElement => {
                     return (
-                      <span
+                      <Pill
                         key={`chip-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        <span className="font-medium">{chip.label}</span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
                 )}
@@ -902,7 +897,7 @@ const HostProcessView: FunctionComponent<
     if (isInitialLoading) {
       return (
         <div className="mb-6">
-          <PageLoader isVisible={true} />
+          <StatTilesSkeleton kind="golden" />
         </div>
       );
     }
@@ -1014,11 +1009,13 @@ const HostProcessView: FunctionComponent<
       return (
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between mb-3">
-            <div className="flex min-w-0 items-center gap-1">
-              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-                {translator.translateText(params.title)}
-              </span>
-              <InfoTooltip label={params.title} text={params.description} />
+            <div className="flex min-w-0">
+              <WordsWithInfoTooltip
+                className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+                text={translator.translateText(params.title) || params.title}
+                label={params.title}
+                description={params.description}
+              />
             </div>
             <div
               className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -1057,13 +1054,15 @@ const HostProcessView: FunctionComponent<
     };
 
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-              {translator.translateText(params.title)}
-            </span>
-            <InfoTooltip label={params.title} text={params.description} />
+          <div className="flex min-w-0">
+            <WordsWithInfoTooltip
+              className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+              text={translator.translateText(params.title) || params.title}
+              label={params.title}
+              description={params.description}
+            />
           </div>
           <div
             className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -1071,16 +1070,23 @@ const HostProcessView: FunctionComponent<
             <Icon icon={params.icon} className={`h-3.5 w-3.5 ${colors.text}`} />
           </div>
         </div>
-        <LineChartElement
-          data={withTranslatedSeriesNames(params.data, translator)}
-          xAxis={xAxis}
-          yAxis={yAxis}
-          curve={params.curve ?? ChartCurve.MONOTONE}
-          sync={true}
-          syncid={`host-process-view-${modelId.toString()}-${pid}`}
-          heightInPx={180}
-          showLegend={params.showLegend ?? false}
-        />
+        {/*
+         * At the foot of its card: a row of cards grows to its tallest - a
+         * legend on two lines, in German or on a phone - and the plots and
+         * time axes still line up under the hover line they share (#7125).
+         */}
+        <div className="mt-auto">
+          <LineChartElement
+            data={withTranslatedSeriesNames(params.data, translator)}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            curve={params.curve ?? ChartCurve.MONOTONE}
+            sync={true}
+            syncid={`host-process-view-${modelId.toString()}-${pid}`}
+            heightInPx={180}
+            showLegend={params.showLegend ?? false}
+          />
+        </div>
       </div>
     );
   };
@@ -1097,8 +1103,11 @@ const HostProcessView: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1110,8 +1119,11 @@ const HostProcessView: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };

@@ -11,8 +11,15 @@ import {
   SessionReplayCaptureTrigger,
   SessionReplayConfigResponse,
   SessionReplayConsentMode,
+  SessionReplayCustomSignalConfig,
   SessionReplayMaskingMode,
 } from "./Contract";
+import { readCustomSignals } from "./CustomSignals";
+import {
+  ProductAnalyticsRecorderConfig,
+  normalizeProductAnalyticsUserPropertyKeys,
+  readProductAnalyticsRecorderConfig,
+} from "./ProductAnalyticsContract";
 import { ReplayStorage } from "./Storage";
 
 export const CONFIG_FETCH_TIMEOUT_MS: number = 5_000;
@@ -76,6 +83,16 @@ export interface ReplayConnectivity {
   subscribe(listener: (isConnected: boolean | null) => void): () => void;
 }
 
+/*
+ * The part of the application's frustration settings this recorder acts on:
+ * its own tap, page, event and error signals (issues #6443, #6517). Kept under the
+ * response's own field name so a cached policy is read back by the same
+ * normalizeReplayConfig as a fresh one.
+ */
+export interface ResolvedFrustrationSignals {
+  customSignals: Array<SessionReplayCustomSignalConfig>;
+}
+
 export interface ResolvedReplayConfig {
   enabled: boolean;
   captureTrigger: SessionReplayCaptureTrigger;
@@ -85,6 +102,22 @@ export interface ResolvedReplayConfig {
   captureUserIdentity: boolean;
   configEpoch: number;
   isTargeted: boolean;
+  frustrationSignals: ResolvedFrustrationSignals;
+  /*
+   * Product analytics events (issue #6629): whether the app also sends its
+   * session starts, screens, track() events and metric() points - from
+   * every session, recorded or not - and which identify() traits they may
+   * carry. Kept under the response's own field name, like
+   * frustrationSignals, so a cached policy reads back the same.
+   */
+  productAnalytics: ProductAnalyticsRecorderConfig;
+  /*
+   * Readable event properties (issue #7501): the keys whose short token
+   * values a track() property or a metric() attribute keeps as written,
+   * though this recorder masks all text. Kept under the response's own
+   * field name too; a cached policy from before it reads as none.
+   */
+  readableEventPropertyKeys: Array<string>;
   disabledReason?: string;
 }
 
@@ -267,6 +300,9 @@ function failClosed(reason: string): ResolvedReplayConfig {
     captureUserIdentity: false,
     configEpoch: 0,
     isTargeted: false,
+    frustrationSignals: { customSignals: [] },
+    productAnalytics: { enabled: false, userPropertyKeys: [] },
+    readableEventPropertyKeys: [],
     disabledReason: reason,
   };
 }
@@ -311,6 +347,27 @@ export function normalizeReplayConfig(value: unknown): ResolvedReplayConfig {
         ? config.configEpoch
         : 0,
     isTargeted: config.isTargeted === true,
+    /*
+     * A server from before frustration settings sends none: no signals of
+     * the application's own, which is what such an application has.
+     */
+    frustrationSignals: {
+      customSignals: readCustomSignals(config.frustrationSignals),
+    },
+    /*
+     * Absent - a server from before product analytics, or an application
+     * with it off - reads as off, so no batch is sent nobody asked for.
+     */
+    productAnalytics: readProductAnalyticsRecorderConfig(
+      config.productAnalytics,
+    ),
+    /*
+     * Read as product analytics reads the traits it keeps, as Common's
+     * normalizeSessionReplayReadablePropertyKeys does: absent, none.
+     */
+    readableEventPropertyKeys: normalizeProductAnalyticsUserPropertyKeys(
+      config.readableEventPropertyKeys,
+    ),
   };
   if (typeof config.disabledReason === "string") {
     resolved.disabledReason = config.disabledReason.slice(0, 100);

@@ -20,11 +20,15 @@ import Response from "Common/Server/Utils/Response";
 import logger from "Common/Server/Utils/Logger";
 import RunbookService from "Common/Server/Services/RunbookService";
 import RunbookExecutionService from "Common/Server/Services/RunbookExecutionService";
+import AuditLogService from "Common/Server/Services/AuditLogService";
+import OnBehalfOfProps from "Common/Server/Utils/AuditLog/OnBehalfOfProps";
 import RunnerJobService from "Common/Server/Services/RunnerJobService";
 import IncidentService from "Common/Server/Services/IncidentService";
 import AlertService from "Common/Server/Services/AlertService";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import Alert from "Common/Models/DatabaseModels/Alert";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import RunbookExecutionStatus from "Common/Types/Runbook/RunbookExecutionStatus";
 import RunbookTriggerType from "Common/Types/Runbook/RunbookTriggerType";
@@ -40,6 +44,9 @@ import {
 import RunRunbook from "../Services/RunRunbook";
 import RunbookRunAccess from "Common/Server/Utils/Runbook/RunbookRunAccess";
 import { RunbookStarterClass } from "Common/Server/Utils/Runbook/RunbookStarter";
+import RunbookPrivateRecordAccess from "Common/Server/Utils/Runbook/RunbookPrivateRecordAccess";
+import ServerProductRoutes from "Common/Server/Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "Common/Types/Product/ProductKey";
 
 export default class RunbookAPI {
   public router!: ExpressRouter;
@@ -50,24 +57,28 @@ export default class RunbookAPI {
     this.router.post(
       `/run/:runbookId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks),
       this.runRunbook,
     );
 
     this.router.post(
       `/execution/:executionId/step/:stepId/complete`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks),
       this.completeManualStep,
     );
 
     this.router.post(
       `/execution/:executionId/step/:stepId/skip`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks),
       this.skipStep,
     );
 
     this.router.post(
       `/execution/:executionId/cancel`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Runbooks),
       this.cancelExecution,
     );
   }
@@ -171,21 +182,31 @@ export default class RunbookAPI {
        * The linked event must live in the caller's project. Without this an
        * execution in project A could carry project B's incidentId, and any
        * server-side consumer that dereferences it with isRoot (the AI step's
-       * trigger context does) would surface another tenant's data.
+       * trigger context does) would surface another tenant's data. Read
+       * with whether it is private, for the check of its owners below.
        */
+      const linked: {
+        incident?: Incident | null;
+        alert?: Alert | null;
+      } = {};
+
       if (typeof incidentIdRaw === "string" && incidentIdRaw.length > 0) {
         const incidentId: ObjectID = new ObjectID(incidentIdRaw);
         await assertBelongsToProject({
           entityName: "Incident",
           projectId,
           findProjectId: async (): Promise<ObjectID | undefined> => {
-            return (
-              await IncidentService.findOneById({
+            const incident: Incident | null = await IncidentService.findOneById(
+              {
                 id: incidentId,
-                select: { projectId: true },
+                select: { projectId: true, isPrivate: true },
                 props: { isRoot: true },
-              })
-            )?.projectId;
+              },
+            );
+
+            linked.incident = incident;
+
+            return incident?.projectId;
           },
         });
         execution.incidentId = incidentId;
@@ -196,13 +217,15 @@ export default class RunbookAPI {
           entityName: "Alert",
           projectId,
           findProjectId: async (): Promise<ObjectID | undefined> => {
-            return (
-              await AlertService.findOneById({
-                id: alertId,
-                select: { projectId: true },
-                props: { isRoot: true },
-              })
-            )?.projectId;
+            const alert: Alert | null = await AlertService.findOneById({
+              id: alertId,
+              select: { projectId: true, isPrivate: true },
+              props: { isRoot: true },
+            });
+
+            linked.alert = alert;
+
+            return alert?.projectId;
           },
         });
         execution.alertId = alertId;
@@ -254,9 +277,30 @@ export default class RunbookAPI {
         props: props,
       });
 
+      /*
+       * A run linked to a private incident or alert is started only with the
+       * permissions of the teams that own it, of the people named as its
+       * owners, and of Project Owners and Admins (#8913): the record was
+       * read above as the caller's, so one they do not see was answered as
+       * missing; one they see but their teams that own it may not run
+       * runbooks for is refused here, saying why, and nothing runs.
+       */
+      await RunbookPrivateRecordAccess.assertMayStartFor({
+        props: props,
+        incidentId: execution.incidentId,
+        alertId: execution.alertId,
+        readIncident: linked.incident,
+        readAlert: linked.alert,
+      });
+
+      /*
+       * Written as OneUptime - the run permissions let the caller start it,
+       * not the model's create permission - but in their name, so the audit
+       * log says who started the run, not System.
+       */
       const created: RunbookExecution = await RunbookExecutionService.create({
         data: execution,
-        props: { isRoot: true },
+        props: OnBehalfOfProps.get(props),
       });
 
       await RunRunbook.startExecution({
@@ -386,12 +430,17 @@ export default class RunbookAPI {
             runbookId: true,
             status: true,
             stepExecutions: true,
+            // The private record it may be linked to. See assertMayAdvanceRunOf.
+            incidentId: true,
+            alertId: true,
           },
           props: { isRoot: true },
         });
 
       if (!execution) {
-        throw new NotFoundException("Runbook execution not found");
+        throw new NotFoundException(
+          "OneUptime could not find this runbook run. It may have been deleted.",
+        );
       }
 
       CommonAPI.assertResourceBelongsToProject({
@@ -402,7 +451,7 @@ export default class RunbookAPI {
       await assertMayAdvanceRunOf({
         databaseProps: props,
         projectId,
-        runbookId: execution.runbookId,
+        execution: execution,
       });
 
       if (
@@ -431,6 +480,13 @@ export default class RunbookAPI {
         }
       }
 
+      /*
+       * Written as OneUptime - the run permissions above let the caller
+       * cancel it, not the model's update permission - but in their name:
+       * the audit log says who cancelled the run, and that its status went
+       * to Cancelled, which only OneUptime writes and the audit defaults
+       * leave out of every other entry.
+       */
       await RunbookExecutionService.updateOneById({
         id: new ObjectID(executionId),
         data: {
@@ -438,7 +494,8 @@ export default class RunbookAPI {
           completedAt: new Date(),
           stepExecutions: stepExecutions as unknown as JSONArray,
         } as unknown as JSONObject,
-        props: { isRoot: true },
+        props: OnBehalfOfProps.get(props),
+        auditLogIncludeColumns: ["status"],
       });
 
       await RunnerJobService.cancelJobsForExecution({
@@ -458,21 +515,28 @@ export default class RunbookAPI {
  * A run is moved along - a step completed or skipped, the run cancelled - by
  * whoever may run its runbook (RunbookRunAccess). A run whose runbook is
  * gone is left to the run permissions alone: there are no labels left to
- * weigh.
+ * weigh. A run linked to a private incident or alert is moved along only
+ * through the teams that own it (RunbookPrivateRecordAccess, #8913), and is
+ * answered as missing to someone who does not see the record.
  */
 async function assertMayAdvanceRunOf(data: {
   databaseProps: DatabaseCommonInteractionProps;
   projectId: ObjectID;
-  runbookId: ObjectID | undefined;
+  execution: RunbookExecution;
 }): Promise<void> {
-  if (!data.runbookId) {
+  await RunbookPrivateRecordAccess.assertMayAdvance({
+    props: data.databaseProps,
+    execution: data.execution,
+  });
+
+  if (!data.execution.runbookId) {
     return;
   }
 
   await RunbookRunAccess.assertMayAdvance({
     databaseProps: data.databaseProps,
     projectId: data.projectId,
-    runbookId: data.runbookId,
+    runbookId: data.execution.runbookId,
   });
 }
 
@@ -520,6 +584,12 @@ async function assertBelongsToProject(data: {
  * until a Worker takes it and marks it Running. Scheduled is what the
  * stuck-execution sweep leaves alone, so a resume waiting behind a busy queue
  * is not failed for making no progress.
+ *
+ * The write goes round DatabaseService's hooks, so its audit entry is
+ * recorded here, by the person (their props), once the action stands: after
+ * the write lands, and, for a step that resumes the run, once the run is
+ * queued or its pause could not be put back. A refused or lost write, and
+ * one whose pause was put back, record nothing.
  */
 async function advanceStep(args: {
   action: RunbookStepAction;
@@ -537,9 +607,13 @@ async function advanceStep(args: {
         _id: true,
         projectId: true,
         runbookId: true,
+        runbookNameSnapshot: true,
         status: true,
         stepExecutions: true,
         version: true,
+        // The private record it may be linked to. See assertMayAdvanceRunOf.
+        incidentId: true,
+        alertId: true,
       },
       props: { isRoot: true },
     });
@@ -556,7 +630,7 @@ async function advanceStep(args: {
   await assertMayAdvanceRunOf({
     databaseProps: args.databaseProps,
     projectId: args.projectId,
-    runbookId: execution.runbookId,
+    execution: execution,
   });
 
   const stepExecutions: RunbookStepExecutionState[] =
@@ -625,7 +699,17 @@ async function advanceStep(args: {
     );
   }
 
+  const recordAction: () => Promise<void> = async (): Promise<void> => {
+    await recordStepActionInAuditLog({
+      execution,
+      stepExecutionsBefore,
+      stepExecutionsAfter: stepExecutions,
+      props: args.databaseProps,
+    });
+  };
+
   if (!decision.resumesExecution) {
+    await recordAction();
     return;
   }
 
@@ -640,19 +724,22 @@ async function advanceStep(args: {
      * Put the pause back — unless a Worker has taken the run after all — so
      * the request can simply be retried.
      */
+    let isPauseRestored: boolean = false;
+
     try {
-      await RunbookExecutionService.compareAndSetColumnsByIdWithoutHooks({
-        id: new ObjectID(args.executionId),
-        data: {
-          stepExecutions: stepExecutionsBefore,
-          status: RunbookExecutionStatus.WaitingForManualStep,
-          ...(version !== undefined ? { version: version + 2 } : {}),
-        } as unknown as PartialEntity<RunbookExecution>,
-        expectedData: {
-          status: RunbookExecutionStatus.Scheduled,
-          ...(version !== undefined ? { version: version + 1 } : {}),
-        } as unknown as PartialEntity<RunbookExecution>,
-      });
+      isPauseRestored =
+        await RunbookExecutionService.compareAndSetColumnsByIdWithoutHooks({
+          id: new ObjectID(args.executionId),
+          data: {
+            stepExecutions: stepExecutionsBefore,
+            status: RunbookExecutionStatus.WaitingForManualStep,
+            ...(version !== undefined ? { version: version + 2 } : {}),
+          } as unknown as PartialEntity<RunbookExecution>,
+          expectedData: {
+            status: RunbookExecutionStatus.Scheduled,
+            ...(version !== undefined ? { version: version + 1 } : {}),
+          } as unknown as PartialEntity<RunbookExecution>,
+        });
     } catch (rollbackError) {
       logger.error(
         `Runbook execution ${args.executionId} could not be queued to resume, and its pause could not be restored:`,
@@ -661,6 +748,62 @@ async function advanceStep(args: {
       logger.error(rollbackError, { service: "runbook" });
     }
 
+    // The pause stayed undone - a Worker took the run - so the action stands.
+    if (!isPauseRestored) {
+      await recordAction();
+    }
+
     throw err;
   }
+
+  await recordAction();
+}
+
+/*
+ * A step approved, completed or skipped, in the run's audit log (it rolls up
+ * to its runbook's Audit Logs): an Update entry by the person, whose step
+ * list reads as what they did - "Approved "Restart the API" (step 3)" - and
+ * never as the list, so no step's output and no note they typed is in it
+ * (AuditLogColumnSummaries). The run's status going back to Scheduled is
+ * OneUptime's bookkeeping of what they did, and stays out, as the audit
+ * defaults leave it out of every entry. Like every audit write, it never
+ * fails the action it records (AuditLogService).
+ */
+async function recordStepActionInAuditLog(data: {
+  execution: RunbookExecution;
+  stepExecutionsBefore: JSONArray;
+  stepExecutionsAfter: Array<RunbookStepExecutionState>;
+  props: DatabaseCommonInteractionProps;
+}): Promise<void> {
+  const before: RunbookExecution = new RunbookExecution(
+    new ObjectID(data.execution._id!.toString()),
+  );
+
+  if (data.execution.projectId) {
+    before.projectId = data.execution.projectId;
+  }
+
+  if (data.execution.runbookId) {
+    before.runbookId = data.execution.runbookId;
+  }
+
+  if (data.execution.runbookNameSnapshot) {
+    before.runbookNameSnapshot = data.execution.runbookNameSnapshot;
+  }
+
+  if (data.execution.status) {
+    before.status = data.execution.status;
+  }
+
+  before.stepExecutions = data.stepExecutionsBefore;
+
+  await AuditLogService.recordUpdate({
+    model: new RunbookExecution(),
+    before,
+    updatedFields: {
+      stepExecutions: data.stepExecutionsAfter as unknown as JSONArray,
+    },
+    itemId: new ObjectID(data.execution._id!.toString()),
+    props: data.props,
+  });
 }

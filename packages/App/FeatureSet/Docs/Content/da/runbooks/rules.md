@@ -1,6 +1,6 @@
 # Runbook-regler
 
-Runbook-regler starter runbooks automatisk, når en **hændelse**, en **advarsel** eller en **planlagt vedligeholdelsesbegivenhed** oprettes, så ingen skal huske at køre dem midt i et nedbrud. Hvert produkt har sin egen regelside i sin menu **Regler**:
+Runbook-regler starter runbooks automatisk, når en **hændelse**, en **advarsel** eller en **vedligeholdelseshændelse** oprettes, så ingen skal huske at køre dem midt i et nedbrud. Hvert produkt har sin egen regelside i sin menu **Regler**:
 
 - Hændelser → Regler → **Runbook-regler**
 - Advarsler → Regler → **Runbook-regler**
@@ -35,21 +35,21 @@ Når en regel udløses, sker følgende for hvert runbook, den nævner:
 1. Runbooket indlæses.
 2. Dets trin kopieres som et **øjebliksbillede** over på en ny runbook-udførelse.
 3. Udførelsen sættes i runbook-workerens kø.
-4. Udførelsen knyttes til kildeenheden: den vises på siden **Runbooks** for hændelsen, advarslen eller den planlagte vedligeholdelsesbegivenhed og på runbookets liste **Udførelser**.
+4. Udførelsen knyttes til kildeenheden: den vises på siden **Runbooks** for hændelsen, advarslen eller vedligeholdelseshændelsen og på runbookets liste **Udførelser**.
 
 Du kan se alle kørsler, startet af en regel eller ej, under **Runbooks → Udførelser**, filtreret efter status, runbook eller startdato.
 
 ## Før du går i gang
 
 - **Et runbook, der kan køre.** Det skal have mindst ét trin og **Kør dette runbook** slået til på dets side **Indstillinger**. Se [Skriv et runbook](/docs/runbooks/authoring).
-- **Tilladelse til at administrere regler.** Project Owner, Project Admin og Runbook Admin opretter runbook-regler, ligesom alle med tilladelsen **Create Runbook Rule**.
+- **Tilladelse til at administrere regler.** Projektejer, Projektadministrator og Runbook-administrator opretter runbook-regler, ligesom alle med tilladelsen **Create Runbook Rule**.
 
 ## Opret en runbook-regel
 
 :::steps
 ### Åbn Runbook-regler
 
-I **Hændelser**, **Advarsler** eller **Planlagt vedligeholdelse** åbner du **Regler → Runbook-regler** og klikker på **Opret Runbook Rule**.
+I **Hændelser**, **Advarsler** eller **Planlagt vedligeholdelse** åbner du **Regler → Runbook-regler** og klikker på **Opret Runbook-regel**.
 
 ### Tilføj betingelser
 
@@ -57,7 +57,7 @@ Under **Match** starter **Gælder for** på hver ny begivenhed af denne slags, f
 
 ### Vælg runbooks
 
-Under **Runbooks** vælger du et eller flere **Driftsmanualer til at starte**. Reglens **Navn** følger dem, for eksempel "Kør Database failover", indtil du skriver dit eget, og en **Beskrivelse** venter under **Flere felter**. Klik på **Opret Runbook Rule**. Reglen er aktiv, så snart den er oprettet, og vises på listen med status **Aktiveret**.
+Under **Runbooks** vælger du et eller flere **Driftsmanualer til at starte**. Reglens **Navn** følger dem, for eksempel "Kør Database failover", indtil du skriver dit eget, og en **Beskrivelse** venter under **Flere felter**. Klik på **Opret Runbook-regel**. Reglen er aktiv, så snart den er oprettet, og vises på listen med status **Aktiveret**.
 :::
 
 ## En regels opbygning
@@ -72,17 +72,17 @@ Under **Runbooks** vælger du et eller flere **Driftsmanualer til at starte**. R
 
 ## Betingelser
 
-Hver betingelse sammenligner én ting ved hændelsen, advarslen eller den planlagte vedligeholdelsesbegivenhed med en værdi, du angiver. En runbook-regel tilbyder de samme kriterier som produktets andre regler: en runbook-regel for hændelser matcher på det samme som en privatlivs- eller vagtregel for hændelser.
+Hver betingelse sammenligner én ting ved hændelsen, advarslen eller vedligeholdelseshændelsen med en værdi, du angiver. En runbook-regel tilbyder de samme kriterier som produktets andre regler: en runbook-regel for hændelser matcher på det samme som en privatlivs- eller vagtregel for hændelser.
 
 | Kriterium | Hvad det kontrollerer |
 | --- | --- |
-| **Monitorer** | De monitorer, hændelsen eller den planlagte vedligeholdelsesbegivenhed berører, eller den monitor, der udløste advarslen. |
-| **Hændelse Alvorligheder** / **Advarsel Alvorligheder** | Hændelsens eller advarslens alvorlighed. Planlagte vedligeholdelsesbegivenheder har ingen alvorlighed, så deres regler tilbyder det ikke. |
+| **Monitorer** | De monitorer, hændelsen eller vedligeholdelseshændelsen berører, eller den monitor, der udløste advarslen. |
+| **Alvorlighedsgrader for hændelser** / **Alvorlighedsgrader for advarsler** | Hændelsens eller advarslens alvorlighed. Vedligeholdelseshændelser har ingen alvorlighed, så deres regler tilbyder det ikke. |
 | **Hændelsesetiketter** / **Advarselsmærkater** / **Begivenhedsetiketter** | Etiketterne på selve hændelsen, advarslen eller begivenheden, inklusive dem, etiketregler tilføjede ved oprettelsen. |
-| **Overvågningsetiketter** | Etiketterne på dens monitorer. Giv dine monitorer etiketten `production` eller `staging` for kun at køre et runbook i ét miljø. |
+| **Monitoretiketter** | Etiketterne på dens monitorer. Giv dine monitorer etiketten `production` eller `staging` for kun at køre et runbook i ét miljø. |
 | **Hændelsestitel** / **Advarselstitel** / **Begivenhedstitel** | Dens titel. |
 | **Hændelsesbeskrivelse** / **Beskrivelse af advarsel** | Dens beskrivelse (også for begivenheder, hvor dashboardet bruger samme betegnelse). |
-| **Overvågningsnavn** / **Overvågningsbeskrivelse** | Navnet eller beskrivelsen af dens monitorer. |
+| **Monitornavn** / **Monitorbeskrivelse** | Navnet eller beskrivelsen af dens monitorer. |
 
 Vælg en operator for hver betingelse:
 
@@ -95,10 +95,10 @@ Med to eller flere betingelser vælger du **Alle skal matche** (hver betingelse 
 
 - En regel uden betingelser gælder hver begivenhed af dens type (en global "kør altid"-regel).
 - Flere regler kan matche samme begivenhed. Hvert match udløses, og foreningsmængden af deres runbooks kører: hvert runbook får sin egen udførelse, og et runbook, som to matchende regler nævner, kører én gang.
-- Monitorbetingelser kontrolleres én monitor ad gangen. Med **Alle skal matche** kræver "**Overvågningsnavn** indeholder `api`" og "**Overvågningsetiketter** har en af _Production_" én monitor, der opfylder begge, ikke én monitor for hver.
+- Monitorbetingelser kontrolleres én monitor ad gangen. Med **Alle skal matche** kræver "**Monitornavn** indeholder `api`" og "**Monitoretiketter** har en af _Production_" én monitor, der opfylder begge, ikke én monitor for hver.
 - Runbook-regler kører efter etiketregler, så en etiket, som en etiketregel sætter på en ny hændelse, advarsel eller begivenhed, kan starte et runbook.
 - En hændelse eller advarsel, der oprettes allerede løst, starter intet runbook: den var forbi, før den blev registreret. Se [Erklæret allerede bekræftet eller løst](/docs/incidents/declaring-incidents#erklæret-allerede-bekræftet-eller-løst).
-- En betingelse på et andet produkts alvorlighed — f.eks. **Advarsel Alvorligheder** i en hændelsesregel — kan aldrig blive sand, så API'et nægter at gemme den.
+- En betingelse på et andet produkts alvorlighed — f.eks. **Alvorlighedsgrader for advarsler** i en hændelsesregel — kan aldrig blive sand, så API'et nægter at gemme den.
 - Regler evalueres én gang, når begivenheden oprettes. At redigere en hændelses titel, alvorlighed eller etiketter senere udløser ikke reglerne igen.
 
 ## Eksempler
@@ -165,7 +165,7 @@ Regler ser begivenheden, som den blev oprettet, med de etiketter, etiketregler t
 :::
 
 :::details API'et afviser en regel med "can only be used by"
-Et alvorlighedskriterium hører til ét produkt. **Advarsel Alvorligheder** i en hændelsesregel, eller **Hændelse Alvorligheder** i en advarselsregel, kunne aldrig matche, så reglen afvises med en meddelelse som "Alert Severities can only be used by alert runbook rules." Fjern den betingelse. Dashboardet tilbyder kun hvert produkts egne kriterier.
+Et alvorlighedskriterium hører til ét produkt. **Alvorlighedsgrader for advarsler** i en hændelsesregel, eller **Alvorlighedsgrader for hændelser** i en advarselsregel, kunne aldrig matche, så reglen afvises med en meddelelse som "Alert Severities can only be used by alert runbook rules." Fjern den betingelse. Dashboardet tilbyder kun hvert produkts egne kriterier.
 :::
 
 ## Næste skridt

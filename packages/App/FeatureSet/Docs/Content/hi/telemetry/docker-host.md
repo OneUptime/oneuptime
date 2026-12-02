@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_SERVICE_TOKEN` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `DOCKER_HOST_NAME` | नहीं | OneUptime में होस्ट का नाम। डिफ़ॉल्ट `docker-host` है, इसलिए हर होस्ट को उसका अपना नाम दें। |
 | `DOCKER_API_VERSION` | नहीं | Docker Engine API का वह संस्करण जिसमें एजेंट बात करता है। डिफ़ॉल्ट रूप से खाली: एजेंट इसे डेमन के साथ तय करता है, इसलिए 20.10 और उसके बाद का हर Docker Engine काम करता है। इसे केवल कोई संस्करण पिन करने के लिए सेट करें ([समस्या निवारण](#समस्या-निवारण) देखें)। |
+| `ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक | नहीं | आपके अपने कलेक्टर operators, हर एक अपने वेरिएबल में JSON के रूप में, ऐसे लॉग फ़ॉर्मेट के लिए जिसे एजेंट नहीं पढ़ता। [अपना खुद का लॉग फ़ॉर्मेट पढ़ना](#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना) देखें। |
 
 कोई मान बदलने के लिए एजेंट हटाएँ और उसका कमांड फिर से चलाएँ (Docker CLI), या `docker-compose.yml` संपादित करें और `docker compose up -d` चलाएँ (Docker Compose)।
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | कंटेनर मेट्रिक्स | CPU (उपयोग, प्रतिशत, थ्रॉटलिंग), मेमोरी (उपयोग, सीमा, प्रतिशत), नेटवर्क और ब्लॉक I/O, अपटाइम, रीस्टार्ट और प्रक्रियाओं की संख्या, हर कंटेनर के लिए, हर 30 सेकंड में। |
 | कंटेनर लॉग | हर कंटेनर का stdout और stderr, उसकी `json-file` लॉग फ़ाइल से। |
 
-हर कंटेनर के मेट्रिक्स और लॉग उस कंटेनर के नाम वाली सेवा के अंतर्गत दर्ज होते हैं। हर लॉग लाइन को उसमें बताए स्तर से गंभीरता मिलती है, जैसे `[ERROR]`, `level=warn` या `{"level":"info"}`; जो लाइन कोई स्तर नहीं बताती वह अपनी स्ट्रीम की गंभीरता लेती है: stderr `ERROR` है, stdout `INFO`। व्हाइटस्पेस या बंद कोष्ठक से शुरू होने वाली लाइनें पिछली लाइन से जुड़ जाती हैं, इसलिए स्टैक ट्रेस एक रिकॉर्ड के रूप में आता है। एजेंट के अपने लॉग छोड़ दिए जाते हैं।
+हर कंटेनर के मेट्रिक्स और लॉग उस कंटेनर के नाम वाली सेवा के अंतर्गत दर्ज होते हैं। हर लॉग लाइन को उसमें बताए स्तर से गंभीरता मिलती है, जैसे `[ERROR]`, `level=warn` या `{"level":"info"}`, और किसी एक्सेप्शन का ट्रेसबैक `ERROR` गिना जाता है। जो लाइन कोई स्तर नहीं बताती वह stdout पर `INFO` है, और stderr पर, जहाँ प्रोग्राम हर स्तर के अपने डायग्नॉस्टिक लिखते हैं, उसकी कोई गंभीरता नहीं होती। व्हाइटस्पेस या बंद कोष्ठक से शुरू होने वाली लाइनें पिछली लाइन से जुड़ जाती हैं, इसलिए स्टैक ट्रेस एक रिकॉर्ड के रूप में आता है। एजेंट के अपने लॉग छोड़ दिए जाते हैं।
 
 [Docker मॉनिटर](/docs/monitor/docker-monitor#इकट्ठा-किए-गए-मेट्रिक्स) हर मेट्रिक और उसका अर्थ सूचीबद्ध करता है।
 
@@ -202,6 +203,33 @@ services:
 
 फिर Docker फिर से शुरू करें और कंटेनर दोबारा बनाएँ। कंटेनर वही लॉग ड्राइवर रखता है जिसके साथ वह बना था, इसलिए उसे फिर से शुरू करना काफ़ी नहीं।
 
+## अपना खुद का लॉग फ़ॉर्मेट पढ़ना
+
+एजेंट उन फ़ॉर्मेट के स्तर पढ़ता है जिनमें ज़्यादातर प्रोग्राम लॉग लिखते हैं। जिस फ़ॉर्मेट को वह नहीं पढ़ता, जैसे आपके संगठन में बना कोई फ़ॉर्मेट, उसके लिए उसे अपने खुद के अधिकतम पाँच कलेक्टर operators दें, हर एक को JSON के रूप में `ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक के वेरिएबल में। ये हर कंटेनर लॉग लाइन पर चलते हैं: एजेंट द्वारा उसका कंटेनर और स्ट्रीम पढ़ने के बाद, और लाइन का स्तर पढ़ने से पहले। किसी लाइन का स्तर सेट करने के लिए उसे `attributes.severity_text` में ऐसे शब्द के रूप में लिखें जिसे एजेंट पढ़ता है, जैसे `ERROR`, `warn` या `critical`, और लाइन को `severity-router` को सौंपें, जो एजेंट का पहला चरण है। जो operator गंभीरता खुद सेट करता है, जैसे `severity_parser`, उसका नतीजा ओवरराइट हो जाता है: एजेंट आपके operators के बाद हर लाइन का स्तर पढ़ता है।
+
+`<<E>> payment failed` जैसी लाइनों के लिए, जिनमें अक्षर ही स्तर है:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+जिस operator को कलेक्टर बना नहीं सकता, उसके साथ वह शुरू ही नहीं होता, इसलिए एजेंट के चलाने से पहले operators को जाँचें:
+
+- इन्हें सेट करके चलाया गया `install.sh` आपके मौजूदा एजेंट को छूने से पहले इन्हें कलेक्टर के अपने `validate` से जाँचता है। अगर कलेक्टर इन्हें अस्वीकार करता है, तो स्क्रिप्ट कलेक्टर के संदेश के साथ रुक जाती है, और आपका एजेंट चलता रहता है।
+- Docker Compose के साथ, इन्हें `docker-compose.yml` के बगल की `.env` में रखें, हर मान सिंगल कोट्स में, और `docker compose up -d` चलाएँ। `oneuptime-docker-agent-config-check` सेवा पहले यही जाँच चलाती है, और एजेंट तभी शुरू होता है जब जाँच सफल हो।
+- Docker CLI के साथ, एजेंट के बाकी वेरिएबल देकर जाँच खुद चलाएँ, और फिर एजेंट को उन्हीं `-e` फ़्लैग के साथ शुरू करें:
+
+```bash
+docker run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e DOCKER_HOST_NAME="my-docker-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Kubernetes एजेंट](/docs/telemetry/kubernetes-agent#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना) उदाहरण के operators को समझाता है, जिन्हें Kubernetes एजेंट भी स्वीकार करता है।
+
 ## एजेंट अपग्रेड करना
 
 जब एजेंट आपके OneUptime से पुराना होता है, तो होस्ट के **अवलोकन** पर **एजेंट संस्करण** के बगल में एक चेतावनी चिह्न दिखता है। ये कमांड देखने के लिए उसे चुनें।
@@ -243,7 +271,7 @@ docker compose down
 
 ## AI एजेंट
 
-ऊपर के कमांड और Compose फ़ाइल, Docker एजेंट का [`install.sh`](https://oneuptime.com/install/docker-agent) और उसकी [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml), सभी **Docker AI एजेंट** चलाते हैं: एक दूसरा कंटेनर, `oneuptime-docker-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो वे केवल-पढ़ने वाले `docker` कमांड चलाता है जो OneUptime AI इस होस्ट पर किसी घटना या अलर्ट की जाँच करते समय माँगता है — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित कंटेनर को फिर से शुरू करने जैसे सुधार लागू करता है। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` और `DOCKER_HOST_NAME` पढ़ता है, इसलिए ठीक इसी होस्ट की सेवा करता है, और OneUptime में होस्ट के **AI एजेंट** पेज पर दिखता है।
+ऊपर के कमांड और Compose फ़ाइल, Docker एजेंट का [`install.sh`](https://oneuptime.com/install/docker-agent) और उसकी [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml), सभी **Docker AI एजेंट** चलाते हैं: एक दूसरा कंटेनर, `oneuptime-docker-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो वे केवल-पढ़ने वाले `docker` कमांड चलाता है जो OneUptime AI इस होस्ट पर किसी घटना या अलर्ट की जाँच करते समय माँगता है — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित कंटेनर को फिर से शुरू करने जैसे सुधार लागू करता है। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` और `DOCKER_HOST_NAME` पढ़ता है, इसलिए ठीक इसी होस्ट की सेवा करता है, और OneUptime में होस्ट के **AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस होस्ट की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और होस्ट का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - यह केवल-पढ़ने वाला है, जब तक आप इसे `ONEUPTIME_AI_ALLOW_WRITES=true` के साथ शुरू न करें; `ONEUPTIME_AI_WRITE_TARGETS` (उदाहरण के लिए `web-*,api-*`) सीमित करता है कि कोई सुधार किन कंटेनरों को छू सकता है। सुधार कैसे चलें यह बताने के लिए इसे `ONEUPTIME_AI_FIXES` के साथ भी शुरू करें — `ask-for-approval` (हर एक को एक व्यक्ति मंज़ूरी देता है), `automatic` या `bypass-approval` — और AI एजेंट पेज इसे केवल-पढ़ने के रूप में दिखाता है ([AI क्या कर सकता है, एजेंट द्वारा सेट](/docs/ai/infrastructure-ai-agents#ai-क्या-कर-सकता-है-एजेंट-द्वारा-सेट))।
@@ -281,7 +309,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details होस्ट डिस्कनेक्टेड दिखता है
 1. जाँचें कि एजेंट चल रहा है: `docker ps --filter name=oneuptime-docker-agent`
 2. उसके लॉग में त्रुटियाँ देखें: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. `ONEUPTIME_URL` और `ONEUPTIME_SERVICE_TOKEN` जाँचें: कुंजी एक मान्य इंजेशन कुंजी होनी चाहिए जो अक्षम न की गई हो।
+3. `ONEUPTIME_URL` और `ONEUPTIME_INGESTION_KEY` जाँचें: कुंजी एक मान्य इंजेशन कुंजी होनी चाहिए जो अक्षम न की गई हो।
 4. जाँचें कि होस्ट नेटवर्क पर आपके OneUptime URL तक पहुँच सकता है।
 :::
 

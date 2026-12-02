@@ -16,6 +16,9 @@ import {
 } from "../../../Types/Telemetry/LlmConversationApi";
 import { LlmAnswerIssue } from "../../../Types/Telemetry/LlmAnswerIssue";
 import { LlmCallKind } from "../../../Types/Telemetry/LlmCallKind";
+import { LLM_USAGE_HIDDEN_GROUP_KEY } from "../../../Types/Telemetry/LlmUsageApi";
+import { buildLlmPersonSql } from "../../../Server/Utils/Telemetry/LlmCallIdentitySql";
+import { SCRUB_HASH_TOKEN_SQL_PATTERN } from "../../../Server/Utils/Telemetry/ScrubPlaceholderSql";
 import { LlmConversationCall } from "../../../Utils/Telemetry/LlmConversationTranscript";
 
 /*
@@ -54,12 +57,18 @@ function detailQuery(
     key: { kind: LlmConversationKeyKind.Conversation, value: "conv-1" },
     startTime: new Date("2026-10-09T08:00:00.000Z"),
     endTime: new Date("2026-10-11T09:00:00.000Z"),
+    logScope: null,
     ...overrides,
   };
 }
 
 function paramValues(statement: Statement): Array<unknown> {
   return Object.values(statement.query_params);
+}
+
+// A statement's text with its parameters' numbers left out: each statement numbers its own.
+function withoutParameterNumbers(sql: string): string {
+  return sql.replace(/\{p\d+:String\}/g, "{p}");
 }
 
 describe("the list statement", () => {
@@ -128,6 +137,52 @@ describe("the list statement", () => {
     expect(having).toContain("countIf(has(llmIssues, 'refused')) > 0");
   });
 
+  /*
+   * Who took part is read past what a scrub rule left, with the one
+   * expression the Usage tab groups its spend by (#10631): an email a rule
+   * hid falls back to the id, a call whose every name was hidden is the
+   * hidden key - once, however many there were - and never "[REDACTED]", a
+   * mask or a token as somebody.
+   */
+  test("each call's person is read as the Usage tab reads it, past what a scrub rule left", () => {
+    const person: string = withoutParameterNumbers(buildLlmPersonSql().query);
+
+    expect(withoutParameterNumbers(sql)).toContain(
+      `groupUniqArrayIf(5)(llmRequestModel, llmRequestModel != '') AS models, groupUniqArrayIf(5)(${person}, ${person} != '') AS people, groupUniqArray(5)(primaryEntityId) AS serviceIds, `,
+    );
+    expect(sql).not.toContain(
+      "if(llmUserEmail != '', llmUserEmail, llmUserId)",
+    );
+    expect(paramValues(statement)).toEqual(
+      expect.arrayContaining([
+        "[REDACTED]",
+        "***",
+        SCRUB_HASH_TOKEN_SQL_PATTERN,
+        LLM_USAGE_HIDDEN_GROUP_KEY,
+      ]),
+    );
+  });
+
+  test("the summary reads no person: a conversation's figures never depend on who it was with", () => {
+    expect(
+      LlmConversationService.buildSummaryStatement(listQuery()).query,
+    ).not.toContain("llmUserEmail");
+  });
+
+  // The person filter and the search still match what was stored, a hidden id's text included.
+  test("the person filter and the search read the stored email and id, as before", () => {
+    const having: string = withoutParameterNumbers(
+      sql.slice(sql.indexOf(" HAVING ")),
+    );
+
+    expect(having).toContain(
+      "countIf(llmUserEmail ILIKE {p} OR llmUserId ILIKE {p}) > 0",
+    );
+    expect(having).toContain(
+      "(countIf(llmUserMessagePreview ILIKE {p} OR llmUserEmail ILIKE {p} OR llmUserId ILIKE {p} OR llmRequestModel ILIKE {p} OR llmAgentName ILIKE {p}) > 0 OR conversationKey ILIKE {p})",
+    );
+  });
+
   test("what a person typed is a parameter, never SQL", () => {
     expect(sql).not.toContain("DROP TABLE");
     expect(sql).not.toContain("ada");
@@ -166,6 +221,47 @@ describe("the list statement", () => {
     expect(
       LlmConversationService.buildListStatement(listQuery()).query,
     ).not.toContain(" HAVING ");
+  });
+
+  /*
+   * An agent run's or a wrapper span's repeat of what its calls report is
+   * left out (LlmCountedCallsSql), as the Usage tab and the transcript
+   * count them: a conversation run by an agent framework that records the
+   * run's totals no longer reads as twice its cost.
+   */
+  test("each model call's cost and tokens count once", () => {
+    expect(sql).toContain(
+      "sum(if((cityHash64(traceId, spanId, 'c') IN (SELECT cityHash64(traceId, ifNull(parentSpanId, ''), arrayJoin(",
+    );
+    expect(sql).toContain(
+      ", 0, llmCost)) AS costUsd, sum(if((cityHash64(traceId, spanId, 't') IN (",
+    );
+    expect(sql).toContain(
+      ", 0, llmInputTokens)) AS inputTokens, sum(if((cityHash64(traceId, spanId, 't') IN (",
+    );
+    expect(sql).toContain(", 0, llmOutputTokens)) AS outputTokens, ");
+    expect(sql).not.toContain("sum(llmCost)");
+    expect(sql).not.toContain("sum(llmInputTokens)");
+    expect(sql).not.toContain("sum(llmOutputTokens)");
+  });
+
+  /*
+   * The calls inside a wrapper are read with the caller's scope, never the
+   * conversation's filters: a filter on a model keeps the conversations
+   * that used it, and their calls of other models still cover their
+   * wrappers.
+   */
+  test("the calls inside a wrapper are read with the caller's scope alone", () => {
+    // The outer WHERE, and three figures' sets of four reads each.
+    expect(sql.split("AND primaryEntityId IN (").length - 1).toBe(13);
+    expect(sql.split("AND primaryEntityId NOT IN (").length - 1).toBe(13);
+    // The conversation filters are in the HAVING alone.
+    const having: string = sql.slice(sql.indexOf(" HAVING "));
+
+    for (const filter of ["llmRequestModel = ", "llmUserEmail ILIKE "]) {
+      expect(having).toContain(filter);
+      expect(sql.split(filter).length).toBe(having.split(filter).length);
+    }
   });
 
   test("'any' issue keeps every conversation with a problem, by status too", () => {
@@ -233,6 +329,13 @@ describe("the summary statement", () => {
   test("an outer aggregate never shares its alias with the inner column it reads", () => {
     expect(sql).toContain("sum(inner_callCount) AS callCount");
     expect(sql).not.toMatch(/sum\(callCount\) AS callCount/);
+  });
+
+  test("each model call's cost and tokens count once, as in the list", () => {
+    expect(sql).toContain(", 0, llmCost)) AS inner_costUsd, ");
+    expect(sql).toContain(", 0, llmInputTokens)) AS inner_inputTokens, ");
+    expect(sql).toContain(", 0, llmOutputTokens)) AS inner_outputTokens, ");
+    expect(sql).not.toContain("sum(llmCost)");
   });
 });
 
@@ -442,7 +545,69 @@ describe("reading rows back", () => {
     expect(call.kind).toBe(LlmCallKind.Tool);
     expect(call.content.input).toEqual([]);
     expect(call.issues).toEqual([]);
+    // A row with no email or id names nobody.
+    expect(call.userLabel).toBe("");
   });
+
+  /*
+   * A conversation's calls name their person as the list and the Usage tab
+   * do (#10631), so its header and transcript never call anyone
+   * "[REDACTED]": the id past an email a rule hid, the hidden key when a
+   * rule hid every name the call has, nobody when it named none.
+   */
+  test.each([
+    [
+      "its email, when no rule touched it",
+      "ada@example.com",
+      "user-7",
+      "ada@example.com",
+    ],
+    ["its id, past a redacted email", "[REDACTED]", "user-7", "user-7"],
+    ["its id, past a masked email", "a***@***.com", "user-7", "user-7"],
+    [
+      "its id, past a hashed email",
+      "[HASHED:3f9a1c0e7b2d4a68]",
+      "user-7",
+      "user-7",
+    ],
+    [
+      "its id, past an email a rule hid part of",
+      "ada.[REDACTED]",
+      "user-7",
+      "user-7",
+    ],
+    [
+      "the hidden key, when a rule redacted both",
+      "[REDACTED]",
+      "[REDACTED]",
+      LLM_USAGE_HIDDEN_GROUP_KEY,
+    ],
+    [
+      "the hidden key, for a masked email and no id",
+      "a***@***.com",
+      "",
+      LLM_USAGE_HIDDEN_GROUP_KEY,
+    ],
+    [
+      "the hidden key, for no email and a legacy token in the id",
+      "",
+      "auth0|[HASHED:3f9a1c0e]",
+      LLM_USAGE_HIDDEN_GROUP_KEY,
+    ],
+    ["nobody, when it named nobody", "", "", ""],
+    ["its id, past an email of whitespace", "   ", "user-7", "user-7"],
+  ])(
+    "a call's person is %s",
+    (_case: string, email: string, id: string, person: string) => {
+      const call: LlmConversationCall = LlmConversationService.toCall({
+        spanId: "s3",
+        llmUserEmail: email,
+        llmUserId: id,
+      } as unknown as JSONObject);
+
+      expect(call.userLabel).toBe(person);
+    },
+  );
 });
 
 /*
@@ -479,6 +644,37 @@ describe("the answer count statement (the AI / LLM monitor)", () => {
     ).toContain(PROJECT.toString());
   });
 
+  // #11334: a check's window holds its start and not its end.
+  test("a check's window: from its start up to its end, not included", () => {
+    const statement: ReturnType<
+      typeof LlmConversationService.buildAnswerCountStatement
+    > = LlmConversationService.buildAnswerCountStatement(
+      countQuery({ includesEnd: false }),
+    );
+
+    expect(statement.query).toContain("AND startTime >= ");
+    expect(statement.query).toContain("AND startTime < ");
+    expect(statement.query).not.toContain("AND startTime <= ");
+    // Both ends bound, never written into the text.
+    expect(statement.query).not.toContain("2026-10-10");
+    expect(paramValues(statement)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("2026-10-10 08:00:00"),
+        expect.stringContaining("2026-10-10 08:15:00"),
+      ]),
+    );
+  });
+
+  test("a window that holds both ends, said or not, reads both, as every other read", () => {
+    for (const includesEnd of [true, undefined]) {
+      const sql: string = LlmConversationService.buildAnswerCountStatement(
+        countQuery({ includesEnd: includesEnd }),
+      ).query;
+
+      expect(sql).toContain("AND startTime <= ");
+    }
+  });
+
   test("only answers are counted: kind answer, or a pre-kind row with a model", () => {
     const sql: string =
       LlmConversationService.buildAnswerCountStatement(countQuery()).query;
@@ -490,6 +686,20 @@ describe("the answer count statement (the AI / LLM monitor)", () => {
     expect(sql).toContain(
       "countIf((llmCallKind = 'answer' OR (llmCallKind = '' AND llmRequestModel != '')) AND (",
     );
+  });
+
+  /*
+   * The monitor counts answers and adds up no tokens or cost, so nothing a
+   * wrapper repeats reaches it: an agent run is not an answer.
+   */
+  test("it adds up no tokens or cost", () => {
+    const sql: string =
+      LlmConversationService.buildAnswerCountStatement(countQuery()).query;
+
+    expect(sql).not.toContain("llmCost");
+    expect(sql).not.toContain("llmInputTokens");
+    expect(sql).not.toContain("llmOutputTokens");
+    expect(sql).not.toContain("llmCallKind = 'agent'");
   });
 
   test("each problem it counts is one OR'd condition on llmIssues", () => {

@@ -3,6 +3,10 @@ import {
   translationKey,
   Translator,
 } from "../../Utils/TranslateTemplate";
+import {
+  getSentenceSeparator,
+  joinSentences,
+} from "../../Utils/SentenceSeparator";
 
 /*
  * What else goes when a record is deleted, said under every Delete question
@@ -124,27 +128,38 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
       takenOutOf: [{ table: "ServiceLevelObjective", property: "monitors" }],
       stays: ["Incident", "Alert", "ServiceLevelObjective"],
     },
+    /*
+     * Its runbook runs and fixes are named because they used to stay,
+     * linked to nothing: they go with it now (#9103).
+     */
     Incident: {
       sentence: translationKey(
-        "Deleting an incident also deletes its notes and state timeline, and takes it off status pages. Linked alerts stay.",
+        "Deleting an incident also deletes its notes, state timeline, runbook runs and the fixes OneUptime AI proposed for it, and takes it off status pages. Linked alerts stay.",
       ),
       deletedWith: [
         "IncidentPublicNote",
         "IncidentInternalNote",
         "IncidentStateTimeline",
+        "RunbookExecution",
+        "AutoRemediationSuggestion",
       ],
       stays: ["Alert"],
     },
     Alert: {
       sentence: translationKey(
-        "Deleting an alert also deletes its notes and state timeline. Linked incidents stay.",
+        "Deleting an alert also deletes its notes, state timeline, runbook runs and the fixes OneUptime AI proposed for it. Linked incidents stay.",
       ),
-      deletedWith: ["AlertInternalNote", "AlertStateTimeline"],
+      deletedWith: [
+        "AlertInternalNote",
+        "AlertStateTimeline",
+        "RunbookExecution",
+        "AutoRemediationSuggestion",
+      ],
       stays: ["Incident"],
     },
     ScheduledMaintenance: {
       sentence: translationKey(
-        "Deleting a scheduled maintenance event also deletes its notes and state timeline, and takes it off status pages.",
+        "Deleting a maintenance event also deletes its notes and state timeline, and takes it off status pages.",
       ),
       deletedWith: [
         "ScheduledMaintenancePublicNote",
@@ -169,6 +184,19 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
       ),
       deletedWith: ["AlertEpisodeInternalNote", "AlertEpisodeStateTimeline"],
       stays: ["Alert"],
+    },
+    /*
+     * A template's monitors are unlinked by its delete (Monitor's foreign
+     * key sets Monitor Template to null) and keep the criteria and settings
+     * it gave them (issues #11260, #11266): said before the delete, so
+     * nobody deletes a template expecting its criteria to stop firing. The
+     * template's own page also offers to clear them first.
+     */
+    MonitorTemplate: {
+      sentence: translationKey(
+        "Deleting a monitor template unlinks its monitors. They keep the criteria and settings it gave them, and keep checking and alerting.",
+      ),
+      stays: ["Monitor"],
     },
     MonitorGroup: {
       sentence: translationKey(
@@ -231,9 +259,12 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
     },
     ServiceLevelObjective: {
       sentence: translationKey(
-        "Deleting an SLO also deletes its burn rate rules.",
+        "Deleting an SLO also deletes its burn rate rules and its error budget policy.",
       ),
-      deletedWith: ["ServiceLevelObjectiveBurnRateRule"],
+      deletedWith: [
+        "ServiceLevelObjectiveBurnRateRule",
+        "ServiceLevelObjectiveErrorBudgetPolicyTier",
+      ],
     },
     Service: {
       sentence: translationKey(
@@ -418,6 +449,12 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
         code: "public async findOrCreateByName(",
       },
     },
+    XcpNgPool: {
+      addedBackBy: {
+        service: "XcpNgPoolService",
+        code: "public async findOrCreateByIdentifier(",
+      },
+    },
     CephCluster: {
       addedBackBy: {
         service: "CephClusterService",
@@ -429,6 +466,17 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
         service: "StorageArrayService",
         code: "public async findOrCreateByName(",
       },
+    },
+    /*
+     * A Unisphere's arrays are rows of their own, made from what it sent
+     * (#11004): they stay, and go stale once nothing reads them.
+     */
+    StorageArrayConnection: {
+      sentence: translationKey(
+        "Deleting a storage array connection stops OneUptime reading the arrays behind it, and deletes its saved password and connection tests. Its arrays stay, with their metrics.",
+      ),
+      deletedWith: ["StorageArrayConnectionTest"],
+      stays: ["StorageArray"],
     },
     ServerlessFunction: {
       addedBackBy: {
@@ -516,47 +564,13 @@ export const getDeleteConsequenceSentences: (
 };
 
 /*
- * A sentence that ends the way Chinese and Japanese end one - with a
- * full-width full stop, question or exclamation mark. Those scripts put no
- * space between sentences: "...削除されます。 すべて..." reads as a stray gap.
+ * Sentences run together the way the reader's script writes them, for this
+ * module's dialogs and the modules that import them from here. They live in
+ * UI/Utils/SentenceSeparator, which a module that needs nothing else of this
+ * one imports instead: the table above comes along with any import of this
+ * module.
  */
-const ENDS_WITH_FULL_WIDTH_STOP: RegExp = /[。！？]$/u;
-
-/*
- * What goes between a sentence and the next one: a space, or nothing after
- * a full-width stop ("…よろしいですか？この操作…"). For a paragraph drawn in
- * pieces - a sentence with a name in bold, then the plain ones after it -
- * where joinSentences cannot run the strings together.
- */
-export const getSentenceSeparator: (sentence: string) => string = (
-  sentence: string,
-): string => {
-  return ENDS_WITH_FULL_WIDTH_STOP.test(sentence.trim()) ? "" : " ";
-};
-
-/*
- * Whole sentences, each translated on its own, run together as one
- * paragraph the way the reader's script writes them: a space after each,
- * except after a full-width stop. Empty ones are left out.
- */
-export const joinSentences: (sentences: ReadonlyArray<string>) => string = (
-  sentences: ReadonlyArray<string>,
-): string => {
-  return sentences
-    .map((sentence: string): string => {
-      return sentence.trim();
-    })
-    .filter((sentence: string): boolean => {
-      return sentence.length > 0;
-    })
-    .reduce((paragraph: string, sentence: string): string => {
-      if (!paragraph) {
-        return sentence;
-      }
-
-      return `${paragraph}${getSentenceSeparator(paragraph)}${sentence}`;
-    }, "");
-};
+export { getSentenceSeparator, joinSentences };
 
 /*
  * The same sentences in the reader's language, as one string: each one is a

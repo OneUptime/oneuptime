@@ -1,3 +1,4 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,39 +11,32 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ScheduledMaintenanceOwnerRule from "Common/Models/DatabaseModels/ScheduledMaintenanceOwnerRule";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Label from "Common/Models/DatabaseModels/Label";
 
 const scheduledMaintenanceOwnerDocumentation: string = `
-### How Scheduled Maintenance Owner Rules Work
+An owner rule makes people and teams owners of every new maintenance event it matches, so each event has someone responsible for it from the start.
 
-Scheduled Maintenance Owner Rules add owner users and teams to a scheduled maintenance event automatically when it matches your criteria — without anyone having to remember to assign owners.
+## How It Works
 
-### Match Criteria
+- Rules run as each maintenance event is created. To add owners to events you already have, open a rule and select **Run Now**.
+- Every rule that matches adds its owners. An owner the event already has is not added twice.
+- A disabled rule does not run.
 
-A rule matches an event only when **all** specified criteria pass. Empty criteria are skipped.
+## Match Criteria
 
-- **Monitors**, **Event Labels**, **Monitor Labels** — any-of (M2M)
-- **Title / Description Pattern**, **Monitor Name / Description Pattern** — case-insensitive regex
+Add conditions on the event, such as its monitors, labels or title, and choose whether all of them or any one must match.
 
-### Action
+## Owners a Rule Copies
 
-When a rule matches:
+Under **Inherit Owners**, a rule can also add the owners of the event's monitors, and of the hosts, Kubernetes clusters, Docker hosts, Podman hosts and services it affects.
 
-- Every user and team listed on the rule is added as an owner.
-- If \`Inherit Owners From Monitors\` is on, every owner of the event's monitors is also added.
-- If \`Inherit Owners From Hosts\` is on, every owner of the event's affected hosts is also added.
-- If \`Inherit Owners From Kubernetes Clusters\` is on, every owner of the event's affected Kubernetes clusters is also added.
-- If \`Inherit Owners From Docker Hosts\` is on, every owner of the event's affected Docker hosts is also added.
-- If \`Inherit Owners From Podman Hosts\` is on, every owner of the event's affected Podman hosts is also added.
-- If \`Inherit Owners From Services\` is on, every owner of the event's affected services is also added.
+## Telling the New Owners
 
-Already-assigned owners are not duplicated. If \`Notify Owners\` is enabled (default), added owners are notified. Multiple matching rules all fire — the union of their owners ends up assigned.
+With **Notify Owners** on (the default), the people and teams a rule adds are told they now own the event. Turn it off to add them quietly.
 `;
 
 const ScheduledMaintenanceOwnerRulesPage: FunctionComponent<
@@ -78,12 +72,12 @@ const ScheduledMaintenanceOwnerRulesPage: FunctionComponent<
         cardProps={{
           title: "Scheduled Maintenance Owner Rules",
           description:
-            "Auto-assign owner users and teams when matching scheduled maintenance events are created.",
+            "Auto-assign owner users and teams when matching maintenance events are created.",
         }}
         helpContent={{
           title: "How Scheduled Maintenance Owner Rules Work",
           description:
-            "Match scheduled maintenance events and add owner users/teams automatically.",
+            "Match maintenance events and add owner users/teams automatically.",
           markdown: scheduledMaintenanceOwnerDocumentation,
         }}
         sortBy="name"
@@ -109,11 +103,7 @@ const ScheduledMaintenanceOwnerRulesPage: FunctionComponent<
             title: "Status",
             type: FieldType.Boolean,
             getElement: (item: ScheduledMaintenanceOwnerRule): ReactElement => {
-              return item.isEnabled ? (
-                <Pill color={Green} text="Enabled" />
-              ) : (
-                <Pill color={Red} text="Disabled" />
-              );
+              return <EnabledPill isEnabled={item.isEnabled} />;
             },
           },
         ]}

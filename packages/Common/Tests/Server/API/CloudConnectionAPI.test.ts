@@ -27,6 +27,7 @@ import {
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import { countRefusals, withoutRefusals } from "./RouteRefusals";
 
 /*
  * The three routes beside the cloud connections' CRUD: "Test connection"
@@ -169,6 +170,14 @@ function testedWith(): CloudConnectionSettings {
   return testConnection.mock.calls[0]![0] as CloudConnectionSettings;
 }
 
+// The saved connection a test was run for: none for settings never saved.
+function testedConnectionId(): string | undefined {
+  expect(testConnection).toHaveBeenCalledTimes(1);
+  return (
+    testConnection.mock.calls[0]![1] as { connectionId?: string | undefined }
+  ).connectionId;
+}
+
 beforeAll(() => {
   new CloudConnectionAPI();
   testHandler = route("post", "/cloud-connection/test").handlers.slice(-1)[0]!;
@@ -249,7 +258,11 @@ describe("route registration", () => {
         UserMiddleware.getUserMiddleware,
         UserMiddleware.requireUserAuthentication,
       ]);
-      expect(route(method, uri).handlers).toHaveLength(3);
+      // Its chain as it was, beside the refusal while its product is off (#7479).
+      expect(withoutRefusals(route(method, uri).handlers)).toHaveLength(3);
+      expect(countRefusals(route(method, uri).handlers)).toBe(
+        method === "post" ? 1 : 0,
+      );
     },
   );
 });
@@ -279,9 +292,17 @@ describe("POST /cloud-connection/test", () => {
         config: {
           accessKeyId: ACCESS_KEY_ID,
           readIntervalInMinutes: "10",
+          // Costs per resource are read once someone turns them on.
+          resourceCosts: "off",
           // Data Security reads nothing until it is chosen.
           dataSecurity: "off",
           dataSecurityResponse: "off",
+          // Nor is the blocklist kept in AWS WAF (#10344).
+          wafBlocklist: "off",
+          // Nor does a security case read its IAM changes back (#10900).
+          securityCaseChecks: "off",
+          // Nor does OneUptime act on a saving until someone lets it (#11010).
+          savingsActions: "off",
           authMethod: CloudConnectionAuthMethod.AwsAccessKey,
         },
         secrets: { secretAccessKey: NEW_SECRET },
@@ -306,7 +327,7 @@ describe("POST /cloud-connection/test", () => {
 
     expect(next).toHaveBeenCalledWith(expect.any(Error));
     expect((next.mock.calls[0]![0] as Error).message).toContain(
-      "Project owners and project administrators",
+      "Project Owners and Project Admins",
     );
     expect(testConnection).not.toHaveBeenCalled();
   });
@@ -363,6 +384,55 @@ describe("POST /cloud-connection/test", () => {
     expect(testedWith().secrets).toEqual({ secretAccessKey: STORED_SECRET });
     expect(testedWith().projectId).toBe(PROJECT.toString());
     expect(JSON.stringify(sent())).not.toContain(STORED_SECRET);
+  });
+
+  /*
+   * An AWS role's check is kept for the connection a test names, on every
+   * server, so a role fixed and tested is read at once (#10424): the test
+   * is run under the connection's own id, as its reads are, once it is
+   * known to be the caller's project's.
+   */
+  test("a saved connection is tested under its own id as stored, the one its reads are kept by", async () => {
+    await testHandler(
+      request({ connectionId: CONNECTION.toString().toUpperCase() }),
+      res,
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(testedConnectionId()).toBe(CONNECTION.toString());
+  });
+
+  test("the form's unsaved values are tested under the saved connection too", async () => {
+    await testHandler(
+      request({
+        connectionId: CONNECTION.toString(),
+        config: {
+          authMethod: CloudConnectionAuthMethod.AwsAccessKey,
+          accessKeyId: ACCESS_KEY_ID,
+          regions: "eu-west-1",
+        },
+      }),
+      res,
+      next,
+    );
+
+    expect(testedWith().config["regions"]).toBe("eu-west-1");
+    expect(testedConnectionId()).toBe(CONNECTION.toString());
+  });
+
+  test("settings never saved are tested under no connection, so nothing of their test is kept", async () => {
+    await testHandler(
+      request({
+        provider: CloudProvider.AWS,
+        config: { accessKeyId: ACCESS_KEY_ID },
+        secrets: { secretAccessKey: NEW_SECRET },
+      }),
+      res,
+      next,
+    );
+
+    expect(testedConnectionId()).toBeUndefined();
   });
 
   test("the form's unsaved secret is tested over the stored one; an empty one keeps it", async () => {

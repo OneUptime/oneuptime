@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
+- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og Projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
 - **En skrivebeskyttet REST-API-nøgle fra PagerDuty.** Administratorer og kontoejere i PagerDuty kan oprette en. Importen skriver aldrig til PagerDuty, så nøglen behøver kun læseadgang.
 - **Din PagerDuty-region.** Hvis du logger ind på en adresse, der ender på `eu.pagerduty.com`, ligger din konto i Europa. Ellers ligger den i USA.
 
@@ -55,9 +55,9 @@ Rapporten tæller, hvad der blev oprettet, inviteret og ikke overført, og viser
 | I PagerDuty | I OneUptime | Hvordan |
 | --- | --- | --- |
 | Brugere | Projektmedlemmer | Matches på e-mailadresse. Alle, der ikke er i projektet endnu, inviteres til det team, du vælger. |
-| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. |
-| Vagtplaner | Vagtplaner | Hvert lag bliver et lag med de samme personer, den samme start, den samme vagtlængde og de samme begrænsninger, i vagtplanens tidszone, ejet af vagtplanens team. Lagene beholder deres rækkefølge, så et højere lag stadig går forud for lagene under det. |
-| Eskaleringspolitikker | Vagtpolitikker | Hver eskaleringsregel bliver en eskaleringsregel, der tilkalder de samme vagtplaner og brugere og eskalerer efter den samme forsinkelse. Politikkens gentagelser bliver vagtpolitikkens gentagelser. |
+| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. Har to teams samme navn, overføres det andet element med et nummer, fx `Platform 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Vagtplaner | Vagtplaner | Hvert lag bliver et lag med de samme personer, den samme start, den samme vagtlængde og de samme begrænsninger, i vagtplanens tidszone, ejet af vagtplanens team. Lagene beholder deres rækkefølge, så et højere lag stadig går forud for lagene under det. Har to vagtplaner samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Eskaleringspolitikker | Vagtpolitikker | Hver eskaleringsregel bliver en eskaleringsregel, der tilkalder de samme vagtplaner og brugere og eskalerer efter den samme forsinkelse. Politikkens gentagelser bliver vagtpolitikkens gentagelser. Har to eskaleringspolitikker samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
 | Tjenester | Tjenester | Oprettes i tjenestekataloget, ejet af deres team. En tjeneste, der er slået fra i PagerDuty, er ikke markeret fra start. |
 
 En PagerDuty-vagtplan forbliver én OneUptime-vagtplan: Dens lag går forud for hinanden, som de gør i PagerDuty. Et lag, hvis vagter ikke varer et helt antal timer, overføres med vagter afrundet til timen, og forhåndsvisningen siger det.
@@ -77,16 +77,19 @@ En PagerDuty-vagtplan forbliver én OneUptime-vagtplan: Dens lag går forud for 
 
 I OneUptime Cloud vises poster, som dit abonnement ikke omfatter, som ikke overført, med det abonnement, de kræver.
 
-En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og projektadministratorer ser forløbet og rapporten for hver import.
+En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og Projektadministratorer ser forløbet og rapporten for hver import.
 
 ## Gør skiftet færdigt
 
 :::steps
 ### Tjek vagtplanerne
-Åbn hver vagtplan under **Vagtordning** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
+Åbn hver vagtplan under **Vagt** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
 
 ### Sørg for, at alle kan tilkaldes
-Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagtordning** > **Parathed** viser, hvem der endnu ikke kan nås.
+Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagt** > **Parathed** viser, hvem der endnu ikke kan nås.
+
+### Send et testkald
+Vælg **Test denne politik** i rapporten for at tilkalde en overført politik én gang uden en hændelse: Hver besked siger TEST. Er der flere politikker, så vælg først én.
 
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i PagerDuty: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.

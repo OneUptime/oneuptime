@@ -19,7 +19,7 @@ flowchart TB
 :::cards
 - [Opsæt en politik](#opsæt-en-politik): Fra din Twilio-konto til et testopkald, i syv trin.
 - [Sådan routes et opkald](#sådan-routes-et-opkald): Hvem der ringes til, hvor længe, og hvad opkalderen hører.
-- [Ubesvarede opkald](#ubesvarede-opkald): Hvem der får besked, og hvordan du reagerer på dem i et workflow.
+- [Ubesvarede opkald](#ubesvarede-opkald): Hvem der får besked, og hvordan du reagerer på dem i en arbejdsgang.
 - [Fejlfinding](#fejlfinding): Opkald, der aldrig kommer frem eller aldrig når en ingeniør.
 :::
 
@@ -38,21 +38,22 @@ flowchart TB
 :::steps
 ### Tilføj din Twilio-konto
 
-Gå til **Projektindstillinger** > **Notifikationer** > **Notifikationsindstillinger**, og åbn **Yderligere indstillinger**. Klik i kortet **Twilio-konfiguration** på **Opret Twilio-konfiguration**, og udfyld formularen:
+Gå til **Projektindstillinger** > **Notifikationer** > **Notifikationskanaler**, og åbn **Yderligere indstillinger**. Klik i kortet **Twilio-konfiguration** på **Opret Twilio-konfiguration**, og udfyld formularen:
 
 - **Navn** og **Beskrivelse**: hvad kontoen bruges til, fx "Supportlinje".
+- **Brug denne konto til**: **Opkald og SMS**, eller **Kun opkald**, når kontoens numre ikke kan sende SMS. Indgående opkald virker med begge.
 - **Twilio-konto-SID**: fra Twilio Console. Den starter med `AC`.
 - **Twilio-godkendelsestoken**: fra Twilio Console.
-- **Twilio primært telefonnummer**: et nummer på den konto, til de SMS'er og opkald, den sender. Under **Flere felter**, valgfrit: numre til modtagere i andre lande og numre til SMS, når kontoens numre kun kan foretage opkald (se [Separate numre til opkald og SMS](/docs/self-hosted/twilio-integration#separate-numre-til-opkald-og-sms)).
-- **Indstil som projektstandard**: slået til for projektets første Twilio-konfiguration, så SMS'er og opkald til projektets medlemmer også går gennem denne konto. Slå det fra, hvis kontoen kun er til indgående opkald.
+- **Twilio primært telefonnummer**: et nummer på den konto, til de opkald, den foretager, og til dens SMS'er, når den sender dem. Under **Flere felter**, valgfrit: numre til modtagere i andre lande og numre til SMS, når kontoens numre kun kan foretage opkald (se [Separate numre til opkald og SMS](/docs/self-hosted/twilio-integration#separate-numre-til-opkald-og-sms)).
+- **Indstil som projektstandard**: slået til for projektets første Twilio-konfiguration, så opkald til projektets medlemmer også går gennem denne konto, og deres SMS'er, når den bruges til **Opkald og SMS**. Slå det fra, hvis kontoen kun er til indgående opkald.
 
 ### Opret politikken
 
-Gå til **Vagtordning** > **Indgående opkaldspolitikker**, og klik på **Opret Indgående opkaldspolitik**. Giv den et **Navn**, fx "Supportlinje"; **Beskrivelse** og **Etiketter** er valgfri, under **Flere felter**. Den nye politik åbner på sin **Oversigt**.
+Gå til **Vagt** > **Indgående opkaldspolitikker**, og klik på **Opret Indgående opkaldspolitik**. Giv den et **Navn**, fx "Supportlinje"; **Beskrivelse** og **Etiketter** er valgfri, under **Flere felter**. Den nye politik åbner på sin **Oversigt**.
 
 ### Vælg Twilio-kontoen
 
-Politikkens **Oversigt** viser et kort **Opsætning** med tre nummererede trin. Klik i det første på **Vælg**, vælg kontoen under **Twilio-konfiguration**, og klik på **Gem**.
+Politikkens **Oversigt** viser et kort **Opsætning** med tre nummererede trin. Klik i det første på **Vælg**, vælg kontoen under **Twilio-konfiguration**, og klik på **Gem**. Listen viser kun konfigurationer, der bruges til **Opkald og SMS** eller **Kun opkald**. En politik, hvis konfiguration senere sættes til **Kun SMS**, beholder den, og kortet siger, hvad du skal ændre.
 
 ### Tilføj et telefonnummer
 
@@ -143,7 +144,7 @@ Et nummer, der allerede sender sine opkald et andet sted hen, siger "Currently h
 
 OneUptime sætter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice`, bygget ud fra `HOST` og `HTTP_PROTOCOL` på en selvhostet installation. For at flytte en politik til en anden Twilio-konto skal du først frigive dens numre: kontoen kan kun ændres, mens politikken ikke har nogen.
 
-For at frigive et nummer skal du klikke på **Frigiv** ud for det og bekræfte med **Frigiv nummer**.
+For at frigive et nummer skal du klikke på **Frigiv nummer** ud for det og bekræfte med **Frigiv nummer**.
 
 > [!CAUTION]
 > At frigive et nummer giver det tilbage til Twilio, også et nummer, du tog med via **Brug eksisterende telefonnummer**, og du får det måske ikke igen. At slette en politik, eller den Twilio-konfiguration, den bruger, frigiver også dens numre.
@@ -153,14 +154,14 @@ For at frigive et nummer skal du klikke på **Frigiv** ud for det og bekræfte m
 En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i dette projekt, og springer alle over, der ikke har et. Hver person tilføjer sit eget:
 
 :::steps
-1. Åbn **Brugerindstillinger** > **Indgående opkaldspolitik** > **Indgående telefonnumre**. **Indgående opkaldspolitik** er et afsnit i sidemenuen, der starter foldet sammen.
+1. Åbn **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre**. **Tilkaldelser og opkald** er et afsnit i sidemenuen, der starter foldet sammen.
 2. Klik i kortet **Telefonnumre til indgående opkaldsrouting** på **Tilføj Telefonnummer til indgående opkaldsrouting**, og indtast nummeret med landekode, fx `+15551234567`.
-3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS, under **Bekræftelseskode**, og klik på **Bekræft**. **Send a new code** sender en ny.
+3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny.
 :::
 
 Hver person kan have ét bekræftet nummer pr. projekt. For at skifte det skal du først slette det gamle nummer. Disse numre er adskilt fra telefonnumrene under **Notifikationsmetoder**, som vagttilkald bruger. Se [Notifikationsmetoder](/docs/notifications/notification-methods).
 
-Numre til indgående opkald bekræftes via SMS, så **SMS** skal først være slået til for projektet. En projektejer, en **Faktureringsadministrator** eller en person med **Manage Billing** slår det til i kortet **Notifikationskanaler** på **Projektindstillinger > Notifikationer > Notifikationsindstillinger**.
+Numre til indgående opkald bekræftes via SMS, så **SMS** skal først være slået til for projektet. En Projektejer, en **Faktureringsadministrator** eller en person med **Manage Billing** slår det til i kortet **Notifikationskanaler** på **Projektindstillinger > Notifikationer > Notifikationskanaler**.
 
 ## Talebeskeder og politikindstillinger
 
@@ -168,21 +169,28 @@ Numre til indgående opkald bekræftes via SMS, så **SMS** skal først være sl
 
 - **Besvar opkald**: **Besvar opkald til denne politiks numre** gemmes, så snart du slår den om. Slået fra hører opkaldere, at linjen ikke er tilgængelig, og ingen bliver ringet op; dens numre, regler og opkaldslogs bevares. Før den slås fra, spørger siden først, med **Stop med at besvare opkald**. Så længe den er slået fra, siger politikkens **Oversigt** det, med **Besvar opkald igen** til at slå den til igen.
 - **Gentagelsespolitik**: hvad der sker, når ingen svarer efter den sidste regel. **Rediger** spørger **Hvis ingen svarer efter den sidste regel**: **Afslut opkaldet**, eller **Ring igen fra den første regel** og **Hvor mange gange mere?**.
-- **Talebeskeder**: hvad opkaldere hører. **Rediger beskeder** ændrer dem.
+- **Talebeskeder**: hvad opkaldere hører, og det sprog, de er skrevet på. **Rediger beskeder** ændrer dem.
 
 | Indstilling | Hvad den gør | For en ny politik |
 | --- | --- | --- |
 | **Velkomstbesked** | Læses op, når nogen ringer, før nogen ringes op. | "Please wait while we connect you to the on-call engineer." |
 | **Besked ved intet svar** | Læses op, når hver regel har ringet, og ingen har svaret, før opkaldet slutter. | "No one is available. Please try again later." |
 | **Besked ved ingen tilgængelige** | Læses op, når ingen kan ringes op, fx når ingen har vagt. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Sprog** | Det sprog, beskederne er skrevet på, og som opkaldere hører dem på. Under **Flere felter** i **Rediger beskeder**. | Engelsk |
 | **Besvar opkald til denne politiks numre** | Slået fra hører hver opkalder "Sorry, this service is currently disabled.", og opkaldet slutter. | Til |
 | **Hvis ingen svarer efter den sidste regel** | **Afslut opkaldet**, eller **Ring igen fra den første regel**. | **Afslut opkaldet** |
 
-Twilio læser beskederne op med en tekst-til-tale-stemme, så skriv dem, som du vil have dem til at lyde. En besked, der er efterladt tom, læses op med OneUptimes egne ord, som kortet viser i stedet.
+Twilio læser beskederne op med en tekst-til-tale-stemme, så skriv dem, som du vil have dem til at lyde. En besked, der er efterladt tom, læses op med OneUptimes egne ord, som kortet viser i stedet. De ord og en besked, du ikke har ændret, siden politikken blev oprettet, er markeret med **Standard**.
+
+### Beskeder på dit sprog
+
+Skriv beskederne på dit teams sprog, og vælg det under **Sprog**: opkaldere hører dem med en stemme på det sprog, en kvindestemme, hvis politikkens Twilio-konfiguration taler med en kvindestemme, og en mandsstemme, hvis den taler med en mandsstemme. OneUptimes egne ord i opkaldet siges også på det: en besked, der er efterladt tom, "Vi stiller dig om til den næste ledige tekniker.", før der ringes til den næste person, og sætningen fra en politik, der ikke besvarer opkald. Under sproget nævner kortet den stemme, der taler det, for eksempel **Læst op af Vicki · Amazon Polly.**
+
+En Twilio-konfiguration, der beholder kontoens standardstemme, taler kun engelsk, så dens opkald er på engelsk uanset sproget, og kortet siger det. Vælg en stemme til den i **Stemme til opkald**: se [Den stemme, opkaldene taler med](/docs/self-hosted/twilio-integration#den-stemme-opkaldene-taler-med). Alle sprog, et opkald kan tales på, tilbydes; persisk tilbydes ikke, fordi ingen stemme taler det. En politik, hvis sprog er engelsk, hvad alle politikker er, indtil du vælger et andet, lyder, som den altid har gjort.
 
 ## Opkaldslogs
 
-Hvert opkald står på politikkens side **Opkaldslogs** under **Protokoller** i dens sidemenu: **Opkalder**, **Opkaldt nummer**, dets **Status**, hvem der besvarede det (**Besvaret af**), **Varighed**, og hvornår det startede (**Startet den**). Klik på **Vis tidslinje** ved et opkald for at se dets **Opkaldstidslinje**: hver person, der blev ringet til, på hvilket nummer, og hvordan hvert forsøg endte.
+Hvert opkald står på politikkens side **Opkaldslogs** under **Grundlæggende** i dens sidemenu: **Opkalder**, **Opkaldt nummer**, dets **Status**, hvem der besvarede det (**Besvaret af**), **Varighed**, og hvornår det startede (**Startet den**). Klik på **Vis tidslinje** ved et opkald for at se dets **Opkaldstidslinje**: hver person, der blev ringet til, på hvilket nummer, og hvordan hvert forsøg endte.
 
 | Status | Hvad der skete |
 | --- | --- |
@@ -198,28 +206,28 @@ Et opkald er ubesvaret, når det slutter uden at nå nogen: dets status er **Int
 
 ### Hvem der får besked
 
-Når et opkald er ubesvaret, giver OneUptime politikkens ejere besked: brugerne og medlemmerne af de teams, der er tilføjet på politikkens side **Ejere**. Har politikken ingen ejere, får projektets ejere besked i stedet.
+Når et opkald er ubesvaret, giver OneUptime politikkens ejere besked: brugerne og medlemmerne af de teams, der er tilføjet på politikkens side **Ejere**. Har politikken ingen ejere, får Projektejere besked i stedet.
 
 Notifikationen siger, hvem der ringede, hvilket nummer der blev ringet til, hvorfor ingen svarede, og hvem der blev ringet til, og hvordan hvert forsøg endte. Den linker til opkaldet i opkaldsloggen.
 
 Ejere får som standard en e-mail. Hver person kan vælge andre kanaler (SMS, opkald, push og mere) eller slå den fra i **Brugerindstillinger** > **Notifikationsindstillinger** under **Vagt** > **Indgående opkaldspolitikker** > **Ubesvaret opkald**. Se [Notifikationsindstillinger](/docs/notifications/notification-settings).
 
-### Reagér på ubesvarede opkald i et workflow
+### Reagér på ubesvarede opkald i en arbejdsgang
 
-Logs over indgående opkald er tilgængelige som workflowudløsere:
+Logs over indgående opkald er tilgængelige som arbejdsgangsudløsere:
 
-- **On Create Incoming Call Log** kører, når et opkald kommer ind.
-- **On Update Incoming Call Log** kører, efterhånden som opkaldet skrider frem. Den opdatering, der sætter **Ended At**, er opkaldets afslutning.
+- **Ved oprettelse: Log for indgående opkald** kører, når et opkald kommer ind.
+- **Ved opdatering: Log for indgående opkald** kører, efterhånden som opkaldet skrider frem. Den opdatering, der sætter **Ended At**, er opkaldets afslutning.
 
 For kun at reagere på ubesvarede opkald, fx for at poste dem i Slack eller Microsoft Teams eller for at åbne en sag:
 
 :::steps
-1. Tilføj udløseren **On Update Incoming Call Log**. Sæt **Fields to watch** til **Ended At**, og vælg de felter, du vil bruge, fx **Status**, **Caller Phone Number** og **Routing Phone Number**.
-2. Tilføj et trin **If / Else**. Tjek udløserens **Status** med sammenligningen **er ikke lig med** og `Completed`.
-3. Forbind dine trin til porten **Yes**.
+1. Tilføj udløseren **Ved opdatering: Log for indgående opkald**. Sæt **Felter, der holdes øje med** til **Ended At**, og vælg de felter, du vil bruge, fx **Status**, **Caller Phone Number** og **Routing Phone Number**.
+2. Tilføj et trin **Hvis / Ellers**. Tjek udløserens **Status** med sammenligningen **er ikke lig med** og `Completed`.
+3. Forbind dine trin til porten **Ja**.
 :::
 
-Et workflow kan læse opkaldslogs med **Find One** og **Find Many**, men det kan ikke oprette eller ændre dem.
+En arbejdsgang kan læse opkaldslogs med **Find One** og **Find Many**, men den kan ikke oprette eller ændre dem.
 
 ## Hvem der kan tilføje og frigive telefonnumre
 
@@ -228,7 +236,7 @@ En politiks telefonnumre følger de samme roller som selve politikken:
 - **Slå numre op** - søge i Twilio efter et nummer at reservere eller vise de numre, din Twilio-konto allerede har - kræver tilladelse til at læse politikker for indgående opkald og til at læse konfigurationer for opkald og SMS, fordi det læser din Twilio-konto via en af dem. **Projektejer**, **Projektadministrator**, **Projektmedlem**, **Seer**, **Indstillingsadministrator**, **Indstillingsmedlem** og **Indstillingsseer** har begge. I en brugerdefineret rolle er det **Read Incoming Call Policy** og **Read Call and SMS**.
 - **At reservere et nummer, bruge et eksisterende og frigive et** kræver tilladelse til at redigere politikker for indgående opkald: **Projektejer**, **Projektadministrator**, **Projektmedlem**, **Indstillingsadministrator** og **Indstillingsmedlem** eller **Edit Incoming Call Policy** i en brugerdefineret rolle. De ændrer numrene på en politik, du må redigere: med en rolle, der er begrænset til bestemte etiketter, de politikker, der har de etiketter.
 
-Et teams blokering uden etiketter på en af disse tilladelser fjerner den. For alle andre bliver **Tilføj telefonnummer** og **Frigiv** på siden, låst, og deres tooltip siger, hvad der kræves. API'et afviser deres forespørgsel med en sætning, der siger, hvad der kræves: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." eller "Adding or releasing a phone number needs permission to edit incoming call policies." At reservere et nummer opkræves på din egen Twilio-konto, ikke på din OneUptime-saldo, så det kræver ingen faktureringstilladelse.
+Et teams blokering uden etiketter på en af disse tilladelser fjerner den. For alle andre bliver **Tilføj telefonnummer** og **Frigiv nummer** på siden, låst, og deres tooltip siger, hvad der kræves. API'et afviser deres forespørgsel med en sætning, der siger, hvad der kræves: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." eller "Adding or releasing a phone number needs permission to edit incoming call policies." At reservere et nummer opkræves på din egen Twilio-konto, ikke på din OneUptime-saldo, så det kræver ingen faktureringstilladelse.
 
 ## Opret politikker med API'et eller Terraform
 
@@ -240,6 +248,8 @@ Et teams blokering uden etiketter på en af disse tilladelser fjerner den. For a
 | Opkaldslogs, kun læsning | `/api/incoming-call-log` |
 
 En regel, der oprettes via API'et uden `escalateAfterSeconds`, ringer i 20 sekunder, og det gør en regel, som Terraform opretter uden `escalate_after_seconds`, også.
+
+En politiks beskeder er dens `greetingMessage`, `noAnswerMessage` og `noOneAvailableMessage`, og deres sprog er dens `greetingLanguage`: `de`, `ja`, `zh-TW` eller et andet sprog, et opkald kan tales på, eller tom for engelsk. Et sprog, som intet opkald kan tales på, afvises.
 
 ### Indstillinger for en eskaleringsregel
 
@@ -259,7 +269,7 @@ En regel, der oprettes via API'et uden `escalateAfterSeconds`, ringer i 20 sekun
 :::
 
 :::details Opkaldet besvares, men der ringes ikke til nogen
-Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Indgående opkaldspolitik** > **Indgående telefonnumre** i dette projekt. Regler ringer kun til projektets medlemmer.
+Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** i dette projekt. Regler ringer kun til projektets medlemmer.
 :::
 
 :::details Opkald ender på telefonsvareren
@@ -275,7 +285,7 @@ Kontoen kan kun ændres, mens politikken ikke har nogen telefonnumre: siden sige
 :::
 
 :::details Koden til en ingeniørs nummer kommer ikke frem
-SMS skal være slået til for projektet. På OneUptime Cloud betaler et projekt uden sin egen standard-Twilio-konfiguration for SMS'erne af sin saldo, som skal være over 1 USD. Koder kan være et minut om at komme frem; klik på **Send a new code** for at sende en ny, og **Projektindstillinger** > **Notifikationer** > **Notifikationslogs** viser, hvad der skete med den.
+SMS skal være slået til for projektet. På OneUptime Cloud betaler et projekt uden sin egen standard-Twilio-konfiguration for SMS'erne af sin saldo, som skal være over 1 USD. Koder kan være et minut om at komme frem; klik på **Send en ny kode** for at sende en ny, og **Projektindstillinger** > **Notifikationer** > **Notifikationslogs** viser, hvad der skete med den. Den, der må læse de logs, får **Åbn Notifikationslogs** i dialogen, som åbner deres SMS-fane.
 :::
 
 ## Næste trin
@@ -283,6 +293,6 @@ SMS skal være slået til for projektet. På OneUptime Cloud betaler et projekt 
 :::cards
 - [Eskaleringsregler](/docs/on-call/escalation-rules): Hvordan en vagtpolitik tilkalder folk, niveau for niveau.
 - [Vagtplaner](/docs/on-call/schedules): Byg de rotationer, dine regler ringer til.
-- [Workflows](/docs/workflows/index): Reagér på ubesvarede opkald: post dem i en kanal, eller åbn en sag.
+- [Arbejdsgange](/docs/workflows/index): Reagér på ubesvarede opkald: post dem i en kanal, eller åbn en sag.
 - [Twilio-integration til SMS og tale](/docs/self-hosted/twilio-integration): Opsæt Twilio til en selvhostet installation.
 :::

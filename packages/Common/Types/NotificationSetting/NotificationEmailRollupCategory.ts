@@ -33,6 +33,10 @@ export enum RollupCategory {
   AIAgents = "ai-agents",
   Slos = "slos",
   Exceptions = "exceptions",
+  DataObservability = "data-observability",
+  DataSecurity = "data-security",
+  ServicesAndInfrastructure = "services-and-infrastructure",
+  DashboardsAndAutomation = "dashboards-and-automation",
   IncomingCalls = "incoming-calls",
   SecurityCases = "security-cases",
   SecurityHunts = "security-hunts",
@@ -57,10 +61,14 @@ export const ROLLUP_CATEGORY_LABEL: Record<RollupCategory, string> = {
   [RollupCategory.AIAgents]: "AI Agents",
   [RollupCategory.Slos]: "SLOs",
   [RollupCategory.Exceptions]: "Exceptions",
+  [RollupCategory.DataObservability]: "Data Observability",
+  [RollupCategory.DataSecurity]: "Data Security",
+  [RollupCategory.ServicesAndInfrastructure]: "Services and Infrastructure",
+  [RollupCategory.DashboardsAndAutomation]: "Dashboards & Automation",
   [RollupCategory.IncomingCalls]: "Incoming Calls",
   [RollupCategory.SecurityCases]: "Security Cases",
   [RollupCategory.SecurityHunts]: "Security Hunts",
-  [RollupCategory.OnCall]: "On Call",
+  [RollupCategory.OnCall]: "On-Call",
   [RollupCategory.Other]: "Other",
 };
 
@@ -146,6 +154,9 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.Monitors,
   [NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR]:
     RollupCategory.Monitors,
+  // A monitor group is the Monitors product's (#9758).
+  [NotificationSettingEventType.SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.Monitors,
 
   // Scheduled Maintenance
   [NotificationSettingEventType.SEND_SCHEDULED_MAINTENANCE_CREATED_OWNER_NOTIFICATION]:
@@ -172,6 +183,23 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.Probes,
   [NotificationSettingEventType.SEND_PROBE_OWNER_ADDED_NOTIFICATION]:
     RollupCategory.Probes,
+  // A probe a major release behind (#9977): told once, filed with its other notices.
+  [NotificationSettingEventType.SEND_PROBE_MAJOR_RELEASE_BEHIND_OWNER_NOTIFICATION]:
+    RollupCategory.Probes,
+
+  /*
+   * A cloud budget's early threshold (#11008): filed with the cloud
+   * resources' notices, never urgent enough to skip a rollup - it is below
+   * the budget.
+   */
+  [NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION]:
+    RollupCategory.ServicesAndInfrastructure,
+  /*
+   * An XCP-ng connection's API token about to expire (#11316): filed with
+   * the notices of the pools it reads.
+   */
+  [NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION]:
+    RollupCategory.ServicesAndInfrastructure,
 
   // AI Agent Status change Notification
   [NotificationSettingEventType.SEND_AI_AGENT_STATUS_CHANGED_OWNER_NOTIFICATION]:
@@ -194,12 +222,63 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.Exceptions,
 
   /*
+   * Data Observability's tables and pipelines, and Data Security's data
+   * stores (#9681). Categories of their own: an owner rule run over a
+   * thousand tables rolls up with itself, never with an incident's email.
+   */
+  [NotificationSettingEventType.SEND_DATA_ASSET_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DataObservability,
+  [NotificationSettingEventType.SEND_DATA_PIPELINE_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DataObservability,
+  [NotificationSettingEventType.SEND_DATA_STORE_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DataSecurity,
+
+  /*
+   * Being made an owner of a service, an app or a piece of infrastructure
+   * (#9700). A category of its own: an owner rule run over two thousand
+   * cloud resources or every new service of a cluster rolls up with itself,
+   * never with an incident's email.
+   */
+  [NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.ServicesAndInfrastructure,
+  /*
+   * A scheduled cloud cost report (#11009): the cloud is infrastructure.
+   * Never held back (NEVER_ROLLED_UP_EVENT_TYPES): filed here all the same.
+   */
+  [NotificationSettingEventType.SEND_CLOUD_COST_REPORT_NOTIFICATION]:
+    RollupCategory.ServicesAndInfrastructure,
+
+  // Dashboards, workflows and runbooks (#9700): the products menu's own group.
+  [NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
+  [NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
+  [NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
+  // And the runners that run runbooks' steps (#9758).
+  [NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
+
+  /*
    * Incoming Call Policies. A category of its own so a burst of on-call
    * configuration notices (one admin click can fan out a hundred) is never
    * what pushes a missed customer call over the rollup threshold.
    */
   [NotificationSettingEventType.SEND_INCOMING_CALL_MISSED_OWNER_NOTIFICATION]:
     RollupCategory.IncomingCalls,
+
+  /*
+   * Being made an owner of an on-call policy, an on-call schedule or an
+   * incoming call policy (#9700): on-call configuration notices, filed with
+   * On-Call's - never with Incoming Calls, whose missed customer call a
+   * burst of them must not hold back (see above).
+   */
+  [NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.OnCall,
+  [NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.OnCall,
+  [NotificationSettingEventType.SEND_INCOMING_CALL_POLICY_OWNER_ADDED_NOTIFICATION]:
+    RollupCategory.OnCall,
 
   /*
    * Security Cases. A category of their own, so an attack that opens twenty
@@ -218,6 +297,12 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
     RollupCategory.SecurityCases,
   [NotificationSettingEventType.SEND_SECURITY_CASE_TASK_ASSIGNED_NOTIFICATION]:
     RollupCategory.SecurityCases,
+  // Never held back (NEVER_ROLLED_UP_EVENT_TYPES): filed here all the same.
+  [NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION]:
+    RollupCategory.SecurityCases,
+  // Never held back (NEVER_ROLLED_UP_EVENT_TYPES): filed here all the same.
+  [NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION]:
+    RollupCategory.SecurityCases,
 
   /*
    * Scheduled hunts. A category of their own: twenty hunts that run on the
@@ -226,6 +311,17 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
    */
   [NotificationSettingEventType.SEND_SECURITY_HUNT_FOUND_NOTIFICATION]:
     RollupCategory.SecurityHunts,
+
+  /*
+   * Public note approval. Filed with status pages - a public note is what a
+   * status page shows - whether the note is an incident's or a scheduled
+   * maintenance event's. A note waiting for approval is never held back
+   * (NEVER_ROLLED_UP_EVENT_TYPES): filed here all the same.
+   */
+  [NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION]:
+    RollupCategory.StatusPages,
+  [NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_DECIDED_NOTIFICATION]:
+    RollupCategory.StatusPages,
 
   /*
    * On Call Notifications, including the two shift reminders. Five of these
@@ -285,6 +381,10 @@ export const ROLLUP_CATEGORY_ORDER: ReadonlyArray<RollupCategory> = [
   RollupCategory.ScheduledMaintenance,
   RollupCategory.Probes,
   RollupCategory.AIAgents,
+  RollupCategory.DataObservability,
+  RollupCategory.DataSecurity,
+  RollupCategory.ServicesAndInfrastructure,
+  RollupCategory.DashboardsAndAutomation,
   RollupCategory.StatusPages,
   RollupCategory.OnCall,
   RollupCategory.Other,

@@ -1,4 +1,4 @@
-# Logg-overvåking
+# Logg-monitor
 
 En loggmonitor teller innenfor et tidsvindu loggene tjenestene dine sender til OneUptime som samsvarer med filtrene dine (tekst, alvorlighetsgrad, tjeneste, attributter). Når antallet oppfyller kriteriene dine, endrer den monitorens status, oppretter et varsel eller erklærer en hendelse. Bruk den til å oppdage en økning i feil, en bestemt feilmelding eller en tjeneste som har sluttet å logge.
 
@@ -32,7 +32,7 @@ Hvert minutt teller OneUptime loggene som samsvarer med monitorens filtre og har
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klikk på **Opprett monitor**. Eller søk i loggutforskeren etter loggene du vil ha beskjed om, og klikk på **Opprett monitor** (bjella) i verktøylinjen: den nye monitoren følger fra start med på utforskerens søk, alvorlighetsgrader, tjenester og attributter.
+Gå til **Monitorer**, og klikk på **Opprett monitor**. Eller søk i loggutforskeren etter loggene du vil ha beskjed om, og klikk på **Opprett monitor** (bjella) i verktøylinjen: den nye monitoren følger fra start med på utforskerens søk, alvorlighetsgrader, tjenester og attributter. Fanen **Logger** på en tjeneste har den samme knappen, og monitoren derfra følger med på den tjenesten.
 
 ### Velg Logs
 
@@ -40,7 +40,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og velger **Logger**
 
 ### Velg hva monitoren skal fortelle deg om
 
-Under **Hva skal denne overvåkingen fortelle deg om?** velger du **For mange feil**, **En melding dukker opp** eller **Logger uteblir**. Hvert valg fyller ut loggene du skal følge med på og regelen, som du kan endre lenger ned. Velg **Noe annet** for å sette dem opp selv.
+Under **Hva skal denne monitoren fortelle deg om?** velger du **For mange feil**, **En melding dukker opp** eller **Logger uteblir**. Hvert valg fyller ut loggene du skal følge med på og regelen, som du kan endre lenger ned. Velg **Noe annet** for å sette dem opp selv.
 
 ### Velg loggene som skal telles
 
@@ -72,7 +72,7 @@ Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den f
 | **Tidsvindu** (i **Når det skal varsles**) | Logger fra de siste 5 sekundene opp til de siste 24 timene. | **Siste 5 minutter** |
 | **Grupper etter attributter** | Ikke et filter: teller hver kombinasjon av disse attributtenes verdier for seg. | Tom: én telling |
 | **Løst av attributter** | Ikke et filter: loggen som løser en gruppe. Vises så snart **Grupper etter attributter** har et attributt; se [Løst av en logg](#løst-av-en-logg). | Tom: en gruppe løses når loggene dens stopper |
-| **Filtrer etter telemetritjeneste** (under **Flere felt**) | Logger fra en av de valgte tjenestene. | Tom: alle tjenester |
+| **Filtrer etter tjeneste** (under **Flere felt**) | Logger fra en av de valgte tjenestene. | Tom: alle tjenester |
 | **Filtrer etter infrastrukturenhet** (under **Flere felt**) | Logger fra en av de valgte vertene, podene, containerne og andre entitetene. | Tom: alle entiteter |
 | **Filtrer etter attributter** (under **Flere felt**) | Logger der attributtene oppfyller alle vilkår. Hvert vilkår har sin egen operator, som «er lik» eller «inneholder». | Tom: ingen vilkår |
 
@@ -85,12 +85,14 @@ Hver logg lagres med en av sju alvorlighetsgrader. For logger fra OpenTelemetry 
 | Alvorlighetsgrad | OpenTelemetrys alvorlighetsnumre |
 | --- | --- |
 | **Spor** | 1–4 |
-| **Debug** | 5–8 |
-| **Information** | 9–12 |
+| **Feilsøking** | 5–8 |
+| **Informasjon** | 9–12 |
 | **Advarsel** | 13–16 |
 | **Feil** | 17–20 |
 | **Fatal** | 21–24 |
 | **Uspesifisert** | Alt annet |
+
+En logg uten alvorlighetsnummer får alvorlighetsgraden fra alvorlighetsteksten sin, med store eller små bokstaver: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` og `FATAL`, de nummererte trinnene deres som `WARN2`, og stavemåter som `warning`, `notice`, `critical` og `emerg`. All annen tekst lar alvorlighetsgraden være uspesifisert.
 
 ## Slik evalueres den
 
@@ -104,7 +106,7 @@ Hver statusendring registreres med årsaken på monitorens **Statustidslinje**.
 
 ## Kriterier
 
-Kriteriene til en loggmonitor har én **Filtertype**: **Log Count**, antallet logger som samsvarte i vinduet. **Når det skal varsles** setter opp ett kriterium, der **Betingelse** er **Mer enn**, **Minst**, **Færre enn**, **Høyst**, **Nøyaktig**, **Uvanlig høy**, **Uvanlig lav** eller **Uvanlig høy eller lav**. For flere kriterier, eller ett med mer enn ett filter, klikker du på **Rediger som egne kriterier** under **Flere felt** i **Hva som skjer**: hvert kriterium der har et **Filtervilkår** og, for et tersklevilkår, en **Verdi**.
+Kriteriene til en loggmonitor har én **Filtertype**: **Antall logger**, antallet logger som samsvarte i vinduet. **Når det skal varsles** setter opp ett kriterium, der **Betingelse** er **Mer enn**, **Minst**, **Færre enn**, **Høyst**, **Nøyaktig**, **Uvanlig høy**, **Uvanlig lav** eller **Uvanlig høy eller lav**. For flere kriterier, eller ett med mer enn ett filter, klikker du på **Rediger som egne kriterier** under **Flere felt** i **Hva som skjer**: hvert kriterium der har et **Filtervilkår** og, for et tersklevilkår, en **Verdi**.
 
 | Filtervilkår | Samsvarer når antallet logger er… |
 | --- | --- |
@@ -113,13 +115,13 @@ Kriteriene til en loggmonitor har én **Filtertype**: **Log Count**, antallet lo
 | **Mindre enn** | under verdien |
 | **Mindre enn eller lik** | lik verdien eller lavere |
 | **Lik** | nøyaktig verdien |
-| **Anomalously High** | over det forventede området for denne timen i uken |
-| **Anomalously Low** | under det området |
-| **Anomalous** | utenfor det området, i hvilken som helst retning |
+| **Unormalt høy** | over det forventede området for denne timen i uken |
+| **Unormalt lav** | under det området |
+| **Avvikende** | utenfor det området, i hvilken som helst retning |
 
 Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. OneUptime gjør antallet om til en rate per minutt og sammenligner den med vinduer av samme lengde rundt samme tidspunkt i tidligere uker, så langt tilbake som **Grunnlinjevindu** rekker; det som skjer nå, er aldri del av sammenligningen. Grunnlinjen dekker bare monitorens tjenester og alvorlighetsgrader: tekst- og attributtfiltrene inngår ikke. Minutter uten logger teller også, så en tjeneste som ofte er stille, regnes ikke som uvanlig lav fordi den er stille. Et vindu regnes bare som uvanlig høyt mot vinduene som hadde logger, og bare med minst 20, 10 eller 5 logger ved følsomheten Lav, Middels eller Høy, så verken en jobbs vanlige utbrudd eller de første linjene fra en stille tjeneste utløser det. Inntil monitorens tjenester har to ukers historikk, lærer kriteriet fortsatt og utløses ikke.
 
-En loggmonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne overvåkingen fortelle deg om?**:
+En loggmonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne monitoren fortelle deg om?**:
 
 | Valg | Regel | Hva som skjer |
 | --- | --- | --- |
@@ -131,8 +133,8 @@ En loggmonitor som er opprettet via API-et eller Terraform uten kriterier, start
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Lik** `0` | Setter monitoren som frakoblet og erklærer en hendelse som løses automatisk |
-| Check if … is online | **Log Count** **Større enn** `0` | Setter monitoren som tilkoblet |
+| Check if … is offline | **Antall logger** **Lik** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
+| Check if … is online | **Antall logger** **Større enn** `0` | Setter monitoren som tilkoblet |
 
 ## Gjennomgått eksempel: en økning i feil
 
@@ -140,7 +142,7 @@ Du vil ha en hendelse når checkout-tjenesten logger mer enn 50 feil på fem min
 
 - **Loggalvorlighetsgrad**: **Feil**
 - **Tidsvindu**: **Siste 5 minutter**
-- **Filtrer etter telemetritjeneste**: `checkout`
+- **Filtrer etter tjeneste**: `checkout`
 - **Når det skal varsles**: **Mer enn** `50`
 - **Hva som skjer**: **Erklær en hendelse**
 
@@ -149,15 +151,15 @@ Fire evalueringer etter hverandre:
 | Tid | Feillogger de siste 5 minuttene | Samsvarer regelen? | Hva som skjer |
 | --- | --- | --- | --- |
 | 10:00 | 12 | Nei | Monitoren er tilkoblet. |
-| 10:01 | 64 | Ja | Monitoren blir frakoblet, og en hendelse erklæres. |
-| 10:02 | 81 | Ja | Forblir frakoblet. Hendelsen er allerede åpen, så ingen ny erklæres. |
+| 10:01 | 64 | Ja | Monitoren blir offline, og en hendelse erklæres. |
+| 10:02 | 81 | Ja | Forblir offline. Hendelsen er allerede åpen, så ingen ny erklæres. |
 | 10:06 | 9 | Nei | Monitoren er tilkoblet igjen, og hendelsen løser seg selv fordi **Løs hendelse automatisk** er slått på. |
 
 Fordi vinduene overlapper, holder én bølge av feil antallet høyt i opptil fem minutter etter at den er over. Bruk et kortere vindu for en monitor som skal komme seg raskere.
 
 ## Varsler per gruppe (Group By)
 
-**Grupper etter attributter** deler en loggmonitors telling opp i én telling per særskilt kombinasjon av attributtverdier (én per IPsec-tunnel, per VPN-bruker, per brannmurgrensesnitt) og evaluerer kriteriene for hver gruppe for seg. Det er loggmotstykket til en metrikkmonitors [Group By](/docs/monitor/metrics-monitor#varsler-per-serie-group-by).
+**Grupper etter attributter** deler en loggmonitors telling opp i én telling per særskilt kombinasjon av attributtverdier (én per IPsec-tunnel, per VPN-bruker, per brannmurgrensesnitt) og evaluerer kriteriene for hver gruppe for seg. Det er loggmotstykket til en målingsmonitors [Group By](/docs/monitor/metrics-monitor#varsler-per-serie-group-by).
 
 ### Ett varsel per gruppe
 
@@ -221,7 +223,7 @@ Hver tunnel som logger en avslutning, får nå sitt eget varsel (`IPsec tunnel H
 
 ### Gruppeverdier i titler og beskrivelser
 
-Verdien til hvert Group By-attributt er en [malvariabel](/docs/monitor/incident-alert-templating) i tittelen, beskrivelsen og utbedringsnotatene for varselet eller hendelsen, akkurat som etikettene på en metrikkserie: gruppering etter `con_name` gir deg `{{con_name}}`. En nøkkel med punktum leses som en sti, så `sophos.con_name` blir `{{sophos.con_name}}`. Når tittelen ikke allerede nevner gruppen, legges gruppen til i den (`IPsec tunnel terminated - Con Name: HQ-Branch1`), og `{{seriesResourceSuffix}}` og `{{seriesResourceSummary}}` virker som på metrikkmonitorer.
+Verdien til hvert Group By-attributt er en [malvariabel](/docs/monitor/incident-alert-templating) i tittelen, beskrivelsen og utbedringsnotatene for varselet eller hendelsen, akkurat som etikettene på en målingsserie: gruppering etter `con_name` gir deg `{{con_name}}`. En nøkkel med punktum leses som en sti, så `sophos.con_name` blir `{{sophos.con_name}}`. Når tittelen ikke allerede nevner gruppen, legges gruppen til i den (`IPsec tunnel terminated - Con Name: HQ-Branch1`), og `{{seriesResourceSuffix}}` og `{{seriesResourceSummary}}` virker som på målingsmonitorer.
 
 ### Slik telles grupper
 
@@ -232,19 +234,19 @@ Verdien til hvert Group By-attributt er en [malvariabel](/docs/monitor/incident-
 
 ### Evalueringen av kriterier er annerledes
 
-- **Alle kriterier evalueres**, som på en gruppert metrikkmonitor, så ulike grupper kan oppfylle ulike kriterier samtidig. En gruppe som oppfyller to kriterier, får fortsatt bare ett varsel, fra det første; sorter derfor kriteriene fra mest til minst alvorlige.
+- **Alle kriterier evalueres**, som på en gruppert målingsmonitor, så ulike grupper kan oppfylle ulike kriterier samtidig. Alle kriterier leser antall logger for gruppen, så to som én gruppe oppfyller, er nivåer av samme sjekk: gruppen får fortsatt bare ett varsel, fra det første; sorter derfor kriteriene fra mest til minst alvorlige.
 - **En gruppe finnes bare hvis den har logget noe i tidsvinduet.** Kriterier som **Lik 0** og **Mindre enn** utløses derfor bare for grupper som har logget minst én gang; for å bli varslet når logger slutter å komme helt, bruker du en monitor uten Group By.
-- **Avviksdeteksjon** (**Anomalously High**, **Anomalously Low**, **Anomalous**) evalueres ikke per gruppe (grunnlinjen dekker hele monitoren), så de filtrene samsvarer aldri på en gruppert monitor.
-- Monitorens status følger det første kriteriet en gruppe oppfyller. Når ingen gruppe oppfyller noe kriterium, går monitoren tilbake til standardstatusen sin.
+- **Avviksdeteksjon** (**Unormalt høy**, **Unormalt lav**, **Avvikende**) evalueres ikke per gruppe (grunnlinjen dekker hele monitoren), så de filtrene samsvarer aldri på en gruppert monitor.
+- Monitorens status følger det første kriteriet en gruppe oppfyller blant dem som endrer statusen: et som bare varsler, setter ingen. Et kriterium som bare bringer monitoren tilbake til standardstatusen og ikke åpner noe varsel eller noen hendelse, venter på gruppene som oppfylte et kriterium som setter en annen status, til hver av dem oppfyller det eller ikke logger noe i tidsvinduet. Når ingen gruppe oppfyller noe kriterium som endrer statusen, og det ikke ventes på noen, går monitoren tilbake til standardstatusen sin.
 
 ## Feilsøking
 
-:::details Monitoren er frakoblet, men tjenesten min logger
-Antallet var 0, så filtrene samsvarer ikke med noen av loggene tjenesten sender. Åpne monitorens side **Kriterier** (under **Konfigurasjon**), og klikk på **Edit Monitoring Criteria**: **Samsvarende logger** viser hva filtrene velger ut akkurat nå, og diagrammet i **Når det skal varsles** teller dem i hvert vindu. De vanligste årsakene er en alvorlighetsgrad valgt etter teksten loggeren skriver ut i stedet for alvorlighetsnummeret (se [Loggalvorlighetsgrad](#loggalvorlighetsgrad)), et tjeneste- eller attributtfilter som ikke samsvarer, og et tidsvindu som er kortere enn pausen mellom tjenestens logger.
+:::details Monitoren er offline, men tjenesten min logger
+Antallet var 0, så filtrene samsvarer ikke med noen av loggene tjenesten sender. Åpne monitorens side **Kriterier** (under **Konfigurasjon**), og klikk på **Rediger kriterier**: **Samsvarende logger** viser hva filtrene velger ut akkurat nå, og diagrammet i **Når det skal varsles** teller dem i hvert vindu. De vanligste årsakene er en alvorlighetsgrad valgt etter teksten loggeren skriver ut i stedet for alvorlighetsnummeret (se [Loggalvorlighetsgrad](#loggalvorlighetsgrad)), et tjeneste- eller attributtfilter som ikke samsvarer, og et tidsvindu som er kortere enn pausen mellom tjenestens logger.
 :::
 
 :::details Det var en økning, men ingenting varslet
-Kriteriene sjekkes fra topp til bunn, og det første treffet avgjør. Et bredt kriterium over det du forventet, som **Log Count** **Større enn** `0`, samsvarer først og stopper resten. Legg det mest alvorlige kriteriet øverst.
+Kriteriene sjekkes fra topp til bunn, og det første treffet avgjør. Et bredt kriterium over det du forventet, som **Antall logger** **Større enn** `0`, samsvarer først og stopper resten. Legg det mest alvorlige kriteriet øverst.
 :::
 
 :::details Et avvikskriterium utløses aldri
@@ -260,6 +262,6 @@ Logger som mangler Group By-attributtet, telles med en tom verdi. Sjekk det nøy
 :::cards
 - [Loggpipelines](/docs/telemetry/log-pipelines): Del logglinjer opp i attributter du kan filtrere og gruppere på.
 - [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating): Sett gruppeverdier og antall inn i titler og beskrivelser.
-- [Metrikk-overvåking](/docs/monitor/metrics-monitor): Bli varslet om en metrikk, per vert eller per container.
-- [Trase-overvåking](/docs/monitor/traces-monitor): Bli varslet på samme måte om mislykkede spans.
+- [Målingsmonitor](/docs/monitor/metrics-monitor): Bli varslet om en måling, per vert eller per container.
+- [Trase-monitor](/docs/monitor/traces-monitor): Bli varslet på samme måte om mislykkede spans.
 :::

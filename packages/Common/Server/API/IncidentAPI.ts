@@ -39,6 +39,12 @@ import IncidentSubscriberAudienceBuilder, {
 } from "../Utils/StatusPage/IncidentSubscriberAudienceBuilder";
 import OwnerRulePreviewRoute from "./OwnerRulePreviewRoute";
 import { OwnerRulePreviewEvent } from "../../Types/Rules/OwnerRulePreview";
+import PublicNoteReachRoute from "./PublicNoteReachRoute";
+import { PublicNoteReachEvent } from "../../Types/StatusPage/PublicNoteReach";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import RecordAccessRoute from "./RecordAccessRoute";
+import { RecordAccessKind } from "../../Types/RecordAccess/RecordAccess";
 
 export default class IncidentAPI extends BaseAPI<
   Incident,
@@ -68,6 +74,7 @@ export default class IncidentAPI extends BaseAPI<
         ?.toString()}/generate-postmortem-from-ai/:incidentId`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Incidents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.generatePostmortemFromAI(req, res);
@@ -84,6 +91,7 @@ export default class IncidentAPI extends BaseAPI<
         ?.toString()}/generate-note-from-ai/:incidentId`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Incidents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.generateNoteFromAI(req, res);
@@ -122,6 +130,28 @@ export default class IncidentAPI extends BaseAPI<
       router: this.router,
       apiPath: new this.entityType().getCrudApiPath()?.toString() || "",
       event: OwnerRulePreviewEvent.Incident,
+    });
+
+    /*
+     * Whether a public note posted now is on a status page, and whether it
+     * notifies anyone (Types/StatusPage/PublicNoteReach): what the note
+     * composer says.
+     */
+    PublicNoteReachRoute.register({
+      router: this.router,
+      apiPath: new this.entityType().getCrudApiPath()?.toString() || "",
+      event: PublicNoteReachEvent.Incident,
+    });
+
+    /*
+     * What the reader may do on this record and its parts, each operation
+     * allowed or refused with why, by the checks a write runs
+     * (Types/RecordAccess/RecordAccess): what every lock on its page reads.
+     */
+    RecordAccessRoute.register({
+      router: this.router,
+      apiPath: new this.entityType().getCrudApiPath()?.toString() || "",
+      kind: RecordAccessKind.Incident,
     });
   }
 

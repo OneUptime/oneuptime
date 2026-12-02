@@ -54,14 +54,22 @@ import OpenStackCollectionSettings from "../../../Utils/OpenStack/OpenStackColle
 import OpenStackProbeCollectionStore, {
   OpenStackSqlManager,
 } from "./OpenStackProbeCollectionStore";
+import {
+  SetAsideCounts,
+  getClaimSetAsideParameters,
+  getClaimSetAsideStatement,
+  readSetAsideCounts,
+  setAsideAfterClaim,
+} from "../Probe/ClaimSetAside";
 import crypto from "crypto";
 
 /*
  * THE DATABASE HALF OF THE CHECKS: which of them a probe runs now, and what it found. It is the
  * collection's store (OpenStackProbeCollectionStore), for the same reasons.
  *
- * Claiming is atomic (FOR UPDATE SKIP LOCKED) and moves each claimed check's next time an interval
- * on, so two work requests never hand one check out twice. The checks a probe says it is still
+ * Claiming is one statement (FOR NO KEY UPDATE SKIP LOCKED) that moves each claimed check's next
+ * time an interval on, so two work requests never hand one check out twice, and no claim holds a
+ * check longer than that statement runs. The checks a probe says it is still
  * running are left out, so a run slower than its interval is skipped, not stacked: that is the first
  * of the two things that keep a run from starting while one is going. The other is on the cloud
  * itself, for a probe that restarted (OpenStackLifecycleCheck).
@@ -139,9 +147,11 @@ export interface OpenStackCheckCloudRecord {
 
 // What the store needs of the service that owns the table.
 export interface OpenStackCheckService {
-  executeTransaction: <T>(
-    run: (manager: OpenStackSqlManager) => Promise<T>,
-  ) => Promise<T>;
+  /*
+   * Its connection, for the claim's one self-committing statement. There is no transaction to
+   * open here: a claim's row locks must never outlive its statement (OneUptime issue #7194).
+   */
+  getRepository: () => { manager: OpenStackSqlManager };
   findBy: (options: {
     query: Record<string, unknown>;
     select: Record<string, unknown>;
@@ -752,7 +762,32 @@ export default class OpenStackCheckStore {
   /*
    * The check rows that are due, moved an interval on, and locked while they are: nothing else can
    * hand these out. A check nobody may run any more is claimed and answered with nothing, so it
-   * does not sit at the head of every later claim.
+   * does not sit at the head of every later claim. A check the claim may not hand out at all -
+   * turned off, of a deleted cloud, on a probe that may not run it, of a suspended project - is
+   * set aside after it (setAsideUnclaimable), for the same reason. An archived cloud's checks are
+   * handed out like any other's (getClaimableSql).
+   *
+   * One self-committing statement (OneUptime issue #7194), as the collection's claim explains
+   * (OpenStackProbeCollectionStore.claimDueClouds): locked FOR NO KEY UPDATE SKIP LOCKED and moved
+   * on by the same statement, so no check stays locked past it. The interval is
+   * getSafeApiInterval's or getSafeLifecycleInterval's rule, in SQL (the last parameter is the
+   * default); the columns are NOT NULL integers, so it is the same rule. The ids come back in claim
+   * order, the longest overdue first.
+   *
+   * A check runs on the probe it names, or, naming none, on the probe that collects its cloud. That
+   * used to be read as `COALESCE(ck."probeId", c."collectionProbeId") = $1`, which no index can
+   * serve - it spans two tables - so every claim of every probe read every check of every project.
+   * It is two branches now, each locking what it may hand out, oldest first, up to the limit:
+   * "ownProbeDue", the checks that name this probe, a range of the (probeId, due) index that stops
+   * at the limit; and "cloudProbeDue", the checks that name none, of the clouds this probe
+   * collects, read through OpenStackCloud's (collectionProbeId, ...) index and each cloud's one row
+   * of checks - at most one check per cloud of this probe. Each joins the probe it runs on by the
+   * column that names it in that branch, never by the COALESCE: joined on an expression of both
+   * tables, Postgres had to pair every check with its cloud before it could look the probe up, and
+   * read every cloud to do it. "due" keeps the oldest of the two, up to the limit; a row a branch
+   * locked that "due" does not keep is let go when the statement ends.
+   * `due <= now` and no longer `IS NULL OR`, ordered NULLS FIRST, which no btree serves: a check
+   * with no due time is made due by the set-aside.
    */
   private static async claimDueIds(
     service: OpenStackCheckService,
@@ -765,16 +800,11 @@ export default class OpenStackCheckStore {
   ): Promise<Array<string>> {
     const currentDate: Date = OneUptimeDate.getCurrentDate();
 
-    const nextColumn: string =
-      data.kind === "api" ? "nextApiCheckAt" : "nextLifecycleCheckAt";
+    const nextColumn: string = OpenStackCheckStore.getDueColumn(data.kind);
     const intervalColumn: string =
       data.kind === "api"
         ? "apiCheckIntervalInMinutes"
         : "lifecycleCheckIntervalInMinutes";
-    const isOnCondition: string =
-      data.kind === "api"
-        ? `ck."isApiCheckEnabled" = true`
-        : `(ck."isLifecycleCheckEnabled" = true OR ck."isSweepPending" = true)`;
 
     const runningIds: Array<string> = data.runningIds.filter(
       (id: string): boolean => {
@@ -782,97 +812,213 @@ export default class OpenStackCheckStore {
       },
     );
 
-    return await service.executeTransaction(
-      async (manager: OpenStackSqlManager): Promise<Array<string>> => {
-        const rows: Array<{ _id: string; interval: number | null }> =
-          (await manager.query(
-            `
-        SELECT ck."_id", ck."${intervalColumn}" AS "interval"
+    const claimable: string = OpenStackCheckStore.getClaimableSql({
+      kind: data.kind,
+      statusesParameter: "$4",
+      isBillingEnabledParameter: "$6",
+    });
+
+    const claimedRows: unknown = await service.getRepository().manager.query(
+      `
+      WITH "ownProbeDue" AS (
+        SELECT ck."_id", ck."${nextColumn}" AS "dueAt"
         FROM "OpenStackCloudCheck" ck
         INNER JOIN "OpenStackCloud" c ON ck."openStackCloudId" = c."_id"
         INNER JOIN "Project" p ON ck."projectId" = p."_id"
-        INNER JOIN "Probe" pr
-          ON pr."_id" = COALESCE(ck."probeId", c."collectionProbeId")
-        WHERE COALESCE(ck."probeId", c."collectionProbeId") = $1
-          AND ${isOnCondition}
-          AND ck."deletedAt" IS NULL
-          AND c."deletedAt" IS NULL
-          AND c."isArchived" = false
-          AND (ck."${nextColumn}" IS NULL OR ck."${nextColumn}" <= $2)
+        INNER JOIN "Probe" pr ON pr."_id" = ck."probeId"
+        WHERE ck."probeId" = $1
           AND NOT (ck."_id" = ANY($5::uuid[]))
-          -- The tenancy backstop: the project's own probe, or a global
-          -- probe on an instance where those are the operator's own.
-          AND (
-            (pr."isGlobalProbe" = false AND pr."projectId" = ck."projectId")
-            OR (pr."isGlobalProbe" = true AND $6::boolean = false)
-          )
-          AND pr."deletedAt" IS NULL
-          AND p."deletedAt" IS NULL
-          AND p."isBlocked" = false
-          AND (p."paymentProviderSubscriptionStatus" IS NULL
-               OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
-          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL
-               OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
-        ORDER BY ck."${nextColumn}" ASC NULLS FIRST
+          AND ck."${nextColumn}" <= $2
+          AND ${claimable}
+        ORDER BY ck."${nextColumn}" ASC
         LIMIT $3
-        FOR UPDATE OF ck SKIP LOCKED
-      `,
-            [
-              data.probeId.toString(),
-              currentDate,
-              data.limit,
-              SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
-              runningIds,
-              IsBillingEnabled,
-            ],
-          )) as Array<{ _id: string; interval: number | null }>;
-
-        if (rows.length === 0) {
-          return [];
-        }
-
-        const caseFragments: Array<string> = [];
-        const parameters: Array<string | Date> = [];
-        let parameterIndex: number = 1;
-
-        for (const row of rows) {
-          const interval: number =
-            data.kind === "api"
-              ? OpenStackCheckStore.getSafeApiInterval(row.interval)
-              : OpenStackCheckStore.getSafeLifecycleInterval(row.interval);
-
-          caseFragments.push(
-            `WHEN $${parameterIndex} THEN $${parameterIndex + 1}::timestamptz`,
-          );
-          parameters.push(
-            row._id,
-            OneUptimeDate.addRemoveMinutes(currentDate, interval),
-          );
-          parameterIndex += 2;
-        }
-
-        const ids: Array<string> = rows.map((row: { _id: string }): string => {
-          return row._id;
-        });
-
-        const placeholders: Array<string> = ids.map(
-          (_id: string, index: number): string => {
-            return `$${parameterIndex + index}`;
-          },
-        );
-
-        parameters.push(...ids);
-
-        await manager.query(
-          `UPDATE "OpenStackCloudCheck" SET "${nextColumn}" = CASE "_id" ${caseFragments.join(
-            " ",
-          )} END WHERE "_id" IN (${placeholders.join(", ")})`,
-          parameters,
-        );
-
-        return ids;
-      },
+        FOR NO KEY UPDATE OF ck SKIP LOCKED
+      ),
+      "cloudProbeDue" AS (
+        SELECT ck."_id", ck."${nextColumn}" AS "dueAt"
+        FROM "OpenStackCloud" c
+        INNER JOIN "OpenStackCloudCheck" ck ON ck."openStackCloudId" = c."_id"
+        INNER JOIN "Project" p ON ck."projectId" = p."_id"
+        INNER JOIN "Probe" pr ON pr."_id" = c."collectionProbeId"
+        WHERE c."collectionProbeId" = $1
+          AND ck."probeId" IS NULL
+          AND NOT (ck."_id" = ANY($5::uuid[]))
+          AND ck."${nextColumn}" <= $2
+          AND ${claimable}
+        ORDER BY ck."${nextColumn}" ASC
+        LIMIT $3
+        FOR NO KEY UPDATE OF ck SKIP LOCKED
+      ),
+      "due" AS (
+        SELECT "_id", "dueAt" FROM "ownProbeDue"
+        UNION ALL
+        SELECT "_id", "dueAt" FROM "cloudProbeDue"
+        ORDER BY "dueAt" ASC
+        LIMIT $3
+      ),
+      "claimed" AS (
+        UPDATE "OpenStackCloudCheck" AS ck
+        SET "${nextColumn}" = $2::timestamptz + (
+            CASE
+              WHEN ck."${intervalColumn}" >= 1 THEN ck."${intervalColumn}"
+              ELSE $7::int
+            END
+          ) * INTERVAL '1 minute'
+        FROM "due"
+        WHERE ck."_id" = "due"."_id"
+        RETURNING ck."_id"
+      )
+      SELECT "due"."_id"
+      FROM "due"
+      INNER JOIN "claimed" ON "claimed"."_id" = "due"."_id"
+      ORDER BY "due"."dueAt" ASC
+    `,
+      [
+        data.probeId.toString(),
+        currentDate,
+        data.limit,
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        runningIds,
+        IsBillingEnabled,
+        data.kind === "api"
+          ? DEFAULT_OPENSTACK_API_CHECK_INTERVAL_IN_MINUTES
+          : DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,
+      ],
     );
+
+    const claimedIds: Array<string> = Array.isArray(claimedRows)
+      ? claimedRows.map((row: { _id: string }): string => {
+          return row._id;
+        })
+      : [];
+
+    /*
+     * The due checks the claim stepped over - nothing may run them now - are set aside, so the
+     * next claim does not step over them again (Utils/Probe/ClaimSetAside).
+     */
+    await setAsideAfterClaim({
+      claim: data.kind === "api" ? "claimApiChecks" : "claimLifecycleChecks",
+      probeId: data.probeId,
+      rows: `OpenStack ${data.kind === "api" ? "API" : "lifecycle"} checks nothing may run now`,
+      round: async (): Promise<SetAsideCounts> => {
+        return await OpenStackCheckStore.setAsideUnclaimable(service, {
+          kind: data.kind,
+          probeId: data.probeId,
+          currentDate: currentDate,
+        });
+      },
+    });
+
+    return claimedIds;
+  }
+
+  // The column that says when a check of this kind is next due.
+  public static getDueColumn(kind: OpenStackCheckKind): string {
+    return kind === "api" ? "nextApiCheckAt" : "nextLifecycleCheckAt";
+  }
+
+  /*
+   * Sets aside the probe's due checks of one kind that nothing may run now (Utils/Probe/
+   * ClaimSetAside): that kind turned off, deleted, of a deleted cloud, on a probe that may not run
+   * them, or of a suspended, blocked or deleted project. Each is judged again
+   * by the claim's own rule (getClaimableSql, IS NOT TRUE), so a check the claim would hand out is
+   * never moved. The probe's checks are found as the claim finds them: those that name it, and
+   * those that name no probe, of the clouds it collects. Makes due the probe's checks with no due
+   * time of this kind at all.
+   *
+   * Returns how many it set aside, and how many it made due.
+   */
+  public static async setAsideUnclaimable(
+    service: OpenStackCheckService,
+    data: {
+      kind: OpenStackCheckKind;
+      probeId: ObjectID;
+      currentDate: Date;
+    },
+  ): Promise<SetAsideCounts> {
+    const rows: unknown = await service.getRepository().manager.query(
+      getClaimSetAsideStatement({
+        table: "OpenStackCloudCheck",
+        alias: "ck",
+        dueColumn: OpenStackCheckStore.getDueColumn(data.kind),
+        sources: [
+          {
+            from: `"OpenStackCloudCheck" ck`,
+            where: `ck."probeId" = $1`,
+          },
+          {
+            from: `"OpenStackCloud" c
+          INNER JOIN "OpenStackCloudCheck" ck ON ck."openStackCloudId" = c."_id"`,
+            where: `c."collectionProbeId" = $1
+            AND ck."probeId" IS NULL`,
+          },
+        ],
+        joins: `LEFT JOIN "OpenStackCloud" c ON ck."openStackCloudId" = c."_id"
+        LEFT JOIN "Project" p ON ck."projectId" = p."_id"
+        LEFT JOIN "Probe" pr
+          ON pr."_id" = COALESCE(ck."probeId", c."collectionProbeId")`,
+        isProbesRow: `COALESCE(ck."probeId", c."collectionProbeId") = $1`,
+        claimable: OpenStackCheckStore.getClaimableSql({
+          kind: data.kind,
+          statusesParameter: "$6",
+          isBillingEnabledParameter: "$7",
+        }),
+      }),
+      getClaimSetAsideParameters({
+        probeId: data.probeId,
+        currentDate: data.currentDate,
+        ruleParameters: [
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+          IsBillingEnabled,
+        ],
+      }),
+    );
+
+    return readSetAsideCounts(rows);
+  }
+
+  /*
+   * Whether a check of this kind may be handed to its probe now, as SQL over the aliases the
+   * claim's statements use - `ck` (the OpenStackCloudCheck), `c` (its OpenStackCloud), `p` (its
+   * Project) and `pr` (the probe it runs on: its own, or its cloud's) - with the served
+   * subscription statuses and whether billing is on bound as the parameters named. The claim keeps
+   * the checks it is true for and the set-aside moves the ones it is not true for: one definition,
+   * so a check the claim would hand out is never one the set-aside moves. Read through LEFT JOINs,
+   * a missing cloud, project or probe is NULL here, never true.
+   *
+   * - The kind is on: the API checks, or the lifecycle check or the sweep that clears up after it.
+   * - Neither the check nor its cloud is deleted. Archived or not: archiving a cloud hides it from
+   *   the lists, and it keeps being collected and checked, as the Archived page says (OneUptime
+   *   issue #8449). The claim set an archived cloud's checks aside, so its check results stopped
+   *   while its metrics went on, and so did the sweep after a lifecycle run: what a run left in
+   *   the customer's cloud stayed there, counting against the check project's quota, until the
+   *   cloud was unarchived. Each check has its own switch on the Checks page, and turning the
+   *   lifecycle check off still clears up after it (OpenStackCheckSettings).
+   * - The tenancy backstop: the project's own probe, or a global probe on an instance where those
+   *   are the operator's own (billing off).
+   * - The project is served (ProjectService.getActiveProjectStatusQuery): not deleted, not blocked,
+   *   and its subscriptions not inactive.
+   *
+   * Which probe's checks these are is not part of it: that is the range each statement reads.
+   */
+  public static getClaimableSql(parameters: {
+    kind: OpenStackCheckKind;
+    statusesParameter: string;
+    isBillingEnabledParameter: string;
+  }): string {
+    return [
+      parameters.kind === "api"
+        ? `ck."isApiCheckEnabled" = true`
+        : `(ck."isLifecycleCheckEnabled" = true OR ck."isSweepPending" = true)`,
+      `ck."deletedAt" IS NULL`,
+      `c."deletedAt" IS NULL`,
+      `((pr."isGlobalProbe" = false AND pr."projectId" = ck."projectId") OR (pr."isGlobalProbe" = true AND ${parameters.isBillingEnabledParameter}::boolean = false))`,
+      `pr."deletedAt" IS NULL`,
+      `p."deletedAt" IS NULL`,
+      `p."isBlocked" = false`,
+      `(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY(${parameters.statusesParameter}::text[]))`,
+      `(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY(${parameters.statusesParameter}::text[]))`,
+    ].join("\n          AND ");
   }
 
   private static async readClaimed(

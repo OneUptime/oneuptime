@@ -38,21 +38,22 @@ flowchart TB
 :::steps
 ### Lägg till ditt Twilio-konto
 
-Gå till **Projektinställningar** > **Aviseringar** > **Aviseringsinställningar** och öppna **Fler inställningar**. Klicka på **Skapa Twilio-konfiguration** i kortet **Twilio-konfiguration** och fyll i formuläret:
+Gå till **Projektinställningar** > **Aviseringar** > **Aviseringskanaler** och öppna **Fler inställningar**. Klicka på **Skapa Twilio-konfiguration** i kortet **Twilio-konfiguration** och fyll i formuläret:
 
 - **Namn** och **Beskrivning**: vad kontot används till, till exempel "Supportlinje".
+- **Använd det här kontot för**: **Samtal och SMS**, eller **Endast samtal** när kontots nummer inte kan skicka SMS. Inkommande samtal fungerar med båda.
 - **Twilio-konto-SID**: från Twilio Console. Det börjar med `AC`.
 - **Twilio-autentiseringstoken**: från Twilio Console.
-- **Twilio primärt telefonnummer**: ett nummer på det kontot, för de SMS och samtal som det skickar. Under **Fler fält**, valfritt: nummer för mottagare i andra länder och nummer för SMS när kontots nummer bara kan ringa (se [Separata nummer för samtal och SMS](/docs/self-hosted/twilio-integration#separata-nummer-för-samtal-och-sms)).
-- **Ange som projektstandard**: på för projektets första Twilio-konfiguration, så att SMS och samtal till projektets medlemmar också går via det här kontot. Stäng av det om kontot bara är för inkommande samtal.
+- **Twilio primärt telefonnummer**: ett nummer på det kontot, för de samtal som det ringer, och för dess SMS när det skickar sådana. Under **Fler fält**, valfritt: nummer för mottagare i andra länder och nummer för SMS när kontots nummer bara kan ringa (se [Separata nummer för samtal och SMS](/docs/self-hosted/twilio-integration#separata-nummer-för-samtal-och-sms)).
+- **Ange som projektstandard**: på för projektets första Twilio-konfiguration, så att samtal till projektets medlemmar också går via det här kontot, och deras SMS när det används för **Samtal och SMS**. Stäng av det om kontot bara är för inkommande samtal.
 
 ### Skapa policyn
 
-Gå till **Jourtjänst** > **Inkommande samtalspolicyer** och klicka på **Skapa Inkommande samtalspolicy**. Ge den ett **Namn**, till exempel "Supportlinje"; **Beskrivning** och **Etiketter** är valfria, under **Fler fält**. Den nya policyn öppnas på sin **Översikt**.
+Gå till **Jour** > **Inkommande samtalspolicyer** och klicka på **Skapa Inkommande samtalspolicy**. Ge den ett **Namn**, till exempel "Supportlinje"; **Beskrivning** och **Etiketter** är valfria, under **Fler fält**. Den nya policyn öppnas på sin **Översikt**.
 
 ### Välj Twilio-kontot
 
-Policyns **Översikt** visar ett kort **Inställning** med tre numrerade steg. Klicka på **Välj** i det första, välj kontot under **Twilio-konfiguration** och klicka på **Spara**.
+Policyns **Översikt** visar ett kort **Inställning** med tre numrerade steg. Klicka på **Välj** i det första, välj kontot under **Twilio-konfiguration** och klicka på **Spara**. Listan visar bara konfigurationer som används för **Samtal och SMS** eller **Endast samtal**. En policy vars konfiguration senare ställs in på **Endast SMS** behåller den, och kortet säger vad du ska ändra.
 
 ### Lägg till ett telefonnummer
 
@@ -143,7 +144,7 @@ Ett nummer som redan skickar sina samtal någon annanstans säger "Currently has
 
 OneUptime ställer in numrets röst-webhook på `https://<your host>/notification/incoming-call/voice`, byggd från `HOST` och `HTTP_PROTOCOL` i en egen installation. För att flytta en policy till ett annat Twilio-konto frigör du först dess nummer: kontot kan bara ändras medan policyn inte har några.
 
-För att frigöra ett nummer klickar du på **Frigör** bredvid det och bekräftar med **Frigör nummer**.
+För att frigöra ett nummer klickar du på **Frigör nummer** bredvid det och bekräftar med **Frigör nummer**.
 
 > [!CAUTION]
 > Att frigöra ett nummer ger tillbaka det till Twilio, även ett nummer som du tog med via **Använd befintligt telefonnummer**, och du kanske inte får det igen. Att ta bort en policy, eller den Twilio-konfiguration som den använder, frigör också dess nummer.
@@ -153,14 +154,14 @@ För att frigöra ett nummer klickar du på **Frigör** bredvid det och bekräft
 En regel ringer en person på det nummer som personen har verifierat för inkommande samtal i det här projektet, och hoppar över alla som inte har något. Varje person lägger till sitt eget:
 
 :::steps
-1. Öppna **Användarinställningar** > **Inkommande samtalspolicy** > **Inkommande telefonnummer**. **Inkommande samtalspolicy** är ett avsnitt i sidomenyn som börjar hopfällt.
+1. Öppna **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**. **Jourlarm och samtal** är ett avsnitt i sidomenyn som börjar hopfällt.
 2. Klicka på **Lägg till Telefonnummer för inkommande samtalsroutning** i kortet **Telefonnummer för inkommande samtalsroutning** och ange numret med landsnummer, till exempel `+15551234567`.
-3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS under **Verifieringskod** och klicka på **Verifiera**. **Send a new code** skickar en ny.
+3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny.
 :::
 
 Varje person kan ha ett verifierat nummer per projekt. För att byta det tar du först bort det gamla numret. De här numren är skilda från telefonnumren under **Aviseringsmetoder**, som jourlarm använder. Se [Aviseringsmetoder](/docs/notifications/notification-methods).
 
-Nummer för inkommande samtal verifieras via SMS, så **SMS** måste först vara påslaget för projektet. En projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på det i kortet **Aviseringskanaler** på **Projektinställningar > Aviseringar > Aviseringsinställningar**.
+Nummer för inkommande samtal verifieras via SMS, så **SMS** måste först vara påslaget för projektet. En Projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på det i kortet **Aviseringskanaler** på **Projektinställningar > Aviseringar > Aviseringskanaler**.
 
 ## Röstmeddelanden och policyinställningar
 
@@ -168,21 +169,28 @@ Nummer för inkommande samtal verifieras via SMS, så **SMS** måste först vara
 
 - **Besvara samtal**: **Besvara samtal till den här policyns nummer** sparas så snart du slår om den. Avstängd hör uppringare att linjen inte är tillgänglig, och ingen rings upp; dess nummer, regler och samtalsloggar behålls. Innan den stängs av frågar sidan först, med **Sluta besvara samtal**. Så länge den är avslagen säger policyns **Översikt** det, med **Besvara samtal igen** för att slå på den igen.
 - **Upprepningspolicy**: vad som händer när ingen svarar efter den sista regeln. **Redigera** frågar **Om ingen svarar efter den sista regeln**: **Avsluta samtalet**, eller **Ring igen från den första regeln** och **Hur många gånger till?**.
-- **Röstmeddelanden**: vad uppringare hör. **Redigera meddelanden** ändrar dem.
+- **Röstmeddelanden**: vad uppringare hör, och det språk de är skrivna på. **Redigera meddelanden** ändrar dem.
 
 | Inställning | Vad den gör | För en ny policy |
 | --- | --- | --- |
 | **Hälsningsmeddelande** | Läses upp när någon ringer, innan någon rings upp. | "Please wait while we connect you to the on-call engineer." |
 | **Meddelande vid inget svar** | Läses upp när varje regel har ringt och ingen har svarat, innan samtalet avslutas. | "No one is available. Please try again later." |
 | **Meddelande om att ingen är tillgänglig** | Läses upp när ingen kan ringas upp, till exempel när ingen har jour. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Språk** | Det språk som meddelandena är skrivna på och som uppringare hör dem på. Under **Fler fält** i **Redigera meddelanden**. | Engelska |
 | **Besvara samtal till den här policyns nummer** | Avstängd hör varje uppringare "Sorry, this service is currently disabled.", och samtalet avslutas. | På |
 | **Om ingen svarar efter den sista regeln** | **Avsluta samtalet**, eller **Ring igen från den första regeln**. | **Avsluta samtalet** |
 
-Twilio läser upp meddelandena med en text-till-tal-röst, så skriv dem som du vill att de ska låta. Ett meddelande som lämnas tomt läses upp med OneUptimes egna ord, som kortet visar i dess ställe.
+Twilio läser upp meddelandena med en text-till-tal-röst, så skriv dem som du vill att de ska låta. Ett meddelande som lämnas tomt läses upp med OneUptimes egna ord, som kortet visar i dess ställe. De orden, och ett meddelande som du inte har ändrat sedan policyn skapades, är markerade med **Standard**.
+
+### Meddelanden på ditt språk
+
+Skriv meddelandena på ditt teams språk och välj det under **Språk**: uppringare hör dem med en röst på det språket, en kvinnoröst om policyns Twilio-konfiguration talar med en kvinnoröst och en mansröst om den talar med en mansröst. OneUptimes egna ord i samtalet sägs också på det: ett meddelande som lämnas tomt, "Vi kopplar dig till nästa lediga tekniker." innan nästa person rings upp, och meningen från en policy som inte besvarar samtal. Under språket nämner kortet rösten som talar det, till exempel **Uppläst av Vicki · Amazon Polly.**
+
+En Twilio-konfiguration som behåller sitt kontos standardröst talar bara engelska, så dess samtal är på engelska oavsett språk, och kortet säger det. Välj en röst för den i **Röst för samtal**: se [Rösten som samtalen använder](/docs/self-hosted/twilio-integration#rösten-som-samtalen-använder). Alla språk som ett samtal kan talas på erbjuds; persiska erbjuds inte, eftersom ingen röst talar det. En policy vars språk är engelska, vilket varje policy har tills du väljer ett annat, låter som den alltid har gjort.
 
 ## Samtalsloggar
 
-Varje samtal visas på policyns sida **Samtalsloggar**, under **Loggar** i dess sidomeny: **Uppringare**, **Uppringt nummer**, dess **Status**, vem som besvarade det (**Besvarad av**), **Varaktighet** och när det startade (**Startade den**). Klicka på **Visa tidslinje** vid ett samtal för att se dess **Samtalstidslinje**: varje person som ringdes upp, på vilket nummer och hur varje försök slutade.
+Varje samtal visas på policyns sida **Samtalsloggar**, under **Grundläggande** i dess sidomeny: **Uppringare**, **Uppringt nummer**, dess **Status**, vem som besvarade det (**Besvarad av**), **Varaktighet** och när det startade (**Startade den**). Klicka på **Visa tidslinje** vid ett samtal för att se dess **Samtalstidslinje**: varje person som ringdes upp, på vilket nummer och hur varje försök slutade.
 
 | Status | Vad som hände |
 | --- | --- |
@@ -198,7 +206,7 @@ Ett samtal är missat när det slutar utan att nå någon: dess status är **Ing
 
 ### Vem som aviseras
 
-När ett samtal missas aviserar OneUptime policyns ägare: användarna och medlemmarna i de team som har lagts till på policyns sida **Ägare**. Om policyn inte har några ägare aviseras projektets ägare i stället.
+När ett samtal missas aviserar OneUptime policyns ägare: användarna och medlemmarna i de team som har lagts till på policyns sida **Ägare**. Om policyn inte har några ägare aviseras Projektägare i stället.
 
 Aviseringen säger vem som ringde, vilket nummer personen slog, varför ingen svarade, och vem som ringdes upp och hur varje försök slutade. Den länkar till samtalet i samtalsloggen.
 
@@ -208,15 +216,15 @@ Aviseringen säger vem som ringde, vilket nummer personen slog, varför ingen sv
 
 Loggar för inkommande samtal finns som utlösare i arbetsflöden:
 
-- **On Create Incoming Call Log** körs när ett samtal kommer in.
-- **On Update Incoming Call Log** körs allteftersom samtalet fortskrider. Den uppdatering som anger **Ended At** är samtalets slut.
+- **Vid skapande: Incoming Call Logg** körs när ett samtal kommer in.
+- **Vid uppdatering: Incoming Call Logg** körs allteftersom samtalet fortskrider. Den uppdatering som anger **Ended At** är samtalets slut.
 
 För att bara agera på missade samtal, till exempel för att publicera dem i Slack eller Microsoft Teams eller öppna ett ärende:
 
 :::steps
-1. Lägg till utlösaren **On Update Incoming Call Log**. Ställ in **Fields to watch** på **Ended At** och välj de fält du vill använda, till exempel **Status**, **Caller Phone Number** och **Routing Phone Number**.
-2. Lägg till ett steg **If / Else**. Kontrollera utlösarens **Status**, med jämförelsen **är inte lika med** och `Completed`.
-3. Anslut dina steg till porten **Yes**.
+1. Lägg till utlösaren **Vid uppdatering: Incoming Call Logg**. Ställ in **Fält att bevaka** på **Ended At** och välj de fält du vill använda, till exempel **Status**, **Caller Phone Number** och **Routing Phone Number**.
+2. Lägg till ett steg **Om / Annars**. Kontrollera utlösarens **Status**, med jämförelsen **är inte lika med** och `Completed`.
+3. Anslut dina steg till porten **Ja**.
 :::
 
 Ett arbetsflöde kan läsa samtalsloggar med **Find One** och **Find Many**, men det kan inte skapa eller ändra dem.
@@ -228,7 +236,7 @@ En policys telefonnummer följer samma roller som själva policyn:
 - **Slå upp nummer** - söka i Twilio efter ett nummer att reservera, eller visa de nummer som ditt Twilio-konto redan har - kräver behörighet att läsa policyer för inkommande samtal och att läsa konfigurationer för samtal och SMS, eftersom det läser ditt Twilio-konto via en sådan. **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Tittare**, **Inställningsadministratör**, **Inställningsmedlem** och **Inställningstittare** har båda. I en anpassad roll är det **Read Incoming Call Policy** och **Read Call and SMS**.
 - **Reservera ett nummer, använda ett befintligt och frigöra ett** kräver behörighet att redigera policyer för inkommande samtal: **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Inställningsadministratör** och **Inställningsmedlem**, eller **Edit Incoming Call Policy** i en anpassad roll. De ändrar numren för en policy som du får redigera: med en roll som är begränsad till vissa etiketter, de policyer som har de etiketterna.
 
-Ett teams spärr utan etiketter på en av de här behörigheterna tar bort den. För alla andra finns **Lägg till telefonnummer** och **Frigör** kvar på sidan, låsta, och deras knappbeskrivning säger vad som krävs. API:et avvisar deras förfrågan med en mening som säger vad som krävs: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." eller "Adding or releasing a phone number needs permission to edit incoming call policies." Att reservera ett nummer debiteras ditt eget Twilio-konto, inte ditt OneUptime-saldo, så det kräver ingen faktureringsbehörighet.
+Ett teams spärr utan etiketter på en av de här behörigheterna tar bort den. För alla andra finns **Lägg till telefonnummer** och **Frigör nummer** kvar på sidan, låsta, och deras knappbeskrivning säger vad som krävs. API:et avvisar deras förfrågan med en mening som säger vad som krävs: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." eller "Adding or releasing a phone number needs permission to edit incoming call policies." Att reservera ett nummer debiteras ditt eget Twilio-konto, inte ditt OneUptime-saldo, så det kräver ingen faktureringsbehörighet.
 
 ## Skapa policyer med API:et eller Terraform
 
@@ -240,6 +248,8 @@ Ett teams spärr utan etiketter på en av de här behörigheterna tar bort den. 
 | Samtalsloggar, endast läsning | `/api/incoming-call-log` |
 
 En regel som skapas via API:et utan `escalateAfterSeconds` ringer i 20 sekunder, och det gör även en regel som Terraform skapar utan `escalate_after_seconds`.
+
+En policys meddelanden är dess `greetingMessage`, `noAnswerMessage` och `noOneAvailableMessage`, och deras språk är dess `greetingLanguage`: `de`, `ja`, `zh-TW` eller ett annat språk som ett samtal kan talas på, eller tomt för engelska. Ett språk som inget samtal kan talas på avvisas.
 
 ### Inställningar för en eskaleringsregel
 
@@ -259,7 +269,7 @@ En regel som skapas via API:et utan `escalateAfterSeconds` ringer i 20 sekunder,
 :::
 
 :::details Samtalet besvaras, men ingen ringes upp
-Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Inkommande samtalspolicy** > **Inkommande telefonnummer**, i det här projektet. Regler ringer bara medlemmar i projektet.
+Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**, i det här projektet. Regler ringer bara medlemmar i projektet.
 :::
 
 :::details Samtal hamnar i röstbrevlådan
@@ -275,7 +285,7 @@ Kontot kan bara ändras medan policyn inte har några telefonnummer: sidan säge
 :::
 
 :::details Koden för en teknikers nummer kommer inte fram
-SMS måste vara påslaget för projektet. På OneUptime Cloud betalar ett projekt utan en egen standard-Twilio-konfiguration för SMS från sitt saldo, som måste vara över 1 USD. Koder kan ta en minut att komma fram; klicka på **Send a new code** för att skicka en ny, och **Projektinställningar** > **Aviseringar** > **Aviseringsloggar** visar vad som hände med den.
+SMS måste vara påslaget för projektet. På OneUptime Cloud betalar ett projekt utan en egen standard-Twilio-konfiguration för SMS från sitt saldo, som måste vara över 1 USD. Koder kan ta en minut att komma fram; klicka på **Skicka en ny kod** för att skicka en ny, och **Projektinställningar** > **Aviseringar** > **Aviseringsloggar** visar vad som hände med den. Den som får läsa loggarna får **Öppna Aviseringsloggar** i dialogen, som öppnar deras sms-flik.
 :::
 
 ## Nästa steg

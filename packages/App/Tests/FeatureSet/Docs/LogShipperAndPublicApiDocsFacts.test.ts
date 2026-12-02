@@ -4,6 +4,7 @@ import {
   readPage,
   scanPage,
 } from "./DocsContentSupport";
+import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import GzipRequestBodyMiddleware from "Common/Server/Middleware/GzipRequestBody";
@@ -37,6 +38,7 @@ import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/Da
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import { getStatusPageHistoryInDays } from "Common/Utils/StatusPage/HistoryWindow";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
 import Color from "Common/Types/Color";
@@ -73,10 +75,27 @@ import StatusPageDisplaySettingsCopy, {
   DISPLAY_SECTIONS,
   DisplaySectionDefinition,
 } from "../../../FeatureSet/Dashboard/src/Components/StatusPage/StatusPageDisplaySettingsCopy";
+import {
+  FLUENT_BIT_RETRY_INTERVAL_SECONDS,
+  FLUENT_BIT_RETRY_LIMIT,
+  FLUENT_BIT_STORAGE_PATH,
+  FLUENT_BIT_STORAGE_TOTAL_LIMIT,
+  FLUENT_BIT_TAIL_DB,
+  FLUENTD_RETRYABLE_RESPONSE_CODES,
+} from "../../../FeatureSet/Dashboard/src/Components/Telemetry/LogShipperSnippets";
+import RequestBodyJson, {
+  isNdjsonContentType,
+} from "Common/Server/Utils/RequestBodyJson";
+import { LARGE_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import FluentAPI from "../../../FeatureSet/Telemetry/API/Fluent";
 import OTelIngestAPI from "../../../FeatureSet/Telemetry/API/OTelIngest";
 import SyslogAPI from "../../../FeatureSet/Telemetry/API/Syslog";
 import FluentLogsIngestService from "../../../FeatureSet/Telemetry/Services/FluentLogsIngestService";
+import FluentRecordTimeUtil, {
+  FLUENT_RECORD_TIME_FIELDS,
+  FLUENTD_EVENT_TIME_FIELD,
+  MAX_RECORD_TIME_AHEAD_MS,
+} from "../../../FeatureSet/Telemetry/Utils/FluentRecordTime";
 import SyslogQueueService from "../../../FeatureSet/Telemetry/Services/Queue/SyslogQueueService";
 import SyslogIngestService from "../../../FeatureSet/Telemetry/Services/SyslogIngestService";
 import {
@@ -897,8 +916,12 @@ describe("what the shipper pages say an ingest request is answered", () => {
     key.id = ObjectID.generate();
     key.projectId = ObjectID.generate();
 
+    /*
+     * The key the secret opens: found by the secret's lookup hash, as the
+     * secret is kept encrypted (findOneByPresentedKey, #9012).
+     */
     jest
-      .spyOn(TelemetryIngestionKeyService, "findOneBy")
+      .spyOn(TelemetryIngestionKeyService, "findOneByPresentedKey")
       .mockResolvedValue(key as never);
     jest
       .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
@@ -1019,7 +1042,7 @@ describe("the Serilog page", () => {
     expect(
       oneLine(readSource("App/FeatureSet/Telemetry/API/OTelIngest.ts")),
     ).toContain(
-      'router.post( "/otlp/v1/logs", TelemetryIngestionDisabled.middleware, OpenTelemetryRequestMiddleware.parseBody, ingestMetricsMiddleware("logs"), OpenTelemetryRequestMiddleware.getProductType, TelemetryIngest.forSurface(TelemetryIngestSurface.OtelLogs),',
+      'router.post( "/otlp/v1/logs", TelemetryIngestionDisabled.middleware, ingestMetricsMiddleware("logs"), OpenTelemetryRequestMiddleware.getProductType, TelemetryIngest.forSurface(TelemetryIngestSurface.OtelLogs, readOtlpBody),',
     );
     expect(englishPage(SERILOG)).toContain(
       "the final URL it posts to is `https://oneuptime.com/otlp/v1/logs`",
@@ -1051,6 +1074,7 @@ describe("the Serilog page", () => {
   });
 
   it("says log and trace exceptions share one fingerprint, so one issue", () => {
+    // Both fingerprint an exception one way: as it arrived (#10434).
     for (const service of [
       "OtelLogsIngestService",
       "OtelTracesIngestService",
@@ -1059,7 +1083,7 @@ describe("the Serilog page", () => {
         service,
         fingerprints: readSource(
           `App/FeatureSet/Telemetry/Services/${service}.ts`,
-        ).includes("ExceptionUtil.getFingerprint({"),
+        ).includes("ExceptionUtil.getOccurrenceFingerprints({"),
       }).toEqual({ service, fingerprints: true });
     }
 
@@ -1113,6 +1137,9 @@ describe("the Fluent Bit page", () => {
   // An output named opentelemetry, not the opentelemetry_envelope processor.
   const OPENTELEMETRY_OUTPUT: RegExp = /^\s*- name: opentelemetry$/m;
 
+  // Fluent Bit's http output, not its http input.
+  const HTTP_OUTPUT: RegExp = /^\s*- name: http$/m;
+
   it("points every opentelemetry output at the OTLP routes OneUptime serves", () => {
     const outputs: Array<DocsFence> = codeBlocks(FLUENT_BIT).filter(
       (fence: DocsFence): boolean => {
@@ -1163,7 +1190,8 @@ describe("the Fluent Bit page", () => {
       },
     );
 
-    expect(cloud.length).toBe(2);
+    // The step's output and the complete example, and the HTTP output's.
+    expect(cloud.length).toBe(3);
     expect(selfHosted.length).toBe(1);
 
     for (const fence of cloud) {
@@ -1173,6 +1201,84 @@ describe("the Fluent Bit page", () => {
 
     expect((selfHosted[0] as DocsFence).code).toContain("port: 80");
     expect((selfHosted[0] as DocsFence).code).not.toContain("tls:");
+  });
+
+  /*
+   * #10769: Fluent Bit's http output to the Fluentd endpoint. With format
+   * json_lines it sends application/x-ndjson (FLB_HTTP_MIME_NDJSON), a
+   * record a line, which the Fluent route now reads as records once the key
+   * is right, gzip-compressed or not; its default format, msgpack, is
+   * refused (IngestKeyBeforeBodyOverHttp sends each).
+   */
+  it("sends the HTTP output's records as json_lines to the Fluentd route, with the key and the service in the headers OneUptime reads", () => {
+    const outputs: Array<DocsFence> = codeBlocks(FLUENT_BIT).filter(
+      (fence: DocsFence): boolean => {
+        // Among the outputs: the complete example's http input is not one.
+        return HTTP_OUTPUT.test(fence.code.split("  outputs:\n")[1] || "");
+      },
+    );
+
+    expect(outputs.length).toBe(1);
+
+    const output: string = (outputs[0] as DocsFence).code;
+
+    // The ingress hands /fluentd/logs to the Fluent route.
+    expect(output).toContain('      uri: "/fluentd/logs"\n');
+    expect(nginxLocations("/fluentd/logs")[0]).toContain(
+      "rewrite ^/fluentd/logs(.*)$ /fluentd/v1/logs$1 break;",
+    );
+    expect(routesOf(FluentAPI)["/fluentd/v1/logs"]).toEqual(["POST"]);
+
+    // json_lines is newline-delimited JSON, which the route reads a line at a time.
+    expect(output).toContain("      format: json_lines\n");
+    expect(isNdjsonContentType("application/x-ndjson")).toBe(true);
+    expect(
+      oneLine(readSource("App/FeatureSet/Telemetry/API/Fluent.ts")),
+    ).toContain(
+      "RequestBodyAfterAuthentication.readBody( LARGE_REQUEST_BODY_LIMIT, { parseGzipJson: true, readLines: true, readJsonStream: true }, );",
+    );
+
+    /*
+     * json_stream is records one after another, sent as application/json
+     * (#10796): no one JSON document, so the route reads it as JSON objects
+     * one after another (readJsonStream). json is one array, as before.
+     */
+    expect(
+      RequestBodyJson.parseStream(
+        Buffer.from(
+          '{"date":1795255200.5,"log":"a"}{"date":1795255201,"log":"b"}',
+        ),
+        LARGE_REQUEST_BODY_LIMIT,
+      ),
+    ).toEqual([
+      { date: 1795255200.5, log: "a" },
+      { date: 1795255201, log: "b" },
+    ]);
+
+    // Each record's time, where the route reads one.
+    expect(output).toContain("      json_date_key: timestamp\n");
+    expect(FLUENT_RECORD_TIME_FIELDS).toContain("timestamp");
+
+    // The key and the service, in the headers.
+    expect(output).toContain(
+      "        - x-oneuptime-token YOUR_TELEMETRY_INGESTION_TOKEN\n        - x-oneuptime-service-name YOUR_SERVICE_NAME\n",
+    );
+    expect(
+      FLUENT.getServiceNameFromHeaders(
+        ingestRequest({ "x-oneuptime-service-name": "checkout" }),
+        FLUENT.DEFAULT_SERVICE_NAME,
+      ),
+    ).toBe("checkout");
+
+    // The guide's retries and disk limit, as on every output.
+    expect(output).toContain(`      retry_limit: ${FLUENT_BIT_RETRY_LIMIT}\n`);
+    expect(output).toContain(
+      `      storage.total_limit_size: ${FLUENT_BIT_STORAGE_TOTAL_LIMIT}`,
+    );
+
+    expect(englishPage(FLUENT_BIT)).toContain(
+      "Set `format` to `json_lines`, as below, or to `json` or `json_stream`: OneUptime reads all three, compressed with `compress: gzip` or not. Fluent Bit's default format, `msgpack`, is refused.",
+    );
   });
 
   it("names the service with service.name on every input it configures", () => {
@@ -1185,6 +1291,211 @@ describe("the Fluent Bit page", () => {
         "- name: opentelemetry_envelope - name: content_modifier context: otel_resource_attributes action: upsert key: service.name value: YOUR_SERVICE_NAME",
       );
     }
+  });
+
+  /*
+   * Fluent Bit's Retry_Limit is 1 by default, its tail keeps no place and
+   * its chunks live in memory (issue #8580): a 503 while OneUptime
+   * restarted lost the chunk, and a restart of Fluent Bit lost what it held
+   * and the lines written while it was down. The guide's file and these
+   * settle both the same way.
+   */
+  it("gives every output the guide's retries and disk limit", () => {
+    const outputs: Array<DocsFence> = codeBlocks(FLUENT_BIT).filter(
+      (fence: DocsFence): boolean => {
+        return OPENTELEMETRY_OUTPUT.test(fence.code);
+      },
+    );
+
+    expect(outputs.length).toBe(3);
+
+    for (const output of outputs) {
+      expect(output.code).toContain(
+        `      retry_limit: ${FLUENT_BIT_RETRY_LIMIT}\n`,
+      );
+      expect(output.code).toContain(
+        `      storage.total_limit_size: ${FLUENT_BIT_STORAGE_TOTAL_LIMIT}`,
+      );
+    }
+
+    expect(FLUENT_BIT_RETRY_LIMIT * FLUENT_BIT_RETRY_INTERVAL_SECONDS).toBe(
+      72 * 60 * 60,
+    );
+    expect(englishPage(FLUENT_BIT)).toContain(
+      "`retry_limit: 8640` sends a chunk again when OneUptime is busy (`429`) or restarting (`502`, `503`, `504`), about every 30 seconds (`scheduler.base` and `scheduler.cap`), for about 72 hours; Fluent Bit's default is to try once more and drop it.",
+    );
+    expect(englishPage(FLUENT_BIT)).toContain(
+      "`storage.total_limit_size: 512M` keeps at most 512 MB for the output; when it is full, the oldest chunks are dropped.",
+    );
+  });
+
+  it("keeps the chunks on disk and tries one again every 30 seconds, wherever a file sets the service", () => {
+    const services: Array<DocsFence> = codeBlocks(FLUENT_BIT).filter(
+      (fence: DocsFence): boolean => {
+        return fence.code.startsWith("service:\n");
+      },
+    );
+
+    // The step's output and the complete example.
+    expect(services.length).toBe(2);
+
+    for (const fence of services) {
+      expect(fence.code).toContain(
+        `  storage.path: ${FLUENT_BIT_STORAGE_PATH}\n  storage.sync: normal\n`,
+      );
+      expect(fence.code).toContain(
+        `  scheduler.base: ${FLUENT_BIT_RETRY_INTERVAL_SECONDS}\n  scheduler.cap: ${FLUENT_BIT_RETRY_INTERVAL_SECONDS}\n`,
+      );
+    }
+  });
+
+  it("keeps every input's chunks on disk, and the tail's place in each file", () => {
+    const inputs: Array<DocsFence> = codeBlocks(FLUENT_BIT).filter(
+      (fence: DocsFence): boolean => {
+        return fence.code.includes("  inputs:\n");
+      },
+    );
+
+    expect(inputs.length).toBe(2);
+
+    for (const fence of inputs) {
+      expect(fence.code).toContain("      storage.type: filesystem\n");
+    }
+
+    expect(inputs[0]!.code).toContain(`      db: ${FLUENT_BIT_TAIL_DB}\n`);
+    // The complete example's http input takes logs from this host alone: it asks for no key.
+    expect(inputs[1]!.code).toContain("      listen: 127.0.0.1\n");
+    expect(inputs[1]!.code).not.toContain("0.0.0.0");
+    expect(englishPage(FLUENT_BIT)).toContain(
+      "`listen: 127.0.0.1` takes logs from this host alone: the `http` input asks for no key",
+    );
+  });
+
+  /*
+   * The page's file is YAML, at /etc/fluent-bit/fluent-bit.yaml, but the
+   * fluent-bit package's service (5.2.0, Debian 12) starts
+   * "ExecStart=/opt/fluent-bit/bin/fluent-bit -c //etc/fluent-bit/fluent-bit.conf",
+   * the package's own example (a cpu input printed to stdout), and the
+   * package puts no fluent-bit on the PATH. "Restart the Fluent Bit
+   * service, or start it with fluent-bit -c ..." ran the example, or
+   * answered "command not found" (issue #8610). The step now points the
+   * service at the page's file with a drop-in; in a run, systemd-analyze
+   * verified the unit with it, and its ExecStart, run as root, sent the
+   * page's tail input to a stub of /otlp/v1/logs.
+   */
+  describe("the Restart Fluent Bit step", () => {
+    // The package's unit, as fluent-bit 5.2.0 installs it.
+    const PACKAGE_BINARY: string = "/opt/fluent-bit/bin/fluent-bit";
+    const PACKAGE_UNIT: string = "fluent-bit";
+    const DROP_IN_FOLDER: string = `/etc/systemd/system/${PACKAGE_UNIT}.service.d`;
+
+    // The step: from its heading to the end of the steps.
+    function step(): string {
+      const page: string = englishPage(FLUENT_BIT);
+      const start: number = page.indexOf("### Restart Fluent Bit\n");
+
+      expect(start).toBeGreaterThan(-1);
+
+      return page.slice(start, page.indexOf("\n:::\n", start));
+    }
+
+    // The file the page says Fluent Bit reads its YAML from.
+    function pageFile(): string {
+      const match: RegExpMatchArray | null = englishPage(FLUENT_BIT).match(
+        /Fluent Bit reads its YAML configuration from a file such as `([^`]+)`/,
+      );
+
+      expect(match).not.toBeNull();
+
+      return (match as RegExpMatchArray)[1] as string;
+    }
+
+    function commands(): Array<string> {
+      const fences: Array<DocsFence> = scanPage("en", FLUENT_BIT).fences.filter(
+        (fence: DocsFence): boolean => {
+          return fence.lang === "bash";
+        },
+      );
+
+      expect(fences.length).toBe(1);
+      expect(step()).toContain(fences[0]!.code);
+
+      return fences[0]!.code.split("\n");
+    }
+
+    it("points the package's service at the page's file with a drop-in, and restarts it", () => {
+      expect(pageFile()).toBe("/etc/fluent-bit/fluent-bit.yaml");
+
+      const [mkdir, dropIn, reload, enable, restart] = commands() as [
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+
+      expect(mkdir).toBe(`sudo mkdir -p ${DROP_IN_FOLDER}`);
+
+      // The drop-in, as printf writes it: [Service], ExecStart= cleared, then the page's file.
+      const written: RegExpMatchArray | null = dropIn.match(
+        /^printf '([^']*)' \| sudo tee (\S+)$/,
+      );
+
+      expect(written).not.toBeNull();
+      expect((written as RegExpMatchArray)[1]!.split("\\n")).toEqual([
+        "[Service]",
+        "ExecStart=",
+        `ExecStart=${PACKAGE_BINARY} -c ${pageFile()}`,
+        "",
+      ]);
+
+      const dropInPath: string = (written as RegExpMatchArray)[2] as string;
+
+      expect(path.posix.dirname(dropInPath)).toBe(DROP_IN_FOLDER);
+      // systemd reads only *.conf in a drop-in folder.
+      expect(dropInPath.endsWith(".conf")).toBe(true);
+
+      // systemd reads the drop-in on daemon-reload, before the restart; enable starts it at every boot.
+      expect([reload, enable, restart]).toEqual([
+        "sudo systemctl daemon-reload",
+        `sudo systemctl enable ${PACKAGE_UNIT}`,
+        `sudo systemctl restart ${PACKAGE_UNIT}`,
+      ]);
+    });
+
+    it("says why, and how to try the file by hand with the package's binary", () => {
+      const text: string = step();
+
+      expect(text).toContain(
+        "The `fluent-bit` package's service reads `/etc/fluent-bit/fluent-bit.conf`, the package's own example, not this file.",
+      );
+      expect(text).toContain(
+        `run \`sudo ${PACKAGE_BINARY} -c ${pageFile()}\`: the package puts the binary in \`/opt/fluent-bit/bin\`, which is not on the \`PATH\`.`,
+      );
+      expect(path.posix.dirname(PACKAGE_BINARY)).toBe("/opt/fluent-bit/bin");
+      // Not the old advice: fluent-bit is not on the PATH, and the service read another file.
+      expect(englishPage(FLUENT_BIT)).not.toContain(
+        "`fluent-bit -c /etc/fluent-bit/fluent-bit.yaml`",
+      );
+      expect(text).not.toContain("Restart the Fluent Bit service, or");
+    });
+  });
+
+  it("says which answers Fluent Bit sends again, as it did in a run", () => {
+    const answer: string = detailsAnswer(
+      FLUENT_BIT,
+      "Fluent Bit logs `cannot be retried`",
+    );
+    const retried: Array<number> = codeSpans(
+      answer.match(/OneUptime answers (.*) for again/)?.[1] || "",
+    ).map(Number);
+    const dropped: Array<number> = codeSpans(
+      answer.match(/A (.*) is dropped at once/)?.[1] || "",
+    ).map(Number);
+
+    // Fluent Bit 5.2.0's OpenTelemetry output, against a stub answering each code.
+    expect(retried).toEqual(FLUENTD_RETRYABLE_RESPONSE_CODES);
+    expect(dropped).toEqual([400, 401, 402, 413, 422, 500]);
   });
 });
 
@@ -1206,6 +1517,7 @@ interface FluentInternals {
   ): string | undefined;
   buildFluentAttributes(
     entry: JSONObject,
+    timeField?: string | null,
   ): Dictionary<AttributeType | Array<AttributeType>>;
   getServiceNameFromHeaders(req: ExpressRequest, defaultName?: string): string;
 }
@@ -1246,9 +1558,12 @@ describe("the Fluentd page", () => {
       "rewrite ^/fluentd/logs(.*)$ /fluentd/v1/logs$1 break;",
     );
     expect(routesOf(FluentAPI)["/fluentd/v1/logs"]).toEqual(["POST"]);
+    // With its body reader, once the key is right (#10702).
     expect(
       oneLine(readSource("App/FeatureSet/Telemetry/API/Fluent.ts")),
-    ).toContain("TelemetryIngest.forSurface(TelemetryIngestSurface.Fluent)");
+    ).toContain(
+      "TelemetryIngest.forSurface(TelemetryIngestSurface.Fluent, readFluentBody)",
+    );
 
     const outputs: Array<DocsFence> = codeBlockTitled(FLUENTD, "fluentd.conf");
 
@@ -1262,6 +1577,31 @@ describe("the Fluentd page", () => {
 
     expect(englishPage(FLUENTD)).toContain(
       "`http(s)://YOUR_ONEUPTIME_HOST/fluentd/logs`",
+    );
+  });
+
+  /*
+   * #10769: without json_array, Fluentd's HTTP output sends its json
+   * formatter's records as application/x-ndjson, one a line. The route read
+   * none of it sent as it is, and gzip-compressed stored each record as its
+   * JSON text; it reads each line as its record now. The page keeps its
+   * json_array setup, which every OneUptime release reads, and says the
+   * default works too.
+   */
+  it("says Fluentd's own default works too, as the route reads newline-delimited JSON", () => {
+    for (const output of codeBlockTitled(FLUENTD, "fluentd.conf")) {
+      expect(output.code).toContain("  content_type application/json\n");
+      expect(output.code).toContain("  json_array true\n");
+    }
+
+    expect(englishPage(FLUENTD)).toContain(
+      "Fluentd's own default works as well: without `content_type` and `json_array true`, it sends newline-delimited JSON, one record a line, and OneUptime reads each line as the record it is, with `compress gzip` or without.",
+    );
+    expect(isNdjsonContentType("application/x-ndjson")).toBe(true);
+    expect(
+      oneLine(readSource("App/FeatureSet/Telemetry/API/Fluent.ts")),
+    ).toContain(
+      "{ parseGzipJson: true, readLines: true, readJsonStream: true }",
     );
   });
 
@@ -1366,9 +1706,18 @@ describe("the Fluentd page", () => {
       }
     }
 
-    expect(FLUENT.extractSeverityFromEntry({ level: "verbose" }).text).toBe(
+    /*
+     * A word that names no level. (`verbose` used to be the example here;
+     * it is the Windows Event Log's and ETW's Debug, and every log ingest
+     * now reads one table of level words - issue #8425.)
+     */
+    expect(FLUENT.extractSeverityFromEntry({ level: "chatty" }).text).toBe(
       LogSeverity.Unspecified,
     );
+    expect(FLUENT.extractSeverityFromEntry({ level: "constructor" })).toEqual({
+      number: 0,
+      text: LogSeverity.Unspecified,
+    });
     expect(FLUENT.extractSeverityFromEntry({ priority: 3 }).text).toBe(
       LogSeverity.Unspecified,
     );
@@ -1430,28 +1779,246 @@ describe("the Fluentd page", () => {
     );
   });
 
-  it("times each log when OneUptime takes it in, not by a field of the record", () => {
+  /*
+   * Fluentd's HTTP output sends only the record, so a log's time is a
+   * field of it (issue #8010). Before, every Fluentd log was stored at the
+   * time OneUptime took it in, and the table said so.
+   */
+  it("times each log by the record's first time field the table names, else when OneUptime takes it in", () => {
+    expect(fieldsRead("Time")).toEqual([...FLUENT_RECORD_TIME_FIELDS]);
     expect(FLUENT_SERVICE_SOURCE).toContain(
-      "const ingestionDate: Date = OneUptimeDate.getCurrentDate();",
+      "const recordTime: FluentRecordTime = FluentRecordTimeUtil.read( entry, ingestionDate, );",
     );
     expect(FLUENT_SERVICE_SOURCE).toContain(
-      "time: OneUptimeDate.toClickhouseDateTime64(ingestionDate),",
+      "time: OneUptimeDate.toClickhouseDateTime64( recordTime.timeDate, recordTime.timeUnixNano, ),",
     );
 
-    for (const fields of [
-      FLUENT.BODY_FIELDS,
-      FLUENT.SEVERITY_FIELDS,
-      FLUENT.TRACE_ID_FIELDS,
-      FLUENT.SPAN_ID_FIELDS,
-    ]) {
-      expect(fields).not.toContain("time");
+    const arrivedAt: Date = new Date("2026-11-15T10:00:00Z");
+    const row: Array<string> | undefined = tableAfter(
+      FLUENTD,
+      RECORDS_HEADER,
+    ).find((cells: Array<string>): boolean => {
+      return cells[0] === "Time";
+    });
+    const notes: string = (row as Array<string>)[2] as string;
+
+    // The example the notes give is read, to its millisecond.
+    const example: string = codeSpans(notes)[0] as string;
+
+    expect(example).toBe("2026-11-14T08:00:00.123Z");
+    expect(FluentRecordTimeUtil.readTime(example, arrivedAt)?.date).toEqual(
+      new Date(example),
+    );
+    // The units the notes name.
+    for (const [value, unit, milliseconds] of [
+      [1763107202, "seconds", 1763107202000],
+      [1763107202123, "milliseconds", 1763107202123],
+      [1763107202123456, "microseconds", 1763107202123],
+    ] as Array<[number, string, number]>) {
+      expect({
+        unit,
+        date: FluentRecordTimeUtil.readTime(value, arrivedAt)?.date,
+      }).toEqual({ unit, date: new Date(milliseconds) });
+      expect(notes).toContain(unit);
+    }
+    expect(
+      FluentRecordTimeUtil.readTime("1763107202123456789", arrivedAt)?.unixNano,
+    ).toBe("1763107202123456789");
+    expect(notes).toContain("nanoseconds since the epoch");
+    // "A time without a zone is UTC."
+    expect(notes).toContain("a time without a zone is UTC");
+    expect(
+      FluentRecordTimeUtil.readTime("2026-11-14T08:00:00", arrivedAt)?.date,
+    ).toEqual(new Date("2026-11-14T08:00:00Z"));
+    // "A time before 2000, or more than a day ahead, is not read."
+    expect(notes).toContain(
+      "A time before 2000, or more than a day ahead, is not read.",
+    );
+    expect(
+      FluentRecordTimeUtil.readTime("1999-12-31T23:59:59Z", arrivedAt),
+    ).toBeNull();
+    expect(MAX_RECORD_TIME_AHEAD_MS).toBe(24 * 60 * 60 * 1000);
+    expect(
+      FluentRecordTimeUtil.readTime("2026-11-16T10:00:01Z", arrivedAt),
+    ).toBeNull();
+    // "A record with no time is stored at the time OneUptime receives it."
+    expect(notes).toContain(
+      "A record with no time is stored at the time OneUptime receives it.",
+    );
+    expect(FluentRecordTimeUtil.read({ message: "x" }, arrivedAt)).toEqual({
+      timeUnixNano: `${arrivedAt.getTime()}000000`,
+      timeDate: arrivedAt,
+      field: null,
+    });
+  });
+
+  it("keeps every field but the one the time is read from as an attribute", () => {
+    expect(
+      FLUENT.buildFluentAttributes(
+        { message: "x", time: "2026-11-14T08:00:00Z", ts: 1763107202 },
+        "time",
+      ),
+    ).toEqual({ "fluentd.ts": 1763107202 });
+    // A time field that held no time is read from nowhere, and stays.
+    expect(
+      FLUENT.buildFluentAttributes({ message: "x", time: 125 }, null),
+    ).toEqual({ "fluentd.time": 125 });
+    expect(tableAfter(FLUENTD, RECORDS_HEADER)).toContainEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          "The field the time is read from is not kept as an attribute.",
+        ),
+      ]),
+    );
+  });
+
+  it("gives files that send each record's Fluentd time, and leave a parser's time field alone, as the ingest reads them", () => {
+    for (const output of codeBlockTitled(FLUENTD, "fluentd.conf")) {
+      expect(output.code).toContain(
+        `    ${FLUENTD_EVENT_TIME_FIELD} \${time.utc.strftime("%Y-%m-%dT%H:%M:%S.%NZ")}`,
+      );
+      expect(output.code).toContain(
+        "  @type record_transformer\n  enable_ruby true",
+      );
     }
 
-    expect(tableAfter(FLUENTD, RECORDS_HEADER)).toContainEqual([
-      "Time",
-      "—",
-      "The time OneUptime receives the record.",
-    ]);
+    expect(englishPage(FLUENTD)).toContain(
+      "The `record_transformer` filter adds the time Fluentd gave each record, as `fluentd_time`",
+    );
+    expect(
+      detailsAnswer(
+        FLUENTD,
+        "Logs show the time OneUptime received them, not their own",
+      ),
+    ).toContain(
+      `add \`time_key ${FLUENTD_EVENT_TIME_FIELD}\` to it, so that it reads no record's time and leaves \`time\` as it is.`,
+    );
+  });
+
+  /*
+   * Fluentd's json parser read a line's "time" itself, and dropped a line
+   * whose "time" was no text and no number, with no warning (issue #8241).
+   * With time_key fluentd_time, it reads none, and the ingest times the
+   * line as the answer says.
+   */
+  it("says which JSON lines Fluentd drops for their time, and how OneUptime times them once kept", () => {
+    const answer: string = detailsAnswer(
+      FLUENTD,
+      "A JSON line whose `time` is `null`, `true`, a list or an object never arrives",
+    );
+    const arrivedAt: Date = new Date("2026-11-15T17:39:33.100Z");
+    const readAt: string = "2026-11-15T17:39:28.041016696Z";
+
+    expect(answer).toContain(
+      `Add \`time_key ${FLUENTD_EVENT_TIME_FIELD}\` to its \`<parse>\` section`,
+    );
+    expect(answer).toContain(
+      "drops a line whose `time` is neither text nor a number, without a warning.",
+    );
+    expect(answer).toContain(
+      "With the `record_transformer` filter above, OneUptime stores the log at the time Fluentd read it, `fluentd_time`; without it, at the time OneUptime receives it.",
+    );
+
+    for (const value of [null, true, [1, 2], { s: 1 }]) {
+      // "at the time Fluentd read it, `fluentd_time`"
+      expect({
+        value,
+        field: FluentRecordTimeUtil.read(
+          { time: value, message: "x", [FLUENTD_EVENT_TIME_FIELD]: readAt },
+          arrivedAt,
+        ).field,
+      }).toEqual({ value, field: FLUENTD_EVENT_TIME_FIELD });
+      // "without it, at the time OneUptime receives it"
+      expect({
+        value,
+        read: FluentRecordTimeUtil.read(
+          { time: value, message: "x" },
+          arrivedAt,
+        ),
+      }).toEqual({
+        value,
+        read: {
+          timeUnixNano: `${arrivedAt.getTime()}000000`,
+          timeDate: arrivedAt,
+          field: null,
+        },
+      });
+    }
+  });
+
+  it("gives files that keep their batches on disk through a restart, at most 512 MB of them", () => {
+    for (const output of codeBlockTitled(FLUENTD, "fluentd.conf")) {
+      expect(output.code).toContain(
+        "    @type file\n    path /var/log/fluent/buffer/oneuptime\n    total_limit_size 512m\n",
+      );
+    }
+
+    const page: string = englishPage(FLUENTD);
+
+    expect(page).toContain(
+      "`@type file` keeps the batches still to send in the folder `path` names, so a restart of Fluentd loses none of them; a buffer in memory, Fluentd's default, loses what it holds.",
+    );
+    expect(page).toContain(
+      "`total_limit_size 512m` keeps at most 512 MB there; when it is full, Fluentd takes no more records until a batch is sent.",
+    );
+    // Fluentd refuses two file buffers on one path ("already use same buffer path").
+    expect(page).toContain(
+      "each with its own `x-oneuptime-service-name` and its own buffer `path`: Fluentd does not start with two buffers on one path.",
+    );
+    expect(
+      detailsAnswer(FLUENTD, "Fluentd logs `429`, `502`, `503` or `504`"),
+    ).toContain(
+      "With `@type file` in the `<buffer>` section, Fluentd also keeps the batch when it restarts.",
+    );
+  });
+
+  it("takes forwarded records from this host alone, and says how to take them from other hosts", () => {
+    const [, complete] = codeBlockTitled(FLUENTD, "fluentd.conf");
+    const receiver: Array<DocsFence> = codeBlockTitled(
+      FLUENTD,
+      "fluentd.conf on this host",
+    );
+    const sender: Array<DocsFence> = codeBlockTitled(
+      FLUENTD,
+      "fluentd.conf on each sender",
+    );
+
+    expect(complete!.code).toContain("  @type forward\n  port 24224\n");
+    expect(complete!.code).toContain("  bind 127.0.0.1\n");
+    expect(complete!.code).not.toContain("bind 0.0.0.0");
+    expect(englishPage(FLUENTD)).toContain(
+      "`bind 127.0.0.1` takes records from this host alone, such as those of Docker's `fluentd` log driver, which sends to `localhost:24224`.",
+    );
+    expect(
+      scanPage("en", FLUENTD).headings.map((heading: DocsHeading): string => {
+        return heading.text;
+      }),
+    ).toContain("Take records from other hosts");
+
+    // This host: every address, a shared key and TLS; each sender: the same key, over TLS.
+    expect(receiver.length).toBe(1);
+    expect(sender.length).toBe(1);
+    expect(receiver[0]!.code).toContain("  bind 0.0.0.0\n  <transport tls>\n");
+    expect(receiver[0]!.code).toContain("    shared_key YOUR_SHARED_KEY\n");
+    expect(sender[0]!.code).toContain("  transport tls\n");
+    expect(sender[0]!.code).toContain("    shared_key YOUR_SHARED_KEY\n");
+  });
+
+  it("gives files that send a batch again when OneUptime is busy or restarting", () => {
+    for (const output of codeBlockTitled(FLUENTD, "fluentd.conf")) {
+      expect(output.code).toContain(
+        "  retryable_response_codes 429,502,503,504\n",
+      );
+      expect(output.code).toContain("    retry_max_interval 30s\n");
+      expect(output.code).toContain("    retry_timeout 72h\n");
+    }
+
+    expect(englishPage(FLUENTD)).toContain(
+      "`retry_max_interval 30s` waits at most 30 seconds between tries, and `retry_timeout 72h` drops a batch it still cannot send after 72 hours.",
+    );
+    expect(
+      detailsAnswer(FLUENTD, "Fluentd logs `429`, `502`, `503` or `504`"),
+    ).toContain("Fluentd keeps the batch and sends it again");
   });
 
   it("reads a JSON array of records, which json_array true sends", () => {
@@ -1511,8 +2078,28 @@ describe("the Fluentd page", () => {
     expect(FLUENT_SERVICE_SOURCE).toContain(
       "LogDropFilterService.shouldDropLog(logRow, loadedDropFilters)",
     );
+    /*
+     * Scrubbed as an OTLP log is, with the batch's address vault (#10496)
+     * and user vault (#10632): an address or a user a Hash rule hides from
+     * a Fluentd log is kept for Security Events as one hidden from any
+     * other log is.
+     */
+    const scrubbed: string =
+      "logRow = LogScrubRuleService.scrubLog( logRow, loadedScrubRules, addressVault, { hashedUsers: userVault }, );";
+
+    expect(FLUENT_SERVICE_SOURCE).toContain(scrubbed);
+    expect(
+      oneLine(
+        readSource(
+          "App/FeatureSet/Telemetry/Services/OtelLogsIngestService.ts",
+        ),
+      ),
+    ).toContain(scrubbed);
     expect(FLUENT_SERVICE_SOURCE).toContain(
-      "logRow = LogScrubRuleService.scrubLog(logRow, loadedScrubRules);",
+      'await SecurityAddressVaultWriter.startBatch({ projectId: projectId, signal: "log", scrubRules: loadedScrubRules, });',
+    );
+    expect(FLUENT_SERVICE_SOURCE).toContain(
+      'await SecurityUserVaultWriter.startBatch({ projectId: projectId, signal: "log", scrubRules: loadedScrubRules, });',
     );
     expect(FLUENT_SERVICE_SOURCE).toContain(
       "logRow = LogPipelineService.processLog(logRow, loadedPipelines);",
@@ -1679,9 +2266,12 @@ describe("the Syslog page", () => {
     expect(blocks[0]).toContain("proxy_pass");
     expect(blocks[0]).not.toContain("rewrite");
     expect(routesOf(SyslogAPI)["/syslog/v1/logs"]).toEqual(["POST"]);
+    // With its body reader, once the key is right (#10702).
     expect(
       oneLine(readSource("App/FeatureSet/Telemetry/API/Syslog.ts")),
-    ).toContain("TelemetryIngest.forSurface(TelemetryIngestSurface.Syslog)");
+    ).toContain(
+      "TelemetryIngest.forSurface(TelemetryIngestSurface.Syslog, readSyslogBody)",
+    );
     expect(englishPage(SYSLOG)).toContain(
       "POST https://oneuptime.com/syslog/v1/logs",
     );
@@ -1790,13 +2380,18 @@ describe("the Syslog page", () => {
     );
   });
 
-  it("answers as soon as it has read the messages, and queues them after", async () => {
+  /*
+   * Read, queued, answered: the answer waits only for the queue to take the
+   * messages (issue #8021), so a 200 is never sent for messages the queue
+   * refused; parsing and storing come after the answer.
+   */
+  it("answers once it has read the messages and queued them, and parses and stores them after", async () => {
     const answer: SyslogIngestAnswer = await ingestSyslog({
       messages: [testMessage()],
     });
 
     expect(answer.passed).toBeUndefined();
-    expect(answer.calls).toEqual(["answered", "queued"]);
+    expect(answer.calls).toEqual(["queued", "answered"]);
     expect(englishPage(SYSLOG)).toContain(
       "OneUptime answers as soon as it has read the messages from the request, and parses and stores them a moment later.",
     );
@@ -2591,10 +3186,14 @@ describe("the Public API page", () => {
         column,
         default: statusPage.getTableColumnMetadata(column).defaultValue,
         read: source.includes(
-          `OneUptimeDate.getSomeDaysAgo( statusPage.${column} || 14, )`,
+          `getStatusPageHistoryInDays( statusPage.${column}, )`,
         ),
       }).toEqual({ column, default: 14, read: true });
     }
+
+    // Unset (or nonsense), the helper the server reads through falls back to 14.
+    expect(getStatusPageHistoryInDays(undefined)).toBe(14);
+    expect(getStatusPageHistoryInDays(0)).toBe(14);
 
     expect(
       DISPLAY_SECTIONS.filter((section: DisplaySectionDefinition): boolean => {
@@ -2658,17 +3257,26 @@ describe("the Public API page", () => {
 
     expect(handlerStart).toBeGreaterThan(0);
     const readCheck: number = summary.indexOf("await this.checkHasReadAccess(");
+    /*
+     * The overview every visitor shares, without the uptime history a
+     * visitor's overview adds to it in their zone: the summary leaves the
+     * history out, and reads the same cached entry.
+     */
     const cacheRead: number = summary.indexOf(
-      "await this.getCachedOverviewResponse(statusPageId);",
+      "await this.getCachedOverviewBase(statusPageId)",
     );
 
     expect(readCheck).toBeGreaterThan(0);
     expect(cacheRead).toBeGreaterThan(readCheck);
     expect(summary).toContain(
-      "StatusPageSummaryUtil.toJSON( StatusPageSummaryBuilder.fromOverview(overview), )",
+      "StatusPageSummaryUtil.toJSON( StatusPageSummaryBuilder.fromOverview(overviewBase.response), )",
+    );
+    // the overview handler: the same cache, its history cut in the visitor's zone.
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      "const encoded: PreEncodedJsonPayload = await this.getCachedEncodedOverviewResponse(statusPageId, { timezone:",
     );
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      "const response: JSONObject = await this.getCachedOverviewResponse(statusPageId);",
+      "const base: StatusPageOverviewBase = await this.getCachedOverviewBase(statusPageId);",
     );
     expect(englishPage(PUBLIC_API)).toContain(
       "It comes from the same cache as the overview, after the same access rules.",
@@ -2719,9 +3327,39 @@ describe("the Public API page", () => {
   });
 
   it("lists every key of the overview response, and only those", () => {
+    /*
+     * The overview is what every visitor shares (buildOverviewBase) and the
+     * uptime history cut in the visitor's zone (buildUptimeHistory).
+     */
+    const keys: Array<string> = [
+      ...responseKeysOf("buildOverviewBase"),
+      ...responseKeysOf("buildUptimeHistory"),
+    ];
+
     // The first "Key" table is the overview's; the uptime one comes later.
     expect(keysListed(PUBLIC_API, "| Key | What it holds |").sort()).toEqual(
-      responseKeysOf("buildOverviewResponse").sort(),
+      keys.sort(),
+    );
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        "uptimeDailyAggregate",
+        "monitorGroupUptimeDailyAggregate",
+        "monitorGroupMergedDowntime",
+      ]),
+    );
+  });
+
+  it("says how to ask for the uptime history in a time zone", () => {
+    const page: string = englishPage(PUBLIC_API);
+
+    // the handler reads it from the body of a POST or the query of a GET.
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      '(req.body as JSONObject | undefined)?.["timezone"] ?? req.query?.["timezone"]',
+    );
+    expect(page).toContain("`?timezone=Asia/Shanghai`");
+    expect(page).toContain('`{"timezone": "Asia/Shanghai"}`');
+    expect(page).toContain(
+      "A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.",
     );
   });
 
@@ -2730,15 +3368,16 @@ describe("the Public API page", () => {
       PUBLIC_API,
       "| Endpoint | Keys in the response |",
     );
+    /*
+     * Each route checks who may read the page, then answers with what the
+     * page shows - kept for every reader (StatusPageReadCache) - as the
+     * page's maintenance calendar reads its events too.
+     */
     const METHOD_OF: Record<string, string> = {
-      Incidents: "getIncidents",
-      Episodes: "getEpisodes",
-      /*
-       * The route checks who may read the page, then answers with what the
-       * page shows, as the page's maintenance calendar reads it too.
-       */
-      "Scheduled maintenance events": "readShownScheduledMaintenanceEvents",
-      Announcements: "getAnnouncements",
+      Incidents: "readShownIncidents",
+      Episodes: "readShownEpisodes",
+      "Maintenance events": "readShownScheduledMaintenanceEvents",
+      Announcements: "readShownAnnouncements",
     };
 
     expect(
@@ -2813,7 +3452,170 @@ describe("the Public API page", () => {
       "The overall status is the worst current status of the monitors and monitor groups on the page, the one with the highest priority.",
     );
     expect(page).toContain(
-      "| `overallStatus` | The page's overall status, a monitor status as above. A page with nothing on it gets the project's lowest-priority status. |",
+      "| `overallStatus` | The page's overall status, a monitor status as above. A page with nothing on it gets the project's lowest-priority status, and a page whose resources are all **Not monitored** gets `null`. |",
+    );
+  });
+
+  /*
+   * Issue #6478: a resource nothing checks - its monitor's monitoring is
+   * off, or every monitor of its monitor group has it off - stays on the
+   * page as Not monitored, and decides no status.
+   */
+  it("leaves the resources the page shows as Not monitored out of the overall status, and gives null when nothing else is on it (#6478)", () => {
+    const operational: MonitorStatus = new MonitorStatus();
+    operational._id = ObjectID.generate().toString();
+    operational.priority = 1;
+    const offline: MonitorStatus = new MonitorStatus();
+    offline._id = ObjectID.generate().toString();
+    offline.priority = 3;
+    const monitorStatuses: Array<MonitorStatus> = [operational, offline];
+
+    const resourceIn: (
+      status: MonitorStatus,
+      isMonitoringOff: boolean,
+    ) => StatusPageResource = (
+      status: MonitorStatus,
+      isMonitoringOff: boolean,
+    ): StatusPageResource => {
+      const resource: StatusPageResource = new StatusPageResource();
+      resource._id = ObjectID.generate().toString();
+      resource.monitor = new Monitor();
+      resource.monitor.currentMonitorStatusId = new ObjectID(
+        status._id as string,
+      );
+      resource.monitor.disableActiveMonitoring = isMonitoringOff;
+      return resource;
+    };
+
+    // Left Offline when its monitoring was turned off: it decides nothing.
+    expect(
+      StatusPageService.getOverallMonitorStatus({
+        statusPageResources: [
+          resourceIn(offline, true),
+          resourceIn(operational, false),
+        ],
+        monitorStatuses,
+        monitorGroupCurrentStatuses: {},
+      }),
+    ).toBe(operational);
+
+    // A monitor group whose monitors all have it off, by its row's id.
+    const groupRow: StatusPageResource = new StatusPageResource();
+    groupRow._id = ObjectID.generate().toString();
+    groupRow.monitorGroupId = ObjectID.generate();
+
+    expect(
+      StatusPageService.getOverallMonitorStatus({
+        statusPageResources: [resourceIn(offline, true), groupRow],
+        monitorStatuses,
+        monitorGroupCurrentStatuses: {},
+        notMonitoredResourceIds: [groupRow._id as string],
+      }),
+    ).toBeNull();
+
+    // The overview names them, in a key of its own.
+    expect(responseKeysOf("buildOverviewBase")).toContain(
+      "notMonitoredResourceIds",
+    );
+
+    const page: string = englishPage(PUBLIC_API);
+
+    expect(page).toContain(
+      "Resources the page shows as **Not monitored**, listed in `notMonitoredResourceIds`, are left out of it.",
+    );
+    expect(page).toContain(
+      "| `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |",
+    );
+  });
+
+  /*
+   * Issue #8899: a monitor nothing has checked yet holds the operational
+   * status every monitor is created in. The overview lists it with what
+   * nothing checks - it decides no status - and apart, for the page to say
+   * Not monitored yet; so does a monitor group none of whose monitors has
+   * been checked yet.
+   */
+  it("lists the resources nothing has checked yet in notMonitoredYetResourceIds, and with what nothing checks (#8899)", () => {
+    expect(responseKeysOf("buildOverviewBase")).toEqual(
+      expect.arrayContaining([
+        "notMonitoredResourceIds",
+        "notMonitoredYetResourceIds",
+      ]),
+    );
+
+    const page: string = englishPage(PUBLIC_API);
+
+    expect(page).toContain(
+      "| `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |",
+    );
+    // Right under the list it is a part of.
+    expect(page).toContain(
+      "in `monitorGroupCurrentStatuses`. |\n| `notMonitoredYetResourceIds` |",
+    );
+
+    // Each language names it as that language's status page draws it.
+    for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+      const statusPageWords: Record<
+        string,
+        Record<string, unknown>
+      > = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            __dirname,
+            `../../../FeatureSet/StatusPage/src/Locales/${language}.json`,
+          ),
+          "utf-8",
+        ),
+      ) as Record<string, Record<string, unknown>>;
+      const word: string = String(
+        (statusPageWords["overview"] || {})["notMonitoredYet"],
+      );
+      const translated: string = readPage(language, PUBLIC_API);
+
+      expect({
+        language,
+        word,
+        named: translated.split(`**${word}**`).length - 1,
+        listed: translated.includes("| `notMonitoredYetResourceIds` |"),
+      }).toEqual({ language, word, named: 2, listed: true });
+    }
+  });
+
+  it("says of each resource of the summary and the uptime response whether it is monitored (#6478)", () => {
+    const shown: StatusPageSummary | null = StatusPageSummaryUtil.fromJSON({
+      overallStatus: null,
+      resources: [
+        {
+          id: "cfffa3c3-fdf3-4cd7-9585-d6d408a14663",
+          name: "Checkout API",
+          groupName: null,
+          currentStatus: null,
+          isMonitored: false,
+          isUnderMaintenance: false,
+        },
+      ],
+      activeIncidents: [],
+      ongoingScheduledMaintenance: [],
+      upcomingScheduledMaintenance: [],
+    });
+
+    expect(shown?.resources[0]?.isMonitored).toBe(false);
+    expect(shown?.overallStatus).toBeNull();
+
+    const page: string = englishPage(PUBLIC_API);
+
+    expect(page).toContain(
+      "| `overallStatus` | The page's overall status, as its banner shows it: `name`, `color` and `isOperational`. `null` when every resource on the page is **Not monitored**. |",
+    );
+    expect(page).toContain(
+      "A resource's `currentStatus` is `null` when the page does not show it, and when `isMonitored` is `false`: nothing checks the resource, because its monitor's monitoring is off or every monitor of its monitor group has it off, so the page shows it as **Not monitored**, or nothing has checked it yet, so the page shows it as **Not monitored yet**.",
+    );
+    expect(page).toContain(
+      "| `isMonitored` | `false` when the page shows the resource as **Not monitored**, and for a group when every resource beneath it is. Its `currentStatus` is then `null`. |",
+    );
+    // The uptime endpoint leaves a resource nothing checks without a status.
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      "if (!resourceUptime.isMonitored) { resourceUptime.currentStatus = null; }",
     );
   });
 
@@ -2845,7 +3647,7 @@ describe("the Public API page", () => {
 
     // The fields the overview reads of each monitor status.
     expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
-      "const monitorStatuses: Array<MonitorStatus> = await MonitorStatusService.findBy({ query: { projectId: statusPage.projectId!, }, select: { name: true, color: true, priority: true, isOperationalState: true, }, sort: { priority: SortOrder.Ascending, },",
+      "const monitorStatuses: Array<MonitorStatus> = await MonitorStatusService.findBy({ query: { projectId: statusPage.projectId!, }, select: { name: true, color: true, priority: true, isOperationalState: true, isOfflineState: true, isArchived: true, }, sort: { priority: SortOrder.Ascending, },",
     );
   });
 
@@ -2920,6 +3722,7 @@ describe("the Public API page", () => {
       "groupUptimes",
       "uptimePercent",
       "currentStatus",
+      "isMonitored",
     ]) {
       expect(englishPage(PUBLIC_API)).toContain(`| \`${key}\` |`);
     }
@@ -2936,8 +3739,13 @@ describe("the Public API page", () => {
     expect(uptime).toContain(
       'if (OneUptimeDate.isAfter(startDate, endDate)) { throw new BadDataException("Start date cannot be after end date"); }',
     );
+    /*
+     * The range's days, counted as lengths of 24 hours and the day it
+     * starts on, so a server outside UTC counts the same 90 across a clock
+     * change (8876c082b44, #8473).
+     */
     expect(uptime).toContain(
-      "OneUptimeDate.getDaysBetweenTwoDatesInclusive(startDate, endDate) > 90",
+      "OneUptimeDate.getWholeDaysOfTimeBetween(startDate, endDate) + 1 > 90",
     );
 
     expect(tableAfter(PUBLIC_API, "| Field | Default | Notes |")).toEqual([
@@ -2978,7 +3786,7 @@ describe("the Public API page", () => {
       'field: { _id: true, }, title: "Status Page ID",',
     );
     expect(statusPageSideMenuEntries()).toContain(
-      `Basic${PATH_SEPARATOR}Overview`,
+      `Overview${PATH_SEPARATOR}Overview`,
     );
     expect(
       oneLine(dashboardSource("Pages/StatusPages/SideMenu.tsx")),
@@ -3010,7 +3818,7 @@ describe("the Public API page", () => {
     );
   });
 
-  it("reads a page over MCP with no API key, on by default and switched off under AI → MCP", () => {
+  it("reads a page over MCP with no API key, on by default and switched off under Advanced → MCP", () => {
     const statusPage: StatusPage = new StatusPage();
     const mcp: string = oneLine(
       dashboardSource("Pages/StatusPages/View/Mcp.tsx"),
@@ -3032,7 +3840,14 @@ describe("the Public API page", () => {
     expect(mcp).toContain(
       "const mcpUrl: string = `${HTTP_PROTOCOL}${HOST}/mcp`;",
     );
-    expect(statusPageSideMenuEntries()).toContain(`AI${PATH_SEPARATOR}MCP`);
+    /*
+     * MCP lives as a tab under Advanced -> Sharing & Reports (consolidated
+     * with Email Reports and Embedded Status).
+     */
+    const menuEntries: Array<string> = statusPageSideMenuEntries();
+
+    expect(menuEntries).toContain(`Advanced${PATH_SEPARATOR}Sharing & Reports`);
+    expect(menuEntries).not.toContain(`AI${PATH_SEPARATOR}MCP`);
     expect(tools).toContain('required: ["statusPageIdOrDomain"]');
     expect(tools).toContain(
       "await StatusPageService.isMcpServerEnabled(statusPageIdOrDomain);",
@@ -3041,7 +3856,7 @@ describe("the Public API page", () => {
       "if (isPublicStatusPageTool(name)) { logger.debug(`Executing public status page tool: ${name}`); const responseText: string = await handlePublicStatusPageTool(name, args);",
     );
     expect(englishPage(PUBLIC_API)).toContain(
-      "AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **AI → MCP** in the page's side menu.",
+      "AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **Advanced → Sharing & Reports** (on the **MCP** tab) in the page's side menu.",
     );
   });
 

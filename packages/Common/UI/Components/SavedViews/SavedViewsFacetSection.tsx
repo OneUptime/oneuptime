@@ -34,6 +34,13 @@ export interface SavedViewsFacetSectionProps {
   onClear?: (() => void) | undefined;
   title?: string | undefined;
   initialVisibleCount?: number | undefined;
+  /*
+   * How many views the host has, when it hands over only its first ones,
+   * and what is typed into the search box, for it to search the rest on
+   * the server (#10646). Unset, the views handed over are all there are.
+   */
+  totalCount?: number | undefined;
+  onSearchTextChange?: ((text: string) => void) | undefined;
 }
 
 const DEFAULT_TITLE: string = translationKey("Saved Views");
@@ -55,8 +62,9 @@ const SavedViewsFacetSection: FunctionComponent<SavedViewsFacetSectionProps> = (
 
   const title: string = props.title || DEFAULT_TITLE;
 
+  // Every view the host has (totalCount, #10646), not only the ones read.
   const showSearch: boolean = shouldShowSavedViewsSearch(
-    props.savedViews.length,
+    Math.max(props.totalCount ?? 0, props.savedViews.length),
   );
 
   /*
@@ -116,7 +124,7 @@ const SavedViewsFacetSection: FunctionComponent<SavedViewsFacetSectionProps> = (
             {translator.translateText(title)}
           </span>
           {appliedCount > 0 && (
-            <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-indigo-100 px-1 text-[10px] font-semibold text-indigo-600">
+            <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-600">
               {appliedCount}
             </span>
           )}
@@ -138,6 +146,8 @@ const SavedViewsFacetSection: FunctionComponent<SavedViewsFacetSectionProps> = (
                 })}
                 onChange={(text: string) => {
                   setSearchText(text);
+                  // A host that reads its first views only searches the rest.
+                  props.onSearchTextChange?.(text);
                 }}
               />
             </div>
@@ -228,7 +238,7 @@ const SavedViewsFacetSection: FunctionComponent<SavedViewsFacetSectionProps> = (
           })}
 
           {visible.views.length === 0 && (
-            <p className="px-1 py-2 text-[11px] text-gray-400">
+            <p className="px-1 py-2 text-xs text-gray-500">
               {translator.translateText(
                 visible.isSearching
                   ? "No matches found"

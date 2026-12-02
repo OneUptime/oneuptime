@@ -13,6 +13,7 @@ import StatusPageResourceExplorerUtil, {
   StatusPageResourceSelectionState,
   StatusPageResourceSelectionType,
 } from "../../../Utils/StatusPage/ResourceExplorer";
+import { getNavigatorCountTooltip } from "../../../UI/Components/StatusPage/ResourceGroupNavigatorText";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -621,6 +622,54 @@ describe("StatusPageResourceExplorerUtil", () => {
         ),
       ).toBe("Unknown resource");
     });
+
+    /*
+     * The hover title of a name cut short to fit its row or chip
+     * (ResourceList, ResourceGrid): the same name, and none for a resource
+     * left with no name at all - never an untranslated "Unknown resource"
+     * under the pointer on a page in another language.
+     */
+    test("the name it is known by, or none at all", () => {
+      expect(
+        StatusPageResourceExplorerUtil.getKnownResourceName(
+          makeResource({
+            id: "a",
+            monitorName: "API",
+            displayName: "Public API",
+          }),
+        ),
+      ).toBe("API");
+
+      expect(
+        StatusPageResourceExplorerUtil.getKnownResourceName(
+          makeResource({
+            id: "b",
+            monitorGroupName: "Edge",
+            displayName: "Public Edge",
+          }),
+        ),
+      ).toBe("Edge");
+
+      expect(
+        StatusPageResourceExplorerUtil.getKnownResourceName(
+          makeResource({ id: "c", displayName: "Public API" }),
+        ),
+      ).toBe("Public API");
+
+      expect(
+        StatusPageResourceExplorerUtil.getKnownResourceName(
+          makeResource({ id: "d" }),
+        ),
+      ).toBeUndefined();
+
+      // An empty display name is no name either.
+      const unnamed: StatusPageResource = makeResource({ id: "e" });
+      unnamed.displayName = "";
+
+      expect(
+        StatusPageResourceExplorerUtil.getKnownResourceName(unnamed),
+      ).toBeUndefined();
+    });
   });
 
   describe("filtering a group's resources", () => {
@@ -675,30 +724,30 @@ describe("StatusPageResourceExplorerUtil", () => {
     ];
 
     /*
-     * The write is "take the place of whoever is standing there" - the server
-     * renumbers the rest of the group around it.
+     * The move is "take the place of whoever is standing there" - the server
+     * moves the resource there and steps the rest of the group aside.
      */
-    test("writes the order of the resource being displaced", () => {
+    test("takes the place of the resource standing where it was dropped", () => {
       expect(
-        StatusPageResourceExplorerUtil.getReorderTargetOrder({
+        StatusPageResourceExplorerUtil.getReorderTargetId({
           statusPageResources: resources,
           fromIndex: 2,
           toIndex: 0,
         }),
-      ).toBe(1);
+      ).toBe("a");
 
       expect(
-        StatusPageResourceExplorerUtil.getReorderTargetOrder({
+        StatusPageResourceExplorerUtil.getReorderTargetId({
           statusPageResources: resources,
           fromIndex: 0,
           toIndex: 2,
         }),
-      ).toBe(3);
+      ).toBe("c");
     });
 
-    test("writes nothing for a move that does not move anything", () => {
+    test("moves nothing for a move that does not move anything", () => {
       expect(
-        StatusPageResourceExplorerUtil.getReorderTargetOrder({
+        StatusPageResourceExplorerUtil.getReorderTargetId({
           statusPageResources: resources,
           fromIndex: 1,
           toIndex: 1,
@@ -706,7 +755,7 @@ describe("StatusPageResourceExplorerUtil", () => {
       ).toBeNull();
 
       expect(
-        StatusPageResourceExplorerUtil.getReorderTargetOrder({
+        StatusPageResourceExplorerUtil.getReorderTargetId({
           statusPageResources: resources,
           fromIndex: 0,
           toIndex: 9,
@@ -714,12 +763,38 @@ describe("StatusPageResourceExplorerUtil", () => {
       ).toBeNull();
 
       expect(
-        StatusPageResourceExplorerUtil.getReorderTargetOrder({
+        StatusPageResourceExplorerUtil.getReorderTargetId({
+          statusPageResources: resources,
+          fromIndex: -1,
+          toIndex: 0,
+        }),
+      ).toBeNull();
+    });
+
+    /*
+     * A group numbered through the API can have a resource with no number,
+     * or two at one (issue #9573). The drop names the resource standing
+     * there by id, so it still lands where it was made.
+     */
+    test("takes the place of a resource with no number, or of a twin", () => {
+      expect(
+        StatusPageResourceExplorerUtil.getReorderTargetId({
           statusPageResources: [makeResource({ id: "a" }), resources[1]!],
           fromIndex: 1,
           toIndex: 0,
         }),
-      ).toBeNull();
+      ).toBe("a");
+
+      expect(
+        StatusPageResourceExplorerUtil.getReorderTargetId({
+          statusPageResources: [
+            makeResource({ id: "a", order: 2 }),
+            makeResource({ id: "b", order: 2 }),
+          ],
+          fromIndex: 1,
+          toIndex: 0,
+        }),
+      ).toBe("a");
     });
 
     test("puts the row where it was dropped without waiting for the write", () => {
@@ -840,7 +915,7 @@ describe("StatusPageResourceExplorerUtil", () => {
       ).toBeNull();
 
       expect(
-        StatusPageResourceExplorerUtil.getNavigatorCountTooltip({
+        getNavigatorCountTooltip({
           row: {
             ownResourceCount: 3,
             subtreeResourceCount: 3,
@@ -848,16 +923,6 @@ describe("StatusPageResourceExplorerUtil", () => {
           countIndex: incomplete,
         }),
       ).toBeUndefined();
-    });
-
-    test("pluralises the resource count", () => {
-      expect(
-        StatusPageResourceExplorerUtil.getResourceCountLabel({ count: 1 }),
-      ).toBe("1 resource");
-
-      expect(
-        StatusPageResourceExplorerUtil.getResourceCountLabel({ count: 4 }),
-      ).toBe("4 resources");
     });
 
     /*
@@ -889,7 +954,7 @@ describe("StatusPageResourceExplorerUtil", () => {
       ).toBe("2");
 
       expect(
-        StatusPageResourceExplorerUtil.getNavigatorCountTooltip({
+        getNavigatorCountTooltip({
           row: {
             ownResourceCount: 2,
             subtreeResourceCount: 100,
@@ -899,7 +964,7 @@ describe("StatusPageResourceExplorerUtil", () => {
       ).toBe("2 resources in this group · 100 including sub groups");
 
       expect(
-        StatusPageResourceExplorerUtil.getNavigatorCountTooltip({
+        getNavigatorCountTooltip({
           row: {
             ownResourceCount: 1,
             subtreeResourceCount: 1,
@@ -907,26 +972,6 @@ describe("StatusPageResourceExplorerUtil", () => {
           countIndex: complete,
         }),
       ).toBe("1 resource in this group");
-    });
-
-    test("pluralises the sub group count and stays silent at zero", () => {
-      expect(
-        StatusPageResourceExplorerUtil.getSubGroupCountLabel({
-          subGroupCount: 0,
-        }),
-      ).toBeNull();
-
-      expect(
-        StatusPageResourceExplorerUtil.getSubGroupCountLabel({
-          subGroupCount: 1,
-        }),
-      ).toBe("1 sub group");
-
-      expect(
-        StatusPageResourceExplorerUtil.getSubGroupCountLabel({
-          subGroupCount: 12,
-        }),
-      ).toBe("12 sub groups");
     });
   });
 

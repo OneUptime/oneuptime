@@ -20,6 +20,19 @@ enum DashboardComponentType {
   LogChart = `LogChart`,
   SecurityEventsList = `SecurityEventsList`,
   SecurityEventsFlow = `SecurityEventsFlow`,
+  /*
+   * A funnel and a retention table saved from a RUM application's product
+   * analytics (issue #6630), read with the dashboard's time range. Not
+   * available on public dashboards.
+   */
+  ProductAnalyticsFunnel = `ProductAnalyticsFunnel`,
+  ProductAnalyticsRetention = `ProductAnalyticsRetention`,
+  /*
+   * What the clouds cost (#11009): a total, a breakdown or a trend of the
+   * spend of every account, one account, a cost group or a cost view, for
+   * the dashboard's time range. Not available on public dashboards.
+   */
+  CloudCost = `CloudCost`,
   TraceList = `TraceList`,
   TraceChart = `TraceChart`,
   TraceTable = `TraceTable`,
@@ -51,6 +64,8 @@ enum DashboardComponentType {
   ProxmoxGuestList = `ProxmoxGuestList`,
   VMwareHostList = `VMwareHostList`,
   VMwareVirtualMachineList = `VMwareVirtualMachineList`,
+  XcpNgHostList = `XcpNgHostList`,
+  XcpNgVmList = `XcpNgVmList`,
   DockerSwarmNodeList = `DockerSwarmNodeList`,
   DockerSwarmServiceList = `DockerSwarmServiceList`,
   CephOsdList = `CephOsdList`,
@@ -81,6 +96,32 @@ export function isDataSourceComponentType(
   componentType: DashboardComponentType,
 ): boolean {
   return DataSourceComponentTypes.includes(componentType);
+}
+
+/*
+ * Every widget type that charts OneUptime's own metrics: the widgets whose
+ * reads go through MetricUtil.fetchResults to the metric store - and, on a
+ * public dashboard, to its public metric routes. Those routes allow only
+ * what these widgets, as the public page draws them, can ask for (issue
+ * #6297), so a widget type that starts charting metrics is added here too.
+ */
+export const MetricComponentTypes: ReadonlyArray<DashboardComponentType> = [
+  DashboardComponentType.Chart,
+  DashboardComponentType.Value,
+  DashboardComponentType.Gauge,
+  DashboardComponentType.Table,
+];
+
+/*
+ * Whether a stored widget type is one that charts metrics. Matched exactly,
+ * like isDashboardComponentType: " Chart ", "chart" and a type this version
+ * does not draw chart nothing.
+ */
+export function isMetricComponentType(componentType: unknown): boolean {
+  return (
+    typeof componentType === "string" &&
+    (MetricComponentTypes as ReadonlyArray<string>).includes(componentType)
+  );
 }
 
 /*

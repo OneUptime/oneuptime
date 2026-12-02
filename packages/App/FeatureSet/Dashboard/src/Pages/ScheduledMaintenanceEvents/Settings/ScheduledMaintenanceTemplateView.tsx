@@ -22,15 +22,27 @@ import ScheduledMaintenanceTemplateOwnerTeam from "Common/Models/DatabaseModels/
 import ScheduledMaintenanceTemplateOwnerUser from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplateOwnerUser";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import Service from "Common/Models/DatabaseModels/Service";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import OwnersCard from "../../../Components/Owners/OwnersCard";
 import StatusPagesElement from "../../../Components/StatusPage/StatusPagesElement";
 import {
+  TEMPLATE_TIMEZONE_DESCRIPTION,
   getFormSteps,
   getTemplateFormFields,
 } from "./ScheduledMaintenanceTemplates";
@@ -38,7 +50,8 @@ import RecurringArrayViewElement from "Common/UI/Components/Events/RecurringArra
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { getSubscriberNotificationSummary } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceForm";
+import { MaintenanceSubscriberNotificationsLine } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
+import { MaintenanceReachRecord } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReach";
 import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
 
 const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
@@ -137,6 +150,22 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               fieldType: FieldType.Boolean,
             },
 
+            /*
+             * The clock the schedule is read on (#10037): UTC on a template
+             * saved before templates had one, until its Edit changes it.
+             */
+            {
+              field: {
+                timezone: true,
+              },
+              showIf: (item: ScheduledMaintenanceTemplate): boolean => {
+                return Boolean(item.isRecurringEvent);
+              },
+              title: "Timezone",
+              description: TEMPLATE_TIMEZONE_DESCRIPTION,
+              fieldType: FieldType.Text,
+            },
+
             {
               field: {
                 firstEventScheduledAt: true,
@@ -181,7 +210,8 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             /*
              * The line the form's folded Subscriber Notifications section
-             * shows, so the page and the form say it the same way.
+             * shows, so the page and the form say it the same way: what is
+             * true for the template's status pages and its switches (#9920).
              */
             {
               field: {
@@ -194,11 +224,10 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               ): ReactElement => {
                 return (
                   <p data-testid="template-subscriber-notifications-summary">
-                    {getSubscriberNotificationSummary(item)
-                      .map((sentence: string): string => {
-                        return translator.translateText(sentence) || sentence;
-                      })
-                      .join(" ")}
+                    <MaintenanceSubscriberNotificationsLine
+                      values={item}
+                      record={MaintenanceReachRecord.Template}
+                    />
                   </p>
                 );
               },
@@ -248,7 +277,7 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         cardProps={{
           title: "Affected Resources",
           description:
-            "Monitors, hosts, Kubernetes clusters, Docker hosts, and services that events created from this template should pre-populate.",
+            "Monitors, services and infrastructure that events created from this template should pre-populate.",
         }}
         createEditModalWidth={ModalWidth.Medium}
         isEditable={true}
@@ -333,7 +362,7 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
             title: "Other Affected Resources",
             description:
-              "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+              "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
             fieldType: FormFieldSchemaType.CustomComponent,
             required: false,
             getCustomElement: (
@@ -348,12 +377,42 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   }
                   dockerHosts={values.dockerHosts as Array<DockerHost>}
                   podmanHosts={values.podmanHosts as Array<PodmanHost>}
+                  proxmoxClusters={
+                    values.proxmoxClusters as Array<ProxmoxCluster>
+                  }
+                  openStackClouds={
+                    values.openStackClouds as Array<OpenStackCloud>
+                  }
+                  vmwareVCenters={values.vmwareVCenters as Array<VMwareVCenter>}
+                  xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
+                  cephClusters={values.cephClusters as Array<CephCluster>}
+                  storageArrays={values.storageArrays as Array<StorageArray>}
+                  dockerSwarmClusters={
+                    values.dockerSwarmClusters as Array<DockerSwarmCluster>
+                  }
+                  iotFleets={values.iotFleets as Array<IoTFleet>}
+                  databaseServers={
+                    values.databaseServers as Array<DatabaseServer>
+                  }
+                  cloudResources={values.cloudResources as Array<CloudResource>}
+                  networkSites={values.networkSites as Array<NetworkSite>}
                   services={values.services as Array<Service>}
                   resourceTypes={[
                     "Host",
                     "KubernetesCluster",
                     "DockerHost",
                     "PodmanHost",
+                    "ProxmoxCluster",
+                    "OpenStackCloud",
+                    "VMwareVCenter",
+                    "XcpNgPool",
+                    "CephCluster",
+                    "StorageArray",
+                    "DockerSwarmCluster",
+                    "IoTFleet",
+                    "DatabaseServer",
+                    "CloudResource",
+                    "NetworkSite",
                     "Service",
                   ]}
                   ariaLabelledby={elementProps.ariaLabelledby}
@@ -380,6 +439,17 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     kubernetesClusters: payload.kubernetesClusters,
                     dockerHosts: payload.dockerHosts,
                     podmanHosts: payload.podmanHosts,
+                    proxmoxClusters: payload.proxmoxClusters,
+                    openStackClouds: payload.openStackClouds,
+                    vmwareVCenters: payload.vmwareVCenters,
+                    xcpNgPools: payload.xcpNgPools,
+                    cephClusters: payload.cephClusters,
+                    storageArrays: payload.storageArrays,
+                    dockerSwarmClusters: payload.dockerSwarmClusters,
+                    iotFleets: payload.iotFleets,
+                    databaseServers: payload.databaseServers,
+                    cloudResources: payload.cloudResources,
+                    networkSites: payload.networkSites,
                     services: payload.services,
                   } as FormValues<ScheduledMaintenanceTemplate>);
                 });
@@ -387,9 +457,9 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
           },
           /*
-           * Hidden registrations so ModelForm.getSelectFields includes
-           * kubernetesClusters/dockerHosts/podmanHosts/services on load and
-           * submit (hosts is the picker's anchor above).
+           * Hidden registrations so ModelForm.getSelectFields includes every
+           * other affected-resource relation on load and submit (hosts is the
+           * picker's anchor above).
            */
           {
             field: { kubernetesClusters: true },
@@ -411,6 +481,105 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
           {
             field: { podmanHosts: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { proxmoxClusters: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { openStackClouds: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { vmwareVCenters: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { xcpNgPools: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { cephClusters: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { storageArrays: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { dockerSwarmClusters: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { iotFleets: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { databaseServers: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { cloudResources: true },
+            title: "",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            showIf: () => {
+              return false;
+            },
+          },
+          {
+            field: { networkSites: true },
             title: "",
             fieldType: FormFieldSchemaType.Text,
             required: false,
@@ -455,6 +624,51 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   name: true,
                   _id: true,
                 },
+                proxmoxClusters: {
+                  name: true,
+                  _id: true,
+                },
+                openStackClouds: {
+                  name: true,
+                  _id: true,
+                },
+                vmwareVCenters: {
+                  name: true,
+                  _id: true,
+                },
+                xcpNgPools: {
+                  name: true,
+                  _id: true,
+                },
+                cephClusters: {
+                  name: true,
+                  _id: true,
+                },
+                storageArrays: {
+                  name: true,
+                  _id: true,
+                },
+                dockerSwarmClusters: {
+                  name: true,
+                  _id: true,
+                },
+                iotFleets: {
+                  name: true,
+                  _id: true,
+                },
+                databaseServers: {
+                  name: true,
+                  _id: true,
+                },
+                cloudResources: {
+                  name: true,
+                  _id: true,
+                  cloudResourceKind: true,
+                },
+                networkSites: {
+                  name: true,
+                  _id: true,
+                },
                 services: {
                   name: true,
                   _id: true,
@@ -473,6 +687,17 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     kubernetesClusters={item.kubernetesClusters || []}
                     dockerHosts={item.dockerHosts || []}
                     podmanHosts={item.podmanHosts || []}
+                    proxmoxClusters={item.proxmoxClusters || []}
+                    openStackClouds={item.openStackClouds || []}
+                    vmwareVCenters={item.vmwareVCenters || []}
+                    xcpNgPools={item.xcpNgPools || []}
+                    cephClusters={item.cephClusters || []}
+                    storageArrays={item.storageArrays || []}
+                    dockerSwarmClusters={item.dockerSwarmClusters || []}
+                    iotFleets={item.iotFleets || []}
+                    databaseServers={item.databaseServers || []}
+                    cloudResources={item.cloudResources || []}
+                    networkSites={item.networkSites || []}
                     services={item.services || []}
                   />
                 );

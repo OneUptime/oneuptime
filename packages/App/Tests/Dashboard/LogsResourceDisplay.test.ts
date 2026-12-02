@@ -5,15 +5,6 @@
  * as a raw UUID — with the raw "RealUserMonitor" enum beside it. These tests
  * pin the fallback to the generic resolver and the enum -> label mapping.
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import {
   RESOURCE_FACET_CATALOG,
@@ -24,7 +15,7 @@ import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
   TELEMETRY_ENTITY_TYPES,
   TelemetryEntityNameMap,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   LOGS_SCOPE_FACET_ENTITY_TYPES,
   TOP_ERROR_PATTERN_RESOURCE_LABEL_LIMIT,
@@ -111,6 +102,7 @@ describe("LOGS_SCOPE_FACET_ENTITY_TYPES", () => {
       proxmoxClusterId: ServiceType.ProxmoxCluster,
       openStackCloudId: ServiceType.OpenStackCloud,
       vmwareVCenterId: ServiceType.VMwareVCenter,
+      xcpNgPoolId: ServiceType.XcpNgPool,
       cephClusterId: ServiceType.CephCluster,
       storageArrayId: ServiceType.StorageArray,
       serverlessFunctionId: ServiceType.ServerlessFunction,

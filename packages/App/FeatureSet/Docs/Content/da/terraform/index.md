@@ -59,7 +59,7 @@ Providerens versioner følger OneUptimes: provider {{TERRAFORM_PROVIDER_MAJOR}}.
 
 ## Lad dashboardet skrive den
 
-Du behøver ikke skrive en ressource, du allerede har, i hånden. Hver ressource i OneUptime-dashboardet (en monitor, en statusside, et workflow, en vagtpolitik og de andre) har en sektion **Udvikler** i sidemenuen, foldet sammen, indtil du åbner den. Dens side **Terraform** skriver konfigurationen for dig, udfyldt fra dit eget projekt.
+Du behøver ikke skrive en ressource, du allerede har, i hånden. Hver ressource i OneUptime-dashboardet (en monitor, en statusside, en arbejdsgang, en vagtpolitik og de andre) har en sektion **Udvikler** i sidemenuen, foldet sammen, indtil du åbner den. Dens side **Terraform** skriver konfigurationen for dig, udfyldt fra dit eget projekt.
 
 :::steps
 ### Åbn ressourcen
@@ -85,7 +85,7 @@ Listesiderne (for eksempel **Hændelser** eller **Monitorer**) har den samme sek
 
 Hemmeligheder vises aldrig på disse sider. Når konfigurationen har brug for en (for eksempel en monitors `Authorization`-header), læser den den fra en Terraform-variabel, der er markeret som `sensitive`. Hemmeligheder, den ikke har brug for, udelades, og Terraform lader dem være, som de er i OneUptime.
 
-Den samme sektion har en side **API** med `curl`-kommandoer til ressourcen, en side **CLI** med de samme anmodninger som `oneuptime`-kommandoer og en side **AI-assistenter**, som forbinder Claude, GitHub Copilot eller Cursor med [MCP-serveren](/docs/ai/mcp-server).
+Den samme sektion har en side **Crossplane** med ressourcen som manifest til [Crossplane-provideren](/docs/crossplane/index), en side **API** med `curl`-kommandoer til ressourcen, en side **CLI** med de samme anmodninger som `oneuptime`-kommandoer og en side **AI-assistenter**, som forbinder Claude, GitHub Copilot eller Cursor med [MCP-serveren](/docs/ai/mcp-server).
 
 ## Hvad du kan administrere
 
@@ -105,7 +105,7 @@ Provideren har en ressource for hver slags post, du kan oprette via OneUptime-AP
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | Hændelser, deres alvorligheder og deres tilstande |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | Advarsler, deres alvorligheder og deres tilstande |
 | `oneuptime_scheduled_maintenance_event` | Et planlagt vedligeholdelsesvindue |
-| `oneuptime_probe` | En egen probe, som tjekker fra dit netværk |
+| `oneuptime_probe` | En egen sonde, som tjekker fra dit netværk |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) viser hver ressource med alle dens attributter.
 

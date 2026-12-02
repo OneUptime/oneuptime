@@ -1,4 +1,5 @@
 import Protocol from "Common/Types/API/Protocol";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { TelemetryAiLane } from "Common/Types/AI/TelemetryAi";
@@ -14,8 +15,9 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
@@ -59,6 +61,8 @@ import {
   getTelemetryAiLogVerdict,
   getTelemetryAiLogVerdictRunIds,
 } from "./TelemetryAiCopy";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * A telemetry product's AI → Logs - the Profiler's first: everything
@@ -216,7 +220,7 @@ export const TelemetryAiLogRow: FunctionComponent<TelemetryAiLogRowProps> = (
             {translator.translateText(TELEMETRY_AI_LOG_KIND_LABELS[entry.kind])}
           </span>
           <span aria-hidden="true" className="px-1.5 text-gray-300">
-            &middot;
+            <InlineSeparator markOnly />
           </span>
           <Link
             to={getTelemetryAiInsightRoute(props.lane, entry.insight.id)}
@@ -417,13 +421,13 @@ const TelemetryAiLogsPage: FunctionComponent<ComponentProps> = (
 
   const getContent: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <TableSkeleton />;
     }
 
     if (error && entries.length === 0) {
       return (
         <ErrorMessage
-          message={translator.translateTemplate(couldNotLoad, { error })}
+          message={<ErrorSentence template={couldNotLoad} error={error} />}
           onRefreshClick={() => {
             void read({ skip: 0, append: false });
           }}
@@ -438,17 +442,15 @@ const TelemetryAiLogsPage: FunctionComponent<ComponentProps> = (
             id="telemetry-ai-logs-empty-state"
             icon={IconProp.QueueList}
             showSolidBackground={true}
-            paddingClassName="py-16 md:py-24"
+            size={EmptyStateSize.Page}
             title={copy.logsEmptyTitle}
             description={copy.logsEmptyDescription}
             footer={
               /*
                * The way on, as the section's Insights page offers it: what
-               * OneUptime AI does on its own is chosen in AI Settings. The
-               * wrapper takes off the dialog-footer margin Button carries
-               * from md, which set it off centre.
+               * OneUptime AI does on its own is chosen in AI Settings.
                */
-              <div className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+              <div>
                 <Button
                   title="Go to AI Settings"
                   icon={IconProp.Settings}
@@ -532,10 +534,8 @@ const TelemetryAiLogsPage: FunctionComponent<ComponentProps> = (
         </div>
 
         {loadMoreError ? (
-          <p className="text-center text-sm text-red-500" role="alert">
-            {translator.translateTemplate(couldNotLoad, {
-              error: loadMoreError,
-            })}
+          <p className="text-center text-sm text-red-700" role="alert">
+            <ErrorSentence template={couldNotLoad} error={loadMoreError} />
           </p>
         ) : (
           <></>

@@ -1,6 +1,6 @@
 # Audit Log Export
 
-Send the audit log, as it is recorded, to storage or a service you choose: Amazon S3 or S3-compatible storage, Google Cloud Storage, Azure Blob Storage, a webhook or syslog. Keep entries there as long as your compliance reviews need, and search them in your SIEM. A project's owners and admins export its audit log from Project Settings, and master admins export every project's from the Admin Dashboard. It is part of the Enterprise plan on OneUptime Cloud, and of the Enterprise Edition when you self-host.
+Send the audit log, as it is recorded, to storage or a service you choose: Amazon S3 or S3-compatible storage, Google Cloud Storage, Azure Blob Storage, a webhook or syslog. Keep entries there as long as your compliance reviews need, and search them in your SIEM. Project Owners and Project Admins export a project's audit log from Project Settings, and master admins export every project's from the Admin Dashboard. It is part of the Enterprise plan on OneUptime Cloud, and of the Enterprise Edition when you self-host.
 
 :::cards
 - [Set up an export](#set-up-an-export): Pick a destination, test it, save it.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Open the export page
 
-For a project, go to **Project Settings → Audit Logs → Export**. For the whole instance, go to **Settings → Audit Log Export** in the Admin Dashboard.
+For a project, go to **Project Settings → Security → Audit Logs** and open the **Export** tab. For the whole instance, go to **Settings → Audit Log Export** in the Admin Dashboard.
 
 ### Pick a destination
 
@@ -118,13 +118,17 @@ The **Credential**, such as `Bearer <token>`, is sent in the **Header name** you
 
 ### Syslog
 
-Each entry is one RFC 5424 message to the **Host** and **Port**, over TLS on port `6514` unless **Protocol** says TCP, with facility 13 (log audit) and severity 6 (informational):
+Each entry is one RFC 5424 message to the **Host** and **Port**, over TLS on port `6514` unless **Protocol** says TCP or UDP, with facility 13 (log audit) and severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Messages are framed by octet counting (RFC 5425) unless **Framing** says one message per line. A receiver whose certificate a private CA signed needs that CA's certificate in **CA certificate**. Both wait under **More fields**.
+Over TLS and TCP, messages are framed by octet counting (RFC 5425) unless **Framing** says one message per line. A receiver whose certificate a private CA signed needs that CA's certificate in **CA certificate**. Both wait under **More fields**.
+
+Over UDP, **Port** starts on `514`, and each message is a datagram of its own (RFC 5426), so none is framed. UDP sends the audit log as plain text, and nothing confirms that a message arrived: when the receiver's host answers that its port is closed, the batch fails and is tried again, but a message lost on the way is not sent again. After a test over UDP, check that the test entry arrived. When every entry must arrive, choose TLS or TCP.
+
+Each message over UDP is at most **Maximum message size** bytes: `8192` unless you change it under **More fields**, from `1024` to `65507`. A longer entry is shortened to fit and stays one JSON object: its values are cut first, as the audit log cuts them, such as `[… 1,234 more characters]` or `[12.3 KB of JSON]`, then the changes that still do not fit are counted in one, such as `[… 12 more changes]`.
 
 ## What is sent
 
@@ -132,22 +136,36 @@ Every entry is one JSON object, its keys always in this order:
 
 | Key | What it holds |
 | --- | --- |
-| `schemaVersion` | `1`. A change to the schema comes with a new version. |
+| `schemaVersion` | `3` for a new export, `1` for one saved before version 2. A version only ever adds keys. |
 | `id` | The entry's id. The same entry sent twice has the same id. |
 | `createdAt` | When the change was recorded, in UTC. |
 | `projectId` | The project the change was made in. |
-| `action` | `Create`, `Update`, `Delete` or `Download`. |
+| `action` | `Create`, `Update`, `Delete` or `Download`, or for a sign-in or a session `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` or `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | What was changed. |
 | `rootResourceType`, `rootResourceId` | The resource it belongs to, such as an SLO for its rule. |
 | `userId`, `userName`, `userEmail`, `userType` | Who made the change. |
 | `apiKeyId`, `apiKeyName` | The API key it was made with, if any. |
 | `mcpOAuthGrantId`, `mcpClientName` | The MCP client it was made through, if any. |
 | `workflowId`, `workflowName` | The workflow that made it, if any. |
-| `changes` | Each field changed: `field`, with `oldValue` and `newValue`. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | In version 3, what the workflow's step ran as: `Default`, `ProjectOwner` or `CustomRole`, and the role's name then. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | In version 3, whose permissions it ran with: the person's or the project API key's id, and their name then. Each of these five keys is `null` when no workflow made the change. |
+| `changes` | Each field changed: `field`, with `oldValue` and `newValue`, and in version 2 `summary`. |
 
 A file holds one entry per line, compressed with gzip, and is filed by the hour of its first entry: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Each `oldValue` and `newValue` is the field's value: text, a number, `true` or `false`, or JSON for a setting with several parts. A phone number, an email address or a URL is its text, such as `+14155550100`, and a port is its number.
+
 Keys, tokens and passwords never leave: they are recorded as `[REDACTED]`, and fields nobody may read are left out of every entry.
+
+## Record versions
+
+| Version | What it sends |
+| --- | --- |
+| `3` | Each entry also says what the workflow's step that made the change ran as, and with whose permissions, in five keys after `workflowName`. |
+| `2` | Each change also carries `summary`: what changed, in the lines the audit log shows, such as `Added "Send Email" (send-email-1)` for a workflow's step or the path that changed in JSON, or `null`. The lines name settings and paths, never values. |
+| `1` | The entry as it was first sent, without `summary`. A workflow's steps go out as their size before and after, such as `3 steps and 2 connections`. |
+
+A new export sends version 3. An export saved before version 2 keeps sending version 1, and one saved before version 3 keeps sending version 2, so whatever reads it needs no change: when it is ready for what a newer version adds, click **Edit** on the export and choose version 3 in **Record version**, under **More fields**. The version applies to the entries sent from then on, and each entry names its own in `schemaVersion`.
 
 ## When entries are sent
 
@@ -158,11 +176,11 @@ Keys, tokens and passwords never leave: they are recorded as `[REDACTED]`, and f
 
 ## When a destination fails
 
-A batch is tried three times, a few seconds apart, then the export waits before trying again: one minute, then two, four and so on, up to an hour. Its row says **Failing**, and **View Error** shows what the destination answered and when it is tried next.
+A batch is tried three times, a few seconds apart, then the export waits before trying again: one minute, then two, four and so on, up to an hour. Its row says **Failing**, and **View Error** shows what the destination answered, when it is tried next, and from when the entries waiting to be sent start to be deleted, or, once that moment has passed, since when they are being deleted.
 
 Nothing is skipped: the entries wait in the audit log, and the next delivery that works catches up from the oldest. Each entry is still deleted once it is older than the audit log retention it was recorded with, sent or not, so fix a failing export within that time. A longer retention keeps only the entries recorded after you change it.
 
-A failing export emails the people who can fix it: the project's owners for a project's export, and every master admin for the instance's. The first email goes after 30 minutes of failures, with what the destination answered. A second goes a day before the oldest entry the export has not sent is deleted, with when entries start to be lost. Each is sent once while the failures go on, and a delivery that works resets both.
+A failing export emails the people who can fix it: the Project Owners for a project's export, and every master admin for the instance's. The first email goes after 30 minutes of failures, with what the destination answered. A second goes a day before the first of the entries the export has not sent is deleted, with when entries start to be lost. If that moment has already passed, as when **Export from** reaches back further than the retention, the second email takes the place of the first, 30 minutes in, and says entries are being lost now. Each is sent once while the failures go on, and a delivery that works resets both.
 
 To pause an export, choose **Turn off** in its row's menu: it keeps its place, and **Turn on** sends what was recorded meanwhile. On OneUptime Cloud, a project that leaves the Enterprise plan stops exporting, and its exports wait under the upgrade card, where they can be turned off or deleted. When you self-host, exporting stops while the license does not include audit logs, and carries on from where it stopped once one does.
 
@@ -177,7 +195,7 @@ A project's export on OneUptime Cloud cannot reach a private network address. Wh
 :::
 
 :::details Nothing arrives
-Check that audit logging is on in the project, and that someone changed something after the export was saved. Storage receives a file only once a batch is full or five minutes old.
+Check that audit logging is on in the project, and that someone changed something after the export was saved. Storage receives a file only once a batch is full or five minutes old. Over UDP, a firewall drops messages without saying so: check that UDP may reach the receiver's port.
 :::
 
 ## Next steps

@@ -21,11 +21,13 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap-deployment.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "kubernetes-agent.serviceAccountName" . }}
-      {{- if eq (include "kubernetes-agent.openshiftRestricted" .) "true" }}
-      # OpenShift's restricted-v2 SCC, stated rather than left for it to fill in.
+      {{- $defaultPodSecurityContext := include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" .) | fromYaml }}
+      {{- $podSecurityContextOverride := (.Values.deployment | default dict).podSecurityContext | default dict }}
+      # Pod Security Standards: Restricted and OpenShift's restricted-v2 SCC.
+      # The collector image runs as non-root (USER 10001:10001), so leaving
+      # runAsUser unset works on both standard Kubernetes and OpenShift.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" .) | nindent 8 }}
-      {{- end }}
+        {{- include "kubernetes-agent.mergeSecurityContext" (dict "default" $defaultPodSecurityContext "override" $podSecurityContextOverride) | nindent 8 }}
       # Linux nodes only — the collector image is linux-only, and Windows
       # pools (e.g. on AKS) are not tainted by default.
       nodeSelector:
@@ -38,10 +40,10 @@ spec:
         - name: otel-collector
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if eq (include "kubernetes-agent.openshiftRestricted" .) "true" }}
+          {{- $defaultContainerSecurityContext := include "kubernetes-agent.collectorContainerSecurityContext" . | fromYaml }}
+          {{- $containerSecurityContextOverride := (.Values.deployment | default dict).securityContext | default dict }}
           securityContext:
-            {{- include "kubernetes-agent.restrictedContainerSecurityContext" . | nindent 12 }}
-          {{- end }}
+            {{- include "kubernetes-agent.mergeSecurityContext" (dict "default" $defaultContainerSecurityContext "override" $containerSecurityContextOverride) | nindent 12 }}
           args:
             - "--config=/etc/otel/otel-collector-config.yaml"
           env:
@@ -50,7 +52,7 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
             - name: CLUSTER_NAME
-              value: {{ .Values.clusterName | quote }}
+              value: {{ include "kubernetes-agent.clusterName" . | quote }}
             {{- with .Values.deployment.resources.limits.memory }}
             # Go runtime soft memory limit — see templates/daemonset.yaml.
             # Derived from .Values.deployment.resources.limits.memory so the

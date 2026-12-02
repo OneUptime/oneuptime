@@ -8,7 +8,15 @@ import CloudResourceOwnerTeam from "Common/Models/DatabaseModels/CloudResourceOw
 import CloudResourceOwnerUser from "Common/Models/DatabaseModels/CloudResourceOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
@@ -21,11 +29,16 @@ import { Gray500 } from "Common/Types/BrandColors";
 import CloudResourceStatusCell, {
   CLOUD_STATUS_COLUMN_CLASS_NAME,
 } from "../../Components/Cloud/CloudResourceStatusCell";
-import { CLOUD_HEALTH_FILTER_OPTIONS } from "../../Components/Cloud/CloudResourceAttention";
+import {
+  CLOUD_HEALTH_FILTER_OPTIONS,
+  CLOUD_RESOURCES_TABLE_ID,
+} from "../../Components/Cloud/CloudResourceAttention";
+import { getCloudProviderOptions } from "../../Components/Cloud/CloudProviderOptions";
+import { getCloudResourceTypeOptions } from "../../Components/Cloud/CloudResourceTypeOptions";
 import OneUptimeDate from "Common/Types/Date";
 import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -34,14 +47,9 @@ import {
   getFirstRunTopContent,
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import {
-  CLOUD_PROVIDER_LABELS,
-  CloudProvider,
-  getCloudProviderLabel,
-} from "Common/Types/Cloud/CloudPlatform";
+import { getCloudProviderLabel } from "Common/Types/Cloud/CloudPlatform";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import {
-  CLOUD_RESOURCE_TYPES,
   CLOUD_SERVICE_MODEL_LABELS,
   CloudResourceTypeDescriptor,
   getCloudResourceTypeDescriptor,
@@ -51,6 +59,7 @@ import CloudMonitoringDocumentationCard from "../../Components/Cloud/CloudMonito
 import CloudConnectCallout from "../../Components/Cloud/Connect/CloudConnectCallout";
 import CollapsibleSection from "Common/UI/Components/CollapsibleSection/CollapsibleSection";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Cloud → All Resources: the IaaS and PaaS resources discovered from the
@@ -66,27 +75,15 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * and comes back by itself when it reports again.
  */
 
-const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> = Object.values(
-  CloudProvider,
-).map((provider: CloudProvider): DropdownOption => {
-  return { label: CLOUD_PROVIDER_LABELS[provider], value: provider };
-});
+const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> =
+  getCloudProviderOptions();
 
 /*
  * The Type filter: every catalogued type, by its label and provider
- * ("Virtual Machine (Azure)"). A type the catalog does not list is still
- * found through the Name search.
+ * ("Virtual Machine (Azure)"), drawn as the rows name it.
  */
-const TYPE_DROPDOWN_OPTIONS: Array<DropdownOption> = CLOUD_RESOURCE_TYPES.map(
-  (descriptor: CloudResourceTypeDescriptor): DropdownOption => {
-    return {
-      label: `${descriptor.label} (${CLOUD_PROVIDER_LABELS[descriptor.provider]})`,
-      value: descriptor.type,
-    };
-  },
-).sort((a: DropdownOption, b: DropdownOption): number => {
-  return a.label.localeCompare(b.label);
-});
+const TYPE_DROPDOWN_OPTIONS: Array<DropdownOption> =
+  getCloudResourceTypeOptions(null);
 
 const CloudMonitoredResources: FunctionComponent<
   PageComponentProps
@@ -96,6 +93,9 @@ const CloudMonitoredResources: FunctionComponent<
       modelType: CloudResource,
       query: { cloudResourceKind: CloudResourceKind.Resource },
     },
+  );
+  const [detectedProvider, setDetectedProvider] = useState<string | undefined>(
+    undefined,
   );
 
   const { archiveBulkActions, archiveRowActions } =
@@ -150,18 +150,31 @@ const CloudMonitoredResources: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 && detectedProvider ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.CloudResource}
+          resourceContext={{ cloudProvider: detectedProvider }}
+          refreshToken={firstRecordWatch.refreshToken}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<CloudResource>
         modelType={CloudResource}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
         actionButtons={[...archiveRowActions]}
         refreshToggle={firstRecordWatch.refreshToken}
-        id="cloud-monitored-resources-table"
-        userPreferencesKey="cloud-monitored-resources-table"
+        id={CLOUD_RESOURCES_TABLE_ID}
+        /*
+         * The name its filters are kept under in the address: the
+         * Overview's Needs attention tile links to it filtered.
+         */
+        userPreferencesKey={CLOUD_RESOURCES_TABLE_ID}
         topContent={getFirstRunTopContent({
           topContent: filterBar,
           count: firstRecordWatch.count,
@@ -175,6 +188,21 @@ const CloudMonitoredResources: FunctionComponent<
         })}
         onFetchSuccess={(data: Array<CloudResource>) => {
           onResourcesFetched(data);
+          const supportedProvider: string | undefined = data.find(
+            (row: CloudResource): boolean => {
+              return Boolean(
+                row.cloudProvider &&
+                  FleetAlertPolicyBuilder.getBaselineRecommendations({
+                    resourceType:
+                      MonitorRecommendationResourceType.CloudResource,
+                    context: { cloudProvider: row.cloudProvider as string },
+                  }).length > 0,
+              );
+            },
+          )?.cloudProvider as string | undefined;
+          if (supportedProvider && supportedProvider !== detectedProvider) {
+            setDetectedProvider(supportedProvider);
+          }
         }}
         isDeleteable={true}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
@@ -282,6 +310,10 @@ const CloudMonitoredResources: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: CloudResource): string | undefined => {
+              return item.name;
+            },
             getElement: (item: CloudResource): ReactElement => {
               const name: string = (item.name as string) || "";
               const route: Route = RouteUtil.populateRouteParams(
@@ -300,7 +332,7 @@ const CloudMonitoredResources: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {name || "—"}
+                    {name || <TableEmptyValue />}
                   </AppLink>
                   {typeLabel && (
                     <div className="text-xs text-gray-500 truncate">
@@ -329,7 +361,7 @@ const CloudMonitoredResources: FunctionComponent<
                 );
               return (
                 <div className="flex items-center gap-2 text-sm text-gray-700">
-                  <span>{provider || "—"}</span>
+                  <span>{provider || <TableEmptyValue />}</span>
                   {descriptor && (
                     <Pill
                       text={CLOUD_SERVICE_MODEL_LABELS[descriptor.serviceModel]}
@@ -354,12 +386,12 @@ const CloudMonitoredResources: FunctionComponent<
                 (item.cloudAccountId as string) ||
                 "";
               if (!region && !place) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <div className="min-w-0">
                   <div className="text-sm text-gray-700 truncate">
-                    {region || "—"}
+                    {region || <TableEmptyValue />}
                   </div>
                   {place && (
                     <div className="text-xs text-gray-500 font-mono truncate">

@@ -5,7 +5,7 @@ OneUptime 通过 **OneUptime On-Call** 移动应用在手机上呼叫人员，�
 :::cards
 - [选择推送的发送方式](#自托管设置): 推送中继，或你自己的 Expo 访问令牌。
 - [打开防火墙](#网络访问): 你的服务器和团队成员的设备会访问的地址。
-- [穿透静音模式](#关键值班告警穿透静音模式): 让值班呼叫在静音的手机上也能响起。
+- [穿透静音模式](#关键值班警报穿透静音模式): 让值班呼叫在静音的手机上也能响起。
 - [修复始终收不到的推送](#故障排除): Expo 的每个错误代表什么。
 - [关闭推送](#为整个服务器关闭推送): 不通过 Expo、中继或浏览器发送任何内容。
 :::
@@ -102,7 +102,7 @@ vapid:
 | OneUptime → 浏览器推送服务 | 浏览器推送订阅中保存的 HTTPS 端点 | HTTPS / 通常为 TCP 443 | Web Push。 |
 | 移动应用或浏览器 → OneUptime | 你的 OneUptime 主机名 | HTTPS / TCP 443 | 登录、注册设备并打开通知链接。 |
 
-如果你更改了 `PUSH_NOTIFICATION_RELAY_URL`，请允许其目标主机名和配置的端口。自定义中继必须实现 OneUptime 的中继 API。这些默认值以及中继与直接投递之间的切换，定义在 [OneUptime 的配置](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) 和 [推送服务](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts) 中。直接发给 Expo 的请求使用 [Expo 发送指南](https://docs.expo.dev/push-notifications/sending-notifications/) 中记录的端点。OneUptime 在同一地址把 `/send` 换成 `/receipts`，从中继读取投递回执。没有该路由的中继仍会投递推送；但这时，应用已被删除的设备只有在之后发往它的推送被拒绝时才会被发现。
+如果你更改了 `PUSH_NOTIFICATION_RELAY_URL`，请允许其目标主机名和配置的端口。自定义中继必须实现 OneUptime 的中继 API。这些默认值以及中继与直接投递之间的切换，定义在 [OneUptime 的配置](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) 和 [推送服务](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) 中。直接发给 Expo 的请求使用 [Expo 发送指南](https://docs.expo.dev/push-notifications/sending-notifications/) 中记录的端点。OneUptime 在同一地址把 `/send` 换成 `/receipts`，从中继读取投递回执。没有该路由的中继仍会投递推送；但这时，应用已被删除的设备只有在之后发往它的推送被拒绝时才会被发现。
 
 自托管的 OneUptime 服务器只有设置了 `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` 并拥有自己的 `EXPO_ACCESS_TOKEN`，才会为其他服务器中继推送；没有这项设置时，它在该地址返回 404。只在您其他 OneUptime 服务器发送时经过的那台服务器上开启，并只让那些服务器访问该地址。
 
@@ -120,6 +120,10 @@ vapid:
 
 对于移动推送，OneUptime 还会在每次推送约 15 分钟后读取 Expo 的投递回执：从未到达设备的推送随后会在推送日志中显示为未投递；如果是值班呼叫，还会显示在值班时间线上。
 
+## 发送测试推送
+
+主管理员可以从服务器一侧检查推送：**Admin Dashboard > 设置 > 推送通知** 中的 **发送测试推送** 只会向该管理员注册的手机和浏览器发送一条测试推送，不会发给其他人。无法发送时，它会说明原因：推送已关闭、没有注册任何设备，或者服务器没有用于浏览器的 VAPID 密钥。
+
 ## 为整个服务器关闭推送
 
 如果不允许任何内容通过 Expo、推送中继或浏览器的推送服务离开你的网络，主管理员可以在 **Admin Dashboard > 设置 > 推送通知** 中关闭推送：关闭 **Send push notifications** 并确认。
@@ -133,7 +137,7 @@ vapid:
 
 要继续通过手机联系到人员，请为你自己的应用或网关添加一个 [自定义渠道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 服务器会在更改后 10 秒内重新读取该开关。重新打开推送后，设备会在移动应用下次启动时或从浏览器重新注册。
 
-## 关键值班告警（穿透静音模式）
+## 关键值班警报（穿透静音模式）
 
 默认情况下，推送通知服从手机的设置：静音的手机保持安静，勿扰模式会拦下通知。对值班人员来说，凌晨 3 点这样的默认行为是错误的，因此移动应用提供了按设备设置的 **Settings > Notifications > Critical On-Call Alerts**，让*仅值班呼叫*能够穿透这两者发出声音。
 
@@ -159,7 +163,7 @@ flowchart TB
 呼叫要穿透静音模式，必须同时满足四个条件。只要缺少任何一个，呼叫仍会投递——只是静默投递。
 
 1. **值班人员在该设备上开启了它。** 按设备存储在 `UserPush.isCriticalAlertEnabled` 中，默认关闭。同一个人的手机和平板是分别决定的。1.6.0 之后版本的应用每次打开时都会重新上报它；只要手机自身的设置不允许关键提醒，就上报为关闭，因此设备列表显示的就是手机实际会怎么做。
-2. **发送呼叫的值班规则要求这样做。** 在 **用户设置 > 值班规则** 中，每条通知手机的规则都设为默认的“重要警报”，或设为遵循手机声音设置的“普通”——这样值班人员可以在严重事件时被叫醒，而轻微事件只是静默通知。按规则存储在 `UserNotificationRule.pushNotificationLevel` 中。
+2. **发送呼叫的值班规则要求这样做。** 在 **用户设置 > 如何联系我** 中，每条通知手机的规则都设为默认的“重要警报”，或设为遵循手机声音设置的“普通”——这样值班人员可以在严重事件时被叫醒，而轻微事件只是静默通知。按规则存储在 `UserNotificationRule.pushNotificationLevel` 中。
 3. **服务器把呼叫标记为关键。** 它为 iOS 发送 APNs 的关键声音负载以及 `interruptionLevel: critical`，并为 Android 指定一个关键通知渠道：`oncall_critical`，或所选警报声自己的渠道（见 [选择警报声](#选择警报声)）。
 4. **操作系统允许它**，这正是两个平台的不同之处。
 
@@ -204,7 +208,7 @@ Android 会在渠道首次创建时冻结其设置，因此无法通过应用更
 
 ### 重复呼叫直至确认
 
-推送规则可以再次发送呼叫，直到有人确认。在 **用户设置 > 值班规则** 中，添加推送规则时设置 **重复直至确认**，或稍后在规则所在的行中更改：每分钟，或每 2、3、5、10、15 或 30 分钟。呼叫会按该间隔重新发送，最多再发送 10 次，并在事件、警报或片段被确认后立即停止。按规则存储在 `UserNotificationRule.repeatEveryMinutes` 中，默认值 0 表示只发送一次呼叫。
+推送规则可以再次发送呼叫，直到有人确认。在 **用户设置 > 如何联系我** 中，添加推送规则时设置 **重复直至确认**，或稍后在规则所在的行中更改：每分钟，或每 2、3、5、10、15 或 30 分钟。呼叫会按该间隔重新发送，最多再发送 10 次，并在事件、警报或片段被确认后立即停止。像再次通知这样在确认之后仍会继续的呼叫，会一直重复，直到被呼叫的人中有人回应，或者事件、警报或片段被解决：[多个策略同时呼叫时](/docs/on-call/policies#多个策略同时呼叫时) 列出了这些呼叫。按规则存储在 `UserNotificationRule.repeatEveryMinutes` 中，默认值 0 表示只发送一次呼叫。
 
 ## 故障排除
 
@@ -225,7 +229,7 @@ Android 会在渠道首次创建时冻结其设置，因此无法通过应用更
 ### 关键提醒没有穿透静音模式
 
 - 检查**那台**设备上的开关是否已开启——这项设置按设备区分，重新安装或从零设置的新手机会创建新的设备注册（从旧手机备份恢复的手机，会在旧手机不再接收通知时接管旧手机的注册，并保留应用原有的设置）
-- 在 **用户设置 > 值班规则** 中检查该严重程度的值班规则：设为“普通”的推送规则会遵循手机的声音设置，无论设备上的开关如何
+- 在 **用户设置 > 如何联系我** 中检查该严重程度的值班规则：设为“普通”的推送规则会遵循手机的声音设置，无论设备上的开关如何
 - **iOS**：确认构建带有 Apple 的关键提醒权限（见上文），并且已在 iOS Settings > Notifications > OneUptime On-Call 下允许 Critical Alerts
 - **Android**：确认应用在 Settings > Notifications > Do Not Disturb access 下拥有勿扰访问权限
 - **Android**：如果你选择了警报声，它自己的通知渠道也必须被允许绕过勿扰模式；不允许时，应用的 Alarm sound 页面会说明
@@ -252,6 +256,10 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 
 如果以上都没有帮助，请带上 OneUptime 日志中的错误，通过 [hello@oneuptime.com](mailto:hello@oneuptime.com) 联系我们。
 
+### Admin Dashboard 显示推送失败
+
+当服务器自身的推送通知不再发出时，Admin Dashboard 会显示推送失败：推送中继、Expo Push 或 Web Push 拒绝了它们，或者无法连接。它会显示从何时开始，以及得到了什么回复。只有一台设备拒绝的推送，例如发往已卸载应用的推送，不计在内。一旦推送再次发出，推送就显示为正常。发送一条测试推送来确认。
+
 ## 后续步骤
 
 :::cards
@@ -259,4 +267,5 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 - [移动应用故障排除](/docs/mobile-desktop-apps/faq-troubleshooting): 解决手机上的登录和通知问题。
 - [升级规则](/docs/on-call/escalation-rules): 决定呼叫谁，以及何时呼叫。
 - [私有网络访问](/docs/self-hosted/private-network-access): 你的服务器在你自己的网络中可以访问什么。
+- [通知投递指标](/docs/self-hosted/notification-delivery-metrics): 统计 Apple 和 Google 接收的推送，以及它们拒绝的推送。
 :::

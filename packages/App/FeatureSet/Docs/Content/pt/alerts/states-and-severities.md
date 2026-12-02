@@ -65,7 +65,7 @@ Um estado que você adiciona é uma etapa pela qual sua equipe passa e que os tr
 :::steps
 ### Abrir a lista de estados
 
-Vá para **Alertas → Configurações → Estado do alerta**. O cartão **Alerta Estados** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
+Vá para **Alertas → Configurações → Estado do alerta**. O cartão **Estados do alerta** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
 
 ### Criar o estado
 
@@ -106,18 +106,18 @@ Os incidentes começam com três gravidades e os alertas com duas. Quando o mode
 
 ## Editar as gravidades
 
-Vá para **Alertas → Configurações → Severidade do alerta**. O cartão **Alerta Severidades** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
+Vá para **Alertas → Configurações → Severidade do alerta**. O cartão **Severidades dos alertas** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
 
 A posição decide qual gravidade prevalece onde o OneUptime as compara: a gravidade de um episódio sobe até a do alerta mais grave que entra nele. As gravidades não têm sinalizadores nem bloqueio de exclusão: qualquer gravidade pode ser excluída, inclusive as duas predefinidas.
 
-Uma gravidade sozinha não aciona ninguém. Para acionar conforme a gravidade, adicione uma regra de plantão cujas **Alerta Severidades** correspondam a ela: veja [Regras e configurações de alertas](/docs/alerts/settings). Alterar a gravidade de um alerta escreve uma entrada no feed dele e faz sua regra de lembrete corresponder novamente.
+Uma gravidade sozinha não aciona ninguém. Para acionar conforme a gravidade, adicione uma regra de plantão cujas **Severidades dos alertas** correspondam a ela: veja [Regras e configurações de alertas](/docs/alerts/settings). Alterar a gravidade de um alerta escreve uma entrada no feed dele e faz sua regra de lembrete corresponder novamente.
 
 ## Arquivar um estado ou uma severidade
 
 Arquive um estado ou uma severidade que sua equipe não deve mais usar, em vez de excluí-lo. Arquivar não altera nenhum alerta. Excluir um estado remove suas linhas do histórico de cada alerta, e uma severidade não pode ser excluída enquanto houver alertas com ela.
 
 - **Arquivar** fica no menu **⋯** da linha. Ele pede confirmação primeiro e lista as regras, medições, critérios de monitor e fluxos de trabalho configurados para usar o valor: eles continuam usando-o até que você os altere.
-- **As regras de plantão de cada pessoa continuam.** Para uma gravidade, a caixa de diálogo também diz quantas pessoas têm regras de plantão para ela. Essas regras ficam como estão, então os alertas que a têm continuam acionando essas pessoas. Na página **Regras de Plantão** de cada pessoa, a gravidade arquivada aparece por último, marcada como **Arquivado**: suas regras podem ser alteradas ou removidas, mas não é possível adicionar novas.
+- **As regras de plantão de cada pessoa continuam.** Para uma gravidade, a caixa de diálogo também diz quantas pessoas têm regras de plantão para ela. Essas regras ficam como estão, então os alertas que a têm continuam acionando essas pessoas. Na página **Como me contatar** de cada pessoa, a gravidade arquivada aparece por último, marcada como **Arquivado**: suas regras podem ser alteradas ou removidas, mas não é possível adicionar novas.
 - **Ninguém pode escolhê-lo novamente.** **Alterar estado**, o cabeçalho do alerta, Slack, Microsoft Teams, regras e critérios de monitor o deixam de fora. A API, o Terraform e o MCP o recusam, indicando o valor e onde desarquivá-lo.
 - **Os alertas o mantêm.** Um alerta que o tem o mantém em toda edição posterior, sua linha do tempo de estados ainda o mostra e você ainda pode filtrar por ele.
 - **Os valores arquivados são listados à parte**, na seção recolhida **Estados de alerta arquivados** ou **Severidades de alerta arquivadas** abaixo da tabela, com quem arquivou cada um e quando. **Desarquivar** devolve um como era.
@@ -129,9 +129,9 @@ Arquive um estado ou uma severidade que sua equipe não deve mais usar, em vez d
 
 | Forma                     | Onde                                                                                      | O que é pedido                                                                                                                       |
 | ------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Botões do cabeçalho**   | O cabeçalho do alerta: **Confirmar**, **Resolver** e **Alterar estado para** no menu **⋯**    | Uma confirmação breve, **Confirmar alerta**, **Resolver alerta** ou **Marcar alerta como {{state}}**, com uma nota opcional em **Adicionar uma nota privada**. |
-| **State timeline**        | **Linha do tempo de estado** no menu lateral do alerta                                    | Uma linha que você adiciona manualmente, com **Status do alerta** e **Começa em**.                                                    |
-| **Linha da lista** | O menu **⋯** na linha de um alerta na lista de alertas: **Confirmar**, **Resolver** e **Alterar estado** | A confirmação do cabeçalho, com o nome do alerta. Um alerta que outra mudança já moveu fica como está, e a caixa de diálogo diz por quê. |
+| **Botões do cabeçalho**   | O cabeçalho do alerta: **Confirmar**, **Resolver** e **Alterar estado para** no menu **⋯**    | Uma confirmação breve, **Confirmar alerta**, **Resolver alerta** ou **Marcar alerta como {{state}}**, com uma nota opcional em **Adicionar uma nota privada**. Uma resolução também recolhe uma causa raiz opcional em **Adicionar a causa raiz**. |
+| **Linha do tempo do estado**        | **Linha do tempo de estado** no menu lateral do alerta                                    | Uma linha que você adiciona manualmente, com **Status do alerta** e **Começa em**.                                                    |
+| **Linha da lista** | O menu **⋯** na linha de um alerta na lista de alertas: **Confirmar**, **Resolver** e **Alterar estado** | A confirmação do cabeçalho, com o nome do alerta. Um alerta que outra mudança já moveu fica como está, e a caixa de diálogo diz por quê. Ela não pede a causa raiz. |
 | **Mudança em massa**      | **Confirmar**, **Resolver** ou **Alterar estado** em uma seleção na lista de alertas                                     | O estado e uma nota privada adicionada a cada alerta. Os alertas que já estão nesse estado ou depois dele são ignorados.              |
 | **Automaticamente**       | Um monitor, um episódio, um incidente vinculado ou seu próprio código                     | **Resolver alerta automaticamente** nos critérios de um monitor, a mudança de estado de um episódio, os interruptores de incidente em [Alertas vinculados](/docs/incidents/linked-alerts) ou uma linha criada em `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ Um alerta está resolvido quando passa para o seu estado resolvido, ou para qual
 - **Seu monitor pode gerar um novo alerta.** Um critério mantém um alerta aberto por vez; quando esse é resolvido, a próxima correspondência abre outro.
 
 Passar de **Resolvido** para um estado posterior, "Fechado" por exemplo, não muda nada disso: o alerta já estava resolvido.
+
+## Escrever a causa raiz ao resolver
+
+Quando o cabeçalho do alerta o resolve, com **Resolver** ou com **Alterar estado para** um estado resolvido, a confirmação recolhe uma **Causa raiz** opcional em **Adicionar a causa raiz**: por que aconteceu. O que você escreve ali passa a ser a causa raiz do alerta, como se você tivesse escrito na página **Causa raiz** dele, e a investigação da OneUptime AI sobre o alerta é comparada com ela (veja [Como a OneUptime AI está se saindo](/docs/ai/ai-sre#como-a-oneuptime-ai-está-se-saindo)). Se deixar vazio, o alerta é resolvido como antes e mantém a causa raiz que tem.
+
+Escrevê-la exige permissão para editar o alerta, além da permissão para alterar o estado dele: quem não a tem não vê **Adicionar a causa raiz**, e uma mudança de estado que essa pessoa envie com uma causa raiz é recusada inteira, então o alerta mantém o estado. Pela API, envie-a com a linha que você cria em `/api/alert-state-timeline`, como `writtenRootCause` em `miscDataProps`.
 
 ## A linha do tempo de estados
 

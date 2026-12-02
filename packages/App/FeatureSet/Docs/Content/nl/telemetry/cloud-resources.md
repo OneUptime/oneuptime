@@ -39,7 +39,7 @@ Cloud-resources zijn een van de plekken waar je cloud verschijnt:
 | Virtuele machines met een OpenTelemetry Collector erop | **Hosts** | De eigen metrieken en logs van de host. Zie [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector) |
 | Wachtrijen en topics die je applicaties gebruiken | **Wachtrijen** | Spans, en dezelfde cloudmetrieken. Zie [Wachtrijen](/docs/telemetry/queues) |
 
-Een resource kan op meer dan één plek verschijnen. Een virtuele machine met de collector erop is een **Host**, en zijn platformmetrieken (CPU-tegoed, schijf en netwerk zoals de hypervisor ze ziet) maken hem ook een **Cloud-resource**. Een SQS-wachtrij is een **Queue** en een **Cloud-resource**. Elke weergave toont wat haar bron weet.
+Een resource kan op meer dan één plek verschijnen. Een virtuele machine met de collector erop is een **Host**, en zijn platformmetrieken (CPU-tegoed, schijf en netwerk zoals de hypervisor ze ziet) maken hem ook een **Cloud-resource**. Een SQS-wachtrij is een **Wachtrij** en een **Cloud-resource**. Elke weergave toont wat haar bron weet.
 
 ## Voordat je begint
 
@@ -459,6 +459,7 @@ Elk datapunt draagt de Azure-resource-ID van zijn resource (`azuremonitor.resour
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Elke resource wordt getoond met zijn ARN als zijn metrieken die volledig noemen;
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Elke resource wordt getoond met zijn ARN als zijn metrieken die volledig noemen;
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ Zelf gehoste installaties kunnen dit wijzigen met omgevingsvariabelen op de app:
 
 ## Alerts op een resource
 
+Een resource van een [gekoppeld account](/docs/telemetry/cloud-accounts) krijgt op zijn tabblad **Aanbevelingen** de monitors aangeboden die OneUptime voor zijn type aanbeveelt, elk in één stap aan te maken. Om te alarmeren op een andere metriek die hij rapporteert:
+
 :::steps
 1. Open de resource en zijn tabblad **Metrieken**, dat elke metriek toont die de provider erover meldt.
 2. Open een metriek om die in de metriekverkenner in een grafiek te zien, al gefilterd op de resource.
 3. Klik op **Monitor maken vanuit deze weergave**: de monitor bewaakt die metriek voor die resource.
 :::
+
+Een Service Bus-namespace meldt zijn metrieken eenmaal per wachtrij en topic, en een Event Hubs-namespace eenmaal per event hub. Waar ze optelbaar zijn, toont een rij op het tabblad **Metrieken** van de namespace hun totaal, met **totaal van reeksen** eronder. Een monitor die vanuit die rij is gemaakt, leest ook het totaal, net als een monitor die via de API of Terraform zonder aggregatie is gemaakt. De andere rijen tonen **gemiddelde van reeksen** en daarmee de gemiddelde wachtrij of event hub: een latentie en, over een bereik van meer dan 3 uur, een hoeveelheid die de namespace aanhoudt, zoals wachtende berichten.
+
+De koppeling leest de aanvragen van een Container App eenmaal per statuscodecategorie, om de 5xx-antwoorden te onderscheiden, en de rij van die aanvragen telt ze op dezelfde manier op: hij toont hun totaal, net als een monitor die vanuit die rij is gemaakt.
 
 > [!IMPORTANT]
 > Cloudmonitoring publiceert elk getal minuten na het tijdstip dat het meet: 10 tot 20 minuten voor CloudWatch dat zoals hierboven wordt gepold, een paar minuten voor Azure Monitor en Cloud Monitoring. Het wordt opgeslagen onder het tijdstip dat het meet. Geef een monitor op deze metrieken een venster dat langer is dan die vertraging (30 minuten voor CloudWatch, 15 voor de andere), anders ziet hij geen gegevens en gaat hij nooit af.

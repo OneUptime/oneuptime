@@ -65,6 +65,15 @@ const COMPILED_DIRECTORY_NAME = "compiled";
 const PACKAGE_DIRECTORY_NAME = "package";
 const PACKAGE_DIRECTORY = path.join(BUILD_DIRECTORY, PACKAGE_DIRECTORY_NAME);
 
+/*
+ * The file the build writes into each directory it builds into, so that a
+ * later build knows the directory is its own and may delete it
+ * (assertDeletable).
+ */
+const BUILD_MARKER_NAME = ".oneuptime-npm-build";
+const BUILD_MARKER_TEXT =
+  "A build of the @oneuptime/common npm package (packages/Common/Scripts/NpmPackage/BuildNpmPackage.js) wrote this directory, and deletes it before it builds here again.\n";
+
 // The directories whose modules npm users get, and the files at Common's root.
 const PUBLIC_DIRECTORIES = Object.freeze(["Types", "Utils", "Models"]);
 const PUBLIC_FILES = Object.freeze(["ServiceRoute"]);
@@ -96,16 +105,43 @@ const LEFT_OUT = Object.freeze({
 const PINNED_LEFT_OUT = Object.freeze({
   "Types/Workspace/NotificationRules/NotificationRuleCondition":
     "the workspace notification rule forms' choices, as dropdown options (UI/Utils/Dropdown)",
+  "Types/Workspace/NotificationRules/NotificationRuleConditionMatch":
+    "matches one condition of a workspace notification rule by the condition types NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/NotificationRuleUtil":
     "matches workspace notification rules, logging through the server's logger (Server/Utils/Logger)",
+  "Types/Workspace/NotificationRules/PolicyNameConditionSwitch":
+    "switches an on-call rule's policy-name condition to the policies it names, with the conditions NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
+  "Types/Workspace/NotificationRules/SloRuleChanges":
+    "which changes of an SLO a workspace rule posts - its error budget policy's, its status's, or both - by the conditions NotificationRuleCondition declares; new in 17.0.0 and never published (UI/Utils/Dropdown)",
   "Utils/Dashboard/Components/DashboardClockComponent":
     "the dashboard clock widget, in the viewer's time zone (UI/Utils/Timezone)",
   "Utils/Dashboard/Components/Index":
     "every dashboard widget, the clock among them (UI/Utils/Timezone)",
+  "Utils/DataSecurity/DataStoreOwnerEvidence":
+    "maps the evidence of a data store's owners to the project's members and teams, naming a member as the activity feed does; new in 17.3.0 and never published (Server/Utils/Feed/FeedPersonNameRule)",
+  "Utils/SecurityCase/ResponsePlan/ResponsePlanBuilder":
+    "builds a security case's Response Plan, leaving OneUptime AI's triage decision lines out of its steps; new in 17.3.0 and never published (Server/Utils/AI/Security/SecurityCaseTriageDecision)",
   "Utils/Telemetry/LockedFilterSearch":
     "a resource page's locked telemetry filters as search-bar text, with the UI's filter operators (UI/Components/Dictionary/DictionaryFilterOperator)",
   "Utils/UserPreferences":
     "a person's preferences in the browser's local storage (UI/Utils/LocalStorage)",
+});
+
+/*
+ * Modules the package holds as their browser twin, with why. Each runs one way in
+ * OneUptime's own programs and loads Server/ code to do it, and has a twin
+ * in its directory, with the same exports, that loads none: the one
+ * packages/Common/package.json's "browser" field hands the frontends'
+ * builds. The build compiles both, then writes the twin's JavaScript and
+ * declarations in the module's place, so the modules that load it - the API
+ * client among them - are published, and run as the twin does.
+ */
+const PUBLISHED_AS_BROWSER_TWIN = Object.freeze({
+  "Utils/OutboundRequestRouting": {
+    twin: "Utils/OutboundRequestRouting.browser",
+    reason:
+      "the API client's requests go through the proxy the script's own environment names, as axios reads it: routing them through OneUptime's outbound proxy is its servers' own (Server/Utils/OutboundProxyAgents, #10442), on Node.js's proxy support, which not every Node.js the package supports has",
+  },
 });
 
 /*
@@ -1302,6 +1338,45 @@ function compileSources(options) {
 }
 
 /**
+ * Writes each twin's JavaScript and declarations, as tsc compiled them, in
+ * its module's place (PUBLISHED_AS_BROWSER_TWIN). A twin sits in its module's
+ * directory, so what it requires resolves from there just as it did.
+ * Throws when a module or its twin was not compiled, or they sit apart.
+ * @param {{ compiledDirectory: string, twins: Record<string, { twin: string, reason: string }> }} input - tsc's output, and the modules to write as their twins
+ * @returns {Array<string>} the modules written as their twins, sorted
+ */
+function writeBrowserTwins(input) {
+  const written = [];
+
+  for (const id of Object.keys(input.twins).sort()) {
+    const twin = input.twins[id].twin;
+
+    if (path.posix.dirname(twin) !== path.posix.dirname(id)) {
+      throw new Error(
+        `${id} is to be published as ${twin}, which is not in its directory`,
+      );
+    }
+
+    for (const extension of [".js", ".d.ts"]) {
+      const from = path.join(input.compiledDirectory, `${twin}${extension}`);
+      const to = path.join(input.compiledDirectory, `${id}${extension}`);
+
+      if (!fs.existsSync(from) || !fs.existsSync(to)) {
+        throw new Error(
+          `${id} is to be published as ${twin}, but ${fs.existsSync(to) ? twin : id} was not compiled`,
+        );
+      }
+
+      fs.copyFileSync(from, to);
+    }
+
+    written.push(id);
+  }
+
+  return written;
+}
+
+/**
  * What tsc wrote, read on demand: for a module's JavaScript, the modules and
  * packages it requires; for its declaration, the declarations and packages it
  * refers to.
@@ -2193,28 +2268,166 @@ function directorySize(directory) {
 }
 
 /**
+ * Where a path really is: the deepest part of it that exists, with every
+ * symlink in it resolved, and the rest of the path below that.
+ * @param {string} location - a path
+ * @returns {string} the real path
+ */
+function realLocation(location) {
+  const resolved = path.resolve(location);
+  const below = [];
+  let existing = resolved;
+
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(existing), ...below);
+    } catch {
+      const parent = path.dirname(existing);
+
+      if (parent === existing) {
+        return resolved;
+      }
+
+      below.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/**
+ * Whether `location` is below `directory` (the directory itself is not).
+ * @param {string} directory - a directory
+ * @param {string} location - a path
+ * @returns {boolean} whether it is
+ */
+function isBelow(directory, location) {
+  const relative = path.relative(directory, location);
+
+  return (
+    relative.length > 0 &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/**
+ * Whether deleting `location` deletes `other` too: it is `other`, or holds it.
+ * @param {string} location - what is deleted
+ * @param {string} other - a path
+ * @returns {boolean} whether it does
+ */
+function deletesToo(location, other) {
+  return (
+    path.relative(location, other).length === 0 || isBelow(location, other)
+  );
+}
+
+/**
+ * Why a directory under the system's temporary directory is not the build's
+ * to delete, or null when it is: when nothing is there yet, when it is
+ * empty, or when it holds the file a build writes into each directory it
+ * builds into (BUILD_MARKER_NAME). Checkouts, CI scratch trees and other
+ * tools' files live under the temporary directory too.
+ * @param {string} location - the directory
+ * @returns {string|null} why not, or null
+ */
+function notTheBuildsOwn(location) {
+  let entries;
+
+  try {
+    if (!fs.lstatSync(location).isDirectory()) {
+      return "it is not a directory a build made";
+    }
+
+    entries = fs.readdirSync(location);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return null;
+    }
+
+    throw error;
+  }
+
+  if (entries.length === 0 || entries.includes(BUILD_MARKER_NAME)) {
+    return null;
+  }
+
+  return `it holds files a build did not write: a build leaves ${BUILD_MARKER_NAME} in each directory it builds into`;
+}
+
+/**
  * Refuses to start over in a directory the build does not own: it deletes
- * the build directory first, so that must be under the source root's build/
- * or under the system's temporary directory.
+ * the build directory first. Whatever the temporary directory allows, that
+ * is never the source root, a directory that holds it, or one inside it
+ * other than under its build/; nor the repository this script is in, a
+ * directory that holds it, or one inside it other than under Common's
+ * build/, so a stand-in source root cannot point the build at the real tree
+ * either. Each is compared where it really is, symlinks resolved. Beyond
+ * those, the build directory is under the source root's build/, or under the
+ * system's temporary directory and the build's own (notTheBuildsOwn).
+ *
+ * Being under the temporary directory used to be enough. A checkout can be
+ * there too, as CI scratch trees and containers often are, and from one, the
+ * test of this refusal deleted Common's Scripts/ (#7547).
  * @param {string} buildDirectory - where the build writes
  * @param {string} sourceRoot - Common's root, or a stand-in for it
  */
 function assertDeletable(buildDirectory, sourceRoot) {
   const resolved = path.resolve(buildDirectory);
-  const inside = (parent) => {
-    const relative = path.relative(path.resolve(parent), resolved);
-
-    return (
-      relative.length > 0 &&
-      !relative.startsWith("..") &&
-      !path.isAbsolute(relative)
+  // What fs.rmSync deletes: it follows a symlink on the way, not one at the end.
+  const target = path.join(
+    realLocation(path.dirname(resolved)),
+    path.basename(resolved),
+  );
+  const source = realLocation(sourceRoot);
+  const repository = realLocation(REPOSITORY_ROOT);
+  const sourceBuild = path.join(sourceRoot, "build");
+  const commonBuild = path.join(COMMON_ROOT, "build");
+  const temporary = os.tmpdir();
+  const refusal = (why) => {
+    return new Error(
+      `Refusing to build into ${buildDirectory}: the build deletes it first, ${why}`,
     );
   };
 
-  if (!inside(path.join(sourceRoot, "build")) && !inside(os.tmpdir())) {
-    throw new Error(
-      `Refusing to build into ${buildDirectory}: the build deletes it first, so it must be under ${path.join(sourceRoot, "build")} or ${os.tmpdir()}`,
+  if (deletesToo(target, source)) {
+    throw refusal(`and that would delete the source root, ${sourceRoot}`);
+  }
+
+  if (isBelow(source, target) && !isBelow(path.join(source, "build"), target)) {
+    throw refusal(
+      `and it is inside the source root, ${sourceRoot}, where only ${sourceBuild} is the build's own`,
     );
+  }
+
+  if (deletesToo(target, repository)) {
+    throw refusal(
+      `and that would delete the repository the build runs from, ${REPOSITORY_ROOT}`,
+    );
+  }
+
+  if (
+    isBelow(repository, target) &&
+    !isBelow(path.join(realLocation(COMMON_ROOT), "build"), target)
+  ) {
+    throw refusal(
+      `and it is inside the repository the build runs from, ${REPOSITORY_ROOT}, where only ${commonBuild} is the build's own`,
+    );
+  }
+
+  if (isBelow(realLocation(sourceBuild), target)) {
+    return;
+  }
+
+  if (!isBelow(realLocation(temporary), target)) {
+    throw refusal(`so it must be under ${sourceBuild} or ${temporary}`);
+  }
+
+  const notOwn = notTheBuildsOwn(target);
+
+  if (notOwn) {
+    throw refusal(`and ${notOwn}`);
   }
 }
 
@@ -2222,7 +2435,7 @@ function assertDeletable(buildDirectory, sourceRoot) {
  * Builds the package.
  * @param {object} [options] - for tests: a stand-in Common and where to write
  * @param {string} [options.sourceRoot] - Common's root (default: this package)
- * @param {string} [options.buildDirectory] - where to build (default: <sourceRoot>/build/npm)
+ * @param {string} [options.buildDirectory] - where to build (default: <sourceRoot>/build/npm), which the build deletes first: assertDeletable says where it may be
  * @param {object} [options.typescript] - the typescript module (default: Common's)
  * @param {Record<string, string>} [options.leftOut] - modules left out on purpose (default: LEFT_OUT)
  * @param {Record<string, string>} [options.pinnedLeftOut] - the other modules the build must find left out (default: PINNED_LEFT_OUT)
@@ -2244,6 +2457,8 @@ function buildNpmPackage(options) {
     );
   const leftOutOnPurpose = settings.leftOut || LEFT_OUT;
   const pinnedLeftOut = settings.pinnedLeftOut || PINNED_LEFT_OUT;
+  const publishedAsBrowserTwin =
+    settings.publishedAsBrowserTwin || PUBLISHED_AS_BROWSER_TWIN;
   const rootExports = settings.rootExports || ROOT_EXPORTS;
   const licenseFile =
     settings.licenseFile || path.join(REPOSITORY_ROOT, "LICENSE");
@@ -2257,11 +2472,17 @@ function buildNpmPackage(options) {
 
   assertDeletable(buildDirectory, sourceRoot);
   fs.rmSync(buildDirectory, { recursive: true, force: true });
+  // First, so that even a build that fails leaves a directory a build may delete.
+  writeFile(path.join(buildDirectory, BUILD_MARKER_NAME), BUILD_MARKER_TEXT);
 
   const compiled = compileSources({
     ts,
     sourceRoot,
     outDir: compiledDirectory,
+  });
+  const writtenAsBrowserTwin = writeBrowserTwins({
+    compiledDirectory,
+    twins: publishedAsBrowserTwin,
   });
   const tree = readCompiledTree(ts, compiledDirectory);
   const candidates = [...tree.scripts].filter(isCandidateModule);
@@ -2433,6 +2654,7 @@ function buildNpmPackage(options) {
     manifest,
     compiled,
     published: selection.published,
+    publishedAsBrowserTwin: writtenAsBrowserTwin,
     leftOut: selection.leftOut,
     typeOnlyDeclarations: declarations.files.filter((id) => {
       return !publishedSet.has(id);
@@ -2469,6 +2691,7 @@ function describeBuild(report) {
         return `${directory} ${count}`;
       })
       .join(", ")})`,
+    `  ${report.publishedAsBrowserTwin.length} published as their browser twin: ${report.publishedAsBrowserTwin.join(", ")}`,
     `  ${report.leftOut.length} left out:`,
     ...report.leftOut.map((entry) => {
       return `    ${entry.module}: ${entry.reason}`;
@@ -2502,6 +2725,7 @@ module.exports = {
   PUBLIC_FILES,
   LEFT_OUT,
   PINNED_LEFT_OUT,
+  PUBLISHED_AS_BROWSER_TWIN,
   ROOT_EXPORTS,
   NODE_ENGINE,
   moduleIdOf,
@@ -2522,6 +2746,7 @@ module.exports = {
   exportsMap,
   packageManifest,
   compileRoots,
+  writeBrowserTwins,
   selectModules,
   leftOutProblems,
   selectDeclarations,

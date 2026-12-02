@@ -1,6 +1,6 @@
 # Dashboards – Übersicht
 
-Ein Dashboard ist eine Seite mit Widgets, die Sie selbst anordnen: Diagramme Ihrer Metriken, Logs und Traces, Listen von Vorfällen, Warnungen und Monitoren, Ihre SLOs und Ihre Infrastruktur, sogar Daten aus Systemen außerhalb von OneUptime. Bauen Sie eines für den Bildschirm der Rufbereitschaft, den Morgencheck eines Teams oder eine Seite für Ihre Kunden, und teilen Sie es mit Ihrem Projekt oder mit allen, die den Link haben.
+Ein Dashboard ist eine Seite mit Widgets, die Sie selbst anordnen: Diagramme Ihrer Metriken, Logs und Traces, Listen von Vorfällen, Warnungen und Monitoren, Ihre SLOs und Ihre Infrastruktur, sogar Daten aus Systemen außerhalb von OneUptime. Bauen Sie eines für den Bildschirm der Rufbereitschaft, den Morgencheck eines Teams oder eine Seite für Ihre Kunden, und teilen Sie es mit Ihrem Projekt oder mit allen, die den Link haben. Um zwischen einem Dashboard, einem öffentlichen Dashboard und einer Statusseite zu wählen, lesen Sie [Was nehme ich wann?](/docs/introduction/which-one#dashboard-öffentliches-dashboard-oder-statusseite).
 
 :::cards
 - [Wie ein Dashboard funktioniert](#wie-ein-dashboard-funktioniert): Woher seine Daten kommen und wer es sieht.
@@ -59,12 +59,14 @@ Das Seitenmenü der Liste enthält die Seiten, die sich um all Ihre Dashboards k
 | **Dashboard** | Das Dashboard selbst. Lesen Sie es, oder bearbeiten Sie es über sein Menü **⋯**. |
 | **Übersicht** | Sein Name, seine Beschreibung und seine Beschriftungen. |
 | **Freigabe** | Wer es sehen kann, sein öffentlicher Link und eine IP-Zulassungsliste unter Weitere Einstellungen. |
-| **Eigentümer** | Die Benutzer und Teams, denen es gehört. |
 | **Branding** | Seitentitel, Beschreibung, Logo, Design und Favicon des öffentlichen Dashboards. |
 | **Benutzerdefinierte Domains** | Das öffentliche Dashboard unter Ihrer eigenen Domain bereitstellen. |
+| **Private Benutzer** | Die Personen, die sich am öffentlichen Link anmelden dürfen, wenn nur angemeldete Personen es sehen können. |
+| **Single Sign-On** | Die SAML- und OpenID-Connect-Anbieter, mit denen sie sich anmelden, und **SSO für die Anmeldung erzwingen**. |
 | **Einstellungen** | Das Dashboard duplizieren, exportieren oder archivieren. |
+| **Eigentümer** | Die Benutzer und Teams, denen es gehört. |
 | **Audit-Protokolle** | Jede Änderung am Dashboard und wer sie vorgenommen hat. |
-| **Löschen** | Das Dashboard endgültig löschen. |
+| **Dashboard löschen** | Das Dashboard endgültig löschen. |
 
 ## Ihr erstes Dashboard bauen
 
@@ -103,4 +105,5 @@ Das Ziel: eine Seite für den Checkout-Dienst mit seiner Latenz, seiner Fehlerqu
 - [Dashboard-Widgets](/docs/dashboards/widgets): Jedes Widget und welches Sie wählen.
 - [Dashboard-Variablen & Filter](/docs/dashboards/variables): Ein Dashboard für jeden Dienst, jeden Host oder jeden Kunden.
 - [Teilen & öffentliche Dashboards](/docs/dashboards/sharing): Öffentliche Links, Passwörter, IP-Zulassungslisten und eigene Domains.
+- [Import aus Grafana und Datadog](/docs/dashboards/import): Ein Dashboard oder die Warnungsregeln übernehmen, die Sie in Grafana oder Datadog erstellt haben.
 :::

@@ -1,6 +1,6 @@
 # MCP 서버
 
-OneUptime MCP 서버를 사용하면 AI 어시스턴트가 OneUptime 프로젝트에서 직접 작업할 수 있습니다. Claude, Cursor, GitHub Copilot이 있는 VS Code 또는 Model Context Protocol(MCP)의 다른 클라이언트를 연결한 뒤, 인시던트를 살펴보고, 로그와 트레이스를 조회하고, 알림을 확인하고, 모니터를 설정해 달라고 요청하세요. 클라이언트는 사용자의 권한 또는 API 키의 권한으로 OneUptime의 도구를 호출합니다.
+OneUptime MCP 서버를 사용하면 AI 어시스턴트가 OneUptime 프로젝트에서 직접 작업할 수 있습니다. Claude, Cursor, GitHub Copilot이 있는 VS Code 또는 Model Context Protocol(MCP)의 다른 클라이언트를 연결한 뒤, 인시던트를 살펴보고, 로그와 트레이스를 조회하고, 경고를 확인하고, 모니터를 설정해 달라고 요청하세요. 클라이언트는 사용자의 권한 또는 API 키의 권한으로 OneUptime의 도구를 호출합니다.
 
 :::cards
 - [클라이언트 연결하기](#클라이언트-연결하기): 클라이언트에 서버 주소를 알려 주고 로그인합니다.
@@ -35,13 +35,13 @@ flowchart TB
 
 - **모니터**: 모니터를 만들고 구성하며, 상태를 확인하고 기록을 검토합니다.
 - **인시던트 대응**: 인시던트를 만들고, 확인하고, 해결하며, 내부 메모나 공개 메모를 추가하고 해결될 때까지 따라갑니다.
-- **알림**: 알림을 확인하고 해결하며, 메모를 추가하고, 알림 상태와 심각도를 관리합니다.
+- **경고**: 경고를 확인하고 해결하며, 메모를 추가하고, 경고 상태와 심각도를 관리합니다.
 - **팀과 온콜**: 팀과 온콜 정책을 관리합니다.
 - **상태 페이지**: 상태 페이지를 관리하고 공지를 게시합니다.
 - **예정된 유지 관리**: 유지 관리 이벤트를 만들고 관리합니다.
 - **텔레메트리**: 로그, 메트릭, 트레이스, 예외, 모니터 로그, 보안 이벤트 등을 조회합니다(읽기 전용).
 
-52가지 레코드에 대한 생성, 조회, 목록, 업데이트, 삭제, 개수 도구와 9가지 텔레메트리에 대한 목록과 개수 도구, 그리고 인시던트 대응을 위한 도구가 있습니다. 읽기 전용 도구에는 `readOnlyHint` 가, 무언가를 바꾸는 모든 도구에는 `destructiveHint` 가, 공개 상태 페이지 도구에만 `openWorldHint` 가 붙어 있어 클라이언트는 읽기 전용 호출은 스스로 실행하고 무언가를 바꾸기 전에는 사용자에게 물어볼 수 있습니다. 실패한 도구 호출은 MCP 프로토콜 오류가 아니라 `statusCode`, 세부 정보, 제안이 담긴 도구 결과(`isError: true`)로 돌아오므로, 에이전트는 실패 내용을 읽고 스스로 바로잡을 수 있습니다.
+66가지 레코드에 대한 생성, 조회, 목록, 업데이트, 삭제, 개수 도구와 9가지 텔레메트리에 대한 목록과 개수 도구, 그리고 인시던트 대응을 위한 도구가 있습니다. 인시던트와 경고의 연결처럼 만들어진 뒤에는 바꿀 수 있는 필드가 없는 종류의 레코드에는 업데이트 도구가 없습니다. 읽기 전용 도구에는 `readOnlyHint` 가, 무언가를 바꾸는 모든 도구에는 `destructiveHint` 가 붙어 있어 클라이언트는 읽기 전용 호출은 스스로 실행하고 무언가를 바꾸기 전에는 사용자에게 물어볼 수 있습니다. `openWorldHint` 는 프로젝트 밖까지 닿는 도구에 붙습니다. 공개 상태 페이지 도구, 상태 페이지에 표시되고 그 구독자에게 전송되는 변경(예를 들어 새 인시던트, 그 상태의 변경, 공개 메모), 아직 프로젝트에 없어도 되는 사람에게 이메일로 보내지는 초대, 그리고 모니터, 데이터 저장소, BI 도구를 만들거나 바꾸는 도구입니다. 만들거나 바꾸고 나면 OneUptime 이 지정한 주소에 접속합니다. 실패한 도구 호출은 MCP 프로토콜 오류가 아니라 `statusCode`, 세부 정보, 제안이 담긴 도구 결과(`isError: true`)로 돌아오므로, 에이전트는 실패 내용을 읽고 스스로 바로잡을 수 있습니다. 기본적으로 `tools/list`는 선별된 `core` 도구 집합(60개 미만)을 반환하여 IDE 클라이언트가 도구 수 제한 안에 머무르도록 합니다. 나열할 도구 그룹을 선택하려면 `?toolsets=core,incidents,monitors,telemetry` 또는 `?toolsets=all`을 추가하세요. 날짜와 색상 필드는 타입 지정 객체뿐 아니라 일반 ISO-8601 문자열(`"2026-07-04T00:00:00Z"`)과 16진수 색상(`"#ff0000"`)도 허용합니다.
 
 ## 시작하기 전에
 
@@ -88,7 +88,7 @@ Claude에서 **Customize → Connectors** 를 열고 **Add custom connector** �
 
 MCP 인증을 지원하는 다른 클라이언트도 똑같이 동작합니다. 주소만 알려 주면 나머지는 클라이언트가 모두 알아냅니다. 프로토콜은 [로그인(OAuth 2.1)](#로그인oauth-21) 을 참고하세요.
 
-대시보드에도 인스턴스 주소가 채워진 이 단계가 있습니다: **프로젝트 설정 → AI → MCP 서버**. 또한 어떤 리소스(모니터, 인시던트, 상태 페이지 등)에서든 사이드 메뉴의 **개발자** 를 펼치고 **AI 어시스턴트** 를 선택하세요. 이 페이지는 리소스와 그 ID를 담은 프롬프트도 제안하므로 어시스턴트가 리소스를 바로 찾습니다. 워크플로처럼 MCP 서버에 아직 도구가 없는 리소스의 경우, 명령을 실행할 수 있는 어시스턴트가 대신 REST API로 작업하는 방법을 페이지가 보여 줍니다.
+대시보드에도 인스턴스 주소가 채워진 이 단계가 있습니다: **프로젝트 설정 → AI → MCP 서버**. 또한 어떤 리소스(모니터, 인시던트, 상태 페이지 등)에서든 사이드 메뉴의 **개발자** 를 펼치고 **AI 어시스턴트** 를 선택하세요. 이 페이지는 리소스와 그 ID를 담은 프롬프트도 제안하므로 어시스턴트가 리소스를 바로 찾습니다. 모니터 그룹처럼 MCP 서버에 아직 도구가 없는 리소스의 경우, 명령을 실행할 수 있는 어시스턴트가 대신 REST API로 작업하는 방법을 페이지가 보여 줍니다.
 
 ## OneUptime으로 로그인하기
 
@@ -113,7 +113,7 @@ MCP 인증을 지원하는 다른 클라이언트도 똑같이 동작합니다. 
 
 ### 연결된 클라이언트 관리하기
 
-로그인으로 연결된 모든 클라이언트는 **프로젝트 설정 → AI → MCP 서버** 의 **연결된 MCP 클라이언트** 아래에, 연결한 사람, 할 수 있는 일, 마지막 사용 시각과 함께 표시됩니다. 자신이 연결한 클라이언트가 보이며, 프로젝트 소유자와 관리자에게는 모든 사람의 클라이언트가 보입니다.
+로그인으로 연결된 모든 클라이언트는 **프로젝트 설정 → AI → MCP 서버** 의 **연결된 MCP 클라이언트** 아래에, 연결한 사람, 할 수 있는 일, 마지막 사용 시각과 함께 표시됩니다. 자신이 연결한 클라이언트가 보이며, 프로젝트 소유자와 프로젝트 관리자에게는 모든 사람의 클라이언트가 보입니다.
 
 클라이언트를 로그아웃시키려면 **연결 해제** 를 클릭합니다. 클라이언트는 즉시 동작을 멈춥니다.
 
@@ -144,7 +144,7 @@ Enterprise Edition에서는 연결된 클라이언트가 만든 모든 변경 �
 
 ### 키 복사하기
 
-**API 키 만들기** 를 클릭하면 키 페이지가 열립니다. 거기서 키를 복사합니다.
+**API 키 만들기** 를 클릭합니다. OneUptime은 키를 **API 키 복사** 대화 상자에 한 번만 표시합니다. **완료**를 누르기 전에 복사하세요.
 :::
 
 API 키는 하나의 프로젝트에 속합니다. MCP 서버는 키에서 프로젝트를 알아내므로 생성 도구에는 `projectId` 인수가 필요하지 않습니다.
@@ -251,9 +251,11 @@ API 키나 로그인 없이도 클라이언트는 공개 도구를 사용할 수
 - **`oneuptime_help`**: OneUptime MCP 도구에 대한 도움말과 안내
 - **`oneuptime_list_resources`**: 리소스와 각 리소스로 할 수 있는 일
 - **`oneuptime_describe_resource`**: 리소스의 필드와 필드로 필터링, 정렬, 선택하는 방법
+- **`search_docs`**: OneUptime 내장 문서 검색
+- **`read_docs`**: 문서 페이지를 전체 Markdown으로 읽기
 - **`get_public_status_page_overview`**: 공개 상태 페이지의 개요
 - **`get_public_status_page_incidents`**: 공개 상태 페이지의 인시던트
-- **`get_public_status_page_scheduled_maintenance`**: 그 페이지의 예정된 유지 관리 이벤트
+- **`get_public_status_page_scheduled_maintenance`**: 그 페이지의 유지 관리 이벤트
 - **`get_public_status_page_announcements`**: 그 페이지의 공지
 
 공개 상태 페이지 도구는 상태 페이지의 ID(UUID)나 도메인 이름을 받습니다. 이 도구만 사용하려면 자격 증명 없이 주소만으로 연결합니다:
@@ -269,7 +271,7 @@ API 키나 로그인 없이도 클라이언트는 공개 도구를 사용할 수
 }
 ```
 
-상태 페이지의 소유자는 그 페이지의 MCP 접근을 끌 수 있습니다. 상태 페이지 사이드 메뉴의 **AI** 섹션에서 **MCP** 를 열고 **MCP 서버 활성화** 를 끕니다. 스위치는 전환하는 즉시 저장됩니다. MCP 접근은 기본적으로 켜져 있습니다. 꺼져 있는 동안 네 가지 `get_public_status_page_*` 도구는 그 상태 페이지에 대해 오류를 반환합니다. 상태 페이지 웹사이트, RSS 피드, 공개 JSON API는 영향을 받지 않으며, 로그인이 필요한 상태 페이지 도구(`get_status_page`, `list_status_pages` 등)는 그 페이지가 속한 프로젝트에서 계속 동작합니다.
+상태 페이지의 소유자는 그 페이지의 MCP 접근을 끌 수 있습니다. 상태 페이지 사이드 메뉴의 **고급** 섹션에서 **공유 및 보고서** 를 열고 **MCP** 탭을 연 다음 **MCP 서버 활성화** 를 끕니다. 스위치는 전환하는 즉시 저장됩니다. MCP 접근은 기본적으로 켜져 있습니다. 꺼져 있는 동안 네 가지 `get_public_status_page_*` 도구는 그 상태 페이지에 대해 오류를 반환합니다. 상태 페이지 웹사이트, RSS 피드, 공개 JSON API는 영향을 받지 않으며, 로그인이 필요한 상태 페이지 도구(`get_status_page`, `list_status_pages` 등)는 그 페이지가 속한 프로젝트에서 계속 동작합니다.
 
 ### 로그인(OAuth 2.1)
 
@@ -326,18 +328,63 @@ curl https://oneuptime.com/mcp/tools
 
 ## 인시던트 대응을 위한 도구
 
-레코드 종류별 도구 외에도, 서버에는 인시던트와 알림에 대응하기 위해 만든 도구가 있습니다:
+레코드 종류별 도구 외에도, 서버에는 인시던트와 경고에 대응하기 위해 만든 도구가 있습니다:
 
 - **`acknowledge_incident`** / **`resolve_incident`**: 대시보드의 버튼과 마찬가지로 인시던트를 프로젝트의 Acknowledged 또는 Resolved 상태로 옮깁니다
-- **`acknowledge_alert`** / **`resolve_alert`**: 알림에 대해 같은 일을 합니다
-- **`add_incident_note`**: `visibility: "internal"`(팀만, 기본값) 또는 `visibility: "public"`(상태 페이지에 게시)로 인시던트에 메모를 추가합니다. Markdown을 지원합니다
-- **`add_alert_note`**: 알림에 내부 메모를 추가합니다
+- **`acknowledge_alert`** / **`resolve_alert`**: 경고에 대해 같은 일을 합니다
+- **`add_incident_note`**: `visibility: "internal"`(인시던트를 볼 수 있는 사람만, 기본값) 또는 `visibility: "public"`(상태 페이지에 게시)로 인시던트에 메모를 추가합니다. Markdown을 지원합니다
+- **`add_alert_note`**: 경고에 내부 메모를 추가합니다
 
 일반적인 흐름: `list_incidents` → `acknowledge_incident` → `list_logs` 로 조사 → `add_incident_note`(공개) → `resolve_incident`.
 
 **`oneuptime_whoami`** 도구는 자격 증명이 속한 프로젝트(ID와 이름)를 반환합니다. 로그인한 클라이언트라면 누구로 로그인했는지, 변경할 수 있는지도 알려 줍니다. 에이전트가 상황을 파악하기에 좋은 첫 호출이며, 생성 도구는 자격 증명에서 `projectId` 를 가져오므로 에이전트가 프로젝트 ID를 넘길 필요가 없습니다.
 
-**`get_data_table_freshness`** 도구는 에이전트가 데이터를 사용하기 전에 Data Observability가 감시하는 테이블이 최신인지 알려 줍니다. 테이블 자체의 주기에 비춰 최신인지 지연되었는지, 마지막으로 변경된 시각, 열린 알림, 그리고 그 테이블에 쓰는 각 파이프라인의 최근 실행 결과입니다. `table`에는 `schema.table`, 테이블 이름만, 또는 ID를 전달합니다. 아무것도 변경하지 않습니다.
+**`get_setup_health`** 도구는 프로젝트에서 잘못 구성되었거나 누락된 항목(온콜 정책이 없는 모니터, 미인증 알림 수단, 연결 끊긴 프로브, 모니터가 없는 상태 페이지 등)을 점검하고 각 항목의 권장 해결 방법을 반환합니다. 아무것도 변경하지 않습니다.
+
+**`get_data_table_freshness`** 도구는 에이전트가 데이터를 사용하기 전에 Data Observability가 감시하는 테이블이 최신인지 알려 줍니다. 테이블 자체의 주기에 비춰 최신인지 지연되었는지, 마지막으로 변경된 시각, 열린 경고, 그리고 그 테이블에 쓰는 각 파이프라인의 최근 실행 결과입니다. `table`에는 `schema.table`, 테이블 이름만, 또는 ID를 전달합니다. 아무것도 변경하지 않습니다.
+
+**`get_data_table_lineage`** 도구는 에이전트가 테이블을 바꾸거나 그 데이터를 믿기 전에 Data Observability가 감시하는 테이블이 무엇으로 만들어지고 그 테이블로 무엇이 만들어지는지 알려 줍니다. 지연되었거나, 삭제되었거나, 열린 경고가 있거나, 파이프라인이 마지막 실행에 실패한 업스트림과 다운스트림 테이블을 가까운 순서로 각각 몇 단계 떨어져 있는지와 함께 보여 주고, 이어서 나머지 테이블, 바깥에서 원본을 적재하는 파이프라인, 그 위에 만든 BI 대시보드를 보여 줍니다. 방향마다 3단계, `depth`로 최대 5단계까지 따라갑니다. `table`은 `get_data_table_freshness`와 같은 방식으로 전달합니다. 아무것도 변경하지 않습니다.
+
+**`oneuptime_move_in_list`** 도구는 대시보드에서 끌어 옮길 때와 마찬가지로 인시던트 심각도, 인시던트 상태, 모니터 상태 같은 순서 있는 목록의 행을 다른 행의 자리로 옮깁니다. 그 사이의 행은 한 자리씩 밀리고, 번호가 바뀐 행을 하나하나 돌려줍니다. `resource`(예: `Incident Severity`), 행의 `id`, 그리고 그 행이 자리를 차지할 행의 ID인 `placeOfId`를 전달합니다. 행의 번호를 그 `update_` 도구로 쓰면 그 행만 놓이며, 이미 그 번호를 가진 행 옆에 나란히 섭니다.
+
+## 설정을 위한 도구
+
+서버에는 AI에게 질문의 설정 작업도 있으며, 각각 한 번의 호출로 끝납니다. 레코드를 하나씩 만드는 대신 설정하려는 것을 설정합니다. 각 작업은 같은 답에 대해 AI에게 질문과 가이드 설정이 만드는 것과 같은 레코드를, 같은 확인을 거쳐 만듭니다.
+
+- **`set_up_website_monitoring`**: 주소에 대한 웹사이트 또는 API 모니터로, 주소가 응답하지 않거나 오류로 응답하면 인시던트를 엽니다. 내가 소유하며, 이미 모니터가 확인하는 주소에는 두 번째 모니터를 만들지 않습니다
+- **`set_up_service_monitor`**: 텔레메트리를 보내는 서비스에 텔레메트리 가이드 설정이 권장하는 모니터 중 하나로, 실패한 요청, 느린 요청, 처리되지 않은 예외, 오류 로그 급증을 확인합니다. 팀에 경고를 열며, 서비스에 이미 있는 모니터는 두 번째를 만들지 않습니다
+- **`set_up_paging`**: 아직 아무도 호출하지 않는 프로젝트의 첫 온콜 정책으로, 새 인시던트와 새 경고마다 나와 내가 지정한 사람과 팀을 호출합니다
+- **`add_to_on_call_policy`**: 프로젝트에 있는 온콜 정책에 추가하는 멤버와 팀으로, 정책의 단계 중 하나에 추가하거나 아무도 확인하지 않을 때 호출하는 새 단계로 추가합니다. 이미 그 단계에서 호출되는 사람은 두 번 추가하지 않습니다. 아직 참여하지 않은 초대된 사람은 초대받은 주소로 추가하며, 참여하면 호출됩니다. 프로젝트에 초대되지 않은 주소는 추가하지 않습니다
+- **`invite_people`**: 이메일로 프로젝트에 초대하는 사람들로, 각자 내 이름으로 된 초대 이메일을 받으며, 이미 프로젝트에 있는 주소는 다시 초대하지 않습니다. 참여해야 호출되며, `add_to_on_call_policy`로 그 전에 주소로 온콜 정책에 추가할 수 있습니다
+- **`set_how_to_reach_me`**: 호출이 나에게 닿는 방법으로, 예를 들어 바로 문자를 보내고 5분 후에 전화합니다. 나에게 연락하는 방법 설정을 대체하며, 내가 인증한 방법만 사용합니다
+- **`publish_status_page`**: 지정한 모니터를 보여 주는 공개 상태 페이지
+- **`add_monitors_to_status_page`**: 프로젝트에 있는 상태 페이지에 추가하는 모니터
+- **`who_is_told`**: 모니터가 다운되면 누구에게 알리는지, 그리고 누군가에게 연락이 닿지 않게 만드는 원인. 아무것도 바꾸지 않습니다
+
+이 도구들은 OAuth로 로그인한 나로서 동작하므로, 프로젝트 API 키로는 무언가를 만드는 여덟 가지를 쓸 수 없습니다. 클라이언트는 각 도구 전에 나에게 묻고, 그 답은 무엇이 만들어졌는지 알려 줍니다. 권한, 주소, 요금제의 여유처럼 부족한 것은 무언가를 만들기 전에 알려 줍니다.
+
+## 데이터 보안 도구
+
+서버에는 [AI에게 질문 의 데이터 보안 작업](/docs/data-security/integrations#ai에게-질문) 도 있으며, 작업마다 호출 한 번으로 사용합니다. 각 작업은 같은 검사를 거친 뒤 데이터 보안의 버튼과 똑같은 변경을 본인으로서, 본인의 권한으로 수행합니다:
+
+- **`query_data_security_proposals`**: OneUptime AI가 제안해 사람을 기다리는 항목, 위험한 것부터. `which: "data-types"` 를 주면 찾았지만 스캔이 아직 찾지 않는 데이터 유형을 보여 줍니다: 각각의 이름, 범주, 민감도, 증명 방식, 포함된 저장소와 필드이며 값은 절대 포함하지 않습니다. 아무것도 바꾸지 않습니다
+- **`draft_data_security_rule`**: "EU 개인 데이터는 EU에 남아야 한다" 같은 문장으로 만든 데이터 상주, 소유자 또는 레이블 규칙과 오늘 일치하는 저장소. 아무것도 바꾸지 않습니다
+- **`scrub_data_security_finding`**: 텔레메트리의 발견 사항에 **정리**
+- **`judge_data_security_finding`**: **확인**, 또는 이유와 함께 **민감하지 않음**, 비슷한 발견 사항에도 같은 결정
+- **`change_data_security_issue`**: **다시 열기**, **할당**, **위험 수락** 또는 **문제 아님**
+- **`set_data_store_owners`**: 저장소의 소유자 추가 또는 제거
+- **`save_data_security_rule`**: `draft_data_security_rule` 이 만든 규칙
+- **`respond_on_data_store`**: **공개 액세스 차단** 처럼 저장소의 클라우드 연결을 통한 대응 작업
+- **`fix_data_security_issue_with_ai`**: **AI로 수정**, 누군가 검토하고 병합하는 풀 리퀘스트
+- **`decide_data_security_proposal`**: 제안을 **승인** 또는 **숨기기**
+
+AI에게 질문 은 이 중 일부에 대해 모든 모드에서, 무엇이 바뀌고 무엇이 작동을 멈추고 비용이 무엇인지 알려 주는 카드로 사람에게 먼저 묻습니다: 저장소에 대한 대응, **민감하지 않음**, **위험 수락**, **문제 아님**, 저장소의 소유자 변경, 규칙 저장, 제안 결정, 무언가 읽고 있는 정리, 그리고 심각한 이슈로 누군가를 호출하는 프로젝트의 **확인** 입니다. 이 서버는 그 카드를 보여 줄 수 없으므로 이를 거부하고, 이유와 변경을 하는 OneUptime 페이지를 알려 줍니다. 카드 없이 실행되는 일은 없습니다.
+
+생성, 업데이트, 삭제 도구에도 같은 기준이 적용되며, OAuth로 로그인한 클라이언트든 API 키든 권한과 관계없이 마찬가지입니다: 이러한 변경 중 하나를 하는 쓰기는 같은 문구로 거부되며, 응답은 같은 페이지를 알려 줍니다. `update_data_security_issue` 는 `status` 를 `Accepted` 나 `Not an issue` 로 설정하지 않고, `update_data_store_finding` 은 `isSuppressed` 를 켜지 않으며, 심각한 이슈로 누군가를 호출하는 프로젝트에서는 `isConfirmed` 도 켜지 않고, `create_residency_rule` 은 규칙을 저장하지 않습니다. 또한 OneUptime AI가 그 규칙이 무엇이든 사람에게 먼저 묻는 변경도 하지 않습니다: `disabledDataTypeIds` 로 끈 데이터 유형, `scanExclusions` 로 저장소의 스캔에서 제외한 위치, 또는 누구의 승인도 없이 위협을 봉쇄하거나 저장소에 대응하는 보안 플레이북 단계입니다. 그리고 `update_label` 은 `Production` 이나 `env: prod` 처럼 프로덕션을 나타내는 레이블의 이름을 프로덕션을 나타내지 않는 이름으로 바꾸지 않으며, `delete_label` 도 그런 레이블을 삭제하지 않습니다: 그런 레이블은 붙어 있는 클라우드 리소스를 근무 시간 외 스케줄과 묻지 않고 실행하는 AI 규칙으로부터 지키며, 거부할 때는 변경을 하는 **프로젝트 설정 → 기본 → 레이블**을 알려 줍니다.
+
+그 밖의 쓰기는 이전과 같이 이루어집니다: 이슈를 다시 열거나 할당하거나 해결하는 것, 발견 사항을 다시 민감한 것으로 표시하는 것, 규칙의 이름을 바꾸거나 끄는 것, 데이터 유형을 다시 켜는 것, 그 밖의 레이블의 이름을 바꾸거나 삭제하는 것입니다. `oneuptime_describe_resource` 는 리소스의 어떤 쓰기가 거부되는지 알려 주며, 에이전트에게는 거부된 쓰기를 다시 시도하지 말고 다른 방법으로도 하지 말라고 알립니다.
+
+나머지는 OAuth로 로그인한 본인으로서 실행됩니다: 프로젝트 API 키는 이를 사용할 수 없으며, 아무것도 바꾸지 않는 두 가지만 사용합니다. 자체 호스팅 서버에서는 `MCP_READ_ONLY=true` 로 아무것도 바꾸지 않는 도구만 남고, `MCP_ALLOW_DESTRUCTIVE=false` 는 저장소의 소유자 제거를 거부합니다. 제거하면 소유자가 삭제되기 때문입니다.
 
 ## 텔레메트리 조회하기
 
@@ -358,6 +405,8 @@ curl https://oneuptime.com/mcp/tools
 연산자는 `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search`, `Includes` 입니다. 정렬 값은 `"ASC"` 또는 `"DESC"` 입니다.
 
 `list_` 및 `count_` 도구는 어떤 필드든 받으므로, 도구 목록이 클라이언트가 한 번에 불러올 수 있을 만큼 작게 유지됩니다. 리소스의 필드와 각 필드의 의미, 받는 연산자를 보려면 에이전트가 리소스나 그 도구 중 하나(`Incident` 또는 `list_incidents` 등)를 지정해 `oneuptime_describe_resource` 를 호출합니다.
+
+인시던트, 모니터와 그 밖의 모든 레코드 종류에 대한 다른 `list_` 도구는 API와 같은 방식으로 정렬합니다. 필드에는 방향을 지정하거나, 값이 없는 레코드를 끝에 두려면 `{ "direction": "DESC", "nulls": "LAST" }`를 지정하며, 레코드 하나에 대한 관계는 `{ "incidentSeverity": { "order": "ASC" } }`처럼 그 관계가 가리키는 레코드의 필드로 정렬합니다. `oneuptime_describe_resource`는 그런 관계마다 `sort` 표시를 하고, 정렬에 쓸 수 있는 필드를 `sortBy` 아래에 알려 줍니다.
 
 ## 필드 선택과 페이지 나누기
 
@@ -412,7 +461,7 @@ curl https://oneuptime.com/mcp/tools
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ curl https://oneuptime.com/mcp/tools
 | 에이전트가 하는 일 | **접근** 에서 고를 것 |
 | --- | --- |
 | 읽기만 함 | **뷰어**, 또는 키 페이지에서 읽기 권한 추가 |
-| 생성, 업데이트, 삭제도 함 | **프로젝트 관리자**, 또는 키 페이지에서 Project Admin 역할 추가 |
+| 생성, 업데이트, 삭제도 함 | **프로젝트 관리자**, 또는 키 페이지에서 프로젝트 관리자 역할 추가 |
 
 각 키에는 필요한 최소한의 권한만 주고, 키를 정기적으로 교체하고, 환경마다 별도의 키를 두고, 각 키가 하는 일을 OneUptime에서 지켜보세요.
 
@@ -478,15 +527,18 @@ MCP 서버는 상태를 저장하지 않습니다. 세션 ID를 발급하지도 
 | 분야 | 생성, 조회, 목록, 업데이트, 삭제, 개수 도구가 있는 레코드 |
 | --- | --- |
 | 모니터링 | Monitor, Monitor Status, Monitor Status Event |
-| 인시던트 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
-| 알림 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
+| 인시던트 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| 경고 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 상태 페이지 | Status Page, Status Page Announcement |
-| 예정된 유지 관리 | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| 팀과 온콜 | Team, On-Call Policy |
+| 예정된 유지 관리 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| 팀과 온콜 | Team, On-Call Policy, On-Call Schedule |
 | 레이블 | Label |
+| 서비스, SLO 및 호스트 | Service, Service Level Objective, Host |
+| 워크플로 및 런북 | Workflow, Runbook |
 | 보안 | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| 데이터 보안 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| 데이터 보안 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | 데이터 옵저버빌리티 | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| 클라우드 | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | 분야 | 목록과 개수 도구만 있는 텔레메트리 |
 | --- | --- |
@@ -494,7 +546,7 @@ MCP 서버는 상태를 저장하지 않습니다. 세션 ID를 발급하지도 
 | 보안 | Security Event, Threat Intel Indicator |
 | 변경과 비용 | Change Event, Kubernetes Cost Allocation |
 
-도구 이름은 스네이크 케이스입니다: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`, 텔레메트리라면 `list_logs` 와 `count_spans` 입니다.
+도구 이름은 스네이크 케이스입니다: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`, 텔레메트리라면 `list_logs` 와 `count_spans` 입니다. `create_incident`와 `create_alert`는 `ownerUsers`와 `ownerTeams`도 받습니다. 처음부터 레코드를 소유하는 사용자와 팀의 ID이며, 이들은 생성되었다는 알림을 받습니다.
 
 ## 다음 단계
 

@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import MetricQueryConfig from "./MetricQueryConfig";
 import MetricGraphConfig from "./MetricFormulaConfig";
 import Button, {
@@ -23,12 +24,15 @@ import Card from "Common/UI/Components/Card/Card";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import API from "Common/UI/Utils/API/API";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
 import MetricUtil from "./Utils/Metrics";
+import MetricTypeSearch, {
+  useMetricTypesHeldIn,
+} from "./Utils/MetricTypeSearch";
+import { getPublicDashboardContext } from "../Dashboard/Utils/PublicDashboardContext";
 import MetricViewData from "Common/Types/Metrics/MetricViewData";
 import MetricCharts from "./MetricCharts";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -54,12 +58,19 @@ import TimeRangeZoomUtil from "Common/UI/Components/Charts/TimeRangeZoom/TimeRan
 import ResetTimeRangeZoomButton from "Common/UI/Components/Charts/TimeRangeZoom/ResetTimeRangeZoomButton";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import MetricViewTimeRange from "./Utils/MetricViewTimeRange";
+import { MetricChartThreshold } from "./Utils/MetricChartThresholds";
+import MetricViewChartQueries from "./Utils/MetricViewChartQueries";
+import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
+import MetricQueryCloudAggregation from "Common/Utils/Metrics/MetricQueryCloudAggregation";
+import MetricQueryOverlay from "Common/Utils/Metrics/MetricQueryOverlay";
 import {
   getMetricResultsState,
   MetricResultsState,
 } from "./Utils/MetricResultsState";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 const getFetchRelevantState: (data: MetricViewData) => unknown = (
   data: MetricViewData,
@@ -153,6 +164,15 @@ const getAlignedWindowForData: (data: MetricViewData) => {
   } = AggregationIntervalUtil.getIntervalAlignedWindow({
     startDate: window.startValue,
     endDate: window.endValue,
+    /*
+     * The zone the request will carry (AnalyticsModelAPI.aggregate adds
+     * the same one), so a window of days starts at the reader's midnight,
+     * where the server starts its first day, not at UTC's (issue #7277).
+     */
+    timezone: AggregationIntervalUtil.getReaderTimezone({
+      startDate: window.startValue,
+      endDate: window.endValue,
+    }),
   });
 
   return {
@@ -166,6 +186,31 @@ const getAlignedWindowForData: (data: MetricViewData) => {
 
 interface MetricViewBodyProps {
   data: MetricViewData;
+  /*
+   * The queries the charts fetch and draw, in place of data.queryConfigs,
+   * one for each of them in the same order: the query editor still edits
+   * data.queryConfigs, and onChange still hands those back. A monitor step
+   * form passes its queries as the monitor reads them
+   * (MonitorStepMetricQueries.getReadQueryConfigs), narrowed to the
+   * cluster, host or fleet the monitor watches and its resource filters, so
+   * the chart shows what the monitor will read while that narrowing, which
+   * the worker adds before each check, is never saved into the queries
+   * (issue #6264). A change the charts make to their queries (a Top-N,
+   * "Filter to this series") reaches onChange on the editor's queries
+   * (MetricViewChartQueries). A list that does not line up with
+   * data.queryConfigs is not used.
+   */
+  chartQueryConfigs?: Array<MetricQueryConfigData> | undefined;
+  /*
+   * The intervals each query is read in, where that is not the charts': a
+   * Metrics monitor's form passes the ones the monitor reads its window in
+   * (MetricQueryCloudAggregation.getMetricMonitorReadInterval). A query whose
+   * metric or filter is changed takes the default aggregation for what it
+   * reads in them (MetricQueryCloudAggregation.withFollowedAggregation): a
+   * Service Bus namespace's messages, the total of its queues. Absent: the
+   * charts' own intervals.
+   */
+  queryReadInterval?: AggregationInterval | undefined;
   hideQueryElements?: boolean;
   hideStartAndEndDate?: boolean;
   onChange: (data: MetricViewData) => void;
@@ -178,6 +223,12 @@ interface MetricViewBodyProps {
    * the value the rule compares with, sets it.
    */
   thresholdLinesExtendAxis?: boolean | undefined;
+  /*
+   * Lines for values that are not the queries' own, such as a monitor's
+   * criteria thresholds, each on its query's or formula's chart
+   * (MetricCharts). Drawn only: never handed back through onChange.
+   */
+  thresholds?: Array<MetricChartThreshold> | undefined;
   /*
    * Cache-bypass nonce. Bumping it forces a refetch (and a fresh network
    * fetch past the aggregate result cache) even when the fetch-relevant
@@ -364,6 +415,31 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [pageError, setPageError] = useState<string>("");
 
+  /*
+   * The metrics the list's read asked for by name, once it was read: what
+   * the queries chart then (#10691).
+   */
+  const [namesReadWithList, setNamesReadWithList] = useState<
+    Array<string> | undefined
+  >(undefined);
+
+  /*
+   * The metrics the queries chart that the list does not have - picked
+   * from a search since, past the project's first 10,000 by name - read by
+   * their names (#10691): their units, kinds of counter and attributes.
+   */
+  useMetricTypesHeldIn({
+    holder: props.data.queryConfigs,
+    known: metricTypes,
+    asked: namesReadWithList,
+    isEnabled: namesReadWithList !== undefined && !getPublicDashboardContext(),
+    onRead: (found: Array<MetricType>): void => {
+      setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+        return MetricTypeSearch.merge(current, found);
+      });
+    },
+  });
+
   const [telemetryAttributesByMetric, setTelemetryAttributesByMetric] =
     useState<Record<string, Array<string>>>({});
   const [loadedMetricAttributes, setLoadedMetricAttributes] = useState<
@@ -408,14 +484,48 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
   const fetchSeqRef: React.MutableRefObject<number> = React.useRef<number>(0);
 
   /*
+   * The chart's queries, kept while they read the same: a host works them
+   * out again on every render (a step form does, from the step).
+   */
+  const chartQueryConfigsRef: React.MutableRefObject<
+    Array<MetricQueryConfigData> | undefined
+  > = React.useRef<Array<MetricQueryConfigData> | undefined>(
+    props.chartQueryConfigs,
+  );
+
+  if (
+    chartQueryConfigsRef.current !== props.chartQueryConfigs &&
+    !JSONFunctions.deepEqual(
+      chartQueryConfigsRef.current,
+      props.chartQueryConfigs,
+    )
+  ) {
+    chartQueryConfigsRef.current = props.chartQueryConfigs;
+  }
+
+  const chartQueryConfigs: Array<MetricQueryConfigData> | undefined =
+    chartQueryConfigsRef.current;
+
+  /*
+   * What the charts fetch and draw: the host's data, with its chart queries
+   * in place of the editor's when it has them (see chartQueryConfigs).
+   */
+  const chartData: MetricViewData = React.useMemo(() => {
+    return MetricViewChartQueries.getChartData({
+      data: props.data,
+      chartQueryConfigs: chartQueryConfigs,
+    });
+  }, [props.data, chartQueryConfigs]);
+
+  /*
    * The window used for the query and the chart is aligned to the bucket
    * grid (see getAlignedWindowForData); the raw props.data is still used for
    * the query/time editors so the user sees their exact selected range.
-   * Memoized on props.data so a stable window doesn't churn the fetch.
+   * Memoized on the chart's data so a stable window doesn't churn the fetch.
    */
   const { effectiveData, aggregationInterval } = React.useMemo(() => {
-    return getAlignedWindowForData(props.data);
-  }, [props.data]);
+    return getAlignedWindowForData(chartData);
+  }, [chartData]);
 
   const metricViewDataRef: React.MutableRefObject<MetricViewData> =
     React.useRef(props.data);
@@ -510,15 +620,22 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
     try {
       setIsPageLoading(true);
 
+      const chartedNames: Array<string> = MetricTypeSearch.getMetricNamesIn(
+        props.data.queryConfigs,
+      );
+
       const {
         metricTypes,
       }: {
         metricTypes: Array<MetricType>;
       } = await MetricUtil.loadAllMetricsTypes({
         includeAttributes: false,
+        // The queries' own metrics, however they sort (#10691).
+        metricNames: chartedNames,
       });
 
       setMetricTypes(metricTypes);
+      setNamesReadWithList(chartedNames);
       setTelemetryAttributesByMetric({});
       setLoadedMetricAttributes(new Set());
       setLoadingMetricAttributes(new Set());
@@ -622,7 +739,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
       setTelemetryAttributesError(
         translator.translateTemplate(
           "We couldn't load metric attributes. {{error}}",
-          { error: API.getFriendlyErrorMessage(err as Error) },
+          { error: errorInSentence(API.getFriendlyErrorMessage(err as Error)) },
         ),
       );
     } finally {
@@ -938,6 +1055,15 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
   );
 
   /*
+   * How many charts the view draws: a query overlaid on the one before it
+   * draws on that query's chart, so it is no chart of its own.
+   */
+  const chartCount: number = MetricQueryOverlay.getChartCount(
+    effectiveData.queryConfigs,
+    effectiveData.formulaConfigs.length,
+  );
+
+  /*
    * What the charts have to show, for a host that explains an empty view
    * (see onResultsStateChange). Read from the same state the render below
    * draws, so the host is never told "empty" while a loader, an error or a
@@ -993,7 +1119,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
   };
 
   if (isPageLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="chart" />;
   }
 
   if (pageError) {
@@ -1008,7 +1134,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
           <Card>
             <div className="-mt-5">
               <div className="flex items-center gap-2 mb-3">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
                   {translator.translateText("Time Range")}
                 </span>
               </div>
@@ -1031,10 +1157,10 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
         {/* Query configs */}
         {!props.hideQueryElements && (
           <div>
-            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
               <span>{translator.translateText("Queries")}</span>
               {props.data.queryConfigs.length > 1 && (
-                <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-[10px] font-semibold text-gray-500">
+                <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-xs font-semibold text-gray-500">
                   {props.data.queryConfigs.length}
                 </span>
               )}
@@ -1056,6 +1182,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                     {};
                   const defaultShowAdvancedFilters: boolean =
                     Object.keys(configuredAttributes).length > 0 ||
+                    MetricQueryServices.getServiceIds(queryConfig).length > 0 ||
                     (queryConfig.metricQueryData?.groupByAttributeKeys || [])
                       .length > 0;
 
@@ -1067,7 +1194,18 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                         const newGraphConfigs: Array<MetricQueryConfigData> = [
                           ...props.data.queryConfigs,
                         ];
-                        newGraphConfigs[index] = data;
+                        /*
+                         * A new metric or filter takes its default
+                         * aggregation, unless one was picked: a namespace's
+                         * messages read as its queues' total.
+                         */
+                        newGraphConfigs[index] =
+                          MetricQueryCloudAggregation.withFollowedAggregation({
+                            previous: queryConfig,
+                            next: data,
+                            aggregationInterval:
+                              props.queryReadInterval || aggregationInterval,
+                          });
                         if (props.onChange) {
                           props.onChange({
                             ...props.data,
@@ -1078,6 +1216,10 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                       data={queryConfig}
                       hideCard={props.hideCardInQueryElements}
                       canOverlayWithPreviousQuery={index > 0}
+                      overlayChartQueries={MetricQueryOverlay.getChartQueriesBefore(
+                        props.data.queryConfigs,
+                        index,
+                      )}
                       telemetryAttributes={
                         telemetryAttributesByMetric[
                           queryConfig.metricQueryData?.filterData?.metricName?.toString() ||
@@ -1357,7 +1499,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
          */}
         {isMetricResultsLoading &&
           !hasFetchedResultsOnce &&
-          !metricResultsError && <ComponentLoader />}
+          !metricResultsError && <ChartSkeleton />}
 
         {/*
          * Full-size error only before the FIRST successful fetch. Once
@@ -1424,32 +1566,18 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
           (!isMetricResultsLoading || hasFetchedResultsOnce) && (
             <div>
               {!props.hideQueryElements && (
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
                   <span>{translator.translateText("Charts")}</span>
                   {/*
-                   * Panel count, not result count: a query flagged
+                   * Chart count, not result count: a query flagged
                    * overlayWithPreviousQuery draws on the previous query's
-                   * chart panel, so it must not count as its own card.
+                   * chart, so it must not count as its own card.
                    */}
-                  {(() => {
-                    const chartPanelCount: number =
-                      props.data.queryConfigs.filter(
-                        (
-                          queryConfig: MetricQueryConfigData,
-                          index: number,
-                        ): boolean => {
-                          return !(
-                            index > 0 &&
-                            queryConfig.overlayWithPreviousQuery === true
-                          );
-                        },
-                      ).length + props.data.formulaConfigs.length;
-                    return chartPanelCount > 1 ? (
-                      <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-[10px] font-semibold text-gray-500">
-                        {chartPanelCount}
-                      </span>
-                    ) : null;
-                  })()}
+                  {chartCount > 1 ? (
+                    <span className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-gray-100 px-1 text-xs font-semibold text-gray-500">
+                      {chartCount}
+                    </span>
+                  ) : null}
                   {props.showOwnZoomReset ? (
                     /*
                      * At the end of the row that already heads the charts:
@@ -1480,10 +1608,10 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                     className="h-4 w-4 shrink-0 text-red-500"
                   />
                   <span>
-                    {translator.translateTemplate(
-                      "Couldn't refresh — showing previously loaded data. {{error}}",
-                      { error: metricResultsError },
-                    )}
+                    <ErrorSentence
+                      template="Couldn't refresh — showing previously loaded data. {{error}}"
+                      error={metricResultsError}
+                    />
                   </span>
                 </div>
               )}
@@ -1532,13 +1660,31 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                       ? "pt-4 mt-2 border-t border-gray-200 flex flex-col flex-1 w-full"
                       : "grid grid-cols-1 gap-4"
                   }${isMetricResultsLoading ? " opacity-75 transition-opacity" : ""}`}
-                  style={{
-                    /*
-                     * Give each metric result ~20rem of height (matching the
-                     * chart's previous fixed h-80 / 320px height).
-                     */
-                    minHeight: metricResults.length * 20 + "rem",
-                  }}
+                  style={
+                    props.hideCardInCharts
+                      ? {
+                          /*
+                           * Charts without their cards stack one under
+                           * another and share this panel evenly, so it gives
+                           * each ~20rem of height (the chart's old fixed h-80,
+                           * 320px). Per chart, not per result: two overlaid
+                           * queries draw one chart, which a height per result
+                           * stretched to twice its height (issue #9961).
+                           *
+                           * Charts in cards keep no such floor: each card's
+                           * plot keeps its own 20rem (ChartGroup's min-h-80),
+                           * and from lg up the cards sit two to a row. A
+                           * height per chart counted every chart as a row of
+                           * its own, so two charts side by side were
+                           * stretched to 40rem each, and three to 30rem
+                           * (issue #10043).
+                           */
+                          minHeight:
+                            Math.min(chartCount, metricResults.length) * 20 +
+                            "rem",
+                        }
+                      : undefined
+                  }
                 >
                   <MetricCharts
                     hideCard={props.hideCardInCharts}
@@ -1562,6 +1708,7 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                     aggregationInterval={aggregationInterval}
                     chartCssClass={props.chartCssClass}
                     thresholdLinesExtendAxis={props.thresholdLinesExtendAxis}
+                    thresholds={props.thresholds}
                     enableSeriesActions={props.enableSeriesActions}
                     metricResultsPrevious={
                       props.compareWithPreviousPeriod && metricResultsPrevious
@@ -1586,7 +1733,17 @@ const MetricViewBody: FunctionComponent<MetricViewBodyInternalProps> = (
                        */
                       props.onChange({
                         ...props.data,
-                        queryConfigs: queryConfigs,
+                        /*
+                         * The charts change their own copies of the queries;
+                         * the host gets the editor's, with that change and
+                         * without what the charts were narrowed to.
+                         */
+                        queryConfigs:
+                          MetricViewChartQueries.toEditorQueryConfigs({
+                            editorQueryConfigs: props.data.queryConfigs,
+                            chartQueryConfigs: effectiveData.queryConfigs,
+                            changedQueryConfigs: queryConfigs,
+                          }),
                       });
                     }}
                     onTimeRangeSelect={

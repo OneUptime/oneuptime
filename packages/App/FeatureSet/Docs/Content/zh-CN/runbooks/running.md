@@ -39,9 +39,9 @@ stateDiagram-v2
 
 Runbook 执行有五种创建方式：
 
-1. **通过规则自动启动**：当匹配的事件、警报或计划维护事件被创建时，[Runbook 规则](/docs/runbooks/rules) 会启动执行。AI 规则也可以启动执行；参见 [AI SRE](/docs/ai/ai-sre)。
-2. **从事件手动启动**：在事件、警报或计划维护事件上点击 **运行 Runbook** 。执行会关联到该事件。
-3. **从 Runbook 页面手动启动**：在 Runbook 的 **概览** 页面上点击 **立即运行** 。这次运行不会关联到任何事件、警报或计划维护事件。
+1. **通过规则自动启动**：当匹配的事件、警报或维护事件被创建时，[Runbook 规则](/docs/runbooks/rules) 会启动执行。AI 规则也可以启动执行；参见 [AI SRE](/docs/ai/ai-sre)。
+2. **从事件手动启动**：在事件、警报或维护事件上点击 **运行 Runbook** 。执行会关联到该事件。
+3. **从 Runbook 页面手动启动**：在 Runbook 的 **概览** 页面上点击 **立即运行** 。这次运行不会关联到任何事件、警报或维护事件。
 4. **按计划**：Runbook 的计划在设定的时间启动它。参见[按计划运行](/docs/runbooks/triggers#按计划运行)。
 5. **从其他工具**：向 Runbook 的 Webhook URL 发送 `POST` 即可启动它，并带上调用发送的值。参见[调用 Webhook](/docs/runbooks/triggers#调用-webhook)。
 
@@ -49,7 +49,7 @@ Runbook 执行有五种创建方式：
 
 :::tabs
 @tab 从事件启动
-1. 打开事件、警报或计划维护事件，进入其 **运行手册** 页面。
+1. 打开事件、警报或维护事件，进入其 **运行手册** 页面。
 2. 点击 **运行 Runbook** 。 **运行 Runbook** 对话框会列出项目中已启用的 Runbook。
 3. 点击 Runbook 旁边的 **运行** 。这次运行会出现在该事件的列表中：点击 **查看** 打开它。
 @tab 从 Runbook 启动
@@ -58,7 +58,7 @@ Runbook 执行有五种创建方式：
 3. 执行页面会打开。
 :::
 
-启动执行需要 Project Owner、Project Admin、Project Member、Runbook Admin 或 Runbook Member，或者 **Create Runbook Execution** 权限。Runbook Viewer 和 Viewer 看到的 **立即运行** 处于锁定状态，并附有原因。参见 [权限](/docs/runbooks/configuration#权限)。
+启动执行需要项目所有者、项目管理员、项目成员、运行手册管理员或运行手册成员，或者 **Create Runbook Execution** 权限。运行手册查看者和查看者看到的 **立即运行** 处于锁定状态，并附有原因。参见 [权限](/docs/runbooks/configuration#权限)。
 
 ## 执行视图
 
@@ -88,6 +88,8 @@ Runbook 执行有五种创建方式：
 | 步骤运行期间的任何步骤 | 否 | 否 |
 
 完成、批准、跳过和取消需要与启动执行相同的角色，或者 **Edit Runbook Execution** 权限。
+
+Runbook 的 **审计日志** 页面会记录每次执行由谁启动、每个步骤由谁批准、完成或跳过，以及由谁取消。步骤会记录为对它所做的操作，例如 `Approved "Restart the API" (step 3)`，绝不会带上该步骤输出的内容或随附的备注。
 
 ## 交替使用手动和自动步骤
 
@@ -119,14 +121,14 @@ Runbook 执行有五种创建方式：
 
 | 位置 | 显示内容 |
 | --- | --- |
-| Runbook 的 **日志 → 执行** | 该 Runbook 的所有运行，带有状态和开始日期筛选，以及 **触发者** 列。 |
+| Runbook 的 **高级 → 执行** | 该 Runbook 的所有运行，带有状态和开始日期筛选，以及 **触发者** 列。 |
 | **运行手册 → 执行** | 项目中所有 Runbook 的所有运行。 |
 | 事件、警报或维护事件的 **运行手册** 页面 | 关联到它的运行。一旦有运行，事件的概览中也会显示。 |
 
 ## 故障排除
 
 :::details Run Now 被锁定
-你的角色可以读取 Runbook，但不能运行它们：按钮显示“您没有在此项目中启动 Runbook 执行的权限。”请申请 Runbook Member 角色或 **Create Runbook Execution** 权限。
+你的角色可以读取 Runbook，但不能运行它们：按钮显示“您没有在此项目中启动 Runbook 执行的权限。”请申请运行手册成员角色或 **Create Runbook Execution** 权限。
 :::
 
 :::details 启动执行时失败，提示“Runbook is disabled”或“Runbook has no steps to run”

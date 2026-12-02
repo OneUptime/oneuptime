@@ -14,6 +14,7 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
@@ -240,7 +241,7 @@ export default class DataAsset extends BaseModel {
     modelType: DataStore,
     title: "Data Store",
     description:
-      "The data store this asset is in. Reading it takes Data Security's permissions; the store's name and kind are copied onto the asset for everyone else.",
+      "The data store this asset is in. Through it, everyone who reads the asset reads which store it is: its name, kind and environment. The store's security facts, such as its sensitivity, exposure and risk score, take Data Security's permissions.",
   })
   @ManyToOne(
     () => {
@@ -352,6 +353,22 @@ export default class DataAsset extends BaseModel {
   })
   public name?: string = undefined;
 
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.LongText,
+    required: false,
+    computed: true,
+    title: "Entity Set Name",
+    description:
+      "A Microsoft Dataverse table's entity set: the name its Web API and Power BI's OData connectors call it by, such as accounts for the account table. Empty for every other database's tables.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+  })
+  public entitySetName?: string = undefined;
+
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
     type: TableColumnType.ShortText,
@@ -363,6 +380,7 @@ export default class DataAsset extends BaseModel {
     allowedValues: Object.values(DataAssetKind),
     isDefaultValueColumn: true,
     defaultValue: DataAssetKind.Table,
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -393,6 +411,7 @@ export default class DataAsset extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter tables by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -616,6 +635,28 @@ export default class DataAsset extends BaseModel {
   })
   public updateIntervalInSeconds?: number = undefined;
 
+  /*
+   * Written with its last change and its usual interval
+   * (getDataAssetLateAt), so the tables late now are the ones whose lateAt
+   * has passed: Tables filters and sorts by it on the server (#6550), and
+   * the menu counts them without reading a row (#6552).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Late At",
+    description:
+      "When the table is late if it has not changed by then: twice its usual interval after its last change, and at least fifteen minutes past it. Empty for a view, or a table whose rhythm is not known yet.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lateAt?: Date = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     type: TableColumnType.Date,
@@ -737,49 +778,4 @@ export default class DataAsset extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to the user who deleted this asset (if a user deleted it).",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description: "ID of the user who deleted this asset (if a user did).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

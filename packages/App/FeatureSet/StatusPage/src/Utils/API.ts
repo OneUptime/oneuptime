@@ -30,6 +30,26 @@ export const getReaderLanguageHeaders: () => Headers = (): Headers => {
 };
 
 export default class API extends BaseAPI {
+  /*
+   * Says a server message in the reader's language, when the page knows it
+   * (Utils/ServerMessageWords, set by App.tsx). Set from outside rather than
+   * imported, so this module stays free of i18next.
+   */
+  private static serverMessageWords: ((message: string) => string) | null =
+    null;
+
+  public static setServerMessageWords(
+    words: ((message: string) => string) | null,
+  ): void {
+    API.serverMessageWords = words;
+  }
+
+  public static override getFriendlyMessage(err: unknown): string {
+    const message: string = super.getFriendlyMessage(err);
+
+    return API.serverMessageWords ? API.serverMessageWords(message) : message;
+  }
+
   public static override getDefaultHeaders(): Headers {
     const statusPageId: ObjectID | null = StatusPageUtil.getStatusPageId();
 
@@ -82,8 +102,12 @@ export default class API extends BaseAPI {
     return new Route(`${basePath}/login`);
   }
 
-  public static override logoutUser(): void {
-    void UserUtil.logout(StatusPageUtil.getStatusPageId()!);
+  /*
+   * The reader's session on this page, ended on the server before the page
+   * goes to its sign-in (BaseAPI.handleError waits for it, issue #9508).
+   */
+  public static override logoutUser(): Promise<void> {
+    return UserUtil.logout(StatusPageUtil.getStatusPageId()!);
   }
 
   public static override getForbiddenRoute(): Route {
@@ -112,6 +136,28 @@ export default class API extends BaseAPI {
     return URL.fromURL(STATUS_PAGE_IDENTITY_API_URL).addRoute(
       `/refresh-token/${statusPageId.toString()}`,
     );
+  }
+
+  /*
+   * A private status page's renewal (StatusPageAuthentication's
+   * /refresh-token/:statuspageid) answers its reader's entity, with the
+   * new access token under _miscData.token beside the cookies it sets. A
+   * 200 without it is not that answer (issue #8838).
+   */
+  protected static override isSessionRenewalAnswer(data: unknown): boolean {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return false;
+    }
+
+    const misc: unknown = (data as Record<string, unknown>)["_miscData"];
+
+    if (!misc || typeof misc !== "object" || Array.isArray(misc)) {
+      return false;
+    }
+
+    const token: unknown = (misc as Record<string, unknown>)["token"];
+
+    return typeof token === "string" && token.trim().length > 0;
   }
 
   protected static override getSessionName(): string {

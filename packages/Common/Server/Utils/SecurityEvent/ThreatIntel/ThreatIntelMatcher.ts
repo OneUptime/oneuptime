@@ -30,7 +30,10 @@ import {
 } from "../../../../Types/SecurityEvent/ThreatIntelConstants";
 import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedSecurityEvent";
 import { resolveTelemetryRetentionInDays } from "../../../../Types/Telemetry/TelemetryRetentionConfig";
-import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
+import DetectionFingerprint, {
+  DetectionFingerprintKind,
+  DetectionFingerprints,
+} from "../DetectionFingerprint";
 import OTelIngestService, {
   TelemetryServiceMetadata,
 } from "../../../Services/OpenTelemetryIngestService";
@@ -73,11 +76,21 @@ import SecurityCaseIngest, {
   SecurityDetectionSignal,
 } from "../../SecurityCase/SecurityCaseIngest";
 import SecurityDetectionSource from "../../../../Types/SecurityCase/SecurityDetectionSource";
+import { SecurityDetectionMatchedEvents } from "../../../../Types/SecurityCase/SecurityDetectionMatchedEvents";
+import SecurityDetectionMatchedEventsReader from "../../SecurityCase/SecurityDetectionMatchedEventsReader";
+import { SQL } from "../../AnalyticsDatabase/Statement";
 import {
   SecurityEntity,
   entitiesFromObservables,
   mergeSecurityEntities,
 } from "../../../../Types/SecurityCase/SecurityEntity";
+import NetworkAddressBlockUtil, {
+  NetworkAddressBlock,
+} from "../../../../Utils/NetworkTraffic/NetworkAddressBlock";
+import {
+  isIndicatorRange,
+  readIndicatorRangeBlock,
+} from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 
 /*
  * The threat-intel matcher: every minute, join each enabled feed's ACTIVE
@@ -372,6 +385,12 @@ export default class ThreatIntelMatcher {
           feed,
           matchedGroups: split.opened,
           findingEventUids,
+          matchedEvents: await this.readMatchedEvents({
+            projectId: feed.projectId,
+            matchedGroups: split.opened,
+            startTime,
+            endTime,
+          }),
           startTime,
           endTime,
         });
@@ -548,6 +567,8 @@ export default class ThreatIntelMatcher {
     feed: ThreatIntelFeed;
     matchedGroups: Array<IndicatorMatchGroup>;
     findingEventUids: Map<string, string>;
+    // What each indicator matched, by its value (readMatchedEvents).
+    matchedEvents?: Map<string, SecurityDetectionMatchedEvents> | undefined;
     startTime: Date;
     endTime: Date;
   }): Array<SecurityDetectionSignal> {
@@ -558,10 +579,7 @@ export default class ThreatIntelMatcher {
         return {
           projectId: feed.projectId!,
           source: SecurityDetectionSource.ThreatIntel,
-          fingerprint: this.buildFingerprint(
-            feed.id!,
-            matchGroup.indicatorValue,
-          ),
+          ...this.buildFingerprints(feed, matchGroup.indicatorValue),
           title: `${feed.name || "Threat intel"} — ${matchGroup.indicatorValue}`,
           description: threatIntelMatchMarkdown({
             feedName: feed.name || "Threat intel",
@@ -574,6 +592,9 @@ export default class ThreatIntelMatcher {
             windowEnd: OneUptimeDate.getDateAsFormattedString(data.endTime),
             stixId: matchGroup.stixId,
             sampleMessage: matchGroup.sampleMessage || undefined,
+            rangeAddresses: isIndicatorRange(matchGroup)
+              ? matchGroup.rangeAddresses
+              : undefined,
           }).toString(),
           severity: ocsfSeverityForConfidence(matchGroup.confidence),
           eventCount: matchGroup.matchCount,
@@ -585,10 +606,66 @@ export default class ThreatIntelMatcher {
           threatIntelFeedId: feed.id!,
           sampleMessage: matchGroup.sampleMessage || undefined,
           eventUid: data.findingEventUids.get(matchGroup.indicatorValue),
+          matchedEvents: data.matchedEvents?.get(matchGroup.indicatorValue),
           seenAt: data.endTime,
         };
       },
     );
+  }
+
+  /*
+   * The events behind each indicator a check opens (#9619), read as the
+   * check read them: every event of the window carrying the indicator
+   * among its observables, but the Detection Findings, as
+   * ThreatIntelIndicatorService.findIndicatorMatches joins them - and, for
+   * a range (#11518), every event with an address inside it. A read that
+   * fails keeps nothing (SecurityDetectionMatchedEventsReader).
+   */
+  public static async readMatchedEvents(data: {
+    projectId: ObjectID;
+    matchedGroups: Array<IndicatorMatchGroup>;
+    startTime: Date;
+    endTime: Date;
+  }): Promise<Map<string, SecurityDetectionMatchedEvents>> {
+    const ranges: Array<NetworkAddressBlock> = [];
+    const rangeAddresses: Set<string> = new Set<string>();
+
+    for (const matchGroup of data.matchedGroups) {
+      const range: NetworkAddressBlock | null =
+        readIndicatorRangeBlock(matchGroup);
+
+      if (range) {
+        ranges.push(range);
+
+        for (const address of matchGroup.rangeAddresses || []) {
+          const canonical: string =
+            NetworkAddressBlockUtil.canonicalAddress(address) ??
+            address.trim().toLowerCase();
+          rangeAddresses.add(canonical);
+        }
+      }
+    }
+
+    return SecurityDetectionMatchedEventsReader.readForGroups({
+      ...(ranges.length > 0
+        ? {
+            groupRanges: ranges,
+            groupRangeAddresses: Array.from(rangeAddresses),
+          }
+        : {}),
+      projectId: data.projectId,
+      start: data.startTime,
+      end: data.endTime,
+      condition: SQL`1`,
+      groupExpression: null,
+      groupByObservable: true,
+      groupValues: data.matchedGroups.map(
+        (matchGroup: IndicatorMatchGroup): string => {
+          return matchGroup.indicatorValue;
+        },
+      ),
+      excludeClassUids: [DETECTION_FINDING_CLASS_UID],
+    });
   }
 
   /*
@@ -677,12 +754,15 @@ export default class ThreatIntelMatcher {
           matchGroup.confidence,
         );
 
-        const eventUid: string = `threat-intel:${feed.id!.toString()}:${this.buildFingerprint(
-          feed.id!,
-          matchGroup.indicatorValue,
-        )}:${OneUptimeDate.getCurrentDateAsUnixNano()}`;
+        const eventUid: string = `threat-intel:${feed.id!.toString()}:${
+          this.buildFingerprints(feed, matchGroup.indicatorValue).fingerprint
+        }:${OneUptimeDate.getCurrentDateAsUnixNano()}`;
 
         eventUids.set(matchGroup.indicatorValue, eventUid);
+
+        // A range's finding names the addresses inside it the events named.
+        const rangeAddresses: string | null =
+          this.getRangeAddressesText(matchGroup);
 
         const normalized: NormalizedSecurityEvent = {
           time: OneUptimeDate.getCurrentDate(),
@@ -697,7 +777,9 @@ export default class ThreatIntelMatcher {
           statusName: "New",
           message: `Threat intel: ${feed.name} — ${matchGroup.indicatorValue} (${
             matchGroup.matchCount
-          } event${matchGroup.matchCount === 1 ? "" : "s"})`,
+          } event${matchGroup.matchCount === 1 ? "" : "s"}${
+            rangeAddresses ? ` from ${rangeAddresses}` : ""
+          })`,
           vendorName: "OneUptime",
           productName: THREAT_INTEL_PRODUCT_NAME,
           // Provenance columns carry the STIX identity, not a rule id.
@@ -724,7 +806,10 @@ export default class ThreatIntelMatcher {
             matchGroup.indicatorValue,
             ...matchGroup.sampleObservables.filter(
               (observable: string): boolean => {
-                return observable.toLowerCase() !== matchGroup.indicatorValue;
+                const canonical: string =
+                  NetworkAddressBlockUtil.canonicalAddress(observable) ??
+                  observable.trim().toLowerCase();
+                return canonical !== matchGroup.indicatorValue;
               },
             ),
           ],
@@ -766,14 +851,45 @@ export default class ThreatIntelMatcher {
    * hash the events touched - and the events' sample observables, the hosts
    * and addresses they name. Its case holds them, and the alert or incident
    * it opens is linked to the records they name exactly.
+   *
+   * A range's (#11518) is about the addresses inside it the events named:
+   * those are what a playbook blocks and whose risk rises, never the range's
+   * text, which names no one entity.
    */
   public static getMatchGroupEntities(
     matchGroup: IndicatorMatchGroup,
   ): Array<SecurityEntity> {
+    if (isIndicatorRange(matchGroup)) {
+      return mergeSecurityEntities(
+        entitiesFromObservables(matchGroup.rangeAddresses || []),
+        entitiesFromObservables(
+          matchGroup.sampleObservables.filter((observable: string): boolean => {
+            const canonical: string =
+              NetworkAddressBlockUtil.canonicalAddress(observable) ??
+              observable.trim().toLowerCase();
+            return canonical !== matchGroup.indicatorValue;
+          }),
+        ),
+      );
+    }
+
     return mergeSecurityEntities(
       entitiesFromObservables([matchGroup.indicatorValue]),
       entitiesFromObservables(matchGroup.sampleObservables),
     );
+  }
+
+  // For a range's match: the addresses inside it the events named, a few of them.
+  public static getRangeAddressesText(
+    matchGroup: IndicatorMatchGroup,
+  ): string | null {
+    if (!isIndicatorRange(matchGroup)) {
+      return null;
+    }
+
+    const addresses: Array<string> = matchGroup.rangeAddresses || [];
+
+    return addresses.length > 0 ? addresses.slice(0, 20).join(", ") : null;
   }
 
   private static buildAlertableMatch(data: {
@@ -785,7 +901,7 @@ export default class ThreatIntelMatcher {
     const { feed, matchGroup } = data;
 
     return {
-      fingerprint: this.buildFingerprint(feed.id!, matchGroup.indicatorValue),
+      ...this.buildFingerprints(feed, matchGroup.indicatorValue),
       title: `[Threat Intel] ${feed.name} — ${matchGroup.indicatorValue}`,
       description: this.buildMatchDescription(data),
       rootCause:
@@ -817,6 +933,13 @@ export default class ThreatIntelMatcher {
         data.startTime,
       )} and ${OneUptimeDate.getDateAsFormattedString(data.endTime)}.`,
     );
+
+    const rangeAddresses: string | null =
+      this.getRangeAddressesText(matchGroup);
+
+    if (rangeAddresses) {
+      descriptionParts.push(`Addresses inside the range: ${rangeAddresses}`);
+    }
 
     if (isStixIndicatorId(matchGroup.stixId)) {
       descriptionParts.push(`STIX indicator: ${matchGroup.stixId}`);
@@ -865,14 +988,31 @@ export default class ThreatIntelMatcher {
     return severity === OcsfSeverity.Critical || severity === OcsfSeverity.High;
   }
 
-  private static buildFingerprint(
-    feedId: ObjectID,
+  /*
+   * "threat-intel:<feed id>:<fingerprint>", the fingerprint of the
+   * indicator's value keyed in the feed's project (DetectionFingerprint,
+   * #11130), with the unkeyed one the same match had before: what was opened
+   * under it still dedupes.
+   */
+  public static buildFingerprints(
+    feed: ThreatIntelFeed,
     indicatorValue: string,
-  ): string {
-    return `threat-intel:${feedId.toString()}:${MetricSeriesFingerprint.computeFingerprint(
-      {
-        indicatorValue: indicatorValue || "",
-      },
-    )}`;
+  ): DetectionFingerprints {
+    const feedId: ObjectID = feed.id!;
+    const sourced: (fingerprint: string) => string = (
+      fingerprint: string,
+    ): string => {
+      return `threat-intel:${feedId.toString()}:${fingerprint}`;
+    };
+    const [current, ...former] = DetectionFingerprint.allOf({
+      projectId: feed.projectId!,
+      kind: DetectionFingerprintKind.ThreatIntel,
+      value: indicatorValue || "",
+    });
+
+    return {
+      fingerprint: sourced(current!),
+      formerFingerprints: former.map(sourced),
+    };
   }
 }

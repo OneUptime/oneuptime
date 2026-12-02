@@ -38,10 +38,12 @@ Vollständig liest OneUptime diese Einstellungen in dieser Reihenfolge, und die 
 - **Die Einstellungen 1 bis 5 sind Aufbewahrungs-Überschreibungen.** Sie gehören zur [Enterprise Edition](/docs/self-hosted/enterprise) und in OneUptime Cloud zum Scale-Plan. Ohne sie wird jeder Datensatz für den Standard des Projekts aufbewahrt.
 - **Eine Änderung gilt für neue Telemetrie.** Ein Datensatz behält das Datum, mit dem er gestempelt wurde: Eine kürzere Aufbewahrung löscht ihn nicht früher, und eine längere bewahrt ihn nicht länger auf. Neue Datensätze folgen einer Änderung nach etwa fünf Minuten.
 - **Ausnahmen folgen dem, worin sie gefunden wurden.** Eine Ausnahme wird so lange aufbewahrt wie der Span oder das Protokoll, aus dem sie stammt. Session Replays haben eine eigene Aufbewahrung: siehe [Andere Daten mit eigener Aufbewahrung](#andere-daten-mit-eigener-aufbewahrung).
+- **Sicherheitsereignisse werden genauso aufbewahrt.** Erkennungsregeln, Auf vergangene Ereignisse anwenden und Bedrohungssuchen lesen nur so weit zurück, wie Sicherheitsereignisse aufbewahrt werden, und sagen es, wo sie mehr bräuchten: siehe [Sicherheitsereignisse](/docs/telemetry/security-events).
+- **Serverweite maximale Aufbewahrung.** Bei einer selbst gehosteten Installation kann der Instanzadministrator im Admin Dashboard **Maximale Telemetrie-Aufbewahrung (Tage)** und **Standard-Telemetrie-Aufbewahrung (Tage)** festlegen (mit optionalen Ausnahmen pro Projekt). Neue Einträge überschreiten das wirksame Maximum nicht, während gespeicherte Einstellungen unverändert bleiben.
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die das Projekt ändern darf.** Project Owner oder Project Admin ändern die Aufbewahrung des Projekts. Die Aufbewahrung eines Dienstes oder einer Ressource erfordert die Rolle, die auch ihre anderen Einstellungen ändert.
+- **Eine Rolle, die das Projekt ändern darf.** Projektinhaber oder Projektadministrator ändern die Aufbewahrung des Projekts. Die Aufbewahrung eines Dienstes oder einer Ressource erfordert die Rolle, die auch ihre anderen Einstellungen ändert.
 - **Für Überschreibungen die Enterprise Edition oder der Scale-Plan.** Eine selbst gehostete Installation braucht eine Enterprise-Lizenz, ein Projekt in OneUptime Cloud den Scale-Plan oder höher. Die Standardaufbewahrung des Projekts gibt es in jeder Edition und jedem Plan.
 
 ## Die Aufbewahrung des Projekts ändern
@@ -64,14 +66,14 @@ Die neue Zahl gilt für jeden Datensatz, der ab dann ankommt und keine eigene Ü
 
 ### Für das ganze Projekt
 
-Unter dem Standard, eingeklappt unter **Weitere Einstellungen**, legt die Karte **Aufbewahrung nach Telemetrietyp** Tage für jeden Telemetrietyp fest. Klicken Sie auf **Edit Overrides**, füllen Sie die Felder aus, die Sie brauchen, und lassen Sie den Rest leer:
+Unter dem Standard, eingeklappt unter **Weitere Einstellungen**, legt die Karte **Aufbewahrung nach Telemetrietyp** Tage für jeden Telemetrietyp fest. Klicken Sie auf **Überschreibungen bearbeiten**, füllen Sie die Felder aus, die Sie brauchen, und lassen Sie den Rest leer:
 
 | Typ | Felder |
 | --- | --- |
-| Protokolle | **Logs default (days)**, und ein Feld für jeden Protokoll-Schweregrad |
-| Traces | **Traces default (days)**, und ein Feld für jeden Span-Status: Fehler, OK und Nicht festgelegt |
-| Metriken | **Metrics default (days)** |
-| Profile | **Profiles default (days)** |
+| Protokolle | **Standard für Logs (Tage)**, und ein Feld für jeden Protokoll-Schweregrad |
+| Traces | **Standard für Traces (Tage)**, und ein Feld für jeden Span-Status: Fehler, OK und Nicht festgelegt |
+| Metriken | **Standard für Metriken (Tage)** |
+| Profile | **Standard für Profile (Tage)** |
 
 Ein leeres Feld fällt auf die nächste Einstellung der obigen Reihenfolge zurück, sodass ein Schweregrad ohne eigene Tage seine Protokolle so lange aufbewahrt wie der Protokoll-Standard.
 
@@ -79,7 +81,7 @@ Ein leeres Feld fällt auf die nächste Einstellung der obigen Reihenfolge zurü
 
 Öffnen Sie die Seite **Einstellungen** des Dienstes oder der Ressource, dann **Weitere Einstellungen**. Ihre Karte **Aufbewahrung von Telemetriedaten** enthält **Telemetriedaten aufbewahren für (Tage)**, eine Zahl für alles, was sie sendet, und ihre Karte **Aufbewahrung nach Telemetrietyp** hat dieselben Felder wie die des Projekts. Lassen Sie ein Feld leer, um die Einstellungen des Projekts zu nutzen.
 
-Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Proxmox- und Ceph-Cluster, Speicher-Arrays, vCenter, Datenbanken, Serverless-Funktionen, Cloud-Umgebungen, RUM-Anwendungen und IoT-Flotten haben alle diese Karten. Siehe den [Dienstkatalog](/docs/telemetry/services#einen-dienst-ändern) für die Seite **Einstellungen** eines Dienstes.
+Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Proxmox- und Ceph-Cluster, Speicher-Arrays, vCenter, Datenbanken, Serverless-Funktionen, Cloud-Umgebungen, RUM-Anwendungen und IoT-Flotten haben alle diese Karten. Siehe [Dienste](/docs/telemetry/services#einen-dienst-ändern) für die Seite **Einstellungen** eines Dienstes.
 
 ### Wenn Plan oder Lizenz keine Überschreibungen mehr umfassen
 
@@ -93,10 +95,12 @@ Dienste, Hosts, Kubernetes-Cluster, Docker- und Podman-Hosts, Docker Swarm-, Pro
 | Session Replays | 7 Tage, sofern nicht geändert | Die Replay-Richtlinie der RUM-Anwendung: siehe [Anwendungen verwalten](/docs/rum/applications#aufbewahrung-der-sitzungswiedergabe). |
 | Monitor-Protokolle, eine Zeile pro Prüfung | 1 Tag, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Überwachungsprotokolle (Tage)** im Admin Dashboard |
 | Monitor-Metriken und die Metriken, die SLOs aufzeichnen | 30 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Überwachungsmetriken (Tage)** im Admin Dashboard |
+| [Telemetrie-Nutzung](/docs/telemetry/usage), eine Zählung pro Ressource, Signal und Tag | 120 Tage, sofern nicht geändert | In einer selbst gehosteten Installation **Aufbewahrung der Telemetrie-Nutzung (Tage)** im Admin Dashboard |
+| Behobene Vorfälle und Warnungen, mit ihren Zeitachsen, Notizen und Dateien | Bis das Projekt eine Dauer wählt | **Vorfälle → Einstellungen → Datenaufbewahrung** und **Warnungen → Einstellungen → Datenaufbewahrung**: siehe [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung). In einer selbst gehosteten Installation bindet **Höchstens behalten** im Admin Dashboard jedes Projekt an ein Limit |
 
 ## Was Aufbewahrung kostet
 
-- **In OneUptime Cloud** wird Telemetrie pro aufgenommenem GB abgerechnet, und der Preis pro GB enthält 15 Tage Aufbewahrung. Längere Aufbewahrung kostet anteilig mehr: 30 Tage kosten pro GB doppelt so viel wie 15. Kürzere Aufbewahrung kostet anteilig weniger, aber Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet. **Projekteinstellungen → Abrechnung und Rechnungen → Nutzungsverlauf** zeigt Tag für Tag, wie viel jeder Dienst gesendet hat und wie lange es aufbewahrt wird.
+- **In OneUptime Cloud** wird Telemetrie pro aufgenommenem GB abgerechnet, und der Preis pro GB enthält 15 Tage Aufbewahrung. Längere Aufbewahrung kostet anteilig mehr: 30 Tage kosten pro GB doppelt so viel wie 15. Kürzere Aufbewahrung kostet anteilig weniger, aber Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet. **Projekteinstellungen → Telemetrie & APM → Nutzung** zeigt Tag für Tag, wie viel jeder Dienst gesendet hat und wie lange es aufbewahrt wird.
 - **Beim Selbsthosten** liegt Telemetrie in ClickHouse, und die Aufbewahrung vervielfacht dessen Speicherplatz. Siehe [Dimensionierung](/docs/installation/sizing#aufbewahrung-und-ihr-einfluss-auf-den-speicher).
 
 Telemetrie, die Sie nicht brauchen, kostet nichts, wenn sie nie gespeichert wird: [Drop-Filter & Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules) verwerfen sie beim Ankommen.
@@ -120,6 +124,6 @@ Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, 
 :::cards
 - [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys): Telemetrie in Ihr Projekt senden.
 - [Drop-Filter & Scrub-Regeln](/docs/telemetry/drop-filters-and-scrub-rules): Nur die Telemetrie behalten, die Sie brauchen.
-- [Dienstkatalog](/docs/telemetry/services): Die eigene Aufbewahrung eines Dienstes festlegen.
+- [Dienste](/docs/telemetry/services): Die eigene Aufbewahrung eines Dienstes festlegen.
 - [Enterprise Edition](/docs/self-hosted/enterprise): Womit Aufbewahrungs-Überschreibungen kommen.
 :::

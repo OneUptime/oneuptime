@@ -164,7 +164,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 
 ## De service-YAML met een sidecar
 
-De collector leest zijn hele configuratie uit `OTEL_COLLECTOR_CONFIG` (`--config=env:OTEL_COLLECTOR_CONFIG`), en het token uit het geheim via `${env:ONEUPTIME_TOKEN}`. De annotatie `run.googleapis.com/container-dependencies` laat Cloud Run eerst de collector starten en op zijn startup probe wachten voordat de applicatie start:
+De collector leest zijn hele configuratie uit `OTEL_COLLECTOR_CONFIG` (`--config=env:OTEL_COLLECTOR_CONFIG`), en het token uit het geheim via `${env:ONEUPTIME_TOKEN}`. De annotatie `run.googleapis.com/container-dependencies` laat Cloud Run eerst de collector starten en op zijn startup sonde wachten voordat de applicatie start:
 
 ```yaml title="service.yaml"
 apiVersion: serving.knative.dev/v1
@@ -270,7 +270,7 @@ Alleen de container die aanvragen ontvangt (`app`) declareert `ports`; een sidec
 
 ## Wat je krijgt
 
-- **Overzicht**: aanvragen, foutpercentage en p95-latentie uit je traces.
+- **Overzicht**: aanvragen, foutpercentage en p95-latentie uit je traces. Koppel het project onder **Cloud → Koppelen**, en dit tabblad krijgt een sectie **Google Cloud Monitoring**: de aanvragen van de service, het aandeel dat met een 5xx-status werd beantwoord, de p95-latentie en de CPU en het geheugen van zijn containers, zoals Cloud Run ze meet, wat de app ook stuurt. De rij **Google Cloud Monitoring-koppeling** van de **Configuratiecontrole** noemt de gezochte service zolang er geen wordt gelezen.
 - **Instanties**: één rij per Cloud Run-instantie, met `faas.instance` als naam. Cloud Run toont het resourcegebruik van een container niet aan een sidecar, dus de tegels **CPU** en **Geheugen** blijven leeg, tenzij je zelf metrieken `container.cpu.utilization` en `container.memory.usage` met dezelfde `faas.instance` stuurt. Lees hier de tegels voor aanvragen, en laat CPU en geheugen van instanties over aan Cloud Monitoring.
 - **Logboeken**, **Traces** en **Metrieken**, gefilterd op de omgeving.
 - Dezelfde service onder **Serverless functies** (op `faas.name`) en onder **Services** (op `service.name`).
@@ -282,7 +282,7 @@ Het runtime-serviceaccount mist `roles/secretmanager.secretAccessor` op het gehe
 :::
 
 :::details Cloud Run weigert container-dependencies
-De annotatie noemt een container die niet bestaat, of de collector heeft geen startup probe, zodat Cloud Run niet kan zien wanneer hij klaar is.
+De annotatie noemt een container die niet bestaat, of de collector heeft geen startup sonde, zodat Cloud Run niet kan zien wanneer hij klaar is.
 :::
 
 :::details De service staat onder Serverless functies, maar er bestaat geen omgeving

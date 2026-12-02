@@ -3,6 +3,7 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
 import CloudConnectCallout from "../../../Components/Cloud/Connect/CloudConnectCallout";
+import { getCloudProviderOptions } from "../../../Components/Cloud/CloudProviderOptions";
 import {
   CLOUD_ACCOUNT_STATUS_COLORS,
   CloudAccountStatus,
@@ -17,23 +18,20 @@ import useFirstRecordWatch, {
 } from "../../../Components/Infrastructure/UseFirstRecordWatch";
 import CloudAccount from "Common/Models/DatabaseModels/CloudAccount";
 import Route from "Common/Types/API/Route";
-import {
-  CLOUD_PROVIDER_LABELS,
-  CloudProvider,
-  getCloudProviderLabel,
-} from "Common/Types/Cloud/CloudPlatform";
+import { getCloudProviderLabel } from "Common/Types/Cloud/CloudPlatform";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Cloud > Accounts: the AWS accounts, Azure subscriptions and Google Cloud
@@ -46,11 +44,8 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
  * empty) is how one gets here. People label and describe them.
  */
 
-const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> = Object.values(
-  CloudProvider,
-).map((provider: CloudProvider): DropdownOption => {
-  return { label: CLOUD_PROVIDER_LABELS[provider], value: provider };
-});
+const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> =
+  getCloudProviderOptions();
 
 const CloudAccounts: FunctionComponent<
   PageComponentProps
@@ -70,7 +65,7 @@ const CloudAccounts: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   const viewRoute: (item: CloudAccount) => Route = (
@@ -147,6 +142,10 @@ const CloudAccounts: FunctionComponent<
             title: "Name",
             type: FieldType.Element,
             isNotCustomizable: true,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: CloudAccount): string | undefined => {
+              return item.name || item.accountId;
+            },
             /*
              * The account's cloud and its id there under its name - not a
              * column of their own: an Azure subscription's id is 36
@@ -170,7 +169,7 @@ const CloudAccounts: FunctionComponent<
                     to={viewRoute(item)}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {name || accountId || "—"}
+                    {name || accountId || <TableEmptyValue />}
                   </AppLink>
                   {/*
                    * Cut at 16rem with the whole line on hover: an Azure

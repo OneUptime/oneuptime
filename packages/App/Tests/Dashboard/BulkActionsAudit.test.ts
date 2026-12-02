@@ -77,8 +77,6 @@ const LABELS_NOT_OFFERED: Record<string, string> = {
  * Owner, and why.
  */
 const OWNERS_NOT_OFFERED: Record<string, string> = {
-  "Dashboard/src/Components/TelemetryService/TelemetryServiceTable.tsx":
-    "No page uses it; the Services list is Pages/Service/Services.tsx, which offers labels and owners.",
   "Dashboard/src/Pages/Global/ActiveIncidentEpisodes.tsx":
     "Lists episodes from every project the person belongs to: the owner picker offers the open project's people and teams, which are not every row's.",
   "Dashboard/src/Pages/Global/ActiveAlertEpisodes.tsx":
@@ -388,6 +386,8 @@ describe("1. a list of records switched on and off offers Enable and Disable", (
         "Dashboard/src/Pages/Runbook/Runbooks.tsx",
         "Dashboard/src/Pages/SecurityEvents/DetectionRules.tsx",
         "Dashboard/src/Pages/SecurityEvents/Playbooks.tsx",
+        // The SLOs that measure a service (#8443), as a monitor's SLOs page.
+        "Dashboard/src/Pages/Service/View/Slos.tsx",
         "Dashboard/src/Pages/Slo/Slos.tsx",
         "Dashboard/src/Pages/Traces/Settings/DropFilters.tsx",
         "Dashboard/src/Pages/Traces/Settings/Pipelines.tsx",
@@ -541,25 +541,64 @@ describe("3. no list writes a switch in a bulk loop of its own", () => {
 });
 
 describe("4. subscriber lists offer Unsubscribe, and nothing subscribes people again in bulk", () => {
-  const SUBSCRIBER_PAGES: Array<string> = [
-    "Email",
-    "SMS",
-    "Slack",
-    "MicrosoftTeams",
-    "Webhook",
-  ].map((channel: string): string => {
-    return `Dashboard/src/Pages/StatusPages/View/${channel}Subscribers.tsx`;
-  });
-
-  test.each(SUBSCRIBER_PAGES)("%s offers Unsubscribe", (file: string) => {
+  /*
+   * Since #9125 a status page's subscribers are one Subscribers page with a
+   * tab per channel (Email, SMS, Slack, Microsoft Teams, Webhook), and every
+   * tab draws the same list, StatusPageSubscriberList, configured by its
+   * channel. So that list is where Unsubscribe has to be offered, and the
+   * page has to draw it for every channel.
+   */
+  test("the one subscriber list offers Unsubscribe", () => {
     const source: string = fs.readFileSync(
-      path.join(FEATURE_SET_DIR, file),
+      path.join(
+        DASHBOARD_SRC,
+        "Components",
+        "StatusPage",
+        "StatusPageSubscriberList.tsx",
+      ),
       "utf8",
     );
 
     expect(source).toContain("useSubscriberBulkActions();");
     expect(source).toContain("buttons: [...subscriberBulkActions],");
     expect(source).toContain("isUnsubscribed: true,");
+  });
+
+  test("the Subscribers page draws that list on every channel's tab", () => {
+    const page: string = fs.readFileSync(
+      path.join(
+        DASHBOARD_SRC,
+        "Pages",
+        "StatusPages",
+        "View",
+        "Subscribers.tsx",
+      ),
+      "utf8",
+    );
+
+    expect(page).toContain("SUBSCRIBER_LIST_CHANNELS.map(");
+    expect(page).toContain("<StatusPageSubscriberList");
+    expect(page).toContain("channel={definition.channel}");
+    // No channel keeps a list of its own beside the shared one.
+    for (const channel of [
+      "Email",
+      "SMS",
+      "Slack",
+      "MicrosoftTeams",
+      "Webhook",
+    ]) {
+      expect(
+        fs.existsSync(
+          path.join(
+            DASHBOARD_SRC,
+            "Pages",
+            "StatusPages",
+            "View",
+            `${channel}Subscribers.tsx`,
+          ),
+        ),
+      ).toBe(false);
+    }
   });
 
   test("Unsubscribe is the subscribers' one bulk switch", () => {

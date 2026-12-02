@@ -19,10 +19,16 @@ import UserOnCallLogService from "../../../../Server/Services/UserOnCallLogServi
 import UserOnCallLogTimelineService from "../../../../Server/Services/UserOnCallLogTimelineService";
 import UserService from "../../../../Server/Services/UserService";
 import logger from "../../../../Server/Utils/Logger";
+import OnCallAcknowledgementTimeout, {
+  OnCallTimeoutRecordStanding,
+} from "../../../../Server/Utils/OnCall/OnCallAcknowledgementTimeout";
 import OnCallEscalationAdvance, {
   OnCallEscalationAdvanceResult,
 } from "../../../../Server/Utils/OnCall/OnCallEscalationAdvance";
 import OnCallPagePassOn from "../../../../Server/Utils/OnCall/OnCallPagePassOn";
+import OnCallPageTiming, {
+  OnCallPageStartMoment,
+} from "../../../../Server/Utils/OnCall/OnCallPageTiming";
 import ProjectMembership from "../../../../Server/Utils/TeamMember/ProjectMembership";
 import OnCallPolicyRunMessage from "../../../../Server/Utils/Workspace/LiveMessages/OnCallPolicyRunMessage";
 import OneUptimeDate from "../../../../Types/Date";
@@ -34,6 +40,10 @@ import PositiveNumber from "../../../../Types/PositiveNumber";
 import UserNotificationEventType from "../../../../Types/UserNotification/UserNotificationEventType";
 import UserNotificationExecutionStatus from "../../../../Types/UserNotification/UserNotificationExecutionStatus";
 import { FakeRow, matchesQuery } from "./OnCallResolverTestHarness";
+import {
+  UpdateOneByInput,
+  updateNotificationWhileStill,
+} from "../../TestingUtils/OnCallTimelineRows";
 
 /*
  * AN ON-CALL POLICY'S RUN, IN MEMORY, DRIVEN THROUGH THE REAL CODE.
@@ -103,11 +113,17 @@ export interface RuleSetup {
   escalateAfterInMinutes?: number | undefined;
 }
 
-// One person paged, as the world saw it.
+/*
+ * One person paged, as the world saw it: when, and the start of the page
+ * their notifications are timed from (OnCallPageTiming) - null when they
+ * were not paged as a page started.
+ */
 export interface PageEvent {
   userId: string;
   ruleId: string | null;
+  runId: string;
   at: Date;
+  pageStart: OnCallPageStartMoment | null;
 }
 
 let idCounter: number = 0;
@@ -184,8 +200,24 @@ export default class PassOnWorld {
   public errors: Array<string> = [];
   public acknowledgedBy: ObjectID | null = null;
   public isRecordAcknowledged: boolean = false;
+  /*
+   * Where the incident stands and who took it there, by its state timeline
+   * (readRecordStanding): nothing known, unless a test says.
+   */
+  public recordStanding: OnCallTimeoutRecordStanding | null = null;
   public clock: Date = new Date(START);
   public repeatsAllowed: number = 0;
+  /*
+   * Every page merged into the person's open page from another policy's
+   * run (OnCallPageMerge), in the order merged: whose, in which run, into
+   * which of their logs.
+   */
+  public merges: Array<{ userId: string; runId: string; intoLogId: string }> =
+    [];
+  // Each policy's name, by id: a log is read with its policy's.
+  public policyNames: Record<string, string> = {
+    [POLICY_ID.toString()]: "Payments",
+  };
 
   public install(): void {
     idCounter = 0;
@@ -424,10 +456,76 @@ export default class PassOnWorld {
         log.createdAt = new Date(this.clock);
         this.logs.push(log);
 
+        const pageStart: OnCallPageStartMoment | null =
+          OnCallPageTiming.getPageStart();
+
         this.pages.push({
           userId: userId.toString(),
           ruleId: options.onCallPolicyEscalationRuleId?.toString() || null,
+          runId: options.onCallPolicyExecutionLogId.toString(),
           at: new Date(this.clock),
+          pageStart: pageStart
+            ? {
+                startedAt: new Date(pageStart.startedAt),
+                start: pageStart.start,
+              }
+            : null,
+        });
+      },
+    );
+
+    /*
+     * A page merged into the person's open page from another policy's run
+     * (OnCallPageMerge): their log of it, Already Paged, as
+     * UserNotificationRuleService writes it. Nothing is sent.
+     */
+    this.spy(
+      UserNotificationRuleService,
+      "recordMergedPage",
+      async (
+        userId: ObjectID,
+        options: {
+          onCallPolicyExecutionLogId: ObjectID;
+          onCallPolicyEscalationRuleId?: ObjectID | undefined;
+          onCallDutyPolicyExecutionLogTimelineId: ObjectID;
+          triggeredByIncidentId?: ObjectID | undefined;
+          onCallPolicyId?: ObjectID | undefined;
+          mergedIntoUserOnCallLogId: ObjectID;
+          statusMessage: string;
+        },
+      ) => {
+        const log: UserOnCallLog = new UserOnCallLog();
+        log.id = nextId();
+        log.projectId = PROJECT_ID;
+        log.userId = userId;
+        log.onCallDutyPolicyExecutionLogId = options.onCallPolicyExecutionLogId;
+        log.onCallDutyPolicyExecutionLogTimelineId =
+          options.onCallDutyPolicyExecutionLogTimelineId;
+
+        if (options.onCallPolicyEscalationRuleId) {
+          log.onCallDutyPolicyEscalationRuleId =
+            options.onCallPolicyEscalationRuleId;
+        }
+
+        if (options.onCallPolicyId) {
+          log.onCallDutyPolicyId = options.onCallPolicyId;
+        }
+
+        if (options.triggeredByIncidentId) {
+          log.triggeredByIncidentId = options.triggeredByIncidentId;
+        }
+
+        log.userNotificationEventType =
+          UserNotificationEventType.IncidentCreated;
+        log.status = UserNotificationExecutionStatus.AlreadyPaged;
+        log.statusMessage = options.statusMessage;
+        log.mergedIntoUserOnCallLogId = options.mergedIntoUserOnCallLogId;
+        log.createdAt = new Date(this.clock);
+        this.logs.push(log);
+        this.merges.push({
+          userId: userId.toString(),
+          runId: options.onCallPolicyExecutionLogId.toString(),
+          intoLogId: options.mergedIntoUserOnCallLogId.toString(),
         });
       },
     );
@@ -441,24 +539,22 @@ export default class PassOnWorld {
             return matchesQuery(data.query, row as unknown as FakeRow);
           })
           .map((row: UserOnCallLog) => {
-            const log: UserOnCallLog = copy(row);
-
-            const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
-              this.steps.find(
-                (candidate: OnCallDutyPolicyExecutionLogTimeline) => {
-                  return sameKey(
-                    candidate._id,
-                    row.onCallDutyPolicyExecutionLogTimelineId,
-                  );
-                },
-              );
-
-            if (step) {
-              log.onCallDutyPolicyExecutionLogTimeline = copy(step);
-            }
-
-            return log;
+            return this.readLog(row);
           });
+      },
+    );
+
+    this.spy(
+      UserOnCallLogService,
+      "findOneById",
+      async (data: { id: ObjectID }) => {
+        const row: UserOnCallLog | undefined = this.logs.find(
+          (candidate: UserOnCallLog) => {
+            return sameKey(candidate._id, data.id);
+          },
+        );
+
+        return row ? this.readLog(row) : null;
       },
     );
 
@@ -503,20 +599,78 @@ export default class PassOnWorld {
       },
     );
 
+    /*
+     * A notification is written as OnCallNotificationStatus writes it: read
+     * as it is, then updated only while it still holds the status and the
+     * version read.
+     */
+    const deliveryById: (id: unknown) => UserOnCallLogTimeline | undefined = (
+      id: unknown,
+    ): UserOnCallLogTimeline | undefined => {
+      return this.deliveries.find((row: UserOnCallLogTimeline) => {
+        return sameKey(row._id, id);
+      });
+    };
+
     this.spy(
       UserOnCallLogTimelineService,
-      "updateOneById",
-      async (data: { id: ObjectID; data: Partial<UserOnCallLogTimeline> }) => {
-        const delivery: UserOnCallLogTimeline | undefined =
-          this.deliveries.find((row: UserOnCallLogTimeline) => {
-            return sameKey(row._id, data.id);
-          });
-
-        if (delivery) {
-          merge(delivery, data.data);
-        }
+      "findOneById",
+      async (data: { id: ObjectID }) => {
+        return deliveryById(data.id) || null;
       },
     );
+
+    this.spy(
+      UserOnCallLogTimelineService,
+      "updateOneBy",
+      async (data: UpdateOneByInput) => {
+        const delivery: UserOnCallLogTimeline | undefined = deliveryById(
+          data.query["_id"],
+        );
+
+        return delivery ? updateNotificationWhileStill(delivery, data) : 0;
+      },
+    );
+  }
+
+  /*
+   * A person's log as a read hands it back: a copy, with the run's line for
+   * them, their run, and their policy's name - what the joins of
+   * UserOnCallLogService's reads select.
+   */
+  protected readLog(row: UserOnCallLog): UserOnCallLog {
+    const log: UserOnCallLog = copy(row);
+
+    const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
+      this.steps.find((candidate: OnCallDutyPolicyExecutionLogTimeline) => {
+        return sameKey(
+          candidate._id,
+          row.onCallDutyPolicyExecutionLogTimelineId,
+        );
+      });
+
+    if (step) {
+      log.onCallDutyPolicyExecutionLogTimeline = copy(step);
+    }
+
+    const run: OnCallDutyPolicyExecutionLog | undefined = this.runs.find(
+      (candidate: OnCallDutyPolicyExecutionLog) => {
+        return sameKey(candidate._id, row.onCallDutyPolicyExecutionLogId);
+      },
+    );
+
+    if (run) {
+      log.onCallDutyPolicyExecutionLog = copy(run);
+    }
+
+    const policyName: string | undefined =
+      this.policyNames[row.onCallDutyPolicyId?.toString() || ""];
+
+    if (policyName) {
+      log.onCallDutyPolicy = { name: policyName } as never;
+    }
+
+    return log;
   }
 
   private installRules(): void {
@@ -666,6 +820,10 @@ export default class PassOnWorld {
       return this.isRecordAcknowledged;
     });
 
+    this.spy(OnCallAcknowledgementTimeout, "readRecordStanding", async () => {
+      return this.recordStanding;
+    });
+
     this.spy(
       IncidentService,
       "acknowledgeIncident",
@@ -693,6 +851,47 @@ export default class PassOnWorld {
     this.ruleTeams[rule.id!.toString()] = setup.teams || [];
 
     return rule;
+  }
+
+  /*
+   * A rule deleted from the policy, as deleting one through the API does it
+   * (issue #9036): the runs still on it have its place written on them
+   * (OnCallDutyPolicyExecutionLogService.recordPlaceOfRunsOnRule); the
+   * rules after it keep their numbers - a deleted rule leaves its gap
+   * (ContiguousOrder, issue #9573); and every row that named it - runs,
+   * their lines, people's pages and their deliveries - is kept, the rule
+   * cleared from it (ON DELETE SET NULL).
+   */
+  public deleteRule(rule: OnCallDutyPolicyEscalationRule): void {
+    const ruleKey: string = rule.id!.toString();
+    const order: number = rule.order!;
+
+    for (const run of this.runs) {
+      if (
+        sameKey(run.lastExecutedEscalationRuleId, ruleKey) &&
+        run.status === OnCallDutyPolicyStatus.Executing
+      ) {
+        run.lastExecutedEscalationRuleOrder = order;
+      }
+    }
+
+    this.rules = this.rules.filter(
+      (candidate: OnCallDutyPolicyEscalationRule): boolean => {
+        return !sameKey(candidate.id, ruleKey);
+      },
+    );
+
+    for (const run of this.runs) {
+      if (sameKey(run.lastExecutedEscalationRuleId, ruleKey)) {
+        delete run.lastExecutedEscalationRuleId;
+      }
+    }
+
+    for (const row of [...this.steps, ...this.logs, ...this.deliveries]) {
+      if (sameKey(row.onCallDutyPolicyEscalationRuleId, ruleKey)) {
+        delete row.onCallDutyPolicyEscalationRuleId;
+      }
+    }
   }
 
   // ---- running it --------------------------------------------------------
@@ -859,6 +1058,28 @@ export default class PassOnWorld {
     return this.pages.map((page: PageEvent) => {
       return NAMES[page.userId] || page.userId;
     });
+  }
+
+  /*
+   * Everybody a run paged, in order: by name, when, and the page start
+   * their notifications are timed from (null: none).
+   */
+  public pageStartsIn(runId: ObjectID | string): Array<{
+    name: string;
+    at: Date;
+    pageStart: OnCallPageStartMoment | null;
+  }> {
+    return this.pages
+      .filter((page: PageEvent) => {
+        return sameKey(page.runId, runId);
+      })
+      .map((page: PageEvent) => {
+        return {
+          name: NAMES[page.userId] || page.userId,
+          at: page.at,
+          pageStart: page.pageStart,
+        };
+      });
   }
 
   // A person's lines on the run's timeline: status and message.

@@ -1,6 +1,6 @@
 # Dépannage RUM
 
-Lorsqu'une application RUM manque, est vide ou affiche **Déconnecté**, parcourez cette page dans l'ordre. Chaque vérification écarte une partie du chemin entre votre application et OneUptime, dans l'ordre où ces problèmes surviennent d'habitude.
+Lorsqu'une application RUM manque ou est vide, ou affiche **Aucun trafic récent** alors que des gens l'utilisent, parcourez cette page dans l'ordre. Chaque vérification écarte une partie du chemin entre votre application et OneUptime, dans l'ordre où ces problèmes surviennent d'habitude.
 
 :::cards
 - [Vérifier la clé](#vérifier-la-clé): La vérification la plus rapide, et tout ce qui suit en dépend.
@@ -39,7 +39,9 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | `200` avec `"valid": true` | OneUptime accepte la clé. La réponse donne aussi son `keyType` et son `projectId`. Passez à la vérification suivante. |
 | `401` avec `"valid": false` | La clé est absente, inconnue, révoquée, désactivée ou expirée, et le `message` dit laquelle de ces raisons. Créez une clé active sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 
-Une application web a besoin d'une clé **Navigateur**, et une application mobile d'une clé **Serveur** : voir [Configuration navigateur](/docs/rum/browser-setup) et [Configuration mobile](/docs/rum/mobile-setup). Les points de terminaison d'export refusent aussi une mauvaise clé avec `401`, comme le demande la spécification OTLP, si bien qu'un SDK bien conçu journalise le refus au lieu de réessayer. Cette ligne passe facilement inaperçue dans une console de navigateur, et cette vérification répond directement.
+Une application web a besoin d'une clé **Navigateur**, et une application mobile d'une clé **Mobile** : voir [Configuration navigateur](/docs/rum/browser-setup) et [Configuration mobile](/docs/rum/mobile-setup). Les points de terminaison d'export refusent aussi une mauvaise clé avec `401`, comme le demande la spécification OTLP, si bien qu'un SDK bien conçu journalise le refus au lieu de réessayer. Cette ligne passe facilement inaperçue dans une console de navigateur, et cette vérification répond directement.
+
+OneUptime compte aussi ce qu'il refuse d'une clé qu'il connaît. La page de la clé, sous **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**, montre dans **Télémétrie refusée** ce qui a été refusé ces 30 derniers jours, et la **Vérification de la configuration** de la page **Documentation** de l'application indique quel type de télémétrie est refusé, pourquoi et comment y remédier. Une clé absente ou inconnue ne désigne aucun projet, donc rien ne la compte : seuls cette vérification et le `401` vous renseignent.
 
 ## Vérifier ce qui quitte le navigateur
 
@@ -79,20 +81,20 @@ Un navigateur envoie rarement des lots aussi gros, sauf si des spans portent de 
 
 **`422`.** OneUptime a refusé la clé ici, et le message dit pourquoi. `Origin https://app.example.com is not allowed for this browser ingestion key.` signifie que l'origine exacte de la page, avec son schéma et son éventuel port, manque dans les **Origines autorisées** de la clé. `This telemetry ingestion key has been disabled.` signifie que quelqu'un a désactivé la clé.
 
-**`429`.** La **Requests Per Minute Limit** de la clé est épuisée : `Too many telemetry requests for this ingestion key. Please retry later.` Une clé Navigateur autorise 6 000 requêtes par minute pour tous vos visiteurs ensemble, sauf si vous fixez votre propre limite sur la clé.
+**`429`.** La **Limite de requêtes par minute** de la clé est épuisée : `Too many telemetry requests for this ingestion key. Please retry later.` Une clé Navigateur autorise 6 000 requêtes par minute pour tous vos visiteurs ensemble, sauf si vous fixez votre propre limite sur la clé.
 
 **`403` avec une page HTML, ou un corps vide.** OneUptime répond à chaque refus en JSON : celui-ci vient donc de quelque chose placé devant, en général un pare-feu applicatif web sur votre propre domaine, si vous faites passer OneUptime par lui. Le pare-feu analyse OTLP/JSON et confronte chaque attribut de span à ses règles d'injection, si bien qu'une URL avec une chaîne de requête sur un span suffit à être bloquée, et le journal du pare-feu nomme la règle. Excluez la charge OTLP de l'inspection sur les seuls chemins OTLP : [Vos requêtes OpenTelemetry sont bloquées aussi](/docs/rum/session-replay-troubleshooting#vos-requêtes-opentelemetry-sont-bloquées-aussi) montre comment, et couvre l'enregistreur de relecture derrière le même pare-feu.
 
 ## Vérifier où la télémétrie arrive
 
-La requête réussit, mais l'application apparaît sous **Produits → Services** au lieu de **Produits → Ressources → Surveillance des utilisateurs réels**. C'est le signalement le plus courant, et la cause est presque toujours une ressource sans attributs client. OneUptime ne range un lot comme RUM que si sa ressource porte l'un de ceux-ci :
+La requête réussit, mais l'application apparaît sous **Produits → Services** au lieu de **Produits → Ressources → Surveillance des utilisateurs réels**. C'est le signalement le plus courant, et la cause est presque toujours une autre clé qu'une clé Navigateur ou Mobile, qui envoie une ressource sans attributs client. Tout ce qu'envoie une clé Navigateur ou Mobile est rangé comme RUM ; avec toute autre clé, OneUptime ne range un lot comme RUM que si sa ressource porte l'un de ceux-ci :
 
 | Type | Attributs |
 | --- | --- |
 | Navigateur | `browser.platform`, `browser.language`, ou un `browser.brands` non vide |
 | Mobile | `device.id` ou `device.model.identifier`, ou `device.manufacturer` sur une ressource sans identité d'hôte (`host.name`, `host.id` ou `k8s.node.name`) |
 
-Un `service.name` seul crée un service backend. Le SDK navigateur OpenTelemetry n'ajoute aucun attribut `browser.*` sauf si vous ajoutez le détecteur de ressources du navigateur ou les définissez vous-même : voir [Configuration navigateur](/docs/rum/browser-setup).
+Avec toute autre clé, un `service.name` seul crée un service backend. Le SDK navigateur OpenTelemetry n'ajoute aucun attribut `browser.*` sauf si vous ajoutez le détecteur de ressources du navigateur ou les définissez vous-même : voir [Configuration navigateur](/docs/rum/browser-setup).
 
 Pour voir ce que vous envoyez réellement, ouvrez la requête OTLP dans l'onglet Réseau et regardez sa charge : `resourceSpans[0].resource.attributes` est la liste qui décide. Si aucun attribut `browser.*` n'y figure, le SDK ne l'ajoute pas, quoi qu'en dise sa documentation.
 
@@ -109,6 +111,34 @@ L'application existe, mais ses pages n'affichent rien.
 - **Attendez quelques minutes.** L'ingestion passe par une file, et **Dernière fois vu** est actualisé toutes les quelques minutes plutôt qu'à chaque lot.
 - **Vérifiez le projet.** Une clé écrit dans son propre projet : la télémétrie envoyée avec la clé d'un autre projet est là-bas, pas ici.
 
+## Les exceptions ou les journaux sont vides
+
+Les chargements de page et les requêtes arrivent, mais **Exceptions** ou **Journaux** restent vides. Le SDK OpenTelemetry pour navigateur envoie de lui-même des traces des chargements de page et des requêtes, mais aucune exception et aucun journal : une application peut donc sembler connectée alors que ces deux-là restent vides pour de bon.
+
+Le graphique vide de la **Vue d'ensemble** de l'application indique de quel cas il s'agit, et la **Vérification de la configuration** de sa page **Documentation** liste chaque type de télémétrie avec le moment où le plus récent est arrivé :
+
+| Le graphique indique | Ce que cela signifie |
+| --- | --- |
+| **Les exceptions ne sont pas configurées** ou **Les journaux ne sont pas configurés** | Cette application n'en a encore jamais envoyé. **Configurer les exceptions** ou **Configurer les journaux** affiche le code qui les envoie, avec votre URL et votre clé déjà renseignées. |
+| **Aucune exception sur cette période** ou **Aucun journal sur cette période** | Il en est déjà arrivé, et le graphique indique la date de la dernière arrivée. Choisissez la période plus longue qu'il propose. |
+| **Rien n'est encore arrivé de cette application** | Aucune télémétrie n'arrive : commencez par [Vérifier la clé](#vérifier-la-clé). |
+| **Le SDK OpenTelemetry ne remonte rien** | Seule la relecture de session remonte des données de cette application : configurez le SDK comme dans [Configuration navigateur](/docs/rum/browser-setup). |
+| **Les exceptions sont refusées** ou **Les journaux sont refusés** | OneUptime les a refusés après l'arrivée du dernier, et le graphique dit pourquoi et quand : la clé est désactivée ou expirée, elle n'autorise pas l'origine de votre site, une limite ou un budget est épuisé, ou le projet n'a aucun moyen de paiement. Son bouton y remédie : **Choisir une autre clé**, **Ouvrir la clé**, **Voir les budgets** ou **Ajouter un moyen de paiement**. |
+
+Les exceptions ont besoin d'un gestionnaire d'erreurs, car le SDK ne capture pas les erreurs non interceptées : [Signaler les erreurs non interceptées](/docs/rum/browser-setup#signaler-les-erreurs-non-interceptées) donne le code. Une erreur qu'une error boundary ou un `try`/`catch` intercepte n'atteint jamais la fenêtre : enregistrez-la là où vous la traitez, avec `span.recordException`.
+
+Les journaux ont besoin d'un pipeline de journaux et de code qui écrit des entrées de journal, car un `LoggerProvider` seul n'envoie rien : [Ajouter journaux et métriques](/docs/rum/browser-setup#ajouter-journaux-et-métriques) donne les deux. Construisez le pipeline avec la même `resource` que vos traces, pour que les journaux soient classés sous la même application.
+
+Quand les chargements de page arrivent, la clé, ses origines autorisées et votre Content Security Policy laissent aussi passer les exceptions et les journaux, tant que l'exportateur de journaux utilise la même clé et le même hôte. Un gestionnaire d'erreurs qui n'a encore rien intercepté n'envoie rien, exactement comme un gestionnaire jamais ajouté : levez une erreur de test depuis la console du navigateur pour distinguer les deux :
+
+```js
+setTimeout(() => {
+  throw new Error("OneUptime test error");
+});
+```
+
+En moins d'une minute, elle apparaît dans la **Vue d'ensemble** de l'application, sous **Exceptions**.
+
 ## La page Clients est vide
 
 La page **Clients** liste `browser.platform` sur le web et `device.model.identifier` sur mobile. Deux raisons pour lesquelles elle reste vide alors que tout le reste fonctionne :
@@ -116,19 +146,19 @@ La page **Clients** liste `browser.platform` sur le web et `device.model.identif
 - **Safari et Firefox.** `browserDetector` lit l'API UA Client Hints, que seuls les navigateurs Chromium possèdent. Ailleurs, il définit `browser.language`, ce qui suffit pour ranger la télémétrie comme RUM, mais pas `browser.platform`. Définissez `browser.platform` vous-même pour lister ces clients.
 - **Un SDK mobile qui ne définit que `device.manufacturer`.** Cela range la télémétrie comme RUM mobile, mais la page **Clients** a besoin de `device.model.identifier`.
 
-## Les Core Web Vitals affichent « No web vitals reported yet »
+## Les Core Web Vitals affichent « Aucun web vital signalé pour le moment »
 
-La carte ne se remplit qu'à partir des métriques que votre application envoie : les traces seules ne la remplissent jamais. Vérifiez que vous exportez bien des métriques, que leurs noms sont de ceux que OneUptime lit, et qu'elles figurent sur la page **Métriques** de l'application. [La carte affiche « No web vitals reported yet »](/docs/rum/web-vitals#dépannage) passe en revue chaque vérification, y compris les valeurs perdues quand un visiteur ferme l'onglet avant l'export suivant.
+La carte ne se remplit qu'à partir des métriques que votre application envoie : les traces seules ne la remplissent jamais. Vérifiez que vous exportez bien des métriques, que leurs noms sont de ceux que OneUptime lit, et qu'elles figurent sur la page **Métriques** de l'application. [La carte affiche « Aucun web vital signalé pour le moment »](/docs/rum/web-vitals#dépannage) passe en revue chaque vérification, y compris les valeurs perdues quand un visiteur ferme l'onglet avant l'export suivant.
 
-## L'état indique Déconnecté alors que des gens utilisent l'application
+## L'état indique Aucun trafic récent alors que des gens utilisent l'application
 
-Une application passe à **Déconnecté** après 15 minutes sans télémétrie. Si des gens utilisent l'application :
+Une application affiche **Aucun trafic récent** après 15 minutes sans télémétrie. Si des gens utilisent l'application :
 
 - **Un échantillonneur écarte peut-être tout.** Vérifiez que vous n'avez pas défini un échantillonneur toujours désactivé, ou un ratio très bas.
 - **L'application n'envoie peut-être de la télémétrie que lors de certaines interactions**, et personne ne les a utilisées pendant ce temps.
 - **La clé a peut-être été révoquée ou désactivée** après votre déploiement : relancez la [vérification de la clé](#vérifier-la-clé).
 
-Une application interne ou à faible trafic sans visiteurs la nuit est réellement déconnectée. Ce n'est pas une panne.
+Une application interne ou à faible trafic sans visiteurs la nuit affiche elle aussi **Aucun trafic récent**. C'est normal, ce n'est pas une panne.
 
 ## Problèmes de relecture de session
 
@@ -139,7 +169,7 @@ localStorage.setItem("oneuptime.sessionReplay.debug", "true");
 // then reload the page
 ```
 
-La page **Santé** de l'application, dans sa section **Relecture de session**, et le panneau **Test your installation** de **Politique de relecture** vérifient la clé, les listes d'autorisation et la politique côté serveur, et disent pourquoi rien n'arrive. La console du navigateur vous donne la moitié que le serveur ne peut pas voir.
+La page **Santé** de l'application, dans sa section **Relecture de session**, et le panneau **Testez votre installation** de **Politique de relecture** vérifient la clé, les listes d'autorisation et la politique côté serveur, et disent pourquoi rien n'arrive. La console du navigateur vous donne la moitié que le serveur ne peut pas voir.
 
 Avec la politique par défaut, un enregistreur envoie un fragment environ toutes les 15 secondes tant que l'utilisateur interagit avec la page. Un onglet inactif n'a rien à envoyer : cliquez ou déplacez d'abord la souris ; ensuite, l'absence de toute requête de fragment signifie que quelque chose ne va pas. Si l'application n'envoie que _On error or frustration_, le silence est normal jusqu'à ce que quelque chose tourne mal. Appelez `OneUptimeReplay.captureSession()` pour forcer un envoi et prouver le chemin dans les deux cas.
 

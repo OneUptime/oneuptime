@@ -19,6 +19,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertInternalNote from "../../../Models/DatabaseModels/AlertInternalNote";
@@ -44,6 +45,7 @@ import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCal
 import OnCallDutyPolicyOwnerTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyOwnerTeam";
 import OnCallDutyPolicyOwnerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyOwnerUser";
 import Service from "../../../Models/DatabaseModels/Service";
+import { FIELDS_LEFT_OUT_HEADER } from "../../../Types/API/FieldsLeftOut";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
@@ -258,6 +260,8 @@ interface Outcome {
   count?: number;
   item?: BaseModel | null;
   isEmptySuccess?: boolean;
+  // The headers the route set on its answer, by their names in lower case.
+  headers?: Record<string, string>;
 }
 
 describePostgres("the records the CRUD API reaches, on Postgres", () => {
@@ -633,6 +637,8 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
         });
       }
     }
+
+    UserPermissionUtil.clearL1Cache();
   };
 
   /*
@@ -730,6 +736,7 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
 
     const res: ExpressResponse = {
       set: jest.fn(),
+      setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
       send: jest.fn(),
@@ -776,8 +783,17 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
       body: data.body || {},
     } as unknown as ExpressRequest;
 
+    /*
+     * The headers the route sets, as Node's response takes them: a create
+     * names the fields it left out in one (FieldsLeftOut, #10136).
+     */
+    const headers: Record<string, string> = {};
+
     const res: ExpressResponse = {
       set: jest.fn(),
+      setHeader: jest.fn((name: string, value: unknown) => {
+        headers[name.toLowerCase()] = String(value);
+      }),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
       send: jest.fn(),
@@ -842,7 +858,10 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
     ).mock.calls[0];
 
     if (itemCall) {
-      return { item: (itemCall[2] as BaseModel | null) || null };
+      return {
+        item: (itemCall[2] as BaseModel | null) || null,
+        headers: headers,
+      };
     }
 
     if (jest.mocked(Response.sendEmptySuccessResponse).mock.calls.length > 0) {
@@ -1007,8 +1026,22 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
       } as JSONWebTokenData;
     }) as never);
 
-    // Permissions are read from the tables every time: nothing is cached.
+    /*
+     * Permissions are read from the tables every time: nothing is cached,
+     * neither one project's set nor the sets a request across projects reads
+     * at once (AccessTokenService.getUserTenantAccessPermissions).
+     */
     getJestSpyOn(GlobalCache, "getJSONObject").mockResolvedValue(null as never);
+    getJestSpyOn(GlobalCache, "getJSONObjects").mockImplementation(
+      async (
+        _namespace: string,
+        keys: Array<string>,
+      ): Promise<Array<JSONObject | null>> => {
+        return keys.map((): null => {
+          return null;
+        });
+      },
+    );
     getJestSpyOn(GlobalCache, "setJSON").mockResolvedValue(undefined as never);
     getJestSpyOn(GlobalCache, "deleteKey").mockResolvedValue(
       undefined as never,
@@ -4108,7 +4141,7 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
 
       expect(refused.error).toBeInstanceOf(NotAuthorizedException);
       expect((refused.error as Error).message).toContain(
-        `is in your team's permission block list for the label "Staging"`,
+        `is in the "Team ${homeTeamId.toString()}" team's permission block list for the label "Staging"`,
       );
       expect(await pagesNamed(refusedName)).toBe(0);
     });
@@ -4287,6 +4320,14 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
         });
 
         expect(owner.error).toBeUndefined();
+
+        /*
+         * Whether the owners were told is OneUptime's to write: the create
+         * leaves it out, and its answer names it (#10136).
+         */
+        expect(owner.headers![FIELDS_LEFT_OUT_HEADER.toLowerCase()]).toBe(
+          "isOwnerNotified",
+        );
 
         const rows: Array<{ teamId: string }> = await database.query(
           `SELECT "teamId" FROM "${schema}"."StatusPageOwnerTeam" WHERE "statusPageId" = $1`,
@@ -5001,7 +5042,7 @@ describePostgres("the records the CRUD API reaches, on Postgres", () => {
 
       expect(refused.error).toBeInstanceOf(NotAuthorizedException);
       expect((refused.error as Error).message).toBe(
-        `You are not authorized to change this Alert because ${Permission.EditAlert} is in your team's permission block list for the label "Staging".`,
+        `You are not authorized to change this Alert because Edit Alert is in the "Team ${homeTeamId.toString()}" team's permission block list for the label "Staging".`,
       );
       expect(await labelsOf(alertId)).toEqual([productionLabelId.toString()]);
 

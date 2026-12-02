@@ -10,31 +10,81 @@ import Route from "../../Types/API/Route";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SubscriptionStatus from "../../Types/Billing/SubscriptionStatus";
 import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessControl/AllowAccessIfSubscriptionIsUnpaid";
+import { ColumnAccessControl as BaseColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import ColumnBillingAccessControl from "../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import ColumnLength from "../../Types/Database/ColumnLength";
+import { CALL_VOICE_VALUES } from "../../Types/Call/CallVoice";
 import ColumnType from "../../Types/Database/ColumnType";
+import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import MultiTenentQueryAllowed from "../../Types/Database/MultiTenentQueryAllowed";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
-import { JSONObject } from "../../Types/JSON";
+import { JSONArray, JSONObject } from "../../Types/JSON";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import Name from "../../Types/Name";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import PositiveNumber from "../../Types/PositiveNumber";
+import { DEFAULT_DISCOVERED_DEVICE_RETENTION_IN_DAYS } from "../../Types/NetworkDevice/DiscoveredDeviceRetention";
+import {
+  DEFAULT_KEEP_INCIDENTS_WITH_COMPLETED_POSTMORTEM,
+  DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
+} from "../../Types/Retention/ResolvedRecordRetention";
 import { NETWORK_TOPOLOGY_LAYOUTS } from "../../Types/NetworkDevice/NetworkTopologyLayout";
 import { SECURITY_CASE_NUMBER_PREFIX } from "../../Types/SecurityCase/SecurityCaseNumber";
+/*
+ * The modes alone (SecurityCaseAiMode), not SecurityCaseAi: every page that
+ * draws a project would load its blocks and verdicts with them. The same
+ * for how long OneUptime AI holds a case's alerts (SecurityCaseAiHoldMinutes).
+ */
+import { SecurityCaseAiMode } from "../../Types/SecurityCase/SecurityCaseAiMode";
+import { SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT } from "../../Types/SecurityCase/SecurityCaseAiHoldMinutes";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
+
+/*
+ * Who reads and writes a project's telemetry ingestion budgets: its members
+ * and its telemetry roles read them (the Usage page shows them); only a
+ * master admin writes them, so a project cannot raise the budget the
+ * instance admin set for it.
+ */
+const TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
+  create: [],
+  read: [
+    Permission.ProjectOwner,
+    Permission.ProjectAdmin,
+    Permission.ProjectMember,
+    Permission.Viewer,
+    Permission.ReadProject,
+    Permission.ProjectApiKey,
+    Permission.ProjectUser,
+    Permission.TelemetryAdmin,
+    Permission.TelemetryMember,
+    Permission.TelemetryViewer,
+  ],
+  update: [],
+};
+
+/*
+ * Signal shares set by a project's own Owners and Admins to split the
+ * project's total (or admin-set) daily budget by signal (issue #11838).
+ * Never exceeds the project's total or admin per-signal budget.
+ */
+const PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
+  create: [],
+  read: TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS.read,
+  update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+};
 
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
@@ -49,6 +99,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     Permission.ProjectMember,
     Permission.Viewer,
     Permission.ReadProject,
+    /*
+     * A session that has not signed in with the SSO the project requires
+     * still finds it in its project list, across projects (#11653): by its
+     * id, name and slug, and its sign-in rules, the only columns whose own
+     * lists name this too (UnAuthorizedSsoUserReadsGuard).
+     */
     Permission.UnAuthorizedSsoUser,
     Permission.ProjectUser,
     /*
@@ -59,6 +115,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     Permission.BillingAdmin,
     Permission.BillingMember,
     Permission.BillingViewer,
+    /*
+     * Security Admin reads the hourly limit of automatic blocks it sets
+     * (securityAutomaticResponseMaxBlocksPerHour, #10746): an update reaches
+     * only the records its caller may read, so without this its one change
+     * of the project would change nothing. Each column's own read list
+     * decides the rest.
+     */
+    Permission.SecurityAdmin,
   ],
   delete: [Permission.ProjectOwner, Permission.DeleteProject],
   /*
@@ -69,7 +133,18 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
    * enableCallNotifications, enableWhatsAppNotifications,
    * enableTelegramNotifications), and nothing else: every other column's own
    * update list leaves them out, and the server checks both lists on every
-   * update.
+   * update. Edit Incoming Request Secret is here for one column alone,
+   * requireIncomingRequestSecret (issue #8502), the same way, and so is
+   * Security Admin, for the hourly limit of automatic blocks
+   * (securityAutomaticResponseMaxBlocksPerHour, #10746) and Security
+   * Events' Trusted Proxies: the list (securityTrustedProxies, #11049),
+   * whether the project's own load balancers are trusted
+   * (securityTrustOwnLoadBalancers, #10546), whether private addresses are
+   * (securityTrustPrivateAddresses, #11389) - and the notice that says it
+   * still does, put away (securityPrivateAddressesNoticeDismissedAt,
+   * #11499) - whether its access logs end with X-Forwarded-For
+   * (securityReadAccessLogForwardedFor, #10548) and the format they are
+   * written in (securityAccessLogFormat, #11048).
    */
   update: [
     Permission.ProjectOwner,
@@ -78,6 +153,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     Permission.BillingMember,
     Permission.ManageProjectBilling,
     Permission.EditProject,
+    Permission.EditIncomingRequestSecret,
+    Permission.SecurityAdmin,
   ],
 })
 @TableMetadata({
@@ -102,6 +179,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
+      // In the project list before the SSO sign-in the project requires (UnAuthorizedSsoUserReadsGuard).
       Permission.UnAuthorizedSsoUser,
       Permission.ProjectUser,
     ],
@@ -135,6 +213,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
+      // In the project list before the SSO sign-in the project requires (UnAuthorizedSsoUserReadsGuard).
       Permission.UnAuthorizedSsoUser,
       Permission.ProjectUser,
     ],
@@ -164,7 +243,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -189,7 +268,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -214,7 +293,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -239,7 +318,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -263,7 +342,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -287,7 +366,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -312,7 +391,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -349,7 +428,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -385,7 +464,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -402,7 +481,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.LongText,
     title: "Finance / Accounting Email",
     description:
-      "Invoices, receipts and billing related notifications will be sent to these emails in addition to project owner. Separate multiple emails with a comma.",
+      "Invoices, receipts and billing related notifications will be sent to these emails in addition to Project Owner. Separate multiple emails with a comma.",
     example: "accounting@example.com, finance@example.com",
   })
   @Column({
@@ -421,7 +500,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -449,7 +528,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -478,7 +557,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -507,7 +586,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [],
@@ -515,7 +594,10 @@ export default class Project extends TenantModel {
   @TableColumn({
     manyToOneRelationColumn: "createdByUserId",
     type: TableColumnType.Entity,
-    modelType: User,
+    // Lazy: User imports Project back (User.sampleProject; see modelTypeThunk).
+    modelTypeThunk: () => {
+      return User;
+    },
     title: "Created by User",
     description:
       "Relation to User who created this object (if this object was created by a User)",
@@ -542,7 +624,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [],
@@ -560,61 +642,6 @@ export default class Project extends TenantModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
-      Permission.ProjectUser,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -643,7 +670,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -715,11 +742,13 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
+      // Read by exactly who reads the project (PermissionCatalogueCoverage).
+      Permission.SecurityAdmin,
     ],
     update: [],
   })
@@ -739,6 +768,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
+      // One of the project's sign-in rules, read before the SSO sign-in it requires (UnAuthorizedSsoUserReadsGuard).
       Permission.UnAuthorizedSsoUser,
       Permission.ProjectUser,
     ],
@@ -777,6 +807,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
+      // One of the project's sign-in rules, read before the SSO sign-in it requires (UnAuthorizedSsoUserReadsGuard).
       Permission.UnAuthorizedSsoUser,
       Permission.ProjectUser,
     ],
@@ -800,6 +831,54 @@ export default class Project extends TenantModel {
   })
   public requireSsoWithSsoProviderId?: ObjectID = undefined;
 
+  /*
+   * Whether the project manages its people's sign-in with SSO (#9763,
+   * Types/SSO/SsoManagedSignIn): while it requires SSO, someone whose every
+   * project requires SSO and has this on - master admins aside - sets no
+   * password, passkey, security key, authenticator app, backup codes or
+   * two-factor authentication in OneUptime. Changed by whoever may require
+   * SSO for the project, on the plans that may.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      // One of the project's sign-in rules, read before the SSO sign-in it requires (UnAuthorizedSsoUserReadsGuard).
+      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProject,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.Boolean,
+    isDefaultValueColumn: true,
+    defaultValue: false,
+    title: "Manage Sign-In with SSO",
+    description:
+      "When on, while the project requires SSO, people whose every project requires SSO and has this on set no password, passkeys or two-factor authentication in OneUptime.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  @ColumnBillingAccessControl({
+    read: PlanType.Free,
+    update: PlanType.Scale,
+    create: PlanType.Scale,
+  })
+  public manageSignInWithSso?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [Permission.User],
     read: [],
@@ -809,6 +888,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     description:
       "The most monitors the project may have active, from a plan bought from a reseller. Empty means the plan's own limit.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -826,6 +906,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     description:
       "The most members the project may have, from a plan bought from a reseller. Empty or 0 means no limit.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -1001,7 +1082,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1031,7 +1113,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1061,7 +1144,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1074,7 +1158,7 @@ export default class Project extends TenantModel {
     required: false,
     title: "Scheduled Maintenance Number Prefix",
     description:
-      "Custom prefix for scheduled maintenance numbers (e.g., 'SM-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber scheduled maintenance events that already exist.",
+      "Custom prefix for scheduled maintenance numbers (e.g., 'SM-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber maintenance events that already exist.",
   })
   @Column({
     type: ColumnType.ShortText,
@@ -1099,7 +1183,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1132,7 +1217,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1162,7 +1248,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1199,7 +1286,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1236,7 +1324,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1273,7 +1362,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1310,7 +1400,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1347,7 +1438,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1360,7 +1452,7 @@ export default class Project extends TenantModel {
     required: false,
     title: "Scheduled Maintenance Numbers Start At",
     description:
-      "Where scheduled maintenance event numbers start: the next scheduled maintenance event gets this number if no scheduled maintenance event has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every scheduled maintenance event number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing scheduled maintenance events keep their numbers.",
+      "Where maintenance event numbers start: the next maintenance event gets this number if no maintenance event has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every maintenance event number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing maintenance events keep their numbers.",
     example: 1000,
   })
   @Column({
@@ -1385,7 +1477,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [
       Permission.ProjectOwner,
@@ -1435,7 +1528,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1467,7 +1561,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1499,7 +1594,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1540,7 +1636,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1576,7 +1672,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1612,7 +1708,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1648,7 +1744,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1699,7 +1795,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1723,6 +1819,170 @@ export default class Project extends TenantModel {
     type: ColumnType.Boolean,
   })
   public disableOnCallNotificationFallback?: boolean = undefined;
+
+  /*
+   * THE PROJECT'S DEFAULT LADDER (#7449, Types/NotificationRule/
+   * PagingLadderDefault): how a member is paged once they verify a way to
+   * be reached, by channel - "push and SMS at once, then a call after 5
+   * minutes" - instead of every verified method at once. A method of a
+   * channel it names gets its rules at its waits in every card; a channel
+   * it leaves out gets no on-call rules. Applied as members verify methods
+   * and join, it rewrites nobody's rules; an admin applies it to members
+   * they pick from On-Call > Readiness (#7450). Empty: every verified
+   * method pages at once, as it always did. Refused by ProjectService
+   * unless it reads as a default (getPagingLadderDefaultProblem), stored
+   * tidied. Read by everyone in the project, as the ladder it is; set by
+   * its owners and admins.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Default Paging Ladder",
+    description:
+      "How a member is paged once they verify a way to be reached: steps of a channel and a wait in minutes. A channel it leaves out gets no on-call rules. It changes nobody's existing rules. Empty: every verified method pages at once.",
+    example:
+      '[{"channel": "Push", "notifyAfterMinutes": 0}, {"channel": "SMS", "notifyAfterMinutes": 0}, {"channel": "Call", "notifyAfterMinutes": 5}]',
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public defaultPagingLadder?: JSONArray = undefined;
+
+  /*
+   * PEOPLE ON CALL NEED A PHONE METHOD (#7449, #1809): when on, On-Call
+   * Readiness names every responder with no verified SMS, phone call or
+   * WhatsApp number (isMissingRequiredPhoneMethod), Setup health lists
+   * them, and a setup reminder asks them to add one. Nobody is locked out
+   * and no page is held back: it is a finding, not a gate.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Phone Method for On-Call",
+    description:
+      "When on, On-Call Readiness and Setup health name everyone on an on-call policy who has no verified SMS, phone call or WhatsApp number, and a setup reminder asks them to add one. Nobody is locked out.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    unique: false,
+    default: false,
+  })
+  public requirePhoneMethodForOnCall?: boolean = undefined;
+
+  /*
+   * VOICEMAIL ON ON-CALL CALLS (#6594): when on - every project starts so -
+   * each on-call call the project's members get through Twilio asks Twilio
+   * whether a person or voicemail answered it (answering machine
+   * detection, in the background, so a person who answers hears the page at
+   * once). A call that voicemail answered counts as not answered, so the
+   * page goes on as it does for a missed call, and leaves a short message
+   * once the greeting ends. Twilio charges for each answered call it
+   * checks, on the account that places it: the project's own Twilio
+   * config's, or the OneUptime server's. Off, a call voicemail answers
+   * counts as answered, as it always did. Read as on while it is empty.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Detect Voicemail on On-Call Calls",
+    description:
+      "When on, Twilio checks whether a person or voicemail answered each on-call call. A call voicemail answered counts as not answered, and leaves a short message. Twilio charges for each answered call it checks.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    unique: false,
+    default: true,
+  })
+  public detectVoicemailOnCalls?: boolean = undefined;
+
+  /*
+   * THE VOICE THE PROJECT'S CALLS SPEAK WITH THROUGH THE SERVER'S TWILIO
+   * ACCOUNT (#11065, Types/Call/ProjectCallVoice): one of OneUptime's neural
+   * voices (Types/Call/CallVoice), read only while the server's master admin
+   * lets projects choose (GlobalConfig.letProjectsChooseCallVoice) - never
+   * on OneUptime Cloud. Empty, as every project starts, the calls speak with
+   * the server's voice. A Twilio config of the project's own has a voice of
+   * its own (ProjectCallSMSConfig.twilioCallVoice). ProjectService refuses a
+   * voice the list does not hold, and one the server does not offer.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Call Voice",
+    description:
+      "The voice the project's calls speak with through this server's Twilio account, when the server lets projects choose: a neural Amazon Polly or Google voice. Leave it empty for the server's voice.",
+    allowedValues: CALL_VOICE_VALUES,
+    example: "Polly.Joanna-Neural",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public callVoice?: string = undefined;
 
   /*
    * Throttle flag for the owner notification sent when the fallback above is used or
@@ -1765,7 +2025,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -1868,7 +2128,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1900,7 +2161,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1932,7 +2194,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
       Permission.BillingViewer,
@@ -1972,7 +2235,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -2056,7 +2319,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -2086,7 +2349,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -2109,6 +2372,172 @@ export default class Project extends TenantModel {
   public aiDailySpendLimitInUSD?: number = undefined;
 
   /*
+   * The project's own limits on each OneUptime AI run (issue #6440): see
+   * Types/AI/ProjectAiRunLimits. One setting for every kind of run. All four
+   * are unset until someone sets one: no cap on model calls, tool calls or
+   * tokens, and the default time limit (Types/AI/AIAgentRunLimits). Like the
+   * daily limits, only a project owner or someone with Manage Billing may
+   * set them, since they decide what a run may cost.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.BillingAdmin,
+      Permission.BillingMember,
+      Permission.BillingViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Model Calls per AI Run",
+    description:
+      "The most model (LLM) calls one OneUptime AI run may make: an investigation, an Ask AI answer, a Slack or Microsoft Teams answer, a triage, a remediation or a code task. The run answers with what it found when it gets there. Unset means no limit.",
+    example: 50,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public aiRunMaxModelCalls?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.BillingAdmin,
+      Permission.BillingMember,
+      Permission.BillingViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Tool Calls per AI Run",
+    description:
+      "The most tool calls (queries, commands, file reads and edits) one OneUptime AI run may make. The run answers with what it found when it gets there. Unset means no limit.",
+    example: 200,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public aiRunMaxToolCalls?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.BillingAdmin,
+      Permission.BillingMember,
+      Permission.BillingViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Tokens per AI Run",
+    description:
+      "The most tokens one OneUptime AI run may use, counted as the AI Logs count them. The run stops when it gets there and says so. Unset means no limit.",
+    example: 500000,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public aiRunMaxTokens?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.BillingAdmin,
+      Permission.BillingMember,
+      Permission.BillingViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "AI Run Time Limit (Minutes)",
+    description:
+      "How long one OneUptime AI run may take before it answers with what it found. An incident or alert investigation uses its own lane's time limit when that is set. Unset means the default, 120 minutes.",
+    example: 60,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public aiRunTimeLimitInMinutes?: number = undefined;
+
+  /*
+   * How long one command of a code task may run on a Runner of the
+   * project's own (issue #6532): the install, build or test suite the code
+   * agent runs to check its change. Unset means the default, 10 minutes
+   * (Types/AI/AIAgentRunLimits), at most 120; a command never runs past the
+   * run's own time limit either. Beside the run's time limit on the Limits
+   * per run card, and changed by the same people.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.BillingAdmin,
+      Permission.BillingMember,
+      Permission.BillingViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "AI Command Time Limit (Minutes)",
+    description:
+      "How long one command a code task runs on a Runner of the project's own may take, such as a slow install, build or test suite: at most 120 minutes, and never past the run's time limit. Unset means the default, 10 minutes.",
+    example: 30,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public aiRunCommandTimeLimitInMinutes?: number = undefined;
+
+  /*
    * When each of the two limits above last stopped OneUptime AI: the first
    * time it did on the latest UTC day it did (Types/AI/ProjectAiDailyLimits,
    * PROJECT_AI_DAILY_LIMIT_REACHED_AT_COLUMNS). The conditional UPDATE that
@@ -2129,7 +2558,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Date,
     title: "Daily AI Token Limit Reached At",
     description:
-      "Internal: when the project's daily AI token limit last stopped OneUptime AI - the first time on that UTC day. The project's owners are emailed then, once a day.",
+      "Internal: when the project's daily AI token limit last stopped OneUptime AI - the first time on that UTC day. Project Owners are emailed then, once a day.",
   })
   @Column({
     nullable: true,
@@ -2148,7 +2577,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Date,
     title: "Daily AI Spend Limit Reached At",
     description:
-      "Internal: when the project's daily AI spend limit last stopped OneUptime AI - the first time on that UTC day. The project's owners are emailed then, once a day.",
+      "Internal: when the project's daily AI spend limit last stopped OneUptime AI - the first time on that UTC day. Project Owners are emailed then, once a day.",
   })
   @Column({
     nullable: true,
@@ -2178,7 +2607,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Date,
     title: "Plan Cut-off Notice Sent At",
     description:
-      "Internal: when the project's owners were last emailed that its plan stops its API keys or limits its SCIM connections.",
+      "Internal: when the Project Owners were last emailed that its plan stops its API keys or limits its SCIM connections.",
   })
   @Column({
     nullable: true,
@@ -2206,7 +2635,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2237,7 +2666,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2278,7 +2707,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2301,6 +2730,438 @@ export default class Project extends TenantModel {
   public enableAutomaticSecurityCaseTriage?: boolean = undefined;
 
   /*
+   * OneUptime AI working a security case end to end (#10352): after a
+   * triage reads a case as Likely Malicious, or when a person presses
+   * Respond with AI on it, OneUptime AI takes the case and works its
+   * Response Plan within the limits below (securityCaseAi*Mode) - blocks,
+   * containment, the code fix, the check that each holds, and the close
+   * with a report - through the playbook engine, as a person would
+   * (Types/SecurityCase/SecurityCaseAi). On for new projects, like triaging
+   * new cases above; a project that existed before keeps it off until an
+   * owner turns it on, so an upgrade never lets OneUptime AI change
+   * anything unasked.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Automatic Security Case Response",
+    description:
+      "When enabled, OneUptime AI works each case its triage reads as Likely Malicious, and any case a person asks it to: it takes the case, contains it, checks that each step holds, asks for the fix and closes the case with a report, within what the project's Security Case AI settings allow. Everything it does is on the case's timeline as OneUptime AI's, and can be undone. On for new projects created in OneUptime; projects that existed before keep it off until someone turns it on. Requires AI to be enabled and an LLM provider to be configured.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public enableAutomaticSecurityCaseResponse?: boolean = undefined;
+
+  /*
+   * What OneUptime AI may do on a case, one kind of action a column, each
+   * Off, Ask or On its own (Types/SecurityCase/SecurityCaseAi's
+   * SecurityCaseAiMode). Their database defaults are the recommended ones:
+   * they take effect only once enableAutomaticSecurityCaseResponse is on.
+   * Setting Edge, Accounts or Hosts to On its own takes a Security Admin's
+   * authority (ProjectService stamps who did, securityCaseAiOnItsOwnStamps),
+   * and Edge counts as On its own only once stamped.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Case",
+    description:
+      "What OneUptime AI may do to the case itself - take it, set its priority, mark steps done with their evidence, and move it to Contained once every containment step is verified: Off, Ask or OnItsOwn.",
+    defaultValue: SecurityCaseAiMode.OnItsOwn,
+    example: SecurityCaseAiMode.OnItsOwn,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.OnItsOwn,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiCaseMode?: SecurityCaseAiMode = undefined;
+
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Edge",
+    description:
+      "Whether OneUptime AI may block a case's address at the edge, for at most 24 hours: Off, Ask or OnItsOwn. OnItsOwn takes effect only once a Security Admin confirms it; until then OneUptime AI asks.",
+    defaultValue: SecurityCaseAiMode.Ask,
+    example: SecurityCaseAiMode.Ask,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.Ask,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiEdgeMode?: SecurityCaseAiMode = undefined;
+
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Accounts",
+    description:
+      "Whether OneUptime AI may suspend a case's user or end their sessions, through the project's identity provider connection: Off, Ask or OnItsOwn.",
+    defaultValue: SecurityCaseAiMode.Ask,
+    example: SecurityCaseAiMode.Ask,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.Ask,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiAccountsMode?: SecurityCaseAiMode = undefined;
+
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Hosts",
+    description:
+      "Whether OneUptime AI may contain or isolate a case's host, through the project's EDR connection: Off, Ask or OnItsOwn.",
+    defaultValue: SecurityCaseAiMode.Ask,
+    example: SecurityCaseAiMode.Ask,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.Ask,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiHostsMode?: SecurityCaseAiMode = undefined;
+
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Code",
+    description:
+      "Whether OneUptime AI may ask Fix With AI for a pull request that fixes the route a case's attack reached: Off, Ask or OnItsOwn. A person always merges the pull request.",
+    defaultValue: SecurityCaseAiMode.OnItsOwn,
+    example: SecurityCaseAiMode.OnItsOwn,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.OnItsOwn,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiCodeMode?: SecurityCaseAiMode = undefined;
+
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(SecurityCaseAiMode),
+    title: "Security Case AI: Close",
+    description:
+      "Whether OneUptime AI may close a case with a verdict and a closing report once every step is done and its detection has been quiet for 24 hours: Off, Ask or OnItsOwn.",
+    defaultValue: SecurityCaseAiMode.Ask,
+    example: SecurityCaseAiMode.Ask,
+  })
+  @Column({
+    nullable: false,
+    default: SecurityCaseAiMode.Ask,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public securityCaseAiCloseMode?: SecurityCaseAiMode = undefined;
+
+  /*
+   * Who let each containment kind of OneUptime AI's actions run on its own,
+   * and when (Types/SecurityCase/SecurityCaseAi's
+   * SecurityCaseAiOnItsOwnStamps): stamped by ProjectService when an owner
+   * sets Edge, Accounts or Hosts to On its own, taken away when they set it
+   * back. Each containment step OneUptime AI runs without asking carries
+   * its kind's stamp, as a playbook step saved with Needs Approval off
+   * does. Only OneUptime writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Security Case AI On Its Own Confirmations",
+    description:
+      "Who set each kind of containment OneUptime AI does on security cases (Edge, Accounts, Hosts) to On its own, and when. Written by OneUptime.",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public securityCaseAiOnItsOwnStamps?: JSONObject = undefined;
+
+  /*
+   * Letting OneUptime AI respond first to a security case (#10353,
+   * Types/SecurityCase/SecurityCaseAiHold): a case a detection opens below
+   * securityCaseAiHoldBelowPriorityId waits, for at most
+   * securityCaseAiHoldMinutes, before anyone is alerted, while OneUptime AI
+   * works it (enableAutomaticSecurityCaseResponse). If it contains the case,
+   * nobody is alerted and the case's channels get one summary; if it needs a
+   * person, everyone is alerted at once, with why and what it did. Off for
+   * every project, new ones too: it changes who hears about a case, so a
+   * project turns it on.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Let Security Case AI Respond First",
+    description:
+      "When enabled, a security case a detection opens below the priority in securityCaseAiHoldBelowPriorityId waits, for at most securityCaseAiHoldMinutes, before anyone is alerted, while OneUptime AI works it. If it contains the case, nobody is alerted and the case's Slack and Microsoft Teams rules get one summary; if it needs a person, everyone is alerted at once with why. Takes effect only while OneUptime AI triages new cases and works them end to end.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public enableSecurityCaseAiRespondsFirst?: boolean = undefined;
+
+  /*
+   * The priority OneUptime AI responds first below: a case at it or above
+   * alerts people at once. Empty for the project's built-in High priority
+   * (SecurityCaseAiHoldPriorities), which a priority that is archived or
+   * gone falls back to as well. One of the project's own priorities, which
+   * ProjectService checks.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ObjectID,
+    title: "Security Case AI Hold Below Priority ID",
+    description:
+      "The security case priority OneUptime AI responds first below: cases at it or above alert people at once. Empty for the project's built-in High priority.",
+    example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public securityCaseAiHoldBelowPriorityId?: ObjectID = undefined;
+
+  /*
+   * How long a case OneUptime AI responds first to waits before people are
+   * alerted anyway: 10 minutes unless changed, from 1 to 30
+   * (getSecurityCaseAiHoldMinutes), which ProjectService checks.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "Security Case AI Hold Minutes",
+    description:
+      "How many minutes a security case OneUptime AI responds first to waits at most before people are alerted: a whole number from 1 to 30, 10 unless changed.",
+    defaultValue: SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT,
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    unique: false,
+    default: SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT,
+  })
+  public securityCaseAiHoldMinutes?: number = undefined;
+
+  /*
+   * Working on new Data Security issues (#10364): when a check opens an
+   * issue, or opens one again, OneUptime AI works on it the way the
+   * project's Data Security AI rules say - or, with none, analyzes it when
+   * it is Critical or High and proposes the rest for one-click approval
+   * (Types/DataSecurity/DataSecurityAi). Off, nothing runs on its own; the
+   * buttons a person presses (Explain with AI, Fix with AI, Scrub It) still
+   * work. On for new projects, like triaging new security cases above; a
+   * project that existed before keeps it off, so an upgrade spends no AI
+   * credits unasked.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Automatic Data Security AI",
+    description:
+      "When enabled, OneUptime AI works on every new and reopened Data Security issue the way the project's Data Security AI rules say: with no rule, it analyzes Critical and High issues and proposes the rest for one-click approval. Everything it does is on the issue's timeline and can be undone. Off, nothing runs on its own, and Explain with AI, Fix with AI and Scrub It still work. On for new projects created in OneUptime; projects that existed before keep their setting. Requires AI to be enabled and an LLM provider to be configured.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public enableAutomaticDataSecurityAi?: boolean = undefined;
+
+  /*
    * Opening security cases from entity risk: when what the project's
    * detection rules, threat intel and connected products found about one
    * user, host or address in the last week adds up to
@@ -2319,7 +3180,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2355,7 +3216,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2377,6 +3238,373 @@ export default class Project extends TenantModel {
     default: 100,
   })
   public securityRiskCaseThreshold?: number = undefined;
+
+  /*
+   * Moving a security case to Contained once OneUptime has verified every
+   * step that contains it (#10340): the account read back as suspended in
+   * the identity provider, the host as isolated in the EDR - a step that
+   * only looks done, or a person's tick, never moves the case on its own.
+   * The time to contain is recorded and the case's timeline says why. On
+   * for every project, those from before it too: nothing moves on less than
+   * evidence OneUptime can show.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Mark Security Cases Contained When Verified",
+    description:
+      "When on, a security case moves to Contained once OneUptime has verified every step that contains it, and its time to contain is recorded. On unless changed.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public markSecurityCaseContainedWhenVerified?: boolean = undefined;
+
+  /*
+   * The proxies the project's apps sit behind (#10416): a CDN's edge, a
+   * load balancer's public addresses (Security Events > Connections, under
+   * More settings). Security Events reads the client address one of them
+   * forwards in X-Forwarded-For as verified, and blames an attack on it; an
+   * address the request only claims is never blamed
+   * (Utils/SecurityEvent/ClientAddressTrust). Private, loopback and
+   * link-local addresses are trusted without being listed. One address or
+   * range a line, at most MAX_TRUSTED_PROXIES, none wider than a proxy's
+   * (MIN_TRUSTED_PROXY_PREFIX_LENGTH); the server refuses anything else,
+   * and keeps each written one way (NetworkAddressBlock).
+   *
+   * A Security Admin edits it, as a Project Owner or Admin does (#11049),
+   * as they flip the two switches beside it: they run Security Events, and
+   * may already block any address or stop protecting one, so the list
+   * hands them nothing they could not do. Every change is in the audit log.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    title: "Security Trusted Proxies",
+    description:
+      "The proxies your apps sit behind, such as a CDN or a load balancer: Security Events trusts the client address they forward in X-Forwarded-For. One IP address or range a line. Private addresses are trusted without being listed.",
+    example: "203.0.113.0/24",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public securityTrustedProxies?: string = undefined;
+
+  /*
+   * Whether Security Events trusts the public addresses of the project's
+   * own application load balancers as proxies (#10546), as it does its
+   * Trusted Proxies: an AWS Application or Classic (HTTP) Load Balancer, a
+   * Google Cloud Application Load Balancer and an Azure Application Gateway
+   * its connected cloud accounts list, each of which adds the client it
+   * forwards to X-Forwarded-For. On unless turned off
+   * (Server/Utils/SecurityEvent/SecurityOwnLoadBalancers). Never its hosts,
+   * nodes or probes, which forward nobody: trusted, whatever ran on them
+   * could name any client. A Security Admin may turn it off and on, as a
+   * Project Owner or Admin may - which is why the table's update list
+   * names them too.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Trust Your Load Balancers",
+    description:
+      "Whether Security Events trusts the client address your own application load balancers forward. On unless turned off.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public securityTrustOwnLoadBalancers?: boolean = undefined;
+
+  /*
+   * Whether Security Events trusts an address that is nobody's on the
+   * internet - private, loopback, link-local - as a proxy without its being
+   * listed (#11389). A proxy that works at the TCP level (HAProxy in mode
+   * tcp, nginx's stream module, a Kubernetes Service with
+   * externalTrafficPolicy: Cluster) passes on the X-Forwarded-For a client
+   * wrote, and at a private address it was trusted, so a client could
+   * choose the address an attack is blamed on. Off, a private address is
+   * trusted only when it is listed under Trusted Proxies or is one of the
+   * project's own load balancers'.
+   *
+   * Off for a new project, the safe start: ProjectService.onBeforeCreate
+   * turns it off when the create request leaves it unset
+   * (applyNewProjectSecurityDefaults). The column's own default stays on,
+   * so every project from before the switch keeps trusting private
+   * addresses as it did - none names its HTTP proxies as attackers
+   * overnight - and the generated Terraform provider's static default never
+   * flips a Terraform-managed project on its next apply. An address
+   * forwarded through a private address nothing vouches for is never
+   * blocked automatically, either way
+   * (Utils/SecurityEvent/ClientAddressTrust.readUnvouchedForwarding). Set
+   * as the switches beside it are, by a Project Owner, a Project Admin or a
+   * Security Admin.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Trust Private Addresses",
+    description:
+      "Whether Security Events trusts private, loopback and link-local addresses as proxies without your listing them. Off for a new project.",
+    defaultValue: true,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public securityTrustPrivateAddresses?: boolean = undefined;
+
+  /*
+   * When someone put away the notice that the project still trusts every
+   * private address as a proxy (#11499). A project from before #11389
+   * keeps Private Addresses on, and Security Events' Overview tells the
+   * ones who may change it what that risks, once, with one click to
+   * Trusted Automatically - until it is off, or someone who may change it
+   * dismisses the notice, for the project: it never comes back. Unset while
+   * nobody has. Read as the switch is, and written by whom may flip it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Private Addresses Notice Dismissed At",
+    description:
+      "When someone dismissed the notice that Security Events trusts every private address as a proxy. Unset while nobody has.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public securityPrivateAddressesNoticeDismissedAt?: Date = undefined;
+
+  /*
+   * Whether the project's web servers' access logs end with the
+   * X-Forwarded-For header, as nginx's main format does (#10548): Security
+   * Events then reads a combined log line's last quoted field as the one
+   * its trusted proxy forwarded (Utils/SecurityEvent/LogParsers/
+   * WebAttackLogParser). Off unless turned on: a line cannot say what its
+   * fields are, and a server that does not escape quotes lets a request's
+   * user agent add a field to a plain combined line. Set as the switch
+   * beside it is.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Access Logs End With X-Forwarded-For",
+    description:
+      "Whether your access logs end with X-Forwarded-For, as nginx's main format does, so the client a trusted proxy forwarded is read. Off unless turned on.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public securityReadAccessLogForwardedFor?: boolean = undefined;
+
+  /*
+   * The format the project's web servers write their access logs in, when
+   * it gives it (#11048): an nginx log_format, as nginx.conf writes it -
+   * the directive, or its strings - or a known one it picked on Access
+   * Logs (nginx's main, ingress-nginx's upstreaminfo). Security Events then
+   * reads each line in that format field by field, X-Forwarded-For from
+   * wherever $http_x_forwarded_for is, only behind a proxy the project
+   * trusts; a line not in it is read as before
+   * (Utils/SecurityEvent/LogParsers/AccessLogFormat). Kept as given, at most
+   * MAX_ACCESS_LOG_FORMAT_LENGTH; the server refuses one it cannot read a
+   * line by, with why. Set as the switch beside it is, by a Project Owner,
+   * a Project Admin or a Security Admin.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    title: "Access Log Format",
+    description:
+      "The nginx log_format your web servers write their access logs in, so Security Events reads X-Forwarded-For wherever the format puts it. Empty unless given.",
+    example:
+      'log_format main \'$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" "$http_x_forwarded_for" $request_time\';',
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public securityAccessLogFormat?: string = undefined;
+
+  /*
+   * The most automatic blocks the project's automatic response policies
+   * make in an hour (#10746, Security Events > Playbooks > Automatic
+   * Response, under More settings): past it they stop blocking and page the
+   * project's security owners. 50 unless changed, a whole number from 1 to
+   * 500 (Types/SecurityAutomaticResponse/SecurityAutomaticResponsePolicy);
+   * the server refuses anything else. A Security Admin sets it, as they turn
+   * the policies on - the one Project column they may change, which is why
+   * the table's update list names them too.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.SecurityAdmin,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SecurityAdmin,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "Automatic Response Hourly Limit",
+    description:
+      "The most automatic blocks the project's automatic response policies make in an hour: a whole number from 1 to 500, 50 unless changed. Past it, they stop blocking and page the project's security owners.",
+    defaultValue: 50,
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    unique: false,
+    default: 50,
+  })
+  public securityAutomaticResponseMaxBlocksPerHour?: number = undefined;
 
   /*
    * Fixing new incidents and alerts automatically (auto-remediation): the
@@ -2405,7 +3633,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2435,7 +3663,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2458,6 +3686,53 @@ export default class Project extends TenantModel {
   public enableAutomaticAlertRemediation?: boolean = undefined;
 
   /*
+   * Two people approve a riskier fix (#6148's follow-up, which #5519
+   * proposed): with this on, a fix OneUptime AI proposes that holds a
+   * riskier change (a RiskyWrite command, on a Kubernetes cluster or on a
+   * resource, a cloud account included) runs only once two different people
+   * approve it - on the incident's or alert's AI card, or from the fix's
+   * Slack or Microsoft Teams message. The first approval is recorded on the
+   * fix (AutoRemediationSuggestion.firstApprovedBy*), and the second, by
+   * someone else, runs it. RemediationApproval.approve decides it on the
+   * server, so every way to approve reaches the same rule.
+   *
+   * Off by default, for new projects too, and never among the switches a
+   * new project starts with on: a team that wants it turns it on. It is a
+   * rule on who approves, not an AI feature - Enable AI stays the one
+   * switch that turns OneUptime AI on and off. Project owners and admins
+   * change it, as they change whether new incidents and alerts are fixed.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Two Approvals for Riskier Fixes",
+    description:
+      "When enabled, a fix OneUptime AI proposes that holds a riskier change runs only once two different people approve it. Off by default.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireTwoApprovalsForRiskierFixes?: boolean = undefined;
+
+  /*
    * Drafting a postmortem when an incident resolves used to ride on
    * enableAutomaticIncidentInvestigation. It is its own switch now, on for
    * new projects like the rest. The migration that added it copied each
@@ -2472,7 +3747,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2502,7 +3777,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2538,7 +3813,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2579,7 +3854,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2613,7 +3888,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2636,6 +3911,134 @@ export default class Project extends TenantModel {
   public limitAlertsToOneEpisode?: boolean = undefined;
 
   /*
+   * Whether "Notify Status Page Subscribers" starts ticked when someone
+   * declares an incident (Incidents -> Settings -> Subscriber Notifications,
+   * issue #7606; Common/Types/StatusPage/NewIncidentSubscriberNotificationDefault).
+   * On for every project, existing and new, as the box always started, so
+   * nothing changes until an owner or admin turns it off. It moves only
+   * where the Declare New Incident box starts: the incident records what the
+   * person declaring leaves it at. Incidents people declare where no box
+   * asks - from Slack or Microsoft Teams, or through OneUptime AI - follow
+   * it as the box would have started; incidents created by monitors, the
+   * API or workflows keep their own value.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Notify Status Page Subscribers of New Incidents by Default",
+    description:
+      "Whether the Notify Status Page Subscribers box starts ticked when someone declares an incident in the dashboard, Slack or Microsoft Teams. When enabled, status page subscribers are notified of a new incident unless the person declaring it unticks the box. When disabled, the box starts unticked and subscribers are notified only if it is ticked. Incidents declared by OneUptime AI, where nothing asks, follow it too: while it is disabled they are declared without notifying. Incidents created by monitors, the API and workflows are not affected: each keeps its own Notify Status Page Subscribers value. On by default.",
+    defaultValue: true,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: true,
+    type: ColumnType.Boolean,
+  })
+  public notifyStatusPageSubscribersOfNewIncidentsByDefault?: boolean =
+    undefined;
+
+  /*
+   * Whether an incident someone declares by hand starts acknowledged
+   * (Incidents -> Settings -> Incident State, issue #11137;
+   * Common/Types/Incident/IncidentDeclaredByHandStart). Off for every
+   * project, existing and new, so nothing pages any less until an owner or
+   * admin turns it on. On, an incident declared in the dashboard, Slack or
+   * Microsoft Teams starts in the project's acknowledged state when no state
+   * is picked for it, by the person or its template, and it pages no on-call
+   * policy: whoever declares it is on it. One that pages a policy starts in
+   * the created state, so the policy pages. Incidents created by monitors,
+   * rules, the API and workflows are not affected.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Start Incidents Declared by Hand Acknowledged",
+    description:
+      "Whether an incident someone declares in the dashboard, Slack or Microsoft Teams starts acknowledged, since whoever declares it is already on it. When enabled, such an incident starts in the project's acknowledged state, so no one is paged, unless a state is picked for it (by the person or its template) or it pages an on-call policy: then it starts as it always did. On-call rules do not page an incident that starts acknowledged. Incidents created by monitors, rules, the API and workflows are not affected. Off by default.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public startIncidentsDeclaredByHandAcknowledged?: boolean = undefined;
+
+  /*
+   * Whether an open incident someone declares by hand must pick at least one
+   * on-call policy (Incidents -> Settings -> Fields & Workflow -> On-Call
+   * Policy, issue #11488; Common/Types/Incident/IncidentOnCallPolicyRequirement).
+   * Off for every project, existing and new, so nothing blocks existing flows
+   * until an owner or admin turns it on. Turning it on needs at least one
+   * active (unarchived) on-call policy in the project. On, an incident
+   * declared in the dashboard, Slack or Microsoft Teams that starts open
+   * (pages on-call) must select at least one on-call policy (or use a
+   * template that sets one); recording an already acknowledged or resolved
+   * incident leaves it optional, and incidents created by monitors, rules,
+   * the API and workflows are not affected.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require On-Call Policy When Declaring Incident",
+    description:
+      "Whether anyone declaring an open incident in the dashboard, Slack or Microsoft Teams must select at least one on-call policy. When enabled, open incidents declared by hand are refused unless at least one on-call policy is picked (or set by the template). Incidents that start acknowledged or resolved, and incidents created by monitors, rules, the API and workflows, are not affected. Off by default. Turning it on needs at least one active on-call policy.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireOnCallPolicyWhenDeclaringIncident?: boolean = undefined;
+
+  /*
    * The layout every network topology map in the project opens on (issue
    * #5378): one of the ids in Types/NetworkDevice/NetworkTopologyLayout. A
    * Project Owner or Admin sets it from the map itself (Map options ->
@@ -2654,7 +4057,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2675,6 +4078,245 @@ export default class Project extends TenantModel {
   })
   public defaultNetworkTopologyLayout?: string = undefined;
 
+  /*
+   * How long a device the project's switches, routers and network
+   * controllers saw stays on the Discovered Devices list once nothing sees
+   * it any more (issue #6389, Types/NetworkDevice/DiscoveredDeviceRetention):
+   * in days, one of the choices that module lists, or 0 to keep every
+   * device. A monitored device, a classified one and one a person added or
+   * changed always stay. A Project Owner or Admin sets it on Network ->
+   * Topology -> Discovered Devices, under More settings; refused by
+   * ProjectService unless it is one of the choices or 0. A project made
+   * before it existed starts at the default, as a new one does.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "Discovered Device Retention (Days)",
+    description:
+      "Days a discovered device stays once no longer seen: 7, 14, 30, 60, 90, 180 or 365, or 0 to keep all. Monitored and classified devices always stay.",
+    defaultValue: DEFAULT_DISCOVERED_DEVICE_RETENTION_IN_DAYS,
+    example: 30,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: DEFAULT_DISCOVERED_DEVICE_RETENTION_IN_DAYS,
+  })
+  public discoveredDeviceRetentionInDays?: number = undefined;
+
+  /*
+   * How long a resolved incident stays (issue #6903,
+   * Types/Retention/ResolvedRecordRetention): in days, one of the choices
+   * that module lists, or 0 to keep every incident - where every project
+   * starts, so an upgrade deletes nothing. Once an incident has been
+   * resolved for longer, the Workers job Incident:DeleteResolvedIncidents
+   * deletes it with everything it carries (Server/Utils/Retention/
+   * ResolvedRecordRetention says what stays however old it is), and its
+   * episode once none of the episode's incidents are left. A Project Owner
+   * or Admin sets it on Incidents -> Settings -> Data Retention; refused by
+   * ProjectService unless it is one of the choices or 0.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "Incident Retention (Days)",
+    description:
+      "Days a resolved incident is kept once resolved: 30, 60, 90, 180, 365, 730 or 1095, or 0 to keep every incident (the default). Incidents that are not resolved are never deleted.",
+    defaultValue: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
+    example: 365,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
+  })
+  public incidentRetentionInDays?: number = undefined;
+
+  /*
+   * Whether an incident whose postmortem is completed - in the project's
+   * Completed postmortem status - stays however long ago it was resolved,
+   * whatever incidentRetentionInDays says (issue #6903). On by default. A
+   * postmortem that is only drafted, by a person or by OneUptime AI, does
+   * not keep its incident: with AI drafting one for every resolved incident,
+   * that would keep them all.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Keep Incidents With a Completed Postmortem",
+    description:
+      "When on (the default), an incident whose postmortem is completed is never deleted by the incident retention, however long ago it was resolved.",
+    defaultValue: DEFAULT_KEEP_INCIDENTS_WITH_COMPLETED_POSTMORTEM,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: DEFAULT_KEEP_INCIDENTS_WITH_COMPLETED_POSTMORTEM,
+  })
+  public keepIncidentsWithCompletedPostmortem?: boolean = undefined;
+
+  /*
+   * Which postmortem statuses keep an incident while
+   * keepIncidentsWithCompletedPostmortem is on (issue #6945): their ids,
+   * or empty - where every project starts - for the project's Completed
+   * status, as before. A Project Owner or Admin adds the project's own
+   * statuses (a "Published" below Completed) on Incidents -> Settings ->
+   * Data Retention. Chosen, not worked out from where a status sits: the
+   * statuses at and below Completed all count as done, and "Not Needed" is
+   * one of them (Types/Retention/ResolvedRecordRetention says why).
+   * ProjectService refuses an empty list, and any id that is not one of
+   * the project's postmortem statuses.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Postmortem Statuses That Keep an Incident",
+    description:
+      "The ids of the postmortem statuses whose incidents the incident retention never deletes while Keep Incidents With a Completed Postmortem is on. Empty (the default) is the project's Completed status.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public keepIncidentsInPostmortemStatusIds?: Array<string> = undefined;
+
+  /*
+   * How long a resolved alert stays (issue #6903), as
+   * incidentRetentionInDays is for incidents: one of the choices, or 0 to
+   * keep every alert - the default. Deleted by the Workers job
+   * Alert:DeleteResolvedAlerts; an alert linked to an incident stays as long
+   * as the incident does. A Project Owner or Admin sets it on Alerts ->
+   * Settings -> Data Retention.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Number,
+    title: "Alert Retention (Days)",
+    description:
+      "Days a resolved alert is kept once resolved: 30, 60, 90, 180, 365, 730 or 1095, or 0 to keep every alert (the default). Alerts that are not resolved are never deleted.",
+    defaultValue: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
+  })
+  public alertRetentionInDays?: number = undefined;
+
+  /*
+   * The columns each of the project's lists shows, and their order, for
+   * everyone who has not chosen columns of their own for it: a list's key
+   * (a ModelTable's userPreferencesKey) to { order, hidden } column ids
+   * (Types/Table/DefaultTableColumns). A Project Owner or Admin sets a
+   * list's from its Customize Columns ("Show these columns to everyone in
+   * this project"); a person's own choice wins over it, and Reset to
+   * default brings them back to it. Empty: every list shows its own
+   * columns, as it always did. Refused by ProjectService unless it reads as
+   * layouts, and read through DefaultTableColumnsUtil.parse. It comes with
+   * the project list the Dashboard reads as it starts, so a list draws the
+   * project's columns from its first paint.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Default Table Columns",
+    description:
+      "The columns each list shows, and their order, for everyone in the project who has not chosen their own: a list's key to its column ids in order and the ones hidden. Empty: every list shows its own columns.",
+    example:
+      '{"incidents-table": {"order": ["incidentNumber", "title", "currentIncidentState"], "hidden": ["labels"]}}',
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public defaultTableColumns?: JSONObject = undefined;
+
   @ColumnAccessControl({
     create: [Permission.User],
     read: [
@@ -2683,7 +4325,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2713,7 +4355,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2757,7 +4399,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2804,7 +4446,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2852,7 +4494,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2915,7 +4557,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2945,7 +4587,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -2975,7 +4617,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3005,7 +4647,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3013,7 +4655,10 @@ export default class Project extends TenantModel {
   @TableColumn({
     manyToOneRelationColumn: "alertInvestigationMinimumSeverityId",
     type: TableColumnType.Entity,
-    modelType: AlertSeverity,
+    // Lazy: AlertSeverity imports Project back (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return AlertSeverity;
+    },
     title: "Alert Investigation Minimum Severity",
     description:
       "Only alerts at or above this severity are investigated automatically by AI. Unset means every alert is investigated, whatever its severity.",
@@ -3040,7 +4685,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3068,7 +4713,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3095,7 +4740,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3122,7 +4767,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3149,7 +4794,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3176,7 +4821,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3203,7 +4848,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3230,7 +4875,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3257,7 +4902,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3265,7 +4910,10 @@ export default class Project extends TenantModel {
   @TableColumn({
     manyToOneRelationColumn: "incidentInvestigationMinimumSeverityId",
     type: TableColumnType.Entity,
-    modelType: IncidentSeverity,
+    // Lazy: IncidentSeverity imports Project back (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return IncidentSeverity;
+    },
     title: "Incident Investigation Minimum Severity",
     description:
       "Only incidents at or above this severity are investigated automatically by AI. Unset means every incident is investigated, whatever its severity.",
@@ -3292,7 +4940,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3319,7 +4967,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3346,7 +4994,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3373,7 +5021,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3400,7 +5048,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3427,7 +5075,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3454,7 +5102,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
@@ -3481,7 +5129,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -3513,7 +5161,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -3614,7 +5262,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -3659,7 +5307,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [],
@@ -4025,7 +5673,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -4037,7 +5685,10 @@ export default class Project extends TenantModel {
     manyToOneRelationColumn: "resellerId",
     type: TableColumnType.Entity,
     hideColumnInDocumentation: true,
-    modelType: Reseller,
+    // Lazy: Reseller imports User, which imports Project back (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return Reseller;
+    },
     title: "Reseller",
     description: "Relation to Reseller Resource in which this object belongs",
   })
@@ -4063,7 +5714,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -4096,7 +5747,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -4107,7 +5758,10 @@ export default class Project extends TenantModel {
   @TableColumn({
     manyToOneRelationColumn: "resellerPlanId",
     type: TableColumnType.Entity,
-    modelType: ResellerPlan,
+    // Lazy: ResellerPlan imports User, which imports Project back (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return ResellerPlan;
+    },
     hideColumnInDocumentation: true,
     title: "ResellerPlan",
     description:
@@ -4135,7 +5789,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -4165,13 +5819,20 @@ export default class Project extends TenantModel {
     read: [],
     update: [],
   })
+  /*
+   * Nobody reads it through the API, and no relation reads it either: it
+   * was marked readable through a relation, so every member read it through
+   * the project of any record they read - an incident's, a monitor's - which
+   * the column's own read, empty, never let anyone do (#10281). OneUptime
+   * reads it as itself to find the project a reseller's tier change is for
+   * (ResellerPlanAPI).
+   */
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "License ID",
     hideColumnInDocumentation: true,
     description: "License ID from a OneUptime Reseller",
-    canReadOnRelationQuery: true,
   })
   @Column({
     nullable: true,
@@ -4198,7 +5859,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
       Permission.BillingAdmin,
       Permission.BillingMember,
@@ -4251,7 +5912,8 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
     ],
     update: [Permission.ProjectOwner, Permission.ProjectAdmin],
   })
@@ -4305,7 +5967,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4333,6 +5995,104 @@ export default class Project extends TenantModel {
   public doNotAddGlobalProbesByDefaultOnNewMonitors?: boolean = undefined;
 
   /*
+   * Require a secret on every incoming request (issue #7526): while it is on,
+   * a request to any Incoming Request monitor of the project is refused,
+   * before it counts as a heartbeat or reaches the monitor's criteria, unless
+   * it sends one of the project's incoming request secrets
+   * (IncomingRequestSecret; Types/Monitor/IncomingMonitor/IncomingRequestSecret
+   * says how). Everyone in the project reads it, so a monitor's page can say
+   * its senders need a secret; those who manage the secrets change it:
+   * owners, admins and a custom role given Edit Incoming Request Secret
+   * (issue #8502), the one column of the project that permission opens. It
+   * cannot be turned on while the project has no secret that covers a
+   * monitor (ProjectService), so turning it on never refuses every sender at
+   * once by mistake.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditIncomingRequestSecret,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Boolean,
+    isDefaultValueColumn: false,
+    title: "Require Incoming Request Secret",
+    description:
+      "When on, requests to this project's Incoming Request monitors are refused with 401 unless they send one of the project's incoming request secrets, in the X-OneUptime-Secret header or as a Bearer token. Needs at least one incoming request secret to turn on.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  public requireIncomingRequestSecret?: boolean = undefined;
+
+  /*
+   * Require unique names (#10761): while it is on, a monitor, a template, a
+   * connection or any other kind a model marks @UniqueNameWhenRequired
+   * cannot take a name another record of its kind in the project has - case
+   * and spacing aside - on a create or a rename, over the Dashboard, the API
+   * and Terraform alike (Server/Utils/Database/RequiredUniqueNames). Names
+   * the project already holds twice stay as they are until someone renames
+   * them, so turning it on never fails: Project Settings > Project lists
+   * them. Off, names may repeat, and the Dashboard still warns when a form
+   * takes a name another record has.
+   *
+   * On for new projects (ProjectService.applyNewProjectNameDefaults), never
+   * by this column's default, which stays off: an upgrade must not start
+   * refusing the writes of API clients and Terraform configurations that
+   * rely on names repeating, and a default reaches the generated Terraform
+   * provider as a static default that would switch Terraform-managed
+   * projects on at their next apply. Everyone in the project reads it, so a
+   * form can say a name will be refused; owners and admins change it.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Unique Names",
+    description:
+      "When on, two monitors, templates or other records of one kind cannot share a name in this project, case and spacing aside. On for new projects.",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireUniqueNames?: boolean = undefined;
+
+  /*
    * Use global Runners (Runbooks -> Runners): one switch for the whole
    * project, on by default, like global probes. While it is on, a step that
    * picked no Runner of its own runs on one of the Runners OneUptime runs
@@ -4350,7 +6110,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4466,6 +6226,81 @@ export default class Project extends TenantModel {
   })
   public defaultTelemetryRetentionInDays?: number = undefined;
 
+  /*
+   * Per-project exception to the server-wide Maximum Telemetry Retention
+   * (GlobalConfig.maxTelemetryRetentionInDays, issue #11838). Set only by
+   * master admins (Admin Dashboard > Projects > a project). Empty inherits
+   * the server-wide maximum; 0 lifts it for this project; a positive integer
+   * sets this project's own maximum in days.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Maximum Telemetry Retention (Days)",
+    description:
+      "Set by the instance admin. The longest this project may keep telemetry (logs, traces, metrics, profiles and security events), in days. Empty: the server-wide maximum. 0: no limit for this project.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxTelemetryRetentionInDays?: number = undefined;
+
+  /*
+   * Whether the project's telemetry usage is published as metrics of its
+   * own (issue #6355): oneuptime.telemetry.usage.bytes, every 5 minutes,
+   * per signal and per service or resource, counted as the telemetry
+   * arrives (TelemetryIngestAttribution, TelemetryUsageMetrics). Off by
+   * default: with it off, ingest does no extra work and nothing is written.
+   * The metrics are free: they are not counted as usage, nor billed.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    isDefaultValueColumn: true,
+    required: false,
+    title: "Publish Usage as Metrics",
+    description:
+      "Publish the project's telemetry usage as the metric oneuptime.telemetry.usage.bytes every 5 minutes, per signal and per service or resource, so usage can be charted and alerted on. These metrics are not counted as usage or billed.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public publishTelemetryUsageMetrics?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -4528,7 +6363,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4579,7 +6414,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4613,7 +6448,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4652,7 +6487,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4702,7 +6537,7 @@ export default class Project extends TenantModel {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ],
     update: [
@@ -4727,4 +6562,589 @@ export default class Project extends TenantModel {
     default: false,
   })
   public recordAndTranscribeIncidentCalls?: boolean = undefined;
+
+  /*
+   * Public Note Approval (Incidents > Settings > Public Note Approval): a
+   * public note on an incident or an episode waits for the project's
+   * approvers before anything outside the team sees it
+   * (Types/StatusPage/PublicNoteApproval). Off by default, for new projects
+   * too: a project that never turns it on posts public notes as before.
+   * Project Owner or Project Admin, like the other switches of how a
+   * project's incidents behave; turning it on needs an approval step that
+   * names somebody (ProjectService).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Approval for Incident Public Notes",
+    description:
+      "When enabled, a public note on an incident or an incident episode is published - shown on status pages, sent to subscribers and posted to chat channels - only once the project's incident approvers approve it (PublicNoteApprovalStep). Edits of published notes wait for approval too. Off by default. Turning it on needs at least one approval step.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireApprovalForIncidentPublicNotes?: boolean = undefined;
+
+  // The same, for scheduled maintenance events' public notes.
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Approval for Scheduled Maintenance Public Notes",
+    description:
+      "When enabled, a public note on a maintenance event is published - shown on status pages, sent to subscribers and posted to chat channels - only once the project's scheduled maintenance approvers approve it (PublicNoteApprovalStep). Edits of published notes wait for approval too. Off by default. Turning it on needs at least one approval step.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public requireApprovalForScheduledMaintenancePublicNotes?: boolean =
+    undefined;
+
+  /*
+   * Whether OneUptime may record how this project's members use the
+   * Dashboard's setup pages (issue #6834), on while this is false. On
+   * OneUptime Cloud only, and only for members who pressed "Accept all"
+   * and did not switch it off themselves (User.disableDashboardRecording),
+   * with everything typed or stored masked. An organisation that wants
+   * none of it switches it off here, in Project Settings: then nobody is
+   * recorded while working in the project. Every member reads it, because
+   * each member's browser decides before it records; Project Owner or
+   * Project Admin changes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Disable Dashboard Recording",
+    description:
+      "When true, OneUptime never records how members use the dashboard while working in this project. Recording happens only on OneUptime Cloud, only for members who accepted analytics, and only on the setup pages, with what they type or store masked.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public disableDashboardRecording?: boolean = undefined;
+
+  /*
+   * Telemetry ingestion budgets for this project, across all signals combined
+   * (total) and per signal (TelemetryIngestionBudget): set by the master
+   * admin only (Admin Dashboard > Projects > the project > Ingestion
+   * Budgets), so `create` and `update` are empty - the project's own admins
+   * can see the budget they are held to but cannot raise it. Empty is the
+   * instance default (GlobalConfig), 0 is no limit for this project. Read by
+   * the ingest path through TelemetryIngestionBudgetSettings' one-minute
+   * cache, which ProjectService clears on this server when one changes.
+   */
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted decompressed as it arrives; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send telemetry across all signals combined, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Logs Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most logs this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public logsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Traces Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most traces this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public tracesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Metrics Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most metrics this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public metricsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Profiles Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most profiles this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public profilesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Security Events Daily Budget (GB)",
+    description:
+      "Set by the instance admin. The most security events this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public securityEventsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Logs Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send logs, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public logsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Traces Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send traces, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public tracesIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Metrics Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send metrics, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public metricsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Profiles Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send profiles, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public profilesIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Security Events Rate Limit (MB per second)",
+    description:
+      "Set by the instance admin. The fastest this project may send security events, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  /*
+   * Per-signal daily budget shares set by Project Owners and Project Admins
+   * on Project Settings > Telemetry & APM > Usage (issue #11838): subdivides
+   * the project's total (and any admin per-signal) daily budget so one noisy
+   * signal cannot consume the rest. Never exceeds the project's effective
+   * ceiling; held to it if the instance admin lowers the ceiling later.
+   * Leave empty for no signal limit of the project's own.
+   */
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Logs Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Project Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectLogsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Traces Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Project Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
+    example: 10,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectTracesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Metrics Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Project Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectMetricsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Profiles Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Project Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectProfilesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Project Security Events Daily Budget Share (GB)",
+    description:
+      "Set by Project Owners or Project Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
+    example: 5,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public projectSecurityEventsDailyIngestionBudgetInGB?: number = undefined;
+
+  /*
+   * What the project came to do (issue #6803): the goals its owner ticked
+   * when Home asked "What do you want to do first?", as ProjectGoal values
+   * (Types/WelcomeChecklist/ProjectGoal). Null: never answered. Empty: the
+   * question was skipped. Read it with parseProjectGoals.
+   *
+   * Every member reads it - the Welcome checklist on Home is built from it,
+   * and #6814 starts a project's products from it. Nobody writes it through
+   * the API: it is chosen through POST /welcome-checklist/goals, which only
+   * an Owner or Admin may call (WelcomeChecklistAPI).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Goals",
+    description:
+      "What the project came to do, as its owner answered on Home: uptime, on_call, status_page, telemetry, infrastructure, import or explore. Empty: the question was skipped. Not set: never answered.",
+    example: '["uptime", "status_page"]',
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public goals?: Array<string> = undefined;
+
+  /*
+   * The Welcome checklist's state, kept on the server so every member and
+   * every device sees the same checklist (issue #6803,
+   * Types/WelcomeChecklist/WelcomeChecklistState): when the goals were
+   * chosen and by whom, when the checklist finished, and the members who
+   * hid it for themselves. Null on a project from before the checklist was
+   * kept here; a project created now starts with startedWithOutcomes.
+   *
+   * Internal: read and written only by the server (WelcomeChecklistService),
+   * which answers Home with what it means for the person asking.
+   */
+  @ColumnAccessControl({
+    create: [Permission.User],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.JSON,
+    title: "Welcome Checklist State",
+    description:
+      "When the project's goals were chosen, when its Welcome checklist finished, and the members who hid it. Managed by the server.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public welcomeChecklistState?: JSONObject = undefined;
+
+  /*
+   * The products the project hides (issue #6814,
+   * Types/Product/ProjectProducts): left out of the products menu's
+   * categories, Home and Search's list, and kept under More products. Null:
+   * nothing chosen, every product shown, as for every new project. Only a
+   * member hides a product; a list an older version set from the project's
+   * goals reads as nothing chosen. Read it with parseProjectProductSettings.
+   *
+   * Every member reads it, with the project (ProjectAPI's
+   * list-user-projects), so the menu draws the project's products on its
+   * first paint. Nobody writes it through the API: Project Settings >
+   * Products changes it through ProjectProductsAPI, which checks who may and
+   * what is in use (ProjectProductsService).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Product Settings",
+    description:
+      "The products a member hid from this project's menu, Home and Search's list on Project Settings > Products. A hidden product still works and is found by Search. Not set: every product is shown.",
+    example:
+      '{"hidden": ["kubernetes", "docker"], "keptHiddenWithData": [], "chosenBy": "member"}',
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public productSettings?: JSONObject = undefined;
+
+  /*
+   * Guided member onboarding configuration (issue #11797,
+   * Types/MemberOnboarding/MemberOnboarding): whether newly joined members are
+   * taken straight to guided onboarding on first entry, whether each step
+   * (phone, chat workspace, test page, custom team instructions) is required,
+   * optional or off, and the project's custom onboarding instructions.
+   *
+   * Internal: read and written through MemberOnboardingAPI, which enforces
+   * project permissions and validates markdown & link schemes.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.JSON,
+    title: "Member Onboarding Config",
+    description:
+      "Project settings for guided member onboarding: step requirements, automatic open on join, and custom team instructions. Managed through MemberOnboardingAPI.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public memberOnboardingConfig?: JSONObject = undefined;
+
+  /*
+   * KEPT FOR THE RELEASE BEFORE, AND READ BY NOTHING HERE.
+   *
+   * Whether this was a sample project (issue #6808), when OneUptime still
+   * made them. Every one was deleted (RemoveSampleProject1809180800000), and
+   * nothing sets this any more.
+   *
+   * The column stays until a later release drops it (expand, then
+   * contract): the pods of the release before keep serving while a
+   * release's migrations run, and they filter every probe's claim of its
+   * monitors on it, and name it in every insert into "Project" - dropped,
+   * no probe check ran until the last of them was gone.
+   * KeepSampleProjectColumns1809183500000 puts it back where 15.0.0 already
+   * dropped it. Read and written by nobody, hidden from the documentation.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.Boolean,
+    isDefaultValueColumn: true,
+    defaultValue: false,
+    title: "Is Sample Project",
+    description:
+      "Kept for the release before: whether this was a sample project. Always false.",
+    hideColumnInDocumentation: true,
+    example: "false",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  public isSampleProject?: boolean = undefined;
 }

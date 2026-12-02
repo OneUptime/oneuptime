@@ -1,5 +1,12 @@
 import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import {
+  ON_CALL_PAGE_MERGE_UNKNOWN_PAGE,
+  ON_CALL_PAGE_MERGE_UNNAMED_POLICY,
+  OnCallPageCoverKind,
+  OnCallPageCoverName,
+  readOnCallPageMergedLine,
+} from "../../../Types/OnCallDutyPolicy/OnCallPageMerge";
 import { readAwayUntil } from "../../../Types/OnCallDutyPolicy/AwayTimelineMessage";
 import {
   ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX,
@@ -26,11 +33,36 @@ import {
   describeOnCallAcknowledgementTimeout,
   getOnCallPageAgainPlaceWithLast,
 } from "../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
+import {
+  ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+  OnCallPageChannel,
+  OnCallPageNotificationEvent,
+  OnCallPageNotificationNews,
+  getOnCallPageChannelName,
+  sortOnCallPageChannels,
+} from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { getCallMachineAnsweredFeedSentence } from "../../../Types/OnCallDutyPolicy/OnCallSentLine";
 import FeedMarkdown, {
   MarkdownText,
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
 import ProductBrandingText from "../ProductBrandingText";
+
+/*
+ * What follows "did not answer the phone call ..." of a call a machine
+ * answered (#6594): " It went to voicemail, and a message was left.", so a
+ * responder knows the person may hear it. Empty for a call that rang out or
+ * found the line busy.
+ */
+function getMachineAnsweredClause(
+  notification: OnCallPageNotificationNews,
+): MarkdownText {
+  const sentence: string | null = getCallMachineAnsweredFeedSentence(
+    notification.callOutcome,
+  );
+
+  return sentence ? mdText` ${sentence}` : FeedMarkdown.empty();
+}
 
 /*
  * THE FEED ENTRIES OF AN ON-CALL RUN.
@@ -48,12 +80,36 @@ import ProductBrandingText from "../ProductBrandingText";
  * (FeedBurstKind.OnCall):
  *
  *   On-call policy PolicyX started paging.
- *   On-call policy PolicyX paged Nitin Kumar at First line (Level 1 of 3,
- *     schedule Primary). Notification sent by SMS.
+ *   On-call policy PolicyX paged Nitin Kumar via push notification and
+ *     email at First line (Level 1 of 3, schedule Primary).
  *   On-call policy PolicyX paged nobody at Night shift (Level 3 of 3): this
  *     escalation rule has no responders.
  *   On-call policy PolicyX stopped paging because the incident is
  *     acknowledged or resolved.
+ *
+ * HOW EACH PAGE REACHED ITS PERSON, AND HOW THEY ANSWERED (OnCallPageChannel).
+ * A page sent names the channels its notifications went out by; a
+ * notification the person's own On-Call Rules send later - a call after
+ * ten minutes, a push repeated until they answer - is an entry of its own,
+ * and so is one that could not be sent, and a call that rang and was not
+ * picked up; an answer names the channel it came from. A review after the
+ * incident reads who was reached, how, when, and what they did:
+ *
+ *   On-call policy PolicyX paged Nitin Kumar via push notification and
+ *     email at Level 1 of 3.
+ *   On-call policy PolicyX could not page Nitin Kumar via SMS at Level 1
+ *     of 3.
+ *   On-call policy PolicyX paged Nitin Kumar again via phone call at Level
+ *     1 of 3.
+ *   Nitin Kumar did not answer the phone call from on-call policy PolicyX
+ *     at Level 1 of 3.
+ *   Nitin Kumar acknowledged the page from on-call policy PolicyX at Level
+ *     1 of 3 via phone call.
+ *
+ * A notification that could not be sent never says why in the feed: the
+ * reasons a provider gives can hold the person's phone number or email
+ * address. The person's own On-Call Logs, and the record's Notification
+ * Logs, say why.
  *
  * A level that pages nobody holds no wait (OnCallEmptyLevel): its own line
  * says the next level was paged at once, after a line for each schedule or
@@ -105,8 +161,8 @@ import ProductBrandingText from "../ProductBrandingText";
  * the page (Types/OnCallDutyPolicy/OnCallDirectPage) - reads the same way,
  * with whoever started it where the policy is, and no escalation rule:
  *
- *   Workflow Page the on-call engineer paged Nitin Kumar, on call in
- *     schedule Primary. Notification sent by SMS.
+ *   Workflow Page the on-call engineer paged Nitin Kumar via SMS, on call
+ *     in schedule Primary.
  *   Workflow Page the on-call engineer paged nobody: nobody was on call in
  *     schedule Secondary.
  *   Workflow Page the on-call engineer stopped paging because the incident
@@ -167,8 +223,20 @@ export interface OnCallStepFeedTextInput {
   recipient?: MarkdownText | undefined;
   // Who the page was meant for, when a user override sent it to someone else.
   overriddenUser?: MarkdownText | undefined;
-  // What the step itself says: "Notification sent by SMS.", why it was skipped.
+  // What the step itself says: why it was skipped, why it failed.
   statusMessage?: string | undefined;
+  /*
+   * An observer's page (OnCallObserverPage): answered, the person has seen
+   * it - the record is not acknowledged by that.
+   */
+  isObserverPage?: boolean | undefined;
+  /*
+   * How the page reached the person, or how they answered it
+   * (OnCallPageChannel): for a page sent, the channels its notifications
+   * went out by; for one acknowledged or escalated, the channel they
+   * answered from. Empty or unset when no notification says.
+   */
+  channels?: Array<OnCallPageChannel> | undefined;
 }
 
 export interface OnCallRunStatusFeedTextInput {
@@ -200,8 +268,15 @@ export interface OnCallDirectPageStepFeedTextInput {
   recipient?: MarkdownText | undefined;
   // Who the page was meant for, when a user override sent it to someone else.
   overriddenUser?: MarkdownText | undefined;
-  // What the step itself says: "Notification sent by SMS.", why it was skipped.
+  // What the step itself says: why it was skipped, why it failed.
   statusMessage?: string | undefined;
+  // An observer's page (OnCallObserverPage): answered, the person has seen it.
+  isObserverPage?: boolean | undefined;
+  /*
+   * How the page reached the person, or how they answered it
+   * (OnCallStepFeedTextInput.channels).
+   */
+  channels?: Array<OnCallPageChannel> | undefined;
 }
 
 export interface OnCallDirectPageStatusFeedTextInput {
@@ -241,6 +316,54 @@ const getRuleName: (ruleName: string | undefined) => string = (
   ruleName: string | undefined,
 ): string => {
   return (ruleName || "").trim() || UNNAMED_RULE;
+};
+
+/*
+ * Channels as a sentence lists them, each once and in the list's order
+ * (OnCallPageChannel): "SMS", "SMS and email", "phone call, SMS and email".
+ */
+const getChannelList: (channels: Array<OnCallPageChannel>) => MarkdownText = (
+  channels: Array<OnCallPageChannel>,
+): MarkdownText => {
+  const names: Array<MarkdownText> = sortOnCallPageChannels(channels).map(
+    (channel: OnCallPageChannel): MarkdownText => {
+      return mdText`${getOnCallPageChannelName(channel)}`;
+    },
+  );
+
+  if (names.length <= 1) {
+    return names[0] || FeedMarkdown.empty();
+  }
+
+  return mdText`${FeedMarkdown.join(names.slice(0, -1), ", ")} and ${names[names.length - 1]!}`;
+};
+
+/*
+ * How a page reached its person, or how they answered it, as it follows the
+ * words it is about: " via SMS and email". Nothing when no channel is known.
+ */
+const getVia: (
+  channels: Array<OnCallPageChannel> | undefined,
+) => MarkdownText = (
+  channels: Array<OnCallPageChannel> | undefined,
+): MarkdownText => {
+  if (!channels || sortOnCallPageChannels(channels).length === 0) {
+    return FeedMarkdown.empty();
+  }
+
+  return mdText` via ${getChannelList(channels)}`;
+};
+
+/*
+ * Whether a step's rule clause ends with the team the person was paged as a
+ * member of (getRuleClause): a channel said after it is set apart by a
+ * comma - "as a member of **Payments**, via phone call" - so it is not read
+ * as part of the team.
+ */
+const hasTeamClause: (input: {
+  teamName?: string | undefined;
+}) => boolean = (input: { teamName?: string | undefined }): boolean => {
+  return Boolean((input.teamName || "").trim());
 };
 
 /*
@@ -344,14 +467,20 @@ const asSentence: (message: string) => MarkdownText = (
  * What a step said about itself, as its own sentence, or nothing. A person
  * away with nobody to cover gets their return time as a moment the
  * Dashboard shows in each reader's own zone, rather than the UTC the run
- * writes it in. A page escalated says so in its headline already.
+ * writes it in. A page escalated says so in its headline already, and so
+ * does a page sent: "Alert Sent" said only that it was, under a sentence
+ * that says who it reached and via what.
  */
 const getStepMessageSentence: (
   statusMessage: string | undefined,
 ) => MarkdownText = (statusMessage: string | undefined): MarkdownText => {
   const message: string = (statusMessage || "").trim();
 
-  if (!message || isOnCallPagePassedOnStatusMessage(message)) {
+  if (
+    !message ||
+    isOnCallPagePassedOnStatusMessage(message) ||
+    message.toLowerCase() === ON_CALL_PAGE_SENT_STATUS_MESSAGE.toLowerCase()
+  ) {
     return FeedMarkdown.empty();
   }
 
@@ -362,6 +491,23 @@ const getStepMessageSentence: (
   }
 
   return asSentence(message);
+};
+
+/*
+ * Whether a step's headline is all there is to say of its answer: a page
+ * acknowledged - or, for an observer, seen. Its message only said it again,
+ * with the person's email address in it ("Incident acknowledged by Nitin
+ * Kumar (nitin@example.com)"), under a headline that names them and how
+ * they answered.
+ */
+const isAnswerSaidInHeadline: (
+  status: OnCallDutyExecutionLogTimelineStatus,
+) => boolean = (status: OnCallDutyExecutionLogTimelineStatus): boolean => {
+  return (
+    status === OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged ||
+    // A merged page: the headline names the policy paging them already.
+    status === OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
+  );
 };
 
 /*
@@ -412,6 +558,39 @@ const isSaidInItsOwnWords: (input: OnCallStepFeedTextInput) => boolean = (
   return (
     Boolean((input.teamName || "").trim()) && !(input.scheduleName || "").trim()
   );
+};
+
+/*
+ * What a merged page's line says is paging them already (OnCallPageMerge):
+ * "on-call policy **Payments**", or - merged into a direct page (#8859) -
+ * "**Jane Doe**", who paged them from a chat, or "workflow **Nightly
+ * Checks**". A line that names no policy says "another on-call policy",
+ * unbolded: it is no name. One that cannot be read says "another page": the
+ * page it stands on may be a policy's or one sent directly.
+ */
+const getAlreadyPagedBy: (statusMessage: string | undefined) => MarkdownText = (
+  statusMessage: string | undefined,
+): MarkdownText => {
+  const by: OnCallPageCoverName | null =
+    readOnCallPageMergedLine(statusMessage);
+
+  if (!by) {
+    return mdText`${ON_CALL_PAGE_MERGE_UNKNOWN_PAGE}`;
+  }
+
+  if (by?.name && by.kind === OnCallPageCoverKind.PersonPage) {
+    return mdText`**${by.name}**`;
+  }
+
+  if (by?.name && by.kind === OnCallPageCoverKind.WorkflowPage) {
+    return mdText`workflow **${by.name}**`;
+  }
+
+  if (by?.name) {
+    return mdText`on-call policy **${by.name}**`;
+  }
+
+  return mdText`${ON_CALL_PAGE_MERGE_UNNAMED_POLICY}`;
 };
 
 // Who was (or was not) paged, by which policy, at which rule.
@@ -465,24 +644,47 @@ const getStepHeadline: (input: OnCallStepFeedTextInput) => MarkdownText = (
   const recipient: MarkdownText = mdText`**${input.recipient!}**`;
   const rule: MarkdownText = getRuleClause(input);
 
+  /*
+   * How the page reached them, right after their name: "paged **Nitin**
+   * via SMS and email at ...". How they answered, at the end, after the
+   * rule: "... at **Level 1 of 3** via phone call".
+   */
+  const via: MarkdownText = getVia(input.channels);
+  const answeredVia: MarkdownText =
+    hasMarkdown(via) && hasTeamClause(input) ? mdText`,${via}` : via;
+
   switch (input.status) {
     case OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged:
+      // An observer saw it: they did not take the record on.
+      if (input.isObserverPage) {
+        return mdText`${recipient} has seen the page from ${getPolicy(
+          input.policyLink,
+          { isInSentence: true },
+        )} at ${rule}${answeredVia}, as an observer.`;
+      }
+
       return mdText`${recipient} acknowledged the page from ${getPolicy(
         input.policyLink,
         { isInSentence: true },
-      )} at ${rule}.`;
+      )} at ${rule}${answeredVia}.`;
     // They could not take it, and escalated it (OnCallPagePassOn).
     case OnCallDutyExecutionLogTimelineStatus.PassedOn:
       return mdText`${recipient} escalated the page from ${getPolicy(
         input.policyLink,
         { isInSentence: true },
-      )} at ${rule}.`;
+      )} at ${rule}${answeredVia}.`;
     case OnCallDutyExecutionLogTimelineStatus.Error:
       return mdText`${policy} could not page ${recipient} at ${rule}.`;
     case OnCallDutyExecutionLogTimelineStatus.Skipped:
       return mdText`${policy} did not page ${recipient} at ${rule}.`;
     case OnCallDutyExecutionLogTimelineStatus.NotificationSent:
-      return mdText`${policy} paged ${recipient} at ${rule}.`;
+      return mdText`${policy} paged ${recipient}${via} at ${rule}.`;
+    /*
+     * Their page was merged into their open page from another run
+     * (OnCallPageMerge): that page reaches them for this one too.
+     */
+    case OnCallDutyExecutionLogTimelineStatus.AlreadyPaged:
+      return mdText`${policy} did not page ${recipient} again at ${rule}: ${getAlreadyPagedBy(input.statusMessage)} is paging them about this already.`;
     default:
       return mdText`${policy} is paging ${recipient} at ${rule}.`;
   }
@@ -661,25 +863,41 @@ const getDirectPageStepHeadline: (
 
   const recipient: MarkdownText = mdText`**${input.recipient!}**`;
   const via: MarkdownText = getDirectPageVia(input);
+  // How the page reached them, or how they answered it (getStepHeadline).
+  const channels: MarkdownText = getVia(input.channels);
 
   switch (input.status) {
     case OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged:
+      // An observer saw it: they did not take the record on.
+      if (input.isObserverPage) {
+        return mdText`${recipient} has seen the page from ${getDirectPagePager(
+          input.pager,
+          { isInSentence: true },
+        )}${channels}, as an observer.`;
+      }
+
       return mdText`${recipient} acknowledged the page from ${getDirectPagePager(
         input.pager,
         { isInSentence: true },
-      )}.`;
+      )}${channels}.`;
     // They could not take it, and escalated it (OnCallPagePassOn).
     case OnCallDutyExecutionLogTimelineStatus.PassedOn:
       return mdText`${recipient} escalated the page from ${getDirectPagePager(
         input.pager,
         { isInSentence: true },
-      )}.`;
+      )}${channels}.`;
     case OnCallDutyExecutionLogTimelineStatus.Error:
       return mdText`${pager} could not page ${recipient}${via}.`;
     case OnCallDutyExecutionLogTimelineStatus.Skipped:
       return mdText`${pager} did not page ${recipient}${via}.`;
     case OnCallDutyExecutionLogTimelineStatus.NotificationSent:
-      return mdText`${pager} paged ${recipient}${via}.`;
+      return mdText`${pager} paged ${recipient}${channels}${via}.`;
+    /*
+     * A workflow's page of them was merged into their open page from
+     * another run (OnCallPageMerge, #8859): that page reaches them for it.
+     */
+    case OnCallDutyExecutionLogTimelineStatus.AlreadyPaged:
+      return mdText`${pager} did not page ${recipient} again${via}: ${getAlreadyPagedBy(input.statusMessage)} is paging them about this already.`;
     default:
       return mdText`${pager} is paging ${recipient}${via}.`;
   }
@@ -779,15 +997,113 @@ export default class OnCallFeedText {
       );
     }
 
-    const messageSentence: MarkdownText = getStepMessageSentence(
-      input.statusMessage,
-    );
+    const messageSentence: MarkdownText = isAnswerSaidInHeadline(input.status)
+      ? FeedMarkdown.empty()
+      : getStepMessageSentence(input.statusMessage);
 
     if (hasMarkdown(messageSentence)) {
       sentences.push(messageSentence);
     }
 
     return FeedMarkdown.join(sentences, "\n\n").toString();
+  }
+
+  /*
+   * A notification of a person's page told of after the page's own entry:
+   * one their On-Call Rules sent later, one that could not be sent, or a
+   * call they did not pick up (getOnCallPageNotificationNews says which,
+   * and by which channels).
+   *
+   *   On-call policy PolicyX paged Nitin Kumar again via phone call at
+   *     Level 1 of 3.
+   *   On-call policy PolicyX could not page Nitin Kumar via SMS at Level 1
+   *     of 3.
+   *   Nitin Kumar did not answer the phone call from on-call policy
+   *     PolicyX at Level 1 of 3.
+   *   Nitin Kumar did not answer the phone call from on-call policy
+   *     PolicyX at Level 1 of 3. It went to voicemail, and a message was
+   *     left.
+   *
+   * Never why one could not be sent (see the header), nor whether a call
+   * rang out or found the line busy - but a call a machine answered says
+   * so (#6594): the person may hear the message. Empty without a person or
+   * a channel: there is nothing to tell.
+   */
+  public static getStepNotificationMarkdown(
+    input: OnCallStepFeedTextInput,
+    notification: OnCallPageNotificationNews,
+  ): string {
+    if (!hasMarkdown(input.recipient)) {
+      return "";
+    }
+
+    const via: MarkdownText = getVia(notification.channels);
+
+    if (!hasMarkdown(via)) {
+      return "";
+    }
+
+    const policy: MarkdownText = getPolicy(input.policyLink);
+    const recipient: MarkdownText = mdText`**${input.recipient!}**`;
+    const rule: MarkdownText = getRuleClause(input);
+
+    if (notification.event === OnCallPageNotificationEvent.Failed) {
+      return mdText`${policy} could not page ${recipient}${via} at ${rule}.`.toString();
+    }
+
+    // Said of the person, as their answer is: "Nitin did not answer ...".
+    if (notification.event === OnCallPageNotificationEvent.NotAnswered) {
+      return mdText`${recipient} did not answer the ${getChannelList(
+        notification.channels,
+      )} from ${getPolicy(input.policyLink, { isInSentence: true })} at ${rule}.${getMachineAnsweredClause(notification)}`.toString();
+    }
+
+    const again: MarkdownText = notification.isPagedBefore
+      ? mdText` again`
+      : FeedMarkdown.empty();
+
+    return mdText`${policy} paged ${recipient}${again}${via} at ${rule}.`.toString();
+  }
+
+  /*
+   * The same for a direct page: "Workflow Page SRE paged Nitin Kumar again
+   * via phone call, on call in schedule Primary.", "Nitin Kumar did not
+   * answer the phone call from workflow Page SRE."
+   */
+  public static getDirectPageStepNotificationMarkdown(
+    input: OnCallDirectPageStepFeedTextInput,
+    notification: OnCallPageNotificationNews,
+  ): string {
+    if (!hasMarkdown(input.recipient)) {
+      return "";
+    }
+
+    const channels: MarkdownText = getVia(notification.channels);
+
+    if (!hasMarkdown(channels)) {
+      return "";
+    }
+
+    const pager: MarkdownText = getDirectPagePager(input.pager);
+    const recipient: MarkdownText = mdText`**${input.recipient!}**`;
+    const via: MarkdownText = getDirectPageVia(input);
+
+    if (notification.event === OnCallPageNotificationEvent.Failed) {
+      return mdText`${pager} could not page ${recipient}${channels}${via}.`.toString();
+    }
+
+    // As an answer to a direct page is said: of the person, from the pager.
+    if (notification.event === OnCallPageNotificationEvent.NotAnswered) {
+      return mdText`${recipient} did not answer the ${getChannelList(
+        notification.channels,
+      )} from ${getDirectPagePager(input.pager, { isInSentence: true })}.${getMachineAnsweredClause(notification)}`.toString();
+    }
+
+    const again: MarkdownText = notification.isPagedBefore
+      ? mdText` again`
+      : FeedMarkdown.empty();
+
+    return mdText`${pager} paged ${recipient}${again}${channels}${via}.`.toString();
   }
 
   /*
@@ -804,15 +1120,24 @@ export default class OnCallFeedText {
     isStartedBySomeone: boolean;
     startedByWorkflowName?: string | undefined;
     startedEarlyReason?: string | undefined;
+    /*
+     * An observer's page (OnCallObserverPage): "On-call policy PolicyX
+     * started paging as observers." - its people are kept informed.
+     */
+    isObserverPage?: boolean | undefined;
   }): string {
+    const asObservers: MarkdownText = data.isObserverPage
+      ? mdText` as observers`
+      : FeedMarkdown.empty();
+
     if (data.isStartedBySomeone) {
-      return mdText`started on-call policy **${data.policyLink}**.`.toString();
+      return mdText`started on-call policy **${data.policyLink}**${asObservers}.`.toString();
     }
 
     const workflowName: string = (data.startedByWorkflowName || "").trim();
 
     if (workflowName) {
-      return mdText`Workflow **${workflowName}** started on-call policy **${data.policyLink}**.`.toString();
+      return mdText`Workflow **${workflowName}** started on-call policy **${data.policyLink}**${asObservers}.`.toString();
     }
 
     const startedEarlyReason: string = (data.startedEarlyReason || "").trim();
@@ -820,14 +1145,14 @@ export default class OnCallFeedText {
     if (startedEarlyReason) {
       return FeedMarkdown.join(
         [
-          mdText`${getPolicy(data.policyLink)} started paging early.`,
+          mdText`${getPolicy(data.policyLink)} started paging${asObservers} early.`,
           asSentence(startedEarlyReason),
         ],
         " ",
       ).toString();
     }
 
-    return mdText`${getPolicy(data.policyLink)} started paging.`.toString();
+    return mdText`${getPolicy(data.policyLink)} started paging${asObservers}.`.toString();
   }
 
   /*
@@ -873,21 +1198,28 @@ export default class OnCallFeedText {
     isStartedBySomeone: boolean;
     startedByWorkflowName?: string | undefined;
     waitingMessage?: string | undefined;
+    // An observer's page (OnCallObserverPage): it will page as observers.
+    isObserverPage?: boolean | undefined;
   }): string {
     const message: string = (data.waitingMessage || "").trim();
     const sentences: Array<MarkdownText> = [];
     const workflowName: string = (data.startedByWorkflowName || "").trim();
+    const asObservers: MarkdownText = data.isObserverPage
+      ? mdText` as observers`
+      : FeedMarkdown.empty();
 
     if (data.isStartedBySomeone) {
       sentences.push(
-        mdText`started on-call policy **${data.policyLink}**. It is not paging yet.`,
+        mdText`started on-call policy **${data.policyLink}**${asObservers}. It is not paging yet.`,
       );
     } else if (workflowName) {
       sentences.push(
-        mdText`Workflow **${workflowName}** started on-call policy **${data.policyLink}**. It is not paging yet.`,
+        mdText`Workflow **${workflowName}** started on-call policy **${data.policyLink}**${asObservers}. It is not paging yet.`,
       );
     } else {
-      sentences.push(mdText`${getPolicy(data.policyLink)} is not paging yet.`);
+      sentences.push(
+        mdText`${getPolicy(data.policyLink)} is not paging${asObservers} yet.`,
+      );
     }
 
     if (message) {
@@ -917,9 +1249,9 @@ export default class OnCallFeedText {
       );
     }
 
-    const messageSentence: MarkdownText = getStepMessageSentence(
-      input.statusMessage,
-    );
+    const messageSentence: MarkdownText = isAnswerSaidInHeadline(input.status)
+      ? FeedMarkdown.empty()
+      : getStepMessageSentence(input.statusMessage);
 
     if (hasMarkdown(messageSentence)) {
       sentences.push(messageSentence);

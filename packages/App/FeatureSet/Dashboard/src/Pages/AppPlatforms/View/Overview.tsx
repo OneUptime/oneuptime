@@ -7,8 +7,10 @@ import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
 import Navigation from "Common/UI/Utils/Navigation";
+import CloudApp from "Common/Models/DatabaseModels/CloudApp";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import CloudResourceInstance from "Common/Models/DatabaseModels/CloudResourceInstance";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -22,9 +24,9 @@ import React, {
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Card from "Common/UI/Components/Card/Card";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import OneUptimeDate from "Common/Types/Date";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
@@ -46,6 +48,8 @@ import ResourceOverview, {
   ResourceOverviewTile,
 } from "../../../Components/TelemetryResource/ResourceOverview";
 import ChartCard from "../../../Components/TelemetryResource/ChartCard";
+import { getFailedSpansRoute } from "../../../Components/TelemetryResource/FailedSpansRoute";
+import { TraceSpanType } from "Common/Types/Telemetry/TraceSpanType";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
@@ -53,7 +57,7 @@ import {
   fetchSpanMetrics,
   formatBytes,
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatPercent,
   SpanMetrics,
   TimePoint,
@@ -70,8 +74,16 @@ import {
   isCloudResourceScoped,
 } from "../Utils/CloudResourceTelemetryScope";
 import { CLOUD_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/CloudMetricDescriptions";
+import {
+  CLOUD_APP_CHART_LOAD_FAILED,
+  CLOUD_APP_LOAD_FAILED_SUBLABEL,
+  getCloudAppInstancesTileNote,
+  getCloudAppUsageTileNote,
+  getCloudEnvironmentTraceTileNote,
+} from "../Utils/CloudAppTelemetrySetup";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 const DEFAULT_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
@@ -82,8 +94,11 @@ const TOP_INSTANCES_TITLE: string = "Top instances by CPU";
 /*
  * The "Top instances by CPU" card title with its (i). A Card translates a
  * string title itself but passes an element through untouched, so the
- * title is translated here before the tooltip is attached to it. Exported
- * for tests.
+ * title is translated here before the tooltip is attached to it. The (i)
+ * follows the title's last word, on whichever line it ends
+ * (WordsWithInfoTooltip): drawn as the title's flex sibling, it stood at
+ * the card's far edge once a German title or a phone's narrow card wrapped
+ * it (#10922). Exported for tests.
  */
 export const TopInstancesByCpuTitle: FunctionComponent = (): ReactElement => {
   const { translateString } = useTranslateValue();
@@ -91,14 +106,11 @@ export const TopInstancesByCpuTitle: FunctionComponent = (): ReactElement => {
     translateString(TOP_INSTANCES_TITLE) || TOP_INSTANCES_TITLE;
 
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span>{title}</span>
-      <InfoTooltip
-        label={title}
-        text={CLOUD_METRIC_DESCRIPTIONS.topInstancesByCpu}
-        iconClassName="h-4 w-4"
-      />
-    </span>
+    <WordsWithInfoTooltip
+      text={title}
+      label={TOP_INSTANCES_TITLE}
+      description={CLOUD_METRIC_DESCRIPTIONS.topInstancesByCpu}
+    />
   );
 };
 
@@ -108,6 +120,13 @@ export const TopInstancesByCpuTitle: FunctionComponent = (): ReactElement => {
  * latency from their traces, with every deploy of its apps marked on the
  * charts, the apps that need a look first, the CPU and memory of the
  * instances running them, and the busiest instances.
+ *
+ * A number is shown only where it was measured, as on an app's page (issue
+ * #6770): an environment none of whose apps sends traces reads "No traces
+ * received" where its requests, error rate and latency would be; CPU and
+ * memory read "Not on Azure App Service" where the platform gives an app
+ * none, and "Not reported" where its live instances report none; a failed
+ * read reads "—" over "could not load".
  */
 const CloudEnvironmentOverview: FunctionComponent<
   PageComponentProps
@@ -123,6 +142,12 @@ const CloudEnvironmentOverview: FunctionComponent<
   const [metrics, setMetrics] = useState<SpanMetrics | null>(null);
   const [memorySeries, setMemorySeries] = useState<Array<TimePoint>>([]);
   const [metricsLoading, setMetricsLoading] = useState<boolean>(true);
+  /*
+   * How many of its apps have sent a trace (CloudApp.tracesLastReceivedAt):
+   * none, and its zero requests were never measured. Null while it is
+   * read, or when it could not be.
+   */
+  const [appsWithTraces, setAppsWithTraces] = useState<number | null>(null);
   const [chartWindow, setChartWindow] = useState<{
     start: Date;
     end: Date;
@@ -200,6 +225,20 @@ const CloudEnvironmentOverview: FunctionComponent<
         })
         .catch(() => {
           setInstancesLoaded(true);
+        });
+
+      ModelAPI.count<CloudApp>({
+        modelType: CloudApp,
+        query: {
+          cloudResourceId: modelId,
+          tracesLastReceivedAt: new NotNull(),
+        },
+      })
+        .then((count: number) => {
+          setAppsWithTraces(count);
+        })
+        .catch(() => {
+          setAppsWithTraces(null);
         });
     } catch (err) {
       /*
@@ -337,7 +376,7 @@ const CloudEnvironmentOverview: FunctionComponent<
     });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -349,7 +388,16 @@ const CloudEnvironmentOverview: FunctionComponent<
   }
 
   const r: CloudResource = cloudResource;
-  const m: SpanMetrics | null = metrics;
+  /*
+   * A failed span read is unknown, not zero: its tiles read "—" over
+   * "could not load", as a RUM application's do.
+   */
+  const spanReadFailed: boolean = Boolean(metrics?.failed);
+  const m: SpanMetrics | null = metrics && !metrics.failed ? metrics : null;
+  const traceNote: string | undefined = getCloudEnvironmentTraceTileNote({
+    appsWithTraces,
+    metrics,
+  });
   const isScoped: boolean = isCloudResourceScoped(r);
 
   /*
@@ -389,6 +437,35 @@ const CloudEnvironmentOverview: FunctionComponent<
     },
     0,
   );
+  // "0 B" only when an instance reported it: none read as "—", not zero.
+  const hasMemory: boolean = liveInstances.some(
+    (i: CloudResourceInstance): boolean => {
+      return typeof i.latestMemoryBytes === "number";
+    },
+  );
+  const isEnvironmentLive: boolean = isCloudInstanceLive(r.lastSeenAt, now);
+  const cpuNote: string | undefined = instancesLoaded
+    ? getCloudAppUsageTileNote({
+        cloudPlatform: r.cloudPlatform,
+        isRunning: liveInstances.length > 0,
+        hasReading: avgCpu !== null,
+        translator,
+      })
+    : undefined;
+  const memoryNote: string | undefined = instancesLoaded
+    ? getCloudAppUsageTileNote({
+        cloudPlatform: r.cloudPlatform,
+        isRunning: liveInstances.length > 0,
+        hasReading: hasMemory,
+        translator,
+      })
+    : undefined;
+  const instancesNote: string | undefined = instancesLoaded
+    ? getCloudAppInstancesTileNote({
+        isRunning: isEnvironmentLive,
+        hasReportedInstances: instances.length > 0,
+      })
+    : undefined;
 
   const platformLabel: string = getManagedCloudPlatformLabel(r.cloudPlatform);
   const providerLabel: string = getCloudProviderLabel(r.cloudProvider);
@@ -411,68 +488,108 @@ const CloudEnvironmentOverview: FunctionComponent<
   const tiles: Array<ResourceOverviewTile> = [
     {
       title: "CPU",
-      value: instancesLoaded ? formatPercent(avgCpu) : "—",
+      value: instancesLoaded ? formatPercent(avgCpu, translator) : undefined,
+      valueNote: cpuNote,
       icon: IconProp.ChartBar,
       iconColor: "blue",
       loading: !instancesLoaded,
-      sublabel: "avg across live instances",
-      percent: avgCpu,
+      // The note says it all: the line under it would only repeat it.
+      sublabel: cpuNote ? undefined : "avg across live instances",
+      percent: cpuNote ? undefined : avgCpu,
       description: CLOUD_METRIC_DESCRIPTIONS.cpu,
     },
     {
       title: "Memory",
-      value: instancesLoaded ? formatBytes(totalMem) : "—",
+      value:
+        instancesLoaded && hasMemory
+          ? formatBytes(totalMem, translator)
+          : undefined,
+      valueNote: memoryNote,
       icon: IconProp.SquareStack,
       iconColor: "violet",
       loading: !instancesLoaded,
-      sublabel: "total across live instances",
+      sublabel: memoryNote ? undefined : "total across live instances",
       description: CLOUD_METRIC_DESCRIPTIONS.memory,
     },
     {
       title: "Instances",
-      value: instancesLoaded ? formatCompact(liveInstances.length) : "—",
+      value: instancesLoaded
+        ? formatCompact(liveInstances.length, translator)
+        : undefined,
+      valueNote: instancesNote,
       icon: IconProp.Cube,
       iconColor: "amber",
       loading: !instancesLoaded,
-      sublabel: translator.translateTemplate(
-        "live in the last {{minutes}} min",
-        { minutes: CLOUD_INSTANCE_LIVE_WINDOW_MINUTES },
-      ),
+      sublabel: instancesNote
+        ? undefined
+        : translator.translateTemplate("live in the last {{minutes}} min", {
+            minutes: CLOUD_INSTANCE_LIVE_WINDOW_MINUTES,
+          }),
       to: populate(PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_INSTANCES),
       description: CLOUD_METRIC_DESCRIPTIONS.instances,
     },
     {
       title: "Requests",
-      value: m ? formatCompact(m.total) : "—",
+      value: m ? formatCompact(m.total, translator) : undefined,
+      valueNote: traceNote,
       icon: IconProp.Workflow,
       iconColor: "sky",
       loading: metricsLoading,
-      sublabel: "selected range",
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : traceNote
+          ? undefined
+          : "selected range",
       description: CLOUD_METRIC_DESCRIPTIONS.requests,
     },
     {
       title: "Error rate",
-      value: m ? formatPercent(m.errorRatePercent) : "—",
+      value: m ? formatPercent(m.errorRatePercent, translator) : undefined,
+      valueNote: traceNote,
       icon: IconProp.Alert,
       iconColor: "rose",
       loading: metricsLoading,
-      sublabel: m
-        ? translator.translateTemplate("{{errors}} errored", {
-            errors: formatCompact(m.errors),
-          })
-        : undefined,
-      percent: m ? m.errorRatePercent : null,
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : m && !traceNote
+          ? translator.translateTemplate("{{errors}} errored", {
+              errors: formatCompact(m.errors, translator),
+            })
+          : undefined,
+      percent: m && !traceNote ? m.errorRatePercent : null,
       higherIsBetter: false,
       thresholds: { warn: 1, danger: 5 },
+      /*
+       * The requests it counts that failed: the environment's entry spans.
+       * Nothing to open while there is no figure (no traces yet, a read
+       * that failed).
+       */
+      to:
+        m && !traceNote
+          ? getFailedSpansRoute({
+              tracesRoute: populate(
+                PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_TRACES,
+              ),
+              timeRange: timeRange,
+              spanType: TraceSpanType.Entry,
+            })
+          : undefined,
       description: CLOUD_METRIC_DESCRIPTIONS.errorRate,
     },
     {
       title: "p95 latency",
-      value: m ? formatDurationMs(m.p95DurationMs) : "—",
+      value: m
+        ? formatDurationMsInLanguage(m.p95DurationMs, translator)
+        : undefined,
+      valueNote: traceNote,
       icon: IconProp.Clock,
       iconColor: "emerald",
       loading: metricsLoading,
-      sublabel: "selected range",
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : traceNote
+          ? undefined
+          : "selected range",
       description: CLOUD_METRIC_DESCRIPTIONS.p95Latency,
     },
   ];
@@ -499,8 +616,11 @@ const CloudEnvironmentOverview: FunctionComponent<
           windowEnd={chartWindow?.end ?? null}
           syncId={`cloud-${modelId.toString()}`}
           showLegend={true}
-          loading={metricsLoading && !m}
+          loading={metricsLoading && !m && !spanReadFailed}
           description={CLOUD_METRIC_DESCRIPTIONS.requestsChart}
+          emptyMessage={
+            spanReadFailed ? CLOUD_APP_CHART_LOAD_FAILED : traceNote
+          }
           timeReferenceLines={deployMarkers}
         />
         <ChartCard
@@ -515,10 +635,11 @@ const CloudEnvironmentOverview: FunctionComponent<
           syncId={`cloud-${modelId.toString()}`}
           yLegend="Bytes"
           yFormatter={(n: number): string => {
-            return formatBytes(n);
+            return formatBytes(n, translator);
           }}
           loading={metricsLoading && memorySeries.length === 0}
           description={CLOUD_METRIC_DESCRIPTIONS.memoryChart}
+          emptyMessage={memoryNote}
           timeReferenceLines={deployMarkers}
         />
       </div>
@@ -616,6 +737,7 @@ const CloudEnvironmentOverview: FunctionComponent<
         detailRows={detailRows}
         detailsDescription={RESOURCE_OVERVIEW_DETAILS_DESCRIPTION}
         recordId={modelId.toString()}
+        recordModelType={CloudApp}
         settingsRoute={populate(
           PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_SETTINGS,
         )}
@@ -637,13 +759,14 @@ const CloudEnvironmentOverview: FunctionComponent<
                       className="flex items-center gap-4 px-4 py-3"
                     >
                       <div className="min-w-0 flex-1 truncate font-mono text-sm text-gray-900">
-                        {(i.instanceName as string) || "—"}
+                        {(i.instanceName as string) || <EmptyValue />}
                       </div>
                       <div className="w-20 text-right text-sm text-gray-700">
                         {formatPercent(
                           typeof i.latestCpuPercent === "number"
                             ? i.latestCpuPercent
                             : null,
+                          translator,
                         )}
                       </div>
                       <div className="w-24 text-right text-sm text-gray-500">
@@ -651,6 +774,7 @@ const CloudEnvironmentOverview: FunctionComponent<
                           typeof i.latestMemoryBytes === "number"
                             ? i.latestMemoryBytes
                             : null,
+                          translator,
                         )}
                       </div>
                     </div>

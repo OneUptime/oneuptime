@@ -10,6 +10,7 @@ import DashboardDockerHostListComponent from "Common/Types/Dashboard/DashboardCo
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import {
@@ -41,6 +42,9 @@ import DashboardModelQueryInterpolation, {
 } from "Common/Utils/Dashboard/ModelQueryVariableInterpolation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import { formatHostContainerCounts } from "./HostListFigures";
+import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDockerHostListComponent;
@@ -100,8 +104,13 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
     }
 
     try {
+      /*
+       * Archived Docker hosts are left out, as Infrastructure → Docker leaves them out: archiving
+       * one there takes it off this list too (issue #11257).
+       */
       const baseQuery: Record<string, unknown> = {
         projectId: projectId,
+        isArchived: false,
       };
 
       if (statusFilter === "connected") {
@@ -175,13 +184,13 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = hosts.map(
     (host: DockerHost): HoneycombTile => {
       const id: string = (host._id as string) || "";
-      const name: string = (host.name as string) || "Unnamed";
+      const name: string = (host.name as string) || getUnnamedText(translator);
       const status: string =
         (host.otelCollectorStatus as string) || "disconnected";
       const isConnected: boolean = status === "connected";
       const running: number = (host.containersRunning as number) || 0;
       const stopped: number = (host.containersStopped as number) || 0;
-      const osType: string = (host.osType as string) || "—";
+      const osType: string | undefined = host.osType as string;
       const osVersion: string = (host.osVersion as string) || "";
 
       const route: Route | undefined = id
@@ -201,11 +210,12 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
           details: [
             {
               label: "Containers",
-              value: `${running} running / ${stopped} stopped`,
+              // In the reader's words and digits (#7519).
+              value: formatHostContainerCounts(running, stopped, translator),
             },
             {
               label: "OS",
-              value: `${osType}${osVersion ? ` ${osVersion}` : ""}`,
+              value: HostOperatingSystem.describe({ osType, osVersion }) || "",
             },
           ],
         },
@@ -215,14 +225,14 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = hosts.map((host: DockerHost) => {
     const id: string = (host._id as string) || "";
-    const name: string = (host.name as string) || "Unnamed";
+    const name: string = (host.name as string) || getUnnamedText(translator);
     const status: string =
       (host.otelCollectorStatus as string) || "disconnected";
     const isConnected: boolean = status === "connected";
     const running: number = (host.containersRunning as number) || 0;
     const stopped: number = (host.containersStopped as number) || 0;
     const paused: number = (host.containersPaused as number) || 0;
-    const osType: string = (host.osType as string) || "—";
+    const osType: string | undefined = host.osType as string;
     const osVersion: string = (host.osVersion as string) || "";
 
     const route: Route = RouteUtil.populateRouteParams(
@@ -235,14 +245,17 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
         key={id}
         className="hover:bg-gray-50/50 transition-colors duration-100 group"
       >
-        <td className="px-3 py-2 text-xs text-gray-700 truncate">
+        <ResourceListNameCell
+          name={name}
+          className="px-3 py-2 text-xs text-gray-700 truncate"
+        >
           <AppLink
             to={route}
             className="hover:underline text-gray-700 group-hover:text-blue-600"
           >
             {name}
           </AppLink>
-        </td>
+        </ResourceListNameCell>
         <td className="px-3 py-2">
           <span
             className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -278,10 +291,10 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
             </>
           ) : null}
         </td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate">
-          {osType}
-          {osVersion ? ` ${osVersion}` : ""}
-        </td>
+        <ResourceListNameCell
+          name={HostOperatingSystem.describe({ osType, osVersion })}
+          className="px-3 py-2 text-xs text-gray-500 truncate"
+        />
       </tr>
     );
   });
@@ -289,7 +302,10 @@ const DashboardDockerHostListComponentElement: FunctionComponent<
   return (
     <DashboardResourceListBase
       title={args.title}
-      pluralLabel="hosts"
+      countLabel={{
+        one: "{{count}} host",
+        other: "{{count}} hosts",
+      }}
       columns={COLUMNS}
       count={hosts.length}
       isLoading={isLoading}

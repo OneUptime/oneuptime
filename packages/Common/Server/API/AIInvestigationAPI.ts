@@ -21,7 +21,8 @@ import Query from "../../Types/BaseDatabase/Query";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import AIRunType from "../../Types/AI/AIRunType";
 import AIRunHumanVerdict from "../../Types/AI/AIRunHumanVerdict";
-import AIRunStatus from "../../Types/AI/AIRunStatus";
+import AIRunStatus, { AIRunStatusHelper } from "../../Types/AI/AIRunStatus";
+import InvestigationTryAgain from "../Utils/AI/SRE/InvestigationTryAgain";
 import AIRunEventType from "../../Types/AI/AIRunEventType";
 import AIRun from "../../Models/DatabaseModels/AIRun";
 import AIRunEvent from "../../Models/DatabaseModels/AIRunEvent";
@@ -32,9 +33,15 @@ import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBas
 import IncidentService from "../Services/IncidentService";
 import AlertService from "../Services/AlertService";
 import AIRunService from "../Services/AIRunService";
-import AIRunEventService from "../Services/AIRunEventService";
+import AIRunEventService, {
+  LatestRunEvents,
+} from "../Services/AIRunEventService";
 import ServiceService from "../Services/ServiceService";
 import FixFromIncidentTaskTrigger from "../Utils/AI/SRE/FixFromIncidentTaskTrigger";
+import {
+  assertReachesFixSubject,
+  OPEN_CODE_FIX_PULL_REQUEST_ACTION,
+} from "../Utils/AutoRemediation/RemediationApproval";
 import FixPerformanceTaskTrigger, {
   PerformanceTraceSpans,
 } from "../Utils/AI/SRE/FixPerformanceTaskTrigger";
@@ -58,6 +65,12 @@ import KubernetesClusterService from "../Services/KubernetesClusterService";
 import KubernetesCluster from "../../Models/DatabaseModels/KubernetesCluster";
 import QueryHelper from "../Types/Database/QueryHelper";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
+import AiRunRefusalException from "../../Types/Exception/AiRunRefusalException";
+import {
+  getAiRunRefusalMessage,
+  getNotAllowedRefusal,
+  getRecordNotFoundRefusal,
+} from "../../Types/AI/AiRunRefusal";
 import {
   KubernetesAiAccessGap,
   KubernetesAiAccessGapCode,
@@ -92,6 +105,9 @@ import {
 } from "../Utils/AI/SRE/InvestigationEvidenceRerun";
 import { AIRunEventResultSummary } from "../../Types/AI/AIChatTypes";
 import logger from "../Utils/Logger";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductsOfRequest from "../Utils/ServerProducts/ProductsOfRequest";
+import ProductKey from "../../Types/Product/ProductKey";
 
 // Where they lived before; tests and callers still import them from here.
 export {
@@ -100,6 +116,15 @@ export {
   rerunInvestigationEvidence,
 };
 
+/*
+ * OneUptime AI on a record of a product switched off on the server (#9489):
+ * it reads as before, and starts nothing. Starting an investigation, trying
+ * it again, a verdict on it and the fix it asks for name the product of the
+ * incident or alert the request is about (ProductsOfRequest.incidentOrAlert):
+ * each writes to it, as the server once it has checked the caller. A fix
+ * task names Code too: it opens a pull request in Code's repositories. The
+ * runs themselves are refused again where every AI run starts (AIRunService).
+ */
 const router: ExpressRouter = Express.getRouter();
 
 const MAX_EVENTS: number = 500;
@@ -111,8 +136,11 @@ const MAX_EVENTS: number = 500;
  * different ids in one request. Both names identify the exact displayed run.
  */
 /*
- * The repository a person picked for a fix, when the body names one
- * (create-performance-fix-task: TracePerformanceFixSuggestion.repositories).
+ * The repository a person picked for a fix, when the body names one: from
+ * the choices the suggestion listed (create-performance-fix-task,
+ * create-fix-task, create-telemetry-improvement-task - each suggestion's
+ * `repositories`), or any the API names. Read before anything else, so a
+ * pick that is no id is refused before the record is.
  */
 export function readPickedRepositoryId(body: unknown): ObjectID | undefined {
   const repositoryId: unknown =
@@ -281,9 +309,8 @@ export async function assertSubjectReadableInTenant(data: {
         });
 
   if (!subject || !subject.projectId) {
-    throw new BadDataException(
-      `${data.subjectType === "incident" ? "Incident" : "Alert"} not found (or you do not have access to it).`,
-    );
+    // Its code beside it: Try again and Investigate now word it (#7359).
+    throw new AiRunRefusalException(getRecordNotFoundRefusal(data.subjectType));
   }
 
   CommonAPI.assertResourceBelongsToProject({
@@ -448,6 +475,8 @@ async function sendLatestInvestigation(
       toolCallCount: true,
       totalTokens: true,
       createdAt: true,
+      // When a run waiting between attempts tries again (issue #6438).
+      retryAt: true,
       codeFixRecommendation: true,
       // The AI-written summary the panel shows above the report.
       analysisTldr: true,
@@ -503,7 +532,9 @@ async function sendLatestInvestigation(
             ...subject,
           })) as unknown as JSONObject),
       waitingInvestigation,
+      mayTryAgain: false,
       events: [],
+      hasEarlierEvents: false,
       analysisMarkdown: null,
       analysisTldr: null,
       isAnalysisPending: false,
@@ -521,26 +552,49 @@ async function sendLatestInvestigation(
    */
   const isEvidenceEligible: boolean = run.status === AIRunStatus.Completed;
 
-  const events: Array<AIRunEvent> = await AIRunEventService.findBy({
-    query: { aiRunId: run.id!, projectId: viewer.projectId },
-    select: {
-      _id: true,
-      sequence: true,
-      eventType: true,
-      toolName: true,
-      resultSummary: true,
-      createdAt: true,
-      /*
-       * Read for the structured evidence list only — toClientEventJson
-       * strips both from the event JSON sent to the panel.
-       */
-      ...(isEvidenceEligible ? { citationId: true, toolArguments: true } : {}),
+  /*
+   * The newest events, in order: a long run's latest steps - its last
+   * attempt, and how it ended - are what the panel must show. Reading the
+   * oldest ones left the end of a run past the cap out, and its last steps
+   * open forever (issue #6437). And whether earlier ones were left out, so
+   * the panel says so rather than showing a long run's start as if it were
+   * all of it (issue #6489).
+   */
+  const latest: LatestRunEvents = await AIRunEventService.findLatestEventsOfRun(
+    {
+      aiRunId: run.id!,
+      projectId: viewer.projectId,
+      select: {
+        _id: true,
+        sequence: true,
+        eventType: true,
+        toolName: true,
+        resultSummary: true,
+        createdAt: true,
+        /*
+         * Read for the structured evidence list only — toClientEventJson
+         * strips both from the event JSON sent to the panel.
+         */
+        ...(isEvidenceEligible
+          ? { citationId: true, toolArguments: true }
+          : {}),
+      },
+      limit: MAX_EVENTS,
     },
-    sort: { sequence: SortOrder.Ascending },
-    limit: MAX_EVENTS,
-    skip: 0,
-    props: { isRoot: true },
-  });
+  );
+  const events: Array<AIRunEvent> = latest.events;
+
+  /*
+   * Try again, for an investigation that did not finish, to whoever may
+   * start one: the one who may change the incident or alert (issue #6438).
+   */
+  const mayTryAgain: boolean =
+    AIRunStatusHelper.didNotFinish(run.status) &&
+    (await canViewerStartInvestigation({
+      subjectType: viewer.subjectType,
+      subjectId: (subject.incidentId || subject.alertId)!,
+      viewerProps: viewer.props,
+    }));
 
   const runJson: JSONObject | undefined = BaseModel.toJSONArray(
     [run],
@@ -617,7 +671,9 @@ async function sendLatestInvestigation(
     run: runJson || null,
     notInvestigatedReason: null,
     waitingInvestigation: null,
+    mayTryAgain,
     events: eventsJson,
+    hasEarlierEvents: latest.hasEarlierEvents,
     analysisMarkdown,
     analysisTldr,
     isAnalysisPending,
@@ -677,7 +733,7 @@ export const RESTRICTED_GAP_NEXT_STEP: string =
   "Ask someone who can edit this Kubernetes cluster's AI access to fix it on the cluster's AI agent page (AI → Agent).";
 
 export const RESTRICTED_PROJECT_GAP_NEXT_STEP: string =
-  "Ask a project owner or admin to change this in Project Settings (AI Features, AI Credits or LLM Providers).";
+  "Ask a Project Owner or Project Admin to change this in Project Settings (AI Features, AI Credits or LLM Providers).";
 
 /*
  * The gaps fixed in Project Settings rather than on the cluster. Every
@@ -1009,6 +1065,68 @@ router.post(
 );
 
 /*
+ * The incident or alert a person asks to investigate (Investigate now, Try
+ * again), checked the same way for both: an authenticated member of the
+ * tenant, who may read it inside the tenant and change it - the
+ * investigation posts its report to it. Throws what stopped it: 401 with
+ * no user session, 400 for a bad body, 403 without the permission.
+ */
+interface SubjectToInvestigate {
+  tenantId: ObjectID;
+  subjectType: "incident" | "alert";
+  subjectId: ObjectID;
+}
+
+async function readSubjectViewerMayInvestigate(
+  req: ExpressRequest,
+  action: "try_again" | "investigate_now",
+): Promise<SubjectToInvestigate> {
+  const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+  const tenantId: ObjectID = CommonAPI.assertTenantScoped(props);
+  CommonAPI.assertAuthenticatedProjectMember(props);
+  const viewerProps: DatabaseCommonInteractionProps = pinPropsToTenant(props);
+
+  const subjectType: unknown = req.body["subjectType"];
+
+  if (subjectType !== "incident" && subjectType !== "alert") {
+    throw new BadDataException('subjectType must be "incident" or "alert".');
+  }
+
+  const subjectIdRaw: unknown = req.body["subjectId"];
+
+  if (typeof subjectIdRaw !== "string" || !subjectIdRaw.trim()) {
+    throw new BadDataException("subjectId is required.");
+  }
+
+  ObjectID.validateUUID(subjectIdRaw.trim());
+
+  const subjectId: ObjectID = new ObjectID(subjectIdRaw.trim());
+
+  // Access check under the USER's permissions, inside the tenant.
+  await assertSubjectReadableInTenant({
+    subjectType,
+    subjectId,
+    tenantId,
+    viewerProps,
+  });
+
+  if (
+    !(await canViewerStartInvestigation({
+      subjectType,
+      subjectId,
+      viewerProps,
+    }))
+  ) {
+    // A 403 carries no code: the Dashboard words this sentence by its text.
+    throw new NotAuthorizedException(
+      getAiRunRefusalMessage(getNotAllowedRefusal(subjectType, action)),
+    );
+  }
+
+  return { tenantId, subjectType, subjectId };
+}
+
+/*
  * "Investigate now" on the AI Investigation card, while an investigation
  * rule makes OneUptime AI wait before it investigates the incident or alert
  * (issue #5074): start it now. A manual start ignores the wait - and the
@@ -1019,74 +1137,77 @@ router.post(
  * Only an authenticated member of the tenant who may read the record AND
  * change it may start it: the investigation posts its report to it.
  * Body: { subjectType: "incident" | "alert", subjectId }.
- * Response: { runId }, or 400 with what stopped it.
+ * Response: { runId }, or 400 with what stopped it: its English message
+ * and, beside it, its refusalCode (Types/AI/AiRunRefusal).
  */
 router.post(
   "/ai-investigation/investigate-now",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
-      const tenantId: ObjectID = CommonAPI.assertTenantScoped(props);
-      CommonAPI.assertAuthenticatedProjectMember(props);
-      const viewerProps: DatabaseCommonInteractionProps =
-        pinPropsToTenant(props);
+      const subject: SubjectToInvestigate =
+        await readSubjectViewerMayInvestigate(req, "investigate_now");
 
-      const subjectType: unknown = req.body["subjectType"];
-
-      if (subjectType !== "incident" && subjectType !== "alert") {
-        throw new BadDataException(
-          'subjectType must be "incident" or "alert".',
-        );
-      }
-
-      const subjectIdRaw: unknown = req.body["subjectId"];
-
-      if (typeof subjectIdRaw !== "string" || !subjectIdRaw.trim()) {
-        throw new BadDataException("subjectId is required.");
-      }
-
-      ObjectID.validateUUID(subjectIdRaw.trim());
-
-      const subjectId: ObjectID = new ObjectID(subjectIdRaw.trim());
-
-      // Access check under the USER's permissions, inside the tenant.
-      await assertSubjectReadableInTenant({
-        subjectType,
-        subjectId,
-        tenantId,
-        viewerProps,
-      });
-
-      if (
-        !(await canViewerStartInvestigation({
-          subjectType,
-          subjectId,
-          viewerProps,
-        }))
-      ) {
-        throw new NotAuthorizedException(
-          `You do not have permission to change this ${subjectType}, so you cannot start its investigation.`,
-        );
-      }
-
-      const lane: RuleWaitLane = subjectType === "alert" ? "Alert" : "Incident";
+      const lane: RuleWaitLane =
+        subject.subjectType === "alert" ? "Alert" : "Incident";
       const result: StartNowResult = await InvestigationRuleWait.startNow({
         lane,
-        projectId: tenantId,
-        subjectId,
+        projectId: subject.tenantId,
+        subjectId: subject.subjectId,
       });
 
       if (!result.isStarted) {
-        throw new BadDataException(result.message);
+        throw new AiRunRefusalException(result.refusalCode);
       }
 
       Response.sendJsonObjectResponse(req, res, {
         runId: result.runId.toString(),
+      });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+/*
+ * Try again (issue #6438): start an incident's or alert's investigation
+ * again after its last one did not finish - it failed, stopped reporting
+ * progress, or expired in the queue (InvestigationTryAgain). Only the one
+ * who may change the incident or alert may: the investigation posts its
+ * report to it, the same rule as Investigate now and Ask AI's
+ * start_investigation.
+ * Body: { subjectType: "incident" | "alert", subjectId }.
+ * Response: { runId }, or 400 with what stopped it: its English message
+ * and, beside it, its refusalCode (Types/AI/AiRunRefusal).
+ */
+router.post(
+  "/ai-investigation/try-again",
+  UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const subject: SubjectToInvestigate =
+        await readSubjectViewerMayInvestigate(req, "try_again");
+
+      const runId: ObjectID = await InvestigationTryAgain.tryAgain({
+        projectId: subject.tenantId,
+        subjectType: subject.subjectType,
+        subjectId: subject.subjectId,
+      });
+
+      Response.sendJsonObjectResponse(req, res, {
+        runId: runId.toString(),
       });
       return;
     } catch (err) {
@@ -1262,6 +1383,7 @@ router.post(
 router.post(
   "/ai-investigation/verdict",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1366,16 +1488,24 @@ router.post(
  * investigation completes on an incident/alert, the user can ask the agent
  * to open a fix pull request from the posted analysis. The subject is
  * access-checked under the USER's permissions first (same idiom as the read
- * routes above); the trigger's gates (completed investigation, GitHub-App
- * repository, per-subject dedupe) fail early with a clear message.
+ * routes above); on a private one, the fix is asked only through the
+ * record's owners, as approving one of its fixes is (#9165); the trigger's
+ * gates (completed investigation, a connected repository, per-subject
+ * dedupe, a repository the person may use in Code, Code's gate, a
+ * repository to work in) fail early with a clear message.
  * Body: { subjectType: "incident" | "alert", subjectId,
- * aiRunId (or its investigationRunId alias) }. The run id rejects stale
- * clicks instead of silently switching to a newer analysis. Response:
+ * aiRunId (or its investigationRunId alias), repositoryId? } - the
+ * repository the person picked when the Remediation step listed
+ * repositories to pick from, refused unless they may read it and ask
+ * OneUptime AI to work in it (#11209). The run id rejects stale clicks
+ * instead of silently switching to a newer analysis. Response:
  * { aiRunId } — the Queued CodeFix run the agent worker will claim.
  */
 router.post(
   "/ai-investigation/create-fix-task",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
+  ServerProductRoutes.refuseWhileOff(ProductKey.Code),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1405,6 +1535,11 @@ router.post(
       const subjectId: ObjectID = new ObjectID(subjectIdString);
 
       const investigationRunId: ObjectID = getDisplayedInvestigationRunId(req);
+
+      // The repository the person picked, when the step asked for one.
+      const repositoryId: ObjectID | undefined = readPickedRepositoryId(
+        req.body,
+      );
 
       // Access check under the USER's permissions (null when not allowed).
       let projectId: ObjectID | undefined = undefined;
@@ -1439,6 +1574,33 @@ router.post(
         projectId = alert.projectId;
       }
 
+      /*
+       * On a private incident or alert, opening the fix pull request is an
+       * action about the record (#9165): it takes what approving one of its
+       * fixes takes, through a team that owns it - as Approve & Run does.
+       */
+      await assertReachesFixSubject({
+        props,
+        suggestion:
+          subjectType === "incident"
+            ? { incidentId: subjectId }
+            : { alertId: subjectId },
+        action: OPEN_CODE_FIX_PULL_REQUEST_ACTION,
+      });
+
+      /*
+       * The repositories the pull request may be opened in are the person's
+       * own in the record's project (#11209), weighed with their grants in
+       * the one project the request is for - never through a read across
+       * projects, which no change in a repository is weighed by.
+       */
+      if (props.tenantId) {
+        CommonAPI.assertResourceBelongsToProject({
+          resourceProjectId: projectId,
+          projectId: props.tenantId,
+        });
+      }
+
       const run: AIRun =
         await FixFromIncidentTaskTrigger.createFixTaskFromInvestigation({
           projectId,
@@ -1447,6 +1609,9 @@ router.post(
             : { alertId: subjectId }),
           investigationRunId,
           userId: props.userId!,
+          // Whose repositories the fix may use: the caller's own (#11209).
+          props: pinPropsToTenant(props),
+          repositoryId,
         });
 
       Response.sendJsonObjectResponse(req, res, {
@@ -1513,12 +1678,18 @@ router.post(
         viewerProps,
       });
 
+      /*
+       * The fix itself as its task's page reads it, for this reader: one a
+       * reply carried a private record into that they do not see is there,
+       * and nothing more (CodeTaskThread.findTasksHiddenFrom).
+       */
       const suggestion: InvestigationCodeFixSuggestion =
         await FixFromIncidentTaskTrigger.getSuggestionForSubject({
           projectId: tenantId,
           ...(subjectType === "incident"
             ? { incidentId: subjectId }
             : { alertId: subjectId }),
+          reader: viewerProps,
         });
 
       Response.sendJsonObjectResponse(
@@ -1556,7 +1727,14 @@ router.post(
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+      /*
+       * The trace is read in the request's own project, where the fix
+       * would be made: a request across the caller's projects would read
+       * one of another project here (pinPropsToTenant).
+       */
+      const props: DatabaseCommonInteractionProps = pinPropsToTenant(
+        await getLoggedInProps(req),
+      );
 
       const traceId: string | undefined = req.body["traceId"] as
         | string
@@ -1582,6 +1760,8 @@ router.post(
               props,
             });
           },
+          // The fix as its task's page reads it, for this reader.
+          reader: props,
         });
 
       Response.sendJsonObjectResponse(
@@ -1604,21 +1784,32 @@ router.post(
  * ACL the trace explorer enforces — a user who cannot read the trace gets
  * "not found"), and the trigger's gates (AI on, a finding worth fixing, a
  * GitHub-App repository, per-trace dedupe, a fix that already did its
- * work, Code's gate, a repository to work in) fail early with a clear
- * message. Body: { traceId, repositoryId? } - the repository the person
- * picked when the suggestion listed repositories to pick from. Response:
+ * work, a repository the person may use in Code, Code's gate, a
+ * repository to work in) fail early with a clear message. Body:
+ * { traceId, repositoryId? } - the repository the person picked when the
+ * suggestion listed repositories to pick from, refused unless they may
+ * read it and ask OneUptime AI to work in it (#11075). Response:
  * { aiRunId } — the Queued CodeFix run the agent worker will claim.
  */
 router.post(
   "/ai-investigation/create-performance-fix-task",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.Code),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+      /*
+       * The fix is made in the request's own project, in one of its
+       * repositories, so the trace is read there too: across the caller's
+       * projects, a trace of another would become a fix here - its spans
+       * in the run and the pull request (pinPropsToTenant).
+       */
+      const props: DatabaseCommonInteractionProps = pinPropsToTenant(
+        await getLoggedInProps(req),
+      );
 
       const traceId: string | undefined = req.body["traceId"] as
         | string
@@ -1659,6 +1850,11 @@ router.post(
       const serviceName: string | undefined =
         await FixPerformanceTaskTrigger.getServiceName(trace.dominantEntityId);
 
+      /*
+       * The repository the fix works in is held to the ones this person
+       * may use in Code - read, and ask OneUptime AI to work in - whatever
+       * the page offered (#11075).
+       */
       const run: AIRun =
         await FixPerformanceTaskTrigger.createPerformanceFixTaskFromTrace({
           projectId,
@@ -1666,6 +1862,7 @@ router.post(
           spans: trace.spans,
           serviceName,
           userId: props.userId!,
+          props,
           repositoryId,
         });
 
@@ -1856,6 +2053,7 @@ router.post(
 router.post(
   "/ai-investigation/create-profile-fix-task",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.Code),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1996,8 +2194,16 @@ router.post(
       const request: TelemetryImprovementRequest =
         await readTelemetryImprovementRequest(req, props);
 
+      /*
+       * The improvement on its way, as its task's page reads it for them,
+       * and the repositories it may be made in: theirs (#11209), in the
+       * one project the request is for.
+       */
       const suggestion: TelemetryImprovementSuggestion =
-        await TelemetryImprovementTaskTrigger.getSuggestion(request);
+        await TelemetryImprovementTaskTrigger.getSuggestion({
+          ...request,
+          reader: pinPropsToTenant(props),
+        });
 
       Response.sendJsonObjectResponse(
         req,
@@ -2017,12 +2223,16 @@ router.post(
  * Traces page: gate and enqueue a service-scoped instrumentation-
  * improvement CodeFix run (ImproveLogging / ImproveTracing). Human-
  * triggered — the click is the gate; the AI switch, budget, repository,
- * per-service dedupe and Code's gate are enforced in the trigger. Returns
- * { aiRunId }.
+ * per-service dedupe, a repository the person may use in Code and Code's
+ * gate are enforced in the trigger. Body: { telemetryServiceId, taskType,
+ * repositoryId? } - the repository the person picked when the card listed
+ * repositories to pick from, refused unless they may read it and ask
+ * OneUptime AI to work in it (#11209). Returns { aiRunId }.
  */
 router.post(
   "/ai-investigation/create-telemetry-improvement-task",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.Code),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -2030,6 +2240,12 @@ router.post(
   ): Promise<void> => {
     try {
       const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+
+      // The repository the person picked, when the card asked for one.
+      const repositoryId: ObjectID | undefined = readPickedRepositoryId(
+        req.body,
+      );
+
       const request: TelemetryImprovementRequest =
         await readTelemetryImprovementRequest(req, props);
 
@@ -2039,6 +2255,12 @@ router.post(
           telemetryServiceId: request.telemetryServiceId,
           taskType: request.taskType,
           userId: props.userId!,
+          /*
+           * Whose repositories the improvement may use: the caller's own,
+           * in the one project the request is for (#11209).
+           */
+          props: pinPropsToTenant(props),
+          repositoryId,
         });
 
       Response.sendJsonObjectResponse(req, res, {

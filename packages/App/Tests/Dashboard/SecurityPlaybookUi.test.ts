@@ -20,6 +20,10 @@ import {
 } from "Common/Tests/Helpers/SecurityCaseValues";
 import SecurityCaseVerdict from "Common/Types/SecurityCase/SecurityCaseVerdict";
 import {
+  SecurityBlockAction,
+  SecurityBlockDuration,
+} from "Common/Types/SecurityBlocklist/SecurityBlock";
+import {
   SECURITY_PLAYBOOK_ACTIONS,
   SecurityPlaybookActionDefinition,
   SecurityPlaybookActionType,
@@ -158,6 +162,9 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
     defenderConnectionId: ID_C,
     isolationType: "Selective",
   },
+  [SecurityPlaybookActionType.QuarantineNeuVectorWorkload]: {
+    neuVectorConnectionId: ID_C,
+  },
   [SecurityPlaybookActionType.DisableEntraIdUser]: {
     entraIdConnectionId: ID_A,
   },
@@ -177,6 +184,9 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
   [SecurityPlaybookActionType.ReleaseDefenderDevice]: {
     defenderConnectionId: ID_C,
   },
+  [SecurityPlaybookActionType.UnquarantineNeuVectorWorkload]: {
+    neuVectorConnectionId: ID_C,
+  },
   [SecurityPlaybookActionType.EnableEntraIdUser]: {
     entraIdConnectionId: ID_A,
   },
@@ -185,6 +195,12 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
   },
   [SecurityPlaybookActionType.BlockDataStorePublicAccess]: {},
   [SecurityPlaybookActionType.RevokeDataStoreSharing]: {},
+  // A challenge for a week, not the step's default block for a day (#10342).
+  [SecurityPlaybookActionType.BlockAddress]: {
+    blockAction: SecurityBlockAction.Challenge,
+    duration: SecurityBlockDuration.SevenDays,
+  },
+  [SecurityPlaybookActionType.LiftAddressBlock]: {},
   [SecurityPlaybookActionType.SendWebhook]: {
     url: "https://example.com/hooks/security",
   },
@@ -198,6 +214,9 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
     notifySubscribers: true,
   },
   [SecurityPlaybookActionType.FixWithAi]: {},
+  [SecurityPlaybookActionType.StopRun]: {
+    reason: "Nothing known-bad: nothing to contain",
+  },
 };
 
 describe("the step dialog's values", () => {
@@ -218,7 +237,10 @@ describe("the step dialog's values", () => {
       });
 
       expect(step.action).toBe(action);
-      expect(step.requiresApproval).toBe(true);
+      // A Stop step has nothing to approve: its switch is never offered.
+      expect(step.requiresApproval).toBe(
+        action !== SecurityPlaybookActionType.StopRun,
+      );
       expect(step.onlyIfThreatIntelMatched).toBe(true);
       expect(ObjectID.isValidUUID(step.id)).toBe(true);
 

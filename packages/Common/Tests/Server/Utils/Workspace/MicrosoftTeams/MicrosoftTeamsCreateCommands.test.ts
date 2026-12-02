@@ -36,6 +36,7 @@ import { CONNECT_REQUEST_TOKEN_PATTERN } from "../../../../../Types/Workspace/Co
 import Incident from "../../../../../Models/DatabaseModels/Incident";
 import ScheduledMaintenance from "../../../../../Models/DatabaseModels/ScheduledMaintenance";
 import logger, { LogAttributes } from "../../../../../Server/Utils/Logger";
+import { everyServerProductIsOn } from "../../../TestingUtils/ServerProductsOn";
 import {
   MicrosoftTeamsIncidentActionType,
   MicrosoftTeamsScheduledMaintenanceActionType,
@@ -63,6 +64,9 @@ import MicrosoftTeamsReplies, {
   MICROSOFT_TEAMS_ADAPTIVE_CARD_CONTENT_TYPE,
 } from "../../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsReplies";
 import WorkspaceActionAuthorization from "../../../../../Server/Utils/Workspace/WorkspaceActionAuthorization";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../../../../../Server/Utils/Workspace/WorkspaceIncidentDeclaredByHand";
 import { WorkspaceCommandName } from "../../../../../Server/Utils/Workspace/WorkspaceCommands";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ColumnLength from "../../../../../Types/Database/ColumnLength";
@@ -251,7 +255,8 @@ const MAINTENANCE: CommandProfile = {
   kind: "maintenance",
   command: "create maintenance",
   form: {
-    what: "a scheduled maintenance event",
+    // A maintenance event, as the model has named it since #6817.
+    what: "a maintenance event",
     dashboardRoute: "/scheduled-maintenance-events/create",
     // Typed again as the word Slack's /oneuptime takes too.
     command: WorkspaceCommandName.Maintenance,
@@ -267,20 +272,20 @@ const MAINTENANCE: CommandProfile = {
   typedTitle: "Postgres 16 upgrade",
   replies: {
     senderUnknown:
-      "Sorry, I couldn't tell who sent this message, so I can't open the form to create a scheduled maintenance event. Please try again.",
+      "Sorry, I couldn't tell who sent this message, so I can't open the form to create a maintenance event. Please try again.",
     connectPrompt:
-      "🔗 **Connect your Microsoft Teams account to create a scheduled maintenance event.** It takes one click. Then type **maintenance** again.",
+      "🔗 **Connect your Microsoft Teams account to create a maintenance event.** It takes one click. Then type **maintenance** again.",
     connectPromptWithoutLink:
-      "🔗 **Connect your Microsoft Teams account to create a scheduled maintenance event.** In OneUptime, go to **User Settings → Workspace → Microsoft Teams** and press **Connect my account with Microsoft Teams**. Once you're connected, type **maintenance** again.",
+      "🔗 **Connect your Microsoft Teams account to create a maintenance event.** In OneUptime, go to **User Settings → Workspace → Microsoft Teams** and press **Connect my account with Microsoft Teams**. Once you're connected, type **maintenance** again.",
     senderCheckFailed:
-      "Sorry, I couldn't open the form to create a scheduled maintenance event because OneUptime could not check your account just now. Please try again in a minute.",
-    listsUnreadable: `Sorry, I couldn't open the form to create a scheduled maintenance event because OneUptime could not load the lists it needs just now. Please try again in a minute, or create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
+      "Sorry, I couldn't open the form to create a maintenance event because OneUptime could not check your account just now. Please try again in a minute.",
+    listsUnreadable: `Sorry, I couldn't open the form to create a maintenance event because OneUptime could not load the lists it needs just now. Please try again in a minute, or create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
     listsUnreadableWithoutLink:
-      "Sorry, I couldn't open the form to create a scheduled maintenance event because OneUptime could not load the lists it needs just now. Please try again in a minute, or create it in OneUptime instead.",
-    tooLarge: `Sorry, I couldn't open the form to create a scheduled maintenance event: Microsoft Teams refused it as too large, even without the lists of monitors and labels. You can create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
+      "Sorry, I couldn't open the form to create a maintenance event because OneUptime could not load the lists it needs just now. Please try again in a minute, or create it in OneUptime instead.",
+    tooLarge: `Sorry, I couldn't open the form to create a maintenance event: Microsoft Teams refused it as too large, even without the lists of monitors and labels. You can create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
     tooLargeWithoutLink:
-      "Sorry, I couldn't open the form to create a scheduled maintenance event: Microsoft Teams refused it as too large, even without the lists of monitors and labels. You can create it in OneUptime instead.",
-    notInRoster: `Sorry, I couldn't open the form to create a scheduled maintenance event: Microsoft Teams did not accept it (403 BotNotInConversationRoster). You can create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
+      "Sorry, I couldn't open the form to create a maintenance event: Microsoft Teams refused it as too large, even without the lists of monitors and labels. You can create it in OneUptime instead.",
+    notInRoster: `Sorry, I couldn't open the form to create a maintenance event: Microsoft Teams did not accept it (403 BotNotInConversationRoster). You can create it in OneUptime instead: ${CREATE_MAINTENANCE_LINK}`,
   },
 };
 
@@ -1072,6 +1077,25 @@ function budgetsBuilt(profile: CommandProfile): Array<number> {
 }
 
 beforeEach((): void => {
+  /*
+   * Every product is on. The real permission model asks what the server
+   * has switched off before it decides (WorkspaceActionAuthorization), a
+   * read of the database, which nothing connects here.
+   */
+  everyServerProductIsOn();
+  /*
+   * Whether the project starts incidents declared by hand acknowledged
+   * (WorkspaceIncidentDeclaredByHand): read with the card's other reads,
+   * and not what these tests are about - off, as every project starts.
+   * WorkspaceIncidentDeclaredByHand.test and the card tests pin it.
+   */
+  jest
+    .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+    .mockResolvedValue({
+      isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
+    });
+
   senderLookupSpy = jest
     .spyOn(MicrosoftTeamsAuthAction, "getOneUptimeUserIdFromTeamsUserId")
     .mockResolvedValue(USER_ID);
@@ -1385,7 +1409,7 @@ describe.each(COMMANDS)("$command", (profile: CommandProfile): void => {
 
       expectSends(teams, { attempted: 1, delivered: 1 });
       expect(theDeliveredAnswer(teams)).toEqual({
-        text: "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.",
+        text: "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.",
         connectUrl: null,
       });
       expect(assertCanCreateSpy).not.toHaveBeenCalled();
@@ -1503,7 +1527,7 @@ describe.each(COMMANDS)("$command", (profile: CommandProfile): void => {
     test.each(SHARED_CONVERSATIONS)(
       "in a $name, a sender who may not create it is told so, and no form is posted",
       async (conversation: SharedConversation): Promise<void> => {
-        const refusal: string = `You do not have permission to ${profile.kind === "incident" ? "declare an incident" : "create a scheduled maintenance event"}.`;
+        const refusal: string = `You do not have permission to ${profile.kind === "incident" ? "declare an incident" : "create a maintenance event"}.`;
         assertCanCreateSpy.mockRejectedValue(
           new NotAuthorizedException(refusal),
         );
@@ -2127,6 +2151,84 @@ describe("create incident", (): void => {
     expect(errorLogSpy).not.toHaveBeenCalled();
   });
 
+  /*
+   * Read with the card's other reads: while the project starts incidents
+   * declared by hand acknowledged (#11137), the card is built with the note
+   * its on-call policies carry - and with none otherwise.
+   */
+  test("the card is built with the on-call policies' note while the project starts incidents declared by hand acknowledged", async (): Promise<void> => {
+    const readSpy: SpyInstance<
+      typeof WorkspaceIncidentDeclaredByHand.readSettings
+    > = jest
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: true,
+        isOnCallPolicyRequired: false,
+      });
+
+    const teams: FakeTeams = await runCommand({ profile: INCIDENT });
+
+    expectSends(teams, { attempted: 1, delivered: 1 });
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy.mock.calls[0]![0]).toBe(PROJECT_ID);
+    expect(incidentCardSpy).toHaveBeenCalled();
+    for (const call of incidentCardSpy.mock.calls) {
+      expect(call[0].onCallPoliciesHint).toBe(
+        WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint,
+      );
+      expect(call[0].isOnCallPolicyRequired).toBe(false);
+    }
+  });
+
+  test("and without it while the switch is off", async (): Promise<void> => {
+    await runCommand({ profile: INCIDENT });
+
+    expect(incidentCardSpy).toHaveBeenCalled();
+    for (const call of incidentCardSpy.mock.calls) {
+      expect(call[0].onCallPoliciesHint).toBeUndefined();
+      expect(call[0].isOnCallPolicyRequired).toBe(false);
+    }
+  });
+
+  test("builds the card with on-call policy required and suppresses the acknowledged hint when the project requires an on-call policy", async (): Promise<void> => {
+    jest
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: true,
+        isOnCallPolicyRequired: true,
+      });
+
+    const teams: FakeTeams = await runCommand({ profile: INCIDENT });
+
+    expectSends(teams, { attempted: 1, delivered: 1 });
+    expect(incidentCardSpy).toHaveBeenCalled();
+    for (const call of incidentCardSpy.mock.calls) {
+      expect(call[0].isOnCallPolicyRequired).toBe(true);
+      expect(call[0].onCallPoliciesHint).toBeUndefined();
+    }
+  });
+
+  test("refuses upfront before opening the card when an on-call policy is required and the member can read zero active policies", async (): Promise<void> => {
+    jest
+      .spyOn(WorkspaceIncidentDeclaredByHand, "readSettings")
+      .mockResolvedValue({
+        isDeclaredByHandAcknowledged: false,
+        isOnCallPolicyRequired: true,
+      });
+    incidentChoicesSpy.mockResolvedValue({
+      ...incidentChoices("small"),
+      onCallDutyPolicies: emptyList(),
+    });
+
+    const teams: FakeTeams = await runCommand({ profile: INCIDENT });
+
+    expectSends(teams, { attempted: 1, delivered: 1 });
+    expect(theDeliveredText(teams)).toBe(
+      WORKSPACE_DECLARED_BY_HAND_TEXT.noAccessibleOnCallPolicies,
+    );
+    expect(incidentCardSpy).not.toHaveBeenCalled();
+  });
+
   test("a project without incident severities, with no dashboard URL known: names that page in words", async (): Promise<void> => {
     incidentChoicesSpy.mockResolvedValue({
       ...incidentChoices("small"),
@@ -2199,7 +2301,7 @@ describe("create maintenance", (): void => {
       >[0] = assertCanCreateSpy.mock.calls[0]![0];
       expect(check.props).toBe(MEMBER_PROPS);
       expect(check.modelType).toBe(ScheduledMaintenance);
-      expect(check.action).toBe("create a scheduled maintenance event");
+      expect(check.action).toBe("create a maintenance event");
       expect(memberPropsSpy.mock.invocationCallOrder[0]!).toBeLessThan(
         assertCanCreateSpy.mock.invocationCallOrder[0]!,
       );
@@ -2210,7 +2312,7 @@ describe("create maintenance", (): void => {
 
     test("a member without permission to create the event: one reply with that message, verbatim, and no form", async (): Promise<void> => {
       const refusal: string =
-        "You do not have permission to create a scheduled maintenance event. You need one of these permissions: Project Owner, Project Admin, Create Scheduled Maintenance.";
+        "You do not have permission to create a maintenance event. You need one of these permissions: Project Owner, Project Admin, Create Scheduled Maintenance.";
       assertCanCreateSpy.mockRejectedValue(new NotAuthorizedException(refusal));
 
       const teams: FakeTeams = await runCommand({ profile: MAINTENANCE });
@@ -2257,7 +2359,7 @@ describe("create maintenance", (): void => {
         const refusal: unknown = await realAssertCanCreate({
           props: viewer,
           modelType: ScheduledMaintenance,
-          action: "create a scheduled maintenance event",
+          action: "create a maintenance event",
         }).then(
           (): null => {
             return null;
@@ -2275,7 +2377,7 @@ describe("create maintenance", (): void => {
         expect(reply).toBe((refusal as NotAuthorizedException).message);
         expect(
           reply.startsWith(
-            "You do not have permission to create a scheduled maintenance event.",
+            "You do not have permission to create a maintenance event.",
           ),
         ).toBe(true);
         expect(maintenanceChoicesSpy).not.toHaveBeenCalled();
@@ -2662,7 +2764,7 @@ describe("getFormNotAcceptedMessage", (): void => {
         createInOneUptimeUrl: null,
       }),
     ).toBe(
-      "Sorry, I couldn't open the form to create a scheduled maintenance event: Microsoft Teams did not accept it (403 BotNotInConversationRoster). You can create it in OneUptime instead.",
+      "Sorry, I couldn't open the form to create a maintenance event: Microsoft Teams did not accept it (403 BotNotInConversationRoster). You can create it in OneUptime instead.",
     );
   });
 });

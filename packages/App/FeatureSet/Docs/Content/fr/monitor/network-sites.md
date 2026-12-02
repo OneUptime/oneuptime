@@ -38,9 +38,13 @@ Le statut de chaque site vient de chaque équipement de son sous-arbre, jugé se
 
 ## La hiérarchie
 
-Les sites forment une arborescence. Chaque site a un **Site Type** et un site parent facultatif. Les types de site sont la liste propre au projet, sous **Réseau → Paramètres → Types de site**, et un nouveau projet commence avec Account Type, Region, Franchisee, Market et Unit, dans cet ordre en partant du haut, plus Data Center et Other. Les types forment leur propre hiérarchie (**Parent Site Type**), qui décide quels sites peuvent être le parent d'un site. Un type marqué **Niveau unité** est le dernier niveau de votre parc, le magasin ou l'agence : ses sites contiennent des équipements, pas d'autres sites.
+Les sites forment une arborescence. Chaque site a un **Type de site** et un site parent facultatif. Les types de site sont la liste propre au projet, sous **Réseau → Paramètres → Types de site**, et un nouveau projet commence avec Account Type, Region, Franchisee, Market et Unit, dans cet ordre en partant du haut, plus Data Center et Other. Les types forment leur propre hiérarchie (**Parent Site Type**), qui décide quels sites peuvent être le parent d'un site. Un type marqué **Niveau unité** est le dernier niveau de votre parc, le magasin ou l'agence : ses sites contiennent des équipements, pas d'autres sites.
 
 Le type, le nom, la description, le parent et l'emplacement d'un site se modifient à un seul endroit : la carte **Site Settings** de la page **Paramètres** du site. L'aperçu du site les affiche avec un lien **Modifier dans les paramètres**, et la liste **Sites** ajoute des sites mais ne les modifie pas.
+
+Les sites qui ne contiennent rien partent en une fois : **Supprimer les sites vides**, dans le menu en haut de la liste **Sites**, liste chaque site sans équipements (archivés compris), sans sites en dessous et sans point de terminaison, lien, règle ou événement de maintenance qui l’utilise. Il nomme les dix premiers et supprime, une fois que vous confirmez, exactement les sites listés : un site qui reçoit un équipement entre-temps est conservé. Il est réservé à qui peut supprimer des sites.
+
+La carte **Hiérarchie** en haut de la page **Sites** dessine l'arbre. Elle reste repliée jusqu'à ce que vous cliquiez sur **Afficher la hiérarchie**, et reste affichée la fois suivante si vous la laissez affichée. Elle liste d'abord les sites du premier niveau, cinquante à la fois, et les sites enfants d'un site une fois que vous l'ouvrez. **Rechercher des sites par nom** trouve un site n'importe où dans l'arbre et ouvre les sites au-dessus de lui, et **Masquer les sites sans équipements** écarte chaque site sans équipement, ni en lui ni en dessous.
 
 Chaque équipement est rattaché à un site. Le sous-arbre d'un site, c'est le site lui-même plus chaque site en dessous, et la santé du site est agrégée à partir des équipements de ce sous-arbre, si bien qu'une région sans équipements propres a quand même un statut, parce que les unités en dessous en ont un.
 
@@ -54,7 +58,7 @@ Chaque équipement est rattaché à un site. Le sous-arbre d'un site, c'est le s
 Allez dans **Réseau → Sites** et cliquez sur **Ajouter : Site**.
 
 ### Dire ce qu'est le site
-À l'étape **Site Details**, choisissez le **Site Type** (le genre de lieu : une région, un magasin, un centre de données) et saisissez un **Nom**. La description, l'adresse postale, et la latitude et la longitude qui placent le site sur la carte sont repliées sous **Plus de champs** : remplissez-les maintenant ou plus tard.
+À l'étape **Site Details**, choisissez le **Type de site** (le genre de lieu : une région, un magasin, un centre de données) et saisissez un **Nom**. Le **Code du site**, la description, l'adresse postale, et la latitude et la longitude qui placent le site sur la carte sont repliés sous **Plus de champs** : remplissez-les maintenant ou plus tard. Un code de site est un code court, comme un numéro de magasin ou d'établissement (`1216`) ; les [règles de nommage](/docs/monitor/network-device-monitor#nommer-les-équipements-selon-votre-convention-de-nommage) l'insèrent dans le nom des équipements avec `{site.code}`.
 
 ### Le placer dans l'arborescence
 À l'étape **Hiérarchie**, choisissez le **Parent Site** si le site se trouve sous un autre. Laissez-le vide pour garder le site au premier niveau.
@@ -78,7 +82,20 @@ Store 0660,Unit,Leeds,"1 High Street, Leeds",53.7997,-1.5492
 
 - `name` et `siteType` sont obligatoires. `siteType` doit être l'un des types de site du projet.
 - `parentName` nomme le site parent, qui peut figurer dans le même fichier : les lignes sans parent, ou avec un parent qui existe déjà, passent en premier, puis leurs enfants. Laissez-le vide pour un site de premier niveau.
-- Une ligne dont le parent est introuvable est ignorée, et les résultats la signalent. **Preview Import** montre ce que le fichier va créer avant que quoi que ce soit ne soit écrit.
+- Une ligne dont le parent est introuvable est ignorée, et les résultats la signalent. **Aperçu de l'import** montre ce que le fichier va créer avant que quoi que ce soit ne soit écrit.
+
+## Modifier de nombreux sites à la fois
+
+Une importation d'une organisation Meraki ajoute un site pour chacun de ses réseaux, tous au premier niveau. Vous ne les ouvrez pas un par un : sélectionnez-les dans la liste **Sites**, en cochant des lignes ou en sélectionnant tous les sites qui correspondent aux filtres, et ouvrez **Actions groupées**.
+
+| Action | Ce qu'elle fait |
+| --- | --- |
+| **Définir le site parent** / **Retirer le site parent** | Déplace chaque site sélectionné sous le site que vous choisissez, avec tous les sites situés en dessous, où il compte dans la santé de ce site. **Retirer le site parent** les déplace au premier niveau. Un site a besoin d'un type pour se placer sous un autre, et un site ajouté par une importation Meraki n'en a pas : quand certains des sites sélectionnés n'ont pas de type, la boîte de dialogue demande le type qu'ils reçoivent, et les autres gardent le leur. |
+| **Définir la sonde par défaut** / **Retirer la sonde par défaut** | Définit la [sonde par défaut](#valeurs-par-défaut-de-surveillance) de chaque site sélectionné, pour les équipements qui y seront ajoutés plus tard. Les équipements déjà présents gardent leurs sondes. |
+| **Ajouter des étiquettes** / **Retirer des étiquettes** | Les étiquettes regroupent les sites pour que vous puissiez les filtrer et les sélectionner ensemble. Elles ne décident pas de qui peut voir un site. |
+| **Ajouter un propriétaire** / **Retirer un propriétaire** | Les propriétaires d'un site possèdent l'alerte qu'il déclenche lorsqu'il est défaillant. La page **Propriétaires** d'un site les liste. |
+
+Chaque action est une boîte de dialogue et un enregistrement pour toute la sélection, et chaque site passe par les mêmes vérifications qu'une modification sur sa propre page Paramètres. Quand une action se termine, elle indique combien de sites ont changé, lesquels ont échoué et pourquoi (un site ne peut aller ni sous lui-même ni sous un site situé en dessous, ni sous un site d'un type qui ne contient que des équipements), et lesquels elle n'a pas changés et pourquoi : un site déjà sous ce parent, ou le site choisi comme parent.
 
 ## La carte
 
@@ -141,6 +158,7 @@ Les deux politiques s'accordent sur ce point, et il compte plus qu'il n'y paraî
 - Les équipements qui n'ont encore jamais rien rapporté ne votent jamais. Un équipement qui attend sa première interrogation n'est pas la preuve d'une panne : il sort donc des deux côtés de la proportion, et une région à moitié intégrée est notée sur la moitié qui a répondu.
 - Un équipement interrogé par sonde, le cas normal, vote avec le résultat de sa dernière interrogation : joignable par ping ou par SNMP, et non selon l'ancienneté de son dernier succès. Un équipement qui répond au ping alors que son parcours SNMP échoue est joignable et vote comme tel ; le site se dit joignable, et la ligne de l'équipement indique **SNMP failing** pour que quelqu'un répare les identifiants.
 - Un équipement adossé à un moniteur, passé en remplacement par un moniteur lié sur sa page Paramètres, vote avec le statut du moniteur qui lui est lié, car rien ne l'interroge. Sans moniteur lié, il n'a jamais rien rapporté et ne vote pas du tout.
+- Un équipement adossé à un moniteur dont le moniteur n'est pas vérifié, parce que sa surveillance est désactivée ou qu'il est archivé, ne vote pas non plus : le statut de ce moniteur n'est que ce que sa dernière vérification a vu. L'équipement est **En attente**, avec **Surveillance désactivée** ou **Moniteur archivé** à côté, jusqu'à ce que la surveillance du moniteur soit réactivée ou qu'il soit désarchivé.
 
 Un moniteur Équipement réseau sur un équipement interrogé par sonde ne change pas sa façon de voter. Un moniteur avec un critère « interface hors service, donc Offline » mettrait Offline sur un commutateur qui répond à chaque ping, et un seul port éteint ferait virer tout un site au rouge alors que chaque ligne d'équipement en dessous indique Up : le site contredirait la liste qu'il résume. Pour un équipement interrogé, c'est l'interrogation qui fait foi pour sa santé ; le moniteur est là pour déclencher des incidents.
 
@@ -171,7 +189,7 @@ Un site sans aucune ligne de chronologie affiche `—` au lieu de 100% : un site
 
 ### Disponibilité quotidienne
 
-À côté du chiffre sur 30 jours, l'aperçu de chaque site affiche **Uptime (24h)**, et sa page **Chronologie de statut** montre les dernières 24 heures, 7, 30 et 90 jours, ainsi qu'une barre par jour pour les 30 derniers.
+À côté du chiffre sur 30 jours, l'aperçu de chaque site affiche **Disponibilité (24 h)**, et sa page **Chronologie de statut** montre les dernières 24 heures, 7, 30 et 90 jours, ainsi qu'une barre par jour pour les 30 derniers.
 
 Une moyenne sur 30 jours ne peut pas montrer un mauvais jour. Une journée complète de panne dans une période de 30 jours coûte 3.3 points, si bien qu'un site éteint pendant tout un mardi affiche encore 96.7% pour le mois, un chiffre qui ressemble à un arrondi. Les barres quotidiennes placent les mêmes données là où un mauvais jour est une mauvaise barre.
 
@@ -185,7 +203,7 @@ Une moyenne sur les enfants pèse un magasin de deux équipements autant qu'un c
 
 ## Maintenance planifiée pour les sites réseau
 
-Rattachez des sites à un événement de maintenance planifiée sous **Autres ressources affectées**, à l'étape **Ressources affectées** de l'événement, comme vous le feriez pour un hôte. La page **Maintenance planifiée** d'un site liste les événements qui lui sont rattachés, et son bouton **Créer un événement de maintenance planifiée** ouvre le formulaire avec le site déjà choisi.
+Rattachez des sites à un événement de maintenance sous **Autres ressources affectées**, à l'étape **Ressources affectées** de l'événement, comme vous le feriez pour un hôte. La page **Maintenance planifiée** d'un site liste les événements qui lui sont rattachés, et son bouton **Créer un événement de maintenance** ouvre le formulaire avec le site déjà choisi.
 
 Une fenêtre sur un parent couvre tout ce qui est en dessous : une fenêtre sur une région couvre chaque marché et chaque unité qu'elle contient, y compris les sites créés après la planification de la fenêtre, si bien qu'une bascule d'opérateur régionale n'a pas à énumérer quatre cents magasins.
 
@@ -210,9 +228,11 @@ Rattacher un moniteur au même événement fait toujours ce que cela a toujours 
 
 ## Alertes sur un site
 
-La carte **Alertes** de la page **Paramètres** d'un site a **Alerter en cas de mauvaise santé** : une alerte s'ouvre quand l'agrégation du site passe à un statut non opérationnel, et se résout d'elle-même quand le site se rétablit. **Gravité de l'alerte** définit sa gravité ; laissée vide, c'est la plus grave du projet.
+La carte **Alertes** de la page **Paramètres** d'un site a **Alerter en cas de mauvaise santé** : une alerte s'ouvre quand l'agrégation du site passe à un statut non opérationnel, et se résout d'elle-même quand le site se rétablit. **Gravité de l'alerte** définit sa gravité ; laissée vide, c'est la plus grave du projet. Les propriétaires du site, sur sa page **Propriétaires**, possèdent l'alerte.
 
 Elle n'alerte que sur le changement : l'activer pour un site déjà en mauvaise santé arme le prochain changement au lieu d'alerter sur le passé. Degraded n'est pas opérationnel : un site sous la politique de proportion alerte donc dès qu'un des équipements qui rendent compte est hors service, comme un site sous la politique du pire statut ; l'alerte reste ouverte, sans seconde alerte, pendant que le site passe de Degraded à Offline et inversement, et son titre nomme le statut que le site a atteint en premier.
+
+Quand plus rien sur un site ne rapporte de statut, parce que les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, le site revient à aucun statut au lieu de garder le dernier, et son alerte ouverte se résout avec cette raison comme cause. Un équipement qui rapporte de nouveau un problème ouvre une nouvelle alerte.
 
 ## Dépannage
 
@@ -225,7 +245,11 @@ Aucune agrégation n'a jamais eu lieu pour le site, il n'a donc aucune ligne de 
 :::
 
 :::details Un équipement ne compte pas pour son site
-Les équipements archivés, et les équipements qui n'ont encore rien rapporté, ne votent jamais. Un équipement adossé à un moniteur sans moniteur lié n'a jamais rien rapporté non plus. Vérifiez le statut de l'équipement : un équipement **En attente** vote après sa première interrogation.
+Les équipements archivés, et les équipements qui n'ont encore rien rapporté, ne votent jamais. Un équipement adossé à un moniteur sans moniteur lié n'a jamais rien rapporté non plus. Vérifiez le statut de l'équipement : un équipement **En attente** vote après sa première interrogation. Un équipement avec **Surveillance désactivée** ou **Moniteur archivé** à côté vote de nouveau dès que la surveillance de son moniteur est réactivée ou qu'il est désarchivé.
+:::
+
+:::details Un site n'a plus de statut
+Plus rien sur le site ne rapporte de statut : les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, donc le dernier statut du site a été effacé et son alerte résolue. Réactivez la surveillance de ces moniteurs, ou désarchivez-les, et le statut du site se calcule de nouveau à partir de ses équipements.
 :::
 
 :::details L'alerte d'un site ne s'est pas déclenchée

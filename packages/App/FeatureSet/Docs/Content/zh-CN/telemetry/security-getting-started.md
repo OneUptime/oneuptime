@@ -11,7 +11,7 @@ OneUptime 从您已有的数据中发现威胁——您的日志、您使用的�
 
 ## 开始之前
 
-设置安全功能需要 Project Owner、Project Admin 或 Security Admin 角色。Security Member 和 Security Viewer 角色可以查看发现的内容；请参阅 [角色](/docs/permissions/reference#角色)。
+设置安全功能需要项目所有者、项目管理员或安全管理员角色。安全成员和安全查看者角色可以查看发现的内容；请参阅 [角色](/docs/permissions/reference#角色)。
 
 ## 完成设置
 
@@ -50,6 +50,8 @@ flowchart LR
 
 在 **概览** 顶部，需要有人处理的内容下方，每个部分都显示其数字：来源及其最近 24 小时的事件、已开启的规则、未结案例和进行响应的剧本。尚未设置的部分会如实显示，并打开用于设置它的页面。
 
+在它们下方，**概览** 会列出您的项目还没有的每条推荐规则，附上它能发现什么以及 **开启**，后者会像规则库那样添加这条规则。之后才成为推荐规则的规则也会显示在那里。对于其他所有推荐规则都已开启的项目，升级时已为其开启 **Sensitive file served**，**概览** 会在一个月内说明这一点，并提供 **关闭**。
+
 ## 在日志中查找安全事件
 
 **连接** 顶部的 **你的日志** 无需安装任何东西。开启 **在日志中查找安全事件** 后，OneUptime 每分钟读取项目的新日志，并把识别出的行变成安全事件：
@@ -62,6 +64,7 @@ flowchart LR
 | AWS CloudTrail | 控制台登录、在您的 AWS 账户中所做的更改，以及被 AWS 拒绝的调用 |
 | Google Cloud 审计日志 | 在您的 Google Cloud 项目中所做的更改、被 Google 拒绝的调用，以及与 Google Cloud 共享的 Google Workspace 登录 |
 | Azure 活动和 Entra ID 日志 | 在您的 Azure 订阅中所做的更改、Defender for Cloud 警报，以及 Microsoft Entra ID 的登录和目录更改 |
+| Azure Key Vault、Storage 和 SQL 日志 | Key Vault 机密的读取和更改、被拒绝的存储请求、匿名请求和通过 SAS 更改数据，以及 Azure SQL 的登录、拒绝和权限更改 |
 | OpenStack 审计轨迹 | Keystone 中失败的登录、角色授予和更改，审计过滤器对每个 API 的所见，向全世界开放的安全组，以及被设为公开的镜像 |
 | CEF | 发送 Common Event Format 的防火墙、IDS、WAF 和其他安全产品产生的威胁、被阻止的连接和登录 |
 | LEEF | 来自发送 Log Event Extended Format 的产品的同类内容，许多产品为 IBM QRadar 发送这种格式 |
@@ -69,9 +72,11 @@ flowchart LR
 | Fortinet FortiGate | 来自 FortiGate 自身 syslog 的 IPS 和防病毒发现、被拒绝的流量、VPN 和管理员登录以及配置更改 |
 | Cisco ASA | 来自 Cisco ASA 和 Firepower Threat Defense 的被拒绝连接、威胁检测和 IPS 发现、VPN 和管理员登录以及命令 |
 | Kubernetes 审计日志 | 对集群的更改、在 Pod 中打开的 shell、被读取的 secret 和被拒绝的请求 |
-| Web 攻击 | Web 服务器访问日志中尝试 SQL 注入、路径遍历或 Log4Shell 的请求 |
+| Web 攻击 | Web 服务器访问日志中尝试 SQL 注入、路径遍历或 Log4Shell 的请求，以及请求 `/.env` 或 `/.git/config` 等敏感文件、但被你的网站拒绝或网站上并不存在的请求，以及你的网站提供出去的包含机密信息的文件 |
 
 您的日志保持原样。只有对安全重要的行才会变成事件：绝不会是 Web 服务器返回的每个页面，也不会是对 API 的每次读取。
+
+你的网站提供出去的包含机密信息的文件（例如 `/.env`）是泄露，规则库中的 **Sensitive file served** 会为它打开一个 Critical 案例。单页应用为它没有的路径返回的自己的页面则永远不是。请参阅[你的网站提供出去的敏感文件](/docs/telemetry/security-events#你的网站提供出去的敏感文件)。
 
 安全产品写入日志的威胁，例如 CEF 或 LEEF 的发现，或 FortiGate 的 IPS 发现，会像已连接产品的警报一样打开案例。**你的日志** 上的 **从以下级别开启案例** 决定从哪个严重程度开始：默认为 **高及以上**，你也可以选择其他级别或 **从未**。
 
@@ -84,7 +89,7 @@ flowchart LR
 ## 故障排除
 
 :::details Turn on recommended 显示为灰色
-您的角色无法添加检测规则、剧本或日志来源。请联系 Project Owner、Project Admin 或 Security Admin，或请他们为您分配 Security Admin 角色。
+您的角色无法添加检测规则、剧本或日志来源。请联系项目所有者、项目管理员或安全管理员，或请他们为您分配安全管理员角色。
 :::
 
 :::details Turn on recommended 未能全部开启

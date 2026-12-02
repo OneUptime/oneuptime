@@ -1,12 +1,20 @@
+import DashboardPrivateUserSession from "../../../Models/DatabaseModels/DashboardPrivateUserSession";
+import FormPrivateUserSession from "../../../Models/DatabaseModels/FormPrivateUserSession";
 import StatusPagePrivateUserSession from "../../../Models/DatabaseModels/StatusPagePrivateUserSession";
 import UserSession from "../../../Models/DatabaseModels/UserSession";
+import { Service as DashboardSessionService } from "../../../Server/Services/DashboardPrivateUserSessionService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import { Service as FormSessionService } from "../../../Server/Services/FormPrivateUserSessionService";
 import Services from "../../../Server/Services/Index";
 import { Service as PrivateSessionService } from "../../../Server/Services/StatusPagePrivateUserSessionService";
 import { Service as UserSessionService } from "../../../Server/Services/UserSessionService";
 import FindBy from "../../../Server/Types/Database/FindBy";
 import logger from "../../../Server/Utils/Logger";
-import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import {
+  OLDER_ROWS_PURGE_BATCH_SIZE,
+  OLDER_ROWS_PURGE_TIME_BUDGET_MS,
+} from "../../../Server/Utils/Retention/OlderRowsPurge";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { EVERY_DAY } from "../../../Utils/CronTime";
 import { getJestSpyOn } from "../../Spy";
@@ -22,7 +30,7 @@ jest.mock("../../../../App/FeatureSet/Workers/Utils/Cron", () => {
 
 /*
  * Run the real worker and session services, with its registry narrowed to the
- * two session tables. A separate assertion checks the production registration.
+ * session tables. A separate assertion checks the production registration.
  */
 jest.mock("../../../Server/Services/Index", () => {
   return { __esModule: true, default: [] };
@@ -36,17 +44,18 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
   };
 });
 
-// Small batches exercise the worker's loop without allocating 10,001 rows.
-jest.mock("../../../Types/Database/LimitMax", () => {
-  return { __esModule: true, default: 2 };
-});
-
-type Session = StatusPagePrivateUserSession | UserSession;
+type Session =
+  | StatusPagePrivateUserSession
+  | UserSession
+  | DashboardPrivateUserSession
+  | FormPrivateUserSession;
 type CronHandler = () => Promise<void>;
 
 interface SessionCase {
   name: string;
   service: DatabaseService<Session>;
+  // How the kind marks an SSO login code that was never exchanged.
+  loginCode: JSONObject;
 }
 
 interface RetentionQuery {
@@ -69,8 +78,29 @@ const SESSION_CASES: Array<SessionCase> = [
   {
     name: "StatusPagePrivateUserSession",
     service: new PrivateSessionService(),
+    loginCode: { oneuptimeStatusPageSessionPurpose: "login-code" },
   },
-  { name: "UserSession", service: new UserSessionService() },
+  {
+    name: "UserSession",
+    service: new UserSessionService(),
+    loginCode: { oneuptimeStatusPageSessionPurpose: "login-code" },
+  },
+  /*
+   * A dashboard's and a form's private users' sessions (#10275, #10447):
+   * PrivateUserSessionServiceBase asks for the same 30 days, and they were
+   * left out of the registry the job reads, so none was ever purged
+   * (#10792).
+   */
+  {
+    name: "DashboardPrivateUserSession",
+    service: new DashboardSessionService() as DatabaseService<Session>,
+    loginCode: { oneuptimePrivateUserSessionPurpose: "login-code" },
+  },
+  {
+    name: "FormPrivateUserSession",
+    service: new FormSessionService() as DatabaseService<Session>,
+    loginCode: { oneuptimePrivateUserSessionPurpose: "login-code" },
+  },
 ];
 
 function sessionRow(
@@ -123,7 +153,7 @@ function installRepositoryBoundary(
     ): Promise<Array<Session>> => {
       expect(includeDeleted).toBe(true);
       expect(request.props.isRoot).toBe(true);
-      expect(request.limit).toBe(LIMIT_MAX);
+      expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
       expect(request.skip).toBe(0);
       const cutoff: Date = queryCutoff(
         request.query as unknown as RetentionQuery,
@@ -134,7 +164,7 @@ function installRepositoryBoundary(
             row.refreshTokenExpiresAt && row.refreshTokenExpiresAt < cutoff,
           );
         })
-        .slice(0, LIMIT_MAX);
+        .slice(0, OLDER_ROWS_PURGE_BATCH_SIZE);
     },
   );
   const deleteRows: jest.Mock = jest.fn(
@@ -168,7 +198,7 @@ function installRepositoryBoundary(
 
 function jobRegistration(): [
   string,
-  { schedule: string; runOnStartup: boolean },
+  { schedule: string; runOnStartup: boolean; timeoutInMS?: number },
   CronHandler,
 ] {
   const registration: Array<unknown> | undefined = (
@@ -179,7 +209,7 @@ function jobRegistration(): [
   expect(registration).toBeDefined();
   return registration as [
     string,
-    { schedule: string; runOnStartup: boolean },
+    { schedule: string; runOnStartup: boolean; timeoutInMS?: number },
     CronHandler,
   ];
 }
@@ -201,6 +231,8 @@ describe("session personal data retention", () => {
     expect(jobRegistration()[1]).toEqual({
       schedule: EVERY_DAY,
       runOnStartup: false,
+      // The purge's time budget, and ten minutes for the batches still owed.
+      timeoutInMS: OLDER_ROWS_PURGE_TIME_BUDGET_MS + 10 * 60 * 1000,
     });
   });
 
@@ -241,10 +273,20 @@ describe("session personal data retention", () => {
         new Date(CUTOFF.getTime() - DAY_MS),
         { isRevoked: true, revokedAt: new Date(NOW.getTime() - 60 * DAY_MS) },
       );
+      /*
+       * The rest of a first batch (OLDER_ROWS_PURGE_BATCH_SIZE a statement):
+       * more sessions that expired long ago, so the two below go in a second.
+       */
+      const moreExpired: Array<Session> = Array.from(
+        { length: OLDER_ROWS_PURGE_BATCH_SIZE - 2 },
+        (): Session => {
+          return sessionRow(entry, new Date(CUTOFF.getTime() - DAY_MS));
+        },
+      );
       const abandonedCode: Session = sessionRow(
         entry,
         new Date(CUTOFF.getTime() - 5 * 60 * 1000),
-        { additionalInfo: { oneuptimeStatusPageSessionPurpose: "login-code" } },
+        { additionalInfo: entry.loginCode },
       );
       const softDeleted: Session = sessionRow(
         entry,
@@ -274,6 +316,7 @@ describe("session personal data retention", () => {
       const database: RepositoryBoundary = installRepositoryBoundary(entry, [
         expired,
         revoked,
+        ...moreExpired,
         abandonedCode,
         softDeleted,
         ...retained,

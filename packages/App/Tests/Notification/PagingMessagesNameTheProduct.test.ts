@@ -162,6 +162,10 @@ describe("an SMS", () => {
     jest
       .spyOn(SmsLogService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
+    // The send's result is written only while the log still says Sending.
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true as never);
   });
 
   const sentBody: () => string = (): string => {
@@ -242,7 +246,7 @@ describe("a call", () => {
     );
   };
 
-  test("says OneUptime on an installation that is not renamed", async () => {
+  test("says OneUptime on an installation that is not renamed - as two words, as text to speech says it right", async () => {
     brandAs(null);
 
     await CallService.makeCall(callRequest(), {
@@ -250,7 +254,7 @@ describe("a call", () => {
       isSensitive: true,
     });
 
-    expect(spokenTwiml()).toContain("This is a call from OneUptime about");
+    expect(spokenTwiml()).toContain("This is a call from One Uptime about");
   });
 
   test("says the installation's name when it goes by one", async () => {

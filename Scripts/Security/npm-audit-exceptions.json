@@ -1,14 +1,14 @@
 {
   ".": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli and @jest/core), and only there. The root package is private repository tooling (lint, install and docs scripts) that no image installs. jest-config merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. The root package is private repository tooling (lint, install and docs scripts) that no image installs. minimatch comes in through jest's test lookup and coverage (glob, test-exclude), eslint and its plugins (eslint, eslint-plugin-react, typescript-eslint) and typeorm's glob, which loads entities and migrations only when they are given as path strings; each matches patterns from this repository's own configuration."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x line glob asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0 does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. The root package is private repository tooling (lint, install and docs scripts) that no image installs. The only affected copy here (9.0.9) comes in through glob 10.5.0 under jest (@jest/reporters, jest-config, jest-runtime) and typeorm 0.3.31; each matches only this repository's own paths."
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
@@ -18,55 +18,80 @@
   ],
   "Scripts/TerraformProvider": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
+      "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
+      "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x and 10.x lines jest's dependents ask for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0/13.0.7 and test-exclude 7.0.2 do not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here every affected copy (9.0.9 and 10.2.6) is only reachable through devDependencies - jest 30.5.2's test lookup and coverage (glob, test-exclude) - so no production install has it, and jest matches only this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-3g3m-2fjr-6pw4",
+      "expires": "2026-12-04",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
+    }
+  ],
+  "Scripts/CrossplaneProvider": [
     {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x and 10.x lines jest's dependents ask for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0/13.0.7 and test-exclude 7.0.2 do not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here every affected copy (9.0.9 and 10.2.6) is only reachable through devDependencies - jest 30.5.2's test lookup and coverage (glob, test-exclude) - so no production install has it, and jest matches only this repository's own test and coverage paths."
+    },
+    {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "Tests/Ops": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x and 10.x lines jest's dependents ask for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0/13.0.7 and test-exclude 7.0.2 do not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here every affected copy (9.0.9 and 10.2.6) is only reachable through devDependencies - jest 30.5.2's test lookup and coverage (glob, test-exclude) - so no production install has it, and jest matches only this repository's own test and coverage paths."
+    },
+    {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
-    }
-  ],
-  "ee": [
+    },
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "packages/App": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs. @sendgrid/helpers also requires it, and calls it only in Personalization.deepMergeDynamicTemplateData, for SendGrid dynamic templates, which OneUptime does not use: SendGridMailProvider sends the html and text it rendered itself, with no dynamicTemplateData."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/App/FeatureSet/Accounts": [
@@ -74,6 +99,11 @@
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 is below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/App/FeatureSet/AdminDashboard": [
@@ -81,23 +111,33 @@
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 is below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/App/FeatureSet/BrowserRecorder": [
-    {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
     {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. Here every copy is only reachable through devDependencies - jest's test lookup and coverage (glob, test-exclude) - so no production install has it, and those tools match patterns from this repository's own configuration."
     },
     {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x and 10.x lines jest's dependents ask for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x and 10.x releases (9.0.9, 10.2.6) are still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0/13.0.7 and test-exclude 7.0.2 do not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here every affected copy (9.0.9 and 10.2.6) is only reachable through devDependencies - jest 30.5.2's test lookup and coverage (glob, test-exclude) - so no production install has it, and jest matches only this repository's own test and coverage paths."
+    },
+    {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
       "expires": "2026-12-04",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime, test-exclude) - so no production install has it, and jest walks this repository's own test and coverage paths."
+    },
+    {
+      "advisory": "GHSA-qxr8-q827-836c",
+      "expires": "2026-12-29",
+      "reason": "glob has no fixed release in the 13.x line jest asks for: GHSA-qxr8-q827-836c covers 13.0.5 through 14.0.5 and is fixed in 14.0.6 (published 2026-11-12), while the latest 13.x release (13.0.7, published 2026-11-06) is still affected (checked on 2026-12-01); jest 30.5.2 (the latest) asks for glob ^13.0.6 across @jest/reporters, jest-config and jest-runtime, and 14 is a new major that none of them takes. It omits the braceExpandMax limit on ignore patterns, which needs an attacker-controlled ignore glob pattern. Here every affected copy is only reachable through devDependencies - jest's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) - so no production install has it, and jest matches only this repository's own test and coverage patterns."
     }
   ],
   "packages/App/FeatureSet/Dashboard": [
@@ -105,13 +145,11 @@
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
-    }
-  ],
-  "packages/App/FeatureSet/MobileRecorder": [
+    },
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs. create-jest, jest's project initializer, requires it the same way, as a dev dependency that never runs in production."
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 is below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/App/FeatureSet/PublicDashboard": [
@@ -119,6 +157,11 @@
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 is below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/App/FeatureSet/StatusPage": [
@@ -126,25 +169,23 @@
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The same copy also serves nodemon's file watcher, development tooling matching this repository's own patterns."
-    }
-  ],
-  "packages/CLI": [
+    },
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs. create-jest, jest's project initializer, requires it the same way, as a dev dependency that never runs in production."
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 is below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/Common": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it through ejs > jake and jake's filelist, which ejs loads only in its command-line tool (bin/cli.js), never from lib/ejs.js, which render and renderFile use; through archiver (readdir-glob, and archiver-utils' glob), which match patterns only for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package); and through typeorm's glob, which loads entities and migrations given as path strings, while Common gives TypeORM classes. The rest is jest's test lookup and coverage (glob, test-exclude), development tooling."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 9.x line glob asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x release (9.0.9) is still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0 does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the affected copies (9.0.9) come in only through archiver-utils > glob 10.5.0, whose glob runs only for archive.glob() and archive.directory() while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm > glob 10.5.0, whose glob loads entities and migrations given as path strings while Common gives TypeORM classes: neither runs at runtime. filelist's and readdir-glob's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected."
     },
     {
       "advisory": "GHSA-3g3m-2fjr-6pw4",
@@ -154,67 +195,62 @@
   ],
   "packages/Home": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/MobileApp": [
-    {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs. Expo's developer tooling requires it too (@expo/cli, @expo/config, @expo/prebuild-config, @expo/metro-config, @expo/local-build-cache-provider, and create-jest and @testing-library/react-native for tests): it runs in Node on the developer's machine, merges the developer's own app configuration and plugins, and is not bundled into the app."
-    },
     {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. The copy a production install has comes through Expo's build tooling (@expo/cli, @expo/metro-config, @expo/config-plugins and @expo/fingerprint, through glob), which runs on a developer's or the CI machine with this repository's own app config and is not part of the app's bundle. The rest is jest's tooling (jest-expo, @testing-library/react-native), development only."
     },
     {
-      "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2026-12-04",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 to 14.0.1 and is fixed in 14.0.2 (published 2026-10-27), and the latest 10.x and 13.x releases (10.5.0, 13.0.6) are still affected (checked on 2026-10-31); 14 is a new major that none of them takes. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. The copy a production install has comes through Expo's build tooling (@expo/cli, @expo/metro-config, @expo/config-plugins and @expo/fingerprint), which runs on a developer's or the CI machine over this repository's own app and is not part of the app's bundle. jest's own glob here (7.2.3) is not affected."
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line @expo/fingerprint asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); @expo/fingerprint 0.20.17 (and even 0.22.0, the latest) asks for minimatch ^10.2.6, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) comes through Expo's build tooling (@expo/fingerprint, while glob 14.0.6 already uses fixed 11.0.8 and jest uses unaffected 3.1.5), which runs on a developer's or the CI machine against this repository's own app config and is not part of the app's bundle."
     }
   ],
   "packages/Probe": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/Runner": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ],
   "packages/TestServer": [
     {
-      "advisory": "GHSA-gcqx-w48m-w2h4",
-      "expires": "2026-12-04",
-      "reason": "deepmerge has no fixed release: >=4.2.0 <=4.3.1 is affected and 4.3.1 is the latest (published 2023-03-16; checked on 2026-10-28). It comes in through jest's config loader (jest-config, through jest, jest-cli, @jest/core and ts-jest), test tooling that is not shipped: it merges this repository's own jest configuration, never an object somebody else writes, which is what the advisory's prototype poisoning through mergeObject needs."
-    },
-    {
       "advisory": "GHSA-g3hv-75wg-m249",
       "expires": "2026-12-04",
       "reason": "minimatch has no fixed release in the lines its dependents ask for: GHSA-g3hv-75wg-m249 covers every version before 11.0.1 (published 2026-10-27), and the latest 3.x, 5.x, 9.x and 10.x releases (3.1.5, 5.1.9, 9.0.9, 10.2.6) are still affected (checked on 2026-10-31); 11 is a new major that none of them takes. Its globparts amplification needs a glob pattern somebody else writes. A production install has it only through ejs > jake > filelist, and ejs loads jake only in its command-line tool (bin/cli.js): lib/ejs.js, which render and renderFile use, never requires it, so the server never runs that minimatch. The rest is development tooling - jest's test lookup and coverage (glob, test-exclude) and nodemon's file watcher - matching this repository's own patterns."
+    },
+    {
+      "advisory": "GHSA-c859-jr93-m5j4",
+      "expires": "2026-12-29",
+      "reason": "minimatch has no fixed release in the 10.x line nodemon asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 10.x release (10.2.6) is still affected (checked on 2026-12-01); nodemon 3.1.14 (the latest) asks for minimatch ^10.2.1, and 11 is a new major it does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the only affected copy (10.2.6) is reachable solely through devDependencies - nodemon's file watcher - while filelist's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected, so no production install has an affected copy."
     }
   ]
 }

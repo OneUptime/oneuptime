@@ -4,8 +4,10 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import Toast from "Common/UI/Utils/Toast";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -19,6 +21,11 @@ import {
   useNotificationMethodDeleteGuard,
 } from "./NotificationMethod";
 import NotificationChannelOffPanel from "./NotificationChannelOffPanel";
+import ServerCannotSendPanel, {
+  ServerCannotSendChannel,
+} from "./ServerCannotSendPanel";
+import { useProjectCanSend } from "Common/UI/Utils/ServerSending";
+import { ProjectCanSendAnswer } from "Common/Types/ServerSending/ProjectCanSend";
 import {
   isAddingOffered,
   ProjectChannelState,
@@ -30,6 +37,7 @@ import {
   ProjectNotificationChannel,
 } from "./ProjectNotificationChannelsCopy";
 import VerificationCodeModal from "./VerificationCodeModal";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import {
   CALL_NUMBERS_VERIFIED_BY_SMS_EVENT,
   CallNumberVerifiedBySmsCopy,
@@ -41,11 +49,6 @@ const Call: () => JSX.Element = (): ReactElement => {
 
   // The number whose verify dialog is open.
   const [verifyItem, setVerifyItem] = useState<UserCall | null>(null);
-
-  // A number just added that its SMS verification had already verified.
-  const [verifiedBySmsItem, setVerifiedBySmsItem] = useState<UserCall | null>(
-    null,
-  );
 
   const [refreshToggle, setRefreshToggle] = useState<string>(
     OneUptimeDate.getCurrentDate().toString(),
@@ -86,6 +89,14 @@ const Call: () => JSX.Element = (): ReactElement => {
   const isChannelOff: boolean = channelState === ProjectChannelState.Off;
 
   /*
+   * Whether a call can go anywhere at all: neither the project nor the
+   * server has an account or gateway for it (#7151). Said before a number
+   * is typed, with the server's admin named, and Add not offered.
+   */
+  const canSend: ProjectCanSendAnswer | null = useProjectCanSend();
+  const isServerUnableToSend: boolean = canSend?.call === false;
+
+  /*
    * Deleting a phone number cascades to every notification rule that calls it,
    * so the confirmation is the impact modal rather than ModelTable's generic
    * one, and the built-in delete is switched off so there is only one way in.
@@ -124,7 +135,25 @@ const Call: () => JSX.Element = (): ReactElement => {
          */
         onCreateSuccess={(item: UserCall): Promise<UserCall> => {
           if (item.isVerified) {
-            setVerifiedBySmsItem(item);
+            /*
+             * Said in the corner, with the number: it was a dialog to
+             * click away (#9120).
+             */
+            Toast.success(
+              translator.translateText(CallNumberVerifiedBySmsCopy.title) ||
+                CallNumberVerifiedBySmsCopy.title,
+              {
+                description: translator.translateTemplate(
+                  CallNumberVerifiedBySmsCopy.description,
+                  {
+                    destination: phoneNumberInLine(
+                      item.phone?.toString(),
+                      translator.language,
+                    ),
+                  },
+                ),
+              },
+            );
           } else {
             setVerifyItem(item);
           }
@@ -173,12 +202,19 @@ const Call: () => JSX.Element = (): ReactElement => {
         name="User Settings > Notification Methods > Call"
         isDeleteable={false}
         isEditable={false}
-        isCreateable={isAddingOffered(channelState)}
+        isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}
         topContent={
-          <NotificationChannelOffPanel
-            list={ChannelGatedMethodList.Call}
-            state={channelState}
-          />
+          isServerUnableToSend ? (
+            <ServerCannotSendPanel
+              channel={ServerCannotSendChannel.Call}
+              canSend={false}
+            />
+          ) : (
+            <NotificationChannelOffPanel
+              list={ChannelGatedMethodList.Call}
+              state={channelState}
+            />
+          )
         }
         cardProps={{
           title: "Phone Numbers for Call Notifications",
@@ -186,10 +222,10 @@ const Call: () => JSX.Element = (): ReactElement => {
             "Manage Phone Numbers that will receive call notifications for this project. A number you have verified for SMS is verified for calls too, with no new code.",
         }}
         noItemsMessage={
-          isChannelOff
+          isChannelOff || isServerUnableToSend
             ? getChannelGatedMethodList(ChannelGatedMethodList.Call)
                 .noItemsWhileOff
-            : "No phone numbers found. Please add one to receive notifications."
+            : "No phone numbers yet. Add one to receive notifications."
         }
         formFields={[
           {
@@ -207,6 +243,9 @@ const Call: () => JSX.Element = (): ReactElement => {
           },
         ]}
         showRefreshButton={true}
+        selectMoreFields={{
+          isAddedByAdmin: true,
+        }}
         columns={[
           {
             field: {
@@ -220,7 +259,24 @@ const Call: () => JSX.Element = (): ReactElement => {
               isVerified: true,
             },
             title: "Verified",
-            type: FieldType.Boolean,
+            type: FieldType.Element,
+            getElement: (item: UserCall): ReactElement => {
+              if (item.isVerified) {
+                return <Pill text="Verified" tone={PillTone.Success} />;
+              }
+
+              if (item.isAddedByAdmin) {
+                return (
+                  <Pill
+                    text="Added by admin · Unverified"
+                    tone={PillTone.Warning}
+                    tooltip="An administrator added this phone number. Enter the verification code to confirm it, or remove it if unexpected."
+                  />
+                );
+              }
+
+              return <Pill text="Unverified" tone={PillTone.Neutral} />;
+            },
           },
         ]}
       />
@@ -237,22 +293,6 @@ const Call: () => JSX.Element = (): ReactElement => {
           }}
           onVerified={() => {
             setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {verifiedBySmsItem ? (
-        <ConfirmModal
-          title={CallNumberVerifiedBySmsCopy.title}
-          description={translator.translateTemplate(
-            CallNumberVerifiedBySmsCopy.description,
-            { destination: verifiedBySmsItem.phone?.toString() || "" },
-          )}
-          submitButtonText={"Close"}
-          onSubmit={() => {
-            setVerifiedBySmsItem(null);
           }}
         />
       ) : (

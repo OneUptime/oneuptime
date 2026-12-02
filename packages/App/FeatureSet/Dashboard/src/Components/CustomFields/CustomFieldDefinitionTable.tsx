@@ -10,6 +10,7 @@ import MonitorCustomField from "Common/Models/DatabaseModels/MonitorCustomField"
 import OnCallDutyPolicyCustomField from "Common/Models/DatabaseModels/OnCallDutyPolicyCustomField";
 import ScheduledMaintenanceCustomField from "Common/Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import SecurityCaseCustomField from "Common/Models/DatabaseModels/SecurityCaseCustomField";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import StatusPageCustomField from "Common/Models/DatabaseModels/StatusPageCustomField";
 import TeamCustomField from "Common/Models/DatabaseModels/TeamCustomField";
 import TeamMemberCustomField from "Common/Models/DatabaseModels/TeamMemberCustomField";
@@ -18,6 +19,7 @@ import Columns from "Common/UI/Components/ModelTable/Columns";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * What every custom field settings table lists: each field's name and its
@@ -57,6 +59,7 @@ export type CustomFieldDefinitionModel =
   | OnCallDutyPolicyCustomField
   | ScheduledMaintenanceCustomField
   | SecurityCaseCustomField
+  | ServiceCustomField
   | StatusPageCustomField
   | TeamCustomField
   | TeamMemberCustomField;
@@ -84,7 +87,11 @@ export const CustomFieldTypeText: FunctionComponent<
   );
 
   if (!label) {
-    return <span data-testid="custom-field-type">-</span>;
+    return (
+      <span data-testid="custom-field-type">
+        <TableEmptyValue />
+      </span>
+    );
   }
 
   return (

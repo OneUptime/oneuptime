@@ -17,7 +17,16 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import OneUptimeDate from "Common/Types/Date";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 jest.mock("Common/Server/Utils/Express", () => {
   return {
@@ -134,10 +143,10 @@ const loggerMock: { warn: jest.Mock; debug: jest.Mock } = logger as unknown as {
 /*
  * The claim batch size, restated here rather than imported: it is not
  * exported, and it is precisely the number these tests exist to hold
- * still. It is also the ceiling on how fast one probe's fleet can be
- * polled — the probe fetches once a minute, so a probe can never poll more
- * than this many devices per minute (see the constant's comment in
- * NetworkDevicePoll.ts and issue #3220).
+ * still. For a probe from before #9499, which fetches once a minute and
+ * sends no limit, it is also the ceiling on how fast its fleet can be
+ * polled (see the constant's comment in NetworkDevicePoll.ts and issue
+ * #3220); a probe of this release asks again while devices are due.
  */
 const DEVICE_POLL_FETCH_LIMIT: number = 250;
 
@@ -200,6 +209,8 @@ function makeDevice(data: {
    */
   snmpCommunityString?: string | undefined;
   snmpV3Username?: string | undefined;
+  // The deprecated v3 object of a device from before the snmpV3* columns.
+  snmpV3Auth?: JSONObject | undefined;
   snmpPort?: number | undefined;
   oidTemplateId?: ObjectID | undefined;
 }): NetworkDevice {
@@ -232,6 +243,9 @@ function makeDevice(data: {
   }
   if (data.snmpV3Username !== undefined) {
     device.snmpV3Username = data.snmpV3Username;
+  }
+  if (data.snmpV3Auth !== undefined) {
+    device.snmpV3Auth = data.snmpV3Auth;
   }
   if (data.snmpPort !== undefined) {
     device.snmpPort = data.snmpPort;
@@ -326,7 +340,7 @@ describe("POST /probe/network-device/list", () => {
     expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
       expect.anything(),
       mockResponse,
-      { devices: [] },
+      { devices: [], isFullBatch: false },
     );
   });
 
@@ -347,7 +361,7 @@ describe("POST /probe/network-device/list", () => {
       expect(DEVICE_POLL_FETCH_LIMIT).toBeGreaterThanOrEqual(250);
     });
 
-    test("a full batch warns that the cap, not the interval, is setting the cadence", async () => {
+    test("a full batch to a probe that asks once a minute warns that the cap, not the interval, is setting the cadence", async () => {
       const claimed: Array<ObjectID> = Array.from(
         { length: DEVICE_POLL_FETCH_LIMIT },
         () => {
@@ -362,8 +376,10 @@ describe("POST /probe/network-device/list", () => {
       expect(loggerMock.warn).toHaveBeenCalledTimes(1);
       const warning: string = loggerMock.warn.mock.calls[0]![0] as string;
 
-      // Names the condition and the knob, or it is not actionable.
+      // Names the condition and the way out, or it is not actionable.
       expect(warning).toContain("polling slower than its configured intervals");
+      expect(warning).toContain("asks for devices only once a minute");
+      expect(warning).toContain("Update the probe");
       expect(warning).toContain("NETWORK_DEVICE_POLL_FETCH_LIMIT");
       expect(warning).toContain("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY");
     });
@@ -385,6 +401,159 @@ describe("POST /probe/network-device/list", () => {
       await callListEndpoint(makeRequest({ probeId }));
 
       expect(loggerMock.warn).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * A probe of this release asks for as many devices as it has room to
+   * poll, and again while the batch it is handed is full (issue #9499): a
+   * probe asked once a minute and was handed at most 250, so it polled at
+   * most 250 devices a minute however many were due.
+   */
+  describe("a probe that asks again while devices are due (#9499)", () => {
+    function claimed(count: number): Array<ObjectID> {
+      return Array.from({ length: count }, () => {
+        return ObjectID.generate();
+      });
+    }
+
+    function respondedPayload(): JSONObject {
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(1);
+      return responseUtil.sendJsonObjectResponse.mock
+        .calls[0]![2] as JSONObject;
+    }
+
+    function claimedWithLimit(): number {
+      const claimArgs: JSONObject = deviceService.claimDevicesForPolling.mock
+        .calls[0]![0] as JSONObject;
+      return claimArgs["limit"] as number;
+    }
+
+    test("is handed no more than the room it asks for", async () => {
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 25 } }),
+      );
+
+      expect(claimedWithLimit()).toBe(25);
+    });
+
+    test("is never handed more than NETWORK_DEVICE_POLL_FETCH_LIMIT, however much it asks for", async () => {
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 5000 } }),
+      );
+
+      expect(claimedWithLimit()).toBe(DEVICE_POLL_FETCH_LIMIT);
+    });
+
+    test.each([
+      ["no limit (a probe from before #9499)", undefined],
+      ["zero", 0],
+      ["a negative number", -3],
+      ["text", "25"],
+      ["not a number", Number.NaN],
+      ["infinity", Number.POSITIVE_INFINITY],
+    ])(
+      "a limit that is %s is handed the whole batch, as before",
+      async (_label: string, limit: unknown) => {
+        await callListEndpoint(
+          makeRequest({
+            probeId,
+            body:
+              limit === undefined
+                ? { ...PING_CAPABLE_BODY }
+                : ({ ...PING_CAPABLE_BODY, limit: limit } as JSONObject),
+          }),
+        );
+
+        expect(claimedWithLimit()).toBe(DEVICE_POLL_FETCH_LIMIT);
+      },
+    );
+
+    test("a fraction is read down to a whole number of devices", async () => {
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 12.9 } }),
+      );
+
+      expect(claimedWithLimit()).toBe(12);
+    });
+
+    test("says the batch was full when the claim filled the limit", async () => {
+      deviceService.claimDevicesForPolling.mockResolvedValue(
+        claimed(25) as never,
+      );
+
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 25 } }),
+      );
+
+      expect(respondedPayload()["isFullBatch"]).toBe(true);
+    });
+
+    test("a claim short of the limit is not full: everything due was handed out", async () => {
+      deviceService.claimDevicesForPolling.mockResolvedValue(
+        claimed(24) as never,
+      );
+
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 25 } }),
+      );
+
+      expect(respondedPayload()["isFullBatch"]).toBe(false);
+    });
+
+    /*
+     * Fullness is the claim's, not the hand-out's: devices claimed and kept
+     * back (here, ping-only devices from a probe that cannot ping them) do
+     * not make a full claim read as the end of what is due.
+     */
+    test("a full claim is full though devices were kept back from the probe", async () => {
+      const ids: Array<ObjectID> = claimed(10);
+      deviceService.claimDevicesForPolling.mockResolvedValue(ids as never);
+      deviceService.findBy.mockResolvedValue(
+        ids.map((id: ObjectID) => {
+          return makeDevice({
+            id,
+            projectId,
+            hostname: "10.0.0.1",
+            snmpCommunityString: undefined,
+          });
+        }) as never,
+      );
+
+      // No probeCapabilities: ping-only devices are withheld.
+      await callListEndpoint(makeRequest({ probeId, body: { limit: 10 } }));
+
+      const payload: JSONObject = respondedPayload();
+      expect(payload["devices"]).toEqual([]);
+      expect(payload["isFullBatch"]).toBe(true);
+    });
+
+    test("a full batch to a probe that asks again is the usual case while it catches up, and warns about nothing", async () => {
+      deviceService.claimDevicesForPolling.mockResolvedValue(
+        claimed(25) as never,
+      );
+
+      await callListEndpoint(
+        makeRequest({ probeId, body: { ...PING_CAPABLE_BODY, limit: 25 } }),
+      );
+
+      expect(respondedPayload()["isFullBatch"]).toBe(true);
+      expect(loggerMock.warn).not.toHaveBeenCalled();
+    });
+
+    test("a probe from before #9499 is still told nothing it would misread: the answer keeps its devices list", async () => {
+      const id: ObjectID = ObjectID.generate();
+      deviceService.claimDevicesForPolling.mockResolvedValue([id] as never);
+      deviceService.findBy.mockResolvedValue([
+        makeDevice({ id, projectId, hostname: "10.0.0.1" }),
+      ] as never);
+
+      await callListEndpoint(makeRequest({ probeId }));
+
+      const payload: JSONObject = respondedPayload();
+      expect(payload["devices"] as Array<JSONObject>).toHaveLength(1);
+      // An older probe reads `devices` only.
+      expect(Object.keys(payload).sort()).toEqual(["devices", "isFullBatch"]);
     });
   });
 
@@ -572,6 +741,51 @@ describe("POST /probe/network-device/list", () => {
       ).toBe("monitoring");
       expect(devices[1]!["pollMode"]).toBe("ping");
       expect(devices[1]).not.toHaveProperty("snmpMonitor");
+    });
+
+    /*
+     * #9268: a device whose v3 credentials are only in its deprecated
+     * snmpV3Auth object - from before the snmpV3* columns, or written by an
+     * API client - was handed out "ping", so its interfaces, inventory and
+     * health were never collected. It is walked with the object now.
+     */
+    test("a v3 device whose credentials are only in its legacy snmpV3Auth object is walked with them, not pinged", async () => {
+      const legacy: ObjectID = ObjectID.generate();
+      deviceService.claimDevicesForPolling.mockResolvedValue([legacy] as never);
+      deviceService.findBy.mockResolvedValue([
+        makeDevice({
+          id: legacy,
+          projectId: projectId,
+          hostname: "10.0.0.3",
+          snmpVersion: "V3",
+          snmpCommunityString: undefined,
+          snmpV3Auth: {
+            securityLevel: "authPriv",
+            username: "legacy-monitoring",
+            authProtocol: "SHA",
+            authKey: "a legacy auth passphrase",
+            privProtocol: "AES",
+            privKey: "a legacy privacy passphrase",
+          },
+        }),
+      ] as never);
+
+      await callListEndpoint(makeRequest({ probeId, body: PING_CAPABLE_BODY }));
+
+      const devices: Array<JSONObject> = respondedDevices();
+      expect(devices).toHaveLength(1);
+      expect(devices[0]!["pollMode"]).toBe("snmp");
+      expect(
+        (devices[0]!["snmpMonitor"] as unknown as MonitorStepSnmpMonitor)
+          .snmpV3Auth,
+      ).toEqual({
+        securityLevel: "authPriv",
+        username: "legacy-monitoring",
+        authProtocol: "SHA",
+        authKey: "a legacy auth passphrase",
+        privProtocol: "AES",
+        privKey: "a legacy privacy passphrase",
+      });
     });
 
     /*
@@ -1626,5 +1840,259 @@ describe("POST /probe/network-device/response/ingest", () => {
     );
 
     expect(next).toHaveBeenCalledWith(boom);
+  });
+});
+
+/*
+ * WHEN ONEUPTIME RECEIVED THE POLL (dataReceivedAt, issue #6647).
+ *
+ * The route reads the server's clock as a poll reaches it, before anything
+ * is checked or queued, and queues that moment beside the walk - not in it:
+ * the walk is the probe's word, and its monitoredAt stays the probe's own
+ * clock. A page the devices' monitors start is timed from the receipt,
+ * however long the poll waited in the queue.
+ *
+ * The clock here moves a second at each read, so a later read would show.
+ */
+describe("POST /probe/network-device/response/ingest: when OneUptime received the poll", () => {
+  const RECEIVED_AT: Date = new Date("2026-11-10T09:29:20.000Z");
+  const PROBES_CLOCK: string = "2020-01-01T00:00:00.000Z";
+  const probeId: ObjectID = ObjectID.generate();
+  const networkDeviceId: ObjectID = ObjectID.generate();
+
+  let reads: number;
+  let clock: SpyInstance<typeof OneUptimeDate.getCurrentDate>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    queueService.addNetworkDeviceWalkJob.mockResolvedValue(undefined as never);
+    reads = 0;
+
+    clock = jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockImplementation((): Date => {
+        return new Date(RECEIVED_AT.getTime() + 1000 * reads++);
+      });
+  });
+
+  afterEach(() => {
+    clock.mockRestore();
+  });
+
+  function queuedJob(): JSONObject {
+    expect(queueService.addNetworkDeviceWalkJob).toHaveBeenCalledTimes(1);
+    return queueService.addNetworkDeviceWalkJob.mock.calls[0]![0] as JSONObject;
+  }
+
+  test("a walk is queued with the moment it reached the route, beside it - the probe's clock left as its word", async () => {
+    await callIngestEndpoint(
+      makeRequest({
+        probeId,
+        body: {
+          networkDeviceId: networkDeviceId.toString(),
+          snmpResponse: { oidResults: [], isOnline: true },
+          monitoredAt: PROBES_CLOCK,
+        },
+      }),
+    );
+
+    const job: JSONObject = queuedJob();
+    const walkRequestBody: JSONObject = job["walkRequestBody"] as JSONObject;
+
+    expect(Object.keys(job).sort()).toEqual(["receivedAt", "walkRequestBody"]);
+    expect(job["receivedAt"]).toBeInstanceOf(Date);
+    expect(job["receivedAt"]).toEqual(RECEIVED_AT);
+    expect(walkRequestBody["monitoredAt"]).toBe(PROBES_CLOCK);
+    expect("receivedAt" in walkRequestBody).toBe(false);
+    expect("dataReceivedAt" in walkRequestBody).toBe(false);
+  });
+
+  test("a ping's verdict with no walk too", async () => {
+    await callIngestEndpoint(
+      makeRequest({
+        probeId,
+        body: {
+          networkDeviceId: networkDeviceId.toString(),
+          isOnline: false,
+          pollMode: "ping",
+        },
+      }),
+    );
+
+    expect(queuedJob()["receivedAt"]).toEqual(RECEIVED_AT);
+  });
+
+  test("a body that says when it was received is not believed", async () => {
+    await callIngestEndpoint(
+      makeRequest({
+        probeId,
+        body: {
+          networkDeviceId: networkDeviceId.toString(),
+          isOnline: true,
+          receivedAt: PROBES_CLOCK,
+          dataReceivedAt: PROBES_CLOCK,
+        },
+      }),
+    );
+
+    const job: JSONObject = queuedJob();
+
+    expect(job["receivedAt"]).toEqual(RECEIVED_AT);
+    expect("dataReceivedAt" in (job["walkRequestBody"] as JSONObject)).toBe(
+      false,
+    );
+  });
+});
+
+/*
+ * A device polled in an SNMPv3 context of its own (#11014): a logical
+ * switch of a Brocade chassis with Virtual Fabrics, "VF:20". A probe that
+ * does not declare ProbeCapability.SnmpV3Context would ignore the context
+ * and walk the agent's default one - on a Brocade chassis, another logical
+ * switch - and report its ports as this device's. So such a probe only
+ * pings the device, and the batch says why, once.
+ */
+describe("POST /probe/network-device/list: devices polled in an SNMPv3 context", () => {
+  const probeId: ObjectID = ObjectID.generate();
+  const projectId: ObjectID = ObjectID.generate();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    deviceService.claimDevicesForPolling.mockResolvedValue([] as never);
+    deviceService.findBy.mockResolvedValue([] as never);
+    oidTemplateService.findBy.mockResolvedValue([] as never);
+  });
+
+  function logicalSwitch(
+    id: ObjectID,
+    snmpV3ContextName: string | undefined,
+    snmpVersion: string = "V3",
+  ): NetworkDevice {
+    const device: NetworkDevice = makeDevice({
+      id: id,
+      projectId: projectId,
+      hostname: "10.20.0.5",
+      snmpVersion: snmpVersion,
+      snmpCommunityString: snmpVersion === "V3" ? undefined : "public",
+      ...(snmpVersion === "V3" ? { snmpV3Username: "oneuptime" } : {}),
+    });
+
+    if (snmpV3ContextName !== undefined) {
+      device.snmpV3ContextName = snmpV3ContextName;
+    }
+
+    return device;
+  }
+
+  const CONTEXT_CAPABLE_BODY: JSONObject = {
+    probeCapabilities: ["networkDevicePing", "snmpV3Context"],
+  };
+
+  test("the device's context is handed out with its poll config", async () => {
+    const id: ObjectID = ObjectID.generate();
+    deviceService.claimDevicesForPolling.mockResolvedValue([id] as never);
+    deviceService.findBy.mockResolvedValue([
+      logicalSwitch(id, " VF:20 "),
+    ] as never);
+
+    await callListEndpoint(
+      makeRequest({ probeId, body: CONTEXT_CAPABLE_BODY }),
+    );
+
+    const devices: Array<JSONObject> = respondedDevices();
+    expect(devices).toHaveLength(1);
+    expect(devices[0]!["pollMode"]).toBe("snmp");
+    expect(
+      (devices[0]!["snmpMonitor"] as unknown as MonitorStepSnmpMonitor)
+        .snmpV3Auth?.contextName,
+    ).toBe("VF:20");
+    expect(loggerMock.warn).not.toHaveBeenCalled();
+  });
+
+  test("a probe without the capability only pings it, and the batch says why once", async () => {
+    const inContext: ObjectID = ObjectID.generate();
+    const alsoInContext: ObjectID = ObjectID.generate();
+    const defaultContext: ObjectID = ObjectID.generate();
+    deviceService.claimDevicesForPolling.mockResolvedValue([
+      inContext,
+      alsoInContext,
+      defaultContext,
+    ] as never);
+    deviceService.findBy.mockResolvedValue([
+      logicalSwitch(inContext, "VF:20"),
+      logicalSwitch(alsoInContext, "VF:30"),
+      logicalSwitch(defaultContext, undefined),
+    ] as never);
+
+    await callListEndpoint(makeRequest({ probeId, body: PING_CAPABLE_BODY }));
+
+    const devices: Array<JSONObject> = respondedDevices();
+    expect(
+      devices.map((device: JSONObject) => {
+        return [device["networkDeviceId"], device["pollMode"]];
+      }),
+    ).toEqual([
+      [inContext.toString(), "ping"],
+      [alsoInContext.toString(), "ping"],
+      [defaultContext.toString(), "snmp"],
+    ]);
+    // A pinged device carries no credentials.
+    expect(devices[0]).not.toHaveProperty("snmpMonitor");
+
+    const warnings: Array<string> = loggerMock.warn.mock.calls.map(
+      (call: Array<unknown>) => {
+        return String(call[0]);
+      },
+    );
+    const contextWarnings: Array<string> = warnings.filter(
+      (warning: string) => {
+        return warning.includes("snmpV3Context");
+      },
+    );
+
+    expect(contextWarnings).toHaveLength(1);
+    expect(contextWarnings[0]).toContain(probeId.toString());
+    expect(contextWarnings[0]).toContain("2 network device(s)");
+  });
+
+  test("a probe that cannot even ping is handed none of them", async () => {
+    const inContext: ObjectID = ObjectID.generate();
+    deviceService.claimDevicesForPolling.mockResolvedValue([
+      inContext,
+    ] as never);
+    deviceService.findBy.mockResolvedValue([
+      logicalSwitch(inContext, "VF:20"),
+    ] as never);
+
+    // No probeCapabilities at all: an older probe still.
+    await callListEndpoint(makeRequest({ probeId, body: {} }));
+
+    expect(respondedDevices()).toEqual([]);
+  });
+
+  test("a blank context, or one on a v2c device, is no context: walked by any probe", async () => {
+    const blank: ObjectID = ObjectID.generate();
+    const v2c: ObjectID = ObjectID.generate();
+    deviceService.claimDevicesForPolling.mockResolvedValue([
+      blank,
+      v2c,
+    ] as never);
+    deviceService.findBy.mockResolvedValue([
+      logicalSwitch(blank, "   "),
+      logicalSwitch(v2c, "VF:20", "V2c"),
+    ] as never);
+
+    await callListEndpoint(makeRequest({ probeId, body: PING_CAPABLE_BODY }));
+
+    const devices: Array<JSONObject> = respondedDevices();
+    expect(
+      devices.map((device: JSONObject) => {
+        return device["pollMode"];
+      }),
+    ).toEqual(["snmp", "snmp"]);
+    expect(
+      (devices[1]!["snmpMonitor"] as unknown as MonitorStepSnmpMonitor)
+        .snmpV3Auth?.contextName,
+    ).toBeUndefined();
   });
 });

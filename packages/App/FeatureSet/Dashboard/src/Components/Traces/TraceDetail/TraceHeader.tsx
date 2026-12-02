@@ -1,4 +1,8 @@
 import OneUptimeDate from "Common/Types/Date";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import Color from "Common/Types/Color";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IconProp from "Common/Types/Icon/IconProp";
 import Button, {
   ButtonSize,
@@ -6,6 +10,10 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
+import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
+import Route from "Common/Types/API/Route";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { ComposedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
@@ -24,6 +32,8 @@ import {
   getOrphanSpanNote,
   getServiceInfo,
 } from "../../../Utils/TraceDetailPresentation";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { getTraceServiceRoute } from "../../../Utils/InventoryItemRoute";
 
 export interface ComponentProps {
   traceId: string;
@@ -39,6 +49,8 @@ export interface ComponentProps {
   isRefreshing: boolean;
   onRefresh: () => void;
   shareUrl: string;
+  onAddToDashboard?: (() => void) | undefined;
+  onDeclareIncident?: (() => void) | undefined;
   /*
    * "Fix performance with AI" with what it found (TracePerformanceSuggestion)
    * - only on a trace worth fixing; nothing otherwise.
@@ -53,6 +65,8 @@ interface Stat {
   testId: string;
   // English too.
   hint?: string | undefined;
+  // The label drawn as a defined term: what the word means, one tap away.
+  glossaryTerm?: GlossaryTerm | undefined;
 }
 
 /*
@@ -72,6 +86,10 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
         translator,
       )
     : null;
+  const rootServiceRoute: Route | undefined =
+    rootService && props.serviceInfoById.has(rootService.id)
+      ? getTraceServiceRoute(rootService.id)
+      : undefined;
   /*
    * How long ago it started, written in the language the "Started" sentence
    * is filled in: never a German time in an English sentence.
@@ -96,27 +114,31 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
     },
     {
       label: "Spans",
+      // A trace's page shows its spans: what one is, where it is counted (#9133).
+      glossaryTerm: GlossaryTerm.Span,
       value:
         // More spans follow the loaded ones, and they are not counted yet.
         summary.totalSpanCount === null ? (
-          `${summary.loadedSpanCount.toLocaleString()}+`
+          `${summary.loadedSpanCount.toLocaleString(getReaderNumberLocale())}+`
         ) : summary.totalSpanCount > summary.loadedSpanCount ? (
           <span>
-            {summary.loadedSpanCount.toLocaleString()}
+            {summary.loadedSpanCount.toLocaleString(getReaderNumberLocale())}
             <span className="ml-1 text-sm font-normal text-gray-500">
               {translator.translateTemplate("of {{total}}", {
-                total: summary.totalSpanCount.toLocaleString(),
+                total: summary.totalSpanCount.toLocaleString(
+                  getReaderNumberLocale(),
+                ),
               })}
             </span>
           </span>
         ) : (
-          summary.loadedSpanCount.toLocaleString()
+          summary.loadedSpanCount.toLocaleString(getReaderNumberLocale())
         ),
       testId: "trace-stat-spans",
     },
     {
       label: "Services",
-      value: summary.serviceCount.toLocaleString(),
+      value: summary.serviceCount.toLocaleString(getReaderNumberLocale()),
       testId: "trace-stat-services",
     },
     {
@@ -131,8 +153,8 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
               "Show only the spans with an error status",
             )}
           >
-            {summary.errorCount.toLocaleString()}
-            <span className="text-sm font-normal text-red-500">
+            {summary.errorCount.toLocaleString(getReaderNumberLocale())}
+            <span className="text-sm font-normal text-red-600">
               {translator.translateTemplate("{{percent}} of spans", {
                 percent: formatPercent(summary.errorRatePercent),
               })}
@@ -145,7 +167,7 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
     },
     {
       label: "Depth",
-      value: summary.maxDepth.toLocaleString(),
+      value: summary.maxDepth.toLocaleString(getReaderNumberLocale()),
       testId: "trace-stat-depth",
       hint: "The deepest chain of nested spans",
     },
@@ -169,44 +191,59 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
+              <Pill
+                text={
                   summary.isError
-                    ? "bg-red-50 text-red-700 ring-red-600/20"
-                    : "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                }`}
-                data-testid="trace-status"
-              >
-                {summary.isError
-                  ? translator.translatePlural(ERROR_COUNT, summary.errorCount)
-                  : translator.translateText("No errors")}
-              </span>
+                    ? translator.translatePlural(
+                        ERROR_COUNT,
+                        summary.errorCount,
+                      )
+                    : translator.translateText("No errors") ?? "No errors"
+                }
+                isUserContent={true}
+                tone={summary.isError ? PillTone.Danger : PillTone.Success}
+                dataTestId="trace-status"
+              />
               {summary.rootSpan?.kind && (
-                <span className="inline-flex items-center rounded-full bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-500/15">
-                  {SpanUtil.getSpanKindFriendlyName(
+                <Pill
+                  text={SpanUtil.getSpanKindFriendlyName(
                     summary.rootSpan.kind,
                     translator,
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  isDotHidden={true}
+                />
               )}
-              {rootService && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-500/15">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: rootService.color }}
-                    aria-hidden="true"
+              {rootService &&
+                (rootServiceRoute ? (
+                  <Link
+                    to={rootServiceRoute}
+                    className="inline-flex transition-opacity hover:opacity-80"
+                    dataTestId="trace-root-service-link"
+                  >
+                    <Pill
+                      text={rootService.name}
+                      isUserContent={true}
+                      color={new Color(rootService.color)}
+                    />
+                  </Link>
+                ) : (
+                  <Pill
+                    text={rootService.name}
+                    isUserContent={true}
+                    color={new Color(rootService.color)}
                   />
-                  {rootService.name}
-                </span>
-              )}
+                ))}
               {orphanNote && (
-                <span
-                  className="inline-flex cursor-help items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
-                  title={orphanNote.hint}
-                  data-testid="trace-orphans"
-                >
-                  {orphanNote.label}
-                </span>
+                <Pill
+                  text={orphanNote.label}
+                  isUserContent={true}
+                  tone={PillTone.Warning}
+                  tooltip={orphanNote.hint}
+                  isTooltipUserContent={true}
+                  dataTestId="trace-orphans"
+                />
               )}
             </div>
             <h2
@@ -257,6 +294,26 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
          * fixing, beside what it found.
          */}
         <div className="grid flex-none grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          {props.onAddToDashboard && (
+            <Button
+              title="Add to Dashboard"
+              icon={IconProp.ChartPie}
+              buttonStyle={ButtonStyleType.NORMAL}
+              buttonSize={ButtonSize.Small}
+              dataTestId="trace-add-to-dashboard"
+              onClick={props.onAddToDashboard}
+            />
+          )}
+          {props.onDeclareIncident && (
+            <Button
+              title="Declare Incident"
+              icon={IconProp.Alert}
+              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+              buttonSize={ButtonSize.Small}
+              dataTestId="trace-declare-incident"
+              onClick={props.onDeclareIncident}
+            />
+          )}
           <CopyTextButton
             textToBeCopied={props.shareUrl}
             size="md"
@@ -273,7 +330,6 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
             buttonSize={ButtonSize.Small}
             isLoading={props.isRefreshing}
             dataTestId="trace-refresh"
-            className="md:!ml-0"
             onClick={props.onRefresh}
           />
         </div>
@@ -296,10 +352,16 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
               }
             >
               <dt className="text-xs font-medium text-gray-500">
-                {translator.translateText(stat.label)}
+                {stat.glossaryTerm ? (
+                  <DefinedTerm term={stat.glossaryTerm}>
+                    {translator.translateText(stat.label)}
+                  </DefinedTerm>
+                ) : (
+                  translator.translateText(stat.label)
+                )}
               </dt>
               <dd className="mt-0.5 text-xl font-semibold tabular-nums text-gray-900">
-                {stat.value}
+                {getFigure(stat.value)}
               </dd>
             </div>
           );
@@ -314,7 +376,7 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-medium text-gray-500">
               {translator.translateText("Time spent by service")}
-              <span className="ml-1 font-normal text-gray-400">
+              <span className="ml-1 font-normal text-gray-500">
                 {translator.translateText(
                   "(self time — click a service to filter the spans)",
                 )}
@@ -387,7 +449,7 @@ const TraceHeader: FunctionComponent<ComponentProps> = (
                   <span className="tabular-nums text-gray-500">
                     {formatPercent(service.percent)}
                   </span>
-                  <span className="max-sm:hidden tabular-nums text-gray-400 sm:inline">
+                  <span className="max-sm:hidden tabular-nums text-gray-500 sm:inline">
                     {translator.translatePlural(SPAN_COUNT, service.spanCount)}
                   </span>
                   {service.errorCount > 0 && (

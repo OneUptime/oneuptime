@@ -1,6 +1,6 @@
 # Regole di runbook
 
-Le regole di runbook avviano automaticamente i runbook quando viene creato un **incidente**, un **avviso** o un **evento di manutenzione programmata**, così nessuno deve ricordarsi di eseguirli nel mezzo di un disservizio. Ogni prodotto ha la sua pagina di regole, nel suo menu **Regole**:
+Le regole di runbook avviano automaticamente i runbook quando viene creato un **incidente**, un **avviso** o un **evento di manutenzione**, così nessuno deve ricordarsi di eseguirli nel mezzo di un disservizio. Ogni prodotto ha la sua pagina di regole, nel suo menu **Regole**:
 
 - Incidenti → Regole → **Regole di runbook**
 - Avvisi → Regole → **Regole di runbook**
@@ -35,21 +35,21 @@ Quando una regola scatta, per ogni runbook che indica:
 1. Il runbook viene caricato.
 2. I suoi passaggi vengono copiati come **istantanea** su una nuova esecuzione di runbook.
 3. L'esecuzione viene messa nella coda del worker dei runbook.
-4. L'esecuzione viene collegata all'entità di origine: compare nella pagina **Runbook** dell'incidente, dell'avviso o dell'evento di manutenzione programmata e nell'elenco **Esecuzioni** del runbook.
+4. L'esecuzione viene collegata all'entità di origine: compare nella pagina **Runbook** dell'incidente, dell'avviso o dell'evento di manutenzione e nell'elenco **Esecuzioni** del runbook.
 
 Puoi vedere ogni esecuzione, avviata da una regola o no, in **Runbook → Esecuzioni**, filtrata per stato, runbook o data di inizio.
 
 ## Prima di iniziare
 
 - **Un runbook che possa essere eseguito.** Gli serve almeno un passaggio e **Esegui questo runbook** attivo, nella sua pagina **Impostazioni**. Vedi [Scrivere un runbook](/docs/runbooks/authoring).
-- **L'autorizzazione a gestire le regole.** Project Owner, Project Admin e Runbook Admin creano regole di runbook, come chiunque abbia l'autorizzazione **Create Runbook Rule**.
+- **L'autorizzazione a gestire le regole.** Proprietario del progetto, Amministratore del progetto e Amministratore dei runbook creano regole di runbook, come chiunque abbia l'autorizzazione **Create Runbook Rule**.
 
 ## Creare una regola di runbook
 
 :::steps
 ### Apri le regole di runbook
 
-In **Incidenti**, **Avvisi** o **Manutenzione programmata**, apri **Regole → Regole di runbook** e fai clic su **Crea: Runbook Rule**.
+In **Incidenti**, **Avvisi** o **Manutenzione programmata**, apri **Regole → Regole di runbook** e fai clic su **Crea: Regola del runbook**.
 
 ### Aggiungi le condizioni
 
@@ -57,7 +57,7 @@ In **Corrispondenza**, **Si applica a** parte da ogni nuovo evento di questo tip
 
 ### Scegli i runbook
 
-In **Runbook**, scegli uno o più **Runbook da avviare**. Il **Nome** della regola li segue, come «Avvia Database failover», finché non ne digiti uno tuo, e una **Descrizione** attende sotto **Altri campi**. Fai clic su **Crea: Runbook Rule**. La regola è attiva appena creata e compare nell'elenco con lo stato **Abilitato**.
+In **Runbook**, scegli uno o più **Runbook da avviare**. Il **Nome** della regola li segue, come «Avvia Database failover», finché non ne digiti uno tuo, e una **Descrizione** attende sotto **Altri campi**. Fai clic su **Crea: Regola del runbook**. La regola è attiva appena creata e compare nell'elenco con lo stato **Abilitato**.
 :::
 
 ## Anatomia di una regola
@@ -72,12 +72,12 @@ In **Runbook**, scegli uno o più **Runbook da avviare**. Il **Nome** della rego
 
 ## Condizioni
 
-Ogni condizione confronta un aspetto dell'incidente, dell'avviso o dell'evento di manutenzione programmata con un valore che indichi tu. Una regola di runbook offre gli stessi criteri delle altre regole del suo prodotto: una regola di runbook per gli incidenti confronta ciò che confronta una regola di privacy o di reperibilità per gli incidenti.
+Ogni condizione confronta un aspetto dell'incidente, dell'avviso o dell'evento di manutenzione con un valore che indichi tu. Una regola di runbook offre gli stessi criteri delle altre regole del suo prodotto: una regola di runbook per gli incidenti confronta ciò che confronta una regola di privacy o di reperibilità per gli incidenti.
 
 | Criterio | Cosa controlla |
 | --- | --- |
-| **Monitor** | I monitor coinvolti dall'incidente o dall'evento di manutenzione programmata, oppure il monitor che ha generato l'avviso. |
-| **Incidente Gravità** / **Avviso Gravità** | La gravità dell'incidente o dell'avviso. Gli eventi di manutenzione programmata non hanno gravità, quindi le loro regole non la offrono. |
+| **Monitor** | I monitor coinvolti dall'incidente o dall'evento di manutenzione, oppure il monitor che ha generato l'avviso. |
+| **Gravità degli incidenti** / **Gravità degli avvisi** | La gravità dell'incidente o dell'avviso. Gli eventi di manutenzione non hanno gravità, quindi le loro regole non la offrono. |
 | **Etichette dell'incidente** / **Etichette dell'avviso** / **Etichette evento** | Le etichette dell'incidente, dell'avviso o dell'evento stesso, comprese quelle che le regole sulle etichette hanno aggiunto alla creazione. |
 | **Etichette del monitor** | Le etichette dei suoi monitor. Etichetta i tuoi monitor `production` o `staging` per eseguire un runbook in un solo ambiente. |
 | **Titolo dell'incidente** / **Titolo dell'avviso** / **Titolo evento** | Il suo titolo. |
@@ -98,7 +98,7 @@ Con due o più condizioni, scegli **Soddisfa tutte** (ogni condizione deve esser
 - Le condizioni sui monitor vengono controllate un monitor alla volta. Con **Soddisfa tutte**, «**Nome del monitor** contiene `api`» e «**Etichette del monitor** ha uno qualsiasi di _Production_» richiedono un monitor che soddisfi entrambe, non un monitor per ciascuna.
 - Le regole di runbook vengono eseguite dopo le regole sulle etichette, quindi un'etichetta che una regola sulle etichette aggiunge a un nuovo incidente, avviso o evento può avviare un runbook.
 - Un incidente o un avviso creato già risolto non avvia alcun runbook: era finito prima di essere registrato. Vedi [Dichiarato già riconosciuto o risolto](/docs/incidents/declaring-incidents#dichiarato-già-riconosciuto-o-risolto).
-- Una condizione sulla gravità di un altro prodotto — **Avviso Gravità** in una regola per gli incidenti, ad esempio — non può mai essere vera, quindi l'API rifiuta di salvarla.
+- Una condizione sulla gravità di un altro prodotto — **Gravità degli avvisi** in una regola per gli incidenti, ad esempio — non può mai essere vera, quindi l'API rifiuta di salvarla.
 - Le regole vengono valutate una sola volta, alla creazione dell'evento. Modificare in seguito il titolo, la gravità o le etichette di un incidente non fa scattare di nuovo le regole.
 
 ## Esempi
@@ -165,7 +165,7 @@ Le regole vedono l'evento così come è stato creato, con le etichette che le re
 :::
 
 :::details L'API rifiuta una regola con "can only be used by"
-Un criterio di gravità appartiene a un solo prodotto. **Avviso Gravità** in una regola per gli incidenti, o **Incidente Gravità** in una regola per gli avvisi, non potrebbe mai corrispondere, quindi la regola viene rifiutata con un messaggio come "Alert Severities can only be used by alert runbook rules." Rimuovi quella condizione. La dashboard offre solo i criteri propri di ogni prodotto.
+Un criterio di gravità appartiene a un solo prodotto. **Gravità degli avvisi** in una regola per gli incidenti, o **Gravità degli incidenti** in una regola per gli avvisi, non potrebbe mai corrispondere, quindi la regola viene rifiutata con un messaggio come "Alert Severities can only be used by alert runbook rules." Rimuovi quella condizione. La dashboard offre solo i criteri propri di ogni prodotto.
 :::
 
 ## Prossimi passi

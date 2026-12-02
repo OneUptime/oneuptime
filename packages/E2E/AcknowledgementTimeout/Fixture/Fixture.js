@@ -3,9 +3,10 @@
  * (Pages/OnCallDuty/OnCallDutyPolicy/Escalation), in the policy's own side
  * menu: its levels, the Repeat Policy card, and - folded under More settings
  * - the Acknowledgement Timeout card (issue #5123) with the dialog that
- * changes it. The page, the fold, the cards and the dialog are the
- * production ones from this branch; only the ModelAPI / API data boundary
- * and the signed-in user's permissions are replaced.
+ * changes it, and after it the Incident Role card (#11088): the policy
+ * gives the people it pages no role. The page, the fold, the cards and the
+ * dialog are the production ones from this branch; only the ModelAPI / API
+ * data boundary and the signed-in user's permissions are replaced.
  *
  * Steered by the query string:
  *   - timeout=<n>   the policy pages again after n minutes; absent, it does
@@ -53,7 +54,8 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import Page from "Common/UI/Components/Page/Page";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000d1";
 const POLICY_ID = "20000000-0000-4000-8000-0000000000d1";
@@ -244,13 +246,27 @@ API.post = async () => new HTTPResponse(200, {}, {});
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,

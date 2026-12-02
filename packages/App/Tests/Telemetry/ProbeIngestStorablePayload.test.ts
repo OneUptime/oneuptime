@@ -34,6 +34,12 @@ jest.mock("Common/Server/Services/MonitorService", () => {
     __esModule: true,
     default: {
       findOneBy: jest.fn(),
+      // The key's lookup, by its value, through findOneBy above (#9012).
+      findOneByPresentedKey: (
+        jest.requireActual("./Helpers/PresentedKeyByValue") as {
+          default: unknown;
+        }
+      ).default,
       updateColumnsByIdWithoutHooks: jest.fn(),
       getEnabledMonitorQuery: jest.fn(() => {
         return {};
@@ -46,6 +52,7 @@ jest.mock("Common/Server/Services/MonitorTestService", () => {
   return {
     __esModule: true,
     default: {
+      findOneById: jest.fn(),
       mergeStepProbeResponse: jest.fn(),
     },
   };
@@ -77,9 +84,15 @@ import MonitorService from "Common/Server/Services/MonitorService";
 import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import { MonitorStepProbeResponse } from "Common/Models/DatabaseModels/MonitorProbe";
+import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
+import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import IncomingEmailMonitorRequest from "Common/Types/Monitor/IncomingEmailMonitor/IncomingEmailMonitorRequest";
+import MonitorStep from "Common/Types/Monitor/MonitorStep";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
+import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import {
@@ -106,6 +119,9 @@ const updateColumns: jest.Mock =
 
 const mergeStepProbeResponse: jest.Mock =
   MonitorTestService.mergeStepProbeResponse as unknown as jest.Mock;
+
+const findTestById: jest.Mock =
+  MonitorTestService.findOneById as unknown as jest.Mock;
 
 // The first bytes of a ZIP archive, as a probe or a mail parser decodes them.
 const ZIP_TEXT: string = "PK\u0003\u0004\u0014\u0000\u0000\u0000\u0008\u0000";
@@ -179,8 +195,14 @@ beforeEach(() => {
   updateColumns.mockReset();
   mergeStepProbeResponse.mockReset();
   findOneBy.mockReset();
+  findTestById.mockReset();
 
   updateColumns.mockImplementation(refuseLikePostgres);
+
+  // A test whose row is gone by now: its result is still masked.
+  findTestById.mockImplementation(() => {
+    return Promise.resolve(null);
+  });
 
   mergeStepProbeResponse.mockImplementation(
     (data: {
@@ -373,5 +395,219 @@ describe("A monitor test run whose response held NUL", () => {
     await processProbeFromQueue(monitorTestJob(probeResponse));
 
     expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A test's result is read by everyone who can read the project's
+   * monitors, Viewer included, for the two days the test is kept
+   * (#6341). The probe ran it with the monitor secrets filled in and
+   * echoes the destination it used.
+   */
+  it("keeps the result masked, with the destination the test was written with", async () => {
+    const step: MonitorStep = new MonitorStep();
+    step.id = new ObjectID(STEP_ID);
+    step.data!.monitorDestination = URL.fromString(
+      "https://api.acme.example/health?tenant={{monitorSecrets.Tenant}}",
+    );
+
+    const monitorSteps: MonitorSteps = new MonitorSteps();
+    monitorSteps.data = {
+      monitorStepsInstanceArray: [step],
+      defaultMonitorStatusId: undefined,
+    };
+
+    const monitorTest: MonitorTest = new MonitorTest();
+    monitorTest.monitorSteps = monitorSteps;
+
+    findTestById.mockImplementation(() => {
+      return Promise.resolve(monitorTest);
+    });
+
+    await processProbeFromQueue(
+      monitorTestJob({
+        ...probeResponse,
+        monitorDestination: URL.fromString(
+          "https://api.acme.example/health?tenant=acme-prod-7781",
+        ),
+        responseBody: JSON.stringify({
+          status: "ok",
+          owner: { email: "jane@acme.example", phone: "+1 555 0100" },
+        }),
+        responseHeaders: {
+          "content-type": "application/json",
+          "set-cookie": "sid=abc",
+        },
+        failureCause: "retried after token=abc123 expired",
+      } as unknown as ProbeMonitorResponse),
+    );
+
+    // The test's own steps, read as OneUptime reads them.
+    const read: { id: ObjectID; select: JSONObject; props: JSONObject } = (
+      findTestById.mock.calls as unknown as Array<
+        Array<{ id: ObjectID; select: JSONObject; props: JSONObject }>
+      >
+    )[0]![0]!;
+
+    expect(read.id.toString()).toBe(TEST_ID);
+    /*
+     * Its steps, and what judging the answer by its criteria takes
+     * (#7074): the type, the project, the monitor it is of and the probe
+     * it was handed to.
+     */
+    expect(read.select).toEqual({
+      monitorSteps: true,
+      monitorType: true,
+      projectId: true,
+      monitorId: true,
+      probeId: true,
+    });
+    expect(read.props).toEqual({ isRoot: true });
+
+    const stored: JSONObject = (
+      (
+        mergeStepProbeResponse.mock.calls as unknown as Array<
+          Array<{ monitorStepProbeResponse: MonitorStepProbeResponse }>
+        >
+      )[0]![0]!.monitorStepProbeResponse as unknown as JSONObject
+    )[STEP_ID] as JSONObject;
+
+    expect(stored["monitorDestination"]).toBe(
+      "https://api.acme.example/health?tenant={{monitorSecrets.Tenant}}",
+    );
+    expect(stored["responseBody"]).toBe(
+      '{"status":"ok","owner":{"email":"[REDACTED]","phone":"[REDACTED]"}}',
+    );
+    expect(stored["responseHeaders"]).toEqual({
+      "content-type": "application/json",
+      "set-cookie": "[REDACTED]",
+    });
+    expect(stored["failureCause"]).toBe(
+      "retried after token=[REDACTED] expired",
+    );
+    expect(stored["responseCode"]).toBe(200);
+    expect(JSON.stringify(stored)).not.toContain("acme-prod-7781");
+  });
+
+  /*
+   * #7074: the result says which criteria the answer matched and what
+   * would follow. The answer is judged as the monitor's checks are, by its
+   * criteria as the test was written, and the evaluation is kept with the
+   * result - masked by the same rules, as a monitor's logs keep theirs.
+   */
+  type StepsWithCriteriaFunction = () => {
+    monitorSteps: MonitorSteps;
+    offlineCriteriaId: string;
+  };
+
+  const websiteStepsDownOn500: StepsWithCriteriaFunction = (): {
+    monitorSteps: MonitorSteps;
+    offlineCriteriaId: string;
+  } => {
+    const step: MonitorStep = MonitorStep.getDefaultMonitorStep({
+      monitorName: "Acme API",
+      monitorType: MonitorType.Website,
+      onlineMonitorStatusId: ObjectID.generate(),
+      offlineMonitorStatusId: ObjectID.generate(),
+      defaultIncidentSeverityId: ObjectID.generate(),
+      defaultAlertSeverityId: ObjectID.generate(),
+    });
+    step.id = new ObjectID(STEP_ID);
+
+    const monitorSteps: MonitorSteps = new MonitorSteps();
+    monitorSteps.data = {
+      monitorStepsInstanceArray: [step],
+      defaultMonitorStatusId: undefined,
+    };
+
+    const offline: MonitorCriteriaInstance | undefined = (
+      step.data?.monitorCriteria.data?.monitorCriteriaInstanceArray || []
+    ).find((instance: MonitorCriteriaInstance) => {
+      return instance.data?.createIncidents === true;
+    });
+
+    return { monitorSteps, offlineCriteriaId: offline!.data!.id };
+  };
+
+  const handedTest: (
+    monitorSteps: MonitorSteps,
+    probeId: string,
+  ) => MonitorTest = (
+    monitorSteps: MonitorSteps,
+    probeId: string,
+  ): MonitorTest => {
+    return Object.assign(new MonitorTest(), {
+      _id: TEST_ID,
+      projectId: new ObjectID(PROJECT_ID),
+      monitorType: MonitorType.Website,
+      monitorSteps: monitorSteps,
+      probeId: new ObjectID(probeId),
+    });
+  };
+
+  const storedStep: () => JSONObject = (): JSONObject => {
+    return (
+      (
+        mergeStepProbeResponse.mock.calls as unknown as Array<
+          Array<{ monitorStepProbeResponse: MonitorStepProbeResponse }>
+        >
+      )[0]![0]!.monitorStepProbeResponse as unknown as JSONObject
+    )[STEP_ID] as JSONObject;
+  };
+
+  it("keeps how its criteria judged the answer, the criteria it matched among them", async () => {
+    const { monitorSteps, offlineCriteriaId } = websiteStepsDownOn500();
+
+    findTestById.mockImplementation(() => {
+      return Promise.resolve(handedTest(monitorSteps, PROBE_ID));
+    });
+
+    await processProbeFromQueue(
+      monitorTestJob({
+        ...probeResponse,
+        isOnline: false,
+        responseCode: 503,
+        responseBody: "upstream down, token=abc123",
+        failureCause: "Server returned 503",
+      } as unknown as ProbeMonitorResponse),
+    );
+
+    const evaluation: JSONObject = storedStep()[
+      "evaluationSummary"
+    ] as JSONObject;
+
+    expect(evaluation).toBeDefined();
+
+    const met: Array<JSONObject> = (
+      evaluation["criteriaResults"] as Array<JSONObject>
+    ).filter((result: JSONObject) => {
+      return result["met"] === true;
+    });
+
+    expect(
+      met.map((result: JSONObject) => {
+        return result["criteriaId"];
+      }),
+    ).toEqual([offlineCriteriaId]);
+    // Judged, never acted on: no check of the monitor's was evaluated.
+    expect(monitorResource).not.toHaveBeenCalled();
+    // The evaluation's own words are masked as the result's are.
+    expect(JSON.stringify(evaluation)).not.toContain("abc123");
+  });
+
+  it("a test handed to another probe is not judged, and is refused as before", async () => {
+    const { monitorSteps } = websiteStepsDownOn500();
+
+    findTestById.mockImplementation(() => {
+      return Promise.resolve(
+        handedTest(monitorSteps, "55555555-5555-4555-8555-555555555555"),
+      );
+    });
+    mergeStepProbeResponse.mockResolvedValue(false as never);
+
+    await expect(
+      processProbeFromQueue(monitorTestJob(probeResponse)),
+    ).rejects.toThrow();
+
+    expect(storedStep()["evaluationSummary"]).toBeUndefined();
   });
 });

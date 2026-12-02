@@ -5,7 +5,11 @@ import {
   readPage,
   scanMarkdown,
 } from "./DocsContentSupport";
-import { drawnDashboardLabel, isDashboardLabel } from "./DocsDashboardLabels";
+import {
+  drawnDashboardLabel,
+  isDashboardLabel,
+  writtenDashboardLabel,
+} from "./DocsDashboardLabels";
 import {
   CARD_LINE,
   anchorProblems,
@@ -21,6 +25,7 @@ import {
   strayMarkers,
   tableShape,
 } from "./DocsTranslationChecks";
+import { pathWithArrows } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -61,7 +66,7 @@ const PAGES: ReadonlyArray<RunbookPage> = [
   { page: "runbooks/running", navTitle: "Running a Runbook" },
   { page: "runbooks/triggers", navTitle: "Runbook Triggers" },
   { page: "runbooks/variables", navTitle: "Runbook Variables" },
-  { page: "runbooks/agents", navTitle: "Runbook Agents" },
+  { page: "runbooks/agents", navTitle: "Runners" },
   {
     page: "runbooks/configuration",
     navTitle: "Runbook Configuration & Safety",
@@ -136,12 +141,21 @@ const PROSE: Record<string, Array<string>> = {
     "Monitors",
   ],
   "runbooks/rules": [
-    // "when an incident, alert, or scheduled maintenance event is created"
+    // "when an incident, alert, or maintenance event is created"
     "incident",
     "alert",
-    "scheduled maintenance event",
+    "maintenance event",
     // The rule's match criteria, as the anatomy table describes them.
     "Conditions",
+  ],
+  "runbooks/running": [
+    /*
+     * One of the ways a run starts, the page's own words, worded as its
+     * link to Run on a schedule is: the label is the Automatic Response
+     * page's, whose detection rules run in real time or on a schedule
+     * (#10678), nothing a runbook draws.
+     */
+    "On a schedule",
   ],
 };
 
@@ -151,6 +165,10 @@ const PROSE: Record<string, Array<string>> = {
  * execution page, an API refusal. RunbookDocsFacts holds each to the code.
  */
 const SERVER_MESSAGES: Record<string, Array<string>> = {
+  // A refused certificate's error, on the execution page (#10277).
+  "runbooks/authoring": [
+    "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent.",
+  ],
   "runbooks/running": [
     "This Bash step has no Runner. Bash steps run on a Runner of your own, inside your network: global Runners run JavaScript steps only. Pick one of your Runners for the step, or make one the project's default Runner under Runbooks → Runners.",
     "This step names variables it cannot use, so it was not run:",
@@ -334,6 +352,12 @@ describe("the English pages", () => {
   });
 });
 
+/*
+ * Product names whose translated nav title intentionally stays the English
+ * product noun in many locales (matches how Glossary keeps "Runner").
+ */
+const PRODUCT_TITLES: ReadonlyArray<string> = ["Runners"];
+
 describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
   describe.each(PAGES)("$page", (entry: RunbookPage) => {
     const english: string = englishPage(entry.page);
@@ -346,7 +370,11 @@ describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
 
       expect(translated).not.toEqual(english);
       expect(typeof title).toBe("string");
-      expect(title).not.toBe(entry.navTitle);
+
+      if (!PRODUCT_TITLES.includes(entry.navTitle)) {
+        expect(title).not.toBe(entry.navTitle);
+      }
+
       expect(translated.split("\n")[0]).toBe(`# ${title}`);
     });
 
@@ -414,11 +442,11 @@ describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
       const missing: Array<string> = checkedLabels(entry.page)
         .filter((label: string): boolean => {
           return !translated.includes(
-            `**${drawnDashboardLabel(language, label)}**`,
+            `**${writtenDashboardLabel(language, label)}**`,
           );
         })
         .map((label: string): string => {
-          return `${label} -> ${drawnDashboardLabel(language, label)}`;
+          return `${label} -> ${writtenDashboardLabel(language, label)}`;
         });
 
       expect(missing).toEqual([]);
@@ -428,11 +456,12 @@ describe.each(LANGUAGES)("%s runbook pages", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = menuPaths(english)
         .map((segments: Array<string>): string => {
-          return segments
-            .map((segment: string): string => {
+          return pathWithArrows(
+            segments.map((segment: string): string => {
               return drawnDashboardLabel(language, segment);
-            })
-            .join(PATH_SEPARATOR);
+            }),
+            language,
+          );
         })
         .filter((localized: string): boolean => {
           return !translated.includes(`**${localized}**`);

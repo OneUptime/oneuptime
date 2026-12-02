@@ -17,8 +17,8 @@ An on-call schedule decides who is on call at any moment. People take turns in i
 When you create a schedule on the **On-Call Schedules** page, the form asks for its **Name** and **Who takes turns?**. The people you pick become the schedule's first layer, **Layer 1**, on call around the clock.
 
 :::steps
-1. Go to **On-Call Duty** > **On-Call Schedules** and click **Create On-Call Schedule**.
-2. Enter a **Name**.
+1. Go to **On-Call** > **On-Call Schedules** and click **Create On-Call Schedule**.
+2. Enter a **Name**. A name another schedule of the project has is refused, whatever its case or spacing, so every picker tells the schedules apart.
 3. Under **Who takes turns?**, click **Add user** and pick the people, in the order they take turns.
 4. Optionally, open **More fields** to change how long each turn lasts, the time zone, the description or the labels.
 5. Click **Create On-Call Schedule**. The new schedule then opens on its **Layers** page, where you can change the rotation or add more layers.
@@ -40,11 +40,13 @@ Everything else waits under **More fields**, folded until you open it:
 | Field | What it does |
 | --- | --- |
 | **Each turn lasts** | **1 day**, **1 week**, **2 weeks** or **1 month**, and **1 week** unless you change it. It is asked once somebody takes turns. Each person is on call that long, then the next one takes over, at the time of day the schedule was created. |
-| **Timezone** | The time zone hand-off times and on-call hours are kept in. It starts at yours. |
+| **Timezone** | The time zone hand-off times and on-call hours are kept in. It starts at yours. Changing it later keeps every time as it reads: a 09:00 hand-off stays at 09:00, and a window on Monday stays on Monday. Each zone follows its region's current rules: America/Vancouver (British Columbia) stays on UTC-7 all year from 2026. |
 | **Description** | Notes about the schedule. |
 | **Labels** | Labels for finding and grouping the schedule. |
 
 While somebody takes turns and nothing under **More fields** is changed, its folded header says what will happen: each person is on call for a week, then the next one takes over.
+
+Someone invited to the project who has not joined it yet can take turns too, but nothing pages them until they accept their invitation, and they are told nothing. Their turn is a coverage gap, and the channels and feed of each on-call policy that pages the schedule say so, naming them by the name typed with their invitation, never by their email address: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." `/oneuptime oncall` in Slack and `oncall` in Microsoft Teams say so too. Once they join, pages reach them, they are told which on-call policies page them now, and the channels hear "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Until then, [Readiness & Reports](/docs/on-call/readiness) lists them, with what to do.
 
 ## Layers
 
@@ -67,15 +69,30 @@ flowchart TB
 | **Rotation starts at** | The date and time the layer's rotation begins. |
 | **Rotate every** | How often on-call duty passes to the next person in the layer. |
 | **First hand-off time** | The first hand-off to the next person, at or after the start. Later hand-offs follow every rotation interval. |
-| **Restrictions** | The hours the layer is on call: **No Restrictions**, **Specific Times of the Day** or **Specific Times of the Week**, in the schedule's time zone. Outside them, lower layers take over. |
+| **Restrictions** | The hours the layer is on call, under **Active hours**: **No Restrictions**, **Specific Times of the Day** or **Specific Times of the Week**, in the schedule's time zone. Outside them, lower layers take over. |
 
-To change which layer comes first, use **Move layer up (higher priority)** or **Move layer down (lower priority)** in a layer's menu.
+A window of **Specific Times of the Week** runs from the day and time under **From:** to the day and time under **To:**, and the days it shows are the days it is on call. A window whose times fall on other days than it was saved with, such as one written through the API with its times dated on other days, or one saved before its schedule's time zone changed, is marked **Active hours to check** on its layer, and says under it which days it was saved as. It stays on call on the days shown, and **Save Layer** keeps it there: pick the days you mean before you save.
+
+With active hours, each window is a shift of its own. From 17:00 to 07:00 is one shift, ending at 07:00 the next morning, on the **Schedule Timeline**, in the emails, in the mobile app and in Slack and Microsoft Teams alike, in the schedule's time zone and on the nights the clocks change. A person's turn is all their windows until the next hand-off, and they are told once each way: "You are now on-call" as the first window of their turn opens, with when that window ends and when their turn does, and "You are no longer on-call" as its last window closes, not at every window. To be reminded before every window, pick a time on **Remind me before shifts**, as [Calendar Feeds](/docs/on-call/calendar-feeds#reminders-and-reassignment-notices) describes. When someone else holds the pager between two of their windows, through an override or a lower layer, or a change to the layers gives the next window to someone else, that is a hand-off, told as one. Their on-call time is still recorded window by window, and the on-call policy's channels and feed still say each time who is on call.
+
+To change which layer comes first, use the arrows on a layer's card: **Move layer up (higher priority)** or **Move layer down (lower priority)**.
+
+Changes to who takes turns wait until you save them, so you can make several and check them before anyone's turn moves. Drag people into a new order, add or remove people, move a layer up or down, or delete one, and the page shows each change before it is saved:
+
+- Someone you added is marked **New**, and someone you dragged to a new place **Moved**. The people you removed are listed under **Removed when you save**, each with **Undo**.
+- A layer you delete says it will be deleted when you save, with **Undo**.
+- Each layer, and the final schedule, show the rotation as it will be. The final schedule is marked **Includes unsaved changes**.
+- A bar at the foot of the page names the changes, with **Save changes** and **Discard**.
+
+**Save changes** saves every change at once. Who is on call is then worked out once, for the layers as saved: someone who goes on or off call, or is next, hears it once, not once for each change. **Discard** puts the layers back as they were last saved. Leaving the page before you save asks first: **Save Changes** saves and then leaves, **Keep Editing** stays on it, and **Discard Changes** leaves without saving.
+
+If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. **Add Layer** adds its layer at once, and a layer's settings are saved with its own **Save Layer** button.
 
 Each person keeps one colour everywhere, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**.
 
 ## When someone is away
 
-When someone goes on holiday, skip them until they are back. On the schedule's **Layers** page, expand a layer and click **Skip until…** beside their name. It opens the form for time away with them under **Who is away?**, **Next person in the rotation** under **Who covers?** and **Starts** at now: set **Ends** to when they are back, and save it.
+When someone goes on holiday, skip them until they are back. On the schedule's **Layers** page, expand a layer and click **Skip until…** beside their name. It opens the form for time away with them under **Who is away?**, **Next person in the rotation** under **Who covers?** and **Starts** at now: set **Ends** to when they are back, and save it. If they already have time away then, the form says so beside the times as you pick them, with **Edit that override** to change that one instead.
 
 While they are away:
 
@@ -86,9 +103,11 @@ While they are away:
 
 Pick someone under **Who covers?** instead, and that person gets all of their pages, from every schedule and every policy, rather than the rotation taking their turns.
 
-Time away added this way applies to every on-call policy, so it takes the override permission over the whole project. If your team's role is limited to its own policies or to some labels, it goes instead on the policies of this schedule you may cover, one override on each, listed on each policy's own **User Overrides** page; with several, you tick them under **On-call policies**. **Skip until…** is locked and says why only where you may cover none of them. It is listed under **On-Call Duty** > **Advanced** > **User Overrides**, where you can delete it to bring them back early. To skip someone in one policy only, add the override on that policy's **User Overrides** page and leave **Who covers?** as it is. See [User Overrides](/docs/on-call/user-overrides).
+Time away added this way applies to every on-call policy, so it takes the override permission over the whole project. If your team's role is limited to its own policies or to some labels, it goes instead on the policies of this schedule you may cover, one override on each, listed on each policy's own **User Overrides** page; with several, you tick them under **On-call policies**. **Skip until…** is locked and says why only where you may cover none of them. It is listed under **On-Call** > **Schedules** > **User Overrides**, and with the schedule's user overrides on its **Layers** page, where **End Now** brings them back early. To skip someone in one policy only, add the override on that policy's **User Overrides** page and leave **Who covers?** as it is. See [User Overrides](/docs/on-call/user-overrides).
 
 With the API, a user override (`/api/on-call-duty-policy-user-override`) created without `routeAlertsToUserId` skips the person in `overrideUserId` from `startsAt` to `endsAt`.
+
+A schedule's **Overview** has a **Used by** card: the on-call policies whose escalation rules page whoever is on call, with the rules that do. When none does, it says so and links to the on-call policies. Deleting the schedule, on its page or from the list, says first which policies page it. Policies you may not open are counted, not named. A schedule that has the same name as another schedule, from before names had to differ, is marked **Same name as another schedule** on the **On-Call Schedules** list, which says how many there are: compare their layers, then rename one with **Rename** on its row.
 
 ## Creating schedules with the API or Terraform
 
@@ -96,7 +115,16 @@ On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their la
 
 - Creating a schedule with `firstLayerUsers` (a list of user ids, in the order they take turns) in its `miscDataProps` gives it its first layer, as the dashboard does: **Layer 1**, on call from now, around the clock. `firstLayerRotation` says how long each turn lasts, as a rotation such as `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; without it, a week. Every user must be a member of the project and the caller must be allowed to create layers, or the schedule is not created.
 - A schedule created without them has no layers, as before; Terraform's schedule resource does not send them.
-- A layer created without a `rotation` hands off daily, as it always has.
+- A layer created without a `rotation` hands off every week, and one without `restrictionTimes` is on call around the clock, as a new layer in the dashboard starts.
+- A layer's `restrictionTimes`, its active hours, names its type under `restrictionType`: `None` (on call around the clock), `Daily` or `Weekly`. `restictionType`, its older spelling without the second "r", is read too, and every answer carries the type under both, so a client or a Terraform configuration written with either keeps working; the layer is stored with `restrictionType`. `restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.
+- A `Weekly` window, `{"startDay", "startTime", "endDay", "endTime"}`, is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window whose time falls on another day is refused with a `400` that names the window, the day its time falls on, and a time on the named day to send instead. A day left out is the day its time falls on. A window sent back exactly as the layer holds it is not judged again, so a client that reads a layer and writes it back is not refused for it. In a schedule without a time zone, whose times are read in the server's, a time is refused only when it falls on its day in no time zone.
+- Upgrading OneUptime moves each stored window whose times fall on other days than it names, and on those days in no time zone, onto the days it names at the same time of day, and works out who is on call again. A window whose times fall on its days in another time zone, as one set in another zone or saved before its schedule's time zone changed can, is left as it pages and marked **Active hours to check**.
+- Changing a schedule's `timezone` from one zone to another moves its layers' `startsAt`, `handOffTime` and `restrictionTimes` to the new zone's clock: each reads the same date, day and time of day there as before. Giving a schedule its first time zone, or taking it away, keeps the moments as they are.
+- A write that would leave a layer on call at no time is refused with a `400` that names the key: a type that is missing, unknown, or different under the two spellings (an update takes the one that differs from the layer's type now); a `Daily` window whose `startTime` and `endTime` are not dates and times (`"09:00"` alone is refused); a `Weekly` restriction without `weeklyRestrictionTimes`; or a window that opens and closes at the same time. A `rotation` whose `intervalType` is not `Hour`, `Day`, `Week`, `Month` or `Year` is refused the same way.
+- A layer stored before these writes were refused, with no type that was read, was never on call. Upgrading OneUptime reads each such layer for the hours it holds, stores it so, and works out who is on call in its schedule again, so its people are paged from then on and told so.
+- A change to a schedule's layers and the people in them, made through the API or Terraform, is told as one change: who is on call is worked out once the layers have had no change for half a minute, and someone who goes on or off call, or is next, hears it once, not once for each layer or person written. Pages go to whoever the layers put on call as soon as each change is saved.
+- To change who takes turns in a schedule's layers all at once, as the **Layers** page's **Save changes** does, read the layers with `GET /api/on-call-duty-policy-schedule/<schedule-id>/layers` and send them back, changed, to `POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`. They list every layer the schedule keeps, the highest priority first, each with its people in turn order: someone already in a layer by their `layerUserId`, someone added by `userId` alone. `deletedLayerIds` lists the layers to delete.
+- A save is written all or nothing, and who is on call is worked out once, at once. One made after someone else changed the layers is refused with 409, as its `basedOnVersion` is no longer theirs: read the layers again and make the change to what is there now. Terraform's `oneuptime_on_call_schedule_layers` resource saves a schedule's layers this way.
 
 ```bash
 curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
@@ -115,11 +143,75 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
   }'
 ```
 
+```bash
+curl -X POST https://oneuptime.com/api/on-call-duty-schedule-layer \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "name": "Nights",
+      "onCallDutyPolicyScheduleId": "<schedule-id>",
+      "startsAt": "2026-11-23T08:00:00.000Z",
+      "handOffTime": "2026-11-30T08:00:00.000Z",
+      "rotation": {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": {"_type": "PositiveNumber", "value": 1}}},
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Daily",
+        "dayRestrictionTimes": {
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T17:00:00+01:00"},
+          "endTime": {"_type": "DateTime", "value": "2026-01-05T07:00:00+01:00"}
+        }
+      }}
+    }
+  }'
+```
+
+```bash
+curl -X PUT https://oneuptime.com/api/on-call-duty-schedule-layer/<layer-id> \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Weekly",
+        "weeklyRestrictionTimes": [{
+          "startDay": "Monday",
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T09:00:00+01:00"},
+          "endDay": "Friday",
+          "endTime": {"_type": "DateTime", "value": "2026-01-09T17:00:00+01:00"}
+        }]
+      }}
+    }
+  }'
+```
+
+```bash
+curl https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/layers \
+  -H "apikey: $ONEUPTIME_API_KEY"
+
+curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/save-layers \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basedOnVersion": "<the version the read answered>",
+    "layers": [
+      {
+        "layerId": "<layer-id>",
+        "users": [
+          {"layerUserId": "<row-of-user-2>", "userId": "<user-id-2>"},
+          {"layerUserId": "<row-of-user-1>", "userId": "<user-id-1>"},
+          {"userId": "<user-id-4>"}
+        ]
+      }
+    ],
+    "deletedLayerIds": []
+  }'
+```
+
 ## Next steps
 
 :::cards
 - [Escalation Rules](/docs/on-call/escalation-rules): Page this schedule from a level of an on-call policy.
 - [Schedule Timeline](/docs/on-call/schedule-timeline): See every schedule side by side, with coverage gaps.
 - [Calendar Feeds](/docs/on-call/calendar-feeds): Put shifts in Google Calendar, Outlook or Apple Calendar.
-- [Personal On-Call Rules](/docs/notifications/on-call-rules): Decide how a page reaches you while you are on call.
+- [How to Reach Me](/docs/notifications/on-call-rules): Decide how a page reaches you while you are on call.
 :::

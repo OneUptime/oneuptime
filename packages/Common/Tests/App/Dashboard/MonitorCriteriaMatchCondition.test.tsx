@@ -108,8 +108,6 @@ function renderEditor(
         monitorStatusDropdownOptions={MONITOR_STATUS_OPTIONS}
         incidentSeverityDropdownOptions={[]}
         alertSeverityDropdownOptions={[]}
-        onCallPolicyDropdownOptions={[]}
-        labelDropdownOptions={[]}
         userDropdownOptions={[]}
         value={value}
         onChange={(changed: MonitorCriteriaInstance) => {
@@ -265,8 +263,6 @@ describe("a folded criteria's header and Filters section", () => {
           monitorStatusDropdownOptions={MONITOR_STATUS_OPTIONS}
           incidentSeverityDropdownOptions={[]}
           alertSeverityDropdownOptions={[]}
-          onCallPolicyDropdownOptions={[]}
-          labelDropdownOptions={[]}
           userDropdownOptions={[]}
           value={value}
           onChange={setValue}
@@ -373,7 +369,7 @@ describe("the criteria's read-only view", () => {
     renderView(instance);
 
     expect(heading()).toBe(
-      "Filters (All) All of these can match for this criteria to be met:",
+      "Filters (All) All of these must match for this criteria to be met:",
     );
   });
 });

@@ -19,7 +19,7 @@ import React, {
 } from "react";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -35,15 +35,17 @@ import {
   ProxmoxPartRoutes,
   getProxmoxPartRoutes,
 } from "../../../Components/Proxmox/Part/ProxmoxPartRoutes";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getProxmoxPartAttention } from "../Utils/ProxmoxPartAttention";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import {
   externalIdFromRouteParam,
   fetchProxmoxInventoryRow,
-  formatBytes,
+  formatBytesForChart,
   displayNameForResource,
 } from "../Utils/ProxmoxResourceUtils";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { PROXMOX_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ProxmoxMetricDescriptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -179,7 +181,7 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -192,6 +194,13 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
 
   const clusterName: string = cluster.name;
   const routes: ProxmoxPartRoutes = getProxmoxPartRoutes(modelId);
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getProxmoxPartAttention({
+    kind: "Guest",
+    externalId: externalId,
+    row: row,
+    routeFor: routes.getPartRoute,
+  });
   const guestName: string = row
     ? displayNameForResource(row)
     : externalId.replace(/^(qemu|lxc)\//, "");
@@ -204,12 +213,12 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "guest_cpu",
-      title: "CPU Utilization",
+      title: translator.translateText("CPU Utilization"),
       description: translator.translateTemplate(
         "CPU usage percent for guest {{guestName}} (pve_cpu_usage_ratio × 100).",
         { guestName: guestName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -231,12 +240,12 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "guest_memory",
-      title: "Memory Usage",
+      title: translator.translateText("Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for guest {{guestName}}",
         { guestName: guestName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -250,7 +259,7 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   /*
@@ -318,7 +327,7 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
     {
       name: "Overview",
       children: isLoadingRow ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : rowError ? (
         <ProxmoxPartReadError
           kind="Guest"
@@ -331,6 +340,7 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
           clusterName={clusterName}
           externalId={externalId}
           row={row}
+          attention={attention}
           routes={routes}
           footer={row?.isTemplate ? undefined : renderHostCrossLink()}
         />
@@ -352,10 +362,14 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
                 <div className="mt-4 space-y-6">
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1 text-sm font-medium text-gray-700">
-                      {translator.translateText("Network Throughput")}
-                      <InfoTooltip
-                        label="Network Throughput"
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
                         text={
+                          translator.translateText("Network Throughput") ||
+                          "Network Throughput"
+                        }
+                        label="Network Throughput"
+                        description={
                           PROXMOX_METRIC_DESCRIPTIONS.guestNetworkThroughput
                         }
                       />
@@ -383,10 +397,16 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
                   </div>
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1 text-sm font-medium text-gray-700">
-                      {translator.translateText("Disk Throughput")}
-                      <InfoTooltip
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
+                        text={
+                          translator.translateText("Disk Throughput") ||
+                          "Disk Throughput"
+                        }
                         label="Disk Throughput"
-                        text={PROXMOX_METRIC_DESCRIPTIONS.guestDiskThroughput}
+                        description={
+                          PROXMOX_METRIC_DESCRIPTIONS.guestDiskThroughput
+                        }
                       />
                       <TimeRangeZoomHint
                         revealOnHover={true}
@@ -428,8 +448,9 @@ const ProxmoxClusterGuestDetail: FunctionComponent<
         clusterName={clusterName}
         clusterRoute={routes.clusterRoute}
         getPartRoute={routes.getPartRoute}
+        attention={attention}
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs label="Guest" tabs={tabs} wrap={true} onTabChange={() => {}} />
     </div>
   );
 };

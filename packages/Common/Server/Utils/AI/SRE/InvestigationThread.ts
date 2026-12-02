@@ -19,7 +19,9 @@ import IncidentService from "../../../Services/IncidentService";
 import AlertService from "../../../Services/AlertService";
 import KubernetesClusterAiAccessService from "../../../Services/KubernetesClusterAiAccessService";
 import ResourceAiAccessService from "../../../Services/ResourceAiAccessService";
-import { READ_TOOL_OUTPUT_TOOL_NAME } from "../Chat/ToolOutputPager";
+import ToolOutputPager, {
+  READ_TOOL_OUTPUT_TOOL_NAME,
+} from "../Chat/ToolOutputPager";
 import { ChatExtraTool } from "../Chat/ChatAgentRunner";
 import ChatInfrastructureAccess, {
   ChatInfrastructureTools,
@@ -95,6 +97,12 @@ export interface InvestigationThreadLatestInvestigation {
 export interface InvestigationThreadTurnContext {
   additionalSystemInstructions: string;
   extraTools: Array<ChatExtraTool>;
+  /*
+   * The pager the command tools page their long output with: the turn's
+   * other tools - the project's external MCP servers' - page with it too,
+   * so one read_tool_output reads all of it.
+   */
+  outputPager?: ToolOutputPager | undefined;
   pageContext: AIChatPageContext;
   title: string;
   /*
@@ -519,7 +527,7 @@ export default class InvestigationThread {
       "How to work:",
       "- Lead with the answer, then the evidence. Be conversational and concise: short paragraphs and bullets, no report headings unless someone asks for a report.",
       "- Ground every factual claim in data you fetched in THIS conversation and cite it [C#]. Things change during an incident — when a question is about current state, query it fresh instead of repeating older findings.",
-      "- There is no time or query budget. Investigate as deeply as the question needs — run as many queries and commands as it takes — then answer.",
+      "- Investigate as deeply as the question needs — run as many queries and commands as it takes — then answer.",
       `- When a tool output is long you see its first page; read the rest with ${READ_TOOL_OUTPUT_TOOL_NAME} whenever the part you need is further down. Never say something was not in an output you did not fully read.`,
       "- When someone asks you to DO something (acknowledge or resolve, post a status update or internal note, change severity, page on-call, run a runbook, start a new investigation, …), use the matching tool, then say exactly what you did. Only act on what a responder clearly asked for; if the request is ambiguous, ask one short clarifying question instead of guessing.",
       "- If you could not do something (no permission, the action was denied, a cluster is unreachable), say so plainly and say what would unblock it.",
@@ -623,8 +631,10 @@ export default class InvestigationThread {
     /*
      * Only what the person asking may view: the commands run for them.
      * Each check fails closed (nothing offered) on its own, and one pager
-     * serves the turn, so read_tool_output reads every toolkit's output.
+     * serves the turn - the external MCP servers' tools the turn adds page
+     * with it too - so read_tool_output reads every toolkit's output.
      */
+    const outputPager: ToolOutputPager = new ToolOutputPager();
     const infrastructure: ChatInfrastructureTools =
       await ChatInfrastructureAccess.buildTools({
         projectId: data.projectId,
@@ -632,6 +642,7 @@ export default class InvestigationThread {
         props: data.props,
         statuses: { clusters: clusterStatuses, resources: resourceStatuses },
         offeredIn: `the ${subjectNoun} thread`,
+        outputPager,
       });
 
     const sections: Array<string> = [
@@ -662,6 +673,7 @@ export default class InvestigationThread {
     return {
       additionalSystemInstructions: sections.join("\n\n"),
       extraTools: infrastructure.extraTools,
+      outputPager,
       pageContext: details.pageContext,
       title: `${details.label}: ${details.title}`,
       aiContextRules,

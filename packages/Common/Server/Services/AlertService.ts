@@ -1,4 +1,6 @@
 import DatabaseConfig from "../DatabaseConfig";
+import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
+import DataCheckHealthSync from "../Utils/DataObservability/DataCheckHealthSync";
 import MeasurementMetricWriter from "../Utils/Measurement/MeasurementMetricWriter";
 import NumberPrefixUtil from "../../Utils/Project/NumberPrefix";
 import AlertMeasurementService from "./AlertMeasurementService";
@@ -13,6 +15,9 @@ import { applyAlertSelfPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
 import ProjectReferencesService from "./ProjectReferencesService";
 import AlertCustomField from "../../Models/DatabaseModels/AlertCustomField";
 import CustomFieldMappingService from "./CustomFieldMappingService";
+import AlertCustomFieldService from "./AlertCustomFieldService";
+import { CustomFieldDefinition } from "../../Types/CustomField/CustomFieldDefinition";
+import CustomFieldFeedChange from "../Utils/CustomField/CustomFieldFeedChange";
 import AlertOwnerTeamService from "./AlertOwnerTeamService";
 import AlertOwnerUserService from "./AlertOwnerUserService";
 import AlertStateService from "./AlertStateService";
@@ -72,6 +77,7 @@ import MutableMetricService from "./MutableMetricService";
 import GlobalConfigService from "./GlobalConfigService";
 import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import OneUptimeDate from "../../Types/Date";
+import { getReminderIntervalInMinutes } from "../../Types/Reminder/ReminderInterval";
 import MutableMetric from "../../Models/AnalyticsModels/MutableMetric";
 import { MetricPointType } from "../../Models/AnalyticsModels/Metric";
 import ServiceType from "../../Types/Telemetry/ServiceType";
@@ -99,6 +105,9 @@ import {
 import ChannelMembersNotAddedNotice, {
   ChannelMembersNotAdded,
 } from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceRuleOwnersOnCreate from "../Utils/Workspace/WorkspaceRuleOwnersOnCreate";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import MetricType from "../../Models/DatabaseModels/MetricType";
 import Dictionary from "../../Types/Dictionary";
@@ -108,9 +117,20 @@ import AlertLabelRuleEngineService from "./AlertLabelRuleEngineService";
 import AlertOnCallRuleEngineService from "./AlertOnCallRuleEngineService";
 import AlertIncidentRuleEngineService from "./AlertIncidentRuleEngineService";
 import WaitingRunsOnRecordChange from "../Utils/OnCall/WaitingRunsOnRecordChange";
+import OnCallPageTiming from "../Utils/OnCall/OnCallPageTiming";
+import NotificationDeliveryMetrics, {
+  NotificationTriggerSource,
+  NotificationTriggerType,
+} from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import { OnCallRulePagingHold } from "../Utils/OnCall/OnCallRulePagingHold";
+import {
+  OnCallRulesPaging,
+  getNoOnCallRulesPaging,
+} from "../Utils/OnCall/OnCallRulePageAs";
+import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
 import AlertOwnerRuleEngineService from "./AlertOwnerRuleEngineService";
+import AlertOnCallRulesOnOwnerChange from "../Utils/Alert/AlertOnCallRulesOnOwnerChange";
 import RunbookRuleEngineService from "./RunbookRuleEngineService";
 import AutoRemediationRuleEngineService, {
   doesWriteRemediationLinks,
@@ -118,7 +138,13 @@ import AutoRemediationRuleEngineService, {
 import AIAlertInvestigationRunner from "../Utils/AI/SRE/AlertInvestigationRunner";
 import InvestigationRuleWait from "../Utils/AI/SRE/InvestigationRuleWait";
 import IncidentFollowUpCheck from "../Utils/AI/SRE/IncidentFollowUpCheck";
-import OwnerRuleAssignment from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleAssignment, {
+  OwnersAdded,
+} from "../Utils/Rules/OwnerRuleAssignment";
+import CreatedNotificationHold, {
+  CreatedNotificationsDue,
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import ProjectService from "./ProjectService";
 import OnCallNotRunOnCreate from "../Utils/OnCall/OnCallNotRunOnCreate";
@@ -136,6 +162,9 @@ import FeedMarkdown, {
   MarkdownText,
 } from "../../Utils/Markdown/FeedMarkdown";
 import FeedWorkspaceNotificationUtil from "../Utils/Feed/FeedWorkspaceNotification";
+import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
+import { STATE_CHANGED_WITH_ALERT } from "../../Utils/Monitor/StatusChangeNotes";
 
 /*
  * The two spellings a write of an alert's monitor arrives under: the FK
@@ -187,15 +216,40 @@ interface AlertUpdateCarryForward {
    * EventFieldChange). Empty when the update writes none of them.
    */
   valuesBeforeUpdate?: Dictionary<EventValuesBeforeUpdate> | undefined;
+  /*
+   * The custom field values each alert held before the update (null: none),
+   * keyed by alert id, read only when the update writes them, so its feed
+   * item names the fields that really changed (CustomFieldFeedChange).
+   */
+  customFieldsBeforeUpdate?: Dictionary<JSONObject | null> | undefined;
 }
 
 // What the one read before an update holds, keyed by alert id.
 interface AlertStoredValues {
   severityIdsBeforeUpdate: Dictionary<string | null>;
   valuesBeforeUpdate: Dictionary<EventValuesBeforeUpdate>;
+  customFieldsBeforeUpdate: Dictionary<JSONObject | null>;
 }
 
+/*
+ * What onBeforeCreate hands to onCreateSuccess: how far along the alert
+ * starts (StartingStage), which decides what its create sets off, and when
+ * its feed starts.
+ */
+type AlertCreateCarryForward = StartingStageCarryForward & {
+  /*
+   * The moment the alert's create began, taken before it is written - so
+   * before anything about it can be. Its "Alert Created" entry is filed at
+   * it, whenever the step that writes it runs: the first line of its feed,
+   * ahead of its owners, its first state and whatever else its create
+   * writes (#10911, #11146).
+   */
+  feedStartsAt: Date;
+};
+
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyAlertSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -308,14 +362,19 @@ export class Service extends ProjectReferencesService<Model> {
           }),
         });
 
+      // A rule with no interval a reminder can follow reminds nobody.
+      const intervalInMinutes: number | null = getReminderIntervalInMinutes(
+        matchingRule?.reminderIntervalInMinutes,
+      );
+
       if (
         matchingRule &&
-        matchingRule.reminderIntervalInMinutes &&
+        intervalInMinutes !== null &&
         !(await this.isAlertResolved({ alertId: data.alertId }))
       ) {
         nextReminderNotificationAt = OneUptimeDate.addRemoveMinutes(
           OneUptimeDate.getCurrentDate(),
-          matchingRule.reminderIntervalInMinutes,
+          intervalInMinutes,
         );
       }
     }
@@ -420,6 +479,14 @@ export class Service extends ProjectReferencesService<Model> {
     return { findBy, carryForward: null };
   }
 
+  /*
+   * The read hook keeps a private alert to its owners, by its private
+   * switch (its owners are rows of their own). See DatabaseService.
+   */
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return ["isPrivate"];
+  }
+
   @CaptureSpan()
   public override async countBy(
     countBy: CountBy<Model>,
@@ -502,6 +569,7 @@ export class Service extends ProjectReferencesService<Model> {
       monitorChanges: monitorChanges,
       severityIdsBeforeUpdate: storedValues.severityIdsBeforeUpdate,
       valuesBeforeUpdate: storedValues.valuesBeforeUpdate,
+      customFieldsBeforeUpdate: storedValues.customFieldsBeforeUpdate,
     };
 
     return { updateBy, carryForward: carryForward };
@@ -523,7 +591,12 @@ export class Service extends ProjectReferencesService<Model> {
    *   Send reminders switch the update writes. The "Alert updated" feed item
    *   records each one that really changed, and a labels change or the
    *   switch flipped matches the reminder rule again, which starts the
-   *   reminder interval over (EventFieldChange).
+   *   reminder interval over (EventFieldChange);
+   * - the custom field values, when the update writes them: the feed item
+   *   names each field whose value really changed, as an incident's does
+   *   (CustomFieldFeedChange, issue #7937). The bag compared is the one the
+   *   update stores, the fields mapped from the alert's monitor folded in
+   *   (applyMappingsToUpdate, above).
    */
   private async recordStoredValuesBeforeUpdate(
     updateBy: UpdateBy<Model>,
@@ -531,6 +604,7 @@ export class Service extends ProjectReferencesService<Model> {
     const storedValues: AlertStoredValues = {
       severityIdsBeforeUpdate: {},
       valuesBeforeUpdate: {},
+      customFieldsBeforeUpdate: {},
     };
 
     const writtenSeverityId: ObjectID | null = RelationIdUtil.readConsistent(
@@ -545,7 +619,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     const isFieldWritten: boolean = EventFieldChange.isAnySet(fieldsWritten);
 
-    if (!writtenSeverityId && !isFieldWritten) {
+    const isCustomFieldsWritten: boolean =
+      updateBy.data.customFields !== undefined;
+
+    if (!writtenSeverityId && !isFieldWritten && !isCustomFieldsWritten) {
       return storedValues;
     }
 
@@ -559,6 +636,11 @@ export class Service extends ProjectReferencesService<Model> {
             }
           : {}),
         ...(EventFieldChange.getSelect(fieldsWritten) as Select<Model>),
+        ...(isCustomFieldsWritten
+          ? {
+              customFields: true,
+            }
+          : {}),
       },
     });
 
@@ -582,9 +664,68 @@ export class Service extends ProjectReferencesService<Model> {
             fields: fieldsWritten,
           });
       }
+
+      if (isCustomFieldsWritten) {
+        storedValues.customFieldsBeforeUpdate[alertId] =
+          (alert.customFields as JSONObject | undefined) || null;
+      }
     }
 
     return storedValues;
+  }
+
+  /*
+   * The "Alert updated" feed item's lines for the custom fields an update
+   * changed (CustomFieldFeedChange), in the order the Custom Fields card
+   * lists them (as it reads them: no order of their own): against the bag
+   * the alert held before the write, read when the update wrote one. Empty
+   * when it wrote none, or changed none - or when the bag before it was not
+   * read (an alert the read before the write did not see), so nothing is
+   * said that may not be so.
+   */
+  private async getCustomFieldsFeedMarkdown(data: {
+    projectId: ObjectID;
+    written: unknown;
+    before: JSONObject | null | undefined;
+  }): Promise<MarkdownText> {
+    if (data.written === undefined || data.before === undefined) {
+      return FeedMarkdown.empty();
+    }
+
+    const definitions: Array<CustomFieldDefinition> = (
+      await AlertCustomFieldService.findBy({
+        query: {
+          projectId: data.projectId,
+        },
+        select: {
+          name: true,
+          customFieldType: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      })
+    )
+      .filter((definition: AlertCustomField): boolean => {
+        return typeof definition.name === "string";
+      })
+      .map((definition: AlertCustomField): CustomFieldDefinition => {
+        return {
+          name: definition.name as string,
+          customFieldType: definition.customFieldType,
+        };
+      });
+
+    return CustomFieldFeedChange.getFeedMarkdown({
+      changes: CustomFieldFeedChange.getChanges({
+        written: data.written,
+        before: data.before,
+        definitions: definitions,
+      }),
+      definitions: definitions,
+    });
   }
 
   /*
@@ -902,11 +1043,86 @@ export class Service extends ProjectReferencesService<Model> {
     ];
   }
 
+  /*
+   * A create: its creator is made an owner of the alert as it returns
+   * (autoOwnerOnCreate), and the owners' "Alert Created" notification held
+   * by onBeforeCreate waits for that too (CreatedNotificationHold) - also
+   * when the create fails, which leaves nothing to wait for.
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);
+
+    try {
+      return await super.create(createBy);
+    } finally {
+      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Create);
+    }
+  }
+
+  /*
+   * The next alert number of this project, with the project's prefix for
+   * it: the one way an alert is numbered. A create takes it in
+   * onBeforeCreate (RecordNumbersTakenInOnePlaceGuard).
+   */
+  @CaptureSpan()
+  public async takeNextAlertNumber(
+    projectId: ObjectID,
+  ): Promise<{ counter: number; prefix: string | undefined }> {
+    return await ProjectService.incrementAndGetAlertCounter(projectId);
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * When the alert's feed starts (AlertCreateCarryForward): now, before
+     * the alert is written and so before any entry about it can be.
+     */
+    const feedStartsAt: Date = OneUptimeDate.getCurrentDate();
+
+    /*
+     * The check that opened the alert, without a Synthetic monitor's
+     * screenshots, as its state timeline keeps it: they are megabytes a row,
+     * and nothing shows them - the alert's monitor summary is its own copy,
+     * without them. See StateChangeLogScreenshots.
+     */
+    if (createBy.data.createdStateLog) {
+      createBy.data.createdStateLog = StateChangeLogScreenshots.leaveOut(
+        createBy.data.createdStateLog,
+      );
+    }
+
+    /*
+     * An alert gets its owners after it is written: from onCreateSuccess's
+     * chain (the owners picked on its create form, and the project's owner
+     * rules), from its create as it returns (its creator), and from the
+     * code that made it once the create returns (a monitor's criteria, the
+     * network device the monitor watches, a data asset's owners). The
+     * owners' "Alert Created" notification is sent by a job that runs every
+     * minute and takes every alert not yet marked as notified: run in
+     * between, it would find no owners and tell the project's owners
+     * instead, and the alert's owners would hear nothing of it. So every
+     * alert is written as notified already, and is marked not notified once
+     * all of its owners are in (CreatedNotificationHold,
+     * releaseCreatedNotificationHeldForOwners): the job then tells them -
+     * or, should it have no owner at all, the project's owners, as before.
+     * When the hold began is written with it, so that a hold nobody lets
+     * go - this process stopped - ends by itself
+     * (findCreatedNotificationsDue). A create that says it was notified
+     * already is written as it says, with no hold: only this hook writes
+     * one.
+     */
+    if (createBy.data.isOwnerNotifiedOfAlertCreation !== true) {
+      createBy.data.isOwnerNotifiedOfAlertCreation = true;
+      createBy.data.createdNotificationHeldAt = OneUptimeDate.getCurrentDate();
+      CreatedNotificationHold.hold(createBy);
+    } else {
+      delete createBy.data.createdNotificationHeldAt;
+    }
 
     // The owners picked in the form are asked about now, before anything is saved.
     await OwnerRuleAssignment.checkOwnersPickedOnCreate({
@@ -1060,7 +1276,7 @@ export class Service extends ProjectReferencesService<Model> {
     const alertCounterResult: {
       counter: number;
       prefix: string | undefined;
-    } = await ProjectService.incrementAndGetAlertCounter(projectId);
+    } = await this.takeNextAlertNumber(projectId);
 
     createBy.data.alertNumber = alertCounterResult.counter;
     createBy.data.alertNumberWithPrefix = NumberPrefixUtil.formatNumber(
@@ -1077,8 +1293,9 @@ export class Service extends ProjectReferencesService<Model> {
      * as none).
      */
 
-    const carryForward: StartingStageCarryForward = {
+    const carryForward: AlertCreateCarryForward = {
       startingStage: startingStage,
+      feedStartsAt: feedStartsAt,
     };
 
     return { createBy, carryForward: carryForward };
@@ -1100,6 +1317,21 @@ export class Service extends ProjectReferencesService<Model> {
     if (!createdItem.currentAlertStateId) {
       throw new BadDataException("currentAlertStateId is required");
     }
+
+    /*
+     * An alert notifies people: counted for the platform's operator
+     * (notification.trigger.count), with the type of the monitor that
+     * raised it.
+     */
+    NotificationDeliveryMetrics.recordTrigger({
+      type: NotificationTriggerType.Alert,
+      source: createdItem.isCreatedAutomatically
+        ? NotificationTriggerSource.Automatic
+        : NotificationTriggerSource.Manual,
+      monitorType: createdItem.isCreatedAutomatically
+        ? createdItem.monitor?.monitorType
+        : undefined,
+    });
 
     /*
      * How far along the alert starts, as onBeforeCreate read it
@@ -1130,15 +1362,64 @@ export class Service extends ProjectReferencesService<Model> {
     let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
 
     /*
-     * The holds of the policies the alert's on-call rules added that may not
-     * page yet - a rule that pages only during working hours, matched
-     * outside them (OnCallRulePagingHold): set by the on-call rules step,
-     * read by the on-call step after it.
+     * What the alert's on-call rules page (OnCallRulePageAs): the
+     * responder policies they added, the policies they page as observers,
+     * and the holds of those that may not page yet - a rule that pages only
+     * during working hours, matched outside them (OnCallRulePagingHold): set
+     * by the on-call rules step, read by the on-call step after it.
      */
-    let onCallRulePagingHolds: Map<string, OnCallRulePagingHold> = new Map<
-      string,
-      OnCallRulePagingHold
-    >();
+    let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+
+    /*
+     * The owners' "Alert Created" notification onBeforeCreate held waits
+     * for the owners this chain adds - the ones picked on its create form,
+     * and the owner rules' - as for everyone else's
+     * (CreatedNotificationHold): the chain says they are in right after the
+     * owner rules have run, or as soon as it stops short of them. It lets go
+     * of the hold that began when onBeforeCreate wrote it.
+     */
+    const createdNotificationHeldAt: Date | undefined =
+      createdItem.createdNotificationHeldAt;
+
+    CreatedNotificationHold.chainAddsOwners(onCreate.createBy, async () => {
+      await this.releaseCreatedNotificationHeldForOwners({
+        alert: createdItem,
+        heldAt: createdNotificationHeldAt,
+      });
+    });
+
+    /*
+     * The owners this chain adds - picked on the form, or by owner rules -
+     * are in before the on-call rules below run, which see them: they run
+     * nothing again on their own (AlertOnCallRulesOnOwnerChange) until the
+     * on-call rules have.
+     */
+    AlertOnCallRulesOnOwnerChange.startCreating(createdItem.id);
+
+    /*
+     * When the alert's feed starts (AlertCreateCarryForward): its "Alert
+     * Created" entry is filed at it, whenever the step below writes it.
+     */
+    const feedStartsAt: Date | undefined = this.getFeedStartsAt(onCreate);
+
+    /*
+     * The alert's Slack, Microsoft Teams and Mattermost messages. Its rules
+     * are matched - its channels opened, its "Alert Created" posted - once
+     * its owners and labels are in, so a rule that asks who owns it or how
+     * it is labelled matches it (#11146): its owners picked on create and
+     * its owner rules', its label rules' labels, and the owners its creator
+     * and the code that made it add. Every other message about it - "Added
+     * team Platform to the Alert as the owner" - waits for "Alert Created"
+     * until then, and follows it in the order it was made
+     * (WorkspaceCreatedMessageFirst): its channels hear of the alert first,
+     * then of what happened to it, then its pages. Held on every App server
+     * since the alert was written (DatabaseService.create, before even its
+     * creator is made its owner, #11352), so before the create returns, and
+     * a message made on another one - by a page opened on the alert, the
+     * API, a probe - waits too (#11198). This chain takes the hold over
+     * here, and lets it go below.
+     */
+    await WorkspaceCreatedMessageFirst.hold({ alertId: createdItem.id });
 
     // Execute operations sequentially with error handling
     Promise.resolve()
@@ -1162,71 +1443,10 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * No channel is opened for an alert created resolved. Its created
-         * feed entry still goes to the channels the workspace rules name.
+         * Its first state, which its feed lists right under "Alert
+         * Created", ahead of its owners. Not posted to Slack and Microsoft
+         * Teams: "Alert Created" names it (WorkspaceStateChangePosting).
          */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          try {
-            membersNotAddedToNewChannels =
-              await this.handleAlertWorkspaceOperationsAsync(createdItem);
-            return Promise.resolve();
-          } catch (error) {
-            logger.error(
-              `Workspace operations failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-            return Promise.resolve();
-          }
-        }
-        return Promise.resolve();
-      })
-      .then(async () => {
-        try {
-          return await this.createAlertFeedAsync(createdItem.id!);
-        } catch (error) {
-          logger.error(
-            `Create alert feed failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve(); // Continue chain even on error
-        }
-      })
-      .then(async () => {
-        // Under "Alert Created": who could not be added to the new channels.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(() => {
-        /*
-         * The video calls the workspace rules ask for, posted after "Alert
-         * Created" in the channels the rules just created. Not waited on: a
-         * meeting provider that is slow to answer must never hold up paging
-         * the on-call below. No call for an alert created resolved.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          VideoCallRuleExecutor.startCallsForAlert({
-            projectId: createdItem.projectId,
-            alertId: createdItem.id,
-          }).catch((error: unknown) => {
-            logger.error(
-              `Starting video calls failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-          });
-        }
-      })
-      .then(async () => {
         try {
           return await this.handleAlertStateChangeAsync(createdItem);
         } catch (error) {
@@ -1241,6 +1461,12 @@ export class Service extends ProjectReferencesService<Model> {
         }
       })
       .then(async () => {
+        /*
+         * The owners picked on its create - the form's, a workflow's, the
+         * API's - before its channels are opened and "Alert Created" is
+         * posted: its rules match on them, and the channels' setup invites
+         * them. Their "owner added" messages wait for "Alert Created".
+         */
         try {
           if (
             onCreate.createBy.miscDataProps &&
@@ -1286,6 +1512,17 @@ export class Service extends ProjectReferencesService<Model> {
             } as LogAttributes,
           );
         }
+
+        /*
+         * Every owner this chain adds is in - or could not be added, and it
+         * will not try again: the "Alert Created" notification may go out
+         * once the others' are. Not waited for: paging the on-call below
+         * never waits on it.
+         */
+        CreatedNotificationHold.ownersAreIn(
+          onCreate.createBy,
+          OwnersAddedBy.Chain,
+        );
       })
       .then(async () => {
         // Apply label rules: attach matched (and inherited monitor) labels.
@@ -1303,15 +1540,119 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Those its creator and
+         * the code that made it add - a monitor's criteria's - are waited
+         * for a moment, in a project with a rule that asks who owns an
+         * alert (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.Alert,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
+         * No channel is opened for an alert created resolved. Its created
+         * feed entry still goes to the channels the workspace rules name.
+         */
+        if (createdItem.projectId && createdItem.id && isOngoing) {
+          try {
+            membersNotAddedToNewChannels =
+              await this.handleAlertWorkspaceOperationsAsync(createdItem);
+            return Promise.resolve();
+          } catch (error) {
+            logger.error(
+              `Workspace operations failed in AlertService.onCreateSuccess: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+            return Promise.resolve();
+          }
+        }
+        return Promise.resolve();
+      })
+      .then(async () => {
+        try {
+          return await this.createAlertFeedAsync(createdItem.id!, feedStartsAt);
+        } catch (error) {
+          logger.error(
+            `Create alert feed failed in AlertService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve(); // Continue chain even on error
+        }
+      })
+      .then(async () => {
+        // Under "Alert Created": who could not be added to the new channels.
+        await ChannelMembersNotAddedNotice.noteAll({
+          projectId: createdItem.projectId,
+          membersNotAdded: membersNotAddedToNewChannels,
+        });
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Alert Created", in the order it was made:
+         * the owners added above - "Added team Platform to the Alert as the
+         * owner" - and anything else posted about the alert meanwhile.
+         * Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          alertId: createdItem.id!,
+        });
+      })
+      .then(() => {
+        /*
+         * The video calls the workspace rules ask for, posted after "Alert
+         * Created" in the channels the rules just created. Not waited on: a
+         * meeting provider that is slow to answer must never hold up paging
+         * the on-call below. No call for an alert created resolved.
+         */
+        if (createdItem.projectId && createdItem.id && isOngoing) {
+          VideoCallRuleExecutor.startCallsForAlert({
+            projectId: createdItem.projectId,
+            alertId: createdItem.id,
+          }).catch((error: unknown) => {
+            logger.error(
+              `Starting video calls failed in AlertService.onCreateSuccess: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+          });
+        }
+      })
+      .then(async () => {
+        /*
          * Apply on-call rules: match alert against AlertOnCallRule rows and
          * merge their on-call policies into createdItem.onCallDutyPolicies
          * before the fan-out below picks up the merged list.
          */
         try {
-          onCallRulePagingHolds =
+          /*
+           * A rule with an Alert Owner condition matches on the alert's
+           * owners: those its creator and the code that made it add - a
+           * monitor's criteria's, the network device's - are waited for a
+           * moment first (AlertOnCallRulesOnOwnerChange).
+           */
+          await AlertOnCallRulesOnOwnerChange.waitForOwnersOfCreate({
+            createBy: onCreate.createBy,
+            alertId: createdItem.id!,
+            projectId: createdItem.projectId!,
+          });
+
+          onCallRulesPaging =
             (await AlertOnCallRuleEngineService.applyRulesToAlert(
               createdItem,
-            )) || onCallRulePagingHolds;
+            )) || onCallRulesPaging;
         } catch (error) {
           logger.error(
             `Apply alert on-call rules failed in AlertService.onCreateSuccess: ${error}`,
@@ -1320,6 +1661,9 @@ export class Service extends ProjectReferencesService<Model> {
               alertId: createdItem.id?.toString(),
             } as LogAttributes,
           );
+        } finally {
+          // An owner changed from now on runs the on-call rules again.
+          AlertOnCallRulesOnOwnerChange.finishCreating(createdItem.id);
         }
 
         /*
@@ -1352,28 +1696,33 @@ export class Service extends ProjectReferencesService<Model> {
         }
       })
       .then(async () => {
-        if (
-          createdItem.onCallDutyPolicies?.length &&
-          createdItem.onCallDutyPolicies?.length > 0
-        ) {
-          try {
-            return await this.executeAlertOnCallDutyPoliciesAsync(
-              createdItem,
-              startingStage,
-              onCallRulePagingHolds,
-            );
-          } catch (error) {
-            logger.error(
-              `On-call duty policy execution failed in AlertService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                alertId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-            return Promise.resolve();
-          }
+        /*
+         * The alert's on-call policies, and those its on-call rules page as
+         * observers (OnCallObserverPage): the fan-out pages them when the
+         * alert starts open, and its feed says otherwise. Their pages start
+         * at the alert's creation, its trigger (OnCallPageTiming).
+         */
+        try {
+          return await OnCallPageTiming.runAsRecordIsCreated(
+            { recordCreatedAt: createdItem.createdAt },
+            (): Promise<void> => {
+              return this.executeAlertOnCallDutyPoliciesAsync(
+                createdItem,
+                startingStage,
+                onCallRulesPaging,
+              );
+            },
+          );
+        } catch (error) {
+          logger.error(
+            `On-call policy execution failed in AlertService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
         }
-        return Promise.resolve();
       })
       .then(async () => {
         /*
@@ -1537,9 +1886,153 @@ export class Service extends ProjectReferencesService<Model> {
             alertId: createdItem.id?.toString(),
           } as LogAttributes,
         );
+
+        // Stopped short, maybe of its owner rules: it adds no more owners.
+        CreatedNotificationHold.ownersAreIn(
+          onCreate.createBy,
+          OwnersAddedBy.Chain,
+        );
+
+        /*
+         * Maybe of "Alert Created" too: what waited for it goes out now,
+         * rather than once its hold runs out. Never throws.
+         */
+        void WorkspaceCreatedMessageFirst.postHeld({
+          alertId: createdItem.id!,
+        });
       });
 
     return createdItem;
+  }
+
+  // When the alert's feed starts, as onBeforeCreate handed it over.
+  private getFeedStartsAt(onCreate: OnCreate<Model>): Date | undefined {
+    const carryForward: Partial<AlertCreateCarryForward> | null =
+      (onCreate.carryForward as Partial<AlertCreateCarryForward> | null) ||
+      null;
+
+    return carryForward?.feedStartsAt instanceof Date
+      ? carryForward.feedStartsAt
+      : undefined;
+  }
+
+  /*
+   * Lets go of the owners' "Alert Created" notification an alert's create
+   * held (CreatedNotificationHold says when): marks the alert not notified
+   * and ends its hold, so the job tells its owners - every owner it has by
+   * then. One write that matches only while the alert still holds the hold
+   * that began at `heldAt`: one the job took once its hold ran out has had
+   * its owners told already, and is never let go again. Without hooks, as
+   * every notification marker of an alert is written: nothing they react
+   * to changed. It never throws: a failure is logged, and the job takes the
+   * alert once its hold has run out.
+   */
+  private async releaseCreatedNotificationHeldForOwners(data: {
+    alert: Model;
+    heldAt: Date | undefined;
+  }): Promise<void> {
+    // Without the hold's time the write could match an alert the job took.
+    if (!data.heldAt) {
+      return;
+    }
+
+    try {
+      await this.compareAndSetColumnsByIdWithoutHooks({
+        id: data.alert.id!,
+        data: {
+          isOwnerNotifiedOfAlertCreation: false,
+          createdNotificationHeldAt: null as unknown as Date,
+        },
+        expectedData: {
+          isOwnerNotifiedOfAlertCreation: true,
+          createdNotificationHeldAt: data.heldAt,
+        },
+      });
+    } catch (error) {
+      logger.error(
+        `Releasing the Alert Created notification held for the owners failed in AlertService.onCreateSuccess: ${error}. The owners are told once the hold has lasted ${CreatedNotificationHold.HELD_FOR_AT_MOST_MINUTES} minutes.`,
+        {
+          projectId: data.alert.projectId?.toString(),
+          alertId: data.alert.id?.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The alerts whose owners' "Alert Created" notification is due, for the
+   * job that sends it (AlertOwner:SendCreatedResourceEmail): read as
+   * `select` says, with what takeCreatedNotification needs, each once.
+   * Every alert let go - marked not notified - that was created long
+   * enough ago for the owners a separate request adds right after the
+   * create to be in too, and every alert whose hold nobody let go and
+   * nobody will (CreatedNotificationHold.getDue).
+   */
+  @CaptureSpan()
+  public async findCreatedNotificationsDue(data: {
+    select: Select<Model>;
+    now: Date;
+  }): Promise<Array<Model>> {
+    const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(
+      data.now,
+    );
+
+    const select: Select<Model> = {
+      ...data.select,
+      isOwnerNotifiedOfAlertCreation: true,
+      createdNotificationHeldAt: true,
+    };
+
+    const letGo: Array<Model> = await this.findAllBy({
+      query: {
+        isOwnerNotifiedOfAlertCreation: false,
+        createdAt: QueryHelper.lessThanEqualTo(due.createdBefore),
+      },
+      select: select,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const heldTooLong: Array<Model> = await this.findAllBy({
+      query: {
+        createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore),
+      },
+      select: select,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return CreatedNotificationHold.oncePerRecord([...letGo, ...heldTooLong]);
+  }
+
+  /*
+   * Takes an alert findCreatedNotificationsDue read, for the job to tell its
+   * owners that it was created: marks it notified and ends its hold, in one
+   * write that matches only while the alert is still as it was read. True
+   * when this call took it; false when it is no longer as read - another
+   * run took it, or it was let go meanwhile, and the next run reads it
+   * again. So an alert is taken once, and one the job took is never let go
+   * after it: its owners are told once.
+   */
+  @CaptureSpan()
+  public async takeCreatedNotification(alert: Model): Promise<boolean> {
+    return await this.compareAndSetColumnsByIdWithoutHooks({
+      id: alert.id!,
+      data: {
+        isOwnerNotifiedOfAlertCreation: true,
+        createdNotificationHeldAt: null as unknown as Date,
+      },
+      expectedData: {
+        isOwnerNotifiedOfAlertCreation:
+          alert.isOwnerNotifiedOfAlertCreation === true,
+        createdNotificationHeldAt: (alert.createdNotificationHeldAt ||
+          null) as unknown as Date,
+      },
+    });
   }
 
   /*
@@ -1595,8 +2088,18 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * The alert's "Alert Created" entry, posted to its Slack, Microsoft Teams
+   * and Mattermost channels as the message that announces it - ahead of the
+   * messages its create held back until it (WorkspaceCreatedMessageFirst).
+   * Filed at `postedAt` when given - when the alert's feed starts - so it is
+   * the first line of the feed whenever it is written.
+   */
   @CaptureSpan()
-  private async createAlertFeedAsync(alertId: ObjectID): Promise<void> {
+  private async createAlertFeedAsync(
+    alertId: ObjectID,
+    postedAt?: Date | undefined,
+  ): Promise<void> {
     try {
       // Get alert data for feed creation
       const alert: Model | null = await this.findOneById({
@@ -1733,9 +2236,11 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         displayColor: Red500,
         feedInfoInMarkdown: feedInfoInMarkdown,
         userId: createdByUserId || undefined,
+        ...(postedAt ? { postedAt: postedAt } : {}),
         workspaceNotification: {
           appendMessageBlocks: alertCreateMessageBlocks,
           sendWorkspaceNotification: true,
+          announcesRecord: true,
         },
       });
     } catch (error) {
@@ -1789,23 +2294,38 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
   private async executeAlertOnCallDutyPoliciesAsync(
     createdItem: Model,
     startingStage: StartingStage,
-    pagingHolds?: Map<string, OnCallRulePagingHold> | undefined,
+    paging: OnCallRulesPaging = getNoOnCallRulesPaging(),
   ): Promise<void> {
+    const pagingHolds: Map<string, OnCallRulePagingHold> = paging.holds;
+
     try {
+      const responderPolicies: Array<OnCallDutyPolicy> =
+        createdItem.onCallDutyPolicies || [];
+
+      if (
+        responderPolicies.length === 0 &&
+        paging.observerPolicyIds.length === 0
+      ) {
+        return;
+      }
+
+      if (!StartingStageUtil.pagesOnCall(startingStage)) {
+        await OnCallNotRunOnCreate.createFeedItem({
+          record: { alertId: createdItem.id! },
+          projectId: createdItem.projectId!,
+          stage: startingStage,
+          policies: [
+            ...responderPolicies,
+            ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
+          ],
+        });
+        return;
+      }
+
       if (
         createdItem.onCallDutyPolicies?.length &&
         createdItem.onCallDutyPolicies?.length > 0
       ) {
-        if (!StartingStageUtil.pagesOnCall(startingStage)) {
-          await OnCallNotRunOnCreate.createFeedItem({
-            record: { alertId: createdItem.id! },
-            projectId: createdItem.projectId!,
-            stage: startingStage,
-            policies: createdItem.onCallDutyPolicies,
-          });
-          return;
-        }
-
         // Execute all on-call policies in parallel
         const policyPromises: Promise<void>[] =
           createdItem.onCallDutyPolicies.map((policy: OnCallDutyPolicy) => {
@@ -1829,6 +2349,17 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
 
         await Promise.allSettled(policyPromises);
       }
+
+      // Then those paged as observers, kept informed. Never throws.
+      await OnCallObserverPaging.pagePolicies({
+        projectId: createdItem.projectId!,
+        policyIds: paging.observerPolicyIds,
+        holds: pagingHolds,
+        record: {
+          triggeredByAlertId: createdItem.id!,
+          userNotificationEventType: UserNotificationEventType.AlertCreated,
+        },
+      });
     } catch (error) {
       logger.error(`Error in executeAlertOnCallDutyPoliciesAsync: ${error}`, {
         projectId: createdItem.projectId?.toString(),
@@ -1933,6 +2464,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {
@@ -2015,9 +2547,12 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
      * new resource (OwnerRuleAssignment.createOwner).
      */
     onCreatorsBehalf: boolean = false,
-  ): Promise<void> {
-    // Owners already on the alert are skipped, not added a second time.
-    await OwnerRuleAssignment.addOwners({
+  ): Promise<OwnersAdded> {
+    /*
+     * Owners already on the alert are skipped, not added a second time.
+     * Resolves to the owners added, and the ones skipped and why (#9933).
+     */
+    return await OwnerRuleAssignment.addOwners({
       ownerUserService: AlertOwnerUserService,
       ownerTeamService: AlertOwnerTeamService,
       resourceIdColumn: "alertId",
@@ -2069,6 +2604,37 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       },
     );
 
+    /*
+     * A state written - a reopen among them - or a monitor set can make an
+     * alert a monitor's criteria raised open for that monitor again: what
+     * that monitor knew of its open alerts no longer counts, so its next
+     * result reads them (MonitorOpenRecords; a guard holds every other write
+     * of these out: MonitorOpenRecordsWrites.test.ts).
+     */
+    if (
+      [...ALERT_STATE_KEYS, ...ALERT_MONITOR_KEYS].some((key: string) => {
+        return Object.prototype.hasOwnProperty.call(
+          onUpdate.updateBy.data,
+          key,
+        );
+      })
+    ) {
+      await MonitorOpenRecords.forgetMonitorsOfAlerts(updatedItemIds);
+
+      /*
+       * A data check whose monitor raised one of them is failing while it is
+       * open, and passing once it resolves: kept on the check, so Checks
+       * lists the failing ones first (DataCheckHealthSync, #6554). One
+       * indexed read for an alert of any other monitor; never awaited, and
+       * never a reason the state change fails.
+       */
+      DataCheckHealthSync.refreshForAlerts(updatedItemIds).catch(
+        (error: unknown) => {
+          logger.error(error);
+        },
+      );
+    }
+
     // Only the alerts whose monitor this update actually set, moved or cleared.
     const monitorChanges: Dictionary<AlertMonitorChange> =
       (onUpdate.carryForward as AlertUpdateCarryForward | null | undefined)
@@ -2087,6 +2653,15 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
     const valuesBeforeUpdate: Dictionary<EventValuesBeforeUpdate> =
       (onUpdate.carryForward as AlertUpdateCarryForward | null | undefined)
         ?.valuesBeforeUpdate || {};
+
+    const customFieldsBeforeUpdate: Dictionary<JSONObject | null> =
+      (onUpdate.carryForward as AlertUpdateCarryForward | null | undefined)
+        ?.customFieldsBeforeUpdate || {};
+
+    // The custom fields the update stores: the same bag for every alert.
+    const writtenCustomFields: unknown = (
+      onUpdate.updateBy.data as unknown as Record<string, unknown>
+    )["customFields"];
 
     for (const itemId of updatedItemIds) {
       /*
@@ -2148,7 +2723,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
           alertId: itemId,
           alertStateId: updatedAlertStateId,
           notifyOwners: true,
-          rootCause: "This status was changed when the alert was updated.",
+          rootCause: STATE_CHANGED_WITH_ALERT,
           stateChangeLog: undefined,
           props: {
             isRoot: true,
@@ -2172,6 +2747,11 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
 
       for (const alertId of updatedItemIds) {
         let shouldAddAlertFeed: boolean = false;
+        /*
+         * Which updates the entry is, for the rules that choose theirs
+         * (NotificationRuleUpdates): a severity change, and any other edit.
+         */
+        const updateKinds: Array<NotificationRuleUpdateKind> = [];
 
         /*
          * An alert the read before the write did not see has no entry, and
@@ -2198,21 +2778,41 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
           monitorChanges[alertId.toString()];
 
         /*
+         * The custom field values the alert held before the update, when the
+         * update wrote them and the read before it saw this alert: what its
+         * feed item compares the bag the update stored with.
+         */
+        const customFieldsBefore: JSONObject | null | undefined =
+          writtenCustomFields !== undefined &&
+          Object.prototype.hasOwnProperty.call(
+            customFieldsBeforeUpdate,
+            alertId.toString(),
+          )
+            ? customFieldsBeforeUpdate[alertId.toString()]
+            : undefined;
+
+        /*
          * Nothing below follows from this update for this alert: it changed
-         * no text, label or reminders switch, no severity and no monitor,
-         * and linked it to nothing OneUptime AI can fix - it wrote the
-         * alert's state, say, which the alert's own timeline records. No
-         * feed entry, no reminder, investigation or on-call rule to match
-         * again and no fix to try again, so the alert is not read for one.
-         * Every state change comes here (StateChangeFollowOn), and a bulk
-         * Resolve of thousands of alerts used to read each one again for
-         * nothing.
+         * no text, label or reminders switch, no severity, no monitor and no
+         * custom field, and linked it to nothing OneUptime AI can fix - it
+         * wrote the alert's state, say, which the alert's own timeline
+         * records. No feed entry, no reminder, investigation or on-call rule
+         * to match again and no fix to try again, so the alert is not read
+         * for one. Every state change comes here (StateChangeFollowOn), and
+         * a bulk Resolve of thousands of alerts used to read each one again
+         * for nothing.
          */
         if (
           !isSeverityChanged &&
           !monitorChange &&
           !writesRemediationLinks &&
-          !EventFieldChange.isAnySet(fieldChanges)
+          !EventFieldChange.isAnySet(fieldChanges) &&
+          (customFieldsBefore === undefined ||
+            CustomFieldFeedChange.getChanges({
+              written: writtenCustomFields,
+              before: customFieldsBefore,
+              definitions: [],
+            }).length === 0)
         ) {
           continue;
         }
@@ -2292,6 +2892,29 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         if (!fieldsMarkdown.isEmpty()) {
           feedInfoInMarkdown += fieldsMarkdown.toString();
           shouldAddAlertFeed = true;
+          updateKinds.push(NotificationRuleUpdateKind.Edits);
+        }
+
+        /*
+         * The custom fields whose value the update really changed - set
+         * from the Custom Fields card, a workflow or the API - each with
+         * its new value, so the feed and the alert's channels hear of it,
+         * as an incident's do (issue #7937). Writing back the bag the alert
+         * holds adds none. A box of its own on a rule's Updates step: an
+         * edit of the custom fields alone is CustomFields, and one that
+         * changed the title with them is an edit too.
+         */
+        const customFieldsMarkdown: MarkdownText =
+          await this.getCustomFieldsFeedMarkdown({
+            projectId: projectId,
+            written: writtenCustomFields,
+            before: customFieldsBefore,
+          });
+
+        if (!customFieldsMarkdown.isEmpty()) {
+          feedInfoInMarkdown += customFieldsMarkdown.toString();
+          shouldAddAlertFeed = true;
+          updateKinds.push(NotificationRuleUpdateKind.CustomFields);
         }
 
         if (isSeverityChanged && writtenAlertSeverityId) {
@@ -2314,6 +2937,7 @@ ${alertSeverity.name}
 `;
 
             shouldAddAlertFeed = true;
+            updateKinds.push(NotificationRuleUpdateKind.SeverityChanges);
           }
         }
 
@@ -2325,6 +2949,7 @@ ${alertSeverity.name}
           });
 
           shouldAddAlertFeed = true;
+          updateKinds.push(NotificationRuleUpdateKind.Edits);
         }
 
         /*
@@ -2389,6 +3014,7 @@ ${alertSeverity.name}
               sendWorkspaceNotification: true,
               // Who changed it - the title, the labels - as the feed names them.
               leadWithAuthor: true,
+              updateKinds: Array.from(new Set(updateKinds)),
             },
           });
         }
@@ -2617,7 +3243,7 @@ ${alertSeverity.name}
             primaryEntityId: alert.id,
             primaryEntityType: ServiceType.Alert,
             metricNames: Object.values(AlertMetricType),
-            retentionDate: OneUptimeDate.addRemoveDays(
+            retentionDate: OneUptimeDate.addRemoveDurationInDays(
               OneUptimeDate.getCurrentDate(),
               metricRetentionDays,
             ),
@@ -2640,6 +3266,20 @@ ${alertSeverity.name}
             primaryEntityType: ServiceType.Alert,
             allMeasurementMetricNames: measurementMetricNames,
           });
+
+          /*
+           * A deleted alert is open no more: a data check its monitor
+           * alerts for stands as it does without it (DataCheckHealthSync,
+           * #6554). Never awaited, and never a reason the delete fails.
+           */
+          if (alert.monitor?.id) {
+            DataCheckHealthSync.refreshForMonitors({
+              projectId: alert.projectId,
+              monitorIds: [alert.monitor.id],
+            }).catch((error: unknown) => {
+              logger.error(error);
+            });
+          }
         }
       }
     }
@@ -2871,10 +3511,11 @@ ${alertSeverity.name}
       const metricTypesMap: Dictionary<MetricType> = {};
 
       const metricRetentionDays: number = await this.getMetricRetentionDays();
-      const alertMetricRetentionDate: Date = OneUptimeDate.addRemoveDays(
-        OneUptimeDate.getCurrentDate(),
-        metricRetentionDays,
-      );
+      const alertMetricRetentionDate: Date =
+        OneUptimeDate.addRemoveDurationInDays(
+          OneUptimeDate.getCurrentDate(),
+          metricRetentionDays,
+        );
 
       /*
        * Dimensions shared by every alert metric. Built once so all four

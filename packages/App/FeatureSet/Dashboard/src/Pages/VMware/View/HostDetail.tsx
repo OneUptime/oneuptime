@@ -15,7 +15,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
@@ -44,12 +44,20 @@ import RecommendationFilterUtil, {
 } from "../../../Components/Recommendations/RecommendationFilterUtil";
 import VMwarePartHero from "../../../Components/VMware/Part/VMwarePartHero";
 import VMwarePartReadError from "../../../Components/VMware/Part/VMwarePartReadError";
-import { getVMwareClusterExternalId } from "../../../Components/VMware/Part/VMwarePartRoutes";
+import {
+  VMwarePartRoutes,
+  getVMwareClusterExternalId,
+  getVMwarePartRoutes,
+} from "../../../Components/VMware/Part/VMwarePartRoutes";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getVMwarePartAttention } from "../Utils/VMwarePartAttention";
+import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
 import VMwareHostReportNotice from "../../../Components/VMware/Host/VMwareHostReportNotice";
 import VMwareHostOverviewTab from "../../../Components/VMware/Host/VMwareHostOverviewTab";
 import VMwareHostVirtualMachinesTab from "../../../Components/VMware/Host/VMwareHostVirtualMachinesTab";
 import VMwareHostMetricsTab from "../../../Components/VMware/Host/VMwareHostMetricsTab";
 import VMwareHostLogsTab from "../../../Components/VMware/Host/VMwareHostLogsTab";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * An ESXi host inside its vCenter: as deep as a host's page outside VMware,
@@ -75,6 +83,7 @@ export const VMWARE_HOST_TAB_LOGS: string = "Logs";
 const VMwareVCenterHostDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
   /*
    * Route shape: .../vmware/:modelId/hosts/:subModelId — subModelId is
    * the percent-encoded inventory externalId ("host/<dc>/<host>"), not
@@ -257,7 +266,7 @@ const VMwareVCenterHostDetail: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -327,6 +336,24 @@ const VMwareVCenterHostDetail: FunctionComponent<
     });
   };
 
+  /*
+   * What needs attention on the host and the VMs it runs, by the
+   * vCenter's one set of rules, read once: the Overview's card lists it,
+   * the hero's status opens it.
+   */
+  const partRoutes: VMwarePartRoutes = getVMwarePartRoutes(modelId);
+  const attention: ResourcePartAttention = getVMwarePartAttention({
+    kind: VMwareResourceKind.Host,
+    externalId: externalId,
+    row: row,
+    virtualMachines: virtualMachineRows,
+    datacenters: datacenterRow ? [datacenterRow] : [],
+    now: OneUptimeDate.getCurrentDate(),
+    routeFor: partRoutes.getPartRoute,
+    listRouteFor: partRoutes.getListRoute,
+    rules,
+  });
+
   const showVirtualMachines: () => void = (): void => {
     setInitialTabName(VMWARE_HOST_TAB_VIRTUAL_MACHINES);
     setTabsKey((key: number): number => {
@@ -338,7 +365,7 @@ const VMwareVCenterHostDetail: FunctionComponent<
     {
       name: VMWARE_HOST_TAB_OVERVIEW,
       children: isRetrying ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : rowError ? (
         <VMwarePartReadError
           kind={VMwareResourceKind.Host}
@@ -353,6 +380,7 @@ const VMwareVCenterHostDetail: FunctionComponent<
           row={row}
           datacenterRow={datacenterRow}
           virtualMachineRows={virtualMachineRows}
+          attention={attention}
           virtualMachineSummary={virtualMachineSummary}
           clusterRoute={clusterRoute}
           getVirtualMachineRoute={getVirtualMachineRoute}
@@ -441,6 +469,7 @@ const VMwareVCenterHostDetail: FunctionComponent<
         fallbackDatacenterName={identity.datacenterName}
         showLastReport={reportState === VMwareHostReportState.Reporting}
         now={OneUptimeDate.getCurrentDate()}
+        attention={attention}
       />
 
       {/*
@@ -465,6 +494,7 @@ const VMwareVCenterHostDetail: FunctionComponent<
        * the edge of the screen.
        */}
       <Tabs
+        label="Host"
         key={tabsKey}
         tabs={tabs}
         initialTabName={initialTabName}

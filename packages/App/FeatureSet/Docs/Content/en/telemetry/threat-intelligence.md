@@ -1,11 +1,11 @@
 # Threat Intelligence (STIX/TAXII)
 
-A threat intel feed brings known-bad IP addresses, domains, URLs, email addresses and file hashes into OneUptime, and tells you when your [security events](/docs/telemetry/security-events) mention one. A feed reads one source: a list of indicators at an https address, such as the free lists OneUptime adds in one click, a TAXII 2.1 collection of STIX 2.1 indicators from your own MISP, OpenCTI or OpenTAXII server or a provider, or the indicators Google SecOps found in your events.
+A threat intel feed brings known-bad IP addresses and address ranges, domains, URLs, email addresses and file hashes into OneUptime, and tells you when your [security events](/docs/telemetry/security-events) mention one. A feed reads one source: a list of indicators at an https address, such as the free lists OneUptime adds in one click, a TAXII 2.1 collection of STIX 2.1 indicators from your own MISP, OpenCTI or OpenTAXII server or a provider, the indicators Google SecOps found in your events, or the decisions a [CrowdSec](/docs/integrations/crowdsec) Local API holds.
 
 :::cards
 - [Add a free list](#add-a-free-list): Feodo Tracker, Emerging Threats and the Tor exit nodes, in one click.
-- [Subscribe a feed](#subscribe-a-feed): A list's address, a TAXII collection or a Google SecOps connection.
-- [What gets ingested](#what-gets-ingested): The indicator patterns OneUptime keeps, and for how long.
+- [Subscribe a feed](#subscribe-a-feed): A list's address, a TAXII collection, a Google SecOps connection or a CrowdSec Local API.
+- [What gets ingested](#what-gets-ingested): The indicator patterns OneUptime keeps, address ranges included, and for how long.
 - [How matches are found](#how-matches-are-found): Tagged as events arrive, and matched every minute.
 - [Threat levels](#threat-levels): How an indicator's confidence becomes a severity.
 :::
@@ -14,7 +14,7 @@ A threat intel feed brings known-bad IP addresses, domains, URLs, email addresse
 
 ```mermaid title="From a feed to an alert"
 flowchart TB
-    taxii["A list, a TAXII<br/>collection or<br/>Google SecOps"] -->|"Polled on the<br/>feed's interval"| indicators["Indicators: IPs,<br/>domains, URLs,<br/>emails, hashes"]
+    taxii["A list, a TAXII<br/>collection, Google<br/>SecOps or CrowdSec"] -->|"Polled on the<br/>feed's interval"| indicators["Indicators: IPs and<br/>ranges, domains, URLs,<br/>emails, hashes"]
     events["New security<br/>events"] --> tag["Tagged as they<br/>arrive with threat.*<br/>attributes"]
     indicators --> tag
     indicators --> match["Matched every<br/>minute against<br/>recent events"]
@@ -23,9 +23,10 @@ flowchart TB
 
 ## Before you begin
 
-- For a list, an `https` address that downloads a text file with one indicator a line.
+- For a list, an `https` address that downloads a text file with one indicator a line, freely or with a username and password.
 - For a TAXII feed, a TAXII 2.1 server that publishes STIX 2.1 `indicator` objects, and the ID of the collection to poll. A TAXII feed signs in anonymously, with a bearer token, or with HTTP basic auth.
 - For a Google SecOps feed, a [Google SecOps connection](/docs/integrations/google-secops#set-up-the-managed-connector) whose service account can search indicator matches: the `roles/chronicle.viewer` role can.
+- For a CrowdSec feed, a CrowdSec Local API OneUptime can reach, and the API key of a bouncer of OneUptime's own: see [Read CrowdSec's decisions](/docs/integrations/crowdsec#read-crowdsecs-decisions).
 - Servers that require a TLS client certificate (mutual TLS), such as CISA AIS, are not supported. MITRE's public ATT&CK server publishes techniques and groups rather than indicators, so a feed pointed at it stays empty.
 - A role that can create feeds: Project Owner, Project Admin, Security Admin or Security Member. Security Viewer can read feeds and indicators. See [Roles](/docs/permissions/reference#roles).
 
@@ -50,7 +51,7 @@ Open **Products → Security Events → Detections → Threat Intel**.
 
 ### Create the feed
 
-Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection** or **Google SecOps**. The next step asks for that source alone: a list's **List URL**, a collection's **TAXII Server** and **Sign-in**, or the **Google SecOps Connection**. **On Match** comes last. The fields are in the table below.
+Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection**, **Google SecOps** or **CrowdSec decisions**. The next step asks for that source alone: a list's **List URL** and **Sign-in**, a collection's **TAXII Server** and **Sign-in**, the **Google SecOps Connection**, or CrowdSec's **Local API URL** and **Bouncer API Key**. **On Match** comes last. The fields are in the table below.
 
 ### Check the first poll
 
@@ -60,14 +61,16 @@ Within a minute or two the feed's row shows **Last Polled**, and **Last Poll Sum
 | Field | What to enter |
 | --- | --- |
 | **Source** | Where the indicators come from. It is set when the feed is created: a feed of another source is a new feed. |
-| **List URL** | For a list: the `https` address of a text file with one IP address, domain, URL or file hash a line. |
-| **Confidence** | For a list: how sure the list is, 1 to 100. Each indicator on the list gets it, and it sets the [threat level](#threat-levels); empty is Medium. |
+| **List URL** | For a list: the `https` address of a text file with one IP address or range, domain, URL or file hash a line. |
+| **Confidence** | For a list or CrowdSec: how sure the source is, 1 to 100. Each of its indicators gets it, and it sets the [threat level](#threat-levels); empty is Medium. |
 | **Google SecOps Connection** | For Google SecOps: the connection whose key reads the indicators Google SecOps found. **Connect Google SecOps** opens **Connections** when there is none. |
+| **Local API URL** | For CrowdSec: where OneUptime reaches its Local API, as a bouncer's `api_url`, such as `http://127.0.0.1:8080`. Use `https` wherever it crosses a network. |
+| **Bouncer API Key** | For CrowdSec: the key `sudo cscli bouncers add oneuptime-threat-intel` prints, for a bouncer of OneUptime's own. |
 | **TAXII API Root URL** | The server's TAXII 2.1 API root, such as `https://taxii.example.com/api1/`. Collections are addressed under it. |
 | **Collection ID** | The collection that publishes the indicators. |
-| **Poll Interval (Minutes)** | How often to read the source: 1 to 1440 minutes, 60 by default. A list is read every 15 minutes at most. |
+| **Poll Interval (Minutes)** | How often to read the source: 1 to 1440 minutes, 60 by default and 5 for CrowdSec. A list is read every 15 minutes at most. |
 | **Minimum Confidence** | For a TAXII collection or Google SecOps: indicators with a lower confidence are skipped, 0 to 100, 0 keeps everything. Indicators with no confidence always pass. |
-| **Sign-in** | How OneUptime signs in: **No sign-in** for a public collection, **Bearer token** for a token the server's operator gave you, or **Username and password** for HTTP basic auth. |
+| **Sign-in** | How OneUptime signs in: **No sign-in** for a public list or collection, **Bearer token** for a token a collection's operator gave you, or **Username and password** for HTTP basic auth. |
 | **API Token**, **Basic Auth Username** and **Basic Auth Password** | Asked only for the sign-in picked. |
 | **Open a Case on Match** | On by default: each event that names an indicator opens a [case](/docs/telemetry/security-cases) about it, or joins the open case already about it. |
 | **Alerts and Incidents** | **Create an alert** by default: each matched indicator opens an alert. |
@@ -76,7 +79,7 @@ Within a minute or two the feed's row shows **Last Polled**, and **Last Poll Sum
 | **Incident Severity** | Like **Alert Severity**, for incidents. |
 | **Write Detection Finding on Match** | On by default: each match writes a finding into the event stream. |
 
-A TAXII feed's tokens and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round.
+A feed's tokens, keys and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round. A list offers no token. A CrowdSec feed's **Update Credentials** asks for a new **Bouncer API Key** alone, and its next poll reads every decision again.
 
 ### How a feed is polled
 
@@ -88,16 +91,25 @@ A disabled feed is neither polled nor matched. The indicators it already has kee
 
 ### How a list is read
 
-- Each poll downloads the whole list and reads it a line at a time: the first value on a line, up to a space, tab, comma or semicolon. Lines starting with `#`, `;` or `//` are comments, a port after an address or a domain is dropped, and an address range such as `198.51.100.0/24` is skipped.
+- Each poll downloads the whole list and reads it a line at a time: the first value on a line, up to a space, tab, comma or semicolon. Lines starting with `#`, `;` or `//` are comments, and a port after an address or a domain is dropped. An address range such as `198.51.100.0/24` is one indicator, which every address inside it matches: see [Address ranges](#address-ranges).
 - A value stays an active indicator for 2 days after the poll that last read it, and a value the list drops stops matching at the next poll. A list that has not changed is written again once a day.
-- A list holds at most 50,000 indicators. **Last Poll Summary** says how many were read, how many lines were skipped and how many were left out.
+- A list holds at most 50,000 indicators. **Last Poll Summary** says how many were read and how many of them are address ranges, how many lines were skipped, and how many were left out.
 - The address must use `https` and is held to the same outbound rules as a connection: on OneUptime Cloud a private address is refused.
+- A list behind a sign-in is asked for with its **Username and password**, as HTTP basic auth, never in its address. CrowdSec's Console serves the blocklists you subscribe to that way: see [Read CrowdSec's blocklists](/docs/integrations/crowdsec#read-crowdsecs-blocklists).
 
 ### How Google SecOps is read
 
 - Each poll reads the indicator matches Google SecOps recorded since the previous poll, with Mandiant's attributes: the matched domain, address or file hash, its confidence, its category and the campaigns and actors it is tied to. The first poll reads the last 7 days.
 - An indicator stays active for 30 days after Google SecOps last saw it, or until its source says it stops being active, and one an analyst muted in Google SecOps stops matching here too.
 - A match Google SecOps marks as an active breach is Critical, and a high-priority one is High at least.
+
+### How CrowdSec's decisions are read
+
+- The feed reads the Local API's decision stream, `GET /v1/decisions/stream`, as one of its bouncers does: every decision in force on its first poll and once every 24 hours, and what changed since the last poll in between.
+- Each decision is an indicator, an address or a range, until the decision ends. One deleted in CrowdSec, with `cscli decisions delete`, stops matching at the next poll.
+- Every decision is read, the community blocklist's and the Console's included, but OneUptime's own bans ([Block addresses with CrowdSec](/docs/integrations/crowdsec#block-addresses-with-crowdsec)): a block never comes back as intel.
+- A poll that fails, a new **Local API URL** and a new **Bouncer API Key** each make the next poll read every decision again, so nothing CrowdSec sent is missed.
+- **Last Poll Summary** says whether the poll read every decision or what changed, how many indicators it read and let go, and what it skipped.
 
 ## What gets ingested
 
@@ -121,7 +133,22 @@ Comparisons joined with `OR`, inside one `[...]` or across several, are fine, an
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-Any other pattern, with `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, a time qualifier such as `WITHIN`, or another object type, is skipped whole and counted as unsupported in **Last Poll Summary**. Translating only part of an `AND` pattern would match far more than the feed's author meant.
+Any other pattern, with `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `ISSUPERSET`, a time qualifier such as `WITHIN`, or another object type, is skipped whole and counted as unsupported in **Last Poll Summary**. Translating only part of an `AND` pattern would match far more than the feed's author meant.
+
+### Address ranges
+
+An indicator can name a range of IPv4 or IPv6 addresses: a list's `198.51.100.0/24`, a CrowdSec decision of a range, or a STIX pattern written either way STIX writes one:
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- Every address inside the range matches it, with the range's own confidence, for exactly as long as the range is active: from its `valid_from` until its `valid_until`, or until it is revoked or the list drops it. The addresses in it have no validity of their own.
+- An address also listed on its own, or inside a narrower range too, is a match of each indicator. Where one of them has to be picked, the tag an event gets as it arrives, the most confident wins, and of two as confident the narrower: the address itself before a range, a `/24` before the `/16` around it.
+- A range is kept written one way, its first address and its length, so `198.51.100.77/24` is `198.51.100.0/24` and `2001:DB8:0:0::/32` is `2001:db8::/32`. A range of one address, such as `/32`, is that address. An IPv4 address an event writes as IPv6, such as `::ffff:198.51.100.9`, is the IPv4 address.
+- A range wider than `/8` for IPv4, or `/16` for IPv6, would match a great part of the internet: it is skipped, counted in **Last Poll Summary**, and never matched.
+- A range's alert, case and finding name the addresses inside it your events named, and those addresses are what a playbook acts on and whose risk rises.
 
 ### How long an indicator stays active
 
@@ -135,19 +162,19 @@ The **Indicators** table lists indicators as they are stored, with a **Status** 
 
 ### Tagged as events arrive
 
-Every incoming security event, from the ingest API or a connection, is checked against your active indicators before it is stored. When one of its observables (the IPs, hosts, domains, hashes and users taken from the event) equals an indicator's value, the event is stamped with these attributes:
+Every incoming security event, from the ingest API or a connection, is checked against your active indicators before it is stored. When one of its observables (the IPs, hosts, domains, hashes and users taken from the event) equals an indicator's value, or is an address inside an indicator's range, the event is stamped with these attributes:
 
 | Attribute | Value |
 | --- | --- |
 | `threat.matched` | Always `"true"` on a tagged event |
-| `threat.indicator_id` | The STIX indicator's id, or `list` or `google-secops` for those sources |
+| `threat.indicator_id` | The STIX indicator's id, `list` or `google-secops` for those sources, or `crowdsec-decision:<id>` for a CrowdSec decision |
 | `threat.indicator_type` | The indicator's type, such as `ipv4-addr` or `file-hash-sha256` |
-| `threat.indicator_value` | The matched value, in lowercase |
+| `threat.indicator_value` | The matched value, in lowercase: the range itself for an address inside one |
 | `threat.feed` / `threat.feed_id` | The feed the indicator came from |
 | `threat.confidence` | The indicator's STIX confidence |
 | `threat.match_count` | How many of the event's observables matched an indicator |
 
-When several indicators match one event, the one with the highest confidence fills in these values. They are ordinary attributes, so you can search on them in **Events**, filter Security Events monitors with them, and use them in detection rules:
+When several indicators match one event, the one with the highest confidence fills in these values, and of two as confident the narrower. They are ordinary attributes, so you can search on them in **Events**, filter Security Events monitors with them, and use them in detection rules:
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -181,7 +208,7 @@ Every minute, each enabled feed's active indicators are matched against the even
 | Attribute | Value |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | The feed |
-| `oneuptime.threat.indicator_id` | The STIX indicator's id, or `list` or `google-secops` for those sources |
+| `oneuptime.threat.indicator_id` | The STIX indicator's id, `list` or `google-secops` for those sources, or `crowdsec-decision:<id>` for a CrowdSec decision |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | What matched |
 | `oneuptime.threat.confidence` | The indicator's confidence |
 | `oneuptime.threat.match_count` | How many events are behind this finding |
@@ -238,6 +265,10 @@ The **List URL** opens a page, such as a sign-in or an error page, not the list:
 The connection's service account cannot search indicator matches: grant it `roles/chronicle.viewer`. When the connection was deleted, the feed says so: edit it and pick another **Google SecOps Connection**.
 :::
 
+:::details A CrowdSec feed's Last Error says the Local API refused the bouncer API key
+The Local API knows no bouncer with that key: add one with `sudo cscli bouncers add oneuptime-threat-intel` and save its key with **Update Credentials**. `could not be reached` means the Local API listens where OneUptime cannot reach it, `127.0.0.1` unless `api.server.listen_uri` says otherwise, and `HTTP 404` that the **Local API URL** is not a Local API's: it is the address in a bouncer's `api_url`, without `/v1`.
+:::
+
 :::details A match didn't open an alert
 **Alerts and Incidents** is set to **Declare an incident** or **Neither**, or an alert for the same feed and value is still open, and later matches are folded into it. A project needs at least one alert severity for a feed to open alerts.
 :::
@@ -247,5 +278,6 @@ The connection's service account cannot search indicator matches: grant it `role
 :::cards
 - [Security Events](/docs/telemetry/security-events): Send events, search them and write detection rules.
 - [Google SecOps](/docs/integrations/google-secops): Bring Chronicle's detections and events in.
+- [CrowdSec](/docs/integrations/crowdsec): Read its decisions as a feed, and ban your blocklist's addresses in it.
 - [Permission Reference](/docs/permissions/reference): The Security roles, and what each can do.
 :::

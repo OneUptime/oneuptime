@@ -1,10 +1,13 @@
 import z, { ZodSchema } from "./Zod";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import {
+  getTableColumn,
   getTableColumns,
   TableColumnMetadata,
 } from "../../Types/Database/TableColumn";
 import Dictionary from "../../Types/Dictionary";
+import ObjectID from "../../Types/ObjectID";
 import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { z as ZodTypes } from "zod";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -15,6 +18,8 @@ import {
   BaseSchema,
   SchemaExample,
   ShapeRecord,
+  SORT_FIELD_ORDER_SCHEMA,
+  SortColumn,
 } from "./BaseSchema";
 import {
   getColorSchema,
@@ -32,6 +37,20 @@ import { getMonitorStepsSchema } from "./MonitorSchemas";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
 import CustomFieldType from "../../Types/CustomField/CustomFieldType";
+import { getApiSingularName } from "../ModelApiName";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import { isOwnerOnlyColumn } from "../../Types/Database/AccessControl/OwnerOnlyColumn";
+import { isAccountDateColumn } from "../../Types/Database/AccessControl/AccountDateColumns";
+import RelationReadersUtil from "../../Types/Database/RelationReadersUtil";
+import { ListOrderSettings } from "../../Types/Database/ListOrderColumn";
+import {
+  CREATED_BY_ACTOR_ID_COLUMN,
+  CREATED_BY_ACTOR_TYPE_COLUMN,
+  LAST_MODIFIED_AT_COLUMN,
+  LAST_MODIFIED_BY_ACTOR_ID_COLUMN,
+  LAST_MODIFIED_BY_ACTOR_TYPE_COLUMN,
+  LAST_MODIFIED_BY_USER_ID_COLUMN,
+} from "../../Types/Database/RecordActor";
 
 export type ModelSchemaType = ZodSchema;
 
@@ -47,7 +66,8 @@ const ENCRYPTED_SECRET_COLUMN_TYPES: Array<TableColumnType> = [
 
 /*
  * The model a relation column points at, as the generated spec names it:
- * `tag` is what that model's endpoints are tagged with (its singular name).
+ * `tag` is what that model's endpoints are tagged with (the singular name
+ * the API keeps, getApiSingularName).
  */
 export interface ModelRelationReference {
   tag: string;
@@ -171,6 +191,72 @@ const QUERY_FILTER_SCHEMAS: Map<TableColumnType, ZodTypes.ZodTypeAny> =
 // Each model's relation select, built once (getRelationSelectSchema).
 const RELATION_SELECT_SCHEMAS: Map<string, ModelSchemaType> = new Map();
 
+/*
+ * Each model's relation sort and the fields it names, built once
+ * (getRelationSortSchema, getRelationSortFields).
+ */
+const RELATION_SORT_SCHEMAS: Map<string, ModelSchemaType> = new Map();
+const RELATION_SORT_FIELDS: Map<string, Array<string>> = new Map();
+
+// What a related record is called by, after the column its model declares.
+const NAME_FIELDS: ReadonlyArray<string> = ["name", "title"];
+
+/*
+ * WHAT CREATED A RECORD AND WHO LAST MODIFIED IT, DESCRIBED ONCE (#10527).
+ *
+ * Every record keeps them, on the base model (Types/Database/RecordActor,
+ * #10290). Written on each resource the way a column is, with its words and
+ * its permissions on each, they were the same six descriptions over a
+ * thousand times, 4.4 MB of the spec. So each is a schema of its own,
+ * published once by these names, and a resource's model and read schemas
+ * refer to it (getRecordActorSchema): `"lastModifiedAt": {"$ref":
+ * "#/components/schemas/RecordLastModifiedAt"}`. Read only, as only
+ * OneUptime writes them. Who may read them is the record's own readers who
+ * may read who created it (DatabaseBaseModel.getColumnAccessControlForAllColumns),
+ * as the API reference says on each resource.
+ *
+ * The relation over the person, lastModifiedByUser, is a relation like
+ * createdByUser: no field of a record's schema, and in its sort schema as
+ * the person's fields, by reference already.
+ */
+export const RECORD_ACTOR_SCHEMA_NAMES: Readonly<Record<string, string>> = {
+  [CREATED_BY_ACTOR_TYPE_COLUMN]: "RecordCreatedByActorType",
+  [CREATED_BY_ACTOR_ID_COLUMN]: "RecordCreatedByActorId",
+  [LAST_MODIFIED_AT_COLUMN]: "RecordLastModifiedAt",
+  [LAST_MODIFIED_BY_ACTOR_TYPE_COLUMN]: "RecordLastModifiedByActorType",
+  [LAST_MODIFIED_BY_ACTOR_ID_COLUMN]: "RecordLastModifiedByActorId",
+  [LAST_MODIFIED_BY_USER_ID_COLUMN]: "RecordLastModifiedByUserId",
+};
+
+// Each built once, by its name in RECORD_ACTOR_SCHEMA_NAMES.
+const RECORD_ACTOR_SCHEMAS: Map<string, ZodTypes.ZodTypeAny> = new Map();
+
+/*
+ * THE COLUMNS EVERY RECORD HAS, DESCRIBED ONCE.
+ *
+ * A record's ID, when it was created, updated and deleted, and its version
+ * are the base model's own columns (DatabaseBaseModel): the same type and
+ * words on every resource, read only, as only OneUptime writes them.
+ * Written out on each resource's model, read and delete schemas, they were
+ * the same five fields 5,321 times, 0.6 MB of a spec held to a budget
+ * (OpenAPISpecBudget). So each is a schema of its own, published once by
+ * these names, and a resource refers to it as it does to what created the
+ * record (RECORD_ACTOR_SCHEMA_NAMES): `"createdAt": {"$ref":
+ * "#/components/schemas/RecordCreatedAt"}`. No create or update schema has
+ * one. A model that declares one of these columns its own way keeps its
+ * own, written out (getBaseColumnSchema).
+ */
+export const BASE_COLUMN_SCHEMA_NAMES: Readonly<Record<string, string>> = {
+  _id: "RecordId",
+  createdAt: "RecordCreatedAt",
+  updatedAt: "RecordUpdatedAt",
+  deletedAt: "RecordDeletedAt",
+  version: "RecordVersion",
+};
+
+// Each built once, by its name in BASE_COLUMN_SCHEMA_NAMES.
+const BASE_COLUMN_SCHEMAS: Map<string, ZodTypes.ZodTypeAny> = new Map();
+
 const EXAMPLE_ID: string = "123e4567-e89b-12d3-a456-426614174000";
 
 /*
@@ -222,14 +308,24 @@ export class ModelSchema extends BaseSchema {
       return "";
     }
 
+    /*
+     * A column only OneUptime writes takes no value from a create or an
+     * update through the API, whatever its lists say (#10053): nobody, then.
+     */
+    const column: TableColumnMetadata | undefined =
+      model.getTableColumnMetadata(key);
+    const writtenOnlyByOneUptime: boolean = Boolean(
+      column && ModelSchema.isWrittenOnlyByOneUptime(column),
+    );
+
     const createPermissions: string = this.formatPermissionsForSchema(
-      accessControl.create,
+      writtenOnlyByOneUptime ? [] : accessControl.create,
     );
     const readPermissions: string = this.formatPermissionsForSchema(
       accessControl.read,
     );
     const updatePermissions: string = this.formatPermissionsForSchema(
-      accessControl.update,
+      writtenOnlyByOneUptime ? [] : accessControl.update,
     );
 
     return `Permissions - Create: [${createPermissions}], Read: [${readPermissions}], Update: [${updatePermissions}]`;
@@ -318,6 +414,131 @@ export class ModelSchema extends BaseSchema {
     };
   }
 
+  /*
+   * What the spec says about a permission column - a team's, an API key's
+   * or a custom role's permission: the permission's key, such as
+   * IncidentMember or ReadProjectIncident. A string, as the API takes and
+   * answers it. It was documented as an object, with the example {"read":
+   * true, "write": false, "delete": false}, so every client generated from
+   * the spec took it as JSON: the Terraform provider asked for
+   * jsonencode("IncidentMember") and the CLI for '"IncidentMember"'
+   * (#10300). x-oneuptime-type says which string it is, so the provider
+   * still takes the key written the way it used to ask for.
+   *
+   * No enum: a team may be given more than 1,600 permissions, and more come
+   * with each release. A client generated from an enum would refuse every
+   * permission added after it was, and the enum would add tens of KB to the
+   * spec at each of the twelve places a permission column appears. The
+   * server says of a value that is no permission which picker lists the
+   * ones it takes.
+   */
+  public static getPermissionOpenApi(column: TableColumnMetadata): {
+    type: "string";
+    example: string;
+    "x-oneuptime-type": string;
+  } {
+    return {
+      type: "string",
+      example:
+        typeof column.example === "string" && column.example.trim()
+          ? column.example
+          : Permission.IncidentMember,
+      "x-oneuptime-type": TableColumnType.Permission,
+    };
+  }
+
+  /*
+   * The shared schema of a column that says what created a record or who
+   * last modified it (RECORD_ACTOR_SCHEMA_NAMES), or null for any other
+   * column: the column's type, its own words once, read only, under the
+   * name the spec publishes it by. Built from the base model's column the
+   * first time it is asked for, so every resource refers to the same one.
+   */
+  public static getRecordActorSchema(data: {
+    key: string;
+    column: TableColumnMetadata;
+    relation?: ModelRelationReference | undefined;
+  }): ZodTypes.ZodTypeAny | null {
+    const name: string | undefined = RECORD_ACTOR_SCHEMA_NAMES[data.key];
+
+    if (!name || data.column.type === TableColumnType.Entity) {
+      return null;
+    }
+
+    let schema: ZodTypes.ZodTypeAny | undefined =
+      RECORD_ACTOR_SCHEMAS.get(name);
+
+    if (!schema) {
+      schema = this.annotateColumn({
+        zodType: this.getZodTypeForColumn(data.column, "read"),
+        description: data.column.description || data.column.title || "",
+        relation: data.relation,
+      }).openapi(name);
+
+      RECORD_ACTOR_SCHEMAS.set(name, schema);
+    }
+
+    return schema;
+  }
+
+  /*
+   * The shared schema of a column every record has (BASE_COLUMN_SCHEMA_NAMES),
+   * or null for any other column: the column's type and its own words, read
+   * only, under the name the spec publishes it by. Null too for one a model
+   * declares its own way rather than taking the base model's, which is
+   * described where it is, as any column is. Built the first time it is
+   * asked for, so every resource refers to the same one.
+   */
+  public static getBaseColumnSchema(data: {
+    key: string;
+    column: TableColumnMetadata;
+  }): ZodTypes.ZodTypeAny | null {
+    const name: string | undefined = BASE_COLUMN_SCHEMA_NAMES[data.key];
+
+    if (
+      !name ||
+      data.column !== getTableColumn(new DatabaseBaseModel(), data.key)
+    ) {
+      return null;
+    }
+
+    let schema: ZodTypes.ZodTypeAny | undefined = BASE_COLUMN_SCHEMAS.get(name);
+
+    if (!schema) {
+      schema = this.annotateColumn({
+        zodType: this.getZodTypeForColumn(data.column, "read"),
+        description: data.column.description || data.column.title || "",
+      }).openapi(name);
+
+      BASE_COLUMN_SCHEMAS.set(name, schema);
+    }
+
+    return schema;
+  }
+
+  /*
+   * A column's description in a record's schema: its own words, then who
+   * may create, read and update it - unless only OneUptime writes it. A
+   * read-only field says so (readOnly), and "Create: [No access], Update:
+   * [No access]" on each of them said it again, on 11,397 fields and 3.4 MB
+   * of the spec (#10527). Who may read a record says who may read its
+   * fields; the API reference lists each field's readers.
+   */
+  private static describeColumn(
+    model: DatabaseBaseModel,
+    key: string,
+    column: TableColumnMetadata,
+  ): string {
+    const words: string = column.description || column.title || "";
+
+    return ModelSchema.describeColumnWithPermissions(
+      words,
+      ModelSchema.isWrittenOnlyByOneUptime(column)
+        ? ""
+        : this.getColumnPermissionsDescription(model, key),
+    );
+  }
+
   public static getModelSchema(data: {
     modelType: new () => DatabaseBaseModel;
   }): ModelSchemaType {
@@ -359,6 +580,29 @@ export class ModelSchema extends BaseSchema {
           continue;
         }
       }
+
+      // Described once, for every resource (getRecordActorSchema).
+      const recordActorSchema: ZodTypes.ZodTypeAny | null =
+        this.getRecordActorSchema({
+          key: key,
+          column: column,
+          relation: relations[key],
+        });
+
+      if (recordActorSchema) {
+        shape[key] = recordActorSchema.optional();
+        continue;
+      }
+
+      // Described once, for every resource (getBaseColumnSchema).
+      const baseColumnSchema: ZodTypes.ZodTypeAny | null =
+        this.getBaseColumnSchema({ key: key, column: column });
+
+      if (baseColumnSchema) {
+        shape[key] = baseColumnSchema.optional();
+        continue;
+      }
+
       let zodType: ZodTypes.ZodTypeAny;
 
       if (column.type === TableColumnType.ObjectID) {
@@ -530,10 +774,7 @@ export class ModelSchema extends BaseSchema {
         }
         zodType = z.number().openapi(openapiConfig);
       } else if (column.type === TableColumnType.Permission) {
-        zodType = z.any().openapi({
-          type: "object",
-          example: { read: true, write: false, delete: false },
-        });
+        zodType = z.string().openapi(ModelSchema.getPermissionOpenApi(column));
       } else if (column.type === TableColumnType.CustomFieldType) {
         // What a custom field holds: "Text", "Number", "Dropdown"...
         zodType = z.string().openapi({
@@ -641,31 +882,17 @@ export class ModelSchema extends BaseSchema {
         zodType = zodType.optional();
       }
 
-      // add title and description to the schema
-      let finalDescription: string = "";
-
-      // Add column description first if it exists
-      if (column.description) {
-        finalDescription = column.description;
-      } else if (column.title) {
-        finalDescription = column.title;
-      }
-
-      // The column's description, then who may read and write it.
-      finalDescription = ModelSchema.describeColumnWithPermissions(
-        finalDescription,
-        this.getColumnPermissionsDescription(model, key),
-      );
-
-      // Set the final combined description
+      // The column's words, then who may write and read it (describeColumn).
       zodType = this.annotateColumn({
         zodType: zodType,
-        description: finalDescription,
+        description: this.describeColumn(model, key, column),
         relation: relations[key],
+        changesOnlyWith: column.changesOnlyWith,
+        serverOwned: column.serverOwned,
       });
 
       // Mark computed fields as readOnly in OpenAPI spec
-      if (column.computed) {
+      if (ModelSchema.isWrittenOnlyByOneUptime(column)) {
         zodType = zodType.openapi({ readOnly: true });
       }
 
@@ -693,11 +920,23 @@ export class ModelSchema extends BaseSchema {
    * at (`x-oneuptime-relation`): `tag` is the name that model's endpoints are
    * tagged with, so a client generated from the spec - the Terraform provider
    * - can say which of its resources an id belongs to.
+   *
+   * A column that changes only together with a new value of another
+   * (TableColumnMetadata.changesOnlyWith) names that column
+   * (`x-oneuptime-changes-only-with`), so the Terraform provider refuses,
+   * at plan time, a plan that changes it alone (#9814).
+   *
+   * A column OneUptime keeps once the record exists (TableColumnMetadata
+   * .serverOwned) says so, and how (`x-oneuptime-server-owned`: "always" or
+   * "after-create"), so the Terraform and Crossplane providers leave it to
+   * OneUptime (#9985).
    */
   private static annotateColumn(data: {
     zodType: ZodTypes.ZodTypeAny;
     description: string;
     relation?: ModelRelationReference | undefined;
+    changesOnlyWith?: string | undefined;
+    serverOwned?: ServerOwned | undefined;
     disableOpenApiSchema?: boolean | undefined;
   }): ZodTypes.ZodTypeAny {
     let zodType: ZodTypes.ZodTypeAny = data.zodType;
@@ -720,7 +959,59 @@ export class ModelSchema extends BaseSchema {
       } as any);
     }
 
+    if (data.changesOnlyWith) {
+      zodType = zodType.openapi({
+        "x-oneuptime-changes-only-with": data.changesOnlyWith,
+      } as any);
+    }
+
+    if (data.serverOwned) {
+      zodType = zodType.openapi({
+        "x-oneuptime-server-owned": data.serverOwned,
+      } as any);
+    }
+
     return zodType;
+  }
+
+  /*
+   * Whether only OneUptime writes the column, so no create or update
+   * schema offers it and every schema marks it read only: a computed column,
+   * which OneUptime fills in, and one OneUptime keeps from the record's
+   * creation on (ServerOwned.Always).
+   */
+  public static isWrittenOnlyByOneUptime(column: TableColumnMetadata): boolean {
+    return (
+      Boolean(column.computed) || column.serverOwned === ServerOwned.Always
+    );
+  }
+
+  /*
+   * The lists of related records an update of `modelType` can add single
+   * entries to and take them off (addToList and removeFromList,
+   * Types/Database/ListChanges, #10135): each list its update schema
+   * documents - a list a caller may update, which only OneUptime does not
+   * write - by its field, in the model's order.
+   */
+  public static getListsChangedEntryByEntry(
+    modelType: new () => DatabaseBaseModel,
+  ): Array<string> {
+    const model: DatabaseBaseModel = new modelType();
+    const columns: Dictionary<TableColumnMetadata> = getTableColumns(model);
+    const accessControl: Dictionary<ColumnAccessControl> =
+      model.getColumnAccessControlForAllColumns();
+
+    return Object.keys(columns).filter((key: string): boolean => {
+      const column: TableColumnMetadata | undefined = columns[key];
+
+      return Boolean(
+        column &&
+          column.type === TableColumnType.EntityArray &&
+          !column.hideColumnInDocumentation &&
+          !ModelSchema.isWrittenOnlyByOneUptime(column) &&
+          (accessControl[key]?.update || []).length > 0,
+      );
+    });
   }
 
   /*
@@ -762,8 +1053,16 @@ export class ModelSchema extends BaseSchema {
         continue;
       }
 
+      /*
+       * By the name the API keeps, the one OpenAPI.ts tags the model's
+       * endpoints with. A model renamed on screen (#6817: an On-Call Policy
+       * Schedule is an On-Call Schedule) keeps its tag, and its screen name
+       * here named a tag no endpoint has: the Terraform provider found no
+       * resource for the relation, and its docs example was not a list of
+       * ids.
+       */
       references[columnKey] = {
-        tag: target.singularName || tableName,
+        tag: getApiSingularName(target) || tableName,
         tableName: tableName,
       };
     }
@@ -771,13 +1070,30 @@ export class ModelSchema extends BaseSchema {
     return references;
   }
 
+  /*
+   * The column types a sort is offered on: those that hold one plain value,
+   * text, a number, a time or a flag, which the database orders as people
+   * read them. Every number is one: a severity's place in its list is a
+   * small number (IncidentSeverity.order), which
+   * { "incidentSeverity": { "order": "ASC" } } sorts incidents by. A domain
+   * is a name: a status page's domains sort by theirs, A to Z, which the
+   * API's refusal of { "domain": "ASC" } tells a caller to send. The API
+   * orders by any column (SortValidator); this is what the spec offers.
+   */
   public static getSortableTypes(): Array<TableColumnType> {
     return [
       TableColumnType.VeryLongText,
       TableColumnType.Slug,
       TableColumnType.ShortText,
       TableColumnType.LongText,
+      TableColumnType.Name,
+      TableColumnType.Domain,
       TableColumnType.Number,
+      TableColumnType.SmallNumber,
+      TableColumnType.SmallPositiveNumber,
+      TableColumnType.PositiveNumber,
+      TableColumnType.BigNumber,
+      TableColumnType.BigPositiveNumber,
       TableColumnType.Date,
       TableColumnType.Boolean,
       TableColumnType.Description,
@@ -1094,28 +1410,217 @@ export class ModelSchema extends BaseSchema {
     return readable;
   }
 
+  /*
+   * What a list of the model may be sorted by, as the API reads a sort
+   * (SortValidator, #8141). Published as <Table>SortSchema:
+   *
+   *   - a column somebody may read, of a type that orders
+   *     (getSortableTypes), takes SortFieldOrder: "ASC" or "DESC", or
+   *     { "direction": "DESC", "nulls": "LAST" };
+   *   - a relation of one record somebody may read takes its related
+   *     model's <Table>RelationSortSchema, the fields of the related record
+   *     a relation read may name: { "incidentSeverity": { "order": "ASC" } };
+   *   - a relation of many records is left out: each record holds a list of
+   *     them, which has no one value to put a list in order by, and the API
+   *     refuses it.
+   *
+   * Nothing else (additionalProperties: false). Every sort this allows,
+   * the API takes: Tests/Utils/Schema/ModelSchemaSort holds the two
+   * together for every model.
+   */
   public static getSortModelSchema(data: {
     modelType: new () => DatabaseBaseModel;
     disableOpenApiSchema?: boolean;
   }): ModelSchemaType {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
+    const tableName: string = model.tableName || "model";
 
     return this.generateSortSchema({
       model,
-      tableName: model.tableName || "model",
+      tableName: tableName,
       getSortableTypes: () => {
         return this.getSortableTypes();
       },
       getColumnsForSorting: (model: DatabaseBaseModel) => {
-        return this.getReadableColumns(model).map(
-          ({ key, column }: ReadableColumn) => {
-            return { key, type: column.type };
-          },
-        );
+        return this.getSortColumns(model);
       },
+      fieldOrderSchema: SORT_FIELD_ORDER_SCHEMA,
+      description: `Sort schema for ${tableName}: a field and its order, or a relation of one record and a field of the related record.`,
       disableOpenApiSchema: data.disableOpenApiSchema || false,
     });
+  }
+
+  /*
+   * The columns of `model` a sort may name, and its relations of one record
+   * with the schema of the related record's fields, in the order the model
+   * declares them.
+   */
+  private static getSortColumns(model: DatabaseBaseModel): Array<SortColumn> {
+    const readable: Set<string> = new Set(
+      this.getReadableColumns(model).map(({ key }: ReadableColumn): string => {
+        return key;
+      }),
+    );
+    const columns: Dictionary<TableColumnMetadata> = getTableColumns(model);
+    const accessControl: Dictionary<ColumnAccessControl> =
+      model.getColumnAccessControlForAllColumns();
+    const sortColumns: Array<SortColumn> = [];
+
+    for (const key in columns) {
+      const column: TableColumnMetadata | undefined = columns[key];
+
+      if (!column) {
+        continue;
+      }
+
+      if (readable.has(key)) {
+        sortColumns.push({ key, type: column.type });
+        continue;
+      }
+
+      // A relation of one record, read as the columns are: by somebody.
+      if (
+        column.type !== TableColumnType.Entity ||
+        !column.modelType ||
+        column.hideColumnInDocumentation ||
+        (accessControl[key]?.read || []).length === 0
+      ) {
+        continue;
+      }
+
+      const relatedModelType: new () => DatabaseBaseModel =
+        column.modelType as new () => DatabaseBaseModel;
+
+      // A related record with no field to sort by sorts nothing.
+      if (this.getRelationSortFields(relatedModelType).length === 0) {
+        continue;
+      }
+
+      sortColumns.push({
+        key,
+        type: column.type,
+        schema: this.getRelationSortSchema(relatedModelType),
+      });
+    }
+
+    return sortColumns;
+  }
+
+  /*
+   * The fields of a model's records a sort through a relation may name
+   * (#8840): those a relation read may name (isReadOnRelationQuery: the
+   * columns marked canReadOnRelationQuery, which any reader of the relation
+   * may read, and the ids and times), of a type that orders. Not a secret,
+   * whose stored value orders nothing a person reads, nor a column kept to
+   * its owner (OwnerOnlyColumn), which a relation read refuses most callers,
+   * nor one held to its own read through a relation (RelationReaders
+   * .ColumnReaders: an on-call policy's incident role, #11234), which only
+   * its own readers may sort by, not every reader of the relation, nor a
+   * person's account dates (AccountDateColumns), which SortValidator
+   * refuses as an order through a relation to all but OneUptime and a
+   * master admin (#9823). The fields SortValidator's refusals offer through
+   * a relation are of these.
+   */
+  public static getRelationSortFields(
+    modelType: new () => DatabaseBaseModel,
+  ): Array<string> {
+    const model: DatabaseBaseModel = new modelType();
+    const tableName: string = model.tableName || "model";
+
+    let fields: Array<string> | undefined = RELATION_SORT_FIELDS.get(tableName);
+
+    if (fields) {
+      return fields;
+    }
+
+    const columns: Dictionary<TableColumnMetadata> = getTableColumns(model);
+    const sortableTypes: Array<TableColumnType> = this.getSortableTypes();
+
+    fields = Object.keys(columns).filter((key: string): boolean => {
+      const column: TableColumnMetadata = columns[key]!;
+
+      return (
+        this.isReadOnRelationQuery(model, key, column) &&
+        sortableTypes.includes(column.type) &&
+        !this.isSecretColumn(column) &&
+        !column.hashed &&
+        !column.encrypted &&
+        !isOwnerOnlyColumn(model, key) &&
+        !RelationReadersUtil.isHeldToItsOwnRead(column) &&
+        !isAccountDateColumn(model.tableName, key)
+      );
+    });
+
+    RELATION_SORT_FIELDS.set(tableName, fields);
+
+    return fields;
+  }
+
+  /*
+   * What a sort may name of the record a relation of one record points at:
+   * its fields a relation sort may name (getRelationSortFields), each with
+   * its order. Built once for each model and published as
+   * <Table>RelationSortSchema, which every relation to its records refers
+   * to, as a relation select is (getRelationSelectSchema): spelled out on
+   * each relation of each model, the spec would grow by all of them.
+   */
+  public static getRelationSortSchema(
+    modelType: new () => DatabaseBaseModel,
+  ): ModelSchemaType {
+    const model: DatabaseBaseModel = new modelType();
+    const tableName: string = model.tableName || "model";
+
+    let schema: ModelSchemaType | undefined =
+      RELATION_SORT_SCHEMAS.get(tableName);
+
+    if (schema) {
+      return schema;
+    }
+
+    const fields: Array<string> = this.getRelationSortFields(modelType);
+    const shape: ShapeRecord = {};
+
+    for (const field of fields) {
+      shape[field] = SORT_FIELD_ORDER_SCHEMA.optional();
+    }
+
+    const example: SchemaExample = this.getRelationSortExample(model, fields);
+
+    schema = z.object(shape).openapi(`${tableName}RelationSortSchema`, {
+      description: `What a sort may name of the ${tableName} a relation of one record points at: a field of it and its order, as in ${JSON.stringify(example)}.`,
+      example: example,
+      additionalProperties: false,
+    }) as ModelSchemaType;
+
+    RELATION_SORT_SCHEMAS.set(tableName, schema);
+
+    return schema;
+  }
+
+  /*
+   * A related record's field to show sorting by: its place in its list, for
+   * a record people put in order (a severity, a state); else what it is
+   * called by; else when it was created.
+   */
+  private static getRelationSortExample(
+    model: DatabaseBaseModel,
+    fields: Array<string>,
+  ): SchemaExample {
+    const listOrder: ListOrderSettings | null = model.getListOrder();
+
+    if (listOrder && fields.includes(listOrder.column)) {
+      return { [listOrder.column]: listOrder.sortOrder };
+    }
+
+    const field: string | undefined =
+      [model.getDisplayNameColumn(), ...NAME_FIELDS, "createdAt"].find(
+        (name: string | null): name is string => {
+          return Boolean(name && fields.includes(name));
+        },
+      ) || fields[0];
+
+    return field ? { [field]: SortOrder.Ascending } : {};
   }
 
   public static getSelectModelSchema(data: {
@@ -1183,28 +1688,7 @@ export class ModelSchema extends BaseSchema {
     for (const key in columns) {
       const column: TableColumnMetadata | undefined = columns[key];
 
-      if (
-        !column ||
-        column.type === TableColumnType.Entity ||
-        column.type === TableColumnType.EntityArray ||
-        column.hideColumnInDocumentation
-      ) {
-        continue;
-      }
-
-      /*
-       * An id or a time is read with the model's own read permissions, which
-       * a model read through other records only (a File) does not have.
-       */
-      const readers: Array<Permission> =
-        model.getColumnAccessControlFor(key)?.read ||
-        model.getReadPermissions() ||
-        [];
-
-      if (
-        column.canReadOnRelationQuery ||
-        (ALWAYS_READABLE_COLUMNS.includes(key) && readers.length > 0)
-      ) {
+      if (column && this.isReadOnRelationQuery(model, key, column)) {
         shape[key] = z.boolean().optional();
       }
     }
@@ -1218,6 +1702,41 @@ export class ModelSchema extends BaseSchema {
     RELATION_SELECT_SCHEMAS.set(tableName, schema);
 
     return schema;
+  }
+
+  /*
+   * Whether a read through a relation may name `key` of `model`'s records,
+   * as the API checks it (QueryPermission.checkRelationQueryPermission): a
+   * column marked canReadOnRelationQuery, or an id or a time. Not a
+   * relation of its own - a read goes one relation deep - nor a column the
+   * documentation hides.
+   */
+  private static isReadOnRelationQuery(
+    model: DatabaseBaseModel,
+    key: string,
+    column: TableColumnMetadata,
+  ): boolean {
+    if (
+      column.type === TableColumnType.Entity ||
+      column.type === TableColumnType.EntityArray ||
+      column.hideColumnInDocumentation
+    ) {
+      return false;
+    }
+
+    /*
+     * An id or a time is read with the model's own read permissions, which
+     * a model read through other records only (a File) does not have.
+     */
+    const readers: Array<Permission> =
+      model.getColumnAccessControlFor(key)?.read ||
+      model.getReadPermissions() ||
+      [];
+
+    return (
+      Boolean(column.canReadOnRelationQuery) ||
+      (ALWAYS_READABLE_COLUMNS.includes(key) && readers.length > 0)
+    );
   }
 
   /*
@@ -1330,6 +1849,8 @@ export class ModelSchema extends BaseSchema {
     example: SchemaExample;
     makeOptional?: boolean;
     disableOpenApiSchema?: boolean;
+    // A create's answer: the columns it answers once too (getCreatedModelSchema).
+    includeShownOnce?: boolean;
   }): ModelSchemaType {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
@@ -1368,18 +1889,29 @@ export class ModelSchema extends BaseSchema {
         continue;
       }
 
-      // Skip computed fields for create and update operations
+      /*
+       * Skip computed fields for create and update operations, and the
+       * fields only OneUptime keeps (ServerOwned.Always).
+       */
       if (
-        column.computed &&
+        ModelSchema.isWrittenOnlyByOneUptime(column) &&
         (data.schemaType === "create" || data.schemaType === "update")
       ) {
         continue;
       }
 
+      /*
+       * A column a create answers once is in that answer, though nobody may
+       * read it (getCreatedModelSchema).
+       */
+      const isShownOnceHere: boolean = Boolean(
+        column.shownOnce && data.includeShownOnce && data.schemaType === "read",
+      );
+
       // Filter out columns with no permissions (root-only access)
       const accessControl: ColumnAccessControl | undefined =
         columnAccessControl[key];
-      if (accessControl) {
+      if (accessControl && !isShownOnceHere) {
         let hasPermissions: boolean = false;
 
         // Check if column has any permissions defined for the current operation
@@ -1412,11 +1944,47 @@ export class ModelSchema extends BaseSchema {
         }
       }
 
-      let zodType: ZodTypes.ZodTypeAny = this.getZodTypeForColumn(
-        column,
-        data.schemaType,
-        data.disableOpenApiSchema || false,
-      );
+      // Described once, for every resource (getRecordActorSchema).
+      if (
+        data.schemaType === "read" &&
+        !data.disableOpenApiSchema &&
+        !isShownOnceHere
+      ) {
+        const recordActorSchema: ZodTypes.ZodTypeAny | null =
+          this.getRecordActorSchema({
+            key: key,
+            column: column,
+            relation: relations[key],
+          });
+
+        if (recordActorSchema) {
+          shape[key] = recordActorSchema.optional();
+          continue;
+        }
+      }
+
+      // Described once, for every resource (getBaseColumnSchema).
+      if (
+        (data.schemaType === "read" || data.schemaType === "delete") &&
+        !data.disableOpenApiSchema &&
+        !isShownOnceHere
+      ) {
+        const baseColumnSchema: ZodTypes.ZodTypeAny | null =
+          this.getBaseColumnSchema({ key: key, column: column });
+
+        if (baseColumnSchema) {
+          shape[key] = baseColumnSchema.optional();
+          continue;
+        }
+      }
+
+      let zodType: ZodTypes.ZodTypeAny = isShownOnceHere
+        ? this.getShownOnceZodType(column)
+        : this.getZodTypeForColumn(
+            column,
+            data.schemaType,
+            data.disableOpenApiSchema || false,
+          );
 
       /*
        * Check if the column is required and make it optional if not
@@ -1449,27 +2017,13 @@ export class ModelSchema extends BaseSchema {
         zodType = zodType.optional();
       }
 
-      // Add title and description to the schema
-      let finalDescription: string = "";
-
-      // Add column description first if it exists
-      if (column.description) {
-        finalDescription = column.description;
-      } else if (column.title) {
-        finalDescription = column.title;
-      }
-
-      // The column's description, then who may read and write it.
-      finalDescription = ModelSchema.describeColumnWithPermissions(
-        finalDescription,
-        this.getColumnPermissionsDescription(model, key),
-      );
-
-      // Set the final combined description
+      // The column's words, then who may write and read it (describeColumn).
       zodType = this.annotateColumn({
         zodType: zodType,
-        description: finalDescription,
+        description: this.describeColumn(model, key, column),
         relation: relations[key],
+        changesOnlyWith: column.changesOnlyWith,
+        serverOwned: column.serverOwned,
         disableOpenApiSchema: data.disableOpenApiSchema || false,
       });
 
@@ -1486,6 +2040,31 @@ export class ModelSchema extends BaseSchema {
   }
 
   // Helper method to get Zod type for a column
+  /*
+   * A column a create answers once, as that answer holds it: the value the
+   * create made - a key, not the hash stored - read only, a secret, and
+   * marked x-oneuptime-shown-once, so a client keeps it from this answer
+   * instead of reading it back. A uuid when its example is one: an API key
+   * is.
+   */
+  private static getShownOnceZodType(
+    column: TableColumnMetadata,
+  ): ZodTypes.ZodTypeAny {
+    const example: unknown = column.example;
+    const isUuid: boolean =
+      typeof example === "string" && ObjectID.isValidUUID(example);
+
+    return ModelSchema.annotateSecret(
+      z.string().openapi({
+        type: "string",
+        ...(isUuid ? { format: "uuid" } : {}),
+        ...(example !== undefined ? { example: example } : {}),
+        readOnly: true,
+      } as any),
+      column,
+    ).openapi({ "x-oneuptime-shown-once": true } as any);
+  }
+
   private static getZodTypeForColumn(
     column: TableColumnMetadata,
     schemaType: "create" | "read" | "update" | "delete",
@@ -1679,10 +2258,10 @@ export class ModelSchema extends BaseSchema {
         }),
       );
     } else if (column.type === TableColumnType.Permission) {
-      zodType = applyOpenApi(z.any(), {
-        type: "object",
-        example: { read: true, write: false, delete: false },
-      });
+      zodType = applyOpenApi(
+        z.string(),
+        ModelSchema.getPermissionOpenApi(column),
+      );
     } else if (column.type === TableColumnType.CustomFieldType) {
       // What a custom field holds: "Text", "Number", "Dropdown"...
       zodType = applyOpenApi(z.string(), {
@@ -1813,7 +2392,7 @@ export class ModelSchema extends BaseSchema {
     }
 
     // Mark computed fields as readOnly in OpenAPI spec
-    if (column.computed && !disableOpenApiSchema) {
+    if (ModelSchema.isWrittenOnlyByOneUptime(column) && !disableOpenApiSchema) {
       zodType = zodType.openapi({ readOnly: true });
     }
 
@@ -1917,6 +2496,46 @@ export class ModelSchema extends BaseSchema {
     });
   }
 
+  /*
+   * The columns of a model OneUptime answers once, in the answer to the
+   * create that makes a record, and never reads back (TableColumnMetadata
+   * shownOnce): a project's API key (#8902).
+   */
+  public static getShownOnceColumns(
+    modelType: new () => DatabaseBaseModel,
+  ): Array<string> {
+    const columns: Dictionary<TableColumnMetadata> = getTableColumns(
+      new modelType(),
+    );
+
+    return Object.keys(columns).filter((key: string): boolean => {
+      return Boolean(columns[key]?.shownOnce);
+    });
+  }
+
+  /*
+   * What a create answers (<Table>CreatedSchema), for a model with a column
+   * it answers once: the read schema, and that column - its value as the
+   * create made it, marked x-oneuptime-shown-once. No other answer holds it:
+   * nobody may read the column, so a read, a list or a select never names
+   * it. The Terraform and OpenTofu provider keeps it in state from this
+   * answer.
+   */
+  public static getCreatedModelSchema(data: {
+    modelType: new () => DatabaseBaseModel;
+  }): ModelSchemaType {
+    return this.buildModelSchema({
+      modelType: data.modelType,
+      schemaType: "read",
+      includeShownOnce: true,
+      description: "Created",
+      example: this.generateDynamicExample({
+        modelType: data.modelType,
+        schemaType: "read",
+      }),
+    });
+  }
+
   public static getUpdateModelSchema(data: {
     modelType: new () => DatabaseBaseModel;
     disableOpenApiSchema?: boolean;
@@ -1998,6 +2617,14 @@ export class ModelSchema extends BaseSchema {
 
       // Skip default value columns in create schema examples
       if (data.schemaType === "create" && column.isDefaultValueColumn) {
+        continue;
+      }
+
+      // A create or an update never writes what only OneUptime keeps.
+      if (
+        (data.schemaType === "create" || data.schemaType === "update") &&
+        ModelSchema.isWrittenOnlyByOneUptime(column)
+      ) {
         continue;
       }
 
@@ -2133,8 +2760,9 @@ export class ModelSchema extends BaseSchema {
       case TableColumnType.Slug:
         return "example-slug";
 
+      // A permission's key, never "read": no permission is called that.
       case TableColumnType.Permission:
-        return "read";
+        return this.getPermissionOpenApi(column).example;
 
       default:
         return null;

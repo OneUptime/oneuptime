@@ -8,6 +8,8 @@ import KeyboardKey, {
 } from "../KeyboardShortcut/KeyboardKey";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
+import useTranslator from "../../Utils/UseTranslator";
+import { PluralTemplate, Translator } from "../../Utils/TranslateTemplate";
 import { usePageScrollLock } from "../../Utils/PageScrollLock";
 import {
   PaletteCommand,
@@ -24,7 +26,10 @@ import {
   RECENT_COMMANDS_LIMIT,
   writeRecentCommandId,
 } from "./RecentCommands";
-import useProviderSearch, { ProviderSearchSection } from "./UseProviderSearch";
+import useProviderSearch, {
+  PROVIDER_SEARCH_MIN_QUERY_LENGTH,
+  ProviderSearchSection,
+} from "./UseProviderSearch";
 import PaletteRow from "./PaletteRow";
 import React, {
   FunctionComponent,
@@ -36,6 +41,18 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 
+/*
+ * What a screen reader hears after every keystroke: how many rows the query
+ * found, worded by the reader's language's own plural rule (#7485). Built as
+ * English builds it - one form for 1, another for every other count - it read
+ * "5 результаты" in Russian, which counts 1, 21 and 31 in one form and every
+ * other count in another, and Arabic in six.
+ */
+export const COMMAND_PALETTE_RESULT_COUNT: PluralTemplate = {
+  one: "{{count}} result",
+  other: "{{count}} results",
+};
+
 export interface ComponentProps {
   commands: Array<PaletteCommand>;
   searchProviders?: Array<PaletteSearchProvider> | undefined;
@@ -43,6 +60,26 @@ export interface ComponentProps {
   onClose: () => void;
   /** When set, selected command ids are persisted here and surface as "Recent". */
   recentStorageKey?: string | undefined;
+  /** Initial text to prefill the search input with when the palette opens. */
+  initialQuery?: string | undefined;
+  /** Concise hint shown under the browse list while the query is empty. */
+  browseHint?: string | undefined;
+  /*
+   * A search that found nothing (issue #6830): called with the words once
+   * the list has stayed empty, with nothing still searching, for
+   * SEARCH_FOUND_NOTHING_SETTLE_MS - or when the palette closes on it. Once
+   * per search: the words typed on the way to it are not searches.
+   */
+  onSearchFoundNothing?: ((query: string) => void) | undefined;
+  /*
+   * What to offer when a search found nothing: called with the words once
+   * nothing matches and nothing is still searching, and its commands are
+   * listed in place of "No results found." - the Dashboard's "Ask AI: ..."
+   * for a question (#6816). The search still counts as one that found
+   * nothing (onSearchFoundNothing), and these are never remembered as
+   * recent: they are made of the words typed.
+   */
+  getFallbackCommands?: ((query: string) => Array<PaletteCommand>) | undefined;
 }
 
 /** One selectable row in the flattened keyboard order. */
@@ -78,6 +115,18 @@ const EMPTY_PROVIDERS: Array<PaletteSearchProvider> = [];
  * narrows them.
  */
 export const PALETTE_SEARCH_RESULT_LIMIT: number = 50;
+
+/*
+ * The palette's footer of keyboard hints: a row that wraps between hints,
+ * and hints that never break inside (their key and their words stay one
+ * piece). Every language words them its own way, some at twice the
+ * English length.
+ */
+export const COMMAND_PALETTE_FOOTER_CLASS_NAME: string =
+  "flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-gray-100 px-4 py-2";
+
+export const COMMAND_PALETTE_HINT_CLASS_NAME: string =
+  "flex items-center gap-1.5 whitespace-nowrap text-xs text-gray-500";
 
 type HasPendingSectionFunction = (
   sections: Array<PaletteSectionView>,
@@ -123,13 +172,26 @@ interface PanelProps {
   searchProviders: Array<PaletteSearchProvider>;
   onClose: () => void;
   recentStorageKey?: string | undefined;
+  initialQuery?: string | undefined;
+  browseHint?: string | undefined;
+  onSearchFoundNothing?: ((query: string) => void) | undefined;
+  getFallbackCommands?: ((query: string) => Array<PaletteCommand>) | undefined;
 }
+
+// How long an empty list stays empty before its search counts as one that found nothing.
+export const SEARCH_FOUND_NOTHING_SETTLE_MS: number = 1000;
 
 const CommandPalettePanel: FunctionComponent<PanelProps> = (
   props: PanelProps,
 ): ReactElement => {
-  const [query, setQuery] = useState<string>("");
+  const [query, setQuery] = useState<string>(props.initialQuery || "");
   const [activeIndex, setActiveIndex] = useState<number>(0);
+
+  useEffect(() => {
+    if (props.initialQuery) {
+      setQuery(props.initialQuery);
+    }
+  }, [props.initialQuery]);
 
   /*
    * The panel mounts in its closed state and is flipped open one frame later
@@ -181,6 +243,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
+  const translator: Translator = useTranslator();
 
   useEffect(() => {
     const open: () => void = (): void => {
@@ -258,7 +321,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
    */
   const trimmedQuery: string = query.trim();
 
-  const sections: Array<PaletteSectionView> = useMemo(() => {
+  const matchedSections: Array<PaletteSectionView> = useMemo(() => {
     const built: Array<PaletteSectionView> = [];
 
     type PushSectionFunction = (
@@ -406,7 +469,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               description: result.description,
               icon: result.icon,
               iconColor: result.iconColor,
-              breadcrumb: undefined,
+              breadcrumb: result.breadcrumb,
               shortcut: undefined,
               recentCommandId: null,
               onSelect: result.onSelect,
@@ -428,6 +491,61 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     return built;
   }, [trimmedQuery, query, props.commands, recentCommandIds, providerSections]);
 
+  /*
+   * A search that found nothing (props.onSearchFoundNothing): reported once
+   * the list has settled empty, or when the palette closes on it. What
+   * getFallbackCommands offers in its place is not a match.
+   */
+  const isShowingNothing: boolean =
+    trimmedQuery.length >= PROVIDER_SEARCH_MIN_QUERY_LENGTH &&
+    !matchedSections.some((section: PaletteSectionView): boolean => {
+      return section.entries.length > 0;
+    }) &&
+    !hasPendingSection(matchedSections);
+
+  const getFallbackCommands:
+    | ((query: string) => Array<PaletteCommand>)
+    | undefined = props.getFallbackCommands;
+
+  // What is offered in place of "No results found.", after nothing matched.
+  const sections: Array<PaletteSectionView> = useMemo(() => {
+    if (!isShowingNothing || !getFallbackCommands) {
+      return matchedSections;
+    }
+
+    let fallbackCommands: Array<PaletteCommand> = [];
+
+    try {
+      fallbackCommands = getFallbackCommands(trimmedQuery);
+    } catch {
+      // An offer is never worth breaking the palette.
+      fallbackCommands = [];
+    }
+
+    if (fallbackCommands.length === 0) {
+      return matchedSections;
+    }
+
+    return [
+      ...matchedSections,
+      {
+        id: "fallback",
+        title: fallbackCommands[0]!.category,
+        isPending: false,
+        // Nothing matched, so these are the whole keyboard order.
+        entries: fallbackCommands.map(
+          (command: PaletteCommand, index: number): FlatEntry => {
+            return {
+              ...commandToEntry(command, "fallback-"),
+              recentCommandId: null,
+              flatIndex: index,
+            };
+          },
+        ),
+      },
+    ];
+  }, [matchedSections, isShowingNothing, trimmedQuery, getFallbackCommands]);
+
   // Flattened list in render order — the keyboard walks this.
   const flatEntries: Array<FlatEntry> = useMemo(() => {
     return sections.reduce(
@@ -445,6 +563,65 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  const onSearchFoundNothingRef: React.MutableRefObject<
+    ((query: string) => void) | undefined
+  > = useRef<((query: string) => void) | undefined>(props.onSearchFoundNothing);
+
+  useEffect(() => {
+    onSearchFoundNothingRef.current = props.onSearchFoundNothing;
+  }, [props.onSearchFoundNothing]);
+
+  const reportedQueryRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const unreportedQueryRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+
+  const reportFoundNothing: (searchedQuery: string) => void = (
+    searchedQuery: string,
+  ): void => {
+    unreportedQueryRef.current = null;
+
+    if (reportedQueryRef.current === searchedQuery) {
+      return;
+    }
+
+    reportedQueryRef.current = searchedQuery;
+
+    try {
+      onSearchFoundNothingRef.current?.(searchedQuery);
+    } catch {
+      // A report is never worth breaking the palette.
+    }
+  };
+
+  useEffect(() => {
+    if (!isShowingNothing || !onSearchFoundNothingRef.current) {
+      unreportedQueryRef.current = null;
+      return undefined;
+    }
+
+    unreportedQueryRef.current = trimmedQuery;
+
+    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+      reportFoundNothing(trimmedQuery);
+    }, SEARCH_FOUND_NOTHING_SETTLE_MS);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [isShowingNothing, trimmedQuery]);
+
+  // Closed while it showed nothing: that search found nothing too.
+  useEffect(() => {
+    return () => {
+      if (unreportedQueryRef.current) {
+        reportFoundNothing(unreportedQueryRef.current);
+      }
+    };
+  }, []);
 
   /*
    * Clamp the selection when async results shrink the list under it. The
@@ -642,7 +819,10 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               data-testid="command-palette-result-count"
               className="sr-only"
             >
-              {resultCount} {resultCount === 1 ? tx("result") : tx("results")}
+              {translator.translatePlural(
+                COMMAND_PALETTE_RESULT_COUNT,
+                resultCount,
+              )}
             </p>
 
             {/* Results */}
@@ -686,13 +866,13 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                         aria-hidden="true"
                         className="flex items-center gap-2 px-3 pb-1 pt-2.5"
                       >
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
                           {section.title}
                         </h3>
                         {section.isPending && (
                           <span
                             data-testid={`command-palette-section-pending-${section.id}`}
-                            className="animate-pulse text-[10px] font-normal normal-case tracking-normal text-gray-400"
+                            className="animate-pulse text-xs font-normal normal-case tracking-normal text-gray-500"
                           >
                             {tx("Searching…")}
                           </span>
@@ -731,12 +911,28 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
               )}
             </div>
 
-            {/* Keyboard hints */}
+            {/* Concise hint in empty-query browse mode */}
+            {!trimmedQuery && props.browseHint && (
+              <div
+                data-testid="command-palette-browse-hint"
+                className="border-t border-gray-100 bg-gray-50 px-4 py-2 text-xs text-gray-500"
+              >
+                {props.browseHint}
+              </div>
+            )}
+
+            {/*
+             * Keyboard hints. Each hint is one piece that never breaks (its
+             * keys and its words), and the row wraps between hints: in
+             * Hindi or German a phone's palette has no room for all three on
+             * one line, and words broken under their own key read as six
+             * scraps.
+             */}
             <div
               data-testid="command-palette-footer"
-              className="flex items-center gap-4 border-t border-gray-100 px-4 py-2"
+              className={COMMAND_PALETTE_FOOTER_CLASS_NAME}
             >
-              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+              <span className={COMMAND_PALETTE_HINT_CLASS_NAME}>
                 <KeyboardShortcut
                   keys={[KeyboardKey.ArrowUp, KeyboardKey.ArrowDown]}
                   size={KeyboardShortcutSize.ExtraSmall}
@@ -744,7 +940,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                 />
                 {tx("to navigate")}
               </span>
-              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+              <span className={COMMAND_PALETTE_HINT_CLASS_NAME}>
                 <KeyboardShortcut
                   keys={[KeyboardKey.Enter]}
                   size={KeyboardShortcutSize.ExtraSmall}
@@ -752,7 +948,7 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
                 />
                 {tx("to select")}
               </span>
-              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+              <span className={COMMAND_PALETTE_HINT_CLASS_NAME}>
                 <KeyboardShortcut
                   keys={[KeyboardKey.Escape]}
                   size={KeyboardShortcutSize.ExtraSmall}
@@ -793,6 +989,10 @@ const CommandPalette: FunctionComponent<ComponentProps> = (
       searchProviders={props.searchProviders || EMPTY_PROVIDERS}
       onClose={props.onClose}
       recentStorageKey={props.recentStorageKey}
+      initialQuery={props.initialQuery}
+      browseHint={props.browseHint}
+      onSearchFoundNothing={props.onSearchFoundNothing}
+      getFallbackCommands={props.getFallbackCommands}
     />,
     document.body,
   );

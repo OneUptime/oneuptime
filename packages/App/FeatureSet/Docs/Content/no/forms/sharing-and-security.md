@@ -5,6 +5,7 @@ Et skjema er åpent for alle som har lenken, og hver innsending kan tilkalle vak
 :::cards
 - [Del lenken](#del-lenken): Kopier den, åpne den, og tilbakestill den når den sprer seg for langt.
 - [En lenke for hver mal](#en-lenke-for-hver-mal): Ett bokmerke per tilfelle, ett skjema bak alle.
+- [Bare personer som logger inn](#bare-personer-som-logger-inn): Inviter personene som kan åpne skjemaet, eller la identitetsleverandøren deres logge dem på med enkel pålogging.
 - [Egendefinerte domener](#egendefinerte-domener): Vis skjemaet på ditt eget domene, med et gratis sertifikat.
 - [Hva som beskytter et skjema](#hva-som-beskytter-et-skjema): Hver sjekk en forespørsel passerer, i rekkefølge.
 - [Feilsøking](#feilsøking): Hva hver melding på skjemaets side betyr, og hva du skal gjøre.
@@ -16,6 +17,7 @@ Et skjema er åpent for alle som har lenken, og hver innsending kan tilkalle vak
 | --- | --- |
 | **Status** | **Tar imot innsendinger** — om skjemaets lenke fungerer. |
 | **Delingslenke** | Hver adresse skjemaet svarer på, hver med **Kopier lenke**, og **Tilbakestill lenke**. |
+| **Hvem som kan åpne dette skjemaet** | **Bare personer som logger inn** — om bare personene du velger, kan åpne skjemaet, når de logger på. |
 | **Etter innsending** | **Takkemelding** folk ser når de har sendt inn, under nummeret på det skjemaet opprettet. |
 | **Flere innstillinger** | **IP-tillatelsesliste**, sammenfoldet til du åpner den. |
 
@@ -28,6 +30,8 @@ Kortet **Delingslenke** viser hver adresse skjemaet svarer på: først skjemaets
 - **Tilbakestill lenke** gir skjemaet en ny lenke etter at du har bekreftet. Den gamle lenken slutter å fungere med en gang og viser meldingen om at skjemaet ikke er tilgjengelig, så alle du delte den med, trenger den nye. Bruk den når en lenke har spredt seg lenger enn den burde. Skjemaets egendefinerte domener inneholder ingen nøkkel, og fortsetter å virke.
 
 Alle med lenken kan åpne skjemaet og sende det inn, uten en OneUptime-konto og uten å logge på. Å være pålogget endrer ingenting: OneUptime vet bare hvem som sendte inn, ut fra navnet og e-posten som er skrevet inn i skjemaet. Så behandle lenken som et telefonnummer til vaktteamet ditt. Del den der de som skal bruke den, finner den — en intranettside, en runbook for kundestøtte, en festet chatmelding — og ikke på et offentlig nettsted, med mindre du vil ha innsendinger fra hvem som helst.
+
+For å la bare personene du velger, åpne og sende inn skjemaet, slår du på **Bare personer som logger inn** — se [Bare personer som logger inn](#bare-personer-som-logger-inn).
 
 Lenken har en egen tilfeldig nøkkel, ikke skjemaets ID. På en selvdriftet installasjon serveres den fra din egen OneUptime-vert, og fungerer bare på adressen `HTTP_PROTOCOL` og `HOST` konfigurerer: åpnet under et annet navn på serveren, eller på IP-adressen, avvises skjemaets forespørsler som om de kom fra et annet nettsted.
 
@@ -49,33 +53,46 @@ Etter en innsending sier siden "Takk — svaret ditt er sendt." og gir nummeret 
 
 Et bilde i skjemaets beskrivelse eller takkemelding vises for alle som åpner lenken så lenge skjemaet står på **Tar imot innsendinger**. Slå av skjemaet, eller ta ut bildet, så er bildet privat igjen, med mindre noe annet alle ser, fortsatt inneholder det.
 
+## Bare personer som logger inn
+
+Slå på **Bare personer som logger inn** under **Hvem som kan åpne dette skjemaet** på skjemaets side **Del** for å la bare personene du velger, åpne og sende inn skjemaet. Når du slår det på, blir du bedt om å bekrefte. Fra da av møter hver besøkende først en påloggingsside, på skjemaets lenke og på hvert egendefinerte domene. Den viser skjemaets navn og ingenting annet: verken spørsmålene, malene eller logoen, eller hvem som kan logge på. Etter påloggingen viser skjemaet hvem som er logget på, med **Logg ut** ved siden av.
+
+Åpne **Private brukere** i skjemaets sidemeny for å legge til personene som kan logge på, via e-post. Hver får en invitasjon på e-post med en lenke der de velger et passord. Lenken virker i 24 timer, og **Glemt passordet?** på påloggingssiden sender en ny. Tabellen viser hvem som er **Registrert**, hvem sin invitasjon er **Invitasjon sendt**, og når hver enkelt var **Sist innlogget**. Å fjerne noen, eller et nytt passord, logger dem ut overalt ved neste forespørsel.
+
+Åpne **Enkel pålogging** for å la identitetsleverandøren deres logge personer på, med SAML eller OpenID Connect. Hver leverandør viser verdiene du limer inn i identitetsleverandøren. Alle identitetsleverandøren slipper inn, blir en privat bruker første gang de logger på. Å slå av en leverandør, eller slette den, logger ut alle den har logget på. **Krev SSO for å logge på** slår av pålogging med passord: alle logger da på med enkel pålogging, og alle som er logget på med et passord, logges ut ved neste forespørsel.
+
+En pålogging varer til den har vært ubrukt i 30 dager. Informasjonskapslene sendes bare med skjemaets egne forespørsler, så ingen andre nettsteder kan åpne eller sende inn skjemaet med dem eller logge noen ut. Påloggingsforsøk er begrenset for hver adresse og hver konto, og påloggingssiden og siden for glemt passord svarer likt, enten en adresse kan logge på eller ikke.
+
+En innsending nevner bare navnet og e-posten som er skrevet inn i skjemaet, som på alle andre skjemaer, ikke den private brukeren som sendte den. Et bilde i skjemaets beskrivelse eller takkemelding forblir offentlig på adressen sin, som ikke kan gjettes, så lenge skjemaet tar imot innsendinger, som på en statusside som ber besøkende logge på: slik laster de private brukernes nettlesere det.
+
+På OneUptime Cloud krever enkel pålogging **Scale**-planen, og det gjør **Krev SSO for å logge på** også. Gjennom API-et er private brukere og leverandører av enkel pålogging egne oppføringer: `/form-private-user`, `/form-sso` og `/form-oidc`, hver med tillatelser oppkalt etter seg.
+
 ## Egendefinerte domener
 
 Som standard vises et skjema på lenken sin, på OneUptimes egen adresse. For å vise det på et domene du eier selv, som `report.acme.com`, åpner du skjemaets side **Egendefinerte domener**, rett etter **Del** i sidemenyen. Den virker som en [statussides egendefinerte domener](/docs/status-pages/branding-and-domains#egendefinerte-domener).
 
 Å legge skjemaet på ditt eget domene tar tre trinn, og bare de to første er dine:
 
-1. **Legg til domenet**: et underdomene og ett av de verifiserte domenene dine.
-2. **Legg til CNAME-posten** hos DNS-leverandøren din. Dialogen **DNS-oppsett** åpner med posten så snart du legger til domenet.
+1. **Legg til domenet**: skriv inn adressen folk skal åpne, som `report.acme.com`.
+2. **Legg til DNS-postene** hos DNS-leverandøren din. Dialogen **DNS-oppsett** viser dem: en CNAME-post for adressen og, første gang prosjektet bruker et domene, en TXT-post som viser at prosjektet eier det.
 3. **Det gratis SSL-sertifikatet utstedes automatisk** så snart posten er funnet. Det finnes ingen knapp å trykke på.
 
 Når domenet er live, viser kortet **Delingslenke** det over skjemaets lenke. Begge åpner det samme skjemaet.
 
 ### Legge til et domene
 
-Klikk på **Opprett Skjemadomene**. Dialogen er én side:
+Klikk på **Legg til egendefinert domene**. Dialogen ber om én ting:
 
-- **Underdomene**: bare etiketten, med plassholderen `report (leave blank for root)`. Skriv bare `report`, ikke hele vertsnavnet. La feltet stå tomt, eller skriv `@`, for å bruke roddomenet.
-- **Domene**: ett av domenene som er verifisert under **Prosjektinnstillinger** > **Avansert** > **Domener**, der du med en TXT-post beviser at du eier et domene. Lenken **Legg til et domene** ved siden av feltet åpner den siden i en ny fane.
-- **Flere felt**: brettet sammen. Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim inn **Sertifikat** og dets **Sertifikatets private nøkkel**.
+- **Domene**: hele adressen folk skal åpne, med plassholderen `report.example.com`. En innlimt lenke fungerer også: bare vertsnavnet beholdes. For å bruke roten av et domene skriver du selve domenet.
+- **Flere felt**: brettet sammen. Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim inn **Sertifikat** og dets **Sertifikatets private nøkkel**. Nøkkelen lagres kryptert og vises aldri igjen. Et sertifikat og en nøkkel som ikke hører sammen, avvises, med årsaken under feltet som er feil.
 
-Klikk på **Opprett Skjemadomene** igjen for å legge det til. Dialogen lukkes, og det nye domenets **DNS-oppsett** åpner. Navnet på et domene og skjemaet det viser ligger fast når det er lagt til, så **Rediger** endrer bare sertifikatet: for å endre ett av dem legger du til det nye domenet og sletter det gamle.
+Klikk på **Fortsett**. Hvis prosjektet har verifisert domenet adressen ligger på, under **Prosjektinnstillinger** > **Avansert** > **Domener**, legges domenet til, og domenets **DNS-oppsett** åpner. Hvis ikke, legger OneUptime til det domenet i prosjektet, og **DNS-oppsett** åpner også med TXT-posten, så du verifiserer det der og da. Navnet på et domene og skjemaet det viser ligger fast når det er lagt til, så **Rediger** endrer bare sertifikatet: for å endre ett av dem legger du til det nye domenet og sletter det gamle. På et domene som serverer ditt eget sertifikat, er **Sertifikatets private nøkkel** tom i dialogen **Rediger**: la den stå tom for å beholde den lagrede nøkkelen, som er alt et sertifikat fornyet med samme nøkkel trenger, eller lim inn en ny nøkkel. På et domene med det gratis sertifikatet ber **Last opp tilpasset sertifikat** om nøkkelen når du slår det på.
 
 Et domene viser én statusside, ett dashbord eller ett skjema, så et navn som en av dem allerede har, i hvilket som helst prosjekt, avvises: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS-oppsett og Sjekk nå
 
-Dialogen **DNS-oppsett** viser posten du skal legge til hos DNS-leverandøren din, hvert felt med en kopieringsknapp: **Type** `CNAME`, **Navn** hele domenet du la til, og **Verdi** CNAME-posten til installasjonen din. For et roddomene tillater mange DNS-leverandører ikke en CNAME-post: bruk i stedet leverandørens ALIAS-, ANAME- eller CNAME-flattening-post med samme verdi.
+Dialogen **DNS-oppsett** viser hver post du skal legge til hos DNS-leverandøren din, hvert felt med en kopieringsknapp: **Type** `CNAME`, **Navn** hele domenet du la til, og **Verdi** CNAME-posten til installasjonen din, etter domenets TXT-post så lenge prosjektet ikke har verifisert det. Under hver post sier **Sjekk nå** hva OneUptime slo opp og hva som kom tilbake. For et roddomene tillater mange DNS-leverandører ikke en CNAME-post: bruk i stedet leverandørens ALIAS-, ANAME- eller CNAME-flattening-post med samme verdi.
 
 OneUptime sjekker hvert uverifiserte domene hvert 15. minutt, og når det finner posten, bestiller det domenets gratis Let's Encrypt-sertifikat i den samme sjekken. Klikk på **Sjekk nå** for å sjekke med en gang. Til et domene er live, har raden en handling **DNS-oppsett** som åpner den samme dialogen, der **Sjekk nå** også bestiller på nytt et sertifikat som feilet eller har utløpt, høyst én gang per domene hvert 15. minutt. Fornyelsen skjer automatisk, i god tid før sertifikatet utløper.
 
@@ -99,7 +116,7 @@ Serveren må svare på port 80, der Let's Encrypt sjekker hvert domene. En insta
 
 ### Hvem som kan administrere domener
 
-Prosjektets eiere og administratorer, og alle med **Edit Form**, kan legge til domenene til et skjema, sjekke dem, utstede sertifikatene deres på nytt og slette dem. Det kan også tillatelsene bare for et skjemas domener, som **Edit Form Domain**: [Skjemaer – oversikt](/docs/forms/index#tillatelser) lister dem. Alle som kan lese et skjema, ser domenene, **Status** deres og posten i **DNS-oppsett**; for dem er **Sjekk nå** og **Reissue SSL** låst og sier hvilken tillatelse som trengs. En API-nøkkel virker på samme måte på `/form-domain`: `verify-cname`, `order-ssl` og `reissue-ssl` krever **Edit Form Domain** eller **Edit Form**.
+Prosjekteiere og Prosjektadministratorer, og alle med **Edit Form**, kan legge til domenene til et skjema, sjekke dem, utstede sertifikatene deres på nytt og slette dem. Det kan også tillatelsene bare for et skjemas domener, som **Edit Form Domain**: [Skjemaer – oversikt](/docs/forms/index#tillatelser) lister dem. Alle som kan lese et skjema, ser domenene, **Status** deres og posten i **DNS-oppsett**; for dem er **Sjekk nå** og **Reissue SSL** låst og sier hvilken tillatelse som trengs. En API-nøkkel virker på samme måte på `/form-domain`: `verify-cname`, `order-ssl` og `reissue-ssl` krever **Edit Form Domain** eller **Edit Form**.
 
 ## Hva som beskytter et skjema
 
@@ -120,13 +137,14 @@ Hver forespørsel passerer disse sjekkene, i denne rekkefølgen:
 2. Den må være innenfor frekvensgrensene.
 3. Skjemaet må finnes, stå på **Tar imot innsendinger** og høre til et prosjekt på en plan som omfatter skjemaer.
 4. Den må komme fra en adresse på **IP-tillatelsesliste**, når skjemaet har en.
-5. En innsending må bestå captchaen, når instansen har captcha slått på.
-6. Hvert svar må være innenfor størrelsesgrensene og passe til spørsmålet — se [Bygg et skjema](/docs/forms/building#størrelsesgrenser).
-7. Det svarene og innstillingene danner, må kunne opprettes: en hendelse trenger en alvorlighetsgrad, en begivenhet en slutt etter starten.
-8. En innsending må passe innenfor skjemaets timekvote — se [Frekvensgrenser](#frekvensgrenser).
-9. Filene må passe innenfor skjemaets timekvote for filer, rett før de lagres.
+5. Den må komme fra en av skjemaets private brukere, logget på, når skjemaet er satt til **Bare personer som logger inn** — se [Bare personer som logger inn](#bare-personer-som-logger-inn).
+6. En innsending må bestå captchaen, når instansen har captcha slått på.
+7. Hvert svar må være innenfor størrelsesgrensene og passe til spørsmålet — se [Bygg et skjema](/docs/forms/building#størrelsesgrenser).
+8. Det svarene og innstillingene danner, må kunne opprettes: en hendelse eller et varsel trenger en alvorlighetsgrad, en begivenhet en slutt etter starten.
+9. En innsending må passe innenfor skjemaets timekvote — se [Frekvensgrenser](#frekvensgrenser).
+10. Filene må passe innenfor skjemaets timekvote for filer, rett før de lagres.
 
-Et skjemas logo og favikon er en del av skjemaet: de sendes inne i svaret som åpner det, i base64, først når det har bestått de fire første sjekkene, og aldri fra en egen adresse. Ingen kan hente dem uten skjemaet, og ingen fil kan hentes via id-en sin gjennom et skjema; selve filene forblir private. Et skjema viser bare bilder som er lastet opp i dets eget prosjekt: en fil fra et annet prosjekt avvises når skjemaet lagres, og sendes aldri til siden.
+Et skjemas logo og favikon er en del av skjemaet: de sendes inne i svaret som åpner det, i base64, først når det har bestått de fem første sjekkene, og aldri fra en egen adresse. Ingen kan hente dem uten skjemaet, og ingen fil kan hentes via id-en sin gjennom et skjema; selve filene forblir private. Et skjema viser bare bilder som er lastet opp i dets eget prosjekt: en fil fra et annet prosjekt avvises når skjemaet lagres, og sendes aldri til siden.
 
 ### IP-tillatelsesliste
 
@@ -188,6 +206,12 @@ Hver variabel leser også det gamle navnet sitt, med `INCIDENT_FORM_` foran i st
 
 Når OneUptime-instansen din har hCaptcha slått på, viser skjemaet en captcha, og en innsending som ikke har bestått den, avvises. Det finnes ingen innstilling per skjema. En selvdriftet installasjon slår på captcha med `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` og `CAPTCHA_SECRET_KEY` — de samme innstillingene som beskytter registrering. Uten den bærer frekvensgrensene og IP-tillatelseslisten belastningen.
 
+### Skanning etter skadevare
+
+En selvhostet installasjon kan la ClamAV skanne hver fil folk sender, etter skadevare, før den lagres: filene i et skjema, og filene folk laster opp når de er logget inn eller med en API-nøkkel. Sett `CLAMAV_HOST` (og `CLAMAV_PORT`, `3310` som standard) til en ClamAV-daemon. Med Docker Compose starter `COMPOSE_PROFILES=clamav` og `CLAMAV_HOST=clamav` i `config.env` ClamAV-en som følger med OneUptime; med Helm slår du på `clamav.enabled`. En fil ClamAV flagger, avvises med navnet på filen, og ingenting fra innsendingen lagres. Så lenge ClamAV ikke svarer, avvises hver fil med "Filer kan ikke sjekkes for virus akkurat nå, så de ble ikke tatt imot. Prøv igjen om noen minutter." (503), slik at ingen fil lagres uten å være sjekket. Uten `CLAMAV_HOST` skannes ikke filer, som før.
+
+ClamAV-en som følger med OneUptime, henter signaturene sine fra `database.clamav.net` når den starter, og holder dem oppdatert: en tilkobling ut av nettverket ditt. På et nettverk uten internettilgang setter du `CLAMAV_HOST` (`clamav.host` i Helm-chartet) til en egen ClamAV-daemon som du holder oppdatert fra et speil inne i nettverket: se [Air-gapped installasjon](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Feilsøking
 
 :::details Lenken sier at skjemaet ikke er tilgjengelig
@@ -220,6 +244,10 @@ Når OneUptime-instansen din har hCaptcha slått på, viser skjemaet en captcha,
 Skjemaet spør ikke om en alvorlighetsgrad, innstillingene nevner ingen — eller den de nevnte, ble slettet — og hendelsesmalen angir heller ingen. Velg en alvorlighetsgrad på skjemaets side **Ved innsending**. Se [Ingen alvorlighetsgrad, ingen hendelse](/docs/forms/on-submit#slik-blir-en-innsending-til-en-hendelse).
 :::
 
+:::details Dette skjemaet kan ikke opprette et varsel fordi det ikke har noen alvorlighetsgrad
+Varselskjemaet spør ikke om en alvorlighetsgrad, og innstillingene nevner ingen — eller den de nevnte, ble slettet. Velg en alvorlighetsgrad på skjemaets side **Ved innsending**. Se [Slik blir en innsending til et varsel](/docs/forms/on-submit#slik-blir-en-innsending-til-et-varsel).
+:::
+
 :::details En innsending avvises
 Meldingen sier hva som er galt: et påkrevd svar mangler eller er bare mellomrom, et svar er for langt eller passer ikke til spørsmålet, e-postadressen er ikke én vanlig adresse, eller et vedlikeholdsvindu slutter før det starter. "Captcha-verifiseringen mislyktes. Prøv igjen." betyr at captchaen ikke ble bestått, eller har utløpt: løs den igjen. På en selvdriftet installasjon der hver innsending feiler på captchaen, sjekker du at `CAPTCHA_SITE_KEY` og `CAPTCHA_SECRET_KEY` begge er angitt.
 :::
@@ -233,11 +261,11 @@ En mals svar brukes bare så lenge det fortsatt passer til spørsmålet: et alte
 :::
 
 :::details Hendelsen eller begivenheten er ikke på statussiden
-Det er med vilje: hendelser fra et skjema opprettes skjult, og vedlikeholdsbegivenheter forblir skjult med mindre skjemaets innstillinger under **Publisering** sier noe annet. Se [Hva en innsending oppretter](/docs/forms/on-submit).
+Det er med vilje: hendelser fra et skjema opprettes skjult, og vedlikeholdshendelser forblir skjult med mindre skjemaets innstillinger under **Publisering** sier noe annet. Se [Hva en innsending oppretter](/docs/forms/on-submit).
 :::
 
 :::details Ingen ble tilkalt
-Et skjemas hendelse kjører vaktpolicyene innstillingene og malen nevner, og det vaktreglene dine legger til, som alle andre hendelser. Uten noen av dem tilkalles ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene — på en etikett skjemaet alltid legger til, for eksempel.
+Et skjemas hendelse kjører vaktpolicyene innstillingene og malen nevner, og det vaktreglene dine legger til, som alle andre hendelser; et skjemas varsel kjører policyene innstillingene nevner, og det vaktreglene dine for varsler legger til. Uten noen av dem tilkalles ingen. Et varsel som starter i en senere tilstand, som **Bekreftet**, tilkaller med vilje ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene eller varslene — på en etikett skjemaet alltid legger til, for eksempel.
 :::
 
 ## Neste steg
@@ -246,4 +274,5 @@ Et skjemas hendelse kjører vaktpolicyene innstillingene og malen nevner, og det
 - [Skjemaer – oversikt](/docs/forms/index): Hva skjemaer er til, tillatelser og API-et.
 - [Bygg et skjema](/docs/forms/building): Spørsmålene, skjulte spørsmål og maler.
 - [Hva en innsending oppretter](/docs/forms/on-submit): Hendelsen eller begivenheten hver innsending oppretter.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 :::

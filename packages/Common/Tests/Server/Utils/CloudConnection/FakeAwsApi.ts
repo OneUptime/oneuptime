@@ -4,6 +4,7 @@ import {
   DataSourceHttpResponse,
 } from "../../../../Server/Utils/DataSource/HttpFetch";
 import { LlmConnectorTransport } from "../../../../Server/Utils/LlmObservability/LlmConnectorTypes";
+import { getAwsExternalIdForProject } from "../../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import {
   FakeProviderApi,
@@ -28,6 +29,12 @@ import {
  * that account, and GetCallerIdentity answers with it: an organization's
  * accounts are told apart the way AWS tells them apart.
  *
+ * Each role holds a sign-in to its trust policy, as AWS does: made by the
+ * setup command, it requires the external id of the project it was made
+ * for, and refuses any other with AccessDenied - OneUptime's check of a
+ * role (AwsSts.probeRoleExternalId) among them. A role made without the
+ * condition (rolesTakingAnyExternalId) lets any id in.
+ *
  * For data security, the data stores' APIs too: S3 (GET, path style, each
  * bucket answering only at its own Region - anywhere else with a
  * PermanentRedirect - and its settings not set answered as S3 answers
@@ -45,12 +52,35 @@ import {
 
 export const FAKE_ACCOUNT_ID: string = "123456789012";
 
+// The project the fake's roles were made for, unless a test says otherwise (trustedProjectId).
+export const FAKE_PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
+
+/*
+ * OneUptime's own identity, as AWS names it in its answers to it: an
+ * AccessDenied of sts:AssumeRole says "User: <this> is not authorized". A
+ * project must never read it.
+ */
+export const FAKE_ONEUPTIME_IDENTITY_ARN: string =
+  "arn:aws:iam::999988887777:user/oneuptime-cloud-connect";
+
 export interface FakeMetric {
   namespace: string;
   metricName: string;
   dimensions: Array<[string, string]>;
   // [epoch seconds, value]
   values?: Array<[number, number]> | undefined;
+  /*
+   * No point in the last three hours (a certificate's days, published twice
+   * a day): ListMetrics leaves it out when asked for RecentlyActive, as
+   * CloudWatch does, and lists it when not.
+   */
+  quiet?: boolean | undefined;
+  /*
+   * The unit its datapoints are published with ("None" when not set): a
+   * GetMetricData query that names another unit (MetricStat.Unit) is
+   * answered with no data, as CloudWatch answers it (#10077).
+   */
+  unit?: string | undefined;
 }
 
 export interface FakeRegion {
@@ -68,6 +98,53 @@ export interface FakeRegion {
     | undefined;
   // Cloud Control: type -> the error ListResources answers with instead.
   resourceErrors?: Record<string, FakeResponse> | undefined;
+  /*
+   * Elastic Beanstalk: the environments DescribeEnvironments lists (as XML
+   * fields), in pages of MaxRecords, or the error it answers with instead.
+   */
+  beanstalkEnvironments?: Array<JSONObject> | undefined;
+  beanstalkError?: FakeResponse | undefined;
+  /*
+   * Classic load balancers: what Elastic Load Balancing's 2012-06-01
+   * DescribeLoadBalancers lists (as XML fields), in pages of PageSize, or
+   * the error it answers with instead. None when absent.
+   */
+  classicLoadBalancers?: Array<JSONObject> | undefined;
+  classicLoadBalancerError?: FakeResponse | undefined;
+  /*
+   * Elastic Load Balancing's 2015-12-01 DescribeTargetGroupAttributes
+   * (#11389): a target group's ARN (any case) -> its attributes, or the
+   * error it is answered with. One not given is answered as AWS answers a
+   * target group it does not have: TargetGroupNotFound.
+   */
+  targetGroupAttributes?:
+    | Record<string, Array<{ Key: string; Value: string }> | FakeResponse>
+    | undefined;
+  /*
+   * EC2's 2016-11-15 DescribeNetworkInterfaces (#11492, #11495): the
+   * Region's network interfaces, filtered as EC2 filters them (a
+   * description, where * stands for any run of characters, and
+   * requester-managed) and answered in pages of MaxResults, or the error
+   * it answers with instead. None when absent: a Region with no
+   * interfaces answers an empty set.
+   */
+  networkInterfaces?: Array<FakeNetworkInterface> | undefined;
+  networkInterfaceError?: FakeResponse | undefined;
+  /*
+   * EC2's 2016-11-15 DescribeNatGateways (#10627): the Region's NAT gateways
+   * with their public addresses, answered in pages of MaxResults (or
+   * natGatewayPageSize when given), or the error it answers with instead.
+   */
+  natGateways?: Array<FakeNatGateway> | undefined;
+  natGatewayPageSize?: number | undefined;
+  natGatewayError?: FakeResponse | undefined;
+  /*
+   * EKS: each cluster as DescribeCluster answers it (`cluster`), listed by
+   * ListClusters in pages of maxResults, or the error both answer with
+   * instead. None when absent.
+   */
+  eksClusters?: Array<JSONObject> | undefined;
+  eksError?: FakeResponse | undefined;
   // CloudTrail: the Region's write events, as LookupEvents describes them.
   trailEvents?: Array<JSONObject> | undefined;
   // Events per LookupEvents page (50 when not set).
@@ -94,6 +171,63 @@ export interface FakeRegion {
   kmsAliases?: Array<{ AliasName: string; TargetKeyId: string }> | undefined;
   // "service:Action" (rds:DescribeDBSnapshots, es:ListDomainNames) -> the error it answers with instead.
   dataErrors?: Record<string, FakeResponse> | undefined;
+  /*
+   * The services' own lists the inventory reads (AwsServiceListings,
+   * #9692), each item as its API answers it: WAF's web ACLs - with the
+   * Scope they are listed under (REGIONAL when absent) and the MetricName
+   * GetWebACL answers - Network Firewall's firewalls, Cognito's user
+   * pools, AppSync's GraphQL APIs and SageMaker's endpoints. None when
+   * absent. listingErrors: the error an action answers with instead, by
+   * its IAM name ("wafv2:ListWebACLs").
+   */
+  wafWebAcls?:
+    | Array<{
+        Name: string;
+        Id: string;
+        ARN: string;
+        Scope?: "REGIONAL" | "CLOUDFRONT" | undefined;
+        MetricName?: string | undefined;
+      }>
+    | undefined;
+  networkFirewalls?: Array<JSONObject> | undefined;
+  userPools?: Array<JSONObject> | undefined;
+  appSyncApis?: Array<JSONObject> | undefined;
+  sageMakerEndpoints?: Array<JSONObject> | undefined;
+  listingErrors?: Record<string, FakeResponse> | undefined;
+}
+
+/*
+ * A network interface as DescribeNetworkInterfaces answers it (#11492):
+ * one Elastic Load Balancing made is requester-managed, by amazon-elb, and
+ * described "ELB app/<name>/<id>", "ELB net/<name>/<id>" or "ELB <name>".
+ */
+export interface FakeNetworkInterface {
+  networkInterfaceId: string;
+  subnetId: string;
+  vpcId?: string | undefined;
+  availabilityZone?: string | undefined;
+  description: string;
+  requesterId?: string | undefined;
+  requesterManaged: boolean;
+  // "interface", "load_balancer", "network_load_balancer", ...
+  interfaceType?: string | undefined;
+  privateIpAddress: string;
+  // The primary one first, as the answer lists them.
+  privateIpAddresses?: Array<string> | undefined;
+  ipv6Addresses?: Array<string> | undefined;
+}
+
+export interface FakeNatGateway {
+  natGatewayId: string;
+  connectivityType?: string | undefined;
+  addresses?:
+    | Array<{
+        publicIp?: string | undefined;
+        privateIp?: string | undefined;
+        allocationId?: string | undefined;
+        status?: string | undefined;
+      }>
+    | undefined;
 }
 
 // A manual RDS snapshot, and the accounts its "restore" attribute names ("all": everyone).
@@ -170,6 +304,9 @@ export interface FakeBucket {
   encryption?: { algorithm: string; kmsKeyId?: string | undefined } | undefined;
   versioning?: "Enabled" | "Suspended" | undefined;
   loggingTarget?: string | undefined;
+  // Where its server access logs go under the target, and how they are keyed (#10951).
+  loggingPrefix?: string | undefined;
+  loggingPartitioned?: boolean | undefined;
   ownership?: string | undefined;
   // The names of the buckets its replication rules copy to.
   replicateTo?: Array<string> | undefined;
@@ -239,8 +376,23 @@ export interface FakeAwsOptions {
   account?: string | undefined;
   callerIdentityError?: FakeResponse | undefined;
   assumeRoleError?: FakeResponse | undefined;
+  // AssumeRole answered with these in turn first (a check throttled, then answered).
+  assumeRoleAnswers?: Array<FakeResponse> | undefined;
   // Role ARNs (any case) whose AssumeRole is refused: a member without the role.
   refusedRoles?: Array<string> | undefined;
+  /*
+   * The project whose external id every role requires
+   * (getAwsExternalIdForProject): FAKE_PROJECT_ID unless said.
+   */
+  trustedProjectId?: string | undefined;
+  /*
+   * Role ARNs (any case) made without the sts:ExternalId condition, whose
+   * trust policy lets OneUptime in with any external id; true for every
+   * role.
+   */
+  rolesTakingAnyExternalId?: Array<string> | true | undefined;
+  // How long a session AWS hands out lasts, from the clock's now (Date.now); 2099 when not said.
+  sessionSeconds?: number | undefined;
   organizationAccounts?: Array<FakeOrganizationAccount> | undefined;
   organizationsError?: FakeResponse | undefined;
   accountAlias?: string | undefined;
@@ -267,19 +419,60 @@ export interface FakeAwsOptions {
   iam?: FakeIam | undefined;
   iamByAccount?: Record<string, FakeIam> | undefined;
   /*
-   * Cost Explorer (GetCostAndUsage, in us-east-1): each request answered by
-   * the next of these pages, the last repeating - or by the error.
+   * Cost Explorer (GetCostAndUsage, in us-east-1): each request of the
+   * billed and amortized read - the one that leaves credits and refunds
+   * out - answered by the next of these pages, the last repeating - or by
+   * the error.
    */
   costPages?: Array<JSONObject> | undefined;
   costError?: FakeResponse | undefined;
+  /*
+   * The net read's pages (GetCostAndUsage of NetAmortizedCost, with no
+   * filter), the same way. None: nothing, as an account that has had no
+   * credit or discount.
+   */
+  netCostPages?: Array<JSONObject> | undefined;
+  /*
+   * The Savings Plans API (DescribeSavingsPlans): the plans as bought, or
+   * the error. None: no plan.
+   */
+  savingsPlansDescribed?: Array<JSONObject> | undefined;
+  savingsPlansDescribeError?: FakeResponse | undefined;
+  /*
+   * Cost Explorer's resource-level costs (GetCostAndUsageWithResources):
+   * each request answered by the next of these pages, the last repeating -
+   * or by the error. No pages: nothing for any resource.
+   */
+  resourceCostPages?: Array<JSONObject> | undefined;
+  resourceCostError?: FakeResponse | undefined;
+  /*
+   * Cost Explorer's Savings Plans and reservations reads, by action
+   * (GetSavingsPlansCoverage, GetSavingsPlansUtilization,
+   * GetReservationCoverage, GetReservationUtilization): the answer each
+   * gives. One not given answers DataUnavailableException, as an account
+   * with none of the kind does.
+   */
+  commitmentAnswers?: Record<string, JSONObject | FakeResponse> | undefined;
   // Cost Optimization Hub (ListRecommendations): its items, or the error.
   savingsItems?: Array<JSONObject> | undefined;
   savingsError?: FakeResponse | undefined;
+  /*
+   * Global Accelerator's accelerators, as ListAccelerators lists them - in
+   * US West (Oregon) alone, whatever Regions the account uses - or the
+   * error it answers with instead.
+   */
+  accelerators?: Array<JSONObject> | undefined;
+  acceleratorsError?: FakeResponse | undefined;
 }
 
 export interface FakeAws extends FakeProviderApi {
   // CloudWatch calls by action and Region, in order.
   cloudWatchCalls: Array<{ action: string; region: string; body: JSONObject }>;
+  /*
+   * The services' own list calls (AwsServiceListings), by IAM action
+   * ("cognito-idp:ListUserPools"), Region and body (a REST call's query).
+   */
+  listingCalls: Array<{ action: string; region: string; body: JSONObject }>;
   stsCalls: Array<{
     action: string;
     body: URLSearchParams;
@@ -291,6 +484,32 @@ export interface FakeAws extends FakeProviderApi {
     typeName: string;
     resourceModel: string;
     account: string;
+  }>;
+  /*
+   * Elastic Beanstalk calls (the Query protocol): the Region, the account, the form.
+   * Classic load balancer and EKS calls, by Region: their form fields or path.
+   */
+  classicLoadBalancerCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
+  // DescribeTargetGroupAttributes calls (#11389), by Region and target group ARN.
+  targetGroupAttributeCalls: Array<{ region: string; targetGroupArn: string }>;
+  // DescribeNetworkInterfaces calls (#11492), by Region and form fields.
+  networkInterfaceCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
+  // DescribeNatGateways calls (#10627), by Region and form fields.
+  natGatewayCalls: Array<{
+    region: string;
+    params: Record<string, string>;
+  }>;
+  eksCalls: Array<{ region: string; path: string }>;
+  beanstalkCalls: Array<{
+    region: string;
+    account: string;
+    params: Record<string, string>;
   }>;
   // The Regions Organizations was asked in, one entry a call.
   organizationsCalls: Array<string>;
@@ -421,6 +640,87 @@ export function awsError(
     status,
     body: JSON.stringify({ __type: `com.amazonaws.coral#${code}`, message }),
   };
+}
+
+// An error as EC2's Query protocol answers it: UnauthorizedOperation, AuthFailure.
+export function ec2Error(
+  status: number,
+  code: string,
+  message: string = "You are not authorized to perform this operation.",
+): FakeResponse {
+  return {
+    status,
+    body: `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Errors><Error><Code>${code}</Code><Message>${message}</Message></Error></Errors><RequestID>7a62c49f-347e-4fc4-9331-6e8eEXAMPLE</RequestID></Response>`,
+  };
+}
+
+// EC2's filters, from Filter.N.Name and Filter.N.Value.M.
+function ec2FiltersOf(
+  params: Record<string, string>,
+): Array<{ name: string; values: Array<string> }> {
+  const filters: Array<{ name: string; values: Array<string> }> = [];
+
+  for (let index: number = 1; params[`Filter.${index}.Name`]; index++) {
+    const values: Array<string> = [];
+
+    for (
+      let value: number = 1;
+      params[`Filter.${index}.Value.${value}`] !== undefined;
+      value++
+    ) {
+      values.push(params[`Filter.${index}.Value.${value}`]!);
+    }
+
+    filters.push({ name: params[`Filter.${index}.Name`]!, values });
+  }
+
+  return filters;
+}
+
+/*
+ * Whether a value meets a filter's value as EC2 reads it: case kept, "*"
+ * any run of characters, "?" one character or none.
+ */
+function matchesEc2FilterValue(value: string, wanted: string): boolean {
+  const pattern: string = Array.from(wanted)
+    .map((char: string): string => {
+      if (char === "*") {
+        return ".*";
+      }
+
+      if (char === "?") {
+        return ".?";
+      }
+
+      return char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    })
+    .join("");
+
+  return new RegExp(`^${pattern}$`).test(value);
+}
+
+// One <item> of DescribeNetworkInterfaces' answer, with what EC2 writes beside the asked.
+function networkInterfaceXml(
+  networkInterface: FakeNetworkInterface,
+  ownerId: string,
+): string {
+  const privateIps: Array<string> = networkInterface.privateIpAddresses || [
+    networkInterface.privateIpAddress,
+  ];
+
+  return `<item><networkInterfaceId>${networkInterface.networkInterfaceId}</networkInterfaceId><subnetId>${networkInterface.subnetId}</subnetId><vpcId>${networkInterface.vpcId || "vpc-0abc"}</vpcId><availabilityZone>${networkInterface.availabilityZone || "eu-west-1a"}</availabilityZone><description>${networkInterface.description}</description><ownerId>${ownerId}</ownerId><requesterId>${networkInterface.requesterId || "amazon-elb"}</requesterId><requesterManaged>${networkInterface.requesterManaged}</requesterManaged><status>in-use</status><macAddress>06:a1:b2:c3:d4:e5</macAddress><privateIpAddress>${networkInterface.privateIpAddress}</privateIpAddress><privateDnsName>ip-${networkInterface.privateIpAddress.split(".").join("-")}.eu-west-1.compute.internal</privateDnsName><sourceDestCheck>true</sourceDestCheck><groupSet><item><groupId>sg-0elb</groupId><groupName>elb</groupName></item></groupSet><attachment><attachmentId>ela-attach-0f1e2d3c</attachmentId><instanceOwnerId>amazon-elb</instanceOwnerId><deviceIndex>1</deviceIndex><status>attached</status><attachTime>2026-10-02T09:14:07.000Z</attachTime><deleteOnTermination>false</deleteOnTermination></attachment><tagSet/><privateIpAddressesSet>${privateIps
+    .map((address: string, index: number): string => {
+      return `<item><privateIpAddress>${address}</privateIpAddress><privateDnsName>ip-${address.split(".").join("-")}.eu-west-1.compute.internal</privateDnsName><primary>${index === 0}</primary></item>`;
+    })
+    .join("")}</privateIpAddressesSet><ipv6AddressesSet>${(
+    networkInterface.ipv6Addresses || []
+  )
+    .map((address: string): string => {
+      return `<item><ipv6Address>${address}</ipv6Address><isPrimaryIpv6>false</isPrimaryIpv6></item>`;
+    })
+    .join(
+      "",
+    )}</ipv6AddressesSet><interfaceType>${networkInterface.interfaceType || "interface"}</interfaceType><denyAllIgwTraffic>false</denyAllIgwTraffic></item>`;
 }
 
 export function stsError(
@@ -1045,7 +1345,15 @@ function bucketAnswer(data: {
       return xml(
         `<BucketLoggingStatus ${S3_XMLNS}>${
           bucket.loggingTarget
-            ? `<LoggingEnabled><TargetBucket>${bucket.loggingTarget}</TargetBucket><TargetPrefix>logs/</TargetPrefix></LoggingEnabled>`
+            ? `<LoggingEnabled><TargetBucket>${bucket.loggingTarget}</TargetBucket><TargetPrefix>${
+                bucket.loggingPrefix === undefined
+                  ? "logs/"
+                  : bucket.loggingPrefix
+              }</TargetPrefix>${
+                bucket.loggingPartitioned
+                  ? "<TargetObjectKeyFormat><PartitionedPrefix><PartitionDateSource>EventTime</PartitionDateSource></PartitionedPrefix></TargetObjectKeyFormat>"
+                  : ""
+              }</LoggingEnabled>`
             : ""
         }</BucketLoggingStatus>`,
       );
@@ -1092,9 +1400,14 @@ function bucketAnswer(data: {
         Number(data.url.searchParams.get("continuation-token") || "0") || 0;
       const encode: boolean =
         data.url.searchParams.get("encoding-type") === "url";
+      // start-after: the keys after it, by key (#10951).
+      const startAfter: string = data.url.searchParams.get("start-after") || "";
       const matching: Array<FakeObject> = (bucket.objects || [])
         .filter((object: FakeObject): boolean => {
-          return object.key.startsWith(prefix);
+          return (
+            object.key.startsWith(prefix) &&
+            (!startAfter || object.key > startAfter)
+          );
         })
         .sort((a: FakeObject, b: FakeObject): number => {
           return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
@@ -1362,10 +1675,23 @@ function dimensionsMatch(
 
 export function createFakeAws(options: FakeAwsOptions): FakeAws {
   const cloudWatchCalls: FakeAws["cloudWatchCalls"] = [];
+  const listingCalls: FakeAws["listingCalls"] = [];
   const stsCalls: FakeAws["stsCalls"] = [];
   const taggingCalls: FakeAws["taggingCalls"] = [];
   const cloudControlCalls: FakeAws["cloudControlCalls"] = [];
+  const beanstalkCalls: FakeAws["beanstalkCalls"] = [];
+  const classicLoadBalancerCalls: FakeAws["classicLoadBalancerCalls"] = [];
+  const targetGroupAttributeCalls: FakeAws["targetGroupAttributeCalls"] = [];
+  const networkInterfaceCalls: FakeAws["networkInterfaceCalls"] = [];
+  const natGatewayCalls: FakeAws["natGatewayCalls"] = [];
+  const eksCalls: FakeAws["eksCalls"] = [];
   const assumedRoles: Array<string> = [];
+  const assumeRoleAnswers: Array<FakeResponse> = [
+    ...(options.assumeRoleAnswers || []),
+  ];
+  const trustedExternalId: string = getAwsExternalIdForProject(
+    options.trustedProjectId || FAKE_PROJECT_ID,
+  );
   const organizationsCalls: Array<string> = [];
   const cloudTrailCalls: FakeAws["cloudTrailCalls"] = [];
   const healthCalls: FakeAws["healthCalls"] = [];
@@ -1440,16 +1766,40 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
           const roleArn: string = form.get("RoleArn") || "";
           assumedRoles.push(roleArn);
 
+          const scripted: FakeResponse | undefined = assumeRoleAnswers.shift();
+
+          if (scripted) {
+            return scripted;
+          }
+
+          // What AWS says to a sign-in it refuses: it names the caller.
+          const refusal: FakeResponse = stsError(
+            403,
+            "AccessDenied",
+            `User: ${FAKE_ONEUPTIME_IDENTITY_ARN} is not authorized to perform: sts:AssumeRole on resource: ${roleArn}`,
+          );
+
           if (
             (options.refusedRoles || []).some((refused: string): boolean => {
               return refused.toLowerCase() === roleArn.toLowerCase();
             })
           ) {
-            return stsError(
-              403,
-              "AccessDenied",
-              "User is not authorized to perform: sts:AssumeRole",
+            return refusal;
+          }
+
+          const takesAnyExternalId: boolean =
+            options.rolesTakingAnyExternalId === true ||
+            (options.rolesTakingAnyExternalId || []).some(
+              (taking: string): boolean => {
+                return taking.toLowerCase() === roleArn.toLowerCase();
+              },
             );
+
+          if (
+            !takesAnyExternalId &&
+            form.get("ExternalId") !== trustedExternalId
+          ) {
+            return refusal;
           }
 
           // A key that names the role's account, for GetCallerIdentity.
@@ -1461,7 +1811,13 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
 
           return {
             status: 200,
-            body: `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><AssumedRoleUser><Arn>arn:aws:sts::${roleAccount || account}:assumed-role/OneUptimeReadOnly/x</Arn><AssumedRoleId>AROA:x</AssumedRoleId></AssumedRoleUser><Credentials><AccessKeyId>${keyId}</AccessKeyId><SecretAccessKey>assumed/secret&amp;key</SecretAccessKey><SessionToken>session-token-abc</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            body: `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><AssumedRoleUser><Arn>arn:aws:sts::${roleAccount || account}:assumed-role/OneUptimeReadOnly/x</Arn><AssumedRoleId>AROA:x</AssumedRoleId></AssumedRoleUser><Credentials><AccessKeyId>${keyId}</AccessKeyId><SecretAccessKey>assumed/secret&amp;key</SecretAccessKey><SessionToken>session-token-abc</SessionToken><Expiration>${
+              options.sessionSeconds === undefined
+                ? "2099-01-01T00:00:00Z"
+                : new Date(
+                    Date.now() + options.sessionSeconds * 1000,
+                  ).toISOString()
+            }</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
           };
         }
 
@@ -1566,24 +1922,66 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
         const action: string =
           headerOf(request, "X-Amz-Target").split(".")[1] || "";
         const body: JSONObject = bodyOf(request);
-        const turn: number = costCalls.filter(
-          (call: { service: string }): boolean => {
-            return call.service === service;
-          },
-        ).length;
 
         costCalls.push({ service, action, region, body });
+
+        if (service === "ce" && action === "GetCostAndUsageWithResources") {
+          if (options.resourceCostError) {
+            return options.resourceCostError;
+          }
+
+          const pages: Array<JSONObject> = options.resourceCostPages || [
+            { ResultsByTime: [] },
+          ];
+          const resourceTurn: number = costCalls.filter(
+            (call: { action: string }): boolean => {
+              return call.action === action;
+            },
+          ).length;
+
+          return json(pages[Math.min(resourceTurn - 1, pages.length - 1)]!);
+        }
+
+        if (
+          service === "ce" &&
+          (action.startsWith("GetSavingsPlans") ||
+            action.startsWith("GetReservation"))
+        ) {
+          const answer: JSONObject | FakeResponse | undefined =
+            options.commitmentAnswers?.[action];
+
+          if (!answer) {
+            return {
+              status: 400,
+              body: '{"__type":"DataUnavailableException","message":"Data is not available."}',
+            };
+          }
+
+          return "status" in answer && typeof answer["status"] === "number"
+            ? (answer as FakeResponse)
+            : json(answer as JSONObject);
+        }
 
         if (service === "ce") {
           if (options.costError) {
             return options.costError;
           }
 
-          const pages: Array<JSONObject> = options.costPages || [
-            { ResultsByTime: [] },
-          ];
+          // The billed and amortized read leaves credits out; the net read counts them.
+          const isNet: boolean = !body["Filter"];
+          const pages: Array<JSONObject> = (isNet
+            ? options.netCostPages
+            : options.costPages) || [{ ResultsByTime: [] }];
+          const costTurn: number =
+            costCalls.filter(
+              (call: { action: string; body: JSONObject }): boolean => {
+                const callIsNet: boolean = !call.body["Filter"];
 
-          return json(pages[Math.min(turn, pages.length - 1)]!);
+                return call.action === "GetCostAndUsage" && callIsNet === isNet;
+              },
+            ).length - 1;
+
+          return json(pages[Math.min(costTurn, pages.length - 1)]!);
         }
 
         if (options.savingsError) {
@@ -1635,7 +2033,33 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
         return json({ events: options.healthEvents || [] });
       }
 
-      const fakeRegion: FakeRegion | undefined = options.regions[region];
+      // Global Accelerator: the account's accelerators, from US West (Oregon) alone.
+      if (service === "globalaccelerator") {
+        const body: JSONObject = bodyOf(request);
+
+        listingCalls.push({
+          action: "globalaccelerator:ListAccelerators",
+          region,
+          body,
+        });
+
+        if (options.acceleratorsError) {
+          return options.acceleratorsError;
+        }
+
+        return json({
+          Accelerators:
+            region === "us-west-2" ? options.accelerators || [] : [],
+        });
+      }
+
+      // SageMaker's API answers at api.sagemaker.<region>.
+      const isSageMaker: boolean =
+        service === "api" && host.split(".")[1] === "sagemaker";
+      const listingRegion: string = isSageMaker
+        ? host.split(".")[2] || ""
+        : region;
+      const fakeRegion: FakeRegion | undefined = options.regions[listingRegion];
 
       if (!fakeRegion) {
         // An opt-in Region the account has not enabled.
@@ -1648,6 +2072,309 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
 
       if (fakeRegion.error) {
         return fakeRegion.error;
+      }
+
+      // The services' own lists (AwsServiceListings): WAF, Network Firewall, Cognito, SageMaker.
+      if (
+        service === "wafv2" ||
+        service === "network-firewall" ||
+        service === "cognito-idp" ||
+        isSageMaker
+      ) {
+        const body: JSONObject = bodyOf(request);
+        const operation: string =
+          headerOf(request, "X-Amz-Target").split(".").pop() || "";
+        const action: string = `${isSageMaker ? "sagemaker" : service}:${operation}`;
+
+        listingCalls.push({ action, region: listingRegion, body });
+
+        const failure: FakeResponse | undefined =
+          fakeRegion.listingErrors?.[action];
+
+        if (failure) {
+          return failure;
+        }
+
+        if (action === "wafv2:ListWebACLs") {
+          return json({
+            WebACLs: (fakeRegion.wafWebAcls || [])
+              .filter((acl: { Scope?: string | undefined }): boolean => {
+                return (acl.Scope || "REGIONAL") === body["Scope"];
+              })
+              .map((acl: { Name: string; Id: string; ARN: string }) => {
+                return { Name: acl.Name, Id: acl.Id, ARN: acl.ARN };
+              }),
+          });
+        }
+
+        if (action === "wafv2:GetWebACL") {
+          const acl:
+            | { Name: string; Id: string; MetricName?: string | undefined }
+            | undefined = (fakeRegion.wafWebAcls || []).find(
+            (candidate: { Name: string; Id: string }): boolean => {
+              return (
+                candidate.Name === body["Name"] && candidate.Id === body["Id"]
+              );
+            },
+          );
+
+          return acl
+            ? json({
+                WebACL: {
+                  Name: acl.Name,
+                  Id: acl.Id,
+                  Capacity: 3,
+                  VisibilityConfig: {
+                    MetricName: acl.MetricName || acl.Name,
+                  },
+                },
+                LockToken: "token",
+              })
+            : awsError(400, "WAFNonexistentItemException", "not found");
+        }
+
+        if (action === "network-firewall:ListFirewalls") {
+          return json({ Firewalls: fakeRegion.networkFirewalls || [] });
+        }
+
+        if (action === "cognito-idp:ListUserPools") {
+          return json({ UserPools: fakeRegion.userPools || [] });
+        }
+
+        return json({ Endpoints: fakeRegion.sageMakerEndpoints || [] });
+      }
+
+      // The Region's network interfaces and NAT gateways, over EC2's Query protocol (version 2016-11-15).
+      if (service === "ec2") {
+        const params: Record<string, string> = formFieldsOf(
+          new URLSearchParams(String(request.body || "")),
+        );
+
+        if (params["Action"] === "DescribeNatGateways") {
+          natGatewayCalls.push({ region, params });
+
+          if (fakeRegion.natGatewayError) {
+            return fakeRegion.natGatewayError;
+          }
+
+          const gateways: Array<FakeNatGateway> = fakeRegion.natGateways || [];
+          const offset: number = Number(params["NextToken"] || "0") || 0;
+          const maxResults: number = Math.min(
+            1000,
+            Math.max(5, Number(params["MaxResults"] || "1000") || 1000),
+          );
+          const size: number = fakeRegion.natGatewayPageSize || maxResults;
+          const next: string =
+            offset + size < gateways.length ? String(offset + size) : "";
+          const itemsXml: string = gateways
+            .slice(offset, offset + size)
+            .map((gateway: FakeNatGateway): string => {
+              const addressesXml: string = (gateway.addresses || [])
+                .map(
+                  (address: {
+                    publicIp?: string | undefined;
+                    privateIp?: string | undefined;
+                    allocationId?: string | undefined;
+                    status?: string | undefined;
+                  }): string => {
+                    return `<item>${address.allocationId ? `<allocationId>${address.allocationId}</allocationId>` : ""}${address.privateIp ? `<privateIp>${address.privateIp}</privateIp>` : ""}${address.publicIp ? `<publicIp>${address.publicIp}</publicIp>` : ""}${address.status ? `<status>${address.status}</status>` : "<status>succeeded</status>"}</item>`;
+                  },
+                )
+                .join("");
+
+              return `<item><natGatewayId>${gateway.natGatewayId}</natGatewayId><connectivityType>${gateway.connectivityType || "public"}</connectivityType><state>available</state><natGatewayAddressSet>${addressesXml}</natGatewayAddressSet></item>`;
+            })
+            .join("");
+
+          return {
+            status: 200,
+            body: `<DescribeNatGatewaysResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId><natGatewaySet>${itemsXml}</natGatewaySet>${next ? `<nextToken>${next}</nextToken>` : ""}</DescribeNatGatewaysResponse>`,
+          };
+        }
+
+        if (params["Action"] !== "DescribeNetworkInterfaces") {
+          return ec2Error(
+            400,
+            "InvalidAction",
+            `The action ${params["Action"] || ""} is not valid for this web service.`,
+          );
+        }
+
+        networkInterfaceCalls.push({ region, params });
+
+        if (fakeRegion.networkInterfaceError) {
+          return fakeRegion.networkInterfaceError;
+        }
+
+        const filters: Array<{ name: string; values: Array<string> }> =
+          ec2FiltersOf(params);
+        const unknown: { name: string } | undefined = filters.find(
+          (filter: { name: string }): boolean => {
+            return !["description", "requester-managed"].includes(filter.name);
+          },
+        );
+
+        if (unknown) {
+          return ec2Error(
+            400,
+            "InvalidParameterValue",
+            `The filter '${unknown.name}' is invalid`,
+          );
+        }
+
+        const matching: Array<FakeNetworkInterface> = (
+          fakeRegion.networkInterfaces || []
+        ).filter((networkInterface: FakeNetworkInterface): boolean => {
+          return filters.every(
+            (filter: { name: string; values: Array<string> }): boolean => {
+              const value: string =
+                filter.name === "description"
+                  ? networkInterface.description
+                  : String(networkInterface.requesterManaged);
+
+              return filter.values.some((wanted: string): boolean => {
+                return matchesEc2FilterValue(value, wanted);
+              });
+            },
+          );
+        });
+        const offset: number = Number(params["NextToken"] || "0") || 0;
+        const size: number = Math.min(
+          1000,
+          Math.max(5, Number(params["MaxResults"] || "1000") || 1000),
+        );
+        const next: string =
+          offset + size < matching.length ? String(offset + size) : "";
+
+        return {
+          status: 200,
+          body: `<DescribeNetworkInterfacesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId><networkInterfaceSet>${matching
+            .slice(offset, offset + size)
+            .map((networkInterface: FakeNetworkInterface): string => {
+              return networkInterfaceXml(networkInterface, account);
+            })
+            .join(
+              "",
+            )}</networkInterfaceSet>${next ? `<nextToken>${next}</nextToken>` : ""}</DescribeNetworkInterfacesResponse>`,
+        };
+      }
+
+      // A target group's attributes, over the Query protocol (version 2015-12-01, #11389).
+      if (
+        service === "elasticloadbalancing" &&
+        new URLSearchParams(String(request.body || "")).get("Action") ===
+          "DescribeTargetGroupAttributes"
+      ) {
+        const form: URLSearchParams = new URLSearchParams(
+          String(request.body || ""),
+        );
+        const arn: string = form.get("TargetGroupArn") || "";
+
+        targetGroupAttributeCalls.push({ region, targetGroupArn: arn });
+
+        const answers: Record<
+          string,
+          Array<{ Key: string; Value: string }> | FakeResponse
+        > = fakeRegion.targetGroupAttributes || {};
+        const key: string | undefined = Object.keys(answers).find(
+          (candidate: string): boolean => {
+            return candidate.toLowerCase() === arn.toLowerCase();
+          },
+        );
+        const answer:
+          | Array<{ Key: string; Value: string }>
+          | FakeResponse
+          | undefined = key === undefined ? undefined : answers[key];
+
+        if (answer === undefined) {
+          return {
+            status: 400,
+            body: `<ErrorResponse xmlns="http://elasticloadbalancing.amazonaws.com/doc/2015-12-01/"><Error><Type>Sender</Type><Code>TargetGroupNotFound</Code><Message>Target groups '${arn}' not found</Message></Error></ErrorResponse>`,
+          };
+        }
+
+        if (!Array.isArray(answer)) {
+          return answer;
+        }
+
+        return {
+          status: 200,
+          body: `<DescribeTargetGroupAttributesResponse xmlns="http://elasticloadbalancing.amazonaws.com/doc/2015-12-01/"><DescribeTargetGroupAttributesResult><Attributes>${answer
+            .map((attribute: { Key: string; Value: string }): string => {
+              return `<member><Value>${attribute.Value}</Value><Key>${attribute.Key}</Key></member>`;
+            })
+            .join(
+              "",
+            )}</Attributes></DescribeTargetGroupAttributesResult><ResponseMetadata><RequestId>a1b2c3d4</RequestId></ResponseMetadata></DescribeTargetGroupAttributesResponse>`,
+        };
+      }
+
+      // Classic load balancers, over the Query protocol (version 2012-06-01).
+      if (service === "elasticloadbalancing") {
+        const form: URLSearchParams = new URLSearchParams(
+          String(request.body || ""),
+        );
+
+        classicLoadBalancerCalls.push({ region, params: formFieldsOf(form) });
+
+        if (fakeRegion.classicLoadBalancerError) {
+          return fakeRegion.classicLoadBalancerError;
+        }
+
+        const offset: number = Number(form.get("Marker") || "0") || 0;
+        const size: number = Number(form.get("PageSize") || "400") || 400;
+        const balancers: Array<JSONObject> =
+          fakeRegion.classicLoadBalancers || [];
+        const next: string =
+          offset + size < balancers.length ? String(offset + size) : "";
+
+        return {
+          status: 200,
+          body: `<DescribeLoadBalancersResponse xmlns="http://elasticloadbalancing.amazonaws.com/doc/2012-06-01/"><DescribeLoadBalancersResult><LoadBalancerDescriptions>${balancers
+            .slice(offset, offset + size)
+            .map((balancer: JSONObject): string => {
+              return `<member>${xmlOf(balancer)}</member>`;
+            })
+            .join(
+              "",
+            )}</LoadBalancerDescriptions>${next ? `<NextMarker>${next}</NextMarker>` : ""}</DescribeLoadBalancersResult></DescribeLoadBalancersResponse>`,
+        };
+      }
+
+      // Elastic Beanstalk's environments, over the Query protocol.
+      if (service === "elasticbeanstalk") {
+        const form: URLSearchParams = new URLSearchParams(
+          String(request.body || ""),
+        );
+
+        beanstalkCalls.push({
+          region,
+          account: accountOfKey(request) || account,
+          params: formFieldsOf(form),
+        });
+
+        if (fakeRegion.beanstalkError) {
+          return fakeRegion.beanstalkError;
+        }
+
+        const offset: number = Number(form.get("NextToken") || "0") || 0;
+        const size: number = Number(form.get("MaxRecords") || "100") || 100;
+        const environments: Array<JSONObject> =
+          fakeRegion.beanstalkEnvironments || [];
+        const next: string =
+          offset + size < environments.length ? String(offset + size) : "";
+
+        return {
+          status: 200,
+          body: `<DescribeEnvironmentsResponse xmlns="http://elasticbeanstalk.amazonaws.com/docs/2010-12-01/"><DescribeEnvironmentsResult><Environments>${environments
+            .slice(offset, offset + size)
+            .map((environment: JSONObject): string => {
+              return `<member>${xmlOf(environment)}</member>`;
+            })
+            .join(
+              "",
+            )}</Environments>${next ? `<NextToken>${next}</NextToken>` : ""}</DescribeEnvironmentsResult></DescribeEnvironmentsResponse>`,
+        };
       }
 
       // Data stores over the Query protocol: a form body, read before any JSON is.
@@ -1804,7 +2531,19 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
           (metric: FakeMetric): boolean => {
             return (
               metric.namespace === body["Namespace"] &&
-              (!body["MetricName"] || metric.metricName === body["MetricName"])
+              (!body["MetricName"] ||
+                metric.metricName === body["MetricName"]) &&
+              (!metric.quiet || !body["RecentlyActive"]) &&
+              // As CloudWatch does: every series that carries each dimension asked for.
+              (
+                (body["Dimensions"] as Array<JSONObject> | undefined) || []
+              ).every((wanted: JSONObject): boolean => {
+                return metric.dimensions.some(
+                  ([name, value]: [string, string]): boolean => {
+                    return name === wanted["Name"] && value === wanted["Value"];
+                  },
+                );
+              })
             );
           },
         );
@@ -1853,8 +2592,12 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
                 );
               },
             );
+            // A query of another unit than its datapoints': no data.
+            const isOtherUnit: boolean =
+              typeof stat["Unit"] === "string" &&
+              stat["Unit"] !== (found?.unit || "None");
             const values: Array<[number, number]> = (
-              found?.values || []
+              isOtherUnit ? [] : found?.values || []
             ).filter(([time]: [number, number]): boolean => {
               return (
                 time >= Number(body["StartTime"]) &&
@@ -2078,10 +2821,117 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
         return answer;
       }
 
+      /*
+       * The Savings Plans API (REST-JSON): one global endpoint, signed for
+       * us-east-1, the action in the path.
+       */
+      if (labels[0] === "savingsplans") {
+        costCalls.push({
+          service: "savingsplans",
+          action: url.pathname.replace(/^\//, ""),
+          region: signed.region,
+          body: bodyOf(request),
+        });
+
+        if (options.savingsPlansDescribeError) {
+          return options.savingsPlansDescribeError;
+        }
+
+        return json({
+          savingsPlans: (options.savingsPlansDescribed ||
+            []) as unknown as JSONValue,
+        });
+      }
+
       // OpenSearch Service and EFS, at their Region.
       const service: string = labels[0] || "";
       const region: string = labels[1] || "";
       const fakeRegion: FakeRegion | undefined = options.regions[region];
+
+      // AppSync's GraphQL APIs, over its REST API.
+      if (service === "appsync") {
+        const query: JSONObject = {};
+
+        url.searchParams.forEach((value: string, name: string) => {
+          query[name] = value;
+        });
+        listingCalls.push({
+          action: "appsync:ListGraphqlApis",
+          region,
+          body: query,
+        });
+
+        if (!fakeRegion) {
+          return {
+            status: 403,
+            body: JSON.stringify({
+              message: "The security token included in the request is invalid.",
+            }),
+          };
+        }
+
+        const failure: FakeResponse | undefined =
+          fakeRegion.listingErrors?.["appsync:ListGraphqlApis"];
+
+        return failure || json({ graphqlApis: fakeRegion.appSyncApis || [] });
+      }
+
+      // EKS's clusters, over its REST API.
+      if (service === "eks") {
+        eksCalls.push({ region, path: url.pathname });
+
+        if (!fakeRegion) {
+          return {
+            status: 403,
+            body: JSON.stringify({
+              message: "The security token included in the request is invalid.",
+            }),
+          };
+        }
+
+        if (fakeRegion.eksError) {
+          return fakeRegion.eksError;
+        }
+
+        const clusters: Array<JSONObject> = fakeRegion.eksClusters || [];
+
+        if (url.pathname === "/clusters") {
+          const offset: number =
+            Number(url.searchParams.get("nextToken") || "0") || 0;
+          const size: number =
+            Number(url.searchParams.get("maxResults") || "100") || 100;
+          const next: string =
+            offset + size < clusters.length ? String(offset + size) : "";
+
+          return json({
+            clusters: clusters
+              .slice(offset, offset + size)
+              .map((cluster: JSONObject): string => {
+                return String(cluster["name"]);
+              }),
+            ...(next ? { nextToken: next } : {}),
+          });
+        }
+
+        const name: string = decodeURIComponent(
+          url.pathname.replace(/^\/clusters\//, ""),
+        );
+        const cluster: JSONObject | undefined = clusters.find(
+          (candidate: JSONObject): boolean => {
+            return candidate["name"] === name;
+          },
+        );
+
+        return cluster
+          ? json({ cluster })
+          : {
+              status: 404,
+              body: JSON.stringify({
+                message: `No cluster found for name: ${name}.`,
+              }),
+            };
+      }
+
       const action: string =
         service === "es"
           ? request.method === "POST"
@@ -2169,9 +3019,16 @@ export function createFakeAws(options: FakeAwsOptions): FakeAws {
     ...api,
     transport,
     cloudWatchCalls,
+    listingCalls,
     stsCalls,
     taggingCalls,
     cloudControlCalls,
+    beanstalkCalls,
+    classicLoadBalancerCalls,
+    targetGroupAttributeCalls,
+    networkInterfaceCalls,
+    natGatewayCalls,
+    eksCalls,
     organizationsCalls,
     assumedRoles,
     cloudTrailCalls,

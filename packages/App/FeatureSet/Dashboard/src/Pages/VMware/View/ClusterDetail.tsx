@@ -14,7 +14,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -27,8 +27,8 @@ import {
   fetchVMwareInventoryRow,
   fetchVMwareInventoryRows,
   fetchVMwareVirtualMachinesThatMayNeedAttention,
-  formatBytes,
-  formatMhz,
+  formatBytesForChart,
+  formatMhzForChart,
   displayNameForResource,
   identityAttributesForResource,
 } from "../Utils/VMwareResourceUtils";
@@ -36,10 +36,7 @@ import OneUptimeDate from "Common/Types/Date";
 import ValueFormatter from "Common/Utils/ValueFormatter";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import {
-  VMWARE_CPU_READY_WARNING_PERCENT,
-  getVMwareHostsOfCluster,
-} from "../Utils/VMwareHealth";
+import { getVMwareHostsOfCluster } from "../Utils/VMwareHealth";
 import { summarizeVMwareHostVirtualMachines } from "../Utils/VMwareHostData";
 import VMwarePartHero from "../../../Components/VMware/Part/VMwarePartHero";
 import VMwareClusterOverview from "../../../Components/VMware/Part/VMwareClusterOverview";
@@ -48,10 +45,17 @@ import {
   VMwarePartRoutes,
   getVMwarePartRoutes,
 } from "../../../Components/VMware/Part/VMwarePartRoutes";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getVMwarePartAttention } from "../Utils/VMwarePartAttention";
+import {
+  readCurrentProjectVMwareHealthRuleBook,
+  useVMwareHealthRuleBook,
+} from "../Utils/VMwareHealthRulesStore";
 import {
   VMwareHostsTable,
   VMwareVirtualMachinesTable,
 } from "../../../Components/VMware/VMwareResourceTables";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 export const VMWARE_CLUSTER_TAB_OVERVIEW: string = "Overview";
 export const VMWARE_CLUSTER_TAB_HOSTS: string = "ESXi Hosts";
@@ -62,6 +66,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
   // The charts draw their titles and legends as given: hand them the reader's words.
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -143,7 +148,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
           now: OneUptimeDate.getCurrentDate(),
           clusterName: name,
           datacenterName: datacenterName,
-          cpuReadyWarningPercent: VMWARE_CPU_READY_WARNING_PERCENT,
+          rules: await readCurrentProjectVMwareHealthRuleBook(),
         }),
       ]);
       setRow(inventoryRow);
@@ -214,7 +219,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -356,7 +361,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatMhz,
+    yAxisValueFormatter: formatMhzForChart,
   };
 
   const effectiveMemoryQuery: MetricQueryConfigData = {
@@ -380,7 +385,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   /*
@@ -464,6 +469,22 @@ const VMwareVCenterClusterDetail: FunctionComponent<
   const clusterHosts: Array<VMwareResourceModel> = row
     ? getVMwareHostsOfCluster(hostRows, row)
     : hostRows;
+  /*
+   * What needs attention in the cluster, its hosts and the VMs on them,
+   * read once: the Overview's card lists it, the hero's status opens it.
+   */
+  const attention: ResourcePartAttention = getVMwarePartAttention({
+    kind: VMwareResourceKind.Cluster,
+    externalId: externalId,
+    row: row,
+    hosts: clusterHosts,
+    virtualMachines: attentionVmRows,
+    datacenters: datacenterRows,
+    now: now,
+    routeFor: routes.getPartRoute,
+    listRouteFor: routes.getListRoute,
+    rules,
+  });
   // The cluster's VMs as vCenter counts them, templates left out.
   const virtualMachineCount: number | undefined =
     vmRows !== null
@@ -483,7 +504,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
     {
       name: VMWARE_CLUSTER_TAB_OVERVIEW,
       children: isLoadingRow ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : rowError ? (
         <VMwarePartReadError
           kind={VMwareResourceKind.Cluster}
@@ -499,6 +520,7 @@ const VMwareVCenterClusterDetail: FunctionComponent<
           hosts={clusterHosts}
           attentionVirtualMachines={attentionVmRows}
           datacenters={datacenterRows}
+          attention={attention}
           routes={routes}
           onShowHosts={showHosts}
           now={now}
@@ -592,8 +614,10 @@ const VMwareVCenterClusterDetail: FunctionComponent<
         datacenters={datacenterRows}
         hosts={clusterHosts}
         now={now}
+        attention={attention}
       />
       <Tabs
+        label="Cluster"
         key={tabsKey}
         tabs={tabs}
         initialTabName={initialTabName}

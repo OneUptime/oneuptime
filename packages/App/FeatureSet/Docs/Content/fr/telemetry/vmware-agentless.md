@@ -29,8 +29,9 @@ Toutes les quelques minutes, la sonde se connecte à vCenter avec le compte que 
 | Ce qu'il doit joindre | vCenter sur TCP 443, depuis la sonde | vCenter sur TCP 443, depuis l'agent |
 | Plus grand vCenter | Environ 48 Mio de métriques par collecte | Aucune limite |
 | Syslog ESXi et l'agent IA | Non inclus | Inclus |
+| Si un swap est en cours sur une VM | Les débits de swap propres à vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculé à partir de l'évolution de sa mémoire en swap entre deux rapports |
 
-Les deux envoient les mêmes données. Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
+Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
 
 ## Avant de commencer
 
@@ -61,6 +62,8 @@ Le nom est par défaut le nom d'hôte de vCenter. Cliquez sur **Connecter vCente
 
 La **Vue d'ensemble** du vCenter affiche une carte **Collecte des données**. Elle indique **Vérification** jusqu'à la première collecte, qui démarre dans la minute, puis **Collecte en cours**, et l'inventaire se remplit.
 
+Si aucune sonde ne vient pour le vCenter pendant 20 minutes, parce qu'elle est hors ligne ou trop ancienne, la carte indique **Pas de collecte** et le précise, quel qu'ait été le résultat de la dernière collecte. Lorsqu'aucune sonde ne peut collecter le vCenter, elle indique tout de suite **Pas de collecte**, avec la raison et ce qu'il faut changer : aucun mot de passe n'est enregistré, l'adresse ou le nom d'utilisateur de vCenter manque, aucune sonde n'est choisie pour le collecter, sa sonde ne peut pas le collecter (une sonde partagée sur OneUptime Cloud, ou celle d'un autre projet), ou sa sonde est déconnectée. **Prochaine collecte** donne l'heure à laquelle une sonde le collecte la prochaine fois, **Prévu maintenant** tant qu'il en attend une, **En retard** dès qu'aucune n'est venue pendant 20 minutes, et **Non planifié** tant qu'aucune sonde ne peut le collecter. Un vCenter archivé est toujours collecté.
+
 ## Certificats
 
 La sonde ne saute jamais la vérification des certificats. Chaque connexion effectue une poignée de main TLS complète, puis :
@@ -82,8 +85,8 @@ Un mot de passe enregistré n'est jamais envoyé qu'à l'adresse, par la sonde e
 
 Ouvrez la page **Paramètres** du vCenter. Sa carte **Collecte des données** propose **Collecter avec une sonde** pour un vCenter que l'agent envoie, et **Utiliser l'agent VMware** pour un vCenter qu'une sonde collecte. Passer à l'agent oublie le mot de passe enregistré.
 
-> [!WARNING]
-> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. Tant que les deux tournent, chaque métrique arrive deux fois.
+> [!TIP]
+> Arrêtez l'agent VMware dès que la première collecte par la sonde réussit. À partir de là, OneUptime écarte les métriques que l'agent envoie encore pour le vCenter, si bien qu'aucune n'arrive deux fois, et le fil du vCenter le signale une fois par jour tant qu'elles continuent d'arriver.
 
 ## Référence
 

@@ -35,7 +35,7 @@ La [page des tarifs](https://oneuptime.com/pricing) compare les forfaits.
 ## Avant de commencer
 
 - **OneUptime Cloud.** La section **Facturation et factures** des **Paramètres du projet** n'existe que sur OneUptime Cloud, et elle est repliée au départ : cliquez sur son titre pour l'ouvrir.
-- **Un rôle qui peut lire la facturation.** Les Project Owners, les personnes avec **Manage Billing** et les trois rôles de facturation lisent chaque page de facturation. Voir [Qui peut faire quoi](#qui-peut-faire-quoi).
+- **Un rôle qui peut lire la facturation.** Les Propriétaires du projet, les personnes avec **Manage Billing** et les trois rôles de facturation lisent chaque page de facturation. Voir [Qui peut faire quoi](#qui-peut-faire-quoi).
 
 ## Votre forfait et vos sièges
 
@@ -82,8 +82,7 @@ Sur la carte **Moyens de paiement**, cliquez sur **Ajouter un mode de paiement**
 Saisissez les informations de paiement et cliquez sur **Save payment method**. Le moyen que vous ajoutez devient celui par défaut, et en ajouter un active la facturation à l'usage. Cela ne change pas votre forfait.
 :::
 
-- **Définir par défaut** fait d'un autre moyen de la liste celui sur lequel les factures sont prélevées.
-- **Re-sync Autopay**, sur le moyen par défaut, corrige un renouvellement qui prélève encore une ancienne carte.
+- **Définir par défaut** fait d'une autre méthode de la liste celle sur laquelle les factures et les renouvellements d'abonnement sont débités.
 - Le projet garde au moins un moyen de paiement : ajoutez-en un autre avant de supprimer le dernier.
 
 ## Adresse de facturation et e-mail des factures
@@ -106,7 +105,7 @@ Quand votre banque traite encore un paiement, OneUptime l'indique : certaines ba
 
 ## Historique d'utilisation
 
-**Paramètres du projet → Facturation et factures → Historique d'utilisation** montre la télémétrie que le projet a envoyée, une ligne par produit, service et jour :
+**Paramètres du projet → Télémétrie & APM → Utilisation** montre combien de télémétrie le projet a envoyé, par jour, signal et ressource : voir [Utilisation de la télémétrie](/docs/telemetry/usage). Sur OneUptime Cloud, sa liste **Historique d'utilisation de la télémétrie** indique aussi ce que chaque jour a coûté, une ligne par produit, service et jour :
 
 | Colonne | Ce qu'elle montre |
 | --- | --- |
@@ -117,7 +116,9 @@ Quand votre banque traite encore un paiement, OneUptime l'indique : certaines ba
 | **Conservation des données (en jours)** | La durée de conservation. |
 | **Coût total** | Ce qu'elle a coûté, en dollars américains. |
 
-L'utilisation d'un jour apparaît une fois la journée terminée. Filtrez par **Produit**, **Jour** ou **Service** pour trouver ce qui a augmenté.
+L'utilisation d'un jour apparaît une fois la journée terminée, au plus tard vers 08:00 UTC le lendemain. Filtrez par **Produit**, **Jour** ou **Service** pour trouver ce qui a augmenté.
+
+Pour envoyer moins, un [filtre de suppression](/docs/telemetry/drop-filters-and-scrub-rules) jette les journaux et les spans que vous ne lisez jamais avant qu'ils ne soient stockés, et ce qu'il supprime n'est pas facturé. Avant que vous n'en enregistriez un, son formulaire dit quelle part de la télémétrie du dernier jour il cible, et ce qu'il prendrait aux moniteurs, tableaux de bord, SLO et Événements de sécurité qui lisent les mêmes enregistrements : voir [Ce qu'un filtre prendrait](/docs/telemetry/drop-filters-and-scrub-rules#ce-quun-filtre-prendrait).
 
 ## Soldes prépayés
 
@@ -125,32 +126,32 @@ Les SMS, les appels téléphoniques et les messages WhatsApp et Telegram sont pa
 
 | Solde | Où |
 | --- | --- |
-| SMS, appels, WhatsApp et Telegram | **Paramètres du projet → Notifications → Paramètres de notification** |
+| SMS, appels, WhatsApp et Telegram | **Paramètres du projet → Notifications → Canaux de notification** |
 | OneUptime AI | **Paramètres du projet → IA → Crédits IA** |
 
 :::steps
-### Le recharger maintenant
+### Ajouter au solde maintenant
 
-Sur la carte **Solde actuel** de la page, cliquez sur **Recharger le solde**. Saisissez un montant de $20 à $1,000 et cliquez sur **Recharger**. Le montant est prélevé sur la carte du projet.
+Sur la carte **Solde actuel** de la page, cliquez sur **Ajouter au solde**. Saisissez un montant de $20 à $1,000 et cliquez sur **Ajouter au solde**. Le montant est prélevé sur la carte du projet.
 
 ### Ou le laisser se recharger
 
 Sur la carte **Rechargement automatique**, cliquez sur **Modifier la recharge automatique** et activez **Activer la recharge automatique**. Elle est désactivée au départ. Une fois activée, OneUptime ajoute $20 chaque fois que le solde descend à $10, ou les montants que vous choisissez.
 :::
 
-Quand un solde ne peut pas payer, le message n'est pas envoyé ou OneUptime AI s'arrête, et les propriétaires du projet reçoivent un e-mail. Voir [Quand une alerte n'est pas envoyée](/docs/on-call/escalation-rules#quand-une-alerte-nest-pas-envoyée) et [Quand les crédits IA sont épuisés](/docs/ai/ai-sre#quand-les-crédits-ia-sont-épuisés).
+Quand un solde ne peut pas payer, le message n'est pas envoyé ou OneUptime AI s'arrête, et les Propriétaires du projet reçoivent un e-mail. Voir [Quand une alerte n'est pas envoyée](/docs/on-call/escalation-rules#quand-une-alerte-nest-pas-envoyée) et [Quand les crédits IA sont épuisés](/docs/ai/ai-sre#quand-les-crédits-ia-sont-épuisés).
 
 ## Qui peut faire quoi
 
 | Pour | Il faut |
 | --- | --- |
-| Lire les pages de facturation : le forfait, les factures, l'utilisation, les soldes et les moyens de paiement | Project Owner, **Manage Billing**, **Administrateur de la facturation**, **Membre de la facturation** ou **Lecteur de la facturation** |
-| Télécharger une facture | Project Owner, Project Admin, **Manage Billing**, **Read Invoices**, **Administrateur de la facturation** ou **Membre de la facturation** |
-| Modifier l'adresse de facturation et l'e-mail des factures | Project Owner, **Manage Billing**, **Administrateur de la facturation** ou **Membre de la facturation** |
-| Activer ou désactiver les SMS, les appels, WhatsApp ou Telegram | Project Owner, **Manage Billing** ou **Administrateur de la facturation** |
-| Ajouter un moyen de paiement | Project Owner, **Manage Billing** ou **Create Payment Method** |
-| Payer une facture | Project Owner, **Manage Billing** ou **Edit Invoices** |
-| Changer de forfait, recharger un solde ou modifier la recharge automatique | Project Owner ou **Manage Billing** |
+| Lire les pages de facturation : le forfait, les factures, l'utilisation, les soldes et les moyens de paiement | Propriétaire du projet, **Manage Billing**, **Administrateur de la facturation**, **Membre de la facturation** ou **Lecteur de la facturation** |
+| Télécharger une facture | Propriétaire du projet, Administrateur du projet, **Manage Billing**, **Read Invoices**, **Administrateur de la facturation** ou **Membre de la facturation** |
+| Modifier l'adresse de facturation et l'e-mail des factures | Propriétaire du projet, **Manage Billing**, **Administrateur de la facturation** ou **Membre de la facturation** |
+| Activer ou désactiver les SMS, les appels, WhatsApp ou Telegram | Propriétaire du projet, **Manage Billing** ou **Administrateur de la facturation** |
+| Ajouter un moyen de paiement | Propriétaire du projet, **Manage Billing** ou **Create Payment Method** |
+| Payer une facture | Propriétaire du projet, **Manage Billing** ou **Edit Invoices** |
+| Changer de forfait, ajouter à un solde ou modifier la recharge automatique | Propriétaire du projet ou **Manage Billing** |
 
 Un bouton que vous ne pouvez pas utiliser apparaît verrouillé et dit qui le peut. Voir [Utilisateurs, équipes et autorisations](/docs/permissions/index#équipes) pour les rôles de facturation.
 
@@ -172,7 +173,13 @@ Sur OneUptime Cloud, ces paramètres d'administration demandent un forfait. Une 
 
 ## Résilier le forfait
 
-Pour ne plus payer un projet, supprimez-le : la facturation s'arrête quand il est supprimé. Voir [Supprimer le projet](/docs/configuration/project-settings#supprimer-le-projet). Un projet acheté via un revendeur se résilie auprès du revendeur, et un projet acheté via une marketplace cloud sur la marketplace.
+Pour ne plus payer de sièges, passez le projet au forfait gratuit. Sur la carte **Résilier le forfait**, cliquez sur **Passer au forfait gratuit** : OneUptime indique ce que le forfait gratuit arrête, et change le projet de forfait quand vous cliquez à nouveau sur **Passer au forfait gratuit**. Comme tout changement de forfait, il faut un Propriétaire du projet ou **Manage Billing**, et un moyen de paiement.
+
+- **Rien n'est supprimé.** Vos moniteurs, incidents, pages de statut et leur historique restent. Les fonctionnalités que le forfait gratuit n'inclut pas cessent de fonctionner, et fonctionnent à nouveau quand vous repassez à un forfait qui les inclut.
+- **L'utilisation reste facturée.** Le paiement à l'usage continue sur le forfait gratuit : la télémétrie qu'envoient vos services, et chaque moniteur qui n'est pas un moniteur manuel. Arrêtez d'envoyer de la télémétrie et supprimez les moniteurs dont vous n'avez plus besoin pour arrêter aussi ces frais.
+- **Des questions sur votre facture ?** Cliquez sur **Contacter le support** sur la même carte pour écrire à support@oneuptime.com.
+
+Supprimer le projet arrête toute facturation, et efface définitivement tout ce qu'il contient : voir [Supprimer le projet](/docs/configuration/project-settings#supprimer-le-projet). Un projet acheté via un revendeur se résilie auprès du revendeur, et un projet acheté via une marketplace cloud sur la marketplace.
 
 ## Dépannage
 
@@ -188,8 +195,8 @@ Un projet avec des factures impayées devient inactif, et il est supprimé si el
 Le projet n'a pas encore de moyen de paiement. Ajoutez-en un, puis changez de forfait.
 :::
 
-:::details L'historique d'utilisation est vide
-L'utilisation est comptée par jour, et une journée apparaît une fois terminée. Un projet qui n'a envoyé aucune télémétrie n'a aucune ligne.
+:::details La liste Historique d'utilisation de la télémétrie est vide
+L'utilisation est comptée par jour, et une journée apparaît une fois terminée, au plus tard vers 08:00 UTC le lendemain. Un projet qui n'a envoyé aucune télémétrie n'a aucune ligne.
 :::
 
 ## Étapes suivantes

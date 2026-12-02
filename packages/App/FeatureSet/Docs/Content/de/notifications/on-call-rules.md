@@ -1,12 +1,13 @@
-# Persönliche Bereitschaftsregeln
+# Wie ich erreichbar bin
 
-Ihre Bereitschaftsregeln entscheiden, wie ein Alarm Sie erreicht: welche Ihrer Benachrichtigungsmethoden OneUptime versucht, und wie lange nach dem Beginn des Alarms. Jede Art von Alarm hat eigene Regeln, ein Satz pro Schweregrad, sodass ein kritischer Vorfall Sie sofort anrufen kann, während eine Warnung mit niedrigem Schweregrad auf eine E-Mail wartet. Sie legen sie unter **Benutzereinstellungen → Bereitschaftsregeln** fest.
+Ihre Bereitschaftsregeln entscheiden, wie eine Warnung Sie erreicht: welche Ihrer Benachrichtigungsmethoden OneUptime versucht, und wie lange nach dem Beginn der Warnung. Jede Art von Warnung hat eigene Regeln, ein Satz pro Schweregrad, sodass ein kritischer Vorfall Sie sofort anrufen kann, während eine Warnung mit niedrigem Schweregrad auf eine E-Mail wartet. Sie legen sie unter **Benutzereinstellungen → Wie ich erreichbar bin** fest.
 
 > [!NOTE]
 > Diese Regeln gehören nur Ihnen. Die **Bereitschaftsregeln** unter **Vorfälle → Regeln** und **Warnungen → Regeln** sind etwas anderes: Sie entscheiden, welche Bereitschaftsrichtlinien ein neuer Vorfall oder eine neue Warnung ausführt.
 
 :::cards
 - [Wie ein Alarm Sie erreicht](#wie-ein-alarm-sie-erreicht): Ihre Regeln für einen Alarm, Schritt für Schritt.
+- [Ein Ablauf für alles](#ein-ablauf-für-alles): Die Schritte, die jeder Alarm versucht, einmal festgelegt.
 - [Die Regeln, mit denen Sie starten](#die-regeln-mit-denen-sie-starten): Was jede verifizierte Methode hinzufügt, und wie Sie es kürzen.
 - [Eine Regel hinzufügen](#eine-regel-hinzufügen): Eine Methode und eine Wartezeit für einen Schweregrad.
 - [Push-Regeln](#push-regeln): Den Lautlosmodus durchbrechen und wiederholen, bis jemand bestätigt.
@@ -14,7 +15,7 @@ Ihre Bereitschaftsregeln entscheiden, wie ein Alarm Sie erreicht: welche Ihrer B
 
 ## Wie ein Alarm Sie erreicht
 
-Eine Bereitschaftsrichtlinie alarmiert Sie, wenn eine ihrer Eskalationsregeln Sie nennt, ein Team, in dem Sie sind, oder einen Plan, in dem Sie gerade Bereitschaft haben. OneUptime arbeitet dann Ihre Regeln für diese Art von Alarm und seinen Schweregrad ab: Jede Regel löst über ihre eigene Methode aus, sobald ihre Wartezeit seit dem Beginn des Alarms vergangen ist. Den Vorfall oder die Warnung zu bestätigen, aus einer beliebigen Nachricht oder in OneUptime, stoppt jede Regel, die noch nicht ausgelöst hat.
+Eine Bereitschaftsrichtlinie alarmiert Sie, wenn eine ihrer Eskalationsregeln Sie nennt, ein Team, in dem Sie sind, oder einen Plan, in dem Sie gerade Bereitschaft haben. OneUptime arbeitet dann Ihre Regeln für diese Art von Warnung und seinen Schweregrad ab: Jede Regel löst über ihre eigene Methode aus, sobald ihre Wartezeit seit dem Beginn der Warnung vergangen ist. Den Vorfall oder die Warnung zu bestätigen, aus einer beliebigen Nachricht oder in OneUptime, stoppt jede Regel, die noch nicht ausgelöst hat.
 
 ```mermaid title="Ein kritischer Alarm, drei Regeln, bis Sie bestätigen"
 flowchart TB
@@ -24,11 +25,62 @@ flowchart TB
     ack["Sie bestätigen"] -.->|"stoppt den Rest"| third
 ```
 
-Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und ob sie zugestellt wurde.
+Die meisten Nachrichten können den Alarm bestätigen: E-Mails, SMS und Nachrichten über WhatsApp, Telegram, Slack, Microsoft Teams und Mattermost enthalten einen Bestätigungslink, und ein Anruf bittet Sie, die 1 zu drücken. Können Sie einen Alarm nicht übernehmen, können Sie ihn über dieselben Nachrichten eskalieren, und ein Anruf bittet Sie, die 2 zu drücken: Die Richtlinie alarmiert sofort ihre nächste Stufe, und Sie werden dazu nicht mehr alarmiert. Siehe [Eine Alarmierung eskalieren](/docs/on-call/escalation-rules#eine-alarmierung-eskalieren). Jeder Alarm an Sie steht unter **Benutzereinstellungen → Bereitschaftsprotokolle**, wo **Zeitachse anzeigen** jede gesendete Nachricht zeigt und was aus ihr wurde, so wie ihr Benachrichtigungsprotokoll es angibt: **Zugestellt** für eine SMS, die ihr Netzbetreiber zugestellt hat, **Gelesen** für eine WhatsApp-Nachricht, die Sie geöffnet haben, und **Wird angerufen**, solange ein Anruf noch klingelt.
+
+### Was ein Anruf sagt
+
+Ein Anruf sagt, von wem er kommt, was passiert ist, wie schwer es ist und welche Nummer es hat, dann welche Taste was bewirkt und zuletzt den Titel. Sie können jederzeit eine Taste drücken, auch während der Anruf noch spricht. Drücken Sie keine, sagt der Anruf die Einzelheiten und die Tasten noch einmal, wartet 10 Sekunden und legt auf, und der Alarm bleibt unbestätigt:
+
+```text
+This is a call from Acme Production.
+A new Critical Incident has been created: I N C 42.
+Press 1 to acknowledge, or 2 to escalate.
+Checkout API is down for customers in Europe.
+(5 seconds)
+A new Critical Incident has been created: I N C 42.
+Checkout API is down for customers in Europe.
+Press 1 to acknowledge, or 2 to escalate.
+(10 seconds)
+You did not press a key, so this incident is not acknowledged. Good bye.
+```
+
+Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sagt der Anruf „That key does nothing.“ und fragt erneut nach einer Taste. Das geschieht höchstens zweimal, so oft, wie er die Tasten nennt, wenn Sie keine drücken; danach beendet eine falsche Taste den Anruf, und der Alarm bleibt unbestätigt. Die Tasten 1 und 2 funktionieren wie bisher.
+
+Der Anruf nennt Ihr Projekt. Ein Anruf, der zu keinem Projekt gehört, etwa ein Verifizierungscode, nennt OneUptime oder den Namen, unter dem Ihre selbst gehostete Installation läuft. Ein Titel mit mehr als etwa 100 Zeichen wird nach einem ganzen Wort gekürzt, und OneUptime bewahrt den vollständigen Titel. Die Buchstaben einer Nummer wie `INC-42` werden einzeln gesprochen, damit die Stimme sie nie als Wort liest.
+
+Ein Anruf ist in der Sprache, in der Sie OneUptime nutzen, wenn das Twilio-Konto, über das er läuft, mit einer der Stimmen von OneUptime spricht: alles, was er sagt, die Antworten auf Ihre Tasten eingeschlossen, mit einer Stimme Ihrer Sprache, einer Frauenstimme, wenn die Stimme des Kontos eine Frauenstimme ist, und einer Männerstimme, wenn sie eine Männerstimme ist. Die Tasten bleiben dieselben: 1 zum Bestätigen, 2 zum Eskalieren. Ein Anruf über ein Konto, das seine Standardstimme behält, ist auf Englisch, ebenso ein Anruf an jemanden, der OneUptime auf Persisch nutzt, das keine Stimme spricht: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen).
+
+Auch der Anruf, der Ihre Telefonnummer verifiziert, ist in Ihrer Sprache: Er sagt seinen Code dreimal, Ziffer für Ziffer, mit einer Pause zwischen den Ziffern. Das gilt auch für die SMS mit Ihrem Verifizierungscode: Der Code steht an ihrem Ende in einfachen Ziffern, und sie passt in jeder Sprache in eine einzige SMS. Ein Anruf über das eigene [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway) Ihrer Installation erhält seine Worte in Ihrer Sprache, und das Gateway wählt die Stimme.
+
+## Ein Ablauf für alles
+
+**Benutzereinstellungen → Wie ich erreichbar bin** öffnet sich mit Ihrem Ablauf: nummerierten Schritten, die jede Warnung der Reihe nach versucht, für Vorfälle, Warnungen und Episoden jedes Schweregrads. Jeder Schritt ist ein Zeitpunkt, etwa sofort oder nach 5 Minuten, mit den verifizierten Methoden, die dann zusammen hinausgehen. Ein späterer Schritt geht nur hinaus, wenn bis dahin noch niemand die Warnung bestätigt hat.
+
+:::steps
+### Eine Möglichkeit hinzufügen, Sie zu erreichen
+
+Klicken Sie bei einem Schritt auf **Hinzufügen**, um eine Ihrer verifizierten Methoden zum Zeitpunkt dieses Schritts zu senden, oder auf **Schritt hinzufügen**, um nach dem letzten Schritt einen neuen zu beginnen. Eine Nummer oder Adresse, die noch auf ihren Code wartet, steht unter **Noch nicht verifiziert**, mit **Verifizieren**. Ohne die Seite zu verlassen, schickt **Telefon hinzufügen** unter den Schritten Ihrer Nummer einen Code, und sobald sie verifiziert ist, alarmiert die Nummer Sie per SMS und per Telefonanruf; **Diesen Browser verwenden** und **App herunterladen** fügen Push auf dieselbe Weise hinzu.
+
+### Festlegen, wann sie verwendet wird
+
+Klicken Sie auf den Zeitpunkt eines Schritts, etwa **Sofort**, und wählen Sie einen anderen, bis zu einer Stunde: Der ganze Schritt zieht mit. Ein Push-Schritt sagt außerdem, wie er klingt und ob er sich wiederholt: siehe [Push-Regeln](#push-regeln).
+
+### Speichern
+
+Klicken Sie auf **Änderungen speichern**, das erscheint, sobald sich etwas geändert hat. Das schreibt dieselben Regeln in jede Karte jedes Tabs: die Regeln, die Sie jeder Karte von Hand hinzufügen würden.
+:::
+
+**Ihre Alarmierungen testen**, am Fuß der Seite, sendet Ihnen einen Testalarm durch sie.
+
+Kann Ihr Server gerade keine E-Mails, SMS oder Telefonanrufe senden, ist ein Schritt dieser Art mit **Wird gerade nicht gesendet** markiert, und die Seite sagt einmal, wer es einrichten kann.
+
+Verdient ein Schweregrad etwas anderes, öffnet **Für einige Schweregrade anders**, die Schaltfläche neben dem Titel, die unten beschriebenen Tabs und Karten. Eine Karte, die von Ihrem Ablauf abweicht, ist mit **Weicht vom Ablauf ab** markiert. Die Seite öffnet sich weiterhin mit Ihren Schritten und nennt darunter jede abweichende Karte und was sie stattdessen tut. **Änderungen speichern** lässt diese Karten, wie sie sind; **Diesen Ablauf für jeden Schweregrad verwenden** am Ende dieser Liste gibt auch ihnen Ihren Ablauf, nachdem es die Karten genannt hat, die ihre Abweichung verlieren. Ein Schweregrad, den Ihr Projekt archiviert hat, behält seine eigenen Regeln.
+
+Eine Bereitschaftsrichtlinie entscheidet, wer alarmiert wird und wann ihre nächste Stufe kommt. Wie Sie erreicht werden, ist dieser Ablauf, für jede Richtlinie, die Sie alarmiert.
 
 ## Die vier Tabs
 
-**Benutzereinstellungen → Bereitschaftsregeln** hat einen Tab für jede Art von Alarm. Jeder Tab hat eine Karte pro Schweregrad, benannt und eingefärbt, wie Ihr Projekt es festgelegt hat:
+**Benutzereinstellungen → Wie ich erreichbar bin** hat einen Tab für jede Art von Alarm. Jeder Tab hat eine Karte pro Schweregrad, benannt und eingefärbt, wie Ihr Projekt es festgelegt hat:
 
 | Tab | Alarme für | Karten für |
 | --- | --- | --- |
@@ -43,7 +95,7 @@ Ein Schweregrad, den Ihr Projekt archiviert hat, steht nach den anderen, markier
 
 ## Die Regeln, mit denen Sie starten
 
-Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS.
+Jede Methode, die Sie verifizieren, erhält eine Regel auf jeder Karte jedes Tabs, die gesendet wird, sobald Sie alarmiert werden. Ihre Anmelde-E-Mail hat sie seit dem Tag Ihres Beitritts, damit ein Alarm Sie immer erreicht. Verifizieren Sie eine Telefonnummer für SMS, und jeder Alarm schickt Ihnen auch eine SMS. Hat Ihr Projekt einen Standardablauf, folgt eine Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
 
 Das ist ein sicherer Start und meist zu viel. Kürzen Sie es auf das, was jeder Schweregrad verdient:
 
@@ -55,12 +107,24 @@ Das ist ein sicherer Start und meist zu viel. Kürzen Sie es auf das, was jeder 
 
 Ihre eigenen Regeln haben keine Ruhezeiten: Lassen Sie niedrige Schweregrade bei E-Mail, oder bei einer Push-Regel auf **Normal**, damit sie Sie nie wecken. Damit eine Alarmierung mit niedrigem Schweregrad für alle auf die Arbeitszeiten wartet, stellen Sie die Bereitschaftsregel, die sie auslöst, auf **Nur während der Arbeitszeiten**: siehe [Bereitschaftsregeln](/docs/alerts/settings#bereitschaftsregeln).
 
+## Der Standardablauf
+
+Ein Projekt kann einen Standardablauf haben: wie ein Mitglied alarmiert wird, sobald es einen Weg verifiziert, über den es erreichbar ist. Ein Projektinhaber oder Projektadministrator legt ihn in **Standardablauf für neue Mitglieder** fest, eingeklappt unter **Weitere Einstellungen** auf **Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle**, mit Kanälen statt mit den Geräten einzelner Personen: zum Beispiel sofort Push und nach 5 Minuten ein Telefonanruf.
+
+Mit einem Standardablauf erhält eine Methode, die Sie verifizieren, eine Regel bei jedem Schritt ihres Kanals, auf jeder Karte jedes Tabs, und ein Kanal, den der Ablauf auslässt, erhält keine. Regeln, die Sie bereits haben, werden nie geändert, und ein Alarm, der keine Regel findet, fällt weiterhin auf Ihre verifizierten Methoden zurück.
+
+Um ihn Mitgliedern zu geben, die bereits Regeln haben, verwendet ein Administrator **Standardablauf anwenden** auf der Seite Einsatzbereitschaft: siehe [Den Standardablauf anwenden](/docs/on-call/readiness#den-standardablauf-anwenden). Jedes von ihnen erhält eine E-Mail.
+
+Um ihm selbst zu folgen, klicken Sie auf **Mit dem Standardablauf beginnen**, neben **Für einige Schweregrade anders**. Ihre Schritte werden die des Standardablaufs, mit Ihren eigenen verifizierten Methoden: Ein Weg, den Sie nicht verifiziert haben, wird ausgelassen und genannt, und an seiner Stelle behalten Sie Ihre eigenen Schritte. Nichts ändert sich, bevor Sie auf **Änderungen speichern** klicken.
+
+**Telefon für Personen im Bereitschaftsdienst**, daneben, verlangt von allen im Bereitschaftsdienst eine verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp. Solange Sie keine haben, sagt diese Seite es über **Telefon hinzufügen**, und Einsatzbereitschaft und Einrichtungsstatus nennen Sie. Niemand wird ausgesperrt.
+
 ## Eine Regel hinzufügen
 
 :::steps
 ### Die Karte öffnen
 
-Gehen Sie zu **Benutzereinstellungen → Bereitschaftsregeln**, öffnen Sie den Tab für die Art von Alarm und suchen Sie die Karte des Schweregrads.
+Gehen Sie zu **Benutzereinstellungen → Wie ich erreichbar bin**, öffnen Sie den Tab für die Art von Alarm und suchen Sie die Karte des Schweregrads.
 
 ### Die Methode wählen
 
@@ -92,11 +156,11 @@ Eine Regel, die ein Telefon alarmiert, legt fest, wie ihr Push klingt:
 | **Kritische Warnung** | Klingelt auch, wenn das Telefon lautlos ist oder „Nicht stören“ an ist, sobald Critical On-Call Alerts in der App OneUptime On-Call eingeschaltet ist. Eine neue Telefonregel beginnt hier. |
 | **Normal** | Folgt den Ton-, Lautlos- und „Nicht stören“-Einstellungen des Telefons. |
 
-Eine Push-Regel, für ein Telefon oder einen Browser, kann ihren Push auch wiederholen, bis jemand bestätigt: **Nicht wiederholen**, die Voreinstellung, oder **Jede Minute**, **Alle 2 Minuten**, **Alle 3 Minuten**, **Alle 5 Minuten**, **Alle 10 Minuten**, **Alle 15 Minuten** oder **Alle 30 Minuten**. Sie wiederholt bis zu 10 weitere Male und stoppt, sobald der Vorfall, die Warnung oder die Episode bestätigt ist. Siehe [Kritische Bereitschaftswarnungen](/docs/self-hosted/push-notifications#kritische-bereitschaftsalarme-stummmodus-durchbrechen).
+Eine Push-Regel, für ein Telefon oder einen Browser, kann ihren Push auch wiederholen, bis jemand bestätigt: **Nicht wiederholen**, die Voreinstellung, oder **Jede Minute**, **Alle 2 Minuten**, **Alle 3 Minuten**, **Alle 5 Minuten**, **Alle 10 Minuten**, **Alle 15 Minuten** oder **Alle 30 Minuten**. Sie wiederholt bis zu 10 weitere Male und stoppt, sobald der Vorfall, die Warnung oder die Episode bestätigt ist. Eine Alarmierung, die nach einer Bestätigung weitergeht, etwa eine erneute Alarmierung, wiederholt sich, bis jemand antwortet, den sie alarmiert hat, oder bis der Vorfall, die Warnung oder die Episode behoben ist: [Wenn mehrere Richtlinien alarmieren](/docs/on-call/policies#wenn-mehrere-richtlinien-alarmieren) nennt sie. Siehe [Kritische Bereitschaftswarnungen](/docs/self-hosted/push-notifications#kritische-bereitschaftsalarme-stummmodus-durchbrechen).
 
 ## Wenn ein Schweregrad keine Regel hat
 
-Ein Schweregrad, den Ihr Projekt später hinzufügt, erhält innerhalb weniger Minuten Regeln, gebildet aus dem, was Sie auf diesem Tab bereits gewählt haben: dieselben Methoden, nach denselben Wartezeiten. Hatten Sie auf diesem Tab keine Regeln, erhält er Ihre verifizierte E-Mail, sofort.
+Ein Schweregrad, den Ihr Projekt später hinzufügt, erhält innerhalb weniger Minuten Regeln, gebildet aus dem, was Sie auf diesem Tab bereits gewählt haben: dieselben Methoden, nach denselben Wartezeiten, und ein Push, der genauso klingt und sich genauso wiederholt. Hatten Sie auf diesem Tab keine Regeln, erhält er Ihre verifizierte E-Mail, sofort. Hat Ihr Projekt einen Standardablauf, folgt Ihre E-Mail stattdessen ihm: siehe [Der Standardablauf](#der-standardablauf).
 
 Ein Alarm, der trotzdem keine Regel findet, geht dennoch an Ihre verifizierten Methoden, und Sie erhalten darüber eine E-Mail; siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
 
@@ -105,12 +169,12 @@ Die API kann eine Opt-out-Regel speichern, mit gesetztem `isOptOut` und ohne Met
 :::
 
 :::details Den Rückfall für ein ganzes Projekt ausschalten
-Ein Projekteigentümer oder jemand mit **Manage Billing** kann über die API `disableOnCallNotificationFallback` des Projekts setzen. Ein Alarm, der keine Regel findet, wird dann nicht zugestellt, und sein Protokoll sagt, dass der Benutzer Regeln unter **Benutzereinstellungen → Bereitschaftsregeln** hinzufügen sollte.
+Ein Projektinhaber oder jemand mit **Manage Billing** kann über die API `disableOnCallNotificationFallback` des Projekts setzen. Ein Alarm, der keine Regel findet, wird dann nicht zugestellt, und sein Protokoll sagt, dass der Benutzer Regeln unter **Benutzereinstellungen → Wie ich erreichbar bin** hinzufügen sollte.
 :::
 
 ## Regeln eines Teammitglieds
 
-Projekteigentümer und Admins können dieselbe Seite für jeden im Projekt ansehen und ändern: Unter **Benutzer** öffnen sie die Person und dann **Bereitschaftsregeln** im Abschnitt **Bereitschaft**. **Einsatzbereitschaft** daneben zeigt, ob jeder Schweregrad die Person erreicht. Wenn jemand anderes Ihre Regeln hinzufügt, ändert oder löscht, erhalten Sie darüber eine E-Mail, und jede Änderung steht im Audit-Log des Projekts.
+Projektinhaber und Projektadministratoren können dieselbe Seite für jeden im Projekt ansehen und ändern: Unter **Benutzer** öffnen sie die Person und dann **Wie ich erreichbar bin** im Abschnitt **Bereitschaft**. **Einsatzbereitschaft** daneben zeigt, ob jeder Schweregrad die Person erreicht. Wenn jemand anderes Ihre Regeln hinzufügt, ändert oder löscht, erhalten Sie darüber eine E-Mail, und jede Änderung steht im Audit-Log des Projekts.
 
 ## Fehlerbehebung
 

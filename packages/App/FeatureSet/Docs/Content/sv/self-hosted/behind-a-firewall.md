@@ -44,7 +44,7 @@ Om de jourhavandes telefoner inte kan använda ditt VPN publicerar du sidorna so
 | --- | --- | --- |
 | GET | `/l/*` | De korta länkarna i SMS och i meddelanden i WhatsApp och Telegram |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | Sidan som visar vad larmet gäller, med knappen **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | Knappen **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | Knappen **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Valfritt: sidan som skickar larmet vidare till nästa person |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Valfritt: dess knapp |
 | GET | `/oneuptime-assets/*` | Typsnitt, stilar och logotyp för de sidorna |
@@ -73,7 +73,7 @@ Att skicka larm kräver bara utgående HTTPS till `api.telegram.org`. Att koppla
 
 ### Twilio
 
-När en jourhavande trycker 1 för att bekräfta ett samtal postar Twilio knapptryckningen till `POST /api/user-notification-log-timeline/call/gather-input/*`. Twilios webhook-adresser ändras, om inte din Twilio-utgåva innehåller [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Uppdateringar om SMS-leverans och inkommande samtal beskrivs i [Twilio-integration](/docs/self-hosted/twilio-integration).
+När en jourhavande trycker 1 för att bekräfta ett samtal postar Twilio knapptryckningen till `POST /api/user-notification-log-timeline/call/gather-input/*`. Twilios webhook-adresser ändras, om inte din Twilio-utgåva innehåller [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Uppdateringar om SMS-leverans, samtalsresultat och inkommande samtal beskrivs i [Twilio-integration](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 

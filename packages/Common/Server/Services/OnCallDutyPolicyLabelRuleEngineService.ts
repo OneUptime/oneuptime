@@ -1,3 +1,5 @@
+import RuleAddedLabels from "../Utils/Rules/RuleAddedLabels";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RuleRecordScope from "../Utils/Rules/RuleRecordScope";
 import Label from "../../Models/DatabaseModels/Label";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -75,7 +77,7 @@ class OnCallDutyPolicyLabelRuleEngineServiceClass
         rules: rules,
       });
     } catch (error) {
-      logger.error(`Error applying on-call duty policy label rules: ${error}`, {
+      logger.error(`Error applying on-call policy label rules: ${error}`, {
         projectId: onCallDutyPolicy.projectId?.toString(),
         onCallDutyPolicyId: onCallDutyPolicy.id?.toString(),
       } as LogAttributes);
@@ -97,9 +99,10 @@ class OnCallDutyPolicyLabelRuleEngineServiceClass
       return await this.applyRules({
         onCallDutyPolicy: data.resource,
         rules: data.rules,
+        props: data.props,
       });
     } catch (error) {
-      logger.error(`Error running on-call duty policy label rules: ${error}`, {
+      logger.error(`Error running on-call policy label rules: ${error}`, {
         projectId: data.resource.projectId?.toString(),
         onCallDutyPolicyId: data.resource.id?.toString(),
       } as LogAttributes);
@@ -112,6 +115,8 @@ class OnCallDutyPolicyLabelRuleEngineServiceClass
   private async applyRules(data: {
     onCallDutyPolicy: OnCallDutyPolicy;
     rules: Array<OnCallDutyPolicyLabelRule>;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { onCallDutyPolicy, rules } = data;
 
@@ -196,11 +201,12 @@ class OnCallDutyPolicyLabelRuleEngineServiceClass
       return RuleApplicationResultUtil.alreadyApplied();
     }
 
-    await OnCallDutyPolicyService.getRepository()
-      .createQueryBuilder()
-      .relation(OnCallDutyPolicy, "labels")
-      .of(onCallDutyPolicy.id.toString())
-      .add(newLabelIds);
+    await RuleAddedLabels.add({
+      service: OnCallDutyPolicyService,
+      resourceId: onCallDutyPolicy.id,
+      labelIds: newLabelIds,
+      props: data.props,
+    });
 
     const mergedLabelIds: Set<string> = new Set([
       ...existingLabelIds,
@@ -295,7 +301,7 @@ class OnCallDutyPolicyLabelRuleEngineServiceClass
       return RulePatternMatchUtil.testRegex(pattern, value);
     } catch {
       logger.warn(
-        `Invalid regex in on-call duty policy label rule ${rule.id}: ${pattern}`,
+        `Invalid regex in on-call policy label rule ${rule.id}: ${pattern}`,
       );
       return false;
     }

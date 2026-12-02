@@ -44,6 +44,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
+import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
 
 /*
  * ---------------------------------------------------------------------------
@@ -304,6 +305,8 @@ function resourceRoundRow(
     projectId: PROJECT_ID,
     incidentId: INCIDENT_ID,
     status: AutoRemediationSuggestionStatus.Suggested,
+    // The row's version, which every write moves on.
+    version: 1,
     suggestionType: AutoRemediationSuggestionType.CommandPlan,
     commandPlan: { commands } as JSONObject,
     verificationWindowMinutes: 15,
@@ -351,6 +354,15 @@ function resourceStatus(
     ...overrides,
   };
 }
+
+/*
+ * The fixes here are for incidents and alerts that are not private, or that
+ * the person reaches: what a fix's buttons ask of a private record's owning
+ * teams (#8913) is RemediationPrivateRecord's own suite.
+ */
+beforeEach(() => {
+  jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(true);
+});
 
 describe("POST /auto-remediation/approve — resource rounds and the resource AI agent", () => {
   let suggestionFindSpy: jest.SpyInstance;
@@ -469,14 +481,18 @@ describe("POST /auto-remediation/approve — resource rounds and the resource AI
       });
     });
 
-    test("the project is read for Enable AI alone — never for a retired switch", async () => {
+    test("the project is read for Enable AI and the two-approvals rule alone — never for a retired switch", async () => {
       await callApprove();
 
       expect(projectFindSpy).toHaveBeenCalledTimes(1);
       expect(projectFindSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           id: PROJECT_ID,
-          select: { _id: true, enableAi: true },
+          select: {
+            _id: true,
+            enableAi: true,
+            requireTwoApprovalsForRiskierFixes: true,
+          },
           props: expect.objectContaining({ isRoot: true }),
         }),
       );
@@ -714,6 +730,37 @@ describe("POST /auto-remediation/approve — resource rounds and the resource AI
         "Command 1 is denied by the Docker host command policy",
       );
       expect(error.message).toContain("Nothing ran.");
+    });
+
+    // A kind in the middle of the refusal reads as a sentence says it (#8133).
+    test("names a host's policy the host command policy, never the Host one", async () => {
+      statusSpy.mockResolvedValue(
+        resourceStatus(
+          { resourceType: AiResourceType.Host },
+          { resourceType: AiResourceType.Host },
+        ),
+      );
+      mockRow(
+        resourceRoundRow(
+          [
+            resourceCommandJson({
+              runnerNameSnapshot: "Host AI agent",
+              resourceType: AiResourceType.Host,
+              command: "docker ps",
+              rollbackCommand: undefined,
+            }),
+          ],
+          { resourceType: AiResourceType.Host },
+        ),
+      );
+
+      const error: BadDataException = expectRefusedBeforeClaim(
+        await callApprove(),
+      );
+      expect(error.message).toContain(
+        "Command 1 is denied by the host command policy",
+      );
+      expect(error.message).not.toContain("the Host command policy");
     });
 
     test("refuses a command the agent's write scope rules out, with the next step", async () => {

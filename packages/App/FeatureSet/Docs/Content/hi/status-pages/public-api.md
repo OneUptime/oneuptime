@@ -1,6 +1,6 @@
 # सार्वजनिक API
 
-हर स्थिति पृष्ठ कुछ रीड-ओनली JSON एंडपॉइंट का जवाब देता है: उसका अवलोकन, सारांश, अपटाइम, घटनाएं, एपिसोड, अनुसूचित रखरखाव इवेंट और घोषणाएं। ये वही एंडपॉइंट हैं जिन्हें स्थिति पृष्ठ खुद लोड करता है, इसलिए वे ठीक वही लौटाते हैं जो किसी विज़िटर को दिखता है, और सार्वजनिक पृष्ठ के लिए किसी API कुंजी की ज़रूरत नहीं होती। इनका इस्तेमाल अपनी स्थिति को अपने ऐप, किसी चैट बॉट या दीवार पर लगी स्क्रीन में दिखाने के लिए करें।
+हर स्थिति पृष्ठ कुछ रीड-ओनली JSON एंडपॉइंट का जवाब देता है: उसका अवलोकन, सारांश, अपटाइम, घटनाएं, एपिसोड, रखरखाव इवेंट और घोषणाएं। ये वही एंडपॉइंट हैं जिन्हें स्थिति पृष्ठ खुद लोड करता है, इसलिए वे ठीक वही लौटाते हैं जो किसी विज़िटर को दिखता है, और सार्वजनिक पृष्ठ के लिए किसी API कुंजी की ज़रूरत नहीं होती। इनका इस्तेमाल अपनी स्थिति को अपने ऐप, किसी चैट बॉट या दीवार पर लगी स्क्रीन में दिखाने के लिए करें।
 
 :::cards
 - [एंडपॉइंट](#एंडपॉइंट): पृष्ठ जो कुछ दिखाता है, उसके हर हिस्से के लिए एक एंडपॉइंट।
@@ -57,8 +57,8 @@ flowchart TB
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | एक घटना। |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | एक एपिसोड। |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध अनुसूचित रखरखाव इवेंट, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | एक अनुसूचित रखरखाव इवेंट। |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध रखरखाव इवेंट, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | एक रखरखाव इवेंट। |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घोषणाएं। |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | एक घोषणा। |
 
@@ -70,9 +70,13 @@ flowchart TB
 
 **पृष्ठ कौन-सी घटनाएं लौटाता है।** घटनाओं का एंडपॉइंट पृष्ठ के मॉनिटरों की घटनाएं लौटाता है, उनमें से वे घटाकर जो दूसरे स्थिति पृष्ठों तक सीमित हैं, और अगर पृष्ठ सिर्फ़ अपने तक सीमित घटनाएं दिखाता है, तो वे सभी घटनाएं भी घटाकर जो इस पृष्ठ तक सीमित नहीं हैं (देखें [हर ऑडियंस के लिए एक स्थिति पृष्ठ](/docs/status-pages/one-status-page-per-audience))। कोई घटना किन पृष्ठों तक सीमित है, यह जवाब में कभी शामिल नहीं होता।
 
+**पृष्ठ अपनी घटनाओं को कैसे रखता है।** अवलोकन और घटना व एपिसोड की सूचियाँ पृष्ठ का मोड `incidentListMode` में बताती हैं: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, या उस पृष्ठ के अवलोकन पर `None` जो दोनों में से कुछ नहीं दिखाता। जब पृष्ठ घटनाएँ और एपिसोड दोनों दिखाता है, तो `episodes` और `activeEpisodes` में हर एपिसोड के साथ `incidents` होता है: उसकी वे घटनाएँ जो पृष्ठ दिखाता है, सबसे नई पहले, हर एक अपने `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` और `monitors` के साथ। तब अपनी ID से पढ़ी गई घटना के साथ `partOfEpisodes` होता है: हर वह एपिसोड जिसका वह हिस्सा है, अपने `_id` और `title` के साथ। एपिसोड के अनुसार समूहित होने पर, यानी **घटनाएं एपिसोड के अनुसार समूहित करके दिखाएं** चालू होने पर, पृष्ठ एपिसोड को एक कार्ड के रूप में बनाता है और उसकी घटनाओं को घटना कार्डों से बाहर रखता है, और जिस एपिसोड में ऐसी कोई घटना नहीं है उसे सूचियों से बाहर रखा जाता है; `incidents` और `activeIncidents` में फिर भी पृष्ठ पर दिखने वाली हर घटना रहती है, इसलिए एपिसोड को अनदेखा करने वाला पाठक कोई घटना नहीं चूकता। जहाँ भी कोई घटना या एपिसोड अपने `monitors` बताता है, वे केवल पृष्ठ के अपने मॉनिटर होते हैं।
+
 ## अवलोकन पढ़ें
 
 अवलोकन पूरे पृष्ठ के लिए एक रिक्वेस्ट है। यह वही डेटा है जिसे स्थिति पृष्ठ बनाता है, और यह ज़्यादा से ज़्यादा 15 सेकंड पुराना होता है।
+
+अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया।
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-समग्र स्थिति पृष्ठ के मॉनिटरों और मॉनिटर समूहों की मौजूदा स्थितियों में सबसे खराब होती है, यानी सबसे ऊंची प्राथमिकता वाली। एक मॉनिटर स्थिति ऐसी दिखती है:
+समग्र स्थिति पृष्ठ के मॉनिटरों और मॉनिटर समूहों की मौजूदा स्थितियों में सबसे खराब होती है, यानी सबसे ऊंची प्राथमिकता वाली। जिन संसाधनों को पृष्ठ **निगरानी नहीं** के रूप में दिखाता है, और जो `notMonitoredResourceIds` में सूचीबद्ध हैं, वे इसमें नहीं गिने जाते। एक मॉनिटर स्थिति ऐसी दिखती है:
 
 ```json
 {
@@ -127,23 +131,27 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 
 | कुंजी | इसमें क्या होता है |
 | --- | ------------- |
-| `overallStatus` | पृष्ठ की समग्र स्थिति, ऊपर जैसी एक मॉनिटर स्थिति। जिस पृष्ठ पर कुछ नहीं होता, उसे प्रोजेक्ट की सबसे कम प्राथमिकता वाली स्थिति मिलती है। |
+| `overallStatus` | पृष्ठ की समग्र स्थिति, ऊपर जैसी एक मॉनिटर स्थिति। जिस पृष्ठ पर कुछ नहीं होता, उसे प्रोजेक्ट की सबसे कम प्राथमिकता वाली स्थिति मिलती है, और जिस पृष्ठ के सभी संसाधन **निगरानी नहीं** हैं, उसे `null` मिलता है। |
 | `statusPage` | पृष्ठ की सार्वजनिक सेटिंग्स: उसका शीर्षक, विवरण, ब्रांडिंग और वह क्या दिखाता है। |
 | `statusPageResources` | हर संसाधन: उसका डिस्प्ले नाम, विवरण, समूह, मॉनिटर या मॉनिटर समूह, और डिस्प्ले विकल्प। |
 | `resourceGroups` | समूह, नेस्टेड समूहों के लिए `parentStatusPageGroupId` के साथ। |
 | `monitorStatuses` | प्रोजेक्ट की हर मॉनिटर स्थिति, सबसे कम प्राथमिकता से सबसे ऊंची तक। |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | पृष्ठ पर हर मॉनिटर समूह की मौजूदा स्थिति, और उसमें शामिल मॉनिटर। |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `notMonitoredResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी निगरानी बंद है, या ऐसा मॉनिटर समूह जिसके सभी मॉनिटरों की निगरानी बंद है। इसमें `notMonitoredYetResourceIds` के संसाधन भी शामिल हैं। ये कोई स्थिति तय नहीं करते, और ऐसे समूह की `monitorGroupCurrentStatuses` में कोई प्रविष्टि नहीं होती। |
+| `notMonitoredYetResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **अभी तक निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी अभी तक कोई जांच नहीं हुई और जो अब भी उसी चालू स्थिति में है जिसमें हर मॉनिटर शुरू होता है, या ऐसा मॉनिटर समूह जिसके किसी भी मॉनिटर की अभी तक जांच नहीं हुई। |
+| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलाव, और प्रोजेक्ट की घटना स्थितियां। |
 | `timelineIncidents` | अपटाइम बार की अवधि की घटनाएं, सुलझी हुई भी, बार के टूलटिप के लिए। |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | घटना एपिसोड के लिए यही सब। |
-| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | अनुसूचित रखरखाव इवेंट जो अभी आने वाले हैं या चल रहे हैं, उनके सार्वजनिक नोट और स्थिति बदलाव। |
-| `timelineScheduledMaintenanceEvents` | अपटाइम बार की अवधि के वे अनुसूचित रखरखाव इवेंट जो शुरू हो चुके हैं, जारी या समाप्त, बार के टूलटिप और हर दिन के डायलॉग के लिए: पृष्ठ पर दिखने वाले इवेंट जिनमें पृष्ठ का कोई मॉनिटर शामिल है, हर एक के साथ केवल पृष्ठ के मॉनिटर। |
+| `timelineEpisodes` | ऐसे पृष्ठ पर जो एपिसोड दिखाता है पर घटनाएँ नहीं, वह जो अपटाइम बार के टूलटिप और हर दिन के डायलॉग इसके बजाय दिखाते हैं: बार की अवधि में हर घटना के पीछे का एपिसोड, उसकी हर उस घटना के केवल `declaredAt` और पृष्ठ के `monitors` के साथ जिसे पृष्ठ अपने-आप में दिखाता। बाकी हर पृष्ठ पर खाली। |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | घटना एपिसोड के लिए यही सब। हर एपिसोड के साथ `monitors` होते हैं, पृष्ठ के वे मॉनिटर जिन पर उसकी दिखने वाली घटनाएँ हैं, और जब पृष्ठ घटनाएँ भी दिखाता है, तो `incidents` भी। |
+| `incidentListMode` | पृष्ठ अपनी घटनाओं और एपिसोड को कैसे रखता है: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` या `None`। |
+| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | रखरखाव इवेंट जो अभी आने वाले हैं या चल रहे हैं, उनके सार्वजनिक नोट और स्थिति बदलाव। |
+| `timelineScheduledMaintenanceEvents` | अपटाइम बार की अवधि के वे रखरखाव इवेंट जो शुरू हो चुके हैं, जारी या समाप्त, बार के टूलटिप और हर दिन के डायलॉग के लिए: पृष्ठ पर दिखने वाले इवेंट जिनमें पृष्ठ का कोई मॉनिटर शामिल है, हर एक के साथ केवल पृष्ठ के मॉनिटर। |
 | `activeAnnouncements` | अभी दिख रही घोषणाएं: शुरू हो चुकी और खत्म नहीं हुई। |
 
 ## सारांश पढ़ें
 
-सारांश वह अवलोकन है जिसे उतना छोटा किया गया है जितना कोई मॉनिटरिंग टूल किसी पृष्ठ से पूछता है: हर संसाधन की स्थिति, और क्या कोई जारी अनुसूचित रखरखाव इवेंट उसे प्रभावित करता है। पृष्ठ चाहे जितना इतिहास दिखाए, यह छोटा रहता है, और किसी दूसरे OneUptime का [बाहरी स्थिति पृष्ठ मॉनिटर](/docs/monitor/external-status-page-monitor#oneuptime-स्थिति-पृष्ठ) यही पढ़ता है। यह उसी कैश से आता है जिससे अवलोकन आता है, उन्हीं पहुँच नियमों के बाद।
+सारांश वह अवलोकन है जिसे उतना छोटा किया गया है जितना कोई मॉनिटरिंग टूल किसी पृष्ठ से पूछता है: हर संसाधन की स्थिति, और क्या कोई जारी रखरखाव इवेंट उसे प्रभावित करता है। पृष्ठ चाहे जितना इतिहास दिखाए, यह छोटा रहता है, और किसी दूसरे OneUptime का [बाहरी स्थिति पृष्ठ मॉनिटर](/docs/monitor/external-status-page-monitor#oneuptime-स्थिति-पृष्ठ) यही पढ़ता है। यह उसी कैश से आता है जिससे अवलोकन आता है, उन्हीं पहुँच नियमों के बाद।
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 
 | कुंजी | सारांश में क्या होता है |
 | --- | -------------- |
-| `overallStatus` | पृष्ठ की समग्र स्थिति, जैसी उसका बैनर दिखाता है: `name`, `color` और `isOperational`। |
-| `resources` | पृष्ठ पर दिखने वाला हर संसाधन, उसी क्रम में: पृष्ठ पर उसका `name`, ऊपर के समूहों सहित उसका `groupName`, उसका `currentStatus`, और `isUnderMaintenance`। |
-| `activeIncidents` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएँ, हर एक के साथ उन संसाधनों के `affectedResourceIds` जिन्हें वह प्रभावित करती है। |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | जारी और आने वाले अनुसूचित रखरखाव इवेंट, हर एक के साथ उसके `affectedResourceIds`। |
+| `overallStatus` | पृष्ठ की समग्र स्थिति, जैसी उसका बैनर दिखाता है: `name`, `color` और `isOperational`। जब पृष्ठ का हर संसाधन **निगरानी नहीं** होता, तो `null`। |
+| `resources` | पृष्ठ पर दिखने वाला हर संसाधन, उसी क्रम में: पृष्ठ पर उसका `name`, ऊपर के समूहों सहित उसका `groupName`, उसका `currentStatus`, `isMonitored`, और `isUnderMaintenance`। |
+| `activeIncidents` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएँ, हर एक के साथ उन संसाधनों के `affectedResourceIds` जिन्हें वह प्रभावित करती है।ऐसे पृष्ठ पर जो एपिसोड दिखाता है पर घटनाएँ नहीं, उसके सक्रिय एपिसोड, जिन्हें उसका अवलोकन उसकी सक्रिय घटनाओं के रूप में दिखाता है। |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | जारी और आने वाले रखरखाव इवेंट, हर एक के साथ उसके `affectedResourceIds`। |
 
-जब पृष्ठ किसी संसाधन की स्थिति नहीं दिखाता, तो उसका `currentStatus` `null` होता है। जब तक कोई जारी इवेंट संसाधन के किसी मॉनिटर या उसके मॉनिटर समूह के किसी मॉनिटर का नाम लेता है, `isUnderMaintenance` `true` रहता है, चाहे वे मॉनिटर किसी भी स्थिति में हों।
+जब पृष्ठ किसी संसाधन की स्थिति नहीं दिखाता, और जब `isMonitored` `false` होता है, तो उसका `currentStatus` `null` होता है: तब संसाधन की कोई जाँच नहीं होती, क्योंकि उसके मॉनिटर की निगरानी बंद है या उसके मॉनिटर समूह के हर मॉनिटर की निगरानी बंद है, इसलिए पृष्ठ उसे **निगरानी नहीं** के रूप में दिखाता है, या अभी तक उसकी कोई जांच नहीं हुई, इसलिए पृष्ठ उसे **अभी तक निगरानी नहीं** के रूप में दिखाता है। जब तक कोई जारी इवेंट संसाधन के किसी मॉनिटर या उसके मॉनिटर समूह के किसी मॉनिटर का नाम लेता है, `isUnderMaintenance` `true` रहता है, चाहे वे मॉनिटर किसी भी स्थिति में हों।
 
 ## किसी तारीख-सीमा का अपटाइम
 
@@ -276,7 +285,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ for group in uptime["groupUptimes"]:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,6 +337,7 @@ for group in uptime["groupUptimes"]:
 | `groupUptimes` | हर समूह के लिए एक एंट्री। किसी समूह के `uptimePercent` और `currentStatus` उसके नीचे के हर संसाधन को कवर करते हैं, नेस्टेड समूहों सहित; उसका `statusPageResourceUptimes` सिर्फ़ सीधे उसमें मौजूद संसाधनों को सूचीबद्ध करता है। `parentStatusPageGroupId` से ट्री दोबारा बनाएं। |
 | `uptimePercent` | संसाधन या समूह की अपनी परिशुद्धता तक राउंड किया गया। `null`, जब संसाधन या समूह अपटाइम प्रतिशत नहीं दिखाता। |
 | `currentStatus` | `null`, जब संसाधन या समूह अपनी मौजूदा स्थिति नहीं दिखाता। |
+| `isMonitored` | `false`, जब पृष्ठ संसाधन को **निगरानी नहीं** के रूप में दिखाता है, और किसी समूह के लिए तब, जब उसके नीचे का हर संसाधन ऐसा हो। तब उसका `currentStatus` `null` होता है। |
 
 समय डाउनटाइम के रूप में तब गिना जाता है जब उसकी मॉनिटर स्थिति पृष्ठ की **डाउनटाइम के रूप में गिना जाता है** स्थितियों में से एक हो।
 
@@ -338,7 +351,7 @@ for group in uptime["groupUptimes"]:
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | एंडपॉइंट | जवाब में कुंजियां |
 | -------- | -------------------- |
-| घटनाएं | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| एपिसोड | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| अनुसूचित रखरखाव इवेंट | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
+| घटनाएं | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| एपिसोड | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| रखरखाव इवेंट | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
 | घोषणाएं | `announcements`, `statusPageResources`, `monitorsInGroup` |
 
 एक आइटम वाली रिक्वेस्ट उन्हीं कुंजियों के साथ जवाब देती है, जिनमें वह एक रिकॉर्ड होता है।
@@ -398,9 +411,9 @@ for incident in incidents:
 
 ## स्थिति पृष्ठ पढ़ने के दूसरे तरीके
 
-- **RSS।** हर स्थिति पृष्ठ `/rss` देता है, जो उसकी घटनाओं, घोषणाओं और अनुसूचित रखरखाव इवेंट का फ़ीड है, और हर आइटम पर वही तारीख़ होती है जो पृष्ठ पर है। देखें [embed होने वाला badge और RSS feed](/docs/status-pages/index#एम्बेड-करने-योग्य-बैज-और-rss-फ़ीड)।
+- **RSS।** हर स्थिति पृष्ठ `/rss` देता है, जो उसकी घटनाओं और एपिसोड, घोषणाओं और रखरखाव इवेंट का फ़ीड है, हर आइटम पर वही तारीख़ होती है जो पृष्ठ पर है, और उसकी घटनाएँ वैसे ही रखी जाती हैं जैसे पृष्ठ उन्हें रखता है। देखें [embed होने वाला badge और RSS feed](/docs/status-pages/index#एम्बेड-करने-योग्य-बैज-और-rss-फ़ीड)।
 - **llms.txt।** `/rss` के साथ ही हर स्थिति पृष्ठ `/llms.txt` भी देता है, जो AI एजेंटों को RSS फ़ीड और अवलोकन JSON का पता बताता है।
-- **MCP।** AI एजेंट OneUptime के MCP सर्वर `https://oneuptime.com/mcp` के ज़रिए बिना API कुंजी के पृष्ठ पढ़ सकते हैं, पृष्ठ की ID या डोमेन को `statusPageIdOrDomain` के रूप में देकर। यह डिफ़ॉल्ट रूप से चालू रहता है; इसे पृष्ठ के साइड मेन्यू में **एआई → MCP** के तहत **MCP सर्वर सक्षम करें** से बंद करें। देखें [MCP सर्वर](/docs/ai/mcp-server)।
+- **MCP।** AI एजेंट OneUptime के MCP सर्वर `https://oneuptime.com/mcp` के ज़रिए बिना API कुंजी के पृष्ठ पढ़ सकते हैं, पृष्ठ की ID या डोमेन को `statusPageIdOrDomain` के रूप में देकर। यह डिफ़ॉल्ट रूप से चालू रहता है; इसे पृष्ठ के साइड मेन्यू में **उन्नत → साझाकरण और रिपोर्ट** (**MCP** टैब पर) के तहत **MCP सर्वर सक्षम करें** से बंद करें। देखें [MCP सर्वर](/docs/ai/mcp-server)।
 - **REST API।** स्थिति पृष्ठ, संसाधन, सब्सक्राइबर और घोषणाएं बनाने या बदलने के लिए, API कुंजी के साथ [OneUptime API](/docs/api-reference/api-reference) इस्तेमाल करें।
 
 ## अगले कदम

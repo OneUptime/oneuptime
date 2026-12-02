@@ -115,14 +115,28 @@ export interface WorkspacePayloadInlineImage extends WorkspaceMessageBlock {
   fallbackMarkdown: string;
 }
 
+/*
+ * One box to tick. `label` names the field; `optionLabel`, when given, is
+ * what is written beside the box - "Status Page Subscribers" above,
+ * "Notify Status Page Subscribers" beside it - and `label` is written there
+ * otherwise. A Slack box that may be left unticked must be `optional`:
+ * Slack refuses to submit a required one with nothing ticked.
+ */
 export interface WorkspaceCheckboxBlock extends WorkspaceMessageBlock {
   _type: "WorkspaceCheckboxBlock";
   label: string;
   blockId: string;
+  optionLabel?: string | undefined;
   initialValue?: boolean | undefined;
   description?: string | undefined;
   optional?: boolean | undefined;
 }
+
+/*
+ * The value of a Slack box's one option: what a submitted form carries,
+ * among the options ticked, when the box is ticked.
+ */
+export const WORKSPACE_CHECKBOX_TICKED_VALUE: string = "value";
 
 export interface WorkspaceDropdownBlock extends WorkspaceMessageBlock {
   _type: "WorkspaceDropdownBlock";
@@ -184,6 +198,37 @@ export interface WorkspacePayloadMarkdown extends WorkspaceMessageBlock {
    * the text.
    */
   menu?: WorkspacePayloadMenu | undefined;
+  /*
+   * The people the text mentions on purpose, each written in it in its
+   * workspace's own way (WorkspacePayloadMention.text): Microsoft Teams
+   * notifies them only with a mention entity for each, and Mattermost,
+   * which breaks every other "@" of a post, keeps theirs. Only OneUptime's
+   * own code writes one - a person on call, on a rule that asks for it
+   * (issue #7968) - never the text somebody typed.
+   */
+  mentions?: Array<WorkspacePayloadMention> | undefined;
+}
+
+/*
+ * A person a message mentions - notifies - in one workspace, by the account
+ * they connected to OneUptime there.
+ */
+export interface WorkspacePayloadMention {
+  /*
+   * How the message's text writes the mention: "<@U0123ABC>" in Slack,
+   * "<at>Ana Lee</at>" in Microsoft Teams, "@ana.lee" in Mattermost.
+   */
+  text: string;
+  /*
+   * Their account: a Slack user id, a Microsoft Entra object id, a
+   * Mattermost user id.
+   */
+  workspaceUserId: string;
+  /*
+   * The name the mention shows - Teams' <at> text, Mattermost's username -
+   * and the one a notification log says for it.
+   */
+  name: string;
 }
 
 /*
@@ -258,7 +303,11 @@ export default interface WorkspaceMessagePayload {
   channelIds: Array<string>; // Channel ids to send message to.
   messageBlocks: Array<WorkspaceMessageBlock>; // Message to add to blocks.
   workspaceType: WorkspaceType;
-  teamId?: string | undefined; // Team ID for Microsoft Teams
+  /*
+   * The Microsoft Teams team - or, for Slack installed for a whole
+   * Enterprise organization, the workspace - its channel names are in.
+   */
+  teamId?: string | undefined;
   chatIds?: Array<string> | undefined; // Microsoft Teams chat ids (group / personal chats) to send message to.
   /*
    * What a notification, a message preview or a screen reader shows of the

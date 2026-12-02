@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Un widget di dashboard"]
 ```
 
-L'esploratore ha cinque schede:
+L'esploratore ha sei schede:
 
 | Scheda | A cosa serve |
 | --- | --- |
 | **Visualizzatore** | L'elenco delle metriche, ciascuna con un piccolo grafico e il suo ultimo valore. Si apre sull'ultima ora. |
-| **Informazioni** | Quali servizi riportano metriche, e quante. |
+| **Analisi** | Quali servizi riportano metriche, e quante. |
 | **IA** | I problemi che OneUptime trova nelle vostre metriche (troppi valori, bucket dell'istogramma non adatti, metriche mancanti), e ciò che OneUptime AI ha fatto al riguardo. Vedete [Migliorare le metriche e aggiungere quelle mancanti con l'IA](#migliorare-le-metriche-e-aggiungere-quelle-mancanti-con-lia). |
-| **Guida alla configurazione** | Come inviare metriche con OpenTelemetry, usando una delle vostre chiavi di ingestione. |
+| **PromQL** | Interrogate le vostre metriche con PromQL, il linguaggio di query di Prometheus, e collegatevi Grafana. Vedete [Interrogare le metriche con PromQL](/docs/telemetry/promql). |
+| **Guida alla configurazione** | Come inviare metriche con OpenTelemetry, usando una delle vostre chiavi di acquisizione. |
 | **Impostazioni** | **Regole pipeline** e **Regole di registrazione**: che cosa succede alle metriche quando arrivano. |
 
 ## Prima di iniziare
 
-- **Metriche in arrivo.** Inviatele con [OpenTelemetry](/docs/telemetry/open-telemetry), oppure da un agente come il [collector OpenTelemetry per host](/docs/telemetry/host-otel-collector) o l'[agente Kubernetes](/docs/telemetry/kubernetes-agent).
-- **Un ruolo che può leggere la telemetria.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member o Telemetry Viewer, oppure un ruolo personalizzato con il permesso Read Telemetry Service Metrics. Vedere [Telemetria](/docs/permissions/index#telemetria) per sapere quali metriche legge.
+- **Metriche in arrivo.** Inviatele con [OpenTelemetry](/docs/telemetry/open-telemetry), oppure da un agente come il [collector OpenTelemetry per host](/docs/telemetry/host-otel-collector) o l'[agente Kubernetes](/docs/telemetry/kubernetes-agent). Finché non arrivano i primi dati, questa pagina offre **Configurazione guidata**, che vi porta dai primi log, metriche e tracce fino agli avvisi su di essi, accanto a **Invia le tue prime metriche**, la sola guida all'installazione.
+- **Un ruolo che può leggere la telemetria.** Proprietario del progetto, Amministratore del progetto, Membro del progetto, Visualizzatore, Amministratore della telemetria, Membro della telemetria o Visualizzatore della telemetria, oppure un ruolo personalizzato con il permesso Read Metrics. Vedere [Telemetria](/docs/permissions/index#telemetria) per sapere quali metriche legge.
 
 ## Trovare una metrica
 
@@ -55,21 +56,23 @@ Fate clic sulla metrica nel **Visualizzatore**. L'esploratore si apre con una qu
 
 ### Scegliere come aggregarla
 
-In **Aggregate by**, scegliete come vengono combinati i valori di ogni punto del grafico: Avg, il predefinito, Sum, Min, Max, Count, oppure un percentile, P50, P75, P90, P95 o P99. Il percentile di una metrica istogramma, come la durata di una richiesta, viene calcolato dai suoi bucket.
+In **Aggrega per**, scegliete come vengono combinati i valori di ogni punto del grafico: Avg, il predefinito, Sum, Min, Max, Count, oppure un percentile, P50, P75, P90, P95 o P99. Il percentile di una metrica istogramma, come la durata di una richiesta, viene calcolato dai suoi bucket.
 
 ### Filtrarla e raggrupparla
 
-Aprite **Filters & grouping**. **Filter by attributes** conserva i punti dati i cui attributi corrispondono, come una determinata `http.route`, e **Raggruppa per** disegna una linea per ogni valore degli attributi scelti, come una linea per host.
+Aprite **Filtri e raggruppamento**. **Filtra per attributi** conserva i punti dati i cui attributi corrispondono, come una determinata `http.route`, e **Raggruppa per** disegna una linea per ogni valore degli attributi scelti, come una linea per host.
 
 ### Regolare il grafico
 
-Aprite **Display Settings** per scegliere il **Chart type** (linea, area o barre), tracciare un **Warning Threshold** e un **Critical Threshold** sul grafico, oppure attivare **Convert to per-second rate**.
+Aprite **Impostazioni di visualizzazione** per scegliere il **Tipo di grafico** (linea, area o barre), tracciare una **Soglia di avviso** e una **Soglia critica** sul grafico, oppure attivare **Converti in tasso al secondo**.
 :::
 
 > [!TIP]
-> Un contatore che cresce soltanto, come `system.disk.io`, si legge meglio come tasso. Attivate **Convert to per-second rate** per mostrare quanto velocemente cambia invece del suo totale progressivo; l'esploratore lo suggerisce quando riconosce un contatore del genere.
+> Un contatore che cresce soltanto, come `system.disk.io`, si legge meglio come tasso. Attivate **Converti in tasso al secondo** per mostrare quanto velocemente cambia invece del suo totale progressivo; l'esploratore lo suggerisce quando riconosce un contatore del genere.
 
-Ogni query disegna il proprio grafico. Per disegnare una query sullo stesso grafico della precedente, attivate **Overlay with previous query** nelle sue **Display Settings**.
+Ogni query disegna il proprio grafico. Per disegnare una query sullo stesso grafico della precedente, attivate **Sovrapponi alla query precedente** nelle sue **Impostazioni di visualizzazione**.
+
+Un grafico sovrapposto legge il suo asse dei valori di sinistra nell'unità della sua prima query, e vi converte una query in un'altra unità dello stesso tipo, come megabyte su un grafico in gigabyte. Una query in un'unità di un altro tipo, come byte su un grafico in percentuale, viene disegnata su un secondo asse dei valori a destra del grafico, nella sua unità, e la legenda sotto il grafico indica su quale asse è disegnata ciascuna serie. Solo un terzo tipo di unità non rientra in nessuno dei due assi: viene disegnata su una scala propria, senza asse, e sia il grafico sia l'interruttore lo indicano. Leggi i suoi valori nella legenda e nel tooltip.
 
 ## Combinare query con una formula
 
@@ -85,13 +88,17 @@ Fate clic su **Aggiungi formula** e scrivete la **Formula** con le variabili del
 
 Una variabile si può scrivere con o senza il suo `$`, in maiuscolo o minuscolo. Una formula che nomina una query non definita lo segnala invece di disegnare.
 
+Una query che conta ciò che è successo, la somma o il conteggio di un contatore o di un istogramma, non ha alcun punto dati in un passo in cui non è successo nulla, quindi una formula la legge come 0 lì: `$b / $a * 100` disegna 0 in un passo senza errori. Un indicatore, una media o un percentile senza punto dati è sconosciuto, e la formula tralascia quel passo. Tralascia anche un passo in cui nessuna delle sue query ha un punto dati, e uno terminato meno di un minuto fa, i cui ultimi punti dati potrebbero essere ancora in arrivo.
+
+Una serie che un collector ha contrassegnato come obsoleta, perché la sua raccolta è fallita o la serie è scomparsa, non ha alcun punto dati da quel momento fino al suo valore successivo. Un grafico mostra lì un vuoto, mai uno 0, e una media, un minimo o un conteggio del passo legge solo i valori reali.
+
 ## Esplorare intorno a un grafico
 
 I pulsanti sopra i grafici lavorano sull'intervallo di tempo che state guardando:
 
 | Pulsante | Cosa fa |
 | --- | --- |
-| **Registri** | Apre l'[Esploratore log](/docs/telemetry/logs-explorer) per questo intervallo di tempo e i vostri filtri. |
+| **Log** | Apre l'[Esploratore log](/docs/telemetry/logs-explorer) per questo intervallo di tempo e i vostri filtri. |
 | **Tracce** | Apre l'[Esploratore tracce](/docs/telemetry/traces-explorer) per questo intervallo di tempo e i vostri filtri. |
 | **Indagare** | Apre un pannello laterale con i log, le tracce e le eccezioni di questo intervallo di tempo. |
 | **Eventi** | Segna sui grafici gli incidenti e gli avvisi di questo intervallo di tempo. |
@@ -102,13 +109,13 @@ Trascinate su un grafico per ingrandire un momento, e fate doppio clic per torna
 ## Usare ciò che avete rappresentato
 
 - **Azioni → Crea monitor da questa vista** apre un nuovo monitor di metriche con queste query e formule già compilate. Vedere [Monitor metriche](/docs/monitor/metrics-monitor).
-- **Azioni → Add to dashboard** aggiunge il grafico a una dashboard a vostra scelta. Vi serve il permesso di modificare quella dashboard.
+- **Azioni → Aggiungi alla dashboard** aggiunge il grafico a una dashboard a vostra scelta. Vi serve il permesso di modificare quella dashboard.
 - **Copia link** copia un link esattamente a questa vista: query, formule e intervallo di tempo.
 - **Viste salvate** conserva la vista sotto un nome per tutti nel progetto. Il **Visualizzatore** ha le sue viste salvate, per la sua ricerca e i suoi filtri. Le viste salvate funzionano come nell'[Esploratore log](/docs/telemetry/logs-explorer#salvare-una-vista).
 
 ## Informazioni sulle metriche
 
-La scheda **Informazioni** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi di reportistica** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano.
+La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi che inviano dati** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano.
 
 ## Migliorare le metriche e aggiungere quelle mancanti con l'IA
 
@@ -145,8 +152,8 @@ In **Altri campi** una regola sceglie i repository di codice, i server MCP e il 
 
 ### Vedere cosa ha fatto
 
-- **Metriche → IA → Informazioni** elenca ciò che OneUptime ha trovato, ogni rilevamento con le sue prove e **Apri in Metriche**, che apre la sua metrica per il suo servizio, dell'ora in cui è stato trovato. Un servizio senza metriche, o senza metriche per le sue richieste, offre invece **Apri in Tracce**: gli span che le sue metriche misurerebbero.
-- **Metriche → IA → Registri** elenca ogni indagine e ogni pull request, dalla più recente, con lo stato di ciascuna e ciò che ogni indagine ha trovato.
+- **Metriche → IA → Insight** elenca ciò che OneUptime ha trovato, ogni rilevamento con le sue prove e **Apri in Metriche**, che apre la sua metrica per il suo servizio, dell'ora in cui è stato trovato. Un servizio senza metriche, o senza metriche per le sue richieste, offre invece **Apri in Tracce**: gli span che le sue metriche misurerebbero.
+- **Metriche → IA → Attività** elenca ogni indagine e ogni pull request, dalla più recente, con lo stato di ciascuna e ciò che ogni indagine ha trovato. Una pull request dice come sta ora la sua attività in Code: una correzione richiesta di nuovo con Riprova dopo un errore non risulta più non riuscita e mostra la pull request che ha aperto.
 - In Codice, l'attività indica che l'ha avviata OneUptime, con un link al suo rilevamento, e la pull request spiega perché è stata aperta.
 
 ### Registrare le metriche delle richieste senza modificare il codice
@@ -189,12 +196,14 @@ Riavviate il collector. Ogni servizio le cui tracce lo attraversano invia allora
 | Oscura attributo | Sostituisce il valore di un attributo con un segnaposto. |
 | Campione | Conserva una percentuale dei punti dati che corrispondono. |
 
+Una regola agisce su ogni punto dati, o solo su quelli che corrispondono ai suoi filtri. Un filtro confronta il nome della metrica o un attributo con un valore o un'espressione regolare, oppure chiede con **Corrisponde al tipo di pattern** se contiene un indirizzo email, un numero di carta di credito, un numero di previdenza sociale, un numero di telefono, un indirizzo IP, un codice postale o una coordinata, trovato come lo trova una regola di pulizia di log o di tracce di quel **Tipo di pattern**, sotto la chiave dell'attributo: un numero di telefono nazionale da solo sotto `user.phone` è uno di questi, e così anche un codice ZIP statunitense da solo sotto `address.zip`. Un attributo che contiene una lista o una mappa viene letto come il testo JSON in cui è salvato, sia da **Corrisponde al tipo di pattern** sia da un'espressione regolare, quindi un numero di telefono inviato come numero in `[{"system": "phone", "value": 2012345678}]` è uno di questi. La regola **Oscura attributo** che [Sicurezza dei dati](/docs/data-security/telemetry) crea per un indirizzo IP, un indirizzo email, un numero di carta, un numero di telefono, un numero di previdenza sociale, un codice postale o una posizione precisa in un attributo lo usa. Una regola di tipo Scarta, Rimuovi attributo o Oscura attributo, che nasconde dati, applica anche la sua espressione regolare a un valore letto come lo legge Sicurezza dei dati: con le sue sequenze di escape percentuali decodificate, come un modulo scrive la query string di un URL, con un segno più per ogni spazio, con le cifre di ogni scrittura lette come cifre ASCII, con i segni e i separatori a larghezza piena di un numero e gli altri tipi di trattino tra le sue cifre letti come caratteri ASCII, e con le lettere a larghezza piena lette come caratteri ASCII. Le altre regole confrontano il valore così come è scritto.
+
 **Metriche → Impostazioni → Regole di registrazione** calcola ogni minuto nuove metriche a partire da altre metriche. Vedere [Regole di registrazione dei log](/docs/telemetry/log-recording-rules) per come funzionano le regole di registrazione.
 
 ## Risoluzione dei problemi
 
 :::details Il grafico di un contatore sale soltanto
-È un contatore cumulativo. Attivate **Convert to per-second rate** nelle **Display Settings** della query.
+È un contatore cumulativo. Attivate **Converti in tasso al secondo** nelle **Impostazioni di visualizzazione** della query.
 :::
 
 :::details L'elenco dice che non sono state trovate metriche

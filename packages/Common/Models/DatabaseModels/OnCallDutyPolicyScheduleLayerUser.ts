@@ -185,9 +185,9 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On-Call Policy Schedule",
+    title: "On-Call Schedule",
     description:
-      "Relation to On-Call Policy Schedule where this escalation rule belongs.",
+      "Relation to On-Call Schedule where this escalation rule belongs.",
   })
   @ManyToOne(
     () => {
@@ -229,7 +229,7 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
-    title: "On-Call Policy Schedule ID",
+    title: "On-Call Schedule ID",
     description: "ID of the on-call schedule the layer is in",
   })
   @Column({
@@ -264,9 +264,8 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleLayerId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicyScheduleLayer,
-    title: "On-Call Policy Schedule Layer",
-    description:
-      "Relation to On-Call Policy Schedule Layer where this belongs.",
+    title: "On-Call Schedule Layer",
+    description: "Relation to On-Call Schedule Layer where this belongs.",
   })
   @ManyToOne(
     () => {
@@ -309,7 +308,7 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
-    title: "On-Call Policy Schedule Layer ID",
+    title: "On-Call Schedule Layer ID",
     description: "ID of the layer the person takes turns on call in",
   })
   @Column({
@@ -397,70 +396,6 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyScheduleLayer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyScheduleLayer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -494,7 +429,7 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Order",
     description:
-      "Order / Priority of this layer. Lower the number, higher the priority.",
+      "This person's turn in the layer's rotation, lowest first. People who share a turn take it in the order of their IDs. Setting it places this person and moves no other, so a configuration that numbers everyone in a layer ends up exactly as written. Left out when you add someone, they take the layer's last turn.",
   })
   @Column({
     type: ColumnType.Number,

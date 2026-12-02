@@ -1,4 +1,5 @@
 import AppLink from "../AppLink/AppLink";
+import AlertLineageDiagram from "./AlertLineageDiagram";
 import DataAlertExplanationCard from "./DataAlertExplanationCard";
 import TableDashboards from "./TableDashboards";
 import PageMap from "../../Utils/PageMap";
@@ -42,7 +43,12 @@ const MAX_IMPACT_LISTED: number = 50;
 const CHANGES_BEFORE_IN_HOURS: number = 24;
 const CHANGES_AFTER_IN_HOURS: number = 1;
 
-const DATA_ALERT_SELECT: {
+/*
+ * What the card reads of a data alert. Its store by its name alone: a
+ * relation reads which store it is for every reader of the alert, and the
+ * store's security facts only for who may read the store (#10281).
+ */
+export const DATA_ALERT_SELECT: {
   _id: true;
   alertId: true;
   causeAlertId: true;
@@ -98,8 +104,9 @@ function orNothing<T>(reading: Promise<T>): Promise<T | null> {
  * it started acknowledged because that one was open first. For a table: the
  * services that write it, with the writes that failed, and their deploys
  * and other changes around the alert, which are most often why it broke.
- * And, on a cause, the alerts downstream it caused: its impact. Nothing for
- * any other alert.
+ * Then its lineage drawn, with the way to its cause and to the alerts it
+ * caused highlighted (AlertLineageDiagram). And, on a cause, the alerts
+ * downstream it caused: its impact. Nothing for any other alert.
  */
 const DataAlertLineage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -302,7 +309,7 @@ const DataAlertLineage: FunctionComponent<ComponentProps> = (
           title="Data"
           description="What this alert is about in Data Observability, what caused it upstream, and what changed around it."
         >
-          <dl className="space-y-4 px-6 pb-6 text-sm text-gray-700">
+          <dl className="space-y-4 text-sm text-gray-700">
             <div>
               {label(translationKey("About"))}
               <dd className="mt-1">{subject(own)}</dd>
@@ -414,6 +421,11 @@ const DataAlertLineage: FunctionComponent<ComponentProps> = (
       ) : (
         <Fragment />
       )}
+      {own?.dataAssetId || own?.dataPipelineId ? (
+        <AlertLineageDiagram alertId={props.alertId} />
+      ) : (
+        <Fragment />
+      )}
       {own ? (
         <DataAlertExplanationCard alertId={props.alertId} />
       ) : (
@@ -429,7 +441,7 @@ const DataAlertLineage: FunctionComponent<ComponentProps> = (
           title="Downstream Impact"
           description="The alerts on tables and pipelines built from this alert's, each a consequence of it: they started acknowledged, so this alert is the one that paged."
         >
-          <ul className="divide-y divide-gray-100 px-6 pb-6">
+          <ul className="divide-y divide-gray-100">
             {impact.map((row: DataAlert) => {
               return (
                 <li
@@ -452,7 +464,7 @@ const DataAlertLineage: FunctionComponent<ComponentProps> = (
             })}
           </ul>
           {impactCount > impact.length ? (
-            <p className="px-6 pb-6 text-xs text-gray-500">
+            <p className="mt-2 text-xs text-gray-500">
               {translator.translateTemplate("And {{count}} more.", {
                 count: impactCount - impact.length,
               })}

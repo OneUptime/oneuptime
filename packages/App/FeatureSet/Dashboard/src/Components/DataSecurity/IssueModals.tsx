@@ -7,16 +7,17 @@ import {
   getIssueName,
   readAcceptedUntil,
 } from "./IssueChanges";
-import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
+import CodeRepositorySearchField from "../Code/CodeRepositorySearchField";
+import { TELEMETRY_AI_FIX_COPY } from "../TelemetryAi/TelemetryAiFixCopy";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { CodeRepositoryListGroup } from "Common/Types/AI/CodeTask";
 import OneUptimeDate from "Common/Types/Date";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
-import Field from "Common/UI/Components/Forms/Types/Field";
+import Field, {
+  CustomElementProps,
+} from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
@@ -24,8 +25,6 @@ import {
   toPeoplePickerIds,
 } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
 import {
   PluralTemplate,
   Translator,
@@ -35,18 +34,17 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
-  useEffect,
   useRef,
   useState,
 } from "react";
 
 /*
  * The dialogs a data security issue is worked with: Accept Risk (why, and
- * until when), Assign (a person or a team) and, for Fix with AI in a
- * project with several repositories, which repository holds the store's
- * infrastructure code. For one issue each stays open while the change is
- * saved and says in place why it could not be; for several (Bulk Actions)
- * it hands what was picked to the run, whose progress dialog reports each.
+ * until when), Assign (a person or a team) and, for Fix with AI when the
+ * person may ask in several repositories, which repository holds the code
+ * to change. For one issue each stays open while the change is saved and
+ * says in place why it could not be; for several (Bulk Actions) it hands
+ * what was picked to the run, whose progress dialog reports each.
  */
 
 /*
@@ -67,6 +65,18 @@ const ASSIGN_ONE_DESCRIPTION: string = translationKey(
   'Pick the person or team who fixes "{{issue}}".',
 );
 
+const NOT_AN_ISSUE_ONE_DESCRIPTION: string = translationKey(
+  'Say why "{{issue}}" is not an issue. It stays closed, and keeps the reason.',
+);
+
+const NOT_AN_ISSUE_SELECTED_DESCRIPTION: PluralTemplate = {
+  one: "Say why the {{count}} selected issue is not an issue. It stays closed, and keeps the reason.",
+  other:
+    "Say why the {{count}} selected issues are not issues. Each stays closed, and keeps the reason.",
+};
+
+const NOT_AN_ISSUE_REASON_KEY: string = "notAnIssueReason";
+
 const REASON_KEY: string = "acceptedReason";
 const UNTIL_KEY: string = "acceptedUntil";
 const ASSIGN_USER_KEY: string = "assignToUserId";
@@ -75,6 +85,8 @@ const REPOSITORY_KEY: string = "codeRepositoryId";
 
 interface IssueChangeModalProps {
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   description: string;
   submitButtonText: string;
   name: string;
@@ -102,6 +114,7 @@ const IssueChangeModal: FunctionComponent<IssueChangeModalProps> = (
   return (
     <BasicFormModal<JSONObject>
       title={props.title}
+      isTitleTranslated={props.isTitleTranslated}
       description={props.description}
       submitButtonText={props.submitButtonText}
       isLoading={props.isLoading}
@@ -139,6 +152,11 @@ const IssueChangeModal: FunctionComponent<IssueChangeModalProps> = (
 export interface AcceptIssueRiskModalProps {
   // One issue (its page, a row's ⋯), or the issues selected.
   issues: Array<DataSecurityIssue>;
+  /*
+   * The reason to start from: OneUptime AI's draft, when its analysis says
+   * the issue is likely by design (#10369). The person edits it, or not.
+   */
+  draftReason?: string | undefined;
   onClose: () => void;
   onSubmit: (acceptance: IssueAcceptance) => Promise<void>;
 }
@@ -162,7 +180,10 @@ export const AcceptIssueRiskModal: FunctionComponent<
       : null;
 
   const initialValues: JSONObject = {
-    [REASON_KEY]: isOne && first?.acceptedReason ? first.acceptedReason : "",
+    [REASON_KEY]:
+      isOne && first?.acceptedReason
+        ? first.acceptedReason
+        : props.draftReason || "",
     [UNTIL_KEY]: OneUptimeDate.toString(
       currentUntil && !getAcceptedUntilProblem(currentUntil)
         ? currentUntil
@@ -240,6 +261,76 @@ export const AcceptIssueRiskModal: FunctionComponent<
   );
 };
 
+export interface NotAnIssueModalProps {
+  // One issue (its page, a row's ⋯), or the issues selected.
+  issues: Array<DataSecurityIssue>;
+  /*
+   * The reason to start from: OneUptime AI's draft, when its analysis says
+   * the finding is likely wrong (#10369).
+   */
+  draftReason?: string | undefined;
+  onClose: () => void;
+  onSubmit: (reason: string) => Promise<void>;
+}
+
+/*
+ * Not an Issue (#10369): why the finding was wrong, as Accept Risk asks
+ * why the risk is acceptable. The issue stays closed, and keeps the reason,
+ * which OneUptime AI learns from which findings are noise.
+ */
+export const NotAnIssueModal: FunctionComponent<NotAnIssueModalProps> = (
+  props: NotAnIssueModalProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const first: DataSecurityIssue | undefined = props.issues[0];
+  const isOne: boolean = props.issues.length === 1;
+
+  return (
+    <IssueChangeModal
+      title="Not an Issue"
+      description={
+        isOne && first
+          ? translator.translateTemplate(NOT_AN_ISSUE_ONE_DESCRIPTION, {
+              issue: getIssueName(first, translator),
+            })
+          : translator.translatePlural(
+              NOT_AN_ISSUE_SELECTED_DESCRIPTION,
+              props.issues.length,
+            )
+      }
+      submitButtonText="Not an Issue"
+      name="data-security-issue-not-an-issue"
+      initialValues={{ [NOT_AN_ISSUE_REASON_KEY]: props.draftReason || "" }}
+      fields={[
+        {
+          field: { [NOT_AN_ISSUE_REASON_KEY]: true },
+          title: "Reason",
+          description:
+            "Why the finding was wrong, for whoever looks next. The issue and its timeline keep it.",
+          fieldType: FormFieldSchemaType.LongText,
+          required: true,
+          placeholder:
+            "e.g. The detector read an order number as a card number.",
+        },
+      ]}
+      onClose={props.onClose}
+      onSubmit={async (values: FormValues<JSONObject>) => {
+        const record: JSONObject = values as JSONObject;
+        const reason: string =
+          typeof record[NOT_AN_ISSUE_REASON_KEY] === "string"
+            ? (record[NOT_AN_ISSUE_REASON_KEY] as string).trim()
+            : "";
+
+        if (!reason) {
+          return;
+        }
+
+        await props.onSubmit(reason);
+      }}
+    />
+  );
+};
+
 export interface AssignIssueModalProps {
   issue: DataSecurityIssue;
   onClose: () => void;
@@ -296,80 +387,86 @@ export const AssignIssueModal: FunctionComponent<AssignIssueModalProps> = (
 };
 
 export interface IssueRepositoryModalProps {
+  // A telemetry issue is fixed in its service's code, any other in infrastructure code.
+  isTelemetry: boolean;
   onClose: () => void;
   onSubmit: (codeRepositoryId: ObjectID) => Promise<void>;
 }
 
+const PICK_INFRASTRUCTURE_REPOSITORY: string = translationKey(
+  "Pick the repository that holds this store's infrastructure code. OneUptime AI opens a pull request there.",
+);
+
+const PICK_SERVICE_REPOSITORY: string = translationKey(
+  "Pick the repository that holds this service's code. OneUptime AI opens a pull request there.",
+);
+
 /*
- * Fix with AI in a project with several repositories: which one holds the
- * store's infrastructure code. The project's repositories are read as the
- * dialog opens.
+ * What a Fix with AI picker says when it has nothing to offer: no connected
+ * repository is one the person may ask OneUptime AI to work in (the words
+ * every Fix with AI picker says it in).
+ */
+export const NO_ASKABLE_REPOSITORY: string =
+  TELEMETRY_AI_FIX_COPY.noAskableRepository;
+
+// The field's own test id: its search box, or its value once one is picked.
+export const ISSUE_FIX_REPOSITORY_PICKER_TEST_ID: string =
+  "data-security-issue-fix-repository-picker";
+
+/*
+ * Fix with AI when the person may ask in several repositories: which one
+ * holds the code to change. It offers only the repositories the fix then
+ * works in - connected ones the person may ask OneUptime AI to work in,
+ * never one they could not start a task in from Code - searched on the
+ * server as they type (CodeRepositorySearchField, #10921): the dialog
+ * listed every one of them, so a project of thousands of repositories was
+ * one very long list.
  */
 export const IssueRepositoryModal: FunctionComponent<
   IssueRepositoryModalProps
 > = (props: IssueRepositoryModalProps): ReactElement => {
-  const [options, setOptions] = useState<Array<DropdownOption>>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [readError, setReadError] = useState<string>("");
-
-  useEffect(() => {
-    let isCurrent: boolean = true;
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-    ModelAPI.getList<CodeRepository>({
-      modelType: CodeRepository,
-      query: projectId ? { projectId: projectId } : {},
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      select: { _id: true, name: true },
-      sort: { name: SortOrder.Ascending },
-    })
-      .then((result: ListResult<CodeRepository>) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setOptions(
-          result.data.map((repository: CodeRepository): DropdownOption => {
-            return {
-              value: repository._id?.toString() || "",
-              label: repository.name || repository._id?.toString() || "",
-            };
-          }),
-        );
-        setIsLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (!isCurrent) {
-          return;
-        }
-
-        setReadError(API.getFriendlyMessage(err));
-        setIsLoading(false);
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, []);
-
   return (
     <IssueChangeModal
       title="Fix with AI"
-      description="Pick the repository that holds this store's infrastructure code. OneUptime AI opens a pull request there."
+      description={
+        props.isTelemetry
+          ? PICK_SERVICE_REPOSITORY
+          : PICK_INFRASTRUCTURE_REPOSITORY
+      }
       submitButtonText="Fix with AI"
       name="data-security-issue-fix-repository"
       initialValues={{}}
-      isLoading={isLoading}
-      error={readError || undefined}
       fields={[
         {
           field: { [REPOSITORY_KEY]: true },
           title: "Repository",
-          fieldType: FormFieldSchemaType.Dropdown,
+          fieldType: FormFieldSchemaType.CustomComponent,
           required: true,
-          placeholder: "Choose a repository",
-          dropdownOptions: options,
+          getCustomElement: (
+            values: FormValues<JSONObject>,
+            customProps: CustomElementProps,
+          ): ReactElement => {
+            const value: unknown = (values as JSONObject)[REPOSITORY_KEY];
+
+            return (
+              <CodeRepositorySearchField
+                value={typeof value === "string" && value ? value : null}
+                group={CodeRepositoryListGroup.Connected}
+                isAskableOnly={true}
+                isClearable={false}
+                placeholder="Choose a repository"
+                emptyListText={NO_ASKABLE_REPOSITORY}
+                error={customProps.error}
+                tabIndex={customProps.tabIndex}
+                ariaLabelledby={customProps.ariaLabelledby}
+                ariaDescribedby={customProps.ariaDescribedby}
+                dataTestId={ISSUE_FIX_REPOSITORY_PICKER_TEST_ID}
+                onChange={(repositoryId: string | null) => {
+                  customProps.onChange?.(repositoryId);
+                }}
+              />
+            );
+          },
         },
       ]}
       onClose={props.onClose}

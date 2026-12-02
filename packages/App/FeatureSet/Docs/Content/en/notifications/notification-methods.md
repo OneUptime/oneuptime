@@ -2,6 +2,9 @@
 
 A notification method is an address OneUptime may reach you at in one project: an email address, a phone number for SMS or calls, a WhatsApp number, a Telegram account, your Slack, Microsoft Teams or Mattermost account, a phone or browser for push notifications, or a webhook. You add them under **User Settings → Notification Methods**, verify them, and OneUptime starts using them for your pages straight away.
 
+> [!TIP]
+> New here? Follow the guide first: [Get Paged by Phone, SMS or Push](/docs/guides/paging).
+
 :::cards
 - [Pick a method](#pick-a-method): What each method needs, and how it is verified.
 - [Add and verify a method](#add-and-verify-a-method): Email, SMS, calls and WhatsApp, with a 6-digit code.
@@ -166,11 +169,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 A webhook needs no verification, so adding one adds its rules at once. Private and internal addresses are refused, unless a self-hosted server's admin allows them: see [Private Network Access](/docs/self-hosted/private-network-access#webhooks-and-workflows).
 
+Your webhook's address is stored encrypted, and only you read it back: a Slack, Microsoft Teams or Discord address carries a secret, and anyone who has it can post to your endpoint. Your notification rules name the webhook by its **Name**, and the project's webhook logs keep only the address's scheme and host.
+
 ## Turn a channel on for your project
 
 **SMS**, **Phone Calls**, **WhatsApp** and **Telegram** start off in every new project, because each message costs money: on OneUptime Cloud it is paid from the project's balance, and SMS and calls go through the project's own Twilio account instead when its default Twilio config sends them. Email, push, Slack, Microsoft Teams, Mattermost and webhooks are always on.
 
-While a channel is off, nobody in the project can add a method on it: its card has no add button, and says who can turn it on. A project owner, a **Billing Admin** or someone with **Manage Billing** turns it on, in the **Notification Channels** card on **Project Settings → Notifications → Notification Settings**. A project admin cannot. On a self-hosted OneUptime, SMS and calls also need a Twilio account or a gateway you run, and Telegram a bot the server's admin connects; see [Twilio Integration](/docs/self-hosted/twilio-integration) and [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+While a channel is off, nobody in the project can add a method on it: its card has no add button, and says who can turn it on. A Project Owner, a **Billing Admin** or someone with **Manage Billing** turns it on, in the **Notification Channels** card on **Project Settings → Notifications → Notification Channels**. A Project Admin cannot. On a self-hosted OneUptime, SMS and calls also need a Twilio account or a gateway you run, and Telegram a bot the server's admin connects; see [Twilio Integration](/docs/self-hosted/twilio-integration) and [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Delete a method
 
@@ -183,7 +188,7 @@ That channel is off in this project. The card says who can turn it on; see [Turn
 :::
 
 :::details The code never arrived
-Emails can take a few minutes, and sometimes land in spam; texts can take a minute. Wait a minute, then click **Send a new code** in the dialog. **Project Settings → Notifications → Notification Logs** shows what happened to the message.
+Emails can take a few minutes, and sometimes land in spam; texts can take a minute. Wait a minute, then click **Send a new code** in the dialog. **Project Settings → Notifications → Notification Logs** shows what happened to the message. Whoever may read those logs gets **Open Notification Logs** under the code, which opens the message's tab; anyone else is told to ask a Project Owner or Project Admin.
 :::
 
 :::details Adding my Slack account fails
@@ -194,10 +199,14 @@ Link your account under **User Settings → Workspace → Slack** first, then cl
 Check that the phone is listed under **Push Notification Devices**, and send it a **Test Notification**. See [FAQ & Troubleshooting](/docs/mobile-desktop-apps/faq-troubleshooting#notifications).
 :::
 
+### The page says this server can't send SMS
+
+Your server has no working way to send SMS, or to make calls, right now: none is set up, or the one set up is failing. Until it works, the page says so, and you can't add a number for it. Ask your server's admin, who sees a link to the settings instead. A project with its own Twilio config sends through it, and is not affected. Email works the same way.
+
 ## Next steps
 
 :::cards
-- [Personal On-Call Rules](/docs/notifications/on-call-rules): Decide which method each page tries, and when.
+- [How to Reach Me](/docs/notifications/on-call-rules): Decide which method each page tries, and when.
 - [Notification Settings](/docs/notifications/notification-settings): Choose the updates you hear about, and on which channels.
 - [Apps Overview](/docs/mobile-desktop-apps/index): Get pages on your phone or desktop.
 - [How OneUptime Reaches You](/docs/notifications/index): How methods, rules and settings fit together.

@@ -8,6 +8,7 @@ import WorkspaceMemberActions, {
   WorkspaceEventType,
 } from "../../../../Server/Utils/Workspace/WorkspaceMemberActions";
 import WorkspaceNoteForm, {
+  SCHEDULED_MAINTENANCE_NOTE_NOUN,
   WORKSPACE_NOTE_FORM_TEXT,
   WorkspaceNoteFormType,
   WorkspaceSubmittedNote,
@@ -66,7 +67,8 @@ describe("WorkspaceNoteForm: the words of the form", () => {
       noteTypeLabel: "Note Type",
       noteTypePlaceholder: "Select Note Type",
       publicOption: "Public Note (Will be posted on Status Page)",
-      privateOption: "Private Note (Only visible to team members)",
+      publicOptionWithApproval:
+        "Public Note (Posted on Status Page once approved)",
       noteLabel: "Note",
       notePlaceholder: "Note",
       noteDescription: "Please type in plain text or markdown.",
@@ -178,7 +180,8 @@ describe("WorkspaceNoteForm.getSlackForm", () => {
           value: "public",
         },
         {
-          label: "Private Note (Only visible to team members)",
+          label:
+            "Private Note (Only people who can see the incident can read it)",
           value: "private",
         },
       ],
@@ -186,6 +189,130 @@ describe("WorkspaceNoteForm.getSlackForm", () => {
     // Required, as Slack's inputs are unless said otherwise.
     expect(noteType.optional).toBeUndefined();
     expect(form.blocks[1]!._type).toBe("WorkspaceTextAreaBlock");
+  });
+
+  /*
+   * While the project asks for public notes to be approved (#6254), the
+   * public option says the note is posted once it is approved - not that it
+   * will be posted - so nobody sends one expecting it on the status page at
+   * once. Its value is the same: what is written is decided as before.
+   */
+  test("while public notes need approval, the public option says it is posted once approved", () => {
+    const form: { title: string; blocks: Array<WorkspaceMessageBlock> } =
+      WorkspaceNoteForm.getSlackForm({
+        kind: PrivateRecordKind.IncidentEpisode,
+        isPrivateRecord: false,
+        isPublicNoteApprovalRequired: true,
+      });
+
+    expect((form.blocks[0] as WorkspaceDropdownBlock).options).toEqual([
+      {
+        label: "Public Note (Posted on Status Page once approved)",
+        value: "public",
+      },
+      {
+        label:
+          "Private Note (Only people who can see the incident episode can read it)",
+        value: "private",
+      },
+    ]);
+  });
+
+  test("approval off, or not said, the public option reads as it always has", () => {
+    for (const isPublicNoteApprovalRequired of [false, undefined]) {
+      const form: { title: string; blocks: Array<WorkspaceMessageBlock> } =
+        WorkspaceNoteForm.getSlackForm({
+          kind: PrivateRecordKind.Incident,
+          isPrivateRecord: false,
+          isPublicNoteApprovalRequired: isPublicNoteApprovalRequired,
+        });
+
+      expect((form.blocks[0] as WorkspaceDropdownBlock).options[0]!.label).toBe(
+        "Public Note (Will be posted on Status Page)",
+      );
+    }
+  });
+
+  test("a private record's form offers no public note, approval or not", () => {
+    const form: { title: string; blocks: Array<WorkspaceMessageBlock> } =
+      WorkspaceNoteForm.getSlackForm({
+        kind: PrivateRecordKind.Incident,
+        isPrivateRecord: true,
+        isPublicNoteApprovalRequired: true,
+      });
+
+    expect(form.title).toBe("Add Private Note");
+    expect(JSON.stringify(form)).not.toContain("Public Note");
+  });
+});
+
+/*
+ * Who can read a private note, as the form's Private Note option says it
+ * (#7595): the people who can see the record it is on - never "team
+ * members", which read as one of OneUptime's Teams, or as the team in
+ * Microsoft Teams. Slack refuses an option longer than 75 characters.
+ */
+describe("WorkspaceNoteForm.getPrivateOption", () => {
+  const SLACK_OPTION_TEXT_LIMIT: number = 75;
+
+  test.each([
+    [
+      PrivateRecordKind.Incident,
+      "Private Note (Only people who can see the incident can read it)",
+    ],
+    [
+      PrivateRecordKind.IncidentEpisode,
+      "Private Note (Only people who can see the incident episode can read it)",
+    ],
+  ])("an %s's form names it", (kind: PrivateRecordKind, option: string) => {
+    expect(WorkspaceNoteForm.getRecordPrivateOption(kind)).toBe(option);
+  });
+
+  test("a scheduled maintenance event's forms call it the maintenance event", () => {
+    expect(SCHEDULED_MAINTENANCE_NOTE_NOUN).toBe("maintenance event");
+    expect(
+      WorkspaceNoteForm.getPrivateOption(SCHEDULED_MAINTENANCE_NOTE_NOUN),
+    ).toBe(
+      "Private Note (Only people who can see the maintenance event can read it)",
+    );
+  });
+
+  test("every option fits Slack's 75 characters, and none says team", () => {
+    const options: Array<string> = [
+      WorkspaceNoteForm.getRecordPrivateOption(PrivateRecordKind.Incident),
+      WorkspaceNoteForm.getRecordPrivateOption(
+        PrivateRecordKind.IncidentEpisode,
+      ),
+      WorkspaceNoteForm.getPrivateOption(SCHEDULED_MAINTENANCE_NOTE_NOUN),
+      WorkspaceNoteForm.getPublicOption(false),
+      WorkspaceNoteForm.getPublicOption(true),
+    ];
+
+    for (const option of options) {
+      expect({
+        option: option,
+        fits: option.length <= SLACK_OPTION_TEXT_LIMIT,
+      }).toEqual({ option: option, fits: true });
+      expect(option.toLowerCase()).not.toContain("team");
+    }
+  });
+
+  test("the form's words no longer hold one private option for every record", () => {
+    expect(Object.keys(WORKSPACE_NOTE_FORM_TEXT)).not.toContain(
+      "privateOption",
+    );
+    expect(JSON.stringify(WORKSPACE_NOTE_FORM_TEXT)).not.toContain("team");
+  });
+});
+
+describe("WorkspaceNoteForm.getPublicOption", () => {
+  test("posted on the status page, or posted once approved while approval is on", () => {
+    expect(WorkspaceNoteForm.getPublicOption(false)).toBe(
+      "Public Note (Will be posted on Status Page)",
+    );
+    expect(WorkspaceNoteForm.getPublicOption(true)).toBe(
+      "Public Note (Posted on Status Page once approved)",
+    );
   });
 });
 

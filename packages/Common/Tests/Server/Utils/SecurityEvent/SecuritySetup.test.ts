@@ -34,6 +34,13 @@ import {
 } from "../../../../Types/SecurityEvent/SecurityTelemetrySource";
 import SecurityPlaybookService from "../../../../Server/Services/SecurityPlaybookService";
 import ThreatIntelFeedService from "../../../../Server/Services/ThreatIntelFeedService";
+import LogScrubRuleService from "../../../../Server/Services/LogScrubRuleService";
+import TraceScrubRuleService from "../../../../Server/Services/TraceScrubRuleService";
+import LogScrubRule from "../../../../Models/DatabaseModels/LogScrubRule";
+import LogScrubAction from "../../../../Types/Log/LogScrubAction";
+import LogScrubField from "../../../../Types/Log/LogScrubField";
+import LogScrubPatternType from "../../../../Types/Log/LogScrubPatternType";
+import TraceScrubField from "../../../../Types/Trace/TraceScrubField";
 import DetectionRuleEvaluator, {
   DetectionRuleSetupTest,
 } from "../../../../Server/Utils/SecurityEvent/DetectionRuleEvaluator";
@@ -60,6 +67,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
 import {
   DetectionRuleLibraryEntry,
+  SENSITIVE_FILE_SERVED_RULE_ID,
   SETUP_TEST_DETECTION_RULE_ID,
   getDetectionRuleLibraryEntry,
   getRecommendedDetectionRules,
@@ -82,6 +90,19 @@ import {
   TurnOnRecommendedReason,
 } from "../../../../Types/SecurityEvent/TurnOnRecommended";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
+import Redis from "../../../../Server/Infrastructure/Redis";
+import RefusedTelemetryReader from "../../../../Server/Utils/SecurityEvent/RefusedTelemetryReader";
+import TelemetryIngestionBudgetStatusReader from "../../../../Server/Utils/Telemetry/TelemetryIngestionBudgetStatusReader";
+import ProductType from "../../../../Types/MeteredPlan/ProductType";
+import {
+  TelemetryIngestionBudgetScope,
+  TelemetryIngestionBudgetState,
+} from "../../../../Types/Telemetry/TelemetryIngestionBudget";
+import {
+  RefusedTelemetry,
+  RefusedTelemetryKind,
+  writeRefusedTelemetryRecord,
+} from "../../../../Utils/SecurityEvent/RefusedTelemetry";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "6ba7b811-9dad-41d1-80b4-00c04fd43401",
@@ -265,6 +286,12 @@ describe("SecuritySetup.getStatus", () => {
     jest
       .spyOn(SecurityEventDestinationService, "countBy")
       .mockResolvedValue(count(1));
+    // Neither the logs nor the traces have a rule that hides addresses.
+    jest
+      .spyOn(SecurityTelemetrySourceService, "findOneBy")
+      .mockResolvedValue({ isEnabled: true } as never);
+    jest.spyOn(LogScrubRuleService, "findBy").mockResolvedValue([]);
+    jest.spyOn(TraceScrubRuleService, "findBy").mockResolvedValue([]);
 
     const status: SecuritySetupStatus = await SecuritySetup.getStatus({
       projectId: PROJECT_ID,
@@ -280,10 +307,19 @@ describe("SecuritySetup.getStatus", () => {
       enabledRules: 2,
       recommendedRules: recommended.length,
       recommendedRulesOn: 1,
+      // The first two are the project's, one of them off: every other one is named.
+      recommendedRulesNotAdded: recommended
+        .slice(2)
+        .map((entry: DetectionRuleLibraryEntry): string => {
+          return entry.id;
+        }),
+      rulesAddedByOneUptime: [],
       threatIntelFeeds: 1,
       openCases: 3,
       enabledPlaybooks: 4,
       destinations: 1,
+      addressScrubRules: [],
+      refusedTelemetry: [],
     });
 
     expect(connections.mock.calls[0]![0]).toEqual(
@@ -327,12 +363,22 @@ describe("SecuritySetup.getStatus", () => {
     jest
       .spyOn(SecurityEventDestinationService, "countBy")
       .mockRejectedValue(new Error("not allowed"));
+    jest
+      .spyOn(SecurityTelemetrySourceService, "findOneBy")
+      .mockRejectedValue(new Error("not allowed"));
+    jest
+      .spyOn(LogScrubRuleService, "findBy")
+      .mockRejectedValue(new Error("not allowed"));
+    jest
+      .spyOn(TraceScrubRuleService, "findBy")
+      .mockRejectedValue(new Error("not allowed"));
 
     const status: SecuritySetupStatus = await SecuritySetup.getStatus({
       projectId: PROJECT_ID,
       props: PROPS,
     });
 
+    expect(status.addressScrubRules).toEqual([]);
     expect(status.openCases).toBe(5);
     expect(status.connections).toBe(0);
     expect(status.logsSourceEnabled).toBe(false);
@@ -341,6 +387,635 @@ describe("SecuritySetup.getStatus", () => {
     expect(status.lastEventAt).toBeNull();
     expect(status.enabledRules).toBe(0);
     expect(status.recommendedRulesOn).toBe(0);
+    // Rules it may not read are never said to be missing (#11037).
+    expect(status.recommendedRulesNotAdded).toEqual([]);
+    expect(status.rulesAddedByOneUptime).toEqual([]);
+  });
+
+  /*
+   * #11037: a project that turned on the recommended rules before
+   * Sensitive file served was one is told which rule it does not have, and
+   * one OneUptime added it to is told that OneUptime did.
+   */
+  function installEmptyPipeline(rules: Array<DetectionRule>): {
+    rulesRead: ReturnType<typeof jest.spyOn>;
+  } {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+    jest
+      .spyOn(SecurityEventConnectionService, "countBy")
+      .mockResolvedValue(count(0));
+    jest
+      .spyOn(SecurityLogSourceService, "findOneBy")
+      .mockResolvedValue({ isEnabled: true } as never);
+    jest
+      .spyOn(SecurityTelemetrySourceService, "countBy")
+      .mockResolvedValue(count(0));
+    jest.spyOn(SecurityEventService, "countBy").mockResolvedValue(count(0));
+    jest.spyOn(SecurityEventService, "findBy").mockResolvedValue([]);
+    const rulesRead: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(DetectionRuleService, "findBy")
+      .mockResolvedValue(rules as never);
+    jest.spyOn(ThreatIntelFeedService, "countBy").mockResolvedValue(count(0));
+    jest.spyOn(SecurityCaseService, "countBy").mockResolvedValue(count(0));
+    jest.spyOn(SecurityPlaybookService, "countBy").mockResolvedValue(count(1));
+    jest
+      .spyOn(SecurityEventDestinationService, "countBy")
+      .mockResolvedValue(count(0));
+    jest
+      .spyOn(SecurityTelemetrySourceService, "findOneBy")
+      .mockResolvedValue(null);
+    jest.spyOn(LogScrubRuleService, "findBy").mockResolvedValue([]);
+    jest.spyOn(TraceScrubRuleService, "findBy").mockResolvedValue([]);
+
+    return { rulesRead };
+  }
+
+  function recommendedRule(
+    entry: DetectionRuleLibraryEntry,
+    index: number,
+    addedByOneUptimeAt?: Date,
+  ): DetectionRule {
+    const model: DetectionRule = rule({
+      name: entry.title,
+      isEnabled: true,
+      sigmaRuleYaml: entry.sigmaRuleYaml,
+      idSuffix: String(index).padStart(4, "0"),
+    });
+
+    if (addedByOneUptimeAt) {
+      model.addedByOneUptimeAt = addedByOneUptimeAt;
+    }
+
+    return model;
+  }
+
+  test("a project that turned on every recommended rule before Sensitive file served was one is told it does not have it", async () => {
+    const recommended: Array<DetectionRuleLibraryEntry> =
+      getRecommendedDetectionRules();
+    const { rulesRead } = installEmptyPipeline(
+      recommended
+        .filter((entry: DetectionRuleLibraryEntry): boolean => {
+          return entry.id !== SENSITIVE_FILE_SERVED_RULE_ID;
+        })
+        .map(
+          (entry: DetectionRuleLibraryEntry, index: number): DetectionRule => {
+            return recommendedRule(entry, index);
+          },
+        ),
+    );
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.recommendedRulesOn).toBe(recommended.length - 1);
+    expect(status.recommendedRulesNotAdded).toEqual([
+      SENSITIVE_FILE_SERVED_RULE_ID,
+    ]);
+    expect(status.rulesAddedByOneUptime).toEqual([]);
+
+    // One read of the rules, as before, with when OneUptime added each.
+    expect(rulesRead).toHaveBeenCalledTimes(1);
+    expect(
+      (rulesRead.mock.calls[0]![0] as { select: JSONObject }).select,
+    ).toEqual({
+      _id: true,
+      name: true,
+      sigmaRuleYaml: true,
+      isEnabled: true,
+      addedByOneUptimeAt: true,
+    });
+  });
+
+  test("a project OneUptime added it to is told so, for a month", async () => {
+    const recommended: Array<DetectionRuleLibraryEntry> =
+      getRecommendedDetectionRules();
+    const addedAt: Date = new Date(NOW.getTime() - 3 * 24 * 60 * 60 * 1000);
+    const rules: Array<DetectionRule> = recommended.map(
+      (entry: DetectionRuleLibraryEntry, index: number): DetectionRule => {
+        return recommendedRule(
+          entry,
+          index,
+          entry.id === SENSITIVE_FILE_SERVED_RULE_ID ? addedAt : undefined,
+        );
+      },
+    );
+
+    installEmptyPipeline(rules);
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    const served: DetectionRule = rules.find((candidate: DetectionRule) => {
+      return candidate.addedByOneUptimeAt !== undefined;
+    })!;
+
+    expect(status.recommendedRulesNotAdded).toEqual([]);
+    expect(status.recommendedRulesOn).toBe(recommended.length);
+    expect(status.rulesAddedByOneUptime).toEqual([
+      {
+        ruleId: served.id!.toString(),
+        libraryRuleId: SENSITIVE_FILE_SERVED_RULE_ID,
+        name: "Sensitive file served",
+        addedAt: addedAt.toISOString(),
+      },
+    ]);
+  });
+});
+
+/*
+ * The setup item of #10397: an enabled IP Address rule that redacts or
+ * masks the logs or the traces Security Events reads keeps it from naming
+ * the address an attack came from, and the setup says which rule.
+ */
+describe("SecuritySetup.getStatus: the scrub rules that hide attackers' addresses", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const LOG_RULE_ID: string = "6ba7b811-9dad-41d1-80b4-00c04fd43501";
+  const TRACE_RULE_ID: string = "6ba7b811-9dad-41d1-80b4-00c04fd43502";
+
+  function scrubRule(data: {
+    id: string;
+    name: string;
+    scrubAction: string;
+    fieldsToScrub: string;
+  }): LogScrubRule {
+    const rule: LogScrubRule = new LogScrubRule();
+    rule.id = new ObjectID(data.id);
+    rule.name = data.name;
+    rule.patternType = LogScrubPatternType.IPAddress;
+    rule.scrubAction = data.scrubAction;
+    rule.fieldsToScrub = data.fieldsToScrub;
+    return rule;
+  }
+
+  // The rest of the pipeline, as figures that do not matter here.
+  function installPipeline(data: {
+    logsOn: boolean;
+    tracesOn: boolean;
+    logRules: Array<LogScrubRule>;
+    traceRules: Array<LogScrubRule>;
+  }): {
+    logRules: ReturnType<typeof jest.spyOn>;
+    traceRules: ReturnType<typeof jest.spyOn>;
+    tracesSource: ReturnType<typeof jest.spyOn>;
+  } {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+    jest
+      .spyOn(SecurityEventConnectionService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityLogSourceService, "findOneBy")
+      .mockResolvedValue({ isEnabled: data.logsOn } as never);
+    jest
+      .spyOn(SecurityTelemetrySourceService, "countBy")
+      .mockResolvedValue(new PositiveNumber(data.tracesOn ? 1 : 0));
+    jest
+      .spyOn(SecurityEventService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SecurityEventService, "findBy").mockResolvedValue([]);
+    jest.spyOn(DetectionRuleService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(ThreatIntelFeedService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityCaseService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityPlaybookService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityEventDestinationService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+
+    return {
+      tracesSource: jest
+        .spyOn(SecurityTelemetrySourceService, "findOneBy")
+        .mockResolvedValue(
+          data.tracesOn ? ({ isEnabled: true } as never) : null,
+        ),
+      logRules: jest
+        .spyOn(LogScrubRuleService, "findBy")
+        .mockResolvedValue(data.logRules as never),
+      traceRules: jest
+        .spyOn(TraceScrubRuleService, "findBy")
+        .mockResolvedValue(data.traceRules as never),
+    };
+  }
+
+  test("names the rule that redacts the logs, and the one that masks the traces, Security Events reads", async () => {
+    const reads: {
+      logRules: ReturnType<typeof jest.spyOn>;
+      traceRules: ReturnType<typeof jest.spyOn>;
+      tracesSource: ReturnType<typeof jest.spyOn>;
+    } = installPipeline({
+      logsOn: true,
+      tracesOn: true,
+      logRules: [
+        scrubRule({
+          id: LOG_RULE_ID,
+          name: "Scrub IP addresses",
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: LogScrubField.Body,
+        }),
+      ],
+      traceRules: [
+        scrubRule({
+          id: TRACE_RULE_ID,
+          name: "Mask IPs in spans",
+          scrubAction: LogScrubAction.Mask,
+          fieldsToScrub: TraceScrubField.Attributes,
+        }),
+      ],
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.addressScrubRules).toEqual([
+      {
+        signal: "log",
+        ruleId: LOG_RULE_ID,
+        ruleName: "Scrub IP addresses",
+        scrubAction: LogScrubAction.Redact,
+      },
+      {
+        signal: "trace",
+        ruleId: TRACE_RULE_ID,
+        ruleName: "Mask IPs in spans",
+        scrubAction: LogScrubAction.Mask,
+      },
+    ]);
+
+    // Read as the person, the enabled IP Address rules only.
+    for (const read of [reads.logRules, reads.traceRules]) {
+      expect(read.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({
+          props: PROPS,
+          query: {
+            projectId: PROJECT_ID,
+            isEnabled: true,
+            patternType: LogScrubPatternType.IPAddress,
+          },
+        }),
+      );
+    }
+
+    expect(reads.tracesSource.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        props: PROPS,
+        query: {
+          projectId: PROJECT_ID,
+          kind: SecurityTelemetrySourceKind.Traces,
+          isEnabled: true,
+        },
+      }),
+    );
+  });
+
+  test("says nothing of a Hash rule, whose token the address vault names (#10395)", async () => {
+    installPipeline({
+      logsOn: true,
+      tracesOn: true,
+      logRules: [
+        scrubRule({
+          id: LOG_RULE_ID,
+          name: "Hash IPs",
+          scrubAction: LogScrubAction.Hash,
+          fieldsToScrub: LogScrubField.Both,
+        }),
+      ],
+      traceRules: [
+        scrubRule({
+          id: TRACE_RULE_ID,
+          name: "Hash IPs in spans",
+          scrubAction: LogScrubAction.Hash,
+          fieldsToScrub: TraceScrubField.All,
+        }),
+      ],
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.addressScrubRules).toEqual([]);
+  });
+
+  test("says nothing of the logs or the traces Security Events does not read", async () => {
+    installPipeline({
+      logsOn: false,
+      tracesOn: false,
+      logRules: [
+        scrubRule({
+          id: LOG_RULE_ID,
+          name: "Scrub IP addresses",
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: LogScrubField.Both,
+        }),
+      ],
+      traceRules: [
+        scrubRule({
+          id: TRACE_RULE_ID,
+          name: "Mask IPs in spans",
+          scrubAction: LogScrubAction.Mask,
+          fieldsToScrub: TraceScrubField.All,
+        }),
+      ],
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.addressScrubRules).toEqual([]);
+  });
+
+  test("says nothing of a trace rule that never reaches a span's attributes", async () => {
+    installPipeline({
+      logsOn: false,
+      tracesOn: true,
+      logRules: [],
+      traceRules: [
+        scrubRule({
+          id: TRACE_RULE_ID,
+          name: "Redact IPs in span names",
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: TraceScrubField.Name,
+        }),
+        scrubRule({
+          id: "6ba7b811-9dad-41d1-80b4-00c04fd43503",
+          name: "Redact IPs in events",
+          scrubAction: LogScrubAction.Redact,
+          fieldsToScrub: TraceScrubField.Events,
+        }),
+      ],
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.addressScrubRules).toEqual([]);
+  });
+});
+
+/*
+ * #10431: the setup says what a budget or a rate refused of the telemetry
+ * Security Events reads - of a source that is on, as it kept it and with the
+ * counters as they are now, over the Overview's 30 days - so the Overview
+ * never calls quiet what it could not see.
+ */
+describe("SecuritySetup.getStatus: what a budget or a rate refused", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    RefusedTelemetryReader.clearCache();
+  });
+
+  const refusal: (data: Partial<RefusedTelemetry>) => RefusedTelemetry = (
+    data: Partial<RefusedTelemetry>,
+  ): RefusedTelemetry => {
+    return {
+      signal: ProductType.Logs,
+      kind: RefusedTelemetryKind.BudgetUsedUp,
+      scope: TelemetryIngestionBudgetScope.Project,
+      scopeId: PROJECT_ID.toString(),
+      scopeName: "",
+      from: "2026-10-19T10:00:00.000Z",
+      to: null,
+      refusedBytes: 100,
+      refusedRequests: 2,
+      ...data,
+    };
+  };
+
+  const kept: (refusals: Array<RefusedTelemetry>) => JSONObject = (
+    refusals: Array<RefusedTelemetry>,
+  ): JSONObject => {
+    return {
+      eventsFound: 0,
+      ...writeRefusedTelemetryRecord({ observation: null, refusals }),
+    };
+  };
+
+  // The rest of the pipeline, as figures that do not matter here.
+  function installPipeline(data: {
+    logSource: JSONObject | null;
+    tracesSource: JSONObject | null;
+  }): {
+    logSource: ReturnType<typeof jest.spyOn>;
+    tracesSource: ReturnType<typeof jest.spyOn>;
+  } {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+    jest
+      .spyOn(SecurityEventConnectionService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityTelemetrySourceService, "countBy")
+      .mockResolvedValue(new PositiveNumber(data.tracesSource ? 1 : 0));
+    jest
+      .spyOn(SecurityEventService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SecurityEventService, "findBy").mockResolvedValue([]);
+    jest.spyOn(DetectionRuleService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(ThreatIntelFeedService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityCaseService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityPlaybookService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(SecurityEventDestinationService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(LogScrubRuleService, "findBy").mockResolvedValue([]);
+    jest.spyOn(TraceScrubRuleService, "findBy").mockResolvedValue([]);
+
+    return {
+      logSource: jest
+        .spyOn(SecurityLogSourceService, "findOneBy")
+        .mockResolvedValue(data.logSource as never),
+      tracesSource: jest
+        .spyOn(SecurityTelemetrySourceService, "findOneBy")
+        .mockResolvedValue(data.tracesSource as never),
+    };
+  }
+
+  test("says what was refused of the sources that are on, over 30 days, what goes on first", async () => {
+    const reads: {
+      logSource: ReturnType<typeof jest.spyOn>;
+      tracesSource: ReturnType<typeof jest.spyOn>;
+    } = installPipeline({
+      logSource: {
+        isEnabled: true,
+        lastScanResult: kept([
+          // Long ago: past the Overview's windows.
+          refusal({
+            from: "2026-09-01T10:00:00.000Z",
+            to: "2026-09-01T11:00:00.000Z",
+          }),
+          // A week ago, ended.
+          refusal({
+            kind: RefusedTelemetryKind.RateLimited,
+            from: "2026-10-12T10:00:00.000Z",
+            to: "2026-10-12T10:20:00.000Z",
+            refusedBytes: 0,
+          }),
+          // Today, and still going on.
+          refusal({}),
+        ]),
+      },
+      tracesSource: {
+        _id: "6ba7b813-9dad-41d1-80b4-00c04fd43599",
+        lastScanResult: kept([
+          refusal({
+            signal: ProductType.Traces,
+            from: "2026-10-19T11:00:00.000Z",
+            to: "2026-10-19T11:30:00.000Z",
+          }),
+        ]),
+      },
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(
+      status.refusedTelemetry.map(
+        (item: RefusedTelemetry): Array<string | null> => {
+          return [item.signal, item.kind, item.from, item.to];
+        },
+      ),
+    ).toEqual([
+      [
+        ProductType.Logs,
+        RefusedTelemetryKind.BudgetUsedUp,
+        "2026-10-19T10:00:00.000Z",
+        null,
+      ],
+      [
+        ProductType.Traces,
+        RefusedTelemetryKind.BudgetUsedUp,
+        "2026-10-19T11:00:00.000Z",
+        "2026-10-19T11:30:00.000Z",
+      ],
+      [
+        ProductType.Logs,
+        RefusedTelemetryKind.RateLimited,
+        "2026-10-12T10:00:00.000Z",
+        "2026-10-12T10:20:00.000Z",
+      ],
+    ]);
+
+    // Each source read with the person's own permissions, its result with it.
+    expect(reads.logSource.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        props: PROPS,
+        select: { _id: true, isEnabled: true, lastScanResult: true },
+      }),
+    );
+    expect(reads.tracesSource.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        props: PROPS,
+        select: { _id: true, lastScanResult: true },
+      }),
+    );
+  });
+
+  test("folds the counters in as they are now: a budget used up since the last scan is said at once", async () => {
+    installPipeline({
+      logSource: { isEnabled: true, lastScanResult: kept([]) },
+      tracesSource: null,
+    });
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(TelemetryIngestionBudgetStatusReader, "getProjectStatus")
+      .mockResolvedValue({
+        dayStartsAt: "2026-10-19T00:00:00.000Z",
+        resetsAt: "2026-10-20T00:00:00.000Z",
+        resetTime: "00:00",
+        timezone: "UTC",
+        warningPercent: 80,
+        countersAvailable: true,
+        project: {
+          scope: TelemetryIngestionBudgetScope.Project,
+          signals: [
+            {
+              signal: ProductType.Logs,
+              dailyBudgetBytes: 1000,
+              dailyBudgetSource: null,
+              rateLimitBytesPerSecond: null,
+              rateLimitSource: null,
+              usedBytes: 1000,
+              droppedBytes: 300,
+              droppedRequests: 3,
+              throttledRequests: 0,
+              percentUsed: 100,
+              state: TelemetryIngestionBudgetState.Exhausted,
+              warningCrossedAt: null,
+              exhaustedAt: "2026-10-19T11:59:00.000Z",
+            },
+          ],
+        },
+        ingestionKeys: [],
+        teamsAndLabels: [],
+      });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.refusedTelemetry).toEqual([
+      refusal({
+        from: "2026-10-19T11:59:00.000Z",
+        refusedBytes: 300,
+        refusedRequests: 3,
+      }),
+    ]);
+  });
+
+  test("a source that is off says nothing here, whatever it kept", async () => {
+    installPipeline({
+      logSource: { isEnabled: false, lastScanResult: kept([refusal({})]) },
+      // The Traces source is read only while it is on: none.
+      tracesSource: null,
+    });
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.refusedTelemetry).toEqual([]);
+  });
+
+  test("a person who may not read the source is told nothing of it", async () => {
+    installPipeline({ logSource: null, tracesSource: null });
+    jest
+      .spyOn(SecurityLogSourceService, "findOneBy")
+      .mockRejectedValue(new Error("not allowed"));
+
+    const status: SecuritySetupStatus = await SecuritySetup.getStatus({
+      projectId: PROJECT_ID,
+      props: PROPS,
+    });
+
+    expect(status.refusedTelemetry).toEqual([]);
   });
 });
 

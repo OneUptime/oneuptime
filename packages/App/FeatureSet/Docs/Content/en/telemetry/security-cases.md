@@ -97,6 +97,9 @@ A case has a side menu of its own, as an incident has, and each part of the case
 Every page keeps the case's header on top: its number, priority, status and title, **Assign to Me**, **Run Playbook**, **Declare Incident** and **Close Case**, and in the ⋯ menu beside them **Set priority**, **Assign to Someone Else**, **Change Status**, **Edit Case** and **Delete Case**. So the case can be worked from any of its pages, and a link to the case still opens its **Overview**. When the case's priority has response targets, the header also says when the next one is due ([Response targets](#response-targets)).
 
 - **Overview**: the case's description, labels and status steps, who has it and what opened it, and its figures: how many detections it has, how long it has been open, and how long it took to acknowledge and to contain. Under **Time to Acknowledge** and **Time to Contain**, it says where the case stands against its response targets.
+- **Why This Case Was Opened**, on the **Overview**: the detection that opened the case and how its rule fires (its threshold, what it groups by and the window it counts in), how many events it matched, from what and between when, what the rule looks for, and how far the requests got. Under **What matched**, the events themselves, oldest first: each with what the rule looks for highlighted, how far its request got, the log line or product it came from, and its **Trace**, **Logs** and **Exception** one click away; the log line it came from opens in the Logs explorer at that line. Click an event to see all of it, with the log line it was read from. **Keep on This Case**, on its row or in its panel, keeps the event on the case's **Evidence**, naming the detection that matched it; an event the case keeps already says so, and opens it there. A detection keeps up to 25 of the events it matched when it fires, and lists those, even once they are past their retention; your role sees the ones from the sources it can read. A rule that fires for many groups at once, a correlation rule too, keeps events for every one of them: at most 1,000 in all, so each keeps at least 10, and up to 25 as it fires again. For a detection from before it kept them, a rule's matches are its own condition, for the detection's group, over the windows it fired in; a threat intel match lists the events carrying its indicator, and a connected product's alert the event it was sent as. **Look next** opens everything about the address or user the detection is about, the events and log lines naming it, the logs of the services its log lines came from and the traces of its requests, each over the detection's window, and the case's **Story** and **Connected Signals**. The case's other detections fold under **Also on this case**.
+- **Was It a Breach?** and **Breach Notices**, on the **Overview** of a case about a data store: how long the store was open, who could read it, whose data it was, the secrets to rotate and the breach laws that may apply, with the notices OneUptime AI drafted for a person to edit and copy. See [Was it a breach?](#was-it-a-breach).
+- **Response Plan**, on the **Overview**: what to do about the case now, most urgent first, under **Confirm it is real**, **Contain it**, **Fix what let it happen** and **Close the case**. Each step is about this case: its addresses, users and hosts, how far its requests got, what its rule says it can also fire on, the ATT&CK tactics and techniques its detections map to, and the playbooks the project has. The steps a detection rule carries of its own, written under **Response Steps** on its form, come first in the part of the plan they go under, and the rule library's rules come with steps of their own. A step OneUptime can do has its button: **Assign to Me**, **Add Exception** with the rule and the address filled in, **Run Playbook** on the playbook that suspends the account or contains the host, or the one OneUptime AI suggests, **Declare Incident**, **Mark as Contained** and **Close Case**. A public address's step blocks it in one click, **Block for 24 Hours**, once a destination enforces your blocklist (see [Block an address from a case](#block-an-address-from-a-case)). A step OneUptime cannot do, such as blocking a domain at your DNS filter, says **Outside OneUptime**, with the value one click from the clipboard. Where a connection blocks on every machine (see [Blocklist](#blocklist)), blocking the case's domain, its file or its command-and-control server is one click too: **Block for 7 Days**, or **Block File** for 30 days, puts it on the blocklist, and the step is done once Microsoft Defender or CrowdStrike Falcon holds the block. Tick a step off when it is done: it is kept as one of the case's **Tasks**, done, with who did it and when. Steps the case decides tick themselves: it is assigned, an incident was declared, a playbook ran, it is contained or closed. Once every step that contains the threat is done, the plan offers **Mark as Contained**, which records the case's time to contain. OneUptime checks most steps itself, and says beside each what it found: see [How OneUptime checks a step](#how-oneuptime-checks-a-step). When OneUptime AI has triaged the case, its read leads the plan, and its suggested steps fold under the plan's own.
 - **OneUptime AI**, on the **Overview**: what OneUptime AI made of the case, the priority and playbook it suggests, and the evidence behind them. See [OneUptime AI in Security](/docs/telemetry/security-ai).
 - **Impact**, on the **Overview**: what the case puts at risk: whether OneUptime has seen its records reached from the internet, who owns them, what last changed on them, and the data at risk - the stores with sensitive data the case names or its users and roles can reach (see [Data Security Integrations](/docs/data-security/integrations#security-operations)). Open it to see what each record calls and is called by, the monitors and status pages watching it, and the machines the case's addresses talked to.
 - **MITRE ATT&CK**, on the **Overview**: the tactics and techniques its detections map to, each linked to its page on attack.mitre.org.
@@ -105,13 +108,75 @@ Every page keeps the case's header on top: its number, priority, status and titl
 - **Detections**: what fired to open the case or join it, how often, and the latest matching event.
 - **Entities**: the users, hosts and addresses the case is about, with their activity across all your security events in the last 7 days. Each opens in **Correlate**.
 - **Connected Signals**: the hosts, clusters, services and members the case names, as OneUptime knows them, and what was happening on each around its detections: their logs, traces and metrics, what is open on them and what changed. See [Connected Signals](/docs/telemetry/security-connected-signals).
-- **Evidence**: the files, links and security events kept on the case, each with who added it and when. **Add File** uploads a file of up to 10 MB and records the SHA-256 of what was uploaded, so whoever downloads it later can check it is what was kept; **Add Link** points to evidence kept somewhere else. Only a Security Admin can remove a piece of evidence, and the case's **Timeline** says what was added and removed. A security event is kept here as it was, with **Add to Case** on **Events** or on a [hunt's](/docs/telemetry/security-events#hunts) page, and **View Event** opens it. A playbook's **Preserve the evidence** step keeps the events behind the case's detections here too.
+- **Evidence**: the files, links and security events kept on the case, each with who added it and when. **Add File** uploads a file of up to 10 MB and records the SHA-256 of what was uploaded, so whoever downloads it later can check it is what was kept; **Add Link** points to evidence kept somewhere else. Only a Security Admin can remove a piece of evidence, and the case's **Timeline** says what was added and removed. A security event is kept here as it was, with **Add to Case** on **Events** or on a [hunt's](/docs/telemetry/security-events#hunts) page, or with **Keep on This Case** on an event a detection matched, and **View Event** opens it. A playbook's **Preserve the evidence** step keeps the events behind the case's detections here too.
 - **Tasks**: what has to be done on the case, who is doing it, and whether it is done. Add a task as a line, hand it to someone, and tick it off when it is done. The person it is handed to is told, unless they took it themselves, and the menu shows how many tasks are open beside **Tasks**. A playbook's **Add tasks** step adds tasks too, and leaves out any the case has already.
 - **Playbooks**: what each playbook did on the case, step by step, and the steps waiting for approval. While runs wait, the menu shows how many beside **Playbooks**.
 - **Private Notes**: what the team wrote about the case. The composer's **Templates** menu puts one of the project's note templates in a note.
 - **Custom Fields**: the project's own fields, filled in for this case, and **Edit Fields** to change them. Once the project has a field, the **Overview** shows them too, in its last card. See [Custom fields, note templates and numbering](#custom-fields-note-templates-and-numbering).
 - **Audit Logs**: every change made to the case, and who made it. See [Audit Logs](/docs/configuration/audit-logs).
 - **Delete Case**: deletes the case and its detections, notes, timeline and playbook runs for good. To keep the record, close it with a verdict instead.
+
+### How OneUptime checks a step
+
+A tick says someone did a step. OneUptime also checks the steps of a case's **Response Plan** itself, against what really happened: every minute while the case is open, and at once when a step is ticked off, a task changes or a playbook contains something. Beside each step it checked, the plan says what it found:
+
+| Beside the step | Means |
+| --- | --- |
+| **Checked by OneUptime** | OneUptime saw the step done, and it holds. Nobody needs to tick it |
+| **Looks Done** | What OneUptime sees fits the step being done, but does not prove it. **Confirm** ticks it off as yours |
+| **Not Done Yet** | OneUptime sees the step is still to do |
+| **OneUptime Cannot Tell** | OneUptime has nothing to check the step against, and says why, with **How to let OneUptime check this** |
+| **Stopped Holding** | The step was done, and has stopped working, such as a blocked address getting through again |
+| **Not Needed So Far** | Nothing has happened that calls for the step |
+
+**How We Know**, beside what OneUptime found, opens the rest: what else it saw, a link to the traces or the product it read, and when it checked. The plan's progress counts the steps OneUptime checked itself, as in "4 of 9 done, 3 checked by OneUptime".
+
+| Step | What OneUptime reads |
+| --- | --- |
+| Block the address | Whether a destination holds a block of the address on your [Blocklist](#blocklist) and read it back, and whether requests from the address still reach your app, in its traces and access logs. A block a destination holds is checked; a block nothing enforces is not. An address that goes quiet with no block looks done: it may have been blocked, or may simply have stopped |
+| Check that nothing else got through | How every request from the address since the case's first detection ended. When your app turned every one of them away, the step is checked |
+| Suspend the account | The account in Okta, Microsoft Entra ID or Google Workspace: suspended, or disabled with its sessions ended after the case opened |
+| Take the host off the network | The host in CrowdStrike Falcon or Microsoft Defender for Endpoint: contained, or isolated |
+| Block the domain, the file or the server on every machine | Its block on the blocklist: done while Microsoft Defender or CrowdStrike Falcon holds it, not done while it is on its way or refused, which the step says |
+| Declare an incident | Whether a request got past your app's checks, or a monitor of the services it reached went down, while the case was open. Until one does, the step is not needed so far |
+| Rule out a false positive | Nothing: only you can rule it out. The step lists what OneUptime knows about the address: whether one of your records has it, the threat intel feeds that list it, and the signed-in users who used it in the last 30 days |
+| Fix the route the attack went to | The attack requests to the route, in your app's traces and logs, before and after a change shipped to the service behind it: a pull request a playbook's **Fix the code with AI** opened, one you linked with **Link Pull Request**, or any deploy or new version of the service. Once enough of the same attack are turned away since, or kept out of the database where before they reached it, the step is checked. With no attack since, it says there were no attempts since the fix, and looks done |
+| Reset the password | The account in Okta or Microsoft Entra ID: its password changed, and its sessions were ended, after the case opened. Google Workspace does not say when a password changed, so OneUptime cannot tell |
+| Make sure the accounts use MFA | Each account the attack went after, in Okta, Microsoft Entra ID or Google Workspace: an active factor, an MFA method, or 2-Step Verification. With MFA on every one, the step looks done: no product says whether failed sign-ins are locked out, so you confirm it |
+| Undo what changed on the account | What the case's events say the attack gave accounts - an admin role, a policy, a group, an app, an MFA device, a key or a password, an account it made - and, in AWS, the roles it made, gave a policy or made trust someone else, each read back in Okta, Microsoft Entra ID, Google Workspace or AWS IAM. With everything OneUptime could read back undone, the step looks done, never checked: a change made another way may not be in the case's events. What it cannot read back, such as a change in a product it has no connection to, the step names one by one for you to confirm, with what to grant so it can |
+
+- A step done outside OneUptime counts as well. Block the address at your own firewall, and OneUptime sees its requests stop; suspend the account in Okta, and OneUptime reads it back.
+- You can still tick a step off yourself, even one OneUptime does not see done. A step OneUptime has checked needs no tick.
+- When a step that was done stops holding, the plan says so at its top, the case's **Timeline** says what OneUptime saw, and the people on the case are told: see [Notifications](#notifications).
+- OneUptime cannot see an address's requests when your app sends it no traces or logs, when its traces do not say which address each request came from, or when they carry the addresses of Cloudflare or a load balancer in front of your app instead of your visitors'. Record the connection's own address and the `X-Forwarded-For` header on your app's server spans, and make sure the proxy in front of it is one Security Events trusts: see [Which address an event names](/docs/telemetry/security-events#which-address-an-event-names).
+- OneUptime reads accounts and hosts through the project's connections to the products that hold them, the ones [Responding through OneUptime](#responding-through-oneuptime) uses. With none, it cannot tell.
+- A product that does not answer, or a read that fails, never counts as a step not done: the step says OneUptime could not check it just now, and OneUptime tries again in a few minutes.
+- A fix of a route is checked only once the attack itself is turned away: a deploy alone is not a fix. OneUptime waits for so many attacks turned away since the fix shipped that, at the rate they got through before, at least one would almost surely (95%) have got through had nothing changed, and never fewer than 3. The step says how many it waits for, and watches the route for 7 days after the fix ships, as in "Watching /api/search until Nov 27". When almost none got through before, the attacks cannot show a fix worked, and the step stays **Looks Done** for you to confirm.
+- OneUptime sees a fix ship when it sees the service's deploys: send them to OneUptime, or report `service.version` in your app's telemetry (see [Deploys and Changes](/docs/telemetry/change-events)). A pull request **Fix the code with AI** opened is kept on the case, and its deploy is matched to its commit. Requests stopped at your edge, by Cloudflare for example, never reached your app, so they say nothing of the fix.
+- Fixed the route in a pull request of your own? **Link Pull Request**, on the route's Fix step, takes its address. OneUptime follows it as it follows its own: it reads when it merges, matches its merge commit to the deploy that shipped it, and the step then says "Since v2.4.1 shipped..." with the pull request one click away. Its repository must be connected under Code (GitHub, GitLab, Forgejo or Gitea), so OneUptime can read it; a pull request elsewhere is refused, saying why, and the fix still counts once a deploy of the service is recorded. Linking one takes a role that can work the case's tasks; anyone who can see the case sees the links, and a link added or taken off, its merge and the deploy that shipped it as they happen, without reloading. The case's **Timeline** says who linked one, when it shipped, and who took one off.
+- The account changes an attack made are read from the case's events: Okta's System Log, Microsoft Entra ID's audit log, Google Workspace's audit log and AWS CloudTrail. A change still there makes the step **Not Done Yet**, naming it; one undone and back again makes it **Stopped Holding**. OneUptime never undoes a change itself: one may be the account owner's own. Reading them back takes, in Okta, an API token of an admin who manages the users and apps; in Microsoft Entra ID, the Directory.Read.All and UserAuthenticationMethod.Read.All application permissions; in Google Workspace, the scopes [Containment](#containment) lists, and `https://www.googleapis.com/auth/admin.directory.group.member.readonly` for a group; in AWS, the account's [cloud connection](/docs/telemetry/cloud-accounts#security-case-checks) with **Security case checks** on.
+- Each change in AWS is read only through a cloud connection that reaches the account it was made in: the one whose **Cloud audit logs** read its CloudTrail event, a role in that account, your organization's, or an access key of that account. A connection with **Security case checks** off is asked nothing, so no refused call shows in your CloudTrail: the step names the change for you to confirm, and says to turn them on. Under the step, each change is marked undone, still there or yours to confirm, beside how to let OneUptime read the rest, which links to the connection under Cloud → Connect, or to Cloud → Connect to connect the account, if you can see it: to the connection's form if you may change it, and otherwise to the list of connections opened on that one, named, until you choose **Show all connections**. The line that says which scope a Google Workspace connection lacks links to that connection under Security Events → Connections the same way.
+- A role's changes are read the same way. A role the attack made is there until it is deleted, and a policy it gave a role until it is removed. Reading cannot undo a trust policy, so the role's trust policy now is held to the ones the attack set: undone once the role lets in none of the outside accounts or identity providers they let in, still there while it is the last one the attack set, and yours to confirm otherwise. OneUptime never deletes or edits a role.
+- Under a role, the step names whom it lets in: the outside accounts its trust policy trusts, and each identity provider it lets in, such as GitHub Actions' OIDC provider, Google, Amazon Cognito or a SAML provider, with the claim its conditions hold the token to, as in "Tokens from token.actions.githubusercontent.com may assume the role Deploy when their sub matches repo:octo-org/app:*". A way in open to anyone is marked: a trust policy that trusts every AWS account, one that lets in GitHub Actions or another provider every organization shares without limiting the claim that tells organizations apart (`sub` for GitHub Actions, `aud` for Amazon Cognito and Google), even with a wildcard where the organization goes, and one that lets in a provider of your own without limiting `sub` or `aud`.
+- An inline policy the attack wrote, to a user or a role, is read by its document, since writing one replaces the document of a policy of that name: still there while its document is the one the attack wrote, and undone once the policy is deleted or its document is another, such as the old one put back. OneUptime keeps the first 1,000 characters of each value of a CloudTrail event, so it reads a longer document, or a longer trust policy, whole again from the account's CloudTrail event history, which keeps 90 days. You confirm it when OneUptime cannot tell: AWS refused to read the document, the event history no longer has the attack's, or the policy is back to one the case's events show written earlier, which may be the old one or the attack's first.
+- Reading the MFA of an account in Microsoft Entra ID takes the UserAuthenticationMethod.Read.All application permission, beside the ones [Containment](#containment) lists.
+
+**Mark Cases Contained When Verified**, under **Products → Security Events → Settings → Case Statuses**, moves a case to Contained once every step that contains it is **Checked by OneUptime** or **Not Needed So Far**. Its time to contain is recorded, and the case's **Timeline** says OneUptime verified every step that contains the threat. A step that only looks done, or a tick, never moves a case on its own. The setting is on in every project, and a Project Owner or Project Admin can turn it off: a case then stays where it is until somebody marks it Contained.
+
+Everyone who can see a case sees what OneUptime found. Nobody edits it: a person who disagrees ticks the step themselves, which takes a role that can work the case's tasks.
+
+### Block an address from a case
+
+A public address the case is about has a step of its own in the **Response Plan**. While a destination enforces your blocklist, such as Cloudflare, [AWS WAF](/docs/telemetry/cloud-aws-waf-blocklist) or a firewall that reads a list, the step names it, as in "Block 35.205.11.131 at Cloudflare." **Block for 24 Hours** blocks the address there, and the menu beside it holds **Challenge Instead**, **Block for 7 Days** and **Block Until Lifted**, which only a Security Admin, a Project Admin or a Project Owner can choose. People pass a challenge; scripts and API clients do not. On the case's **Entities** page, an address's **Block…** does the same, and asks how long.
+
+- A block goes through the playbook engine, as a playbook's block does: it is kept on the case's **Playbooks** page, its **Timeline** and the audit log. It waits for someone else's approval, unless you are a Security Admin, a Project Admin or a Project Owner.
+- It is refused, saying why, for an address the case's requests only claimed, one of your own or a protected one, and one a block already covers.
+- An address that came through a private proxy you haven't listed may be one the client wrote: the step says through which proxy it came, why OneUptime doesn't trust that proxy, and how to list it under **Trusted Proxies**, before you block it. Nothing blocks such an address automatically (see [Proxies that work at the TCP level](/docs/telemetry/security-events#proxies-that-work-at-the-tcp-level)).
+- Once a destination holds the block, the step is done and says where, since when, by whom and until when, with **Lift**. While no destination holds it, the step says so and is not done.
+- While nothing enforces your blocklist, the step says how to connect Cloudflare, AWS WAF or a firewall, and **How to Block It** shows the address in the Cloudflare dashboard, the AWS CLI, nginx and nftables.
+- Closing a case as **False Positive** or **Benign Positive** offers to lift the blocks it made, ticked, naming each one.
+- An address blocked in the 30 days before the case opened says so, as in "Blocked twice before, last on Nov 12 (case CASE-812).", and its button offers the next step of the ladder that [automatic response](/docs/telemetry/security-automatic-response) climbs: 1 hour, then 24 hours, then 7 days, never less than 24 hours from here. When the last block held the address as part of a wider network, the line names the network, as in "Challenged once before as part of AS14061, on Nov 12 (case CASE-812).": a network challenged by its ASN on [Campaigns](/docs/telemetry/security-events#campaigns) counts for an address whose Cloudflare events name that ASN.
+- When other addresses sent the same requests with the same tools over the last 7 days, the step says how many, and **Block the Whole Campaign** blocks them with the case's address in one block that waits for one approval, listing each address. Each address you keep is ticked; one of your own or a protected one, one already blocked and one a signed-in user used in the last 30 days are left out, saying why.
 
 ### Work cases from the queue
 
@@ -141,6 +206,22 @@ A case opened from Google SecOps alerts closes them in Google SecOps too, with t
 ### Declare an incident
 
 **Declare Incident** opens a OneUptime incident for the case, at the severity you choose, and links the two both ways: the incident's description names the case, and the case's header links to the incident. On-call, status pages and the postmortem take over from there. It takes a role that can both work cases and create incidents.
+
+### Was it a breach?
+
+A case about a data store answers the question every exposure raises on its **Overview**. Data Security assesses a Critical exposure of a store with Restricted or Confidential data on its own, as it opens the case; any other case about a store waits for **Assess This Exposure**, which asks which store when the case is about more than one (see [Was it a breach?](/docs/data-security/integrations#was-it-a-breach) for how it is worked out). **Was It a Breach?** says first that it is not legal advice and that nothing is sent from it, then:
+
+- the breach law due first: what it asks and of whom, its deadline in the law's own units - hours, calendar days, business days - when that falls, and how far off it is, counted from when Data Security found the exposure. A notice the law asks for immediately comes before every other. While nobody knows where the people the data is about live, it asks that first instead;
+- whether reads were logged, as "Reads were not logged. Treat the data as read." where they were not, and how many accounts outside your company could read the store. Where the store is an S3 bucket that logs its access, **Read the Access Logs** counts the reads from outside your accounts while it was open, and names the outside accounts to a reader who may see who can reach the store;
+- how long the store was open, whose data it was and the secrets to rotate, under **How Long It Was Open**, **Whose Data** and **Secrets to Rotate**;
+- under **Breach Laws**, each law of the table that may apply, then those that may if any of the people live elsewhere, and the rest folded until you show them. **Show details** says who is told, what a person checks before the law applies, or why it does not, and links to the law's own text with the day it was checked. What the table does not cover follows, in plain words. While nobody has said which states the people live in, the US states' laws are drawn together, each state's notices under its name;
+- under **Where the People Live**, the countries the data shows and the places a person says, which the laws follow from then on. The regions are chips, and the US states a list to search, the District of Columbia, Puerto Rico, Guam and the US Virgin Islands among them;
+- under **The Data's Owner**, the switch **We hold this data for another organization**. Turned on, it adds the notices the law asks a vendor or service provider to send the data's owner, and the card says who turned it on or off. While nobody has said, what the table does not cover says those notices wait on the answer;
+- under **The Case's Checklist**, each task the **Close a Data Exposure** playbook adds, answered by the assessment, with **Open Tasks**. On the case's **Tasks**, each of those tasks shows the same answer under its title, with a link back to **Was It a Breach?**.
+
+**Breach Notices**, under it, holds OneUptime AI's write-up: **What This Means**, then the **Notice to the Regulator**, the **Notice to the People Affected** and the **Internal Summary**, each folded until you open it, with **Copy** beside it and a line saying it is a draft, not legal advice. Where someone said your organization holds the data for another, the **Notice to the Data's Owner** comes first of the notices: what each law that may apply asks you to tell the data's owner, by its deadline, such as a US state's notice to the owner, HIPAA's from a business associate to its covered entity within 60 days, naming each person as far as it can, and GDPR's or UK GDPR's from a processor to its controller without undue delay, with what Article 33(3) asks the controller to report. While the data is your organization's own, there is no such part, and a draft kept from an earlier answer waits until it is said again. **Draft With OneUptime AI** writes every part nobody edited; **Edit** makes a part your own, never drafted again. A draft written before the facts changed says so. **Export PDF** and **Export Markdown** download the notices as one document - the assessment, each law with its source, and every part as last saved - still drafts, opening with that it is not legal advice and that nothing was sent.
+
+The cards are drawn for the case's readers who may read the store and its findings too. Assessing, drafting, editing and saying where the people live and whose data it is take permission to edit the case as well.
 
 ## Case priorities and statuses
 
@@ -199,7 +280,7 @@ A Security Admin manages the custom fields and note templates, and a Security Me
 
 ## Notifications
 
-OneUptime tells people about five things on a case. Nobody has to set anything up: a project that only clicked **Turn on recommended** hears about its High and Critical cases by email and push.
+OneUptime tells people about seven things on a case. Nobody has to set anything up: a project that only clicked **Turn on recommended** hears about its High and Critical cases by email and push.
 
 | Notification | Who is told | By default |
 | --- | --- | --- |
@@ -208,12 +289,16 @@ OneUptime tells people about five things on a case. Nobody has to set anything u
 | Playbook step waiting for my approval | The people on the case who can approve the step: the person it is assigned to and the members of its team. When none of them can approve, everyone in the project who can | Email and push |
 | Security case response target | The people on the case: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
 | Security case task assigned to me | The person a task on the case is handed to, unless they took it themselves | Email and push |
+| Security case step stopped holding | The people on the case, when a step OneUptime saw done stops holding: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
+| OneUptime AI handed a security case to people | The people on the case, when OneUptime AI stops working it and says why: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
 
 - Only people who can see the case are told about it: Project Owners, Project Admins, and the Security Admin, Security Member and Security Viewer roles. A role limited to some labels is told only about the cases with those labels.
 - Nobody is told about what they did: the person who opens a case by hand, assigns it or starts a run is not notified of it.
 - Each person hears about a case once. A case that opens at Medium and later rises to Critical reaches the people who chose High or Critical when it rises, and not again the people who chose Medium, who heard about it when it opened.
 - The test attack from **Send a test attack** opens a case that notifies nobody.
-- A Critical case and a step waiting for approval are sent at once, never held back in an [email rollup](/docs/emails/notification-rollup). So is a response target about to be missed, or missed.
+- With **Let OneUptime AI respond first** on, a new case below the priority it holds waits for OneUptime AI: people hear of it only once OneUptime AI needs them, at once and with why. See [Let OneUptime AI respond first](/docs/telemetry/security-ai#let-oneuptime-ai-respond-first).
+- A Critical case and a step waiting for approval are sent at once, never held back in an [email rollup](/docs/emails/notification-rollup). So is a response target about to be missed, or missed, a step that stopped holding, and a case OneUptime AI handed to people.
+- The times in them, such as when a response target is due, are in your own time zone and on the clock you chose in [your profile](/docs/introduction/your-account#edit-your-details).
 - The case's **Timeline** says who was told, and when.
 
 ### Choose what you are told
@@ -230,7 +315,9 @@ Each person chooses for themselves, under **User Settings → Notification Setti
 
 The choices follow the project's case priorities, under their own names: these are a new project's.
 
-WhatsApp messages are not sent for security cases. A push notification opens the case in the OneUptime On-Call app (1.7.0 or later), where you can approve or reject a waiting playbook step, take the case on and close it. Its link opens the case in the browser.
+WhatsApp messages are not sent for security cases. A push notification opens the case in the OneUptime On-Call app (1.7.0 or later), where you can approve or reject a waiting playbook step, take the case on and close it. Its link opens the case in the browser. A push about a step waiting for your approval opens on that approval, with its evidence; when somebody decided it since, the case says who, when and how the step went.
+
+A step waiting for your approval reaches you in Slack or Microsoft Teams as a message you can approve from, and its email says what the step will do and why: see [Approve from Slack and Microsoft Teams](#approve-from-slack-and-microsoft-teams).
 
 ### Post to Slack, Microsoft Teams and Mattermost channels
 
@@ -245,6 +332,8 @@ To post to a channel, add a rule under **Products → Security Events → Worksp
 | Security Case Labels | The case's labels |
 
 Each notification but a task's is posted to the channels of every rule the case matches at that moment. A rule with **Security Case Priority** contains any of **Critical** and **High** posts High and Critical cases as they open, and a Medium case when it rises to High. A security case never gets a channel of its own.
+
+A rule's **Updates** step picks which of these notices it posts: **New and raised cases**, **Assignments**, **Approvals needed**, **Response targets** and **Handed to people by OneUptime AI**, one box each under **Choose updates**. **Key updates only** posts every one but the assignments, for a channel that should hear only what someone has to act on. A rule saved before the step, and a new rule, posts every notice.
 
 ## Playbooks
 
@@ -291,6 +380,7 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | End the user's Okta sessions | Signs the user the case is about out of Okta and revokes their tokens |
 | Contain | Contain the host in CrowdStrike | Network-contains the host the case is about with CrowdStrike Falcon |
 | Contain | Isolate the device in Microsoft Defender | Isolates the host the case is about with Microsoft Defender for Endpoint |
+| Contain | Quarantine the container in NeuVector | Quarantines the container or Kubernetes pod the case is about in NeuVector, blocking all network traffic |
 | Contain | Disable the user in Microsoft Entra ID | Disables the account of the user the case is about in Microsoft Entra ID |
 | Contain | Sign the user out of Microsoft Entra ID | Signs the user the case is about out of Microsoft Entra ID everywhere and revokes their refresh tokens |
 | Contain | Suspend the user in Google Workspace | Suspends the user the case is about in Google Workspace |
@@ -298,19 +388,23 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | Unsuspend the user in Okta | Unsuspends the user the case is about in Okta |
 | Contain | Lift containment in CrowdStrike | Lifts CrowdStrike Falcon's network containment from the host the case is about |
 | Contain | Release the device in Microsoft Defender | Releases the host the case is about from isolation in Microsoft Defender for Endpoint |
+| Contain | Release the container in NeuVector | Releases the container or Kubernetes pod the case is about from NeuVector quarantine |
 | Contain | Enable the user in Microsoft Entra ID | Enables the account of the user the case is about in Microsoft Entra ID again |
 | Contain | Unsuspend the user in Google Workspace | Unsuspends the user the case is about in Google Workspace |
 | Contain | Block public access to data stores | Blocks public access to each bucket or storage account the case is about, through its cloud connection |
 | Contain | Revoke data store sharing | Stops sharing the snapshots of each database the case is about outside your accounts, through its cloud connection |
+| Contain | Block the address | Blocks or challenges the address the case is about at every destination that enforces your blocklist |
+| Contain | Lift the block on the address | Lifts the block on the address the case is about |
 | Automate | Send a webhook | Posts the case as JSON to a URL |
 | Automate | Run a workflow | Starts a OneUptime workflow with the case as its input |
 | Automate | Run a runbook | Starts one of your OneUptime runbooks with the case as its inputs |
 | Automate | Fix the code with AI | Asks OneUptime AI for a pull request that fixes the exceptions the case's requests threw |
+| Flow control | Stop the run | Ends the run there, as done: the steps after it do not run |
 
 A playbook has at most 25 steps. They run in order, each once the one before it is done. Every step can also:
 
-- **Needs Approval**: stop the run before the step until someone approves it on the case. The eight steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
-- **Run This Step**: **Always**, or only after a result of a step before it, such as **Check entities against threat intel** finding a known-bad entity; see [Branch on a step's result](#branch-on-a-steps-result).
+- **Needs Approval**: stop the run before the step until someone approves it on the case. The ten steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
+- **Run This Step**: **Always**, or only after results of steps before it, such as **Check entities against threat intel** finding a known-bad entity; see [Branch on a step's result](#branch-on-a-steps-result).
 - **Carry On If It Fails**: run the next step even if this one fails. Off, a failed step stops the run. It waits under **More fields**, with **Run This Step**.
 
 ### Branch on a step's result
@@ -325,6 +419,16 @@ A playbook has at most 25 steps. They run in order, each once the one before it 
 
 Two steps that wait on opposite results of one step are an if and an else: suspend a user only when threat intel knows them, and otherwise add a task to confirm the sign-in with them. When the step waited on ends another way, the step that waits is skipped, and the run says why under it; so is a step that waits on one that was skipped. A step's card says what it waits on, and a step that another waits on can't be moved below it or deleted until that one runs another way. The **Escalate Known-Bad Indicators** template raises a case's priority and status only when threat intel matched, and a step saved with the old threat intel switch keeps it as **Only if an earlier threat intel check found a known-bad entity**.
 
+A step can wait on up to five results: pick each in **Run This Step**, and **Run When** asks how they are read, **When all of them happened** or **When any one of them happened**. Suspend a user only when threat intel knows them and their activity was found, or page on-call when either lookup found something. A step that waits on all of its results can't wait on two results of one step, such as found and found nothing, since no run has both.
+
+### Stop the run
+
+**Stop the run**, under **Flow control**, ends the run where it is, as done: the steps after it are skipped, each saying where the run stopped, and the run succeeds. With **Run This Step**, it stops only after a result: stop when threat intel found nothing known-bad, and let the containment steps below it run otherwise. What you write in **Why It Stops** is said on the case's timeline when the run stops there. It has nothing to approve and never fails, so it has neither **Needs Approval** nor **Carry On If It Fails**, and no step can wait on it. One that always runs ends every run, so it can only be the last step.
+
+### Send a webhook
+
+**Send a webhook** posts the case as JSON to its **Webhook URL**, signed so the receiver can check it came from OneUptime. A receiver whose certificate it signed itself, or one your own CA signed, is refused until the step trusts it: nothing is sent, and the step fails saying what to change. Under **More fields**, paste the certificate that signed it in **CA certificate**: the CA's, or the receiver's own when it is self-signed. The step then checks the receiver's certificate against it, the host name and the dates included, so a server that only pretends to be the receiver is still refused. Turn on **Allow self-signed certificates** only when you cannot paste one: the step then checks no certificate at all, so anyone on the network path could read the case and change the answer. Both are off by default, and either applies to this step's request alone, never to another step, another request of OneUptime or the connection to an outbound proxy. A receiver with such a certificate is usually on your own network, which a playbook reaches only when a self-hosted administrator allows private network addresses for webhooks: see [Webhooks and workflows](/docs/self-hosted/private-network-access#webhooks-and-workflows).
+
 ### Responding through OneUptime
 
 Four steps act through the rest of OneUptime rather than a connected product:
@@ -332,7 +436,7 @@ Four steps act through the rest of OneUptime rather than a connected product:
 - **Run a runbook** starts one of your [runbooks](/docs/runbooks/index) with the case as its inputs, which a Bash step reads as environment variables (see [Call the webhook](/docs/runbooks/triggers#call-the-webhook)). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER` and `ONEUPTIME_INPUT_HOST` are the address, user and host the case is about, chosen by the same rule as a Contain step, and empty when it is about none. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS` and `ONEUPTIME_INPUT_HOSTS` list every one the case names, as JSON, and `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE` and `ONEUPTIME_INPUT_CASE_URL` say which case it is. A protected user or host is never among them. The runbook's run says it was started by **Security playbook**, for the case.
 - **Preserve the evidence** keeps the latest event of each of the case's detections, up to 100, on its **Evidence** page as it is now, and the session replays of the requests behind the case past their retention, and writes a note on the case that links each request's trace, each replay and each exception. Logs and traces cannot be kept longer than the project keeps telemetry, so export what you need before then.
 - **Post a status page announcement** posts what you wrote, as you wrote it, on the status pages you choose. Nothing from the case is added to it. Its subscribers are told only when **Notify Subscribers** is on.
-- **Fix the code with AI** asks OneUptime AI for a pull request that fixes each exception the case's requests threw, up to three. It needs OneUptime AI on, a repository that holds the code connected through the GitHub App, and a runner. Without them the step is skipped and says what is missing.
+- **Fix the code with AI** asks OneUptime AI for a pull request that fixes each exception the case's requests threw, up to three. It needs OneUptime AI on, a repository that holds the code connected through the GitHub App, and a runner. Without them the step is skipped and says what is missing. Each pull request is kept on the case, and the Response Plan's Fix step reads whether it shipped and turned the attack away: see [How OneUptime checks a step](#how-oneuptime-checks-a-step). On a Data Security case it fixes the case's issues in code instead, each asked as **Fix with AI** asks it: the one pull request that fixes the cause of the issues one mistake made, and for each other issue, up to five, a pull request of its own in the repository the code that declares its store is in - or, for a leak in a service's telemetry, the service's one pull request for its leaks, in the repository they are written in. A store made in the console has no code to fix: the step leaves it for a person, and says why. It never changes a store through its cloud connection (see [Issues with one cause](/docs/data-security/checks-and-issues#issues-with-one-cause)).
 
 ### Containment
 
@@ -343,6 +447,7 @@ The Contain steps act through a connection that needs more than read access: a [
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | An API token allowed to manage users |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | An API client with the Hosts write scope |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | An app with the Machine.Isolate permission |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | A Controller URL and an API key or user account allowed to view and quarantine workloads |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | An app with the User.Read.All, User.EnableDisableAccount.All and User.RevokeSessions.All application permissions |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domain-wide delegation with the admin.directory.user and admin.directory.user.security scopes, for an administrator who manages the user |
 | Block public access to data stores, Revoke data store sharing | The store's cloud connection | **Data security response** turned on, and its setup command run again |
@@ -354,19 +459,42 @@ A user or host step acts only on the users or hosts the case is about, never on 
 
 A case grouped on an address, such as a brute force against your VPN, is about neither: its Contain steps are skipped, and the account it tried and the gateway it hit are left alone. A step acts on at most 10 users or hosts. It finds each in the product by name, and says on the run what it did with each one: done, already done, not found, refused, or protected. Microsoft Entra ID finds a user by sign-in name or mail address, and changes an administrator's account only for an app that also holds the Privileged Authentication Administrator role; Google Workspace finds one by primary or alias address.
 
+**Block the address** and **Lift the block on the address** act through your [Blocklist](#blocklist), which its destinations enforce, so they need no connection of their own. They act on the case's public addresses that a detection is grouped on or your threat intelligence knows, at most 10, never one its requests only claimed. One of your own addresses, such as a host's or a load balancer's, is protected and left alone, saying what it is. A playbook's block expires: after 24 hours, unless the step says 1 hour, 7 days or 30 days. A block that nothing enforces fails the step: "Not enforced anywhere: connect Cloudflare, AWS WAF or a firewall."
+
 The two data store steps act on the data stores the case is about, at most 10: those of the Data Security issues it took in, and any a detection grouped it on. They leave a store marked **Public By Design** alone, change how a store is shared but never its data, and say on the run what they did with each store (see [Close an exposure](/docs/data-security/integrations#close-an-exposure)).
 
 #### Protected entities
 
-**Protected Entities**, under **Playbooks** in the menu, lists the users and hosts no playbook contains, such as break-glass accounts, domain controllers and VPN gateways. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
+**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, containers, IP addresses, domains and files no playbook contains and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses, your domains and your builds. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it. A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well. A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
 
 #### Approval
 
-The eight steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
+The ten steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
+
+#### Approve from Slack and Microsoft Teams
+
+A step waiting for approval is a message with **Approve**, **Reject** and **Open Case**; when it acts on more than one user or host, it also lets you approve only some of them. It goes to the channels and chats of every Security Case rule whose **Updates** post **Approvals needed**, and to each approver who chose Slack or Microsoft Teams for **Playbook step waiting for my approval**, in the language on their account. It says what the step will do and through which connection, each user or host it acts on and why, the protected ones it leaves alone, who or what asked, the evidence behind the case (how far the requests behind it got, what threat intel knows, that nothing it acts on is protected) and whether it can be undone. The email asking for the approval says the same; its button opens the approval on the case and never decides anything, since mail scanners follow links.
+
+- Approving only some lists the users or hosts the step would act on, every one ticked: untick any it should leave alone. At least one stays, or reject the step instead.
+- Pressing a button decides as you, through the Slack or Microsoft Teams account you connected to OneUptime. Not connected yet, you are asked to connect, then press again. You need a role that can run playbooks, and to be able to see the case; whoever started the run cannot approve it, though they can reject it. A refusal says why: in Slack only you see it.
+- OneUptime checks every press came from Slack or Microsoft Teams, and decides once: a press repeated, sent again or on a message about another step decides nothing, and a press after somebody decided says who and when.
+- Once somebody decides, in Slack, in Microsoft Teams, on the case or in the app, every copy of the message says who approved or rejected it and when, then how the step went and what became of each user or host, with no buttons but **Open Case**. The decision is kept on the case's timeline, saying it came from Slack or Microsoft Teams, and in the project's audit log.
+
+Mattermost gets the approval as text, without buttons.
 
 #### Undo
 
-The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user or host also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release** or **Enable**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log.
+The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user, host or container also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log. In the OneUptime On-Call app, the case lists what its playbooks contained, each of which can be undone from there.
+
+### Blocklist
+
+**Blocklist**, under **Playbooks** in the menu, lists what your project blocks, on a tab of each kind, **Addresses**, **Domains and URLs** and **Files**: why, until when, its case and who or what added it. **Block Address** blocks an address or a range for 24 hours unless you choose 1 hour, 7 days or 30 days. Only a Security Admin, a Project Admin or a Project Owner can keep a block until someone lifts it, or block a range wider than a /24 (a /48 for IPv6), and no one blocks a range wider than a /8 (a /16 for IPv6). **Lift** ends a block, on one row or several at once, and **Extend** moves its end. A whole network challenged by its ASN from **Campaigns** is listed on **Addresses** too.
+
+**Block Domain or URL** and **Block File** block on every machine, through a [Microsoft Defender](/docs/integrations/microsoft-defender-xdr) or [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) connection with blocking turned on: a domain with every name under it, a URL, or a file by its MD5, SHA-1 or SHA-256 hash, which is quarantined too unless you turn **Quarantine It** off. A domain or a URL is blocked for 7 days and a file for 30 unless you choose otherwise. **Block on Every Machine Too**, on **Block Address**, blocks an address on every machine as well as at the edge, for a command-and-control server your machines reach out to. A block nothing you connected can enforce is refused, saying what to turn on.
+
+Your project's own addresses are never blocked: the entries of **Protected Entities**, your hosts, Kubernetes nodes, cloud resources, network devices and endpoints, your address names and probes, OneUptime Cloud's probes, the ranges that are not on the internet, and the edge in front of your app. Nor are Google Cloud's front ends and health checks, such as `35.191.0.0/16` and `130.211.0.0/22`, which nobody but Google connects from: a block of one would cut off the visitors of a Google Cloud load balancer in front of your app and fail its health checks, whether or not you connected its Google Cloud project. Nor are your **Trusted Proxies**, which OneUptime trusts as your own: a block of one would cut off everyone it forwards. A block that would meet one is refused, saying what the address is, and **Protected Entities** lists them under **Protected Automatically**. Nor are its own domains blocked: OneUptime's, Microsoft Defender's and CrowdStrike Falcon's, the hosts your monitors check, your status pages' and verified domains, and your cloud resources' DNS names and zones, nor the hash of an empty file. A block of one is refused the same way. When OneUptime cannot tell whether an address, a domain or a file is protected, it does not block it.
+
+**Enforced At** shows each place a block is enforced, and whether it holds there. A firewall or a proxy enforces it by reading a [blocklist feed](/docs/telemetry/blocklist-feeds), a secret URL it fetches every few minutes. AWS WAF enforces it in the web ACLs you pick, once you turn it on for an AWS cloud connection: [Block Addresses in AWS WAF](/docs/telemetry/cloud-aws-waf-blocklist). Azure WAF and Cloud Armor enforce it in the policies you pick, once you turn it on for an Azure or Google Cloud connection: [Block Addresses in Azure WAF](/docs/telemetry/cloud-azure-waf-blocklist) and [Block Addresses in Cloud Armor](/docs/telemetry/cloud-armor-blocklist). CrowdSec's bouncers enforce its addresses and ranges, once you turn on **Block addresses with CrowdSec** for a [CrowdSec](/docs/integrations/crowdsec) connection. While nothing enforces the blocklist, the page says so, and a block is recorded but blocks nothing. Each block, lift and expiry is kept in the project's audit log, and on its case's timeline when it has a case. A block of a case's address is on its **Response Plan** too, where **Lift** ends it. On [Campaigns](/docs/telemetry/security-events#campaigns), **Block Address** on a row blocks that campaign's address, **Block Addresses** blocks the rows you select, and **Challenge This Network** challenges the network a rotating attacker comes from. To block scanners and password guessing as they are detected, before anybody triages the case, turn on an [automatic response](/docs/telemetry/security-automatic-response) policy.
 
 ### Messages
 
@@ -394,7 +522,8 @@ Every run is listed on its case and under **Products → Security Events → Pla
 | Queued | Waiting for a worker |
 | Running | Running its steps |
 | Waiting for Approval | Held before a step that needs approval |
-| Succeeded | Every step ran, or was skipped |
+| Waiting for OneUptime AI | Held before a **Page on-call** step while [OneUptime AI responds first](/docs/telemetry/security-ai#let-oneuptime-ai-respond-first) to its case |
+| Succeeded | Every step ran or was skipped, or a **Stop the run** step ended it |
 | Failed | A step failed and the run stopped |
 | Cancelled | Someone cancelled it, or rejected a step |
 
@@ -411,7 +540,7 @@ A run that stops hearing from its worker, after a restart for example, is picked
 - The cases opened each day for 30 days, by priority, and the detections raised each day for 14 days, by source.
 - The open cases by priority and by status, the riskiest entities by their risk score, the detections that fired most, the ATT&CK tactics behind the cases, and the verdicts of the last 30 days.
 
-Above them, a strip shows how Security is set up: its sources, detections, cases and playbooks, each with its figures. A project that has not set it up yet sees **Turn on recommended** and **Send a test attack** there; see [Get Started with Security](/docs/telemetry/security-getting-started). When nothing needs anybody, the page says **All quiet**, and the charts show once there is something to chart.
+Above them, a strip shows how Security is set up: its sources, detections, cases and playbooks, each with its figures, and under it each recommended rule your project does not have yet, with **Turn On**. A project that has not set it up yet sees **Turn on recommended** and **Send a test attack** there; see [Get Started with Security](/docs/telemetry/security-getting-started). When nothing needs anybody, the page says **All quiet**, and the charts show once there is something to chart.
 
 ## Find threats
 
@@ -422,7 +551,7 @@ Above them, a strip shows how Security is set up: its sources, detections, cases
 ## Automate
 
 - **Workflows**: a case or a note can start a workflow when it is created, updated or deleted. A **Run a workflow** step starts a workflow whose trigger is a webhook.
-- **API**: cases, notes, tasks, evidence, detections, playbooks, runs, protected entities, and case priorities and statuses have the same REST API as the rest of OneUptime, under `/security-case`, `/security-case-note`, `/security-case-task`, `/security-case-evidence`, `/security-detection`, `/security-playbook`, `/security-playbook-run`, `/security-protected-entity`, `/security-case-priority` and `/security-case-status`. See [API Reference](/docs/api-reference/api-reference).
+- **API**: cases, notes, tasks, evidence, detections, playbooks, runs, protected entities, blocks, and case priorities and statuses have the same REST API as the rest of OneUptime, under `/security-case`, `/security-case-note`, `/security-case-task`, `/security-case-evidence`, `/security-detection`, `/security-playbook`, `/security-playbook-run`, `/security-protected-entity`, `/security-block`, `/security-case-priority` and `/security-case-status`. See [API Reference](/docs/api-reference/api-reference).
 - AI agents: the MCP server has tools for cases, notes, tasks, evidence, detections, playbooks, and case priorities and statuses. See [MCP Server](/docs/ai/mcp-server).
 - Terraform: the `oneuptime_security_case_priority` and `oneuptime_security_case_status` resources keep a project's priorities and statuses as code.
 
@@ -433,11 +562,15 @@ Check **Open a Case on Match** on the rule's **On Match** step. A detection abou
 :::
 
 :::details Nobody was told about a case
-Look at the case's **Timeline**, which says who was notified. A **New security case** notification goes to the people whose chosen priority the case reaches, so a Medium case notifies nobody who kept the default, **High and above**. Check that the people who should hear can see security cases (a Security role, or Project Owner or Admin), and that the notification is on for them under **User Settings → Notification Settings → Security**.
+Look at the case's **Timeline**, which says who was notified. A **New security case** notification goes to the people whose chosen priority the case reaches, so a Medium case notifies nobody who kept the default, **High and above**. Check that the people who should hear can see security cases (a Security role, or Project Owner or Project Admin), and that the notification is on for them under **User Settings → Notification Settings → Security**.
 :::
 
 :::details A case shows no due time
 Its priority has no response target, or got one only after the case opened: a case's due times are set as it opens. The test attack's case has none. See [Response targets](#response-targets).
+:::
+
+:::details A step says OneUptime Cannot Tell
+The step says why, beside it. Most often your app sends OneUptime no traces or logs, its traces do not carry the client's address, or the project has no connection to the product that holds the account or the host. See [How OneUptime checks a step](#how-oneuptime-checks-a-step).
 :::
 
 :::details A playbook did not run
@@ -454,6 +587,10 @@ The case is about no user or host, only an address for example, or every user or
 
 :::details A step that runs only after another was skipped
 The step it waits on ended another way, or was skipped itself: it found nothing known-bad, say, where the step waits for a known-bad entity. Open the run on the case: the skipped step says which step it waited on, and for what. To change it, edit the step and open **More fields**.
+:::
+
+:::details A run ended before its last steps
+A **Stop the run** step ran: the result it waits on came, or it runs always. Open the run on the case: the steps after it say where the run stopped, and the Stop step says why when you gave it a reason. To change when it stops, edit the step and open **More fields**.
 :::
 
 :::details A status or priority can't be deleted or archived

@@ -199,6 +199,12 @@ describe("Code's words are complete", () => {
         "OneUptime does not read this repository's branches: only your Runner reaches its Git server. A task starts from its main branch.",
       branchesSearchToFindMore:
         "Type a branch's name to find one that is not listed.",
+      /*
+       * Under the repository picker's first repositories, when the project
+       * has more than it lists: the server finds the rest by name (#10764).
+       */
+      repositoriesSearchToFindMore:
+        "Type a repository's name to find one that is not listed.",
     });
     // A picker's button reads out its name and what it holds.
     expect(placeholdersOf(CODE_PICKER_VALUE_LABEL)).toEqual(["label", "value"]);
@@ -364,6 +370,8 @@ describe("Code's words are complete", () => {
       CodeTaskBlockerType.RunnerTakesNoCodeFixes,
       // A Git server only the project's own Runner reaches.
       CodeTaskBlockerType.RepositoryNeedsOwnRunner,
+      // A token no global Runner is handed, on OneUptime Cloud (#6115).
+      CodeTaskBlockerType.RepositoryTokenNeedsOwnRunner,
       // Replacing a token takes what connecting repositories takes.
       CodeTaskBlockerType.RepositoryTokenRefused,
     ];
@@ -395,7 +403,7 @@ describe("Code's words are complete", () => {
       CodeTaskBlockerType.RepositoryNeedsOwnRunner,
     ]) {
       expect(CODE_TASK_BLOCKER_WHO_CAN_FIX[type]).toBe(
-        "A project admin can pick this repository's Runner in its settings.",
+        "A Project Admin can pick this repository's Runner in its settings.",
       );
       /*
        * The repository's settings, at its Runner: More settings, where the

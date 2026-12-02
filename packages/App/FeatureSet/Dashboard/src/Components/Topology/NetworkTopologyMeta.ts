@@ -3,13 +3,21 @@ import {
   NetworkTopologyEdge,
   NetworkTopologyEdgeEndpoint,
   NetworkTopologyLinkProtocol,
+  NetworkTopologyMonitorNotChecked,
   NetworkTopologyNode,
   NetworkTopologyNodeDiagnostics,
   NetworkTopologyNodePlacementDiagnostics,
   NetworkTopologyNodeStatus,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
+import { isMonitorNotCheckedReason } from "Common/Types/Monitor/MonitorNotCheckedReason";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { getNetworkControllerProviderShortTitle } from "Common/Types/NetworkController/NetworkControllerProvider";
+import { fillTemplate, translationKey } from "Common/Types/Translator";
 import { DEVICE_ROLES_IN_LEGEND_ORDER } from "Common/Utils/Monitor/NetworkDeviceRoleUtil";
+import {
+  getMacSearchHex,
+  macMatchesSearchHex,
+} from "Common/Utils/NetworkDevice/DiscoveredDeviceIdentity";
 import {
   TopologyNodeShape,
   isUnclassifiedNode,
@@ -141,10 +149,13 @@ export function edgeKeyForEdge(edge: NetworkTopologyEdge): string {
 /**
  * True when the node matches the search text.
  *
- * Name, sysName and vendor are the identity fields; the ROLE is matched
- * too, so typing "firewall" lights up every firewall on the map even
- * though no device is called one. An unclassified node deliberately does
- * not answer to "unknown type" — that would make a search for a role
+ * Name, sysName and vendor are the identity fields, and so are a node's
+ * addresses (issue #5775): its IP, its MAC - in whichever of the four ways
+ * a switch prints one ("AA-BB-CC", "aabb.cc", ...), compared without the
+ * separators - and the name its controller or a person gave it. The ROLE
+ * is matched too, so typing "firewall" lights up every firewall on the map
+ * even though no device is called one. An unclassified node deliberately
+ * does not answer to "unknown type" — that would make a search for a role
  * highlight everything we failed to classify.
  */
 export function nodeMatchesSearch(
@@ -163,10 +174,21 @@ export function nodeMatchesSearch(
   const roleText: string | undefined = isUnclassifiedNode(node)
     ? undefined
     : roleDisplayLabelForNode(node);
-  return [node.name, node.sysName, node.vendor, roleText].some(
-    (value: string | undefined) => {
-      return Boolean(value && value.toLowerCase().includes(lower));
-    },
+  const isTextMatch: boolean = [
+    node.name,
+    node.sysName,
+    node.vendor,
+    node.hostname,
+    node.classification,
+    node.ipAddress,
+    node.macAddress,
+    roleText,
+  ].some((value: string | undefined) => {
+    return Boolean(value && value.toLowerCase().includes(lower));
+  });
+
+  return (
+    isTextMatch || macMatchesSearchHex(node.macAddress, getMacSearchHex(lower))
   );
 }
 
@@ -269,20 +291,20 @@ export function isolationReasonForNode(
 
 export function formatMbps(value: number | undefined): string {
   if (value === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (value >= 1000) {
-    return `${(value / 1000).toFixed(2)} Gbps`;
+    return `${(value / 1000).toFixed(2)}\u00A0Gbps`;
   }
   if (value >= 10) {
-    return `${Math.round(value)} Mbps`;
+    return `${Math.round(value)}\u00A0Mbps`;
   }
-  return `${value.toFixed(1)} Mbps`;
+  return `${value.toFixed(1)}\u00A0Mbps`;
 }
 
 export function formatUtilization(value: number | undefined): string {
   if (value === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${Math.round(value)}%`;
 }
@@ -302,6 +324,49 @@ export const NODE_STATUS_COLORS: Record<NetworkTopologyNodeStatus, string> = {
 };
 
 export type NetworkTopologyNodeKind = "device" | "unmanaged" | "endpoint";
+
+/**
+ * The monitor bound to a managed device node that nothing checks - turned
+ * off or archived (issue #7346) - when the node is drawn "unknown" because
+ * of it, or undefined. The map's drawer puts the device pages' "Monitoring
+ * off" or "Monitor archived" pill beside the status for it, with the ways
+ * out, and the node's tooltip says why.
+ *
+ * Only beside "unknown", as the device hero shows the qualifier only beside
+ * Pending: a node that still has a status - stamped before its monitor was
+ * turned off, and read before the server took the stamp off - shows that
+ * status, with nothing beside it claiming it has none. And only for what
+ * the payload says in full: a reason this Dashboard does not know (from a
+ * newer server) or a missing monitor id says nothing, rather than a guess.
+ */
+export function monitorNotCheckedForNode(
+  node: NetworkTopologyNode,
+): NetworkTopologyMonitorNotChecked | undefined {
+  const notChecked: NetworkTopologyMonitorNotChecked | undefined =
+    node.monitorNotChecked;
+
+  if (
+    !notChecked ||
+    !node.isManaged ||
+    (node.kind !== undefined && node.kind !== "device") ||
+    node.status !== "unknown"
+  ) {
+    return undefined;
+  }
+
+  if (
+    typeof notChecked.monitorId !== "string" ||
+    !notChecked.monitorId.trim() ||
+    !isMonitorNotCheckedReason(notChecked.reason)
+  ) {
+    return undefined;
+  }
+
+  return {
+    monitorId: notChecked.monitorId.trim(),
+    reason: notChecked.reason,
+  };
+}
 
 /**
  * What each node shape means. Endpoints are violet on purpose —
@@ -324,7 +389,16 @@ export interface TopologyLegendEntry {
   color: string;
   /** Set only on "shape" swatches: which silhouette to draw. */
   shape?: TopologyNodeShape | undefined;
+  /*
+   * A label with a value in it, as the sentence the map looks up in the
+   * reader's language; `label` is the same sentence filled in English (the
+   * PDF's words).
+   */
+  labelTemplate?: { template: string; values: Record<string, number> };
 }
+
+// The busy link's key: one sentence with the threshold in it.
+const BUSY_LINK_LABEL: string = translationKey("Busy (over {{percent}}%)");
 
 export const TOPOLOGY_LEGEND: Array<TopologyLegendEntry> = [
   { group: "Status", label: "Up", swatch: "dot", color: NODE_STATUS_COLORS.up },
@@ -366,7 +440,13 @@ export const TOPOLOGY_LEGEND: Array<TopologyLegendEntry> = [
   },
   {
     group: "Link",
-    label: `Busy (over ${LINK_SATURATION_THRESHOLD_PERCENT}%)`,
+    label: fillTemplate(BUSY_LINK_LABEL, {
+      percent: LINK_SATURATION_THRESHOLD_PERCENT,
+    }),
+    labelTemplate: {
+      template: BUSY_LINK_LABEL,
+      values: { percent: LINK_SATURATION_THRESHOLD_PERCENT },
+    },
     swatch: "line",
     color: LINK_STATE_COLORS.saturated,
   },
@@ -489,7 +569,8 @@ export function accessibleLabelForNode(node: NetworkTopologyNode): string {
   }
   if (node.kind === "endpoint") {
     parts.push("endpoint");
-    if (node.ipAddress) {
+    // Once: a device nothing named is called by its address already.
+    if (node.ipAddress && node.ipAddress !== node.name) {
       parts.push(node.ipAddress);
     }
     if (typeof node.vlanId === "number") {
@@ -497,6 +578,9 @@ export function accessibleLabelForNode(node: NetworkTopologyNode): string {
     }
   } else {
     parts.push(node.isManaged ? "managed device" : "unmanaged peer");
+    if (node.ipAddress && node.ipAddress !== node.name) {
+      parts.push(node.ipAddress);
+    }
     parts.push(`status ${node.status}`);
     if (node.vendor) {
       parts.push(node.vendor);

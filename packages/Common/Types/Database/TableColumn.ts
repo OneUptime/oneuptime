@@ -3,7 +3,10 @@ import getCanonicalModelInstance from "./CanonicalModelInstance";
 import Dictionary from "../Dictionary";
 import GenericObject from "../GenericObject";
 import { JSONObject } from "../JSON";
+import { getWordOfMeaningKey } from "../MeaningKeys";
 import { ReflectionMetadataType } from "../Reflection";
+import RelationReaders from "./RelationReaders";
+import ServerOwned from "./ServerOwned";
 import TableColumnType from "./TableColumnType";
 import UserAttribution from "./UserAttribution";
 import "reflect-metadata";
@@ -11,7 +14,22 @@ import "reflect-metadata";
 const tableColumn: symbol = Symbol("TableColumn");
 
 export interface TableColumnMetadata {
+  /*
+   * What the column is called: what the API reference, the OpenAPI spec,
+   * the Terraform provider and the server's messages name it. A column
+   * declared with a key that names its meaning (MeaningKeys: "Table
+   * (database object)") is called by its word here, "Table", and keeps
+   * the key in titleKey.
+   */
   title?: string;
+  /*
+   * The key a front end looks the title up by, where the column's title
+   * names its meaning: "Table (database object)", worded as a database's
+   * table in every language - the bare "Table" is a table on the page
+   * ("Tableau", 表格). Read it with getColumnTitleKey. Set by the
+   * decorator from such a title; never declared (#8344).
+   */
+  titleKey?: string;
   description?: string;
   placeholder?: string;
   isDefaultValueColumn?: boolean;
@@ -32,6 +50,16 @@ export interface TableColumnMetadata {
   hashSaltColumn?: string;
   encrypted?: boolean;
   /*
+   * For an encrypted JSON column (`encrypted: true`): the fields kept
+   * encrypted, in its object or in each object of its list - a discovery
+   * scan's SNMP credential sets keep their community strings and v3 keys
+   * encrypted, and their names, versions and ports as written. A field that
+   * is not text, or is empty, is left as it is, and so is a value of any
+   * other shape. Without it, every top-level value of the column's object
+   * is encrypted.
+   */
+  encryptedFields?: Array<string>;
+  /*
    * The value lets whoever has it in: a key, a token, a passphrase, a
    * private key, a webhook address. Hashed and encrypted text columns are
    * secrets already; this marks the ones stored as they are, which a
@@ -44,9 +72,54 @@ export interface TableColumnMetadata {
    * holds every column named like a secret to this.
    */
   secret?: boolean;
+  /*
+   * A secret OneUptime makes, answers once and keeps only as its hash: a
+   * project's API key (#8902). The answer to the create that makes the
+   * record holds it - and a reset of it, by a route of its own - and
+   * nothing reads it back: nobody may read the column (its read access is
+   * empty), so it is in no read, list or select schema. The OpenAPI spec
+   * puts it in the create's answer alone (<Table>CreatedSchema), marked
+   * x-oneuptime-shown-once, and the Terraform and OpenTofu provider keeps
+   * it in state from that answer instead of reading it back.
+   */
+  shownOnce?: boolean;
+  /*
+   * A key or a token presented TO OneUptime, which the people who may read
+   * it see again (#9012): a probe's key in its `docker run` command, a
+   * monitor's secret key in its heartbeat URL, a badge's token. It is kept
+   * encrypted at rest (it is `encrypted: true` too), so a backup or a
+   * database dump holds no working key, and OneUptime checks a key a
+   * request presents against it in constant time
+   * (Server/Utils/PresentedKey/PresentedKey.matches). The create that makes
+   * the record answers it as it was written, never as it is stored. Kept as
+   * written before #9012; the PresentedKeys:ProtectAtRest job encrypts the
+   * values stored before, a day after the upgrade.
+   */
+  presentedKey?: boolean;
+  /*
+   * A presented key that a request names its record by, alone - a monitor's
+   * heartbeat URL, a telemetry ingestion key: the column beside it that
+   * holds its lookup hash (PresentedKey.hash). A ciphertext differs on every
+   * write, so no query can find the key itself; DatabaseService writes this
+   * hash with every write of the key, and the record is found by it
+   * (DatabaseService.findOneByPresentedKey). The hash column is OneUptime's:
+   * nobody reads or writes it through the API.
+   */
+  lookupHashColumn?: string;
   manyToOneRelationColumn?: string;
   type: TableColumnType;
   canReadOnRelationQuery?: boolean;
+  /*
+   * Who reads the column through a relation, when canReadOnRelationQuery
+   * lets a relation read it (RelationReaders): every reader of the relation
+   * (unset: a label on the joined row, a monitor's name on an incident), or
+   * only those who may read the column itself (ColumnReaders: a data
+   * store's sensitivity, which a Viewer of the data assets in the store may
+   * not read, #10281). RelationReadsNoWiderThanTheColumn holds every column
+   * read the first way by more roles than its own read lets in to a reason
+   * written down.
+   */
+  relationReaders?: RelationReaders;
   hideColumnInDocumentation?: boolean;
   modelType?: { new (): BaseModel };
   /*
@@ -78,6 +151,68 @@ export interface TableColumnMetadata {
    */
   allowedValues?: ReadonlyArray<string>;
   ordered?: boolean;
+  /*
+   * The column whose new value a write of this one must carry: the column
+   * changes only together with a new value of that one, in the same write.
+   * A monitor secret's secretType changes only together with a new
+   * secretValue, which the server reads for the new type (#9760): the value
+   * it held means something else in the other type. The model's service
+   * refuses a write that breaks it (MonitorSecretService), and the OpenAPI
+   * spec says it (x-oneuptime-changes-only-with: ModelSchema), so the
+   * Terraform and OpenTofu provider refuses, at plan time, a plan that
+   * changes this attribute and keeps that one (#9814), instead of an apply
+   * that fails half-way. Name a column of the same model that a write may
+   * set (Tests/Types/Database/ChangesOnlyWithColumns holds every one to it).
+   */
+  changesOnlyWith?: string;
+  /*
+   * OneUptime keeps the column's value once the record exists, or changes
+   * it too (ServerOwned): Always - only OneUptime writes it, as a check, a
+   * worker or an agent's report does: a heartbeat's time, a count, a flag
+   * that says an owner was told; the API takes no value for it from a write
+   * that is not OneUptime's own (#10053); AfterCreate - a create may give its
+   * first value, and OneUptime moves it on from there: a monitor's current
+   * status, an incident's current state; Shared - people set it and
+   * OneUptime changes it too: the labels a label rule adds, an exception
+   * OneUptime resolves (#10052). The OpenAPI spec says which
+   * (x-oneuptime-server-owned: ModelSchema) and leaves an Always column out
+   * of the create and update schemas, so the Terraform and Crossplane
+   * providers never fight OneUptime over it (#9985).
+   * Tests/Types/Database/ServerOwnedColumns holds each declaration to its
+   * column's permissions, holds the Shared ones to a list with why (and the
+   * columns label, on-call and privacy rules change to it), and catches a
+   * new column named like one OneUptime keeps (current...Id, last...At,
+   * next...At) that declares nothing.
+   */
+  serverOwned?: ServerOwned;
+}
+
+/*
+ * A column declared with a title that names its meaning ("Table (database
+ * object)") is called by its word ("Table") wherever it is named as
+ * written - the API reference, the OpenAPI spec, the server's messages -
+ * and keeps the key a front end looks it up by (titleKey).
+ */
+export function withTitleAsItsWord<T extends TableColumnMetadata>(
+  metadata: T,
+): T {
+  const word: string | undefined = getWordOfMeaningKey(metadata.title);
+
+  if (word === undefined) {
+    return metadata;
+  }
+
+  return { ...metadata, title: word, titleKey: metadata.title };
+}
+
+/*
+ * The key a front end looks a column's title up by: the key its title names
+ * its meaning with, or the title itself.
+ */
+export function getColumnTitleKey(
+  metadata: Pick<TableColumnMetadata, "title" | "titleKey"> | undefined | null,
+): string | undefined {
+  return metadata?.titleKey || metadata?.title;
 }
 
 /*
@@ -89,7 +224,7 @@ export default (props: TableColumnMetadata): ReflectionMetadataType => {
   return ((target: GenericObject, propertyKey?: string | symbol): void => {
     Reflect.defineMetadata(
       tableColumn,
-      UserAttribution.getColumnMetadata(propertyKey, props),
+      UserAttribution.getColumnMetadata(propertyKey, withTitleAsItsWord(props)),
       target,
       propertyKey as string | symbol,
     );
@@ -134,6 +269,22 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   ) as TableColumnMetadata;
 };
 
+type GetTableColumnsReadonlyFunction = <T extends BaseModel>(
+  target: T,
+) => Readonly<Dictionary<TableColumnMetadata>>;
+
+/*
+ * Read-only view of the class's column metadata dictionary, without copying.
+ * Callers MUST NOT mutate the returned object.
+ */
+export const getTableColumnsReadonly: GetTableColumnsReadonlyFunction = <
+  T extends BaseModel,
+>(
+  target: T,
+): Readonly<Dictionary<TableColumnMetadata>> => {
+  return readTableColumns(target).dictionary;
+};
+
 type GetTableColumnsFunction = <T extends BaseModel>(
   target: T,
 ) => Dictionary<TableColumnMetadata>;
@@ -171,7 +322,9 @@ function readTableColumns<T extends BaseModel>(
 
   const canonical: T | null = getCanonicalModelInstance(target);
   const metadataSource: T = canonical || target;
-  const dictonary: Dictionary<TableColumnMetadata> = {};
+  const dictonary: Dictionary<TableColumnMetadata> = Object.create(
+    null,
+  ) as Dictionary<TableColumnMetadata>;
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {

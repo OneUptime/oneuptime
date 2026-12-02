@@ -17,6 +17,8 @@ Nur der Katalog wird gelesen, und bei MongoDB die Feldnamen der neuesten Dokumen
 
 Der **Rhythmus** einer Tabelle gibt an, wie oft sie sich üblicherweise ändert, gelernt aus der Zeit zwischen ihren Änderungen. Eine Tabelle, die ihren Rhythmus deutlich überschreitet, erscheint als **Verspätet**, auf ihrer Seite und unter **Tabellen**, und schreibt, wie weit sie darüber liegt. Ihre Aktualität ist bekannt, sobald sie sich zweimal geändert hat: Eine stündlich geladene Tabelle ist innerhalb von Stunden gelernt, eine nächtlich geladene innerhalb von Tagen.
 
+In **Tabellen** und auf dem Tab **Tabellen** einer Datenbank zeigt der Filter **Aktualität** nur die verspäteten oder nur die aktuellen Tabellen, und das Sortieren nach **Aktualität** stellt die am längsten überfälligen nach vorn. **Verspätete Tabellen** in der **Übersicht** und auf der eigenen Seite einer Datenbank öffnet diese Liste mit **Aktualität** auf **Verspätet**.
+
 Eine View enthält keine eigenen Zeilen, also ist ihre Aktualität die ihrer Quellen: siehe [Lineage und Pipelines](/docs/data-observability/lineage-and-pipelines).
 
 Ein Katalog kann sagen, dass sich eine Tabelle geändert hat, obwohl sich nur ihre Verwaltungsdaten geändert haben, oder gar nichts sagen. Nennen Sie in den **Einstellungen** einer Tabelle eine **Freshness-Spalte** wie `updated_at`, und ihre letzte Änderung wird zum neuesten Wert dieser Spalte. Das Login muss die Spalte lesen können, und sie wird bei jeder Erfassung gelesen, sollte also indiziert sein; bei BigQuery und Athena, die nach dem abrechnen, was eine Abfrage liest, wird sie einmal pro Stunde gelesen. Zeiten ohne Zeitzone werden als UTC angenommen.
@@ -41,7 +43,7 @@ Wählen Sie unter **Datenbanken** für eine Datenbank **Empfohlene Warnungen**. 
 
 Wählen Sie beim Anlegen Schweregrade, Bereitschaftsrichtlinien, Eigentümer und Beschriftungen. Danach sind es gewöhnliche Monitore: Bearbeiten Sie sie, schalten Sie sie stumm oder setzen Sie sie wie jeden anderen auf eine Statusseite.
 
-Ein Backfill oder eine Migration sollte niemanden alarmieren. Nennen Sie die Datenbank unter **Data Observability Datenbanken** in einem [geplanten Wartungsereignis](/docs/scheduled-maintenance/index), oder setzen Sie ihren Datenbankserver hinein, und ihre Datenwarnungen bleiben still, solange das Ereignis läuft.
+Ein Backfill oder eine Migration sollte niemanden alarmieren. Nennen Sie die Datenbank unter **Data Observability Datenbanken** in einem [Wartungsereignis](/docs/scheduled-maintenance/index), oder setzen Sie ihren Datenbankserver hinein, und ihre Datenwarnungen bleiben still, solange das Ereignis läuft.
 
 ## Metriken, die jede Tabelle schreibt
 
@@ -57,7 +59,7 @@ Jede Erfassung schreibt diese Metriken für jede Tabelle, sodass Sie sie wie jed
 | `oneuptime.data.table.schema_changes` | Seit der vorherigen Erfassung geänderte Spalten |
 | `oneuptime.data.table.breaking_schema_changes` | Seit der vorherigen Erfassung entfernte, umbenannte oder im Typ geänderte Spalten |
 
-Jede Zeile trägt `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` und `oneuptime.data.table.key` (`schema.table`). Ein [Metrik-Monitor](/docs/monitor/metrics-monitor), gruppiert nach `oneuptime.data.table.key`, warnt einmal pro Tabelle, und seine Filter **Anomalously High** und **Anomalously Low** vergleichen jede Tabelle mit ihrem eigenen üblichen Wert für diese Stunde der Woche. Diese Metriken sind die eigenen Betriebsdaten von OneUptime und werden nicht als Telemetrie abgerechnet.
+Jede Zeile trägt `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` und `oneuptime.data.table.key` (`schema.table`). Ein [Metrik-Monitor](/docs/monitor/metrics-monitor), gruppiert nach `oneuptime.data.table.key`, warnt einmal pro Tabelle, und seine Filter **Anomal hoch** und **Anomal niedrig** vergleichen jede Tabelle mit ihrem eigenen üblichen Wert für diese Stunde der Woche. Diese Metriken sind die eigenen Betriebsdaten von OneUptime und werden nicht als Telemetrie abgerechnet.
 
 ## Ungenutzte Tabellen
 
@@ -85,11 +87,11 @@ Der Tab **Eigentümer** einer Tabelle nennt die Personen und Teams, denen sie ge
 
 Das sollten Sie nicht hunderte Male tun müssen. **Eigentümerregeln** und **Beschriftungsregeln** gelten für jede Tabelle, sobald sie zum ersten Mal erscheint, zugeordnet nach ihren Beschriftungen oder nach einem regulären Ausdruck auf ihren Namen, ihr Schema oder ihre Datenbank: Alles in `finance` geht an das Finanzteam, und alles mit dem Namen `*_pii` bekommt eine Beschriftung.
 
-Eine auf `Owned` beschränkte Berechtigung erreicht nur die Tabellen, die ihrem Inhaber oder dessen Teams gehören, sowie deren Prüfungen, Aktivität und gemeldete Probleme. Wer eine Datenbank besitzt, besitzt damit nicht ihre Tabellen: Mit einer Eigentümerregel geben Sie einem Team eine ganze Datenbank.
+Eine auf `Owned` beschränkte Berechtigung erreicht nur die Tabellen, die ihrem Inhaber oder dessen Teams gehören, sowie deren Prüfungen, Aktivität und gemeldete Probleme. Wer eine Datenbank besitzt, besitzt damit nicht ihre Tabellen: Mit einer Eigentümerregel geben Sie einem Team eine ganze Datenbank. Die **Übersicht**, **Probleme** und die Zahl neben **Übersicht** zählen und listen nur die Tabellen, die eine solche Berechtigung erreicht, so wie **Tabellen** und **Prüfungen**.
 
 ## Wenn eine Warnung sich öffnet
 
-Die Warnung einer Tabelle hat eine Karte **Daten**, die sagt, warum es am wahrscheinlichsten passiert ist, nach Rang geordnet: eine vorgelagerte Warnung, ein fehlgeschlagener Lauf, ein Deployment eines Dienstes, der in sie schreibt, ihre fehlschlagenden Schreibvorgänge, eine Spalte, die sich geändert hat, die Datenbank selbst oder der Server, auf dem sie läuft. Darunter steht, was von ihr abhängt: Tabellen in ihrer Lineage, Dashboards, Dienste und die Personen, denen sie gehören.
+Die Warnung einer Tabelle hat eine Karte **Daten**, die sagt, warum es am wahrscheinlichsten passiert ist, nach Rang geordnet: eine vorgelagerte Warnung, ein fehlgeschlagener Lauf, ein Deployment eines Dienstes, der in sie schreibt, ihre fehlschlagenden Schreibvorgänge, eine Spalte, die sich geändert hat, die Datenbank selbst oder der Server, auf dem sie läuft. Darunter steht, was von ihr abhängt: Tabellen in ihrer Lineage, Dashboards, Dienste und die Personen, denen sie gehören. Wie die Karte **Datenherkunft** der Warnung nennt sie nur die Tabellen und Pipelines, die Ihre Rolle lesen darf.
 
 Sagen Sie, was Sie davon halten:
 

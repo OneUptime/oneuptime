@@ -26,7 +26,6 @@ import {
   Routes,
   useNavigate,
 } from "react-router-dom";
-import HomeLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Home/Layout";
 import UserProfileLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/Layout";
 import InventoryLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Inventory/Layout";
 import MonitorLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Layout";
@@ -37,6 +36,10 @@ import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
+import { SIGN_IN_MANAGEMENT_API_ROUTE } from "../../../Types/SSO/SsoManagedSignIn";
+import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 
 /*
@@ -48,7 +51,6 @@ import Navigation from "../../../UI/Utils/Navigation";
  * the same commit.
  */
 type LayoutFamily =
-  | "home"
   | "user-profile"
   | "settings"
   | "monitor"
@@ -62,7 +64,6 @@ interface SideMenuLifecycle {
 }
 
 const sideMenuLifecycle: Record<LayoutFamily, SideMenuLifecycle> = {
-  home: { mounts: 0, unmounts: 0, countInitializations: 0 },
   "user-profile": { mounts: 0, unmounts: 0, countInitializations: 0 },
   settings: { mounts: 0, unmounts: 0, countInitializations: 0 },
   monitor: { mounts: 0, unmounts: 0, countInitializations: 0 },
@@ -71,7 +72,6 @@ const sideMenuLifecycle: Record<LayoutFamily, SideMenuLifecycle> = {
 };
 
 const familyTitle: Record<LayoutFamily, string> = {
-  home: "Home",
   "user-profile": "User Profile",
   settings: "Settings",
   monitor: "Monitor",
@@ -135,18 +135,6 @@ const MockPersistentSideMenu: FunctionComponent<{
     </aside>
   );
 };
-
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Pages/Home/SideMenu",
-  () => {
-    return {
-      __esModule: true,
-      default: function MockHomeSideMenu(): ReactElement {
-        return <MockPersistentSideMenu family="home" />;
-      },
-    };
-  },
-);
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/SideMenu",
@@ -323,22 +311,11 @@ function projectPath(page: PageMap): string {
     .replace(":projectId", project._id?.toString() || "");
 }
 
+/*
+ * Home is not one of them: it is one page with no side menu, and what it
+ * counts opens in its product (#6857).
+ */
 const layoutCases: Array<LayoutCase> = [
-  {
-    /*
-     * From one of Home's lists to another: the overview draws every list
-     * itself and has no side menu to keep.
-     */
-    family: "home",
-    parentRoute: "/dashboard/:projectId/home",
-    initialLeaf: "active-incidents",
-    initialPath: `/dashboard/${project._id}/home/active-incidents`,
-    targetLeaf: "active-alerts",
-    targetPath: `/dashboard/${project._id}/home/active-alerts`,
-    renderLayout: (): ReactElement => {
-      return <HomeLayout {...pageProps} />;
-    },
-  },
   {
     family: "user-profile",
     parentRoute: "/dashboard/user-profile",
@@ -543,6 +520,26 @@ beforeEach(() => {
   jest
     .spyOn(Navigation, "getCurrentPath")
     .mockReturnValue(RouteMap[PageMap.SETTINGS] as Route);
+
+  /*
+   * The user profile's layout asks once who manages the person's sign-in
+   * (Components/UserProfile/SignInManagement, #9688): here, the person does.
+   */
+  jest
+    .spyOn(API, "get")
+    .mockImplementation(
+      async (options: { url?: unknown }): Promise<HTTPResponse<JSONObject>> => {
+        if (!String(options.url).endsWith(SIGN_IN_MANAGEMENT_API_ROUTE)) {
+          throw new Error(`Unexpected request: ${String(options.url)}`);
+        }
+
+        return new HTTPResponse<JSONObject>(
+          200,
+          { isManagedBySso: false, ssoProviderNames: [] },
+          {},
+        );
+      },
+    );
 });
 
 afterEach(() => {
@@ -591,7 +588,7 @@ describe("persistent side-menu layouts", () => {
         }),
       );
 
-      const loader: HTMLElement = await screen.findByTestId("bar-loader");
+      const loader: HTMLElement = await screen.findByTestId("page-skeleton");
 
       /*
        * This is the regression's important intermediate frame. The old App-
@@ -629,7 +626,7 @@ describe("persistent side-menu layouts", () => {
       );
 
       expect(rightPane).toContainElement(targetContent);
-      expect(screen.queryByTestId("bar-loader")).toBeNull();
+      expect(screen.queryByTestId("page-skeleton")).toBeNull();
       expect(sideMenu).toBe(
         screen.getByTestId(`${layoutCase.family}-side-menu`),
       );

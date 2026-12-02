@@ -1,6 +1,6 @@
 # Eksport af auditlog
 
-Send auditloggen, efterhånden som den registreres, til lager eller en tjeneste efter eget valg: Amazon S3 eller S3-kompatibelt lager, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Gem posterne der, så længe dine compliance-gennemgange kræver det, og søg i dem i dit SIEM. Et projekts ejere og administratorer eksporterer dets auditlog fra projektindstillingerne, og master-admins eksporterer alle projekters fra Admin Dashboard. Den er en del af Enterprise-planen i OneUptime Cloud og af Enterprise Edition, når du selv hoster.
+Send auditloggen, efterhånden som den registreres, til lager eller en tjeneste efter eget valg: Amazon S3 eller S3-kompatibelt lager, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Gem posterne der, så længe dine compliance-gennemgange kræver det, og søg i dem i dit SIEM. Projektejere og Projektadministratorer eksporterer et projekts auditlog fra projektindstillingerne, og master-admins eksporterer alle projekters fra Admin Dashboard. Den er en del af Enterprise-planen i OneUptime Cloud og af Enterprise Edition, når du selv hoster.
 
 :::cards
 - [Opsæt en eksport](#opsæt-en-eksport): Vælg en destination, test den, gem den.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Åbn eksportsiden
 
-For et projekt skal du gå til **Projektindstillinger → Auditlogs → Eksport**. For hele instansen skal du gå til **Indstillinger → Eksport af auditlog** i Admin Dashboard.
+For et projekt skal du gå til **Projektindstillinger → Sikkerhed → Auditlogs** og åbn fanen **Eksport**. For hele instansen skal du gå til **Indstillinger → Eksport af auditlog** i Admin Dashboard.
 
 ### Vælg en destination
 
@@ -118,13 +118,17 @@ OneUptime sender hver batch med POST til **URL**, som et JSON-array (`applicatio
 
 ### Syslog
 
-Hver post er én RFC 5424-meddelelse til **Vært** og **Port**, over TLS på port `6514`, medmindre **Protokol** angiver TCP, med facility 13 (log audit) og severity 6 (informational):
+Hver post er én RFC 5424-meddelelse til **Vært** og **Port**, over TLS på port `6514`, medmindre **Protokol** angiver TCP eller UDP, med facility 13 (log audit) og severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Meddelelser adskilles med oktettælling (RFC 5425), medmindre **Meddelelsesadskillelse** angiver én meddelelse pr. linje. En modtager, hvis certifikat en privat CA har signeret, skal have den CA's certifikat i **CA-certifikat**. Begge venter under **Flere felter**.
+Over TLS og TCP adskilles meddelelser med oktettælling (RFC 5425), medmindre **Meddelelsesadskillelse** angiver én meddelelse pr. linje. En modtager, hvis certifikat en privat CA har signeret, skal have den CA's certifikat i **CA-certifikat**. Begge venter under **Flere felter**.
+
+Over UDP starter **Port** på `514`, og hver meddelelse er sit eget datagram (RFC 5426), så ingen adskilles. UDP sender auditloggen som almindelig tekst, og intet bekræfter, at en meddelelse er kommet frem: når modtagerens vært svarer, at dens port er lukket, mislykkes batchen og forsøges igen, men en meddelelse, der går tabt undervejs, sendes ikke igen. Tjek efter en test over UDP, at testposten er kommet frem. Når hver post skal frem, så vælg TLS eller TCP.
+
+Over UDP er en meddelelse højst **Maksimal meddelelsesstørrelse** bytes: `8192`, medmindre du ændrer den under **Flere felter**, fra `1024` til `65507`. En længere post forkortes, så den passer, og forbliver ét JSON-objekt: først afkortes dens værdier, som auditloggen afkorter dem, fx `[… 1,234 more characters]` eller `[12.3 KB of JSON]`, derefter tælles de ændringer, der stadig ikke passer, i én, fx `[… 12 more changes]`.
 
 ## Hvad der sendes
 
@@ -132,22 +136,36 @@ Hver post er ét JSON-objekt, med nøglerne altid i denne rækkefølge:
 
 | Nøgle | Hvad den indeholder |
 | --- | --- |
-| `schemaVersion` | `1`. En ændring af skemaet kommer med en ny version. |
+| `schemaVersion` | `3` for en ny eksport, `1` for en, der blev gemt før version 2. En version tilføjer kun nøgler. |
 | `id` | Postens id. Den samme post, sendt to gange, har det samme id. |
 | `createdAt` | Hvornår ændringen blev registreret, i UTC. |
 | `projectId` | Det projekt, ændringen blev foretaget i. |
-| `action` | `Create`, `Update`, `Delete` eller `Download`. |
+| `action` | `Create`, `Update`, `Delete` eller `Download`, eller for et login eller en session `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` eller `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Hvad der blev ændret. |
 | `rootResourceType`, `rootResourceId` | Den ressource, den hører til, som et SLO for dets regel. |
 | `userId`, `userName`, `userEmail`, `userType` | Hvem der foretog ændringen. |
 | `apiKeyId`, `apiKeyName` | Den API-nøgle, den blev foretaget med, hvis nogen. |
 | `mcpOAuthGrantId`, `mcpClientName` | Den MCP-klient, den blev foretaget gennem, hvis nogen. |
-| `workflowId`, `workflowName` | Det workflow, der foretog den, hvis nogen. |
-| `changes` | Hvert ændret felt: `field`, med `oldValue` og `newValue`. |
+| `workflowId`, `workflowName` | Den arbejdsgang, der foretog den, hvis nogen. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | I version 3, hvad arbejdsgangens trin kørte som: `Default`, `ProjectOwner` eller `CustomRole`, og rollens navn på det tidspunkt. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | I version 3, hvis tilladelser det kørte med: id'et på personen eller projektets API-nøgle og deres navn på det tidspunkt. Hver af disse fem nøgler er `null`, når ingen arbejdsgang foretog ændringen. |
+| `changes` | Hvert ændret felt: `field`, med `oldValue` og `newValue`, og i version 2 `summary`. |
 
 En fil rummer én post pr. linje, komprimeret med gzip, og arkiveres under timen for dens første post: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Hver `oldValue` og `newValue` er feltets værdi: tekst, et tal, `true` eller `false` eller JSON for en indstilling, der består af flere dele. Et telefonnummer, en e-mailadresse eller en URL er sin tekst, såsom `+14155550100`, og en port er sit nummer.
+
 Nøgler, tokens og adgangskoder forlader aldrig OneUptime: De registreres som `[REDACTED]`, og felter, som ingen må læse, udelades af alle poster.
+
+## Postversioner
+
+| Version | Hvad den sender |
+| --- | --- |
+| `3` | Hver post siger også, hvad trinnet i den arbejdsgang, der foretog ændringen, kørte som, og med hvis tilladelser, i fem nøgler efter `workflowName`. |
+| `2` | Hver ændring har også `summary`: hvad der ændrede sig, i de linjer auditloggen viser, for eksempel `Added "Send Email" (send-email-1)` for en arbejdsgangs trin eller stien, der ændrede sig i JSON, ellers `null`. Linjerne nævner indstillinger og stier, aldrig værdier. |
+| `1` | Posten, som den først blev sendt, uden `summary`. En arbejdsgangs trin sendes som deres størrelse før og efter, for eksempel `3 steps and 2 connections`. |
+
+En ny eksport sender version 3. En eksport, der blev gemt før version 2, bliver ved med at sende version 1, og en, der blev gemt før version 3, bliver ved med at sende version 2, så det, der læser den, behøver ingen ændring: Når det er klar til det, en nyere version tilføjer, så klik på **Rediger** ved eksporten, og vælg version 3 i **Postversion** under **Flere felter**. Versionen gælder for de poster, der sendes fra da af, og hver post angiver sin egen i `schemaVersion`.
 
 ## Hvornår poster sendes
 
@@ -158,11 +176,11 @@ Nøgler, tokens og adgangskoder forlader aldrig OneUptime: De registreres som `[
 
 ## Når en destination fejler
 
-En batch forsøges tre gange med få sekunders mellemrum, og derefter venter eksporten, før den prøver igen: et minut, så to, fire og så videre, op til en time. Dens række siger **Fejler**, og **Vis fejl** viser, hvad destinationen svarede, og hvornår næste forsøg kommer.
+En batch forsøges tre gange med få sekunders mellemrum, og derefter venter eksporten, før den prøver igen: et minut, så to, fire og så videre, op til en time. Dens række siger **Fejler**, og **Vis fejl** viser, hvad destinationen svarede, hvornår næste forsøg kommer, og fra hvornår de poster, der venter på at blive sendt, begynder at blive slettet, eller, når det tidspunkt er passeret, siden hvornår de bliver slettet.
 
 Intet springes over: Posterne venter i auditloggen, og den næste levering, der lykkes, indhenter fra den ældste. Hver post slettes dog, når den er ældre end den opbevaring, den blev registreret med, sendt eller ej, så ret en eksport, der fejler, inden for den tid. En længere opbevaring gælder kun de poster, der registreres, efter at du ændrer den.
 
-En eksport, der fejler, sender en e-mail til dem, der kan rette den: projektets ejere for et projekts eksport og alle master-admins for instansens. Den første e-mail kommer efter 30 minutters fejl med det, destinationen svarede. Den anden kommer en dag før den ældste post, som eksporten ikke har sendt, slettes, med hvornår poster begynder at gå tabt. Hver sendes én gang, mens fejlene står på, og en levering, der lykkes, nulstiller begge.
+En eksport, der fejler, sender en e-mail til dem, der kan rette den: Projektejere for et projekts eksport og alle master-admins for instansens. Den første e-mail kommer efter 30 minutters fejl med det, destinationen svarede. Den anden kommer en dag før den første af de poster, som eksporten ikke har sendt, slettes, med hvornår poster begynder at gå tabt. Er det tidspunkt allerede passeret, som når **Eksportér fra** går længere tilbage end opbevaringen, kommer den anden e-mail i stedet for den første efter 30 minutter og siger, at poster går tabt nu. Hver sendes én gang, mens fejlene står på, og en levering, der lykkes, nulstiller begge.
 
 Vælg **Slå fra** i menuen på dens række for at sætte en eksport på pause: Den beholder sin plads, og **Slå til** sender, hvad der blev registreret i mellemtiden. I OneUptime Cloud holder et projekt, der forlader Enterprise-planen, op med at eksportere, og dets eksporter venter under opgraderingskortet, hvor de kan slås fra eller slettes. Når du selv hoster, stopper eksporten, så længe licensen ikke omfatter auditlogs, og fortsætter, hvor den slap, så snart en licens gør.
 
@@ -177,7 +195,7 @@ Et projekts eksport i OneUptime Cloud kan ikke nå en privat netværksadresse. N
 :::
 
 :::details Intet kommer frem
-Tjek, at auditlogning er slået til i projektet, og at nogen har ændret noget, efter eksporten blev gemt. Et lager modtager først en fil, når en batch er fuld eller fem minutter gammel.
+Tjek, at auditlogning er slået til i projektet, og at nogen har ændret noget, efter eksporten blev gemt. Et lager modtager først en fil, når en batch er fuld eller fem minutter gammel. Over UDP smider en firewall meddelelser væk uden at sige det: tjek, at UDP må nå modtagerens port.
 :::
 
 ## Næste skridt

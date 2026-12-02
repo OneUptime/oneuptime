@@ -19,7 +19,8 @@ export interface ComponentProps {
  * A form's menu, in the order a form is set up: build its questions, give
  * it templates to start from, decide what a submission creates, share its
  * link - and put it on your own domain - then watch what comes in.
- * Duplicating and deleting the form are under Advanced.
+ * Duplicating the form, who changed it (Audit Logs) and deleting it are
+ * under Advanced.
  */
 const FormViewSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -59,6 +60,24 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
+            title: "Submissions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.FORM_VIEW_SUBMISSIONS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.InboxStack}
+        />
+      </SideMenuSection>
+
+      {/*
+       * Share link, Custom Domains, Private Users, and Single Sign-On govern
+       * how the form is published and accessed via its public link, matching
+       * Dashboards' folded Public Link section.
+       */}
+      <SideMenuSection title="Public Link" defaultCollapsed={true}>
+        <SideMenuItem
+          link={{
             title: "Share",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.FORM_VIEW_SHARE] as Route,
@@ -77,15 +96,29 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Globe}
         />
+        {/*
+         * Who signs in to the form's link, when only people who sign in can
+         * open it (#10249).
+         */}
         <SideMenuItem
           link={{
-            title: "Submissions",
+            title: "Private Users",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.FORM_VIEW_SUBMISSIONS] as Route,
+              RouteMap[PageMap.FORM_VIEW_PRIVATE_USERS] as Route,
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.InboxStack}
+          icon={IconProp.User}
+        />
+        <SideMenuItem
+          link={{
+            title: "Single Sign-On",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.FORM_VIEW_SINGLE_SIGN_ON] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Lock}
         />
       </SideMenuSection>
 
@@ -105,6 +138,16 @@ const FormViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Copy}
+        />
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.FORM_VIEW_AUDIT_LOGS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.List}
         />
         <SideMenuItem
           link={{

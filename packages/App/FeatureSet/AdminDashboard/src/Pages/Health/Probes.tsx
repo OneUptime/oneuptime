@@ -2,16 +2,16 @@ import AdminModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
+import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
 import Route from "Common/Types/API/Route";
-import { Green, Red } from "Common/Types/BrandColors";
-import OneUptimeDate from "Common/Types/Date";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import ProbeElement from "Common/UI/Components/Probe/Probe";
-import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import React, { FunctionComponent, ReactElement } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const HealthProbes: FunctionComponent = (): ReactElement => {
   return (
@@ -42,6 +42,13 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
         showRefreshButton={true}
         selectMoreFields={{
           lastAlive: true,
+          // Whether it is behind, and how far (GlobalProbeStatus).
+          checksLateSince: true,
+          checksLastLateAt: true,
+          checksLastLateDueAt: true,
+          devicePollsLateSince: true,
+          devicePollsLastLateAt: true,
+          devicePollsLastLateDueAt: true,
         }}
         filters={[
           {
@@ -59,6 +66,8 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
             },
             title: "Name",
             type: FieldType.Text,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: Probe): ReactElement => {
               return <ProbeElement probe={item} />;
             },
@@ -69,31 +78,9 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
             },
             title: "Status",
             type: FieldType.Text,
+            // Connected, Behind by how far - its monitors checked late (#9488) - or Disconnected.
             getElement: (item: Probe): ReactElement => {
-              if (
-                item &&
-                item["lastAlive"] &&
-                OneUptimeDate.getNumberOfMinutesBetweenDates(
-                  OneUptimeDate.fromString(item["lastAlive"]),
-                  OneUptimeDate.getCurrentDate(),
-                ) < 5
-              ) {
-                return (
-                  <Statusbubble
-                    text="Connected"
-                    color={Green}
-                    shouldAnimate={true}
-                  />
-                );
-              }
-
-              return (
-                <Statusbubble
-                  text="Disconnected"
-                  color={Red}
-                  shouldAnimate={false}
-                />
-              );
+              return <GlobalProbeStatusElement probe={item} />;
             },
           },
           {
@@ -104,7 +91,11 @@ const HealthProbes: FunctionComponent = (): ReactElement => {
             type: FieldType.Text,
             hideOnMobile: true,
             getElement: (item: Probe): ReactElement => {
-              return <span>{item["probeVersion"]?.toString() || "-"}</span>;
+              return (
+                <span>
+                  {item["probeVersion"]?.toString() || <TableEmptyValue />}
+                </span>
+              );
             },
           },
         ]}

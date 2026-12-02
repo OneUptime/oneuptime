@@ -15,6 +15,7 @@ import { getBigIntDatabaseTransformer } from "../../Types/Database/BigIntColumnT
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -177,6 +178,101 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
+
+  /*
+   * The incidents and alerts a pull request OneUptime AI opened from a chat
+   * carries (#9186): the chat's subject - the incident or alert whose AI
+   * conversation it is, or the one Ask AI was asked about. Its title and
+   * description are the model's, written in that chat. Read by
+   * AIRunOutputReadFilter beside the run it names (a CodeFix run's pull
+   * request is read through its run, which carries what its task carries):
+   * one carrying a private incident or alert is read only by those who may
+   * read it, one carrying a record that is gone only by Project Owners and
+   * Project Admins. Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProjectAIAgentTask,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Carried Incident IDs",
+    description:
+      "IDs of the incidents this pull request carries: the subject of the AI chat it was opened from.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public carriedIncidentIds?: Array<string> = undefined;
+
+  // The alert counterpart of carriedIncidentIds.
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProjectAIAgentTask,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Carried Alert IDs",
+    description:
+      "IDs of the alerts this pull request carries: the subject of the AI chat it was opened from.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public carriedAlertIds?: Array<string> = undefined;
+
+  /*
+   * The security case this pull request fixes (#10347): Fix With AI opened
+   * it from the case's playbook, and its run carries the case
+   * (AIRun.triggeredBySecurityCaseId), so the case finds its fixes and its
+   * Fix step's check reads whether one shipped and the attack is turned
+   * away since. Only the case's id: what the case says is for the people
+   * who may read the case. Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProjectAIAgentTask,
+    ],
+    update: [],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Security Case ID",
+    description:
+      "ID of the security case this pull request fixes, when Fix With AI opened it from the case.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public securityCaseId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -526,6 +622,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "State",
     description: "Current state of the pull request (open, closed, merged).",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: false,
@@ -884,6 +981,16 @@ export default class AIAgentTaskPullRequest extends BaseModel {
   })
   public productionBaseline?: FixProductionBaseline = undefined;
 
+  /*
+   * The pull request's two branches, as its host names them. A branch name
+   * is an identifier, so it is stored whole: a name cut to fit is another
+   * branch. Both are LongText, 500 characters, which holds any branch
+   * GitHub takes (255 bytes for the whole ref, and a name never has more
+   * characters than bytes) and any branch a code task starts from
+   * (CODE_TASK_LIMITS.maxBranchNameLength). At ShortText's 100 a longer
+   * branch failed the record, so the open-PR cap never counted the pull
+   * request and the PR state sync never tracked it.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -902,18 +1009,19 @@ export default class AIAgentTaskPullRequest extends BaseModel {
   })
   @TableColumn({
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     title: "Head Branch",
     description: "The branch name of the pull request (source branch).",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
   })
   public headRefName?: string = undefined;
 
+  // Stored whole, in a column as wide as headRefName's (see there).
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -932,18 +1040,23 @@ export default class AIAgentTaskPullRequest extends BaseModel {
   })
   @TableColumn({
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     title: "Base Branch",
     description: "The target branch for the pull request.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
   })
   public baseRefName?: string = undefined;
 
+  /*
+   * The repository's owner, copied whole from
+   * CodeRepository.organizationName, in a column as wide as that one (see
+   * there): a GitLab group's full path runs to 5,375 characters.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -962,15 +1075,14 @@ export default class AIAgentTaskPullRequest extends BaseModel {
   })
   @TableColumn({
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
     title: "Repository Organization",
     description: "Organization or username that owns the repository.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
   })
   public repoOrganizationName?: string = undefined;
 
@@ -1003,45 +1115,6 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public repoName?: string = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

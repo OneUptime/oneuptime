@@ -8,6 +8,7 @@ En postmortem er gennemgangen efter en hændelse: hvad der skete, hvorfor, hvad 
 - [Offentliggør den på din statusside](#offentliggør-den-på-din-statusside): Vis den til kunderne, og giv abonnenter besked én gang.
 - [Følg, hvor langt hver postmortem er](#følg-hvor-langt-hver-postmortem-er): Ikke startet, Kladde, Fuldført eller en status, du selv laver.
 - [Se alle postmortems](#se-alle-postmortems): Filtrér efter ejer, alvorlighed og status for at finde dem, der stadig mangler.
+- [Følg op på handlingspunkter](#følg-op-på-handlingspunkter): Hvad teamet vil gøre, hvem der ejer hvert punkt, og hvad det blev til.
 - [Postmortems for episoder](#postmortems-for-episoder): Én gennemgang for en gruppe hændelser.
 :::
 
@@ -53,7 +54,7 @@ Klik på **Gem ændringer**. Kortet viser noten og vedhæftningerne. Postmortemm
 
 Hver ændring af noten registreres i hændelsens feed og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den.
 
-At skrive en postmortem kræver rollen Project Owner, Project Admin, Project Member, Incident Admin eller Incident Member, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem.
+At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem.
 
 ## Start fra en skabelon eller et AI-udkast
 
@@ -67,11 +68,11 @@ Klik på **Start fra skabelon**, eller på **Anvend skabelon** i menuen **⋯**,
 
 ### Generér den med AI
 
-Klik på **Generate with AI**. Dialogen **Generate Postmortem with AI** tilbyder en disposition under **Vælg skabelon**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, og derefter dine egne postmortem-skabeloner. **Template Preview** viser dispositionen, og du kan ændre den, før du genererer.
+Klik på **Generate with AI**. Dialogen **Lav postmortem med AI** tilbyder en disposition under **Vælg skabelon**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, og derefter dine egne postmortem-skabeloner. **Template Preview** viser dispositionen, og du kan ændre den, før du genererer.
 
 Klik på **Generate with AI** nederst i dialogen. OneUptime AI læser hændelsen (dens beskrivelse, grundårsag og afhjælpning, dens statustidslinje, dens offentlige og private noter, beskederne i dens Slack- eller Microsoft Teams-kanal og det, der blev sagt i [dens opkald](/docs/workspace-connections/video-calls#transskriptioner-af-opkald)) og skriver postmortem efter din disposition. Derefter åbner editoren med resultatet.
 
-At generere kræver, at AI er slået til for projektet under **Projektindstillinger → AI → AI-funktioner**, og en LLM-udbyder: se [LLM-udbydere](/docs/ai/llm-provider). Det kræver også rollen Project Owner eller Project Admin, eller en brugerdefineret rolle med tilladelsen Edit Incident: andre roller kan skrive postmortem, men ikke generere den.
+At generere kræver, at AI er slået til for projektet under **Projektindstillinger → AI → AI-funktioner**, og en LLM-udbyder: se [LLM-udbydere](/docs/ai/llm-provider). Det kræver også rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident: andre roller kan skrive postmortem, men ikke generere den.
 
 ### Lad OneUptime AI skrive et udkast, når en hændelse løses
 
@@ -91,7 +92,7 @@ Uden regler får hver løst hændelse et udkast i OneUptime AI's standardopbygni
 - Dens **LLM-udbyder** under **Flere felter** er den udbyder, OneUptime AI skriver udkastet og vælger dets skabelon med. Med ingen valgt er det projektets standardudbyder, ellers den globale. Udkastets indlæg i feedet nævner den udbyder, en regel valgte, eller den, der blev brugt i stedet, og hvorfor. Se [Hvilken LLM-udbyder en regel bruger](/docs/ai/ai-sre#hvilken-llm-udbyder-en-regel-bruger).
 - Den første aktiverede regel, der matcher hændelsen, afgør det, regnet fra toppen af listen: træk en regel for at flytte den. En hændelse, som ingen regel matcher, får intet udkast, og det får ingen hændelse, så længe reglerne ikke kan læses.
 - **Skriv et udkast til en postmortem, når en hændelse er løst** er stadig den eneste kontakt, der slår udkast fra. Regler afgør kun de udkast, OneUptime AI skriver af sig selv: **Generate with AI** tilbyder alle opbygninger, uanset hvad reglerne siger.
-- Det kræver rollen Project Owner eller Project Admin at oprette, redigere og omsortere regler. På OneUptime Cloud kræver skabeloner Growth-planen: under den afgør reglerne stadig, hvilke hændelser der får et udkast, og hvert udkast følger standardopbygningen.
+- Det kræver rollen Projektejer eller Projektadministrator at oprette, redigere og omsortere regler. På OneUptime Cloud kræver skabeloner Growth-planen: under den afgør reglerne stadig, hvilke hændelser der får et udkast, og hvert udkast følger standardopbygningen.
 
 ## Offentliggør den på din statusside
 
@@ -157,7 +158,7 @@ Har din proces et trin for sig selv, for eksempel en gennemgang, så tilføj en 
 
 Hvor en status står, afgør, hvad den tæller som, vist under **Tæller som**: over **Kladde** som **Ikke startet**, fra **Kladde** og nedad som **I gang**, fra **Fuldført** og nedad som **Færdig**, og så mangler den ikke længere. **Til gennemgang**, imellem dem, mangler stadig; **Ikke nødvendig**, under **Fuldført**, gør ikke.
 
-**Ikke startet**, **Kladde** og **Fuldført** er indbyggede, fordi OneUptime flytter postmortems til dem: du kan omdøbe dem og give dem en anden farve, men ikke slette eller arkivere dem, og de beholder deres rækkefølge. Arkivér en status, du ikke bruger længere, fra menuen **⋯** i dens række: ingen kan flytte en postmortem til den igen, postmortems i den bliver der, indtil nogen flytter dem, og listen filtrerer stadig efter den. **Arkiverede postmortem-statusser**, foldet sammen under tabellen, viser dem, med **Fjern fra arkiv** til at hente en tilbage. At oprette, redigere og slette statusser kræver rollen Project Owner, Project Admin eller Incident Admin, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-statusser.
+**Ikke startet**, **Kladde** og **Fuldført** er indbyggede, fordi OneUptime flytter postmortems til dem: du kan omdøbe dem og give dem en anden farve, men ikke slette eller arkivere dem, og de beholder deres rækkefølge. Arkiver en status, du ikke bruger længere, fra menuen **⋯** i dens række: ingen kan flytte en postmortem til den igen, postmortems i den bliver der, indtil nogen flytter dem, og listen filtrerer stadig efter den. **Arkiverede postmortem-statusser**, foldet sammen under tabellen, viser dem, med **Fjern fra arkivet** til at hente en tilbage. At oprette, redigere og slette statusser kræver rollen Projektejer, Projektadministrator eller Hændelsesadministrator, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-statusser.
 
 ## Se alle postmortems
 
@@ -169,13 +170,56 @@ Filtrér listen med chippene over den: **Ejer**, en person eller et team; **Alvo
 
 For at ændre mange på én gang skal du vælge dem og åbne **Massehandlinger**: **Skift postmortem-status** flytter dem alle til én status, for eksempel **Ikke nødvendig** for hændelser, der ikke har brug for en, og **Tilføj ejer** og **Fjern ejer** ændrer, hvem der ejer dem.
 
+## Følg op på handlingspunkter
+
+En postmortems handlingspunkter er det, dit team vil gøre, så hændelsen ikke sker igen. Hvert af dem er en post på hændelsen med en ejer, en frist og en status, så ingen af dem forbliver en linje i noten, som ingen følger op på. Kortet **Handlingspunkter** ligger under kortet **Postmortem** på hændelsens side **Postmortem**.
+
+- For at tilføje et skal du skrive det i linjen under listen og klikke på **Tilføj handlingspunkt**.
+- For at give et en ejer skal du vælge **Tildel til mig** eller **Tildel til en anden** i dets menu **⋯**.
+- For at give et en frist skal du vælge **Rediger handlingspunkt** i dets menu **⋯** og angive dets **Frist**. Et åbent handlingspunkt, hvis frist er overskredet, viser med rødt, at det er forsinket.
+- For at lukke et skal du sætte flueben ved det, når det er udført. **Markér som »Udføres ikke«** i dets menu **⋯** lukker det, når teamet beslutter ikke at gøre det, og **Genåbn** åbner det igen. Hvert punkt viser, hvem der lukkede det og hvornår.
+
+Kortet viser, hvor mange der er udført, uden at medregne dem, der er markeret som **Udføres ikke**. Når et handlingspunkt tilføjes, lukkes eller overdrages, registreres det i hændelsens feed.
+
+### Følg op på de handlingspunkter, din note nævner
+
+OneUptime AI's udkast og alle postmortem-skabeloner slutter med et afsnit med handlingspunkter: en tjekliste eller en tabel med kolonnerne `Owner` og `Due Date`. Når noten har et, nævner kortet de punkter, hændelsen ikke følger endnu, med en knap, der tilføjer dem alle. Hvert punkt bliver et handlingspunkt:
+
+- et afkrydset punkt bliver et udført handlingspunkt;
+- en frist, som noten skriver som en dato, f.eks. 2026-11-20, bliver punktets frist i din tidszone;
+- et punkt med samme titel som et handlingspunkt, der allerede følges, udelades, så det tilføjer intet at gøre det igen.
+
+Afsnittets overskrift kan være `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It` eller de samme ord på et andet af dashboardets sprog.
+
+### Gør et handlingspunkt til en pull request, en test eller en monitor
+
+Hvert åbent handlingspunkt kan via sin menu **⋯** blive til det, det beder om:
+
+| Handling | Hvad der sker |
+| --- | --- |
+| **Åbn pull request med AI** | OneUptime AI foretager ændringen i et repository, du vælger, og åbner en pull request til gennemsyn. Hændelsen og dens postmortem følger med anmodningen. |
+| **Skriv en test med AI** | OneUptime AI skriver en test, der ville have fanget hændelsen, i repositoriets eget testframework, og åbner en pull request med den. |
+| **Opret monitor** | **Opret monitor** åbner med handlingspunktets navn. Når monitoren er oprettet, nævner handlingspunktet den og er udført. |
+
+Handlingspunktet viser derefter, hvad det blev til: hvor langt dets opgave er, f.eks. **Opgave i gang** eller **Pull request åben**, med link til opgaven i [Kode](/docs/ai/ai-agent), og dets pull request; eller monitoren. Når pull requesten flettes, er handlingspunktet udført af sig selv, og hændelsens feed siger det.
+
+De to AI-handlinger kræver, at AI er slået til for projektet, og et repository, som OneUptime AI kan arbejde i. Er der ikke forbundet noget, tilbyder menuen **Forbind et repository** i stedet. En anmodning kræver det samme som en anmodning i Kode, plus tilladelse til at redigere handlingspunktet.
+
+For en privat hændelse læses opgaven og dens pull request kun af dem, der må læse hændelsen. Anmodningen nævner kun hændelsen ved dens nummer og beder OneUptime AI om at holde den ude af pull requesten, som alle med adgang til repositoryet læser.
+
+### Se alle handlingspunkter
+
+**Hændelser → Handlingspunkter** viser alle postmortems' handlingspunkter på tværs af projektet med den tidligste frist først, hver med sin hændelse, ejer, frist og status. Filtrér listen efter **Status**, **Ejer** og **Frist**, og **Vis** i en række åbner hændelsens side **Postmortem**.
+
+At læse handlingspunkter kræver det samme som at læse hændelsen. At tilføje, ændre og slette dem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-handlingspunkter. En privat hændelses handlingspunkter er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.
+
 ## Postmortems for episoder
 
 En hændelsesepisode har også en side **Postmortem** under **Undersøgelse**: én gennemgang for alle hændelser i episoden. Klik på **Rediger obduktion** for at skrive den. **Anvend skabelon** og **Generate with AI** fungerer som på en hændelse, og AI læser episoden og dens medlemshændelser.
 
-En episodes postmortem er kun noten: den har ingen vedhæftninger, og ingen statusside viser den. OneUptime AI skriver ikke et udkast af sig selv, når en episode løses. At generere en kræver rollen Project Owner eller Project Admin, eller en brugerdefineret rolle med tilladelsen Edit Incident Episode. Den har heller ingen status, og listen over postmortems udelader den.
+En episodes postmortem er kun noten: den har ingen vedhæftninger, og ingen statusside viser den. OneUptime AI skriver ikke et udkast af sig selv, når en episode løses. At generere en kræver rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident Episode. Den har heller ingen status, og listen over postmortems udelader den.
 
-Advarsler og planlagte vedligeholdelsesbegivenheder har ingen postmortem.
+Advarsler og vedligeholdelseshændelser har ingen postmortem.
 
 ## Via API'et
 
@@ -191,6 +235,8 @@ En postmortem er et sæt felter på hændelsen, som læses og skrives via `/api/
 
 At skrive `showPostmortemOnStatusPage` som `true` oven på en skrevet `postmortemNote` offentliggør postmortem, ligesom dialogen gør. Det flytter også postmortem til **Fuldført**, medmindre samme skrivning sætter `postmortemStatusId`.
 
+En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes.
+
 ## Fejlfinding
 
 :::details Anvend skabelon er ikke på kortet
@@ -198,7 +244,7 @@ Projektet har endnu ingen postmortem-skabelon, eller din rolle kan ikke læse de
 :::
 
 :::details Generate with AI siger, at AI er slået fra, eller at du mangler tilladelse
-Slå AI til under **Projektindstillinger → AI → AI-funktioner**. At generere kræver rollen Project Owner eller Project Admin, eller en brugerdefineret rolle med tilladelsen Edit Incident, også for nogen, der kan redigere postmortem.
+Slå AI til under **Projektindstillinger → AI → AI-funktioner**. At generere kræver rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident, også for nogen, der kan redigere postmortem.
 :::
 
 :::details Postmortem er ikke på statussiden

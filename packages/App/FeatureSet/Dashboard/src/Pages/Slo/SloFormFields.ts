@@ -1,21 +1,50 @@
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
+import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
+import {
+  isEventSliType,
+  isRequestSliType,
+} from "Common/Utils/Slo/SloRequestSli";
+import {
+  getSloMetricFields,
+  getSloRequestFilterFooter,
+  isMetricForm,
+} from "./SloMetricQueryFields";
+import {
+  ParsedSloRequestFilter,
+  parseSloRequestFilter,
+} from "Common/Utils/Slo/SloRequestFilter";
 import {
   DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
   DEFAULT_ROLLING_WINDOW_DAYS,
 } from "Common/Utils/Slo/SloHealth";
-import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
+import {
+  FieldFooterProps,
+  FormFieldCollapsibleSection,
+} from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
+import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import type { RadioButton } from "Common/UI/Components/RadioButtons/GroupRadioButtons";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 import {
-  translateTemplate,
+  getGlobalTranslator,
+  SentenceOptions,
+  TemplateValues,
   translationKey,
+  Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatSloNumber,
+  formatSloPercent,
+  SLI_DECIMALS,
+} from "Common/Utils/Slo/SloWidgetFormat";
 
 /*
  * The SLO form's field list and its client-side validators, kept in a plain
@@ -34,9 +63,154 @@ import {
 /*
  * The examples are the part people actually need: "99.9" means nothing
  * until it is translated into how much downtime it allows.
+ *
+ * One sentence with its figures as values, each written the reader's way:
+ * "99,9 %" in German, "۹۹٫۹٪" in Persian (formatSloPercent). Written into
+ * the English text, the help was no key of the locales and read in English,
+ * with English figures, in every language (#6925). English reads it word
+ * for word as before.
  */
-const SLO_TARGET_HELP_TEXT: string =
-  "The share of time its monitors must be up. Over 30 days, 99.9% allows 43 minutes of downtime and 99.99% about 4.";
+export const SLO_TARGET_HELP_TEMPLATE: string = translationKey(
+  "The share of time, or of requests, that must be good. Over {{days}} days, {{target}} allows {{minutes}} minutes of downtime, or 1 bad request in {{requests}}.",
+);
+
+const MINUTES_PER_DAY: number = 24 * 60;
+
+type DowntimeMinutesFunction = (data: {
+  targetPercentage: number;
+  windowDays: number;
+}) => number;
+
+// The whole minutes of downtime a target allows over a window: 99.9% of 30 days, 43.
+const getAllowedDowntimeMinutes: DowntimeMinutesFunction = (data: {
+  targetPercentage: number;
+  windowDays: number;
+}): number => {
+  return Math.round(
+    (data.windowDays * MINUTES_PER_DAY * (100 - data.targetPercentage)) / 100,
+  );
+};
+
+/*
+ * The create form's sentences set their figures apart from the words
+ * around them, as the SLO Overview's notes do: on an Arabic or Persian page
+ * each share is then drawn as the Settings page and the Overview draw it,
+ * its figure first and its sign on the right. Left in the sentence, the
+ * bidi algorithm read a share's sign with the right-to-left words around it
+ * and drew it on the figure's left, a few lines under "99.9%". An English
+ * sentence is filled as it always was.
+ */
+const FIGURES_SET_APART: SentenceOptions = { setsValuesApart: true };
+
+export type GetSloTargetHelpTextFunction = (
+  translator?: Translator | undefined,
+) => string;
+
+/*
+ * The target field's help, in the reader's language: the reader's Translator,
+ * or the language of the moment outside React (the forms are built from a
+ * plain module).
+ */
+export const getSloTargetHelpText: GetSloTargetHelpTextFunction = (
+  translator?: Translator | undefined,
+): string => {
+  const reader: Translator = translator || getGlobalTranslator();
+  const days: number = DEFAULT_ROLLING_WINDOW_DAYS;
+
+  const values: TemplateValues = {
+    days: formatSloNumber(days, 0, reader) ?? String(days),
+    target:
+      formatSloPercent(SLO_SUGGESTED_TARGET_PERCENTAGE, SLI_DECIMALS, reader) ??
+      `${SLO_SUGGESTED_TARGET_PERCENTAGE}%`,
+    minutes:
+      formatSloNumber(
+        getAllowedDowntimeMinutes({
+          targetPercentage: SLO_SUGGESTED_TARGET_PERCENTAGE,
+          windowDays: days,
+        }),
+        0,
+        reader,
+      ) ?? "",
+    /*
+     * 99.9% of requests good: 1 bad one in 1,000. A count of requests, so
+     * grouped as the budget tile's counts are, in English too ("1,000").
+     */
+    requests: reader.formatNumber(
+      Math.round(100 / (100 - SLO_SUGGESTED_TARGET_PERCENTAGE)),
+    ),
+  };
+
+  return reader.translateTemplate(
+    SLO_TARGET_HELP_TEMPLATE,
+    values,
+    FIGURES_SET_APART,
+  );
+};
+
+/*
+ * The limits the form's checks name, which the server holds too
+ * (ServiceLevelObjectiveService): a target above 0 and at most 99.999, an
+ * at-risk threshold from 0 to 100, a rolling window of 1 to 366 days.
+ */
+export const SLO_MAX_TARGET_PERCENTAGE: number = 99.999;
+export const SLO_MAX_WINDOW_DAYS: number = 366;
+// An hour, as ServiceLevelObjectiveService holds it.
+export const SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS: number = 3600000;
+
+/*
+ * What each check says, one sentence with its limits as values, so a German
+ * reader is told "99,999" and a Persian one "۹۹٫۹۹۹". Returned from a
+ * check, a message is no key the extractor finds unless it is marked here.
+ */
+export const SLO_FORM_ERRORS: {
+  target: string;
+  atRiskThresholdRange: string;
+  atRiskThresholdWhole: string;
+  windowDaysRange: string;
+  windowDaysWhole: string;
+  latencyThresholdRange: string;
+} = {
+  target: translationKey(
+    "Target must be greater than {{min}} and at most {{max}}.",
+  ),
+  atRiskThresholdRange: translationKey(
+    "At-risk threshold must be a percentage between {{min}} and {{max}}.",
+  ),
+  atRiskThresholdWhole: translationKey(
+    "At-risk threshold must be a whole number.",
+  ),
+  windowDaysRange: translationKey(
+    "Window must be between {{min}} and {{max}} days.",
+  ),
+  windowDaysWhole: translationKey("Window must be a whole number of days."),
+  latencyThresholdRange: translationKey(
+    "Latency threshold must be a whole number of milliseconds from {{min}} to {{max}}.",
+  ),
+};
+
+type RangeErrorFunction = (
+  template: string,
+  range: { min: number; max: number; maxDecimals: number },
+) => string;
+
+// A check's sentence with its limits, the way the reader writes them.
+const rangeError: RangeErrorFunction = (
+  template: string,
+  range: { min: number; max: number; maxDecimals: number },
+): string => {
+  const reader: Translator = getGlobalTranslator();
+
+  return reader.translateTemplate(template, {
+    min: formatSloNumber(range.min, range.maxDecimals, reader) ?? "",
+    max: formatSloNumber(range.max, range.maxDecimals, reader) ?? "",
+  });
+};
+
+type WordedErrorFunction = (text: string) => string;
+
+const wordedError: WordedErrorFunction = (text: string): string => {
+  return getGlobalTranslator().translateText(text) || text;
+};
 
 /*
  * The create form is one page of three rows: the SLO's name, its target,
@@ -75,6 +249,8 @@ export const SLO_SUGGESTED_TARGET_PERCENTAGE: number = 99.9;
  * and a stray key here would only suggest the form still decides them.
  */
 export const SLO_CREATE_INITIAL_VALUES: FormValues<ServiceLevelObjective> = {
+  // What most SLOs measure, as before request SLIs: the first answer.
+  sliType: SliType.MonitorUptime,
   targetPercentage: SLO_SUGGESTED_TARGET_PERCENTAGE,
   windowType: SloWindowType.Rolling,
   windowDays: DEFAULT_ROLLING_WINDOW_DAYS,
@@ -83,10 +259,12 @@ export const SLO_CREATE_INITIAL_VALUES: FormValues<ServiceLevelObjective> = {
 
 /*
  * What the folded Advanced section says while everything in it is at its
- * default: what the SLO is measured over, and when it warns.
+ * default: what the SLO is measured over, and when it warns. The threshold
+ * is one value with its sign ("20 %" in German, "۲۰٪" in Persian), as the
+ * help under Target (%) writes its shares.
  */
 export const SLO_ADVANCED_DEFAULTS_SUMMARY: string = translationKey(
-  "Measured over a rolling {{days}}-day window, and At Risk when less than {{threshold}}% of the error budget is left.",
+  "Measured over a rolling {{days}}-day window, and At Risk when less than {{threshold}} of the error budget is left.",
 );
 
 type ValueOfFunction = (value: unknown) => unknown;
@@ -193,11 +371,20 @@ export const getSloAdvancedSummary: GetSloAdvancedSummaryFunction = (
     return undefined;
   }
 
+  const reader: Translator = getGlobalTranslator();
+
+  // "۳۰" and "۲۰٪" on a Persian page: the reader's digits and sign.
   return [
-    translateTemplate(SLO_ADVANCED_DEFAULTS_SUMMARY, {
-      days: DEFAULT_ROLLING_WINDOW_DAYS,
-      threshold: DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
-    }),
+    reader.translateTemplate(
+      SLO_ADVANCED_DEFAULTS_SUMMARY,
+      {
+        days: reader.formatNumber(DEFAULT_ROLLING_WINDOW_DAYS),
+        threshold:
+          formatSloPercent(DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE, 0, reader) ??
+          `${DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE}%`,
+      },
+      FIGURES_SET_APART,
+    ),
   ];
 };
 
@@ -263,10 +450,83 @@ export const getSloWindowTypeChoices: GetSloWindowTypeChoicesFunction =
   };
 
 /*
+ * What an SLO measures, each answer with one line that says where its
+ * numbers come from. Monitor uptime - what most SLOs measure, and a new
+ * SLO's default - comes first; a metric, the newest (#8445), last.
+ */
+export const SLO_SLI_TYPE_CHOICES: ReadonlyArray<SliType> = [
+  SliType.MonitorUptime,
+  SliType.RequestSuccess,
+  SliType.RequestLatency,
+  SliType.Metric,
+];
+
+export const SLO_SLI_TYPE_NAMES: Record<string, string> = {
+  [SliType.MonitorUptime]: translationKey("Monitor uptime"),
+  [SliType.RequestSuccess]: translationKey("Request success"),
+  [SliType.RequestLatency]: translationKey("Request latency"),
+  [SliType.Metric]: translationKey("Metric"),
+};
+
+export const SLO_SLI_TYPE_CHOICE_DESCRIPTIONS: Record<string, string> = {
+  [SliType.MonitorUptime]: translationKey(
+    "The share of time your monitors are up, from their checks.",
+  ),
+  [SliType.RequestSuccess]: translationKey(
+    "The share of your services' requests that do not fail, from their traces.",
+  ),
+  [SliType.RequestLatency]: translationKey(
+    "The share of your services' requests served fast enough, from their traces.",
+  ),
+  [SliType.Metric]: translationKey(
+    "The share of good events in a counter or a histogram your services send.",
+  ),
+};
+
+export type GetSloSliTypeChoicesFunction = () => Array<RadioButton>;
+
+export const getSloSliTypeChoices: GetSloSliTypeChoicesFunction =
+  (): Array<RadioButton> => {
+    return SLO_SLI_TYPE_CHOICES.map((sliType: SliType): RadioButton => {
+      return {
+        title: SLO_SLI_TYPE_NAMES[sliType]!,
+        value: sliType,
+        description: SLO_SLI_TYPE_CHOICE_DESCRIPTIONS[sliType]!,
+      };
+    });
+  };
+
+/*
+ * The create form's two steps: what the SLO measures - an answer, and for a
+ * request SLO its services and threshold - then the objective: its name,
+ * its target and the folded defaults.
+ */
+export const SLO_CREATE_FORM_STEPS: Array<FormStep<ServiceLevelObjective>> = [
+  {
+    id: "measures",
+    title: "What It Measures",
+  },
+  // A Metric SLO's metric (#8445): which one, and which of its events are good.
+  {
+    id: "metric",
+    title: "Metric",
+    showIf: isMetricForm,
+  },
+  {
+    id: "objective",
+    title: "Objective",
+  },
+];
+
+/*
  * Client-side mirrors of ServiceLevelObjectiveService.validateTargetPercentage
  * and validateAtRiskThresholdPercentage. Without them the only feedback on a
  * bad number was a failed round-trip rendering the raw server exception, and
  * the whole create modal had to be re-submitted to find out.
+ *
+ * Each says what is wrong in the reader's language, with its limits written
+ * the reader's way (SLO_FORM_ERRORS). An English reader reads the sentences
+ * word for word as before.
  */
 export type ValidateTargetPercentageFunction = (
   value: FormValues<ServiceLevelObjective>,
@@ -277,8 +537,12 @@ export const validateTargetPercentage: ValidateTargetPercentageFunction = (
 ): string | null => {
   const target: number = Number(value.targetPercentage);
 
-  if (!isFinite(target) || target <= 0 || target > 99.999) {
-    return "Target must be greater than 0 and at most 99.999.";
+  if (!isFinite(target) || target <= 0 || target > SLO_MAX_TARGET_PERCENTAGE) {
+    return rangeError(SLO_FORM_ERRORS.target, {
+      min: 0,
+      max: SLO_MAX_TARGET_PERCENTAGE,
+      maxDecimals: 3,
+    });
   }
 
   return null;
@@ -294,7 +558,11 @@ export const validateAtRiskThreshold: ValidateAtRiskThresholdFunction = (
   const threshold: number = Number(value.atRiskThresholdPercentage);
 
   if (!isFinite(threshold) || threshold < 0 || threshold > 100) {
-    return "At-risk threshold must be a percentage between 0 and 100.";
+    return rangeError(SLO_FORM_ERRORS.atRiskThresholdRange, {
+      min: 0,
+      max: 100,
+      maxDecimals: 0,
+    });
   }
 
   /*
@@ -302,7 +570,7 @@ export const validateAtRiskThreshold: ValidateAtRiskThresholdFunction = (
    * fail the INSERT with a raw driver error the user cannot act on.
    */
   if (!Number.isInteger(threshold)) {
-    return "At-risk threshold must be a whole number.";
+    return wordedError(SLO_FORM_ERRORS.atRiskThresholdWhole);
   }
 
   return null;
@@ -321,16 +589,122 @@ export const validateWindowDays: ValidateWindowDaysFunction = (
    */
   const windowDays: number = Number(value.windowDays);
 
-  if (!isFinite(windowDays) || windowDays < 1 || windowDays > 366) {
-    return "Window must be between 1 and 366 days.";
+  if (
+    !isFinite(windowDays) ||
+    windowDays < 1 ||
+    windowDays > SLO_MAX_WINDOW_DAYS
+  ) {
+    return rangeError(SLO_FORM_ERRORS.windowDaysRange, {
+      min: 1,
+      max: SLO_MAX_WINDOW_DAYS,
+      maxDecimals: 0,
+    });
   }
 
   if (!Number.isInteger(windowDays)) {
-    return "Window must be a whole number of days.";
+    return wordedError(SLO_FORM_ERRORS.windowDaysWhole);
   }
 
   return null;
 };
+
+export type ValidateLatencyThresholdFunction = (
+  value: FormValues<ServiceLevelObjective>,
+) => string | null;
+
+// The mirror of ServiceLevelObjectiveService.validateLatencyThresholdInMilliseconds.
+export const validateLatencyThreshold: ValidateLatencyThresholdFunction = (
+  value: FormValues<ServiceLevelObjective>,
+): string | null => {
+  const threshold: number = Number(value.latencyThresholdInMilliseconds);
+
+  if (
+    !Number.isInteger(threshold) ||
+    threshold < 1 ||
+    threshold > SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS
+  ) {
+    const reader: Translator = getGlobalTranslator();
+
+    // A count of milliseconds, grouped so the hour reads "3,600,000".
+    return reader.translateTemplate(SLO_FORM_ERRORS.latencyThresholdRange, {
+      min: reader.formatNumber(1),
+      max: reader.formatNumber(SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS),
+    });
+  }
+
+  return null;
+};
+
+export type ValidateRequestFilterFunction = (
+  value: FormValues<ServiceLevelObjective>,
+) => string | null;
+
+/*
+ * The mirror of ServiceLevelObjectiveService.validateRequestFilter, in the
+ * reader's language: a traces search the counting can read (#8444).
+ */
+export const validateRequestFilter: ValidateRequestFilterFunction = (
+  value: FormValues<ServiceLevelObjective>,
+): string | null => {
+  const parsed: ParsedSloRequestFilter = parseSloRequestFilter(
+    value.requestFilter as string | undefined | null,
+  );
+
+  if (!parsed.error) {
+    return null;
+  }
+
+  const reader: Translator = getGlobalTranslator();
+  const values: Record<string, string> = {};
+
+  for (const [name, figure] of Object.entries(parsed.error.values)) {
+    values[name] =
+      typeof figure === "number" ? reader.formatNumber(figure) : figure;
+  }
+
+  return reader.translateTemplate(parsed.error.template, values, {
+    setsValuesApart: true,
+  });
+};
+
+type IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+) => boolean;
+
+// The form is for a Monitor Uptime SLO: monitors can be picked inline.
+const isMonitorUptimeForm: IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+): boolean => {
+  return !item.sliType || item.sliType === SliType.MonitorUptime;
+};
+
+// The form is for a request SLO: its request filter is asked.
+const isRequestForm: IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+): boolean => {
+  return isRequestSliType(item.sliType as SliType | undefined);
+};
+
+// The form is for an SLO counted in events: its services are asked.
+const isEventForm: IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+): boolean => {
+  return isEventSliType(item.sliType as SliType | undefined);
+};
+
+// The form is for a Request Latency SLO: its threshold is asked too.
+const isLatencyForm: IsRequestFormFunction = (
+  item: FormValues<ServiceLevelObjective>,
+): boolean => {
+  return item.sliType === SliType.RequestLatency;
+};
+
+/*
+ * Form-only miscDataProps key for optional on-call policies attached to the
+ * auto-seeded Fast burn and Slow burn rules on SLO creation (#11676).
+ */
+export const SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY: string =
+  "onCallDutyPolicies";
 
 /*
  * The create form's fields. Settings and the Overview's details card take
@@ -356,6 +730,108 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
     });
 
   return [
+    /*
+     * The first step: what the SLO measures - an answer, and for a request
+     * SLO its services and for a latency one its threshold. They show only
+     * for the answers that use them, and are required there: a request SLO
+     * with no services, or a latency SLO with no threshold, measures
+     * nothing. Settings edits the same three (What It Measures).
+     */
+    {
+      field: {
+        sliType: true,
+      },
+      title: "What It Measures",
+      fieldType: FormFieldSchemaType.RadioButton,
+      radioButtonOptions: getSloSliTypeChoices(),
+      required: true,
+      // Each answer says where its numbers come from.
+      hideColumnDescription: true,
+      dataTestId: "slo-sli-type",
+      stepId: "measures",
+    },
+    /*
+     * Optional inline monitor picker for Monitor Uptime SLOs (#11676): picking
+     * monitors here lets the SLO start measuring immediately; leaving it empty
+     * still allows attaching monitors later or via Monitor Rules.
+     */
+    {
+      field: {
+        monitors: true,
+      },
+      title: "Monitors",
+      description:
+        "Pick the monitors this SLO measures so it starts tracking right away, or leave blank to attach them later with Monitor Rules.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: Monitor,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: false,
+      placeholder: "Select monitors",
+      showIf: isMonitorUptimeForm,
+      stepId: "measures",
+    },
+    {
+      field: {
+        services: true,
+      },
+      title: "Services",
+      description:
+        "The services it measures: the requests that enter them, from their traces, or the metric they send.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: Service,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: isEventForm,
+      placeholder: "Select services",
+      showIf: isEventForm,
+      stepId: "measures",
+    },
+    {
+      field: {
+        latencyThresholdInMilliseconds: true,
+      },
+      title: "Latency Threshold (ms)",
+      description:
+        "A request served in this many milliseconds or less counts as fast enough.",
+      fieldType: FormFieldSchemaType.Number,
+      required: isLatencyForm,
+      placeholder: "300",
+      customValidation: validateLatencyThreshold,
+      showIf: isLatencyForm,
+      stepId: "measures",
+    },
+    /*
+     * Which of the services' requests count (#8444): optional, a traces
+     * search in the Traces explorer's own syntax. Empty counts them all.
+     */
+    {
+      field: {
+        requestFilter: true,
+      },
+      title: "Request Filter",
+      description:
+        "Count only the requests that match this traces search of span attributes and names, such as -@http.route:/health. Empty counts every request.",
+      fieldType: FormFieldSchemaType.Text,
+      required: false,
+      placeholder: "@http.route:/checkout* -@http.route:/health",
+      customValidation: validateRequestFilter,
+      getFooterElement: (
+        values: FormValues<ServiceLevelObjective>,
+        _error?: string,
+        footer?: FieldFooterProps,
+      ) => {
+        return getSloRequestFilterFooter(values, footer) as never;
+      },
+      showIf: isRequestForm,
+      stepId: "measures",
+    },
+    // A Metric SLO's metric, on a step of its own (#8445).
+    ...getSloMetricFields({ stepId: "metric" }),
     {
       field: {
         name: true,
@@ -364,17 +840,44 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       fieldType: FormFieldSchemaType.Text,
       required: true,
       placeholder: "API Availability",
+      stepId: "objective",
     },
     {
       field: {
         targetPercentage: true,
       },
       title: "Target (%)",
-      description: SLO_TARGET_HELP_TEXT,
+      // Filled in now, in the language of the moment: a sentence, not a key.
+      description: getSloTargetHelpText(),
       fieldType: FormFieldSchemaType.Number,
       required: true,
       placeholder: "99.9",
       customValidation: validateTargetPercentage,
+      stepId: "objective",
+    },
+    /*
+     * Optional paging policies attached to the auto-seeded Fast burn and Slow
+     * burn rules when the SLO is created (#11676). Sent in miscDataProps via
+     * overrideFieldKey; pickSloFormFields ignores override fields so Settings
+     * and Overview Details never pick it up.
+     */
+    {
+      overrideField: {
+        name: true,
+      },
+      overrideFieldKey: SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
+      title: "On-Call Policies",
+      description:
+        "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+      dropdownModal: {
+        type: OnCallDutyPolicy,
+        labelField: "name",
+        valueField: "_id",
+      },
+      required: false,
+      placeholder: "Select on-call policies",
+      stepId: "objective",
     },
     {
       field: {
@@ -385,6 +888,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       required: false,
       placeholder: "99.9% availability for the public API",
       collapsibleSection: advancedSection,
+      stepId: "objective",
     },
     {
       field: {
@@ -405,6 +909,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       placeholder: "20",
       customValidation: validateAtRiskThreshold,
       collapsibleSection: advancedSection,
+      stepId: "objective",
     },
     {
       field: {
@@ -418,6 +923,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       hideColumnDescription: true,
       dataTestId: "slo-window-type",
       collapsibleSection: advancedSection,
+      stepId: "objective",
       /*
        * Switching to Calendar Month hides Window (Days), and hidden fields
        * are skipped by validation — so a box the user had cleared would
@@ -471,6 +977,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       placeholder: "30",
       customValidation: validateWindowDays,
       collapsibleSection: advancedSection,
+      stepId: "objective",
       showIf: (item: FormValues<ServiceLevelObjective>): boolean => {
         return item.windowType !== SloWindowType.CalendarMonth;
       },
@@ -487,6 +994,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
       required: false,
       placeholder: "UTC",
       collapsibleSection: advancedSection,
+      stepId: "objective",
       showIf: (item: FormValues<ServiceLevelObjective>): boolean => {
         return item.windowType === SloWindowType.CalendarMonth;
       },
@@ -494,6 +1002,7 @@ export const getSloFormFields: GetSloFormFieldsFunction = (): Array<
     // Last in the section, as on every form (LabelsFormFieldGuard).
     getLabelsFormField<ServiceLevelObjective>({
       collapsibleSection: advancedSection,
+      stepId: "objective",
     }),
   ];
 };
@@ -533,6 +1042,12 @@ export const pickSloFormFields: PickSloFormFieldsFunction = (
 
     if (column === "labels") {
       pickedFields.push(getLabelsFormField<ServiceLevelObjective>());
+      continue;
+    }
+
+    // The metric's column and every question that edits a part of it.
+    if (column === "metricQueryConfig") {
+      pickedFields.push(...getSloMetricFields());
       continue;
     }
 

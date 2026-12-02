@@ -25,7 +25,7 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { Gray500, Green, Red } from "Common/Types/BrandColors";
 import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -35,14 +35,13 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
-  CLOUD_PROVIDER_LABELS,
-  CloudProvider,
   MANAGED_CLOUD_PLATFORMS,
   ManagedCloudPlatformDescriptor,
   getManagedCloudPlatformLabel,
 } from "Common/Types/Cloud/CloudPlatform";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
 import CLOUD_ENVIRONMENT_ONBOARDING from "../../Components/Cloud/CloudEnvironmentOnboarding";
+import { getCloudProviderOptions } from "../../Components/Cloud/CloudProviderOptions";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import CLOUD_ENVIRONMENT_SHOWCASE from "../../Components/Cloud/CloudEnvironmentShowcase";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -50,12 +49,25 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  APP_PLATFORMS_ENVIRONMENTS_TABLE_ID,
+  getEnvironmentsCloudAccountFacet,
+} from "../../Components/AppPlatforms/AppPlatformsAccountFacet";
+import { fetchEnvironmentCloudAccountOptions } from "../../Components/AppPlatforms/AppPlatformsAccountOptions";
+import {
+  CLOUD_ENVIRONMENT_STATUS_LABELS,
+  CloudEnvironmentStatus,
+  getCloudEnvironmentStatus,
+  getEnvironmentStatusFacet,
+} from "../../Components/AppPlatforms/AppPlatformsEnvironmentStatus";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Options for the Platform filter. The label carries the raw cloud.platform
  * value in brackets because that string is what the user has to find in
  * their collector's resource attributes to confirm they picked the right
- * one.
+ * one. The clouds' product names and their values, as written in every
+ * language (DropdownOption.isUserContent).
  */
 const PLATFORM_DROPDOWN_OPTIONS: Array<DropdownOption> =
   MANAGED_CLOUD_PLATFORMS.map(
@@ -63,15 +75,13 @@ const PLATFORM_DROPDOWN_OPTIONS: Array<DropdownOption> =
       return {
         label: `${descriptor.productName} (${descriptor.platform})`,
         value: descriptor.platform,
+        isUserContent: true,
       };
     },
   );
 
-const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> = Object.values(
-  CloudProvider,
-).map((provider: CloudProvider): DropdownOption => {
-  return { label: CLOUD_PROVIDER_LABELS[provider], value: provider };
-});
+const PROVIDER_DROPDOWN_OPTIONS: Array<DropdownOption> =
+  getCloudProviderOptions();
 
 /*
  * App Platforms > All Environments: one row per platform, account and
@@ -114,9 +124,12 @@ const AppPlatformEnvironments: FunctionComponent<
     });
 
   /*
-   * The Owner and Labels chips above the table: an environment can be found by the
-   * person or the team that owns it - the server answers the Owner chip in
-   * the list's own query - and the Owners column shows who that is.
+   * The Owner, Labels and Cloud Account chips above the table: an
+   * environment can be found by the person or the team that owns it - the
+   * server answers the Owner chip in the list's own query - and the Owners
+   * column shows who that is; or by the account it runs in, which is how
+   * Cloud's Overview links here to the environments of the accounts it
+   * reads (AppPlatformsAccountFacet).
    */
   const {
     getOwnersForResource,
@@ -128,11 +141,20 @@ const AppPlatformEnvironments: FunctionComponent<
     facetSaveState,
     restoreFacetState,
   } = useResourceOwners<CloudResource>({
-    persistKey: "cloud-resources-table",
+    persistKey: APP_PLATFORMS_ENVIRONMENTS_TABLE_ID,
     ownerUserModelType: CloudResourceOwnerUser,
     ownerTeamModelType: CloudResourceOwnerTeam,
     resourceIdField: "cloudResourceId",
     showLabelsFacet: true,
+    extraFacets: [
+      getEnvironmentsCloudAccountFacet(fetchEnvironmentCloudAccountOptions),
+      /*
+       * Connected, Disconnected or Waiting, by the Status column's own rule:
+       * the Overview's "2 environments disconnected" opens the list with it
+       * set (#9751).
+       */
+      getEnvironmentStatusFacet(),
+    ],
   });
 
   if (firstRecordWatch.error) {
@@ -145,7 +167,7 @@ const AppPlatformEnvironments: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   /*
@@ -173,8 +195,8 @@ const AppPlatformEnvironments: FunctionComponent<
         })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
-        id="cloud-resources-table"
-        userPreferencesKey="cloud-resources-table"
+        id={APP_PLATFORMS_ENVIRONMENTS_TABLE_ID}
+        userPreferencesKey={APP_PLATFORMS_ENVIRONMENTS_TABLE_ID}
         // The list is of environments: not the model's "No cloud resources yet".
         noItemsMessage="No cloud environments yet."
         query={mergeFiltersIntoQuery({
@@ -262,13 +284,6 @@ const AppPlatformEnvironments: FunctionComponent<
           },
           {
             field: {
-              cloudAccountId: true,
-            },
-            title: "Cloud Account",
-            type: FieldType.Text,
-          },
-          {
-            field: {
               lastSeenAt: true,
             },
             title: "Last Seen",
@@ -304,7 +319,7 @@ const AppPlatformEnvironments: FunctionComponent<
                     to={route}
                     className="break-words text-sm font-medium text-gray-900 hover:underline"
                   >
-                    {name || "—"}
+                    {name || <TableEmptyValue />}
                   </AppLink>
                 </div>
               );
@@ -326,7 +341,7 @@ const AppPlatformEnvironments: FunctionComponent<
               const platform: string = (item.cloudPlatform as string) || "";
               if (!platform) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("unknown")}
                   </span>
                 );
@@ -349,24 +364,20 @@ const AppPlatformEnvironments: FunctionComponent<
              * platform reads on the Overview: nothing broke yet.
              */
             getElement: (item: CloudResource): ReactElement => {
+              // The Status chip's and the Overview tile's rule, too.
+              const status: CloudEnvironmentStatus = getCloudEnvironmentStatus({
+                otelCollectorStatus: item.otelCollectorStatus,
+                lastSeenAt: item.lastSeenAt,
+              });
               const isConnected: boolean =
-                item.otelCollectorStatus === "connected";
-              const isWaiting: boolean = !isConnected && !item.lastSeenAt;
+                status === CloudEnvironmentStatus.Connected;
+              const isWaiting: boolean =
+                status === CloudEnvironmentStatus.Waiting;
               return (
                 <Pill
-                  text={
-                    isConnected
-                      ? "Connected"
-                      : isWaiting
-                        ? "Waiting"
-                        : "Disconnected"
-                  }
+                  text={CLOUD_ENVIRONMENT_STATUS_LABELS[status]}
                   color={isConnected ? Green : isWaiting ? Gray500 : Red}
-                  tooltip={
-                    isWaiting
-                      ? translator.translateText("Waiting for its first data")
-                      : undefined
-                  }
+                  tooltip={isWaiting ? "Waiting for its first data" : undefined}
                 />
               );
             },

@@ -6,7 +6,7 @@ De configuratie van waarschuwingen staat binnen **Waarschuwingen**, niet in **Pr
 - [De regels die een nieuwe waarschuwing doorloopt](#de-regels-die-een-nieuwe-waarschuwing-doorloopt): Op volgorde, en wat elk doet.
 - [Bereikbaarheidsregels](#bereikbaarheidsregels): De juiste mensen oproepen zonder elke keer een beleid te kiezen.
 - [Herinneringsregels](#herinneringsregels): Eigenaren herinneren zolang een waarschuwing open blijft.
-- [Instellingen](#instellingen): Notitie-sjablonen, aangepaste velden, metingen, lidmaatschap van episodes en nummering.
+- [Instellingen](#instellingen): Notitie-sjablonen, aangepaste velden, metingen, lidmaatschap van episodes, nummering en gegevensbewaring.
 :::
 
 ## Waar de instellingen voor waarschuwingen staan
@@ -24,7 +24,7 @@ Open **Waarschuwingen** via het menu **Producten** in de bovenste balk. De secti
 | **Labelregels**             | Voegt labels toe aan overeenkomende waarschuwingen en episodes.                                |
 | **Herinneringsregels**          | Herinnert eigenaren met een interval zolang een waarschuwing open is.                          |
 
-De sectie **Instellingen** bevat **Status waarschuwing** en **Ernst van waarschuwing**, beschreven op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities), en daarna **Notitie-sjablonen**, **Aangepaste velden**, **Metingen**, **Lidmaatschap van episodes** en **Nummering**, hieronder beschreven.
+De sectie **Instellingen** bevat **Status waarschuwing** en **Ernst van waarschuwing**, beschreven op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities), en daarna **Notitie-sjablonen**, **Aangepaste velden**, **Metingen**, **Lidmaatschap van episodes**, **Nummering** en **Gegevensbewaring**, hieronder beschreven.
 
 Nog twee secties werken op waarschuwingen. **Waarschuwingen → AI → Instellingen** bepaalt wat OneUptime AI zelf doet: **Nieuwe waarschuwingen onderzoeken**, aan voor nieuwe projecten, en **Nieuwe waarschuwingen automatisch herstellen**, uit tot je het aanzet. Zie [AI SRE](/docs/ai/ai-sre). **Waarschuwingen → Werkruimte** bevat de Slack- en Microsoft Teams-regels die waarschuwingen en episodes in kanalen plaatsen, en het tabblad **Samenvatting**. Zie [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ De regels verschillen in hoe meerdere overeenkomsten worden afgehandeld:
 - **Groeperingsregels**, **Incidentregels** en **Herinneringsregels** worden van boven naar beneden in hun lijst gecontroleerd, en de eerste overeenkomst wint. Sleep een regel om haar plek te wijzigen; een nieuwe regel komt aan het einde.
 - **Bereikbaarheidsregels**, **Eigenaarsregels**, **Labelregels**, **Privacyregels** en **Runbook-regels** werken allemaal wanneer ze overeenkomen. Bereikbaarheidsbeleid, eigenaren en labels die meerdere regels toevoegen, worden één keer toegevoegd.
 
-**Bereikbaarheidsregels**, **Eigenaarsregels**, **Labelregels** en **Privacyregels** hebben twee tabbladen: **Alert Rules**, voor waarschuwingen, en **Episode Rules**, die op dezelfde manier op elke nieuwe waarschuwingsepisode werken. Een nieuwe regel begint ingeschakeld; zet **Ingeschakeld** uit in haar bewerkformulier om haar te pauzeren, en de lijst toont per regel een groen **Ingeschakeld** of een rood **Uitgeschakeld**.
+**Bereikbaarheidsregels**, **Eigenaarsregels**, **Labelregels** en **Privacyregels** hebben twee tabbladen: **Waarschuwingsregels**, voor waarschuwingen, en **Episoderegels**, die op dezelfde manier op elke nieuwe waarschuwingsepisode werken. Een nieuwe regel begint ingeschakeld; zet **Ingeschakeld** uit in haar bewerkformulier om haar te pauzeren, en de lijst toont per regel een groen **Ingeschakeld** of een grijs **Uitgeschakeld**.
 
 De meeste regels werken op waarschuwingen en episodes die na het opslaan worden aangemaakt. Om een eigenaars-, label- of privacyregel toe te passen op wat je al hebt, gebruik je **Nu uitvoeren**: zie [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now). Herinneringsregels zijn de uitzondering: als je er een opslaat, wordt elke open waarschuwing opnieuw gematcht.
 
@@ -68,7 +68,7 @@ De voorwaarden van een regel bepalen op welke waarschuwingen ze werkt, en lezen 
 
 | Voorwaarde                                                    | Vergelijkt met                                                                                                 |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **Monitoren**, **Waarschuwing Ernsten**, **Waarschuwingslabels**, **Monitorlabels** | **Heeft een van**, **Heeft alle** of **Heeft geen van** de waarden die je kiest.                 |
+| **Monitoren**, **Ernstniveaus van waarschuwingen**, **Waarschuwingslabels**, **Monitorlabels** | **Heeft een van**, **Heeft alle** of **Heeft geen van** de waarden die je kiest.                 |
 | **Waarschuwingstitel**, **Waarschuwingsbeschrijving**, **Monitornaam**, **Monitorbeschrijving** | **Bevat**, **Bevat niet**, **Is gelijk aan**, **Is niet gelijk aan**, **Begint met**, **Eindigt met**, zonder op hoofdletters te letten, of **Komt overeen met patroon** en **Komt niet overeen met patroon**, voor een reguliere expressie of een `*`-jokerteken. |
 
 Met twee of meer voorwaarden kies je **Voldoet aan alle**, waarbij elke voorwaarde moet gelden, of **Voldoet aan één**, waarbij één genoeg is. Episoderegels matchen in plaats daarvan op de ernst, labels, titel en beschrijving van een episode.
@@ -80,20 +80,28 @@ Met twee of meer voorwaarden kies je **Voldoet aan alle**, waarbij elke voorwaar
 :::steps
 ### De waarschuwingen kiezen
 
-Klik op **Alert On-Call Rule aanmaken**. Bij **Overeenkomst** komt **Alle waarschuwingen**, waar een nieuwe regel mee begint, overeen met elke nieuwe waarschuwing. Om de regel in te perken, kies **Alleen waarschuwingen die aan de voorwaarden voldoen** en voeg de voorwaarden toe waaraan een waarschuwing moet voldoen.
+Klik op **Bereikbaarheidsregel voor waarschuwingen aanmaken**. Bij **Overeenkomst** komt **Alle waarschuwingen**, waar een nieuwe regel mee begint, overeen met elke nieuwe waarschuwing. Om de regel in te perken, kies **Alleen waarschuwingen die aan de voorwaarden voldoen** en voeg de voorwaarden toe waaraan een waarschuwing moet voldoen.
 
 ### Het beleid kiezen
 
 Kies bij **Bereikbaarheidsbeleid** het **Bereikbaarheidsbeleid** dat de regel oproept. De **Naam** volgt dat, zoals "Platform on-call oproepen", totdat je zelf een naam typt, en een **Beschrijving** wacht onder **Meer velden**. Maak daarna de regel aan.
 :::
 
-Een ernstniveau roept op zichzelf niemand op: een bereikbaarheidsregel die op **Waarschuwing Ernsten** matcht, is de manier om "roep het databaseteam op bij elke High-waarschuwing" in te stellen. Om te zien wat er voor één waarschuwing draaide, open je haar pagina **Bereikbaarheidsuitvoeringen**. Elke persoon wordt daarna bereikt zoals die het heeft ingesteld onder **Gebruikersinstellingen → Bereikbaarheidsregels**, op het tabblad **Waarschuwingen**; zie [Escalatieregels](/docs/on-call/escalation-rules).
+Een ernstniveau roept op zichzelf niemand op: een bereikbaarheidsregel die op **Ernstniveaus van waarschuwingen** matcht, is de manier om "roep het databaseteam op bij elke High-waarschuwing" in te stellen. Om te zien wat er voor één waarschuwing draaide, open je haar pagina **Bereikbaarheidsuitvoeringen**. Elke persoon wordt daarna bereikt zoals die het heeft ingesteld onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**, op het tabblad **Waarschuwingen**; zie [Escalatieregels](/docs/on-call/escalation-rules).
+
+Een dienstregel kan ook kijken wie de eigenaar van de waarschuwing is. **Eigenaar van waarschuwing** met **Is een van** klopt wanneer een van de personen en teams die u kiest bij de eigenaren van de waarschuwing hoort, en met **Is geen van** wanneer geen van hen dat doet. Alleen de personen en teams die als eigenaar zijn toegevoegd tellen: lid zijn van een eigenaarsteam telt niet. Eigenaren worden vaak pas toegevoegd nadat een waarschuwing is aangemaakt, met de hand, door een workflow of vanuit Slack. Wordt een eigenaar toegevoegd aan of verwijderd van een waarschuwing die niet is opgelost, dan worden de regels met een voorwaarde **Eigenaar van waarschuwing** opnieuw gecontroleerd: een regel waar de waarschuwing nu bij past, roept zijn beleid één keer op, en de feed van de waarschuwing zegt waarom. **Als dit uitvalt** vergelijkt deze regels met de eigenaren die een waarschuwing van een monitor zal hebben: de personen en teams die de criteria noemen, de eigenaren van het netwerkapparaat dat hij bewaakt, en wie eigenaarsregels toevoegen.
 
 Een regel roept op zodra een waarschuwing erop past. Om de regel in plaats daarvan op werktijden te laten wachten, beantwoord je **Wanneer moet deze regel oproepen?** onder **Meer velden** met **Alleen tijdens werktijden**. De **Werktijden** beginnen op maandag tot en met vrijdag, 09:00 tot 17:00, in je eigen tijdzone: kies andere dagen, een andere **Starttijd** of **Eindtijd**, of een andere **Tijdzone**, en een zin onder de keuze zegt wat er gebeurt. In de lijst toont de regel zijn tijden onder zijn naam. Een waarschuwing die buiten die tijden past, krijgt een uitvoering die wacht en niemand oproept; zodra de werktijden beginnen, roept het beleid zijn eerste escalatieregel op en escaleert het zoals gewoonlijk. Wordt de waarschuwing eerst bevestigd of opgelost, dan wordt niemand opgeroepen. Verandert de waarschuwing terwijl ze wacht en past ze nu op een regel die direct oproept, bijvoorbeeld omdat haar ernstniveau is verhoogd, dan begint de uitvoering meteen met oproepen, en de feed van de waarschuwing zegt waarom. Twee regels die hetzelfde beleid oproepen, roepen het op zodra een van beide het toelaat: een regel voor je hoogste ernstniveaus die direct oproept, naast een regel voor de rest die op werktijden wacht, houdt de nachten rustig.
 
+Werktijden die met de API, Terraform of de MCP-server worden geschreven, liggen op de dagen die ze noemen: de `startTime` en `endTime` van elk wekelijks venster moeten in de `workingHoursTimezone` van de regel op zijn `startDay` en `endDay` vallen, anders wordt de schrijfactie geweigerd met een `400` die het venster noemt en een tijd op de genoemde dag geeft om te sturen. Een weggelaten dag wordt afgeleid uit de tijd, en een nieuwe `workingHoursTimezone` die zonder de werktijden wordt geschreven, houdt de werktijden op de klok van die tijdzone, zoals het formulier doet. Bij het upgraden van OneUptime is elk opgeslagen venster waarvan de tijden op een andere dag vielen dan het noemde, en in geen enkele tijdzone op die dag, op hetzelfde tijdstip van de dag verplaatst naar de dag die het noemt, en dat is vermeld in de feed van elk bereikbaarheidsbeleid dat de regel oproept. Een venster dat een tijdzone kon verklaren, is gebleven zoals het was, zodat het oproept zoals voorheen: de regel toont **Werktijden te controleren** onder zijn naam, en zijn formulier zegt hoe het venster is opgeslagen. Kies de dagen die je bedoelt en sla daarna de regel op.
+
+Een regel roept de mensen van zijn beleid op om te reageren: wie de oproep bevestigt, bevestigt de waarschuwing. Om een team op de hoogte te houden terwijl een ander reageert, beantwoord je **De mensen van dit beleid oproepen als** onder **Meer velden** met **Waarnemers**. Hun oproep zegt dat ze waarnemers zijn, en wie hem bevestigt, zegt daarmee alleen dat hij hem heeft gezien: de waarschuwing wordt niet bevestigd en geen andere oproep stopt. Hun oproep loopt door tot een van hen antwoordt of de waarschuwing is opgelost, en in de lijst zegt de regel onder zijn naam dat hij als waarnemers oproept. Beleid dat de ene passende regel oproept om te reageren en een andere als waarnemers, roept op om te reageren.
+
+Een regel kan bij teams horen. **Verantwoordelijke teams**, onder **Meer velden**, beperkt hem tot de teams die u kiest: alleen hun leden en Projectbeheerders kunnen hem bewerken of verwijderen, en alle anderen die regels zien, zien hem alleen-lezen. Een regel die bij geen enkel team hoort, kan worden gewijzigd door iedereen die bereikbaarheidsregels mag bewerken, en ook episoderegels kunnen bij teams horen. Zie [Regels die bij teams horen](/docs/permissions/index#regels-die-bij-teams-horen).
+
 ## Incidentregels
 
-**Waarschuwingen → Regels → Incidentregels** maakt vanzelf incidenten van waarschuwingen. De eerste regel die bij een nieuwe waarschuwing past, van boven naar beneden in de lijst, meldt er een incident uit, zoals **Incident melden** op de pagina van de waarschuwing zou doen, en koppelt de waarschuwing eraan.
+**Waarschuwingen → Regels → Incidentregels** maakt vanzelf incidenten van waarschuwingen. De eerste regel die bij een nieuwe waarschuwing past, van boven naar beneden in de lijst, meldt er een incident uit, zoals **Incident melden** op de pagina van de waarschuwing zou doen, en koppelt de waarschuwing eraan. Het incident begint met de eigenaren van de waarschuwing als zijn eigenaren, die er één keer van horen, via de melding **Incident aangemaakt** ervan.
 
 :::steps
 ### De waarschuwingen uitkiezen
@@ -119,7 +127,7 @@ Het incident neemt de titel, beschrijving, monitor, getroffen resources en label
 
 ## Privacy- en runbook-regels
 
-**Privacyregels** maken overeenkomende nieuwe waarschuwingen privé, voordat er iets anders draait: alleen hun eigenaren en de beheerders en eigenaren van het project kunnen ze zien. Een regel heeft twee stappen: **Overeenkomst**, de waarschuwingen die ze privé maakt, en dan **Naam**, al ingevuld als "Waarschuwingen privé maken". Zie [Privéwaarschuwingen](/docs/alerts/index#privéwaarschuwingen).
+**Privacyregels** maken overeenkomende nieuwe waarschuwingen privé, voordat er iets anders draait: alleen hun eigenaren en de Projectbeheerders en Projecteigenaren kunnen ze zien. Een regel heeft twee stappen: **Overeenkomst**, de waarschuwingen die ze privé maakt, en dan **Naam**, al ingevuld als "Waarschuwingen privé maken". Zie [Privéwaarschuwingen](/docs/alerts/index#privéwaarschuwingen).
 
 **Runbook-regels** starten een runbook wanneer een nieuwe waarschuwing overeenkomt, tenzij de waarschuwing opgelost werd aangemaakt. Zie [Runbook-regels](/docs/runbooks/rules).
 
@@ -130,7 +138,7 @@ Het incident neemt de titel, beschrijving, monitor, getroffen resources en label
 :::steps
 ### Kiezen voor welke waarschuwingen je herinnert
 
-Klik op **Alert Reminder Rule aanmaken**. Laat bij **Overeenkomst** de keuze **Alle waarschuwingen** staan om voor elke waarschuwing te herinneren, of kies **Alleen waarschuwingen die aan de voorwaarden voldoen** en dan de **Waarschuwing Ernsten** en **Labels** waarvoor ze geldt.
+Klik op **Alert Reminder Rule aanmaken**. Laat bij **Overeenkomst** de keuze **Alle waarschuwingen** staan om voor elke waarschuwing te herinneren, of kies **Alleen waarschuwingen die aan de voorwaarden voldoen** en dan de **Ernstniveaus van waarschuwingen** en **Labels** waarvoor ze geldt.
 
 ### Het interval instellen
 
@@ -143,7 +151,7 @@ Eigenaren krijgen elke herinnering als **Waarschuwingsherinnering**, dat standaa
 
 ### Notitie-sjablonen
 
-**Waarschuwingen → Instellingen → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Waarschuwing Notitie Sjabloon aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
+**Waarschuwingen → Instellingen → Notitie-sjablonen** bevat kant-en-klare tekst voor privénotities. De kaart **Privénotitiesjablonen voor waarschuwingen** toont ze; **Notitiesjabloon voor waarschuwingen aanmaken** vraagt om een **Sjabloonnaam**, een **Sjabloonbeschrijving** en de **Notitie**. Een sjabloon wordt aangeboden wanneer iemand een privénotitie schrijft bij een waarschuwing of een episode, en wanneer iemand er een bevestigt of oplost, en de tekst kan worden bewerkt voordat ze wordt geplaatst. Notitie-sjablonen voor waarschuwingen zijn platte tekst: anders dan notitie-sjablonen voor incidenten vullen ze geen variabelen in.
 
 ### Aangepaste velden
 
@@ -157,7 +165,7 @@ Eigenaren krijgen elke herinnering als **Waarschuwingsherinnering**, dat standaa
 
 ### Lidmaatschap van episodes
 
-**Waarschuwingen → Instellingen → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Project Owners en Project Admins kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
+**Waarschuwingen → Instellingen → Lidmaatschap van episodes** bepaalt of een waarschuwing in meer dan één episode kan zitten. Zet **Een waarschuwing kan maar in één episode zitten** aan, en een waarschuwing die in een episode zit, wordt aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat ze uit die episode is gehaald. De schakelaar staat uit tot je hem aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen hem wijzigen. Aanzetten haalt geen enkele waarschuwing uit een episode. Zie [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident), wat voor waarschuwingen op dezelfde manier werkt.
 
 ### Nummering
 
@@ -165,16 +173,20 @@ Eigenaren krijgen elke herinnering als **Waarschuwingsherinnering**, dat standaa
 
 De kaart **Volgend nummer** eronder stelt het nummer in dat de volgende waarschuwing en de volgende episode krijgen, om de nummers van een andere tool voort te zetten: **Bijwerken** opent **Volgend waarschuwingsnummer** en **Volgend waarschuwingsepisodenummer**, elk hoger dan het hoogste tot nu toe. Zie [Volgende nummers](/docs/incidents/settings#volgende-nummers).
 
+### Gegevensbewaring
+
+**Waarschuwingen → Instellingen → Gegevensbewaring** verwijdert waarschuwingen zodra ze lang genoeg zijn opgelost, zoals [Gegevensbewaring](/docs/incidents/settings#gegevensbewaring) dat voor incidenten doet. De kaart **Opgeloste waarschuwingen** vraagt om **Verwijderen na**, **Nooit** tot je een periode kiest, en vraagt om bevestiging voordat er meer wordt verwijderd, met **Oude waarschuwingen verwijderen**, en zegt daarbij hoeveel waarschuwingen dat nu verwijdert. Een waarschuwing wordt verwijderd met haar tijdlijn, notities en de bestanden die daaraan zijn toegevoegd, tenzij iets anders een bestand nog gebruikt. Een waarschuwing blijft zolang ze niet is opgelost, zolang ze in een episode zit die nog open is of korter geleden is opgelost, en zolang een incident waaraan ze is gekoppeld blijft. Alleen Projecteigenaren en Projectbeheerders kunnen dit wijzigen; in de API is het `alertRetentionInDays` van het project. Op een zelfgehoste server kan een hoofdbeheerder alle projecten aan een limiet houden en kiezen waarmee nieuwe projecten beginnen: zie [Een limiet voor de hele server](/docs/incidents/settings#een-limiet-voor-de-hele-server).
+
 > [!NOTE]
 > In OneUptime Cloud vragen notitie-sjablonen en aangepaste velden het abonnement **Growth** of hoger.
 
 ## Workflows
 
-Elk waarschuwingsmodel heeft workflowtriggers en -acties die naar het model zijn genoemd: **On Create Alert**, **On Update Alert**, **On Create or Update Alert** en **On Delete Alert**, hetzelfde voor **Waarschuwing Episode**, **Waarschuwing Status Tijdlijn** en de andere, en acties zoals **Create One Alert** en **Update One Alert**. De definities van aangepaste velden voor waarschuwingen zijn de enige uitzondering: ze hebben geen workflowtriggers. Zie [Workflows – Overzicht](/docs/workflows/index).
+Elk waarschuwingsmodel heeft workflowtriggers en -acties die naar het model zijn genoemd: **Bij aanmaken: Waarschuwing**, **Bij bijwerken: Waarschuwing**, **Bij aanmaken of bijwerken: Waarschuwing** en **Bij verwijderen: Waarschuwing**, hetzelfde voor **Waarschuwingsepisode**, **Statustijdlijn van waarschuwing** en de andere, en acties zoals **Waarschuwing aanmaken (één record)** en **Waarschuwing bijwerken (één record)**. De definities van aangepaste velden voor waarschuwingen zijn de enige uitzondering: ze hebben geen workflowtriggers. Zie [Workflows – Overzicht](/docs/workflows/index).
 
 ## Wie dit kan wijzigen
 
-Regels, aangepaste velden en metingen vragen een Project Owner of Project Admin, of een aangepaste rol met de eigen machtiging van die regel. **Waarschuwingslid** werkt met waarschuwingen en episodes, hun notities, eigenaren en statustijdlijnen, en notitie-sjablonen, en **Waarschuwingsbeheerder** beheert daarnaast waarschuwingsstatussen en ernstniveaus. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index).
+Regels, aangepaste velden en metingen vragen een Projecteigenaar of Projectbeheerder, of een aangepaste rol met de eigen machtiging van die regel. **Waarschuwingslid** werkt met waarschuwingen en episodes, hun notities, eigenaren en statustijdlijnen, en notitie-sjablonen, en **Waarschuwingsbeheerder** beheert daarnaast waarschuwingsstatussen en ernstniveaus. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index).
 
 ## Volgende stappen
 

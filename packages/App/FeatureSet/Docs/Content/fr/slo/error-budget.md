@@ -19,13 +19,13 @@ total budget = (100% − target) × window length
 
 | Objectif | Fenêtre de 7 jours | Fenêtre de 28 jours | Fenêtre de 30 jours | Fenêtre de 90 jours |
 | --- | --- | --- | --- | --- |
-| 99% | 1h 40m 48s | 6h 43m 12s | 7h 12m | 21h 36m |
-| 99.5% | 50m 24s | 3h 21m 36s | 3h 36m | 10h 48m |
-| 99.9% | 10m 5s | 40m 19s | 43m 12s | 2h 9m 36s |
-| 99.95% | 5m 2s | 20m 10s | 21m 36s | 1h 4m 48s |
-| 99.99% | 1m 0s | 4m 2s | 4m 19s | 12m 58s |
+| 99 % | 1 h 40 min 48 s | 6 h 43 min 12 s | 7 h 12 min | 21 h 36 min |
+| 99,5 % | 50 min 24 s | 3 h 21 min 36 s | 3 h 36 min | 10 h 48 min |
+| 99,9 % | 10 min 5 s | 40 min 19 s | 43 min 12 s | 2 h 9 min 36 s |
+| 99,95 % | 5 min 2 s | 20 min 10 s | 21 min 36 s | 1 h 4 min 48 s |
+| 99,99 % | 1 min 0 s | 4 min 2 s | 4 min 19 s | 12 min 58 s |
 
-La page **Paramètres** du SLO affiche le budget que son objectif autorise à côté de l'objectif, par exemple « 43m 12s d'indisponibilité par fenêtre de 30 jours ».
+La page **Paramètres** du SLO affiche le budget que son objectif autorise à côté de l'objectif, par exemple « 43 min 12 s d'indisponibilité par fenêtre de 30 jours ».
 
 ### Le budget d'un SLO à plusieurs moniteurs
 
@@ -35,16 +35,16 @@ En mode **Moyenne des secondes des moniteurs**, le budget est compté en seconde
 
 ### Le budget d'un mois calendaire
 
-Un SLO par mois calendaire dispose du budget de tout le mois dès le premier jour : un SLO à 99,9 % dans un mois de 31 jours a ses 44m 38s entières le 1er. Le budget n'est pas calculé au prorata de la part du mois écoulée, une panne d'une minute le matin du 1er consomme donc une minute du budget du mois.
+Un SLO par mois calendaire dispose du budget de tout le mois dès le premier jour : un SLO à 99,9 % dans un mois de 31 jours a ses 44 min 38 s entières le 1er. Le budget n'est pas calculé au prorata de la part du mois écoulée, une panne d'une minute le matin du 1er consomme donc une minute du budget du mois.
 
 ## Budget restant
 
 À mesure que l'indisponibilité s'accumule, la **Vue d'ensemble** affiche le budget restant sur sa tuile **Budget d'erreur restant** :
 
 - en pourcentage du total, qui décide aussi du statut du SLO et remplit la barre. La barre a un repère au seuil à risque du SLO ;
-- en durée, par exemple "31m 4s left of 43m 12s".
+- en durée, par exemple "31 min 4 s restant sur 43 min 12 s".
 
-Une fois le budget épuisé, la tuile affiche **No budget left**. Quand l'indisponibilité le dépasse, la tuile affiche **Budget exceeded** et le dépassement en durée, par exemple "4d 23m over budget · 5m 47s allowed" : le SLO a utilisé les 5 minutes et 47 secondes de son budget, plus 4 jours et 23 minutes. La barre reste vide et rouge.
+Une fois le budget épuisé, la tuile affiche **Plus de budget**. Quand l'indisponibilité le dépasse, la tuile affiche **Budget dépassé** et le dépassement en durée, par exemple "4 j 23 min au-delà du budget · 5 min 47 s autorisé" : le SLO a utilisé les 5 minutes et 47 secondes de son budget, plus 4 jours et 23 minutes. La barre reste vide et rouge.
 
 Le budget restant est conservé comme un nombre signé pour les calculs et les graphiques d'historique, un budget dépassé y apparaît donc comme un pourcentage négatif. Un grand pourcentage négatif signifie que le dépassement est grand par rapport au budget ; ce n'est pas la part du temps pendant laquelle le service était indisponible.
 
@@ -60,11 +60,11 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 | La tuile affiche | Signification |
 | --- | --- |
-| Une durée, comme **~2d 5h** | Le budget s'épuise dans environ ce délai au rythme actuel. En orange, et en rouge dès qu'il reste un jour ou moins. **Under 1m** signifie moins d'une minute. |
-| **Not burning** | Aucun budget n'a été consommé dans les 60 dernières minutes. |
-| **Sustainable** | Fenêtres glissantes uniquement : l'autonomie atteint au moins une fenêtre entière, le budget n'est donc pas consommé plus vite que l'ancienne indisponibilité ne sort de la fenêtre. À ce rythme, il ne peut pas s'épuiser. |
-| **Lasts until reset** | Mois calendaires uniquement : le budget est remis à zéro au début du mois suivant avant de s'épuiser. |
-| **Overspent** | Le budget est déjà consommé. La tuile indique de combien il est dépassé. |
+| Une durée, comme **~2 j 5 h** | Le budget s'épuise dans environ ce délai au rythme actuel. En orange, et en rouge dès qu'il reste un jour ou moins. **Moins de 1 min** signifie moins d'une minute. |
+| **Aucune consommation** | Aucun budget n'a été consommé dans les 60 dernières minutes. |
+| **Soutenable** | Fenêtres glissantes uniquement : l'autonomie atteint au moins une fenêtre entière, le budget n'est donc pas consommé plus vite que l'ancienne indisponibilité ne sort de la fenêtre. À ce rythme, il ne peut pas s'épuiser. |
+| **Tient jusqu'à la réinitialisation** | Mois calendaires uniquement : le budget est remis à zéro au début du mois suivant avant de s'épuiser. |
+| **Dépassé** | Le budget est déjà consommé. La tuile indique de combien il est dépassé. |
 
 Pour les SLO par mois calendaire, la tuile indique aussi quand le budget est remis à zéro.
 
@@ -75,11 +75,12 @@ L'autonomie est une projection en ligne droite. Sur une fenêtre glissante, l'an
 Le graphique **Consommation du budget d'erreur** de la **Vue d'ensemble** trace le budget restant, en pourcentage, sur la fenêtre de conformité actuelle :
 
 - Une ligne à 0 % marque l'endroit où le budget est épuisé, et une ligne en pointillés marque le seuil à risque du SLO.
+- Quand le SLO a une politique de budget d'erreur, une ligne libellée marque aussi le seuil de chaque palier : voir [Politique de budget d'erreur](/docs/slo/error-budget-policy).
 - Pour les SLO par mois calendaire, une ligne pâle descend régulièrement d'un budget plein au début du mois à un budget vide à la remise à zéro. En dessous, le mois consomme son budget trop vite.
 - Un point est enregistré à chaque évaluation, toutes les 5 minutes, le graphique d'un nouveau SLO reste donc vide jusqu'à sa première évaluation.
 - Faites glisser sur le graphique pour zoomer sur une partie de la fenêtre. Double-cliquez, ou cliquez sur **Réinitialiser le zoom**, pour revoir toute la fenêtre.
 
-**Ouvrir les métriques** ouvre la page **Métriques** du SLO, dont l'onglet **Error Budget History** remonte jusqu'à 400 jours. Voir [Métriques et tableaux de bord des SLO](/docs/slo/metrics).
+**Ouvrir les métriques** ouvre la page **Métriques** du SLO, dont l'onglet **Historique du budget d'erreur** remonte jusqu'à 400 jours. Voir [Métriques et tableaux de bord des SLO](/docs/slo/metrics).
 
 ## Comment le budget se rétablit
 
@@ -96,7 +97,7 @@ Un SLO par mois calendaire est remis à zéro à minuit le premier de chaque moi
 
 ### Les jeunes SLO
 
-Un SLO à fenêtre glissante plus jeune que sa fenêtre est mesuré sur les données qui existent jusqu'ici, et son budget total grandit avec elles : un SLO de 30 jours créé il y a une semaine a pour l'instant un budget de 7 jours. Tant que la fenêtre n'est pas pleine, la **Vue d'ensemble** indique son taux de remplissage, avec une pastille **Window 23% full** et la même note sur la tuile **Budget d'erreur restant**. Attendez-vous à ce que les chiffres se stabilisent à mesure que la fenêtre se remplit.
+Un SLO à fenêtre glissante plus jeune que sa fenêtre est mesuré sur les données qui existent jusqu'ici, et son budget total grandit avec elles : un SLO de 30 jours créé il y a une semaine a pour l'instant un budget de 7 jours. Tant que la fenêtre n'est pas pleine, la **Vue d'ensemble** indique son taux de remplissage, avec une pastille **Fenêtre remplie à 23 %** et la même note sur la tuile **Budget d'erreur restant**. Attendez-vous à ce que les chiffres se stabilisent à mesure que la fenêtre se remplit.
 
 ## Changements de statut et seuil à risque
 
@@ -126,11 +127,13 @@ stateDiagram-v2
 
 Avec le seuil par défaut de 20 %, un SLO à risque redevient sain à 25 % de budget restant, et un SLO au budget épuisé redevient à risque à 2 %. Chaque changement de statut apparaît dans le **Fil d'activité** du SLO, avec le SLI, le budget et le taux de consommation qui l'expliquent.
 
+Un statut dit combien de budget il reste, pas ce que votre équipe fait en conséquence. Pour l'écrire à chaque niveau de budget restant, par exemple au seuil à risque ou une fois le budget épuisé, donnez au SLO une [politique de budget d'erreur](/docs/slo/error-budget-policy).
+
 ## Notifications des propriétaires
 
 Quand un SLO passe **À risque** ou **Budget épuisé**, OneUptime notifie ses propriétaires :
 
-- Les propriétaires sont les utilisateurs et les membres des équipes de la page **Propriétaires** du SLO qui sont encore membres du projet. Un SLO sans propriétaires notifie à la place les propriétaires du projet.
+- Les propriétaires sont les utilisateurs et les membres des équipes de la page **Propriétaires** du SLO qui sont encore membres du projet. Un SLO sans propriétaires notifie à la place les Propriétaires du projet.
 - Chaque propriétaire reçoit un e-mail par défaut, et la notification sur chaque autre canal qu'il active pour **Statut du SLO modifié** dans **Paramètres utilisateur** → **Paramètres de notification** → **Surveillance**.
 - L'objet de l'e-mail nomme le statut et le SLO, par exemple `[SLO At Risk] API Availability`.
 
@@ -143,6 +146,7 @@ Pour qu'un SLO proche d'une limite ne notifie pas encore et encore, ses proprié
 
 :::cards
 - [Alertes et incidents de taux de consommation](/docs/slo/burn-rate-alerts): Alertez votre équipe quand le budget se consomme trop vite.
+- [Politique de budget d'erreur](/docs/slo/error-budget-policy): Écrire ce que fait l'équipe à mesure que le budget diminue.
 - [Métriques et tableaux de bord des SLO](/docs/slo/metrics): Affichez le budget dans le temps.
 - [Vue d'ensemble des SLO](/docs/slo/introduction): Objectifs, fenêtres et statuts d'indisponibilité.
 :::

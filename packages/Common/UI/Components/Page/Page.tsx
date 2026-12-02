@@ -1,17 +1,24 @@
 import Analytics from "../../Utils/Analytics";
 import Breadcrumbs from "../Breadcrumbs/Breadcrumbs";
+import { PRODUCT_TEXT_CLASS_NAME } from "../../Utils/ProductText";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import IsolatedText from "../IsolatedText/IsolatedText";
-import PageLoader from "../Loader/PageLoader";
+import PageSkeleton from "./PageSkeleton";
 import LabelElement from "../Label/Label";
+import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
+import { translatableTerm } from "../../Utils/TranslateTemplate";
 import Link from "../../../Types/Link";
 import LabelModel from "../../../Models/DatabaseModels/Label";
 import { sortLabels } from "../../../Utils/LabelOrder";
 import { getNumberedRecordName } from "../../../Utils/Project/RecordNumber";
 import useTranslateValue from "../../Utils/Translation";
+import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
+import DefinedTerm from "../Glossary/LazyDefinedTerm";
 import { getProductName } from "../../Utils/ProductBranding";
+import { publishPageTrail } from "../../Utils/PageTrail";
 import PageTrailEndContext from "./PageTrailEnd";
-import { getRecordCrumbName } from "./RecordNameInTrail";
+import { getCrumbTitle, getRecordCrumbName } from "./RecordNameInTrail";
+import { PAGE_RECORD_TITLE_SENTENCE } from "./PageRecordTitle";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -57,7 +64,22 @@ export const usePageBreadcrumbLinks: (links: Array<Link> | null) => void = (
 };
 
 export interface ComponentProps {
+  // In English, looked up here - unless isTitleTranslated says otherwise.
   title?: string | undefined;
+  /** Optional Glossary term to wrap the page heading in a DefinedTerm popover. */
+  titleGlossaryTerm?: GlossaryTerm | undefined;
+  /*
+   * The title is in the reader's words already: a front end's own keyed
+   * text (the Admin Dashboard's "pages.settings.title" key, a status page's
+   * "incidents.title" key), a sentence the page built around a value, or a
+   * word another control put in the reader's language (the products menu's
+   * name for a product). Drawn as given - the heading, the browser tab's
+   * fallback title and a record page's title term - never looked up again:
+   * looked up again, a translation that is itself an English key reads as
+   * another word, as the Spanish "Red" (Network) read "Rojo" (#8224).
+   * Left out, the title is English, looked up here.
+   */
+  isTitleTranslated?: boolean | undefined;
   /*
    * Optional one-line subtitle rendered under the title. Use it to say what the
    * page is for when the title alone is not self-explanatory. Kept optional so
@@ -73,6 +95,11 @@ export interface ComponentProps {
   labels?: Array<LabelModel> | undefined;
   headerRight?: ReactElement | undefined;
   /*
+   * Beside the title, on its line: a product page's "About" (the product's
+   * explanation, in a dialog). Drawn with a plain title only.
+   */
+  titleRight?: ReactElement | undefined;
+  /*
    * The page is one numbered record's - an incident's, an alert's, a
    * scheduled maintenance event's, an episode's - and is headed by its
    * number and its name, "INC-18 Manually declared", in place of the title:
@@ -80,6 +107,33 @@ export interface ComponentProps {
    * (Utils/Project/RecordNumber). The name is drawn as typed.
    */
   recordHeading?: PageRecordHeading | undefined;
+  /*
+   * The page is one record's, headed by what the record is and its name,
+   * "Cloud Environment - prod-eu" (ModelPage): the title in the reader's
+   * language, the name as typed, set apart. `title` still holds the whole
+   * heading, for the browser tab and anything else that reads it as text.
+   */
+  recordTitle?: PageRecordTitle | undefined;
+  /*
+   * Whose page this is, first in the browser tab: "OneUptime | Incidents",
+   * the product's name (ProductBranding), unless the front end is someone
+   * else's. A status page is its owner's: its tab reads "Acme Status |
+   * Incidents", never OneUptime's name, and a page of it with no title of
+   * its own (its Overview) reads "Acme Status" alone (#7467).
+   */
+  documentTitleName?: string | undefined;
+}
+
+export interface PageRecordTitle {
+  // What the record is, in English: "Cloud Environment", drawn in the reader's language.
+  title: string;
+  /*
+   * The title is in the reader's words already (ModelPage's own
+   * isTitleTranslated): drawn as given, never looked up again (#8224).
+   */
+  isTitleTranslated?: boolean | undefined;
+  // The record's name as typed: "prod-eu-1".
+  name: string;
 }
 
 export interface PageRecordHeading {
@@ -88,6 +142,14 @@ export interface PageRecordHeading {
   // The record's name as typed: "Manually declared".
   name: string;
 }
+
+/*
+ * The title and what sits beside it (titleRight) on one line, which wraps
+ * under the title where the two do not fit.
+ */
+export const PAGE_TITLE_ROW_CLASS_NAME: string =
+  "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
+export const PAGE_TITLE_ROW_TEST_ID: string = "page-title-row";
 
 // The header's right side (headerRight): its classes, for the tests.
 export const PAGE_HEADER_RIGHT_CLASS_NAME: string =
@@ -137,11 +199,46 @@ export const PAGE_RECORD_HEADING_TEST_IDS: {
   name: "page-record-name",
 };
 
+/*
+ * The name is set apart (IsolatedText): in a Persian heading a name's
+ * digits and dashes joined the words around it and moved ("prod-eu-1" read
+ * "1-prod-eu" beside "محیط ابری -"), as they did in every Persian record
+ * heading. Set apart, it reads the way its own letters do, where the
+ * heading puts it.
+ *
+ * On a phone the heading wraps, a long name breaking where it must. From
+ * 640px up it is one line, as before: the title and its dash keep their
+ * width, and the name alone is cut short with an ellipsis at its own end -
+ * so an English name on a Persian page still reads from its start, where a
+ * cut across the whole line took the start away. The whole heading on
+ * hover. The text between title and name is drawn as written (pre), so the
+ * row keeps its space before the name.
+ */
+export const PAGE_RECORD_TITLE_HEADING_CLASS_NAME: string =
+  "break-words [overflow-wrap:anywhere] text-xl font-semibold leading-7 text-gray-900 sm:flex sm:min-w-0 sm:items-baseline sm:tracking-tight";
+
+export const PAGE_RECORD_TITLE_WORDS_CLASS_NAME: string =
+  "sm:shrink-0 sm:whitespace-pre";
+
+export const PAGE_RECORD_TITLE_NAME_CLASS_NAME: string =
+  "sm:min-w-0 sm:truncate";
+
+export const PAGE_RECORD_TITLE_TEST_IDS: {
+  heading: string;
+  name: string;
+} = {
+  heading: "page-record-title-heading",
+  name: "page-record-title-name",
+};
+
 const Page: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
-  const translatedTitle: string | undefined = translateString(props.title);
+  // Looked up once: English here, a title in the reader's words as given.
+  const translatedTitle: string | undefined = props.isTitleTranslated
+    ? props.title
+    : translateString(props.title);
   const translatedDescription: string | undefined = translateString(
     props.description,
   );
@@ -157,6 +254,15 @@ const Page: FunctionComponent<ComponentProps> = (
   const recordHeadingText: string | undefined = recordHeading
     ? getNumberedRecordName(recordHeading)
     : undefined;
+
+  // A record's heading by its title and name, when the page is one's and both are known.
+  const recordTitle: PageRecordTitle | null =
+    !recordHeading &&
+    props.recordTitle &&
+    props.recordTitle.title.trim() &&
+    props.recordTitle.name.trim()
+      ? props.recordTitle
+      : null;
 
   // A trail the page inside handed up (usePageBreadcrumbLinks), while it has one.
   const [innerBreadcrumbLinks, setInnerBreadcrumbLinks] =
@@ -197,7 +303,8 @@ const Page: FunctionComponent<ComponentProps> = (
                * a numbered record's number before it (Link.recordNumber),
                * so two incidents of one title are two tabs that read
                * differently. A record's name reads as typed
-               * (Link.isRecordName).
+               * (Link.isRecordName), and a title in the reader's words
+               * already as given (Link.isTitleTranslated).
                */
               const recordCrumbName: string | undefined =
                 getRecordCrumbName(link);
@@ -206,9 +313,7 @@ const Page: FunctionComponent<ComponentProps> = (
                 return recordCrumbName;
               }
 
-              return link.isRecordName
-                ? link.title
-                : translateString(link.title);
+              return getCrumbTitle(link, translateString);
             })
             .filter((value: string | undefined): value is string => {
               return Boolean(value);
@@ -219,11 +324,24 @@ const Page: FunctionComponent<ComponentProps> = (
     const pageTitle: string | undefined =
       breadcrumbTitle || recordHeadingText || translatedTitle;
 
+    const documentTitleName: string = (props.documentTitleName || "").trim();
+
     if (pageTitle) {
       // The installation's own name when it goes by one (ProductBranding).
-      document.title = `${getProductName()} | ${pageTitle}`;
+      document.title = `${documentTitleName || getProductName()} | ${pageTitle}`;
+    } else if (documentTitleName) {
+      // A front end's page with no title of its own: whose page it is.
+      document.title = documentTitleName;
     }
-  }, [translatedTitle, recordHeadingText, breadcrumbLinks]);
+
+    // What names this page from outside it: Give Feedback's "this page (SLOs)".
+    publishPageTrail(breadcrumbLinks);
+  }, [
+    translatedTitle,
+    recordHeadingText,
+    breadcrumbLinks,
+    props.documentTitleName,
+  ]);
 
   if (props.error) {
     return <ErrorMessage message={props.error} />;
@@ -274,13 +392,74 @@ const Page: FunctionComponent<ComponentProps> = (
                         dataTestId={PAGE_RECORD_HEADING_TEST_IDS.name}
                       />
                     </h1>
+                  ) : recordTitle ? (
+                    <h1
+                      className={PAGE_RECORD_TITLE_HEADING_CLASS_NAME}
+                      title={translatedTitle}
+                      data-testid={PAGE_RECORD_TITLE_TEST_IDS.heading}
+                    >
+                      <TranslatedSentence
+                        template={PAGE_RECORD_TITLE_SENTENCE}
+                        values={{
+                          title: recordTitle.isTitleTranslated
+                            ? recordTitle.title
+                            : translatableTerm(recordTitle.title),
+                        }}
+                        slots={{
+                          name: (
+                            <IsolatedText
+                              className={PAGE_RECORD_TITLE_NAME_CLASS_NAME}
+                              text={recordTitle.name}
+                              dataTestId={PAGE_RECORD_TITLE_TEST_IDS.name}
+                            />
+                          ),
+                        }}
+                        renderText={(text: string): ReactElement => {
+                          return (
+                            <span
+                              className={PAGE_RECORD_TITLE_WORDS_CLASS_NAME}
+                            >
+                              {text}
+                            </span>
+                          );
+                        }}
+                      />
+                    </h1>
+                  ) : props.titleRight ? (
+                    <div
+                      className={PAGE_TITLE_ROW_CLASS_NAME}
+                      data-testid={PAGE_TITLE_ROW_TEST_ID}
+                    >
+                      <h1
+                        className={`min-w-0 text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
+                      >
+                        {props.titleGlossaryTerm && translatedTitle ? (
+                          <DefinedTerm term={props.titleGlossaryTerm}>
+                            {translatedTitle}
+                          </DefinedTerm>
+                        ) : (
+                          translatedTitle
+                        )}
+                      </h1>
+                      {props.titleRight}
+                    </div>
                   ) : (
-                    <h1 className="text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate">
-                      {translatedTitle}
+                    <h1
+                      className={`text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
+                    >
+                      {props.titleGlossaryTerm && translatedTitle ? (
+                        <DefinedTerm term={props.titleGlossaryTerm}>
+                          {translatedTitle}
+                        </DefinedTerm>
+                      ) : (
+                        translatedTitle
+                      )}
                     </h1>
                   )}
                   {translatedDescription && (
-                    <p className="max-w-3xl text-sm leading-6 text-gray-500">
+                    <p
+                      className={`max-w-3xl text-sm leading-6 text-gray-500 ${PRODUCT_TEXT_CLASS_NAME}`}
+                    >
                       {translatedDescription}
                     </p>
                   )}
@@ -351,11 +530,13 @@ const Page: FunctionComponent<ComponentProps> = (
             </PageTrailEndContext.Provider>
 
             {!props.isLoading && (
-              <div className="space-y-6 flex-1 min-w-0">{children}</div>
+              <div className="space-y-6 flex-1 min-w-0 ou-animate-fade-in">
+                {children}
+              </div>
             )}
             {props.isLoading && (
               <div className="flex-1 min-w-0">
-                <PageLoader isVisible={true} />
+                <PageSkeleton />
               </div>
             )}
           </div>
@@ -363,7 +544,7 @@ const Page: FunctionComponent<ComponentProps> = (
       )}
 
       {!props.sideMenu && !props.isLoading && children}
-      {!props.sideMenu && props.isLoading && <PageLoader isVisible={true} />}
+      {!props.sideMenu && props.isLoading && <PageSkeleton />}
     </div>
   );
 };

@@ -1,11 +1,15 @@
 import {
+  getMessageIdStatusMessage,
+  TELEGRAM_MESSAGE_SENT_MESSAGE,
+} from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import {
   TelegramTextDefaultCostInCents,
   getTelegramConfig,
   TelegramConfig,
 } from "../Config";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
-import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import TelegramMessage from "Common/Types/Telegram/TelegramMessage";
 import TelegramStatus from "Common/Types/TelegramStatus";
 import { JSONObject } from "Common/Types/JSON";
@@ -13,6 +17,7 @@ import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import NotificationService from "Common/Server/Services/NotificationService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
+import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import TelegramLogService from "Common/Server/Services/TelegramLogService";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import ProjectNotificationChannelOwnerNotice from "Common/Server/Utils/ProjectNotificationChannelOwnerNotice";
@@ -41,30 +46,56 @@ import {
   fitTelegramMessage,
   TelegramMessageText,
 } from "Common/Utils/TelegramMessageFit";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDispatch,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
 
+export interface TelegramSendOptions {
+  projectId?: ObjectID | undefined;
+  isSensitive?: boolean | undefined;
+  userOnCallLogTimelineId?: ObjectID | undefined;
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+  monitorId?: ObjectID | undefined;
+  scheduledMaintenanceId?: ObjectID | undefined;
+  statusPageId?: ObjectID | undefined;
+  statusPageAnnouncementId?: ObjectID | undefined;
+  userId?: ObjectID | undefined;
+  onCallPolicyId?: ObjectID | undefined;
+  onCallPolicyEscalationRuleId?: ObjectID | undefined;
+  onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
+  onCallScheduleId?: ObjectID | undefined;
+  teamId?: ObjectID | undefined;
+}
+
 export default class TelegramService {
+  @CaptureSpan()
   public static async sendTelegram(
     message: TelegramMessage,
-    options: {
-      projectId?: ObjectID | undefined;
-      isSensitive?: boolean | undefined;
-      userOnCallLogTimelineId?: ObjectID | undefined;
-      incidentId?: ObjectID | undefined;
-      alertId?: ObjectID | undefined;
-      monitorId?: ObjectID | undefined;
-      scheduledMaintenanceId?: ObjectID | undefined;
-      statusPageId?: ObjectID | undefined;
-      statusPageAnnouncementId?: ObjectID | undefined;
-      userId?: ObjectID | undefined;
-      onCallPolicyId?: ObjectID | undefined;
-      onCallPolicyEscalationRuleId?: ObjectID | undefined;
-      onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
-      onCallScheduleId?: ObjectID | undefined;
-      teamId?: ObjectID | undefined;
-    } = {},
+    options: TelegramSendOptions = {},
+  ): Promise<void> {
+    // How it went, for the platform's operator (NotificationDeliveryMetrics).
+    await NotificationDeliveryMetrics.measureDispatch(
+      {
+        channel: NotificationDeliveryChannel.Telegram,
+        provider: NotificationDeliveryProvider.TelegramBotApi,
+        isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+      },
+      (dispatch: NotificationDispatch): Promise<void> => {
+        return this.sendTelegramMessage(message, options, dispatch);
+      },
+    );
+  }
+
+  private static async sendTelegramMessage(
+    message: TelegramMessage,
+    options: TelegramSendOptions,
+    dispatch: NotificationDispatch,
   ): Promise<void> {
     let sendError: Error | null = null;
     const telegramLog: TelegramLog = new TelegramLog();
@@ -176,6 +207,7 @@ export default class TelegramService {
             userOnCallLogTimelineId: options.userOnCallLogTimelineId,
             reason: telegramLog.statusMessage!,
           });
+          dispatch.markNotSent();
           return;
         }
 
@@ -226,6 +258,7 @@ export default class TelegramService {
             userOnCallLogTimelineId: options.userOnCallLogTimelineId,
             reason: telegramLog.statusMessage!,
           });
+          dispatch.markNotSent();
           return;
         }
 
@@ -304,6 +337,7 @@ export default class TelegramService {
               userOnCallLogTimelineId: options.userOnCallLogTimelineId,
               reason: telegramLog.statusMessage!,
             });
+            dispatch.markNotSent();
             return;
           }
         }
@@ -388,10 +422,12 @@ export default class TelegramService {
         telegramLog.telegramMessageId = telegramMessageId;
       }
 
+      dispatch.markSucceeded();
+
       telegramLog.status = TelegramStatus.Sent;
       telegramLog.statusMessage = telegramMessageId
-        ? `Message ID: ${telegramMessageId}`
-        : "Telegram message sent successfully";
+        ? getMessageIdStatusMessage(telegramMessageId)
+        : TELEGRAM_MESSAGE_SENT_MESSAGE;
 
       if (shouldChargeForMessage && project && messageCostInUSDCents > 0) {
         telegramLog.telegramCostInUSDCents = messageCostInUSDCents;
@@ -430,23 +466,27 @@ export default class TelegramService {
       });
     }
 
+    /*
+     * Written only while the page's timeline entry still says Sending
+     * (OnCallNotificationStatus): the person may have acknowledged the page,
+     * or escalated it, meanwhile - from another of its messages.
+     */
     if (options.userOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: options.userOnCallLogTimelineId,
-        data: {
-          status: [
-            TelegramStatus.Success,
-            TelegramStatus.Sent,
-            TelegramStatus.Delivered,
-            TelegramStatus.Read,
-          ].includes(telegramLog.status || TelegramStatus.Error)
-            ? UserNotificationStatus.Sent
-            : UserNotificationStatus.Error,
-          statusMessage: telegramLog.statusMessage,
-        },
-        props: {
-          isRoot: true,
-        },
+      const isSent: boolean = [
+        TelegramStatus.Success,
+        TelegramStatus.Sent,
+        TelegramStatus.Delivered,
+        TelegramStatus.Read,
+      ].includes(telegramLog.status || TelegramStatus.Error);
+
+      await recordSendResult({
+        userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+        isSent: isSent,
+        statusMessage:
+          telegramLog.statusMessage ||
+          (isSent
+            ? TELEGRAM_MESSAGE_SENT_MESSAGE
+            : "Failed to send Telegram message."),
       });
     }
 

@@ -29,11 +29,11 @@ Utifrån de fyra tidsstämplarna räknar sonden ut **klockavvikelsen**, ((T2 −
 > [!NOTE]
 > Avvikelsen mäts mot sondens egen klocka. OneUptime Clouds sonder håller sina klockor synkroniserade. På en [anpassad sond](/docs/probe/custom-probe) behöver även värdens klocka hållas synkroniserad, med chrony eller systemd-timesyncd, annars kan en avvikelselarm handla om sonden och inte om servern.
 
-En server som svarar tillfrågas inte igen, inte ens när den svarar utan tillförlitlig tid. Tystnad, en nekad port och en misslyckad DNS-uppslagning görs om med en ny begäran. När servern inte svarar alls spårar sonden också vägen dit och bifogar det den hittade som **Network Path at Time of Failure**. En sond som har tappat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din server som offline.
+En server som svarar tillfrågas inte igen, inte ens när den svarar utan tillförlitlig tid. Tystnad, en nekad port och en misslyckad DNS-uppslagning görs om med en ny begäran. När servern inte svarar alls spårar sonden också vägen dit och bifogar det den hittade som **Nätverksväg vid felet**. En sond som har tappat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din server som offline.
 
 ## Innan du börjar
 
-- **En roll som kan skapa monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en anpassad roll med behörigheten Create Monitor.
+- **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
 - **En sond som når UDP-port 123 på servern.** Alla sonder kan kontrollera en publik tidsserver. För en server i ett privat nätverk använder du en [anpassad sond](/docs/probe/custom-probe) inne i det nätverket. En brandvägg framför servern måste släppa igenom UDP, inte bara TCP, från [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses) eller från din anpassade sond.
 
 ## Skapa en NTP-monitor
@@ -43,21 +43,21 @@ En server som svarar tillfrågas inte igen, inte ens när den svarar utan tillf�
 
 Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** skriver du `ntp` i sökrutan och väljer **NTP**. Den finns också under **Fler monitortyper**, i gruppen Nätverk.
 
-### Ge den ett namn
-
-Ange ett **Namn**, till exempel `GPS-tidsserver`, och klicka på **Nästa**.
-
 ### Ange servern
 
-I **NTP-server** anger du serverns värdnamn eller IP-adress, till exempel `time.example.com` eller `192.168.1.10`. Begäran går till port 123. Öppna **Fler fält** och ange **Port** för att använda en annan port.
+I **NTP-server** anger du serverns värdnamn eller IP-adress, till exempel `time.example.com` eller `192.168.1.10`. Begäran går till port 123.
+
+### Ge den ett namn
+
+**Namn** fylls i utifrån det du angav, som `time.example.com`. Behåll det eller ange ett eget, som `GPS-tidsserver`, och klicka sedan på **Nästa**.
 
 ### Testa den
 
-Klicka på **Testa monitor**, välj en sond under **Välj sond** och klicka på **Kör test**. **Resultat av övervakningstest** visar om servern svarade, om den är synkroniserad, dess stratum och hur mycket dess klocka avviker.
+Öppna **Fler fält** under **Monitor-mål** och ange **Port** för att använda en annan port. Klicka på **Testa monitor**: testet börjar på en sond som kontrollerar monitorn. Välj en annan under **Välj sond** om du vill, och klicka sedan på **Kör test**. **Resultat av övervakningstest** visar om servern svarade, om den är synkroniserad, dess stratum och hur mycket dess klocka avviker. Det säger också vilket kriterium svaret uppfyller och vad som skulle följa: statusen, incidenten eller larmet, och vem som får besked.
 
 ### Gå igenom kriterierna
 
-**Monitorkriterier** börjar med [standardkriterierna](#standardkriterier): offline när servern inte levererar tillförlitlig tid, online när den gör det. Ändra dem vid behov och klicka på **Nästa**.
+**Kriterier** börjar med [standardkriterierna](#standardkriterier): offline när servern inte levererar tillförlitlig tid, online när den gör det. Ändra dem vid behov och klicka på **Nästa**.
 
 ### Välj sonder och skapa
 
@@ -112,14 +112,14 @@ Med två eller flera filter avgör **Matchningsvillkor** om **Alla** måste matc
 
 En ny NTP-monitor börjar med två kriterier:
 
-- **Offline** — servern svarar inte, är inte synkroniserad, eller dess klocka ligger `1000` ms eller mer från sondens. Monitorn markeras som **Offline** och en incident med namnet "_monitornamn_ is not serving good time" skapas. Den löser sig själv när servern åter levererar tillförlitlig tid.
+- **Offline** — servern svarar inte, är inte synkroniserad, eller dess klocka ligger `1000` ms eller mer från sondens. Monitorn markeras som **Offline** och en incident med namnet "_monitornamn_ levererar inte rätt tid" skapas. Den löser sig själv när servern åter levererar tillförlitlig tid.
 - **Online** — servern svarar, är synkroniserad och dess klocka ligger inom `1000` ms från sondens. Monitorn markeras som **Fungerar**.
 
 Kriterierna kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. En server som svarar med fel tid behandlas avsiktligt som nere: varje klient som följer den skulle också ta den tiden.
 
 ### Utvärdering över en tidsperiod
 
-**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under varje NTP-filter. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för den senaste: välj en aggregering under **Utvärdera** och ett fönster, från 2 till 60 minuter, under **Under de senaste (i minuter)**. Bara kontroller som servern svarade på har ett stratum, en avvikelse och en rotspridning, så ett fönster av tystnad saknar data för de filtren, och **Om ingen data** avgör vad som händer.
+**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under varje NTP-filter. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för den senaste: välj en aggregering under **Utvärdera** och ett fönster, från 2 minuter till 24 timmar, under **Under de senaste**. Bara kontroller som servern svarade på har ett stratum, en avvikelse och en rotspridning, så ett fönster av tystnad saknar data för de filtren, och **Om ingen data** avgör vad som händer.
 
 ### Exempel på kriterier
 
@@ -133,7 +133,7 @@ Kriterierna kontrolleras uppifrån och ned, och det första som matchar avgör v
 ## Felsökning
 
 :::details Servern är igång, men monitorn säger att den inte svarade
-Begäran eller svaret föll bort på vägen. En brandvägg som tillåter TCP men inte UDP, en ntpd-regel `restrict` eller chrony-regel `allow` som utelämnar sondens adress, eller en server som bara lyssnar på ett internt gränssnitt ser alla ut så här. **Network Path at Time of Failure** visar hur långt vägen nådde. Släpp igenom sonden, eller kontrollera servern från en [anpassad sond](/docs/probe/custom-probe) inne i nätverket.
+Begäran eller svaret föll bort på vägen. En brandvägg som tillåter TCP men inte UDP, en ntpd-regel `restrict` eller chrony-regel `allow` som utelämnar sondens adress, eller en server som bara lyssnar på ett internt gränssnitt ser alla ut så här. **Nätverksväg vid felet** visar hur långt vägen nådde. Släpp igenom sonden, eller kontrollera servern från en [anpassad sond](/docs/probe/custom-probe) inne i nätverket.
 :::
 
 :::details Monitorn säger att servern nekade begäran
@@ -157,6 +157,6 @@ Sonden ligger långt från servern, eller vägen är långsammare åt ena hålle
 :::cards
 - [Ping-övervakning](/docs/monitor/ping-monitor): Kontrollera att själva värden kan nås.
 - [Portövervakning](/docs/monitor/port-monitor): Kontrollera TCP-tjänsterna på samma värd.
-- [Anpassade probes](/docs/probe/custom-probe): Kontrollera tidsservrar i ditt eget nätverk.
+- [Anpassade sonder](/docs/probe/custom-probe): Kontrollera tidsservrar i ditt eget nätverk.
 - [Incident- och larmmallar](/docs/monitor/incident-alert-templating): Lägg stratum och avvikelse i en incidents titel.
 :::

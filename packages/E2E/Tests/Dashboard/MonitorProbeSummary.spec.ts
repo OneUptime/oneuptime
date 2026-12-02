@@ -2,7 +2,11 @@ import { BASE_URL } from "../../Config";
 import { clickRowMenuAction } from "../Helpers/RowActions";
 import { registerAndCreateProject } from "./Helpers/ProductOnboarding";
 import { toId } from "./Helpers/MonitorAlerting";
-import { clickNext, selectMonitorTypeCard } from "./Helpers/Monitors";
+import {
+  clickNext,
+  fillMonitorAddress,
+  selectMonitorTypeCard,
+} from "./Helpers/Monitors";
 import {
   APIResponse,
   Browser,
@@ -214,23 +218,23 @@ test.describe("Monitor summary probe picker", () => {
       .locator(monitorCreateFormSelector)
       .waitFor({ state: "visible", timeout: 60000 });
 
-    // Step 1: what to monitor, then the name.
+    // Step 1: what to monitor, where it is (#7463), then the name.
     await selectMonitorTypeCard({ page, cardValue: "Website" });
+    await fillMonitorAddress({ page, address: "https://oneuptime.com" });
     await page
       .locator(`${monitorCreateFormSelector} input[placeholder='Monitor Name']`)
       .fill(monitorName);
     await clickNext({ page });
 
     // Step 2: criteria.
-    await expect(page.getByText("Monitor Criteria").first()).toBeVisible({
+    await expect(
+      page
+        .getByTestId("card-details-heading")
+        .getByText("Criteria", { exact: true })
+        .first(),
+    ).toBeVisible({
       timeout: 60000,
     });
-    const destination: Locator = page
-      .locator(monitorCreateFormSelector)
-      .getByRole("textbox")
-      .first();
-    await destination.waitFor({ state: "visible", timeout: 30000 });
-    await destination.fill("https://oneuptime.com");
     // Criteria is not the last step: Next walks on to choose the probes.
     await clickNext({ page });
 
@@ -256,7 +260,7 @@ test.describe("Monitor summary probe picker", () => {
 
     /*
      * Probes & Interval is the last step: the labels fold under More fields on
-     * Monitor Info, so there is no Labels step to walk on to.
+     * What to Monitor, so there is no Labels step to walk on to.
      */
     await expect(
       page
@@ -374,12 +378,12 @@ test.describe("Monitor summary probe picker", () => {
     await expect(saveButton).toBeVisible({ timeout: 30000 });
 
     /*
-     * No Probe dropdown: MonitorProbe's probe relation is create-only, so
-     * ModelForm dropped that field from the form and from the request with no
-     * message at all. Rendering "Save Changes" over a silently missing control
-     * is what the bug report describes.
+     * MonitorProbe's probe relation is now editable in place (#11675), so the
+     * Probe picker is offered alongside Enabled and switching probes saves.
      */
-    await expect(page.getByRole("combobox", { name: "Probe" })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Probe" })).toBeVisible({
+      timeout: 30000,
+    });
 
     // The toggle it CAN save is there.
     const enabledToggle: Locator = page.getByRole("switch", {
@@ -502,7 +506,7 @@ test.describe("Monitor summary probe picker", () => {
       { waitUntil: "domcontentloaded" },
     );
 
-    await expect(page.getByText("Probes Not Enabled").first()).toBeVisible({
+    await expect(page.getByText("No Probe Enabled").first()).toBeVisible({
       timeout: 90000,
     });
   });

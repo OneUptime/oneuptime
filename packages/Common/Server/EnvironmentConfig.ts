@@ -9,6 +9,10 @@ import {
 } from "../ServiceRoute";
 import BillingConfig from "./BillingConfig";
 import { getDistributedDdlTaskTimeoutSeconds } from "./Utils/AnalyticsDatabase/ClusterConfig";
+import {
+  ConnectionShares,
+  computeConnectionShares,
+} from "./Utils/Database/ConnectionShares";
 import Protocol from "../Types/API/Protocol";
 import URL from "../Types/API/URL";
 import Route from "../Types/API/Route";
@@ -78,6 +82,13 @@ const FRONTEND_ENV_ALLOW_LIST: Array<string> = [
    * release emails from oneuptime.com (Accounts' Register page).
    */
   "DISABLE_INSTANCE_CHECK_IN",
+  /*
+   * A self-hosted multi-tenant install keeps GitLab, Forgejo, Gitea and Git
+   * repositories off global Runners (as OneUptime Cloud does): the Dashboard's
+   * Runner picker draws the amber line for them (Types/Runner/
+   * GlobalRunnerRepositoryTokens).
+   */
+  "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
 ];
 
 /*
@@ -284,6 +295,30 @@ export const DatabasePassword: string =
 export const DatabaseName: string =
   process.env["DATABASE_NAME"] || "oneuptimedb";
 
+/*
+ * Optional PostgreSQL read-replica endpoint (e.g. CloudNativePG's `-ro`
+ * service or an external RDS/Aurora reader). When DATABASE_READ_REPLICA_HOST
+ * is set, TypeORM opens a standby pool alongside the primary so opt-in read
+ * queries (`useReadReplica: true`) can offload dashboard reads, status page
+ * misses, and historical aggregations without competing with primary writes.
+ * Primary remains the default for all reads (`defaultMode: "master"`).
+ */
+export const DatabaseReadReplicaHost: Hostname | null = process.env[
+  "DATABASE_READ_REPLICA_HOST"
+]?.trim()
+  ? Hostname.fromString(process.env["DATABASE_READ_REPLICA_HOST"].trim())
+  : null;
+
+export const DatabaseReadReplicaPort: Port = new Port(
+  process.env["DATABASE_READ_REPLICA_PORT"]?.trim() || DatabasePort.toString(),
+);
+
+export const DatabaseReadReplicaUsername: string =
+  process.env["DATABASE_READ_REPLICA_USERNAME"]?.trim() || DatabaseUsername;
+
+export const DatabaseReadReplicaPassword: string =
+  process.env["DATABASE_READ_REPLICA_PASSWORD"] || DatabasePassword;
+
 export const DatabaseSslCa: string | undefined =
   process.env["DATABASE_SSL_CA"] || undefined;
 
@@ -306,6 +341,8 @@ export const ShouldDatabaseSslEnable: boolean = Boolean(
  * multiplied by the number of running Node processes, stays under the
  * Postgres server's `max_connections` (100 on a stock PostgreSQL cluster; the
  * OneUptime Helm chart ships 500, or front the DB with the chart's pgbouncer).
+ * Queue jobs and probe scheduling get bounded shares of it, so requests
+ * always have the rest (DatabaseConnectionShares below).
  */
 export const MaxPostgresConnections: number = parseInt(
   process.env["DATABASE_MAX_OPEN_CONNECTIONS"] || "50",
@@ -798,11 +835,201 @@ export function getCacheEnvVar(suffix: string): string | undefined {
  * party compose files, where the Service has been called `redis` for years.
  * Compose is unaffected either way: its valkey service answers to `redis` too.
  */
+export interface RedisSentinelEndpoint {
+  host: string;
+  port: number;
+}
+
+const DEFAULT_REDIS_SENTINEL_PORT: number = 26379;
+
+/*
+ * Parses a comma-separated Sentinel list (e.g.
+ * "sentinel-0.valkey:26379,sentinel-1.valkey:26379" or "[::1]:26379") into
+ * ioredis Sentinel endpoint objects. Invalid/blank entries are ignored so a
+ * trailing comma never breaks boot.
+ */
+export function parseRedisSentinels(
+  raw: string | undefined,
+): Array<RedisSentinelEndpoint> {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+
+  const endpoints: Array<RedisSentinelEndpoint> = [];
+
+  for (const part of raw.split(",")) {
+    const trimmed: string = part.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    let host: string = trimmed;
+    let port: number = DEFAULT_REDIS_SENTINEL_PORT;
+
+    if (trimmed.startsWith("[")) {
+      // IPv6 literal: [host]:port or [host]
+      const closingBracket: number = trimmed.indexOf("]");
+
+      if (closingBracket === -1) {
+        continue;
+      }
+
+      host = trimmed.slice(1, closingBracket).trim();
+      const rest: string = trimmed.slice(closingBracket + 1).trim();
+
+      if (rest.startsWith(":")) {
+        const parsedPort: number = Number(rest.slice(1));
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    } else {
+      const lastColon: number = trimmed.lastIndexOf(":");
+
+      if (lastColon > 0 && trimmed.indexOf(":") === lastColon) {
+        host = trimmed.slice(0, lastColon).trim();
+        const parsedPort: number = Number(trimmed.slice(lastColon + 1).trim());
+
+        if (
+          Number.isInteger(parsedPort) &&
+          parsedPort > 0 &&
+          parsedPort <= 65535
+        ) {
+          port = parsedPort;
+        }
+      }
+    }
+
+    if (host) {
+      endpoints.push({ host, port });
+    }
+  }
+
+  return endpoints;
+}
+
+const parsePositiveCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue <= 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
+const parseNonNegativeCacheInt: (suffix: string, fallback: number) => number = (
+  suffix: string,
+  fallback: number,
+): number => {
+  const rawValue: string | undefined = getCacheEnvVar(suffix);
+
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return fallback;
+  }
+
+  const parsedValue: number = Number(rawValue.trim());
+
+  if (
+    !Number.isFinite(parsedValue) ||
+    !Number.isInteger(parsedValue) ||
+    parsedValue < 0
+  ) {
+    return fallback;
+  }
+
+  return parsedValue;
+};
+
 export const RedisHostname: string = getCacheEnvVar("HOST") || "redis";
 export const RedisPort: Port = new Port(getCacheEnvVar("PORT") || "6379");
 export const RedisDb: number = Number(getCacheEnvVar("DB")) || 0;
 export const RedisUsername: string = getCacheEnvVar("USERNAME") || "default";
 export const RedisPassword: string = getCacheEnvVar("PASSWORD") || "password";
+
+export const RedisSentinels: Array<RedisSentinelEndpoint> = parseRedisSentinels(
+  getCacheEnvVar("SENTINELS"),
+);
+export const RedisSentinelName: string | undefined =
+  getCacheEnvVar("SENTINEL_NAME")?.trim() || undefined;
+export const RedisSentinelUsername: string | undefined =
+  getCacheEnvVar("SENTINEL_USERNAME") || undefined;
+export const RedisSentinelPassword: string | undefined =
+  getCacheEnvVar("SENTINEL_PASSWORD") || undefined;
+
+/*
+ * Explicit connection and command timeouts protect API and worker pods from
+ * stalling indefinitely when a Valkey node stalls or drops packets during a
+ * failover. `RedisCommandTimeoutMs` is only applied to non-blocking clients
+ * (never to BullMQ blocking worker connections). Set to 0 to disable.
+ */
+export const RedisConnectTimeoutMs: number = parsePositiveCacheInt(
+  "CONNECT_TIMEOUT_MS",
+  10_000,
+);
+export const RedisCommandTimeoutMs: number = parseNonNegativeCacheInt(
+  "COMMAND_TIMEOUT_MS",
+  10_000,
+);
+
+/*
+ * Optional dedicated Valkey/Redis backend for BullMQ queues so high-volume
+ * queue traffic can be isolated from cache, session, and rate-limit traffic.
+ * When unset, BullMQ shares the primary Valkey/Redis connection settings.
+ */
+export const RedisQueueHostname: string | undefined =
+  getCacheEnvVar("QUEUE_HOST")?.trim() || undefined;
+export const RedisQueuePort: Port | undefined = getCacheEnvVar(
+  "QUEUE_PORT",
+)?.trim()
+  ? new Port(getCacheEnvVar("QUEUE_PORT")!.trim())
+  : undefined;
+export const RedisQueueDb: number | undefined = (() => {
+  const raw: string | undefined = getCacheEnvVar("QUEUE_DB")?.trim();
+
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+
+  const parsed: number = Number(raw);
+
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return undefined;
+  }
+
+  return parsed;
+})();
+export const RedisQueueUsername: string | undefined =
+  getCacheEnvVar("QUEUE_USERNAME") || undefined;
+export const RedisQueuePassword: string | undefined =
+  getCacheEnvVar("QUEUE_PASSWORD") || undefined;
+export const RedisQueueSentinels: Array<RedisSentinelEndpoint> =
+  parseRedisSentinels(getCacheEnvVar("QUEUE_SENTINELS"));
+export const RedisQueueSentinelName: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_NAME")?.trim() || undefined;
+export const RedisQueueSentinelUsername: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_USERNAME") || undefined;
+export const RedisQueueSentinelPassword: string | undefined =
+  getCacheEnvVar("QUEUE_SENTINEL_PASSWORD") || undefined;
 
 export const RedisTlsCa: string | undefined = getCacheEnvVar("TLS_CA");
 
@@ -893,6 +1120,15 @@ export const DisableTelemetryIngestion: boolean =
   process.env["DISABLE_TELEMETRY_INGESTION"] === "true";
 
 /*
+ * The products this server starts with (#6815, Types/Product/
+ * ServerProducts): "everything" (or empty), a preset's name, or the
+ * products to keep on. Only a starting value: once an admin saves Admin
+ * Dashboard > Settings > Products, what they saved applies.
+ */
+export const ServerProductsStartingValue: string =
+  process.env["SERVER_PRODUCTS"] || "";
+
+/*
  * When true, this process does NOT register any BullMQ queue consumers
  * (the "api" role). Background jobs — telemetry ingestion processing, the
  * general Worker/cron jobs, Workflow runs and Runbook executions — are
@@ -917,6 +1153,58 @@ export const DisableQueueWorkers: boolean =
  */
 export const ReceivesIngressTraffic: boolean =
   process.env["RECEIVES_INGRESS_TRAFFIC"] !== "false";
+
+/*
+ * How this process shares its Postgres pool between queue jobs, probe
+ * scheduling and requests, so background work can never take every
+ * connection a sign-in needs (Utils/Database/ConnectionShares, #7920):
+ *
+ *   - PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS: probe scheduling requests
+ *     (every request a probe makes for work, and the pending counts)
+ *     running at once. Default: a fifth of DATABASE_MAX_OPEN_CONNECTIONS.
+ *   - PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS: the Test Monitor
+ *     runs handed to probes at once, in a lane of their own, so they never
+ *     wait behind the monitors (#10819). Default: 2, or 1 on a pool of
+ *     fewer than 30.
+ *   - DATABASE_MAX_QUEUE_JOB_CONNECTIONS: Postgres connections the queue jobs
+ *     of this process hold at once. Default: the pool less a fifth kept for
+ *     requests and less probe scheduling's two lanes - 28 of 50 - or the
+ *     whole pool where RECEIVES_INGRESS_TRAFFIC=false (the Helm chart's
+ *     worker pods). Set it to DATABASE_MAX_OPEN_CONNECTIONS for no cap.
+ *
+ * A value that is not a whole number above 0 falls back to its default.
+ */
+const parseOptionalPositiveIntegerFromEnv: (
+  envKey: string,
+) => number | undefined = (envKey: string): number | undefined => {
+  const value: number = parsePositiveIntegerFromEnv(envKey, 0);
+  return value > 0 ? value : undefined;
+};
+
+export const DatabaseConnectionShares: ConnectionShares =
+  computeConnectionShares({
+    poolSize: MaxPostgresConnections,
+    receivesIngressTraffic: ReceivesIngressTraffic,
+    probeSchedulingMaxConcurrentRequests: parseOptionalPositiveIntegerFromEnv(
+      "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
+    ),
+    probeSchedulingMaxConcurrentMonitorTestRequests:
+      parseOptionalPositiveIntegerFromEnv(
+        "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
+      ),
+    maxQueueJobConnections: parseOptionalPositiveIntegerFromEnv(
+      "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+    ),
+  });
+
+export const ProbeSchedulingMaxConcurrentRequests: number =
+  DatabaseConnectionShares.probeSchedulingMaxConcurrentRequests;
+
+export const ProbeSchedulingMaxConcurrentMonitorTestRequests: number =
+  DatabaseConnectionShares.probeSchedulingMaxConcurrentMonitorTestRequests;
+
+export const DatabaseMaxQueueJobConnections: number =
+  DatabaseConnectionShares.maxQueueJobConnections;
 
 /*
  * When "false", this process does NOT run schema or data migrations on boot.
@@ -968,6 +1256,60 @@ export const ClickhouseUsername: string =
 
 export const ClickhousePassword: string =
   process.env["CLICKHOUSE_PASSWORD"] || "password";
+
+/*
+ * Optional dedicated ClickHouse read-replica endpoint for interactive reads
+ * (ClickhouseAppInstance). When CLICKHOUSE_READ_HOST is unset or blank, reads
+ * fall back cleanly to the primary CLICKHOUSE_HOST / PORT / USER / PASSWORD
+ * while ClickhouseIngestInstance and ClickhouseMigrationInstance always stay
+ * on the primary.
+ */
+const clickhouseReadHostRaw: string = (
+  process.env["CLICKHOUSE_READ_HOST"] || ""
+).trim();
+
+export const ClickhouseReadHost: Hostname | null = clickhouseReadHostRaw
+  ? Hostname.fromString(clickhouseReadHostRaw)
+  : null;
+
+export const ClickhouseReadPort: Port = new Port(
+  (process.env["CLICKHOUSE_READ_PORT"] || "").trim() ||
+    ClickhousePort.toString(),
+);
+
+export const ClickhouseReadUsername: string =
+  (
+    process.env["CLICKHOUSE_READ_USERNAME"] ||
+    process.env["CLICKHOUSE_READ_USER"] ||
+    ""
+  ).trim() || ClickhouseUsername;
+
+export const ClickhouseReadPassword: string =
+  process.env["CLICKHOUSE_READ_PASSWORD"] || ClickhousePassword;
+
+const parseOptionalPositiveIntEnv: (envKey: string) => number | undefined = (
+  envKey: string,
+): number | undefined => {
+  const raw: string = (process.env[envKey] || "").trim();
+  if (!raw) {
+    return undefined;
+  }
+  const parsed: number = parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+};
+
+/*
+ * Optional global ClickHouse read-query guardrail ceilings (applied as
+ * safety floors on non-migration reads when set to a positive integer).
+ */
+export const ClickhouseReadMaxBytesToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_BYTES_TO_READ");
+
+export const ClickhouseReadMaxRowsToRead: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_ROWS_TO_READ");
+
+export const ClickhouseReadMaxResultRows: number | undefined =
+  parseOptionalPositiveIntEnv("CLICKHOUSE_READ_MAX_RESULT_ROWS");
 
 /*
  * THE DATASTORE PASSWORDS
@@ -1248,6 +1590,27 @@ export const parseHstsMaxAgeSeconds: (
 
 export const HstsMaxAgeSeconds: number = parseHstsMaxAgeSeconds(
   process.env["HSTS_MAX_AGE_SECONDS"],
+);
+
+/*
+ * The most a request body may be, and the most JSON values it may hold, on
+ * a route not listed as taking large bodies (Server/Utils/RequestBodyLimit:
+ * probes, agents, webhooks, uploads and the rest take 50 MiB). The body is
+ * read before anyone is signed in, so these are limits for anyone who can
+ * reach the server. Raise them for a client of your own that sends more to
+ * another route. Clamped to what a listed route takes, 50 MiB and a million
+ * values: past that the ingress (client_max_body_size 50M) refuses first.
+ */
+export const RequestBodyMaxBytes: number = parseClampedIntegerFromEnv(
+  "REQUEST_BODY_MAX_BYTES",
+  1024 * 1024,
+  50 * 1024 * 1024,
+);
+
+export const RequestBodyMaxJsonValues: number = parseClampedIntegerFromEnv(
+  "REQUEST_BODY_MAX_JSON_VALUES",
+  100000,
+  1000000,
 );
 
 export const CaptchaEnabled: boolean =
@@ -1599,10 +1962,11 @@ export const SourceMapMaxFileSizeInBytes: number = parseClampedIntegerFromEnv(
  *
  * Separate from the per-release ceiling: a release may hold far more maps
  * than any single request may carry, and CI splits the upload. Clamped to
- * MAX_MULTIPART_FILES, which is the shared middleware default and runs
- * BEFORE authentication on every route that mounts it -- so this knob only
- * ever narrows the source map route, never widens the pre-auth surface that
- * Pyroscope and inbound email sit behind.
+ * MAX_MULTIPART_FILES, the shared multipart middleware's default -- the most
+ * a caller of any route that mounts it (Pyroscope, source maps, dSYMs, once
+ * their ingest key is checked; inbound email, once its webhook secret is) can
+ * have the process hold in one request -- so this knob only ever narrows the
+ * source map and dSYM routes, never widens it.
  */
 export const SourceMapMaxFilesPerRequest: number = parseClampedIntegerFromEnv(
   "SOURCE_MAP_MAX_FILES_PER_REQUEST",
@@ -2200,3 +2564,20 @@ export const InboundEmailWebhookSecretWarning: string | null =
   InboundEmailDomain && !InboundEmailWebhookSecret
     ? `INBOUND_EMAIL_DOMAIN is set, but INBOUND_EMAIL_WEBHOOK_SECRET is unset, blank or a placeholder from the OneUptime repository or its docs, so nothing proves an email was delivered by SendGrid. OneUptime refuses every email delivered to the inbound domain until it is set (with 503, which SendGrid retries for up to three days), and none reaches an Incoming Email monitor or a workflow. If the Destination URL in SendGrid's Inbound Parse settings already ends with a long random value of your own, set INBOUND_EMAIL_WEBHOOK_SECRET to that value. Otherwise change that URL first, to end with a new long random value (https://<your OneUptime host>/incoming-email/sendgrid/<the new value>), and then set INBOUND_EMAIL_WEBHOOK_SECRET to the same value, so that SendGrid retries the emails sent in between instead of having them refused for a wrong secret. With Docker Compose, set it in config.env and run npm start; with Helm, set inboundEmail.webhookSecret and upgrade the release. See ${InboundEmailSetupDocsUrl}.`
     : null;
+
+/*
+ * Malware scanning of the files people send OneUptime (MalwareScanner): the
+ * address of a ClamAV daemon, clamd. Unset, nothing is scanned, as before.
+ * Set, every file sent with a public form's answers and every file a person
+ * or an API key uploads is scanned before it is stored, and refused when
+ * clamd flags it or cannot be asked. With Docker Compose the bundled one is
+ * started by COMPOSE_PROFILES=clamav and answers as CLAMAV_HOST=clamav; with
+ * Helm, clamav.enabled runs one in the cluster (see config.example.env).
+ */
+export const ClamAvHost: string = (process.env["CLAMAV_HOST"] || "").trim();
+
+export const ClamAvPort: number = ((): number => {
+  const port: number = Number((process.env["CLAMAV_PORT"] || "").trim());
+
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 3310;
+})();

@@ -1,6 +1,6 @@
 # Export du journal d'audit
 
-Envoyez le journal d'audit, au fil de son enregistrement, vers le stockage ou le service de votre choix : Amazon S3 ou un stockage compatible S3, Google Cloud Storage, Azure Blob Storage, un webhook ou syslog. Gardez-y les entrées aussi longtemps que vos contrôles de conformité l'exigent, et recherchez-les dans votre SIEM. Les propriétaires et les administrateurs d'un projet exportent son journal d'audit depuis les paramètres du projet, et les administrateurs principaux exportent celui de tous les projets depuis l'Admin Dashboard. Il fait partie du forfait Enterprise sur OneUptime Cloud, et de l'Enterprise Edition quand vous hébergez vous-même.
+Envoyez le journal d'audit, au fil de son enregistrement, vers le stockage ou le service de votre choix : Amazon S3 ou un stockage compatible S3, Google Cloud Storage, Azure Blob Storage, un webhook ou syslog. Gardez-y les entrées aussi longtemps que vos contrôles de conformité l'exigent, et recherchez-les dans votre SIEM. Les Propriétaires du projet et les Administrateurs du projet exportent le journal d'audit d'un projet depuis ses paramètres, et les administrateurs principaux exportent celui de tous les projets depuis l'Admin Dashboard. Il fait partie du forfait Enterprise sur OneUptime Cloud, et de l'Enterprise Edition quand vous hébergez vous-même.
 
 :::cards
 - [Configurer un export](#configurer-un-export): Choisir une destination, la tester, l'enregistrer.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Ouvrir la page d'export
 
-Pour un projet, allez dans **Paramètres du projet → Journaux d'audit → Export**. Pour toute l'instance, allez dans **Paramètres → Export du journal d'audit** dans l'Admin Dashboard.
+Pour un projet, allez dans **Paramètres du projet → Sécurité → Journaux d'audit** et ouvrez l'onglet **Export**. Pour toute l'instance, allez dans **Paramètres → Export du journal d'audit** dans l'Admin Dashboard.
 
 ### Choisir une destination
 
@@ -118,13 +118,17 @@ L'**Identifiant**, comme `Bearer <token>`, est envoyé dans l'en-tête choisi so
 
 ### Syslog
 
-Chaque entrée est un message RFC 5424 envoyé à l'**Hôte** et au **Port**, en TLS sur le port `6514` sauf si **Protocole** indique TCP, avec la facility 13 (log audit) et la severity 6 (informational) :
+Chaque entrée est un message RFC 5424 envoyé à l'**Hôte** et au **Port**, en TLS sur le port `6514` sauf si **Protocole** indique TCP ou UDP, avec la facility 13 (log audit) et la severity 6 (informational) :
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Les messages sont délimités par comptage d'octets (RFC 5425), sauf si **Délimitation** indique un message par ligne. Un récepteur dont le certificat a été signé par une AC privée a besoin du certificat de cette AC dans **Certificat de l'AC**. Les deux attendent sous **Plus de champs**.
+En TLS et en TCP, les messages sont délimités par comptage d'octets (RFC 5425), sauf si **Délimitation** indique un message par ligne. Un récepteur dont le certificat a été signé par une AC privée a besoin du certificat de cette AC dans **Certificat de l'AC**. Les deux attendent sous **Plus de champs**.
+
+En UDP, **Port** commence à `514`, et chaque message est un datagramme à part entière (RFC 5426) : aucun n'est donc délimité. UDP envoie le journal d'audit en texte clair, et rien ne confirme qu'un message est arrivé : quand l'hôte du récepteur répond que son port est fermé, le lot échoue et est réessayé, mais un message perdu en route n'est pas renvoyé. Après un test en UDP, vérifiez que l'entrée de test est arrivée. Quand chaque entrée doit arriver, choisissez TLS ou TCP.
+
+En UDP, un message fait au plus la **Taille maximale des messages**, en octets : `8192`, sauf si vous la changez sous **Plus de champs**, de `1024` à `65507`. Une entrée plus longue est raccourcie pour tenir et reste un seul objet JSON : ses valeurs sont d'abord coupées, comme le journal d'audit les coupe, par exemple `[… 1,234 more characters]` ou `[12.3 KB of JSON]`, puis les modifications qui ne tiennent toujours pas sont comptées en une seule, par exemple `[… 12 more changes]`.
 
 ## Ce qui est envoyé
 
@@ -132,22 +136,36 @@ Chaque entrée est un objet JSON, dont les clés sont toujours dans cet ordre :
 
 | Clé | Ce qu'elle contient |
 | --- | --- |
-| `schemaVersion` | `1`. Un changement de schéma vient avec une nouvelle version. |
+| `schemaVersion` | `3` pour un nouvel export, `1` pour un export enregistré avant la version 2. Une version ne fait qu'ajouter des clés. |
 | `id` | L'id de l'entrée. La même entrée envoyée deux fois a le même id. |
 | `createdAt` | Quand la modification a été enregistrée, en UTC. |
 | `projectId` | Le projet dans lequel la modification a été faite. |
-| `action` | `Create`, `Update`, `Delete` ou `Download`. |
+| `action` | `Create`, `Update`, `Delete` ou `Download`, ou pour une connexion ou une session `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` ou `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Ce qui a été modifié. |
 | `rootResourceType`, `rootResourceId` | La ressource à laquelle elle appartient, comme un SLO pour sa règle. |
 | `userId`, `userName`, `userEmail`, `userType` | Qui a fait la modification. |
 | `apiKeyId`, `apiKeyName` | La clé API avec laquelle elle a été faite, le cas échéant. |
 | `mcpOAuthGrantId`, `mcpClientName` | Le client MCP par lequel elle a été faite, le cas échéant. |
-| `workflowId`, `workflowName` | Le workflow qui l'a faite, le cas échéant. |
-| `changes` | Chaque champ modifié : `field`, avec `oldValue` et `newValue`. |
+| `workflowId`, `workflowName` | Le flux de travail qui l'a faite, le cas échéant. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | En version 3, en tant que quoi l'étape du flux de travail s'est exécutée : `Default`, `ProjectOwner` ou `CustomRole`, et le nom du rôle à ce moment-là. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | En version 3, avec les autorisations de qui elle s'est exécutée : l'ID de la personne ou de la clé API du projet, et son nom à ce moment-là. Chacune de ces cinq clés vaut `null` quand aucun flux de travail n'a fait la modification. |
+| `changes` | Chaque champ modifié : `field`, avec `oldValue` et `newValue`, et dans la version 2 `summary`. |
 
 Un fichier contient une entrée par ligne, compressée avec gzip, et il est classé selon l'heure de sa première entrée : `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Chaque `oldValue` et `newValue` est la valeur du champ : du texte, un nombre, `true` ou `false`, ou du JSON pour un réglage composé de plusieurs parties. Un numéro de téléphone, une adresse e-mail ou une URL est son texte, par exemple `+14155550100`, et un port est son numéro.
+
 Les clés, jetons et mots de passe ne sortent jamais : ils sont enregistrés comme `[REDACTED]`, et les champs que personne ne peut lire sont omis de chaque entrée.
+
+## Versions de l'enregistrement
+
+| Version | Ce qu'elle envoie |
+| --- | --- |
+| `3` | Chaque entrée dit aussi en tant que quoi s'est exécutée l'étape du flux de travail qui a fait la modification, et avec les autorisations de qui, dans cinq clés après `workflowName`. |
+| `2` | Chaque modification porte aussi `summary` : ce qui a changé, dans les lignes que montre le journal d'audit, comme `Added "Send Email" (send-email-1)` pour une étape d'un flux de travail ou le chemin qui a changé dans le JSON, sinon `null`. Les lignes nomment des réglages et des chemins, jamais des valeurs. |
+| `1` | L'entrée telle qu'elle a été envoyée au début, sans `summary`. Les étapes d'un flux de travail partent sous la forme de leur taille avant et après, comme `3 steps and 2 connections`. |
+
+Un nouvel export envoie la version 3. Un export enregistré avant la version 2 continue d'envoyer la version 1, et un export enregistré avant la version 3 continue d'envoyer la version 2, donc ce qui le lit n'a rien à changer : quand il est prêt pour ce qu'ajoute une version plus récente, cliquez sur **Modifier** sur l'export et choisissez la version 3 dans **Version de l'enregistrement**, sous **Plus de champs**. La version s'applique aux entrées envoyées à partir de là, et chaque entrée indique la sienne dans `schemaVersion`.
 
 ## Quand les entrées sont envoyées
 
@@ -158,11 +176,11 @@ Les clés, jetons et mots de passe ne sortent jamais : ils sont enregistrés com
 
 ## Quand une destination échoue
 
-Un lot est tenté trois fois, à quelques secondes d'intervalle, puis l'export attend avant de réessayer : une minute, puis deux, quatre et ainsi de suite, jusqu'à une heure. Sa ligne indique **En échec**, et **Voir l'erreur** montre ce que la destination a répondu et quand aura lieu la prochaine tentative.
+Un lot est tenté trois fois, à quelques secondes d'intervalle, puis l'export attend avant de réessayer : une minute, puis deux, quatre et ainsi de suite, jusqu'à une heure. Sa ligne indique **En échec**, et **Voir l'erreur** montre ce que la destination a répondu, quand aura lieu la prochaine tentative, et à partir de quand les entrées en attente d'envoi commencent à être supprimées ou, une fois ce moment passé, depuis quand elles sont supprimées.
 
 Rien n'est sauté : les entrées attendent dans le journal d'audit, et la prochaine livraison qui réussit rattrape le retard depuis la plus ancienne. Chaque entrée est tout de même supprimée dès qu'elle est plus ancienne que la rétention avec laquelle elle a été enregistrée, envoyée ou non : corrigez donc un export en échec dans ce délai. Une rétention plus longue ne garde plus longtemps que les entrées enregistrées après sa modification.
 
-Un export en échec envoie un e-mail à ceux qui peuvent le corriger : aux propriétaires du projet pour l'export d'un projet, et à tous les administrateurs principaux pour celui de l'instance. Le premier e-mail part après 30 minutes d'échecs, avec ce que la destination a répondu. Un second part un jour avant la suppression de la plus ancienne entrée que l'export n'a pas envoyée, avec le moment où des entrées commencent à être perdues. Chacun part une fois tant que les échecs durent, et une livraison qui réussit les remet tous deux à zéro.
+Un export en échec envoie un e-mail à ceux qui peuvent le corriger : aux Propriétaires du projet pour l'export d'un projet, et à tous les administrateurs principaux pour celui de l'instance. Le premier e-mail part après 30 minutes d'échecs, avec ce que la destination a répondu. Un second part un jour avant la suppression de la première des entrées que l'export n'a pas envoyées, avec le moment où des entrées commencent à être perdues. Si ce moment est déjà passé, par exemple quand **Exporter à partir du** remonte plus loin que la rétention, le second e-mail part à la place du premier, après 30 minutes, et indique que des entrées sont en train d'être perdues. Chacun part une fois tant que les échecs durent, et une livraison qui réussit les remet tous deux à zéro.
 
 Pour mettre un export en pause, choisissez **Désactiver** dans le menu de sa ligne : il garde sa place, et **Activer** envoie ce qui a été enregistré entre-temps. Sur OneUptime Cloud, un projet qui quitte le forfait Enterprise cesse d'exporter, et ses exports attendent sous la carte de mise à niveau, où ils peuvent être désactivés ou supprimés. Quand vous hébergez vous-même, l'export s'arrête tant que la licence n'inclut pas les journaux d'audit, et reprend là où il s'était arrêté dès qu'une licence les inclut.
 
@@ -177,7 +195,7 @@ L'export d'un projet sur OneUptime Cloud ne peut pas joindre une adresse de rés
 :::
 
 :::details Rien n'arrive
-Vérifiez que la journalisation d'audit est activée dans le projet, et que quelqu'un a modifié quelque chose après l'enregistrement de l'export. Un stockage ne reçoit un fichier qu'une fois un lot plein ou âgé de cinq minutes.
+Vérifiez que la journalisation d'audit est activée dans le projet, et que quelqu'un a modifié quelque chose après l'enregistrement de l'export. Un stockage ne reçoit un fichier qu'une fois un lot plein ou âgé de cinq minutes. En UDP, un pare-feu rejette les messages sans rien dire : vérifiez qu'UDP peut atteindre le port du récepteur.
 :::
 
 ## Étapes suivantes

@@ -53,7 +53,9 @@ import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import AlertEpisodeWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/AlertEpisode";
-import OwnerRuleAssignment from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleAssignment, {
+  OwnersAdded,
+} from "../Utils/Rules/OwnerRuleAssignment";
 import {
   MessageBlocksByWorkspaceType,
   WorkspaceChannelsCreated,
@@ -61,12 +63,25 @@ import {
 import ChannelMembersNotAddedNotice, {
   ChannelMembersNotAdded,
 } from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceRuleOwnersOnCreate from "../Utils/Workspace/WorkspaceRuleOwnersOnCreate";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import AlertService from "./AlertService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import AlertEpisodeLabelRuleEngineService from "./AlertEpisodeLabelRuleEngineService";
 import AlertEpisodeOnCallRuleEngineService from "./AlertEpisodeOnCallRuleEngineService";
 import WaitingRunsOnRecordChange from "../Utils/OnCall/WaitingRunsOnRecordChange";
+import OnCallPageTiming from "../Utils/OnCall/OnCallPageTiming";
+import NotificationDeliveryMetrics, {
+  NotificationTriggerSource,
+  NotificationTriggerType,
+} from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import { OnCallRulePagingHold } from "../Utils/OnCall/OnCallRulePagingHold";
+import {
+  OnCallRulesPaging,
+  getNoOnCallRulesPaging,
+} from "../Utils/OnCall/OnCallRulePageAs";
+import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
 import AlertEpisodeOwnerRuleEngineService from "./AlertEpisodeOwnerRuleEngineService";
 import AlertEpisodePrivacyRuleEngineService from "./AlertEpisodePrivacyRuleEngineService";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -86,6 +101,10 @@ import Select from "../Types/Database/Select";
 import Alert from "../../Models/DatabaseModels/Alert";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import StateMoveUtil, { StateMoveRecord } from "../../Utils/StateMove";
+import {
+  STATE_CHANGED_BY_EPISODE,
+  STATE_CHANGED_WITH_EPISODE,
+} from "../../Utils/Monitor/StatusChangeNotes";
 
 /*
  * The two names of an episode's state, ID column first. A write may name it
@@ -99,14 +118,25 @@ const ALERT_STATE_KEYS: Array<string> = [
 
 /*
  * What onBeforeCreate hands to onCreateSuccess: how far along the episode
- * starts (StartingStage), and the alerts it is being created with, checked
- * and each once - empty unless it is created with alerts.
+ * starts (StartingStage), the alerts it is being created with, checked and
+ * each once - empty unless it is created with alerts - and when its feed
+ * starts.
  */
 type AlertEpisodeCreateCarryForward = StartingStageCarryForward & {
   alertIdsToAdd: Array<ObjectID>;
+  /*
+   * The moment the episode's create began, taken before it is written - so
+   * before anything about it can be. Its "Episode Created" entry is filed
+   * at it, whenever the step that writes it runs: the first line of its
+   * feed, ahead of its first state, the alerts it was created with and its
+   * owners, which its create now writes first (#11188).
+   */
+  feedStartsAt: Date;
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy applies the exact same applyAlertEpisodeSelfPrivacyFilter as onBeforeFind.
+  public override supportsParallelListCount: boolean = true;
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -133,6 +163,14 @@ export class Service extends ProjectReferencesService<Model> {
       findBy.props,
     );
     return { findBy, carryForward: null };
+  }
+
+  /*
+   * The read hook keeps a private episode to its owners, by its private
+   * switch (its owners are rows of their own). See DatabaseService.
+   */
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return ["isPrivate"];
   }
 
   @CaptureSpan()
@@ -234,6 +272,13 @@ export class Service extends ProjectReferencesService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * When the episode's feed starts (AlertEpisodeCreateCarryForward): now,
+     * before the episode is written and so before any entry about it can
+     * be.
+     */
+    const feedStartsAt: Date = OneUptimeDate.getCurrentDate();
 
     if (!createBy.props.tenantId && !createBy.props.isRoot) {
       throw new BadDataException("ProjectId required to create alert episode.");
@@ -411,9 +456,21 @@ export class Service extends ProjectReferencesService<Model> {
     const carryForward: AlertEpisodeCreateCarryForward = {
       startingStage: startingStage,
       alertIdsToAdd: alertsToAdd?.alertIds || [],
+      feedStartsAt: feedStartsAt,
     };
 
     return { createBy, carryForward: carryForward };
+  }
+
+  // When the episode's feed starts, as onBeforeCreate handed it over.
+  private getFeedStartsAt(onCreate: OnCreate<Model>): Date | undefined {
+    const carryForward: Partial<AlertEpisodeCreateCarryForward> | null =
+      (onCreate.carryForward as Partial<AlertEpisodeCreateCarryForward> | null) ||
+      null;
+
+    return carryForward?.feedStartsAt instanceof Date
+      ? carryForward.feedStartsAt
+      : undefined;
   }
 
   // The validated alert ids an episode is being created with, if any.
@@ -503,6 +560,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
+     * An episode notifies people: counted for the platform's operator
+     * (notification.trigger.count). A grouping rule opens most of them.
+     */
+    NotificationDeliveryMetrics.recordTrigger({
+      type: NotificationTriggerType.AlertEpisode,
+      source: createdItem.isManuallyCreated
+        ? NotificationTriggerSource.Manual
+        : NotificationTriggerSource.Automatic,
+    });
+
+    /*
      * How far along the episode starts, as onBeforeCreate read it
      * (StartingStage). Created already acknowledged, no on-call policy runs;
      * created resolved, no channel is opened for it either. Its rules, its
@@ -520,15 +588,13 @@ export class Service extends ProjectReferencesService<Model> {
     let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
 
     /*
-     * The holds of the policies the episode's on-call rules added that may
-     * not page yet - a rule that pages only during working hours, matched
-     * outside them (OnCallRulePagingHold): set by the on-call rules step,
-     * read by the on-call step after it.
+     * What the episode's on-call rules page (OnCallRulePageAs): the
+     * responder policies they added, the policies they page as observers,
+     * and the holds of those that may not page yet - a rule that pages only
+     * during working hours, matched outside them (OnCallRulePagingHold): set
+     * by the on-call rules step, read by the on-call step after it.
      */
-    let onCallRulePagingHolds: Map<string, OnCallRulePagingHold> = new Map<
-      string,
-      OnCallRulePagingHold
-    >();
+    let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
      * Apply privacy rules BEFORE workspace operations so the workspace
@@ -563,33 +629,40 @@ export class Service extends ProjectReferencesService<Model> {
       privacyRulesApplied,
     );
 
-    // Create initial state timeline entry
+    /*
+     * When the episode's feed starts (AlertEpisodeCreateCarryForward): its
+     * "Episode Created" entry is filed at it, whenever the step below writes
+     * it.
+     */
+    const feedStartsAt: Date | undefined = this.getFeedStartsAt(onCreate);
+
+    /*
+     * The episode's Slack, Microsoft Teams and Mattermost messages. Its rules
+     * are matched - its channels opened, its "Episode Created" posted - once
+     * its owners and labels are in, so a rule that asks who owns it or how it
+     * is labelled matches it (#11188): the owners picked on its create form
+     * and its owner rules', its label rules' labels, and the owners the code
+     * that made it adds - a grouping rule's Episode Owners. Every other
+     * message about it - the alerts it was created with, "Added team
+     * Platform to the Episode as the owner" - waits for "Episode Created"
+     * until then, on every App server, and follows it in the order it was
+     * made (WorkspaceCreatedMessageFirst): its channels hear of the episode
+     * first, then of what happened to it, then its pages. Held since the
+     * episode was written (DatabaseService.create, before even its creator
+     * is made its owner, #11352): this chain takes the hold over here, and
+     * lets it go below.
+     */
+    await WorkspaceCreatedMessageFirst.hold({
+      alertEpisodeId: createdItem.id,
+    });
+
     privacyRulesApplied
       .then(async () => {
         /*
-         * No channel is opened for an episode created resolved. Its created
-         * feed entry still goes to the channels the workspace rules name.
+         * Its first state, which its feed lists right under "Episode
+         * Created", ahead of its owners. Not posted to Slack and Microsoft
+         * Teams: "Episode Created" names it (WorkspaceStateChangePosting).
          */
-        try {
-          if (
-            createdItem.projectId &&
-            createdItem.id &&
-            StartingStageUtil.isOngoing(startingStage)
-          ) {
-            membersNotAddedToNewChannels =
-              await this.handleEpisodeWorkspaceOperationsAsync(createdItem);
-          }
-        } catch (error) {
-          logger.error(
-            `Workspace operations failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertEpisodeId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
         try {
           await this.changeEpisodeState({
             projectId: createdItem.projectId!,
@@ -612,30 +685,10 @@ export class Service extends ProjectReferencesService<Model> {
         }
       })
       .then(async () => {
-        try {
-          await this.createEpisodeCreatedFeed(createdItem);
-        } catch (error) {
-          logger.error(
-            `Create episode feed failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertEpisodeId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        // Under the episode's created message: who could not be added.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
         /*
-         * Created with alerts: name them once, here - after "Episode
-         * Created" and after the episode's Slack / Microsoft Teams channels
-         * exist - rather than once per alert as each is added.
+         * Created with alerts: name them once, here, rather than once per
+         * alert as each is added. Its message waits for "Episode Created"
+         * and follows it, ahead of the owners'.
          */
         const addedAlertIds: Array<ObjectID> = await alertsAdded;
 
@@ -650,10 +703,11 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * The owners picked on the form, once the episode's Slack and
-         * Microsoft Teams channels exist - so the owners' own hooks can
-         * invite them - and after "Episode Created". Asked about before the
-         * episode was saved (onBeforeCreate).
+         * The owners picked on the form, before its channels are opened and
+         * "Episode Created" is posted: its rules match on them, and the
+         * channels' setup invites them. Their "owner added" messages wait
+         * for "Episode Created". Asked about before the episode was saved
+         * (onBeforeCreate).
          */
         try {
           await OwnerRuleAssignment.addOwnersPickedOnCreate({
@@ -692,7 +746,10 @@ export class Service extends ProjectReferencesService<Model> {
         }
       })
       .then(async () => {
-        // Apply label rules: attach matched labels to the episode.
+        /*
+         * Apply label rules: attach matched labels to the episode, before
+         * its channels are opened so its rules match on them.
+         */
         try {
           await AlertEpisodeLabelRuleEngineService.applyRulesToEpisode(
             createdItem,
@@ -709,14 +766,84 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Those the code that made
+         * it adds - a grouping rule's Episode Owners - are waited for a
+         * moment, in a project with a rule that asks who owns an alert
+         * episode (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.AlertEpisode,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
+         * No channel is opened for an episode created resolved. Its created
+         * feed entry still goes to the channels the workspace rules name.
+         */
+        try {
+          if (
+            createdItem.projectId &&
+            createdItem.id &&
+            StartingStageUtil.isOngoing(startingStage)
+          ) {
+            membersNotAddedToNewChannels =
+              await this.handleEpisodeWorkspaceOperationsAsync(createdItem);
+          }
+        } catch (error) {
+          logger.error(
+            `Workspace operations failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertEpisodeId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(async () => {
+        try {
+          await this.createEpisodeCreatedFeed(createdItem, feedStartsAt);
+        } catch (error) {
+          logger.error(
+            `Create episode feed failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertEpisodeId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(async () => {
+        // Under the episode's created message: who could not be added.
+        await ChannelMembersNotAddedNotice.noteAll({
+          projectId: createdItem.projectId,
+          membersNotAdded: membersNotAddedToNewChannels,
+        });
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Episode Created", in the order it was made:
+         * the alerts it was created with, the owners added above, and
+         * anything else posted about the episode meanwhile, on any App
+         * server. Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          alertEpisodeId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
          * Apply on-call rules: merge matched policies into the episode's
          * onCallDutyPolicies before the fan-out below picks them up.
          */
         try {
-          onCallRulePagingHolds =
+          onCallRulesPaging =
             (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
               createdItem,
-            )) || onCallRulePagingHolds;
+            )) || onCallRulesPaging;
         } catch (error) {
           logger.error(
             `Apply alert episode on-call rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
@@ -728,16 +855,26 @@ export class Service extends ProjectReferencesService<Model> {
         }
       })
       .then(async () => {
-        // Execute on-call duty policies
+        /*
+         * Execute on-call duty policies: the episode's, and those its
+         * on-call rules page as observers (OnCallObserverPage), when it
+         * starts open. Their pages start at the episode's creation, its
+         * trigger (OnCallPageTiming).
+         */
         try {
-          await this.executeEpisodeOnCallDutyPoliciesAsync(
-            createdItem,
-            startingStage,
-            onCallRulePagingHolds,
+          await OnCallPageTiming.runAsRecordIsCreated(
+            { recordCreatedAt: createdItem.createdAt },
+            (): Promise<void> => {
+              return this.executeEpisodeOnCallDutyPoliciesAsync(
+                createdItem,
+                startingStage,
+                onCallRulesPaging,
+              );
+            },
           );
         } catch (error) {
           logger.error(
-            `On-call duty policy execution failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+            `On-call policy execution failed in AlertEpisodeService.onCreateSuccess: ${error}`,
             {
               projectId: createdItem.projectId?.toString(),
               alertEpisodeId: createdItem.id?.toString(),
@@ -753,6 +890,14 @@ export class Service extends ProjectReferencesService<Model> {
             alertEpisodeId: createdItem.id?.toString(),
           } as LogAttributes,
         );
+
+        /*
+         * Maybe of "Episode Created" too: what waited for it goes out now,
+         * rather than once its hold runs out. Never throws.
+         */
+        void WorkspaceCreatedMessageFirst.postHeld({
+          alertEpisodeId: createdItem.id!,
+        });
       });
 
     /*
@@ -811,8 +956,19 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * The episode's "Episode Created" entry, posted to its Slack, Microsoft
+   * Teams and Mattermost channels as the message that announces it - ahead
+   * of the messages its create held back until it
+   * (WorkspaceCreatedMessageFirst). Filed at `postedAt` when given - when
+   * the episode's feed starts - so it is the first line of the feed whenever
+   * it is written.
+   */
   @CaptureSpan()
-  private async createEpisodeCreatedFeed(episode: Model): Promise<void> {
+  private async createEpisodeCreatedFeed(
+    episode: Model,
+    postedAt?: Date | undefined,
+  ): Promise<void> {
     if (!episode.id || !episode.projectId) {
       return;
     }
@@ -896,9 +1052,11 @@ export class Service extends ProjectReferencesService<Model> {
       displayColor: Red500,
       feedInfoInMarkdown: feedInfoInMarkdown,
       userId: episode.createdByUserId || undefined,
+      ...(postedAt ? { postedAt: postedAt } : {}),
       workspaceNotification: {
         appendMessageBlocks: episodeCreateMessageBlocks,
         sendWorkspaceNotification: true,
+        announcesRecord: true,
       },
     });
   }
@@ -909,17 +1067,24 @@ export class Service extends ProjectReferencesService<Model> {
    * acknowledged or resolved, somebody is on it or it is over: none of them
    * runs, and its feed says so instead, naming them (OnCallNotRunOnCreate).
    *
-   * A policy one of its on-call rules holds until working hours
-   * (`pagingHolds`, by policy id) runs held: it waits, paging nobody, until
+   * A policy one of its on-call rules holds until working hours (the
+   * paging's holds, by policy id) runs held: it waits, paging nobody, until
    * they begin (OnCallDutyPolicyRunWait), and the feed says so beside it.
    * Every other policy pages now.
+   *
+   * The policies its on-call rules page as observers (OnCallObserverPage)
+   * page after them, kept informed, under the same rule: an episode
+   * created already acknowledged or resolved pages no one, and its feed
+   * names them with the rest.
    */
   @CaptureSpan()
   private async executeEpisodeOnCallDutyPoliciesAsync(
     createdItem: Model,
     startingStage: StartingStage,
-    pagingHolds?: Map<string, OnCallRulePagingHold> | undefined,
+    paging: OnCallRulesPaging = getNoOnCallRulesPaging(),
   ): Promise<void> {
+    const pagingHolds: Map<string, OnCallRulePagingHold> = paging.holds;
+
     if (!createdItem.id || !createdItem.projectId) {
       return;
     }
@@ -939,9 +1104,12 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
+      const responderPolicies: Array<OnCallDutyPolicy> =
+        episodeWithPolicies?.onCallDutyPolicies || [];
+
       if (
-        !episodeWithPolicies?.onCallDutyPolicies?.length ||
-        episodeWithPolicies.onCallDutyPolicies.length === 0
+        responderPolicies.length === 0 &&
+        paging.observerPolicyIds.length === 0
       ) {
         return;
       }
@@ -951,17 +1119,20 @@ export class Service extends ProjectReferencesService<Model> {
           record: { alertEpisodeId: createdItem.id },
           projectId: createdItem.projectId,
           stage: startingStage,
-          policies: episodeWithPolicies.onCallDutyPolicies,
+          policies: [
+            ...responderPolicies,
+            ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
+          ],
         });
         return;
       }
 
-      // Execute all on-call policies in parallel
-      const policyPromises: Promise<void>[] =
-        episodeWithPolicies.onCallDutyPolicies.map(
+      if (responderPolicies.length > 0) {
+        // Execute all on-call policies in parallel
+        const policyPromises: Promise<void>[] = responderPolicies.map(
           (policy: OnCallDutyPolicy) => {
             const policyId: ObjectID = new ObjectID(policy._id as string);
-            const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
+            const hold: OnCallRulePagingHold | undefined = pagingHolds.get(
               policyId.toString(),
             );
 
@@ -979,27 +1150,26 @@ export class Service extends ProjectReferencesService<Model> {
           },
         );
 
-      await Promise.allSettled(policyPromises);
+        await Promise.allSettled(policyPromises);
 
-      // Update the flag to indicate on-call policy has been executed
-      await this.updateOneById({
-        id: createdItem.id,
-        data: {
-          isOnCallPolicyExecuted: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+        // Update the flag to indicate on-call policy has been executed
+        await this.updateOneById({
+          id: createdItem.id,
+          data: {
+            isOnCallPolicyExecuted: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
 
-      /*
-       * Create feed entry for on-call policy execution. A policy held until
-       * working hours says so after its name: it is not paging yet.
-       */
-      const policyLines: Array<{ name: string; waitingMessage?: string }> =
-        episodeWithPolicies.onCallDutyPolicies.map(
-          (policy: OnCallDutyPolicy) => {
-            const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
+        /*
+         * Create feed entry for on-call policy execution. A policy held
+         * until working hours says so after its name: it is not paging yet.
+         */
+        const policyLines: Array<{ name: string; waitingMessage?: string }> =
+          responderPolicies.map((policy: OnCallDutyPolicy) => {
+            const hold: OnCallRulePagingHold | undefined = pagingHolds.get(
               new ObjectID(policy._id as string).toString(),
             );
 
@@ -1007,25 +1177,37 @@ export class Service extends ProjectReferencesService<Model> {
               name: policy.name || "Unnamed Policy",
               ...(hold ? { waitingMessage: hold.waitingStatusMessage } : {}),
             };
-          },
-        );
+          });
 
-      let feedInfoInMarkdown: string = `#### On-Call Policy Executed\n\n`;
-      feedInfoInMarkdown += mdText`The following on-call ${policyLines.length === 1 ? "policy has" : "policies have"} been executed for this episode:\n\n`;
+        let feedInfoInMarkdown: string = `#### On-Call Policy Executed\n\n`;
+        feedInfoInMarkdown += mdText`The following on-call ${policyLines.length === 1 ? "policy has" : "policies have"} been executed for this episode:\n\n`;
 
-      // Each policy name is plain text.
-      for (const policyLine of policyLines) {
-        feedInfoInMarkdown += policyLine.waitingMessage
-          ? mdText`- ${policyLine.name}: not paging yet. ${policyLine.waitingMessage}\n`
-          : mdText`- ${policyLine.name}\n`;
+        // Each policy name is plain text.
+        for (const policyLine of policyLines) {
+          feedInfoInMarkdown += policyLine.waitingMessage
+            ? mdText`- ${policyLine.name}: not paging yet. ${policyLine.waitingMessage}\n`
+            : mdText`- ${policyLine.name}\n`;
+        }
+
+        await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
+          alertEpisodeId: createdItem.id,
+          projectId: createdItem.projectId,
+          alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
+          displayColor: Purple500,
+          feedInfoInMarkdown: feedInfoInMarkdown,
+        });
       }
 
-      await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
-        alertEpisodeId: createdItem.id,
+      // Then those paged as observers, kept informed. Never throws.
+      await OnCallObserverPaging.pagePolicies({
         projectId: createdItem.projectId,
-        alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
-        displayColor: Purple500,
-        feedInfoInMarkdown: feedInfoInMarkdown,
+        policyIds: paging.observerPolicyIds,
+        holds: pagingHolds,
+        record: {
+          triggeredByAlertEpisodeId: createdItem.id,
+          userNotificationEventType:
+            UserNotificationEventType.AlertEpisodeCreated,
+        },
       });
     } catch (error) {
       logger.error(`Error in executeEpisodeOnCallDutyPoliciesAsync: ${error}`, {
@@ -1244,7 +1426,7 @@ export class Service extends ProjectReferencesService<Model> {
           alertId: member.alertId,
           alertStateId: alertStateId,
           notifyOwners: false, // Don't send notifications for cascaded state changes
-          rootCause: "State changed by episode state cascade.",
+          rootCause: STATE_CHANGED_BY_EPISODE,
           stateChangeLog: undefined,
           props: props,
         });
@@ -1350,11 +1532,17 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
+  /*
+   * `rootCause`: why OneUptime resolved it itself - every alert in it
+   * resolved, none joined it within its inactivity timeout - for its State
+   * Timeline (StatusChangeNotes). Left out, a person's change names them.
+   */
   @CaptureSpan()
   public async resolveEpisode(
     episodeId: ObjectID,
     resolvedByUserId?: ObjectID,
     cascadeToAlerts: boolean = true,
+    rootCause?: string | undefined,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
       id: episodeId,
@@ -1388,7 +1576,7 @@ export class Service extends ProjectReferencesService<Model> {
       episodeId: episodeId,
       alertStateId: alertState.id,
       notifyOwners: true,
-      rootCause: undefined,
+      rootCause: rootCause,
       props: {
         isRoot: true,
         userId: resolvedByUserId,
@@ -1609,10 +1797,16 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
+  /*
+   * `rootCause`: why OneUptime reopened it itself - a new alert joined it
+   * within its grouping rule's reopen window (StatusChangeNotes). Left out,
+   * a person's change names them.
+   */
   @CaptureSpan()
   public async reopenEpisode(
     episodeId: ObjectID,
     reopenedByUserId?: ObjectID,
+    rootCause?: string | undefined,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
       id: episodeId,
@@ -1628,30 +1822,16 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException("Episode not found.");
     }
 
-    // Get the created state
-    const createdState: AlertState | null = await AlertStateService.findOneBy({
-      query: {
-        projectId: episode.projectId,
-        isCreatedState: true,
-      },
-      select: {
-        _id: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!createdState || !createdState.id) {
-      throw new BadDataException("Created state not found for this project.");
-    }
+    // The project's created state: the topmost, as a new episode starts in.
+    const createdAlertStateId: ObjectID =
+      await AlertStateService.getCreatedAlertStateId(episode.projectId);
 
     await this.changeEpisodeState({
       projectId: episode.projectId,
       episodeId: episodeId,
-      alertStateId: createdState.id,
+      alertStateId: createdAlertStateId,
       notifyOwners: true,
-      rootCause: "Episode reopened due to new alert added.",
+      rootCause: rootCause,
       props: {
         isRoot: true,
         userId: reopenedByUserId,
@@ -1733,7 +1913,7 @@ export class Service extends ProjectReferencesService<Model> {
           episodeId: itemId,
           alertStateId: updatedAlertStateId,
           notifyOwners: true,
-          rootCause: "State was changed when the episode was updated.",
+          rootCause: STATE_CHANGED_WITH_EPISODE,
           props: {
             isRoot: true,
           },
@@ -1789,6 +1969,7 @@ export class Service extends ProjectReferencesService<Model> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {
@@ -1898,9 +2079,12 @@ export class Service extends ProjectReferencesService<Model> {
     teamIds: Array<ObjectID>,
     notifyOwners: boolean,
     props: DatabaseCommonInteractionProps,
-  ): Promise<void> {
-    // Owners already on the episode are skipped, not added a second time.
-    await OwnerRuleAssignment.addOwners({
+  ): Promise<OwnersAdded> {
+    /*
+     * Owners already on the episode are skipped, not added a second time.
+     * Resolves to the owners added, and the ones skipped and why (#9933).
+     */
+    return await OwnerRuleAssignment.addOwners({
       ownerUserService: AlertEpisodeOwnerUserService,
       ownerTeamService: AlertEpisodeOwnerTeamService,
       resourceIdColumn: "alertEpisodeId",

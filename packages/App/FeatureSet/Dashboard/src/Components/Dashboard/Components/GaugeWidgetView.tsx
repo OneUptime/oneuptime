@@ -1,7 +1,11 @@
 import React, { FunctionComponent, ReactElement } from "react";
-import ValueFormatter from "Common/Utils/ValueFormatter";
+import ValueFormatter, {
+  FormattedValue,
+  ValueFormatterOptions,
+} from "Common/Utils/ValueFormatter";
+import { getValueFormatterOptionsForReader } from "Common/UI/Components/Charts/Utils/UnitNames";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   GaugeArcGeometry,
   computeGaugeArcGeometry,
@@ -11,6 +15,28 @@ import {
   computeGaugeValueFontPx,
   gaugeAngleForPercentage,
 } from "./GaugeArcData";
+import DashboardWidgetLine, {
+  getWidgetPageLanguage,
+} from "./DashboardWidgetLine";
+import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
+import { getLineDirection } from "Common/UI/Utils/LineDirection";
+import { ReadingDirection } from "Common/Types/ReadingDirection";
+import {
+  DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
+} from "./DashboardWidgetSetupCopy";
+import DashboardWidgetError, {
+  DashboardWidgetErrorLine,
+  DashboardWidgetState,
+} from "./DashboardWidgetError";
+
+// The row of the arc's bounds under it: the minimum, then the maximum.
+export const GAUGE_BOUNDS_TEST_ID: string = "gauge-bounds";
+// The line in its place when there is no value: none read, or why not.
+export const GAUGE_NO_DATA_TEST_ID: string = "gauge-no-data";
+// The centre's number, with its unit in a span of its own.
+export const GAUGE_VALUE_TEST_ID: string = "gauge-value";
 
 /*
  * The radial gauge's PRESENTATION, with no opinion about where its number
@@ -21,29 +47,6 @@ import {
  * board while their configuration surfaces stay completely separate.
  */
 
-/*
- * Split a ValueFormatter output like "6.91 hours" / "25.00%" / "1.5 MB"
- * into a numeric portion and a unit portion so the gauge can render the
- * big number prominently with a smaller gray unit suffix — matching how
- * DashboardValueComponent renders its centre value.
- */
-export function splitFormattedDisplay(formatted: string): {
-  value: string;
-  unit: string;
-} {
-  if (formatted.endsWith("%")) {
-    return { value: formatted.slice(0, -1), unit: "%" };
-  }
-  const lastSpace: number = formatted.lastIndexOf(" ");
-  if (lastSpace > 0) {
-    return {
-      value: formatted.substring(0, lastSpace),
-      unit: formatted.substring(lastSpace + 1),
-    };
-  }
-  return { value: formatted, unit: "" };
-}
-
 const GaugeStateIcon: FunctionComponent<{
   tone: "gray" | "emerald";
 }> = (props: { tone: "gray" | "emerald" }): ReactElement => {
@@ -53,9 +56,14 @@ const GaugeStateIcon: FunctionComponent<{
         props.tone === "emerald" ? "bg-emerald-50" : "bg-gray-50"
       }`}
     >
+      {/*
+       * Gray as every widget's error icon is (DashboardWidgetErrorIcon):
+       * the arc stands for the gauge where another widget's chart or table
+       * icon would.
+       */}
       <svg
         className={`w-5 h-5 ${
-          props.tone === "emerald" ? "text-emerald-300" : "text-gray-300"
+          props.tone === "emerald" ? "text-emerald-300" : "text-gray-400"
         }`}
         fill="none"
         viewBox="0 0 24 24"
@@ -94,7 +102,10 @@ export interface GaugeWidgetViewProps {
   /** Shown instead of a gauge when `value` is null. */
   noDataMessage: string;
 
-  /** False while the widget has no query yet — renders the setup prompt. */
+  /*
+   * False while the widget has no query yet — renders the setup prompt,
+   * the host's line for where the widget is drawn (DashboardWidgetSetupCopy).
+   */
   isConfigured: boolean;
   setupTitle: string;
   setupMessage: string;
@@ -114,6 +125,12 @@ export interface GaugeWidgetViewProps {
   maxValue: number;
   warningThreshold: number | undefined;
   criticalThreshold: number | undefined;
+  /*
+   * A mark sits in the tile's top corner (a deprecated metric's,
+   * RetiredCloudMetricBadge): the title keeps clear of both corners, so a
+   * long one never runs under it and stays centred.
+   */
+  hasCornerMark?: boolean | undefined;
 }
 
 const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
@@ -126,7 +143,8 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    * translationKey so the extractor finds them) and are read out in the
    * reader's language here, as the Value widget reads its own. A
    * connector's own error message has no entry, so it reads as the
-   * connector wrote it.
+   * connector wrote it, in its own reading direction (ErrorMessageText,
+   * for the no-data and error lines).
    */
   const setupTitle: string =
     props.title?.trim() ||
@@ -134,8 +152,6 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     props.setupTitle;
   const setupMessage: string =
     translator.translateText(props.setupMessage) || props.setupMessage;
-  const noDataMessage: string =
-    translator.translateText(props.noDataMessage) || props.noDataMessage;
 
   if (props.isLoading && !props.hasEverLoaded) {
     // Skeleton loading for gauge - only on initial load
@@ -165,20 +181,30 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     return (
       <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
         <GaugeStateIcon tone="emerald" />
-        <p className="text-xs font-medium text-gray-500">{setupTitle}</p>
-        <p className="text-xs text-gray-400 text-center">{setupMessage}</p>
+        <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>{setupTitle}</p>
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {setupMessage}
+        </p>
       </div>
     );
   }
 
+  /*
+   * Every widget's error state (DashboardWidgetError), under the gauge's
+   * own arc icon: the line in the reader's language and readable, and a
+   * long message in a two-row gauge that drops the icon, then scrolls from
+   * its first line. It was drawn as set, in gray-400, in a 160px column,
+   * centred so a long one was cut off above and below.
+   */
   if (props.error) {
     return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
-        <GaugeStateIcon tone="gray" />
-        <p className="text-xs text-gray-400 text-center max-w-40">
-          {props.error}
-        </p>
-      </div>
+      <DashboardWidgetError
+        icon={<GaugeStateIcon tone="gray" />}
+        error={props.error}
+      />
     );
   }
 
@@ -191,17 +217,25 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    */
   if (props.value === null && !props.isLoading) {
     return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
-        <GaugeStateIcon tone="gray" />
+      <DashboardWidgetState icon={<GaugeStateIcon tone="gray" />}>
         {props.title ? (
-          <p className="text-xs font-medium text-gray-500">{props.title}</p>
+          <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>
+            {props.title}
+          </p>
         ) : (
           <></>
         )}
-        <p className="text-xs text-gray-400 text-center max-w-40">
-          {noDataMessage}
-        </p>
-      </div>
+        {/*
+         * The line every widget says why it draws nothing in (issue #7330):
+         * readable, and a read's failure reason in the reader's language,
+         * or English from a connector in its own reading direction. It was
+         * gray-400 in a 160px column.
+         */}
+        <DashboardWidgetErrorLine
+          error={props.noDataMessage}
+          dataTestId={GAUGE_NO_DATA_TEST_ID}
+        />
+      </DashboardWidgetState>
     );
   }
 
@@ -252,10 +286,27 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     gaugeColor = "#f59e0b"; // yellow
   }
 
-  const formattedDisplay: string = ValueFormatter.formatValue(
+  /*
+   * Its numbers - the centre value, the thresholds' and the bounds - in the
+   * reader's language (#7094): "73,40 %" in German, "۷۳٫۴۰٪" in Persian,
+   * as the SLO tiles beside it write theirs. They were Latin digits and a
+   * point on every board. And its unit in the reader's words (#7518):
+   * "6,91 Stunden", "۲۳۰ ولت", a big number in their own scale
+   * ("1,2 Mio."). The unit's symbols (%, MB/s, °C) read the same in every
+   * language.
+   */
+  const formatterOptions: ValueFormatterOptions =
+    getValueFormatterOptionsForReader(translator, metricName);
+
+  /*
+   * The number and its unit as two parts, so the gauge can render the big
+   * number prominently with a smaller gray unit suffix — matching how the
+   * Value widget renders its centre value.
+   */
+  const displayParts: FormattedValue = ValueFormatter.formatValueInParts(
     aggregatedValue,
     rawUnit,
-    { metricName },
+    formatterOptions,
   );
 
   /*
@@ -280,8 +331,21 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
   });
   const { radius, centerX, centerY, backgroundPath, valuePath } = arc;
 
-  const { value: displayValue, unit: displayUnit } =
-    splitFormattedDisplay(formattedDisplay);
+  const displayValue: string = displayParts.value;
+  const displayUnit: string = displayParts.unit;
+  // "1.5 MB" and German's "73,40 %" leave a gap; "73.40%" and "۷۳٫۴۰٪" none.
+  const isUnitSetApart: boolean = ValueFormatter.isUnitSetApart(displayParts);
+
+  /*
+   * The centre reads the way its unit's letters do: on an Arabic or a
+   * Persian board a unit in Latin letters is drawn after its number,
+   * "۱٫۹۶ MB/s", with its gap between the two. Read from the right, the
+   * unit's gap (its inline start) fell on its far side: "1.96MB/s".
+   */
+  const centreDirection: ReadingDirection | undefined = getLineDirection(
+    displayUnit,
+    getWidgetPageLanguage(translator.language),
+  );
 
   /*
    * The centre value is rendered as a big number plus a smaller gray unit
@@ -293,8 +357,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
    */
   const baseValueFontPx: number = computeGaugeValueFontPx(gaugeSize);
   const baseUnitFontPx: number = baseValueFontPx * 0.4;
-  const unitGapPx: number =
-    displayUnit && displayUnit !== "%" ? baseValueFontPx * 0.12 : 0;
+  const unitGapPx: number = isUnitSetApart ? baseValueFontPx * 0.12 : 0;
   const estimatedTextWidthPx: number =
     displayValue.length * baseValueFontPx * 0.55 +
     (displayUnit ? displayUnit.length * baseUnitFontPx * 0.55 : 0) +
@@ -307,19 +370,22 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
   const valueFontPx: number = baseValueFontPx * widthScale;
   const unitFontPx: number = baseUnitFontPx * widthScale;
 
-  // Status label derived from threshold state
-  let statusLabel: string = "Healthy";
+  /*
+   * Status label derived from threshold state, read out in the reader's
+   * words: it was "HEALTHY" under an Arabic or a German gauge.
+   */
+  let statusLabel: string = translationKey("Healthy");
   let statusTextColor: string = "text-emerald-600";
   let statusDotColor: string = "#10b981";
   if (criticalThreshold !== undefined && scaledValue >= criticalThreshold) {
-    statusLabel = "Critical";
+    statusLabel = translationKey("Critical");
     statusTextColor = "text-red-600";
     statusDotColor = "#ef4444";
   } else if (
     warningThreshold !== undefined &&
     scaledValue >= warningThreshold
   ) {
-    statusLabel = "Warning";
+    statusLabel = translationKey("Warning");
     statusTextColor = "text-amber-600";
     statusDotColor = "#f59e0b";
   }
@@ -348,7 +414,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
       label: ValueFormatter.formatValue(
         isFractionScale ? warningThreshold / 100 : warningThreshold,
         rawUnit,
-        { metricName },
+        formatterOptions,
       ),
     });
   }
@@ -365,7 +431,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
       label: ValueFormatter.formatValue(
         isFractionScale ? criticalThreshold / 100 : criticalThreshold,
         rawUnit,
-        { metricName },
+        formatterOptions,
       ),
     });
   }
@@ -379,12 +445,12 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
   const formattedMin: string = ValueFormatter.formatValue(
     isFractionScale ? minValue / 100 : minValue,
     rawUnit,
-    { metricName },
+    formatterOptions,
   );
   const formattedMax: string = ValueFormatter.formatValue(
     isFractionScale ? maxValue / 100 : maxValue,
     rawUnit,
-    { metricName },
+    formatterOptions,
   );
 
   const gaugeViewboxHeight: number = gaugeSize / 2 + strokeWidth + 12;
@@ -398,9 +464,12 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
       }}
     >
       {props.title && (
-        <div className="text-[11px] font-medium text-gray-400 truncate uppercase tracking-wider w-full text-center">
-          {props.title}
-        </div>
+        <DashboardWidgetLine
+          text={props.title}
+          className={`text-[11px] font-medium text-gray-400 truncate uppercase tracking-wider w-full text-center ${
+            props.hasCornerMark ? "px-5" : ""
+          }`}
+        />
       )}
 
       <div
@@ -480,7 +549,9 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
           }}
         >
           <div
-            className="font-bold text-gray-900 tabular-nums leading-none whitespace-nowrap"
+            dir={centreDirection}
+            data-testid={GAUGE_VALUE_TEST_ID}
+            className={`font-bold text-gray-900 ${getNumberSpacingClassName(displayValue)} leading-none whitespace-nowrap`}
             style={{
               fontSize: `${valueFontPx}px`,
               letterSpacing: "-0.025em",
@@ -489,10 +560,10 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
             {displayValue}
             {displayUnit && (
               <span
-                className="text-gray-400 font-normal tracking-normal"
+                className="text-gray-500 font-normal tracking-normal"
                 style={{
                   fontSize: `${unitFontPx}px`,
-                  marginInlineStart: displayUnit === "%" ? "0" : "0.15em",
+                  marginInlineStart: isUnitSetApart ? "0.15em" : "0",
                 }}
               >
                 {displayUnit}
@@ -512,15 +583,22 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
               }}
             />
             <span className="font-medium tracking-wide uppercase">
-              {statusLabel}
+              {translator.translateText(statusLabel) || statusLabel}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Min/Max footer */}
+      {/*
+       * Min/Max footer, under the arc's two ends. The arc fills from the
+       * left in every language, as a chart's time runs, so its bounds are
+       * laid out left to right too: mirrored on an Arabic board, "100" sat
+       * under the end the fill starts from.
+       */}
       <div
-        className="flex justify-between w-full text-[10px] text-gray-400 tabular-nums"
+        dir="ltr"
+        data-testid={GAUGE_BOUNDS_TEST_ID}
+        className={`flex justify-between w-full text-xs text-gray-500 ${getNumberSpacingClassName(formattedMin + formattedMax)}`}
         style={{ maxWidth: `${gaugeSize}px` }}
       >
         <span>{formattedMin}</span>

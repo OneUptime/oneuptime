@@ -24,7 +24,7 @@ flowchart TB
 - Overrides respekteres. Når nogen dækker for dig, flytter begivenheden til dem (`(covering for <Name>)` tilføjes) og forbliver den samme begivenhed i din kalenderapp, så den opdateres på stedet i stedet for at blive dubleret. En delvis override deler vagten i begivenheder, der støder op til hinanden.
 - To dages historik og 90 dage frem som standard. Du kan udvide det til 60 dage tilbage og 180 dage frem; et feed, der ville overstige 5.000 begivenheder, bliver afkortet og siger det i kalenderens beskrivelse.
 - Begivenheder er markeret som ledige (`TRANSP:TRANSPARENT`), så et abonneret feed aldrig blokerer din tilgængelighed, og intet er markeret som privat, så en delt teamkalender viser titlerne for alle, der kan se den.
-- Tider sendes i UTC og omregnes af din kalenderapp; beskrivelsen skriver klokkeslættet i vagtplanens zone og i din. Angiv din egen tidszone som **Tidszone** på din **Profil** (dit billede øverst til højre i dashboardet), og vagtplanens i dens kort **Tidsplanens tidszone** på dens side **Lag**. En vagtplan uden tidszone udregnes i serverens zone, ligesom ved tilkald, og begivenheden siger det.
+- Tider sendes i UTC og omregnes af din kalenderapp; beskrivelsen skriver klokkeslættet i vagtplanens zone og i din. Angiv din egen tidszone som **Tidszone** på din **Brugerprofil** (dit billede øverst til højre i dashboardet), og vagtplanens i dens kort **Tidsplanens tidszone** på dens side **Lag**. En vagtplan uden tidszone udregnes i serverens zone, ligesom ved tilkald, og begivenheden siger det.
 
 Faste tildelinger — en bruger eller et team, der er nævnt direkte i en regel i en eskaleringspolitik — har ingen start eller slutning og vises ikke i noget feed. På OneUptime Cloud følger feeds samme plan som vagtplaner (Growth); et projekt under den plan får en tom kalender i stedet for en fejl.
 
@@ -32,9 +32,9 @@ Faste tildelinger — en bruger eller et team, der er nævnt direkte i en regel 
 
 | Link | Hvem opretter det | Hvad det indeholder | Hvor |
 | --- | --- | --- | --- |
-| **Personligt feed** | Hver bruger, ét pr. projekt | Dine vagter i alle vagtplaner i det projekt plus de vagter, hvor du dækker for nogen (valgfrit) | **Brugerindstillinger** > **Kalender** > **Kalenderfeed** |
+| **Personligt feed** | Hver bruger, ét pr. projekt | Dine vagter i alle vagtplaner i det projekt plus de vagter, hvor du dækker for nogen (valgfrit) | **Brugerindstillinger** > **Profil og kalender** > **Kalenderfeed** |
 | **Vagtplanfeed** | Alle, der kan redigere vagtplanen; alle, der kan læse den, kan kopiere linket | Alles vagter i én vagtplan, med valgfrie begivenheder for huller i dækningen | Vagtplanens side, kortet **Abonnér på denne vagtplan** |
-| **Projektfeed** | Alle, der kan redigere vagtplaner; alle, der kan læse dem, kan kopiere linket | Alles vagter i alle projektets vagtplaner, med valgfrie begivenheder for huller i dækningen | **Vagtordning** > **Kalenderfeeds** |
+| **Projektfeed** | Alle, der kan redigere vagtplaner; alle, der kan læse dem, kan kopiere linket | Alles vagter i alle projektets vagtplaner, med valgfrie begivenheder for huller i dækningen | **Vagt** > **Kalenderfeeds** |
 
 Linkene ser sådan ud:
 
@@ -54,7 +54,7 @@ Personlige feeds er pr. projekt: et andet projekt får et andet link og en anden
 :::steps
 ### Åbn dit kalenderfeed
 
-Åbn **Brugerindstillinger** > **Kalender** > **Kalenderfeed** i det projekt, hvis vagter du vil have. **Kalender** er et afsnit i sidemenuen, der starter foldet sammen.
+Åbn **Brugerindstillinger** > **Profil og kalender** > **Kalenderfeed** i det projekt, hvis vagter du vil have. **Profil og kalender** er et afsnit i sidemenuen, der starter foldet sammen.
 
 ### Generér linket
 
@@ -184,7 +184,7 @@ Feed-URL'er omdirigerer aldrig. De svarer `200` på det skema, der når OneUptim
 Kalenderapps leverer ikke alarmer fra abonnerede feeds — Google smider dem væk, Apple fjerner dem som standard, Outlook flader dem ud — så OneUptime sender sine egne.
 
 :::steps
-1. Åbn **Brugerindstillinger** > **Kalender** > **Kalenderfeed**.
+1. Åbn **Brugerindstillinger** > **Profil og kalender** > **Kalenderfeed**.
 2. Vælg på kortet **Påmind mig før vagter**, hvor lang tid i forvejen: **1 uge**, **1 dag**, **1 time**, **15 min.** eller, med **Brugerdefineret**, en egen værdi mellem 15 minutter og 14 dage. Du kan vælge flere på én gang.
 3. Vælg, hvordan påmindelser når dig, under **Før min vagt starter** på **Brugerindstillinger** > **Notifikationsindstillinger** (fanen Vagt). E-mail og push er slået til som standard.
 :::
@@ -206,7 +206,7 @@ På en vagtplans side har kortet **Abonnér på denne vagtplan** to halvdele: **
 
 ### Projektfeed
 
-**Vagtordning** > **Kalenderfeeds** indeholder kortet **Alles vagter i dette projekt (delt link)** — ét delt link, der dækker alle vagtplaner i projektet — med de samme handlinger til at udgive, generere igen og deaktivere og et link til siden med dit personlige feed.
+**Vagt** > **Kalenderfeeds** indeholder kortet **Alles vagter i dette projekt (delt link)** — ét delt link, der dækker alle vagtplaner i projektet — med de samme handlinger til at udgive, generere igen og deaktivere og et link til siden med dit personlige feed.
 
 ### Indstillinger for delte links
 
@@ -233,7 +233,7 @@ Når en person forlader sit sidste team i et projekt, fjerner OneUptime også pe
 
 ## Planlægning, ikke revision
 
-Feedet viser rotationen, **som den er sat op nu**, også for tidligere dage: en override, der indtastes bagefter, omskriver historikken i kalenderen. Til de timer, der faktisk er brugt på vagt, til vurderinger af fordelingen og til kompensation skal du bruge **Vagtordning** > **Rapporter** > **Brugerens vagttid**, som bygger på, hvad personsøgeren faktisk gjorde. Se [Brugerens vagttid](/docs/on-call/readiness#brugerens-vagttid).
+Feedet viser rotationen, **som den er sat op nu**, også for tidligere dage: en override, der indtastes bagefter, omskriver historikken i kalenderen. Til de timer, der faktisk er brugt på vagt, til vurderinger af fordelingen og til kompensation skal du bruge **Vagt** > **Rapporter** > **Brugerens vagttid**, som bygger på, hvad personsøgeren faktisk gjorde. Se [Brugerens vagttid](/docs/on-call/readiness#brugerens-vagttid).
 
 ## Sikkerhed
 
@@ -246,7 +246,7 @@ Feedet viser rotationen, **som den er sat op nu**, også for tidligere dage: en 
 OneUptimes egen Nginx holder feedforespørgsler ude af sine logs:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Så havner et token aldrig i en logfil ved siden af en klientadresse; applikatio
 
 ## Konfiguration ved selvhosting
 
-Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler styrer dem, sat i `config.env` til Docker Compose eller under `onCallCalendarFeed` i Helm-værdierne (se chartets [konfigurationsreference](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler styrer dem, sat i `config.env` til Docker Compose eller under `onCallCalendarFeed` i Helm-værdierne (se chartets [konfigurationsreference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variabel | Helm-værdi | Standard | Virkning |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler
 Også relevant:
 
 - **`HOST` og `HTTP_PROTOCOL`** bygger linkene. Er `HOST` tom eller `localhost`, eller er `HTTP_PROTOCOL` `http`, viser feedsiden en advarsel, og linkene virker ikke udefra. Er `HOST` en privat adresse — `10.x`, `172.16–31.x`, `192.168.x`, et navn uden punktum såsom et containernavn eller et navn under `.internal`, `.local`, `.lan` og lignende — siger siden, at Google Kalender og Outlook på nettet ikke kan nå linket; apps på en computer i samme netværk kan stadig.
-- **`TRUSTED_PROXY_HOPS`** afgør, hvilken adresse grænsen pr. adresse tæller. Standarden `1` passer til de medfølgende Docker Compose- og Helm-opsætninger; læg én til for hver egen proxy — en CDN, WAF eller load balancer — der føjer til `X-Forwarded-For`, ellers ligner hver kalenderklient den samme adresse og deler ét budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartets dokumentation.
+- **`TRUSTED_PROXY_HOPS`** afgør, hvilken adresse grænsen pr. adresse tæller. Standarden `1` passer til de medfølgende Docker Compose- og Helm-opsætninger; læg én til for hver egen proxy — en CDN, WAF eller load balancer — der føjer til `X-Forwarded-For`, ellers ligner hver kalenderklient den samme adresse og deler ét budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartets dokumentation.
 - **Redis** understøtter cachene og hastighedsbegrænseren. Begge falder pænt tilbage: uden Redis bygges feeds stadig, bare langsommere, og begrænseren lukker forespørgsler igennem.
 - I Helm-chartets opdelte tilstand (`worker.enabled: true`) bygges feeds på API-laget, så dimensionér det lag til en bølge af kalenderklienter, der henter ved hvert hele klokkeslæt.
 - Undtagelsen for Nginx-adgangsloggen ovenfor er en del af den medfølgende `packages/Nginx/default.conf.template`; behold den, hvis du tilpasser skabelonen.
@@ -327,7 +327,7 @@ Disse apps validerer TLS på enheden. Importér din interne CA i enhedens tillid
 :::
 
 :::details Tiderne er forkerte
-Alle tider i filen er UTC; kalenderappen omregner til sin egen zone. Ser vagterne ud til at være forskudt med en fast forskel, så tjek vagtplanens tidszone (**Tidsplanens tidszone** på dens side **Lag**) og din egen (**Tidszone** på din **Profil**). En vagtplan uden tidszone udregnes i serverens zone, og begivenheden siger det.
+Alle tider i filen er UTC; kalenderappen omregner til sin egen zone. Ser vagterne ud til at være forskudt med en fast forskel, så tjek vagtplanens tidszone (**Tidsplanens tidszone** på dens side **Lag**) og din egen (**Tidszone** på din **Brugerprofil**). En vagtplan uden tidszone udregnes i serverens zone, og begivenheden siger det.
 :::
 
 :::details Feedet siger, at det er blevet afkortet

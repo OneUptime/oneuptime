@@ -7,6 +7,7 @@ import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import API from "../../../../Utils/API";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../../../Infrastructure/InMemoryTTLCache";
 import { GitHubAppName } from "../../../EnvironmentConfig";
 import { GitHubCommentKind } from "../../../../Types/CodeRepository/GitHubCommand";
 import GitHubUtil, { GitHubInstallationToken } from "./GitHub";
@@ -126,11 +127,13 @@ interface CachedInstallationToken {
   expiresAtMilliseconds: number;
 }
 
+const MAX_CACHED_INSTALLATION_TOKENS: number = 2_000;
+
 export default class GitHubConversation {
-  private static tokenCache: Map<string, CachedInstallationToken> = new Map<
-    string,
-    CachedInstallationToken
-  >();
+  private static tokenCache: InMemoryTTLCache<CachedInstallationToken> =
+    new InMemoryTTLCache<CachedInstallationToken>(
+      MAX_CACHED_INSTALLATION_TOKENS,
+    );
 
   /*
    * Whether this pull request's branch lives in a DIFFERENT repository.
@@ -204,11 +207,18 @@ export default class GitHubConversation {
         },
       });
 
-    GitHubConversation.tokenCache.set(installationId, {
-      token: tokenData.token,
-      expiresAtMilliseconds:
-        tokenData.expiresAt.getTime() - TOKEN_EXPIRY_SAFETY_MARGIN_MS,
-    });
+    const expiresAtMilliseconds: number =
+      tokenData.expiresAt.getTime() - TOKEN_EXPIRY_SAFETY_MARGIN_MS;
+    const ttlMs: number = Math.max(1_000, expiresAtMilliseconds - Date.now());
+
+    GitHubConversation.tokenCache.set(
+      installationId,
+      {
+        token: tokenData.token,
+        expiresAtMilliseconds,
+      },
+      ttlMs,
+    );
 
     return tokenData.token;
   }
@@ -748,6 +758,12 @@ export default class GitHubConversation {
     body: string;
     comments: Array<GitHubReviewComment>;
     commitSha?: string | undefined;
+    /*
+     * A review whose comments are all it is for - a production review's
+     * suggested changes on their lines (#10376) - is never posted without
+     * them: a 422 is thrown, not retried with the body alone.
+     */
+    isOnlyItsComments?: boolean | undefined;
   }): Promise<string> {
     const token: string = await GitHubConversation.getConversationToken(
       data.installationId,
@@ -787,7 +803,8 @@ export default class GitHubConversation {
     if (
       result instanceof HTTPErrorResponse &&
       data.comments.length > 0 &&
-      result.statusCode === 422
+      result.statusCode === 422 &&
+      !data.isOnlyItsComments
     ) {
       logger.debug(
         `GitHub rejected the inline comments on the review for ${data.organizationName}/${data.repositoryName}#${data.pullRequestNumber}; posting the review body on its own.`,

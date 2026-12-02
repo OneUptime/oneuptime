@@ -30,6 +30,7 @@ enum ServiceType {
   StorageArray = "StorageArray",
   DockerSwarmCluster = "DockerSwarmCluster",
   VMwareVCenter = "VMwareVCenter",
+  XcpNgPool = "XcpNgPool",
   IoTDevice = "IoTDevice",
   ServerlessFunction = "ServerlessFunction",
   CloudResource = "CloudResource",
@@ -67,6 +68,20 @@ enum ServiceType {
    * billed as ingested telemetry.
    */
   DataReconciliation = "DataReconciliation",
+  /*
+   * Data Observability's BI tool rows (oneuptime.data.bi.*): which of a
+   * Power BI tool's datasets failed their last refresh. Like table health,
+   * never billed as ingested telemetry.
+   */
+  DataBiConnection = "DataBiConnection",
+  /*
+   * The oneuptime.managed_device.* readings each read of a device management
+   * connection (an Esper tenant) writes for its devices: how long since each
+   * last checked in (ManagedDeviceCheckIn, #9835). The connection whose
+   * devices they describe. Like table health, never billed as ingested
+   * telemetry: the devices sent none of it.
+   */
+  DeviceManagementConnection = "DeviceManagementConnection",
   /*
    * Telemetry that arrived without an OTel service.name and with no
    * host / docker / k8s resource signal. Instead of synthesising a

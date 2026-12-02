@@ -1,4 +1,5 @@
 import EnterpriseSettingLicenseNotice from "../EnterpriseSettings/EnterpriseSettingLicenseNotice";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import {
   EnterpriseLicenseMode,
   LicensedFeature,
@@ -14,7 +15,6 @@ import {
 } from "Common/Types/StatusPage/PrivateUserSessionLength";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -52,6 +52,7 @@ import StatusPageSessionLengthCopy, {
   STATUS_PAGE_SESSION_LENGTH_SETTING_TEST_ID,
   toSessionLengthChoiceValue,
 } from "@oneuptime/dashboard/Components/StatusPage/StatusPageSessionLengthCopy";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The Reader Sessions card on Security -> Access: "Sign readers out after", one
@@ -183,7 +184,9 @@ const SessionLengthSetting: FunctionComponent<SettingProps> = (
           {updateGate.isAllowed ? (
             dropdown
           ) : (
-            <Tooltip text={updateGate.disabledReason}>{dropdown}</Tooltip>
+            <Tooltip text={updateGate.disabledReason} isTextTranslated={true}>
+              {dropdown}
+            </Tooltip>
           )}
           <SaveStatus
             state={setting.saveState}
@@ -196,6 +199,7 @@ const SessionLengthSetting: FunctionComponent<SettingProps> = (
               text={translator.translateTemplate("{{planName}} Plan", {
                 planName: planNeeded,
               })}
+              isUserContent={true}
               color={Yellow}
             />
           </div>
@@ -215,7 +219,7 @@ const SessionLengthSetting: FunctionComponent<SettingProps> = (
           role="alert"
           data-testid={`${STATUS_PAGE_SESSION_LENGTH_SETTING_TEST_ID}-error`}
         >
-          {setting.error}
+          <ErrorInSentence message={setting.error} showWhereToLook={true} />
         </p>
       ) : (
         <></>
@@ -275,7 +279,7 @@ const StatusPageSessionLengthCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={2} columns={1} />;
     }
 
     if (error) {

@@ -10,6 +10,8 @@ import fsSync from "fs";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Names instead of bare addresses on Network > Traffic (issue #5340), in a
@@ -326,11 +328,11 @@ test("names first and the address under them, in the top lists and both views of
     "6.20 MB",
   );
 
-  const from: Box = await boxOf(first.getByTestId("traffic-conversation-from"));
-  const to: Box = await boxOf(first.getByTestId("traffic-conversation-to"));
-  const bytes: Box = await boxOf(
+  const [from, to, bytes] = (await boxesInOneFrame([
+    first.getByTestId("traffic-conversation-from"),
+    first.getByTestId("traffic-conversation-to"),
     first.getByTestId("traffic-conversation-bytes"),
-  );
+  ])) as [FrameBox, FrameBox, FrameBox];
 
   if (testInfo.project.name === "desktop") {
     // One line a conversation: sender, receiver and bytes side by side...
@@ -499,12 +501,12 @@ test("narrowed to a host: its name, Host, the address to copy, its office, and O
   ).toHaveCount(0);
 
   // The name and the address line start at the same place, beside the icon's tile.
-  const name: Box = await boxOf(card.getByTestId("traffic-address-card-name"));
-  const address: Box = await boxOf(card.getByTestId("traffic-address-text"));
-  const tile: Box = await boxOf(card.getByTestId("traffic-address-card-icon"));
-  const source: Box = await boxOf(
+  const [name, address, tile, source] = (await boxesInOneFrame([
+    card.getByTestId("traffic-address-card-name"),
+    card.getByTestId("traffic-address-text"),
+    card.getByTestId("traffic-address-card-icon"),
     card.getByTestId("traffic-address-card-source"),
-  );
+  ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
   expect(Math.abs(address.x - name.x)).toBeLessThanOrEqual(1);
   expect(address.x).toBeGreaterThanOrEqual(tile.x + tile.width);
 
@@ -968,10 +970,10 @@ test("in Persian, a long English name is cut from its own end, and the conversat
     .getByTestId("traffic-top-conversations")
     .getByTestId("traffic-conversation-row")
     .first();
-  const from: Box = await boxOf(first.getByTestId("traffic-conversation-from"));
-  const bytes: Box = await boxOf(
+  const [from, bytes] = (await boxesInOneFrame([
+    first.getByTestId("traffic-conversation-from"),
     first.getByTestId("traffic-conversation-bytes"),
-  );
+  ])) as [FrameBox, FrameBox];
   expect(from.x).toBeGreaterThan(bytes.x);
 
   await screenshot(
@@ -1000,8 +1002,10 @@ test("beside the side menu, at 1024 and 768 pixels: the find box stays in its ca
     await page.setViewportSize({ width: width, height: 900 });
     await openTraffic(page, "names=long&host=10.18.167.35");
 
-    const body: Box = await boxOf(page.getByTestId("traffic-body"));
-    const find: Box = await boxOf(page.getByTestId("traffic-find-address"));
+    const [body, find] = (await boxesInOneFrame([
+      page.getByTestId("traffic-body"),
+      page.getByTestId("traffic-find-address"),
+    ])) as [FrameBox, FrameBox];
     expect(find.x + find.width).toBeLessThanOrEqual(body.x + body.width + 1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
@@ -1011,10 +1015,10 @@ test("beside the side menu, at 1024 and 768 pixels: the find box stays in its ca
       .getByTestId("traffic-top-conversations")
       .getByTestId("traffic-conversation-row")
       .first();
-    const from: Box = await boxOf(
+    const [from, to] = (await boxesInOneFrame([
       first.getByTestId("traffic-conversation-from"),
-    );
-    const to: Box = await boxOf(first.getByTestId("traffic-conversation-to"));
+      first.getByTestId("traffic-conversation-to"),
+    ])) as [FrameBox, FrameBox];
 
     if (width === 768) {
       expect(to.y).toBeGreaterThanOrEqual(from.y + from.height - 1);
@@ -1022,4 +1026,18 @@ test("beside the side menu, at 1024 and 768 pixels: the find box stays in its ca
 
     await screenshot(page, testInfo, `beside-the-menu-${width}`);
   }
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? TRAFFIC : `${TRAFFIC}?lang=${language}`;
+  },
 });

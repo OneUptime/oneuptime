@@ -38,6 +38,7 @@ import { getColumnBillingAccessControlForAllColumns } from "Common/Types/Databas
 import { TableColumnMetadata } from "Common/Types/Database/TableColumn";
 import Dictionary from "Common/Types/Dictionary";
 import { MASTER_PASSWORD_COOKIE_MAX_AGE_IN_DAYS } from "Common/Types/StatusPage/MasterPassword";
+import { getStatusPagePublicName } from "Common/Types/StatusPage/StatusPagePublicName";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import StatusPageEventType from "Common/Types/StatusPage/StatusPageEventType";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
@@ -84,8 +85,9 @@ const EMBEDDED_STATUS: string = `${DASHBOARD}/Pages/StatusPages/View/EmbeddedSta
 const SUBSCRIBER_SETTINGS: string = `${DASHBOARD}/Pages/StatusPages/View/SubscriberSettings.tsx`;
 const SUBSCRIBER_CHOICES_COPY: string = `${DASHBOARD}/Components/StatusPage/SubscriberChoicesCopy.ts`;
 const SUBSCRIBER_FORM_CHOICES: string = `${DASHBOARD}/Components/StatusPage/SubscriberFormChoices.ts`;
-const EMAIL_SUBSCRIBERS: string = `${DASHBOARD}/Pages/StatusPages/View/EmailSubscribers.tsx`;
-const SMS_SUBSCRIBERS: string = `${DASHBOARD}/Pages/StatusPages/View/SMSSubscribers.tsx`;
+// Every channel's subscriber list, one component since #9125, and its channels.
+const SUBSCRIBER_LIST: string = `${DASHBOARD}/Components/StatusPage/StatusPageSubscriberList.tsx`;
+const SUBSCRIBER_LIST_CHANNELS: string = `${DASHBOARD}/Components/StatusPage/SubscriberListChannels.ts`;
 const SUBSCRIBER_STATUS_PILL: string = `${DASHBOARD}/Components/StatusPage/SubscriberStatusPill.tsx`;
 
 const STATUS_PAGE_APP: string = "App/FeatureSet/StatusPage/src";
@@ -111,7 +113,7 @@ const SUBSCRIBER_MESSAGE_TEXT: string =
  * other route it serves, outside the dashboard's preview, is on the page.
  */
 const UNLISTED_VISITOR_ROUTES: Record<string, string> = {
-  "/logout": "The Log Out item of a private page's nav bar, named there.",
+  "/logout": "The Sign Out item of a private page's nav bar, named there.",
   "/forgot-password":
     "Part of the private users' own forgot-password flow, named under Private users.",
   "/reset-password/:token":
@@ -386,7 +388,7 @@ describe("the Status Pages Overview: creating a status page", () => {
     createForm.indexOf("export const getStatusPageDetailsFormFields"),
   );
 
-  it("asks only for a Name, at least two characters, with Description and Labels under More fields", () => {
+  it("asks only for a Name, at least two characters, with Internal Description and Labels under More fields", () => {
     expect(list).toContain("return getStatusPageCreateFormFields();");
     expect(list).toContain("formFields={createFormFields}");
     expect(
@@ -395,23 +397,23 @@ describe("the Status Pages Overview: creating a status page", () => {
           return match[1] as string;
         },
       ),
-    ).toEqual(["Name", "Description"]);
+    ).toEqual(["Name", "Internal Description"]);
     expect(formFields).toMatch(
       /title: "Name",[\s\S]*?required: true,[\s\S]*?minLength: 2,/,
     );
     // Only the name is asked: the description and the labels fold.
     expect(formFields).toMatch(
-      /title: "Description",[\s\S]*?required: false,[\s\S]*?collapsibleSection: moreFields,/,
+      /title: "Internal Description",[\s\S]*?required: false,[\s\S]*?collapsibleSection: moreFields,/,
     );
     expect(formFields).toMatch(
       /getLabelsFormField<StatusPage>\(\{\s*collapsibleSection: moreFields,\s*\}\)/,
     );
     expect(formFields).toContain("getAdvancedFormSection<StatusPage>()");
     expect(page).toContain(
-      "In the **Create New Status Page** modal, fill in **Name** (required, at least two characters), then click **Create Status Page**. **Description** and **Labels** are optional, under **More fields**.",
+      "In the **Create New Status Page** modal, fill in **Name** (required, at least two characters), then click **Create Status Page**. **Internal Description** and **Labels** are optional, under **More fields**.",
     );
     expect(page).toContain(
-      "A new status page only asks for its **Name**; **Description** and **Labels** wait under **More fields**.",
+      "A new status page only asks for its **Name**; **Internal Description** and **Labels** wait under **More fields**.",
     );
   });
 
@@ -458,12 +460,16 @@ describe("the Status Pages Overview: creating a status page", () => {
       /modalType === ModalType\.Create[\s\S]*?RouteMap\[PageMap\.STATUS_PAGE_VIEW\]/,
     );
 
-    // Its first step counts the page's resources, and opens Resources.
+    /*
+     * Its first step counts the page's resources, and its Add Monitors opens
+     * the dialog that adds them right there (#7466), not Resources.
+     */
     expect(overview.indexOf("<StatusPageFirstStep")).toBeLessThan(
       overview.indexOf("<StatusPagePreviewLink"),
     );
     expect(firstStep).toContain("count > 0 ? FirstStepState.Hidden");
-    expect(firstStep).toContain("PageMap.STATUS_PAGE_VIEW_RESOURCES");
+    expect(firstStep).toContain("<BulkAddStatusPageMonitorsModal");
+    expect(firstStep).not.toContain("PageMap.STATUS_PAGE_VIEW_RESOURCES");
     expect(StatusPageOverviewCopy.firstStepTitle).toBe(
       "Nothing on this status page yet",
     );
@@ -481,7 +487,7 @@ describe("the Status Pages Overview: creating a status page", () => {
     expect(details).toContain("getLabelsFormField<StatusPage>()");
     expect(overview).toContain("<OverviewCustomFields");
     expect(page).toContain(
-      "The new page opens on its **Overview** screen. Until the page has a resource, the screen starts with **Nothing on this status page yet** and **Add Monitors**, which opens its **Resources** screen. Then come two cards: **Status Page Link**, with the link to the page itself and **Copy link**, and **Status Page Details**, where you can edit the name, description and labels you just set. Once the project has status page custom fields, a **Custom Fields** card follows them.",
+      "The new page opens on its **Overview** screen. Until the page has a resource, the screen starts with **Nothing on this status page yet** and **Add Monitors**, which opens a dialog right there to pick the monitors visitors see. Then come two cards: **Status Page Link**, with the link to the page itself and **Copy link**, and **Status Page Details**, where you can edit the name, description and labels you just set. Once the project has status page custom fields, a **Custom Fields** card follows them.",
     );
   });
 });
@@ -528,6 +534,39 @@ describe("the Status Pages Overview: previewing before you go live", () => {
     );
     expect(StatusPageOverviewCopy.linkCardPasswordRequired).toBe(
       "Visitors enter the password to see this status page.",
+    );
+  });
+
+  /*
+   * A page with nothing on it, in the preview: the note under its empty
+   * state links its owner to the page's Resources (#9180), by the page's id
+   * alone, and the Dashboard opens it in whichever project the page is in.
+   */
+  it("says the preview's note for a page with nothing on it links to the page's Resources", () => {
+    const visitorLocale: Record<string, Record<string, string>> = JSON.parse(
+      readSource(VISITOR_LOCALE),
+    ) as Record<string, Record<string, string>>;
+    const overview: string = readSource(
+      `${STATUS_PAGE_APP}/Pages/Overview/Overview.tsx`,
+    );
+    const routeMap: string = readSource(`${DASHBOARD}/Utils/RouteMap.ts`);
+
+    expect(visitorLocale["overview"]!["noResourcesTitle"]).toBe(
+      "Nothing to show yet",
+    );
+    expect(visitorLocale["overview"]!["noResourcesPreviewDescription"]).toBe(
+      "Visitors see this until you add resources.",
+    );
+    expect(visitorLocale["overview"]!["noResourcesPreviewLink"]).toBe(
+      "Add resources in the Dashboard",
+    );
+    expect(overview).toContain("getStatusPageResourcesByIdPath(statusPageId),");
+    expect(overview).toContain("StatusPageUtil.isPreviewPage() ? (");
+    expect(routeMap).toContain(
+      "`/dashboard/status-pages/${RouteParams.ModelID}/resources`,",
+    );
+    expect(page).toContain(
+      'While a page has nothing on it, its visitors read **Nothing to show yet**. In the preview, a note under it says "Visitors see this until you add resources." with **Add resources in the Dashboard**, which opens the page\'s **Resources** in the Dashboard, in whichever of your projects the page is in.',
     );
   });
 });
@@ -577,9 +616,9 @@ describe("the Status Pages Overview: where everything lives", () => {
         .map((section: MenuSection): string => {
           return section.title;
         }),
-    ).toEqual(["Basic", "Resources"]);
+    ).toEqual(["Overview", "Resources"]);
     expect(where).toContain(
-      "Only **Basic** and **Resources**, what the page shows, start open. Every other section starts collapsed",
+      "Only **Overview** and **Resources**, what the page shows, start open. Every other section starts collapsed",
     );
   });
 
@@ -621,20 +660,24 @@ describe("the Status Pages Overview: where everything lives", () => {
       menu.map((section: MenuSection): string => {
         return section.title;
       }),
-    ).toEqual(["Status Pages", "More", "Settings", "Advanced"]);
+    ).toEqual(["Status Pages", "Rules", "Settings", "Advanced"]);
 
     const statusPages: MenuSection = byTitle("Status Pages");
-    const more: MenuSection = byTitle("More");
+    const rules: MenuSection = byTitle("Rules");
     const settings: MenuSection = byTitle("Settings");
     const advanced: MenuSection = byTitle("Advanced");
 
-    expect([statusPages.collapsed, more.collapsed]).toEqual([false, false]);
-    expect([settings.collapsed, advanced.collapsed]).toEqual([true, true]);
+    expect(statusPages.collapsed).toEqual(false);
+    expect([rules.collapsed, settings.collapsed, advanced.collapsed]).toEqual([
+      true,
+      true,
+      true,
+    ]);
     expect(where).toContain(
-      `the **Status Pages** section itself lists ${boldList(statusPages.items)}, and a **More** section holds ${boldList(more.items)}.`,
+      `the **Status Pages** section itself lists ${boldList(statusPages.items)}.`,
     );
     expect(where).toContain(
-      `A collapsed **Settings** section holds ${boldList(settings.items)}, which are project-wide`,
+      `A collapsed **Rules** section holds ${boldList(rules.items)}, and a collapsed **Settings** section holds ${boldList(settings.items)}. All of them are project-wide`,
     );
     expect(where).toContain(
       `A collapsed **Advanced** section holds ${boldList(advanced.items)}:`,
@@ -671,9 +714,10 @@ describe("the Status Pages Overview: what visitors see", () => {
     }
   });
 
-  it("shows Overview always, a list's item while its switch is on, Subscribe with a channel, and Log Out on a private page", () => {
+  it("shows Overview always, a list's item while its switch is on, Subscribe with a channel, and Sign Out on a private page", () => {
     const nav: string = readSource(VISITOR_NAV);
-    const items: string = nav.slice(nav.indexOf("const navItems"));
+    const showGuard: string = "if (props.show) {";
+    const items: string = nav.slice(nav.indexOf(showGuard) + showGuard.length);
     const always: string = items.slice(
       0,
       items.indexOf('id: "overview-nav-bar-item"'),
@@ -715,7 +759,7 @@ describe("the Status Pages Overview: what visitors see", () => {
     }
 
     expect(visitors).toContain(
-      "The top nav bar always shows **Overview**; the rest appear only when enabled. **Incidents**, **Announcements** and **Scheduled Events** each need their toggle on; **Subscribe** needs both **Show Subscriber Page** and at least one subscriber channel enabled. A private page also gets a **Log Out** item.",
+      "The top nav bar always shows **Overview**; the rest appear only when enabled. **Incidents**, **Announcements** and **Scheduled Maintenance** each need their toggle on; **Subscribe** needs both **Show Subscriber Page** and at least one subscriber channel enabled. A private page also gets a **Sign Out** item.",
     );
   });
 
@@ -810,15 +854,25 @@ describe("the Status Pages Overview: how incidents, maintenance and announcement
       }
     }
 
-    // Where an event names them: the create form's own field.
+    /*
+     * Where an event names them: the create form's field, defined once for
+     * the event's forms and its templates' (#9131).
+     */
     expect(
       readSource(`${DASHBOARD}/Pages/ScheduledMaintenanceEvents/Create.tsx`),
-    ).toContain('title: "Show event on these status pages ",');
+    ).toContain("getMaintenanceStatusPagesFormField<ScheduledMaintenance>({");
+    expect(
+      readSource(
+        `${DASHBOARD}/Components/ScheduledMaintenance/MaintenanceStatusPagesCopy.ts`,
+      ),
+    ).toContain(
+      'pickerTitle: translationKey("Show event on these status pages")',
+    );
   });
 
   it("says incidents come through the monitors, and events and announcements through the pages they name", () => {
     expect(page).toContain(
-      "The page shows the monitors you put on it as its resources, and incidents reach it through those monitors. [Scheduled maintenance events](/docs/scheduled-maintenance/index) and announcements reach it directly: each one names the status pages it is shown on.",
+      "The page shows the monitors you put on it as its resources, and incidents reach it through those monitors. [Maintenance events](/docs/scheduled-maintenance/index) and announcements reach it directly: each one names the status pages it is shown on.",
     );
     // What it used to say: an event on the page's monitors shows on no page that the event does not name.
     expect(page).not.toContain("scheduled maintenance reach it through");
@@ -942,6 +996,8 @@ describe("the Status Pages Overview: choosing what shows on the page", () => {
       "overallUptimePercentPrecision",
       "downtimeMonitorStatuses",
       "onlyShowScopedIncidents",
+      // It only lays out what the page shows (#10767).
+      "groupIncidentsByEpisode",
     ];
 
     // Every setting of the card is in one of the three lists.
@@ -972,7 +1028,7 @@ describe("the Status Pages Overview: choosing what shows on the page", () => {
     }
 
     expect(card).toContain(
-      "The four list switches, the three labels switches and the episodes' history need **Growth**; showing the overall uptime percent needs **Scale**. The other history windows, **Uptime History**, **Precision**, **Counts as downtime** and **Only Show Incidents Scoped to This Page** can be changed on every plan",
+      "The four list switches, the three labels switches and the episodes' history need **Growth**; showing the overall uptime percent needs **Scale**. The other history windows, **Uptime History**, **Precision**, **Counts as downtime**, **Only Show Incidents Scoped to This Page** and **Show Incidents Grouped by Episode** can be changed on every plan",
     );
   });
 
@@ -1040,7 +1096,13 @@ describe("the Status Pages Overview: the password, the badge, the feed and archi
       'const token: string = req.query["token"] as string;',
     );
     expect(api).toContain("enableEmbeddedOverallStatus: true,");
-    expect(api).toContain("embeddedOverallStatusToken: token,");
+    /*
+     * The page by its id, and the token presented compared with its own:
+     * the token is kept encrypted (#9012), so no query names it.
+     */
+    expect(api).toMatch(
+      /StatusPageService\.findOneByPresentedKey\(\{\s*column: "embeddedOverallStatusToken",\s*presentedKey: token,/,
+    );
 
     for (const name of [
       'title="Enable Embedded Status Badge"',
@@ -1075,18 +1137,33 @@ describe("the Status Pages Overview: the password, the badge, the feed and archi
     const feed: string = readSource(RSS_FEED);
 
     for (const server of RSS_FEED_SERVERS) {
+      const source: string = readSource(server);
+      /*
+       * Both servers delegate item construction and XML rendering to
+       * StatusPageRssFeed: the standalone server via StatusPageRssFeed.build
+       * and the combined App frontend in-process via StatusPageRssFeed.buildItems
+       * + StatusPageRssFeed.render (no HTTP self-loopback).
+       */
+      const writesTheFeed: boolean =
+        source.includes("await StatusPageRssFeed.build({") ||
+        (source.includes("StatusPageRssFeed.buildItems({") &&
+          source.includes("StatusPageRssFeed.render({"));
+
       expect({
         server: server,
-        writesTheFeed: readSource(server).includes(
-          "await StatusPageRssFeed.build({",
-        ),
+        writesTheFeed: writesTheFeed,
       }).toEqual({ server: server, writesTheFeed: true });
     }
 
     expect(feed).toContain("<title>${XML.escape(data.title)} Updates</title>");
+    // The page's public name: its Page Title, else its name (#7467).
     expect(readSource(STATUS_PAGE_API)).toContain(
-      "title: statusPage.pageTitle || statusPage.name,",
+      "title: getStatusPagePublicName(statusPage),",
     );
+    expect(
+      getStatusPagePublicName({ pageTitle: "Acme Status", name: "acme-prod" }),
+    ).toBe("Acme Status");
+    expect(getStatusPagePublicName({ name: "acme-prod" })).toBe("acme-prod");
 
     for (const prefix of [
       "Incident: ",
@@ -1157,13 +1234,18 @@ describe("the Status Pages Overview: the password, the badge, the feed and archi
     );
 
     expect(page).toContain(
-      "Each item is dated as the page dates it: an incident by when it was declared, an announcement by when it went up, and a scheduled maintenance event by when it starts, its description opening with its window.",
+      "Each item is dated as the page dates it: an incident by when it was declared, an announcement by when it went up, and a maintenance event by when it starts, its description opening with its window.",
     );
   });
 
   it("answers an archived page as one that does not exist", () => {
+    // What the page's HTML is rendered with reads no archived page (readSeo)...
     expect(readSource(STATUS_PAGE_API)).toMatch(
-      /if \(!statusPage \|\| statusPage\.isArchived\) \{\s*return Response\.sendErrorResponse\(\s*req,\s*res,\s*new NotFoundException\("Status Page not found"\),/,
+      /if \(!statusPage \|\| statusPage\.isArchived\) \{\s*return null;\s*\}/,
+    );
+    // ...and its route answers that as a page that does not exist.
+    expect(readSource(STATUS_PAGE_API)).toMatch(
+      /if \(!seoEntry\) \{\s*return Response\.sendErrorResponse\(\s*req,\s*res,\s*new NotFoundException\("Status Page not found"\),/,
     );
     expect(page).toContain(
       'all answer as if the page did not exist ("Status Page not found")',
@@ -1386,13 +1468,16 @@ describe("Subscribers & Announcements: confirming an email address", () => {
     expect(service).toMatch(
       /const isSignUpByTextMessage: boolean =\s*statusPageSignUps\.has\(data\.data\) && Boolean\(data\.data\.subscriberPhone\);\s*if \(\s*\(isEmailSubscriber && !isSubscriptionConfirmed\) \|\|\s*isSignUpByTextMessage\s*\) \{\s*data\.data\.isSubscriptionConfirmed = false;\s*\} else \{\s*data\.data\.isSubscriptionConfirmed = true;/,
     );
-    // The Add form asks one question, Add in Bulk the same.
-    expect(readSource(EMAIL_SUBSCRIBERS)).toContain(
-      "...getEmailSubscriberAddChoiceFields(),",
+    // The Add form asks one question, Add in Bulk the same - on email only.
+    expect(readSource(SUBSCRIBER_LIST)).toContain(
+      "...(channel.asksHowToAdd ? getEmailSubscriberAddChoiceFields() : []),",
     );
-    expect(readSource(EMAIL_SUBSCRIBERS)).toContain(
+    expect(readSource(SUBSCRIBER_LIST)).toContain(
       "getSubscriberAddChoiceColumns(data.subscriberAddChoice)",
     );
+    expect(
+      readSource(SUBSCRIBER_LIST_CHANNELS).match(/asksHowToAdd: true,/g) || [],
+    ).toHaveLength(1);
 
     // What each answer writes, and the answer a new subscriber starts with.
     for (const [choice, confirmed, told] of [
@@ -1432,7 +1517,9 @@ describe("Subscribers & Announcements: confirming an email address", () => {
 
   it("says a sign-up by SMS confirms from the phone: one text first, the welcome once the link is opened, Awaiting Confirmation until then, and the code kept out of the SMS log", () => {
     const api: string = readSource(STATUS_PAGE_API);
-    const smsSubscribers: string = readSource(SMS_SUBSCRIBERS);
+    const smsSubscribers: string = `${readSource(SUBSCRIBER_LIST)}${readSource(
+      SUBSCRIBER_LIST_CHANNELS,
+    )}`;
 
     // The one text a sign-up by SMS is sent, and nothing else until confirmed.
     expect(service).toContain("getConfirmSubscriptionTextMessage({");

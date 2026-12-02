@@ -1,3 +1,4 @@
+import { RECORD_ACTOR_COLUMNS } from "../../../Types/Database/RecordActor";
 import ResourceAiAgent from "../../../Models/DatabaseModels/ResourceAiAgent";
 import OpenStackCloudFeedService from "../../../Server/Services/OpenStackCloudFeedService";
 import CephClusterFeedService from "../../../Server/Services/CephClusterFeedService";
@@ -5,6 +6,8 @@ import CloudAccountService from "../../../Server/Services/CloudAccountService";
 import CloudAccountFeedService from "../../../Server/Services/CloudAccountFeedService";
 import { CloudAccountFeedEventType } from "../../../Models/DatabaseModels/CloudAccountFeed";
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
+import XcpNgPoolFeedService from "../../../Server/Services/XcpNgPoolFeedService";
+import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import CephClusterService from "../../../Server/Services/CephClusterService";
 import DatabaseServerFeedService from "../../../Server/Services/DatabaseServerFeedService";
 import DatabaseServerService from "../../../Server/Services/DatabaseServerService";
@@ -237,6 +240,17 @@ const TYPE_FIXTURES: Array<TypeFixture> = [
     feedIdKey: "openStackCloudId",
     feedEventKey: "openStackCloudFeedEventType",
     feedEvent: "OpenStackCloudUpdated",
+  },
+  {
+    resourceType: AiResourceType.XcpNgPool,
+    service: XcpNgPoolService as unknown as AnyObject,
+    findOrCreateMethod: "findOrCreateByIdentifier",
+    findOrCreateIdentityKey: "poolIdentifier",
+    feedService: XcpNgPoolFeedService as unknown as AnyObject,
+    feedMethod: "createXcpNgPoolFeedItem",
+    feedIdKey: "xcpNgPoolId",
+    feedEventKey: "xcpNgPoolFeedEventType",
+    feedEvent: "XcpNgPoolUpdated",
   },
 ];
 
@@ -618,7 +632,9 @@ describe("RESOURCE_AI_AGENT_SELECT_WITHOUT_KEY", () => {
         column === "keyHash" ||
         ["deletedAt", "version", "createdByUserId", "deletedByUserId"].includes(
           column,
-        )
+        ) ||
+        // Who created the row and who last modified it (#10290), as above.
+        RECORD_ACTOR_COLUMNS.includes(column)
       ) {
         continue;
       }

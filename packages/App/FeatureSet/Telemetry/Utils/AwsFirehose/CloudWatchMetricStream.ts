@@ -1,12 +1,20 @@
 import { storedAttributesOf } from "Common/Server/Utils/CloudConnection/CloudMetricPayload";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { readDatapointTimeMs } from "Common/Server/Utils/CloudConnection/CloudResourceReadings";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import {
   AWS_KEY_METRICS,
   AwsKeyMetric,
   AwsNamespaceKeyMetrics,
   AwsStatistic,
   getAwsStoredMetricName,
+  isAwsKeyMetricSeries,
+  isAwsKeyMetricStreamable,
 } from "Common/Types/Cloud/CloudKeyMetrics";
+import {
+  AwsStreamStack,
+  UNVERSIONED_AWS_STREAM_STACK,
+  doesAwsStreamStackCarry,
+} from "Common/Types/CloudConnection/CloudStreamStack";
 import {
   CloudMonitoredResource,
   resolveCloudMonitoredResource,
@@ -37,10 +45,10 @@ import OtelPayloadDecoder from "../OtelPayloadDecoder";
  * Dimensions a connection's own reads write on each datapoint
  * (CloudMetricPayload), so the ingest finds the resource each datapoint is
  * about with its own resolver (CloudMonitoredResource). Every resource then
- * carries the connection's telemetry service and id, as a read's do. The
- * key metrics are then written in the read's own shape
- * (shapeStreamedKeyMetrics, below), so a streamed key metric and a read
- * one are one series.
+ * carries the connection's telemetry service and id, as a read's do. Each
+ * resource's own series is then kept once, without its splits, and the key
+ * metrics are written in the read's own shape (shapeStreamedMetrics,
+ * below), so a streamed key metric and a read one are one series.
  *
  * No regular expression reads a record.
  */
@@ -333,6 +341,8 @@ export interface MetricResourceFacts {
   // The CloudWatch namespaces its datapoints carry.
   namespaces: Set<string>;
   datapoints: number;
+  // When its newest datapoint's minute starts, in milliseconds: null for none.
+  newestMs: number | null;
 }
 
 // What one resource holds: where it is from, its namespaces, how many datapoints.
@@ -347,6 +357,7 @@ export function readMetricResourceFacts(
     region: readStringAttribute(attributes, "cloud.region"),
     namespaces: new Set<string>(),
     datapoints: 0,
+    newestMs: null,
   };
 
   for (const rawScope of readArray(resourceMetrics["scopeMetrics"])) {
@@ -362,13 +373,22 @@ export function readMetricResourceFacts(
       for (const rawPoint of readArray(series["dataPoints"])) {
         facts.datapoints++;
 
+        const point: JSONObject = readObject(rawPoint);
         const namespace: string = readStringAttribute(
-          readArray(readObject(rawPoint)["attributes"]),
+          readArray(point["attributes"]),
           "Namespace",
         );
 
         if (namespace && facts.namespaces.size < 200) {
           facts.namespaces.add(namespace);
+        }
+
+        const pointMs: number | null = readDatapointTimeMs(
+          readStartTime(point),
+        );
+
+        if (pointMs !== null && pointMs > (facts.newestMs ?? 0)) {
+          facts.newestMs = pointMs;
         }
       }
     }
@@ -378,46 +398,65 @@ export function readMetricResourceFacts(
 }
 
 /*
- * THE STREAM'S KEY METRICS, IN THE SHAPE A CONNECTION'S READ WRITES THEM.
+ * THE STREAM'S METRICS, EACH RESOURCE'S OWN SERIES ONCE - AND THE KEY ONES
+ * IN THE SHAPE A CONNECTION'S READ WRITES THEM.
  *
  * A metric stream sends a summary of each minute - count, sum, minimum and
  * maximum - for every dimension set CloudWatch has: a function's
  * Invocations for the function, and again for each of its versions and
  * aliases; a load balancer's RequestCount for it, and again for each of
- * its zones. A connection's read writes each key metric (CloudKeyMetrics)
- * as a gauge of the one statistic it reads, for each resource's own
- * aggregate alone - the series with the fewest dimensions, never its
- * per-zone or per-version splits. While a stream delivers a namespace the
- * read no longer writes it (CloudStreamedMetrics), so the stream writes the
- * key metrics as the read would:
+ * its zones. A resource's charts read every series its metric filter
+ * matches (CloudMonitoredResourceScope), and its own aggregate and its
+ * splits all match it: summed without a group-by, the function's
+ * Invocations would count every invocation two or three times. So per
+ * resource and metric only the series with the fewest dimensions is kept
+ * (several when they tie: an ElastiCache cluster's nodes), among the
+ * delivery's and those the connection's deliveries brought in the last
+ * hour, since one minute's series can come in two deliveries - for every
+ * metric, the key ones and, with Every metric under More fields, all the
+ * others.
+ *
+ * A connection's read writes each key metric (CloudKeyMetrics) as a gauge
+ * of the one statistic it reads, for each resource's own aggregate alone.
+ * While a stream delivers a namespace the read no longer writes it
+ * (CloudStreamedMetrics), so the stream writes the key metrics as the read
+ * would:
  *
  *   - a gauge of the read's statistic: Average is the sum over the count,
  *     Sum the sum, Maximum the quantile-1 value and Minimum the quantile-0
  *     one, at the start of the minute (CloudWatch's own time for a
  *     datapoint, as the read and the JSON format write it), in the read's
  *     unit. A minute without an observation writes nothing;
- *   - per resource and metric, only the series with the fewest dimensions
- *     (several when they tie: an ElastiCache cluster's nodes), among the
- *     delivery's and those the connection's deliveries brought in the last
- *     hour, since one minute's series can come in two deliveries; a series
- *     of no resource - a namespace's or an account's own total, with no
- *     dimension that names one - is left out, as the read leaves it.
+ *   - a series of no resource - a namespace's or an account's own total,
+ *     with no dimension that names one - is left out, as the read leaves it.
  *
  * So a key metric is one series of one point type whichever way it came,
  * and a resource's charts, its monitors and its pages read it as before: a
- * summary's value is its sum, which a gauge of an Average is not, and a
- * resource's own aggregate counted again with its splits would double it.
- * Every other metric (Every metric, under More fields) stays the stream's
- * summary, every series of it: no read writes it.
+ * summary's value is its sum, which a gauge of an Average is not.
+ *
+ * A key metric the delivery's stack does not carry (CloudStreamStack) is
+ * the read's: the read writes it as if the account did not stream, so a
+ * stream that delivers it anyway - one of every metric made before stacks
+ * said their template - is left out of a delivery altogether, and it too
+ * is one series. So is a metric no stream writes (S3's daily storage,
+ * ACM's days to expiry: AwsKeyMetric.streamedSince null). A key metric's
+ * series it is not read from (AwsKeyMetric.onlyDimensionValues: a Network
+ * Firewall's Firewall-engine ReceivedPackets) is left out too, as the read
+ * never reads it. Every other metric stays the stream's summary - no read
+ * writes it - and its series of no resource are kept: they are an
+ * account's own metrics, in its own namespaces too, which no resource's
+ * filter matches.
  */
 
 export interface StreamedKeyMetric {
   statistic: AwsStatistic;
   // The unit the read writes the metric in.
   unit: string;
+  // The catalog's own: which stacks carry it, and the series it is read from.
+  metric: AwsKeyMetric;
 }
 
-// Each key metric by its stored name, lower case: the statistic the read reads.
+// Each key metric a stream can write, by its stored name, lower case.
 export const STREAMED_KEY_METRICS: ReadonlyMap<string, StreamedKeyMetric> =
   ((): Map<string, StreamedKeyMetric> => {
     const keyMetrics: Map<string, StreamedKeyMetric> = new Map<
@@ -427,6 +466,10 @@ export const STREAMED_KEY_METRICS: ReadonlyMap<string, StreamedKeyMetric> =
 
     for (const namespace of AWS_KEY_METRICS as ReadonlyArray<AwsNamespaceKeyMetrics>) {
       for (const metric of namespace.metrics as ReadonlyArray<AwsKeyMetric>) {
+        if (!isAwsKeyMetricStreamable(metric)) {
+          continue;
+        }
+
         const name: string = getAwsStoredMetricName(
           namespace.namespace,
           metric.metricName,
@@ -436,6 +479,7 @@ export const STREAMED_KEY_METRICS: ReadonlyMap<string, StreamedKeyMetric> =
           keyMetrics.set(name, {
             statistic: metric.statistic,
             unit: metric.unit,
+            metric,
           });
         }
       }
@@ -443,6 +487,52 @@ export const STREAMED_KEY_METRICS: ReadonlyMap<string, StreamedKeyMetric> =
 
     return keyMetrics;
   })();
+
+/*
+ * The key metrics no stream writes (AwsKeyMetric.streamedSince null), by
+ * stored name, lower case: S3's daily storage and ACM's days to expiry,
+ * which the read always writes. A stream of every metric that brings one
+ * leaves it to the read, so it is one series of one shape - the read's
+ * gauge - never the read's and the stream's summary beside it.
+ */
+export const READ_ONLY_KEY_METRICS: ReadonlySet<string> = new Set<string>(
+  (AWS_KEY_METRICS as ReadonlyArray<AwsNamespaceKeyMetrics>).flatMap(
+    (namespace: AwsNamespaceKeyMetrics): Array<string> => {
+      return (namespace.metrics as ReadonlyArray<AwsKeyMetric>)
+        .filter((metric: AwsKeyMetric): boolean => {
+          return !isAwsKeyMetricStreamable(metric);
+        })
+        .map((metric: AwsKeyMetric): string => {
+          return getAwsStoredMetricName(
+            namespace.namespace,
+            metric.metricName,
+          ).toLowerCase();
+        });
+    },
+  ),
+);
+
+/*
+ * Whether the read writes this key metric of a delivery, not the stream:
+ * no stream writes it, or the delivery's stack does not carry it.
+ */
+export function isLeftToTheRead(data: {
+  storedMetricName: string;
+  stack: AwsStreamStack;
+}): boolean {
+  const name: string = data.storedMetricName.trim().toLowerCase();
+
+  if (READ_ONLY_KEY_METRICS.has(name)) {
+    return true;
+  }
+
+  const keyMetric: StreamedKeyMetric | undefined =
+    STREAMED_KEY_METRICS.get(name);
+
+  return Boolean(
+    keyMetric && !doesAwsStreamStackCarry(data.stack, keyMetric.metric),
+  );
+}
 
 // A number as OTLP/JSON writes it: a fixed64 count or a time is a string of digits.
 function readNumberLike(value: unknown): number | null {
@@ -503,9 +593,41 @@ export function readStatisticValue(
       return readQuantileValue(point, 1) ?? single;
     case "Minimum":
       return readQuantileValue(point, 0) ?? single;
+    // How many values were published in the minute: a summary's count is CloudWatch's SampleCount.
+    case "SampleCount":
+      return count;
   }
 
   return null;
+}
+
+// A datapoint's dimensions by name, from its Dimensions kvlist.
+export function readDimensions(attributes: JSONArray): Record<string, string> {
+  const dimensions: Record<string, string> = {};
+
+  for (const raw of attributes) {
+    const attribute: JSONObject = readObject(raw);
+
+    if (attribute["key"] !== "Dimensions") {
+      continue;
+    }
+
+    for (const value of readArray(
+      readObject(readObject(attribute["value"])["kvlistValue"])["values"],
+    )) {
+      const entry: JSONObject = readObject(value);
+      const name: unknown = entry["key"];
+      const text: unknown = readObject(entry["value"])["stringValue"];
+
+      if (typeof name === "string" && typeof text === "string") {
+        dimensions[name] = text.trim();
+      }
+    }
+
+    break;
+  }
+
+  return dimensions;
 }
 
 // How many dimensions a datapoint carries: the entries of its Dimensions kvlist.
@@ -598,36 +720,191 @@ export class StreamedSeriesMemory {
 export const STREAMED_SERIES_MEMORY: StreamedSeriesMemory =
   new StreamedSeriesMemory();
 
-// Datapoints read between two yields to the event loop.
-const POINTS_PER_YIELD: number = 2000;
-
-interface KeyPointPlace {
+interface StreamedPointPlace {
   // The connection, the resource and the metric: null for a resource no rule knows.
   seriesKey: string | null;
   dimensions: number;
+  // The resource it is about, when one is.
+  resource?: CloudMonitoredResource | undefined;
+}
+
+/*
+ * One minute a delivery wrote of a key metric's series, as the read's
+ * gauge, with the minute's own summary - how many values, their sum, least
+ * and most - which the read's statistic over its five minutes is made of
+ * (CloudStreamReadings).
+ */
+export interface StreamedKeyPoint {
+  resource: CloudMonitoredResource;
+  // Its stored name: "amazonaws.com/AWS/EC2/CPUUtilization".
+  metricName: string;
+  dimensions: Record<string, string>;
+  minuteMs: number;
+  count: number;
+  sum: number;
+  min: number | null;
+  max: number | null;
+}
+
+// When a point's minute starts: its start time, or its time when it has none.
+function readStartTime(point: JSONObject): JSONValue | undefined {
+  const startTime: number | null = readNumberLike(point["startTimeUnixNano"]);
+
+  return startTime && startTime > 0
+    ? point["startTimeUnixNano"]
+    : point["timeUnixNano"];
+}
+
+// Whether a point is a split of a resource whose own aggregate streams.
+function isSplit(
+  place: StreamedPointPlace | undefined,
+  fewest: Map<string, number>,
+): boolean {
+  return Boolean(
+    place?.seriesKey &&
+      place.dimensions >
+        (fewest.get(place.seriesKey) ?? Number.MAX_SAFE_INTEGER),
+  );
+}
+
+// A key metric's points as the read's gauge: a resource's own aggregate each.
+function toReadGauge(data: {
+  metric: JSONObject;
+  keyMetric: StreamedKeyMetric;
+  places: Map<JSONObject, StreamedPointPlace>;
+  fewest: Map<string, number>;
+  onKeyPoint?: ((point: StreamedKeyPoint) => void) | undefined;
+}): JSONObject | null {
+  const dataPoints: Array<JSONObject> = [];
+
+  for (const rawPoint of readArray(
+    readObject(data.metric["summary"])["dataPoints"],
+  )) {
+    const point: JSONObject = readObject(rawPoint);
+    const place: StreamedPointPlace | undefined = data.places.get(point);
+
+    /*
+     * A series of no resource (a namespace's or an account's own total),
+     * which the read never writes, or a split of a resource whose own
+     * aggregate streams.
+     */
+    if (!place?.seriesKey || isSplit(place, data.fewest)) {
+      continue;
+    }
+
+    const value: number | null = readStatisticValue(
+      point,
+      data.keyMetric.statistic,
+    );
+
+    if (value === null) {
+      continue;
+    }
+
+    const time: JSONValue | undefined = readStartTime(point);
+    // Nanoseconds, read as digits: a number that large would round a minute's start off it.
+    const minuteMs: number | null = readDatapointTimeMs(time);
+
+    if (data.onKeyPoint && place.resource && minuteMs !== null) {
+      data.onKeyPoint({
+        resource: place.resource,
+        metricName: readText(data.metric["name"]),
+        dimensions: readDimensions(readArray(point["attributes"])),
+        minuteMs,
+        count: readNumberLike(point["count"]) ?? 0,
+        sum: readNumberLike(point["sum"]) ?? 0,
+        min: readStatisticValue(point, "Minimum"),
+        max: readStatisticValue(point, "Maximum"),
+      });
+    }
+
+    dataPoints.push({
+      ...(time !== undefined && time !== null
+        ? { startTimeUnixNano: time, timeUnixNano: time }
+        : {}),
+      asDouble: value,
+      attributes: readArray(point["attributes"]),
+    });
+  }
+
+  return dataPoints.length > 0
+    ? {
+        name: data.metric["name"] as JSONValue,
+        unit: data.keyMetric.unit,
+        gauge: { dataPoints: dataPoints as unknown as JSONArray },
+      }
+    : null;
+}
+
+/*
+ * Any other metric as the stream sent it, without the splits of a resource
+ * whose own aggregate streams - or null when nothing is left of it. The
+ * very metric, untouched, when it has no split.
+ */
+function withoutSplits(data: {
+  metric: JSONObject;
+  places: Map<JSONObject, StreamedPointPlace>;
+  fewest: Map<string, number>;
+}): JSONObject | null {
+  const summary: JSONObject = readObject(data.metric["summary"]);
+  const points: JSONArray = readArray(summary["dataPoints"]);
+  const kept: Array<JSONObject> = [];
+
+  for (const rawPoint of points) {
+    const point: JSONObject = readObject(rawPoint);
+
+    if (!isSplit(data.places.get(point), data.fewest)) {
+      kept.push(point);
+    }
+  }
+
+  if (kept.length === points.length) {
+    return data.metric;
+  }
+
+  return kept.length > 0
+    ? {
+        ...data.metric,
+        summary: { ...summary, dataPoints: kept as unknown as JSONArray },
+      }
+    : null;
 }
 
 /*
  * One delivery's resources ({ resource, scopeMetrics }, the connection
- * stamped on them) with their key metrics in the read's shape. Nothing
- * given is changed: a resource that changes is a new object.
+ * stamped on them) with each resource's own series once, and the key
+ * metrics in the read's shape. Nothing given is changed: a resource that
+ * changes is a new object, and one that does not is handed back as it was.
  */
-export async function shapeStreamedKeyMetrics(data: {
+export async function shapeStreamedMetrics(data: {
   resources: Array<JSONObject>;
   connectionId: string;
   now: Date;
   memory?: StreamedSeriesMemory | undefined;
+  /*
+   * The stack the delivery came from (CloudStreamStack): the key metrics it
+   * carries are written, the others left to the read. One that says
+   * nothing of itself when left out.
+   */
+  stack?: AwsStreamStack | undefined;
+  // Told of each minute of a key metric written: what the resources' readings are made of.
+  onKeyPoint?: ((point: StreamedKeyPoint) => void) | undefined;
 }): Promise<Array<JSONObject>> {
   const memory: StreamedSeriesMemory = data.memory || STREAMED_SERIES_MEMORY;
-  const places: Map<JSONObject, KeyPointPlace> = new Map<
+  const stack: AwsStreamStack = data.stack || UNVERSIONED_AWS_STREAM_STACK;
+  const places: Map<JSONObject, StreamedPointPlace> = new Map<
     JSONObject,
-    KeyPointPlace
+    StreamedPointPlace
   >();
-  // The fewest dimensions of each resource's key metric in this delivery.
+  // The fewest dimensions of each resource's metric in this delivery.
   const deliveryFewest: Map<string, number> = new Map<string, number>();
-  let read: number = 0;
+  /*
+   * Handed back by the time the work took, not every 2,000 datapoints
+   * (Common/Server/Utils/EventLoop.ts, #8925).
+   */
+  const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
 
-  // First: which resource each key metric's datapoint is about.
+  // First: which resource each summary datapoint is about.
   for (const resourceMetrics of data.resources) {
     const resourceAttributes: Array<OtlpAttribute> = readArray(
       readObject(resourceMetrics["resource"])["attributes"],
@@ -642,24 +919,44 @@ export async function shapeStreamedKeyMetrics(data: {
         const metric: JSONObject = readObject(rawMetric);
         const name: string = readText(metric["name"]);
 
-        if (
-          !metric["summary"] ||
-          !STREAMED_KEY_METRICS.has(name.toLowerCase())
-        ) {
+        if (!metric["summary"]) {
           continue;
         }
+
+        // A key metric read from some of its series only (onlyDimensionValues).
+        const seriesFilter: AwsKeyMetric | undefined = STREAMED_KEY_METRICS.get(
+          name.toLowerCase(),
+        )?.metric;
+        const isFiltered: boolean = Boolean(seriesFilter?.onlyDimensionValues);
 
         for (const rawPoint of readArray(
           readObject(metric["summary"])["dataPoints"],
         )) {
-          read++;
-
-          if (read % POINTS_PER_YIELD === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
 
           const point: JSONObject = readObject(rawPoint);
           const pointAttributes: JSONArray = readArray(point["attributes"]);
+
+          /*
+           * A series the key metric is not read from is no resource's: left
+           * out of its gauge, and of the fewest dimensions its own count.
+           */
+          if (
+            isFiltered &&
+            !isAwsKeyMetricSeries(
+              seriesFilter!,
+              readDimensions(pointAttributes),
+            )
+          ) {
+            places.set(point, {
+              seriesKey: null,
+              dimensions: countDimensions(pointAttributes),
+            });
+            continue;
+          }
+
           const resource: CloudMonitoredResource | null =
             resolveCloudMonitoredResource({
               metricName: name,
@@ -676,7 +973,11 @@ export async function shapeStreamedKeyMetrics(data: {
             ? `${data.connectionId}|${resource.identityKey}|${name.toLowerCase()}`
             : null;
 
-          places.set(point, { seriesKey, dimensions });
+          places.set(point, {
+            seriesKey,
+            dimensions,
+            ...(resource ? { resource } : {}),
+          });
 
           if (seriesKey) {
             deliveryFewest.set(
@@ -709,7 +1010,7 @@ export async function shapeStreamedKeyMetrics(data: {
     );
   }
 
-  // Then: each key metric a gauge of its resources' own aggregates.
+  // Then: each resource's own series once, the key metrics as the read's gauges.
   const shaped: Array<JSONObject> = [];
 
   for (const resourceMetrics of data.resources) {
@@ -722,70 +1023,41 @@ export async function shapeStreamedKeyMetrics(data: {
 
       for (const rawMetric of readArray(scope["metrics"])) {
         const metric: JSONObject = readObject(rawMetric);
-        const name: string = readText(metric["name"]);
-        const keyMetric: StreamedKeyMetric | undefined =
-          STREAMED_KEY_METRICS.get(name.toLowerCase());
 
-        if (!metric["summary"] || !keyMetric) {
+        if (!metric["summary"]) {
           metrics.push(metric);
           continue;
         }
 
-        isChanged = true;
-
-        const dataPoints: Array<JSONObject> = [];
-
-        for (const rawPoint of readArray(
-          readObject(metric["summary"])["dataPoints"],
-        )) {
-          const point: JSONObject = readObject(rawPoint);
-          const place: KeyPointPlace | undefined = places.get(point);
-
-          /*
-           * A series of no resource (a namespace's or an account's own
-           * total), which the read never writes, or a split of a resource
-           * whose own aggregate streams.
-           */
-          if (
-            !place?.seriesKey ||
-            place.dimensions >
-              (fewest.get(place.seriesKey) ?? Number.MAX_SAFE_INTEGER)
-          ) {
-            continue;
-          }
-
-          const value: number | null = readStatisticValue(
-            point,
-            keyMetric.statistic,
-          );
-
-          if (value === null) {
-            continue;
-          }
-
-          const startTime: number | null = readNumberLike(
-            point["startTimeUnixNano"],
-          );
-          const time: JSONValue | undefined =
-            startTime && startTime > 0
-              ? point["startTimeUnixNano"]
-              : point["timeUnixNano"];
-
-          dataPoints.push({
-            ...(time !== undefined && time !== null
-              ? { startTimeUnixNano: time, timeUnixNano: time }
-              : {}),
-            asDouble: value,
-            attributes: readArray(point["attributes"]),
-          });
+        // A key metric the read writes: never the stream too.
+        if (
+          isLeftToTheRead({
+            storedMetricName: readText(metric["name"]),
+            stack,
+          })
+        ) {
+          isChanged = true;
+          continue;
         }
 
-        if (dataPoints.length > 0) {
-          metrics.push({
-            name: metric["name"] as JSONValue,
-            unit: keyMetric.unit,
-            gauge: { dataPoints: dataPoints as unknown as JSONArray },
-          });
+        const keyMetric: StreamedKeyMetric | undefined =
+          STREAMED_KEY_METRICS.get(readText(metric["name"]).toLowerCase());
+        const written: JSONObject | null = keyMetric
+          ? toReadGauge({
+              metric,
+              keyMetric,
+              places,
+              fewest,
+              onKeyPoint: data.onKeyPoint,
+            })
+          : withoutSplits({ metric, places, fewest });
+
+        if (written !== metric) {
+          isChanged = true;
+        }
+
+        if (written) {
+          metrics.push(written);
         }
       }
 

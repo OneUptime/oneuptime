@@ -1,6 +1,9 @@
 # Statuspagina – branding en domeinen
 
-Uw statuspagina is het enige scherm van OneUptime waar uw klanten naar kijken, dus het moet eruitzien als het uwe en op uw eigen domein staan, zoals `status.yourcompany.com`. Deze pagina loopt de pagina **Huisstijl** kaart voor kaart door en zet daarna de statuspagina op uw domein: voeg het domein toe, voeg één DNS-record toe, en het gratis SSL-certificaat volgt vanzelf.
+Uw statuspagina is het enige scherm van OneUptime waar uw klanten naar kijken, dus het moet eruitzien als het uwe en op uw eigen domein staan, zoals `status.yourcompany.com`. Deze pagina loopt de pagina **Huisstijl** kaart voor kaart door en zet daarna de statuspagina op uw domein: voeg het domein toe, voeg zijn DNS-records toe, en het gratis SSL-certificaat volgt vanzelf.
+
+> [!TIP]
+> Nieuw hier? Volg eerst de handleiding: [Een statuspagina publiceren](/docs/guides/status-page).
 
 :::cards
 - [De pagina Huisstijl](#de-pagina-huisstijl): Logo, thema, titel, favicon, links, footer, kleuren en talen.
@@ -15,30 +18,32 @@ Open een statuspagina: de sectie **Huisstijl** van het zijmenu heeft drie items:
 
 | Pagina | Wat u daar instelt |
 | ---- | ------------------ |
-| **Huisstijl** | Logo en omslagafbeelding, het thema (licht, donker, of zoals het apparaat van elke bezoeker is ingesteld), paginatitel en -beschrijving, favicon, koptekstlinks, de beschrijving van de overzichtspagina, de copyrightregel en de footerlinks. Ingeklapt onder **Meer instellingen**: de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines. |
+| **Huisstijl** | Logo en omslagafbeelding, het thema (licht, donker, of zoals het apparaat van elke bezoeker is ingesteld), koptekstlinks, de introductietekst, de copyrightregel en de footerlinks. Ingeklapt onder **Meer instellingen**: de paginatitel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines. |
 | **Aangepaste domeinen** | Uw eigen domein, het DNS-record ervan en het gratis SSL-certificaat ervan. |
 | **HTML, CSS & JavaScript** | Koptekst-HTML, footer-HTML, aangepaste CSS, aangepaste JavaScript. |
 
-Drie dingen die op huisstijl lijken, staan in plaats daarvan onder **Statuspagina's → uw pagina → Geavanceerd → Geavanceerde instellingen** (`{id}/settings`), omdat ze bepalen wat de pagina toont en niet hoe die eruitziet: het totale uptimepercentage, welke monitorstatussen tegen de uptime tellen, en de regel "Powered by OneUptime". De eerste twee zijn rijen van de kaart **Wat uw statuspagina toont** daar, en de regel heeft een eigen kaart, er direct onder, ingeklapt onder **Meer instellingen**.
+Drie dingen die op huisstijl lijken, staan in plaats daarvan onder **Statuspagina's → uw pagina → Geavanceerd → Instellingen** (`{id}/settings`), omdat ze bepalen wat de pagina toont en niet hoe die eruitziet: het totale uptimepercentage, welke monitorstatussen tegen de uptime tellen, en de regel "Powered by OneUptime". De eerste twee zijn rijen van de kaart **Wat uw statuspagina toont** daar, en de regel heeft een eigen kaart, er direct onder, ingeklapt onder **Meer instellingen**.
 
 De huisstijl was vroeger verdeeld over aparte schermen **Basishuisstijl**, **Koptekst**, **Footer**, **Overzichtspagina** en **Talen**. Hun oude adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` en `{id}/languages`) openen nu de pagina **Huisstijl**, dus oude bladwijzers en links blijven werken.
 
 ## De pagina Huisstijl
 
-**Statuspagina's → uw pagina → Huisstijl → Huisstijl** (`{id}/branding`). Elke kaart wordt apart opgeslagen. Na het logo, het thema, de titel en de favicon volgen de kaarten uw statuspagina van boven naar beneden: de links in de koptekst, de tekst bovenaan het overzicht, en dan de footer. Wat weinig mensen wijzigen, staat ingeklapt onder **Meer instellingen**, onderaan.
+**Statuspagina's → uw pagina → Huisstijl → Huisstijl** (`{id}/branding`). Elke kaart wordt apart opgeslagen. Na het logo en het thema volgen de kaarten uw statuspagina van boven naar beneden: de links in de koptekst, de introductietekst bovenaan het overzicht, en dan de footer. Wat weinig mensen wijzigen, staat ingeklapt onder **Meer instellingen**, onderaan: de titel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines.
 
 ### Logo en omslagafbeelding
 
-De eerste kaart, **Logo en omslagafbeelding**, heeft een knop **Edit Images** die twee stappen opent:
+De eerste kaart, **Logo en omslagafbeelding**, heeft een knop **Afbeeldingen bewerken** die twee stappen opent:
 
 | Stap | Velden |
 | ---- | ------ |
-| **Logo** | De upload van het logo (plaatshouder `Upload logo`), **Logo voor donker thema** (plaatshouder `Upload logo for the dark theme`), een optioneel logo gemaakt voor een donkere achtergrond, en **Logo Alt Text** (plaatshouder `Logo of My Company`). Laat de alt-tekst leeg en de titel van de statuspagina wordt in plaats daarvan gebruikt. |
-| **Omslagafbeelding** | **Omslag**, een upload (plaatshouder `Upload cover image`) voor de brede banner achter de koptekst, en **Cover Image Alt Text**. Laat de alt-tekst leeg als de omslag puur decoratief is. |
+| **Logo** | De upload van het logo (plaatshouder `Upload logo`), **Logo voor donker thema** (plaatshouder `Upload logo for the dark theme`), een optioneel logo gemaakt voor een donkere achtergrond, en **Alternatieve tekst voor logo** (plaatshouder `Logo of My Company`). Laat de alt-tekst leeg en de titel van de statuspagina wordt in plaats daarvan gebruikt. |
+| **Omslagafbeelding** | **Omslag**, een upload (plaatshouder `Upload cover image`) voor de brede banner achter de koptekst, en **Alternatieve tekst voor omslagafbeelding**. Laat de alt-tekst leeg als de omslag puur decoratief is. |
 
 Het logo, het logo voor donker thema, de omslagafbeelding en de favicon zijn bestanden die in het eigen project van de statuspagina zijn geüpload, en dat wordt gecontroleerd telkens wanneer er een wordt opgeslagen, vanuit het dashboard, de API, Terraform of een workflow. Een bestand dat in een ander project is geüpload, wordt geweigerd met de woorden die een bestand krijgt dat niet meer bestaat: "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again.", "The cover image's file could not be found. Upload the cover image again." of "The favicon's file could not be found. Upload the favicon again." De afbeelding opnieuw uploaden vanaf de pagina lost het op.
 
 Uw statuspagina toont alleen afbeeldingen van haar eigen project; een afbeelding die ze niet kan tonen, wordt weggelaten, alsof de pagina er geen had. Het dashboard, de API en Terraform lezen de afbeeldingen van de pagina op dezelfde manier: een afbeelding van een ander project komt terug als helemaal geen afbeelding. De e-mails die de pagina stuurt (aan abonnees, en aan privégebruikers over hun aanmelding) tonen haar logo op dezelfde manier: een logo dat de pagina niet kan tonen, wordt ook daaruit weggelaten in plaats van als kapotte afbeelding te verschijnen.
+
+Die e-mails hebben het logo in zich, dus het verschijnt ook waar een e-mailprogramma geen afbeeldingen van internet laadt of OneUptime niet kan bereiken: een PNG-, JPEG-, GIF-, WebP- of SVG-logo gaat mee als een afbeelding op het formaat van de koptekst van de e-mail. Een SVG-logo waarvan de woorden tekst zijn in plaats van vormen, wordt in plaats daarvan vanaf zijn adres getoond, omdat de server geen lettertype heeft om de woorden mee te tekenen: zet de tekst in uw ontwerpprogramma om in contouren, of upload een PNG.
 
 ### Thema
 
@@ -60,33 +65,45 @@ Het thema staat in de HTML van de pagina, dus de pagina wordt er vanaf het begin
 
 Uw aangepaste CSS en HTML gelden in beide thema's; [Aangepaste HTML, CSS en JavaScript](#aangepaste-html-css-en-javascript) legt uit hoe u het donkere thema opmaakt.
 
-### Titel, beschrijving en favicon
-
-- **Titel en beschrijving**: de naam van de pagina in het browsertabblad en in e-mails aan abonnees, en de beschrijving die zoekmachines tonen. **Bewerken** opent **Paginatitel** (plaatshouder `e.g., Acme Status`) en **Paginabeschrijving**. Zoekmachines en linkvoorbeelden tonen deze teksten, dus schrijf ze voor een klant, niet voor uw team.
-- **Favicon**: **Favicon bewerken** opent de upload **Favicon**: het kleine pictogram in het browsertabblad.
-
 ### Koptekstlinks
 
 De tabel **Koptekstkoppelingen** bevat de links in de koptekst van de statuspagina, zoals uw website, uw documentatie of een supportportaal. Elke link heeft een **Titel** en een **Koppeling** (een URL, plaatshouder `https://link.com`), en u herschikt ze door te slepen. Zonder links zegt de tabel waarvoor ze dienen, met **Koptekstkoppeling toevoegen** eronder.
 
-### Beschrijving van de overzichtspagina
+### Introductietekst
 
-**Beschrijving overzichtspagina** is het eerste op het overzicht van de statuspagina, boven de aankondigingen, de algemene status en uw resources. **Beschrijving bewerken** opent een markdownveld. Gebruik het voor een zin context: wat deze pagina beslaat en waar men terechtkan voor support. Een afbeelding die u erin zet, wordt aan elke bezoeker van de pagina getoond.
+**Introductietekst** is het eerste wat bezoekers lezen op het overzicht van de statuspagina, boven de aankondigingen, de algemene status en uw resources. **Introductietekst bewerken** opent een markdownveld. Vroeger heette het **Beschrijving overzichtspagina**. Gebruik het voor een zin context: wat deze pagina beslaat en waar men terechtkan voor support. Een afbeelding die u erin zet, wordt aan elke bezoeker van de pagina getoond.
+
+### Drie beschrijvingen, drie lezers
+
+Een statuspagina heeft drie beschrijvingen, elk genoemd naar wie ze leest:
+
+| Veld | Waar u het instelt | Wie het leest |
+| --- | --- | --- |
+| **Interne beschrijving** | De kaart **Statuspaginadetails** op het **Overzicht** van de pagina | Alleen uw team. Bezoekers zien het nooit. |
+| **Zoekmachinebeschrijving** | **Titel en zoekmachinebeschrijving**, onder **Meer instellingen** op **Huisstijl** | Zoekmachines en linkvoorbeelden. |
+| **Introductietekst** | **Introductietekst** op **Huisstijl** | Bezoekers, bovenaan de statuspagina. |
+
+Om te wijzigen wat bezoekers op de pagina lezen, bewerkt u de **Introductietekst**.
 
 ### Footer
 
-- **Copyrightinformatie**: **Edit Copyright** opent één veld, **Copyrightinformatie**, met de plaatshouder `Acme, Inc.`.
+- **Copyrightinformatie**: **Copyright bewerken** opent één veld, **Copyrightinformatie**, met de plaatshouder `Acme, Inc.`.
 - **Footerlinks**: hetzelfde paar **Titel** en **Koppeling** als bij de koptekstlinks, herschikt door te slepen en toegevoegd met **Footerlink toevoegen**.
 
 Koptekstlinks zijn voor navigatie; footerlinks zijn voor de kleine lettertjes, zoals juridische informatie, privacy en voorwaarden.
 
 ### Meer instellingen
 
-De laatste sectie van de pagina staat ingeklapt onder **Meer instellingen**, omdat weinig mensen ooit wijzigen wat erin staat. Ingeklapt noemt de kop de vier secties (**Standaard balkkleur**, **Regels voor balkkleuren**, **Talen** en **Indexering door zoekmachines**) en toont hij elke sectie die afwijkt van hoe een nieuwe statuspagina begint: een andere standaard balkkleur dan het groen waarmee elke pagina begint, andere regels voor balkkleuren dan de aanbevolen, een andere standaardtaal dan Engels, een kortere lijst talen, of indexering door zoekmachines die uit staat. Klik erop om hem te openen: het is één kaart, met de secties onder elkaar, elk met een eigen titel, gescheiden door scheidingslijnen.
+De laatste sectie van de pagina staat ingeklapt onder **Meer instellingen**, omdat weinig mensen ooit wijzigen wat erin staat. Ingeklapt noemt de kop de eerste vier secties (**Titel en zoekmachinebeschrijving**, **Favicon**, **Standaard balkkleur** en **Regels voor balkkleuren**), dan hoeveel er nog meer zijn (**Talen** en **Indexering door zoekmachines**), en toont hij elke sectie die afwijkt van hoe een nieuwe statuspagina begint: een paginatitel of zoekmachinebeschrijving, een favicon, een andere standaard balkkleur dan het groen waarmee elke pagina begint, andere regels voor balkkleuren dan de aanbevolen, een andere standaardtaal dan Engels, een kortere lijst talen, of indexering door zoekmachines die uit staat. Klik erop om hem te openen: het is één kaart, met de secties onder elkaar, elk met een eigen titel, gescheiden door scheidingslijnen.
+
+**Titel en zoekmachinebeschrijving, en favicon.** U stelt ze eenmaal in, als het al nodig is, en geen van beide is wat bezoekers op de pagina lezen: dat is de **Introductietekst**.
+
+- **Titel en zoekmachinebeschrijving**: de naam van de pagina in het browsertabblad en in e-mails aan abonnees, en de beschrijving die zoekmachines tonen. **Bewerken** opent **Paginatitel** (plaatshouder `e.g., Acme Status`) en **Zoekmachinebeschrijving**. Zoekmachines en linkvoorbeelden tonen deze teksten, dus schrijf ze voor een klant, niet voor uw team.
+- **Favicon**: **Favicon bewerken** opent de upload **Favicon**: het kleine pictogram in het browsertabblad.
 
 **Kleuren van de geschiedenisgrafiek.** Naast het **Thema** zijn dit de enige ingebouwde kleurinstellingen van een statuspagina. Elke balk van de uptimegeschiedenis is een dag.
 
-- **Standaard balkkleur**: **Edit Default Bar Color** opent de kiezer **Standaard balkkleur**. Het is de kleur van een dag waarop geen balkkleurregel past. Elke nieuwe statuspagina begint met groen.
+- **Standaard balkkleur**: **Standaardkleur van balk bewerken** opent de kiezer **Standaard balkkleur**. Het is de kleur van een dag waarop geen balkkleurregel past. Elke nieuwe statuspagina begint met groen.
 - **Regels voor balkkleuren**: een geordende tabel met regels die u door te slepen sorteert. Elke regel heeft **Wanneer uptime % groter is dan of gelijk is aan** en **Gebruik dan deze balkkleur**; de kolommen van de tabel heten `When Uptime Percent >=` en `Then, Bar Color is`. De regels worden van boven naar beneden gecontroleerd, en de eerste die de uptime van een dag bereikt, bepaalt de kleur; houd hogere percentages dus boven lagere: een regel onder een regel met hetzelfde of een lager percentage kleurt nooit een dag. De kleur van een nieuwe regel is al gekozen, een die de andere regels nog niet gebruiken; kies in plaats daarvan de kleur die u wilt.
 - **Voorbeeld van balkkleuren**: elke kleur die een dag kan krijgen, zoals de meeste mensen die zien (**Volledig kleurenzicht**) en zoals mensen met rood-groenkleurenblindheid die zien (**Deuteranopie (rood-groen)**, **Protanopie (rood-groen)**). Het waarschuwt wanneer twee kleuren er voor hen hetzelfde uitzien en wanneer een regel nooit een dag kleurt.
 
@@ -101,7 +118,7 @@ Een dag waarvoor de pagina geen gegevens heeft, wordt altijd grijs met diagonale
 
 De uptime van een dag wordt gemeten over het deel van de dag waarvoor gegevens zijn, en telt de statussen die bij **Telt als downtime** zijn gekozen. De aanbevolen kleuren verschillen in helderheid én in tint, zodat mensen met rood-groenkleurenblindheid, ongeveer één op de twaalf mannen, ze uit elkaar kunnen houden; het groen van Operational en het rood van Offline waarmee monitorstatussen beginnen, zien er voor hen bijna hetzelfde uit. Een pagina die vóór deze regels, of via de API of Terraform, is gemaakt, heeft geen regels tot u er een toevoegt: een lege tabel **Regels voor balkkleuren** en **Voorbeeld van balkkleuren** bieden allebei **Aanbevolen regels gebruiken** aan. Stuur via de API `"miscDataProps": {"addRecommendedBarColorRules": true}` mee met het verzoek dat de statuspagina maakt.
 
-Hoeveel dagen de grafiek beslaat, stelt u hier niet in. Dat is **Uptimegeschiedenis** op de kaart **Wat uw statuspagina toont** onder **Geavanceerd → Geavanceerde instellingen**, van 1 tot 90 dagen. Welke monitorstatussen als down tellen, is **Telt als downtime**, in dezelfde rij van die kaart.
+Hoeveel dagen de grafiek beslaat, stelt u hier niet in. Dat is **Uptimegeschiedenis** op de kaart **Wat uw statuspagina toont** onder **Geavanceerd → Instellingen**, van 1 tot 90 dagen. Welke monitorstatussen als down tellen, is **Telt als downtime**, in dezelfde rij van die kaart.
 
 **Talen.** De sectie **Talen** stelt de taalkeuze in die bezoekers in de footer van de pagina krijgen. **Talen bewerken** opent twee velden:
 
@@ -110,7 +127,7 @@ Hoeveel dagen de grafiek beslaat, stelt u hier niet in. Dat is **Uptimegeschiede
 | **Standaardtaal** | De taal die bezoekers bij hun eerste bezoek zien, gekozen uit een lijst die elke taal in de eigen taal en in het Engels noemt (`Deutsch (German)`). Standaard is dat Engels, en bezoekers kunnen altijd wisselen via de footer. Abonnees krijgen hun berichten ook in deze taal, tenzij ze de pagina in een andere taal lazen toen ze zich abonneerden. |
 | **Ingeschakelde talen** | Een meervoudige selectie, plaatshouder `All languages`. Laat die leeg en elke ondersteunde taal wordt aangeboden; kies er een paar en de footer toont alleen die. |
 
-OneUptime wordt geleverd met zeventien talen: Engels, Duits, Frans, Spaans, Italiaans, Portugees, Nederlands, Deens, Noors, Zweeds, Russisch, Japans, Koreaans, Chinees (vereenvoudigd), Chinees (traditioneel), Hindi en Perzisch. Perzisch lees je van rechts naar links, dus een pagina in het Perzisch is vanaf rechts opgebouwd, vanaf het eerste moment als Perzisch de standaardtaal is. De uptimebalken beginnen nog steeds links met de oudste dag.
+OneUptime wordt geleverd met achttien talen: Engels, Duits, Frans, Spaans, Italiaans, Portugees, Nederlands, Deens, Noors, Zweeds, Russisch, Japans, Koreaans, Chinees (vereenvoudigd), Chinees (traditioneel), Hindi, Perzisch en Arabisch. Perzisch en Arabisch lees je van rechts naar links, dus een pagina in een van die talen is vanaf rechts opgebouwd, vanaf het eerste moment als die taal de standaardtaal is. De uptimebalken beginnen nog steeds links met de oudste dag.
 
 **Indexering door zoekmachines.** Eén schakelaar, **Zoekmachines toestaan deze statuspagina te indexeren**, bepaalt of Google, Bing en andere zoekmachines de pagina mogen opnemen. Hij staat standaard aan. Er is geen knop **Bewerken**: de schakelaar wordt opgeslagen op het moment dat u hem omzet. Zet hem uit en de pagina wordt geserveerd met `noindex, nofollow` (een robots-metatag en een header `X-Robots-Tag`); iedereen met de link kan de pagina nog steeds openen. Zoekmachines kunnen een paar weken nodig hebben om een pagina te laten vallen die ze al hebben geïndexeerd. De schakelaar geldt alleen voor de pagina op haar aangepaste domeinen. Haar voorbeeld-URL wordt altijd geserveerd met `noindex, nofollow`, dus een statuspagina verschijnt pas in zoekresultaten zodra ze een aangepast domein heeft.
 
@@ -119,7 +136,7 @@ OneUptime wordt geleverd met zeventien talen: Engels, Duits, Frans, Spaans, Ital
 
 ## Uptimepercentage en downtimestatussen
 
-Beide staan in de rij **Uptimegeschiedenis** van de kaart **Wat uw statuspagina toont** onder **Statuspagina's → uw pagina → Geavanceerd → Geavanceerde instellingen** (`{id}/settings`). Er is geen knop **Bewerken**: elke instelling wordt opgeslagen op het moment dat u haar wijzigt.
+Beide staan in de rij **Uptimegeschiedenis** van de kaart **Wat uw statuspagina toont** onder **Statuspagina's → uw pagina → Geavanceerd → Instellingen** (`{id}/settings`). Er is geen knop **Bewerken**: elke instelling wordt opgeslagen op het moment dat u haar wijzigt.
 
 - **Totaal uptimepercentage weergeven**: een schakelaar, standaard uit. Zolang hij aan staat, kiest **Precisie** ernaast hoeveel decimalen het percentage toont: `99%`, `99.9%`, `99.99%` (de standaard) of `99.999%`. Op OneUptime Cloud vereist het aanzetten van het percentage het plan **Scale**; de precisie ervan is in elk plan te wijzigen.
 - **Telt als downtime**: de monitorstatussen, als gekleurde labels, waarvan de tijd op deze pagina tegen de uptime telt. Hier bepaalt u bijvoorbeeld of een verminderde status tegen de uptime telt. Er blijft altijd minstens één status gekozen.
@@ -153,20 +170,20 @@ Op OneUptime Cloud vereist het toevoegen of wijzigen van een ervan het plan **Gr
 
 Standaard is een statuspagina bereikbaar op de voorbeeld-URL op het scherm **Overzicht** ervan. Om haar op uw eigen hostnaam te zetten, gaat u naar **Statuspagina's → uw pagina → Huisstijl → Aangepaste domeinen** (`{id}/domains`).
 
-De kaart **Aangepaste domeinen** zegt wat u moet doen: laat het CNAME-record van elk domein naar het statuspagina-CNAME-record van uw installatie wijzen, en OneUptime geeft het SSL-certificaat van het domein uit en verlengt het voor u. Zonder iets ingesteld zegt de tabel **Geen aangepaste domeinen gevonden**, met **Statuspagina Domein aanmaken** eronder. De tabel heeft twee kolommen, **Domein** en **Status**, en filters voor **Domein**, **CNAME geldig** en **SSL geprovisioneerd**.
+De kaart **Aangepaste domeinen** zegt wat u moet doen: laat het CNAME-record van elk domein naar het statuspagina-CNAME-record van uw installatie wijzen, en OneUptime geeft het SSL-certificaat van het domein uit en verlengt het voor u. Zonder iets ingesteld zegt de tabel **Nog geen aangepaste domeinen**, met **Aangepast domein toevoegen** eronder. De tabel heeft twee kolommen, **Domein** en **Status**, en filters voor **Domein**, **CNAME geldig** en **SSL geprovisioneerd**.
 
-De pagina op uw domein zetten kost drie stappen, en alleen de eerste twee zijn voor u:
+De pagina op uw domein zetten kost drie stappen, allemaal op deze pagina, en alleen de eerste twee zijn voor u:
 
-1. **Het domein toevoegen**: een subdomein en een van uw geverifieerde domeinen.
-2. **Het CNAME-record ervan toevoegen** bij uw DNS-provider. Het dialoogvenster **DNS-instelling** toont het record zodra u het domein toevoegt.
-3. **Het gratis SSL-certificaat wordt automatisch uitgegeven** zodra het record is gevonden. Er is geen knop om op te drukken.
+1. **Het domein toevoegen**: typ het adres dat mensen gaan openen, zoals `status.yourcompany.com`.
+2. **De DNS-records ervan toevoegen** bij uw DNS-provider. Het dialoogvenster **DNS-instelling** toont ze: een CNAME-record voor het adres en, de eerste keer dat het project een domein gebruikt, een TXT-record dat laat zien dat het domein van het project is.
+3. **Het gratis SSL-certificaat wordt automatisch uitgegeven** zodra de records zijn gevonden. Er is geen knop om op te drukken.
 
 ```mermaid title="Van een nieuw aangepast domein naar HTTPS"
 flowchart TB
-    A["Het domein toevoegen"] --> B["DNS-instelling toont het CNAME-record"]
-    B --> C["Het record toevoegen bij uw DNS-provider"]
-    C --> D{"Record gevonden?"}
-    D -->|"Nog niet"| E["Nu controleren, of de controle elke 15 minuten"]
+    A["Het adres typen"] --> B["DNS-instelling toont de records"]
+    B --> C["Ze toevoegen bij uw DNS-provider"]
+    C --> D{"Records gevonden?"}
+    D -->|"Nog niet"| E["Nu controleren zegt wat het vond"]
     E --> D
     D -->|"Ja"| F["Domein geverifieerd"]
     F --> G["Gratis certificaat besteld bij Let's Encrypt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Voordat u begint
 
-- **Het bovenliggende domein moet geverifieerd zijn.** De keuzelijst **Domein** toont alleen de domeinen die zijn geverifieerd onder **Projectinstellingen → Geavanceerd → Domeinen**, waar u met een TXT-record bewijst dat een domein van u is. De link **Domein toevoegen** naast het veld opent die pagina in een nieuw tabblad.
-- **Uw installatie heeft een statuspagina-CNAME-record nodig.** OneUptime Cloud heeft er een. Stel het bij een zelfgehoste installatie in op een hostnaam die naar uw OneUptime-server wijst (een A-record), en zorg dat de server antwoordt op poort 80, waar Let's Encrypt hem controleert. Zonder dat record zeggen de kaart en het dialoogvenster **DNS-instelling** "Custom Domains not enabled for this OneUptime installation" in plaats van een record te tonen.
+- **Uw installatie heeft een statuspagina-CNAME-record nodig.** OneUptime Cloud heeft er een. Stel het bij een zelfgehoste installatie in op een hostnaam die naar uw OneUptime-server wijst (een A-record), en zorg dat de server antwoordt op de poorten 80 en 443: daar bereiken bezoekers en Let's Encrypt elk aangepast domein. Zonder dat record zeggen de kaart en het dialoogvenster **DNS-instelling** "Custom Domains not enabled for this OneUptime installation" in plaats van een record te tonen.
+- **Een zelfgehoste server wordt eerst gecontroleerd.** **Aangepast domein toevoegen** en **DNS-instelling** zeggen onder "This server is not ready for custom domains yet" wat de server nog nodig heeft voordat een aangepast domein kan werken: of de instelling voor het CNAME-record is ingesteld, of de hostnaam ervan wordt omgezet, of hij deze OneUptime bereikt op poort 80 en verbindingen accepteert op poort 443, en of de server gratis certificaten uitgeeft. Elke regel zegt wat u waar moet wijzigen. De controles draaien vanaf de server zelf, dus mensen buiten uw netwerk moeten de hostnaam via dezelfde poorten kunnen bereiken.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Het domein toevoegen
 
 :::steps
-#### Statuspagina Domein aanmaken openen
+#### Aangepast domein toevoegen openen
 
-Klik op **Aangepaste domeinen** op **Statuspagina Domein aanmaken**. Het dialoogvenster bestaat uit één pagina.
+Klik op **Aangepaste domeinen** op **Aangepast domein toevoegen**. Het dialoogvenster vraagt om één ding.
 
-#### Het subdomein invullen
+#### Het adres typen
 
-Vul in **Subdomein** (plaatshouder `status (leave blank for root)`) alleen het label in, zoals `status`, niet de volledige hostnaam. Laat het leeg, of vul `@` in, om het hoofddomein (apex) te gebruiken.
-
-#### Het domein kiezen
-
-Kies in **Domein** (plaatshouder `Select domain`) een van uw geverifieerde domeinen. Een domein dat u niet hebt geverifieerd, staat er niet tussen, omdat het zou worden geweigerd.
+Typ in **Domein** (plaatshouder `status.example.com`) het volledige adres dat mensen gaan openen, zoals `status.yourcompany.com`. Een geplakte link werkt ook: alleen de hostnaam ervan wordt bewaard. Om het hoofddomein te gebruiken, typt u gewoon het domein zelf.
 
 #### Het gratis certificaat houden, of uw eigen uploaden
 
-**Meer velden** is ingeklapt, en de kop zegt welk certificaat het domein gaat gebruiken: "We geven een gratis SSL-certificaat uit voor dit domein en verlengen het automatisch." Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak dan het **Certificaat** en de **Privésleutel van certificaat** in PEM-formaat. Beide zijn dan verplicht.
+**Meer velden** is ingeklapt, en de kop zegt welk certificaat het domein gaat gebruiken: "We geven een gratis SSL-certificaat uit voor dit domein en verlengen het automatisch." Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak dan het **Certificaat** en de **Privésleutel van certificaat** in PEM-formaat. Beide zijn dan verplicht. De sleutel wordt versleuteld opgeslagen en nooit meer getoond. Een certificaat en een sleutel die niet bij elkaar horen, worden geweigerd, met de reden onder het veld dat niet klopt.
 
-#### Het domein aanmaken
+#### Doorgaan
 
-Klik op **Statuspagina Domein aanmaken**. Het dialoogvenster sluit en de **DNS-instelling** van het nieuwe domein opent, met het record dat u moet toevoegen.
+Klik op **Doorgaan**. Als het project het domein waarop het adres staat al heeft geverifieerd, wordt het domein toegevoegd en opent de **DNS-instelling** ervan, met het CNAME-record dat u moet toevoegen. Zo niet, dan voegt OneUptime dat domein toe aan **Projectinstellingen → Geavanceerd → Domeinen** en opent de **DNS-instelling** met beide records, zodat u het domein meteen daar verifieert, zonder de pagina te verlaten.
 :::
 
-De volledige naam van een domein ligt vast zodra u het toevoegt, dus **Bewerken** wijzigt alleen het certificaat ervan. Om een ander subdomein te gebruiken, voegt u dat domein toe en verwijdert u het oude. Een naam die een dashboard of een formulier al gebruikt, in welk project ook, wordt geweigerd: één domein toont één statuspagina, dashboard of formulier.
+De volledige naam van een domein ligt vast zodra u het toevoegt, dus **Bewerken** wijzigt alleen het certificaat ervan. Bij een domein dat uw eigen certificaat aanbiedt, is **Privésleutel van certificaat** leeg in het venster **Bewerken**: laat het leeg om de opgeslagen sleutel te behouden, wat genoeg is voor een certificaat dat met dezelfde sleutel is verlengd, of plak een nieuwe sleutel. Bij een domein met het gratis certificaat vraagt het aanzetten van **Aangepast certificaat uploaden** om de sleutel. Om een ander adres te gebruiken, voegt u dat toe en verwijdert u het oude. Een naam die een dashboard of een formulier al gebruikt, in welk project ook, wordt geweigerd: één domein toont één statuspagina, dashboard of formulier.
+
+Een domein aan het project toevoegen vereist de machtiging om projectdomeinen aan te maken (**Create Domain**, of Projecteigenaar of Projectbeheerder), en het verifiëren vereist **Edit Domain**. Zonder die machtigingen zegt het dialoogvenster wie het kan doen.
 
 ### DNS-instelling en verificatie
 
-Het dialoogvenster **DNS-instelling** toont het record dat u bij uw DNS-provider toevoegt, één veld per rij, elk met een kopieerknop:
+Het dialoogvenster **DNS-instelling** toont elk record dat nog nodig is bij uw DNS-provider, één veld per rij, elk met een kopieerknop:
 
-| Veld | Wat u invult |
-| ----- | ------------- |
-| **Type** | `CNAME` |
-| **Naam** | Het volledige domein dat u hebt toegevoegd, bijvoorbeeld `status.yourcompany.com` |
-| **Waarde** | Het statuspagina-CNAME-record van uw installatie |
+| Record | **Type** | **Naam** | **Waarde** |
+| ------ | -------- | -------- | --------- |
+| Laat zien dat het domein van het project is, totdat het is geverifieerd | `TXT` | Het domein, bijvoorbeeld `yourcompany.com` | De verificatietekst ervan, `oneuptime-verification-…` |
+| Laat het adres naar OneUptime wijzen | `CNAME` | Het volledige adres, bijvoorbeeld `status.yourcompany.com` | Het statuspagina-CNAME-record van uw installatie |
+
+U voegt het TXT-record één keer per domein toe: elk later adres op dat domein heeft alleen zijn CNAME-record nodig. Voor een adres onder het domein staan de twee op verschillende namen, omdat een naam met een CNAME-record geen ander record kan hebben; voor het hoofddomein zelf staat het ALIAS- of CNAME-flattening-record naast het TXT-record.
 
 > [!NOTE]
 > Voor een hoofddomein, zonder subdomein, voegt het dialoogvenster een opmerking toe: veel DNS-providers staan daar geen CNAME-record toe. Gebruik in plaats daarvan het ALIAS-, ANAME- of CNAME-flattening-record van uw provider, met dezelfde waarde.
 
-OneUptime controleert elk niet-geverifieerd domein elke 15 minuten en verifieert het uwe zodra het record live is, of u nu terugkomt of niet. Om meteen te controleren, klikt u op **Nu controleren**:
+Klik op **Nu controleren** om de records meteen op te zoeken. Het controleert eerst het TXT-record en voegt, zodra dat is gevonden, het domein toe aan de statuspagina en controleert het CNAME-record ervan. Elk record toont dan zijn eigen status, **Gevonden**, **Verkeerde waarde**, **Nog niet gevonden** of **Kon niet controleren**, en daaronder wat OneUptime heeft opgezocht en wat er terugkwam, met wat u moet wijzigen:
 
-- **Het record is nog niet gevonden.** Het dialoogvenster blijft open en zegt naar welk record het zocht. Een nieuw DNS-record kan even nodig hebben om zichtbaar te worden: klik later nog eens op **Nu controleren**, of laat het aan de controle elke 15 minuten over.
-- **Het record is gevonden.** Het dialoogvenster zegt "Uw CNAME-record is geverifieerd." en wat er daarna met het certificaat gebeurt. Het gratis certificaat wordt op dat moment besteld.
+- "We hebben het CNAME-record van status.yourcompany.com opgezocht en niets gekregen." Het record is er nog niet, of nog niet zichtbaar: een nieuw record kan even nodig hebben om zichtbaar te worden.
+- "We hebben het CNAME-record van status.yourcompany.com opgezocht en other.example.net gekregen, maar verwachtten oneuptime.yourcompany.com." Het record wijst ergens anders heen: wijzig de waarde ervan.
+- "We hebben het CNAME-record van status.yourcompany.com opgezocht en niets gekregen, maar de naam antwoordt met het adres 203.0.113.10." De naam heeft een A-record, of de DNS-provider ervan leidt hem via een proxy of vlakt hem af (de oranje wolk van Cloudflare doet dat), waardoor het CNAME-record voor iedereen verborgen blijft: vervang het A-record, of zet de naam op DNS only.
 
-Zolang een domein niet is geverifieerd en het certificaat er niet is, heeft de rij ervan een actie **DNS-instelling** die hetzelfde dialoogvenster opent. Bij een geverifieerd domein waarvan de certificaatbestelling steeds mislukt, of waarvan het certificaat is verlopen, bestelt **Nu controleren** daar opnieuw en toont het waarom de laatste bestelling mislukte. Het bestelt hoogstens één keer per domein per 15 minuten; daartussen blijft OneUptime het zelf opnieuw proberen.
+OneUptime volgt de hele CNAME-keten, dus een record dat naar een eigen naam wijst, die op zijn beurt naar het record van uw installatie wijst, telt ook. Net als een naam waarvan de verzoeken OneUptime bereiken, ook als de DNS-provider ervan het CNAME-record verbergt.
+
+Zodra het CNAME-record is gevonden, zegt het dialoogvenster "Uw CNAME-record is geverifieerd." en wat er daarna met het certificaat gebeurt. Het gratis certificaat wordt op dat moment besteld. Als verzoeken aan het adres OneUptime nog steeds niet bereiken, bijvoorbeeld omdat een proxy voor een zelfgehoste server het adres niet doorgeeft, zegt het dialoogvenster dat: het certificaat kan pas worden uitgegeven als ze dat wel doen.
+
+OneUptime controleert het CNAME-record van elk niet-geverifieerd domein elke 15 minuten en verifieert het uwe zodra het live is, of u nu terugkomt of niet. Zolang een domein niet is geverifieerd en het certificaat er niet is, heeft de rij ervan een actie **DNS-instelling** die hetzelfde dialoogvenster opent. Bij een geverifieerd domein waarvan de certificaatbestelling steeds mislukt, of waarvan het certificaat is verlopen, bestelt **Nu controleren** daar opnieuw en toont het waarom de laatste bestelling mislukte. Het bestelt hoogstens één keer per domein per 15 minuten; daartussen blijft OneUptime het zelf opnieuw proberen.
 
 ### SSL-certificaten
 
@@ -265,7 +286,7 @@ Het dialoogvenster ervan, **Reissue SSL Certificate for this Status Page**, vraa
 
 De actie verschijnt niet bij een domein dat een door u geüpload certificaat gebruikt: er is geen Let's Encrypt-certificaat om opnieuw uit te geven, dus upload in plaats daarvan een nieuw door het domein te bewerken. Ze verschijnt ook niet voordat het eerste certificaat van het domein is besteld, wat vanzelf gebeurt zodra het CNAME-record ervan is geverifieerd.
 
-Dezelfde knop, met dezelfde limiet van 24 uur, staat bij de aangepaste domeinen van dashboards onder **Dashboards → uw dashboard → Huisstijl → Aangepaste domeinen**, die net zo werken als aangepaste domeinen van statuspagina's: zie [Delen en publieke dashboards](/docs/dashboards/sharing#aangepaste-domeinen).
+Dezelfde knop, met dezelfde limiet van 24 uur, staat bij de aangepaste domeinen van dashboards onder **Dashboards → uw dashboard → Openbare link → Aangepaste domeinen**, die net zo werken als aangepaste domeinen van statuspagina's: zie [Delen en publieke dashboards](/docs/dashboards/sharing#aangepaste-domeinen).
 
 ### De kolom Status van het domein lezen
 
@@ -283,7 +304,7 @@ De kolom **Status** zegt hoe ver elk domein op weg is naar HTTPS, in een van ach
 | Geverifieerd. Gebruikt de HTTPS van uw eigen proxy. | Op een zelfgehoste installatie zonder Let's Encrypt-accountsleutel is het record geverifieerd en is het domein bereikbaar. Het HTTPS ervan is aan uw eigen proxy, tenzij u een certificaat uploadt. |
 
 :::details Een domein blijft lang na het toevoegen van het record op "Wachten op DNS" staan
-Controleer of de naam van het record het volledige domein is, zoals `status.yourcompany.com`, en of de waarde precies overeenkomt met het CNAME-record van uw installatie. Gebruik op een hoofddomein een ALIAS-, ANAME- of afgevlakt CNAME-record. Klik daarna op **Nu controleren** in **DNS-instelling**.
+Open **DNS-instelling** en klik op **Nu controleren**: onder het record staat wat OneUptime heeft opgezocht en wat er terugkwam. Controleer of de naam van het record het volledige domein is, zoals `status.yourcompany.com`, en of de waarde overeenkomt met het CNAME-record van uw installatie. Staat er dat de naam antwoordt met een adres, dan heeft de naam een A-record of leidt de DNS-provider hem via een proxy: vervang het A-record, of zet de naam op DNS only. Gebruik op een hoofddomein een ALIAS-, ANAME- of afgevlakt CNAME-record.
 :::
 
 :::details De kolom Status zegt dat er geen gratis certificaat kon worden uitgegeven
@@ -292,15 +313,15 @@ Zoek op uw domein naar een CAA-record dat `letsencrypt.org` buitensluit, en cont
 
 ### Wie mag controleren en opnieuw uitgeven
 
-**Nu controleren**, het bestellen van het certificaat van een domein en **Reissue SSL** wijzigen het domein, dus daarvoor is de machtiging nodig om het te bewerken: **Edit Status Page Domain**, of een rol die die machtiging bevat (Project Owner, Project Admin, Project Member, Status Page Admin of Status Page Member).
+**Nu controleren**, het bestellen van het certificaat van een domein en **Reissue SSL** wijzigen het domein, dus daarvoor is de machtiging nodig om het te bewerken: **Edit Status Page Domain**, of een rol die die machtiging bevat (Projecteigenaar, Projectbeheerder, Projectlid, Statuspaginabeheerder of Statuspaginalid).
 
-Wie het domein alleen mag lezen, zoals een Viewer of een Status Page Viewer, ziet nog steeds de kolom **Status** en het toe te voegen record in **DNS-instelling**. Voor hen zijn **Nu controleren** en **Reissue SSL** vergrendeld, en ze zeggen welke machtiging nodig is. OneUptime blijft hoe dan ook elk domein controleren en het certificaat ervan zelf bestellen.
+Wie het domein alleen mag lezen, zoals een Kijker of een Statuspaginakijker, ziet nog steeds de kolom **Status** en het toe te voegen record in **DNS-instelling**. Voor hen zijn **Nu controleren** en **Reissue SSL** vergrendeld, en ze zeggen welke machtiging nodig is. OneUptime blijft hoe dan ook elk domein controleren en het certificaat ervan zelf bestellen.
 
-Hetzelfde geldt voor API-sleutels. Een sleutel die domeinen van statuspagina's alleen mag lezen, kan `verify-cname`, `order-ssl` of `reissue-ssl` op `/status-page-domain` niet aanroepen. Geef hem **Read Status Page Domain** en **Edit Status Page Domain** als hij dat nodig heeft.
+Hetzelfde geldt voor API-sleutels. Een sleutel die domeinen van statuspagina's alleen mag lezen, kan `verify-cname`, `check-dns`, `order-ssl` of `reissue-ssl` op `/status-page-domain` niet aanroepen. Geef hem **Read Status Page Domain** en **Edit Status Page Domain** als hij dat nodig heeft. Als het record niet is gevonden, weigert `verify-cname` met wat het heeft opgezocht en wat er terugkwam, in de woorden die **DNS-instelling** toont; `check-dns` geeft hoe dan ook antwoord voor elk record dat het heeft opgezocht.
 
 ## Powered by OneUptime
 
-De regel "Powered by OneUptime" is geen huisstijlinstelling. Hij heeft een eigen kaart, **Powered by OneUptime**, ingeklapt onder **Meer instellingen** onder de kaart **Wat uw statuspagina toont** onder **Statuspagina's → uw pagina → Geavanceerd → Geavanceerde instellingen** (`{id}/settings`): **'Powered By OneUptime'-branding weergeven**, standaard aan. Zet hem uit om de regel te verbergen; hij wordt meteen opgeslagen. Op OneUptime Cloud vereist het verbergen het plan **Scale**. Zelf gehost hoort het verbergen bij de Enterprise Edition: in de Community Edition toont elke statuspagina de regel.
+De regel "Powered by OneUptime" is geen huisstijlinstelling. Hij heeft een eigen kaart, **Powered by OneUptime**, ingeklapt onder **Meer instellingen** onder de kaart **Wat uw statuspagina toont** onder **Statuspagina's → uw pagina → Geavanceerd → Instellingen** (`{id}/settings`): **'Powered By OneUptime'-branding weergeven**, standaard aan. Zet hem uit om de regel te verbergen; hij wordt meteen opgeslagen. Op OneUptime Cloud vereist het verbergen het plan **Scale**. Zelf gehost hoort het verbergen bij de Enterprise Edition: in de Community Edition toont elke statuspagina de regel.
 
 ## Volgende stappen
 

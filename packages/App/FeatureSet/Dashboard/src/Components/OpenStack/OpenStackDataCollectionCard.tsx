@@ -1,4 +1,5 @@
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -6,7 +7,6 @@ import ObjectID from "Common/Types/ObjectID";
 import OpenStackCollectionMethod from "Common/Types/OpenStack/OpenStackCollectionMethod";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Detail from "Common/UI/Components/Detail/Detail";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -33,6 +33,10 @@ import {
   isOpenStackProbeCollected,
   readOpenStackNames,
 } from "./OpenStackProbeCollectionView";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * How this cloud's data reaches OneUptime, on its Settings page: collected by a probe with the
@@ -103,7 +107,7 @@ const OpenStackDataCollectionCard: FunctionComponent<ComponentProps> = (
   }, [props.modelId.toString()]);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <DetailListSkeleton />;
   }
 
   if (error) {
@@ -228,8 +232,7 @@ const OpenStackDataCollectionCard: FunctionComponent<ComponentProps> = (
                     return (
                       <span>
                         {item.collectionProbe?.name ||
-                          item.collectionProbeId?.toString() ||
-                          "—"}
+                          item.collectionProbeId?.toString() || <EmptyValue />}
                       </span>
                     );
                   },
@@ -245,13 +248,17 @@ const OpenStackDataCollectionCard: FunctionComponent<ComponentProps> = (
                           ? translator.translateTemplate(
                               "User {{user}}, on project {{project}}",
                               {
-                                user: item.keystoneUsername || "—",
-                                project: item.projectName || "—",
+                                user: item.keystoneUsername || EMPTY_VALUE_MARK,
+                                project: item.projectName || EMPTY_VALUE_MARK,
                               },
                             )
                           : translator.translateTemplate(
                               "Application credential {{id}}",
-                              { id: item.applicationCredentialId || "—" },
+                              {
+                                id:
+                                  item.applicationCredentialId ||
+                                  EMPTY_VALUE_MARK,
+                              },
                             )}
                       </span>
                     );
@@ -292,7 +299,7 @@ const OpenStackDataCollectionCard: FunctionComponent<ComponentProps> = (
                       <span className="break-words">
                         {readOpenStackNames(item.collectionRegions).join(
                           ", ",
-                        ) || "—"}
+                        ) || <EmptyValue />}
                       </span>
                     );
                   },
@@ -434,7 +441,7 @@ const OpenStackDataCollectionCard: FunctionComponent<ComponentProps> = (
             />
             {saveError ? (
               <p className="mt-3 text-sm text-red-700" role="alert">
-                {saveError}
+                <ErrorInSentence message={saveError} showWhereToLook={true} />
               </p>
             ) : (
               <></>

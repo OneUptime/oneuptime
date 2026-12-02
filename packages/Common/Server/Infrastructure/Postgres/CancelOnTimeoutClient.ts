@@ -1,4 +1,7 @@
 import logger from "../../Utils/Logger";
+import Telemetry from "../../Utils/Telemetry";
+import AppMetrics from "../../Utils/Telemetry/AppMetrics";
+import { DatabaseSystemName } from "../../Utils/Telemetry/DatabaseClientSpan";
 import net from "net";
 import { Client, ClientConfig, Query } from "pg";
 
@@ -403,6 +406,10 @@ export default class CancelOnTimeoutClient extends Client {
       // Never sent: out of the queue, and failed, as node-postgres does.
       if (queuedAt >= 0) {
         internals.queryQueue.splice(queuedAt, 1);
+        logger.warn(
+          `A queued Postgres statement timed out after ${timeoutInMs} ms before being sent.`,
+        );
+        CancelOnTimeoutClient.recordTimeoutMetric("queued_timeout");
         settle(new StatementNotSentError(QUERY_READ_TIMEOUT_MESSAGE));
         internals._pulseQueryQueue();
         return;
@@ -410,12 +417,30 @@ export default class CancelOnTimeoutClient extends Client {
 
       // Not running either: whatever happened to it, it is not answered.
       if (internals.activeQuery !== query) {
+        CancelOnTimeoutClient.recordTimeoutMetric("query_timeout");
         settle(new Error(QUERY_READ_TIMEOUT_MESSAGE));
         return;
       }
 
       onAnswerAfterTimeout = this.cancelAfterTimeout(timeoutInMs, settle);
     }, timeoutInMs);
+  }
+
+  private static recordTimeoutMetric(reason: string): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getDbTimeoutCounter === "function"
+      ) {
+        AppMetrics.getDbTimeoutCounter().add(1, {
+          "db.system.name": DatabaseSystemName.Postgres,
+          reason,
+        });
+      }
+    } catch {
+      // Metrics must never break timeout handling.
+    }
   }
 
   /*
@@ -436,6 +461,8 @@ export default class CancelOnTimeoutClient extends Client {
     let cancelOutcome: CancelRequestOutcome | null = null;
     let answerTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
+    CancelOnTimeoutClient.recordTimeoutMetric("query_timeout");
+
     logger.warn(
       `A database statement ran past its ${timeoutInMs} ms timeout (DATABASE_QUERY_TIMEOUT_MS). It is being cancelled on the database, and its connection will be closed.`,
     );
@@ -451,6 +478,7 @@ export default class CancelOnTimeoutClient extends Client {
       clearTimeout(answerTimer);
 
       if (!answer) {
+        CancelOnTimeoutClient.recordTimeoutMetric("cancel_no_answer");
         logger.warn(
           `The database did not answer a statement within ${waitInMs} ms of its cancel (cancel request: ${
             cancelOutcome || "still under way"

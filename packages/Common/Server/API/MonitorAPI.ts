@@ -27,10 +27,152 @@ import CloudResource from "../../Models/DatabaseModels/CloudResource";
 import { CloudEndpointSuggestion } from "../../Types/Cloud/CloudEndpointMatch";
 import { JSONObject } from "../../Types/JSON";
 import CloudEndpointSuggestions from "../Utils/CloudConnection/CloudEndpointSuggestions";
+import MonitorLatestArrivals from "../Utils/Monitor/MonitorLatestArrivals";
+import MonitorRecommendationCoverageQuery from "../Utils/Monitor/MonitorRecommendationCoverageQuery";
+import {
+  MONITOR_RECOMMENDATION_COVERAGE_PATH,
+  MonitorRecommendationCoverageAnswerJSON,
+  MonitorRecommendationCoverageQuestion,
+  readCoverageQuestions,
+} from "../../Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import ImportQueryConversion, {
+  ImportQueryConversionRequest,
+  ImportQueryConversionResult,
+  readImportQueryConversionRequest,
+} from "../Utils/AI/ObservabilityImport/ImportQueryConversion";
+
+/*
+ * Where Import Alerts asks OneUptime AI to convert one query of an alert
+ * rule it previews (issue #7697).
+ */
+export const MONITOR_IMPORT_CONVERT_QUERY_PATH: string =
+  "/import/convert-query-with-ai";
 
 export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
   public constructor() {
     super(Monitor, MonitorService);
+
+    /*
+     * POST /monitor/import/convert-query-with-ai
+     *
+     * One query of a Prometheus, Grafana or Datadog alert rule being
+     * imported that no rule converted, converted by OneUptime AI when the
+     * person asks (ImportQueryConversion): PromQL that returns numbers per
+     * series, checked as the preview checks one, for the person to read
+     * and use. Nothing is created here; each monitor is created through
+     * its own create, afterwards.
+     *
+     * Asking takes the permission to create monitors - it is the import's
+     * create - and AI on for the project. Only the query is sent, from the
+     * person's own file.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_IMPORT_CONVERT_QUERY_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Monitors),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanCreateTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "Converting a query with OneUptime AI takes a role that can create monitors.",
+          });
+
+          const request: ImportQueryConversionRequest =
+            readImportQueryConversionRequest(req.body);
+
+          const result: ImportQueryConversionResult =
+            await ImportQueryConversion.convert({
+              projectId,
+              userId: props.userId,
+              language: request.language,
+              query: request.query,
+              variableNames: [],
+              isForMonitor: true,
+            });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            promQL: result.promQL,
+            explanation: result.explanation,
+          });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/recommendation-coverage
+     *
+     * Which of the project's monitors covers each recommended monitor a
+     * page asks about (#11074): its fingerprints in, a monitor id out for
+     * each covered one (MonitorRecommendationCoverageQuery). A page read
+     * the first 10,000 monitors of each type, every step of each, and
+     * compared them in the browser, so a monitor past them was never seen
+     * to cover anything.
+     *
+     * For a member of the project who may read its monitors; only the
+     * monitors they may read are weighed, as their list was.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_RECOMMENDATION_COVERAGE_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitors.",
+          });
+
+          const questions: Array<MonitorRecommendationCoverageQuestion> =
+            readCoverageQuestions(req.body);
+
+          const covered: Map<string, ObjectID> =
+            await MonitorRecommendationCoverageQuery.findCoveringMonitors({
+              projectId,
+              props,
+              questions,
+            });
+
+          const answer: MonitorRecommendationCoverageAnswerJSON = {
+            covered: {},
+          };
+
+          for (const [key, monitorId] of covered) {
+            answer.covered[key] = monitorId.toString();
+          }
+
+          // A monitor made or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
 
     /*
      * GET /monitor/active-monitor-limit
@@ -318,5 +460,19 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
         }
       },
     );
+  }
+
+  /*
+   * A monitor read through the API - its page, a list, the REST API - shows
+   * its latest heartbeat: a server report's or an incoming request's
+   * arrival kept in Redis, over the row's when it is newer, since the row
+   * is written only every so often (MonitorLatestArrivals, issue #8123). One
+   * Redis round trip per kind, no Postgres statement, and the row's values
+   * where Redis cannot be reached.
+   */
+  protected override async onBeforeSendRecords(
+    records: Array<BaseModel>,
+  ): Promise<void> {
+    await MonitorLatestArrivals.putOverRows(records as Array<Monitor>);
   }
 }

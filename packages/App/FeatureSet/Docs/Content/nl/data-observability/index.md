@@ -1,6 +1,6 @@
 # Data-observability
 
-Data-observability bewaakt de tabellen waar je bedrijf op vertrouwt, in PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks en Athena, en vertelt je wanneer hun gegevens te laat, onvolledig, onjuist of kapot zijn, nog voordat de mensen die ze gebruiken het merken. Het leert zelf het ritme van elke tabel, leest de catalogus van elke database zodat er geen waarde uit vertrekt, en koppelt elk gegevensprobleem aan de pipeline-uitvoering, de deploy of de stroomopwaartse tabel die erachter zit.
+Data-observability bewaakt de tabellen waar je bedrijf op vertrouwt, in PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena en Microsoft Dataverse, en vertelt je wanneer hun gegevens te laat, onvolledig, onjuist of kapot zijn, nog voordat de mensen die ze gebruiken het merken. Het leert zelf het ritme van elke tabel, leest de catalogus van elke database zodat er geen waarde uit vertrekt, en koppelt elk gegevensprobleem aan de pipeline-uitvoering, de deploy of de stroomopwaartse tabel die erachter zit.
 
 Het beantwoordt vier vragen:
 
@@ -37,7 +37,7 @@ flowchart TB
 - **Niets in te stellen per tabel.** Ritmes, planningen en gebruikelijke looptijden worden geleerd uit wat elke tabel en pipeline doet, en een monitor die voor een database wordt aanbevolen, dekt elke tabel erin, ook tabellen die later worden aangemaakt.
 - **Eén waarschuwing per oorzaak.** Een waarschuwing waarvan de stroomopwaartse tabel, pipeline of database al een openstaande waarschuwing heeft, sluit zich als gevolg bij die waarschuwing aan, al bevestigd, zodat een mislukt laadproces maar één keer iemand oproept.
 - **Elke waarschuwing legt zichzelf uit.** Ze rangschikt de waarschijnlijke oorzaak, zegt wat van de tabel afhangt en wie ze beheert, en leert van wat je erover zegt: markeer er een als **Geen probleem** en hetzelfde blijft de volgende keer stil.
-- **OneUptime AI kent je gegevens.** Onderzoeken van gegevenswaarschuwingen beginnen bij de schrijvers, uitvoeringen en stroomopwaartse tabellen van de tabel; via AI vragen, Slack, Microsoft Teams en AI-agents kun je vragen of een tabel actueel is; en een controle kan vanuit een zin worden geschreven. Zie [OneUptime AI en de API](/docs/data-observability/ai-and-api).
+- **OneUptime AI kent je gegevens.** Onderzoeken van gegevenswaarschuwingen beginnen bij de schrijvers, uitvoeringen en herkomst van de tabel; via AI vragen, Slack, Microsoft Teams en AI-agents kun je vragen of een tabel actueel is en waaruit ze is opgebouwd; en een controle kan vanuit een zin worden geschreven. Zie [OneUptime AI en de API](/docs/data-observability/ai-and-api).
 
 ## Voordat je begint
 
@@ -49,16 +49,22 @@ flowchart TB
 :::steps
 ### Koppel een database
 
-Open **Data Observability**, ga naar **Databases** en kies **Een database koppelen**. Kies de engine en geef een alleen-lezen verbindingsreeks op, of de naam van de omgevingsvariabele waaruit je sonde die leest. [Een database koppelen](/docs/data-observability/connect) toont de login van elke engine.
+Open **Data Observability** en kies **Een database koppelen**, op **Overzicht** of op **Databases**. Kies de engine en geef een alleen-lezen verbindingsreeks op, of de naam van de omgevingsvariabele waaruit je sonde die leest. [Een database koppelen](/docs/data-observability/connect) toont de login van elke engine.
 
-### Bekijk de tabellen
+### Zet de aanbevolen waarschuwingen aan
+
+Een database die je koppelt, opent op de pagina **Aanbevolen waarschuwingen**, want niemand hoort iets over haar tabellen zolang er geen aan staat. Voeg de waarschuwingen toe die je wilt: een tabel die te laat is, een tabel waarvan de rijen sterk dalen of ongewoon laag uitvallen, een tabel waarvan de kolommen veranderen, en een database die niet meer rapporteert. Elk is een gewone monitor: on-call, eigenaren, onderhoudsvensters en statuspagina's werken zoals bij elke andere.
+
+### Lees het overzicht
 
 Binnen vijf minuten verschijnen de tabellen onder **Tabellen**, elk met haar rijen, grootte en het moment van de laatste wijziging. De actualiteit van een tabel is bekend zodra ze twee keer is gewijzigd: **Vers** zolang ze haar ritme houdt, **Te laat** zodra ze het mist.
 
-### Voeg de aanbevolen waarschuwingen toe
-
-Kies op **Databases** de optie **Aanbevolen waarschuwingen** voor de database, en voeg de waarschuwingen toe die je wilt: een tabel die te laat is, een tabel waarvan de rijen sterk dalen of ongewoon laag uitvallen, een tabel waarvan de kolommen veranderen, en een database die niet meer rapporteert. Elk is een gewone monitor: on-call, eigenaren, onderhoudsvensters en statuspagina's werken zoals bij elke andere.
+**Overzicht** zegt daarna wat nu iemand nodig heeft, het ergste eerst: een database die niet gelezen kon worden, een pipeline-run die mislukte of te laat is, een controle die faalt of niet kon draaien, een reconciliatie die afweek, en een dataproduct of tabel die te laat is. Elk item zegt wie de eigenaar is en of de waarschuwing openstaat, of dat niemand iets hoort omdat de database geen enkele waarschuwing aan heeft staan, en opent de pagina waar het wordt opgelost. Zolang het project niet is ingericht, toont **Overzicht** de stappen die nog openstaan: waarschuwingen op elke database, eigenaren voor de tabellen, een controle en je pipeline-runs. Het getal naast **Overzicht** in het menu telt wat iemand nodig heeft, en **Problemen**, er direct onder, toont ze allemaal, een pagina tegelijk, gefilterd op soort, database, eigenaar (of **Geen eigenaar**) en of er een waarschuwing openstaat. Elk getal op het **Overzicht** opent zijn lijst: **Aandacht nodig** opent **Problemen**, **Late tabellen** opent **Tabellen** met alleen de late, en **Mislukte controles** opent **Controles** met alleen de mislukte.
 :::
+
+## Waar je wat vindt
+
+Het menu volgt de vragen die je over je data stelt. De eerste sectie bevat de pagina's voor elke dag: **Overzicht**, **Problemen**, **Tabellen**, **Pipelines**, **Schemawijzigingen**, **Databases** en **Opslagpaden**. **Kwaliteit** bevat de regels waaraan de data moet voldoen, **Controles** en **Reconciliaties**, en **Gebruik** wie erop vertrouwt en wat het kost: **Dataproducten**, **BI-dashboards**, **Warehouse-uitgaven** en **Ongebruikte tabellen**. **Regels** (**Eigenaarsregels** en **Labelregels**), **Hulp** en **Geavanceerd** (**Instellingen** en **Verwijderde tabellen**) blijven ingeklapt tot je ze opent.
 
 ## Wat het kost
 
@@ -74,5 +80,5 @@ Een zelf gehoste OneUptime betaalt niets voor tabellen.
 - [Controles en reconciliaties](/docs/data-observability/checks): Regels voor de waarden van een tabel, een tabel vergelijken met haar kopie, en de tests van dbt.
 - [Lineage en pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran en Airbyte, en één waarschuwing per oorzaak.
 - [Dataproducten](/docs/data-observability/data-products): Actualiteits-SLA's voor de mensen die gegevens gebruiken, op statuspagina's en als SLO's.
-- [OneUptime AI en de API](/docs/data-observability/ai-and-api): Onderzoeken, een controle vanuit een zin, actualiteit voor AI-agents, en elk endpoint.
+- [OneUptime AI en de API](/docs/data-observability/ai-and-api): Onderzoeken, een controle vanuit een zin, actualiteit en herkomst voor AI-agents, en elk endpoint.
 :::

@@ -68,8 +68,13 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Critical On-Call Alerts",
     "Notifications",
     "Alarm sound",
-    "Biometrics Login",
+    "Biometric Unlock",
     "Appearance",
+    // Get Ready for On-Call, the app's first steps (#7041, #9462).
+    "Get Ready for On-Call",
+    "Turn On Critical Alerts",
+    "Send Test Page",
+    "Not Now",
   ],
   [IOS]: [
     "OneUptime On-Call",
@@ -86,8 +91,13 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Critical On-Call Alerts",
     "Notifications",
     "Alarm sound",
-    "Biometrics Login",
+    "Biometric Unlock",
     "Appearance",
+    // Get Ready for On-Call, the app's first steps (#7041, #9462).
+    "Get Ready for On-Call",
+    "Turn On Critical Alerts",
+    "Send Test Page",
+    "Not Now",
   ],
   [FAQ]: [
     "Change Server",
@@ -95,6 +105,10 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Monitors",
     "Inbox",
     "Acknowledge",
+    // The actions under a page's push (src/notifications/categories.ts), from the release after 1.6.0.
+    "Escalate",
+    "I've seen it",
+    "Acknowledge test page",
     "Resolve",
     "Add Note",
     "Security",
@@ -102,11 +116,13 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Reject",
     "Assign to me",
     "Close case",
+    // The release of what a playbook contained, on a case (#10341).
+    "Undo",
     "On-Call",
     "Cover for me",
     "Settings",
-    "Biometrics Login",
-    "Log Out",
+    "Biometric Unlock",
+    "Sign Out",
     "No internet connection",
     "Critical On-Call Alerts",
   ],
@@ -114,8 +130,16 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
 
 // Paths through the app's own menus, kept segment for segment.
 export const APP_PATHS: Readonly<Record<string, ReadonlyArray<string>>> = {
-  [ANDROID]: ["Settings → Manage Projects", "Settings → Log Out"],
-  [IOS]: ["Settings → Manage Projects", "Settings → Log Out"],
+  [ANDROID]: [
+    "Settings → Manage Projects",
+    "Settings → Sign Out",
+    "Settings → Get Ready for On-Call",
+  ],
+  [IOS]: [
+    "Settings → Manage Projects",
+    "Settings → Sign Out",
+    "Settings → Get Ready for On-Call",
+  ],
 };
 
 /*

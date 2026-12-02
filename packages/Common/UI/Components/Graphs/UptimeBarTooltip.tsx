@@ -1,5 +1,5 @@
-import OneUptimeDate from "../../../Types/Date";
 import DayUptimeGraphUtil from "../../../Utils/Uptime/DayUptimeGraphUtil";
+import MonitorPausedBy from "../../../Types/Monitor/MonitorPausedBy";
 import UptimeBarTooltipIncident from "../../../Types/Monitor/UptimeBarTooltipIncident";
 import UptimeBarTooltipMaintenance from "../../../Types/Monitor/UptimeBarTooltipMaintenance";
 import { MAINTENANCE_MARK_COLOR } from "../../../Utils/StatusPage/HistoryChartBarColors";
@@ -71,6 +71,15 @@ export interface ComponentProps {
   uptimePercent: number;
   hasEvents: boolean;
   statusDurations: Array<StatusDuration>;
+  /*
+   * How long monitoring was off that day (issue #7112): a day it was off
+   * says so in place of "No monitoring data", and a day it was off for in
+   * part says for how long under its uptime.
+   */
+  monitoringOffSeconds?: number | undefined;
+  // Of it, what a pause left out, and what paused the monitor (#11433).
+  pausedSeconds?: number | undefined;
+  pausedBy?: MonitorPausedBy | null | undefined;
   incidents: Array<UptimeBarTooltipIncident>;
   onIncidentClick?: ((incidentId: string) => void) | undefined;
   /*
@@ -174,6 +183,9 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
         uptimePercent={props.uptimePercent}
         hasEvents={props.hasEvents}
         statusDurations={props.statusDurations}
+        monitoringOffSeconds={props.monitoringOffSeconds}
+        pausedSeconds={props.pausedSeconds}
+        pausedBy={props.pausedBy}
         hasFollowingContent={hasIncidents || hasMaintenance}
         labels={props.labels}
       />
@@ -216,6 +228,30 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
               return (
                 <div
                   key={incident.id}
+                  /*
+                   * Opening the incident is a control a keyboard reaches and
+                   * presses, as a click does (#9136). Its rows hold block
+                   * layout of their own, so it stays a div with a button's
+                   * role rather than a button.
+                   */
+                  role={isClickable ? "button" : undefined}
+                  tabIndex={isClickable ? 0 : undefined}
+                  className={
+                    isClickable
+                      ? "rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      : undefined
+                  }
+                  onKeyDown={
+                    isClickable
+                      ? (e: React.KeyboardEvent) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            props.onIncidentClick!(incident.id);
+                          }
+                        }
+                      : undefined
+                  }
                   onClick={
                     isClickable
                       ? (e: React.MouseEvent) => {
@@ -318,10 +354,10 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                        incident.declaredAt,
-                        false,
-                      )}
+                      {DayUptimeGraphUtil.formatEventTime({
+                        date: incident.declaredAt,
+                        timezone: props.timezone,
+                      })}
                     </span>
                   </div>
                 </div>
@@ -453,6 +489,7 @@ const UptimeBarTooltip: FunctionComponent<ComponentProps> = (
                       dataTestId="uptime-tooltip-maintenance-window"
                       startsAt={event.startsAt}
                       endsAt={event.endsAt}
+                      timezone={props.timezone}
                       style={{
                         fontSize: "10px",
                         color: "var(--ou-text-muted, #6b7280)",

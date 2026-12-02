@@ -19,6 +19,11 @@ import {
 } from "../../Components/AI/Connect/LlmConnectWays";
 import LlmOtherAiTools from "../../Components/AI/Connect/LlmOtherAiTools";
 import LlmTellYourPeopleNote from "../../Components/AI/Connect/LlmTellYourPeopleNote";
+import LlmSetupCheckCard from "../../Components/AI/SetupCheck/LlmSetupCheckCard";
+import {
+  LlmServiceNames,
+  useLlmServiceNames,
+} from "../../Components/LlmConversations/useLlmServiceNames";
 import Span from "Common/Models/AnalyticsModels/Span";
 import LlmCostBudget from "Common/Models/DatabaseModels/LlmCostBudget";
 import LlmObservabilityConnection from "Common/Models/DatabaseModels/LlmObservabilityConnection";
@@ -35,7 +40,7 @@ import {
 import LlmConnectionProvider from "Common/Types/LlmObservability/LlmConnectionProvider";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import Icon from "Common/UI/Components/Icon/Icon";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import AnalyticsListResult from "Common/Types/BaseDatabase/ListResult";
@@ -64,9 +69,9 @@ import React, {
  *
  *   Your apps                 the AI calls your own code makes, sent with
  *                             OpenTelemetry (snippets, a key, a gateway);
- *   Your AI provider accounts what an OpenAI, Anthropic, Azure, Bedrock or
- *                             Vertex AI account used and cost - a key, no
- *                             code;
+ *   Your AI provider accounts what an OpenAI, Anthropic, Azure, Bedrock,
+ *                             Vertex AI or Cursor account used and cost - a
+ *                             key, no code;
  *   Your company's AI tools   what your people ask Claude Enterprise or
  *                             Microsoft 365 Copilot, by person, readable by
  *                             owners and admins unless you say otherwise.
@@ -76,6 +81,11 @@ import React, {
  * the page suggests the next step: a daily budget.
  *
  * Replaces Setup, whose snippets live on under "Your apps".
+ *
+ * Above the ways, the Setup check (LlmSetupCheckCard) says what each one is
+ * bringing in right now and what is missing - the provider accounts that
+ * read fine while no app sends an AI call, the prompts that are not
+ * recorded, the Azure connection that finds no resource - in one look.
  */
 
 // The facts read when the page opens; undefined is "not known yet".
@@ -120,6 +130,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const serviceNames: LlmServiceNames = useLlmServiceNames();
   const [way, setWay] = useState<LlmConnectWayKey>(() => {
     return readLlmConnectWay({
       fromAddress: Navigation.getQueryStringByName(LLM_CONNECT_WAY_QUERY_PARAM),
@@ -302,7 +313,10 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="LLM Observability"
+      />
     );
   }
 
@@ -421,6 +435,9 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
   const budgetsRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[PageMap.LLM_BUDGETS] as Route,
   );
+  const llmProvidersRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.SETTINGS_AI_LLM_PROVIDERS] as Route,
+  );
 
   /*
    * A way's path: every one stays mounted (its list keeps loading, its
@@ -475,6 +492,14 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
   return (
     <Fragment>
       <div className="space-y-6" data-testid="llm-connect-page">
+        <LlmSetupCheckCard
+          onPickWay={(key: LlmConnectWayKey) => {
+            pickWay(key, false);
+          }}
+          serviceName={serviceNames.nameOf}
+          refreshToken={refreshCounter + knownVersion}
+        />
+
         <Card
           title="Connect AI to OneUptime"
           description="Three ways to bring AI in. Use one, two or all three: everything lands in the same Conversations, Usage, Alerts and Budgets."
@@ -522,6 +547,28 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
             ) : (
               <></>
             )}
+
+            <div
+              className="mt-4 flex flex-col gap-2 border-t border-gray-100 pt-3 text-sm text-gray-600 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="llm-connect-byo-providers-note"
+            >
+              <span>
+                {translator.translateText(
+                  "Looking to bring your own model for OneUptime AI?",
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="llm-connect-byo-providers-link"
+                onClick={() => {
+                  Navigation.navigate(llmProvidersRoute);
+                }}
+                className="inline-flex flex-shrink-0 items-center gap-1 self-start font-medium text-indigo-600 hover:text-indigo-700 sm:self-auto"
+              >
+                {translator.translateText("Open LLM Providers")}
+                <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </Card>
 
@@ -574,7 +621,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
           <div className="space-y-6">
             <Card
               title="Your company's AI tools"
-              description="What your people ask the AI tools your company pays for, as conversations by person. Only project owners and admins can read them, unless you choose otherwise."
+              description="What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise."
             >
               <div className="space-y-5">
                 <div>
@@ -590,7 +637,17 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
                   {lockedNote}
                 </div>
                 <LlmTellYourPeopleNote />
-                <LlmOtherAiTools />
+                {/*
+                 * Cursor is looked for here, and connected with the
+                 * provider accounts: its entry opens that form.
+                 */}
+                <LlmOtherAiTools
+                  canConnect={createGate.isAllowed}
+                  connectDisabledReason={createGate.disabledReason}
+                  onConnect={(provider: LlmConnectionProvider) => {
+                    setFormState({ provider });
+                  }}
+                />
               </div>
             </Card>
 

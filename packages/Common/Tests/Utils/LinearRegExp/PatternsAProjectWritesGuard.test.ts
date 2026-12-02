@@ -72,6 +72,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "secret values, each escaped with escapeRegExp to match itself",
   },
   {
+    file: "packages/Common/Server/Infrastructure/Postgres/OnlineDdl.ts",
+    count: 1,
+    builtFrom:
+      "DELETE or UPDATE, and the referential actions REFERENTIAL_ACTION lists, to read a foreign key's definition as pg_get_constraintdef writes it",
+  },
+  {
     file: "packages/Common/Server/Infrastructure/Postgres/QueryPropertyNames.ts",
     count: 1,
     builtFrom:
@@ -81,6 +87,24 @@ const LISTED: ReadonlyArray<ListedFile> = [
     file: "packages/Common/Server/Types/MarkdownDocsExtensions.ts",
     count: 1,
     builtFrom: "the container names DOCS_CONTAINER_NAMES lists",
+  },
+  {
+    file: "packages/Common/Server/Utils/AI/AIRunOutputReadFilter.ts",
+    count: 1,
+    builtFrom:
+      "the names of the SQL parameters it and PrivateRecordReadFilter make up, a prefix and ten random letters (Text.generateRandomText), to write them as positional parameters",
+  },
+  {
+    file: "packages/Common/Server/Utils/AI/Eval/DataSecurity/DataSecurityEval.ts",
+    count: 2,
+    builtFrom:
+      "the mustMatch and mustNotMatch patterns of the Data Security AI eval's own cases (DataSecurityEvalCases, written in code), held to the fix a model proposed: no project writes them",
+  },
+  {
+    file: "packages/Common/Server/Utils/AI/Toolbox/Serializer.ts",
+    count: 1,
+    builtFrom:
+      "a copy of one of its own redaction rules' pattern literals (REDACTION_RULES), with their flags, to read a tool result with its percent-escapes read (#11031): no project writes them",
   },
   {
     file: "packages/Common/Server/Utils/AnalyticsDatabase/Statement.ts",
@@ -114,14 +138,50 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "the address prefixes its callers name: monitor, workflow",
   },
   {
+    file: "packages/Common/Server/Utils/Telemetry/ExceptionGrouping.ts",
+    count: 1,
+    builtFrom:
+      "the placeholders the normalizer folds a value into, which the file lists (FOLDED_VALUE_PLACEHOLDERS), each escaped with escapeRegExp to match itself",
+  },
+  {
     file: "packages/Common/Server/Utils/VM/VMAPI.ts",
     count: 1,
     builtFrom: "a random slot marker of letters and digits",
   },
   {
+    file: "packages/Common/Types/DataSecurity/ScanWarnings.ts",
+    count: 1,
+    builtFrom:
+      "a scan warning's own template (SCAN_WARNINGS, written in code): its English escaped, each value a pattern of this file's, to read a stored warning back (#10930): no project writes them",
+  },
+  {
+    file: "packages/Common/Types/Host/AndroidAgentPermissions.ts",
+    count: 1,
+    builtFrom:
+      "the adb names of the grants AndroidAgentPermission lists (READ_LOGS, READ_DROPBOX_DATA, GET_USAGE_STATS), letters and underscores only, to read the missing grants the Android agent reports - the same test getStatusSql writes for Postgres",
+  },
+  {
     file: "packages/Common/Types/HtmlMarkup.ts",
     count: 1,
     builtFrom: "the element names NAMED_ELEMENTS lists",
+  },
+  {
+    file: "packages/Common/Types/NoBreakSpaces.ts",
+    count: 1,
+    builtFrom:
+      "the spaces the file writes from its own characters and the English duration words ENGLISH_DURATION_WORDS lists (second, minutes, hr ...), letters only",
+  },
+  {
+    file: "packages/Common/Types/OnCallDutyPolicy/OnCallLogLine.ts",
+    count: 1,
+    builtFrom:
+      "the record kinds ON_CALL_POLICY_RUN_RECORD_KINDS lists (incident, alert and their episodes), letters and spaces only, to read back the observer line getOnCallObserverPageSeenMessage writes",
+  },
+  {
+    file: "packages/Common/Types/StorageArray/StorageArrayMetricUnitUtil.ts",
+    count: 1,
+    builtFrom:
+      "the unit rules of the storage platforms OneUptime ships (StorageArrayPlatform.unitRules, such as NetApp ONTAP's ONTAP_UNIT_RULES, pattern strings written in code), run only on a metric name that starts with that platform's own prefix (#11001): no project writes them",
   },
   {
     file: "packages/Common/Types/Telemetry/ScrubRule.ts",
@@ -137,6 +197,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
     file: "packages/Common/UI/Components/Workflow/WebhookTriggerPanel.tsx",
     count: 1,
     builtFrom: "the HTTP method names WEBHOOK_TRIGGER_HTTP_METHODS lists",
+  },
+  {
+    file: "packages/Common/Utils/AI/MeaningMatch.ts",
+    count: 1,
+    builtFrom:
+      "the concept patterns MEANING_CONCEPTS lists, each a pattern literal, made global to count its matches",
   },
   {
     file: "packages/Common/Utils/AiRemediation/KubectlOutputRedactor.ts",
@@ -156,6 +222,24 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "the file's JSON string forms, quote marks, tool names and flag letters",
   },
   {
+    file: "packages/Common/Utils/AiRemediation/Resource/XcpNgCommandPolicy.ts",
+    count: 1,
+    builtFrom:
+      "a /regular expression/ in an xo-cli filter OneUptime AI writes, at most MAX_XO_FILTER_REGEX_CHARS long and refused by describeUnsafeRegex when a repeated group repeats itself or it holds a back-reference, whose syntax JavaScript checks; it is never run here, and Xen Orchestra runs the filter",
+  },
+  {
+    file: "packages/Common/Utils/Call/CallSpeech.ts",
+    count: 1,
+    builtFrom:
+      "a project's record number prefixes (NumberPrefix: at most 20 letters, digits and - _ . : # /), each escaped with escapeRegExp to match itself, then a run of digits - literals, nothing repeated inside a repetition - run on a call's sentences",
+  },
+  {
+    file: "packages/Common/Utils/DataSecurity/DetectorPrefilter.ts",
+    count: 1,
+    builtFrom:
+      "a data type's pattern, a detector's own or one a project wrote, whose syntax JavaScript checks before toRe2Prefilter writes it as an RE2 expression; it is never run here, and ClickHouse runs the expression",
+  },
+  {
     file: "packages/Common/Utils/DeveloperDocs/TerraformSchema.ts",
     count: 1,
     builtFrom: "the words TERRAFORM_MIXED_CASE_WORDS lists",
@@ -165,6 +249,42 @@ const LISTED: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "a pattern whose syntax JavaScript checks, for its own error message; it is never run",
+  },
+  {
+    file: "packages/Common/Utils/LogQL/LogQLPipeline.ts",
+    count: 1,
+    builtFrom:
+      "the escape character (String.fromCharCode(27), which no-control-regex keeps out of a pattern literal) and the parameters and letter of an ANSI escape sequence, for LogQL's decolorize; a query's own line and label patterns run on PromQLRegex",
+  },
+  {
+    file: "packages/Common/Utils/Metrics/RetiredCloudMetricMoves.ts",
+    count: 1,
+    builtFrom:
+      "the Pub/Sub response labels PUBSUB_RESPONSE_LABELS lists (response_code, response_class), to find one named in a read's filter",
+  },
+  {
+    file: "packages/Common/Utils/Monitor/MonitorSecretTotp.ts",
+    count: 1,
+    builtFrom:
+      "a one-time code a check made from a monitor's TOTP secret, checked to be digits only first, to take it out of what the check reports",
+  },
+  {
+    file: "packages/Common/Utils/Monitor/StatusChangeNotes.ts",
+    count: 1,
+    builtFrom:
+      "the note templates STATUS_CHANGE_NOTES lists, OneUptime's own: their words escaped with escapeRegExp, each value bounded (MAX_VALUE_LENGTH) or of its shape, and a value named twice matched by a back-reference, which the linear-time matcher refuses; run only on a stored note of at most MAX_NOTE_LENGTH",
+  },
+  {
+    file: "packages/Common/Utils/PromQL/RE2UnicodeClass.ts",
+    count: 1,
+    builtFrom:
+      "a Unicode property escape, \\p{gc=...} or \\p{sc=...}, of a category or script name the file lists (Go's tables), never a pattern's text; run on one character at a time, to read which characters the table holds",
+  },
+  {
+    file: "packages/Common/Utils/SecurityEvent/SecurityUserErasureUnnaming.ts",
+    count: 1,
+    builtFrom:
+      "the indicator types ThreatIntelIndicatorType lists, and the word indicator, each escaped with escapeRegExp to match itself, to read a threat intel match's (type, confidence N) (#11447)",
   },
   {
     file: "packages/Common/Utils/Telemetry/LogErrorPattern.ts",
@@ -200,16 +320,58 @@ const LISTED: ReadonlyArray<ListedFile> = [
  */
 const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
   {
+    file: "packages/Common/Server/Utils/AI/Eval/Benchmark/BenchmarkScorer.ts",
+    count: 1,
+    builtFrom:
+      "the citation marker pattern InvestigationReport writes (getCitationMarkerRegex), a pattern literal",
+  },
+  {
     file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewDataImpact.ts",
     count: 1,
     builtFrom:
       "the migration patterns of Rails, Alembic, Django, Sequelize, TypeORM and Knex the file lists (RAILS, PYTHON, JAVASCRIPT), each a pattern literal",
   },
   {
+    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/MigrationRules.ts",
+    count: 5,
+    builtFrom:
+      "the column a line of Alembic, Rails or Django declares, read with the patterns the file lists (LINE_PATTERNS), each a pattern literal of bounded quantifiers; the table a line opens a block for (#10779), read with the pattern literals of TABLE_HEADERS, DJANGO_MODEL_HEADERS and TABLE_NAMED_BELOW, each of bounded quantifiers; and SensitiveNameMatcher's own match method, handed a column's name",
+  },
+  {
+    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/TelemetryWriteRules.ts",
+    count: 2,
+    builtFrom:
+      "nothing: SensitiveNameMatcher's own match method, handed an attribute's key or a value's name",
+  },
+  {
     file: "packages/Common/Server/Utils/DataSecurity/DataSecurityChangeSignals.ts",
     count: 1,
     builtFrom:
       "nothing: DataStoreChangeMatcher's own match method, handed a cloud change",
+  },
+  {
+    file: "packages/Common/Server/Utils/DataSecurity/ExposureAssessmentReader.ts",
+    count: 1,
+    builtFrom:
+      "nothing: DataStoreChangeMatcher's own match method, handed a cloud change to the exposed store (#10377)",
+  },
+  {
+    file: "packages/Common/Types/DataSecurity/ExposureAssessment.ts",
+    count: 1,
+    builtFrom:
+      "the law names a draft's text is read for (LAW_NAMES_IN_TEXT), each a pattern literal of words and section numbers (#10377)",
+  },
+  {
+    file: "packages/Common/Types/DataSecurity/ScanWarnings.ts",
+    count: 1,
+    builtFrom:
+      "a scan warning's own templates' patterns (SCAN_WARNINGS, written in code), handed a stored warning of at most MAX_READ_SCAN_WARNING_LENGTH characters (#10930)",
+  },
+  {
+    file: "packages/Common/Types/NoBreakSpaces.ts",
+    count: 2,
+    builtFrom:
+      "the space patterns the file writes from its own characters (SPACES_BEFORE_A_COLON and the others), and what it leaves as written (AS_WRITTEN_IN_TEXT, AS_WRITTEN_IN_HTML), each global",
   },
   {
     file: "packages/Common/Types/StatusPage/SubscriberNotificationTemplateCompiler.ts",
@@ -234,6 +396,12 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "nothing: the linear-time matcher's own matchAll, built by getLinearRegExp from a custom data type's pattern",
+  },
+  {
+    file: "packages/Common/Utils/Host/AndroidAgentRedactor.ts",
+    count: 1,
+    builtFrom:
+      "the redactor's own two email address patterns (ASCII_EMAIL_ADDRESS, EMAIL_ADDRESS), pattern literals of bounded parts, as the Android agent's Kotlin writes them",
   },
   {
     file: "packages/Common/Utils/DataSecurity/TextScanner.ts",
@@ -293,8 +461,11 @@ const RUNS_PATTERNS_A_PROJECT_WRITES: ReadonlyArray<string> = [
   "packages/Common/Utils/Rules/RuleCriteriaMatcher.ts",
   "packages/Common/Types/Telemetry/ScrubRule.ts",
   "packages/Common/Utils/Grok/Grok.ts",
-  "packages/App/FeatureSet/Telemetry/Services/MetricPipelineRuleService.ts",
+  "packages/Common/Utils/PromQL/PromQLRegex.ts",
+  "packages/Common/Server/Utils/Telemetry/MetricPipelineEngine.ts",
   "packages/App/FeatureSet/Telemetry/Utils/LogFilterEvaluator.ts",
+  // A detection rule exception's value, with * for any run (#10630).
+  "packages/Common/Server/Utils/SecurityEvent/DetectionRuleExceptions.ts",
 ];
 
 // The string methods that read their argument as a pattern.

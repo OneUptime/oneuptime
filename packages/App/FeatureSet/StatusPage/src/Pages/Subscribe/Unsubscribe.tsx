@@ -1,4 +1,6 @@
 import PageLogo from "../../Components/Logo/PageLogo";
+import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
+import AuthPage from "Common/UI/Components/AuthPage/AuthPage";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
 import PageMap from "../../Utils/PageMap";
@@ -22,7 +24,7 @@ import StatusPageSubscriberUnsubscribe, {
 } from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import React, {
   FunctionComponent,
@@ -203,19 +205,18 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
   };
 
   if (!statusPageId) {
-    return <PageLoader isVisible={true} />;
+    return <AuthPageSkeleton fields={1} />;
   }
 
   /*
    * The subscriber's Update Subscription page, for a link that carries its
    * token: the manage page asks for the same credential, and it reaches the
    * page through the tab's session (SensitiveUrlToken), never the address -
-   * so the route is the token-free one. It is only offered on a public
-   * status page: on a private one it needs a signed-in visitor, which the
-   * reader of this page may not be.
+   * so the route is the token-free one. Works on both public and private
+   * status pages without signing in.
    */
   const manageSubscriptionRoute: Route | null =
-    credential && credential.token && !StatusPageUtil.isPrivateStatusPage()
+    credential && credential.token
       ? RouteUtil.populateRouteParams(
           new Route(
             RouteUtil.tokenFreeRoute(
@@ -258,13 +259,19 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
         className="mt-4 text-sm text-gray-700 break-words"
         data-testid="unsubscribe-contact"
       >
-        {label}
+        {/*
+         * The channel with its own colon, as the reader's language writes
+         * it ("Adresse e-mail :", "电子邮件地址："), then the address. The
+         * colon was English's, written beside the translated channel (#8483).
+         */}
         {details.contact ? (
           <>
-            {": "}
+            {t("subscribe.unsubscribe.channelWithColon", { channel: label })}{" "}
             <span className="font-medium text-gray-900">{details.contact}</span>
           </>
-        ) : null}
+        ) : (
+          label
+        )}
       </p>
     );
   };
@@ -284,7 +291,7 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
       <p className="mt-6 text-center text-sm">
         <Link
           to={route}
-          className="font-medium text-indigo-600 hover:text-indigo-500"
+          className="font-medium text-gray-900 underline underline-offset-2 hover:text-gray-700"
         >
           {text}
         </Link>
@@ -295,12 +302,7 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
   const renderBody: () => ReactElement = (): ReactElement => {
     switch (pageState) {
       case PageState.Loading:
-        return (
-          <PageLoader
-            isVisible={true}
-            className="flex w-full items-center justify-center py-4"
-          />
-        );
+        return <DetailListSkeleton fields={2} columns={1} />;
 
       case PageState.Confirm:
         return (
@@ -326,6 +328,7 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
             <div className="mt-6">
               <Button
                 title={t("subscribe.unsubscribe.confirmButton")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.DANGER}
                 isLoading={isSubmitting}
                 disabled={isSubmitting}
@@ -394,28 +397,24 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div className="flex min-h-full flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
+    <AuthPage
+      logo={
         <PageLogo
           logoFileId={props.logoFileId}
           darkThemeLogoFileId={props.darkThemeLogoFileId}
           altText={props.statusPageName}
         />
-        <h2 className="mt-6 text-center text-2xl tracking-tight text-gray-900">
-          {props.statusPageName
-            ? t("subscribe.unsubscribe.titleWithName", {
-                statusPageName: props.statusPageName,
-              })
-            : t("subscribe.unsubscribe.title")}
-        </h2>
-      </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
-          {renderBody()}
-        </div>
-      </div>
-    </div>
+      }
+      title={
+        props.statusPageName
+          ? t("subscribe.unsubscribe.titleWithName", {
+              statusPageName: props.statusPageName,
+            })
+          : t("subscribe.unsubscribe.title")
+      }
+    >
+      {renderBody()}
+    </AuthPage>
   );
 };
 

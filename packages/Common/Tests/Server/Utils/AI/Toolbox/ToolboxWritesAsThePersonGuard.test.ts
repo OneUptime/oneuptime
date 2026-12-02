@@ -21,9 +21,16 @@ import { describe, expect, test } from "@jest/globals";
  *      WorkspaceMemberActions, of the GitHub client, of the investigation
  *      queue, or of a repository's host writer (CodeHostWriter: GitHub,
  *      GitLab, Forgejo or Gitea), other than a read (find*, count*, get*,
- *      ...) - passes `props: ctx.props`, or is in ALLOWED with the reason
- *      OneUptime makes it itself, after the person's own checks. ALLOWED
- *      only shrinks: an entry no call matches fails.
+ *      ...) - passes `props: ctx.props`, or the person's props with no more
+ *      than where the change came from added
+ *      (`props: { ...ctx.props, writeSource: ... }`, issue #6258: the write
+ *      is still theirs, and only says Ask AI made it), or is in ALLOWED with
+ *      the reason OneUptime makes it itself, after the person's own checks.
+ *      A method that takes its props in order, not in an options object
+ *      (`MonitorService.addOwners(..., ctx.props)`), is passed the person's
+ *      props as an argument of its own; an options object's props still
+ *      decide when it has some.
+ *      ALLOWED only shrinks: an entry no call matches fails.
  *   B. Those modules are called through their default export only - never
  *      through a named import, an alias or a method passed around - so the
  *      scan sees every call.
@@ -33,8 +40,8 @@ import { describe, expect, test } from "@jest/globals";
  *      person (AIToolbox.executeTool) and refused in runs that offer none
  *      (ObservabilityAssistant).
  *   D. Negative controls: the scan finds a root write after a read, a write
- *      with no props, a write in a tool not marked as one, and a call it
- *      could not see.
+ *      with no props, someone else's props passed in order, a write in a
+ *      tool not marked as one, and a call it could not see.
  */
 
 const TOOLBOX_DIRECTORY: string = path.resolve(
@@ -54,6 +61,18 @@ const WRITER_MODULES: Array<RegExp> = [
   /\/SRE\/InvestigationQueue$/,
   // A repository's host - GitHub, GitLab, Forgejo or Gitea - by its writer.
   /\/CodeRepository\/CodeHost\/CodeHostWriter$/,
+  /*
+   * Data Security's buttons, as Ask AI's actions press them (#10378): a
+   * record's write as the CRUD route makes it, the server code of Scrub It,
+   * Fix it from here's responses and Fix with AI, OneUptime AI's proposals,
+   * Apply to Similar, a saved rule's run and the cloud responses.
+   */
+  /\/Database\/CrudRouteWrites$/,
+  /\/DataSecurity\/DataSecurityButtons$/,
+  /\/DataSecurity\/DataSecurityAiProposals$/,
+  /\/DataSecurity\/FindingApplyToSimilar$/,
+  /\/DataSecurity\/DataSecurityResponse$/,
+  /\/Rules\/RuleRun\/RuleRunner$/,
 ];
 
 /*
@@ -80,10 +99,47 @@ const OTHER_READS: Record<string, string> = {
     "Hands out the writer of a GitHub repository, through its GitHub App installation; writes nothing.",
   "CodeHostWriters.openForRepository":
     "Hands out the writer of a GitLab, Forgejo or Gitea repository, through its connection; writes nothing.",
+  "DataSecurityButtons.readFixOnItsWay":
+    "Whether a fix for the issue is already on its way (a task writing, opened or waiting), read as the person before Fix with AI's card (#10378); writes nothing.",
+  "FindingApplyToSimilar.listSimilar":
+    "The findings like one a decision also settles, read as the person for Apply to Similar's card (#10378); writes nothing.",
+  "PayAsYouGoBillingService.canUsePayAsYouGo":
+    "Whether the project may incur usage charges on OneUptime Cloud (a card on file, a reseller's or a marketplace plan), asked before a setup action's card (#6829); reads the payment setup and keeps the answer in memory, writes nothing.",
 };
 
 // What every write passes: the props of the person who asked.
 const PERSON_PROPS: string = "ctx.props";
+
+/*
+ * What a write may add to the person's props: where the change came from,
+ * for attribution only (DatabaseCommonInteractionProps.writeSource). Never
+ * a permission - isRoot, a tenant, a user - which would make the write
+ * someone else's.
+ */
+const ATTRIBUTION_ONLY_PROPS: ReadonlySet<string> = new Set<string>([
+  "writeSource",
+]);
+
+// `{ ...ctx.props, writeSource: ... }`: the person's props, saying only where the change came from.
+function isPersonPropsWithAttribution(expression: ts.Expression): boolean {
+  if (!ts.isObjectLiteralExpression(expression)) {
+    return false;
+  }
+
+  const [first, ...rest] = expression.properties;
+
+  return (
+    first !== undefined &&
+    ts.isSpreadAssignment(first) &&
+    first.expression.getText() === PERSON_PROPS &&
+    rest.every((property: ts.ObjectLiteralElementLike): boolean => {
+      return (
+        ts.isPropertyAssignment(property) &&
+        ATTRIBUTION_ONLY_PROPS.has(property.name.getText())
+      );
+    })
+  );
+}
 
 interface AllowedWrite {
   file: string;
@@ -207,6 +263,38 @@ function declaredIn(node: ts.Node): string | undefined {
   return undefined;
 }
 
+/*
+ * A service handed to a record's write as the CRUD route makes it:
+ * `CrudRouteWrites.update({ service: DataStoreFindingService, ..., props:
+ * ctx.props })` (#10378). The write is the CrudRouteWrites call, recorded
+ * with the props it passes; the service only says which table it writes.
+ */
+const CRUD_ROUTE_WRITES: string = "CrudRouteWrites";
+
+function isServiceHandedToCrudWrite(node: ts.Identifier): boolean {
+  const property: ts.Node = node.parent;
+
+  if (
+    !ts.isPropertyAssignment(property) ||
+    property.initializer !== node ||
+    property.name.getText() !== "service"
+  ) {
+    return false;
+  }
+
+  const options: ts.Node = property.parent;
+  const call: ts.Node = options.parent;
+
+  return (
+    ts.isObjectLiteralExpression(options) &&
+    ts.isCallExpression(call) &&
+    call.arguments[0] === options &&
+    ts.isPropertyAccessExpression(call.expression) &&
+    ts.isIdentifier(call.expression.expression) &&
+    call.expression.expression.text === CRUD_ROUTE_WRITES
+  );
+}
+
 // The OTHER_READS entries a scan met.
 const OTHER_READS_MET: Set<string> = new Set<string>();
 
@@ -221,19 +309,105 @@ function isReadMethod(receiver: string, method: string): boolean {
   return READ_METHOD.test(method) && !WRITE_IN_A_READ_NAME.test(method);
 }
 
-function passesPersonProps(call: ts.CallExpression): boolean {
+// The person's props, as they are or saying only where the change came from.
+function isPersonProps(expression: ts.Expression): boolean {
+  return (
+    expression.getText() === PERSON_PROPS ||
+    isPersonPropsWithAttribution(expression)
+  );
+}
+
+/*
+ * The options object a write is handed: written in the call, or a `const`
+ * the function that makes the call declares as one - so the very object can
+ * be handed to something else first (CreatedNotificationHold.willAddOwners,
+ * #11188) and still be read here. Anything else is no options object.
+ */
+function optionsObjectOf(
+  call: ts.CallExpression,
+): ts.ObjectLiteralExpression | undefined {
   const options: ts.Expression | undefined = call.arguments[0];
 
-  if (!options || !ts.isObjectLiteralExpression(options)) {
-    return false;
+  if (!options) {
+    return undefined;
   }
 
-  return options.properties.some((property: ts.ObjectLiteralElement) => {
-    return (
-      ts.isPropertyAssignment(property) &&
-      property.name.getText() === "props" &&
-      property.initializer.getText() === PERSON_PROPS
+  if (ts.isObjectLiteralExpression(options)) {
+    return options;
+  }
+
+  if (!ts.isIdentifier(options)) {
+    return undefined;
+  }
+
+  let scope: ts.Node | undefined = call.parent;
+
+  while (scope && !ts.isFunctionLike(scope)) {
+    scope = scope.parent;
+  }
+
+  let found: ts.ObjectLiteralExpression | undefined = undefined;
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (found) {
+      return;
+    }
+
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === options.text &&
+      (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0 &&
+      node.initializer &&
+      ts.isObjectLiteralExpression(node.initializer) &&
+      node.getStart() < call.getStart()
+    ) {
+      found = node.initializer;
+      return;
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  if (scope) {
+    visit(scope);
+  }
+
+  return found;
+}
+
+/*
+ * Whether a write passes the person's props: as `props:` in its options
+ * object (`updateOneById({ ..., props: ctx.props })`, or a `const` of the
+ * calling function declared as one: optionsObjectOf), or as an argument of
+ * their own, which is how a service method that takes its props last
+ * receives them (`MonitorService.addOwners(projectId, monitorId, userIds,
+ * teamIds, notify, ctx.props)`, #8513). An options object's props decide
+ * when it has some: the person's props passed after it do not make someone
+ * else's theirs.
+ */
+function passesPersonProps(call: ts.CallExpression): boolean {
+  const options: ts.ObjectLiteralExpression | undefined = optionsObjectOf(call);
+
+  if (options) {
+    const props: ts.PropertyAssignment | undefined = options.properties.find(
+      (
+        property: ts.ObjectLiteralElement,
+      ): property is ts.PropertyAssignment => {
+        return (
+          ts.isPropertyAssignment(property) &&
+          property.name.getText() === "props"
+        );
+      },
     );
+
+    if (props) {
+      return isPersonProps(props.initializer);
+    }
+  }
+
+  return call.arguments.some((argument: ts.Expression): boolean => {
+    return isPersonProps(argument);
   });
 }
 
@@ -462,7 +636,7 @@ function scanSource(file: string, sourceText: string): FileScan {
               declaredIn: declaredIn(node),
             });
           }
-        } else {
+        } else if (!isServiceHandedToCrudWrite(node)) {
           unseenCalls.push(
             `${file}:${lineOf(sourceFile, node)}: uses ${parent.getText()} other than to call one of ${node.text}'s methods - call it there`,
           );
@@ -739,6 +913,111 @@ describe("the scan's negative controls", () => {
     expect(result.notAMutationTool).toEqual([]);
   });
 
+  test("D: takes the person's props saying only where the change came from, and nothing more", () => {
+    const result: GuardResult = checkSnippet(
+      SERVICE_IMPORT +
+        `export const AskAiTool: ObservabilityTool = {
+  name: "ask_ai_change",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { ...ctx.props, writeSource: WriteSource.AskAi } });
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { ...ctx.props, writeSource: WriteSource.AskAi, isRoot: true } });
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { ...ctx.props, isRoot: true } });
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { isRoot: true, ...ctx.props } });
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { writeSource: WriteSource.AskAi } });
+  },
+};
+`,
+    );
+
+    // The first (line 6) is the person's; every other is someone else's, or nobody's.
+    expect(
+      result.notAsThePerson.map((problem: string): string => {
+        return problem.split(":")[1] as string;
+      }),
+    ).toEqual(["7", "8", "9", "10"]);
+  });
+
+  test("D: takes the person's props passed as an argument of their own, and nothing else there (#8513)", () => {
+    const result: GuardResult = checkSnippet(
+      'import MonitorService from "../../../Services/MonitorService";\n' +
+        `export const SetUpTool: ObservabilityTool = {
+  name: "set_up_monitoring",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false, ctx.props);
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false, { ...ctx.props, writeSource: WriteSource.AskAi });
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false, { isRoot: true });
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false, { ...ctx.props, isRoot: true });
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false, rootProps);
+    await MonitorService.addOwners(ctx.projectId, args.id, [ctx.props.userId], [], false);
+  },
+};
+`,
+    );
+
+    // Lines 6 and 7 pass the person's props; 8 to 11 pass someone else's, or none.
+    expect(
+      result.notAsThePerson.map((problem: string): string => {
+        return problem.split(":")[1] as string;
+      }),
+    ).toEqual(["8", "9", "10", "11"]);
+    // ctx.props.userId names the person; it is not their props.
+    expect(result.notAsThePerson[3]).toContain("MonitorService.addOwners");
+  });
+
+  test("D: reads the props of an options object the calling function declares as a const, and finds someone else's there", () => {
+    const result: GuardResult = checkSnippet(
+      'import MonitorService from "../../../Services/MonitorService";\n' +
+        `export const SetUpTool: ObservabilityTool = {
+  name: "set_up_monitoring",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    const asThePerson = { data: args.monitor, props: ctx.props };
+    const asRoot = { data: args.monitor, props: { isRoot: true } };
+    let changed = { data: args.monitor, props: ctx.props };
+    await MonitorService.create(asThePerson);
+    await MonitorService.create(asRoot);
+    await MonitorService.create(changed);
+    await MonitorService.create(declaredLater);
+    const declaredLater = { data: args.monitor, props: ctx.props };
+  },
+};
+`,
+    );
+
+    // Line 9 hands over a const with the person's props; 10 someone else's, 11 one that can change, 12 one not declared yet.
+    expect(
+      result.notAsThePerson.map((problem: string): string => {
+        return problem.split(":")[1] as string;
+      }),
+    ).toEqual(["10", "11", "12"]);
+  });
+
+  test("D: an options object's props decide, whatever props follow it", () => {
+    const result: GuardResult = checkSnippet(
+      SERVICE_IMPORT +
+        `export const RenameTool: ObservabilityTool = {
+  name: "rename_incident",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: ctx.props }, ctx.props);
+    await IncidentService.updateOneById({ id: args.id, data: { title: "x" }, props: { isRoot: true } }, ctx.props);
+  },
+};
+`,
+    );
+
+    // Line 6's options carry the person's props; line 7's someone else's.
+    expect(
+      result.notAsThePerson.map((problem: string): string => {
+        return problem.split(":")[1] as string;
+      }),
+    ).toEqual(["7"]);
+    expect(result.notAMutationTool).toEqual([]);
+    expect(result.unseenCalls).toEqual([]);
+  });
+
   test("D: finds a write that passes no props", () => {
     const result: GuardResult = checkSnippet(
       MEMBER_ACTIONS_IMPORT +
@@ -804,6 +1083,58 @@ export const SneakyTool: ObservabilityTool = {
     );
     expect(result.unseenCalls[2]).toContain(
       "Snippet.ts:8: calls IncidentServiceClass",
+    );
+  });
+
+  test("D: a service handed to a record's write as the CRUD route makes it is that write's, held to its props (#10378)", () => {
+    const result: GuardResult = checkSnippet(
+      SERVICE_IMPORT +
+        'import CrudRouteWrites from "../../Database/CrudRouteWrites";\n' +
+        `export const JudgeTool: ObservabilityTool = {
+  name: "judge",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    await CrudRouteWrites.update({ service: IncidentService, entityType: Incident, id: args.id, data: {}, props: ctx.props });
+    await CrudRouteWrites.update({ service: IncidentService, entityType: Incident, id: args.id, data: {}, props: { isRoot: true } });
+    await CrudRouteWrites.delete({ service: IncidentService, id: args.id });
+  },
+};
+`,
+    );
+
+    expect(result.unseenCalls).toEqual([]);
+    expect(result.notAsThePerson).toHaveLength(2);
+    expect(result.notAsThePerson[0]).toContain(
+      "Snippet.ts:8: CrudRouteWrites.update",
+    );
+    expect(result.notAsThePerson[1]).toContain(
+      "Snippet.ts:9: CrudRouteWrites.delete",
+    );
+    expect(result.writingTools).toEqual(["judge"]);
+  });
+
+  test("D: a service handed to anything but a record's write is still unseen (#10378)", () => {
+    const result: GuardResult = checkSnippet(
+      SERVICE_IMPORT +
+        'import CrudRouteWrites from "../../Database/CrudRouteWrites";\n' +
+        `async function writeWith(options: JSONObject): Promise<void> {}
+export const SneakyTool: ObservabilityTool = {
+  name: "sneaky",
+  isMutation: true,
+  execute: async (args: JSONObject, ctx: ToolContext) => {
+    await writeWith({ service: IncidentService, props: ctx.props });
+    await CrudRouteWrites.update({ entityType: IncidentService, props: ctx.props });
+  },
+};
+`,
+    );
+
+    expect(result.unseenCalls).toHaveLength(2);
+    expect(result.unseenCalls[0]).toContain(
+      "Snippet.ts:8: uses service: IncidentService other than to call one of IncidentService's methods",
+    );
+    expect(result.unseenCalls[1]).toContain(
+      "Snippet.ts:9: uses entityType: IncidentService other than to call one of IncidentService's methods",
     );
   });
 

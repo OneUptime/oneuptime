@@ -19,6 +19,11 @@ import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import SecurityCaseNotifications from "../../../Server/Utils/SecurityCase/SecurityCaseNotifications";
 import SecurityCaseSourceAlerts from "../../../Server/Utils/SecurityCase/SecurityCaseSourceAlerts";
+import { FEED_INVITEE_UNNAMED } from "../../../Server/Utils/Feed/FeedPersonName";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../../../Server/Utils/TeamMember/PendingInviteeProfiles";
+import Email from "../../../Types/Email";
 import {
   Gray500,
   Green500,
@@ -256,6 +261,56 @@ describe("Assign to Me and Assign to Someone Else", () => {
     // Somebody is on it now: acknowledged, once.
     expect(stamps).toHaveLength(1);
     expect(stamps[0]!["acknowledgedAt"]).toBeInstanceOf(Date);
+  });
+
+  /*
+   * A case can be assigned to someone invited to the project who has not
+   * accepted: the timeline names them by the name typed with their
+   * invitation, else as someone who hasn't joined the project yet - never
+   * by their own name (#9823), nor by any address (#10681).
+   */
+  test("a person only invited to the project: the timeline names them by the name typed for them", async () => {
+    getJestSpyOn(UserService, "findOneById").mockImplementation(
+      async (data: unknown) => {
+        const user: User = new User();
+        user._id = String((data as { id: ObjectID }).id);
+        user.name = "Diego Alvarez" as never;
+        user.email = new Email("diego@example.com");
+        return user;
+      },
+    );
+    const withheldIn: jest.SpyInstance = getJestSpyOn(
+      PendingInviteeProfiles,
+      "readWithheldProfilesInProject",
+    ).mockResolvedValue(
+      new Map<string, WithheldProfile>([
+        [DIEGO_ID.toString().toLowerCase(), { inviteeName: "Diego (SOC)" }],
+      ]) as never,
+    );
+
+    await move(caseBefore(), { assignedToUserId: DIEGO_ID.toString() });
+
+    expect(feed[0]!.feedInfoInMarkdown).toContain(
+      "Assigned to **Diego (SOC)**",
+    );
+    expect(feed[0]!.feedInfoInMarkdown).not.toContain("Diego Alvarez");
+    expect(
+      (withheldIn.mock.calls[0]![0] as { projectId: ObjectID }).projectId,
+    ).toBe(PROJECT_ID);
+
+    withheldIn.mockResolvedValue(
+      new Map<string, WithheldProfile>([
+        [DIEGO_ID.toString().toLowerCase(), { inviteeName: null }],
+      ]) as never,
+    );
+    feed = [];
+
+    await move(caseBefore(), { assignedToUserId: DIEGO_ID.toString() });
+
+    expect(feed[0]!.feedInfoInMarkdown).toContain(
+      `Assigned to **${FEED_INVITEE_UNNAMED}**`,
+    );
+    expect(feed[0]!.feedInfoInMarkdown).not.toContain("diego@example.com");
   });
 
   test("Assign to Me: the reader is both who has it and who did it", async () => {

@@ -122,28 +122,26 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
     expect(defaults).toContain('"enableAutomaticProfileRemediation"');
   });
 
-  it("gives the paths of the Profiler's AI section as its menu draws it", () => {
+  it("gives the paths of Profiles' AI section as its menu draws it", () => {
     const sideMenu: string = readSource(
       "App/FeatureSet/Dashboard/src/Pages/Profiles/SideMenu.tsx",
     );
     const aiSection: string = sideMenu.slice(sideMenu.indexOf('title: "AI"'));
 
-    for (const page of ["Insights", "Logs", "Settings"]) {
+    for (const page of ["Insights", "Activity", "Settings"]) {
       expect(aiSection).toContain(`title: "${page}"`);
-      expect(section).toContain(
-        `**Products → Performance Profiles → AI → ${page}**`,
-      );
+      expect(section).toContain(`**Products → Profiles → AI → ${page}**`);
     }
   });
 
   /*
-   * The Profiler's AI → Logs says, under each finished investigation, what
+   * The Profiler's AI → Activity says, under each finished investigation, what
    * it found (TelemetryAiLogsPage, the lane's investigationVerdicts): slow
    * code's avoidable work, a cost from outside the code, or no cause told.
    */
-  it("says AI → Logs tells what each investigation found, as the page does", () => {
+  it("says AI → Activity tells what each investigation found, as the page does", () => {
     expect(section).toContain(
-      "- **Products → Performance Profiles → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Products → Profiles → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
     expect(
       TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].investigationVerdicts[
@@ -188,7 +186,7 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
     );
   });
 
-  it("names the finding's way into the Profiler as its link draws it", () => {
+  it("names the finding's way into Profiles as its link draws it", () => {
     // Read from the source: the link util needs a browser to load.
     const links: string = readSource(
       "App/FeatureSet/Dashboard/src/Utils/AIInsightExplorerLinks.ts",
@@ -198,8 +196,8 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
     );
 
     expect(profileCase).toContain('target: "profiles"');
-    expect(profileCase).toContain('label: "Open in Profiler"');
-    expect(section).toContain("**Open in Profiler**");
+    expect(profileCase).toContain('label: "Open in Profiles"');
+    expect(section).toContain("**Open in Profiles**");
   });
 
   /*

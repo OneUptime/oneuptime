@@ -1,4 +1,10 @@
 import { BUTTON_DISABLED_CLASS_NAME } from "../Button/ButtonStates";
+import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "../Dropdown/DropdownChoices";
 import Icon from "../Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import Modal from "../Modal/Modal";
@@ -20,6 +26,7 @@ import React, {
   useId,
   useState,
 } from "react";
+import { getReaderNumberLocale } from "../../../Types/DateLanguage";
 
 export interface ComponentProps {
   currentPageNumber: number;
@@ -38,6 +45,12 @@ export interface ComponentProps {
    * we render prev/next-only with no numbered pages.
    */
   hasMore?: boolean | undefined;
+  /*
+   * Optional. The list counted up to a cap and more rows match:
+   * `totalItemsCount` is the cap, printed "of 10,000+" (ListCount.ts).
+   * Paged by prev/next, as `hasMore` pages, which the list sets with it.
+   */
+  isCountCapped?: boolean | undefined;
   /*
    * Optional. Rows this page actually rendered. The analytics list
    * endpoints over-fetch one probe row to derive `hasMore` and count it
@@ -85,24 +98,34 @@ export interface PaginationSize {
    * the two- and three-digit ones beside it.
    */
   pageClassName: string;
-  // The rows-per-page select, with room on the right for its chevron.
+  // The box around the rows-per-page picker: wide enough for "1000".
   selectClassName: string;
 }
 
+/*
+ * Under a finger (pointer: coarse) every control on the bar is 44px tall and
+ * at least as wide, WCAG 2.2's comfortable target, whichever size the bar
+ * is: at 28px (24px compact) a thumb on a phone hit the page beside the one
+ * it meant (#9136). A mouse keeps the compact bar.
+ */
+export const TOUCH_HEIGHT_CLASS_NAME: string = "[@media(pointer:coarse)]:h-11";
+export const TOUCH_SQUARE_CLASS_NAME: string = `${TOUCH_HEIGHT_CLASS_NAME} [@media(pointer:coarse)]:w-11`;
+export const TOUCH_PAGE_CLASS_NAME: string = `${TOUCH_HEIGHT_CLASS_NAME} [@media(pointer:coarse)]:min-w-11`;
+
 export const DefaultPaginationSize: PaginationSize = {
   barClassName: "px-5 py-2.5 md:px-6",
-  heightClassName: "h-7",
-  squareClassName: "h-7 w-7",
-  pageClassName: "h-7 min-w-7 px-1.5",
-  selectClassName: "h-7 pl-2.5 pr-7",
+  heightClassName: `h-7 ${TOUCH_HEIGHT_CLASS_NAME}`,
+  squareClassName: `h-7 w-7 ${TOUCH_SQUARE_CLASS_NAME}`,
+  pageClassName: `h-7 min-w-7 px-1.5 ${TOUCH_PAGE_CLASS_NAME}`,
+  selectClassName: "w-20",
 };
 
 export const CompactPaginationSize: PaginationSize = {
   barClassName: "px-4 py-2",
-  heightClassName: "h-6",
-  squareClassName: "h-6 w-6",
-  pageClassName: "h-6 min-w-6 px-1",
-  selectClassName: "h-6 pl-2 pr-6",
+  heightClassName: `h-6 ${TOUCH_HEIGHT_CLASS_NAME}`,
+  squareClassName: `h-6 w-6 ${TOUCH_SQUARE_CLASS_NAME}`,
+  pageClassName: `h-6 min-w-6 px-1 ${TOUCH_PAGE_CLASS_NAME}`,
+  selectClassName: "w-20",
 };
 
 /*
@@ -255,6 +278,12 @@ const Pagination: FunctionComponent<ComponentProps> = (
       props.itemsOnPageOptions || DefaultItemsOnPageOptions,
     );
 
+  // A page size is a number, drawn as it is in every language.
+  const itemsOnPageDropdownOptions: Array<DropdownOption> =
+    itemsOnPageOptions.map((option: number): DropdownOption => {
+      return getNamedDropdownOption(option, String(option));
+    });
+
   type NavigateToPageFunction = (pageNumber: number) => void;
 
   const navigateToPage: NavigateToPageFunction = (pageNumber: number): void => {
@@ -324,7 +353,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
           data-testid={`pagination-page-${pageNumber}`}
           aria-label={translateTemplate(
             isCurrentPage ? PaginationCopy.page : PaginationCopy.goToPageNumber,
-            { page: pageNumber.toLocaleString() },
+            { page: pageNumber.toLocaleString(getReaderNumberLocale()) },
           )}
           aria-current={isCurrentPage ? "page" : undefined}
           disabled={isDisabled}
@@ -335,7 +364,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
           }}
           className={`${CONTROL_CLASS_NAME} ${size.pageClassName} tabular-nums ${stateClassName}`}
         >
-          {pageNumber.toLocaleString()}
+          {pageNumber.toLocaleString(getReaderNumberLocale())}
         </button>
       </li>
     );
@@ -374,11 +403,11 @@ const Pagination: FunctionComponent<ComponentProps> = (
     (): ReactElement => {
       const text: string = isHasMoreMode
         ? translateTemplate(PaginationCopy.page, {
-            page: currentPageNumber.toLocaleString(),
+            page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
           })
         : translateTemplate(PaginationCopy.pageOfPages, {
-            page: currentPageNumber.toLocaleString(),
-            total: totalPageCount.toLocaleString(),
+            page: currentPageNumber.toLocaleString(getReaderNumberLocale()),
+            total: totalPageCount.toLocaleString(getReaderNumberLocale()),
           });
 
       if (!canJumpFromIndicator) {
@@ -437,6 +466,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
                 singularLabel: props.singularLabel,
                 pluralLabel: props.pluralLabel,
                 hasMore: props.hasMore,
+                isCountCapped: props.isCountCapped,
               })}
         </p>
 
@@ -451,14 +481,28 @@ const Pagination: FunctionComponent<ComponentProps> = (
             >
               {translate(PaginationCopy.rowsPerPage)}
             </label>
-            <div className="relative">
-              <select
-                id={itemsOnPageSelectId}
-                data-testid="pagination-items-on-page-select"
-                value={props.itemsOnPage}
+            <div
+              className={`${size.selectClassName} relative`}
+              data-testid="pagination-items-on-page-select"
+            >
+              <Dropdown
+                inputId={itemsOnPageSelectId}
+                className="relative w-full overflow-visible"
+                isCompact={true}
+                options={itemsOnPageDropdownOptions}
+                value={findDropdownOption(
+                  itemsOnPageDropdownOptions,
+                  props.itemsOnPage,
+                )}
                 disabled={isDisabled}
-                onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                  const newItemsOnPage: number = Number(event.target.value);
+                // A list always shows some number of rows a page.
+                isClearable={false}
+                onChange={(
+                  next: DropdownValue | Array<DropdownValue> | null,
+                ): void => {
+                  const newItemsOnPage: number = Number(
+                    readPickedDropdownValue(next),
+                  );
 
                   if (!newItemsOnPage || newItemsOnPage === props.itemsOnPage) {
                     return;
@@ -471,26 +515,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
                    */
                   props.onNavigateToPage(1, newItemsOnPage);
                 }}
-                className={`${
-                  size.selectClassName
-                } block cursor-pointer appearance-none rounded-md border border-gray-300 bg-white py-0 text-xs font-medium text-gray-700 shadow-sm transition focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none ${
-                  isDisabled ? "" : "hover:border-gray-400"
-                }`}
-              >
-                {itemsOnPageOptions.map((option: number) => {
-                  return (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  );
-                })}
-              </select>
-              <span className="pointer-events-none absolute inset-y-0 right-1.5 flex items-center">
-                <Icon
-                  icon={IconProp.ChevronDown}
-                  className="h-3.5 w-3.5 text-gray-400"
-                />
-              </span>
+              />
             </div>
           </div>
 
@@ -527,7 +552,9 @@ const Pagination: FunctionComponent<ComponentProps> = (
                   className={INDICATOR_CLASS_NAME}
                 >
                   {translateTemplate(PaginationCopy.page, {
-                    page: currentPageNumber.toLocaleString(),
+                    page: currentPageNumber.toLocaleString(
+                      getReaderNumberLocale(),
+                    ),
                   })}
                 </span>
               </li>
@@ -565,7 +592,7 @@ const Pagination: FunctionComponent<ComponentProps> = (
         <Modal
           title={PaginationCopy.goToPage}
           description={translateTemplate(PaginationCopy.goToPageDescription, {
-            count: totalPageCount.toLocaleString(),
+            count: totalPageCount.toLocaleString(getReaderNumberLocale()),
           })}
           submitButtonText={PaginationCopy.goToPage}
           closeButtonText="Cancel"

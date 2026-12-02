@@ -1,7 +1,11 @@
 import { AIChatWidget, AIChatWidgetSpan } from "Common/Types/AI/AIChatTypes";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getInlineSeparator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
 
 export interface ComponentProps {
   widget: AIChatWidget;
@@ -73,7 +77,7 @@ const TraceWaterfallWidget: FunctionComponent<ComponentProps> = (
         return (
           <div key={span.spanId || index} className="flex items-center gap-2">
             <div
-              className="min-w-0 flex-shrink-0 truncate text-[11px] text-gray-600"
+              className="min-w-0 flex-shrink-0 truncate text-xs text-gray-600"
               style={{
                 width: "42%",
                 paddingLeft: `${Math.min(depth, 8) * 10}px`,
@@ -97,17 +101,19 @@ const TraceWaterfallWidget: FunctionComponent<ComponentProps> = (
                   left: `${leftPercent}%`,
                   width: `${widthPercent}%`,
                 }}
-                title={`${span.name} · ${span.durationMs} ms`}
+                title={`${span.name}${getInlineSeparator(
+                  translator.language,
+                )}${formatMilliseconds(translator, span.durationMs)}`}
               />
             </div>
-            <div className="w-16 flex-shrink-0 text-right text-[11px] tabular-nums text-gray-500">
-              {span.durationMs.toLocaleString()} ms
+            <div className="min-w-[4rem] flex-shrink-0 whitespace-nowrap text-right text-xs tabular-nums text-gray-500">
+              {formatMilliseconds(translator, span.durationMs)}
             </div>
           </div>
         );
       })}
       {spans.length > shown.length && (
-        <div className="pt-1 text-[11px] text-gray-400">
+        <div className="pt-1 text-xs text-gray-500">
           {translator.translatePlural(
             {
               one: "Showing {{shown}} of {{count}} span.",

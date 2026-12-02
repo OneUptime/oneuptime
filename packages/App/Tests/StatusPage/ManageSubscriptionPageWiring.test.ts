@@ -11,6 +11,12 @@ import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  RouteAttributes,
+  pageRoutesIn,
+  routeMapPath,
+  routesAt,
+} from "../Helpers/PageRoutes";
 
 /*
  * How the subscriber's manage page (Update Subscription) is wired into the
@@ -100,23 +106,36 @@ describe("the manage page's route", () => {
   });
 
   test("both the credential and the token-free form reach the page, live and in preview", () => {
-    const app: string = readCode("App.tsx");
+    const routes: Array<RouteAttributes> = pageRoutesIn(
+      path.join(STATUS_PAGE_SRC, "App.tsx"),
+    );
+    const routePaths: Array<string> = [
+      "UPDATE_SUBSCRIPTION",
+      "PREVIEW_UPDATE_SUBSCRIPTION",
+    ].flatMap((page: string): Array<string> => {
+      return [`tokenFreeRoute(${routeMapPath(page)})`, routeMapPath(page)];
+    });
 
-    for (const page of ["UPDATE_SUBSCRIPTION", "PREVIEW_UPDATE_SUBSCRIPTION"]) {
-      expect(app).toContain(
-        `path={tokenFreeRoute( RouteMap[PageMap.${page}]?.toString() || "", )} element={ <UpdateSubscription`,
-      );
+    for (const routePath of routePaths) {
+      expect(routesAt(routes, routePath)).toEqual([
+        {
+          path: routePath,
+          element: expect.stringMatching(/^<UpdateSubscription /),
+        },
+      ]);
     }
 
-    expect(app).toContain(
-      `path={RouteMap[PageMap.UPDATE_SUBSCRIPTION]?.toString() || ""} element={ <UpdateSubscription`,
-    );
-    expect(app).toContain(
-      `path={ RouteMap[PageMap.PREVIEW_UPDATE_SUBSCRIPTION]?.toString() || "" } element={ <UpdateSubscription`,
-    );
-
     // Four routes, one page.
-    expect(app.split("<UpdateSubscription ").length - 1).toBe(4);
+    expect(
+      routes
+        .filter((route: RouteAttributes): boolean => {
+          return (route["element"] || "").startsWith("<UpdateSubscription ");
+        })
+        .map((route: RouteAttributes): string => {
+          return route["path"] || "";
+        })
+        .sort(),
+    ).toEqual([...routePaths].sort());
   });
 });
 
@@ -142,8 +161,9 @@ describe("the manage page", () => {
     );
   });
 
-  test("still sends a private page's reader to sign in", () => {
-    expect(page).toContain("StatusPageUtil.checkIfUserHasLoggedIn();");
+  test("allows token-based preference management on private pages without signing in", () => {
+    expect(page).not.toContain("StatusPageUtil.checkIfUserHasLoggedIn();");
+    expect(page).toContain("`/resources${credentialRoute}`");
   });
 
   test("the unsubscribe page hands the credential over through the token-free route", () => {
@@ -235,6 +255,7 @@ describe("where a visitor asks for a new manage link", () => {
     enableSMSSubscribers: false,
     enableSlackSubscribers: false,
     enableMicrosoftTeamsSubscribers: false,
+    enableWebhookSubscribers: false,
   };
 
   test.each([
@@ -245,6 +266,7 @@ describe("where a visitor asks for a new manage link", () => {
         enableSMSSubscribers: true,
         enableSlackSubscribers: true,
         enableMicrosoftTeamsSubscribers: true,
+        enableWebhookSubscribers: true,
       },
       PageMap.SUBSCRIBE_EMAIL,
       PageMap.PREVIEW_SUBSCRIBE_EMAIL,
@@ -266,6 +288,12 @@ describe("where a visitor asks for a new manage link", () => {
       { ...NONE, enableMicrosoftTeamsSubscribers: true },
       PageMap.SUBSCRIBE_MICROSOFT_TEAMS,
       PageMap.PREVIEW_SUBSCRIBE_MICROSOFT_TEAMS,
+    ],
+    [
+      "Webhooks alone",
+      { ...NONE, enableWebhookSubscribers: true },
+      PageMap.SUBSCRIBE_WEBHOOKS,
+      PageMap.PREVIEW_SUBSCRIBE_WEBHOOKS,
     ],
   ])(
     "a page that offers %s: the first such channel's Subscribe page, live and in preview",
@@ -296,6 +324,7 @@ describe("where a visitor asks for a new manage link", () => {
       "SmsSubscribe.tsx",
       "SlackSubscribe.tsx",
       "MicrosoftTeamsSubscribe.tsx",
+      "WebhookSubscribe.tsx",
     ]) {
       const source: string = readCode(`Pages/Subscribe/${file}`);
 
@@ -308,12 +337,5 @@ describe("where a visitor asks for a new manage link", () => {
         true,
       ]);
     }
-
-    // Webhooks have no such tab: no page sends a visitor there for a link.
-    expect(
-      readCode("Pages/Subscribe/WebhookSubscribe.tsx").includes(
-        "/manage-subscription/",
-      ),
-    ).toBe(false);
   });
 });

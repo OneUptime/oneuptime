@@ -29,8 +29,9 @@ Every few minutes the probe logs in to vCenter with the account you saved, reads
 | What it needs to reach | vCenter on TCP 443, from the probe | vCenter on TCP 443, from the agent |
 | Largest vCenter | About 48 MiB of metrics per collection | No limit |
 | ESXi syslog and the AI agent | Not included | Included |
+| Whether a VM is swapping now | vSphere's own swap rates (`mem.swapoutRate`, `mem.swapinRate`) | Worked out from how its swapped memory changes between two reports |
 
-Both send the same data. You can switch a vCenter from one to the other at any time on its **Settings** page.
+Both send the same data, and a probe adds vSphere's own swap rates, which the agent's collector cannot read: see [Swapped memory is not swapping](/docs/telemetry/vmware#swapped-memory-is-not-swapping). You can switch a vCenter from one to the other at any time on its **Settings** page.
 
 ## Before you begin
 
@@ -61,6 +62,8 @@ The name defaults to vCenter's host name. Click **Connect vCenter** to save, and
 
 The vCenter's **Overview** shows a **Data Collection** card. It reads **Checking** until the first collection, which starts within a minute, then **Collecting**, and the inventory fills in.
 
+If no probe comes for the vCenter for 20 minutes, because it is offline or too old, the card reads **Not collecting** and says so, whatever the last collection found. When no probe may collect the vCenter, it reads **Not collecting** at once and says why and what to change: no password is saved, vCenter's address or user name is missing, no probe is set to collect it, its probe may not collect it (a shared probe on OneUptime Cloud, or another project's), or its probe is disconnected. Its **Next collection** is the time a probe collects it next, **Due now** while it waits for one, **Overdue** once none has come for 20 minutes, and **Not scheduled** while no probe may collect it. An archived vCenter is still collected.
+
 ## Certificates
 
 The probe never skips certificate verification. Every connection completes a full TLS handshake, and then:
@@ -82,8 +85,8 @@ A saved password is only ever sent to the address, through the probe and to the 
 
 Open the vCenter's **Settings** page. Its **Data Collection** card offers **Collect With a Probe** for a vCenter the agent sends, and **Use the VMware Agent** for one a probe collects. Switching to the agent forgets the saved password.
 
-> [!WARNING]
-> Stop the VMware Agent once the first probe collection succeeds. While both run, every metric arrives twice.
+> [!TIP]
+> Stop the VMware Agent once the first probe collection succeeds. From then on, OneUptime leaves out the metrics the agent still sends for the vCenter, so none arrives twice, and the vCenter's feed says so once a day while they keep coming.
 
 ## Reference
 

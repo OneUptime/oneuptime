@@ -19,7 +19,7 @@ flowchart TB
 :::cards
 - [Configurer une politique](#configurer-une-politique): De votre compte Twilio à un appel de test, en sept étapes.
 - [Comment un appel est acheminé](#comment-un-appel-est-acheminé): Qui sonne, combien de temps, et ce qu'entend l'appelant.
-- [Appels manqués](#appels-manqués): Qui est prévenu, et comment y réagir dans un workflow.
+- [Appels manqués](#appels-manqués): Qui est prévenu, et comment y réagir dans un flux de travail.
 - [Dépannage](#dépannage): Les appels qui n'arrivent jamais, ou qui ne joignent jamais personne.
 :::
 
@@ -38,13 +38,14 @@ flowchart TB
 :::steps
 ### Ajouter votre compte Twilio
 
-Allez dans **Paramètres du projet** > **Notifications** > **Paramètres de notification**, puis ouvrez **Plus de paramètres**. Dans la carte **Configuration Twilio**, cliquez sur **Créer une configuration Twilio** et remplissez le formulaire :
+Allez dans **Paramètres du projet** > **Notifications** > **Canaux de notification**, puis ouvrez **Plus de paramètres**. Dans la carte **Configuration Twilio**, cliquez sur **Créer une configuration Twilio** et remplissez le formulaire :
 
 - **Nom** et **Description** : à quoi sert le compte, par exemple « Ligne d'assistance ».
+- **Utiliser ce compte pour** : **Appels et SMS**, ou **Appels uniquement** si les numéros du compte ne peuvent pas envoyer de SMS. Les appels entrants fonctionnent avec l'un comme avec l'autre.
 - **SID de compte Twilio** : dans la console Twilio. Il commence par `AC`.
 - **Jeton d'authentification Twilio** : dans la console Twilio.
-- **Numéro de téléphone principal Twilio** : un numéro de ce compte, pour les SMS et les appels qu'il envoie. Sous **Plus de champs**, facultatif : des numéros pour les destinataires d'autres pays, et des numéros pour les SMS lorsque les numéros du compte ne peuvent que passer des appels (voir [Des numéros distincts pour les appels et les SMS](/docs/self-hosted/twilio-integration#des-numéros-distincts-pour-les-appels-et-les-sms)).
-- **Définir par défaut pour le projet** : activé pour la première configuration Twilio du projet, afin que les SMS et appels destinés aux membres du projet passent aussi par ce compte. Désactivez-le si ce compte ne sert qu'aux appels entrants.
+- **Numéro de téléphone principal Twilio** : un numéro de ce compte, pour les appels qu'il passe, et pour ses SMS lorsqu'il en envoie. Sous **Plus de champs**, facultatif : des numéros pour les destinataires d'autres pays, et des numéros pour les SMS lorsque les numéros du compte ne peuvent que passer des appels (voir [Des numéros distincts pour les appels et les SMS](/docs/self-hosted/twilio-integration#des-numéros-distincts-pour-les-appels-et-les-sms)).
+- **Définir par défaut pour le projet** : activé pour la première configuration Twilio du projet, afin que les appels destinés aux membres du projet passent aussi par ce compte, et leurs SMS lorsqu'il est utilisé pour **Appels et SMS**. Désactivez-le si ce compte ne sert qu'aux appels entrants.
 
 ### Créer la politique
 
@@ -52,7 +53,7 @@ Allez dans **Astreinte** > **Politiques d'appels entrants** et cliquez sur **Cr�
 
 ### Choisir le compte Twilio
 
-La **Vue d'ensemble** de la politique affiche une carte **Configuration** avec trois étapes numérotées. Dans la première, cliquez sur **Sélectionner**, choisissez le compte sous **Configuration Twilio** et cliquez sur **Enregistrer**.
+La **Vue d'ensemble** de la politique affiche une carte **Configuration** avec trois étapes numérotées. Dans la première, cliquez sur **Sélectionner**, choisissez le compte sous **Configuration Twilio** et cliquez sur **Enregistrer**. La liste ne propose que les configurations utilisées pour **Appels et SMS** ou **Appels uniquement**. Une politique dont la configuration passe plus tard à **SMS uniquement** la garde, et sa carte indique quoi changer.
 
 ### Ajouter un numéro de téléphone
 
@@ -143,7 +144,7 @@ Un numéro dont les appels vont déjà ailleurs l'indique par « Currently has a
 
 OneUptime définit le webhook vocal du numéro sur `https://<your host>/notification/incoming-call/voice`, construit à partir de `HOST` et `HTTP_PROTOCOL` sur une installation auto-hébergée. Pour passer une politique sur un autre compte Twilio, libérez d'abord ses numéros : le compte ne peut changer que tant que la politique n'en a aucun.
 
-Pour libérer un numéro, cliquez sur **Libérer** à côté de lui et confirmez avec **Libérer le numéro**.
+Pour libérer un numéro, cliquez sur **Libérer le numéro** à côté de lui et confirmez avec **Libérer le numéro**.
 
 > [!CAUTION]
 > Libérer un numéro le rend à Twilio, même un numéro apporté avec **Utiliser un numéro de téléphone existant**, et vous risquez de ne pas le récupérer. Supprimer une politique, ou la configuration Twilio qu'elle utilise, libère aussi ses numéros.
@@ -153,14 +154,14 @@ Pour libérer un numéro, cliquez sur **Libérer** à côté de lui et confirmez
 Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les appels entrants dans ce projet, et ignore quiconque n'en a pas. Chaque personne ajoute le sien :
 
 :::steps
-1. Ouvrez **Paramètres utilisateur** > **Politique d'appels entrants** > **Numéros de téléphone entrants**. **Politique d'appels entrants** est une section du menu latéral qui commence repliée.
+1. Ouvrez **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**. **Alertes d'astreinte et appels** est une section du menu latéral qui commence repliée.
 2. Dans la carte **Numéros de téléphone pour le routage des appels entrants**, cliquez sur **Ajouter : Numéro de téléphone pour le routage des appels entrants** et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
-3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS sous **Code de vérification**, et cliquez sur **Vérifier**. **Send a new code** en envoie un autre.
+3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre.
 :::
 
 Chaque personne peut avoir un numéro vérifié par projet. Pour le changer, supprimez d'abord l'ancien numéro. Ces numéros sont distincts des numéros de téléphone sous **Méthodes de notification**, qu'utilisent les alertes d'astreinte. Voir [Méthodes de notification](/docs/notifications/notification-methods).
 
-Les numéros pour les appels entrants sont vérifiés par SMS ; les **SMS** doivent donc d'abord être activés pour le projet. Un propriétaire du projet ou une personne disposant du rôle **Administrateur de la facturation** ou de l'autorisation **Manage Billing** les active dans la carte **Canaux de notification** de **Paramètres du projet > Notifications > Paramètres de notification**.
+Les numéros pour les appels entrants sont vérifiés par SMS ; les **SMS** doivent donc d'abord être activés pour le projet. Un Propriétaire du projet ou une personne disposant du rôle **Administrateur de la facturation** ou de l'autorisation **Manage Billing** les active dans la carte **Canaux de notification** de **Paramètres du projet > Notifications > Canaux de notification**.
 
 ## Messages vocaux et paramètres de la politique
 
@@ -168,21 +169,28 @@ Ouvrez la politique et choisissez **Paramètres** sous **Avancé** dans son menu
 
 - **Répondre aux appels** : **Répondre aux appels vers les numéros de cette politique** s'enregistre dès que vous le basculez. Désactivé, les appelants entendent que la ligne n'est pas disponible et personne ne sonne ; ses numéros, ses règles et ses journaux d'appels sont conservés. Le désactiver demande d'abord confirmation, avec **Ne plus répondre aux appels**. Tant qu'il est désactivé, la **Vue d'ensemble** de la politique l'indique, avec **Répondre à nouveau aux appels** pour le réactiver.
 - **Politique de répétition** : ce qui se passe quand personne ne répond après la dernière règle. **Modifier** demande **Si personne ne répond après la dernière règle** : **Terminer l'appel**, ou **Sonner de nouveau depuis la première règle** et **Combien de fois de plus ?**.
-- **Messages vocaux** : ce qu'entendent les appelants. **Modifier les messages** les change.
+- **Messages vocaux** : ce qu'entendent les appelants, et la langue dans laquelle ils sont écrits. **Modifier les messages** les change.
 
 | Paramètre | Ce qu'il fait | Pour une nouvelle politique |
 | --- | --- | --- |
 | **Message d'accueil** | Lu quand quelqu'un appelle, avant que quiconque ne sonne. | "Please wait while we connect you to the on-call engineer." |
 | **Message en cas de non-réponse** | Lu quand chaque règle a sonné et que personne n'a répondu, avant la fin de l'appel. | "No one is available. Please try again later." |
 | **Message lorsque personne n'est disponible** | Lu quand personne ne peut être appelé, par exemple quand personne n'est d'astreinte. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Langue** | La langue dans laquelle les messages sont écrits, et dans laquelle les appelants les entendent. Sous **Plus de champs** dans **Modifier les messages**. | Anglais |
 | **Répondre aux appels vers les numéros de cette politique** | Désactivé, chaque appelant entend "Sorry, this service is currently disabled." et l'appel se termine. | Activé |
 | **Si personne ne répond après la dernière règle** | **Terminer l'appel**, ou **Sonner de nouveau depuis la première règle**. | **Terminer l'appel** |
 
-Twilio lit les messages avec une voix de synthèse : écrivez-les comme vous voulez qu'ils sonnent. Un message laissé vide est lu avec les mots de OneUptime, que la carte affiche à sa place.
+Twilio lit les messages avec une voix de synthèse : écrivez-les comme vous voulez qu'ils sonnent. Un message laissé vide est lu avec les mots de OneUptime, que la carte affiche à sa place. Ces mots, et un message que vous n'avez pas modifié depuis la création de la politique, sont marqués **Par défaut**.
+
+### Les messages dans votre langue
+
+Écrivez les messages dans la langue de votre équipe et choisissez-la sous **Langue** : les appelants les entendent avec une voix de cette langue, une voix de femme si la configuration Twilio de la politique parle avec une voix de femme, et une voix d'homme si elle parle avec une voix d'homme. Les mots de OneUptime dans l'appel sont eux aussi dits dans cette langue : un message laissé vide, « Nous vous mettons en relation avec le prochain ingénieur disponible. » avant que la personne suivante ne sonne, et la phrase d'une politique qui ne répond pas aux appels. Sous la langue, la carte nomme la voix qui la parle, par exemple **Lu par Vicki · Amazon Polly.**
+
+Une configuration Twilio qui garde la voix par défaut de son compte ne parle que l'anglais, donc ses appels sont en anglais quelle que soit la langue, et la carte le dit. Choisissez-lui une voix dans **Voix des appels** : voir [La voix avec laquelle parlent les appels](/docs/self-hosted/twilio-integration#la-voix-avec-laquelle-parlent-les-appels). Toutes les langues dans lesquelles un appel peut être dit sont proposées ; le persan ne l'est pas, car aucune voix ne le parle. Une politique dont la langue est l'anglais, ce qu'est toute politique tant que vous n'en choisissez pas une autre, sonne comme elle l'a toujours fait.
 
 ## Journaux d'appels
 
-Chaque appel figure sur la page **Journaux d'appels** de la politique, sous **Journaux** dans son menu latéral : l'**Appelant**, le **Numéro appelé**, son **Statut**, qui a répondu (**Répondu par**), la **Durée**, et quand il a commencé (**Démarré le**). Cliquez sur **Voir la chronologie** sur un appel pour voir sa **Chronologie de l'appel** : chaque personne qui a sonné, sur quel numéro, et comment chaque tentative s'est terminée.
+Chaque appel figure sur la page **Journaux d'appels** de la politique, sous **Basique** dans son menu latéral : l'**Appelant**, le **Numéro appelé**, son **Statut**, qui a répondu (**Répondu par**), la **Durée**, et quand il a commencé (**Démarré le**). Cliquez sur **Voir la chronologie** sur un appel pour voir sa **Chronologie de l'appel** : chaque personne qui a sonné, sur quel numéro, et comment chaque tentative s'est terminée.
 
 | Statut | Ce qui s'est passé |
 | --- | --- |
@@ -198,28 +206,28 @@ Un appel est manqué lorsqu'il se termine sans joindre personne : son statut est
 
 ### Qui est prévenu
 
-Quand un appel est manqué, OneUptime prévient les propriétaires de la politique : les utilisateurs et les membres des équipes ajoutés sur la page **Propriétaires** de la politique. Si la politique n'a pas de propriétaires, ce sont les propriétaires du projet qui sont prévenus.
+Quand un appel est manqué, OneUptime prévient les propriétaires de la politique : les utilisateurs et les membres des équipes ajoutés sur la page **Propriétaires** de la politique. Si la politique n'a pas de propriétaires, ce sont les Propriétaires du projet qui sont prévenus.
 
 La notification indique qui a appelé, quel numéro a été composé, pourquoi personne n'a répondu, qui a sonné et comment chaque tentative s'est terminée. Elle renvoie vers l'appel dans le journal d'appels.
 
 Les propriétaires reçoivent un e-mail par défaut. Chacun peut choisir d'autres canaux (SMS, appel, push et plus) ou la désactiver dans **Paramètres utilisateur** > **Paramètres de notification**, sous **Astreinte** > **Politiques d'appels entrants** > **Appel manqué**. Voir [Paramètres de notification](/docs/notifications/notification-settings).
 
-### Réagir aux appels manqués dans un workflow
+### Réagir aux appels manqués dans un flux de travail
 
-Les journaux d'appels entrants sont disponibles comme déclencheurs de workflow :
+Les journaux d'appels entrants sont disponibles comme déclencheurs de flux de travail :
 
-- **On Create Incoming Call Log** s'exécute quand un appel arrive.
-- **On Update Incoming Call Log** s'exécute à mesure que l'appel progresse. La mise à jour qui définit **Ended At** marque la fin de l'appel.
+- **À la création : Journal des appels entrants** s'exécute quand un appel arrive.
+- **À la mise à jour : Journal des appels entrants** s'exécute à mesure que l'appel progresse. La mise à jour qui définit **Ended At** marque la fin de l'appel.
 
 Pour ne réagir qu'aux appels manqués, par exemple pour les publier dans Slack ou Microsoft Teams ou ouvrir un ticket :
 
 :::steps
-1. Ajoutez le déclencheur **On Update Incoming Call Log**. Réglez **Fields to watch** sur **Ended At**, et sélectionnez les champs à utiliser, comme **Status**, **Caller Phone Number** et **Routing Phone Number**.
-2. Ajoutez une étape **If / Else**. Testez le **Status** du déclencheur avec la comparaison **n'est pas égal à** et `Completed`.
-3. Reliez vos étapes au port **Yes**.
+1. Ajoutez le déclencheur **À la mise à jour : Journal des appels entrants**. Réglez **Champs à surveiller** sur **Ended At**, et sélectionnez les champs à utiliser, comme **Status**, **Caller Phone Number** et **Routing Phone Number**.
+2. Ajoutez une étape **Si / Sinon**. Testez le **Status** du déclencheur avec la comparaison **n'est pas égal à** et `Completed`.
+3. Reliez vos étapes au port **Oui**.
 :::
 
-Un workflow peut lire les journaux d'appels avec **Find One** et **Find Many**, mais il ne peut ni en créer ni en modifier.
+Un flux de travail peut lire les journaux d'appels avec **Find One** et **Find Many**, mais il ne peut ni en créer ni en modifier.
 
 ## Qui peut ajouter et libérer des numéros de téléphone
 
@@ -228,7 +236,7 @@ Les numéros de téléphone d'une politique suivent les mêmes rôles que la pol
 - **Rechercher des numéros** - chercher chez Twilio un numéro à réserver, ou lister les numéros que votre compte Twilio possède déjà - nécessite l'autorisation de lire les politiques d'appels entrants et de lire les configurations d'appel et SMS, car cela lit votre compte Twilio via l'une d'elles. **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Lecteur**, **Administrateur des paramètres**, **Membre des paramètres** et **Lecteur des paramètres** ont les deux. Dans un rôle personnalisé, ce sont **Read Incoming Call Policy** et **Read Call and SMS**.
 - **Réserver un numéro, en utiliser un existant et en libérer un** nécessitent l'autorisation de modifier les politiques d'appels entrants : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Administrateur des paramètres** et **Membre des paramètres**, ou **Edit Incoming Call Policy** dans un rôle personnalisé. Ces actions changent les numéros d'une politique que vous pouvez modifier : avec un rôle limité à certaines étiquettes, les politiques qui portent ces étiquettes.
 
-Un blocage d'équipe sans étiquettes sur l'une de ces autorisations la retire. Pour tous les autres, **Ajouter un numéro de téléphone** et **Libérer** restent sur la page, verrouillés, et leur info-bulle indique ce qu'il faut. L'API refuse leur requête avec une phrase qui dit ce qu'il faut : "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." ou "Adding or releasing a phone number needs permission to edit incoming call policies." Réserver un numéro est facturé sur votre propre compte Twilio, pas sur votre solde OneUptime, et ne nécessite donc aucune autorisation de facturation.
+Un blocage d'équipe sans étiquettes sur l'une de ces autorisations la retire. Pour tous les autres, **Ajouter un numéro de téléphone** et **Libérer le numéro** restent sur la page, verrouillés, et leur info-bulle indique ce qu'il faut. L'API refuse leur requête avec une phrase qui dit ce qu'il faut : "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." ou "Adding or releasing a phone number needs permission to edit incoming call policies." Réserver un numéro est facturé sur votre propre compte Twilio, pas sur votre solde OneUptime, et ne nécessite donc aucune autorisation de facturation.
 
 ## Créer des politiques avec l'API ou Terraform
 
@@ -240,6 +248,8 @@ Un blocage d'équipe sans étiquettes sur l'une de ces autorisations la retire. 
 | Journaux d'appels, en lecture seule | `/api/incoming-call-log` |
 
 Une règle créée via l'API sans `escalateAfterSeconds` sonne pendant 20 secondes, tout comme une règle que Terraform crée sans `escalate_after_seconds`.
+
+Les messages d'une politique sont ses `greetingMessage`, `noAnswerMessage` et `noOneAvailableMessage`, et leur langue est son `greetingLanguage` : `de`, `ja`, `zh-TW` ou une autre langue dans laquelle un appel peut être dit, ou vide pour l'anglais. Une langue dans laquelle aucun appel ne peut être dit est refusée.
 
 ### Paramètres d'une règle d'escalade
 
@@ -259,7 +269,7 @@ Une règle créée via l'API sans `escalateAfterSeconds` sonne pendant 20 second
 :::
 
 :::details L'appel est pris, mais personne ne sonne
-Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Politique d'appels entrants** > **Numéros de téléphone entrants**, dans ce projet. Les règles ne font sonner que des membres du projet.
+Le journal d'appels indique **Échec**. Vérifiez que **Répondre aux appels** est activé dans les **Paramètres** de la politique, que le planning d'astreinte de chaque règle a quelqu'un d'astreinte en ce moment, et que les personnes que les règles font sonner ont un numéro vérifié sous **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**, dans ce projet. Les règles ne font sonner que des membres du projet.
 :::
 
 :::details Les appels aboutissent sur une messagerie vocale
@@ -275,7 +285,7 @@ Le compte ne peut changer que tant que la politique n'a aucun numéro de télép
 :::
 
 :::details Le code pour le numéro d'une personne n'arrive pas
-Les SMS doivent être activés pour le projet. Sur OneUptime Cloud, un projet sans configuration Twilio par défaut à lui paie les SMS sur son solde, qui doit dépasser 1 USD. Les codes peuvent mettre une minute à arriver ; cliquez sur **Send a new code** pour en envoyer un autre, et **Paramètres du projet** > **Notifications** > **Journaux de notification** montre ce qu'il est devenu.
+Les SMS doivent être activés pour le projet. Sur OneUptime Cloud, un projet sans configuration Twilio par défaut à lui paie les SMS sur son solde, qui doit dépasser 1 USD. Les codes peuvent mettre une minute à arriver ; cliquez sur **Envoyer un nouveau code** pour en envoyer un autre, et **Paramètres du projet** > **Notifications** > **Journaux de notification** montre ce qu'il est devenu. Qui peut lire ces journaux voit **Ouvrir les Journaux de notification** dans la boîte de dialogue, qui ouvre leur onglet SMS.
 :::
 
 ## Étapes suivantes
@@ -283,6 +293,6 @@ Les SMS doivent être activés pour le projet. Sur OneUptime Cloud, un projet sa
 :::cards
 - [Règles d'escalade](/docs/on-call/escalation-rules): Comment une politique d'astreinte alerte les personnes, niveau par niveau.
 - [Plannings d'astreinte](/docs/on-call/schedules): Construire les rotations que vos règles font sonner.
-- [Workflows](/docs/workflows/index): Réagir aux appels manqués : les publier dans un canal ou ouvrir un ticket.
+- [Flux de travail](/docs/workflows/index): Réagir aux appels manqués : les publier dans un canal ou ouvrir un ticket.
 - [Intégration Twilio pour les SMS et la voix](/docs/self-hosted/twilio-integration): Configurer Twilio pour une installation auto-hébergée.
 :::

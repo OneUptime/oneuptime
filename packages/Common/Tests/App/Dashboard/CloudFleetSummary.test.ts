@@ -76,13 +76,13 @@ describe("summarizeCloudFleet", () => {
     expect(tileByTitle(tiles, "Deploys")).toEqual({
       title: "Deploys",
       value: "0",
-      sublabel: "in the last 24 hours",
+      sublabel: "in the last 24\u00A0hours",
       description: CLOUD_FLEET_METRIC_DESCRIPTIONS.deploys,
     });
     expect(tileByTitle(tiles, "Live instances")).toEqual({
       title: "Live instances",
       value: "0",
-      sublabel: "seen in the last 15 min",
+      sublabel: "seen in the last 15\u00A0min",
       description: CLOUD_FLEET_METRIC_DESCRIPTIONS.liveInstances,
     });
   });
@@ -95,7 +95,7 @@ describe("summarizeCloudFleet", () => {
     ).toEqual({
       title: "Deploys",
       value: "7",
-      sublabel: "in the last 24 hours",
+      sublabel: "in the last 24\u00A0hours",
       description: CLOUD_FLEET_METRIC_DESCRIPTIONS.deploys,
     });
   });

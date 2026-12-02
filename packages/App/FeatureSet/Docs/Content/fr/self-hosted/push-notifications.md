@@ -102,7 +102,7 @@ Définissez `vapid.privateKey` ou `vapid.existingSecret.name`, pas les deux : le
 | OneUptime → service push du navigateur | Le point de terminaison HTTPS enregistré dans l'abonnement push du navigateur | HTTPS / normalement TCP 443 | Web Push. |
 | Application mobile ou navigateur → OneUptime | Votre nom d'hôte OneUptime | HTTPS / TCP 443 | Se connecter, enregistrer l'appareil et ouvrir les liens des notifications. |
 
-Si vous modifiez `PUSH_NOTIFICATION_RELAY_URL`, autorisez son nom d'hôte de destination et le port configuré. Un relais personnalisé doit implémenter l'API de relais de OneUptime. Ces valeurs par défaut et le basculement entre relais et livraison directe sont définis dans [la configuration de OneUptime](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) et dans [le service push](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts). Les requêtes directes à Expo utilisent le point de terminaison documenté dans [le guide d'envoi d'Expo](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime lit les accusés de livraison auprès du relais à la même adresse, avec `/receipts` à la place de `/send`. Un relais sans cette route livre quand même les push ; un appareil dont l'application a été supprimée n'est alors repéré que lorsqu'un push ultérieur vers lui est refusé.
+Si vous modifiez `PUSH_NOTIFICATION_RELAY_URL`, autorisez son nom d'hôte de destination et le port configuré. Un relais personnalisé doit implémenter l'API de relais de OneUptime. Ces valeurs par défaut et le basculement entre relais et livraison directe sont définis dans [la configuration de OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) et dans [le service push](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Les requêtes directes à Expo utilisent le point de terminaison documenté dans [le guide d'envoi d'Expo](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime lit les accusés de livraison auprès du relais à la même adresse, avec `/receipts` à la place de `/send`. Un relais sans cette route livre quand même les push ; un appareil dont l'application a été supprimée n'est alors repéré que lorsqu'un push ultérieur vers lui est refusé.
 
 Un serveur OneUptime auto-hébergé ne relaie les push d'autres serveurs qu'avec `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` et son propre `EXPO_ACCESS_TOKEN` ; sans ce réglage, il répond 404 à cette adresse. Activez-le uniquement sur le serveur par lequel vos autres serveurs OneUptime envoient, et ne laissez que ces serveurs atteindre cette adresse.
 
@@ -119,6 +119,10 @@ La connectivité des appareils est une exigence distincte. Les appareils iOS ont
 :::
 
 Pour les push mobiles, OneUptime lit aussi l'accusé de livraison d'Expo environ 15 minutes après chaque push : un push qui n'a jamais atteint l'appareil apparaît alors comme non livré dans le journal des push et, pour une alerte d'astreinte, sur la chronologie d'astreinte.
+
+## Envoyer une notification push de test
+
+Un administrateur principal peut vérifier le push du côté du serveur : **Envoyer une notification push de test**, dans **Admin Dashboard > Paramètres > Notifications push**, envoie un push de test aux téléphones et aux navigateurs qu'il a enregistrés, et à personne d'autre. Quand rien ne peut partir, il dit pourquoi : le push est désactivé, rien n'est enregistré ou le serveur n'a pas de clés VAPID pour un navigateur.
 
 ## Désactiver le push sur tout le serveur
 
@@ -159,7 +163,7 @@ flowchart TB
 Quatre conditions doivent toutes être remplies pour qu'une alerte outrepasse le mode silencieux. S'il en manque une, l'alerte est quand même livrée – simplement en silence.
 
 1. **La personne l'a activé pour cet appareil.** Enregistré par appareil, désactivé par défaut, dans `UserPush.isCriticalAlertEnabled`. Le téléphone et la tablette d'une même personne sont des décisions distinctes. Les versions de l'application postérieures à 1.6.0 le signalent de nouveau à chaque ouverture, comme désactivé tant que les réglages du téléphone lui-même n'autorisent pas les alertes critiques, afin que la liste des appareils montre ce que le téléphone fera vraiment.
-2. **La règle d'astreinte qui a envoyé l'alerte le demande.** Sous **Paramètres utilisateur > Règles d'astreinte**, chaque règle qui notifie un téléphone est réglée sur « Alerte critique », la valeur par défaut, ou sur « Standard », qui suit les réglages sonores du téléphone – ainsi une personne peut être réveillée pour un incident critique et prévenue en silence pour un incident mineur. Enregistré par règle dans `UserNotificationRule.pushNotificationLevel`.
+2. **La règle d'astreinte qui a envoyé l'alerte le demande.** Sous **Paramètres utilisateur > Comment me joindre**, chaque règle qui notifie un téléphone est réglée sur « Alerte critique », la valeur par défaut, ou sur « Standard », qui suit les réglages sonores du téléphone – ainsi une personne peut être réveillée pour un incident critique et prévenue en silence pour un incident mineur. Enregistré par règle dans `UserNotificationRule.pushNotificationLevel`.
 3. **Le serveur marque l'alerte comme critique.** Il envoie la charge utile de son critique d'APNs plus `interruptionLevel: critical` pour iOS, et cible un canal de notification critique pour Android : `oncall_critical`, ou le canal propre à l'alarme choisie (voir [Choisir le son d'alarme](#choisir-le-son-dalarme)).
 4. **Le système d'exploitation l'autorise**, et c'est là que les deux plateformes diffèrent.
 
@@ -204,7 +208,7 @@ Un appareil garde le son du système jusqu'à ce qu'il exécute une version de l
 
 ### Répéter une alerte jusqu'à sa prise en compte
 
-Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en compte. Sous **Paramètres utilisateur > Règles d'astreinte**, réglez **Répéter jusqu'à la prise en compte** en ajoutant une règle push, ou modifiez-le plus tard sur la ligne de la règle : chaque minute, ou toutes les 2, 3, 5, 10, 15 ou 30 minutes. L'alerte est renvoyée à cet intervalle, 10 fois de plus au maximum, et s'arrête dès que l'incident, l'alerte ou l'épisode est pris en compte. Enregistré par règle dans `UserNotificationRule.repeatEveryMinutes`, où 0, la valeur par défaut, envoie l'alerte une seule fois.
+Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en compte. Sous **Paramètres utilisateur > Comment me joindre**, réglez **Répéter jusqu'à la prise en compte** en ajoutant une règle push, ou modifiez-le plus tard sur la ligne de la règle : chaque minute, ou toutes les 2, 3, 5, 10, 15 ou 30 minutes. L'alerte est renvoyée à cet intervalle, 10 fois de plus au maximum, et s'arrête dès que l'incident, l'alerte ou l'épisode est pris en compte. Une alerte qui continue après une prise en compte, comme une nouvelle alerte, se répète jusqu'à ce qu'une personne qu'elle a alertée réponde ou que l'incident, l'alerte ou l'épisode soit résolu : [Quand plusieurs politiques alertent](/docs/on-call/policies#quand-plusieurs-politiques-alertent) les liste. Enregistré par règle dans `UserNotificationRule.repeatEveryMinutes`, où 0, la valeur par défaut, envoie l'alerte une seule fois.
 
 ## Dépannage
 
@@ -225,7 +229,7 @@ Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en 
 ### Les alertes critiques n'outrepassent pas le mode silencieux
 
 - Vérifiez que l'interrupteur est activé pour **cet** appareil – le réglage est propre à chaque appareil, et une réinstallation ou un nouveau téléphone configuré de zéro crée un nouvel enregistrement d'appareil (un téléphone configuré à partir d'une sauvegarde de l'ancien reprend l'enregistrement de l'ancien téléphone dès que celui-ci ne reçoit plus de notifications, avec le réglage qu'avait l'application)
-- Vérifiez la règle d'astreinte de cette gravité sous **Paramètres utilisateur > Règles d'astreinte** : une règle push réglée sur « Standard » suit les réglages sonores du téléphone, quel que soit l'interrupteur de l'appareil
+- Vérifiez la règle d'astreinte de cette gravité sous **Paramètres utilisateur > Comment me joindre** : une règle push réglée sur « Standard » suit les réglages sonores du téléphone, quel que soit l'interrupteur de l'appareil
 - **iOS** : confirmez que la compilation porte l'entitlement d'alertes critiques d'Apple (voir ci-dessus), et que Critical Alerts est autorisé sous iOS Settings > Notifications > OneUptime On-Call
 - **Android** : confirmez que l'application a l'accès à Ne pas déranger sous Settings > Notifications > Do Not Disturb access
 - **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm sound de l'application indique quand ce n'est pas le cas
@@ -252,6 +256,10 @@ Via le relais push (sans `EXPO_ACCESS_TOKEN`), cela fonctionne de la même faço
 
 Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello@oneuptime.com) avec les erreurs de vos logs OneUptime.
 
+### L'Admin Dashboard indique que le push échoue
+
+L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il indique depuis quand, et ce qui a été répondu. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant. Envoyez une notification push de test pour le vérifier.
+
 ## Étapes suivantes
 
 :::cards
@@ -259,4 +267,5 @@ Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello
 - [Dépannage de l'application mobile](/docs/mobile-desktop-apps/faq-troubleshooting): Résoudre les problèmes de connexion et de notification sur le téléphone.
 - [Règles d'escalade](/docs/on-call/escalation-rules): Décider qui est alerté, et quand.
 - [Accès au réseau privé](/docs/self-hosted/private-network-access): Ce que votre serveur peut joindre sur votre propre réseau.
+- [Métriques de distribution des notifications](/docs/self-hosted/notification-delivery-metrics): Compter les notifications push qu'Apple et Google acceptent, et celles qu'ils refusent.
 :::

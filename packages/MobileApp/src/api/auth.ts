@@ -1,5 +1,8 @@
 import axios, { AxiosResponse } from "axios";
-import apiClient from "./client";
+import apiClient, {
+  closeSessionRenewals,
+  waitForSessionRenewal,
+} from "./client";
 import { getServerUrl } from "../storage/serverUrl";
 import {
   storeTokens,
@@ -18,6 +21,12 @@ import {
 export interface TwoFactorMethod {
   _id: string;
   name: string;
+  /*
+   * A passkey rather than a security key: this app signs in with a passkey
+   * through the phone's browser (Sign in with a passkey), which it cannot do
+   * for a security key's challenge. Left out by servers before #9817.
+   */
+  isPasskey?: boolean;
 }
 
 export interface LoginResponse {
@@ -66,6 +75,13 @@ export interface LoginResponse {
   /* The pending enrolment to quote back with the first working code. */
   twoFactorAuthId?: string;
   twoFactorOtpUrl?: string;
+
+  /*
+   * The server offers a passkey for that setup, beside the authenticator app
+   * (#9817): only a server reached over HTTPS does, and only one with this
+   * release. Whether this phone can make one is the app's to decide.
+   */
+  passkeyEnrolmentOffered?: boolean;
 
   /*
    * Recovery codes the server minted behind an enrolment, in PLAINTEXT.
@@ -216,12 +232,17 @@ function credentialPayload(
 async function postIdentity(
   route: string,
   data: Record<string, unknown>,
+  /*
+   * Beside `data`, at the top of the body: what the request asks for rather
+   * than who it is for (`mobileHandOff`, #9817).
+   */
+  extra?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const serverUrl: string = await getServerUrl();
 
   const response: AxiosResponse = await apiClient.post(
     `${serverUrl}/identity/${route}`,
-    { data },
+    { ...(extra || {}), data },
     {
       /*
        * The URL above is already absolute, so no base is needed. The empty
@@ -257,6 +278,7 @@ function methodList(value: unknown): Array<TwoFactorMethod> {
     return {
       _id: String(row["_id"] ?? ""),
       name: String(row["name"] ?? ""),
+      ...(row["isPasskey"] === true ? { isPasskey: true } : {}),
     };
   });
 }
@@ -338,6 +360,9 @@ export async function login(
       twoFactorEnrolmentRequired: true,
       twoFactorAuthId: String(misc["twoFactorAuthId"] || ""),
       twoFactorOtpUrl: String(misc["twoFactorOtpUrl"] || ""),
+      ...(misc["mobilePasskeyEnrolment"] === true
+        ? { passkeyEnrolmentOffered: true }
+        : {}),
     };
   }
 
@@ -438,6 +463,56 @@ export async function verifyTotpEnrolment(data: {
 }
 
 /**
+ * Start setting up a passkey for a setup an administrator made mandatory
+ * (#9817, passkeys/enrolment): the server checks the email and password as
+ * /login does, keeps a passkey's options for the phone's browser, and
+ * answers only the id that page reads them with. Nobody is signed in.
+ */
+export async function requestPasskeyEnrolment(data: {
+  email: string;
+  password: string;
+}): Promise<string> {
+  const responseData: Record<string, unknown> = await postIdentity(
+    "security-key-enrolment-options",
+    credentialPayload(data.email, data.password),
+    { mobileHandOff: true },
+  );
+
+  const handOffId: unknown = (responseData || {})["handOffId"];
+
+  if (typeof handOffId !== "string" || !handOffId) {
+    throw new Error(
+      "The server did not start the passkey setup. Please try again.",
+    );
+  }
+
+  return handOffId;
+}
+
+/**
+ * Finish that setup with the passkey the phone's browser made, and sign in:
+ * the request the web sign-in page sends, the email and password with it.
+ * The server saves the passkey for the account the password proves, and the
+ * response carries the recovery codes minted behind it - see `backupCodes`
+ * on LoginResponse.
+ */
+export async function verifySecurityKeyEnrolment(data: {
+  email: string;
+  password: string;
+  credential: Record<string, unknown>;
+}): Promise<LoginResponse> {
+  const responseData: Record<string, unknown> = await postIdentity(
+    "verify-security-key-enrolment",
+    {
+      ...credentialPayload(data.email, data.password),
+      credential: data.credential,
+    },
+  );
+
+  return await completeSession(responseData);
+}
+
+/**
  * Mint a fresh set of recovery codes for the user who is ALREADY signed in.
  *
  * An app-API route rather than an identity one, authenticated by the session
@@ -510,9 +585,27 @@ export async function requestPasswordReset(email: string): Promise<void> {
  * (ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG) and landed straight in the
  * catch, so under test the revoke below was never even built and could not be
  * covered by anything.
+ *
+ * A renewal in flight is waited for first. It rotates the refresh token, and
+ * the tap on Sign out is itself a use of the app that can renew a session
+ * about to run out (renewSessionAheadOfExpiry): a revoke that sent the token
+ * the renewal replaced would find no session, and leave the renewed one
+ * signed in on the server.
+ *
+ * And no renewal starts after that (issue #8382): renewals are closed before
+ * anything is awaited, until the next sign-in stores tokens
+ * (closeSessionRenewals). A request that meets a 401 while the revoke is on
+ * its way is refused with it rather than renewing the session the revoke
+ * names, and nothing is renewed ahead; so the revoke always carries the
+ * refresh token the server holds, and nothing a renewal brings back is
+ * written after the tokens are cleared.
  */
 export async function logout(): Promise<void> {
+  closeSessionRenewals();
+
   try {
+    await waitForSessionRenewal();
+
     const serverUrl: string = await getServerUrl();
     const tokens: StoredTokens | null = await getTokens();
 

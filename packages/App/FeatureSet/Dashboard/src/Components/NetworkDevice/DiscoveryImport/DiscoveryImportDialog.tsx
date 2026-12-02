@@ -13,7 +13,6 @@ import {
   MAX_HOSTS_PER_DISCOVERY_IMPORT,
   isDiscoveryImportActive,
 } from "Common/Types/NetworkDevice/DiscoveryImport";
-import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import { DiscoveryScanStatus } from "Common/Utils/NetworkDiscovery/DiscoveryScanStatus";
 import ScanModeUtil from "Common/Utils/NetworkDiscovery/ScanModeUtil";
@@ -28,7 +27,7 @@ import Modal, {
 } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
+import { scrollToTopOfScroller } from "Common/UI/Utils/ScrollToTopOfScroller";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -42,12 +41,20 @@ import React, {
 } from "react";
 import {
   DiscoveredHostQuery,
+  DiscoveredHostSelectability,
+  getAlreadyAddedDeviceIds,
   getDiscoveredHostsToImport,
   getInitialSelection,
+  isAddingMonitorToExistingHost,
   isSelectableDiscoveredHost,
 } from "../DiscoveredHostFilter";
+import {
+  DeviceMonitorsByKey,
+  emptyDeviceMonitorsByKey,
+  getMonitoredDeviceIds,
+  loadDeviceMonitorsForDeviceIds,
+} from "../DeviceMonitorsOfDevices";
 import DiscoveryScanStatusMessage from "../DiscoveryScanStatusMessage";
-import { findOrCreateRecommendedTemplate } from "../RecommendedMonitorTemplate";
 import { formatRelativeTime } from "../../Home/HomeRelativeTime";
 import DiscoveredHostTable from "./DiscoveredHostTable";
 import {
@@ -58,15 +65,16 @@ import {
   stopDiscoveryImport,
 } from "./DiscoveryImportApi";
 import DiscoveryImportMonitoringStep from "./DiscoveryImportMonitoringStep";
+import { resolveImportMonitorTemplateId } from "./DiscoveryImportTemplateId";
 import {
   DiscoveryImportTemplateChoice,
-  RECOMMENDED_TEMPLATE_CHOICE_VALUE,
   getDiscoveryImportBlocker,
 } from "./DiscoveryImportOutcome";
 import {
   DEFAULT_DISCOVERY_REVIEW_QUERY,
   DISCOVERY_REVIEW_SCAN_SELECT,
   getImportedAddresses,
+  getImportedDeviceIds,
   getPickedTemplate,
   getReviewHosts,
   keepPickedTemplate,
@@ -84,6 +92,12 @@ import {
 import useDiscoveryImportPolling, {
   DiscoveryImportPolling,
 } from "./useDiscoveryImportPolling";
+import useNamingPreview, {
+  NamingPreviewState,
+} from "../Naming/useNamingPreview";
+import NamingPreviewSummary from "../Naming/NamingPreviewSummary";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * IMPORTING A DISCOVERY SCAN'S HOSTS (Network > Discovery > Review Results).
@@ -129,25 +143,10 @@ export interface DiscoveryImportDialogProps {
  * The dialog's body scrolls on its own. A new step starts at its top: the
  * host list of step one can be scrolled a long way down, and the monitoring
  * step used to open where it had been - on a phone, half way down its
- * choices, with its first question out of sight.
+ * choices, with its first question out of sight. (Shared since issue #5762:
+ * a whole list's next page starts at its top too.)
  */
-export function scrollToTopOfScroller(element: HTMLElement | null): void {
-  let node: HTMLElement | null = element?.parentElement || null;
-
-  while (node) {
-    const overflowY: string = window.getComputedStyle(node).overflowY;
-
-    if (
-      (overflowY === "auto" || overflowY === "scroll") &&
-      node.scrollHeight > node.clientHeight
-    ) {
-      node.scrollTop = 0;
-      return;
-    }
-
-    node = node.parentElement;
-  }
-}
+export { scrollToTopOfScroller };
 
 const StepIndicator: FunctionComponent<{
   step: DiscoveryImportStep;
@@ -182,7 +181,7 @@ const StepIndicator: FunctionComponent<{
           {translator.translateText(steps[currentIndex]?.title || "")}
         </span>
         <span className="text-gray-500">
-          {" · "}
+          <InlineSeparator />
           {translator.translateTemplate("Step {{step}} of {{count}}", {
             step: currentIndex + 1,
             count: steps.length,
@@ -213,7 +212,7 @@ const StepIndicator: FunctionComponent<{
                       ? "font-semibold text-indigo-700"
                       : isDone
                         ? "text-gray-700"
-                        : "text-gray-400"
+                        : "text-gray-500"
                   }`}
                 >
                   <span
@@ -274,6 +273,10 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
   const [importedAddresses, setImportedAddresses] = useState<Set<string>>(
     new Set<string>(),
   );
+  // The device an import of this sitting created or found for each host.
+  const [importedDeviceIds, setImportedDeviceIds] = useState<
+    Map<string, string>
+  >(new Map<string, string>());
   const [allResults, setAllResults] =
     useState<Array<DiscoveryImportHostResult> | null>(null);
   const [isLoadingAllResults, setIsLoadingAllResults] =
@@ -282,6 +285,15 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
   const [now, setNow] = useState<number>(Date.now());
   // Bumped by "Try again" after the scan could not be read, to read it again.
   const [openAttempt, setOpenAttempt] = useState<number>(0);
+  /*
+   * The monitors of the devices the scan's hosts already are (issue #9544):
+   * null until read. They decide which of those hosts can be picked to get
+   * a monitor - one with none - and say Already monitored on the rest.
+   */
+  const [deviceMonitors, setDeviceMonitors] =
+    useState<DeviceMonitorsByKey | null>(null);
+  // Bumped when an import finishes: the devices it gave monitors have them now.
+  const [monitorsReadAttempt, setMonitorsReadAttempt] = useState<number>(0);
   const openRequestRef: React.MutableRefObject<number> = useRef<number>(0);
   const contentRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
@@ -432,10 +444,24 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
         setImportedAddresses((current: Set<string>) => {
           return new Set<string>([...current, ...addresses]);
         });
+
+        // The device each one is (issue #9677): its monitors are read by it.
+        const deviceIds: Map<string, string> = getImportedDeviceIds(results);
+
+        if (deviceIds.size > 0) {
+          setImportedDeviceIds((current: Map<string, string>) => {
+            return new Map<string, string>([...current, ...deviceIds]);
+          });
+        }
       };
 
       markImported(view.results);
       props.onImportsChanged();
+
+      // The devices it gave a monitor are Already monitored now.
+      setMonitorsReadAttempt((attempt: number) => {
+        return attempt + 1;
+      });
 
       getDiscoveryImport(view.id, { allResults: true })
         .then((full: DiscoveryImportView) => {
@@ -461,8 +487,9 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
     return getReviewHosts({
       scan: scan,
       importedAddresses: importedAddresses,
+      importedDeviceIds: importedDeviceIds,
     });
-  }, [scan, importedAddresses]);
+  }, [scan, importedAddresses, importedDeviceIds]);
 
   const naming: { useShortDeviceNames?: boolean | null | undefined } = {
     useShortDeviceNames: scan?.useShortDeviceNames,
@@ -472,13 +499,87 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
     return { ...query, naming: naming };
   }, [query, scan?.useShortDeviceNames]);
 
+  /*
+   * The monitors of every host that is a device already (issue #9544), read
+   * when the scan is, and again after an import: which of them can be picked
+   * to get a monitor, and which say Already monitored. By the device each
+   * host is, which the server names from the scan's probe (issue #9677):
+   * another site's device at the same address, and its monitors, are not
+   * this host's. A read that fails offers every one of them - the server's
+   * duplicate rule still keeps each device to one monitor of a kind.
+   */
+  const alreadyAddedDeviceIds: string = useMemo(() => {
+    return getAlreadyAddedDeviceIds(hosts).join(",");
+  }, [hosts]);
+
+  const monitorsRequestRef: React.MutableRefObject<number> = useRef<number>(0);
+
+  useEffect(() => {
+    monitorsRequestRef.current += 1;
+    const request: number = monitorsRequestRef.current;
+
+    if (!alreadyAddedDeviceIds) {
+      setDeviceMonitors(emptyDeviceMonitorsByKey());
+      return;
+    }
+
+    loadDeviceMonitorsForDeviceIds(alreadyAddedDeviceIds.split(","))
+      .then((loaded: DeviceMonitorsByKey) => {
+        if (request === monitorsRequestRef.current) {
+          setDeviceMonitors(loaded);
+        }
+      })
+      .catch(() => {
+        if (request === monitorsRequestRef.current) {
+          setDeviceMonitors(emptyDeviceMonitorsByKey());
+        }
+      });
+  }, [alreadyAddedDeviceIds, monitorsReadAttempt]);
+
+  const selectability: DiscoveredHostSelectability = useMemo(() => {
+    return deviceMonitors
+      ? { monitoredDeviceIds: getMonitoredDeviceIds(deviceMonitors) }
+      : {};
+  }, [deviceMonitors]);
+
   const hostsToImport: Array<DiscoveredNetworkDevice> = useMemo(() => {
     return getDiscoveredHostsToImport({
       hosts: hosts,
       filter: fullQuery,
       selectedIpAddresses: selection,
+      selectability: selectability,
     });
-  }, [hosts, fullQuery, selection]);
+  }, [hosts, fullQuery, selection, selectability]);
+
+  /*
+   * What is picked, told apart: hosts the import brings in, and devices
+   * already added that it gives a monitor (issue #9544).
+   */
+  const newHosts: Array<DiscoveredNetworkDevice> = hostsToImport.filter(
+    (host: DiscoveredNetworkDevice): boolean => {
+      return !isAddingMonitorToExistingHost(host, selectability);
+    },
+  );
+  const existingHosts: Array<DiscoveredNetworkDevice> = hostsToImport.filter(
+    (host: DiscoveredNetworkDevice): boolean => {
+      return isAddingMonitorToExistingHost(host, selectability);
+    },
+  );
+
+  /*
+   * What the project's naming rules call each host the import would create
+   * (issue #6619), read again as the selection changes - the numbers a
+   * pattern's {nn} gives depend on which hosts are imported together. A
+   * device already added is not created, so it is not named again.
+   */
+  const namingPreview: NamingPreviewState = useNamingPreview({
+    isActive:
+      step === DiscoveryImportStep.Choose && Boolean(scan) && !isLoading,
+    scanId: scanId,
+    ipAddresses: newHosts.map((host: DiscoveredNetworkDevice): string => {
+      return host.ipAddress;
+    }),
+  });
 
   const isIcmpOnly: boolean = ScanModeUtil.isIcmpOnly(scan);
   const probeId: string = scan?.probeId?.toString() || "";
@@ -495,7 +596,8 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
     });
 
   const blocker: string | null = getDiscoveryImportBlocker({
-    hostCount: hostsToImport.length,
+    hostCount: newHosts.length,
+    existingDeviceCount: existingHosts.length,
     settings: settings,
     template: pickedTemplate,
   });
@@ -614,45 +716,27 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
     setActionError("");
 
     try {
-      let monitorTemplateId: string | undefined = undefined;
+      const monitorTemplateId: string | undefined =
+        await resolveImportMonitorTemplateId({
+          settings: settings,
+          pickedTemplate: pickedTemplate,
+          seedIds: facts?.seedIds,
+        });
 
-      if (settings.alerting === DiscoveryImportAlerting.MonitorTemplate) {
-        if (!pickedTemplate) {
-          throw new BadDataException(
-            "Pick the monitor template each device is monitored with.",
-          );
-        }
-
-        monitorTemplateId = pickedTemplate.id;
-
-        if (
-          !monitorTemplateId &&
-          settings.monitorTemplateId === RECOMMENDED_TEMPLATE_CHOICE_VALUE
-        ) {
-          const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-          if (!projectId || !facts?.seedIds) {
-            throw new BadDataException(
-              "The recommended template could not be created for this project. Pick another template.",
-            );
-          }
-
-          monitorTemplateId = (
-            await findOrCreateRecommendedTemplate({
-              projectId: projectId,
-              seedIds: facts.seedIds,
-            })
-          ).toString();
-        }
-      }
+      /*
+       * A device already added is in the import only to be given a monitor
+       * (issue #9544): with none asked for, there is nothing to do for it.
+       */
+      const hostsSent: Array<DiscoveredNetworkDevice> =
+        settings.alerting === DiscoveryImportAlerting.MonitorTemplate
+          ? hostsToImport
+          : newHosts;
 
       const started: DiscoveryImportView = await startDiscoveryImport({
         scanId: scanId,
-        ipAddresses: hostsToImport.map(
-          (host: DiscoveredNetworkDevice): string => {
-            return host.ipAddress;
-          },
-        ),
+        ipAddresses: hostsSent.map((host: DiscoveredNetworkDevice): string => {
+          return host.ipAddress;
+        }),
         settings: {
           pollingIntervalInMinutes: settings.pollingIntervalInMinutes,
           applyVendorTemplates: settings.applyVendorTemplates,
@@ -774,10 +858,13 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
     ? getDiscoveryImportProgressModel(progressView, now)
     : null;
 
-  // Whether the scan still has a host to import, for "Import more devices".
+  /*
+   * Whether the scan still has a host to import - or a device already added
+   * that has no monitor (issue #9544) - for "Import more devices".
+   */
   const hasImportableHostsLeft: boolean = hosts.some(
     (host: DiscoveredNetworkDevice): boolean => {
-      return isSelectableDiscoveredHost(host);
+      return isSelectableDiscoveredHost(host, selectability);
     },
   );
 
@@ -836,21 +923,43 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
           }`}
           data-testid="discovery-import-choose-summary"
         >
-          {hostsToImport.length > MAX_HOSTS_PER_DISCOVERY_IMPORT
-            ? translator.translateTemplate(
-                "One import brings in up to {{max}} hosts: narrow the selection, then import the rest after.",
-                {
-                  max: translator.formatNumber(MAX_HOSTS_PER_DISCOVERY_IMPORT),
-                },
-              )
-            : translator.translatePlural(
-                {
-                  one: "{{count}} host will be imported",
-                  other: "{{count}} hosts will be imported",
-                },
-                hostsToImport.length,
-                { count: translator.formatNumber(hostsToImport.length) },
+          {hostsToImport.length > MAX_HOSTS_PER_DISCOVERY_IMPORT ? (
+            translator.translateTemplate(
+              "One import brings in up to {{max}} hosts: narrow the selection, then import the rest after.",
+              {
+                max: translator.formatNumber(MAX_HOSTS_PER_DISCOVERY_IMPORT),
+              },
+            )
+          ) : (
+            <>
+              {/*
+               * The hosts imported, then - set apart - the devices already
+               * added that get a monitor (issue #9544). With only those,
+               * the line says only what happens to them.
+               */}
+              {(newHosts.length > 0 || existingHosts.length === 0) &&
+                translator.translatePlural(
+                  {
+                    one: "{{count}} host will be imported",
+                    other: "{{count}} hosts will be imported",
+                  },
+                  newHosts.length,
+                  { count: translator.formatNumber(newHosts.length) },
+                )}
+              {newHosts.length > 0 && existingHosts.length > 0 && (
+                <InlineSeparator />
               )}
+              {existingHosts.length > 0 &&
+                translator.translatePlural(
+                  {
+                    one: "{{count}} device already added gets a monitor",
+                    other: "{{count}} devices already added get a monitor",
+                  },
+                  existingHosts.length,
+                  { count: translator.formatNumber(existingHosts.length) },
+                )}
+            </>
+          )}
         </p>
       );
     }
@@ -863,14 +972,29 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
         setStep(DiscoveryImportStep.Choose);
       },
     };
-    submitButtonText = translator.translatePlural(
-      {
-        one: "Import {{count}} device",
-        other: "Import {{count}} devices",
-      },
-      hostsToImport.length,
-      { count: translator.formatNumber(hostsToImport.length) },
-    );
+    /*
+     * What the press does: imports the new hosts - or, when every host
+     * picked is a device already, gives those devices their monitors
+     * (issue #9544).
+     */
+    submitButtonText =
+      newHosts.length > 0 || existingHosts.length === 0
+        ? translator.translatePlural(
+            {
+              one: "Import {{count}} device",
+              other: "Import {{count}} devices",
+            },
+            newHosts.length,
+            { count: translator.formatNumber(newHosts.length) },
+          )
+        : translator.translatePlural(
+            {
+              one: "Add {{count}} monitor",
+              other: "Add {{count}} monitors",
+            },
+            existingHosts.length,
+            { count: translator.formatNumber(existingHosts.length) },
+          );
     onSubmit = () => {
       void startImport();
     };
@@ -1029,6 +1153,10 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
                 scanLabel={scanLabel}
               />
             )}
+            <NamingPreviewSummary
+              preview={namingPreview.preview}
+              hostCount={hostsToImport.length}
+            />
             <DiscoveredHostTable
               hosts={hosts}
               scan={scan}
@@ -1051,13 +1179,17 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
               ) => {
                 setSelection(update);
               }}
+              namingPreview={namingPreview.byKey}
+              selectability={selectability}
+              {...(deviceMonitors ? { deviceMonitors: deviceMonitors } : {})}
             />
           </div>
         )}
 
         {step === DiscoveryImportStep.Monitoring && (
           <DiscoveryImportMonitoringStep
-            hosts={hostsToImport}
+            hosts={newHosts}
+            existingHosts={existingHosts}
             probeName={probe?.name || undefined}
             settings={settings}
             onSettingsChange={setSettings}
@@ -1074,10 +1206,12 @@ const DiscoveryImportDialog: FunctionComponent<DiscoveryImportDialogProps> = (
             {polling.error && (
               <Alert
                 type={AlertType.WARNING}
-                title={translator.translateTemplate(
-                  "Showing the last progress received. Retrying: {{error}}",
-                  { error: polling.error },
-                )}
+                title={
+                  <ErrorSentence
+                    template="Showing the last progress received. Retrying: {{error}}"
+                    error={polling.error}
+                  />
+                }
                 dataTestId="discovery-import-poll-error"
               />
             )}

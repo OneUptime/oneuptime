@@ -80,6 +80,9 @@ describe("what it reads", () => {
     await expect(GlobalConfigUtil.fetchVars()).resolves.toEqual({
       disableUserProjectCreation: false,
       disablePushNotifications: true,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
 
     GlobalConfigUtil.clearCache();
@@ -93,10 +96,13 @@ describe("what it reads", () => {
     await expect(GlobalConfigUtil.fetchVars()).resolves.toEqual({
       disableUserProjectCreation: true,
       disablePushNotifications: false,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
   });
 
-  test("the answer holds booleans, and only the two switches", async () => {
+  test("the answer holds booleans, and only the fields it reads", async () => {
     get.mockResolvedValue(
       answer({
         disablePushNotifications: 1,
@@ -110,6 +116,9 @@ describe("what it reads", () => {
     expect(vars).toStrictEqual({
       disableUserProjectCreation: false,
       disablePushNotifications: true,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
   });
 });
@@ -123,6 +132,9 @@ describe("an answer the server refused", () => {
     await expect(GlobalConfigUtil.fetchVars()).resolves.toEqual({
       disableUserProjectCreation: false,
       disablePushNotifications: false,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
   });
 
@@ -155,6 +167,9 @@ describe("a request that never got an answer", () => {
     await expect(GlobalConfigUtil.fetchVars()).resolves.toEqual({
       disableUserProjectCreation: false,
       disablePushNotifications: true,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
     expect(get).toHaveBeenCalledTimes(2);
   });
@@ -198,6 +213,9 @@ describe("once per page load", () => {
     await expect(GlobalConfigUtil.fetchVars()).resolves.toEqual({
       disableUserProjectCreation: false,
       disablePushNotifications: true,
+      canSendEmail: true,
+      canSendSmsOrCall: false,
+      canProjectsChooseCallVoice: false,
     });
     expect(get).toHaveBeenCalledTimes(2);
   });

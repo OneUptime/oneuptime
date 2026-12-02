@@ -1,4 +1,13 @@
 import Includes from "../../../Types/BaseDatabase/Includes";
+import IncludesAll from "../../../Types/BaseDatabase/IncludesAll";
+import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
+import { withSearch } from "../EntityDropdown/EntityDropdownQuery";
+import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "../EntityDropdown/EntityDropdownNotFound";
+import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
+import RecordsById from "../../Utils/RecordsById";
+import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
+import DefinedTerm from "../Glossary/LazyDefinedTerm";
 import { BILLING_ENABLED, getAllEnvVars } from "../../Config";
 import { GetReactElementFunction } from "../../Types/FunctionTypes";
 import API from "../../Utils/API/API";
@@ -11,6 +20,17 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import {
+  getDeleteWhatFailed,
+  getDialogWhatFailed,
+  getLoadWhatFailed,
+} from "../../Utils/DialogWhatFailed";
+import Toast, {
+  CHANGES_SAVED,
+  getItemCreatedTemplate,
+  ITEM_DELETED,
+  ITEM_REMOVED,
+} from "../../Utils/Toast";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
 
 import Query from "../../../Types/BaseDatabase/Query";
@@ -19,11 +39,14 @@ import Sort from "../../../Types/BaseDatabase/Sort";
 import Select from "../../../Types/BaseDatabase/Select";
 import { Logger } from "../../Utils/Logger";
 import Navigation from "../../Utils/Navigation";
+import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
 import TableFilterUrlState from "../../Utils/TableFilterUrlState";
+import CreateFormAddress from "../../Utils/CreateFormAddress";
 import TableViewUrlState, {
   TableViewUrlStateData,
 } from "../../Utils/TableViewUrlState";
 import buildQueryFromFilterData, {
+  renameFilterDataKeys,
   sanitizeFilterData,
 } from "./FilterDataToQuery";
 import PermissionGate, {
@@ -32,10 +55,18 @@ import PermissionGate, {
   PermissionGateOptions,
 } from "../../Utils/PermissionGate";
 import {
-  usePrivateRecordGateOptions,
+  useListGateOptions,
   withPrivateRecordGateOptions,
 } from "../../Utils/PrivateRecordScope";
-import { HeldPermissions } from "../../../Types/HeldPermissions";
+import HeldPermissionsUtil, {
+  HeldPermissions,
+} from "../../../Types/HeldPermissions";
+import Permission from "../../../Types/Permission";
+import useClipboardCopy, {
+  ClipboardCopy,
+  ClipboardCopyStatus,
+} from "../../Utils/UseClipboardCopy";
+import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import ProjectUtil from "../../Utils/Project";
 import User from "../../Utils/User";
 import ActionButtonSchema, {
@@ -67,7 +98,7 @@ import Card, {
 } from "../Card/Card";
 import { getRefreshButton } from "../Card/CardButtons/Refresh";
 import Field from "../Detail/Field";
-import ClassicFilterType from "../Filters/Types/Filter";
+import ClassicFilterType, { EntityFilterSearch } from "../Filters/Types/Filter";
 import FilterData from "../Filters/Types/FilterData";
 import { FormProps, FormSummaryConfig } from "../Forms/BasicForm";
 import {
@@ -83,15 +114,24 @@ import ConfirmModal from "../Modal/ConfirmModal";
 import RecordIdModal from "../ObjectID/RecordIdModal";
 import { getRecordIdText, hasRecordId } from "../ObjectID/RecordIdText";
 import { getApiReferencePagePath } from "../../../Utils/ApiReferencePage";
-import Modal, { ModalWidth } from "../Modal/Modal";
+import { ModalWidth } from "../Modal/Modal";
+import HelpModal from "../Help/HelpModal";
+import { HelpContent } from "../Help/HelpContent";
 import DeleteConfirmationMessage from "../DeleteConfirmation/DeleteConfirmationMessage";
 import {
   getDeleteConsequence,
   joinSentences,
 } from "../DeleteConfirmation/DeleteConsequences";
+import { joinSentences as joinSentencesInOrder } from "../../Utils/SentenceSeparator";
+import {
+  ColumnSortLock,
+  getColumnSortLock,
+  getColumnSortLockSentence,
+  SortLockModel,
+} from "../../Utils/ColumnSortLock";
+import { useLabelNames } from "../../Utils/RecordLabelLock";
 import DeleteItemNames from "../DeleteConfirmation/DeleteItemNames";
 import { getRecordDisplayName } from "../../Utils/ModelDisplayName";
-import MarkdownViewer from "../Markdown.tsx/LazyMarkdownViewer";
 import Icon from "../Icon/Icon";
 import Filter from "../ModelFilter/Filter";
 import { DropdownOption, DropdownOptionLabel } from "../Dropdown/Dropdown";
@@ -104,16 +144,20 @@ import {
   isRowOpeningClick,
 } from "../Table/RowClick";
 import TableEmptyState from "../Table/TableEmptyState";
-import { hasFilterValues } from "../Table/TableEmptyStateBuilders";
+import {
+  countFilterValues,
+  hasFilterValues,
+} from "../Table/TableEmptyStateBuilders";
 import {
   TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME,
   TABLE_HEADER_FOLDED_BUTTONS_CLASS_NAME,
+  TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME,
   TABLE_HEADER_SEARCH_CLEAR_BUTTON_CLASS_NAME,
-  TABLE_HEADER_OPEN_SEARCH_CLASS_NAME,
   TABLE_HEADER_SEARCH_CLASS_NAME,
   TABLE_HEADER_SEARCH_KEY_HINT_CLASS_NAME,
   TABLE_HEADER_TOOLBAR_CLASS_NAME,
   TableHeaderButtonSplit,
+  TableHeaderFilterButton,
   TableHeaderSearchSlot,
   TableHeaderToolbar,
   renderTableHeaderMainAndMore,
@@ -122,7 +166,10 @@ import {
   splitTableHeaderButtons,
   useTableHeaderSearchShortcut,
 } from "../Table/TableHeaderControls";
+import TableColumnType from "../../../Types/Database/TableColumnType";
+import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import { getCreateButtonPhoneVerb } from "./CreateButtonPhoneVerb";
+import { buildDuplicateInitialValues } from "./DuplicateRowValues";
 import EmptyStateOptions from "./EmptyStateOptions";
 import {
   ModelTableEmptyState,
@@ -133,11 +180,25 @@ import {
 import TableColumn from "../Table/Types/Column";
 import FieldType from "../Types/FieldType";
 import ModelTableColumn from "./Column";
-import { isDrawnFromRecordId } from "./ColumnSort";
+import {
+  RelationColumnSort,
+  getColumnSortForRead,
+  getColumnSortKey as getModelTableColumnSortKey,
+  getRelationColumnSorts,
+  isDrawnFromRecordId,
+  withRelationColumnSortSelect,
+} from "./ColumnSort";
 import Columns from "./Columns";
 import ColumnCustomizationModal, {
   AddableColumnsConfig,
+  ColumnCustomizationProjectDefault,
+  ColumnCustomizationSaveOptions,
 } from "./ColumnCustomizationModal";
+import {
+  canChangeProjectDefaultColumns,
+  readProjectDefaultColumns,
+  saveProjectDefaultColumns,
+} from "./ProjectDefaultColumns";
 import {
   getAttributeColumns,
   getAttributeKeysFromColumnPreference,
@@ -169,6 +230,19 @@ import {
   isLiveRowsHeld,
 } from "./LiveRows";
 import useLiveRows from "./UseLiveRows";
+import useTwinMarks, { TwinMarks, markTwinsInColumn } from "./TwinMarks";
+import {
+  TWIN_RENAME_ACTION,
+  TWIN_RENAME_BUTTON,
+  TWIN_RENAME_DESCRIPTION,
+} from "./TwinMarkWords";
+import {
+  EMPTY_LIST_COUNT,
+  ListCountState,
+  getListCountUpTo,
+  getListHasMore,
+  getNextListCount,
+} from "./ListCount";
 import {
   getRelationSelectFromColumns,
   getSelectFromColumns,
@@ -176,6 +250,7 @@ import {
 import AnalyticsBaseModel, {
   AnalyticsBaseModelType,
 } from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import { getUniqueNameWhenRequiredColumn } from "../../../Types/Database/UniqueNameWhenRequired";
 import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -185,7 +260,7 @@ import URL from "../../../Types/API/URL";
 import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { ListOrderSettings } from "../../../Types/Database/ListOrderColumn";
-import { getDropTargetValue, moveListItem } from "../../../Utils/ListOrder";
+import { moveListItem } from "../../../Utils/ListOrder";
 import Alert, { AlertType } from "../Alerts/Alert";
 import SubscriptionPlan, {
   PlanType,
@@ -212,13 +287,35 @@ import React, {
 } from "react";
 import TableViewElement from "./TableView";
 import TableView from "../../../Models/DatabaseModels/TableView";
+import {
+  TableViewSearchState,
+  getTableViewFacetSelections,
+  getTableViewSearchState,
+} from "../../../Types/TableView/TableViewState";
 import UserPreferences, {
   UserPreferenceType,
 } from "../../../Utils/UserPreferences";
 import RequestOptions from "../../Utils/API/RequestOptions";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
+import { ARCHIVED_COLUMN } from "../../../Utils/ArchivableValues";
+import {
+  SharedNameFacts,
+  SharedNameMark,
+  getSharedNameFacts,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+  getSharedNameSelect,
+} from "../../Utils/SharedNameOptions";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+  SharedNameValueDetail,
+} from "../Dropdown/SharedNameOptionLines";
 import InlineLoadingLine from "../Loader/InlineLoadingLine";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
+import { refreshSideMenuCounts } from "../SideMenu/SideMenuCountRefresh";
 
 /*
  * A row's Delete whose dialog first asks the server what the delete would
@@ -228,6 +325,16 @@ import InlineLoadingLine from "../Loader/InlineLoadingLine";
  * before, with nothing flashing first.
  */
 export const DELETE_CONFIRMATION_LOADING_DELAY_MS: number = 300;
+
+/*
+ * How a bulk action's progress list and a dragged row name a row: its kind,
+ * then its name or id - "Monitor: API" - as one key, so the colon is the
+ * reader's language's ("Monitor : API" in French). It was English's colon,
+ * and a space before an id, written beside the kind (#8290).
+ */
+export const ROW_KIND_AND_NAME: string = translationKey(
+  "{{label}}: {{identifier}}",
+);
 
 export const DELETE_CONFIRMATION_LOADING: string = translationKey(
   "Checking what deleting it would change…",
@@ -274,9 +381,9 @@ export const MODEL_TABLE_HEADER_TOOLBAR_CLASS_NAME: string =
 export const MODEL_TABLE_PHONE_SEARCH_CLASS_NAME: string =
   TABLE_HEADER_SEARCH_CLASS_NAME;
 
-// The search opened.
+// The search opened beside the toolbar buttons (which stay usable while searching).
 export const MODEL_TABLE_EXPANDED_SEARCH_CLASS_NAME: string =
-  TABLE_HEADER_OPEN_SEARCH_CLASS_NAME;
+  TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME;
 
 // The buttons beside an opened search, folded away to no width.
 export const MODEL_TABLE_FOLDED_BUTTONS_CLASS_NAME: string =
@@ -308,7 +415,14 @@ export interface SaveFilterProps {
 export interface BaseTableCallbacks<
   TBaseModel extends BaseModel | AnalyticsBaseModel,
 > {
-  deleteItem: (item: TBaseModel) => Promise<void>;
+  /*
+   * Deletes a row; `miscDataProps` are the choices its confirmation held
+   * (DeleteConfirmation.getMiscDataProps), sent beside its id.
+   */
+  deleteItem: (
+    item: TBaseModel,
+    miscDataProps?: JSONObject | undefined,
+  ) => Promise<void>;
   getModelFromJSON: (item: JSONObject) => TBaseModel;
   getJSONFromModel: (item: TBaseModel) => JSONObject;
   addSlugToSelect: (select: Select<TBaseModel>) => Select<TBaseModel>;
@@ -321,9 +435,21 @@ export interface BaseTableCallbacks<
     sort: Sort<TBaseModel>;
     select: Select<TBaseModel>;
     requestOptions?: RequestOptions | undefined;
+    // How far the count goes (ListCount.ts); unset, it is exact.
+    countUpTo?: number | undefined;
   }) => Promise<ListResult<TBaseModel>>;
   toJSONArray: (data: Array<TBaseModel>) => Array<JSONObject>;
   updateById: (data: { id: ObjectID; data: JSONObject }) => Promise<void>;
+  /*
+   * Moves a row of a list people drag into order to the place of the row it
+   * was dropped on (POST <path>/:id/move, Types/Database/MoveInList): the
+   * rows between step aside. A write of the row's number would only put it
+   * beside that row (issue #9609). ModelTable passes it; a table without it
+   * cannot be dragged.
+   */
+  moveInList?:
+    | ((data: { id: ObjectID; placeOfId: ObjectID }) => Promise<void>)
+    | undefined;
   showCreateEditModal: (data: {
     modalType: ModalType;
     modelIdToEdit?: ObjectID | undefined;
@@ -338,7 +464,33 @@ export interface BaseTableCallbacks<
     existingItems?: Array<TBaseModel> | undefined;
     // The Edit dialog's own title for the row it edits (editFormTitle).
     editFormTitle?: string | undefined;
+    // Prefilled values when duplicating a row into the Create modal.
+    initialValuesOverride?: FormValues<TBaseModel> | undefined;
+    // Custom dialog title when duplicating a row into the Create modal.
+    createFormTitleOverride?: string | undefined;
   }) => ReactElement;
+  /*
+   * Reads a row's form fields and prepares prefilled initial values for
+   * duplicating that row into the Create modal.
+   */
+  getDuplicateInitialValues?:
+    | ((item: TBaseModel) => Promise<FormValues<TBaseModel>>)
+    | undefined;
+  /*
+   * The dialog that renames one row: the kind's name alone, a taken name
+   * said under the field (a marked row's Rename, TwinMarks, #11398). The
+   * title and description are in the reader's words already. ModelTable
+   * passes it; a table without it offers no Rename.
+   */
+  showRenameModal?:
+    | ((data: {
+        modelIdToEdit: ObjectID;
+        title: string;
+        description: string;
+        onSuccess: (item: TBaseModel) => void;
+        onClose: () => void;
+      }) => ReactElement)
+    | undefined;
 }
 
 export enum ModalTableBulkDefaultActions {
@@ -417,7 +569,17 @@ export interface BulkActionProps<T extends BaseModel | AnalyticsBaseModel> {
  */
 export interface DeleteConfirmation {
   title?: string | undefined;
-  description: string | ReactElement;
+  /*
+   * The dialog's words in place of the table's own question ("Are you
+   * sure you want to delete ...?" and what goes with it), which is said
+   * when this is left out.
+   */
+  description?: string | ReactElement | undefined;
+  /*
+   * Drawn under the question, whichever it is: what still uses the row,
+   * read before the dialog opens (a list's Used by, #7435).
+   */
+  details?: ReactElement | undefined;
   submitButtonText?: string | undefined;
   /*
    * A gentler way to the same end, offered in the dialog: "Archive instead"
@@ -431,6 +593,13 @@ export interface DeleteConfirmation {
    * alternative (as its one action) and Cancel.
    */
   isDeleteBlocked?: boolean | undefined;
+  /*
+   * What the delete sends beside the record's id, read as Delete is
+   * pressed (ModelAPI.deleteItem's miscDataProps): a choice the dialog's
+   * details hold - what the workflows that run as a deleted custom role
+   * run as instead (#9767), for one.
+   */
+  getMiscDataProps?: (() => JSONObject | undefined) | undefined;
 }
 
 export interface DeleteConfirmationAlternative {
@@ -454,13 +623,18 @@ export interface BaseTableProps<
    * Useful for in-table filter chips, alerts, etc.
    */
   topContent?: ReactElement | undefined;
-  helpContent?:
-    | {
-        title: string;
-        description?: string | undefined;
-        markdown: string;
-      }
-    | undefined;
+  /*
+   * A line about a row across its whole width, under its cells (Table's
+   * getRowNote): OneUptime AI's verdict on a finding, a suggestion's
+   * reason - a sentence a column is too narrow to hold.
+   */
+  getRowNote?: ((item: TBaseModel) => ReactElement | null) | undefined;
+  /*
+   * The list's help (?): a title, a line under it and a markdown document
+   * of a lead and "##" topics, opened in the help dialog (HelpModal) from
+   * the card's header and from the empty list.
+   */
+  helpContent?: HelpContent | undefined;
   documentationLink?: Route | URL | undefined;
   videoLink?: Route | URL | undefined;
   showCreateForm?: undefined | boolean;
@@ -487,6 +661,15 @@ export interface BaseTableProps<
   deleteConfirmationWarning?: string | undefined;
   isEditable?: boolean | undefined;
   isCreateable: boolean;
+  /**
+   * Adds a "Duplicate" action to each row that opens a prefilled Create modal
+   * (cloning the row's fields with a " (Copy)" suffix on the name/title) or
+   * invokes `onDuplicate` when supplied.
+   */
+  showDuplicateButton?: boolean | undefined;
+  onDuplicate?: ((item: TBaseModel) => Promise<void> | void) | undefined;
+  duplicateButtonText?: string | undefined;
+  duplicateFieldsToSelect?: Select<TBaseModel> | undefined;
   /*
    * Why Create is locked for the reader although their permissions allow
    * it: a record this list makes reaches more than their permission does -
@@ -497,6 +680,16 @@ export interface BaseTableProps<
    * the reader's permissions alone.
    */
   createDisabledReason?: string | undefined;
+  /*
+   * The list a page is for opens its create form from the page's address,
+   * "?create=1" (Utils/CreateFormAddress, #7035): Search's Create Status
+   * Page, Create On-Call Policy and the rest. Only for someone its Create
+   * is open to; reloading keeps the form open, and closing it takes the ask
+   * off the address, so Back never opens it again. A page with more than
+   * one list sets it on the one its Create belongs to. Left out, the
+   * address opens nothing.
+   */
+  opensCreateFormFromAddress?: boolean | undefined;
   onCreateClick?: (() => void) | undefined;
   disablePagination?: undefined | boolean;
   formFields?: undefined | Array<ModelField<TBaseModel>>;
@@ -556,6 +749,16 @@ export interface BaseTableProps<
    */
   editFormTitle?: ((item: TBaseModel) => string) | undefined;
   createFormSubmitButtonText?: string | undefined;
+  /*
+   * What the create dialog says over its fields, and how its submit button
+   * looks, for a create that cannot be undone: an erasure request erases a
+   * person for good (#10908), so its dialog says so and its button is the
+   * danger style, the confirmation of what it does. English to look up, or
+   * words already in the reader's language. Left out, the dialog has no
+   * description and its button is the primary one, as before.
+   */
+  createFormDescription?: string | undefined;
+  createFormSubmitButtonStyle?: ButtonStyleType | undefined;
   showAs?: ShowAs | undefined;
   singularName?: string | undefined;
   pluralName?: string | undefined;
@@ -583,10 +786,42 @@ export interface BaseTableProps<
    * row moving would get in the way of what the page is for.
    */
   isLive?: boolean | undefined;
+  /*
+   * A list that reads several projects at once (fetchRequestOptions'
+   * isMultiTenantRequest - Active Incidents lists every project the person
+   * belongs to): the projects whose changes it hears, so a record changing
+   * in any of them reads the page again, not only one in the open project.
+   * Unset: the open project's (LiveRows.getLiveRowTenantIds).
+   */
+  liveProjectIds?: Array<ObjectID> | undefined;
   fetchRequestOptions?: RequestOptions | undefined;
   deleteRequestOptions?: RequestOptions | undefined;
   onItemDeleted?: ((item: TBaseModel) => void) | undefined;
+  /*
+   * A row created, edited or deleted from the list says so in the corner:
+   * "Nightly Backup deleted", "Changes saved" (Toast, #9120). Leave it out
+   * where the page says so itself, in its own words.
+   */
+  hideChangeToasts?: boolean | undefined;
   onBeforeEdit?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
+  /*
+   * Rows the reader may not change, though their permissions let them change
+   * others of the list - a rule other teams own - and why: the reason, or
+   * undefined for a row they may change. Such a row keeps Edit in its menu,
+   * locked, with the reason as its tooltip, and so does its row switch
+   * (ModelTable's rowSwitch).
+   */
+  getEditDisabledReason?:
+    | ((item: TBaseModel) => string | undefined)
+    | undefined;
+  /*
+   * The record the Edit form fetched, before the form opens on it - for a
+   * form with a field that is no column of the record (ModelForm's
+   * onItemFetched).
+   */
+  onEditFormItemFetched?:
+    | ((item: TBaseModel) => Promise<TBaseModel>)
+    | undefined;
   onBeforeDelete?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
   /*
    * Rows that can never be deleted - a project's built-in states, say - and
@@ -598,6 +833,14 @@ export interface BaseTableProps<
   getDeleteDisabledReason?:
     | ((item: TBaseModel) => string | undefined)
     | undefined;
+  /*
+   * What the two reasons above were last worked out from, when that can
+   * change after the rows are drawn - who owns each row, read once the rows
+   * are (#11436), the names of the labels a lock names (#11259): a change
+   * draws the rows' actions again, so a row's menu says what its lock says
+   * now. Left out, the actions follow the rows and columns alone.
+   */
+  rowLocksKey?: string | undefined;
   /*
    * Supplies the per-row Delete confirmation's wording for the row that was
    * clicked. Runs after onBeforeDelete and before the dialog opens, so it may
@@ -686,6 +929,13 @@ export interface BaseTableProps<
    * than once on one route and the two instances must keep separate state.
    */
   urlStateKey?: string | undefined;
+
+  /**
+   * Filters this table used to key by another field, by the key it filters
+   * by now ({ vendor: "manufacturer" }): a link or a bookmark made before
+   * still filters by what it said, read under the new key (renameFilterDataKeys).
+   */
+  renamedFilterKeys?: Readonly<Record<string, string>> | undefined;
 
   /**
    * Opt out of mirroring this table's filters into the URL. Use for tables
@@ -904,6 +1154,382 @@ export const SEARCH_RESULT_COUNT_ON_PAGE: PluralTemplate = {
 // No row just brought in by a live read: one set, so a list at rest never redraws for it.
 const NO_ARRIVED_ROWS: ReadonlySet<string> = new Set<string>();
 
+/*
+ * The trailing `@<prefix>` mention in the search input. A mention is only
+ * recognised when `@` is at the start of the value or follows whitespace,
+ * and only when there is no whitespace after it — matches typical chat
+ * mention semantics.
+ */
+export interface TableLabelMention {
+  hasMention: boolean;
+  prefix: string;
+  atIndex: number;
+}
+
+export const parseTableLabelMention: (value: string) => TableLabelMention = (
+  value: string,
+): TableLabelMention => {
+  const atIndex: number = value.lastIndexOf("@");
+  if (atIndex < 0) {
+    return { hasMention: false, prefix: "", atIndex: -1 };
+  }
+  if (atIndex > 0) {
+    const prev: string = value[atIndex - 1] || "";
+    if (prev !== " " && prev !== "\t") {
+      return { hasMention: false, prefix: "", atIndex: -1 };
+    }
+  }
+  const after: string = value.substring(atIndex + 1);
+  if (after.includes(" ") || after.includes("\t") || after.includes("\n")) {
+    return { hasMention: false, prefix: "", atIndex: -1 };
+  }
+  return { hasMention: true, prefix: after, atIndex };
+};
+
+/*
+ * How many label suggestions "@" draws, and how long it waits for the
+ * typing to stop before it searches (#10646).
+ */
+export const TABLE_LABEL_SUGGESTIONS_SHOWN: number = 8;
+const TABLE_LABEL_SEARCH_DEBOUNCE_MS: number = 250;
+
+/*
+ * The records an entity filter holds, by its values: what each value of
+ * the filter's raw value names - "has any of", "has all of", "has none
+ * of", "is", "is not" - never "is empty".
+ */
+export const getEntityFilterHeldValues: (rawValue: unknown) => Array<string> = (
+  rawValue: unknown,
+): Array<string> => {
+  if (rawValue === undefined || rawValue === null) {
+    return [];
+  }
+
+  const values: Array<unknown> =
+    rawValue instanceof Includes ||
+    rawValue instanceof IncludesAll ||
+    rawValue instanceof IncludesNone ||
+    rawValue instanceof IncludesNoneOrNull
+      ? rawValue.values
+      : Array.isArray(rawValue)
+        ? rawValue
+        : typeof rawValue === "string" || rawValue instanceof ObjectID
+          ? [rawValue]
+          : [];
+
+  return values
+    .map((value: unknown): string => {
+      return value === undefined || value === null ? "" : value.toString();
+    })
+    .filter((value: string): boolean => {
+      return value.trim() !== "";
+    });
+};
+
+/*
+ * The choices a filter that searches the server offers beside the records
+ * it finds (#10764): the options it was handed - a value no record holds,
+ * such as the "Unknown Service" telemetry that named no service is filed
+ * under. Each names itself when the filter holds it, and is never read by
+ * its id.
+ */
+export const getOfferedFilterOptions: (
+  filter: Filter<any>,
+) => Array<DropdownOption> = (filter: Filter<any>): Array<DropdownOption> => {
+  return filter.filterDropdownOptions || [];
+};
+
+// The table whose records a filter lists, for the names they start with.
+const getFilterTableName: (entityType: unknown) => string | null = (
+  entityType: unknown,
+): string | null => {
+  if (
+    typeof entityType !== "function" ||
+    !(entityType.prototype instanceof BaseModel)
+  ) {
+    return null;
+  }
+
+  return new (entityType as DatabaseBaseModelType)().tableName;
+};
+
+/*
+ * An entity filter's option: a record, named by whoever made it - a monitor,
+ * a team, a label - so its name is drawn as written in the filter's menu and
+ * its chip, as the record's row draws it (DropdownOption.isUserContent). It
+ * was looked up: a monitor named "Network" read "Red" in a Spanish menu
+ * (#7690). A default name of a state, a severity or a status of the
+ * filter's own table is OneUptime's word, read in the reader's language as
+ * its badge reads it; a name the project gave one is its own - the one rule
+ * for them (Utils/DefaultRecordNames). An option the filter's own
+ * fetchFilterDropdownOptions marked keeps its mark.
+ */
+const toRecordFilterOption: (
+  option: DropdownOption,
+  tableName: string | null,
+) => DropdownOption = (
+  option: DropdownOption,
+  tableName: string | null,
+): DropdownOption => {
+  return {
+    ...option,
+    isUserContent:
+      option.isUserContent ?? isRecordNameAsWritten(tableName, option.label),
+  };
+};
+
+/*
+ * Whether an entity filter marks the archived records it offers or holds,
+ * past the archivable values every filter marks: what the filter says, or
+ * - unsaid - whether its model's records carry an archive switch of their
+ * own (a monitor, a service, a host: ArchivedValuePicker
+ * .hasRecordArchiveSwitch) the reader may read. A resource filter listed an
+ * archived monitor unmarked beside a live one of the same name unless it
+ * opted in (#10921). A reader who may not read the switch is never asked
+ * for it, whatever the filter says (ArchiveSwitchSelect): the server
+ * refuses a whole read that selects a column it may not read (#11561), as
+ * it refuses one that selects a column the table does not have.
+ */
+export const isMarkingArchivedRecords: (filter: Filter<any>) => boolean = (
+  filter: Filter<any>,
+): boolean => {
+  if (filter.marksArchivedRecords === false) {
+    return false;
+  }
+
+  if (!(filter.filterEntityType?.prototype instanceof BaseModel)) {
+    return false;
+  }
+
+  const modelType: DatabaseBaseModelType =
+    filter.filterEntityType as DatabaseBaseModelType;
+
+  if (
+    filter.marksArchivedRecords !== true &&
+    !ArchivedValuePicker.hasRecordArchiveSwitch(modelType)
+  ) {
+    return false;
+  }
+
+  return ArchiveSwitchSelect.isReadable(modelType);
+};
+
+/*
+ * What an entity filter reads of each record it offers or holds: its name
+ * and value, its colour, whether it is archived (a filter lists archived
+ * values too - the records that have one stay findable by it - and marks
+ * them, so a reader can tell why a value is offered here and not in the
+ * forms), what tells records of one name apart (a team's, a label's, an
+ * on-call policy's or a schedule's description and when it was made:
+ * SharedNameOptions, #10064) and the labels it is guarded by.
+ */
+const getEntityFilterSelect: (filter: Filter<any>) => Dictionary<unknown> = (
+  filter: Filter<any>,
+): Dictionary<unknown> => {
+  const select: Dictionary<unknown> = {
+    [filter.filterDropdownField!.label]: true,
+    [filter.filterDropdownField!.value]: true,
+  };
+
+  if (!(filter.filterEntityType?.prototype instanceof BaseModel)) {
+    return select;
+  }
+
+  const filterModel: BaseModel =
+    new (filter.filterEntityType as DatabaseBaseModelType)();
+  const colorColumnName: string | null = filterModel.getFirstColorColumn();
+  const accessControlColumnName: string | null =
+    filterModel.getAccessControlColumn();
+
+  if (colorColumnName) {
+    select[colorColumnName] = true;
+  }
+
+  if (
+    ArchivedValuePicker.isArchivableValueModel(
+      filter.filterEntityType as DatabaseBaseModelType,
+    ) ||
+    isMarkingArchivedRecords(filter)
+  ) {
+    select[ARCHIVED_COLUMN] = true;
+  }
+
+  if (filter.filterDropdownField!.label === "name") {
+    Object.assign(
+      select,
+      getSharedNameSelect(filter.filterEntityType as DatabaseBaseModelType),
+    );
+  }
+
+  if (accessControlColumnName) {
+    select[accessControlColumnName] = {
+      _id: true,
+      name: true,
+      color: true,
+    } as JSONObject;
+  }
+
+  return select;
+};
+
+// One record an entity filter offers or holds, as its option.
+const toEntityFilterOption: (
+  item: BaseModel | AnalyticsBaseModel,
+  filter: Filter<any>,
+) => DropdownOption = (
+  item: BaseModel | AnalyticsBaseModel,
+  filter: Filter<any>,
+): DropdownOption => {
+  const isDatabaseModel: boolean = Boolean(
+    filter.filterEntityType?.prototype instanceof BaseModel,
+  );
+  const filterModel: BaseModel | null = isDatabaseModel
+    ? new (filter.filterEntityType as DatabaseBaseModelType)()
+    : null;
+  const colorColumnName: string | null = filterModel
+    ? filterModel.getFirstColorColumn()
+    : null;
+  const accessControlColumnName: string | null = filterModel
+    ? filterModel.getAccessControlColumn()
+    : null;
+
+  const option: DropdownOption = toRecordFilterOption(
+    {
+      value: item.getColumnValue(filter.filterDropdownField!.value) as string,
+      label: item.getColumnValue(filter.filterDropdownField!.label) as string,
+    },
+    getFilterTableName(filter.filterEntityType),
+  );
+
+  /*
+   * The filter's dropdown draws the Archived tag beside it: an archived
+   * value, or an archived record of a filter that marks them (a service).
+   */
+  if (
+    isDatabaseModel &&
+    (ArchivedValuePicker.isArchivableValueModel(
+      filter.filterEntityType as DatabaseBaseModelType,
+    ) ||
+      isMarkingArchivedRecords(filter)) &&
+    item.getColumnValue(ARCHIVED_COLUMN) === true
+  ) {
+    option.isArchived = true;
+  }
+
+  const sharedName: DropdownOption["sharedName"] =
+    isDatabaseModel && filter.filterDropdownField!.label === "name"
+      ? getSharedNameFacts(item as unknown as BaseModel)
+      : undefined;
+
+  if (sharedName) {
+    option.sharedName = sharedName;
+  }
+
+  if (colorColumnName) {
+    const colorValue: Color | string | null = item.getColumnValue(
+      colorColumnName,
+    ) as Color | string | null;
+
+    if (colorValue instanceof Color) {
+      option.color = colorValue;
+    } else if (typeof colorValue === "string" && colorValue.trim().length > 0) {
+      try {
+        option.color = new Color(colorValue);
+      } catch {
+        // ignore invalid colors
+      }
+    }
+  }
+
+  if (accessControlColumnName) {
+    const accessControlValue:
+      | AccessControlModel
+      | Array<AccessControlModel>
+      | null =
+      (item.getColumnValue(accessControlColumnName) as
+        | AccessControlModel
+        | Array<AccessControlModel>
+        | null) || null;
+
+    const accessControlItems: Array<AccessControlModel> = Array.isArray(
+      accessControlValue,
+    )
+      ? accessControlValue
+      : accessControlValue
+        ? [accessControlValue]
+        : [];
+
+    type SimplifiedDropdownLabel = {
+      id?: string;
+      name: string;
+      color?: Color;
+    };
+
+    const dropdownLabels: Array<SimplifiedDropdownLabel> = accessControlItems
+      .map((label: AccessControlModel | null) => {
+        if (!label) {
+          return null;
+        }
+
+        const labelNameRaw: string | null = label.getColumnValue("name") as
+          | string
+          | null;
+
+        if (!labelNameRaw) {
+          return null;
+        }
+
+        const labelName: string = labelNameRaw.toString().trim();
+
+        if (!labelName) {
+          return null;
+        }
+
+        const labelColorValue: Color | null = label.getColumnValue(
+          "color",
+        ) as Color | null;
+
+        const normalizedLabel: SimplifiedDropdownLabel = {
+          name: labelName,
+        };
+
+        const labelId: ObjectID | null = label.id;
+
+        if (labelId) {
+          normalizedLabel.id = labelId.toString();
+        }
+
+        if (labelColorValue) {
+          normalizedLabel.color = labelColorValue;
+        }
+
+        return normalizedLabel;
+      })
+      .filter(
+        (
+          label: SimplifiedDropdownLabel | null,
+        ): label is SimplifiedDropdownLabel => {
+          return label !== null;
+        },
+      );
+
+    if (dropdownLabels.length > 0) {
+      option.labels = dropdownLabels as Array<DropdownOptionLabel>;
+    }
+  }
+
+  return option;
+};
+
+const DEFAULT_SEARCHABLE_FIELD_NAMES: ReadonlyArray<string> = ["name", "title"];
+
+const DEFAULT_SEARCHABLE_COLUMN_TYPES: ReadonlySet<TableColumnType> =
+  new Set<TableColumnType>([
+    TableColumnType.ShortText,
+    TableColumnType.Name,
+    TableColumnType.LongText,
+  ]);
+
 const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   props: ComponentProps<TBaseModel>,
 ) => ReactElement = <TBaseModel extends BaseModel | AnalyticsBaseModel>(
@@ -911,6 +1537,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 ): ReactElement => {
   const { translateValue, translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
+  const accessRequestCopy: ClipboardCopy = useClipboardCopy();
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
@@ -925,10 +1552,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   /*
    * On a private incident, alert or episode's page, what the reader holds
    * on it: its changes are offered only when a team of theirs that owns it
-   * may make them (PrivateRecordScope).
+   * may make them (PrivateRecordScope). A list of the page's own kind lists
+   * other records, which the page's answer is not about: each row is
+   * weighed by its own labels instead (ModelTable, #11259). A list of one of
+   * the record's parts takes the page's answer for the part only while its
+   * query keeps it to the record's rows (#11435).
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
-    usePrivateRecordGateOptions(model);
+    useListGateOptions(model, props.query);
 
   type GetItemLabelFunction = (item: unknown) => string;
 
@@ -951,6 +1582,35 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         : "";
 
     return givenName || getRecordDisplayName(item, { model: model });
+  };
+
+  type SayItemChangedFunction = (template: string, item: unknown) => void;
+
+  /*
+   * A row created or deleted says so in the corner, by its name, or by its
+   * kind where it has none: "Nightly Backup deleted", "Monitor created"
+   * (#9120). The row was gone, or there, with nothing to say it was the one
+   * the person meant.
+   */
+  const sayItemChanged: SayItemChangedFunction = (
+    template: string,
+    item: unknown,
+  ): void => {
+    if (props.hideChangeToasts) {
+      return;
+    }
+
+    const name: string = getItemLabel(item);
+
+    Toast.success(
+      translator.translateTemplate(template, {
+        itemName:
+          name ||
+          translatableTerm(
+            getDeleteLabel(props.singularName, model.singularName),
+          ),
+      }),
+    );
   };
 
   /*
@@ -1178,8 +1838,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [columnPreference, setColumnPreference] =
     useState<ColumnPreference | null>(readStoredColumnPreference);
 
+  /*
+   * The project's default columns for this list, which everyone who has
+   * picked none of their own sees (ModelTable/ProjectDefaultColumns). Read
+   * off the project the page holds as the table is first drawn: no read of
+   * its own, and no columns that change once one lands.
+   */
+  const [projectDefaultPreference, setProjectDefaultPreference] =
+    useState<ColumnPreference | null>(() => {
+      return isColumnCustomizationEnabled
+        ? readProjectDefaultColumns(props.userPreferencesKey)
+        : null;
+    });
+
+  /*
+   * The layout the list is drawn with: the viewer's own, else the
+   * project's default for the list, else - nothing - the list's own
+   * columns.
+   */
+  const layoutPreference: ColumnPreference | null =
+    columnPreference || projectDefaultPreference;
+
   const [showColumnCustomizationModal, setShowColumnCustomizationModal] =
     useState<boolean>(false);
+
+  // The project's default columns being saved or taken away, and why not.
+  const [isSavingProjectDefault, setIsSavingProjectDefault] =
+    useState<boolean>(false);
+  const [projectDefaultError, setProjectDefaultError] = useState<string>("");
 
   /*
    * ---------------------------------------------------------------------
@@ -1228,12 +1914,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return getAttributeColumns<TBaseModel>({
       attributesColumnKey: attributeColumnKey,
       attributeKeys: getAttributeKeysFromColumnPreference({
-        preference: columnPreference,
+        preference: layoutPreference,
         attributesColumnKey: attributeColumnKey,
         reservedColumnIds: getColumnIds<TBaseModel>(declaredColumns),
       }),
     });
-  }, [attributeColumnKey, columnPreference, declaredColumns]);
+  }, [attributeColumnKey, layoutPreference, declaredColumns]);
 
   const allColumns: Columns<TBaseModel> = useMemo(() => {
     if (attributeColumns.length === 0) {
@@ -1244,11 +1930,149 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   }, [declaredColumns, attributeColumns]);
 
   /*
+   * The labels the columns this reader may not sort by are read on
+   * (#11437, ColumnSortLock): their (i) names them, once read.
+   */
+  const sortLockLabelIds: Array<string> = [];
+
+  for (const column of allColumns) {
+    const field: string | undefined = column.field
+      ? Object.keys(column.field)[0]
+      : undefined;
+    const lock: ColumnSortLock | null =
+      field && !column.selectedProperty
+        ? getColumnSortLock(model as SortLockModel, field)
+        : null;
+
+    for (const labelId of lock?.labelIds || []) {
+      if (!sortLockLabelIds.includes(labelId)) {
+        sortLockLabelIds.push(labelId);
+      }
+    }
+  }
+
+  const sortLockLabelNames: ReadonlyMap<string, string> =
+    useLabelNames(sortLockLabelIds);
+  const sortLockNamesKey: string = Array.from(
+    sortLockLabelNames.entries(),
+  ).join(";");
+
+  /*
+   * A kind Require Unique Names holds marks the records whose name another
+   * of its kind has, beside their name, and says how many above the list
+   * (TwinMarks, #11021): every such list, so a kind marked tomorrow is
+   * marked here too. Only a list that shows the kind's name column reads
+   * them; every other kind reads nothing.
+   */
+  const twinMarks: TwinMarks = useTwinMarks({
+    modelType: props.modelType as unknown as { new (): BaseModel },
+    isShown: allColumns.some(
+      (column: ModelTableColumn<TBaseModel>): boolean => {
+        const twinColumn: string | null =
+          model instanceof BaseModel
+            ? getUniqueNameWhenRequiredColumn(model)
+            : null;
+
+        return Boolean(
+          twinColumn &&
+            column.field &&
+            Object.keys(column.field)[0] === twinColumn,
+        );
+      },
+    ),
+  });
+
+  /*
+   * A MARKED ROW'S RENAME (#11398). The mark asks for a rename, so the row
+   * offers it, as the lists of teams, labels, on-call policies and
+   * schedules do (#9746): Rename, the row's button on a marked row, opens
+   * the kind's name alone (callbacks.showRenameModal), where a taken name
+   * is said under the field, and the list reads its rows - and who shares a
+   * name - again once it is saved.
+   *
+   *   - Only for a reader who may change the kind's name (its column's
+   *     update permission), and only on a row they may change
+   *     (getEditDisabledReason): a locked Rename would be the row's one
+   *     button, and the thing they may do, View, would be in the menu.
+   *   - Every list of a held kind offers it, isEditable or not: most open
+   *     the record to edit it, where it could be renamed too, a click and a
+   *     form away from the mark.
+   *   - A list's own action marked Primary stays the row's button: its
+   *     actions come first, and Rename goes in the ⋯ menu beside them.
+   *   - A list with no twin draws as it always did: no Actions column for
+   *     it, no action on any row.
+   */
+  const [twinBeingRenamed, setTwinBeingRenamed] = useState<TBaseModel | null>(
+    null,
+  );
+
+  const twinRenameKind: string = props.singularName || model.singularName || "";
+
+  const isTwinRenameOffered: boolean =
+    twinMarks.isOn &&
+    Boolean(twinMarks.column) &&
+    model instanceof BaseModel &&
+    Boolean(props.callbacks.showRenameModal) &&
+    PermissionGate.checkColumnUpdate(
+      model as unknown as Parameters<
+        typeof PermissionGate.checkColumnUpdate
+      >[0],
+      twinMarks.column || "",
+      withPrivateRecordGateOptions(
+        { singularName: twinRenameKind || undefined },
+        privateRecordOptions,
+      ),
+    ).isAllowed;
+
+  // A twin is on the list: its Rename needs the Actions column to sit in.
+  const isTwinRenameShown: boolean = isTwinRenameOffered && twinMarks.count > 0;
+
+  const getTwinRenameAction: () => ActionButtonSchema<TBaseModel> | null =
+    (): ActionButtonSchema<TBaseModel> | null => {
+      if (!isTwinRenameShown) {
+        return null;
+      }
+
+      return {
+        title: translateNamedAction(translator, {
+          template: TWIN_RENAME_ACTION,
+          itemName: twinRenameKind,
+        }),
+        rowButtonTitle: tx(TWIN_RENAME_BUTTON),
+        icon: IconProp.Edit,
+        buttonStyleType: ButtonStyleType.NORMAL,
+        // A marked row's button: renaming is what the mark asks for.
+        placement: ActionButtonPlacement.Primary,
+        isVisible: (item: TBaseModel): boolean => {
+          return (
+            twinMarks.isTwin(getRecordIdText(item["_id"])) &&
+            !props.getEditDisabledReason?.(item)
+          );
+        },
+        onClick: (item: TBaseModel, onCompleteAction: VoidFunction): void => {
+          setTwinBeingRenamed(item);
+          onCompleteAction();
+        },
+      };
+    };
+
+  /*
    * Ids are derived over the *whole* declared set, so a column dropping out
    * for lack of permission can never renumber the ones that remain.
    */
   const allColumnIds: Array<string> = useMemo(() => {
     return getColumnIds<TBaseModel>(allColumns);
+  }, [allColumns]);
+
+  /*
+   * How the list is sorted by each column that shows a related record - a
+   * severity by its place in the project's list, a monitor by its name -
+   * by the key its header sorts on (ColumnSort's getRelationColumnSort).
+   * Over every declared column, as the select is: a sort restored from the
+   * URL or a saved view may name a column the viewer has switched off.
+   */
+  const relationColumnSorts: Map<string, RelationColumnSort> = useMemo(() => {
+    return getRelationColumnSorts<TBaseModel>(model, allColumns);
   }, [allColumns]);
 
   const effectiveColumnPreference: ColumnPreference | null = useMemo(() => {
@@ -1261,10 +2085,35 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      * a column this table no longer has is dropped before it is applied.
      */
     return sanitizeColumnPreference({
+      preference: layoutPreference,
+      knownColumnIds: allColumnIds,
+    });
+  }, [layoutPreference, allColumnIds, isColumnCustomizationEnabled]);
+
+  // The viewer's own layout alone: what Reset to default takes away.
+  const ownColumnPreference: ColumnPreference | null = useMemo(() => {
+    if (!isColumnCustomizationEnabled) {
+      return null;
+    }
+
+    return sanitizeColumnPreference({
       preference: columnPreference,
       knownColumnIds: allColumnIds,
     });
   }, [columnPreference, allColumnIds, isColumnCustomizationEnabled]);
+
+  // The project's default for the list, as this list's columns read it.
+  const projectDefaultColumnPreference: ColumnPreference | null =
+    useMemo(() => {
+      if (!isColumnCustomizationEnabled) {
+        return null;
+      }
+
+      return sanitizeColumnPreference({
+        preference: projectDefaultPreference,
+        knownColumnIds: allColumnIds,
+      });
+    }, [projectDefaultPreference, allColumnIds, isColumnCustomizationEnabled]);
 
   type SaveColumnPreferenceFunction = (
     preference: ColumnPreference | null,
@@ -1327,7 +2176,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   /*
    * A row action that changed its row asks for the rows again
    * (RowActionContext.refresh): counted here, and read by the fetch below,
-   * so the read goes out with the page, sort and filters of the moment.
+   * so the read goes out with the page, sort and filters of the moment. The
+   * page's side-menu counts follow - an alert resolved from its row leaves
+   * "Active Alerts" (SideMenuCountRefresh).
    */
   const [rowActionRefreshCount, setRowActionRefreshCount] = useState<number>(0);
 
@@ -1337,6 +2188,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         setRowActionRefreshCount((count: number): number => {
           return count + 1;
         });
+        refreshSideMenuCounts();
       },
     };
   }, []);
@@ -1368,6 +2220,48 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       setModalType(ModalType.Create);
     }
   }, [props.showCreateForm]);
+
+  /*
+   * "?create=1" (opensCreateFormFromAddress, #7035): the list's create form
+   * opens as its Create button opens it - its own dialog, or the page's
+   * (onCreateClick) - for whoever the button is open to. Asked while the
+   * permission snapshot is still on its way, it waits for it; refused, the
+   * list shows with Create locked, as anyone sees it. Read on every render,
+   * so a link to the list from the list itself opens the form too.
+   */
+  const isCreateFormAskedForByAddress: boolean =
+    Boolean(props.opensCreateFormFromAddress && props.isCreateable) &&
+    CreateFormAddress.isAskedFor();
+  const addressCreateGate: ActionGate | null = isCreateFormAskedForByAddress
+    ? getCreateGate()
+    : null;
+  const mayOpenCreateFormFromAddress: boolean = Boolean(
+    addressCreateGate?.show && !addressCreateGate.disabled,
+  );
+
+  useEffect(() => {
+    if (!mayOpenCreateFormFromAddress) {
+      return;
+    }
+
+    if (props.onCreateClick) {
+      props.onCreateClick();
+      return;
+    }
+
+    setModalType(ModalType.Create);
+    setShowModal(true);
+  }, [mayOpenCreateFormFromAddress]);
+
+  /*
+   * The create form closed, cancelled or saved: the address no longer asks
+   * for it, so Back to this list never opens it again (CreateFormAddress).
+   */
+  const takeCreateFormOffAddress: () => void = (): void => {
+    if (props.opensCreateFormFromAddress) {
+      CreateFormAddress.clear();
+    }
+  };
 
   useEffect(() => {
     if (props.onShowFormType) {
@@ -1453,11 +2347,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     /*
      * Anything on the URL is user-editable, so keep only the fields this table
-     * actually offers a filter for before it reaches the outgoing query.
+     * actually offers a filter for before it reaches the outgoing query - a
+     * filter the table has since renamed read under its new key first.
      */
     const sanitized: FilterData<TBaseModel> | null = restoredFilter
       ? sanitizeFilterData<TBaseModel>({
-          filterData: restoredFilter as unknown as FilterData<TBaseModel>,
+          filterData: renameFilterDataKeys<TBaseModel>({
+            filterData: restoredFilter as unknown as FilterData<TBaseModel>,
+            renamedKeys: props.renamedFilterKeys,
+          }),
           filters: props.filters,
         })
       : null;
@@ -1496,6 +2394,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * pagination falls back to the count-based UI.
    */
   const [hasMore, setHasMore] = useState<boolean | undefined>(undefined);
+  /*
+   * The count stopped at its cap: totalItemsCount is the cap, read
+   * "10,000+", and the list pages by previous and next (ListCount.ts). The
+   * ref is what a read asks with, including a live read's closure.
+   */
+  const [isCountCapped, setIsCountCapped] = useState<boolean>(false);
+  const listCountRef: MutableRefObject<ListCountState> =
+    React.useRef<ListCountState>(EMPTY_LIST_COUNT);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   /*
@@ -1595,6 +2501,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     id: string;
     name: string;
     color: string;
+    // What tells it from another label of its name (#10314).
+    sharedName?: SharedNameFacts | undefined;
+    /*
+     * A chip restored from a link whose label no record answers to any
+     * more - deleted since, or out of the reader's reach (#10646): it
+     * still narrows the list, reads "No longer available", and can be
+     * taken out.
+     */
+    isNotFound?: boolean | undefined;
   }
 
   const [availableLabels, setAvailableLabels] = useState<
@@ -1603,7 +2518,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   /*
    * Restored label chips start as bare IDs — the id is all the query needs, so
    * rows are correct on the very first fetch. The human-readable name/colour
-   * are filled in by the hydration effect below once the label list loads.
+   * are filled in once they are read by their ids, below.
    */
   const [selectedLabels, setSelectedLabels] = useState<
     Array<SearchLabelOption>
@@ -1613,8 +2528,25 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     });
   });
   const [isLabelsLoading, setIsLabelsLoading] = useState<boolean>(false);
-  const [labelsFetched, setLabelsFetched] = useState<boolean>(false);
   const [labelDropdownIndex, setLabelDropdownIndex] = useState<number>(0);
+
+  /*
+   * The list's own reads, as a ModelAPI for the pickers it draws and the
+   * reads by id it makes (#10646): every one goes through
+   * callbacks.getList, so a list the Admin Dashboard draws reads as the
+   * master admin, never the project the browser last opened. One object
+   * for the list's life: a picker searches again when its API changes.
+   */
+  const callbacksRef: MutableRefObject<BaseTableCallbacks<TBaseModel>> =
+    React.useRef<BaseTableCallbacks<TBaseModel>>(props.callbacks);
+  callbacksRef.current = props.callbacks;
+  const tableModelAPI: typeof ModelAPI = useMemo(() => {
+    return {
+      getList: (options: unknown): Promise<unknown> => {
+        return callbacksRef.current.getList(options as never);
+      },
+    } as unknown as typeof ModelAPI;
+  }, []);
 
   /*
    * Only the *ids* affect the query, so effects key off this instead of the
@@ -1640,11 +2572,71 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   }, [searchText]);
 
   /*
+   * Smart default inline search: when a card-backed Postgres table does not
+   * declare `searchableFields`, automatically enable search over readable
+   * `name` / `title` text columns present in the table. Callers can explicitly
+   * opt out by passing `searchableFields={[]}`.
+   */
+  const effectiveSearchableFields: Array<keyof TBaseModel> = useMemo(() => {
+    if (props.searchableFields !== undefined) {
+      return props.searchableFields;
+    }
+
+    if (!(model instanceof BaseModel) || !props.cardProps) {
+      return [];
+    }
+
+    const declaredColumnKeys: Set<string> = new Set<string>();
+    for (const column of props.columns || []) {
+      const key: string | undefined = column.field
+        ? Object.keys(column.field)[0]
+        : undefined;
+      if (key) {
+        declaredColumnKeys.add(key);
+      }
+    }
+
+    const defaults: Array<keyof TBaseModel> = [];
+
+    for (const candidate of DEFAULT_SEARCHABLE_FIELD_NAMES) {
+      if (!declaredColumnKeys.has(candidate) || !model.hasColumn(candidate)) {
+        continue;
+      }
+
+      const metadata: TableColumnMetadata | undefined =
+        model.getTableColumnMetadata(candidate);
+
+      if (
+        !metadata?.type ||
+        !DEFAULT_SEARCHABLE_COLUMN_TYPES.has(metadata.type)
+      ) {
+        continue;
+      }
+
+      if (
+        !User.isMasterAdmin() &&
+        !PermissionGate.canReadColumn(model, candidate)
+      ) {
+        continue;
+      }
+
+      defaults.push(candidate as keyof TBaseModel);
+    }
+
+    return defaults;
+  }, [
+    props.searchableFields,
+    props.modelType,
+    props.columns,
+    Boolean(props.cardProps),
+  ]);
+
+  /*
    * "/" focuses the search input — same affordance as GitHub / Linear.
    * Skip while the user is typing in another input/textarea or has a modal open.
    */
   useTableHeaderSearchShortcut(
-    Boolean(props.searchableFields && props.searchableFields.length > 0),
+    effectiveSearchableFields.length > 0,
     (): void => {
       setIsSearchExpanded(true);
       // Wait one frame so the input mounts/becomes visible before focusing.
@@ -1704,109 +2696,272 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     });
   }, [labelFilterConfig]);
 
-  // Fetch labels on first search expansion if this resource supports them.
+  /*
+   * A label read for the search: its name, colour and what tells it from
+   * another of its name.
+   */
+  const toSearchLabelOption: (item: unknown) => SearchLabelOption = (
+    item: unknown,
+  ): SearchLabelOption => {
+    const raw: any = item;
+    const colorAny: any = raw["color"];
+    const colorHex: string =
+      (colorAny &&
+        (typeof colorAny === "string"
+          ? colorAny
+          : colorAny.value || (colorAny.toString && colorAny.toString()))) ||
+      "#94a3b8";
+
+    return {
+      id: raw["_id"]?.toString() || "",
+      name: (raw[labelFilterConfig?.labelField || "name"] as string) || "",
+      color: colorHex,
+      sharedName:
+        labelFilterConfig?.labelField === "name"
+          ? getSharedNameFacts(item as BaseModel)
+          : undefined,
+    } as SearchLabelOption;
+  };
+
+  const getSearchLabelSelect: () => any = (): any => {
+    return {
+      _id: true,
+      [labelFilterConfig?.labelField || "name"]: true,
+      color: true,
+      // What tells two labels of one name apart (#10314).
+      ...getSharedNameSelect(labelFilterConfig?.entityType),
+    };
+  };
+
+  /*
+   * The labels "@" suggests, searched on the server as the mention is typed
+   * (#10646): the ones whose name holds what follows the "@", by name, as
+   * many as the list shows past the ones already picked. It read the
+   * first 200 by name once and filtered them here, so a label past them
+   * was never suggested.
+   */
+  const labelMention: TableLabelMention = parseTableLabelMention(searchText);
+  const labelMentionSearch: string | null =
+    labelFilterConfig && isSearchExpanded && labelMention.hasMention
+      ? labelMention.prefix.trim()
+      : null;
+  const selectedLabelCountRef: MutableRefObject<number> =
+    React.useRef<number>(0);
+  selectedLabelCountRef.current = selectedLabels.length;
+
   useEffect(() => {
-    if (!isSearchExpanded || !labelFilterConfig || labelsFetched) {
+    if (labelMentionSearch === null || !labelFilterConfig) {
       return;
     }
+
     let cancelled: boolean = false;
     setIsLabelsLoading(true);
-    (async () => {
-      try {
-        const result: ListResult<TBaseModel> = await props.callbacks.getList({
-          modelType: labelFilterConfig.entityType,
-          query: labelFilterConfig.fetchQuery,
-          limit: 200,
-          skip: 0,
-          select: {
-            _id: true,
-            [labelFilterConfig.labelField]: true,
-            color: true,
-          } as any,
-          sort: { [labelFilterConfig.labelField]: SortOrder.Ascending } as any,
-        });
-        if (cancelled) {
-          return;
+
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
+      async () => {
+        try {
+          const result: ListResult<TBaseModel> =
+            await callbacksRef.current.getList({
+              modelType: labelFilterConfig.entityType,
+              query: withSearch(
+                labelFilterConfig.fetchQuery || {},
+                labelFilterConfig.labelField,
+                labelMentionSearch,
+              ) as any,
+              // The picked ones are left out of what is suggested.
+              limit: Math.min(
+                TABLE_LABEL_SUGGESTIONS_SHOWN + selectedLabelCountRef.current,
+                50,
+              ),
+              skip: 0,
+              select: getSearchLabelSelect(),
+              sort: {
+                [labelFilterConfig.labelField]: SortOrder.Ascending,
+              } as any,
+            });
+
+          if (cancelled) {
+            return;
+          }
+
+          setAvailableLabels(
+            (result.data || [])
+              .map((item: unknown) => {
+                return toSearchLabelOption(item);
+              })
+              .filter((l: SearchLabelOption) => {
+                return l.id && l.name;
+              }),
+          );
+        } catch {
+          // Silently fail — search still works without label suggestions.
+        } finally {
+          if (!cancelled) {
+            setIsLabelsLoading(false);
+          }
         }
-        const mapped: Array<SearchLabelOption> = (result.data || [])
-          .map((item: any) => {
-            const raw: any = item;
-            const colorAny: any = raw["color"];
-            const colorHex: string =
-              (colorAny &&
-                (typeof colorAny === "string"
-                  ? colorAny
-                  : colorAny.value ||
-                    (colorAny.toString && colorAny.toString()))) ||
-              "#94a3b8";
-            return {
-              id: raw["_id"]?.toString() || "",
-              name: (raw[labelFilterConfig.labelField] as string) || "",
-              color: colorHex,
-            } as SearchLabelOption;
-          })
-          .filter((l: SearchLabelOption) => {
-            return l.id && l.name;
-          });
-        setAvailableLabels(mapped);
-        setLabelsFetched(true);
-      } catch {
-        // Silently fail — search still works without label suggestions.
-      } finally {
-        if (!cancelled) {
-          setIsLabelsLoading(false);
-        }
+      },
+      labelMentionSearch === "" ? 0 : TABLE_LABEL_SEARCH_DEBOUNCE_MS,
+    );
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [labelMentionSearch, labelFilterConfig]);
+
+  const hydrateSearchLabelIds: (
+    ids: Array<string>,
+    isCancelled?: () => boolean,
+  ) => Promise<void> = async (
+    ids: Array<string>,
+    isCancelled?: () => boolean,
+  ): Promise<void> => {
+    if (!labelFilterConfig || ids.length === 0) {
+      return;
+    }
+
+    try {
+      const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
+        modelType: labelFilterConfig.entityType,
+        ids: ids,
+        select: getSearchLabelSelect(),
+        modelAPI: tableModelAPI,
+      });
+
+      if (isCancelled?.()) {
+        return;
       }
-    })();
+
+      const byId: Map<string, BaseModel> = RecordsById.byValue({
+        records: records,
+      });
+      const restored: Set<string> = new Set<string>(
+        RecordsById.getValuesToRead({ ids: ids }),
+      );
+
+      setSelectedLabels((current: Array<SearchLabelOption>) => {
+        return current.map((selected: SearchLabelOption) => {
+          const key: string = selected.id.toLowerCase();
+
+          // A chip picked since, from a suggestion, is named already.
+          if (!restored.has(key) || selected.name !== selected.id) {
+            return selected;
+          }
+
+          const record: BaseModel | undefined = byId.get(key);
+
+          if (!record) {
+            return { ...selected, isNotFound: true };
+          }
+
+          return { ...toSearchLabelOption(record), id: selected.id };
+        });
+      });
+    } catch {
+      // Unread, the chips keep their ids: the filter still applies.
+    }
+  };
+
+  /*
+   * Chips restored from the URL only carry an id. They are read by their
+   * ids (#10646) - never looked for among the first labels by name, where
+   * one past them kept its raw id - so the chip reads "Production". One no
+   * record answers to any more (deleted, or not visible to this user) still
+   * narrows the list, which beats silently dropping a constraint from a
+   * shared link, and reads "No longer available", to take out.
+   */
+  useEffect(() => {
+    if (!labelFilterConfig || restoredLabelIds.length === 0) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+
+    void hydrateSearchLabelIds(restoredLabelIds, () => {
+      return cancelled;
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [isSearchExpanded, labelFilterConfig, labelsFetched]);
+  }, [labelFilterConfig]);
 
   /*
-   * Chips restored from the URL only carry an id. Once the label list lands,
-   * swap in the real name and colour so the chip reads "Production" rather
-   * than a raw ObjectID. Labels that no longer exist (deleted, or not visible
-   * to this user) keep their id — the filter still applies, it just isn't
-   * pretty, which beats silently dropping a constraint from a shared link.
+   * Labels named alike before names were held to one label each (#10314):
+   * each suggestion wears its list's pill and what sets it apart, and a
+   * picked one says it after its name, so two picked twins read as two.
    */
-  useEffect(() => {
-    if (availableLabels.length === 0 || selectedLabels.length === 0) {
-      return;
+  const searchLabelMarks: Map<string, SharedNameMark> = useMemo(() => {
+    /*
+     * Among every label the search knows: the suggestions, and the chips -
+     * a chip restored from a link is read by its id, not suggested
+     * (#10646).
+     */
+    const known: Map<string, SearchLabelOption> = new Map<
+      string,
+      SearchLabelOption
+    >();
+
+    for (const label of [...availableLabels, ...selectedLabels]) {
+      const before: SearchLabelOption | undefined = known.get(label.id);
+
+      if (
+        !label.isNotFound &&
+        (!before || (!before.sharedName && label.sharedName))
+      ) {
+        known.set(label.id, label);
+      }
     }
 
-    let didHydrate: boolean = false;
-
-    const hydrated: Array<SearchLabelOption> = selectedLabels.map(
-      (selected: SearchLabelOption) => {
-        const match: SearchLabelOption | undefined = availableLabels.find(
-          (available: SearchLabelOption) => {
-            return available.id === selected.id;
-          },
-        );
-
-        if (!match || match.name === selected.name) {
-          return selected;
-        }
-
-        didHydrate = true;
-        return match;
-      },
+    return getSharedNameMarks(
+      Array.from(known.values()).map((label: SearchLabelOption) => {
+        return {
+          value: label.id,
+          label: label.name,
+          sharedName: label.sharedName,
+        };
+      }),
+      translator,
     );
-
-    if (didHydrate) {
-      setSelectedLabels(hydrated);
-    }
-  }, [availableLabels]);
+  }, [availableLabels, selectedLabels, translator]);
 
   const [showModel, setShowModal] = useState<boolean>(false);
   const [showFilterModal, setShowFilterModal] = useState<boolean>(false);
   const [modalType, setModalType] = useState<ModalType>(ModalType.Create);
-  const [sortBy, setSortBy] = useState<keyof TBaseModel | null>(
-    (initialUrlState.view.sortBy as keyof TBaseModel | undefined) ||
-      props.sortBy ||
-      null,
-  );
+  /*
+   * The sort a link or a saved view asks for, unless the reader may not
+   * order the list by it - a column they read on some labels only, or on
+   * the records they own (#11437, ColumnSortLock): the server would refuse
+   * the list. The list's own sort then, if they may sort by that.
+   */
+  const getSortOfReader: (
+    asked: keyof TBaseModel | null | undefined,
+  ) => keyof TBaseModel | null = (
+    asked: keyof TBaseModel | null | undefined,
+  ): keyof TBaseModel | null => {
+    const isLocked: (column: keyof TBaseModel | null | undefined) => boolean = (
+      column: keyof TBaseModel | null | undefined,
+    ): boolean => {
+      return Boolean(
+        column && getColumnSortLock(model as SortLockModel, String(column)),
+      );
+    };
+
+    if (!asked || !isLocked(asked)) {
+      return asked || null;
+    }
+
+    return props.sortBy && !isLocked(props.sortBy) ? props.sortBy : null;
+  };
+
+  const [sortBy, setSortBy] = useState<keyof TBaseModel | null>(() => {
+    return getSortOfReader(
+      (initialUrlState.view.sortBy as keyof TBaseModel | undefined) ||
+        props.sortBy ||
+        null,
+    );
+  });
   const [sortOrder, setSortOrder] = useState<SortOrder>(
     initialUrlState.view.sortOrder || props.sortOrder || SortOrder.Ascending,
   );
@@ -1814,6 +2969,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     useState<boolean>(false);
   const [currentEditableItem, setCurrentEditableItem] =
     useState<TBaseModel | null>(null);
+  const [duplicateInitialValues, setDuplicateInitialValues] =
+    useState<FormValues<TBaseModel> | null>(null);
   const [currentDeleteableItem, setCurrentDeleteableItem] =
     useState<TBaseModel | null>(null);
   // The caller's wording for the open Delete dialog; null means the default.
@@ -1959,6 +3116,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [isFilterFetchLoading, setIsFilterFetchLoading] = useState(false);
 
   const [errorModalText, setErrorModalText] = useState<string>("");
+  /*
+   * What the Error dialog's failure was, said first when nobody explained
+   * it (#7680): its title, "Error", names nothing.
+   */
+  const [errorModalWhatFailed, setErrorModalWhatFailed] = useState<string>("");
 
   useEffect(() => {
     const currentQuery: Query<TBaseModel> = propsQueryRef.current;
@@ -2040,9 +3202,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       });
     };
 
-  type DeleteItemFunction = (item: TBaseModel) => Promise<void>;
+  type DeleteItemFunction = (
+    item: TBaseModel,
+    miscDataProps?: JSONObject | undefined,
+  ) => Promise<void>;
 
-  const deleteItem: DeleteItemFunction = async (item: TBaseModel) => {
+  const deleteItem: DeleteItemFunction = async (
+    item: TBaseModel,
+    miscDataProps?: JSONObject | undefined,
+  ) => {
     if (!item.id) {
       throw new BadDataException("item.id cannot be null");
     }
@@ -2050,15 +3218,36 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     setIsLoading(true);
 
     try {
-      await props.callbacks.deleteItem(item);
+      await props.callbacks.deleteItem(item, miscDataProps);
+
+      // The record is gone from every count beside the list too.
+      refreshSideMenuCounts();
 
       props.onItemDeleted?.(item);
+
+      /*
+       * A table with its own word for its delete (Remove, Unlink, Reject)
+       * takes the row away without deleting what it points at.
+       */
+      const hasOwnDeleteWord: boolean = Boolean(
+        props.bulkActions?.deleteVerb?.trim() ||
+          (props.deleteButtonText?.trim() &&
+            props.deleteButtonText.trim() !== "Delete"),
+      );
+
+      sayItemChanged(hasOwnDeleteWord ? ITEM_REMOVED : ITEM_DELETED, item);
 
       if (data.length === 1 && currentPageNumber > 1) {
         setCurrentPageNumber(currentPageNumber - 1);
       }
       await fetchItems();
     } catch (err) {
+      setErrorModalWhatFailed(
+        getDeleteWhatFailed(
+          translator,
+          getDeleteLabel(props.singularName, model.singularName),
+        ),
+      );
       setErrorModalText(API.getFriendlyMessage(err));
     }
 
@@ -2099,6 +3288,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       },
     );
 
+    // The first column on the kind's name draws its twins' marks (TwinMarks).
+    let isTwinColumnMarked: boolean = false;
+
     for (const column of columnsToRender) {
       const hasPermission: boolean =
         hasPermissionToReadColumn(column) || User.isMasterAdmin();
@@ -2130,17 +3322,74 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               column.selectedProperty) as keyof TBaseModel)
           : key;
 
-        columns.push({
+        /*
+         * A column the reader reads on some labels only, or only on the
+         * records they own, is no order of theirs: the server refuses it
+         * (#11437). Not offered, and its (i) says why - where the header
+         * would sort for anyone else.
+         */
+        const sortLock: ColumnSortLock | null =
+          key && !column.selectedProperty
+            ? getColumnSortLock(model as SortLockModel, String(key))
+            : null;
+
+        const sortsForOthers: boolean = !(
+          column.disableSort ||
+          shouldDisableSort(column, key) ||
+          isDrawnFromRecordId<TBaseModel>(column, key)
+        );
+
+        const disableSort: boolean = !sortsForOthers || Boolean(sortLock);
+
+        const sortLockSentence: string =
+          sortLock && sortsForOthers
+            ? getColumnSortLockSentence({
+                lock: sortLock,
+                pluralName: props.pluralName || model.pluralName || "",
+                labelNames: sortLockLabelNames,
+                translator: translator,
+              })
+            : "";
+
+        const relationSort: RelationColumnSort | undefined = columnKey
+          ? relationColumnSorts.get(String(columnKey))
+          : undefined;
+
+        const isTwinColumn: boolean =
+          !isTwinColumnMarked &&
+          Boolean(twinMarks.column) &&
+          columnKey === twinMarks.column;
+
+        if (isTwinColumn) {
+          isTwinColumnMarked = true;
+        }
+
+        const tableColumn: TableColumn<TBaseModel> = {
           ...column,
+          ...(sortLockSentence
+            ? {
+                headerTooltip: joinSentencesInOrder([
+                  column.headerTooltip
+                    ? translator.translateText(column.headerTooltip) ||
+                      column.headerTooltip
+                    : "",
+                  sortLockSentence,
+                ]),
+              }
+            : {}),
           id: columnIdByColumn.get(column),
           /*
            * Nor does a column that draws its own thing from the record's id
            * (Owners): it would sort by the id (isDrawnFromRecordId).
            */
-          disableSort:
-            column.disableSort ||
-            shouldDisableSort(key) ||
-            isDrawnFromRecordId<TBaseModel>(column, key),
+          disableSort: disableSort,
+          /*
+           * A severity, a state or a status goes worst first on its first
+           * click (ColumnSort's RelationColumnSort).
+           */
+          firstSortOrder: disableSort
+            ? undefined
+            : relationSort?.firstSortOrder,
           key: columnKey,
           /*
            * `key` is only the first declared field, so a cell composed from
@@ -2156,7 +3405,16 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           }),
           tooltipText,
           getElement: column.getElement,
-        });
+        };
+
+        columns.push(
+          isTwinColumn
+            ? markTwinsInColumn<TBaseModel>({
+                column: tableColumn,
+                marks: twinMarks,
+              })
+            : tableColumn,
+        );
 
         if (key) {
           selectFields[key] = true;
@@ -2188,9 +3446,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const showActionsColumn: boolean = Boolean(
       (props.isDeleteable && getActionGate(ModelAction.Delete).show) ||
         (props.isEditable && getActionGate(ModelAction.Update).show) ||
+        ((props.showDuplicateButton || props.onDuplicate) &&
+          getCreateGate().show) ||
         isViewActionShown ||
         (props.actionButtons && props.actionButtons.length > 0) ||
-        props.showViewIdButton,
+        props.showViewIdButton ||
+        // A marked row's Rename, while a record shares its name (TwinMarks).
+        isTwinRenameShown,
     );
 
     if (showActionsColumn) {
@@ -2213,6 +3475,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       setIsFilterFetchLoading(true);
 
       const filters: Array<Filter<TBaseModel>> = [...props.filters];
+      // The filters that search the server, by their key.
+      const entitySearchByKey: Map<string, EntityFilterSearch> = new Map<
+        string,
+        EntityFilterSearch
+      >();
 
       try {
         for (const filter of filters) {
@@ -2239,58 +3506,47 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             continue;
           }
 
+          const filterTableName: string | null = getFilterTableName(
+            filter.filterEntityType,
+          );
+
           if (filter.fetchFilterDropdownOptions) {
-            // fetch filter dropdown options.
-            filter.filterDropdownOptions =
-              await filter.fetchFilterDropdownOptions();
+            // fetch filter dropdown options: records too, named as written.
+            filter.filterDropdownOptions = (
+              await filter.fetchFilterDropdownOptions()
+            )?.map((option: DropdownOption): DropdownOption => {
+              return toRecordFilterOption(option, filterTableName);
+            });
+            continue;
+          }
+
+          /*
+           * A filter whose choices are records of the project's database
+           * searches the server as it is typed in (#10646): its picker is
+           * EntityDropdown, 50 by name, within the filter's own query, and
+           * what it holds is named by its ids (heldFilterOptions below). It
+           * read the first 10,000 records unsorted - the newest kept - so an
+           * older one could not be picked, a filter restored from a link
+           * that named one showed blank, and the Admin Dashboard's Project
+           * filter listed every project on the instance. The options the
+           * filter is handed stay its own: they are offered beside the
+           * search, always, and name a value of theirs the filter holds
+           * (getOfferedFilterOptions, #10764).
+           */
+          if (filter.filterEntityType.prototype instanceof BaseModel) {
+            entitySearchByKey.set(key.toString(), {
+              modelType: filter.filterEntityType as DatabaseBaseModelType,
+              labelField: filter.filterDropdownField.label,
+              valueField: filter.filterDropdownField.value,
+              query: (filter.filterQuery || {}) as Record<string, unknown>,
+              modelAPI: tableModelAPI,
+              notFoundLabel: ENTITY_DROPDOWN_NOT_FOUND_LABEL,
+              marksArchivedRecords: isMarkingArchivedRecords(filter),
+            });
             continue;
           }
 
           const query: Query<TBaseModel> = filter.filterQuery || {};
-
-          let colorColumnName: string | null = null;
-          let accessControlColumnName: string | null = null;
-
-          if (
-            filter.filterEntityType &&
-            filter.filterEntityType.prototype instanceof BaseModel
-          ) {
-            const filterModel: BaseModel =
-              new (filter.filterEntityType as DatabaseBaseModelType)();
-            colorColumnName = filterModel.getFirstColorColumn();
-            accessControlColumnName = filterModel.getAccessControlColumn();
-          }
-
-          const select: Select<TBaseModel> = {
-            [filter.filterDropdownField.label]: true,
-            [filter.filterDropdownField.value]: true,
-          } as Select<TBaseModel>;
-
-          if (colorColumnName) {
-            (select as Dictionary<boolean>)[colorColumnName] = true;
-          }
-
-          /*
-           * A filter lists archived values too - the records that have one
-           * stay findable by it - and marks them, so a reader can tell why
-           * a value is offered here and not in the forms.
-           */
-          const isArchivableFilter: boolean =
-            ArchivedValuePicker.isArchivableValueModel(
-              filter.filterEntityType as DatabaseBaseModelType,
-            );
-
-          if (isArchivableFilter) {
-            (select as Dictionary<boolean>)["isArchived"] = true;
-          }
-
-          if (accessControlColumnName) {
-            (select as Dictionary<JSONObject>)[accessControlColumnName] = {
-              _id: true,
-              name: true,
-              color: true,
-            } as JSONObject;
-          }
 
           const listResult: ListResult<TBaseModel> =
             await props.callbacks.getList({
@@ -2298,128 +3554,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               query: query,
               limit: LIMIT_PER_PROJECT,
               skip: 0,
-              select: select,
+              select: getEntityFilterSelect(filter) as Select<TBaseModel>,
               sort: {},
             });
 
-          filter.filterDropdownOptions = [];
-
-          for (const item of listResult.data) {
-            const option: DropdownOption = {
-              value: item.getColumnValue(
-                filter.filterDropdownField.value,
-              ) as string,
-              label: item.getColumnValue(
-                filter.filterDropdownField.label,
-              ) as string,
-            };
-
-            // The filter's dropdown draws the Archived tag beside it.
-            if (
-              isArchivableFilter &&
-              item.getColumnValue("isArchived") === true
-            ) {
-              option.isArchived = true;
-            }
-
-            if (colorColumnName) {
-              const colorValue: Color | string | null = item.getColumnValue(
-                colorColumnName,
-              ) as Color | string | null;
-
-              if (colorValue instanceof Color) {
-                option.color = colorValue;
-              } else if (
-                typeof colorValue === "string" &&
-                colorValue.trim().length > 0
-              ) {
-                try {
-                  option.color = new Color(colorValue);
-                } catch {
-                  // ignore invalid colors
-                }
-              }
-            }
-
-            if (accessControlColumnName) {
-              const accessControlValue:
-                | AccessControlModel
-                | Array<AccessControlModel>
-                | null =
-                (item.getColumnValue(accessControlColumnName) as
-                  | AccessControlModel
-                  | Array<AccessControlModel>
-                  | null) || null;
-
-              const accessControlItems: Array<AccessControlModel> =
-                Array.isArray(accessControlValue)
-                  ? accessControlValue
-                  : accessControlValue
-                    ? [accessControlValue]
-                    : [];
-
-              type SimplifiedDropdownLabel = {
-                id?: string;
-                name: string;
-                color?: Color;
-              };
-
-              const dropdownLabels: Array<SimplifiedDropdownLabel> =
-                accessControlItems
-                  .map((label: AccessControlModel | null) => {
-                    if (!label) {
-                      return null;
-                    }
-
-                    const labelNameRaw: string | null = label.getColumnValue(
-                      "name",
-                    ) as string | null;
-
-                    if (!labelNameRaw) {
-                      return null;
-                    }
-
-                    const labelName: string = labelNameRaw.toString().trim();
-
-                    if (!labelName) {
-                      return null;
-                    }
-
-                    const labelColorValue: Color | null = label.getColumnValue(
-                      "color",
-                    ) as Color | null;
-
-                    const normalizedLabel: SimplifiedDropdownLabel = {
-                      name: labelName,
-                    };
-
-                    const labelId: ObjectID | null = label.id;
-
-                    if (labelId) {
-                      normalizedLabel.id = labelId.toString();
-                    }
-
-                    if (labelColorValue) {
-                      normalizedLabel.color = labelColorValue;
-                    }
-
-                    return normalizedLabel;
-                  })
-                  .filter(
-                    (
-                      label: SimplifiedDropdownLabel | null,
-                    ): label is SimplifiedDropdownLabel => {
-                      return label !== null;
-                    },
-                  );
-
-              if (dropdownLabels.length > 0) {
-                option.labels = dropdownLabels as Array<DropdownOptionLabel>;
-              }
-            }
-
-            filter.filterDropdownOptions.push(option);
-          }
+          filter.filterDropdownOptions = listResult.data.map(
+            (item: TBaseModel): DropdownOption => {
+              return toEntityFilterOption(item, filter);
+            },
+          );
         }
 
         const classicFilters: Array<ClassicFilterType<TBaseModel>> = filters
@@ -2432,7 +3575,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
             return {
               title: filter.title,
-              filterDropdownOptions: filter.filterDropdownOptions,
+              /*
+               * A filter that searches the server is handed what it holds
+               * and offers as it is drawn (shownClassicTableFilters).
+               */
+              filterDropdownOptions: entitySearchByKey.has(key.toString())
+                ? undefined
+                : filter.filterDropdownOptions,
+              entitySearch: entitySearchByKey.get(key.toString()),
               key: key,
               type: filter.type,
               jsonKeys: filter.jsonKeys,
@@ -2489,13 +3639,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
       const effectiveSearch: string =
         stripTrailingMention(debouncedSearchText).trim();
-      if (
-        effectiveSearch.length > 0 &&
-        props.searchableFields &&
-        props.searchableFields.length > 0
-      ) {
+      if (effectiveSearch.length > 0 && effectiveSearchableFields.length > 0) {
         (fragment as any)._multiFieldSearch = new MultiSearch({
-          fields: props.searchableFields.map((f: keyof TBaseModel) => {
+          fields: effectiveSearchableFields.map((f: keyof TBaseModel) => {
             return f as string;
           }),
           value: effectiveSearch,
@@ -2545,9 +3691,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         const defaultSortColumn: string =
           (model as AnalyticsBaseModel).defaultSortColumn || "createdAt";
 
+        /*
+         * A relation column's order is its related field's, as on screen;
+         * a sort the list cannot be read in is the list's own order there
+         * too (getColumnSortForRead).
+         */
+        const columnSort: Sort<TBaseModel> = getColumnSortForRead<TBaseModel>({
+          model: model,
+          sortBy: sortBy as string | null,
+          sortOrder: sortOrder,
+          relationSorts: relationColumnSorts,
+        });
+
         const bulkSort: Sort<TBaseModel> = (
-          sortBy
-            ? { [sortBy as string]: sortOrder }
+          Object.keys(columnSort).length > 0
+            ? columnSort
             : { [defaultSortColumn]: SortOrder.Descending }
         ) as Sort<TBaseModel>;
 
@@ -2573,10 +3731,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * the try: otherwise the button would be left spinning forever with an
          * unhandled rejection instead of a message.
          */
-        const bulkSelect: Select<TBaseModel> = {
-          ...getSelect(),
-          ...getRelationSelect(),
-        };
+        const bulkSelect: Select<TBaseModel> =
+          withRelationColumnSortSelect<TBaseModel>({
+            select: {
+              ...getSelect(),
+              ...getRelationSelect(),
+            },
+            sortBy: sortBy as string | null,
+            relationSorts: relationColumnSorts,
+          });
 
         /*
          * Every ordered column has to be selected for the database to order by
@@ -2781,13 +3944,32 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       } as Sort<TBaseModel>;
     }
 
-    return (
-      sortBy
-        ? {
-            [sortBy as any]: sortOrder,
-          }
-        : {}
-    ) as Sort<TBaseModel>;
+    /*
+     * A column that shows a related record is read by the related record's
+     * field ({ incidentSeverity: { order: "ASC" } }), any other by itself.
+     */
+    return getColumnSortForRead<TBaseModel>({
+      model: model,
+      sortBy: sortBy as string | null,
+      sortOrder: sortOrder,
+      relationSorts: relationColumnSorts,
+    });
+  };
+
+  /*
+   * The read's select: every column's fields, and the related field the
+   * list is ordered by when it is sorted by a relation column
+   * (withRelationColumnSortSelect).
+   */
+  const getFetchSelect: () => Select<TBaseModel> = (): Select<TBaseModel> => {
+    return withRelationColumnSortSelect<TBaseModel>({
+      select: {
+        ...getSelect(),
+        ...getRelationSelect(),
+      },
+      sortBy: isManuallyOrdered ? null : (sortBy as string | null),
+      relationSorts: relationColumnSorts,
+    });
   };
 
   const fetchItems: FetchItemsFunction = async (options?: {
@@ -2830,12 +4012,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
         limit: itemsOnPage,
         skip: (currentPageNumber - 1) * itemsOnPage,
-        select: {
-          ...getSelect(),
-          ...getRelationSelect(),
-        },
+        select: getFetchSelect(),
         sort: getFetchSort(),
         requestOptions: props.fetchRequestOptions,
+        // Counted no further than "10,000+" (ListCount.ts).
+        countUpTo: getListCountUpTo({
+          isManuallyOrdered: isManuallyOrdered,
+          isLiveRead: isBackground,
+          previous: listCountRef.current,
+        }),
       });
 
       if (
@@ -2878,9 +4063,22 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         setError("");
       }
 
-      setTotalItemsCount(listResult.count);
-      setHasMore(listResult.hasMore);
+      const listCount: ListCountState = getNextListCount({
+        previous: listCountRef.current,
+        result: listResult,
+        isLiveRead: isBackground,
+      });
+
+      listCountRef.current = listCount;
+      setTotalItemsCount(listCount.total);
+      setIsCountCapped(listCount.isCapped);
+      setHasMore(
+        getListHasMore({ count: listCount, hasMore: listResult.hasMore }),
+      );
       setData(listResult.data);
+
+      // Which of the kind's records share a name, read with the rows (TwinMarks).
+      twinMarks.onRowsRead(listResult.data, { isBackground: isBackground });
 
       /*
        * A live read tints the rows it brought in; a read the reader asked
@@ -2921,7 +4119,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
        * but never invoked, which broke per-row owner enrichment.
        */
       if (props.onFetchSuccess) {
-        props.onFetchSuccess(listResult.data, listResult.count);
+        /*
+         * The count the list shows: a live read of a capped list counts
+         * only to its page's end, and keeps the cap it showed (ListCount).
+         */
+        props.onFetchSuccess(listResult.data, listCount.total);
       }
     } catch (err) {
       if (isBackground) {
@@ -2939,6 +4141,17 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       setIsLoading(false);
     }
   };
+
+  /*
+   * Refresh, pressed: the rows are read again, and so is every count beside
+   * the list - a count that disagreed with the list just refreshed under it
+   * would say one of them is wrong.
+   */
+  const refreshFromRefreshButton: () => Promise<void> =
+    async (): Promise<void> => {
+      refreshSideMenuCounts();
+      await fetchItems();
+    };
 
   useEffect(() => {
     if (showFilterModal) {
@@ -3063,9 +4276,27 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         model.hasColumn(moreField as string) &&
         model.isEntityColumn(moreField as string)
       ) {
-        (selectFields as Dictionary<boolean>)[moreField as string] = (
-          props.selectMoreFields as any
-        )[moreField];
+        /*
+         * A relation a column selects already keeps what that column reads:
+         * the fields asked for here are added to it. It was replaced, so a
+         * list that also asked for its rows' label ids drew its Labels
+         * column without names.
+         */
+        const selected: unknown = (selectFields as Dictionary<unknown>)[
+          moreField as string
+        ];
+        const more: unknown = (props.selectMoreFields as any)[moreField];
+
+        (selectFields as Dictionary<unknown>)[moreField as string] =
+          selected &&
+          typeof selected === "object" &&
+          more &&
+          typeof more === "object"
+            ? {
+                ...(selected as Dictionary<unknown>),
+                ...(more as Dictionary<unknown>),
+              }
+            : more;
       } else if (model.hasColumn(moreField as string)) {
         (selectFields as Dictionary<boolean>)[moreField as string] = true;
       } else {
@@ -3090,8 +4321,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           tableView={tableView}
           currentQuery={query}
           currentSortBy={sortBy}
+          defaultSortBy={props.sortBy || null}
+          defaultSortOrder={props.sortOrder || null}
           currentItemsOnPage={itemsOnPage}
           currentSortOrder={sortOrder}
+          currentSearchText={debouncedSearchText}
+          currentSearchLabelIds={selectedLabelIds}
           currentFacetState={props.currentFacetState}
           currentColumns={
             columnPreferenceToJSON(effectiveColumnPreference) || undefined
@@ -3111,7 +4346,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   SortOrder.Descending;
               }
 
-              // then set query, sort and items on the page
+              // then set query, sort, search, labels and items on the page
               setQuery(tableView.query || {});
               setFilterData(tableView.query || {});
               // a saved view pins its own page size, so it belongs on the URL
@@ -3121,13 +4356,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               setSortOrder(sortOrder);
               setCurrentPageNumber(1);
 
+              const savedSearch: TableViewSearchState =
+                getTableViewSearchState(tableView);
+              setSearchText(savedSearch.text);
+              setDebouncedSearchText(savedSearch.text);
+
+              const viewLabelIds: Array<string> = labelFilterConfig
+                ? savedSearch.labelIds
+                : [];
+              setSelectedLabels(
+                viewLabelIds.map((id: string) => {
+                  return { id: id, name: id, color: "#94a3b8" };
+                }),
+              );
+              setIsSearchExpanded(
+                savedSearch.text.length > 0 || viewLabelIds.length > 0,
+              );
+
+              if (viewLabelIds.length > 0) {
+                void hydrateSearchLabelIds(viewLabelIds);
+              }
+
               if (classicTableFilters.length === 0) {
                 await getFilterDropdownItems();
               }
 
               if (props.onFacetStateRestored) {
                 props.onFacetStateRestored(
-                  (tableView.facets as JSONObject | undefined) || null,
+                  getTableViewFacetSelections(tableView),
                 );
               }
 
@@ -3147,11 +4403,16 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             } else {
               setQuery({});
               /*
-               * Also clear the filter chips. Leaving `filterData` behind kept
-               * the chips on screen and the `-filter` param in the URL, so the
-               * next visit re-applied the very filters the user just cleared.
+               * Also clear the filter chips, inline search, and @label chips.
+               * Leaving `filterData` behind kept the chips on screen and the
+               * `-filter` param in the URL, so the next visit re-applied the
+               * very filters the user just cleared.
                */
               setFilterData({});
+              setSearchText("");
+              setDebouncedSearchText("");
+              setSelectedLabels([]);
+              setIsSearchExpanded(false);
               props.onFilterApplied?.(false);
               setSortBy(null);
               setSortOrder(SortOrder.Descending);
@@ -3190,9 +4451,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         buttonSize: ButtonSize.Small,
         className: "max-md:hidden md:flex",
         onClick: () => {
-          Navigation.navigate(props.documentationLink!, {
-            openInNewTab: true,
-          });
+          openDocumentationLink(props.documentationLink!);
         },
       });
     }
@@ -3233,8 +4492,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     const createGate: ActionGate = getCreateGate();
 
-    const showFilterButton: boolean = props.filters.length > 0;
-
     /*
      * Without create permission the button is shown locked rather than
      * removed, so the user can see the action exists and read why it is not
@@ -3258,6 +4515,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             props.onCreateClick();
             return;
           }
+          setDuplicateInitialValues(null);
           setModalType(ModalType.Create);
           setShowModal(true);
         },
@@ -3270,34 +4528,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ...getRefreshButton(),
         buttonSize: ButtonSize.Small,
         className: "",
-        onClick: async () => {
-          await fetchItems();
-        },
+        onClick: refreshFromRefreshButton,
         disabled: isFilterFetchLoading,
       });
-    }
-
-    if (showFilterButton) {
-      headerbuttons.push(
-        ofListRead({
-          title: "",
-          buttonStyle: ButtonStyleType.ICON,
-          buttonSize: ButtonSize.Small,
-          className: "",
-          onClick: () => {
-            /*
-             * Just open the popup. This used to `setQuery({})` first, which
-             * dropped the active filters (and refetched everything) the moment
-             * the user opened the filter UI — while the chips and the URL still
-             * advertised them. Filters now change only when the form applies
-             * them.
-             */
-            setShowFilterModal(true);
-          },
-          disabled: isFilterFetchLoading,
-          icon: IconProp.Filter,
-        }),
-      );
     }
 
     /*
@@ -3349,6 +4582,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ? (props.modelType as { new (): BaseModel })
         : null,
     tenantId: ProjectUtil.getCurrentProjectId(),
+    // A list across projects hears each of them.
+    tenantIds: props.liveProjectIds,
     isEnabled: props.isLive !== false,
     isHeld: (): boolean => {
       return isLiveRowsHeld({
@@ -3374,10 +4609,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   });
 
   type ShouldDisableSortFunction = (
+    column: ModelTableColumn<TBaseModel>,
     columnName: keyof TBaseModel | null,
   ) => boolean;
 
   const shouldDisableSort: ShouldDisableSortFunction = (
+    column: ModelTableColumn<TBaseModel>,
     columnName: keyof TBaseModel | null,
   ): boolean => {
     if (!columnName) {
@@ -3389,7 +4626,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       return true;
     }
 
-    return model.isEntityColumn(columnName as string);
+    if (!model.isEntityColumn(columnName as string)) {
+      return false;
+    }
+
+    /*
+     * A relation sorts where the list can be ordered by it: one related
+     * record, by its place in its project's list or by the name the column
+     * shows. Labels, monitors and other lists of records do not
+     * (ColumnSort's getRelationColumnSort).
+     */
+    const sortKey: string | null =
+      getModelTableColumnSortKey<TBaseModel>(column);
+
+    return !sortKey || !relationColumnSorts.has(sortKey);
   };
 
   type GetColumnKeyFunction = (
@@ -3488,6 +4738,45 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   useEffect(() => {
     serializeToTableColumns();
   }, [data]);
+
+  // Which records share a name arrived, or changed: their cells draw it.
+  useEffect(() => {
+    if (twinMarks.version > 0) {
+      serializeToTableColumns();
+    }
+  }, [twinMarks.version]);
+
+  // The labels a locked sort's (i) names arrived (#11437).
+  useEffect(() => {
+    if (sortLockNamesKey) {
+      serializeToTableColumns();
+    }
+  }, [sortLockNamesKey]);
+
+  /*
+   * What the rows' locks are worked out from changed - who owns them landed,
+   * a lock's label names arrived (rowLocksKey): their actions say it now.
+   */
+  useEffect(() => {
+    if (props.rowLocksKey) {
+      serializeToTableColumns();
+    }
+  }, [props.rowLocksKey]);
+
+  /*
+   * The permission snapshot landed after the list chose its sort: a sort the
+   * reader may not order by gives way to the list's own (#11437).
+   */
+  const hasSnapshot: boolean = PermissionGate.hasPermissionSnapshot();
+
+  useEffect(() => {
+    const sortOfReader: keyof TBaseModel | null = getSortOfReader(sortBy);
+
+    if (sortBy && sortOfReader !== sortBy) {
+      setSortBy(sortOfReader);
+      setSortOrder(props.sortOrder || SortOrder.Ascending);
+    }
+  }, [hasSnapshot, sortBy]);
 
   /*
    * Re-serialize whenever the parent passes a new `columns` reference. The
@@ -3664,6 +4953,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         },
       )
       .catch((err: Error) => {
+        setErrorModalWhatFailed(
+          getLoadWhatFailed(
+            translator,
+            getDeleteLabel(props.singularName, model.singularName),
+          ),
+        );
         setErrorModalText(API.getFriendlyMessage(err));
       });
   };
@@ -3713,6 +5008,17 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const setActionSchema: VoidFunction = () => {
     const actionsSchema: Array<ActionButtonSchema<TBaseModel>> = [];
+
+    /*
+     * A marked row's Rename, ahead of View: the row's button where the mark
+     * is (getTwinRenameAction). The list's own actions still come first.
+     */
+    const twinRename: ActionButtonSchema<TBaseModel> | null =
+      getTwinRenameAction();
+
+    if (twinRename) {
+      actionsSchema.push(twinRename);
+    }
 
     if (props.showViewIdButton) {
       actionsSchema.push({
@@ -3809,6 +5115,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         buttonStyleType: ButtonStyleType.OUTLINE,
         disabled: updateGate.disabled,
         tooltip: updateGate.tooltip,
+        getDisabledReason: props.getEditDisabledReason,
         onClick: async (
           item: TBaseModel,
           onCompleteAction: VoidFunction,
@@ -3822,6 +5129,51 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             setModalType(ModalType.Edit);
             setShowModal(true);
             setCurrentEditableItem(item);
+
+            onCompleteAction();
+          } catch (err) {
+            onError(err as Error);
+          }
+        },
+      });
+    }
+
+    const duplicateCreateGate: ActionGate = getCreateGate();
+
+    if (
+      (props.showDuplicateButton || props.onDuplicate) &&
+      duplicateCreateGate.show
+    ) {
+      actionsSchema.push({
+        title: tx(props.duplicateButtonText || "Duplicate"),
+        icon: IconProp.Copy,
+        buttonStyleType: ButtonStyleType.OUTLINE,
+        disabled: duplicateCreateGate.disabled,
+        tooltip: duplicateCreateGate.tooltip,
+        onClick: async (
+          item: TBaseModel,
+          onCompleteAction: VoidFunction,
+          onError: ErrorFunction,
+        ) => {
+          try {
+            if (props.onDuplicate) {
+              await props.onDuplicate(item);
+              onCompleteAction();
+              return;
+            }
+
+            const clonedValues: FormValues<TBaseModel> = props.callbacks
+              .getDuplicateInitialValues
+              ? await props.callbacks.getDuplicateInitialValues(item)
+              : buildDuplicateInitialValues({
+                  model: model,
+                  item: item,
+                  formFields: props.formFields,
+                });
+
+            setDuplicateInitialValues(clonedValues);
+            setModalType(ModalType.Create);
+            setShowModal(true);
 
             onCompleteAction();
           } catch (err) {
@@ -3922,6 +5274,202 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [filterData, setFilterData] = useState<FilterData<TBaseModel>>(
     initialUrlState.filter || props.initialFilterData || {},
   );
+
+  /*
+   * WHAT THE LIST'S ENTITY FILTERS HOLD, NAMED BY THEIR IDS (#10646).
+   *
+   * A filter that searches the server (entitySearch) has no list of every
+   * record to name its values from. What it holds - restored from a link
+   * or a saved view, or just picked - is read by its values, within the
+   * reader's reach, so its chip reads "Owner is Payments", never a raw id
+   * or nothing at all. A value no record answers to any more reads "No
+   * longer available": the filter still applies, as it was saved, until it
+   * is taken out. By filter key, then by value (an id lower-cased).
+   */
+  const [heldFilterOptions, setHeldFilterOptions] = useState<
+    Record<string, Record<string, DropdownOption>>
+  >({});
+  const heldFilterOptionsRef: MutableRefObject<
+    Record<string, Record<string, DropdownOption>>
+  > = React.useRef<Record<string, Record<string, DropdownOption>>>({});
+  heldFilterOptionsRef.current = heldFilterOptions;
+
+  useEffect(() => {
+    type HeldRead = {
+      key: string;
+      filter: Filter<TBaseModel>;
+      search: EntityFilterSearch;
+      values: Array<string>;
+    };
+
+    const reads: Array<HeldRead> = [];
+
+    for (const classic of classicTableFilters) {
+      if (!classic.entitySearch) {
+        continue;
+      }
+
+      const key: string = classic.key.toString();
+      const filter: Filter<TBaseModel> | undefined = props.filters.find(
+        (candidate: Filter<TBaseModel>): boolean => {
+          return getFilterKey(candidate)?.toString() === key;
+        },
+      );
+
+      if (!filter) {
+        continue;
+      }
+
+      const known: Record<string, DropdownOption> =
+        heldFilterOptionsRef.current[key] || {};
+      const isIdColumn: boolean = classic.entitySearch.valueField === "_id";
+      // A value an offered choice names is named by it, never read.
+      const offered: Set<string> = new Set<string>(
+        getOfferedFilterOptions(filter).map(
+          (option: DropdownOption): string => {
+            const value: string = String(option.value);
+
+            return isIdColumn ? value.toLowerCase() : value;
+          },
+        ),
+      );
+      const values: Array<string> = getEntityFilterHeldValues(
+        filterData[classic.key],
+      ).filter((value: string): boolean => {
+        const lookup: string = isIdColumn ? value.toLowerCase() : value;
+
+        return !known[lookup] && !offered.has(lookup);
+      });
+
+      if (values.length > 0) {
+        reads.push({
+          key: key,
+          filter: filter,
+          search: classic.entitySearch,
+          values: values,
+        });
+      }
+    }
+
+    if (reads.length === 0) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+
+    (async () => {
+      const named: Record<string, Record<string, DropdownOption>> = {};
+
+      for (const read of reads) {
+        const isIdColumn: boolean = read.search.valueField === "_id";
+
+        try {
+          const records: Array<BaseModel> = await RecordsById.read<BaseModel>({
+            modelType: read.search.modelType,
+            ids: read.values,
+            column: read.search.valueField,
+            select: getEntityFilterSelect(read.filter) as Select<BaseModel>,
+            modelAPI: tableModelAPI,
+          });
+          const byValue: Map<string, BaseModel> = RecordsById.byValue({
+            records: records,
+            column: read.search.valueField,
+          });
+          const options: Record<string, DropdownOption> = {};
+
+          for (const value of read.values) {
+            const lookup: string = isIdColumn ? value.toLowerCase() : value;
+            const record: BaseModel | undefined = byValue.get(lookup);
+
+            options[lookup] = record
+              ? // The value as the filter holds it, so its picker finds it.
+                { ...toEntityFilterOption(record, read.filter), value: value }
+              : {
+                  value: value,
+                  label: ENTITY_DROPDOWN_NOT_FOUND_LABEL,
+                  isUserContent: false,
+                  isNotFound: true,
+                };
+          }
+
+          named[read.key] = options;
+        } catch {
+          // Unread, the values keep their ids: the filter still applies.
+        }
+      }
+
+      if (cancelled || Object.keys(named).length === 0) {
+        return;
+      }
+
+      setHeldFilterOptions(
+        (
+          current: Record<string, Record<string, DropdownOption>>,
+        ): Record<string, Record<string, DropdownOption>> => {
+          const next: Record<string, Record<string, DropdownOption>> = {
+            ...current,
+          };
+
+          for (const [key, options] of Object.entries(named)) {
+            next[key] = { ...(current[key] || {}), ...options };
+          }
+
+          return next;
+        },
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [filterData, classicTableFilters]);
+
+  /*
+   * The filters the list draws: a filter that searches the server offers
+   * the choices it was handed beside its search (getOfferedFilterOptions)
+   * and the records it holds, named (heldFilterOptions); every other filter
+   * its own options, as before.
+   */
+  const shownClassicTableFilters: Array<ClassicFilterType<TBaseModel>> =
+    useMemo(() => {
+      return classicTableFilters.map(
+        (
+          classic: ClassicFilterType<TBaseModel>,
+        ): ClassicFilterType<TBaseModel> => {
+          if (!classic.entitySearch) {
+            return classic;
+          }
+
+          const filter: Filter<TBaseModel> | undefined = props.filters.find(
+            (candidate: Filter<TBaseModel>): boolean => {
+              return (
+                getFilterKey(candidate)?.toString() === classic.key.toString()
+              );
+            },
+          );
+          const offered: Array<DropdownOption> = filter
+            ? getOfferedFilterOptions(filter)
+            : [];
+          const offeredValues: Set<string> = new Set<string>(
+            offered.map((option: DropdownOption): string => {
+              return String(option.value).toLowerCase();
+            }),
+          );
+
+          return {
+            ...classic,
+            filterDropdownOptions: [
+              ...offered,
+              ...Object.values(
+                heldFilterOptions[classic.key.toString()] || {},
+              ).filter((option: DropdownOption): boolean => {
+                return !offeredValues.has(String(option.value).toLowerCase());
+              }),
+            ],
+          };
+        },
+      );
+    }, [classicTableFilters, heldFilterOptions, props.filters]);
 
   type OnFilterChangedFunction = (filterData: FilterData<TBaseModel>) => void;
 
@@ -4279,9 +5827,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         : undefined,
       onDocumentationClick: props.documentationLink
         ? (): void => {
-            Navigation.navigate(props.documentationLink!, {
-              openInNewTab: true,
-            });
+            openDocumentationLink(props.documentationLink!);
           }
         : undefined,
       translate: tx,
@@ -4392,8 +5938,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const isReorderDeniedByPermission: boolean =
     isManuallyOrdered && (!reorderGate.show || reorderGate.disabled);
 
+  // A table with no way to move a row has nothing a drop could save.
+  const cannotMoveRows: boolean =
+    isManuallyOrdered && !props.callbacks.moveInList;
+
   const isDragDisabled: boolean =
-    isReorderDeniedByPermission || isReorderBlockedByFilter || isReordering;
+    isReorderDeniedByPermission ||
+    isReorderBlockedByFilter ||
+    isReordering ||
+    cannotMoveRows;
 
   const dragDisabledReason: string | undefined = isReorderDeniedByPermission
     ? reorderGate.tooltip
@@ -4422,27 +5975,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     const rowsBeforeDrop: Array<TBaseModel> = data;
 
-    let value: number | null = getDropTargetValue<TBaseModel>({
-      items: rowsBeforeDrop,
-      sourceIndex: sourceIndex,
-      destinationIndex: destinationIndex,
-      getValue: (item: TBaseModel): unknown => {
-        return (item as unknown as Dictionary<unknown>)[orderField as string];
-      },
-    });
+    /*
+     * The row it was dropped on, by its id: the server moves the dragged row
+     * to that row's place, the rows between stepping aside, and numbers the
+     * list again (POST <path>/:id/move). Named by id rather than by its
+     * number, a drop lands where it was dropped in a list with gaps, rows
+     * without a number or two rows at one number too (issue #9609).
+     */
+    const placeOfId: string | undefined =
+      rowsBeforeDrop[destinationIndex]?._id?.toString();
+    const moveInList:
+      | ((data: { id: ObjectID; placeOfId: ObjectID }) => Promise<void>)
+      | undefined = props.callbacks.moveInList;
 
-    if (value === null) {
-      /*
-       * The row it landed on has no number yet - a list saved before the
-       * server kept them. Its place on screen is the best there is.
-       */
-      const position: number =
-        (currentPageNumber - 1) * itemsOnPage + destinationIndex + 1;
-
-      value =
-        getManualSortOrder() === SortOrder.Descending
-          ? Math.max(totalItemsCount - position + 1, 1)
-          : position;
+    if (!placeOfId || !moveInList) {
+      return;
     }
 
     setReorderError("");
@@ -4451,11 +5998,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     setIsReordering(true);
 
     try {
-      await props.callbacks.updateById({
+      await moveInList({
         id: new ObjectID(id),
-        data: {
-          [orderField]: value,
-        },
+        placeOfId: new ObjectID(placeOfId),
       });
     } catch (err) {
       setData(rowsBeforeDrop);
@@ -4512,13 +6057,18 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       );
     };
 
-  // A reorderable list with its messages - saving, failed, paused - above it.
+  /*
+   * A list with its messages above it: a reorderable list's - saving,
+   * failed, paused - and how many of its records share a name with another
+   * of their kind (TwinMarks).
+   */
   const withReorderMessages: (element: ReactElement) => ReactElement = (
     element: ReactElement,
   ): ReactElement => {
     return (
       <>
         {getReorderMessages()}
+        {twinMarks.note}
         {element}
       </>
     );
@@ -4529,7 +6079,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       <Table
         onFilterChanged={(filterData: FilterData<TBaseModel>) => {
           onFilterChanged(filterData);
-          setTableView(null);
 
           // check if there's anything in the filter data and update the isFilterApplied prop.
           if (props.onFilterApplied) {
@@ -4780,14 +6329,25 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           );
           // Same deriver the delete confirmation uses, so the two cannot drift.
           const name: string = getItemLabel(item);
+          // "Monitor: API", the kind and the name as one key (#8290).
           if (name) {
-            return label ? `${label}: ${name}` : name;
+            return label
+              ? translator.translateTemplate(ROW_KIND_AND_NAME, {
+                  label,
+                  identifier: name,
+                })
+              : name;
           }
           const id: string =
             item[matchBulkSelectedItemByField]?.toString() || "";
-          return label ? `${label} ${id}` : id;
+          return label
+            ? translator.translateTemplate(ROW_KIND_AND_NAME, {
+                label,
+                identifier: id,
+              })
+            : id;
         }}
-        filters={classicTableFilters}
+        filters={shownClassicTableFilters}
         filterError={tableFilterError}
         isFilterLoading={isFilterFetchLoading}
         showFilterModal={showFilterModal}
@@ -4804,7 +6364,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ) => {
           setSortBy(sortBy);
           setSortOrder(sortOrder);
-          setTableView(null);
         }}
         singularLabel={props.singularName || model.singularName || "Item"}
         pluralLabel={props.pluralName || model.pluralName || "Items"}
@@ -4818,6 +6377,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         dragDisabledReason={dragDisabledReason}
         totalItemsCount={totalItemsCount}
         hasMore={hasMore}
+        isCountCapped={isCountCapped}
         data={data}
         id={props.id}
         columns={tableColumns}
@@ -4831,7 +6391,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           setCurrentPageNumber(pageNumber);
 
           if (newItemsOnPage !== itemsOnPage) {
-            setTableView(null);
             isItemsOnPageExplicitRef.current = true;
           }
 
@@ -4843,11 +6402,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             : undefined
         }
         emptyStateProps={emptyState.emptyStateProps}
-        onRefreshClick={async () => {
-          await fetchItems();
-        }}
+        onRefreshClick={refreshFromRefreshButton}
         actionButtons={actionButtonSchema}
         getRowProps={getRowProps}
+        getRowNote={props.getRowNote}
         /*
          * The widths a person gives this list's columns are remembered with
          * its column choices and page size, under the same key.
@@ -4866,7 +6424,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         onFilterRefreshClick={async () => {
           await getFilterDropdownItems();
         }}
-        filters={classicTableFilters}
+        filters={shownClassicTableFilters}
         filterData={filterData}
         filterError={tableFilterError}
         isFilterLoading={isFilterFetchLoading}
@@ -4892,13 +6450,19 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             props.singularName || item.singularName || "",
           );
           const name: string = getItemLabel(item);
-          return name && label ? `${label}: ${name}` : name || label;
+          return name && label
+            ? translator.translateTemplate(ROW_KIND_AND_NAME, {
+                label,
+                identifier: name,
+              })
+            : name || label;
         }}
         dragDropIdField={"_id"}
         dragDropIndexField={props.dragDropIndexField}
         isLoading={getTableLoadingState()}
         totalItemsCount={totalItemsCount}
         hasMore={hasMore}
+        isCountCapped={isCountCapped}
         data={data}
         id={props.id}
         fields={fields}
@@ -4922,9 +6486,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             : undefined
         }
         emptyStateProps={emptyState.emptyStateProps}
-        onRefreshClick={async () => {
-          await fetchItems();
-        }}
+        onRefreshClick={refreshFromRefreshButton}
         actionButtons={actionButtonSchema}
       />,
     );
@@ -4970,9 +6532,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       planName = new props.modelType().getCreateBillingPlan()!;
     }
 
+    /*
+     * The card's Glossary term (cardProps.titleGlossaryTerm) marks the
+     * title's words here, beside its plan's badge: Card marks only a title
+     * that is words alone.
+     */
+    const glossaryTerm: GlossaryTerm | undefined =
+      props.cardProps?.titleGlossaryTerm;
+
     return (
       <span>
-        {renderedTitle}
+        {glossaryTerm && typeof renderedTitle === "string" ? (
+          <DefinedTerm term={glossaryTerm}>{renderedTitle}</DefinedTerm>
+        ) : (
+          renderedTitle
+        )}
         {showPlan && (
           <span
             style={{
@@ -4983,6 +6557,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               text={translator.translateTemplate("{{planName}} Plan", {
                 planName: planName,
               })}
+              // Already in the reader's words: not looked up a second time.
+              isUserContent={true}
               color={Yellow}
             />
           </span>
@@ -4999,37 +6575,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     setIsSearchExpanded(false);
   };
 
-  /*
-   * Find the trailing `@<prefix>` mention in the input. A mention is only
-   * recognised when `@` is at the start of the value or follows whitespace,
-   * and only when there is no whitespace after it — matches typical chat
-   * mention semantics.
-   */
-  type MentionParseResult = {
-    hasMention: boolean;
-    prefix: string;
-    atIndex: number;
-  };
+  type MentionParseResult = TableLabelMention;
 
-  const parseLabelMention: (value: string) => MentionParseResult = (
-    value: string,
-  ): MentionParseResult => {
-    const atIndex: number = value.lastIndexOf("@");
-    if (atIndex < 0) {
-      return { hasMention: false, prefix: "", atIndex: -1 };
-    }
-    if (atIndex > 0) {
-      const prev: string = value[atIndex - 1] || "";
-      if (prev !== " " && prev !== "\t") {
-        return { hasMention: false, prefix: "", atIndex: -1 };
-      }
-    }
-    const after: string = value.substring(atIndex + 1);
-    if (after.includes(" ") || after.includes("\t") || after.includes("\n")) {
-      return { hasMention: false, prefix: "", atIndex: -1 };
-    }
-    return { hasMention: true, prefix: after, atIndex };
-  };
+  const parseLabelMention: (value: string) => MentionParseResult =
+    parseTableLabelMention;
 
   type AddLabelFunction = (label: SearchLabelOption) => void;
 
@@ -5064,7 +6613,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const getSearchControl: GetReactElementFunction = (): ReactElement => {
-    if (!props.searchableFields || props.searchableFields.length === 0) {
+    if (effectiveSearchableFields.length === 0) {
       return <></>;
     }
 
@@ -5127,7 +6676,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const showLabelDropdown: boolean =
       hasLabelSupport && isSearchFocused && mention.hasMention;
 
-    const lowerPrefix: string = mention.prefix.toLowerCase();
+    /*
+     * The server's suggestions, without the labels picked already. The
+     * search finds a name that holds what is typed; what it answered for
+     * an earlier prefix, while the next one is on its way, is narrowed here
+     * the same way.
+     */
+    const lowerPrefix: string = mention.prefix.trim().toLowerCase();
     const dropdownLabels: Array<SearchLabelOption> = availableLabels
       .filter((l: SearchLabelOption) => {
         return !selectedLabels.find((s: SearchLabelOption) => {
@@ -5136,11 +6691,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       })
       .filter((l: SearchLabelOption) => {
         return (
-          lowerPrefix.length === 0 ||
-          l.name.toLowerCase().startsWith(lowerPrefix)
+          lowerPrefix.length === 0 || l.name.toLowerCase().includes(lowerPrefix)
         );
       })
-      .slice(0, 8);
+      .slice(0, TABLE_LABEL_SUGGESTIONS_SHOWN);
 
     const borderClass: string = isSearchFocused
       ? "border-gray-400 ring-4 ring-gray-100 shadow-sm"
@@ -5168,8 +6722,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         {/* Expanded input + dropdown — sized to the full title slot */}
         <div className="relative flex w-full flex-col gap-1">
           {/*
-           * As tall as the header's buttons: 42px on a phone, 38px from md
-           * up (TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME). The pill folded
+           * As tall as the header's buttons: 38px at every width
+           * (TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME). The pill folded
            * over it takes its height.
            */}
           <div
@@ -5192,22 +6746,52 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                */}
               {hasLabelSupport &&
                 selectedLabels.map((label: SearchLabelOption) => {
+                  /*
+                   * A label no record answers to any more says so, in the
+                   * reader's words, muted - never its raw id (#10646).
+                   */
+                  const chipName: string = label.isNotFound
+                    ? tx(ENTITY_DROPDOWN_NOT_FOUND_LABEL)
+                    : label.name;
+
                   return (
                     <span
                       key={label.id}
+                      data-testid="table-search-label-chip"
+                      data-not-found={label.isNotFound ? "true" : undefined}
                       className="inline-flex items-center gap-1 rounded-full bg-gray-50 py-0.5 pl-2 pr-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200 transition-all hover:bg-gray-100"
                       title={translator.translateTemplate("Label: {{name}}", {
-                        name: label.name,
+                        name: chipName,
                       })}
                     >
+                      {!label.isNotFound && (
+                        <span
+                          className="h-2 w-2 flex-none rounded-full"
+                          style={{ backgroundColor: label.color }}
+                          aria-hidden="true"
+                        />
+                      )}
                       <span
-                        className="h-2 w-2 flex-none rounded-full"
-                        style={{ backgroundColor: label.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="max-w-[8rem] truncate">
-                        {label.name}
+                        className={`max-w-[8rem] truncate ${
+                          label.isNotFound
+                            ? "font-normal italic text-gray-500"
+                            : ""
+                        }`}
+                      >
+                        {chipName}
                       </span>
+                      {searchLabelMarks.get(
+                        getSharedNameOptionKey(label.id),
+                      ) ? (
+                        <SharedNameValueDetail
+                          mark={
+                            searchLabelMarks.get(
+                              getSharedNameOptionKey(label.id),
+                            )!
+                          }
+                          className="max-w-[8rem] truncate text-xs font-normal text-gray-500"
+                        />
+                      ) : null}
                       <button
                         type="button"
                         onMouseDown={(
@@ -5221,7 +6805,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                         title={tx("Remove label")}
                         aria-label={translator.translateTemplate(
                           "Remove {{name}}",
-                          { name: label.name },
+                          { name: chipName },
                         )}
                         className="ml-0.5 flex-none rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-200 hover:text-gray-700"
                       >
@@ -5345,26 +6929,49 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 )}
               </span>
             )}
-            {showMatchPill && hasMore !== undefined && data.length > 0 && (
+            {showMatchPill && isCountCapped && (
               <span
                 className="flex-none whitespace-nowrap rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700"
                 title={translator.translatePlural(
-                  SEARCH_RESULT_COUNT_ON_PAGE,
-                  data.length,
+                  SEARCH_RESULT_COUNT,
+                  totalItemsCount,
                   {
-                    count: `${translator.formatNumber(data.length)}${
-                      hasMore ? "+" : ""
-                    }`,
+                    count: `${translator.formatNumber(totalItemsCount)}+`,
                   },
                 )}
               >
-                {translator.translatePlural(SEARCH_MATCH_COUNT, data.length, {
-                  count: `${translator.formatNumber(data.length)}${
-                    hasMore ? "+" : ""
-                  }`,
-                })}
+                {translator.translatePlural(
+                  SEARCH_MATCH_COUNT,
+                  totalItemsCount,
+                  {
+                    count: `${translator.formatNumber(totalItemsCount)}+`,
+                  },
+                )}
               </span>
             )}
+            {showMatchPill &&
+              hasMore !== undefined &&
+              !isCountCapped &&
+              data.length > 0 && (
+                <span
+                  className="flex-none whitespace-nowrap rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700"
+                  title={translator.translatePlural(
+                    SEARCH_RESULT_COUNT_ON_PAGE,
+                    data.length,
+                    {
+                      count: `${translator.formatNumber(data.length)}${
+                        hasMore ? "+" : ""
+                      }`,
+                    },
+                  )}
+                >
+                  {translator.translatePlural(SEARCH_MATCH_COUNT, data.length, {
+                    count: `${translator.formatNumber(data.length)}${
+                      hasMore ? "+" : ""
+                    }`,
+                  })}
+                </span>
+              )}
             {searchText.length > 0 || selectedLabels.length > 0 ? (
               <button
                 type="button"
@@ -5393,7 +7000,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           {/* Label suggestion dropdown */}
           {showLabelDropdown && (
             <div
-              className="absolute left-0 right-0 top-full z-20 mt-1.5 origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 transition-all duration-150 animate-in fade-in slide-in-from-top-1"
+              className="absolute left-0 right-0 top-full z-20 mt-1.5 origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 ou-animate-menu-in"
               onMouseDown={(e: React.MouseEvent<HTMLDivElement>) => {
                 // Prevent input blur on dropdown clicks.
                 e.preventDefault();
@@ -5415,7 +7022,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                       ),
                     }}
                   />
-                  <span className="mx-1.5">·</span>
+                  <span className="mx-1.5">
+                    <InlineSeparator markOnly />
+                  </span>
                   <TranslatedSentence
                     template="{{enterKey}} to select"
                     slots={{
@@ -5426,8 +7035,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               </div>
               <div className="max-h-64 overflow-y-auto py-1">
                 {!isLabelsLoading && dropdownLabels.length === 0 && (
-                  <div className="px-3 py-3 text-sm text-gray-500">
-                    {availableLabels.length === 0
+                  <div
+                    className="px-3 py-3 text-sm text-gray-500"
+                    data-testid="table-label-suggestions-empty"
+                  >
+                    {availableLabels.length === 0 && lowerPrefix.length === 0
                       ? tx("No labels available for this resource.")
                       : translator.translateTemplate(
                           'No labels matching "{{prefix}}"',
@@ -5437,6 +7049,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 )}
                 {dropdownLabels.map((label: SearchLabelOption, idx: number) => {
                   const isActive: boolean = idx === labelDropdownIndex;
+                  const sharedNameMark: SharedNameMark | undefined =
+                    searchLabelMarks.get(getSharedNameOptionKey(label.id));
                   return (
                     <button
                       key={label.id}
@@ -5462,9 +7076,26 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                         style={{ backgroundColor: label.color }}
                         aria-hidden="true"
                       />
-                      <span className="flex-1 truncate">{label.name}</span>
+                      {sharedNameMark ? (
+                        /*
+                         * One of labels that share a name: the pill its
+                         * list draws, and what sets it apart (#10314).
+                         */
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="truncate">{label.name}</span>
+                            <SharedNamePill mark={sharedNameMark} />
+                          </span>
+                          <SharedNameDetail
+                            mark={sharedNameMark}
+                            className="block truncate text-xs text-gray-500"
+                          />
+                        </span>
+                      ) : (
+                        <span className="flex-1 truncate">{label.name}</span>
+                      )}
                       {isActive && (
-                        <span className="text-[10px] font-medium uppercase tracking-wide text-gray-500">
+                        <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
                           ↵
                         </span>
                       )}
@@ -5494,22 +7125,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    */
   /*
    * Builds the right-hand side of the card header. All slots — search
-   * trigger/bar, saved views, main button, more menu — stay mounted at all
-   * times. State transitions are purely CSS so the inputs keep their focus,
-   * the dropdown keeps its open state, and there's no mount/unmount flicker.
+   * trigger/bar, Filter, Saved Views, main button, more menu — stay mounted
+   * and usable at all times, including while a search or @label chip is
+   * active, so users can combine search with filters, save a search view,
+   * toggle columns, or click Create without clearing their search.
    *
-   * Layout when collapsed:  [🔍 trigger] [Saved Views] [main] [⋯]
-   * Layout when expanded:   [🔍 ━━━ wide search bar ━━━]
-   * Saved views + main button + more menu fade and collapse-to-zero-width
-   * when the search expands, freeing horizontal space for the bar.
+   * Layout: [🔍 Search] [Filter] [Saved Views] [main] [⋯]
    */
   const getHeaderButtonsWithSearch: GetHeaderButtonsFunction = (): Array<
     CardButtonSchema | ReactElement
   > => {
-    // Nothing to search, and no view to save, in a list nobody may read.
+    // Nothing to search, filter, or save as a view in a list nobody may read.
     const hasSearch: boolean =
-      Boolean(props.searchableFields && props.searchableFields.length > 0) &&
-      !isNoAccessShown;
+      effectiveSearchableFields.length > 0 && !isNoAccessShown;
+
+    const filterButtonElement: ReactElement | null =
+      props.filters.length > 0 && !isNoAccessShown ? (
+        <TableHeaderFilterButton
+          key="model-table-filter-button"
+          activeCount={countFilterValues(
+            filterData as unknown as { [key: string]: unknown },
+          )}
+          isOpen={showFilterModal}
+          isLoading={isFilterFetchLoading}
+          onClick={() => {
+            setShowFilterModal(true);
+          }}
+        />
+      ) : null;
 
     /*
      * Saved views get their own first-class slot in the header — never
@@ -5536,14 +7179,24 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         : cardButtons;
 
     if (headerButtons.length === 0 && !hasSearch) {
-      return savedViewsElement ? [savedViewsElement] : headerButtons;
+      const bareControls: Array<ReactElement> = [];
+      if (filterButtonElement) {
+        bareControls.push(filterButtonElement);
+      }
+      if (savedViewsElement) {
+        bareControls.push(savedViewsElement);
+      }
+      return bareControls.length > 0 ? bareControls : headerButtons;
     }
 
     if (!hasSearch) {
-      // Without search, just split into [Saved Views] [main] [⋯]; no special wrapping.
+      // Without search, split into [Filter] [Saved Views] [main] [⋯]; no special wrapping.
       const { main, rest }: TableHeaderButtonSplit =
         splitTableHeaderButtons(headerButtons);
       const composed: Array<ReactElement> = [];
+      if (filterButtonElement) {
+        composed.push(filterButtonElement);
+      }
       if (savedViewsElement) {
         composed.push(savedViewsElement);
       }
@@ -5570,17 +7223,18 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      * side menu) the buttons wrap under the search, at the right edge,
      * instead of the row running off the card's left edge.
      *
-     * On a phone the row takes the card's width, and the search the whole
-     * of its line (MODEL_TABLE_PHONE_SEARCH_CLASS_NAME). It was a 176px
-     * pill hung at the right edge, on a line of its own over the buttons.
+     * keepButtonsWhileSearching keeps Filter, Saved Views, Create, and ⋯
+     * usable even while search text or @label chips are active.
      */
     const wrapped: ReactElement = (
       <TableHeaderToolbar
         key="model-table-header-actions"
         isSearchOpen={isExpanded}
+        keepButtonsWhileSearching={true}
         search={
           <TableHeaderSearchSlot
             isOpen={isExpanded}
+            openClassName={TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME}
             onOpen={() => {
               setIsSearchExpanded(true);
               requestAnimationFrame(() => {
@@ -5592,6 +7246,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           </TableHeaderSearchSlot>
         }
       >
+        {filterButtonElement}
         {savedViewsElement}
         {renderTableHeaderMainAndMore(main, moreMenu)}
       </TableHeaderToolbar>
@@ -5656,36 +7311,75 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     column: ModelTableColumn<TBaseModel>,
   ) => string | null;
 
-  // Mirrors how serializeToTableColumns derives the key the header sorts on.
+  // The key serializeToTableColumns gives the header to sort on.
   const getColumnSortKey: GetColumnSortKeyFunction = (
     column: ModelTableColumn<TBaseModel>,
   ): string | null => {
-    const key: keyof TBaseModel | null = getColumnKey(column);
+    return getModelTableColumnSortKey<TBaseModel>(column);
+  };
 
-    if (!key) {
-      return null;
+  /*
+   * Makes the columns the project's default for the list - or, with null,
+   * takes the list's default away - then closes the picker. Whoever shows
+   * columns to everyone sees what everyone sees: their own layout is let go
+   * (isOwnLayoutLetGo). What the server refuses is said in the picker,
+   * which stays open.
+   */
+  type SaveProjectDefaultFunction = (data: {
+    preference: ColumnPreference | null;
+    isOwnLayoutLetGo: boolean;
+  }) => Promise<void>;
+
+  const saveProjectDefault: SaveProjectDefaultFunction = async (data: {
+    preference: ColumnPreference | null;
+    isOwnLayoutLetGo: boolean;
+  }): Promise<void> => {
+    if (!props.userPreferencesKey) {
+      return;
     }
 
-    return column.selectedProperty
-      ? `${String(key)}.${column.selectedProperty}`
-      : String(key);
+    setIsSavingProjectDefault(true);
+    setProjectDefaultError("");
+
+    try {
+      const stored: ColumnPreference | null = await saveProjectDefaultColumns({
+        tableKey: props.userPreferencesKey,
+        preference: data.preference,
+      });
+
+      setProjectDefaultPreference(stored);
+
+      if (data.isOwnLayoutLetGo) {
+        saveColumnPreference(null);
+      }
+
+      setShowColumnCustomizationModal(false);
+    } catch (err) {
+      setProjectDefaultError(API.getFriendlyMessage(err));
+    } finally {
+      setIsSavingProjectDefault(false);
+    }
   };
 
   type OnColumnCustomizationSaveFunction = (
     entries: Array<CustomizableColumn<TBaseModel>>,
+    options: ColumnCustomizationSaveOptions,
   ) => void;
 
   const onColumnCustomizationSave: OnColumnCustomizationSaveFunction = (
     entries: Array<CustomizableColumn<TBaseModel>>,
+    options: ColumnCustomizationSaveOptions,
   ): void => {
     const preference: ColumnPreference =
       buildColumnPreference<TBaseModel>(entries);
 
     /*
-     * If the layout the viewer just saved matches what the table ships with,
-     * store nothing. Otherwise every table anyone ever opened the picker on
-     * would be pinned to the column set of the release they opened it in, and
-     * columns added later would arrive already stale.
+     * If the layout the viewer just saved matches what they would see with
+     * nothing of their own - the project's default for the list, or what
+     * the table ships with - store nothing. Otherwise every table anyone ever
+     * opened the picker on would be pinned to the column set of the release
+     * (or the project's default) they opened it in, and columns added later
+     * would arrive already stale.
      */
     /*
      * Over the DECLARED columns only. An attribute column exists because the
@@ -5693,13 +7387,23 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      * — otherwise adding a column and then removing it again would leave the
      * table pinned to a stored layout it no longer differs from.
      */
-    const defaultPreference: ColumnPreference =
+    const declaredPreference: ColumnPreference =
       buildColumnPreference<TBaseModel>(
         getPickerEntries(null, declaredColumns),
       );
 
+    const isDeclaredLayout: boolean =
+      JSON.stringify(preference) === JSON.stringify(declaredPreference);
+
+    // The project's default as the picker would hand it back.
+    const followedPreference: ColumnPreference = projectDefaultColumnPreference
+      ? buildColumnPreference<TBaseModel>(
+          getPickerEntries(projectDefaultColumnPreference),
+        )
+      : declaredPreference;
+
     const isBackToDefault: boolean =
-      JSON.stringify(preference) === JSON.stringify(defaultPreference);
+      JSON.stringify(preference) === JSON.stringify(followedPreference);
 
     /*
      * Sorting by a column that is no longer on screen leaves the viewer with
@@ -5723,6 +7427,19 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         setSortOrder(props.sortOrder || SortOrder.Ascending);
         setCurrentPageNumber(1);
       }
+    }
+
+    /*
+     * Everyone's: the project's default for the list. The list's own
+     * columns made everyone's is no default at all - the list's default is
+     * taken away, so a column the page adds later is shown as it ships.
+     */
+    if (options.isForEveryone) {
+      void saveProjectDefault({
+        preference: isDeclaredLayout ? null : preference,
+        isOwnLayoutLetGo: true,
+      });
+      return;
     }
 
     saveColumnPreference(isBackToDefault ? null : preference);
@@ -5787,18 +7504,50 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         return null;
       }
 
+      /*
+       * The project's default columns for the list, where there is a
+       * project (the Admin Dashboard has none): whether it keeps them,
+       * whether the viewer sees them, and whether they may set them.
+       */
+      const projectDefault: ColumnCustomizationProjectDefault | undefined =
+        props.userPreferencesKey && ProjectUtil.getCurrentProjectId()
+          ? {
+              hasDefault: !isEmptyColumnPreference(
+                projectDefaultColumnPreference,
+              ),
+              isFollowed: isEmptyColumnPreference(ownColumnPreference),
+              canChange: canChangeProjectDefaultColumns(),
+              onRemove: (): void => {
+                void saveProjectDefault({
+                  preference: null,
+                  isOwnLayoutLetGo: false,
+                });
+              },
+            }
+          : undefined;
+
       return (
         <ColumnCustomizationModal<TBaseModel>
           columns={getPickerEntries(effectiveColumnPreference)}
           addableColumns={getAddableColumnsConfig()}
-          isDefaultLayout={isEmptyColumnPreference(effectiveColumnPreference)}
+          /*
+           * Reset to default takes the viewer's own layout away: shown only
+           * while they have one.
+           */
+          isDefaultLayout={isEmptyColumnPreference(ownColumnPreference)}
           title={tx("Customize Columns")}
+          isTitleTranslated={true}
           onSave={onColumnCustomizationSave}
+          projectDefault={projectDefault}
+          isSaving={isSavingProjectDefault}
+          error={projectDefaultError || undefined}
           onReset={() => {
             saveColumnPreference(null);
+            setProjectDefaultError("");
             setShowColumnCustomizationModal(false);
           }}
           onClose={() => {
+            setProjectDefaultError("");
             setShowColumnCustomizationModal(false);
           }}
         />
@@ -5811,14 +7560,81 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     // isNoAccessShown (above topContent) says when this is drawn.
     const getNoAccessState: GetReactElementFunction = (): ReactElement => {
+      const readPermissions: Array<Permission> =
+        model.getReadPermissions() || [];
+      const readPermissionsOfItsKind: Array<Permission> =
+        PermissionGate.getReadPermissionsOfItsKind(model);
+      const held: HeldPermissions = PermissionGate.getHeldPermissions();
+      const isBlockedByTeam: boolean = HeldPermissionsUtil.isBlockedFromAny(
+        held,
+        readPermissions,
+      );
+
+      const neededPermissions: string = isBlockedByTeam
+        ? PermissionGate.getAllowingSentence({
+            permissions: readPermissions,
+            options: { held: held },
+            translator: translator,
+          })
+        : PermissionGate.getNeededPermissionsSentence(
+            // What reads a list of its kind: Read Probe, not 22 pickers'.
+            readPermissionsOfItsKind,
+            translator,
+          );
+
+      const suggestedRoleSentence: string | undefined =
+        !hasPermissionSnapshot || isBlockedByTeam
+          ? undefined
+          : PermissionGate.getSuggestedRoleSentence(
+              readPermissions,
+              translator,
+              readPermissionsOfItsKind,
+            ) || undefined;
+
+      const pageTitle: string =
+        (typeof props.cardProps?.title === "string"
+          ? props.cardProps.title
+          : undefined) ||
+        props.pluralName ||
+        model.pluralName ||
+        model.singularName ||
+        props.name ||
+        "";
+
+      const pageUrl: string =
+        typeof window !== "undefined" && window.location
+          ? window.location.pathname
+          : "/";
+
+      const accessRequestCopyStatus: "idle" | "copied" | "failed" =
+        accessRequestCopy.status === ClipboardCopyStatus.Copied
+          ? "copied"
+          : accessRequestCopy.status === ClipboardCopyStatus.Failed
+            ? "failed"
+            : "idle";
+
       return (
         <div data-testid={`${props.id}-no-access`}>
           <TableEmptyState
             {...buildNoAccessState({
-              neededPermissions: PermissionGate.getNeededPermissionsSentence(
-                model.getReadPermissions(),
-                translator,
-              ),
+              neededPermissions: neededPermissions,
+              suggestedRoleSentence: suggestedRoleSentence,
+              accessRequestCopyStatus: accessRequestCopyStatus,
+              onCopyAccessRequest: hasPermissionSnapshot
+                ? (): void => {
+                    const requestText: string =
+                      PermissionGate.buildAccessRequestText({
+                        pageTitle: pageTitle,
+                        pageUrl: pageUrl,
+                        permissions: readPermissions,
+                        preferredPermissions: readPermissionsOfItsKind,
+                        held: held,
+                        translator: translator,
+                      });
+
+                    void accessRequestCopy.copy(requestText);
+                  }
+                : undefined,
               translate: tx,
             })}
           />
@@ -5905,8 +7721,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           {!props.cardProps &&
           !isNoAccessShown &&
           (showAs === ShowAs.Table || showAs === ShowAs.List) &&
-          props.searchableFields &&
-          props.searchableFields.length > 0 ? (
+          effectiveSearchableFields.length > 0 ? (
             <div className="mb-3 flex justify-end">{getSearchControl()}</div>
           ) : (
             <></>
@@ -5938,8 +7753,27 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         props.callbacks.showCreateEditModal({
           onClose: () => {
             setShowModal(false);
+            setDuplicateInitialValues(null);
+
+            if (modalType === ModalType.Create) {
+              takeCreateFormOffAddress();
+            }
           },
           modalType: modalType,
+          initialValuesOverride:
+            modalType === ModalType.Create && duplicateInitialValues
+              ? {
+                  ...(props.createInitialValues || {}),
+                  ...duplicateInitialValues,
+                }
+              : undefined,
+          createFormTitleOverride:
+            modalType === ModalType.Create && duplicateInitialValues
+              ? translateNamedAction(translator, {
+                  template: "Duplicate {{itemName}}",
+                  itemName: props.singularName || model.singularName || "",
+                })
+              : undefined,
           editFormTitle:
             modalType === ModalType.Edit &&
             currentEditableItem &&
@@ -5964,7 +7798,30 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           onBeforeUpdate: props.onBeforeUpdate,
           onSuccess: async (item: TBaseModel): Promise<void> => {
             setShowModal(false);
+            setDuplicateInitialValues(null);
+
+            /*
+             * Before anything opens the new record's page: Back from it
+             * comes to the list, not to its create form.
+             */
+            if (modalType === ModalType.Create) {
+              takeCreateFormOffAddress();
+            }
+
+            // Said as the dialog closes, before the list reads again.
+            if (modalType === ModalType.Edit) {
+              if (!props.hideChangeToasts) {
+                Toast.success(
+                  translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+                );
+              }
+            } else {
+              sayItemChanged(getItemCreatedTemplate(props.createVerb), item);
+            }
+
             setCurrentPageNumber(1);
+            // Created or changed: the counts beside the list follow.
+            refreshSideMenuCounts();
             await fetchItems();
             if (props.onCreateSuccess) {
               await props.onCreateSuccess(item, modalType);
@@ -5995,17 +7852,71 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         <></>
       )}
 
+      {/*
+       * A marked row's Rename (#11398): the name alone. Saved, the list
+       * reads its rows again, and with them who still shares a name.
+       */}
+      {twinBeingRenamed && props.callbacks.showRenameModal ? (
+        props.callbacks.showRenameModal({
+          modelIdToEdit: new ObjectID(getRecordIdText(twinBeingRenamed["_id"])),
+          title: translateNamedAction(translator, {
+            template: TWIN_RENAME_ACTION,
+            itemName: twinRenameKind,
+          }),
+          description: translator.translateTemplate(TWIN_RENAME_DESCRIPTION, {
+            kind: translatableTerm(twinRenameKind, { inSentence: true }),
+          }),
+          onClose: (): void => {
+            setTwinBeingRenamed(null);
+          },
+          onSuccess: async (): Promise<void> => {
+            setTwinBeingRenamed(null);
+
+            if (!props.hideChangeToasts) {
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
+            }
+
+            refreshSideMenuCounts();
+            await fetchItems();
+          },
+        })
+      ) : (
+        <></>
+      )}
+
       {showDeleteConfirmModal && (
         <ConfirmModal
           isLoading={isDeleteAlternativeRunning}
           error={deleteAlternativeError || undefined}
-          title={
-            deleteConfirmation?.title ||
-            translateNamedAction(translator, {
-              template: "Delete {{itemName}}",
-              itemName: getDeleteLabel(props.singularName, model.singularName),
-            })
+          /*
+           * What failed is the alternative ("Archive instead"), named as its
+           * button is: the dialog's title names the delete it was offered
+           * in place of (#7680).
+           */
+          errorWhatFailed={
+            deleteConfirmation?.alternative
+              ? getDialogWhatFailed(
+                  translator,
+                  translateString(deleteConfirmation.alternative.title) ||
+                    deleteConfirmation.alternative.title,
+                )
+              : undefined
           }
+          title={
+            deleteConfirmation?.title
+              ? translator.translateText(deleteConfirmation.title) ||
+                deleteConfirmation.title
+              : translateNamedAction(translator, {
+                  template: "Delete {{itemName}}",
+                  itemName: getDeleteLabel(
+                    props.singularName,
+                    model.singularName,
+                  ),
+                })
+          }
+          isTitleTranslated={true}
           description={
             isDeleteConfirmationLoading ? (
               <InlineLoadingLine
@@ -6013,21 +7924,33 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 dataTestId="delete-confirmation-loading"
               />
             ) : (
-              deleteConfirmation?.description || (
-                <DeleteConfirmationMessage
-                  kind="question"
-                  name={getItemLabel(currentDeleteableItem)}
-                  typeLabel={getDeleteLabel(
-                    props.singularName,
-                    model.singularName,
-                  )}
-                  /*
-                   * What goes with it, as the bulk Delete and the record's
-                   * own Delete page say it.
-                   */
-                  warning={getDeleteWarning(props.deleteConfirmationWarning)}
-                />
-              )
+              <>
+                {deleteConfirmation?.description || (
+                  <DeleteConfirmationMessage
+                    kind="question"
+                    name={getItemLabel(currentDeleteableItem)}
+                    typeLabel={getDeleteLabel(
+                      props.singularName,
+                      model.singularName,
+                    )}
+                    /*
+                     * What goes with it, as the bulk Delete and the record's
+                     * own Delete page say it.
+                     */
+                    warning={getDeleteWarning(props.deleteConfirmationWarning)}
+                  />
+                )}
+                {deleteConfirmation?.details ? (
+                  <div
+                    className="mt-3"
+                    data-testid="delete-confirmation-details"
+                  >
+                    {deleteConfirmation.details}
+                  </div>
+                ) : (
+                  <></>
+                )}
+              </>
             )
           }
           disableSubmitButton={isDeleteConfirmationLoading}
@@ -6064,7 +7987,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             }
 
             if (currentDeleteableItem && currentDeleteableItem["_id"]) {
-              await deleteItem(currentDeleteableItem);
+              await deleteItem(
+                currentDeleteableItem,
+                deleteConfirmation?.getMiscDataProps?.(),
+              );
               setShowDeleteConfirmModal(false);
             }
           }}
@@ -6098,6 +8024,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         <ConfirmModal
           title={`Error`}
           description={`${errorModalText}`}
+          errorWhatFailed={errorModalWhatFailed || undefined}
           submitButtonText={"Close"}
           onSubmit={() => {
             setErrorModalText("");
@@ -6125,19 +8052,15 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       )}
 
       {showHelpModal && props.helpContent && (
-        <Modal
+        <HelpModal
           title={props.helpContent.title}
           description={props.helpContent.description}
+          markdown={props.helpContent.markdown}
+          documentationLink={props.documentationLink}
           onClose={() => {
             setShowHelpModal(false);
           }}
-          modalWidth={ModalWidth.Large}
-          closeButtonText="Close"
-        >
-          <div className="p-2">
-            <MarkdownViewer text={props.helpContent.markdown} />
-          </div>
-        </Modal>
+        />
       )}
 
       {getColumnCustomizationModal()}

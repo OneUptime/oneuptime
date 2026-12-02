@@ -21,7 +21,10 @@ import {
   OpenStackSubnetList,
   getOpenStackAddressesText,
 } from "../../../Components/OpenStack/OpenStackLists";
-import { formatOpenStackCount } from "../../../Components/OpenStack/OpenStackResourceList";
+import {
+  formatOpenStackCount,
+  formatOpenStackPercent,
+} from "../../../Components/OpenStack/OpenStackResourceList";
 import OpenStackForecastTile from "../../../Components/OpenStack/Part/OpenStackForecastTile";
 import { getOpenStackMetricQuery } from "../../../Components/OpenStack/Part/OpenStackMetricQueries";
 import {
@@ -38,12 +41,14 @@ import useOpenStackRead, {
   OpenStackRead,
 } from "../../../Components/OpenStack/Part/UseOpenStackRead";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
 } from "../../../Components/ResourcePart/ResourcePartDetailsCard";
-import { ResourcePartBadge } from "../../../Components/ResourcePart/ResourcePartTypes";
-import { getOpenStackAttentionItems } from "../Utils/OpenStackHealth";
+import {
+  ResourcePartAttention,
+  ResourcePartBadge,
+} from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getOpenStackPartAttention } from "../Utils/OpenStackPartAttention";
 import {
   fetchOpenStackDhcpAgents,
   fetchOpenStackNetworkForecast,
@@ -65,6 +70,7 @@ import {
   getOpenStackFactNumber,
   getOpenStackFactText,
 } from "../Utils/OpenStackResourceUtils";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * One network: how many of its addresses are in use, subnet by subnet, because a full
@@ -73,10 +79,16 @@ import {
  * out, which routers go through it and which addresses came from it.
  */
 
-const NetworkOverview: FunctionComponent<{
+interface NetworkOverviewProps {
   part: OpenStackPart;
   row: OpenStackResource;
-}> = (props: { part: OpenStackPart; row: OpenStackResource }): ReactElement => {
+  // What needs attention on it, read once for its card and its hero.
+  attention: ResourcePartAttention;
+}
+
+const NetworkOverview: FunctionComponent<NetworkOverviewProps> = (
+  props: NetworkOverviewProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const listClassName: string = useCardRuledListClassName();
   const { part, row } = props;
@@ -103,12 +115,6 @@ const NetworkOverview: FunctionComponent<{
         })
       : Promise.resolve([]);
   }, [dhcpAgentIds.join(","), part.refreshToken]);
-
-  const attention: Array<ResourceAttentionItem> = getOpenStackAttentionItems({
-    rows: [row],
-    now,
-    routeFor: part.routes.routeFor,
-  });
 
   const explanation: string | null = getOpenStackPartExplanation(row, now);
   const percent: number | null = getOpenStackNetworkIpPercent(
@@ -197,12 +203,9 @@ const NetworkOverview: FunctionComponent<{
 
       <NeedsAttentionCard
         testId="openstack-network-attention"
-        items={attention}
-        current={{
-          key: `${OpenStackResourceKind.Network}/${part.externalId}`,
-          label: translationKey("This network"),
-        }}
-        description="What about this network is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -213,7 +216,7 @@ const NetworkOverview: FunctionComponent<{
           title="Addresses used"
           icon={IconProp.Globe}
           iconColor="blue"
-          value={percent === null ? "—" : `${Math.round(percent)}%`}
+          value={percent === null ? undefined : formatOpenStackPercent(percent)}
           sublabel={
             percent === null ? "Not reported" : getOpenStackAddressesText(row)
           }
@@ -226,7 +229,7 @@ const NetworkOverview: FunctionComponent<{
           title="Addresses free"
           icon={IconProp.SquareStack}
           iconColor="emerald"
-          value={free === null ? "—" : formatOpenStackCount(free)}
+          value={free === null ? undefined : formatOpenStackCount(free)}
           sublabel={
             getOpenStackFactNumber(row, "ipsTotal") === null
               ? "Not reported"
@@ -276,7 +279,7 @@ const NetworkOverview: FunctionComponent<{
                             {
                               used: formatOpenStackCount(subnet.used || 0),
                               total: formatOpenStackCount(subnet.total || 0),
-                              percent: `${Math.round(subnet.percent)}%`,
+                              percent: formatOpenStackPercent(subnet.percent),
                             },
                           )}
                     </span>
@@ -322,6 +325,7 @@ const NetworkOverview: FunctionComponent<{
 const OpenStackCloudNetworkDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const part: OpenStackPart = useOpenStackPart(OpenStackResourceKind.Network);
   const backend: OpenStackNetworkBackend = useOpenStackNetworkBackend(
     part.openStackCloudId,
@@ -336,12 +340,27 @@ const OpenStackCloudNetworkDetail: FunctionComponent<
     badges.push({ key: "shared", label: "Shared", tone: "neutral" });
   }
 
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getOpenStackPartAttention({
+    kind: OpenStackResourceKind.Network,
+    externalId: part.externalId,
+    row: row,
+    now: OneUptimeDate.getCurrentDate(),
+    routeFor: part.routes.routeFor,
+  });
+
   return (
     <OpenStackPartPage
       part={part}
-      hero={{ badges }}
+      hero={{ badges, attention }}
       overview={(overviewRow: OpenStackResource): ReactElement => {
-        return <NetworkOverview part={part} row={overviewRow} />;
+        return (
+          <NetworkOverview
+            part={part}
+            row={overviewRow}
+            attention={attention}
+          />
+        );
       }}
       tabs={(tabRow: OpenStackResource): Array<Tab> => {
         const subnetFacts: JSONObject = { networkId: part.externalId };
@@ -405,19 +424,22 @@ const OpenStackCloudNetworkDetail: FunctionComponent<
                 description="Addresses in use on each of this network's subnets, over the selected time range."
               >
                 <ResourceMetricsTab
-                  queryConfigs={[
-                    getOpenStackMetricQuery({
-                      part,
-                      variable: "network_addresses_used",
-                      title: "Addresses used",
-                      description:
-                        "Addresses in use on each of this network's subnets.",
-                      metricName:
-                        "openstack_neutron_network_ip_availabilities_used",
-                      legend: "Used",
-                      attributes: { network_id: part.externalId },
-                    }),
-                  ]}
+                  queryConfigs={chartWordsInReadersLanguage(
+                    [
+                      getOpenStackMetricQuery({
+                        part,
+                        variable: "network_addresses_used",
+                        title: "Addresses used",
+                        description:
+                          "Addresses in use on each of this network's subnets.",
+                        metricName:
+                          "openstack_neutron_network_ip_availabilities_used",
+                        legend: "Used",
+                        attributes: { network_id: part.externalId },
+                      }),
+                    ],
+                    translator,
+                  )}
                 />
               </Card>
             ),

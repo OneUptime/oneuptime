@@ -1,4 +1,8 @@
 import PageComponentProps from "../../PageComponentProps";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -27,8 +31,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import KubernetesResourceUtils, {
@@ -38,17 +41,47 @@ import KubernetesCpuUtils, {
   NodeAllocatableCpu,
   NODE_NAME_ATTRIBUTE,
 } from "../Utils/KubernetesCpuUtils";
+import KubernetesMemoryUtils, {
+  ClusterMemoryUtilization,
+  NODE_MEMORY_WORKING_SET_METRIC,
+} from "../Utils/KubernetesMemoryUtils";
 import {
   fetchClusterWarningEvents,
   fetchOpenShiftClusterHealth,
   KubernetesWarningSummary,
 } from "../Utils/KubernetesObjectFetcher";
 import {
+  getOpenShiftAttentionItems,
   getWorseClusterHealth,
   KubernetesClusterHealth,
   OpenShiftClusterHealth,
 } from "../Utils/KubernetesOpenShiftHealth";
+import {
+  KUBERNETES_FAILED_PODS_PROBLEM,
+  KUBERNETES_NODES_NOT_READY_PROBLEM,
+  KUBERNETES_PENDING_PODS_PROBLEM,
+  KubernetesPodStatusCountsRead,
+  KubernetesStatusChip,
+  KubernetesStatusChipProblem,
+  countKubernetesPodsThatCannotRun,
+  getKubernetesCannotRunProblem,
+  getKubernetesStatusChipValues,
+  getKubernetesStatusChips,
+  parseKubernetesPodStatusCounts,
+} from "../Utils/KubernetesPodStatus";
+import { loadKubernetesProblemItems } from "../Utils/KubernetesProblemLoader";
+import ResourceAttentionPill, {
+  RESOURCE_ATTENTION_PILL_TONE_CLASS_NAMES,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
+import ResourceAttentionDialog from "../../../Components/ResourcePart/ResourceAttentionDialog";
+import ResourceHealthPill, {
+  RESOURCE_HEALTH_DEGRADED_DESCRIPTION,
+  RESOURCE_HEALTH_EMPTY_MESSAGE,
+  RESOURCE_HEALTH_UNHEALTHY_DESCRIPTION,
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
 import KubernetesRecentWarningsCard from "../../../Components/Kubernetes/KubernetesRecentWarningsCard";
+import KubernetesCostOverviewCard from "./KubernetesCostOverviewCard";
 import OpenShiftHealthCard from "../../../Components/Kubernetes/OpenShiftHealthCard";
 import URL from "Common/Types/API/URL";
 import { APP_API_URL } from "Common/UI/Config";
@@ -63,6 +96,8 @@ import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -72,6 +107,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
@@ -84,6 +120,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -126,6 +163,7 @@ import GoldenMetricTile, {
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/KubernetesClusterMetricDescriptions";
 import KubernetesAiAgentOverviewCard from "../Utils/KubernetesAiAgentOverviewCard";
 import KubernetesAiAgentStatusSummaryCard from "../Utils/KubernetesAiAgentStatusSummaryCard";
@@ -139,7 +177,10 @@ import useAiAgentAccessStatus, {
 import { KubernetesClusterAiAccessStatus } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import ResourceConnectionGuideCard from "../../../Components/ResourceConnection/ResourceConnectionGuideCard";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
+import {
+  ResourceAttentionItem,
+  ResourceAttentionSeverity,
+} from "../../../Components/ResourcePart/ResourceAttention";
 import {
   KubernetesAttentionFinding,
   getKubernetesClusterHealth,
@@ -153,11 +194,21 @@ import { getKubernetesPartRoute } from "../Utils/KubernetesPartRoutes";
 import { getKubernetesClusterConnectionGuide } from "../../../Components/ResourceConnection/ResourceConnectionGuides";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
-  PluralTemplate,
   translateText,
+  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
+import { figureInSentence } from "../../../Components/ResourcePart/SentenceDigits";
+import {
+  BytesReading,
+  getBytesReading,
+} from "../../../Components/TelemetryResource/telemetryFormat";
+import Link from "Common/UI/Components/Link/Link";
 
 interface ResourceLink {
   title: string;
@@ -171,44 +222,52 @@ interface ResourceLink {
 
 interface GoldenStats {
   cpuPercent: number | null;
-  memoryBytes: number | null;
+  memory: ClusterMemoryUtilization;
   filesystemPercent: number | null;
   networkInBytesPerSec: number | null;
   networkOutBytesPerSec: number | null;
 }
 
+/*
+ * A tile's figure in the reader's digits, decimal sign and percent sign
+ * ("۹۷٫۵٪" in Persian, "97,5 %" in German; issue #7106). English reads
+ * exactly as toFixed wrote it.
+ */
 const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 };
 
+/*
+ * A size in the reader's digits, in the unit and rounding every telemetry
+ * page writes (getBytesReading): "12 GiB", "1.5 KiB", plain bytes whole,
+ * the figure held to its unit by a no-break space (#8457).
+ */
 const formatMemoryBytes: (bytes: number | null | undefined) => string = (
   bytes: number | null | undefined,
 ): string => {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v: number = bytes;
-  let i: number = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+  const reading: BytesReading = getBytesReading(bytes);
+  return `${formatReaderFigure(reading.value, {
+    decimals: reading.decimals,
+  })}\u00A0${reading.unit}`;
 };
 
 const formatBytesPerSec: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return ValueFormatter.formatValue(value, "By/s");
+  return ValueFormatter.formatValue(value, "By/s", {
+    language: getDateDisplayLanguage(),
+  });
 };
 
 const TILE_WINDOW_MINUTES: number = 5;
@@ -228,6 +287,24 @@ const DEFAULT_TIME_RANGE: RangeStartAndEndDateTime = {
 };
 
 const REFRESH_STORAGE_KEY: string = "kubernetes-overview-auto-refresh-interval";
+
+/*
+ * What a Degraded or Unhealthy cluster's pill opens: what needs attention in
+ * it, the reasons the Needs attention card lists (ResourceHealthPill).
+ */
+export const KUBERNETES_CLUSTER_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this cluster is Degraded"),
+  unhealthyTitle: translationKey("Why this cluster is Unhealthy"),
+};
+
+const NO_POD_STATUS_COUNTS: KubernetesPodStatusCountsRead = {
+  running: 0,
+  pending: 0,
+  failed: 0,
+  succeeded: 0,
+  unknown: 0,
+  cannotRun: [],
+};
 
 export type ClusterChartCardColor =
   | "blue"
@@ -274,11 +351,13 @@ export const ClusterChartCard: FunctionComponent<ClusterChartCardProps> = (
   const header: ReactElement = (
     <div className="relative flex items-center justify-between mb-3">
       <div className="flex min-w-0 items-center gap-2">
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {translator.translateText(props.title) || props.title}
-          </span>
-          <InfoTooltip label={props.title} text={props.description} />
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={translator.translateText(props.title) || props.title}
+            label={props.title}
+            description={props.description}
+          />
         </div>
         {props.headerExtra ?? null}
       </div>
@@ -325,27 +404,37 @@ export const ClusterChartCard: FunctionComponent<ClusterChartCardProps> = (
       min: 0,
       max: 100,
       formatter: (value: number): string => {
-        return `${Math.round(value)}%`;
+        return formatReaderFigure(Math.round(value), {
+          decimals: 0,
+          isPercent: true,
+        });
       },
       precision: YAxisPrecision.NoDecimals,
     },
   };
 
   return (
-    <div className="group/zoomhint rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="group/zoomhint flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       {header}
-      <LineChartElement
-        data={withTranslatedSeriesNames(props.data, translator)}
-        xAxis={xAxis}
-        yAxis={yAxis}
-        curve={props.curve ?? ChartCurve.MONOTONE}
-        sync={true}
-        syncid={props.syncId}
-        heightInPx={180}
-        showLegend={props.showLegend ?? false}
-        referenceRegions={props.referenceRegions}
-        connectNulls={props.connectNulls}
-      />
+      {/*
+       * At the foot of its card: a row of cards grows to its tallest - a
+       * legend on two lines, in German or on a phone - and the plots and
+       * time axes still line up under the hover line they share (#7125).
+       */}
+      <div className="mt-auto">
+        <LineChartElement
+          data={withTranslatedSeriesNames(props.data, translator)}
+          xAxis={xAxis}
+          yAxis={yAxis}
+          curve={props.curve ?? ChartCurve.MONOTONE}
+          sync={true}
+          syncid={props.syncId}
+          heightInPx={180}
+          showLegend={props.showLegend ?? false}
+          referenceRegions={props.referenceRegions}
+          connectNulls={props.connectNulls}
+        />
+      </div>
     </div>
   );
 };
@@ -359,10 +448,11 @@ export function titleWithTooltip(
   description: string,
 ): ReactElement {
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span>{translateText(title)}</span>
-      <InfoTooltip label={title} text={description} />
-    </span>
+    <WordsWithInfoTooltip
+      text={translateText(title) || title}
+      label={title}
+      description={description}
+    />
   );
 }
 
@@ -400,12 +490,22 @@ const KubernetesClusterOverview: FunctionComponent<
   const [deploymentConfigCount, setDeploymentConfigCount] = useState<number>(0);
   const [routeCount, setRouteCount] = useState<number>(0);
   const [serviceCount, setServiceCount] = useState<number>(0);
-  const [podHealthSummary, setPodHealthSummary] = useState<{
-    running: number;
-    pending: number;
-    failed: number;
-    succeeded: number;
-  }>({ running: 0, pending: 0, failed: 0, succeeded: 0 });
+  /*
+   * Each pod once, as kubectl's STATUS says it: a crash-looping pod is
+   * "CrashLoopBackOff", not "Running" (KubernetesPodStatus).
+   */
+  const [podStatusCounts, setPodStatusCounts] =
+    useState<KubernetesPodStatusCountsRead>(NO_POD_STATUS_COUNTS);
+  // The Cluster Health card's dialog: why the cluster is Degraded.
+  const [isHealthExplained, setIsHealthExplained] = useState<boolean>(false);
+  /*
+   * The Pod Health bar's segment that was pressed - Can't run, Pending,
+   * Failed - and how many it counted: its dialog lists exactly those pods.
+   */
+  const [openPodHealthProblem, setOpenPodHealthProblem] = useState<{
+    problem: KubernetesStatusChipProblem;
+    count: number;
+  } | null>(null);
   const [nodeHealthSummary, setNodeHealthSummary] = useState<{
     ready: number;
     notReady: number;
@@ -543,17 +643,7 @@ const KubernetesClusterOverview: FunctionComponent<
       }
       setContainerCount(readNum("containerCount"));
 
-      const podPhase: JSONObject =
-        (summary["podPhaseCounts"] as JSONObject) || {};
-      const running: number =
-        typeof podPhase["running"] === "number" ? podPhase["running"] : 0;
-      const pending: number =
-        typeof podPhase["pending"] === "number" ? podPhase["pending"] : 0;
-      const failed: number =
-        typeof podPhase["failed"] === "number" ? podPhase["failed"] : 0;
-      const succeeded: number =
-        typeof podPhase["succeeded"] === "number" ? podPhase["succeeded"] : 0;
-      setPodHealthSummary({ running, pending, failed, succeeded });
+      setPodStatusCounts(parseKubernetesPodStatusCounts(summary));
 
       const nodeReady: JSONObject =
         (summary["nodeReadyCounts"] as JSONObject) || {};
@@ -735,8 +825,11 @@ const KubernetesClusterOverview: FunctionComponent<
    * selected time range. CPU is cores in use (`k8s.node.cpu.
    * utilization` is a misnamed cores gauge, not a ratio), so we sum it
    * across nodes and divide by the cluster's allocatable CPU
-   * (`k8s.node.allocatable_cpu`) to get a true percentage. Memory and
-   * filesystem live in absolute bytes client-side. Filesystem turns
+   * (`k8s.node.allocatable_cpu`) to get a true percentage. Memory is
+   * the nodes' working set (what apps hold, without the file cache the
+   * kernel frees on demand), summed across nodes, and the tile divides
+   * it by the cluster's allocatable memory (`k8s.node.allocatable_memory`)
+   * the same way (KubernetesMemoryUtils). Filesystem turns
    * into a percent because `k8s.node.filesystem.available` is also
    * emitted, so usage / (usage + available) is a clean per-node
    * fraction we can then average. Network counters are cumulative — we
@@ -813,7 +906,7 @@ const KubernetesClusterOverview: FunctionComponent<
       cpuAgg.groupBy = { attributes: true };
 
       const memAgg: AggregateBy<Metric> = buildAggregateBy(
-        "k8s.node.memory.usage",
+        NODE_MEMORY_WORKING_SET_METRIC,
         AggregationType.Avg,
       );
       memAgg.groupBy = { attributes: true };
@@ -858,13 +951,25 @@ const KubernetesClusterOverview: FunctionComponent<
         endDate,
         -ALLOCATABLE_CPU_MIN_LOOKBACK_MINUTES,
       );
+      const allocatableStartDate: Date =
+        allocatableLookbackStart.getTime() < startDate.getTime()
+          ? allocatableLookbackStart
+          : startDate;
       const allocatablePromise: Promise<NodeAllocatableCpu> =
         KubernetesCpuUtils.fetchNodeAllocatableCpu({
           clusterIdentifier: clusterIdentifier,
-          startDate:
-            allocatableLookbackStart.getTime() < startDate.getTime()
-              ? allocatableLookbackStart
-              : startDate,
+          startDate: allocatableStartDate,
+          endDate: endDate,
+        });
+      /*
+       * Denominator for the Memory tile's share: each node's allocatable
+       * memory (bytes) from `k8s.node.allocatable_memory`, read over the
+       * same window as allocatable CPU, as it is sampled as seldom.
+       */
+      const allocatableMemoryPromise: Promise<number> =
+        KubernetesMemoryUtils.fetchClusterAllocatableMemoryBytes({
+          clusterIdentifier: clusterIdentifier,
+          startDate: allocatableStartDate,
           endDate: endDate,
         });
 
@@ -913,6 +1018,7 @@ const KubernetesClusterOverview: FunctionComponent<
         await receivingGapsPromise;
 
       const allocatable: NodeAllocatableCpu = await allocatablePromise;
+      const allocatableMemoryBytes: number = await allocatableMemoryPromise;
 
       // A newer load (a zoom, a reset, a refresh) owns the page now.
       if (isSuperseded()) {
@@ -1145,6 +1251,15 @@ const KubernetesClusterOverview: FunctionComponent<
           windowEnd: endDate,
           now: OneUptimeDate.getCurrentDate(),
           receivingGaps: receivingGapsInWindow,
+          /*
+           * The zone AnalyticsModelAPI.aggregate put on the heartbeat
+           * request - the reader's, for day buckets and longer - so its
+           * days are walked on the calendar the server cut them on.
+           */
+          timezone: AggregationIntervalUtil.getReaderTimezone({
+            startDate: startDate,
+            endDate: endDate,
+          }),
         });
       setReceivingGaps(receivingGapsInWindow);
       setAvailabilitySeries(
@@ -1162,7 +1277,10 @@ const KubernetesClusterOverview: FunctionComponent<
 
       setGoldenStats({
         cpuPercent: cpuTile,
-        memoryBytes: memTile,
+        memory: KubernetesMemoryUtils.getClusterMemoryUtilization({
+          usedBytes: memTile,
+          allocatableBytes: allocatableMemoryBytes,
+        }),
         filesystemPercent: fsTile,
         networkInBytesPerSec: netInTile,
         networkOutBytesPerSec: netOutTile,
@@ -1323,7 +1441,7 @@ const KubernetesClusterOverview: FunctionComponent<
     });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1356,6 +1474,23 @@ const KubernetesClusterOverview: FunctionComponent<
       );
     },
   );
+  /*
+   * What the health pill and the Cluster Health card open when the cluster
+   * is Degraded or Unhealthy - why: what needs attention, and on OpenShift
+   * each operator that is down or degraded and an update that fails, which
+   * make it Degraded while every pod runs. The most urgent first.
+   */
+  const healthItems: Array<ResourceAttentionItem> = [
+    ...getOpenShiftAttentionItems(openShiftHealth),
+    ...attentionItems,
+  ].sort((a: ResourceAttentionItem, b: ResourceAttentionItem): number => {
+    const rank: (item: ResourceAttentionItem) => number = (
+      item: ResourceAttentionItem,
+    ): number => {
+      return item.severity === ResourceAttentionSeverity.Critical ? 0 : 1;
+    };
+    return rank(a) - rank(b);
+  });
   /*
    * Health is a reading of what the agent reported: before it reported any
    * node or pod, or while what needs attention cannot be read, there is
@@ -1514,27 +1649,60 @@ const KubernetesClusterOverview: FunctionComponent<
     });
   }
 
-  // Build pod health segments for StackedProgressBar
+  /*
+   * The pods as the hero counts them, each once (KubernetesPodStatus): a
+   * pod whose container cannot run is its own segment, never Running. The
+   * bar draws its labels as given, so they are looked up here. A segment
+   * that counts something wrong opens exactly those pods, why and since
+   * when - the dialog the hero's chip for it opens (#9595).
+   */
+  const podHealthPress: (
+    problem: KubernetesStatusChipProblem,
+    count: number,
+  ) => Pick<StackedProgressBarSegment, "onClick" | "clickHint"> = (
+    problem: KubernetesStatusChipProblem,
+    count: number,
+  ): Pick<StackedProgressBarSegment, "onClick" | "clickHint"> => {
+    return {
+      onClick: (): void => {
+        setOpenPodHealthProblem({ problem: problem, count: count });
+      },
+      clickHint: translator.translateText(problem.hint) || problem.hint,
+    };
+  };
+  const podsThatCannotRun: number =
+    countKubernetesPodsThatCannotRun(podStatusCounts);
   const podHealthSegments: Array<StackedProgressBarSegment> = [
     {
-      value: podHealthSummary.running,
+      value: podStatusCounts.running,
       color: "bg-emerald-500",
-      label: "Running",
+      label: translator.translateText("Running") || "Running",
     },
     {
-      value: podHealthSummary.succeeded,
+      value: podsThatCannotRun,
+      color: "bg-rose-700",
+      label: translator.translateText("Can't run") || "Can't run",
+      ...podHealthPress(getKubernetesCannotRunProblem(), podsThatCannotRun),
+    },
+    {
+      value: podStatusCounts.succeeded,
       color: "bg-blue-500",
-      label: "Succeeded",
+      label: translator.translateText("Succeeded") || "Succeeded",
     },
     {
-      value: podHealthSummary.pending,
+      value: podStatusCounts.pending,
       color: "bg-amber-500",
-      label: "Pending",
+      label: translator.translateText("Pending") || "Pending",
+      ...podHealthPress(
+        KUBERNETES_PENDING_PODS_PROBLEM,
+        podStatusCounts.pending,
+      ),
     },
     {
-      value: podHealthSummary.failed,
+      value: podStatusCounts.failed,
       color: "bg-red-500",
-      label: "Failed",
+      label: translator.translateText("Failed") || "Failed",
+      ...podHealthPress(KUBERNETES_FAILED_PODS_PROBLEM, podStatusCounts.failed),
     },
   ];
 
@@ -1606,6 +1774,33 @@ const KubernetesClusterOverview: FunctionComponent<
       )} out`;
     })();
 
+    /*
+     * Memory reads as CPU does - a share of what Kubernetes can hand out,
+     * with its bar - and the line under it says which bytes make it up.
+     * Without allocatable memory there is nothing to measure against: the
+     * tile shows the bytes in use, draws no bar, and says why.
+     */
+    const memory: ClusterMemoryUtilization = s.memory;
+    const memoryValue: string =
+      memory.percent !== null
+        ? formatPercent(memory.percent)
+        : formatMemoryBytes(memory.usedBytes);
+    const memorySublabel: string = (() => {
+      if (memory.usedBytes === null) {
+        return translationKey("across nodes");
+      }
+      if (memory.allocatableBytes === null) {
+        return translationKey("in use, no allocatable memory reported");
+      }
+      return translator.translateTemplate(
+        "{{used}} of {{allocatable}} allocatable",
+        {
+          used: formatMemoryBytes(memory.usedBytes),
+          allocatable: formatMemoryBytes(memory.allocatableBytes),
+        },
+      );
+    })();
+
     return (
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <GoldenMetricTile
@@ -1614,8 +1809,11 @@ const KubernetesClusterOverview: FunctionComponent<
           iconColor="emerald"
           value={
             availabilityPct === null
-              ? "—"
-              : `${availabilityPct.toFixed(availabilityPct >= 99.95 ? 1 : 2)}%`
+              ? undefined
+              : formatReaderFigure(availabilityPct, {
+                  decimals: availabilityPct >= 99.95 ? 1 : 2,
+                  isPercent: true,
+                })
           }
           sublabel="heartbeat presence"
           percent={availabilityPct}
@@ -1646,8 +1844,9 @@ const KubernetesClusterOverview: FunctionComponent<
           title="Memory"
           icon={IconProp.SquareStack}
           iconColor="violet"
-          value={formatMemoryBytes(s.memoryBytes)}
-          sublabel="total across nodes"
+          value={memoryValue}
+          sublabel={memorySublabel}
+          percent={memory.percent}
           description={KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.memory}
         />
         <GoldenMetricTile
@@ -1666,8 +1865,10 @@ const KubernetesClusterOverview: FunctionComponent<
           iconColor="sky"
           value={
             netTotal === null
-              ? "—"
-              : ValueFormatter.formatValue(netTotal, "By/s")
+              ? undefined
+              : ValueFormatter.formatValue(netTotal, "By/s", {
+                  language: getDateDisplayLanguage(),
+                })
           }
           sublabel={netSublabel}
           description={KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.network}
@@ -1736,8 +1937,11 @@ const KubernetesClusterOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1749,8 +1953,11 @@ const KubernetesClusterOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1764,12 +1971,15 @@ const KubernetesClusterOverview: FunctionComponent<
         precision: YAxisPrecision.NoDecimals,
         formatter: (value: number): string => {
           if (value >= 100) {
-            return "Up";
+            return translator.translateText("Up") || "Up";
           }
           if (value <= 0) {
-            return "Down";
+            return translator.translateText("Down") || "Down";
           }
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
       },
     };
@@ -1785,19 +1995,21 @@ const KubernetesClusterOverview: FunctionComponent<
       availabilityPct === null ? (
         <Fragment />
       ) : (
-        <span
-          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-            availabilityPct >= 99
-              ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-              : availabilityPct >= 90
-                ? "bg-amber-50 text-amber-700 ring-amber-200"
-                : "bg-red-50 text-red-700 ring-red-200"
-          }`}
-        >
-          {translator.translateTemplate("{{percent}}% uptime", {
-            percent: availabilityPct.toFixed(availabilityPct >= 99.95 ? 1 : 2),
+        <Pill
+          text={translator.translateTemplate("{{percent}}% uptime", {
+            percent: figureInSentence(availabilityPct, {
+              decimals: availabilityPct >= 99.95 ? 1 : 2,
+            }),
           })}
-        </span>
+          isUserContent={true}
+          tone={
+            availabilityPct >= 99
+              ? PillTone.Success
+              : availabilityPct >= 90
+                ? PillTone.Warning
+                : PillTone.Danger
+          }
+        />
       );
 
     return (
@@ -1885,20 +2097,16 @@ const KubernetesClusterOverview: FunctionComponent<
     links: Array<ResourceLink>,
   ): ReactElement => {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 py-4 pr-4 pl-1">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {links.map((link: ResourceLink) => {
           return (
-            <div
+            <Link
               key={link.title}
-              onClick={() => {
-                Navigation.navigate(
-                  RouteUtil.populateRouteParams(
-                    RouteMap[link.pageMap] as Route,
-                    { modelId: modelId },
-                  ),
-                );
-              }}
-              className="flex items-center gap-3 p-4 rounded-xl border border-gray-200 hover:border-indigo-300 hover:shadow-md transition-all duration-200 group cursor-pointer"
+              to={RouteUtil.populateRouteParams(
+                RouteMap[link.pageMap] as Route,
+                { modelId: modelId },
+              )}
+              className="flex items-center gap-3 p-4 rounded-xl border border-gray-200 hover:border-indigo-300 hover:shadow-md transition-all duration-200 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <div
                 className={`flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center ${link.iconBgClass}`}
@@ -1915,7 +2123,7 @@ const KubernetesClusterOverview: FunctionComponent<
                   </span>
                   {link.count !== undefined && (
                     <span className="inline-flex flex-shrink-0 items-center justify-center min-w-[1.5rem] h-6 px-2 text-xs font-semibold rounded-full bg-indigo-100 text-indigo-700">
-                      {link.count}
+                      {translator.formatNumber(link.count)}
                     </span>
                   )}
                 </div>
@@ -1923,7 +2131,7 @@ const KubernetesClusterOverview: FunctionComponent<
                   {link.description}
                 </div>
               </div>
-            </div>
+            </Link>
           );
         })}
       </div>
@@ -1969,34 +2177,6 @@ const KubernetesClusterOverview: FunctionComponent<
       isConnected: isConnected,
       status: status,
     });
-
-    /*
-     * Health is derived from the last inventory snapshot, which goes stale
-     * once the collector disconnects. Reporting "Healthy" next to a
-     * "Disconnected" badge is contradictory and misleading, so while the
-     * cluster is not connected the pill says "Health Unknown" (neutral grey),
-     * as a Ceph cluster's and a storage array's do, rather than the
-     * last-known live status.
-     */
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: overallHealth,
-      isConnected: isConnected,
-    });
-    const healthBadgeClass: string = !isConnected
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : overallHealth === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : overallHealth === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !isConnected
-      ? "bg-gray-400"
-      : overallHealth === "Healthy"
-        ? "bg-emerald-500"
-        : overallHealth === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
 
     const specChips: Array<{
       icon: IconProp;
@@ -2049,53 +2229,16 @@ const KubernetesClusterOverview: FunctionComponent<
     }
 
     /*
-     * A chip whose words depend on its count says them in the count's form
-     * (plural): "1 Node Not Ready", never "1 Nodes Not Ready". Its label
-     * still names its (i).
+     * Each pod once, as kubectl's STATUS says it, then the nodes not ready
+     * (KubernetesPodStatus). A chip says its words in its count's form
+     * ("1 Node Not Ready", never "1 Nodes Not Ready"). Running is fine and
+     * says what it means in its (i); every count of something wrong opens
+     * exactly those pods or nodes, why and since when (#9537).
      */
-    const podStatusChips: Array<{
-      label: string;
-      value: number;
-      colorClass: string;
-      description: string;
-      plural?: PluralTemplate | undefined;
-    }> = [];
-    if (podHealthSummary.running > 0) {
-      podStatusChips.push({
-        label: "Running",
-        value: podHealthSummary.running,
-        colorClass: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-        description: KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.podsRunning,
-      });
-    }
-    if (podHealthSummary.pending > 0) {
-      podStatusChips.push({
-        label: "Pending",
-        value: podHealthSummary.pending,
-        colorClass: "bg-amber-50 text-amber-700 ring-amber-200",
-        description: KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.podsPending,
-      });
-    }
-    if (podHealthSummary.failed > 0) {
-      podStatusChips.push({
-        label: "Failed",
-        value: podHealthSummary.failed,
-        colorClass: "bg-red-50 text-red-700 ring-red-200",
-        description: KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.podsFailed,
-      });
-    }
-    if (nodeHealthSummary.notReady > 0) {
-      podStatusChips.push({
-        label: "Nodes Not Ready",
-        value: nodeHealthSummary.notReady,
-        colorClass: "bg-red-50 text-red-700 ring-red-200",
-        description: KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.nodesNotReady,
-        plural: {
-          one: "{{count}} Node Not Ready",
-          other: "{{count}} Nodes Not Ready",
-        },
-      });
-    }
+    const statusChips: Array<KubernetesStatusChip> = getKubernetesStatusChips({
+      pods: podStatusCounts,
+      nodesNotReady: nodeHealthSummary.notReady,
+    });
 
     return (
       <div className="relative mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
@@ -2147,17 +2290,21 @@ const KubernetesClusterOverview: FunctionComponent<
                       />
                       {connectionLabel}
                     </span>
+                    {/*
+                     * Health is derived from the last inventory snapshot,
+                     * which goes stale once the collector disconnects:
+                     * while the cluster is not connected the pill says
+                     * "Health Unknown" in grey, never a stale Healthy beside
+                     * Disconnected. Degraded or Unhealthy opens why.
+                     */}
                     {isHealthKnown && (
-                      <span
-                        data-testid="kubernetes-cluster-health"
-                        data-health={isConnected ? overallHealth : "Unknown"}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                        />
-                        {healthLabel}
-                      </span>
+                      <ResourceHealthPill
+                        health={overallHealth}
+                        isConnected={isConnected}
+                        items={healthItems}
+                        testId="kubernetes-cluster-health"
+                        words={KUBERNETES_CLUSTER_HEALTH_WORDS}
+                      />
                     )}
                   </div>
                   {/*
@@ -2173,7 +2320,7 @@ const KubernetesClusterOverview: FunctionComponent<
                       {clusterIdentifier}
                     </div>
                   )}
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -2194,18 +2341,13 @@ const KubernetesClusterOverview: FunctionComponent<
                     idx: number,
                   ): ReactElement => {
                     return (
-                      <span
+                      <Pill
                         key={`spec-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        <span className="font-medium">
-                          {translator.translateText(chip.label)}
-                        </span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
                 )}
@@ -2220,64 +2362,99 @@ const KubernetesClusterOverview: FunctionComponent<
               </div>
             )}
 
-            {podStatusChips.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {podStatusChips.map(
-                  (
-                    chip: {
-                      label: string;
-                      value: number;
-                      colorClass: string;
-                      description: string;
-                      plural?: PluralTemplate | undefined;
-                    },
-                    idx: number,
-                  ): ReactElement => {
-                    // In the reader's digits, as the chips above.
-                    const count: ReactElement = (
-                      <span className="font-semibold">
-                        {translator.formatNumber(chip.value)}
-                      </span>
-                    );
+            {statusChips.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {statusChips.map((chip: KubernetesStatusChip): ReactElement => {
+                  // In the reader's digits, as the chips above.
+                  const count: ReactElement = (
+                    <span className="font-semibold">
+                      {translator.formatNumber(chip.count)}
+                    </span>
+                  );
+                  const words: ReactElement = chip.plural ? (
+                    /*
+                     * Spaced as the other chips are, the count where the
+                     * reader's language puts it. Each piece is a box of its
+                     * own, so the gap spaces them; the words keep their
+                     * spaces for a screen reader.
+                     */
+                    <span className="inline-flex items-center gap-1.5">
+                      <TranslatedSentence
+                        template={chip.plural}
+                        count={chip.count}
+                        slots={{ count: count }}
+                        renderText={(text: string): ReactElement => {
+                          return <span>{text}</span>;
+                        }}
+                      />
+                    </span>
+                  ) : (
+                    <>
+                      {count}
+                      {chip.reasonAsWritten ? (
+                        <bdi>{chip.reasonAsWritten}</bdi>
+                      ) : (
+                        <span>
+                          {translator.translateText(chip.word || chip.name)}
+                        </span>
+                      )}
+                    </>
+                  );
+
+                  const problem: KubernetesStatusChip["problem"] = chip.problem;
+
+                  if (problem) {
                     return (
-                      <span
-                        key={`pod-${idx}`}
-                        data-testid="kubernetes-cluster-status-chip"
-                        data-chip={chip.label}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${chip.colorClass}`}
-                      >
-                        {chip.plural ? (
-                          /*
-                           * Spaced as the other chips are, the count where
-                           * the reader's language puts it. Each piece is a
-                           * box of its own, so the gap spaces them; the
-                           * words keep their spaces for a screen reader.
-                           */
-                          <span className="inline-flex items-center gap-1.5">
-                            <TranslatedSentence
-                              template={chip.plural}
-                              count={chip.value}
-                              slots={{ count: count }}
-                              renderText={(text: string): ReactElement => {
-                                return <span>{text}</span>;
-                              }}
-                            />
-                          </span>
-                        ) : (
-                          <>
-                            {count}
-                            {translator.translateText(chip.label)}
-                          </>
-                        )}
-                        <InfoTooltip
-                          label={chip.label}
-                          text={chip.description}
-                          iconClassName="h-3 w-3"
-                        />
-                      </span>
+                      <ResourceAttentionPill
+                        key={chip.key}
+                        testId="kubernetes-cluster-status-chip"
+                        dataAttributes={{ "data-chip": chip.name }}
+                        label={words}
+                        tone={chip.tone}
+                        hint={problem.hint}
+                        dialog={{
+                          title: translator.translatePlural(
+                            problem.title,
+                            chip.count,
+                            getKubernetesStatusChipValues(chip),
+                          ),
+                          description: problem.description,
+                          load: () => {
+                            return loadKubernetesProblemItems({
+                              clusterId: modelId,
+                              clusterIdentifier: clusterIdentifier,
+                              query: problem.query,
+                            });
+                          },
+                          emptyMessage: problem.emptyMessage,
+                          whatFailed: problem.whatFailed,
+                          showKind: false,
+                        }}
+                      />
                     );
-                  },
-                )}
+                  }
+
+                  // Fine, and only explained: the same pill, with its (i).
+                  return (
+                    <span
+                      key={chip.key}
+                      data-testid="kubernetes-cluster-status-chip"
+                      data-chip={chip.name}
+                      data-tone={chip.tone}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                        RESOURCE_ATTENTION_PILL_TONE_CLASS_NAMES[chip.tone]
+                          .badge
+                      }`}
+                    >
+                      {words}
+                      <InfoTooltip
+                        label={chip.name}
+                        text={chip.description}
+                        iconClassName="h-3 w-3"
+                      />
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2375,11 +2552,27 @@ const KubernetesClusterOverview: FunctionComponent<
               ? KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.clusterHealthOpenShift
               : KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.clusterHealth
           }
+          /*
+           * Degraded or Unhealthy opens why, as the hero's pill does: the
+           * card says the same word, and the reader asks the same question.
+           */
+          onClick={
+            isHealthKnown &&
+            isClusterConnected &&
+            overallHealth !== "Healthy" &&
+            healthItems.length > 0
+              ? () => {
+                  setIsHealthExplained(true);
+                }
+              : undefined
+          }
           value={
             isSummaryLoading || (attention === null && !attentionError) ? (
               <span className="text-2xl font-semibold text-gray-300">…</span>
             ) : !isHealthKnown ? (
-              <span className="text-2xl font-semibold text-gray-300">—</span>
+              <span className="text-2xl font-semibold">
+                <EmptyFigure />
+              </span>
             ) : (
               /*
                * The hero's words and colour: Health Unknown in grey while
@@ -2421,15 +2614,54 @@ const KubernetesClusterOverview: FunctionComponent<
             isSummaryLoading ? (
               <span className="text-2xl font-semibold text-gray-300">…</span>
             ) : summaryError ? (
-              <span className="text-2xl font-semibold text-gray-300">—</span>
-            ) : (
               <span className="text-2xl font-semibold">
-                {nodeCount.toString()}
+                <EmptyFigure />
+              </span>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="text-2xl font-semibold">
+                  {translator.formatNumber(nodeCount)}
+                </span>
+                {/*
+                 * Opens exactly the nodes that are not ready, and why, where
+                 * the card opens every node (#9595). Lifted above the card's
+                 * own button, as its (i) is: side by side, never one inside
+                 * the other.
+                 */}
                 {nodeHealthSummary.notReady > 0 && (
-                  <span className="text-sm text-red-500 ml-1">
-                    {translator.translateTemplate("({{notReady}} not ready)", {
-                      notReady: nodeHealthSummary.notReady,
-                    })}
+                  <span className="relative z-10">
+                    <ResourceAttentionPill
+                      testId="kubernetes-nodes-card-not-ready"
+                      label={translator.translatePlural(
+                        {
+                          one: "{{count}} not ready",
+                          other: "{{count}} not ready",
+                        },
+                        nodeHealthSummary.notReady,
+                      )}
+                      tone="danger"
+                      hint={KUBERNETES_NODES_NOT_READY_PROBLEM.hint}
+                      dialog={{
+                        title: translator.translatePlural(
+                          KUBERNETES_NODES_NOT_READY_PROBLEM.title,
+                          nodeHealthSummary.notReady,
+                        ),
+                        description:
+                          KUBERNETES_NODES_NOT_READY_PROBLEM.description,
+                        load: () => {
+                          return loadKubernetesProblemItems({
+                            clusterId: modelId,
+                            clusterIdentifier: cluster.clusterIdentifier || "",
+                            query: KUBERNETES_NODES_NOT_READY_PROBLEM.query,
+                          });
+                        },
+                        emptyMessage:
+                          KUBERNETES_NODES_NOT_READY_PROBLEM.emptyMessage,
+                        whatFailed:
+                          KUBERNETES_NODES_NOT_READY_PROBLEM.whatFailed,
+                        showKind: false,
+                      }}
+                    />
                   </span>
                 )}
               </span>
@@ -2451,10 +2683,12 @@ const KubernetesClusterOverview: FunctionComponent<
             isSummaryLoading ? (
               <span className="text-2xl font-semibold text-gray-300">…</span>
             ) : summaryError ? (
-              <span className="text-2xl font-semibold text-gray-300">—</span>
+              <span className="text-2xl font-semibold">
+                <EmptyFigure />
+              </span>
             ) : (
               <span className="text-2xl font-semibold">
-                {podCount.toString()}
+                {translator.formatNumber(podCount)}
               </span>
             )
           }
@@ -2474,10 +2708,12 @@ const KubernetesClusterOverview: FunctionComponent<
             isSummaryLoading ? (
               <span className="text-2xl font-semibold text-gray-300">…</span>
             ) : summaryError ? (
-              <span className="text-2xl font-semibold text-gray-300">—</span>
+              <span className="text-2xl font-semibold">
+                <EmptyFigure />
+              </span>
             ) : (
               <span className="text-2xl font-semibold">
-                {namespaceCount.toString()}
+                {translator.formatNumber(namespaceCount)}
               </span>
             )
           }
@@ -2511,6 +2747,58 @@ const KubernetesClusterOverview: FunctionComponent<
           read={aiAccessStatus}
         />
       </div>
+      {openPodHealthProblem ? (
+        <ResourceAttentionDialog
+          testId="kubernetes-pod-health-dialog"
+          title={translator.translatePlural(
+            openPodHealthProblem.problem.title,
+            openPodHealthProblem.count,
+          )}
+          description={openPodHealthProblem.problem.description}
+          load={() => {
+            return loadKubernetesProblemItems({
+              clusterId: modelId,
+              clusterIdentifier: cluster.clusterIdentifier || "",
+              query: openPodHealthProblem.problem.query,
+            });
+          }}
+          emptyMessage={openPodHealthProblem.problem.emptyMessage}
+          whatFailed={openPodHealthProblem.problem.whatFailed}
+          showKind={false}
+          onClose={() => {
+            setOpenPodHealthProblem(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+      {isHealthExplained ? (
+        <ResourceAttentionDialog
+          testId="kubernetes-cluster-health-card-dialog"
+          title={
+            translator.translateText(
+              overallHealth === "Unhealthy"
+                ? KUBERNETES_CLUSTER_HEALTH_WORDS.unhealthyTitle
+                : KUBERNETES_CLUSTER_HEALTH_WORDS.degradedTitle,
+            ) ||
+            (overallHealth === "Unhealthy"
+              ? KUBERNETES_CLUSTER_HEALTH_WORDS.unhealthyTitle
+              : KUBERNETES_CLUSTER_HEALTH_WORDS.degradedTitle)
+          }
+          description={
+            overallHealth === "Unhealthy"
+              ? RESOURCE_HEALTH_UNHEALTHY_DESCRIPTION
+              : RESOURCE_HEALTH_DEGRADED_DESCRIPTION
+          }
+          items={healthItems}
+          emptyMessage={RESOURCE_HEALTH_EMPTY_MESSAGE}
+          onClose={() => {
+            setIsHealthExplained(false);
+          }}
+        />
+      ) : (
+        <></>
+      )}
 
       <ResourceActivityCards
         modelId={modelId}
@@ -2561,7 +2849,11 @@ const KubernetesClusterOverview: FunctionComponent<
         description="Explore workload resources in this cluster."
       >
         {isSummaryLoading ? (
-          <ComponentLoader />
+          <CardListSkeleton
+            count={4}
+            lines={1}
+            gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+          />
         ) : (
           renderResourceLinks(workloadLinks)
         )}
@@ -2573,7 +2865,11 @@ const KubernetesClusterOverview: FunctionComponent<
         description="Explore infrastructure resources in this cluster."
       >
         {isSummaryLoading ? (
-          <ComponentLoader />
+          <CardListSkeleton
+            count={4}
+            lines={1}
+            gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+          />
         ) : (
           renderResourceLinks(infraLinks)
         )}
@@ -2588,12 +2884,10 @@ const KubernetesClusterOverview: FunctionComponent<
           )}
           description="Distribution of pod statuses across the cluster."
         >
-          <div className="p-4">
-            <StackedProgressBar
-              segments={podHealthSegments}
-              totalValue={podCount}
-            />
-          </div>
+          <StackedProgressBar
+            segments={podHealthSegments}
+            totalValue={podCount}
+          />
         </Card>
       )}
 
@@ -2603,7 +2897,7 @@ const KubernetesClusterOverview: FunctionComponent<
         description="Pods with the highest resource utilization in this cluster."
       >
         {isTopPodsLoading ? (
-          <ComponentLoader />
+          <TableSkeleton rows={5} columns={3} hasHeader={false} />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-0 lg:divide-x lg:divide-gray-100">
             {/* CPU Usage */}
@@ -2628,7 +2922,7 @@ const KubernetesClusterOverview: FunctionComponent<
                 </div>
               </div>
               {topCpuPods.length === 0 ? (
-                <p className="text-gray-400 text-sm py-8 text-center">
+                <p className="text-gray-500 text-sm py-8 text-center">
                   {translator.translateText("No CPU usage data available.")}
                 </p>
               ) : (
@@ -2636,27 +2930,23 @@ const KubernetesClusterOverview: FunctionComponent<
                   {topCpuPods.map((pod: KubernetesResource, index: number) => {
                     const pct: number = Math.min(pod.cpuUtilization ?? 0, 100);
                     return (
-                      <div
+                      <Link
                         key={index}
-                        onClick={() => {
-                          Navigation.navigate(
-                            RouteUtil.populateRouteParams(
-                              RouteMap[
-                                PageMap.KUBERNETES_CLUSTER_VIEW_POD_DETAIL
-                              ] as Route,
-                              {
-                                modelId: modelId,
-                                subModelId: new ObjectID(pod.name),
-                              },
-                            ),
-                          );
-                        }}
-                        className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors"
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[
+                            PageMap.KUBERNETES_CLUSTER_VIEW_POD_DETAIL
+                          ] as Route,
+                          {
+                            modelId: modelId,
+                            subModelId: new ObjectID(pod.name),
+                          },
+                        )}
+                        className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors block focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                       >
                         <div className="flex items-center justify-between mb-1.5">
                           <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <span className="flex-shrink-0 text-xs font-medium text-gray-400 w-4">
-                              {index + 1}.
+                            <span className="flex-shrink-0 text-xs font-medium text-gray-500 w-4">
+                              {translator.formatNumber(index + 1)}.
                             </span>
                             <span className="text-sm font-medium text-gray-900 truncate group-hover:text-indigo-700">
                               {pod.name}
@@ -2689,7 +2979,7 @@ const KubernetesClusterOverview: FunctionComponent<
                             />
                           </div>
                         </div>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>
@@ -2718,7 +3008,7 @@ const KubernetesClusterOverview: FunctionComponent<
                 </div>
               </div>
               {topMemoryPods.length === 0 ? (
-                <p className="text-gray-400 text-sm py-8 text-center">
+                <p className="text-gray-500 text-sm py-8 text-center">
                   {translator.translateText("No memory usage data available.")}
                 </p>
               ) : (
@@ -2741,27 +3031,23 @@ const KubernetesClusterOverview: FunctionComponent<
                             ? ((pod.memoryUsageBytes ?? 0) / maxMemory) * 100
                             : 0;
                       return (
-                        <div
+                        <Link
                           key={index}
-                          onClick={() => {
-                            Navigation.navigate(
-                              RouteUtil.populateRouteParams(
-                                RouteMap[
-                                  PageMap.KUBERNETES_CLUSTER_VIEW_POD_DETAIL
-                                ] as Route,
-                                {
-                                  modelId: modelId,
-                                  subModelId: new ObjectID(pod.name),
-                                },
-                              ),
-                            );
-                          }}
-                          className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors"
+                          to={RouteUtil.populateRouteParams(
+                            RouteMap[
+                              PageMap.KUBERNETES_CLUSTER_VIEW_POD_DETAIL
+                            ] as Route,
+                            {
+                              modelId: modelId,
+                              subModelId: new ObjectID(pod.name),
+                            },
+                          )}
+                          className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors block focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                         >
                           <div className="flex items-center justify-between mb-1.5">
                             <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="flex-shrink-0 text-xs font-medium text-gray-400 w-4">
-                                {index + 1}.
+                              <span className="flex-shrink-0 text-xs font-medium text-gray-500 w-4">
+                                {translator.formatNumber(index + 1)}.
                               </span>
                               <span className="text-sm font-medium text-gray-900 truncate group-hover:text-indigo-700">
                                 {pod.name}
@@ -2773,20 +3059,35 @@ const KubernetesClusterOverview: FunctionComponent<
                               )}
                             </div>
                             <div className="flex-shrink-0 text-right ml-2">
+                              {/*
+                               * A size set apart, as the tiles above write
+                               * theirs: "۳۲۹٫۰ MB" on a Persian page, never
+                               * "MB ۳۲۹٫۰".
+                               */}
                               <div className="text-sm font-semibold text-gray-700 tabular-nums">
-                                {pod.memoryUtilization !== null &&
-                                pod.memoryUtilization !== undefined
-                                  ? `${pod.memoryUtilization.toFixed(1)}%`
-                                  : KubernetesResourceUtils.formatMemoryValue(
-                                      pod.memoryUsageBytes,
-                                    )}
+                                <bdi>
+                                  {pod.memoryUtilization !== null &&
+                                  pod.memoryUtilization !== undefined
+                                    ? formatReaderFigure(
+                                        pod.memoryUtilization,
+                                        {
+                                          decimals: 1,
+                                          isPercent: true,
+                                        },
+                                      )
+                                    : KubernetesResourceUtils.formatMemoryValue(
+                                        pod.memoryUsageBytes,
+                                      )}
+                                </bdi>
                               </div>
                               {pod.memoryUtilization !== null &&
                               pod.memoryUtilization !== undefined ? (
-                                <div className="text-xs text-gray-400 tabular-nums">
-                                  {KubernetesResourceUtils.formatMemoryValue(
-                                    pod.memoryUsageBytes,
-                                  )}
+                                <div className="text-xs text-gray-500 tabular-nums">
+                                  <bdi>
+                                    {KubernetesResourceUtils.formatMemoryValue(
+                                      pod.memoryUsageBytes,
+                                    )}
+                                  </bdi>
                                 </div>
                               ) : null}
                             </div>
@@ -2807,7 +3108,7 @@ const KubernetesClusterOverview: FunctionComponent<
                               />
                             </div>
                           </div>
-                        </div>
+                        </Link>
                       );
                     },
                   )}
@@ -2817,6 +3118,16 @@ const KubernetesClusterOverview: FunctionComponent<
           </div>
         )}
       </Card>
+
+      {/*
+       * What the cluster costs, beside what its pods use: spend, idle
+       * spend, efficiency and the costliest namespaces and workloads, or
+       * how to turn cost monitoring on (KubernetesCostOverviewCard).
+       */}
+      <KubernetesCostOverviewCard
+        clusterId={modelId}
+        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+      />
 
       {/*
        * What the cluster reported about itself, and only that

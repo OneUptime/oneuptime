@@ -63,6 +63,7 @@ const SETTING_SUFFIXES: Array<string> = [
 interface ComposeService {
   image?: string;
   command?: string;
+  environment?: Record<string, string>;
   healthcheck?: { test?: Array<string> };
   networks?: Record<string, { aliases?: Array<string> } | null>;
   extends?: { file?: string; service?: string };
@@ -122,29 +123,52 @@ describe("valkey cache and queue backend", () => {
   test("docker compose starts and probes valkey by its own binary names", () => {
     const service: ComposeService = base.services["valkey"]!;
 
-    expect(service.command).toMatch(/^valkey-server /);
+    expect(service.command).toMatch(/\bexec valkey-server /);
     expect(service.command).not.toMatch(/redis-server/);
-    expect(service.healthcheck?.test?.[1]).toBe("valkey-cli");
+    expect(service.healthcheck?.test?.[0]).toBe("CMD-SHELL");
+    expect(service.healthcheck?.test?.[1]).toContain("valkey-cli ping");
+    expect(service.healthcheck?.test?.[1]).not.toMatch(/redis-cli/);
   });
 
   /*
-   * The server, the healthcheck and the app must all resolve to ONE password.
-   * If any of the three read a different expression, the stack still starts --
-   * it just cannot authenticate, or worse, starts on a different secret than
-   * the one the operator set.
+   * #11439 / #11754: the compose Valkey ran with no maxmemory, so a flood of
+   * queued telemetry grew it until the host ran out of memory - on 2026-11-27
+   * an uncapped Valkey on OneUptime Cloud reached 35 GB and came back empty.
+   * With a cap and noeviction (BullMQ's queues are corrupted by evicted keys),
+   * a full Valkey refuses writes instead, and the app answers telemetry it
+   * cannot queue with a retryable error. Reading $$VALKEY_MAX_MEMORY inside the
+   * container ensures overlays like docker-compose.low-ram.yml take effect.
+   */
+  test("docker compose caps valkey's memory and never evicts", () => {
+    const service: ComposeService = base.services["valkey"]!;
+
+    expect(service.environment?.["VALKEY_MAX_MEMORY"]).toBe(
+      "${VALKEY_MAX_MEMORY:-2gb}",
+    );
+    expect(service.command).toContain(
+      '--maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"',
+    );
+    expect(service.command).toContain("--maxmemory-policy noeviction");
+    // The cap an install gets with no config.env line is the one it ships.
+    expect(readExampleEnvValue("VALKEY_MAX_MEMORY")).toBe("2gb");
+  });
+
+  /*
+   * The server, the healthcheck and the app must all resolve to ONE password,
+   * and the healthcheck authenticates via REDISCLI_AUTH rather than `-a` argv
+   * so the password never appears in `ps` output.
    */
   test("the server, its healthcheck and the app share one password expression", () => {
     const service: ComposeService = base.services["valkey"]!;
     const expression: string = fallbackExpression("PASSWORD");
 
-    expect(service.command).toContain(`--requirepass "${expression}"`);
-    expect(service.healthcheck?.test).toEqual([
-      "CMD",
-      "valkey-cli",
-      "-a",
-      expression,
-      "ping",
-    ]);
+    expect(service.environment?.["VALKEY_PASSWORD"]).toBe(expression);
+    expect(service.command).toContain('--requirepass "$$VALKEY_PASSWORD"');
+    expect(service.healthcheck?.test?.[0]).toBe("CMD-SHELL");
+    expect(service.healthcheck?.test?.[1]).toContain(
+      'REDISCLI_AUTH="$$VALKEY_PASSWORD"',
+    );
+    expect(service.healthcheck?.test?.[1]).not.toMatch(/\s-a\s/);
     expect(base["x-common-runtime-variables"]!["VALKEY_PASSWORD"]).toBe(
       expression,
     );

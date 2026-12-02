@@ -25,9 +25,9 @@ Labels and owners are how you filter and group resources, who OneUptime notifies
 
 ## Where to find the rules
 
-Every product with labels and owners has both, under its **Settings** (on Incidents, Alerts, Scheduled Maintenance and Data Security, under **Rules**): monitors, incidents and incident episodes, alerts and alert episodes, scheduled maintenance events, status pages, services, hosts, Kubernetes clusters, Docker hosts, Docker Swarm clusters, Podman hosts, Proxmox clusters, OpenStack clouds, VMware vCenters, Ceph clusters, storage arrays, databases, data stores, tables, queues, IoT fleets, serverless functions, cloud resources, RUM applications, dashboards, on-call policies, on-call schedules, incoming call policies, workflows, runbooks, network devices and SLOs.
+Every product with labels and owners has both, under its **Settings** (on Monitors, Status Pages, Incidents, Alerts, Scheduled Maintenance and Data Security, under **Rules**): monitors, incidents and incident episodes, alerts and alert episodes, maintenance events, status pages, services, hosts, Kubernetes clusters, Docker hosts, Docker Swarm clusters, Podman hosts, Proxmox clusters, OpenStack clouds, VMware vCenters, Ceph clusters, storage arrays, databases, data stores, tables, queues, IoT fleets, serverless functions, cloud resources, RUM applications, dashboards, on-call policies, on-call schedules, incoming call policies, workflows, runbooks, network devices and SLOs.
 
-For example, monitor label rules are on **Monitors → Settings → Label Rules**, and incident label rules on **Incidents → Rules → Label Rules**. **Settings** and **Rules** start folded in the side menu: click the section's title to open it. The Incidents and Alerts pages have an **Incident Rules** (or **Alert Rules**) tab and an **Episode Rules** tab.
+For example, monitor label rules are on **Monitors → Rules → Label Rules**, and SLO label rules on **SLOs → Settings → Label Rules**. **Settings** and **Rules** start folded in the side menu: click the section's title to open it. The Incidents and Alerts pages have an **Incident Rules** (or **Alert Rules**) tab and an **Episode Rules** tab.
 
 ## Creating a rule
 
@@ -57,7 +57,7 @@ The **Name** is filled in from what you pick (_Add Production_, _Add Platform as
 On the last step, click the button named after the rule again, such as **Create Monitor Label Rule**. The rule starts enabled, and the list shows it with a green **Enabled** pill.
 :::
 
-A new rule has to add something: at least one label (or owner) or, on an incident, alert or scheduled maintenance rule, something it inherits (see below). To pause a rule without deleting it, switch **Enabled** off on its edit form; the list then shows a red **Disabled** pill. On an incident or alert owner rule, a team under **Creator's Team** is enough too.
+A new rule has to add something: at least one label (or owner) or, on an incident, alert or scheduled maintenance rule, something it inherits (see below). To pause a rule without deleting it, switch **Enabled** off on its edit form; the list then shows a grey **Disabled** pill. On an incident or alert owner rule, a team under **Creator's Team** is enough too.
 
 ### However the rule is made
 
@@ -106,6 +106,8 @@ The person who declares an incident or creates an alert is made one of its owner
 A rule's edit form has the same two steps and adds the **Enabled** switch. It does not insist on what the rule adds: a rule saved before OneUptime asked — through the API, Terraform, an import or the old form — may add nothing at all, and an edit may take away everything a rule adds.
 
 Such a rule can still be renamed, switched off or deleted, through the API and Terraform too. The list marks a rule that adds nothing **Adds nothing** beside its status, and so does the rule's own page. Edit it to choose what it adds, or delete it.
+
+A rule whose matching labels are all deleted is switched off rather than left matching every resource, and the list marks it **Limited to deleted records** beside its status. Edit it to choose what it matches, then switch it on. See [When the records a rule is limited to are deleted](/docs/incidents/settings#when-the-records-a-rule-is-limited-to-are-deleted).
 
 ## When rules run
 

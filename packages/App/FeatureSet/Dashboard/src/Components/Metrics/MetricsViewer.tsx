@@ -15,10 +15,24 @@ import {
   ActiveFilter,
   FacetConfig,
   FacetData,
+  FacetValue,
   SearchHelpRow,
 } from "Common/UI/Components/TelemetryViewer/types";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import MetricExplorerUrl from "Common/Utils/Metrics/MetricExplorerUrl";
+import Dictionary from "Common/Types/Dictionary";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import AddTelemetryToDashboardModal, {
+  buildMetricChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import TelemetryExplorerActionBar from "../Telemetry/TelemetryExplorerActionBar";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import Metric from "Common/Models/AnalyticsModels/Metric";
 import ModelAPI, {
   ListResult as ModelListResult,
@@ -34,6 +48,15 @@ import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ProjectUtil from "Common/UI/Utils/Project";
+import {
+  ServiceNameSearch,
+  useServiceNameSearch,
+} from "Common/UI/Utils/TelemetryServiceNameSearch";
+import { SearchValuePredicate } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import {
+  TelemetryServicesOnPage,
+  useTelemetryServicesOnPage,
+} from "../Telemetry/TelemetryServicesOnPage";
 import useAttributeValueSuggestions, {
   AttributeValueSuggestionsState,
 } from "Common/UI/Utils/Telemetry/UseAttributeValueSuggestions";
@@ -60,13 +83,31 @@ import { SparklinePoint } from "./MetricSparkline";
 import MetricUtil from "./Utils/Metrics";
 import {
   FetchMetricRowValueOverrides,
+  GetMetricRowAggregation,
+  GetMetricRowGroup,
+  GetMetricRowGroupGaps,
+  MetricRowAggregation,
+  MetricRowGroup,
+  MetricRowGroupGap,
+  MetricRowValueLabel,
   MetricRowValueOverride,
   MetricRowValueOverrideMap,
+  getMetricPageNamesWithGapSections,
+  getMetricRowGroupHeading,
   getMetricServiceIdsByName,
+  isMetricRowGroupGapName,
+  orderMetricNamesByGroup,
   resolveMetricRowValueOverride,
+  withMetricRowGroupGaps,
 } from "./Utils/MetricRowScope";
+import MetricRowGroupHeading from "./MetricRowGroupHeading";
+import {
+  DatabaseTimePoint,
+  getCompleteBucketSeries,
+} from "../../Pages/Database/Utils/DatabaseServerTelemetryQueries";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
+import { useReportTelemetryDataShown } from "../Telemetry/TelemetryFirstRunHost";
 import {
   showsTelemetryFirstSteps,
   TelemetryFirstStepsSignal,
@@ -82,7 +123,10 @@ import {
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import IconProp from "Common/Types/Icon/IconProp";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
-import useTelemetryEntityNames from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
+import {
+  TelemetryEntityLookup,
+  useTelemetryEntityLookup,
+} from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
 import {
   MetricsEntityLookup,
   buildMetricsActiveFilterChips,
@@ -102,7 +146,6 @@ import MetricSavedView from "Common/Models/DatabaseModels/MetricSavedView";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import TelemetrySavedViewType from "Common/Types/Telemetry/TelemetrySavedViewType";
 import EqualToOrNull from "Common/Types/BaseDatabase/EqualToOrNull";
-import Dictionary from "Common/Types/Dictionary";
 import { DictionaryEntryValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import {
   ATTRIBUTE_FACET_PREFIX,
@@ -155,6 +198,7 @@ async function fetchEntityScopedSparklineAggregates(data: {
   startAndEndDate: InBetween<Date>;
   entityKeys: Array<string>;
   entityScope?: EntityScopeFilter | undefined;
+  getAggregationType: (metricName: string) => MetricsAggregationType;
 }): Promise<Map<string, AggregatedResult>> {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   if (!projectId || data.metricNames.length === 0) {
@@ -187,7 +231,7 @@ async function fetchEntityScopedSparklineAggregates(data: {
               modelType: Metric,
               aggregateBy: {
                 query,
-                aggregationType: MetricsAggregationType.Avg,
+                aggregationType: data.getAggregationType(name),
                 aggregateColumnName: "value",
                 aggregationTimestampColumnName: "time",
                 startTimestamp: data.startAndEndDate.startValue,
@@ -513,6 +557,45 @@ interface Props {
    */
   defaultRowValueCaption?: string | undefined;
   /*
+   * The aggregation a row reads its metric with, for a host that knows a
+   * metric's series are parts of one number (Utils/MetricRowScope): a
+   * Service Bus namespace's messages arrive once per queue, and the
+   * namespace's count is their sum, not the average queue. Such a row's
+   * sparkline and value are read with it, its caption says so, and a click
+   * opens the explorer with it, so a monitor created from there reads the
+   * same. It is asked with the range the list reads, as a sum of a level
+   * holds at one-minute intervals only. A row read as a total (Sum, Count)
+   * shows its whole intervals only, the ones that ended `settleMs` ago
+   * (getMetricRowPoints). A row the host computes itself
+   * (fetchRowValueOverrides) keeps the host's value. Undefined for a name:
+   * the per-bucket average of every series, as before. Must be
+   * referentially stable: the sparklines refetch when it changes.
+   */
+  getRowAggregation?: GetMetricRowAggregation | undefined;
+  /*
+   * The section each row is listed in, for a host that knows what its
+   * metrics are about (Utils/MetricRowScope, 4.): a cloud resource's key
+   * metrics read in Availability, Traffic, Errors, Latency and the rest,
+   * most important first, each under its heading, and its other metrics
+   * after them. A list scoped to the names its attributes match pages
+   * through them in that order; any other list orders each page so.
+   * Undefined: one list in name order, as before. Must be referentially
+   * stable: the list reorders when it changes.
+   */
+  getRowGroup?: GetMetricRowGroup | undefined;
+  /*
+   * The metrics each section should hold and the list found no data of in
+   * its range (Utils/MetricRowScope, 5.): a cloud resource's key metrics it
+   * did not report. Each section's heading says how many, folded away, and
+   * opens to what renderRowGroupGap draws of them; a section none of whose
+   * metrics reported is drawn as its heading alone. Worked out only for a
+   * list in sections whose names are known before it is read, and that no
+   * search or filter narrows: narrowed, every other metric would read as
+   * missing. Must be referentially stable.
+   */
+  getRowGroupGaps?: GetMetricRowGroupGaps | undefined;
+  renderRowGroupGap?: ((gap: MetricRowGroupGap) => ReactElement) | undefined;
+  /*
    * The unit a row's value is in, for a host that knows a metric's declared
    * unit is wrong in its scope (MariaDB reports `mysql.buffer_pool.limit`,
    * declared in bytes, as a page count). Undefined keeps the metric's own.
@@ -558,34 +641,107 @@ export function getMetricRowClickHandler(data: {
 }
 
 /*
- * What a `service:<fragment>` token resolves to against the loaded service
- * names: the ids it matches, or that it matched none. Null when there is no
- * token, or no names to resolve it against yet (a scoped view never loads
- * them), in which case the token is not applied.
+ * The points a row read with this aggregation shows. A total per interval
+ * (Sum, Count) counts what had arrived in it: the range's newest interval
+ * is still filling, its oldest began before the range did, and a source
+ * that delivers late (a cloud's metrics, `settleMs`) leaves the newest ones
+ * short for minutes after they end. Drawn as they were, a namespace's
+ * messages over a day fell at both ends of the line, and its value - the
+ * newest interval - read the few minutes that had arrived. So such a row
+ * keeps its whole intervals (getCompleteBucketSeries, as the Queue and
+ * Database pages' counts do), and its value is the newest whole one. Any
+ * other aggregation reads as it did, partial intervals and all.
+ */
+export function getMetricRowPoints(data: {
+  points: Array<SparklinePoint>;
+  aggregationType: MetricsAggregationType;
+  startAndEndDate: InBetween<Date>;
+  settleMs?: number | undefined;
+  now?: number | undefined;
+}): Array<SparklinePoint> {
+  if (
+    data.aggregationType !== MetricsAggregationType.Sum &&
+    data.aggregationType !== MetricsAggregationType.Count
+  ) {
+    return data.points;
+  }
+
+  const whole: Array<DatabaseTimePoint> = getCompleteBucketSeries(
+    data.points.map((point: SparklinePoint): DatabaseTimePoint => {
+      return { x: new Date(point.time), y: point.value };
+    }),
+    {
+      start: data.startAndEndDate.startValue,
+      end: data.startAndEndDate.endValue,
+    },
+    (data.now ?? Date.now()) - Math.max(0, data.settleMs || 0),
+  );
+
+  return whole.map((point: DatabaseTimePoint): SparklinePoint => {
+    return { time: point.x.toISOString(), value: point.y };
+  });
+}
+
+/*
+ * What a `service:<fragment>` token resolves to against the services the
+ * server's search found for it (#10921): the ids it keeps, or that it kept
+ * none - or, negated, the ids it leaves out. Null when there is no token,
+ * or no search to resolve it against (a scoped view never searches; one is
+ * on its way), in which case the token is not applied.
  */
 export interface MetricsServiceTokenResolution {
   serviceIds: Array<string>;
+  // A negated token's services: the metrics none of them reports.
+  excludedServiceIds: Array<string>;
   matchedNothing: boolean;
 }
 
 export function resolveMetricsServiceToken(
   serviceMatcher: MetricsTextMatcher | null,
-  services: Array<Service>,
+  services: Array<Service> | null,
+  exclusionMatcher?: MetricsTextMatcher | null,
 ): MetricsServiceTokenResolution | null {
-  if (!serviceMatcher || services.length === 0) {
+  if (!serviceMatcher || !services) {
     return null;
   }
 
-  const serviceIds: Array<string> = [];
+  const idsMatching: (matcher: MetricsTextMatcher) => Array<string> = (
+    matcher: MetricsTextMatcher,
+  ): Array<string> => {
+    const ids: Array<string> = [];
 
-  for (const service of services) {
-    if (service.id && service.name && serviceMatcher(service.name.toString())) {
-      serviceIds.push(service.id.toString());
+    for (const service of services) {
+      if (service.id && service.name && matcher(service.name.toString())) {
+        ids.push(service.id.toString());
+      }
     }
+
+    return ids;
+  };
+
+  /*
+   * A negation leaves out the services the token it negates keeps: the
+   * search found those, never every other service of the project.
+   */
+  if (exclusionMatcher) {
+    return {
+      serviceIds: [],
+      excludedServiceIds: idsMatching(exclusionMatcher),
+      matchedNothing: false,
+    };
   }
 
-  return { serviceIds, matchedNothing: serviceIds.length === 0 };
+  const serviceIds: Array<string> = idsMatching(serviceMatcher);
+
+  return {
+    serviceIds,
+    excludedServiceIds: [],
+    matchedNothing: serviceIds.length === 0,
+  };
 }
+
+// No `service:` token: no services to search for.
+const NO_PREDICATES: Array<SearchValuePredicate> = [];
 
 const MetricsViewer: FunctionComponent<Props> = (
   props: Props,
@@ -678,14 +834,18 @@ const MetricsViewer: FunctionComponent<Props> = (
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  // Under the Metrics page's explanation: data drawn means it gives way.
+  useReportTelemetryDataShown(metrics.length > 0);
   const [error, setError] = useState<string>("");
 
-  const [services, setServices] = useState<Array<Service>>([]);
   /*
-   * Whether the service list has landed (or failed). A `service:` token can
-   * only be applied once it has; see isWaitingForServiceNames.
+   * The Service facet's services, read by their ids as its values land
+   * (TelemetryServicesOnPage), for the colour each is drawn in; the server
+   * names them. The page read the project's first 10,000 services by name
+   * instead, and a `service:` token past them matched nothing (#10921): a
+   * typed name is searched for on the server now (serviceNameSearch).
    */
-  const [hasLoadedServices, setHasLoadedServices] = useState<boolean>(false);
+  const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
 
   const [facetData, setFacetData] = useState<FacetData>({});
   const [facetLoading, setFacetLoading] = useState<boolean>(false);
@@ -801,12 +961,13 @@ const MetricsViewer: FunctionComponent<Props> = (
   const [sparklineLastValue, setSparklineLastValue] = useState<
     Record<string, number>
   >({});
-  // Suffix and caption of the rows whose value the host supplied.
+  /*
+   * Suffix and caption of the rows whose value the host supplied or whose
+   * aggregation it named, and - for a row that says so - the time of the
+   * newest point, whose age its caption ends with.
+   */
   const [rowValueLabels, setRowValueLabels] = useState<
-    Record<
-      string,
-      { suffix?: string | undefined; caption?: string | undefined }
-    >
+    Record<string, MetricRowValueLabel>
   >({});
   const [sparklineLoading, setSparklineLoading] = useState<boolean>(false);
 
@@ -910,45 +1071,6 @@ const MetricsViewer: FunctionComponent<Props> = (
     pageSize,
     selectedSavedViewId,
   ]);
-
-  // Load services and telemetry attributes once
-  useEffect(() => {
-    if (skipsServiceList) {
-      /*
-       * Neither the Service facet nor a `service:` token has a use for the
-       * project's services on a page pinned by service, attribute or entity
-       * scope, so skip the fetch.
-       */
-      return;
-    }
-    const loadServices: () => Promise<void> = async () => {
-      try {
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-        if (!projectId) {
-          return;
-        }
-        const result: ModelListResult<Service> = await ModelAPI.getList({
-          modelType: Service,
-          query: { projectId },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { name: true, serviceColor: true },
-          sort: { name: SortOrder.Ascending },
-        });
-        const named: Array<Service> = (result.data || []).filter(
-          (s: Service): boolean => {
-            return Boolean(s.name && s.name.toString().trim());
-          },
-        );
-        setServices(named);
-      } catch {
-        // non-critical
-      } finally {
-        setHasLoadedServices(true);
-      }
-    };
-    void loadServices();
-  }, [skipsServiceList]);
 
   // Load telemetry attributes for autocomplete
   useEffect(() => {
@@ -1199,24 +1321,85 @@ const MetricsViewer: FunctionComponent<Props> = (
   ]);
 
   /*
-   * The `service:` token, resolved by value. The service list lands a moment
-   * after mount; keyed on the list itself, the metric query was rebuilt when
-   * it did - with no token, into the same query - and the list and every
-   * row's sparkline aggregate were read twice on every page load (#4709).
+   * The services a typed `service:` token may match, searched for on the
+   * server by the text each must contain (#10921). Not on a page pinned by
+   * service, attribute or entity scope (skipsServiceList).
+   */
+  const serviceNameSearch: ServiceNameSearch = useServiceNameSearch(
+    parsedSearch.servicePredicate && !skipsServiceList
+      ? [parsedSearch.servicePredicate]
+      : NO_PREDICATES,
+  );
+
+  /*
+   * The `service:` token, resolved by value. The search lands a moment after
+   * the token; keyed on its answer itself, the metric query was rebuilt when
+   * it did - into the same query - and the list and every row's sparkline
+   * aggregate were read twice on every page load (#4709).
    */
   const serviceTokenResolution: MetricsServiceTokenResolution | null =
     useStableValue(
-      resolveMetricsServiceToken(parsedSearch.serviceMatcher, services),
+      resolveMetricsServiceToken(
+        parsedSearch.serviceMatcher,
+        skipsServiceList || serviceNameSearch.isSearching
+          ? null
+          : serviceNameSearch.services,
+        parsedSearch.serviceExclusionMatcher,
+      ),
     );
 
   /*
-   * A typed `service:` token waits for the names it resolves against, where
-   * this view loads them: read before, the list would ignore the token and
-   * be read again with it a moment later.
+   * A typed `service:` token waits for the services its search finds: read
+   * before, the list would ignore the token and be read again with it a
+   * moment later.
    */
   const isWaitingForServiceNames: boolean = Boolean(
-    parsedSearch.serviceMatcher && !skipsServiceList && !hasLoadedServices,
+    parsedSearch.serviceMatcher &&
+      !skipsServiceList &&
+      serviceNameSearch.isSearching,
   );
+
+  // The Service facet's values, read by their ids for their colours.
+  const facetServiceIds: Array<string> = useMemo(() => {
+    return (facetData["primaryEntityId"] || []).map(
+      (facet: FacetValue): string => {
+        return facet.value;
+      },
+    );
+  }, [facetData]);
+
+  useEffect(() => {
+    void servicesOnPage.readServicesOf(facetServiceIds);
+  }, [facetServiceIds]);
+
+  // Every service the page knows of: the facet's and a token's.
+  const services: Array<Service> = useMemo(() => {
+    const byId: Map<string, Service> = new Map<string, Service>();
+
+    for (const id of facetServiceIds) {
+      const service: Service | undefined = servicesOnPage.knownServices.get(
+        id.toLowerCase(),
+      );
+
+      if (service?.id) {
+        byId.set(service.id.toString().toLowerCase(), service);
+      }
+    }
+
+    for (const service of serviceNameSearch.services) {
+      const id: string = service.id?.toString().toLowerCase() || "";
+
+      if (id && !byId.has(id)) {
+        byId.set(id, service);
+      }
+    }
+
+    return Array.from(byId.values());
+  }, [
+    facetServiceIds,
+    servicesOnPage.knownServices,
+    serviceNameSearch.services,
+  ]);
 
   // Build metric query
   const metricQuery: Query<MetricType> = useMemo(() => {
@@ -1247,10 +1430,10 @@ const MetricsViewer: FunctionComponent<Props> = (
 
     /*
      * `service:<fragment>` search token — resolved to service ids against the
-     * loaded service names, because the metric list filters by id. When the
-     * token matches nothing, force empty results instead of silently ignoring
-     * the filter. Skipped when the service list hasn't loaded (scoped views
-     * don't load it and scope services via props).
+     * services the server's search found for it, because the metric list
+     * filters by id. When the token matches nothing, force empty results
+     * instead of silently ignoring the filter. Skipped on a scoped view,
+     * which scopes services via props and searches none.
      */
     let serviceFragmentMatchedNothing: boolean = false;
     if (serviceTokenResolution) {
@@ -1277,8 +1460,11 @@ const MetricsViewer: FunctionComponent<Props> = (
        * product reads a many-to-many filter - kept services win, since the
        * query holds one predicate on the relation.
        */
-      const excludedServiceIds: Array<string> =
-        getMetricsExcludedEntityFilterIds(activeFilters);
+      const excludedServiceIds: Array<string> = [
+        ...getMetricsExcludedEntityFilterIds(activeFilters),
+        // A negated `service:` token: the services it leaves out.
+        ...(serviceTokenResolution?.excludedServiceIds || []),
+      ];
 
       if (excludedServiceIds.length > 0) {
         (query as Record<string, unknown>)["services"] = new IncludesNone(
@@ -1340,36 +1526,226 @@ const MetricsViewer: FunctionComponent<Props> = (
     serviceTokenResolution,
   ]);
 
+  /*
+   * A list in sections whose names are known before it is read - scoped to
+   * the names its attributes match, with no service restriction - pages
+   * through those names in section order (orderMetricNamesByGroup): page 1
+   * is the most important metrics, whatever their names. Null for any other
+   * list, which pages by name and orders each page by section.
+   */
+  const groupPagedNames: Array<string> | null = useMemo(() => {
+    const getRowGroup: GetMetricRowGroup | undefined = props.getRowGroup;
+
+    if (!getRowGroup) {
+      return null;
+    }
+
+    const query: Record<string, unknown> = metricQuery as Record<
+      string,
+      unknown
+    >;
+    const name: unknown = query["name"];
+
+    if (query["services"] !== undefined || !(name instanceof Includes)) {
+      return null;
+    }
+
+    return orderMetricNamesByGroup(
+      (name.values as Array<unknown>).map((value: unknown): string => {
+        return String(value);
+      }),
+      getRowGroup,
+    );
+  }, [metricQuery, props.getRowGroup]);
+
   // Fetch metric list
   const fetchMetrics: () => Promise<void> = useCallback(async () => {
     setIsLoading(true);
     setError("");
     try {
+      const select: Select<MetricType> = {
+        name: true,
+        description: true,
+        unit: true,
+        services: {
+          _id: true,
+          name: true,
+          serviceColor: true,
+        },
+      } as Select<MetricType>;
+
+      if (groupPagedNames) {
+        const pageNames: Array<string> = groupPagedNames.slice(
+          (page - 1) * pageSize,
+          page * pageSize,
+        );
+        let pageMetrics: Array<MetricType> = [];
+
+        if (pageNames.length > 0) {
+          const result: ModelListResult<MetricType> = await ModelAPI.getList({
+            modelType: MetricType,
+            query: {
+              ...metricQuery,
+              name: new Includes(pageNames),
+            } as Query<MetricType>,
+            limit: pageNames.length,
+            skip: 0,
+            select,
+            sort: { name: SortOrder.Ascending },
+          });
+          const byName: Map<string, MetricType> = new Map();
+
+          for (const metric of result.data || []) {
+            byName.set(metric.name || "", metric);
+          }
+
+          pageMetrics = pageNames
+            .map((name: string): MetricType | undefined => {
+              return byName.get(name);
+            })
+            .filter((metric: MetricType | undefined): metric is MetricType => {
+              return Boolean(metric);
+            });
+        }
+
+        setMetrics(pageMetrics);
+        setTotalCount(groupPagedNames.length);
+        return;
+      }
+
       const result: ModelListResult<MetricType> = await ModelAPI.getList({
         modelType: MetricType,
         query: metricQuery,
         limit: pageSize,
         skip: (page - 1) * pageSize,
-        select: {
-          name: true,
-          description: true,
-          unit: true,
-          services: {
-            _id: true,
-            name: true,
-            serviceColor: true,
-          },
-        },
+        select,
         sort: { name: SortOrder.Ascending },
       });
-      setMetrics(result.data || []);
+      const getRowGroup: GetMetricRowGroup | undefined = props.getRowGroup;
+      const fetched: Array<MetricType> = result.data || [];
+
+      if (getRowGroup) {
+        const order: Array<string> = orderMetricNamesByGroup(
+          fetched.map((metric: MetricType): string => {
+            return metric.name || "";
+          }),
+          getRowGroup,
+        );
+
+        fetched.sort((a: MetricType, b: MetricType): number => {
+          return order.indexOf(a.name || "") - order.indexOf(b.name || "");
+        });
+      }
+
+      setMetrics(fetched);
       setTotalCount(result.count);
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     } finally {
       setIsLoading(false);
     }
-  }, [metricQuery, page, pageSize]);
+  }, [metricQuery, page, pageSize, groupPagedNames, props.getRowGroup]);
+
+  /*
+   * What each section should hold and found no data of in the range
+   * (Props.getRowGroupGaps): from the names the list's attributes match,
+   * and only while no search or filter narrows them - narrowed, every
+   * other metric would read as missing.
+   */
+  const rowGroupGaps: Array<MetricRowGroupGap> = useMemo(() => {
+    if (
+      !props.getRowGroupGaps ||
+      !groupPagedNames ||
+      attributeMatchedNames === null ||
+      attributeMatchedNames.length === 0 ||
+      submittedSearch.trim() ||
+      activeFilters.length > 0
+    ) {
+      return [];
+    }
+
+    // The range the names were matched over: a seldom metric's need it.
+    const dateRange: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+
+    return props
+      .getRowGroupGaps(attributeMatchedNames, dateRange)
+      .filter((gap: MetricRowGroupGap): boolean => {
+        return gap.keys.length > 0;
+      });
+  }, [
+    props.getRowGroupGaps,
+    groupPagedNames,
+    attributeMatchedNames,
+    submittedSearch,
+    activeFilters,
+    timeRange,
+  ]);
+
+  const gapsByGroup: Map<string, MetricRowGroupGap> = useMemo(() => {
+    return new Map(
+      rowGroupGaps.map(
+        (gap: MetricRowGroupGap): [string, MetricRowGroupGap] => {
+          return [gap.group.key, gap];
+        },
+      ),
+    );
+  }, [rowGroupGaps]);
+
+  // The sections whose gaps are open, by key.
+  const [openGaps, setOpenGaps] = useState<Set<string>>(new Set<string>());
+
+  // getRowGroup, knowing a section's stand-in too.
+  const getDisplayRowGroup: GetMetricRowGroup | undefined = useMemo(() => {
+    return props.getRowGroup
+      ? withMetricRowGroupGaps(props.getRowGroup, rowGroupGaps)
+      : undefined;
+  }, [props.getRowGroup, rowGroupGaps]);
+
+  /*
+   * The page's rows, and a stand-in for each section none of whose metrics
+   * reported that falls on it: its heading, no row. Never counted.
+   */
+  const displayMetrics: Array<MetricType> = useMemo(() => {
+    if (rowGroupGaps.length === 0 || !groupPagedNames || !props.getRowGroup) {
+      return metrics;
+    }
+
+    const byName: Map<string, MetricType> = new Map();
+
+    for (const metric of metrics) {
+      byName.set(metric.name || "", metric);
+    }
+
+    const rows: Array<MetricType> = [];
+
+    for (const name of getMetricPageNamesWithGapSections({
+      orderedNames: groupPagedNames,
+      pageStart: (page - 1) * pageSize,
+      pageEnd: page * pageSize,
+      gaps: rowGroupGaps,
+      getRowGroup: props.getRowGroup,
+    })) {
+      const row: MetricType | undefined = byName.get(name);
+
+      if (row) {
+        rows.push(row);
+      } else if (isMetricRowGroupGapName(name)) {
+        const standIn: MetricType = new MetricType();
+        standIn.name = name;
+        rows.push(standIn);
+      }
+    }
+
+    return rows;
+  }, [
+    metrics,
+    rowGroupGaps,
+    groupPagedNames,
+    props.getRowGroup,
+    page,
+    pageSize,
+  ]);
 
   useEffect(() => {
     /*
@@ -1463,6 +1839,31 @@ const MetricsViewer: FunctionComponent<Props> = (
           },
         );
 
+        // How each of the others is read: the host's aggregation, or Avg.
+        const rowAggregations: Map<string, MetricRowAggregation> = new Map();
+        if (props.getRowAggregation) {
+          for (const name of defaultNames) {
+            const rowAggregation: MetricRowAggregation | undefined =
+              props.getRowAggregation(
+                name,
+                new InBetween<Date>(dateRange.startValue, dateRange.endValue),
+              );
+            if (rowAggregation) {
+              rowAggregations.set(name, rowAggregation);
+            }
+          }
+        }
+        const getAggregationType: (
+          metricName: string,
+        ) => MetricsAggregationType = (
+          metricName: string,
+        ): MetricsAggregationType => {
+          return (
+            rowAggregations.get(metricName)?.aggregationType ||
+            MetricsAggregationType.Avg
+          );
+        };
+
         /*
          * Backend-aggregated fetch (one parallel call per metric name).
          * The previous getList path with `limit: 5000` truncated by
@@ -1488,6 +1889,7 @@ const MetricsViewer: FunctionComponent<Props> = (
                   ),
                   entityKeys,
                   entityScope: entityScope,
+                  getAggregationType: getAggregationType,
                 })
               : await MetricUtil.fetchSparklineAggregates({
                   metricNames: defaultNames,
@@ -1497,14 +1899,12 @@ const MetricsViewer: FunctionComponent<Props> = (
                     dateRange.startValue,
                     dateRange.endValue,
                   ),
+                  getAggregationType: getAggregationType,
                 });
 
         const last: Record<string, number> = {};
         const out: Record<string, Array<SparklinePoint>> = {};
-        const labels: Record<
-          string,
-          { suffix?: string | undefined; caption?: string | undefined }
-        > = {};
+        const labels: Record<string, MetricRowValueLabel> = {};
         for (const name of visibleNames) {
           const override: MetricRowValueOverride | undefined =
             overrides.get(name);
@@ -1522,6 +1922,11 @@ const MetricsViewer: FunctionComponent<Props> = (
               caption: override.caption,
             };
             continue;
+          }
+          const rowAggregation: MetricRowAggregation | undefined =
+            rowAggregations.get(name);
+          if (rowAggregation) {
+            labels[name] = { caption: rowAggregation.caption };
           }
           const aggregated: AggregatedResult = aggregates.get(name) || {
             data: [],
@@ -1544,10 +1949,25 @@ const MetricsViewer: FunctionComponent<Props> = (
           points.sort((a: SparklinePoint, b: SparklinePoint): number => {
             return new Date(a.time).getTime() - new Date(b.time).getTime();
           });
-          out[name] = points;
-          if (points.length > 0) {
+          // A total keeps its whole intervals (getMetricRowPoints).
+          const rowPoints: Array<SparklinePoint> = getMetricRowPoints({
+            points,
+            aggregationType: getAggregationType(name),
+            startAndEndDate: dateRange,
+            settleMs: rowAggregation?.settleMs,
+          });
+          out[name] = rowPoints;
+          if (rowPoints.length > 0) {
             // Most recent point — the rightmost bucket on the chart.
-            last[name] = points[points.length - 1]!.value;
+            last[name] = rowPoints[rowPoints.length - 1]!.value;
+
+            // A seldom metric's caption says how old that point is (#10026).
+            if (rowAggregation?.showsNewestPointAge && labels[name]) {
+              labels[name] = {
+                ...labels[name],
+                captionSince: rowPoints[rowPoints.length - 1]!.time,
+              };
+            }
           }
         }
         setSparklineData(out);
@@ -1570,6 +1990,7 @@ const MetricsViewer: FunctionComponent<Props> = (
     entityScope,
     attributeFilters,
     props.fetchRowValueOverrides,
+    props.getRowAggregation,
   ]);
 
   // Facet configs
@@ -1756,10 +2177,16 @@ const MetricsViewer: FunctionComponent<Props> = (
     });
   }, [serviceIds, props.scopeEntityType, activeFilters]);
 
-  const entityNameMap: TelemetryEntityNameMap = useTelemetryEntityNames(
+  /*
+   * The names, and the ids every read answered nothing for: a chip a link
+   * or a saved view brought naming a deleted service reads "No longer
+   * available", never its id (#11213).
+   */
+  const entityNamesLookup: TelemetryEntityLookup = useTelemetryEntityLookup(
     entityLookup.ids,
     { typeHints: entityLookup.typeHints },
   );
+  const entityNameMap: TelemetryEntityNameMap = entityNamesLookup.names;
 
   // Read-only chips for prop-level scoping (e.g. service view page)
   const mergedActiveFilters: Array<ActiveFilter> = useMemo(() => {
@@ -1778,6 +2205,7 @@ const MetricsViewer: FunctionComponent<Props> = (
       activeFilters,
       facetConfigs,
       nameMap: entityNameMap,
+      notFound: entityNamesLookup.notFound,
     });
   }, [
     serviceIds,
@@ -1790,6 +2218,7 @@ const MetricsViewer: FunctionComponent<Props> = (
     activeFilters,
     facetConfigs,
     entityNameMap,
+    entityNamesLookup.notFound,
   ]);
 
   // Row click → navigate to metric viewer
@@ -1820,12 +2249,29 @@ const MetricsViewer: FunctionComponent<Props> = (
         }
       }
 
+      /*
+       * The aggregation the row was read with over this range, so the chart
+       * - and a monitor created from it - reads the number the row showed.
+       */
+      const rowAggregation: MetricRowAggregation | undefined =
+        props.getRowAggregation
+          ? props.getRowAggregation(
+              metric.name || "",
+              RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange),
+            )
+          : undefined;
       const queryPayload: Record<string, unknown> = {
         metricName: metric.name || "",
-        aggregationType: MetricsAggregationType.Avg,
+        aggregationType:
+          rowAggregation?.aggregationType || MetricsAggregationType.Avg,
       };
       if (Object.keys(presetAttributes).length > 0) {
         queryPayload["attributes"] = presetAttributes;
+      }
+      if (rowAggregation?.groupByAttributeKeys?.length) {
+        queryPayload["groupByAttributeKeys"] = [
+          ...rowAggregation.groupByAttributeKeys,
+        ];
       }
       /*
        * Entity-scoped lists can have no attribute filters at all. Carry
@@ -1917,6 +2363,7 @@ const MetricsViewer: FunctionComponent<Props> = (
       props.entityKeyDisplays,
       entityScope,
       JSON.stringify(props.eventScope || {}),
+      props.getRowAggregation,
     ],
   );
 
@@ -1978,219 +2425,464 @@ const MetricsViewer: FunctionComponent<Props> = (
       setPage(1);
     }, []);
 
+  const canCreateMonitor: boolean = useMemo(() => {
+    return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const primaryMetricName: string = useMemo(() => {
+    const firstVisible: MetricType | undefined = displayMetrics.find(
+      (item: MetricType): boolean => {
+        return Boolean(item.name && !isMetricRowGroupGapName(item.name));
+      },
+    );
+    return firstVisible?.name?.trim() || "";
+  }, [displayMetrics]);
+
+  const singleScopedServiceId: string | undefined = useMemo(() => {
+    if (props.serviceIds && props.serviceIds.length === 1) {
+      return props.serviceIds[0]?.toString();
+    }
+    const serviceChips: Array<ActiveFilter> = activeFilters.filter(
+      (f: ActiveFilter): boolean => {
+        return f.facetKey === "serviceId";
+      },
+    );
+    if (serviceChips.length === 1 && serviceChips[0]?.value) {
+      return serviceChips[0].value;
+    }
+    return undefined;
+  }, [props.serviceIds, activeFilters]);
+
+  const singleScopedServiceName: string | undefined = useMemo(() => {
+    if (!singleScopedServiceId) {
+      return undefined;
+    }
+    return entityNameMap[singleScopedServiceId]?.name;
+  }, [singleScopedServiceId, entityNameMap]);
+
+  const navigateToCreateMonitor: () => void = useCallback((): void => {
+    const route: Route = RouteUtil.populateRouteParams(
+      RouteMap[PageMap.MONITOR_CREATE] as Route,
+    );
+    const currentUrl: URL = Navigation.getCurrentURL();
+    const targetUrl: URL = new URL(
+      currentUrl.protocol,
+      currentUrl.hostname,
+      route,
+    );
+
+    if (primaryMetricName) {
+      const window: InBetween<Date> =
+        RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+      const urlParams: Dictionary<string> =
+        MetricExplorerUrl.buildQueryParamsFromMetricViewData({
+          startAndEndDate: window,
+          queryConfigs: [
+            {
+              metricAliasData: {
+                metricVariable: "a",
+                title: primaryMetricName,
+                description: undefined,
+                legend: primaryMetricName,
+                legendUnit: undefined,
+              },
+              metricQueryData: {
+                filterData: {
+                  metricName: primaryMetricName,
+                  ...(singleScopedServiceId
+                    ? { serviceIds: [new ObjectID(singleScopedServiceId)] }
+                    : {}),
+                },
+              },
+            },
+          ],
+          formulaConfigs: [],
+        });
+
+      for (const key of Object.keys(urlParams)) {
+        targetUrl.addQueryParam(key, urlParams[key] as string, true);
+      }
+    } else {
+      targetUrl.addQueryParam("monitorType", MonitorType.Metrics, true);
+    }
+
+    Navigation.navigate(targetUrl);
+  }, [primaryMetricName, singleScopedServiceId, timeRange]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const summaryLines: Array<string> = [];
+    if (primaryMetricName) {
+      summaryLines.push(`**Metric:** \`${primaryMetricName}\``);
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string = primaryMetricName
+      ? singleScopedServiceName
+        ? `Metric issue: ${primaryMetricName} (${singleScopedServiceName})`
+        : `Metric issue: ${primaryMetricName}`
+      : singleScopedServiceName
+        ? `Metrics issue in ${singleScopedServiceName}`
+        : "Metrics issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "metrics",
+        title,
+        serviceId: singleScopedServiceId,
+        serviceName: singleScopedServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [
+    primaryMetricName,
+    submittedSearch,
+    singleScopedServiceId,
+    singleScopedServiceName,
+  ]);
+
+  const buildMetricsDashboardComponent: () => DashboardBaseComponent | null =
+    useCallback((): DashboardBaseComponent | null => {
+      if (!primaryMetricName) {
+        return null;
+      }
+      return buildMetricChartWidget({
+        metricName: primaryMetricName,
+        title: singleScopedServiceName
+          ? `${primaryMetricName} · ${singleScopedServiceName}`
+          : primaryMetricName,
+        ...(singleScopedServiceName
+          ? { attributes: { "resource.service.name": singleScopedServiceName } }
+          : {}),
+      });
+    }, [primaryMetricName, singleScopedServiceName]);
+
   return (
-    <TelemetryViewer<MetricType>
-      items={metrics}
-      isLoading={isLoading || attributeFilterLoading}
-      error={error || undefined}
-      onRefresh={() => {
-        void fetchMetrics();
-      }}
-      toolbarLeadingActions={
-        !isScoped ? (
-          <TelemetrySavedViewsControl<MetricSavedView>
-            modelType={MetricSavedView}
-            savedViewNoun="Metric"
-            explorerLabel="metrics"
-            hasInitialUrlState={hasInitialUrlState}
-            initialSavedViewId={initialUrlState.savedViewId}
-            initialStateOverrides={initialStateOverrides}
-            onSelectionChange={setSelectedSavedViewId}
-            captureCurrentState={captureCurrentState}
-            applyState={applySavedViewState}
-            onError={setError}
-            /*
-             * List-page views only. viewType is NULL on rows created
-             * before the explorer got its own saved views — those are
-             * list views by definition, hence EqualToOrNull.
-             */
-            additionalQuery={
-              {
-                viewType: new EqualToOrNull<string>(
-                  TelemetrySavedViewType.List,
-                ),
-              } as Query<MetricSavedView>
+    <>
+      <TelemetryViewer<MetricType>
+        items={displayMetrics}
+        isLoading={isLoading || attributeFilterLoading}
+        error={error || undefined}
+        onRefresh={() => {
+          void fetchMetrics();
+        }}
+        toolbarTrailingActions={
+          <TelemetryExplorerActionBar
+            testIdPrefix="metrics"
+            onCreateMonitor={
+              canCreateMonitor ? navigateToCreateMonitor : undefined
             }
-            additionalSaveFields={
-              {
-                viewType: TelemetrySavedViewType.List,
-              } as Partial<MetricSavedView>
-            }
-          />
-        ) : undefined
-      }
-      emptyMessage="No metrics found"
-      emptyContent={
-        showsTelemetryFirstSteps({
-          hasFirstSteps: Boolean(props.offersSetupWhenEmpty),
-          isEmpty: true,
-          filterCount: activeFilters.length,
-          searchText: submittedSearch,
-        }) ? (
-          <TelemetryFirstStepsEmptyState
-            signal={TelemetryFirstStepsSignal.Metrics}
-            timeRange={timeRange}
-            onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
-              setTimeRange(value);
-              props.onTimeRangeChange?.(value);
-            }}
-          />
-        ) : undefined
-      }
-      itemLabel="metrics"
-      renderRow={(metric: MetricType): ReactElement => {
-        const name: string = metric.name || "";
-        return (
-          <MetricRow
-            metric={metric}
-            sparklinePoints={sparklineData[name]}
-            sparklineLoading={sparklineLoading}
-            lastValue={sparklineLastValue[name]}
-            valueSuffix={rowValueLabels[name]?.suffix}
-            valueUnit={
-              props.getRowValueUnit ? props.getRowValueUnit(name) : undefined
-            }
-            valueCaption={
-              rowValueLabels[name]
-                ? rowValueLabels[name]!.caption
-                : props.defaultRowValueCaption
-            }
-            serviceIds={serviceIdsToDisplay}
-            restrictServicesToIds={
-              entityScopedServiceIds
-                ? entityScopedServiceIds[name] || []
+            createMonitorTooltip="Create a metric monitor from this view."
+            onAddToDashboard={
+              canAddToDashboard
+                ? () => {
+                    setShowAddToDashboardModal(true);
+                  }
                 : undefined
             }
-            onClick={getMetricRowClickHandler({
-              metric,
-              onMetricClick: props.onMetricClick,
-              disableMetricDrillDown: props.disableMetricDrillDown,
-              navigate: handleRowClick,
-            })}
+            addToDashboardTooltip="Add a metric chart from this view to a dashboard."
+            onDeclareIncident={
+              canDeclareIncident ? navigateToDeclareIncident : undefined
+            }
+            declareIncidentTooltip="Declare an incident with this metric view's context pre-filled."
           />
-        );
-      }}
-      getRowKey={(metric: MetricType, index: number): string => {
-        return `${metric._id?.toString() || metric.name || "row"}-${index}`;
-      }}
-      // Search
-      searchValue={searchValue}
-      onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
-        setPage(1);
-      }}
-      searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
-      searchSuggestions={["name", "service"]}
-      searchAttributeSuggestions={telemetryAttributes}
-      searchValueSuggestions={attributeValues.valueSuggestions}
-      searchAttributesLoading={attributesLoading}
-      searchValuesLoading={attributeValues.isLoading}
-      searchValuesError={attributeValues.error}
-      onRetrySearchValues={attributeValues.retry}
-      searchHasNoValues={attributeValues.hasNoValues}
-      onSearchFieldValueSelect={(
-        fieldKey: string,
-        value: string,
-      ): boolean | void => {
-        /*
-         * `name` and `service` are handled via the typed search path
-         * (fragment match + service resolution), so they stay in the search
-         * string — return false so the search bar keeps the token in the
-         * input and submits the search as-is. (Setting the search state
-         * here instead doesn't work: the bar clears the token right after
-         * this callback, which empties the input and resets the submitted
-         * search, silently dropping the filter.)
-         *
-         * Anything carrying grammar — a glob, `~contains`, an any-of list,
-         * a comparison — stays in the input too. The bar resolves a typed
-         * value against the suggestion list before calling this, so a glob
-         * with exactly one matching suggestion would arrive here already
-         * replaced by that one literal value: `@k:a*` silently chipped as
-         * `@k:abc`.
-         *
-         * Everything else is a telemetry attribute — turn it into a chip
-         * with the `attributes.` prefix so it lives in `activeFilters` and
-         * is routed through the analytics query. Known-field detection is
-         * case-insensitive; the attribute key keeps its original case,
-         * because ClickHouse resolves a plain equality with a direct map
-         * subscript (`attributes['k']`) and that lookup IS case-sensitive.
-         * Only the substring and glob operators reach the backend's
-         * case-insensitive key match.
-         *
-         * For the chip branch, strip surrounding quotes so a value like
-         * `"my-value"` doesn't get stored with them. The known-field branch
-         * preserves them because the search string is re-parsed, and the
-         * parser strips them itself.
-         */
-        const lowerFieldKey: string = fieldKey.toLowerCase();
-        if (METRICS_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
-          return false;
         }
-        if (valueCarriesSearchSyntax(value)) {
-          return false;
+        toolbarLeadingActions={
+          !isScoped ? (
+            <TelemetrySavedViewsControl<MetricSavedView>
+              modelType={MetricSavedView}
+              savedViewNoun="Metric"
+              explorerLabel="metrics"
+              hasInitialUrlState={hasInitialUrlState}
+              initialSavedViewId={initialUrlState.savedViewId}
+              initialStateOverrides={initialStateOverrides}
+              onSelectionChange={setSelectedSavedViewId}
+              captureCurrentState={captureCurrentState}
+              applyState={applySavedViewState}
+              onError={setError}
+              /*
+               * List-page views only. viewType is NULL on rows created
+               * before the explorer got its own saved views — those are
+               * list views by definition, hence EqualToOrNull.
+               */
+              additionalQuery={
+                {
+                  viewType: new EqualToOrNull<string>(
+                    TelemetrySavedViewType.List,
+                  ),
+                } as Query<MetricSavedView>
+              }
+              additionalSaveFields={
+                {
+                  viewType: TelemetrySavedViewType.List,
+                } as Partial<MetricSavedView>
+              }
+            />
+          ) : undefined
         }
-        const cleanValue: string =
-          value.length >= 2 && value.startsWith('"') && value.endsWith('"')
-            ? value.slice(1, -1)
-            : value;
-        handleFacetInclude(`${ATTRIBUTE_FACET_PREFIX}${fieldKey}`, cleanValue);
-      }}
-      searchFieldAliasMap={METRICS_FIELD_ALIAS_MAP}
-      searchHelpRows={SEARCH_HELP_ROWS}
-      searchHelpCombinedExample="service:api @container.name:postgres http.server.duration"
-      // Time (drives sparkline range)
-      timeRange={timeRange}
-      onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
-        setTimeRange(value);
-        // User-initiated (the toolbar picker) — lift to a controlling host.
-        props.onTimeRangeChange?.(value);
-      }}
-      // Facets
-      showFacetSidebar={!isScoped}
-      facetData={facetData}
-      facetConfigs={facetConfigs}
-      facetLoading={facetLoading}
-      timedOutFacets={timedOutFacets}
-      facetError={facetError}
-      onRetryFacets={() => {
-        void fetchFacets();
-      }}
-      onFacetInclude={handleFacetInclude}
-      onFacetExclude={handleFacetExclude}
-      onFacetSearchChange={(facetKey: string, text: string) => {
-        setFacetSearchText(
-          (prev: Record<string, string>): Record<string, string> => {
-            if ((prev[facetKey] || "") === text) {
-              return prev;
-            }
-            const next: Record<string, string> = { ...prev };
-            if (text.length === 0) {
-              delete next[facetKey];
-            } else {
-              next[facetKey] = text;
-            }
-            return next;
-          },
-        );
-      }}
-      // Active filters
-      activeFilters={mergedActiveFilters}
-      onRemoveFilter={handleRemoveFilter}
-      onClearAllFilters={handleClearAllFilters}
-      lockedFilterSignal="metrics"
-      // No top histogram for metrics
-      showHistogram={false}
-      // Pagination
-      page={page}
-      pageSize={pageSize}
-      totalCount={totalCount}
-      onPageChange={setPage}
-      onPageSizeChange={(size: number) => {
-        setPageSize(size);
-        setPage(1);
-      }}
-    />
+        emptyMessage="No metrics found"
+        emptyContent={
+          showsTelemetryFirstSteps({
+            hasFirstSteps: Boolean(props.offersSetupWhenEmpty),
+            isEmpty: true,
+            filterCount: activeFilters.length,
+            searchText: submittedSearch,
+          }) ? (
+            <TelemetryFirstStepsEmptyState
+              signal={TelemetryFirstStepsSignal.Metrics}
+              timeRange={timeRange}
+              onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
+                setTimeRange(value);
+                props.onTimeRangeChange?.(value);
+              }}
+            />
+          ) : undefined
+        }
+        itemLabel="metrics"
+        renderGroupHeading={
+          getDisplayRowGroup
+            ? (metric: MetricType, index: number): ReactElement | null => {
+                const title: string | null = getMetricRowGroupHeading({
+                  names: displayMetrics.map((item: MetricType): string => {
+                    return item.name || "";
+                  }),
+                  index,
+                  getRowGroup: getDisplayRowGroup,
+                });
+
+                if (!title) {
+                  return null;
+                }
+
+                const group: MetricRowGroup | undefined = getDisplayRowGroup(
+                  metric.name || "",
+                );
+                const gap: MetricRowGroupGap | undefined = group
+                  ? gapsByGroup.get(group.key)
+                  : undefined;
+
+                return (
+                  <MetricRowGroupHeading
+                    title={title}
+                    gapCount={gap?.keys.length}
+                    isGapOpen={Boolean(gap && openGaps.has(gap.group.key))}
+                    onToggleGap={
+                      gap && props.renderRowGroupGap
+                        ? () => {
+                            setOpenGaps((open: Set<string>): Set<string> => {
+                              const next: Set<string> = new Set<string>(open);
+
+                              if (next.has(gap.group.key)) {
+                                next.delete(gap.group.key);
+                              } else {
+                                next.add(gap.group.key);
+                              }
+
+                              return next;
+                            });
+                          }
+                        : undefined
+                    }
+                    gapContent={
+                      gap && props.renderRowGroupGap
+                        ? props.renderRowGroupGap(gap)
+                        : undefined
+                    }
+                  />
+                );
+              }
+            : undefined
+        }
+        renderRow={(metric: MetricType): ReactElement | null => {
+          const name: string = metric.name || "";
+
+          // A section's stand-in: its heading says it all.
+          if (isMetricRowGroupGapName(name)) {
+            return null;
+          }
+
+          return (
+            <MetricRow
+              metric={metric}
+              sparklinePoints={sparklineData[name]}
+              sparklineLoading={sparklineLoading}
+              lastValue={sparklineLastValue[name]}
+              valueSuffix={rowValueLabels[name]?.suffix}
+              valueUnit={
+                props.getRowValueUnit ? props.getRowValueUnit(name) : undefined
+              }
+              valueCaption={
+                rowValueLabels[name]
+                  ? rowValueLabels[name]!.caption
+                  : props.defaultRowValueCaption
+              }
+              valueCaptionSince={rowValueLabels[name]?.captionSince}
+              serviceIds={serviceIdsToDisplay}
+              restrictServicesToIds={
+                entityScopedServiceIds
+                  ? entityScopedServiceIds[name] || []
+                  : undefined
+              }
+              onClick={getMetricRowClickHandler({
+                metric,
+                onMetricClick: props.onMetricClick,
+                disableMetricDrillDown: props.disableMetricDrillDown,
+                navigate: handleRowClick,
+              })}
+            />
+          );
+        }}
+        getRowKey={(metric: MetricType, index: number): string => {
+          return `${metric._id?.toString() || metric.name || "row"}-${index}`;
+        }}
+        // Search
+        searchValue={searchValue}
+        onSearchChange={setSearchValue}
+        onSearchSubmit={() => {
+          setSubmittedSearch(searchValue);
+          setPage(1);
+        }}
+        searchPlaceholder="Search metrics — e.g. name:http.server.* service:api @container.name:postgres"
+        searchSuggestions={["name", "service"]}
+        searchAttributeSuggestions={telemetryAttributes}
+        searchValueSuggestions={attributeValues.valueSuggestions}
+        searchAttributesLoading={attributesLoading}
+        searchValuesLoading={attributeValues.isLoading}
+        searchValuesError={attributeValues.error}
+        onRetrySearchValues={attributeValues.retry}
+        searchHasNoValues={attributeValues.hasNoValues}
+        onSearchFieldValueSelect={(
+          fieldKey: string,
+          value: string,
+        ): boolean | void => {
+          /*
+           * `name` and `service` are handled via the typed search path
+           * (fragment match + service resolution), so they stay in the search
+           * string — return false so the search bar keeps the token in the
+           * input and submits the search as-is. (Setting the search state
+           * here instead doesn't work: the bar clears the token right after
+           * this callback, which empties the input and resets the submitted
+           * search, silently dropping the filter.)
+           *
+           * Anything carrying grammar — a glob, `~contains`, an any-of list,
+           * a comparison — stays in the input too. The bar resolves a typed
+           * value against the suggestion list before calling this, so a glob
+           * with exactly one matching suggestion would arrive here already
+           * replaced by that one literal value: `@k:a*` silently chipped as
+           * `@k:abc`.
+           *
+           * Everything else is a telemetry attribute — turn it into a chip
+           * with the `attributes.` prefix so it lives in `activeFilters` and
+           * is routed through the analytics query. Known-field detection is
+           * case-insensitive; the attribute key keeps its original case,
+           * because ClickHouse resolves a plain equality with a direct map
+           * subscript (`attributes['k']`) and that lookup IS case-sensitive.
+           * Only the substring and glob operators reach the backend's
+           * case-insensitive key match.
+           *
+           * For the chip branch, strip surrounding quotes so a value like
+           * `"my-value"` doesn't get stored with them. The known-field branch
+           * preserves them because the search string is re-parsed, and the
+           * parser strips them itself.
+           */
+          const lowerFieldKey: string = fieldKey.toLowerCase();
+          if (METRICS_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
+            return false;
+          }
+          if (valueCarriesSearchSyntax(value)) {
+            return false;
+          }
+          const cleanValue: string =
+            value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+              ? value.slice(1, -1)
+              : value;
+          handleFacetInclude(
+            `${ATTRIBUTE_FACET_PREFIX}${fieldKey}`,
+            cleanValue,
+          );
+        }}
+        searchFieldAliasMap={METRICS_FIELD_ALIAS_MAP}
+        searchHelpRows={SEARCH_HELP_ROWS}
+        searchHelpCombinedExample="service:api @container.name:postgres http.server.duration"
+        // Time (drives sparkline range)
+        timeRange={timeRange}
+        onTimeRangeChange={(value: RangeStartAndEndDateTime) => {
+          setTimeRange(value);
+          // User-initiated (the toolbar picker) — lift to a controlling host.
+          props.onTimeRangeChange?.(value);
+        }}
+        // Facets
+        showFacetSidebar={!isScoped}
+        facetData={facetData}
+        facetConfigs={facetConfigs}
+        facetLoading={facetLoading}
+        timedOutFacets={timedOutFacets}
+        facetError={facetError}
+        onRetryFacets={() => {
+          void fetchFacets();
+        }}
+        onFacetInclude={handleFacetInclude}
+        onFacetExclude={handleFacetExclude}
+        onFacetSearchChange={(facetKey: string, text: string) => {
+          setFacetSearchText(
+            (prev: Record<string, string>): Record<string, string> => {
+              if ((prev[facetKey] || "") === text) {
+                return prev;
+              }
+              const next: Record<string, string> = { ...prev };
+              if (text.length === 0) {
+                delete next[facetKey];
+              } else {
+                next[facetKey] = text;
+              }
+              return next;
+            },
+          );
+        }}
+        // Active filters
+        activeFilters={mergedActiveFilters}
+        onRemoveFilter={handleRemoveFilter}
+        onClearAllFilters={handleClearAllFilters}
+        lockedFilterSignal="metrics"
+        // No top histogram for metrics
+        showHistogram={false}
+        // Pagination
+        page={page}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        onPageChange={setPage}
+        onPageSizeChange={(size: number) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+      />
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildMetricsDashboardComponent}
+          emptyMessage="No metrics are shown yet to add to a dashboard."
+          defaultNewDashboardName="Metrics Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
+    </>
   );
 };
 

@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#steps
 import { describe, expect, test } from "@jest/globals";
 import path from "path";
 import {
@@ -140,7 +141,7 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
     ]);
   });
 
-  test("folds the description, Additional Parameters and the cost per million tokens at the end of Connection", () => {
+  test("folds the description, Additional Parameters, the response timeout and the cost per million tokens at the end of Connection", () => {
     expect(
       keysOf(
         form.fields.filter((field: FormFieldFacts): boolean => {
@@ -161,11 +162,13 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
       "name",
       "description",
       "additionalParams",
+      "requestTimeoutInSeconds",
       "costPerMillionTokensInUSDCents",
     ]);
     expect(keysOf(foldedFields(form))).toEqual([
       "description",
       "additionalParams",
+      "requestTimeoutInSeconds",
       "costPerMillionTokensInUSDCents",
     ]);
     expectOneAdvancedSection(form);
@@ -279,7 +282,7 @@ describe("Admin Dashboard > Project > Users > Invite User", () => {
       "hasAcceptedInvitation",
     ]);
     expect(foldedFields(form)).toEqual([]);
-    // The name only for an address with no account yet.
+    // The name only for a whole address, never for a person picked.
     expect(
       form.fields
         .filter((field: FormFieldFacts): boolean => {
@@ -298,7 +301,12 @@ describe("Admin Dashboard > Project > Users > Invite User", () => {
     );
 
     expect(dashboardInvite.hasSteps).toBe(false);
-    expect(keysOf(dashboardInvite.fields)).toEqual(["email", "name", "team"]);
+    expect(keysOf(dashboardInvite.fields)).toEqual([
+      "email",
+      "name",
+      "team",
+      "phone",
+    ]);
   });
 });
 

@@ -36,8 +36,8 @@ Udforskeren har fem faner:
 
 ## Før du begynder
 
-- **Protokoller, der ankommer.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fanen **Opsætningsvejledning** viser konfigurationen til dit sprog eller din collector.
-- **En rolle, der må læse telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en brugerdefineret rolle med tilladelsen Read Telemetry Service Log. Dens omfang afgør, hvis protokoller du ser: se [Telemetri](/docs/permissions/index#telemetri).
+- **Protokoller, der ankommer.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fanen **Opsætningsvejledning** viser konfigurationen til dit sprog eller din collector. Indtil de første data kommer, tilbyder denne side **Guidet opsætning**, som fører dig fra dine første protokoller, metrikker og spor til advarsler om dem, ved siden af **Send dine første protokoller**, opsætningsguiden alene. For at tjekke endpointet og din nøgle, før du sætter en app op, skal du åbne **Send en testprotokol** i vejledningens første trin: det sender én protokol fra tjenesten `oneuptime-test`, som du kan slette bagefter.
+- **En rolle, der må læse telemetri.** Projektejer, Projektadministrator, Projektmedlem, Seer, Telemetriadministrator, Telemetrimedlem eller Telemetriseer, eller en brugerdefineret rolle med tilladelsen Read Logs. Dens omfang afgør, hvis protokoller du ser: se [Telemetri](/docs/permissions/index#telemetri).
 
 ## Find en protokollinje
 
@@ -63,7 +63,7 @@ Klik på en værdi i sidepanelet **Filtre** for at tilføje den som en chip: en 
 Klik på en række. Dens detaljer åbner ved siden af listen.
 :::
 
-Din søgning, dine chips og tidsintervallet gemmes i sidens adresse, så en genindlæsning, et bogmærke eller et delt link åbner de samme protokoller.
+Din søgning, dine chips og tidsintervallet gemmes i sidens adresse, så en genindlæsning, et bogmærke eller et delt link åbner de samme protokoller. Et link til én loglinje, såsom **Vis loglinje** på en sikkerhedsbegivenhed, åbner den linje over listen, læst med dine egne tilladelser. **Kopiér link** i en linjes detaljer kopierer sådan et link, med listen, du kopierede det fra, under linjen, over det samme tidsinterval. Hver række i listen har også **Kopiér link**, ved siden af beskeden, så du kan kopiere en linjes link uden at åbne den.
 
 ## Læs en protokol
 
@@ -112,13 +112,15 @@ Gemte visninger hører til projektet, så alle i det ser de samme visninger, og 
 
 ## Vis dine protokoller i diagrammer
 
-Skift listen til **Analyser** for at tælle protokoller i stedet for at læse dem. Vælg en tidsserie, en topliste eller en tabel; tæl hver protokol eller de unikke værdier i ét felt; og gruppér efter alvorlighed, tjeneste, spor, span eller en vilkårlig attribut og derefter efter et andet felt. En topliste eller en tabel viser de øverste 5, 10, 25 eller 50 grupper.
+Skift listen til **Analyser** for at vise protokoller i diagrammer i stedet for at læse dem. Vælg en tidsserie, en topliste eller en tabel, og hvad den måler: hver protokol talt, de unikke værdier i ét felt, eller summen, gennemsnittet, medianen, P90, P95, P99, minimum eller maksimum af en numerisk attribut, som P95 af `duration_ms`. Gruppér efter alvorlighed, tjeneste, spor, span eller en vilkårlig attribut og derefter efter et andet felt. En topliste eller en tabel viser de øverste 5, 10, 25 eller 50 grupper.
+
+En numerisk attribut læses kun, hvor dens værdi er et tal: et heltal eller et decimaltal, med eller uden fortegn, i videnskabelig notation eller ej, som `42`, `-7`, `3.14` eller `1e3`. En protokol uden attributten, eller med noget andet i den, som `12ms` eller `n/a`, udelades i stedet for at blive læst som 0. En percentil beregnes ud fra op til 8.192 værdier pr. punkt, så et punkt med flere protokoller har et nært skøn i stedet for den nøjagtige værdi.
 
 Klik på **Liste** for at gå tilbage til selve linjerne.
 
 ## Åbn tilhørende spor og metrikker
 
-Knapperne **Spor** og **Metrikker** ved siden af **Gemte visninger** åbner [Sporudforsker](/docs/telemetry/traces-explorer) eller [Måleudforsker](/docs/telemetry/metrics-explorer) for det samme tidsvindue, med så meget af din filtrering, som den udforsker kan bruge. Peg på en knap for at se, hvad den ikke kan tage med.
+Knapperne **Spor** og **Metrikker** ved siden af **Gemte visninger** åbner [Sporudforsker](/docs/telemetry/traces-explorer) eller [Metrikudforsker](/docs/telemetry/metrics-explorer) for det samme tidsvindue, med så meget af din filtrering, som den udforsker kan bruge. Peg på en knap for at se, hvad den ikke kan tage med.
 
 ## Indsigter i protokoller
 
@@ -141,7 +143,7 @@ OneUptime opretter tre slags fund:
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
-| **Fejllog** | En tjeneste loggede den samme meddelelse med Error eller Fatal 20 gange eller mere i timen, en meddelelse med egne ord og uden undtagelse. En meddelelse, der logges med en undtagelse eller med en stakspore i, følges i stedet i [Undtagelsessporing](/docs/telemetry/exceptions). | Retter årsagen til, at fejlen logges, eller logger den på det niveau, den fortjener. |
+| **Fejllog** | En tjeneste loggede den samme meddelelse med Error eller Fatal 20 gange eller mere i timen, en meddelelse med egne ord og uden undtagelse. En meddelelse, der logges med en undtagelse eller med en stakspore i, følges i stedet i [Undtagelser](/docs/telemetry/exceptions). | Retter årsagen til, at fejlen logges, eller logger den på det niveau, den fortjener. |
 | **Manglende logning** | Mindst 20 af en operations spans fejlede i timen, 5 % eller flere af dem, mens mindst 100 af tjenestens logs bærer et sporings-id, og ingen af operationens 20 seneste fejlede forespørgsler skrev en loglinje. Eller en tjeneste sendte 500 logs eller flere og 100 spans eller flere i timen, og under 1 % af dens logs bærer et sporings-id. | Logger fejlen, hvor den sker, eller får tjenestens logs til at bære sporings-id'et. |
 | **Støjende log** | Én meddelelse logget under Error udgør 25 % eller mere af en tjenestes linjer i timen, omkring 10.000 linjer eller flere. | Logger linjen mindre: med Debug, én gang pr. batch eller slet ikke. |
 
@@ -170,7 +172,7 @@ Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den 
 ### Se, hvad den gjorde
 
 - **Protokoller → AI → Indsigter** viser, hvad OneUptime fandt, hvert fund med sine beviser og **Åbn i Protokoller**, som åbner de linjer, det handler om, fra den time, det blev fundet i, i **Seer**. En fejl, der ikke skriver nogen loglinje, har ingen linjer at åbne: **Åbn i Spor** åbner i stedet dens fejlede spans. For en fejllog opretter **Opret monitor** en logmonitor, der tæller meddelelsens linjer.
-- **Protokoller → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver. En afsluttet undersøgelse siger også, hvad OneUptime AI fandt, såsom årsagen til en fejl uden for koden, og derfor fik den fejllog ingen pull request af sig selv.
+- **Protokoller → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver. En afsluttet undersøgelse siger også, hvad OneUptime AI fandt, såsom årsagen til en fejl uden for koden, og derfor fik den fejllog ingen pull request af sig selv. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
 - I Kode siger opgaven, at OneUptime startede den, med et link til dens fund, og pull requesten siger, hvorfor den blev åbnet.
 
 ## Hvad der sker med protokoller, når de ankommer
@@ -192,6 +194,7 @@ Tryk på `?` i Seer for at se dem.
 | --- | --- |
 | `j` / `k` | Gå til næste eller forrige protokol. |
 | Enter | Åbn eller luk den valgte protokol. |
+| `l` | Kopiér et link til den valgte protokol. |
 | Esc | Luk detaljepanelet. |
 | `/` | Hop til søgefeltet. |
 | ⌘ + Enter eller Ctrl + Enter | Anvend søgningen. |

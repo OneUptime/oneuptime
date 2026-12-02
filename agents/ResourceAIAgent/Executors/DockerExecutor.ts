@@ -82,7 +82,12 @@ import {
  * does not speak, a swarm worker) come with what the operator should change.
  */
 
-// The docker CLI in the agent image (Alpine's docker-cli package).
+/*
+ * The docker CLI in the agent image: Docker's own static release, which
+ * Dockerfile.tpl checks against a pinned digest and puts where Alpine's
+ * docker-cli package put it (Alpine's is built with a Go that has known
+ * vulnerabilities, #10383).
+ */
 export const DOCKER_BINARY: string = "/usr/bin/docker";
 
 // The program the policy tiers and the output belongs to.
@@ -133,55 +138,89 @@ export const DOCKER_INFO_PROBE_ARGS: ReadonlyArray<string> = [
  * they run (a swarm manager can run the Docker host collector too).
  */
 export const ONEUPTIME_DOCKER_AGENT_CONTAINER_NAMES: ReadonlyArray<string> = [
-  // agents/DockerAgent
+  /*
+   * agents/DockerAgent: the collector, the check of its config that runs
+   * once before it starts (and stays, exited), the AI agent
+   */
   "oneuptime-docker-agent",
+  "oneuptime-docker-agent-config-check",
   "oneuptime-docker-ai-agent",
-  // agents/PodmanAgent
+  // agents/PodmanAgent: likewise
   "oneuptime-podman-agent",
+  "oneuptime-podman-agent-config-check",
   "oneuptime-podman-ai-agent",
-  // agents/DockerSwarmAgent: the collector, its inventory sidecar, the AI agent
+  /*
+   * agents/DockerSwarmAgent: the collector, its config check, its inventory
+   * sidecar, the AI agent
+   */
   "oneuptime-docker-swarm-agent",
+  "oneuptime-docker-swarm-agent-config-check",
   "oneuptime-docker-swarm-inventory",
   "oneuptime-docker-swarm-ai-agent",
 ];
 
 /*
  * OneUptime's other agents, which may share this engine: the Host AI agent,
- * the Ceph, Proxmox, VMware, OpenStack and Storage Array collectors and their
- * AI agents (named by their docker-compose.yml files), and the database agent's
- * collector and AI agent, which Compose names after the install directory
- * (<project>-oneuptime-database-agent-1), hence the globs - as it names the
- * Storage Array agent's Pure exporter sidecars (<project>-pure-fa-exporter-1).
- * OneUptime AI never changes them either.
+ * the Ceph, Proxmox, VMware, OpenStack, Storage Array and XCP-ng collectors
+ * and their AI agents (named by their docker-compose*.yml files), and the
+ * database agent's collector and AI agent, which Compose names after the
+ * install directory (<project>-oneuptime-database-agent-1), hence the globs -
+ * as it names the Storage Array agent's exporter and syslog sidecars
+ * (<project>-pure-fa-exporter-1). A second Storage Array, XCP-ng, Ceph,
+ * Proxmox, VMware or OpenStack agent on the same machine runs under names of
+ * its own (its .env's STORAGE_ARRAY_AGENT_CONTAINER_NAME,
+ * XCP_NG_AGENT_CONTAINER_NAME, CEPH_AGENT_CONTAINER_NAME and the others,
+ * #11168, #11434), which install.sh derives from these, keeping them in the
+ * name (oneuptime-pve-exporter-cluster2), unless someone exports another:
+ * whatever it is, the container is still its Compose service's, which
+ * parseDockerTargetInspect reads from its labels and run() holds to these
+ * names too, the sidecars' services among them (pve-exporter,
+ * openstack-exporter). OneUptime AI never changes them either.
  */
 export const ONEUPTIME_OTHER_AGENT_CONTAINER_NAMES: ReadonlyArray<string> = [
   // agents/HostAIAgent
   "oneuptime-host-ai-agent",
-  // agents/CephAgent
-  "oneuptime-ceph-agent",
-  "oneuptime-ceph-ai-agent",
-  // agents/ProxmoxAgent: the collector, its exporter, the AI agent
-  "oneuptime-proxmox-agent",
-  "oneuptime-pve-exporter",
-  "oneuptime-proxmox-ai-agent",
-  // agents/VMwareAgent
-  "oneuptime-vmware-agent",
-  "oneuptime-vmware-ai-agent",
-  // agents/OpenStackAgent: the collector, its exporters, the AI agent
-  "oneuptime-openstack-agent",
-  "oneuptime-openstack-exporter",
-  "oneuptime-openstack-quota-exporter",
-  "oneuptime-openstack-database-exporter",
-  "oneuptime-openstack-worker-state-exporter",
-  "oneuptime-openstack-ai-agent",
+  /*
+   * agents/CephAgent, agents/ProxmoxAgent, agents/VMwareAgent and
+   * agents/OpenStackAgent: every container of theirs, its collector, its AI
+   * agent and its sidecars (Proxmox's API failover and exporter, OpenStack's
+   * exporters and its log-only and trace-only collectors), under its default
+   * name or the one install.sh names a second agent's beside it
+   * (oneuptime-pve-exporter-cluster2): one glob each, as the protected
+   * targets OneUptime accepts are 64, these and ONEUPTIME_AI_PROTECTED_TARGETS
+   * together. The sidecars' Compose services, which their names do not
+   * start with, protect them under any name someone exports.
+   */
+  "*oneuptime-ceph-*",
+  "*oneuptime-proxmox-*",
+  "*oneuptime-pve-*",
+  "pve-api-failover",
+  "pve-exporter",
+  "*oneuptime-vmware-*",
+  "*oneuptime-openstack-*",
+  "openstack-*exporter",
+  /*
+   * agents/XcpNgAgent: the collector and the AI agent. A second Xen
+   * Orchestra's collector and AI agent, or the AI agent of a second pool, run
+   * under container names of their own, which keep these in them.
+   */
+  "oneuptime-xcp-ng-agent",
+  "*oneuptime-xcp-ng-agent*",
+  "oneuptime-xcp-ng-ai-agent",
+  "*oneuptime-xcp-ng-ai-agent*",
   /*
    * agents/StorageArrayAgent: the collector (a second array's agent, in a
-   * folder of its own, renames it), and Pure's exporters, one per install
+   * folder of its own, has a name of its own), and the exporters and the
+   * syslog collector Compose names after each install's directory: Pure's,
+   * Dell's, PowerStore's syslog and NetApp Harvest
    */
   "oneuptime-storage-array-agent",
   "*oneuptime-storage-array-agent*",
   "*pure-fa-exporter*",
   "*pure-fb-exporter*",
+  "*powerstore-exporter*",
+  "*powerstore-syslog*",
+  "*netapp-harvest*",
   // agents/DatabaseAgent: Compose services, one install per database
   "*oneuptime-database-agent*",
   "*oneuptime-database-ai-agent*",
@@ -190,6 +229,13 @@ export const ONEUPTIME_OTHER_AGENT_CONTAINER_NAMES: ReadonlyArray<string> = [
 // Labels on the agent's own container that name what it belongs to.
 const SWARM_SERVICE_NAME_LABEL: string = "com.docker.swarm.service.name";
 const STACK_NAMESPACE_LABEL: string = "com.docker.stack.namespace";
+
+/*
+ * The label docker compose puts on every container it makes: the service it
+ * made it for, whatever the container is named (container_name, or
+ * <project>-<service>-<n>).
+ */
+const COMPOSE_SERVICE_LABEL: string = "com.docker.compose.service";
 
 // A full container id, as docker and podman write it.
 const CONTAINER_ID_PATTERN: RegExp = /^[0-9a-f]{64}$/;
@@ -539,7 +585,11 @@ export interface DockerTargetIdentity {
    * leading "/"), a service's name, a node's name and host name.
    */
   names: Array<string>;
-  // The swarm service a container is a task of, when it is one.
+  /*
+   * What a container belongs to: the swarm service it is a task of, and the
+   * Compose service it was made for - which stays the same when someone
+   * gives the container a name of its own.
+   */
   memberOf: Array<string>;
   /*
    * What the object's state says about the change (describeDockerTargetStateRefusal);
@@ -648,6 +698,7 @@ export function parseDockerTargetInspect(data: {
 
       if (labels) {
         addName(memberOf, labels[SWARM_SERVICE_NAME_LABEL]);
+        addName(memberOf, labels[COMPOSE_SERVICE_LABEL]);
       }
 
       // Only what the engine said is recorded.
@@ -1209,7 +1260,7 @@ export default class DockerExecutor implements ResourceExecutor {
     ) {
       return {
         refusal: `${refused}: "${guarded.displayCommand}" changes the ${
-          AI_RESOURCE_TYPE_INFO[guarded.resourceType].displayName
+          AI_RESOURCE_TYPE_INFO[guarded.resourceType].sentenceName
         }, and the agent has not yet been able to look up its own container (${(
           this.getOwnContainerId() || ""
         ).slice(0, 12)}) on the ${getEngineLabel(
@@ -1381,10 +1432,12 @@ export default class DockerExecutor implements ResourceExecutor {
    * "oneuptime-docker-agent" does; a swarm service or node goes by its id
    * too). So each target is looked up on the engine (`docker
    * container|service|node inspect`) and its id and every name it goes by —
-   * and, for a container, the swarm service it is a task of — are held to
-   * the protected targets; with ONEUPTIME_AI_WRITE_TARGETS set, one of the
-   * object's own names must be inside it too. A target the engine cannot
-   * resolve is refused: the agent never changes what it cannot identify.
+   * and, for a container, the swarm service it is a task of and the Compose
+   * service it was made for, so a OneUptime agent's container given a name
+   * of its own is still protected — are held to the protected targets; with
+   * ONEUPTIME_AI_WRITE_TARGETS set, one of the object's own names must be
+   * inside it too. A target the engine cannot resolve is refused: the agent
+   * never changes what it cannot identify.
    * The refusal (or null) is returned, never thrown.
    */
   private async checkResolvedTargets(data: {
@@ -1829,7 +1882,7 @@ export default class DockerExecutor implements ResourceExecutor {
         this.getDockerHost().dockerHost,
       )} is ${engine === "podman" ? "Podman" : "Docker"}, but this agent serves a ${
         resourceType
-          ? AI_RESOURCE_TYPE_INFO[resourceType].displayName
+          ? AI_RESOURCE_TYPE_INFO[resourceType].sentenceName
           : "container host"
       }. Check ONEUPTIME_AI_AGENT_RESOURCE_TYPE and ${DOCKER_HOST_ENV}.`,
     );

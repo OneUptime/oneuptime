@@ -1,11 +1,13 @@
 import AIConversation from "Common/Models/DatabaseModels/AIConversation";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import { movePageDock, usePageDock } from "Common/UI/Utils/PageDock";
 import { usePageInert } from "Common/UI/Utils/PageInert";
 import { usePageScrollLock } from "Common/UI/Utils/PageScrollLock";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -20,7 +22,12 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import EventName from "../../Utils/EventName";
 import AIChatUnavailableView from "./AIChatUnavailableView";
+import {
+  ASK_AI_CODE_HANDOFF_LABEL,
+  buildCodeHandoffRoute,
+} from "./AskAiCodeHandoff";
 import AskAiConversation from "./AskAiConversation";
+import AskAiDocsResults from "./AskAiDocsResults";
 import AskAiHistory from "./AskAiHistory";
 import AskAiMark, { AskAiMarkSize } from "./AskAiMark";
 import {
@@ -54,6 +61,8 @@ import {
   PAGE_START_ALIGN_CLASS_NAME,
 } from "./TitleDirection";
 import { useAiChat, UseAiChat } from "./useAiChat";
+import { loadChartWidget } from "./Widgets/LazyChartWidget";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * ASK AI, BESIDE THE PAGE.
@@ -421,17 +430,38 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
         ? activeConversation.title
         : (translator.translateText("Ask AI") as string);
 
+  const codeHandoffRoute: Route | null =
+    chat.pageContext && chat.isPageContextAttached
+      ? buildCodeHandoffRoute(chat.pageContext, translator)
+      : null;
+
   const contextChip: ReactElement | undefined = chat.pageContext ? (
-    <PageContextChip
-      context={chat.pageContext}
-      isAttached={chat.isPageContextAttached}
-      onAttach={() => {
-        chat.setIsPageContextAttached(true);
-      }}
-      onDetach={() => {
-        chat.setIsPageContextAttached(false);
-      }}
-    />
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <PageContextChip
+        context={chat.pageContext}
+        isAttached={chat.isPageContextAttached}
+        onAttach={() => {
+          chat.setIsPageContextAttached(true);
+        }}
+        onDetach={() => {
+          chat.setIsPageContextAttached(false);
+        }}
+      />
+      {codeHandoffRoute ? (
+        <Link
+          to={codeHandoffRoute}
+          data-testid="ask-ai-code-handoff"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700 transition-colors hover:bg-violet-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+        >
+          <Icon icon={IconProp.Code} className="h-3.5 w-3.5 flex-shrink-0" />
+          <span className="truncate">
+            {translator.translateText(ASK_AI_CODE_HANDOFF_LABEL)}
+          </span>
+        </Link>
+      ) : (
+        <></>
+      )}
+    </div>
   ) : undefined;
 
   const controls: ReactElement = (
@@ -454,19 +484,17 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
         value={chat.permissionMode}
         onChange={chat.setPermissionMode}
         disabled={chat.isWorking}
-        menuAlign="left"
+        menuAlign="start"
       />
     </>
   );
 
   /*
    * The pill above the box says what the question is about; the box only
-   * asks for it.
+   * asks for it. In English: ChatInput looks it up, once (#7682).
    */
   const placeholder: string | undefined =
-    view === "conversation"
-      ? (translator.translateText("Ask a follow-up…") as string)
-      : undefined;
+    view === "conversation" ? translationKey("Ask a follow-up…") : undefined;
 
   const errorBanner: ReactElement = chat.error ? (
     <div
@@ -477,7 +505,9 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
       <div className="flex h-5 flex-shrink-0 items-center">
         <Icon icon={IconProp.Error} className="h-3.5 w-3.5 text-rose-500" />
       </div>
-      <span className="min-w-0 flex-1 break-words">{chat.error}</span>
+      <span className="min-w-0 flex-1 break-words">
+        <ErrorInSentence message={chat.error} showWhereToLook={true} />
+      </span>
       <button
         type="button"
         title={translator.translateText("Dismiss")}
@@ -498,6 +528,18 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
   const composer: ReactElement = (
     <>
       {errorBanner}
+      {/*
+       * A question the server would not take - over a limit, too busy -
+       * still finds its docs, under why (#7063).
+       */}
+      {chat.error && chat.refusedQuestion ? (
+        <AskAiDocsResults
+          question={chat.refusedQuestion}
+          className="mb-2 rounded-lg border border-gray-200 bg-white px-3 py-2.5"
+        />
+      ) : (
+        <></>
+      )}
       <ChatInput
         value={chat.inputValue}
         onChange={chat.setInputValue}
@@ -671,7 +713,14 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {view === "unavailable" && chat.unavailableReason ? (
             <div className="flex min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <AIChatUnavailableView reason={chat.unavailableReason} />
+              {/*
+               * The question Ask AI was opened with is looked up in the
+               * docs, above why Ask AI cannot answer it (#7063).
+               */}
+              <AIChatUnavailableView
+                reason={chat.unavailableReason}
+                question={chat.inputValue}
+              />
             </div>
           ) : (
             <></>
@@ -1034,6 +1083,18 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
   // Lets the header's Ask AI show whether it is open (AskAiEvents).
   useEffect(() => {
     publishIsAskAiOpen(isOpen);
+  }, [isOpen]);
+
+  /*
+   * An answer may draw a chart, whose code is a file of its own
+   * (LazyChartWidget): asked for as the panel opens, it is there by the time
+   * an answer is. A file that does not arrive is asked for again where a
+   * chart is drawn, which says so.
+   */
+  useEffect(() => {
+    if (isOpen) {
+      loadChartWidget().catch((): void => {});
+    }
   }, [isOpen]);
 
   useEffect(() => {

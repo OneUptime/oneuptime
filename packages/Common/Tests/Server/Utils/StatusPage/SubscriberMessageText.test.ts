@@ -1,3 +1,4 @@
+import { StateListType } from "../../../../Utils/StateOrder";
 import { describe, expect, test } from "@jest/globals";
 import { getServerTranslator } from "../../../../Server/Utils/ServerTranslation";
 import SubscriberMessageText, {
@@ -7,6 +8,7 @@ import SubscriberMessageText, {
   SubscriberSmsText,
 } from "../../../../Server/Utils/StatusPage/SubscriberMessageText";
 import { READER_LANGUAGE_CODES } from "../../../../Types/ReaderLanguage";
+import { isRightToLeftLanguage } from "../../../../Types/ReadingDirection";
 import {
   createTranslator,
   Translator,
@@ -27,6 +29,7 @@ import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 const ENGLISH: Translator = createTranslator(undefined, "en");
 const GERMAN: Translator = getServerTranslator("de");
 const PERSIAN: Translator = getServerTranslator("fa");
+const ARABIC: Translator = getServerTranslator("ar");
 const JAPANESE: Translator = getServerTranslator("ja");
 
 const DETAILS_URL: string =
@@ -42,7 +45,10 @@ const incidentCreatedSms: (translator: Translator) => string = (
     sentences: [
       translator.translateTemplate(SubscriberSmsText.incidentCreated, {
         title: "Checkout is down",
-        severity: SubscriberMessageText.stateName("Major Incident"),
+        severity: SubscriberMessageText.stateName(
+          StateListType.IncidentSeverity,
+          "Major Incident",
+        ),
         statusPageName: "Acme Status",
         resources: "Checkout API",
       }),
@@ -69,7 +75,10 @@ describe("the text messages", () => {
     expect(
       GERMAN.translateTemplate(SubscriberSmsText.incidentCreated, {
         title: "Checkout",
-        severity: SubscriberMessageText.stateName("Sev 1 - Customer facing"),
+        severity: SubscriberMessageText.stateName(
+          StateListType.IncidentSeverity,
+          "Sev 1 - Customer facing",
+        ),
         statusPageName: "Acme",
         resources: "API",
       }),
@@ -184,7 +193,7 @@ describe("the Slack and Microsoft Teams messages", () => {
         SubscriberChatText.severity,
         "Majeur",
       ).toString(),
-    ).toBe("**Gravité :** Majeur");
+    ).toBe("**Gravité\u00A0:** Majeur");
     expect(
       SubscriberMessageText.chatLine(
         getServerTranslator("zh-CN"),
@@ -332,7 +341,7 @@ ${SubscriberMessageText.asMarkdown("We rolled back.")}
         "",
         "You will receive real-time notifications for:",
         "• Incidents and outages ",
-        "• Scheduled maintenance events  ",
+        "• Maintenance events  ",
         "• Service announcements",
         "• Status updates",
         "",
@@ -362,6 +371,214 @@ ${SubscriberMessageText.asMarkdown("We rolled back.")}
 
       expect([key, message.includes(key)]).toEqual([key, false]);
     }
+  });
+});
+
+/*
+ * SLACK AND TEAMS, READ FROM THE RIGHT.
+ *
+ * A Persian subscriber's chat message lays each line out from the right. A
+ * value after its label - a resource the team named "API (EU)", an English
+ * description - had its closing bracket or full stop drawn at its start.
+ * Each value is now isolated (FSI ... PDI), as a server sentence's values
+ * are; in every other language the line is the one it always was.
+ */
+describe("a chat line's value, for a reader of a language read from the right", () => {
+  const FSI: string = "\u{2068}";
+  const PDI: string = "\u{2069}";
+
+  test("in Persian a value is isolated after its label", () => {
+    expect(
+      SubscriberMessageText.chatLine(
+        PERSIAN,
+        SubscriberChatText.resourcesAffected,
+        "API (EU)",
+      ).toString(),
+    ).toBe(`**منابع تحت تأثیر:** ${FSI}API (EU)${PDI}`);
+    expect(
+      SubscriberMessageText.chatLine(
+        PERSIAN,
+        SubscriberChatText.severity,
+        SubscriberMessageText.nameInLanguage(
+          PERSIAN,
+          StateListType.IncidentSeverity,
+          "Major Incident",
+        ),
+      ).toString(),
+    ).toBe(
+      `**شدت:** ${FSI}${SubscriberMessageText.nameInLanguage(PERSIAN, StateListType.IncidentSeverity, "Major Incident")}${PDI}`,
+    );
+  });
+
+  // Arabic is read from the right too, so it gets the same isolates.
+  test("in Arabic a value is isolated after its label, as in Persian", () => {
+    expect(
+      SubscriberMessageText.chatLine(
+        ARABIC,
+        SubscriberChatText.resourcesAffected,
+        "API (EU)",
+      ).toString(),
+    ).toBe(`**الموارد المتأثرة:** ${FSI}API (EU)${PDI}`);
+    expect(
+      SubscriberMessageText.chatLine(
+        ARABIC,
+        SubscriberChatText.severity,
+        SubscriberMessageText.nameInLanguage(
+          ARABIC,
+          StateListType.IncidentSeverity,
+          "Major Incident",
+        ),
+      ).toString(),
+    ).toBe(`**الخطورة:** ${FSI}حادثة كبرى${PDI}`);
+    expect(
+      SubscriberMessageText.chatValue(
+        ARABIC,
+        SubscriberMessageText.asMarkdown("Payments fail (EU)."),
+      ).toString(),
+    ).toBe(`${FSI}Payments fail (EU).${PDI}`);
+  });
+
+  test("the languages read from the right are Arabic and Persian", () => {
+    expect(
+      READER_LANGUAGE_CODES.filter((language: string): boolean => {
+        return isRightToLeftLanguage(language);
+      }).sort(),
+    ).toEqual(["ar", "fa"]);
+  });
+
+  test("a value is still escaped as a value, its marks outside the escapes", () => {
+    const line: string = SubscriberMessageText.chatLine(
+      PERSIAN,
+      SubscriberChatText.resourcesAffected,
+      "[Click](https://evil.example) # x",
+    ).toString();
+
+    expect(line).toBe(
+      mdText`**منابع تحت تأثیر:** ${`${FSI}[Click](https://evil.example) # x${PDI}`}`.toString(),
+    );
+    expect(line.startsWith("**منابع تحت تأثیر:** \u{2068}")).toBe(true);
+    expect(line.endsWith(PDI)).toBe(true);
+  });
+
+  test("of Markdown of several lines, only the first line - the one beside the label - is isolated", () => {
+    const description: string =
+      "Payments fail (EU).\n\n- Card payments\n- Refunds";
+
+    expect(
+      SubscriberMessageText.chatLine(
+        PERSIAN,
+        SubscriberChatText.description,
+        SubscriberMessageText.asMarkdown(description),
+      ).toString(),
+    ).toBe(
+      `**توضیحات:** ${FSI}Payments fail (EU).${PDI}\n\n- Card payments\n- Refunds`,
+    );
+  });
+
+  test("a value that starts on the next line is left as written", () => {
+    expect(
+      SubscriberMessageText.chatValue(
+        PERSIAN,
+        SubscriberMessageText.asMarkdown("\n- Card payments"),
+      ).toString(),
+    ).toBe("\n- Card payments");
+    expect(SubscriberMessageText.chatValue(PERSIAN, "")).toBe("");
+  });
+
+  test("a link goes in as it is, one word a chat can still make a link of", () => {
+    expect(
+      SubscriberMessageText.chatValue(PERSIAN, "https://status.acme.example"),
+    ).toBe("https://status.acme.example");
+  });
+
+  test.each(
+    READER_LANGUAGE_CODES.filter((language: string): boolean => {
+      return !isRightToLeftLanguage(language);
+    }),
+  )("in %s a value is placed as it always was", (language: string) => {
+    const translator: Translator = getServerTranslator(language);
+
+    expect(
+      SubscriberMessageText.chatLine(
+        translator,
+        SubscriberChatText.resourcesAffected,
+        "API (EU)",
+      ).toString(),
+    ).toBe(
+      mdText`**${SubscriberMessageText.text(translator, SubscriberChatText.resourcesAffected)}** ${"API (EU)"}`.toString(),
+    );
+    expect(
+      SubscriberMessageText.chatValue(
+        translator,
+        SubscriberMessageText.asMarkdown("Payments fail (EU)."),
+      ).toString(),
+    ).toBe("Payments fail (EU).");
+  });
+
+  test("a Persian state change's message isolates every value of its lines", () => {
+    const message: string =
+      SubscriberMessageText.incidentStateChangeChatMessage(PERSIAN, {
+        title: "Checkout is down (EU)",
+        resourcesAffected: "Checkout API (EU)",
+        severityName: "Major Incident",
+        stateName: "Resolved",
+        statusPageUrl: STATUS_PAGE_URL,
+        unsubscribeUrl: UNSUBSCRIBE_URL,
+      });
+
+    // The heading's title, as the translator isolates a sentence's values.
+    expect(message).toContain(`${FSI}Checkout is down (EU)${PDI}`);
+    expect(message).toContain(
+      `**منابع تحت تأثیر:** ${FSI}Checkout API (EU)${PDI}`,
+    );
+    expect(message).toContain(
+      `**شدت:** ${FSI}${SubscriberMessageText.nameInLanguage(PERSIAN, StateListType.IncidentSeverity, "Major Incident")}${PDI}`,
+    );
+    expect(message).toContain(
+      `**وضعیت:** ${FSI}${SubscriberMessageText.nameInLanguage(PERSIAN, StateListType.IncidentState, "Resolved")}${PDI}`,
+    );
+  });
+
+  test("a Persian note's message isolates its values and the first line of its note", () => {
+    const message: string = SubscriberMessageText.incidentNoteChatMessage(
+      PERSIAN,
+      {
+        title: "Checkout is down",
+        sentence: SubscriberChatText.newIncidentNote,
+        resourcesAffected: "Checkout API (EU)",
+        severityName: undefined,
+        stateChangeName: "Resolved",
+        note: "We rolled back (v4.2).",
+        statusPageUrl: STATUS_PAGE_URL,
+        unsubscribeUrl: UNSUBSCRIBE_URL,
+      },
+    );
+
+    expect(message).toContain(
+      `**منابع تحت تأثیر:** ${FSI}Checkout API (EU)${PDI}`,
+    );
+    // No severity: its dash, set apart as any value is.
+    expect(message).toContain(`**شدت:** ${FSI} - ${PDI}`);
+    expect(message).toContain(
+      `**وضعیت:** ${FSI}${SubscriberMessageText.nameInLanguage(PERSIAN, StateListType.IncidentState, "Resolved")}${PDI}`,
+    );
+    // The note under its label is its own paragraph: as written.
+    expect(message).toContain("\nWe rolled back (v4.2).\n");
+  });
+
+  test("the Persian welcome sets the page's name apart in its link", () => {
+    const message: string = SubscriberMessageText.subscribedChatMessage(
+      PERSIAN,
+      {
+        statusPageName: "Acme Status (EU)",
+        statusPageUrl: STATUS_PAGE_URL,
+        unsubscribeUrl: UNSUBSCRIBE_URL,
+      },
+    );
+
+    expect(message).toContain(
+      mdText`[${`${FSI}Acme Status (EU)${PDI}`}](${STATUS_PAGE_URL})`.toString(),
+    );
   });
 });
 
@@ -413,5 +630,128 @@ describe("the email's words the senders put in", () => {
         statusPageName: "Acme",
       }),
     ).toBe("Sie haben Acme abonniert");
+  });
+});
+
+/*
+ * A NAME IS A DEFAULT BY ITS OWN LIST (#8066).
+ *
+ * The messages once read any name of any list's defaults in the reader's
+ * language: an incident state a project named "Degraded" (a default
+ * monitor status) read "Beeinträchtigt" in a German message, while the
+ * Dashboard and the incident's own page drew it as written. Each name is
+ * now read against its own list's defaults alone.
+ */
+describe("a state's or a severity's name, by its own list", () => {
+  test("an incident state named after a monitor status reads as written; the monitor status in German", () => {
+    expect(
+      SubscriberMessageText.nameInLanguage(
+        GERMAN,
+        StateListType.IncidentState,
+        "Degraded",
+      ),
+    ).toBe("Degraded");
+    expect(
+      SubscriberMessageText.nameInLanguage(
+        GERMAN,
+        StateListType.MonitorStatus,
+        "Degraded",
+      ),
+    ).toBe("Beeinträchtigt");
+  });
+
+  test("a severity named after a maintenance state, and a maintenance state named after an incident state, read as written", () => {
+    expect(
+      SubscriberMessageText.nameInLanguage(
+        GERMAN,
+        StateListType.IncidentSeverity,
+        "Ongoing",
+      ),
+    ).toBe("Ongoing");
+    expect(
+      SubscriberMessageText.nameInLanguage(
+        GERMAN,
+        StateListType.ScheduledMaintenanceState,
+        "Ongoing",
+      ),
+    ).toBe("Laufend");
+    expect(
+      SubscriberMessageText.nameInLanguage(
+        GERMAN,
+        StateListType.ScheduledMaintenanceState,
+        "Resolved",
+      ),
+    ).toBe("Resolved");
+  });
+
+  test("in a sentence, as on its own", () => {
+    const text: string = GERMAN.translateTemplate(
+      SubscriberSmsText.incidentCreated,
+      {
+        title: "Checkout",
+        severity: SubscriberMessageText.stateName(
+          StateListType.IncidentSeverity,
+          "Operational",
+        ),
+        statusPageName: "Acme",
+        resources: "API",
+      },
+    );
+
+    expect(text).toContain("Operational");
+    expect(text).not.toContain("Betriebsbereit");
+  });
+
+  test("a state change's chat message reads an incident state and severity against their own lists", () => {
+    const message: string =
+      SubscriberMessageText.incidentStateChangeChatMessage(GERMAN, {
+        title: "Checkout is down",
+        resourcesAffected: "",
+        severityName: "Scheduled",
+        stateName: "Degraded",
+        statusPageUrl: STATUS_PAGE_URL,
+        unsubscribeUrl: UNSUBSCRIBE_URL,
+      });
+
+    expect(message).toContain("**Status:** Degraded");
+    expect(message).not.toContain("Beeinträchtigt");
+    expect(message).toContain("**Schweregrad:** Scheduled");
+    expect(message).not.toContain("Geplant");
+  });
+
+  test("a note's chat message reads the state it moved to against the incident states", () => {
+    const message: string = SubscriberMessageText.incidentNoteChatMessage(
+      GERMAN,
+      {
+        title: "Checkout is down",
+        sentence: SubscriberChatText.newIncidentNote,
+        resourcesAffected: "Checkout API",
+        severityName: "Major Incident",
+        stateChangeName: "Ongoing",
+        note: "Fixed.",
+        statusPageUrl: STATUS_PAGE_URL,
+        unsubscribeUrl: UNSUBSCRIBE_URL,
+      },
+    );
+
+    expect(message).toContain("**Status:** Ongoing");
+    expect(message).not.toContain("Laufend");
+    // The severity is still a default one, in German.
+    expect(message).toContain("**Schweregrad:** Schwerwiegender Vorfall");
+  });
+
+  test("a state change email's heading reads the state against the incident states", () => {
+    expect(
+      SubscriberMessageText.incidentStateChangeEmailTitle(GERMAN, {
+        resources: "Checkout API",
+        state: "Completed",
+      }),
+    ).toBe("Vorfall bei Checkout API: Completed");
+    expect(
+      SubscriberMessageText.incidentStateChangeEmailTitle(GERMAN, {
+        resources: "Checkout API",
+        state: "Acknowledged",
+      }),
+    ).toBe("Vorfall bei Checkout API: Bestätigt");
   });
 });

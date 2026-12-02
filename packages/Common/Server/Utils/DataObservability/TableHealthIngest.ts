@@ -49,6 +49,7 @@ import {
   DataAssetFreshness,
   DataAssetFreshnessResult,
   getDataAssetFreshness,
+  getDataAssetLateAt,
 } from "../../../Types/DataObservability/DataAssetFreshness";
 import { JSONObject } from "../../../Types/JSON";
 import { MetricPointType } from "../../../Models/AnalyticsModels/Metric";
@@ -136,6 +137,8 @@ export interface PreviousAssetState {
   // When it was last read, and since when it has had none (DataAssetReads).
   reads?: DataAssetReadState | undefined;
   rowCountChangeTolerancePercent?: number | null | undefined;
+  // A Dataverse table's entity set name, as kept (#9696); null when none is.
+  entitySetName?: string | null | undefined;
 }
 
 export interface AssetPlan {
@@ -146,6 +149,12 @@ export interface AssetPlan {
   columnChanges: Array<DataAssetColumnChange>;
   collectionState: JSONObject;
   isRestored: boolean;
+  /*
+   * A Dataverse table's entity set name, to write when the collection says
+   * one the asset does not keep yet (#9696); unset otherwise - an engine
+   * that has none, or an older probe that says none, keeps what was kept.
+   */
+  entitySetName?: string | undefined;
   // Whether anything the asset shows moved, so its row must be written.
   needsWrite: boolean;
 }
@@ -203,6 +212,7 @@ export function toPreviousAssetState(asset: DataAsset): PreviousAssetState {
         ? OneUptimeDate.fromString(asset.unreadSince)
         : null,
     },
+    entitySetName: asset.entitySetName || null,
   };
 }
 
@@ -357,14 +367,30 @@ export function planAssetUpdate(
     writeCount: table.writeCount,
     // The read counter as of the last read kept, to the hour (DataAssetReads).
     readCount: reads.state.readCount,
-    columnsKnown: table.columns !== null,
+    /*
+     * Columns left unread this time by design (Dataverse reads them once an
+     * hour) leave the columns last read known, so the next read is compared
+     * with them; columns that could not be read are compared with none.
+     */
+    columnsKnown:
+      table.columns !== null ||
+      (table.columnsNotRead === true &&
+        previous !== null &&
+        previous.columns !== null),
   };
 
   const isRestored: boolean = previous?.isDropped === true;
+  // Kept when the collection says one the asset does not have yet: never cleared by one that says none.
+  const entitySetName: string | undefined =
+    table.entitySetName &&
+    table.entitySetName !== (previous?.entitySetName ?? null)
+      ? table.entitySetName
+      : undefined;
 
   const needsWrite: boolean =
     !previous ||
     isRestored ||
+    entitySetName !== undefined ||
     columnChanges.length > 0 ||
     (table.columns !== null && previous.columns === null) ||
     table.estimatedRows !== previous.rowCount ||
@@ -383,6 +409,7 @@ export function planAssetUpdate(
     columnChanges,
     collectionState,
     isRestored,
+    ...(entitySetName !== undefined ? { entitySetName } : {}),
     needsWrite,
   };
 }
@@ -480,7 +507,10 @@ function buildMetricRow(data: {
     explicitBounds: [],
     value: data.value,
     retentionDate: OneUptimeDate.toClickhouseDateTime(
-      OneUptimeDate.addRemoveDays(data.collectedAt, data.retentionDays),
+      OneUptimeDate.addRemoveDurationInDays(
+        data.collectedAt,
+        data.retentionDays,
+      ),
     ),
   } as JSONObject;
 }
@@ -612,6 +642,7 @@ export default class TableHealthIngest {
         isDropped: true,
         lastReadAt: true,
         unreadSince: true,
+        entitySetName: true,
       },
       props: { isRoot: true },
     });
@@ -872,6 +903,8 @@ export default class TableHealthIngest {
       id: store.id,
       data: {
         tableHealthCollectedAt: collectedAt,
+        // When this collection ended: Collect Now waits for it to pass the time it asked.
+        tableHealthAttemptedAt: OneUptimeDate.getCurrentDate(),
         tableHealthStatus: TableHealthStatus.Collected,
         tableHealthMessage:
           snapshot.warnings.length > 0
@@ -881,6 +914,17 @@ export default class TableHealthIngest {
         // Kept when a collection could not say, as an older probe's cannot.
         ...(snapshot.target
           ? { tableHealthTarget: snapshot.target as unknown as JSONObject }
+          : {}),
+        /*
+         * The tables the database keeps refusing (#9541): null once none is,
+         * kept as they were when the collection says nothing of them (an
+         * engine that keeps none, an older probe).
+         */
+        ...(snapshot.skippedTables !== undefined
+          ? {
+              tableHealthSkippedTables: (snapshot.skippedTables ||
+                null) as unknown as JSONObject,
+            }
           : {}),
         nextTableHealthCollectionAt: getNextCollectionTime(
           OneUptimeDate.getCurrentDate(),
@@ -892,17 +936,31 @@ export default class TableHealthIngest {
     return result;
   }
 
+  /*
+   * A collection that failed, whether OneUptime's workers or a probe ran
+   * it: the store says why, and when, and is tried again in fifteen
+   * minutes. The reason is logged too, so a self-hosted server's logs say
+   * why its collections fail; it is never a credential
+   * (sanitizeErrorMessage took the connection's secrets out).
+   */
   public static async recordFailure(data: {
     storeId: ObjectID;
     error: string;
   }): Promise<void> {
+    const now: Date = OneUptimeDate.getCurrentDate();
+
+    logger.warn(
+      `Data Observability: the collection of store ${data.storeId.toString()} failed: ${data.error.slice(0, MAX_MESSAGE_LENGTH)}`,
+    );
+
     await DataStoreService.updateColumnsByIdWithoutHooks({
       id: data.storeId,
       data: {
         tableHealthStatus: TableHealthStatus.Failed,
         tableHealthMessage: data.error.slice(0, MAX_MESSAGE_LENGTH),
+        tableHealthAttemptedAt: now,
         nextTableHealthCollectionAt: OneUptimeDate.addRemoveMinutes(
-          OneUptimeDate.getCurrentDate(),
+          now,
           FAILED_COLLECTION_RETRY_IN_MINUTES,
         ),
       } as never,
@@ -934,6 +992,10 @@ export default class TableHealthIngest {
     asset.lastCollectedAt = collectedAt;
     asset.collectionState = plan.collectionState;
 
+    if (plan.entitySetName) {
+      asset.entitySetName = plan.entitySetName;
+    }
+
     if (table.estimatedRows !== null) {
       asset.rowCount = table.estimatedRows;
     }
@@ -944,6 +1006,17 @@ export default class TableHealthIngest {
 
     if (plan.lastChangedAt) {
       asset.lastChangedAt = plan.lastChangedAt;
+    }
+
+    // When it is late without a change, once its rhythm is known (Tables' Late filter).
+    const lateAt: Date | null = getDataAssetLateAt({
+      kind: table.kind,
+      lastChangedAt: plan.lastChangedAt,
+      updateIntervalInSeconds: plan.updateIntervalInSeconds,
+    });
+
+    if (lateAt) {
+      asset.lateAt = lateAt;
     }
 
     if (plan.reads.lastReadAt) {
@@ -986,6 +1059,12 @@ export default class TableHealthIngest {
       sizeInBytes: table.sizeInBytes as number,
       lastChangedAt: plan.lastChangedAt as Date,
       updateIntervalInSeconds: plan.updateIntervalInSeconds as number,
+      // Written with what it is worked out from, so a list asking for the late tables reads them right.
+      lateAt: getDataAssetLateAt({
+        kind: table.kind,
+        lastChangedAt: plan.lastChangedAt,
+        updateIntervalInSeconds: plan.updateIntervalInSeconds,
+      }) as Date,
       lastReadAt: plan.reads.lastReadAt as Date,
       unreadSince: plan.reads.unreadSince as Date,
       assetKind: table.kind,
@@ -994,6 +1073,10 @@ export default class TableHealthIngest {
     if (plan.columns !== null) {
       update.columns = plan.columns;
       update.columnCount = plan.columns.length;
+    }
+
+    if (plan.entitySetName) {
+      update.entitySetName = plan.entitySetName;
     }
 
     if (plan.isRestored) {

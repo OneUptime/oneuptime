@@ -1,4 +1,4 @@
-# Agentes de runbook
+# Runners
 
 Um **agente de runbook**, chamado de **Runner** no painel, é um pequeno processo auto-hospedado que executa as etapas JavaScript, Bash, SSH e kubectl dos seus runbooks **dentro da sua própria infraestrutura**. O Worker do OneUptime nunca executa seus scripts: ele os coloca na fila, e o Runner escolhido por quem escreveu a etapa assume cada um, executa e devolve o resultado. Esta página é para quem instala e opera Runners. Uma etapa que não escolhe nenhum Runner roda no [Runner padrão do projeto](#o-runner-padrão-do-projeto), se você definiu um; caso contrário, uma etapa JavaScript roda em um [Runner global](#runners-globais), um dos que o OneUptime executa para todos os projetos.
 
@@ -66,14 +66,16 @@ Runners globais são os Runners que o OneUptime executa para todos os projetos. 
 
 Um Runner global executa as etapas de muitos projetos, então cada etapa fica separada de todas as outras:
 
-- Cada etapa roda em um sandbox `isolated-vm` próprio, criado para essa etapa e descartado depois dela: sem arquivos, sem processos, sem variáveis de ambiente e nada guardado de uma etapa para a seguinte.
+- Cada etapa roda em um sandbox `isolated-vm` próprio, criado para essa etapa e descartado depois dela: sem arquivos, sem processos, sem variáveis de ambiente e nada guardado de uma etapa para a seguinte. O próprio sandbox roda em um processo iniciado só para essa etapa, como um usuário próprio: o processo não tem nada da chave, das configurações ou dos arquivos do Runner e termina junto com a etapa. O processo do passo também não tem rede própria — não pode abrir nenhum socket — portanto o código que escapou da sandbox não alcança nada por si só, nem o seu cluster, nem a sua rede Docker Compose, nem a API do Kubernetes nem um endpoint de metadados da nuvem; o Runner faz as solicitações HTTP do passo por ele, através da mesma verificação. Isto vale no Docker Compose e no Kubernetes, incluindo o contexto de segurança restrito do OpenShift, sem nenhuma capability adicional.
 - As requisições HTTP dela alcançam apenas endereços públicos da internet, nunca um endereço privado, de loopback ou link-local nem um endpoint de metadados de nuvem, então um Runner global nunca alcança a sua rede.
 - Ele só recebe uma variável secreta quando o interruptor **Runners globais podem usá-lo** dela está ligado, e só para uma etapa do próprio projeto da variável.
 - Um projeto roda no máximo três etapas por vez nos Runners globais, então nenhum projeto fica com eles só para si.
 
-Um Runner global também cuida das correções de código da OneUptime AI, em todo repositório de código que trabalha em **Runner global**. Ele escreve cada correção e abre o pull request, mas não executa nenhum comando, nem mesmo os comandos de preparação, compilação e teste do repositório, então o pull request diz que a verificação foi ignorada. Ele só alcança servidores Git na internet, por HTTPS, exceto num OneUptime auto-hospedado, onde também pode alcançar os servidores Git privados que o próprio servidor pode alcançar. Ele só age pelas correções que assume, e só recebe o token de um repositório enquanto trabalha numa correção nele. O token de um repositório do GitHub alcança só esse repositório e é revogado quando a correção termina.
+Um Runner global também cuida das correções de código da OneUptime AI, em todo repositório de código que trabalha em **Runner global**. Ele escreve cada correção e envia o seu branch, e o OneUptime abre o pull request, mas não executa nenhum comando, nem mesmo os comandos de preparação, compilação e teste do repositório, então o pull request diz que a verificação foi ignorada. Ele só alcança servidores Git na internet, por HTTPS, exceto num OneUptime auto-hospedado, onde também pode alcançar os servidores Git privados que o próprio servidor pode alcançar. Ele só age pelas correções que assume, e só recebe o token de um repositório enquanto trabalha numa correção nele. O token de um repositório do GitHub alcança só esse repositório e envia para ele, mas não abre nenhum pull request; o de um repositório do GitLab, onde o GitLab deixa o OneUptime criá-lo, é um token de acesso de projeto criado para essa correção, que alcança só esse projeto, envia e não chama nenhuma API, e expira sozinho o mais tardar no fim do dia seguinte em UTC. Ambos são revogados quando a correção termina.
 
 Um Runner global anterior a 14.0.94, ou iniciado com `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false`, não assume correções de código, e o OneUptime não o conta para elas. Um repositório em **Runner global** diz então que nenhum Runner global online assume correções de código por IA, e a página **Runners globais** do Painel de administração diz por quê sob o status desse Runner.
+
+Um administrador principal pode manter um Runner global totalmente afastado das correções de código: o seu interruptor **Executa correções de código por IA**, em **Mais campos** na página **Runners globais** do Painel de administração, vem ativado por padrão. Desativado, o OneUptime não concede a esse Runner nenhuma correção de código nem lhe entrega o token de nenhum repositório, por isso ele executa apenas etapas em JavaScript. No OneUptime Cloud, os Runners globais trabalham apenas em repositórios do GitHub e do GitLab, com o token criado para cada correção: um repositório do Forgejo, Gitea ou Git é alcançado com o token da própria conexão, por isso as suas correções de código rodam num dos seus próprios Runners, e também as de um repositório do GitLab quando o GitLab não deixa o OneUptime criar esse token. O GitLab só cria um para o token de alguém com o papel Maintainer e o escopo `api`, no GitLab autogerido ou no GitLab.com Premium ou Ultimate. Uma instalação auto-hospedada que serve vários inquilinos cujo código deve ficar separado pode ativar a mesma regra com `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true`; uma instalação de inquilino único permanece inalterada.
 
 Escolha um dos seus próprios Runners para uma etapa que precisa alcançar a sua rede, ou para manter a etapa em hosts que você controla. Para manter todas as etapas nos seus próprios Runners, desligue **Usar Runners globais** no fim de **Runbooks → Agentes de runbook**. Uma etapa JavaScript que não escolhe nenhum Runner passa então a rodar no Runner padrão do projeto ou, se não houver um, a falhar, dizendo isso, até escolher um dos seus; uma etapa que escolhe um dos seus Runners o mantém de qualquer forma. Um repositório de código que não escolhe nenhum Runner nas configurações dele em Código também trabalha no Runner padrão do projeto ou, se não houver um, em um Runner global, e precisa de um dos seus enquanto a opção estiver desligada; consulte [Código](/docs/ai/ai-agent#escolha-o-runner-do-repositório).
 
@@ -81,14 +83,14 @@ Escolha um dos seus próprios Runners para uma etapa que precisa alcançar a sua
 
 No OneUptime Cloud, o OneUptime os executa. Uma instalação auto-hospedada executa um próprio por padrão, assim como executa as próprias sondas globais: o serviço `global-runner` no Docker Compose e o deployment `globalRunner` no chart Helm. Ele tem a própria chave, `GLOBAL_RUNNER_KEY`, e nada mais do servidor.
 
-Um administrador principal pode adicionar mais, para rodar etapas e correções de código a partir de outros hosts: no Painel de administração, abra **Configurações**, depois **Runners globais**, crie um e rode o comando que o **Mostrar ID e chave** dele fornece em um host que alcance a internet.
+Um administrador principal pode adicionar mais, para rodar etapas e correções de código a partir de outros hosts: no Painel de administração, abra **Configurações**, depois **Runners globais**, crie um e rode o comando que o **Mostrar ID e chave** dele fornece em um host que alcance a internet. Mantenha os padrões desse contêiner: um contêiner iniciado com `no-new-privileges`, ou sem as capacidades `SETUID` e `SETGID`, não consegue rodar cada etapa como um usuário próprio, então as etapas rodam como o próprio usuário do Runner, ainda cada uma em um processo próprio, e o log dele avisa isso.
 
 Para desligar o incluído, defina `GLOBAL_RUNNER_REPLICAS=0` no `config.env` do Docker Compose, ou `globalRunner.enabled` como `false` no chart Helm. Sem nenhum Runner global, **Runbooks → Agentes de runbook** lista apenas os seus próprios Runners, e toda etapa JavaScript e todo repositório de código escolhe um deles.
 
 ## Antes de começar
 
 - **Um host com Docker** dentro da sua infraestrutura, que alcance a URL do seu OneUptime por HTTPS e os sistemas sobre os quais suas etapas agem.
-- **Uma função que cria Runners.** Project Owner, Project Admin, Project Member e Runbook Admin podem criar um. Só um Project Owner, Project Admin ou Runbook Admin pode ver a chave de um Runner, que o comando de instalação contém.
+- **Uma função que cria Runners.** Proprietário do projeto, Administrador do projeto, Membro do projeto e Administrador de runbooks podem criar um. Só um Proprietário do projeto, Administrador do projeto ou Administrador de runbooks pode ver a chave de um Runner, que o comando de instalação contém. Só eles também podem escolher a chave de um Runner: um Runner que outra pessoa cria recebe uma chave gerada pelo OneUptime, e criá-lo não mostra a chave a ela.
 
 ## Instalar um Runner
 
@@ -109,7 +111,7 @@ Um Runner aplica uma mudança nas suas capacidades no próximo heartbeat; não �
 
 Na linha do Runner, clique em **Mostrar instruções de configuração**. A caixa de diálogo **Configuração do Agente de Runbook** mostra um comando `docker run` já preenchido com o ID e a chave deste Runner. O mesmo comando está na página do Runner, em **Instruções de configuração**.
 
-Só um Project Owner, Project Admin ou Runbook Admin pode ler a chave. Os demais veem "Você não tem permissão para visualizar a chave deste agente de runbook" no lugar do comando.
+Só um Proprietário do projeto, Administrador do projeto ou Administrador de runbooks pode ler a chave. Os demais veem "Você não tem permissão para visualizar a chave deste agente de runbook" no lugar do comando.
 
 ### 3. Executá-lo em um host da sua infraestrutura
 
@@ -124,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Cada instância do OneUptime fornece o script de instalação da própria versão: o comando abaixo o baixa de `https://oneuptime.com`, então em uma instância auto-hospedada substitua esse endereço pela sua URL. O script de instalação é salvo primeiro como `install.sh`, para que você possa lê-lo antes de executá-lo.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Verificar que o agente está conectado
@@ -293,7 +305,7 @@ O gerenciamento de agentes fica no grupo de permissões Runbooks existente:
 
 Disparar um runbook (e com isso enviar suas etapas aos Runners) exige uma função que executa runbooks — `ProjectOwner`, `ProjectAdmin`, `ProjectMember`, `RunbookAdmin` ou `RunbookMember` — ou `CreateRunbookExecution`; concluir, pular ou cancelar uma execução também aceita `EditRunbookExecution`. Uma função só executa os runbooks que seu escopo alcança.
 
-A chave de um Runner só pode ser lida por Project Owners, Project Admins e Runbook Admins.
+A chave de um Runner só pode ser lida por Proprietários do projeto, Administradores do projeto e Administradores de runbooks.
 
 ## API do agente
 

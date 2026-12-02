@@ -1,3 +1,7 @@
+import SubscribeConfirmation, {
+  SubscribeConfirmationTone,
+} from "../../Components/Subscribe/SubscribeConfirmation";
+import IconProp from "Common/Types/Icon/IconProp";
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
@@ -7,11 +11,13 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import StatusPageUtil from "../../Utils/StatusPage";
 import UserUtil from "../../Utils/User";
 import SubscribeSideMenu from "./SideMenu";
+import { getFirstEnabledSubscribePage } from "./FirstEnabledSubscribeChannel";
 import {
   SubscribePageProps,
   getSubscribePreferenceFields,
   isSubscribeChannelMenuShown,
 } from "./SubscribePageUtils";
+import Navigation from "Common/UI/Utils/Navigation";
 import Route from "Common/Types/API/Route";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import URL from "Common/Types/API/URL";
@@ -101,6 +107,27 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
     };
 
   useEffect(() => {
+    if (!props.enableEmailSubscribers) {
+      const isPreview: boolean = Boolean(StatusPageUtil.isPreviewPage());
+      const fallbackPage: PageMap =
+        getFirstEnabledSubscribePage({
+          channels: {
+            enableEmailSubscribers: false,
+            enableSMSSubscribers: props.enableSMSSubscribers,
+            enableSlackSubscribers: props.enableSlackSubscribers,
+            enableMicrosoftTeamsSubscribers:
+              props.enableMicrosoftTeamsSubscribers,
+            enableWebhookSubscribers: props.enableWebhookSubscribers,
+          },
+          isPreview: isPreview,
+        }) || (isPreview ? PageMap.PREVIEW_OVERVIEW : PageMap.OVERVIEW);
+
+      Navigation.navigate(
+        RouteUtil.populateRouteParams(RouteMap[fallbackPage] as Route),
+      );
+      return;
+    }
+
     if (!props.allowSubscribersToChooseResources) {
       setIsLoading(false);
       return;
@@ -109,13 +136,24 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
     fetchCheckboxOptionsAndCategories().catch((error: Error) => {
       setError(error.message);
     });
-  }, [props.allowSubscribersToChooseResources]);
+  }, [
+    props.enableEmailSubscribers,
+    props.enableSMSSubscribers,
+    props.enableSlackSubscribers,
+    props.enableMicrosoftTeamsSubscribers,
+    props.enableWebhookSubscribers,
+    props.allowSubscribersToChooseResources,
+  ]);
 
   if (!id) {
     throw new BadDataException("Status Page ID is required");
   }
 
   StatusPageUtil.checkIfUserHasLoggedIn();
+
+  if (!props.enableEmailSubscribers) {
+    return <></>;
+  }
 
   /*
    * A page that takes only its private users as subscribers: a reader
@@ -147,6 +185,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       fieldType: FormFieldSchemaType.Email,
       required: true,
       placeholder: t("subscribe.email.placeholder"),
+      isPlaceholderTranslated: true,
       disableSpellCheck: true,
       disabled: Boolean(signInEmail),
     },
@@ -231,6 +270,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
               fieldType: FormFieldSchemaType.Email,
               required: true,
               placeholder: t("subscribe.email.managePlaceholder"),
+              isPlaceholderTranslated: true,
               disableSpellCheck: true,
             },
           ]}
@@ -256,9 +296,11 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
   return (
     <Page
       title={t("subscribe.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("nav.overview"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_OVERVIEW] as Route)
@@ -267,6 +309,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
         },
         {
           title: t("subscribe.title"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_SUBSCRIBE_EMAIL] as Route)
@@ -301,17 +344,21 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
         <div className="justify-center">
           <div>
             {isSuccess && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {" "}
-                {t("subscribe.emailSentCheckSpam")}{" "}
-              </p>
+              <SubscribeConfirmation
+                title={t("subscribe.checkEmailTitle")}
+                message={t("subscribe.emailSentCheckSpam")}
+                icon={IconProp.Email}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
             )}
 
             {isManageLinkRequested && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {" "}
-                {t("subscribe.manageLinkSentEmail")}{" "}
-              </p>
+              <SubscribeConfirmation
+                title={t("subscribe.checkEmailTitle")}
+                message={t("subscribe.manageLinkSentEmail")}
+                icon={IconProp.Email}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
             )}
 
             {!isSuccess && !isManageLinkRequested ? (
@@ -321,6 +368,8 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
                   description={t("subscribe.email.description")}
                 >
                   <Tabs
+                    label={t("subscribe.email.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

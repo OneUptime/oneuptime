@@ -1,5 +1,9 @@
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import PageComponentProps from "../../PageComponentProps";
+import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -9,8 +13,13 @@ import Tabs from "Common/UI/Components/Tabs/Tabs";
 import Navigation from "Common/UI/Utils/Navigation";
 import IncidentOnCallRule from "Common/Models/DatabaseModels/IncidentOnCallRule";
 import IncidentEpisodeOnCallRule from "Common/Models/DatabaseModels/IncidentEpisodeOnCallRule";
+import IncidentOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentOnCallRuleOwningTeam";
+import IncidentEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentEpisodeOnCallRuleOwningTeam";
+import useRuleOwningTeams, {
+  RuleOwningTeamsTable,
+} from "../../../Components/TeamOwnedRule/RuleOwningTeams";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green } from "Common/Types/BrandColors";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
@@ -20,52 +29,62 @@ import {
 } from "../../../Utils/Form/EventRuleForm";
 import { OnCallRuleNameCell } from "../../../Components/OnCallRule/WorkingHoursSummary";
 import { OnCallRuleRecord } from "../../../Components/OnCallRule/WorkingHoursText";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 const incidentOnCallDocumentation: string = `
-### How Incident On-Call Rules Work
+An on-call rule pages on-call policies for every new incident it matches, so nobody has to remember to add the right policy by hand.
 
-An on-call rule pages on-call policies for every new incident it matches, so nobody has to remember to add the policy by hand.
+## How It Works
 
-\`\`\`mermaid
-flowchart TD
-    A[New Incident Created] --> B{Match Against On-Call Rules}
-    B -->|Rule Matches| C[Add the Rule's On-Call Policies]
-    B -->|No Match| D[Only the Policies Added by Hand]
-    C --> E[Each Policy Pages Its People]
-    D --> E
-\`\`\`
+- When a rule matches, each of its on-call policies pages its people for the incident. A policy already on the incident does not run twice.
+- Every rule that matches runs: there is no order and no first match. Their policies join any added by hand or by a template, and each policy runs once.
+- Rules run as each incident is declared, and again whenever its severity or labels change while it is open. An incident raised to a severity a rule pages for, or labelled org-wide, pages that rule's policies then. Nothing is undone when it stops matching.
 
-### Match Criteria
+## Match Criteria
 
-The conditions a new incident must meet.
+The conditions a new incident must meet, such as its monitors, severity, labels or title.
 
-### What It Does
+## Responders or Observers
 
-When a rule matches, each of its on-call policies pages its people for the incident. A policy already on the incident is not run twice.
+A rule pages its policies' people as **responders**, who take the incident on: acknowledging the page acknowledges the incident.
 
-### Several Matching Rules
+Under **More fields**, it can page them as **observers** instead, to keep them informed while others respond. An observer's answer only says they saw the page: the incident is not acknowledged, nobody else's page stops, and they do not become its Incident Commander. Use it to tell an oversight team about every critical incident another team owns.
 
-Every rule that matches runs: there is no order and no first match. Their policies are added to any added by hand or by a template, and each policy runs once.
+A policy that one rule pages as responders and another as observers pages responders.
+
+## Rules That Belong to Teams
+
+Under **More fields**, **Owning Teams** limits who can change a rule: only members of the teams you pick, with those teams' permissions, and Project Admins. Everyone else who can see rules sees it, read-only. A rule with no owning teams can be changed by anyone who can edit rules.
 `;
 
 const incidentEpisodeOnCallDocumentation: string = `
-### How Incident Episode On-Call Rules Work
+An episode on-call rule pages on-call policies for every new incident episode it matches, so the right people hear about a group of incidents once.
 
-An episode on-call rule pages on-call policies for every new incident episode it matches.
+## How It Works
 
-### Match Criteria
+- When a rule matches, each of its on-call policies pages its people for the episode.
+- Every rule that matches runs, and each policy runs once.
 
-The conditions a new episode must meet.
+## Match Criteria
 
-### What It Does
-
-When a rule matches, each of its on-call policies pages its people for the episode. Every rule that matches runs, and each policy runs once.
+The conditions a new episode must meet, such as its severity, labels or title.
 `;
 
 const IncidentRulesTable: FunctionComponent = (): ReactElement => {
+  // Who owns each rule: its column, its form field and its row locks.
+  const owningTeams: RuleOwningTeamsTable<IncidentOnCallRule> =
+    useRuleOwningTeams<IncidentOnCallRule>({
+      ruleModelType: IncidentOnCallRule,
+      owningTeamModelType: IncidentOnCallRuleOwningTeam,
+    });
+
   return (
     <ModelTable<IncidentOnCallRule>
       modelType={IncidentOnCallRule}
+      onFetchSuccess={owningTeams.onRulesFetched}
+      getEditDisabledReason={owningTeams.getEditDisabledReason}
+      getDeleteDisabledReason={owningTeams.getDeleteDisabledReason}
+      onEditFormItemFetched={owningTeams.onEditFormItemFetched}
       // Enable or Disable in each row's ⋯ menu: the one that changes the row.
       rowSwitch={{ column: "isEnabled" }}
       id="incident-on-call-rules-table"
@@ -81,8 +100,12 @@ const IncidentRulesTable: FunctionComponent = (): ReactElement => {
       cardProps={{
         title: "Incident On-Call Rules",
         description:
-          "Page on-call policies automatically for new incidents that match.",
+          "Page on-call policies automatically for incidents that match - as responders, or as observers kept informed.",
+        titleGlossaryTerm: GlossaryTerm.OnCallRules,
       }}
+      documentationLink={Route.fromString(
+        "/docs/incidents/settings#incident-on-call-rules",
+      )}
       helpContent={{
         title: "How Incident On-Call Rules Work",
         description: "Which new incidents page which on-call policies.",
@@ -95,6 +118,7 @@ const IncidentRulesTable: FunctionComponent = (): ReactElement => {
         whenToPage: true,
         workingHours: true,
         workingHoursTimezone: true,
+        pageAs: true,
       }}
       filters={[
         {
@@ -113,6 +137,8 @@ const IncidentRulesTable: FunctionComponent = (): ReactElement => {
           field: { name: true },
           title: "Name",
           type: FieldType.Text,
+          // The page's words beside the name: only the name reads its own way.
+          getLineText: drawsItsOwnLines,
           getElement: (item: IncidentOnCallRule): ReactElement => {
             return <OnCallRuleNameCell name={item.name || ""} rule={item} />;
           },
@@ -130,9 +156,10 @@ const IncidentRulesTable: FunctionComponent = (): ReactElement => {
             if (item.isEnabled) {
               return <Pill color={Green} text="Enabled" />;
             }
-            return <Pill color={Red} text="Disabled" />;
+            return <Pill tone={PillTone.Paused} text="Disabled" />;
           },
         },
+        owningTeams.owningTeamsColumn,
       ]}
       viewPageRoute={Navigation.getCurrentRoute()}
       formSteps={getOnCallRuleFormSteps<IncidentOnCallRule>()}
@@ -241,9 +268,20 @@ const IncidentRulesTable: FunctionComponent = (): ReactElement => {
 };
 
 const EpisodeRulesTable: FunctionComponent = (): ReactElement => {
+  // Who owns each rule: its column, its form field and its row locks.
+  const owningTeams: RuleOwningTeamsTable<IncidentEpisodeOnCallRule> =
+    useRuleOwningTeams<IncidentEpisodeOnCallRule>({
+      ruleModelType: IncidentEpisodeOnCallRule,
+      owningTeamModelType: IncidentEpisodeOnCallRuleOwningTeam,
+    });
+
   return (
     <ModelTable<IncidentEpisodeOnCallRule>
       modelType={IncidentEpisodeOnCallRule}
+      onFetchSuccess={owningTeams.onRulesFetched}
+      getEditDisabledReason={owningTeams.getEditDisabledReason}
+      getDeleteDisabledReason={owningTeams.getDeleteDisabledReason}
+      onEditFormItemFetched={owningTeams.onEditFormItemFetched}
       // Enable or Disable in each row's ⋯ menu: the one that changes the row.
       rowSwitch={{ column: "isEnabled" }}
       id="incident-episode-on-call-rules-table"
@@ -273,6 +311,7 @@ const EpisodeRulesTable: FunctionComponent = (): ReactElement => {
         whenToPage: true,
         workingHours: true,
         workingHoursTimezone: true,
+        pageAs: true,
       }}
       filters={[
         { field: { name: true }, title: "Name", type: FieldType.Text },
@@ -287,6 +326,8 @@ const EpisodeRulesTable: FunctionComponent = (): ReactElement => {
           field: { name: true },
           title: "Name",
           type: FieldType.Text,
+          // The page's words beside the name: only the name reads its own way.
+          getLineText: drawsItsOwnLines,
           getElement: (item: IncidentEpisodeOnCallRule): ReactElement => {
             return <OnCallRuleNameCell name={item.name || ""} rule={item} />;
           },
@@ -301,13 +342,10 @@ const EpisodeRulesTable: FunctionComponent = (): ReactElement => {
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: IncidentEpisodeOnCallRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
+        owningTeams.owningTeamsColumn,
       ]}
       viewPageRoute={Navigation.getCurrentRoute()}
       formSteps={getOnCallRuleFormSteps<IncidentEpisodeOnCallRule>()}
@@ -378,6 +416,7 @@ const IncidentOnCallRulesPage: FunctionComponent<
   return (
     <Fragment>
       <Tabs
+        label="Incident On-Call Rules"
         tabs={[
           {
             name: "Incident Rules",

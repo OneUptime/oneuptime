@@ -8,7 +8,7 @@ import {
 } from "@jest/globals";
 
 /*
- * "Connect with GitHub App" on the Code Repositories page asks what the
+ * "Connect GitHub" on Code's GitHub card asks what the
  * server asks before it starts a connection and again when GitHub sends the
  * browser back (Common/Server/API/GitHubConnectAccess): on OneUptime Cloud the
  * plan code repositories are sold on, and permission to create code
@@ -110,6 +110,9 @@ const MAY_CONNECT: Array<Permission> = [
   Permission.ProjectMember,
   Permission.SettingsAdmin,
   Permission.SettingsMember,
+  // Code's own levels that change it (#10289).
+  Permission.CodeAdmin,
+  Permission.CodeMember,
   Permission.CreateCodeRepository,
 ];
 
@@ -117,6 +120,7 @@ const MAY_CONNECT: Array<Permission> = [
 const MAY_NOT_CONNECT: Array<Permission> = [
   Permission.Viewer,
   Permission.SettingsViewer,
+  Permission.CodeViewer,
   Permission.ReadCodeRepository,
   Permission.EditCodeRepository,
   Permission.DeleteCodeRepository,
@@ -179,7 +183,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("Connect with GitHub App: who may connect", () => {
+describe("Connect GitHub: who may connect", () => {
   test.each(MAY_CONNECT)("%s: the card works", (permission: Permission) => {
     expect(lockFor([permission])).toEqual({ isLocked: false });
   });
@@ -264,7 +268,7 @@ describe("Connect with GitHub App: who may connect", () => {
   });
 });
 
-describe("Connect with GitHub App: the plan, on OneUptime Cloud", () => {
+describe("Connect GitHub: the plan, on OneUptime Cloud", () => {
   test("below the plan code repositories are sold on: locked with the plan's name, before any permission is asked", () => {
     billingEnabledForTest = true;
     currentPlanForTest = PlanType.Free;

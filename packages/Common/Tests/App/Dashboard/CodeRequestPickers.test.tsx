@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import "@testing-library/jest-dom";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -43,6 +44,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  */
 
 const getBranchesMock: MockFunction = getJestMockFunction();
+const getRepositoriesMock: MockFunction = getJestMockFunction();
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi",
@@ -54,6 +56,16 @@ jest.mock(
         getBranches: (...args: Array<unknown>) => {
           return getBranchesMock(...args);
         },
+        /*
+         * The reader's repositories as a test gives them - whole - each read
+         * answered from them as the server answers it (#10764).
+         */
+        getRepositories: async (...args: Array<unknown>) => {
+          return asServerAnswer(
+            await getRepositoriesMock(...args),
+            args[0] as CodeRepositoriesQuery | undefined,
+          );
+        },
       },
     };
   },
@@ -61,10 +73,9 @@ jest.mock(
 
 import CodePicker, {
   CodePickerOption,
-  getPickerMenuShift,
   PICKER_MAX_WIDTH_CLASS_NAME,
-  PICKER_MENU_WIDTH_PX,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import CodeBranchPicker, {
   BRANCH_SEARCH_DELAY_MS,
   filterBranches,
@@ -72,7 +83,14 @@ import CodeBranchPicker, {
 import CodeRepositoryPicker, {
   getRepositoryOptions,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositoryPicker";
-import { CodeRepositoryListItem } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi";
+import {
+  CodeRepositoriesQuery,
+  CodeRepositoryListItem,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi";
+import {
+  asServerAnswer,
+  repositoriesSortingFirst,
+} from "./CodeRepositoriesServer";
 import { Translator } from "../../../UI/Utils/TranslateTemplate";
 
 const REPOSITORY_ID: string = "6c7d8e9f-0a1b-4c2d-9e3f-4a5b6c7d8e9f";
@@ -103,6 +121,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   getBranchesMock.mockReset();
+  getRepositoriesMock.mockReset();
 });
 
 afterEach(() => {
@@ -380,58 +399,149 @@ describe("a picker in the request box", () => {
     expect(labels()).toEqual(["apple", "banana", "cherry"]);
   });
 
-  test("on a phone, the list moves left as far as it must to stay on the screen", async () => {
-    Object.defineProperty(window, "innerWidth", {
-      configurable: true,
-      writable: true,
-      value: 390,
+  test("on a phone, the list slides along as far as it must to stay on the screen", async () => {
+    const restore: Array<() => void> = [];
+    const stub: (
+      target: HTMLElement,
+      property: string,
+      getter: (this: HTMLElement) => number,
+    ) => void = (
+      target: HTMLElement,
+      property: string,
+      getter: (this: HTMLElement) => number,
+    ): void => {
+      const original: PropertyDescriptor | undefined =
+        Object.getOwnPropertyDescriptor(target, property);
+
+      Object.defineProperty(target, property, {
+        configurable: true,
+        get: getter,
+      });
+      restore.push(() => {
+        if (original) {
+          Object.defineProperty(target, property, original);
+        } else {
+          Reflect.deleteProperty(target, property);
+        }
+      });
+    };
+
+    // A 390px phone, and a list 288px wide (w-72).
+    stub(document.documentElement, "clientWidth", () => {
+      return 390;
     });
-    draw(<Fruit />);
-    jest.spyOn(button(), "getBoundingClientRect").mockReturnValue({
-      left: 200,
-      right: 280,
-      top: 0,
-      bottom: 32,
-      width: 80,
-      height: 32,
-      x: 200,
-      y: 0,
-      toJSON: () => {
-        return {};
-      },
-    } as DOMRect);
+    stub(document.documentElement, "clientHeight", () => {
+      return 844;
+    });
+    stub(HTMLElement.prototype, "offsetWidth", function () {
+      return this.classList.contains(LAYERED_POPOVER_CLASS_NAME) ||
+        this.getAttribute("data-testid") === "fruit-menu"
+        ? 288
+        : 0;
+    });
+
+    try {
+      draw(<Fruit />);
+      jest.spyOn(button(), "getBoundingClientRect").mockReturnValue({
+        left: 200,
+        right: 280,
+        top: 0,
+        bottom: 32,
+        width: 80,
+        height: 32,
+        x: 200,
+        y: 0,
+        toJSON: () => {
+          return {};
+        },
+      } as DOMRect);
+
+      await userEvent.click(button());
+
+      const layer: HTMLElement = screen
+        .getByTestId("fruit-menu")
+        .closest(`.${LAYERED_POPOVER_CLASS_NAME}`) as HTMLElement;
+      const corner: { x: number } | undefined = (
+        layer as HTMLElement & {
+          _tippy?: {
+            popperInstance?: {
+              state: { modifiersData: Record<string, { x: number }> };
+            };
+          };
+        }
+      )._tippy?.popperInstance?.state.modifiersData["popperOffsets"];
+
+      // Under its button, slid back from 200 to stay 8px inside the 390px screen.
+      expect(layer).toHaveAttribute("data-popper-placement", "bottom-start");
+      expect(corner?.x).toBe(390 - 8 - 288);
+    } finally {
+      for (const undo of restore.reverse()) {
+        undo();
+      }
+    }
+  });
+
+  test("the list is drawn on the tooltip layer, never inside the box that holds the request (#9910)", async () => {
+    render(
+      <I18nextProvider i18n={translation}>
+        <div data-testid="request-box" style={{ overflow: "hidden" }}>
+          <Fruit />
+        </div>
+      </I18nextProvider>,
+    );
 
     await userEvent.click(button());
 
-    // 200 + 288 runs 110 px past the window's 378 px of room.
-    expect(screen.getByTestId("fruit-menu").style.left).toBe("-110px");
+    const menu: HTMLElement = screen.getByTestId("fruit-menu");
+
+    expect(screen.getByTestId("request-box")).not.toContainElement(menu);
+    expect(menu.closest(`.${LAYERED_POPOVER_CLASS_NAME}`)?.parentElement).toBe(
+      document.body,
+    );
+    expect(menu).toHaveClass("w-72", "max-w-[calc(100vw-1rem)]");
+    expect(menu).not.toHaveClass("absolute", "top-full", "left-0");
   });
 
-  test("where the list opens, as a pure rule", () => {
-    // Fits: under its button.
-    expect(
-      getPickerMenuShift({
-        buttonLeft: 100,
-        windowWidth: 1280,
-        menuWidth: PICKER_MENU_WIDTH_PX,
-      }),
-    ).toBe(0);
-    // Runs past the right edge: moved left by the overflow.
-    expect(
-      getPickerMenuShift({
-        buttonLeft: 1100,
-        windowWidth: 1280,
-        menuWidth: PICKER_MENU_WIDTH_PX,
-      }),
-    ).toBe(1100 + 288 - 1268);
-    // A window narrower than the list: never past the left edge.
-    expect(
-      getPickerMenuShift({
-        buttonLeft: 40,
-        windowWidth: 300,
-        menuWidth: PICKER_MENU_WIDTH_PX,
-      }),
-    ).toBe(28);
+  test("Tab goes from the search to Try again, and on from the button past it", async () => {
+    draw(
+      <Fruit
+        error="The fruit could not be read."
+        onRetry={getJestMockFunction()}
+      />,
+    );
+    await userEvent.click(button());
+
+    expect(screen.getByTestId("fruit-search")).toHaveFocus();
+
+    await userEvent.keyboard("{Tab}");
+    // Still open: Try again is the list's own, reached as it sat after the search.
+    expect(screen.getByTestId("fruit-retry")).toHaveFocus();
+
+    await userEvent.keyboard("{Tab}");
+    // Past the list's last: it closes, and Tab went on from the picker's button.
+    expect(screen.queryByTestId("fruit-menu")).toBeNull();
+    expect(screen.queryByTestId("fruit-retry")).toBeNull();
+  });
+
+  test("Escape with nothing listed still closes it and gives the button its focus back", async () => {
+    draw(<Fruit options={[]} />);
+    await userEvent.click(button());
+
+    expect(screen.getByTestId("fruit-empty")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByTestId("fruit-menu")).toBeNull();
+    expect(button()).toHaveFocus();
+  });
+
+  test("a press inside the list keeps it open and the focus in the search", async () => {
+    draw(<Fruit />);
+    await userEvent.click(button());
+
+    fireEvent.mouseDown(screen.getByTestId("fruit-menu"));
+
+    expect(screen.getByTestId("fruit-menu")).toBeInTheDocument();
+    expect(screen.getByTestId("fruit-search")).toHaveFocus();
   });
 });
 
@@ -494,12 +604,14 @@ describe("the repository picker", () => {
   });
 
   test("the GitHub mark and the name picked; Pick a repository before one is", async () => {
+    getRepositoriesMock.mockResolvedValue({ repositories: REPOSITORIES });
     const onChange: MockFunction = getJestMockFunction();
     draw(
       <CodeRepositoryPicker
-        repositories={REPOSITORIES}
         value={null}
-        onChange={onChange as unknown as (id: string) => void}
+        onChange={
+          onChange as unknown as (repository: CodeRepositoryListItem) => void
+        }
       />,
     );
 
@@ -511,22 +623,28 @@ describe("the repository picker", () => {
       "placeholder",
       "Find a repository",
     );
+    // Read from the server as it opens: those AI can work in first.
+    await waitFor(() => {
+      expect(labels("code-repository-picker")).toEqual([
+        REPOSITORY_ID,
+        OTHER_REPOSITORY_ID,
+      ]);
+    });
     await userEvent.type(
       screen.getByTestId("code-repository-picker-search"),
       "storefront",
     );
-    expect(labels("code-repository-picker")).toEqual([OTHER_REPOSITORY_ID]);
+    await waitFor(() => {
+      expect(labels("code-repository-picker")).toEqual([OTHER_REPOSITORY_ID]);
+    });
     await userEvent.click(options("code-repository-picker")[0]!);
-    expect(onChange).toHaveBeenCalledWith(OTHER_REPOSITORY_ID);
+    expect(onChange).toHaveBeenCalledWith(REPOSITORIES[1]);
   });
 
   test("in German, the picker speaks German", async () => {
+    getRepositoriesMock.mockResolvedValue({ repositories: REPOSITORIES });
     draw(
-      <CodeRepositoryPicker
-        repositories={REPOSITORIES}
-        value={REPOSITORY_ID}
-        onChange={() => {}}
-      />,
+      <CodeRepositoryPicker value={REPOSITORIES[0]!} onChange={() => {}} />,
       germanTranslation,
     );
 
@@ -535,8 +653,148 @@ describe("the repository picker", () => {
       `${germanLocale["Repository"]}: checkout-api`,
     );
     await userEvent.click(button("code-repository-picker"));
+    await waitFor(() => {
+      expect(options("code-repository-picker")).toHaveLength(2);
+    });
     expect(options("code-repository-picker")[1]).toHaveTextContent(
       germanLocale["Not connected"],
+    );
+  });
+
+  /*
+   * #10764: the picker filtered the project's first 500 repositories in the
+   * browser, so a repository past them could not be picked. It asks the
+   * server - over every repository the reader may read - as it opens and as
+   * the person types.
+   */
+  test("of 10,050 repositories, the first 50 by name, a line to type for more, and one past them found on the server", async () => {
+    const late: CodeRepositoryListItem = {
+      ...REPOSITORIES[1]!,
+      name: "wharf-legacy",
+      repositoryName: "wharf-legacy",
+    };
+
+    getRepositoriesMock.mockResolvedValue({
+      repositories: [...repositoriesSortingFirst(10050), late],
+    });
+    const onChange: MockFunction = getJestMockFunction();
+
+    draw(
+      <CodeRepositoryPicker
+        value={null}
+        onChange={
+          onChange as unknown as (repository: CodeRepositoryListItem) => void
+        }
+      />,
+    );
+
+    await userEvent.click(button("code-repository-picker"));
+
+    await waitFor(() => {
+      expect(options("code-repository-picker")).toHaveLength(50);
+    });
+    expect(getRepositoriesMock).toHaveBeenCalledWith({
+      search: "",
+      order: "name",
+      limit: 50,
+    });
+    expect(screen.getByTestId("code-repository-picker-note")).toHaveTextContent(
+      "Type a repository's name to find one that is not listed.",
+    );
+
+    await userEvent.type(
+      screen.getByTestId("code-repository-picker-search"),
+      "wharf",
+    );
+
+    await waitFor(() => {
+      expect(labels("code-repository-picker")).toEqual([late.id]);
+    });
+    // One read for what was typed, once typing rested - not one a key.
+    expect(
+      getRepositoriesMock.mock.calls.filter((call: Array<unknown>) => {
+        return (call[0] as { search?: string }).search === "wharf";
+      }),
+    ).toHaveLength(1);
+    expect(
+      getRepositoriesMock.mock.calls.filter((call: Array<unknown>) => {
+        return ["w", "wh", "wha", "whar"].includes(
+          String((call[0] as { search?: string }).search),
+        );
+      }),
+    ).toHaveLength(0);
+    expect(screen.queryByTestId("code-repository-picker-note")).toBeNull();
+
+    await userEvent.click(options("code-repository-picker")[0]!);
+    expect(onChange).toHaveBeenCalledWith(late);
+  });
+
+  test("an answer to an older search never replaces a newer one", async () => {
+    const answers: Map<string, (value: unknown) => void> = new Map();
+
+    getRepositoriesMock.mockImplementation(
+      (query: unknown): Promise<unknown> => {
+        const search: string = (query as { search?: string }).search || "";
+
+        if (!search) {
+          return Promise.resolve({ repositories: REPOSITORIES });
+        }
+
+        return new Promise((resolve: (value: unknown) => void) => {
+          answers.set(search, resolve);
+        });
+      },
+    );
+
+    draw(<CodeRepositoryPicker value={null} onChange={() => {}} />);
+    await userEvent.click(button("code-repository-picker"));
+    await waitFor(() => {
+      expect(options("code-repository-picker")).toHaveLength(2);
+    });
+
+    const search: HTMLElement = screen.getByTestId(
+      "code-repository-picker-search",
+    );
+
+    await userEvent.type(search, "checkout");
+    await waitFor(() => {
+      expect(answers.has("checkout")).toBe(true);
+    });
+    await userEvent.clear(search);
+    await userEvent.type(search, "web");
+    await waitFor(() => {
+      expect(answers.has("web")).toBe(true);
+    });
+
+    // The newer search answers first; the older one late.
+    answers.get("web")!({ repositories: [REPOSITORIES[1]!] });
+    await waitFor(() => {
+      expect(labels("code-repository-picker")).toEqual([OTHER_REPOSITORY_ID]);
+    });
+    await act(async () => {
+      answers.get("checkout")!({ repositories: [REPOSITORIES[0]!] });
+      await Promise.resolve();
+    });
+    expect(labels("code-repository-picker")).toEqual([OTHER_REPOSITORY_ID]);
+  });
+
+  test("the repository picked is the one checked in the list", async () => {
+    getRepositoriesMock.mockResolvedValue({ repositories: REPOSITORIES });
+
+    draw(<CodeRepositoryPicker value={REPOSITORIES[1]!} onChange={() => {}} />);
+
+    expect(button("code-repository-picker")).toHaveTextContent("web");
+    await userEvent.click(button("code-repository-picker"));
+    await waitFor(() => {
+      expect(options("code-repository-picker")).toHaveLength(2);
+    });
+    expect(options("code-repository-picker")[1]).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(options("code-repository-picker")[0]).toHaveAttribute(
+      "aria-selected",
+      "false",
     );
   });
 });

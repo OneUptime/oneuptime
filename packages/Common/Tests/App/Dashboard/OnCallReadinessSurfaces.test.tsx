@@ -1417,6 +1417,38 @@ describe("ResponderReadinessCard", () => {
       expect(screen.queryByText("Ada Ready")).toBeNull();
     });
 
+    /*
+     * A verified method's chip names the method and draws its masked
+     * identifier the way it is written: a number reads +1 ••• ••• 4821 in
+     * every language (PhoneNumberText), an address as its letters run.
+     * Printed as it came, a Persian or Arabic chip drew a number
+     * "4821 ••• ••• 1+".
+     */
+    test("each method chip keeps its identifier's own direction", async () => {
+      respondWith(summaryJson([PARTIAL_USER]));
+
+      await renderPolicyCard();
+
+      await screen.findByText("Jane Partial");
+
+      const identifiers: Array<HTMLElement> = within(
+        cardRowFor("Jane Partial"),
+      ).getAllByTestId("readiness-method-identifier");
+
+      expect(
+        identifiers.map((identifier: HTMLElement): Array<string | null> => {
+          return [
+            identifier.tagName.toLowerCase(),
+            identifier.textContent,
+            identifier.getAttribute("dir"),
+          ];
+        }),
+      ).toEqual([
+        ["bdi", MASKED_EMAIL, "ltr"],
+        ["bdi", MASKED_PHONE, "ltr"],
+      ]);
+    });
+
     test("the amber row states that its pages still arrive", async () => {
       respondWith(summaryJson([PARTIAL_USER]));
 
@@ -1893,13 +1925,9 @@ describe("On-call readiness page", () => {
 
       await screen.findByText("Zed Unreachable");
 
-      expect(container.querySelector(".bg-red-50.text-red-700")).not.toBeNull();
-      expect(
-        container.querySelector(".bg-amber-50.text-amber-700"),
-      ).not.toBeNull();
-      expect(
-        container.querySelector(".bg-emerald-50.text-emerald-700"),
-      ).not.toBeNull();
+      expect(container.querySelector('[data-tone="danger"]')).not.toBeNull();
+      expect(container.querySelector('[data-tone="warning"]')).not.toBeNull();
+      expect(container.querySelector('[data-tone="success"]')).not.toBeNull();
     });
 
     /*
@@ -3589,6 +3617,28 @@ describe("parsing a responder's teams", () => {
     });
 
     expect(parsed.teams[0]!._id).toBe(PLATFORM_TEAM_ID);
+  });
+
+  /*
+   * When a team was made, which tells two of one name apart in the team
+   * filter (#10314), is read when the server sends it, and absent from a
+   * server from before it.
+   */
+  test("a team says when it was made when the server sends it, and nothing when it does not", () => {
+    const parsed: UserReadinessWire = toUserReadiness({
+      ...READY_USER,
+      teams: [
+        { ...PLATFORM_TEAM, createdAt: "2024-03-05T09:30:00.000Z" },
+        PAYMENTS_TEAM,
+      ] as JSONArray,
+    });
+
+    expect(parsed.teams[0]).toEqual({
+      _id: PLATFORM_TEAM_ID,
+      name: "Platform",
+      createdAt: "2024-03-05T09:30:00.000Z",
+    });
+    expect(parsed.teams[1]).not.toHaveProperty("createdAt");
   });
 
   test("a team with no name is dropped rather than rendered blank", () => {

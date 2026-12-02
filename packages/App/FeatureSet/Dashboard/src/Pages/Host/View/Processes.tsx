@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
@@ -13,7 +14,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
   ErrorFunction,
@@ -58,33 +59,30 @@ import {
   resolveProcessSort,
   sortProcessRows,
 } from "../Utils/Processes";
+import { formatHostBytes } from "../Utils/HostFacts";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
+// In the reader's digits: "۱۲٫۵٪" in Persian, "12,5 %" in German (#7106).
 const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 };
 
-const formatBytes: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return "—";
-  }
-  const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v: number = value;
-  let i: number = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(1)} ${units[i]}`;
-};
+/*
+ * A process's memory as its own page writes it (HostFacts): "512 MiB",
+ * "1.6 GiB", plain bytes whole - never "0.0 B" or "512.0 MiB".
+ */
+const formatBytes: (value: number | null) => string = formatHostBytes;
 
 /*
  * Processes are ephemeral — pids come and go on every collector scrape
@@ -375,7 +373,7 @@ const HostProcesses: FunctionComponent<
         getElement: (row: ProcessRow): ReactElement => {
           return (
             <span className="text-sm font-mono tabular-nums text-gray-600">
-              {row.pid || "—"}
+              {row.pid || <TableEmptyValue />}
             </span>
           );
         },
@@ -402,7 +400,7 @@ const HostProcesses: FunctionComponent<
                 />
               </div>
               <span className="text-sm font-mono tabular-nums text-gray-900 w-14 text-right">
-                {formatPercent(row.cpuPercent)}
+                {getValueOrQuietDash(formatPercent(row.cpuPercent))}
               </span>
             </div>
           );
@@ -434,9 +432,14 @@ const HostProcesses: FunctionComponent<
                 )}
               </div>
               <span className="text-xs font-mono tabular-nums text-gray-500 w-12 text-right">
-                {row.memoryPercent !== null
-                  ? formatPercent(row.memoryPercent)
-                  : "—"}
+                {getValueOrQuietDash(
+                  row.memoryPercent !== null ? (
+                    formatPercent(row.memoryPercent)
+                  ) : (
+                    <TableEmptyValue isSmall={true} />
+                  ),
+                  { isSmall: true },
+                )}
               </span>
             </div>
           );
@@ -584,7 +587,7 @@ const HostProcesses: FunctionComponent<
   );
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -602,7 +605,7 @@ const HostProcesses: FunctionComponent<
    */
   const noItemsMessage: string =
     rows.length === 0
-      ? `No process metrics in the last ${PROCESS_LOOKBACK_MINUTES} minutes. Turn on the collector's "process" scraper: see the Documentation tab.`
+      ? `No process metrics in the last ${PROCESS_LOOKBACK_MINUTES}${NO_BREAK_SPACE}minutes. Turn on the collector's "process" scraper: see the Documentation tab.`
       : translationKey("No processes match your search.");
 
   /*

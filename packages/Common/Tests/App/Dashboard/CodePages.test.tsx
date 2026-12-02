@@ -25,12 +25,17 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import {
+  CodeRepositoryListGroup,
+  CodeRepositoryListOrder,
   CodeTaskBlockerType,
+  CodeTaskListFilter,
   CodeTaskOriginType,
   CodeTaskState,
   CodeTaskSummaryJSON,
   CodeTaskTurnJSON,
 } from "../../../Types/AI/CodeTask";
+import { TransientAIFailureKind } from "../../../Types/AI/TransientAIFailure";
+import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
@@ -48,6 +53,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import User from "../../../UI/Utils/User";
 import { MemoryRouter, Route as RouterRoute, Routes } from "react-router-dom";
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import persianLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import GitHubMark from "../../../Types/ProviderLogo/Marks/github";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
@@ -88,17 +94,48 @@ const getTurnProgressMock: MockFunction = getJestMockFunction();
 const createTaskMock: MockFunction = getJestMockFunction();
 const replyMock: MockFunction = getJestMockFunction();
 const retryMock: MockFunction = getJestMockFunction();
+const retryManyMock: MockFunction = getJestMockFunction();
 const stopMock: MockFunction = getJestMockFunction();
+const getRepositoriesByIdMock: MockFunction = getJestMockFunction();
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi",
   () => {
     return {
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi",
+      ) as Record<string, unknown>),
       __esModule: true,
       CODE_TASK_API_PATH: "/code-task",
       default: {
-        getRepositories: (...args: Array<unknown>) => {
-          return getRepositoriesMock(...args);
+        /*
+         * The reader's repositories as a test gives them - whole - each read
+         * answered from them as the server answers it (#10764,
+         * CodeRepositoriesServer).
+         */
+        getRepositories: async (...args: Array<unknown>) => {
+          return asServerAnswer(
+            await getRepositoriesMock(...args),
+            args[0] as CodeRepositoriesQuery | undefined,
+          );
+        },
+        // By id: the test's own answer, else from the repositories it gave.
+        getRepositoriesById: async (...args: Array<unknown>) => {
+          const answer: unknown = await getRepositoriesByIdMock(...args);
+
+          if (answer !== undefined) {
+            return answer;
+          }
+
+          const all: { repositories?: Array<CodeRepositoryListItem> } =
+            ((await getRepositoriesMock({})) as {
+              repositories?: Array<CodeRepositoryListItem>;
+            }) || {};
+
+          return answerRepositoriesById({
+            repositories: all.repositories || [],
+            ids: (args[0] as Array<string>) || [],
+          });
         },
         getRepository: (...args: Array<unknown>) => {
           return getRepositoryMock(...args);
@@ -123,6 +160,9 @@ jest.mock(
         },
         retry: (...args: Array<unknown>) => {
           return retryMock(...args);
+        },
+        retryMany: (...args: Array<unknown>) => {
+          return retryManyMock(...args);
         },
         stop: (...args: Array<unknown>) => {
           return stopMock(...args);
@@ -207,8 +247,11 @@ jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
 
 import CodePage, {
   getConnectGitHubFix,
-  getRepositoryNames,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Code/Code";
+import {
+  getRowRepositoryHost,
+  getRowRepositoryName,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskList";
 import CodeRepositoriesPage, {
   CODE_REPOSITORIES_CARD_TEST_ID,
   CODE_REPOSITORIES_NOT_CONNECTED_TEST_ID,
@@ -226,12 +269,26 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositoriesList";
 import CodeRepositoryTasks from "../../../../App/FeatureSet/Dashboard/src/Pages/Code/Repository/Tasks";
 import CodeTaskConversation, {
+  CODE_TASK_HEADER_FACTS_CLASS_NAME,
+  CODE_TASK_PAGE_CLASS_NAME,
   getTaskBaseBranch,
   STICKY_FOOTER_STYLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Code/Task/Conversation";
+import {
+  CODE_TASK_DETAILS_CLASS_NAME,
+  getCodeTaskDetailFacts,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskDetails";
 import { CODE_TASK_POLL_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskLive";
 import CodeTaskLog from "../../../../App/FeatureSet/Dashboard/src/Pages/Code/Task/Log";
-import { CodeRepositoryListItem } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi";
+import {
+  CodeRepositoriesQuery,
+  CodeRepositoryListItem,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeApi";
+import {
+  answerRepositoriesById,
+  asServerAnswer,
+  repositoriesSortingFirst,
+} from "./CodeRepositoriesServer";
 import {
   getRememberedRepositoryKey,
   pickStartingRepository,
@@ -259,7 +316,10 @@ beforeAll(async () => {
   await translation.use(initReactI18next).init({
     lng: "en",
     fallbackLng: "en",
-    resources: { en: { translation: englishLocale } },
+    resources: {
+      en: { translation: englishLocale },
+      fa: { translation: persianLocale },
+    },
     interpolation: { escapeValue: false },
   });
 });
@@ -267,6 +327,7 @@ beforeAll(async () => {
 beforeEach(() => {
   for (const mock of [
     getRepositoriesMock,
+    getRepositoriesByIdMock,
     getRepositoryMock,
     listTasksMock,
     getBranchesMock,
@@ -275,6 +336,7 @@ beforeEach(() => {
     createTaskMock,
     replyMock,
     retryMock,
+    retryManyMock,
     stopMock,
   ]) {
     mock.mockReset();
@@ -487,6 +549,66 @@ describe("Code's first page: the question, one box, and every task", () => {
     } as never);
   }
 
+  /*
+   * Try again and Retry selected on Code's own page, across every
+   * repository (#6508): on the rows the server says the reader may try
+   * again - a repository they may ask AI in - and on no other.
+   */
+  test("its tasks offer Try again and Retry selected where the reader may ask AI, across repositories", async () => {
+    repositoriesAre([STOREFRONT, PAYMENTS, CHECKOUT]);
+    getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
+    listTasksMock.mockResolvedValue(
+      tasksAnswer([
+        summary({
+          state: CodeTaskState.Failed,
+          errorMessage: "Build failed.",
+          canTryAgain: true,
+        }),
+        summary({
+          id: NEW_TASK_ID,
+          title: "Add a dark theme",
+          state: CodeTaskState.Failed,
+          errorMessage: "The Runner went away.",
+          codeRepositoryId: OTHER_REPOSITORY_ID,
+        }),
+      ]) as never,
+    );
+    retryManyMock.mockResolvedValue({ retried: 1, failed: [] } as never);
+
+    draw(<CodePage {...PAGE_PROPS} />);
+
+    await screen.findAllByTestId("code-task-row");
+
+    // The list asks the server who may try each again: one list, all repositories.
+    expect(listTasksMock.mock.calls[0]![0]).toMatchObject({
+      scope: { allRepositories: true },
+    });
+    expect(screen.getAllByTestId("code-task-row-retry-button")).toHaveLength(1);
+    expect(screen.getAllByTestId("code-task-row-select")).toHaveLength(1);
+
+    // The other repository's row keeps its reason, with nothing to press.
+    const other: HTMLElement = screen
+      .getAllByTestId("code-task-row")
+      .find((row: HTMLElement): boolean => {
+        return Boolean(row.textContent?.includes("Add a dark theme"));
+      })!;
+
+    expect(within(other).getByTestId("code-task-row-error")).toHaveTextContent(
+      "The Runner went away.",
+    );
+    expect(
+      within(other).queryByTestId("code-task-row-retry-button"),
+    ).toBeNull();
+
+    await userEvent.click(screen.getByTestId("code-task-row-select"));
+    await userEvent.click(screen.getByTestId("code-task-list-retry-selected"));
+
+    expect(retryManyMock).toHaveBeenCalledWith([TASK_ID]);
+    expect(
+      await screen.findByTestId("code-task-list-retry-result"),
+    ).toHaveTextContent("Trying 1 task again.");
+  });
+
   test("while it loads, a box and rows in the making - and a screen reader hears Loading", () => {
     getRepositoriesMock.mockReturnValue(new Promise(() => {}) as never);
     draw(<CodePage {...PAGE_PROPS} />);
@@ -500,13 +622,15 @@ describe("Code's first page: the question, one box, and every task", () => {
   test("opens on the question over one box, on the most recently active connected repository and its main branch, with every task under it", async () => {
     repositoriesAre([STOREFRONT, PAYMENTS, CHECKOUT]);
     getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
+    // Each row's repository, as the list reads it by its id (#10764).
     listTasksMock.mockResolvedValue(
       tasksAnswer([
-        summary(),
+        summary({ repository: { name: "checkout-api" } }),
         summary({
           id: NEW_TASK_ID,
           title: "Add a dark theme",
           codeRepositoryId: OTHER_REPOSITORY_ID,
+          repository: { name: "storefront-web" },
         }),
       ]) as never,
     );
@@ -553,10 +677,14 @@ describe("Code's first page: the question, one box, and every task", () => {
         return within(row).getByTestId("code-task-row-repository").textContent;
       }),
     ).toEqual(["checkout-api", "storefront-web"]);
+    // With the list's filters: every task, and how many each filter shows.
     expect(listTasksMock).toHaveBeenCalledWith({
       scope: { allRepositories: true },
       skip: 0,
       limit: 20,
+      filter: CodeTaskListFilter.All,
+      search: "",
+      withCounts: true,
     });
     expect(screen.getByTestId("code-tasks-count")).toHaveTextContent("2");
     // Something has been asked: no examples.
@@ -811,6 +939,26 @@ describe("Code's first page: the question, one box, and every task", () => {
       "Add tests for the code that has none",
     );
     expect(screen.getByTestId("code-composer-input")).toHaveFocus();
+  });
+
+  test("a search that matches nothing keeps every task's list on the page, with its search", async () => {
+    repositoriesAre([CHECKOUT]);
+    getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
+    listTasksMock.mockResolvedValue(tasksAnswer([summary()]) as never);
+
+    draw(<CodePage {...PAGE_PROPS} />);
+    await screen.findByTestId("code-task-row");
+
+    listTasksMock.mockResolvedValue(tasksAnswer([]) as never);
+    fireEvent.change(screen.getByTestId("code-task-list-search"), {
+      target: { value: "nothing like this" },
+    });
+
+    expect(await screen.findByText("No tasks match.")).toBeInTheDocument();
+    // The list was hidden as if nothing had ever been asked, search and all.
+    expect(screen.getByTestId("code-tasks").className).not.toContain("hidden");
+    expect(screen.getByTestId("code-tasks-count")).toHaveTextContent("1");
+    expect(screen.queryByTestId("code-examples")).toBeNull();
   });
 
   test("whatever stops AI in the repository picked is said once, at the top of the box, which then sends nothing", async () => {
@@ -1247,13 +1395,34 @@ describe("Code's first page: the question, one box, and every task", () => {
       );
     });
 
-    test("task rows across repositories are named from the repositories read", () => {
+    /*
+     * #10764: a row across repositories is named as the list read it with
+     * the task, by its repository's id - not from a list of the project's
+     * first repositories, where one past them had no name.
+     */
+    test("task rows across repositories are named as the list read them, by the repository's id", () => {
+      const task: CodeTaskSummaryJSON = summary({
+        codeRepositoryId: OTHER_REPOSITORY_ID,
+        repository: {
+          name: "storefront-web",
+          provider: CodeRepositoryType.GitLab,
+        },
+      });
+
+      expect(getRowRepositoryName(task, {})).toBe("storefront-web");
+      expect(getRowRepositoryHost(task, {})).toEqual({
+        provider: CodeRepositoryType.GitLab,
+        hostProduct: undefined,
+      });
+      // A page's own names, where the list said nothing of the repository.
       expect(
-        Array.from(getRepositoryNames([CHECKOUT, STOREFRONT]).entries()),
-      ).toEqual([
-        [REPOSITORY_ID, "checkout-api"],
-        [OTHER_REPOSITORY_ID, "storefront-web"],
-      ]);
+        getRowRepositoryName(summary({ codeRepositoryId: REPOSITORY_ID }), {
+          repositoryNames: new Map<string, string>([
+            [REPOSITORY_ID, "checkout-api"],
+          ]),
+        }),
+      ).toBe("checkout-api");
+      expect(getRowRepositoryName(summary({}), {})).toBeUndefined();
     });
 
     test("connecting GitHub from the box: the install, why not, or nothing on a server with no GitHub App", () => {
@@ -1444,20 +1613,33 @@ describe("Code's Repositories", () => {
     openNotConnected();
 
     expect(header).toHaveAttribute("aria-expanded", "true");
-    // A page of them, by name, and the rest on the next.
-    expect(rowNames(fold)).toEqual([
-      "ads",
-      "back-to-metal",
-      "blog",
-      "certificates",
-      "deployment",
-      "gtm-ops",
-      "handbook",
-      "helm-chart",
-      "infrastructure",
-      "landing-pages",
-    ]);
+    /*
+     * A page of them, by name, and the rest on the next - read from the
+     * server as the fold opens (#10764).
+     */
+    await waitFor(() => {
+      expect(rowNames(fold)).toEqual([
+        "ads",
+        "back-to-metal",
+        "blog",
+        "certificates",
+        "deployment",
+        "gtm-ops",
+        "handbook",
+        "helm-chart",
+        "infrastructure",
+        "landing-pages",
+      ]);
+    });
     expect(fold).toHaveTextContent("Showing 1-10 of 14 repositories");
+    expect(getRepositoriesMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        group: CodeRepositoryListGroup.NotConnected,
+        order: CodeRepositoryListOrder.Activity,
+        skip: 0,
+        limit: 10,
+      }),
+    );
     expect(
       screen.getByTestId("code-not-connected-explanation"),
     ).toHaveTextContent(
@@ -1645,12 +1827,20 @@ describe("Code's Repositories", () => {
     );
     expect(rowNames(connectedList())).toHaveLength(6);
 
+    // The server searches every repository, once typing rests (#10764).
     await userEvent.type(search, "PAYMENTS");
-    expect(rowNames(connectedList())).toEqual(["checkout-api"]);
+    await waitFor(() => {
+      expect(rowNames(connectedList())).toEqual(["checkout-api"]);
+    });
+    expect(getRepositoriesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: "PAYMENTS" }),
+    );
 
     await userEvent.clear(search);
     await userEvent.type(search, "acme/store");
-    expect(rowNames(connectedList())).toEqual(["web"]);
+    await waitFor(() => {
+      expect(rowNames(connectedList())).toEqual(["web"]);
+    });
 
     // Matches among both lists: Not connected stays folded, counting its own.
     const foldHeader: HTMLElement = within(notConnectedFold()).getByRole(
@@ -1659,7 +1849,9 @@ describe("Code's Repositories", () => {
     );
     await userEvent.clear(search);
     await userEvent.type(search, "i");
-    expect(rowNames(connectedList()).length).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(rowNames(connectedList())).toEqual(["checkout-api"]);
+    });
     expect(foldHeader).toHaveAttribute("aria-expanded", "false");
 
     /*
@@ -1668,11 +1860,11 @@ describe("Code's Repositories", () => {
      */
     await userEvent.clear(search);
     await userEvent.type(search, "billing");
-    expect(rowNames(connectedList())).toEqual([]);
 
-    const empty: HTMLElement = screen.getByTestId(
+    const empty: HTMLElement = await screen.findByTestId(
       "code-repository-search-empty",
     );
+    expect(rowNames(connectedList())).toEqual([]);
     expect(empty).toHaveTextContent("No repository matches your search");
     expect(empty).toHaveTextContent(
       "1 repository under Not connected matches it.",
@@ -1680,12 +1872,22 @@ describe("Code's Repositories", () => {
     await waitFor(() => {
       expect(foldHeader).toHaveAttribute("aria-expanded", "true");
     });
-    expect(rowNames(notConnectedFold())).toEqual(["legacy-billing"]);
+    await waitFor(() => {
+      expect(rowNames(notConnectedFold())).toEqual(["legacy-billing"]);
+    });
 
     // It closes when the reader closes it, though the search still finds it.
     fireEvent.click(foldHeader);
     expect(foldHeader).toHaveAttribute("aria-expanded", "false");
+
+    const readsBefore: number = getRepositoriesMock.mock.calls.length;
+
     await userEvent.type(search, "{backspace}");
+    await waitFor(() => {
+      expect(getRepositoriesMock.mock.calls.length).toBeGreaterThan(
+        readsBefore,
+      );
+    });
     expect(foldHeader).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(
@@ -1694,7 +1896,9 @@ describe("Code's Repositories", () => {
         { name: "Clear Search" },
       ),
     );
-    expect(rowNames(connectedList())).toHaveLength(6);
+    await waitFor(() => {
+      expect(rowNames(connectedList())).toHaveLength(6);
+    });
   });
 
   test("a search that finds some under Not connected says how many, for one and for many", async () => {
@@ -1717,28 +1921,36 @@ describe("Code's Repositories", () => {
       "code-repository-search",
     );
 
+    // The server's answer, once typing rests (#10764).
     await userEvent.type(search, "old-billing");
     expect(
-      screen.getByTestId("code-repository-search-empty"),
+      await screen.findByTestId("code-repository-search-empty"),
     ).toHaveTextContent("2 repositories under Not connected match it.");
-    expect(rowNames(notConnectedFold())).toEqual([
-      "old-billing",
-      "old-billing-ui",
-    ]);
+    await waitFor(() => {
+      expect(rowNames(notConnectedFold())).toEqual([
+        "old-billing",
+        "old-billing-ui",
+      ]);
+    });
 
     await userEvent.type(search, "-ui");
-    expect(
-      screen.getByTestId("code-repository-search-empty"),
-    ).toHaveTextContent("1 repository under Not connected matches it.");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("code-repository-search-empty"),
+      ).toHaveTextContent("1 repository under Not connected matches it.");
+    });
 
     // Nothing anywhere: no word about Not connected.
     await userEvent.clear(search);
     await userEvent.type(search, "nothing-like-it");
-    const empty: HTMLElement = screen.getByTestId(
-      "code-repository-search-empty",
-    );
-    expect(empty).toHaveTextContent("No repository matches your search");
-    expect(empty).not.toHaveTextContent("Not connected");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("code-repository-search-empty"),
+      ).not.toHaveTextContent("Not connected");
+    });
+    expect(
+      screen.getByTestId("code-repository-search-empty"),
+    ).toHaveTextContent("No repository matches your search");
   });
 
   test("GitHub reaches none of them: the list says so with Connect GitHub - once, not in its header too", async () => {
@@ -1999,6 +2211,9 @@ describe("a repository's page: ask AI", () => {
       scope: { repositoryId: REPOSITORY_ID },
       skip: 0,
       limit: 20,
+      filter: CodeTaskListFilter.All,
+      search: "",
+      withCounts: true,
     });
   });
 
@@ -2207,6 +2422,46 @@ describe("a repository's page: ask AI", () => {
     );
   });
 
+  test("its box and its tasks are one column: they start and end together", async () => {
+    getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
+    listTasksMock.mockResolvedValue(tasksAnswer([summary()]) as never);
+
+    draw(<CodeRepositoryTasks {...PAGE_PROPS} />);
+
+    const tasks: HTMLElement = await screen.findByTestId("code-tasks");
+    const column: HTMLElement = tasks.parentElement!;
+    expect(column).toHaveClass("mx-auto", "w-full", "max-w-5xl");
+    expect(column).toContainElement(screen.getByTestId("code-ask"));
+    expect(column).toContainElement(
+      screen.getByTestId("code-repository-header"),
+    );
+    // Nothing inside narrows the box to a column of its own.
+    expect(column.querySelector(".max-w-3xl")).toBeNull();
+  });
+
+  test("a search that matches nothing keeps the list, its search and its count - it is not a repository with no task", async () => {
+    getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
+    listTasksMock.mockResolvedValue(tasksAnswer([summary()]) as never);
+
+    draw(<CodeRepositoryTasks {...PAGE_PROPS} />);
+    await screen.findByTestId("code-task-row");
+    expect(screen.getByTestId("code-tasks-count")).toHaveTextContent("1");
+
+    listTasksMock.mockResolvedValue(tasksAnswer([]) as never);
+    fireEvent.change(screen.getByTestId("code-task-list-search"), {
+      target: { value: "nothing like this" },
+    });
+
+    expect(await screen.findByText("No tasks match.")).toBeInTheDocument();
+    expect(screen.getByTestId("code-tasks")).toBeInTheDocument();
+    expect(screen.getByTestId("code-task-list-search")).toHaveValue(
+      "nothing like this",
+    );
+    expect(screen.getByTestId("code-tasks-count")).toHaveTextContent("1");
+    // Not the page of a repository with no task: no examples either.
+    expect(screen.queryByTestId("code-examples")).toBeNull();
+  });
+
   test("a repository that cannot be read says so and tries again", async () => {
     getRepositoryMock
       .mockRejectedValueOnce(
@@ -2322,6 +2577,161 @@ describe("a task's conversation", () => {
     ).toBeNull();
   });
 
+  test("a wide screen lists the task's Details beside the conversation: who started it, where it works, its pull request, what it changed and when", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          changes: { files: 3, additions: 27, deletions: 1 },
+          requestedBy: { id: "ada", name: "Ada Lovelace" },
+          pullRequest: {
+            number: 418,
+            url: "https://github.com/acme/checkout-api/pull/418",
+            state: "merged",
+          },
+        }),
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const details: HTMLElement = await screen.findByTestId("code-task-details");
+    expect(details.tagName).toBe("ASIDE");
+    expect(details).toHaveAccessibleName("Details");
+
+    expect(
+      within(details)
+        .getAllByRole("term")
+        .map((term: HTMLElement) => {
+          return term.textContent;
+        }),
+    ).toEqual([
+      "Started by",
+      "Repository",
+      "Branch",
+      "Pull request",
+      "Changes",
+      "Time worked",
+      "Created",
+      "Last activity",
+    ]);
+    expect(
+      within(details).getByTestId("code-task-detail-startedBy"),
+    ).toHaveTextContent("Ada Lovelace");
+    expect(
+      within(details).getByTestId("code-task-details-repository"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}`,
+    );
+    expect(
+      within(details).getByTestId("code-task-detail-branch"),
+    ).toHaveTextContent("main");
+    expect(
+      within(details).getByTestId("code-task-details-pull-request"),
+    ).toHaveAttribute("href", "https://github.com/acme/checkout-api/pull/418");
+    expect(
+      within(details).getByTestId("code-task-details-pull-request-state"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(details).getByTestId("code-task-details-changes-stat"),
+    ).toHaveTextContent("+27−1");
+    // Under "Time worked", the time alone: not "worked 9 minutes".
+    expect(
+      within(details).getByTestId("code-task-details-work-time"),
+    ).not.toHaveTextContent(/worked/);
+
+    // Each fact is said once at any width: Details on a wide screen, the header's line below it.
+    expect(CODE_TASK_DETAILS_CLASS_NAME.split(" ")).toEqual([
+      "max-xl:hidden",
+      "xl:block",
+    ]);
+    expect(screen.getByTestId("code-task-facts").className).toBe(
+      CODE_TASK_HEADER_FACTS_CLASS_NAME,
+    );
+    expect(CODE_TASK_HEADER_FACTS_CLASS_NAME.split(" ")).toContain("xl:hidden");
+    expect(CODE_TASK_PAGE_CLASS_NAME.split(" ")).toContain("xl:grid");
+  });
+
+  test("a task OneUptime started says so in its Details, and links what it started from", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          recipe: CodeFixTaskType.FixException,
+          title: "Error: newDate is not defined",
+          origin: {
+            type: CodeTaskOriginType.Exception,
+            label: "Error: newDate is not defined",
+            recordId: REPOSITORY_ID,
+          },
+          pullRequest: undefined,
+          state: CodeTaskState.Working,
+          isQueued: true,
+        }),
+        turns: [
+          turn({
+            requestedBy: undefined,
+            status: AIRunStatus.Queued,
+            state: CodeTaskState.Working,
+            startedAt: undefined,
+            completedAt: undefined,
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const details: HTMLElement = await screen.findByTestId("code-task-details");
+    expect(
+      within(details).getByTestId("code-task-detail-startedBy"),
+    ).toHaveTextContent("OneUptime");
+    const from: HTMLElement = within(details).getByTestId(
+      "code-task-detail-startedFrom",
+    );
+    expect(from).toHaveTextContent("Exception");
+    expect(
+      within(from).getByTestId("code-task-details-origin"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/exceptions/${REPOSITORY_ID}`,
+    );
+    // No pull request yet, on a host that opens them: said, not left out.
+    expect(
+      within(details).getByTestId("code-task-detail-pullRequest"),
+    ).toHaveTextContent("None yet");
+    // Queued: AI has not worked on it, so no time is listed.
+    expect(
+      within(details).queryByTestId("code-task-detail-timeWorked"),
+    ).toBeNull();
+  });
+
+  test("Details name a merge request as GitLab does, and leave out a pull request a plain Git repository never opens", () => {
+    const base: Record<string, unknown> = taskAnswer({
+      task: summary({ pullRequest: undefined }),
+    });
+    const keysFor: (provider: string) => Array<string> = (
+      provider: string,
+    ): Array<string> => {
+      return getCodeTaskDetailFacts({
+        ...(base as Parameters<typeof getCodeTaskDetailFacts>[0]),
+        repository: {
+          ...(base["repository"] as Record<string, unknown>),
+          provider,
+        } as never,
+      }).map((fact: { key: string; title: string }) => {
+        return `${fact.key}:${fact.title}`;
+      });
+    };
+
+    expect(keysFor("GitLab")).toContain("pullRequest:Merge request");
+    expect(keysFor("GitHub")).toContain("pullRequest:Pull request");
+    expect(
+      keysFor("Git").some((fact: string) => {
+        return fact.startsWith("pullRequest");
+      }),
+    ).toBe(false);
+  });
+
   test("how much it changed is said at the top, in lines added and removed", async () => {
     getTaskMock.mockResolvedValue(
       taskAnswer({
@@ -2340,6 +2750,336 @@ describe("a task's conversation", () => {
       "Lines added: 27, lines removed: 1",
     );
     expect(screen.getByTestId("code-task-facts")).toContainElement(stat);
+    // And in how many files.
+    expect(screen.getByTestId("code-task-files-changed")).toHaveTextContent(
+      "3 files changed",
+    );
+    expect(screen.getByTestId("code-task-files-changed")).toContainElement(
+      stat,
+    );
+  });
+
+  test("one file changed is said as one", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ changes: { files: 1, additions: 2, deletions: 0 } }),
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    expect(
+      await screen.findByTestId("code-task-files-changed"),
+    ).toHaveTextContent("1 file changed");
+  });
+
+  test("how long AI worked on it is said at the top, over all its turns - and counted on while it works", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        turns: [
+          turn({
+            startedAt: "2026-10-19T10:00:00.000Z",
+            completedAt: "2026-10-19T10:09:00.000Z",
+          }),
+          turn({
+            runId: NEW_TASK_ID,
+            createdAt: "2026-10-19T11:00:00.000Z",
+            startedAt: "2026-10-19T11:00:00.000Z",
+            completedAt: "2026-10-19T11:05:00.000Z",
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const workTime: HTMLElement = await screen.findByTestId(
+      "code-task-work-time",
+    );
+    expect(workTime).toHaveTextContent("worked 14 minutes");
+    expect(screen.getByTestId("code-task-facts")).toContainElement(workTime);
+
+    cleanup();
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Working }),
+        turns: [
+          turn({
+            status: AIRunStatus.Running,
+            state: CodeTaskState.Working,
+            startedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+            completedAt: undefined,
+          }),
+        ],
+      }) as never,
+    );
+    getTurnProgressMock.mockResolvedValue({
+      runId: TASK_ID,
+      status: AIRunStatus.Running,
+      state: CodeTaskState.Working,
+      isQueued: false,
+      steps: [],
+      hasMore: false,
+    } as never);
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    expect(await screen.findByTestId("code-task-work-time")).toHaveTextContent(
+      "3 minutes so far",
+    );
+  });
+
+  test("a task AI has not started yet says nothing of how long it worked", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Working, isQueued: true }),
+        turns: [
+          turn({
+            status: AIRunStatus.Queued,
+            state: CodeTaskState.Working,
+            startedAt: undefined,
+            completedAt: undefined,
+          }),
+        ],
+      }) as never,
+    );
+    getTurnProgressMock.mockResolvedValue({
+      runId: TASK_ID,
+      status: AIRunStatus.Queued,
+      state: CodeTaskState.Working,
+      isQueued: true,
+      steps: [],
+      hasMore: false,
+    } as never);
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    await screen.findByTestId("code-task-header");
+    expect(screen.queryByTestId("code-task-work-time")).toBeNull();
+  });
+
+  test("a turn AI tries again by itself says which attempt, why the one before failed and when the next starts - and Retry now starts it", async () => {
+    const retry: CodeTaskTurnJSON["retry"] = {
+      attempt: 2,
+      maxAttempts: 3,
+      nextAttemptAt: new Date(Date.now() + 4 * 60_000).toISOString(),
+      kind: TransientAIFailureKind.RateLimited,
+      reason: "429 Too Many Requests",
+    };
+
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          state: CodeTaskState.Working,
+          isQueued: true,
+          retry,
+        }),
+        turns: [
+          turn({
+            status: AIRunStatus.Queued,
+            state: CodeTaskState.Working,
+            completedAt: undefined,
+            retry,
+          }),
+        ],
+      }) as never,
+    );
+    getTurnProgressMock.mockResolvedValue({
+      runId: TASK_ID,
+      status: AIRunStatus.Queued,
+      state: CodeTaskState.Working,
+      isQueued: true,
+      steps: [],
+      hasMore: false,
+      retry,
+    } as never);
+    retryMock.mockResolvedValue(undefined as never);
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    // At the top, in a word.
+    const headerNote: HTMLElement = await screen.findByTestId(
+      "code-task-header-retry",
+    );
+    expect(headerNote).toHaveTextContent("Attempt 2 of 3");
+    expect(headerNote).toHaveTextContent(/Trying again in (3|4) minutes/);
+    // The size of the header's other facts, not the page's.
+    expect(headerNote).toHaveClass("text-sm");
+    /*
+     * Its state says Retrying, as the insight it fixes says - not Queued,
+     * which reads as waiting for a Runner. The header's and the turn's.
+     */
+    const badges: Array<HTMLElement> = screen.getAllByTestId("code-task-state");
+    expect(badges.length).toBeGreaterThanOrEqual(2);
+    for (const badge of badges) {
+      expect(badge).toHaveTextContent(/^Retrying$/);
+      expect(badge).toHaveAttribute("data-retrying", "true");
+    }
+
+    // In the turn, in full - instead of "Waiting for a Runner".
+    const note: HTMLElement = screen.getByTestId("code-turn-retry-note");
+    expect(note).toHaveTextContent("Attempt 2 of 3");
+    expect(
+      within(note).getByTestId("code-task-retry-reason"),
+    ).toHaveTextContent("The AI model provider was busy (rate limited).");
+    expect(screen.queryByTestId("code-turn-working")).toBeNull();
+
+    await userEvent.click(within(note).getByTestId("code-task-retry-now"));
+    expect(retryMock).toHaveBeenCalledWith(TASK_ID);
+  });
+
+  test("a reader who may only read is told of the next attempt, with no Retry now", async () => {
+    const retry: CodeTaskTurnJSON["retry"] = {
+      attempt: 2,
+      maxAttempts: 3,
+      nextAttemptAt: new Date(Date.now() + 60_000).toISOString(),
+      kind: TransientAIFailureKind.NetworkError,
+    };
+
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        canAsk: false,
+        task: summary({ state: CodeTaskState.Working, isQueued: true }),
+        turns: [
+          turn({
+            status: AIRunStatus.Queued,
+            state: CodeTaskState.Working,
+            completedAt: undefined,
+            retry,
+          }),
+        ],
+      }) as never,
+    );
+    getTurnProgressMock.mockResolvedValue({
+      runId: TASK_ID,
+      status: AIRunStatus.Queued,
+      state: CodeTaskState.Working,
+      isQueued: true,
+      steps: [],
+      hasMore: false,
+      retry,
+    } as never);
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const note: HTMLElement = await screen.findByTestId("code-turn-retry-note");
+    expect(note).toHaveTextContent(
+      "The connection to the AI model provider dropped.",
+    );
+    expect(within(note).queryByTestId("code-task-retry-now")).toBeNull();
+  });
+
+  test("a turn that failed after AI tried it again by itself says after how many attempts", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Failed }),
+        turns: [
+          turn({
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "LLM completion request failed",
+            retry: { attempt: 3, maxAttempts: 3 },
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    // Its title says it, over the reason: one sentence, not two.
+    const title: HTMLElement = await screen.findByTestId(
+      "code-turn-failed-title",
+    );
+    expect(title).toHaveTextContent(/^AI could not finish after 3 attempts\.$/);
+    expect(title).toHaveAttribute("data-attempts", "3");
+    const failed: HTMLElement = screen.getByTestId("code-turn-failed");
+    expect(failed).toHaveTextContent("LLM completion request failed");
+    expect(failed).not.toHaveTextContent("AI could not finish.");
+    expect(screen.queryByTestId("code-turn-retry-note")).toBeNull();
+    expect(screen.queryByTestId("code-task-header-retry")).toBeNull();
+  });
+
+  test("a turn that failed on its one attempt says only that AI could not finish", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Failed }),
+        turns: [
+          turn({
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "The repository could not be cloned.",
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const title: HTMLElement = await screen.findByTestId(
+      "code-turn-failed-title",
+    );
+    expect(title).toHaveTextContent(/^AI could not finish\.$/);
+    expect(title).not.toHaveAttribute("data-attempts");
+  });
+
+  test("a failed turn's Try again sits beside its words where the turn is wide, and under them where it is not", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Failed }),
+        turns: [
+          turn({
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "LLM completion request failed",
+            retry: { attempt: 3, maxAttempts: 3 },
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    // The box measures itself, not the screen (a container query).
+    const failed: HTMLElement = await screen.findByTestId("code-turn-failed");
+    expect(failed).toHaveClass("[container-type:inline-size]");
+    const tryAgain: HTMLElement = within(failed).getByTestId("code-turn-retry");
+    expect(tryAgain.parentElement).toHaveClass(
+      "flex-col",
+      "[@container(min-width:28rem)]:flex-row",
+    );
+  });
+
+  test("in Persian, a turn says after how many attempts in Persian digits", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({ state: CodeTaskState.Failed }),
+        turns: [
+          turn({
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "LLM completion request failed",
+            retry: { attempt: 3, maxAttempts: 3 },
+          }),
+        ],
+      }) as never,
+    );
+    await translation.changeLanguage("fa");
+
+    try {
+      draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+      expect(
+        await screen.findByTestId("code-turn-failed-title"),
+      ).toHaveTextContent("هوش مصنوعی پس از ۳ تلاش نتوانست کار را تمام کند.");
+      // The error as it was written, in its own isolate.
+      const error: HTMLElement = within(
+        screen.getByTestId("code-turn-failed"),
+      ).getByText("LLM completion request failed");
+      expect(error.tagName).toBe("BDI");
+      expect(error).toHaveAttribute("dir", "ltr");
+    } finally {
+      await translation.changeLanguage("en");
+    }
   });
 
   test("a task started from a branch the person picked works from that branch, and says so", async () => {
@@ -2742,17 +3482,17 @@ describe("a task's conversation", () => {
     );
   });
 
-  test("Try again is not offered while something stops AI, nor for a turn nobody asked for in Code", async () => {
+  test("Try again is not offered for a task asked for on GitHub: it is asked again there", async () => {
     getTaskMock.mockResolvedValue(
       taskAnswer({
         task: summary({
           state: CodeTaskState.Failed,
-          recipe: CodeFixTaskType.FixException,
-          title: "TypeError",
+          recipe: CodeFixTaskType.GitHubIssueFix,
+          title: "Add rate limiting",
         }),
         turns: [
           turn({
-            recipe: CodeFixTaskType.FixException,
+            recipe: CodeFixTaskType.GitHubIssueFix,
             request: undefined,
             status: AIRunStatus.Error,
             state: CodeTaskState.Failed,
@@ -2765,9 +3505,160 @@ describe("a task's conversation", () => {
 
     expect(await screen.findByTestId("code-turn-failed")).toBeInTheDocument();
     expect(screen.queryByTestId("code-turn-retry")).toBeNull();
+  });
+
+  /*
+   * A fix OneUptime started (#6509): Try again asks it again with the
+   * context it started with - a new turn of the task, which says who asked
+   * it again.
+   */
+  test("a fix OneUptime started that failed: Try again asks it again", async () => {
+    getTaskMock
+      .mockResolvedValueOnce(
+        taskAnswer({
+          task: summary({
+            state: CodeTaskState.Failed,
+            recipe: CodeFixTaskType.FixException,
+            title: "TypeError",
+          }),
+          turns: [
+            turn({
+              recipe: CodeFixTaskType.FixException,
+              request: undefined,
+              status: AIRunStatus.Error,
+              state: CodeTaskState.Failed,
+              errorMessage: "The Runner went away.",
+            }),
+          ],
+        }) as never,
+      )
+      .mockResolvedValue(taskAnswer() as never);
+    retryMock.mockResolvedValue(undefined as never);
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const tryAgain: HTMLElement = await screen.findByTestId("code-turn-retry");
+
     // Its kind is said beside its number.
     expect(screen.getByTestId("code-task-header")).toHaveTextContent(
       "Fix Exception",
+    );
+
+    await userEvent.click(tryAgain);
+    expect(retryMock).toHaveBeenCalledWith(TASK_ID);
+    await waitFor(() => {
+      expect(getTaskMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test("a fix that may already have written says why where Try again would be", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          state: CodeTaskState.Failed,
+          recipe: CodeFixTaskType.FixFromIncident,
+          title: "Fix the connection pool",
+        }),
+        turns: [
+          turn({
+            recipe: CodeFixTaskType.FixFromIncident,
+            request: undefined,
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "The Runner went away.",
+          }),
+        ],
+        tryAgainRefusal:
+          "OneUptime AI may already have pushed a branch or opened a pull request for this task, so it does not start it again: that could open a second one. Reply with what you want AI to do instead.",
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const failed: HTMLElement = await screen.findByTestId("code-turn-failed");
+
+    expect(within(failed).queryByTestId("code-turn-retry")).toBeNull();
+    expect(
+      within(failed).getByTestId("code-turn-try-again-refusal"),
+    ).toHaveTextContent(
+      "OneUptime AI may already have pushed a branch or opened a pull request for this task",
+    );
+  });
+
+  test("negative control: Try again is not offered, nor its refusal said, while something stops AI", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          state: CodeTaskState.Failed,
+          recipe: CodeFixTaskType.FixException,
+        }),
+        turns: [
+          turn({
+            recipe: CodeFixTaskType.FixException,
+            request: undefined,
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+          }),
+        ],
+        blocker: {
+          type: CodeTaskBlockerType.AiDisabled,
+          message: "AI is off.",
+        },
+        tryAgainRefusal: "OneUptime AI may already have pushed a branch.",
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    expect(await screen.findByTestId("code-turn-failed")).toBeInTheDocument();
+    expect(screen.queryByTestId("code-turn-retry")).toBeNull();
+    expect(screen.queryByTestId("code-turn-try-again-refusal")).toBeNull();
+  });
+
+  test("a fix asked again is a new turn that says who asked it again", async () => {
+    getTaskMock.mockResolvedValue(
+      taskAnswer({
+        task: summary({
+          state: CodeTaskState.Working,
+          recipe: CodeFixTaskType.FixException,
+          origin: { type: CodeTaskOriginType.Exception, label: "TypeError" },
+        }),
+        turns: [
+          turn({
+            recipe: CodeFixTaskType.FixException,
+            request: undefined,
+            requestedBy: undefined,
+            status: AIRunStatus.Error,
+            state: CodeTaskState.Failed,
+            errorMessage: "The Runner went away.",
+          }),
+          turn({
+            runId: "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b",
+            recipe: CodeFixTaskType.FixException,
+            request: undefined,
+            requestedBy: { id: "grace", name: "Grace Hopper" },
+            status: AIRunStatus.Queued,
+            state: CodeTaskState.Working,
+            startedAt: undefined,
+            completedAt: undefined,
+          }),
+        ],
+      }) as never,
+    );
+
+    draw(<CodeTaskConversation {...PAGE_PROPS} />);
+
+    const askedAgain: HTMLElement = await screen.findByTestId(
+      "code-turn-asked-again",
+    );
+
+    expect(askedAgain).toHaveTextContent(
+      "Grace Hopper asked OneUptime AI to try again.",
+    );
+    // The first turn still says what started the task, and why it failed.
+    expect(screen.getAllByTestId("code-turn-origin")).toHaveLength(1);
+    expect(screen.getByTestId("code-turn-failed")).toHaveTextContent(
+      "The Runner went away.",
     );
   });
 
@@ -2916,7 +3807,8 @@ describe("a task's conversation", () => {
           }),
         ).toEqual(["Project", "Code", "checkout-api", "Task #12", "Log"]);
       });
-      expect(getTaskMock).toHaveBeenCalledWith(TASK_ID);
+      // The address names no turn, so the task's read asks for none.
+      expect(getTaskMock).toHaveBeenCalledWith(TASK_ID, {});
       const trail: Array<Link> = trails[trails.length - 1] || [];
       expect(trail[1]?.to.toString()).toBe(`/dashboard/${PROJECT_ID}/code`);
       expect(trail[3]?.to.toString()).toBe(
@@ -2958,5 +3850,356 @@ describe("a task's conversation", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByText("Refresh?"));
     expect(await screen.findByTestId("code-task-header")).toBeInTheDocument();
+  });
+});
+
+/*
+ * #10764: Code read the project's first 500 repositories by name and did the
+ * rest in the browser, so a repository past them could not be picked,
+ * listed or found. On a project of 10,050 repositories named to sort before
+ * the late ones - the server's reads stood in for by its rules
+ * (CodeRepositoriesServer) - both pages find, pick, start on, list and page
+ * to a repository however far past the first it is.
+ */
+describe("Code past the 10,000th repository (#10764)", () => {
+  const WAREHOUSE_ID: string = "0000000a-0000-4000-8000-0000000c0de1";
+  const WHARF_ID: string = "0000000a-0000-4000-8000-0000000c0de2";
+  const DELETED_ID: string = "0000000a-0000-4000-8000-0000000c0de3";
+
+  // Past every one of them by name: connected, and not.
+  function lateRepositories(
+    warehouseActivity?: string,
+  ): Array<CodeRepositoryListItem> {
+    return [
+      {
+        id: WAREHOUSE_ID,
+        name: "warehouse-api",
+        organizationName: "harbour",
+        repositoryName: "warehouse-api",
+        mainBranchName: "main",
+        isConnected: true,
+        stats: {
+          working: 0,
+          waitingForYou: 0,
+          openPullRequests: 0,
+          taskCount: 2,
+          ...(warehouseActivity ? { lastActivityAt: warehouseActivity } : {}),
+        },
+      },
+      {
+        id: WHARF_ID,
+        name: "wharf-legacy",
+        organizationName: "harbour",
+        repositoryName: "wharf-legacy",
+        mainBranchName: "trunk",
+        isConnected: false,
+        stats: {
+          working: 0,
+          waitingForYou: 0,
+          openPullRequests: 0,
+          taskCount: 0,
+        },
+      },
+    ];
+  }
+
+  // The reader's repositories, whole: the stand-in answers each read from them.
+  function projectOf(warehouseActivity?: string): void {
+    getRepositoriesMock.mockResolvedValue({
+      repositories: [
+        ...repositoriesSortingFirst(10050),
+        ...lateRepositories(warehouseActivity),
+      ],
+      tasksWithoutRepositoryCount: 0,
+    } as never);
+  }
+
+  function answersAccessFor(): void {
+    getRepositoryMock.mockImplementation(async (repositoryId: unknown) => {
+      const late: CodeRepositoryListItem | undefined = lateRepositories().find(
+        (repository: CodeRepositoryListItem): boolean => {
+          return repository.id === repositoryId;
+        },
+      );
+
+      return repositoryAnswer(
+        {},
+        late
+          ? {
+              id: late.id,
+              name: late.name,
+              mainBranchName: late.mainBranchName,
+              isConnected: late.isConnected,
+            }
+          : {
+              id: String(repositoryId),
+              name: "ap-000001",
+              mainBranchName: "main",
+            },
+      );
+    });
+  }
+
+  describe("Code's first page", () => {
+    beforeEach(() => {
+      goTo(`/dashboard/${PROJECT_ID}/code`);
+      answersAccessFor();
+      listTasksMock.mockResolvedValue(tasksAnswer([]) as never);
+    });
+
+    test("the box starts on the most recently active connected repository, however far past the first it is", async () => {
+      projectOf("2026-11-24T10:00:00.000Z");
+
+      draw(<CodePage {...PAGE_PROPS} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("code-repository-picker-button"),
+        ).toHaveTextContent("warehouse-api");
+      });
+      // One repository asked of the server, by activity - never a list of 500.
+      expect(getRepositoriesMock).toHaveBeenCalledWith({
+        order: CodeRepositoryListOrder.Activity,
+        limit: 1,
+      });
+      await waitFor(() => {
+        expect(getRepositoryMock).toHaveBeenCalledWith(WAREHOUSE_ID);
+      });
+    });
+
+    test("the picker lists the first ones, says to type to find more, and finds one past them on the server", async () => {
+      projectOf();
+
+      draw(<CodePage {...PAGE_PROPS} />);
+
+      const button: HTMLElement = await screen.findByTestId(
+        "code-repository-picker-button",
+      );
+
+      await waitFor(() => {
+        expect(button).toHaveTextContent("ap-000001");
+      });
+
+      fireEvent.click(button);
+
+      await waitFor(() => {
+        expect(pickerOptions("code-repository-picker")).toHaveLength(50);
+      });
+      expect(
+        screen.getByTestId("code-repository-picker-note"),
+      ).toHaveTextContent(
+        "Type a repository's name to find one that is not listed.",
+      );
+
+      await userEvent.type(
+        screen.getByTestId("code-repository-picker-search"),
+        "wharf",
+      );
+
+      await waitFor(() => {
+        expect(
+          pickerOptions("code-repository-picker").map(
+            (option: HTMLElement): string | null => {
+              return option.getAttribute("data-value");
+            },
+          ),
+        ).toEqual([WHARF_ID]);
+      });
+      // The server was asked for what was typed.
+      expect(getRepositoriesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ search: "wharf", limit: 50 }),
+      );
+      // AI cannot reach it: listed quieter, with why.
+      expect(pickerOptions("code-repository-picker")[0]).toHaveTextContent(
+        "Not connected",
+      );
+      // Every match is listed: no line about more to find.
+      expect(screen.queryByTestId("code-repository-picker-note")).toBeNull();
+
+      fireEvent.click(pickerOptions("code-repository-picker")[0]!);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("code-repository-picker-button"),
+        ).toHaveTextContent("wharf-legacy");
+      });
+      await waitFor(() => {
+        expect(getRepositoryMock).toHaveBeenCalledWith(WHARF_ID);
+      });
+      // Remembered for next time, by its id.
+      expect(
+        window.localStorage.getItem(getRememberedRepositoryKey(PROJECT_ID)),
+      ).toContain(WHARF_ID);
+    });
+
+    test("the repository picked last time is where the box starts, read by its id however far past the first it is", async () => {
+      projectOf();
+      window.localStorage.setItem(
+        getRememberedRepositoryKey(PROJECT_ID),
+        JSON.stringify(WAREHOUSE_ID),
+      );
+
+      draw(<CodePage {...PAGE_PROPS} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("code-repository-picker-button"),
+        ).toHaveTextContent("warehouse-api");
+      });
+      expect(getRepositoriesByIdMock).toHaveBeenCalledWith([WAREHOUSE_ID]);
+    });
+
+    test("one picked last time that is gone, or out of reach: the box starts on the first one instead, saying nothing went wrong", async () => {
+      projectOf();
+      window.localStorage.setItem(
+        getRememberedRepositoryKey(PROJECT_ID),
+        JSON.stringify(DELETED_ID),
+      );
+
+      draw(<CodePage {...PAGE_PROPS} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("code-repository-picker-button"),
+        ).toHaveTextContent("ap-000001");
+      });
+      expect(getRepositoriesByIdMock).toHaveBeenCalledWith([DELETED_ID]);
+    });
+
+    test("the picker's read failing says why, with Try again, and reads again", async () => {
+      projectOf();
+
+      draw(<CodePage {...PAGE_PROPS} />);
+
+      const button: HTMLElement = await screen.findByTestId(
+        "code-repository-picker-button",
+      );
+
+      await waitFor(() => {
+        expect(button).toHaveTextContent("ap-000001");
+      });
+
+      getRepositoriesMock.mockRejectedValueOnce(
+        new HTTPErrorResponse(
+          500,
+          { message: "Repositories are unavailable." },
+          {},
+        ) as never,
+      );
+
+      fireEvent.click(button);
+
+      expect(
+        await screen.findByTestId("code-repository-picker-error"),
+      ).toHaveTextContent("Repositories are unavailable.");
+
+      fireEvent.click(screen.getByTestId("code-repository-picker-retry"));
+
+      await waitFor(() => {
+        expect(pickerOptions("code-repository-picker")).toHaveLength(50);
+      });
+    });
+  });
+
+  describe("Code's Repositories", () => {
+    beforeEach(() => {
+      goTo(`/dashboard/${PROJECT_ID}/code/repositories`);
+    });
+
+    function rowNamesIn(list: HTMLElement): Array<string> {
+      return within(list)
+        .queryAllByTestId("code-repository-row")
+        .map((row: HTMLElement): string => {
+          return (
+            within(row).getByTestId("code-repository-name").textContent || ""
+          );
+        });
+    }
+
+    test("a page of them at a time, counted whole, and the next page read from the server", async () => {
+      projectOf();
+
+      draw(<CodeRepositoriesPage {...PAGE_PROPS} />);
+
+      const card: HTMLElement = await screen.findByTestId(
+        CODE_REPOSITORIES_CARD_TEST_ID,
+      );
+
+      await waitFor(() => {
+        expect(rowNamesIn(card)).toHaveLength(10);
+      });
+      expect(rowNamesIn(card)[0]).toBe("ap-000001");
+      expect(within(card).getByTestId("pagination-summary")).toHaveTextContent(
+        "10,051",
+      );
+
+      fireEvent.click(within(card).getByTestId("pagination-next-button"));
+
+      await waitFor(() => {
+        expect(rowNamesIn(card)[0]).toBe("ap-000011");
+      });
+      expect(getRepositoriesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          group: CodeRepositoryListGroup.Connected,
+          order: CodeRepositoryListOrder.Activity,
+          skip: 10,
+          limit: 10,
+        }),
+      );
+    });
+
+    test("a search finds a repository past the 10,000th, in its own list", async () => {
+      projectOf();
+
+      draw(<CodeRepositoriesPage {...PAGE_PROPS} />);
+
+      const search: HTMLElement = await screen.findByTestId(
+        "code-repository-search",
+      );
+
+      await userEvent.type(search, "harbour/ware");
+
+      const card: HTMLElement = screen.getByTestId(
+        CODE_REPOSITORIES_CARD_TEST_ID,
+      );
+
+      await waitFor(() => {
+        expect(rowNamesIn(card)).toEqual(["warehouse-api"]);
+      });
+    });
+
+    test("the one past them that OneUptime cannot reach is counted under Not connected, and listed when it opens", async () => {
+      projectOf();
+
+      draw(<CodeRepositoriesPage {...PAGE_PROPS} />);
+
+      const fold: HTMLElement = await screen.findByTestId(
+        CODE_REPOSITORIES_NOT_CONNECTED_TEST_ID,
+      );
+
+      expect(fold).toHaveTextContent("1 repository");
+
+      fireEvent.click(
+        within(fold).getByRole("button", { name: "Not connected" }),
+      );
+
+      await waitFor(() => {
+        expect(rowNamesIn(fold)).toEqual(["wharf-legacy"]);
+      });
+    });
+
+    test("the most recently active is first, however far past the first by name it is", async () => {
+      projectOf("2026-11-24T10:00:00.000Z");
+
+      draw(<CodeRepositoriesPage {...PAGE_PROPS} />);
+
+      const card: HTMLElement = await screen.findByTestId(
+        CODE_REPOSITORIES_CARD_TEST_ID,
+      );
+
+      await waitFor(() => {
+        expect(rowNamesIn(card)[0]).toBe("warehouse-api");
+      });
+    });
   });
 });

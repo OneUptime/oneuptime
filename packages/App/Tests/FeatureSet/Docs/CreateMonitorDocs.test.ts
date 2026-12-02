@@ -26,9 +26,11 @@ import path from "path";
  * The maintainer called Create Monitor "extremely confusing". It now asks
  * what to monitor first - six common types, the rest behind More monitor
  * types or the search box, a picked type shrunk to one line with Change -
- * then the name, folds the description and labels, folds the default
- * criteria and says nothing is missing until Next. This page says so, in
- * every language, with the words that language's dashboard shows.
+ * then where it is, for a type whose check is of one address (#7463), then
+ * the name, which the address fills in; it folds the description and
+ * labels, folds the default criteria and says nothing is missing until
+ * Next. This page says so, in every language, with the words that
+ * language's dashboard shows.
  *
  * Markdown is not compiled, so nothing else notices when a step is renamed,
  * the common types change, the interval default moves or the picker's
@@ -72,10 +74,16 @@ const MONITOR_VIEW_MENU_FILE: string =
   "App/FeatureSet/Dashboard/src/Pages/Monitor/View/SideMenu.tsx";
 const CRITERIA_STEPS_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorSteps.tsx";
+const WEBSITE_DOWN_OFFER_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/GuidedSetup/WebsiteDown/WebsiteDownSetupOffer.tsx";
+const WEBSITE_DOWN_COPY_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/GuidedSetup/WebsiteDown/WebsiteDownSetup.ts";
+const PRODUCT_ONBOARDINGS_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/ProductOnboarding/ProductOnboardings.ts";
 
 // Create Monitor's steps, in order: the page's first three sections.
 const STEP_TITLES: Array<string> = [
-  "Monitor Info",
+  "What to Monitor",
   "Criteria",
   "Probes & Interval",
 ];
@@ -95,8 +103,10 @@ const UI_WORDS: Array<string> = [
   "Description",
   "Labels",
   MORE_FIELDS_SECTION_TITLE,
+  // The address a type whose check is of one address asks with the type.
+  "Website URL",
   "Test Monitor",
-  "Monitor Criteria",
+  "Criteria",
   "Add Criteria",
   "Next",
   "Probes",
@@ -106,6 +116,22 @@ const UI_WORDS: Array<string> = [
 
 // The search words every page offers as examples.
 const SEARCH_EXAMPLES: Array<string> = ["k8s", "postgres", "heartbeat", "tls"];
+
+/*
+ * The page's second paragraph, the way into the website guided setup
+ * (#7054): Guided setup on the empty Monitors list and under How it works,
+ * and on Create Monitor once Website or API is picked.
+ */
+const GUIDED_SETUP_LINE: number = 4;
+const GUIDED_SETUP_WORDS: Array<string> = [
+  "Guided setup",
+  "Monitors",
+  "How it works",
+  "Create Monitor",
+  "Website",
+  "API",
+];
+const WEBSITE_GUIDE_LINK: string = "](/docs/guides/website-down)";
 
 function readRepoFile(relative: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
@@ -324,7 +350,7 @@ describe("the Creating a Monitor docs page", () => {
       }
     });
 
-    it("says Manual and Probe Status are under Other, and Manual is created from Monitor Info", () => {
+    it("says Manual and Probe Status are under Other, and Manual is created from What to Monitor", () => {
       const other: MonitorTypeCategory | undefined =
         MonitorTypeHelper.getMonitorTypeCategories().find(
           (category: MonitorTypeCategory): boolean => {
@@ -346,7 +372,7 @@ describe("the Creating a Monitor docs page", () => {
       );
     });
 
-    it("names the fields of Monitor Info, the folded ones under More fields", () => {
+    it("names the fields of What to Monitor, the folded ones under More fields", () => {
       const first: string = pageSections[0]!.body;
 
       for (const title of ["Name", "Description", "Labels"]) {
@@ -358,11 +384,56 @@ describe("the Creating a Monitor docs page", () => {
       );
     });
 
+    /*
+     * #7463: the address is asked with the type, the name follows it, and
+     * the fold under a website's or an API's address says what it is for.
+     */
+    it("asks where it is with the type, before the name, for each type of one address", () => {
+      const first: string = pageSections[0]!.body;
+      const create: string = readRepoFile(CREATE_PAGE_FILE);
+      const where: number = first.indexOf("### Enter where it is");
+      const name: number = first.indexOf("### Name the monitor");
+
+      expect(where).toBeGreaterThan(first.indexOf("### Pick the monitor type"));
+      expect(name).toBeGreaterThan(where);
+      expect(create).toContain(
+        '...getMonitorAddressFormFields({ stepId: "monitor-info" }),',
+      );
+
+      for (const label of [
+        "Website URL",
+        "API URL",
+        "Port",
+        "Bypass caches on every check",
+      ]) {
+        expect({ label, named: first.includes(`**${label}**`) }).toEqual({
+          label,
+          named: true,
+        });
+      }
+
+      expect(first).not.toContain("URL placeholder help");
+      expect(first).toContain(
+        "After an address it fills in by itself, such as `example.com`, until you write one of your own.",
+      );
+    });
+
+    it("says Test Monitor starts on a probe that checks the monitor, and what its result says", () => {
+      const criteria: string = pageSections[1]!.body;
+
+      expect(criteria).toContain(
+        "on a probe the monitor is checked from: click **Run Test**, or pick another probe under **Select Probe** first.",
+      );
+      expect(criteria).toContain(
+        "**Monitor Test Result** says which criteria the answer matches and what would follow",
+      );
+    });
+
     it("says the default criteria start folded, and nothing is missing until Next", () => {
       const criteria: string = pageSections[1]!.body;
 
       expect(criteria).toContain("**Test Monitor**");
-      expect(criteria).toContain("**Monitor Criteria**");
+      expect(criteria).toContain("**Criteria**");
       expect(criteria).toContain("each folded to one line");
       expect(criteria).toContain("**Add Criteria**");
       expect(criteria).toContain(
@@ -502,6 +573,42 @@ describe("the Creating a Monitor docs page", () => {
     });
   });
 
+  /*
+   * Where the website guided setup is offered (#7054): the Monitors
+   * product's "Guided setup", on its empty list and under How it works,
+   * and a line under Create Monitor's type picker for Website and API.
+   */
+  describe("the way into the website guided setup", () => {
+    it("is offered where the page says, by the button the dashboard draws", () => {
+      const create: string = readRepoFile(CREATE_PAGE_FILE);
+      const offer: string = readRepoFile(WEBSITE_DOWN_OFFER_FILE);
+      const copy: string = readRepoFile(WEBSITE_DOWN_COPY_FILE);
+      const onboardings: string = readRepoFile(PRODUCT_ONBOARDINGS_FILE);
+      const monitors: string = onboardings.slice(
+        onboardings.indexOf("[ProductKey.Monitors]: {"),
+        onboardings.indexOf("[ProductKey.Incidents]: {"),
+      );
+      const line: string = ENGLISH.split("\n")[GUIDED_SETUP_LINE] || "";
+
+      expect(monitors).toContain("page: PageMap.MONITOR_GUIDED_SETUP,");
+      expect(monitors).toContain(
+        'buttonTitle: translationKey("Guided setup"),',
+      );
+      expect(create).toContain("<WebsiteDownSetupOffer");
+      expect(offer).toContain(
+        "return monitorType === MonitorType.Website || monitorType === MonitorType.API;",
+      );
+      expect(offer).toContain("WEBSITE_DOWN_COPY.guidedSetup");
+      expect(copy).toContain('guidedSetup: translationKey("Guided setup"),');
+      expect(MonitorTypeHelper.getTitle(MonitorType.Website)).toBe("Website");
+      expect(MonitorTypeHelper.getTitle(MonitorType.API)).toBe("API");
+
+      expect(line).toBe(
+        "For a website or API, a guided setup walks you from its address to a test page instead: click **Guided setup** on the empty **Monitors** list, or under **How it works**. **Create Monitor** offers it too, once you pick **Website** or **API**. See [Know When Your Website or API Is Down](/docs/guides/website-down).",
+      );
+    });
+  });
+
   describe.each(SUPPORTED_DOCS_LANGUAGE_CODES)("in %s", (lang: string) => {
     const page: string = readPage(lang);
     const dashboard: Record<string, string> = readDashboardLocale(lang);
@@ -528,6 +635,18 @@ describe("the Creating a Monitor docs page", () => {
           found: page.includes(`**${dashboard[word]!}**`),
         }).toEqual({ word, found: true });
       }
+    });
+
+    it("offers the website guided setup on its second paragraph, under the words that language's dashboard gives it", () => {
+      const line: string = page.split("\n")[GUIDED_SETUP_LINE] || "";
+
+      for (const word of GUIDED_SETUP_WORDS) {
+        expect({
+          word,
+          found: line.includes(`**${dashboard[word]!}**`),
+        }).toEqual({ word, found: true });
+      }
+      expect(line).toContain(WEBSITE_GUIDE_LINK);
     });
 
     it("offers the same search words, and links to monitor templates", () => {

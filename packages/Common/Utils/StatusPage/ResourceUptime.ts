@@ -8,9 +8,16 @@ import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import StatusPageGroup from "../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageGroupTreeUtil, { StatusPageGroupTreeIndex } from "./GroupTree";
 import UptimeUtil, { UptimeWindow } from "../Uptime/UptimeUtil";
-import { UptimeDailyAggregate } from "../../Types/StatusPage/UptimeDailyAggregate";
+import {
+  MonitorGroupUptimeDailyAggregate,
+  UptimeDailyAggregate,
+  UptimeDayBucket,
+} from "../../Types/StatusPage/UptimeDailyAggregate";
 import { MergedDowntimeTotals } from "../../Types/StatusPage/MergedDowntimeTotals";
 import UptimeDailyAggregateUtil from "./UptimeDailyAggregateUtil";
+import MonitorGroupUptimeDailyAggregateUtil from "./MonitorGroupUptimeDailyAggregateUtil";
+import { NotMonitoredResourceIds } from "./FrozenMonitorResources";
+import StatusPageGroupStatusAggregationUtil from "./GroupStatusAggregation";
 
 export default class StatusPageResourceUptimeUtil {
   public static getWorstMonitorStatus(data: {
@@ -80,8 +87,9 @@ export default class StatusPageResourceUptimeUtil {
     monitorGroupCurrentStatuses: Dictionary<ObjectID>;
     /*
      * Every group on the status page. Supplied so a group that has nested
-     * groups under it reports the worst status of its whole subtree. Omit it
-     * (or pass only this group) to look at the group's own resources.
+     * groups under it rolls up the status of its whole subtree using each
+     * group's own aggregation rule. Omit it (or pass only this group) to look
+     * at the group's own resources.
      */
     allStatusPageGroups?: Array<StatusPageGroup> | undefined;
     /*
@@ -90,63 +98,48 @@ export default class StatusPageResourceUptimeUtil {
      * every call re-buckets the whole group list.
      */
     statusPageGroupTreeIndex?: StatusPageGroupTreeIndex | undefined;
+    /*
+     * The resources the page draws as Not monitored (the overview's
+     * notMonitoredResourceIds). Nothing checks them, so their status - the
+     * one they were left at - decides nothing here. A group all of whose
+     * resources are Not monitored has no status at all: the page asks
+     * FrozenMonitorResources.isEveryResourceNotMonitored first.
+     */
+    notMonitoredResourceIds?: NotMonitoredResourceIds | undefined;
   }): MonitorStatus {
-    let currentStatus: MonitorStatus = new MonitorStatus();
-    currentStatus.name = "Operational";
-    currentStatus.color = Green;
+    const groupsToEvaluate: Array<StatusPageGroup> =
+      data.allStatusPageGroups || [data.statusPageGroup];
 
-    const resourcesInGroup: Array<StatusPageResource> =
-      this.getResourcesInStatusPageGroupAndDescendants({
-        statusPageGroup: data.statusPageGroup,
+    const groupId: string = (
+      data.statusPageGroup._id?.toString() ||
+      data.statusPageGroup.id?.toString() ||
+      ""
+    ).trim();
+
+    const groupStatuses: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: groupsToEvaluate,
         statusPageResources: data.statusPageResources,
-        allStatusPageGroups: data.allStatusPageGroups,
-        statusPageGroupTreeIndex: data.statusPageGroupTreeIndex,
+        monitorStatuses: data.monitorStatuses,
+        monitorGroupCurrentStatuses: data.monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: data.allStatusPageGroups
+          ? data.statusPageGroupTreeIndex
+          : undefined,
+        notMonitoredResourceIds: data.notMonitoredResourceIds,
       });
 
-    for (const resource of resourcesInGroup) {
-      let currentMonitorStatus: MonitorStatus | undefined = undefined;
+    const computedStatus: MonitorStatus | null | undefined = groupId
+      ? groupStatuses.get(groupId)
+      : null;
 
-      if (resource.monitor) {
-        currentMonitorStatus = data.monitorStatuses.find(
-          (status: MonitorStatus) => {
-            return (
-              status._id?.toString() ===
-              resource.monitor?.currentMonitorStatusId?.toString()
-            );
-          },
-        );
-      }
-
-      if (resource.monitorGroupId) {
-        currentMonitorStatus = data.monitorStatuses.find(
-          (status: MonitorStatus) => {
-            return (
-              status._id?.toString() ===
-              data.monitorGroupCurrentStatuses[
-                resource.monitorGroupId?.toString() || ""
-              ]?.toString()
-            );
-          },
-        );
-      }
-
-      if (!currentMonitorStatus) {
-        currentMonitorStatus = currentStatus;
-      }
-
-      if (
-        (currentStatus &&
-          currentStatus.priority &&
-          currentMonitorStatus?.priority &&
-          currentMonitorStatus?.priority > currentStatus.priority) ||
-        !currentStatus ||
-        !currentStatus.priority
-      ) {
-        currentStatus = currentMonitorStatus!;
-      }
+    if (computedStatus) {
+      return computedStatus;
     }
 
-    return currentStatus;
+    const fallback: MonitorStatus = new MonitorStatus();
+    fallback.name = "Operational";
+    fallback.color = Green;
+    return fallback;
   }
 
   public static calculateUptimePercentOfResource(data: {
@@ -173,12 +166,26 @@ export default class StatusPageResourceUptimeUtil {
      * MonitorGroupMergedDowntimeUtil). When supplied, a monitor-group resource
      * is measured from it: the time at least one of its monitors was down,
      * over the time any of them was recorded, merged from every row. Its rows
-     * here are capped like any other, and their merge
-     * (UptimeUtil.getNonOverlappingMonitorEvents) lets a later-starting,
-     * longer-running row of another monitor cut an outage short.
+     * here are capped like any other, so they hold only the newest days of
+     * the window on a page with a flapping monitor.
      */
     monitorGroupMergedDowntime?:
       | Dictionary<MergedDowntimeTotals>
+      | null
+      | undefined;
+    /*
+     * The server's day buckets for each monitor group (the overview
+     * payload's monitorGroupUptimeDailyAggregate): how long the group spent
+     * in each status each day, the worst status among its monitors at each
+     * instant. When supplied, a monitor-group resource is measured from the
+     * same buckets its bars are painted from, so its percentage is always
+     * the sum of its days - the time at least one of its monitors was down,
+     * over the time any of them was recorded, as monitorGroupMergedDowntime
+     * says too. That figure, and then the rows, are what is left when a
+     * group has no buckets.
+     */
+    monitorGroupUptimeDailyAggregate?:
+      | MonitorGroupUptimeDailyAggregate
       | null
       | undefined;
   }): number | null {
@@ -186,24 +193,61 @@ export default class StatusPageResourceUptimeUtil {
       return null;
     }
 
-    if (data.uptimeDailyAggregate && data.statusPageResource.monitorId) {
-      const uptimePercentFromBuckets: number | null =
-        UptimeDailyAggregateUtil.getUptimePercent({
-          buckets: UptimeDailyAggregateUtil.getBucketsForMonitor(
-            data.uptimeDailyAggregate,
-            data.statusPageResource.monitorId,
-          ),
-          downtimeMonitorStatusIds: (data.downtimeMonitorStatuses || [])
-            .map((status: MonitorStatus) => {
-              return status.id?.toString() || "";
-            })
-            .filter(Boolean),
+    const downtimeMonitorStatusIds: Array<string> = (
+      data.downtimeMonitorStatuses || []
+    )
+      .map((status: MonitorStatus) => {
+        return status.id?.toString() || "";
+      })
+      .filter(Boolean);
+
+    if (
+      data.monitorGroupUptimeDailyAggregate &&
+      data.statusPageResource.monitorGroupId &&
+      !data.statusPageResource.monitorId
+    ) {
+      const groupBuckets: Array<UptimeDayBucket> | undefined =
+        MonitorGroupUptimeDailyAggregateUtil.getBucketsForMonitorGroup(
+          data.monitorGroupUptimeDailyAggregate,
+          data.statusPageResource.monitorGroupId,
+        );
+
+      /*
+       * The server measured the group's days: their figure stands, and one
+       * that covers nothing is no uptime (null), never the rows' (issue
+       * #8960). The rows hold what the measured days leave out - the time
+       * before a monitor's first check, the time with monitoring off - and
+       * read it as 100%, which an average of the page's resources would be
+       * lifted by.
+       */
+      if (groupBuckets) {
+        return UptimeDailyAggregateUtil.getUptimePercent({
+          buckets: groupBuckets,
+          downtimeMonitorStatusIds: downtimeMonitorStatusIds,
           precision: data.precision,
         });
+      }
+    }
 
-      // buckets that cover nothing fall back to the rows, as before.
-      if (uptimePercentFromBuckets !== null) {
-        return uptimePercentFromBuckets;
+    if (data.uptimeDailyAggregate && data.statusPageResource.monitorId) {
+      const buckets: Array<UptimeDayBucket> =
+        UptimeDailyAggregateUtil.getBucketsForMonitor(
+          data.uptimeDailyAggregate,
+          data.statusPageResource.monitorId,
+        );
+
+      /*
+       * The same for a monitor the aggregate measured (it has a bucket for
+       * every day of the window): no time covered is no uptime. A monitor
+       * the aggregate has nothing for - one added to the page after it was
+       * cut - falls back to its rows, as before.
+       */
+      if (buckets.length > 0) {
+        return UptimeDailyAggregateUtil.getUptimePercent({
+          buckets: buckets,
+          downtimeMonitorStatusIds: downtimeMonitorStatusIds,
+          precision: data.precision,
+        });
       }
     }
 
@@ -221,20 +265,17 @@ export default class StatusPageResourceUptimeUtil {
           data.statusPageResource.monitorGroupId.toString()
         ];
 
-      const uptimePercentFromMergedDowntime: number | null = merged
-        ? UptimeUtil.calculateUptimePercentOfCoveredSeconds({
-            coveredSeconds: merged.coveredSeconds,
-            downtimeSeconds: merged.downtimeSeconds,
-            precision: data.precision,
-          })
-        : null;
-
       /*
-       * Nothing recorded for the group, or a payload from a server that
-       * predates the figure: the rows, as before.
+       * The server merged the group's monitors: nothing recorded is no
+       * uptime, as with its days. A payload from a server that predates the
+       * figure falls back to the rows, as before.
        */
-      if (uptimePercentFromMergedDowntime !== null) {
-        return uptimePercentFromMergedDowntime;
+      if (merged) {
+        return UptimeUtil.calculateUptimePercentOfCoveredSeconds({
+          coveredSeconds: merged.coveredSeconds,
+          downtimeSeconds: merged.downtimeSeconds,
+          precision: data.precision,
+        });
       }
     }
 
@@ -282,6 +323,11 @@ export default class StatusPageResourceUptimeUtil {
       | Dictionary<MergedDowntimeTotals>
       | null
       | undefined;
+    /* See calculateUptimePercentOfResource. */
+    monitorGroupUptimeDailyAggregate?:
+      | MonitorGroupUptimeDailyAggregate
+      | null
+      | undefined;
   }): number | null {
     if (!data.statusPageGroup.showUptimePercent) {
       return null;
@@ -312,6 +358,8 @@ export default class StatusPageResourceUptimeUtil {
           uptimeWindow: data.uptimeWindow,
           uptimeDailyAggregate: data.uptimeDailyAggregate,
           monitorGroupMergedDowntime: data.monitorGroupMergedDowntime,
+          monitorGroupUptimeDailyAggregate:
+            data.monitorGroupUptimeDailyAggregate,
         });
 
       if (calculateUptimePercentOfResource !== null) {
@@ -424,6 +472,11 @@ export default class StatusPageResourceUptimeUtil {
       | Dictionary<MergedDowntimeTotals>
       | null
       | undefined;
+    /* See calculateUptimePercentOfResource. */
+    monitorGroupUptimeDailyAggregate?:
+      | MonitorGroupUptimeDailyAggregate
+      | null
+      | undefined;
   }): number | null {
     const showUptimePercentage: boolean = Boolean(
       data.statusPageResources.find((item: StatusPageResource) => {
@@ -471,6 +524,8 @@ export default class StatusPageResourceUptimeUtil {
               statusPageGroupTreeIndex: groupTreeIndex,
               uptimeDailyAggregate: data.uptimeDailyAggregate,
               monitorGroupMergedDowntime: data.monitorGroupMergedDowntime,
+              monitorGroupUptimeDailyAggregate:
+                data.monitorGroupUptimeDailyAggregate,
             });
 
           if (groupUptimePercent !== null) {
@@ -515,6 +570,8 @@ export default class StatusPageResourceUptimeUtil {
           uptimeWindow: data.uptimeWindow,
           uptimeDailyAggregate: data.uptimeDailyAggregate,
           monitorGroupMergedDowntime: data.monitorGroupMergedDowntime,
+          monitorGroupUptimeDailyAggregate:
+            data.monitorGroupUptimeDailyAggregate,
         });
 
       if (calculateUptimePercentOfResource !== null) {

@@ -11,18 +11,23 @@ import Dictionary from "Common/Types/Dictionary";
 import IP from "Common/Types/IP/IP";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import OcsfSeverity from "Common/Types/SecurityEvent/OcsfSeverity";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import { DatabaseMetricGroup } from "Common/Types/Monitor/DatabaseMetricCatalog";
 import DnsRecordType from "Common/Types/Monitor/DnsMonitor/DnsRecordType";
 import DomainLookupMethod from "Common/Types/Monitor/DomainMonitor/DomainLookupMethod";
 import ExternalStatusPageProviderType from "Common/Types/Monitor/ExternalStatusPageProviderType";
 import MonitorStep, { MonitorStepType } from "Common/Types/Monitor/MonitorStep";
+import MonitorRequestBodyFormat from "Common/Types/Monitor/MonitorRequestBodyFormat";
 import { LlmAnswerIssue } from "Common/Types/Telemetry/LlmAnswerIssue";
 import { MonitorStepExceptionMonitorUtil } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
+import { MonitorStepTraceMonitorUtil } from "Common/Types/Monitor/MonitorStepTraceMonitor";
 import { IoTResourceScope } from "Common/Types/Monitor/MonitorStepIoTMonitor";
 import { KubernetesResourceScope } from "Common/Types/Monitor/MonitorStepKubernetesMonitor";
 import { ProxmoxResourceScope } from "Common/Types/Monitor/MonitorStepProxmoxMonitor";
 import MonitorStepVMwareMonitor from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import MonitorStepXcpNgMonitor from "Common/Types/Monitor/MonitorStepXcpNgMonitor";
+import { XcpNgScope } from "Common/Types/XcpNg/XcpNgTelemetry";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
@@ -32,15 +37,23 @@ import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeTyp
 import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
+import MonitorStepMetricQueries, {
+  MonitorStepMetricReads,
+} from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import {
   buildDictionaryValue,
   DictionaryEntryValue,
   DictionaryFilterOperator,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
+import { formatDictionaryFilterSentence } from "Common/UI/Components/Dictionary/DictionaryFilterSentence";
+import { createTranslator, Translator } from "Common/Types/Translator";
 import MonitorStepViewModel, {
   MonitorStepViewRow,
   MonitorStepViewValueType,
 } from "../../FeatureSet/Dashboard/src/Utils/MonitorStepViewModel";
+
+// No language: each filter's sentence reads English, word for word.
+const ENGLISH: Translator = createTranslator(undefined);
 
 /*
  * WHAT THIS FILE PROTECTS
@@ -79,6 +92,9 @@ const MONITOR_TYPES_WITHOUT_STEP_CONFIG: Array<MonitorType> = [
   MonitorType.IncomingEmail,
   MonitorType.Profiles,
 ];
+
+// An XCP-ng pool, by the XAPI UUID its telemetry carries.
+const XCP_NG_POOL: string = "6b3e4a1c-2f9d-4e8b-a7c5-0d1e2f3a4b5c";
 
 const METRIC_VIEW_CONFIG: MetricsViewConfig = {
   queryConfigs: [
@@ -432,6 +448,18 @@ function buildStepForMonitorType(monitorType: MonitorType): MonitorStep {
           rollingTime: RollingTime.Past30Minutes,
         },
       });
+    case MonitorType.XcpNg:
+      return buildStep({
+        xcpNgMonitor: {
+          poolIdentifier: XCP_NG_POOL,
+          resourceFilters: {
+            scope: XcpNgScope.StorageRepository,
+            hostName: "xcp-host-01",
+          },
+          metricViewConfig: METRIC_VIEW_CONFIG,
+          rollingTime: RollingTime.Past2Hours,
+        },
+      });
     case MonitorType.DockerSwarm:
       return buildStep({
         dockerSwarmMonitor: {
@@ -581,9 +609,51 @@ describe("MonitorStepViewModel.getRows — probe monitors", () => {
     });
   });
 
+  it("shows a JSON body as JSON, with no format row: JSON is the default", () => {
+    expect(getRow(MonitorType.API, "requestBody")?.valueType).toBe(
+      MonitorStepViewValueType.JSON,
+    );
+    expect(getRow(MonitorType.API, "requestBodyFormat")).toBeUndefined();
+  });
+
+  it("shows a text body as written, and that it is sent as text (#10736)", () => {
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({
+        monitorDestination: URL.fromString("https://api.example.com/soap"),
+        requestType: HTTPMethod.POST,
+        requestBody: "<ping/>",
+        requestBodyFormat: MonitorRequestBodyFormat.Text,
+      }),
+      monitorType: MonitorType.API,
+    });
+    const keys: Array<string> = rows.map((row: MonitorStepViewRow): string => {
+      return row.key;
+    });
+    const body: MonitorStepViewRow | undefined = rows.find(
+      (row: MonitorStepViewRow): boolean => {
+        return row.key === "requestBody";
+      },
+    );
+    const format: MonitorStepViewRow | undefined = rows.find(
+      (row: MonitorStepViewRow): boolean => {
+        return row.key === "requestBodyFormat";
+      },
+    );
+
+    expect(body?.valueType).toBe(MonitorStepViewValueType.Code);
+    expect(body?.value).toBe("<ping/>");
+    expect(format?.value).toBe("Text");
+    // Said in the reader's words.
+    expect(format?.translateValue).toBe(true);
+    // Just before the body it describes.
+    expect(keys.indexOf("requestBodyFormat")).toBe(
+      keys.indexOf("requestBody") - 1,
+    );
+  });
+
   it("shows configured retries and names the inherited default when omitted", () => {
     expect(getRow(MonitorType.API, "requestTimeoutInMs")?.value).toBe(
-      "5000 ms",
+      "5,000\u00A0ms",
     );
     expect(getRow(MonitorType.API, "retryCount")?.value).toBe(2);
 
@@ -628,7 +698,7 @@ describe("MonitorStepViewModel.getRows — probe monitors", () => {
     ).toEqual([
       ["monitorDestination", "NTP Server", "time.example.com"],
       ["monitorDestinationPort", "Port", "123"],
-      ["requestTimeoutInMs", "Request Timeout", "2000 ms"],
+      ["requestTimeoutInMs", "Request Timeout", "2,000\u00A0ms"],
       ["retryCount", "Retry Count", 1],
     ]);
   });
@@ -651,7 +721,7 @@ describe("MonitorStepViewModel.getRows — probe monitors", () => {
 
     expect(byKey("monitorDestination")?.value).toBe("192.0.2.10");
     expect(byKey("monitorDestinationPort")?.value).toBe("123");
-    expect(byKey("requestTimeoutInMs")?.value).toBe("5000 ms");
+    expect(byKey("requestTimeoutInMs")?.value).toBe("5,000\u00A0ms");
     expect(byKey("retryCount")).toMatchObject({
       value: undefined,
       placeholder: "Probe default (usually 3)",
@@ -854,7 +924,7 @@ describe("MonitorStepViewModel.getRows — DNS, domain and database monitors", (
     );
     expect(
       getRow(MonitorType.Database, "databaseStatementTimeoutInMs")?.value,
-    ).toBe("5000 ms");
+    ).toBe("5,000\u00A0ms");
   });
 
   /*
@@ -998,7 +1068,7 @@ describe("MonitorStepViewModel.getRows — telemetry monitors", () => {
   it("shows the log filter, window, severity and attributes", () => {
     expect(getRow(MonitorType.Logs, "logBody")?.value).toBe("timeout");
     expect(getRow(MonitorType.Logs, "lastXSecondsOfLogs")?.value).toBe(
-      "5 minutes",
+      "5\u00A0minutes",
     );
     expect(getRow(MonitorType.Logs, "severityTexts")?.value).toEqual([
       LogSeverity.Error,
@@ -1026,7 +1096,7 @@ describe("MonitorStepViewModel.getRows — telemetry monitors", () => {
       "POST /checkout",
     );
     expect(getRow(MonitorType.Traces, "lastXSecondsOfSpans")?.value).toBe(
-      "2 minutes",
+      "2\u00A0minutes",
     );
   });
 
@@ -1039,7 +1109,7 @@ describe("MonitorStepViewModel.getRows — telemetry monitors", () => {
     ]);
     expect(
       getRow(MonitorType.Exceptions, "lastXSecondsOfExceptions")?.value,
-    ).toBe("10 minutes");
+    ).toBe("10\u00A0minutes");
     expect(getRow(MonitorType.Exceptions, "includeResolved")?.value).toBe(true);
     expect(getRow(MonitorType.Exceptions, "includeArchived")?.value).toBe(
       false,
@@ -1051,6 +1121,47 @@ describe("MonitorStepViewModel.getRows — telemetry monitors", () => {
         value: ["production", "staging"],
       }),
     );
+  });
+
+  // #9711: a Traces monitor grouped per install says so, as a Logs one does.
+  it("names a Traces monitor's group-by, and hides it when it is not grouped", () => {
+    const rowsOf: (
+      groupByAttributes: Array<string> | undefined,
+    ) => Array<MonitorStepViewRow> = (
+      groupByAttributes: Array<string> | undefined,
+    ): Array<MonitorStepViewRow> => {
+      return MonitorStepViewModel.getRows({
+        monitorStep: buildStep({
+          traceMonitor: {
+            ...MonitorStepTraceMonitorUtil.getDefault(),
+            groupByAttributes: groupByAttributes,
+          },
+        }),
+        monitorType: MonitorType.Traces,
+      });
+    };
+
+    expect(
+      rowsOf(["resource.app.installation.id"]).find(
+        (row: MonitorStepViewRow) => {
+          return row.key === "traceGroupByAttributes";
+        },
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        title: "Group by Attributes",
+        valueType: MonitorStepViewValueType.ArrayOfText,
+        value: ["resource.app.installation.id"],
+      }),
+    );
+
+    for (const ungrouped of [undefined, []]) {
+      expect(
+        rowsOf(ungrouped).find((row: MonitorStepViewRow) => {
+          return row.key === "traceGroupByAttributes";
+        }),
+      ).toBeUndefined();
+    }
   });
 
   it("hides the environments row when the exception monitor watches every environment", () => {
@@ -1071,6 +1182,67 @@ describe("MonitorStepViewModel.getRows — telemetry monitors", () => {
         }),
       ).toBeUndefined();
     }
+  });
+
+  /*
+   * #9713: an Exceptions monitor's two newer filters are named on its
+   * summary as on its form: App Crashes reads "Only Unhandled Exceptions:
+   * Yes" and "Leave Out Exception Types: ANR, Hang".
+   */
+  it("names unhandled only and the types left out, as the form does", () => {
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({
+        exceptionMonitor: {
+          ...MonitorStepExceptionMonitorUtil.getDefault(),
+          unhandledOnly: true,
+          excludedExceptionTypes: ["ANR", "Hang"],
+        },
+      }),
+      monitorType: MonitorType.Exceptions,
+    });
+
+    const rowOf: (key: string) => MonitorStepViewRow | undefined = (
+      key: string,
+    ): MonitorStepViewRow | undefined => {
+      return rows.find((row: MonitorStepViewRow) => {
+        return row.key === key;
+      });
+    };
+
+    expect(rowOf("unhandledOnly")).toEqual(
+      expect.objectContaining({
+        title: "Only Unhandled Exceptions",
+        valueType: MonitorStepViewValueType.Boolean,
+        value: true,
+      }),
+    );
+    expect(rowOf("excludedExceptionTypes")).toEqual(
+      expect.objectContaining({
+        title: "Leave Out Exception Types",
+        valueType: MonitorStepViewValueType.ArrayOfText,
+        value: ["ANR", "Hang"],
+      }),
+    );
+  });
+
+  it("an exception monitor without them says No, and lists no type left out", () => {
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({
+        exceptionMonitor: MonitorStepExceptionMonitorUtil.getDefault(),
+      }),
+      monitorType: MonitorType.Exceptions,
+    });
+
+    expect(
+      rows.find((row: MonitorStepViewRow) => {
+        return row.key === "unhandledOnly";
+      })?.value,
+    ).toBe(false);
+    expect(
+      rows.find((row: MonitorStepViewRow) => {
+        return row.key === "excludedExceptionTypes";
+      }),
+    ).toBeUndefined();
   });
 
   it("shows the network device the monitor alerts on, which used to render nothing", () => {
@@ -1251,7 +1423,8 @@ interface AttributeOperatorCase {
   operator: DictionaryFilterOperator;
   rawValue: string;
   rawValues?: Array<string> | undefined;
-  rendersAs: string;
+  // The sentence the viewer says it as, for an "env" filter, in English.
+  saysInEnglish: string;
 }
 
 const ATTRIBUTE_OPERATOR_CASES: Array<AttributeOperatorCase> = [
@@ -1259,100 +1432,100 @@ const ATTRIBUTE_OPERATOR_CASES: Array<AttributeOperatorCase> = [
     label: "equals",
     operator: DictionaryFilterOperator.EqualTo,
     rawValue: "web",
-    // Bare, because `=` is the implicit operator and how these have always read.
-    rendersAs: "web",
+    // A symbol: the sentence is the key and the value either side of it.
+    saysInEnglish: "env = web",
   },
   {
     label: "does not equal",
     operator: DictionaryFilterOperator.NotEqual,
     rawValue: "web",
-    rendersAs: "does not equal web",
+    saysInEnglish: "env != web",
   },
   {
     label: "is any of",
     operator: DictionaryFilterOperator.IsAnyOf,
     rawValue: "",
     rawValues: ["web", "api"],
-    rendersAs: "is any of web, api",
+    saysInEnglish: "env is any of: web, api",
   },
   {
     label: "is none of",
     operator: DictionaryFilterOperator.IsNoneOf,
     rawValue: "",
     rawValues: ["web", "api"],
-    rendersAs: "is none of web, api",
+    saysInEnglish: "env is none of: web, api",
   },
   {
     label: "contains",
     operator: DictionaryFilterOperator.Contains,
     rawValue: "web",
-    rendersAs: "contains web",
+    saysInEnglish: "env contains web",
   },
   {
     label: "does not contain",
     operator: DictionaryFilterOperator.NotContains,
     rawValue: "web",
-    rendersAs: "does not contain web",
+    saysInEnglish: "env does not contain web",
   },
   {
     label: "starts with",
     operator: DictionaryFilterOperator.StartsWith,
     rawValue: "web",
-    rendersAs: "starts with web",
+    saysInEnglish: "env starts with web",
   },
   {
     label: "ends with",
     operator: DictionaryFilterOperator.EndsWith,
     rawValue: "web",
-    rendersAs: "ends with web",
+    saysInEnglish: "env ends with web",
   },
   {
     label: "matches",
     operator: DictionaryFilterOperator.Matches,
     rawValue: "web-*",
-    rendersAs: "matches web-*",
+    saysInEnglish: "env matches web-*",
   },
   {
     label: "does not match",
     operator: DictionaryFilterOperator.NotMatches,
     rawValue: "web-*",
-    rendersAs: "does not match web-*",
+    saysInEnglish: "env does not match web-*",
   },
   {
     label: "greater than",
     operator: DictionaryFilterOperator.GreaterThan,
     rawValue: "500",
-    rendersAs: "greater than 500",
+    saysInEnglish: "env > 500",
   },
   {
     label: "greater than or equal",
     operator: DictionaryFilterOperator.GreaterThanOrEqual,
     rawValue: "500",
-    rendersAs: "greater than or equal 500",
+    saysInEnglish: "env >= 500",
   },
   {
     label: "less than",
     operator: DictionaryFilterOperator.LessThan,
     rawValue: "500",
-    rendersAs: "less than 500",
+    saysInEnglish: "env < 500",
   },
   {
     label: "less than or equal",
     operator: DictionaryFilterOperator.LessThanOrEqual,
     rawValue: "500",
-    rendersAs: "less than or equal 500",
+    saysInEnglish: "env <= 500",
   },
   {
     label: "is empty",
     operator: DictionaryFilterOperator.IsEmpty,
     rawValue: "",
-    rendersAs: "is empty",
+    saysInEnglish: "env is empty",
   },
   {
     label: "is not empty",
     operator: DictionaryFilterOperator.IsNotEmpty,
     rawValue: "",
-    rendersAs: "is not empty",
+    saysInEnglish: "env is not empty",
   },
 ];
 
@@ -1401,53 +1574,78 @@ describe("MonitorStepViewModel.getRows — attribute filter operators", () => {
 describe.each(ATTRIBUTE_FILTER_FIXTURES)(
   "MonitorStepViewModel.getRows — $label monitor attribute filters",
   (fixture: AttributeFilterFixture) => {
+    /*
+     * The row hands the viewer the filters as stored, and the viewer says
+     * each one as a sentence in the reader's language (#8309). Formatted
+     * here, as "contains web", the operator read English in every language:
+     * this file translates nothing.
+     */
     it.each(ATTRIBUTE_OPERATOR_CASES)(
-      'renders "$label" as text instead of the operator object it is stored as',
+      'hands "$label" over as stored, for the viewer to say',
       (operatorCase: AttributeOperatorCase) => {
+        const stored: DictionaryEntryValue = buildDictionaryValue({
+          operator: operatorCase.operator,
+          rawValue: operatorCase.rawValue,
+          rawValues: operatorCase.rawValues,
+        });
         const row: MonitorStepViewRow | undefined = getAttributeRow(fixture, {
-          env: buildDictionaryValue({
-            operator: operatorCase.operator,
-            rawValue: operatorCase.rawValue,
-            rawValues: operatorCase.rawValues,
-          }),
+          env: stored,
         });
 
         /*
-         * A JSON row would be handed to `JSON.stringify`; a dictionary of
-         * strings is tabulated as-is. The value type is half the fix.
+         * A JSON row would be handed to `JSON.stringify`, and a dictionary
+         * of strings tabulated in English: an AttributeFilters row is said.
          */
-        expect(row?.valueType).toBe(
-          MonitorStepViewValueType.DictionaryOfStrings,
-        );
-        expect(row?.value).toEqual({ env: operatorCase.rendersAs });
+        expect(row?.valueType).toBe(MonitorStepViewValueType.AttributeFilters);
+        expect((row?.value as Dictionary<unknown>)["env"]).toBe(stored);
+
+        // What the viewer then says for it, in English.
+        expect(
+          formatDictionaryFilterSentence({
+            attributeKey: "env",
+            value: (row?.value as Dictionary<unknown>)["env"],
+            translator: ENGLISH,
+          }),
+        ).toBe(operatorCase.saysInEnglish);
       },
     );
 
-    it("names the operator for a step read back from storage as raw JSON", () => {
+    it("hands a step read back from storage over as its raw JSON, which the sentence reads", () => {
       /*
        * What the API actually returns: the operator instances serialized to
        * their `{_type, value}` form, never rehydrated into classes. That
-       * shape printed verbatim on the page before this fix.
+       * shape printed verbatim on the page before #7931's fix.
        */
-      const row: MonitorStepViewRow | undefined = getAttributeRow(fixture, {
-        env: new Search<string>(
-          "web",
-        ).toJSON() as unknown as DictionaryEntryValue,
-        tier: new Includes([
-          "web",
-          "api",
-        ]).toJSON() as unknown as DictionaryEntryValue,
-        region: new IsNull().toJSON() as unknown as DictionaryEntryValue,
+      const stored: Dictionary<unknown> = {
+        env: new Search<string>("web").toJSON(),
+        tier: new Includes(["web", "api"]).toJSON(),
+        region: new IsNull().toJSON(),
+      };
+      const row: MonitorStepViewRow | undefined = getAttributeRow(
+        fixture,
+        stored as Dictionary<DictionaryEntryValue>,
+      );
+
+      expect(row?.value).toEqual(stored);
+
+      const said: Array<string> = Object.entries(
+        row?.value as Dictionary<unknown>,
+      ).map(([key, value]: [string, unknown]): string => {
+        return formatDictionaryFilterSentence({
+          attributeKey: key,
+          value: value,
+          translator: ENGLISH,
+        });
       });
 
-      expect(row?.value).toEqual({
-        env: "contains web",
-        tier: "is any of web, api",
-        region: "is empty",
-      });
+      expect(said).toEqual([
+        "env contains web",
+        "tier is any of: web, api",
+        "region is empty",
+      ]);
     });
 
-    it("renders every value as a string, whatever the operator mix", () => {
+    it("never formats a value into the operator's English label", () => {
       const attributes: Dictionary<DictionaryEntryValue> = {};
 
       for (const operatorCase of ATTRIBUTE_OPERATOR_CASES) {
@@ -1462,33 +1660,32 @@ describe.each(ATTRIBUTE_FILTER_FIXTURES)(
         fixture,
         attributes,
       );
+      const values: Dictionary<unknown> = row?.value as Dictionary<unknown>;
 
-      const values: Array<unknown> = Object.values(
-        row?.value as Dictionary<string>,
-      );
+      expect(Object.keys(values)).toHaveLength(ATTRIBUTE_OPERATOR_CASES.length);
 
-      expect(values).toHaveLength(ATTRIBUTE_OPERATOR_CASES.length);
-
-      for (const value of values) {
-        expect(typeof value).toBe("string");
+      for (const operatorCase of ATTRIBUTE_OPERATOR_CASES) {
+        // As stored: the same value, never "contains web" and the like.
+        expect(values[operatorCase.label]).toBe(attributes[operatorCase.label]);
       }
     });
 
-    it("shows the operator alone when a membership filter names no values", () => {
+    it("hands an empty membership filter over as it is", () => {
       /*
-       * An empty `Includes` is a no-op downstream — StatementGenerator skips
-       * the predicate rather than emitting `IN ()` — so there is nothing to
-       * list after the label.
+       * An empty `Includes` is a no-op downstream - StatementGenerator skips
+       * the predicate rather than emitting `IN ()` - and the row keeps it,
+       * as stored, rather than a dangling English label.
        */
+      const empty: DictionaryEntryValue = buildDictionaryValue({
+        operator: DictionaryFilterOperator.IsAnyOf,
+        rawValue: "",
+        rawValues: [],
+      });
       const row: MonitorStepViewRow | undefined = getAttributeRow(fixture, {
-        env: buildDictionaryValue({
-          operator: DictionaryFilterOperator.IsAnyOf,
-          rawValue: "",
-          rawValues: [],
-        }),
+        env: empty,
       });
 
-      expect(row?.value).toEqual({ env: "is any of" });
+      expect((row?.value as Dictionary<unknown>)["env"]).toBe(empty);
     });
 
     it("keeps a plain string filter unchanged, as saved before operators shipped", () => {
@@ -1515,6 +1712,7 @@ describe("MonitorStepViewModel.getRows — metric-backed monitors", () => {
     MonitorType.Proxmox,
     MonitorType.OpenStack,
     MonitorType.VMware,
+    MonitorType.XcpNg,
     MonitorType.DockerSwarm,
     MonitorType.Ceph,
     MonitorType.IoTDevice,
@@ -1624,6 +1822,104 @@ describe("MonitorStepViewModel.getRows — metric-backed monitors", () => {
     expect(getRow(MonitorType.Proxmox, "proxmoxGuestId")?.value).toBe(
       "qemu/100",
     );
+  });
+
+  it("shows the XCP-ng pool by its UUID, its scope in the form's words, and every filter that is set", () => {
+    expect(getRow(MonitorType.XcpNg, "poolIdentifier")?.value).toBe(
+      XCP_NG_POOL,
+    );
+    // Never the bare "Pool", a Ceph or OpenStack storage pool's word.
+    expect(getRowTitles(MonitorType.XcpNg)).toContain("XCP-ng Pool");
+    expect(getRowTitles(MonitorType.XcpNg)).not.toContain("Pool");
+
+    // "sr" is drawn as the Resource Scope field names it, looked up.
+    const scope: MonitorStepViewRow | undefined = getRow(
+      MonitorType.XcpNg,
+      "xcpNgScope",
+    );
+    expect(scope?.value).toBe("Storage Repository");
+    expect(scope?.translateValue).toBe(true);
+
+    expect(getRow(MonitorType.XcpNg, "xcpNgHostName")?.value).toBe(
+      "xcp-host-01",
+    );
+    // A filter nobody set is not a row.
+    expect(getRow(MonitorType.XcpNg, "xcpNgId")).toBeUndefined();
+  });
+
+  it("names every XCP-ng scope in the form's words", () => {
+    const expected: Record<XcpNgScope, string> = {
+      [XcpNgScope.Pool]: "XCP-ng Pool",
+      [XcpNgScope.Host]: "Host",
+      [XcpNgScope.VM]: "VM",
+      [XcpNgScope.StorageRepository]: "Storage Repository",
+      [XcpNgScope.VDI]: "Virtual Disk",
+      [XcpNgScope.Xostor]: "XOSTOR",
+    };
+
+    for (const scope of Object.values(XcpNgScope)) {
+      const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+        monitorStep: buildStep({
+          xcpNgMonitor: {
+            poolIdentifier: XCP_NG_POOL,
+            resourceFilters: { scope: scope },
+            metricViewConfig: METRIC_VIEW_CONFIG,
+            rollingTime: RollingTime.Past5Minutes,
+          },
+        }),
+        monitorType: MonitorType.XcpNg,
+      });
+      const row: MonitorStepViewRow | undefined = rows.find(
+        (candidate: MonitorStepViewRow) => {
+          return candidate.key === "xcpNgScope";
+        },
+      );
+
+      expect({
+        scope,
+        value: row?.value,
+        translated: row?.translateValue,
+      }).toEqual({ scope, value: expected[scope], translated: true });
+    }
+  });
+
+  it("shows an XCP-ng scope the form does not offer as written, and a UUID filter", () => {
+    const xcpNgMonitor: MonitorStepXcpNgMonitor = {
+      poolIdentifier: XCP_NG_POOL,
+      resourceFilters: {
+        // Written through the API: no scope the form offers.
+        scope: "network" as XcpNgScope,
+        xcpNgId: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      },
+      metricViewConfig: METRIC_VIEW_CONFIG,
+      rollingTime: RollingTime.Past5Minutes,
+    };
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({ xcpNgMonitor }),
+      monitorType: MonitorType.XcpNg,
+    });
+    const byKey: Record<string, MonitorStepViewRow> = {};
+    for (const row of rows) {
+      byKey[row.key] = row;
+    }
+
+    expect(byKey["xcpNgScope"]?.value).toBe("network");
+    expect(byKey["xcpNgScope"]?.translateValue).toBeUndefined();
+    expect(byKey["xcpNgId"]?.value).toBe(
+      "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    );
+    expect(byKey["xcpNgHostName"]).toBeUndefined();
+  });
+
+  it("shows an XCP-ng step that names no pool yet with its placeholder", () => {
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({}),
+      monitorType: MonitorType.XcpNg,
+    });
+
+    expect(rows[0]?.key).toBe("poolIdentifier");
+    expect(rows[0]?.value).toBeUndefined();
+    expect(rows[0]?.placeholder).toBe("No pool selected");
   });
 
   it("shows the OpenStack cloud and every resource filter that is set", () => {
@@ -1852,6 +2148,12 @@ describe("MonitorStepViewModel metric helpers", () => {
 
     expect(
       MonitorStepViewModel.getRollingTime(
+        buildStepForMonitorType(MonitorType.XcpNg),
+      ),
+    ).toBe(RollingTime.Past2Hours);
+
+    expect(
+      MonitorStepViewModel.getRollingTime(
         buildStepForMonitorType(MonitorType.API),
       ),
     ).toBeUndefined();
@@ -1869,6 +2171,7 @@ describe("MonitorStepViewModel metric helpers", () => {
       MonitorType.Proxmox,
       MonitorType.OpenStack,
       MonitorType.VMware,
+      MonitorType.XcpNg,
       MonitorType.DockerSwarm,
       MonitorType.Ceph,
       MonitorType.IoTDevice,
@@ -1885,6 +2188,245 @@ describe("MonitorStepViewModel metric helpers", () => {
       MonitorType.Manual,
     ]) {
       expect(MonitorStepViewModel.hasMetricPreview(monitorType)).toBe(false);
+    }
+  });
+});
+
+/*
+ * The criteria page's chart preview charts what the monitor evaluates
+ * (issue #5759). An infrastructure monitor's queries name only the metric:
+ * the worker narrows each one to the resource the monitor watches, so the
+ * queries charted as saved show that metric across every resource in the
+ * project.
+ */
+describe("MonitorStepViewModel.getEvaluatedMetricsViewConfig", () => {
+  const METRIC_BACKED_TYPES_BUILT_HERE: Array<MonitorType> = [
+    MonitorType.Metrics,
+    MonitorType.Kubernetes,
+    MonitorType.Docker,
+    MonitorType.Podman,
+    MonitorType.Host,
+    MonitorType.Proxmox,
+    MonitorType.OpenStack,
+    MonitorType.VMware,
+    MonitorType.XcpNg,
+    MonitorType.DockerSwarm,
+    MonitorType.Ceph,
+    MonitorType.IoTDevice,
+  ];
+
+  const attributesOf: (config: MetricsViewConfig) => Array<unknown> = (
+    config: MetricsViewConfig,
+  ): Array<unknown> => {
+    return config.queryConfigs.map(
+      (queryConfig: MetricQueryConfigData): unknown => {
+        return queryConfig.metricQueryData.filterData.attributes;
+      },
+    );
+  };
+
+  const evaluated: (
+    monitorType: MonitorType,
+    monitorStep: MonitorStep | undefined,
+  ) => MetricsViewConfig = (
+    monitorType: MonitorType,
+    monitorStep: MonitorStep | undefined,
+  ): MetricsViewConfig => {
+    return MonitorStepViewModel.getEvaluatedMetricsViewConfig({
+      monitorType,
+      monitorStep,
+    });
+  };
+
+  // Issue #6266: the criteria page's Metric Preview of a service-limited monitor.
+  it("reads a Metrics monitor limited to some services for those services only", () => {
+    const services: Array<string> = [
+      "44444444-4444-4444-8444-444444444444",
+      "55555555-5555-4555-8555-555555555555",
+    ];
+
+    const config: MetricsViewConfig = evaluated(
+      MonitorType.Metrics,
+      buildStep({
+        metricMonitor: {
+          telemetryServiceIds: services as never,
+          metricViewConfig: METRIC_VIEW_CONFIG,
+          rollingTime: RollingTime.Past15Minutes,
+        },
+      }),
+    );
+
+    expect(
+      config.queryConfigs.map((queryConfig: MetricQueryConfigData) => {
+        return queryConfig.metricQueryData.filterData.telemetryServiceIds;
+      }),
+    ).toEqual(
+      METRIC_VIEW_CONFIG.queryConfigs.map(() => {
+        return services;
+      }),
+    );
+
+    // One read for every service carries no service filter, as before.
+    const everyService: MetricsViewConfig = evaluated(
+      MonitorType.Metrics,
+      buildStep({
+        metricMonitor: {
+          metricViewConfig: METRIC_VIEW_CONFIG,
+          rollingTime: RollingTime.Past15Minutes,
+        },
+      }),
+    );
+    for (const queryConfig of everyService.queryConfigs) {
+      expect(Object.keys(queryConfig.metricQueryData.filterData)).not.toContain(
+        "telemetryServiceIds",
+      );
+    }
+  });
+
+  it("narrows a Host monitor's queries to its host, named as the worker resolves it", () => {
+    const config: MetricsViewConfig = evaluated(
+      MonitorType.Host,
+      buildStep({
+        hostMonitor: {
+          hostIdentifier: "  Web-1 ",
+          metricViewConfig: METRIC_VIEW_CONFIG,
+          rollingTime: RollingTime.Past15Minutes,
+        },
+      }),
+    );
+
+    expect(attributesOf(config)).toEqual([
+      { "resource.host.name": "web-1" },
+      { "resource.host.name": "web-1" },
+    ]);
+    // The formula reads the narrowed queries, and is charted as written.
+    expect(config.formulaConfigs).toEqual(METRIC_VIEW_CONFIG.formulaConfigs);
+  });
+
+  it("narrows a Kubernetes monitor's queries to its cluster and resource filters", () => {
+    const config: MetricsViewConfig = evaluated(
+      MonitorType.Kubernetes,
+      buildStepForMonitorType(MonitorType.Kubernetes),
+    );
+
+    expect(config.queryConfigs).toHaveLength(2);
+    for (const attributes of attributesOf(config)) {
+      expect(attributes).toMatchObject({
+        "resource.k8s.cluster.name": "prod-cluster",
+        "resource.k8s.namespace.name": "payments",
+      });
+    }
+  });
+
+  it("narrows a Proxmox monitor's queries to its cluster and guest", () => {
+    for (const attributes of attributesOf(
+      evaluated(
+        MonitorType.Proxmox,
+        buildStepForMonitorType(MonitorType.Proxmox),
+      ),
+    )) {
+      expect(attributes).toMatchObject({
+        "resource.proxmox.cluster.name": "pve-cluster",
+        id: "qemu/100",
+      });
+    }
+  });
+
+  it("narrows an XCP-ng monitor's queries to its pool, by UUID, and its filters", () => {
+    for (const attributes of attributesOf(
+      evaluated(MonitorType.XcpNg, buildStepForMonitorType(MonitorType.XcpNg)),
+    )) {
+      expect(attributes).toMatchObject({
+        "resource.xcp_ng.pool.id": XCP_NG_POOL,
+        "xcp_ng.scope": "sr",
+        host_name: "xcp-host-01",
+      });
+    }
+  });
+
+  it("reads every metric-backed type as the overview's Metrics card does, and narrows every infrastructure one", () => {
+    for (const monitorType of METRIC_BACKED_TYPES_BUILT_HERE) {
+      const monitorStep: MonitorStep = buildStepForMonitorType(monitorType);
+      const reads: MonitorStepMetricReads | null =
+        MonitorStepMetricQueries.getReads({ monitorType, monitorStep });
+
+      expect({ monitorType, read: reads !== null }).toEqual({
+        monitorType,
+        read: true,
+      });
+
+      const config: MetricsViewConfig = evaluated(monitorType, monitorStep);
+
+      expect(config).toEqual({
+        queryConfigs: reads!.queryConfigs,
+        formulaConfigs: reads!.formulaConfigs,
+      });
+
+      if (monitorType !== MonitorType.Metrics) {
+        expect({
+          monitorType,
+          narrowed:
+            JSON.stringify(config) !==
+            JSON.stringify(
+              MonitorStepViewModel.getMetricsViewConfig(monitorStep),
+            ),
+        }).toEqual({ monitorType, narrowed: true });
+      }
+    }
+  });
+
+  it("keeps a Metrics monitor's queries as written, read for the services it is limited to", () => {
+    const monitorStep: MonitorStep = buildStepForMonitorType(
+      MonitorType.Metrics,
+    );
+    const written: MetricsViewConfig =
+      MonitorStepViewModel.getMetricsViewConfig(monitorStep);
+    const services: Array<string> = (
+      monitorStep.data!.metricMonitor!.telemetryServiceIds || []
+    ).map((serviceId: unknown): string => {
+      return String(serviceId);
+    });
+
+    // The step this suite builds is limited to a service (issue #6266).
+    expect(services.length).toBeGreaterThan(0);
+    expect(evaluated(MonitorType.Metrics, monitorStep)).toEqual({
+      ...written,
+      queryConfigs: written.queryConfigs.map(
+        (queryConfig: MetricQueryConfigData): MetricQueryConfigData => {
+          return {
+            ...queryConfig,
+            metricQueryData: {
+              ...queryConfig.metricQueryData,
+              filterData: {
+                ...queryConfig.metricQueryData.filterData,
+                telemetryServiceIds: services,
+              },
+            },
+          };
+        },
+      ),
+    });
+  });
+
+  it("falls back to the step's own config for a type that is not metric-backed, and to nothing without a step", () => {
+    expect(
+      evaluated(MonitorType.API, buildStepForMonitorType(MonitorType.API)),
+    ).toEqual({ queryConfigs: [], formulaConfigs: [] });
+
+    expect(evaluated(MonitorType.Host, undefined)).toEqual({
+      queryConfigs: [],
+      formulaConfigs: [],
+    });
+  });
+
+  it("leaves the saved step as it was", () => {
+    for (const monitorType of METRIC_BACKED_TYPES_BUILT_HERE) {
+      const monitorStep: MonitorStep = buildStepForMonitorType(monitorType);
+      const before: string = JSON.stringify(monitorStep.data);
+
+      evaluated(monitorType, monitorStep);
+
+      expect(JSON.stringify(monitorStep.data)).toBe(before);
     }
   });
 });
@@ -1973,9 +2515,9 @@ describe("MonitorStepViewModel.getRows — an AI / LLM monitor", () => {
     expect(row(rows, "llmBadAnswerIssues")?.valueType).toBe(
       MonitorStepViewValueType.ArrayOfText,
     );
-    expect(row(rows, "llmSlowAnswerSeconds")?.value).toBe("30 seconds");
+    expect(row(rows, "llmSlowAnswerSeconds")?.value).toBe("30\u00A0seconds");
     expect(row(rows, "llmModel")?.value).toBe("gpt-4o");
-    expect(row(rows, "lastXSecondsOfCalls")?.value).toBe("30 minutes");
+    expect(row(rows, "lastXSecondsOfCalls")?.value).toBe("30\u00A0minutes");
     expect(row(rows, "llmTelemetryServices")?.valueType).toBe(
       MonitorStepViewValueType.TelemetryServices,
     );
@@ -1995,7 +2537,7 @@ describe("MonitorStepViewModel.getRows — an AI / LLM monitor", () => {
       "Empty",
       "Flagged",
     ]);
-    expect(row(rows, "lastXSecondsOfCalls")?.value).toBe("15 minutes");
+    expect(row(rows, "lastXSecondsOfCalls")?.value).toBe("15\u00A0minutes");
     expect(row(rows, "llmSlowAnswerSeconds")).toBeUndefined();
     expect(row(rows, "llmModel")).toBeUndefined();
     expect(row(rows, "llmTelemetryServices")).toBeUndefined();
@@ -2014,7 +2556,7 @@ describe("MonitorStepViewModel.getRows — an AI / LLM monitor", () => {
     expect(row(rows, "llmBadAnswerIssues")?.placeholder).toBe(
       "Only slow answers count",
     );
-    expect(row(rows, "llmSlowAnswerSeconds")?.value).toBe("45 seconds");
+    expect(row(rows, "llmSlowAnswerSeconds")?.value).toBe("45\u00A0seconds");
   });
 
   it("with no problem picked and no slow limit, every problem counts", () => {

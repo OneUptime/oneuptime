@@ -1,3 +1,7 @@
+import {
+  ProbeConnectionRefusals,
+  getNotThisProbesJob,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import NetworkDeviceDiagnosticService from "Common/Server/Services/NetworkDeviceDiagnosticService";
 import NetworkDeviceDiagnostic from "Common/Models/DatabaseModels/NetworkDeviceDiagnostic";
@@ -225,11 +229,23 @@ describe("route registration", () => {
         uri,
       );
 
-      expect(route.middlewares).toEqual([
+      expect(route.middlewares[0]).toBe(
         ProbeAuthorization.isAuthorizedServiceMiddleware,
-      ]);
+      );
     },
   );
+
+  /*
+   * The list is held to the probe scheduling limit after the probe is
+   * authenticated (issue #8051; ProbeWorkSchedulingOverHttp runs it busy);
+   * a report never is: refusing it would lose what the probe found.
+   */
+  test("the list waits for a probe scheduling slot; a report does not", () => {
+    expect(mockRouter.match("post", LIST_URI).middlewares).toHaveLength(2);
+    expect(mockRouter.match("post", INGEST_URI).middlewares).toEqual([
+      ProbeAuthorization.isAuthorizedServiceMiddleware,
+    ]);
+  });
 });
 
 describe("POST /probe/network-device-diagnostic/list", () => {
@@ -249,7 +265,7 @@ describe("POST /probe/network-device-diagnostic/list", () => {
 
     expect(diagnosticService.claimPendingForProbe).not.toHaveBeenCalled();
     expect(diagnosticService.findBy).not.toHaveBeenCalled();
-    expectBadDataResponse("Probe not found");
+    expectBadDataResponse(ProbeConnectionRefusals.unknownProbe);
   });
 
   test("claims for the requesting probe with the default limit, and an empty claim responds {diagnostics: []} without fetching", async () => {
@@ -667,7 +683,7 @@ describe("POST /probe/network-device-diagnostic/response/ingest", () => {
     );
 
     expect(diagnosticService.recordReport).not.toHaveBeenCalled();
-    expectBadDataResponse("Probe not found");
+    expectBadDataResponse(ProbeConnectionRefusals.unknownProbe);
   });
 
   const idCases: Array<[string, unknown]> = [
@@ -712,7 +728,7 @@ describe("POST /probe/network-device-diagnostic/response/ingest", () => {
     );
 
     expect(diagnosticService.recordReport).not.toHaveBeenCalled();
-    expectBadDataResponse("not a valid id");
+    expectBadDataResponse("networkDeviceDiagnosticId is not an ID");
   });
 
   const statusCases: Array<[string, unknown]> = [
@@ -738,7 +754,7 @@ describe("POST /probe/network-device-diagnostic/response/ingest", () => {
       );
 
       expect(diagnosticService.recordReport).not.toHaveBeenCalled();
-      expectBadDataResponse("status must be");
+      expectBadDataResponse('status is neither "Completed" nor "Failed"');
     },
   );
 
@@ -927,7 +943,7 @@ describe("POST /probe/network-device-diagnostic/response/ingest", () => {
     );
 
     expect(next).not.toHaveBeenCalled();
-    expectBadDataResponse("Diagnostic not found for this probe");
+    expectBadDataResponse(getNotThisProbesJob("diagnostic"));
   });
 
   test("passes service failures to the error handler", async () => {

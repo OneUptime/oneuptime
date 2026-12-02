@@ -16,18 +16,18 @@ import {
   serializeFacetDateRange,
   toFacetDate,
 } from "./FacetDateRange";
-import {
-  FILTER_CHIP_OPERATOR_SELECT_CLASSES,
-  FILTER_CHIP_POPOVER_CLASSES,
-} from "./FilterChipStyles";
+import { FILTER_CHIP_POPOVER_CLASSES } from "./FilterChipStyles";
 import FilterChipButton from "./FilterChipButton";
+import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
 import useChipPopoverShift from "./useChipPopoverShift";
 import {
   translatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { RANGE_END, RANGE_START } from "Common/UI/Components/Filters/RangeEnds";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The facet bar's chip for a date column.
@@ -151,7 +151,7 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
                   isChipActive ? "text-indigo-300" : "text-gray-300"
                 }`}
               >
-                ·
+                <InlineSeparator markOnly />
               </span>
               <span className="font-semibold">
                 {valueless
@@ -193,29 +193,12 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
           role="dialog"
         >
           {supportedOperators.length > 1 && (
-            <div className="flex items-center gap-1.5 border-b border-gray-100 px-2 py-1.5 text-xs text-gray-500">
-              <span className="shrink-0">
-                {translator.translateTerm(props.label, { inSentence: true })}
-              </span>
-              <select
-                value={operator}
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                  changeOperator(e.target.value as FilterOperator);
-                }}
-                className={FILTER_CHIP_OPERATOR_SELECT_CLASSES}
-                aria-label={translator.translateTemplate("{{label}} operator", {
-                  label: translatableTerm(props.label),
-                })}
-              >
-                {supportedOperators.map((op: FilterOperator) => {
-                  return (
-                    <option key={op} value={op}>
-                      {translator.translateText(FILTER_OPERATOR_LABELS[op])}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            <FilterChipOperatorPicker
+              label={props.label}
+              operator={operator}
+              operators={supportedOperators}
+              onChange={changeOperator}
+            />
           )}
 
           {valueless ? (
@@ -227,8 +210,8 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
               <div className={isBetween ? "flex gap-2" : ""}>
                 <div className="min-w-0 flex-1">
                   {isBetween && (
-                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                      {translator.translateText("From")}
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-gray-500">
+                      {translator.translateText(RANGE_START)}
                     </label>
                   )}
                   <Input
@@ -242,7 +225,12 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
                     key={`start-${operator}`}
                     type={InputType.DATE}
                     value={range.start || ""}
-                    placeholder={isBetween ? "From" : "Pick a date"}
+                    placeholder={
+                      isBetween
+                        ? translator.translateText(RANGE_START)
+                        : translator.translateText("Pick a date")
+                    }
+                    isPlaceholderTranslated={true}
                     outerDivClassName="relative rounded-md w-full"
                     onChange={(changed: string) => {
                       applyRange({ ...range, start: toFacetDate(changed) });
@@ -251,15 +239,16 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
                 </div>
                 {isBetween && (
                   <div className="min-w-0 flex-1">
-                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                      {translator.translateText("To")}
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-gray-500">
+                      {translator.translateText(RANGE_END)}
                     </label>
                     <Input
                       isSearchOrFilter={true}
                       key={`end-${operator}`}
                       type={InputType.DATE}
                       value={range.end || ""}
-                      placeholder="To"
+                      placeholder={translator.translateText(RANGE_END)}
+                      isPlaceholderTranslated={true}
                       outerDivClassName="relative rounded-md w-full"
                       onChange={(changed: string) => {
                         applyRange({ ...range, end: toFacetDate(changed) });
@@ -269,7 +258,7 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
                 )}
               </div>
               {isBetween && !isChipActive && hasAnyDate && (
-                <p className="mt-2 px-0.5 text-xs text-gray-400">
+                <p className="mt-2 px-0.5 text-xs text-gray-500">
                   {translator.translateText(
                     "Pick both dates to apply this filter.",
                   )}

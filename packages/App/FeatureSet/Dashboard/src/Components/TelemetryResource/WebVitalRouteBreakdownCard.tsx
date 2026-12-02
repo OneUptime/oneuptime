@@ -1,13 +1,18 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import Card from "Common/UI/Components/Card/Card";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { WebVital, WebVitalByRoute, WebVitalRoute } from "./telemetryMetrics";
 import { formatVital, ratingClasses, ratingLabel } from "./WebVitalsCard";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getLineDirection } from "Common/UI/Utils/LineDirection";
 
 /*
  * One web vital, per route, slowest first. On the RUM overview this is
@@ -30,7 +35,12 @@ export interface WebVitalRouteBreakdownCardProps {
 const WebVitalRouteBreakdownCard: FunctionComponent<
   WebVitalRouteBreakdownCardProps
 > = (props: WebVitalRouteBreakdownCardProps): ReactElement => {
-  const title: string = `${props.vital.key.toUpperCase()} by route`;
+  const translator: Translator = useTranslator();
+  // The vital's short name ("INP") is its own in every language.
+  const vitalName: string = props.vital.key.toUpperCase();
+  const title: string = translator.translateTemplate("{{vital}} by route", {
+    vital: vitalName,
+  });
   const routes: Array<WebVitalRoute> = props.breakdown?.routes || [];
 
   /*
@@ -65,7 +75,9 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
     if (props.breakdown?.failed) {
       return (
         <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50 px-4 py-6 text-center text-sm text-gray-600">
-          Could not load {props.vital.key.toUpperCase()} by route.
+          {translator.translateTemplate("Could not load {{vital}} by route.", {
+            vital: vitalName,
+          })}
         </div>
       );
     }
@@ -74,19 +86,29 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
       return (
         <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50 px-4 py-6 text-center">
           <div className="text-sm font-medium text-gray-700">
-            {props.vital.key.toUpperCase()} is reported, but not per route
+            {translator.translateTemplate(
+              "{{vital}} is reported, but not per route",
+              { vital: vitalName },
+            )}
           </div>
           <div className="mt-1 text-xs text-gray-500">
-            Record <code>{props.vital.metricName || "web_vital.inp"}</code> with
-            an <code>app.route</code> attribute holding the route pattern (for
-            example <code>/products/:id</code>) to see which view is slow.{" "}
+            <TranslatedSentence
+              template="Record {{metric}} with an {{attribute}} attribute holding the route pattern (for example {{example}}) to see which view is slow."
+              slots={{
+                metric: (
+                  <code>{props.vital.metricName || "web_vital.inp"}</code>
+                ),
+                attribute: <code>app.route</code>,
+                example: <code>/products/:id</code>,
+              }}
+            />{" "}
             <a
               className="font-medium text-indigo-600 hover:underline"
               href={WEB_VITALS_DOCS_URL}
               target="_blank"
               rel="noopener noreferrer"
             >
-              How to measure INP per route
+              {translator.translateText("How to measure INP per route")}
             </a>
           </div>
         </div>
@@ -108,41 +130,41 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
           <thead>
             <tr>
               <ResizableHeaderCell
-                className="py-2 pr-4 text-left text-xs font-medium uppercase tracking-wider text-gray-500"
+                className="py-2 pe-4 text-start text-xs font-medium uppercase tracking-wider text-gray-500"
                 resize={routeColumns.getResize(
                   "route",
-                  "Route",
+                  translator.translateText("Route") || "Route",
                   ColumnWidthKind.Name,
                 )}
               >
                 <span>
-                  Route
+                  {translator.translateText("Route")}
                   {props.breakdown?.routeAttribute ? (
-                    <span className="ml-1 font-mono normal-case tracking-normal text-gray-400">
+                    <span className="ms-1 font-mono normal-case tracking-normal text-gray-500">
                       ({props.breakdown.routeAttribute})
                     </span>
                   ) : null}
                 </span>
               </ResizableHeaderCell>
               <ResizableHeaderCell
-                className="py-2 pr-4 text-right text-xs font-medium uppercase tracking-wider text-gray-500"
+                className="py-2 pe-4 text-end text-xs font-medium uppercase tracking-wider text-gray-500"
                 resize={routeColumns.getResize(
                   "average",
-                  "Average",
+                  translator.translateText("Average") || "Average",
                   ColumnWidthKind.Whole,
                 )}
               >
-                <span>Average</span>
+                <span>{translator.translateText("Average")}</span>
               </ResizableHeaderCell>
               <ResizableHeaderCell
-                className="py-2 text-right text-xs font-medium uppercase tracking-wider text-gray-500"
+                className="py-2 text-end text-xs font-medium uppercase tracking-wider text-gray-500"
                 resize={routeColumns.getResize(
                   "rating",
-                  "Rating",
+                  translator.translateText("Rating") || "Rating",
                   ColumnWidthKind.Whole,
                 )}
               >
-                <span>Rating</span>
+                <span>{translator.translateText("Rating")}</span>
               </ResizableHeaderCell>
             </tr>
           </thead>
@@ -158,19 +180,39 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
 
               return (
                 <tr key={route.route} data-testid="web-vital-route-row">
-                  <td className="max-w-md truncate py-2 pr-4 font-mono text-xs text-gray-700">
-                    {route.route}
+                  {/*
+                   * The route and the value read from the left on a page
+                   * read from the right too: "/checkout/:orderId/payment"
+                   * and "640 ms", not "checkout/:orderId/payment/" and
+                   * "ms 640". Each cell keeps the page's sides (pe-4,
+                   * text-end), so the columns line up under their names.
+                   */}
+                  <td className="max-w-md truncate py-2 pe-4 font-mono text-xs text-gray-700">
+                    <span
+                      dir={getLineDirection(route.route, translator.language)}
+                    >
+                      {route.route}
+                    </span>
                   </td>
                   <td
-                    className={`whitespace-nowrap py-2 pr-4 text-right font-semibold ${classes.text}`}
+                    className={`whitespace-nowrap py-2 pe-4 text-end font-semibold ${classes.text}`}
                   >
-                    {formatVital(rated)}
-                  </td>
-                  <td className="whitespace-nowrap py-2 text-right">
                     <span
-                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${classes.chip}`}
+                      dir={getLineDirection(
+                        formatVital(rated, translator),
+                        translator.language,
+                      )}
                     >
-                      {ratingLabel(rated)}
+                      {getValueOrQuietDash(formatVital(rated, translator))}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap py-2 text-end">
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${classes.chip}`}
+                    >
+                      {getValueOrQuietDash(ratingLabel(rated), {
+                        isSmall: true,
+                      })}
                     </span>
                   </td>
                 </tr>
@@ -180,8 +222,15 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
         </table>
         {!shownAll && (
           <div className="mt-2 text-xs text-gray-500">
-            The {routes.length} slowest of {props.breakdown?.totalRoutes}{" "}
-            routes.
+            {translator.translateTemplate(
+              "The {{shown}} slowest of {{total}} routes.",
+              {
+                shown: translator.formatNumber(routes.length),
+                total: translator.formatNumber(
+                  props.breakdown?.totalRoutes || 0,
+                ),
+              },
+            )}
           </div>
         )}
       </div>
@@ -193,19 +242,19 @@ const WebVitalRouteBreakdownCard: FunctionComponent<
       <Card
         title={
           props.description ? (
-            <span className="inline-flex items-center gap-1.5">
-              {title}
-              <InfoTooltip
-                label={title}
-                text={props.description}
-                iconClassName="h-4 w-4"
-              />
-            </span>
+            <WordsWithInfoTooltip
+              text={title}
+              label={title}
+              description={props.description}
+            />
           ) : (
             title
           )
         }
-        description={`${props.vital.label} averaged over the selected range for each route, slowest first.`}
+        description={translator.translateTemplate(
+          "{{vital}} averaged over the selected range for each route, slowest first.",
+          { vital: props.vital.label },
+        )}
       >
         <div className="-mt-2">{body()}</div>
       </Card>

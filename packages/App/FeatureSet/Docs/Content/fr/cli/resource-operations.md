@@ -83,7 +83,7 @@ oneuptime incident list --all --fields title,currentIncidentState.name,createdAt
 
 Une liste demande à OneUptime chaque champ de chaque enregistrement que la clé peut lire. `--fields` demande à la place ceux qu'il nomme, et, après un point, un champ d'un enregistrement lié, comme dans `currentIncidentState.name`. Un tableau affiche six champs ; le JSON les affiche tous (voir [Formats de sortie](/docs/cli/output-formats)). `--all` lit chaque page, 100 enregistrements à la fois, jusqu'à 100 000 ; `count` indique combien il y en a.
 
-Les étiquettes sont listées par nom plutôt que des plus récentes aux plus anciennes : les étiquettes dont le nom commence par un nombre viennent d'abord, dans l'ordre de ce nombre (`2. Team` avant `10. Owner`), puis les autres par ordre alphabétique. Pour les lister dans un autre ordre, indiquez `--sort`.
+Les étiquettes sont listées par nom plutôt que des plus récentes aux plus anciennes : les étiquettes dont le nom commence par un nombre viennent d'abord, dans l'ordre de ce nombre (`2. Team` avant `10. Owner`), puis les autres par ordre alphabétique. Les enregistrements que vous ordonnez en les faisant glisser, comme les états d'incident, sont listés dans cet ordre. Pour les lister dans un autre ordre, indiquez `--sort`.
 
 ### Filtrer une liste
 
@@ -174,7 +174,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 
 ## Prendre en compte, résoudre et ajouter des notes
 
-Les incidents, les alertes, leurs épisodes et les événements de maintenance planifiée ont des commandes pour ce que font les boutons du tableau de bord sur eux :
+Les incidents, les alertes, leurs épisodes et les événements de maintenance ont des commandes pour ce que font les boutons du tableau de bord sur eux :
 
 | Commande | Ce qu'elle fait | Ressources |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ Les incidents, les alertes, leurs épisodes et les événements de maintenance p
 | `resolve <id>` | Le fait passer à l'état résolu de votre projet | Les quatre mêmes |
 | `start <id>` | Fait passer l'événement à l'état en cours de votre projet | `scheduled-maintenance-event` |
 | `end <id>` | Le fait passer à l'état terminé de votre projet | `scheduled-maintenance-event` |
-| `add-note <id> --note <markdown>` | Ajoute une note que voit votre équipe, ou avec `--public` une note sur les pages de statut de l'enregistrement | Les cinq |
+| `add-note <id> --note <markdown>` | Ajoute une note que seules les personnes qui peuvent voir l'enregistrement peuvent lire, ou avec `--public` une note sur les pages de statut de l'enregistrement | Les cinq |
 
 ```bash
 oneuptime incident acknowledge 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
@@ -205,7 +205,21 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Elle répond `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Avec `-o json`, elle répond avec le `_id` de l'enregistrement et `"deleted": true`.
 
 > [!CAUTION]
-> `delete` supprime l'enregistrement immédiatement. La CLI ne vous demande pas de confirmer, et rien ne permet d'annuler. Elle accepte `--force`, pour les scripts écrits avec, et `--force` ne change rien.
+> Il n'y a pas d'annulation possible. Dans un terminal, `delete` vous demande confirmation avant de supprimer l'enregistrement. Dans un script non interactif ou un tube, la suppression est refusée sans `--force` ni `-y` (`--yes`).
+
+### Un rôle personnalisé sous lequel s'exécutent des flux de travail
+
+OneUptime ne supprime un rôle personnalisé sous lequel s'exécutent des flux de travail que si la suppression dit sous quoi ils s'exécutent à la place, et refuse celle qui ne le dit pas, en nommant les flux de travail. Dites-le avec `--workflows-run-as` : `Default`, les autorisations par défaut, ou `CustomRole`, un autre rôle personnalisé que vous pourriez donner à une équipe, avec son ID dans `--workflows-run-as-custom-role-id`. Jamais Propriétaire du projet : supprimer un rôle n'étend jamais ce qu'un flux de travail peut faire.
+
+```bash
+# They run with the default permissions
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as Default
+
+# They run as another custom role
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as CustomRole --workflows-run-as-custom-role-id 7d3b6c9e-8a0f-4b2c-8d5e-6f7a8b9c0d1e
+```
+
+Une suppression refusée affiche le refus de OneUptime, qui nomme les flux de travail, puis les options avec lesquelles la relancer. Un rôle sous lequel aucun flux de travail ne s'exécute n'a besoin d'aucune des deux.
 
 ## Compter des enregistrements
 

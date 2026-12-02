@@ -33,6 +33,8 @@ import {
 } from "./VideoCallApi";
 import VideoCallProviderLogo from "./VideoCallProviderLogo";
 import VideoCallTestPanel from "./VideoCallTestPanel";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * The project's video call connections. Create and edit go through
@@ -256,6 +258,8 @@ const VideoCallConnectionsTable: FunctionComponent<ComponentProps> = (
             },
             title: "Connection",
             type: FieldType.Element,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: VideoCallConnection): ReactElement => {
               return (
                 <div className="flex items-center gap-3">
@@ -269,9 +273,11 @@ const VideoCallConnectionsTable: FunctionComponent<ComponentProps> = (
                     size="md"
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-gray-900">
-                      {item.name}
-                    </p>
+                    <IsolatedLine
+                      as="p"
+                      text={item.name || ""}
+                      className="truncate text-sm font-medium text-gray-900"
+                    />
                     <p className="truncate text-xs text-gray-500">
                       {isVideoCallOAuth(item.authMethod)
                         ? item.connectedAccount
@@ -316,7 +322,7 @@ const VideoCallConnectionsTable: FunctionComponent<ComponentProps> = (
                 <Pill
                   color={health.color}
                   text={health.label}
-                  tooltip={translator.translateText(health.tooltip)}
+                  tooltip={health.tooltip}
                 />
               );
             },
@@ -339,8 +345,9 @@ const VideoCallConnectionsTable: FunctionComponent<ComponentProps> = (
               ? translator.translateTemplate("Test {{name}}", {
                   name: testItem.name,
                 })
-              : "Test connection"
+              : (translator.translateText("Test connection") as string)
           }
+          isTitleTranslated={true}
           description="OneUptime starts a real test meeting with this connection's saved settings. If it works, the connection is ready to use."
           modalWidth={ModalWidth.Medium}
           closeButtonText="Close"

@@ -6,13 +6,14 @@ import {
   hasAiActivity,
   parseAiActivityInsights,
 } from "./AiActivityInsightsData";
-import AiActivityInsightsView, { CoverageCard } from "./AiActivityInsightsView";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
+import AiActivityInsightsView, {
+  AiActivityObjectRoute,
+  CoverageCard,
+} from "./AiActivityInsightsView";
 import ProjectAiNotice from "../../AISettings/ProjectAiNotice";
 import { ProjectAiNoticeContext } from "../../AISettings/ProjectAiSettingsCopy";
-import {
-  AiActivityInsights,
-  AiActivityObject,
-} from "Common/Types/AI/AiActivityInsights";
+import { AiActivityInsights } from "Common/Types/AI/AiActivityInsights";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -23,7 +24,6 @@ import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -83,7 +83,7 @@ export interface ComponentProps {
    * A part of the scope's own page, when it has one: a cluster's node, pod
    * or deployment. Parts without one are named, not linked.
    */
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
   /*
    * The heading's line and the empty state's text in place of the noun's,
    * for a scope that is not one thing ("your incidents"). English keys,
@@ -233,7 +233,7 @@ const AiActivityInsightsPage: FunctionComponent<ComponentProps> = (
   if (isLoading) {
     body = (
       <div data-testid="ai-insights-loading">
-        <PageLoader isVisible={true} />
+        <StatTilesSkeleton />
       </div>
     );
   } else if (!insights) {
@@ -260,7 +260,6 @@ const AiActivityInsightsPage: FunctionComponent<ComponentProps> = (
               getAiInsightsEmptyDescription(props.noun)
             }
             showSolidBackground={true}
-            paddingClassName="py-12"
             footer={
               <div className="space-y-2">
                 {hint ? (
@@ -340,14 +339,19 @@ const AiActivityInsightsPage: FunctionComponent<ComponentProps> = (
               : getAiInsightsPageSubtitle(props.noun)}
           </p>
         </div>
+        {/*
+          On one line where there is room; on a phone its words wrap
+          instead: German's "Alles, was die KI getan hat, in den
+          KI-Protokollen ansehen" ran 54 pixels past a 390-pixel screen.
+        */}
         <Link
           to={props.logsRoute}
-          className="flex items-center gap-1 whitespace-nowrap text-sm font-medium text-indigo-600 hover:text-indigo-800"
+          className="flex min-w-0 items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800 sm:whitespace-nowrap"
         >
           <span data-testid="ai-insights-logs-link">
             {translator.translateText("See everything AI did in AI Logs")}
           </span>
-          <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+          <Icon icon={IconProp.ChevronRight} className="h-4 w-4 flex-none" />
         </Link>
       </div>
 

@@ -6,8 +6,18 @@ import {
   getCloudConnectionAwsRoleSetup,
 } from "../../Components/Cloud/Connect/CloudConnectApi";
 import CloudConnectionFormModal from "../../Components/Cloud/Connect/CloudConnectionFormModal";
+import {
+  CLOUD_CONNECT_CLOUD_QUERY_PARAM,
+  CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+  isCloudConnectionIdInLink,
+} from "../../Components/Cloud/Connect/CloudConnectRoutes";
 import CloudConnectionTiles from "../../Components/Cloud/Connect/CloudConnectionTiles";
 import CloudConnectionsTable from "../../Components/Cloud/Connect/CloudConnectionsTable";
+import {
+  LinkedConnection,
+  LinkedConnectionState,
+  useLinkedConnection,
+} from "../../Components/Connections/LinkedConnection";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
@@ -17,7 +27,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -46,14 +56,20 @@ import React, {
  * service and region, with their key metrics. Nothing to install.
  *
  * Connected accounts are listed under the tiles with how each is doing and
- * what it holds; an AWS account's row can also stream its CloudWatch
- * metrics and logs through Amazon Data Firehose, within minutes of
- * CloudWatch having them. A link with ?cloud=aws (azure, gcp) opens that cloud's
+ * what it holds; a row can also stream - an AWS account's CloudWatch metrics
+ * and logs through Amazon Data Firehose, an Azure subscription's metrics and
+ * resource logs through event hubs OneUptime reads, a Google Cloud project's
+ * logs through Pub/Sub - within minutes, between reads. A link with
+ * ?cloud=aws (azure, gcp) opens that cloud's
  * form at once, so the empty All Resources page can send people straight
- * to it.
+ * to it. A link with ?connection=<id> opens that connection's form to edit
+ * it, for someone who may: a security case's step links there to turn
+ * Security case checks on for the AWS connection it means (#11039). For
+ * someone who may only see connections, it opens the list on that one
+ * connection, named, until they show them all (#11553).
  */
 
-export const CLOUD_QUERY_PARAM: string = "cloud";
+export const CLOUD_QUERY_PARAM: string = CLOUD_CONNECT_CLOUD_QUERY_PARAM;
 
 // The project's connections, for the tiles' counts; undefined when the read fails.
 async function readCloudConnections(
@@ -73,6 +89,54 @@ async function readCloudConnections(
     return result.data;
   } catch {
     return undefined;
+  }
+}
+
+/*
+ * The connection a link names, as its form edits it - its name, its cloud
+ * and its settings, never its credentials - or null: gone, not a cloud's,
+ * or not readable.
+ */
+async function readLinkedConnection(
+  connectionId: string,
+): Promise<CloudConnection | null> {
+  try {
+    const connection: CloudConnection | null =
+      await ModelAPI.getItem<CloudConnection>({
+        modelType: CloudConnection,
+        id: new ObjectID(connectionId),
+        select: { _id: true, name: true, provider: true, config: true },
+      });
+
+    return connection && isCloudConnectionProvider(connection.provider)
+      ? connection
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/*
+ * The connection a link names, for a reader who may only see connections
+ * (#11553): its name, for the list to open on it - or null: gone, not a
+ * cloud's, or not readable.
+ */
+async function readLinkedConnectionName(
+  connectionId: string,
+): Promise<LinkedConnection | null> {
+  try {
+    const connection: CloudConnection | null =
+      await ModelAPI.getItem<CloudConnection>({
+        modelType: CloudConnection,
+        id: new ObjectID(connectionId),
+        select: { _id: true, name: true, provider: true },
+      });
+
+    return connection?.id && isCloudConnectionProvider(connection.provider)
+      ? { id: connection.id.toString(), name: connection.name || "" }
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -121,6 +185,16 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
     new CloudConnection(),
     ModelAction.Update,
   );
+  /*
+   * A link naming a connection, for a reader who may only see connections:
+   * the list opens on it, named, until they show them all (#11553).
+   */
+  const linkedConnection: LinkedConnectionState = useLinkedConnection({
+    queryParam: CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+    isIdInLink: isCloudConnectionIdInLink,
+    isOn: !disableTelemetryForThisProject && !updateGate.isAllowed,
+    read: readLinkedConnectionName,
+  });
 
   useEffect(() => {
     if (disableTelemetryForThisProject) {
@@ -141,6 +215,49 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
       isCurrent = false;
     };
   }, [refreshCounter, knownVersion, disableTelemetryForThisProject]);
+
+  /*
+   * A link naming a connection opens its form to edit it, once it is read
+   * (#11039) - for someone who may change it. Anyone else sees the list,
+   * whose Edit says what it takes; a connection gone since opens nothing.
+   */
+  useEffect(() => {
+    const linked: string | null = Navigation.getQueryStringByName(
+      CLOUD_CONNECT_CONNECTION_QUERY_PARAM,
+    );
+
+    if (
+      disableTelemetryForThisProject ||
+      !updateGate.isAllowed ||
+      !isCloudConnectionIdInLink(linked)
+    ) {
+      return;
+    }
+
+    let isCurrent: boolean = true;
+
+    void readLinkedConnection(linked).then(
+      (connection: CloudConnection | null) => {
+        if (isCurrent && connection && connection.provider) {
+          const provider: CloudProvider = connection.provider;
+
+          setFormState(
+            (
+              current:
+                | { provider: CloudProvider; connection?: CloudConnection }
+                | undefined,
+            ) => {
+              return current || { provider, connection };
+            },
+          );
+        }
+      },
+    );
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [disableTelemetryForThisProject]);
 
   /*
    * Whether this OneUptime can sign in to an AWS role, asked once: the AWS
@@ -173,7 +290,10 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="Cloud Monitoring"
+      />
     );
   }
 
@@ -202,8 +322,14 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
     setFormState(undefined);
 
     // A form opened from a link is not opened again by a refresh.
-    if (Navigation.getQueryStringByName(CLOUD_QUERY_PARAM)) {
-      Navigation.setQueryString({ [CLOUD_QUERY_PARAM]: "" });
+    if (
+      Navigation.getQueryStringByName(CLOUD_QUERY_PARAM) ||
+      Navigation.getQueryStringByName(CLOUD_CONNECT_CONNECTION_QUERY_PARAM)
+    ) {
+      Navigation.setQueryString({
+        [CLOUD_QUERY_PARAM]: "",
+        [CLOUD_CONNECT_CONNECTION_QUERY_PARAM]: "",
+      });
     }
   };
 
@@ -299,6 +425,7 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
           <CloudConnectionsTable
             refreshToggle={String(refreshCounter)}
             updateGate={updateGate}
+            linkedConnection={linkedConnection}
             resourcesRoute={resourcesRoute}
             onEdit={(connection: CloudConnection) => {
               if (connection.provider) {
@@ -358,22 +485,41 @@ const CloudConnectPage: FunctionComponent<PageComponentProps> = (
           awsRoleSetup={awsRoleSetup}
           onClose={closeForm}
           onSaved={(saved: { name: string; isNew: boolean }) => {
-            const isAws: boolean = formState.provider === CloudProvider.AWS;
+            const provider: CloudProvider = formState.provider;
 
             closeForm();
-            setNotice(
-              saved.isNew
-                ? isAws
-                  ? translator.translateText(
-                      "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
-                    )
-                  : translator.translateText(
-                      "Connected. The first read starts within a minute; resources appear under All Resources as it finds them.",
-                    )
-                : translator.translateText(
-                    "Saved. The connection is read again within a minute.",
-                  ),
-            );
+            // A new connection hears how its cloud streams, between reads.
+            if (!saved.isNew) {
+              setNotice(
+                translator.translateText(
+                  "Saved. The connection is read again within a minute.",
+                ),
+              );
+            } else if (provider === CloudProvider.AWS) {
+              setNotice(
+                translator.translateText(
+                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and CloudWatch Logs, choose Stream metrics and logs in its row.",
+                ),
+              );
+            } else if (provider === CloudProvider.Azure) {
+              setNotice(
+                translator.translateText(
+                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For metrics within minutes, and resource logs, choose Stream metrics and logs in its row.",
+                ),
+              );
+            } else if (provider === CloudProvider.GCP) {
+              setNotice(
+                translator.translateText(
+                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them. For its logs as they are written, choose Stream logs in its row.",
+                ),
+              );
+            } else {
+              setNotice(
+                translator.translateText(
+                  "Connected. The first read starts within a minute; resources appear under All Resources as it finds them.",
+                ),
+              );
+            }
             setRefreshCounter((value: number): number => {
               return value + 1;
             });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import { readSessionReplayFrustrationSignalsConfig } from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
@@ -155,7 +156,14 @@ jest.mock(
   () => {
     return {
       __esModule: true,
-      default: { loadRules: jest.fn(), scrubEvents: jest.fn() },
+      default: {
+        loadRules: jest.fn(),
+        scrubEvents: jest.fn(),
+        // A session's tags as no rule changes them (#11458).
+        scrubTags: jest.fn((data: { tags: Record<string, string> }) => {
+          return data.tags;
+        }),
+      },
     };
   },
 );
@@ -258,6 +266,11 @@ function buildPolicy(): SessionReplayGatePolicy {
     lcpBudgetMs: 0,
     longTaskBudgetMs: 0,
     slowRequestBudgetMs: 0,
+    frustrationSignals: readSessionReplayFrustrationSignalsConfig(null),
+    isProductAnalyticsEnabled: false,
+    productAnalyticsUserPropertyKeys: [],
+    pageRules: { recordOnly: [], neverRecord: [] },
+    readableEventPropertyKeys: [],
     configEpoch: 1,
   };
 }

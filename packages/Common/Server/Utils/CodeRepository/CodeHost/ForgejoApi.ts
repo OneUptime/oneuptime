@@ -32,7 +32,9 @@ import {
   CodeHostCommitRange,
   CodeHostCommitSummary,
   CodeHostFileContent,
+  CodeHostFileExpected,
   CodeHostFileWrite,
+  CodeHostLineComment,
   CodeHostOpenedPullRequest,
   CodeHostPullRequestDetails,
   CodeHostPullRequestState,
@@ -42,6 +44,18 @@ import {
   CodeHostServerInfo,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
+import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
+
+/*
+ * What Forgejo and Gitea say when they refuse a commit held to the files
+ * as they were read (issue #6331): an update whose blob is no longer the
+ * one read, a create of a file made meanwhile, an update of one deleted.
+ */
+const FILE_MOVED_REFUSALS: ReadonlyArray<string> = [
+  "sha does not match",
+  "already exists",
+  "does not exist",
+];
 import UnifiedDiff from "./UnifiedDiff";
 
 /*
@@ -81,6 +95,12 @@ const MAX_TREE_PAGES: number = 100;
 const MAX_BRANCH_PAGES: number = 6;
 
 /*
+ * At most this many pages of open pull requests are read for the one a
+ * branch already has (findOpenPullRequest): the newest 250.
+ */
+const MAX_OPEN_PULL_REQUEST_PAGES: number = 5;
+
+/*
  * At most this many pages of a commit's history are read to find a fix in
  * it, where the server cannot compare commits: 500 commits.
  */
@@ -96,6 +116,12 @@ const FAILED_STATES: Array<string> = ["error", "failure"];
  * most, and a diff that large is mostly lines it would not read.
  */
 export const MAX_DIFF_LINES_READ: number = 100000;
+
+/*
+ * The first Forgejo whose review comments apply a ```suggestion block (its
+ * code suggestions, forgejo/forgejo#13023). Gitea has none.
+ */
+export const FORGEJO_SUGGESTIONS_VERSION: number = 18;
 
 /*
  * The title prefixes that mark a pull request as a work in progress on a
@@ -461,12 +487,15 @@ export default class ForgejoApi {
       return null;
     }
 
+    const blobSha: string = CodeHostText.readString(file["sha"]);
+
     return {
       content,
       filePath: data.filePath,
       sizeInBytes,
       totalLines: CodeHostText.countLines(content),
       htmlUrl: CodeHostText.readString(file["html_url"]),
+      ...(blobSha ? { blobSha } : {}),
     };
   }
 
@@ -961,6 +990,99 @@ export default class ForgejoApi {
     return ForgejoApi.readComment(answer.json);
   }
 
+  /*
+   * A commit's status: a production review's, on a pull request's head,
+   * when its repository asks the review to fail on a leak of sensitive
+   * data (#10376) - what a branch's required status checks read. Written
+   * again for the same context replaces it. Needs write access to the
+   * repository.
+   */
+  public async setCommitStatus(data: {
+    owner: string;
+    name: string;
+    sha: string;
+    state: "success" | "failure";
+    context: string;
+    description: string;
+    targetUrl: string;
+  }): Promise<void> {
+    await this.client.postJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/statuses/${encodeURIComponent(data.sha)}`,
+      {
+        state: data.state,
+        context: data.context.slice(0, 255),
+        description: data.description.slice(0, 255),
+        target_url: data.targetUrl,
+      },
+    );
+  }
+
+  /*
+   * One review of a pull request whose comments are each on a line it adds
+   * (#10777): a production review's suggested changes, as Forgejo and
+   * Gitea draw review comments - a comment only, never an approval or a
+   * request for changes, pinned to the head it was reviewed at. The server
+   * takes the review whole or refuses it. Needs write access to the
+   * repository.
+   */
+  public async createPullRequestReview(data: {
+    owner: string;
+    name: string;
+    number: number;
+    commitId: string;
+    body: string;
+    comments: Array<Pick<CodeHostLineComment, "path" | "line" | "body">>;
+  }): Promise<{ reviewId: number }> {
+    const answer: CodeHostApiAnswer = await this.client.postJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls/${Math.floor(data.number)}/reviews`,
+      {
+        body: data.body,
+        commit_id: data.commitId,
+        event: "COMMENT",
+        comments: data.comments.map(
+          (
+            comment: Pick<CodeHostLineComment, "path" | "line" | "body">,
+          ): JSONObject => {
+            return {
+              path: comment.path,
+              body: comment.body,
+              new_position: Math.floor(comment.line),
+              old_position: 0,
+            };
+          },
+        ),
+      },
+    );
+    const reviewId: number = Number(
+      answer.json && typeof answer.json === "object"
+        ? (answer.json as JSONObject)["id"]
+        : undefined,
+    );
+
+    if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
+      throw ForgejoApi.badAnswer("the review it wrote");
+    }
+
+    return { reviewId };
+  }
+
+  /*
+   * Whether the server applies a ```suggestion block of a review comment
+   * to the pull request, as its author asks: Forgejo from version 18. Gitea
+   * draws one as code, and so does an older Forgejo (#10777).
+   */
+  public static appliesSuggestions(info: CodeHostServerInfo): boolean {
+    if (info.product !== ForgejoServerProduct.Forgejo || !info.version) {
+      return false;
+    }
+
+    const major: number = Number(
+      (info.version.trim().match(/^v?(\d{1,4})\./) || [])[1],
+    );
+
+    return Number.isSafeInteger(major) && major >= FORGEJO_SUGGESTIONS_VERSION;
+  }
+
   // A comment OneUptime wrote, edited in place.
   public async updateIssueComment(data: {
     owner: string;
@@ -1017,6 +1139,13 @@ export default class ForgejoApi {
    * several files at once (Forgejo and Gitea 1.20 and later). Each file is
    * created, or updated where it is there already - with the SHA of the
    * file it replaces, as the API asks - and sent in base64.
+   *
+   * A file held to how it was read (expected, issue #6331) is not read
+   * again: its update names the blob that was read, and its create needs
+   * the file still not there. The server refuses the whole commit
+   * otherwise - a push that landed since - and nothing is written
+   * (CodeHostFilesMovedError). A file it is not held to is read here and
+   * written over as it is now, as it always was.
    */
   public async commitFiles(data: {
     owner: string;
@@ -1024,16 +1153,30 @@ export default class ForgejoApi {
     branchName: string;
     commitMessage: string;
     files: Array<CodeHostFileWrite>;
+    expected?: ReadonlyArray<CodeHostFileExpected> | undefined;
   }): Promise<CodeHostCommitMade> {
     const operations: Array<JSONObject> = [];
+    const held: Array<string> = [];
 
     for (const file of data.files) {
-      const sha: string | null = await this.getFileSha({
-        owner: data.owner,
-        name: data.name,
-        ref: data.branchName,
-        filePath: file.filePath,
-      });
+      const expected: CodeHostFileExpected | undefined = data.expected?.find(
+        (candidate: CodeHostFileExpected): boolean => {
+          return candidate.filePath === file.filePath;
+        },
+      );
+
+      if (expected) {
+        held.push(file.filePath);
+      }
+
+      const sha: string | null = expected
+        ? expected.blobSha
+        : await this.getFileSha({
+            owner: data.owner,
+            name: data.name,
+            ref: data.branchName,
+            filePath: file.filePath,
+          });
 
       operations.push({
         operation: sha ? "update" : "create",
@@ -1055,6 +1198,20 @@ export default class ForgejoApi {
         },
       );
     } catch (error) {
+      // A file it was held to moved since it was read: refused, nothing written.
+      if (
+        held.length > 0 &&
+        error instanceof CodeHostHttpError &&
+        FILE_MOVED_REFUSALS.some((refusal: string): boolean => {
+          return error.message.includes(refusal);
+        })
+      ) {
+        throw new CodeHostFilesMovedError({
+          filePaths: held,
+          reason: `${this.client.getProviderName()} refused the commit: a file it writes changed on the branch after it was read.`,
+        });
+      }
+
       /*
        * The branch was just read, so a server that does not know the
        * route is one older than 1.20, which writes one file at a time.
@@ -1135,6 +1292,66 @@ export default class ForgejoApi {
             ? PullRequestState.Closed
             : PullRequestState.Open,
     };
+  }
+
+  /*
+   * The open pull request from one branch of the repository into another,
+   * or null when there is none: what OneUptime finds when the server says
+   * one is open already (409), so asking again for a fix's pull request
+   * answers with the one it opened rather than failing. Read from the
+   * repository's open pull requests, newest first, a few pages deep.
+   */
+  public async findOpenPullRequest(data: {
+    owner: string;
+    name: string;
+    headBranch: string;
+    baseBranch: string;
+  }): Promise<CodeHostOpenedPullRequest | null> {
+    for (let page: number = 1; page <= MAX_OPEN_PULL_REQUEST_PAGES; page++) {
+      const answer: CodeHostApiAnswer = await this.client.getJson(
+        `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls`,
+        {
+          state: "open",
+          sort: "newest",
+          page,
+          limit: FORGEJO_PAGE_SIZE,
+        },
+      );
+
+      const pullRequests: Array<unknown> = Array.isArray(answer.json)
+        ? (answer.json as Array<unknown>)
+        : [];
+
+      for (const raw of pullRequests) {
+        const pullRequest: CodeHostPullRequestDetails | null =
+          ForgejoApi.readPullRequest(raw);
+
+        if (
+          !pullRequest ||
+          !pullRequest.isOpen ||
+          pullRequest.isFromFork ||
+          pullRequest.headRefName !== data.headBranch ||
+          pullRequest.baseRefName !== data.baseBranch
+        ) {
+          continue;
+        }
+
+        const id: number = Number((raw as JSONObject)["id"]);
+
+        return {
+          id: Number.isSafeInteger(id) && id > 0 ? id : pullRequest.number,
+          number: pullRequest.number,
+          htmlUrl: pullRequest.htmlUrl,
+          state: PullRequestState.Open,
+        };
+      }
+
+      if (pullRequests.length < FORGEJO_PAGE_SIZE) {
+        break;
+      }
+    }
+
+    return null;
   }
 
   /*

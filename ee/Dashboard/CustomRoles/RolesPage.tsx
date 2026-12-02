@@ -24,6 +24,7 @@ import {
   CustomRoleReachDetails,
   loadCustomRoleReach,
 } from "@oneuptime/dashboard/Components/CustomRole/CustomRoleReach";
+import { getCustomRoleDeleteConfirmation } from "@oneuptime/dashboard/Components/CustomRole/CustomRoleDeleteWorkflowsChoice";
 import CustomRole from "Common/Models/DatabaseModels/CustomRole";
 import Route from "Common/Types/API/Route";
 import { JSONObject } from "Common/Types/JSON";
@@ -52,6 +53,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 
 /*
  * TEAMS > SETTINGS > ROLES: THE PROJECT'S CUSTOM ROLES.
@@ -74,7 +77,9 @@ import React, {
  *
  * Deleting a role says first who loses what: the teams it is given to and
  * the people on them, and the API keys it is given to (CustomRoleReach),
- * who lose its permissions at once.
+ * who lose its permissions at once - and the workflows that run as it,
+ * which would stop, with what they run as instead (#9767,
+ * CustomRoleDeleteWorkflowsChoice).
  */
 
 interface CreateNotice {
@@ -228,8 +233,14 @@ const TeamRoles: FunctionComponent<PageComponentProps> = (
             projectId: ProjectUtil.getCurrentProjectId()!,
           });
 
-          return {
-            description: (
+          /*
+           * And the workflows that run as it (#9767): which, that they
+           * would stop, and what they run as instead.
+           */
+          return await getCustomRoleDeleteConfirmation({
+            customRoleId: item.id!,
+            projectId: ProjectUtil.getCurrentProjectId()!,
+            question: (
               <DeleteConfirmationMessage
                 kind="question"
                 name={item.name || ""}
@@ -244,7 +255,7 @@ const TeamRoles: FunctionComponent<PageComponentProps> = (
                   .join(" ")}
               />
             ),
-          };
+          });
         }}
         showRefreshButton={true}
         searchableFields={["name"]}
@@ -261,15 +272,17 @@ const TeamRoles: FunctionComponent<PageComponentProps> = (
             // A role's name and description are prose: they wrap, and never push the counts off the card.
             wrapContent: true,
             wrapMaxWidthClassName: "max-w-xl",
+            // A description under the name: each reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: CustomRole): ReactElement => {
               return (
                 <div className="min-w-0">
                   <p className="font-medium text-gray-900 break-words">
-                    {item.name}
+                    <IsolatedText text={item.name || ""} />
                   </p>
                   {item.description ? (
                     <p className="mt-0.5 text-sm text-gray-500 break-words">
-                      {item.description}
+                      <IsolatedText text={item.description} />
                     </p>
                   ) : (
                     <></>

@@ -34,6 +34,8 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { APP_API_URL } from "Common/UI/Config";
@@ -47,8 +49,13 @@ import React, {
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import Toast from "Common/UI/Utils/Toast";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 
 /*
  * Users > View > Notification Methods — where a project owner or admin can set
@@ -106,6 +113,56 @@ const CHANNEL_ICONS: Dictionary<IconProp> = {
   WhatsApp: IconProp.WhatsApp,
   Telegram: IconProp.Telegram,
   Webhook: IconProp.Webhook,
+};
+
+/*
+ * Whether a method's identifier is a phone number ("+1 ••• ••• 4821": SMS,
+ * Call, WhatsApp), which reads left to right in every language: printed
+ * as it was, an Arabic page drew it "4821 ••• ••• 1+" (PhoneNumberText).
+ */
+const isPhoneNumberChannel: (methodType: string) => boolean = (
+  methodType: string,
+): boolean => {
+  return NotificationMethodUtil.isPhoneNumberMethod(methodType);
+};
+
+/*
+ * A method's masked identifier as the page draws it: a phone number read
+ * +1 ••• ••• 4821 in every language, any other identifier - an address, a
+ * handle, a device's name - the way it is written (IsolatedText).
+ */
+interface MaskedIdentifierProps {
+  method: AdminMethodWire;
+  className?: string | undefined;
+}
+
+const MaskedIdentifier: FunctionComponent<MaskedIdentifierProps> = (
+  props: MaskedIdentifierProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (isPhoneNumberChannel(props.method.methodType)) {
+    return (
+      <PhoneNumberText
+        phoneNumber={props.method.maskedIdentifier}
+        className={props.className}
+        dataTestId="admin-notification-method-identifier"
+      />
+    );
+  }
+
+  // A device registered without a name in the reader's words.
+  return (
+    <IsolatedText
+      text={NotificationMethodUtil.getIdentifierText(
+        translator,
+        props.method.methodType,
+        props.method.maskedIdentifier,
+      )}
+      className={props.className}
+      dataTestId="admin-notification-method-identifier"
+    />
+  );
 };
 
 /*
@@ -220,6 +277,8 @@ interface AdminMethodWire {
   methodType: string;
   maskedIdentifier: string;
   isVerified: boolean;
+  isAddedByAdmin: boolean;
+  isUsableUnverified: boolean;
   isAdminAddable: boolean;
 }
 
@@ -257,6 +316,8 @@ const parseMethod: (value: JSONObject) => AdminMethodWire | null = (
         ? (value["maskedIdentifier"] as string)
         : "",
     isVerified: Boolean(value["isVerified"]),
+    isAddedByAdmin: Boolean(value["isAddedByAdmin"]),
+    isUsableUnverified: Boolean(value["isUsableUnverified"]),
     isAdminAddable: Boolean(value["isAdminAddable"]),
   };
 };
@@ -309,6 +370,10 @@ interface AddMethodFormValues {
   value?: string | undefined;
 }
 
+interface ReplaceMethodFormValues {
+  value?: string | undefined;
+}
+
 const UserViewNotificationMethods: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
@@ -325,12 +390,20 @@ const UserViewNotificationMethods: FunctionComponent<
     useProjectNotificationChannels();
 
   const [methods, setMethods] = useState<Array<AdminMethodWire>>([]);
+  const [
+    allowUnverifiedAdminPhoneNotifications,
+    setAllowUnverifiedAdminPhoneNotifications,
+  ] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [addError, setAddError] = useState<string>("");
   const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  const [methodToReplace, setMethodToReplace] =
+    useState<AdminMethodWire | null>(null);
+  const [replaceError, setReplaceError] = useState<string>("");
 
   const [methodToDelete, setMethodToDelete] = useState<AdminMethodWire | null>(
     null,
@@ -344,8 +417,6 @@ const UserViewNotificationMethods: FunctionComponent<
     null,
   );
   const [resendError, setResendError] = useState<string>("");
-  const [showResentConfirmation, setShowResentConfirmation] =
-    useState<boolean>(false);
 
   const baseRoute: string = `/user-notification-method-admin/user/${userId.toString()}`;
 
@@ -377,6 +448,9 @@ const UserViewNotificationMethods: FunctionComponent<
       }
 
       setMethods(parsed);
+      setAllowUnverifiedAdminPhoneNotifications(
+        Boolean(response.data["allowUnverifiedAdminPhoneNotifications"]),
+      );
     } catch (err) {
       setError(API.getFriendlyMessage(err));
       /*
@@ -456,6 +530,52 @@ const UserViewNotificationMethods: FunctionComponent<
       });
     } catch (err) {
       setAddError(API.getFriendlyMessage(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const replaceMethod: (
+    values: ReplaceMethodFormValues,
+  ) => Promise<void> = async (
+    values: ReplaceMethodFormValues,
+  ): Promise<void> => {
+    if (!methodToReplace) {
+      return;
+    }
+
+    setIsSaving(true);
+    setReplaceError("");
+
+    try {
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.put<JSONObject>({
+          url: URL.fromString(APP_API_URL.toString()).addRoute(
+            `${baseRoute}/${methodToReplace.methodType}/${methodToReplace.methodId}`,
+          ),
+          data: {
+            value: values.value || "",
+          },
+          headers: ModelAPI.getCommonHeaders(),
+        });
+
+      if (response instanceof HTTPErrorResponse) {
+        throw response;
+      }
+
+      setMethodToReplace(null);
+      await loadMethods();
+
+      Toast.success(
+        translator.translateText("Notification method updated") ||
+          "Notification method updated",
+      );
+
+      context.reloadReadiness(true).catch(() => {
+        // The readiness surface owns its own error state.
+      });
+    } catch (err) {
+      setReplaceError(API.getFriendlyMessage(err));
     } finally {
       setIsSaving(false);
     }
@@ -554,7 +674,13 @@ const UserViewNotificationMethods: FunctionComponent<
         }
 
         setResendMethod(null);
-        setShowResentConfirmation(true);
+        // Said in the corner: it was a dialog to click away (#9120).
+        Toast.success(translator.translateText("Code sent") || "Code sent", {
+          description: translator.translateTemplate(
+            "A new verification code is on its way. {{name}} needs to enter it in their own user settings before this method can page them.",
+            { name: firstName },
+          ),
+        });
       } catch (err) {
         setResendError(API.getFriendlyMessage(err));
       } finally {
@@ -611,6 +737,30 @@ const UserViewNotificationMethods: FunctionComponent<
         onCompleteAction();
         setResendError("");
         setResendMethod(method);
+      },
+    },
+    {
+      title: "Replace",
+      icon: IconProp.Edit,
+      buttonStyleType: ButtonStyleType.NORMAL,
+      isVisible: (method: AdminMethodWire): boolean => {
+        if (!canManageMethods || !method.isAdminAddable) {
+          return false;
+        }
+
+        const channel: ProjectNotificationChannel | null = getMethodChannel(
+          method.methodType,
+        );
+
+        return channel
+          ? getProjectChannelState(projectChannels, channel) !==
+              ProjectChannelState.Off
+          : true;
+      },
+      onClick: (method: AdminMethodWire, onCompleteAction: () => void) => {
+        onCompleteAction();
+        setReplaceError("");
+        setMethodToReplace(method);
       },
     },
     {
@@ -697,7 +847,7 @@ const UserViewNotificationMethods: FunctionComponent<
                   { name: firstName },
                 )
               : translator.translateTemplate(
-                  'Ask a project owner or admin for the "Manage User Notification Methods" permission, or send {{name}} the setup link.',
+                  'Ask a Project Owner or Project Admin for the "Manage User Notification Methods" permission, or send {{name}} the setup link.',
                   { name: firstName },
                 )}
           </p>
@@ -718,14 +868,26 @@ const UserViewNotificationMethods: FunctionComponent<
                 className="h-3.5 w-3.5 flex-shrink-0 text-gray-400"
               />
               <span className="font-medium text-gray-900">
-                {method.methodType}
+                {NotificationMethodUtil.getMethodName(
+                  translator,
+                  method.methodType,
+                )}
               </span>
-              <span className="text-gray-500">{method.maskedIdentifier}</span>
+              <MaskedIdentifier method={method} className="text-gray-500" />
 
               {method.isVerified ? (
-                <span className="ml-auto inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                  {translator.translateText("Verified")}
-                </span>
+                <Pill
+                  text="Verified"
+                  tone={PillTone.Success}
+                  className="ml-auto"
+                />
+              ) : method.isUsableUnverified ? (
+                <Pill
+                  text="Added by admin · Active (Unverified)"
+                  tone={PillTone.Info}
+                  tooltip="Allowed to receive on-call alerts before verification under your server's self-hosted policy."
+                  className="ml-auto"
+                />
               ) : method.methodType === READINESS_METHOD_TYPE_PUSH ? (
                 /*
                  * A push device is verified when it is registered, so one
@@ -734,23 +896,41 @@ const UserViewNotificationMethods: FunctionComponent<
                  * There is no code to wait for - its owner registers it
                  * again from the app or browser it belongs to.
                  */
-                <span className="ml-auto inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
-                  {translator.translateTemplate(
+                <Pill
+                  text={translator.translateTemplate(
                     "Waiting for {{name}} to register it again",
                     {
                       name: firstName,
                     },
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Warning}
+                  className="ml-auto"
+                />
+              ) : method.isAddedByAdmin ? (
+                <Pill
+                  text={translator.translateTemplate(
+                    "Added by admin · Waiting for {{name}} to verify",
+                    {
+                      name: firstName,
+                    },
+                  )}
+                  isUserContent={true}
+                  tone={PillTone.Warning}
+                  className="ml-auto"
+                />
               ) : (
-                <span className="ml-auto inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
-                  {translator.translateTemplate(
+                <Pill
+                  text={translator.translateTemplate(
                     "Waiting for {{name}} to verify",
                     {
                       name: firstName,
                     },
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Warning}
+                  className="ml-auto"
+                />
               )}
 
               <RowActions<AdminMethodWire>
@@ -807,7 +987,7 @@ const UserViewNotificationMethods: FunctionComponent<
           />
         ) : (
           translator.translateText(
-            "Channels that are off in this project are not offered. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Settings.",
+            "Channels that are off in this project are not offered. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Channels.",
           )
         )}
       </span>
@@ -847,10 +1027,13 @@ const UserViewNotificationMethods: FunctionComponent<
   };
 
   const getDeletionDescription: () => ReactElement = (): ReactElement => {
-    const identifierElement: ReactElement = (
-      <span className="font-medium text-gray-900">
-        {methodToDelete?.maskedIdentifier}
-      </span>
+    const identifierElement: ReactElement = methodToDelete ? (
+      <MaskedIdentifier
+        method={methodToDelete}
+        className="font-medium text-gray-900"
+      />
+    ) : (
+      <></>
     );
 
     return (
@@ -861,7 +1044,11 @@ const UserViewNotificationMethods: FunctionComponent<
               template="This removes the {{methodType}} method {{identifier}} from {{name}}'s account, and every notification rule that points at it goes with it."
               slots={{ identifier: identifierElement }}
               values={{
-                methodType: methodToDelete?.methodType || "",
+                methodType: methodToDelete
+                  ? NotificationMethodUtil.getMethodNameInSentence(
+                      methodToDelete.methodType,
+                    )
+                  : "",
                 name: displayName,
               }}
             />
@@ -869,7 +1056,13 @@ const UserViewNotificationMethods: FunctionComponent<
             <TranslatedSentence
               template="This removes the {{methodType}} method {{identifier}} from this user's account, and every notification rule that points at it goes with it."
               slots={{ identifier: identifierElement }}
-              values={{ methodType: methodToDelete?.methodType || "" }}
+              values={{
+                methodType: methodToDelete
+                  ? NotificationMethodUtil.getMethodNameInSentence(
+                      methodToDelete.methodType,
+                    )
+                  : "",
+              }}
             />
           )}
         </p>
@@ -995,10 +1188,15 @@ const UserViewNotificationMethods: FunctionComponent<
               {getWhatCanBeAddedSentence()}
             </p>
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
-              {translator.translateTemplate(
-                "A method you add stays inactive until {{name}} verifies it — the code goes to the address or device itself and only they can enter it. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.",
-                { name: firstName },
-              )}
+              {allowUnverifiedAdminPhoneNotifications
+                ? translator.translateTemplate(
+                    "Your server allows administrator-added SMS and Call numbers to receive on-call notifications before verification while labeled unverified. Email and WhatsApp still wait for {{name}} to verify. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.",
+                    { name: firstName },
+                  )
+                : translator.translateTemplate(
+                    "A method you add stays inactive until {{name}} verifies it — the code goes to the address or device itself and only they can enter it. Push devices, Telegram and webhooks have to be set up by {{name}} on their own device.",
+                    { name: firstName },
+                  )}
             </p>
             {context.readiness ? (
               <a
@@ -1029,6 +1227,7 @@ const UserViewNotificationMethods: FunctionComponent<
                   "Add a notification method for this user",
                 )
           }
+          isTitleTranslated={true}
           description={translator.translateTemplate(
             "A verification code is sent to the address or number you enter. {{name}} has to enter that code; you cannot verify it for them.",
             { name: firstName },
@@ -1091,6 +1290,13 @@ const UserViewNotificationMethods: FunctionComponent<
                     required: true,
                     placeholder: "you@company.com or +15551234567",
                     disableSpellCheck: true,
+                    /*
+                     * An email address and a phone number both read left
+                     * to right in every language: typed on a Persian or
+                     * Arabic page, "+15551234567" took the page's way and
+                     * put its "+" after its digits (#7180).
+                     */
+                    readsLeftToRight: true,
                   }
                 : {
                     field: {
@@ -1109,12 +1315,81 @@ const UserViewNotificationMethods: FunctionComponent<
         <></>
       )}
 
+      {methodToReplace ? (
+        <BasicFormModal<ReplaceMethodFormValues>
+          title={translator.translateTemplate("Replace {{methodType}} method", {
+            methodType: NotificationMethodUtil.getMethodNameInSentence(
+              methodToReplace.methodType,
+            ),
+          })}
+          isTitleTranslated={true}
+          description={translator.translateTemplate(
+            "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.",
+            {
+              identifier: isPhoneNumberChannel(methodToReplace.methodType)
+                ? phoneNumberInLine(
+                    methodToReplace.maskedIdentifier,
+                    translator.language,
+                  )
+                : methodToReplace.maskedIdentifier,
+              name: firstName,
+            },
+          )}
+          isLoading={isSaving}
+          error={replaceError}
+          submitButtonText="Replace"
+          onClose={() => {
+            setMethodToReplace(null);
+            setReplaceError("");
+          }}
+          onSubmit={(values: ReplaceMethodFormValues) => {
+            replaceMethod(values).catch(() => {
+              // replaceMethod routes every failure into replaceError.
+            });
+          }}
+          formProps={{
+            name: "Replace Notification Method",
+            fields: [
+              {
+                field: {
+                  value: true,
+                },
+                title: isPhoneNumberChannel(methodToReplace.methodType)
+                  ? "New phone number"
+                  : "New email address",
+                description: isPhoneNumberChannel(methodToReplace.methodType)
+                  ? "Include the country code, for example +15551234567."
+                  : "Enter the replacement email address.",
+                fieldType: FormFieldSchemaType.Text,
+                required: true,
+                placeholder: isPhoneNumberChannel(methodToReplace.methodType)
+                  ? "+15551234567"
+                  : "you@company.com",
+                disableSpellCheck: true,
+                readsLeftToRight: true,
+              },
+            ],
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
       {methodToDelete ? (
         <ConfirmModal
           title={translator.translateTemplate(
             "Remove this {{methodType}} method?",
-            { methodType: methodToDelete.methodType },
+            {
+              /*
+               * In the sentence's language and cased as its middle:
+               * "Remove this phone call method?" (getMethodNameInSentence).
+               */
+              methodType: NotificationMethodUtil.getMethodNameInSentence(
+                methodToDelete.methodType,
+              ),
+            },
           )}
+          isTitleTranslated={true}
           description={getDeletionDescription()}
           submitButtonText="Remove"
           submitButtonType={ButtonStyleType.DANGER}
@@ -1140,7 +1415,15 @@ const UserViewNotificationMethods: FunctionComponent<
           title="Resend verification code"
           description={translator.translateTemplate(
             "We will send a new verification code to {{identifier}}. Only {{name}} can read it and enter it.",
-            { identifier: resendMethod.maskedIdentifier, name: firstName },
+            {
+              identifier: isPhoneNumberChannel(resendMethod.methodType)
+                ? phoneNumberInLine(
+                    resendMethod.maskedIdentifier,
+                    translator.language,
+                  )
+                : resendMethod.maskedIdentifier,
+              name: firstName,
+            },
           )}
           submitButtonText="Resend code"
           isLoading={isSaving}
@@ -1153,22 +1436,6 @@ const UserViewNotificationMethods: FunctionComponent<
             resendVerificationCode().catch(() => {
               // resendVerificationCode routes every failure into resendError.
             });
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {showResentConfirmation ? (
-        <ConfirmModal
-          title="Code sent"
-          description={translator.translateTemplate(
-            "A new verification code is on its way. {{name}} needs to enter it in their own user settings before this method can page them.",
-            { name: firstName },
-          )}
-          submitButtonText="Close"
-          onSubmit={() => {
-            setShowResentConfirmation(false);
           }}
         />
       ) : (

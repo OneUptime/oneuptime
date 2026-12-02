@@ -1,17 +1,54 @@
 import HandOffTimes from "./HandOffTimes";
 import { SECTION_LABEL_CLASS_NAME } from "./FinalScheduleSummary";
+import { formatHandOffInstant } from "./LayerSummary";
 import { getUserAvatarStyle, getUserInitials } from "./LayerUserColors";
 import {
   OverrideScopeKind,
   OverrideSummaryRow,
   OverrideUserDisplayInfo,
+  getUserDisplayName,
 } from "./OverridePresentation";
+import { notifyScheduleUserOverridesChanged } from "./ScheduleOverrides";
+import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import {
+  UserOverrideTeamLimit,
+  getUserOverrideTeamLimit,
+  getUserOverrideTeamLock,
+} from "../UserOverrides/UserOverrideTeamLimit";
+import useUserOverrideTeamPeople, {
+  UserOverrideTeamPeople,
+} from "../UserOverrides/UseUserOverrideTeamPeople";
+import UserOverrideFormModal, {
+  UserOverrideEditTarget,
+} from "../UserOverrides/UserOverrideFormModal";
+import UserOverrideEndNowModal, {
+  USER_OVERRIDE_END_NOW_ACTION,
+  USER_OVERRIDE_END_NOW_ARIA_LABEL,
+  UserOverrideEndNowTarget,
+  canEndUserOverrideNow,
+} from "../UserOverrides/UserOverrideEndNow";
+import UserOverrideOverlapsMark, {
+  getUserOverrideOverlapsText,
+} from "../UserOverrides/UserOverrideOverlapsMark";
+import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
+import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
-import React, { FunctionComponent, ReactElement } from "react";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The substitutions in force on this schedule, stated in full above the grid
@@ -29,7 +66,22 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
  * with the rotation's icon where a person's initials would be.
  *
  * Rows come from OverridePresentation.buildOverrideSummaryRows, so this
- * component holds no wording of its own and stays a pure render of props.
+ * component holds no wording of its own about the substitutions.
+ *
+ * Each row has an Edit (issue #7631): the override's own dialog
+ * (UserOverrideFormModal), the one its User Overrides page opens - who
+ * covers, and the times as far as they may still change. Saved, every
+ * schedule on the page reads its overrides again
+ * (notifyScheduleUserOverridesChanged). A global override's Edit is locked
+ * for a reader whose permission covers only some policies, saying why
+ * (GlobalUserOverrideLock). Two overrides saved before overlaps were
+ * refused are marked "Overlaps", saying which is used (issue #7630).
+ *
+ * One in force has End Now beside its Edit (issue #7899,
+ * UserOverrideEndNow): one question, which says what happens to the time
+ * left and who is paged from then on, in the schedule's zone as the rows
+ * write their times; then it ends, and the schedules read their overrides
+ * again.
  */
 
 export interface ComponentProps {
@@ -55,16 +107,189 @@ export const MAX_SHOWN_OVERRIDE_ROWS: number = 4;
  * own case like every label of the Final schedule around this card
  * (SECTION_LABEL_CLASS_NAME): they were letter-spaced capitals.
  */
-export const OVERRIDE_PARTY_CAPTION_CLASS_NAME: string =
-  "text-[11px] font-medium";
+export const OVERRIDE_PARTY_CAPTION_CLASS_NAME: string = "text-xs font-medium";
 
 const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
   const translator: Translator = useTranslator();
+
+  // The override whose Edit is open, if any.
+  const [editing, setEditing] = useState<UserOverrideEditTarget | null>(null);
+
+  // The override End Now is asking about, if any (issue #7899).
+  const [ending, setEnding] = useState<UserOverrideEndNowTarget | null>(null);
+
+  /*
+   * For a reader who manages the user overrides of their own team's people
+   * only (issue #9733): an override naming somebody outside those teams
+   * locks its Edit and End Now, saying why (UserOverrideTeamLimit). Global
+   * overrides and a policy's are reached by different grants.
+   */
+  const globalTeamLimit: UserOverrideTeamLimit | null =
+    getUserOverrideTeamLimit({ action: ModelAction.Update, isGlobal: true });
+  const policyTeamLimit: UserOverrideTeamLimit | null =
+    getUserOverrideTeamLimit({ action: ModelAction.Update, isGlobal: false });
+
+  const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
+    teamIds:
+      props.rows.length > 0 && (globalTeamLimit || policyTeamLimit)
+        ? Array.from(
+            new Set<string>([
+              ...(globalTeamLimit?.teamIds || []),
+              ...(policyTeamLimit?.teamIds || []),
+            ]),
+          ).sort()
+        : null,
+    withMembers: true,
+  });
+
   if (props.rows.length === 0) {
     return null;
   }
+
+  /*
+   * Edit, as a policy's User Overrides page gates it: shown locked, naming
+   * the permission, to a reader who may not edit overrides; hidden while
+   * the permissions are not known.
+   */
+  const editGate: PermissionGateResult = PermissionGate.check(
+    new OnCallDutyPolicyUserOverride(),
+    ModelAction.Update,
+  );
+
+  const getEditLock: (row: OverrideSummaryRow) => string | null = (
+    row: OverrideSummaryRow,
+  ): string | null => {
+    if (!editGate.isAllowed) {
+      return editGate.disabledReason || null;
+    }
+
+    return (
+      (row.onCallDutyPolicyId
+        ? null
+        : getGlobalUserOverrideLock(ModelAction.Update)) ||
+      getUserOverrideTeamLock({
+        action: ModelAction.Update,
+        limit: row.onCallDutyPolicyId ? policyTeamLimit : globalTeamLimit,
+        memberIds: teamPeople.memberIds,
+        people: {
+          awayUserId: row.originalUserId,
+          coverUserId: row.substituteUserId || null,
+        },
+      })
+    );
+  };
+
+  const getEditButton: (row: OverrideSummaryRow) => ReactElement = (
+    row: OverrideSummaryRow,
+  ): ReactElement => {
+    if (!row.overrideId || (!editGate.isAllowed && !editGate.disabledReason)) {
+      return <></>;
+    }
+
+    const lock: string | null = getEditLock(row);
+
+    const endNowTarget: UserOverrideEndNowTarget | null = canEndUserOverrideNow(
+      row,
+    )
+      ? {
+          id: row.overrideId,
+          startsAt: row.startsAt,
+          endsAt: row.endsAt,
+          awayName: row.originalName,
+          coverName: row.isSkip ? null : row.substituteName,
+        }
+      : null;
+
+    return (
+      <div className="ml-auto flex items-center gap-3">
+        {/*
+         * End Now, on an override in force (issue #7899): the change made
+         * most, one question away, beside its Edit and locked as it is.
+         */}
+        {endNowTarget ? (
+          <Button
+            dataTestId="active-override-end-now"
+            title={USER_OVERRIDE_END_NOW_ACTION}
+            ariaLabel={translator.translateTemplate(
+              USER_OVERRIDE_END_NOW_ARIA_LABEL,
+              { name: row.originalName },
+            )}
+            isAriaLabelTranslated={true}
+            buttonStyle={ButtonStyleType.LINK}
+            buttonSize={ButtonSize.ExtraSmall}
+            disabled={Boolean(lock)}
+            tooltip={lock || undefined}
+            onClick={() => {
+              setEnding(endNowTarget);
+            }}
+          />
+        ) : (
+          <></>
+        )}
+        <Button
+          dataTestId="active-override-edit"
+          title="Edit"
+          ariaLabel={translator.translateTemplate(
+            "Edit the override for {{name}}",
+            { name: row.originalName },
+          )}
+          isAriaLabelTranslated={true}
+          buttonStyle={ButtonStyleType.LINK}
+          buttonSize={ButtonSize.ExtraSmall}
+          disabled={Boolean(lock)}
+          tooltip={lock || undefined}
+          onClick={() => {
+            setEditing({
+              id: row.overrideId,
+              onCallDutyPolicyId: row.onCallDutyPolicyId || null,
+              startsAt: row.startsAt,
+              endsAt: row.endsAt,
+              awayName: row.originalName,
+              coverName: row.isSkip ? null : row.substituteName,
+            });
+          }}
+        />
+      </div>
+    );
+  };
+
+  // "Overlaps", on an override saved before overlaps were refused.
+  const getOverlapsMark: (row: OverrideSummaryRow) => ReactElement = (
+    row: OverrideSummaryRow,
+  ): ReactElement => {
+    if (!row.overlapNote) {
+      return <></>;
+    }
+
+    const otherCoverId: string =
+      row.overlapNote.other.routeAlertsToUserId || "";
+
+    return (
+      <UserOverrideOverlapsMark
+        text={getUserOverrideOverlapsText({
+          translator: translator,
+          note: row.overlapNote,
+          awayName: row.originalName,
+          otherCoverName: otherCoverId
+            ? getUserDisplayName(props.userById[otherCoverId])
+            : "",
+          // As each row writes its own times (HandOffTimes).
+          from: formatHandOffInstant(
+            new Date(row.overlapNote.other.startsAt),
+            props.timezone,
+            OneUptimeDate.getCurrentDate(),
+          ),
+          until: formatHandOffInstant(
+            new Date(row.overlapNote.other.endsAt),
+            props.timezone,
+            OneUptimeDate.getCurrentDate(),
+          ),
+        })}
+      />
+    );
+  };
 
   const shownRows: Array<OverrideSummaryRow> = props.rows.slice(
     0,
@@ -90,7 +315,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
     const info: OverrideUserDisplayInfo | undefined = props.userById[userId];
     return (
       <span
-        className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-semibold"
+        className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
         style={getUserAvatarStyle(userId)}
       >
         {getUserInitials(info?.name || "", info?.email || "")}
@@ -163,13 +388,12 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           })}
 
           {row.isActiveNow && (
-            <span className="ml-auto inline-flex flex-shrink-0 items-center gap-1.5 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
-              <span className="relative flex h-1.5 w-1.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-75" />
-                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-indigo-500" />
-              </span>
-              {translator.translateText("In force now")}
-            </span>
+            <Pill
+              text="In force now"
+              tone={PillTone.Info}
+              isPulsing={true}
+              className="ml-auto flex-shrink-0"
+            />
           )}
         </div>
 
@@ -179,7 +403,9 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
             end={row.endsAt}
             timezone={props.timezone}
           />
-          <span className="text-gray-300">&middot;</span>
+          <span className="text-gray-300">
+            <InlineSeparator markOnly />
+          </span>
           {/*
            * The scope pill is the answer to "will this cover the page I care
            * about". A global override is the wide, reassuring case and is drawn
@@ -187,25 +413,25 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
            * drawn in amber, because a reader who assumes it is global will be
            * paged by every OTHER policy that escalates here.
            */}
-          <span
-            data-testid="override-scope-pill"
-            title={row.scope.detail}
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
+          <Pill
+            text={row.scope.label}
+            isUserContent={true}
+            tone={
               row.scope.kind === OverrideScopeKind.Global
-                ? "bg-gray-50 text-gray-600 ring-gray-200"
-                : "bg-amber-50 text-amber-800 ring-amber-200"
-            }`}
-          >
-            <Icon
-              icon={
-                row.scope.kind === OverrideScopeKind.Global
-                  ? IconProp.Globe
-                  : IconProp.Alert
-              }
-              className="h-3 w-3"
-            />
-            {row.scope.label}
-          </span>
+                ? PillTone.Neutral
+                : PillTone.Warning
+            }
+            icon={
+              row.scope.kind === OverrideScopeKind.Global
+                ? IconProp.Globe
+                : IconProp.Alert
+            }
+            tooltip={row.scope.detail}
+            isTooltipUserContent={true}
+            dataTestId="override-scope-pill"
+          />
+          {getOverlapsMark(row)}
+          {getEditButton(row)}
         </div>
       </li>
     );
@@ -255,6 +481,42 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
             hiddenCount,
           )}
         </div>
+      )}
+
+      {editing ? (
+        <UserOverrideFormModal
+          key={editing.id}
+          overrideToEdit={editing}
+          timezone={props.timezone}
+          onClose={() => {
+            setEditing(null);
+          }}
+          onSaved={() => {
+            setEditing(null);
+            notifyScheduleUserOverridesChanged();
+          }}
+          onEditOverride={(target: UserOverrideEditTarget) => {
+            setEditing(target);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {ending ? (
+        <UserOverrideEndNowModal
+          target={ending}
+          timezone={props.timezone}
+          onClose={() => {
+            setEnding(null);
+          }}
+          onEnded={() => {
+            setEnding(null);
+            notifyScheduleUserOverridesChanged();
+          }}
+        />
+      ) : (
+        <></>
       )}
     </div>
   );

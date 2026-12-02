@@ -26,7 +26,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Un jeton d'API Grafana OnCall.** Utilisez un jeton d'API OnCall, pas le jeton d'un compte de service Grafana. L'import n'écrit jamais dans Grafana OnCall. Supprimez le jeton une fois l'import terminé.
 - **Votre URL d'API OnCall.** Les paramètres d'OnCall l'affichent à côté des jetons d'API. Sur Grafana Cloud, elle ressemble à `https://oncall-prod-us-central-0.grafana.net/oncall`. Sur votre propre installation, c'est l'adresse de votre moteur OnCall.
 
@@ -56,9 +56,9 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Dans Grafana OnCall | Dans OneUptime | Comment |
 | --- | --- | --- |
 | Utilisateurs | Membres du projet | Rapprochés par adresse e-mail. Toute personne qui n'est pas encore dans le projet est invitée dans l'équipe que vous choisissez. |
-| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. |
-| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même passation et les mêmes heures d'astreinte, dans le fuseau horaire du planning, détenue par l'équipe du planning. Une rotation sur une couche supérieure prend toujours le pas sur celles du dessous. |
-| Chaînes d'escalade | Politiques d'astreinte | Les étapes qui notifient des personnes, une équipe ou la personne d'astreinte d'un planning deviennent des règles d'escalade, et une étape d'attente devient l'attente avant la règle suivante. Une étape qui répète la chaîne devient les répétitions de la politique. |
+| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. Si deux équipes portent le même nom, le second élément est importé avec un numéro, par exemple `Platform 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même passation et les mêmes heures d'astreinte, dans le fuseau horaire du planning, détenue par l'équipe du planning. Une rotation sur une couche supérieure prend toujours le pas sur celles du dessous. Si deux plannings portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Chaînes d'escalade | Politiques d'astreinte | Les étapes qui notifient des personnes, une équipe ou la personne d'astreinte d'un planning deviennent des règles d'escalade, et une étape d'attente devient l'attente avant la règle suivante. Une étape qui répète la chaîne devient les répétitions de la politique. Si deux chaînes d'escalade portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
 
 Les rotations d'une même couche qui sont d'astreinte en même temps, et une rotation qui met plusieurs personnes d'astreinte à la fois, deviennent chacune un planning OneUptime, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous.
 
@@ -77,7 +77,7 @@ Un import crée au plus 2 000 enregistrements : au plus 500 personnes, 200 équi
 
 Sur OneUptime Cloud, les enregistrements que votre offre n'inclut pas sont affichés comme non importés, avec l'offre nécessaire.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -87,6 +87,9 @@ Ouvrez chaque planning sous **Astreinte** > **Plannings d'astreinte** et vérifi
 
 ### S'assurer que chacun peut être alerté
 Les personnes invitées acceptent leur invitation, puis ajoutent un numéro de téléphone, une adresse e-mail ou l'application mobile sur lesquels être alertées. **Astreinte** > **Disponibilité** montre qui ne peut pas encore être joint.
+
+### Envoyer un appel de test
+Dans le rapport, sélectionnez **Tester cette politique** pour alerter une fois une politique importée, sans incident : chaque message indique TEST. S'il y a plusieurs politiques, choisissez-en d'abord une.
 
 ### Poursuivre vos numéros d'incident
 Si votre équipe désigne les incidents par leur numéro, faites commencer ceux de OneUptime après votre dernier dans Grafana OnCall : sous **Incidents** > **Paramètres** > **Numérotation**, réglez **Prochain numéro d'incident** sur la carte **Prochain numéro** au numéro qui le suit. Un numéro ne désigne alors jamais deux incidents différents.

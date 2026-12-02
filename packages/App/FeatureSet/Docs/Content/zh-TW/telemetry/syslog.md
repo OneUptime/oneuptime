@@ -28,7 +28,7 @@ flowchart TB
 OneUptime 一讀完要求中的訊息就會回應，稍後再剖析並儲存它們。訊息文字會保留在日誌內文中，其他所有內容都會成為屬性。
 
 > [!TIP]
-> 網路設備可以不經轉送站、直接透過 UDP 或 TCP 把 syslog 傳送到 OneUptime 探針，隨後 OneUptime 會把各廠商的訊息讀取為該設備上的事件。請參閱[網路事件](/docs/monitor/network-events)。
+> 網路設備可以不經轉送站、直接透過 UDP 或 TCP 把 syslog 傳送到 OneUptime 探測器，隨後 OneUptime 會把各廠商的訊息讀取為該設備上的事件。請參閱[網路事件](/docs/monitor/network-events)。
 
 ## 開始之前
 
@@ -206,8 +206,8 @@ OneUptime 會自動為每筆日誌加上下列屬性：
 
 | syslog 嚴重性 | 代碼 | OneUptime 嚴重性 |
 | --- | --- | --- |
-| Emergency、Alert | `0`、`1` | `Fatal` |
-| Critical、Error | `2`、`3` | `Error` |
+| Emergency | `0` | `Fatal` |
+| Alert、Critical、Error | `1`、`2`、`3` | `Error` |
 | Warning | `4` | `Warning` |
 | Notice、Informational | `5`、`6` | `Information` |
 | Debug | `7` | `Debug` |

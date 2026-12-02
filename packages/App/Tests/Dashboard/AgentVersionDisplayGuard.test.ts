@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -99,11 +100,15 @@ const DISPLAYS: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/RunnerView.tsx":
     ["KubernetesAgent", "Runner"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Host/View/Overview.tsx": [
+    "AndroidAgent",
     "HostCollector",
   ],
   // A managed host's Collector page: its collector release.
   "packages/App/FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorCard.tsx":
     ["HostCollector"],
+  // A legacy Server / VM monitor's summary: the Infrastructure Agent.
+  "packages/App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/ServerMonitorView.tsx":
+    ["InfrastructureAgent"],
   "packages/App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Index.tsx": [
     "ProxmoxAgent",
   ],
@@ -122,6 +127,20 @@ const DISPLAYS: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Index.tsx": [
     "StorageArrayAgent",
   ],
+  /*
+   * An XCP-ng pool's Settings: the agent beside the Xen Orchestra it is read
+   * from, among where the pool is read from.
+   */
+  "packages/App/FeatureSet/Dashboard/src/Pages/XcpNg/View/Settings.tsx": [
+    "XcpNgAgent",
+  ],
+  /*
+   * An XCP-ng pool's Overview: in its hero, where the pool is read from,
+   * and in its Pool Details.
+   */
+  "packages/App/FeatureSet/Dashboard/src/Pages/XcpNg/View/Index.tsx": [
+    "XcpNgAgent",
+  ],
   "packages/App/FeatureSet/Dashboard/src/Pages/IoT/View/Index.tsx": [
     "IoTExporter",
   ],
@@ -131,6 +150,9 @@ const DISPLAYS: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/Rum/View/Overview.tsx": [
     "RumSdk",
   ],
+  // A managed device's Esper card, on its Inventory page: Esper's agent.
+  "packages/App/FeatureSet/Dashboard/src/Components/DeviceManagement/ManagedDeviceCard.tsx":
+    ["EsperAgent"],
   // The cluster's AI agent page: the Kubernetes AI agent ships in the chart.
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/AI/Agent.tsx": [
     "KubernetesAgent",
@@ -167,8 +189,12 @@ const KINDS_NEEDING_SETUP_GUIDE: Array<string> = [
 const NOT_DRAWN: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/RumInstrumentation.ts":
     "Reads the SDK version only to tell whether the RUM SDK ever reported; it draws nothing.",
+  "packages/App/FeatureSet/Dashboard/src/Components/Rum/SetupCheck/RumSignalFacts.ts":
+    "Selects the SDK version only for RumInstrumentation's replay-only check, which tells the setup check whether only Session Replay reports; it draws nothing.",
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/GlobalRunners/Index.tsx":
     "Reads a global Runner's release only to tell whether it takes AI code fixes (Common/Types/Runner/RunnerCodeFixes); it draws why it takes none, not the version.",
+  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "Reads agentVersion from each runtime model to feed FleetConsoleView, which draws every agent version through AgentVersion.",
 };
 
 const AGENT_KIND_SOURCE: string = fs.readFileSync(

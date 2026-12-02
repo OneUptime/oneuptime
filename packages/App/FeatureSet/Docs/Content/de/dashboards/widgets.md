@@ -24,8 +24,10 @@ Beginnen Sie mit der Frage, die die Kachel beantworten soll:
 | Was passiert gerade? | **Protokoll-Stream**, **Trace-Liste**, **Vorfallsliste** oder **Warnungsliste** |
 | Sind alle unsere Websites erreichbar? | **Überwachungsliste** |
 | Halten wir die Zuverlässigkeit, die wir versprochen haben? | **SLO** oder **SLO-Liste** |
+| Kommen Personen durch einen Ablauf, und kommen sie wieder? | **Trichter** oder **Benutzerbindung** |
 | In welchem Zustand sind unsere Cluster und Hosts? | Ein Widget der Gruppe Infrastruktur |
 | Wo auf der Welt ist unser Netzwerk, und was ist ausgefallen? | **Netzwerkkarte** |
+| Was kosten unsere Clouds, und welches Team gibt es aus? | **Cloud-Kosten** |
 | Eine Überschrift, eine Notiz, die Uhrzeit in einem anderen Büro? | **Text** oder **Uhr** |
 | Daten außerhalb von OneUptime? | Ein Widget der Gruppe External Data Sources |
 | Etwas, das kein Widget abdeckt? | **HTML**, sobald Sie sicher sind, dass kein anderes Widget es kann |
@@ -48,13 +50,17 @@ Diese vier Widgets lesen eine Metrikabfrage, aufgebaut wie im Metrik-Explorer: W
 
 ### Diagramm
 
-Eine Zeitreihe aus einer oder mehreren Metrikabfragen über den Zeitbereich des Dashboards. **Chart Type** zeichnet sie als Linien-, Balken-, Flächen-, gestapeltes Flächen- oder Kreisdiagramm. **Additional Queries** legen weitere Metriken auf dieselben Achsen, und **Formeln** kombinieren sie mit `+`, `-`, `*`, `/`, `%`, `^` und Klammern, etwa `(1 - a) * 100`. Die Anzeigeeinstellungen jeder Abfrage fügen eine Legende und eine Einheit, eine Farbe, Warn- und kritische Linien sowie eine Rate pro Sekunde für Zähler hinzu, die nur wachsen.
+Eine Zeitreihe aus einer oder mehreren Metrikabfragen über den Zeitbereich des Dashboards. **Diagrammtyp** zeichnet sie als Linien-, Balken-, Flächen-, gestapeltes Flächen- oder Kreisdiagramm. **Abfrage hinzufügen** fügt eine weitere Metrikabfrage hinzu, und **Formel hinzufügen** eine Formel, die sie mit `+`, `-`, `*`, `/`, `%`, `^` und Klammern kombiniert, etwa `(1 - a) * 100`. Die **Anzeigeeinstellungen** jeder Abfrage fügen eine Legende und eine Einheit, eine Farbe, Warn- und kritische Linien sowie eine Rate pro Sekunde für Zähler hinzu, die nur wachsen.
+
+Jede Abfrage zeichnet ein eigenes Diagramm, untereinander im Widget. Um eine Abfrage stattdessen im Diagramm der Abfrage davor zu zeichnen, als weitere Linien auf denselben Achsen, schalten Sie **Mit vorheriger Abfrage überlagern** in ihren **Anzeigeeinstellungen** ein: zum Beispiel `mem_used` und `mem_total` in einem Diagramm. Jede Abfrage nach der ersten hat diesen Schalter, und jede Abfrage, bei der er eingeschaltet ist, kommt in dasselbe Diagramm, sodass sich drei oder mehr Abfragen eines teilen können. Schalten Sie ihn aus, damit die Abfrage wieder ein eigenes Diagramm bekommt.
+
+Ein überlagertes Diagramm übernimmt Titel, Diagrammtyp und linke Werteachse von seiner ersten Abfrage, also wird eine Abfrage darin in deren Einheit gelesen, wo das möglich ist. Eine Abfrage in einer anderen Einheit derselben Art wird in der Einheit des Diagramms gezeichnet, etwa Megabyte in einem Diagramm in Gigabyte oder Sekunden in einem Diagramm in Millisekunden. Eine Abfrage in einer Einheit anderer Art, etwa Bytes in einem Diagramm in Prozent, wird an einer zweiten Werteachse auf der rechten Seite des Diagramms gezeichnet, in ihrer eigenen Einheit, und der Schalter sagt das. Die Legende unter dem Diagramm nennt die Einheit jeder Achse und die Achse, an der jede Reihe gezeichnet wird. Nur eine dritte Art von Einheit passt auf keine der beiden Achsen: Sie wird auf einer eigenen Skala ohne Achse gezeichnet, und Diagramm und Schalter sagen das beide. Lesen Sie ihre Werte in der Legende und im Tooltip ab, oder geben Sie einer solchen Abfrage ein eigenes Diagramm, um sie an einer Achse abzulesen.
 
 Nutzen Sie es, wenn die Form der Linie die Geschichte erzählt: Latenz, Fehler, Durchsatz oder Warteschlangentiefe.
 
 ### Wert
 
-Eine große Zahl mit einer Sparkline: der Wert der Abfrage über den ganzen Zeitbereich, summiert bei einer Summe oder Anzahl, der höchste bei einem Maximum, der niedrigste bei einem Minimum und sonst der Mittelwert. Ein Pfeil vergleicht die zweite Hälfte des Bereichs mit der ersten, jede Hälfte auf dieselbe Weise berechnet, gefärbt nach **Trend Direction**: ob ein höherer Wert besser oder schlechter ist, oder abgeleitet aus dem Namen der Metrik. Zeigen Sie auf den Pfeil, um die Werte beider Hälften zu sehen, und auf die Sparkline, um Wert und Zeit eines beliebigen Punkts abzulesen. **Warnschwelle** färbt den Hintergrund gelb und **Kritischer Schwellenwert** rot, sobald der Wert sie erreicht.
+Eine große Zahl mit einer Sparkline: der Wert der Abfrage über den ganzen Zeitbereich, summiert bei einer Summe oder Anzahl, der höchste bei einem Maximum, der niedrigste bei einem Minimum und sonst der Mittelwert. Ein Pfeil vergleicht die zweite Hälfte des Bereichs mit der ersten, jede Hälfte auf dieselbe Weise berechnet, gefärbt nach **Trendrichtung**: ob ein höherer Wert besser oder schlechter ist, oder abgeleitet aus dem Namen der Metrik. Zeigen Sie auf den Pfeil, um die Werte beider Hälften zu sehen, und auf die Sparkline, um Wert und Zeit eines beliebigen Punkts abzulesen. **Warnschwelle** färbt den Hintergrund gelb und **Kritischer Schwellenwert** rot, sobald der Wert sie erreicht.
 
 Nutzen Sie es, wenn eine Zahl die Frage beantwortet: die Fehlerquote, die P95-Latenz oder die heute bedienten Anfragen.
 
@@ -66,7 +72,7 @@ Nutzen Sie es, wenn der Wert in einem bekannten Bereich liegt: CPU- oder Festpla
 
 ### Tabelle
 
-Metrikwerte als Zeilen. **Nach Attributen gruppieren** ergibt eine Zeile pro Wert, etwa eine pro `host.name`; ohne Gruppierung ist jede Zeile ein Zeitintervall. **Metrics & Columns** legt die Spalten fest: Metriken und Formeln darüber, etwa die Verfügbarkeit in Prozent. Wenn Sie gruppieren, macht **Reduce across time** aus der Reihe jeder Zeile einen Wert: den letzten Wert, den Durchschnitt, die Summe, das Minimum oder das Maximum.
+Metrikwerte als Zeilen. **Nach Attributen gruppieren** ergibt eine Zeile pro Wert, etwa eine pro `host.name`; ohne Gruppierung ist jede Zeile ein Zeitintervall. **Metriken & Spalten** legt die Spalten fest: Metriken und Formeln darüber, etwa die Verfügbarkeit in Prozent. Wenn Sie gruppieren, macht **Über die Zeit zusammenfassen** aus der Reihe jeder Zeile einen Wert: den letzten Wert, den Durchschnitt, die Summe, das Minimum oder das Maximum.
 
 Schalten Sie in einer Spalte **Nach Schwellenwerten einfärben** ein, um ihre Werte einzufärben: Ein Wert, der die **Warnschwelle** erreicht, wird bernsteinfarben, mit einem Dreieck, und einer, der den Wert unter **Kritischer Schwellenwert** erreicht, rot und fett, mit einem Kreis. Eine Prozentspalte beginnt bei 80 und 90. Für eine Spalte, bei der niedrige Werte das Problem sind, etwa freier Speicherplatz, wählen Sie unter **Richtung** die Option **Niedriger ist schlechter**.
 
@@ -119,11 +125,11 @@ Das Widget lädt neu, wann immer das Dashboard aktualisiert, sodass ein Widget, 
 
 #### Berechtigungen
 
-**Run JavaScript** (standardmäßig an) führt Ihr Skript aus. Schalten Sie es aus, um nur Markup und Stile zu rendern — das Skript wird dann ganz aus dem Widget weggelassen, nicht bloß blockiert.
+**JavaScript ausführen** (standardmäßig an) führt Ihr Skript aus. Schalten Sie es aus, um nur Markup und Stile zu rendern — das Skript wird dann ganz aus dem Widget weggelassen, nicht bloß blockiert.
 
-**Open links in a new tab** (standardmäßig an) erlaubt Links und `window.open`, einen Browser-Tab zu öffnen. Links öffnen sich immer in einem neuen Tab; das Widget kann nie das Dashboard selbst wegnavigieren.
+**Links in neuem Tab öffnen** (standardmäßig an) erlaubt Links und `window.open`, einen Browser-Tab zu öffnen. Links öffnen sich immer in einem neuen Tab; das Widget kann nie das Dashboard selbst wegnavigieren.
 
-**Allow forms to submit** (standardmäßig aus) erlaubt einem `<form>` im Widget, abzuschicken.
+**Absenden von Formularen erlauben** (standardmäßig aus) erlaubt einem `<form>` im Widget, abzuschicken.
 
 Wer das Dashboard bearbeiten darf, entscheidet, was dieses Widget ausführt, und alle, die das Dashboard ansehen, führen es aus — auf einem öffentlichen Dashboard auch anonyme Besucher. Behandeln Sie Bearbeitungsrechte an einem Dashboard mit einem HTML-Widget so wie den Zugriff auf jeden anderen Code, den Sie ausliefern.
 
@@ -145,8 +151,8 @@ Die Trace-Widgets zählen nur Root-Spans, wie der Traces-Explorer, es sei denn, 
 
 | Widget | Was es zeigt | Filter |
 | --- | --- | --- |
-| **Vorfallsliste** | Vorfälle mit ihrem Status und Schweregrad. | Ungelöst, bestätigt oder gelöst; Schweregrad, Status, Monitore und Beschriftungen. |
-| **Warnungsliste** | Warnungen mit ihrem Status und Schweregrad. | Ungelöst, bestätigt oder gelöst; Schweregrad, Status, Monitore und Beschriftungen. |
+| **Vorfallsliste** | Vorfälle mit ihrem Status und Schweregrad. | Nicht behoben, bestätigt oder behoben; Schweregrad, Status, Monitore und Beschriftungen. |
+| **Warnungsliste** | Warnungen mit ihrem Status und Schweregrad. | Nicht behoben, bestätigt oder behoben; Schweregrad, Status, Monitore und Beschriftungen. |
 | **Überwachungsliste** | Monitore mit ihrem aktuellen Status. | Betriebsbereit oder nicht, Status, Monitortyp und Beschriftungen, oder eine **Beschriftungsvariable**, die Betrachter in der Werkzeugleiste wählen. |
 
 Wie die meisten Listen-Widgets können diese drei statt einer Tabelle eine Wabenansicht aus Zellen zeichnen, die nach Status gefärbt sind: Wählen Sie sie unter **Ansichtsmodus**. Sie zeigen den aktuellen Zustand, unabhängig vom Zeitbereich des Dashboards.
@@ -159,7 +165,7 @@ Ein Service Level Objective, gezeichnet entweder als einzelne Zahl oder als Lini
 
 **Einstellungen**: welches SLO, oder das in einer Dashboard-Variablen gewählte SLO; welche seiner drei Zahlen (SLI, Error Budget Remaining oder Burn Rate); die Darstellung als Tile oder Diagramm; und ein optionaler Titel.
 
-- **Tile** gibt die aktuelle Zahl aus, dazu eine zweite Zeile, wo es eine gibt — das Ziel unter dem SLI, die verbleibenden Minuten unter dem Fehlerbudget. Eine Statuspille färbt das Ganze.
+- **Kachel** gibt die aktuelle Zahl aus, dazu eine zweite Zeile, wo es eine gibt — das Ziel unter dem SLI, die verbleibenden Minuten unter dem Fehlerbudget. Eine Statuspille färbt das Ganze.
 - **Diagramm** zeichnet dieselbe Zahl über den Zeitbereich des Dashboards, mit dem Ziel als gestrichelter Linie auf der SLI-Reihe. Der Verlauf wird alle paar Minuten vom Auswertungs-Worker geschrieben, daher ist ein brandneues SLO im Diagramm leer, bis es zum ersten Mal ausgewertet wurde.
 
 Nutzen Sie es, wenn das Dashboard die Frage „Halten wir, was wir versprochen haben?“ beantwortet, statt „Was passiert gerade?“.
@@ -170,23 +176,34 @@ Das SLO-Widget funktioniert auf [öffentlichen Dashboards](/docs/dashboards/shar
 
 Jedes SLO mit seinem Status, SLI, Fehlerbudget und seiner Burn Rate, das mit dem wenigsten verbleibenden Budget zuerst. Filtern Sie sie nach Status oder Beschriftungen, oder nach einer **Beschriftungsvariable**, die Betrachter in der Werkzeugleiste wählen. [SLO-Metriken und -Dashboards](/docs/slo/metrics) zeigt beide SLO-Widgets im Einsatz.
 
+## Produktanalyse
+
+| Widget | Was es zeigt |
+| --- | --- |
+| **Trichter** | Ein Trichter, der auf der Seite **Trichter** einer RUM-Anwendung gespeichert wurde: von den Personen, die seinen ersten Schritt im Zeitbereich des Dashboards ausführten, wie viele zu jedem nächsten Schritt weitergingen. |
+| **Benutzerbindung** | Eine Bindungstabelle, die auf ihrer Seite **Benutzerbindung** gespeichert wurde: Personen, gruppiert danach, wann sie ihr Startereignis zum ersten Mal ausführten, und der Anteil jeder Gruppe, der in jeder Periode danach zurückkam, mit **Alle Kohorten** darüber. |
+
+Speichern Sie den Trichter oder die Bindungstabelle zuerst auf ihrer Seite (siehe [Gespeicherte Trichter und Bindungstabellen](/docs/rum/product-analytics#gespeicherte-trichter-und-bindungstabellen)) und wählen Sie sie dann in den Einstellungen des Widgets. Das Widget nimmt ihren Namen als Titel, sofern Sie ihm keinen geben, und liest sie bei jeder Aktualisierung neu, sodass eine auf der Seite gespeicherte Änderung auf dem Dashboard erscheint. **In „Trichter“ öffnen** oder **In „Benutzerbindung“ öffnen** öffnet sie auf ihrer Seite, im Zeitbereich des Dashboards. Sie zu sehen erfordert dasselbe wie die Seite zu sehen. Ein öffentliches Dashboard zeigt nur seinen Titel: Seine Zahlen zählen die Endbenutzer Ihrer Anwendung. Ist das Widget zu schmal für alle Zeiträume seiner Tabelle, zeigt es die ersten, die hineinpassen, und nennt unter der Tabelle, wie viele weitere es gibt; auch diese Zeile öffnet die Tabelle auf ihrer Seite.
+
 ## Infrastruktur
 
 Jedes dieser Widgets listet die Ressourcen, die ein Agent oder ein Collector an OneUptime meldet. Grenzen Sie sie in ihren Filtern nach Cluster, Host oder Namespace ein, und zeigen Sie sie als Liste oder als Waben.
 
 | Gruppe | Widgets | Befüllt durch |
 | --- | --- | --- |
-| **Hosts** | **Hosts**, mit Verbindungsstatus, Betriebssystem, CPU und Speicher | Jeden OpenTelemetry Collector, der `host.name` sendet |
+| **Hosts** | **Hosts**, mit Verbindungsstatus, Betriebssystem, CPU und Speicher | Den Collector auf jedem Host: siehe [Was als Host zählt](/docs/telemetry/hosts#was-als-host-zählt) |
 | **Kubernetes** | **Pods**, **Knoten**, **Namespaces**, **Deployments**, **StatefulSets**, **DaemonSets**, **Jobs**, **CronJobs** | Den [Kubernetes-Agent](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Hosts**, **Container**, **Images**, **Netzwerke**, **Volumes** | Den Docker-Agent |
 | **Docker Swarm** | **Knoten**, **Dienste** | Den Docker-Swarm-Agent |
 | **Podman** | **Hosts**, **Container**, **Images**, **Netzwerke**, **Volumes** | Den Podman-Agent |
 | **Proxmox** | **Knoten**, **Gäste** | Den Proxmox-Agent |
 | **VMware** | **Hosts**, **Virtuelle Maschinen** | Den VMware-Agent oder ein vCenter, das Sie verbinden |
+| **XCP-ng** | **Hosts**, **VMs** | Den XCP-ng-Agent |
 | **Ceph** | **OSDs**, als Wand nach Zustand gefärbt, und **Pools** | Den Ceph-Agent |
 | **Speicher-Arrays** | **Volumes**, und **Hardware** als Wand nach Status gefärbt | Den Storage-Array-Agent |
+| **Cloud-Kosten** | **Cloud-Kosten**, eine Summe, eine Aufschlüsselung oder ein Trend der Ausgaben | Die Kosten, die Ihre [Cloud-Konten](/docs/telemetry/cloud-accounts) melden |
 
-Nutzen Sie sie für eine Seite, die den Zustand Ihrer Infrastruktur mit der Telemetrie der Workloads darauf verbindet.
+Nutzen Sie sie für eine Seite, die den Zustand Ihrer Infrastruktur mit der Telemetrie der Workloads darauf verbindet. Das Widget Cloud-Kosten ist keine Liste: siehe [Kosten der Cloud](#kosten-der-cloud).
 
 ### Netzwerkkarte
 
@@ -199,6 +216,19 @@ Die Karte rahmt sich auf die Standorte ein, die sie gezeichnet hat — ein Besta
 **Einstellungen**: Titel, Karten- oder Listenansicht, maximal gezeichnete Standorte, ob Standortnamen angezeigt werden, und Filter nach Standorttyp und Status. Standortnamen verschwinden automatisch, wenn die Karte zu voll wird, um sie zu lesen; der Tooltip nennt trotzdem jede Markierung.
 
 Ein Standort erscheint nur, wenn er Koordinaten hat. Fügen Sie Breiten- und Längengrad am Standort hinzu (oder importieren Sie sie per CSV), um ihn anzuheften.
+
+## Kosten der Cloud
+
+### Cloud-Kosten
+
+Was Ihre Clouds kosten, neben den Diensten, die es ausgeben, für den Zeitbereich des Dashboards. Es liest dieselben Zahlen wie **Cloud → Ausgaben → Kosten** und die Seite einer Kostengruppe, für dieselben Tage.
+
+- **Deckt ab**: alle Konten, ein **Konto**, eine **Kostengruppe** oder eine **Kostenansicht**. Wählen Sie das Konto, die Gruppe oder die Ansicht in der Einstellung darunter.
+- **Anzeigen**: eine Summe gegenüber dem Zeitraum davor, eine Aufschlüsselung ihrer größten Teile oder ein Trend der Ausgaben jedes Tages.
+- **Aufschlüsseln nach**: Dienste, Regionen, Konten oder Ressourcen. Die Aufschlüsselung einer Kostenansicht listet ihre Gruppen und was keine Gruppe übernimmt.
+- **Kostenbasis**: abgerechnet, amortisiert oder netto. Leer ist es die des Projekts, mit der Kosten öffnet.
+
+Die Zahlen sind in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Es zu sehen erfordert dasselbe wie Kosten zu sehen: Jeder Betrachter sieht, was er lesen darf. Ein öffentliches Dashboard zeigt nur seinen Titel. Siehe [Cloud-Kosten und Einsparungen](/docs/telemetry/cloud-costs#berichte-und-exporte) für Berichte und Exporte derselben Zahlen.
 
 ## Externe Datenquellen
 
@@ -235,8 +265,8 @@ Die Dashboard-Vorlagen öffnen ihre Listen von Hosts, Knoten, Pods, Swarm-Dienst
 
 Ein [öffentliches Dashboard](/docs/dashboards/sharing) zeichnet die meisten Widgets für seine Besucher, jedes zeigt nur, wofür es eingerichtet wurde. Einige können ohne angemeldete Sitzung nicht angezeigt werden:
 
-- **Protokolldiagramm**, **Trace-Diagramm**, **Trace-Tabelle**, **Sicherheitsereignisse** und **Fluss der Sicherheitsereignisse** sagen an ihrer Stelle, dass sie auf öffentlichen Dashboards nicht verfügbar sind.
-- Die Widgets der Gruppe External Data Sources werden aus einem öffentlichen Dashboard ganz weggelassen, weil ihre Einstellungen die Abfrage selbst sind.
+- **Protokolldiagramm**, **Trace-Diagramm**, **Trace-Tabelle**, **Sicherheitsereignisse**, **Fluss der Sicherheitsereignisse**, **Trichter**, **Benutzerbindung** und **Cloud-Kosten** sagen an ihrer Stelle, dass sie auf öffentlichen Dashboards nicht verfügbar sind.
+- Die Widgets der Gruppe External Data Sources zeigen ihre Daten, wenn sie **Metriken dieses Projekts (PromQL)** lesen, nie ihre Abfragen. Ein Widget mit externer Datenquelle wird aus einem öffentlichen Dashboard ganz weggelassen.
 
 ## Wenn ein Widget nicht angezeigt werden kann
 

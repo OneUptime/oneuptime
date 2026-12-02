@@ -154,14 +154,14 @@ describe("StatusPageLiveRefreshUtil.formatRelativeTime", () => {
         secondsAgo: 42,
         locale: "en",
       }),
-    ).toBe("42 seconds ago");
+    ).toBe("42\u00A0seconds ago");
 
     expect(
       StatusPageLiveRefreshUtil.formatRelativeTime({
         secondsAgo: 60,
         locale: "en",
       }),
-    ).toBe("1 minute ago");
+    ).toBe("1\u00A0minute ago");
   });
 
   test("a page just refreshed says now", () => {
@@ -208,13 +208,13 @@ describe("StatusPageLiveRefreshUtil.formatRelativeTime", () => {
         secondsAgo: 90,
         locale: "not a locale!!",
       }),
-    ).toBe("1 minute ago");
+    ).toBe("1\u00A0minute ago");
   });
 
   test("no locale at all still produces a sentence", () => {
     expect(
       StatusPageLiveRefreshUtil.formatRelativeTime({ secondsAgo: 7200 }),
-    ).toBe("2 hours ago");
+    ).toBe("2\u00A0hours ago");
   });
 
   test("the English fallback pluralises correctly", () => {
@@ -229,16 +229,16 @@ describe("StatusPageLiveRefreshUtil.formatRelativeTime", () => {
 
       expect(
         StatusPageLiveRefreshUtil.formatRelativeTime({ secondsAgo: 60 }),
-      ).toBe("1 minute ago");
+      ).toBe("1\u00A0minute ago");
       expect(
         StatusPageLiveRefreshUtil.formatRelativeTime({ secondsAgo: 180 }),
-      ).toBe("3 minutes ago");
+      ).toBe("3\u00A0minutes ago");
       expect(
         StatusPageLiveRefreshUtil.formatRelativeTime({ secondsAgo: 1 }),
       ).toBe("now");
       expect(
         StatusPageLiveRefreshUtil.formatRelativeTime({ secondsAgo: 86400 }),
-      ).toBe("1 day ago");
+      ).toBe("1\u00A0day ago");
     } finally {
       (Intl as unknown as { RelativeTimeFormat: unknown }).RelativeTimeFormat =
         original;
@@ -315,5 +315,75 @@ describe("StatusPageLiveRefreshUtil.shouldRefreshNow", () => {
 
   test("the default cadence is a minute", () => {
     expect(StatusPageLiveRefreshUtil.RefreshIntervalInSeconds).toBe(60);
+  });
+});
+
+describe("StatusPageLiveRefreshUtil jitter", () => {
+  test("spreads refresh delays across [60s, 75s] by default", () => {
+    expect(StatusPageLiveRefreshUtil.MaxRefreshJitterInSeconds).toBe(15);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0;
+        },
+      }),
+    ).toBe(60000);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0.5;
+        },
+      }),
+    ).toBe(67500);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 1;
+        },
+      }),
+    ).toBe(75000);
+  });
+
+  test("returns jittered interval in whole seconds bounded to [60, 75]", () => {
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshIntervalInSeconds({
+        random: () => {
+          return 0;
+        },
+      }),
+    ).toBe(60);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshIntervalInSeconds({
+        random: () => {
+          return 1;
+        },
+      }),
+    ).toBe(75);
+  });
+
+  test("clamps out-of-range random inputs and supports custom base/jitter", () => {
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        baseIntervalInSeconds: 30,
+        maxJitterInSeconds: 10,
+        random: () => {
+          return -1;
+        },
+      }),
+    ).toBe(30000);
+
+    expect(
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        baseIntervalInSeconds: 30,
+        maxJitterInSeconds: 10,
+        random: () => {
+          return 2;
+        },
+      }),
+    ).toBe(40000);
   });
 });

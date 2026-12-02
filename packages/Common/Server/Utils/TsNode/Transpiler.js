@@ -26,6 +26,18 @@
  *   Function.prototype.toString() could tell, and nothing reads OneUptime's
  *   own functions' text. License comments (/*!) stay.
  *
+ * And source-map-support keeps only the maps and files it used last
+ * (SourceMapSupportCaches.js): it kept, for the life of the process, the
+ * decoded map of every script a stack trace ever passed through and the text
+ * of every file it read on the way - over a gigabyte once a stack trace has
+ * passed through each of the App's modules.
+ *
+ * The images no longer run ts-node: each compiles its TypeScript when it is
+ * built, with these same options (Precompile.js, runtimeCompilerOptions
+ * below), and runs the JavaScript. What still runs through ts-node with this
+ * transpiler is a server started from its sources outside development (the
+ * perf kit's native stack) and the scripts and tests that run TypeScript.
+ *
  * In development (NODE_ENV=development) this returns no transpiler, so
  * ts-node compiles as it always has: debuggers find each module's inline
  * map. So it does for ts-node's node16/nodenext emit variants, which no
@@ -39,6 +51,7 @@ const { Buffer } = require("buffer");
 const fs = require("fs");
 const url = require("url");
 const zlib = require("zlib");
+const SourceMapSupportCaches = require("./SourceMapSupportCaches.js");
 
 /*
  * What ts-node gets back as the module's source map: none of its mappings.
@@ -134,6 +147,23 @@ function hookSourceMapSupport(resolve) {
     resolve("@cspotcode/source-map-support", true),
   );
   sourceMapSupport.install({ retrieveSourceMap: retrieveSourceMap });
+  SourceMapSupportCaches.boundSourceMapSupportCaches();
+}
+
+/*
+ * The compiler options a module is compiled with outside development: those
+ * ts-node gives the transpiler for the module (the tsconfig, its "ts-node"
+ * overrides and the options ts-node forces), with the module's map kept
+ * without its source (read from disk when a stack trace needs it) and the
+ * code without comments. Precompile.js compiles an image's modules with the
+ * same, so the JavaScript an image runs is the JavaScript ts-node ran.
+ */
+function runtimeCompilerOptions(serviceCompilerOptions) {
+  return {
+    ...serviceCompilerOptions,
+    inlineSources: false,
+    removeComments: true,
+  };
 }
 
 function keepSourceMap(fileName, sourceMapText) {
@@ -161,12 +191,8 @@ function create(createOptions) {
   const resolve = service.projectLocalResolveHelper;
   // The TypeScript ts-node loaded, not a second copy.
   const ts = require(resolve(service.options.compiler || "typescript", true));
-  const compilerOptions = {
-    ...service.config.options,
-    // The map is kept here, without the source (read from disk when needed).
-    inlineSources: false,
-    removeComments: true,
-  };
+  // The map is kept here, without the source (read from disk when needed).
+  const compilerOptions = runtimeCompilerOptions(service.config.options);
 
   hookSourceMapSupport(resolve);
 
@@ -191,8 +217,18 @@ function create(createOptions) {
 
 module.exports = {
   create: create,
+  runtimeCompilerOptions: runtimeCompilerOptions,
   // For tests.
   retrieveSourceMap: retrieveSourceMap,
+  leastRecentlyUsed: SourceMapSupportCaches.leastRecentlyUsed,
+  boundSourceMapSupportCaches:
+    SourceMapSupportCaches.boundSourceMapSupportCaches,
+  sourceMapCacheEntryBytes: SourceMapSupportCaches.sourceMapCacheEntryBytes,
+  fileContentsCacheEntryCharacters:
+    SourceMapSupportCaches.fileContentsCacheEntryCharacters,
+  SOURCE_MAP_CACHE_BYTES: SourceMapSupportCaches.SOURCE_MAP_CACHE_BYTES,
+  FILE_CONTENTS_CACHE_CHARACTERS:
+    SourceMapSupportCaches.FILE_CONTENTS_CACHE_CHARACTERS,
   keepsSourceMapsOutsideCode: keepsSourceMapsOutsideCode,
   keptSourceMapCount: function keptSourceMapCount() {
     return sourceMaps.size;

@@ -173,13 +173,16 @@ function overviewSettingsRow(language: string): Array<string> {
 }
 
 describe("Incident docs list the Settings menu's pages", () => {
-  it("reads the menu's Settings pages, Linked Alerts among them and the AI settings not", () => {
+  it("reads the menu's Settings pages, consolidated and without AI settings", () => {
     const titles: Array<string> = settingsMenuTitles();
 
-    expect(titles.length).toBeGreaterThan(5);
-    expect(titles[0]).toBe("Incident State");
-    expect(titles[titles.length - 1]).toBe("Numbering");
-    expect(titles).toContain("Linked Alerts");
+    expect(titles).toEqual([
+      "States & Severities",
+      "Templates & Notes",
+      "Fields & Workflow",
+      "Numbering",
+      "Data Retention",
+    ]);
     expect(titles).not.toContain("AI");
     expect(titles).not.toContain("Auto Remediation Rules");
     expect(new Set(titles).size).toBe(titles.length);
@@ -189,14 +192,17 @@ describe("Incident docs list the Settings menu's pages", () => {
    * The auto remediation rules had a page of their own here; they are under
    * the Settings page's More settings now, with the investigation rules.
    */
-  it("reads the menu's AI pages: Insights, Logs and Settings", () => {
-    expect(aiMenuTitles()).toEqual(["Insights", "Logs", "Settings"]);
+  it("reads the menu's AI pages: Insights, Activity and Settings", () => {
+    expect(aiMenuTitles()).toEqual(["Insights", "Activity", "Settings"]);
   });
 
   it("reads the menu's Rules pages, and finds no Integrations section", () => {
     const rules: Array<string> = sectionMenuTitles("Rules");
 
-    expect(rules).toHaveLength(8);
+    // All Rules hub, eight kinds of rule, then their history (#10462, #11674).
+    expect(rules).toHaveLength(10);
+    expect(rules[0]).toBe("All Rules");
+    expect(rules[rules.length - 1]).toBe("Audit Logs");
     expect(rules).toContain("On-Call Rules");
     expect(rules).not.toContain("Auto Remediation Rules");
     expect(fs.readFileSync(INCIDENTS_SIDE_MENU_FILE, "utf8")).not.toMatch(
@@ -279,10 +285,10 @@ describe("Incident docs list the Settings menu's pages", () => {
   );
 
   it.each(LANGUAGES)(
-    "%s: the Linked Alerts row says what the page is for",
+    "%s: the Fields & Workflow row says what the page is for",
     (language: string) => {
       const pattern: RegExp = rowPattern(
-        dashboardLabel(language, "Linked Alerts"),
+        dashboardLabel(language, "Fields & Workflow"),
       );
       const row: string | undefined = readPage(SETTINGS_PAGE, language)
         .split("\n")

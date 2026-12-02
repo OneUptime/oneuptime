@@ -24,7 +24,7 @@ flowchart TB
 ## Avant de commencer
 
 - **Une offre qui l'inclut.** Sur OneUptime Cloud, créer et modifier des sources de données nécessite l'offre **Growth**. La suppression fonctionne avec toutes les offres.
-- **Une autorisation pour les ajouter.** Les propriétaires et administrateurs du projet peuvent ajouter des sources de données ; les autres ont besoin de `CreateDataSource`, avec `EditDataSource` et `DeleteDataSource` pour les modifier et les supprimer. Toutes les personnes qui peuvent lire les sources de données du projet, membres et observateurs compris, voient les données de leurs widgets.
+- **Une autorisation pour les ajouter.** Les Propriétaires du projet et Administrateurs du projet peuvent ajouter des sources de données ; les autres ont besoin de `CreateDataSource`, avec `EditDataSource` et `DeleteDataSource` pour les modifier et les supprimer. Toutes les personnes qui peuvent lire les sources de données du projet, membres et observateurs compris, voient les données de leurs widgets.
 - **Un compte en lecture seule.** Les tableaux de bord ne font que lire. Connectez les bases de données avec un compte qui ne peut que lire, et les sources HTTP avec un jeton qui ne peut qu'interroger.
 - **Un accès réseau.** Le serveur d'API de OneUptime se connecte à votre système, il doit donc pouvoir l'atteindre : voir [Sécurité](#sécurité) pour les adresses refusées.
 
@@ -75,9 +75,10 @@ Pour modifier une source de données plus tard, ouvrez-la depuis la liste. **Mod
 
 Modifiez un tableau de bord, cliquez sur **Ajouter un widget** et choisissez un widget du groupe External Data Sources : un **Graphique**, une **Valeur**, une **Jauge** ou un **Tableau**. Dans ses paramètres :
 
+- **Métriques de ce projet (PromQL)** est la première **Source de données**, et celle par laquelle commence un nouveau widget : du PromQL sur les métriques que votre projet envoie à OneUptime, lues pour les services que vous pouvez lire, comme sur la page [PromQL](/docs/telemetry/promql). Elle n'a besoin d'aucune source de données à elle, et fonctionne donc avec toutes les offres.
 - Choisissez la **Source de données** et écrivez la **Requête**. L'éditeur nomme le langage de requête et montre un exemple pour le type.
 - Dans un graphique, **Ajouter une requête** superpose d'autres requêtes sur les mêmes axes, et **Légende (facultative)** nomme chaque série d'après ses étiquettes : `{{instance}} — errors` écrit l'étiquette `instance` de la série en tête.
-- Pour une valeur ou une jauge, **Reduce** ramène les points à un nombre : la dernière valeur (par défaut), la première, la moyenne, la somme, le minimum ou le maximum. **Unité** ajoute un suffixe, et met à l'échelle les unités connues : `Bytes` s'affiche 1.5 MB, `ms` 2.4 s.
+- Pour une valeur ou une jauge, **Réduire** ramène les points à un nombre : la dernière valeur (par défaut), la première, la moyenne, la somme, le minimum ou le maximum. **Unité** ajoute un suffixe, et met à l'échelle les unités connues : `Bytes` s'affiche 1.5 MB, `ms` 2.4 s.
 - Dans un tableau, toute requête en lecture seule fonctionne, et ses lignes s'affichent telles qu'elles reviennent.
 
 ## Écrire une requête
@@ -142,7 +143,7 @@ Les macros SQL sont écrites en UTC : faites tourner vos sessions de base de don
 
 ### Variables du tableau de bord
 
-Écrivez `{{name}}` n'importe où dans une requête, et le widget y place la valeur de la variable avant d'envoyer la requête. Plusieurs valeurs d'une variable à choix multiple sont jointes par `|`, ce dont a besoin un comparateur d'expression régulière PromQL ou LogQL : `job=~"{{job}}"`. Une variable sans choix laisse l'espace réservé tel qu'écrit, pour que l'erreur le nomme. [Variables et filtres de tableau de bord](/docs/dashboards/variables) explique comment en ajouter une.
+Écrivez `{{name}}` n'importe où dans une requête, et le widget y place la valeur de la variable avant d'envoyer la requête. Une requête sur les métriques de ce projet ou sur un Prometheus est remplie comme la remplit la source de données Prometheus de Grafana : dans `job=~"{{job}}"`, plusieurs valeurs d'une variable à choix multiple correspondent à n'importe laquelle d'entre elles, chacune telle qu'écrite, et une variable sans choix correspond à toutes les valeurs. Dans toute autre requête, plusieurs valeurs sont jointes par `|`, ce dont a besoin un comparateur d'expression régulière LogQL, et une variable sans choix laisse l'espace réservé tel qu'écrit, pour que l'erreur le nomme. [Variables et filtres de tableau de bord](/docs/dashboards/variables) explique comment en ajouter une.
 
 ## Limites
 
@@ -164,7 +165,7 @@ Les requêtes de plage vers Prometheus et Loki demandent environ 250 points sur 
 - **Le SQL reste en lecture seule.** Une requête doit être une seule instruction qui commence par `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` ou `DESC`. Les mots qui écrivent ou modifient une session, comme `INSERT`, `UPDATE`, `DELETE`, `DROP`, `INTO` ou `SET`, sont refusés partout hors des chaînes et des noms entre guillemets : mettez donc entre guillemets une colonne qui porte un de ces noms. Écrivez un guillemet dans une chaîne en le doublant (`''`) : une barre oblique inverse devant un guillemet est refusée. Les sessions PostgreSQL, MySQL et ClickHouse sont aussi en lecture seule. SQL Server n'a pas de session en lecture seule : connectez-le avec un identifiant qui ne peut que lire.
 - **Les identifiants sont en écriture seule.** **Mot de passe**, **Jeton d'API** et **En-têtes HTTP personnalisés** sont chiffrés au repos, et l'API ne les renvoie jamais, pas même à vous.
 - **Les adresses sont vérifiées.** Le loopback, le link-local (où se trouvent les métadonnées du cloud) et les autres adresses réservées sont refusés partout. Les adresses privées sont refusées sur OneUptime Cloud, et autorisées sur une installation auto-hébergée sauf si `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` vaut `true` : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
-- **Les tableaux de bord publics ne les exécutent jamais.** Les widgets du groupe External Data Sources sont retirés d'un [tableau de bord public](/docs/dashboards/sharing), requêtes comprises.
+- **Les tableaux de bord publics n'exécutent que ce que vous avez enregistré.** Un widget sur **Métriques de ce projet (PromQL)** montre ses données sur un [tableau de bord public](/docs/dashboards/sharing), jamais ses requêtes : OneUptime exécute les requêtes enregistrées dans le widget, jamais une requête envoyée par un visiteur, sur tous les services du projet et dans les limites ci-dessus. Une variable dont les valeurs sont listées ne les remplit qu'avec l'une de ces valeurs ; une variable dont les valeurs sont saisies ou lues dans la télémétrie ne les remplit qu'à l'intérieur d'un sélecteur de label, comme `job="{{job}}"`, et garde sa valeur enregistrée partout ailleurs. Les widgets sur une source de données externe sont retirés d'un tableau de bord public, requêtes comprises.
 
 ## Dépannage
 

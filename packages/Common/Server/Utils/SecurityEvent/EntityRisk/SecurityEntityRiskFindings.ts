@@ -27,6 +27,7 @@ import {
   getRiskPointsForSeverity,
   resolveRiskPoints,
 } from "../../../../Utils/SecurityCase/SecurityEntityRiskScore";
+import { isIndicatorRange } from "../../../../Utils/SecurityEvent/ThreatIntel/IndicatorRange";
 
 /*
  * One finding, as risk reads it: who it is about, from which source, at what
@@ -50,13 +51,27 @@ export interface SecurityRiskFinding {
   detectionRuleId?: ObjectID | undefined;
   threatIntelFeedId?: ObjectID | undefined;
   securityEventConnectionId?: ObjectID | undefined;
+  /*
+   * The name of the firing it is, from a rule's scheduled run (#10489,
+   * Types/SecurityCase/SecurityFiringKeys): the same firing handed again,
+   * after a worker stopped before the run recorded where it got to, adds
+   * its risk once.
+   */
+  firingKey?: string | undefined;
+  // The names the same firing had before #11130: one counted under them is counted.
+  formerFiringKeys?: Array<string> | undefined;
 }
 
 // The most imported alerts one poll adds risk from: the most severe first.
 export const IMPORTED_ALERT_RISK_LIMIT: number = 200;
 
-// OCSF Detection Finding and Incident Finding: what a product calls an alert.
-const IMPORTED_ALERT_CLASS_UIDS: ReadonlyArray<number> = [2004, 2005];
+/*
+ * OCSF Findings (Vulnerability 2002, Compliance 2003, Detection 2004, Incident
+ * 2005): every finding a connected security product reports feeds Entity Risk.
+ */
+const IMPORTED_ALERT_CLASS_UIDS: ReadonlyArray<number> = [
+  2002, 2003, 2004, 2005,
+];
 
 /*
  * A detection rule's matches: each group is about the value the rule groups
@@ -69,6 +84,10 @@ export function riskFindingsForRuleMatches(data: {
   parsedRule: SigmaRule;
   matchedGroups: Array<DetectionMatchGroup>;
   seenAt: Date;
+  // Each group's firing, by its value: a scheduled run's (#10489).
+  firingKeys?: Map<string, string> | undefined;
+  // The names each firing had before #11130, by its value.
+  formerFiringKeys?: Map<string, Array<string>> | undefined;
 }): Array<SecurityRiskFinding> {
   const { rule, parsedRule } = data;
 
@@ -121,6 +140,12 @@ export function riskFindingsForRuleMatches(data: {
       continue;
     }
 
+    const firingKey: string | undefined = data.firingKeys?.get(
+      matchGroup.groupValue,
+    );
+    const formerFiringKeys: Array<string> =
+      data.formerFiringKeys?.get(matchGroup.groupValue) || [];
+
     findings.push({
       projectId: rule.projectId,
       source: SecurityDetectionSource.DetectionRule,
@@ -133,6 +158,8 @@ export function riskFindingsForRuleMatches(data: {
       mitreTechniques: parsedRule.mitreTechniques,
       seenAt: data.seenAt,
       detectionRuleId: rule.id,
+      ...(firingKey ? { firingKey } : {}),
+      ...(firingKey && formerFiringKeys.length > 0 ? { formerFiringKeys } : {}),
     });
   }
 
@@ -158,8 +185,13 @@ export function riskFindingsForIndicatorMatches(data: {
   const findings: Array<SecurityRiskFinding> = [];
 
   for (const matchGroup of data.matchedGroups) {
+    // A range's (#11518): the addresses inside it the events named.
     const entities: Array<SecurityEntity> = getRiskEntities(
-      entitiesFromObservables([matchGroup.indicatorValue]),
+      entitiesFromObservables(
+        isIndicatorRange(matchGroup)
+          ? matchGroup.rangeAddresses || []
+          : [matchGroup.indicatorValue],
+      ),
     );
     const severity: OcsfSeverity = ocsfSeverityForConfidence(
       matchGroup.confidence,

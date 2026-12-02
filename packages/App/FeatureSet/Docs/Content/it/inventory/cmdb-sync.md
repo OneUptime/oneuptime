@@ -59,11 +59,11 @@ Apri **Impostazioni del progetto → Avanzato → Chiavi API** e fai clic su **C
 
 ### Darle solo ciò che le serve
 
-Un'esportazione in sola lettura ha bisogno di una sola autorizzazione, **Read Telemetry Service**: l'inventario condivide le autorizzazioni della telemetria invece di averne di proprie. Nella pagina della chiave, fai clic su **Aggiungi autorizzazione** e sceglila. Per riscrivere valori, aggiungi anche **Edit Telemetry Service**.
+Un'esportazione in sola lettura ha bisogno di una sola autorizzazione, **Read Inventory Item**: l'inventario condivide le autorizzazioni della telemetria invece di averne di proprie. Nella pagina della chiave, fai clic su **Aggiungi autorizzazione** e sceglila. Per riscrivere valori, aggiungi anche **Edit Inventory Item**.
 
 ### Copiare la chiave
 
-Copia la **Chiave API** dalla pagina della chiave e rendila disponibile al tuo job:
+Usa la chiave che OneUptime ti ha mostrato una sola volta, quando l'hai creata, e rendila disponibile al tuo job:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-I `descriptiveAttributes` di ogni dispositivo di rete portano il suo hostname, indirizzo IP, numero di serie, indirizzo MAC, marca, modello, firmware, sistema operativo, ruolo, sito e posizione: vedi [Attributi di asset dei dispositivi di rete](#attributi-di-asset-dei-dispositivi-di-rete) più sotto. Il resto di ciò che sa il poller, come interfacce e vicini, si trova sul record Network Device stesso: segui `resourceId` fino a `/api/network-device/:id/get-item`, oppure recupera direttamente `/api/network-device/get-list`.
+I `descriptiveAttributes` di ogni dispositivo di rete portano il suo hostname, indirizzo IP, numero di serie, indirizzo MAC, marca, modello, firmware, sistema operativo, ruolo, sito e posizione: vedi [Attributi di asset dei dispositivi di rete](#attributi-di-asset-dei-dispositivi-di-rete) più sotto. Il resto di ciò che sa il poller, come interfacce e vicini, si trova sul record Dispositivo di rete stesso: segui `resourceId` fino a `/api/network-device/:id/get-item`, oppure recupera direttamente `/api/network-device/get-list`.
 
 ### In CSV
 
@@ -171,6 +171,7 @@ La [tabella degli host](#attributi-di-asset-degli-host) e la [tabella dei dispos
 | Nome del sistema operativo | `os.name` | Solo dagli SDK che lo segnalano: altrimenti `os.description` nomina il sistema |
 | Tipo di dispositivo | `device.type` | Facoltativo: apponilo allo stesso modo (`Hypervisor`, `Workstation`) |
 | Posizione | `device.location` | Facoltativa: apponila allo stesso modo (`Frankfurt DC, Rack B4`) |
+| Livello patch di sicurezza | `android.os.security_patch` | Su un dispositivo Android: dall'Agent Android o dal suo gestore dei dispositivi |
 
 Tutto ciò che è segnato con Sì viene dal processore `resourcedetection` del collector, ed è già nella configurazione che OneUptime genera per te.
 
@@ -184,7 +185,7 @@ Gli attributi si aggiungono e non si svuotano mai: uno che smette di essere segn
 
 ## Attributi di asset dei dispositivi di rete
 
-Un dispositivo di rete (`entityType: network.device`) viene replicato dal suo record Network Device, e i suoi `descriptiveAttributes` usano le stesse chiavi che un host usa per gli stessi dati, quindi una colonna del CMDB contiene il numero di serie che la riga sia un server o uno switch:
+Un dispositivo di rete (`entityType: network.device`) viene replicato dal suo record Dispositivo di rete, e i suoi `descriptiveAttributes` usano le stesse chiavi che un host usa per gli stessi dati, quindi una colonna del CMDB contiene il numero di serie che la riga sia un server o uno switch:
 
 | Campo | Chiave | Da dove viene |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ Un valore salvato sul dispositivo, digitato o impostato tramite l'API, non viene
 
 L'hostname non è mai l'indirizzo IP. Un dispositivo che solo il suo indirizzo nomina ha `host.ip` e nessun `host.name`. Quando il suo walk SNMP segnala un nome di sistema, `host.name` arriva al passaggio successivo.
 
-Questi valori vengono copiati dal record Network Device ogni quindici minuti, e **sostituiscono** i valori precedenti invece di aggiungersi, quindi un valore cancellato sul dispositivo (un indirizzo MAC rimosso, per esempio) lascia anche l'elemento dell'inventario.
+Questi valori vengono copiati dal record Dispositivo di rete ogni quindici minuti, e **sostituiscono** i valori precedenti invece di aggiungersi, quindi un valore cancellato sul dispositivo (un indirizzo MAC rimosso, per esempio) lascia anche l'elemento dell'inventario.
 
 Non esiste una versione di *aggiornamento disponibile*: SNMP non ha un oggetto standard per questo, quindi OneUptime registra la versione in esecuzione sul dispositivo.
 
@@ -232,9 +233,9 @@ Un elemento che scompare tra due esecuzioni è scaduto (un elemento scoperto rim
 
 ## Riscrivere
 
-Gli stessi endpoint accettano scritture, quindi una sincronizzazione può inviare valori in `customFields`: per esempio il tag dell'asset che il tuo CMDB gestisce già, apposto sull'elemento OneUptime corrispondente. Per questo la chiave ha bisogno di **Edit Telemetry Service**.
+Gli stessi endpoint accettano scritture, quindi una sincronizzazione può inviare valori in `customFields`: per esempio il tag dell'asset che il tuo CMDB gestisce già, apposto sull'elemento OneUptime corrispondente. Per questo la chiave ha bisogno di **Edit Inventory Item**.
 
-Puoi anche aggiungere elementi per cose che OneUptime non può vedere, con `POST /api/inventory-item`, un `entityType` tra `external.service`, `external.database` o `appliance`, e un `displayName`. OneUptime ricava la chiave d'identità per te, e quegli elementi non scadono mai. Per questo la chiave ha bisogno di **Create Telemetry Service**.
+Puoi anche aggiungere elementi per cose che OneUptime non può vedere, con `POST /api/inventory-item`, un `entityType` tra `external.service`, `external.database` o `appliance`, e un `displayName`. OneUptime ricava la chiave d'identità per te, e quegli elementi non scadono mai. Per questo la chiave ha bisogno di **Create Inventory Item**.
 
 ## Risoluzione dei problemi
 
@@ -243,7 +244,7 @@ Su OneUptime Cloud, le chiavi API funzionano solo finché il progetto è sul pia
 :::
 
 :::details Ogni richiesta risponde 422 You do not have permissions
-La chiave non ha alcuna autorizzazione che legga l'inventario. Una chiave creata con **Scegli le autorizzazioni più tardi** non può fare nulla finché non ne riceve una: aggiungi **Read Telemetry Service** sulla sua pagina, come in [Prima di iniziare](#prima-di-iniziare).
+La chiave non ha alcuna autorizzazione che legga l'inventario. Una chiave creata con **Scegli le autorizzazioni più tardi** non può fare nulla finché non ne riceve una: aggiungi **Read Inventory Item** sulla sua pagina, come in [Prima di iniziare](#prima-di-iniziare).
 :::
 
 :::details L'elenco torna senza le colonne che mi servono

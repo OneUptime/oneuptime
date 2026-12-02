@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { ResourceGenerator } from "../Core/ResourceGenerator";
+import { providerGoFilePath } from "../Core/ProviderShards";
 import { buildFixtureSpec } from "./Fixtures";
 
 /*
@@ -28,11 +29,11 @@ beforeAll(async () => {
   );
   await generator.generateResources();
   monitorGo = fs.readFileSync(
-    path.join(outputDir, "internal/provider/resource_monitor.go"),
+    path.join(outputDir, providerGoFilePath("resource_monitor.go")),
     "utf-8",
   );
   fileGo = fs.readFileSync(
-    path.join(outputDir, "internal/provider/resource_file.go"),
+    path.join(outputDir, providerGoFilePath("resource_file.go")),
     "utf-8",
   );
 });
@@ -216,6 +217,25 @@ describe("select and response mapping", () => {
     );
     expect(readBody).not.toContain('dataMap["secretToken"]');
   });
+
+  /*
+   * A binary field's value is kept from the plan, for a create whose answer
+   * leaves it out. The fixture's file is write-only, so no answer maps it
+   * back and nothing read the kept value: Go refused the variable, declared
+   * and not used, and a provider built from the fixture did not compile.
+   */
+  test("a binary field never read back still builds: its kept value is marked used", () => {
+    const createBody: string = fileGo.substring(
+      fileGo.indexOf("func (r *FileResource) Create"),
+      fileGo.indexOf("func (r *FileResource) Read"),
+    );
+
+    expect(createBody).toContain(
+      "originalFileValue := data.File.ValueString()",
+    );
+    expect(createBody).toContain("_ = originalFileValue");
+    expect(createBody).not.toContain('dataMap["file"]');
+  });
 });
 
 describe("update", () => {
@@ -383,13 +403,13 @@ describe("envelope validation", () => {
 
   test("the shared ObjectType registry is emitted once at package level", () => {
     const objectTypesGo: string = fs.readFileSync(
-      path.join(outputDir, "internal/provider/objecttypes.go"),
+      path.join(outputDir, providerGoFilePath("objecttypes.go")),
       "utf-8",
     );
-    expect(objectTypesGo).toContain("var validOneUptimeObjectTypes");
+    expect(objectTypesGo).toContain("var ValidOneUptimeObjectTypes");
     expect(objectTypesGo).toContain('"DateTime": true');
     // Resources delegate to the registry instead of duplicating the map.
-    expect(monitorGo).toContain("return validOneUptimeObjectTypes[typeStr]");
+    expect(monitorGo).toContain("return ValidOneUptimeObjectTypes[typeStr]");
   });
 });
 
@@ -400,5 +420,28 @@ describe("client context", () => {
     );
     expect(monitorGo).toContain('r.client.Post(ctx, "/monitor"');
     expect(monitorGo).toContain("r.client.Delete(ctx,");
+  });
+});
+
+describe("the package the Crossplane provider imports", () => {
+  /*
+   * Scripts/CrossplaneProvider runs this provider in process, and Go lets no
+   * other module import internal/provider: xpprovider is its way in.
+   */
+  test("xpprovider is written outside internal/, with its test", () => {
+    const xpprovider: string = fs.readFileSync(
+      path.join(outputDir, "xpprovider/xpprovider.go"),
+      "utf-8",
+    );
+    expect(xpprovider).toContain("package xpprovider");
+    expect(xpprovider).toContain(
+      '"github.com/oneuptime/terraform-provider-oneuptime/internal/provider"',
+    );
+    expect(xpprovider).toContain(
+      "func FrameworkProvider(version string) provider.Provider",
+    );
+    expect(
+      fs.existsSync(path.join(outputDir, "xpprovider/xpprovider_test.go")),
+    ).toBe(true);
   });
 });

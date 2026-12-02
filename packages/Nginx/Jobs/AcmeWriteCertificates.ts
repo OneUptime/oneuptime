@@ -32,8 +32,12 @@ export default class Jobs {
    */
   public static async getDomainsWithUploadedCertificates(): Promise<Set<string> | null> {
     try {
-      const statusPageDomains: Array<DomainRow> =
-        await StatusPageDomainService.findAllBy({
+      const [statusPageDomains, dashboardDomains, formDomains]: [
+        Array<DomainRow>,
+        Array<DomainRow>,
+        Array<DomainRow>,
+      ] = await Promise.all([
+        StatusPageDomainService.findAllBy({
           query: {
             isCustomCertificate: true,
             customCertificate: QueryHelper.notNull(),
@@ -46,10 +50,8 @@ export default class Jobs {
           props: {
             isRoot: true,
           },
-        });
-
-      const dashboardDomains: Array<DomainRow> =
-        await DashboardDomainService.findAllBy({
+        }),
+        DashboardDomainService.findAllBy({
           query: {
             isCustomCertificate: true,
             customCertificate: QueryHelper.notNull(),
@@ -62,22 +64,22 @@ export default class Jobs {
           props: {
             isRoot: true,
           },
-        });
-
-      const formDomains: Array<DomainRow> = await FormDomainService.findAllBy({
-        query: {
-          isCustomCertificate: true,
-          customCertificate: QueryHelper.notNull(),
-          customCertificateKey: QueryHelper.notNull(),
-        },
-        select: {
-          fullDomain: true,
-        },
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
+        }),
+        FormDomainService.findAllBy({
+          query: {
+            isCustomCertificate: true,
+            customCertificate: QueryHelper.notNull(),
+            customCertificateKey: QueryHelper.notNull(),
+          },
+          select: {
+            fullDomain: true,
+          },
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        }),
+      ]);
 
       return new Set<string>(
         [...statusPageDomains, ...dashboardDomains, ...formDomains]
@@ -113,10 +115,12 @@ export default class Jobs {
         runOnStartup: true,
       },
       runFunction: async () => {
-        // Fetch all domains where certs are added to greenlock.
-
-        const certs: Array<AcmeCertificate> =
-          await AcmeCertificateService.findAllBy({
+        // Fetch all ACME certificates and domains with uploaded certificates in parallel.
+        const [certs, domainsWithUploadedCertificates]: [
+          Array<AcmeCertificate>,
+          Set<string> | null,
+        ] = await Promise.all([
+          AcmeCertificateService.findAllBy({
             query: {},
             select: {
               domain: true,
@@ -127,10 +131,11 @@ export default class Jobs {
             props: {
               isRoot: true,
             },
-          });
+          }),
+          Jobs.getDomainsWithUploadedCertificates(),
+        ]);
 
-        const domainsWithUploadedCertificates: Set<string> | null =
-          await Jobs.getDomainsWithUploadedCertificates();
+        let ensuredDirectory: boolean = false;
 
         for (const cert of certs) {
           const domain: string =
@@ -148,41 +153,83 @@ export default class Jobs {
             continue;
           }
 
-          try {
-            await LocalFile.makeDirectory("/etc/nginx/certs/StatusPageCerts");
-          } catch (err) {
-            // directory already exists, ignore.
-            logger.error("Create directory err", {
-              service: "ingress",
-              job: "AcmeWriteCertificates",
-            });
-            logger.error(err, {
-              service: "ingress",
-              job: "AcmeWriteCertificates",
-            });
+          const certificatePem: string = cert.certificate?.toString() || "";
+          const certificateKeyPem: string =
+            cert.certificateKey?.toString() || "";
+
+          /*
+           * The key is kept encrypted at rest, and one encrypted under
+           * another ENCRYPTION_SECRET reads back empty. Written, it would
+           * take the domain off HTTPS: the files on disk keep the last
+           * certificate and key written, which still serve it. Neither is
+           * logged.
+           */
+          if (!certificatePem || !certificateKeyPem) {
+            logger.error(
+              `Not writing the Let's Encrypt certificate of ${domain}: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with.`,
+              {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+                domain: domain,
+              },
+            );
+            continue;
           }
 
-          // Write to disk.
-          await LocalFile.write(
-            `/etc/nginx/certs/StatusPageCerts/${cert.domain?.toString().trim().toLocaleLowerCase()}.crt`,
-            cert.certificate?.toString() || "",
+          if (!ensuredDirectory) {
+            ensuredDirectory = true;
+            try {
+              await LocalFile.makeDirectory("/etc/nginx/certs/StatusPageCerts");
+            } catch (err) {
+              // directory already exists, ignore.
+              logger.error("Create directory err", {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+              });
+              logger.error(err, {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+              });
+            }
+          }
+
+          // Write to disk only when the on-disk PEM bytes changed.
+          const wroteCert: boolean = await Jobs.writeFileIfChanged(
+            `/etc/nginx/certs/StatusPageCerts/${domain}.crt`,
+            certificatePem,
           );
 
-          await LocalFile.write(
-            `/etc/nginx/certs/StatusPageCerts/${cert.domain?.toString().trim().toLocaleLowerCase()}.key`,
-            cert.certificateKey?.toString() || "",
+          const wroteKey: boolean = await Jobs.writeFileIfChanged(
+            `/etc/nginx/certs/StatusPageCerts/${domain}.key`,
+            certificateKeyPem,
           );
 
-          logger.debug(
-            `Wrote custom certs to disk for domain: ${cert.domain?.toString().trim().toLocaleLowerCase()}`,
-            {
+          if (wroteCert || wroteKey) {
+            logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
               service: "ingress",
               job: "AcmeWriteCertificates",
-              domain: cert.domain?.toString().trim().toLocaleLowerCase() || "",
-            },
-          );
+              domain: domain,
+            });
+          }
         }
       },
     });
+  }
+
+  private static async writeFileIfChanged(
+    filePath: string,
+    content: string,
+  ): Promise<boolean> {
+    try {
+      const existing: string = await LocalFile.read(filePath);
+      if (existing === content) {
+        return false;
+      }
+    } catch {
+      // File does not exist yet or could not be read; write fresh below.
+    }
+
+    await LocalFile.write(filePath, content);
+    return true;
   }
 }

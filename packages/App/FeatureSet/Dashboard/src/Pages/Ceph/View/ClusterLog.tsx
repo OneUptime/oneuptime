@@ -1,4 +1,6 @@
 import PageComponentProps from "../../PageComponentProps";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
@@ -19,7 +21,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -104,7 +106,7 @@ const parseCephLogLine: (body: string, fallbackTime: string) => CephLogRow = (
 
   return {
     timestamp: timestamp,
-    daemon: daemon || "—",
+    daemon: daemon || EMPTY_VALUE_MARK,
     level: level || "Unknown",
     message: message,
   };
@@ -229,16 +231,18 @@ const CephClusterClusterLog: FunctionComponent<
         title: "Level",
         key: "level",
         type: FieldType.Dropdown,
+        // Ceph's own words, as its log and the rows write them ("WRN").
         filterDropdownOptions: levels.map((l: string) => {
-          return { label: l, value: l };
+          return { label: l, value: l, isUserContent: true };
         }),
       },
       {
         title: "Daemon",
         key: "daemon",
         type: FieldType.Dropdown,
+        // A daemon's name ("mon.a"), as the rows write it.
         filterDropdownOptions: daemons.map((d: string) => {
-          return { label: d, value: d };
+          return { label: d, value: d, isUserContent: true };
         }),
       },
       {
@@ -315,7 +319,7 @@ const CephClusterClusterLog: FunctionComponent<
   }, [processedData, effectivePage, pageSize]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -362,7 +366,11 @@ const CephClusterClusterLog: FunctionComponent<
       type: FieldType.Element,
       key: "daemon",
       getElement: (row: CephLogRow): ReactElement => {
-        return <span className="font-medium text-gray-900">{row.daemon}</span>;
+        return (
+          <span className="font-medium text-gray-900">
+            {getValueOrQuietDash(row.daemon)}
+          </span>
+        );
       },
     },
     {
@@ -490,7 +498,7 @@ const CephClusterClusterLog: FunctionComponent<
           noItemsMessage={
             hasActiveFilters
               ? "No log lines match the current filters."
-              : "No ceph.log lines found in the last 24 hours."
+              : "No ceph.log lines in the last 24 hours."
           }
         />
       </Card>

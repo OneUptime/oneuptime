@@ -1,9 +1,12 @@
 /**
- * Template variables for the Alerts and Incidents a burn rate rule creates.
+ * Template variables for the Alerts and Incidents a burn rate rule - or a
+ * tier of the SLO's error budget policy - creates.
  *
  * A burn rate rule can carry its own title, description and remediation
  * notes, and all three may reference `{{variables}}` - the SLO, the rule and
- * the numbers that made it fire. This module owns both halves of that
+ * the numbers that made it fire. A policy tier carries the same three, and
+ * renders them with the same replacer and the same variable map: its own
+ * catalog leaves out the rule's variables, which render empty for a tier. This module owns both halves of that
  * contract: the catalog the dashboard documents, and the variable map plus
  * replacer the evaluation worker renders with. Keeping them in one file (and
  * pinning `catalog keys === variable map keys` in the unit tests) is what
@@ -25,8 +28,11 @@ import {
   TemplateVariable,
   TemplateVariableGroups,
 } from "../../Types/Template/TemplateVariable";
+import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SloWindowType from "../../Types/ServiceLevelObjective/SloWindowType";
 import { formatDurationCompact } from "./SloDuration";
+import { readSloPolicyTierThreshold } from "./SloErrorBudgetPolicy";
+import { formatRequestBudget } from "./SloRequestSli";
 
 /*
  * Every variable a burn rate template may reference. Values equal the
@@ -50,7 +56,13 @@ export enum SloBurnRateTemplateVariable {
   ErrorBudgetRemaining = "errorBudgetRemaining",
   ErrorBudgetRemainingMinutes = "errorBudgetRemainingMinutes",
   WindowDescription = "windowDescription",
+  PolicyTier = "policyTier",
+  PolicyTierThresholdPercentage = "policyTierThresholdPercentage",
+  PolicyTierWhatWeDo = "policyTierWhatWeDo",
 }
+
+// What `{{policyTier}}` says while the SLO is in no tier.
+export const SLO_POLICY_TIER_NONE_TEXT: string = "None";
 
 /*
  * A Record over the enum rather than a loose dictionary: the builder below
@@ -146,12 +158,13 @@ export const SLO_BURN_RATE_TEMPLATE_VARIABLES: ReadonlyArray<SloBurnRateTemplate
     {
       key: SloBurnRateTemplateVariable.ErrorBudgetRemaining,
       description:
-        "Error budget still left, as a duration. Starts with a minus sign once the budget is overspent.",
+        "Error budget still left, as a duration, or as the failed or slow requests it still allows for a request SLO. Starts with a minus sign once the budget is overspent.",
       example: "18m 22s",
     },
     {
       key: SloBurnRateTemplateVariable.ErrorBudgetRemainingMinutes,
-      description: "Error budget still left, in minutes.",
+      description:
+        "Error budget still left, in minutes. Empty for a request SLO, whose budget is counted in requests.",
       example: "18.37",
     },
     {
@@ -159,7 +172,63 @@ export const SLO_BURN_RATE_TEMPLATE_VARIABLES: ReadonlyArray<SloBurnRateTemplate
       description: "The SLO's compliance window, in words.",
       example: "rolling 30-day window",
     },
+    {
+      key: SloBurnRateTemplateVariable.PolicyTier,
+      description: `Name of the error budget policy tier the SLO is in after this evaluation. "${SLO_POLICY_TIER_NONE_TEXT}" when it is in no tier.`,
+      example: "Reliability first",
+    },
+    {
+      key: SloBurnRateTemplateVariable.PolicyTierThresholdPercentage,
+      description:
+        "Budget-left threshold of that tier, as a percentage. Empty when the SLO is in no tier.",
+      example: "25",
+    },
+    {
+      key: SloBurnRateTemplateVariable.PolicyTierWhatWeDo,
+      description:
+        "What the team agreed to do in that tier, as written on the tier. Empty when the SLO is in no tier.",
+      example: "Only reliability work and critical fixes ship.",
+    },
   ];
+
+/*
+ * The variables a policy tier's templates are offered: everything about the
+ * SLO and its budget, and the tier. The rule's own variables - its name,
+ * threshold, windows and burn rates - are left out: a tier has none of them,
+ * and they render empty in a tier's templates.
+ */
+const SLO_POLICY_TIER_TEMPLATE_VARIABLE_KEYS: ReadonlyArray<SloBurnRateTemplateVariable> =
+  [
+    SloBurnRateTemplateVariable.SloName,
+    SloBurnRateTemplateVariable.SloId,
+    SloBurnRateTemplateVariable.SloLink,
+    SloBurnRateTemplateVariable.SloStatus,
+    SloBurnRateTemplateVariable.PolicyTier,
+    SloBurnRateTemplateVariable.PolicyTierThresholdPercentage,
+    SloBurnRateTemplateVariable.PolicyTierWhatWeDo,
+    SloBurnRateTemplateVariable.TargetPercentage,
+    SloBurnRateTemplateVariable.CurrentSliPercentage,
+    SloBurnRateTemplateVariable.ErrorBudgetRemainingPercentage,
+    SloBurnRateTemplateVariable.ErrorBudgetRemaining,
+    SloBurnRateTemplateVariable.ErrorBudgetRemainingMinutes,
+    SloBurnRateTemplateVariable.WindowDescription,
+  ];
+
+export const SLO_POLICY_TIER_TEMPLATE_VARIABLES: ReadonlyArray<SloBurnRateTemplateVariableDefinition> =
+  SLO_POLICY_TIER_TEMPLATE_VARIABLE_KEYS.map(
+    (
+      key: SloBurnRateTemplateVariable,
+    ): SloBurnRateTemplateVariableDefinition => {
+      const definition: SloBurnRateTemplateVariableDefinition | undefined =
+        SLO_BURN_RATE_TEMPLATE_VARIABLES.find(
+          (candidate: SloBurnRateTemplateVariableDefinition): boolean => {
+            return candidate.key === key;
+          },
+        );
+
+      return definition as SloBurnRateTemplateVariableDefinition;
+    },
+  );
 
 /*
  * The same catalog as the rule form's template fields offer it: under each
@@ -167,19 +236,36 @@ export const SLO_BURN_RATE_TEMPLATE_VARIABLES: ReadonlyArray<SloBurnRateTemplate
  * Insert variable button, and when "{{" is typed. Each with its example, so
  * the reader can picture what goes in.
  */
-export const SLO_BURN_RATE_TEMPLATE_VARIABLE_GROUPS: TemplateVariableGroups = [
-  {
-    variables: SLO_BURN_RATE_TEMPLATE_VARIABLES.map(
-      (definition: SloBurnRateTemplateVariableDefinition): TemplateVariable => {
-        return {
-          name: definition.key,
-          description: definition.description,
-          example: definition.example,
-        };
-      },
-    ),
-  },
-];
+type ToTemplateVariableGroupsFunction = (
+  definitions: ReadonlyArray<SloBurnRateTemplateVariableDefinition>,
+) => TemplateVariableGroups;
+
+const toTemplateVariableGroups: ToTemplateVariableGroupsFunction = (
+  definitions: ReadonlyArray<SloBurnRateTemplateVariableDefinition>,
+): TemplateVariableGroups => {
+  return [
+    {
+      variables: definitions.map(
+        (
+          definition: SloBurnRateTemplateVariableDefinition,
+        ): TemplateVariable => {
+          return {
+            name: definition.key,
+            description: definition.description,
+            example: definition.example,
+          };
+        },
+      ),
+    },
+  ];
+};
+
+export const SLO_BURN_RATE_TEMPLATE_VARIABLE_GROUPS: TemplateVariableGroups =
+  toTemplateVariableGroups(SLO_BURN_RATE_TEMPLATE_VARIABLES);
+
+// The same, as a policy tier's template fields offer it.
+export const SLO_POLICY_TIER_TEMPLATE_VARIABLE_GROUPS: TemplateVariableGroups =
+  toTemplateVariableGroups(SLO_POLICY_TIER_TEMPLATE_VARIABLES);
 
 /*
  * The longest template the rule service accepts, shared with the dashboard
@@ -208,6 +294,54 @@ export const DEFAULT_SLO_BURN_RATE_TITLE_TEMPLATE: string =
 export const DEFAULT_SLO_BURN_RATE_DESCRIPTION_TEMPLATE: string =
   'SLO "{{sloName}}" is burning its error budget too fast. Rule "{{ruleName}}": burn rate over the last {{longWindowInMinutes}} minutes is {{longWindowBurnRate}}x and over the last {{shortWindowInMinutes}} minutes is {{shortWindowBurnRate}}x — both at or above the threshold of {{burnRateThreshold}}x. Error budget remaining: {{errorBudgetRemainingPercentage}}% ({{errorBudgetRemainingMinutes}} minutes).';
 
+/*
+ * The same, for a request SLO: its budget is counted in requests, and the
+ * minutes above would read "( minutes)". It names the budget left in the
+ * SLO's own words instead ({{errorBudgetRemaining}}: "1,234 failed
+ * requests").
+ */
+export const DEFAULT_SLO_REQUEST_BURN_RATE_DESCRIPTION_TEMPLATE: string =
+  'SLO "{{sloName}}" is burning its error budget too fast. Rule "{{ruleName}}": burn rate over the last {{longWindowInMinutes}} minutes is {{longWindowBurnRate}}x and over the last {{shortWindowInMinutes}} minutes is {{shortWindowBurnRate}}x — both at or above the threshold of {{burnRateThreshold}}x. Error budget remaining: {{errorBudgetRemainingPercentage}}% ({{errorBudgetRemaining}}).';
+
+export type GetSloBurnRateDescriptionTemplateFunction = (data: {
+  // The rule's own template, as stored; empty for the built-in text.
+  template: string | undefined | null;
+  isRequestSli: boolean;
+}) => string | undefined;
+
+/*
+ * The description template a burn rate rule's record is rendered with: the
+ * rule's own. A request SLO's rule whose template is still the built-in
+ * text - the rule form fills it in, so most rules store it - follows the
+ * request SLO's built-in text instead, rather than say "( minutes)".
+ */
+export const getSloBurnRateDescriptionTemplate: GetSloBurnRateDescriptionTemplateFunction =
+  (data: {
+    template: string | undefined | null;
+    isRequestSli: boolean;
+  }): string | undefined => {
+    if (
+      data.isRequestSli &&
+      data.template?.trim() === DEFAULT_SLO_BURN_RATE_DESCRIPTION_TEMPLATE
+    ) {
+      return DEFAULT_SLO_REQUEST_BURN_RATE_DESCRIPTION_TEMPLATE;
+    }
+
+    return data.template || undefined;
+  };
+
+/*
+ * What an alert or incident a policy tier raises says when its templates are
+ * blank: which tier the SLO entered, the budget that put it there, and the
+ * team's agreement for it. The dashboard prefills a tier's template fields
+ * with these, like a rule's.
+ */
+export const DEFAULT_SLO_POLICY_TIER_TITLE_TEMPLATE: string =
+  "SLO error budget policy: {{sloName}} — {{policyTier}}";
+
+export const DEFAULT_SLO_POLICY_TIER_DESCRIPTION_TEMPLATE: string =
+  'SLO "{{sloName}}" is in the "{{policyTier}}" tier of its error budget policy: {{errorBudgetRemainingPercentage}}% of its error budget is left ({{errorBudgetRemaining}}), at or below the tier\'s {{policyTierThresholdPercentage}}%.\n\n**What we do:** {{policyTierWhatWeDo}}';
+
 // What the worker knows at the moment a rule fires.
 export interface SloBurnRateTemplateContext {
   sloId: string;
@@ -224,10 +358,48 @@ export interface SloBurnRateTemplateContext {
   currentSliPercentage: number;
   errorBudgetRemainingPercentage: number;
   errorBudgetRemainingSeconds: number;
+  /*
+   * A request SLO's budget, in the bad requests it still allows: rendered in
+   * place of the seconds above, which it then does not have.
+   */
+  requestBudget?: SloTemplateRequestBudget | null | undefined;
   windowType: SloWindowType | undefined;
   windowDays: number | undefined;
   timezone: string | undefined;
+  /*
+   * The error budget policy tier the SLO is in after this evaluation, or
+   * nothing when it is in none (or has no policy).
+   */
+  policyTier?: SloPolicyTierTemplateValues | null | undefined;
 }
+
+// A request SLO's budget as the templates read it.
+export interface SloTemplateRequestBudget {
+  sliType: SliType | string | undefined | null;
+  // SIGNED: negative once the budget is spent.
+  remainingEvents: number;
+}
+
+// A policy tier as the templates read it.
+export interface SloPolicyTierTemplateValues {
+  name: string | undefined | null;
+  thresholdPercentage: number | string | undefined | null;
+  whatWeDo: string | undefined | null;
+}
+
+/*
+ * What the worker knows when a policy tier raises something: the SLO, its
+ * budget and the tier. The rule's variables have nothing to say for a tier.
+ */
+export type SloPolicyTierTemplateContext = Omit<
+  SloBurnRateTemplateContext,
+  | "ruleName"
+  | "burnRateThreshold"
+  | "longWindowBurnRate"
+  | "shortWindowBurnRate"
+  | "longWindowInMinutes"
+  | "shortWindowInMinutes"
+>;
 
 /*
  * Two decimals, the precision the pre-template description always used, and
@@ -272,6 +444,49 @@ const formatBudgetDuration: FormatBudgetDurationFunction = (
   }
 
   return duration;
+};
+
+type FormatTemplateRequestBudgetFunction = (
+  requestBudget: SloTemplateRequestBudget,
+) => string;
+
+/*
+ * "1234 failed requests", signed like the duration: "-12 slow requests" once
+ * the budget is overspent.
+ */
+const formatTemplateRequestBudget: FormatTemplateRequestBudgetFunction = (
+  requestBudget: SloTemplateRequestBudget,
+): string => {
+  const budget: string = formatRequestBudget({
+    sliType: requestBudget.sliType,
+    remainingEvents: requestBudget.remainingEvents,
+  });
+
+  if (!budget) {
+    return "";
+  }
+
+  // Rounded to a whole request first: -0.4 requests is no overspend shown.
+  return Math.round(requestBudget.remainingEvents) < 0 ? `-${budget}` : budget;
+};
+
+type FormatPolicyTierThresholdFunction = (
+  tier: SloPolicyTierTemplateValues | null | undefined,
+) => string;
+
+// "25", like every other percentage here: the template writes the % sign.
+const formatPolicyTierThreshold: FormatPolicyTierThresholdFunction = (
+  tier: SloPolicyTierTemplateValues | null | undefined,
+): string => {
+  if (!tier) {
+    return "";
+  }
+
+  const threshold: number | null = readSloPolicyTierThreshold(
+    tier.thresholdPercentage,
+  );
+
+  return threshold === null ? "" : formatTemplateNumber(threshold);
 };
 
 type DescribeWindowFunction = (context: SloBurnRateTemplateContext) => string;
@@ -327,15 +542,44 @@ export const buildSloBurnRateTemplateVariables: BuildSloBurnRateTemplateVariable
       ),
       [SloBurnRateTemplateVariable.ErrorBudgetRemainingPercentage]:
         formatTemplateNumber(context.errorBudgetRemainingPercentage),
-      [SloBurnRateTemplateVariable.ErrorBudgetRemaining]: formatBudgetDuration(
-        context.errorBudgetRemainingSeconds,
-      ),
+      [SloBurnRateTemplateVariable.ErrorBudgetRemaining]: context.requestBudget
+        ? formatTemplateRequestBudget(context.requestBudget)
+        : formatBudgetDuration(context.errorBudgetRemainingSeconds),
       [SloBurnRateTemplateVariable.ErrorBudgetRemainingMinutes]:
+        !context.requestBudget &&
         typeof context.errorBudgetRemainingSeconds === "number"
           ? formatTemplateNumber(context.errorBudgetRemainingSeconds / 60)
           : "",
       [SloBurnRateTemplateVariable.WindowDescription]: describeWindow(context),
+      [SloBurnRateTemplateVariable.PolicyTier]:
+        context.policyTier?.name?.trim() || SLO_POLICY_TIER_NONE_TEXT,
+      [SloBurnRateTemplateVariable.PolicyTierThresholdPercentage]:
+        formatPolicyTierThreshold(context.policyTier),
+      [SloBurnRateTemplateVariable.PolicyTierWhatWeDo]:
+        context.policyTier?.whatWeDo || "",
     };
+  };
+
+export type BuildSloPolicyTierTemplateVariablesFunction = (
+  context: SloPolicyTierTemplateContext,
+) => SloBurnRateTemplateVariables;
+
+/*
+ * The variable map a policy tier renders with. The rule's variables are in
+ * it - the map is one Record over the enum - but empty: NaN reads as empty
+ * through formatTemplateNumber, and a tier has no rule name.
+ */
+export const buildSloPolicyTierTemplateVariables: BuildSloPolicyTierTemplateVariablesFunction =
+  (context: SloPolicyTierTemplateContext): SloBurnRateTemplateVariables => {
+    return buildSloBurnRateTemplateVariables({
+      ...context,
+      ruleName: undefined,
+      burnRateThreshold: Number.NaN,
+      longWindowBurnRate: Number.NaN,
+      shortWindowBurnRate: Number.NaN,
+      longWindowInMinutes: Number.NaN,
+      shortWindowInMinutes: Number.NaN,
+    });
   };
 
 /*

@@ -1,7 +1,7 @@
+import * as AgentContextCompactor from "../../../../Server/Utils/AI/Chat/AgentContextCompactor";
 import {
+  AnswerPart,
   buildElidedToolResult,
-  buildSkippedToolCallText,
-  buildWrapUpInstruction,
   compactAgentContext,
   COMPACTED_CONTEXT_SHARE,
   CompactionResult,
@@ -9,6 +9,7 @@ import {
   DEFAULT_MAX_CONTEXT_CHARS,
   ELIDED_TOOL_RESULT_PREFIX,
   joinAnswerContinuation,
+  joinAnswerParts,
   MAX_ANSWER_CONTINUATIONS,
   MIN_KEEP_RECENT_TOOL_RESULTS,
   measureContextChars,
@@ -501,32 +502,135 @@ describe("answer continuation", () => {
   });
 });
 
+/*
+ * Issue #11255: a model whose chat template opens its reasoning
+ * (DeepSeek-R1, QwQ, Qwen3's thinking models) writes no opening tag, so a
+ * reply the output limit cut off before its "</think>" reads as text. The
+ * continuation that closes the reasoning shows what that text was.
+ */
+describe("the parts of one answer, with the model's reasoning", () => {
+  const STARTED_INSIDE: AnswerPart["reasoning"] = {
+    startedInsideReasoning: true,
+  };
+
+  test("parts with no reasoning join as they always did", () => {
+    expect(
+      joinAnswerParts([
+        { content: "The root cause is" },
+        { content: " memory." },
+      ]),
+    ).toBe("The root cause is memory.");
+    expect(joinAnswerParts([])).toBe("");
+    expect(joinAnswerParts([{ content: "whole answer" }])).toBe("whole answer");
+  });
+
+  test("a reply cut off inside reasoning its template opened is left out once the next closes it", () => {
+    expect(
+      joinAnswerParts([
+        { content: "Okay, so the user wants the root cause. Let me" },
+        { content: "The deploy is the cause.", reasoning: STARTED_INSIDE },
+      ]),
+    ).toBe("The deploy is the cause.");
+  });
+
+  test("every reply cut off before the reasoning closed is left out", () => {
+    expect(
+      joinAnswerParts([
+        { content: "Okay, so the user wants" },
+        { content: " the root cause. The deploy" },
+        { content: "The deploy is the cause.", reasoning: STARTED_INSIDE },
+      ]),
+    ).toBe("The deploy is the cause.");
+  });
+
+  test("a part whose reasoning was found keeps its answer", () => {
+    expect(
+      joinAnswerParts([
+        { content: "The deploy at 02:38", reasoning: STARTED_INSIDE },
+        { content: " exhausted the pool.", reasoning: STARTED_INSIDE },
+      ]),
+    ).toBe("The deploy at 02:38 exhausted the pool.");
+  });
+
+  test("only the parts since the last answer that was found are reasoning", () => {
+    expect(
+      joinAnswerParts([
+        { content: "The deploy at 02:38", reasoning: STARTED_INSIDE },
+        { content: "Hmm, let me re-check the pool. It" },
+        { content: " exhausted the pool.", reasoning: STARTED_INSIDE },
+      ]),
+    ).toBe("The deploy at 02:38 exhausted the pool.");
+  });
+
+  test("a model that opens its own block, or sends its reasoning apart, keeps every part", () => {
+    const OWN_BLOCK: AnswerPart["reasoning"] = {
+      startedInsideReasoning: false,
+    };
+
+    expect(
+      joinAnswerParts([
+        { content: "The deploy at 02:38", reasoning: OWN_BLOCK },
+        { content: " exhausted the pool." },
+      ]),
+    ).toBe("The deploy at 02:38 exhausted the pool.");
+    expect(
+      joinAnswerParts([
+        { content: "", reasoning: OWN_BLOCK },
+        { content: "The deploy is the cause.", reasoning: STARTED_INSIDE },
+      ]),
+    ).toBe("The deploy is the cause.");
+  });
+
+  test("a last part that never closed its reasoning is kept: nothing says what it was", () => {
+    expect(
+      joinAnswerParts([
+        { content: "The deploy at 02:38", reasoning: STARTED_INSIDE },
+        { content: " exhausted the pool." },
+      ]),
+    ).toBe("The deploy at 02:38 exhausted the pool.");
+  });
+
+  test("the seams are joined as joinAnswerContinuation joins them", () => {
+    expect(
+      joinAnswerParts([
+        { content: "Okay, thinking" },
+        {
+          content:
+            "**Summary** — node memory is at 93% because ClickHouse holds",
+          reasoning: STARTED_INSIDE,
+        },
+        {
+          content: "because ClickHouse holds a large working set.",
+          reasoning: STARTED_INSIDE,
+        },
+      ]),
+    ).toBe(
+      "**Summary** — node memory is at 93% because ClickHouse holds a large working set.",
+    );
+  });
+});
+
 describe("wrap-up wording", () => {
-  test("a configured time limit is named as such", () => {
-    expect(buildWrapUpInstruction("time_limit")).toContain(
-      "time limit configured for this investigation",
-    );
-    expect(buildSkippedToolCallText("time_limit")).toContain(
-      "time limit configured",
-    );
+  /*
+   * The wrap-up sentences moved to Types/AI/AIAgentRunLimits (issue #6440),
+   * where each names the limit the run really reached - its time limit, a
+   * cap the project set, or loop detection. The step-count "runaway guard"
+   * they spoke of is gone, so nothing here may build one any more.
+   */
+  test("the compactor no longer builds wrap-up or skipped-call text", () => {
+    const exported: Record<string, unknown> = AgentContextCompactor as Record<
+      string,
+      unknown
+    >;
+
+    expect(exported["buildWrapUpInstruction"]).toBeUndefined();
+    expect(exported["buildSkippedToolCallText"]).toBeUndefined();
   });
 
-  test("the runaway guard never calls itself a budget", () => {
-    for (const text of [
-      buildWrapUpInstruction("step_limit"),
-      buildSkippedToolCallText("step_limit"),
-    ]) {
-      expect(text.toLowerCase()).not.toContain("budget");
-      expect(text).toContain("very large number of calls");
-    }
-  });
-
-  test("both ask for what was and was not verified", () => {
-    expect(buildWrapUpInstruction("time_limit")).toContain(
-      "could and could not verify",
-    );
-    expect(buildWrapUpInstruction("step_limit")).toContain(
-      "could and could not verify",
+  test("its own instructions speak of no budget or step limit", () => {
+    expect(CONTINUE_ANSWER_INSTRUCTION).not.toMatch(/budget|step limit/i);
+    expect(buildElidedToolResult("x".repeat(5_000))).not.toMatch(
+      /budget|step limit/i,
     );
   });
 });

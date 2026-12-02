@@ -9,10 +9,16 @@
  * for a payload-driven monitor an Alertmanager "resolved" notification
  * queued behind a waiting "firing" one was never evaluated at all.
  *
- * The endpoint now stores every request as its monitor's newest in
+ * The endpoint then stored every request as its monitor's newest in
  * IncomingRequestLatestPayloadStore before queueing it, and a coalesced job
  * (one carrying coalescedPayloadId) evaluates what the store holds when the
  * job runs, then clears it if nothing newer replaced it meanwhile.
+ *
+ * This release keeps every request instead and queues another kind of job
+ * (IncomingRequestPendingStore, #10582: IncomingRequestEveryRequest.test.ts
+ * and IncomingRequestPendingJob.test.ts). The jobs here are the ones an
+ * earlier release's API pods may still queue during an upgrade, which this
+ * release's workers still evaluate.
  */
 
 jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
@@ -21,6 +27,10 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
     default: {
       monitorResource: jest.fn(() => {
         return Promise.resolve({});
+      }),
+      // Lists what a monitor that is not being checked received (#11141).
+      listNotEvaluated: jest.fn(() => {
+        return Promise.resolve();
       }),
     },
   };
@@ -31,6 +41,12 @@ jest.mock("Common/Server/Services/MonitorService", () => {
     __esModule: true,
     default: {
       findOneBy: jest.fn(),
+      // The key's lookup, by its value, through findOneBy above (#9012).
+      findOneByPresentedKey: (
+        jest.requireActual("./Helpers/PresentedKeyByValue") as {
+          default: unknown;
+        }
+      ).default,
     },
   };
 });
@@ -79,6 +95,36 @@ jest.mock(
   },
 );
 
+/*
+ * A project's incoming request secret requirement (IncomingRequestSecretGate)
+ * is not what this suite is about: every request counts, as it did before
+ * projects could require a secret. IncomingRequestSecretEndpoint.test.ts and
+ * IncomingRequestSecretWorker.test.ts cover the requirement.
+ */
+jest.mock("Common/Server/Utils/Monitor/IncomingRequestSecretGate", () => {
+  return {
+    __esModule: true,
+    default: {
+      decideAtEdge: async (): Promise<{ mayRecordArrival: boolean }> => {
+        return { mayRecordArrival: true };
+      },
+      decideInWorker: async (data: {
+        requestHeaders?: Record<string, string> | undefined;
+      }): Promise<{
+        verdict: string;
+        isRefused: boolean;
+        requestHeaders: Record<string, string>;
+      }> => {
+        return {
+          verdict: "NotRequired",
+          isRefused: false,
+          requestHeaders: data.requestHeaders || {},
+        };
+      },
+    },
+  };
+});
+
 import {
   processIncomingRequestJobFromQueue,
   processIncomingRequestFromQueue,
@@ -98,6 +144,7 @@ import HTTPMethod from "Common/Types/API/HTTPMethod";
 import IncomingMonitorRequest from "Common/Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { MonitorPauseReason } from "Common/Utils/Monitor/MonitorPauseState";
 import {
   afterEach,
   beforeEach,
@@ -123,6 +170,8 @@ const NEWEST_ARRIVAL: Date = new Date("2026-10-05T12:27:30.000Z");
 
 const monitorResource: jest.Mock =
   MonitorResourceUtil.monitorResource as unknown as jest.Mock;
+const listNotEvaluated: jest.Mock =
+  MonitorResourceUtil.listNotEvaluated as unknown as jest.Mock;
 const findOneBy: jest.Mock = MonitorService.findOneBy as unknown as jest.Mock;
 const trackMock: jest.Mock =
   IncomingRequestReceivedAtStore.track as unknown as jest.Mock;
@@ -367,16 +416,40 @@ describe("processIncomingRequestJobFromQueue", () => {
     });
 
     /*
-     * An unknown, disabled or archived monitor fails in a way the telemetry
-     * worker completes the job on. That is final, so the request is cleared,
-     * and the error still reaches the worker so it is handled as before.
+     * An unknown monitor fails in a way the telemetry worker completes the
+     * job on. That is final, so the request is cleared, and the error still
+     * reaches the worker so it is handled as before.
+     */
+    test("clears the request and passes the error on when the monitor is not found", async () => {
+      getLatest.mockResolvedValue(stored(NEWEST_ID, newestRequest()) as never);
+      monitorResource.mockRejectedValueOnce(
+        new BadDataException(ExceptionMessages.MonitorNotFound) as never,
+      );
+
+      await expect(
+        processIncomingRequestJobFromQueue(requestJob()),
+      ).rejects.toThrow(ExceptionMessages.MonitorNotFound);
+
+      expect(clearIfUnchanged).toHaveBeenCalledWith({
+        secretKey: SECRET_KEY,
+        payloadId: NEWEST_ID,
+      });
+    });
+
+    /*
+     * #11141: a monitor archived, disabled, or paused by a manually created
+     * incident or a maintenance event since its key was kept is refused by
+     * MonitorResource, which listed the request as not evaluated first. The
+     * request is done with: cleared, and the job completes - the refusal no
+     * longer reaches the worker.
      */
     test.each([
-      ExceptionMessages.MonitorNotFound,
       ExceptionMessages.MonitorDisabled,
       ExceptionMessages.MonitorArchived,
+      ExceptionMessages.MonitorDisabledBecauseOfManualIncident,
+      ExceptionMessages.MonitorDisabledBecauseOfScheduledMaintenanceEvent,
     ])(
-      "clears the request and passes the error on when the monitor fails with '%s'",
+      "clears the request and completes when the monitor is refused as not being checked ('%s')",
       async (message: string) => {
         getLatest.mockResolvedValue(
           stored(NEWEST_ID, newestRequest()) as never,
@@ -387,8 +460,10 @@ describe("processIncomingRequestJobFromQueue", () => {
 
         await expect(
           processIncomingRequestJobFromQueue(requestJob()),
-        ).rejects.toThrow(message);
+        ).resolves.toBeUndefined();
 
+        expect(monitorResource).toHaveBeenCalledTimes(1);
+        expect(clearIfUnchanged).toHaveBeenCalledTimes(1);
         expect(clearIfUnchanged).toHaveBeenCalledWith({
           secretKey: SECRET_KEY,
           payloadId: NEWEST_ID,
@@ -437,6 +512,23 @@ describe("processIncomingRequestJobFromQueue", () => {
         secretKey: SECRET_KEY,
         payloadId: NEWEST_ID,
       });
+
+      // #11141: the request it evaluated is listed as not evaluated, and why.
+      expect(listNotEvaluated).toHaveBeenCalledTimes(1);
+
+      const listed: {
+        dataToProcess: IncomingMonitorRequest;
+        reason: MonitorPauseReason;
+      } = listNotEvaluated.mock.calls[0]![0] as {
+        dataToProcess: IncomingMonitorRequest;
+        reason: MonitorPauseReason;
+      };
+
+      expect(listed.reason).toBe(MonitorPauseReason.Disabled);
+      expect(listed.dataToProcess.requestBody).toEqual(
+        alertmanager("resolved"),
+      );
+      expect(listed.dataToProcess.requestMethod).toBe(HTTPMethod.GET);
     });
 
     /*

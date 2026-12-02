@@ -41,7 +41,7 @@ Il server è senza stato: non emette id di sessione e ogni richiesta è indipend
 - **Manutenzione programmata**: creare e gestire eventi di manutenzione.
 - **Telemetria**: interrogare log, metriche, tracce, eccezioni, log dei monitor, eventi di sicurezza e altro, in sola lettura.
 
-Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 52 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Gli strumenti in sola lettura hanno `readOnlyHint`, ogni strumento che modifica qualcosa ha `destructiveHint` e solo gli strumenti delle pagine di stato pubbliche hanno `openWorldHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi.
+Ci sono strumenti per creare, leggere, elencare, aggiornare, eliminare e contare per 66 tipi di record, strumenti per elencare e contare per 9 tipi di telemetria, e strumenti pensati per la risposta agli incidenti. Un tipo di record senza campi modificabili una volta creato, come il collegamento di un incidente a un avviso, non ha lo strumento di aggiornamento. Gli strumenti in sola lettura hanno `readOnlyHint` e ogni strumento che modifica qualcosa ha `destructiveHint`, così un client può eseguire da solo le chiamate in sola lettura e chiederti conferma prima di qualsiasi modifica. `openWorldHint` contrassegna gli strumenti che vanno oltre il tuo progetto: gli strumenti delle pagine di stato pubbliche; le modifiche mostrate su una pagina di stato e inviate ai suoi iscritti, come un nuovo incidente, un cambio del suo stato o una nota pubblica; gli inviti, inviati per email a persone che non fanno necessariamente già parte del tuo progetto; e gli strumenti che creano o modificano un monitor, un archivio dati o uno strumento di BI, perché poi OneUptime raggiunge l'indirizzo che gli dai. Una chiamata a uno strumento fallita torna come risultato dello strumento (`isError: true`) con uno `statusCode`, i dettagli e un suggerimento, non come errore del protocollo MCP, così l'agente può leggere l'errore e correggersi. Per impostazione predefinita, `tools/list` restituisce il profilo selezionato `core` (meno di 60 strumenti) così che i client IDE restino nei propri limiti; aggiungi `?toolsets=core,incidents,monitors,telemetry` o `?toolsets=all` per scegliere quali gruppi elencare. I campi data e colore accettano stringhe ISO-8601 semplici (`"2026-07-04T00:00:00Z"`) e colori esadecimali (`"#ff0000"`) oltre agli oggetti tipizzati.
 
 ## Prima di iniziare
 
@@ -88,7 +88,7 @@ Aggiungi questo alla tua configurazione MCP (vedi [VS Code con GitHub Copilot](#
 
 Qualsiasi altro client che supporta l'autorizzazione MCP funziona allo stesso modo: dagli l'indirizzo e scopre da solo tutto il resto. Vedi [Accedere (OAuth 2.1)](#accedere-oauth-21) per il protocollo.
 
-Anche la dashboard ha questi passaggi, con l'indirizzo della tua istanza già inserito: **Impostazioni del progetto → IA → Server MCP**. E da qualsiasi risorsa (un monitor, un incidente, una pagina di stato e così via), espandi **Sviluppatori** nel suo menu laterale e scegli **Assistenti IA**: quella pagina suggerisce anche prompt che nominano la risorsa e il suo ID, così l'assistente la trova subito. Per una risorsa per cui il server MCP non ha ancora strumenti, come un workflow, la pagina mostra come un assistente in grado di eseguire comandi può lavorarci tramite l'API REST.
+Anche la dashboard ha questi passaggi, con l'indirizzo della tua istanza già inserito: **Impostazioni del progetto → IA → Server MCP**. E da qualsiasi risorsa (un monitor, un incidente, una pagina di stato e così via), espandi **Sviluppatori** nel suo menu laterale e scegli **Assistenti IA**: quella pagina suggerisce anche prompt che nominano la risorsa e il suo ID, così l'assistente la trova subito. Per una risorsa per cui il server MCP non ha ancora strumenti, come un gruppo di monitor, la pagina mostra come un assistente in grado di eseguire comandi può lavorarci tramite l'API REST.
 
 ## Accedere con OneUptime
 
@@ -113,7 +113,7 @@ Cosa può fare un client collegato:
 
 ### Gestire i client collegati
 
-Ogni client collegato tramite accesso è elencato in **Impostazioni del progetto → IA → Server MCP**, sotto **Client MCP connessi**, con chi lo ha collegato, cosa può fare e quando è stato usato l'ultima volta. Vedi i client che hai collegato tu; i proprietari e gli amministratori del progetto vedono quelli di tutti.
+Ogni client collegato tramite accesso è elencato in **Impostazioni del progetto → IA → Server MCP**, sotto **Client MCP connessi**, con chi lo ha collegato, cosa può fare e quando è stato usato l'ultima volta. Vedi i client che hai collegato tu; i Proprietari del progetto e gli Amministratori del progetto vedono quelli di tutti.
 
 Fai clic su **Disconnetti** per disconnettere un client. Smette subito di funzionare.
 
@@ -144,7 +144,7 @@ In **Accesso**, scegli **Visualizzatore** per un agente che legge soltanto, oppu
 
 ### Copia la chiave
 
-Fai clic su **Crea: Chiave API**: si apre la pagina della chiave. Copia la chiave da lì.
+Fai clic su **Crea: Chiave API**. OneUptime mostra la chiave una sola volta, nella finestra di dialogo **Copia la tua chiave API**: copiala prima di premere **Fatto**.
 :::
 
 Le chiavi API appartengono a un progetto: il server MCP prende il progetto dalla chiave, così gli strumenti di creazione non hanno mai bisogno di un argomento `projectId`.
@@ -251,9 +251,11 @@ Senza una chiave API né un accesso, un client può usare gli strumenti pubblici
 - **`oneuptime_help`**: aiuto e indicazioni sugli strumenti MCP di OneUptime
 - **`oneuptime_list_resources`**: le risorse e cosa puoi fare con ciascuna
 - **`oneuptime_describe_resource`**: i campi di una risorsa e come filtrare, ordinare e selezionare in base a essi
+- **`search_docs`**: cerca nella documentazione integrata di OneUptime
+- **`read_docs`**: leggi una pagina di documentazione completa in Markdown
 - **`get_public_status_page_overview`**: la panoramica di una pagina di stato pubblica
 - **`get_public_status_page_incidents`**: gli incidenti di una pagina di stato pubblica
-- **`get_public_status_page_scheduled_maintenance`**: i suoi eventi di manutenzione programmata
+- **`get_public_status_page_scheduled_maintenance`**: i suoi eventi di manutenzione
 - **`get_public_status_page_announcements`**: i suoi annunci
 
 Gli strumenti delle pagine di stato pubbliche accettano l'ID di una pagina di stato (un UUID) o il suo nome di dominio. Per usare solo questi, collegati con l'indirizzo e senza credenziali:
@@ -269,7 +271,7 @@ Gli strumenti delle pagine di stato pubbliche accettano l'ID di una pagina di st
 }
 ```
 
-I proprietari di una pagina di stato possono disattivare l'accesso MCP per quella pagina: sulla pagina di stato, apri **MCP** nella sezione **IA** del suo menu laterale e disattiva **Abilita server MCP**. L'interruttore si salva appena viene spostato. L'accesso MCP è attivo per impostazione predefinita. Finché è disattivato, i quattro strumenti `get_public_status_page_*` restituiscono un errore per quella pagina di stato; il sito della pagina di stato, il suo feed RSS e la sua API JSON pubblica non ne risentono, e gli strumenti delle pagine di stato che richiedono l'accesso (`get_status_page`, `list_status_pages` e così via) continuano a funzionare per il progetto della pagina.
+I proprietari di una pagina di stato possono disattivare l'accesso MCP per quella pagina: sulla pagina di stato, apri **Condivisione e report** nella sezione **Avanzato** del suo menu laterale, apri la scheda **MCP** e disattiva **Abilita server MCP**. L'interruttore si salva appena viene spostato. L'accesso MCP è attivo per impostazione predefinita. Finché è disattivato, i quattro strumenti `get_public_status_page_*` restituiscono un errore per quella pagina di stato; il sito della pagina di stato, il suo feed RSS e la sua API JSON pubblica non ne risentono, e gli strumenti delle pagine di stato che richiedono l'accesso (`get_status_page`, `list_status_pages` e così via) continuano a funzionare per il progetto della pagina.
 
 ### Accedere (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Oltre agli strumenti per ogni tipo di record, il server ha strumenti pensati per
 
 - **`acknowledge_incident`** / **`resolve_incident`**: portare un incidente allo stato Acknowledged o Resolved del progetto, come fa il pulsante della dashboard
 - **`acknowledge_alert`** / **`resolve_alert`**: lo stesso per gli avvisi
-- **`add_incident_note`**: aggiungere una nota a un incidente con `visibility: "internal"` (solo il team, il predefinito) o `visibility: "public"` (pubblicata sulla pagina di stato). Markdown è supportato
+- **`add_incident_note`**: aggiungere una nota a un incidente con `visibility: "internal"` (solo chi può vedere l'incidente, il predefinito) o `visibility: "public"` (pubblicata sulla pagina di stato). Markdown è supportato
 - **`add_alert_note`**: aggiungere una nota interna a un avviso
 
 Un ciclo tipico: `list_incidents` → `acknowledge_incident` → indagare con `list_logs` → `add_incident_note` (pubblica) → `resolve_incident`.
 
 Lo strumento **`oneuptime_whoami`** restituisce il progetto a cui appartengono le tue credenziali (il suo ID e il suo nome). Per un client che ha effettuato l'accesso, dice anche con quale utente è collegato e se può apportare modifiche. È una buona prima chiamata perché un agente si orienti, e poiché gli strumenti di creazione prendono `projectId` dalle credenziali, l'agente non deve mai passare un ID di progetto.
 
+Lo strumento **`get_setup_health`** verifica cosa è configurato male o manca nel progetto (monitor senza policy di reperibilità, metodi di notifica non verificati, sonde disconnesse, pagine di stato senza monitor) e restituisce la correzione consigliata per ogni riscontro. Non modifica nulla.
+
 Lo strumento **`get_data_table_freshness`** dice a un agente se una tabella che Data Observability sorveglia è aggiornata prima che ne usi i dati: aggiornata o in ritardo rispetto al ritmo della tabella stessa, quando è cambiata l'ultima volta, i suoi alert aperti e com'è andata l'ultima esecuzione di ogni pipeline che la scrive. Passa `table` come `schema.table`, solo il nome della tabella o il suo ID. Non modifica nulla.
+
+Lo strumento **`get_data_table_lineage`** dice a un agente da cosa è costruita una tabella sorvegliata e cosa viene costruito a partire da essa, prima che modifichi la tabella o si fidi dei suoi dati: le tabelle a monte e a valle in ritardo, eliminate, con alert aperti o la cui pipeline ha fallito l'ultima esecuzione, prima le più vicine, ognuna con quanti passi la separano, poi le altre, le pipeline che caricano le sue sorgenti dall'esterno e le dashboard BI costruite su di essa. Arriva a tre passi in ogni direzione, o fino a cinque con `depth`. Passa `table` come per `get_data_table_freshness`. Non modifica nulla.
+
+Lo strumento **`oneuptime_move_in_list`** sposta una riga di un elenco ordinato, come una gravità di incidente, uno stato di incidente o uno stato di monitor, al posto di un'altra riga, come fa trascinarla nella dashboard: le righe in mezzo si spostano di un posto, e risponde con ogni riga il cui numero è cambiato. Passa `resource` (come `Incident Severity`), l'`id` della riga e `placeOfId`, l'ID della riga di cui prende il posto. Scrivere il numero di una riga con il suo strumento `update_` colloca solo quella riga, accanto a qualsiasi riga che ha già quel numero.
+
+## Strumenti per impostare
+
+Il server ha anche le azioni di configurazione di Chiedi all'IA, una chiamata ciascuna: ciò che imposti, invece di un record alla volta. Ognuna crea i record che Chiedi all'IA e le configurazioni guidate creano per le stesse risposte, con gli stessi controlli:
+
+- **`set_up_website_monitoring`**: un monitor di sito web o di API per un indirizzo, che apre un incidente quando l'indirizzo non risponde o risponde con un errore. È tuo, e un indirizzo che un monitor controlla già non ne riceve un secondo
+- **`set_up_service_monitor`**: uno dei monitor che la configurazione guidata della telemetria consiglia per un servizio che invia telemetria: per richieste non riuscite, richieste lente, eccezioni non gestite o un picco di log di errore. Apre un avviso per il tuo team, e un monitor che il servizio ha già non ne riceve un secondo
+- **`set_up_paging`**: in un progetto che non avvisa ancora nessuno, la sua prima policy di reperibilità, che avvisa te e le persone e i team che nomini per ogni nuovo incidente e ogni nuovo avviso
+- **`add_to_on_call_policy`**: membri e team aggiunti a una policy di reperibilità che il progetto ha già, a uno dei suoi livelli o come nuovo livello che li avvisa quando nessuno conferma. Chi un livello avvisa già non viene aggiunto due volte. Chi è invitato e non si è ancora unito viene aggiunto con l'indirizzo a cui è stato invitato, e avvisato quando si unisce. Un indirizzo senza un invito al progetto non viene aggiunto
+- **`invite_people`**: persone invitate al progetto via email. Ognuna riceve un'email di invito a tuo nome, e un indirizzo già nel progetto non viene invitato di nuovo. Vengono avvisate solo quando si uniscono, e `add_to_on_call_policy` può aggiungerle prima a una policy di reperibilità con il loro indirizzo
+- **`set_how_to_reach_me`**: come ti raggiungono gli avvisi, per esempio un SMS subito e una chiamata dopo cinque minuti. Sostituisce le tue impostazioni di Come contattarmi e usa solo i metodi che hai verificato
+- **`publish_status_page`**: una pagina di stato pubblica che mostra i monitor che nomini
+- **`add_monitors_to_status_page`**: monitor aggiunti a una pagina di stato che il progetto ha già
+- **`who_is_told`**: chi viene avvisato quando un monitor non funziona, e cosa impedirebbe di raggiungerlo. Non cambia nulla
+
+Agiscono come te, con l'accesso tramite OAuth: una chiave API di progetto non può usare le otto che creano qualcosa. Il tuo client ti chiede conferma prima di ciascuna, e la sua risposta dice cosa è stato creato. Ciò che manca, come un permesso, un indirizzo o spazio nel piano, viene detto prima di creare qualcosa.
+
+## Strumenti per la Sicurezza dei dati
+
+Il server ha anche [le azioni di Sicurezza dei dati di Chiedi all'IA](/docs/data-security/integrations#chiedi-allia), una chiamata ciascuna. Ciascuna apporta esattamente la modifica che apporta il suo pulsante nella Sicurezza dei dati, a tuo nome e con i tuoi permessi, dopo gli stessi controlli:
+
+- **`query_data_security_proposals`**: ciò che OneUptime AI propone in attesa di una persona, prima le più rischiose. Con `which: "data-types"`, i tipi di dati che ha trovato e che le scansioni non cercano ancora: nome, categoria e sensibilità di ciascuno, come è stato provato, e gli archivi e i campi in cui si trova, mai un valore. Non cambia nulla
+- **`draft_data_security_rule`**: una regola di residenza, del proprietario o delle etichette scritta da una frase, come «i dati personali dell'UE devono restare nell'UE», con gli archivi che copre oggi. Non cambia nulla
+- **`scrub_data_security_finding`**: **Ripulisci** su un rilevamento nella telemetria
+- **`judge_data_security_finding`**: **Conferma**, o **Non sensibile** con un motivo, e lo stesso per i rilevamenti simili
+- **`change_data_security_issue`**: **Riapri**, **Assegna**, **Accetta il rischio** o **Non è un problema**
+- **`set_data_store_owners`**: i proprietari di un archivio, aggiunti o rimossi
+- **`save_data_security_rule`**: una regola scritta da `draft_data_security_rule`
+- **`respond_on_data_store`**: un'azione di risposta tramite la connessione cloud dell'archivio, come **Blocca l'accesso pubblico**
+- **`fix_data_security_issue_with_ai`**: **Correggi con l'IA**, una pull request che qualcuno esamina e unisce
+- **`decide_data_security_proposal`**: **Approva** o **Nascondi** una proposta
+
+Chiedi all'IA chiede a una persona prima di alcune di queste in ogni modalità, su una scheda che dice cosa cambia, cosa smette di funzionare e quanto costa: rispondere su un archivio, **Non sensibile**, **Accetta il rischio**, **Non è un problema**, cambiare i proprietari di un archivio, salvare una regola, decidere una proposta, una pulizia che qualcosa legge, e **Conferma** in un progetto che avvisa qualcuno per un problema critico. Questo server non può mostrarti quella scheda, quindi le rifiuta, dice perché e nomina la pagina di OneUptime in cui apporti la modifica. Nulla viene mai eseguito senza di essa.
+
+Lo stesso vale per gli strumenti di creazione, aggiornamento ed eliminazione, per un client con l'accesso tramite OAuth come per una chiave API, quali che siano i suoi permessi: una scrittura che apporta una di queste modifiche viene rifiutata con le stesse parole, e la risposta nomina la stessa pagina. `update_data_security_issue` non imposta `status` su `Accepted` o `Not an issue`, `update_data_store_finding` non attiva `isSuppressed`, né `isConfirmed` dove qualcuno viene avvisato per un problema critico, e `create_residency_rule` non salva alcuna regola. Né fanno ciò per cui OneUptime AI chiede prima a una persona, qualunque cosa dicano le sue regole: un tipo di dati disattivato in `disabledDataTypeIds`, una posizione esclusa dalle scansioni di un archivio in `scanExclusions`, o un passo di un playbook di sicurezza che contiene una minaccia, o risponde su un archivio, senza l'approvazione di nessuno. E `update_label` non rinomina un'etichetta che dice produzione, come `Production` o `env: prod`, con un nome che non lo dice, né `delete_label` ne elimina una: un'etichetta del genere tiene le risorse cloud su cui si trova lontane dalle pianificazioni fuori orario e dalle regole IA che agiscono senza chiedere, e il rifiuto nomina **Impostazioni del progetto → Base → Etichette**, dove fai la modifica.
+
+Ogni altra scrittura avviene come prima: un problema riaperto, assegnato o risolto, un rilevamento contrassegnato di nuovo come sensibile, una regola rinominata o disattivata, un tipo di dati riattivato, ogni altra etichetta rinominata o eliminata. `oneuptime_describe_resource` dice quali scritture di una risorsa vengono rifiutate, e all'agente viene detto di non riprovarne nessuna, né di farla in un altro modo.
+
+Le altre agiscono a tuo nome, con l'accesso tramite OAuth: una chiave API di progetto non può usarle e usa solo le due che non cambiano nulla. Su un server self-hosted, `MCP_READ_ONLY=true` lascia solo gli strumenti che non cambiano nulla, e `MCP_ALLOW_DESTRUCTIVE=false` rifiuta di rimuovere i proprietari di un archivio, il che li elimina.
 
 ## Interrogare la telemetria
 
@@ -358,6 +405,8 @@ Interroga sempre la telemetria con un intervallo di tempo. Un campo di query acc
 Gli operatori sono `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` e `Includes`. I valori di ordinamento sono `"ASC"` o `"DESC"`.
 
 Gli strumenti `list_` e `count_` accettano qualsiasi campo, così l'elenco degli strumenti resta abbastanza piccolo perché un client lo carichi tutto in una volta. Per vedere i campi di una risorsa, cosa significa ciascuno e quali operatori accetta, un agente chiama `oneuptime_describe_resource` con la risorsa o uno dei suoi strumenti, come `Incident` o `list_incidents`.
+
+Gli altri strumenti `list_`, di incidenti, monitor e ogni altro tipo di record, ordinano come fa l'API: un campo prende una direzione, oppure `{ "direction": "DESC", "nulls": "LAST" }` per mettere in fondo i record senza un valore in esso, e una relazione con un record ordina per un campo del record che nomina, come in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` contrassegna ciascuna di queste relazioni con `sort` e nomina i campi per cui ordina sotto `sortBy`.
 
 ## Selezione dei campi e paginazione
 
@@ -412,7 +461,7 @@ Queste funzionano senza credenziali, con i soli strumenti delle pagine di stato 
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ Queste funzionano senza credenziali, con i soli strumenti delle pagine di stato 
 | Cosa fa l'agente | Scegli in **Accesso** |
 | --- | --- |
 | Legge soltanto | **Visualizzatore**, oppure aggiungi permessi di lettura nella pagina della chiave |
-| Crea, aggiorna ed elimina anche | **Amministratore del progetto**, oppure aggiungi il ruolo Project Admin nella pagina della chiave |
+| Crea, aggiorna ed elimina anche | **Amministratore del progetto**, oppure aggiungi il ruolo Amministratore del progetto nella pagina della chiave |
 
 Dai a ogni chiave il minimo che le serve, ruota le chiavi regolarmente, tieni una chiave separata per ogni ambiente e controlla in OneUptime cosa fa ogni chiave.
 
@@ -478,15 +527,18 @@ Il server MCP è senza stato: non emette né traccia id di sessione, quindi ogni
 | Area | Record con strumenti per creare, leggere, elencare, aggiornare, eliminare e contare |
 | --- | --- |
 | Monitoraggio | Monitor, Monitor Status, Monitor Status Event |
-| Incidenti | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Incidenti | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Avvisi | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Pagine di stato | Status Page, Status Page Announcement |
-| Manutenzione programmata | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Team e reperibilità | Team, On-Call Policy |
+| Manutenzione programmata | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Team e reperibilità | Team, On-Call Policy, On-Call Schedule |
 | Etichette | Label |
+| Servizi, SLO e host | Service, Service Level Objective, Host |
+| Flussi di lavoro e runbook | Workflow, Runbook |
 | Sicurezza | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Sicurezza dei dati | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Sicurezza dei dati | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Osservabilità dei dati | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Cloud | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Area | Telemetria con soli strumenti per elencare e contare |
 | --- | --- |
@@ -494,7 +546,7 @@ Il server MCP è senza stato: non emette né traccia id di sessione, quindi ogni
 | Sicurezza | Security Event, Threat Intel Indicator |
 | Modifiche e costi | Change Event, Kubernetes Cost Allocation |
 
-Gli strumenti hanno nomi in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` e `count_incidents`, oppure `list_logs` e `count_spans` per la telemetria.
+Gli strumenti hanno nomi in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` e `count_incidents`, oppure `list_logs` e `count_spans` per la telemetria. `create_incident` e `create_alert` accettano anche `ownerUsers` e `ownerTeams`: gli ID degli utenti e dei team a cui il record appartiene fin dall'inizio, che vengono avvisati della sua creazione.
 
 ## Passi successivi
 

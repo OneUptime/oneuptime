@@ -39,6 +39,13 @@ export const IngestRoutePrefixesToSkip: Array<string> = [
    */
   "/source-maps",
   /*
+   * An iOS app's dSYM upload (/dsyms/v1/upload, #9922), which the CLI's
+   * `dsym upload` posts to at the root and nginx routes as /source-maps.
+   * Mounted on both "/telemetry" and "/" the same way; POST-only today,
+   * reserved for the same reason as /fluentd above.
+   */
+  "/dsyms",
+  /*
    * The Vercel log drain (/vercel/v1/logs), mounted on both "/telemetry"
    * and "/" the same way. POST-only today; reserved for the same reason as
    * /fluentd above.
@@ -50,6 +57,60 @@ export const IngestRoutePrefixesToSkip: Array<string> = [
    * "/" the same way. POST-only; reserved for the same reason as /fluentd.
    */
   "/aws-firehose",
+  /*
+   * The Pub/Sub push endpoint a Google Cloud connection's log sinks deliver
+   * to (/gcp-pubsub/v1/logs), mounted on "/telemetry" and "/" alike.
+   * POST-only; reserved for the same reason as /fluentd.
+   */
+  "/gcp-pubsub",
+  /*
+   * The host collector's OpAMP route (/opamp/v1), where every host installed
+   * before the installers moved to /telemetry/opamp/v1 asks for its config.
+   * POST-only: without this, a person checking that address with curl got
+   * the Dashboard's page at HTTP 200, which reads as "the route is there".
+   */
+  "/opamp",
+  /*
+   * Where the OneUptime Android agent asks every minute for the log sessions
+   * open for its device (/android-agent/v1/log-sessions, #9806), mounted on
+   * "/telemetry" and "/" alike. POST-only; reserved for the same reason as
+   * /fluentd.
+   */
+  "/android-agent",
+  /*
+   * The rest of the routes the Telemetry routers serve at the root as well
+   * as under "/telemetry" (TelemetryRouteReservation.test.ts reads them
+   * from the routers, so a new one fails there until it is listed here).
+   * All POST-only today; reserved for the same reason as /fluentd.
+   */
+  "/kubernetes-cost",
+  "/security-events",
+  "/change-events",
+  "/openlineage",
+  "/dbt",
+  "/fivetran",
+  "/airbyte",
+  "/pyroscope",
+  /*
+   * The intakes that speak another tool's protocol (#6797), at that tool's
+   * own paths: Prometheus remote write (/prometheus/api/v1/write), Loki's
+   * push API (/loki/api/v1/push), Splunk HEC (/services/collector/...), the
+   * Datadog Agent (/datadog/...) and Sentry's SDKs (/sentry/api/<project>/
+   * envelope and /store). HEC's /services/collector/health and Datadog's
+   * /datadog/api/v1/validate are GETs: unreserved, the fallbacks answered a
+   * client's health check with a web page at HTTP 200.
+   *
+   * The Agent also posts its logs to /api/v2/logs at the root (it adds that
+   * path to logs_dd_url, which takes none), under OneUptime's own /api. That
+   * route is reserved by its own path: /api as a whole is reserved on the
+   * dashboard list only (RouteReservationInvariants.test.ts).
+   */
+  "/prometheus",
+  "/loki",
+  "/services",
+  "/datadog",
+  "/sentry",
+  "/api/v2/logs",
   /*
    * Queue-depth and shed-rate endpoints polled by the KEDA metrics-api
    * scaler (HelmChart/.../keda-scaledobjects.yaml). The worker and api tiers

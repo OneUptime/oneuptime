@@ -2,6 +2,10 @@ import ObjectID from "../../Types/ObjectID";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import Incident from "../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
+import CreateBy from "../Types/Database/CreateBy";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
 import IncidentEpisodeMember, {
   IncidentEpisodeMemberAddedBy,
 } from "../../Models/DatabaseModels/IncidentEpisodeMember";
@@ -32,8 +36,10 @@ import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import { Green500 } from "../../Types/BrandColors";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
+import Select from "../Types/Database/Select";
+import Sort from "../Types/Database/Sort";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
@@ -47,13 +53,38 @@ import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import { RecordInAnotherEpisodeException } from "../Utils/Episode/EpisodeSingleMembershipCheck";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
+import IncidentStateService from "./IncidentStateService";
+import {
+  MAX_RECORDS_TO_OPEN_EPISODE,
+  getRecordsToOpenEpisode,
+} from "../../Utils/Episode/EpisodeOpeningThreshold";
+import {
+  getGroupingWaitKey,
+  getRecordsArrivedTogether,
+} from "../Utils/Rules/GroupingRuleEpisodeWait";
+import ConnectedServices, {
+  MAX_EPISODES_COMPARED,
+  RecordServices,
+} from "../Utils/Topology/ConnectedServices";
+import { EPISODE_REOPENED_BY_NEW_INCIDENT } from "../../Utils/Monitor/StatusChangeNotes";
 
 export interface GroupingResult {
   grouped: boolean;
   episodeId?: ObjectID;
   isNewEpisode?: boolean;
   wasReopened?: boolean;
+  /*
+   * Not grouped yet: the rule waits for more matching incidents before it
+   * opens an episode, and this one waits with them (GroupingRuleEpisodeWait).
+   */
+  isWaitingForMore?: boolean;
 }
+
+/*
+ * The minutes the engine groups with when a rule's time window is switched
+ * on with none saved.
+ */
+const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
 
 /*
  * What an episode's {{incidentTitle}} and {{incidentDescription}} read when
@@ -76,6 +107,76 @@ interface EpisodeTemplateValues {
   monitorName: string | undefined;
   incidentSeverity: string | undefined;
 }
+
+// What grouping an incident needs of each of the project's grouping rules.
+const GROUPING_RULE_SELECT: Select<IncidentGroupingRule> = {
+  _id: true,
+  name: true,
+  priority: true,
+  criteria: true,
+  // Match criteria fields
+  monitors: {
+    _id: true,
+  },
+  incidentSeverities: {
+    _id: true,
+  },
+  incidentLabels: {
+    _id: true,
+  },
+  monitorLabels: {
+    _id: true,
+  },
+  incidentTitlePattern: true,
+  incidentDescriptionPattern: true,
+  monitorNamePattern: true,
+  monitorDescriptionPattern: true,
+  // Group by fields
+  groupByMonitor: true,
+  groupBySeverity: true,
+  groupByIncidentTitle: true,
+  groupByIncidentLabels: true,
+  groupByMonitorLabels: true,
+  groupByConnectedServices: true,
+  // Time settings
+  enableTimeWindow: true,
+  timeWindowMinutes: true,
+  // How many matching incidents it waits for
+  enableMinimumIncidentCount: true,
+  minimumIncidentCount: true,
+  episodeTitleTemplate: true,
+  episodeDescriptionTemplate: true,
+  enableResolveDelay: true,
+  resolveDelayMinutes: true,
+  enableReopenWindow: true,
+  reopenWindowMinutes: true,
+  enableInactivityTimeout: true,
+  inactivityTimeoutMinutes: true,
+  defaultAssignToUserId: true,
+  defaultAssignToTeamId: true,
+  onCallDutyPolicies: {
+    _id: true,
+  },
+  // Episode configuration fields
+  episodeLabels: {
+    _id: true,
+  },
+  episodeOwnerUsers: {
+    _id: true,
+  },
+  episodeOwnerTeams: {
+    _id: true,
+  },
+  episodeMemberRoles: {
+    _id: true,
+  },
+  episodeMemberRoleAssignments: true,
+};
+
+// The first rule an incident matches wins: by priority.
+const GROUPING_RULE_SORT: Sort<IncidentGroupingRule> = {
+  priority: SortOrder.Ascending,
+};
 
 class IncidentGroupingEngineServiceClass {
   @CaptureSpan()
@@ -101,80 +202,16 @@ class IncidentGroupingEngineServiceClass {
         return { grouped: true, episodeId: incident.incidentEpisodeId };
       }
 
-      // Get enabled rules sorted by priority
+      /*
+       * Enabled rules sorted by priority: kept until any of the project's
+       * rules changes (RuleSetCache).
+       */
       const rules: Array<IncidentGroupingRule> =
-        await IncidentGroupingRuleService.findBy({
-          query: {
-            projectId: incident.projectId,
-            isEnabled: true,
-          },
-          sort: {
-            priority: SortOrder.Ascending,
-          },
-          props: {
-            isRoot: true,
-          },
-          select: {
-            _id: true,
-            name: true,
-            priority: true,
-            criteria: true,
-            // Match criteria fields
-            monitors: {
-              _id: true,
-            },
-            incidentSeverities: {
-              _id: true,
-            },
-            incidentLabels: {
-              _id: true,
-            },
-            monitorLabels: {
-              _id: true,
-            },
-            incidentTitlePattern: true,
-            incidentDescriptionPattern: true,
-            monitorNamePattern: true,
-            monitorDescriptionPattern: true,
-            // Group by fields
-            groupByMonitor: true,
-            groupBySeverity: true,
-            groupByIncidentTitle: true,
-            groupByIncidentLabels: true,
-            groupByMonitorLabels: true,
-            // Time settings
-            enableTimeWindow: true,
-            timeWindowMinutes: true,
-            episodeTitleTemplate: true,
-            episodeDescriptionTemplate: true,
-            enableResolveDelay: true,
-            resolveDelayMinutes: true,
-            enableReopenWindow: true,
-            reopenWindowMinutes: true,
-            enableInactivityTimeout: true,
-            inactivityTimeoutMinutes: true,
-            defaultAssignToUserId: true,
-            defaultAssignToTeamId: true,
-            onCallDutyPolicies: {
-              _id: true,
-            },
-            // Episode configuration fields
-            episodeLabels: {
-              _id: true,
-            },
-            episodeOwnerUsers: {
-              _id: true,
-            },
-            episodeOwnerTeams: {
-              _id: true,
-            },
-            episodeMemberRoles: {
-              _id: true,
-            },
-            episodeMemberRoleAssignments: true,
-          },
-          limit: MAX_RULES_EVALUATED_PER_PROJECT,
-          skip: 0,
+        await RuleSetCache.findEnabledRules<IncidentGroupingRule>({
+          service: IncidentGroupingRuleService,
+          projectId: incident.projectId,
+          select: GROUPING_RULE_SELECT,
+          sort: GROUPING_RULE_SORT,
         });
 
       logIfRuleReadWasTruncated({
@@ -232,12 +269,51 @@ class IncidentGroupingEngineServiceClass {
   }
 
   @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentGroupingRule>> {
+    return await RuleSetCache.findEnabledRules<IncidentGroupingRule>({
+      service: IncidentGroupingRuleService,
+      projectId: projectId,
+      select: GROUPING_RULE_SELECT,
+      sort: GROUPING_RULE_SORT,
+    });
+  }
+
+  /*
+   * First enabled grouping rule that matches an incident (read-only preview for
+   * WhoIsToldService; creates no episodes).
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async findMatchingRule(data: {
+    incident: Incident;
+    rules: ReadonlyArray<IncidentGroupingRule>;
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<IncidentGroupingRule | null> {
+    for (const rule of data.rules) {
+      const matches: boolean = await this.doesIncidentMatchRule(
+        data.incident,
+        rule,
+        data.monitorCache,
+      );
+
+      if (matches) {
+        return rule;
+      }
+    }
+
+    return null;
+  }
+
+  @CaptureSpan()
   private async doesIncidentMatchRule(
     incident: Incident,
     rule: IncidentGroupingRule,
+    providedMonitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     const monitorCache: MonitorRuleCriteriaCache =
-      new MonitorRuleCriteriaCache();
+      providedMonitorCache || new MonitorRuleCriteriaCache();
 
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
@@ -538,8 +614,32 @@ class IncidentGroupingEngineServiceClass {
     rule: IncidentGroupingRule,
     options: GroupingOptions = {},
   ): Promise<GroupingResult> {
+    /*
+     * A rule that groups by connected services: the services the incident
+     * is on and those connected to them on the Service Map, read before the
+     * lock is taken. Null for any other rule.
+     */
+    const services: RecordServices | null = await this.readConnectedServices(
+      incident,
+      rule,
+    );
+
+    /*
+     * The incident is on a service: which of the rule's open episodes it
+     * joins is decided by the services of the incidents in them
+     * (ConnectedServices).
+     */
+    const connectedServiceIds: Set<string> | undefined =
+      services && services.serviceIds.size > 0
+        ? services.connectedServiceIds
+        : undefined;
+
     // Build the grouping key based on groupBy fields
-    const groupingKey: string = await this.buildGroupingKey(incident, rule);
+    const groupingKey: string = await this.buildGroupingKey(
+      incident,
+      rule,
+      services,
+    );
 
     /*
      * The keys an episode of the incident's group can be stored with: as
@@ -608,11 +708,13 @@ class IncidentGroupingEngineServiceClass {
       }
 
       // Calculate time window cutoff (only if time window is enabled)
-      let timeWindowCutoff: Date | null = null;
-      if (rule.enableTimeWindow) {
-        const timeWindowMinutes: number = rule.timeWindowMinutes || 60;
-        timeWindowCutoff = OneUptimeDate.getSomeMinutesAgo(timeWindowMinutes);
-      }
+      const timeWindowMinutes: number | null = rule.enableTimeWindow
+        ? rule.timeWindowMinutes || FALLBACK_TIME_WINDOW_MINUTES
+        : null;
+      const timeWindowCutoff: Date | null =
+        timeWindowMinutes === null
+          ? null
+          : OneUptimeDate.getSomeMinutesAgo(timeWindowMinutes);
 
       // Find existing active episode that matches
       const existingEpisode: IncidentEpisode | null =
@@ -621,6 +723,7 @@ class IncidentGroupingEngineServiceClass {
           rule.id!,
           groupingKeysToMatch,
           timeWindowCutoff,
+          connectedServiceIds,
         );
 
       if (existingEpisode && existingEpisode.id) {
@@ -649,11 +752,34 @@ class IncidentGroupingEngineServiceClass {
       }
 
       /*
+       * How many matching incidents of the group must be ongoing before the
+       * rule opens an episode for them (EpisodeOpeningThreshold): 1 - this
+       * one - unless the rule waits for more. The group they wait in is the
+       * rule and the key as built, whether the incident is private or not.
+       */
+      const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
+        enabled: rule.enableMinimumIncidentCount,
+        count: rule.minimumIncidentCount,
+      });
+
+      const groupingWaitKey: string = getGroupingWaitKey({
+        ruleId: rule.id!,
+        groupingKey: groupingKey,
+      });
+
+      /*
        * No open episode to join, and the incident may not open or reopen one
        * (GroupingOptions): a new episode would page its own on-call policies
-       * for an incident that pages nobody. It stays on its own.
+       * for an incident that pages nobody. It stays on its own. A rule that
+       * waits for more incidents counts it all the same: it waits with the
+       * others, and joins the episode a live incident of the group opens.
        */
       if (options.mayOpenEpisode === false) {
+        if (incidentsToOpenEpisode > 1) {
+          await this.waitForEpisode(incident, groupingWaitKey);
+          return { grouped: false, isWaitingForMore: true };
+        }
+
         return { grouped: false };
       }
 
@@ -669,12 +795,16 @@ class IncidentGroupingEngineServiceClass {
               rule.id!,
               groupingKeysToMatch,
               reopenCutoff,
+              connectedServiceIds,
             );
 
           if (recentlyResolvedEpisode && recentlyResolvedEpisode.id) {
             // Reopen the episode
             await IncidentEpisodeService.reopenEpisode(
               recentlyResolvedEpisode.id,
+              undefined,
+              true,
+              EPISODE_REOPENED_BY_NEW_INCIDENT,
             );
 
             // Add incident to reopened episode
@@ -704,23 +834,73 @@ class IncidentGroupingEngineServiceClass {
         }
       }
 
+      /*
+       * A rule that waits for more incidents opens the episode only once
+       * enough of the group's are ongoing, this one among them
+       * (GroupingRuleEpisodeWait). Until then this one waits too, on its
+       * own, paging only its own on-call policies.
+       */
+      let incidentsWaiting: Array<Incident> = [];
+
+      if (incidentsToOpenEpisode > 1) {
+        incidentsWaiting = await this.findIncidentsWaitingForEpisode({
+          incident: incident,
+          groupingWaitKey: groupingWaitKey,
+          timeWindowMinutes: timeWindowMinutes,
+          connectedServiceIds: connectedServiceIds,
+        });
+
+        if (incidentsWaiting.length + 1 < incidentsToOpenEpisode) {
+          await this.waitForEpisode(incident, groupingWaitKey);
+          return { grouped: false, isWaitingForMore: true };
+        }
+      }
+
+      /*
+       * An episode opens with its group's first incident: the oldest one
+       * that waited - its title, monitor and severity are the episode's -
+       * or this one, when none did.
+       */
+      const openingIncident: Incident =
+        incidentsWaiting[incidentsWaiting.length - 1] || incident;
+
       // Create new episode
       const newEpisode: IncidentEpisode | null = await this.createNewEpisode(
-        incident,
+        openingIncident,
         rule,
         groupingKey,
       );
 
       if (newEpisode && newEpisode.id) {
-        // Add incident to new episode
-        await this.addIncidentToEpisode(
-          incident,
-          newEpisode.id,
-          IncidentEpisodeMemberAddedBy.Rule,
-          rule.id!,
-        );
+        if (incidentsWaiting.length > 0) {
+          // Every incident that waited, then this one.
+          await this.addWaitingIncidentsToNewEpisode({
+            incident: incident,
+            incidentsWaiting: incidentsWaiting,
+            episodeId: newEpisode.id,
+            rule: rule,
+          });
+        } else {
+          // Add incident to new episode
+          await this.addIncidentToEpisode(
+            incident,
+            newEpisode.id,
+            IncidentEpisodeMemberAddedBy.Rule,
+            rule.id!,
+          );
+        }
 
         return { grouped: true, episodeId: newEpisode.id, isNewEpisode: true };
+      }
+
+      /*
+       * The episode could not be opened. For a rule that waits, this
+       * incident waits with the others, so the next one of the group counts
+       * it and opens the episode with it.
+       */
+      if (incidentsToOpenEpisode > 1) {
+        await this.waitForEpisode(incident, groupingWaitKey);
+        return { grouped: false, isWaitingForMore: true };
       }
 
       return { grouped: false };
@@ -751,6 +931,7 @@ class IncidentGroupingEngineServiceClass {
   private async buildGroupingKey(
     incident: Incident,
     rule: IncidentGroupingRule,
+    services: RecordServices | null = null,
   ): Promise<string> {
     const parts: Array<string> = [];
 
@@ -821,8 +1002,101 @@ class IncidentGroupingEngineServiceClass {
       parts.push(`monitorLabels:${sortedLabelIds.join(",")}`);
     }
 
+    /*
+     * Group by connected services - only if explicitly enabled. An incident
+     * on a service shares its part with every other; one on no service is
+     * grouped by its first monitor (ConnectedServices.getGroupingKeyPart).
+     */
+    if (rule.groupByConnectedServices) {
+      parts.push(
+        ConnectedServices.getGroupingKeyPart({
+          services: services,
+          monitorId: incident.monitors?.[0]?.id,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
     // If no group by options are enabled, all matching incidents go into a single episode
     return parts.join("|") || "default";
+  }
+
+  /*
+   * The services the incident is on and those connected to them on the
+   * Service Map, for a rule that groups by connected services; null for any
+   * other rule. A read that fails is logged and leaves the incident on no
+   * service: it is grouped by its monitor rather than not at all.
+   */
+  @CaptureSpan()
+  private async readConnectedServices(
+    incident: Incident,
+    rule: IncidentGroupingRule,
+  ): Promise<RecordServices | null> {
+    if (!rule.groupByConnectedServices || !incident.id || !incident.projectId) {
+      return null;
+    }
+
+    try {
+      return await ConnectedServices.readForIncident({
+        projectId: incident.projectId,
+        incidentId: incident.id,
+      });
+    } catch (error) {
+      logger.error(
+        `Error reading the connected services of incident ${incident.id.toString()}; grouping it by its monitor: ${error}`,
+        { projectId: incident.projectId.toString() } as LogAttributes,
+      );
+
+      return {
+        serviceIds: new Set<string>(),
+        connectedServiceIds: new Set<string>(),
+      };
+    }
+  }
+
+  /*
+   * Of the rule's episodes found for the incident's group, the most
+   * recently active first, the first that holds an incident on a service
+   * connected to the incident's (ConnectedServices). Null when none does.
+   */
+  @CaptureSpan()
+  private async findConnectedEpisode(
+    projectId: ObjectID,
+    episodes: Array<IncidentEpisode>,
+    connectedServiceIds: Set<string>,
+  ): Promise<IncidentEpisode | null> {
+    const episodeIds: Array<ObjectID> = episodes
+      .map((episode: IncidentEpisode): ObjectID | undefined => {
+        return episode.id || undefined;
+      })
+      .filter((id: ObjectID | undefined): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    if (episodeIds.length === 0) {
+      return null;
+    }
+
+    const connectedEpisodeId: ObjectID | null =
+      ConnectedServices.pickConnectedEpisodeId({
+        episodeIds: episodeIds,
+        servicesByEpisode:
+          await ConnectedServices.readServicesOfIncidentEpisodes({
+            projectId: projectId,
+            episodeIds: episodeIds,
+          }),
+        connectedServiceIds: connectedServiceIds,
+      });
+
+    if (!connectedEpisodeId) {
+      return null;
+    }
+
+    return (
+      episodes.find((episode: IncidentEpisode): boolean => {
+        return episode.id?.toString() === connectedEpisodeId.toString();
+      }) || null
+    );
   }
 
   @CaptureSpan()
@@ -877,6 +1151,7 @@ class IncidentGroupingEngineServiceClass {
     ruleId: ObjectID,
     groupingKeys: Array<string>,
     timeWindowCutoff: Date | null,
+    connectedServiceIds?: Set<string> | undefined,
   ): Promise<IncidentEpisode | null> {
     /*
      * Find active episode with matching rule and any of the grouping keys
@@ -906,6 +1181,36 @@ class IncidentGroupingEngineServiceClass {
         QueryHelper.greaterThanEqualTo(timeWindowCutoff);
     }
 
+    /*
+     * Grouping by connected services: every incident of the rule on a
+     * service shares the key, so the open episodes found are compared by the
+     * services of their incidents.
+     */
+    if (connectedServiceIds) {
+      const episodes: Array<IncidentEpisode> =
+        await IncidentEpisodeService.findBy({
+          query: query as any,
+          sort: {
+            lastIncidentAddedAt: SortOrder.Descending,
+          },
+          select: {
+            _id: true,
+            lastIncidentAddedAt: true,
+          },
+          limit: MAX_EPISODES_COMPARED,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      return await this.findConnectedEpisode(
+        projectId,
+        episodes,
+        connectedServiceIds,
+      );
+    }
+
     const episode: IncidentEpisode | null =
       await IncidentEpisodeService.findOneBy({
         query: query as any,
@@ -930,7 +1235,43 @@ class IncidentGroupingEngineServiceClass {
     ruleId: ObjectID,
     groupingKeys: Array<string>,
     reopenCutoff: Date,
+    connectedServiceIds?: Set<string> | undefined,
   ): Promise<IncidentEpisode | null> {
+    /*
+     * Grouping by connected services: the recently resolved episodes found
+     * are compared by the services of their incidents, the most recently
+     * resolved first.
+     */
+    if (connectedServiceIds) {
+      const episodes: Array<IncidentEpisode> =
+        await IncidentEpisodeService.findBy({
+          query: {
+            projectId: projectId,
+            incidentGroupingRuleId: ruleId,
+            groupingKey: QueryHelper.any(groupingKeys),
+            resolvedAt: QueryHelper.greaterThanEqualTo(reopenCutoff),
+          },
+          sort: {
+            resolvedAt: SortOrder.Descending,
+          },
+          select: {
+            _id: true,
+            resolvedAt: true,
+          },
+          limit: MAX_EPISODES_COMPARED,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      return await this.findConnectedEpisode(
+        projectId,
+        episodes,
+        connectedServiceIds,
+      );
+    }
+
     /*
      * Find recently resolved episode with matching rule and any of the
      * grouping keys the group's episodes are stored with
@@ -957,6 +1298,176 @@ class IncidentGroupingEngineServiceClass {
       });
 
     return episode;
+  }
+
+  /*
+   * The incidents waiting in the incident's group for the rule to open its
+   * episode (GroupingRuleEpisodeWait), newest first: marked with the group,
+   * in no episode, still ongoing - in a state that does not count as
+   * resolved (Common/Utils/ResolvedState) - and, with the rule's time window
+   * on, the run of them that arrived close together. At most as many as an
+   * episode can open with, besides the incident itself. Read as root, with
+   * what the episode is opened with when the oldest of them opens it.
+   */
+  @CaptureSpan()
+  private async findIncidentsWaitingForEpisode(data: {
+    incident: Incident;
+    groupingWaitKey: string;
+    timeWindowMinutes: number | null;
+    /*
+     * Grouping by connected services: only the incidents waiting on a
+     * service connected to the incident's wait with it.
+     */
+    connectedServiceIds?: Set<string> | undefined;
+  }): Promise<Array<Incident>> {
+    const projectId: ObjectID = data.incident.projectId!;
+
+    const unresolvedStateIds: Array<ObjectID> =
+      await IncidentStateService.getUnresolvedIncidentStateIds(projectId);
+
+    if (unresolvedStateIds.length === 0) {
+      return [];
+    }
+
+    const incidentsWaiting: Array<Incident> = await IncidentService.findBy({
+      query: {
+        projectId: projectId,
+        groupingWaitKey: data.groupingWaitKey,
+        incidentEpisodeId: QueryHelper.isNull(),
+        currentIncidentStateId: QueryHelper.any(unresolvedStateIds),
+        _id: QueryHelper.notEquals(data.incident.id!),
+      },
+      sort: {
+        createdAt: SortOrder.Descending,
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        createdAt: true,
+        title: true,
+        description: true,
+        isPrivate: true,
+        incidentSeverityId: true,
+        incidentSeverity: {
+          name: true,
+        },
+        monitors: {
+          _id: true,
+          name: true,
+        },
+      },
+      limit: MAX_RECORDS_TO_OPEN_EPISODE - 1,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let connectedIncidentsWaiting: Array<Incident> = incidentsWaiting;
+
+    if (data.connectedServiceIds && incidentsWaiting.length > 0) {
+      const servicesByIncident: Map<
+        string,
+        Set<string>
+      > = await ConnectedServices.readServicesOfIncidents({
+        projectId: projectId,
+        incidentIds: incidentsWaiting
+          .map((waiting: Incident): ObjectID | undefined => {
+            return waiting.id || undefined;
+          })
+          .filter((id: ObjectID | undefined): id is ObjectID => {
+            return Boolean(id);
+          }),
+      });
+
+      connectedIncidentsWaiting = incidentsWaiting.filter(
+        (waiting: Incident): boolean => {
+          return ConnectedServices.intersects(
+            servicesByIncident.get(ConnectedServices.key(waiting.id)),
+            data.connectedServiceIds,
+          );
+        },
+      );
+    }
+
+    return getRecordsArrivedTogether({
+      waiting: connectedIncidentsWaiting,
+      timeWindowMinutes: data.timeWindowMinutes,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+  }
+
+  /*
+   * The incident waits in its group for more (GroupingRuleEpisodeWait), or
+   * stops waiting (null): the mark the next incident of the group finds it
+   * by. Bookkeeping, not an edit of the incident: no hooks, no updatedAt.
+   */
+  @CaptureSpan()
+  private async waitForEpisode(
+    incident: Incident,
+    groupingWaitKey: string | null,
+  ): Promise<void> {
+    await IncidentService.updateColumnsByIdWithoutHooks({
+      id: incident.id!,
+      data: {
+        groupingWaitKey: groupingWaitKey,
+      },
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * The episode a rule opened once enough incidents of the group were
+   * ongoing: every one that waited, oldest first, then the incident that
+   * arrived last - added together, so the episode is counted, raised to its
+   * most severe incident and told what joined it once
+   * (IncidentEpisodeMemberService.addIncidentsGroupedByRule). The ones added
+   * wait no more.
+   */
+  @CaptureSpan()
+  private async addWaitingIncidentsToNewEpisode(data: {
+    incident: Incident;
+    incidentsWaiting: Array<Incident>;
+    episodeId: ObjectID;
+    rule: IncidentGroupingRule;
+  }): Promise<void> {
+    const incidentsWaitingOldestFirst: Array<Incident> = [
+      ...data.incidentsWaiting,
+    ].reverse();
+
+    const addedIncidentIds: Array<ObjectID> =
+      await IncidentEpisodeMemberService.addIncidentsGroupedByRule({
+        projectId: data.incident.projectId!,
+        incidentEpisodeId: data.episodeId,
+        incidentIds: [
+          ...incidentsWaitingOldestFirst.map((waiting: Incident): ObjectID => {
+            return waiting.id!;
+          }),
+          data.incident.id!,
+        ],
+        matchedRuleId: data.rule.id!,
+      });
+
+    const added: Set<string> = new Set<string>(
+      addedIncidentIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    for (const waiting of incidentsWaitingOldestFirst) {
+      if (!waiting.id || !added.has(waiting.id.toString())) {
+        continue;
+      }
+
+      try {
+        await this.waitForEpisode(waiting, null);
+      } catch (error) {
+        logger.error(
+          `Error clearing the grouping wait of incident ${waiting.id.toString()}, now in episode ${data.episodeId.toString()}: ${error}`,
+          { projectId: data.incident.projectId?.toString() } as LogAttributes,
+        );
+      }
+    }
   }
 
   @CaptureSpan()
@@ -1079,39 +1590,59 @@ class IncidentGroupingEngineServiceClass {
       newEpisode.labels = episodeLabels;
     }
 
-    try {
-      const createdEpisode: IncidentEpisode =
-        await IncidentEpisodeService.create({
-          data: newEpisode,
-          props: {
-            isRoot: true,
-          },
-        });
+    const createBy: CreateBy<IncidentEpisode> = {
+      data: newEpisode,
+      props: {
+        isRoot: true,
+      },
+    };
 
-      /*
-       * The rule's Episode Owners become owners of the episode - only the
-       * project's own teams and members, as when owners are added by hand
-       * (see GroupingRuleEpisodeOwners). Each one added is notified like any
-       * owner.
-       */
-      if (createdEpisode.id) {
-        try {
-          await GroupingRuleEpisodeOwners.addOwnersToEpisode({
-            projectId: incident.projectId!,
-            episodeId: createdEpisode.id,
-            episodeIdColumn: "incidentEpisodeId",
-            ownerUserService: IncidentEpisodeOwnerUserService,
-            ownerTeamService: IncidentEpisodeOwnerTeamService,
-            users: rule.episodeOwnerUsers,
-            teams: rule.episodeOwnerTeams,
-            ruleName: rule.name || rule.id?.toString(),
-          });
-        } catch (ownerError) {
-          logger.error(
-            `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
-            { projectId: incident.projectId?.toString() } as LogAttributes,
-          );
+    /*
+     * The rule's Episode Owners are added once the episode exists, right
+     * after its create returns: its notification rules wait a moment for
+     * them before they are matched, so a rule that asks who owns an
+     * incident episode posts its "Episode Created"
+     * (WorkspaceRuleOwnersOnCreate, #11188). Told once they are in - also
+     * when the create fails.
+     */
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
+
+    try {
+      let createdEpisode: IncidentEpisode;
+
+      try {
+        createdEpisode = await IncidentEpisodeService.create(createBy);
+
+        /*
+         * The rule's Episode Owners become owners of the episode - only the
+         * project's own teams and members, as when owners are added by hand
+         * (see GroupingRuleEpisodeOwners). Each one added is notified like
+         * any owner.
+         */
+        if (createdEpisode.id) {
+          try {
+            await GroupingRuleEpisodeOwners.addOwnersToEpisode({
+              projectId: incident.projectId!,
+              episodeId: createdEpisode.id,
+              episodeIdColumn: "incidentEpisodeId",
+              ownerUserService: IncidentEpisodeOwnerUserService,
+              ownerTeamService: IncidentEpisodeOwnerTeamService,
+              users: rule.episodeOwnerUsers,
+              teams: rule.episodeOwnerTeams,
+              ruleName: rule.name || rule.id?.toString(),
+            });
+          } catch (ownerError) {
+            logger.error(
+              `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
+              { projectId: incident.projectId?.toString() } as LogAttributes,
+            );
+          }
         }
+      } finally {
+        await CreatedNotificationHold.ownersAreIn(
+          createBy,
+          OwnersAddedBy.Caller,
+        );
       }
 
       // Add episode member role assignments from rule
@@ -1175,6 +1706,9 @@ class IncidentGroupingEngineServiceClass {
         if (rule.groupByMonitorLabels) {
           groupByParts.push("Monitor Labels");
         }
+        if (rule.groupByConnectedServices) {
+          groupByParts.push("Connected Services");
+        }
 
         const groupByDescription: string =
           groupByParts.length > 0
@@ -1196,6 +1730,15 @@ class IncidentGroupingEngineServiceClass {
 
         if (rule.enableTimeWindow && rule.timeWindowMinutes) {
           moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
+        }
+
+        const incidentsToOpenEpisode: number = getRecordsToOpenEpisode({
+          enabled: rule.enableMinimumIncidentCount,
+          count: rule.minimumIncidentCount,
+        });
+
+        if (incidentsToOpenEpisode > 1) {
+          moreInfo += mdText`\n\n**Opened once:** ${incidentsToOpenEpisode} matching incidents were ongoing`;
         }
 
         try {

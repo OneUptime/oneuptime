@@ -33,7 +33,7 @@ flowchart TB
 
 ## 始める前に
 
-- **変数を管理できるロール。** Project Owner と Project Admin、または **Create Runbook Variable** 権限です。Runbook Admin は自分が書くステップで選ぶために変数を読めますが、変更はできません。
+- **変数を管理できるロール。** プロジェクト所有者とプロジェクト管理者、または **Create Runbook Variable** 権限です。Runbook 管理者は自分が書くステップで選ぶために変数を読めますが、変更はできません。ワークフローが変数を変更するのは、プロジェクト所有者として、またはこれらの権限を持つカスタムロールとして実行される場合だけです。[ワークフローのステップができること](/docs/workflows/configuration#ワークフローのステップができること) を参照してください。
 - **変数を含むプラン。** OneUptime Cloud では、Runbook の変数には **Growth** 以上のプランが必要です。
 
 ## 変数を作成する
@@ -72,16 +72,20 @@ curl -s -X POST \
   "https://api.cdn.example.com/v1/purge"
 ```
 @tab HTTP リクエストで
-[HTTP リクエストのステップ](/docs/runbooks/authoring#http-request) の URL、ヘッダー、本文に参照を書きます。
+[HTTP リクエストのステップ](/docs/runbooks/authoring#http-request) の URL、ヘッダー、本文、**CA 証明書** に参照を書きます。
 
 ```json
 { "Authorization": "Bearer {{global.variables.API_TOKEN}}" }
 ```
+
+**CA 証明書** では参照を `{{global.variables.INTERNAL_CA}}` のように単独で書き、変数には PEM の証明書を保存します。その変数を指定するすべてのステップが同じ CA を信頼し、新しい CA は 1 か所で設定できます。
 @tab SSH のサインイン
 [SSH ステップ](/docs/runbooks/authoring#ssh) は、秘密鍵またはパスワードを持つシークレット変数を **サインイン方法** で選び、鍵のパスフレーズを **その他の項目 → 鍵のパスフレーズ** で選びます。鍵かパスワードかは値から判断されます。
 @tab Kubeconfig
 [kubectl ステップ](/docs/runbooks/authoring#kubectl) は、クラスターの kubeconfig を持つシークレット変数を **Kubeconfig** で選ぶか、Runner のものを使う **Runner 自身のアクセス** を選びます。
 :::
+
+値は、参照がある場所に、書かれたとおりそのまま埋め込まれます。そのため、変数を変更できる人は、その変数を指定するすべてのステップが実行する内容を変えることになります。変数を変更する権限は、それらのステップを書かせてもよい人にだけ与えてください。Webhook の呼び出しが送るものなど、OneUptime の外部からの値は、代わりに環境変数として Bash のステップに届き、スクリプトの一部として届くことはありません。[Webhook の呼び出しで送る値](/docs/runbooks/triggers#webhook-の呼び出しで送る値) を参照してください。
 
 Runbook の **ステップ** ページでは、各スクリプトと各 HTTP リクエストの下の **変数 — クリックでコピー** にそのステップが使える変数が並び、ステップが存在しない変数や Runner が使えないシークレットを指定しているとエディターが知らせます。
 

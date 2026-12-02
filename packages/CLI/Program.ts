@@ -3,6 +3,8 @@ import { registerConfigCommands } from "./Commands/ConfigCommands";
 import { registerDataCheckCommands } from "./Commands/DataCheckCommands";
 import { registerDbtCommands } from "./Commands/DbtCommands";
 import { registerDeployCommands } from "./Commands/DeployCommands";
+import { registerDsymCommands } from "./Commands/DsymCommands";
+import { registerOperatorCommands } from "./Commands/OperatorCommands";
 import { registerResourceCommands } from "./Commands/ResourceCommands";
 import {
   readCliVersion,
@@ -40,8 +42,10 @@ export function buildProgram(): Command {
   // Register command groups
   registerConfigCommands(program);
   registerUtilityCommands(program);
+  registerOperatorCommands(program);
   registerDeployCommands(program);
   registerDbtCommands(program);
+  registerDsymCommands(program);
   registerDataCheckCommands(program);
   registerResourceCommands(program);
 

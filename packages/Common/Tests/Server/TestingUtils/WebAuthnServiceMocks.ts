@@ -27,6 +27,47 @@ jest.mock("../../../Server/Services/UserService", () => {
   };
 });
 
+/*
+ * Whether a person's sign-in is managed by single sign-on (#9688): it reads
+ * the server's rule through services this file keeps out, and has a suite of
+ * its own (Tests/Server/Utils/SsoManagedSignIn.test.ts). Here it lets
+ * everyone through, unless a test says otherwise.
+ */
+jest.mock("../../../Server/Utils/SsoManagedSignIn", () => {
+  return {
+    __esModule: true,
+    default: {
+      assertMayChangeLocalSignIn: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }),
+      isManagedBySso: jest.fn(async (): Promise<boolean> => {
+        return false;
+      }),
+      isManagedBySsoFor: jest.fn(async (): Promise<boolean> => {
+        return false;
+      }),
+    },
+  };
+});
+
+/*
+ * Whether the session adding or removing a key has confirmed it's its
+ * person's (#10155): it reads the session and the account through services
+ * this file keeps out, and is pinned by Tests/Server/Utils/Reauthentication
+ * and ReauthenticationGates.test.ts. Here every session has confirmed,
+ * unless a test says otherwise.
+ */
+jest.mock("../../../Server/Utils/Reauthentication/Reauthentication", () => {
+  return {
+    __esModule: true,
+    default: {
+      assertConfirmed: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }),
+    },
+  };
+});
+
 jest.mock("../../../Server/Infrastructure/Redis", () => {
   return {
     __esModule: true,

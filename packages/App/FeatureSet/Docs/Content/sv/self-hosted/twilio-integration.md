@@ -1,9 +1,9 @@
 # Twilio-integration
 
-En egenvärdad OneUptime skickar SMS- och röstlarm via ditt eget Twilio-konto, och du betalar Twilio direkt. Twilio-uppgifterna sparar du i OneUptimes dashboard, inte i miljövariabler: leveransen av aviseringar läser den sparade konfigurationen, och Helm-charten har inga värden för Twilio-uppgifter.
+En egenvärdad OneUptime skickar SMS- och röstlarm via ditt eget Twilio-konto, och du betalar Twilio direkt. Twilio-uppgifterna sparar du i OneUptimes dashboard, för ett projekt eller för hela installationen. En installation som distribueras från kod kan i stället ange kontot för hela installationen med miljövariabler, som Helm-charten och Docker Compose skickar vidare: se [Ange kontot för hela installationen med miljövariabler](#ange-kontot-för-hela-installationen-med-miljövariabler).
 
 > [!NOTE]
-> En gammal migrering importerade `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` och `TWILIO_PHONE_NUMBER`; att ändra de variablerna är inte sättet att uppdatera uppgifterna i en befintlig installation.
+> En gammal migrering importerade `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` och `TWILIO_PHONE_NUMBER` en gång; att ändra de variablerna uppdaterar inte uppgifterna i en befintlig installation. Det gör `GLOBAL_TWILIO_`-variablerna nedan.
 
 :::cards
 - [Förbered ditt Twilio-konto](#1-förbered-ditt-twilio-konto): Autentiseringsuppgifter, ett telefonnummer och kontots gränser.
@@ -34,25 +34,87 @@ Spara autentiseringsuppgifterna för ett projekt, eller en gång för hela insta
 
 | | Projektkonfiguration | Konfiguration för hela installationen |
 | --- | --- | --- |
-| Var | Kortet **Twilio-konfiguration** under **Fler inställningar** på **Projektinställningar > Aviseringar > Aviseringsinställningar** | **Admin Dashboard > Inställningar > Samtal och SMS** |
+| Var | Kortet **Twilio-konfiguration** under **Fler inställningar** på **Projektinställningar > Aviseringar > Aviseringskanaler** | **Admin Dashboard > Inställningar > Samtal och SMS** |
 | Vem kan ange den | **Projektägare**, **Projektadministratör** eller **Create Call and SMS** i en anpassad roll | En master admin |
 | Vem kan läsa dess Auth Token | **Projektägare**, **Projektadministratör** eller **Read Call and SMS** i en anpassad roll. Andra som ser konfigurationen ser resten av den; token lagras krypterad | En master admin |
-| Används för | SMS och samtal till projektets medlemmar så länge den är projektstandard, de statussidor den är tilldelad och de policyer för inkommande samtal som använder den | SMS och samtal till medlemmarna i alla projekt som saknar standardkonfiguration |
+| Används för | SMS till projektets medlemmar så länge den är projektstandard för SMS, samtal till dem så länge den är projektstandard för samtal, de statussidor den är tilldelad och de policyer för inkommande samtal som använder den | SMS och samtal till medlemmarna i alla projekt som saknar standardkonfiguration för dem |
 
 Så lägger du till en projektkonfiguration:
 
 :::steps
-1. Gå till **Projektinställningar > Aviseringar > Aviseringsinställningar** och öppna **Fler inställningar**.
+1. Gå till **Projektinställningar > Aviseringar > Aviseringskanaler** och öppna **Fler inställningar**.
 2. Välj **Skapa Twilio-konfiguration** i **Twilio-konfiguration**.
 3. Ange ett namn och välj under **Använd det här kontot för** vad kontot skickar: **Samtal och SMS**, **Endast SMS** eller **Endast samtal**. Ange sedan **Twilio-konto-SID**, **Twilio-autentiseringstoken** och det nummer som valet ber om: **Twilio primärt telefonnummer** för samtal, eller **Twilio SMS-telefonnummer** för **Endast SMS**. Under **Fler fält** kan du också ange kommaseparerade **Twilio sekundära telefonnummer** för andra länder, och **Twilio SMS-telefonnummer** om dina nummer inte kan skicka SMS.
-4. **Ange som projektstandard** är påslaget för projektets första konfiguration, så SMS och samtal till projektets medlemmar, även jouraviseringar, går genom den så fort du sparar. Stäng av det om kontot bara är till för statussidor eller inkommande samtal. En senare konfiguration börjar med reglaget avstängt: slå på det, eller välj **Ange som projektstandard** i konfigurationens radmeny, för att flytta de meddelandena dit. En API-begäran som utelämnar `isProjectDefault` behandlas på samma sätt.
-5. Spara. Bara en konfiguration kan vara projektstandard. Statussidor använder den konfiguration som uttryckligen har tilldelats varje statussida.
+4. **Ange som projektstandard** är påslaget för projektets första konfiguration, så SMS och samtal till projektets medlemmar, även jouraviseringar, går genom den så fort du sparar. Stäng av det om kontot bara är till för statussidor eller inkommande samtal. En senare konfiguration börjar med reglaget avstängt: slå på det, eller välj **Ange som projektstandard** i konfigurationens radmeny, för att flytta de meddelandena dit. En API-begäran som utelämnar `isProjectDefault` behandlas på samma sätt. För en konfiguration som bara skulle ta SMS:en eller bara samtalen säger menyn vilka: **Ange som projektstandard för SMS** eller **Ange som projektstandard för samtal**.
+5. Spara. Ett projekt har en standard för SMS och en för samtal, så en konfiguration inställd på **Endast SMS** och en inställd på **Endast samtal** kan båda vara standard: se [Ett konto endast för SMS, eller endast för samtal](#ett-konto-endast-för-sms-eller-endast-för-samtal). Statussidor använder den konfiguration som uttryckligen har tilldelats varje statussida.
 
 > [!IMPORTANT]
-> **SMS** och **Telefonsamtal** är avstängda från början i varje projekt, och så länge de är avstängda kan ingen i projektet lägga till ett telefonnummer för dem. En projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på dem i kortet **Aviseringskanaler** på samma sida.
+> **SMS** och **Telefonsamtal** är avstängda från början i varje projekt, och så länge de är avstängda kan ingen i projektet lägga till ett telefonnummer för dem. En Projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på dem i kortet **Aviseringskanaler** på samma sida.
 :::
 
 För en standard som gäller hela installationen kan en administratör i stället öppna **Admin Dashboard > Inställningar > Samtal och SMS**, välja vad kontot skickar, redigera Twilio-uppgifterna och telefonnumren och spara. Medlemmarnas aviseringar använder den här globala konfigurationen när deras projekt saknar standard. Håll Auth Token hemlig.
+
+### Ange kontot för hela installationen med miljövariabler
+
+En ny installation kan starta med SMS och samtal som fungerar, utan något att ställa in för hand: ange kontot för hela installationen med miljövariabler, från Terraform eller det som annars distribuerar OneUptime. Så snart `GLOBAL_TWILIO_ACCOUNT_SID` är angiven är kontot det som variablerna beskriver. Kontot som är sparat i **Admin Dashboard > Inställningar > Samtal och SMS** används inte, och den sidan visar det här kontot skrivskyddat, varje fält med variabeln som anger det. Lämna `GLOBAL_TWILIO_ACCOUNT_SID` tom för att i stället ställa in kontot i Admin Dashboard. Projektkonfigurationer påverkas inte.
+
+| Variabel | Helm-värde | Vad den innehåller |
+| --- | --- | --- |
+| `GLOBAL_TWILIO_ACCOUNT_SID` | `twilio.accountSid` | Account SID. Först när den är angiven läser OneUptime de andra variablerna |
+| `GLOBAL_TWILIO_AUTH_TOKEN` | `twilio.authToken`, eller en Secret som anges i `twilio.existingSecret.name` | Auth Token |
+| `GLOBAL_TWILIO_USED_FOR` | `twilio.usedFor` | `calls-and-sms` (även när den är tom), `sms-only` eller `calls-only` |
+| `GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER` | `twilio.primaryPhoneNumber` | Numret som samtal går ut från, med landskod. Behövs inte för `sms-only` |
+| `GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS` | `twilio.secondaryPhoneNumbers` | Valfritt, kommaseparerat: nummer som används i stället för det primära för mottagare i sitt land |
+| `GLOBAL_TWILIO_SMS_PHONE_NUMBERS` | `twilio.smsPhoneNumbers` | Kommaseparerade nummer som varje SMS skickas från. Krävs för `sms-only` |
+| `GLOBAL_TWILIO_CALL_VOICE` | `twilio.callVoice` | Valfritt: rösten som samtalen talar med, en av rösterna i [Rösten som samtalen använder](#rösten-som-samtalen-använder). Den läses med eller utan `GLOBAL_TWILIO_ACCOUNT_SID`, och så länge den är angiven visar **Röst för samtal** i Admin Dashboard den skrivskyddat |
+| `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` | `twilio.letProjectsChooseCallVoice` | Valfritt: `true` eller `false`, om varje projekt väljer sin egen röst, som i [Projekt som väljer sin egen röst](#projekt-som-väljer-sin-egen-röst). Den läses med eller utan `GLOBAL_TWILIO_ACCOUNT_SID`, och så länge den är angiven visar **Låt projekt välja rösten för sina samtal** i Admin Dashboard den låst |
+
+Med Helm anger du dem under `twilio` i dina values. För att hålla auth-token utanför de values som Helm sparar med varje release lägger du den i en egen Secret och anger den Secret i `twilio.existingSecret.name`:
+
+```bash
+kubectl create secret generic oneuptime-twilio --namespace oneuptime \
+  --from-literal=authToken=YOUR_TWILIO_AUTH_TOKEN
+```
+
+```yaml
+twilio:
+  accountSid: ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+  usedFor: calls-and-sms
+  primaryPhoneNumber: "+14155550100"
+  existingSecret:
+    name: oneuptime-twilio
+```
+
+Sätt telefonnummer inom citattecken i en values-fil, och skicka dem med `--set-string` i stället för `--set`: utan citattecken är `+14155550100` ett tal, som charten avvisar. Charten avvisar också andra `twilio`-värden utan `twilio.accountSid` (alla utom `twilio.callVoice` och `twilio.letProjectsChooseCallVoice`, som gäller oavsett vem som anger kontot), ett Account SID utan auth-token, en auth-token som anges både i `twilio.authToken` och i en Secret, en `twilio.callVoice` som inte är en av rösterna, och en `twilio.letProjectsChooseCallVoice` som inte är `true` eller `false`. Med Terraform anger du samma värden på en `helm_release`, med auth-token som ett känsligt värde.
+
+Med Docker Compose anger du `GLOBAL_TWILIO_`-inställningarna i `config.env` och kör sedan `npm run start` för att återskapa containrarna.
+
+OneUptime läser variablerna när den startar. Om någon av dem är fel, till exempel ett telefonnummer som OneUptime inte kan läsa eller en saknad auth-token, skickar kontot inga SMS och ringer inga samtal förrän det är åtgärdat; serverns logg, **Admin Dashboard > Inställningar > Samtal och SMS** och checklistan på `/admin/setup` nämner variabeln. En `GLOBAL_TWILIO_CALL_VOICE` som inte namnger någon röst som OneUptime erbjuder stoppar inga samtal: samtal talar med kontots standardröst tills den är åtgärdad, och samma tre ställen nämner den. En `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` som varken är `true` eller `false` låter inget projekt välja sin röst förrän den är åtgärdad, och samma tre ställen nämner också den. Auth-token visas aldrig. För att ändra kontot ändrar du variablerna och startar om OneUptime: Admin Dashboard ändrar det inte.
+
+### Hantera projektkonfigurationer med Terraform
+
+En projektkonfiguration är också resursen `oneuptime_call_and_sms_config` i [Terraform-providern](/docs/terraform/index), och en datakälla med samma namn läser en. Auth Token är känsligt, så planer, loggar och utdata visar det aldrig. Skicka in det i en känslig variabel:
+
+```hcl
+variable "twilio_auth_token" {
+  type      = string
+  sensitive = true
+}
+
+resource "oneuptime_call_and_sms_config" "production" {
+  name                        = "Production Twilio"
+  used_for                    = "Calls and SMS"
+  twilio_account_sid          = "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  twilio_auth_token           = var.twilio_auth_token
+  twilio_primary_phone_number = "+14155550100"
+  is_project_default          = true
+}
+```
+
+- **Projektstandard.** Terraform gör bara en konfiguration till projektets standard med `is_project_default = true`. Utelämnas det skickar Terraform `false`, så ett projekts första konfiguration blir inte standard som den blir i dashboarden. Sätt det på en konfiguration för varje sorts meddelande: två med samma `used_for` som båda sätter det tar standarden från varandra vid varje apply. OneUptime sätter `is_project_default_for_sms` och `is_project_default_for_calls`, som Terraform bara läser.
+- **Telefonnummer.** Skriv varje nummer med `+` och landskoden. Mellanslag, bindestreck, punkter och parenteser mellan siffrorna går bra: OneUptime sparar `+1 415 555 0100` som `+14155550100`, och Terraform läser det som numret du skrev, så en plan visar inga ändringar.
+- **API-nyckel.** Nyckeln som Terraform använder måste kunna läsa Auth Token: **Projektägare**, **Projektadministratör** eller **Read Call and SMS** i en anpassad roll, utöver att skapa och redigera konfigurationer. Med en nyckel som inte kan det misslyckas läsningen av konfigurationen, och felet säger vem som får läsa token.
+- **Referenser.** `call_sms_config_id` på en statussida och `project_call_sms_config_id` på en inkommande samtalspolicy tar konfigurationens `id`.
 
 ### Separata nummer för samtal och SMS
 
@@ -81,13 +143,66 @@ Ett konto som du bara använder för SMS, eller bara för samtal, behöver inget
 | **Endast SMS** | **Twilio SMS-telefonnummer** | Samtal |
 | **Endast samtal** | **Twilio primärt telefonnummer** | SMS |
 
-Det som en konfiguration inte skickar går ut som det skulle ha gjort utan konfigurationen: när projektets standard är inställd på **Endast SMS** går samtal till projektets medlemmar via konfigurationen för hela installationen. Om ingen konfiguration kan skicka ett meddelande står det i meddelandets logg att projektets konfiguration inte används för det, och vem som kan ändra det.
+Ett projekt har en standard för SMS och en standard för samtal, och en konfiguration är standard för det den skickar. I en konfigurations radmeny gör **Ange som projektstandard för SMS** eller **Ange som projektstandard för samtal** den till standard för det den skickar och låter den andra standarden vara som den är, så en konfiguration inställd på **Endast SMS** och en inställd på **Endast samtal** kan båda vara standard. En konfiguration inställd på **Samtal och SMS** tar båda. Kolumnen **Projektstandard** visar vad varje konfiguration är standard för, och **Sluta använda som projektstandard** i radmenyn avslutar det.
+
+Det som ingen standard skickar går ut som det skulle ha gjort utan en konfiguration: så länge den enda standarden är inställd på **Endast SMS** går samtal till projektets medlemmar via konfigurationen för hela installationen. Om ingen konfiguration kan skicka ett meddelande står det i meddelandets logg att projektets konfiguration inte används för det, och vem som kan ändra det.
 
 Statussidor erbjuder bara de konfigurationer som skickar SMS, och **Skicka test-SMS** och **Skicka testsamtal** visas bara för det som en konfiguration skickar. Alla befintliga konfigurationer är som tidigare inställda på **Samtal och SMS**. Via API:et och Terraform är valet fältet `usedFor`, och en konfiguration utan de nummer som valet behöver avvisas.
 
+### Rösten som samtalen använder
+
+Samtal talar med den röst som ditt Twilio-konto använder som standard: Twilios kostnadsfria Basic-röst, om du inte har valt en annan i Twilio Console. Enligt Twilio är Basic-rösterna inte avsedda för produktion, så varje konto kan i stället tala med en av de här neurala rösterna. Välj rösten för kontot för hela installationen i kortet **Röst för samtal** på **Admin Dashboard > Inställningar > Samtal och SMS**, och för en projektkonfiguration i **Röst för samtal** under **Fler fält**. För att ange rösten för kontot för hela installationen från kod använder du `GLOBAL_TWILIO_CALL_VOICE` (`twilio.callVoice` med Helm): se [Ange kontot för hela installationen med miljövariabler](#ange-kontot-för-hela-installationen-med-miljövariabler).
+
+| Röst | Skapad av | Hur den låter |
+| --- | --- | --- |
+| `Polly.Joanna-Neural` | Amazon Polly | Amerikansk engelska, kvinnlig röst |
+| `Polly.Matthew-Neural` | Amazon Polly | Amerikansk engelska, manlig röst |
+| `Polly.Amy-Neural` | Amazon Polly | Brittisk engelska, kvinnlig röst |
+| `Polly.Brian-Neural` | Amazon Polly | Brittisk engelska, manlig röst |
+| `Google.en-US-Neural2-F` | Google | Amerikansk engelska, kvinnlig röst |
+| `Google.en-US-Neural2-J` | Google | Amerikansk engelska, manlig röst |
+
+Alla samtal via kontot talar med den rösten: jourlarm och svaret på knappen du trycker på, meddelandet som lämnas i röstbrevlådan, verifieringskoder, **Skicka testsamtal** och hälsningarna i en policy för inkommande samtal. Med de här rösterna stavas ett nummer som `INC-42` med SSML, vilket låter mer naturligt än de åtskilda bokstäver som andra röster får. Twilio tar betalt för de här rösterna på kontot som ringer samtalet: $0.0032 per 100 tecken i november 2026, under 3 amerikanska cent per larmsamtal på alla språk. Se [Twilios röstpriser](https://www.twilio.com/en-us/voice/pricing/us). Lämna fältet **Röst för samtal** tomt för att behålla kontots standardröst. Via API:et och Terraform är rösten fältet `twilioCallVoice`, och en röst som inte finns i tabellen avvisas.
+
+#### Samtal på andra språk
+
+Ett larmsamtal till någon som använder OneUptime på ett annat språk är på det språket när kontot talar med en av rösterna ovan: orden är skrivna på språket, och en röst på språket säger dem, en kvinnoröst om kontot talar med en kvinnoröst och en mansröst om det talar med en mansröst. Uppmaningen att trycka, detaljerna som upprepas när ingen knapp trycks, svaret på fel knapp och svaren på knapparna är alla på språket, och knapparna förblir 1 och 2. Det här är rösterna, från Twilios lista över neurala röster, kontrollerade den 27 november 2026; de kostar lika mycket som rösterna ovan:
+
+| Språk | Kvinnoröst | Mansröst |
+| --- | --- | --- |
+| Tyska | `Polly.Vicki-Neural` | `Polly.Daniel-Neural` |
+| Franska | `Polly.Lea-Neural` | `Polly.Remi-Neural` |
+| Spanska | `Polly.Lucia-Neural` | `Polly.Sergio-Neural` |
+| Italienska | `Polly.Bianca-Neural` | `Polly.Adriano-Neural` |
+| Portugisiska | `Polly.Camila-Neural` | `Polly.Thiago-Neural` |
+| Nederländska | `Polly.Laura-Neural` | `Google.nl-NL-Wavenet-G` |
+| Danska | `Polly.Sofie-Neural` | `Google.da-DK-Wavenet-G` |
+| Norska | `Polly.Ida-Neural` | `Google.nb-NO-Wavenet-G` |
+| Svenska | `Polly.Elin-Neural` | `Google.sv-SE-Wavenet-G` |
+| Ryska | `Google.ru-RU-Wavenet-A` | `Google.ru-RU-Wavenet-B` |
+| Japanska | `Polly.Kazuha-Neural` | `Polly.Takumi-Neural` |
+| Koreanska | `Polly.Seoyeon-Neural` | `Google.ko-KR-Neural2-C` |
+| Förenklad kinesiska | `Polly.Zhiyu-Neural` | `Google.cmn-CN-Wavenet-B` |
+| Traditionell kinesiska | `Google.cmn-TW-Wavenet-A` | `Google.cmn-TW-Wavenet-B` |
+| Hindi | `Polly.Kajal-Neural` | `Google.hi-IN-Neural2-B` |
+| Arabiska | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
+| Persiska | Ingen: samtal är på engelska | Ingen: samtal är på engelska |
+
+Varken Amazon Polly eller Google har en persisk röst, så ett samtal till någon som använder OneUptime på persiska är på engelska, liksom alla samtal via ett konto som behåller sin standardröst, som bara talar engelska. Ett samtals logg sparar det samtalet sa, på det språk det sa det på. Samtalet som verifierar ett telefonnummer är också på språket hos den person som numret tillhör: det säger sin kod en siffra i taget, med en paus mellan siffrorna, tre gånger. Detsamma gäller **Skicka testsamtal** och testsamtalet på **Admin Dashboard > Inställningar > Samtal och SMS**, på språket hos den person som skickar dem. Hälsningarna i en policy för inkommande samtal sägs på det språk som dess team anger att de är skrivna på, av språkets röst av samma slag som kontots: se [Meddelanden på ditt språk](/docs/on-call/incoming-call-policy#meddelanden-på-ditt-språk). Via din egen [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) får ett samtal sina ord på engelska och på personens språk, persiska inräknat, och din gateway väljer rösten.
+
+#### Projekt som väljer sin egen röst
+
+På en självhostad installation kan en huvudadministratör låta varje projekt välja rösten för sina samtal via kontot för hela installationen: slå på **Låt projekt välja rösten för sina samtal** i kortet **Projektens röster** på **Admin Dashboard > Inställningar > Samtal och SMS**. En **Projektägare** eller **Projektadministratör** väljer den sedan i kortet **Röst för samtal** under **Fler inställningar** på **Projektinställningar > Aviseringar > Aviseringskanaler**, och ett projekt som inte väljer någon talar med installationens röst. Twilio tar betalt för varje projekts röst på kontot för hela installationen, så reglaget är avstängt från början, och stänger du av det talar alla projekt med installationens röst igen. OneUptime Cloud erbjuder inte det här: välj en röst med en egen projektkonfiguration. Via API:et är rösten projektets fält `callVoice`, som avvisas så länge reglaget är avstängt. För att ange reglaget från kod sätter du `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (`twilio.letProjectsChooseCallVoice` med Helm) till `true` eller `false`: så länge den är angiven visas reglaget låst, med variabelns namn, och kan bara ändras där.
+
+### Röstbrevlåda vid joursamtal
+
+För Twilio är ett samtal som röstbrevlådan svarar på besvarat, precis som ett samtal som en person svarar på. Därför frågar varje joursamtal Twilio i bakgrunden om en person eller röstbrevlådan svarade, med [telefonsvarardetektering](https://www.twilio.com/docs/voice/answering-machine-detection): den som svarar hör larmet direkt. Ett samtal som röstbrevlådan svarar på räknas som obesvarat, precis som ett samtal som ringer ut, och larmet fortsätter som för ett missat samtal. Så snart hälsningen är slut lämnar OneUptime ett kort meddelande med det samtalet sa. Samtalets logg säger om ett meddelande lämnades, och det gör även incidentens feed: "Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3. It went to voicemail, and a message was left."
+
+Twilio tar betalt för telefonsvarardetektering för varje besvarat samtal som kontrolleras, på kontot som ringer samtalet: hela installationens konto eller projektets egen konfiguration. Den är påslagen för alla projekt. Stäng av **Röstbrevlåda vid joursamtal** under **Fler inställningar** på **Projektinställningar > Aviseringar > Aviseringskanaler** för att stänga av den: ett samtal som röstbrevlådan svarar på räknas då som besvarat, som tidigare. **Skicka testsamtal** och inkommande samtal kontrolleras aldrig. Precis som samtalsresultat behöver den att Twilio kan nå din server: se nästa avsnitt.
+
 ## 3. Konfigurera nätverksåtkomst
 
-Att skicka fungerar med enbart utgående åtkomst. Leveransuppdateringar, kvittering med knappsatsen och inkommande samtal kräver att Twilio når din server.
+Att skicka fungerar med enbart utgående åtkomst. Leveransuppdateringar, samtalsresultat, kvittering med knappsatsen och inkommande samtal kräver att Twilio når din server.
 
 ```mermaid title="Utgående sändningar, inkommande återanrop"
 sequenceDiagram
@@ -109,6 +224,7 @@ Inkommande åtkomst beror på funktionen:
 | --- | --- |
 | Skicka SMS | Nej. Uppdateringar av leveransstatus behöver dock ett återanrop. |
 | Ett enkelt testsamtal med röst | Nej. OneUptime skickar de talade instruktionerna med den utgående API-begäran. |
+| Veta om ett joursamtal besvarades | Ja. Twilio meddelar hur varje samtal slutade, och om en person eller röstbrevlådan svarade, så att incidentens feed kan säga när någon inte svarade. Samtal går ut även utan det. |
 | Trycka 1 för att kvittera ett jourlarm | Ja. Twilio skickar knappsatsinmatningen till OneUptime. |
 | Policyer för inkommande samtal | Ja. Twilio hämtar samtalsinstruktioner och rapporterar resultatet av uppringningen. |
 
@@ -117,13 +233,18 @@ Det här är de externa sökvägarna via OneUptimes Nginx-gateway. Platshållarn
 | Metod | Sökväg | Syfte |
 | --- | --- | --- |
 | POST | `/notification/sms/status-callback/:smsLogId/:token` | SMS-leveransstatus |
+| POST | `/notification/call/status-callback/:callLogId/:token` | Samtalsresultat |
+| POST | `/notification/call/amd-callback/:callLogId/:token` | Om en person eller röstbrevlådan svarade på ett joursamtal |
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Kvittering med knappsatsen |
 | POST | `/notification/incoming-call/voice` | Valfria instruktioner för inkommande samtal |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Valfria resultat av routning av inkommande samtal |
 
-OneUptime skapar URL:erna för SMS och kvittering automatiskt. Ersätt inte deras token med en fast webhook-URL. För inkommande samtal följer du [policyer för inkommande samtal](/docs/on-call/incoming-call-policy), som konfigurerar numrets webhook när du kopplar ett nummer.
+OneUptime skapar URL:erna för SMS, samtalsresultat och kvittering automatiskt. Ersätt inte deras token med en fast webhook-URL. För inkommande samtal följer du [policyer för inkommande samtal](/docs/on-call/incoming-call-policy), som konfigurerar numrets webhook när du kopplar ett nummer.
 
-Twilio kräver [offentligt nåbara webhook-URL:er](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Använd ett offentligt betrott TLS-certifikat och bevara den ursprungliga värden, protokollet, sökvägen, frågeparametrarna, kroppen och headern `X-Twilio-Signature` genom proxyer. Hanterarna för inkommande samtal validerar Twilios signaturer; SMS-leverans använder en URL-token per meddelande, och kvittering med knappsatsen en signerad frågetoken. Visa inte token i delade loggar eller skärmbilder. Se [Twilios webhook-säkerhet](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+Twilio kräver [offentligt nåbara webhook-URL:er](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Använd ett offentligt betrott TLS-certifikat och bevara den ursprungliga värden, protokollet, sökvägen, frågeparametrarna, kroppen och headern `X-Twilio-Signature` genom proxyer. Varje återanrop i tabellen kontrollerar Twilios signatur, som görs med Auth Token för det Twilio-konto som skickade SMS:et eller ringde samtalet: projektets Twilio-konfiguration eller kontot för hela installationen. Återanropen för SMS-leverans, samtalsresultat och röstbrevlåda kontrollerar också token i sin URL, och kvittering med knappsatsen den signerade token i sin fråga: signaturen visar att en begäran kommer från Twilio, och token vilket SMS eller samtal den gäller. Ett återanrop vars signatur inte stämmer avvisas med 403 och ändrar ingenting. Visa inte token i delade loggar eller skärmbilder. Se [Twilios webhook-säkerhet](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+
+> [!IMPORTANT]
+> Twilio signerar exakt den URL som anropas och varje parameter som skickas, så OneUptime avvisar ett återanrop som en proxy har ändrat på vägen, och då slutar SMS-leveransstatus, samtalsresultat och kvittering med knappsatsen att uppdateras. Kontrollera att varje proxy mellan Twilio och OneUptime skickar vidare sökvägen, frågesträngen, kroppen och headern `X-Twilio-Signature` oförändrade, utan omdirigering. OneUptime kontrollerar signaturen mot den URL som `HOST` och `HTTP_PROTOCOL` ger, och mot den som begärans headrar `Host`, `X-Forwarded-Host` och `X-Forwarded-Proto` anger, så det räcker att en av dem är den offentliga URL som Twilio anropade. För varje återanrop som avvisas har serverns logg en rad som börjar med `Twilio callback refused` och säger varför, utan token eller Auth Token.
 
 ### Publicera återanrop från en privat installation
 
@@ -142,7 +263,7 @@ Dashboarden kan ligga kvar på en privat ingress: med delad DNS slår anställda
 Twilios vanliga källadresser för webhooks ändras, så använd inte SIP- eller medie-IP-intervall som tillåtelselista för återanrop. Kvalificerade Twilio-utgåvor erbjuder [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Kontrollera att din utgåva är kvalificerad och vilka produkter som stöds, och konfigurera din brandvägg med de intervall som Twilio publicerar nu; fortsätt att validera återanrop även när du använder det.
 
 > [!WARNING]
-> Om en policy förbjuder inkommande anslutningar kan sändning av SMS och enkel inbyggd röstuppspelning fungera med utgående HTTPS. Uppdateringar av SMS-leverans, kvittering med knappsatsen och routning av inkommande samtal fungerar inte utan nåbara återanrop. En helt frånkopplad installation kan inte använda Twilio.
+> Om en policy förbjuder inkommande anslutningar kan sändning av SMS och enkel inbyggd röstuppspelning fungera med utgående HTTPS. Uppdateringar av SMS-leverans, samtalsresultat, kvittering med knappsatsen och routning av inkommande samtal fungerar inte utan nåbara återanrop. En helt frånkopplad installation kan inte använda Twilio.
 
 För utveckling beskriver Twilios [guide för att testa webhooks](https://www.twilio.com/docs/usage/webhooks/webhook-testing) hur man använder en offentlig tunnel: vidarebefordra den till en proxy som bara tillåter de nödvändiga vägarna, konfigurera värdnamnet du får som ovan och stoppa tunneln efter testet. En tunnel öppnar ändå för inkommande åtkomst.
 
@@ -152,15 +273,15 @@ För utveckling beskriver Twilios [guide för att testa webhooks](https://www.tw
 1. Kontrollera utanför företagsnätet och VPN att värdnamnet för återanrop slås upp till den offentliga gatewayen och levererar ett giltigt TLS-certifikat. En GET från webbläsaren testar inte de här POST-återanropen.
 2. Använd **Skicka test-SMS** och **Skicka testsamtal** på projektets Twilio-konfiguration. Bekräfta att det kommer fram till mottagartelefonen. Båda kräver behörighet att lägga till Twilio-konfigurationer: **Projektägare**, **Projektadministratör** eller **Create Call and SMS** och **Read Call and SMS** i en anpassad roll.
 3. Ställ in användarens verifierade SMS- eller samtalskontakt och aviseringsregler, och utlös sedan ett kontrollerat jourlarm. Tryck 1 och bekräfta kvitteringen i OneUptime. Om du använder policyer för inkommande samtal ringer du det konfigurerade numret och kontrollerar routningen och samtalsloggen.
-4. Bekräfta SMS-leveransstatusen i OneUptime och i Twilios meddelandeloggar. En godkänd sändning bevisar inte leverans; [Twilio rapporterar senare statusändringar via återanrop](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
+4. Bekräfta SMS-leveransstatusen i OneUptime, under [Aviseringsloggar](/docs/notifications/notification-logs), och i Twilios meddelandeloggar. En godkänd sändning bevisar inte leverans; [Twilio rapporterar senare statusändringar via återanrop](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
 | Symtom | Var du ska titta |
 | --- | --- |
 | Inget skickas | Autentiseringsuppgifter, numrets funktioner, kontots begränsningar och den utgående anslutningen. |
 | Twilio avvisar SMS med fel 21606 | Numret kan inte skicka SMS. Lägg till ett som kan under **Twilio SMS-telefonnummer**: se [Separata nummer för samtal och SMS](#separata-nummer-för-samtal-och-sms). |
-| Samtal eller SMS går via ett annat konto än projektets | Projektets standard är inställd på **Endast SMS** eller **Endast samtal**: se [Ett konto endast för SMS, eller endast för samtal](#ett-konto-endast-för-sms-eller-endast-för-samtal). |
-| SMS:et eller samtalet kommer fram, men status eller kvittering uppdateras inte | Återanrops-URL:en och loggarna från den offentliga ingressen. Twilios [vägledning om fel vid HTTP-hämtning](https://www.twilio.com/docs/api/errors/11200) hjälper till med återanrop som inte nås, TLS-problem och HTTP-fel. |
+| Samtal eller SMS går via ett annat konto än projektets | Ingen konfiguration är projektets standard för dem: kolumnen **Projektstandard** visar vad varje konfiguration är standard för. Se [Ett konto endast för SMS, eller endast för samtal](#ett-konto-endast-för-sms-eller-endast-för-samtal). |
+| SMS:et eller samtalet kommer fram, men status eller kvittering uppdateras inte | Återanrops-URL:en och loggarna från den offentliga ingressen. Twilios [vägledning om fel vid HTTP-hämtning](https://www.twilio.com/docs/api/errors/11200) hjälper till med återanrop som inte nås, TLS-problem och HTTP-fel. En 403 betyder att OneUptime avvisade återanropet: serverns logg säger varför, på en rad som börjar med `Twilio callback refused`. |
 
 Ett lyckat testsamtal bevisar inte ensamt att återanrop kan nås.
 
@@ -172,6 +293,8 @@ När ingen kod kan skickas säger dialogen varför i stället för att påstå a
 
 Ett nummer som är verifierat för SMS är också verifierat för samtal, utan en andra kod. Verifiering via samtal verifierar inte SMS, eftersom ett nummer som tar emot samtal, som en fast telefon, inte alltid kan ta emot textmeddelanden. Om Twilio accepterar en kod som aldrig kommer fram visar projektets SMS-logg dess leveransstatus.
 
+SMS:et med koden är på det språk som personen använder OneUptime på, liksom samtalet, med koden i slutet som vanliga siffror. Det ryms i ett enda SMS på alla språk: ett som är skrivet med latinska bokstäver skickas i GSM-7-alfabetet, så några få accenter, som spanskans ó, utelämnas, och ett på en annan skrift, som ryska eller japanska, i Unicode.
+
 ## Nästa steg
 
 :::cards
@@ -180,4 +303,5 @@ Ett nummer som är verifierat för SMS är också verifierat för samtal, utan e
 - [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway): Skicka SMS och samtal via din egen leverantör i stället för Twilio.
 - [SMTP](/docs/emails/smtp): Skicka även e-post via din egen e-postserver.
 - [Åtkomst till privata nätverk](/docs/self-hosted/private-network-access): Låt arbetsflöden och webhooks nå interna verktyg.
+- [Mätvärden för aviseringsleverans](/docs/self-hosted/notification-delivery-metrics): Mät hur många SMS och samtal som når Twilio och telefonen.
 :::

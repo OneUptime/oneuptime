@@ -58,6 +58,8 @@ L'application enregistre ensuite l'iPhone ou l'iPad dans chacun de vos projets. 
 
 L'application affiche un projet à la fois : touchez le nom du projet en haut d'un écran pour en changer. Un projet qui exige l'authentification unique est marqué **SSO Required** sous **Settings → Manage Projects** jusqu'à ce que vous y touchiez **Authenticate with SSO**.
 
+Lors d'une nouvelle installation, l'application ouvre ensuite **Get Ready for On-Call** une fois : trois étapes pour qu'une alerte atteigne l'appareil, même la nuit en mode silencieux. Autorisez les notifications, touchez **Turn On Critical Alerts**, puis **Send Test Page**, et prenez en compte l'alerte de test depuis sa notification. **Not Now** referme l'écran, et **Settings → Get Ready for On-Call** le rouvre à tout moment. Si les alertes critiques doivent être autorisées dans les Réglages d'iOS, elles s'activent dès que vous revenez dans l'application.
+
 ## Vérifier que les alertes atteignent l'appareil
 
 :::steps
@@ -68,7 +70,7 @@ Dans le tableau de bord, ouvrez **Paramètres utilisateur → Méthodes de notif
 Cliquez sur **Notification de test** sur la ligne de l'appareil. Une notification arrive sur l'appareil ; touchez-la pour ouvrir l'application.
 :::
 
-Vos règles d'astreinte décident quelles alertes vont à l'appareil, et en combien de temps : voir **Paramètres utilisateur → Règles d'astreinte**. Un nouvel appareil reçoit les mêmes règles par défaut que toute autre méthode que vous ajoutez.
+Vos règles d'astreinte décident quelles alertes vont à l'appareil, et en combien de temps : voir **Paramètres utilisateur → Comment me joindre**. Un nouvel appareil reçoit les mêmes règles par défaut que toute autre méthode que vous ajoutez.
 
 ## Sonner malgré le mode silencieux
 
@@ -114,12 +116,12 @@ Sans alertes critiques, un mode de concentration ou un résumé peuvent retenir 
 
 ## Verrouiller l'application
 
-Activez **Biometrics Login** sous **Settings** dans l'application, et elle vous demande Face ID, Touch ID ou votre code à chaque démarrage. L'interrupteur apparaît une fois Face ID ou Touch ID configuré sur l'appareil. **Appearance**, sur le même écran, choisit l'apparence claire ou sombre, ou suit l'appareil.
+Activez **Biometric Unlock** sous **Settings** dans l'application, et elle vous demande Face ID, Touch ID ou votre code à chaque démarrage. L'interrupteur apparaît une fois Face ID ou Touch ID configuré sur l'appareil. **Appearance**, sur le même écran, choisit l'apparence claire ou sombre, ou suit l'appareil.
 
 ## Mettre à jour, se déconnecter ou supprimer l'application
 
 - **Mettre à jour.** L'App Store met l'application à jour ; vous pouvez aussi la mettre à jour depuis votre compte dans l'App Store. La version de l'application figure en bas de son écran **Settings**.
-- **Se déconnecter.** **Settings → Log Out** vous déconnecte et retire l'appareil de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
+- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire l'appareil de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
 - **Supprimer.** Maintenez le doigt sur l'icône de l'application, puis touchez **Supprimer l'app** et confirmez avec **Supprimer**. Si vous étiez encore connecté, l'appareil reste dans votre liste jusqu'à ce qu'un push vers lui échoue : OneUptime le marque alors **Ne reçoit pas de notifications**. Si vous réinstallez l'application et vous connectez, cette entrée revient généralement, avec ses règles ; si vous n'utilisez plus l'appareil, supprimez l'entrée avec **Supprimer**.
 
 ## Dépannage
@@ -132,7 +134,7 @@ L'application n'a pas pu joindre `https://<your-oneuptime>/api/status`. Vérifie
 - Vérifiez que **Autoriser les notifications** est activé sous **Réglages → Notifications → OneUptime On-Call**, et qu'aucun mode de concentration ne retient les alertes.
 - Vérifiez que l'appareil figure sous **Notifications push** dans **Paramètres utilisateur → Méthodes de notification**, et envoyez-lui une **Notification de test**.
 - Si l'appareil est marqué **Ne reçoit pas de notifications**, ouvrez l'application en étant connecté. Elle enregistre à nouveau l'appareil ; voir [Quand un téléphone doit se réenregistrer](/docs/mobile-desktop-apps/faq-troubleshooting#quand-un-téléphone-doit-se-réenregistrer).
-- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Règles d'astreinte**.
+- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Comment me joindre**.
 - Sur un OneUptime auto-hébergé, vérifiez que votre serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).
 :::
 
@@ -144,7 +146,7 @@ Activez d'abord **Critical On-Call Alerts** dans l'application : iOS n'ajoute so
 Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Vérifiez que **Alertes critiques** est activé sous **Réglages → Notifications → OneUptime On-Call**, et que le volume de l'écran **Alarm sound** de l'application n'est pas trop bas.
 :::
 
-:::details Pas d'interrupteur Biometrics Login
+:::details Pas d'interrupteur Biometric Unlock
 L'interrupteur apparaît une fois Face ID ou Touch ID configuré sous **Réglages → Face ID et code** ou **Réglages → Touch ID et code**.
 :::
 

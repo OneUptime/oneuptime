@@ -6,6 +6,17 @@ import {
   readQualifiedTypeLine,
 } from "./LogExceptionText";
 import StackTraceParser, { ParsedStackTrace } from "./StackTraceParser";
+import {
+  ANR_EXCEPTION_MESSAGE,
+  ANR_EXCEPTION_TYPE,
+  HANG_EXCEPTION_MESSAGE,
+  HANG_EXCEPTION_TYPE,
+  MobileAppFaultKind,
+  getMobileAppFaultEventName,
+  getMobileAppFaultKind,
+  isMetricKitFaultEventName,
+} from "../../../Utils/Telemetry/MobileAppFaults";
+import { toReadableMetricKitStackTrace } from "../../../Utils/Telemetry/MetricKitCallStack";
 
 /**
  * Result of detecting an exception inside a single log record. Shaped to feed
@@ -18,7 +29,12 @@ export interface ExtractedLogException {
   exceptionType: string;
   stackTrace: string;
   parsedFrames: string; // JSON.stringify(StackFrame[]) or "[]"
-  escaped: boolean | null; // Path A may carry exception.escaped; Path B => null (unknown)
+  /*
+   * Path A may carry exception.escaped; Path B => null (unknown). A mobile
+   * app's crash, ANR or hang (MobileAppFaults) => true unless the record
+   * says.
+   */
+  escaped: boolean | null;
 }
 
 export interface LogExceptionExtractorInput {
@@ -93,6 +109,13 @@ const MAX_MESSAGE_LENGTH: number = 1024;
  * of times (LogExceptionText).
  */
 
+// The attributes Path A reads an exception from.
+const EXCEPTION_ATTRIBUTE_KEYS: ReadonlyArray<string> = [
+  "exception.stacktrace",
+  "exception.type",
+  "exception.message",
+];
+
 // Header parsers for deriving exceptionType + message from a raw body.
 const PYTHON_TRACEBACK_HEADER: RegExp = /^Traceback \(most recent call last\):/;
 /*
@@ -111,14 +134,40 @@ export default class LogExceptionExtractor {
     input: LogExceptionExtractorInput,
   ): ExtractedLogException | null {
     try {
+      // A mobile app's crash, ANR or hang, unhandled whatever it says.
+      const fault: MobileAppFaultKind | null = getMobileAppFaultKind(
+        input.attributes,
+      );
+      // An iOS app's MetricKit diagnostic, whose stack is JSON.
+      const isMetricKit: boolean = isMetricKitFaultEventName(
+        getMobileAppFaultEventName(input.attributes),
+      );
+
       /*
        * Path A — explicit OTel exception.* attributes. Always on, cheapest,
        * highest-signal (the app explicitly recorded an exception on the log).
        */
       const fromAttributes: ExtractedLogException | null =
-        LogExceptionExtractor.extractFromAttributes(input.attributes);
+        LogExceptionExtractor.extractFromAttributes(
+          input.attributes,
+          fault,
+          isMetricKit,
+        );
       if (fromAttributes) {
         return fromAttributes;
+      }
+
+      /*
+       * A crash, an ANR or a hang is an exception whatever its record
+       * carries: one with no exception.* attribute is read from its body,
+       * at any severity (the SDK may set none), and an ANR or a hang counts
+       * even with no stack trace at all.
+       */
+      if (fault) {
+        return LogExceptionExtractor.extractMobileAppFaultFromBody(
+          input.body,
+          fault,
+        );
       }
 
       // Path B — raw body scan. Gated to keep the hot path cheap.
@@ -134,19 +183,79 @@ export default class LogExceptionExtractor {
     }
   }
 
+  /**
+   * Whether a log record with these attributes and this severity could hold
+   * an exception, whatever its body says: it carries one of the exception.*
+   * attributes (whatever their values), it is a mobile app's crash, ANR or
+   * hang, or it is at Error or Fatal severity, where its body is scanned for
+   * a stack trace. extractFromLogRecord finds an exception in no record this
+   * says no to. Cheap - no body is read - so ingest asks it of every record
+   * before it keeps a copy of one (#10434). Never throws: unsure, it says yes.
+   */
+  public static mayHoldException(input: {
+    attributes: JSONObject;
+    severityNumber: number;
+  }): boolean {
+    try {
+      const attributes: JSONObject = input.attributes || {};
+
+      return (
+        isErrorOrFatalSeverity(input.severityNumber) ||
+        EXCEPTION_ATTRIBUTE_KEYS.some((key: string): boolean => {
+          return Object.prototype.hasOwnProperty.call(attributes, key);
+        }) ||
+        getMobileAppFaultKind(attributes) !== null
+      );
+    } catch {
+      return true;
+    }
+  }
+
   private static extractFromAttributes(
     attributes: JSONObject,
+    fault: MobileAppFaultKind | null,
+    isMetricKit: boolean = false,
   ): ExtractedLogException | null {
     if (!attributes) {
       return null;
     }
 
-    const stackTrace: string = asString(attributes["exception.stacktrace"]);
-    const exceptionType: string = asString(attributes["exception.type"]);
-    const message: string = asString(attributes["exception.message"]);
+    let stackTrace: string = asString(attributes["exception.stacktrace"]);
+    let exceptionType: string = asString(attributes["exception.type"]);
+    let message: string = asString(attributes["exception.message"]);
 
     if (!stackTrace && !exceptionType && !message) {
       return null;
+    }
+
+    /*
+     * An ANR, and an iOS hang, carry the main thread's stack and nothing
+     * else: name each, so it reads as what it is in Exceptions rather than
+     * as a row with no type and no message. A type or message the SDK did
+     * send wins.
+     */
+    if (fault === MobileAppFaultKind.Anr) {
+      exceptionType = exceptionType || ANR_EXCEPTION_TYPE;
+      message = message || ANR_EXCEPTION_MESSAGE;
+    }
+
+    if (fault === MobileAppFaultKind.Hang) {
+      exceptionType = exceptionType || HANG_EXCEPTION_TYPE;
+      message = message || HANG_EXCEPTION_MESSAGE;
+    }
+
+    /*
+     * A MetricKit crash's or hang's stack is Apple's call stack tree as
+     * JSON: drawn as the threads of a crash report instead, the one it is
+     * about first (MetricKitCallStack). A stack that is not such a tree is
+     * kept as sent.
+     */
+    if (isMetricKit && stackTrace && fault) {
+      stackTrace =
+        toReadableMetricKitStackTrace(
+          stackTrace,
+          fault === MobileAppFaultKind.Crash ? "crash" : "hang",
+        ) || stackTrace;
     }
 
     const clampedStack: string = clamp(
@@ -169,8 +278,71 @@ export default class LogExceptionExtractor {
       exceptionType: exceptionType,
       stackTrace: clampedStack,
       parsedFrames: parsedFrames,
-      escaped: toNullableBoolean(attributes["exception.escaped"]),
+      escaped: escapedFor(
+        toNullableBoolean(attributes["exception.escaped"]),
+        fault,
+      ),
     };
+  }
+
+  /*
+   * A crash, an ANR or a hang whose record holds no exception.* attribute:
+   * its body's stack trace when it has one. A crash with nothing to read is
+   * no exception - nothing says what was thrown - while an ANR or a hang
+   * still counts, as one with no stack, because that it happened is the
+   * fact.
+   */
+  private static extractMobileAppFaultFromBody(
+    body: string,
+    fault: MobileAppFaultKind,
+  ): ExtractedLogException | null {
+    const fromBody: ExtractedLogException | null =
+      LogExceptionExtractor.extractFromBody(body);
+
+    if (fault === MobileAppFaultKind.Anr || fault === MobileAppFaultKind.Hang) {
+      const isHang: boolean = fault === MobileAppFaultKind.Hang;
+
+      return {
+        message: isHang ? HANG_EXCEPTION_MESSAGE : ANR_EXCEPTION_MESSAGE,
+        exceptionType: isHang ? HANG_EXCEPTION_TYPE : ANR_EXCEPTION_TYPE,
+        stackTrace: fromBody?.stackTrace || "",
+        parsedFrames: fromBody?.parsedFrames || "[]",
+        escaped: true,
+      };
+    }
+
+    if (!fromBody) {
+      return null;
+    }
+
+    return { ...fromBody, escaped: true };
+  }
+
+  /*
+   * An extracted exception with another stack trace - an iOS crash's,
+   * symbolicated from its dSYMs (AppleSymbolication, #9922) - clamped as
+   * every stored stack trace is, and its frames parsed again from it. The
+   * exception given is not changed. Never throws.
+   */
+  public static withStackTrace(
+    extracted: ExtractedLogException,
+    stackTrace: string,
+  ): ExtractedLogException {
+    const clampedStack: string = clamp(
+      stackTrace,
+      MAX_STORED_STACK_TRACE_LENGTH,
+    );
+    let parsedFrames: string = "[]";
+
+    try {
+      parsedFrames = JSON.stringify(
+        StackTraceParser.parse(clampedStack).frames,
+      );
+    } catch {
+      parsedFrames = "[]";
+    }
+
+    return { ...extracted, stackTrace: clampedStack, parsedFrames };
   }
 
   /**
@@ -307,6 +479,21 @@ function asString(value: JSONValue | undefined): string {
     return value;
   }
   return "";
+}
+
+/*
+ * Whether an occurrence escaped (was unhandled): what the record says, and
+ * for a mobile app's crash, ANR or hang, which says nothing, yes.
+ */
+function escapedFor(
+  stated: boolean | null,
+  fault: MobileAppFaultKind | null,
+): boolean | null {
+  if (stated !== null) {
+    return stated;
+  }
+
+  return fault ? true : null;
 }
 
 function toNullableBoolean(value: JSONValue | undefined): boolean | null {

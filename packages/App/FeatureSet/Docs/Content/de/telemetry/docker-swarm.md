@@ -15,7 +15,7 @@ Der Agent besteht aus drei Containern, alle in einer `docker-compose.yml` defini
 
 1. **Collector**: ein OpenTelemetry Collector, der `docker_stats` für die Metriken jedes Containers liest, die Logdateien der Container verfolgt und die Datei mit dem Inventar-Snapshot verfolgt. Er versieht alles mit dem Namen Ihres Clusters (`docker.swarm.cluster.name`), die Metriken jedes Tasks zudem mit dessen Dienst und Knoten, und sendet es per OTLP an OneUptime.
 2. **Inventar-Poller**: ein kleiner Sidecar mit `curl` und `jq`, der alle 5 Minuten die API des Swarm-Managers abläuft (`/nodes`, `/services`, `/tasks`, `/networks`, `/secrets`, `/configs`, `/volumes`) und die Stacks aus dem Service-Label `com.docker.stack.namespace` ableitet. Er schreibt eine JSON-Zeile pro Objekt, die der Collector weiterleitet. Jede Minute liest er außerdem, ob jeder Knoten bereit ist und wie viele Replikate jeder Dienst will und ausführt, und schreibt das als Metriken (ab Version 0.161.3 der Dateien des Agents).
-3. **KI-Agent**: `oneuptime-docker-swarm-ai-agent`, der die `docker`-Befehle ausführt, um die OneUptime AI bittet, während sie einen Vorfall oder Alarm auf diesem Cluster untersucht. Er ist schreibgeschützt, sofern Sie keine Korrekturen erlauben (siehe [KI-Agent](#ki-agent)).
+3. **KI-Agent**: `oneuptime-docker-swarm-ai-agent`, der die `docker`-Befehle ausführt, um die OneUptime AI bittet, während sie einen Vorfall oder eine Warnung auf diesem Cluster untersucht. Er ist schreibgeschützt, sofern Sie keine Korrekturen erlauben (siehe [KI-Agent](#ki-agent)).
 
 ```mermaid title="Drei Container auf einem Manager-Knoten"
 flowchart TB
@@ -73,7 +73,7 @@ Legen Sie daneben eine Datei `.env` an. Sie enthält den Ingestion-Schlüssel; s
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,11 +111,12 @@ Das Installationsskript schreibt die ersten vier nach `/opt/oneuptime-docker-swa
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. Verwenden Sie `http://` und ihren Port, wenn die Instanz nur HTTP spricht. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | Nein | Der Name des Clusters in OneUptime und der Schlüssel, über den die Daten jedes Knotens zusammenfinden: an alles als Ressourcenattribut `docker.swarm.cluster.name` gehängt. Halten Sie ihn stabil: Eine spätere Änderung registriert einen zweiten Cluster. Standard ist `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | Nein | Der Name des Knotens, an die Metriken und Logs seiner Container als Ressourcenattribut `docker.swarm.node.name` gehängt, nach dem ein [Docker-Swarm-Monitor](/docs/monitor/docker-swarm-monitor#monitor-einstellungen) filtert. Das Installationsskript setzt ihn auf den Hostnamen des Knotens, wie `docker node ls` ihn anzeigt. Leer: Es wird kein Knotenname angehängt. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | Nein | Wie oft der Inventar-Poller einen Snapshot erstellt, in Sekunden. Standard ist `300`. |
 | `DOCKER_API_VERSION` | Nein | Die Version der Docker-Engine-API, die der Collector und der Inventar-Poller sprechen. Standardmäßig leer: Beide verwenden dann die eigene Version des Daemons, sodass jede Docker Engine ab 20.10 funktioniert. Setzen Sie sie nur, um eine Version festzulegen (siehe [Fehlerbehebung](#fehlerbehebung)). Der KI-Agent handelt sie aus, sofern Sie keine festlegen. |
+| `ONEUPTIME_LOG_OPERATOR_1` bis `ONEUPTIME_LOG_OPERATOR_5` | Nein | Eigene Collector-Operators, je einer als JSON, für ein Log-Format, das der Agent nicht liest. Siehe [Ein eigenes Log-Format lesen](#ein-eigenes-log-format-lesen). |
 
 Die eigenen Einstellungen des KI-Agents stehen unter [KI-Agent](#ki-agent).
 
@@ -162,6 +163,23 @@ processors:
 
 Der Collector liest seine Konfiguration nur beim Start: Führen Sie `docker compose restart oneuptime-docker-swarm-agent` aus. Der Cluster zeigt dann die Labels `team:platform` und `env:production`. Labels werden ohne Rücksicht auf Groß- und Kleinschreibung verglichen, daher wird ein vorhandenes Label `Production` wiederverwendet statt dupliziert, und der Agent entfernt nie ein Label, das jemand in OneUptime hinzugefügt hat.
 
+## Ein eigenes Log-Format lesen
+
+Der Agent liest die Stufen der Formate, die die meisten Programme schreiben. Für ein Format, das er nicht liest, etwa ein hauseigenes, geben Sie ihm bis zu fünf eigene Collector-Operators, jeden als JSON in `ONEUPTIME_LOG_OPERATOR_1` bis `ONEUPTIME_LOG_OPERATOR_5`. Sie laufen auf jeder Container-Logzeile, nachdem der Agent ihren Container und Stream gelesen hat, und bevor er die Stufe der Zeile liest. Um die Stufe einer Zeile zu setzen, schreiben Sie sie nach `attributes.severity_text`, als ein Wort, das der Agent liest, etwa `ERROR`, `warn` oder `critical`, und geben Sie die Zeile an `severity-router` weiter, den ersten Schritt des Agents. Ein Operator, der den Schweregrad selbst setzt, etwa ein `severity_parser`, wird überschrieben: Der Agent liest die Stufe jeder Zeile nach Ihren Operators.
+
+Für Zeilen wie `<<E>> payment failed`, deren Buchstabe die Stufe ist, führen Sie das Installationsskript mit gesetztem Operator aus:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+sh install.sh
+```
+
+Das Skript schreibt jeden Operator in einfachen Anführungszeichen in `.env` und prüft sie mit dem eigenen `validate` des Collectors, bevor es Ihre vorhandene `.env` ersetzt. Lehnt der Collector sie ab, bricht das Skript mit der Meldung des Collectors ab, und der Agent läuft mit dem weiter, was er hatte. Ein Operator, der in `.env` steht, bleibt dort, wenn Sie das Skript erneut ohne ihn ausführen; einer, der ein einfaches Anführungszeichen enthält, wird abgelehnt, da `.env` ihn nicht aufnehmen kann.
+
+Mit Docker Compose tragen Sie sie in die `.env` neben `docker-compose.yml` ein, jeden Wert in einfachen Anführungszeichen, und führen `docker compose up -d` aus. Der Dienst `oneuptime-docker-swarm-agent-config-check` führt zuerst dieselbe Prüfung aus, und der Agent startet nur, wenn sie erfolgreich ist.
+
+[Kubernetes-Agent](/docs/telemetry/kubernetes-agent#ein-eigenes-log-format-lesen) erklärt die Operators des Beispiels, die auch der Kubernetes-Agent annimmt.
+
 ## Als systemd-Dienst ausführen
 
 Um den Agent mit dem Knoten zu starten und bei einem Fehler neu zu starten, installieren Sie seine systemd-Unit. Sie geht davon aus, dass der Agent in `/opt/oneuptime-docker-swarm-agent` liegt, wo das Installationsskript ihn ablegt:
@@ -183,7 +201,7 @@ curl -fsSL https://oneuptime.com/install/docker-swarm-agent -o install.sh
 sh install.sh
 ```
 
-Das Skript schreibt `.env` aus Ihren Antworten neu. Es behält nur die Ziellisten des KI-Agents und das, was die KI tun darf (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`): Fügen Sie jede Variable, die Sie selbst gesetzt haben, wieder hinzu, etwa `DOCKER_API_VERSION`. Haben Sie KI-Korrekturen eingeschaltet? Führen Sie es als `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` aus, damit sie eingeschaltet bleiben. Haben Sie den KI-Agent weggelassen? Übergeben Sie erneut `--no-ai-agent`.
+Das Skript schreibt `.env` aus Ihren Antworten neu. Es behält nur die Ziellisten des KI-Agents, das, was die KI tun darf (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`), und Ihre Log-Operators (`ONEUPTIME_LOG_OPERATOR_1` bis `ONEUPTIME_LOG_OPERATOR_5`): Fügen Sie jede Variable, die Sie selbst gesetzt haben, wieder hinzu, etwa `DOCKER_API_VERSION`. Haben Sie KI-Korrekturen eingeschaltet? Führen Sie es als `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` aus, damit sie eingeschaltet bleiben. Haben Sie den KI-Agent weggelassen? Übergeben Sie erneut `--no-ai-agent`.
 
 Laden Sie mit Docker Compose die drei Dateien im Ordner des Agents erneut herunter (und nehmen Sie Ihre Änderungen an `docker-compose.yml` erneut vor), ziehen Sie dann die Images und starten Sie neu:
 
@@ -203,9 +221,9 @@ docker compose down
 
 ## KI-Agent
 
-Die `docker-compose.yml` des Swarms (und `install.sh`) führt außerdem den **Docker-Swarm-KI-Agent** aus: einen dritten Container, `oneuptime-docker-swarm-ai-agent` (Image `oneuptime/resource-ai-agent:release`), der die lesenden `docker`-Befehle ausführt, um die OneUptime AI bittet, während sie einen Vorfall oder Alarm auf diesem Cluster untersucht — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — und, nur wenn Sie es erlauben, Korrekturen anwendet, etwa einen rollierenden Neustart eines benannten Dienstes. Er liest dieselben `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` und `DOCKER_SWARM_CLUSTER_NAME` wie der Collector, bedient also genau diesen Cluster, und erscheint in OneUptime auf der Seite **KI → KI-Agent** des Clusters.
+Die `docker-compose.yml` des Swarms (und `install.sh`) führt außerdem den **Docker-Swarm-KI-Agent** aus: einen dritten Container, `oneuptime-docker-swarm-ai-agent` (Image `oneuptime/resource-ai-agent:release`), der die lesenden `docker`-Befehle ausführt, um die OneUptime AI bittet, während sie einen Vorfall oder eine Warnung auf diesem Cluster untersucht — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — und, nur wenn Sie es erlauben, Korrekturen anwendet, etwa einen rollierenden Neustart eines benannten Dienstes. Er liest dieselben `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` und `DOCKER_SWARM_CLUSTER_NAME` wie der Collector, bedient also genau diesen Cluster, und erscheint in OneUptime auf der Seite **KI → KI-Agent** des Clusters.
 
-- **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent verbunden ist, untersucht OneUptime AI Vorfälle und Alarme auf diesem Cluster mit ihm, und die **Übersicht** des Clusters zeigt den Status des Agents an. Zum Beenden setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
+- **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent verbunden ist, untersucht OneUptime AI Vorfälle und Warnungen auf diesem Cluster mit ihm, und die **Übersicht** des Clusters zeigt den Status des Agents an. Zum Beenden setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
 - Wie der Inventar-Poller **muss er auf einem Manager-Knoten laufen**: Befehle für Knoten, Dienste und Tasks gibt es nur auf Managern. Auf einem Worker führt er nichts aus und registriert sich nicht für den Cluster, bis der Knoten ein Manager ist (sein `/status` sagt, warum). Führen Sie einen pro Cluster aus.
 - Er ist **schreibgeschützt**, sofern Sie nicht `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env` setzen und `docker compose up -d` ausführen (oder `install.sh` damit ausführen; das Installationsskript schreibt `ONEUPTIME_AI_ALLOW_WRITES`, `ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`, `ONEUPTIME_AI_WRITE_TARGETS` und `ONEUPTIME_AI_PROTECTED_TARGETS` aus seiner Umgebung in `.env`, und ein erneuter Lauf behält für die letzten vier, was `.env` bereits enthält, sofern Sie die Variable nicht übergeben, auch leer); `ONEUPTIME_AI_WRITE_TARGETS` (Globs für Dienst- und Knotennamen, zum Beispiel `web_*,api_*`) begrenzt, was eine Korrektur antasten darf. `ONEUPTIME_AI_FIXES` in derselben `.env` legt fest, wie Korrekturen ablaufen — `ask-for-approval` (ein Mensch genehmigt jede), `automatic` oder `bypass-approval` —, und die Seite des KI-Agents zeigt es schreibgeschützt an ([Was die KI tun darf, vom Agent festgelegt](/docs/ai/infrastructure-ai-agents#was-die-ki-tun-darf-vom-agenten-festgelegt)). Einen Knoten zu leeren braucht immer die Genehmigung eines Menschen, unabhängig vom Modus.
 - Er läuft als root mit eingehängtem Docker-Socket, weil der Socket root gehört — und auf einem Manager kontrolliert, wer den Socket benutzen kann, den ganzen Swarm, ob `:ro` oder nicht. Die Befehlsrichtlinie des Agents ist die Grenze: Er erstellt oder entfernt nie Dienste oder Stacks, rührt nie Secrets oder Configs an und ändert nie sich selbst, den Collector, den Inventar-Poller oder irgendetwas in `ONEUPTIME_AI_PROTECTED_TARGETS` (Globs für Dienst- und Knotennamen).
@@ -225,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details Der Cluster erscheint nie
-Führen Sie zuerst das Diagnoseskript aus. Lesen Sie andernfalls die Logs des Collectors (`docker compose logs oneuptime-docker-swarm-agent`), prüfen Sie, ob `ONEUPTIME_SERVICE_TOKEN` und `ONEUPTIME_URL` in `.env` stimmen und ob der Knoten Ihre OneUptime-URL erreicht.
+Führen Sie zuerst das Diagnoseskript aus. Lesen Sie andernfalls die Logs des Collectors (`docker compose logs oneuptime-docker-swarm-agent`), prüfen Sie, ob `ONEUPTIME_INGESTION_KEY` und `ONEUPTIME_URL` in `.env` stimmen und ob der Knoten Ihre OneUptime-URL erreicht.
 :::
 
 :::details Es erscheint kein Inventar

@@ -2,7 +2,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import Card from "Common/UI/Components/Card/Card";
 import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
 import DictionaryOfStringsViewer from "Common/UI/Components/Dictionary/DictionaryOfStingsViewer";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ConditionsTable, {
   type Condition,
 } from "Common/UI/Components/ConditionsTable/ConditionsTable";
@@ -29,7 +29,11 @@ import ResourcePartDetailsCard, {
 
 export interface SummaryField {
   title: string;
-  value: string | ReactElement;
+  /*
+   * None - a reading the resource has not reported - and the card draws the
+   * quiet dash (InfoCard, ResourcePartDetailsCard, #8262).
+   */
+  value?: string | ReactElement | undefined;
   // What the value means, shown in an (i) tooltip beside the title.
   description?: string | undefined;
   // What the value's copy button copies, in a Details card; none without it.
@@ -77,7 +81,7 @@ const ResourceOverviewTab: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   if (props.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (

@@ -44,6 +44,17 @@ export enum LinkedResourceKind {
   Service = "Service",
   Host = "Host",
   KubernetesCluster = "KubernetesCluster",
+  DockerHost = "DockerHost",
+  PodmanHost = "PodmanHost",
+  ProxmoxCluster = "ProxmoxCluster",
+  OpenStackCloud = "OpenStackCloud",
+  VMwareVCenter = "VMwareVCenter",
+  XcpNgPool = "XcpNgPool",
+  CephCluster = "CephCluster",
+  StorageArray = "StorageArray",
+  DockerSwarmCluster = "DockerSwarmCluster",
+  DatabaseServer = "DatabaseServer",
+  CloudResource = "CloudResource",
 }
 
 export interface LinkedResource {
@@ -53,13 +64,24 @@ export interface LinkedResource {
 
 /**
  * The relation each kind is named by on Incident / Alert /
- * ScheduledMaintenance. All three models declare the same three relations, so
+ * ScheduledMaintenance. All three models declare each of these relations, so
  * one map serves all of them.
  */
 const QUERY_FIELD: Record<LinkedResourceKind, string> = {
   [LinkedResourceKind.Service]: "services",
   [LinkedResourceKind.Host]: "hosts",
   [LinkedResourceKind.KubernetesCluster]: "kubernetesClusters",
+  [LinkedResourceKind.DockerHost]: "dockerHosts",
+  [LinkedResourceKind.PodmanHost]: "podmanHosts",
+  [LinkedResourceKind.ProxmoxCluster]: "proxmoxClusters",
+  [LinkedResourceKind.OpenStackCloud]: "openStackClouds",
+  [LinkedResourceKind.VMwareVCenter]: "vmwareVCenters",
+  [LinkedResourceKind.XcpNgPool]: "xcpNgPools",
+  [LinkedResourceKind.CephCluster]: "cephClusters",
+  [LinkedResourceKind.StorageArray]: "storageArrays",
+  [LinkedResourceKind.DockerSwarmCluster]: "dockerSwarmClusters",
+  [LinkedResourceKind.DatabaseServer]: "databaseServers",
+  [LinkedResourceKind.CloudResource]: "cloudResources",
 };
 
 /*
@@ -76,6 +98,18 @@ const CREATE_FROM_RECORD_KIND: Record<
   [LinkedResourceKind.Host]: CreateFromRecordKind.Host,
   [LinkedResourceKind.KubernetesCluster]:
     CreateFromRecordKind.KubernetesCluster,
+  [LinkedResourceKind.DockerHost]: CreateFromRecordKind.DockerHost,
+  [LinkedResourceKind.PodmanHost]: CreateFromRecordKind.PodmanHost,
+  [LinkedResourceKind.ProxmoxCluster]: CreateFromRecordKind.ProxmoxCluster,
+  [LinkedResourceKind.OpenStackCloud]: CreateFromRecordKind.OpenStackCloud,
+  [LinkedResourceKind.VMwareVCenter]: CreateFromRecordKind.VMwareVCenter,
+  [LinkedResourceKind.XcpNgPool]: CreateFromRecordKind.XcpNgPool,
+  [LinkedResourceKind.CephCluster]: CreateFromRecordKind.CephCluster,
+  [LinkedResourceKind.StorageArray]: CreateFromRecordKind.StorageArray,
+  [LinkedResourceKind.DockerSwarmCluster]:
+    CreateFromRecordKind.DockerSwarmCluster,
+  [LinkedResourceKind.DatabaseServer]: CreateFromRecordKind.DatabaseServer,
+  [LinkedResourceKind.CloudResource]: CreateFromRecordKind.CloudResource,
 };
 
 export type GetCreateFromRecordForLinkedResourceFunction = (
@@ -127,6 +161,18 @@ const KIND_FOR_ENTITY_TYPE: Partial<Record<EntityType, LinkedResourceKind>> = {
   [EntityType.Service]: LinkedResourceKind.Service,
   [EntityType.Host]: LinkedResourceKind.Host,
   [EntityType.KubernetesCluster]: LinkedResourceKind.KubernetesCluster,
+  [EntityType.DockerHost]: LinkedResourceKind.DockerHost,
+  [EntityType.PodmanHost]: LinkedResourceKind.PodmanHost,
+  [EntityType.ProxmoxCluster]: LinkedResourceKind.ProxmoxCluster,
+  [EntityType.OpenStackCloud]: LinkedResourceKind.OpenStackCloud,
+  [EntityType.VMwareVCenter]: LinkedResourceKind.VMwareVCenter,
+  [EntityType.XcpNgPool]: LinkedResourceKind.XcpNgPool,
+  [EntityType.CephCluster]: LinkedResourceKind.CephCluster,
+  [EntityType.StorageArray]: LinkedResourceKind.StorageArray,
+  [EntityType.DockerSwarmCluster]: LinkedResourceKind.DockerSwarmCluster,
+  [EntityType.Database]: LinkedResourceKind.DatabaseServer,
+  [EntityType.DatabaseServer]: LinkedResourceKind.DatabaseServer,
+  [EntityType.CloudResource]: LinkedResourceKind.CloudResource,
 };
 
 export type GetLinkedResourceKindFunction = (
@@ -162,11 +208,6 @@ export const INVENTORY_LINKED_SIGNALS: ReadonlyArray<string> = [
   translationKey("maintenance windows"),
 ];
 
-// "incidents are raised..." starts a sentence, so its first letter is a capital.
-const capitalizeFirst: (text: string) => string = (text: string): string => {
-  return text.charAt(0).toLocaleUpperCase() + text.slice(1);
-};
-
 export type DescribeMissingLinkFunction = (
   entityType: string | undefined,
   signal: string,
@@ -177,6 +218,17 @@ export type DescribeMissingLinkFunction = (
  * What to tell someone looking at an item that can never have its own
  * incidents. `signal` is the plural noun for the page ("incidents",
  * "alerts", "maintenance windows").
+ *
+ * The signal opens the sentence as a term, and takes its capital from the
+ * Translator, which gives a term one where the filled sentence starts with
+ * it (#7772): "Alerts are raised against...". Nothing capitalises the
+ * sentence afterwards, so a signal that stopped being a term would read
+ * "alerts are raised..." and a test would see it.
+ *
+ * The item's type goes in the middle of the sentence, after "This", as a
+ * term cased the reader's way: "This Kubernetes pod does not carry its
+ * own", never a label's "A Kubernetes Pod", and no article that has to
+ * agree with the type ("A ESXi Host", "A IoT Device") (#7862).
  */
 export const describeMissingLink: DescribeMissingLinkFunction = (
   entityType: string | undefined,
@@ -189,21 +241,19 @@ export const describeMissingLink: DescribeMissingLinkFunction = (
   );
 
   if (!entityType) {
-    return capitalizeFirst(
-      translator.translateTemplate(
-        "{{signal}} are raised against services, hosts and Kubernetes clusters. This item does not carry its own — look at the service or host it belongs to, which you can find under Connections.",
-        { signal: signalTerm },
-      ),
+    return translator.translateTemplate(
+      "{{signal}} are raised against services, hosts and Kubernetes clusters. This item does not carry its own — look at the service or host it belongs to, which you can find under Connections.",
+      { signal: signalTerm },
     );
   }
 
-  return capitalizeFirst(
-    translator.translateTemplate(
-      "{{signal}} are raised against services, hosts and Kubernetes clusters. A {{type}} does not carry its own — look at the service or host it belongs to, which you can find under Connections.",
-      {
-        signal: signalTerm,
-        type: translatableTerm(getInventoryTypeLabel(entityType)),
-      },
-    ),
+  return translator.translateTemplate(
+    "{{signal}} are raised against services, hosts and Kubernetes clusters. This {{type}} does not carry its own — look at the service or host it belongs to, which you can find under Connections.",
+    {
+      signal: signalTerm,
+      type: translatableTerm(getInventoryTypeLabel(entityType), {
+        inSentence: true,
+      }),
+    },
   );
 };

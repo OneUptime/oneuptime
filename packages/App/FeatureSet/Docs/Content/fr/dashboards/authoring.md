@@ -11,7 +11,7 @@ Pour créer un tableau de bord, ouvrez **Produits → Tableaux de bord** et cliq
 
 ## Avant de commencer
 
-Les propriétaires et administrateurs du projet peuvent créer et modifier tous les tableaux de bord. Les autres ont besoin d'une autorisation d'équipe : `CreateDashboard` pour créer des tableaux de bord, et `EditDashboard` pour les modifier. Les membres et observateurs du projet peuvent lire les tableaux de bord sans l'une ni l'autre. Une personne qui ne peut pas modifier un tableau de bord ouvre quand même son menu **⋯**, où **Modifier le tableau de bord** est verrouillé et indique l'autorisation nécessaire.
+Les Propriétaires du projet et Administrateurs du projet peuvent créer et modifier tous les tableaux de bord. Les autres ont besoin d'une autorisation d'équipe : `CreateDashboard` pour créer des tableaux de bord, et `EditDashboard` pour les modifier. Les Membres du projet et les Lecteurs du projet peuvent lire les tableaux de bord sans l'une ni l'autre. Une personne qui ne peut pas modifier un tableau de bord ouvre quand même son menu **⋯**, où **Modifier le tableau de bord** est verrouillé et indique l'autorisation nécessaire.
 
 ## Créer le tableau de bord
 
@@ -37,11 +37,13 @@ Les modèles, selon la catégorie sous laquelle le sélecteur les range :
 
 | Catégorie | Modèles |
 | --- | --- |
-| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Réponse aux incidents | Incident Dashboard, Alert Dashboard |
-| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recommandés** contient Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard et Metrics Dashboard. Un modèle est un point de départ, pas un lien : une fois le tableau de bord créé, modifiez-le comme vous voulez. Le modèle ne le met plus à jour ensuite.
+
+Chaque modèle d'infrastructure n'affiche que son propre genre de ressource, par le [Type de ressource](/docs/dashboards/variables#telemetry-attribute) de sa variable : un Docker Swarm Dashboard dans un projet sans swarm reste vide, et le dit, plutôt que d'afficher les conteneurs et les journaux de tout le reste.
 
 ## Modifier et enregistrer
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Vos modifications ne concernent que vous tant que vous ne les enregistrez pas. Rien n'est enregistré pendant la modification, donc les autres continuent de voir le tableau de bord tel qu'il était.
+Vos modifications ne concernent que vous tant que vous ne les enregistrez pas. Rien n'est enregistré pendant la modification, donc les autres continuent de voir le tableau de bord tel qu'il était. Dès que vous changez quelque chose, la barre d'outils affiche **Modifications non enregistrées** à la place de **Modification**.
 
 - **Enregistrer les modifications** enregistre les widgets, leurs places et leurs tailles, les variables, ainsi que la période et l'actualisation automatique par défaut, tout à la fois, et revient en lecture. Si l'enregistrement est refusé, par exemple parce que vous avez perdu l'autorisation entre-temps, vous restez en modification avec vos changements, et la raison s'affiche au-dessus de la grille.
-- **Annuler** demande d'abord, car cela jette vos modifications : **Annuler les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
+- **Annuler** revient en mode lecture. Si vous avez changé quelque chose, il demande d'abord, car cela jette vos modifications : **Annuler les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
+
+Quitter le tableau de bord avec des modifications non enregistrées demande aussi d'abord. Un lien du menu latéral, du fil d'Ariane ou de la barre supérieure, ou les boutons Précédent et Suivant de votre navigateur, ouvrent **Quitter sans enregistrer ?** avec trois choix : **Enregistrer les modifications** enregistre le tableau de bord puis poursuit vers la page que vous ouvriez, **Continuer la modification** reste sur le tableau de bord avec vos modifications, et **Annuler les modifications** poursuit sans enregistrer. Si l'enregistrement est refusé, vous restez sur le tableau de bord, et la question dit pourquoi. Fermer ou recharger l'onglet demande confirmation dans la boîte de dialogue de votre navigateur. Un tableau de bord ouvert en modification et laissé tel quel ne demande rien, pas plus qu'un tableau de bord que vous venez d'enregistrer.
 
 Pendant la modification, l'actualisation automatique est en pause, et une plage temporelle zoomée revient à la plage que vous aviez choisie.
 
@@ -76,7 +80,7 @@ Cliquez dessus. Le widget se place au premier emplacement libre de la grille qui
 
 ### Définir ce qu'il affiche
 
-La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Terminé**.
+La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour annuler les modifications de ce widget.
 
 ### Le mettre en place
 
@@ -132,7 +136,13 @@ Le zoom ne fonctionne qu'en lecture ; en modification, faire glisser déplace et
 
 ## Plein écran
 
-**⋯ → Plein écran** affiche les widgets du tableau de bord sur tout l'écran, pour un affichage mural ou une réunion. Appuyez sur Échap pour en sortir.
+Le plein écran affiche le tableau de bord seul, sur tout l'écran : sa barre d'outils et ses widgets, sans la barre supérieure, le menu latéral ni le fil d'Ariane autour. Tout fonctionne comme sur la page du tableau de bord, et pour les mêmes personnes : la modification, l'ajout et la suppression de widgets, la plage temporelle, l'actualisation automatique et les variables.
+
+- **Plein écran**, le bouton carré au bout de la barre d'outils du tableau de bord, ou **⋯ → Plein écran** affiche le tableau de bord en plein écran. Votre navigateur passe aussi en plein écran, là où il le permet.
+- **Ouvrir dans un nouvel onglet**, dans le menu **⋯** du tableau de bord ou dans le menu **⋯** d'une ligne de la liste **Tableaux de bord**, ouvre le tableau de bord en plein écran dans un onglet à part. Dans cet onglet, **Remplir l'écran** met aussi votre navigateur en plein écran.
+- **Quitter le plein écran**, ou Échap, revient à la page du tableau de bord et fait aussi quitter le plein écran à votre navigateur. Après **Remplir l'écran**, le premier Échap fait seulement quitter le plein écran à votre navigateur.
+
+Un tableau de bord en plein écran a sa propre adresse, qui se termine par `?view=full-screen` : ajoutez-la à vos favoris ou ouvrez-la sur un écran mural, et le tableau de bord s'ouvre en plein écran. Pour afficher plusieurs tableaux de bord l'un après l'autre sur un écran, utilisez une [playlist](/docs/dashboards/playlists).
 
 ## Conseils pour des tableaux de bord qui vieillissent bien
 

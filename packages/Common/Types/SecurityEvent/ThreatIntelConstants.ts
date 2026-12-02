@@ -71,12 +71,67 @@ export enum ThreatIntelIndicatorType {
 }
 
 /*
+ * HOW WIDE AN ADDRESS RANGE A FEED'S INDICATOR MAY BE (#11518).
+ *
+ * An indicator of type ipv4-addr or ipv6-addr may name a range rather than
+ * one address - "198.51.100.0/24", as a list writes it, or STIX's
+ * [ipv4-addr:value ISSUBSET '198.51.100.0/24'] - and every address inside
+ * it matches it. A range wider than these lengths - a stray 0.0.0.0/0, or
+ * the 224.0.0.0/3 of reserved and multicast space a bogon list carries -
+ * would match a great part of the internet, every event of a project at
+ * once: it is skipped where it is read, counted in the feed's Last Poll
+ * Summary, and never matched, whenever it was stored.
+ */
+export const THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH: number = 8;
+export const THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH: number = 16;
+
+/*
  * A STIX indicator's id (indicator--<uuid>), which a TAXII feed's
  * indicators carry; a list's or Google SecOps's carry their source's name
  * instead, and are not called STIX indicators.
  */
 export function isStixIndicatorId(id: string | undefined): boolean {
   return typeof id === "string" && id.startsWith("indicator--");
+}
+
+/*
+ * WHAT STANDS IN PLACE OF A FEED'S INDICATOR ONCE THE PERSON IT MATCHED IS
+ * ERASED (#11230).
+ *
+ * A feed can list a person's email address. The finding about the match,
+ * the events the ingest-time enricher stamped, the case detection and the
+ * case it opened, and the alert or incident it opened, each named the
+ * feed's indicator: by its id (a STIX indicator's "indicator--<uuid>"), and
+ * by the indicator's own name. The feed keeps the address in clear beside
+ * both for as long as it lists it - and a public feed lists it for anyone -
+ * so following either named the person an erasure had taken out, with
+ * nothing to guess.
+ *
+ * So an erasure puts this in the indicator id's place: "[INDICATOR:", the
+ * keyed fingerprint of the match once the person is out of it - the one
+ * the feed's alert and case detection are deduped by, a key of the
+ * project's own over the token (Server/Utils/SecurityEvent/
+ * DetectionFingerprint) - and "]". It says that one of the feed's
+ * indicators matched, and the feed is still named beside it, but not which
+ * indicator. The same match says the same token in each place, so the
+ * finding, its events, its case detection and its alert still point at
+ * each other. It never holds sixteen digits, a card number's shape.
+ */
+export const ERASED_INDICATOR_ID_PREFIX: string = "[INDICATOR:";
+export const ERASED_INDICATOR_ID_SUFFIX: string = "]";
+
+// "[INDICATOR:" and 16 lowercase hex characters: a detection fingerprint's.
+export const ERASED_INDICATOR_ID_PATTERN: RegExp =
+  /^\[INDICATOR:[0-9a-f]{16}\]$/;
+
+// The id that takes a feed indicator's place, made of the match's keyed fingerprint.
+export function toErasedIndicatorId(fingerprint: string): string {
+  return `${ERASED_INDICATOR_ID_PREFIX}${fingerprint}${ERASED_INDICATOR_ID_SUFFIX}`;
+}
+
+// Whether an indicator id is one an erasure put in place of the feed's own.
+export function isErasedIndicatorId(id: string | undefined | null): boolean {
+  return typeof id === "string" && ERASED_INDICATOR_ID_PATTERN.test(id);
 }
 
 /*
@@ -104,6 +159,28 @@ export function ocsfSeverityForConfidence(confidence: number): OcsfSeverity {
 
   return OcsfSeverity.Low;
 }
+
+/*
+ * WHAT AN ERASED PERSON'S THREAT INTEL MATCH KEEPS OF THE INDICATOR'S
+ * CONFIDENCE (#11447): nothing.
+ *
+ * A feed scores each of its indicators, and keeps the score beside the
+ * address it lists in clear. In a small feed whose few email addresses
+ * each have their own score - an internal STIX feed of a handful of
+ * accounts - the feed, the indicator's type and the score left an erased
+ * person's match pointing at one address. A coarser band of the score
+ * (low, medium, high) does the same whenever each address's score falls in
+ * a band of its own, and the severity a match takes from its score is
+ * exactly such a band (ocsfSeverityForConfidence). So an erasure drops the
+ * score from the person's records - the Detection Finding's
+ * oneuptime.threat.confidence, the events' threat.confidence stamp, the
+ * "confidence 80" of a description - and gives the person's finding and
+ * detection the severity a match on an unscored indicator reads: the same
+ * for every erased match, so it narrows nothing. The feed and the
+ * indicator's type stay.
+ */
+export const ERASED_THREAT_INTEL_SEVERITY: OcsfSeverity =
+  ocsfSeverityForConfidence(0);
 
 /*
  * Save-time bounds for ThreatIntelFeed.minimumConfidence — one home for

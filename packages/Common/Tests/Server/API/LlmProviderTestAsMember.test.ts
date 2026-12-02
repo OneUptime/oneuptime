@@ -179,8 +179,8 @@ const CUSTOMER_REFUSAL: string =
   "You do not have permissions to select on - isGlobalLlm";
 
 const TESTERS: Array<[string, Array<Permission>]> = [
-  ["a project owner", [Permission.ProjectOwner]],
-  ["a project admin", [Permission.ProjectAdmin]],
+  ["a Project Owner", [Permission.ProjectOwner]],
+  ["a Project Admin", [Permission.ProjectAdmin]],
   ["a project member", [Permission.ProjectMember]],
   ["a settings admin", [Permission.SettingsAdmin]],
   ["a settings member", [Permission.SettingsMember]],
@@ -420,6 +420,11 @@ describe("Test, on the customer's own provider: whoever may change it tests it",
         success: true,
         supportsToolCalling: true,
         message: CONNECTED,
+        /*
+         * What went over the wire (#7080): none here, where LLMService is
+         * mocked and nothing is sent (LlmProviderTestExchanges covers it).
+         */
+        exchanges: [],
       });
 
       const request: LLMCompletionRequest = sentRequests()[0]!;

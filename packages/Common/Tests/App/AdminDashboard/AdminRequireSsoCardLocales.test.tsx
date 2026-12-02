@@ -22,12 +22,17 @@ import path from "path";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
+import API from "../../../UI/Utils/API/API";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
+import { SESSIONS_WITHOUT_SSO_ROUTE } from "../../../Types/SSO/SessionsWithoutSso";
 
 /*
  * Admin Dashboard > Settings > Single Sign-On's Require SSO card, in every
  * language.
  *
- * The instance-wide "Require SSO for Login" switch is on the page in every
+ * The instance-wide "Require SSO to Sign In" switch is on the page in every
  * edition, under the SAML and OIDC providers it depends on (it was on
  * Settings > Authentication), and it asks before it requires SSO. Its
  * strings reach the screen through components that look each one up by its
@@ -106,6 +111,7 @@ import {
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import ObjectID from "../../../Types/ObjectID";
 import UserUtil from "../../../UI/Utils/User";
+import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
   __dirname,
@@ -120,29 +126,12 @@ const LOCALES_DIR: string = path.join(
   "Locales",
 );
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...ADMIN_DASHBOARD_LANGUAGES];
 
 const CARD_TITLE: string = "Require SSO";
 const CARD_DESCRIPTION: string =
   "Before you require SSO, sign in with a provider using Test Sign-in in its row.";
-const SWITCH_TITLE: string = "Require SSO for Login";
+const SWITCH_TITLE: string = "Require SSO to Sign In";
 // The switch's sentence while SSO is not required.
 const SWITCH_NOTE: string =
   "People can sign in with a password, a passkey or SSO.";
@@ -316,6 +305,22 @@ describe("Settings > Single Sign-On: the Require SSO card in every language", ()
     });
 
     getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
+
+    /*
+     * While SSO is required the card asks who is still signed in without it
+     * (SessionsWithoutSso, #6116): nobody, here.
+     */
+    getJestSpyOn(API, "fetch").mockImplementation(
+      async (options: unknown): Promise<unknown> => {
+        const url: string = String((options as { url: unknown }).url);
+
+        if (url.endsWith(SESSIONS_WITHOUT_SSO_ROUTE)) {
+          return new HTTPResponse<JSONObject>(200, { peopleCount: 0 }, {});
+        }
+
+        return new HTTPErrorResponse(500, { message: "Not in this test." }, {});
+      },
+    );
   });
 
   afterEach(() => {

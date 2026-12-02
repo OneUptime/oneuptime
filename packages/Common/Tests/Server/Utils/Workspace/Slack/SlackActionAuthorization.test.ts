@@ -221,7 +221,7 @@ beforeEach((): void => {
   jest.spyOn(Response, "sendErrorResponse").mockImplementation(() => {});
   directMessageSpy = jest
     .spyOn(SlackUtil, "sendDirectMessageToUser")
-    .mockResolvedValue();
+    .mockResolvedValue(null);
   ephemeralSpy = jest
     .spyOn(SlackUtil, "sendEphemeralMessageToChannel")
     .mockResolvedValue();
@@ -431,8 +431,9 @@ const writeCases: Array<WriteCase> = [
     },
   },
   {
-    name: "mark a scheduled maintenance event as ongoing",
-    refusal: "mark this scheduled maintenance event as ongoing",
+    // A maintenance event, as the model has named it since #6817.
+    name: "mark a maintenance event as ongoing",
+    refusal: "mark this maintenance event as ongoing",
     mutation: (): AnySpy => {
       return jest.spyOn(
         ScheduledMaintenanceStateTimelineService,
@@ -447,7 +448,7 @@ const writeCases: Array<WriteCase> = [
   },
   {
     name: "post a public scheduled maintenance note",
-    refusal: "add a public note to this scheduled maintenance event",
+    refusal: "add a public note to this maintenance event",
     mutation: (): AnySpy => {
       return jest.spyOn(
         ScheduledMaintenancePublicNoteService,
@@ -464,8 +465,8 @@ const writeCases: Array<WriteCase> = [
     },
   },
   {
-    name: "create a scheduled maintenance event",
-    refusal: "create a scheduled maintenance event",
+    name: "create a maintenance event",
+    refusal: "create a maintenance event",
     mutation: (): AnySpy => {
       return jest.spyOn(ScheduledMaintenanceService, "create") as AnySpy;
     },
@@ -689,7 +690,7 @@ describe("Slack interactive actions still work for members who hold the permissi
 
     expect(resolveSpy).not.toHaveBeenCalled();
     expect(channelAnswerTexts()[0]).toContain(
-      "You do not have permission to resolve this incident: your access in this project does not include this incident. Ask a project admin for access to it.",
+      "You do not have permission to resolve this incident: your access in this project does not include this incident. Ask a Project Admin for access to it.",
     );
     expect(channelAnswerTexts()[0]).not.toContain("not found");
   });

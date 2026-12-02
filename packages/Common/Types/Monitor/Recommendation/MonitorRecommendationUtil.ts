@@ -4,6 +4,7 @@ import MetricQueryConfigData from "../../Metrics/MetricQueryConfigData";
 import MetricFormulaConfigData from "../../Metrics/MetricFormulaConfigData";
 import MonitorStep from "../MonitorStep";
 import { MonitorStepExceptionMonitorUtil } from "../MonitorStepExceptionMonitor";
+import { MonitorStepTraceMonitorUtil } from "../MonitorStepTraceMonitor";
 import MonitorSteps from "../MonitorSteps";
 import MonitorCriteriaInstance from "../MonitorCriteriaInstance";
 import { CriteriaIncident } from "../CriteriaIncident";
@@ -13,24 +14,32 @@ import { DATA_STORE_ID_SCOPE_ATTRIBUTE } from "../DataObservabilityAlertTemplate
 import { DATA_PIPELINE_ID_SCOPE_ATTRIBUTE } from "../DataPipelineAlertTemplates";
 import { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE } from "../KubernetesEventAlertTemplates";
 import { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE } from "../ProxmoxNotificationAlertTemplates";
+import { XCP_NG_POOL_ID_LOG_ATTRIBUTE } from "../XcpNgEventAlertTemplates";
 import { OPENSTACK_CLOUD_LOG_ATTRIBUTE } from "../../../Utils/OpenStack/OpenStackLogs";
+import { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE } from "../StorageArrayLogAlertTemplates";
+import { ManagedDeviceCheckInAttribute } from "../../DeviceManagement/ManagedDeviceCheckIn";
 
 // The query filters that name the one resource a metric step watches.
 const ATTRIBUTE_SCOPES: ReadonlyArray<string> = [
   DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
   DATA_STORE_ID_SCOPE_ATTRIBUTE,
   DATA_PIPELINE_ID_SCOPE_ATTRIBUTE,
+  // A device management connection's devices' check-ins (#9835).
+  ManagedDeviceCheckInAttribute.ConnectionId,
 ];
 
 /*
  * The log attributes that name the resource a recommended Logs monitor
  * watches: a Kubernetes cluster's warning events, a Proxmox cluster's own
- * notifications, an OpenStack cloud's service logs.
+ * notifications, an OpenStack cloud's service logs, a storage array's own
+ * alerts.
  */
 const LOG_SCOPE_RESOURCE_ATTRIBUTES: ReadonlyArray<string> = [
   KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE,
   PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE,
   OPENSTACK_CLOUD_LOG_ATTRIBUTE,
+  XCP_NG_POOL_ID_LOG_ATTRIBUTE,
+  STORAGE_ARRAY_NAME_LOG_ATTRIBUTE,
 ];
 import MonitorRecommendationSeverityMapper from "./MonitorRecommendationSeverityMapper";
 import {
@@ -48,7 +57,9 @@ import {
  * Infrastructure configs carry a metric view plus a named resource
  * identifier. RUM uses generic metric, trace and exception configs, where the
  * application id lives in `telemetryServiceIds`. Databases use generic metric
- * configs scoped by an `oneuptime.database.server.id` query filter. A
+ * configs scoped by an `oneuptime.database.server.id` query filter, and cloud
+ * resources by the attributes their metrics are stored with, naming the
+ * resource's row in each query's event scope. A
  * Kubernetes cluster's warning events are a Logs config scoped by the
  * `resource.k8s.cluster.name` attribute. The optional fields below are the
  * stable query inputs that distinguish those shapes.
@@ -60,15 +71,21 @@ interface RecommendationMonitorStepConfig {
   hostIdentifier?: string | undefined;
   fleetIdentifier?: string | undefined;
   arrayIdentifier?: string | undefined;
+  // An XCP-ng pool's XAPI UUID.
+  poolIdentifier?: string | undefined;
   telemetryServiceIds?: Array<ObjectID | string> | undefined;
   metricViewConfig?: MetricsViewConfig | undefined;
   rollingTime?: unknown;
+  aggregatesWholeWindow?: unknown;
+  judgeLatestReading?: unknown;
   attributes?: Record<string, unknown> | undefined;
   spanStatuses?: Array<unknown> | undefined;
   spanName?: string | undefined;
   entityKeys?: Array<string> | undefined;
   lastXSecondsOfSpans?: number | undefined;
   exceptionTypes?: Array<string> | undefined;
+  excludedExceptionTypes?: Array<string> | undefined;
+  unhandledOnly?: boolean | undefined;
   environments?: Array<string> | undefined;
   message?: string | undefined;
   includeResolved?: boolean | undefined;
@@ -424,8 +441,10 @@ export default class MonitorRecommendationUtil {
       config.hostIdentifier ||
       config.fleetIdentifier ||
       config.arrayIdentifier ||
+      config.poolIdentifier ||
       this.getTelemetryResourceIdentifier(config) ||
       this.getAttributeScopedResourceIdentifier(config) ||
+      this.getEventScopedResourceIdentifier(config) ||
       this.getLogScopedResourceIdentifier(configKind, config) ||
       "";
 
@@ -474,7 +493,11 @@ export default class MonitorRecommendationUtil {
       metricAliases: metricAliases.sort(),
       queryAttributes: queryAttributes.sort(),
       criteriaFilters: this.getCriteriaFilterKeys(monitorStep).sort(),
-      configValues: this.getConfigValues(configKind, config).sort(),
+      configValues: this.getConfigValues(
+        configKind,
+        config,
+        resourceIdentifier,
+      ).sort(),
     };
   }
 
@@ -503,6 +526,7 @@ export default class MonitorRecommendationUtil {
       "proxmoxMonitor",
       "openstackMonitor",
       "vmwareMonitor",
+      "xcpNgMonitor",
       "cephMonitor",
       "storageArrayMonitor",
       "iotMonitor",
@@ -574,6 +598,39 @@ export default class MonitorRecommendationUtil {
   }
 
   /*
+   * The cloud resource a metric step names in its queries' event scope
+   * (eventScope.cloudResourceId): a cloud resource's recommended monitors
+   * (CloudAlertTemplates) and the ones built from its Metrics page. Their
+   * filter - the namespace, dimensions, account and region the cloud
+   * reports the resource under - is already part of the fingerprint
+   * through `queryAttributes`; this makes the step's resource as explicit
+   * as a database's, by the row it is about. Deduped and sorted, as above.
+   */
+  private static getEventScopedResourceIdentifier(
+    config: RecommendationMonitorStepConfig,
+  ): string {
+    const values: Set<string> = new Set<string>();
+
+    for (const queryConfig of config.metricViewConfig?.queryConfigs || []) {
+      const eventScope: unknown = queryConfig?.eventScope;
+
+      if (!eventScope || typeof eventScope !== "object") {
+        continue;
+      }
+
+      const value: unknown = (eventScope as Record<string, unknown>)[
+        "cloudResourceId"
+      ];
+
+      if (typeof value === "string" && value.trim()) {
+        values.add(value.trim());
+      }
+    }
+
+    return Array.from(values).sort().join(",");
+  }
+
+  /*
    * The cluster a Logs step is scoped to by its attribute filter - a
    * Kubernetes cluster's warning events (KubernetesEventAlertTemplates), a
    * Proxmox cluster's own notifications (ProxmoxNotificationAlertTemplates).
@@ -610,11 +667,59 @@ export default class MonitorRecommendationUtil {
   private static getConfigValues(
     configKind: string,
     config: RecommendationMonitorStepConfig,
+    resourceIdentifier: string,
   ): Array<string> {
     const values: Array<string> = [];
 
     if (config.metricViewConfig) {
       values.push(`rollingTime=${String(config.rollingTime ?? "")}`);
+
+      /*
+       * A window read whole is a different monitor from the same queries
+       * read a minute at a time (MonitorStepMetricMonitor
+       * .aggregatesWholeWindow). Said only when it is, so every other
+       * metric step fingerprints exactly as before.
+       */
+      if (config.aggregatesWholeWindow === true) {
+        values.push("aggregatesWholeWindow=true");
+      }
+
+      /*
+       * So is a step that judges each series on its latest reading
+       * (judgeLatestReading): a managed device's check-ins judged over the
+       * whole window would alert an hour late. Said only when it is.
+       */
+      if (config.judgeLatestReading === true) {
+        values.push("judgeLatestReading=true");
+      }
+
+      /*
+       * A fleet-scoped metric monitor has no single-resource identifier
+       * (`resourceIdentifier === ""`) and instead groups by the entity
+       * identity attribute (e.g. `resource.host.name`,
+       * `resource.k8s.cluster.name`, `oneuptime.database.server.id`).
+       * Recording the group-by keys here ONLY when `resourceIdentifier` is
+       * empty keeps every existing single-resource fingerprint unchanged while
+       * distinguishing fleet-grouped monitors from ungrouped ones (#11672).
+       */
+      if (!resourceIdentifier) {
+        const groupByKeys: Set<string> = new Set<string>();
+        for (const queryConfig of config.metricViewConfig.queryConfigs || []) {
+          for (const key of queryConfig.metricQueryData?.groupByAttributeKeys ||
+            []) {
+            const trimmed: string = key.trim();
+            if (trimmed) {
+              groupByKeys.add(trimmed);
+            }
+          }
+        }
+
+        if (groupByKeys.size > 0) {
+          values.push(
+            `fleetGroupBy=${Array.from(groupByKeys).sort().join(",")}`,
+          );
+        }
+      }
     }
 
     if (configKind === "traceMonitor") {
@@ -625,6 +730,23 @@ export default class MonitorRecommendationUtil {
         `entityKeys=${(config.entityKeys || []).slice().sort().join(",")}`,
         `lastXSecondsOfSpans=${String(config.lastXSecondsOfSpans ?? "")}`,
       );
+
+      /*
+       * One alert per group (#9711): a monitor that counts every span of
+       * an app does not cover Device Stopped Reporting, which counts them
+       * per install. Written only when set, so every ungrouped step
+       * fingerprints exactly as before.
+       */
+      const groupByAttributes: Array<string> =
+        MonitorStepTraceMonitorUtil.getGroupByAttributes({
+          groupByAttributes: config.groupByAttributes,
+        });
+
+      if (groupByAttributes.length > 0) {
+        values.push(
+          `groupByAttributes=${groupByAttributes.slice().sort().join(",")}`,
+        );
+      }
     }
 
     if (configKind === "exceptionMonitor") {
@@ -647,6 +769,27 @@ export default class MonitorRecommendationUtil {
           config.lastXSecondsOfExceptions ?? "",
         )}`,
       );
+
+      /*
+       * Unhandled only, and the types left out (#9713): a monitor that
+       * counts every exception does not cover App Crashes, which counts the
+       * unhandled ones less ANRs and hangs. Written only when set, so every
+       * step without them fingerprints exactly as before.
+       */
+      const excludedExceptionTypes: Array<string> =
+        MonitorStepExceptionMonitorUtil.normalizeExceptionTypes(
+          config.excludedExceptionTypes,
+        );
+
+      if (excludedExceptionTypes.length > 0) {
+        values.push(
+          `excludedExceptionTypes=${excludedExceptionTypes.sort().join(",")}`,
+        );
+      }
+
+      if (MonitorStepExceptionMonitorUtil.isUnhandledOnly(config)) {
+        values.push("unhandledOnly=true");
+      }
     }
 
     /*
@@ -842,13 +985,17 @@ export default class MonitorRecommendationUtil {
     }
 
     for (const recommendation of data.recommendations) {
-      const fingerprint: string | undefined =
-        this.getSerializedFingerprintForRecommendation({
+      const fingerprints: Array<string> =
+        this.getSerializedFingerprintsForRecommendation({
           recommendation: recommendation,
           args: data.args,
         });
 
-      if (fingerprint && existingFingerprints.has(fingerprint)) {
+      if (
+        fingerprints.some((fingerprint: string): boolean => {
+          return existingFingerprints.has(fingerprint);
+        })
+      ) {
         covered.add(recommendation.recommendationId);
       }
     }
@@ -879,12 +1026,34 @@ export default class MonitorRecommendationUtil {
     }>;
     args: MonitorRecommendationArgs;
   }): Map<string, ObjectID> {
+    return this.getCoveredRecommendationMonitorIdsByFingerprint({
+      recommendations: data.recommendations,
+      monitorIdByFingerprint: this.getMonitorIdByFingerprint(
+        data.existingMonitors,
+      ),
+      args: data.args,
+    });
+  }
+
+  /*
+   * Every existing monitor's steps, by serialized fingerprint: the first
+   * monitor of each (see getCoveredRecommendationMonitorIds). Built once and
+   * asked once per resource by a page that lists many resources' coverage
+   * (a cloud account's Recommendations), rather than fingerprinting every
+   * monitor again for each of them.
+   */
+  public static getMonitorIdByFingerprint(
+    existingMonitors: Array<{
+      monitorId: ObjectID;
+      monitorSteps: Array<MonitorStep>;
+    }>,
+  ): Map<string, ObjectID> {
     const monitorIdByFingerprint: Map<string, ObjectID> = new Map<
       string,
       ObjectID
     >();
 
-    for (const existingMonitor of data.existingMonitors) {
+    for (const existingMonitor of existingMonitors) {
       for (const monitorStep of existingMonitor.monitorSteps) {
         const fingerprint: MonitorRecommendationFingerprint | undefined =
           this.getFingerprintFromMonitorStep(monitorStep);
@@ -901,6 +1070,18 @@ export default class MonitorRecommendationUtil {
       }
     }
 
+    return monitorIdByFingerprint;
+  }
+
+  // One resource's covered recommendations, against a map built once.
+  public static getCoveredRecommendationMonitorIdsByFingerprint(data: {
+    recommendations: Array<MonitorRecommendation>;
+    monitorIdByFingerprint: Map<string, ObjectID>;
+    args: MonitorRecommendationArgs;
+  }): Map<string, ObjectID> {
+    const monitorIdByFingerprint: Map<string, ObjectID> =
+      data.monitorIdByFingerprint;
+
     const covered: Map<string, ObjectID> = new Map<string, ObjectID>();
 
     if (monitorIdByFingerprint.size === 0) {
@@ -908,21 +1089,23 @@ export default class MonitorRecommendationUtil {
     }
 
     for (const recommendation of data.recommendations) {
-      const fingerprint: string | undefined =
-        this.getSerializedFingerprintForRecommendation({
+      /*
+       * Its own step first, then the others a monitor made from it may
+       * have: the monitor it would make now, when there is one.
+       */
+      for (const fingerprint of this.getSerializedFingerprintsForRecommendation(
+        {
           recommendation: recommendation,
           args: data.args,
-        });
+        },
+      )) {
+        const monitorId: ObjectID | undefined =
+          monitorIdByFingerprint.get(fingerprint);
 
-      if (!fingerprint) {
-        continue;
-      }
-
-      const monitorId: ObjectID | undefined =
-        monitorIdByFingerprint.get(fingerprint);
-
-      if (monitorId) {
-        covered.set(recommendation.recommendationId, monitorId);
+        if (monitorId) {
+          covered.set(recommendation.recommendationId, monitorId);
+          break;
+        }
       }
     }
 
@@ -947,13 +1130,7 @@ export default class MonitorRecommendationUtil {
   }): string | undefined {
     const fingerprint: MonitorRecommendationFingerprint | undefined =
       this.getFingerprintFromMonitorStep(
-        data.recommendation.getMonitorStep({
-          ...data.args,
-          monitorName: this.getTemplateMonitorName({
-            recommendation: data.recommendation,
-            resourceDisplayName: data.args.monitorName,
-          }),
-        }),
+        data.recommendation.getMonitorStep(this.getStepArgs(data)),
       );
 
     if (!fingerprint) {
@@ -961,6 +1138,53 @@ export default class MonitorRecommendationUtil {
     }
 
     return this.serializeFingerprint(fingerprint);
+  }
+
+  /*
+   * Its own step's fingerprint first, then those of the other steps a
+   * monitor made from it may have and still be it
+   * (MonitorRecommendation.getEquivalentMonitorSteps): a cloud monitor made
+   * before its connection's read interval changed keeps the window it was
+   * made with (CloudAlertTemplates, #10028), and is still the
+   * recommendation - never offered a second time.
+   */
+  public static getSerializedFingerprintsForRecommendation(data: {
+    recommendation: MonitorRecommendation;
+    args: MonitorRecommendationArgs;
+  }): Array<string> {
+    const own: string | undefined =
+      this.getSerializedFingerprintForRecommendation(data);
+    const fingerprints: Array<string> = own ? [own] : [];
+
+    for (const monitorStep of data.recommendation.getEquivalentMonitorSteps?.(
+      this.getStepArgs(data),
+    ) || []) {
+      const fingerprint: MonitorRecommendationFingerprint | undefined =
+        this.getFingerprintFromMonitorStep(monitorStep);
+      const serialized: string | undefined = fingerprint
+        ? this.serializeFingerprint(fingerprint)
+        : undefined;
+
+      if (serialized && !fingerprints.includes(serialized)) {
+        fingerprints.push(serialized);
+      }
+    }
+
+    return fingerprints;
+  }
+
+  // The args its steps are built with, named as the create flow names them.
+  private static getStepArgs(data: {
+    recommendation: MonitorRecommendation;
+    args: MonitorRecommendationArgs;
+  }): MonitorRecommendationArgs {
+    return {
+      ...data.args,
+      monitorName: this.getTemplateMonitorName({
+        recommendation: data.recommendation,
+        resourceDisplayName: data.args.monitorName,
+      }),
+    };
   }
 
   /*

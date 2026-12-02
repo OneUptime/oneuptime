@@ -349,14 +349,14 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
 
     render(fetchCase.renderFor(new ObjectID(fetchCase.first.id)));
 
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("inline-value-skeleton")).toBeInTheDocument();
     expect(screen.queryByText(fetchCase.first.name)).toBeNull();
 
     await act(async () => {
       lookup.resolve(firstModel());
     });
 
-    expect(screen.queryByTestId("component-loader")).toBeNull();
+    expect(screen.queryByTestId("inline-value-skeleton")).toBeNull();
     expect(screen.getByText(fetchCase.first.name)).toBeInTheDocument();
     expect(getPillColorElement(fetchCase.first.name)).toHaveStyle({
       backgroundColor: fetchCase.first.color,
@@ -390,7 +390,9 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
     {
       failure: "a 502 from the gateway",
       error: new HTTPErrorResponse(502, { message: "Bad Gateway" }, {}),
-      message: "Error connecting to server. Please try again in few minutes.",
+      // Drawn as what happened and what to do next (#6836).
+      message:
+        "The OneUptime server did not answer. It may be starting or restarting. Try again in a few minutes.",
     },
   ])(
     "when the lookup fails with $failure it shows the friendly message and no pill",
@@ -400,7 +402,7 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
       render(fetchCase.renderFor(new ObjectID(fetchCase.first.id)));
 
       expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(screen.queryByTestId("component-loader")).toBeNull();
+      expect(screen.queryByTestId("inline-value-skeleton")).toBeNull();
       expect(screen.queryByTestId("pill")).toBeNull();
       expect(document.querySelector(".rounded-full")).toBeNull();
       expect(screen.queryByText(fetchCase.notFoundSentence)).toBeNull();
@@ -436,7 +438,7 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
       expect(
         await screen.findByText(fetchCase.notFoundSentence),
       ).toBeInTheDocument();
-      expect(screen.queryByTestId("component-loader")).toBeNull();
+      expect(screen.queryByTestId("inline-value-skeleton")).toBeNull();
       expect(document.querySelector(".rounded-full")).toBeNull();
       expect(screen.queryByText("Unknown")).toBeNull();
     },
@@ -475,7 +477,7 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
      * While the new choice is looked up, the review step must not keep
      * naming the old one.
      */
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("inline-value-skeleton")).toBeInTheDocument();
     expect(screen.queryByText(fetchCase.first.name)).toBeNull();
 
     expect(getItemMock).toHaveBeenCalledTimes(2);
@@ -510,7 +512,7 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
     view.rerender(fetchCase.renderFor(new ObjectID(fetchCase.first.id)));
 
     expect(getItemMock).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("component-loader")).toBeNull();
+    expect(screen.queryByTestId("inline-value-skeleton")).toBeNull();
     expect(screen.getByText(fetchCase.first.name)).toBeInTheDocument();
   });
 
@@ -589,7 +591,7 @@ describe.each(FETCH_CASES)("$componentName", (fetchCase: FetchCase) => {
     });
 
     // Still waiting on the value that is actually picked.
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("inline-value-skeleton")).toBeInTheDocument();
 
     await act(async () => {
       secondLookup.resolve(secondModel());

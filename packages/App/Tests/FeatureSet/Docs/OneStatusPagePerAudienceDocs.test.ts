@@ -37,7 +37,7 @@ import {
   dashboardLocale,
   drawnActionLabel,
 } from "./DocsDashboardLabels";
-import { PATH_SEPARATOR } from "./DocsPageShape";
+import { pathArrowPattern, pathWithArrows } from "./DocsPageShape";
 import { comparableFence, escapeRegExp } from "./DocsTranslationChecks";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -57,11 +57,11 @@ import { writtenPermissionTitle } from "./DocsRoleNames";
  * shared copy constants the dashboard renders, the models, the side menus and
  * the API - and checks the shipped pages still tell the same story.
  *
- * Every language names the Dashboard as that language's Dashboard draws it:
- * the guide and the status page overview with drawnActionLabel, Persian
- * included, as StatusPageDocsTranslations holds them; the incident pages with
- * dashboardLabel, which keeps Persian in English, as IncidentDocsTranslations
- * holds them (DocsDashboardLabels).
+ * Every language names the Dashboard as that language's Dashboard draws it,
+ * Persian included: the guide and the status page overview with
+ * drawnActionLabel, as StatusPageDocsTranslations holds them; the incident
+ * pages with dashboardLabel, as IncidentDocsTranslations holds them
+ * (DocsDashboardLabels, #7100).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
@@ -407,17 +407,22 @@ type MenuPathFunction = (
   draw?: DrawnFunction,
 ) => string;
 
-// A menu path as a page in this language writes it: each label drawn, one bold span.
+/*
+ * A menu path as a page in this language writes it: each label drawn, one
+ * bold span, with the arrows the language's pages draw between its steps
+ * ("←" beside a Persian step, #7611).
+ */
 const menuPath: MenuPathFunction = (
   language: string,
   segments: ReadonlyArray<string>,
   draw: DrawnFunction = drawnActionLabel,
 ): string => {
-  return `**${segments
-    .map((segment: string): string => {
+  return `**${pathWithArrows(
+    segments.map((segment: string): string => {
       return draw(language, segment);
-    })
-    .join(PATH_SEPARATOR)}**`;
+    }),
+    language,
+  )}**`;
 };
 
 type StepsOfFunction = (markdown: string) => Array<string>;
@@ -932,8 +937,19 @@ describe("One Status Page per Audience docs", () => {
       expect(readPage("incidents/declaring-incidents", "fa")).toContain(
         "وقتی کسی خبردار نخواهد شد (هیچ مانیتوری پیوست نشده",
       );
+      /*
+       * Under the note composer's box, why nobody will be told - hidden, no
+       * status page shows it, the pages send nothing - is the box's own
+       * line (#9735); the summary shows the pages the scope leaves out.
+       */
       expect(readPage("incidents/notes-owners-and-feed")).toContain(
-        "When nobody will be told it shows nothing, unless the incident is hidden from status pages or its status page scope is the reason.",
+        "When nobody will be told it shows nothing, unless the incident's status page scope is the reason; why nobody will be told (the incident is hidden, no status page shows it, or the pages that show it send nothing) is said by the line under the checkbox.",
+      );
+      expect(readPage("incidents/notes-owners-and-feed")).not.toContain(
+        "unless the incident is hidden from status pages",
+      );
+      expect(readPage("incidents/notes-owners-and-feed")).toContain(
+        "**Public · Visible on your status page**, or **Public · No status page shows this incident yet** while no status page shows the incident.",
       );
       expect(readPage("incidents/notes-owners-and-feed", "fa")).toContain(
         "وقتی کسی خبردار نخواهد شد چیزی نشان نمی‌دهد",
@@ -1008,17 +1024,18 @@ describe("One Status Page per Audience docs", () => {
       expectMenuPath({
         menu: "Pages/StatusPages/View/SideMenu.tsx",
         section: "Advanced",
-        title: "Advanced Settings",
+        title: "Settings",
       });
       expectMenuPath({
         menu: "Pages/StatusPages/View/SideMenu.tsx",
         section: "Rules",
         title: "Monitor Rules",
       });
+      // One page with a tab per channel since #9125.
       expectMenuPath({
         menu: "Pages/StatusPages/View/SideMenu.tsx",
         section: "Subscribers",
-        title: "Email Subscribers",
+        title: "Subscribers",
       });
 
       for (const language of ALL_LANGUAGES) {
@@ -1026,29 +1043,34 @@ describe("One Status Page per Audience docs", () => {
         const draw: (english: string) => string = (english: string): string => {
           return escapeRegExp(drawnActionLabel(language, english));
         };
+        const arrow: string = pathArrowPattern(language);
 
         expect(guide).toContain(menuPath(language, ["Advanced", "Settings"]));
         expect(guide).toContain(menuPath(language, ["Rules", "Monitor Rules"]));
-        // Not the section it left.
-        expect(guide).not.toContain(
-          menuPath(language, ["Resources", "Monitor Rules"]),
-        );
+
+        // Not the section it left, whichever way the path's arrow points.
+        for (const written of ["→", "←"]) {
+          expect(guide).not.toContain(
+            `**${drawnActionLabel(language, "Resources")} ${written} ${drawnActionLabel(language, "Monitor Rules")}**`,
+          );
+        }
+
         expect({
           language: language,
           // The status page's own name is the reader's word for "your page".
           found: new RegExp(
-            `\\*\\*${draw("Status Pages")}${PATH_SEPARATOR}[^*→\\n]+${PATH_SEPARATOR}${draw("Advanced")}${PATH_SEPARATOR}${draw("Advanced Settings")}\\*\\*`,
+            `\\*\\*${draw("Status Pages")}${arrow}[^*→←\\n]+${arrow}${draw("Advanced")}${arrow}${draw("Settings")}\\*\\*`,
           ).test(guide),
         }).toEqual({ language: language, found: true });
       }
     });
 
     /*
-     * Advanced Settings is one "What your status page shows" card now, with
+     * Settings (Advanced Settings until #9130) is one "What your status page shows" card now, with
      * no Edit button: the scoped-only switch is in its incidents row, under
      * Show Incidents, and saves as it is flipped.
      */
-    it("finds the scoped-only switch in the What your status page shows card of Advanced Settings, under Show Incidents", () => {
+    it("finds the scoped-only switch in the What your status page shows card of Settings, under Show Incidents", () => {
       expect(
         readDashboardSource("Pages/StatusPages/View/StatusPageSettings.tsx"),
       ).toContain("<StatusPageDisplaySettingsCard statusPageId={modelId} />");
@@ -1119,9 +1141,15 @@ describe("One Status Page per Audience docs", () => {
     });
 
     it("names Add in Bulk, on Email Subscribers, as the subscriber list shows it", () => {
+      // The email tab's list, titled Email Subscribers (#9125).
       expect(
-        readDashboardSource("Pages/StatusPages/View/EmailSubscribers.tsx"),
+        readDashboardSource(
+          "Components/StatusPage/StatusPageSubscriberList.tsx",
+        ),
       ).toMatch(/title:\s*"Add in Bulk"/);
+      expect(
+        readDashboardSource("Components/StatusPage/SubscriberListChannels.ts"),
+      ).toContain('cardTitle: "Email Subscribers"');
 
       for (const language of ALL_LANGUAGES) {
         const names: Set<string> = boldText(readPage(GUIDE_PAGE, language));

@@ -1,6 +1,6 @@
 import PageComponentProps from "../PageComponentProps";
 import IconProp from "Common/Types/Icon/IconProp";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import ViewSwitch, {
   ViewSwitchOption,
 } from "Common/UI/Components/ViewSwitch/ViewSwitch";
@@ -61,7 +61,10 @@ const LlmUsagePage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="LLM Observability"
+      />
     );
   }
 
@@ -73,6 +76,12 @@ const LlmUsagePage: FunctionComponent<PageComponentProps> = (
           value={source}
           ariaLabel={translationKey("Usage source")}
           dataTestId="llm-usage-source"
+          /*
+           * A phone's width shared by the two sources: "Your AI calls" and
+           * "Provider accounts" are wider than a phone in some languages
+           * (Persian), and pushed the page sideways.
+           */
+          fillWidthOnPhone={true}
           onChange={(value: LlmUsageSourceKey) => {
             setSource(value);
             Navigation.setQueryString({

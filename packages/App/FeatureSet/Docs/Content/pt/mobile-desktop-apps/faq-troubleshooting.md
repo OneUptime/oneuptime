@@ -34,19 +34,19 @@ Sim. Cada celular ou tablet é um dispositivo push próprio, com as suas própri
 :::details O que posso fazer no aplicativo?
 - **Home**: o que precisa de atenção no projeto: incidentes e alertas ativos, casos de segurança abertos se o seu papel permitir vê-los, monitores com problemas e eventos agrupados.
 - **Monitors**: todos os monitores, filtrados por estado, com os detalhes deles.
-- **Inbox**: incidentes e alertas, e os episódios que os agrupam. Abra um para usar **Acknowledge**, **Resolve** ou **Add Note**. Se o seu papel permitir ver os casos de segurança do projeto, **Security** lista os abertos: abra um para usar **Approve** ou **Reject** em uma etapa de playbook aguardando aprovação, assumir o caso com **Assign to me** ou usar **Close case**.
+- **Inbox**: incidentes e alertas, e os episódios que os agrupam. Abra um para usar **Acknowledge**, **Resolve** ou **Add Note**. Se o seu papel permitir ver os casos de segurança do projeto, **Security** lista os abertos: abra um para usar **Approve** ou **Reject** em uma etapa de playbook aguardando aprovação, assumir o caso com **Assign to me** ou usar **Close case**. Uma etapa que aguarda aprovação mostra o que vai fazer e as provas por trás dela, e **Undo** libera o que um playbook conteve.
 - **On-Call**: se você está de plantão e até quando, quem mais está, os acionamentos enviados a você, e **Cover for me**, que passa os seus acionamentos a um colega por um tempo.
-- **Settings**: os seus projetos e o login único, a aparência, os alertas críticos e o som de alarme, **Biometrics Login**, o seu feed de calendário de plantão e **Log Out**.
+- **Settings**: os seus projetos e o login único, a aparência, os alertas críticos e o som de alarme, **Biometric Unlock**, o seu feed de calendário de plantão e **Sign Out**.
 
 Todo o resto está no painel.
 :::
 
 :::details Posso confirmar um acionamento pela notificação?
-Não. Toque na notificação: o aplicativo abre o incidente, o alerta, o episódio ou o caso de segurança de que ela trata, no projeto certo, e você o confirma ali. Se o aplicativo está bloqueado ou você não entrou, ele abre o acionamento assim que você entra.
+Sim. Toque e segure a notificação no iPhone, ou expanda-a no Android: um acionamento de plantão oferece **Acknowledge** e **Escalate**, um acionamento que só mantém você informado oferece **I've seen it**, e um acionamento de teste oferece **Acknowledge test page**. Cada ação abre o aplicativo no registro assim que o celular é desbloqueado e faz o que o próprio botão do registro faz; antes de escalar, pergunta. Ao tocar na própria notificação, o aplicativo abre o incidente, o alerta, o episódio ou o caso de segurança de que ela trata, no projeto certo. Se o aplicativo está bloqueado ou você não entrou, ele abre o acionamento assim que você entra.
 :::
 
 :::details O meu login está seguro no celular?
-O aplicativo fala com o seu OneUptime só por HTTPS. O seu login fica guardado no armazenamento próprio do aplicativo no celular, e **Log Out** o apaga e também encerra a sessão no servidor. Ative **Biometrics Login** para que o aplicativo peça o seu rosto, a sua digital ou o seu código sempre que abrir.
+O aplicativo fala com o seu OneUptime só por HTTPS. O seu login fica guardado no armazenamento próprio do aplicativo no celular, e **Sign Out** o apaga e também encerra a sessão no servidor. Ative **Biometric Unlock** para que o aplicativo peça o seu rosto, a sua digital ou o seu código sempre que abrir.
 :::
 
 :::details O aplicativo funciona offline?
@@ -109,11 +109,11 @@ O aplicativo não conseguiu chegar a `https://<your-oneuptime>/api/status`. Veri
 :::
 
 :::details “No SSO configuration found for the email”
-Nenhum dos projetos de que esse e-mail participa tem login único configurado, ou o e-mail não tem conta neste OneUptime. Verifique o e-mail, ou entre com a sua senha. Os provedores que o seu administrador configurou para toda a instalação aparecem antes do campo de e-mail.
+Nenhum projeto deste OneUptime oferece ainda login único para o domínio desse e-mail: um Proprietário do projeto ou Administrador do projeto adiciona o domínio ao provedor de SSO do projeto, seja de quem for o e-mail. Verifique o e-mail, ou entre com a sua senha. Os provedores que o seu administrador configurou para toda a instalação aparecem antes do campo de e-mail.
 :::
 
 :::details Uma chave de segurança é o seu único segundo fator
-O aplicativo não consegue usar uma chave de segurança. Entre com um dos seus códigos de backup, ou adicione um aplicativo autenticador à sua conta no painel: veja [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-em-dois-fatores).
+O aplicativo não consegue usar uma chave de segurança. Entre com um dos seus códigos de backup, ou adicione um app autenticador à sua conta no painel: veja [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-de-dois-fatores).
 :::
 
 :::details O login com chave de acesso falha
@@ -126,7 +126,7 @@ As chaves de acesso precisam que o endereço do seu OneUptime comece com `https:
 - Verifique se o celular permite as notificações do OneUptime On-Call, e se o Não Perturbe ou um Foco não as está retendo.
 - Em **Configurações do usuário → Métodos de notificação**, aba **Notificações push**, verifique se o celular aparece na lista, e envie a ele uma **Notificação de teste**.
 - Se ele está marcado como **Não está recebendo notificações**, abra o aplicativo estando conectado: veja [Quando um celular precisa se registrar de novo](#quando-um-celular-precisa-se-registrar-de-novo).
-- Verifique as suas regras de plantão em **Configurações do usuário → Regras de Plantão**: elas decidem quais acionamentos chegam a qual método.
+- Verifique as suas regras de plantão em **Configurações do usuário → Como me contatar**: elas decidem quais acionamentos chegam a qual método.
 - Num OneUptime auto-hospedado, verifique se o servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).
 :::
 
@@ -135,7 +135,7 @@ Coloque o uso de bateria do aplicativo em **Sem restrições** nas configuraçõ
 :::
 
 :::details Os alertas críticos não tocam no modo silencioso
-Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta nesse celular. Depois verifique em **Configurações do usuário → Regras de Plantão** se a regra de plantão que enviou o acionamento está em **Alerta crítico**, não em **Normal**. Cada celular tem a sua própria chave.
+Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta nesse celular. Depois verifique em **Configurações do usuário → Como me contatar** se a regra de plantão que enviou o acionamento está em **Alerta crítico**, não em **Normal**. Cada celular tem a sua própria chave.
 :::
 
 ### Aplicativo de desktop

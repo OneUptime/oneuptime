@@ -20,6 +20,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   onConnect: (suggestion: DataObservabilitySourceSuggestion) => void;
@@ -35,6 +36,8 @@ const ORIGIN_TEXT: Readonly<Record<DataObservabilitySourceOrigin, string>> = {
   [DataObservabilitySourceOrigin.DatabaseMonitoring]:
     "Watched by Database Monitoring",
   [DataObservabilitySourceOrigin.CloudAccount]: "Found in your cloud account",
+  [DataObservabilitySourceOrigin.BiTool]: "Read by your BI dashboards",
+  [DataObservabilitySourceOrigin.Removed]: "Removed from Data Observability",
 };
 
 /*
@@ -139,8 +142,14 @@ const DataSourceSuggestionsCard: FunctionComponent<ComponentProps> = (
       title="Databases You Could Connect"
       description="Your project already knows of these, and nobody has connected them. Nothing is read until you do."
     >
-      <div className="px-6 pb-6">
-        {error ? <p className="mb-3 text-sm text-red-600">{error}</p> : <></>}
+      <div>
+        {error ? (
+          <p className="mb-3 text-sm text-red-600">
+            <ErrorInSentence message={error} showWhereToLook={true} />
+          </p>
+        ) : (
+          <></>
+        )}
         <ul className="divide-y divide-gray-100">
           {suggestions.map(
             (suggestion: DataObservabilitySourceSuggestion): ReactElement => {

@@ -1,7 +1,16 @@
+import { getNumberLocale } from "Common/Types/DateLanguage";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import { getCloudResourceTypeDisplayName } from "Common/Types/Cloud/CloudResourceCatalog";
+import {
+  AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS,
+  isAwsRoleWithoutExternalIdRefusal,
+} from "Common/Types/CloudConnection/AwsRoleExternalIdRefusal";
+import {
+  CloudConnectionDefinition,
+  getCloudConnectionReadIntervalInMinutes,
+} from "Common/Types/CloudConnection/CloudConnectionCatalog";
 import {
   CloudConnectionCostEstimate,
   estimateCloudConnectionCost,
@@ -16,6 +25,7 @@ import {
 } from "Common/Types/CloudConnection/CloudConnectionTest";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
+import { sayErrorMessage } from "Common/UI/Utils/ErrorInSentence";
 import {
   PluralTemplate,
   TemplateValue,
@@ -32,9 +42,12 @@ import {
  *
  * React-free (App's tests read it). Every string is an English translation
  * key, or a template with its values, which the components translate when
- * they draw them (drawCloudTemplate). A cloud's own message is kept apart,
- * as the details of a failure: it is English, and it is the cloud's, not
- * ours.
+ * they draw them (drawCloudTemplate). The server's message is kept apart,
+ * as the details of a failure (drawCloudFailureDetails): a cloud's own
+ * answer as it came, in English, and OneUptime's own refusal in the
+ * reader's language where the Dashboard words it - an AWS role that lets
+ * OneUptime in without the project's external id (#10425), which has a
+ * headline and advice of its own too.
  */
 
 export interface CloudWords {
@@ -107,7 +120,10 @@ function numberIn(value: number, fractionDigits?: number): TemplateValue {
           };
 
     try {
-      return value.toLocaleString(translator.language, options);
+      return value.toLocaleString(
+        getNumberLocale(translator.language),
+        options,
+      );
     } catch {
       return value.toLocaleString("en-US", options);
     }
@@ -166,6 +182,32 @@ export function getCloudFailureWords(
 }
 
 /*
+ * The words of a refusal of OneUptime's own that says more than its kind:
+ * an AWS role that lets OneUptime in without the project's external id
+ * (#10405) is no setting the form names, so it is not "A setting is not
+ * right." Undefined for any other message.
+ */
+function getRefusalWords(
+  message: string | null | undefined,
+): { headline: string; advice: string } | undefined {
+  return isAwsRoleWithoutExternalIdRefusal(message)
+    ? AWS_ROLE_WITHOUT_EXTERNAL_ID_WORDS
+    : undefined;
+}
+
+/*
+ * A failure's details as its reader reads them: OneUptime's own refusal
+ * in the reader's language, around what it names as written (the exact
+ * sts:ExternalId condition), and a cloud's answer as it came.
+ */
+export function drawCloudFailureDetails(
+  translator: Translator,
+  details: string,
+): string {
+  return sayErrorMessage(details, translator);
+}
+
+/*
  * "It works", never "Connected": a test in the form runs before anything
  * is saved, and the connection is made only by the Connect button.
  */
@@ -191,9 +233,8 @@ export function getCloudTestWords(
     };
   }
 
-  const words: { headline: string; advice: string } = getCloudFailureWords(
-    result.failureKind,
-  );
+  const words: { headline: string; advice: string } =
+    getRefusalWords(result.message) || getCloudFailureWords(result.failureKind);
 
   return {
     headline: words.headline,
@@ -204,18 +245,28 @@ export function getCloudTestWords(
 
 /*
  * Why a saved connection's last read failed, in the words a test uses for
- * the same failure. Undefined for a failure of no known kind: the cloud's
+ * the same failure: by its kind, or by the refusal its error is
+ * (getRefusalWords). Undefined for a failure of no known kind: the cloud's
  * own answer is shown alone.
  */
 export function getCloudReadFailureWords(
-  connection: Pick<CloudConnection, "lastPullResult">,
+  connection: Pick<CloudConnection, "lastPullResult" | "lastError">,
 ): CloudWords | undefined {
   const summary: CloudConnectionReadSummary | undefined =
     readCloudConnectionReadSummary(connection.lastPullResult);
 
+  if (!summary || summary.status !== "failed") {
+    return undefined;
+  }
+
+  const refusal: { headline: string; advice: string } | undefined =
+    getRefusalWords(connection.lastError);
+
+  if (refusal) {
+    return refusal;
+  }
+
   if (
-    !summary ||
-    summary.status !== "failed" ||
     !summary.failureKind ||
     summary.failureKind === CloudConnectionFailureKind.Other
   ) {
@@ -313,6 +364,50 @@ export function getResourceCountWords(count: number): CloudTemplate {
  */
 export function getChangesRecordedWords(count: number): CloudTemplate {
   return pluralOf(CHANGES_RECORDED, count);
+}
+
+/*
+ * "2 warnings": what a read that worked could not read, or left for the
+ * next one (CloudConnectionReadSummary.warnings) - a namespace with more
+ * queues than a read takes, a metric Azure Monitor refused. Under the
+ * row's status, opening them.
+ */
+const READ_WARNINGS: PluralTemplate = {
+  one: "{{count}} warning",
+  other: "{{count}} warnings",
+};
+
+export function getReadWarningsWords(count: number): CloudTemplate {
+  return pluralOf(READ_WARNINGS, count);
+}
+
+export const READ_WARNINGS_TITLE: string = translationKey("Warnings");
+
+export const READ_WARNINGS_DESCRIPTION: string = translationKey(
+  "What the last read of {{name}} could not read, or left for the next one. It read the rest.",
+);
+
+/*
+ * The warnings of a connection's last read, as its row shows them: none
+ * while it is not working - View error says why its last read failed.
+ */
+export function getCloudReadWarnings(
+  connection: Pick<
+    CloudConnection,
+    | "isEnabled"
+    | "lastPulledAt"
+    | "lastSuccessfulPullAt"
+    | "lastError"
+    | "lastPullResult"
+  >,
+): Array<string> {
+  if (getCloudConnectionHealth(connection).key === "failing") {
+    return [];
+  }
+
+  return (
+    readCloudConnectionReadSummary(connection.lastPullResult)?.warnings || []
+  );
 }
 
 /*
@@ -461,8 +556,9 @@ export function getCloudReadIntervalWords(minutes: number): CloudTemplate {
 
 /*
  * The resource types of a connection or a test, most first: "Virtual
- * Machine" and its count. Each label is the catalog's (translated where
- * drawn); a type the catalog does not know is shown as its own name.
+ * Machine" and its count. Each label is the catalog's, a cloud's product
+ * name drawn as written in every language (getCloudResourceTypeText); a
+ * type the catalog does not know is shown in words.
  */
 export function getResourceTypeEntries(data: {
   provider: CloudProvider | string;
@@ -522,5 +618,40 @@ export function getCloudCostWords(data: {
       minutes: numberIn(data.readIntervalInMinutes),
       cost: numberIn(Math.round(estimate.monthlyCostUsd * 100) / 100, 2),
     },
+  };
+}
+
+/*
+ * What raising a connection's read interval does to the monitors already
+ * made from its resources' Recommendations (#10028): each keeps the window
+ * it was made with, sized for the interval it was made at
+ * (CloudAlertTemplates.getCloudAlertWindow), and one made again reads a
+ * window sized for the new one. Nothing when the interval is not raised:
+ * a monitor's window that is longer than a faster read needs still judges
+ * every reading.
+ */
+export function getCloudReadIntervalRaisedWords(data: {
+  definition: CloudConnectionDefinition;
+  savedValue: unknown;
+  chosenValue: unknown;
+}): CloudTemplate | undefined {
+  const saved: number = getCloudConnectionReadIntervalInMinutes(
+    data.definition,
+    data.savedValue,
+  );
+  const chosen: number = getCloudConnectionReadIntervalInMinutes(
+    data.definition,
+    data.chosenValue,
+  );
+
+  if (chosen <= saved) {
+    return undefined;
+  }
+
+  return {
+    template: translationKey(
+      "Monitors already created from Recommendations keep the window they were made with. To size one for reads every {{minutes}} minutes, delete it and create it again from Recommendations.",
+    ),
+    values: { minutes: numberIn(chosen) },
   };
 }

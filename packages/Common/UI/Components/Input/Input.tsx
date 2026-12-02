@@ -1,9 +1,21 @@
 import FieldError from "../Forms/Fields/FieldError";
+import type { DateTimePickerCloseReason } from "./DateTimePickerPopover";
+import type { WallClockDateTime } from "./DateTimePickerUtil";
+import {
+  DateTimePickerModule,
+  dateTimePickerModule,
+} from "./LazyDateTimePicker";
+import "./DateInput.css";
 // Tailwind
+import { LazyLibraryLoad, useLazyLibraryLoad } from "../../Utils/LazyLibrary";
 import { Logger } from "../../Utils/Logger";
 import joinAriaIds from "../../Utils/AriaIds";
 import useTranslateValue from "../../Utils/Translation";
 import { TYPED_TEXT_READS_ITS_OWN_WAY_CLASS_NAME } from "../../Utils/TypedTextDirection";
+import {
+  getReadingDirection,
+  RIGHT_TO_LEFT,
+} from "../../../Types/ReadingDirection";
 import Icon from "../Icon/Icon";
 import OneUptimeDate from "../../../Types/Date";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -13,6 +25,7 @@ import React, {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -43,6 +56,18 @@ export const PASSWORD_MANAGER_IGNORE_ATTRIBUTES: Readonly<
   "data-form-type": "other",
 };
 
+/*
+ * How a refused value's box looks: a red border, red words and a red focus
+ * ring. A field the Input explains itself (`error`) adds its icon and its
+ * message (FieldError). A field that says why elsewhere (`ariaInvalid`
+ * alone) draws the box only: a number setting with its unit beside it
+ * placed its message under both, and its box stayed grey, so a reader of
+ * three numbers side by side had to read the line under them to find the
+ * one that was refused (#6520).
+ */
+export const INPUT_REFUSED_CLASS_NAME: string =
+  "border-red-300 text-red-900 placeholder-red-300 focus:border-red-500 focus:outline-none focus:ring-red-500";
+
 export interface ComponentProps {
   initialValue?: undefined | string | Date;
   id?: string | undefined;
@@ -68,6 +93,12 @@ export interface ComponentProps {
    * than below this input.
    */
   ariaDescribedby?: string | undefined;
+  /*
+   * The value is refused, and the field says why itself, somewhere else: a
+   * number whose unit sits beside it, its message under both. The box is
+   * drawn refused (INPUT_REFUSED_CLASS_NAME) and a screen reader hears it,
+   * without the error's own icon and line, which `error` adds.
+   */
   ariaInvalid?: boolean | undefined;
   onClick?: undefined | (() => void);
   onKeyDown?:
@@ -89,6 +120,32 @@ export interface ComponentProps {
   outerDivClassName?: string | undefined;
   autoFocus?: boolean | undefined;
   disableSpellCheck?: boolean | undefined;
+  /*
+   * A value that reads left to right in every language, typed as text: a
+   * list of phone numbers, which a phone's dial pad has no comma for. A
+   * phone number (inputMode "tel") and an address on the web read so
+   * already.
+   */
+  readsLeftToRight?: boolean | undefined;
+  /*
+   * The placeholder is an identifier (an OIDC claim's name), drawn as
+   * given and never looked up (a form Field's isPlaceholderIdentifier).
+   */
+  isPlaceholderIdentifier?: boolean | undefined;
+  /*
+   * The placeholder is in the reader's words already - a sentence the page
+   * built around a value, or a front end's own keyed text - so it is drawn
+   * as given (a form Field's isPlaceholderTranslated, #7682).
+   */
+  isPlaceholderTranslated?: boolean | undefined;
+  /*
+   * A datetime-local field shows and keeps hours and minutes: a time people
+   * schedule or record something at is picked to the minute, and a value
+   * with seconds made the browser's picker show a seconds column too
+   * ("13/11/2026 11:15:52"). A field whose time is compared with event
+   * timestamps to the second - a telemetry time range - opts in to seconds
+   * here, with its reason beside it (MinutePickersGuard lists every one).
+   */
   showSecondsForDateTime?: boolean | undefined;
   autoComplete?: string | undefined;
   // The most characters it takes, as the column it fills keeps them.
@@ -115,6 +172,12 @@ export interface ComponentProps {
    */
   isOwnCredential?: boolean | undefined;
   /*
+   * Offers an accessible button inside a password field to reveal or mask
+   * what was typed, so forms without a separate confirmation box still let
+   * the person verify their password before submitting.
+   */
+  showPasswordToggle?: boolean | undefined;
+  /*
    * A box that searches or filters what is shown - a table's search, a
    * filter, a picker's own search: what is typed in it is a query, never
    * work to keep, so a new version of OneUptime never waits for it
@@ -126,6 +189,7 @@ export interface ComponentProps {
 type GetDateDisplayValueFunction = (
   value: string | Date,
   type: InputType | undefined,
+  showSecondsForDateTime?: boolean | undefined,
 ) => string | undefined;
 
 /*
@@ -135,10 +199,16 @@ type GetDateDisplayValueFunction = (
  * So does anything that is neither a string nor a Date - an untyped caller's
  * number or JSON object - which the input has never tried to parse, and which
  * would now be parsed during render, where a throw takes the page down.
+ *
+ * A date and time is shown to the minute ("2026-11-13T11:15"), unless the
+ * field opts in to seconds (showSecondsForDateTime). Only what is shown
+ * drops the seconds: the value stays as it was given until the person
+ * changes the field, so a stored 11:15:52 left alone is saved as 11:15:52.
  */
-const getDateDisplayValue: GetDateDisplayValueFunction = (
+export const getDateDisplayValue: GetDateDisplayValueFunction = (
   value: string | Date,
   type: InputType | undefined,
+  showSecondsForDateTime?: boolean | undefined,
 ): string | undefined => {
   if (!value) {
     return "";
@@ -156,19 +226,75 @@ const getDateDisplayValue: GetDateDisplayValueFunction = (
     value instanceof Date ? value : OneUptimeDate.fromString(value);
 
   try {
-    return type === InputType.DATETIME_LOCAL
+    if (type !== InputType.DATETIME_LOCAL) {
+      return OneUptimeDate.asDateForDatabaseQuery(date);
+    }
+
+    return showSecondsForDateTime
       ? OneUptimeDate.toDateTimeLocalString(date)
-      : OneUptimeDate.asDateForDatabaseQuery(date);
+      : OneUptimeDate.toDateTimeLocalMinuteString(date);
   } catch (err: unknown) {
     Logger.error(err as Error);
     return "";
   }
 };
 
+/*
+ * A number field on a page read right to left: its number reads left to
+ * right, as a number is written in every language - unicode-bidi:
+ * plaintext, as typed text does (TypedTextDirection), and its example the
+ * same way. The field itself keeps the page's direction, so its error icon
+ * and its spinner stay where every other field has them.
+ */
+export const NUMBER_READS_LEFT_TO_RIGHT_CLASS_NAME: string = `${TYPED_TEXT_READS_ITS_OWN_WAY_CLASS_NAME} placeholder:[unicode-bidi:plaintext]`;
+
+/*
+ * And the number stays at the field's right, where the page's lines start
+ * and where it always sat: a line that reads left to right would start at
+ * the left. Written out in full, which the page's left-and-right swap
+ * (TailwindReadingDirection) leaves as it is.
+ */
+export const NUMBER_AT_THE_PAGE_START_CLASS_NAME: string = "[text-align:right]";
+
+// A box that already says where its line sits keeps it.
+const TEXT_ALIGN_CLASS_NAME_PATTERN: RegExp =
+  /(?:^|\s)(?:text-(?:left|center|right|start|end|justify)|\[text-align:[a-z-]+\])(?=\s|$)/;
+
+/*
+ * HTML datetime-local inputs normalize ":00" seconds out of input.value even
+ * when step="1" is set, while OneUptimeDate.toDateTimeLocalString keeps ":00".
+ * Treating those representations as equivalent avoids writing input.value back
+ * over an active segment edit and resetting the browser's multi-digit typing
+ * buffer.
+ */
+const isSameDateInputValue: (
+  domValue: string,
+  nextValue: string,
+  type: InputType | undefined,
+) => boolean = (
+  domValue: string,
+  nextValue: string,
+  type: InputType | undefined,
+): boolean => {
+  if (domValue === nextValue) {
+    return true;
+  }
+
+  if (
+    type === InputType.DATETIME_LOCAL &&
+    domValue.length === 16 &&
+    nextValue === `${domValue}:00`
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
 const Input: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
   /*
    * Each input's error message has an id of its own for the input to point
    * aria-describedby at. The id was fixed, so on a form with several fields
@@ -177,39 +303,71 @@ const Input: FunctionComponent<ComponentProps> = (
    * required.".
    */
   const errorId: string = `input-error-${useId()}`;
+  const datePickerPopoverId: string = `input-date-picker-${useId()}`;
+  const isDateInput: boolean =
+    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  const hasDatePicker: boolean =
+    isDateInput && !props.readOnly && !props.disabled;
+  const hasPasswordToggle: boolean =
+    props.type === InputType.PASSWORD && props.showPasswordToggle === true;
+  const hasTrailingButton: boolean = hasPasswordToggle || hasDatePicker;
+  const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState<boolean>(false);
+  const [autoFocusDatePicker, setAutoFocusDatePicker] =
+    useState<boolean>(false);
+  const datePickerLoad: LazyLibraryLoad<DateTimePickerModule> =
+    useLazyLibraryLoad(dateTimePickerModule, hasDatePicker && isDatePickerOpen);
   let className: string = "";
 
+  const endPaddingClass: string =
+    props.error && hasTrailingButton
+      ? "pr-16"
+      : props.error || hasTrailingButton
+        ? "pr-10"
+        : "pr-3";
+
   /*
-   * Room at the field's end for the error's icon: pr-10 in place of pr-3.
-   * Written beside pr-3 it never applied - Tailwind's stylesheet puts pr-3
-   * after pr-10 - so a value ran under the icon; on a Persian page an
-   * English value starts at the left, where the icon is.
+   * Room at the field's end for the error's icon and/or trailing action button
+   * (password visibility or calendar picker): pr-10 (or pr-16 when both sit
+   * together) in place of pr-3. Written beside pr-3 it never applied -
+   * Tailwind's stylesheet puts pr-3 after pr-10 - so a value ran under the
+   * icon; on a Persian page an English value starts at the left, where the
+   * icon is.
    */
   if (!props.className) {
-    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${
-      props.error ? "pr-10" : "pr-3"
-    } text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
+    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${endPaddingClass} text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
   } else {
-    className = props.error ? `${props.className} pr-10` : props.className;
+    className =
+      props.error && hasTrailingButton
+        ? `${props.className} pr-16`
+        : props.error || hasTrailingButton
+          ? `${props.className} pr-10`
+          : props.className;
   }
 
-  if (props.error) {
-    className +=
-      " border-red-300 text-red-900 placeholder-red-300 focus:border-red-500 focus:outline-none focus:ring-red-500";
+  if (props.error || props.ariaInvalid) {
+    className += ` ${INPUT_REFUSED_CLASS_NAME}`;
   }
 
   if (props.disabled) {
     className += " bg-gray-100 text-gray-500 cursor-not-allowed";
   }
 
-  const isDateInput: boolean =
-    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  if (isDateInput) {
+    className += " oneuptime-date-input";
+    if (hasDatePicker) {
+      className += " oneuptime-date-input-has-picker";
+    }
+    if (props.error) {
+      className += " oneuptime-date-input-has-error";
+    }
+  }
 
   /*
    * What is typed reads the way it is written (TypedTextDirection): an
    * English name or address on a Persian page keeps its full stop and its
    * slashes at its end. Not a date, a time or a number, which the browser
-   * lays out itself.
+   * lays out itself - but for a number on a page read right to left, below.
    */
   if (
     !isDateInput &&
@@ -217,6 +375,48 @@ const Input: FunctionComponent<ComponentProps> = (
     props.type !== InputType.NUMBER
   ) {
     className += ` ${TYPED_TEXT_READS_ITS_OWN_WAY_CLASS_NAME}`;
+  }
+
+  /*
+   * A phone number and an address on the web are written left to right in
+   * every language. On a page read right to left their placeholders came
+   * out back to front - "11234567890+" for "+11234567890",
+   * ".../https://hooks.slack.com/services" for
+   * "https://hooks.slack.com/services/..." - and a number typed in with
+   * spaces or brackets started at the far end from its placeholder. So such
+   * a field reads left to right, its error icon (at the end of the box
+   * around it) on the right with it, whatever the page's language. And a
+   * field that says it reads so: a list of phone numbers, whose example
+   * "+14155550123, +447700900123" put each "+" after its digits (#7180).
+   */
+  const readsLeftToRight: boolean =
+    props.readsLeftToRight === true ||
+    props.inputMode === "tel" ||
+    props.inputMode === "url" ||
+    props.type === InputType.URL;
+
+  /*
+   * A number on a page read right to left. The browser laid a negative one
+   * out the page's way, its minus sign after its digits: a network site's
+   * longitude of -71.0589 read "71.0589-" - another point than the one
+   * saved - and the field's example "-89.6501" read "89.6501-". So there a
+   * number reads left to right (NUMBER_READS_LEFT_TO_RIGHT_CLASS_NAME), at
+   * the field's right where it always was, unless the field says where its
+   * line sits (NUMBER_AT_THE_PAGE_START_CLASS_NAME). On a page read left to
+   * right a number field is drawn as it always was.
+   */
+  if (
+    props.type === InputType.NUMBER &&
+    getReadingDirection(language) === RIGHT_TO_LEFT
+  ) {
+    const hasItsOwnAlignment: boolean =
+      TEXT_ALIGN_CLASS_NAME_PATTERN.test(className);
+
+    className += ` ${NUMBER_READS_LEFT_TO_RIGHT_CLASS_NAME}`;
+
+    if (!hasItsOwnAlignment) {
+      className += ` ${NUMBER_AT_THE_PAGE_START_CLASS_NAME}`;
+    }
   }
 
   /*
@@ -259,11 +459,32 @@ const Input: FunctionComponent<ComponentProps> = (
    */
   const [dateDisplayValue, setDateDisplayValue] = useState<string>(
     (): string => {
-      return isDateInput ? getDateDisplayValue(value, props.type) ?? "" : "";
+      return isDateInput
+        ? getDateDisplayValue(
+            value,
+            props.type,
+            props.showSecondsForDateTime,
+          ) ?? ""
+        : "";
     },
   );
   const ref: React.MutableRefObject<HTMLInputElement | null> =
     useRef<HTMLInputElement | null>(null);
+  const wrapperRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const datePickerTriggerRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const datePickerOpenedFromRef: React.MutableRefObject<
+    "input" | "trigger" | null
+  > = useRef<"input" | "trigger" | null>(null);
+  const isMountedRef: React.MutableRefObject<boolean> = useRef<boolean>(true);
+
+  useEffect((): (() => void) => {
+    isMountedRef.current = true;
+    return (): void => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDateInput) {
@@ -273,12 +494,17 @@ const Input: FunctionComponent<ComponentProps> = (
     const nextDateDisplayValue: string | undefined = getDateDisplayValue(
       value,
       props.type,
+      props.showSecondsForDateTime,
     );
 
     if (nextDateDisplayValue !== undefined) {
-      setDateDisplayValue(nextDateDisplayValue);
+      setDateDisplayValue((current: string): string => {
+        return isSameDateInputValue(current, nextDateDisplayValue, props.type)
+          ? current
+          : nextDateDisplayValue;
+      });
     }
-  }, [value]);
+  }, [value, props.showSecondsForDateTime]);
 
   /*
    * For text the display value IS the value, derived here rather than kept in
@@ -315,12 +541,18 @@ const Input: FunctionComponent<ComponentProps> = (
     /*
      * Never write when it would not change anything: assigning to input.value
      * moves the caret to the end, so an unconditional write reorders text
-     * whenever someone edits in the middle of a field.
+     * whenever someone edits in the middle of a field — and on date/datetime
+     * inputs it resets the browser's multi-digit segment typing buffer.
      */
-    if (input && input.value !== displayValue) {
+    if (
+      input &&
+      (isDateInput
+        ? !isSameDateInputValue(input.value, displayValue, props.type)
+        : input.value !== displayValue)
+    ) {
       input.value = displayValue;
     }
-  }, [ref, displayValue]);
+  }, [ref, displayValue, isDateInput, props.type]);
 
   useEffect(() => {
     if (props.initialValue) {
@@ -332,19 +564,131 @@ const Input: FunctionComponent<ComponentProps> = (
     setValue(props.value ? props.value : props.initialValue || "");
   }, [props.value]);
 
+  useEffect((): void => {
+    if (!hasDatePicker && isDatePickerOpen) {
+      setIsDatePickerOpen(false);
+    }
+  }, [hasDatePicker, isDatePickerOpen]);
+
+  const loadedDatePicker: DateTimePickerModule | null =
+    datePickerLoad.library || dateTimePickerModule.getLoaded();
+
+  const selectedWallClock: WallClockDateTime | null =
+    useMemo((): WallClockDateTime | null => {
+      if (!isDateInput || !loadedDatePicker) {
+        return null;
+      }
+
+      return loadedDatePicker.parseWallClockFromDisplayValue(displayValue);
+    }, [isDateInput, displayValue, loadedDatePicker]);
+
+  const applyWallClockWithModule: (
+    pickerMod: DateTimePickerModule,
+    parts: WallClockDateTime,
+  ) => void = (
+    pickerMod: DateTimePickerModule,
+    parts: WallClockDateTime,
+  ): void => {
+    const includeTime: boolean = props.type === InputType.DATETIME_LOCAL;
+    const includeSeconds: boolean = Boolean(
+      includeTime && props.showSecondsForDateTime,
+    );
+    const localInputValue: string = pickerMod.formatWallClockForInput(parts, {
+      includeTime,
+      includeSeconds,
+    });
+    const isoValue: string = pickerMod.wallClockToIsoString(parts, {
+      includeTime,
+      includeSeconds,
+    });
+
+    setDateDisplayValue(localInputValue);
+    setValue(isoValue);
+    if (ref.current) {
+      ref.current.value = localInputValue;
+    }
+    if (props.onChange) {
+      props.onChange(isoValue);
+    }
+  };
+
+  const applyWallClockSelection: (parts: WallClockDateTime) => void = (
+    parts: WallClockDateTime,
+  ): void => {
+    if (!loadedDatePicker) {
+      return;
+    }
+
+    applyWallClockWithModule(loadedDatePicker, parts);
+  };
+
+  const handleClearDateSelection: () => void = (): void => {
+    setDateDisplayValue("");
+    setValue("");
+    if (ref.current) {
+      ref.current.value = "";
+    }
+    if (props.onChange) {
+      props.onChange("");
+    }
+  };
+
+  const handleCloseDatePicker: (reason?: DateTimePickerCloseReason) => void = (
+    reason?: DateTimePickerCloseReason,
+  ): void => {
+    const openedFrom: "input" | "trigger" | null =
+      datePickerOpenedFromRef.current;
+    datePickerOpenedFromRef.current = null;
+    setAutoFocusDatePicker(false);
+    setIsDatePickerOpen(false);
+
+    if (reason === "commit") {
+      if (openedFrom === "input") {
+        ref.current?.focus({ preventScroll: true });
+      } else {
+        datePickerTriggerRef.current?.focus({ preventScroll: true });
+      }
+    } else if (
+      openedFrom === "input" &&
+      document.activeElement === datePickerTriggerRef.current
+    ) {
+      ref.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const preloadDatePicker: () => void = (): void => {
+    if (!hasDatePicker || dateTimePickerModule.getLoaded()) {
+      return;
+    }
+
+    void dateTimePickerModule.load().catch((): void => {
+      // Retried automatically if the user opens the picker or pastes later.
+    });
+  };
+
   return (
     <>
       <div
+        ref={wrapperRef}
         className={
           props.outerDivClassName ||
           `relative mt-2 mb-1 rounded-md shadow-sm w-full`
         }
+        dir={readsLeftToRight ? "ltr" : undefined}
       >
         <input
           autoFocus={props.autoFocus}
           ref={ref}
           id={props.id}
-          onFocus={props.onFocus}
+          dir={readsLeftToRight ? "ltr" : undefined}
+          onFocus={
+            props.onFocus || hasDatePicker
+              ? (): void => {
+                  preloadDatePicker();
+                  props.onFocus?.();
+                }
+              : undefined
+          }
           onClick={props.onClick}
           data-testid={props.dataTestId}
           spellCheck={!props.disableSpellCheck}
@@ -377,24 +721,98 @@ const Input: FunctionComponent<ComponentProps> = (
               /*
                * The input hands back a bare wall-clock with no offset. Resolve
                * it in the user's configured timezone rather than letting the
-               * browser assume its own zone.
+               * browser assume its own zone, and update dateDisplayValue
+               * synchronously so fast multi-digit keyboard typing never races
+               * a stale layout-effect write.
                */
               const date: Date = OneUptimeDate.fromDateTimeLocalString(value);
               const dateString: string = OneUptimeDate.toString(date);
+              setDateDisplayValue(value);
               setValue(dateString);
               if (props.onChange) {
                 props.onChange(dateString);
               }
             } else {
+              if (isDateInput) {
+                setDateDisplayValue("");
+              }
               setValue(value);
               if (props.onChange) {
                 props.onChange(value);
               }
             }
           }}
+          onPaste={
+            hasDatePicker
+              ? (event: React.ClipboardEvent<HTMLInputElement>): void => {
+                  const pastedText: string =
+                    event.clipboardData?.getData("text") || "";
+                  if (!pastedText.trim()) {
+                    return;
+                  }
+
+                  if (loadedDatePicker) {
+                    const parsed: WallClockDateTime | null =
+                      loadedDatePicker.parsePastedDateInput(pastedText, {
+                        includeTime: props.type === InputType.DATETIME_LOCAL,
+                        includeSeconds: Boolean(props.showSecondsForDateTime),
+                        fallbackTime: selectedWallClock
+                          ? {
+                              hours: selectedWallClock.hours,
+                              minutes: selectedWallClock.minutes,
+                              seconds: selectedWallClock.seconds,
+                            }
+                          : null,
+                        language,
+                      });
+
+                    if (!parsed) {
+                      return;
+                    }
+
+                    event.preventDefault();
+                    applyWallClockWithModule(loadedDatePicker, parsed);
+                    return;
+                  }
+
+                  void dateTimePickerModule
+                    .load()
+                    .then((pickerMod: DateTimePickerModule): void => {
+                      if (!isMountedRef.current) {
+                        return;
+                      }
+
+                      const currentSelected: WallClockDateTime | null =
+                        pickerMod.parseWallClockFromDisplayValue(
+                          ref.current?.value || "",
+                        );
+                      const parsed: WallClockDateTime | null =
+                        pickerMod.parsePastedDateInput(pastedText, {
+                          includeTime: props.type === InputType.DATETIME_LOCAL,
+                          includeSeconds: Boolean(props.showSecondsForDateTime),
+                          fallbackTime: currentSelected
+                            ? {
+                                hours: currentSelected.hours,
+                                minutes: currentSelected.minutes,
+                                seconds: currentSelected.seconds,
+                              }
+                            : null,
+                          language,
+                        });
+
+                      if (parsed) {
+                        applyWallClockWithModule(pickerMod, parsed);
+                      }
+                    })
+                    .catch((): void => {
+                      // Native input behavior stays intact if chunk load fails.
+                    });
+                }
+              : undefined
+          }
           tabIndex={props.tabIndex}
           onKeyDown={
-            props.onEnterPress || props.onKeyDown
+            props.onEnterPress || props.onKeyDown || hasDatePicker
               ? (event: React.KeyboardEvent<HTMLInputElement>) => {
                   props.onKeyDown?.(event);
 
@@ -403,6 +821,18 @@ const Input: FunctionComponent<ComponentProps> = (
                    * on Enter, say - has already decided what it means.
                    */
                   if (event.defaultPrevented) {
+                    return;
+                  }
+
+                  if (
+                    hasDatePicker &&
+                    ((event.altKey && event.key === "ArrowDown") ||
+                      event.key === "F4")
+                  ) {
+                    event.preventDefault();
+                    datePickerOpenedFromRef.current = "input";
+                    setAutoFocusDatePicker(true);
+                    setIsDatePickerOpen(true);
                     return;
                   }
 
@@ -415,14 +845,22 @@ const Input: FunctionComponent<ComponentProps> = (
           readOnly={props.readOnly || props.disabled || false}
           maxLength={props.maxLength}
           inputMode={props.inputMode}
-          type={props.type || "text"}
+          type={
+            hasPasswordToggle && isPasswordVisible
+              ? InputType.TEXT
+              : props.type || "text"
+          }
           step={
             props.type === InputType.DATETIME_LOCAL &&
             props.showSecondsForDateTime
               ? "1"
               : undefined
           }
-          placeholder={translateString(props.placeholder)}
+          placeholder={
+            props.isPlaceholderIdentifier || props.isPlaceholderTranslated
+              ? props.placeholder
+              : translateString(props.placeholder)
+          }
           className={className}
           onBlur={() => {
             if (props.onBlur) {
@@ -430,6 +868,103 @@ const Input: FunctionComponent<ComponentProps> = (
             }
           }}
         />
+
+        {hasDatePicker && (
+          <button
+            ref={datePickerTriggerRef}
+            type="button"
+            onMouseEnter={preloadDatePicker}
+            onFocus={preloadDatePicker}
+            onClick={(event: React.MouseEvent<HTMLButtonElement>): void => {
+              if (isDatePickerOpen) {
+                datePickerOpenedFromRef.current = null;
+                setAutoFocusDatePicker(false);
+                setIsDatePickerOpen(false);
+              } else {
+                datePickerOpenedFromRef.current = "trigger";
+                setAutoFocusDatePicker(event.detail === 0);
+                setIsDatePickerOpen(true);
+              }
+            }}
+            aria-label={translateString(
+              props.type === InputType.DATETIME_LOCAL
+                ? "Open date and time picker"
+                : "Open date picker",
+            )}
+            aria-haspopup="dialog"
+            aria-expanded={isDatePickerOpen}
+            aria-controls={
+              isDatePickerOpen && loadedDatePicker
+                ? datePickerPopoverId
+                : undefined
+            }
+            data-testid={
+              props.dataTestId
+                ? `${props.dataTestId}-picker-toggle`
+                : "date-picker-toggle"
+            }
+            className={`oneuptime-date-picker-trigger absolute inset-y-px ${
+              props.error ? "right-9 rounded-md" : "right-px rounded-r-md"
+            } flex items-center px-2.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
+              isDatePickerOpen
+                ? "oneuptime-date-picker-trigger-open bg-indigo-50 text-indigo-600"
+                : "bg-white text-gray-500 hover:bg-gray-50 hover:text-indigo-600"
+            }`}
+          >
+            <span aria-hidden="true">
+              <Icon icon={IconProp.Calendar} className="h-4 w-4" />
+            </span>
+          </button>
+        )}
+
+        {hasDatePicker && isDatePickerOpen && loadedDatePicker && (
+          <loadedDatePicker.DateTimePickerPopover
+            id={datePickerPopoverId}
+            anchorRef={datePickerTriggerRef}
+            ownerRef={wrapperRef}
+            includeTime={props.type === InputType.DATETIME_LOCAL}
+            includeSeconds={Boolean(
+              props.type === InputType.DATETIME_LOCAL &&
+                props.showSecondsForDateTime,
+            )}
+            selected={selectedWallClock}
+            onSelect={applyWallClockSelection}
+            onClear={handleClearDateSelection}
+            onClose={handleCloseDatePicker}
+            autoFocusCalendar={autoFocusDatePicker}
+            dataTestId={props.dataTestId}
+          />
+        )}
+
+        {hasPasswordToggle && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsPasswordVisible((visible: boolean): boolean => {
+                return !visible;
+              });
+            }}
+            aria-label={translateString(
+              isPasswordVisible ? "Hide password" : "Show password",
+            )}
+            aria-pressed={isPasswordVisible}
+            data-testid={
+              props.dataTestId
+                ? `${props.dataTestId}-visibility-toggle`
+                : undefined
+            }
+            className={`absolute inset-y-0 ${
+              props.error ? "right-9" : "right-0"
+            } flex items-center rounded-md px-3 text-gray-500 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
+          >
+            <span aria-hidden="true">
+              <Icon
+                icon={isPasswordVisible ? IconProp.EyeSlash : IconProp.Eye}
+                className="h-5 w-5"
+              />
+            </span>
+          </button>
+        )}
 
         {props.error && (
           <div

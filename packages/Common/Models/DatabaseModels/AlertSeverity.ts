@@ -93,7 +93,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   pluralName: "Alert Severities",
   icon: IconProp.Alert,
   tableDescription:
-    "Manage alert severity for your project (Created, Acknowledged for example). Add / edit or remove severities.",
+    "How much an alert matters. A new project starts with High and Low: rename them, recolor them or add your own.",
 })
 @Entity({
   name: "AlertSeverity",
@@ -326,7 +326,10 @@ export default class AlertSeverity extends BaseModel {
   @TableColumn({
     manyToOneRelationColumn: "createdByUserId",
     type: TableColumnType.Entity,
-    modelType: User,
+    // Lazy: User imports Project, which imports this model (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return User;
+    },
     title: "Created by User",
     description:
       "Relation to User who created this object (if this object was created by a User)",
@@ -379,76 +382,6 @@ export default class AlertSeverity extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.AlertAdmin,
-      Permission.AlertMember,
-      Permission.AlertViewer,
-      Permission.SecurityAdmin,
-      Permission.SecurityMember,
-      Permission.SecurityViewer,
-      Permission.ReadAlertSeverity,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.AlertAdmin,
-      Permission.AlertMember,
-      Permission.AlertViewer,
-      Permission.SecurityAdmin,
-      Permission.SecurityMember,
-      Permission.SecurityViewer,
-      Permission.ReadAlertSeverity,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -528,7 +461,7 @@ export default class AlertSeverity extends BaseModel {
     title: "Order",
     required: false,
     description:
-      "Where this severity ranks among the project's alert severities: 1 is the most severe. A new severity without a number goes to the end of the list. Setting a number moves the severity to that place, and the ones in between shift by one. In the dashboard, drag the rows to reorder them.",
+      "Where this severity ranks among the project's alert severities: 1 is the most severe. A new severity without a number goes to the end of the list. Setting a number places the severity there and moves no other: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     /*
      * Readable on relation queries like its name/color siblings —
      * severity ranking (lower = more severe) is needed wherever a related
@@ -647,7 +580,10 @@ export default class AlertSeverity extends BaseModel {
   @TableColumn({
     manyToOneRelationColumn: "archivedByUserId",
     type: TableColumnType.Entity,
-    modelType: User,
+    // Lazy: User imports Project, which imports this model (see modelTypeThunk).
+    modelTypeThunk: () => {
+      return User;
+    },
     title: "Archived by User",
     description:
       "Relation to User who archived this object (if this object was archived by a User)",

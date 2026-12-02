@@ -12,7 +12,7 @@ Deze pagina legt uit hoe u dat bewust en beperkt toestaat. Drie schakelaars bepa
 | --- | --- | --- |
 | Workflows, projectwebhooks, gebruikerswebhooks voor de dienst | De omgeving van de **API-server** | Privéadressen geweigerd |
 | Gegevensbronnen, LLM-providers, SMTP-servers, OIDC-discovery en andere verbindingen | De omgeving van de **API-server** | Privéadressen toegestaan |
-| **Monitors** van het type API, Website, External Status Page en Custom JavaScript Code | De eigen omgeving van de **probe** | Privéadressen geweigerd |
+| **Monitors** van het type API, Website, Externe statuspagina en Aangepaste JavaScript-code | De eigen omgeving van de **sonde** | Privéadressen geweigerd |
 
 ```mermaid title="Drie schakelaars, elk voor een eigen soort verbinding"
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
         Webhooks["Workflows<br/>en webhooks"]
         Outbound["Gegevensbronnen,<br/>LLM-providers,<br/>SMTP en andere<br/>verbindingen"]
     end
-    subgraph Probe["Elke probe"]
+    subgraph Probe["Elke sonde"]
         Monitors["Monitors van het<br/>type API, Website,<br/>External<br/>Status Page en<br/>Custom<br/>JavaScript Code"]
     end
     Private["Uw privénetwerk"]
@@ -30,12 +30,12 @@ flowchart LR
     Monitors -->|"standaard uit"| Private
 ```
 
-Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid, Synthetic en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de HTTP-transporten die willekeurige antwoordinhoud naar een project terugsturen: monitors van het type API, Website, External Status Page en Custom JavaScript Code.
+Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid, Synthetic en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de HTTP-transporten die willekeurige antwoordinhoud naar een project terugsturen: monitors van het type API, Website, Externe statuspagina en Aangepaste JavaScript-code.
 
 :::cards
 - [Webhooks en workflows](#webhooks-en-workflows): Laat een webhook in uw netwerk posten.
 - [Andere uitgaande verbindingen](#andere-uitgaande-verbindingen): Gegevensbronnen, LLM-providers en mailservers.
-- [Probes en monitors](#probes-en-monitors): Laat een probe privésites controleren.
+- [Sondes en monitors](#sondes-en-monitors): Laat een sonde privésites controleren.
 - [Controleren of het werkt](#controleren-of-het-werkt): Lees welke schakelaar een weigering noemt.
 :::
 
@@ -50,7 +50,7 @@ Geblokkeerde doelen vallen in twee niveaus.
 
 Het cloudmetadata-eindpunt `169.254.169.254` zit niet voor niets in het verboden niveau. Op een cloud-VM geeft het de IAM-inloggegevens van de instantie aan alles wat vanaf de machine een HTTP-verzoek kan doen, dus geen algemene instelling zal het ooit openen.
 
-IPv6-schrijfwijzen die een IPv4-doel in zich dragen – IPv4-mapped (`::ffff:10.0.0.5`), NAT64, 6to4, Teredo – worden ingedeeld naar het IPv4-adres dat ze bereiken, dus ze kunnen niet worden gebruikt om een verboden adres langs een toestemming voor het privéniveau te smokkelen.
+IPv6-schrijfwijzen die een IPv4-doel in zich dragen – IPv4-mapped (`::ffff:10.0.0.5`), IPv4-compatible (`::10.0.0.5`), NAT64, 6to4, Teredo – worden ingedeeld naar het IPv4-adres dat ze bereiken, hoe ze ook geschreven zijn, dus ze kunnen niet worden gebruikt om een verboden adres langs een toestemming voor het privéniveau te smokkelen.
 
 ## Webhooks en workflows
 
@@ -61,8 +61,9 @@ Deze bestemmingen vallen eronder, omdat het doel een URL is die een geauthentice
 - HTTP-verzoeken van de workflowcomponent **Custom JavaScript**
 - Webhookmeldingen van projecten (incidenten, waarschuwingen, monitors, dienst, gepland onderhoud, gebeurtenissen van statuspagina's)
 - **Gebruikerswebhooks** voor de dienst
+- Webhook-abonnees van statuspagina's die uw team toevoegt, vanuit het dashboard, met een API-sleutel of door een workflow
 
-**Niet** gedekt, en dat blijft zo: **webhooks van abonnees van statuspagina's**. Elke bezoeker van een openbare statuspagina kan er een registreren, dus die bestemming versoepelen zou iedereen op internet uw server in uw privénetwerk laten POSTen. Dit is niet instelbaar.
+**Niet** gedekt, en dat blijft zo: **webhook-abonnees die zich op een statuspagina aanmelden**. Elke bezoeker van een openbare statuspagina kan er een aanmelden, dus die bestemming versoepelen zou iedereen op internet uw server in uw privénetwerk laten POSTen. Hun webhooks bereiken alleen openbare adressen, ook nadat iemand van uw team er een heeft bewerkt. Dit is niet instelbaar.
 
 Uitgaande verbindingen die geen webhooks zijn – externe gegevensbronnen, LLM-providers, SMTP-servers (de SMTP-instellingen van een project en de workflowcomponent **Email**), SMTP-OAuth-tokeneindpunten, OIDC-discovery en HTTP-stappen in runbooks – worden apart geregeld, door `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, en staan privébereiken bij zelf gehoste installaties al toe. Zie [Andere uitgaande verbindingen](#andere-uitgaande-verbindingen).
 
@@ -135,27 +136,29 @@ outboundConnections:
 
 Deze instelling geldt niet voor een globale LLM-provider, die een beheerder instelt in plaats van een project (met de variabelen `GLOBAL_LLM_PROVIDER_*`, de waarde `vllm.globalProvider` van de Helm-chart, of in het Admin-dashboard onder **Instellingen** > **Globale LLM-providers**): zo'n provider kan nog steeds privéadressen bereiken, al blijven loopback en link-local ook voor hem geweigerd.
 
-Alleen de exacte waarde `true` zet haar aan. Op een instantie met `BILLING_ENABLED=true` staat ze altijd aan, wat u ook instelt. Ze verandert niet welke doelen de webhookinstellingen hierboven of de probe-instelling hieronder toestaan; elke poort wordt apart ingesteld. Wel verandert ze hoe weigeringen luiden, ook voor webhooks en workflowverzoeken: staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar hij werd omgezet (zie [Controleren of het werkt](#controleren-of-het-werkt)).
+Alleen de exacte waarde `true` zet haar aan. Op een instantie met `BILLING_ENABLED=true` staat ze altijd aan, wat u ook instelt. Ze verandert niet welke doelen de webhookinstellingen hierboven of de sonde-instelling hieronder toestaan; elke poort wordt apart ingesteld. Wel verandert ze hoe weigeringen luiden, ook voor webhooks en workflowverzoeken: staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar hij werd omgezet (zie [Controleren of het werkt](#controleren-of-het-werkt)).
 
 Onder Docker Compose bevat `config.env` een regel `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (voeg hem toe als uw `config.env` ouder is). Zet die regel op `true` in plaats van een tweede toe te voegen en voer daarna `npm run start` uit, zodat de containers met de nieuwe waarde opnieuw worden aangemaakt; `docker compose restart` leest `config.env` niet opnieuw. Onder Kubernetes stelt u haar in in uw values-bestand en upgradet u de release; de chart geeft haar door aan de pods van de app en de worker.
 
 Staat ze aan, dan wordt een geweigerde hostnaam gemeld zonder te zeggen waarnaar hij werd omgezet, bijvoorbeeld _"LLM provider host ollama.internal could not be reached."_ Een naam die helemaal niet wordt omgezet, krijgt dezelfde melding, zodat projectleden met deze velden niet kunnen achterhalen welke interne namen bestaan. Een adres dat als IP is ingevoerd, wordt nog steeds samen met de reden genoemd, bijvoorbeeld _"LLM provider host 10.0.4.12 is not allowed: private network address."_ Met `LOG_LEVEL=DEBUG` logt de app het adres waarnaar elke geweigerde naam werd omgezet.
 
-## Probes en monitors
+Achter een uitgaande proxy gaan de verbindingen over HTTP daardoorheen, zoals webhooks: gegevensbronnen en verbindingen voor beveiligingsgebeurtenissen die over HTTP worden gelezen, threat-intelfeeds, LLM-providers, OAuth-token-URL's, single sign-on met OIDC, externe agenda's, MCP-servers, back-ups, de verificatie van eigen domeinen, HTTP-stappen in runbooks en de Grafana OnCall-import gebruiken de proxy uit `HTTPS_PROXY`, `HTTP_PROXY` of `ALL_PROXY`, of die nu met een adres of met een hostnaam is opgegeven. Een gebruikersnaam of wachtwoord met een teken dat een URL reserveert, zoals `@`, `:` of `%`, schrijft u met procenttekens gecodeerd, zoals in `http://user:p%40ss@proxy.internal:3128` voor het wachtwoord `p@ss`, en OneUptime meldt zich aan met de gedecodeerde waarde. OneUptime controleert het adres nog steeds eerst en volgt nooit een omleiding, maar de proxy zoekt de naam op en maakt de verbinding, dus weiger link-local-bestemmingen op de proxy zelf, vooral `169.254.169.254`. Ook de eigen verzoeken van de server aan de diensten waarmee hij werkt gaan door de proxy: e-mail via Amazon SES, Mailgun, Postmark, Resend, SendGrid en Microsoft Graph, sms en oproepen via Twilio, pushmeldingen naar de mobiele app en naar browsers, aanmelden met Google en met Microsoft, vergaderingen in Zoom, Google Meet en Microsoft Teams, Google SecOps, de cloudmarktplaatsen en AWS STS voor de eigen AWS-rol van de server. Ook de Microsoft Teams-bot gaat door de proxy: wanneer hij de sleutels ophaalt waarmee hij elk bericht uit Teams controleert, wanneer hij zijn tokens van Microsoft krijgt en wanneer hij antwoordt. Als de proxy een verzoek weigert, zegt de fout dat, met het antwoord van de proxy (`407` als hij de gebruikersnaam en het wachtwoord niet accepteerde), en noemt de fout de proxy nooit. Een host in `NO_PROXY` krijgt rechtstreeks verbinding, op het adres dat OneUptime heeft gecontroleerd waar het er een controleert: zet uw interne hosts daar, met hun naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. De eigen client van Twilio las alleen `HTTP_PROXY`: als dat de enige ingestelde proxy is, gaan sms en oproepen er nog steeds doorheen, en de server logt één keer dat zijn andere HTTPS-verzoeken rechtstreeks gaan. De instantiemetadataservice van EC2 en de agents van ECS en EKS Pod Identity, die de server zijn eigen AWS-referenties geven, antwoorden alleen deze machine, dus ze worden altijd rechtstreeks gevraagd. Database- en SMTP-verbindingen en Git-servers maken altijd rechtstreeks verbinding, zonder proxy.
 
-Vier monitortypen zijn betrokken: **API**, **Website**, **External Status Page** en **Custom JavaScript Code**. Op een standaardprobe kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en External Status Page valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Custom JavaScript Code past hetzelfde adresbeleid toe in de brug van zijn sandbox.
+## Sondes en monitors
 
-De schakelaar wordt gelezen door het **probeproces uit zijn eigen omgeving**, niet uit die van de API-server, en elke probe leest hem: de probes die met Docker Compose worden meegeleverd, de probes die de Helm-chart uitrolt en elke [eigen probe](/docs/probe/custom-probe) die u zelf draait. Wie een probe uitrolt, beheert de omgeving ervan en weet welk netwerk die probe kan zien – een eigen probe is meestal een andere machine, vaak beheerd door iemand anders, en hij leest nooit de configuratie van de API-server.
+Vier monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina** en **Aangepaste JavaScript-code**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox.
+
+De schakelaar wordt gelezen door het **sondeproces uit zijn eigen omgeving**, niet uit die van de API-server, en elke sonde leest hem: de sondes die met Docker Compose worden meegeleverd, de sondes die de Helm-chart uitrolt en elke [eigen sonde](/docs/probe/custom-probe) die u zelf draait. Wie een sonde uitrolt, beheert de omgeving ervan en weet welk netwerk die sonde kan zien – een eigen sonde is meestal een andere machine, vaak beheerd door iemand anders, en hij leest nooit de configuratie van de API-server.
 
 :::tabs
 @tab Docker Compose
-`config.env` bevat al een regel `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false`: zet die regel op `true` in plaats van een tweede toe te voegen, want wanneer een variabele twee keer voorkomt, wint de latere regel. Voer daarna `npm run start` uit, wat de containers met de nieuwe waarde opnieuw aanmaakt; `docker compose restart` leest `config.env` niet opnieuw. Elke meegeleverde probe leest die ene regel, dus hij geldt voor `probe-1` en, waar uw stack een tweede probe draait, voor `probe-2`.
+`config.env` bevat al een regel `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false`: zet die regel op `true` in plaats van een tweede toe te voegen, want wanneer een variabele twee keer voorkomt, wint de latere regel. Voer daarna `npm run start` uit, wat de containers met de nieuwe waarde opnieuw aanmaakt; `docker compose restart` leest `config.env` niet opnieuw. Elke meegeleverde sonde leest die ene regel, dus hij geldt voor `probe-1` en, waar uw stack een tweede sonde draait, voor `probe-2`.
 
 ```bash title="config.env"
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ```
 @tab Kubernetes
-Stel hem per probe in uw values-bestand in en upgrade de release. Elk item onder `probes:` is een aparte probe, dus stel hem in op elke probe die privéadressen moet bereiken:
+Stel hem per sonde in uw values-bestand in en upgrade de release. Elk item onder `probes:` is een aparte sonde, dus stel hem in op elke sonde die privéadressen moet bereiken:
 
 ```yaml title="values.yaml"
 probes:
@@ -164,29 +167,30 @@ probes:
 ```
 :::
 
-Op een eigen probe stelt u `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` in de eigen omgeving van die probe in en start u hem opnieuw. De waarde moet precies `true` zijn; al het andere, zoals `TRUE` of `1`, laat de schakelaar uit, en de probe zegt dat in een waarschuwing bij het opstarten, ongeacht de waarde van `LOG_LEVEL`.
+Op een eigen sonde stelt u `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` in de eigen omgeving van die sonde in en start u hem opnieuw. De waarde moet precies `true` zijn; al het andere, zoals `TRUE` of `1`, laat de schakelaar uit, en de sonde zegt dat in een waarschuwing bij het opstarten, ongeacht de waarde van `LOG_LEVEL`.
 
-De meegeleverde probes zijn **globale probes**: ze registreren zich met de `REGISTER_PROBE_KEY` van de instantie, en elk project op de instantie kan ze kiezen. De schakelaar aanzetten voor een meegeleverde probe laat dus monitors uit **elk project op de instantie** via die probe privéadressen bereiken. Dat is meestal wat een installatie voor één team wil. Waar projecten dat bereik niet mogen delen – gescheiden teams of klanten die u host –, laat u hem uit op de meegeleverde probes en rolt u in plaats daarvan in elk netwerk een privé- (eigen) probe uit, alleen daar aangezet.
+De meegeleverde sondes zijn **globale sondes**: ze registreren zich met de `REGISTER_PROBE_KEY` van de instantie, en elk project op de instantie kan ze kiezen. De schakelaar aanzetten voor een meegeleverde sonde laat dus monitors uit **elk project op de instantie** via die sonde privéadressen bereiken. Dat is meestal wat een installatie voor één team wil. Waar projecten dat bereik niet mogen delen – gescheiden teams of klanten die u host –, laat u hem uit op de meegeleverde sondes en rolt u in plaats daarvan in elk netwerk een privé- (eigen) sonde uit, alleen daar aangezet.
 
-Er is één uitzondering. Een probe die zich registreert met `REGISTER_PROBE_KEY` en `BILLING_ENABLED=true` in zijn eigen omgeving heeft – een globale probe van het gehoste product met open aanmelding, waar iedereen zich kan aanmelden en alle projecten de globale probes delen – blijft ook met de schakelaar aan alleen openbaar, en logt bij het opstarten een waarschuwing dat hij hem negeert. De probes die met Docker Compose en de Helm-chart worden meegeleverd, krijgen de `BILLING_ENABLED` van de instantie automatisch; geef hem aan elke andere `REGISTER_PROBE_KEY`-probe die u voor zo'n instantie draait. Een probe kan op geen andere manier weten dat hij globaal is, dus een globale probe die in het Admin-dashboard is aangemaakt en met `PROBE_ID` en `PROBE_KEY` draait, volgt de schakelaar net als een privéprobe: zet hem daar niet aan als projecten het netwerk van die probe niet mogen delen. Een privéprobe volgt de schakelaar op elke instantie.
+Er is één uitzondering. Een sonde die zich registreert met `REGISTER_PROBE_KEY` en `BILLING_ENABLED=true` in zijn eigen omgeving heeft – een globale sonde van het gehoste product met open aanmelding, waar iedereen zich kan aanmelden en alle projecten de globale sondes delen – blijft ook met de schakelaar aan alleen openbaar, en logt bij het opstarten een waarschuwing dat hij hem negeert. De sondes die met Docker Compose en de Helm-chart worden meegeleverd, krijgen de `BILLING_ENABLED` van de instantie automatisch; geef hem aan elke andere `REGISTER_PROBE_KEY`-sonde die u voor zo'n instantie draait. Een sonde kan op geen andere manier weten dat hij globaal is, dus een globale sonde die in het Admin-dashboard is aangemaakt en met `PROBE_ID` en `PROBE_KEY` draait, volgt de schakelaar net als een privésonde: zet hem daar niet aan als projecten het netwerk van die sonde niet mogen delen. Een privésonde volgt de schakelaar op elke instantie.
 
-Elke probe logt bij het opstarten zijn effectieve beleid voor privénetwerken: of het bewaken van privénetwerken aan of uit staat, en waarom. Een waarde die wordt genegeerd, en een globale probe die de schakelaar voor elk project openzet, worden op elk `LOG_LEVEL` als waarschuwingen gelogd. De gewone regel aan of uit, en de JSON "Probe environment" die dezelfde beslissing vastlegt onder `privateNetworkMonitors`, worden gelogd bij `LOG_LEVEL=INFO`, de standaard van de Helm-chart; Docker Compose wordt geleverd met `LOG_LEVEL=ERROR`, dus stel daar `LOG_LEVEL=INFO` in om ze te zien. Controleer eerst dat log wanneer een monitor op een probe die u net hebt gewijzigd nog steeds wordt geweigerd.
+Elke sonde logt bij het opstarten zijn effectieve beleid voor privénetwerken: of het bewaken van privénetwerken aan of uit staat, en waarom. Een waarde die wordt genegeerd, en een globale sonde die de schakelaar voor elk project openzet, worden op elk `LOG_LEVEL` als waarschuwingen gelogd. De gewone regel aan of uit, en de JSON "Probe environment" die dezelfde beslissing vastlegt onder `privateNetworkMonitors`, worden gelogd bij `LOG_LEVEL=INFO`, de standaard van de Helm-chart; Docker Compose wordt geleverd met `LOG_LEVEL=ERROR`, dus stel daar `LOG_LEVEL=INFO` in om ze te zien. Controleer eerst dat log wanneer een monitor op een sonde die u net hebt gewijzigd nog steeds wordt geweigerd.
 
-Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die blijven op elke probe geweigerd, wat vooral telt voor probes die draaien in een netwerk dat niet van de auteur van de monitor is.
+Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die blijven op elke sonde geweigerd, wat vooral telt voor sondes die draaien in een netwerk dat niet van de auteur van de monitor is.
 
 > [!WARNING]
-> Laat hem uit op probes die u namens andere mensen beheert.
+> Laat hem uit op sondes die u namens andere mensen beheert.
 
 ## Controleren of het werkt
 
 Voer de workflow of monitor opnieuw uit. Wordt hij nog steeds geweigerd, dan noemt de foutmelding welke poort dicht is:
 
 - _"...points to a private network address and is not allowed. Self-hosted instances can allow this by setting `ALLOW_PRIVATE_NETWORK_WEBHOOKS`..."_ – de instelling van de API-server ontbreekt.
-- _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ – een privé- (eigen) probe heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Let op: dit stelt u in op de probe, niet op de API-server.
-- _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ – een meegeleverde (globale) probe heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Zet hem voor die probe aan zoals hierboven beschreven als elk project op de instantie dat netwerk mag bereiken; kies anders een privéprobe voor de monitor.
-- _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ – een globale probe met `BILLING_ENABLED=true` in zijn omgeving heeft de monitor uitgevoerd. Automatisch geregistreerde globale probes blijven daar alleen openbaar, wat hun schakelaar ook zegt; rol een privéprobe uit binnen het netwerk van het doel en kies die voor de monitor.
-- _"Monitor target host ... could not be reached."_ – een monitor van het type API, Website of External Status Page waarvan het doel een **hostnaam** is, meldt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt, zodat een monitor niet kan worden gebruikt om in kaart te brengen welke interne namen bestaan. De foutdetails die erbij worden getoond, noemen in beide gevallen `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`; ze zeggen niet welk geval zich voordeed. Wijst de naam naar een privéadres, controleer dan in het opstartlog van de probe zijn beleid voor privénetwerken; staat het uit, dan is de oplossing dezelfde als bij de meldingen hierboven. Met `LOG_LEVEL=DEBUG` logt de probe ook de exacte reden voor elke geweigerde naam.
-- _"Request URL could not be reached."_ – dezelfde regel voor een monitor van het type **Custom JavaScript Code**: een script dat een **hostnaam** opvraagt, krijgt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt. Met `LOG_LEVEL=DEBUG` logt de probe de exacte reden.
+- _"...is not allowed. This subscriber signed up on the status page, so its webhook must be on the public internet."_, of _"...is not allowed. Use a webhook URL on the public internet."_ op de statuspagina zelf – de webhook hoort bij een abonnee die zich op de statuspagina heeft aangemeld, en daarvoor geldt geen enkele instelling. Laat uw team hem in plaats daarvan als webhook-abonnee toevoegen, vanuit het dashboard, met een API-sleutel of door een workflow.
+- _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ – een privé- (eigen) sonde heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Let op: dit stelt u in op de sonde, niet op de API-server.
+- _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ – een meegeleverde (globale) sonde heeft de monitor uitgevoerd, en zijn schakelaar staat uit. Zet hem voor die sonde aan zoals hierboven beschreven als elk project op de instantie dat netwerk mag bereiken; kies anders een privésonde voor de monitor.
+- _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ – een globale sonde met `BILLING_ENABLED=true` in zijn omgeving heeft de monitor uitgevoerd. Automatisch geregistreerde globale sondes blijven daar alleen openbaar, wat hun schakelaar ook zegt; rol een privésonde uit binnen het netwerk van het doel en kies die voor de monitor.
+- _"Monitor target host ... could not be reached."_ – een monitor van het type API, Website of Externe statuspagina waarvan het doel een **hostnaam** is, meldt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt, zodat een monitor niet kan worden gebruikt om in kaart te brengen welke interne namen bestaan. De foutdetails die erbij worden getoond, noemen in beide gevallen `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`; ze zeggen niet welk geval zich voordeed. Wijst de naam naar een privéadres, controleer dan in het opstartlog van de sonde zijn beleid voor privénetwerken; staat het uit, dan is de oplossing dezelfde als bij de meldingen hierboven. Met `LOG_LEVEL=DEBUG` logt de sonde ook de exacte reden voor elke geweigerde naam.
+- _"Request URL could not be reached."_ – dezelfde regel voor een monitor van het type **Aangepaste JavaScript-code**: een script dat een **hostnaam** opvraagt, krijgt dit zowel wanneer de naam naar een geweigerd adres wordt omgezet als wanneer DNS mislukt. Met `LOG_LEVEL=DEBUG` logt de sonde de exacte reden.
 - _"Webhook URL could not be reached."_ of, vanuit een workflow, _"Request URL could not be reached."_ – de instantie draait met `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (of `BILLING_ENABLED=true`), dus een geweigerde **hostnaam** wordt niet verklaard: hij werd naar een geweigerd adres omgezet of helemaal niet. Met `LOG_LEVEL=DEBUG` logt de app of de worker welke van de twee, en het adres.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ – het doel zit in het verboden niveau. Noem voor een webhook de exacte host of CIDR in `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` als u hem echt nodig hebt. Voor een monitor is er geen uitzondering.
 - _"...hostname could not be resolved via DNS."_ – de container kan de naam niet omzetten. Controleer of hij een netwerk deelt met het doel.
@@ -196,15 +200,17 @@ Voer de workflow of monitor opnieuw uit. Wordt hij nog steeds geweigerd, dan noe
 Dit openzetten verandert echt wat uw OneUptime-instantie kan worden gemaakt te bereiken, dus het loont om er bewust mee om te gaan:
 
 - **Geef de voorkeur aan de allowlist boven de algemene schakelaar.** `mattermost.internal` noemen is een veel kleinere toestemming dan elk RFC-1918-adres openzetten.
-- **Wie een workflow of een monitor van het type API, Website, External Status Page of Custom JavaScript Code kan maken, kan alles bereiken wat u hebt toegestaan.** Behandel het lidmaatschap van die projecten daarnaar.
+- **Wie een workflow of een monitor van het type API, Website, External Status Page of Custom JavaScript Code kan maken, of een abonnee aan een statuspagina kan toevoegen, kan alles bereiken wat u hebt toegestaan.** Behandel het lidmaatschap van die projecten daarnaar.
 - **De antwoordtekst komt terug.** Een API-component in een workflow geeft de status, headers en body terug in het workflowlog, dus een toegestane host is leesbaar, niet alleen beschrijfbaar.
 - **Omleidingen worden nooit gevolgd** bij webhookverzoeken, dus een toegestane openbare host kan de server niet met een tweede sprong naar een interne host doorsturen.
-- **Beperk waar mogelijk per probe in plaats van voor de hele instantie.** Een probe die binnen één netwerk is uitgerold, is een smallere toestemming dan het uitgaande verkeer van de API-server openzetten.
+- **OneUptime maakt verbinding met het adres dat het heeft gecontroleerd.** De hostnaam van een webhook wordt één keer opgezocht, wanneer de URL wordt gecontroleerd, en het verzoek gaat naar een adres dat die opzoeking heeft goedgekeurd; een naam die een moment later iets anders antwoordt (DNS-rebinding), krijgt de verbinding dus nooit. TLS controleert het certificaat nog steeds tegen de naam in de URL.
+- **Via een uitgaande proxy maakt de proxy de verbinding.** Als de API-server verstuurt via een proxy uit `HTTPS_PROXY`, `HTTP_PROXY` of `ALL_PROXY` (behalve voor de hosts in `NO_PROXY`), blijven webhooks daardoorheen gaan: OneUptime controleert het adres nog steeds eerst en volgt nooit een omleiding, maar de proxy zoekt de naam op en maakt de verbinding. Weiger privé- en link-local-bestemmingen op de proxy zelf, vooral `169.254.169.254`.
+- **Beperk waar mogelijk per sonde in plaats van voor de hele instantie.** Een sonde die binnen één netwerk is uitgerold, is een smallere toestemming dan het uitgaande verkeer van de API-server openzetten.
 
 ## Volgende stappen
 
 :::cards
-- [Eigen probes](/docs/probe/custom-probe): Draai een probe binnen het netwerk dat hij moet controleren.
+- [Eigen sondes](/docs/probe/custom-probe): Draai een sonde binnen het netwerk dat hij moet controleren.
 - [Workflowconfiguratie](/docs/workflows/configuration): Wat workflowstappen kunnen bereiken en doen.
 - [LLM-providers](/docs/ai/llm-provider): Verbind OneUptime AI met een model in uw netwerk.
 - [Architectuur](/docs/self-hosted/architecture): Welk deel van een zelf gehoste installatie welke verbinding maakt.

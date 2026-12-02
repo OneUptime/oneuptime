@@ -1,4 +1,7 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
@@ -14,9 +17,10 @@ import Card from "Common/UI/Components/Card/Card";
 import CardGrid from "Common/UI/Components/Card/CardGrid";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -34,6 +38,7 @@ import GoldenMetricTile, {
 } from "../../../Components/Infrastructure/GoldenMetricTile";
 import { CONTAINER_HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ContainerHostMetricDescriptions";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -45,6 +50,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -58,6 +64,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -92,6 +99,10 @@ import {
   getNotMonitoredRegions,
 } from "../../../Utils/ReceivingGaps";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
 import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
 import ContainerHostHealthPill from "../../../Components/ContainerHost/ContainerHostHealthPill";
@@ -144,7 +155,7 @@ const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${value.toFixed(1)}%`;
 };
@@ -153,7 +164,7 @@ const formatInt: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return Math.round(value).toString();
 };
@@ -855,6 +866,15 @@ const DockerHostOverview: FunctionComponent<
           windowEnd: endDate,
           now: OneUptimeDate.getCurrentDate(),
           receivingGaps: receivingGapsInWindow,
+          /*
+           * The zone AnalyticsModelAPI.aggregate put on the heartbeat
+           * request - the reader's, for day buckets and longer - so its
+           * days are walked on the calendar the server cut them on.
+           */
+          timezone: AggregationIntervalUtil.getReaderTimezone({
+            startDate: startDate,
+            endDate: endDate,
+          }),
         });
       setReceivingGaps(receivingGapsInWindow);
       setAvailabilitySeries(
@@ -1109,6 +1129,7 @@ const DockerHostOverview: FunctionComponent<
                       <ContainerHostHealthPill
                         health={getContainerHostHealth(attentionItems)}
                         isConnected={isConnected}
+                        items={attentionItems}
                       />
                     ) : (
                       <></>
@@ -1127,7 +1148,7 @@ const DockerHostOverview: FunctionComponent<
                       {hostIdentifier}
                     </div>
                   )}
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -1188,7 +1209,11 @@ const DockerHostOverview: FunctionComponent<
     if (isInitialLoading) {
       return (
         <div className="mb-6">
-          <PageLoader isVisible={true} />
+          <StatTilesSkeleton
+            kind="golden"
+            count={5}
+            gridClassName="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+          />
         </div>
       );
     }
@@ -1315,11 +1340,13 @@ const DockerHostOverview: FunctionComponent<
      */
     const renderTitle: () => ReactElement = (): ReactElement => {
       return (
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {translator.translateText(params.title)}
-          </span>
-          <InfoTooltip label={params.title} text={params.description} />
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={translator.translateText(params.title) || params.title}
+            label={params.title}
+            description={params.description}
+          />
         </div>
       );
     };
@@ -1359,7 +1386,10 @@ const DockerHostOverview: FunctionComponent<
         min: 0,
         max: 100,
         formatter: (value: number): string => {
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
         precision: YAxisPrecision.NoDecimals,
       },
@@ -1371,7 +1401,7 @@ const DockerHostOverview: FunctionComponent<
      * list on the page and a double-click puts the range back.
      */
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             {renderTitle()}
@@ -1383,18 +1413,25 @@ const DockerHostOverview: FunctionComponent<
             <Icon icon={params.icon} className={`h-3.5 w-3.5 ${colors.text}`} />
           </div>
         </div>
-        <LineChartElement
-          data={withTranslatedSeriesNames(params.data, translator)}
-          xAxis={xAxis}
-          yAxis={yAxis}
-          curve={params.curve ?? ChartCurve.MONOTONE}
-          sync={true}
-          syncid={`docker-overview-${modelId.toString()}`}
-          heightInPx={180}
-          showLegend={params.showLegend ?? false}
-          referenceRegions={params.referenceRegions}
-          connectNulls={params.connectNulls}
-        />
+        {/*
+         * At the foot of its card: a row of cards grows to its tallest - a
+         * legend on two lines, in German or on a phone - and the plots and
+         * time axes still line up under the hover line they share (#7125).
+         */}
+        <div className="mt-auto">
+          <LineChartElement
+            data={withTranslatedSeriesNames(params.data, translator)}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            curve={params.curve ?? ChartCurve.MONOTONE}
+            sync={true}
+            syncid={`docker-overview-${modelId.toString()}`}
+            heightInPx={180}
+            showLegend={params.showLegend ?? false}
+            referenceRegions={params.referenceRegions}
+            connectNulls={params.connectNulls}
+          />
+        </div>
       </div>
     );
   };
@@ -1411,8 +1448,11 @@ const DockerHostOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1426,12 +1466,15 @@ const DockerHostOverview: FunctionComponent<
         precision: YAxisPrecision.NoDecimals,
         formatter: (value: number): string => {
           if (value >= 100) {
-            return "Up";
+            return translator.translateText("Up") || "Up";
           }
           if (value <= 0) {
-            return "Down";
+            return translator.translateText("Down") || "Down";
           }
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
       },
     };
@@ -1447,19 +1490,19 @@ const DockerHostOverview: FunctionComponent<
       availabilityPct === null ? (
         <Fragment />
       ) : (
-        <span
-          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-            availabilityPct >= 99
-              ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-              : availabilityPct >= 90
-                ? "bg-amber-50 text-amber-700 ring-amber-200"
-                : "bg-red-50 text-red-700 ring-red-200"
-          }`}
-        >
-          {translator.translateTemplate("{{percent}}% uptime", {
+        <Pill
+          text={translator.translateTemplate("{{percent}}% uptime", {
             percent: availabilityPct.toFixed(availabilityPct >= 99.95 ? 1 : 2),
           })}
-        </span>
+          isUserContent={true}
+          tone={
+            availabilityPct >= 99
+              ? PillTone.Success
+              : availabilityPct >= 90
+                ? PillTone.Warning
+                : PillTone.Danger
+          }
+        />
       );
 
     /*
@@ -1594,14 +1637,11 @@ const DockerHostOverview: FunctionComponent<
       return (
         <Card
           title={
-            <span className="inline-flex items-center gap-1.5">
-              {translator.translateText(title)}
-              <InfoTooltip
-                label={title}
-                text={description}
-                iconClassName="h-4 w-4"
-              />
-            </span>
+            <WordsWithInfoTooltip
+              text={translator.translateText(title) || title}
+              label={title}
+              description={description}
+            />
           }
           description={
             metric === "cpu"
@@ -1650,7 +1690,7 @@ const DockerHostOverview: FunctionComponent<
                       </Link>
                     </div>
                     <div className="text-sm font-semibold text-gray-900">
-                      {formatPercent(value)}
+                      {getValueOrQuietDash(formatPercent(value))}
                     </div>
                   </div>
                 );

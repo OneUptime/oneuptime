@@ -5,7 +5,7 @@ import PermissionGate, {
   PermissionGateResult,
   PermissionGateOptions,
 } from "../../Utils/PermissionGate";
-import { usePrivateRecordGateOptions } from "../../Utils/PrivateRecordScope";
+import { useRecordGateOptions } from "../../Utils/PrivateRecordScope";
 import {
   getDisplayNameColumn,
   getRecordDisplayName,
@@ -30,10 +30,13 @@ import {
   getRecordNumberColumns,
 } from "../../../Utils/Project/RecordNumber";
 import {
+  translatableTerm,
   translateNamedAction,
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import { getDeleteWhatFailed } from "../../Utils/DialogWhatFailed";
+import Toast, { ITEM_DELETED } from "../../Utils/Toast";
 import React, { ReactElement, useEffect, useState } from "react";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
@@ -78,6 +81,21 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * model's singularName.
    */
   singularName?: string | undefined;
+  /*
+   * What locks this record's Delete beyond the permissions of its kind, once
+   * those allow it: a rule teams own, deleted only with the permissions of
+   * the teams that own it (RuleView, PermissionGate.checkTeamOwnedRule).
+   * Refused with a reason, Delete is locked with the reason as its tooltip;
+   * refused with none - still reading who owns it - it waits, locked, with
+   * nothing to say yet.
+   */
+  deleteLock?: PermissionGateResult | undefined;
+  /*
+   * A delete says "Nightly Backup deleted" in the corner, on the page it
+   * goes to next (Toast, #9120). Leave it out where that page says so
+   * itself.
+   */
+  hideDeleteToast?: boolean | undefined;
 }
 
 /*
@@ -103,18 +121,23 @@ const ModelDelete: <TBaseModel extends BaseModel>(
    * may make them (PrivateRecordScope).
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
-    usePrivateRecordGateOptions(model);
+    useRecordGateOptions(model, props.modelId);
   /*
    * The delete card used to be rendered for everybody: a viewer got a live
    * "Delete <X>" button, a confirmation dialog, and then a refusal from the
    * API. It now stays visible but locked, and says which permission is
    * missing.
    */
-  const deleteGate: PermissionGateResult = PermissionGate.check(
+  const kindGate: PermissionGateResult = PermissionGate.check(
     model,
     ModelAction.Delete,
     privateRecordOptions,
   );
+  // The kind's refusal names what is missing, so it is said first.
+  const deleteGate: PermissionGateResult =
+    kindGate.isAllowed && props.deleteLock && !props.deleteLock.isAllowed
+      ? props.deleteLock
+      : kindGate;
   const [showModal, setShowModal] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -233,6 +256,14 @@ const ModelDelete: <TBaseModel extends BaseModel>(
           id: props.modelId,
         });
       }
+      if (!props.hideDeleteToast) {
+        Toast.success(
+          translator.translateTemplate(ITEM_DELETED, {
+            itemName: shownName || translatableTerm(typeLabel),
+          }),
+        );
+      }
+
       props.onDeleteSuccess?.();
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -309,6 +340,7 @@ const ModelDelete: <TBaseModel extends BaseModel>(
             template: "Delete {{itemName}}",
             itemName: singularName,
           })}
+          isTitleTranslated={true}
           onSubmit={async () => {
             await confirm();
           }}
@@ -351,6 +383,8 @@ const ModelDelete: <TBaseModel extends BaseModel>(
         <ConfirmModal
           description={error}
           title={`Delete Error`}
+          // "The monitor was not deleted.", where nobody explained why (#7680).
+          errorWhatFailed={getDeleteWhatFailed(translator, typeLabel)}
           onSubmit={() => {
             setShowErrorModal(false);
             setError("");

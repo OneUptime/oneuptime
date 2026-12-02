@@ -33,6 +33,7 @@ O OneUptime procura cada valor entre os itens do projeto, diz o quão certa é c
 - **Conectado**, uma aba de cada evento de segurança: abra um evento em **Produtos → Eventos de segurança → Eventos**. Ela lista o que o evento nomeia, na hora em torno dele.
 - A página de uma entidade, em **Produtos → Eventos de segurança → Risco de entidades**: onde o OneUptime conhece o usuário, o host ou o endereço, em torno do seu último evento de segurança.
 - Um cartão **Segurança** na página de cada host, host do Docker, host do Podman, cluster do Kubernetes, nuvem OpenStack, dispositivo de rede, recurso de nuvem, função serverless, serviço, monitor, membro e item de inventário: os casos de segurança abertos que o nomeiam, quantos eventos de segurança e descobertas o nomearam nos últimos 7 dias, o mais grave deles e o seu risco. **Abrir em Security Events** o abre lá. O cartão de um monitor trata dos hosts e endereços que ele verifica.
+- **Eventos de segurança** no menu de um host, de um host Docker ou Podman, de um cluster do Kubernetes, de uma nuvem OpenStack, de um dispositivo de rede, de um recurso de nuvem, de uma função serverless ou de um serviço, ao lado dos registros dele: os eventos de segurança sobre ele em uma página própria, lidos dos seus próprios registros ou que o nomeiam, e a página que o seu cartão **Segurança** abre. Os registros próprios de um host Docker ou Podman são os registros dos seus contêineres, e os eventos de um serviço são os lidos dos seus registros e traços. Os eventos do próprio cluster vêm do log de auditoria dele - um shell aberto em um pod, um secret lido, um papel alterado - que o agente Kubernetes do OneUptime envia com `auditLogs.enabled`, ou que você conecta a partir do EKS, GKE ou AKS, e os de uma nuvem OpenStack, da sua trilha de auditoria. Os de um recurso de nuvem vêm do log de auditoria da nuvem dele, que o nomeia pelo próprio ID - CloudTrail, o log de atividades do Azure, os logs de auditoria do Google Cloud, lidos com **Logs de auditoria da nuvem** ou dos seus registros - e dos registros que o stream da conta dele envia; um que o OneUptime só conhece por um nome que as métricas lhe dão, sem registros próprios nem nome ou endereço próprios, não tem nem a entrada nem um cartão **Segurança**: nenhum evento pode nomeá-lo. Os de uma função serverless vêm dos registros e traços dela, seja qual for o serviço em que estejam arquivados, e do log de auditoria da nuvem dela assim que a telemetria define `cloud.account.id` e `cloud.region`; os registros de auditoria de uma função do Azure chegam, em vez disso, à página do aplicativo de funções dela. A entrada aparece num projeto que usa o Security Events, para quem pode ler eventos de segurança.
 - Um cartão **Segurança** na página de um incidente, quando um caso de segurança declarou o incidente (**Declarado a partir de**) ou casos abertos nomeiam um host ou cluster que ele afeta (**Casos abertos que nomeiam o que ele afeta**).
 
 ## Como um valor é correspondido
@@ -46,11 +47,12 @@ Cada usuário, host e endereço que um caso ou um evento nomeia é procurado ent
 | Uma forma curta ou completa do nome de um item, como `web-1` e `web-1.acme.internal` | Esse item | Possível |
 | Um endereço IP público que só um host ou dispositivo de rede tem, ou em que só um recurso de nuvem responde | Esse item | Exata |
 | Um endereço IP privado, ou um que mais de um item tem | Cada item que o tem | Possível |
-| O ID próprio de um recurso de nuvem: um ARN da AWS, um ID de recurso do Azure ou um nome de recurso do Google Cloud | Esse recurso de nuvem | Exata |
+| O ID próprio de um recurso de nuvem: um ARN da AWS ou um nome de recurso do Google Cloud como foi escrito, ou um ID de recurso do Azure, em maiúsculas ou minúsculas | Esse recurso de nuvem | Exata |
 | Um host, um endereço IP público ou o host de uma URL que um monitor verifica | Esse monitor | Exata |
 | Um endereço IP privado que um monitor verifica | Esse monitor | Possível |
 | O e-mail de um membro | Esse membro | Exata |
 | O item sob o qual uma linha de registro foi enviada, para os eventos lidos dos seus registros | Esse host, cluster, nuvem OpenStack, recurso de nuvem, função serverless ou serviço | Exata |
+| O recurso de nuvem ou a função serverless de onde veio uma linha de registro, pelo `cloud.resource_id` ou pelo `faas.name` dela, para os eventos lidos dos seus registros | Esse recurso de nuvem ou essa função serverless | Exata |
 | Um simples nome de usuário, um hash de arquivo ou um processo | Nada: nenhum item é identificado por eles | - |
 
 - Uma possível correspondência mostra **Possível correspondência** ao lado do nome e diz por quê. Ela nunca é contada na página do item, e um incidente que o caso declara nunca é vinculado a ela.
@@ -87,7 +89,7 @@ Abaixo dos itens, Sinais conectados procura nos seus registros e traços, no mes
 
 ## Quem vê o quê
 
-- Sinais conectados e o cartão **Segurança** de um item exigem uma função que possa ler eventos de segurança: Security Admin, Security Member, Security Viewer, Project Owner ou Project Admin. Ninguém mais vê dados de segurança em nenhuma página. Veja [Funções](/docs/permissions/reference#funções).
+- Sinais conectados e o cartão **Segurança** de um item exigem uma função que possa ler eventos de segurança: Administrador de segurança, Membro de segurança, Visualizador de segurança, Proprietário do projeto ou Administrador do projeto. Ninguém mais vê dados de segurança em nenhuma página. Veja [Funções](/docs/permissions/reference#funções).
 - O cartão **Segurança** de um incidente exige uma função que possa ler casos de segurança.
 - Cada item é lido com a sua própria função, e também o que há nele: uma função que não pode ler agendamentos de plantão não vê os de um membro. Um tipo de item que a sua função não pode ler é deixado de fora, e a página diz isso; um que não pôde ser lido agora também diz, com **Tentar novamente**.
 - A página de um item mostra o seu cartão **Segurança** apenas num projeto que usa o Security Events: um que recebeu um evento de segurança nos últimos 7 dias.
@@ -123,7 +125,7 @@ O cartão aparece para um monitor que verifica um host, um endereço ou uma URL:
 :::
 
 :::details A página diz que a sua função não pode ver um tipo de item
-Cada item é lido com a sua própria função. Peça a um Project Owner ou a um Project Admin uma função que possa ler esse tipo de item.
+Cada item é lido com a sua própria função. Peça a um Proprietário do projeto ou a um Administrador do projeto uma função que possa ler esse tipo de item.
 :::
 
 ## Próximos passos

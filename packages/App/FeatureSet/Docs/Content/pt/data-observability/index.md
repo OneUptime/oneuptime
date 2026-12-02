@@ -1,6 +1,6 @@
 # Observabilidade de dados
 
-A Observabilidade de dados acompanha as tabelas das quais a sua empresa depende, em PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks e Athena, e avisa quando os dados delas estão atrasados, ausentes, errados ou quebrados, antes que as pessoas que os usam percebam. Ela aprende sozinha o ritmo de cada tabela, lê o catálogo de cada banco de dados para que nenhum valor saia dele, e liga cada problema de dados à execução de pipeline, à implantação ou à tabela a montante que está por trás dele.
+A Observabilidade de dados acompanha as tabelas das quais a sua empresa depende, em PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena e Microsoft Dataverse, e avisa quando os dados delas estão atrasados, ausentes, errados ou quebrados, antes que as pessoas que os usam percebam. Ela aprende sozinha o ritmo de cada tabela, lê o catálogo de cada banco de dados para que nenhum valor saia dele, e liga cada problema de dados à execução de pipeline, à implantação ou à tabela a montante que está por trás dele.
 
 Ela responde a quatro perguntas:
 
@@ -37,7 +37,7 @@ flowchart TB
 - **Nada para configurar por tabela.** Ritmos, agendamentos e durações habituais de execução são aprendidos a partir do que cada tabela e cada pipeline fazem, e um monitor recomendado para um banco de dados cobre todas as tabelas dele, inclusive as criadas depois.
 - **Um alerta por causa.** Um alerta cuja tabela a montante, pipeline ou banco de dados já tem um alerta aberto entra nesse alerta como consequência dele, já confirmado, para que uma carga com falha acione alguém uma única vez.
 - **Cada alerta se explica.** Ele classifica a causa provável, diz o que depende da tabela e quem é o proprietário dela, e aprende com o que você diz sobre ele: marque um como **Não é um problema** e a mesma coisa fica em silêncio da próxima vez.
-- **O OneUptime AI conhece os seus dados.** As investigações de alertas de dados partem de quem escreve na tabela, das execuções e das tabelas a montante; pelo Pergunte à IA, pelo Slack, pelo Microsoft Teams e por agentes de IA, é possível perguntar se uma tabela está atualizada; e uma verificação pode ser escrita a partir de uma frase. Veja [OneUptime AI e a API](/docs/data-observability/ai-and-api).
+- **O OneUptime AI conhece os seus dados.** As investigações de alertas de dados partem de quem escreve na tabela, das execuções e da linhagem; pelo Pergunte à IA, pelo Slack, pelo Microsoft Teams e por agentes de IA, é possível perguntar se uma tabela está atualizada e a partir do que ela é construída; e uma verificação pode ser escrita a partir de uma frase. Veja [OneUptime AI e a API](/docs/data-observability/ai-and-api).
 
 ## Antes de começar
 
@@ -49,16 +49,22 @@ flowchart TB
 :::steps
 ### Conecte um banco de dados
 
-Abra **Observabilidade de dados**, vá para **Bancos de dados** e escolha **Conectar um banco de dados**. Escolha o mecanismo e informe uma string de conexão somente leitura, ou o nome da variável de ambiente de onde a sua sonda a lê. [Conectar um banco de dados](/docs/data-observability/connect) mostra o login de cada mecanismo.
+Abra **Observabilidade de dados** e escolha **Conectar um banco de dados**, em **Visão geral** ou em **Bancos de dados**. Escolha o mecanismo e informe uma string de conexão somente leitura, ou o nome da variável de ambiente de onde a sua sonda a lê. [Conectar um banco de dados](/docs/data-observability/connect) mostra o login de cada mecanismo.
 
-### Veja as tabelas dele
+### Ative os alertas recomendados dele
+
+Um banco de dados que você conecta abre nos seus **Alertas recomendados**, porque ninguém fica sabendo das tabelas dele até que algum esteja ativo. Adicione os que você quiser: uma tabela atrasada, uma cujas linhas caem bruscamente ou ficam anormalmente baixas, uma cujas colunas mudam, e um banco de dados que para de reportar. Cada um é um monitor comum: plantão, proprietários, janelas de manutenção e páginas de status funcionam como em qualquer outro.
+
+### Leia a visão geral
 
 Em até cinco minutos as tabelas dele aparecem em **Tabelas**, cada uma com as suas linhas, o seu tamanho e quando mudou pela última vez. A atualidade de uma tabela é conhecida assim que ela muda duas vezes: **Atualizada** enquanto mantém o seu ritmo, **Atrasada** quando o perde.
 
-### Adicione os alertas recomendados
-
-Em **Bancos de dados**, escolha **Alertas recomendados** para o banco de dados e adicione os que você quiser: uma tabela atrasada, uma cujas linhas caem bruscamente ou ficam anormalmente baixas, uma cujas colunas mudam, e um banco de dados que para de reportar. Cada um é um monitor comum: plantão, proprietários, janelas de manutenção e páginas de status funcionam como em qualquer outro.
+A **Visão geral** diz então o que precisa de alguém agora, o pior primeiro: um banco de dados que não pôde ser lido, uma execução de pipeline que falhou ou está atrasada, uma verificação que está falhando ou não pôde ser executada, uma reconciliação que divergiu, e um produto de dados ou uma tabela atrasada. Cada item diz quem é o proprietário e se o alerta dele está aberto, ou que ninguém é avisado porque o banco de dados dele não tem nenhum alerta ativo, e abre a página onde ele é corrigido. Enquanto o projeto não estiver configurado, a **Visão geral** lista os passos que faltam: alertas em cada banco de dados, proprietários para as tabelas, uma verificação e as execuções dos seus pipelines. O número ao lado de **Visão geral** no menu conta o que precisa de alguém, e **Problemas**, logo abaixo, lista cada um, uma página por vez, filtrados por tipo, banco de dados, proprietário (ou **Sem proprietário**) e se há um alerta aberto. Cada número da **Visão geral** abre a sua lista: **Requer atenção** abre **Problemas**, **Tabelas atrasadas** abre **Tabelas** mostrando só as atrasadas, e **Verificações com falha** abre **Verificações** mostrando só as que falham.
 :::
+
+## Onde fica cada coisa
+
+O menu segue as perguntas que você faz sobre os seus dados. A primeira seção reúne as páginas do dia a dia: **Visão geral**, **Problemas**, **Tabelas**, **Pipelines**, **Alterações de esquema**, **Bancos de dados** e **Caminhos de armazenamento**. **Qualidade** reúne as regras que os dados devem seguir, **Verificações** e **Reconciliações**, e **Uso** quem depende deles e quanto custam: **Produtos de dados**, **Painéis de BI**, **Gasto do warehouse** e **Tabelas não utilizadas**. **Regras** (**Regras de proprietário** e **Regras de Rótulos**), **Ajuda** e **Avançado** (**Configurações** e **Tabelas removidas**) ficam recolhidas até você abri-las.
 
 ## Quanto custa
 
@@ -74,5 +80,5 @@ Uma instalação auto-hospedada do OneUptime não paga nada pelas tabelas.
 - [Verificações e reconciliações](/docs/data-observability/checks): Regras sobre os valores de uma tabela, a comparação de uma tabela com a sua cópia, e os testes do dbt.
 - [Linhagem e pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran e Airbyte, e um alerta por causa.
 - [Produtos de dados](/docs/data-observability/data-products): SLAs de atualização para as pessoas que usam os dados, em páginas de status e como SLOs.
-- [OneUptime AI e a API](/docs/data-observability/ai-and-api): Investigações, uma verificação a partir de uma frase, a atualidade para agentes de IA, e cada endpoint.
+- [OneUptime AI e a API](/docs/data-observability/ai-and-api): Investigações, uma verificação a partir de uma frase, a atualidade e a linhagem para agentes de IA, e cada endpoint.
 :::

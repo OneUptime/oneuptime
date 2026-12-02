@@ -203,8 +203,30 @@ async function boot(
   const listProps: Array<JSONObject> = [];
 
   jest.spyOn(UserService, "isUserBlocked").mockResolvedValue(false as never);
+  /*
+   * The session a genuine token names is live (what an ended one does is
+   * EndedSessionAccessToken.test.ts), on this server's own copy of the
+   * service, loaded afresh with it.
+   */
+  const UserSessionService: AnyClass = (
+    await import("../../../Server/Services/UserSessionService")
+  ).default;
+  jest
+    .spyOn(UserSessionService, "isSessionLive")
+    .mockResolvedValue(true as never);
   // The master admin a genuine session names is one still.
   jest.spyOn(UserService, "isUserMasterAdmin").mockResolvedValue(true as never);
+  /*
+   * And has confirmed it's them, as Set Password asks first (#10216), on
+   * this server's own copy of the check: the check itself is
+   * AdminReauthenticationRoutes.test.ts.
+   */
+  const Reauthentication: AnyClass = (
+    await import("../../../Server/Utils/Reauthentication/Reauthentication")
+  ).default;
+  jest
+    .spyOn(Reauthentication, "assertConfirmed")
+    .mockResolvedValue(undefined as never);
   jest
     .spyOn(UserService, "updateLastActive")
     .mockResolvedValue(undefined as never);

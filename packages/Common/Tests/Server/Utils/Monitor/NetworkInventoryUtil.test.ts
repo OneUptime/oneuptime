@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import NetworkInventoryUtil from "../../../../Server/Utils/Monitor/NetworkInventoryUtil";
+import NetworkInventoryUtil, {
+  INVENTORY_COMPARED_COLUMNS,
+} from "../../../../Server/Utils/Monitor/NetworkInventoryUtil";
+import NetworkDeviceMacLearningUtil from "../../../../Server/Utils/Monitor/NetworkDeviceMacLearningUtil";
 import NetworkDeviceService from "../../../../Server/Services/NetworkDeviceService";
 import NetworkEndpointService from "../../../../Server/Services/NetworkEndpointService";
 import NetworkInterfaceService, {
@@ -26,6 +29,10 @@ import {
   TransceiverHealth,
 } from "../../../../Types/Monitor/SnmpMonitor/SnmpTransceiver";
 import { FindOperator } from "typeorm";
+import {
+  PollVerdictWrite,
+  pollVerdictColumns,
+} from "../../TestingUtils/NetworkDevicePollVerdict";
 
 /*
  * NetworkInventoryUtil.updateFromWalk is the single writer that keeps the
@@ -50,6 +57,7 @@ type DeviceUpdatePayload = Record<string, unknown>;
 
 let deviceFindSpy: jest.SpyInstance;
 let deviceUpdateSpy: jest.SpyInstance;
+let pollVerdictSpy: jest.SpyInstance;
 let interfaceFindSpy: jest.SpyInstance;
 let interfaceUpsertSpy: jest.SpyInstance;
 let endpointUpsertSpy: jest.SpyInstance;
@@ -77,6 +85,13 @@ function mockServices(
   deviceUpdateSpy = jest
     .spyOn(NetworkDeviceService, "updateOneById")
     .mockResolvedValue(1);
+  /*
+   * The poll's verdict goes first, through its own guarded statement
+   * (issue #7389). true: the device held no verdict from a later poll.
+   */
+  pollVerdictSpy = jest
+    .spyOn(NetworkDeviceService, "writePollVerdict")
+    .mockResolvedValue(true);
   /*
    * The inventory read now happens INSIDE the batched service call, so this
    * stub only exists to keep a stray direct read from reaching a database.
@@ -131,20 +146,45 @@ function mockServices(
    * Device MAC learning follows the endpoint upsert on any walk that
    * carried ARP bindings: one findBy for the devices registered at the
    * bound addresses, then a hook-free compare-and-set write per device the
-   * planner picked. Stubbed here so the ARP cases never reach a database;
-   * the learning block seeds findBy with real rows where it matters.
+   * planner picked - one that skips a device another writer holds instead
+   * of waiting for it (issue #7194). Stubbed here so the ARP cases never
+   * reach a database; the learning block seeds findBy with real rows where
+   * it matters.
    */
   deviceLookupSpy = jest
     .spyOn(NetworkDeviceService, "findBy")
     .mockResolvedValue([]);
   macWriteSpy = jest
-    .spyOn(NetworkDeviceService, "updateColumnsByIdWithoutHooks")
-    .mockResolvedValue(undefined);
+    .spyOn(NetworkDeviceService, "updateColumnsByIdIfUnlockedWithoutHooks")
+    .mockResolvedValue(true);
 }
 
+// The poll's verdict, as the device row ends up with it.
+function verdictColumns(): DeviceUpdatePayload {
+  if (pollVerdictSpy.mock.calls.length === 0) {
+    return {};
+  }
+
+  expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
+
+  return pollVerdictColumns(
+    pollVerdictSpy.mock.calls[0][0] as PollVerdictWrite,
+  );
+}
+
+/*
+ * Everything the poll wrote to the device row: its verdict, and what the
+ * walk read about the device through the hooked write, when there was any.
+ */
 function deviceUpdatePayload(): DeviceUpdatePayload {
-  expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
-  return deviceUpdateSpy.mock.calls[0][0].data as DeviceUpdatePayload;
+  expect(deviceUpdateSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+  const enrichment: DeviceUpdatePayload =
+    deviceUpdateSpy.mock.calls.length > 0
+      ? (deviceUpdateSpy.mock.calls[0][0].data as DeviceUpdatePayload)
+      : {};
+
+  return { ...verdictColumns(), ...enrichment };
 }
 
 function buildSnmpResponse(
@@ -300,6 +340,93 @@ describe("NetworkInventoryUtil.updateFromWalk — system group enrichment", () =
 
     expect(deviceUpdatePayload()["lastSeenAt"]).toEqual(NOW);
   });
+
+  /*
+   * The engine ID the device's agent answered its SNMPv3 poll as (#11172):
+   * what its SNMPv3 traps are sent as, which tells it apart from devices
+   * that send from the same address.
+   */
+  test("the agent's SNMPv3 engine ID is kept, as hex in capitals", async () => {
+    mockServices();
+
+    await runWalk({
+      systemInfo: {
+        sysName: "core-sw-01",
+        snmpEngineId: "80000009030000c0ffee01",
+      },
+    });
+
+    expect(deviceUpdatePayload()["snmpEngineId"]).toBe(
+      "80000009030000C0FFEE01",
+    );
+  });
+
+  /*
+   * A device polled over v1 or v2c reads its agent's engine ID too
+   * (#11405): over its own community, or by SNMPv3 discovery at its polling
+   * address. The walk says it the same way, and it is kept the same way.
+   */
+  test("the engine ID a v1 or v2c poll read is kept as an SNMPv3 poll's is", async () => {
+    mockServices();
+
+    await runWalk({
+      systemInfo: {
+        sysName: "branch-sw-01",
+        snmpEngineId: "800000090300aabbcc000003",
+      },
+    });
+
+    expect(deviceUpdatePayload()["snmpEngineId"]).toBe(
+      "800000090300AABBCC000003",
+    );
+  });
+
+  test("a poll that read no engine ID (an agent that says none, an older probe) leaves the last one as it was", async () => {
+    mockServices();
+
+    await runWalk({ systemInfo: { sysName: "core-sw-01" } });
+
+    expect(deviceUpdatePayload()).not.toHaveProperty("snmpEngineId");
+  });
+
+  test("what is not an engine ID is never written", async () => {
+    for (const snmpEngineId of ["", "8000", "zz".repeat(8), "AB".repeat(33)]) {
+      jest.restoreAllMocks();
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+      mockServices();
+
+      await runWalk({
+        systemInfo: { sysName: "core-sw-01", snmpEngineId: snmpEngineId },
+      });
+
+      expect(deviceUpdatePayload()).not.toHaveProperty("snmpEngineId");
+    }
+  });
+});
+
+describe("NetworkInventoryUtil.withoutUnchangedInventory — the SNMP engine ID", () => {
+  test("is written only when it changed", () => {
+    const stored: NetworkDevice = new NetworkDevice();
+    stored.snmpEngineId = "80000009030000C0FFEE01";
+
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { snmpEngineId: "80000009030000C0FFEE01" },
+        stored: stored,
+      }),
+    ).toEqual({});
+
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { snmpEngineId: "80000009030000C0FFEE02" },
+        stored: stored,
+      }),
+    ).toEqual({ snmpEngineId: "80000009030000C0FFEE02" });
+  });
+
+  test("is one of the columns compared before a write", () => {
+    expect(INVENTORY_COMPARED_COLUMNS).toContain("snmpEngineId");
+  });
 });
 
 describe("NetworkInventoryUtil.updateFromWalk — project-membership guard", () => {
@@ -449,6 +576,7 @@ describe("NetworkInventoryUtil.updateFromWalk — reachability recording", () =>
     const good: DeviceUpdatePayload = deviceUpdatePayload();
 
     deviceUpdateSpy.mockClear();
+    pollVerdictSpy.mockClear();
     await runWalk({ isOnline: false }, { isOnline: false });
     const bad: DeviceUpdatePayload = deviceUpdatePayload();
 
@@ -832,8 +960,8 @@ describe("NetworkInventoryUtil.updateFromWalk — interface upsert", () => {
       interfaces: [walkedInterface({ interfaceIndex: 1 })],
     });
 
-    // The device row was still enriched, and nothing threw out of the util.
-    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    // The poll's verdict was still written, and nothing threw out of the util.
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
     expect(snmpResponse.interfaces).toHaveLength(1);
   });
 });
@@ -875,6 +1003,7 @@ describe("NetworkInventoryUtil.updateFromWalk — walks without interfaces", () 
      * they are across any failed walk.)
      */
     expect(deviceUpdatePayload()).toEqual({
+      lastPollReceivedAt: NOW,
       lastPolledAt: NOW,
       isReachable: true,
       lastSeenAt: NOW,
@@ -898,6 +1027,7 @@ describe("NetworkInventoryUtil.updateFromWalk — ping-first column matrix", () 
     await runPingOnlyPoll({ isOnline: true });
 
     expect(deviceUpdatePayload()).toEqual({
+      lastPollReceivedAt: NOW,
       lastPolledAt: NOW,
       isReachable: true,
       lastSeenAt: NOW,
@@ -916,6 +1046,7 @@ describe("NetworkInventoryUtil.updateFromWalk — ping-first column matrix", () 
     await runPingOnlyPoll({ isOnline: false });
 
     expect(deviceUpdatePayload()).toEqual({
+      lastPollReceivedAt: NOW,
       lastPolledAt: NOW,
       isReachable: false,
       isSnmpReachable: null,
@@ -1016,6 +1147,7 @@ describe("NetworkInventoryUtil.updateFromWalk — ping-first column matrix", () 
     expect(failed["isSnmpReachable"]).toBe(false);
 
     deviceUpdateSpy.mockClear();
+    pollVerdictSpy.mockClear();
     await runWalk();
     const good: DeviceUpdatePayload = deviceUpdatePayload();
 
@@ -1119,6 +1251,41 @@ describe("NetworkInventoryUtil.updateFromWalk — endpoint discovery", () => {
         routerInterfaceIndex: 3,
       },
     ]);
+  });
+
+  /*
+   * An endpoint the walk finds unchanged is written again once its own
+   * 15-minute window turns (EndpointAttachmentUtil.endpointRefreshSlot),
+   * whatever the device's polling interval, so the endpoint write is told
+   * no interval and the device is not read for one.
+   */
+  test("hands the endpoint write what the walk saw, and no polling interval", async () => {
+    mockServices([], { pollingIntervalInMinutes: 10 });
+
+    await runWalk({
+      arpEntries: [
+        {
+          ipAddress: "10.0.0.5",
+          macAddress: "aa:bb:cc:00:11:22",
+          interfaceIndex: 3,
+          entryType: "dynamic",
+        },
+      ],
+    });
+
+    expect(Object.keys(endpointUpsertSpy.mock.calls[0][0]).sort()).toEqual(
+      [
+        "attachments",
+        "deviceId",
+        "deviceSiteId",
+        "ipBindings",
+        "now",
+        "projectId",
+      ].sort(),
+    );
+    expect(deviceFindSpy.mock.calls[0][0]["select"]).not.toHaveProperty(
+      "pollingIntervalInMinutes",
+    );
   });
 });
 
@@ -1243,8 +1410,8 @@ describe("NetworkInventoryUtil.updateFromWalk — device MAC learning", () => {
       macAddress: null,
       deletedAt: null,
     });
-    // The walked router's own row is untouched by learning.
-    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    // The walked router's own row is untouched by learning: only its verdict.
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
     expect(deviceUpdatePayload()).not.toHaveProperty("macAddress");
   });
 
@@ -1319,7 +1486,7 @@ describe("NetworkInventoryUtil.updateFromWalk — device MAC learning", () => {
 
     // Nothing escaped, and everything before the learning step landed.
     expect(snmpResponse).toBeDefined();
-    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
     expect(endpointUpsertSpy).toHaveBeenCalledTimes(1);
     expect(macWriteSpy).not.toHaveBeenCalled();
 
@@ -1358,6 +1525,44 @@ describe("NetworkInventoryUtil.updateFromWalk — device MAC learning", () => {
 
     expect(endpointUpsertSpy).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalled();
+  });
+
+  /*
+   * The other way round (OneUptime issue #7388): the endpoint inventory has
+   * its own catch too, so a write of it that fails no longer takes the ARP
+   * table's MAC learning with it.
+   */
+  test("a failing endpoint write is logged on its own, and the ARP table's MAC learning still runs", async () => {
+    mockServices([], { siteId: SITE_ID });
+    deviceLookupSpy.mockResolvedValue([
+      registeredDevice(REGISTER_ID, { siteId: SITE_ID }),
+    ]);
+    endpointUpsertSpy.mockRejectedValue(new Error("connection reset"));
+    const error: jest.SpyInstance = spyError();
+
+    await expect(runWalk(arpWalk())).resolves.toBeDefined();
+
+    expect(endpointUpsertSpy).toHaveBeenCalledTimes(1);
+    expect(macWriteSpy).toHaveBeenCalledTimes(1);
+
+    const messages: Array<string> = error.mock.calls.map(
+      (call: Array<unknown>) => {
+        return String(call[0]);
+      },
+    );
+
+    expect(
+      messages.some((message: string) => {
+        return (
+          message.includes("endpoint inventory") && message.includes(DEVICE_ID)
+        );
+      }),
+    ).toBe(true);
+    expect(
+      messages.some((message: string) => {
+        return message.includes("Failed to update network inventory");
+      }),
+    ).toBe(false);
   });
 
   test("the observing device's site scopes the match: a device in another site is not stamped", async () => {
@@ -1598,6 +1803,7 @@ describe("NetworkInventoryUtil.updateFromWalk — monitor-backed device guard", 
     // Inventory still lands...
     expect(update["sysName"]).toBe("ap-01");
     // ...but nothing that decides the device's health does.
+    expect(pollVerdictSpy).not.toHaveBeenCalled();
     for (const column of POLL_AND_INTERFACE_COLUMNS) {
       expect(update).not.toHaveProperty(column);
     }
@@ -1647,6 +1853,7 @@ describe("NetworkInventoryUtil.updateFromWalk — monitor-backed device guard", 
     await runPingOnlyPoll({ isOnline: true });
 
     expect(deviceUpdateSpy).not.toHaveBeenCalled();
+    expect(pollVerdictSpy).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -1947,5 +2154,605 @@ describe("NetworkInventoryUtil.updateFromWalk — Wi-Fi vendors", () => {
 
     expect(update).not.toHaveProperty("snmpTables");
     expect(update).not.toHaveProperty("snmpOids");
+  });
+});
+
+/*
+ * OneUptime issue #7389. A poll is timed by when OneUptime's ingest API
+ * received it, not by when a worker got round to it: during a queue backlog
+ * the two are many minutes apart, and two polls of one device are not always
+ * processed in the order they were received (a retried job goes back behind
+ * the backlog; one job can wait longer than the poll after it).
+ *
+ *   - Everything the poll SAW is stamped with its receipt time: the device's
+ *     and its interfaces' and endpoints' last-seen times, the readings of its
+ *     own MAC and address and of its ARP table, its last reboot.
+ *   - Only lastPolledAt keeps the time it was processed: the stale-poll check
+ *     reads it as "polls are still arriving", and a backlog does not stop
+ *     them arriving.
+ *   - The verdict is written by its own guarded statement first. A poll older
+ *     than the device's verdict writes neither it nor the device's details;
+ *     its interfaces and endpoints are other tables, written where newer.
+ */
+describe("NetworkInventoryUtil.updateFromWalk — a poll received before it was processed (issue #7389)", () => {
+  // Ten minutes in the queue: NOW is when the worker processes it.
+  const RECEIVED_AT: Date = new Date(NOW.getTime() - 10 * 60 * 1000);
+  const UPTIME_SECONDS: number = 3600;
+
+  let learnSpy: jest.SpyInstance;
+  let resolvedAddressSpy: jest.SpyInstance;
+  let ownMacSpy: jest.SpyInstance;
+
+  // A walk that reaches every write a poll makes.
+  function fullWalk(): SnmpMonitorResponse {
+    return buildSnmpResponse({
+      systemInfo: { sysName: "core-sw-01", sysUpTimeSeconds: UPTIME_SECONDS },
+      interfaces: [walkedInterface({ interfaceIndex: 5, name: "Gi0/5" })],
+      fdbEntries: [
+        {
+          macAddress: "AA-BB-CC-00-11-22",
+          bridgePort: 5,
+          interfaceIndex: 5,
+          status: "learned",
+        },
+      ],
+      arpEntries: [
+        {
+          ipAddress: "10.0.0.5",
+          macAddress: "aa:bb:cc:00:11:33",
+          interfaceIndex: 3,
+          entryType: "dynamic",
+        },
+      ],
+    });
+  }
+
+  function mockPoll(): void {
+    mockServices();
+    learnSpy = jest
+      .spyOn(NetworkDeviceMacLearningUtil, "learnFromArpBindings")
+      .mockResolvedValue({
+        candidateDeviceCount: 0,
+        plannedCount: 0,
+        learnedCount: 0,
+        observationCount: 0,
+      });
+    resolvedAddressSpy = jest
+      .spyOn(NetworkInventoryUtil, "recordResolvedAddress")
+      .mockResolvedValue(false);
+    ownMacSpy = jest
+      .spyOn(NetworkInventoryUtil, "recordOwnMacAddress")
+      .mockResolvedValue(false);
+  }
+
+  async function poll(receivedAt: Date | undefined): Promise<void> {
+    await NetworkInventoryUtil.updateFromWalk({
+      projectId: new ObjectID(PROJECT_ID),
+      deviceId: new ObjectID(DEVICE_ID),
+      snmpResponse: fullWalk(),
+      isOnline: true,
+      pollMode: "snmp",
+      receivedAt: receivedAt,
+    });
+  }
+
+  function verdictWrite(): PollVerdictWrite {
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
+    return pollVerdictSpy.mock.calls[0][0] as PollVerdictWrite;
+  }
+
+  // The `now` each of the poll's other writes was handed.
+  function stampsOfTheRest(): Record<string, unknown> {
+    return {
+      interfaces: interfaceUpsertSpy.mock.calls[0]?.[0]?.now,
+      endpoints: endpointUpsertSpy.mock.calls[0]?.[0]?.now,
+      arpTable: learnSpy.mock.calls[0]?.[0]?.now,
+      resolvedAddress: resolvedAddressSpy.mock.calls[0]?.[0]?.now,
+      ownMac: ownMacSpy.mock.calls[0]?.[0]?.now,
+    };
+  }
+
+  function stamped(at: Date): Record<string, unknown> {
+    return {
+      interfaces: at,
+      endpoints: at,
+      arpTable: at,
+      resolvedAddress: at,
+      ownMac: at,
+    };
+  }
+
+  function silence(level: "warn" | "error" | "debug"): jest.SpyInstance {
+    return jest.spyOn(logger, level).mockImplementation((() => {
+      return undefined;
+    }) as never);
+  }
+
+  function lockError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { driverError: { code } });
+  }
+
+  test("everything the poll saw is stamped with when it was received", async () => {
+    mockPoll();
+
+    await poll(RECEIVED_AT);
+
+    expect(verdictWrite().receivedAt).toEqual(RECEIVED_AT);
+    expect(stampsOfTheRest()).toEqual(stamped(RECEIVED_AT));
+
+    const device: DeviceUpdatePayload = deviceUpdatePayload();
+    expect(device["lastSeenAt"]).toEqual(RECEIVED_AT);
+    expect(device["lastSnmpSeenAt"]).toEqual(RECEIVED_AT);
+    expect(device["lastPollReceivedAt"]).toEqual(RECEIVED_AT);
+    // The uptime was read when the poll was.
+    expect(device["lastRebootedAt"]).toEqual(
+      new Date(RECEIVED_AT.getTime() - UPTIME_SECONDS * 1000),
+    );
+  });
+
+  test("only lastPolledAt keeps the time it was processed", async () => {
+    mockPoll();
+
+    await poll(RECEIVED_AT);
+
+    expect(verdictWrite().processedAt).toEqual(NOW);
+    expect(deviceUpdatePayload()["lastPolledAt"]).toEqual(NOW);
+  });
+
+  test.each([
+    ["no receipt time (queued before the stamp existed)", undefined],
+    ["an unreadable receipt time", new Date("not a date")],
+  ])(
+    "a poll with %s is timed when it is processed",
+    async (_label: string, receivedAt: Date | undefined) => {
+      mockPoll();
+
+      await poll(receivedAt);
+
+      expect(verdictWrite().receivedAt).toEqual(NOW);
+      expect(verdictWrite().processedAt).toEqual(NOW);
+      expect(stampsOfTheRest()).toEqual(stamped(NOW));
+      expect(deviceUpdatePayload()["lastRebootedAt"]).toEqual(
+        new Date(NOW.getTime() - UPTIME_SECONDS * 1000),
+      );
+    },
+  );
+
+  test("the verdict is written before anything else the poll writes", async () => {
+    mockPoll();
+
+    await poll(RECEIVED_AT);
+
+    const verdictOrder: number = pollVerdictSpy.mock.invocationCallOrder[0]!;
+    for (const later of [
+      deviceUpdateSpy,
+      interfaceUpsertSpy,
+      endpointUpsertSpy,
+      learnSpy,
+      resolvedAddressSpy,
+      ownMacSpy,
+    ]) {
+      expect(later.mock.invocationCallOrder[0]).toBeGreaterThan(verdictOrder);
+    }
+  });
+
+  /*
+   * The device holds the verdict of a poll received after this one. This
+   * poll's reachability and its read of the device - system group,
+   * neighbours, vendor - are older than what is stored.
+   */
+  test("an older poll than the device's verdict writes neither the verdict nor the device's details", async () => {
+    mockPoll();
+    pollVerdictSpy.mockResolvedValue(false);
+    const debug: jest.SpyInstance = silence("debug");
+
+    await poll(RECEIVED_AT);
+
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+    expect(
+      debug.mock.calls.some((call: Array<unknown>) => {
+        return String(call[0]).includes(
+          "did not write the device's reachability or details",
+        );
+      }),
+    ).toBe(true);
+  });
+
+  /*
+   * Interfaces and endpoints are other tables: their own statements write
+   * only rows this poll is newer for, so they are handed the poll as usual.
+   */
+  test("an older poll still hands its interfaces, endpoints and readings on, with its receipt time", async () => {
+    mockPoll();
+    pollVerdictSpy.mockResolvedValue(false);
+
+    await poll(RECEIVED_AT);
+
+    expect(stampsOfTheRest()).toEqual(stamped(RECEIVED_AT));
+    for (const write of [
+      interfaceUpsertSpy,
+      endpointUpsertSpy,
+      learnSpy,
+      resolvedAddressSpy,
+      ownMacSpy,
+    ]) {
+      expect(write).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test.each([
+    [
+      "waits out the lock timeout",
+      "55P03",
+      "canceling statement due to lock timeout",
+    ],
+    ["deadlocks", "40P01", "deadlock detected"],
+  ])(
+    "a verdict that %s is left for the next poll, and the rest of the poll is written",
+    async (_label: string, code: string, message: string) => {
+      mockPoll();
+      pollVerdictSpy.mockRejectedValue(lockError(code, message));
+      const warn: jest.SpyInstance = silence("warn");
+      const error: jest.SpyInstance = silence("error");
+
+      await poll(RECEIVED_AT);
+
+      const leftForNextPoll: Array<string> = warn.mock.calls
+        .map((call: Array<unknown>) => {
+          return String(call[0]);
+        })
+        .filter((text: string) => {
+          return text.includes("was left for its next poll");
+        });
+      expect(leftForNextPoll).toHaveLength(1);
+      expect(leftForNextPoll[0]).toContain(DEVICE_ID);
+      expect(leftForNextPoll[0]).toContain(message);
+
+      // Whether this poll is the newest is unknown: its details wait too.
+      expect(deviceUpdateSpy).not.toHaveBeenCalled();
+      expect(stampsOfTheRest()).toEqual(stamped(RECEIVED_AT));
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
+
+  test("any other failure of the verdict is the inventory's own: logged, never thrown", async () => {
+    mockPoll();
+    pollVerdictSpy.mockRejectedValue(
+      new Error("Connection terminated unexpectedly"),
+    );
+    const warn: jest.SpyInstance = silence("warn");
+    const error: jest.SpyInstance = silence("error");
+
+    await expect(poll(RECEIVED_AT)).resolves.toBeUndefined();
+
+    expect(
+      warn.mock.calls.some((call: Array<unknown>) => {
+        return String(call[0]).includes("was left for its next poll");
+      }),
+    ).toBe(false);
+    expect(String(error.mock.calls[0]![0])).toContain(
+      "Failed to update network inventory",
+    );
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  // Its bound monitor owns its health: no verdict, but its inventory lands.
+  test("a monitor-backed device gets no verdict, and its details are still written", async () => {
+    mockServices([], {
+      monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+    });
+    silence("warn");
+
+    await NetworkInventoryUtil.updateFromWalk({
+      projectId: new ObjectID(PROJECT_ID),
+      deviceId: new ObjectID(DEVICE_ID),
+      snmpResponse: buildSnmpResponse({
+        systemInfo: { sysName: "ap-01" },
+        interfaces: [walkedInterface()],
+      }),
+      isOnline: true,
+      receivedAt: RECEIVED_AT,
+    });
+
+    expect(pollVerdictSpy).not.toHaveBeenCalled();
+    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy.mock.calls[0][0].data["sysName"]).toBe("ap-01");
+    expect(interfaceUpsertSpy.mock.calls[0][0].now).toEqual(RECEIVED_AT);
+  });
+});
+
+/*
+ * A walk reads the same system group, model, serial, firmware and
+ * neighbours poll after poll, and every one of those polls used to write
+ * them all back through the full hooked update of the device: a read, the
+ * UPDATE, the hooks and a new row version of the most-written table in the
+ * product, one more writer queueing for the device's row lock beside the
+ * claim and the poll verdict. Only what changed is written now
+ * (withoutUnchangedInventory); the poll verdict is written as before.
+ */
+describe("NetworkInventoryUtil.updateFromWalk — only what changed is written", () => {
+  const STORED_LLDP: Array<LldpNeighbor> = [
+    {
+      localInterfaceIndex: 1,
+      remoteChassisId: "aa:bb:cc:00:00:01",
+      remotePortId: "Gi0/1",
+      remoteSysName: "dist-sw-01",
+    },
+  ];
+
+  const STORED: Partial<NetworkDevice> = {
+    sysDescr: "Cisco IOS Software, C2960X",
+    sysName: "core-sw-01",
+    sysObjectId: CISCO_SYS_OBJECT_ID,
+    sysLocation: "rack 12",
+    sysContact: "netops@example.com",
+    vendor: "Cisco",
+    lldpNeighbors: STORED_LLDP,
+    // NOW is 12:00; an uptime of an hour puts the reboot at 11:00.
+    lastRebootedAt: new Date("2026-07-16T11:00:00.000Z"),
+  };
+
+  function sameWalk(
+    overrides: Partial<SnmpMonitorResponse> = {},
+  ): Partial<SnmpMonitorResponse> {
+    return {
+      systemInfo: {
+        sysDescr: "Cisco IOS Software, C2960X",
+        sysName: "core-sw-01",
+        sysObjectId: CISCO_SYS_OBJECT_ID,
+        sysLocation: "rack 12",
+        sysContact: "netops@example.com",
+        sysUpTimeSeconds: 3600,
+      },
+      lldpNeighbors: STORED_LLDP.map((neighbor: LldpNeighbor) => {
+        return { ...neighbor };
+      }),
+      ...overrides,
+    };
+  }
+
+  test("reads what it compares with the device it already resolves", async () => {
+    mockServices();
+
+    await runWalk(sameWalk());
+
+    const select: Record<string, unknown> = deviceFindSpy.mock.calls[0][0]
+      .select as Record<string, unknown>;
+
+    for (const column of [
+      "sysDescr",
+      "sysName",
+      "sysObjectId",
+      "sysLocation",
+      "sysContact",
+      "lastRebootedAt",
+      "vendor",
+      "deviceModel",
+      "serialNumber",
+      "firmwareVersion",
+      "softwareVersion",
+      "lldpNeighbors",
+      "cdpNeighbors",
+    ]) {
+      expect(select[column]).toBe(true);
+    }
+  });
+
+  test("a walk that read nothing new writes no device details, only its verdict", async () => {
+    mockServices([], STORED);
+
+    await runWalk(sameWalk());
+
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("writes the one field that changed, and none of the rest", async () => {
+    mockServices([], STORED);
+
+    await runWalk(
+      sameWalk({
+        systemInfo: {
+          sysDescr: "Cisco IOS Software, C2960X",
+          sysName: "core-sw-01-renamed",
+          sysObjectId: CISCO_SYS_OBJECT_ID,
+          sysLocation: "rack 12",
+          sysContact: "netops@example.com",
+          sysUpTimeSeconds: 3600,
+        },
+      }),
+    );
+
+    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy.mock.calls[0][0].data).toEqual({
+      sysName: "core-sw-01-renamed",
+    });
+  });
+
+  /*
+   * jsonb hands an object's keys back in its own order; the same neighbour
+   * must not read as a new one because of it.
+   */
+  test("neighbours are compared by what they say, not the order of their keys", async () => {
+    mockServices([], {
+      ...STORED,
+      lldpNeighbors: [
+        {
+          remoteSysName: "dist-sw-01",
+          remotePortId: "Gi0/1",
+          remoteChassisId: "aa:bb:cc:00:00:01",
+          localInterfaceIndex: 1,
+        },
+      ],
+    });
+
+    await runWalk(sameWalk());
+
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  test("a neighbour that came, went or moved is written", async () => {
+    mockServices([], STORED);
+
+    await runWalk(
+      sameWalk({
+        lldpNeighbors: [
+          { ...STORED_LLDP[0]!, remotePortId: "Gi0/2" },
+          {
+            localInterfaceIndex: 2,
+            remoteChassisId: "aa:bb:cc:00:00:02",
+            remoteSysName: "dist-sw-02",
+          },
+        ],
+      }),
+    );
+
+    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy.mock.calls[0][0].data["lldpNeighbors"]).toHaveLength(
+      2,
+    );
+    expect(deviceUpdateSpy.mock.calls[0][0].data).not.toHaveProperty("sysName");
+  });
+
+  test("neighbours all gone is a change, written as an empty list", async () => {
+    mockServices([], STORED);
+
+    await runWalk(sameWalk({ lldpNeighbors: [] }));
+
+    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy.mock.calls[0][0].data["lldpNeighbors"]).toEqual([]);
+  });
+
+  /*
+   * The reboot time is counted back from when the poll was received by an
+   * uptime read during the walk, so it moves by however long each walk took.
+   */
+  test("a last reboot within five minutes of the stored one is the same reboot", async () => {
+    mockServices([], {
+      ...STORED,
+      lastRebootedAt: new Date("2026-07-16T11:03:00.000Z"),
+    });
+
+    await runWalk(sameWalk());
+
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  test("a reboot since the last poll is written", async () => {
+    mockServices([], STORED);
+
+    // Up for ten minutes: it rebooted at 11:50, not 11:00.
+    await runWalk(
+      sameWalk({
+        systemInfo: {
+          sysDescr: "Cisco IOS Software, C2960X",
+          sysName: "core-sw-01",
+          sysObjectId: CISCO_SYS_OBJECT_ID,
+          sysLocation: "rack 12",
+          sysContact: "netops@example.com",
+          sysUpTimeSeconds: 600,
+        },
+      }),
+    );
+
+    expect(deviceUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(deviceUpdateSpy.mock.calls[0][0].data).toEqual({
+      lastRebootedAt: new Date("2026-07-16T11:50:00.000Z"),
+    });
+  });
+
+  test("a field the device never had is written", async () => {
+    // The stored device, with no sysContact at all.
+    const neverHadContact: Partial<NetworkDevice> = { ...STORED };
+    delete neverHadContact.sysContact;
+    mockServices([], neverHadContact);
+
+    await runWalk(sameWalk());
+
+    expect(deviceUpdateSpy.mock.calls[0][0].data).toEqual({
+      sysContact: "netops@example.com",
+    });
+  });
+
+  /*
+   * Per-poll readings, written as they come - in the verdict's statement,
+   * not the hooked write (issue #7393): a device that changed nothing but
+   * them makes no hooked write at all.
+   */
+  test("the SNMP table and transceiver snapshots, per-poll readings, are written as they come, with the verdict", async () => {
+    mockServices([], STORED);
+
+    await NetworkInventoryUtil.updateFromWalk({
+      projectId: new ObjectID(PROJECT_ID),
+      deviceId: new ObjectID(DEVICE_ID),
+      snmpResponse: buildSnmpResponse(sameWalk()),
+      isOnline: true,
+      snmpTableSnapshot: [],
+      transceiverSnapshot: [],
+    });
+
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+    expect(pollVerdictSpy).toHaveBeenCalledTimes(1);
+    expect(pollVerdictSpy.mock.calls[0][0].details).toEqual({
+      lastWalkLog: undefined,
+      snmpTableSnapshot: [],
+      transceiverSnapshot: [],
+    });
+  });
+});
+
+describe("NetworkInventoryUtil.withoutUnchangedInventory", () => {
+  function stored(values: Partial<NetworkDevice>): NetworkDevice {
+    const device: NetworkDevice = new NetworkDevice();
+    Object.assign(device, values);
+    return device;
+  }
+
+  test("drops the compared columns that hold the same value", () => {
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { sysName: "a", vendor: "Cisco", deviceModel: "C9300" },
+        stored: stored({ sysName: "a", vendor: "Cisco", deviceModel: "C9200" }),
+      }),
+    ).toEqual({ deviceModel: "C9300" });
+  });
+
+  test("keeps every column it does not compare, whatever it holds", () => {
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { snmpOids: [], snmpTables: [], snmpTableSnapshot: [] },
+        stored: stored({ snmpOids: [], snmpTables: [] }),
+      }),
+    ).toEqual({ snmpOids: [], snmpTables: [], snmpTableSnapshot: [] });
+  });
+
+  test("a value against nothing stored is a change; nothing against nothing is not", () => {
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { serialNumber: "FOC123", firmwareVersion: null },
+        stored: stored({}),
+      }),
+    ).toEqual({ serialNumber: "FOC123" });
+  });
+
+  test("an unreadable last reboot is a change", () => {
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { lastRebootedAt: new Date("2026-07-16T11:00:00.000Z") },
+        stored: stored({ lastRebootedAt: "not a time" as unknown as Date }),
+      }),
+    ).toEqual({ lastRebootedAt: new Date("2026-07-16T11:00:00.000Z") });
+  });
+
+  test("a stored last reboot handed back as text compares as a time", () => {
+    expect(
+      NetworkInventoryUtil.withoutUnchangedInventory({
+        update: { lastRebootedAt: new Date("2026-07-16T11:00:00.000Z") },
+        stored: stored({
+          lastRebootedAt: "2026-07-16T11:04:59.000Z" as unknown as Date,
+        }),
+      }),
+    ).toEqual({});
   });
 });

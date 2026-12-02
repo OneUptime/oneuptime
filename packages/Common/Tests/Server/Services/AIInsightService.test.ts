@@ -1,5 +1,6 @@
 import AIInsightService, {
   MAX_TRIAGE_RUN_EVENTS,
+  TriageRunWithEvents,
 } from "../../../Server/Services/AIInsightService";
 import AIRunService from "../../../Server/Services/AIRunService";
 import AIRunEventService from "../../../Server/Services/AIRunEventService";
@@ -9,9 +10,107 @@ import AIRunEvent from "../../../Models/DatabaseModels/AIRunEvent";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import AIInsightHumanVerdict from "../../../Types/AI/AIInsightHumanVerdict";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import AiRunRefusalException from "../../../Types/Exception/AiRunRefusalException";
+import { AiRunRefusalCode } from "../../../Types/AI/AiRunRefusal";
 import ObjectID from "../../../Types/ObjectID";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { describe, expect, test, afterEach } from "@jest/globals";
+
+/*
+ * WHY AN INSIGHT'S ACTION DID NOT SAVE, BY ITS CODE (#8052): an insight
+ * gone between the page's check and the change, and one a person closed
+ * in another tab, are refused with the refusal codes the insight's page
+ * words in the reader's language.
+ */
+describe("AIInsightService refuses with codes the insight's page words", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    [
+      "applyHumanVerdict",
+      (): Promise<unknown> => {
+        return AIInsightService.applyHumanVerdict({
+          insightId,
+          verdict: AIInsightHumanVerdict.Confirmed,
+          byUserId: ObjectID.generate(),
+        });
+      },
+    ],
+    [
+      "reopenInsight",
+      (): Promise<unknown> => {
+        return AIInsightService.reopenInsight({ insightId });
+      },
+    ],
+    [
+      "resolveInsight",
+      (): Promise<unknown> => {
+        return AIInsightService.resolveInsight({
+          insightId,
+          byUserId: ObjectID.generate(),
+        });
+      },
+    ],
+  ])(
+    "%s: an insight that is gone is refused as no longer existing",
+    async (_name: string, act: () => Promise<unknown>) => {
+      jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(null);
+      const updateOneById: jest.SpyInstance = jest
+        .spyOn(AIInsightService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+
+      const error: unknown = await act().catch((err: unknown) => {
+        return err;
+      });
+
+      expect(error).toBeInstanceOf(AiRunRefusalException);
+      expect(error).toMatchObject({
+        message: "This AI insight no longer exists.",
+        refusalCode: AiRunRefusalCode.InsightNotFound,
+      });
+      expect(updateOneById).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    [
+      AIInsightStatus.Resolved,
+      AiRunRefusalCode.InsightAlreadyResolved,
+      "This AI insight is already resolved and cannot be resolved again.",
+    ],
+    [
+      AIInsightStatus.Dismissed,
+      AiRunRefusalCode.InsightAlreadyDismissed,
+      "This AI insight is already dismissed and cannot be resolved again.",
+    ],
+  ])(
+    "resolving an insight already %s is refused with its own code, its English as it was",
+    async (
+      status: AIInsightStatus,
+      code: AiRunRefusalCode,
+      message: string,
+    ) => {
+      jest
+        .spyOn(AIInsightService, "findOneById")
+        .mockResolvedValue(fakeInsight({ status }));
+      jest
+        .spyOn(AIInsightService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+
+      const error: unknown = await AIInsightService.resolveInsight({
+        insightId,
+        byUserId: ObjectID.generate(),
+      }).catch((err: unknown) => {
+        return err;
+      });
+
+      expect(error).toBeInstanceOf(AiRunRefusalException);
+      expect(error).toMatchObject({ message, refusalCode: code });
+    },
+  );
+});
 
 /*
  * Human actions on AI insights land here via AIInsightAPI
@@ -488,10 +587,14 @@ describe("AIInsightService.getLatestTriageRunWithEvents", () => {
       "findOneById",
     );
 
-    const result: { run: AIRun | null; events: Array<AIRunEvent> } =
+    const result: TriageRunWithEvents =
       await AIInsightService.getLatestTriageRunWithEvents({ insightId });
 
-    expect(result).toEqual({ run: null, events: [] });
+    expect(result).toEqual({
+      run: null,
+      events: [],
+      hasEarlierEvents: false,
+    });
     expect(runFindOneById).not.toHaveBeenCalled();
   });
 
@@ -504,10 +607,14 @@ describe("AIInsightService.getLatestTriageRunWithEvents", () => {
       "findOneById",
     );
 
-    const result: { run: AIRun | null; events: Array<AIRunEvent> } =
+    const result: TriageRunWithEvents =
       await AIInsightService.getLatestTriageRunWithEvents({ insightId });
 
-    expect(result).toEqual({ run: null, events: [] });
+    expect(result).toEqual({
+      run: null,
+      events: [],
+      hasEarlierEvents: false,
+    });
     expect(runFindOneById).not.toHaveBeenCalled();
   });
 
@@ -521,20 +628,25 @@ describe("AIInsightService.getLatestTriageRunWithEvents", () => {
       "findBy",
     );
 
-    const result: { run: AIRun | null; events: Array<AIRunEvent> } =
+    const result: TriageRunWithEvents =
       await AIInsightService.getLatestTriageRunWithEvents({ insightId });
 
-    expect(result).toEqual({ run: null, events: [] });
+    expect(result).toEqual({
+      run: null,
+      events: [],
+      hasEarlierEvents: false,
+    });
     expect(eventsFindBy).not.toHaveBeenCalled();
   });
 
-  test("happy path: run + events read as root, events ordered by sequence asc and capped at 500", async () => {
+  test("happy path: run + events read as root, the newest 500 events, in sequence order", async () => {
     const triageAiRunId: ObjectID = ObjectID.generate();
     const run: AIRun = fakeRun();
+    // The read asks for the newest first.
     const events: Array<AIRunEvent> = [
-      fakeEvent(1),
-      fakeEvent(2),
       fakeEvent(3),
+      fakeEvent(2),
+      fakeEvent(1),
     ];
 
     jest
@@ -547,11 +659,16 @@ describe("AIInsightService.getLatestTriageRunWithEvents", () => {
       .spyOn(AIRunEventService, "findBy")
       .mockResolvedValue(events);
 
-    const result: { run: AIRun | null; events: Array<AIRunEvent> } =
+    const result: TriageRunWithEvents =
       await AIInsightService.getLatestTriageRunWithEvents({ insightId });
 
     expect(result.run).toBe(run);
-    expect(result.events).toBe(events);
+    // ...and hands them back in the order they happened.
+    expect(
+      result.events.map((event: AIRunEvent): number | undefined => {
+        return event.sequence;
+      }),
+    ).toEqual([1, 2, 3]);
 
     /*
      * Triage runs are system-authored and hidden by the per-user pin on
@@ -564,16 +681,74 @@ describe("AIInsightService.getLatestTriageRunWithEvents", () => {
       }),
     );
 
+    /*
+     * The newest: a run past the cap still shows its latest steps and how
+     * it ended, never its oldest steps open forever (issue #6437).
+     */
     expect(eventsFindBy).toHaveBeenCalledWith(
       expect.objectContaining({
         query: expect.objectContaining({ aiRunId: run.id }),
-        sort: expect.objectContaining({ sequence: SortOrder.Ascending }),
-        limit: MAX_TRIAGE_RUN_EVENTS,
+        sort: expect.objectContaining({ sequence: SortOrder.Descending }),
+        // One past the cap, to tell whether earlier events were left out.
+        limit: MAX_TRIAGE_RUN_EVENTS + 1,
         props: expect.objectContaining({ isRoot: true }),
+      }),
+    );
+    // The run's next attempt time is read with it (issue #6438).
+    expect(runFindOneById).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ retryAt: true }),
       }),
     );
 
     // The cap itself is a contract: the live panel never loads unbounded rows.
     expect(MAX_TRIAGE_RUN_EVENTS).toBe(500);
+    // Three events of a run that had no more: none were left out.
+    expect(result.hasEarlierEvents).toBe(false);
+  });
+
+  /*
+   * Issue #6489: a triage with more events than the cap keeps its newest
+   * ones (issue #6437), and now says that its first ones were left out, so
+   * its card does not show the latest steps as if they were all of it.
+   */
+  function eventsNewestFirst(count: number): Array<AIRunEvent> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return fakeEvent(count - index);
+    });
+  }
+
+  async function readTriage(eventCount: number): Promise<TriageRunWithEvents> {
+    jest
+      .spyOn(AIInsightService, "findOneById")
+      .mockResolvedValue(fakeInsight({ triageAiRunId: ObjectID.generate() }));
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValue(fakeRun());
+    jest
+      .spyOn(AIRunEventService, "findBy")
+      .mockResolvedValue(eventsNewestFirst(eventCount));
+
+    return AIInsightService.getLatestTriageRunWithEvents({ insightId });
+  }
+
+  test("a run with 501 events reads its newest 500, in order, and says one more exists", async () => {
+    const result: TriageRunWithEvents = await readTriage(
+      MAX_TRIAGE_RUN_EVENTS + 1,
+    );
+
+    expect(result.events).toHaveLength(MAX_TRIAGE_RUN_EVENTS);
+    // The oldest one, sequence 1, is the one left out.
+    expect(result.events[0]!.sequence).toBe(2);
+    expect(result.events[result.events.length - 1]!.sequence).toBe(
+      MAX_TRIAGE_RUN_EVENTS + 1,
+    );
+    expect(result.hasEarlierEvents).toBe(true);
+  });
+
+  test("a run with exactly 500 events reads all of them, and none were left out", async () => {
+    const result: TriageRunWithEvents = await readTriage(MAX_TRIAGE_RUN_EVENTS);
+
+    expect(result.events).toHaveLength(MAX_TRIAGE_RUN_EVENTS);
+    expect(result.events[0]!.sequence).toBe(1);
+    expect(result.hasEarlierEvents).toBe(false);
   });
 });

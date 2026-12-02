@@ -23,7 +23,7 @@ Chaque minute, OneUptime interroge chaque connexion activée dont l'intervalle d
 
 ## Avant de commencer
 
-- Dans OneUptime, le rôle Project Owner, Project Admin ou Security Admin. Les rôles Security Member et Security Viewer voient les connexions et l'historique de leurs exécutions, mais ne peuvent pas les modifier.
+- Dans OneUptime, le rôle Propriétaire du projet, Administrateur du projet ou Administrateur de la sécurité. Les rôles Membre de la sécurité et Lecteur de la sécurité voient les connexions et l'historique de leurs exécutions, mais ne peuvent pas les modifier.
 - Un compte AWS où Security Hub est activé dans la région que vous connectez. Security Hub est régional : une connexion lit les constats qu'un compte détient dans une région.
 - Pour lire les constats de chaque compte et de chaque région via une seule connexion, le compte administrateur délégué de Security Hub, dans sa région d'origine, avec l'[agrégation entre régions](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html) activée. **Security Hub → Settings → Regions** indique la région d'origine.
 - Du HTTPS sortant de l'application et des workers OneUptime vers `securityhub.<region>.amazonaws.com`, ou `securityhub.<region>.amazonaws.com.cn` en Chine, et une horloge exacte sur leurs hôtes : AWS refuse une requête signée avec plus de 5 minutes d'écart.
@@ -72,9 +72,9 @@ Cliquez sur **Tester ces paramètres** sous **Tester avant d'enregistrer**. Le t
 | **Région** | Le code de la région, par exemple `us-east-1`, `eu-central-1` ou `us-gov-west-1` : pour les constats d'autres comptes, la région d'origine du compte administrateur. |
 | **ID de clé d'accès** | L'ID de la clé : 16 à 128 lettres ou chiffres, en général 20, commençant par `AKIA`, ou par `ASIA` pour des identifiants temporaires. |
 | **Clé d'accès secrète** | Le secret de la clé. Il est chiffré, jamais renvoyé par l'API et jamais réaffiché. Remplacez-le avec **Mettre à jour les identifiants** sur la connexion. |
-| **Session token** | Seulement pour des identifiants temporaires, qui en ont besoin : une clé `ASIA` est refusée sans lui, et une clé `AKIA` est refusée avec lui. |
+| **Jeton de session** | Seulement pour des identifiants temporaires, qui en ont besoin : une clé `ASIA` est refusée sans lui, et une clé `AKIA` est refusée avec lui. |
 
-Les identifiants temporaires de `aws sts assume-role` ou `aws sts get-session-token` expirent, au bout de 12 heures au plus pour un rôle assumé, et l'interrogation s'arrête jusqu'à ce que vous en colliez de nouveaux avec **Mettre à jour les identifiants**. Une clé de longue durée avec cette politique étroite, renouvelée selon votre propre calendrier, continue d'interroger sans intervention. Pour passer d'identifiants temporaires à une clé de longue durée, saisissez la nouvelle clé dans **Mettre à jour les identifiants** et activez **Remove the stored Session token**.
+Les identifiants temporaires de `aws sts assume-role` ou `aws sts get-session-token` expirent, au bout de 12 heures au plus pour un rôle assumé, et l'interrogation s'arrête jusqu'à ce que vous en colliez de nouveaux avec **Mettre à jour les identifiants**. Une clé de longue durée avec cette politique étroite, renouvelée selon votre propre calendrier, continue d'interroger sans intervention. Pour passer d'identifiants temporaires à une clé de longue durée, saisissez la nouvelle clé dans **Mettre à jour les identifiants** et activez **Supprimer le champ Jeton de session enregistré**.
 
 L'étape **Interrogation** contient aussi une **Description** facultative, le **Intervalle d'interrogation (minutes)**, un nombre entier de `1` à `1440` qui vaut `5` au départ, et **Activé**, qui est activé au départ.
 
@@ -114,7 +114,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 - **L'heure de création est le curseur.** Les constats sont listés par `CreatedAt`, jamais par `FirstObservedAt`. GuardDuty crée un constat une fois qu'il a vu assez d'activité, et une vérification de contrôle quand Security Hub vérifie la ressource pour la première fois, des heures ou des jours après le début de l'activité. Un curseur sur l'heure d'observation les sauterait.
 - **La première interrogation remonte 24 heures en arrière**, si bien qu'une nouvelle connexion montre tout de suite ses constats récents.
 - **Chaque interrogation suivante commence 30 minutes avant le curseur enregistré.** `CreatedAt` est fixé par le service qui a trouvé le problème, et le constat atteint Security Hub plus tard : GuardDuty envoie les nouveaux constats en moins de cinq minutes, et une livraison échouée via EventBridge est réessayée pendant 24 heures au plus. Le chevauchement lit ces constats à l'interrogation suivante. Un constat qui arrive plus de 30 minutes après son `CreatedAt` peut passer derrière le curseur : importez sa plage de temps pour le récupérer.
-- **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures, et sa **Santé** indique **Catching up**.
+- **Une interrogation lit au plus 24 heures au-delà du curseur.** Une connexion dont le curseur a pris du retard le rattrape en une suite de fenêtres de 24 heures, et sa **Santé** indique **Rattrapage en cours**.
 - **Les doublons sont écartés par l'`Id` du constat** au sein du projet, si bien que le chevauchement, une fenêtre relue et un import ne stockent jamais un constat deux fois.
 
 ### Quand une fenêtre contient plus qu'une interrogation ne peut lire
@@ -140,7 +140,7 @@ Une exécution qui échoue complètement, avec une erreur d'AWS, garde le curseu
 Cliquez sur **Diagnostics** sur une connexion pour voir ses exécutions récentes et travailler avec elle à la main. Quiconque peut modifier la connexion peut les lancer ; quiconque peut la voir peut lire l'historique.
 
 - **Exécuter maintenant** lance tout de suite une interrogation, avec le curseur habituel, même quand la connexion n'est pas **Activé**.
-- **Preview findings** lit une plage de temps de 7 jours au plus et n'importe rien.
+- **Aperçu des constats** lit une plage de temps de 7 jours au plus et n'importe rien.
 - **Importer cette plage de temps** importe une plage de 7 jours au plus, après votre confirmation, sans déplacer le curseur. Les constats déjà importés sont sautés.
 - **Copier les diagnostics** sur une exécution copie son rapport pour le support. Il ne contient jamais d'identifiants.
 
@@ -155,7 +155,7 @@ Cliquez sur **Diagnostics** sur une connexion pour voir ses exécutions récente
 | **Read findings** | Security Hub répond à cette requête : l'identité a le droit d'appeler `securityhub:GetFindings`, et Security Hub est activé dans la région. |
 | **Findings available to import** | Combien de constats ont été créés dans les 24 dernières heures et les 7 derniers jours, une page de 100 pour chacun, si bien que `100+` signifie davantage. Aucun en 7 jours est un avertissement, pas un échec. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, la tâche d'interrogation s'exécute chaque minute, et le stockage des événements de sécurité répond. |
-| **Scheduled polling** | Pour une connexion enregistrée : l'interrogation est activée, aucune exécution n'est bloquée en attente d'un worker, et les interrogations s'exécutent à l'heure. |
+| **Interrogation planifiée** | Pour une connexion enregistrée : l'interrogation est activée, aucune exécution n'est bloquée en attente d'un worker, et les interrogations s'exécutent à l'heure. |
 
 Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais rien et ne déplace jamais le curseur, et chaque vérification en échec dit ce qu'il faut changer.
 
@@ -169,7 +169,7 @@ AWS a refusé la requête. Le message cite le code d'erreur d'AWS, ou les propre
 - `AccessDeniedException`, ou `is not authorized to perform` : la clé est bonne, mais son identité n'a pas le droit d'appeler `securityhub:GetFindings`. Attachez la politique de [Configurer la connexion](#configurer-la-connexion). Une limite d'autorisations ou une politique de contrôle des services peut aussi la refuser.
 - `InvalidAccessException`, ou `is not subscribed to AWS Security Hub` : Security Hub n'est pas activé pour ce compte dans cette **Région**, ou le compte n'y est pas son administrateur.
 - `InvalidSignatureException` ou `SignatureDoesNotMatch`, ou `The request signature we calculated does not match` : la **Clé d'accès secrète** n'appartient pas à l'**ID de clé d'accès**. Créez une nouvelle clé d'accès, et enregistrez-la avec **Mettre à jour les identifiants**.
-- `UnrecognizedClientException` ou `InvalidClientTokenId`, ou `The security token included in the request is invalid` : AWS ne connaît pas l'**ID de clé d'accès**. Il est mal saisi, supprimé, désactivé ou d'une autre partition, ou c'est une clé temporaire sans son **Session token**.
+- `UnrecognizedClientException` ou `InvalidClientTokenId`, ou `The security token included in the request is invalid` : AWS ne connaît pas l'**ID de clé d'accès**. Il est mal saisi, supprimé, désactivé ou d'une autre partition, ou c'est une clé temporaire sans son **Jeton de session**.
 - `ExpiredTokenException`, ou `The security token included in the request is expired` : les identifiants temporaires ont expiré. Émettez-en de nouveaux, ou passez à une clé de longue durée.
 - `RequestTimeTooSkewed` ou `RequestExpired`, ou `Signature expired` : l'horloge des hôtes OneUptime a plus de 5 minutes d'écart. Corrigez NTP sur les hôtes de l'application et des workers.
 - Aucun code : AWS n'a pas dit si c'est la clé ou la politique qui l'a refusée. Vérifiez d'abord la clé, puis la politique.

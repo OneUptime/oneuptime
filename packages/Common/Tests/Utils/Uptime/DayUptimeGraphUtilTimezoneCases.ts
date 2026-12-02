@@ -118,7 +118,8 @@ export function getPinnedWindows(): Array<PinnedWindow> {
 /* "Sep 23, 2026" - the UTC calendar date of an instant, in the label format. */
 export function formatUtcDayLabel(date: Date): string {
   const month: string = MONTH_ABBREVIATIONS[date.getUTCMonth()] || "";
-  const day: string = date.getUTCDate().toString().padStart(2, "0");
+  // "Sep 3, 2026": the day without a zero, as every English date (#7652).
+  const day: string = date.getUTCDate().toString();
 
   return `${month} ${day}, ${date.getUTCFullYear()}`;
 }
@@ -860,6 +861,15 @@ export function describeDayUptimeGraphUtilInProcessTimezone(
           endDate,
           60,
         );
+        /*
+         * The start the page worked out before the fix, as it did then: 60
+         * days of the process's own calendar (getSomeDaysAgoFromDate steps
+         * 60 x 24 hours since issue #8236).
+         */
+        const startDateBeforeTheFix: Date = OneUptimeDate.addRemoveDays(
+          endDate,
+          -60,
+        );
 
         const bucketStarts: Array<Date> = getUtcServerBucketStarts(
           startDate,
@@ -923,7 +933,7 @@ export function describeDayUptimeGraphUtilInProcessTimezone(
          */
         test(`at ${localCase.instant} the pre-fix local strip misplaced today's reading`, () => {
           const oldDays: Array<UptimeGraphDay> = getDaysTheOldWay(
-            startDate,
+            startDateBeforeTheFix,
             endDate,
           );
 

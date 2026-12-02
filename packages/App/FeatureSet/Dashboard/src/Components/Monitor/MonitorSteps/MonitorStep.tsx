@@ -1,4 +1,5 @@
 import MonitorCriteriaElement from "./MonitorCriteria";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import MonitorStepMetricPreview from "./MonitorStepMetricPreview";
 import TelemetryRuleSummary from "./TelemetryRuleSummary";
 import TelemetryAlertRuleUtil, {
@@ -25,21 +26,19 @@ import React, {
   useEffect,
   useState,
 } from "react";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Service from "Common/Models/DatabaseModels/Service";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import ProbeUtil from "../../../Utils/Probe";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import API from "Common/UI/Utils/API/API";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import ServicesElement from "../../Service/ServiceElements";
+import RecordsById from "Common/UI/Utils/RecordsById";
+import TableColumnListComponent from "Common/UI/Components/TableColumnList/TableColumnListComponent";
+import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "Common/UI/Components/EntityDropdown/EntityDropdownNotFound";
+import ServiceElement from "../../Service/ServiceElement";
+import { MORE_SERVICES_TEMPLATE } from "../../TableColumnList/MoreItemsTemplates";
 import ObjectID from "Common/Types/ObjectID";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
@@ -53,6 +52,12 @@ import MonitorStepViewModel, {
 } from "../../../Utils/MonitorStepViewModel";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import AttributeFilterSentences from "./AttributeFilterSentences";
+import SignalMonitorSessionsLink from "./SignalMonitorSessionsLink";
+import { JSONObject } from "Common/Types/JSON";
+import MonitorStepMetricQueries, {
+  MonitorStepMetricReads,
+} from "Common/Utils/Monitor/MonitorStepMetricQueries";
 
 export interface ComponentProps {
   monitorStatusOptions: Array<MonitorStatus>;
@@ -96,10 +101,57 @@ const fieldTypeByValueType: Record<MonitorStepViewValueType, FieldType> = {
   [MonitorStepViewValueType.NetworkDevice]: FieldType.Text,
   // Resolved to the probes' names by this component.
   [MonitorStepViewValueType.Probes]: FieldType.ArrayOfText,
+  // Each filter said as one sentence (AttributeFilterSentences).
+  [MonitorStepViewValueType.AttributeFilters]: FieldType.Element,
 };
 
 // A probe the step names that no probe list holds any more.
 const DELETED_PROBE_NAME: string = translationKey("Deleted probe");
+
+/*
+ * One of the services a step is scoped to: the service, read by its id, or
+ * none - deleted since, or out of the reader's reach.
+ */
+interface StepService {
+  id: string;
+  service: Service | undefined;
+}
+
+/*
+ * The services a step is scoped to, each once, as the reader sees them: by
+ * name, and the ones no service answers to last. Exported for its tests.
+ */
+export const getStepServices: (data: {
+  ids: Array<string>;
+  servicesById: Map<string, Service>;
+}) => Array<StepService> = (data: {
+  ids: Array<string>;
+  servicesById: Map<string, Service>;
+}): Array<StepService> => {
+  const seen: Set<string> = new Set<string>();
+  const found: Array<StepService> = [];
+  const gone: Array<StepService> = [];
+
+  for (const id of data.ids) {
+    const key: string = (id || "").toString().trim().toLowerCase();
+
+    if (!key || seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+
+    const service: Service | undefined = data.servicesById.get(key);
+
+    (service ? found : gone).push({ id: key, service: service });
+  }
+
+  found.sort((a: StepService, b: StepService): number => {
+    return (a.service?.name || "").localeCompare(b.service?.name || "");
+  });
+
+  return [...found, ...gone];
+};
 
 /*
  * What the Monitor Details section holds. Only the probe-check types are run
@@ -225,7 +277,14 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
 
   const [isLoading, setIsLoading] = useState<boolean>(hasReferencesToResolve);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [telemetryServices, setServices] = useState<Array<Service>>([]);
+  /*
+   * The services the step is scoped to, by id (lower case). Read by those
+   * ids alone (RecordsById, in pages), so a service is named however many
+   * the project has, and one deleted since says so (#10921).
+   */
+  const [telemetryServices, setServices] = useState<Map<string, Service>>(
+    new Map<string, Service>(),
+  );
   const [networkDeviceName, setNetworkDeviceName] = useState<
     string | undefined
   >(undefined);
@@ -236,38 +295,22 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
 
   const fetchServices: PromiseVoidFunction = async (): Promise<void> => {
     if (telemetryServiceIds.length === 0) {
-      setServices([]);
+      setServices(new Map<string, Service>());
       return;
     }
 
-    const telemetryServicesResult: ListResult<Service> =
-      await ModelAPI.getList<Service>({
-        modelType: Service,
-        query: {
-          projectId: ProjectUtil.getCurrentProjectId()!,
-          _id: new Includes(
-            telemetryServiceIds.map((id: string) => {
-              return new ObjectID(id);
-            }),
-          ),
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          serviceColor: true,
-        },
-        sort: {
-          name: SortOrder.Ascending,
-        },
-      });
+    const services: Array<Service> = await RecordsById.read<Service>({
+      modelType: Service,
+      ids: telemetryServiceIds,
+      query: { projectId: ProjectUtil.getCurrentProjectId()! },
+      select: {
+        _id: true,
+        name: true,
+        serviceColor: true,
+      },
+    });
 
-    if (telemetryServicesResult instanceof HTTPErrorResponse) {
-      throw telemetryServicesResult;
-    }
-
-    setServices(telemetryServicesResult.data);
+    setServices(RecordsById.byValue<Service>({ records: services }));
   };
 
   const fetchNetworkDevice: PromiseVoidFunction = async (): Promise<void> => {
@@ -330,7 +373,7 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
 
   useEffect(() => {
     if (!hasReferencesToResolve) {
-      setServices([]);
+      setServices(new Map<string, Service>());
       setNetworkDeviceName(undefined);
       setProbeNamesById(new Map<string, string>());
       setIsLoading(false);
@@ -346,7 +389,7 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
   ]);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <DetailListSkeleton fields={4} />;
   }
 
   if (error) {
@@ -360,11 +403,15 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     if (row.valueType === MonitorStepViewValueType.TelemetryServices) {
       const ids: Array<string> = (row.value as Array<string> | undefined) || [];
 
-      const services: Array<Service> = telemetryServices.filter(
-        (service: Service) => {
-          return ids.includes(service.id?.toString() || "");
-        },
-      );
+      /*
+       * Every service the step is scoped to: one deleted since stays in the
+       * list, saying so, rather than leaving the step looking scoped to
+       * fewer services than it is.
+       */
+      const services: Array<StepService> = getStepServices({
+        ids: ids,
+        servicesById: telemetryServices,
+      });
 
       item[row.key] = ids;
 
@@ -375,7 +422,48 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
         fieldType: FieldType.Element,
         placeholder: row.placeholder,
         getElement: (): ReactElement => {
-          return <ServicesElement services={services} />;
+          return (
+            <TableColumnListComponent
+              items={services}
+              moreTemplate={MORE_SERVICES_TEMPLATE}
+              dataTestId="monitor-step-services"
+              getEachElement={(stepService: StepService): ReactElement => {
+                if (stepService.service) {
+                  return <ServiceElement service={stepService.service} />;
+                }
+
+                return (
+                  <span
+                    className="text-sm italic text-gray-500"
+                    title={stepService.id}
+                    data-testid="monitor-step-service-not-found"
+                  >
+                    {translator.translateText(ENTITY_DROPDOWN_NOT_FOUND_LABEL)}
+                  </span>
+                );
+              }}
+              noItemsMessage="No services."
+            />
+          );
+        },
+      });
+
+      continue;
+    }
+
+    if (row.valueType === MonitorStepViewValueType.AttributeFilters) {
+      const filters: JSONObject = (row.value as JSONObject | undefined) || {};
+
+      item[row.key] = filters;
+
+      fields.push({
+        key: row.key,
+        title: row.title,
+        description: row.description,
+        fieldType: FieldType.Element,
+        placeholder: row.placeholder,
+        getElement: (): ReactElement => {
+          return <AttributeFilterSentences filters={filters} />;
         },
       });
 
@@ -432,6 +520,14 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     props.monitorType,
   );
 
+  // What the step reads, as its monitor reads it: its PromQL expression too.
+  const stepReads: MonitorStepMetricReads | null = showMetricPreview
+    ? MonitorStepMetricQueries.getReads({
+        monitorType: props.monitorType,
+        monitorStep: props.monitorStep,
+      })
+    : null;
+
   const criteriaElement: ReactElement = (
     <MonitorCriteriaElement
       onCallPolicyOptions={props.onCallPolicyOptions}
@@ -470,15 +566,34 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
               fields={fields}
             />
           </div>
+          {/*
+           * A monitor on one of a RUM application's own signals (issue
+           * #6518) names the signal as it is called now, with its sessions.
+           */}
+          <SignalMonitorSessionsLink
+            monitorType={props.monitorType}
+            monitorStep={props.monitorStep}
+          />
         </div>
       )}
 
       {showMetricPreview && (
         <MonitorStepMetricPreview
-          metricsViewConfig={MonitorStepViewModel.getMetricsViewConfig(
-            props.monitorStep,
+          /*
+           * What the monitor evaluates: an infrastructure monitor's queries
+           * narrowed to the resource it watches, as the worker reads them -
+           * or a step's PromQL expression, for the services it reads (issue
+           * #10227), never the builder's queries it keeps from before.
+           */
+          metricsViewConfig={MonitorStepViewModel.getEvaluatedMetricsViewConfig(
+            {
+              monitorType: props.monitorType,
+              monitorStep: props.monitorStep,
+            },
           )}
           rollingTime={MonitorStepViewModel.getRollingTime(props.monitorStep)}
+          promQLQuery={stepReads?.promQLQuery}
+          serviceIds={stepReads?.telemetryServiceIds}
         />
       )}
 

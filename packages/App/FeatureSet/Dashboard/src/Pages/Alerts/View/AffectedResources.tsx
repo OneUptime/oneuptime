@@ -8,6 +8,8 @@ import React, {
   useState,
 } from "react";
 import Card from "Common/UI/Components/Card/Card";
+import Icon from "Common/UI/Components/Icon/Icon";
+import IconProp from "Common/Types/Icon/IconProp";
 import SeriesLabelsViewer from "Common/UI/Components/Monitor/SeriesLabelsViewer";
 import SeriesDebugCommandsViewer from "Common/UI/Components/Monitor/SeriesDebugCommandsViewer";
 import SeriesDebugHints from "Common/Types/Monitor/SeriesContext/SeriesDebugHints";
@@ -15,6 +17,10 @@ import SeriesLabelDisplay from "Common/Types/Monitor/SeriesContext/SeriesLabelDi
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { JSONObject } from "Common/Types/JSON";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import {
+  MONITOR_THROUGH_RELATION_SELECT,
+  readMetricNamesOfMonitor,
+} from "../../../Components/Monitor/ReadMonitorSteps";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -28,6 +34,11 @@ export interface ComponentProps {
    * the card reads them itself.
    */
   seriesLabels?: JSONObject | null | undefined;
+  /*
+   * Embedded inside the unified Affected Resources card: renders series labels
+   * and debug commands as clean inline sections with no nested <Card>.
+   */
+  hideCard?: boolean | undefined;
 }
 
 type NormalizeLabelsFunction = (
@@ -61,6 +72,13 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
   const [monitorType, setMonitorType] = useState<MonitorType | undefined>(
     undefined,
   );
+  /*
+   * The metrics the monitor's steps read: a managed device's commands are
+   * those of the reading its monitor alerts on (#10209). Read with the type.
+   */
+  const [metricNames, setMetricNames] = useState<Array<string> | undefined>(
+    undefined,
+  );
 
   const seriesLabels: JSONObject | undefined = hasSeriesLabelsFromPage
     ? normalizeSeriesLabels(props.seriesLabels)
@@ -90,12 +108,14 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Deliberately a SEPARATE request from the labels above. The monitor
-   * type only decides which suggested commands to show, and reading it
-   * crosses into the Monitor model - a role with alert access but no
-   * monitor read permission would fail the whole query. Asking for it on
-   * its own means that user still gets the Affected Resource table and
-   * simply no command suggestions.
+   * A request of its own, apart from the labels above: the monitor's type
+   * only decides which suggested commands to show, and a read that fails
+   * leaves the Affected Resource table without them. Which monitor it is
+   * and what kind are read through the alert, as every reader of the alert
+   * may; the metrics a Metrics monitor's steps read, which only its
+   * commands name, on the monitor itself by the reader's own read: no
+   * relation reads a monitor's steps (#10309). A reader who may not read
+   * the monitor is offered every command of the resource instead.
    */
   const fetchMonitorType: PromiseVoidFunction = async (): Promise<void> => {
     try {
@@ -103,15 +123,19 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
         modelType: Alert,
         id: props.alertId,
         select: {
-          monitor: {
-            monitorType: true,
-          },
+          monitor: MONITOR_THROUGH_RELATION_SELECT,
         },
       });
 
+      // Read first, so the commands are drawn once, for what the monitor reads.
+      const metricNames: Array<string> | undefined =
+        await readMetricNamesOfMonitor(alert?.monitor);
+
       setMonitorType(alert?.monitor?.monitorType);
+      setMetricNames(metricNames);
     } catch {
       setMonitorType(undefined);
+      setMetricNames(undefined);
     }
   };
 
@@ -135,6 +159,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     if (!hasSeriesLabels) {
       setMonitorType(undefined);
+      setMetricNames(undefined);
       return;
     }
 
@@ -142,6 +167,9 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
       // handled inside fetchMonitorType
     });
   }, [alertIdString, hasSeriesLabels]);
+
+  const [isDebugCommandsOpen, setIsDebugCommandsOpen] =
+    useState<boolean>(false);
 
   if (!seriesLabels) {
     return <Fragment />;
@@ -154,7 +182,68 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
     SeriesDebugHints.getDebugCommands({
       monitorType: monitorType,
       seriesLabels: seriesLabels,
+      metricNames: metricNames,
     }).length > 0;
+
+  if (props.hideCard) {
+    return (
+      <div
+        className="mt-3 space-y-3 border-t border-gray-100 pt-3"
+        data-testid="embedded-series-affected-resource"
+      >
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-gray-600">
+            {translator.translateText("Triggered series resource")}
+          </div>
+          {hasDisplayLabels ? (
+            <SeriesLabelsViewer seriesLabels={seriesLabels} />
+          ) : (
+            <div className="text-sm text-gray-500">
+              {translator.translateText("No resource labels on this alert.")}
+            </div>
+          )}
+        </div>
+        {hasDebugCommands ? (
+          <div className="border-t border-gray-100 pt-2.5">
+            <button
+              type="button"
+              data-testid="embedded-debug-commands-toggle"
+              aria-expanded={isDebugCommandsOpen}
+              onClick={() => {
+                setIsDebugCommandsOpen((open: boolean): boolean => {
+                  return !open;
+                });
+              }}
+              className="flex w-full items-center justify-between rounded-md py-1 text-left text-xs font-medium text-gray-700 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <span>{translator.translateText("Debug commands")}</span>
+              <Icon
+                icon={
+                  isDebugCommandsOpen
+                    ? IconProp.ChevronUp
+                    : IconProp.ChevronDown
+                }
+                className="h-4 w-4 shrink-0 text-gray-500"
+              />
+            </button>
+            {isDebugCommandsOpen ? (
+              <div className="mt-2">
+                <SeriesDebugCommandsViewer
+                  monitorType={monitorType}
+                  seriesLabels={seriesLabels}
+                  metricNames={metricNames}
+                />
+              </div>
+            ) : (
+              <Fragment />
+            )}
+          </div>
+        ) : (
+          <Fragment />
+        )}
+      </div>
+    );
+  }
 
   return (
     <Fragment>
@@ -165,7 +254,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
         {hasDisplayLabels ? (
           <SeriesLabelsViewer seriesLabels={seriesLabels} />
         ) : (
-          <div className="py-2 text-sm text-gray-400">
+          <div className="text-sm text-gray-500">
             {translator.translateText("No resource labels on this alert.")}
           </div>
         )}
@@ -178,6 +267,7 @@ const AlertAffectedResources: FunctionComponent<ComponentProps> = (
           <SeriesDebugCommandsViewer
             monitorType={monitorType}
             seriesLabels={seriesLabels}
+            metricNames={metricNames}
           />
         </Card>
       ) : (

@@ -125,6 +125,9 @@ import ScheduledMaintenanceWorkspaceConnectionSlack from "../../../../App/Featur
 import SecurityEventsWorkspaceConnectionMattermost from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/WorkspaceConnectionMattermost";
 import SecurityEventsWorkspaceConnectionMicrosoftTeams from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/WorkspaceConnectionMicrosoftTeams";
 import SecurityEventsWorkspaceConnectionSlack from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/WorkspaceConnectionSlack";
+import SloWorkspaceConnectionMattermost from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/WorkspaceConnectionMattermost";
+import SloWorkspaceConnectionMicrosoftTeams from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/WorkspaceConnectionMicrosoftTeams";
+import SloWorkspaceConnectionSlack from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/WorkspaceConnectionSlack";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import ConnectedWorkspaces, {
   ConnectedWorkspacesFetcher,
@@ -485,11 +488,10 @@ describe("the Workspace page: which is connected, and the next step for each", (
 
     expect(
       screen.getByTestId("workspace-connection-status-MicrosoftTeams"),
-    ).toHaveClass("bg-emerald-50", "text-emerald-700");
-    expect(screen.getByTestId("workspace-connection-status-Slack")).toHaveClass(
-      "bg-gray-100",
-      "text-gray-600",
-    );
+    ).toHaveAttribute("data-tone", "success");
+    expect(
+      screen.getByTestId("workspace-connection-status-Slack"),
+    ).toHaveAttribute("data-tone", "neutral");
   });
 
   test("waits for this page load's answer, not the remembered one", async () => {
@@ -499,7 +501,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
     );
     await renderOverview();
 
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("table-skeleton")).toBeInTheDocument();
     expect(
       screen.queryByTestId("workspace-connections"),
     ).not.toBeInTheDocument();
@@ -650,6 +652,25 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
       workspaceType: WorkspaceType.Mattermost,
       firstEventType: NotificationRuleEventType.SecurityCase,
     },
+    // SLOs > Workspace: the rules that post SLOs' error budget policy changes.
+    {
+      name: "SLOs > Slack",
+      Page: SloWorkspaceConnectionSlack,
+      workspaceType: WorkspaceType.Slack,
+      firstEventType: NotificationRuleEventType.ServiceLevelObjective,
+    },
+    {
+      name: "SLOs > Microsoft Teams",
+      Page: SloWorkspaceConnectionMicrosoftTeams,
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      firstEventType: NotificationRuleEventType.ServiceLevelObjective,
+    },
+    {
+      name: "SLOs > Mattermost",
+      Page: SloWorkspaceConnectionMattermost,
+      workspaceType: WorkspaceType.Mattermost,
+      firstEventType: NotificationRuleEventType.ServiceLevelObjective,
+    },
   ];
 
   const PAGE_CASES: Array<[string, WorkspacePage]> = PAGES.map(
@@ -788,7 +809,7 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
     async (_name: string, page: WorkspacePage) => {
       await renderPage(page);
 
-      expect(screen.getByTestId("bar-loader")).toBeInTheDocument();
+      expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
       expect(
         screen.queryByText(
           WORKSPACE_CONNECTION_COPY[page.workspaceType].notConnectedTitle,
@@ -826,14 +847,14 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
       "Scheduled Maintenance > Slack",
       4,
       WorkspaceType.Slack,
-      "scheduled maintenance event",
+      "maintenance event",
       "true",
     ],
     [
       "Scheduled Maintenance > Microsoft Teams",
       5,
       WorkspaceType.MicrosoftTeams,
-      "scheduled maintenance event",
+      "maintenance event",
       "true",
     ],
   ])(
@@ -875,7 +896,7 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
       },
     );
 
-    expect(mattermostPages).toHaveLength(6);
+    expect(mattermostPages).toHaveLength(7);
 
     for (const page of mattermostPages) {
       connect(page.workspaceType);
@@ -897,7 +918,7 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
     );
     await renderPage(PAGES[0]!);
 
-    expect(screen.getByTestId("bar-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(screen.queryByTestId("notification-rules")).not.toBeInTheDocument();
   });
 
@@ -913,7 +934,7 @@ describe("a product's Slack, Microsoft Teams or Mattermost page", () => {
 
     await renderPage(PAGES[1]!);
 
-    expect(screen.getByTestId("bar-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
 
     await act(async () => {
       answer([WorkspaceType.MicrosoftTeams]);

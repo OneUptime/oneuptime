@@ -1,3 +1,7 @@
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -9,6 +13,8 @@ import React, {
 import ReactDOM from "react-dom";
 import OneUptimeDate from "Common/Types/Date";
 import XAxisType from "Common/UI/Components/Charts/Types/XAxis/XAxisType";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import XAxisPrecision from "Common/UI/Components/Charts/Types/XAxis/XAxisPrecision";
 import XAxisUtil from "Common/UI/Components/Charts/Utils/XAxis";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
@@ -31,7 +37,13 @@ import MetricQueryConfigData, {
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
-import { YAxisPrecision } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
+import {
+  OwnScaleYAxis,
+  SecondYAxis,
+  ValueAxisFormatter,
+  ValueAxisPrecision,
+  YAxisPrecision,
+} from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import YScaleMaxMin from "Common/UI/Components/Charts/Types/YAxis/YAxisMaxMin";
 import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
@@ -39,7 +51,10 @@ import ChartReferenceLineProps from "Common/UI/Components/Charts/Types/Reference
 import ChartTimeReferenceLineProps from "Common/UI/Components/Charts/Types/TimeReferenceLineProps";
 import ChartReferenceRegionProps from "Common/UI/Components/Charts/Types/ReferenceRegionProps";
 import ExemplarPoint from "Common/UI/Components/Charts/Types/ExemplarPoint";
-import ValueFormatter from "Common/Utils/ValueFormatter";
+import ValueFormatter, {
+  ValueFormatterOptions,
+} from "Common/Utils/ValueFormatter";
+import { writeFigureInLanguage } from "Common/Types/DateLanguage";
 import { getUnitNameInLanguage } from "Common/UI/Components/Charts/Utils/UnitNames";
 import {
   AvailableChartColorsKeys,
@@ -51,6 +66,14 @@ import {
 import { LineChartPalette } from "Common/UI/Components/Charts/Line/LineChart";
 import { AreaChartPalette } from "Common/UI/Components/Charts/Area/AreaChart";
 import { BarChartPalette } from "Common/UI/Components/Charts/Bar/BarChart";
+import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
+import MetricQueryOverlay, {
+  OverlayAxis,
+  OverlayAxisReading,
+  OverlayChartAxes,
+  OverlayUnitFit,
+  OverlayUnitReading,
+} from "Common/Utils/Metrics/MetricQueryOverlay";
 import MetricUtil, {
   DEFAULT_TOP_N_SERIES,
   SHOW_ALL_SERIES_TOP_N,
@@ -65,6 +88,15 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getTranslatedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import IconProp from "Common/Types/Icon/IconProp";
 import HintChip from "./HintChip";
@@ -96,8 +128,12 @@ import {
 } from "../../Utils/MetricSeriesInvestigation";
 import MetricSeriesScope from "Common/Utils/Metrics/MetricSeriesScope";
 import { PREVIOUS_PERIOD_SERIES_SUFFIX } from "Common/UI/Components/Charts/ChartLibrary/Utils/TooltipEntries";
-import InvestigationDrawer from "../Telemetry/InvestigationDrawer";
+import InvestigationDrawer from "../Telemetry/LazyInvestigationDrawer";
 import ExplorerLink from "./Utils/ExplorerLink";
+import {
+  MetricChartThreshold,
+  buildMetricChartThresholdLines,
+} from "./Utils/MetricChartThresholds";
 import TimeRange from "Common/Types/Time/TimeRange";
 import {
   DictionaryEntryValue,
@@ -108,17 +144,29 @@ import {
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
+  composedValue,
+  formatList,
   translatableTerm,
   translateTemplate,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getChartDescriptionText } from "./Utils/ChartDescription";
 import {
   FILTER_SERIES_TEMPLATE,
   MORE_SERIES_TEMPLATE,
   SERIES_COUNT_TEMPLATE,
 } from "./SeriesCounts";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import {
+  getSeriesGroupValue,
+  getSeriesNameForReader,
+  isSeriesFoundBySearch,
+  withSeriesNamesForReader,
+} from "./SeriesNameForReader";
+import { getUnsetText } from "../Dashboard/Components/DashboardWidgetFallbackWords";
 
 export interface ComponentProps {
   metricViewData: MetricViewData;
@@ -134,12 +182,23 @@ export interface ComponentProps {
    */
   thresholdLinesExtendAxis?: boolean | undefined;
   /*
+   * Lines a page draws for values that are not the queries' own: a
+   * monitor's criteria thresholds, each on the chart of the query or
+   * formula it compares (MetricChartThresholds). Drawn only, never saved.
+   */
+  thresholds?: Array<MetricChartThreshold> | undefined;
+  /*
    * Keep a minimum plot height under hideCard (see ChartGroup's
    * minPlotHeight). Only for hosts whose panel can grow: a fixed-height
    * dashboard widget must leave it off, or the floor pushes the series
    * controls and the x-axis out of the widget.
    */
   minPlotHeight?: boolean | undefined;
+  /*
+   * Compact spacing and single-row legend bar for fixed-height dashboard
+   * widgets that already supply their own card frame and padding.
+   */
+  isCompact?: boolean | undefined;
   /*
    * Called with the FULL replacement queryConfigs array when a chart
    * control changes query-level state (currently: the per-chart Top-N /
@@ -193,6 +252,13 @@ export interface ComponentProps {
    * pass false.
    */
   enableSeriesActions?: boolean | undefined;
+  /*
+   * An exemplar's click opens its menu - View trace, View logs - on by
+   * default. A dashboard widget's live preview passes false (issue #6859):
+   * it sits over a board being edited, and either would leave the page
+   * with what is not saved yet. The exemplars are still drawn.
+   */
+  enableExemplarActions?: boolean | undefined;
   /*
    * Compare-to-previous-period overlays: results for the SAME queries
    * over the window shifted back by `compareOffsetMs`, index-aligned to
@@ -274,6 +340,20 @@ const TOP_N_CHOICES: Array<number> = [5, 10, 25, 50];
 export const SERIES_CHIP_NAME_CLASS_NAME: string =
   "min-w-[4ch] max-w-[240px] shrink-[1000] truncate";
 export const SERIES_CHIP_VALUE_CLASS_NAME: string = "min-w-0 truncate";
+
+/*
+ * A chart's warning that an overlaid query's unit cannot be read on its
+ * axis, which is in its first query's unit (MetricQueryOverlay).
+ */
+export const OVERLAY_UNIT_MISMATCH_TEST_ID: string =
+  "metric-chart-overlay-unit-mismatch";
+
+/*
+ * On a chart with a second value axis (issue #10042): the unit of each axis,
+ * above the series, and on each series' chip the axis it is drawn against.
+ */
+export const CHART_AXIS_UNIT_TEST_ID: string = "metric-chart-axis-unit";
+export const SERIES_CHIP_AXIS_TEST_ID: string = "metric-chart-series-axis";
 
 type SeriesValueStat = "peak" | "avg" | "latest";
 
@@ -604,7 +684,10 @@ function navigateMenuWithKeyboard(input: {
   items[nextIndex]?.focus();
 }
 
-// Composite key for exemplar fetch/state: metric name + sanitized filters.
+/*
+ * Composite key for exemplar fetch/state: metric name + sanitized filters,
+ * and the services the query reads for (issue #6266).
+ */
 function getExemplarStateKey(queryConfig: MetricQueryConfigData): string {
   const metricName: string =
     queryConfig.metricQueryData.filterData.metricName?.toString() || "";
@@ -614,7 +697,11 @@ function getExemplarStateKey(queryConfig: MetricQueryConfigData): string {
         | Dictionary<DictionaryEntryValue>
         | undefined,
     );
-  return `${metricName}::${MetricUtil.serializeAttributeFiltersForKey(sanitized)}`;
+  const serviceIds: Array<string> =
+    MetricQueryServices.getServiceIds(queryConfig);
+  return `${metricName}::${MetricUtil.serializeAttributeFiltersForKey(sanitized)}${
+    serviceIds.length > 0 ? `::${serviceIds.join(",")}` : ""
+  }`;
 }
 
 function getXAxisAggregationTypeForQuery(
@@ -662,7 +749,7 @@ export function buildThresholdReferenceLines(input: {
   warningThreshold?: number | undefined;
   criticalThreshold?: number | undefined;
   unit: string;
-  formatterOptions?: { metricName: string } | undefined;
+  formatterOptions?: ValueFormatterOptions | undefined;
   extendsDomain?: boolean | undefined;
 }): Array<ChartReferenceLineProps> {
   const referenceLines: Array<ChartReferenceLineProps> = [];
@@ -740,14 +827,15 @@ function buildQuerySeries(
               | Record<string, unknown>
               | undefined) || {};
 
+          /*
+           * A group whose attribute holds nothing is named "(unset)" on
+           * every board: the name is what a color pin and the is-empty
+           * filter match. Its reader reads it in their words
+           * (SeriesNameForReader).
+           */
           const parts: Array<string> = groupByAttributeKeys.map(
             (key: string) => {
-              const value: unknown = attributes[key];
-              const displayValue: string =
-                value === undefined || value === null || value === ""
-                  ? "(unset)"
-                  : String(value);
-              return `${key}=${displayValue}`;
+              return `${key}=${getSeriesGroupValue(attributes[key])}`;
             },
           );
 
@@ -949,6 +1037,167 @@ function applyPanelSeriesNaming(members: Array<PanelMember>): void {
   });
 }
 
+/*
+ * The value axes of a panel, and how each member reads on the one it is
+ * drawn against (MetricQueryOverlay.readChartAxes, issue #10042): the first
+ * axis, in the first member's unit, and, when a member is in a unit of
+ * another kind, a second axis on the right, in that member's unit.
+ */
+interface PanelAxes {
+  readingByMember: Map<PanelMember, OverlayAxisReading>;
+  // The member whose unit the second axis is in; undefined for none.
+  secondAxisLead: PanelMember | undefined;
+  /*
+   * The members whose unit each of the panel's own scales is in, in order
+   * (issue #10080): empty while every member fits one of its axes.
+   */
+  ownScaleLeads: Array<PanelMember>;
+}
+
+function getPanelAxes(members: Array<PanelMember>): PanelAxes {
+  const axes: OverlayChartAxes = MetricQueryOverlay.readChartAxes(
+    members.map((member: PanelMember): { unit: string; metricName: string } => {
+      return { unit: member.unit, metricName: member.metricName };
+    }),
+  );
+  const readingByMember: Map<PanelMember, OverlayAxisReading> = new Map<
+    PanelMember,
+    OverlayAxisReading
+  >();
+
+  members.forEach((member: PanelMember, memberIndex: number): void => {
+    readingByMember.set(member, axes.readings[memberIndex]!);
+  });
+
+  return {
+    readingByMember: readingByMember,
+    secondAxisLead:
+      axes.secondAxisLeadIndex === null
+        ? undefined
+        : members[axes.secondAxisLeadIndex],
+    ownScaleLeads: axes.ownScaleLeadIndexes.map(
+      (leadIndex: number): PanelMember => {
+        return members[leadIndex] as PanelMember;
+      },
+    ),
+  };
+}
+
+/*
+ * The id of a panel's own scale (issue #10080): its lines and exemplars name
+ * it, and the chart library draws each to it.
+ */
+function getOwnScaleId(ownScale: number): string {
+  return String(ownScale);
+}
+
+/*
+ * How a member writes a value in its own unit: the page's formatter for its
+ * query when it has one, else its unit's, in the reader's language. On an
+ * axis the chart steps itself, its unit's formatter writes the figures the
+ * axis's step needs (issue #10079); a page's own formatter writes its own.
+ */
+function getMemberValueFormatter(
+  member: PanelMember,
+  language: string,
+): ValueAxisFormatter {
+  const formatterOptions: ValueFormatterOptions = {
+    metricName: member.metricName,
+    language: language,
+  };
+
+  return (value: number, precision?: ValueAxisPrecision): string => {
+    if (member.queryConfig.yAxisValueFormatter) {
+      // The page writes its figure in English; the chart, in the reader's digits.
+      return writeFigureInLanguage(
+        member.queryConfig.yAxisValueFormatter(value),
+        language,
+      );
+    }
+
+    return ValueFormatter.formatValue(value, member.unit, {
+      ...formatterOptions,
+      step: precision?.step,
+      largestTick: precision?.largestTick,
+    });
+  };
+}
+
+/*
+ * For a member whose values are spans of time, the seconds one value stands
+ * for: its axis steps in natural units of time, a quarter of an hour, not a
+ * decimal fraction of one (issue #10118). None for a member a page writes
+ * with its own formatter, which writes its figures its own way.
+ */
+function getMemberDurationUnitInSeconds(
+  member: PanelMember,
+): number | undefined {
+  return member.queryConfig.yAxisValueFormatter
+    ? undefined
+    : ValueFormatter.getDurationUnitInSeconds(member.unit);
+}
+
+/*
+ * The soft range of a percent axis, over the series drawn against it: the
+ * full percent scale, so 25% reads as a quarter of the axis, stretched to
+ * any value past it, and fitted to the data when it all sits well under it.
+ * A 0-1 fraction's scale ends at 1, a percent's at 100.
+ */
+function getPercentAxisRange(
+  series: Array<SeriesPoint>,
+  isFractionScale: boolean,
+): { min: number; max: number } {
+  const baseline: number = isFractionScale ? 1 : 100;
+  let observedMax: number = Number.NEGATIVE_INFINITY;
+  let observedMin: number = 0;
+  let hasFinitePoint: boolean = false;
+
+  for (const oneSeries of series) {
+    for (const point of oneSeries.data) {
+      if (typeof point.y === "number" && Number.isFinite(point.y)) {
+        hasFinitePoint = true;
+        if (point.y > observedMax) {
+          observedMax = point.y;
+        }
+        if (point.y < observedMin) {
+          observedMin = point.y;
+        }
+      }
+    }
+  }
+
+  if (!hasFinitePoint) {
+    return { min: 0, max: baseline };
+  }
+
+  if (observedMax < baseline * 0.25) {
+    const headroom: number = observedMax > 0 ? observedMax * 0.25 : 0;
+    return { min: observedMin, max: observedMax + headroom };
+  }
+
+  return { min: observedMin, max: Math.max(observedMax, baseline) };
+}
+
+// A member's series with every value read in the unit of the axis it is on.
+function toChartUnitSeries(
+  series: Array<SeriesPoint>,
+  reading: OverlayUnitReading,
+): Array<SeriesPoint> {
+  return series.map((oneSeries: SeriesPoint): SeriesPoint => {
+    return {
+      ...oneSeries,
+      data: oneSeries.data.map(
+        (point: SeriesPoint["data"][number]): SeriesPoint["data"][number] => {
+          return {
+            ...point,
+            y: MetricQueryOverlay.toChartUnit(point.y, reading),
+          };
+        },
+      ),
+    };
+  });
+}
+
 /**
  * Render the per-chart control panel for a high-cardinality metric
  * chart. Combines a compact toolbar (search, Top-N selector, show-all
@@ -1005,10 +1254,23 @@ function renderSeriesControls(input: {
    */
   unitLabel: string;
   /*
-   * Formats a series value (peak/avg/latest) for display next to its name,
-   * using the same unit/precision as the chart's y-axis.
+   * The unit of the chart's second value axis, on its right (issue #10042):
+   * set, the two badges name the axis each unit is on, and each chip the
+   * axis its series is drawn against (axisOfSeries).
    */
-  valueFormatter: (value: number) => string;
+  secondAxisUnitLabel?: string | undefined;
+  /*
+   * The unit of each of the chart's scales of their own (issue #10080), for
+   * series in a third kind of unit: each gets a badge, "Own scale:
+   * Milliseconds", and each of their chips says "Own scale".
+   */
+  ownScaleUnitLabels?: Array<string> | undefined;
+  axisOfSeries?: ((seriesName: string) => OverlayAxis) | undefined;
+  /*
+   * Formats a series value (peak/avg/latest) for display next to its name,
+   * using the same unit/precision as the axis the series is drawn against.
+   */
+  valueFormatter: (value: number, seriesName: string) => string;
   /*
    * When set, every chip grows a magnifier button that opens the
    * per-series investigate menu, anchored under the button.
@@ -1027,9 +1289,12 @@ function renderSeriesControls(input: {
   investigatedSeriesName?: string | null | undefined;
   // The reader's language, for every word the panel draws.
   translator: Translator;
+  // Compact single-row legend bar for fixed-height dashboard widgets.
+  isCompact?: boolean | undefined;
 }): ReactElement {
   const {
     translator,
+    isCompact,
     chartId,
     controls,
     updateControls,
@@ -1047,10 +1312,41 @@ function renderSeriesControls(input: {
     resolveColor,
     warningElement,
     unitLabel,
+    secondAxisUnitLabel,
+    ownScaleUnitLabels,
+    axisOfSeries,
     valueFormatter,
     onInvestigateSeries,
     investigatedSeriesName,
   } = input;
+
+  /*
+   * On a chart with two value axes, each badge says which axis its unit is
+   * on: "Left axis: Percent", "Right axis: Bytes", and a unit neither axis
+   * can say, which has a scale of its own, says so: "Own scale:
+   * Milliseconds" (issue #10080).
+   */
+  const axisUnitBadges: Array<string> = secondAxisUnitLabel
+    ? [
+        ...(unitLabel
+          ? [
+              translator.translateTemplate("Left axis: {{unit}}", {
+                unit: unitLabel,
+              }),
+            ]
+          : []),
+        translator.translateTemplate("Right axis: {{unit}}", {
+          unit: secondAxisUnitLabel,
+        }),
+        ...(ownScaleUnitLabels || []).map((ownScaleUnit: string): string => {
+          return translator.translateTemplate("Own scale: {{unit}}", {
+            unit: ownScaleUnit,
+          });
+        }),
+      ]
+    : unitLabel
+      ? [unitLabel]
+      : [];
 
   const sortBy: SeriesSortBy = controls.sortBy;
   /*
@@ -1087,7 +1383,7 @@ function renderSeriesControls(input: {
     searchQuery === ""
       ? fullSeries
       : fullSeries.filter((s: SeriesPoint) => {
-          return s.seriesName.toLowerCase().includes(searchQuery);
+          return isSeriesFoundBySearch(s.seriesName, searchQuery, translator);
         });
 
   /*
@@ -1165,6 +1461,236 @@ function renderSeriesControls(input: {
           return a - b;
         });
 
+  // The pickers' choices, in the reader's language.
+  const sortOptions: Array<DropdownOption> = SERIES_SORT_OPTIONS.map(
+    (option: SeriesSortOption): DropdownOption => {
+      return getTranslatedDropdownOption(
+        option.key,
+        translator.translateTemplate("Sort: {{label}}", {
+          label: translatableTerm(option.label),
+        }),
+      );
+    },
+  );
+  const topNOptions: Array<DropdownOption> = [
+    ...topNChoices.map((choice: number): DropdownOption => {
+      return getTranslatedDropdownOption(
+        String(choice),
+        translator.translateTemplate("Top {{count}}", {
+          count: choice,
+        }),
+      );
+    }),
+    ...(topNSelectValue === "all"
+      ? [
+          getTranslatedDropdownOption(
+            "all",
+            translator.translateText("All series") || "All series",
+          ),
+        ]
+      : []),
+  ];
+
+  const useSingleRowCompact: boolean = Boolean(
+    isCompact &&
+      !showToolbar &&
+      !allSeriesHidden &&
+      !hasStatus &&
+      !serverHasMoreSeries &&
+      !serverTruncatedWithoutTopK &&
+      !warningElement,
+  );
+
+  const unitBadgeElements: Array<ReactElement> = axisUnitBadges.map(
+    (badge: string, badgeIndex: number): ReactElement => {
+      return (
+        <span
+          key={`${badgeIndex}-${badge}`}
+          data-testid={
+            secondAxisUnitLabel ? CHART_AXIS_UNIT_TEST_ID : undefined
+          }
+          className="inline-flex"
+        >
+          <Pill
+            text={badge}
+            isUserContent={true}
+            tone={PillTone.Neutral}
+            isDotHidden={true}
+          />
+        </span>
+      );
+    },
+  );
+
+  const chipElements: Array<ReactElement> = visibleForChips.map(
+    (series: SeriesPoint) => {
+      const isHidden: boolean = controls.hiddenSeries.has(series.seriesName);
+      const color: ChartColorValue | undefined = colorByName.get(
+        series.seriesName,
+      );
+      const showColor: boolean = Boolean(color) && !isHidden;
+      const showCustomColor: boolean = showColor && isHexColorValue(color);
+      const statValue: number | null = computeSeriesStat(series, displayStat);
+      const valueLabel: string | null =
+        statValue === null
+          ? null
+          : valueFormatter(statValue, series.seriesName);
+      /*
+       * The axis it is drawn against, on a chart with two, or that it
+       * has a scale of its own, with no axis (issue #10080).
+       */
+      const seriesAxis: OverlayAxis | undefined = axisOfSeries
+        ? axisOfSeries(series.seriesName)
+        : undefined;
+      const axisLabel: string | null =
+        seriesAxis === undefined
+          ? null
+          : (seriesAxis === OverlayAxis.OwnScale
+              ? translator.translateText("Own scale")
+              : seriesAxis === OverlayAxis.Second
+                ? translator.translateText("Right axis")
+                : translator.translateText("Left axis")) || null;
+      // Its name as the reader reads it: "(unset)" in their words.
+      const readerName: string = getSeriesNameForReader(
+        series.seriesName,
+        translator,
+      );
+      /*
+       * A chip never runs past its row. On a narrow widget - a chart
+       * half of a tablet's board wide - the series' name gives way
+       * first, but keeps its first letters (SERIES_CHIP_NAME_CLASS_NAME);
+       * only then does the value, cut at its end. The value used to
+       * keep its whole width and the name shrank to nothing: "93.9
+       * req per Second" with no name before it.
+       */
+      return (
+        <div
+          key={series.seriesName}
+          className={`group inline-flex min-w-0 max-w-full items-stretch rounded-md border transition ${
+            isHidden
+              ? "border-gray-100 bg-white hover:border-gray-200"
+              : "border-gray-200 bg-white hover:border-gray-300"
+          }`}
+        >
+          <button
+            type="button"
+            aria-pressed={!isHidden}
+            onClick={(): void => {
+              toggleSeries(series.seriesName);
+            }}
+            className={`inline-flex min-w-0 items-center gap-1.5 px-2 py-0.5 text-xs transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+              onInvestigateSeries ? "rounded-l-md" : "rounded-md"
+            } ${
+              isHidden
+                ? "text-gray-400 hover:text-gray-500"
+                : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+            }`}
+            title={translator.translateTemplate(
+              isHidden
+                ? "{{name}} — click to show"
+                : "{{name}} — click to hide",
+              { name: readerName },
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                showColor
+                  ? showCustomColor
+                    ? ""
+                    : getColorClassName(color!, "bg")
+                  : "bg-gray-300"
+              }`}
+              style={
+                showCustomColor
+                  ? { backgroundColor: getColorHex(color!) }
+                  : undefined
+              }
+            />
+            {/*
+             * The series' name and its value are data, in whatever
+             * language they were written: each reads its own way
+             * (IsolatedText), so on a Persian page an English name
+             * cut short keeps its start ("Req...", not "...sts").
+             */}
+            <IsolatedText
+              text={readerName}
+              className={`${SERIES_CHIP_NAME_CLASS_NAME} ${
+                isHidden ? "line-through" : ""
+              }`}
+            />
+            {valueLabel !== null ? (
+              <IsolatedText
+                text={valueLabel}
+                className={`${SERIES_CHIP_VALUE_CLASS_NAME} tabular-nums font-medium ${
+                  isHidden ? "text-gray-300" : "text-gray-500"
+                }`}
+              />
+            ) : null}
+            {axisLabel !== null ? (
+              <span
+                data-testid={SERIES_CHIP_AXIS_TEST_ID}
+                className={`shrink-0 whitespace-nowrap rounded bg-gray-100 px-1 text-[11px] font-medium leading-4 ${
+                  isHidden ? "text-gray-500" : "text-gray-600"
+                }`}
+              >
+                {axisLabel}
+              </span>
+            ) : null}
+          </button>
+          {onInvestigateSeries ? (
+            <button
+              type="button"
+              aria-label={translator.translateTemplate("Investigate {{name}}", {
+                name: readerName,
+              })}
+              aria-haspopup="menu"
+              aria-expanded={investigatedSeriesName === series.seriesName}
+              title={translator.translateText(
+                "Investigate this series — logs, traces, and more",
+              )}
+              onClick={(event: React.MouseEvent<HTMLButtonElement>): void => {
+                event.stopPropagation();
+                const rect: DOMRect =
+                  event.currentTarget.getBoundingClientRect();
+                onInvestigateSeries(
+                  series.seriesName,
+                  {
+                    x: rect.left,
+                    y: rect.bottom + 4,
+                  },
+                  event.currentTarget,
+                );
+              }}
+              /*
+               * Idle gray-500, not gray-300/400: the icon-only
+               * control needs >= 3:1 contrast on the white chip
+               * (WCAG 1.4.11) in its resting state too.
+               */
+              className="inline-flex items-center rounded-r-md border-l border-gray-100 px-1.5 text-gray-500 transition hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            >
+              <Icon icon={IconProp.MagnifyingGlass} className="h-3 w-3" />
+            </button>
+          ) : null}
+        </div>
+      );
+    },
+  );
+
+  if (useSingleRowCompact) {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 max-h-14 overflow-y-auto">
+        {chipElements}
+        {unitBadgeElements}
+        {totalSeries > 1 ? (
+          <span className="text-xs text-gray-500">
+            {translator.translatePlural(SERIES_COUNT_TEMPLATE, totalSeries)}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2">
       {/*
@@ -1173,11 +1699,7 @@ function renderSeriesControls(input: {
        * the same place instead of floating between controls.
        */}
       <div className="flex flex-wrap items-center gap-2">
-        {unitLabel ? (
-          <span className="inline-flex items-center rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-600">
-            {unitLabel}
-          </span>
-        ) : null}
+        {unitBadgeElements}
         <span className="text-xs text-gray-500">
           {translator.translatePlural(SERIES_COUNT_TEMPLATE, totalSeries)}
         </span>
@@ -1269,27 +1791,28 @@ function renderSeriesControls(input: {
             <label htmlFor={`series-sort-${chartId}`} className="sr-only">
               {translator.translateText("Sort series by")}
             </label>
-            <select
-              id={`series-sort-${chartId}`}
-              value={sortBy}
-              title={translator.translateText("Sort the node list by")}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>): void => {
-                updateControls(chartId, {
-                  sortBy: e.target.value as SeriesSortBy,
-                });
-              }}
-              className="rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
-            >
-              {SERIES_SORT_OPTIONS.map((option: SeriesSortOption) => {
-                return (
-                  <option key={option.key} value={option.key}>
-                    {translator.translateTemplate("Sort: {{label}}", {
-                      label: translatableTerm(option.label),
-                    })}
-                  </option>
-                );
-              })}
-            </select>
+            <div title={translator.translateText("Sort the node list by")}>
+              <Dropdown
+                inputId={`series-sort-${chartId}`}
+                className="relative w-40 max-w-full overflow-visible"
+                isCompact={true}
+                options={sortOptions}
+                value={findDropdownOption(sortOptions, sortBy)}
+                // The series are always in some order.
+                isClearable={false}
+                onChange={(
+                  next: DropdownValue | Array<DropdownValue> | null,
+                ): void => {
+                  const picked: string | null = readPickedDropdownValue(next);
+
+                  if (picked !== null && picked !== sortBy) {
+                    updateControls(chartId, {
+                      sortBy: picked as SeriesSortBy,
+                    });
+                  }
+                }}
+              />
+            </div>
             {onTopNChange &&
             (needsTopN ||
               isShowAllActive ||
@@ -1298,35 +1821,41 @@ function renderSeriesControls(input: {
                 <label htmlFor={`series-top-n-${chartId}`} className="sr-only">
                   {translator.translateText("Number of series to show")}
                 </label>
-                <select
-                  id={`series-top-n-${chartId}`}
-                  value={topNSelectValue}
+                <div
                   title={translator.translateText(
                     "How many series to fetch and plot",
                   )}
-                  onChange={(e: React.ChangeEvent<HTMLSelectElement>): void => {
-                    if (e.target.value === "all") {
-                      return;
-                    }
-                    onTopNChange(Number(e.target.value));
-                  }}
-                  className="rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
                 >
-                  {topNChoices.map((choice: number) => {
-                    return (
-                      <option key={choice} value={String(choice)}>
-                        {translator.translateTemplate("Top {{count}}", {
-                          count: choice,
-                        })}
-                      </option>
-                    );
-                  })}
-                  {topNSelectValue === "all" ? (
-                    <option value="all">
-                      {translator.translateText("All series")}
-                    </option>
-                  ) : null}
-                </select>
+                  <Dropdown
+                    inputId={`series-top-n-${chartId}`}
+                    className="relative w-32 max-w-full overflow-visible"
+                    isCompact={true}
+                    options={topNOptions}
+                    value={findDropdownOption(topNOptions, topNSelectValue)}
+                    // A chart always plots some number of series.
+                    isClearable={false}
+                    onChange={(
+                      next: DropdownValue | Array<DropdownValue> | null,
+                    ): void => {
+                      const picked: string | null =
+                        readPickedDropdownValue(next);
+
+                      /*
+                       * "All series" is shown only while every series is
+                       * plotted, and picking it again changes nothing.
+                       */
+                      if (
+                        picked === null ||
+                        picked === "all" ||
+                        picked === topNSelectValue
+                      ) {
+                        return;
+                      }
+
+                      onTopNChange(Number(picked));
+                    }}
+                  />
+                </div>
               </>
             ) : null}
             {needsTopN || isShowAllActive ? (
@@ -1381,14 +1910,14 @@ function renderSeriesControls(input: {
             }}
           />
           {hiddenFromTopN > 0 ? (
-            <span className="text-gray-400">
-              {" · "}
+            <span className="text-gray-500">
+              <InlineSeparator />
               {translator.translateText(rankedByLabel)}
             </span>
           ) : null}
           {controls.hiddenSeries.size > 0 ? (
-            <span className="text-gray-400">
-              {" · "}
+            <span className="text-gray-500">
+              <InlineSeparator />
               {translator.translateTemplate("{{count}} hidden", {
                 count: translator.formatNumber(controls.hiddenSeries.size),
               })}
@@ -1399,141 +1928,13 @@ function renderSeriesControls(input: {
 
       <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
         {visibleForChips.length === 0 ? (
-          <div className="py-1 text-xs italic text-gray-400">
+          <div className="py-1 text-xs italic text-gray-500">
             {translator.translateTemplate("No series match “{{search}}”", {
               search: controls.searchQuery,
             })}
           </div>
         ) : (
-          visibleForChips.map((series: SeriesPoint) => {
-            const isHidden: boolean = controls.hiddenSeries.has(
-              series.seriesName,
-            );
-            const color: ChartColorValue | undefined = colorByName.get(
-              series.seriesName,
-            );
-            const showColor: boolean = Boolean(color) && !isHidden;
-            const showCustomColor: boolean =
-              showColor && isHexColorValue(color);
-            const statValue: number | null = computeSeriesStat(
-              series,
-              displayStat,
-            );
-            const valueLabel: string | null =
-              statValue === null ? null : valueFormatter(statValue);
-            /*
-             * A chip never runs past its row. On a narrow widget - a chart
-             * half of a tablet's board wide - the series' name gives way
-             * first, but keeps its first letters (SERIES_CHIP_NAME_CLASS_NAME);
-             * only then does the value, cut at its end. The value used to
-             * keep its whole width and the name shrank to nothing: "93.9
-             * req per Second" with no name before it.
-             */
-            return (
-              <div
-                key={series.seriesName}
-                className={`group inline-flex min-w-0 max-w-full items-stretch rounded-md border transition ${
-                  isHidden
-                    ? "border-gray-100 bg-white hover:border-gray-200"
-                    : "border-gray-200 bg-white hover:border-gray-300"
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-pressed={!isHidden}
-                  onClick={(): void => {
-                    toggleSeries(series.seriesName);
-                  }}
-                  className={`inline-flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                    onInvestigateSeries ? "rounded-l-md" : "rounded-md"
-                  } ${
-                    isHidden
-                      ? "text-gray-400 hover:text-gray-500"
-                      : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
-                  }`}
-                  title={translator.translateTemplate(
-                    isHidden
-                      ? "{{name}} — click to show"
-                      : "{{name}} — click to hide",
-                    { name: series.seriesName },
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      showColor
-                        ? showCustomColor
-                          ? ""
-                          : getColorClassName(color!, "bg")
-                        : "bg-gray-300"
-                    }`}
-                    style={
-                      showCustomColor
-                        ? { backgroundColor: getColorHex(color!) }
-                        : undefined
-                    }
-                  />
-                  {/*
-                   * The series' name and its value are data, in whatever
-                   * language they were written: each reads its own way
-                   * (IsolatedText), so on a Persian page an English name
-                   * cut short keeps its start ("Req...", not "...sts").
-                   */}
-                  <IsolatedText
-                    text={series.seriesName}
-                    className={`${SERIES_CHIP_NAME_CLASS_NAME} ${
-                      isHidden ? "line-through" : ""
-                    }`}
-                  />
-                  {valueLabel !== null ? (
-                    <IsolatedText
-                      text={valueLabel}
-                      className={`${SERIES_CHIP_VALUE_CLASS_NAME} tabular-nums font-medium ${
-                        isHidden ? "text-gray-300" : "text-gray-500"
-                      }`}
-                    />
-                  ) : null}
-                </button>
-                {onInvestigateSeries ? (
-                  <button
-                    type="button"
-                    aria-label={translator.translateTemplate(
-                      "Investigate {{name}}",
-                      { name: series.seriesName },
-                    )}
-                    aria-haspopup="menu"
-                    aria-expanded={investigatedSeriesName === series.seriesName}
-                    title={translator.translateText(
-                      "Investigate this series — logs, traces, and more",
-                    )}
-                    onClick={(
-                      event: React.MouseEvent<HTMLButtonElement>,
-                    ): void => {
-                      event.stopPropagation();
-                      const rect: DOMRect =
-                        event.currentTarget.getBoundingClientRect();
-                      onInvestigateSeries(
-                        series.seriesName,
-                        {
-                          x: rect.left,
-                          y: rect.bottom + 4,
-                        },
-                        event.currentTarget,
-                      );
-                    }}
-                    /*
-                     * Idle gray-500, not gray-300/400: the icon-only
-                     * control needs >= 3:1 contrast on the white chip
-                     * (WCAG 1.4.11) in its resting state too.
-                     */
-                    className="inline-flex items-center rounded-r-md border-l border-gray-100 px-1.5 text-gray-500 transition hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                  >
-                    <Icon icon={IconProp.MagnifyingGlass} className="h-3 w-3" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })
+          chipElements
         )}
       </div>
     </div>
@@ -1607,6 +2008,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     key: string;
     metricName: string;
     attributes: Dictionary<DictionaryEntryValue> | undefined;
+    serviceIds: Array<string>;
   }
 
   const exemplarTargets: Array<ExemplarTarget> = (() => {
@@ -1614,26 +2016,42 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       string,
       ExemplarTarget
     >();
-    for (const queryConfig of props.metricViewData.queryConfigs) {
-      const metricName: string =
-        queryConfig.metricQueryData.filterData.metricName?.toString() || "";
-      if (!metricName) {
-        continue;
-      }
-      const key: string = getExemplarStateKey(queryConfig);
-      if (targetsByKey.has(key)) {
-        continue;
-      }
-      targetsByKey.set(key, {
-        key,
-        metricName,
-        attributes: sanitizeAttributeFilters(
-          queryConfig.metricQueryData.filterData.attributes as
-            | Dictionary<DictionaryEntryValue>
-            | undefined,
-        ),
-      });
-    }
+    props.metricViewData.queryConfigs.forEach(
+      (queryConfig: MetricQueryConfigData, index: number) => {
+        const metricName: string =
+          queryConfig.metricQueryData.filterData.metricName?.toString() || "";
+        if (!metricName) {
+          return;
+        }
+        /*
+         * Skip exemplar scans for queries that plotted zero data points —
+         * an empty chart has no series to attach exemplar dots to.
+         */
+        const queryResult: AggregatedResult | undefined =
+          props.metricResults[index];
+        if (
+          !queryResult ||
+          !queryResult.data ||
+          queryResult.data.length === 0
+        ) {
+          return;
+        }
+        const key: string = getExemplarStateKey(queryConfig);
+        if (targetsByKey.has(key)) {
+          return;
+        }
+        targetsByKey.set(key, {
+          key,
+          metricName,
+          attributes: sanitizeAttributeFilters(
+            queryConfig.metricQueryData.filterData.attributes as
+              | Dictionary<DictionaryEntryValue>
+              | undefined,
+          ),
+          serviceIds: MetricQueryServices.getServiceIds(queryConfig),
+        });
+      },
+    );
     return Array.from(targetsByKey.values());
   })();
 
@@ -1644,8 +2062,25 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     .sort()
     .join("\n");
 
+  /*
+   * Snap exemplar window dependencies to 60s buckets so 10-30s dashboard
+   * auto-refresh ticks do not re-trigger exemplar scans on every beat, and
+   * keep a 5-minute negative cooldown for targets that returned zero exemplars.
+   */
+  const exemplarStartBucket: number | undefined =
+    startMs !== undefined ? Math.floor(startMs / 60_000) * 60_000 : undefined;
+  const exemplarEndBucket: number | undefined =
+    endMs !== undefined ? Math.floor(endMs / 60_000) * 60_000 : undefined;
+  const emptyExemplarCooldownRef: React.MutableRefObject<Map<string, number>> =
+    useRef<Map<string, number>>(new Map());
+
   useEffect(() => {
-    if (startMs === undefined || endMs === undefined) {
+    if (
+      startMs === undefined ||
+      endMs === undefined ||
+      exemplarStartBucket === undefined ||
+      exemplarEndBucket === undefined
+    ) {
       return;
     }
 
@@ -1653,24 +2088,46 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    let cancelled: boolean = false;
     const startAndEndDate: InBetween<Date> = new InBetween<Date>(
       new Date(startMs),
       new Date(endMs),
     );
+    const now: number = Date.now();
 
-    /*
-     * Fetch exemplars once per unique (metric name + sanitized filters)
-     * pair — identically-configured charts share one request, while
-     * differently-filtered charts of the same metric each get dots that
-     * match the rows they actually plot.
-     */
-    for (const target of exemplarTargets) {
+    const activeTargets: Array<ExemplarTarget> = exemplarTargets.filter(
+      (target: ExemplarTarget): boolean => {
+        const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+        const cooldownUntil: number | undefined =
+          emptyExemplarCooldownRef.current.get(cooldownKey);
+        return !cooldownUntil || cooldownUntil <= now;
+      },
+    );
+
+    if (activeTargets.length === 0) {
+      return;
+    }
+
+    const fetchSingleTarget: (target: ExemplarTarget) => void = (
+      target: ExemplarTarget,
+    ): void => {
+      const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
       MetricUtil.fetchExemplars({
         metricName: target.metricName,
         startAndEndDate,
         attributes: target.attributes,
+        serviceIds: target.serviceIds,
       })
         .then((exemplars: Array<ExemplarPoint>) => {
+          if (cancelled) {
+            return;
+          }
+          if (exemplars.length === 0) {
+            emptyExemplarCooldownRef.current.set(
+              cooldownKey,
+              Date.now() + 5 * 60_000,
+            );
+          }
           setExemplarsByQueryKey(
             (prev: Record<string, Array<ExemplarPoint>>) => {
               return {
@@ -1683,8 +2140,70 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         .catch(() => {
           // Best-effort: don't break charts if exemplar fetch fails
         });
+    };
+
+    const fetchForTargets: (targets: Array<ExemplarTarget>) => void = (
+      targets: Array<ExemplarTarget>,
+    ): void => {
+      for (const target of targets) {
+        fetchSingleTarget(target);
+      }
+    };
+
+    /*
+     * Gate per-chart raw exemplar scans behind a single batched, cached
+     * availability check so metrics with zero exemplars (95%+ of metrics)
+     * never scan raw MetricItemV3. Guarded with `typeof` for unit tests
+     * that mock MetricUtil with only its legacy methods.
+     */
+    if (typeof MetricUtil.checkMetricsHaveExemplars === "function") {
+      const uniqueMetricNames: Array<string> = Array.from(
+        new Set(
+          activeTargets.map((target: ExemplarTarget): string => {
+            return target.metricName;
+          }),
+        ),
+      );
+
+      MetricUtil.checkMetricsHaveExemplars({
+        metricNames: uniqueMetricNames,
+        startAndEndDate,
+      })
+        .then((availability: Record<string, boolean> | null) => {
+          if (cancelled) {
+            return;
+          }
+          if (!availability) {
+            fetchForTargets(activeTargets);
+            return;
+          }
+          const targetsWithExemplars: Array<ExemplarTarget> = [];
+          for (const target of activeTargets) {
+            if (availability[target.metricName] === false) {
+              const cooldownKey: string = `${target.key}|${exemplarStartBucket}|${exemplarEndBucket}`;
+              emptyExemplarCooldownRef.current.set(
+                cooldownKey,
+                Date.now() + 5 * 60_000,
+              );
+            } else {
+              targetsWithExemplars.push(target);
+            }
+          }
+          fetchForTargets(targetsWithExemplars);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            fetchForTargets(activeTargets);
+          }
+        });
+    } else {
+      fetchForTargets(activeTargets);
     }
-  }, [startMs, endMs, exemplarTargetsKey]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exemplarStartBucket, exemplarEndBucket, exemplarTargetsKey]);
 
   /*
    * Exemplar pivot menu. Clicking an exemplar dot no longer jumps straight
@@ -1887,6 +2406,8 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
   // One pinned bucket inspector (chart click), portalled like the menus.
   interface BucketInspectorEntry {
     name: string;
+    // The series' name as the chart keeps it, for writing its value.
+    seriesName: string;
     value: number;
   }
   const [bucketInspector, setBucketInspector] = useState<{
@@ -1895,7 +2416,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     bucketEnd: Date;
     entries: Array<BucketInspectorEntry>;
     hiddenCount: number;
-    formatValue: (value: number) => string;
+    formatValue: (value: number, seriesName: string) => string;
     position: { x: number; y: number };
   } | null>(null);
 
@@ -1946,7 +2467,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     bucketEnd: Date;
     valuesAtBucket: Record<string, number | string>;
     seriesNames: Array<string>;
-    formatValue: (value: number) => string;
+    formatValue: (value: number, seriesName: string) => string;
+    /*
+     * A series' value as the chart's tooltip writes it, by the name the
+     * chart draws it with: to the figures its axis's ticks are written
+     * with, when the chart steps that axis itself (issue #10079).
+     */
+    formatValueAsDrawn?:
+      | ((drawnName: string, value: number) => string)
+      | undefined;
   }) => void = useCallback(
     (input: {
       title: string;
@@ -1954,17 +2483,26 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       bucketEnd: Date;
       valuesAtBucket: Record<string, number | string>;
       seriesNames: Array<string>;
-      formatValue: (value: number) => string;
+      formatValue: (value: number, seriesName: string) => string;
+      formatValueAsDrawn?:
+        | ((drawnName: string, value: number) => string)
+        | undefined;
     }): void => {
       /*
        * Highest value first — the same "which series is spiking?"
        * ordering the hover tooltip uses, but pinned.
        */
       const entries: Array<BucketInspectorEntry> = input.seriesNames
-        .map((name: string): BucketInspectorEntry | null => {
-          const value: unknown = input.valuesAtBucket[name];
+        .map((seriesName: string): BucketInspectorEntry | null => {
+          /*
+           * The chart keys a moment's values by the names it draws, the
+           * reader's (getChartsForReader); each row says that name too.
+           */
+          const name: string = getSeriesNameForReader(seriesName, translator);
+          const value: unknown =
+            input.valuesAtBucket[name] ?? input.valuesAtBucket[seriesName];
           return typeof value === "number" && Number.isFinite(value)
-            ? { name, value }
+            ? { name, seriesName, value }
             : null;
         })
         .filter((entry: BucketInspectorEntry | null): boolean => {
@@ -1978,6 +2516,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         });
 
       const pointer: { x: number; y: number } = lastPointerPositionRef.current;
+      const formatValueAsDrawn:
+        | ((drawnName: string, value: number) => string)
+        | undefined = input.formatValueAsDrawn;
       const maxX: number =
         window.innerWidth -
         BUCKET_INSPECTOR_WIDTH_PX -
@@ -1994,7 +2535,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         bucketEnd: input.bucketEnd,
         entries: entries.slice(0, BUCKET_INSPECTOR_MAX_ROWS),
         hiddenCount: Math.max(0, entries.length - BUCKET_INSPECTOR_MAX_ROWS),
-        formatValue: input.formatValue,
+        // As the tooltip wrote them a moment before the click.
+        formatValue: formatValueAsDrawn
+          ? (value: number, seriesName: string): string => {
+              return formatValueAsDrawn(
+                getSeriesNameForReader(seriesName, translator),
+                value,
+              );
+            }
+          : input.formatValue,
         position: {
           x: Math.max(
             EXEMPLAR_MENU_VIEWPORT_MARGIN_PX,
@@ -2008,7 +2557,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       });
       setIsBucketInspectorVisible(true);
     },
-    [setIsBucketInspectorVisible],
+    [setIsBucketInspectorVisible, translator],
   );
 
   const investigateBucket: VoidFunction = useCallback((): void => {
@@ -2417,7 +2966,10 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     ) => SeriesColorResolver;
     hasColorCustomization: boolean;
     unitLabel: string;
-    valueFormatter: (value: number) => string;
+    secondAxisUnitLabel?: string | undefined;
+    ownScaleUnitLabels?: Array<string> | undefined;
+    axisOfSeries?: ((seriesName: string) => OverlayAxis) | undefined;
+    valueFormatter: (value: number, seriesName: string) => string;
     onShowAllToggled?: ((nextShowAll: boolean) => void) | undefined;
     onTopNChange?: ((topN: number) => void) | undefined;
     serverTotalGroups?: number | undefined;
@@ -2444,7 +2996,10 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     ) => SeriesColorResolver;
     hasColorCustomization: boolean;
     unitLabel: string;
-    valueFormatter: (value: number) => string;
+    secondAxisUnitLabel?: string | undefined;
+    ownScaleUnitLabels?: Array<string> | undefined;
+    axisOfSeries?: ((seriesName: string) => OverlayAxis) | undefined;
+    valueFormatter: (value: number, seriesName: string) => string;
     onShowAllToggled?: ((nextShowAll: boolean) => void) | undefined;
     onTopNChange?: ((topN: number) => void) | undefined;
     serverTotalGroups?: number | undefined;
@@ -2484,7 +3039,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     if (controls.searchQuery.trim() !== "") {
       const q: string = controls.searchQuery.toLowerCase();
       displayableSeries = displayableSeries.filter((s: SeriesPoint) => {
-        return s.seriesName.toLowerCase().includes(q);
+        return isSeriesFoundBySearch(s.seriesName, q, translator);
       });
     }
 
@@ -2538,6 +3093,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     const seriesControls: ReactElement | undefined = showControls
       ? renderSeriesControls({
           translator: translator,
+          isCompact: props.isCompact,
           chartId: input.chartId,
           controls,
           updateControls,
@@ -2555,6 +3111,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           resolveColor,
           warningElement: input.warningElement,
           unitLabel: input.unitLabel,
+          secondAxisUnitLabel: input.secondAxisUnitLabel,
+          ownScaleUnitLabels: input.ownScaleUnitLabels,
+          axisOfSeries: input.axisOfSeries,
           valueFormatter: input.valueFormatter,
           onInvestigateSeries: input.onInvestigateSeries,
           investigatedSeriesName: input.investigatedSeriesName,
@@ -2636,6 +3195,44 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       applyPanelSeriesNaming(members);
 
       /*
+       * Each overlaid query is read on one of the chart's value axes
+       * (MetricQueryOverlay.readChartAxes): the first, in the chart's first
+       * query's unit (issue #9961), or, for a query in a unit of another
+       * kind, a second axis on the right, in the unit of the first such
+       * query (issue #10042). One in another unit of its axis's kind -
+       * megabytes on an axis in gigabytes - is converted into the axis's
+       * unit, so its line, its values and its warning and critical lines
+       * read right there. Only a third kind of unit fits neither axis: it is
+       * drawn to a scale of its own, with no axis, one per kind of unit, in
+       * the unit of its kind's first query (issue #10080), and the chart says
+       * so (unitMismatchWarning, the legend's "Own scale").
+       */
+      const panelAxes: PanelAxes = getPanelAxes(members);
+      const readingOf: (member: PanelMember) => OverlayAxisReading = (
+        member: PanelMember,
+      ): OverlayAxisReading => {
+        return panelAxes.readingByMember.get(member)!;
+      };
+      // The own scale a member is drawn to, when it fits neither axis.
+      const ownScaleOf: (member: PanelMember) => number | undefined = (
+        member: PanelMember,
+      ): number | undefined => {
+        const reading: OverlayAxisReading = readingOf(member);
+
+        return reading.axis === OverlayAxis.OwnScale
+          ? reading.ownScale
+          : undefined;
+      };
+
+      for (const member of members) {
+        const reading: OverlayAxisReading = readingOf(member);
+
+        if (reading.fit === OverlayUnitFit.Converted) {
+          member.series = toChartUnitSeries(member.series, reading);
+        }
+      }
+
+      /*
        * The panel's group-by keys (union across overlaid queries) — what
        * the investigate menu parses series names against.
        */
@@ -2677,8 +3274,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
 
       const unit: string = firstMember.unit;
       const queryMetricName: string = firstMember.metricName;
-      const formatterOptions: { metricName: string } = {
+      /*
+       * The reader's language: the value axis, its tooltip, the series list
+       * and the threshold lines write a figure in their digits, decimal sign
+       * and percent sign, and a unit by its symbol, as the tiles beside a
+       * chart and its time axis do (#8349, #8284).
+       */
+      const formatterOptions: ValueFormatterOptions = {
         metricName: queryMetricName,
+        language: translator.language,
       };
 
       /*
@@ -2697,54 +3301,234 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       let yAxisMax: YScaleMaxMin = "auto";
 
       /*
+       * The second value axis, on the right, when a member is in a unit of
+       * another kind: written in its lead's unit, with its own percent
+       * scale when that unit is a percent or a 0-1 fraction.
+       */
+      const secondAxisLead: PanelMember | undefined = panelAxes.secondAxisLead;
+      const secondAxisUnit: string = secondAxisLead?.unit || "";
+      const isSecondAxisFractionScale: boolean = Boolean(
+        secondAxisLead &&
+          secondAxisUnit === "1" &&
+          ValueFormatter.isFractionMetric(secondAxisLead.metricName),
+      );
+      const isSecondAxisPercent: boolean = Boolean(
+        secondAxisLead &&
+          (isSecondAxisFractionScale ||
+            ValueFormatter.isPercentUnit(secondAxisUnit)),
+      );
+      let secondYAxisMin: YScaleMaxMin = "auto";
+      let secondYAxisMax: YScaleMaxMin = "auto";
+
+      // How each axis writes a value: in its lead's unit.
+      const firstAxisValueFormatter: ValueAxisFormatter =
+        getMemberValueFormatter(firstMember, translator.language);
+      const secondAxisValueFormatter: ValueAxisFormatter | undefined =
+        secondAxisLead
+          ? getMemberValueFormatter(secondAxisLead, translator.language)
+          : undefined;
+      // And each own scale, in its lead's unit (issue #10080).
+      const ownScaleValueFormatters: Array<ValueAxisFormatter> =
+        panelAxes.ownScaleLeads.map(
+          (ownScaleLead: PanelMember): ValueAxisFormatter => {
+            return getMemberValueFormatter(ownScaleLead, translator.language);
+          },
+        );
+
+      /*
+       * How a member's values are written - its line's ticks, its chips, its
+       * tooltip and its moment's values - and the axis it is drawn against:
+       * its axis's way, or its own scale's for a member that fits neither
+       * axis.
+       */
+      const getMemberAxisValueFormatter: (
+        member: PanelMember,
+      ) => ValueAxisFormatter = (member: PanelMember): ValueAxisFormatter => {
+        const reading: OverlayAxisReading = readingOf(member);
+        const ownScale: number | undefined = ownScaleOf(member);
+
+        if (ownScale !== undefined) {
+          return (
+            ownScaleValueFormatters[ownScale] ||
+            getMemberValueFormatter(member, translator.language)
+          );
+        }
+
+        return reading.axis === OverlayAxis.Second && secondAxisValueFormatter
+          ? secondAxisValueFormatter
+          : firstAxisValueFormatter;
+      };
+
+      /*
        * Thresholds concatenate across the panel: every overlaid query's
-       * warning/critical lines render, each formatted in its own unit.
+       * warning/critical lines render, each formatted in the unit its
+       * values are drawn in - its axis's, for a query converted into it -
+       * and drawn against its query's axis, or to its own scale.
        */
       const referenceLines: Array<ChartReferenceLineProps> = [];
       for (const member of members) {
+        const reading: OverlayAxisReading = readingOf(member);
+        const ownScale: number | undefined = ownScaleOf(member);
+        const isOnSecondAxis: boolean =
+          reading.axis === OverlayAxis.Second && Boolean(secondAxisLead);
+        const axisLead: PanelMember =
+          ownScale !== undefined
+            ? panelAxes.ownScaleLeads[ownScale] || member
+            : isOnSecondAxis && secondAxisLead
+              ? secondAxisLead
+              : firstMember;
+        const isConverted: boolean = reading.fit === OverlayUnitFit.Converted;
+        const drawnUnit: string = isConverted ? axisLead.unit : member.unit;
+        const drawnFormatterOptions: ValueFormatterOptions = {
+          metricName: isConverted ? axisLead.metricName : member.metricName,
+          language: translator.language,
+        };
+        const inDrawnUnit: (value: number | undefined) => number | undefined = (
+          value: number | undefined,
+        ): number | undefined => {
+          return typeof value === "number"
+            ? MetricQueryOverlay.toChartUnit(value, reading)
+            : value;
+        };
+        const onMemberAxis: (
+          lines: Array<ChartReferenceLineProps>,
+        ) => Array<ChartReferenceLineProps> = (
+          lines: Array<ChartReferenceLineProps>,
+        ): Array<ChartReferenceLineProps> => {
+          if (ownScale !== undefined) {
+            return lines.map(
+              (line: ChartReferenceLineProps): ChartReferenceLineProps => {
+                return { ...line, ownScaleId: getOwnScaleId(ownScale) };
+              },
+            );
+          }
+
+          return isOnSecondAxis
+            ? lines.map(
+                (line: ChartReferenceLineProps): ChartReferenceLineProps => {
+                  return { ...line, isOnSecondYAxis: true };
+                },
+              )
+            : lines;
+        };
+        const warningThreshold: number | undefined = inDrawnUnit(
+          member.queryConfig.warningThreshold,
+        );
+        const criticalThreshold: number | undefined = inDrawnUnit(
+          member.queryConfig.criticalThreshold,
+        );
+
         referenceLines.push(
-          ...buildThresholdReferenceLines({
-            warningThreshold: member.queryConfig.warningThreshold,
-            criticalThreshold: member.queryConfig.criticalThreshold,
-            unit: member.unit,
-            formatterOptions: { metricName: member.metricName },
-            extendsDomain: props.thresholdLinesExtendAxis,
-          }),
+          ...onMemberAxis([
+            ...buildThresholdReferenceLines({
+              warningThreshold: warningThreshold,
+              criticalThreshold: criticalThreshold,
+              unit: drawnUnit,
+              formatterOptions: drawnFormatterOptions,
+              extendsDomain: props.thresholdLinesExtendAxis,
+            }),
+            ...buildMetricChartThresholdLines({
+              /*
+               * A line with no unit of its own is in its query's unit, so a
+               * converted query's is converted as its values are. A line
+               * with a unit is converted into its axis's by the builder.
+               */
+              thresholds: isConverted
+                ? (props.thresholds || []).map(
+                    (threshold: MetricChartThreshold): MetricChartThreshold => {
+                      return threshold.unit
+                        ? threshold
+                        : {
+                            ...threshold,
+                            value: inDrawnUnit(threshold.value) as number,
+                          };
+                    },
+                  )
+                : props.thresholds,
+              metricVariable:
+                member.queryConfig.metricAliasData?.metricVariable,
+              unit: drawnUnit,
+              formatterOptions: drawnFormatterOptions,
+              drawnValues: [warningThreshold, criticalThreshold],
+            }),
+          ]),
         );
       }
 
       /*
-       * Unit safety for overlay panels: data arrives converted to each
-       * query's display unit, so two members with different display units
-       * share one axis but not one scale. Warn (don't block).
+       * Unit safety for overlay panels: a query in a unit of another kind
+       * gets the second axis, and a later one of that kind is read on it, so
+       * only a third kind fits neither axis. Drawn against the left axis, it
+       * stretched it (70 processes pulled a 0-1 fraction's axis up to
+       * 7,000%); it is drawn to a scale of its own now, with no axis (issue
+       * #10080). Its chips, its tooltip and its moment's values write its
+       * values in its own unit, its chip says "Own scale", and the chart
+       * says there is no axis to read its line on. Said, never blocked.
        */
-      const distinctUnits: Array<string> = Array.from(
-        new Set<string>(
-          members
-            .map((member: PanelMember) => {
-              return member.unit;
-            })
-            .filter((memberUnit: string) => {
-              return memberUnit !== "";
-            }),
-        ),
+      const membersOnNeitherAxis: Array<PanelMember> = members.filter(
+        (member: PanelMember): boolean => {
+          return ownScaleOf(member) !== undefined;
+        },
       );
+      /*
+       * Units by the names the unit badges give them, each once, in the
+       * sentence's language.
+       */
+      const getUnitNames: (
+        unitMembers: Array<PanelMember>,
+        sentence: Translator,
+      ) => Array<string> = (
+        unitMembers: Array<PanelMember>,
+        sentence: Translator,
+      ): Array<string> => {
+        const names: Array<string> = [];
+
+        for (const member of unitMembers) {
+          const unitName: string =
+            getUnitNameInLanguage(member.unit, sentence, {
+              metricName: member.metricName,
+            }) || member.unit;
+
+          if (unitName && !names.includes(unitName)) {
+            names.push(unitName);
+          }
+        }
+
+        return names;
+      };
       const unitMismatchWarning: ReactElement | undefined =
-        distinctUnits.length > 1 ? (
+        membersOnNeitherAxis.length > 0 && secondAxisLead ? (
           <HintChip variant="amber">
-            {translator.translateTemplate(
-              "Overlaid queries use different units ({{units}}) — they share one axis, so values may not be directly comparable.",
-              { units: distinctUnits.join(", ") },
-            )}
+            <span data-testid={OVERLAY_UNIT_MISMATCH_TEST_ID}>
+              {translator.translateTemplate(
+                "Queries in {{units}} fit neither axis of this chart ({{axisUnits}}), so each kind of unit is drawn to a scale of its own, with no axis. Read their values in the legend and the tooltip.",
+                {
+                  units: composedValue((sentence: Translator): string => {
+                    return formatList(
+                      getUnitNames(membersOnNeitherAxis, sentence),
+                      sentence,
+                    );
+                  }),
+                  axisUnits: composedValue((sentence: Translator): string => {
+                    return formatList(
+                      getUnitNames([firstMember, secondAxisLead], sentence),
+                      sentence,
+                    );
+                  }),
+                },
+              )}
+            </span>
           </HintChip>
         ) : undefined;
 
       /*
        * Build metric info for the info icon modal (first query's).
-       * Skip empty key/value entries and surface the operator alongside
-       * the value so users can see what's actually filtered.
+       * Skip empty key/value entries. Each filter goes over as it is
+       * stored, and the modal says it as one sentence with its operator in
+       * the reader's language (DictionaryFilterSentence), so users can see
+       * what's actually filtered.
        */
-      const metricAttributes: Dictionary<string> = {};
+      const metricAttributes: Dictionary<unknown> = {};
       const filterAttributes: Dictionary<unknown> | undefined = firstQuery
         .metricQueryData.filterData.attributes as
         | Dictionary<unknown>
@@ -2766,9 +3550,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           if (!option.hidesValueInput && detected.rawValue.trim() === "") {
             continue;
           }
-          metricAttributes[key] = option.hidesValueInput
-            ? option.symbol
-            : `${option.symbol} ${detected.rawValue}`;
+          metricAttributes[key] = value;
         }
       }
 
@@ -2796,13 +3578,30 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
       for (const member of members) {
         const memberExemplars: Array<ExemplarPoint> =
           exemplarsByQueryKey[getExemplarStateKey(member.queryConfig)] || [];
+        // Each dot where its query's line is: on its axis, in its unit.
+        const reading: OverlayAxisReading = readingOf(member);
+        const ownScale: number | undefined = ownScaleOf(member);
         for (const exemplar of memberExemplars) {
           const exemplarKey: string = `${exemplar.traceId}-${exemplar.x.getTime()}-${exemplar.y}`;
           if (seenExemplarKeys.has(exemplarKey)) {
             continue;
           }
           seenExemplarKeys.add(exemplarKey);
-          chartExemplars.push(exemplar);
+          chartExemplars.push(
+            reading.fit === OverlayUnitFit.Converted ||
+              ownScale !== undefined ||
+              (reading.axis === OverlayAxis.Second && secondAxisLead)
+              ? {
+                  ...exemplar,
+                  y: MetricQueryOverlay.toChartUnit(exemplar.y, reading),
+                  ...(ownScale !== undefined
+                    ? { ownScaleId: getOwnScaleId(ownScale) }
+                    : reading.axis === OverlayAxis.Second && secondAxisLead
+                      ? { isOnSecondYAxis: true }
+                      : {}),
+                }
+              : exemplar,
+          );
         }
       }
 
@@ -2915,16 +3714,44 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
 
       /*
        * Formats a series value for the node list using the same unit and
-       * precision as the chart's y-axis, so "52.75%" in the list matches
-       * the axis and tooltip.
+       * precision as the axis its series is drawn against, so "52.75%" in
+       * the list matches that axis and the tooltip. A previous period's
+       * twin is written as its live series is.
        */
-      const seriesValueFormatter: (value: number) => string = (
+      const getSeriesOwner: (seriesName: string) => PanelMember | undefined = (
+        seriesName: string,
+      ): PanelMember | undefined => {
+        return (
+          seriesOwnerByName.get(seriesName) ||
+          (seriesName.endsWith(PREVIOUS_PERIOD_SERIES_SUFFIX)
+            ? seriesOwnerByName.get(
+                seriesName.slice(
+                  0,
+                  seriesName.length - PREVIOUS_PERIOD_SERIES_SUFFIX.length,
+                ),
+              )
+            : undefined)
+        );
+      };
+      const seriesValueFormatter: (
         value: number,
-      ): string => {
-        if (firstQuery.yAxisValueFormatter) {
-          return firstQuery.yAxisValueFormatter(value);
-        }
-        return ValueFormatter.formatValue(value, unit, formatterOptions);
+        seriesName: string,
+      ) => string = (value: number, seriesName: string): string => {
+        const owner: PanelMember | undefined = getSeriesOwner(seriesName);
+
+        return (
+          owner ? getMemberAxisValueFormatter(owner) : firstAxisValueFormatter
+        )(value);
+      };
+      // The axis a series is drawn against, on a chart with two.
+      const getSeriesAxis: (seriesName: string) => OverlayAxis = (
+        seriesName: string,
+      ): OverlayAxis => {
+        const owner: PanelMember | undefined = getSeriesOwner(seriesName);
+
+        return owner && secondAxisLead
+          ? readingOf(owner).axis
+          : OverlayAxis.First;
       };
 
       const {
@@ -2944,6 +3771,22 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         unitLabel: unit
           ? getUnitNameInLanguage(unit, translator, formatterOptions)
           : "",
+        secondAxisUnitLabel: secondAxisLead
+          ? getUnitNameInLanguage(secondAxisUnit, translator, {
+              metricName: secondAxisLead.metricName,
+            }) || secondAxisUnit
+          : undefined,
+        // Each scale of its own, by its unit's name (issue #10080).
+        ownScaleUnitLabels: secondAxisLead
+          ? panelAxes.ownScaleLeads.map((ownScaleLead: PanelMember): string => {
+              return (
+                getUnitNameInLanguage(ownScaleLead.unit, translator, {
+                  metricName: ownScaleLead.metricName,
+                }) || ownScaleLead.unit
+              );
+            })
+          : [],
+        axisOfSeries: secondAxisLead ? getSeriesAxis : undefined,
         valueFormatter: seriesValueFormatter,
         onShowAllToggled: (nextShowAll: boolean): void => {
           /*
@@ -3019,10 +3862,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           if (!previousResult) {
             continue;
           }
-          for (const series of buildQuerySeries(
+          // In its axis's unit, as the member's live series is.
+          const reading: OverlayAxisReading = readingOf(member);
+          const previousSeries: Array<SeriesPoint> = buildQuerySeries(
             member.queryConfig,
             previousResult,
-          )) {
+          );
+          for (const series of reading.fit === OverlayUnitFit.Converted
+            ? toChartUnitSeries(previousSeries, reading)
+            : previousSeries) {
             previousSeriesByName.set(series.seriesName, series);
           }
         }
@@ -3083,34 +3931,141 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
        * data scale: utilization metrics live in [0, 1], explicit percent
        * units live in [0, 100].
        */
+      const isOnSecondAxis: (series: SeriesPoint) => boolean = (
+        series: SeriesPoint,
+      ): boolean => {
+        return getSeriesAxis(series.seriesName) === OverlayAxis.Second;
+      };
+      // Not on the second axis, nor on a scale of its own.
+      const isOnFirstAxis: (series: SeriesPoint) => boolean = (
+        series: SeriesPoint,
+      ): boolean => {
+        return getSeriesAxis(series.seriesName) === OverlayAxis.First;
+      };
+
       if (isPercentChart) {
-        const baseline: number = isFractionScale ? 1 : 100;
-        let observedMax: number = Number.NEGATIVE_INFINITY;
-        let observedMin: number = 0;
-        let hasFinitePoint: boolean = false;
-        for (const series of renderSeries) {
-          for (const point of series.data) {
-            if (typeof point.y === "number" && Number.isFinite(point.y)) {
-              hasFinitePoint = true;
-              if (point.y > observedMax) {
-                observedMax = point.y;
-              }
-              if (point.y < observedMin) {
-                observedMin = point.y;
-              }
+        const range: { min: number; max: number } = getPercentAxisRange(
+          renderSeries.filter(isOnFirstAxis),
+          isFractionScale,
+        );
+        yAxisMin = range.min;
+        yAxisMax = range.max;
+      }
+
+      if (isSecondAxisPercent) {
+        const range: { min: number; max: number } = getPercentAxisRange(
+          renderSeries.filter(isOnSecondAxis),
+          isSecondAxisFractionScale,
+        );
+        secondYAxisMin = range.min;
+        secondYAxisMax = range.max;
+      }
+
+      /*
+       * The second axis names every series of its queries, shown or not,
+       * so hiding one never moves the plot, and each previous period's
+       * line beside its live one.
+       */
+      const secondYAxis: SecondYAxis | undefined =
+        secondAxisLead && secondAxisValueFormatter
+          ? {
+              legend: isSecondAxisPercent ? "%" : secondAxisUnit,
+              options: {
+                type: YAxisType.Number,
+                formatter: secondAxisValueFormatter,
+                precision: YAxisPrecision.NoDecimals,
+                max: secondYAxisMax,
+                min: secondYAxisMin,
+                durationUnitInSeconds:
+                  getMemberDurationUnitInSeconds(secondAxisLead),
+              },
+              seriesNames: [...panelSeries, ...renderSeries]
+                .filter(isOnSecondAxis)
+                .map((series: SeriesPoint): string => {
+                  return series.seriesName;
+                })
+                .filter((name: string, index: number, names: Array<string>) => {
+                  return names.indexOf(name) === index;
+                }),
             }
-          }
-        }
-        if (!hasFinitePoint) {
-          yAxisMax = baseline;
-          yAxisMin = 0;
-        } else if (observedMax < baseline * 0.25) {
-          const headroom: number = observedMax > 0 ? observedMax * 0.25 : 0;
-          yAxisMax = observedMax + headroom;
-          yAxisMin = observedMin;
-        } else {
-          yAxisMax = Math.max(observedMax, baseline);
-          yAxisMin = observedMin;
+          : undefined;
+
+      /*
+       * A scale of its own for each kind of unit neither axis can say
+       * (issue #10080), named in its lead's unit, over the domain an axis
+       * of it would take: a percent's soft 0-100% range, else its values.
+       * Like the second axis, it names every series of its queries, shown or
+       * not, and each previous period's line beside its live one.
+       */
+      const ownScaleYAxes: Array<OwnScaleYAxis> = panelAxes.ownScaleLeads.map(
+        (ownScaleLead: PanelMember, ownScale: number): OwnScaleYAxis => {
+          const isOnThisScale: (series: SeriesPoint) => boolean = (
+            series: SeriesPoint,
+          ): boolean => {
+            const owner: PanelMember | undefined = getSeriesOwner(
+              series.seriesName,
+            );
+
+            return Boolean(owner && ownScaleOf(owner) === ownScale);
+          };
+          const isOwnScaleFraction: boolean =
+            ownScaleLead.unit === "1" &&
+            ValueFormatter.isFractionMetric(ownScaleLead.metricName);
+          const isOwnScalePercent: boolean =
+            isOwnScaleFraction ||
+            ValueFormatter.isPercentUnit(ownScaleLead.unit);
+          const range: { min: number; max: number } | undefined =
+            isOwnScalePercent
+              ? getPercentAxisRange(
+                  renderSeries.filter(isOnThisScale),
+                  isOwnScaleFraction,
+                )
+              : undefined;
+
+          return {
+            id: getOwnScaleId(ownScale),
+            legend: isOwnScalePercent ? "%" : ownScaleLead.unit,
+            options: {
+              type: YAxisType.Number,
+              formatter:
+                ownScaleValueFormatters[ownScale] ||
+                getMemberValueFormatter(ownScaleLead, translator.language),
+              precision: YAxisPrecision.NoDecimals,
+              min: range ? range.min : "auto",
+              max: range ? range.max : "auto",
+            },
+            seriesNames: [...panelSeries, ...renderSeries]
+              .filter(isOnThisScale)
+              .map((series: SeriesPoint): string => {
+                return series.seriesName;
+              })
+              .filter((name: string, index: number, names: Array<string>) => {
+                return names.indexOf(name) === index;
+              }),
+          };
+        },
+      );
+
+      /*
+       * A series drawn to a scale of its own writes its values as its scale
+       * does, in its unit, in the tooltip; every other series, as its axis
+       * writes its ticks.
+       */
+      const seriesValueFormatters: Dictionary<(value: number) => string> = {};
+      for (const series of renderSeries) {
+        const owner: PanelMember | undefined = getSeriesOwner(
+          series.seriesName,
+        );
+
+        if (owner && ownScaleOf(owner) !== undefined) {
+          const ownScaleFormatter: ValueAxisFormatter =
+            getMemberAxisValueFormatter(owner);
+
+          seriesValueFormatters[series.seriesName] = (
+            value: number,
+          ): string => {
+            return ownScaleFormatter(value);
+          };
         }
       }
 
@@ -3122,10 +4077,17 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           firstQuery.metricAliasData?.legend ||
           queryMetricName ||
           "",
-        description: firstQuery.metricAliasData?.description || "",
+        // A metric's own description in the reader's words (#8572).
+        description: getChartDescriptionText(
+          firstQuery.metricAliasData,
+          translator,
+        ),
         metricInfo,
         exemplarPoints: chartExemplars.length > 0 ? chartExemplars : undefined,
-        onExemplarClick: handleExemplarClick,
+        onExemplarClick:
+          props.enableExemplarActions === false
+            ? undefined
+            : handleExemplarClick,
         seriesControls: seriesControls,
         props: {
           data: renderSeries,
@@ -3151,22 +4113,20 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
             legend: yAxisLegend,
             options: {
               type: YAxisType.Number,
-              formatter: (value: number) => {
-                if (firstQuery.yAxisValueFormatter) {
-                  return firstQuery.yAxisValueFormatter(value);
-                }
-
-                return ValueFormatter.formatValue(
-                  value,
-                  unit,
-                  formatterOptions,
-                );
-              },
+              formatter: firstAxisValueFormatter,
               precision: YAxisPrecision.NoDecimals,
               max: yAxisMax,
               min: yAxisMin,
+              durationUnitInSeconds:
+                getMemberDurationUnitInSeconds(firstMember),
             },
           },
+          secondYAxis: secondYAxis,
+          ownScaleYAxes: ownScaleYAxes.length > 0 ? ownScaleYAxes : undefined,
+          seriesValueFormatters:
+            Object.keys(seriesValueFormatters).length > 0
+              ? seriesValueFormatters
+              : undefined,
           curve: ChartCurve.MONOTONE,
           sync: true,
           colors: renderColors,
@@ -3179,6 +4139,10 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                 bucketStart: Date,
                 bucketEnd: Date,
                 valuesAtBucket: Record<string, number | string>,
+                formatValueAsDrawn?: (
+                  drawnName: string,
+                  value: number,
+                ) => string,
               ): void => {
                 openBucketInspector({
                   title: chart.title,
@@ -3191,6 +4155,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                     },
                   ),
                   formatValue: seriesValueFormatter,
+                  formatValueAsDrawn: formatValueAsDrawn,
                 });
               }
             : undefined,
@@ -3283,12 +4248,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               | undefined) || {};
           const seriesName: string = formulaGroupKeys
             .map((key: string) => {
-              const value: unknown = attributes[key];
-              const displayValue: string =
-                value === undefined || value === null || value === ""
-                  ? "(unset)"
-                  : String(value);
-              return `${key}=${displayValue}`;
+              return `${key}=${getSeriesGroupValue(attributes[key])}`;
             })
             .join(", ");
 
@@ -3324,13 +4284,25 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         });
       }
 
-      const formulaReferenceLines: Array<ChartReferenceLineProps> =
-        buildThresholdReferenceLines({
+      const formulaReferenceLines: Array<ChartReferenceLineProps> = [
+        ...buildThresholdReferenceLines({
           warningThreshold: formulaConfig.warningThreshold,
           criticalThreshold: formulaConfig.criticalThreshold,
           unit: formulaUnit,
+          formatterOptions: { language: translator.language },
           extendsDomain: props.thresholdLinesExtendAxis,
-        });
+        }),
+        ...buildMetricChartThresholdLines({
+          thresholds: props.thresholds,
+          metricVariable: formulaConfig.metricAliasData?.metricVariable,
+          unit: formulaUnit,
+          formatterOptions: { language: translator.language },
+          drawnValues: [
+            formulaConfig.warningThreshold,
+            formulaConfig.criticalThreshold,
+          ],
+        }),
+      ];
 
       const formulaMetricInfo: ChartMetricInfo = {
         metricName:
@@ -3375,10 +4347,12 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
             colorsOverride: undefined,
             seriesControls: (
               <ErrorMessage
-                message={translator.translateTemplate(
-                  "Formula error: {{error}}",
-                  { error: formulaResult.errorMessage || "" },
-                )}
+                message={
+                  <ErrorSentence
+                    template="Formula error: {{error}}"
+                    error={formulaResult.errorMessage || ""}
+                  />
+                }
               />
             ),
           }
@@ -3400,7 +4374,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               ? getUnitNameInLanguage(formulaUnit, translator)
               : "",
             valueFormatter: (value: number): string => {
-              return ValueFormatter.formatValue(value, formulaUnit);
+              return ValueFormatter.formatValue(value, formulaUnit, {
+                language: translator.language,
+              });
             },
             /*
              * Formula series carry the same key=value group labels as
@@ -3460,12 +4436,23 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
             legend: formulaUnit,
             options: {
               type: YAxisType.Number,
-              formatter: (value: number) => {
-                return ValueFormatter.formatValue(value, formulaUnit);
+              // To the figures its step needs, when the chart steps it (#10079).
+              formatter: (
+                value: number,
+                precision?: ValueAxisPrecision,
+              ): string => {
+                return ValueFormatter.formatValue(value, formulaUnit, {
+                  language: translator.language,
+                  step: precision?.step,
+                  largestTick: precision?.largestTick,
+                });
               },
               precision: YAxisPrecision.NoDecimals,
               max: "auto",
               min: "auto",
+              // A span of time steps in natural units of time (#10118).
+              durationUnitInSeconds:
+                ValueFormatter.getDurationUnitInSeconds(formulaUnit),
             },
           },
           curve: ChartCurve.MONOTONE,
@@ -3482,6 +4469,10 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                 bucketStart: Date,
                 bucketEnd: Date,
                 valuesAtBucket: Record<string, number | string>,
+                formatValueAsDrawn?: (
+                  drawnName: string,
+                  value: number,
+                ) => string,
               ): void => {
                 openBucketInspector({
                   title: formulaChart.title,
@@ -3494,8 +4485,11 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                     },
                   ),
                   formatValue: (value: number): string => {
-                    return ValueFormatter.formatValue(value, formulaUnit);
+                    return ValueFormatter.formatValue(value, formulaUnit, {
+                      language: translator.language,
+                    });
                   },
+                  formatValueAsDrawn: formatValueAsDrawn,
                 });
               }
             : undefined,
@@ -3511,6 +4505,95 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
   };
 
   /*
+   * The charts, each line named as its reader reads it: a group with no
+   * value in their word, in its line's tooltip row and legend entry. The
+   * names the colors, the hidden series and the pins go by are kept: a
+   * chart's colors are handed over by position, and a moment's values come
+   * back keyed by the names drawn (openBucketInspector reads them so).
+   */
+  const getChartsForReader: () => Array<Chart> = (): Array<Chart> => {
+    return getCharts().map((chart: Chart): Chart => {
+      const data: Array<SeriesPoint> = withSeriesNamesForReader(
+        chart.props.data,
+        translator,
+      );
+
+      if (data === chart.props.data) {
+        return chart;
+      }
+
+      const ghostSeriesNames: Array<string> | undefined = (
+        chart.props as { ghostSeriesNames?: Array<string> | undefined }
+      ).ghostSeriesNames;
+      const secondYAxis: SecondYAxis | undefined = (
+        chart.props as { secondYAxis?: SecondYAxis | undefined }
+      ).secondYAxis;
+      const ownScaleYAxes: Array<OwnScaleYAxis> | undefined = (
+        chart.props as { ownScaleYAxes?: Array<OwnScaleYAxis> | undefined }
+      ).ownScaleYAxes;
+      const seriesValueFormatters:
+        | Dictionary<(value: number) => string>
+        | undefined = (
+        chart.props as {
+          seriesValueFormatters?:
+            | Dictionary<(value: number) => string>
+            | undefined;
+        }
+      ).seriesValueFormatters;
+      const forReader: (name: string) => string = (name: string): string => {
+        return getSeriesNameForReader(name, translator);
+      };
+
+      return {
+        ...chart,
+        props: {
+          ...chart.props,
+          data: data,
+          ...(ghostSeriesNames
+            ? {
+                ghostSeriesNames: ghostSeriesNames.map(forReader),
+              }
+            : {}),
+          ...(secondYAxis
+            ? {
+                secondYAxis: {
+                  ...secondYAxis,
+                  seriesNames: secondYAxis.seriesNames.map(forReader),
+                },
+              }
+            : {}),
+          ...(ownScaleYAxes
+            ? {
+                ownScaleYAxes: ownScaleYAxes.map(
+                  (ownScaleYAxis: OwnScaleYAxis): OwnScaleYAxis => {
+                    return {
+                      ...ownScaleYAxis,
+                      seriesNames: ownScaleYAxis.seriesNames.map(forReader),
+                    };
+                  },
+                ),
+              }
+            : {}),
+          ...(seriesValueFormatters
+            ? {
+                seriesValueFormatters: Object.fromEntries(
+                  Object.entries(seriesValueFormatters).map(
+                    ([name, formatter]: [string, (value: number) => string]): [
+                      string,
+                      (value: number) => string,
+                    ] => {
+                      return [forReader(name), formatter];
+                    },
+                  ),
+                ),
+              }
+            : {}),
+        },
+      };
+    });
+  };
+
+  /*
    * Derived only while the series menu is open: the series-scoped view
    * (drives which items render), the "host.name = prod-01" narrowing
    * summary, and the resource pages this series can jump to.
@@ -3523,7 +4606,13 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
     ? MetricSeriesScope.getAppliedSeriesLabelSummary({
         queryConfigs: props.metricViewData.queryConfigs,
         seriesLabels: seriesMenuScoped.seriesLabels,
+        // An empty group, in the reader's word: "service.name = (nicht gesetzt)".
+        unsetLabel: getUnsetText(translator),
       })
+    : "";
+  // The series the menu is for, as its chip names it.
+  const seriesMenuReaderName: string = seriesMenu
+    ? getSeriesNameForReader(seriesMenu.seriesName, translator)
     : "";
   const seriesMenuResourceTargets: Array<SeriesResourceTarget> =
     seriesMenuScoped
@@ -3546,11 +4635,12 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
   return (
     <>
       <ChartGroup
-        charts={getCharts()}
+        charts={getChartsForReader()}
         hideCard={props.hideCard}
         chartCssClass={props.chartCssClass}
         syncId={props.chartSyncId}
         minPlotHeight={props.minPlotHeight}
+        isCompact={props.isCompact}
       />
       {/*
        * Both pivot menus render through a body portal: dashboard widget
@@ -3615,13 +4705,13 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               <div className="mx-1 mb-1 border-b border-gray-100 px-3 pb-2 pt-1.5">
                 <p
                   className="truncate text-xs font-medium text-gray-900"
-                  title={seriesMenu.seriesName}
+                  title={seriesMenuReaderName}
                 >
-                  {seriesMenu.seriesName}
+                  {seriesMenuReaderName}
                 </p>
                 {seriesMenuNarrowSummary ? (
                   <p
-                    className="mt-0.5 truncate text-[11px] text-gray-500"
+                    className="mt-0.5 truncate text-xs text-gray-500"
                     title={seriesMenuNarrowSummary}
                   >
                     {translator.translateTemplate("Scoped to {{scope}}", {
@@ -3635,7 +4725,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                    * being explicit beats implying a narrowing that never
                    * happened.
                    */
-                  <p className="mt-0.5 truncate text-[11px] text-gray-500">
+                  <p className="mt-0.5 truncate text-xs text-gray-500">
                     {translator.translateText(
                       "Couldn't scope to this series — actions cover the whole chart",
                     )}
@@ -3651,7 +4741,10 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                     const menuState: SeriesMenuState = seriesMenu;
                     closeSeriesMenu();
                     setInvestigation({
-                      title: menuState.seriesName,
+                      title: getSeriesNameForReader(
+                        menuState.seriesName,
+                        translator,
+                      ),
                       window: exemplarWindow,
                       viewData:
                         getScopedViewDataForSeries(menuState).scopedViewData,
@@ -3806,7 +4899,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                 >
                   {bucketInspector.title}
                 </p>
-                <p className="mt-0.5 select-text text-[11px] tabular-nums text-gray-500">
+                <p className="mt-0.5 select-text text-xs tabular-nums text-gray-500">
                   {OneUptimeDate.getInBetweenDatesAsFormattedString(
                     new InBetween<Date>(
                       bucketInspector.bucketStart,
@@ -3817,25 +4910,28 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               </div>
               <div className="max-h-52 space-y-0.5 overflow-y-auto px-3 py-2">
                 {bucketInspector.entries.length === 0 ? (
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-500">
                     {translator.translateText("No data points in this bucket.")}
                   </p>
                 ) : (
                   bucketInspector.entries.map(
-                    (entry: { name: string; value: number }, index: number) => {
+                    (entry: BucketInspectorEntry, index: number) => {
                       return (
                         <div
                           key={entry.name}
                           className="flex items-baseline justify-between gap-3"
                         >
                           <span className="min-w-0 flex-1 select-text truncate text-xs text-gray-700">
-                            <span className="mr-1.5 select-none tabular-nums text-gray-400">
+                            <span className="mr-1.5 select-none tabular-nums text-gray-500">
                               {index + 1}.
                             </span>
                             {entry.name}
                           </span>
                           <span className="shrink-0 select-text text-xs font-medium tabular-nums text-gray-900">
-                            {bucketInspector.formatValue(entry.value)}
+                            {bucketInspector.formatValue(
+                              entry.value,
+                              entry.seriesName,
+                            )}
                           </span>
                         </div>
                       );
@@ -3843,7 +4939,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                   )
                 )}
                 {bucketInspector.hiddenCount > 0 ? (
-                  <p className="pt-1 text-[11px] text-gray-400">
+                  <p className="pt-1 text-xs text-gray-500">
                     {translator.translatePlural(
                       MORE_SERIES_TEMPLATE,
                       bucketInspector.hiddenCount,
@@ -3859,17 +4955,13 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
                 >
                   {translator.translateText("Close")}
                 </button>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                <Button
+                  title="Investigate this moment"
+                  icon={IconProp.MagnifyingGlassPlus}
+                  buttonStyle={ButtonStyleType.PRIMARY}
+                  buttonSize={ButtonSize.Small}
                   onClick={investigateBucket}
-                >
-                  <Icon
-                    icon={IconProp.MagnifyingGlassPlus}
-                    className="h-3.5 w-3.5"
-                  />
-                  {translator.translateText("Investigate this moment")}
-                </button>
+                />
               </div>
             </div>,
             document.body,

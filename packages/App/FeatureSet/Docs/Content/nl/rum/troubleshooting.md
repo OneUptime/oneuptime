@@ -1,6 +1,6 @@
 # RUM-probleemoplossing
 
-Wanneer een RUM-applicatie ontbreekt, leeg is of **Verbinding verbroken** toont, loop je deze pagina in volgorde door. Elke controle sluit een deel van de weg tussen je app en OneUptime uit, in de volgorde waarin deze problemen meestal optreden.
+Wanneer een RUM-applicatie ontbreekt of leeg is, of **Geen recent verkeer** toont terwijl mensen haar gebruiken, loop je deze pagina in volgorde door. Elke controle sluit een deel van de weg tussen je app en OneUptime uit, in de volgorde waarin deze problemen meestal optreden.
 
 :::cards
 - [De sleutel controleren](#de-sleutel-controleren): De snelste controle, en al het andere hangt ervan af.
@@ -39,7 +39,9 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 | `200` met `"valid": true` | OneUptime accepteert de sleutel. Het antwoord geeft ook het `keyType` en het `projectId`. Ga door naar de volgende controle. |
 | `401` met `"valid": false` | De sleutel ontbreekt, is onbekend, ingetrokken, uitgeschakeld of verlopen, en de `message` zegt welke. Maak een actieve sleutel aan onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 
-Een web-app heeft een **Browser**-sleutel nodig, en een mobiele app een **Server**-sleutel: zie [Browserconfiguratie](/docs/rum/browser-setup) en [Mobiele configuratie](/docs/rum/mobile-setup). Ook de exportendpoints weigeren een verkeerde sleutel met `401`, zoals de OTLP-specificatie voorschrijft, dus een nette SDK logt de weigering in plaats van het opnieuw te proberen. Die regel valt in de browserconsole makkelijk weg, en deze controle geeft direct antwoord.
+Een web-app heeft een **Browser**-sleutel nodig, en een mobiele app een **Mobiel**-sleutel: zie [Browserconfiguratie](/docs/rum/browser-setup) en [Mobiele configuratie](/docs/rum/mobile-setup). Ook de exportendpoints weigeren een verkeerde sleutel met `401`, zoals de OTLP-specificatie voorschrijft, dus een nette SDK logt de weigering in plaats van het opnieuw te proberen. Die regel valt in de browserconsole makkelijk weg, en deze controle geeft direct antwoord.
+
+OneUptime telt ook wat het weigert van een sleutel die het kent. De pagina van de sleutel onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** toont onder **Geweigerde telemetrie** wat de afgelopen 30 dagen is geweigerd, en de **Configuratiecontrole** op de pagina **Documentatie** van de applicatie zegt welke soort telemetrie wordt geweigerd, waarom en hoe u dat oplost. Een ontbrekende of onbekende sleutel wijst geen project aan, dus niets telt hem: deze controle en de `401` zijn alles wat er is.
 
 ## Controleren wat de browser verlaat
 
@@ -79,20 +81,20 @@ Een browser verstuurt zelden zulke grote batches, tenzij spans grote attributen 
 
 **`422`.** OneUptime heeft de sleutel hier geweigerd, en de melding zegt waarom. `Origin https://app.example.com is not allowed for this browser ingestion key.` betekent dat de exacte origin van de pagina, met haar schema en eventuele poort, ontbreekt in de **Toegestane origins** van de sleutel. `This telemetry ingestion key has been disabled.` betekent dat iemand de sleutel heeft uitgeschakeld.
 
-**`429`.** De **Requests Per Minute Limit** van de sleutel is op: `Too many telemetry requests for this ingestion key. Please retry later.` Een Browser-sleutel staat 6000 verzoeken per minuut toe voor al je bezoekers samen, tenzij je een eigen limiet op de sleutel instelt.
+**`429`.** De **Limiet voor verzoeken per minuut** van de sleutel is op: `Too many telemetry requests for this ingestion key. Please retry later.` Een Browser-sleutel staat 6000 verzoeken per minuut toe voor al je bezoekers samen, tenzij je een eigen limiet op de sleutel instelt.
 
 **`403` met een HTML-pagina, of een lege body.** OneUptime beantwoordt elke weigering in JSON, dus deze kwam van iets ervoor, meestal een web application firewall op je eigen domein, als je OneUptime daardoorheen leidt. De firewall parseert OTLP/JSON en vergelijkt elk span-attribuut met zijn injectieregels, dus een URL met een querystring op een span is genoeg om te blokkeren, en het firewalllog noemt de regel. Sluit de OTLP-payload alleen op de OTLP-paden uit van inspectie: [Je OpenTelemetry-verzoeken worden ook geblokkeerd](/docs/rum/session-replay-troubleshooting#je-opentelemetry-verzoeken-worden-ook-geblokkeerd) laat zien hoe, en behandelt ook de herhalingsrecorder achter dezelfde firewall.
 
 ## Controleren waar de telemetrie terechtkomt
 
-Het verzoek werkt, maar de app verschijnt onder **Producten → Services** in plaats van onder **Producten → Bronnen → Real User Monitoring**. Dit is de meest gemelde situatie, en de oorzaak is bijna altijd een resource zonder clientattributen. OneUptime archiveert een batch alleen als RUM wanneer de resource een van deze meedraagt:
+Het verzoek werkt, maar de app verschijnt onder **Producten → Services** in plaats van onder **Producten → Bronnen → Real User Monitoring**. Dit is de meest gemelde situatie, en de oorzaak is bijna altijd een andere sleutel dan een Browser- of Mobiel-sleutel, die een resource zonder clientattributen verstuurt. Alles wat een Browser- of Mobiel-sleutel verstuurt, wordt als RUM gearchiveerd; met elke andere sleutel archiveert OneUptime een batch alleen als RUM wanneer de resource een van deze meedraagt:
 
 | Soort | Attributen |
 | --- | --- |
 | Browser | `browser.platform`, `browser.language` of een niet-lege `browser.brands` |
 | Mobiel | `device.id` of `device.model.identifier`, of `device.manufacturer` op een resource zonder hostidentiteit (`host.name`, `host.id` of `k8s.node.name`) |
 
-Een `service.name` alleen maakt een backend-service aan. De OpenTelemetry-browser-SDK voegt geen `browser.*`-attributen toe, tenzij je de browser-resourcedetector toevoegt of ze zelf instelt: zie [Browserconfiguratie](/docs/rum/browser-setup).
+Met elke andere sleutel maakt een `service.name` alleen een backend-service aan. De OpenTelemetry-browser-SDK voegt geen `browser.*`-attributen toe, tenzij je de browser-resourcedetector toevoegt of ze zelf instelt: zie [Browserconfiguratie](/docs/rum/browser-setup).
 
 Om te zien wat je echt verstuurt, open je het OTLP-verzoek op het tabblad Netwerk en bekijk je de payload: `resourceSpans[0].resource.attributes` is de lijst die het bepaalt. Als er geen `browser.*`-attribuut is, voegt de SDK het niet toe, wat de documentatie ervan ook zegt.
 
@@ -109,6 +111,34 @@ De applicatie bestaat, maar de pagina's ervan tonen niets.
 - **Wacht een paar minuten.** Ingestie loopt via een wachtrij, en **Laatst gezien** wordt om de paar minuten bijgewerkt in plaats van bij elke batch.
 - **Controleer het project.** Een sleutel schrijft naar zijn eigen project, dus telemetrie die met de sleutel van een ander project is verstuurd, staat daar en niet hier.
 
+## Uitzonderingen of logs zijn leeg
+
+Paginaladingen en verzoeken komen binnen, maar **Uitzonderingen** of **Logboeken** blijven leeg. De OpenTelemetry-browser-SDK verstuurt uit zichzelf traces van paginaladingen en verzoeken, maar geen uitzonderingen en geen logs, dus een applicatie kan verbonden lijken terwijl deze twee voorgoed leeg blijven.
+
+De lege grafiek op het **Overzicht** van de applicatie zegt welk geval het is, en de **Configuratiecontrole** op de pagina **Documentatie** ervan toont elke soort telemetrie met wanneer de nieuwste binnenkwam:
+
+| De grafiek zegt | Wat het betekent |
+| --- | --- |
+| **Uitzonderingen zijn niet ingesteld** of **Logboeken zijn niet ingesteld** | Van deze app is er nog nooit een binnengekomen. **Uitzonderingen instellen** of **Logboeken instellen** toont de code die ze verstuurt, met je URL en sleutel al ingevuld. |
+| **Geen uitzonderingen in dit tijdsbereik** of **Geen logboeken in dit tijdsbereik** | Er kwamen er eerder binnen, en de grafiek zegt wanneer de laatste binnenkwam. Kies de langere periode die hij aanbiedt. |
+| **Er is nog niets van deze app binnengekomen** | Er komt geen enkele telemetrie binnen: begin bij [De sleutel controleren](#de-sleutel-controleren). |
+| **De OpenTelemetry SDK rapporteert niet** | Alleen sessieherhaling rapporteert vanuit deze app: stel de SDK in zoals in [Browserconfiguratie](/docs/rum/browser-setup). |
+| **Uitzonderingen worden geweigerd** of **Logboeken worden geweigerd** | OneUptime heeft ze geweigerd nadat de laatste binnenkwam, en de grafiek zegt waarom en wanneer: de sleutel is uitgeschakeld of verlopen, hij staat de origin van uw site niet toe, een limiet of budget is op, of het project heeft geen betaalmethode. De knop ervan lost het op: **Andere sleutel kiezen**, **Sleutel openen**, **Budgetten bekijken** of **Betaalmethode toevoegen**. |
+
+Uitzonderingen hebben een foutafhandelaar nodig, omdat de SDK onafgevangen fouten niet opvangt: [Onafgevangen fouten melden](/docs/rum/browser-setup#onafgevangen-fouten-melden) heeft de code. Een fout die een error boundary of een `try`/`catch` afhandelt, bereikt het venster nooit, dus leg hem vast waar je hem afhandelt, met `span.recordException`.
+
+Logs hebben een logpipeline nodig en code die logrecords schrijft, omdat een `LoggerProvider` op zichzelf niets verstuurt: [Logs en metrieken toevoegen](/docs/rum/browser-setup#logs-en-metrieken-toevoegen) heeft allebei. Bouw de pipeline met dezelfde `resource` als je traces, zodat de logs onder dezelfde applicatie worden ingedeeld.
+
+Als paginaladingen binnenkomen, laten de sleutel, de toegestane origins ervan en je Content Security Policy ook uitzonderingen en logs door, zolang de logexporter dezelfde sleutel en host gebruikt. Een foutafhandelaar die nog niets heeft opgevangen, verstuurt niets, precies zoals een die nooit is toegevoegd, dus gooi een testfout vanuit de console van de browser om de twee uit elkaar te houden:
+
+```js
+setTimeout(() => {
+  throw new Error("OneUptime test error");
+});
+```
+
+Binnen een minuut staat hij op het **Overzicht** van de applicatie, onder **Uitzonderingen**.
+
 ## De pagina Clients is leeg
 
 De pagina **Clients** toont `browser.platform` op het web en `device.model.identifier` op mobiel. Twee redenen waarom ze leeg blijft terwijl al het andere werkt:
@@ -116,19 +146,19 @@ De pagina **Clients** toont `browser.platform` op het web en `device.model.ident
 - **Safari en Firefox.** `browserDetector` leest de UA Client Hints-API, die alleen Chromium-browsers hebben. Op de andere stelt hij `browser.language` in, wat genoeg is om de telemetrie als RUM te archiveren, maar geen `browser.platform`. Stel `browser.platform` zelf in om die clients te laten verschijnen.
 - **Een mobiele SDK die alleen `device.manufacturer` instelt.** Dat archiveert de telemetrie als mobiele RUM, maar de pagina **Clients** heeft `device.model.identifier` nodig.
 
-## Core Web Vitals toont «No web vitals reported yet»
+## Core Web Vitals toont «Nog geen web vitals gemeld»
 
-De kaart vult zich alleen met metrieken die je app verstuurt, dus traces alleen vullen haar nooit. Controleer of je metrieken exporteert, of de namen ervan bij de namen horen die OneUptime leest en of ze op de pagina **Metrieken** van de applicatie verschijnen. [De kaart zegt «No web vitals reported yet»](/docs/rum/web-vitals#probleemoplossing) loopt elke controle door, inclusief waarden die verloren gaan wanneer een bezoeker het tabblad sluit voor de volgende export.
+De kaart vult zich alleen met metrieken die je app verstuurt, dus traces alleen vullen haar nooit. Controleer of je metrieken exporteert, of de namen ervan bij de namen horen die OneUptime leest en of ze op de pagina **Metrieken** van de applicatie verschijnen. [De kaart zegt «Nog geen web vitals gemeld»](/docs/rum/web-vitals#probleemoplossing) loopt elke controle door, inclusief waarden die verloren gaan wanneer een bezoeker het tabblad sluit voor de volgende export.
 
-## De status zegt Verbinding verbroken terwijl mensen de app gebruiken
+## De status zegt Geen recent verkeer terwijl mensen de app gebruiken
 
-Een applicatie gaat naar **Verbinding verbroken** na 15 minuten zonder telemetrie. Als mensen de app gebruiken:
+Een applicatie gaat naar **Geen recent verkeer** na 15 minuten zonder telemetrie. Als mensen de app gebruiken:
 
 - **Een sampler gooit misschien alles weg.** Controleer of je geen sampler hebt ingesteld die altijd uit staat, of een heel lage verhouding.
 - **De app verstuurt misschien alleen telemetrie bij bepaalde interacties**, en niemand heeft die in die tijd gebruikt.
 - **De sleutel is misschien ingetrokken of uitgeschakeld** na de uitrol: voer de [sleutelcontrole](#de-sleutel-controleren) opnieuw uit.
 
-Een interne app of een app met weinig verkeer zonder bezoekers 's nachts is echt niet verbonden. Dat is geen storing.
+Een interne app of een app met weinig verkeer zonder bezoekers 's nachts toont ook **Geen recent verkeer**. Dat is normaal, geen storing.
 
 ## Problemen met sessieherhaling
 
@@ -139,7 +169,7 @@ localStorage.setItem("oneuptime.sessionReplay.debug", "true");
 // then reload the page
 ```
 
-De pagina **Gezondheid** van de applicatie, in de sectie **Sessieherhaling**, en het paneel **Test your installation** op **Herhalingsbeleid** controleren de sleutel, de lijsten met toegestane origins en het beleid vanaf de serverkant, en zeggen waarom er niets binnenkomt. De browserconsole geeft je de helft die de server niet kan zien.
+De pagina **Gezondheid** van de applicatie, in de sectie **Sessieherhaling**, en het paneel **Uw installatie testen** op **Herhalingsbeleid** controleren de sleutel, de lijsten met toegestane origins en het beleid vanaf de serverkant, en zeggen waarom er niets binnenkomt. De browserconsole geeft je de helft die de server niet kan zien.
 
 Met het standaardbeleid verstuurt een recorder ongeveer elke 15 seconden een chunk terwijl de gebruiker met de pagina bezig is. Een inactief tabblad heeft niets te versturen, dus klik eerst of beweeg de muis; als er daarna geen chunk-verzoek is, gaat er iets mis. Als de app alleen _On error or frustration_ uploadt, is stilte te verwachten tot er iets misgaat. Roep `OneUptimeReplay.captureSession()` aan om een upload te forceren en het pad toch te testen.
 

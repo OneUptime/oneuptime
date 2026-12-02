@@ -1,12 +1,13 @@
-# Reglas de guardia personales
+# Cómo contactarme
 
-Tus reglas de guardia deciden cómo te llega un aviso: qué métodos de notificación tuyos prueba OneUptime, y cuánto tiempo después de que empiece el aviso. Cada tipo de aviso tiene sus propias reglas, un conjunto por gravedad, de modo que un incidente crítico puede llamarte al instante mientras una alerta leve espera a un correo. Las configuras en **Ajustes de usuario → Reglas de guardia**.
+Tus reglas de guardia deciden cómo te llega un aviso: qué métodos de notificación tuyos prueba OneUptime, y cuánto tiempo después de que empiece el aviso. Cada tipo de aviso tiene sus propias reglas, un conjunto por gravedad, de modo que un incidente crítico puede llamarte al instante mientras una alerta leve espera a un correo. Las configuras en **Ajustes de usuario → Cómo contactarme**.
 
 > [!NOTE]
 > Estas reglas son solo tuyas. Las **Reglas de guardia** de **Incidentes → Reglas** y **Alertas → Reglas** son otra cosa: deciden qué políticas de guardia ejecuta un incidente o una alerta nuevos.
 
 :::cards
 - [Cómo te llega un aviso](#cómo-te-llega-un-aviso): Tus reglas para un aviso, paso a paso.
+- [Una sola secuencia para todo](#una-sola-secuencia-para-todo): Los pasos que prueba cada aviso, configurados una vez.
 - [Las reglas con las que empiezas](#las-reglas-con-las-que-empiezas): Lo que añade cada método verificado, y cómo recortarlo.
 - [Añade una regla](#añade-una-regla): Un método y un retraso para una gravedad.
 - [Reglas push](#reglas-push): Suenan aunque el teléfono esté en silencio, y se repiten hasta que alguien reconoce.
@@ -24,11 +25,62 @@ flowchart TB
     ack["Reconoces el aviso"] -.->|"detiene el resto"| third
 ```
 
-La mayoría de los mensajes pueden reconocer el aviso: los correos, los SMS y los mensajes de WhatsApp, Telegram, Slack, Microsoft Teams y Mattermost llevan un enlace para reconocerlo, y una llamada te pide que pulses 1. Si no puedes atender un aviso, los mismos mensajes te permiten escalarlo, y una llamada te pide que pulses 2: la política avisa de inmediato a su siguiente nivel, y no te vuelven a avisar de ello. Consulta [Escalar un aviso](/docs/on-call/escalation-rules#escalar-un-aviso). Cada aviso que recibes aparece en **Ajustes de usuario → Registros de guardia**, donde **Ver cronología** muestra cada mensaje enviado y si se entregó.
+La mayoría de los mensajes pueden reconocer el aviso: los correos, los SMS y los mensajes de WhatsApp, Telegram, Slack, Microsoft Teams y Mattermost llevan un enlace para reconocerlo, y una llamada te pide que pulses 1. Si no puedes atender un aviso, los mismos mensajes te permiten escalarlo, y una llamada te pide que pulses 2: la política avisa de inmediato a su siguiente nivel, y no te vuelven a avisar de ello. Consulta [Escalar un aviso](/docs/on-call/escalation-rules#escalar-un-aviso). Cada aviso que recibes aparece en **Ajustes de usuario → Registros de guardia**, donde **Ver cronología** muestra cada mensaje enviado y qué fue de él, tal como lo dice su registro de notificación: **Entregados** para un SMS que su operador entregó, **Leído** para un mensaje de WhatsApp que abriste, y **Llamando** mientras una llamada aún suena.
+
+### Qué dice una llamada
+
+Una llamada dice de quién es, qué ha pasado, qué gravedad tiene y su número, luego qué hace cada tecla y, por último, el título. Puedes pulsar una tecla en cualquier momento, incluso mientras la llamada sigue hablando. Si no pulsas ninguna, la llamada repite una vez más los detalles y las teclas, espera 10 segundos y cuelga, y el aviso queda sin reconocer:
+
+```text
+This is a call from Acme Production.
+A new Critical Incident has been created: I N C 42.
+Press 1 to acknowledge, or 2 to escalate.
+Checkout API is down for customers in Europe.
+(5 seconds)
+A new Critical Incident has been created: I N C 42.
+Checkout API is down for customers in Europe.
+Press 1 to acknowledge, or 2 to escalate.
+(10 seconds)
+You did not press a key, so this incident is not acknowledged. Good bye.
+```
+
+Si pulsas una tecla que la llamada no ofrecía, como 3, # o *, la llamada dice «That key does nothing.» y vuelve a pedirte una tecla. Lo hace como mucho dos veces, tantas veces como dice las teclas cuando no pulsas ninguna; después, una tecla equivocada termina la llamada y el aviso queda sin reconocer. Las teclas 1 y 2 funcionan como siempre.
+
+La llamada nombra tu proyecto. Una llamada que no es de un proyecto, como un código de verificación, nombra OneUptime o el nombre que usa tu instalación autoalojada. Un título de más de unos 100 caracteres se corta tras una palabra completa, y OneUptime guarda el título entero. Las letras de un número como `INC-42` se dicen una a una, para que la voz nunca las lea como una palabra.
+
+Una llamada es en el idioma en que usas OneUptime cuando la cuenta de Twilio por la que sale habla con una de las voces de OneUptime: todo lo que dice, incluidas las respuestas a tus teclas, con una voz de tu idioma, una voz femenina si la voz de la cuenta es femenina y una masculina si es masculina. Las teclas son las mismas: 1 para reconocer, 2 para escalar. Una llamada a través de una cuenta que mantiene su voz predeterminada es en inglés, y también lo es una llamada a alguien que usa OneUptime en persa, que ninguna voz habla: consulta [La voz con la que hablan las llamadas](/docs/self-hosted/twilio-integration#la-voz-con-la-que-hablan-las-llamadas).
+
+La llamada que verifica tu número de teléfono también es en tu idioma: dice su código dígito a dígito, con una pausa entre dígitos, tres veces. El SMS con tu código de verificación también llega en tu idioma, con el código al final en cifras simples, y cabe en un solo SMS sea cual sea tu idioma. Una llamada a través de la propia [Pasarela de SMS y llamadas](/docs/self-hosted/sms-and-call-gateway) de tu instalación recibe sus palabras en tu idioma, y la pasarela elige la voz.
+
+## Una sola secuencia para todo
+
+**Ajustes de usuario → Cómo contactarme** se abre con tu secuencia: pasos numerados que cada aviso prueba uno tras otro, para incidentes, alertas y episodios de cualquier gravedad. Cada paso es un momento, por ejemplo de inmediato o después de 5 minutos, con los métodos verificados que salen juntos en ese momento. Un paso posterior solo sale si nadie ha reconocido el aviso para entonces.
+
+:::steps
+### Añadir una forma de contactarte
+
+Haz clic en **Añadir** en un paso para enviar uno de tus métodos verificados en el momento de ese paso, o en **Añadir paso** para empezar un paso nuevo después del último. Un número o una dirección que aún espera su código aparece en **Aún sin verificar**, con **Verificar**. Sin salir de la página, **Añadir tu teléfono** bajo los pasos envía un código a tu número y, en cuanto está verificado, el número te avisa por SMS y por llamada telefónica; **Usar este navegador** y **Obtener la app** añaden push de la misma forma.
+
+### Elegir cuándo se usa
+
+Haz clic en el momento de un paso, por ejemplo **De inmediato**, y elige otro, hasta una hora: todo el paso se mueve. Un paso de push indica además cómo suena y si se repite: consulta [Reglas push](#reglas-push).
+
+### Guardar
+
+Haz clic en **Guardar cambios**, que aparece en cuanto algo ha cambiado. Escribe las mismas reglas en cada tarjeta de cada pestaña: las reglas que añadirías a mano a cada tarjeta.
+:::
+
+**Prueba tus avisos**, al pie de la página, te envía un aviso de prueba a través de ellas.
+
+Cuando tu servidor no puede enviar ahora mismo correos, SMS ni llamadas telefónicas, un paso de ese tipo aparece marcado con **No se envía ahora mismo**, y la página dice una sola vez quién puede configurarlo.
+
+Cuando una gravedad merece otra cosa, **Distinto para algunas gravedades**, el botón junto al título, abre las pestañas y tarjetas que se describen abajo. Una tarjeta que difiere de tu secuencia lleva la marca **Difiere de la secuencia**. La página sigue abriéndose en tus pasos y, debajo de ellos, lista cada tarjeta que difiere y qué hace en su lugar. **Guardar cambios** deja esas tarjetas como están; **Usar esta secuencia para cada gravedad**, al final de esa lista, les da también tu secuencia, después de nombrar las tarjetas que pierden su diferencia. Una gravedad que tu proyecto archivó conserva sus propias reglas.
+
+Una política de guardia decide a quién se avisa y cuándo llega su siguiente nivel. Cómo se te contacta es esta secuencia, para cada política que te avisa.
 
 ## Las cuatro pestañas
 
-**Ajustes de usuario → Reglas de guardia** tiene una pestaña por tipo de aviso. Cada pestaña tiene una tarjeta por gravedad, con el nombre y el color que les dio tu proyecto:
+**Ajustes de usuario → Cómo contactarme** tiene una pestaña por tipo de aviso. Cada pestaña tiene una tarjeta por gravedad, con el nombre y el color que les dio tu proyecto:
 
 | Pestaña | Avisos de | Tarjetas para |
 | --- | --- | --- |
@@ -43,7 +95,7 @@ Una gravedad que su proyecto archivó aparece después de las demás, marcada co
 
 ## Las reglas con las que empiezas
 
-Cada método que verificas recibe una regla en cada tarjeta de cada pestaña, enviada en cuanto te avisan. Tu correo de inicio de sesión las tiene desde el día en que te uniste, para que un aviso siempre te llegue. Verifica un número de teléfono para SMS, y cada aviso también te envía un SMS.
+Cada método que verificas recibe una regla en cada tarjeta de cada pestaña, enviada en cuanto te avisan. Tu correo de inicio de sesión las tiene desde el día en que te uniste, para que un aviso siempre te llegue. Verifica un número de teléfono para SMS, y cada aviso también te envía un SMS. Cuando tu proyecto tiene una secuencia predeterminada, cada método que verificas la sigue en su lugar: consulta [La secuencia predeterminada](#la-secuencia-predeterminada).
 
 Es un comienzo seguro, y normalmente demasiado. Recórtalo a lo que merece cada gravedad:
 
@@ -55,16 +107,28 @@ Es un comienzo seguro, y normalmente demasiado. Recórtalo a lo que merece cada 
 
 Tus propias reglas no tienen horas de silencio: deja las gravedades bajas en correo, o en una regla push configurada como **Estándar**, para que nunca te despierten. Para que el aviso de una gravedad baja espere al horario laboral para todos, configura la regla de guardia que lo activa como **Solo en horario laboral**: consulta [Reglas de guardia](/docs/alerts/settings#reglas-de-guardia).
 
+## La secuencia predeterminada
+
+Un proyecto puede tener una secuencia predeterminada: cómo se avisa a un miembro en cuanto verifica una forma de contactarlo. Un Propietario del proyecto o un Administrador del proyecto la define en **Secuencia predeterminada para nuevos miembros**, plegada en **Más ajustes** en **Ajustes del proyecto → Notificaciones → Canales de notificación**, con canales en lugar de los dispositivos de cada persona: por ejemplo, push al instante y una llamada telefónica a los 5 minutos.
+
+Con una secuencia predeterminada, un método que verificas recibe una regla en cada paso de su canal, en cada tarjeta de cada pestaña, y un canal que la secuencia deja fuera no recibe ninguna. Las reglas que ya tienes nunca cambian, y un aviso que no encuentra ninguna regla sigue recurriendo a tus métodos verificados.
+
+Para dársela a miembros que ya tienen reglas, un administrador usa **Aplicar secuencia predeterminada** en la página Preparación: consulta [Aplicar la secuencia predeterminada](/docs/on-call/readiness#aplicar-la-secuencia-predeterminada). Cada uno de ellos recibe un correo.
+
+Para seguirla tú mismo, haz clic en **Partir de la secuencia predeterminada**, junto a **Distinto para algunas gravedades**. Tus pasos pasan a ser los de la secuencia, con tus propios métodos verificados: una forma que no has verificado queda fuera y se nombra, y conservas tus propios pasos en su lugar. Nada cambia hasta que haces clic en **Guardar cambios**.
+
+**Teléfono para las personas de guardia**, a su lado, pide a todas las personas de guardia un número verificado de SMS, llamada telefónica o WhatsApp. Mientras no tengas ninguno, esta página lo dice encima de **Añadir tu teléfono**, y Preparación y Salud de la configuración te nombran. Nadie queda bloqueado.
+
 ## Añade una regla
 
 :::steps
 ### Abre la tarjeta
 
-Ve a **Ajustes de usuario → Reglas de guardia**, abre la pestaña del tipo de aviso y busca la tarjeta de la gravedad.
+Ve a **Ajustes de usuario → Cómo contactarme**, abre la pestaña del tipo de aviso y busca la tarjeta de la gravedad.
 
 ### Elige el método
 
-Haz clic en **Añadir Regla de notificación**. En **Método de notificación**, elige uno de tus métodos verificados; un método que no has verificado no se ofrece.
+Haz clic en **Añadir regla de notificación**. En **Método de notificación**, elige uno de tus métodos verificados; un método que no has verificado no se ofrece.
 
 ### Elige cómo suena un push
 
@@ -72,7 +136,7 @@ Para un teléfono, elige **Notificación push**: **Alerta crítica** o **Estánd
 
 ### Fija el retraso
 
-Elige **Notificarme después de**: **Inmediatamente**, **5 minutos**, **10 minutos**, **15 minutos**, **30 minutos** o **1 hora**. Luego haz clic en **Añadir Regla de notificación** en el diálogo.
+Elige **Notificarme después de**: **Inmediatamente**, **5 minutos**, **10 minutos**, **15 minutos**, **30 minutos** o **1 hora**. Luego haz clic en **Añadir regla de notificación** en el diálogo.
 :::
 
 La tarjeta lista sus reglas por orden de retraso, con **Método de notificación** y **Notificar después de** para cada una.
@@ -92,11 +156,11 @@ Una regla que avisa a un teléfono indica cómo suena su push:
 | **Alerta crítica** | Suena aunque el teléfono esté en silencio o en No molestar, una vez que Critical On-Call Alerts está activado en la app OneUptime On-Call. Una regla nueva para un teléfono empieza aquí. |
 | **Estándar** | Sigue los ajustes de sonido, silencio y No molestar del teléfono. |
 
-Una regla push, para un teléfono o un navegador, también puede reenviar su push hasta que alguien reconozca: **No repetir**, la opción predeterminada, o **Cada minuto**, **Cada 2 minutos**, **Cada 3 minutos**, **Cada 5 minutos**, **Cada 10 minutos**, **Cada 15 minutos** o **Cada 30 minutos**. Se repite hasta 10 veces más, y se detiene en cuanto el incidente, la alerta o el episodio se reconoce. Consulta [Alertas de guardia críticas](/docs/self-hosted/push-notifications#alertas-críticas-de-guardia-anular-el-modo-silencio).
+Una regla push, para un teléfono o un navegador, también puede reenviar su push hasta que alguien reconozca: **No repetir**, la opción predeterminada, o **Cada minuto**, **Cada 2 minutos**, **Cada 3 minutos**, **Cada 5 minutos**, **Cada 10 minutos**, **Cada 15 minutos** o **Cada 30 minutos**. Se repite hasta 10 veces más, y se detiene en cuanto el incidente, la alerta o el episodio se reconoce. Un aviso que sigue después de un reconocimiento, como un nuevo aviso, se repite hasta que responde alguien a quien avisó o se resuelve el incidente, la alerta o el episodio: [Cuando avisan varias políticas](/docs/on-call/policies#cuando-avisan-varias-políticas) los enumera. Consulta [Alertas de guardia críticas](/docs/self-hosted/push-notifications#alertas-críticas-de-guardia-anular-el-modo-silencio).
 
 ## Cuando una gravedad no tiene regla
 
-Una gravedad que tu proyecto añade más tarde recibe reglas en pocos minutos, hechas con lo que ya elegiste en esa pestaña: los mismos métodos, tras los mismos retrasos. Si no tenías reglas en esa pestaña, recibe tu correo verificado, al instante.
+Una gravedad que tu proyecto añade más tarde recibe reglas en pocos minutos, hechas con lo que ya elegiste en esa pestaña: los mismos métodos, tras los mismos retrasos, y un push que suena y se repite igual. Si no tenías reglas en esa pestaña, recibe tu correo verificado, al instante. Cuando tu proyecto tiene una secuencia predeterminada, tu correo la sigue en su lugar: consulta [La secuencia predeterminada](#la-secuencia-predeterminada).
 
 Un aviso que aun así no encuentra regla se envía igualmente a tus métodos verificados, y recibes un correo al respecto; consulta [Cuando ninguna regla coincide](/docs/notifications/index#cuando-ninguna-regla-coincide).
 
@@ -105,12 +169,12 @@ La API puede guardar una regla de exclusión, con `isOptOut` activado y sin mét
 :::
 
 :::details Desactivar la alternativa para todo un proyecto
-Un propietario del proyecto, o alguien con **Manage Billing**, puede establecer `disableOnCallNotificationFallback` del proyecto mediante la API. Un aviso que no encuentra regla no se entrega entonces, y su registro dice que el usuario debe añadir reglas en **Ajustes de usuario → Reglas de guardia**.
+Un Propietario del proyecto, o alguien con **Manage Billing**, puede establecer `disableOnCallNotificationFallback` del proyecto mediante la API. Un aviso que no encuentra regla no se entrega entonces, y su registro dice que el usuario debe añadir reglas en **Ajustes de usuario → Cómo contactarme**.
 :::
 
 ## Las reglas de un compañero
 
-Los propietarios y administradores del proyecto pueden ver y cambiar la misma página para cualquier persona del proyecto: en **Usuarios**, abren a la persona y luego **Reglas de guardia** en la sección **De guardia**. **Preparación**, al lado, muestra si cada gravedad le llega. Cuando otra persona añade, cambia o elimina tus reglas, recibes un correo al respecto, y cada cambio queda en el registro de auditoría del proyecto.
+Los Propietarios del proyecto y Administradores del proyecto pueden ver y cambiar la misma página para cualquier persona del proyecto: en **Usuarios**, abren a la persona y luego **Cómo contactarme** en la sección **Guardia**. **Preparación**, al lado, muestra si cada gravedad le llega. Cuando otra persona añade, cambia o elimina tus reglas, recibes un correo al respecto, y cada cambio queda en el registro de auditoría del proyecto.
 
 ## Solución de problemas
 

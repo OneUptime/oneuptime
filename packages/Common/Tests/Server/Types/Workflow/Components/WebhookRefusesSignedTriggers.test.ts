@@ -54,13 +54,21 @@ let routes: Record<string, Handler>;
 let started: Array<ExecuteWorkflowType>;
 let triggerId: string | undefined;
 
+/*
+ * The route's own handler: the last one it registers, after the middleware
+ * that reads a text/plain or +json body (WebhookRequestBody), which the
+ * requests here - JSON, already parsed - pass straight through.
+ */
 function fakeRouter(): ExpressRouter {
   return {
-    get: (uri: string, handler: Handler): void => {
-      routes[`GET ${uri}`] = handler;
+    get: (uri: string, ...handlers: Array<Handler>): void => {
+      routes[`GET ${uri}`] = handlers[handlers.length - 1] as Handler;
     },
-    post: (uri: string, handler: Handler): void => {
-      routes[`POST ${uri}`] = handler;
+    post: (uri: string, ...handlers: Array<Handler>): void => {
+      routes[`POST ${uri}`] = handlers[handlers.length - 1] as Handler;
+    },
+    options: (uri: string, ...handlers: Array<Handler>): void => {
+      routes[`OPTIONS ${uri}`] = handlers[handlers.length - 1] as Handler;
     },
   } as unknown as ExpressRouter;
 }
@@ -104,21 +112,36 @@ beforeEach(async () => {
   started = [];
   triggerId = ComponentID.Webhook;
 
-  jest.spyOn(WorkflowService, "findOneBy").mockImplementation((async (findBy: {
-    select: Record<string, boolean>;
-  }): Promise<Workflow> => {
-    // The trigger is read with the workflow, to tell which it is.
-    expect(findBy.select["triggerId"]).toBe(true);
+  /*
+   * The workflow found by the key in the URL - by the key's lookup hash, as
+   * the key is kept encrypted (#9012: WorkflowService.findOneByPresentedKey).
+   */
+  jest
+    .spyOn(WorkflowService, "findOneByPresentedKey")
+    .mockImplementation((async (findBy: {
+      column: string;
+      presentedKey: string;
+      select: Record<string, boolean>;
+    }): Promise<Workflow | null> => {
+      // The trigger is read with the workflow, to tell which it is.
+      expect(findBy.select["triggerId"]).toBe(true);
 
-    const workflow: Workflow = new Workflow();
-    workflow._id = WORKFLOW_ID;
+      if (
+        findBy.column !== "webhookSecretKey" ||
+        findBy.presentedKey !== "a-secret-key"
+      ) {
+        return null;
+      }
 
-    if (triggerId) {
-      workflow.triggerId = triggerId;
-    }
+      const workflow: Workflow = new Workflow();
+      workflow._id = WORKFLOW_ID;
 
-    return workflow;
-  }) as never);
+      if (triggerId) {
+        workflow.triggerId = triggerId;
+      }
+
+      return workflow;
+    }) as never);
 
   const props: InitProps = {
     router: fakeRouter(),

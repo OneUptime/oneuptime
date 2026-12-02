@@ -12,6 +12,7 @@ import dns from "dns";
 import { execFile } from "child_process";
 import MonitorRetry from "../MonitorRetry";
 import { digOutputHasAuthenticatedData } from "../DigOutput";
+import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
 
 /*
  * Retries when neither the caller nor the step config sets one: three
@@ -26,6 +27,12 @@ export interface DnsQueryOptions {
   monitorId?: ObjectID | undefined;
   isOnlineCheckRequest?: boolean | undefined;
   attempts?: Array<ProbeAttempt> | undefined;
+  /*
+   * Only fork `dig +dnssec` when true (e.g. monitor criteria inspects
+   * CheckOn.DnssecIsValid). Defaults to false so plain DNS checks avoid
+   * spawning a subprocess on every check (#11745).
+   */
+  checkDnssec?: boolean | undefined;
 }
 
 export default class DnsMonitorUtil {
@@ -84,21 +91,23 @@ export default class DnsMonitorUtil {
         (endTime[0] * 1000000000 + endTime[1]) / 1000000,
       );
 
-      // Check DNSSEC
+      // Only fork `dig +dnssec` when DNSSEC validation is explicitly needed (#11745).
       let isDnssecValid: boolean | undefined = undefined;
-      try {
-        isDnssecValid = await DnsMonitorUtil.checkDnssec(
-          config.queryName,
-          config.recordType,
-          config.hostname,
-          timeoutInMs,
-          config.port,
-        );
-      } catch (dnssecErr) {
-        logger.debug(
-          `DNSSEC check failed for ${config.queryName}: ${dnssecErr}`,
-        );
-        isDnssecValid = undefined;
+      if (options.checkDnssec === true) {
+        try {
+          isDnssecValid = await DnsMonitorUtil.checkDnssec(
+            config.queryName,
+            config.recordType,
+            config.hostname,
+            timeoutInMs,
+            config.port,
+          );
+        } catch (dnssecErr) {
+          logger.debug(
+            `DNSSEC check failed for ${config.queryName}: ${dnssecErr}`,
+          );
+          isDnssecValid = undefined;
+        }
       }
 
       logger.debug(
@@ -189,10 +198,9 @@ export default class DnsMonitorUtil {
           isOnline: false,
           isTimeout: true,
           responseTimeInMs: responseTimeInMs,
-          failureCause:
-            "Request was tried " +
-            options.currentRetryCount +
-            " times and it timed out.",
+          failureCause: writeProbeTimeoutFailureCause(
+            options.currentRetryCount,
+          ),
           records: [],
           probeAttempts: options.attempts,
           totalAttempts: options.attempts.length,

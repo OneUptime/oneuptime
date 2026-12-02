@@ -28,11 +28,17 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { StateListType } from "../StateOrder";
 import { getClientResourceName } from "./ClientResourceNames";
+import { getApiSingularName } from "../ModelApiName";
 import {
   describePersonEmail,
   getPersonEmailColumnName,
   PersonColumnKind,
 } from "./PeopleByEmail";
+import {
+  DeleteChoice,
+  DeleteChoicesOfTable,
+  getDeleteChoices,
+} from "./DeleteChoices";
 import {
   getTerraformAttributes,
   getTerraformModelOperations,
@@ -140,6 +146,20 @@ export const CLI_ACTIONS: ReadonlyArray<CliAction> = [
 ];
 
 /*
+ * The commands a resource has of its own, after its operations, fields and
+ * actions: the cloud's spend broken down and exported as FOCUS (#11009).
+ */
+export const CLI_RESOURCE_OWN_COMMANDS: Readonly<
+  Record<string, ReadonlyArray<string>>
+> = {
+  "cloud-cost": ["breakdown", "export"],
+};
+
+export function getCliResourceOwnCommands(resourceName: string): Array<string> {
+  return [...(CLI_RESOURCE_OWN_COMMANDS[resourceName] || [])];
+}
+
+/*
  * NAMES
  */
 
@@ -165,11 +185,13 @@ export function toCliCommandName(singularName: string): string {
 export function getCliResourceName(model: {
   tableName: string | null | undefined;
   singularName: string | null | undefined;
+  // A model renamed on screen keeps its command by the name the API keeps.
+  apiSingularName?: string | null | undefined;
 }): string {
   const tableName: string = model.tableName || "";
 
   return toCliCommandName(
-    getClientResourceName(tableName, model.singularName || tableName),
+    getClientResourceName(tableName, getApiSingularName(model) || tableName),
   );
 }
 
@@ -217,12 +239,11 @@ export const CLI_RESERVED_FLAGS: ReadonlyArray<string> = [
 
 /*
  * Columns the server fills in, which no flag sets: the project comes from
- * the API key, and who created or deleted a record from the request.
+ * the API key, and who created a record from the request.
  */
 const SERVER_SET_COLUMNS: ReadonlyArray<string> = [
   "projectId",
   "createdByUserId",
-  "deletedByUserId",
 ];
 
 // Whether the server fills a column in, whatever a create or an update sends.
@@ -608,6 +629,8 @@ const VALUE_NAMES_BY_TYPE: Partial<Record<TableColumnType, string>> = {
   [TableColumnType.LongURL]: "<url>",
   [TableColumnType.Phone]: "<phone>",
   [TableColumnType.Domain]: "<domain>",
+  // A permission's key, such as IncidentMember (#10300).
+  [TableColumnType.Permission]: "<permission>",
 };
 
 /*
@@ -818,6 +841,76 @@ function withFullStop(text: string): string {
 }
 
 /*
+ * WHAT A DELETE SAYS BESIDES THE RECORD, AND ITS FLAGS (#9949)
+ *
+ * `delete` takes the record's ID and nothing else, but for a record whose
+ * delete says what becomes of something that depends on it
+ * (DeleteChoices.ts): a custom role that workflows run as is deleted only
+ * by a delete that says what they run as instead. Each such choice is a
+ * flag of the resource's `delete`, named for its key in the delete's
+ * miscDataProps as a field's flag is for its column - workflowsRunAs is
+ * --workflows-run-as. On `delete` a flag can only be what the delete says,
+ * so it needs no "on delete" of its own, as Terraform's attribute beside
+ * the resource's fields does (workflows_run_as_on_delete).
+ */
+export interface CliDeleteChoiceFlag {
+  // Its key in the delete's miscDataProps: workflowsRunAs.
+  key: string;
+  flag: string;
+  // What it takes, as its help writes it: <value>, <id>.
+  valueName: string;
+  // What it is, the other choices named by their flags.
+  description: string;
+  // The values it takes; none for the ID of a record.
+  values?: ReadonlyArray<string> | undefined;
+  // The table of the record an ID names: CustomRole.
+  relatedTableName?: string | undefined;
+  // The flag it goes with, and that flag's value: given only then, and needed then.
+  requiredWith?: { flag: string; value: string } | undefined;
+}
+
+// A delete choice's flag: workflowsRunAs -> --workflows-run-as.
+export function getCliDeleteChoiceFlagName(key: string): string {
+  return toCliFlag(key);
+}
+
+function getDeleteChoiceValueName(choice: DeleteChoice): string {
+  if (choice.values) {
+    return "<value>";
+  }
+
+  return choice.relatedTableName ? "<id>" : "<text>";
+}
+
+// The flags a delete of a record of `tableName` takes; none for most tables.
+export function getCliDeleteChoiceFlags(
+  tableName: string | null | undefined,
+): Array<CliDeleteChoiceFlag> {
+  const choices: DeleteChoicesOfTable | null = getDeleteChoices(tableName);
+
+  if (!choices) {
+    return [];
+  }
+
+  return choices.choices.map((choice: DeleteChoice): CliDeleteChoiceFlag => {
+    return {
+      key: choice.key,
+      flag: getCliDeleteChoiceFlagName(choice.key),
+      valueName: getDeleteChoiceValueName(choice),
+      description: choice.describe(getCliDeleteChoiceFlagName),
+      values: choice.values,
+      relatedTableName: choice.relatedTableName,
+      requiredWith: choice.requiredWith
+        ? {
+            flag: getCliDeleteChoiceFlagName(choice.requiredWith.key),
+            value: choice.requiredWith.value,
+          }
+        : undefined,
+    };
+  });
+}
+
+/*
  * VALUES
  */
 
@@ -967,7 +1060,33 @@ export function parseCliFieldValue(
         return raw.trim();
       }
 
+      if (flag.columnType === TableColumnType.Permission) {
+        return parseCliPermission(raw);
+      }
+
       return raw;
+  }
+}
+
+/*
+ * A permission flag (--permission) takes the permission's key, such as
+ * IncidentMember. It took JSON until #10300 - the API spec documented a
+ * permission as an object - so scripts and the Developer pages wrote
+ * --permission '"IncidentMember"': the key as a JSON string, quotes and
+ * all, which is still read as the key. Any other text is sent as it is,
+ * for the API to take or refuse ("OneUptime has no permission called ...").
+ */
+export function parseCliPermission(raw: string): string {
+  if (!raw.trim().startsWith('"')) {
+    return raw;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+
+    return typeof parsed === "string" ? parsed : raw;
+  } catch {
+    return raw;
   }
 }
 

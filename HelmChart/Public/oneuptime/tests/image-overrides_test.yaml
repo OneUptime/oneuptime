@@ -216,7 +216,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ^(postgres:latest|valkey/valkey:9\.1-alpine)$
+          pattern: ^(postgres:15|valkey/valkey:9\.1-alpine)$
 
   - it: keeps the bundled images as they were when nothing replaces them (valkey-statefulset)
     templates:
@@ -227,7 +227,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: ^(postgres:latest|valkey/valkey:9\.1-alpine)$
+          pattern: ^(postgres:15|valkey/valkey:9\.1-alpine)$
 
   - it: replaces the pgbouncer and kubectl images
     templates:
@@ -328,4 +328,10 @@ tests:
     set:
       image.overrides.app.tag: 14.0.74
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/image/overrides/app': 'oneOf' failed, none matched
+              - at '/image/overrides/app': got object, want null or string
+              - at '/image/overrides/app': missing property 'repository'

@@ -189,9 +189,9 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On-Call Policy Schedule",
+    title: "On-Call Schedule",
     description:
-      "Relation to On-Call Policy Schedule where this escalation rule belongs.",
+      "Relation to On-Call Schedule where this escalation rule belongs.",
   })
   @ManyToOne(
     () => {
@@ -233,7 +233,7 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
-    title: "On-Call Policy Schedule ID",
+    title: "On-Call Schedule ID",
     description: "ID of the on-call schedule the layer is in",
   })
   @Column({
@@ -399,70 +399,6 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyScheduleLayer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyScheduleLayer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -496,7 +432,7 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Order",
     description:
-      "Order / Priority of this layer. Lower the number, higher the priority.",
+      "This layer's priority in its schedule: the lower the number, the higher the priority. Layers that share a number are ranked in the order of their IDs. Setting it places this layer and moves no other, so a configuration that numbers every layer of a schedule ends up exactly as written. Left out when you create a layer, it goes below the schedule's last layer.",
   })
   @Column({
     type: ColumnType.Number,
@@ -674,7 +610,7 @@ export default class OnCallDutyPolicyScheduleLayer extends BaseModel {
   @Column({
     nullable: false,
     type: ColumnType.JSON,
-    default: RestrictionTimes.getDefault().toJSON(),
+    default: RestrictionTimes.getDefault().toDatabaseJSON(),
     transformer: RestrictionTimes.getDatabaseTransformer(),
   })
   public restrictionTimes?: RestrictionTimes = undefined;

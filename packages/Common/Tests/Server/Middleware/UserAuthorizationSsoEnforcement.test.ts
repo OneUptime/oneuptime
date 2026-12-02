@@ -6,7 +6,7 @@ import EnterpriseEdition from "../../../Server/Enterprise/EnterpriseEdition";
 import { ExpressRequest } from "../../../Server/Utils/Express";
 import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Dictionary from "../../../Types/Dictionary";
-import BadDataException from "../../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
 import SsoAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
 import TenantNotFoundException from "../../../Types/Exception/TenantNotFoundException";
 import ObjectID from "../../../Types/ObjectID";
@@ -21,6 +21,7 @@ import FakeEnterpriseModule, {
 } from "../Enterprise/FakeEnterpriseModule";
 import { setTestBillingEnabled } from "../Enterprise/TestBillingFlag";
 import { getJestSpyOn } from "../../Spy";
+import { answerMultiTenantReadsProjectByProject } from "../TestingUtils/MultiTenantReads";
 import {
   afterEach,
   beforeEach,
@@ -151,10 +152,12 @@ const resolveMulti: (
   );
 };
 
-const defaultPermission: (id: ObjectID) => UserTenantAccessPermission = (
+const ssoSignInAwaitedPermission: (
+  id: ObjectID,
+) => UserTenantAccessPermission = (
   id: ObjectID,
 ): UserTenantAccessPermission => {
-  return UserPermissionUtil.getDefaultUserTenantAccessPermission(id);
+  return UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(id);
 };
 
 describe("UserMiddleware enforces SSO requirements in every edition", () => {
@@ -178,6 +181,8 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
       AccessTokenService,
       "getUserTenantAccessPermission",
     ).mockResolvedValue(tenantPermission);
+    // The multi-tenant path's reads, answered through the lookup above.
+    answerMultiTenantReadsProjectByProject();
     // No SSO token on the request unless a test says otherwise.
     ssoSatisfied = getJestSpyOn(
       UserMiddleware,
@@ -305,7 +310,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
 
       test("an unknown project is refused as TenantNotFound", async () => {
         projectRequireSso.mockRejectedValue(
-          new BadDataException("Project not found"),
+          new ProjectGoneException(projectId.toString()),
         );
 
         await expect(resolveSingle()).rejects.toThrow(
@@ -352,7 +357,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
         projectRequireSso.mockImplementation(
           async (id: ObjectID): Promise<boolean> => {
             if (id.toString() === projectId.toString()) {
-              throw new BadDataException("Project not found");
+              throw new ProjectGoneException(id.toString());
             }
             return false;
           },
@@ -373,11 +378,12 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
           expect.anything(),
         );
 
-        // Under the instance-wide requirement too: left out, not handed the default permission.
+        // Under the instance-wide requirement too: left out, not handed the SSO marker.
         globalRequireSso.mockResolvedValue(true);
 
         expect(await resolveMulti()).toEqual({
-          [otherProjectId.toString()]: defaultPermission(otherProjectId),
+          [otherProjectId.toString()]:
+            ssoSignInAwaitedPermission(otherProjectId),
         });
       });
 
@@ -441,7 +447,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
         expect(ssoSatisfied).not.toHaveBeenCalled();
       });
 
-      test("the multi-tenant path hands SSO-required projects the default permission only", async () => {
+      test("the multi-tenant path hands SSO-required projects the SSO marker alone (#11653)", async () => {
         projectRequireSso.mockImplementation(
           async (id: ObjectID): Promise<boolean> => {
             return id.toString() === projectId.toString();
@@ -452,7 +458,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
           await resolveMulti();
 
         expect(result?.[projectId.toString()]).toEqual(
-          defaultPermission(projectId),
+          ssoSignInAwaitedPermission(projectId),
         );
         expect(result?.[otherProjectId.toString()]).toBe(tenantPermission);
       });
@@ -464,8 +470,9 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
           await resolveMulti();
 
         expect(result).toEqual({
-          [projectId.toString()]: defaultPermission(projectId),
-          [otherProjectId.toString()]: defaultPermission(otherProjectId),
+          [projectId.toString()]: ssoSignInAwaitedPermission(projectId),
+          [otherProjectId.toString()]:
+            ssoSignInAwaitedPermission(otherProjectId),
         });
       });
 
@@ -483,7 +490,8 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
         expect(globalRequireSso).not.toHaveBeenCalled();
         expect(result).toEqual({
           [projectId.toString()]: tenantPermission,
-          [otherProjectId.toString()]: defaultPermission(otherProjectId),
+          [otherProjectId.toString()]:
+            ssoSignInAwaitedPermission(otherProjectId),
         });
       });
 
@@ -548,7 +556,7 @@ describe("UserMiddleware enforces SSO requirements in every edition", () => {
         new SsoAuthorizationException(),
       );
       expect((await resolveMulti())?.[projectId.toString()]).toEqual(
-        defaultPermission(projectId),
+        ssoSignInAwaitedPermission(projectId),
       );
     });
 

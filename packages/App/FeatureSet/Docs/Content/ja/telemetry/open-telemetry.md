@@ -36,7 +36,7 @@ flowchart TB
 
 ## 始める前に
 
-- 取り込みキーを作成できる OneUptime プロジェクト。プロジェクトのオーナーと管理者、および **Create Telemetry Ingestion Key** 権限を持つユーザーが作成できます。
+- 取り込みキーを作成できる OneUptime プロジェクト。プロジェクト所有者とプロジェクト管理者、および Create Ingestion Key 権限を持つユーザーが作成できます。
 - OpenTelemetry SDK を追加できるアプリケーション、または OpenTelemetry Collector。
 - アプリケーションまたは Collector から `oneuptime.com` (またはセルフホストの OneUptime ホスト) への送信方向の HTTPS (ポート 443)。
 
@@ -52,7 +52,7 @@ flowchart TB
 2. サイドメニューで **テレメトリと APM** を開き、**取り込みキー** を選びます。
 3. **取り込みキーを作成** をクリックします。ダイアログには名前が入力され、アプリケーションや Collector が送信に使うキーの種類 **サーバー** が選ばれています。必要なら名前を変更し、**取り込みキーを作成** をクリックします。
 
-![プロジェクト設定のテレメトリ取り込みキーのページ](/docs/static/images/TelemetryIngestionKeys.png)
+![「取り込みキー」の一覧。「取り込みキーを作成」を枠で囲んでいます](screen:ingestion-keys)
 
 新しいキーは専用のページで開きます。その **シークレットキー** をコピーしてください。これが `x-oneuptime-token` として送るトークンです。
 
@@ -89,9 +89,9 @@ export OTEL_SERVICE_NAME="my-service"
 SDK、自動計装、OTLP/HTTP エクスポーターをインストールします。
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 SDK を専用のファイルで作成します。
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ HTTP では、シグナルごとにエンドポイントの下に専用のパス
 | ログ | `https://oneuptime.com/otlp/v1/logs` |
 | プロファイル | `https://oneuptime.com/otlp/v1/profiles` |
 
-継続的プロファイリングでは、ほとんどのプロファイラーが代わりに Pyroscope 互換のエンドポイントに送ります。[継続的プロファイリング](/docs/telemetry/profiles)を参照してください。OTLP のプロファイルをエクスポートする Collector は、エクスポーターの `profiles_endpoint` を `https://oneuptime.com/otlp/v1/profiles` に設定する必要があります。既定では、OneUptime が提供していない開発用のパスにプロファイルを送るためです。
+継続的プロファイリングでは、ほとんどのプロファイラーが代わりに Pyroscope 互換のエンドポイントに送ります。[プロファイル](/docs/telemetry/profiles)を参照してください。OTLP のプロファイルをエクスポートする Collector は、エクスポーターの `profiles_endpoint` を `https://oneuptime.com/otlp/v1/profiles` に設定する必要があります。既定では、OneUptime が提供していない開発用のパスにプロファイルを送るためです。
 
 ### gRPC 上の OTLP
 
@@ -387,7 +389,7 @@ OneUptime はデータをキューに入れた時点でエクスポートに応�
 | `413` | — | リクエストがサイズ制限を超えています。 | バッチを小さくして送ります。 |
 | `415` | — | サポートされていない `Content-Encoding` です。 | `gzip`、`deflate`、`zstd` のいずれかを使うか、圧縮しないで送ります。 |
 | `422` | `PERMISSION_DENIED` | キーが無効化されているか、許可されたオリジンの外で使われたブラウザーキーです。 | キーを再び有効にするか、サーバーキーで送ります。 |
-| `429` | — | キーの **1 分あたりのリクエスト数の上限** に達しました。 | まずは何もしません。エクスポーターは `Retry-After` の時間が過ぎると再試行します。繰り返し起きる場合は上限を引き上げます。 |
+| `429` | `RESOURCE_EXHAUSTED` | キーの **1 分あたりのリクエスト数の上限** に達しました。 | まずは何もしません。エクスポーターは `Retry-After` の時間が過ぎると再試行します。繰り返し起きる場合は上限を引き上げます。 |
 | `503` | `UNAVAILABLE` | OneUptime の起動中か、取り込みキューを利用できません。 | 不要です。OTLP エクスポーターは `503` を自動で再試行します。 |
 
 `401`、`402`、`413`、`415`、`422` は OTLP エクスポーターにとって恒久的なエラーです。エクスポーターは再試行せず、バッチを破棄してエラーをログに記録します。

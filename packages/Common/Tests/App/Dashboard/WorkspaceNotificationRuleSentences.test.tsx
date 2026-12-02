@@ -52,10 +52,12 @@ import {
   CHANNEL_RECORD_EVENT_TYPES,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleOwnChannel";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
+import SloErrorBudgetPolicyChange from "../../../Types/ServiceLevelObjective/SloErrorBudgetPolicyChange";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import NotificationRuleInvites from "../../../Types/Workspace/NotificationRules/NotificationRuleInvites";
 import {
   ConditionType,
+  getCheckOnLabel,
   NotificationRuleConditionCheckOn,
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleCondition";
 import IncidentNotificationRule from "../../../Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
@@ -65,30 +67,14 @@ import {
   getTemplatePlaceholders,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const DASHBOARD: string = path.resolve(
   __dirname,
   "../../../../App/FeatureSet/Dashboard",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 function readJson<T>(file: string): T {
   return JSON.parse(fs.readFileSync(path.join(DASHBOARD, file), "utf8")) as T;
@@ -398,7 +384,7 @@ describe("the sentences that say what a rule does", () => {
     ],
     [
       NotificationRuleEventType.ScheduledMaintenance,
-      "Creates a channel like #sm-42 for each scheduled maintenance event.",
+      "Creates a channel like #sm-42 for each maintenance event.",
       "Invites owners as they are added.",
       "Archives the channel when the event is completed.",
     ],
@@ -549,6 +535,88 @@ describe("the sentences that say what a rule does", () => {
     ).toBe("Pick where this rule posts: existing channels, chats, or both.");
   });
 
+  /*
+   * An SLO gets no channel of its own either
+   * (ServiceLevelObjectiveNotificationRule): the changes of its error budget
+   * policy are posted to channels and chats people have, and its rule says
+   * only that.
+   */
+  test("an SLO rule says only where it posts, whatever channel switches it holds", () => {
+    expect(
+      canRuleCreateChannel(NotificationRuleEventType.ServiceLevelObjective),
+    ).toBe(false);
+
+    expect(
+      sentences({
+        eventType: NotificationRuleEventType.ServiceLevelObjective,
+        exampleChannelName: "#slo",
+        rule: rule({
+          shouldCreateNewChannel: true,
+          shouldInviteOwnersToNewChannel: true,
+          archiveChannelAutomatically: true,
+          shouldPostToExistingChannel: true,
+          existingChannelNames: "#sre, #releases",
+        }),
+      }),
+    ).toEqual(["Posts updates in #sre and #releases."]);
+
+    expect(
+      sentences({
+        eventType: NotificationRuleEventType.ServiceLevelObjective,
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        chatNames: ["Release managers"],
+        rule: rule({
+          shouldPostToExistingChat: true,
+          existingChatIds: ["chat-1"],
+        }),
+      }),
+    ).toEqual(["Posts updates in the chat Release managers."]);
+
+    expect(
+      Copy.getNotificationRuleDestinationDescription({
+        eventType: NotificationRuleEventType.ServiceLevelObjective,
+        workspaceType: WorkspaceType.MicrosoftTeams,
+      }),
+    ).toBe("The channels and chats the rule posts in.");
+    expect(
+      Copy.getNothingChosenSentence({
+        eventType: NotificationRuleEventType.ServiceLevelObjective,
+        workspaceType: WorkspaceType.Slack,
+      }),
+    ).toBe("Name the channels this rule posts in.");
+  });
+
+  test("an SLO rule is named, its records counted and its card titled in its own words", () => {
+    const slo: NotificationRuleEventType =
+      NotificationRuleEventType.ServiceLevelObjective;
+
+    expect(Copy.NOTIFICATION_RULE_CONDITIONS_TITLES[slo]).toBe("Which SLOs");
+    // Status changes only for a rule that picks them (#6596).
+    expect(Copy.NOTIFICATION_RULE_CONDITIONS_DESCRIPTIONS[slo]).toBe(
+      "Conditions are checked each time an SLO's error budget policy changes, and, for a rule with an SLO Status Change condition, each time its status changes.",
+    );
+    expect(Copy.APPLIES_TO_ALL_ANSWERS[slo]).toBe("All SLOs");
+    expect(Copy.APPLIES_TO_MATCHING_ANSWERS[slo]).toBe(
+      "Only SLOs that match conditions",
+    );
+    expect(Copy.NO_CONDITIONS_SENTENCES[slo]).toBe("Every SLO.");
+    expect(Copy.RULE_SINGULAR_NAMES[slo]).toBe("SLO Notification Rule");
+    expect(Copy.RULE_PLURAL_NAMES[slo]).toBe("SLO Notification Rules");
+    expect(Copy.NOTIFICATION_RULES_CARD_DESCRIPTIONS[slo]).toBe(
+      "Each rule picks the SLOs it is for, then posts to channels you have when an SLO's error budget policy changes, and, if the rule picks them, when its status changes.",
+    );
+    // The only kind of rule on the SLOs' Slack and Microsoft Teams pages.
+    expect(Copy.getNotificationRulesCardTitle(slo)).toBe(
+      Copy.NOTIFICATION_RULES_CARD_TITLE,
+    );
+  });
+
+  test("the changes an SLO rule can pick are listed to translate, as the enum holds them", () => {
+    expect([...Copy.ERROR_BUDGET_POLICY_CHANGE_WORDS]).toEqual(
+      Object.values(SloErrorBudgetPolicyChange),
+    );
+  });
+
   test("a hunt rule is named, its records counted and its card titled in its own words", () => {
     expect(
       Copy.NOTIFICATION_RULE_CONDITIONS_TITLES[
@@ -664,7 +732,7 @@ describe("the sentences that say what a rule does", () => {
         NotificationRuleEventType.SecurityCase
       ],
     ).toBe(
-      "Each rule picks the security cases it is for, then posts to channels you have when a case opens, is assigned or has a playbook step waiting for approval.",
+      "Each rule picks the security cases it is for and the notices it posts to channels you have: new and raised cases, assignments, approvals needed and response targets.",
     );
     // It never offers a channel of its own.
     expect(
@@ -706,12 +774,12 @@ describe("the sentences that say what a rule does", () => {
         NotificationRuleEventType.SecurityCase
       ],
     ).toBe(
-      "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, or has a playbook step waiting for approval.",
+      "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, has a playbook step waiting for approval, or is about to miss a response target.",
     );
   });
 
   // The words about a channel of the record's own: only where it can have one.
-  test("every kind of record a rule can create a channel for has the words of that channel, and a security case and a hunt have none", () => {
+  test("every kind of record a rule can create a channel for has the words of that channel, and a security case, a hunt and an SLO have none", () => {
     const channelMaps: Array<Readonly<Record<string, string>>> = [
       Copy.CREATE_CHANNEL_TITLES,
       Copy.CREATE_CHANNEL_DESCRIPTIONS,
@@ -725,7 +793,8 @@ describe("the sentences that say what a rule does", () => {
       ALL_EVENT_TYPES.filter((eventType: NotificationRuleEventType) => {
         return (
           eventType !== NotificationRuleEventType.SecurityCase &&
-          eventType !== NotificationRuleEventType.SecurityHunt
+          eventType !== NotificationRuleEventType.SecurityHunt &&
+          eventType !== NotificationRuleEventType.ServiceLevelObjective
         );
       }).sort(),
     );
@@ -741,6 +810,9 @@ describe("the sentences that say what a rule does", () => {
 
       expect(map[NotificationRuleEventType.SecurityCase]).toBeUndefined();
       expect(map[NotificationRuleEventType.SecurityHunt]).toBeUndefined();
+      expect(
+        map[NotificationRuleEventType.ServiceLevelObjective],
+      ).toBeUndefined();
     }
   });
 
@@ -755,11 +827,12 @@ describe("the sentences that say what a rule does", () => {
       [NotificationRuleEventType.IncidentEpisode]: "All incident episodes",
       [NotificationRuleEventType.AlertEpisode]: "All alert episodes",
       [NotificationRuleEventType.ScheduledMaintenance]:
-        "All scheduled maintenance events",
+        "All maintenance events",
       [NotificationRuleEventType.Monitor]: "All monitors",
       [NotificationRuleEventType.OnCallDutyPolicy]: "All on-call policies",
       [NotificationRuleEventType.SecurityCase]: "All security cases",
       [NotificationRuleEventType.SecurityHunt]: "All hunts",
+      [NotificationRuleEventType.ServiceLevelObjective]: "All SLOs",
     });
 
     for (const eventType of ALL_EVENT_TYPES) {
@@ -771,10 +844,10 @@ describe("the sentences that say what a rule does", () => {
       expect(Copy.APPLIES_TO_MATCHING_ANSWERS[eventType]).toBe(
         `Only ${records} that match conditions`,
       );
-      // "Which incidents" is the question; these are its answers.
+      // "Which incidents" is the question; these are its answers ("Which SLOs").
       expect(
         Copy.NOTIFICATION_RULE_CONDITIONS_TITLES[eventType].toLowerCase(),
-      ).toBe(`which ${records}`);
+      ).toBe(`which ${records}`.toLowerCase());
     }
   });
 });
@@ -792,7 +865,9 @@ describe("the sentences that say what a rule does", () => {
 describe("the words of a rule's conditions", () => {
   test("every field a condition can check, and every way it compares, is listed", () => {
     expect([...Copy.CONDITION_FIELD_WORDS].sort()).toEqual(
-      Object.values(NotificationRuleConditionCheckOn).sort(),
+      Object.values(NotificationRuleConditionCheckOn)
+        .map(getCheckOnLabel)
+        .sort(),
     );
     expect([...Copy.CONDITION_OPERATOR_WORDS].sort()).toEqual(
       Object.values(ConditionType).sort(),
@@ -810,9 +885,40 @@ describe("the words of a rule's conditions", () => {
     ).toBe("Vorfallsstatus");
     expect(
       german.translateText(
-        NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        getCheckOnLabel(
+          NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        ),
       ),
     ).toBe("Beschriftungen der Bereitschaftsrichtlinie");
+  });
+
+  /*
+   * The on-call fields keep the value a saved rule matches on, from when
+   * the product was "On Call Duty", and are shown by the product's name
+   * now (#6817): the dropdown and the card never draw the old words.
+   */
+  test("a field stored under the old on-call name is shown as On-Call", () => {
+    expect(NotificationRuleConditionCheckOn.OnCallDutyPolicyName).toBe(
+      "On Call Duty Policy Name",
+    );
+    expect(
+      getCheckOnLabel(NotificationRuleConditionCheckOn.OnCallDutyPolicyName),
+    ).toBe("On-Call Policy Name");
+    expect(
+      getCheckOnLabel(
+        NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription,
+      ),
+    ).toBe("On-Call Policy Description");
+    expect(
+      getCheckOnLabel(NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels),
+    ).toBe("On-Call Policy Labels");
+    expect(
+      getCheckOnLabel(NotificationRuleConditionCheckOn.IncidentState),
+    ).toBe("Incident State");
+
+    for (const checkOn of Object.values(NotificationRuleConditionCheckOn)) {
+      expect(getCheckOnLabel(checkOn)).not.toMatch(/On Call Duty/);
+    }
   });
 });
 

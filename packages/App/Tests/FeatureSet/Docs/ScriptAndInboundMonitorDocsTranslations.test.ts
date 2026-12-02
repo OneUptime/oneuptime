@@ -22,6 +22,7 @@ import {
   strayMarkers,
   tableShape,
 } from "./DocsTranslationChecks";
+import { pathWithArrows } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -40,17 +41,18 @@ import path from "path";
  *     language's Dashboard locale, Persian included, as on the other monitor
  *     pages (drawnActionLabel). Menu paths ("A → B → C") are drawn segment by
  *     segment.
- *   - The criteria filters and a few of their conditions (Result Value, SQL
- *     Is Online, Not Recieved In Minutes, Evaluates To True), the type
- *     picker's categories (Synthetic Monitoring, Inbound Monitoring), the
- *     Custom JavaScript Code type and the status page providers have no
- *     Dashboard locale key: every language's Dashboard shows them in
- *     English, so every translation names them in English
+ *   - The database type and driver, the browser a new monitor starts on,
+ *     the HTTP methods, the inbound email provider and the status page
+ *     providers have no Dashboard locale key: every language's Dashboard
+ *     shows them in English, so every translation names them in English
  *     (SHOWN_IN_ENGLISH). When the Dashboard gains a key for one, a test
  *     below fails until the pages name it as drawn. The text and number
  *     conditions (Equal To, Not Contains, Is Empty) gained theirs in
- *     adc8421a1b: they are labels now, drawn like any other
- *     (DocsCriteriaConditions holds every page to them).
+ *     adc8421a1b, and the criteria filters and the rest of their
+ *     conditions (Result Value, SQL Is Online, Email Received, Not Recieved
+ *     In Minutes, Evaluates To True) theirs in 31eadaee92e, worded in every
+ *     language in f155e8e0998: they are labels now, drawn like any other
+ *     (DocsCriteriaConditions holds every page to the conditions).
  *   - The Admin Dashboard's own locale draws the one Admin Dashboard setting
  *     the Incoming Email page names (ADMIN_DASHBOARD_LABELS).
  *
@@ -103,22 +105,13 @@ const PAGE_NAMES: Array<string> = PAGES.map((entry: TranslatedPage): string => {
   return entry.page;
 });
 
-// The two time conditions of Incoming Request and Email Received, spelled as the form spells them.
-const RECEIVED_CONDITIONS_IN_ENGLISH: Array<string> = [
-  "Recieved In Minutes",
-  "Not Recieved In Minutes",
-];
-
 /*
  * Bold names every language's Dashboard shows in English, because its
  * locale has no key for them, by page. A translation keeps each one bold and
- * in English, so the reader finds it as the screen shows it.
+ * in English, so the reader finds it as the screen shows it. The Custom Code
+ * page has none: its one, the Result Value filter, is a label now.
  */
 const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
-  [CUSTOM_CODE_MONITOR]: [
-    // The criteria filter (CheckOn).
-    "Result Value",
-  ],
   [SQL_MONITOR]: [
     /*
      * The Database Type dropdown's options. PostgreSQL and MySQL are
@@ -127,37 +120,17 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "Microsoft SQL Server",
     // The driver the official probe image ships, by its registered name.
     "ODBC Driver 18",
-    "SQL Is Online",
-    "SQL Query Row Count",
-    "SQL Query Scalar Value",
-    "SQL Query Execution Time (in ms)",
-    "SQL Query Error",
-    "JavaScript Expression",
   ],
   [SYNTHETIC_MONITOR]: [
-    "Result Value",
-    "Screen Size",
     // The Browser Type list's option a new monitor starts on (BrowserType).
     "Chromium",
   ],
   [INCOMING_REQUEST_MONITOR]: [
-    ...RECEIVED_CONDITIONS_IN_ENGLISH,
-    "Request Header",
-    "Request Header Value",
-    "JavaScript Expression",
-    "Evaluates To True",
     // The HTTP methods the heartbeat URL accepts.
     "GET",
     "POST",
   ],
   [INCOMING_EMAIL_MONITOR]: [
-    "Email Received",
-    ...RECEIVED_CONDITIONS_IN_ENGLISH,
-    "Email From Address",
-    "Email Body",
-    "Email To Address",
-    "JavaScript Expression",
-    "Evaluates To True",
     // The inbound email provider, by its product name.
     "SendGrid Inbound Parse",
   ],
@@ -168,11 +141,6 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "OneUptime Status Page",
     "RSS",
     "Atom",
-    "External Status Page Is Online",
-    "External Status Page Overall Status",
-    "External Status Page Component Status",
-    "External Status Page Active Incidents",
-    "External Status Page Response Time (in ms)",
   ],
 };
 
@@ -183,6 +151,16 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
  * English; "Resend" and "Test" are also OneUptime labels, by coincidence.
  */
 const THIRD_PARTY_IN_ENGLISH: Record<string, Array<string>> = {
+  [INCOMING_REQUEST_MONITOR]: [
+    // The Amazon SNS console's button and status (#7723).
+    "Create subscription",
+    "Pending confirmation",
+    "Request confirmation",
+    // The Azure portal's event schemas and endpoint type.
+    "Event Grid Schema",
+    "Cloud Event Schema v1.0",
+    "Web Hook",
+  ],
   [INCOMING_EMAIL_MONITOR]: ["Resend", "Test", "Confirm subscription"],
 };
 
@@ -205,8 +183,17 @@ const PROSE: Record<string, Array<string>> = {
    * reads badly in a sentence.
    */
   [CUSTOM_CODE_MONITOR]: ["probe"],
-  // The probe's operating system, a row of the Windows Integrated Authentication table.
-  [SQL_MONITOR]: ["probe", "Windows"],
+  [SQL_MONITOR]: [
+    "probe",
+    // The probe's operating system, a row of the Windows Integrated Authentication table.
+    "Windows",
+    /*
+     * A control's lead in the Security model table. The Template sync
+     * settings card names its field Statement timeout too (#7546); the
+     * form's label the page names is Statement Timeout (ms).
+     */
+    "Statement timeout",
+  ],
   [SYNTHETIC_MONITOR]: ["probe"],
   /*
    * "taken from the **first** matching element" and "Put the dead-man's
@@ -234,7 +221,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Least-privilege database user",
     "Read-only execution",
     "Single-statement, allow-listed queries",
-    "Statement timeout",
     "Bounded rows",
     "Credential redaction",
     "read-only database user",
@@ -257,6 +243,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Use POST with `Content-Type: application/json`",
     "Don't mix the two jobs on one monitor",
     "Monitor the monitor",
+    "Keep an event receiver checked during incidents",
   ],
   [INCOMING_EMAIL_MONITOR]: [
     "The old address stops working immediately",
@@ -777,11 +764,12 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = menuPaths(english)
         .map((segments: Array<string>): string => {
-          return segments
-            .map((segment: string): string => {
+          return pathWithArrows(
+            segments.map((segment: string): string => {
               return drawnActionLabel(language, segment);
-            })
-            .join(PATH_SEPARATOR);
+            }),
+            language,
+          );
         })
         .filter((localized: string): boolean => {
           return !translated.includes(`**${localized}**`);
@@ -931,7 +919,7 @@ describe("the helpers, on these pages' shapes", () => {
       "Monitor Log Retention (Days)",
     );
     expect(adminDashboardLabel("da", "Monitor Log Retention (Days)")).toBe(
-      "Opbevaring af overvågningslogfiler (dage)",
+      "Opbevaring af monitorlogfiler (dage)",
     );
     expect(isActionLabel("Monitor Log Retention (Days)")).toBe(false);
   });

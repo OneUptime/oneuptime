@@ -33,7 +33,7 @@ import {
   INCIDENT_NOTE_TEMPLATE_VARIABLES,
   IncidentNoteTemplateVariableInfo,
 } from "Common/Utils/Incident/IncidentNoteTemplateVariables";
-import { drawnActionLabel } from "./DocsDashboardLabels";
+import { drawnActionLabel, drawnDashboardLabel } from "./DocsDashboardLabels";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -393,7 +393,7 @@ describe("incident custom fields docs", () => {
           expect({ language: language, name: name, quoted: true }).toEqual({
             language: language,
             name: name,
-            quoted: names.has(name),
+            quoted: names.has(drawnActionLabel(language, name)),
           });
         }
       },
@@ -460,6 +460,13 @@ describe("incident custom fields docs", () => {
             ? "Leave `sort_order` out and a new field goes to the end of the list."
             : "اگر `sort_order` را ننویسید، فیلد تازه به انتهای فهرست می‌رود.",
         );
+        // A number given is kept, and moves no other field (issue #9609).
+        expect(terraform).toContain(
+          language === "en"
+            ? "A number you give is kept as you wrote it, and no other field moves for it, even when another field already has it"
+            : "شماره‌ای که می‌دهید همان‌طور که نوشته‌اید می‌ماند و هیچ فیلد دیگری برایش جابه‌جا نمی‌شود",
+        );
+        expect(terraform).not.toContain("takes that place");
       },
     );
 
@@ -476,7 +483,7 @@ describe("incident custom fields docs", () => {
         expect(incidentTypes).toEqual(
           Object.values(CUSTOM_FIELD_TYPE_LABELS).map(
             (label: string): string => {
-              return `**${label}**`;
+              return `**${drawnActionLabel(language, label)}**`;
             },
           ),
         );
@@ -1045,22 +1052,54 @@ describe("incident custom fields docs", () => {
       expect(INCIDENT_EVENT_TYPES).toHaveLength(5);
     });
 
+    /*
+     * Each event type under the name its language's template form draws it
+     * by (the Persian page names them in Persian, as the Persian Dashboard
+     * does), so a bold name that is any event type's counts, and exactly the
+     * incident ones must be there.
+     */
     test.each(LANGUAGES)(
-      "%s: names exactly the event types that offer the incident variables",
+      "%s: names exactly the event types that offer the incident variables, as its Dashboard draws them",
       (language: string) => {
         const section: string = sectionOf(
           readPage(SUBSCRIBERS_PAGE, language),
           INCIDENT_VARIABLES_SUBSECTION[language] as string,
         );
-        const named: Array<string> = Array.from(boldText(section)).filter(
-          (name: string): boolean => {
-            return name.startsWith("Subscriber ");
-          },
+        const eventTypeByDrawnName: Map<
+          string,
+          StatusPageSubscriberNotificationEventType
+        > = new Map(
+          Object.values(StatusPageSubscriberNotificationEventType).map(
+            (
+              eventType: StatusPageSubscriberNotificationEventType,
+            ): [string, StatusPageSubscriberNotificationEventType] => {
+              return [drawnDashboardLabel(language, eventType), eventType];
+            },
+          ),
         );
+        const named: Array<StatusPageSubscriberNotificationEventType> =
+          Array.from(boldText(section))
+            .filter((name: string): boolean => {
+              return eventTypeByDrawnName.has(name);
+            })
+            .map((name: string): StatusPageSubscriberNotificationEventType => {
+              return eventTypeByDrawnName.get(name)!;
+            });
 
         expect(named.sort()).toEqual([...INCIDENT_EVENT_TYPES].sort());
       },
     );
+
+    test("the Persian Dashboard draws every incident event type in its own words", () => {
+      for (const eventType of INCIDENT_EVENT_TYPES) {
+        const drawn: string = drawnDashboardLabel("fa", eventType);
+
+        expect({ eventType, translated: drawn !== eventType }).toEqual({
+          eventType,
+          translated: true,
+        });
+      }
+    });
 
     test.each(LANGUAGES)(
       "%s: lists the variables those event types offer on top of the others",
@@ -1198,6 +1237,11 @@ describe("incident custom fields docs", () => {
 
         expect(needs.has(PlanType.Scale)).toBe(true);
         expect(needs.has(PlanType.Growth)).toBe(true);
+        /*
+         * A plan's name is written as the Dashboard shows it in every
+         * language, as on the invoice - Persian included, although its
+         * locale has a word for growth.
+         */
         expect(
           boldText(readPage(DECLARING_PAGE, language)).has(PlanType.Growth),
         ).toBe(true);
@@ -1395,7 +1439,12 @@ describe("incident custom fields docs", () => {
       );
     });
 
-    test("quotes only on-screen names the English section quotes too", () => {
+    /*
+     * The section names the Dashboard as the Persian Dashboard draws it
+     * (#7100): a name it quotes in Latin letters is one the English
+     * section quotes too, and one the Persian Dashboard draws that way.
+     */
+    test("quotes in Latin letters only names the Persian Dashboard draws that way", () => {
       const english: Set<string> = boldText(
         sectionOf(
           readPage(SETTINGS_PAGE, "en"),
@@ -1413,12 +1462,11 @@ describe("incident custom fields docs", () => {
         return !PERSIAN_LETTER.test(name);
       });
 
-      expect(untranslated.length).toBeGreaterThan(10);
-
       for (const name of untranslated) {
-        expect({ name: name, inEnglish: true }).toEqual({
+        expect({ name: name, inEnglish: true, drawnSo: true }).toEqual({
           name: name,
           inEnglish: english.has(name),
+          drawnSo: drawnActionLabel("fa", name) === name,
         });
       }
     });

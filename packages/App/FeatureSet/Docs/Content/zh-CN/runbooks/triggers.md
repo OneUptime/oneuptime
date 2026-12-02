@@ -1,6 +1,6 @@
 # Runbook 触发器
 
-Runbook 可以自动启动：按计划，或在其他工具调用它的 Webhook URL 时。计划适合例行工作，例如每晚清理或每周检查证书；Webhook 适合从告警系统、CI 流水线或脚本启动 Runbook。两者都在 Runbook 的 **触发器** 页面设置。
+Runbook 可以自动启动：按计划，或在其他工具调用它的 Webhook URL 时。计划适合例行工作，例如每晚清理或每周检查证书；Webhook 适合从警报系统、CI 流水线或脚本启动 Runbook。两者都在 Runbook 的 **触发器** 页面设置。
 
 :::cards
 - [按计划运行](#按计划运行): 每隔几分钟、每天、每周的某几天，或使用 cron 表达式。
@@ -24,7 +24,7 @@ flowchart TB
     execution --> worker["OneUptime Worker<br/>运行各步骤"]
 ```
 
-触发器启动运行的方式与 **立即运行** 相同：这次运行执行 Runbook 当前的步骤，不关联任何事件、告警或计划维护事件。每次运行都会记录是什么启动了它。Runbook 的 **执行** 和 **运行手册 → 执行** 在 **触发者** 中显示这一点，并附上计划运行的预定时间或调用 Webhook 的地址，两个列表都可以按此筛选。
+触发器启动运行的方式与 **立即运行** 相同：这次运行执行 Runbook 当前的步骤，不关联任何事件、警报或维护事件。每次运行都会记录是什么启动了它。Runbook 的 **执行** 和 **运行手册 → 执行** 在 **触发者** 中显示这一点，并附上计划运行的预定时间或调用 Webhook 的地址，两个列表都可以按此筛选。
 
 ## 开始之前
 
@@ -163,7 +163,7 @@ return { host };
 
 ## 谁可以设置触发器
 
-计划或 Webhook 会在无人在场时启动运行，因此设置它们需要编辑和运行该 Runbook 的权限：Project Owner、Project Admin 或 Runbook Admin，或者 **Edit Runbook** 加上 Project Member、Runbook Member 或 **Create Runbook Execution**。与 **立即运行** 一样，角色所限的标签也会计入。查看或重置 Webhook URL 需要同样的权限。
+计划或 Webhook 会在无人在场时启动运行，因此设置它们需要编辑和运行该 Runbook 的权限：项目所有者、项目管理员或运行手册管理员，或者 **Edit Runbook** 加上项目成员、运行手册成员或 **Create Runbook Execution**。与 **立即运行** 一样，角色所限的标签也会计入。查看或重置 Webhook URL 需要同样的权限。
 
 关闭计划或 Webhook 不会启动任何内容，因此只需要编辑该 Runbook 的权限。能编辑但不能运行该 Runbook 的人会看到 **设置计划** 被锁定的 **触发器** 页面，并被告知谁可以查看 Webhook URL。
 
@@ -178,7 +178,7 @@ Runbook 已关闭或没有步骤：卡片会说明是哪一种。在 Runbook 的
 :::
 
 :::details 保存计划失败，提示 "You do not have permission to set up this runbook's schedule or webhook."
-设置触发器除了需要编辑 Runbook 的权限，还需要运行它的权限。请申请 Runbook Admin，或者在 **Edit Runbook** 之外申请 Runbook Member 或 **Create Runbook Execution**。
+设置触发器除了需要编辑 Runbook 的权限，还需要运行它的权限。请申请运行手册管理员，或者在 **Edit Runbook** 之外申请运行手册成员或 **Create Runbook Execution**。
 :::
 
 :::details 调用收到响应 "No runbook webhook answers at this URL."

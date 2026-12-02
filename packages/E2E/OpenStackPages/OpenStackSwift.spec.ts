@@ -68,6 +68,13 @@ test.describe("a cloud that runs Swift", () => {
     page: Page;
   }) => {
     await openCloudPage(page, "", RUNNING);
+    const storageToggle: ReturnType<Page["getByRole"]> = page.getByRole(
+      "button",
+      { name: /^Storage$/i },
+    );
+    if ((await storageToggle.getAttribute("aria-expanded")) === "false") {
+      await storageToggle.click();
+    }
     await sideMenuLink(page, "Object Storage").first().click();
 
     await page.locator("tr", { hasText: "ou-container-admin" }).first().click();

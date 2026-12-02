@@ -6,18 +6,25 @@ import Select from "../Select";
 import AccessControlPermission, { LabelGrant } from "./AccessControlPermission";
 import OwnedScopePermission from "./OwnedScopePermission";
 import OwnerOnlyColumnPermission from "./OwnerOnlyColumnPermission";
+import SortValidator from "./SortValidator";
 import PermissionUtil from "./PermissionsUtil";
 import PrivateRecordPermission from "./PrivateRecordPermission";
+import ReadAudiencePermission from "./ReadAudiencePermission";
+import PrivateRecordReadFilter from "../../../Utils/Permission/PrivateRecordReadFilter";
+import TeamOwnedRulePermission from "./TeamOwnedRulePermission";
 import PublicPermission from "./PublicPermission";
 import QueryPermission from "./QueryPermission";
 import ReadPermission, { RecordOperation } from "./ReadPermission";
+import RelatedRecordReach from "./RelatedRecordReach";
 import SelectPermission from "./SelectPermission";
 import TablePermission from "./TablePermission";
 import TenantPermission from "./TenantPermission";
 import UserPermissions from "./UserPermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
+import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
 import { JSONObject } from "../../../../Types/JSON";
 import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
@@ -35,11 +42,42 @@ export interface CheckPermissionBaseInterface<TBaseModel extends BaseModel> {
   query: Query<TBaseModel>;
 }
 
+// How a read's record rule treats what the read selects.
+export interface RecordScopeOptions {
+  /*
+   * The columns of the select the reader leaves out of the rows their own
+   * grants do not reach, rather than narrowing the read by them
+   * (AccessControlPermission.getColumnsKeptToLabels, #11259): a read by
+   * DatabaseService, which withholds them per row - a read across projects
+   * among them, each project's query worked out on its own
+   * (TenantPermission) and its rows withheld by that project's grants
+   * (getColumnsKeptToLabelsByProject, #11438). Every other read narrows by
+   * them as before: a caller that runs its own query with the read check
+   * withholds nothing, so dropping the narrowing would hand it the values. A
+   * column the query filters on narrows the read whatever this says.
+   */
+  columnsWithheldPerRecord?: ReadonlyArray<string> | undefined;
+  /*
+   * The read leaves a related record's column held to its own read out of
+   * the related records its reader's reach does not keep
+   * (RelatedRecordReach.withholdRelatedColumnsKept, #10472): DatabaseService's
+   * own. Any other read that selects such a column through a relation for a
+   * reader who reads it on some of the related records only is refused it
+   * (QueryPermission.checkRelationQueryPermission): nothing would leave it
+   * out of the others.
+   */
+  relatedColumnsWithheldPerRecord?: boolean | undefined;
+}
+
 export default class BasePermission {
   /*
    * `updateData` is what an update writes, handed on to the table-level
    * plan check: below a table's update plan only an update that switches
    * records off passes, and only the data shows that (BillingPermission).
+   * `sort` is the order a read asked for, held to the caller's read of each
+   * column it names, beside the select (SortValidator.checkSortPermission).
+   * `options` says how a read's record rule treats its select
+   * (RecordScopeOptions).
    */
   @CaptureSpan()
   public static async checkPermissions<TBaseModel extends BaseModel>(
@@ -49,6 +87,8 @@ export default class BasePermission {
     props: DatabaseCommonInteractionProps,
     type: DatabaseRequestType,
     updateData?: unknown,
+    sort?: unknown,
+    options?: RecordScopeOptions,
   ): Promise<CheckPermissionBaseInterface<TBaseModel>> {
     /*
      * Permission checks add predicates and QueryUtil serializes values in
@@ -63,6 +103,18 @@ export default class BasePermission {
         query,
         props,
       );
+
+      /*
+       * A run of OneUptime's own whose writing everyone who may see its
+       * subject reads - an AI investigation's report (#9576) - reads only
+       * what every one of them may read (ReadAudiencePermission).
+       */
+      const audience: ReadAudience | null =
+        ReadAudiencePermission.getAudience(props);
+
+      if (audience && type === DatabaseRequestType.Read) {
+        query = ReadAudiencePermission.addToQuery(modelType, query, audience);
+      }
     }
 
     if (!props.isRoot && !props.isMasterAdmin) {
@@ -77,6 +129,8 @@ export default class BasePermission {
         props,
         type,
         updateData,
+        sort,
+        options,
       );
 
       // add user scope if any
@@ -112,6 +166,7 @@ export default class BasePermission {
           select,
           props,
           type,
+          options,
         );
 
         if (select) {
@@ -139,7 +194,22 @@ export default class BasePermission {
             query,
             select,
             props,
+            options,
           );
+        }
+
+        /*
+         * A sort reads the columns it orders by, so it is held to their read
+         * as the select is - with the same query and the same caller, in a
+         * read across projects once for each project (#8839).
+         */
+        if (sort) {
+          SortValidator.checkSortPermission({
+            modelType: modelType,
+            query: query as Query<BaseModel>,
+            sort: sort,
+            props: props,
+          });
         }
       }
     }
@@ -170,6 +240,16 @@ export default class BasePermission {
    *   - on an update and a delete, a private incident, alert or episode,
    *     and the parts of one, only where the caller owns it or a team
    *     granting the operation does (PrivateRecordPermission);
+   *   - a filter through a relation to a private record, or to a part of
+   *     one, matching only the related records the caller sees
+   *     (PrivateRecordReadFilter.addToRelationFilters);
+   *   - a filter through a relation by a related record's column that no
+   *     label reads for every reader of the relation, matching only the
+   *     related records the caller reads it on
+   *     (RelatedRecordReach.addToRelationFilters, #10472);
+   *   - on an update and a delete, a rule some teams own (an on-call, owner
+   *     or workspace notification rule) and its owning teams, only where a
+   *     team granting the operation owns it (TeamOwnedRulePermission);
    *   - the record a model is read through (@CanAccessIfCanReadOn): one the
    *     caller may read, and on an update one they may update - by the
    *     labels and the owners the caller's grants on it are limited to
@@ -197,6 +277,7 @@ export default class BasePermission {
     select: Select<TBaseModel> | null,
     props: DatabaseCommonInteractionProps,
     type: DatabaseRequestType,
+    options?: RecordScopeOptions,
   ): Promise<Query<TBaseModel>> {
     if (
       props.isRoot ||
@@ -229,7 +310,7 @@ export default class BasePermission {
      * owns, when grants scoped to Owned stand beside them (LabelGrant) - a
      * condition of their own.
      */
-    if (!new modelType().getAccessControlColumn()) {
+    if (!getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
       for (const grant of AccessControlPermission.getGrantsToNarrowBy(
         operations.map((operation: RecordOperation): LabelGrant => {
           return AccessControlPermission.getLabelGrantForModel(
@@ -269,14 +350,29 @@ export default class BasePermission {
      * .getLabelGrantsForQuery) - a column read on fewer records than the
      * table narrows the read, never widens it. Grants scoped to Owned beside
      * those limited to labels reach the records the caller owns as well.
+     *
+     * A read that leaves such a column out of the rows its grant does not
+     * reach (RecordScopeOptions.columnsWithheldPerRecord, #11259) is not
+     * narrowed by selecting it: the reader reads every record their grants
+     * of the table reach, and the column on the ones it is read on. A filter
+     * on it narrows the read all the same.
      */
-    if (new modelType().getAccessControlColumn()) {
+    if (getCanonicalModelOrNew(modelType).getAccessControlColumn()) {
+      const narrowingSelect: Select<TBaseModel> | null =
+        type === DatabaseRequestType.Read
+          ? AccessControlPermission.getSelectNarrowingRead(
+              select,
+              query,
+              options?.columnsWithheldPerRecord,
+            )
+          : select;
+
       const grantsByOperation: Array<LabelGrant> = operations.flatMap(
         (operation: RecordOperation): Array<LabelGrant> => {
           return AccessControlPermission.getLabelGrantsForQuery(
             modelType,
             query,
-            operation === type ? select : null,
+            operation === type ? narrowingSelect : null,
             props,
             operation,
           );
@@ -363,6 +459,48 @@ export default class BasePermission {
       type,
     );
 
+    /*
+     * A filter through a relation to a private incident, alert or episode,
+     * or to a part of one - `{ incident: { title: ... } }` on a Data
+     * Security issue - matches only the related records the caller sees, on
+     * a read, a count, an update and a delete alike: which rows a filter
+     * matches says what the related record holds (#9102). See
+     * PrivateRecordReadFilter.addToRelationFilters.
+     */
+    query = PrivateRecordReadFilter.addToRelationFilters(
+      modelType,
+      query,
+      props,
+    );
+
+    /*
+     * A filter through a relation by a column of the related record that is
+     * no label every reader of the relation reads - `{ dataStore: {
+     * riskScore: 91 } }` on a data asset - matches only the related records
+     * the caller reads it on themselves, by their labels, owners and blocks
+     * (#10472): a match says what the column holds. See
+     * RelatedRecordReach.addToRelationFilters.
+     */
+    query = await RelatedRecordReach.addToRelationFilters(
+      modelType,
+      query,
+      props,
+    );
+
+    /*
+     * A rule some teams own - an incident on-call rule an oversight team
+     * keeps - and its owning teams are changed and deleted only through the
+     * teams that own it, and by the project's owners and admins: each team's
+     * permission reaches the rules that team owns and every rule no team
+     * owns (TeamOwnedRulePermission). Reads are left alone.
+     */
+    query = TeamOwnedRulePermission.addTeamOwnedRuleScopeToQuery(
+      modelType,
+      query,
+      props,
+      type,
+    );
+
     return await BasePermission.addParentAccessToQuery(
       modelType,
       query,
@@ -427,7 +565,7 @@ export default class BasePermission {
      */
     ownedTeamLists: Array<Array<ObjectID>>,
   ): Promise<Query<TBaseModel>> {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     if (!model.canAccessIfCanReadOn) {
       return query;
@@ -846,7 +984,7 @@ export default class BasePermission {
       );
 
     const held: HeldPermissions = TablePermission.getHeldPermissions(props);
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
     const parent: BaseModel = new parentModelType();
 
     const blocked: Permission | undefined = parentReadPermissions.find(
@@ -856,8 +994,13 @@ export default class BasePermission {
     );
 
     if (blocked) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: blocked,
+        teamNames: held.blockedTeamNames?.[blocked],
+      });
+
       throw new NotAuthorizedException(
-        `You are not authorized to ${type} ${model.singularName}. It is read through its ${parent.singularName}, and ${blocked} is in your team's permission block list.`,
+        `You are not authorized to ${type} ${model.singularName}. It is read through its ${parent.singularName}, and ${clause}.`,
       );
     }
 

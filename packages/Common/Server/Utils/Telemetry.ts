@@ -13,7 +13,7 @@ import OpenTelemetryAPI, {
   type ObservableUpDownCounter,
   type UpDownCounter,
 } from "@opentelemetry/api";
-import { Logger, logs } from "@opentelemetry/api-logs";
+import { Logger, logs, SeverityNumber } from "@opentelemetry/api-logs";
 import {
   Counter,
   Histogram,
@@ -26,7 +26,6 @@ import { AWSXRayIdGenerator } from "@opentelemetry/id-generator-aws-xray";
 import { CompressionAlgorithm } from "@opentelemetry/otlp-exporter-base";
 import { Resource, resourceFromAttributes } from "@opentelemetry/resources";
 import {
-  BatchLogRecordProcessor,
   LoggerProvider,
   LogRecordProcessor,
   type LoggerProviderConfig,
@@ -37,7 +36,7 @@ import {
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
 import * as opentelemetry from "@opentelemetry/sdk-node";
-import { SpanExporter, SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { SpanExporter } from "@opentelemetry/sdk-trace-base";
 import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
@@ -45,11 +44,13 @@ import {
 import URL from "../../Types/API/URL";
 import Dictionary from "../../Types/Dictionary";
 import { AppVersion, Env, DisableTelemetry } from "../EnvironmentConfig";
-import logger from "./Logger";
+import logger, { EXTERNAL_FAULT } from "./Logger";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
 import ContextSpanProcessor from "./Telemetry/ContextSpanProcessor";
 import { createSpanExportProcessor } from "./Telemetry/SpanExportQueue";
+import { createLogExportProcessor } from "./Telemetry/LogExportQueue";
 import ErrorClassResolver from "./Telemetry/ErrorClassResolver";
+import { isAnsweredAsClientRefusal } from "./ClientRefusal";
 import ErrorClass, {
   isNonActionableErrorClass,
   markErrorReported,
@@ -57,6 +58,16 @@ import ErrorClass, {
 import { ERROR_CLASS_ATTRIBUTE_KEY } from "../../Types/Telemetry/UnitOfWork";
 import RuntimeMetrics from "./Telemetry/RuntimeMetrics";
 import { getKubernetesResourceAttributes } from "./Telemetry/KubernetesResourceAttributes";
+import {
+  describeSignalsExportedWithoutAHeader,
+  describeUnreadableOtlpHeaders,
+  hasOtlpHeadersFor,
+  OTLP_EXPORTER_HEADERS_SETTING,
+  OTLP_SIGNALS,
+  OtlpSignal,
+  readOtlpExporterHeaders,
+  type OtlpExporterHeaders,
+} from "./Telemetry/OtlpExporterHeaders";
 import fs from "fs";
 import os from "os";
 
@@ -74,6 +85,7 @@ export type SpanStatus = opentelemetry.api.SpanStatus;
 export type SpanException = opentelemetry.api.Exception;
 export type SpanOptions = opentelemetry.api.SpanOptions;
 export type TelemetryLogger = Logger;
+export { SeverityNumber };
 export type TelemetryAttributes = opentelemetry.api.Attributes;
 export type TelemetryCounter = Counter<opentelemetry.api.Attributes>;
 export type TelemetryHistogram = Histogram<opentelemetry.api.Attributes>;
@@ -93,6 +105,14 @@ export enum SpanStatusCode {
   ERROR = 2,
 }
 
+export enum SpanKind {
+  INTERNAL = 0,
+  SERVER = 1,
+  CLIENT = 2,
+  PRODUCER = 3,
+  CONSUMER = 4,
+}
+
 /*
  * Tells a descriptive error `code` ("ECONNREFUSED") from one that is really a
  * status number in disguise (an HTTP status, a Postgres SQLSTATE). See
@@ -104,6 +124,8 @@ export default class Telemetry {
   public static sdk: opentelemetry.NodeSDK | null = null;
 
   public static logger: Logger | null = null;
+
+  private static cachedLoggerProvider: LoggerProvider | null = null;
 
   public static meter: Meter | null = null;
 
@@ -129,34 +151,66 @@ export default class Telemetry {
     return this.spanExportEnabled;
   }
 
+  public static isLogExportEnabled(): boolean {
+    if (DisableTelemetry) {
+      return false;
+    }
+
+    return this.loggerProvider !== null;
+  }
+
+  /*
+   * Whether the operator has been told about a header OneUptime cannot read.
+   * They are told once a process, however often the headers are read.
+   */
+  private static hasWarnedAboutUnreadableHeaders: boolean = false;
+
+  /*
+   * The headers the exporters send, from OPENTELEMETRY_EXPORTER_OTLP_HEADERS:
+   * name=value pairs separated by ';', or by ',' with percent-encoded values
+   * as in OTEL_EXPORTER_OTLP_HEADERS, each split at its first '=' so that a
+   * value may hold '=' (see OtlpExporterHeaders).
+   */
   public static getHeaders(): Dictionary<string> {
-    if (!process.env["OPENTELEMETRY_EXPORTER_OTLP_HEADERS"]) {
-      return {};
+    const read: OtlpExporterHeaders = this.readHeaders();
+
+    this.warnAboutUnreadableHeaders(read);
+
+    return read.headers;
+  }
+
+  private static readHeaders(): OtlpExporterHeaders {
+    return readOtlpExporterHeaders(process.env[OTLP_EXPORTER_HEADERS_SETTING]);
+  }
+
+  private static warnAboutUnreadableHeaders(read: OtlpExporterHeaders): void {
+    const unreadable: string | null = describeUnreadableOtlpHeaders(read);
+
+    if (!unreadable || this.hasWarnedAboutUnreadableHeaders) {
+      return;
     }
 
-    const headersStrings: Array<string> =
-      process.env["OPENTELEMETRY_EXPORTER_OTLP_HEADERS"].split(";");
+    this.hasWarnedAboutUnreadableHeaders = true;
 
-    const headers: Dictionary<string> = {};
-
-    for (const headerString of headersStrings) {
-      const header: Array<string> = headerString.split("=");
-      if (header.length === 2) {
-        headers[header[0]!.toString()] = header[1]!.toString();
-      }
-    }
-
-    return headers;
+    /*
+     * Logged at WARN severity, through error(): EXTERNAL_FAULT marks a
+     * setting the operator wrote, so the line is a warning and never an
+     * Issue, yet it still prints under LOG_LEVEL=ERROR, the level
+     * config.example.env ships, where warn() would print nothing. The line
+     * names each header by its place only, never by a name or a value.
+     */
+    logger.error(unreadable, EXTERNAL_FAULT);
   }
 
   public static getOtlpEndpoint(): URL | null {
-    if (!process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"]) {
+    const raw: string | undefined =
+      process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"]?.trim();
+
+    if (!raw) {
       return null;
     }
 
-    return URL.fromString(
-      process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"] || "",
-    );
+    return URL.fromString(raw);
   }
 
   public static getOltpLogsEndpoint(): URL | null {
@@ -166,7 +220,7 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/logs");
+    return oltpEndpoint.addRoute("/v1/logs");
   }
 
   public static getOltpMetricsEndpoint(): URL | null {
@@ -176,7 +230,7 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/metrics");
+    return oltpEndpoint.addRoute("/v1/metrics");
   }
 
   public static getOltpTracesEndpoint(): URL | null {
@@ -186,7 +240,28 @@ export default class Telemetry {
       return null;
     }
 
-    return URL.fromString(oltpEndpoint.toString() + "/v1/traces");
+    return oltpEndpoint.addRoute("/v1/traces");
+  }
+
+  private static readBoundedEnvMs(
+    envName: string,
+    defaultValue: number,
+    min: number,
+    max: number,
+  ): number {
+    const raw: string | undefined = process.env[envName]?.trim();
+
+    if (!raw) {
+      return defaultValue;
+    }
+
+    const parsed: number = Number(raw);
+
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return defaultValue;
+    }
+
+    return Math.min(max, Math.max(min, Math.floor(parsed)));
   }
 
   public static getResource(data: { serviceName: string }): Resource {
@@ -209,6 +284,7 @@ export default class Telemetry {
       [ATTR_SERVICE_NAME]: data.serviceName,
       [ATTR_SERVICE_VERSION]: AppVersion,
       ["deployment.environment"]: Env,
+      ["deployment.environment.name"]: Env,
     });
   }
 
@@ -222,13 +298,35 @@ export default class Telemetry {
     }
 
     if (!this.sdk) {
-      const headers: Dictionary<string> = this.getHeaders();
+      /*
+       * Read quietly here: the operator is told about a header OneUptime
+       * cannot read once the logger provider below is in place, so that,
+       * when the other headers can be sent, the warning reaches the exported
+       * logs too, not only the process's own output.
+       */
+      const headersRead: OtlpExporterHeaders = this.readHeaders();
 
-      const hasHeaders: boolean = Object.keys(headers).length > 0;
+      const headers: Dictionary<string> = headersRead.headers;
+
+      /*
+       * A signal is exported only with a header: one of OneUptime's own, or
+       * one its exporter reads from OTEL_EXPORTER_OTLP_HEADERS or the
+       * signal's own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, which every OTLP
+       * exporter sends under OneUptime's own headers (#8884).
+       */
+      const hasHeadersFor: (signal: OtlpSignal) => boolean = (
+        signal: OtlpSignal,
+      ): boolean => {
+        return hasOtlpHeadersFor({
+          ownHeaders: headers,
+          environment: process.env,
+          signal: signal,
+        });
+      };
 
       let traceExporter: SpanExporter | undefined = undefined;
 
-      if (this.getOltpTracesEndpoint() && hasHeaders) {
+      if (this.getOltpTracesEndpoint() && hasHeadersFor(OtlpSignal.Traces)) {
         traceExporter = new OTLPTraceExporter({
           url: this.getOltpTracesEndpoint()!.toString(),
           headers: headers,
@@ -237,22 +335,60 @@ export default class Telemetry {
         this.spanExportEnabled = true;
       }
 
-      if (this.getOltpMetricsEndpoint() && hasHeaders) {
+      if (this.getOltpMetricsEndpoint() && hasHeadersFor(OtlpSignal.Metrics)) {
         const metricExporter: PushMetricExporter = new OTLPMetricExporter({
           url: this.getOltpMetricsEndpoint()!.toString(),
           headers: headers,
           compression: CompressionAlgorithm.GZIP,
         }) as unknown as PushMetricExporter;
 
+        const exportIntervalMillis: number = this.readBoundedEnvMs(
+          "OTEL_METRIC_EXPORT_INTERVAL",
+          60_000,
+          1_000,
+          600_000,
+        );
+        const exportTimeoutMillis: number = Math.min(
+          exportIntervalMillis,
+          this.readBoundedEnvMs(
+            "OTEL_METRIC_EXPORT_TIMEOUT",
+            30_000,
+            1_000,
+            300_000,
+          ),
+        );
+
         /*
          * No aggregation-selector shim is needed anymore: the OTLP metric
          * exporter and the sdk-metrics package now come from the same release
          * line, so the exporter's default selector already matches the SDK.
+         * Raise the default per-instrument cardinality limit above the SDK's
+         * 2,000 so multi-route HTTP/DB/ingest instruments do not silently
+         * overflow into otel.metric.overflow.
          */
         this.metricReader = new PeriodicExportingMetricReader({
           exporter: metricExporter,
+          exportIntervalMillis: exportIntervalMillis,
+          exportTimeoutMillis: exportTimeoutMillis,
+          cardinalityLimits: {
+            default: 5_000,
+          },
         });
       }
+
+      /*
+       * Build the MeterProvider before the span/log export queues so both
+       * SpanExportQueue and LogExportQueue can register their self-observability
+       * drop/queue metrics on the live provider. Also clear any pre-init
+       * cached meter so instruments created after init() bind to the real
+       * MeterProvider rather than a pre-init no-op meter.
+       */
+      this.meter = null;
+      if (this.metricReader && this.meterProvider) {
+        this.meterProvider = null;
+      }
+      const meterProvider: MeterProvider = this.getMeterProvider();
+      this.getMeter();
 
       const resource: Resource = this.getResource({
         serviceName: data.serviceName,
@@ -271,7 +407,7 @@ export default class Telemetry {
         };
       }
 
-      if (this.getOltpLogsEndpoint() && hasHeaders) {
+      if (this.getOltpLogsEndpoint() && hasHeadersFor(OtlpSignal.Logs)) {
         const logExporter: OTLPLogExporter = new OTLPLogExporter({
           url: this.getOltpLogsEndpoint()!.toString(),
           headers: headers,
@@ -279,94 +415,108 @@ export default class Telemetry {
         });
 
         logRecordProcessors.push(
-          new BatchLogRecordProcessor({ exporter: logExporter }),
+          createLogExportProcessor({
+            exporter: logExporter,
+            meterProvider: meterProvider,
+          }),
         );
       }
 
-      const loggerProviderConfig: LoggerProviderConfig = {
-        resource: loggerProviderResource,
-      };
-
       if (logRecordProcessors.length > 0) {
-        (
-          loggerProviderConfig as LoggerProviderConfig & {
-            processors?: Array<LogRecordProcessor>;
-          }
-        ).processors = logRecordProcessors;
+        const loggerProviderConfig: LoggerProviderConfig & {
+          processors?: Array<LogRecordProcessor>;
+          meterProvider?: MeterProvider;
+        } = {
+          resource: loggerProviderResource,
+          processors: logRecordProcessors,
+          meterProvider: meterProvider,
+        };
+
+        this.loggerProvider = new LoggerProvider(loggerProviderConfig);
+        this.cachedLoggerProvider = this.loggerProvider;
+        this.logger = this.loggerProvider.getLogger("default");
+
+        logs.setGlobalLoggerProvider(this.loggerProvider);
+      } else {
+        this.loggerProvider = null;
+        this.cachedLoggerProvider = null;
+        this.logger = null;
       }
 
-      this.loggerProvider = new LoggerProvider(loggerProviderConfig);
+      this.warnAboutUnreadableHeaders(headersRead);
 
-      logs.setGlobalLoggerProvider(this.loggerProvider);
+      /*
+       * Every signal is exported only with a header. An endpoint set without
+       * one used to send nothing and say nothing, so the operator found an
+       * empty backend and no reason for it. With no header for any signal
+       * the line is NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some
+       * signals only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it
+       * names the others.
+       */
+      if (this.getOtlpEndpoint()) {
+        const notExported: string | null =
+          describeSignalsExportedWithoutAHeader(
+            OTLP_SIGNALS.filter((signal: OtlpSignal): boolean => {
+              return !hasHeadersFor(signal);
+            }),
+          );
 
+        if (notExported) {
+          logger.error(notExported, EXTERNAL_FAULT);
+        }
+      }
+
+      const hasAnyExporter: boolean = Boolean(
+        traceExporter || this.metricReader || logRecordProcessors.length > 0,
+      );
+
+      /*
+       * Explicitly pass empty arrays for signals managed directly by
+       * Telemetry (metrics via this.meterProvider, logs via
+       * this.loggerProvider) or disabled (traces when traceExporter is
+       * undefined). Leaving metricReaders, spanProcessors or
+       * logRecordProcessors undefined causes NodeSDK to fall back to
+       * OTEL_*_EXPORTER defaults ("otlp" -> http://localhost:4318),
+       * spawning rogue background exporters and timers or a duplicate
+       * LoggerProvider over the same processor instances.
+       */
       const nodeSdkConfiguration: Partial<opentelemetry.NodeSDKConfiguration> =
         {
           idGenerator: new AWSXRayIdGenerator(),
           instrumentations: [],
           resource:
             loggerProviderResource as unknown as opentelemetry.NodeSDKConfiguration["resource"],
-          autoDetectResources: true,
+          autoDetectResources: hasAnyExporter,
+          metricReaders: [],
+          spanProcessors: traceExporter
+            ? [
+                new ContextSpanProcessor(),
+                createSpanExportProcessor({
+                  exporter: traceExporter,
+                  meterProvider: meterProvider,
+                }),
+              ]
+            : [],
+          logRecordProcessors: [],
         };
-
-      /*
-       * Always run the ContextSpanProcessor so the ambient TelemetryContext
-       * attributes (projectId, userId, monitorId, incidentId, requestId, ...)
-       * are stamped onto every span at creation. The BatchSpanProcessor that
-       * actually exports spans is added after it, and only when an exporter is
-       * configured. (traceExporter is deprecated in favour of spanProcessors.)
-       */
-      const spanProcessors: Array<SpanProcessor> = [new ContextSpanProcessor()];
-
-      if (traceExporter) {
-        /*
-         * Not the SDK's default queue: it dropped worker jobs' spans, roots
-         * included, without a word. SpanExportQueue sets larger limits
-         * (OTEL_BSP_* override them) and counts and logs every drop.
-         */
-        spanProcessors.push(
-          createSpanExportProcessor({
-            exporter: traceExporter,
-            meterProvider: this.getMeterProvider(),
-          }),
-        );
-      }
-
-      nodeSdkConfiguration.spanProcessors = spanProcessors;
-
-      /*
-       * We will skip this becasue we're attachng this metric reader to the meter provider later.
-       * if (this.metricReader) {
-       *   nodeSdkConfiguration.metricReader = this.metricReader;
-       * }
-       */
-
-      if (logRecordProcessors.length > 0) {
-        (
-          nodeSdkConfiguration as opentelemetry.NodeSDKConfiguration & {
-            logRecordProcessors?: Array<LogRecordProcessor>;
-          }
-        ).logRecordProcessors = logRecordProcessors;
-      }
 
       const sdk: opentelemetry.NodeSDK = new opentelemetry.NodeSDK(
         nodeSdkConfiguration,
       );
 
-      this.getMeterProvider();
-      this.getMeter();
-
       /*
-       * Flush traces / metrics / logs last (Telemetry tier) so spans and logs
-       * emitted by the rest of the shutdown still get exported. GracefulShutdown
-       * owns process.exit now — this handler must NOT call it itself, or it
-       * would race the other tiers and abandon the datastore pools (the exact
-       * bug this replaced).
+       * Flush traces / metrics / logs last (Telemetry tier) so spans, metrics
+       * and logs emitted by the rest of the shutdown still get exported.
+       * Telemetry owns meterProvider and loggerProvider directly (outside
+       * NodeSDK), so all three must be shut down here — otherwise the final
+       * metric export interval and buffered logs are lost on process exit.
+       * GracefulShutdown owns process.exit — this handler must NOT call it.
        */
       GracefulShutdown.registerHandler(
         "Telemetry",
         ShutdownPriority.Telemetry,
-        () => {
-          return sdk.shutdown();
+        async (): Promise<void> => {
+          await this.shutdown();
         },
       );
 
@@ -385,12 +535,37 @@ export default class Telemetry {
     return this.sdk;
   }
 
+  public static async shutdown(): Promise<void> {
+    RuntimeMetrics.shutdown();
+
+    const shutdownTasks: Array<Promise<void>> = [];
+
+    if (this.sdk) {
+      shutdownTasks.push(this.sdk.shutdown());
+    }
+
+    if (this.meterProvider) {
+      shutdownTasks.push(this.meterProvider.shutdown());
+    }
+
+    if (this.loggerProvider) {
+      shutdownTasks.push(this.loggerProvider.shutdown());
+    }
+
+    await Promise.allSettled(shutdownTasks);
+  }
+
   public static getLogger(): Logger | null {
     if (!this.loggerProvider) {
       return null;
     }
 
-    return this.loggerProvider.getLogger("default");
+    if (!this.logger || this.cachedLoggerProvider !== this.loggerProvider) {
+      this.cachedLoggerProvider = this.loggerProvider;
+      this.logger = this.loggerProvider.getLogger("default");
+    }
+
+    return this.logger;
   }
 
   public static getMeterProvider(): MeterProvider {
@@ -466,6 +641,13 @@ export default class Telemetry {
     name: string;
     description: string;
     unit?: string;
+    /*
+     * The bucket boundaries, for a histogram whose values the SDK's default
+     * buckets do not fit: those end at 10,000, so every value above lands in
+     * one overflow bucket - a latency of seconds to minutes, in ms, has no
+     * percentiles at all without boundaries of its own.
+     */
+    explicitBucketBoundaries?: Array<number> | undefined;
   }): Histogram {
     const { name, description } = data;
 
@@ -475,6 +657,15 @@ export default class Telemetry {
 
     if (data.unit) {
       metricOptions.unit = data.unit;
+    }
+
+    if (
+      data.explicitBucketBoundaries &&
+      data.explicitBucketBoundaries.length > 0
+    ) {
+      metricOptions.advice = {
+        explicitBucketBoundaries: [...data.explicitBucketBoundaries],
+      };
     }
 
     const histogram: Histogram<opentelemetry.api.Attributes> =
@@ -574,6 +765,33 @@ export default class Telemetry {
   }
 
   /*
+   * Starts an active span continuing any W3C trace context carried in
+   * `carrier` (e.g. gRPC metadata or custom protocol headers). Packages
+   * outside Common can use this without depending directly on
+   * @opentelemetry/api.
+   */
+  public static startActiveSpanWithCarrier<T>(data: {
+    name: string;
+    carrier?: Record<string, string> | undefined;
+    options?: SpanOptions | undefined;
+    fn: (span: Span) => T;
+  }): T {
+    const parentContext: opentelemetry.api.Context = data.carrier
+      ? OpenTelemetryAPI.propagation.extract(
+          OpenTelemetryAPI.context.active(),
+          data.carrier,
+        )
+      : OpenTelemetryAPI.context.active();
+
+    return this.getTracer().startActiveSpan(
+      data.name,
+      data.options || {},
+      parentContext,
+      data.fn,
+    );
+  }
+
+  /*
    * Span event names. The exception name is load-bearing: the ingest side
    * mints an ExceptionInstance row and a TelemetryException group for every
    * span event literally named "exception" (OtelTracesIngestService
@@ -626,8 +844,8 @@ export default class Telemetry {
    *    (measured: 3 for a create with a missing field, 6 for a
    *    permission-denied get-list). Outer frames still set ERROR status and
    *    still carry the queryable exception.* attributes, so the trace shows
-   *    the full error path — only the duplicate EVENT and the duplicate LOG
-   *    are suppressed.
+   *    the full error path — only the duplicate EVENT, the duplicate LOG and
+   *    the duplicate COUNT are suppressed.
    *
    * 3. BUILDS THE EVENT ITSELF rather than calling span.recordException. The
    *    SDK reads `exception.code` BEFORE `exception.name` when deciding
@@ -637,8 +855,13 @@ export default class Telemetry {
    *    structurally instead of relying on every caller to normalize first.
    *
    * 4. COUNTS EVERYTHING. `oneuptime.fault.count` is incremented for every
-   *    class, suppressed or not, so suppression is never invisible. A metric
-   *    also outlives trace retention, which a span event does not.
+   *    class, suppressed or not, so suppression is never invisible - once
+   *    per thrown value, as 2 reports it. A metric also outlives trace
+   *    retention, which a span event does not.
+   *
+   * 5. LOGS A CLIENT'S REFUSAL INSIDE A REQUEST AT DEBUG (#10797), where the
+   *    request's answer logs and counts it already (logRecordedException).
+   *    Everything else is logged through logger.error, as before.
    *
    * Never throws: this is the universal catch path, and a throw here would
    * mask the original error.
@@ -662,8 +885,7 @@ export default class Telemetry {
         (exceptionAttributes["exception.message"] as string) || "";
 
       if (!alreadyReported) {
-        // Logger applies the same classification and demotes to WARN severity.
-        logger.error(exception);
+        this.logRecordedException(exception, errorClass);
       }
 
       /*
@@ -724,7 +946,14 @@ export default class Telemetry {
         });
       }
 
-      this.incrementFaultCounter(errorClass, exceptionType);
+      /*
+       * Once per thrown value, as the event and the log line are: counted on
+       * every frame it crossed, one refused request counted as many faults
+       * as its call stack was deep.
+       */
+      if (!alreadyReported) {
+        this.incrementFaultCounter(errorClass, exceptionType);
+      }
     } catch {
       // Enrichment failed on some exotic thrown value — still flag the span.
       try {
@@ -732,6 +961,54 @@ export default class Telemetry {
       } catch {
         // span may already be ended; nothing more we can do.
       }
+    }
+  }
+
+  /*
+   * The recorder's one log line for a thrown value.
+   *
+   * A CLIENT'S REFUSAL INSIDE AN HTTP REQUEST IS LOGGED AT DEBUG (#10797):
+   * a 4xx whose Exception declares the fault the client's, in words - at the
+   * status the request is answered with (isAnsweredAsClientRefusal). The
+   * request's answer logs it already, at debug, and counts it by route with
+   * a warn line a minute (Response.sendErrorResponse and the error handler:
+   * ClientRefusalLog, #10768); the span keeps its `fault` event and
+   * `oneuptime.fault.count` counts it. Through logger.error it printed a
+   * WARN-severity line under the ERROR gate for every refused request, from
+   * anyone, whenever OneUptime exported its own traces.
+   *
+   * Everything else goes to logger.error, as before, which applies the same
+   * classification and demotes a non-actionable class to WARN severity:
+   *
+   *   - a code fault or an infrastructure fault, anywhere: an error line;
+   *   - a 5xx, or a refusal with no words, even of a client's class: the
+   *     request's answer logs those at error too;
+   *   - outside a request - a worker job, a cron run, a probe check - a
+   *     client's class is a code fault (ErrorClassResolver), unless a site
+   *     declared it (asUserError()), whose WARN line is how an operator sees
+   *     a tenant's misconfiguration: nothing answers it, nothing else logs
+   *     it.
+   *
+   * Never throws: a logger mocked without `debug` costs the line, never the
+   * span's enrichment.
+   */
+  private static logRecordedException(
+    exception: unknown,
+    errorClass: ErrorClass,
+  ): void {
+    try {
+      if (
+        isNonActionableErrorClass(errorClass) &&
+        ErrorClassResolver.isInsideHttpRequest() &&
+        isAnsweredAsClientRefusal(exception)
+      ) {
+        logger.debug(exception);
+        return;
+      }
+
+      logger.error(exception);
+    } catch {
+      // A log line is never worth the span.
     }
   }
 

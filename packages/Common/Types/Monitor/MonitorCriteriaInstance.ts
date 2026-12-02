@@ -3,7 +3,16 @@ import BadDataException from "../Exception/BadDataException";
 import FilterCondition from "../Filter/FilterCondition";
 import { JSONObject, ObjectType } from "../JSON";
 import JSONFunctions from "../JSONFunctions";
+import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  fillTemplate,
+  TemplateValues,
+  translationKey,
+  Translator,
+} from "../Translator";
 import Typeof from "../Typeof";
 import { CriteriaAlert } from "./CriteriaAlert";
 import {
@@ -12,11 +21,21 @@ import {
   FilterType,
   EvaluateOverTimeType,
   CriteriaFilterUtil,
+  MAX_COUNTED_WINDOW_IN_MINUTES,
 } from "./CriteriaFilter";
+import RestrictionTimes from "../OnCallDutyPolicy/RestrictionTimes";
+import WorkingHours, {
+  WORKING_HOURS_DAILY_WINDOW_EMPTY_MESSAGE,
+  WORKING_HOURS_NO_WEEKLY_WINDOWS_MESSAGE,
+  WORKING_HOURS_NOT_SET_MESSAGE,
+  WORKING_HOURS_TIMEZONE_NOT_SET_MESSAGE,
+  WORKING_HOURS_WEEKLY_WINDOW_EMPTY_MESSAGE,
+} from "../OnCallDutyPolicy/WorkingHours";
 import { CriteriaIncident } from "./CriteriaIncident";
+import CriteriaFilterValues from "./CriteriaFilterValues";
 import IncidentGroupingConfig from "./IncomingMonitor/IncidentGroupingConfig";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
-import { DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS } from "./NtpMonitor/NtpMonitorUtil";
+import { DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS } from "./NtpMonitor/NtpMonitorDefaults";
 import { FindOperator } from "typeorm";
 
 export interface MonitorCriteriaInstanceType {
@@ -46,6 +65,31 @@ export interface MonitorCriteriaInstanceType {
    * replies open none (IncomingEmailOpenForEveryEmail).
    */
   openForEveryEmail?: boolean | undefined;
+  /**
+   * When this criteria recovers, when that is not simply "its filters stop
+   * matching" (#10355): "the response time is below 300 ms for 10 minutes".
+   * Once the criteria has acted - it set the monitor's status, or an incident
+   * or alert it opened is still open - it keeps acting on every check, even
+   * one its filters no longer match, until these filters match. Its records
+   * then resolve, and the monitor moves on, as when an ordinary criteria
+   * stops matching. Without them, or with none, it recovers as it always
+   * has. On a monitor that judges each series on its own, each series
+   * recovers on its own (CriteriaRecovery on the server).
+   */
+  recoveryFilters?: Array<CriteriaFilter> | undefined;
+  // All or Any of the recovery filters; All when unset.
+  recoveryFilterCondition?: FilterCondition | undefined;
+  /**
+   * When this criteria is judged at all: inside these hours - the days of the
+   * week, and from when until when on each, as an on-call rule's working
+   * hours are kept (RestrictionTimes, read by WorkingHours) - on the clock of
+   * activeHoursTimezone. Outside them it is skipped, as a criteria that is
+   * off is: it matches nothing, so what it opened resolves as when it stops
+   * matching. Unset: always.
+   */
+  activeHours?: RestrictionTimes | JSONObject | undefined;
+  // The IANA time zone the active hours are read in: "Europe/Oslo".
+  activeHoursTimezone?: string | undefined;
   id: string;
 }
 
@@ -60,6 +104,21 @@ export interface MonitorCriteriaInstanceType {
  */
 const criteriaWithIdGeneratedOnParse: WeakSet<MonitorCriteriaInstance> =
   new WeakSet<MonitorCriteriaInstance>();
+
+/*
+ * The words of a new monitor's default criteria for a caller with no reader:
+ * the server, the API, a monitor made from a template. Each sentence is its
+ * English template filled with its values as written (fillTemplate), word
+ * for word what these defaults have always read - a monitor's name is never
+ * taken for a date to put back into English, as an English sentence of a
+ * reader's translator does with a date written in the reader's language.
+ */
+const ENGLISH_WORDS: Translator = {
+  ...createTranslator(undefined, DEFAULT_LANGUAGE),
+  translateTemplate: (template: string, values?: TemplateValues): string => {
+    return fillTemplate(template, values);
+  },
+};
 
 export default class MonitorCriteriaInstance extends DatabaseProperty {
   /*
@@ -81,6 +140,20 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         (criteria.incidents || []).length > 0) ||
       (Boolean(criteria.createAlerts) && (criteria.alerts || []).length > 0)
     );
+  }
+
+  /*
+   * A criteria changes the monitor's status when it is switched on to and
+   * names the status (MonitorStatusTimelineUtil moves the monitor only
+   * then). Only such a criteria decides a monitor's status (#11238): one
+   * that changes none - an alert-only criteria - opens what it opens and
+   * leaves the status to the criteria that change it, or to the monitor's
+   * default status when none of them matches.
+   */
+  public static changesMonitorStatus(
+    criteria: MonitorCriteriaInstanceType | undefined,
+  ): boolean {
+    return Boolean(criteria?.changeMonitorStatus && criteria.monitorStatusId);
   }
 
   /*
@@ -170,6 +243,38 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     };
   }
 
+  /*
+   * The words a new monitor's default criteria are written with - every
+   * criteria's name and description, and the title and description of each
+   * incident and alert it opens - are OneUptime's suggestion to the person
+   * creating the monitor. Once saved they are the project's own text, which
+   * its people edit like anything they typed. So they are written in that
+   * person's language: the Dashboard hands the builders below the reader's
+   * Translator, and each sentence is looked up whole, its values ({{days}},
+   * {{monitorName}}) filled in after. Filter values, keywords and ids are
+   * never translated. Without a translator - the server, the API, a monitor
+   * made from a template - every sentence is English, word for word as
+   * before (ENGLISH_WORDS).
+   *
+   * Dashboard/scripts/i18n/ExtractStrings.ts reads this file as a "keys"
+   * root: every template passed to translateTemplate, or marked with
+   * translationKey, is a key of the Dashboard's locale files.
+   *
+   * The server writes them in a person's language too, when it makes a
+   * monitor for them (Ask AI's set_up_website_monitoring, #7247): this file
+   * is one of the server locale set's DASHBOARD_SHARED_TEXT_SOURCES
+   * (Common/Scripts/I18n/ServerLocales), so after changing a sentence here
+   * and translating it in the Dashboard's files, run
+   * `npm run i18n:server-sync` from the repository's root: it copies the
+   * Dashboard's wording into Common/Server/Locales, and
+   * Tests/Server/Locales/ServerLocales fails until it is run.
+   */
+  private static getWordsTranslator(
+    translator: Translator | undefined,
+  ): Translator {
+    return translator || ENGLISH_WORDS;
+  }
+
   public static getDefaultOnlineMonitorCriteriaInstance(arg: {
     monitorType: MonitorType;
     monitorStatusId: ObjectID;
@@ -177,7 +282,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     metricOptions?: {
       metricAliases: Array<string>;
     };
+    // The reader's, to write the words in their language (getWordsTranslator).
+    translator?: Translator | undefined;
   }): MonitorCriteriaInstance | null {
+    const translator: Translator = MonitorCriteriaInstance.getWordsTranslator(
+      arg.translator,
+    );
+    const values: TemplateValues = { monitorName: arg.monitorName };
+
     if (arg.monitorType === MonitorType.IncomingRequest) {
       const monitorCriteriaInstance: MonitorCriteriaInstance =
         new MonitorCriteriaInstance();
@@ -198,8 +310,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the request body of ${arg.monitorName} does not contain "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}"`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          'This criteria checks if the request body of {{monitorName}} does not contain "{{keyword}}"',
+          {
+            ...values,
+            keyword:
+              MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+          },
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -225,8 +347,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the email body of ${arg.monitorName} does not contain "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}"`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          'This criteria checks if the email body of {{monitorName}} does not contain "{{keyword}}"',
+          {
+            ...values,
+            keyword:
+              MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+          },
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -264,8 +396,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: "AI answers are fine",
-        description: `This criteria checks that no more than ${MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT}% of the answers ${arg.monitorName} counts were bad`,
+        name: translator.translateTemplate("AI answers are fine"),
+        description: translator.translateTemplate(
+          "This criteria checks that no more than {{percent}}% of the answers {{monitorName}} counts were bad",
+          {
+            ...values,
+            percent: MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT,
+          },
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -297,8 +435,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} is clear`,
-        description: `This criteria checks that ${arg.monitorName} has no matching security events`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is clear",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks that {{monitorName}} has no matching security events",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -324,8 +468,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -351,8 +501,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} has no exceptions`,
-        description: `This criteria checks if the ${arg.monitorName} has no exceptions.`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} has no exceptions",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} has no exceptions.",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -360,7 +516,7 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
 
     /*
      * An infrastructure monitor (Host, Kubernetes, Docker, Podman, Docker
-     * Swarm, Proxmox, VMware, Ceph, Storage Array, IoT Device) is online
+     * Swarm, Proxmox, VMware, XCP-ng, Ceph, Storage Array, IoT Device) is online
      * while its agent sends data: Has Data on the first query, whatever the
      * values. These types used to share the Metrics monitor's pair below,
      * "any value above 0 is online, any value of 0 is offline" - and a
@@ -398,8 +554,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is sending data.`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is sending data.",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -445,8 +607,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -472,8 +640,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: true,
         createIncidents: false,
         createAlerts: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -499,8 +673,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -526,8 +706,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} certificate is valid`,
-        description: `This criteria checks if the ${arg.monitorName} SSL certificate is valid`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} certificate is valid",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} SSL certificate is valid",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -556,8 +742,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -583,8 +775,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -616,8 +814,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
       };
 
       if (
@@ -642,7 +846,10 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
           },
         );
 
-        monitorCriteriaInstance.data.description = `This criteria checks if the ${arg.monitorName} is online and responds with a 2xx or 3xx status code`;
+        monitorCriteriaInstance.data.description = translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online and responds with a 2xx or 3xx status code",
+          values,
+        );
       }
 
       return monitorCriteriaInstance;
@@ -668,8 +875,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} SNMP device is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if {{monitorName}} answers ping (ICMP) or SNMP",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -695,8 +908,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} DNS resolution is online`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} DNS resolution is online",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -722,8 +941,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if the ${arg.monitorName} database query ran successfully`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} database query ran successfully",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -756,8 +981,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is online`,
-        description: `This criteria checks if ${arg.monitorName} is reachable and its health metrics were collected`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if {{monitorName}} is reachable and its health metrics were collected",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -789,8 +1020,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is not expired`,
-        description: `This criteria checks if the ${arg.monitorName} domain registration was read successfully and is not expired`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is not expired",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} domain registration was read successfully and is not expired",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -816,8 +1053,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} DNSSEC chain is valid`,
-        description: `This criteria checks if the ${arg.monitorName} DNSSEC chain is valid end-to-end`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} DNSSEC chain is valid",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} DNSSEC chain is valid end-to-end",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -860,8 +1103,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} serves good time`,
-        description: `This criteria checks if the ${arg.monitorName} time server answers, is synchronized, and its clock is within ${DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS} ms of the probe's`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} serves good time",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} time server answers, is synchronized, and its clock is within {{offset}} ms of the probe's",
+          { ...values, offset: DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS },
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -892,8 +1141,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} is operational`,
-        description: `This criteria checks if the ${arg.monitorName} external status page is reachable and has no active incidents`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is operational",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} external status page is reachable and has no active incidents",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -924,12 +1179,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if every probe is connected`,
+        name: translator.translateTemplate("Check if every probe is connected"),
         /*
          * "this monitor", not its name: "every probe Probe health watches"
          * reads as a typo, and a renamed monitor would keep the old name.
          */
-        description: `This criteria checks if every probe this monitor watches is connected`,
+        description: translator.translateTemplate(
+          "This criteria checks if every probe this monitor watches is connected",
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -965,7 +1222,92 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     monitorType: MonitorType;
     alertSeverityId: ObjectID;
     monitorName: string;
+    /*
+     * The status a warning that keeps the monitor up sets: a Network
+     * Device's "SNMP is failing" must say Online, or a device that comes back
+     * with SNMP still failing would stay Offline (the first criteria that
+     * matches is the only one judged). Without it, there is none.
+     */
+    onlineMonitorStatusId?: ObjectID | undefined;
+    // The reader's, to write the words in their language (getWordsTranslator).
+    translator?: Translator | undefined;
   }): MonitorCriteriaInstance | null {
+    const translator: Translator = MonitorCriteriaInstance.getWordsTranslator(
+      arg.translator,
+    );
+    const values: TemplateValues = { monitorName: arg.monitorName };
+
+    /*
+     * SNMP FAILING IS NOT OFFLINE (issue #11071). A device whose probe's
+     * ping it answers while its SNMP walk fails - a community string
+     * changed, an agent down, an ACL - is up: it forwards traffic, and only
+     * its interfaces, inventory and health checks have stopped refreshing.
+     * So it stays Online, with an alert that says SNMP is failing, between
+     * Offline (answers neither ping nor SNMP) and Online. One credential
+     * problem across 3,000 switches is then 3,000 "SNMP is failing" alerts
+     * to fix in one place, not 3,000 devices down.
+     *
+     * Offline stays "neither answered" rather than "no ping": gear behind an
+     * ACL that drops ICMP but answers SNMP is up too. A fleet that always
+     * answers ping can still make "Device Is Reachable (ICMP) is False" its
+     * Offline.
+     */
+    if (
+      arg.monitorType === MonitorType.NetworkDevice &&
+      arg.onlineMonitorStatusId
+    ) {
+      const monitorCriteriaInstance: MonitorCriteriaInstance =
+        new MonitorCriteriaInstance();
+
+      monitorCriteriaInstance.data = {
+        id: ObjectID.generate().toString(),
+        monitorStatusId: arg.onlineMonitorStatusId,
+        filterCondition: FilterCondition.All,
+        filters: [
+          {
+            checkOn: CheckOn.IcmpIsReachable,
+            filterType: FilterType.True,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.SnmpWalkIsSucceeding,
+            filterType: FilterType.False,
+            value: undefined,
+          },
+        ],
+        incidents: [],
+        alerts: [
+          {
+            title: translator.translateTemplate(
+              "SNMP is failing on {{monitorName}}",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} answers ping, but its SNMP walk is failing: check the SNMP credentials, the agent or an ACL. Its interfaces and health checks wait until SNMP answers again.",
+              values,
+            ),
+            alertSeverityId: arg.alertSeverityId,
+            autoResolveAlert: true,
+            id: ObjectID.generate().toString(),
+            onCallPolicyIds: [],
+          },
+        ],
+        changeMonitorStatus: true,
+        createIncidents: false,
+        createAlerts: true,
+        name: translator.translateTemplate(
+          "Check if SNMP is failing on {{monitorName}}",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if {{monitorName}} answers ping while its SNMP walk fails, which keeps it online with an alert rather than offline",
+          values,
+        ),
+      };
+
+      return monitorCriteriaInstance;
+    }
+
     if (arg.monitorType === MonitorType.SSLCertificate) {
       const monitorCriteriaInstance: MonitorCriteriaInstance =
         new MonitorCriteriaInstance();
@@ -990,8 +1332,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         incidents: [],
         alerts: [
           {
-            title: `${arg.monitorName} certificate expires soon`,
-            description: `The SSL certificate of ${arg.monitorName} expires soon. Renew it before it expires, so visitors do not see a certificate error.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} certificate expires soon",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "The SSL certificate of {{monitorName}} expires soon. Renew it before it expires, so visitors do not see a certificate error.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1001,8 +1349,17 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: false,
         createIncidents: false,
         createAlerts: true,
-        name: `Check if ${arg.monitorName} certificate expires soon`,
-        description: `This criteria checks if the ${arg.monitorName} SSL certificate is valid but expires in ${MonitorCriteriaInstance.DEFAULT_SSL_CERTIFICATE_EXPIRY_WARNING_DAYS} days or less`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} certificate expires soon",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} SSL certificate is valid but expires in {{days}} days or less",
+          {
+            ...values,
+            days: MonitorCriteriaInstance.DEFAULT_SSL_CERTIFICATE_EXPIRY_WARNING_DAYS,
+          },
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -1031,8 +1388,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         incidents: [],
         alerts: [
           {
-            title: `${arg.monitorName} domain expires soon`,
-            description: `The registration of ${arg.monitorName} expires soon. Renew it with your registrar before it expires, or the websites and email that use it stop working.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} domain expires soon",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "The registration of {{monitorName}} expires soon. Renew it with your registrar before it expires, or the websites and email that use it stop working.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1042,8 +1405,68 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         changeMonitorStatus: false,
         createIncidents: false,
         createAlerts: true,
-        name: `Check if ${arg.monitorName} domain expires soon`,
-        description: `This criteria checks if the ${arg.monitorName} domain registration expires in ${MonitorCriteriaInstance.DEFAULT_DOMAIN_EXPIRY_WARNING_DAYS} days or less`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} domain expires soon",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} domain registration expires in {{days}} days or less",
+          {
+            ...values,
+            days: MonitorCriteriaInstance.DEFAULT_DOMAIN_EXPIRY_WARNING_DAYS,
+          },
+        ),
+      };
+
+      return monitorCriteriaInstance;
+    }
+
+    /*
+     * A probe that is connected but behind (#9501): its monitors checked,
+     * or its network devices polled, later than their interval. It still
+     * reports, so it is a heads-up, not an outage: an alert, never an
+     * incident, that leaves the monitor's status alone and resolves itself
+     * once no probe is behind. Only a monitor created now starts with it:
+     * one created before goes on judging only whether its probes are
+     * connected until its criteria say otherwise.
+     */
+    if (arg.monitorType === MonitorType.ProbeStatus) {
+      const monitorCriteriaInstance: MonitorCriteriaInstance =
+        new MonitorCriteriaInstance();
+
+      monitorCriteriaInstance.data = {
+        id: ObjectID.generate().toString(),
+        monitorStatusId: undefined,
+        filterCondition: FilterCondition.All,
+        filters: [
+          {
+            checkOn: CheckOn.ProbesBehind,
+            filterType: FilterType.GreaterThan,
+            value: 0,
+          },
+        ],
+        incidents: [],
+        alerts: [
+          {
+            title: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_BEHIND_TITLE,
+            ),
+            description: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_BEHIND_DESCRIPTION,
+            ),
+            alertSeverityId: arg.alertSeverityId,
+            autoResolveAlert: true,
+            id: ObjectID.generate().toString(),
+            onCallPolicyIds: [],
+          },
+        ],
+        changeMonitorStatus: false,
+        createIncidents: false,
+        createAlerts: true,
+        name: translator.translateTemplate("Check if a probe is behind"),
+        description: translator.translateTemplate(
+          "This criteria checks if any probe this monitor watches is behind on its monitors or network devices",
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -1061,7 +1484,13 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     metricOptions?: {
       metricAliases: Array<string>;
     };
+    // The reader's, to write the words in their language (getWordsTranslator).
+    translator?: Translator | undefined;
   }): MonitorCriteriaInstance {
+    const translator: Translator = MonitorCriteriaInstance.getWordsTranslator(
+      arg.translator,
+    );
+    const values: TemplateValues = { monitorName: arg.monitorName };
     const monitorCriteriaInstance: MonitorCriteriaInstance =
       new MonitorCriteriaInstance();
 
@@ -1084,8 +1513,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1097,16 +1532,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -1124,8 +1571,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} SNMP device is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} answers neither ping (ICMP) nor SNMP.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1137,16 +1590,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} SNMP device is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} answers neither ping (ICMP) nor SNMP.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} SNMP device is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if {{monitorName}} answers neither ping (ICMP) nor SNMP",
+          values,
+        ),
       };
     }
 
@@ -1164,8 +1629,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} DNS resolution is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} DNS resolution is currently failing.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1177,16 +1648,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} DNS resolution is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} DNS resolution is currently failing.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} DNS resolution is failing`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} DNS resolution is failing",
+          values,
+        ),
       };
     }
 
@@ -1204,8 +1687,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is not reachable, or the health check could not connect.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is not reachable, or the health check could not connect.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1217,16 +1706,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is not reachable, or the health check could not connect.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is not reachable, or the health check could not connect.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if {{monitorName}} is offline",
+          values,
+        ),
       };
 
       return monitorCriteriaInstance;
@@ -1246,8 +1747,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} database query is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} database query is currently failing.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1259,16 +1766,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} database query is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} database query is currently failing.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} database query is failing`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} database query is failing",
+          values,
+        ),
       };
     }
 
@@ -1297,8 +1816,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} domain check failed`,
-            description: `${arg.monitorName} domain registration has expired, or its registration data could not be retrieved.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} domain check failed",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} domain registration has expired, or its registration data could not be retrieved.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1310,16 +1835,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} domain check failed`,
-            description: `${arg.monitorName} domain registration has expired, or its registration data could not be retrieved.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} domain check failed",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} domain registration has expired, or its registration data could not be retrieved.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} domain check failed`,
-        description: `This criteria checks if the ${arg.monitorName} domain registration has expired or could not be read`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} domain check failed",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} domain registration has expired or could not be read",
+          values,
+        ),
       };
     }
 
@@ -1337,8 +1874,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} DNSSEC chain is broken`,
-            description: `${arg.monitorName} DNSSEC validation is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} DNSSEC chain is broken",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} DNSSEC validation is currently failing.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1350,16 +1893,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} DNSSEC chain is broken`,
-            description: `${arg.monitorName} DNSSEC validation is currently failing.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} DNSSEC chain is broken",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} DNSSEC validation is currently failing.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} DNSSEC chain is broken`,
-        description: `This criteria checks if the ${arg.monitorName} DNSSEC chain is broken`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} DNSSEC chain is broken",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} DNSSEC chain is broken",
+          values,
+        ),
       };
     }
 
@@ -1393,8 +1948,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is not serving good time`,
-            description: `${arg.monitorName} did not answer, is not synchronized, or its clock is ${DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS} ms or more away from the probe's.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is not serving good time",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} did not answer, is not synchronized, or its clock is {{offset}} ms or more away from the probe's.",
+              { ...values, offset: DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS },
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1406,16 +1967,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} is not serving good time`,
-            description: `${arg.monitorName} did not answer, is not synchronized, or its clock is ${DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS} ms or more away from the probe's.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is not serving good time",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} did not answer, is not synchronized, or its clock is {{offset}} ms or more away from the probe's.",
+              { ...values, offset: DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS },
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} is not serving good time`,
-        description: `This criteria checks if the ${arg.monitorName} time server does not answer, is not synchronized, or its clock is ${DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS} ms or more away from the probe's`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is not serving good time",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} time server does not answer, is not synchronized, or its clock is {{offset}} ms or more away from the probe's",
+          { ...values, offset: DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS },
+        ),
       };
     }
 
@@ -1458,8 +2031,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} has an active incident or outage`,
-            description: `${arg.monitorName} external status page is reporting an active incident or a non-operational component.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} has an active incident or outage",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} external status page is reporting an active incident or a non-operational component.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1471,16 +2050,28 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: `${arg.monitorName} has an active incident or outage`,
-            description: `${arg.monitorName} external status page is reporting an active incident or a non-operational component.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} has an active incident or outage",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} external status page is reporting an active incident or a non-operational component.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if ${arg.monitorName} has an active incident or outage`,
-        description: `This criteria checks if the ${arg.monitorName} external status page is unreachable, has an active incident, or has a degraded, partial, or major outage`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} has an active incident or outage",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} external status page is unreachable, has an active incident, or has a degraded, partial, or major outage",
+          values,
+        ),
       };
     }
 
@@ -1517,8 +2108,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is not responding, or is responding with an error status code.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is not responding, or is responding with an error status code.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1528,8 +2125,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is not responding, or is responding with an error status code.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is not responding, or is responding with an error status code.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1538,8 +2141,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline or responds with an error status code`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline or responds with an error status code",
+          values,
+        ),
       };
     }
 
@@ -1567,8 +2176,16 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName}: too many bad AI answers`,
-            description: `More than ${MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT}% of the AI's answers were bad.`,
+            title: translator.translateTemplate(
+              "{{monitorName}}: too many bad AI answers",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "More than {{percent}}% of the AI's answers were bad.",
+              {
+                percent: MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT,
+              },
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1577,8 +2194,16 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName}: too many bad AI answers`,
-            description: `More than ${MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT}% of the AI's answers were bad.`,
+            title: translator.translateTemplate(
+              "{{monitorName}}: too many bad AI answers",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "More than {{percent}}% of the AI's answers were bad.",
+              {
+                percent: MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT,
+              },
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1588,8 +2213,15 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: true,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: "Too many bad AI answers",
-        description: `This criteria fires when more than ${MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT}% of the answers ${arg.monitorName} counts, and at least ${MonitorCriteriaInstance.DEFAULT_LLM_MIN_BAD_ANSWERS} of them, were bad`,
+        name: translator.translateTemplate("Too many bad AI answers"),
+        description: translator.translateTemplate(
+          "This criteria fires when more than {{percent}}% of the answers {{monitorName}} counts, and at least {{minimum}} of them, were bad",
+          {
+            ...values,
+            percent: MonitorCriteriaInstance.DEFAULT_LLM_BAD_ANSWER_PERCENT,
+            minimum: MonitorCriteriaInstance.DEFAULT_LLM_MIN_BAD_ANSWERS,
+          },
+        ),
       };
     }
 
@@ -1608,8 +2240,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         incidents: [],
         alerts: [
           {
-            title: `${arg.monitorName} detected security events`,
-            description: `${arg.monitorName} found matching security events.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} detected security events",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} found matching security events.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1619,8 +2257,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: true,
         changeMonitorStatus: true,
         createIncidents: false,
-        name: `Check if ${arg.monitorName} found security events`,
-        description: `This criteria fires when ${arg.monitorName} finds matching security events`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} found security events",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria fires when {{monitorName}} finds matching security events",
+          values,
+        ),
       };
     }
 
@@ -1638,8 +2282,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1648,8 +2298,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1659,8 +2315,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -1678,8 +2340,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} has exceptions`,
-            description: `${arg.monitorName} has active exceptions.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} has exceptions",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} has active exceptions.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1688,8 +2356,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} has exceptions`,
-            description: `${arg.monitorName} has active exceptions.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} has exceptions",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} has active exceptions.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1699,8 +2373,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} has exceptions`,
-        description: `This criteria checks if the ${arg.monitorName} has exceptions.`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} has exceptions",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} has exceptions.",
+          values,
+        ),
       };
     }
 
@@ -1736,8 +2416,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} has sent no data for the whole evaluation window.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} has sent no data for the whole evaluation window.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1746,8 +2432,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} has sent no data for the whole evaluation window.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} has sent no data for the whole evaluation window.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1757,8 +2449,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} has stopped sending data.`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} has stopped sending data.",
+          values,
+        ),
       };
     } else if (MonitorTypeHelper.isMetricBackedMonitor(arg.monitorType)) {
       monitorCriteriaInstance.data = {
@@ -1791,8 +2489,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1801,8 +2505,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1812,8 +2522,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -1831,8 +2547,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1841,8 +2563,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1852,8 +2580,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -1871,8 +2605,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1882,8 +2622,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1892,8 +2638,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -1915,8 +2667,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline. The request body contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}".`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              '{{monitorName}} is currently offline. The request body contains "{{keyword}}".',
+              {
+                ...values,
+                keyword:
+                  MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+              },
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1926,8 +2688,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline. The request body contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}".`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              '{{monitorName}} is currently offline. The request body contains "{{keyword}}".',
+              {
+                ...values,
+                keyword:
+                  MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+              },
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1936,8 +2708,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the request body of ${arg.monitorName} contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}"`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          'This criteria checks if the request body of {{monitorName}} contains "{{keyword}}"',
+          {
+            ...values,
+            keyword:
+              MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+          },
+        ),
       };
     }
 
@@ -1959,8 +2741,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline. The email body contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}".`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              '{{monitorName}} is currently offline. The email body contains "{{keyword}}".',
+              {
+                ...values,
+                keyword:
+                  MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+              },
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -1970,8 +2762,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline. The email body contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}".`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              '{{monitorName}} is currently offline. The email body contains "{{keyword}}".',
+              {
+                ...values,
+                keyword:
+                  MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+              },
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -1980,8 +2782,18 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the email body of ${arg.monitorName} contains "${MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD}"`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          'This criteria checks if the email body of {{monitorName}} contains "{{keyword}}"',
+          {
+            ...values,
+            keyword:
+              MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+          },
+        ),
       };
     }
 
@@ -2002,8 +2814,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         alerts: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -2013,8 +2831,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         incidents: [
           {
-            title: `${arg.monitorName} is offline`,
-            description: `${arg.monitorName} is currently offline.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -2023,8 +2847,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} is offline`,
-        description: `This criteria checks if the ${arg.monitorName} is offline`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
+        ),
       };
     }
 
@@ -2042,8 +2872,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         filterCondition: FilterCondition.Any,
         alerts: [
           {
-            title: `${arg.monitorName} certificate is not valid`,
-            description: `The SSL certificate of ${arg.monitorName} is not valid, or could not be checked.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} certificate is not valid",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "The SSL certificate of {{monitorName}} is not valid, or could not be checked.",
+              values,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
@@ -2060,8 +2896,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: `${arg.monitorName} certificate is not valid`,
-            description: `The SSL certificate of ${arg.monitorName} is not valid, or could not be checked.`,
+            title: translator.translateTemplate(
+              "{{monitorName}} certificate is not valid",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "The SSL certificate of {{monitorName}} is not valid, or could not be checked.",
+              values,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -2070,8 +2912,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         changeMonitorStatus: true,
         createIncidents: true,
-        name: `Check if ${arg.monitorName} certificate is not valid`,
-        description: `This criteria checks if the ${arg.monitorName} SSL certificate is not valid or could not be checked`,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} certificate is not valid",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} SSL certificate is not valid or could not be checked",
+          values,
+        ),
       };
     }
 
@@ -2096,8 +2944,12 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ],
         incidents: [
           {
-            title: MonitorCriteriaInstance.PROBE_DISCONNECTED_TITLE,
-            description: MonitorCriteriaInstance.PROBE_DISCONNECTED_DESCRIPTION,
+            title: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_DISCONNECTED_TITLE,
+            ),
+            description: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_DISCONNECTED_DESCRIPTION,
+            ),
             incidentSeverityId: arg.incidentSeverityId,
             autoResolveIncident: true,
             id: ObjectID.generate().toString(),
@@ -2109,25 +2961,37 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         createAlerts: false,
         alerts: [
           {
-            title: MonitorCriteriaInstance.PROBE_DISCONNECTED_TITLE,
-            description: MonitorCriteriaInstance.PROBE_DISCONNECTED_DESCRIPTION,
+            title: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_DISCONNECTED_TITLE,
+            ),
+            description: translator.translateTemplate(
+              MonitorCriteriaInstance.PROBE_DISCONNECTED_DESCRIPTION,
+            ),
             alertSeverityId: arg.alertSeverityId,
             autoResolveAlert: true,
             id: ObjectID.generate().toString(),
             onCallPolicyIds: [],
           },
         ],
-        name: `Check if a probe is disconnected`,
-        description: `This criteria checks if any probe this monitor watches is disconnected`,
+        name: translator.translateTemplate("Check if a probe is disconnected"),
+        description: translator.translateTemplate(
+          "This criteria checks if any probe this monitor watches is disconnected",
+        ),
       };
     }
 
     return monitorCriteriaInstance;
   }
 
-  // The title of the incident and alert a Probe Status monitor opens by default.
-  public static readonly PROBE_DISCONNECTED_TITLE: string =
-    "Probe disconnected: {{disconnectedProbeNames}}";
+  /*
+   * The title of the incident and alert a Probe Status monitor opens by
+   * default. {{disconnectedProbeNames}} is not filled in here: it is a
+   * template variable the incident is created with (MonitorTemplateUtil), so
+   * a translation keeps it as it is.
+   */
+  public static readonly PROBE_DISCONNECTED_TITLE: string = translationKey(
+    "Probe disconnected: {{disconnectedProbeNames}}",
+  );
 
   /*
    * What a Probe Status monitor's default incident and alert say. The first
@@ -2135,9 +2999,30 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
    * means, what it costs and what happens next, so the person paged knows
    * without reading the docs. It names no monitor: the incident is the
    * monitor's own, and a renamed monitor would keep its old name here.
+   * {{probeStatusSummary}} is a template variable too, filled in when the
+   * incident is created.
    */
   public static readonly PROBE_DISCONNECTED_DESCRIPTION: string =
-    "{{probeStatusSummary}}\n\nA probe is disconnected when nothing has been heard from it for three minutes. Monitors that run only on a disconnected probe are not checked until it is back. This resolves itself once every probe this monitor watches is connected again.";
+    translationKey(
+      "{{probeStatusSummary}}\n\nA probe is disconnected when nothing has been heard from it for three minutes. Monitors that run only on a disconnected probe are not checked until it is back. This resolves itself once every probe this monitor watches is connected again.",
+    );
+
+  /*
+   * The title of the alert a Probe Status monitor raises by default when a
+   * probe it watches is behind (#9501). {{behindProbeNames}} is a template
+   * variable the alert is created with (MonitorTemplateUtil).
+   */
+  public static readonly PROBE_BEHIND_TITLE: string = translationKey(
+    "Probe behind: {{behindProbeNames}}",
+  );
+
+  /*
+   * What that alert says: which probe, and on what ({{probeStatusSummary}}),
+   * then what behind means, what to do and that it resolves itself.
+   */
+  public static readonly PROBE_BEHIND_DESCRIPTION: string = translationKey(
+    "{{probeStatusSummary}}\n\nA probe is behind when the monitors it checks, or the network devices it polls, wait more than a minute past their time, so they are checked less often than set. Its page says what lets it catch up. This resolves itself once no probe this monitor watches is behind.",
+  );
 
   public static getNewMonitorCriteriaInstanceAsJSON(): JSONObject {
     return {
@@ -2185,6 +3070,21 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
 
     if (value.data.filters.length === 0) {
       return `Filter is required for criteria "${value.data.name}"`;
+    }
+
+    /*
+     * A value no check reads - a condition "GreaterThn", an aggregation
+     * "Mean value" - makes a filter that can never match, or reads its
+     * window as nothing (CriteriaFilterValues).
+     */
+    const unreadable: Array<string> = CriteriaFilterValues.getUnreadableErrors({
+      criteriaName: value.data.name,
+      filterCondition: value.data.filterCondition,
+      filters: value.data.filters,
+    });
+
+    if (unreadable.length > 0) {
+      return unreadable[0]!;
     }
 
     /*
@@ -2247,48 +3147,343 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     }
 
     for (const filter of value.data.filters) {
-      if (!filter.checkOn) {
-        return `Filter Type is required for criteria "${value.data.name}"`;
+      const filterError: string | null =
+        MonitorCriteriaInstance.getFilterValidationError({
+          filter: filter,
+          criteriaName: value.data.name,
+          monitorType: monitorType,
+        });
+
+      if (filterError) {
+        return filterError;
+      }
+    }
+
+    /*
+     * The recovery condition is filters like any other, read and checked as
+     * the criteria's own are, with words that say which list they are in.
+     */
+    if (MonitorCriteriaInstance.hasRecoveryCondition(value.data)) {
+      const unreadableRecovery: Array<string> =
+        CriteriaFilterValues.getUnreadableErrors({
+          criteriaName: value.data.name,
+          filterCondition: value.data.recoveryFilterCondition,
+          filters: value.data.recoveryFilters,
+          filtersPath: "recoveryFilters",
+          filterConditionPath: "recoveryFilterCondition",
+        });
+
+      if (unreadableRecovery.length > 0) {
+        return unreadableRecovery[0]!;
       }
 
-      /*
-       * A filter with no condition is silently dead: every comparator in
-       * CompareCriteria switches on the filter type and returns "no
-       * match" for one it does not recognise, so the criteria never
-       * fires. The empty dropdown is easy to walk past when every field
-       * around it is filled in, so refuse the save instead of accepting
-       * a rule that can never be true.
-       */
-      if (!filter.filterType) {
-        return `Filter Condition is required for criteria "${value.data.name}" on filter type: ${filter.checkOn}`;
-      }
+      for (const filter of value.data.recoveryFilters || []) {
+        const filterError: string | null =
+          MonitorCriteriaInstance.getFilterValidationError({
+            filter: filter,
+            criteriaName: value.data.name,
+            monitorType: monitorType,
+            isRecovery: true,
+          });
 
-      if (
-        monitorType === MonitorType.Ping &&
-        filter.checkOn !== CheckOn.IsOnline &&
-        filter.checkOn !== CheckOn.ResponseTime &&
-        filter.checkOn !== CheckOn.IsRequestTimeout
-      ) {
-        return "Ping Monitor cannot have filter type: " + filter.checkOn;
-      }
-
-      if (
-        filter.checkOn === CheckOn.DiskUsagePercent &&
-        !filter.serverMonitorOptions?.diskPath
-      ) {
-        return "Disk Path is required for Disk Usage Percent";
-      }
-
-      if (
-        CriteriaFilterUtil.hasValueField({
-          checkOn: filter.checkOn,
-          filterType: filter.filterType,
-        })
-      ) {
-        if (!filter.value && filter.value !== 0) {
-          return `Value is required for criteria "${value.data.name}" on filter type: ${filter.checkOn}`;
+        if (filterError) {
+          return filterError;
         }
       }
+    }
+
+    return MonitorCriteriaInstance.getActiveHoursError(value.data);
+  }
+
+  /*
+   * What is wrong with a criteria's active hours - none picked, a time zone
+   * OneUptime does not know, hours that end when they start - or null,
+   * also when it has none.
+   */
+  public static getActiveHoursError(
+    criteria: MonitorCriteriaInstanceType | undefined,
+  ): string | null {
+    if (!criteria || !MonitorCriteriaInstance.hasActiveHours(criteria)) {
+      return null;
+    }
+
+    const problem: string | null = WorkingHours.getProblem({
+      hours: criteria.activeHours,
+      timezone: criteria.activeHoursTimezone,
+    });
+
+    if (!problem) {
+      return null;
+    }
+
+    return `Active hours of criteria "${criteria.name}": ${MonitorCriteriaInstance.describeActiveHoursProblem(problem)}`;
+  }
+
+  /*
+   * What WorkingHours says is wrong with the hours, in a criteria's words:
+   * its messages speak of an on-call rule's paging.
+   */
+  private static describeActiveHoursProblem(problem: string): string {
+    switch (problem) {
+      case WORKING_HOURS_NOT_SET_MESSAGE:
+        return "pick the days and the times the criteria is judged in.";
+      case WORKING_HOURS_TIMEZONE_NOT_SET_MESSAGE:
+        return "choose the time zone the hours are in.";
+      case WORKING_HOURS_DAILY_WINDOW_EMPTY_MESSAGE:
+      case WORKING_HOURS_WEEKLY_WINDOW_EMPTY_MESSAGE:
+        return "the hours must end at a different time than they start.";
+      case WORKING_HOURS_NO_WEEKLY_WINDOWS_MESSAGE:
+        return "pick at least one day.";
+      default:
+        return problem;
+    }
+  }
+
+  /*
+   * What is wrong with one filter of a criteria - its own, or one of its
+   * recovery condition - or null.
+   */
+  private static getFilterValidationError(input: {
+    filter: CriteriaFilter;
+    criteriaName: string;
+    monitorType: MonitorType;
+    isRecovery?: boolean | undefined;
+  }): string | null {
+    const filter: CriteriaFilter = input.filter;
+    const where: string = input.isRecovery
+      ? `the recovery condition of criteria "${input.criteriaName}"`
+      : `criteria "${input.criteriaName}"`;
+
+    if (!filter.checkOn) {
+      return `Filter Type is required for ${where}`;
+    }
+
+    /*
+     * A filter with no condition is silently dead: every comparator in
+     * CompareCriteria switches on the filter type and returns "no
+     * match" for one it does not recognise, so the criteria never
+     * fires. The empty dropdown is easy to walk past when every field
+     * around it is filled in, so refuse the save instead of accepting
+     * a rule that can never be true.
+     */
+    if (!filter.filterType) {
+      return `Filter Condition is required for ${where} on filter type: ${filter.checkOn}`;
+    }
+
+    if (
+      input.monitorType === MonitorType.Ping &&
+      filter.checkOn !== CheckOn.IsOnline &&
+      filter.checkOn !== CheckOn.ResponseTime &&
+      filter.checkOn !== CheckOn.IsRequestTimeout
+    ) {
+      return "Ping Monitor cannot have filter type: " + filter.checkOn;
+    }
+
+    if (
+      filter.checkOn === CheckOn.DiskUsagePercent &&
+      !filter.serverMonitorOptions?.diskPath
+    ) {
+      return "Disk Path is required for Disk Usage Percent";
+    }
+
+    /*
+     * A measured value compared with the previous check takes its threshold
+     * from that check (#10821): the change says how far from it, so the
+     * filter's own value is not read.
+     */
+    if (
+      CriteriaFilterUtil.hasValueField({
+        checkOn: filter.checkOn,
+        filterType: filter.filterType,
+      }) &&
+      !CriteriaFilterUtil.comparesValueWithPreviousCheck(
+        filter,
+        input.monitorType,
+      )
+    ) {
+      if (!filter.value && filter.value !== 0) {
+        return `Value is required for ${where} on filter type: ${filter.checkOn}`;
+      }
+    }
+
+    return MonitorCriteriaInstance.getWindowValidationError({
+      filter: filter,
+      where: where,
+      monitorType: input.monitorType,
+    });
+  }
+
+  /*
+   * What is wrong with a filter's window (#10355), or null: a count needs a
+   * number to compare with and a window of at most a week, a percentage is
+   * at most 100, and a percentile is above 0 and below 100.
+   */
+  public static getWindowValidationError(input: {
+    filter: CriteriaFilter;
+    where: string;
+    monitorType: MonitorType | undefined;
+  }): string | null {
+    const filter: CriteriaFilter = input.filter;
+
+    if (!filter.evaluateOverTime || !filter.evaluateOverTimeOptions) {
+      return null;
+    }
+
+    const type: EvaluateOverTimeType | undefined =
+      filter.evaluateOverTimeOptions.evaluateOverTimeType;
+
+    if (type === EvaluateOverTimeType.Percentile) {
+      const percentile: unknown = filter.evaluateOverTimeOptions.percentile;
+
+      if (
+        percentile !== undefined &&
+        percentile !== null &&
+        !(
+          typeof percentile === "number" &&
+          Number.isFinite(percentile) &&
+          percentile > 0 &&
+          percentile < 100
+        )
+      ) {
+        return `The percentile of ${input.where} on filter type ${filter.checkOn} must be a number above 0 and below 100.`;
+      }
+
+      return null;
+    }
+
+    if (type === EvaluateOverTimeType.PreviousCheck) {
+      return MonitorCriteriaInstance.getPreviousCheckValidationError(input);
+    }
+
+    if (!CriteriaFilterUtil.isCountedWindowType(type)) {
+      return null;
+    }
+
+    /*
+     * Not refused when the monitor's checks cannot be counted: such a filter
+     * is judged as All Values (getEffectiveEvaluateOverTimeType), as an
+     * aggregate saved on a yes or no check is.
+     */
+    const minutes: number =
+      CriteriaFilterUtil.getEvaluateOverTimeMinutes(filter);
+
+    if (minutes <= 0) {
+      return `${type} of ${input.where} on filter type ${filter.checkOn} needs a window: how many minutes of checks to count.`;
+    }
+
+    if (minutes > MAX_COUNTED_WINDOW_IN_MINUTES) {
+      return `${type} of ${input.where} on filter type ${filter.checkOn} counts at most ${MAX_COUNTED_WINDOW_IN_MINUTES}\u00A0minutes (7\u00A0days) of checks.`;
+    }
+
+    const countFilterType: FilterType | undefined =
+      filter.evaluateOverTimeOptions.countFilterType;
+
+    if (
+      countFilterType &&
+      !CriteriaFilterUtil.isCountComparison(countFilterType)
+    ) {
+      return `${type} of ${input.where} on filter type ${filter.checkOn} is compared with Greater Than, Greater Than Or Equal To, Less Than, Less Than Or Equal To, Equal To or Not Equal To, not ${countFilterType}.`;
+    }
+
+    /*
+     * A number, or a number written as text, as a form may save it. None at
+     * all is read as 0: more than 0 checks matched, or changed.
+     */
+    const writtenCount: unknown = filter.evaluateOverTimeOptions.countValue;
+
+    if (writtenCount === undefined || writtenCount === null) {
+      return null;
+    }
+
+    const countValue: number =
+      typeof writtenCount === "number"
+        ? writtenCount
+        : typeof writtenCount === "string" && writtenCount.trim() !== ""
+          ? Number(writtenCount)
+          : NaN;
+
+    if (!Number.isFinite(countValue) || countValue < 0) {
+      return `${type} of ${input.where} on filter type ${filter.checkOn} needs a number to compare with, 0 or more.`;
+    }
+
+    if (type === EvaluateOverTimeType.Percentage && countValue > 100) {
+      return `Percentage of ${input.where} on filter type ${filter.checkOn} is a share of the checks, from 0 to 100.`;
+    }
+
+    return null;
+  }
+
+  /*
+   * What is wrong with a comparison with the previous check (#10821), or
+   * null: its window - how long ago the previous check may be - is some
+   * minutes, at most a week; a measured value is compared by a comparison
+   * of numbers; and a change from the previous check is 0 or more.
+   */
+  private static getPreviousCheckValidationError(input: {
+    filter: CriteriaFilter;
+    where: string;
+    monitorType: MonitorType | undefined;
+  }): string | null {
+    const filter: CriteriaFilter = input.filter;
+    const name: string = `Previous Check of ${input.where} on filter type ${filter.checkOn}`;
+    const minutes: number =
+      CriteriaFilterUtil.getEvaluateOverTimeMinutes(filter);
+
+    if (minutes <= 0) {
+      return `${name} needs a window: how many minutes ago the previous check may be.`;
+    }
+
+    if (minutes > MAX_COUNTED_WINDOW_IN_MINUTES) {
+      return `${name} looks back at most ${MAX_COUNTED_WINDOW_IN_MINUTES}\u00A0minutes (7\u00A0days) for the previous check.`;
+    }
+
+    /*
+     * A DNS answer is the same as the previous check's or not (#10905): it
+     * takes Equal To or Not Equal To, and no change from it.
+     */
+    const answerFilterTypes: Array<FilterType> | null =
+      CriteriaFilterUtil.getPreviousCheckFilterTypes(filter.checkOn);
+
+    if (answerFilterTypes) {
+      return filter.filterType && answerFilterTypes.includes(filter.filterType)
+        ? null
+        : `${name} compares the whole DNS answer with the previous check's, with ${answerFilterTypes.join(" or ")}, not ${filter.filterType}.`;
+    }
+
+    /*
+     * A yes or no check is compared by whether it met its condition, and a
+     * check with no record to read is judged as All Values, as a count on
+     * it is (getEffectiveEvaluateOverTimeType): neither takes a change.
+     */
+    if (
+      !CriteriaFilterUtil.comparesValueWithPreviousCheck(
+        filter,
+        input.monitorType,
+      )
+    ) {
+      return null;
+    }
+
+    if (!CriteriaFilterUtil.isCountComparison(filter.filterType)) {
+      return `${name} compares a number with the previous check's, with Greater Than, Greater Than Or Equal To, Less Than, Less Than Or Equal To, Equal To or Not Equal To, not ${filter.filterType}.`;
+    }
+
+    // A number, or a number written as text. None at all is read as 0.
+    const writtenChange: unknown = filter.evaluateOverTimeOptions?.changeValue;
+
+    if (writtenChange === undefined || writtenChange === null) {
+      return null;
+    }
+
+    const change: number =
+      typeof writtenChange === "number"
+        ? writtenChange
+        : typeof writtenChange === "string" && writtenChange.trim() !== ""
+          ? Number(writtenChange)
+          : NaN;
+
+    if (!Number.isFinite(change) || change < 0) {
+      return `${name} needs a change of 0 or more: how far above or below the previous check this one must be.`;
     }
 
     return null;
@@ -2464,10 +3659,49 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
         ...(typeof this.data.openForEveryEmail === "boolean"
           ? { openForEveryEmail: this.data.openForEveryEmail }
           : {}),
+        /*
+         * Written only when set, like openForEveryEmail: a criteria saved
+         * without a recovery condition or active hours reads and writes as
+         * it did before they existed.
+         */
+        ...(this.data.recoveryFilters && this.data.recoveryFilters.length > 0
+          ? {
+              recoveryFilters: this.data.recoveryFilters,
+              recoveryFilterCondition:
+                this.data.recoveryFilterCondition || FilterCondition.All,
+            }
+          : {}),
+        ...(this.data.activeHours
+          ? {
+              activeHours:
+                this.data.activeHours instanceof RestrictionTimes
+                  ? this.data.activeHours.toJSON()
+                  : this.data.activeHours,
+              activeHoursTimezone: this.data.activeHoursTimezone,
+            }
+          : {}),
         name: this.data.name,
         description: this.data.description,
       } as any,
     });
+  }
+
+  /*
+   * Whether this criteria has a recovery condition of its own: filters that
+   * say when it stops acting, other than its own filters no longer matching
+   * (recoveryFilters).
+   */
+  public static hasRecoveryCondition(
+    criteria: MonitorCriteriaInstanceType | undefined,
+  ): boolean {
+    return (criteria?.recoveryFilters || []).length > 0;
+  }
+
+  // Whether this criteria is judged only inside its active hours.
+  public static hasActiveHours(
+    criteria: MonitorCriteriaInstanceType | undefined,
+  ): boolean {
+    return Boolean(criteria?.activeHours);
   }
 
   public static override fromJSON(json: JSONObject): MonitorCriteriaInstance {
@@ -2539,16 +3773,25 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
       );
     }
 
-    const filterCondition: FilterCondition = json[
-      "filterCondition"
-    ] as FilterCondition;
+    /*
+     * A value written another way - "any", "GreaterThan", ">" - is read as
+     * the one it means; one that means none is kept as written, for a
+     * write to refuse (CriteriaFilterValues).
+     */
+    const filterCondition: FilterCondition =
+      (CriteriaFilterValues.readFilterCondition(json["filterCondition"]) ||
+        json["filterCondition"]) as FilterCondition;
 
     const filters: Array<CriteriaFilter> = [];
 
     const incidents: Array<CriteriaIncident> = [];
 
     for (const filter of json["filters"]) {
-      filters.push({ ...(filter as any) });
+      filters.push(
+        CriteriaFilterValues.readFilter({
+          ...(filter as JSONObject),
+        }) as unknown as CriteriaFilter,
+      );
     }
 
     for (const incident of json["incidents"]) {
@@ -2560,6 +3803,37 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     for (const alert of json["alerts"]) {
       alerts.push({ ...(alert as any) });
     }
+
+    /*
+     * The recovery condition, read as the filters are: a list, each filter
+     * with its values written another way read as the ones they mean. One
+     * that is not a list is no recovery condition.
+     */
+    const recoveryFilters: Array<CriteriaFilter> = Array.isArray(
+      json["recoveryFilters"],
+    )
+      ? (json["recoveryFilters"] as Array<JSONObject>).map(
+          (filter: JSONObject): CriteriaFilter => {
+            return CriteriaFilterValues.readFilter({
+              ...filter,
+            }) as unknown as CriteriaFilter;
+          },
+        )
+      : [];
+
+    const recoveryFilterCondition: FilterCondition | undefined =
+      recoveryFilters.length > 0
+        ? ((CriteriaFilterValues.readFilterCondition(
+            json["recoveryFilterCondition"],
+          ) ||
+            json["recoveryFilterCondition"] ||
+            FilterCondition.All) as FilterCondition)
+        : undefined;
+
+    const activeHours: JSONObject | undefined =
+      json["activeHours"] && typeof json["activeHours"] === "object"
+        ? (json["activeHours"] as JSONObject)
+        : undefined;
 
     const monitorCriteriaInstance: MonitorCriteriaInstance =
       new MonitorCriteriaInstance();
@@ -2586,6 +3860,21 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
        */
       ...(typeof json["openForEveryEmail"] === "boolean"
         ? { openForEveryEmail: json["openForEveryEmail"] as boolean }
+        : {}),
+      ...(recoveryFilters.length > 0
+        ? {
+            recoveryFilters: recoveryFilters as any,
+            recoveryFilterCondition: recoveryFilterCondition,
+          }
+        : {}),
+      ...(activeHours
+        ? {
+            activeHours: activeHours,
+            activeHoursTimezone:
+              typeof json["activeHoursTimezone"] === "string"
+                ? (json["activeHoursTimezone"] as string)
+                : undefined,
+          }
         : {}),
       filters: filters as any,
       incidents: incidents as any,
@@ -2627,3 +3916,14 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
     return JSON.stringify(this.toJSON());
   }
 }
+
+/*
+ * JSON naming a criterion reads back as one wherever this module is loaded: it
+ * joins SerializableObjectDictionary here rather than being imported by it,
+ * so a page that never reads a monitor does not download every monitor type
+ * (JoinedSerializableObjects).
+ */
+joinSerializableObjectDictionary(
+  ObjectType.MonitorCriteriaInstance,
+  MonitorCriteriaInstance,
+);

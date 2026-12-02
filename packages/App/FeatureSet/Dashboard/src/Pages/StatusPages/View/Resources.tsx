@@ -1,24 +1,35 @@
 import AxisValuesInput from "../../../Components/StatusPage/AxisValuesInput";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import ImportGroupsFromCsvModal from "../../../Components/StatusPage/ImportGroupsFromCsvModal";
 import StatusPageResourcePanel from "../../../Components/StatusPage/StatusPageResourcePanel";
 import {
   STATUS_PAGE_GROUP_NAME_PLACEHOLDER,
+  STATUS_PAGE_GROUP_STATUS_AGGREGATION_OPTIONS,
   STATUS_PAGE_GROUP_VIEW_MODE_OPTIONS,
   getStatusPageGroupLayoutSection,
+  isThresholdStatusAggregation,
 } from "../../../Components/StatusPage/StatusPageGroupFormSections";
-import { getStatusPageResourceFormFields } from "../../../Components/StatusPage/StatusPageResourceFormFields";
 import PageComponentProps from "../../PageComponentProps";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageGroupStatusAggregation, {
+  DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
@@ -31,7 +42,6 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
-import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import RecordIdModal from "Common/UI/Components/ObjectID/RecordIdModal";
 import { BILLING_ENABLED } from "Common/UI/Config";
@@ -68,6 +78,7 @@ import React, {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 /*
  * One level of children is open on arrival - enough to show that the hierarchy
@@ -145,6 +156,11 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
    */
   const [isPaneOpenOnMobile, setIsPaneOpenOnMobile] = useState<boolean>(false);
 
+  /*
+   * Which picker Add Monitor opens on, on projects with monitor groups -
+   * the Add form's choice only: an Edit form opens on what its resource
+   * shows (issue #6540).
+   */
   const [addMonitorGroup, setAddMonitorGroup] = useState<boolean>(false);
 
   /* Managing the hierarchy itself, which used to be a page of its own. */
@@ -238,6 +254,8 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
             columnAxisLabel: true,
             rowAxisValues: true,
             columnAxisValues: true,
+            statusAggregation: true,
+            offlineThresholdPercent: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -551,9 +569,10 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
   ) => Promise<void>;
 
   /*
-   * Reordering writes the neighbouring sibling's `order` onto this group and
-   * lets StatusPageGroupService renumber everything between the two - the only
-   * write the service knows how to rebalance.
+   * Reordering moves this group to the neighbouring sibling's place, and
+   * StatusPageGroupService steps everything between the two aside, in one
+   * transaction (ModelAPI.moveInList). Writing the group's `order` would
+   * place it alone, beside the sibling rather than past it.
    */
   const moveGroup: MoveGroupFunction = async (
     statusPageGroup: StatusPageGroup,
@@ -561,15 +580,15 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
   ): Promise<void> => {
     const statusPageGroupId: string = statusPageGroup._id?.toString() || "";
 
-    const targetOrder: number | null =
-      StatusPageGroupHierarchyViewUtil.getReorderTargetOrder({
+    const placeOfId: string | null =
+      StatusPageGroupHierarchyViewUtil.getReorderTargetId({
         statusPageGroups: groups,
         statusPageGroupId: statusPageGroupId,
         direction: direction,
         index: groupIndex,
       });
 
-    if (targetOrder === null) {
+    if (placeOfId === null) {
       return;
     }
 
@@ -577,12 +596,10 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
     setGroupActionError("");
 
     try {
-      await ModelAPI.updateById<StatusPageGroup>({
+      await ModelAPI.moveInList<StatusPageGroup>({
         modelType: StatusPageGroup,
         id: new ObjectID(statusPageGroupId),
-        data: {
-          order: targetOrder,
-        },
+        placeOfId: new ObjectID(placeOfId),
       });
 
       await fetchGroups();
@@ -626,7 +643,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
 
     const canMove: CanMoveFunction = (direction: "up" | "down"): boolean => {
       return (
-        StatusPageGroupHierarchyViewUtil.getReorderTargetOrder({
+        StatusPageGroupHierarchyViewUtil.getReorderTargetId({
           statusPageGroups: groups,
           statusPageGroupId: selection.statusPageGroupId || "",
           direction: direction,
@@ -941,6 +958,66 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
       },
       {
         field: {
+          statusAggregation: true,
+        },
+        title: "Status Aggregation",
+        hideColumnDescription: true,
+        fieldType: FormFieldSchemaType.RadioButton,
+        radioButtonOptions: STATUS_PAGE_GROUP_STATUS_AGGREGATION_OPTIONS,
+        required: false,
+        // One of the four is always picked: there is nothing to leave out.
+        hideOptionalLabel: true,
+        defaultValue: StatusPageGroupStatusAggregation.WorstStatus,
+        collapsibleSection: advancedSection,
+      },
+      {
+        field: {
+          offlineThresholdPercent: true,
+        },
+        title: "Offline Threshold (%)",
+        description:
+          "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.",
+        fieldType: FormFieldSchemaType.Number,
+        placeholder: "50",
+        defaultValue: DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+        required: true,
+        validation: {
+          minValue: MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+          maxValue: MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+        },
+        showIf: (item: FormValues<StatusPageGroup>): boolean => {
+          return isThresholdStatusAggregation(item.statusAggregation);
+        },
+        customValidation: (
+          values: FormValues<StatusPageGroup>,
+        ): string | null => {
+          if (!isThresholdStatusAggregation(values.statusAggregation)) {
+            return null;
+          }
+
+          const rawValue: unknown = values.offlineThresholdPercent;
+          const parsed: number =
+            typeof rawValue === "number" ? rawValue : Number(rawValue);
+
+          if (
+            !Number.isFinite(parsed) ||
+            !Number.isInteger(parsed) ||
+            parsed < MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT ||
+            parsed > MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT
+          ) {
+            return (
+              translator.translateText(
+                "Enter a whole number between 1 and 100.",
+              ) || "Enter a whole number between 1 and 100."
+            );
+          }
+
+          return null;
+        },
+        collapsibleSection: advancedSection,
+      },
+      {
+        field: {
           showUptimePercent: true,
         },
         title: "Show Uptime %",
@@ -948,7 +1025,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
         required: false,
         defaultValue: false,
         description:
-          "Shows the group's uptime beside it, over the days set under Uptime History on Advanced Settings.",
+          "Shows the group's uptime beside it, over the days set under Uptime History on Settings.",
         collapsibleSection: advancedSection,
       },
       {
@@ -970,52 +1047,6 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
   };
 
   /* ------------------------------------------------------------------ */
-  /* The resource form, shared by every way of creating one.             */
-  /* ------------------------------------------------------------------ */
-
-  type GetFooterForMonitorFunction = () => ReactElement;
-
-  const getFooterForMonitor: GetFooterForMonitorFunction = (): ReactElement => {
-    if (!props.currentProject?.isFeatureFlagMonitorGroupsEnabled) {
-      return <></>;
-    }
-
-    return (
-      <Link
-        onClick={() => {
-          setAddMonitorGroup(!addMonitorGroup);
-        }}
-        className="mt-1 text-sm text-gray-500 underline"
-      >
-        <div>
-          <p>
-            {addMonitorGroup
-              ? translator.translateText("Add a Monitor instead.")
-              : translator.translateText("Add a Monitor Group instead.")}
-          </p>
-        </div>
-      </Link>
-    );
-  };
-
-  /*
-   * Asks only for the monitor: the display name follows it until somebody
-   * types their own, and the rest is folded under Advanced
-   * (StatusPageResourceFormFields).
-   */
-  const formFields: Array<ModelField<StatusPageResource>> = useMemo((): Array<
-    ModelField<StatusPageResource>
-  > => {
-    return getStatusPageResourceFormFields({
-      addMonitorGroup: addMonitorGroup,
-      targetFooterElement: getFooterForMonitor(),
-    });
-  }, [
-    addMonitorGroup,
-    props.currentProject?.isFeatureFlagMonitorGroupsEnabled,
-  ]);
-
-  /* ------------------------------------------------------------------ */
   /* Rendering                                                           */
   /* ------------------------------------------------------------------ */
 
@@ -1031,7 +1062,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
      * and read another's - which is the exact cost this page exists to avoid.
      */
     if (!hasChosenInitialSelection) {
-      return <ComponentLoader />;
+      return <TableSkeleton />;
     }
 
     const selectionKey: string =
@@ -1100,7 +1131,15 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
             setGroupToShowIdFor(selectedGroup);
           }
         }}
-        baseFormFields={formFields}
+        /*
+         * The resource form is the pane's (StatusPageResourceFormFields):
+         * one page, the monitor and its display name, the rest folded under
+         * Advanced. The page keeps only which picker Add Monitor opens on,
+         * so it is the same in every group; Edit opens on what the resource
+         * shows.
+         */
+        isAddingMonitorGroup={addMonitorGroup}
+        onIsAddingMonitorGroupChange={setAddMonitorGroup}
         onResourceCountLoaded={onResourceCountLoaded}
         onBack={onBack}
       />
@@ -1205,13 +1244,17 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
           {translator.translatePlural(
             { one: "{{count}} group", other: "{{count}} groups" },
             groups.length,
-            { count: groups.length.toLocaleString() },
+            { count: groups.length.toLocaleString(getReaderNumberLocale()) },
           )}
           {countIndex.isComplete
             ? ` · ${translator.translatePlural(
                 { one: "{{count}} resource", other: "{{count}} resources" },
                 countIndex.totalCount,
-                { count: countIndex.totalCount.toLocaleString() },
+                {
+                  count: countIndex.totalCount.toLocaleString(
+                    getReaderNumberLocale(),
+                  ),
+                },
               )}`
             : ""}
         </div>
@@ -1224,7 +1267,25 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
   const getCardButtons: GetCardButtonsFunction = (): Array<
     CardButtonSchema | ReactElement
   > => {
-    const buttons: Array<CardButtonSchema | ReactElement> = [];
+    /*
+     * The docs page for this screen (#6822), first, as a list's View
+     * Documentation is: what a status shows, groups, and monitor rules.
+     */
+    const buttons: Array<CardButtonSchema | ReactElement> = [
+      {
+        title: "View Documentation",
+        icon: IconProp.Book,
+        buttonStyle: ButtonStyleType.HOVER_PRIMARY_OUTLINE,
+        buttonSize: ButtonSize.Small,
+        className: "max-md:hidden md:flex",
+        onClick: () => {
+          Navigation.navigate(
+            Route.fromString("/docs/status-pages/resources-and-groups"),
+            { openInNewTab: true },
+          );
+        },
+      } as CardButtonSchema,
+    ];
 
     if (canCreateGroup) {
       buttons.push({
@@ -1427,6 +1488,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
                   })
                 : translator.translateTemplate("Delete Group")
             }
+            isTitleTranslated={true}
             description={getDeleteDescription()}
             submitButtonText="Delete"
             submitButtonType={ButtonStyleType.DANGER}
@@ -1497,7 +1559,7 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
      * resources for no reason at all.
      */
     if (isLoading && groups.length === 0) {
-      return <ComponentLoader />;
+      return <CardListSkeleton count={4} lines={1} />;
     }
 
     /*

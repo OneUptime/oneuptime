@@ -1,5 +1,6 @@
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { JSONObject } from "Common/Types/JSON";
 import {
   IsRegisterProbeKeyShipped,
@@ -123,7 +124,9 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("ProbeId or ProbeKey is missing"),
+          new BadDataException(
+            ProbeConnectionRefusals.missingRegistrationProbeKey,
+          ),
         );
       }
 
@@ -147,18 +150,9 @@ router.post(
         "probeDescription"
       ] as string;
 
-      const probe: Probe | null = await ProbeService.findOneBy({
-        query: {
-          key: probeKey,
-          isGlobalProbe: true,
-        },
-        select: {
-          _id: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      // The global probe that holds this key: compared, as it is kept encrypted.
+      const probe: Probe | null =
+        await ProbeService.findGlobalProbeByKey(probeKey);
 
       if (probe) {
         await ProbeService.updateOneById({

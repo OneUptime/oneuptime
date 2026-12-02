@@ -183,11 +183,13 @@ describe("RUM overview (Pages/Rum/View/Overview.tsx)", () => {
 
     expect(tree).toContain("{showRumSdkMissingNotice && (");
     expect(tree).toContain("<ResourceOverview");
-    expect(tree).toContain("tiles={tiles}");
-    expect(tree).toContain("charts={charts}");
+    // A mobile app's own tiles and charts (#9588), a browser app's otherwise.
+    expect(tree).toContain("tiles={isMobileApp ? mobileTiles : tiles}");
+    expect(tree).toContain("charts={isMobileApp ? mobileCharts : charts}");
     expect(tree).toContain("<TelemetryTimeRangePicker value={timeRange}");
     expect(tree).toContain("<WebVitalsCard");
     expect(tree).toContain("<WebVitalRouteBreakdownCard");
+    expect(tree).toContain("<FramesByScreenCard");
   });
 
   test("the picker still sets the page's range itself", () => {
@@ -200,7 +202,7 @@ describe("RUM overview (Pages/Rum/View/Overview.tsx)", () => {
     const loader: string = between(
       code,
       "const loadTelemetry:",
-      "[modelIdString, timeRangeKey],",
+      "[modelIdString, timeRangeKey, isMobileApp, loadMobileSignals],",
     );
 
     expect(loader).toContain(
@@ -297,7 +299,7 @@ describe("Error Budget History (Components/Slo/SloHistoryCharts.tsx)", () => {
     );
 
     expect(getChart).toContain(
-      "if (isLoading && options.points.length === 0) { return withSloChartZoomHint(false, <ComponentLoader />); }",
+      "if (isLoading && options.points.length === 0) { return withSloChartZoomHint(false, <ChartSkeleton />); }",
     );
     expect(getChart).toContain(
       "return withSloChartZoomHint( zoom.isZoomed, <div",
@@ -312,7 +314,7 @@ describe("Error Budget History (Components/Slo/SloHistoryCharts.tsx)", () => {
       "onDoubleClick={zoom.isZoomed ? zoom.resetZoom : undefined}",
     );
     expect(code).toContain(
-      'className={zoom.isZoomed ? "-my-16 select-none" : "-my-16"}',
+      'className={zoom.isZoomed ? "select-none" : undefined}',
     );
   });
 
@@ -429,7 +431,7 @@ describe("SLO overview burn-down (Components/Slo/SloBudgetBurnDownCard.tsx)", ()
       "return withSloChartZoomHint( false, <ErrorMessage message={series.error} onRefreshClick={series.retry} />, );",
     );
     expect(getBody).toContain(
-      "return withSloChartZoomHint(false, <ComponentLoader />);",
+      "return withSloChartZoomHint(false, <ChartSkeleton />);",
     );
     // The zoomed empty state takes the double-click; the unzoomed one nothing.
     expect(getBody).toContain(

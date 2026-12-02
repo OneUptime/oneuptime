@@ -8,7 +8,11 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  dashboardWord,
+  expectPageLoadsOnlyItsLanguage,
+} from "../SuiteHelpers/LocaleChunks";
 
 /*
  * CREATE MONITOR, IN A REAL BROWSER.
@@ -181,6 +185,13 @@ function nameInput(form: Locator): Locator {
   return form.locator("input[placeholder='Monitor Name']");
 }
 
+// Where a type whose check is of one address checks: asked with it (#7463).
+function addressInput(form: Locator): Locator {
+  return form.getByTestId("monitor-address-input");
+}
+
+const STOREFRONT_URL: string = "https://storefront.acme-commerce.example";
+
 async function createsRecorded(page: Page): Promise<Array<RecordedCreate>> {
   return page.evaluate((): Array<RecordedCreate> => {
     const state: { creates?: Array<RecordedCreate> } | undefined = (
@@ -216,11 +227,11 @@ test.describe("Create Monitor's first step", () => {
     expect(await shownTypes(page)).toEqual(COMMON_TYPES);
 
     // Two compact rows to a line on a desktop.
-    const website: { x: number; y: number } = await boxOf(
+    const [website, api, ping] = (await boxesInOneFrame([
       option(page, "Website"),
-    );
-    const api: { x: number; y: number } = await boxOf(option(page, "API"));
-    const ping: { x: number; y: number } = await boxOf(option(page, "Ping"));
+      option(page, "API"),
+      option(page, "Ping"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(website.y - api.y)).toBeLessThan(2);
     expect(api.x).toBeGreaterThan(website.x);
@@ -271,10 +282,10 @@ test.describe("Create Monitor's first step", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openCreate(page);
 
-    const website: { x: number; y: number } = await boxOf(
+    const [website, api] = (await boxesInOneFrame([
       option(page, "Website"),
-    );
-    const api: { x: number; y: number } = await boxOf(option(page, "API"));
+      option(page, "API"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(api.x - website.x)).toBeLessThan(2);
     expect(api.y).toBeGreaterThan(website.y);
@@ -356,7 +367,7 @@ test.describe("Create Monitor's first step", () => {
     await expect(page.getByTestId("card-select-change")).toBeFocused();
   });
 
-  test("the rows are one tab stop, arrows walk them, Space picks, and Tab goes on to the name", async ({
+  test("the rows are one tab stop, arrows walk them, Space picks, and Tab goes on to where it is, then the name", async ({
     page,
   }: {
     page: Page;
@@ -379,6 +390,9 @@ test.describe("Create Monitor's first step", () => {
     );
     await expect(page.getByTestId("card-select-change")).toBeFocused();
 
+    // A type of one address asks where it is first (#7463), then the name.
+    await page.keyboard.press("Tab");
+    await expect(addressInput(form)).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(nameInput(form)).toBeFocused();
   });
@@ -392,10 +406,11 @@ test.describe("Create Monitor's first step", () => {
 
     const before: number = (await boxOf(nameInput(form))).y;
 
-    await option(page, "Website").click();
+    // A heartbeat has no address to ask, so the name comes right after it.
+    await option(page, "Incoming Request").click();
 
     await expect(summary(page)).toBeVisible();
-    await expect(summary(page)).toContainText("Website");
+    await expect(summary(page)).toContainText("Incoming Request");
     await expect(page.getByTestId("card-select-change")).toHaveText("Change");
 
     const after: number = (await boxOf(nameInput(form))).y;
@@ -496,6 +511,314 @@ async function atRest(page: Page): Promise<void> {
       );
     });
   });
+}
+
+/*
+ * HOW MORE'S LINE NAMES THE CHOICE IT FOLDS AWAY, AS DRAWN (#8380).
+ *
+ * Folded, More's line names the type it holds after a dot: "Weitere
+ * Monitortypen · Ausgewählt: Kubernetes". The words keep the dot on their
+ * line, and the choice is one unit (inline-block, never wider than the
+ * column): it sits on the words' line when it fits beside them, and goes
+ * under them, whole, when it does not, as a More fields line's entries do
+ * (FoldedSection). Only a choice wider than a line by itself wraps, between
+ * its words: German's "Ausgewählt: Benutzerdefinierter JavaScript-Code" is
+ * wider than a 390px phone's line. It is never cut off - a fold never cuts
+ * off what it holds (Docs/ux/README.md#folds) - since a phone has no pointer
+ * to show a cut name's tooltip, and the line is there so that nothing in
+ * force is out of sight.
+ *
+ * Everything is read in one frame (one evaluate), as SuiteHelpers/Frames
+ * reads boxes: the words, the choice, and each line the browser broke the
+ * choice into, from where it drew each of its letters.
+ */
+
+interface LineBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface ChoiceLine {
+  // What the line holds, from its first letter to its last.
+  text: string;
+  // Where the line starts, in the page's reading direction.
+  start: number;
+  // This line's last letter, what follows it, and the next line's first.
+  breakAfter: string;
+}
+
+type ReadingDirection = "ltr" | "rtl";
+
+interface MoreLineLayout {
+  direction: ReadingDirection;
+  title: LineBox;
+  choice: LineBox;
+  // The column the words and the choice share: as wide as a line can be.
+  column: LineBox;
+  lines: Array<ChoiceLine>;
+  text: string;
+  // The choice's width on one line, unbroken.
+  widthOnOneLine: number;
+  // The elements of the line that hold more than they show.
+  cutOff: Array<string>;
+  textOverflow: string;
+  viewportWidth: number;
+  lineHeight: number;
+}
+
+async function moreLineLayout(page: Page): Promise<MoreLineLayout> {
+  await expect(page.getByTestId("card-select-more-selection")).toBeVisible();
+
+  return more(page).evaluate((button: Element): MoreLineLayout => {
+    interface Letter {
+      offset: number;
+      rect: DOMRect;
+    }
+
+    const boxOfElement: (element: Element) => LineBox = (
+      element: Element,
+    ): LineBox => {
+      const rect: DOMRect = element.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    };
+    const offsetOf: (letter: Letter) => number = (letter: Letter): number => {
+      return letter.offset;
+    };
+
+    const title: Element = button.querySelector(
+      "[data-testid='card-select-more-title']",
+    )!;
+    const choice: HTMLElement = button.querySelector(
+      "[data-testid='card-select-more-selection']",
+    ) as HTMLElement;
+    const column: HTMLElement = choice.parentElement!;
+    const direction: ReadingDirection =
+      getComputedStyle(button).direction === "rtl" ? "rtl" : "ltr";
+
+    // Each letter where the browser drew it; a space has no place of its own.
+    const letters: Array<Letter> = [];
+    let text: string = "";
+    const range: Range = document.createRange();
+    const walker: TreeWalker = document.createTreeWalker(
+      choice,
+      NodeFilter.SHOW_TEXT,
+    );
+
+    const space: RegExp = /\s/;
+
+    for (
+      let node: Node | null = walker.nextNode();
+      node;
+      node = walker.nextNode()
+    ) {
+      const value: string = node.nodeValue || "";
+
+      for (let index: number = 0; index < value.length; index++) {
+        if (space.test(value[index]!)) {
+          continue;
+        }
+
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        const rect: DOMRect = range.getBoundingClientRect();
+
+        // A joiner (Persian's half-space) is drawn as nothing.
+        if (rect.width === 0 && rect.height === 0) {
+          continue;
+        }
+
+        letters.push({ offset: text.length + index, rect });
+      }
+
+      text += value;
+    }
+
+    // A letter whose middle is a line below the line's first starts a new line.
+    const groups: Array<Array<Letter>> = [];
+
+    for (const letter of letters) {
+      const group: Array<Letter> | undefined = groups[groups.length - 1];
+      const middleOf: (rect: DOMRect) => number = (rect: DOMRect): number => {
+        return rect.top + rect.height / 2;
+      };
+
+      if (
+        group &&
+        Math.abs(middleOf(letter.rect) - middleOf(group[0]!.rect)) <
+          letter.rect.height / 2
+      ) {
+        group.push(letter);
+      } else {
+        groups.push([letter]);
+      }
+    }
+
+    const lines: Array<ChoiceLine> = groups.map(
+      (group: Array<Letter>, index: number): ChoiceLine => {
+        const first: number = Math.min(...group.map(offsetOf));
+        const last: number = Math.max(...group.map(offsetOf));
+        const next: Array<Letter> | undefined = groups[index + 1];
+        const starts: Array<number> = group.map((letter: Letter): number => {
+          return direction === "ltr" ? letter.rect.left : letter.rect.right;
+        });
+
+        return {
+          text: text.slice(first, last + 1),
+          start:
+            direction === "ltr" ? Math.min(...starts) : Math.max(...starts),
+          breakAfter: next
+            ? text.slice(last, Math.min(...next.map(offsetOf)) + 1)
+            : "",
+        };
+      },
+    );
+
+    // The choice once more, on one line and out of the flow, to measure it.
+    const unbroken: HTMLElement = choice.cloneNode(true) as HTMLElement;
+    unbroken.removeAttribute("id");
+    unbroken.removeAttribute("data-testid");
+    unbroken.style.position = "absolute";
+    unbroken.style.visibility = "hidden";
+    unbroken.style.whiteSpace = "nowrap";
+    unbroken.style.maxWidth = "none";
+    unbroken.style.width = "auto";
+    column.appendChild(unbroken);
+    const widthOnOneLine: number = unbroken.getBoundingClientRect().width;
+    unbroken.remove();
+
+    const cutOff: Array<string> = [];
+    const parts: Array<[string, Element]> = [
+      ["the choice", choice],
+      ["its column", column],
+      ["More", button],
+    ];
+
+    for (const [name, element] of parts) {
+      if (element.scrollWidth > element.clientWidth + 1) {
+        cutOff.push(name);
+      }
+    }
+
+    return {
+      direction,
+      title: boxOfElement(title),
+      choice: boxOfElement(choice),
+      column: boxOfElement(column),
+      lines,
+      text: choice.textContent || "",
+      widthOnOneLine,
+      cutOff,
+      textOverflow: getComputedStyle(choice).textOverflow,
+      viewportWidth: window.innerWidth,
+      lineHeight: parseFloat(getComputedStyle(button).lineHeight),
+    };
+  });
+}
+
+// Where a box starts, in the page's reading direction.
+function startOf(box: LineBox, direction: ReadingDirection): number {
+  return direction === "ltr" ? box.x : box.x + box.width;
+}
+
+// A space, where a line may break between words.
+const SPACE: RegExp = /\s/;
+
+type ChoicePlace =
+  | "beside its words"
+  | "under its words"
+  | "wrapped under its words";
+
+/*
+ * The choice is named whole: on the words' line and one line tall, or on a
+ * line of its own under them and flush with them - wrapped there, between
+ * its words, only when it is wider than a line by itself - and nothing of
+ * it cut off or past the screen's edge. Answers where it went.
+ */
+function expectChoiceNamedWhole(
+  layout: MoreLineLayout,
+  what: string,
+): ChoicePlace {
+  const { title, choice, lines, direction }: MoreLineLayout = layout;
+
+  expect(lines.length, `${what}: its letters are drawn`).toBeGreaterThan(0);
+  expect(layout.cutOff, `${what}: nothing holds more than it shows`).toEqual(
+    [],
+  );
+  expect(layout.textOverflow, `${what}: no ellipsis`).not.toBe("ellipsis");
+  expect(choice.x, `${what}: inside the screen`).toBeGreaterThanOrEqual(-0.5);
+  expect(
+    choice.x + choice.width,
+    `${what}: inside the screen`,
+  ).toBeLessThanOrEqual(layout.viewportWidth + 0.5);
+
+  // On the words' line: all of it, never its start there and the rest under.
+  if (choice.y < title.y + title.height - 2) {
+    expect(lines.length, `${what}: beside its words, on one line`).toBe(1);
+    expect(
+      Math.abs(choice.y + choice.height / 2 - (title.y + title.height / 2)),
+      `${what}: beside its words, level with them`,
+    ).toBeLessThan(2);
+    return "beside its words";
+  }
+
+  expect(
+    Math.abs(startOf(choice, direction) - startOf(title, direction)),
+    `${what}: flush with its words`,
+  ).toBeLessThan(2);
+  expect(choice.width, `${what}: no wider than its column`).toBeLessThanOrEqual(
+    layout.column.width + 0.5,
+  );
+
+  // Each of its lines starts where its words do.
+  for (const line of lines) {
+    expect(
+      Math.abs(line.start - startOf(title, direction)),
+      `${what}: "${line.text}" starts under its words`,
+    ).toBeLessThan(2);
+  }
+
+  if (lines.length === 1) {
+    expect(choice.height, `${what}: one line tall`).toBeLessThanOrEqual(
+      layout.lineHeight + 1,
+    );
+    return "under its words";
+  }
+
+  // Wrapped only because it is wider than a line by itself...
+  expect(
+    layout.widthOnOneLine,
+    `${what}: wraps only when wider than a line by itself`,
+  ).toBeGreaterThan(layout.column.width - 1);
+
+  // ...and only between its words: at a space, or after a hyphen.
+  for (const line of lines.slice(0, -1)) {
+    expect(
+      SPACE.test(line.breakAfter) || line.breakAfter.startsWith("-"),
+      `${what}: "${line.text}" ends between words, not inside one (${JSON.stringify(line.breakAfter)})`,
+    ).toBe(true);
+  }
+
+  return "wrapped under its words";
+}
+
+// A link that names a type among the rest, then Change, then More folded.
+async function foldAwayLinkedChoice(
+  page: Page,
+  type: string,
+  language: "en" | "de" | "fa",
+): Promise<void> {
+  await openCreate(
+    page,
+    `?monitorType=${encodeURIComponent(type)}${language === "en" ? "" : `&lang=${language}`}`,
+  );
+
+  await expect(summary(page)).toHaveAttribute("data-card-select-value", type);
+  await page.getByTestId("card-select-change").click();
+  await expect(more(page)).toHaveAttribute("aria-expanded", "true");
+  await more(page).click();
+  await expect(more(page)).toHaveAttribute("aria-expanded", "false");
 }
 
 test.describe("More monitor types folds the rest away again", () => {
@@ -631,10 +954,10 @@ test.describe("More monitor types folds the rest away again", () => {
       "Selected: Kubernetes",
     );
     // On the words' line: their middles level.
-    const title: { y: number; height: number } = await boxOf(
+    const [title, named] = (await boxesInOneFrame([
       page.getByTestId("card-select-more-title"),
-    );
-    const named: { y: number; height: number } = await boxOf(selection);
+      selection,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(named.y + named.height / 2 - (title.y + title.height / 2)),
     ).toBeLessThan(2);
@@ -676,15 +999,11 @@ test.describe("More monitor types folds the rest away again", () => {
     expect(await styleOf(moreTitle)).toEqual(await styleOf(fieldsTitle));
 
     // Both chevrons start where the rows do (to the pixel, give or take one).
-    const rows: { x: number } = await boxOf(
+    const [rows, moreChevron, fieldsChevron] = (await boxesInOneFrame([
       page.getByTestId("card-select-common"),
-    );
-    const moreChevron: { x: number } = await boxOf(
       page.getByTestId("card-select-more-chevron"),
-    );
-    const fieldsChevron: { x: number } = await boxOf(
       page.getByTestId("folded-section-chevron").first(),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(Math.abs(moreChevron.x - rows.x)).toBeLessThan(2);
     expect(Math.abs(fieldsChevron.x - rows.x)).toBeLessThan(2);
 
@@ -699,44 +1018,193 @@ test.describe("More monitor types folds the rest away again", () => {
       .toBe("underline");
   });
 
-  test("on a phone, in German, the choice it folds away wraps under its words, whole", async ({
+  /*
+   * On a phone, More's line names the choice it folds away whole (#8380).
+   * This test used to open on Custom JavaScript Code, whose name was English
+   * in every language - "Ausgewählt: Custom JavaScript Code" fit a 390px
+   * line under the words - and held the choice to one line. Since the type
+   * names are worded in every language (2351d870f14), German's
+   * "Ausgewählt: Benutzerdefinierter JavaScript-Code" is wider than that
+   * line by itself, and wraps under the words. The German is right, and so
+   * is the wrap: a fold never cuts off what it holds (Docs/ux/README.md#folds),
+   * and a phone has no pointer for a cut name's tooltip. So a choice that
+   * fits a line is held to one line, and one that does not to wrapping only
+   * between its words, never cut off, each test with a type of its kind.
+   */
+  test("on a phone, in German, a choice that does not fit beside its words goes under them, whole, on one line", async ({
     page,
   }: {
     page: Page;
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCreate(page, "?monitorType=Custom%20JavaScript%20Code&lang=de");
-
-    await page.getByTestId("card-select-change").click();
-    await expect(more(page)).toHaveAttribute("aria-expanded", "true");
-    await more(page).click();
-    await expect(more(page)).toHaveAttribute("aria-expanded", "false");
+    await foldAwayLinkedChoice(page, "Synthetic Monitor", "de");
 
     const selection: Locator = page.getByTestId("card-select-more-selection");
-    await expect(selection).toHaveText("Ausgewählt: Custom JavaScript Code");
+    await expect(selection).toHaveText("Ausgewählt: Synthetischer Monitor");
     await expect(page.getByTestId("card-select-more-title")).toHaveText(
       "Weitere Monitortypen",
     );
+    await expect(more(page)).toHaveAccessibleDescription(
+      "Ausgewählt: Synthetischer Monitor",
+    );
 
     // On a line of its own, under the words: one line tall, never cut in two.
-    const title: { x: number; y: number; height: number } = await boxOf(
-      page.getByTestId("card-select-more-title"),
+    const layout: MoreLineLayout = await moreLineLayout(page);
+    expect(expectChoiceNamedWhole(layout, "Synthetic Monitor")).toBe(
+      "under its words",
     );
-    const named: { x: number; y: number; height: number } =
-      await boxOf(selection);
-    const lineHeight: number = await more(page).evaluate(
-      (element: Element): number => {
-        return parseFloat(getComputedStyle(element).lineHeight);
-      },
-    );
-    expect(named.y).toBeGreaterThan(title.y + title.height - 2);
-    expect(Math.abs(named.x - title.x)).toBeLessThan(2);
-    expect(named.height).toBeLessThanOrEqual(lineHeight + 1);
+    expect(
+      layout.lines.map((line: ChoiceLine): string => {
+        return line.text;
+      }),
+    ).toEqual(["Ausgewählt: Synthetischer Monitor"]);
     await expectNoSidewaysScroll(page);
 
     await atRest(page);
     await screenshot(page, "create-monitor-more-folded-selection-de-phone");
   });
+
+  test("on a phone, in German, a choice wider than a line by itself wraps under its words, between its words, and is never cut off", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await foldAwayLinkedChoice(page, "Custom JavaScript Code", "de");
+
+    // The type's own German words, whole: on the line and in its description.
+    const selection: Locator = page.getByTestId("card-select-more-selection");
+    await expect(selection).toHaveText(
+      "Ausgewählt: Benutzerdefinierter JavaScript-Code",
+    );
+    await expect(more(page)).toHaveAccessibleName("Weitere Monitortypen");
+    await expect(more(page)).toHaveAccessibleDescription(
+      "Ausgewählt: Benutzerdefinierter JavaScript-Code",
+    );
+
+    const layout: MoreLineLayout = await moreLineLayout(page);
+    expect(expectChoiceNamedWhole(layout, "Custom JavaScript Code")).toBe(
+      "wrapped under its words",
+    );
+
+    // Every letter of it is drawn, on lines that end between its words.
+    expect(
+      layout.lines
+        .map((line: ChoiceLine): string => {
+          return line.text;
+        })
+        .join(" ")
+        .replace(/- /g, "-"),
+    ).toBe("Ausgewählt: Benutzerdefinierter JavaScript-Code");
+    expect(layout.lines.length).toBeLessThanOrEqual(3);
+    // Wider than the line, so it fills the column, no more.
+    expect(Math.abs(layout.choice.width - layout.column.width)).toBeLessThan(1);
+    await expectNoSidewaysScroll(page);
+
+    /*
+     * More grows to hold its last line, so nothing under it is drawn over
+     * it: the form's More fields line is further down.
+     */
+    const [selectionBox, moreBox, fieldsLine] = await boxesInOneFrame([
+      selection,
+      more(page),
+      page.getByTestId("folded-section-header").first(),
+    ]);
+    expect(selectionBox!.y + selectionBox!.height).toBeLessThanOrEqual(
+      moreBox!.y + moreBox!.height + 0.5,
+    );
+    expect(fieldsLine!.y).toBeGreaterThanOrEqual(moreBox!.y + moreBox!.height);
+
+    await atRest(page);
+    await screenshot(
+      page,
+      "create-monitor-more-folded-selection-de-phone-wrapped",
+    );
+  });
+
+  test("on a phone, in English, a short choice stays on its words' line", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await foldAwayLinkedChoice(page, "IP", "en");
+
+    await expect(page.getByTestId("card-select-more-selection")).toHaveText(
+      "Selected: IP",
+    );
+
+    const layout: MoreLineLayout = await moreLineLayout(page);
+    expect(expectChoiceNamedWhole(layout, "IP")).toBe("beside its words");
+    await expectNoSidewaysScroll(page);
+  });
+
+  for (const language of ["en", "de", "fa"]) {
+    test(`on a phone, in ${language}, every type More folds away is named whole: beside its words, or under them, wrapped only when wider than a line`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      // Three clicks a type, for every type More holds.
+      test.setTimeout(240000);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openCreate(page, language === "en" ? "" : `?lang=${language}`);
+
+      await more(page).click();
+      await expect(more(page)).toHaveAttribute("aria-expanded", "true");
+      const folded: Array<string> = (await shownTypes(page)).filter(
+        (type: string): boolean => {
+          return !COMMON_TYPES.includes(type);
+        },
+      );
+
+      // The catalog's rest, the long German and Persian names among them.
+      expect(folded.length).toBeGreaterThan(20);
+      expect(folded).toContain("Custom JavaScript Code");
+
+      const places: Map<string, ChoicePlace> = new Map();
+
+      for (const type of folded) {
+        // More is open: pick the type, then Change, then fold More away.
+        await option(page, type).click();
+        await expect(summary(page)).toHaveAttribute(
+          "data-card-select-value",
+          type,
+        );
+        await page.getByTestId("card-select-change").click();
+        await expect(more(page)).toHaveAttribute("aria-expanded", "true");
+        await expect(option(page, type)).toHaveAttribute(
+          "aria-checked",
+          "true",
+        );
+        await more(page).click();
+        await expect(more(page)).toHaveAttribute("aria-expanded", "false");
+
+        const layout: MoreLineLayout = await moreLineLayout(page);
+
+        expect(layout.direction).toBe(language === "fa" ? "rtl" : "ltr");
+        places.set(type, expectChoiceNamedWhole(layout, `${language} ${type}`));
+
+        // Open again, for the next type.
+        await more(page).click();
+        await expect(more(page)).toHaveAttribute("aria-expanded", "true");
+      }
+
+      await expectNoSidewaysScroll(page);
+
+      // Each way of naming it is met, so none of the checks above went unread.
+      if (language === "en") {
+        expect(places.get("IP")).toBe("beside its words");
+      }
+
+      if (language === "de") {
+        expect(places.get("Synthetic Monitor")).toBe("under its words");
+        expect(places.get("Custom JavaScript Code")).toBe(
+          "wrapped under its words",
+        );
+      }
+    });
+  }
 
   test("a search hides More, and clearing it brings More back as it was left", async ({
     page,
@@ -773,10 +1241,10 @@ test.describe("More monitor types folds the rest away again", () => {
     await expectNoSidewaysScroll(page);
 
     // One type a line, as the common rows are.
-    const ip: { x: number; y: number } = await boxOf(option(page, "IP"));
-    const domain: { x: number; y: number } = await boxOf(
+    const [ip, domain] = (await boxesInOneFrame([
+      option(page, "IP"),
       option(page, "Domain"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(ip.x - domain.x)).toBeLessThan(2);
     expect(domain.y).toBeGreaterThan(ip.y);
 
@@ -864,12 +1332,10 @@ test.describe("More monitor types folds the rest away again", () => {
      * there, in line with the rows' edge (the button reaches a little past
      * it, for room inside its focus ring).
      */
-    const chevron: { x: number; width: number } = await boxOf(
+    const [chevron, rows] = (await boxesInOneFrame([
       page.getByTestId("card-select-more-chevron"),
-    );
-    const rows: { x: number; width: number } = await boxOf(
       page.getByTestId("card-select-common"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(chevron.x + chevron.width - (rows.x + rows.width)),
     ).toBeLessThan(2);
@@ -1035,6 +1501,352 @@ test.describe("A monitor template's More monitor types", () => {
   });
 });
 
+/*
+ * WHAT TO MONITOR ASKS WHERE IT IS, WITH THE TYPE (#7463).
+ *
+ * The walker picked Website, named the monitor, and found the address on
+ * the next step - named "Criteria" - beside a fold called "URL placeholder
+ * help". The address is asked right after the type now, the name follows
+ * it, and the fold under a website's or an API's address says what it is
+ * for. What only a browser can show: it fits a phone, sits on a dark
+ * surface in dark mode, and on a right-to-left page its label starts the
+ * line while the address reads left to right.
+ */
+test.describe("What to Monitor asks where it is", () => {
+  test("on a phone: the address, its help and the name fit, nothing wider than the screen", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const form: Locator = await openCreate(page);
+
+    await option(page, "Website").click();
+    await addressInput(form).fill(STOREFRONT_URL);
+    await expect(nameInput(form)).toHaveValue(
+      "storefront.acme-commerce.example",
+    );
+
+    for (const shown of [
+      addressInput(form),
+      nameInput(form),
+      form.getByText("Bypass caches on every check", { exact: true }),
+    ]) {
+      const box: { x: number; width: number } = await boxOf(shown);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+    }
+
+    await expectNoSidewaysScroll(page);
+    await atRest(page);
+    await screenshot(page, "create-monitor-address-phone");
+  });
+
+  test("dark mode: the address box sits on a dark surface", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const form: Locator = await openCreate(page, "?theme=dark");
+
+    await option(page, "API").click();
+    await addressInput(form).fill("https://api.acme-commerce.example/health");
+
+    const colors: { background: string; text: string } = await addressInput(
+      form,
+    ).evaluate((element: Element): { background: string; text: string } => {
+      return {
+        background: getComputedStyle(element).backgroundColor,
+        text: getComputedStyle(element).color,
+      };
+    });
+    expect(colors.background).not.toBe(WHITE_RGB);
+    expect(colors.text).not.toBe("rgb(17, 24, 39)");
+    await expect(nameInput(form)).toHaveValue(
+      "api.acme-commerce.example/health",
+    );
+
+    await atRest(page);
+    await screenshot(page, "create-monitor-address-dark");
+  });
+
+  test("in Persian, on a phone: the label starts the line, and the address reads left to right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const form: Locator = await openCreate(page, "?lang=fa");
+
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await option(page, "Website").click();
+
+    const address: Locator = addressInput(form);
+    await expect(address).toHaveAttribute("dir", "ltr");
+    await address.fill(STOREFRONT_URL);
+
+    const label: Locator = form
+      .getByTestId("monitor-address-field")
+      .getByText(dashboardWord("fa", "Website URL"), { exact: true });
+    await expect(label).toBeVisible();
+    await expect(
+      form.getByText(dashboardWord("fa", "Bypass caches on every check"), {
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    // The start of a right-to-left line is its right edge.
+    const [labelBox, addressBox] = (await boxesInOneFrame([
+      label,
+      address,
+    ])) as [FrameBox, FrameBox];
+    expect(
+      Math.abs(labelBox.x + labelBox.width - (addressBox.x + addressBox.width)),
+    ).toBeLessThan(24);
+
+    await expectNoSidewaysScroll(page);
+    await atRest(page);
+    await screenshot(page, "create-monitor-address-fa-phone");
+  });
+
+  test("a Port monitor asks its port beside the host, is named after both, and the criteria step says so", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(120000);
+
+    const form: Locator = await openCreate(page);
+
+    await option(page, "Port").click();
+    await addressInput(form).fill("db.acme-commerce.example");
+
+    // No port yet: the step says so, by the field, and stays.
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(
+      form.getByText("Enter the port to check, like 443."),
+    ).toBeVisible();
+
+    await form.getByRole("textbox", { name: /^Port/ }).fill("5432");
+    await expect(nameInput(form)).toHaveValue("db.acme-commerce.example:5432");
+
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(form.getByTestId("monitor-target-address")).toHaveText(
+      "Checks db.acme-commerce.example:5432.",
+      { timeout: 60000 },
+    );
+    // Asked once: no second host or port box on the criteria step.
+    await expect(form.getByPlaceholder("443", { exact: true })).toHaveCount(0);
+  });
+});
+
+/*
+ * TEST MONITOR ON CREATE MONITOR'S CRITERIA STEP (#7985, #7074).
+ *
+ * Select Probe started empty, though the project had one probe or the form
+ * had picked its probes, and the result said what the probe found and
+ * nothing of what it meant. It starts on a probe the monitor is checked
+ * from - the only one, asking nothing - and the result says first which
+ * criteria the answer matched and what would follow: the status, the
+ * incident or alert, who is told.
+ *
+ * The fixture's probe answers on the first read of the test row
+ * (?monitorTest=), which the dialog polls every fifteen seconds.
+ */
+test.describe("Test Monitor on Create Monitor", () => {
+  async function openCriteriaOf(
+    page: Page,
+    query: string,
+    language: string = "en",
+  ): Promise<Locator> {
+    const form: Locator = await openCreate(
+      page,
+      `?monitorType=Website${query}`,
+    );
+
+    await addressInput(form).fill(STOREFRONT_URL);
+    await form
+      .getByPlaceholder(dashboardWord(language, "Monitor Name"), {
+        exact: true,
+      })
+      .fill("Storefront");
+    await form.getByTestId("form-next-button").click();
+    await expect(form.getByTestId("monitor-target-address")).toBeVisible({
+      timeout: 60000,
+    });
+
+    return form;
+  }
+
+  function verdict(page: Page): Locator {
+    return page.getByTestId("monitor-test-verdict");
+  }
+
+  /*
+   * Runs the test, and moves the page's clock past Test Monitor's poll -
+   * fifteen seconds (MONITOR_TEST_POLL_INTERVAL_IN_MS) - rather than wait
+   * it out: the probe's answer is read on the poll's first tick.
+   */
+  async function runTest(page: Page, buttonName: string): Promise<void> {
+    await page
+      .getByTestId("modal")
+      .getByRole("button", { name: buttonName, exact: true })
+      .click();
+    await expect(page.getByTestId("modal")).toBeVisible();
+    await page.clock.fastForward("00:16");
+  }
+
+  test("with one probe in all it runs there and asks nothing; the result says which criteria matched and what follows", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(150000);
+
+    await openCriteriaOf(page, "&probes=self-hosted");
+
+    await page.getByTestId("test-monitor-button").click();
+
+    const dialog: Locator = page.getByTestId("modal");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("test-monitor-only-probe")).toHaveText(
+      "The check runs from Self-hosted probe.",
+    );
+    await expect(dialog.getByText("Select Probe")).toHaveCount(0);
+
+    await runTest(page, "Run Test");
+
+    await expect(verdict(page)).toBeVisible({ timeout: 60000 });
+    await expect(verdict(page)).toHaveAttribute("data-matched", "true");
+    await expect(verdict(page)).toContainText(
+      "This result matches Check if Storefront is online.",
+    );
+    await expect(
+      page.getByTestId("monitor-test-verdict-follows"),
+    ).not.toBeEmpty();
+
+    await atRest(page);
+    await screenshot(page, "create-monitor-test-result");
+  });
+
+  test("starts on the probe the form picked", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(150000);
+
+    const form: Locator = await openCriteriaOf(page, "");
+
+    // Pick Frankfurt on Probes & Interval, then walk back to the criteria.
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("combobox", { name: /^Probes/ }).click();
+    await page
+      .getByRole("option", { name: "Frankfurt (eu-central-1)", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await page
+      .getByRole("navigation", { name: "Progress" })
+      .getByRole("button", { name: "Criteria", exact: true })
+      .click();
+    await expect(form.getByTestId("monitor-target-address")).toBeVisible({
+      timeout: 60000,
+    });
+
+    await page.getByTestId("test-monitor-button").click();
+
+    const dialog: Locator = page.getByTestId("modal");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Frankfurt (eu-central-1)");
+
+    await runTest(page, "Run Test");
+    await expect(verdict(page)).toBeVisible({ timeout: 60000 });
+
+    const creates: Array<RecordedCreate> = await createsRecorded(page);
+    expect(creates[0]!.modelName).toBe("MonitorTest");
+    expect(JSON.stringify(creates[0]!.data["probeId"])).toContain(
+      FRANKFURT_PROBE_ID,
+    );
+  });
+
+  test("an answer that is down, in dark mode on a phone: the incident and who is told, inside the screen", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(150000);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await openCriteriaOf(
+      page,
+      "&probes=self-hosted&monitorTest=offline&theme=dark",
+    );
+
+    await page.getByTestId("test-monitor-button").click();
+    await runTest(page, "Run Test");
+
+    await expect(verdict(page)).toBeVisible({ timeout: 60000 });
+    await expect(verdict(page)).toContainText(
+      "This result matches Check if Storefront is offline.",
+    );
+    await expect(
+      page.getByTestId("monitor-test-verdict-follows"),
+    ).toContainText("Ana Lopez");
+
+    const background: string = await verdict(page).evaluate(
+      (element: Element): string => {
+        return getComputedStyle(element).backgroundColor;
+      },
+    );
+    expect(background).not.toBe(WHITE_RGB);
+
+    const box: { x: number; width: number } = await boxOf(verdict(page));
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    await expectNoSidewaysScroll(page);
+
+    await atRest(page);
+    await screenshot(page, "create-monitor-test-result-dark-phone");
+  });
+
+  test("in Persian: the result says it in Persian, right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(150000);
+
+    await openCriteriaOf(
+      page,
+      "&probes=self-hosted&monitorTest=offline&lang=fa",
+      "fa",
+    );
+
+    await page.getByTestId("test-monitor-button").click();
+    await runTest(page, dashboardWord("fa", "Run Test"));
+
+    await expect(verdict(page)).toBeVisible({ timeout: 60000 });
+    // Matched by what it does, whatever its name's language.
+    await expect(verdict(page)).toHaveAttribute("data-matched", "true");
+    await expect(
+      page.getByTestId("monitor-test-verdict-follows"),
+    ).toContainText("Ana Lopez");
+
+    // The sentence's own words, around the criteria's name.
+    const matches: string = dashboardWord(
+      "fa",
+      "This result matches {{criteria}}.",
+    );
+    const before: string = matches.split("{{criteria}}")[0]!.trim();
+    expect(before).not.toBe("");
+    await expect(verdict(page)).toContainText(before);
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+
+    await atRest(page);
+    await screenshot(page, "create-monitor-test-result-fa");
+  });
+});
+
 test.describe("Create Monitor, start to finish", () => {
   test("a website monitor: folded default criteria, no early error, then Create Monitor", async ({
     page,
@@ -1046,12 +1858,54 @@ test.describe("Create Monitor, start to finish", () => {
     const form: Locator = await openCreate(page);
 
     await option(page, "Website").click();
+
+    /*
+     * Where it is comes right after the type, before the name (#7463): the
+     * field says what to type, with an example in the box, and the fold
+     * under it says what it is for.
+     */
+    const url: Locator = addressInput(form);
+    await expect(url).toBeVisible();
+    await expect(url).toHaveAttribute("placeholder", "https://example.com");
+    await expect(
+      form.getByText("The page to check, like https://example.com."),
+    ).toBeVisible();
+    await expect(
+      form.getByText("Bypass caches on every check", { exact: true }),
+    ).toBeVisible();
+    await expect(form.getByText("URL placeholder help")).toHaveCount(0);
+    const [urlBox, nameBox] = (await boxesInOneFrame([
+      url,
+      nameInput(form),
+    ])) as [FrameBox, FrameBox];
+
+    expect(urlBox.y).toBeLessThan(nameBox.y);
+
+    // No error before anything is typed.
+    await expect(form.getByText("Enter the address to check.")).toHaveCount(0);
+
+    await screenshot(page, "create-monitor-what-to-monitor");
+
+    // Next with no address: the step says what is missing, by the field.
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    const missing: Locator = form.getByText("Enter the address to check.");
+    await expect(missing).toBeVisible();
+    await expect(missing).toBeInViewport();
+
+    // The name follows the address, until one of the person's own is written.
+    await url.fill(STOREFRONT_URL);
+    await expect(nameInput(form)).toHaveValue(
+      "storefront.acme-commerce.example",
+    );
     await nameInput(form).fill("Storefront checkout");
     await form.getByRole("button", { name: "Next", exact: true }).click();
 
-    // The criteria step: what to check first, the criteria folded below.
+    // The criteria step: what it checks first, the criteria folded below.
     await expect(
-      form.getByText("Monitor Criteria", { exact: true }).first(),
+      form
+        .getByTestId("card-details-heading")
+        .getByText("Criteria", { exact: true })
+        .first(),
     ).toBeVisible({ timeout: 60000 });
     const headers: Locator = page.getByTestId("monitor-criteria-header");
     await expect(headers).toHaveCount(2, { timeout: 30000 });
@@ -1087,29 +1941,19 @@ test.describe("Create Monitor, start to finish", () => {
     });
     expect(blankBelow).toBeLessThan(300);
 
-    // No error before anything is typed.
+    // No error, and no second box for the address: it says what it checks.
     await expect(
       form.getByText("Monitor Destination is required."),
     ).toHaveCount(0);
-
-    // The address field says what to type, with an example in the box.
-    const url: Locator = form.getByPlaceholder("https://example.com", {
-      exact: true,
-    });
-    await expect(url).toBeVisible();
     await expect(
-      form.getByText("The page to check, like https://example.com."),
-    ).toBeVisible();
+      form.getByPlaceholder("https://example.com", { exact: true }),
+    ).toHaveCount(0);
+    await expect(form.getByTestId("monitor-target-address")).toContainText(
+      `Checks ${STOREFRONT_URL}`,
+    );
 
     await screenshot(page, "create-monitor-criteria");
 
-    // Next with no address: now the step says what is missing, by Next.
-    await form.getByRole("button", { name: "Next", exact: true }).click();
-    const missing: Locator = form.getByText("Monitor Destination is required.");
-    await expect(missing).toBeVisible();
-    await expect(missing).toBeInViewport();
-
-    await url.fill("https://storefront.acme-commerce.example");
     await form.getByRole("button", { name: "Next", exact: true }).click();
 
     // Probes & Interval: the default interval, and one probe picked.
@@ -1201,11 +2045,13 @@ test.describe("Quick Setup's alert templates", () => {
    * Every template getAllKubernetesAlertTemplates() returns
    * (Common/Types/Monitor/KubernetesAlertTemplates): twenty-one since #5518
    * added node pressure, a StatefulSet's replica mismatch and a DaemonSet's
-   * pods not ready. The spec cannot import
-   * the list: it loads Common's TypeORM models, whose decorators Playwright's
+   * pods not ready, twenty-four since #9548 added the cost templates,
+   * twenty-five since #9539 added PVC Almost Full, and twenty-six since
+   * #9843 added Node Image Disk Almost Full. The spec cannot import the
+   * list: it loads Common's TypeORM models, whose decorators Playwright's
    * transpiler does not run.
    */
-  const KUBERNETES_TEMPLATE_COUNT: number = 21;
+  const KUBERNETES_TEMPLATE_COUNT: number = 26;
   const ETCD_DESCRIPTION_START: string =
     "Requires the agent's control-plane scrape";
 
@@ -1266,10 +2112,16 @@ test.describe("Quick Setup's alert templates", () => {
       "The cluster's agent sends no data for 10 minutes.",
     );
 
-    // The criteria the default made: the cluster is offline while silent.
+    // The rule the default made: the cluster is offline while silent (#11673).
+    await expect(page.getByTestId("telemetry-rule-editor")).toBeVisible();
+    await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
+      "has no data",
+    );
     await expect(
-      page.getByTestId("monitor-criteria-header").first(),
-    ).toContainText("Cluster Stopped Reporting");
+      page
+        .getByTestId("telemetry-rule-incident")
+        .getByPlaceholder("e.g., {{monitorName}} is down"),
+    ).toHaveValue("Production cluster health is offline");
 
     // A metric of your own, or a query, waits under More fields.
     const moreFields: Locator = setup.getByTestId("folded-section").filter({
@@ -1310,7 +2162,7 @@ test.describe("Quick Setup's alert templates", () => {
       .getByRole("radio");
     await expect(rows).toHaveCount(KUBERNETES_TEMPLATE_COUNT);
 
-    // Under the picker's headings, in its order.
+    // Under the picker's headings, in its order: Cost last, since #9548.
     await expect(
       page.getByTestId("alert-template-picker").getByRole("heading"),
     ).toHaveText([
@@ -1320,16 +2172,17 @@ test.describe("Quick Setup's alert templates", () => {
       "Control Plane",
       "Storage",
       "Scheduling",
+      "Cost",
     ]);
 
     // Two to a line: the first two Workload templates share a top.
     const workloadRows: Locator = page
       .getByTestId("alert-template-group-Workload")
       .getByRole("radio");
-    const first: { x: number; y: number; width: number; height: number } =
-      await boxOf(workloadRows.nth(0));
-    const second: { x: number; y: number; width: number; height: number } =
-      await boxOf(workloadRows.nth(1));
+    const [first, second] = (await boxesInOneFrame([
+      workloadRows.nth(0),
+      workloadRows.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(first.y - second.y)).toBeLessThan(2);
     expect(second.x).toBeGreaterThan(first.x + first.width - 2);
 
@@ -1416,16 +2269,24 @@ test.describe("Quick Setup's alert templates", () => {
     await expect(
       timeRange.getByText("How far back each check looks."),
     ).toBeVisible();
-    const pickedBox: { y: number; height: number } = await boxOf(picked);
-    const timeRangeBox: { y: number; height: number } = await boxOf(timeRange);
+    const [pickedBox, timeRangeBox] = (await boxesInOneFrame([
+      picked,
+      timeRange,
+    ])) as [FrameBox, FrameBox];
     expect(timeRangeBox.y - (pickedBox.y + pickedBox.height)).toBeLessThan(40);
 
-    const criteria: Locator = page
-      .getByTestId("monitor-criteria-header")
-      .first();
-    await expect(criteria).toContainText("etcd No Leader");
+    const ruleEditor: Locator = page.getByTestId("telemetry-rule-editor");
+    await expect(ruleEditor).toBeVisible();
+    await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
+      "etcd_has_leader",
+    );
+    await expect(
+      page
+        .getByTestId("telemetry-rule-incident")
+        .getByPlaceholder("e.g., {{monitorName}} is down"),
+    ).toHaveValue(/etcd No Leader/);
     // Everything a pick changed fits one screen under the cluster picker.
-    expect((await boxOf(criteria)).y - pickedBox.y).toBeLessThan(600);
+    expect((await boxOf(ruleEditor)).y - pickedBox.y).toBeLessThan(600);
 
     await screenshot(page, "create-monitor-alert-template-picked");
 
@@ -1454,18 +2315,10 @@ test.describe("Quick Setup's alert templates", () => {
     await openKubernetesQuickSetup(page);
 
     await page.getByTestId("alert-template-k8s-high-cpu").click();
-    const criteriaName: Locator = page
-      .getByTestId("monitor-criteria-header")
-      .first();
-    await expect(criteriaName).toContainText("High CPU");
-
-    // Change what the template made: its incident's title.
-    await criteriaName.locator("button[aria-expanded]").first().click();
+    // Change what the template made: its incident's title in the rule editor (#11673).
     const incidentTitle: Locator = page
-      .getByTestId("monitor-criteria-body")
-      .first()
-      .getByPlaceholder("e.g., {{monitorName}} is down")
-      .first();
+      .getByTestId("telemetry-rule-incident")
+      .getByPlaceholder("e.g., {{monitorName}} is down");
     await expect(incidentTitle).toHaveValue(/High CPU/);
     await incidentTitle.fill("CPU is pegged on a node");
 
@@ -1499,13 +2352,13 @@ test.describe("Quick Setup's alert templates", () => {
     await expect(page.getByTestId("alert-template-change")).toBeFocused();
     await expect(incidentTitle).toHaveValue("CPU is pegged on a node");
 
-    // Another template is a new pick: folded into it, its criteria in.
+    // Another template is a new pick: folded into it, its rule in.
     await page.getByTestId("alert-template-change").click();
     await page.getByTestId("alert-template-k8s-node-not-ready").click();
     await expect(page.getByTestId("alert-template-picked-name")).toHaveText(
       "Node Not Ready",
     );
-    await expect(criteriaName).toContainText("Node Not Ready");
+    await expect(incidentTitle).toHaveValue(/Node Not Ready/);
   });
 
   test("fits a phone: one row a line, and the folded template uses the screen's width", async ({
@@ -1525,10 +2378,10 @@ test.describe("Quick Setup's alert templates", () => {
     const workloadRows: Locator = page
       .getByTestId("alert-template-group-Workload")
       .getByRole("radio");
-    const first: { x: number; y: number; width: number } = await boxOf(
+    const [first, second] = (await boxesInOneFrame([
       workloadRows.nth(0),
-    );
-    const second: { x: number; y: number } = await boxOf(workloadRows.nth(1));
+      workloadRows.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(second.y).toBeGreaterThan(first.y);
 
     for (const row of await rows.all()) {
@@ -1539,17 +2392,12 @@ test.describe("Quick Setup's alert templates", () => {
 
     await rows.nth(2).click();
 
-    const picked: { x: number; y: number; width: number; height: number } =
-      await boxOf(page.getByTestId("alert-template-picked"));
-    const summaryLine: { width: number } = await boxOf(
+    const [picked, summaryLine, change, timeRange] = (await boxesInOneFrame([
+      page.getByTestId("alert-template-picked"),
       page.getByTestId("alert-template-picked-summary"),
-    );
-    const change: { x: number; y: number } = await boxOf(
       page.getByTestId("alert-template-change"),
-    );
-    const timeRange: { x: number; width: number } = await boxOf(
       page.getByTestId("alert-template-configuration"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(picked.x + picked.width).toBeLessThanOrEqual(390);
     expect(timeRange.x + timeRange.width).toBeLessThanOrEqual(390);
@@ -1645,8 +2493,9 @@ test.describe("Create Monitor's plainer fields", () => {
   /*
    * The step list beside the form is as wide as its titles. Only a step not
    * reached yet kept its title on one line, so on the last step "Probes &
-   * Interval" and "Monitor Info" wrapped and the form beside them moved, and
-   * a two-step form wrapped "Monitor Info" from the start.
+   * Interval" and "Monitor Info" - What to Monitor now (#7463) - wrapped and
+   * the form beside them moved, and a two-step form wrapped it from the
+   * start.
    */
   async function stepList(page: Page): Promise<{
     width: number;
@@ -1677,19 +2526,21 @@ test.describe("Create Monitor's plainer fields", () => {
     await page.setViewportSize({ width: 1280, height: 1000 });
 
     const form: Locator = await openCreate(page, "?monitorType=Website");
+    await addressInput(form).fill(STOREFRONT_URL);
     await nameInput(form).fill("Storefront");
+
+    const onFirstStep: { width: number; titleHeights: Array<number> } =
+      await stepList(page);
+
     await form.getByRole("button", { name: "Next", exact: true }).click();
-    await expect(
-      form.getByPlaceholder("https://example.com", { exact: true }),
-    ).toBeVisible({ timeout: 60000 });
+    await expect(form.getByTestId("monitor-target-address")).toBeVisible({
+      timeout: 60000,
+    });
 
     const onCriteria: { width: number; titleHeights: Array<number> } =
       await stepList(page);
     expect(onCriteria.titleHeights).toHaveLength(3);
 
-    await form
-      .getByPlaceholder("https://example.com", { exact: true })
-      .fill("https://storefront.acme-commerce.example");
     await form.getByRole("button", { name: "Next", exact: true }).click();
     await expect(page.getByRole("combobox", { name: /^Probes/ })).toBeVisible({
       timeout: 30000,
@@ -1700,16 +2551,18 @@ test.describe("Create Monitor's plainer fields", () => {
 
     // One line each (a two-line title is about 40px tall).
     for (const height of [
+      ...onFirstStep.titleHeights,
       ...onCriteria.titleHeights,
       ...onLastStep.titleHeights,
     ]) {
       expect(height).toBeLessThan(28);
     }
     // The list, and so the form beside it, did not move.
+    expect(Math.abs(onCriteria.width - onFirstStep.width)).toBeLessThan(1);
     expect(Math.abs(onLastStep.width - onCriteria.width)).toBeLessThan(1);
   });
 
-  test("a two-step form keeps Monitor Info on one line", async ({
+  test("a two-step form keeps What to Monitor on one line", async ({
     page,
   }: {
     page: Page;
@@ -1758,10 +2611,10 @@ test.describe("Create Monitor's plainer fields", () => {
      * help (one under Host alone pushed its box below Port's), and the port
      * takes a quarter of the line.
      */
-    const hostBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(form.getByPlaceholder("db.internal", { exact: true }));
-    const portBox: { x: number; y: number; width: number; height: number } =
-      await boxOf(form.getByPlaceholder("5432", { exact: true }));
+    const [hostBox, portBox] = (await boxesInOneFrame([
+      form.getByPlaceholder("db.internal", { exact: true }),
+      form.getByPlaceholder("5432", { exact: true }),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(hostBox.y - portBox.y)).toBeLessThan(1);
     expect(portBox.x).toBeGreaterThan(hostBox.x + hostBox.width);
     expect(portBox.width).toBeLessThan(hostBox.width / 2);
@@ -1796,20 +2649,16 @@ test.describe("Create Monitor's plainer fields", () => {
     );
 
     // Each option's line sits under its label, and its radio on the label's line.
-    const label: { x: number; y: number; width: number; height: number } =
-      await boxOf(
-        authentication.getByText("Windows Integrated Authentication", {
-          exact: true,
-        }),
-      );
-    const line: { x: number; y: number } = await boxOf(
+    const [label, line, radio] = (await boxesInOneFrame([
+      authentication.getByText("Windows Integrated Authentication", {
+        exact: true,
+      }),
       authentication.getByText(
         "Sign in as the account the probe runs as. No password needed.",
         { exact: true },
       ),
-    );
-    const radio: { x: number; y: number; width: number; height: number } =
-      await boxOf(windows);
+      windows,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(line.y).toBeGreaterThan(label.y);
     expect(Math.abs(line.x - label.x)).toBeLessThan(2);
     expect(
@@ -1932,6 +2781,7 @@ test.describe("Create Monitor's plainer fields", () => {
 
     const form: Locator = await openCreate(page, "?monitorType=Website");
 
+    await addressInput(form).fill(STOREFRONT_URL);
     await nameInput(form).fill("Storefront");
     await form.getByRole("button", { name: "Next", exact: true }).click();
 
@@ -1996,6 +2846,7 @@ test.describe("Create Monitor's plainer fields", () => {
 
     const form: Locator = await openCreate(page, "?monitorType=Website");
 
+    await addressInput(form).fill(STOREFRONT_URL);
     await nameInput(form).fill("Storefront");
     await form.getByRole("button", { name: "Next", exact: true }).click();
 
@@ -2004,9 +2855,9 @@ test.describe("Create Monitor's plainer fields", () => {
     await expect(moreFields).toHaveAttribute("data-variant", "line");
 
     /*
-     * In the Monitor Target card, under the URL: no card of its own any
-     * more, so drawn after the card it would open its fields loose between
-     * two cards.
+     * In the Monitor Target card, under what it checks - the URL asked
+     * with the type (#7463): no card of its own any more, so drawn after
+     * the card it would open its fields loose between two cards.
      */
     // The card nearest the title: the page's own card holds this one too.
     const target: Locator = page
@@ -2014,9 +2865,12 @@ test.describe("Create Monitor's plainer fields", () => {
       .locator("xpath=ancestor::*[@data-testid='card'][1]");
     await expect(target).toHaveCount(1);
     await expect(target.getByTestId("monitor-step-more-fields")).toHaveCount(1);
+    await expect(target.getByTestId("monitor-target-address")).toContainText(
+      `Checks ${STOREFRONT_URL}`,
+    );
 
     const [url, line] = await boxesInOneFrame([
-      target.getByPlaceholder("https://example.com"),
+      target.getByTestId("monitor-target-address"),
       moreFields,
     ]);
     expect(line!.y).toBeGreaterThan(url!.y);
@@ -2052,6 +2906,259 @@ test.describe("Create Monitor's plainer fields", () => {
     expect(await frame()).toBe("0px");
 
     await screenshot(page, "create-monitor-more-fields-line");
+  });
+});
+
+/*
+ * PROBES' DEFINITION OPENS FROM THE WORD, AND ONLY FROM THE WORD (#7543).
+ *
+ * "Probes" is a defined term: the field's title is a button that opens what
+ * the word means. A dropdown's title has no control to point at (no `for`),
+ * and a <label> with no `for` takes the first button inside it, the word's,
+ * for the control it labels: the browser handed that button a click on
+ * any of the label's own words or space. The title's row spans the
+ * field's width, so most of it was empty space that opened the definition.
+ * Such a title is no longer a <label> (Forms/Fields/FieldLabel); the names
+ * b762ca7f750 gave the dropdown and the word hold.
+ */
+test.describe("Create Monitor's Probes definition", () => {
+  /*
+   * The product reads the glossary from its own host (DOCS_URL); the
+   * fixture is served from another, and its page allows reads from itself
+   * alone (connect-src 'self'): the browser sets that aside here, and the
+   * route below answers the read.
+   */
+  test.use({ bypassCSP: true });
+
+  const PROBE_DEFINITION: string =
+    "A machine that runs monitors' checks on a schedule: it requests a page, calls an API or pings a host.";
+
+  // Waits for what a click started: Tippy draws a definition in a frame.
+  async function nextFrames(page: Page): Promise<void> {
+    await page.evaluate(async (): Promise<void> => {
+      for (let frame: number = 0; frame < 2; frame++) {
+        await new Promise<void>((resolve: () => void) => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }
+    });
+  }
+
+  test("a click on the empty end of its title's row leaves the definition closed; a press on the word opens it, and the dropdown is still named Probes alone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.route(
+      /\/docs\/glossary\/en\.json$/,
+      async (route: PlaywrightRoute) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: JSON.stringify({
+            lang: "en",
+            entries: [
+              { id: "probe", term: "Probe", definition: PROBE_DEFINITION },
+            ],
+          }),
+        });
+      },
+    );
+
+    const form: Locator = await openCreate(page, "?monitorType=Website");
+    await addressInput(form).fill(STOREFRONT_URL);
+    await nameInput(form).fill("Storefront");
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(form.getByTestId("monitor-target-address")).toBeVisible({
+      timeout: 60000,
+    });
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+
+    const probes: Locator = page.getByRole("combobox", { name: /^Probes/ });
+    await expect(probes).toBeVisible({ timeout: 30000 });
+
+    // The title's row, which names the dropdown, and the word in it.
+    const rowId: string | null = await probes.getAttribute("aria-labelledby");
+    expect(rowId).toBeTruthy();
+    const row: Locator = page.locator(`[id="${rowId}"]`);
+    const word: Locator = row.getByTestId("defined-term");
+
+    // The names b762ca7f750 holds: the dropdown's, and the word's own.
+    await expect(probes).toHaveAccessibleName("Probes");
+    await expect(word).toHaveAccessibleName("Probes");
+
+    const definition: Locator = page.getByRole("dialog", { name: "Probes" });
+
+    // The empty end of the row, well past the word: the row itself is there.
+    const [rowBox, wordBox] = (await boxesInOneFrame([row, word])) as [
+      FrameBox,
+      FrameBox,
+    ];
+    const end: { x: number; y: number } = {
+      x: rowBox.x + rowBox.width - 8,
+      y: rowBox.y + rowBox.height / 2,
+    };
+    expect(end.x).toBeGreaterThan(wordBox.x + wordBox.width + 100);
+    expect(
+      await page.evaluate((point: { x: number; y: number }): string | null => {
+        return document.elementFromPoint(point.x, point.y)?.id || null;
+      }, end),
+    ).toBe(rowId);
+    // Under an arrow, as every title's row is: a label's.
+    expect(
+      await row.evaluate((element: Element): string => {
+        return getComputedStyle(element).cursor;
+      }),
+    ).toBe("default");
+
+    await page.mouse.click(end.x, end.y);
+    await nextFrames(page);
+
+    await expect(definition).toBeHidden();
+    await expect(word).toHaveAttribute("aria-expanded", "false");
+
+    // A press on the word opens it, and keeps it once the pointer moves away.
+    await word.click();
+    await expect(definition).toBeVisible();
+    await expect(definition.getByTestId("defined-term-definition")).toHaveText(
+      PROBE_DEFINITION,
+    );
+    await page.mouse.move(0, 0);
+    await nextFrames(page);
+    await expect(definition).toBeVisible();
+    await expect(word).toHaveAttribute("aria-expanded", "true");
+
+    /*
+     * While it shows, the dropdown is still named Probes alone (#7561). The
+     * row names the dropdown with every word inside it, and the definition
+     * was drawn in it: "Probes Probe A machine that runs ... Read more". It
+     * is drawn right after the row now.
+     */
+    await expect(
+      page.getByRole("combobox", { name: "Probes", exact: true }),
+    ).toBeVisible();
+    await expect(probes).toHaveAccessibleName("Probes");
+
+    // It still shows by the word: just above or below it, and over it.
+    const [definitionBox, wordNow] = (await boxesInOneFrame([
+      definition,
+      word,
+    ])) as [FrameBox, FrameBox];
+    expect(
+      Math.min(
+        Math.abs(wordNow.y - (definitionBox.y + definitionBox.height)),
+        Math.abs(definitionBox.y - (wordNow.y + wordNow.height)),
+      ),
+    ).toBeLessThan(24);
+    expect(definitionBox.x).toBeLessThan(wordNow.x + wordNow.width);
+    expect(definitionBox.x + definitionBox.width).toBeGreaterThan(wordNow.x);
+
+    // The keyboard still goes from the word to Read more, and back.
+    await word.focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      definition.getByTestId("defined-term-read-more"),
+    ).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(word).toBeFocused();
+    await expect(definition).toBeVisible();
+  });
+});
+
+/*
+ * THE CRITERIA CARD'S HEADING, WITH ITS WORD'S DEFINITION OPEN (#7594).
+ *
+ * The Criteria card's title is a defined term. Its definition - a dialog
+ * named by its word - was drawn inside the card's heading, beside the word,
+ * and a heading is named by the words inside it: while it showed, Chromium
+ * named the heading "Criteria Criteria", and a screen reader's list of
+ * headings read it so. It is drawn on the page's body now, as every
+ * tooltip is (Tooltip/TooltipLayer, #9863): the heading holds its title
+ * alone, the definition still shows by the word, and Tab goes from the word
+ * to Read more, then on from the word to the card's Learn more
+ * (keepTabOrder).
+ */
+test.describe("Create Monitor's Criteria definition", () => {
+  // The glossary is read from the product's host, as for Probes above.
+  test.use({ bypassCSP: true });
+
+  const CRITERIA_DEFINITION: string =
+    "A monitor's rules: what each check result means, and what to do then.";
+
+  test("while it shows, the card's heading holds its title alone; it shows by the word, and Tab goes from Read more to Learn more", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.route(
+      /\/docs\/glossary\/en\.json$/,
+      async (route: PlaywrightRoute) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: JSON.stringify({
+            lang: "en",
+            entries: [
+              {
+                id: "criteria",
+                term: "Criteria",
+                definition: CRITERIA_DEFINITION,
+              },
+            ],
+          }),
+        });
+      },
+    );
+
+    const form: Locator = await openCreate(page, "?monitorType=Website");
+    await addressInput(form).fill(STOREFRONT_URL);
+    await nameInput(form).fill("Storefront");
+    await form.getByRole("button", { name: "Next", exact: true }).click();
+
+    // The Criteria card's heading, and the word in it.
+    const heading: Locator = form
+      .getByTestId("card-details-heading")
+      .filter({ has: page.locator("[data-glossary-term='criteria']") });
+    await expect(heading).toBeVisible({ timeout: 60000 });
+    await expect(heading).toHaveText("Criteria");
+    const word: Locator = heading.getByTestId("defined-term");
+
+    await word.click();
+    const definition: Locator = page.getByRole("dialog", { name: "Criteria" });
+    await expect(definition.getByTestId("defined-term-definition")).toHaveText(
+      CRITERIA_DEFINITION,
+    );
+
+    // The heading holds its title alone: the definition is not in it.
+    await expect(heading).toHaveText("Criteria");
+    await expect(heading.getByRole("dialog")).toHaveCount(0);
+
+    // It still shows by the word: just above or below it, and over it.
+    const [definitionBox, wordBox] = (await boxesInOneFrame([
+      definition,
+      word,
+    ])) as [FrameBox, FrameBox];
+    expect(
+      Math.min(
+        Math.abs(wordBox.y - (definitionBox.y + definitionBox.height)),
+        Math.abs(definitionBox.y - (wordBox.y + wordBox.height)),
+      ),
+    ).toBeLessThan(24);
+    expect(definitionBox.x).toBeLessThan(wordBox.x + wordBox.width);
+    expect(definitionBox.x + definitionBox.width).toBeGreaterThan(wordBox.x);
+
+    // The keyboard goes from the word to Read more, then on past the heading.
+    await word.focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      definition.getByTestId("defined-term-read-more"),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("monitor-criteria-learn-more")).toBeFocused();
   });
 });
 
@@ -2170,8 +3277,10 @@ test.describe("Create Monitor at the plan's monitor limit", () => {
     );
 
     // Above the form, which stays: a Manual monitor never counts.
-    const noticeBox: { y: number; height: number } = await boxOf(notice(page));
-    const formBox: { y: number } = await boxOf(form);
+    const [noticeBox, formBox] = (await boxesInOneFrame([
+      notice(page),
+      form,
+    ])) as [FrameBox, FrameBox];
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(formBox.y);
     await expect(option(page, "Website")).toBeVisible();
 
@@ -2224,9 +3333,11 @@ test.describe("Create Monitor at the plan's monitor limit", () => {
     // The notice, then the Free plan's pricing card, then the form.
     const pricing: Locator = page.getByTestId("monitor-pay-as-you-go-card");
     await expect(pricing).toBeVisible();
-    const noticeBox: { y: number; height: number } = await boxOf(notice(page));
-    const pricingBox: { y: number; height: number } = await boxOf(pricing);
-    const formBox: { y: number } = await boxOf(form);
+    const [noticeBox, pricingBox, formBox] = (await boxesInOneFrame([
+      notice(page),
+      pricing,
+      form,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(pricingBox.y);
     expect(pricingBox.y + pricingBox.height).toBeLessThanOrEqual(formBox.y);
 
@@ -2334,4 +3445,38 @@ test.describe("Create Monitor at the plan's monitor limit", () => {
 
     await screenshot(page, "create-monitor-limit-dark");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8366). It imported
+ * German and Persian whole, 15 MB of JSON in every page's scripts, parsed on
+ * every page load of every test. English is in the bundle now, and each
+ * other language a chunk of its own, loaded only by a page drawn in it
+ * (SuiteHelpers/FixtureLocales.js), built as the Dashboard ships it
+ * (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+test.describe("the page's language, loaded as the Dashboard loads it", () => {
+  for (const language of ["en", "de", "fa"]) {
+    test(`a page in ${language} loads its own locale and no other, in its words`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.clock.setFixedTime(NOW);
+      await expectPageLoadsOnlyItsLanguage(
+        page,
+        {
+          address: (code: string): string => {
+            return code === "en" ? CREATE_PATH : `${CREATE_PATH}?lang=${code}`;
+          },
+          ready: (shown: Page, code: string): Locator => {
+            return shown.getByTestId("card-select-more-title").filter({
+              hasText: dashboardWord(code, "More monitor types"),
+            });
+          },
+        },
+        language,
+      );
+    });
+  }
 });

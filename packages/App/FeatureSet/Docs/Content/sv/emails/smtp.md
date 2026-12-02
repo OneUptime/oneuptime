@@ -6,6 +6,8 @@ Skicka OneUptimes e-post via din egen e-postserver. Ett projekt lägger till SMT
 - **OAuth 2.0**: för Microsoft 365 och Google Workspace, där grundläggande autentisering ofta är avstängd.
 - **Ingen**: för relä-servrar som inte kräver autentisering.
 
+För att skicka via Amazon SES, SendGrid, Mailgun, Postmark eller Resend i stället för via en e-postserver, se [E-postleverantörer](/docs/emails/email-providers).
+
 ```mermaid title="Vilken e-postserver som skickar vad"
 flowchart TB
     SP["E-post från en statussida"] --> Q{"Anpassad SMTP-konfiguration<br/>vald för sidan?"}
@@ -17,7 +19,7 @@ flowchart TB
 I en egenvärdad installation är OneUptimes egen e-postserver den som anges i Admin Dashboard. En statussida väljer sin SMTP-konfiguration på sin sida **Prenumerantinställningar**, i kortet **Anpassad SMTP**.
 
 :::cards
-- [Lägg till en e-postserver](#lägg-till-en-smtp-server): Två steg, allt annat hopfällt.
+- [Lägg till en e-postserver](#lägg-till-en-smtp-server): Några steg, allt annat hopfällt.
 - [Microsoft 365](#konfiguration-för-microsoft-365): OAuth med en appregistrering i Entra.
 - [Google Workspace](#konfiguration-för-google-workspace): OAuth med ett tjänstkonto.
 - [Felsökning](#felsökning): Vanliga fel och vad de betyder.
@@ -25,25 +27,29 @@ I en egenvärdad installation är OneUptimes egen e-postserver den som anges i A
 
 ## Lägg till en SMTP-server
 
-Lägg till ett projekts e-postserver under **Projektinställningar > Aviseringar > Aviseringsinställningar**, i kortet **Anpassade SMTP-konfigurationer** under **Fler inställningar**. I en egenvärdad installation anges servern som OneUptime själv skickar från under **Admin Dashboard > Inställningar > Notifieringar > E-post**, i kortet **Anpassade e-post- och SMTP-inställningar**. Båda formulären frågar efter samma saker, i två steg.
+Lägg till ett projekts e-postserver under **Projektinställningar > Aviseringar > Aviseringskanaler**, i kortet **Anpassade SMTP-konfigurationer** under **Fler inställningar**. I en egenvärdad installation anges servern som OneUptime själv skickar från under **Admin Dashboard > Inställningar > Notifieringar > E-post**, i kortet **Anpassade e-post- och SMTP-inställningar**. Båda formulären frågar efter servern och avsändaren; ett projekts formulär frågar först efter **Leverantör**.
 
 :::steps
 ### Öppna formuläret
 
 :::tabs
 @tab Projekt
-Öppna **Fler inställningar** under **Projektinställningar > Aviseringar > Aviseringsinställningar** och klicka på **Skapa SMTP Konfiguration** i kortet **Anpassade SMTP-konfigurationer**.
+Öppna **Fler inställningar** under **Projektinställningar > Aviseringar > Aviseringskanaler** och klicka på **Skapa SMTP-konfiguration** i kortet **Anpassade SMTP-konfigurationer**.
 @tab Egenvärdad instans
 Öppna **Inställningar** i Admin Dashboard och sedan **Notifieringar > E-post** i sidomenyn (**Notifieringar** är hopfällt från början). Klicka i kortet **E-post-serverinställningar** på **Redigera server** och sätt **Typ av e-postserver** till `Custom SMTP`. Klicka sedan på **Redigera SMTP-konfig** i kortet **Anpassade e-post- och SMTP-inställningar**, som visas nedanför.
 :::
 
+### Välj leverantör
+
+Ett projekts formulär öppnas på steget **Leverantör**: ange **Namn** och låt **SMTP-server** vara vald för att skicka via en e-postserver. För att i stället skicka via Microsoft Graph eller en [e-postleverantör](/docs/emails/email-providers) väljer du den här. **Beskrivning**, en anteckning för ditt team, är hopfälld under **Fler fält**. Instansens formulär har inget steg **Leverantör**.
+
 ### Fyll i steget Server
 
-I steget **Server** anger du **Namn** (bara projektkonfigurationer), **Värdnamn**, **Port** (en ny projektkonfiguration börjar på `587`), **Användarnamn** och **Lösenord**.
+I steget **Server** anger du **Värdnamn**, **Port** (en ny projektkonfiguration börjar på `587`), **Användarnamn** och **Lösenord**.
 
 ### Kontrollera Fler fält
 
-Allt annat är hopfällt under **Fler fält** i slutet av steget **Server**. Medan det är hopfällt berättar rubriken hur e-post skickas, till exempel ”E-post skickas via SMTP, med inloggning med användarnamn och lösenord. TLS krävs.” Öppna det bara om du behöver ändra någon av inställningarna i tabellen nedan.
+Serverns övriga inställningar är hopfällda under **Fler fält** i slutet av steget **Server**. Medan det är hopfällt berättar rubriken hur e-post skickas, till exempel ”E-post skickas via SMTP, med inloggning med användarnamn och lösenord. TLS krävs.” Öppna det bara om du behöver ändra någon av inställningarna i tabellen nedan. I ett projekts formulär har OAuth-fälten ett eget steg, **OAuth**, efter **Server**.
 
 ### Fyll i steget Avsändare
 
@@ -60,13 +66,15 @@ Det här är inställningarna under **Fler fält**:
 
 | Fält | Vad det gör |
 | --- | --- |
-| **Transport** | `SMTP` (standard), eller `Microsoft Graph` för en Microsoft 365-klientorganisation där SMTP AUTH är avstängt. När du väljer Microsoft Graph döljs värdnamn, port, användarnamn och lösenord, och OAuth-fälten visas. |
+| **Transport** | `SMTP` (standard), eller `Microsoft Graph` för en Microsoft 365-klientorganisation där SMTP AUTH är avstängt. När du väljer Microsoft Graph döljs värdnamn, port, användarnamn och lösenord, och OAuth-fälten visas. Bara i instansens formulär: ett projekt väljer i stället sin **Leverantör**. |
 | **Kräv TLS** | På för en ny projektkonfiguration. Skicka e-post endast över en krypterad anslutning med ett giltigt certifikat. När detta är av kontrolleras inte certifikatet. Port 465 är alltid krypterad. När detta är av krypteras e-post på andra portar bara om servern erbjuder det. |
 | **Autentiseringstyp** | `Username and Password` (standard), `OAuth`, eller `None` för ett relä som inte kräver inloggning. |
-| **OAuth-fält** | **OAuth-leverantörstyp**, **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, som visas när OAuth eller Microsoft Graph är valt. |
-| **Beskrivning** | En anteckning för ditt team (bara projektkonfigurationer). |
+| **OAuth-fält** | **OAuth-leverantörstyp**, **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, som visas när OAuth eller Microsoft Graph är valt. Ett projekts formulär frågar efter dem i steget **OAuth**. |
+| **Beskrivning** | En anteckning för ditt team (bara projektkonfigurationer), i steget **Leverantör**. |
 
-**Microsoft Graph.** Öppna **Fler fält**, sätt **Transport** till `Microsoft Graph` och fyll i en Azure-app som har programbehörigheten **Mail.Send**: dess klient-ID och klienthemlighet, token-URL:en `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` och omfattningen `https://graph.microsoft.com/.default`. E-post skickas från brevlådan för **E-post från**, som måste vara en licensierad brevlåda i din klientorganisation.
+**Microsoft Graph.** I ett projekts formulär väljer du `Microsoft Graph` som **Leverantör**; i instansens formulär öppnar du **Fler fält** och sätter **Transport** till `Microsoft Graph`. Fyll sedan i en Azure-app som har programbehörigheten **Mail.Send**: dess klient-ID och klienthemlighet, token-URL:en `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` och omfattningen `https://graph.microsoft.com/.default`. E-post skickas från brevlådan för **E-post från**, som måste vara en licensierad brevlåda i din klientorganisation.
+
+**Terraform.** Ett projekts SMTP-konfigurationer är också resursen `oneuptime_smtp_config` i [Terraform-providern](/docs/terraform/index). Lösenordet, OAuth-klienthemligheten och e-postleverantörernas nycklar är känsliga, så planer, loggar och utdata visar dem aldrig. De är dessutom endast skrivbara: OneUptime lagrar dem krypterade och returnerar dem aldrig, så Terraform behåller de värden du har konfigurerat, och en nyckel som ändrats utanför Terraform syns inte i en plan. En äldre provider frågar fortfarande efter dem när den läser en konfiguration och nekas: kör `terraform init -upgrade`. `smtp_config_id` på en statussida tar en konfigurations `id`.
 
 > [!NOTE]
 > På OneUptime Cloud måste ett projekts e-postserver kunna nås via internet: en värd som slås upp till en privat eller intern adress avvisas. I en egenvärdad installation är privata adresser tillåtna, såvida inte `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` är `true`; loopback- och link-local-adresser avvisas alltid. Instansens egen e-postserver kontrolleras inte på det här sättet.
@@ -90,7 +98,7 @@ sequenceDiagram
     O->>M: Skickar e-postmeddelandet
 ```
 
-**Autentiseringstyp** och OAuth-fälten finns under **Fler fält** i formulärets steg Server. För att logga in med OAuth fyller du i:
+**Autentiseringstyp** finns under **Fler fält** i formulärets steg Server. OAuth-fälten finns också där i instansens formulär, och i steget **OAuth** i ett projekts formulär. För att logga in med OAuth fyller du i:
 
 | Fält | Beskrivning |
 | --- | --- |
@@ -270,20 +278,20 @@ Kontrollera den sedan med **Skicka test-e-post**.
 
 ### Andra problem
 
-:::details "Cannot send email. Please check your SMTP config."
-**Skicka test-e-post** säger detta när en server som man loggar in på med användarnamn och lösenord, eller inte loggar in på alls, inte tar emot e-postmeddelandet. Kontrollera **Värdnamn**, **Port**, **Användarnamn** och **Lösenord**. Om din server inte erbjuder TLS, eller om dess certifikat inte är giltigt för dess värdnamn, stänger du av **Kräv TLS** under **Fler fält** och försöker igen. Serverns eget svar sparas tillsammans med testet: öppna fliken **E-post** under **Projektinställningar > Aviseringar > Aviseringsloggar** och välj **Visa statusmeddelande** på dess rad.
+:::details "The SMTP server did not take the test email."
+**Skicka test-e-post** säger detta när en server som man loggar in på med användarnamn och lösenord, eller inte loggar in på alls, inte tar emot e-postmeddelandet. Kontrollera **Värdnamn**, **Port**, **Användarnamn** och **Lösenord**. Om din server inte erbjuder TLS, eller om dess certifikat inte är giltigt för dess värdnamn, stänger du av **Kräv TLS** under **Fler fält** och försöker igen. Serverns eget svar finns under **Detaljer**, under meddelandet.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-Inloggningen med OAuth misslyckades, och meddelandet slutar med felet som din leverantör returnerade. Kontrollera **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, att programmet har behörigheterna ovan och att administratörsmedgivande har getts. Om din Microsoft 365-klientorganisation har SMTP AUTH avstängt sätter du i stället **Transport** till `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+Inloggningen med OAuth misslyckades, och felet som din leverantör returnerade finns under **Detaljer**, under meddelandet. Kontrollera **OAuth Client ID**, **OAuth Client Secret**, **OAuth-token-URL** och **OAuth-omfattning**, att programmet har behörigheterna ovan och att administratörsmedgivande har getts. Om din Microsoft 365-klientorganisation har SMTP AUTH avstängt sätter du i stället **Transport** till `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-En konfiguration vars **Transport** är `Microsoft Graph` säger detta när Graph inte tar emot e-postmeddelandet, följt av Microsofts eget fel. Kontrollera att appen har programbehörigheten **Mail.Send** med administratörsmedgivande givet, att **OAuth-omfattning** är `https://graph.microsoft.com/.default` och att **E-post från** är en licensierad brevlåda i din klientorganisation.
+:::details "Microsoft Graph did not take the test email."
+En konfiguration vars **Transport** är `Microsoft Graph` säger detta när Graph inte tar emot e-postmeddelandet, med Microsofts eget fel under **Detaljer**. Kontrollera att appen har programbehörigheten **Mail.Send** med administratörsmedgivande givet, att **OAuth-omfattning** är `https://graph.microsoft.com/.default` och att **E-post från** är en licensierad brevlåda i din klientorganisation.
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime vägrade ansluta till projektets e-postserver. På OneUptime Cloud avvisas ett värdnamn som inte kan slås upp, eller som slås upp till en privat adress, loopback- eller link-local-adress, med det här meddelandet, som aldrig säger vilket av fallen det är: använd e-postserverns offentliga värdnamn. I en egenvärdad installation, och för en e-postserver som anges som IP-adress, säger meddelandet i stället varför. **Skicka test-e-post** visar det bara för en OAuth-konfiguration; för de andra hittar du det under **Visa statusmeddelande** på fliken **E-post** i aviseringsloggarna.
+OneUptime vägrade ansluta till projektets e-postserver. På OneUptime Cloud avvisas ett värdnamn som inte kan slås upp, eller som slås upp till en privat adress, loopback- eller link-local-adress, med det här meddelandet, som aldrig säger vilket av fallen det är: använd e-postserverns offentliga värdnamn. I en egenvärdad installation, och för en e-postserver som anges som IP-adress, säger meddelandet i stället varför. **Skicka test-e-post** visar det under **Detaljer**, under dess meddelande.
 :::
 
 :::details Test-e-postmeddelandet kommer inte fram
@@ -309,6 +317,7 @@ Kontrollera **E-post från**: din server måste tillåta att e-post skickas frå
 ## Nästa steg
 
 :::cards
+- [E-postleverantörer](/docs/emails/email-providers): Skicka i stället via Amazon SES, SendGrid, Mailgun, Postmark eller Resend.
 - [Aviseringssammanfattning](/docs/emails/notification-rollup): Hur OneUptime samlar vågor av e-post till ägare.
 - [Prenumeranter och meddelanden](/docs/status-pages/subscribers): Skicka e-post till en statussidas prenumeranter via en SMTP-konfiguration i projektet.
 :::

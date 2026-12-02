@@ -64,6 +64,20 @@ export enum ServiceLevelObjectiveFeedEventType {
   OwnerTeamRemoved = "OwnerTeamRemoved",
   LabelRuleExecuted = "LabelRuleExecuted",
   OwnerRuleExecuted = "OwnerRuleExecuted",
+  // The SLO entered, moved between or left the tiers of its error budget policy.
+  ErrorBudgetPolicyTierChanged = "ErrorBudgetPolicyTierChanged",
+  // What a tier of the policy raised, and its resolve.
+  ErrorBudgetPolicyAlertRaised = "ErrorBudgetPolicyAlertRaised",
+  ErrorBudgetPolicyAlertResolved = "ErrorBudgetPolicyAlertResolved",
+  ErrorBudgetPolicyIncidentDeclared = "ErrorBudgetPolicyIncidentDeclared",
+  ErrorBudgetPolicyIncidentResolved = "ErrorBudgetPolicyIncidentResolved",
+  /*
+   * Deployments frozen, or allowed again, while the SLO stayed in its tier:
+   * Freeze Deployments switched on or off for the tier it is in. A tier
+   * change that moves the deploy gate says so in its own item.
+   */
+  ErrorBudgetPolicyDeploymentsFrozen = "ErrorBudgetPolicyDeploymentsFrozen",
+  ErrorBudgetPolicyDeploymentsAllowed = "ErrorBudgetPolicyDeploymentsAllowed",
 }
 
 @EnableDocumentation()
@@ -311,54 +325,6 @@ export default class ServiceLevelObjectiveFeed extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "c3d4e5f6-b7c8-9012-3456-789012cdef01",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "c3d4e5f6-b7c8-9012-3456-789012cdef01",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

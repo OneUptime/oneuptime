@@ -45,6 +45,23 @@ interface Listener {
 
 const listeners: Array<Listener> = [];
 
+/*
+ * The bell's "Finish setting up your notifications" reads the person's own
+ * readiness through API.get as well; NotificationSetupBell covers it, so
+ * here it asks nothing and shows nothing.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Header/useNotificationSetupNudge",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return { reason: null, hide: () => {} };
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
@@ -115,31 +132,6 @@ jest.mock("../../../UI/Utils/User", () => {
     default: {
       getUserId: () => {
         return new ObjectID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-      },
-    },
-  };
-});
-
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Utils/IncidentState",
-  () => {
-    return {
-      __esModule: true,
-      default: {
-        getUnresolvedIncidentStates: async () => {
-          return [];
-        },
-      },
-    };
-  },
-);
-
-jest.mock("../../../../App/FeatureSet/Dashboard/src/Utils/AlertState", () => {
-  return {
-    __esModule: true,
-    default: {
-      getUnresolvedAlertStates: async () => {
-        return [];
       },
     },
   };

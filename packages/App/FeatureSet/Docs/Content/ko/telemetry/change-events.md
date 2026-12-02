@@ -120,7 +120,7 @@ OneUptime은 변경 제목에 적힌 내용이 아니라 이 수치로 어떤 �
 
 OneUptime은 누군가 호출되든 아니든 모든 배포를 스스로도 확인합니다. 배포 후 30분이 지나면 그 30분을 배포 전 30분과 같은 임계값으로 비교하고, 서비스가 나빠졌다면 [AI 인사이트](/docs/ai/ai-sre#인사이트-선제적-감지)가 그 서비스의 배포를 알려 줍니다.
 
-OneUptime AI가 연 수정 풀 리퀘스트도 같은 방식으로 확인됩니다. 기록된 배포에 그 커밋이 포함되면 OneUptime은 그 배포에서 수정의 목적, 즉 예외, 수정이 빠르게 만든 작업, 인시던트나 알림 뒤의 모니터, 수정이 추가하는 텔레메트리를 지켜보고, 수정이 효과가 있었는지 알려 줍니다([자동 코드 수정](/docs/ai/ai-sre#자동-코드-수정) 참조). 배포된 수정은 서비스 자체의 텔레메트리가 그 버전을 보고할 때만 배포 버전으로 읽고, 그렇지 않으면 오래된 인스턴스가 멈춘 뒤인 배포 10분 후부터 읽습니다.
+OneUptime AI가 연 수정 풀 리퀘스트도 같은 방식으로 확인됩니다. 기록된 배포에 그 커밋이 포함되면 OneUptime은 그 배포에서 수정의 목적, 즉 예외, 수정이 빠르게 만든 작업, 인시던트나 경고 뒤의 모니터, 수정이 추가하는 텔레메트리를 지켜보고, 수정이 효과가 있었는지 알려 줍니다([자동 코드 수정](/docs/ai/ai-sre#자동-코드-수정) 참조). 배포된 수정은 서비스 자체의 텔레메트리가 그 버전을 보고할 때만 배포 버전으로 읽고, 그렇지 않으면 오래된 인스턴스가 멈춘 뒤인 배포 10분 후부터 읽습니다.
 
 조사와 [AI에게 질문](/docs/ai/ask-ai)에서 `recent_changes`는 원하는 기간의 변경을 나열하고, `get_change_details`는 배포에 무엇이 담겼는지 보여 줍니다. 서비스의 이전 배포 이후의 커밋, 그 작성자, 풀 리퀘스트, 그리고 변경된 파일입니다. 이를 위해서는 변경에 커밋이 있어야 하고, 그 저장소가 코드에서 [GitHub App](/docs/ai/github-app)이나 GitLab, Forgejo, Gitea 연결로 연결되어 있어야 합니다([저장소 연결하기](/docs/ai/ai-agent#저장소-연결하기) 참조).
 
@@ -148,7 +148,7 @@ OneUptime AI가 연 수정 풀 리퀘스트도 같은 방식으로 확인됩니�
 
 이름이 `oneuptime.`으로 시작하는 속성은 OneUptime 자체의 것이므로 파이프라인이 보낸 내용에서 제거됩니다. 파이프라인이 기록한 모든 변경은 `oneuptime.change.source`에 그 사실이 표시되며, 그 값은 `api`입니다.
 
-클라우드 계정에서 읽은 변경은 OpenTelemetry 이름 `cloud.provider`, `cloud.account.id`, `cloud.region`, `cloud.resource_id`로 계정과 리소스를 나타내고, 작업은 `oneuptime.cloud.operation`, 실행한 사람은 `oneuptime.cloud.actor`, 실패 여부는 `oneuptime.change.status`, OneUptime에서 쓰는 리소스 이름은 `oneuptime.cloud.resource_name`, 클라우드 계정은 `oneuptime.cloud_account.id`에 담습니다. 제목은 API와 OneUptime AI가 읽는 대로 영어로 저장되고, 각 페이지는 이 속성들로 읽는 사람의 언어에 맞춰 표시합니다. 클라우드 AI 에이전트를 통해 OneUptime AI가 만든 변경은 이를 `oneuptime.change.made_by`(값은 `oneuptime-ai`)에 표시하고, 에이전트의 작업을 `oneuptime.runner_job.id`에, 그 수정을 `oneuptime.auto_remediation_suggestion.id`에, 그것을 계획한 AI 실행을 `oneuptime.ai_run.id`에, 수정인지 롤백인지를 `oneuptime.ai.step`(`fix` 또는 `rollback`)에, 수정한 인시던트나 경고를 `oneuptime.incident.id` 또는 `oneuptime.alert.id`에 기록합니다.
+클라우드 계정에서 읽은 변경은 OpenTelemetry 이름 `cloud.provider`, `cloud.account.id`, `cloud.region`, `cloud.resource_id`로 계정과 리소스를 나타내고, 작업은 `oneuptime.cloud.operation`, 실행한 사람은 `oneuptime.cloud.actor`, 실패 여부는 `oneuptime.change.status`, OneUptime에서 쓰는 리소스 이름은 `oneuptime.cloud.resource_name`, 클라우드 계정은 `oneuptime.cloud_account.id`에 담습니다. 호출이 가리키는 리소스는 최대 20개까지 모두 `oneuptime.cloud.resource_ids`에 담기므로, 인스턴스 세 개를 시작하는 호출은 세 개 모두를 가리킵니다. 제목은 API와 OneUptime AI가 읽는 대로 영어로 저장되고, 각 페이지는 이 속성들로 읽는 사람의 언어에 맞춰 표시합니다. 클라우드 AI 에이전트를 통해 OneUptime AI가 만든 변경은 이를 `oneuptime.change.made_by`(값은 `oneuptime-ai`)에 표시하고, 에이전트의 작업을 `oneuptime.runner_job.id`에, 그 수정을 `oneuptime.auto_remediation_suggestion.id`에, 그것을 계획한 AI 실행을 `oneuptime.ai_run.id`에, 수정인지 롤백인지를 `oneuptime.ai.step`(`fix` 또는 `rollback`)에, 수정한 인시던트나 경고를 `oneuptime.incident.id` 또는 `oneuptime.alert.id`에 기록합니다. OneUptime이 계정의 역할에 로그인하는 세션에서 직접 만든 변경(데이터 보안의 수정 중 하나)은 이를 `oneuptime.change.made_by`에 `oneuptime-cloud-connection`으로 표시합니다. 데이터베이스 스냅샷을 복원할 수 있는 대상의 변경은 누군가를 추가했는지를 `oneuptime.cloud.grants_access`에 `true` 또는 `false`로 표시하지만, 어떤 계정인지는 표시하지 않습니다.
 
 ### 한도
 

@@ -2,7 +2,9 @@ import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import PipelineLineageDiagram from "../../../Components/DataObservability/PipelineLineageDiagram";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
+import { CIRCUIT_BREAKER_COPY } from "../../../Components/DataObservability/CircuitBreakerCopy";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import {
   formatRunDuration,
@@ -20,7 +22,10 @@ import OneUptimeDate from "Common/Types/Date";
 import { DataPipelineLateness } from "Common/Types/DataObservability/DataPipelineSchedule";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import Navigation from "Common/UI/Utils/Navigation";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -33,12 +38,21 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * One pipeline at a glance - its latest run, how long a run usually takes,
- * whether its next run is on time, and how many it has run - then every
+ * whether its next run is on time, and how many it has run - then its
+ * lineage: the tables it reads and writes, with how each is now. Then every
  * run, newest first: how it went, how long it took, its error, what it wrote.
+ * While its circuit breaker has stopped it (#6548), the page opens on that,
+ * with the way to why.
  */
+export const PIPELINE_STOPPED_BANNER_TEST_ID: string =
+  "pipeline-circuit-breaker-stopped";
+
 const PipelineOverviewPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
@@ -64,6 +78,7 @@ const PipelineOverviewPage: FunctionComponent<
         typicalRunDurationInSeconds: true,
         expectedRunIntervalInSeconds: true,
         runCount: true,
+        circuitBreakerStoppedAt: true,
       },
     })
       .then((item: DataPipeline | null): void => {
@@ -86,20 +101,66 @@ const PipelineOverviewPage: FunctionComponent<
 
   return (
     <div className="space-y-5">
-      <EventStatBar columns={4} ariaLabel="Pipeline health">
+      {pipeline?.circuitBreakerStoppedAt ? (
+        <Alert
+          type={AlertType.DANGER}
+          title={
+            // Worded here, with its time: an element, so it is not looked up again.
+            <span>
+              {translator.translateTemplate(
+                CIRCUIT_BREAKER_COPY.overviewBanner,
+                {
+                  time: OneUptimeDate.fromNow(
+                    OneUptimeDate.fromString(pipeline.circuitBreakerStoppedAt),
+                  ),
+                },
+              )}
+            </span>
+          }
+          textOnRight={CIRCUIT_BREAKER_COPY.openCircuitBreaker}
+          dataTestId={PIPELINE_STOPPED_BANNER_TEST_ID}
+          onClick={() => {
+            Navigation.navigate(
+              RouteUtil.populateRouteParams(
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER
+                ] as Route,
+                { modelId: dataPipelineId },
+              ),
+            );
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      <EventStatBar
+        columns={4}
+        ariaLabel="Pipeline health"
+        isLaidOutByOwnWidth={true}
+        footer={
+          // Who added the pipeline and who last changed it (#10461).
+          <RecordActivityLine
+            modelType={DataPipeline}
+            recordId={dataPipelineId}
+          />
+        }
+      >
         <EventStatTile
+          variant="segment"
           label="Last Run"
           value={
             pipeline?.lastRunStartedAt
               ? OneUptimeDate.fromNow(
                   OneUptimeDate.fromString(pipeline.lastRunStartedAt),
                 )
-              : "-"
+              : undefined
           }
           note={getRunStatePill(pipeline?.lastRunState)}
           icon={IconProp.Play}
         />
         <EventStatTile
+          variant="segment"
           label="Usually Takes"
           value={
             pipeline?.typicalRunDurationInSeconds
@@ -135,16 +196,18 @@ const PipelineOverviewPage: FunctionComponent<
           icon={IconProp.Clock}
         />
         <EventStatTile
+          variant="segment"
           label="Schedule"
           value={
             pipeline && lateness
               ? getPipelineScheduleText(translator, pipeline, lateness)
-              : "-"
+              : undefined
           }
           note={lateness ? getPipelineSchedulePill(lateness) : undefined}
           icon={IconProp.Calendar}
         />
         <EventStatTile
+          variant="segment"
           label="Runs"
           value={translator.formatNumber(pipeline?.runCount || 0)}
           note={
@@ -159,6 +222,8 @@ const PipelineOverviewPage: FunctionComponent<
           icon={IconProp.Activity}
         />
       </EventStatBar>
+
+      <PipelineLineageDiagram dataPipelineId={dataPipelineId} />
 
       <ModelTable<DataPipelineRun>
         modelType={DataPipelineRun}
@@ -255,11 +320,13 @@ const PipelineOverviewPage: FunctionComponent<
               return (
                 <div className="min-w-0">
                   <span className="block whitespace-nowrap text-sm text-gray-700">
-                    {run.startedAt
-                      ? OneUptimeDate.fromNow(
-                          OneUptimeDate.fromString(run.startedAt),
-                        )
-                      : "-"}
+                    {run.startedAt ? (
+                      OneUptimeDate.fromNow(
+                        OneUptimeDate.fromString(run.startedAt),
+                      )
+                    ) : (
+                      <TableEmptyValue />
+                    )}
                   </span>
                   {run.scheduledAt ? (
                     <span className="block whitespace-nowrap text-xs text-gray-500">
@@ -286,7 +353,9 @@ const PipelineOverviewPage: FunctionComponent<
             getElement: (run: DataPipelineRun): ReactElement => {
               return (
                 <span className="whitespace-nowrap text-sm text-gray-700">
-                  {formatRunDuration(translator, run.durationInSeconds)}
+                  {getValueOrQuietDash(
+                    formatRunDuration(translator, run.durationInSeconds),
+                  )}
                 </span>
               );
             },
@@ -304,7 +373,11 @@ const PipelineOverviewPage: FunctionComponent<
 
               return (
                 <span className="block max-w-md truncate font-mono text-xs text-gray-700">
-                  {outputs.length > 0 ? outputs.join(", ") : "-"}
+                  {outputs.length > 0 ? (
+                    outputs.join(", ")
+                  ) : (
+                    <TableEmptyValue isSmall={true} />
+                  )}
                 </span>
               );
             },

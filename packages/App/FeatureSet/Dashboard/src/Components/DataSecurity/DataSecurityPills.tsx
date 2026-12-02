@@ -9,6 +9,15 @@ import {
 import Color from "Common/Types/Color";
 import DataConfidence from "Common/Types/DataSecurity/DataConfidence";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
+import DataSecurityIssueResolution, {
+  isDataSecurityIssueResolution,
+} from "Common/Types/DataSecurity/DataSecurityIssueResolution";
+import {
+  RESOLUTION_LABELS,
+  RESOLUTION_TOOLTIPS,
+  ResolutionTone,
+  getResolutionTone,
+} from "./IssueResolutionCopy";
 import DataSensitivity, {
   DATA_SENSITIVITY_DESCRIPTION,
 } from "Common/Types/DataSecurity/DataSensitivity";
@@ -19,8 +28,7 @@ import {
 import SecuritySeverity from "Common/Types/SecuritySeverity";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
-import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -51,7 +59,10 @@ export const EXPOSURE_COLOR: Readonly<Record<DataStoreExposure, Color>> = {
   [DataStoreExposure.OtherAccounts]: Orange500,
   [DataStoreExposure.InternetReachable]: Yellow500,
   [DataStoreExposure.Private]: Green500,
+  // Not knowing is grey, whatever the reason: each says its own on hover (#11140).
   [DataStoreExposure.Unknown]: Gray500,
+  [DataStoreExposure.NotChecked]: Gray500,
+  [DataStoreExposure.CannotBeChecked]: Gray500,
 };
 
 export const CONFIDENCE_COLOR: Readonly<Record<DataConfidence, Color>> = {
@@ -74,7 +85,6 @@ export const SensitivityPill: FunctionComponent<{
 }> = (props: {
   sensitivity: DataSensitivity | string | undefined;
 }): ReactElement => {
-  const translator: Translator = useTranslator();
   const sensitivity: DataSensitivity =
     (props.sensitivity as DataSensitivity | undefined) ||
     DataSensitivity.Public;
@@ -83,9 +93,8 @@ export const SensitivityPill: FunctionComponent<{
     <Pill
       text={sensitivity}
       color={SENSITIVITY_COLOR[sensitivity] || Gray500}
-      tooltip={translator.translateText(
-        DATA_SENSITIVITY_DESCRIPTION[sensitivity] || "",
-      )}
+      // In English: the badge looks its hover tip up, once (#8067).
+      tooltip={DATA_SENSITIVITY_DESCRIPTION[sensitivity] || undefined}
     />
   );
 };
@@ -106,7 +115,6 @@ export const ExposurePill: FunctionComponent<{
 }> = (props: {
   exposure: DataStoreExposure | string | undefined;
 }): ReactElement => {
-  const translator: Translator = useTranslator();
   const exposure: DataStoreExposure =
     (props.exposure as DataStoreExposure | undefined) ||
     DataStoreExposure.Unknown;
@@ -115,9 +123,8 @@ export const ExposurePill: FunctionComponent<{
     <Pill
       text={exposure}
       color={EXPOSURE_COLOR[exposure] || Gray500}
-      tooltip={translator.translateText(
-        DATA_STORE_EXPOSURE_DESCRIPTION[exposure] || "",
-      )}
+      // In English: the badge looks its hover tip up, once (#8067).
+      tooltip={DATA_STORE_EXPOSURE_DESCRIPTION[exposure] || undefined}
     />
   );
 };
@@ -138,32 +145,45 @@ export const ConfidencePill: FunctionComponent<{
 /*
  * The words of the Open status. An open issue reads "Open" in English, but
  * "Open" alone is every Open button's verb, and every language words it so
- * ("Öffnen", "Ouvrir", "Abrir"). So a language words the status from its
- * own key, "Open (status)", and a reader whose language has no wording of
- * its own reads "Open". The other statuses are words of their own.
+ * ("Öffnen", "Ouvrir", "Abrir"). So the status has a key of its own, "Open
+ * (status)", worded as the state ("Offen"), which English - and a language
+ * with no wording of its own - reads "Open" (Common/Types/MeaningKeys). The
+ * other statuses are words of their own.
  */
 export const OPEN_STATUS_TERM: string = translationKey("Open (status)");
 
+// Every status's key, as its pill and a filter's option look it up.
+export const ISSUE_STATUS_LABELS: Readonly<
+  Record<DataSecurityIssueStatus, string>
+> = {
+  [DataSecurityIssueStatus.Open]: OPEN_STATUS_TERM,
+  [DataSecurityIssueStatus.Accepted]: translationKey("Accepted"),
+  [DataSecurityIssueStatus.Resolved]: translationKey("Resolved"),
+  [DataSecurityIssueStatus.NotAnIssue]: translationKey("Not an issue"),
+};
+
+/*
+ * A status's key, for the pill or the filter to look up once, where it is
+ * drawn. One a newer server added reads as it is stored.
+ */
 export function getIssueStatusLabel(
-  translator: Translator,
   status: DataSecurityIssueStatus | string,
 ): string {
-  if (status === DataSecurityIssueStatus.Open) {
-    return translator.hasTranslation(OPEN_STATUS_TERM)
-      ? translator.translateText(OPEN_STATUS_TERM) || status
-      : status;
-  }
-
-  return translator.translateText(status) || status;
+  return ISSUE_STATUS_LABELS[status as DataSecurityIssueStatus] || status;
 }
 
-// The statuses as a list's filter offers them, in the words of the pill.
+/*
+ * The statuses as a list's filter offers them, in the words of the pill:
+ * each the status's key, which the menu and the chip look up alike.
+ */
 export function getIssueStatusOptions(
-  translator: Translator,
   statuses: ReadonlyArray<DataSecurityIssueStatus>,
 ): Array<DropdownOption> {
   return statuses.map((status: DataSecurityIssueStatus): DropdownOption => {
-    return { value: status, label: getIssueStatusLabel(translator, status) };
+    return {
+      value: status,
+      label: getIssueStatusLabel(status),
+    };
   });
 }
 
@@ -172,15 +192,51 @@ export const IssueStatusPill: FunctionComponent<{
 }> = (props: {
   status: DataSecurityIssueStatus | string | undefined;
 }): ReactElement => {
-  const translator: Translator = useTranslator();
   const status: DataSecurityIssueStatus =
     (props.status as DataSecurityIssueStatus | undefined) ||
     DataSecurityIssueStatus.Open;
 
   return (
     <Pill
-      text={getIssueStatusLabel(translator, status)}
+      text={getIssueStatusLabel(status)}
       color={ISSUE_STATUS_COLOR[status] || Gray500}
+    />
+  );
+};
+
+// How a resolution looks: fixed green, only contained amber, closed another way grey.
+const RESOLUTION_TONE_COLOR: Readonly<Record<ResolutionTone, Color>> = {
+  [ResolutionTone.Fixed]: Green500,
+  [ResolutionTone.Contained]: Yellow500,
+  [ResolutionTone.Closed]: Gray500,
+  [ResolutionTone.CameBack]: Red500,
+};
+
+/*
+ * Where an issue stands, and for a resolved one how it was resolved
+ * (#10368): "Fixed in code", "Contained at ingest" - never fixed - or
+ * "Resolved by a person". One resolved before its resolution was recorded
+ * reads Resolved, as it did.
+ */
+export const IssueResolutionPill: FunctionComponent<{
+  status: DataSecurityIssueStatus | string | undefined;
+  resolution: DataSecurityIssueResolution | string | undefined | null;
+}> = (props: {
+  status: DataSecurityIssueStatus | string | undefined;
+  resolution: DataSecurityIssueResolution | string | undefined | null;
+}): ReactElement => {
+  if (
+    props.status !== DataSecurityIssueStatus.Resolved ||
+    !isDataSecurityIssueResolution(props.resolution)
+  ) {
+    return <IssueStatusPill status={props.status} />;
+  }
+
+  return (
+    <Pill
+      text={RESOLUTION_LABELS[props.resolution]}
+      color={RESOLUTION_TONE_COLOR[getResolutionTone(props.resolution)]}
+      tooltip={RESOLUTION_TOOLTIPS[props.resolution]}
     />
   );
 };

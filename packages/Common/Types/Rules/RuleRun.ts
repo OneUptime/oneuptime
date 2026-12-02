@@ -55,6 +55,7 @@ export enum RuleRunType {
   DashboardOwnerRule = "DashboardOwnerRule",
   DataAssetLabelRule = "DataAssetLabelRule",
   DataAssetOwnerRule = "DataAssetOwnerRule",
+  DataPipelineOwnerRule = "DataPipelineOwnerRule",
   DataStoreLabelRule = "DataStoreLabelRule",
   DataStoreOwnerRule = "DataStoreOwnerRule",
   DatabaseServerLabelRule = "DatabaseServerLabelRule",
@@ -115,6 +116,8 @@ export enum RuleRunType {
   VMwareVCenterOwnerRule = "VMwareVCenterOwnerRule",
   WorkflowLabelRule = "WorkflowLabelRule",
   WorkflowOwnerRule = "WorkflowOwnerRule",
+  XcpNgPoolLabelRule = "XcpNgPoolLabelRule",
+  XcpNgPoolOwnerRule = "XcpNgPoolOwnerRule",
 }
 
 export interface RuleRunTypeMetadata {
@@ -196,6 +199,11 @@ export const RULE_RUN_TYPE_METADATA: Readonly<
   [RuleRunType.DashboardOwnerRule]: metadata(Owners, "dashboard", "dashboards"),
   [RuleRunType.DataAssetLabelRule]: metadata(Labels, "table", "tables"),
   [RuleRunType.DataAssetOwnerRule]: metadata(Owners, "table", "tables"),
+  [RuleRunType.DataPipelineOwnerRule]: metadata(
+    Owners,
+    "pipeline",
+    "pipelines",
+  ),
   [RuleRunType.DataStoreLabelRule]: metadata(
     Labels,
     "data store",
@@ -356,13 +364,13 @@ export const RULE_RUN_TYPE_METADATA: Readonly<
   [RuleRunType.RunbookOwnerRule]: metadata(Owners, "runbook", "runbooks"),
   [RuleRunType.ScheduledMaintenanceLabelRule]: metadata(
     Labels,
-    "scheduled maintenance event",
-    "scheduled maintenance events",
+    "maintenance event",
+    "maintenance events",
   ),
   [RuleRunType.ScheduledMaintenanceOwnerRule]: metadata(
     Owners,
-    "scheduled maintenance event",
-    "scheduled maintenance events",
+    "maintenance event",
+    "maintenance events",
   ),
   [RuleRunType.ServerlessFunctionLabelRule]: metadata(
     Labels,
@@ -420,6 +428,16 @@ export const RULE_RUN_TYPE_METADATA: Readonly<
   ),
   [RuleRunType.WorkflowLabelRule]: metadata(Labels, "workflow", "workflows"),
   [RuleRunType.WorkflowOwnerRule]: metadata(Owners, "workflow", "workflows"),
+  [RuleRunType.XcpNgPoolLabelRule]: metadata(
+    Labels,
+    "XCP-ng pool",
+    "XCP-ng pools",
+  ),
+  [RuleRunType.XcpNgPoolOwnerRule]: metadata(
+    Owners,
+    "XCP-ng pool",
+    "XCP-ng pools",
+  ),
 };
 
 /*

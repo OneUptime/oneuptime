@@ -1,10 +1,10 @@
-# Brugerdefinerede probes
+# Brugerdefinerede sonder
 
-En brugerdefineret sonde er en lille agent, som du kører i dit eget netværk. Den tjekker de overvågninger, du føjer den til, for eksempel interne websteder, API'er og servere bag din firewall, og sender resultaterne til OneUptime. Den åbner kun udgående forbindelser over HTTPS, så intet i dit netværk behøver at tage imod forbindelser fra internettet.
+En brugerdefineret sonde er en lille agent, som du kører i dit eget netværk. Den tjekker de monitorer, du føjer den til, for eksempel interne websteder, API'er og servere bag din firewall, og sender resultaterne til OneUptime. Den åbner kun udgående forbindelser over HTTPS, så intet i dit netværk behøver at tage imod forbindelser fra internettet. Se [Hvilken skal jeg bruge?](/docs/introduction/which-one#sonde-agent-collector-eller-runner) for at vælge mellem en sonde, en agent, en collector og en Runner.
 
 :::cards
 - [Sådan virker det](#sådan-virker-det): Hvad sonden gør, og hvordan OneUptime ved, at den kører.
-- [Installér en sonde](#installér-en-sonde): Opret den i OneUptime, kør den med Docker, Docker Compose eller Kubernetes, og føj den til overvågninger.
+- [Installér en sonde](#installér-en-sonde): Opret den i OneUptime, kør den med Docker, Docker Compose eller Kubernetes, og føj den til monitorer.
 - [Miljøvariabler](#miljøvariabler): Hver indstilling, sonden læser, med standardværdien.
 - [Undersøg en afbrudt sonde](#undersøg-en-afbrudt-sonde): Find ud af, hvor sondens forespørgsler til OneUptime går i stå.
 :::
@@ -24,13 +24,13 @@ sequenceDiagram
 ```
 
 - **Sonden forbinder udad.** Hver forespørgsel går fra sonden til `ONEUPTIME_URL` over HTTPS. Intet udefra behøver at kunne nå sonden.
-- **Den tjekker kun sine egne overvågninger.** Sonden spørger OneUptime om de overvågninger, den er føjet til, tjekker hver enkelt, når det er tid, og sender resultatet tilbage. OneUptime afgør ud fra resultaterne, om en overvågnings status ændres.
-- **OneUptime holder øje med, at den kører.** Hver forespørgsel fra sonden tæller som et livstegn, og sonden sender mindst én i minuttet. Efter cirka tre minutter uden nogen viser sonden **Afbrudt**, og dens ejere får besked. Har en sonde ingen ejere, får projektets ejere besked. For at blive kaldt ud som ved ethvert nedbrud, med én hændelse, indtil sonden er tilbage, skal du tilføje en [probestatusmonitor](/docs/monitor/probe-status-monitor): **Overvåg denne probe** på sondens side opretter en.
+- **Den tjekker kun sine egne overvågninger.** Sonden spørger OneUptime om de monitorer, den er føjet til, tjekker hver enkelt, når det er tid, og sender resultatet tilbage. OneUptime afgør ud fra resultaterne, om en monitor status ændres.
+- **OneUptime holder øje med, at den kører.** Hver forespørgsel fra sonden tæller som et livstegn, og sonden sender mindst én i minuttet. Efter cirka tre minutter uden nogen viser sonden **Afbrudt**, og dens ejere får besked. Har en sonde ingen ejere, får Projektejere besked. For at blive kaldt ud som ved ethvert nedbrud, med én hændelse, indtil sonden er tilbage, skal du tilføje en [sondestatusmonitor](/docs/monitor/probe-status-monitor): **Overvåg denne sonde** på sondens side opretter en.
 
 ## Før du begynder
 
 - **Growth-planen, på OneUptime Cloud.** Den kræves for at oprette en sonde. En selvhostet installation har ingen plangrænser.
-- **Tilladelse til at oprette sonder.** Projektejere, -administratorer og -medlemmer har den, og det har alle andre også, hvis deres rolle tillader at oprette sonder.
+- **Tilladelse til at oprette sonder.** Projektejere, Projektadministratorer og Projektmedlemmer har den, og det har alle andre også, hvis deres rolle tillader at oprette sonder.
 - **En maskine i det netværk, du vil overvåge.** Den skal have Docker, Docker Compose eller Kubernetes, en rute til de tjenester, sonden skal tjekke, og udgående HTTPS til `ONEUPTIME_URL`.
 
 ## Installér en sonde
@@ -38,17 +38,19 @@ sequenceDiagram
 :::steps
 ### Opret sonden
 
-Åbn **Overvågninger → Indstillinger → Sonder**, og klik på **Opret Sonde**. Giv den et **Navn** og en **Beskrivelse**: begge er påkrævede. **Flere felter** rummer **Sondelogo**, **Tilføj til nye overvågninger**, som får hver ny overvågning til at starte med denne sonde valgt, og **Etiketter**.
+Åbn **Monitorer → Indstillinger → Sonder**, og klik på **Opret Sonde**. Giv den et **Navn** og en **Beskrivelse**: begge er påkrævede. **Flere felter** rummer **Sondelogo**, **Tilføj til nye monitorer**, som får hver ny monitor til at starte med denne sonde valgt, og **Etiketter**.
 
 ### Kopiér dens ID og nøgle
 
-Sonden skal bruge sit ID og sin nøgle for at forbinde. For at kopiere dem skal du åbne sondens menu i tabellen **Brugerdefinerede probes** og vælge **Vis ID og nøgle**. Alle, der kan se tabellen, kan kopiere en sondes ID; dens nøgle vises kun for projektejere og -administratorer, som ser **Vis ID og nøgle**, hvor de andre ser **Vis ID**.
+Sonden skal bruge sit ID og sin nøgle for at forbinde. For at kopiere dem skal du åbne sondens menu i tabellen **Brugerdefinerede sonder** og vælge **Vis ID og nøgle**. Alle, der kan se tabellen, kan kopiere en sondes ID; dens nøgle vises kun for Projektejere og Projektadministratorer, som ser **Vis ID og nøgle**, hvor de andre ser **Vis ID**.
 
-Projektejere og -administratorer kan også klikke på sonden: kortet **Set up your Custom Probe** på dens side viser Docker-kommandoen med ID og nøgle allerede udfyldt.
+Projektejere og Projektadministratorer kan også klikke på sonden: kortet **Set up your Custom Probe** på dens side viser Docker-kommandoen med ID og nøgle allerede udfyldt.
 
 ### Kør sonden
 
 Kør den på den valgte maskine med sondens ID og nøgle. Hvis du selv hoster OneUptime, så sæt `ONEUPTIME_URL` til din installations URL i stedet for `https://oneuptime.com`.
+
+Hver OneUptime leverer installationsscriptet fra sin egen udgivelse: kommandoen nedenfor henter det fra `https://oneuptime.com`, så på en selvhostet OneUptime erstatter du det med din egen URL. Installationsscriptet gemmes først som `install.sh`, så du kan læse det, før du kører det.
 
 :::tabs
 @tab Docker
@@ -99,30 +101,87 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 Anvend den derefter med `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Med værtsnetværk (`--network host`, `network_mode: host`) bruger sonden værtens eget netværk, IPv6 inklusive. Læs [Overvåg IPv6-destinationer](#overvåg-ipv6-destinationer), før du kører den uden værtsnetværk.
 
+Uden værtens netværk, som i Kubernetes-Deployment ovenfor eller med Docker på et bridgenetværk, forlader sondens kontroller maskinen fra værtens egen adresse, som sonden ikke kan se inde fra sin container. `PROBE_HOST_IP_ADDRESSES` fortæller den adressen, så [Sikkerhedshændelser](/docs/telemetry/security-events) genkender sondens forespørgsler, opdagelser og monitortjek som dens eget arbejde. Kubernetes-Deployment sætter den fra `status.hostIPs`, som rummer begge adresser på en dual-stack-node; på Kubernetes ældre end 1.29 bruger du `status.hostIP`. På et Docker-bridgenetværk angiver du selv værtens adresse, f.eks. `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
+
 ### Tjek, at den forbinder
 
-Inden for et minut eller to viser sondens **Status** i tabellen **Brugerdefinerede probes** **Forbundet**. Viser den stadig **Afbrudt**, står årsagen i sondens log: se [Undersøg en afbrudt sonde](#undersøg-en-afbrudt-sonde).
+Inden for et minut eller to viser sondens **Status** i tabellen **Brugerdefinerede sonder** **Forbundet**. Viser den stadig **Afbrudt**, står årsagen i sondens log: se [Undersøg en afbrudt sonde](#undersøg-en-afbrudt-sonde).
 
-### Lad sonden tjekke en overvågning
+### Lad sonden tjekke en monitor
 
-En sonde tjekker kun de overvågninger, den er føjet til. En ny overvågning vælger sine sonder i trinnet **Sonder og interval** i **Opret monitor**. For en eksisterende overvågning skal du åbne den og gå til **Konfiguration → Sonder og interval**. Siden har tre kort:
+En sonde tjekker kun de monitorer, den er føjet til. En ny monitor vælger sine sonder i trinnet **Sonder og interval** i **Opret monitor**. For en eksisterende monitor skal du åbne den og gå til **Konfiguration → Sonder og interval**. Siden har tre kort:
 
 - **Overvågningsinterval**: hvor ofte hver af overvågningens sonder tjekker den. Vælg et interval, og det gemmes med det samme. Syntetiske, Custom Code- og SSL-certifikatovervågninger tilbydes hvert 5. minut eller sjældnere; en overvågning, der allerede har et kortere interval eller en tidsplan sat via API'et, beholder den og viser den på listen.
-- **Sonder**: klik på **Tilføj sonde**, og vælg din brugerdefinerede sonde. For at en sonde holder op med at tjekke denne overvågning skal du slå den fra med **Rediger** i rækkens menu eller slette rækken.
-- **Sondeenighed**: hvor mange af overvågningens sonder der skal se det samme resultat, før dens status ændres, skrevet ind i sætningen "Skift denne overvågnings status, når ... sonder er enige". Lad feltet stå tomt for dem alle. Kun sonder, der er slået til og forbundet, er med, så et højere tal betyder også dem alle. Tallet gemmes, når du forlader feltet eller trykker på **Enter**.
+- **Sonder**: klik på **Tilføj sonde**, og vælg din brugerdefinerede sonde. For at en sonde holder op med at tjekke denne monitor skal du slå den fra med **Rediger** i rækkens menu eller slette rækken.
+- **Sondeenighed**: hvor mange af monitorens sonder der skal se det samme resultat, før dens status ændres, skrevet ind i sætningen "Skift denne overvågnings status, når ... sonder er enige". Lad feltet stå tomt for dem alle. Kun sonder, der er slået til og forbundet, er med, så et højere tal betyder også dem alle. Tallet gemmes, når du forlader feltet eller trykker på **Enter**.
 
-Overvågninger, som sonder ikke tjekker (Manuel, Indgående anmodning, Indgående e-mail, Server, Netværksenhed og telemetriovervågningerne), har ingen side Sonder og interval.
+Monitorer, som sonder ikke tjekker (Manuel, Indgående anmodning, Indgående e-mail, Server, Netværksenhed og telemetrimonitorerne), har ingen side Sonder og interval.
 :::
 
 > [!TIP]
-> En sonde, der skal tjekke private adresser som `http://10.0.0.5/health`, skal have `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder afviser private adresser, indtil du tillader dem: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+> En sonde, der skal tjekke private adresser som `http://10.0.0.5/health`, skal have `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonder afviser private adresser, indtil du tillader dem: se [Adgang til privat netværk](/docs/self-hosted/private-network-access). Hvis du ikke har brug for passiv Syslog- eller flow-indsamling på værtsporte, kan du sætte `PROBE_SYSLOG_RECEIVER_ENABLED=false` og `PROBE_NETFLOW_RECEIVER_ENABLED=false` (eller bruge din servers `/install/probe`-script, som slår dem fra som standard).
+
+## Opdater en sonde
+
+En sonde kører versionen af det image, den blev startet fra, så for at opdatere den skal du starte den igen fra et nyere image med samme sonde-ID og nøgle. Imaget `oneuptime/probe:release` er altid den nyeste version.
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+Kør derefter kommandoen fra [Kør sonden](#kør-sonden) igen.
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+Erstat `<version>` med den version, der skal køre, f.eks. `17.1.0`, og skriv samme image i `oneuptime-probe.yaml`, så det bliver ved, når du anvender filen igen.
+:::
+
+Sondens side viser den version, den kører, under **Sondestatus**. En sonde ældre end 17.1.0 kan ikke generere koderne til en [engangskodehemmelighed](/docs/monitor/monitor-secrets#log-ind-med-en-engangskode): dens side siger det, og det gør formularen for en monitor, den kontrollerer, også. Det samme gælder en sonde, der er for gammel til at sende en API-monitors anmodningstekst, når den er et JSON-array, en enkelt værdi eller tekst.
+
+Når en sonde kommer en hovedversion eller mere bagud for OneUptime, får dens ejere besked én gang, med det, den mangler, og et link til dette afsnit; en sonde uden ejere giver Projektejerne besked. De får først besked igen, når den kommer bagud for en senere hovedversion, eller når den kommer bagud igen efter at være blevet opdateret. Hver person vælger, hvordan de hører om det, med **Sonde en hovedversion bagud** under **Brugerindstillinger → Notifikationsindstillinger**: fra start via e-mail. En sonde, der kun er bagud med mindre versioner, viser det på sin side, og ingen får besked.
+
+## Hvad en sonde sender, når den melder sig
+
+Hver forespørgsel fra sonden indeholder dens ID og nøgle, den version, den kører, og hvad den kan, og én gang i minuttet melder den sig med de adresser, den kender sig selv ved. Intet andet om dit netværk sendes, ud over resultaterne af dens kontroller.
+
+| Felt | Sendes | Hvad OneUptime gør med det |
+| --- | --- | --- |
+| `probeVersion` | Med hver forespørgsel | Gemmer den version, sonden kører. Dens side og **Brugerdefinerede sonder** viser, når den er ældre end OneUptime, og dens ejere får besked én gang, når den kommer en hovedversion bagud. |
+| `probeCapabilities` | Med hver forespørgsel | Giver sonden kun det arbejde, den kan udføre. Et tjek, der kræver en nyere sonde, mislykkes med en sætning om at opdatere den. |
+| `probeInterfaceAddresses` | Én gang i minuttet | Gemmer adresserne på sondens netværksgrænseflader og dem, `PROBE_HOST_IP_ADDRESSES` giver den. [Sikkerhedshændelser](/docs/telemetry/security-events) genkender ud fra dem sondens egne forespørgsler, opdagelser og monitortjek i dine netværksflows, og blokeringslisten blokerer dem aldrig. Loopback-, link-local- og multicastadresser udelades. |
+
+OneUptime gemmer også den adresse, sonden melder sig fra, sådan som OneUptime ser den: dit netværks NAT, hvis det har en. Sondens side viser begge under **Sondestatus**, som **Meldeadresse** og **Grænsefladeadresser**, for alle, der kan læse sonden, og ingen af dem for en sonde, der endnu ikke har meldt sig.
+
+Det, en sonde siger om sine egne adresser, er dens ord, og enhver med dens nøgle kunne angive en hvilken som helst adresse. Derfor lægger Sikkerhedshændelser aldrig trafik til side alene på grund af adressen: hver vært og port, den nåede, skal også være en, sonden er sat til at nå, og alt ud over det rapporteres med sondens navn.
 
 ## Forbind gennem en proxy
 
@@ -195,13 +254,17 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
 Hvad der går gennem proxyen:
 
 - **Sondens egne forespørgsler til OneUptime.**
-- **Overvågningers HTTP-tjek**: Website-, API-, External Status Page-, Custom Code-, SSL-certifikat-, syntetiske og domæneovervågninger. SSL-certifikat- og syntetiske overvågninger bruger `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL`, når kun den er sat.
+- **Overvågningers HTTP-tjek**: Website-, API-, Ekstern statusside-, Custom Code-, SSL-certifikat-, syntetiske og domænemonitorer. SSL-certifikat- og syntetiske monitorer bruger `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL`, når kun den er sat.
 - **Ikke de andre tjek.** Ping, Port, DNS, SNMP og de andre tjek, der ikke er HTTP, forbinder direkte.
 
 En post i `NO_PROXY` er et værtsnavn (`api.internal`), et domæne med et punktum eller `*.` foran for hvert navn under det (`.internal.example.com`), hver af dem med en `:port`, eller `*` for alt. IP-intervaller læses ikke: angiv hver adresse. Navnene med små bogstaver `http_proxy`, `https_proxy` og `no_proxy` samt `HTTP_PROXY` og `HTTPS_PROXY` virker også.
@@ -235,13 +298,13 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | `Cannot assign requested address` | IPv6 er slået fra i sondens netværksnavnerum. Tjek `net.ipv6.conf.all.disable_ipv6` og `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` inde i sonden udskriver `1`, når det er slået fra. Med værtsnetværk er det værtens indstillinger. |
 | `Address family not supported by protocol` | Kernen blev startet med `ipv6.disable=1`, så maskinen har slet ingen IPv6. Fjern det fra kernens kommandolinje og genstart, eller kør sonden på en anden maskine. |
 
-I alle tilfældene blev intet sendt til destinationen, så sonden kan ikke vide, om den er oppe. Tjekket fejler alligevel, men en Ping-overvågnings fejlårsag nævner sonden i stedet for at sige, at destinationen ikke svarede:
+I alle tilfældene blev intet sendt til destinationen, så sonden kan ikke vide, om den er oppe. Tjekket fejler alligevel, men en Ping-monitor fejlårsag nævner sonden i stedet for at sige, at destinationen ikke svarede:
 
 ```text
 This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested address), so 2001:db8::1 was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether 2001:db8::1 is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity.
 ```
 
-Netværksstien, der registreres med fejlen, siger `Traceroute could not run: this probe cannot send IPv6 traffic (...)`. Ret sondens netværk, eller flyt overvågningen til en sonde, der har IPv6.
+Netværksstien, der registreres med fejlen, siger `Traceroute could not run: this probe cannot send IPv6 traffic (...)`. Ret sondens netværk, eller flyt monitoren til en sonde, der har IPv6.
 
 ### IPv6 uden værtsnetværk
 
@@ -276,21 +339,22 @@ Sonden læser sine indstillinger fra sit miljø, når den starter: ændr en, og 
 | `PROBE_ID` | Sondens ID, fra **Vis ID og nøgle**. Uden det stopper sonden ved start. |
 | `ONEUPTIME_URL` | Hvor OneUptime er: `https://oneuptime.com` eller din egen installations URL. Uden den stopper sonden ved start. |
 
-### Tjek af overvågninger
+### Tjek af monitorer
 
 | Variabel | Standard | Hvad den gør |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hvor mange portioner af overvågninger sonden tjekker ad gangen. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hvor mange overvågninger der er i en portion. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hvor mange portioner af monitorer sonden tjekker ad gangen. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hvor mange monitorer der er i en portion. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nye forsøg efter det første forsøg på et mislykket tjek, brugt når et trin ikke angiver sit eget antal, altså op til 4 forsøg. `0` slår nye forsøg fra. |
-| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for at tjekke én overvågning, hvorefter tjekket opgives og prøves igen i næste cyklus. Standarden vokser, når tidsgrænsen for syntetiske scripts hæves, så et script aldrig afbrydes. |
-| `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for syntetiske overvågningers scripts, i millisekunder. |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Sæt til `true` for at køre Chromium i syntetiske overvågninger inde i sin egen sandkasse. Slå den kun til, når sondens container kører med en seccomp-profil, der tillader sandkassen, som Playwrights: uden en kan Chromium ikke starte. Så længe den er slået fra, logger sonden en advarsel ved opstart. |
-| `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for Custom Code-overvågningers scripts, i millisekunder. |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Sæt til `true`, så Website-, API-, External Status Page- og Custom Code-overvågninger på denne sonde må nå private adresser. Se [Adgang til privat netværk](/docs/self-hosted/private-network-access). |
+| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist for at tjekke én monitor, hvorefter tjekket opgives og prøves igen i næste cyklus. Standarden vokser, når tidsgrænsen for syntetiske scripts hæves, så et script aldrig afbrydes. |
+| `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for syntetiske monitorers scripts, i millisekunder. |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Sæt til `true` for at køre Chromium i syntetiske monitorer inde i sin egen sandkasse. Slå den kun til, når sondens container kører med en seccomp-profil, der tillader sandkassen, som Playwrights: uden en kan Chromium ikke starte. Så længe den er slået fra, logger sonden en advarsel ved opstart. |
+| `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tidsgrænse for Custom Code-monitorers scripts, i millisekunder. |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Sæt til `true`, så Website-, API-, Ekstern statusside- og Custom Code-monitorer på denne sonde må nå private adresser. Se [Adgang til privat netværk](/docs/self-hosted/private-network-access). |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | SSL-certifikat-, Website- og API-monitorer på denne sonde spørger et certifikats udsteder, om den har tilbagekaldt certifikatet, som browsere gør. Sæt til `false` for at holde op med at spørge, for eksempel på en sonde uden internetadgang. En udsteder, sonden ikke kan nå, regnes aldrig som en tilbagekaldelse: sonden venter nogle sekunder på hver responder, den ikke kan nå, cirka én gang hvert 5. minut. Se [SSL-certifikat-monitor](/docs/monitor/ssl-certificate-monitor). |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hvor mange netværksenheder sonden poller ad gangen. Hæv den for en sonde, der poller mange enheder. |
 
-De grænser, en syntetisk overvågning kører inden for (hvor mange ad gangen, deres hukommelse og deres disk), står på siden [Syntetisk monitor](/docs/monitor/synthetic-monitor).
+De grænser, en syntetisk monitor kører inden for (hvor mange ad gangen, deres hukommelse og deres disk), står på siden [Syntetisk monitor](/docs/monitor/synthetic-monitor).
 
 ### Kommunikation med OneUptime
 
@@ -299,6 +363,13 @@ De grænser, en syntetisk overvågning kører inden for (hvor mange ad gangen, d
 | `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY` | ingen | Proxyindstillingerne: se [Forbind gennem en proxy](#forbind-gennem-en-proxy). |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Frist for hver forespørgsel, sonden sender til OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log en advarsel for forespørgsler til OneUptime, der er langsommere end dette. |
+| `PROBE_HOST_IP_ADDRESSES` | ingen | Værtens IP-adresser, adskilt af kommaer, for en sonde uden værtens netværk: angivet ved siden af sondens egne, hver gang den melder sig. Se [Kør sonden](#kør-sonden). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimum antal kontrolresultater, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med kontrolresultater, fra 0 til 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimum antal usendte kontrolresultater i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maksimum antal netværksenhedspollinger, sonden samler i én batchforespørgsel til OneUptime, fra 1 til 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maksimal ventetid i millisekunder, før sonden sender en delvis batch med netværksenhedspollinger, fra 0 til 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maksimum antal usendte netværksenhedspollinger i hukommelsen på sonden, mens OneUptime har travlt, fra 1 til 20000. |
 
 ### Netværks-discovery
 
@@ -383,17 +454,35 @@ Forespørgsler, der lykkes, men tager længere end `PROBE_API_SLOW_REQUEST_THRES
 
 På OneUptime-serverens side logges også en sondeforespørgsel, der besvares langsomt, eller som sonden opgav, før der blev sendt et svar, med sondens id. Disse to logs tilsammen fortæller, hvilken side af forbindelsen fejlen ligger på.
 
+### En sonde er bagud
+
+En sonde er **Bagud**, når dens monitorer venter mere end et minut efter deres tjektidspunkt, så de tjekkes sjældnere end indstillet. Dens **Status** i tabellen **Brugerdefinerede sonder** viser så, hvor langt bagud den er, for eksempel 15 minutter: så længe har dens monitor, der har ventet længst, ventet efter sit tjektidspunkt. Dens side siger det samme under **Monitortjek**, og siden hvornår. For de sonder, som en selvhostet OneUptime selv kører, siger OneUptime-tilstand i Admin-dashboardet det også, med hvor langt bagud og siden hvornår. Det samme gælder de netværksenheder, den poller: Når de venter mere end et minut efter deres pollingtidspunkt, viser dens **Status** også **Bagud**, og dens side viser **Polling af netværksenheder** med hvor langt og siden hvornår. Hovedadministratorer får besked, når en global sonde kommer bagud, og en [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan udløse en advarsel, når en af dine gør.
+
+En sonde kan også komme bagud, fordi OneUptime ikke giver den dens arbejde: OneUptimes App-replikaer afviser de fleste af sondernes anmodninger om arbejde, fordi de har for travlt, og alle sonder kommer bagud på én gang. Dens side siger det så, og siden hvornår, i stedet for hvad der skal ændres på sonden. Intet på sonden skal ændres, og den indhenter det, så snart OneUptime deler arbejdet ud igen. På en selvhostet OneUptime nævner OneUptime-tilstand i Admin-dashboardet de App-replikaer og siger, hvad du skal gøre, først at genstarte dem. Hovedadministratorer får besked via deres [Besked om nedbrud](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper), og hver af de replikaer skriver en linje `Probe alarm:` i sin log.
+
+En sonde tjekker op til `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer ad gangen, 10 med sine standardindstillinger, og beder om flere, så snart den har plads. Den beder om sine monitorer på samme tidspunkt hvert minut, og når det, der står for tur, ikke kan nås før det næste minut, beder den fra da af tidligere i minuttet, så dens monitorer stadig tjekkes hvert minut. Den kommer bagud, når flere monitorer står for tur, end den kan tjekke, for eksempel når mange af deres tjek løber, til de får timeout. Sådan indhenter den det:
+
+- Opdater sonden. En ældre sonde beder kun om sine monitorer én gang i minuttet, så den tjekker højst `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer i minuttet.
+- Lad den tjekke flere monitorer ad gangen: hæv `PROBE_MONITORING_WORKERS`, og genstart sonden. For de sonder, som en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose eller sondens `monitoringWorkers` i Helm-chartets værdier.
+- Giv den mere CPU og hukommelse, eller kør endnu en kopi af den med samme `PROBE_ID` og samme `PROBE_KEY`: kopierne deler dens monitorer.
+
+En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` netværksenheder ad gangen, 25 med sine standardindstillinger, og beder om flere, så snart den har plads. Den kommer bagud med dem, når flere enheder står for tur, end den kan polle, for eksempel når mange af dem ikke svarer, og deres polling løber, til den får timeout. Sådan indhenter den det:
+
+- Opdater sonden. En ældre sonde beder kun om sine enheder én gang i minuttet og poller derfor højst `NETWORK_DEVICE_POLL_FETCH_LIMIT` enheder i minuttet, 250 som standard.
+- Lad den polle flere enheder ad gangen: Hæv `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, og genstart så sonden. For de sonder, en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` i `config.env` med Docker Compose eller sondens `networkDevicePollConcurrency` i Helm-chartets værdier.
+- Flyt nogle af dens enheder til en anden sonde.
+
 ### Andre problemer
 
 :::details Sonden stopper lige efter start
-Dens log nævner, hvad der mangler: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set` eller `PROBE_ID or REGISTER_PROBE_KEY should be set`. Er alle tre sat, men ID og nøgle passer ikke til nogen sonde, prøver sonden 10 gange med 30 sekunders mellemrum og stopper så med `Unable to register probe after 10 attempts`. Kopiér ID og nøgle igen med **Vis ID og nøgle**.
+Dens log nævner, hvad der mangler: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` eller `PROBE_ID is not set`. Er alle tre sat, men ID og nøgle passer ikke til nogen sonde, prøver sonden 10 gange med 30 sekunders mellemrum og stopper så med `Unable to register probe after 10 attempts`. Kopiér ID og nøgle igen med **Vis ID og nøgle**.
 :::
 
 :::details Sonden virkede, indtil nogen nulstillede dens nøgle
 **Nulstil sondenøgle** på sondens side laver en ny nøgle, og den gamle holder straks op med at virke. Kopiér den nye nøgle med **Vis ID og nøgle**, sæt den som `PROBE_KEY`, og genstart sonden.
 :::
 
-:::details En overvågning siger, at den ikke kan nå en privat adresse
+:::details En monitor siger, at den ikke kan nå en privat adresse
 Sonder afviser private adresser, indtil du tillader dem. Sæt `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` på sonden, og genstart den: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 :::
 

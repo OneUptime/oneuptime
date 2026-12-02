@@ -4,6 +4,7 @@ import SettingsLayout from "../Pages/Settings/Layout";
 import PageMap from "../Utils/PageMap";
 import RouteMap, { RouteUtil, SettingsRoutePath } from "../Utils/RouteMap";
 import {
+  MOVED_FEATURE_FLAGS_SETTINGS_PATH,
   MOVED_OIDC_SETTINGS_PATH,
   MOVED_RUNNER_SETTINGS_PATHS,
   MOVED_USERS_SETTINGS_PATHS,
@@ -25,10 +26,11 @@ import SettingsIngestionKeys from "../Pages/Settings/TelemetryIngestionKeys";
 import SettingsIngestionKeyView from "../Pages/Settings/TelemetryIngestionKeyView";
 
 import SettingsTelemetrySettings from "../Pages/Settings/TelemetrySettings";
+import SettingsTelemetryPrivacyRules from "../Pages/Settings/TelemetryPrivacyRules";
 
 import SettingLabels from "../Pages/Settings/Labels";
 
-import SettingFeatureFlags from "../Pages/Settings/FeatureFlags";
+import SettingsProducts from "../Pages/Settings/Products";
 
 import SettingsDomains from "../Pages/Settings/Domains";
 
@@ -47,13 +49,12 @@ import SettingsMattermostIntegration from "../Pages/Settings/MattermostIntegrati
 import SettingsUsageHistory from "../Pages/Settings/UsageHistory";
 
 import SettingsSlackIntegration from "../Pages/Settings/SlackIntegration";
+import SettingsWorkspaceNotificationRules from "../Pages/Settings/WorkspaceNotificationRules";
 import SettingsVideoCalls from "../Pages/Settings/VideoCalls";
 
 import SettingsMobileApps from "../Pages/Settings/MobileApps";
 
 import SettingsAuditLogs from "../Pages/Settings/AuditLogs";
-import SettingsAuditLogsSettings from "../Pages/Settings/AuditLogsSettings";
-import SettingsAuditLogExport from "../Pages/Settings/AuditLogExport";
 
 import SettingsLlmProviders from "../Pages/Settings/LlmProviders";
 
@@ -68,6 +69,7 @@ import MovedRunnerPageRedirect from "../Components/Runner/MovedRunnerPageRedirec
 import SettingsAIFeatures from "../Pages/Settings/AIFeatures";
 import SettingsAICredits from "../Pages/Settings/AICredits";
 
+import SettingsAIResults from "../Pages/Settings/AIResults";
 import SettingsAILogs from "../Pages/Settings/AILogs";
 
 import SettingsMcpServer from "../Pages/Settings/McpServer";
@@ -76,6 +78,18 @@ const SettingsDangerZone: React.LazyExoticComponent<
   typeof import("../Pages/Settings/DangerZone").default
 > = lazy(() => {
   return import("../Pages/Settings/DangerZone");
+});
+
+const SettingsConnect: React.LazyExoticComponent<
+  typeof import("../Pages/Settings/Connect").default
+> = lazy(() => {
+  return import("../Pages/Settings/Connect");
+});
+
+const SettingsMemberOnboarding: React.LazyExoticComponent<
+  typeof import("../Pages/Settings/MemberOnboarding").default
+> = lazy(() => {
+  return import("../Pages/Settings/MemberOnboarding");
 });
 
 /*
@@ -120,6 +134,14 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
       <PageRoute
         path={MOVED_OIDC_SETTINGS_PATH}
         element={<MovedPageRedirect pageMap={PageMap.SETTINGS_SSO} />}
+      />
+      {/*
+       * Feature Flags' one switch, Monitor Groups, moved to Products, under
+       * Monitors (#7324). Bookmarks and links to the old page open Products.
+       */}
+      <PageRoute
+        path={MOVED_FEATURE_FLAGS_SETTINGS_PATH}
+        element={<MovedPageRedirect pageMap={PageMap.SETTINGS_PRODUCTS} />}
       />
       {/*
        * Runner Credentials, later AI Access, is gone: its oldest address
@@ -184,6 +206,7 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
           element={
             <SettingsAuditLogs
               {...props}
+              initialTab="logs"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS] as Route}
             />
           }
@@ -194,8 +217,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogsSettings
+            <SettingsAuditLogs
               {...props}
+              initialTab="settings"
               pageRoute={
                 RouteMap[PageMap.SETTINGS_AUDIT_LOGS_SETTINGS] as Route
               }
@@ -208,8 +232,9 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             2,
           )}
           element={
-            <SettingsAuditLogExport
+            <SettingsAuditLogs
               {...props}
+              initialTab="export"
               pageRoute={RouteMap[PageMap.SETTINGS_AUDIT_LOGS_EXPORT] as Route}
             />
           }
@@ -299,6 +324,16 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_AI_RESULTS)}
+          element={
+            <SettingsAIResults
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_AI_RESULTS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_AI_LOGS)}
           element={
             <SettingsAILogs
@@ -324,16 +359,6 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             <SettingsUsageHistory
               {...props}
               pageRoute={RouteMap[PageMap.SETTINGS_USAGE_HISTORY] as Route}
-            />
-          }
-        />
-
-        <PageRoute
-          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_FEATURE_FLAGS)}
-          element={
-            <SettingFeatureFlags
-              {...props}
-              pageRoute={RouteMap[PageMap.SETTINGS_FEATURE_FLAGS] as Route}
             />
           }
         />
@@ -385,6 +410,20 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.SETTINGS_MATTERMOST_INTEGRATION] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+          )}
+          element={
+            <SettingsWorkspaceNotificationRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route
               }
             />
           }
@@ -492,6 +531,20 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES,
+          )}
+          element={
+            <SettingsTelemetryPrivacyRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_BILLING)}
           element={
             <SettingsBilling
@@ -517,6 +570,36 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
             <SettingLabels
               {...props}
               pageRoute={RouteMap[PageMap.SETTINGS_LABELS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_PRODUCTS)}
+          element={
+            <SettingsProducts
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_PRODUCTS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_CONNECT)}
+          element={
+            <SettingsConnect
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_CONNECT] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SETTINGS_MEMBER_ONBOARDING)}
+          element={
+            <SettingsMemberOnboarding
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_MEMBER_ONBOARDING] as Route}
             />
           }
         />

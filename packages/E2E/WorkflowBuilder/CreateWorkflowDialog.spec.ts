@@ -1,5 +1,12 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import {
+  dropdownControl,
+  dropdownIn,
+  pickDropdownOption,
+  shownDropdownValue,
+} from "../SuiteHelpers/Dropdowns";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The "Create a workflow" dialog, in a real browser, with the real template
@@ -202,11 +209,11 @@ test.describe("Create a workflow", () => {
     await expect(dialog.getByTestId("modal-footer-close-button")).toBeVisible();
 
     // Start from scratch sits above the templates, and spans the step.
-    const scratchBox: Box = await boxOf(scratch);
-    const headingBox: Box = await boxOf(
+    const [scratchBox, headingBox, listBox] = (await boxesInOneFrame([
+      scratch,
       dialog.getByRole("heading", { name: "Or start from a template" }),
-    );
-    const listBox: Box = await boxOf(dialog.getByRole("listbox"));
+      dialog.getByRole("listbox"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(scratchBox.y + scratchBox.height).toBeLessThanOrEqual(headingBox.y);
     expect(scratchBox.width).toBeGreaterThanOrEqual(listBox.width - 1);
@@ -347,8 +354,8 @@ test.describe("Create a workflow", () => {
     ).toBeVisible();
     // A search looks through every template.
     await expect(
-      dialog.getByTestId("workflow-template-view-select"),
-    ).toHaveValue("all");
+      shownDropdownValue(dialog.getByTestId("workflow-template-view-select")),
+    ).toHaveText("All templates");
 
     await page.keyboard.press("Enter");
 
@@ -423,9 +430,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Jira");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Jira",
+    );
 
     const listbox: Locator = dialog.getByRole("listbox");
 
@@ -460,9 +469,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("On-Call");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "On-Call",
+    );
 
     const row: Locator = templateRow(
       dialog,
@@ -492,8 +503,10 @@ test.describe("Create a workflow", () => {
     ).toContainText(["If / Else", "Page Whoever Is On Call"]);
 
     // Inside its row, at a laptop's width and at a phone's.
-    const rowBox: Box = await boxOf(row);
-    const needsBox: Box = await boxOf(needs);
+    const [rowBox, needsBox] = (await boxesInOneFrame([row, needs])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(needsBox.x).toBeGreaterThanOrEqual(rowBox.x);
     expect(needsBox.x + needsBox.width).toBeLessThanOrEqual(
@@ -530,10 +543,10 @@ test.describe("Create a workflow", () => {
     await expect(add).toBeFocused();
 
     // The gap a field leaves between its help and its control.
-    const helpBox: Box = await boxOf(
+    const [helpBox, addBox] = (await boxesInOneFrame([
       dialog.locator("#workflow-who-to-page-page-on-call-1-description"),
-    );
-    const addBox: Box = await boxOf(add);
+      add,
+    ])) as [FrameBox, FrameBox];
 
     expect(addBox.y - (helpBox.y + helpBox.height)).toBeGreaterThanOrEqual(6);
 
@@ -605,9 +618,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Jira");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Jira",
+    );
     await templateRow(
       dialog,
       "Add Jira comments to the incident as private notes",
@@ -634,8 +649,14 @@ test.describe("Create a workflow", () => {
     await expect(
       dialog.locator('label[for="workflow-variable-jiraBaseUrl"]'),
     ).toHaveText("Jira API URL");
-    expect((await boxOf(site)).y).toBeLessThan((await boxOf(api)).y);
-    expect((await boxOf(api)).y).toBeLessThan((await boxOf(token)).y);
+    const [siteBox, apiBox, tokenBox] = (await boxesInOneFrame([
+      site,
+      api,
+      token,
+    ])) as [FrameBox, FrameBox, FrameBox];
+
+    expect(siteBox.y).toBeLessThan(apiBox.y);
+    expect(apiBox.y).toBeLessThan(tokenBox.y);
     await expect(site).toHaveAttribute("type", "text");
 
     /*
@@ -707,9 +728,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Zabbix");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Zabbix",
+    );
 
     const listbox: Locator = dialog.getByRole("listbox");
 
@@ -754,9 +777,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Zabbix");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Zabbix",
+    );
 
     const row: Locator = templateRow(
       dialog,
@@ -886,9 +911,11 @@ test.describe("Create a workflow", () => {
       "bbcfce79a2d95037502f7e9a534906d3466c9a1484beb6ea0f4e7be28e8b8ce2";
     const dialog: Locator = await openDialog(page);
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Zabbix");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Zabbix",
+    );
     await templateRow(
       dialog,
       "Acknowledge or close the Zabbix problem with the alert",
@@ -907,7 +934,12 @@ test.describe("Create a workflow", () => {
       "Paste the 64-character API token Zabbix showed when you created it.";
 
     await expect(url).toBeFocused();
-    expect((await boxOf(url)).y).toBeLessThan((await boxOf(secret)).y);
+    const [urlBox, secretBox] = (await boxesInOneFrame([url, secret])) as [
+      FrameBox,
+      FrameBox,
+    ];
+
+    expect(urlBox.y).toBeLessThan(secretBox.y);
     await expect(secret).toHaveAttribute("type", "password");
 
     await url.fill("https://zabbix.example.com");
@@ -1060,15 +1092,11 @@ test.describe("Create a workflow", () => {
     );
     expect(dialogBox.height).toBeLessThanOrEqual(viewport.height);
 
-    const heading: Box = await boxOf(
+    const [heading, search, select] = (await boxesInOneFrame([
       dialog.getByRole("heading", { name: "Or start from a template" }),
-    );
-    const search: Box = await boxOf(
       dialog.getByRole("combobox", { name: "Search templates…" }),
-    );
-    const select: Box = await boxOf(
       dialog.getByTestId("workflow-template-view-select"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     const center: (box: Box) => number = (box: Box): number => {
       return box.y + box.height / 2;
     };
@@ -1093,10 +1121,10 @@ test.describe("Create a workflow", () => {
 
     // The details open inside the picked row, not in a column beside it.
     const row: Locator = templateRow(dialog, SLACK_TEMPLATE_NAME);
-    const rowBox: Box = await boxOf(row);
-    const detailsBox: Box = await boxOf(
+    const [rowBox, detailsBox] = (await boxesInOneFrame([
+      row,
       row.getByTestId("workflow-template-details"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(detailsBox.x).toBeGreaterThanOrEqual(rowBox.x);
     expect(detailsBox.x + detailsBox.width).toBeLessThanOrEqual(
@@ -1120,9 +1148,11 @@ test.describe("Create a workflow", () => {
   }) => {
     const dialog: Locator = await openDialog(page, "&dir=rtl");
 
-    await dialog
-      .getByTestId("workflow-template-view-select")
-      .selectOption("Zabbix");
+    await pickDropdownOption(
+      page,
+      dropdownIn(dialog.getByTestId("workflow-template-view-select")),
+      "Zabbix",
+    );
 
     const row: Locator = templateRow(
       dialog,
@@ -1207,7 +1237,7 @@ test.describe("Create a workflow", () => {
       dialog,
       dialog.getByTestId("workflow-start-from-scratch"),
       dialog.getByRole("combobox", { name: "Search templates…" }),
-      dialog.getByTestId("workflow-template-view-select"),
+      dropdownControl(dialog.getByTestId("workflow-template-view-select")),
       templateRow(dialog, SLACK_TEMPLATE_NAME),
       dialog.getByTestId("workflow-template-details-trigger").first(),
     ];

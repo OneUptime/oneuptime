@@ -5,12 +5,16 @@ import os from "os";
 import path from "path";
 import {
   createRuntimeLocalesPlugin,
+  getLocaleModule,
+  getMarkedLocale,
   getPluralOneFormKeys,
   getRuntimeLocale,
+  getSameAsEnglishMarks,
   isLocaleTree,
   RUNTIME_LOCALES_PLUGIN_NAME,
   RuntimeLocalesPluginOptions,
   RuntimeLocaleTree,
+  SAME_AS_ENGLISH_MARK,
   usesPluralOneForm,
   withoutFallbackEntries,
   withoutIdentityEntries,
@@ -19,6 +23,15 @@ import {
   DEFAULT_DASHBOARD_LANGUAGE,
   SUPPORTED_DASHBOARD_LANGUAGE_CODES,
 } from "../../Types/Dashboard/DashboardLanguage";
+import { SAME_AS_ENGLISH_MARK as LOOKUP_SAME_AS_ENGLISH_MARK } from "../../Types/Translator";
+import { readDashboardSameAsEnglish } from "../Helpers/DashboardLocales";
+import {
+  ADMIN_DASHBOARD_CODES,
+  ADMIN_DASHBOARD_DIRECTORY,
+  ADMIN_DASHBOARD_ENGLISH,
+  ADMIN_DASHBOARD_LOCALES_DIRECTORY,
+  readAdminDashboardSameAsEnglish,
+} from "../Helpers/AdminDashboardLocales";
 
 /*
  * What the Dashboard bundles of its locale files (UI/esbuild-locales.js).
@@ -31,7 +44,9 @@ import {
  * lookup renders the same English without them (Tests/App/Dashboard/
  * DashboardRuntimeLocales proves that against i18next). A plural's English
  * "_one" form ships with the languages that read one form, not with en.json:
- * the code hands English readers that sentence itself.
+ * the code hands English readers that sentence itself. One a language words
+ * as English does on purpose, by its same-as-English lists, ships with a
+ * mark the lookup reads as the language's own wording.
  *
  * The transforms run here in-process. The plugin runs in a node SUBPROCESS,
  * the way the build loads it: esbuild refuses to load under Common's jsdom
@@ -586,6 +601,384 @@ describe("getRuntimeLocale", () => {
   });
 });
 
+/*
+ * A "_one" form a language words exactly as English does, on purpose -
+ * French "{{count}} signal" beside its "{{count}} signaux" - reads like an
+ * English placeholder, and the lookup reads a placeholder as English: French
+ * at 0, which it counts as one, read "0 signals" (#7788). The language's
+ * same-as-English list says the form is its own, so the form ships with a
+ * mark the lookup reads: its key plus SAME_AS_ENGLISH_MARK, holding the same
+ * text (Types/Translator's isEnglishPlaceholder).
+ */
+describe("the mark of a _one form a language words as English does", () => {
+  const english: RuntimeLocaleTree = frozen({
+    "{{count}} signals": "{{count}} signals",
+    "{{count}} signals_one": "{{count}} signal",
+    "{{count}} rows": "{{count}} rows",
+    "{{count}} rows_one": "{{count}} row",
+    "{{count}} hosts": "{{count}} hosts",
+    "{{count}} hosts_one": "{{count}} host",
+    Status: "Status",
+  });
+  const french: RuntimeLocaleTree = frozen({
+    "{{count}} signals": "{{count}} signaux",
+    "{{count}} signals_one": "{{count}} signal",
+    "{{count}} rows": "{{count}} lignes",
+    "{{count}} rows_one": "{{count}} row",
+    "{{count}} hosts": "{{count}} hôtes",
+    "{{count}} hosts_one": "{{count}} hôte",
+    Status: "Status",
+  });
+  /*
+   * French's list: the one form it keeps as English's, a one form's English
+   * it has translated after all, and a text that is no one form.
+   */
+  const frenchList: Array<string> = frozen([
+    "{{count}} signal",
+    "{{count}} host",
+    "Status",
+  ]);
+
+  test("is the suffix the lookup reads", () => {
+    expect(SAME_AS_ENGLISH_MARK).toBe("_sameAsEnglish");
+    expect(SAME_AS_ENGLISH_MARK).toBe(LOOKUP_SAME_AS_ENGLISH_MARK);
+  });
+
+  test("marks each _one form that reads as the fallback's and is on the list, and nothing else", () => {
+    expect(
+      getSameAsEnglishMarks({
+        language: "fr",
+        locale: french,
+        fallback: english,
+        sameAsEnglish: frenchList,
+      }),
+    ).toEqual({ "{{count}} signals_one_sameAsEnglish": "{{count}} signal" });
+  });
+
+  test("marks nothing without a list, or for a language that reads no one form", () => {
+    for (const sameAsEnglish of [undefined, []]) {
+      expect(
+        getSameAsEnglishMarks({
+          language: "fr",
+          locale: french,
+          fallback: english,
+          sameAsEnglish: sameAsEnglish,
+        }),
+      ).toEqual({});
+    }
+
+    // Japanese reads its general form at every count.
+    expect(
+      getSameAsEnglishMarks({
+        language: "ja",
+        locale: french,
+        fallback: english,
+        sameAsEnglish: frenchList,
+      }),
+    ).toEqual({});
+  });
+
+  test("ships the mark right after its form, and a form off the list unmarked", () => {
+    const shipped: RuntimeLocaleTree = getRuntimeLocale({
+      language: "fr",
+      fallbackLanguage: "en",
+      locale: french,
+      fallback: english,
+      sameAsEnglish: frenchList,
+    });
+
+    expect(Object.keys(shipped)).toEqual([
+      "{{count}} signals",
+      "{{count}} signals_one",
+      "{{count}} signals_one_sameAsEnglish",
+      "{{count}} rows",
+      "{{count}} rows_one",
+      "{{count}} hosts",
+      "{{count}} hosts_one",
+    ]);
+    expect(shipped["{{count}} signals_one_sameAsEnglish"]).toBe(
+      "{{count}} signal",
+    );
+    // "{{count}} row" is English left in the locale: no mark.
+    expect(shipped["{{count}} rows_one"]).toBe("{{count}} row");
+  });
+
+  test("the fallback language ships none", () => {
+    expect(
+      getRuntimeLocale({
+        language: "en",
+        fallbackLanguage: "en",
+        locale: english,
+        sameAsEnglish: frenchList,
+      }),
+    ).toEqual({});
+  });
+});
+
+/*
+ * A frontend that bundles every locale whole (the Admin Dashboard) ships
+ * each as its file holds it: the build only adds the marks, each right
+ * after its form (#8068).
+ */
+describe("getMarkedLocale: a locale shipped whole, with its marks", () => {
+  const english: RuntimeLocaleTree = frozen({
+    common: { save: "Save" },
+    Save: "Save",
+    "{{count}} monitors": "{{count}} monitors",
+    "{{count}} monitors_one": "{{count}} monitor",
+    "{{count}} people": "{{count}} people",
+    "{{count}} people_one": "{{count}} person",
+    "{{count}} rows": "{{count}} rows",
+    "{{count}} rows_one": "{{count}} row",
+  });
+  const portuguese: RuntimeLocaleTree = frozen({
+    common: { save: "Save" },
+    Save: "Salvar",
+    "{{count}} monitors": "{{count}} monitores",
+    "{{count}} monitors_one": "{{count}} monitor",
+    "{{count}} people": "{{count}} pessoas",
+    "{{count}} people_one": "{{count}} pessoa",
+    "{{count}} rows": "{{count}} linhas",
+    "{{count}} rows_one": "{{count}} row",
+  });
+  /*
+   * Portuguese's list: the one form it keeps as English's, a one form it
+   * has translated after all, and a text that is no one form.
+   */
+  const portugueseList: Array<string> = frozen([
+    "{{count}} monitor",
+    "{{count}} person",
+    "Save",
+  ]);
+
+  test("ships every entry of the file, in its order, and the mark right after its form", () => {
+    const shipped: RuntimeLocaleTree = getMarkedLocale({
+      language: "pt",
+      fallbackLanguage: "en",
+      locale: portuguese,
+      fallback: english,
+      sameAsEnglish: portugueseList,
+    });
+
+    expect(Object.keys(shipped)).toEqual([
+      "common",
+      "Save",
+      "{{count}} monitors",
+      "{{count}} monitors_one",
+      "{{count}} monitors_one_sameAsEnglish",
+      "{{count}} people",
+      "{{count}} people_one",
+      "{{count}} rows",
+      "{{count}} rows_one",
+    ]);
+    expect(shipped).toEqual({
+      ...portuguese,
+      "{{count}} monitors_one_sameAsEnglish": "{{count}} monitor",
+    });
+  });
+
+  // What the trimmed copy drops, the whole one keeps: nested and English alike.
+  test("keeps what getRuntimeLocale() would drop", () => {
+    const shipped: RuntimeLocaleTree = getMarkedLocale({
+      language: "pt",
+      fallbackLanguage: "en",
+      locale: portuguese,
+      fallback: english,
+    });
+
+    expect(shipped).toEqual(portuguese);
+    expect(
+      getRuntimeLocale({
+        language: "pt",
+        fallbackLanguage: "en",
+        locale: portuguese,
+        fallback: english,
+      })["common"],
+    ).toBeUndefined();
+    expect(shipped["common"]).toEqual({ save: "Save" });
+  });
+
+  test("the fallback language ships as its file holds it, its _one forms and identity entries too", () => {
+    const shipped: RuntimeLocaleTree = getMarkedLocale({
+      language: "en",
+      fallbackLanguage: "en",
+      locale: english,
+      sameAsEnglish: portugueseList,
+    });
+
+    expect(shipped).toEqual(english);
+    expect(shipped).not.toBe(english);
+    expect(Object.keys(shipped)).toEqual(Object.keys(english));
+  });
+
+  test("marks nothing without a list, or for a language that reads no one form", () => {
+    for (const sameAsEnglish of [undefined, []]) {
+      expect(
+        getMarkedLocale({
+          language: "pt",
+          fallbackLanguage: "en",
+          locale: portuguese,
+          fallback: english,
+          sameAsEnglish: sameAsEnglish,
+        }),
+      ).toEqual(portuguese);
+    }
+
+    // Japanese reads its general form at every count.
+    expect(
+      getMarkedLocale({
+        language: "ja",
+        fallbackLanguage: "en",
+        locale: portuguese,
+        fallback: english,
+        sameAsEnglish: portugueseList,
+      }),
+    ).toEqual(portuguese);
+  });
+
+  test("marks the same forms the trimmed copy marks", () => {
+    const whole: RuntimeLocaleTree = getMarkedLocale({
+      language: "pt",
+      fallbackLanguage: "en",
+      locale: portuguese,
+      fallback: english,
+      sameAsEnglish: portugueseList,
+    });
+    const trimmed: RuntimeLocaleTree = getRuntimeLocale({
+      language: "pt",
+      fallbackLanguage: "en",
+      locale: portuguese,
+      fallback: english,
+      sameAsEnglish: portugueseList,
+    });
+    const marksOf: (tree: RuntimeLocaleTree) => Array<string> = (
+      tree: RuntimeLocaleTree,
+    ): Array<string> => {
+      return Object.keys(tree).filter((key: string): boolean => {
+        return key.endsWith(SAME_AS_ENGLISH_MARK);
+      });
+    };
+
+    expect(marksOf(whole)).toEqual(["{{count}} monitors_one_sameAsEnglish"]);
+    expect(marksOf(whole)).toEqual(marksOf(trimmed));
+  });
+
+  test("refuses to mark another language without the fallback, or a locale that is not a JSON object", () => {
+    expect(() => {
+      return getMarkedLocale({
+        language: "pt",
+        fallbackLanguage: "en",
+        locale: portuguese,
+      });
+    }).toThrow("getMarkedLocale: the en locale is needed to mark pt.");
+
+    for (const locale of [null, [], "pt"]) {
+      expect(() => {
+        return getMarkedLocale({
+          language: "pt",
+          fallbackLanguage: "en",
+          locale: locale as unknown as RuntimeLocaleTree,
+          fallback: english,
+        });
+      }).toThrow("getMarkedLocale: the pt locale is not a JSON object.");
+    }
+  });
+});
+
+/*
+ * What the bundle carries of a locale (#8650): one default export, the
+ * locale's JSON handed to JSON.parse. Through esbuild's json loader a lazily
+ * imported locale kept a named export per key, every key written three
+ * times: German's unminified chunk was 17.5 MB for 6.1 MB of words.
+ */
+const LOCALE_MODULE_HEAD: string = "export default JSON.parse(";
+const LOCALE_MODULE_TAIL: string = ");\n";
+
+// The locale a module's string literal holds, read back as JSON twice.
+function localeInModule(source: string): unknown {
+  expect(source.startsWith(LOCALE_MODULE_HEAD)).toBe(true);
+  expect(source.endsWith(LOCALE_MODULE_TAIL)).toBe(true);
+
+  return JSON.parse(
+    JSON.parse(
+      source.slice(LOCALE_MODULE_HEAD.length, -LOCALE_MODULE_TAIL.length),
+    ) as string,
+  );
+}
+
+// What the module's default export evaluates to, run as JavaScript.
+function evaluateLocaleModule(source: string): unknown {
+  // eslint-disable-next-line no-new-func
+  return new Function(
+    `return ${source.slice("export default ".length)}`,
+  )() as unknown;
+}
+
+describe("getLocaleModule: what the bundle carries of a locale", () => {
+  const TRICKY: RuntimeLocaleTree = {
+    common: { save: "Speichern", nested: { deeper: "tiefer" } },
+    "Delete {{itemName}}": "{{itemName}} löschen",
+    'Say "hello" and \\back\\slash': 'Sag "hallo" und \\Rück\\strich',
+    "Line\nbreak and\ttab": "Zeilen\numbruch",
+    "Persian ذخیره, Japanese 保存, an arrow →, an emoji 🚀": "✓",
+    "A line separator \u2028 and a paragraph one \u2029": "\u2028\u2029",
+    "{{count}} monitors_one": "{{count}} Monitor",
+  };
+
+  test("is one default export: the locale's JSON handed to JSON.parse", () => {
+    const source: string = getLocaleModule(TRICKY);
+
+    expect(source.startsWith(LOCALE_MODULE_HEAD)).toBe(true);
+    expect(source.endsWith(LOCALE_MODULE_TAIL)).toBe(true);
+    // One statement: no named export, no other declaration.
+    expect(source.match(/\bexport\b/g)).toEqual(["export"]);
+    expect(source.split("\n").filter(Boolean)).toHaveLength(1);
+  });
+
+  test("gives back every key and value as they were, run as JavaScript", () => {
+    const source: string = getLocaleModule(TRICKY);
+
+    expect(localeInModule(source)).toEqual(TRICKY);
+    expect(evaluateLocaleModule(source)).toEqual(TRICKY);
+    // In the same order, which is the order the tooling writes.
+    expect(
+      Object.keys(evaluateLocaleModule(source) as Record<string, unknown>),
+    ).toEqual(Object.keys(TRICKY));
+  });
+
+  test("keeps a __proto__ key an entry of its own, as JSON does", () => {
+    const tree: RuntimeLocaleTree = JSON.parse(
+      '{"__proto__": "Prototyp", "Save": "Speichern"}',
+    ) as RuntimeLocaleTree;
+    const evaluated: Record<string, unknown> = evaluateLocaleModule(
+      getLocaleModule(tree),
+    ) as Record<string, unknown>;
+
+    expect(Object.prototype.hasOwnProperty.call(evaluated, "__proto__")).toBe(
+      true,
+    );
+    expect(Object.getPrototypeOf(evaluated)).toBe(Object.prototype);
+    expect(Object.keys(evaluated)).toEqual(["__proto__", "Save"]);
+  });
+
+  test("writes each key once, and adds a few dozen bytes to the JSON", () => {
+    const sentence: string =
+      "Monitors that check a website every minute from three probes";
+    const source: string = getLocaleModule({
+      [sentence]: "Monitore, die eine Website jede Minute prüfen",
+    });
+
+    expect(source.split(sentence)).toHaveLength(2);
+    expect(source.length).toBeLessThan(
+      JSON.stringify({ [sentence]: "x" }).length + 100 + 60,
+    );
+  });
+
+  test("an empty locale is an empty object", () => {
+    expect(evaluateLocaleModule(getLocaleModule({}))).toEqual({});
+  });
+});
+
 describe("createRuntimeLocalesPlugin", () => {
   test("is an esbuild plugin named for what it does", () => {
     const plugin: { name: string; setup: unknown } = createRuntimeLocalesPlugin(
@@ -616,11 +1009,72 @@ describe("createRuntimeLocalesPlugin", () => {
       { localesDirectory: DASHBOARD_LOCALES, fallbackLanguage: "" },
       '"fallbackLanguage" is required',
     ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        sameAsEnglishFile: "i18n/SameAsEnglish.json",
+      },
+      '"sameAsEnglishFile" must be absolute (got "i18n/SameAsEnglish.json")',
+    ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        sameAsEnglishFile: " ",
+      },
+      '"sameAsEnglishFile" must be a path when given',
+    ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        progressDirectory: "i18n/Progress",
+      },
+      '"progressDirectory" must be absolute (got "i18n/Progress")',
+    ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        progressDirectory: 3,
+      },
+      '"progressDirectory" must be a path when given',
+    ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        shipsWholeLocales: "yes",
+      },
+      '"shipsWholeLocales" must be true or false when given',
+    ],
+    [
+      {
+        localesDirectory: DASHBOARD_LOCALES,
+        fallbackLanguage: "en",
+        shipsWholeLocales: 1,
+      },
+      '"shipsWholeLocales" must be true or false when given',
+    ],
   ])("refuses the options %j", (options: unknown, message: string) => {
     expect(() => {
       return createRuntimeLocalesPlugin(options as RuntimeLocalesPluginOptions);
     }).toThrow(message);
   });
+
+  test.each([true, false, undefined])(
+    "takes shipsWholeLocales: %s",
+    (shipsWholeLocales: boolean | undefined) => {
+      expect(
+        createRuntimeLocalesPlugin({
+          localesDirectory: DASHBOARD_LOCALES,
+          fallbackLanguage: "en",
+          shipsWholeLocales: shipsWholeLocales,
+        }).name,
+      ).toBe(RUNTIME_LOCALES_PLUGIN_NAME);
+    },
+  );
 });
 
 /*
@@ -700,6 +1154,11 @@ function makeFixture(): Fixture {
       );
       return imported.default;
     };
+
+    // What a lazy locale's module exports, by name.
+    export const exportsOf = async (code: string): Promise<Array<string>> => {
+      return Object.keys(await import(\`../Locales/\${code}.json\`));
+    };
     `,
   );
 
@@ -709,7 +1168,7 @@ function makeFixture(): Fixture {
     import en from "./Locales/en.json";
     import settings from "./Data/settings.json";
     import otherEnglish from "./Other/Locales/en.json";
-    export { load } from "./Utils/Loader";
+    export { exportsOf, load } from "./Utils/Loader";
     export const english: unknown = en;
     export const data: unknown = settings;
     export const other: unknown = otherEnglish;
@@ -722,6 +1181,54 @@ function makeFixture(): Fixture {
     entry: path.join(src, "Index.ts"),
     outdir: path.join(root, "out"),
   };
+}
+
+// The same-as-English lists a build reads, as the plugin's options name them.
+interface FixtureLists {
+  sameAsEnglishFile?: string;
+  progressDirectory?: string;
+}
+
+// The plugin's other options, beside the lists.
+interface FixtureOptions extends FixtureLists {
+  shipsWholeLocales?: boolean;
+}
+
+/*
+ * Lists laid out like the Dashboard's i18n directory: one every language
+ * shares, and a progress file for each language given.
+ */
+function writeLists(
+  fixture: Fixture,
+  lists: {
+    global?: Array<string>;
+    progress?: Record<string, Array<string>>;
+  },
+): FixtureLists {
+  const written: FixtureLists = {};
+
+  if (lists.global) {
+    written.sameAsEnglishFile = path.join(
+      fixture.root,
+      "i18n",
+      "SameAsEnglish.json",
+    );
+    writeJson(written.sameAsEnglishFile, lists.global);
+  }
+
+  if (lists.progress) {
+    written.progressDirectory = path.join(fixture.root, "i18n", "Progress");
+    fs.mkdirSync(written.progressDirectory, { recursive: true });
+
+    for (const [code, sameAsEnglish] of Object.entries(lists.progress)) {
+      writeJson(path.join(written.progressDirectory, `${code}.json`), {
+        baseline: { keys: 1, untranslated: 0 },
+        sameAsEnglish: sameAsEnglish,
+      });
+    }
+  }
+
+  return written;
 }
 
 interface OutputShape {
@@ -741,6 +1248,8 @@ interface FixtureBuild {
   error: string;
   english: unknown;
   lazy: Record<string, unknown>;
+  // Each lazy locale's module exports, by name.
+  exported: Record<string, Array<string>>;
   data: unknown;
   other: unknown;
   outputs: Array<OutputSummary>;
@@ -780,6 +1289,7 @@ const SUMMARIZE_OUTPUTS: string = `
 function buildFixture(
   fixture: Fixture,
   env: Record<string, string | null> = { NODE_ENV: "production" },
+  lists: FixtureOptions = {},
 ): FixtureBuild {
   const script: string = `
     const fs = require("fs");
@@ -800,10 +1310,10 @@ function buildFixture(
         entryPoint: ${JSON.stringify(fixture.entry)},
         outdir: outdir,
         additionalPlugins: [
-          createRuntimeLocalesPlugin({
+          createRuntimeLocalesPlugin(Object.assign({
             localesDirectory: ${JSON.stringify(fixture.localesDirectory)},
             fallbackLanguage: "en",
-          }),
+          }, ${JSON.stringify(lists)})),
         ],
       });
       config.metafile = true;
@@ -826,8 +1336,10 @@ function buildFixture(
       fs.writeFileSync(path.join(outdir, "package.json"), '{"type":"module"}');
       const bundle = await import(url.pathToFileURL(path.join(outdir, "Index.js")).href);
       const lazy = {};
+      const exported = {};
       for (const code of ["de", "ja"]) {
         lazy[code] = await bundle.load(code);
+        exported[code] = await bundle.exportsOf(code);
       }
 
       console.log(JSON.stringify({
@@ -835,6 +1347,7 @@ function buildFixture(
         error: "",
         english: bundle.english,
         lazy: lazy,
+        exported: exported,
         data: bundle.data,
         other: bundle.other,
         outputs: summarize(result.metafile, process.cwd()),
@@ -974,6 +1487,32 @@ describe("bundling a fixture for real", () => {
     ]);
   });
 
+  test("a lazy locale's module exports its locale alone, as its default (#8650)", () => {
+    expect(production.exported).toEqual({ de: ["default"], ja: ["default"] });
+  });
+
+  test("a lazy chunk names each key once, and weighs about the words it ships", () => {
+    for (const code of ["de", "ja"]) {
+      const chunk: string = outputWithLocale(production.outputs, code).text;
+      const words: number = Buffer.byteLength(
+        JSON.stringify(production.lazy[code]),
+      );
+
+      /*
+       * "Save" ships in both: written once, never as a variable's or an
+       * export's name as well (the minifier picks the string's quotes).
+       */
+      expect([code, (chunk.match(/\bSave\b/g) || []).length]).toEqual([
+        code,
+        1,
+      ]);
+      expect([code, Buffer.byteLength(chunk) <= words * 1.1 + 200]).toEqual([
+        code,
+        true,
+      ]);
+    }
+  });
+
   test("other JSON, a Locales directory elsewhere included, is left to esbuild", () => {
     expect(production.data).toEqual({
       Save: "Save",
@@ -1079,6 +1618,214 @@ describe("bundling a fixture for real", () => {
     },
     BUILD_TIMEOUT_MS,
   );
+
+  /*
+   * German's "{{count}} monitor" here is English left in the file unless a
+   * list says German words it so: then it ships with its mark, and the
+   * lookup reads it as German's own (#7788).
+   */
+  test(
+    "a _one form on its language's list ships with its mark, in that language's chunk only",
+    () => {
+      const fixture: Fixture = makeFixture();
+      const lists: FixtureLists = writeLists(fixture, {
+        global: ["Loading..."],
+        progress: {
+          de: ["{{count}} monitor"],
+          ja: ["{{count}} monitor"],
+        },
+      });
+      const result: FixtureBuild = buildFixture(
+        fixture,
+        { NODE_ENV: "production" },
+        lists,
+      );
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+      expect(result.lazy["de"]).toEqual({
+        ...(production.lazy["de"] as RuntimeLocaleTree),
+        "{{count}} monitors_one_sameAsEnglish": "{{count}} monitor",
+      });
+      // Japanese reads no one form.
+      expect(result.lazy["ja"]).toEqual(production.lazy["ja"]);
+      expect(result.english).toEqual(production.english);
+
+      const entryText: string = entryClosure(result.outputs, "Index.js")
+        .map((output: OutputSummary): string => {
+          return output.text;
+        })
+        .join("\n");
+
+      expect(entryText).not.toContain(SAME_AS_ENGLISH_MARK);
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  // German has no progress file of its own here: the shared list is its list.
+  test(
+    "the list every language shares marks a form too",
+    () => {
+      const fixture: Fixture = makeFixture();
+      const result: FixtureBuild = buildFixture(
+        fixture,
+        { NODE_ENV: "production" },
+        writeLists(fixture, {
+          global: ["{{count}} monitor"],
+          progress: { ja: [] },
+        }),
+      );
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+      expect(result.lazy["de"]).toEqual({
+        ...(production.lazy["de"] as RuntimeLocaleTree),
+        "{{count}} monitors_one_sameAsEnglish": "{{count}} monitor",
+      });
+      expect(result.lazy["ja"]).toEqual(production.lazy["ja"]);
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  /*
+   * Without its lists every form a language words as English does would
+   * ship unmarked, and read as English: a list the build names must be
+   * there, and readable.
+   */
+  test(
+    "a list that is not there fails the build",
+    () => {
+      const fixture: Fixture = makeFixture();
+      const result: FixtureBuild = buildFixture(
+        fixture,
+        { NODE_ENV: "production" },
+        {
+          sameAsEnglishFile: path.join(fixture.root, "i18n", "Missing.json"),
+        },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("ENOENT");
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  test(
+    "a list that is not a JSON array, or a progress file that is not JSON, fails the build and names the file",
+    () => {
+      const notAnArray: Fixture = makeFixture();
+      const lists: FixtureLists = writeLists(notAnArray, { global: [] });
+
+      writeJson(lists.sameAsEnglishFile as string, {
+        de: ["{{count}} monitor"],
+      });
+
+      const notAnArrayResult: FixtureBuild = buildFixture(
+        notAnArray,
+        { NODE_ENV: "production" },
+        lists,
+      );
+
+      expect(notAnArrayResult.ok).toBe(false);
+      expect(notAnArrayResult.error).toContain(
+        `${lists.sameAsEnglishFile} must hold a JSON array of strings`,
+      );
+
+      const notJson: Fixture = makeFixture();
+      const progress: FixtureLists = writeLists(notJson, {
+        progress: { de: [] },
+      });
+      const germanProgress: string = path.join(
+        progress.progressDirectory as string,
+        "de.json",
+      );
+
+      writeFile(germanProgress, "{ nope\n");
+
+      const notJsonResult: FixtureBuild = buildFixture(
+        notJson,
+        { NODE_ENV: "production" },
+        progress,
+      );
+
+      expect(notJsonResult.ok).toBe(false);
+      expect(notJsonResult.error).toContain(
+        `${germanProgress} is not valid JSON`,
+      );
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  /*
+   * A frontend that bundles its locales whole (the Admin Dashboard): each
+   * ships as its file holds it - English with its identity entries and its
+   * _one forms - and a listed one form with its mark right after it
+   * (#8068).
+   */
+  test(
+    "with shipsWholeLocales every locale ships as its file holds it, and a listed _one form with its mark",
+    () => {
+      const fixture: Fixture = makeFixture();
+      const lists: FixtureLists = writeLists(fixture, {
+        progress: {
+          de: ["{{count}} monitor"],
+          ja: ["{{count}} monitor"],
+        },
+      });
+      const result: FixtureBuild = buildFixture(
+        fixture,
+        { NODE_ENV: "production" },
+        { ...lists, shipsWholeLocales: true },
+      );
+      const germanMarked: RuntimeLocaleTree = {};
+
+      for (const key of Object.keys(FIXTURE_GERMAN)) {
+        germanMarked[key] = FIXTURE_GERMAN[key] as string | RuntimeLocaleTree;
+
+        if (key === "{{count}} monitors_one") {
+          germanMarked[`${key}${SAME_AS_ENGLISH_MARK}`] = "{{count}} monitor";
+        }
+      }
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+      expect(treeDifferences(result.english, FIXTURE_ENGLISH)).toEqual([]);
+      expect(treeDifferences(result.lazy["de"], germanMarked)).toEqual([]);
+      // Japanese reads no one form: no mark, and nothing dropped either.
+      expect(treeDifferences(result.lazy["ja"], FIXTURE_JAPANESE)).toEqual([]);
+      expect(result.data).toEqual(production.data);
+      expect(result.other).toEqual(production.other);
+
+      // What the trimmed copies drop is in the bundle; the mark is not in the entry.
+      const entryText: string = entryClosure(result.outputs, "Index.js")
+        .map((output: OutputSummary): string => {
+          return output.text;
+        })
+        .join("\n");
+
+      expect(entryText).toContain("IDENTITY_SENTINEL");
+      expect(entryText).toContain("{{count}} monitors_one");
+      expect(entryText).not.toContain(SAME_AS_ENGLISH_MARK);
+      expect(outputWithLocale(result.outputs, "de").text).toContain(
+        `{{count}} monitors_one${SAME_AS_ENGLISH_MARK}`,
+      );
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  test(
+    "with shipsWholeLocales and no lists, every locale ships exactly as its file holds it",
+    () => {
+      const result: FixtureBuild = buildFixture(
+        makeFixture(),
+        { NODE_ENV: "production" },
+        { shipsWholeLocales: true },
+      );
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+      expect(treeDifferences(result.english, FIXTURE_ENGLISH)).toEqual([]);
+      expect(treeDifferences(result.lazy["de"], FIXTURE_GERMAN)).toEqual([]);
+      expect(treeDifferences(result.lazy["ja"], FIXTURE_JAPANESE)).toEqual([]);
+    },
+    BUILD_TIMEOUT_MS,
+  );
 });
 
 describe("rebuilding in watch mode", () => {
@@ -1090,16 +1837,13 @@ describe("rebuilding in watch mode", () => {
 
   /*
    * One esbuild context rebuilt three times: as is, unchanged, and after
-   * en.json's menu title changed - the German placeholder then no longer
-   * reads the same as the English, so it must ship.
+   * `change` rewrote a file.
    */
-  function rebuild(fixture: Fixture): Rebuilds {
-    const englishPath: string = path.join(fixture.localesDirectory, "en.json");
-    const changedEnglish: RuntimeLocaleTree = {
-      ...FIXTURE_ENGLISH,
-      menu: { title: "English Menu Title" },
-    };
-
+  function rebuild(
+    fixture: Fixture,
+    change: { file: string; value: unknown },
+    lists: FixtureLists = {},
+  ): Rebuilds {
     const script: string = `
       const fs = require("fs");
       const path = require("path");
@@ -1123,10 +1867,10 @@ describe("rebuilding in watch mode", () => {
           entryPoint: ${JSON.stringify(fixture.entry)},
           outdir: ${JSON.stringify(fixture.outdir)},
           additionalPlugins: [
-            createRuntimeLocalesPlugin({
+            createRuntimeLocalesPlugin(Object.assign({
               localesDirectory: ${JSON.stringify(fixture.localesDirectory)},
               fallbackLanguage: "en",
-            }),
+            }, ${JSON.stringify(lists)})),
           ],
         });
         config.metafile = true;
@@ -1139,8 +1883,8 @@ describe("rebuilding in watch mode", () => {
           germanChunks.push(germanChunk(await context.rebuild()));
           germanChunks.push(germanChunk(await context.rebuild()));
           fs.writeFileSync(
-            ${JSON.stringify(englishPath)},
-            ${JSON.stringify(JSON.stringify(changedEnglish, null, 2))},
+            ${JSON.stringify(change.file)},
+            ${JSON.stringify(JSON.stringify(change.value, null, 2))},
           );
           germanChunks.push(germanChunk(await context.rebuild()));
         } catch (error) {
@@ -1161,10 +1905,18 @@ describe("rebuilding in watch mode", () => {
     }) as Rebuilds;
   }
 
+  /*
+   * en.json's menu title changes: the German placeholder then no longer
+   * reads the same as the English, so it must ship.
+   */
   test(
     "an unchanged rebuild ships the same, and a changed fallback re-ships the locales",
     () => {
-      const result: Rebuilds = rebuild(makeFixture());
+      const fixture: Fixture = makeFixture();
+      const result: Rebuilds = rebuild(fixture, {
+        file: path.join(fixture.localesDirectory, "en.json"),
+        value: { ...FIXTURE_ENGLISH, menu: { title: "English Menu Title" } },
+      });
 
       expect([result.ok, result.error]).toEqual([true, ""]);
       expect(result.germanChunks).toHaveLength(3);
@@ -1178,6 +1930,45 @@ describe("rebuilding in watch mode", () => {
       expect(first).not.toContain("Shared Menu Sentinel");
       expect(unchanged).toBe(first);
       expect(afterChange).toContain("Shared Menu Sentinel");
+      expect(afterChange).toContain("Speichern");
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  // German's list comes to name its "{{count}} monitor": it ships its mark.
+  test(
+    "a changed list re-ships the locale it marks",
+    () => {
+      const fixture: Fixture = makeFixture();
+      const lists: FixtureLists = writeLists(fixture, {
+        global: ["Loading..."],
+        progress: { de: [] },
+      });
+      const result: Rebuilds = rebuild(
+        fixture,
+        {
+          file: path.join(lists.progressDirectory as string, "de.json"),
+          value: {
+            baseline: { keys: 1, untranslated: 0 },
+            sameAsEnglish: ["{{count}} monitor"],
+          },
+        },
+        lists,
+      );
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+
+      const [first, unchanged, afterChange] = result.germanChunks as [
+        string,
+        string,
+        string,
+      ];
+
+      expect(first).not.toContain(SAME_AS_ENGLISH_MARK);
+      expect(unchanged).toBe(first);
+      expect(afterChange).toContain(
+        `{{count}} monitors_one${SAME_AS_ENGLISH_MARK}`,
+      );
       expect(afterChange).toContain("Speichern");
     },
     BUILD_TIMEOUT_MS,
@@ -1373,6 +2164,8 @@ describe("the Dashboard's own build", () => {
         fallbackLanguage: DEFAULT_DASHBOARD_LANGUAGE,
         locale: locale,
         fallback: english,
+        // The lists i18n/SameAsEnglish.json and i18n/Progress/<code>.json hold.
+        sameAsEnglish: readDashboardSameAsEnglish(code),
       });
 
       expect(treeDifferences(shipped, expected)).toEqual([]);
@@ -1396,6 +2189,40 @@ describe("the Dashboard's own build", () => {
     },
   );
 
+  /*
+   * #7788's forms: French "{{count}} signal", Portuguese "{{count}}
+   * monitor", Russian "{{count}} CPU" - each its language's own, on its
+   * list - ship with their marks. A form worded apart from English since
+   * (French "{{count}} flux") needs none, and English ships none.
+   */
+  test("the _one forms a language words as English does ship with their marks", () => {
+    const markOf: (key: string) => string = (key: string): string => {
+      return `${key}_one${SAME_AS_ENGLISH_MARK}`;
+    };
+
+    expect(runtime["fr"]?.[markOf("{{count}} signals")]).toBe(
+      "{{count}} signal",
+    );
+    expect(runtime["pt"]?.[markOf("{{count}} monitors")]).toBe(
+      "{{count}} monitor",
+    );
+    expect(runtime["ru"]?.[markOf("{{count}} CPUs")]).toBe("{{count}} CPU");
+    expect(runtime["fr"]?.["{{count}} flows_one"]).toBe("{{count}} flux");
+    expect(runtime["fr"]?.[markOf("{{count}} flows")]).toBeUndefined();
+
+    const marked: (code: string) => Array<string> = (
+      code: string,
+    ): Array<string> => {
+      return Object.keys(runtime[code] || {}).filter((key: string): boolean => {
+        return key.endsWith(SAME_AS_ENGLISH_MARK);
+      });
+    };
+
+    expect(marked("fr").length).toBeGreaterThan(10);
+    expect(marked(DEFAULT_DASHBOARD_LANGUAGE)).toEqual([]);
+    expect(marked("ja")).toEqual([]);
+  });
+
   test("en.json's share of the entry bundle stays within its budget", () => {
     const englishBytes: number = entryClosure(
       built.outputs,
@@ -1412,6 +2239,27 @@ describe("the Dashboard's own build", () => {
     expect(englishBytes).toBeLessThan(sourceBytes / 50);
   });
 
+  /*
+   * #8650: a lazy chunk weighs about the words it ships. Through the json
+   * loader each kept a named export for every key that is a name, and each
+   * letter outside ASCII was a six-byte escape: Persian's chunk was 16.3 MB
+   * for 8.1 MB of words, Russian's 15.4 for 7.3, German's 6.3 for 6.2.
+   */
+  test("each lazy chunk weighs about the words it ships, written as they are", () => {
+    const heavy: Array<string> = [];
+
+    for (const code of LAZY_CODES) {
+      const chunk: DashboardOutput = outputWithLocale(built.outputs, code);
+      const words: number = Buffer.byteLength(JSON.stringify(runtime[code]));
+
+      if (chunk.bytes > words * 1.1) {
+        heavy.push(`${code}: ${chunk.bytes} bytes for ${words} of words`);
+      }
+    }
+
+    expect(heavy).toEqual([]);
+  });
+
   test("no other locale is in the entry bundle, and each is a chunk of its own", () => {
     const closure: Array<DashboardOutput> = entryClosure(
       built.outputs,
@@ -1426,5 +2274,377 @@ describe("the Dashboard's own build", () => {
       expect([code, Object.keys(chunk.locales)]).toEqual([code, [code]]);
       expect([code, closure.includes(chunk)]).toEqual([code, false]);
     }
+  });
+});
+
+/*
+ * The Admin Dashboard's build (#8068, #8146). Its Utils/i18n.ts bundled all
+ * eighteen locales whole, about 4.2 MB of the entry chunk. It loads them as
+ * the Dashboard does now: English in the entry chunk, without its identity
+ * entries and its plural "_one" forms; every other language a chunk of its
+ * own, behind Utils/I18nLocaleLoader's dynamic import, without the strings
+ * English reads the same - and with a mark beside each "_one" form its
+ * language's same-as-English list names (AdminDashboard/i18n/Progress/
+ * <code>.json): Portuguese "{{count}} monitor", which it reads at 0 as well
+ * as at 1.
+ */
+describe("the Admin Dashboard's own build", () => {
+  interface AdminOutput extends OutputShape {
+    bytes: number;
+  }
+
+  interface AdminBuild {
+    plugins: Array<string>;
+    outputs: Array<AdminOutput>;
+  }
+
+  /*
+   * en.json's share of the entry bundle: its nested keys - the Admin's
+   * pages read most of their words as t("pages...."), about 34 KB of them -
+   * and the few texts it words apart from their key. The whole file is about
+   * 280 KB, and all eighteen came to about 4.2 MB of the entry chunk.
+   */
+  const ENGLISH_ENTRY_BUDGET_BYTES: number = 48 * 1024;
+
+  // What esbuild names the output of an entry point read from stdin.
+  const STDIN_ENTRY: string = "stdin.js";
+
+  const ADMIN_LAZY_CODES: Array<string> = ADMIN_DASHBOARD_CODES.filter(
+    (code: string): boolean => {
+      return code !== ADMIN_DASHBOARD_ENGLISH;
+    },
+  );
+
+  let built: AdminBuild;
+  let shipped: Record<string, RuntimeLocaleTree> = {};
+
+  const readSourceLocale: (code: string) => RuntimeLocaleTree = (
+    code: string,
+  ): RuntimeLocaleTree => {
+    return JSON.parse(
+      fs.readFileSync(
+        path.join(ADMIN_DASHBOARD_LOCALES_DIRECTORY, `${code}.json`),
+        "utf8",
+      ),
+    ) as RuntimeLocaleTree;
+  };
+
+  const marksIn: (tree: RuntimeLocaleTree) => Record<string, unknown> = (
+    tree: RuntimeLocaleTree,
+  ): Record<string, unknown> => {
+    const marks: Record<string, unknown> = {};
+
+    for (const key of Object.keys(tree)) {
+      if (key.endsWith(SAME_AS_ENGLISH_MARK)) {
+        marks[key] = tree[key];
+      }
+    }
+
+    return marks;
+  };
+
+  /*
+   * Runs the shipped esbuild.config.js with build() swapped for a probe, as
+   * the Dashboard's block does, then builds the real locale files with the
+   * config it produced: English imported the way Utils/i18n.ts imports it,
+   * every other language through the real Utils/I18nLocaleLoader, each read
+   * back from the built bundle.
+   */
+  beforeAll(() => {
+    const probeDir: string = makeTempDir("oneuptime-admin-locales-");
+    const preload: string = path.join(probeDir, "probe.js");
+    const outdir: string = path.join(probeDir, "out");
+    const shippedPath: string = path.join(probeDir, "shipped.json");
+
+    writeFile(
+      preload,
+      `
+      const config = require(${JSON.stringify(ESBUILD_CONFIG)});
+      globalThis.__adminBuilds = [];
+      config.build = function (built) {
+        globalThis.__adminBuilds.push(built);
+      };
+      config.watch = config.build;
+      `,
+    );
+
+    const entry: string = `
+      import en from "../Locales/en.json";
+      export { loadLocaleResource } from "./I18nLocaleLoader";
+      export const english: unknown = en;
+    `;
+
+    const script: string = `
+      require(${JSON.stringify(path.join(ADMIN_DASHBOARD_DIRECTORY, "esbuild.config.js"))});
+      const fs = require("fs");
+      const path = require("path");
+      const url = require("url");
+      const esbuild = require(require.resolve("esbuild", {
+        paths: [${JSON.stringify(UI_DIR)}],
+      }));
+      ${SUMMARIZE_OUTPUTS}
+
+      (async function () {
+        const config = globalThis.__adminBuilds[0];
+        const outdir = ${JSON.stringify(outdir)};
+        const build = Object.assign({}, config, {
+          stdin: {
+            contents: ${JSON.stringify(entry)},
+            resolveDir: ${JSON.stringify(path.join(ADMIN_DASHBOARD_DIRECTORY, "src", "Utils"))},
+            sourcefile: "LocaleProbe.ts",
+            loader: "ts",
+          },
+          // The real Common, since the Admin Dashboard may not be installed.
+          alias: Object.assign({}, config.alias, {
+            Common: ${JSON.stringify(path.join(PACKAGES_DIR, "Common"))},
+          }),
+          outdir: outdir,
+          metafile: true,
+          logLevel: "silent",
+        });
+        delete build.entryPoints;
+        // Chunks import each other through publicPath; relative, node finds them.
+        delete build.publicPath;
+
+        const result = await esbuild.build(build);
+        fs.writeFileSync(path.join(outdir, "package.json"), '{"type":"module"}');
+        const bundle = await import(url.pathToFileURL(path.join(outdir, "stdin.js")).href);
+
+        const shipped = { en: bundle.english };
+        for (const code of ${JSON.stringify(ADMIN_LAZY_CODES)}) {
+          shipped[code] = await bundle.loadLocaleResource(code);
+        }
+        fs.writeFileSync(${JSON.stringify(shippedPath)}, JSON.stringify(shipped));
+
+        console.log(JSON.stringify({
+          plugins: config.plugins.map(function (plugin) { return plugin.name; }),
+          outputs: summarize(result.metafile, process.cwd()).map(function (output) {
+            const bytes = Buffer.byteLength(output.text);
+            delete output.text;
+            output.bytes = bytes;
+            return output;
+          }),
+        }));
+      })().catch(function (error) {
+        console.error(error);
+        process.exit(1);
+      });
+    `;
+
+    built = runNode({
+      script,
+      cwd: ADMIN_DASHBOARD_DIRECTORY,
+      env: {
+        NODE_ENV: "production",
+        ONEUPTIME_EDITION: "community",
+        NODE_PATH: PACKAGES_DIR,
+      },
+      preload,
+    }) as AdminBuild;
+
+    shipped = JSON.parse(fs.readFileSync(shippedPath, "utf8")) as Record<
+      string,
+      RuntimeLocaleTree
+    >;
+  }, BUILD_TIMEOUT_MS);
+
+  test("the config the Admin Dashboard builds with carries the plugin", () => {
+    expect(built.plugins).toContain(RUNTIME_LOCALES_PLUGIN_NAME);
+  });
+
+  test("English ships exactly what getRuntimeLocale() keeps of en.json: no identity entry, no _one form", () => {
+    const english: RuntimeLocaleTree = readSourceLocale(
+      ADMIN_DASHBOARD_ENGLISH,
+    );
+    const ships: RuntimeLocaleTree = shipped[
+      ADMIN_DASHBOARD_ENGLISH
+    ] as RuntimeLocaleTree;
+
+    expect(
+      treeDifferences(
+        ships,
+        getRuntimeLocale({
+          language: ADMIN_DASHBOARD_ENGLISH,
+          fallbackLanguage: ADMIN_DASHBOARD_ENGLISH,
+          locale: english,
+        }),
+      ),
+    ).toEqual([]);
+    // The nested keys the pages read with t("pages.settings.sso.cardTitle") are all there.
+    expect(Object.keys(ships)).toEqual(
+      expect.arrayContaining(["pages", "breadcrumbs", "sideMenu", "navbar"]),
+    );
+    expect(getPluralOneFormKeys(english).length).toBeGreaterThan(50);
+    expect(
+      getPluralOneFormKeys(english).filter((key: string): boolean => {
+        return Object.prototype.hasOwnProperty.call(ships, key);
+      }),
+    ).toEqual([]);
+    expect(marksIn(ships)).toEqual({});
+  });
+
+  test.each(ADMIN_LAZY_CODES)(
+    "%s ships its translations, every _one form it reads, and a mark for each form its list names",
+    (code: string) => {
+      const english: RuntimeLocaleTree = readSourceLocale(
+        ADMIN_DASHBOARD_ENGLISH,
+      );
+      const locale: RuntimeLocaleTree = readSourceLocale(code);
+      const ships: RuntimeLocaleTree = shipped[code] as RuntimeLocaleTree;
+
+      expect(
+        treeDifferences(
+          ships,
+          getRuntimeLocale({
+            language: code,
+            fallbackLanguage: ADMIN_DASHBOARD_ENGLISH,
+            locale: locale,
+            fallback: english,
+            sameAsEnglish: readAdminDashboardSameAsEnglish(code),
+          }),
+        ),
+      ).toEqual([]);
+
+      // Smaller than its file: what English reads the same is left out.
+      expect([
+        code,
+        Object.keys(ships).length < Object.keys(locale).length,
+      ]).toEqual([code, true]);
+
+      /*
+       * A language with a "one" form ships every "_one" form, its own or the
+       * English the full files would fall back to. One without ships none
+       * read as English.
+       */
+      const misshipped: Array<string> = getPluralOneFormKeys(english).filter(
+        (key: string): boolean => {
+          return usesPluralOneForm(code)
+            ? ships[key] !==
+                (typeof locale[key] === "string" ? locale[key] : english[key])
+            : ships[key] === english[key];
+        },
+      );
+
+      expect([code, misshipped]).toEqual([code, []]);
+    },
+  );
+
+  /*
+   * The forms #8068 found, French's minutes and instances, which it reads at
+   * 0, and the Enterprise health pages' one node, which Danish, Dutch and
+   * Norwegian write as English does (#8599, #8728).
+   */
+  test("the one forms the Admin's languages word as English does ship with their marks", () => {
+    const marks: Record<string, Record<string, unknown>> = {};
+
+    for (const code of ADMIN_DASHBOARD_CODES) {
+      const found: Record<string, unknown> = marksIn(shipped[code] || {});
+
+      if (Object.keys(found).length > 0) {
+        marks[code] = found;
+      }
+    }
+
+    const markOf: (key: string) => string = (key: string): string => {
+      return `${key}_one${SAME_AS_ENGLISH_MARK}`;
+    };
+
+    expect(marks).toEqual({
+      da: {
+        [markOf("{{count}} monitors")]: "{{count}} monitor",
+        [markOf("{{count}} nodes")]: "{{count}} node",
+        [markOf("{{count}} people")]: "{{count}} person",
+      },
+      es: { [markOf("{{count}} monitors")]: "{{count}} monitor" },
+      fr: {
+        [markOf("{{count}} instances")]: "{{count}} instance",
+        [markOf("{{count}} minutes")]: "{{count}} minute",
+      },
+      nl: {
+        [markOf("{{count}} nodes")]: "{{count}} node",
+        [markOf("{{count}} products")]: "{{count}} product",
+        [markOf("{{count}} projects")]: "{{count}} project",
+      },
+      no: {
+        [markOf("{{count}} monitors")]: "{{count}} monitor",
+        [markOf("{{count}} nodes")]: "{{count}} node",
+        [markOf("{{count}} people")]: "{{count}} person",
+      },
+      pt: { [markOf("{{count}} monitors")]: "{{count}} monitor" },
+      sv: {
+        [markOf("{{count}} monitors")]: "{{count}} monitor",
+        [markOf("{{count}} people")]: "{{count}} person",
+      },
+    });
+
+    // Right after its form.
+    const portugueseKeys: Array<string> = Object.keys(shipped["pt"] || {});
+
+    expect(
+      portugueseKeys[portugueseKeys.indexOf("{{count}} monitors_one") + 1],
+    ).toBe(markOf("{{count}} monitors"));
+  });
+
+  test("en.json's share of the entry bundle stays within its budget", () => {
+    const englishBytes: number = entryClosure(
+      built.outputs,
+      STDIN_ENTRY,
+    ).reduce((total: number, output: AdminOutput): number => {
+      return total + (output.locales[ADMIN_DASHBOARD_ENGLISH] || 0);
+    }, 0);
+    const sourceBytes: number = fs.statSync(
+      path.join(
+        ADMIN_DASHBOARD_LOCALES_DIRECTORY,
+        `${ADMIN_DASHBOARD_ENGLISH}.json`,
+      ),
+    ).size;
+
+    expect(englishBytes).toBeGreaterThan(0);
+    expect(englishBytes).toBeLessThanOrEqual(ENGLISH_ENTRY_BUDGET_BYTES);
+    expect(englishBytes).toBeLessThan(sourceBytes / 5);
+  });
+
+  /*
+   * What a page load downloads is the entry chunk and what it imports: the
+   * reader's language comes as one chunk more, and a switch fetches the
+   * next (AdminLazyLocalesInTheBrowser proves what the page asks for).
+   */
+  test("no other locale is in the entry bundle, and each is a chunk of its own", () => {
+    const closure: Array<AdminOutput> = entryClosure(
+      built.outputs,
+      STDIN_ENTRY,
+    );
+
+    expect(localesIn(closure)).toEqual([ADMIN_DASHBOARD_ENGLISH]);
+
+    for (const code of ADMIN_LAZY_CODES) {
+      const chunk: AdminOutput = outputWithLocale(built.outputs, code);
+
+      expect([code, Object.keys(chunk.locales)]).toEqual([code, [code]]);
+      expect([code, closure.includes(chunk)]).toEqual([code, false]);
+    }
+  });
+
+  test("the entry bundle is a fraction of the eighteen files it used to carry", () => {
+    const entryBytes: number = entryClosure(built.outputs, STDIN_ENTRY).reduce(
+      (total: number, output: AdminOutput): number => {
+        return total + output.bytes;
+      },
+      0,
+    );
+    const everyFile: number = ADMIN_DASHBOARD_CODES.reduce(
+      (total: number, code: string): number => {
+        return (
+          total +
+          fs.statSync(
+            path.join(ADMIN_DASHBOARD_LOCALES_DIRECTORY, `${code}.json`),
+          ).size
+        );
+      },
+      0,
+    );
+
+    expect(everyFile).toBeGreaterThan(3 * 1024 * 1024);
+    expect(entryBytes).toBeLessThan(everyFile / 20);
   });
 });

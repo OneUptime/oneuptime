@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import Service from "./Service";
 import User from "./User";
@@ -12,6 +14,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
@@ -35,6 +38,18 @@ const adminPermissions: Array<Permission> = [
   Permission.ProjectAdmin,
 ];
 
+/*
+ * Through a relation too (#10310). A data store and a data security scan
+ * name the cloud connection they were read through, and the Security tiers
+ * and the custom roles that read stores or scans read them: of the
+ * connection, which one it is - its name, its provider and whether it is on
+ * - and nothing of how it is set up. Its configuration (a role's ARN, a
+ * tenant, the regions it reads), its errors, what it pulled and when, its
+ * service, its stream key's age and its added metrics are held to the
+ * connection's own read (RelationReaders.ColumnReaders): everyone who reads
+ * the project's cloud resources, who read them on a resource's pages as
+ * before.
+ */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -70,6 +85,18 @@ const readPermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/cloud-connection"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_CLOUDCONNECTION_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "CloudConnection",
 })
@@ -139,6 +166,7 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -180,12 +208,21 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
+  /*
+   * Readable through a resource's relation: a resource's pages read how
+   * often its connection reads it (readIntervalInMinutes) - a metric that
+   * comes once an hour is missing from the last hour only past its delay,
+   * and a recommended monitor's window follows the interval (#10026,
+   * #10028). It holds no secret (secretConfig does).
+   */
   @TableColumn({
     required: false,
     type: TableColumnType.JSON,
     title: "Settings",
     description:
       "The cloud's settings that are not secret, such as a role ARN, a tenant or the regions to read. Keys are defined by the cloud.",
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({
     type: ColumnType.JSON,
@@ -271,6 +308,7 @@ export default class CloudConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Service ID",
     description:
       "ID of the telemetry service the metrics this connection reads belong to.",
@@ -301,6 +339,7 @@ export default class CloudConnection extends BaseModel {
     title: "Last Read At",
     description: "When the connection was last read. Empty means never.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastPulledAt?: Date = undefined;
@@ -312,6 +351,7 @@ export default class CloudConnection extends BaseModel {
     title: "Last Successful Read At",
     description: "When a read last finished without an error.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPullAt?: Date = undefined;
@@ -335,6 +375,7 @@ export default class CloudConnection extends BaseModel {
     description:
       "Why the last read failed, with credentials removed. Cleared by the next read that works.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.VeryLongText, nullable: true })
   public lastError?: string = undefined;
@@ -355,10 +396,12 @@ export default class CloudConnection extends BaseModel {
 
   /*
    * The SHA-256 of the stream key Amazon Data Firehose sends this
-   * connection's metrics and logs with, and of the key it replaced while
-   * that one still works (CloudStreamKeyHashes). The keys themselves are
-   * never stored, and even their hashes are nobody's to read: the stream
-   * key routes write this column, the ingest endpoint reads it.
+   * connection's metrics and logs with - or Pub/Sub's push token names, for
+   * Google Cloud - and of the key it replaced while that one still works
+   * (CloudStreamKeyHashes), with the push service account a Google Cloud
+   * key was made for. The keys themselves are never stored, and even their
+   * hashes are nobody's to read: the stream key routes write this column,
+   * the ingest endpoints read it.
    */
   @ColumnAccessControl({ create: [], read: [], update: [] })
   @TableColumn({
@@ -366,7 +409,7 @@ export default class CloudConnection extends BaseModel {
     required: false,
     title: "Stream Key Hashes",
     description:
-      "SHA-256 of the stream key Firehose sends, and of the key it replaced while that one works. Server only; never readable.",
+      "SHA-256 of the stream key Firehose or Pub/Sub sends, and of the key it replaced while that one works. Server only; never readable.",
   })
   @Column({ type: ColumnType.JSON, nullable: true })
   public streamKeyHashes?: JSONObject = undefined;
@@ -379,6 +422,7 @@ export default class CloudConnection extends BaseModel {
     description:
       "When the connection's stream key was made. Empty means it streams nothing.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public streamKeyCreatedAt?: Date = undefined;
@@ -389,10 +433,48 @@ export default class CloudConnection extends BaseModel {
     required: false,
     title: "Stream Summary",
     description:
-      "What the connection's Firehose streams delivered: the accounts, Regions and namespaces of metrics, the log groups, and the last delivery refused.",
+      "What the connection's streams delivered: the accounts, regions and namespaces or resource types of metrics, the log groups, categories or log names of logs, and the last delivery refused.",
   })
   @Column({ type: ColumnType.JSON, nullable: true })
   public streamSummary?: JSONObject = undefined;
+
+  /*
+   * Azure: where OneUptime has read each of the connection's event hubs to
+   * (AzureCloudStreamState) - the subscription that holds them, and the
+   * next offset of each partition. Written by Start reading and the reads
+   * of the event hubs alone. Readable: the streaming dialog says which
+   * subscription's event hubs are read, and offsets give nothing away.
+   */
+  @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Stream State",
+    description:
+      "Azure: the subscription holding the connection's event hubs, and where OneUptime has read each to.",
+  })
+  @Column({ type: ColumnType.JSON, nullable: true })
+  public streamState?: JSONObject = undefined;
+
+  /*
+   * The metrics people added to what the connection reads, beyond each
+   * type's key metrics (CloudAddedMetrics): for one resource, or for every
+   * resource of a type. Written only by a cloud resource's Add and Remove
+   * on its Metrics tab, which check them and their caps
+   * (CloudResourceMetrics); readable, so a resource's page lists them.
+   */
+  @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Added Metrics",
+    description:
+      "Metrics added to what the connection reads beyond each resource type's key metrics, for one resource or for every resource of a type.",
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+  })
+  @Column({ type: ColumnType.JSON, nullable: true })
+  public addedMetrics?: JSONObject = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -436,47 +518,4 @@ export default class CloudConnection extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this connection.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

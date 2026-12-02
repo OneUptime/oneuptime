@@ -12,7 +12,9 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
-import Probe from "Common/Models/DatabaseModels/Probe";
+import Probe, {
+  ProbeConnectionStatus,
+} from "Common/Models/DatabaseModels/Probe";
 import ProbeOwnerTeam from "Common/Models/DatabaseModels/ProbeOwnerTeam";
 import ProbeOwnerUser from "Common/Models/DatabaseModels/ProbeOwnerUser";
 import React, {
@@ -24,8 +26,21 @@ import React, {
 import OwnersCard from "../../../Components/Owners/OwnersCard";
 import ResetObjectID from "Common/UI/Components/ResetObjectID/ResetObjectID";
 import ProbeStatusElement from "../../../Components/Probe/ProbeStatus";
+import ProbeVersionElement from "../../../Components/Probe/ProbeVersion";
+import ProbeAddresses, {
+  readProbeAddresses,
+} from "../../../Components/Probe/ProbeAddresses";
+import { PROBE_ADDRESSES_COPY } from "../../../Components/Probe/ProbeAddressesCopy";
+import ProbeChecksElement, {
+  PROBE_CHECKS_COPY,
+  PROBE_DEVICE_POLLS_COPY,
+} from "../../../Components/Probe/ProbeChecks";
+import ProbeBehindUtil, {
+  ProbeBehindWork,
+} from "Common/Types/Probe/ProbeBehind";
 import CustomProbeDocumentation from "../../../Components/Probe/CustomProbeDocumentation";
 import ProbePacketCaptures from "../../../Components/PacketCapture/ProbePacketCaptures";
+import ProbeSnmpTraps from "../../../Components/Probe/ProbeSnmpTraps";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -54,6 +69,7 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
   const [modelId] = useState<ObjectID>(Navigation.getLastParamAsObjectID());
 
   const [probeKey, setProbeKey] = useState<string | null>(null);
+  const [detailRefresher, setDetailRefresher] = useState<boolean>(false);
 
   /*
    * Beside the probe's status: the way to be told, once, when it goes
@@ -78,6 +94,7 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
       {/* API Key View  */}
       <CardModelDetail<Probe>
         name="Probe Details"
+        refresher={detailRefresher}
         cardProps={{
           title: "Probe Details",
         }}
@@ -206,6 +223,16 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
                 return <LabelsElement labels={item["labels"] || []} />;
               },
             },
+            {
+              /*
+               * When it was created, which takes the card's line: with the ID
+               * kept as a field above, the line says who created it and who
+               * last modified it (#10461).
+               */
+              field: { createdAt: true },
+              title: "Created",
+              fieldType: FieldType.DateTime,
+            },
           ],
           modelId: modelId,
         }}
@@ -222,6 +249,18 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
         modelDetailProps={{
           modelType: Probe,
           id: "model-detail-team",
+          /*
+           * When its checks, and its device polls, first and last ran
+           * late: whether it is behind on either. And when the
+           * longest-waiting one was due at the last late reading: how far
+           * behind ("Behind by 15 minutes").
+           */
+          selectMoreFields: {
+            checksLastLateAt: true,
+            checksLastLateDueAt: true,
+            devicePollsLastLateAt: true,
+            devicePollsLastLateDueAt: true,
+          },
           fields: [
             {
               field: {
@@ -237,13 +276,134 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
               title: "Connection Status",
               fieldType: FieldType.Element,
               getElement: (item: Probe): ReactElement => {
-                return <ProbeStatusElement probe={item} />;
+                return (
+                  <ProbeStatusElement
+                    probe={item}
+                    isConnectionOnly={true}
+                    isProjectProbe={true}
+                  />
+                );
+              },
+            },
+            {
+              /*
+               * The release the probe says it runs (#9759) - and, for one
+               * too old to make one-time codes, that it cannot run the
+               * monitors that use a one-time code secret, with how to
+               * update it.
+               */
+              field: {
+                reportedVersion: true,
+              },
+              title: "Version",
+              fieldType: FieldType.Element,
+              getElement: (item: Probe): ReactElement => {
+                return <ProbeVersionElement probe={item} />;
+              },
+            },
+            {
+              /*
+               * The addresses OneUptime knows it by (#10634): where it
+               * checks in from, and what it lists when it does. Read by the
+               * probe's readers only - the card leaves out a column its
+               * reader may not read - and shown only once it has checked
+               * in.
+               */
+              field: {
+                egressIpAddress: true,
+              },
+              title: PROBE_ADDRESSES_COPY.checkInTitle,
+              description: PROBE_ADDRESSES_COPY.checkInDescription,
+              fieldType: FieldType.Element,
+              showIf: (item: Probe): boolean => {
+                return (
+                  readProbeAddresses(item.egressIpAddress, false).length > 0
+                );
+              },
+              getElement: (item: Probe): ReactElement => {
+                return <ProbeAddresses value={item.egressIpAddress} />;
+              },
+            },
+            {
+              field: {
+                interfaceIpAddresses: true,
+              },
+              title: PROBE_ADDRESSES_COPY.interfacesTitle,
+              description: PROBE_ADDRESSES_COPY.interfacesDescription,
+              fieldType: FieldType.Element,
+              showIf: (item: Probe): boolean => {
+                return (
+                  readProbeAddresses(item.interfaceIpAddresses, true).length > 0
+                );
+              },
+              getElement: (item: Probe): ReactElement => {
+                return (
+                  <ProbeAddresses
+                    value={item.interfaceIpAddresses}
+                    isList={true}
+                  />
+                );
+              },
+            },
+            {
+              /*
+               * Whether it keeps up with its monitors (#9488): only while
+               * it is connected, since a disconnected probe checks nothing.
+               */
+              field: {
+                checksLateSince: true,
+              },
+              title: PROBE_CHECKS_COPY.title,
+              description: PROBE_CHECKS_COPY.description,
+              fieldType: FieldType.Element,
+              showIf: (item: Probe): boolean => {
+                return (
+                  item.connectionStatus === ProbeConnectionStatus.Connected
+                );
+              },
+              getElement: (item: Probe): ReactElement => {
+                return <ProbeChecksElement probe={item} />;
+              },
+            },
+            {
+              /*
+               * Whether it keeps up with the network devices it polls
+               * (#9499): only while it is connected and behind on them -
+               * most probes poll no device, and On Time for none says
+               * nothing.
+               */
+              field: {
+                devicePollsLateSince: true,
+              },
+              title: PROBE_DEVICE_POLLS_COPY.title,
+              description: PROBE_DEVICE_POLLS_COPY.description,
+              fieldType: FieldType.Element,
+              showIf: (item: Probe): boolean => {
+                return (
+                  item.connectionStatus === ProbeConnectionStatus.Connected &&
+                  ProbeBehindUtil.isDevicePollsBehind(item)
+                );
+              },
+              getElement: (item: Probe): ReactElement => {
+                return (
+                  <ProbeChecksElement
+                    probe={item}
+                    work={ProbeBehindWork.DevicePolls}
+                  />
+                );
               },
             },
           ],
           modelId: modelId,
         }}
       />
+
+      {/*
+       * Its SNMP trap receiver (#11005): the SNMPv3 engine ID a device that
+       * sends informs needs, the SNMPv3 users it takes traps from, and the
+       * SNMPv3 traps it refused, with what to change.
+       */}
+      <ProbeSnmpTraps probeId={modelId} />
 
       {/*
        * Captures of the traffic this probe sees, started here and downloaded
@@ -265,14 +425,17 @@ const ProbeView: FunctionComponent<PageComponentProps> = (
         resourceDisplayName="probe"
         ownerUserModelType={ProbeOwnerUser}
         ownerTeamModelType={ProbeOwnerTeam}
-        description="People and teams who own this probe. They are alerted when its status changes."
-        emptyDescription="Add a teammate or a team so they are alerted when this probe's status changes."
+        description="People and teams who own this probe. They are alerted when its status changes, and once when it falls a major release behind OneUptime."
+        emptyDescription="Add a teammate or a team so they are alerted when this probe changes status or falls a major release behind. Until then, Project Owners are alerted."
       />
 
       <ResetObjectID<Probe>
         modelType={Probe}
-        onUpdateComplete={async () => {
-          Navigation.reload();
+        onUpdateComplete={(updatedKey: ObjectID) => {
+          setProbeKey(updatedKey.toString());
+          setDetailRefresher((prev: boolean) => {
+            return !prev;
+          });
         }}
         fieldName={"key"}
         title={"Reset Probe Key"}

@@ -26,7 +26,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein API-Token von Grafana OnCall.** Verwenden Sie ein OnCall-API-Token, kein Token eines Grafana-Dienstkontos. Der Import schreibt nie in Grafana OnCall. Löschen Sie das Token, sobald der Import erledigt ist.
 - **Ihre OnCall-API-URL.** Die Einstellungen von OnCall zeigen sie neben den API-Tokens. In Grafana Cloud sieht sie aus wie `https://oncall-prod-us-central-0.grafana.net/oncall`. Bei einer eigenen Installation ist es die Adresse Ihrer OnCall-Engine.
 
@@ -56,20 +56,20 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | In Grafana OnCall | In OneUptime | Wie |
 | --- | --- | --- |
 | Users | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. |
-| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. |
-| Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Übergabe und denselben Bereitschaftsstunden, in der Zeitzone des Plans und im Besitz des Teams des Plans. Eine Rotation auf einer höheren Ebene hat weiterhin Vorrang vor den Ebenen darunter. |
-| Escalation Chains | Bereitschaftsrichtlinien | Die Schritte, die Personen, ein Team oder die Person in Bereitschaft eines Plans benachrichtigen, werden zu Eskalationsregeln, und ein Warteschritt wird zur Wartezeit vor der nächsten Regel. Ein Schritt, der die Kette wiederholt, wird zu den Wiederholungen der Richtlinie. |
+| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Übergabe und denselben Bereitschaftsstunden, in der Zeitzone des Plans und im Besitz des Teams des Plans. Eine Rotation auf einer höheren Ebene hat weiterhin Vorrang vor den Ebenen darunter. Haben zwei Schedules denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalation Chains | Bereitschaftsrichtlinien | Die Schritte, die Personen, ein Team oder die Person in Bereitschaft eines Plans benachrichtigen, werden zu Eskalationsregeln, und ein Warteschritt wird zur Wartezeit vor der nächsten Regel. Ein Schritt, der die Kette wiederholt, wird zu den Wiederholungen der Richtlinie. Haben zwei Escalation Chains denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 
 Rotationen auf derselben Ebene, die gleichzeitig Bereitschaft haben, und eine Rotation, die mehrere Personen gleichzeitig in Bereitschaft setzt, werden jeweils zu einem eigenen OneUptime-Plan, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
 
 ## Was nicht übernommen wird
 
-- **Alarmgruppen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Alarmen.
-- **Integrationen, Routen und ausgehende Webhooks.** Richten Sie stattdessen Ihre Monitore und Alarmquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Warnungsgruppen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Warnungen.
+- **Integrationen, Routen und ausgehende Webhooks.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Überschreibungen, einmalige Schichten und bereits beendete Rotationen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
 - **Schichten aus einem Kalenderlink.** Ein Plan, dessen Schichten aus einem iCal-Link stammen, wird ohne Ebenen übernommen. Legen Sie sie in OneUptime an.
 - **Die Benachrichtigungsregeln der einzelnen Personen.** Personen wählen in ihren eigenen **Benutzereinstellungen**, wie sie alarmiert werden, sobald sie ihre Einladung annehmen.
-- **Schritte, für die OneUptime keine genaue Entsprechung hat.** Ein Schritt, der eine Slack-Benutzergruppe oder einen Kanal benachrichtigt, einen Webhook aufruft, einen Vorfall ausruft oder den Alarm auflöst, wird weggelassen. Ein Schritt, der Personen nacheinander benachrichtigt, alarmiert alle gleichzeitig, ein Schritt, der nur zu bestimmten Zeiten oder Alarmzahlen weitergeht, geht immer weiter, und die Vorschau sagt, was sich ändert.
+- **Schritte, für die OneUptime keine genaue Entsprechung hat.** Ein Schritt, der eine Slack-Benutzergruppe oder einen Kanal benachrichtigt, einen Webhook aufruft, einen Vorfall ausruft oder die Warnung auflöst, wird weggelassen. Ein Schritt, der Personen nacheinander benachrichtigt, alarmiert alle gleichzeitig, ein Schritt, der nur zu bestimmten Zeiten oder Warnungszahlen weitergeht, geht immer weiter, und die Vorschau sagt, was sich ändert.
 
 ## Grenzen
 
@@ -77,22 +77,25 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 500 Personen, 200 T
 
 In OneUptime Cloud werden Datensätze, die Ihr Tarif nicht enthält, als nicht übernommen angezeigt, mit dem Tarif, den sie brauchen.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
 :::steps
 ### Die Bereitschaftspläne prüfen
-Öffnen Sie jeden Plan unter **Bereitschaftsdienst** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
+Öffnen Sie jeden Plan unter **Bereitschaft** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
 
 ### Sicherstellen, dass alle alarmiert werden können
-Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaftsdienst** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaft** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+
+### Test-Alarmierung senden
+Wählen Sie im Bericht **Diese Richtlinie testen**, um eine übernommene Richtlinie einmal ohne Vorfall zu alarmieren: Jede Nachricht sagt TEST. Bei mehreren Richtlinien wählen Sie zuerst eine aus.
 
 ### Ihre Vorfallnummern fortsetzen
 Wenn Ihr Team Vorfälle bei ihrer Nummer nennt, lassen Sie die Nummern von OneUptime nach Ihrer letzten in Grafana OnCall beginnen: Setzen Sie unter **Vorfälle** > **Einstellungen** > **Nummerierung** auf der Karte **Nächste Nummer** die **Nächste Vorfallnummer** auf die Nummer danach. Eine Nummer bezeichnet dann nie zwei verschiedene Vorfälle.
 
-### Alarme an OneUptime senden
-Richten Sie Ihre Monitore und die Tools, die Alarme auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
+### Warnungen an OneUptime senden
+Richten Sie Ihre Monitore und die Tools, die Warnungen auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
 
 ### Die Alarmierung in Grafana OnCall ausschalten
 Sobald OneUptime die richtigen Personen alarmiert, schalten Sie die Benachrichtigungen in Grafana OnCall aus, damit niemand doppelt alarmiert wird.

@@ -3,6 +3,8 @@ import {
   getFormSubmissionCreatedLink,
   getFormSubmissionSubmitter,
   FormSubmissionCreatedLink,
+  isFormSubmissionAlertHidden,
+  isFormSubmissionIncidentHidden,
 } from "./FormSubmissionPresentation";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -33,6 +35,8 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * The submissions made through one form (on the form's Submissions page) or
@@ -84,7 +88,7 @@ const FormSubmissionsTable: FunctionComponent<ComponentProps> = (
           item.form?._id?.toString() || item.formId?.toString();
 
         if (!formId) {
-          return <>-</>;
+          return <TableEmptyValue />;
         }
 
         return (
@@ -162,10 +166,31 @@ const FormSubmissionsTable: FunctionComponent<ComponentProps> = (
           scheduledMaintenanceNumber: true,
           scheduledMaintenanceNumberWithPrefix: true,
         },
+        alert: {
+          _id: true,
+          alertNumber: true,
+          alertNumberWithPrefix: true,
+        },
       },
       title: FormsCopy.created,
       type: FieldType.Element,
       getElement: (item: FormSubmission): ReactElement => {
+        if (isFormSubmissionIncidentHidden(item)) {
+          return (
+            <span className="text-sm text-gray-500">
+              {tx(FormsCopy.createdPrivate)}
+            </span>
+          );
+        }
+
+        if (isFormSubmissionAlertHidden(item)) {
+          return (
+            <span className="text-sm text-gray-500">
+              {tx(FormsCopy.createdPrivateAlert)}
+            </span>
+          );
+        }
+
         const created: FormSubmissionCreatedLink | null =
           getFormSubmissionCreatedLink(item);
 
@@ -192,6 +217,14 @@ const FormSubmissionsTable: FunctionComponent<ComponentProps> = (
         );
       },
       getExportValue: (item: FormSubmission): string => {
+        if (isFormSubmissionIncidentHidden(item)) {
+          return FormsCopy.createdPrivate;
+        }
+
+        if (isFormSubmissionAlertHidden(item)) {
+          return FormsCopy.createdPrivateAlert;
+        }
+
         const created: FormSubmissionCreatedLink | null =
           getFormSubmissionCreatedLink(item);
 
@@ -234,6 +267,7 @@ const FormSubmissionsTable: FunctionComponent<ComponentProps> = (
           targetType: true,
           incidentId: true,
           scheduledMaintenanceId: true,
+          alertId: true,
         }}
         sortBy="createdAt"
         sortOrder={SortOrder.Descending}
@@ -365,7 +399,7 @@ export const FormSubmissionAnswersList: FunctionComponent<AnswersListProps> = (
                 </dd>
               ) : (
                 <dd className="mt-1 whitespace-pre-wrap text-sm text-gray-700 [overflow-wrap:anywhere]">
-                  {answer.displayValue || "-"}
+                  {answer.displayValue || <EmptyValue />}
                 </dd>
               )}
             </div>

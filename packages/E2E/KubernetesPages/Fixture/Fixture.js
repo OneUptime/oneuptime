@@ -57,9 +57,8 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import KubernetesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Layout";
 import KubernetesOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Index";
 import KubernetesPods from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Pods";
@@ -79,6 +78,7 @@ import KubernetesNodeDetail from "../../../App/FeatureSet/Dashboard/src/Pages/Ku
 import KubernetesRecommendations from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Recommendations";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Project from "Common/Models/DatabaseModels/Project";
 import Color from "Common/Types/Color";
@@ -112,6 +112,7 @@ import {
   getOpenStackPlacement,
   getOpenStackPlacementScenario,
 } from "../../SuiteHelpers/OpenStackPlacement";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 
 /*
  * ---------------------------------------------------------------------------
@@ -1281,6 +1282,11 @@ AnalyticsModelAPI.getList = async (options) => {
     return { data: [], count: 0, skip: 0, limit: 0 };
   }
 
+  // The Cost card's newest hour, for how it was priced: none (isCostRead).
+  if (isCostRead(modelName)) {
+    return { data: [], count: 0, skip: 0, limit: options.limit || 10 };
+  }
+
   fixture.unhandled.push({ kind: "analytics.getList", modelName });
   return { data: [], count: 0, skip: 0, limit: 0 };
 };
@@ -1418,6 +1424,16 @@ function generateMetricRows(aggregateBy) {
   return rows;
 }
 
+/*
+ * The Overview's Cost card reads the cost agent's hourly allocations
+ * (KubernetesCostAllocation): this cluster has sent none yet, so each sum
+ * comes back empty, as the server answers it, and the card says how to turn
+ * cost monitoring on.
+ */
+function isCostRead(modelName) {
+  return modelName === tableName(KubernetesCostAllocation);
+}
+
 AnalyticsModelAPI.aggregate = async (options) => {
   const modelName = tableName(options.modelType);
   const aggregateBy = options.aggregateBy;
@@ -1426,6 +1442,10 @@ AnalyticsModelAPI.aggregate = async (options) => {
     name: aggregateBy?.query?.name,
     attributes: serialize(aggregateBy?.query?.attributes),
   });
+
+  if (isCostRead(modelName)) {
+    return { data: [] };
+  }
 
   if (!modelName.startsWith("Metric")) {
     fixture.unhandled.push({
@@ -1649,6 +1669,20 @@ async function handleApi(method, options) {
     });
   }
 
+  /*
+   * Which recommended monitors the cluster and its parts have already, from
+   * the project's monitors: the alerts cards and Recommendations ask the server.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -1669,20 +1703,57 @@ API.fetch = async (options) => {
   return handleApi(options.method || "GET", options);
 };
 
+/*
+ * hold=1: every read waits for good, so the suite can see what each page
+ * draws while it loads: the shapes of its content, not a bar (#9220).
+ */
+if (params.get("hold") === "1") {
+  const never = () => {
+    return new Promise(() => {});
+  };
+  ModelAPI.getList = never;
+  ModelAPI.count = never;
+  ModelAPI.getItem = never;
+  AnalyticsModelAPI.aggregate = never;
+  AnalyticsModelAPI.getList = never;
+  AnalyticsModelAPI.count = never;
+  API.get = never;
+  API.post = never;
+  API.put = never;
+  API.delete = never;
+  API.fetch = never;
+}
+
 function subscribe() {
   return () => {};
 }
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 followLanguageForDates(i18next);

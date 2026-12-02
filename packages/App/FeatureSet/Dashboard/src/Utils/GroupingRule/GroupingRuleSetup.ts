@@ -1,5 +1,14 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import { toPeoplePickerIds } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { Translator } from "Common/Types/Translator";
+import {
+  DEFAULT_RECORDS_TO_OPEN_EPISODE,
+  MAX_RECORDS_TO_OPEN_EPISODE,
+  MIN_RECORDS_TO_WAIT_FOR,
+  getRecordsToOpenEpisode,
+  isValidRecordsToOpenEpisode,
+} from "Common/Utils/Episode/EpisodeOpeningThreshold";
 
 /*
  * The plain-language half of the Incident and Alert Grouping Rules pages.
@@ -14,10 +23,11 @@ import { toPeoplePickerIds } from "Common/UI/Components/PeoplePicker/PeoplePicke
  * (IncidentGroupingEngineService, AlertGroupingEngineService). What changes is
  * how a person gets there:
  *
- *   - one question instead of five switches: group by monitor, severity,
- *     title, everything together, or a custom mix (getGroupingMode maps the
- *     switches to that answer and getGroupByValuesForMode maps it back);
- *   - four ready-made rules that are added in one click
+ *   - one question instead of six switches: group by monitor, everything
+ *     together, connected services, severity, title, or a custom mix
+ *     (getGroupingMode maps the switches to that answer and
+ *     getGroupByValuesForMode maps it back);
+ *   - five ready-made rules that are added in one click
  *     (GROUPING_RULE_TEMPLATES);
  *   - one sentence per rule in the list instead of raw columns
  *     (getGroupingRuleSummary);
@@ -29,7 +39,16 @@ import { toPeoplePickerIds } from "Common/UI/Components/PeoplePicker/PeoplePicke
  *     (getMinutesSettingFoldedValue for the lifecycle switches);
  *   - who owns the episodes a rule opens asked with one people picker, where
  *     two dropdowns set a default assignee nothing ever showed (see
- *     EPISODE_OWNERS_FIELD_KEY).
+ *     EPISODE_OWNERS_FIELD_KEY);
+ *   - waiting for more incidents before opening an episode (issue #5374), a
+ *     switch and a count in the rule's More fields like the lifecycle
+ *     switches, read with the engines' own rule
+ *     (Common/Utils/Episode/EpisodeOpeningThreshold; see
+ *     MINIMUM_COUNT_FIELD_NAMES);
+ *   - grouping by connected services (issue #6798): incidents or alerts on
+ *     services that call each other on the Service Map share an episode
+ *     (Common/Server/Utils/Topology/ConnectedServices), a sixth switch with
+ *     a card of its own.
  *
  * React-free on purpose: App has no react (see
  * App/Tests/FeatureSetImportsStayReactFree.test.ts), and the node tests that
@@ -44,7 +63,7 @@ export enum GroupingRuleKind {
 }
 
 /*
- * The one question the form asks instead of five switches. Custom is the way
+ * The one question the form asks instead of six switches. Custom is the way
  * to every other combination of the switches, so nothing a rule could do
  * before is out of reach.
  */
@@ -53,6 +72,7 @@ export enum GroupingMode {
   Severity = "severity",
   Title = "title",
   Everything = "everything",
+  ConnectedServices = "connected-services",
   Custom = "custom",
 }
 
@@ -65,6 +85,56 @@ export type GroupingRuleTranslateFunction = (
   values?: Record<string, string | number> | undefined,
 ) => string;
 
+/*
+ * A sentence's values as the reader's language writes them: each number in
+ * the reader's digits and grouping - "۳۰ دقیقه" in Persian, never "30
+ * دقیقه" beside the page's Persian digits (#8317). Every number these pages
+ * put in a sentence is a count - of minutes, hours or days, of incidents or
+ * alerts to wait for, of on-call policies - so each reads as a count does.
+ * A text value goes in as it is.
+ */
+export const toGroupingRuleValues: (
+  values: Record<string, string | number>,
+  translator: Pick<Translator, "formatNumber">,
+) => Record<string, string> = (
+  values: Record<string, string | number>,
+  translator: Pick<Translator, "formatNumber">,
+): Record<string, string> => {
+  const written: Record<string, string> = {};
+
+  for (const [name, value] of Object.entries(values)) {
+    written[name] =
+      typeof value === "number" && Number.isFinite(value)
+        ? translator.formatNumber(value)
+        : String(value);
+  }
+
+  return written;
+};
+
+/*
+ * The grouping rule pages' translate through `translator`: a sentence
+ * translated whole, its counts written the reader's way
+ * (toGroupingRuleValues). The form's callbacks read the global translator
+ * through it (translateGroupingRuleText), and so does every test that
+ * quotes these pages.
+ */
+export const createGroupingRuleTranslate: (
+  translator: Translator,
+) => GroupingRuleTranslateFunction = (
+  translator: Translator,
+): GroupingRuleTranslateFunction => {
+  return (
+    text: string,
+    values?: Record<string, string | number> | undefined,
+  ): string => {
+    return translator.translateTemplate(
+      text,
+      toGroupingRuleValues(values || {}, translator),
+    );
+  };
+};
+
 // A rule, or a form's values for one. Read loosely: either may be partial.
 export type GroupingRuleValues = Record<string, unknown>;
 
@@ -74,6 +144,7 @@ export interface GroupByFieldNames {
   title: string;
   labels: string;
   monitorLabels: string;
+  connectedServices: string;
 }
 
 // The two models name their title and label switches after what they group.
@@ -85,6 +156,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
       title: "groupByIncidentTitle",
       labels: "groupByIncidentLabels",
       monitorLabels: "groupByMonitorLabels",
+      connectedServices: "groupByConnectedServices",
     },
     [GroupingRuleKind.Alert]: {
       monitor: "groupByMonitor",
@@ -92,6 +164,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
       title: "groupByAlertTitle",
       labels: "groupByAlertLabels",
       monitorLabels: "groupByMonitorLabels",
+      connectedServices: "groupByConnectedServices",
     },
   };
 
@@ -102,6 +175,43 @@ export const REOPEN_WINDOW_SETTING_FIELD_KEY: string = "reopenWindowSetting";
 export const RESOLVE_DELAY_SETTING_FIELD_KEY: string = "resolveDelaySetting";
 export const INACTIVITY_TIMEOUT_SETTING_FIELD_KEY: string =
   "inactivityTimeoutSetting";
+export const MINIMUM_COUNT_SETTING_FIELD_KEY: string = "minimumCountSetting";
+
+/*
+ * Wait for more incidents before opening an episode: a switch and a count,
+ * like the lifecycle switches and their minutes. The two models name the
+ * columns after what they count.
+ */
+export interface MinimumCountFieldNames {
+  enabled: string;
+  count: string;
+}
+
+export const MINIMUM_COUNT_FIELD_NAMES: Record<
+  GroupingRuleKind,
+  MinimumCountFieldNames
+> = {
+  [GroupingRuleKind.Incident]: {
+    enabled: "enableMinimumIncidentCount",
+    count: "minimumIncidentCount",
+  },
+  [GroupingRuleKind.Alert]: {
+    enabled: "enableMinimumAlertCount",
+    count: "minimumAlertCount",
+  },
+};
+
+/*
+ * The count the box starts with when the switch is turned on with nothing in
+ * it, the fewest it takes while on - waiting for one is not waiting - and
+ * the most (the engines' own limits).
+ */
+export const DEFAULT_MINIMUM_COUNT: number = DEFAULT_RECORDS_TO_OPEN_EPISODE;
+export const MIN_MINIMUM_COUNT: number = MIN_RECORDS_TO_WAIT_FOR;
+export const MAX_MINIMUM_COUNT: number = MAX_RECORDS_TO_OPEN_EPISODE;
+
+export const COUNT_VALIDATION_MESSAGE: string =
+  "Enter a whole number between {{min}} and {{max}}.";
 
 /*
  * Who owns the episodes a rule opens: Episode Owners, under On-Call &
@@ -201,6 +311,10 @@ export const GROUPING_RULE_COPY: {
   inactivityTimeoutTitle: string;
   inactivityTimeoutDescription: KindCopy;
   inactivityTimeoutSentence: KindCopy;
+  minimumCountTitle: KindCopy;
+  minimumCountDescription: KindCopy;
+  minimumCountSentence: KindCopy;
+  minimumCountLabel: KindCopy;
   summaryColumnTitle: string;
   episodeOwnersTitle: string;
   episodeOwnersDescription: string;
@@ -291,6 +405,33 @@ export const GROUPING_RULE_COPY: {
       "After {{minutes}} minutes without a new incident",
     [GroupingRuleKind.Alert]: "After {{minutes}} minutes without a new alert",
   },
+  /*
+   * Wait for more incidents before opening an episode (issue #5374): a lone
+   * incident stays on its own, and several at once - an outage that trips
+   * many monitors - share one episode. The sentence's {{count}} is where the
+   * box is drawn.
+   */
+  minimumCountTitle: {
+    [GroupingRuleKind.Incident]: "Wait for more incidents",
+    [GroupingRuleKind.Alert]: "Wait for more alerts",
+  },
+  minimumCountDescription: {
+    [GroupingRuleKind.Incident]:
+      "Open an episode only when several matching incidents are ongoing at once, such as an outage that trips many monitors, and put them all in it. Until then, each incident stays on its own and pages only its own on-call policies.",
+    [GroupingRuleKind.Alert]:
+      "Open an episode only when several matching alerts are ongoing at once, such as an outage that trips many monitors, and put them all in it. Until then, each alert stays on its own and pages only its own on-call policies.",
+  },
+  minimumCountSentence: {
+    [GroupingRuleKind.Incident]:
+      "Open an episode once {{count}} matching incidents are ongoing",
+    [GroupingRuleKind.Alert]:
+      "Open an episode once {{count}} matching alerts are ongoing",
+  },
+  // The box's accessible name.
+  minimumCountLabel: {
+    [GroupingRuleKind.Incident]: "Minimum Incident Count",
+    [GroupingRuleKind.Alert]: "Minimum Alert Count",
+  },
   summaryColumnTitle: "Grouping",
   episodeOwnersTitle: "Episode Owners",
   episodeOwnersDescription:
@@ -343,6 +484,17 @@ export const GROUPING_MODE_OPTIONS: Array<GroupingModeOption> = [
     },
   },
   {
+    mode: GroupingMode.ConnectedServices,
+    icon: IconProp.FlowDiagram,
+    title: "Connected Services",
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode for incidents on services that call each other on the Service Map. Catches one failure spreading to its callers.",
+      [GroupingRuleKind.Alert]:
+        "One episode for alerts on services that call each other on the Service Map. Catches one failure spreading to its callers.",
+    },
+  },
+  {
     mode: GroupingMode.Severity,
     icon: IconProp.ExclaimationCircle,
     title: "Severity",
@@ -370,9 +522,9 @@ export const GROUPING_MODE_OPTIONS: Array<GroupingModeOption> = [
     title: "Custom",
     description: {
       [GroupingRuleKind.Incident]:
-        "Combine monitor, severity, title and labels yourself on the next step.",
+        "Combine monitor, severity, title, labels and connected services yourself on the next step.",
       [GroupingRuleKind.Alert]:
-        "Combine monitor, severity, title and labels yourself on the next step.",
+        "Combine monitor, severity, title, labels and connected services yourself on the next step.",
     },
   },
 ];
@@ -424,6 +576,22 @@ export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
     },
   },
   {
+    id: "connected-services",
+    mode: GroupingMode.ConnectedServices,
+    icon: IconProp.FlowDiagram,
+    timeWindowMinutes: 30,
+    name: {
+      [GroupingRuleKind.Incident]: "Group incidents on connected services",
+      [GroupingRuleKind.Alert]: "Group alerts on connected services",
+    },
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode for incidents on services that call each other on the Service Map, while they arrive within 30 minutes of each other. Incidents on no service are grouped by monitor.",
+      [GroupingRuleKind.Alert]:
+        "One episode for alerts on services that call each other on the Service Map, while they arrive within 30 minutes of each other. Alerts on no service are grouped by monitor.",
+    },
+  },
+  {
     id: "same-severity",
     mode: GroupingMode.Severity,
     icon: IconProp.ExclaimationCircle,
@@ -463,14 +631,18 @@ export const GROUPING_SUMMARY_COPY: {
   perSeverity: string;
   perTitle: string;
   everything: KindCopy;
+  connectedServices: KindCopy;
   perCombination: string;
   fieldMonitor: string;
   fieldSeverity: string;
   fieldTitle: string;
   fieldLabels: KindCopy;
   fieldMonitorLabels: string;
+  fieldConnectedServices: string;
   timeWindowOn: KindCopy;
   timeWindowOff: KindCopy;
+  opensOnceOngoing: KindCopy;
+  minimumCount: KindCopy;
   reopens: string;
   waitsBeforeResolving: string;
   resolvesWhenQuiet: KindCopy;
@@ -491,6 +663,11 @@ export const GROUPING_SUMMARY_COPY: {
     [GroupingRuleKind.Incident]: "All matching incidents share one episode",
     [GroupingRuleKind.Alert]: "All matching alerts share one episode",
   },
+  connectedServices: {
+    [GroupingRuleKind.Incident]:
+      "Incidents on connected services share one episode",
+    [GroupingRuleKind.Alert]: "Alerts on connected services share one episode",
+  },
   /*
    * A custom mix, listed by the switches' own names (shared with the rest of
    * the Dashboard): "One episode per combination of: Monitor, Severity". A
@@ -506,6 +683,7 @@ export const GROUPING_SUMMARY_COPY: {
     [GroupingRuleKind.Alert]: "Alert Labels",
   },
   fieldMonitorLabels: "Monitor Labels",
+  fieldConnectedServices: "Connected Services",
   timeWindowOn: {
     [GroupingRuleKind.Incident]:
       "New incidents join while they arrive within {{duration}} of the last one",
@@ -517,6 +695,21 @@ export const GROUPING_SUMMARY_COPY: {
       "New incidents keep joining until the episode is resolved",
     [GroupingRuleKind.Alert]:
       "New alerts keep joining until the episode is resolved",
+  },
+  opensOnceOngoing: {
+    [GroupingRuleKind.Incident]:
+      "Opens an episode once {{count}} matching incidents are ongoing",
+    [GroupingRuleKind.Alert]:
+      "Opens an episode once {{count}} matching alerts are ongoing",
+  },
+  /*
+   * What Wait for more incidents says on the folded More fields header:
+   * "Wait for more incidents: 3 incidents". Shared with the rest of the
+   * Dashboard.
+   */
+  minimumCount: {
+    [GroupingRuleKind.Incident]: "{{count}} incidents",
+    [GroupingRuleKind.Alert]: "{{count}} alerts",
   },
   reopens: "Reopens episodes resolved in the last {{duration}}",
   waitsBeforeResolving: "Waits {{duration}} before resolving",
@@ -547,7 +740,7 @@ const isOn: ReadFlagFunction = (
 };
 
 /*
- * The question's answer for a rule's five switches. One switch on its own is
+ * The question's answer for a rule's six switches. One switch on its own is
  * one of the named answers (labels on their own have no card, so they are
  * Custom); none at all is Everything; anything else is Custom.
  */
@@ -564,6 +757,7 @@ export const getGroupingMode: (
   const title: boolean = isOn(values, names.title);
   const labels: boolean = isOn(values, names.labels);
   const monitorLabels: boolean = isOn(values, names.monitorLabels);
+  const connectedServices: boolean = isOn(values, names.connectedServices);
 
   const switchedOn: number = [
     monitor,
@@ -571,6 +765,7 @@ export const getGroupingMode: (
     title,
     labels,
     monitorLabels,
+    connectedServices,
   ].filter(Boolean).length;
 
   if (switchedOn === 0) {
@@ -587,6 +782,10 @@ export const getGroupingMode: (
 
   if (switchedOn === 1 && title) {
     return GroupingMode.Title;
+  }
+
+  if (switchedOn === 1 && connectedServices) {
+    return GroupingMode.ConnectedServices;
   }
 
   return GroupingMode.Custom;
@@ -623,7 +822,7 @@ export const getSelectedGroupingMode: (
 };
 
 /*
- * The five switches for a named answer. Null for Custom, which leaves the
+ * The six switches for a named answer. Null for Custom, which leaves the
  * switches as they are for the person to change on the Group By step.
  */
 export const getGroupByValuesForMode: (
@@ -645,6 +844,7 @@ export const getGroupByValuesForMode: (
     [names.title]: mode === GroupingMode.Title,
     [names.labels]: false,
     [names.monitorLabels]: false,
+    [names.connectedServices]: mode === GroupingMode.ConnectedServices,
   };
 };
 
@@ -715,7 +915,7 @@ export const isSuggestedRuleName: (data: {
 /*
  * What changes when the answer to "Group incidents by" changes:
  *
- *   - the five switches, for a named answer (Custom keeps them);
+ *   - the six switches, for a named answer (Custom keeps them);
  *   - the name, while it is empty or still a suggestion;
  *   - the time window, while it is on and still the previous answer's
  *     starting value - picking Everything Together should not leave the
@@ -1046,6 +1246,23 @@ export const getEffectiveTimeWindowMinutes: (
     : ENGINE_FALLBACK_TIME_WINDOW_MINUTES;
 };
 
+/*
+ * How many matching records the rule waits for before it opens an episode,
+ * read exactly as the engines read it (EpisodeOpeningThreshold): 1 - no wait
+ * - unless the switch is on with a usable count.
+ */
+export const getEffectiveMinimumCount: (
+  values: GroupingRuleValues,
+  kind: GroupingRuleKind,
+) => number = (values: GroupingRuleValues, kind: GroupingRuleKind): number => {
+  const names: MinimumCountFieldNames = MINIMUM_COUNT_FIELD_NAMES[kind];
+
+  return getRecordsToOpenEpisode({
+    enabled: values[names.enabled],
+    count: values[names.count],
+  });
+};
+
 export interface GroupingRuleSummary {
   // How incidents are split into episodes: "One episode per monitor".
   grouping: string;
@@ -1091,6 +1308,9 @@ export const getGroupingRuleSummary: (data: {
     case GroupingMode.Everything:
       grouping = translate(GROUPING_SUMMARY_COPY.everything[data.kind]);
       break;
+    case GroupingMode.ConnectedServices:
+      grouping = translate(GROUPING_SUMMARY_COPY.connectedServices[data.kind]);
+      break;
     case GroupingMode.Custom: {
       const fields: Array<string> = [];
 
@@ -1114,8 +1334,12 @@ export const getGroupingRuleSummary: (data: {
         fields.push(translate(GROUPING_SUMMARY_COPY.fieldMonitorLabels));
       }
 
+      if (isOn(rule, names.connectedServices)) {
+        fields.push(translate(GROUPING_SUMMARY_COPY.fieldConnectedServices));
+      }
+
       grouping = translate(GROUPING_SUMMARY_COPY.perCombination, {
-        fields: fields.join(", "),
+        fields: joinList(fields),
       });
       break;
     }
@@ -1134,6 +1358,20 @@ export const getGroupingRuleSummary: (data: {
         });
 
   const details: Array<string> = [];
+
+  // Waits for more incidents before it opens an episode: said first.
+  const recordsToOpenEpisode: number = getEffectiveMinimumCount(
+    rule,
+    data.kind,
+  );
+
+  if (recordsToOpenEpisode > 1) {
+    details.push(
+      translate(GROUPING_SUMMARY_COPY.opensOnceOngoing[data.kind], {
+        count: recordsToOpenEpisode,
+      }),
+    );
+  }
 
   const reopenMinutes: number | null = getActiveMinutes(
     rule,
@@ -1227,6 +1465,7 @@ export const getGroupingRuleSummarySelect: (
   kind: GroupingRuleKind,
 ): Record<string, unknown> => {
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
+  const minimumCount: MinimumCountFieldNames = MINIMUM_COUNT_FIELD_NAMES[kind];
 
   const select: Record<string, unknown> = {
     [names.monitor]: true,
@@ -1234,8 +1473,11 @@ export const getGroupingRuleSummarySelect: (
     [names.title]: true,
     [names.labels]: true,
     [names.monitorLabels]: true,
+    [names.connectedServices]: true,
     enableTimeWindow: true,
     timeWindowMinutes: true,
+    [minimumCount.enabled]: true,
+    [minimumCount.count]: true,
     enableReopenWindow: true,
     reopenWindowMinutes: true,
     enableResolveDelay: true,
@@ -1300,6 +1542,169 @@ export const getMinutesSettingFoldedValue: (data: {
   return minutes === null
     ? ""
     : formatGroupingDuration({ minutes, translate: data.translate });
+};
+
+/*
+ * A count the box can hold while the switch is on, or null: a whole number
+ * from MIN_MINIMUM_COUNT to MAX_MINIMUM_COUNT. Accepts what a number input
+ * hands over (a string) as well as a stored number.
+ */
+export const parseMinimumCount: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  let parsed: number = NaN;
+
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string" && WHOLE_NUMBER_TEXT.test(value)) {
+    parsed = Number(value.trim());
+  }
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < MIN_MINIMUM_COUNT ||
+    parsed > MAX_MINIMUM_COUNT
+  ) {
+    return null;
+  }
+
+  return parsed;
+};
+
+/*
+ * The count of a switched-on setting must be one the box takes. A
+ * switched-off one is not checked: the engines do not read its count. Nor is
+ * a count the rule was saved with: the API takes only counts the engines act
+ * on (GroupingRuleCountCheck), and one of 1 waits for nothing, which the
+ * form shows as off (getMinimumCountDisplay).
+ */
+export const getMinimumCountValidationError: (data: {
+  enabled: unknown;
+  count: unknown;
+  translate: GroupingRuleTranslateFunction;
+}) => string | null = (data: {
+  enabled: unknown;
+  count: unknown;
+  translate: GroupingRuleTranslateFunction;
+}): string | null => {
+  if (data.enabled !== true) {
+    return null;
+  }
+
+  if (
+    data.count === undefined ||
+    data.count === null ||
+    isValidRecordsToOpenEpisode(data.count)
+  ) {
+    return null;
+  }
+
+  if (parseMinimumCount(data.count) === null) {
+    return data.translate(COUNT_VALIDATION_MESSAGE, {
+      min: MIN_MINIMUM_COUNT,
+      max: MAX_MINIMUM_COUNT,
+    });
+  }
+
+  return null;
+};
+
+/*
+ * What the setting shows: what the engines do with it. On with a count that
+ * waits for nothing - 1, or none - is off to the engines, so it shows off; a
+ * count typed into the box shows as typed, so its check can say what is
+ * wrong. Nothing is written until the person changes the setting, so a rule
+ * opened and saved keeps what it had.
+ */
+export const getMinimumCountDisplay: (data: {
+  enabled: unknown;
+  count: unknown;
+}) => { enabled: boolean; count: unknown } = (data: {
+  enabled: unknown;
+  count: unknown;
+}): { enabled: boolean; count: unknown } => {
+  if (data.enabled !== true) {
+    return { enabled: false, count: data.count };
+  }
+
+  if (typeof data.count === "string") {
+    return { enabled: true, count: data.count };
+  }
+
+  const count: number = getRecordsToOpenEpisode({
+    enabled: true,
+    count: data.count,
+  });
+
+  if (count > 1) {
+    return { enabled: true, count: count };
+  }
+
+  return { enabled: false, count: data.count };
+};
+
+/*
+ * The values the setting saves: its switch, and its count - as typed while
+ * it is on (so validation can say what is wrong), and always a usable number
+ * while it is off, so a cleared box is never saved into the column.
+ */
+export const getMinimumCountValues: (data: {
+  enabled: boolean;
+  count: unknown;
+}) => { enabled: boolean; count: number | string } = (data: {
+  enabled: boolean;
+  count: unknown;
+}): { enabled: boolean; count: number | string } => {
+  const parsed: number | null = parseMinimumCount(data.count);
+
+  if (parsed !== null) {
+    return { enabled: data.enabled, count: parsed };
+  }
+
+  if (data.enabled && typeof data.count === "string") {
+    return { enabled: true, count: data.count };
+  }
+
+  return { enabled: data.enabled, count: DEFAULT_MINIMUM_COUNT };
+};
+
+/*
+ * What the setting says on the folded header of the rule's More fields:
+ * "3 incidents" while it is on, or null while it is off - read the way the
+ * form draws it (getMinimumCountDisplay), so the chip and the switch never
+ * disagree. A count typed that the box does not take yet leaves the chip its
+ * name alone, until the field's own check says what is wrong.
+ */
+export const getMinimumCountFoldedValue: (data: {
+  enabled: unknown;
+  count: unknown;
+  kind: GroupingRuleKind;
+  translate: GroupingRuleTranslateFunction;
+}) => string | null = (data: {
+  enabled: unknown;
+  count: unknown;
+  kind: GroupingRuleKind;
+  translate: GroupingRuleTranslateFunction;
+}): string | null => {
+  const display: { enabled: boolean; count: unknown } = getMinimumCountDisplay({
+    enabled: data.enabled,
+    count: data.count,
+  });
+
+  if (!display.enabled) {
+    return null;
+  }
+
+  const count: number | null =
+    typeof display.count === "number"
+      ? display.count
+      : parseMinimumCount(display.count);
+
+  return count === null
+    ? ""
+    : data.translate(GROUPING_SUMMARY_COPY.minimumCount[data.kind], {
+        count: count,
+      });
 };
 
 /*
@@ -1493,6 +1898,7 @@ export const getGroupingRuleUiStrings: () => Array<string> =
     }
 
     add(MINUTES_VALIDATION_MESSAGE);
+    add(COUNT_VALIDATION_MESSAGE);
 
     return Array.from(strings);
   };

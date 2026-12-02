@@ -11,6 +11,8 @@ import { TelemetryServiceFilter } from "../../../Server/Utils/Telemetry/Telemetr
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+  SECURITY_LOG_FUNCTION_ATTRIBUTE,
   SECURITY_LOG_RESOURCE_ID_ATTRIBUTE,
   SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
 } from "../../../Types/SecurityCase/SecurityConnection";
@@ -223,6 +225,150 @@ describe("SecurityEventService.countEventsNaming", () => {
   });
 });
 
+/*
+ * A network device's Security card (issue #5769): its events are the ones
+ * naming it, or read from the syslog it sends the probe - each of those
+ * carries the attribute ingest writes on the device's lines, whatever the
+ * event names. The attribute is asked of the keys first, so their index
+ * skips every granule no event of the device is in.
+ */
+describe("SecurityEventService.countEventsNaming: a device's own logs", () => {
+  const DEVICE_ID: string = "55555555-5555-4555-8555-555555555555";
+
+  test("the values, or the device's own logs", async () => {
+    const spy: Spy = stubExecuteQuery([{ eventCount: 3 }]);
+
+    await SecurityEventService.countEventsNaming({
+      projectId: PROJECT_ID,
+      values: ["hq firewall", "203.0.113.7"],
+      attribute: { key: "networkDevice.id", values: [DEVICE_ID] },
+      startTime: START,
+      endTime: END,
+    });
+
+    const statement: Statement = statementOf(spy);
+
+    expect(statement.query).toContain(
+      "AND (hasAny(observables, {p3:Array(String)}) OR (has(attributeKeys, {p4:String}) AND attributes[{p5:String}] = {p6:String}))",
+    );
+    expect(boundValues(statement).slice(3)).toEqual([
+      ["hq firewall", "203.0.113.7"],
+      "networkDevice.id",
+      "networkDevice.id",
+      DEVICE_ID,
+    ]);
+    // Not one value is written into the SQL.
+    expect(statement.query).not.toContain(DEVICE_ID);
+    expect(statement.query).not.toContain("networkDevice.id");
+  });
+
+  test("a device with nothing to name is counted by its own logs alone", async () => {
+    const spy: Spy = stubExecuteQuery([{ eventCount: 3 }]);
+
+    await SecurityEventService.countEventsNaming({
+      projectId: PROJECT_ID,
+      values: [],
+      attribute: { key: "networkDevice.id", values: [DEVICE_ID] },
+      startTime: START,
+      endTime: END,
+    });
+
+    const statement: Statement = statementOf(spy);
+
+    expect(statement.query).toContain(
+      "AND ((has(attributeKeys, {p3:String}) AND attributes[{p4:String}] = {p5:String}))",
+    );
+    expect(statement.query).not.toContain("hasAny(observables");
+    expect(boundValues(statement).slice(3)).toEqual([
+      "networkDevice.id",
+      "networkDevice.id",
+      DEVICE_ID,
+    ]);
+  });
+
+  test("the values, the log resource and the attribute, each OR the next", async () => {
+    const spy: Spy = stubExecuteQuery([{ eventCount: 1 }]);
+
+    await SecurityEventService.countEventsNaming({
+      projectId: PROJECT_ID,
+      values: ["web-1"],
+      logResourceId: HOST_ID,
+      attribute: { key: "networkDevice.id", values: [DEVICE_ID] },
+      startTime: START,
+      endTime: END,
+    });
+
+    const query: string = statementOf(spy).query;
+
+    expect(query).toContain(
+      "AND (hasAny(observables, {p3:Array(String)}) OR (has(attributeKeys, {p4:String}) AND attributes[{p5:String}] = {p6:String}) OR (has(attributeKeys, {p7:String}) AND attributes[{p8:String}] = {p9:String}))",
+    );
+  });
+
+  test.each([
+    ["an empty key", { key: "", values: [DEVICE_ID] }],
+    ["an empty value", { key: "networkDevice.id", values: [""] }],
+    ["no values", { key: "networkDevice.id", values: [] }],
+  ])(
+    "an attribute with %s is nothing to look for",
+    async (
+      _case: string,
+      attribute: { key: string; values: Array<string> },
+    ) => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      expect(
+        await SecurityEventService.countEventsNaming({
+          projectId: PROJECT_ID,
+          values: [],
+          attribute,
+          startTime: START,
+          endTime: END,
+        }),
+      ).toEqual({
+        eventCount: 0,
+        findingCount: 0,
+        maxSeverityId: 0,
+        lastSeen: null,
+      });
+      expect(spy).not.toHaveBeenCalled();
+    },
+  );
+
+  test("the reader's own sources still narrow it", async () => {
+    const spy: Spy = stubExecuteQuery([{ eventCount: 1 }]);
+    const sourceId: ObjectID = new ObjectID(
+      "66666666-6666-4666-8666-666666666666",
+    );
+
+    await SecurityEventService.countEventsNaming({
+      projectId: PROJECT_ID,
+      values: [],
+      attribute: { key: "networkDevice.id", values: [DEVICE_ID] },
+      startTime: START,
+      endTime: END,
+      serviceFilter: { serviceIds: [sourceId] },
+    });
+
+    const statement: Statement = statementOf(spy);
+
+    // The scope's OR closes before the sources are ANDed on.
+    expect(statement.query).toMatch(
+      /attributes\[\{p4:String\}\] = \{p5:String\}\)\) AND /,
+    );
+    expect(
+      boundValues(statement)
+        .filter((value: unknown): boolean => {
+          return Array.isArray(value);
+        })
+        .flat()
+        .map((value: unknown): string => {
+          return String(value);
+        }),
+    ).toContain(sourceId.toString());
+  });
+});
+
 describe("SecurityEventService.findLogResourcesNaming", () => {
   test("the records the log lines behind events naming the values were sent under, the most named first", async () => {
     const spy: Spy = stubExecuteQuery([
@@ -274,6 +420,105 @@ describe("SecurityEventService.findLogResourcesNaming", () => {
       await SecurityEventService.findLogResourcesNaming({
         projectId: PROJECT_ID,
         values: [],
+        startTime: START,
+        endTime: END,
+        limit: 10,
+      }),
+    ).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * #10033: the cloud resources and functions whose own logs the events
+ * naming a case's values were read from - the ID a stream stamped, the
+ * faas.name a line or span carried - each once, the most named first.
+ */
+describe("SecurityEventService.findLogOwnersNaming", () => {
+  test("the cloud resources and functions whose own logs the events naming the values were read from", async () => {
+    const spy: Spy = stubExecuteQuery([
+      {
+        cloudResourceId:
+          "/subscriptions/1/resourcegroups/rg/providers/microsoft.keyvault/vaults/kv",
+        functionName: "",
+        eventCount: "9",
+      },
+      { cloudResourceId: "", functionName: "checkout-handler", eventCount: 4 },
+      // A line of a function filed under a resource: both.
+      {
+        cloudResourceId:
+          "arn:aws:lambda:us-east-1:111122223333:function:charge",
+        functionName: "charge",
+        eventCount: 2,
+      },
+      // The same vault again, in capitals: one.
+      {
+        cloudResourceId:
+          "/SUBSCRIPTIONS/1/RESOURCEGROUPS/RG/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/KV",
+        functionName: "",
+        eventCount: 1,
+      },
+      // Neither: nothing.
+      { cloudResourceId: "", functionName: "", eventCount: 1 },
+    ]);
+
+    expect(
+      await SecurityEventService.findLogOwnersNaming({
+        projectId: PROJECT_ID,
+        values: ["203.0.113.7", " 203.0.113.7 "],
+        startTime: START,
+        endTime: END,
+        limit: 500,
+      }),
+    ).toEqual([
+      {
+        kind: "CloudResource",
+        value:
+          "/subscriptions/1/resourcegroups/rg/providers/microsoft.keyvault/vaults/kv",
+      },
+      { kind: "ServerlessFunction", value: "checkout-handler" },
+      {
+        kind: "CloudResource",
+        value: "arn:aws:lambda:us-east-1:111122223333:function:charge",
+      },
+      { kind: "ServerlessFunction", value: "charge" },
+    ]);
+
+    const statement: Statement = statementOf(spy);
+
+    expect(statement.query).toContain(
+      "SELECT attributes[{p0:String}] AS cloudResourceId, attributes[{p1:String}] AS functionName, count() AS eventCount FROM",
+    );
+    expect(statement.query).toContain("WHERE projectId = {p2:String}");
+    expect(statement.query).toContain(
+      "AND hasAny(observables, {p5:Array(String)}) AND (has(attributeKeys, {p6:String}) OR has(attributeKeys, {p7:String}))",
+    );
+    expect(statement.query).toContain(
+      "GROUP BY cloudResourceId, functionName ORDER BY eventCount DESC, cloudResourceId ASC, functionName ASC LIMIT {p8:Int32}",
+    );
+    expect(boundValues(statement)[0]).toBe(
+      SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+    );
+    expect(boundValues(statement)[1]).toBe(SECURITY_LOG_FUNCTION_ATTRIBUTE);
+    expect(boundValues(statement)[5]).toEqual(["203.0.113.7"]);
+    expect(boundValues(statement)[6]).toBe(
+      SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+    );
+    expect(boundValues(statement)[7]).toBe(SECURITY_LOG_FUNCTION_ATTRIBUTE);
+    // The limit is held to a hundred whatever is asked.
+    expect(boundValues(statement)[8]).toBe(100);
+    expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
+    // No value is ever written into the statement itself.
+    expect(statement.query).not.toContain("203.0.113.7");
+  });
+
+  test("no value reads nothing", async () => {
+    const spy: Spy = stubExecuteQuery([]);
+
+    expect(
+      await SecurityEventService.findLogOwnersNaming({
+        projectId: PROJECT_ID,
+        values: ["  "],
         startTime: START,
         endTime: END,
         limit: 10,

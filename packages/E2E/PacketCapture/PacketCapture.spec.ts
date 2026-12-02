@@ -2,6 +2,7 @@ import { Download, expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * Packet captures, end to end in a browser, against the fixture's in-page
@@ -124,21 +125,6 @@ async function refuseNextStart(page: Page, message: string): Promise<void> {
       }
     ).__packetCaptureFixture.state.refuseNextCreate = refusal;
   }, message);
-}
-
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-async function box(locator: Locator): Promise<Box> {
-  const found: Box | null = await locator.boundingBox();
-
-  expect(found).not.toBeNull();
-
-  return found!;
 }
 
 test.describe("a probe's packet captures", () => {
@@ -433,10 +419,10 @@ test.describe("starting a capture", () => {
 
     await expect(refusal).toHaveText(COLUMN_REFUSAL);
 
-    const refusalBox: Box = await box(refusal);
-    const noticeBox: Box = await box(
+    const [refusalBox, noticeBox] = (await boxesInOneFrame([
+      refusal,
       page.getByTestId("packet-capture-sensitive-data"),
-    );
+    ])) as [FrameBox, FrameBox];
 
     // 16px, as between the notice and the form under it.
     expect(noticeBox.y - (refusalBox.y + refusalBox.height)).toBeGreaterThan(
@@ -909,4 +895,18 @@ test.describe("at phone width, in the dark and in Japanese", () => {
       "キャプチャを開始",
     );
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * Japanese whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["ja"],
+  address: (language: string): string => {
+    return language === "en" ? "/" : `/?lang=${language}`;
+  },
 });

@@ -3,7 +3,10 @@ import { registerEmailLanguageHelpers } from "../../FeatureSet/Notification/Util
 import fs from "fs";
 import Path from "path";
 import { beforeAll, describe, expect, test } from "@jest/globals";
-import { markupAsSpacesWithOutlookContent } from "Common/Tests/Helpers/HtmlText";
+import {
+  decodeHtmlEntities,
+  markupAsSpacesWithOutlookContent,
+} from "Common/Tests/Helpers/HtmlText";
 import {
   screenReaderPieces,
   timesSaid,
@@ -70,6 +73,7 @@ const TEMPLATES_THAT_NAME_THE_PRODUCT: ReadonlyArray<string> = [
   "ProbeOffline",
   "RedisHealthWarning",
   "SecurityAdvisoryAffectsInstallation",
+  "SignupAccountReadyEmail",
   "SignupWelcomeEmail",
   "TwoFactorBackupCodeUsed",
   "TwoFactorBackupCodesCreated",
@@ -650,6 +654,30 @@ describe("the partials every email is built from", () => {
     );
     expect(renderPartial("SupportBlock", RENAMED).trim()).toBe("");
   });
+
+  /*
+   * A self-hosted server's people ask its admin (#8190), whatever the
+   * server is called: the line names no product and no outside address.
+   */
+  test.each([
+    ["by its own name", {}],
+    ["renamed", RENAMED],
+  ] as Array<[string, Record<string, unknown>]>)(
+    "SupportBlock on a self-hosted server, %s, sends people to the server's admin",
+    (_name: string, variables: Record<string, unknown>) => {
+      const html: string = renderPartial("SupportBlock", {
+        ...variables,
+        isSelfHosted: "true",
+      });
+
+      // As read: the line is in the email's language, escaped (#9897).
+      expect(decodeHtmlEntities(textOf(html))).toContain(
+        "Need help? Ask your server's admin.",
+      );
+      expect(html).not.toContain("support@oneuptime.com");
+      expect(html).not.toContain("OneUptime");
+    },
+  );
 
   test("Header keeps an email's own title", () => {
     expect(

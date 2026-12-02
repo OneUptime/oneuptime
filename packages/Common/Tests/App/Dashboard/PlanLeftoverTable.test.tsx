@@ -520,12 +520,12 @@ describe("records with a switch (SSO providers)", () => {
   });
 });
 
-describe("records without a switch (API keys)", () => {
+describe("API keys (stopped below plan, with an Enabled switch)", () => {
   beforeEach(() => {
-    mockTable.rows = [{ _id: ON_ID, name: "CI deploys" }];
+    mockTable.rows = [{ _id: ON_ID, name: "CI deploys", isEnabled: true }];
   });
 
-  test("are listed with Delete only: nothing to turn off", async () => {
+  test("are listed with Turn off and Delete, plus the Enabled column", async () => {
     await renderApiKeys();
 
     const table: RecordedTable = lastTable();
@@ -533,12 +533,16 @@ describe("records without a switch (API keys)", () => {
     expect(table.isCreateable).toBe(false);
     expect(table.isEditable).toBe(false);
     expect(table.isDeleteable).toBe(true);
-    expect(table.actionButtons).toEqual([]);
+    expect(
+      table.actionButtons.map((action: RecordedAction): string => {
+        return action.title;
+      }),
+    ).toEqual(["Turn off"]);
     expect(
       table.columns.map((column: RecordedColumn): string => {
         return column.title;
       }),
-    ).toEqual(["Name", "Expires"]);
+    ).toEqual(["Name", "Expires", "Enabled"]);
   });
 
   /*
@@ -559,6 +563,40 @@ describe("records without a switch (API keys)", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/they still work/)).not.toBeInTheDocument();
+  });
+});
+
+describe("records without a switch (workspace notification rules)", () => {
+  beforeEach(() => {
+    mockTable.rows = [{ _id: ON_ID, name: "Incident channel rule" }];
+  });
+
+  test("are listed with Delete only: nothing to turn off", async () => {
+    render(
+      <PlanLeftoverTable<WorkspaceNotificationRule>
+        modelType={WorkspaceNotificationRule}
+        id="workspace-notification-rules"
+        query={{ projectId: new ObjectID(PROJECT_ID) }}
+        requiredPlan={PlanType.Growth}
+        title={PlanLeftoverTitle.notificationRules}
+        columns={[
+          { field: { name: true }, title: "Name", type: FieldType.Text },
+        ]}
+      />,
+    );
+    await flush();
+
+    const table: RecordedTable = lastTable();
+
+    expect(table.isCreateable).toBe(false);
+    expect(table.isEditable).toBe(false);
+    expect(table.isDeleteable).toBe(true);
+    expect(table.actionButtons).toEqual([]);
+    expect(
+      table.columns.map((column: RecordedColumn): string => {
+        return column.title;
+      }),
+    ).toEqual(["Name"]);
   });
 });
 

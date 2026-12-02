@@ -44,13 +44,13 @@ describe("Traces AI side menu", () => {
     cleanup();
   });
 
-  test("one AI section: Insights, Logs and Settings, under Traces", async () => {
+  test("one AI section: Insights, Activity and Settings, under Traces", async () => {
     await renderTracesAiMenu();
 
     expect(sectionTitlesInOrder()).toEqual(["AI"]);
     expect(linksIn("AI")).toEqual([
       { title: "Insights", href: routeFor(PageMap.TRACES_AI_INSIGHTS) },
-      { title: "Logs", href: routeFor(PageMap.TRACES_AI_LOGS) },
+      { title: "Activity", href: routeFor(PageMap.TRACES_AI_LOGS) },
       { title: "Settings", href: routeFor(PageMap.TRACES_AI_SETTINGS) },
     ]);
   });
@@ -72,7 +72,7 @@ describe("Traces AI side menu", () => {
 
   test.each([
     [PageMap.TRACES_AI_INSIGHTS, "Insights"],
-    [PageMap.TRACES_AI_LOGS, "Logs"],
+    [PageMap.TRACES_AI_LOGS, "Activity"],
     [PageMap.TRACES_AI_SETTINGS, "Settings"],
   ])("open on %s, with its page lit", async (page: PageMap, title: string) => {
     goTo(routeFor(page));

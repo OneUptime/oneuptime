@@ -535,7 +535,7 @@ describe("Side Menu Item", () => {
         />,
       );
       const anchor: HTMLAnchorElement = titleOf(LONG_TITLE).closest("a")!;
-      const content: HTMLElement = titleOf(LONG_TITLE).parentElement!;
+      const content: HTMLElement = screen.getByTestId("side-menu-item-content");
       const icon: Element = content.querySelector("svg")!;
       const badgeBox: HTMLElement = screen.getByText("3").closest("div")!;
 

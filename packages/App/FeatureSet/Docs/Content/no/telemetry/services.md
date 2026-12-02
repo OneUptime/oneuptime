@@ -1,6 +1,6 @@
-# Tjenestekatalog
+# Tjenester
 
-Tjenestekatalogen viser applikasjonene og mikrotjenestene du kjører. OneUptime legger til en tjeneste første gang telemetrien dens kommer inn, og samler deretter loggene, sporene, målingene, unntakene, hendelsene og eierne dens på én side, slik at alle kan se hva en tjeneste gjør, hvem som eier den og hvordan den har det.
+Tjenester viser applikasjonene og mikrotjenestene du kjører. OneUptime legger til en tjeneste første gang telemetrien dens kommer inn, og samler deretter loggene, sporene, målingene, unntakene, hendelsene og eierne dens på én side, slik at alle kan se hva en tjeneste gjør, hvem som eier den og hvordan den har det. Se [Hvilken skal jeg bruke?](/docs/introduction/which-one#monitorgruppe-tjeneste-eller-etikett) for å velge mellom en tjeneste, en monitorgruppe og en etikett.
 
 :::cards
 - [Slik kommer en tjeneste inn i katalogen](#slik-kommer-en-tjeneste-inn-i-katalogen): Dens `service.name`, ved første telemetri.
@@ -26,7 +26,7 @@ flowchart TB
 - **Navnet er tjenestens identitet.** Store og små bokstaver spiller ingen rolle i sammenligningen, så `Checkout-API` og `checkout-api` er én tjeneste. Et nytt `service.name` starter en ny tjeneste.
 - **Containere navngir seg selv.** Telemetri fra Docker- og Podman-agentene navngir en tjeneste etter containeren når den ikke har et `service.name`.
 - **En inntaksnøkkel kan bestemme tjenesten.** OpenTelemetry-data som sendes med en nøkkel med et **Festet tjenestenavn**, legges under det navnet, uansett hva `service.name` sier. Se [Inntaksnøkler](/docs/telemetry/ingestion-keys#lås-ned-en-nettlesernøkkel).
-- **Nettlesere og telefoner er ikke tjenester.** Telemetri fra en nettleser eller en mobilapp hører i stedet til en [RUM-applikasjon](/docs/rum/applications).
+- **Nettlesere og telefoner er ikke tjenester.** Telemetri fra en nettleser eller en mobilapp, og alt som sendes med en Nettleser- eller Mobil-nøkkel, hører i stedet til en [RUM-applikasjon](/docs/rum/applications).
 - **Etiketter kan følge med telemetrien.** Et ressursattributt med navnet `oneuptime.label.<name>` gir tjenesten etiketten `<name>:<value>`, for eksempel `oneuptime.label.team=payments` for `team:payments`.
 
 Hver gang telemetri kommer inn, flyttes tjenestens **Sist sett** frem, og detaljene oppdateres fra ressursattributtene som følger med:
@@ -43,7 +43,7 @@ Hver gang telemetri kommer inn, flyttes tjenestens **Sist sett** frem, og detalj
 ## Før du begynner
 
 - **Telemetri som kommer inn** med et `service.name`. Se [OpenTelemetry](/docs/telemetry/open-telemetry): `OTEL_SERVICE_NAME` setter det.
-- **En rolle som kan lese tjenester.** Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member eller Settings Viewer, eller en egendefinert rolle med tillatelsen Read Service. Å opprette, endre og slette tjenester krever Project Owner, Project Admin, Project Member, Settings Admin eller Settings Member, eller de tilsvarende tjenestetillatelsene.
+- **En rolle som kan lese tjenester.** Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser, Innstillingsadministrator, Innstillingsmedlem eller Innstillingsleser, eller en egendefinert rolle med tillatelsen Read Service. Å opprette, endre og slette tjenester krever Prosjekteier, Prosjektadministrator, Prosjektmedlem, Innstillingsadministrator eller Innstillingsmedlem, eller de tilsvarende tjenestetillatelsene.
 
 ## Finn en tjeneste
 
@@ -57,17 +57,22 @@ For å legge til en tjeneste før telemetrien dens kommer, for eksempel for å a
 
 ## Sidene til en tjeneste
 
-Sidemenyen til en tjeneste har fem seksjoner:
+Sidemenyen til en tjeneste har seks seksjoner:
 
 | Seksjon | Sider |
 | --- | --- |
-| **Grunnleggende** | **Oversikt**: forespørsler, feilrate og p95-latens fra spannene, diagrammer og detaljene. **Anbefalinger**: ferdige monitorer for tjenesten, valgt etter språket. **Eiere**: personene og teamene som har ansvaret for den. **Feed**: alt som har skjedd med den, fra hvordan den ble opprettet til hver endring siden. |
-| **Telemetri** | **Logger**, **Spor**, **Målinger**, **Ytelsesprofiler**, **Unntak** og **Source maps**, allerede filtrert til denne tjenesten. |
+| **Grunnleggende** | **Oversikt**: forespørsler, feilrate og p95-forsinkelse fra spans, diagrammer, kjøretidsutrullinger, katalogmetadata og detaljer. **Anbefalinger**: ferdige monitorer for tjenesten, valgt for språket dens. **Monitorer**: monitorene som overvåker denne tjenesten, der du kan koble til eksisterende monitorer eller opprette en ny forhåndskoblet her. **Avhengigheter**: oppstrøms kallere og nedstrøms tjenester, databaser og køer oppdaget fra telemetri. **SLOs**: SLO-ene som måler forespørslene dens, der du kan opprette en som allerede måler tjenesten. **Eiere**: personene og teamene som er ansvarlige for den. **Egendefinerte felt**: prosjektets egne egendefinerte metadatafelt på tjenesten. **Feed**: alt som har skjedd med den, fra hvordan den ble opprettet til hver endring siden. |
+| **Telemetri** | **Logger**, **Sikkerhetshendelser**, **Spor**, **Målinger**, **Profiler**, **Unntak** og **Source maps**, allerede filtrert til denne tjenesten. |
 | **Aktivitet** | **Hendelser**, **Varsler** og hendelser under **Planlagt vedlikehold** som berører den. |
-| **Utvikler** | **Terraform**, **API**, **CLI** og **AI-assistenter**: tjenesten styrt fra kode. Seksjonen er slått sammen fra start. |
+| **Sikkerhet** | **Datasikkerhet**: de sensitive dataene i tjenestens logger, spor og unntak, og hva som må rettes ([Sensitive data i telemetri](/docs/data-security/telemetry)). **Samsvar**: hvordan de dataene står mot hvert rammeverk, med en bryter som slår av et rammeverk eller et krav for denne tjenesten ([Samsvar i Datasikkerhet](/docs/data-security/compliance#på-siden-til-en-ressurs)). Seksjonen vises når Datasikkerhet har skannet tjenestens telemetri, og er slått sammen fra start. |
+| **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: tjenesten styrt fra kode. Seksjonen er slått sammen fra start. |
 | **Avansert** | **Innstillinger**, **Revisjonslogger** og **Slett tjeneste**. **Avansert** er lukket i starten: åpne den først. |
 
+Ved siden av navnet viser **Oversikt** for en tjeneste om telemetrien kommer: **Mottar data** så lenge noe har kommet de siste 30 minuttene, **Ingen nylige data** når ingenting kommer lenger, og **Venter på data** før den første telemetrien. En tjeneste som bare sender spans mens den behandler forespørsler, viser **Ingen nylige data** når ingen kaller den, så det alene er ikke en feil.
+
 Eiere betyr noe også utenfor siden: en rolle med omfanget Owned leser telemetrien til tjenestene som du eller teamene dine eier. Se [Telemetri](/docs/permissions/index#telemetri).
+
+**Oversikt** for en tjeneste har kortet **Brukes av**: monitorene som overvåker tjenesten, og SLO-ene som måler dem. Når du arkiverer eller sletter tjenesten, på sidene dens eller fra listen, sies de først. Det du ikke kan åpne, telles, men navngis ikke.
 
 ## Endre en tjeneste
 
@@ -78,11 +83,15 @@ Eiere betyr noe også utenfor siden: en rolle med omfanget Owned leser telemetri
 
 ### Gi den nytt navn eller beskriv den
 
-Under **Tjenestedetaljer** klikker du på **Rediger detaljer** for å endre **Navn**, **Beskrivelse** eller **Etiketter**. Navnet må fortsatt samsvare med `service.name` som telemetrien rapporterer: endre det også i OpenTelemetry-oppsettet ditt, ellers oppretter neste telemetri en ny tjeneste.
+Klikk på **Rediger detaljer** under **Tjenestedetaljer** for å endre **Visningsnavn**, **Beskrivelse**, **Tjenestenavn (service.name)** eller **Etiketter**. Telemetri matches etter **Tjenestenavn (service.name)**, så det er trygt å endre visningsnavnet og beholde eksisterende telemetri koblet til den samme tjenesten.
 
 ### Velg farge og teknologistabel
 
 Under **Tjenesteinnstillinger** klikker du på **Rediger innstillinger**. **Tjenestefarge** markerer tjenesten i diagrammer og lister; en ny tjeneste får sin egen. **Teknologistabel** er valgfri: la den stå tom for å vise språket som er oppdaget fra telemetrien.
+
+### Angi driftsmetadata
+
+Klikk på **Rediger driftsmetadata** under **Driftsmetadata** for å angi tjenestens **Tjenestenivå**, **Livssyklus**, **Standard vaktpolicy**, **Repositorium-URL** og **Primær runbook-URL**.
 :::
 
 Den samme siden har tjenestens oppbevaring, sammenfoldet under **Flere innstillinger**. Kortene **Oppbevaring av telemetridata** og **Oppbevaring etter telemetritype** oppbevarer telemetrien lenger eller kortere enn prosjektets standard oppbevaring. De er en del av [Enterprise Edition](/docs/self-hosted/enterprise) og av Scale-planen på OneUptime Cloud; uten dem viser siden hva de tilfører, og tjenesten beholder prosjektets oppbevaring.
@@ -112,11 +121,15 @@ Kontroller at telemetrien har et `service.name`. Telemetri fra en nettleser elle
 **Sist sett** oppdateres omtrent én gang i minuttet, ikke for hver batch, så den kan henge omtrent et minutt etter den levende telemetrien.
 :::
 
+:::details En tjeneste viser «Ingen nylige data»
+Ingenting har kommet fra den de siste 30 minuttene. Det er ventet for en tjeneste som bare sender telemetri mens den behandler forespørsler, når ingen kaller den. Hvis den burde behandle forespørsler, sjekk at den kjører, at OpenTelemetry-eksportøren når OneUptime, og at den fortsatt rapporterer samme `service.name`: et nytt navn starter en ny tjeneste.
+:::
+
 ## Neste steg
 
 :::cards
 - [Loggutforsker](/docs/telemetry/logs-explorer): Søk i loggene til en tjeneste.
 - [Sporutforsker](/docs/telemetry/traces-explorer): Følg forespørslene dens.
-- [Unntakssporing](/docs/telemetry/exceptions): Gå gjennom feilene den kaster.
+- [Unntak](/docs/telemetry/exceptions): Gå gjennom feilene den kaster.
 - [Etikett- og eierregler](/docs/configuration/label-and-owner-rules): Gi nye tjenester etiketter og eiere.
 :::

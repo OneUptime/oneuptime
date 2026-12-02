@@ -588,6 +588,8 @@ test.describe("while a page is open", () => {
     await page.goto("/accounts/login");
     await expect(page.getByTestId("email")).toBeVisible();
 
+    // Single sign-on is in More ways to sign in, folded on a first visit.
+    await page.getByTestId("more-ways-to-sign-in").click();
     await page.getByTestId("sso-login").click();
     await expect(page).toHaveURL(/\/accounts\/sso$/);
     await expectScheme(page, "dark");
@@ -636,7 +638,6 @@ const enterAuthenticatorCode: (page: Page) => Promise<void> = async (
   page: Page,
 ): Promise<void> => {
   await signInWithPassword(page);
-  await page.getByText("Phone").click();
   await page.getByTestId("code").fill("123456");
   await page.getByTestId("Sign in").click();
 };
@@ -651,7 +652,6 @@ const signUp: (page: Page) => Promise<void> = async (
   await page.getByTestId("email").fill("jane@gmail.com");
   await page.getByTestId("name").fill("Jane Doe");
   await page.getByTestId("password").fill("correct-horse-battery");
-  await page.getByTestId("confirmPassword").fill("correct-horse-battery");
   await page.getByTestId("Sign Up").click();
 };
 
@@ -673,6 +673,17 @@ const shown: (text: string) => (page: Page) => Promise<void> = (
 
 const PAGES: Array<PageVisit> = [
   { name: "sign-in", address: "/accounts/login", ready: visible("email") },
+  {
+    // More ways to sign in, opened: single sign-on and the passkey (#9023).
+    name: "sign-in-more-ways",
+    address: "/accounts/login",
+    ready: visible("email"),
+    steps: async (page: Page): Promise<void> => {
+      await page.getByTestId("more-ways-to-sign-in").click();
+      await expect(page.getByTestId("sso-login")).toBeVisible();
+      await expect(page.getByTestId("passkey-login")).toBeVisible();
+    },
+  },
   {
     // The edition pill's Learn more: what this server is, and what Enterprise adds.
     name: "edition-dialog",
@@ -707,8 +718,22 @@ const PAGES: Array<PageVisit> = [
     ready: visible("email"),
     steps: async (page: Page): Promise<void> => {
       await signInWithPassword(page);
-      await page.getByText("Phone").click();
       await expect(page.getByTestId("code")).toBeVisible();
+    },
+  },
+  /*
+   * A required enrolment (#9764): this browser can register a key, so the
+   * page first asks which second step to set up - the authenticator app
+   * picked - then draws the app's QR code and code, or the security key's
+   * one button.
+   */
+  {
+    name: "second-step-enrolment-choice",
+    address: "/accounts/login?signin=enrol",
+    ready: visible("email"),
+    steps: async (page: Page): Promise<void> => {
+      await signInWithPassword(page);
+      await expect(page.getByTestId("enrolment-choice")).toBeVisible();
     },
   },
   {
@@ -717,7 +742,19 @@ const PAGES: Array<PageVisit> = [
     ready: visible("email"),
     steps: async (page: Page): Promise<void> => {
       await signInWithPassword(page);
+      await page.getByTestId("enrolment-choice-continue").click();
       await expect(page.getByTestId("enrolment-code")).toBeVisible();
+    },
+  },
+  {
+    name: "second-step-enrolment-security-key",
+    address: "/accounts/login?signin=enrol",
+    ready: visible("email"),
+    steps: async (page: Page): Promise<void> => {
+      await signInWithPassword(page);
+      await page.getByRole("radio", { name: /Security key/ }).click();
+      await page.getByTestId("enrolment-choice-continue").click();
+      await expect(page.getByTestId("enrolment-security-key")).toBeVisible();
     },
   },
   {
@@ -1218,8 +1255,8 @@ test.describe("what a dark page draws quietly", () => {
       .locator("footer")
       .evaluate((footer: Element): { picker: number; contact: number } => {
         const picker: Element = footer.querySelector(
-          "#accounts-language-switcher",
-        )!.parentElement!;
+          '[data-testid="language-picker"]',
+        )!;
         const icon: DOMRect = picker.firstElementChild!.getBoundingClientRect();
         const select: DOMRect =
           picker.lastElementChild!.getBoundingClientRect();

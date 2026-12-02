@@ -1,6 +1,9 @@
+import DetectionRuleRetentionWarning from "./Retention/DetectionRuleRetentionWarning";
 import DetectionRuleSummary, {
   DetectionRuleTypeLabel,
 } from "./DetectionRuleSummary";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   ADDED,
   ADDED_AS,
@@ -20,6 +23,13 @@ import {
   getDataSourceDetail,
 } from "./RuleLibraryCopy";
 import RuleLibraryDataStatus from "./RuleLibraryDataStatus";
+import DetectionRuleResponseStepsList from "./ResponseSteps/DetectionRuleResponseStepsList";
+import {
+  RESPONSE_STEPS_LIBRARY_NOTE,
+  RESPONSE_STEPS_TITLE,
+} from "./ResponseSteps/DetectionRuleResponseStepsCopy";
+import { getDetectionRuleLibraryResponseSteps } from "Common/Types/SecurityEvent/DetectionRuleLibraryResponseSteps";
+import { DetectionRuleResponseStep } from "Common/Types/SecurityEvent/DetectionRuleResponseSteps";
 import { LibraryRuleDataStatus, LibraryRuleView } from "./RuleLibraryUtil";
 import SecurityEventSeverityPill from "./SecurityEventSeverityPill";
 import { getMitreAttackUrl } from "../SecurityCase/MitreAttackLinks";
@@ -48,9 +58,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * stays where the reader left it): what it finds and how severe that is,
  * the events it reads and whether the project sends them - and, when it
  * does not, how to start - how it runs, the ATT&CK tactics and techniques
- * it is tagged with (each a link to its page on attack.mitre.org) and its
- * Sigma rule, to read or copy. Add Rule in the footer adds it; a rule the
- * project has already says so, and whether it is on.
+ * it is tagged with (each a link to its page on attack.mitre.org), what to
+ * do when it opens a case - the response steps it comes with (#9621) - and
+ * its Sigma rule, to read or copy. Add Rule in the footer adds it; a rule
+ * the project has already says so, and whether it is on.
  */
 
 export const RULE_LIBRARY_PANEL_TEST_ID: string = "rule-library-details";
@@ -189,6 +200,9 @@ const RuleLibraryRulePanel: FunctionComponent<ComponentProps> = (
       return Boolean(tactic);
     });
 
+  const responseSteps: Array<DetectionRuleResponseStep> =
+    getDetectionRuleLibraryResponseSteps(entry.id);
+
   const isNotReceived: boolean =
     view.dataStatus === LibraryRuleDataStatus.NotReceived;
   const dataSourceDetail: string | null = getDataSourceDetail(entry);
@@ -267,10 +281,11 @@ const RuleLibraryRulePanel: FunctionComponent<ComponentProps> = (
         <div className="flex flex-wrap items-center gap-2">
           <SecurityEventSeverityPill severityName={view.severity} />
           {view.isRecommended ? (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-700">
-              <Icon icon={IconProp.Star} className="h-3 w-3" />
-              {translator.translateText(RECOMMENDED)}
-            </span>
+            <Pill
+              text={RECOMMENDED}
+              tone={PillTone.Info}
+              icon={IconProp.Star}
+            />
           ) : (
             <></>
           )}
@@ -386,6 +401,11 @@ const RuleLibraryRulePanel: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            {/*
+             * A window longer than the project keeps its security events
+             * (#10432), said before the rule is added.
+             */}
+            <DetectionRuleRetentionWarning shape={view.shape} />
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
               {facts.map(
                 (fact: {
@@ -412,6 +432,20 @@ const RuleLibraryRulePanel: FunctionComponent<ComponentProps> = (
             </dl>
           </div>
         </section>
+
+        {responseSteps.length > 0 ? (
+          <section data-testid="rule-library-details-response-steps">
+            <SectionTitle text={RESPONSE_STEPS_TITLE} />
+            <p className="mt-1 text-sm text-gray-500">
+              {translator.translateText(RESPONSE_STEPS_LIBRARY_NOTE)}
+            </p>
+            <div className="mt-2">
+              <DetectionRuleResponseStepsList steps={responseSteps} />
+            </div>
+          </section>
+        ) : (
+          <></>
+        )}
 
         {tactics.length > 0 || view.attack.techniqueIds.length > 0 ? (
           <section data-testid="rule-library-details-attack">

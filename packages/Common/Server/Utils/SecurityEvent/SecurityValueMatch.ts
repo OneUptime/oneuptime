@@ -24,8 +24,25 @@ import {
 
 export const SECURITY_VALUE_WILDCARD: string = "*";
 
+/*
+ * A value a team wrote down - a rule exception's user, host or path, a
+ * watchlist's pattern or address range, a rule's CIDR range - kept out of
+ * the query's plan whatever it holds (issues #11622, #11623). ClickHouse
+ * folds hex into the text it decodes to, prints the planned condition at
+ * Trace or Debug (issue #10571), and sends each shard of a Distributed
+ * table the query with that text in it, which the shard writes down in its
+ * system.query_log: a person's address or user name would be there for
+ * weeks. Every comparison here reads the value through lowerUTF8 or
+ * isIPAddressInRange, which no index reads, and isIPAddressInRange still
+ * takes it as one constant: the same rows, bytes and time (measured on
+ * ClickHouse 24.8 and 26.7).
+ */
 export function textParam(value: string): Statement {
-  return SQL`${{ type: TableColumnType.Text, value }}`;
+  return SQL`${{
+    type: TableColumnType.Text,
+    value,
+    keepOutOfPlan: true,
+  }}`;
 }
 
 /*

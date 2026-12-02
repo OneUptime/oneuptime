@@ -12,9 +12,13 @@ import fs from "fs";
 import path from "path";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
+import GlobalConfigUtil from "../../../UI/Utils/GlobalConfig";
 import Navigation from "../../../UI/Utils/Navigation";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import "../../../../App/FeatureSet/Accounts/src/Utils/i18n";
-import ForgotPasswordPage from "../../../../App/FeatureSet/Accounts/src/Pages/ForgotPassword";
+import ForgotPasswordPage, {
+  FORGOT_PASSWORD_CANNOT_EMAIL_TEST_ID,
+} from "../../../../App/FeatureSet/Accounts/src/Pages/ForgotPassword";
 import en from "../../../../App/FeatureSet/Accounts/src/Locales/en.json";
 
 jest.mock("../../../UI/Config", () => {
@@ -41,7 +45,8 @@ jest.mock("../../../UI/Config", () => {
  *   - A verification link that failed ended "Return to sign in? Sign in.".
  *     It now asks "Already verified your email?" - an earlier click on the
  *     same link may well have verified it - in each language's own words,
- *     the ones the "check your email" screen already used.
+ *     the ones the "check your email" screen used then (it asks "Ready to
+ *     sign in?" since #9816, for every address that signs up).
  *
  * And every "question? Link." line, in all 17 languages, says something in
  * its question that its link does not.
@@ -115,8 +120,8 @@ const WAY_BACK_LINES: Array<[string, string]> = [
 ];
 
 describe("every 'question? Link.' line says something in its question that its link does not", () => {
-  test("in all 17 languages", () => {
-    expect(LANGUAGES).toHaveLength(17);
+  test("in all 18 languages", () => {
+    expect(LANGUAGES).toHaveLength(18);
   });
 
   test.each(LANGUAGES)("%s", (language: string) => {
@@ -140,17 +145,35 @@ describe("every 'question? Link.' line says something in its question that its l
     expect(words("Return to sign in?").includes(words("Sign in."))).toBe(true);
   });
 
-  test("a failed verification link asks the 'check your email' screen's question, in every language", () => {
+  /*
+   * The two screens asked one question until #9816. Since then every
+   * sign-up sees the "check your email" screen - whether its address was
+   * new, already had an account, or had an invitation waiting - so that
+   * screen asks a question true for all of them, "Ready to sign in?", and
+   * its link says "Go to sign in". A failed verification link still asks
+   * whether an earlier click verified the address.
+   */
+  test("a failed verification link asks whether an earlier click verified the address", () => {
+    expect(text(en as Json, "verifyEmail.alreadyVerifiedPrompt")).toBe(
+      "Already verified your email?",
+    );
+  });
+
+  test("the 'check your email' screen asks a question true for every address that signed up (#9816)", () => {
+    expect(text(en as Json, "register.verifyEmailAlreadyVerifiedPrompt")).toBe(
+      "Ready to sign in?",
+    );
+
     for (const language of LANGUAGES) {
       const data: Json = locale(language);
 
+      // Its own words in every language, never the failed link's.
       expect({
         language,
-        prompt: text(data, "verifyEmail.alreadyVerifiedPrompt"),
-      }).toEqual({
-        language,
-        prompt: text(data, "register.verifyEmailAlreadyVerifiedPrompt"),
-      });
+        differs:
+          text(data, "register.verifyEmailAlreadyVerifiedPrompt") !==
+          text(data, "verifyEmail.alreadyVerifiedPrompt"),
+      }).toEqual({ language, differs: true });
     }
   });
 
@@ -173,6 +196,13 @@ describe("every 'question? Link.' line says something in its question that its l
   });
 });
 
+/*
+ * The forgot password page asks the server whether it can send email
+ * (GET /global-config/vars, through GlobalConfigUtil.fetchVars), and draws
+ * its form or, where it cannot, says so in the form's place (#8837). Each
+ * test answers that read itself: a suite that leaves it to the network has
+ * it refused (Tests/Helpers/RealNetworkRequests.ts) and fails.
+ */
 describe("the forgot password page", () => {
   beforeEach(() => {
     jest.spyOn(Navigation, "navigate").mockImplementation(() => {
@@ -185,7 +215,10 @@ describe("the forgot password page", () => {
     jest.restoreAllMocks();
   });
 
-  test("has one way back to sign in, under its card", async () => {
+  // Draws the page on a server that can, or cannot, send email.
+  async function draw(canSendEmail: boolean): Promise<void> {
+    standInForGlobalConfig({ canSendEmail });
+
     await act(async () => {
       render(
         <MemoryRouter>
@@ -193,7 +226,10 @@ describe("the forgot password page", () => {
         </MemoryRouter>,
       );
     });
+  }
 
+  // The page's one link to sign in, on the line under the card, whichever the server's answer.
+  function expectOneWayBack(): void {
     const toSignIn: Array<HTMLElement> = screen
       .getAllByRole("link")
       .filter((link: HTMLElement): boolean => {
@@ -208,6 +244,15 @@ describe("the forgot password page", () => {
       `${en.forgotPassword.rememberPasswordPrompt} ${en.forgotPassword.loginLink}`,
     );
     expect(within(line).getByRole("link")).toBe(toSignIn[0]);
+  }
+
+  test("has one way back to sign in, under its card, where the server can send email", async () => {
+    await draw(true);
+
+    expectOneWayBack();
+    expect(
+      screen.queryByTestId(FORGOT_PASSWORD_CANNOT_EMAIL_TEST_ID),
+    ).toBeNull();
 
     // The card holds the email field and its button, and no link.
     const card: HTMLElement = screen.getByTestId("forgot-password-card");
@@ -219,4 +264,27 @@ describe("the forgot password page", () => {
     ).toBeInTheDocument();
     expect(within(card).queryAllByRole("link")).toEqual([]);
   });
+
+  test("keeps its one way back where the server cannot send email, which it says in the card's place", async () => {
+    await draw(false);
+
+    expectOneWayBack();
+    expect(screen.queryByTestId("forgot-password-card")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(
+      screen.getByTestId(FORGOT_PASSWORD_CANNOT_EMAIL_TEST_ID),
+    ).toHaveTextContent(en.forgotPassword.cannotEmail);
+  });
+
+  test.each([
+    ["can", true],
+    ["cannot", false],
+  ])(
+    "asks the suite, not the network, whether the server %s send email (control)",
+    async (_can: string, canSendEmail: boolean) => {
+      await draw(canSendEmail);
+
+      expect(GlobalConfigUtil.fetchVars).toHaveBeenCalled();
+    },
+  );
 });

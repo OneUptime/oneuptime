@@ -20,11 +20,14 @@ import CloudResourceGroups from "./CloudResourceGroups";
 import {
   CloudTemplate,
   CloudWords,
+  drawCloudFailureDetails,
   drawCloudTemplate,
   getCloudCostWords,
   getCloudTestWords,
   getResourceCountWords,
 } from "./CloudConnectionWords";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
 
 /*
  * "Test connection": sign in with the settings as they are, and count a
@@ -144,7 +147,7 @@ export const CloudConnectionTestAnswer: FunctionComponent<
         data-testid="cloud-connection-test-error"
         className="rounded-md bg-red-50 p-3 text-sm text-red-800 ring-1 ring-inset ring-red-200"
       >
-        {props.state.message}
+        <ErrorInSentence message={props.state.message} showWhereToLook={true} />
       </div>
     );
   }
@@ -233,18 +236,16 @@ export const CloudConnectionTestAnswer: FunctionComponent<
         <></>
       )}
 
+      {/*
+       * The cloud's own answer, folded under Details with its copy button
+       * (#7268): what went wrong and what to do are the words above.
+       */}
       {words.details ? (
-        <div className="ml-6 mt-3">
-          <div className="text-xs font-medium text-gray-500">
-            {translator.translateText("Details")}
-          </div>
-          <div
-            className="mt-1 max-h-40 overflow-y-auto break-words rounded-md bg-white px-3 py-2 font-mono text-xs text-gray-700 ring-1 ring-inset ring-gray-200"
-            data-testid="cloud-connection-test-details"
-          >
-            {words.details}
-          </div>
-        </div>
+        <OtherSystemDetails
+          details={drawCloudFailureDetails(translator, words.details)}
+          className="ml-6 mt-3"
+          dataTestId="cloud-connection-test-details"
+        />
       ) : (
         <></>
       )}

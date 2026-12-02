@@ -423,6 +423,28 @@ describe("ResourceAiAccessService.buildStatus", () => {
   );
 
   /*
+   * The setting is LLM Providers (#6738): the gap names it so, for API
+   * readers and a Dashboard that does not word the gap itself - never an
+   * "AI provider", which no page is called.
+   */
+  it("names an LLM provider and the LLM Providers page when there is none, never an AI provider", () => {
+    const status: ResourceAiAccessStatus = build(row(), agentRow(), {
+      ...READY_GATES,
+      hasLlmProvider: false,
+    });
+
+    expect(gap(status, "llm_provider_missing").title).toBe(
+      "No LLM provider is configured",
+    );
+    expect(gap(status, "llm_provider_missing").nextStep).toBe(
+      "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits).",
+    );
+    expect(JSON.stringify(gap(status, "llm_provider_missing"))).not.toMatch(
+      /\bAI providers?\b/i,
+    );
+  });
+
+  /*
    * Enable AI is the project's only AI switch. The "Enable auto-remediation"
    * switch it replaced had a gap of its own
    * (auto_remediation_disabled_for_project), retired with it: with AI on a
@@ -1007,6 +1029,7 @@ describe("ResourceAiAccessService.getResourcesForSubject", () => {
         "podmanHosts",
         "proxmoxClusters",
         "vmwareVCenters",
+        "xcpNgPools",
       ].sort(),
     );
     expect(alertFind).not.toHaveBeenCalled();
@@ -1392,7 +1415,12 @@ describe("ResourceAiAccessService.recordCommandOutcome", () => {
       update.mock.calls[0]![0] as { data: Record<string, unknown> }
     ).data;
 
-    expect((data["aiAccessLastError"] as string).length).toBe(2000);
+    /*
+     * Capped at what the column takes (LongText, 500). It was cut at 2000,
+     * which the service's own length check refused whole above 500 - so a
+     * long error was never recorded, and the page kept the one before it.
+     */
+    expect((data["aiAccessLastError"] as string).length).toBe(500);
     expect(data["aiAccessLastVerifiedAt"]).toBeUndefined();
   });
 

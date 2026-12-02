@@ -1,5 +1,10 @@
+import { ReceivesIngressTraffic } from "../EnvironmentConfig";
+import Redis, { ClientType } from "../Infrastructure/Redis";
 import IO, { Socket, SocketServer } from "../Infrastructure/SocketIO";
-import logger, { LogAttributes } from "./Logger";
+import { SOCKET_IO_CLUSTER_CHANNEL } from "../Infrastructure/SocketIOCluster";
+import logger, { EXTERNAL_FAULT, LogAttributes } from "./Logger";
+import AppMetrics from "./Telemetry/AppMetrics";
+import TelemetryContext from "./Telemetry/TelemetryContext";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseType from "../../Types/BaseDatabase/DatabaseType";
@@ -36,12 +41,16 @@ import RealtimeJoinAccess, {
 } from "./Realtime/RealtimeJoinAccess";
 import RealtimeSessions, {
   RealtimeSocketSession,
+  SESSION_OF_SOCKET_KEY,
 } from "./Realtime/RealtimeSessions";
 import RealtimeAccessChanges from "./Realtime/RealtimeAccessChanges";
+import RealtimeMetrics, {
+  BeforeWriteDecisionOutcome,
+} from "./Realtime/RealtimeMetrics";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import { SessionLengths } from "../../Types/UserSession/SessionLength";
 
-// What became of one ListenToModelEvent request.
+// What became of one ListenToModelEvent (or ListenToProjectUsage) request.
 export enum ListenToModelEventOutcome {
   Joined = "Joined",
   /*
@@ -85,6 +94,49 @@ interface ListeningSocket {
   rooms: Set<string>;
   data: unknown;
 }
+
+// What a refused join sends back: the refused request, its project named.
+type RefusedJoin = ListenToModelEventJSON | { tenantId: string };
+
+/*
+ * One socket another server holds, as it answers who listens to some rooms
+ * (#8662): its id, the rooms asked about that it is in, and the session it
+ * hears with - nothing of its handshake (cookies, tokens, headers).
+ */
+interface RemoteListener {
+  id: string;
+  rooms: Array<string>;
+  session: RealtimeSocketSession;
+}
+
+/*
+ * The server-side event one App server asks the others with: which of
+ * their sockets listen to these rooms (Realtime.fetchListeningSockets).
+ */
+export const LISTENERS_REQUEST_EVENT: string = "oneuptime:realtime:listeners";
+
+/*
+ * Who hears that what a project uses changed (#8626): everyone who reads
+ * in the project - a member, a server admin - as their reader is built
+ * when it happens (RealtimeReaders: a former member, or a blocked person,
+ * reads nothing there). The event carries no record and no value, only
+ * "ask again": what each page then shows comes from its own request for
+ * the project's products, which the API checks as always.
+ */
+const PROJECT_USAGE_LISTENERS: RealtimeReadAccess = {
+  answersWithoutReading: true,
+  readsEveryRecord: async (): Promise<boolean> => {
+    return true;
+  },
+  getReadableIds: async (
+    _reader: RealtimeReader,
+    modelIds: Array<ObjectID>,
+  ): Promise<Array<string>> => {
+    return modelIds.map((modelId: ObjectID): string => {
+      return modelId.toString();
+    });
+  },
+};
 
 export default abstract class Realtime {
   private static socketServer: SocketServer | null = null;
@@ -137,6 +189,35 @@ export default abstract class Realtime {
   // How many sockets a change of sign-in rules asks again at once.
   public static readonly RECHECK_CONCURRENCY: number = 20;
 
+  /*
+   * The most rooms one server asks the others about at once: a batch's
+   * model room and its records' own rooms (MAX_EVENTS_PER_DELIVERY).
+   */
+  public static readonly MAX_ROOMS_PER_LISTENERS_REQUEST: number = 500;
+
+  /*
+   * How long a delivery waits for the other servers to say who listens.
+   * A server that has gone without a word is let go within the cluster's
+   * heartbeat timeout; until then the others' answers are taken as they
+   * came, and the delivery goes ahead with them.
+   */
+  public static readonly LISTENERS_WAIT_IN_MS: number = 5_000;
+
+  /*
+   * Active (tenantId, tableName) room presence tracked in Redis per ingress
+   * pod so writers short-circuit cluster listener-discovery RPCs whenever 0
+   * remote browsers are listening to that model in that project.
+   */
+  public static readonly ACTIVE_ROOM_PRESENCE_TTL_SECONDS: number = 120;
+  private static readonly ACTIVE_ROOM_REFRESH_INTERVAL_MS: number = 45_000;
+  private static activeRoomScopeCounts: Map<string, number> = new Map<
+    string,
+    number
+  >();
+  private static activeRoomRefreshTimer: ReturnType<typeof setInterval> | null =
+    null;
+  private static fallbackPresencePodId: string = ObjectID.generate().toString();
+
   public static isInitialized(): boolean {
     logger.debug("Checking if socket server is initialized");
     const isInitialized: boolean = this.socketServer !== null;
@@ -154,9 +235,12 @@ export default abstract class Realtime {
       /*
        * Access changes made on other servers - a sign-out, a block, a
        * permission taken away - reach the sockets of this one at once.
-       * Never throws; without the channel they arrive as entries run out.
+       * Non-ingress pods (Workers, TelemetryWriters) never hold browser sockets,
+       * so skipping the subscription saves a Valkey subscriber connection per pod.
        */
-      void RealtimeAccessChanges.listen();
+      if (ReceivesIngressTraffic) {
+        void RealtimeAccessChanges.listen();
+      }
 
       /*
        * A project's sign-in rules changed (it now requires SSO, or another
@@ -191,6 +275,57 @@ export default abstract class Realtime {
         });
       });
 
+      /*
+       * What a project uses changed, here or on another server
+       * (ProjectUsageCache): the pages this one holds in the project hear
+       * it, and ask for its products again.
+       */
+      RealtimeAccessChanges.onProjectUsageChanged((projectId: string): void => {
+        Realtime.deliverProjectUsageChanged(projectId).catch((err: unknown) => {
+          logger.error(err);
+        });
+      });
+
+      /*
+       * Another App server asks which of this one's sockets listen to some
+       * rooms (#8662): a record was written there, and who may hear it is
+       * decided there, for every server's listeners at once.
+       */
+      this.socketServer!.on(
+        LISTENERS_REQUEST_EVENT,
+        (request: unknown, answer: unknown): void => {
+          Realtime.answerListenersRequest(request, answer).catch(
+            (err: unknown) => {
+              logger.error(err);
+            },
+          );
+        },
+      );
+
+      this.attachActiveRoomPresenceTracking();
+
+      if (typeof AppMetrics.registerRealtimeGauges === "function") {
+        AppMetrics.registerRealtimeGauges(() => {
+          let pendingEvents: number = 0;
+          for (const pending of this.pendingEvents.values()) {
+            pendingEvents += pending.events.length;
+          }
+          const engine: { clientsCount?: number } | undefined = (
+            this.socketServer as unknown as {
+              engine?: { clientsCount?: number } | undefined;
+            }
+          )?.engine;
+          return {
+            connections:
+              typeof engine?.clientsCount === "number"
+                ? engine.clientsCount
+                : 0,
+            rooms: this.activeRoomScopeCounts.size,
+            pendingEvents,
+          };
+        });
+      }
+
       this.socketServer!.on("connection", (socket: Socket) => {
         logger.debug("New socket connection established");
 
@@ -203,6 +338,14 @@ export default abstract class Realtime {
          */
         socket.on(EventName.ListenToModalEvent, (data: JSONObject): void => {
           Realtime.handleListenToModelEventRequest(socket, data).catch(
+            (err: unknown) => {
+              logger.error(err);
+            },
+          );
+        });
+
+        socket.on(EventName.ListenToProjectUsage, (data: JSONObject): void => {
+          Realtime.handleListenToProjectUsageRequest(socket, data).catch(
             (err: unknown) => {
               logger.error(err);
             },
@@ -233,12 +376,16 @@ export default abstract class Realtime {
     try {
       request = Realtime.parseListenToModelEventRequest(data);
     } catch (err) {
-      logger.error(err);
+      logger.error(err, EXTERNAL_FAULT);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.InvalidRequest);
       return ListenToModelEventOutcome.InvalidRequest;
     }
 
     try {
-      return await Realtime.listenToModelEvent(socket, request);
+      const outcome: ListenToModelEventOutcome =
+        await Realtime.listenToModelEvent(socket, request);
+      RealtimeMetrics.recordJoin(outcome);
+      return outcome;
     } catch (err) {
       // A permission-cache (Redis) failure, say. The room is not joined.
       const failureLogAttributes: LogAttributes = {
@@ -246,6 +393,42 @@ export default abstract class Realtime {
       };
 
       logger.error(err, failureLogAttributes);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
+      return ListenToModelEventOutcome.Failed;
+    }
+  }
+
+  /*
+   * One ListenToProjectUsage from a client (#8626), start to finish: the
+   * project's usage room, joined as a model's room is. Never throws, as
+   * handleListenToModelEventRequest does not.
+   */
+  @CaptureSpan()
+  public static async handleListenToProjectUsageRequest(
+    socket: Socket,
+    data: JSONObject,
+  ): Promise<ListenToModelEventOutcome> {
+    const tenantId: unknown =
+      data && typeof data === "object" ? data["tenantId"] : undefined;
+
+    if (typeof tenantId !== "string" || !ObjectID.isValidUUID(tenantId)) {
+      logger.error(
+        "ListenToProjectUsage tenantId is not an id",
+        EXTERNAL_FAULT,
+      );
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.InvalidRequest);
+      return ListenToModelEventOutcome.InvalidRequest;
+    }
+
+    try {
+      const outcome: ListenToModelEventOutcome =
+        await Realtime.listenToProjectUsage(socket, tenantId);
+      RealtimeMetrics.recordJoin(outcome);
+      return outcome;
+    } catch (err) {
+      // A permission-cache (Redis) failure, say. The room is not joined.
+      logger.error(err, { projectId: tenantId } as LogAttributes);
+      RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
       return ListenToModelEventOutcome.Failed;
     }
   }
@@ -254,11 +437,12 @@ export default abstract class Realtime {
     data: JSONObject,
   ): ListenToModelEventJSON {
     if (!data || typeof data !== "object") {
-      logger.error("ListenToModelEvent data is not an object");
+      logger.error("ListenToModelEvent data is not an object", EXTERNAL_FAULT);
       throw new BadDataException("ListenToModelEvent data is not an object");
     }
 
     const socketLogAttributes: LogAttributes = {
+      ...EXTERNAL_FAULT,
       projectId: data["tenantId"]?.toString(),
     };
 
@@ -318,7 +502,7 @@ export default abstract class Realtime {
    */
   private static rejectForMissingAuthentication(
     socket: Socket,
-    data: ListenToModelEventJSON,
+    data: RefusedJoin,
     reason: string,
     listenLogAttributes: LogAttributes,
   ): ListenToModelEventOutcome {
@@ -339,7 +523,7 @@ export default abstract class Realtime {
    */
   private static rejectForMissingSsoSignIn(
     socket: Socket,
-    data: ListenToModelEventJSON,
+    data: RefusedJoin,
     listenLogAttributes: LogAttributes,
   ): ListenToModelEventOutcome {
     logger.debug(
@@ -395,6 +579,109 @@ export default abstract class Realtime {
       data.tenantId,
     );
 
+    return await this.admitToRoom(socket, {
+      decision: decision,
+      refused: data,
+      /*
+       * A record's own room when the page asked for one record, else the
+       * model's room for that kind of change.
+       */
+      roomId: data.modelId
+        ? RealtimeUtil.getRecordRoomId(
+            data.tenantId,
+            data.modelName,
+            data.modelId,
+          )
+        : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType),
+      /*
+       * The model's own read: a server admin's reads pass it; anyone else
+       * needs read access to that kind of record in the project.
+       */
+      mayHear: (
+        session: RealtimeSocketSession,
+        tenantPermission: UserTenantAccessPermission | null,
+      ): boolean => {
+        return (
+          session.isMasterAdmin ||
+          Boolean(
+            tenantPermission &&
+              this.hasPermissionsByModelName(tenantPermission, data.modelName),
+          )
+        );
+      },
+      logAttributes: listenLogAttributes,
+    });
+  }
+
+  /*
+   * A project's usage room (#8626), asked as a model's room is
+   * (RealtimeJoinAccess): an API request of the same session would be let
+   * into the project - a member, or a server admin - with its Require SSO
+   * rule, and the session lasts. No model's read is asked: what is heard
+   * there is only that what the project uses changed, and every member's
+   * products menu asks for the project's products.
+   */
+  @CaptureSpan()
+  public static async listenToProjectUsage(
+    socket: Socket,
+    tenantId: string,
+  ): Promise<ListenToModelEventOutcome> {
+    const listenLogAttributes: LogAttributes = { projectId: tenantId };
+
+    if (!this.socketServer) {
+      await this.init();
+    }
+
+    // Its session has ended: the handshake is spent, so the client must reconnect.
+    if (RealtimeSessions.hasEnded(socket)) {
+      return this.rejectForMissingAuthentication(
+        socket,
+        { tenantId: tenantId },
+        "The session this socket joined with has ended",
+        listenLogAttributes,
+      );
+    }
+
+    const decision: RealtimeJoinDecision = await RealtimeJoinAccess.decide(
+      socket,
+      tenantId,
+    );
+
+    return await this.admitToRoom(socket, {
+      decision: decision,
+      refused: { tenantId: tenantId },
+      roomId: RealtimeUtil.getProjectUsageRoomId(tenantId),
+      mayHear: (): boolean => {
+        return true;
+      },
+      logAttributes: listenLogAttributes,
+    });
+  }
+
+  /*
+   * A join, once RealtimeJoinAccess has decided it: refused as it says
+   * (AuthenticationRequired and SsoAuthorizationRequired tell the client,
+   * with the refused request), then what the room itself asks (`mayHear`),
+   * then the room joined with the session kept on the socket
+   * (RealtimeSessions) - unless the session ended meanwhile. The socket
+   * hears there while that session lasts.
+   */
+  private static async admitToRoom(
+    socket: Socket,
+    data: {
+      decision: RealtimeJoinDecision;
+      refused: RefusedJoin;
+      roomId: string;
+      mayHear: (
+        session: RealtimeSocketSession,
+        tenantPermission: UserTenantAccessPermission | null,
+      ) => boolean;
+      logAttributes: LogAttributes;
+    },
+  ): Promise<ListenToModelEventOutcome> {
+    const decision: RealtimeJoinDecision = data.decision;
+    const listenLogAttributes: LogAttributes = data.logAttributes;
+
     if (!decision.allowed) {
       if (decision.refusal === RealtimeJoinRefusal.AuthenticationRequired) {
         /*
@@ -405,7 +692,7 @@ export default abstract class Realtime {
          */
         return this.rejectForMissingAuthentication(
           socket,
-          data,
+          data.refused,
           "The socket has no usable session",
           listenLogAttributes,
         );
@@ -414,7 +701,7 @@ export default abstract class Realtime {
       if (decision.refusal === RealtimeJoinRefusal.SsoRequired) {
         return this.rejectForMissingSsoSignIn(
           socket,
-          data,
+          data.refused,
           listenLogAttributes,
         );
       }
@@ -433,20 +720,7 @@ export default abstract class Realtime {
 
     const session: RealtimeSocketSession = decision.session;
 
-    /*
-     * The model's own read: a server admin's reads pass it; anyone else
-     * needs read access to that kind of record in the project.
-     */
-    if (
-      !session.isMasterAdmin &&
-      !(
-        decision.tenantPermission &&
-        this.hasPermissionsByModelName(
-          decision.tenantPermission,
-          data.modelName,
-        )
-      )
-    ) {
+    if (!data.mayHear(session, decision.tenantPermission)) {
       logger.debug(
         "User does not have access to this model, aborting joining room",
         listenLogAttributes,
@@ -470,7 +744,7 @@ export default abstract class Realtime {
     ) {
       return this.rejectForMissingAuthentication(
         socket,
-        data,
+        data.refused,
         "The session this socket joined with has ended",
         listenLogAttributes,
       );
@@ -483,25 +757,13 @@ export default abstract class Realtime {
      */
     RealtimeSessions.begin(socket, session);
 
-    /*
-     * A record's own room when the page asked for one record, else the
-     * model's room for that kind of change.
-     */
-    const roomId: string = data.modelId
-      ? RealtimeUtil.getRecordRoomId(
-          data.tenantId,
-          data.modelName,
-          data.modelId,
-        )
-      : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType);
+    logger.debug(`Joining room with ID: ${data.roomId}`, listenLogAttributes);
 
-    logger.debug(`Joining room with ID: ${roomId}`, listenLogAttributes);
-
-    await socket.join(roomId);
+    await socket.join(data.roomId);
 
     // Ended while it joined: it leaves again, as every room of an ended session does.
     if (RealtimeSessions.hasEnded(socket)) {
-      await socket.leave(roomId);
+      await socket.leave(data.roomId);
       return ListenToModelEventOutcome.AuthenticationRequired;
     }
 
@@ -566,8 +828,9 @@ export default abstract class Realtime {
       ? normalizeRealtimeId(projectId)
       : undefined;
 
+    // This server's own sockets: every server asks its own again.
     const sockets: Array<Socket> = (
-      (await this.socketServer.fetchSockets()) as unknown as Array<Socket>
+      (await this.socketServer.local.fetchSockets()) as unknown as Array<Socket>
     ).filter((socket: Socket): boolean => {
       // A socket with no session has joined nothing, or has already ended.
       return RealtimeSessions.getSession(socket) !== null;
@@ -802,16 +1065,20 @@ export default abstract class Realtime {
       return NO_READER_ACCESS;
     }
 
+    const startedAt: number = Date.now();
     const deadlineMs: number =
-      Date.now() + this.BEFORE_WRITE_DECISION_TIMEOUT_IN_MS;
+      startedAt + this.BEFORE_WRITE_DECISION_TIMEOUT_IN_MS;
+    const eventType: ModelEventType = data.eventType || ModelEventType.Delete;
     let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    // How the decision ended, for what the write waited (RealtimeMetrics).
+    let outcome: BeforeWriteDecisionOutcome = BeforeWriteDecisionOutcome.Failed;
 
     try {
       const readable: Map<string, Set<string>> | null = await Promise.race([
         this.decideReadableBeforeWrite({
           tenantId: tenantId,
           tableName: tableName,
-          eventType: data.eventType || ModelEventType.Delete,
+          eventType: eventType,
           modelIds: data.modelIds.map((id: ObjectID): string => {
             return id.toString();
           }),
@@ -827,6 +1094,7 @@ export default abstract class Realtime {
       ]);
 
       if (!readable) {
+        outcome = BeforeWriteDecisionOutcome.TimedOut;
         logger.warn(
           `Realtime: who could read these ${tableName} records before the write could not be decided in time; the write goes ahead without it.`,
           { projectId: tenantId } as LogAttributes,
@@ -841,8 +1109,11 @@ export default abstract class Realtime {
       );
 
       if (!anyoneReads) {
+        outcome = BeforeWriteDecisionOutcome.NobodyCouldRead;
         return NO_READER_ACCESS;
       }
+
+      outcome = BeforeWriteDecisionOutcome.SomeoneCouldRead;
 
       return {
         answersWithoutReading: true,
@@ -877,6 +1148,14 @@ export default abstract class Realtime {
       if (timer) {
         clearTimeout(timer);
       }
+
+      // What the write waited for, before it was made.
+      RealtimeMetrics.recordBeforeWriteDecision({
+        tableName: tableName,
+        eventType: eventType,
+        outcome: outcome,
+        durationInMs: Date.now() - startedAt,
+      });
     }
   }
 
@@ -890,16 +1169,24 @@ export default abstract class Realtime {
     onlyFor?: ((reader: RealtimeReader) => Promise<boolean>) | undefined;
     deadlineMs: number;
   }): Promise<Map<string, Set<string>>> {
-    const listening: Array<ListeningSocket> = await this.fetchListeningSockets([
-      RealtimeUtil.getRoomId(data.tenantId, data.tableName, data.eventType),
-      ...data.modelIds.map((modelId: string): string => {
-        return RealtimeUtil.getRecordRoomId(
-          data.tenantId,
-          data.tableName,
-          modelId,
-        );
-      }),
-    ]);
+    const listening: Array<ListeningSocket> = await this.fetchListeningSockets(
+      [
+        RealtimeUtil.getRoomId(data.tenantId, data.tableName, data.eventType),
+        ...data.modelIds.map((modelId: string): string => {
+          return RealtimeUtil.getRecordRoomId(
+            data.tenantId,
+            data.tableName,
+            modelId,
+          );
+        }),
+      ],
+      {
+        // Leaves the decision itself time within the write's own wait.
+        othersWaitMs: Math.max(0, (data.deadlineMs - Date.now()) / 2),
+        tenantId: data.tenantId,
+        tableName: data.tableName,
+      },
+    );
 
     if (listening.length === 0) {
       return new Map<string, Set<string>>();
@@ -967,10 +1254,20 @@ export default abstract class Realtime {
         `Realtime: too many ${event.tableName} events are waiting to be delivered; this one is dropped.`,
         { projectId: event.tenantId } as LogAttributes,
       );
+      RealtimeMetrics.recordEvent({
+        tableName: event.tableName,
+        eventType: event.eventType,
+        outcome: "dropped",
+      });
       return;
     }
 
     pending.events.push({ modelId: event.modelId, ownerId: event.ownerId });
+    RealtimeMetrics.recordEvent({
+      tableName: event.tableName,
+      eventType: event.eventType,
+      outcome: "enqueued",
+    });
 
     if (pending.draining) {
       // The delivery in progress takes it with the next batch.
@@ -979,11 +1276,14 @@ export default abstract class Realtime {
 
     pending.draining = true;
 
-    const delivery: Promise<void> = this.drainModelEvents(key, pending).finally(
-      (): void => {
-        this.deliveries.delete(delivery);
+    const delivery: Promise<void> = TelemetryContext.runWithIsolatedContext(
+      { projectId: pending.tenantId },
+      () => {
+        return this.drainModelEvents(key, pending);
       },
-    );
+    ).finally((): void => {
+      this.deliveries.delete(delivery);
+    });
 
     this.deliveries.add(delivery);
   }
@@ -1070,10 +1370,13 @@ export default abstract class Realtime {
       );
     }
 
-    const listening: Array<ListeningSocket> = await this.fetchListeningSockets([
-      roomId,
-      ...Array.from(recordRoomIds.values()),
-    ]);
+    const listening: Array<ListeningSocket> = await this.fetchListeningSockets(
+      [roomId, ...Array.from(recordRoomIds.values())],
+      {
+        tenantId: batch.tenantId,
+        tableName: batch.tableName,
+      },
+    );
 
     // The sockets of each person listening, by RealtimeReaders.getKey.
     const listeners: Map<
@@ -1127,6 +1430,7 @@ export default abstract class Realtime {
     });
 
     // Each event, as often as it happened, to exactly those sockets.
+    let deliveredEvents: number = 0;
     for (const modelId of modelIds) {
       const recordRoomId: string = recordRoomIds.get(modelId)!;
       const normalizedId: string = normalizeRealtimeId(modelId);
@@ -1153,9 +1457,113 @@ export default abstract class Realtime {
         modelId: modelId,
       };
 
+      if (inRoom.length > 0 || inRecordRoom.length > 0) {
+        deliveredEvents++;
+      }
+
       this.sendToSockets(inRoom, roomId, payload);
       this.sendToSockets(inRecordRoom, recordRoomId, payload);
     }
+
+    if (deliveredEvents > 0) {
+      RealtimeMetrics.recordEvent({
+        tableName: batch.tableName,
+        eventType: batch.eventType,
+        outcome: "delivered",
+        count: deliveredEvents,
+      });
+    }
+  }
+
+  /*
+   * What a project uses changed (#8626): the sockets this server holds in
+   * the project's usage room hear it - those whose person still reads in
+   * the project, worked out as a model event's listeners are
+   * (RealtimeAudience, PROJECT_USAGE_LISTENERS), and only while their
+   * session lasts. The event is the room's name, with nothing in it but
+   * "ask again". Nothing is sent to a room that is empty here.
+   */
+  @CaptureSpan()
+  public static async deliverProjectUsageChanged(
+    projectId: string,
+  ): Promise<void> {
+    if (!this.socketServer || !ObjectID.isValidUUID(projectId)) {
+      return;
+    }
+
+    const tenantId: string = normalizeRealtimeId(projectId);
+    const roomId: string = RealtimeUtil.getProjectUsageRoomId(tenantId);
+    /*
+     * This server's own sockets: the change reached every server on the
+     * channel (RealtimeAccessChanges), and each tells its own, once.
+     */
+    const listening: Array<ListeningSocket> = await this.fetchListeningSockets(
+      [roomId],
+      { isLocalOnly: true },
+    );
+
+    const listeners: Map<
+      string,
+      { identity: RealtimeReaderIdentity; sockets: Array<ListeningSocket> }
+    > = new Map<
+      string,
+      { identity: RealtimeReaderIdentity; sockets: Array<ListeningSocket> }
+    >();
+
+    for (const socket of listening) {
+      const identity: RealtimeReaderIdentity | null =
+        this.getReaderOfSocket(socket);
+
+      // A socket that never said who it is, or whose session ended, hears nothing.
+      if (!identity) {
+        continue;
+      }
+
+      const key: string = RealtimeReaders.getKey(identity, tenantId);
+      const listener: {
+        identity: RealtimeReaderIdentity;
+        sockets: Array<ListeningSocket>;
+      } = listeners.get(key) || { identity: identity, sockets: [] };
+
+      listener.sockets.push(socket);
+      listeners.set(key, listener);
+    }
+
+    if (listeners.size === 0) {
+      return;
+    }
+
+    const readable: Map<
+      string,
+      Set<string>
+    > = await RealtimeAudience.getReadableIds({
+      tenantId: tenantId,
+      access: PROJECT_USAGE_LISTENERS,
+      readers: Array.from(listeners.values()).map(
+        (listener: {
+          identity: RealtimeReaderIdentity;
+          sockets: Array<ListeningSocket>;
+        }): RealtimeReaderIdentity => {
+          return listener.identity;
+        },
+      ),
+      modelIds: [tenantId],
+      deadlineMs: Date.now() + this.DELIVERY_DECISION_TIMEOUT_IN_MS,
+    });
+
+    const socketIds: Array<string> = [];
+
+    for (const [key, listener] of listeners) {
+      if (!readable.get(key)?.has(tenantId)) {
+        continue;
+      }
+
+      for (const socket of listener.sockets) {
+        socketIds.push(socket.id);
+      }
+    }
+
+    this.sendToSockets(socketIds, roomId, {});
   }
 
   /*
@@ -1177,16 +1585,75 @@ export default abstract class Realtime {
       .emit(eventName, payload);
   }
 
-  // The sockets in any of `roomIds`, each once, with their rooms.
+  /*
+   * The sockets in any of `roomIds`, each once, with their rooms - this
+   * server's, and every other App server's (#8662): a record written here
+   * is heard by the pages connected anywhere, as deliver decides. The
+   * others are asked over the cluster (SocketIOCluster) and answer with
+   * their listening sockets' ids, rooms and sessions alone
+   * (answerListenersRequest); a server that does not answer within
+   * `othersWaitMs` is gone without a word, and the others' answers are
+   * taken as they came. `isLocalOnly` asks no one else: for what every
+   * server is told anyway, and does for its own sockets.
+   */
   private static async fetchListeningSockets(
     roomIds: Array<string>,
+    options?: {
+      isLocalOnly?: boolean | undefined;
+      othersWaitMs?: number | undefined;
+      tenantId?: string | undefined;
+      tableName?: string | undefined;
+    },
   ): Promise<Array<ListeningSocket>> {
     if (!this.socketServer || roomIds.length === 0) {
       return [];
     }
 
+    const [local, others]: [Array<ListeningSocket>, Array<ListeningSocket>] =
+      await Promise.all([
+        this.fetchLocalListeningSockets(roomIds),
+        options?.isLocalOnly
+          ? Promise.resolve([])
+          : this.askOthersForListeners(
+              roomIds,
+              options?.othersWaitMs ?? this.LISTENERS_WAIT_IN_MS,
+              options?.tenantId && options?.tableName
+                ? {
+                    tenantId: options.tenantId,
+                    tableName: options.tableName,
+                  }
+                : undefined,
+            ),
+      ]);
+
+    // A socket is one server's: each once, this server's own first.
+    const seen: Set<string> = new Set<string>();
+    const listening: Array<ListeningSocket> = [];
+
+    for (const socket of [...local, ...others]) {
+      if (seen.has(socket.id)) {
+        continue;
+      }
+
+      seen.add(socket.id);
+      listening.push(socket);
+    }
+
+    return listening;
+  }
+
+  // This server's own sockets in any of `roomIds`.
+  private static async fetchLocalListeningSockets(
+    roomIds: Array<string>,
+  ): Promise<Array<ListeningSocket>> {
+    if (!this.socketServer) {
+      return [];
+    }
+
     const sockets: Array<{ id: string; rooms: Set<string>; data: unknown }> =
-      (await this.socketServer.in(roomIds).fetchSockets()) as unknown as Array<{
+      (await this.socketServer.local
+        .in(roomIds)
+        .fetchSockets()) as unknown as Array<{
         id: string;
         rooms: Set<string>;
         data: unknown;
@@ -1205,6 +1672,544 @@ export default abstract class Realtime {
         };
       },
     );
+  }
+
+  /*
+   * The other App servers' sockets in any of `roomIds`, as each answers
+   * (answerListenersRequest): only when there are others. A socket heard
+   * of this way hears with the session its server said, as checked again
+   * here (getReaderOfSocket); a malformed answer counts for nobody. Never
+   * throws: a cluster that cannot be asked leaves this server's own.
+   */
+  private static async askOthersForListeners(
+    roomIds: Array<string>,
+    waitMs: number,
+    scope?: { tenantId: string; tableName: string } | undefined,
+  ): Promise<Array<ListeningSocket>> {
+    if (!this.socketServer || !(await this.hasOtherServers())) {
+      return [];
+    }
+
+    if (
+      scope &&
+      !(await this.hasActiveRemoteListeners(scope.tenantId, scope.tableName))
+    ) {
+      return [];
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const rpcStartNs: bigint = process.hrtime.bigint();
+
+    try {
+      const answers: Array<unknown> | null = await Promise.race([
+        this.socketServer
+          .serverSideEmitWithAck(LISTENERS_REQUEST_EVENT, {
+            roomIds: roomIds,
+          })
+          .then((responses: unknown): Array<unknown> => {
+            return Array.isArray(responses) ? responses : [];
+          })
+          .catch((err: unknown): Array<unknown> => {
+            // Some did not answer in time: the answers that came count.
+            const responses: unknown = (err as { responses?: unknown })
+              ?.responses;
+
+            return Array.isArray(responses) ? responses : [];
+          }),
+        new Promise<null>((resolve: (value: null) => void): void => {
+          timer = setTimeout(
+            (): void => {
+              resolve(null);
+            },
+            Math.max(0, waitMs),
+          );
+        }),
+      ]);
+
+      const rpcDurationMs: number =
+        Number(process.hrtime.bigint() - rpcStartNs) / 1e6;
+
+      if (!answers) {
+        RealtimeMetrics.recordClusterRpc({
+          outcome: "timeout",
+          durationInMs: rpcDurationMs,
+        });
+        logger.warn(
+          "Realtime: the other servers did not say in time who listens; their pages do not hear this change.",
+        );
+        return [];
+      }
+
+      RealtimeMetrics.recordClusterRpc({
+        outcome: "success",
+        durationInMs: rpcDurationMs,
+      });
+      return this.readRemoteListeners(answers, new Set<string>(roomIds));
+    } catch (err) {
+      RealtimeMetrics.recordClusterRpc({
+        outcome: "error",
+        durationInMs: Number(process.hrtime.bigint() - rpcStartNs) / 1e6,
+      });
+      logger.error(err);
+      return [];
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  /*
+   * Whether this server is one of several (the cluster's other members),
+   * and can talk to them now (SocketIOCluster.canReachOthers).
+   */
+  private static async hasOtherServers(): Promise<boolean> {
+    try {
+      const adapter:
+        | {
+            serverCount?: () => Promise<number>;
+            canReachOthers?: () => boolean;
+          }
+        | undefined = this.socketServer?.of("/").adapter as unknown as
+        | {
+            serverCount?: () => Promise<number>;
+            canReachOthers?: () => boolean;
+          }
+        | undefined;
+
+      if (!adapter || typeof adapter.serverCount !== "function") {
+        return false;
+      }
+
+      if (
+        typeof adapter.canReachOthers === "function" &&
+        !adapter.canReachOthers()
+      ) {
+        return false;
+      }
+
+      return (await adapter.serverCount()) > 1;
+    } catch {
+      return false;
+    }
+  }
+
+  /*
+   * Parses "<tenantId:36>-<tableName>-<eventType>[-<modelId>]" into its
+   * normalized "<tenantId>:<tableName>" presence scope. Returns null for
+   * socket self-rooms and ProjectUsage rooms (which already deliver locally).
+   */
+  public static parseRoomScope(room: string): string | null {
+    const tenantId: string | null = this.getTenantIdOfRoom(room);
+    if (!tenantId) {
+      return null;
+    }
+
+    const remainder: string = room.slice(37);
+    const nextDash: number = remainder.indexOf("-");
+    if (nextDash <= 0) {
+      return null;
+    }
+
+    const tableName: string = remainder.slice(0, nextDash);
+    if (!tableName) {
+      return null;
+    }
+
+    return `${normalizeRealtimeId(tenantId)}:${tableName}`;
+  }
+
+  public static getActiveRoomScopeKey(
+    tenantId: string,
+    tableName: string,
+  ): string {
+    const scope: string = `${normalizeRealtimeId(tenantId)}:${tableName}`;
+    return `${this.getClusterChannelName()}:active-scope:${scope}`;
+  }
+
+  private static getClusterChannelName(): string {
+    try {
+      const adapter: { getChannel?: () => string } | undefined =
+        typeof this.socketServer?.of === "function"
+          ? (this.socketServer.of("/").adapter as unknown as {
+              getChannel?: () => string;
+            })
+          : undefined;
+
+      if (adapter && typeof adapter.getChannel === "function") {
+        return adapter.getChannel();
+      }
+    } catch {
+      // Fallback to default channel name.
+    }
+
+    return SOCKET_IO_CLUSTER_CHANNEL;
+  }
+
+  private static getPresencePodId(): string {
+    try {
+      const adapter: { getUid?: () => string } | undefined =
+        typeof this.socketServer?.of === "function"
+          ? (this.socketServer.of("/").adapter as unknown as {
+              getUid?: () => string;
+            })
+          : undefined;
+
+      if (adapter && typeof adapter.getUid === "function") {
+        return adapter.getUid();
+      }
+    } catch {
+      // Fallback to generated pod id.
+    }
+
+    return this.fallbackPresencePodId;
+  }
+
+  private static attachActiveRoomPresenceTracking(): void {
+    if (typeof this.socketServer?.of !== "function") {
+      return;
+    }
+
+    const adapter:
+      | {
+          on?: (
+            event: string,
+            listener: (room: string, socketId: string) => void,
+          ) => void;
+        }
+      | undefined = this.socketServer.of("/").adapter as unknown as
+      | {
+          on?: (
+            event: string,
+            listener: (room: string, socketId: string) => void,
+          ) => void;
+        }
+      | undefined;
+
+    if (!adapter || typeof adapter.on !== "function") {
+      return;
+    }
+
+    adapter.on("join-room", (room: string, socketId: string): void => {
+      if (room === socketId) {
+        return;
+      }
+      this.recordRoomScopeJoin(room);
+    });
+
+    adapter.on("leave-room", (room: string, socketId: string): void => {
+      if (room === socketId) {
+        return;
+      }
+      this.recordRoomScopeLeave(room);
+    });
+
+    if (!this.activeRoomRefreshTimer) {
+      const timer: ReturnType<typeof setInterval> = setInterval((): void => {
+        void this.refreshActiveRoomScopesInRedis();
+      }, this.ACTIVE_ROOM_REFRESH_INTERVAL_MS);
+
+      if (
+        timer &&
+        typeof (timer as unknown as { unref?: () => void }).unref === "function"
+      ) {
+        (timer as unknown as { unref: () => void }).unref();
+      }
+
+      this.activeRoomRefreshTimer = timer;
+    }
+  }
+
+  private static recordRoomScopeJoin(room: string): void {
+    const scope: string | null = this.parseRoomScope(room);
+    if (!scope) {
+      return;
+    }
+
+    const nextCount: number = (this.activeRoomScopeCounts.get(scope) || 0) + 1;
+    this.activeRoomScopeCounts.set(scope, nextCount);
+
+    if (nextCount === 1) {
+      void this.writeActiveRoomScopeToRedis(scope);
+    }
+  }
+
+  private static recordRoomScopeLeave(room: string): void {
+    const scope: string | null = this.parseRoomScope(room);
+    if (!scope) {
+      return;
+    }
+
+    const currentCount: number = this.activeRoomScopeCounts.get(scope) || 0;
+    if (currentCount <= 1) {
+      this.activeRoomScopeCounts.delete(scope);
+      void this.removeActiveRoomScopeFromRedis(scope);
+    } else {
+      this.activeRoomScopeCounts.set(scope, currentCount - 1);
+    }
+  }
+
+  private static async writeActiveRoomScopeToRedis(
+    scope: string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${this.getClusterChannelName()}:active-scope:${scope}`;
+    const podId: string = this.getPresencePodId();
+
+    try {
+      await client.hset(key, podId, Date.now().toString());
+      await client.expire(key, this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS);
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  private static async removeActiveRoomScopeFromRedis(
+    scope: string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const key: string = `${this.getClusterChannelName()}:active-scope:${scope}`;
+    const podId: string = this.getPresencePodId();
+
+    try {
+      await client.hdel(key, podId);
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  private static async refreshActiveRoomScopesInRedis(): Promise<void> {
+    if (this.activeRoomScopeCounts.size === 0 || !Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client) {
+      return;
+    }
+
+    const podId: string = this.getPresencePodId();
+    const channel: string = this.getClusterChannelName();
+    const nowStr: string = Date.now().toString();
+
+    try {
+      const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+      for (const scope of this.activeRoomScopeCounts.keys()) {
+        const key: string = `${channel}:active-scope:${scope}`;
+        pipeline.hset(key, podId, nowStr);
+        pipeline.expire(key, this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS);
+      }
+      await pipeline.exec();
+    } catch (err) {
+      logger.debug(err);
+    }
+  }
+
+  /*
+   * Checks Redis active-room presence for (tenantId, tableName) across remote
+   * ingress pods. Returns false ONLY when Redis is connected and confirms zero
+   * other pods have a fresh listener entry — short-circuiting the cluster RPC.
+   * Fails open (returns true) whenever Redis is unavailable or returns an error.
+   */
+  public static async hasActiveRemoteListeners(
+    tenantId: string,
+    tableName: string,
+  ): Promise<boolean> {
+    if (!Redis.isConnected()) {
+      return true;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client || typeof client.hgetall !== "function") {
+      return true;
+    }
+
+    const key: string = this.getActiveRoomScopeKey(tenantId, tableName);
+    const selfPodId: string = this.getPresencePodId();
+    const maxAgeMs: number = this.ACTIVE_ROOM_PRESENCE_TTL_SECONDS * 1000;
+
+    try {
+      const entries: Record<string, string> = await client.hgetall(key);
+      if (!entries || typeof entries !== "object") {
+        return false;
+      }
+
+      const now: number = Date.now();
+      for (const [podId, rawTs] of Object.entries(entries)) {
+        if (podId === selfPodId) {
+          continue;
+        }
+        const ts: number = Number(rawTs);
+        if (Number.isFinite(ts) && now - ts <= maxAgeMs) {
+          return true;
+        }
+      }
+
+      return false;
+    } catch (err) {
+      logger.debug(err);
+      return true;
+    }
+  }
+
+  public static clearActiveRoomPresenceForTests(): void {
+    this.activeRoomScopeCounts.clear();
+    if (this.activeRoomRefreshTimer) {
+      clearInterval(this.activeRoomRefreshTimer);
+      this.activeRoomRefreshTimer = null;
+    }
+  }
+
+  /*
+   * The listeners in the other servers' answers, as sockets deliver can
+   * read: each listener's rooms only among those asked about, and its
+   * session where getReaderOfSocket reads it.
+   */
+  private static readRemoteListeners(
+    answers: Array<unknown>,
+    asked: Set<string>,
+  ): Array<ListeningSocket> {
+    const listening: Array<ListeningSocket> = [];
+
+    for (const answer of answers) {
+      if (!Array.isArray(answer)) {
+        continue;
+      }
+
+      for (const entry of answer) {
+        const listener: RemoteListener | null = this.readRemoteListener(entry);
+
+        if (!listener) {
+          continue;
+        }
+
+        listening.push({
+          id: listener.id,
+          rooms: new Set<string>(
+            listener.rooms.filter((room: string): boolean => {
+              return asked.has(room);
+            }),
+          ),
+          data: { [SESSION_OF_SOCKET_KEY]: listener.session },
+        });
+      }
+    }
+
+    return listening;
+  }
+
+  private static readRemoteListener(entry: unknown): RemoteListener | null {
+    if (!entry || typeof entry !== "object") {
+      return null;
+    }
+
+    const value: Record<string, unknown> = entry as Record<string, unknown>;
+    const id: unknown = value["id"];
+    const rooms: unknown = value["rooms"];
+    const session: unknown = value["session"];
+
+    if (
+      typeof id !== "string" ||
+      !id ||
+      !Array.isArray(rooms) ||
+      !rooms.every((room: unknown): boolean => {
+        return typeof room === "string";
+      }) ||
+      !session ||
+      typeof session !== "object"
+    ) {
+      return null;
+    }
+
+    return {
+      id: id,
+      rooms: rooms as Array<string>,
+      session: session as RealtimeSocketSession,
+    };
+  }
+
+  /*
+   * Another App server asks which of this one's sockets listen to some
+   * rooms (fetchListeningSockets there): the answer is each such socket
+   * whose session lasts - its id, which of those rooms it is in, and that
+   * session - and nothing of its handshake. A malformed question is
+   * answered with nobody.
+   */
+  @CaptureSpan()
+  public static async answerListenersRequest(
+    request: unknown,
+    answer: unknown,
+  ): Promise<void> {
+    if (typeof answer !== "function") {
+      return;
+    }
+
+    const reply: (listeners: Array<RemoteListener>) => void = answer as (
+      listeners: Array<RemoteListener>,
+    ) => void;
+
+    try {
+      const roomIds: unknown =
+        request && typeof request === "object"
+          ? (request as Record<string, unknown>)["roomIds"]
+          : undefined;
+
+      if (
+        !Array.isArray(roomIds) ||
+        roomIds.length === 0 ||
+        roomIds.length > this.MAX_ROOMS_PER_LISTENERS_REQUEST ||
+        !roomIds.every((room: unknown): boolean => {
+          return typeof room === "string" && room.length > 0;
+        })
+      ) {
+        reply([]);
+        return;
+      }
+
+      const asked: Set<string> = new Set<string>(roomIds as Array<string>);
+      const listeners: Array<RemoteListener> = [];
+
+      for (const socket of await this.fetchLocalListeningSockets(
+        Array.from(asked),
+      )) {
+        const session: RealtimeSocketSession | null =
+          RealtimeSessions.getSession(socket);
+
+        // A socket that never said who it is, or whose session is over, is nobody.
+        if (!session) {
+          continue;
+        }
+
+        listeners.push({
+          id: socket.id,
+          rooms: Array.from(socket.rooms).filter((room: string): boolean => {
+            return asked.has(room);
+          }),
+          session: session,
+        });
+      }
+
+      reply(listeners);
+    } catch (err) {
+      logger.error(err);
+      reply([]);
+    }
   }
 
   private static getReadersOfSockets(

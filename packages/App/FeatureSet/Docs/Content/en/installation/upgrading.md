@@ -6,7 +6,7 @@ Upgrade a self-hosted OneUptime — Docker Compose, or Kubernetes with Helm — 
 - [How to upgrade](#how-to-upgrade): The procedure, for Docker Compose and Kubernetes.
 - [Notes for each version](#find-the-notes-for-your-version): What each major version asks of you, at a glance.
 - [Community and Enterprise Edition images](#community-and-enterprise-edition-images): Which image to run from 14 on.
-- [Upgrading from OneUptime 13 → 14](#upgrading-from-oneuptime-13-14): The newest major version.
+- [Upgrading from OneUptime 17 → 18](#upgrading-from-oneuptime-17-18): The newest major version.
 :::
 
 ## How to upgrade
@@ -80,6 +80,10 @@ Then check your version again, as in the first step. If you have not reached you
 
 | Upgrade | What you must do |
 | --- | --- |
+| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. |
+| [16 → 17](#upgrading-from-oneuptime-16-17) | In API scripts, move a row with its move request instead of writing its `order`, and add one in the middle of a list by creating it, then moving it. Terraform and OpenTofu need no change. |
+| [15 → 16](#upgrading-from-oneuptime-15-16) | Upgrade the Terraform provider with the server, and take the SCIM bearer tokens, webhook addresses and SNMP credentials 16 no longer gives out of API reads. Update your Runners. Replace every server of 15 soon, and roll back only within a day. |
+| [14 → 15](#upgrading-from-oneuptime-14-15) | Copy the master API key first if you read it from the Admin Dashboard. Upgrade the Terraform provider with the server, and take the credentials 15 no longer gives out of API reads. Behind a proxy, let it reach your identity provider, calendars, MCP servers and backup storage. Check Incoming Request monitors that receive plain text. Replace every server of 14 soon. |
 | [13 → 14](#upgrading-from-oneuptime-13-14) | Pick an edition. Docker Compose installs that set `IS_ENTERPRISE_EDITION=true` move to `APP_TAG=enterprise-release`. Activate a license on the Enterprise Edition. Re-save IPv6 Ping, Port and SSL monitors. AI code fixes move to the global Runner: keep it on, and on Helm move `runner.keda` to `globalRunner.keda`. |
 | [12 → 13](#upgrading-from-oneuptime-12-13) | Usually nothing: Redis becomes Valkey, and the old setting names keep working. Running Docker Compose by hand? Add `--remove-orphans`. Using a cache of your own? Read [If you run your own cache](#if-you-run-your-own-cache). |
 | [11 → 12](#upgrading-from-oneuptime-11-12) | Redeploy Runbook Agents as Runners. On Docker Compose, set `ONEUPTIME_RUNNER_KEY`. On Helm, rename `aiAgent:` to `runner:`. Re-grant Runner permissions that API keys held directly. |
@@ -92,7 +96,7 @@ Then check your version again, as in the first step. If you have not reached you
 
 OneUptime now ships the app as two images. The **Community Edition** is open
 source under the Apache License 2.0 and includes SAML and OIDC single sign-on,
-global SSO and "Require SSO for login". The **Enterprise Edition** adds the
+global SSO and "Require SSO to sign in". The **Enterprise Edition** adds the
 enterprise modules from the repository's `ee/` directory: SCIM, team
 compliance, audit logs and the enterprise Health dashboards in the Admin
 Dashboard. Before this change both editions ran the same code, and
@@ -181,12 +185,534 @@ settings that used to show an upgrade prompt.
   and the global SSO endpoints) keep their exact paths and are served by both
   editions in every license state.
 
+## Upgrading from OneUptime 17 → 18
+
+OneUptime 18 monitors XCP-ng: an agent beside Xen Orchestra adds each pool's
+hosts, VMs and storage, with their pages, a monitor and alert templates. See
+[XCP-ng](/docs/telemetry/xcp-ng). It also holds more of what a project's
+members do to what their roles allow: the addresses a synthetic monitor's
+browser loads, a sign-in with an address the identity provider has not
+verified, and what a workflow, an API key or Terraform may write to runbooks,
+code repositories, Runners and the project's secrets. Upgrade from 17 — if
+you are still on 16, do 16 → 17 first.
+
+### What you need to do for 18
+
+1. **If a synthetic monitor checks an app inside your network, let its probe
+   reach private addresses.** Set `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`
+   on the probe that runs it, or `probes.<key>.allowPrivateNetworkMonitors`
+   to `true` with the Helm chart, and restart the probe. A page on loopback,
+   on a link-local address or at the cloud metadata endpoint is refused on
+   every probe: point such a monitor at an address of the app its probe can
+   reach.
+2. **If your OpenID Connect provider says an address is not verified, change
+   it before you upgrade.** OneUptime 18 signs nobody in with an address
+   whose `email_verified` is `false`. Change the provider as
+   [Email addresses your identity provider has not verified](/docs/identity/sso#email-addresses-your-identity-provider-has-not-verified)
+   says.
+3. **Give the API keys, Terraform configurations and workflows that write
+   runbooks, code repositories, Runners or the project's secrets the
+   permissions those writes take now.** The other changes below say which.
+
+### Other changes in 18
+
+These change how OneUptime behaves after the upgrade. Read them if a
+synthetic monitor checks a private address, people sign in with OpenID
+Connect or paste images into records, or API keys, Terraform or workflows
+write runbooks, code repositories, Runners or the project's secrets.
+
+:::details Read the other changes in 18
+- **A synthetic monitor's browser reaches a private address only on a probe
+  that allows it, and never loopback, link-local or cloud metadata
+  addresses.** Before 18, a synthetic monitor's browser loaded any address
+  its probe could reach, the cloud metadata endpoint that hands out a cloud
+  VM's credentials among them. Everything the browser loads and every HTTP
+  request of its script now go through the probe, which holds them to the
+  private network policy API and Website monitors are held to: private
+  addresses only where `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is `true`, and
+  loopback, link-local and cloud metadata addresses never. A navigation the
+  probe refuses fails with its reason as the script's error, and the run's
+  log names the refusal. See
+  [Private Network Access](/docs/self-hosted/private-network-access).
+- **Creating a runbook with steps that run takes the permission to change a
+  runbook's steps.** A runbook's JavaScript, Bash, SSH and kubectl steps run
+  on the project's Runners, an HTTP request step is sent with the secret
+  runbook variables it names, and an AI step asks the project's LLM
+  provider. Saving such steps already took `ProjectOwner`, `ProjectAdmin`,
+  `RunbookAdmin` or `EditRunbook`, and creating a runbook with them now takes
+  one of these too: anyone else's create is refused, and nothing is written.
+  A runbook with manual steps, or none, is created as before. An API key or
+  a Terraform configuration that creates runbooks with such steps needs one
+  of those permissions now.
+- **OpenID Connect sign-in refuses an email address the identity provider says
+  it has not verified.** A global or project OpenID Connect provider that
+  sends `email_verified` as `false`, or as something that is neither true nor
+  false, signs nobody in with that address, on the web and in the mobile app:
+  someone could have put another person's address, a master admin's
+  included, on their own account at the provider. A provider that sends
+  `true`, or no `email_verified` at all, as Microsoft Entra ID does, signs
+  people in as before. authentik 2025.10 and later sends `false` for everyone
+  with its default `email` scope mapping, and Keycloak sends it for people
+  whose address it has not verified: change them as
+  [Email addresses your identity provider has not verified](/docs/identity/sso#email-addresses-your-identity-provider-has-not-verified)
+  says. Master admins with a password can still sign in with it meanwhile.
+- **Workflows that run with the default permissions no longer change runbook
+  variables, monitor secrets, BI tool connections or threat intel feeds.** A
+  Project Member can build a workflow, and its steps act as a Project Admin,
+  so such a step let them change what a runbook runs on your machines, or
+  send a credential they can't read to a server of their choosing. The step
+  is refused now: it takes its Error output, and the run log names the
+  permission the change takes. A workflow that rotates one of these needs
+  more than the default permissions: in its Settings, have it run as Project
+  Owner, or as a custom role that holds that permission. See
+  [What workflow steps can do](/docs/workflows/configuration#what-workflow-steps-can-do).
+- **Only those who may write a runbook's steps that run set a code
+  repository's commands or pick its Runner, and only those who may read a
+  Runner's key choose one.** A repository's setup, build and test commands run
+  on your own Runner, with its access. Setting, changing or removing them, or
+  picking the repository's Runner, now takes `ProjectOwner`, `ProjectAdmin`,
+  `RunbookAdmin` or `EditRunbook` beside the repository's own permissions:
+  anyone else's write is refused, through the API, Terraform or a workflow
+  that runs with the default permissions, and the Runner card in the
+  repository's settings is locked for them. Creating a Runner with a key of
+  your choosing, or changing a Runner's key, takes `ProjectOwner`,
+  `ProjectAdmin` or `RunbookAdmin`, and creating a Runner answers with its key
+  only to them. The commands a Runner runs for a project - Bash and kubectl
+  steps, and a repository's commands - no longer see the Runner's own
+  `ONEUPTIME_RUNNER_` settings. An API key or a Terraform configuration that
+  sets these needs one of those permissions now. See
+  [Code](/docs/ai/ai-agent).
+- **A private image pasted into a record opens only for the person who added
+  it and the people who may read a record that shows it.** The address of an
+  image pasted into an incident, a note, a template, a custom field or a
+  monitor's incident settings opened it for every member of the project. From
+  18.1.0 it opens for the person who added it, and for the members who may
+  read a record of the project that shows it, as their role and labels let
+  them read that record: a member whose role reads only monitors no longer
+  opens an incident's screenshot from its address, and anyone else gets the
+  answer an image that does not exist gets. An image no record shows any
+  more, edited out or its record deleted, opens only for the person who added
+  it. Images your status pages show are shown to everyone, as before. See
+  [Attachments on notes](/docs/incidents/notes-owners-and-feed#attachments-on-notes).
+- **From the release after 18.1.0, an image pasted while the upgrade rolls out
+  opens for the people who may read its record a day later.** A server of the
+  release before, still running while the upgrade rolls out (on Kubernetes
+  the old pods serve until each is replaced), does not record which records
+  show the images it saves. So a record it saves with a newly pasted image
+  shows that image only to the person who pasted it; on 18.1.0, until someone
+  saves the record again. From the release after 18.1.0, a day after its
+  Workers first start, Workers read again every record saved since shortly
+  before 18.1.0, each kind of record once, and record the images each shows.
+  From then on those images open for the people who may read the record,
+  including what a server of the release before saved while an earlier
+  upgrade to 18.1.0 rolled out. Nothing needs doing, but replace every server
+  of the release before within that day: a record one saves after Workers
+  have read its kind shows a newly pasted image only to the person who pasted
+  it, until it is saved again.
+:::
+
+## Upgrading from OneUptime 16 → 17
+
+OneUptime 17 lets Terraform and OpenTofu number a list in one apply. Five
+lists are numbered by `order`: a status page's groups and its resources, an
+on-call policy's escalation rules, an on-call schedule's layers, and the people
+in a layer. Writing a row's `order` used to move it, the rows it passed
+stepping aside. Terraform and OpenTofu number a list with one write per row, in
+no set order, so an apply never settled: the next plan showed new differences,
+two rows at one number among them. Writing `order` now places only its own
+row, and moving a row is a request of its own. Upgrade from 16 — if you are
+still on 15, do 15 → 16 first.
+
+Terraform and OpenTofu need no change: the provider sends only the attributes
+that changed, so the provider versions already released converge once the
+server is upgraded. The next apply puts every row at the number configured,
+and the plan after it is empty. Moving a row in the dashboard works as it did.
+
+### What you need to do for 17
+
+1. **If an API script moves a row by writing its `order`, have it send the
+   move request instead.** A `PUT` of a row's `order` now places that row
+   alone: the rows it passes no longer step aside. To move a row, send
+   `POST /api/<resource>/<id>/move` with `{ "placeOfId": "<id>" }`. The row
+   takes the place of the row named, the rows between them step one place
+   towards where it was, and the list is numbered 1..n in its new order.
+2. **If an API script adds a row in the middle of a list, have it create the
+   row, then move it.** A row created at a number another row holds now
+   shares that number with it, instead of pushing the rows from there down.
+   Create the row without `order`, which puts it after the last row, then
+   move it to the place of the row it goes before.
+
+### Other changes in 17
+
+These change how OneUptime behaves after the upgrade. Read them if you number
+these lists through the API, Terraform or OpenTofu, or schedule maintenance
+with recurring templates.
+
+:::details Read the other changes in 17
+- **Rows that share a number are read in the order of their IDs, and a gap in
+  the numbers changes nothing.** Two rows of a list can share a number while
+  an apply is under way, or for good if a configuration gives them one, and a
+  deleted row now leaves its gap instead of the rows after it moving up.
+  Groups and resources that share a number are shown in the order of their
+  IDs, layers are ranked that way, and the people of a layer take their turns
+  that way. An on-call policy pages two levels that share a number one after
+  the other, in the order of their IDs: before 17, the second was never
+  paged. A policy's next level is the first after the one it is on, never the
+  one numbered one more.
+- **A recurring maintenance template keeps its events' time of day when the
+  clocks change, and a monthly one keeps its day of the month.** A
+  template's next event was the one before plus a fixed number of
+  milliseconds: a day was 24 hours and a month 30.4375 days. So a daily
+  02:00 window ran at 01:00 for the winter in a time zone that changes its
+  clocks, and a monthly window on the 1st moved to 31 January, then 2 March.
+  A template now has a time zone (**Timezone**, on its **Recurring** step),
+  and every event is its first event moved on whole days, weeks, months or
+  years of that time zone's calendar. A new template starts on its creator's
+  time zone. Every template that already exists gets **UTC**, the time zone
+  its events were worked out in until now, so none of its upcoming hourly,
+  daily or weekly events moves; a monthly or yearly template goes back to
+  its first event's day of the month and time of day from its next event
+  on. Events already created keep their times. Open each recurring template
+  whose times were meant on a clock that changes for daylight saving time,
+  pick that time zone, and check its next event: from then on, its events
+  keep the first event's time of day there. The API and Terraform
+  (`timezone`) take an IANA time zone name; a template created without one
+  takes its creator's profile time zone, or UTC when an API key creates it,
+  and a name that is not a time zone is refused. See
+  [Recurring events](/docs/scheduled-maintenance/templates#recurring-events).
+- **Network sites have owners, and the `Owned` scope narrows them.** A
+  site's people and teams own the alert it raises when it is unhealthy, and a
+  permission scoped to `Owned` - such as `ProjectMember` - now changes and
+  deletes only the sites its people or their teams own, where it changed
+  every site before. Sites are still read in full, so any of them can be
+  picked for a device. Make the people who look after sites their owners, on
+  a site's **Owners** page or with **Add Owner** in the **Sites** list's
+  **Bulk Actions**. See [Network Sites](/docs/monitor/network-sites).
+:::
+
+## Upgrading from OneUptime 15 → 16
+
+OneUptime 16 keeps more of the secrets it stores useless to whoever reads a
+database dump or a backup, and keeps OneUptime AI's code work about a private
+incident or alert to the people who may read the record. The keys and tokens
+that probes, agents, collectors, devices, webhooks and identity providers
+present to OneUptime are encrypted, and SCIM bearer tokens are stored hashed
+and shown only when they are made. Webhook addresses and SNMP credentials are
+encrypted too, and webhook logs keep only an address's host. Upgrade from 15 —
+if you are still on 14, do 14 → 15 first.
+
+The upgrade keeps the keys you have as they are, so a server of 15 still
+running while it rolls out keeps checking them, and a day later Workers
+encrypt or hash them in place. The upgrade to 16.0.0 encrypts the webhook
+addresses and SNMP credentials you have as it runs; from the release after
+16.0.0, the upgrade keeps them as written too, and Workers encrypt them a day
+later. The probes, agents, devices, scripts, webhooks and identity providers
+that use them keep working, with nothing to set up again.
+
+### What you need to do for 16
+
+1. **If Terraform or OpenTofu manages OneUptime, upgrade the provider with the
+   server** (`terraform init -upgrade`: the provider's versions follow
+   OneUptime's). A provider of 15 asks 16 for a SCIM connection's bearer
+   token, which 16 no longer gives out, so `terraform plan` fails on every
+   `oneuptime_status_page_scim`.
+2. **Take the credentials 16 no longer gives out of your API scripts' reads.**
+   A read whose `select` names a SCIM connection's `bearerToken` is refused:
+   a SCIM bearer token is shown only by the request that creates its
+   connection. A notification rule's read of its webhook's `webhookUrl`
+   through `userWebhook` is refused too, as is a read of a network device's
+   legacy `snmpV3Auth` by a key with only Viewer or Settings Viewer.
+3. **Update your Runners with the server.** A Runner from before 16 is
+   refused a fix pull request about a private incident or alert.
+4. **Replace every server of 15 soon, and roll back only within a day.** A
+   server of 15 still running during the upgrade refuses the keys made or
+   reset on 16, and reads an encrypted webhook address or SNMP credential as
+   a broken one, so the sends and polls that use it fail until it is
+   replaced. A day after the upgrade, Workers encrypt or hash the keys stored
+   before: rolled back after that, 15 cannot read them, so reset each key and
+   give the new one to whatever used the old one. The upgrade to 16.0.0
+   encrypts every webhook address and SNMP credential as it runs: rolled back
+   from it at any time, 15 cannot read them, so enter them again, or restore
+   the backup you took before the upgrade. From the release after 16.0.0, the
+   upgrade leaves them as written, and Workers encrypt them a day later, as
+   they do the keys. See [Other changes in 16](#other-changes-in-16).
+
+### Other changes in 16
+
+These change how OneUptime behaves after the upgrade. Read them if you use
+SCIM, webhooks, SNMP, or OneUptime AI's code work on private incidents and
+alerts.
+
+:::details Read the other changes in 16
+- **The keys presented to OneUptime are encrypted, and SCIM bearer tokens are stored hashed and shown only when they are made.**
+  A probe's, a Runner's and an AI agent's key, telemetry ingestion keys, IoT
+  device secrets, a monitor's secret keys, workflow and runbook webhook keys,
+  a workflow's email key, status page embed tokens, data product badge
+  tokens and subscribers' unsubscribe tokens were stored as they were
+  written, so a database dump or a backup held every one. Now each is stored
+  encrypted, and the pages that show one show it as before. A SCIM bearer
+  token is stored as its hash: adding a connection, or
+  **Reset Bearer Token**, shows it once, to copy then, and the API answers
+  it only to the create and refuses a read whose `select` names
+  `bearerToken`. Nothing that uses a key needs setting up again: probes,
+  agents, collectors, devices, scripts, webhooks, badges and identity
+  providers keep working with the key they have. The upgrade keeps every key
+  as it was and adds the hash it is looked up by, so servers of the earlier
+  release still running during the upgrade keep checking keys; a day later,
+  Workers encrypt or hash the keys stored before, in place. A key made or
+  reset during that day is stored protected at once, and a server of the
+  earlier release refuses it until it is replaced. Rolled back after that
+  day, the earlier release cannot read the protected keys: reset each one,
+  and give the new one to whatever used the old one.
+- **OneUptime AI's code work about a private incident or alert follows its
+  owners too.** The Code tasks started from a private incident's or alert's
+  investigation or from one of its fixes, their replies and their pull
+  requests were listed to everyone who could read the repository's tasks.
+  They are now read only by those who may read the record, in Code's lists,
+  filters, searches and counts too, and once the record is deleted only by
+  Project Owners and Project Admins. Opening a pull request from a private
+  record, with **Open fix pull request** or
+  **Open a pull request to the code** or for a postmortem's action item, now
+  takes what approving its fixes takes, through the teams that own it, and
+  on the record's page those buttons are locked saying why. A fix pull
+  request about a private record no longer quotes the record's title or the
+  investigation's analysis, since everyone with access to the repository
+  reads it, and a Runner from before this release is refused such a fix:
+  update your Runners. See
+  [Private incidents, alerts and episodes](/docs/permissions/index#private-incidents-alerts-and-episodes).
+- **Code work that carries a private incident or alert follows its owners
+  too.** A Code task asked with a private incident or alert as context, one a
+  reply added one to, a postmortem action item's task, and a pull request
+  OneUptime AI opened from a private record's AI conversation or from Ask AI
+  asked about one were read by everyone who could read the repository's
+  tasks and pull requests. They are now read only by those who may read
+  every record they carry. The upgrade links the tasks and pull requests that
+  exist, from what they kept, except a pull request opened from Ask AI, which
+  is read as before. The request for a private incident's action item now
+  names the incident only by its number. See
+  [Private incidents, alerts and episodes](/docs/permissions/index#private-incidents-alerts-and-episodes).
+- **Production reviews, pull requests from chats and the fix panels follow
+  private records too.** A production review stored before an incident on it
+  was made private now lists that incident only to those who may read it. A
+  pull request OneUptime AI opens from a chat also carries the private
+  incidents and alerts the chat opened one by one or quoted from a list. An
+  exception's fix, an investigation's fix pull request, a trace's performance
+  fix, a fix's pull request to the code, and the fix under way for an AI
+  insight or for a function in Profiles now say a task is hidden when it
+  carries a private record you can't open, instead of showing its progress
+  and pull request. See
+  [Private incidents, alerts and episodes](/docs/permissions/index#private-incidents-alerts-and-episodes).
+- **Webhook addresses and SNMP credentials are stored encrypted, and logs
+  keep a webhook's address by its host.** A Slack, Microsoft Teams or Discord
+  webhook carries its secret in its address, and an SNMP community string or
+  v3 key opens the device it belongs to, so a database dump or a backup held
+  them ready to use. Now the addresses of status page subscribers' Slack,
+  Microsoft Teams and webhook subscriptions, of webhook notification methods,
+  of OpenStack project notices and of custom notification channels, a
+  channel's signing secret, and the SNMP credentials of network devices and
+  discovery scans are stored encrypted. The upgrade to 16.0.0 encrypts the
+  ones you have as it runs, and the release after it a day after the
+  upgrade, as the next note says; every notification, poll, sweep and import
+  goes on using them as written. A project's webhook logs keep only an
+  address's scheme and host (`https://hooks.slack.com/•••`), the logs from
+  before the upgrade included, and an on-call log names the webhook a page
+  was sent to rather than its address. Upgrading to 16.0.0, a server of the
+  earlier release still running during the upgrade reads an encrypted
+  address or credential as a broken one, so its sends and polls fail until
+  it is replaced, and what it saves meanwhile is stored as written until it
+  is next saved, or until the release after 16.0.0 encrypts it.
+- **From the release after 16.0.0, webhook addresses and SNMP credentials are
+  encrypted a day after the upgrade, so a server of 15 keeps using them while
+  it rolls out.** Upgrading from 15 to such a release, the upgrade leaves the
+  ones you have as they were written: a server of 15 still running while it
+  rolls out (on Kubernetes the old pods serve while the migrations run) keeps
+  sending notifications and webhooks with them and polling devices. A day
+  later, Workers encrypt each one in place, those that server saved meanwhile
+  included, and keep only the host of a webhook address it logged. An
+  address or credential saved during that day is stored encrypted at once,
+  and a server of 15 cannot use it until it is replaced. Rolled back within
+  that day, 15 reads every address and credential stored before the upgrade;
+  rolled back after it, it cannot read them: restore the backup you took
+  before the upgrade, or enter each one again. On an install that upgraded
+  to 16.0.0, which encrypted them as it ran, the release after leaves every
+  ciphertext as it is, and Workers encrypt the ones a server of 15 saved as
+  written while 16.0.0 rolled out. Workers also encrypt the credentials and
+  certificate keys that a server of 14 saved as written while the upgrade to
+  15 rolled out. A network device whose SNMP v3 credentials were only in its
+  legacy `snmpV3Auth` object is walked again, not only pinged: the upgrade to
+  the release after 16.0.0 moves them into the device's v3 fields, where its
+  settings show them. A project's Twilio auth token can be up to 500
+  characters long again: one longer than about 350 was refused.
+- **A new on-call rule made through the API or with Terraform starts on Key
+  updates only.** A Slack, Microsoft Teams or Mattermost notification rule for
+  on-call policies started on who is on call now and when nobody is only when
+  it was made on its rules page; one made through the API or with Terraform
+  without `updatesToPost` posted every update. Now it starts on
+  `["OnCallNow", "NobodyOnCall"]` there too, and an edit that leaves
+  `updatesToPost` out keeps the updates the rule posts, so a Terraform
+  configuration that never sets it does not turn a rule to every update at
+  its next change. Rules that exist are not changed. To post every update from
+  a new rule, send `"updatesToPost": null`. See
+  [On-call messages](/docs/workspace-connections/slack#on-call-messages).
+- **The background check of Incoming Request monitors reads only the request
+  as it came.** An Incoming Request monitor keeps its latest request twice
+  since 14.0.106: as it came, which the check that runs every 30 seconds
+  judges again, and as the overview, the API and every other reader get it,
+  with secrets and personal data masked. The check read both, so that during
+  an upgrade it still judged, and masked, a request that a server older than
+  14.0.106 had kept once, as it came. It now reads the request as it came
+  alone, one copy where it read two, and judges it as before. Upgrading from
+  15 needs nothing: every release since 14.0.106 keeps each request both
+  ways.
+:::
+
+## Upgrading from OneUptime 14 → 15
+
+OneUptime 15 keeps the secrets it stores useless to whoever reads a database
+dump or a backup, and keeps private incidents, alerts and episodes to the
+people who own them. The master API key and a project's API keys are stored
+hashed and shown only when they are made, and the credentials a project saves
+for mail, chat apps, webhooks and custom domains are encrypted and can no
+longer be read back. Paging, runbooks and fixes about a private record take
+their permission from its owners, and workflows no longer act on private
+records. Upgrade from 14 — if you are still on 13, do 13 → 14 first.
+
+The upgrade hashes the keys and encrypts the credentials you have, so the
+scripts, integrations and chat apps that use them keep working, with no
+change.
+
+### What you need to do for 15
+
+1. **If you read the master API key from the Admin Dashboard, copy it before
+   you upgrade.** From 15 on, the page no longer shows the key, and making a
+   new one stops the old one. A key you keep in a secret manager needs
+   nothing.
+2. **If Terraform or OpenTofu manages OneUptime, upgrade the provider with the
+   server** (`terraform init -upgrade`: the provider's versions follow
+   OneUptime's). A provider of 14 asks 15 for credentials it no longer gives
+   out, so `terraform plan` fails on every `oneuptime_smtp_config` and on
+   status page, dashboard and form domains, and the provider loses the
+   `api_key` of the API keys it created at its next refresh.
+3. **Take the credentials 15 no longer gives out of your API scripts' reads.**
+   A read whose `select` names a project SMTP config's `password`,
+   `clientSecret`, `amazonSesSecretAccessKey`, `sendgridApiKey`,
+   `mailgunApiKey`, `postmarkServerToken` or `resendApiKey`, or a custom
+   domain's `customCertificateKey`, is refused. An API key is shown only by
+   the request that creates or resets it.
+4. **If the server reaches the internet through a proxy, let the proxy reach
+   your identity provider, calendars, MCP servers and backup storage.** OIDC
+   single sign-on, external calendars, MCP servers and backups now use the
+   proxy set in `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, as the server's
+   other connections over HTTP do. List the hosts the proxy cannot reach, such
+   as a Keycloak, an Exchange server or a MinIO on your own network, in
+   `NO_PROXY`. See
+   [Other outbound connections](/docs/self-hosted/private-network-access#other-outbound-connections).
+5. **Check the criteria of Incoming Request monitors whose senders post plain
+   text.** 15 reads a `text/plain` body that is not JSON as its text, where
+   14 read it as `{}`, so under the default criteria such a monitor goes
+   offline, and opens an incident, when the text contains `error`:
+   `backup failed: error 42`, but also `0 errors`. A workflow's request body
+   is the text now too. See
+   [Sending a request body](/docs/monitor/incoming-request-monitor#sending-a-request-body).
+6. **Give the teams that own private incidents, alerts and episodes the
+   permissions their members page and run runbooks with, and move workflows
+   off private records.** Paging about a private record, running a runbook on
+   it and acting on a fix OneUptime AI proposed for it now take their
+   permission from the teams that own it and the people named as its owners,
+   and workflow steps no longer see or change a private record. See
+   [Other changes in 15](#other-changes-in-15).
+7. **Replace every server of 14 soon.** The upgrade to 15 encrypts, in place,
+   the credentials a project saved for mail, chat apps and webhooks, and
+   custom domains' certificate keys (from a 14 release before 14.1, the
+   server's own mail, SMS and call credentials too, and from one before
+   14.0.56 a project's Twilio auth token). A server of 14 still running
+   meanwhile reads them as broken values, so the email, SMS, calls, chat
+   messages and webhooks it sends fail, and a custom domain it serves can
+   lose its HTTPS, until it is replaced: on Kubernetes the old pods serve
+   until the new ones are ready, and with `migrate.hook: true` through every
+   migration as well. Rolled back to 14, the server cannot read them: restore
+   the backup you took before the upgrade, or enter them again.
+
+### Other changes in 15
+
+These change how OneUptime behaves after the upgrade. Read them if you use the
+master API key, project API keys or Terraform, or private incidents, alerts
+and episodes.
+
+:::details Read the other changes in 15
+- **The master API key is stored hashed, and shown only when it is made.**
+  The key has root access to every project, and it was stored as it was
+  written, so a database dump or a backup held a working key. Now only its
+  hash is stored, and the upgrade hashes the key you have: the scripts and
+  integrations that use it keep working, with no change.
+  **Admin Dashboard > Settings > API Key** no longer shows the key: it says
+  whether one is set, and **Create Key** or **Reset Key** shows a new key
+  once, to copy then. If you read the key from that page rather than keep it
+  in a secret manager, copy it before you upgrade: afterwards **Reset Key**
+  makes a new one, and the old one stops working. A new key works at once,
+  and **Enabled** turns it off. The API no longer reads `masterApiKey` back,
+  and refuses a key written to it. Rolled back to an earlier release, the
+  page shows the key's hash, which is no key: generate a new key there.
+- **A project's API keys are stored hashed, and each is shown only when it is made.**
+  A key was stored as it was written, so a database dump or a backup held a
+  working key for every project. Now only its hash is stored, and the
+  upgrade hashes the keys you have: the scripts, integrations and Terraform
+  configurations that sign in with them keep working, with no change.
+  **Project Settings → Advanced → API Keys** shows a new key once, when it
+  is created or reset, to copy then, and says how each key ends in its
+  place. The API no longer reads a key back: the create answers it once,
+  and `POST /api-key/:id/reset-key` makes a new one. If Terraform or
+  OpenTofu manages your API keys, upgrade the provider with the server: it
+  keeps `api_key` in state from the create, where an earlier provider clears
+  it at its next refresh, and an imported key, like the `oneuptime_api_key`
+  data source, has none. A server of the earlier release still running
+  during the upgrade refuses the keys once they are hashed, until it is
+  replaced. Rolled back to an earlier release, each key is replaced by a
+  new one, shown on its page: give it to whatever used the old one.
+- **What is done about a private record follows its owners too, and workflows
+  don't act on private records.** Paging about a private incident, alert or
+  episode (**Execute On-Call Policy**, **Page now**, and paging from Slack,
+  Microsoft Teams, Mattermost or OneUptime AI), starting a runbook linked to
+  it or moving that run along, and approving, dry-running or dismissing a fix
+  OneUptime AI proposed for it now take their permission from the teams that
+  own it, the people named as its owners, or Project Owners and Project
+  Admins, as a change of it does. Anyone else is refused with the reason, and
+  on the record's page those buttons are locked saying why. Its on-call policy
+  runs, runbook runs and fixes, and the logs of the email, SMS, calls, push
+  notifications, WhatsApp, Telegram, Slack and Microsoft Teams messages,
+  webhooks and AI requests about it, are now read only by those who may read
+  it. Workflow steps no longer see or change a private record, nor anything of
+  one, and a workflow no longer starts on one. Give the teams that own private
+  records the paging and runbook permissions their members should act with,
+  and move what a workflow did with private records to a person, or to the
+  record's own on-call and notification rules. See
+  [Private incidents, alerts and episodes](/docs/permissions/index#private-incidents-alerts-and-episodes).
+- **Runbook runs and fixes go with their incident or alert, and other records
+  show a private one only to those who may read it.** Deleting an incident or
+  an alert now deletes its runbook runs and the fixes OneUptime AI proposed for
+  it, as it already deleted its notes, on-call policy runs and logs, however it
+  is deleted. The upgrade deletes the runbook runs and fixes that had already
+  outlived their incident or alert: each fix that names neither, the runs those
+  fixes started, and the runs a runbook rule or auto-remediation started that
+  name no incident, alert or maintenance event. A record that names a private
+  incident, alert or episode without being part of it, such as a Data Security
+  issue, a security case, a form submission or a session replay, now shows
+  that record's title and other fields only to those who may read it. The
+  commands a Runner ran for a runbook run or a fix about a private record,
+  with what they printed, are now read only by those who may read the record,
+  and those of a deleted fix only by Project Owners and Project Admins. The
+  commands OneUptime AI ran for a chat are now read only by the person who
+  asked, and those of an investigation about a private record only by those
+  who may read the record. See
+  [Private incidents, alerts and episodes](/docs/permissions/index#private-incidents-alerts-and-episodes).
+:::
+
 ## Upgrading from OneUptime 13 → 14
 
 OneUptime 14 splits the app into two editions, and the image you pull decides
 which one you run. The **Community Edition** (Apache-2.0, the `release` and
 `<version>` tags) includes SAML SSO, OpenID Connect, global SSO and "Require
-SSO for login". It does not contain the repository's `ee/` directory, so SCIM
+SSO to sign in". It does not contain the repository's `ee/` directory, so SCIM
 provisioning, team compliance settings, audit logs, the Admin **Health**
 dashboards and the Admin **Query Console** are not in that image at all. The
 **Enterprise Edition** (the `enterprise-release` and `enterprise-<version>`
@@ -199,7 +725,7 @@ on each deployment path, and what the license does. This section is the upgrade
 itself. Upgrade from 13 — if you are still on 12, do 12 → 13 first.
 
 Nothing is deleted on either edition. Single sign-on works the same on both:
-your SSO and OIDC configuration and your "Require SSO for login" settings carry
+your SSO and OIDC configuration and your "Require SSO to sign in" settings carry
 over as they are. Your SCIM configuration and the audit logs recorded so far
 stay in the database. The Community Edition simply does not serve them, and
 switching editions needs no migration in either direction.
@@ -236,8 +762,8 @@ switching editions needs no migration in either direction.
 5. **If this install will run the Community Edition while your identity
    provider deprovisions users through SCIM, review who has access before you
    upgrade.** SCIM deprovisioning stops, so the people you remove at your
-   identity provider keep their OneUptime accounts, and unless "Require SSO for
-   login" applies to them, anyone who can still reach such an account's mailbox
+   identity provider keep their OneUptime accounts, and unless "Require SSO to
+   sign in" applies to them, anyone who can still reach such an account's mailbox
    can set a password with "Forgot password" and sign in. Remove those users
    first:
    [Switching from Enterprise to Community](/docs/self-hosted/enterprise#switching-from-enterprise-to-community).
@@ -285,7 +811,7 @@ either direction.
   needs — and the Admin Health dashboards and Query Console are locked.
 - **Nothing is deleted, and core monitoring is never affected.** Monitors,
   alerts, incidents, on-call, status pages and telemetry are outside the
-  license, and so is sign-in: SSO and OIDC sign-in, "Require SSO for login" and
+  license, and so is sign-in: SSO and OIDC sign-in, "Require SSO to sign in" and
   password sign-in for every user, master admins included, work the same in
   every license state. Activating a license restores SCIM provisioning and
   audit logging with the configuration you already have, without a restart.
@@ -465,7 +991,7 @@ working mail server.
   incidents or alerts only where theirs would move: one already in that
   state, or past it, is left where it is.
 - **A write of a record's current state follows the same rule.** Updating
-  an incident's, alert's, episode's or scheduled maintenance event's
+  an incident's, alert's, episode's or maintenance event's
   current state through the API or Terraform (`currentIncidentStateId`,
   `currentAlertStateId`, `currentScheduledMaintenanceStateId`) is refused
   before anything is saved when it moves the record back up its list,
@@ -481,7 +1007,7 @@ working mail server.
   answered "There is no later state to move this incident to." instead of
   a form whose every choice would be refused. The **Change state to** menu
   in the dashboard header asks the same rule.
-- **The error for a scheduled maintenance event moved back up its list
+- **The error for a maintenance event moved back up its list
   reads like the others:** "Scheduled Maintenance cannot transition to
   Scheduled state from Ongoing state because Scheduled is before Ongoing in
   the order of scheduled maintenance states." (it said `ScheduledMaintenance`
@@ -557,7 +1083,7 @@ working mail server.
   description, root cause or remediation notes that was cleared. Taking
   every label off is recorded as "All labels removed.". See
   [What the feed records](/docs/incidents/notes-owners-and-feed#what-the-feed-records).
-- **A scheduled maintenance event's or a monitor's "updated" feed entry
+- **A maintenance event's or a monitor's "updated" feed entry
   records only what changed, too.** Saving an event's **Maintenance
   Details** or **Affected Resources** card or a monitor's details with
   nothing changed, or an API client, a workflow, Terraform or a script
@@ -579,9 +1105,9 @@ working mail server.
   your own placed between **Ongoing** and **Ended** now starts the way
   **Ongoing** does: its monitors change to its **Change Monitor Status
   to**, where until now they were left as they were. See
-  [Scheduled maintenance events](/docs/status-pages/subscribers#scheduled-maintenance-events).
+  [Maintenance events](/docs/status-pages/subscribers#maintenance-events).
 - **A maintenance event in a state of your own before Ongoing starts at
-  its time, and is listed as coming up.** A scheduled maintenance event
+  its time, and is listed as coming up.** A maintenance event
   moved on from **Scheduled** to a state of your own placed above
   **Ongoing** - a "Confirmed" step, say - was never started at its
   **Starts At**: its monitors were not put into maintenance and its
@@ -614,9 +1140,9 @@ working mail server.
   now reads the same on the event's header as on the server. Projects
   with no states of their own see only the network site and measurement
   changes. See
-  [Scheduled maintenance events](/docs/status-pages/subscribers#scheduled-maintenance-events).
+  [Maintenance events](/docs/status-pages/subscribers#maintenance-events).
 - **A maintenance event in a state of your own after Ongoing counts as
-  in progress everywhere.** A scheduled maintenance event moved on from
+  in progress everywhere.** A maintenance event moved on from
   **Ongoing** to a state of your own placed above **Ended** - a
   "Verifying" step, say - kept its monitors in maintenance, but nothing
   else took it for in progress: its status pages' overview left it out
@@ -649,7 +1175,7 @@ working mail server.
   **Starts At** or **Ends At** written without a time zone is compared as
   UTC, as it is stored, so a server not running in UTC no longer records a
   move that was not one. See
-  [Scheduled maintenance events](/docs/status-pages/subscribers#scheduled-maintenance-events).
+  [Maintenance events](/docs/status-pages/subscribers#maintenance-events).
 - **Saving a secret back as it is changes nothing.** A monitor secret, a
   workflow variable, a runbook secret or credential, an LLM provider's
   API key, an OIDC client secret and the other values OneUptime stores
@@ -669,7 +1195,7 @@ working mail server.
   in the SCIM error format. SCIM still deactivates, deletes and removes
   people on every plan, so anyone who leaves still loses their access.
   Nothing is deleted: they work fully again as they are as soon as the
-  project is back on the plan, within a minute. The project's owners get
+  project is back on the plan, within a minute. Project Owners get
   an email when a plan change stops them, and the
   owners of projects that were already below these plans get one email
   after this upgrade saying what stopped and how to turn it back on.
@@ -683,7 +1209,7 @@ working mail server.
   send an on/off field as text or a number: `"true"`, `"yes"`, `"on"`,
   `"1"` or `1` for on, `"false"`, `"no"`, `"off"`, `"0"` or `0` for off. The
   database always stored those as on or off, but OneUptime itself read the
-  text: a scheduled maintenance event sent with
+  text: a maintenance event sent with
   `"isVisibleOnStatusPage": "true"` showed on its status page with its
   images left private, so they did not load there, and a monitor sent with
   `"isArchived": "false"` stayed unarchived but was stamped with who
@@ -740,19 +1266,19 @@ working mail server.
   as turned off at the upgrade. A new certificate or client secret keeps
   everyone signed in. While a project requires SSO, its last provider, and
   the provider it requires, cannot be turned off or deleted until Require
-  SSO for Login is turned off; when the whole server requires SSO, a
+  SSO to Sign In is turned off; when the whole server requires SSO, a
   project's last provider cannot be turned off or deleted until another one
   is on. See
   [SSO](/docs/identity/sso#turning-a-provider-off-or-deleting-it).
 - **Global and status page SSO providers end their sign-ins the same way,
-  and turning on Require SSO for Login needs a provider.** Turning a
+  and turning on Require SSO to Sign In needs a provider.** Turning a
   global SAML or OIDC provider off, or deleting it, ends the sign-ins it
   gave, as a project's provider does, and turning it on again does not
   bring them back; a global provider already off when you upgrade counts as
   turned off at the upgrade. A change to a global provider or to its
   attached projects that would leave a project that requires SSO - itself
   or because the whole server does - with no provider to sign in with is
-  refused, naming the projects. Turning on Require SSO for Login, for a
+  refused, naming the projects. Turning on Require SSO to Sign In, for a
   project or for the whole server, is refused while no provider would sign
   people in there; the message says what to set up first. Turning a status
   page's SSO or OIDC provider off, or deleting it, signs out the private
@@ -763,14 +1289,14 @@ working mail server.
   and [Status Pages](/docs/status-pages/index#sso-and-oidc).
 - **Creating a project follows the SSO rules too, and changes that let
   people sign in reach every app server at once.** While the whole server
-  requires SSO for login, creating a project needs a global SSO provider
+  requires SSO to sign in, creating a project needs a global SSO provider
   that is on and signs people in to every project, since a new project has
   no provider of its own yet; without one, creating a project is refused,
   and the message asks a server admin to turn one on. Master admins can
-  still create projects. A project created with Require SSO for Login
+  still create projects. A project created with Require SSO to Sign In
   already on needs the same. Turning a provider or a global provider's
   attachment on, lifting a global provider's restriction to its attached
-  projects, and turning Require SSO for Login off, for a project or for the
+  projects, and turning Require SSO to Sign In off, for a project or for the
   whole server, now reach every app server at once, as changes that end
   sign-ins already did, rather than when another server's cached answer
   runs out a minute later. Only when two changes to the same setting are
@@ -778,8 +1304,8 @@ working mail server.
   minute to follow. See
   [SSO](/docs/identity/sso#requiring-sso-for-your-project) and
   [Global SSO](/docs/identity/global-sso#enforcing-sso).
-- **Saving Require SSO for Login on again is checked as turning it on is.**
-  A save that sends Require SSO for Login on - for a project or for the
+- **Saving Require SSO to Sign In on again is checked as turning it on is.**
+  A save that sends Require SSO to Sign In on - for a project or for the
   whole server - or names the provider a project requires is now checked
   even when the setting has that value already, as the API, Terraform and
   other tools that send every setting with each save do. While no provider
@@ -835,7 +1361,7 @@ working mail server.
   and [Users, Teams & Permissions](/docs/permissions/index).
 - **A record read through another one is created only under a record its
   creator may read.** The notes, state timeline and feed of an incident,
-  an alert, an episode or a scheduled maintenance event, a status page's
+  an alert, an episode or a maintenance event, a status page's
   announcements, domains, groups and owners, an on-call policy's
   escalation rules and the other records read through another one are
   created - from the dashboard, the API, Terraform or the MCP tools - only
@@ -845,7 +1371,7 @@ working mail server.
   is refused as if it did not exist, with the `400` that names the field
   and the ID, and nothing is written. A private incident, alert or episode
   takes them only from its owners, directly or through a team, and from
-  project owners and admins. An announcement is created only on status
+  Project Owners and Project Admins. An announcement is created only on status
   pages the caller may read, each of them, and a caller whose
   permission to read status pages reaches only some of them names at least
   one. The roles OneUptime ships work as before, and so does a custom role
@@ -869,7 +1395,7 @@ working mail server.
   follows: each record it adds as a parent must be one the caller may read,
   or the change is refused with the `400` that names the field and the ID,
   and nothing is written. The records a create or a change lists - an
-  incident's monitors, an alert's services, a scheduled maintenance event's
+  incident's monitors, an alert's services, a maintenance event's
   status pages - keep to the caller's permission to read that kind of record
   when it has one, and to a block with labels on reading it either way.
   What a change leaves where it is, as a parent or in a list, is not checked
@@ -884,7 +1410,7 @@ working mail server.
   only on an incident that person or one of their teams owns. Roles and API
   keys whose permissions reach the whole project work as before; give one
   restricted to labels one of those labels on each record it creates. The
-  owners picked when creating a monitor, an incident, an alert, a scheduled
+  owners picked when creating a monitor, an incident, an alert, a
   maintenance event, a status page or a template, and the first escalation
   rule picked when creating an on-call policy, are added for their creator
   even when the creator's own read does not reach the new record. A pick
@@ -913,7 +1439,7 @@ working mail server.
   creator whose permission to create reaches only what they own is made the
   owner right after the save, before anything else happens to the record,
   and when that fails the record is removed again and the create is refused
-  with a `500`. The owners of monitors, incidents, alerts, scheduled
+  with a `500`. The owners of monitors, incidents, alerts,
   maintenance events and their templates are now read through the record
   they own, as a status page's and a service's are. Roles and API keys whose
   permissions reach the whole project work as before; give a custom role or
@@ -1099,7 +1625,7 @@ working mail server.
   Changing the plan, payment methods or balances, and paying invoices,
   still takes `ProjectOwner` or **Manage Billing**: those buttons are
   locked for everyone else, saying who may.
-- **The owners' emails follow team blocks.** The emails a project's owners
+- **The owners' emails follow team blocks.** The emails Project Owners
   get - plan changes, the plan cut-off, AI limits and credits, low
   balances - go to the members who hold `ProjectOwner`, and no longer to
   someone a team blocks from it. A pending invitation is not membership.
@@ -1140,7 +1666,7 @@ working mail server.
   everyone else to the project's. Installs with billing off, the
   self-hosted default, see no change.
 - **Changing a state takes the state timeline's permission, and nothing
-  more.** An incident, alert, episode or scheduled maintenance event
+  more.** An incident, alert, episode or maintenance event
   changes state, and a monitor changes status, by a new row on its state
   timeline, and the record then takes the new state. That second write
   used to be made with your own permissions, so a custom role with
@@ -1208,7 +1734,7 @@ working mail server.
 - **Slack and Microsoft Teams buttons act as the OneUptime member who
   presses them.** **Acknowledge**, **Resolve**, **Change State**, **Mark as
   Ongoing**, **Mark as Complete**, **Add Note** and **Execute On-Call
-  Policy** on incidents, alerts, episodes and scheduled maintenance events,
+  Policy** on incidents, alerts, episodes and maintenance events,
   and notes saved from a message with a reaction, now make the change the
   dashboard makes for the same action, with the member's own permissions,
   and credit it to them. A member who may not make that change in
@@ -1237,7 +1763,7 @@ working mail server.
   state panel, they now need permission to change its state (**Create
   Incident State Timeline**, **Create Alert State Timeline**). Paging used to
   need permission to edit incidents and now needs permission to execute
-  on-call policies (**Execute On-Call Duty Policy**), and
+  on-call policies (**Execute On-Call Policies**), and
   running a runbook used to need permission to edit runbooks and now needs
   permission to start runbook executions (**Create Runbook Execution**), so
   look over custom roles that hold the old permission and not the new one.
@@ -1276,7 +1802,7 @@ working mail server.
   and its Base URL is changed only by those who may read them.** A
   provider's **Additional Parameters** are sent to the provider with every
   request and can carry a token or a header, so they are now read only by
-  project owners and admins (`ProjectOwner`, `ProjectAdmin`), as the **API
+  Project Owners and Project Admins (`ProjectOwner`, `ProjectAdmin`), as the **API
   Key** already was. Other members, and API keys holding their roles, get a
   `422` when they ask for `additionalParams`; they can read the new
   read-only `hasAdditionalParams` field instead, which says whether any
@@ -1299,7 +1825,7 @@ working mail server.
   discovery scans or network sites reads what a probe picker shows of the
   project's probes - name, description, icon, status and whether new
   monitors start with it - but not a probe's key, version, labels or packet
-  capture report. A probe's key stays with project owners and admins. The
+  capture report. A probe's key stays with Project Owners and Project Admins. The
   list of global probes answers signed-in users only.
 - **An update or a delete names its project.** A signed-in user's update
   or delete of a project's records that names no project (no `tenantid`
@@ -1663,7 +2189,7 @@ working mail server.
   **Global Runner**. See
   [Pick the repository's Runner](/docs/ai/ai-agent#pick-the-repositorys-runner).
 - **While the whole server requires SSO, the sign-in pages offer only SSO,
-  and its global providers have one page.** With Require SSO for Login on
+  and its global providers have one page.** With Require SSO to Sign In on
   for the whole server, the sign-in, single sign-on and sign-up pages show a
   button for each global SSO provider that is on, and no password, passkey,
   Microsoft sign-in or sign-up. The server refuses those too, a script
@@ -1672,7 +2198,7 @@ working mail server.
   Someone signed in with a password signs in with SSO to open a project, on
   a page that now also offers the global providers that sign people in to
   it. In the Admin Dashboard, the Global SSO and Global OIDC lists are one
-  Single Sign-On page under Settings, with Require SSO for Login under the
+  Single Sign-On page under Settings, with Require SSO to Sign In under the
   providers, and their old addresses open it. See
   [Global SSO](/docs/identity/global-sso#enforcing-sso).
 - **A permission scoped to Owned reaches what its own team owns.** A team's
@@ -1718,7 +2244,7 @@ working mail server.
   goes for its notes, owners, state history, roles, links, episode members
   and calls. Its state history, public notes, roles, SLA and measurements
   are now read, like its other parts, only by those who may read it.
-  Project owners and admins, and workflow steps, change every private
+  Project Owners and Project Admins, and workflow steps, change every private
   record as before. A team that owns private records but holds no
   permissions lets its members see them and change none of them, and a
   pending invitation no longer shows a team's private records. Give the
@@ -2027,6 +2553,26 @@ and **Auto Remediation Rules**, the page that was called **Remediation**. Their
 addresses moved from `…/settings/ai` and `…/settings/auto-remediation-rules` to
 `…/ai/settings` and `…/ai/auto-remediation-rules`. The old addresses open the
 new pages, so bookmarks keep working.
+
+### AI runs are held only to a time limit
+
+A OneUptime AI run used to stop at fixed counts, such as 100 model calls and 300
+tool calls for an investigation, and 40 model calls and 100,000 output tokens
+for a code task. They are gone: a run now makes as many calls as its work needs,
+for up to 120 minutes. An investigation whose time limit is unset, which used to
+have none, now stops at 120 minutes too. Loop detection still stops an
+investigation or an answer that goes in circles, and you can stop any run.
+
+For an existing project, a hard question can now take more calls than before,
+and so more tokens and, on OneUptime Cloud, more AI credits; the project's daily
+limits still cap the day. To hold every run to less, set **Model Calls per
+Run**, **Tool Calls per Run**, **Tokens per Run** or **Time Limit per Run
+(Minutes)** on **Project Settings → AI → AI Features**, under **More settings**.
+A run that reaches one answers with what it found and says which limit stopped
+it. Nothing is migrated: no project had these settings before.
+
+A Runner from before this release still stops a code task at 40 model calls and
+100,000 output tokens; upgrade it to lift them.
 
 ### The AI Logs get an index for the daily AI limits
 

@@ -26,7 +26,7 @@ flowchart TB
 | AWS Elastic Beanstalk | `aws_elastic_beanstalk` | Os detectores `elastic_beanstalk` e `ec2` do Collector; `aws` no Node.js | `host.id` (remova o `service.instance.id` da implantação) |
 | AWS App Runner | `aws_app_runner` | Você (nenhum detector) | `host.name` |
 | Google App Engine | `gcp_app_engine` | O detector `gcp` (o do Collector e o de cada SDK) | `faas.instance` |
-| Azure App Service | `azure_app_service` | O `azureappservice` do Collector, os detectores `azure` de Node.js e .NET; `cloud.account.id` por você | `service.instance.id`, depois `host.id` |
+| Azure App Service | `azure_app_service` | O `azureappservice` do Collector, os detectores `azure` de Node.js e .NET; com os SDKs, `cloud.account.id` por você | `azure.app_service.instance.id`, senão `service.instance.id`, depois `host.id` |
 | Azure Container Instances | `azure_container_instances` | Você (nenhum detector) | `host.name` |
 
 Cada seção abaixo precisa de uma chave de ingestão **Servidor** de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**, e de uma aplicação instrumentada com um SDK do OpenTelemetry. Se você hospeda o OneUptime por conta própria, substitua `https://oneuptime.com/otlp` por `https://YOUR-ONEUPTIME-HOST/otlp`.
@@ -122,6 +122,8 @@ Substitua a região e o ID da conta pelos seus. O detector `host` fornece `host.
 
 **Rede:** um serviço sem conector de VPC alcança a internet diretamente. Com **Outgoing network traffic: Custom VPC**, a saída passa pela sua VPC, que precisa de um gateway NAT e de uma regra de saída no grupo de segurança para TCP 443 até o host do OneUptime.
 
+**O que a página do app mostra:** requisições, taxa de erros e latência vêm dos traços do app. Conecte a conta em **Nuvem → Conectar**, e a **Visão geral** do app ganha uma seção **Amazon CloudWatch**: as requisições do serviço, a parcela respondida com status 5xx, o tempo de resposta, a CPU e a memória, como o App Runner os mede, seja o que for que o app envie. O OneUptime liga o app ao serviço do App Runner que o `cloud.resource_id` dele nomeia, ou então ao que tem o nome do `service.name` dele, na conta e na região do ambiente dele, e a linha **Conexão do Amazon CloudWatch** da sua **Verificação da configuração** nomeia o serviço procurado enquanto nenhum é lido. Em **Plataformas de aplicativos → Todos os apps** e na aba **Apps** de um ambiente, um app que não envia traços mostra no lugar os números do serviço no Amazon CloudWatch.
+
 ## Google App Engine
 
 `cloud.platform`: `gcp_app_engine`. O detector do GCP reconhece o App Engine padrão e flexível a partir de `GAE_SERVICE`, `GAE_VERSION` e `GAE_INSTANCE` e do servidor de metadados. Ele define `cloud.account.id` (o projeto), `cloud.region`, `faas.name`, `faas.version` e `faas.instance`. Como no Cloud Run, `faas.name` faz cada serviço do App Engine aparecer também em **Funções serverless**, enquanto o ambiente agrupa o projeto e a região.
@@ -156,9 +158,11 @@ env_variables:
 
 **Rede:** o App Engine padrão alcança a internet diretamente. As instâncias do ambiente flexível ficam em uma VPC: se a sub-rede não tem IPs externos, elas precisam do Cloud NAT, e de uma regra de firewall de saída para TCP 443 até o host do OneUptime.
 
+**O que a página do app mostra:** requisições, taxa de erros e latência vêm dos traços do app. Conecte o projeto em **Nuvem → Conectar**, e a **Visão geral** do app ganha uma seção **Google Cloud Monitoring**: as requisições do serviço, a parcela respondida com status 5xx, a latência p95 dele e a CPU e a memória das instâncias dele, como o App Engine os mede, seja o que for que o app envie. O OneUptime liga o app ao serviço do App Engine que o `faas.name` dele nomeia, no projeto do ambiente dele, e a linha **Conexão do Google Cloud Monitoring** da sua **Verificação da configuração** nomeia o serviço procurado enquanto nenhum é lido. Em **Plataformas de aplicativos → Todos os apps** e na aba **Apps** de um ambiente, um app que não envia traços mostra no lugar os números do serviço no Google Cloud Monitoring.
+
 ## Azure App Service
 
-`cloud.platform`: `azure_app_service`. Os detectores do Azure de Node.js e .NET, e o detector `azureappservice` do Collector, leem as variáveis `WEBSITE_*` que o App Service define. Eles preenchem `cloud.platform`, `cloud.region`, `service.instance.id` (a partir de `WEBSITE_INSTANCE_ID`), `deployment.environment` (o slot) e `host.id`. Nenhum deles define `cloud.account.id`: adicione você mesmo o ID da assinatura, ou a chave do ambiente recebe um segmento de conta vazio.
+`cloud.platform`: `azure_app_service`. Os detectores do Azure de Node.js e .NET leem as variáveis `WEBSITE_*` que o App Service define, e preenchem `cloud.platform`, `cloud.region`, `service.instance.id` (a partir de `WEBSITE_INSTANCE_ID`), `deployment.environment` (o slot) e `host.id`, mas não `cloud.account.id`: adicione você mesmo o ID da assinatura, ou a chave do ambiente recebe um segmento de conta vazio. O detector `azureappservice` do Collector lê as mesmas variáveis, também define `cloud.account.id` e nomeia a instância em `azure.app_service.instance.id`.
 
 ```bash
 OTEL_SERVICE_NAME=checkout-api
@@ -167,11 +171,16 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 # The Key Vault reference, which resolves to the whole header.
 OTEL_EXPORTER_OTLP_HEADERS=@Microsoft.KeyVault(SecretUri=https://my-vault.vault.azure.net/secrets/oneuptime-otlp-headers/)
 OTEL_RESOURCE_ATTRIBUTES=cloud.account.id=00000000-0000-0000-0000-000000000000
-# Node.js:
-OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure
 ```
 
-Os detectores dos SDKs escrevem a plataforma como `azure.app_service`, com um ponto; o OneUptime a reescreve como `azure_app_service` ao recebê-la. No .NET, adicione `OpenTelemetry.Resources.Azure` e chame `.ConfigureResource(r => r.AddAzureAppServiceDetector())`. As outras linguagens adicionam `cloud.provider=azure,cloud.platform=azure_app_service,cloud.region=<region>` a `OTEL_RESOURCE_ATTRIBUTES`, e pegam `service.instance.id` de `WEBSITE_INSTANCE_ID` no código.
+Os detectores dos SDKs escrevem a plataforma como `azure.app_service`, com um ponto; o OneUptime a reescreve como `azure_app_service` ao recebê-la. Cada stack tem um detector de recursos do App Service próprio, que nomeia cada instância e define `cloud.resource_id` como o ID do site: é isso que liga o app aos números do Azure Monitor do site dele. Ative o da sua stack:
+
+| Stack | O detector de recursos do App Service dela |
+| --- | --- |
+| .NET | `OpenTelemetry.Resources.Azure`, com `.ConfigureResource(r => r.AddAzureAppServiceDetector())` |
+| Java | O agente Java do OpenTelemetry, com `OTEL_RESOURCE_PROVIDERS_AZURE_ENABLED=true` |
+| Node.js | `@opentelemetry/auto-instrumentations-node`, com `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure` |
+| Python | `opentelemetry-resource-detector-azure`, com `OTEL_EXPERIMENTAL_RESOURCE_DETECTORS=otel,azure_app_service` |
 
 :::steps
 1. Ative a identidade gerenciada atribuída pelo sistema do app (**Settings → Identity**), e conceda a ela **Key Vault Secrets User** no cofre. Guarde o cabeçalho completo, `x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN`, como o segredo `oneuptime-otlp-headers`.
@@ -181,6 +190,10 @@ Os detectores dos SDKs escrevem a plataforma como `azure.app_service`, com um po
 :::
 
 **Rede:** o App Service alcança a internet diretamente, a menos que a **VNet integration** com **Route All** esteja ativada. Nesse caso a VNet precisa de um gateway NAT, ou de uma rota para um firewall que permita TCP 443 até o host do OneUptime.
+
+**O que a página do app mostra:** requisições, taxa de erros e latência vêm dos traços do app, então um app que envia só registros ou métricas mostra ali **Nenhum traço recebido**, e a sua **Verificação da configuração** diz o que adicionar. O App Service não dá a um app CPU nem memória próprias, e os blocos de CPU e memória dele dizem isso. Conecte a assinatura em **Nuvem → Conectar**, e a **Visão geral** do app ganha uma seção **Azure Monitor**: as requisições, os erros de servidor e de cliente, o tempo de resposta, o tempo de CPU e a memória do site, como o Azure os mede, seja o que for que o app envie. A aba **Instâncias** dele lista então as instâncias em que o Azure o executa, e a aba **Revisões**, as implantações que o Azure guarda. Em **Plataformas de aplicativos → Todos os apps** e na aba **Apps** de um ambiente, um app que não envia traços mostra no lugar os números do site dele no Azure Monitor: as requisições que o Azure contou, a parcela respondida com status 5xx e o tempo de resposta médio. Um app de um slot de implantação que não seja o de produção, que os detectores nomeiam em `deployment.environment`, mostra os números, as instâncias e as implantações desse slot, nunca os do site: o Azure Monitor mede cada slot como um recurso próprio.
+
+A aba **Configuração** do app dá essas configurações como comandos do Azure Cloud Shell para .NET, Java, Node.js ou Python, com o nome, o grupo de recursos e a assinatura do próprio app em cada comando. Para os próprios registros de console, HTTP e de plataforma do site, escolha também **Transmitir métricas e logs** na linha da assinatura em **Nuvem → Conectar**: eles aparecem na aba **Registros** do app, em **Das configurações de diagnóstico do Azure**. O guia de configuração do ambiente também dá os passos de cada stack, com marcadores para o nome e o grupo de recursos do app.
 
 ## Azure Container Instances
 
@@ -238,7 +251,15 @@ A referência ao Key Vault não foi resolvida, então o App Service repassou o t
 :::
 
 :::details Um ambiente do App Service tem um segmento de conta vazio
-Nenhum dos detectores do App Service define `cloud.account.id`. Adicione o ID da assinatura a `OTEL_RESOURCE_ATTRIBUTES` em todos os apps: telemetria com e sem ele cai em dois ambientes.
+Os detectores do App Service de Node.js e .NET não definem `cloud.account.id`. Adicione o ID da assinatura a `OTEL_RESOURCE_ATTRIBUTES` em todos os apps: telemetria com e sem ele cai em dois ambientes.
+:::
+
+:::details Um app do App Service não mostra requisições nem instâncias
+Requisições, taxa de erros e latência vêm dos traços, então um app que envia só registros ou métricas não tem nenhuma: a sua **Verificação da configuração** diz o que adicionar, e a sua aba **Configuração**, como. As instâncias vêm de `azure.app_service.instance.id` ou de `service.instance.id`, que os detectores do Azure definem: sem nenhum dos dois, o bloco **Instâncias** mostra **Não reportado** até a assinatura ser conectada, e depois conta as instâncias que o Azure executa. Para ver as requisições do site, seja o que for que o app envie, conecte a assinatura: a página do app ganha uma seção **Azure Monitor**.
+:::
+
+:::details Um app do App Service não tem números do Azure Monitor
+A linha **Conexão do Azure Monitor** da sua **Verificação da configuração** diz por quê. O OneUptime liga o app ao site dele por `cloud.resource_id`, que os detectores do App Service definem, ou então pelo `service.name` dele na assinatura que `cloud.account.id` nomeia: dê ao app o nome do site, ou adicione `cloud.resource_id`. Uma conexão do Azure em **Nuvem → Conectar** precisa ler essa assinatura, com a função Monitoring Reader nela. Um app de um slot de implantação que não seja o de produção é ligado só a esse slot do site, nunca ao próprio site: até que uma conexão leia o slot, a linha nomeia o slot procurado.
 :::
 
 :::details Uma variável alterada do Container Instances não tem efeito

@@ -1,4 +1,5 @@
 import CurrentlyActiveIndicator from "../StateTimeline/CurrentlyActiveIndicator";
+import MonitoringOffIndicator from "../StateTimeline/MonitoringOffIndicator";
 import StateTimelineDuration from "../StateTimeline/StateTimelineDuration";
 import { PillSize } from "../Pill/Pill";
 import Tooltip from "../Tooltip/Tooltip";
@@ -14,6 +15,7 @@ import {
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId, useMemo } from "react";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 
 /*
  * The list under the band: every entry the band draws, newest first, under
@@ -185,6 +187,17 @@ const EntryRow: FunctionComponent<{
             >
               {entry.name}
             </span>
+            {/*
+             * The status was held with monitoring off (issue #6480): only
+             * what the last check saw, left out of uptime. Without it,
+             * turning monitoring off read as a second status in a row.
+             */}
+            {entry.isMonitoringOff === true && (
+              <MonitoringOffIndicator
+                size={PillSize.Small}
+                pausedBy={entry.pausedBy}
+              />
+            )}
             {entry.isOngoing && (
               <CurrentlyActiveIndicator size={PillSize.Small} />
             )}
@@ -219,7 +232,7 @@ const EntryRow: FunctionComponent<{
             </time>
           </Tooltip>
           <span aria-hidden="true" className="max-sm:hidden">
-            ·
+            <InlineSeparator markOnly />
           </span>
           <span className="flex flex-wrap items-center gap-x-1.5">
             <StateTimelineDuration
@@ -228,7 +241,9 @@ const EntryRow: FunctionComponent<{
             />
             {entry.changedBy && (
               <>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true">
+                  <InlineSeparator markOnly />
+                </span>
                 <span data-testid="status-timeline-entry-changed-by">
                   {translator.translateTemplate("by {{name}}", {
                     name: entry.changedBy,
@@ -285,6 +300,7 @@ const StatusTimelineEntries: FunctionComponent<ComponentProps> = (
                   text={translator.translateTemplate("Times are in {{zone}}.", {
                     zone: day.heading.zoneName,
                   })}
+                  isTextTranslated={true}
                 >
                   <span className="text-xs text-gray-500">
                     {day.heading.zoneName}

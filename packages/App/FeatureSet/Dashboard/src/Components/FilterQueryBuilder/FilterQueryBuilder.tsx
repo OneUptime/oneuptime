@@ -20,7 +20,11 @@ import {
   FilterFieldDefinition,
   LogicalConnector,
 } from "./Types";
-import { buildFilterQuery, parseFilterQuery } from "./FilterQueryParser";
+import {
+  buildFilterQuery,
+  parseFilterQuery,
+  splitListValue,
+} from "./FilterQueryParser";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -36,6 +40,18 @@ export interface ComponentProps {
   config: FilterBuilderConfig;
   title?: string | undefined;
   description?: string | undefined;
+  /*
+   * Drawn under the conditions while they are edited, from the query as
+   * it is now: what a drop filter's query would take (#10436).
+   */
+  renderPreview?: ((query: string) => ReactElement | undefined) | undefined;
+  /*
+   * Asked before the query is saved; false keeps the dialog open, as it
+   * was. A drop filter asks to confirm when something reads what it takes.
+   */
+  onBeforeSave?: ((query: string) => Promise<boolean>) | undefined;
+  // Told once the query is saved.
+  onSaved?: ((query: string) => void) | undefined;
 }
 
 const operatorLabels: Record<string, string> = {
@@ -143,6 +159,11 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
     setError("");
 
     try {
+      if (props.onBeforeSave && !(await props.onBeforeSave(modalQuery || ""))) {
+        // Asked, and told no: the dialog stays as it was.
+        return;
+      }
+
       await ModelAPI.updateById({
         modelType: props.modelType,
         id: props.modelId,
@@ -155,6 +176,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
       setConditions(parsed.conditions);
       setConnector(parsed.connector);
       setShowModal(false);
+      props.onSaved?.(modalQuery || "");
     } catch {
       setError("Failed to save filter conditions.");
     } finally {
@@ -210,14 +232,50 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
         return f.key === condition.field;
       },
     );
+
+    /*
+     * "Is one of" on a dropdown field reads as its labels, one pill each
+     * (Unset, Error), never as the stored "0, 2" (#9214).
+     */
+    if (condition.operator === "IN" && fieldDef?.valueOptions) {
+      const values: Array<string> = splitListValue(condition.value);
+
+      return (
+        <span
+          data-testid="filter-value-list"
+          className="inline-flex flex-wrap items-center gap-1"
+        >
+          {values.map((value: string, index: number): ReactElement => {
+            return (
+              <React.Fragment key={`${value}-${index}`}>
+                {renderOneValuePill(fieldDef, condition.field, value)}
+              </React.Fragment>
+            );
+          })}
+        </span>
+      );
+    }
+
+    return renderOneValuePill(fieldDef, condition.field, condition.value);
+  };
+
+  const renderOneValuePill: (
+    fieldDef: FilterFieldDefinition | undefined,
+    fieldKey: string,
+    value: string,
+  ) => ReactElement = (
+    fieldDef: FilterFieldDefinition | undefined,
+    fieldKey: string,
+    value: string,
+  ): ReactElement => {
     const displayValue: string = getValueLabel(
-      condition.field,
-      condition.value,
+      fieldKey,
+      value,
       config,
       translator,
     );
     if (fieldDef?.getValuePillClass) {
-      const pillClass: string = fieldDef.getValuePillClass(condition.value);
+      const pillClass: string = fieldDef.getValuePillClass(value);
       return (
         <span
           className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-bold ring-1 ring-inset ${pillClass}`}
@@ -236,8 +294,8 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
   if (isLoading) {
     return (
       <Card title={cardTitle} description={cardDescription}>
-        <div className="p-10 flex items-center justify-center">
-          <div className="flex items-center gap-3 text-gray-400">
+        <div className="py-10 flex items-center justify-center">
+          <div className="flex items-center gap-3 text-gray-500">
             <svg
               className="animate-spin h-4 w-4"
               xmlns="http://www.w3.org/2000/svg"
@@ -281,7 +339,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
           },
         ]}
       >
-        <div className="px-5 pt-4 pb-5">
+        <div>
           {hasConditions ? (
             <div>
               {/* Read-only conditions with vertical timeline */}
@@ -309,7 +367,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
                             </div>
                           ) : (
                             <div
-                              className={`flex items-center justify-center rounded-full px-1 h-5 text-[9px] font-bold ring-1 ring-inset ${connectorBadgeStyle}`}
+                              className={`flex items-center justify-center rounded-full px-1 h-5 text-xs font-bold ring-1 ring-inset ${connectorBadgeStyle}`}
                             >
                               {connector}
                             </div>
@@ -333,7 +391,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
                                 getFieldLabel(condition.field, config),
                               )}
                             </span>
-                            <span className="text-xs text-gray-400 italic">
+                            <span className="text-xs text-gray-500 italic">
                               {translator.translateText(
                                 getOperatorLabel(condition.operator),
                               )}
@@ -407,7 +465,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
               <p className="text-sm font-medium text-gray-600">
                 {translator.translateText("No filter conditions")}
               </p>
-              <p className="text-xs text-gray-400 mt-1 max-w-xs">
+              <p className="text-xs text-gray-500 mt-1 max-w-xs">
                 {translator.translateTemplate(
                   "This rule matches all incoming {{entities}}. Add conditions to target specific {{entities}}.",
                   { entities },
@@ -455,6 +513,7 @@ const FilterQueryBuilder: FunctionComponent<ComponentProps> = (
               onChange={setModalQuery}
               config={config}
             />
+            {props.renderPreview ? props.renderPreview(modalQuery) : <></>}
           </div>
         </Modal>
       )}

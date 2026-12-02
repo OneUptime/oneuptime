@@ -1,4 +1,6 @@
 import PageComponentProps from "../../../PageComponentProps";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import PageMap from "../../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../../Utils/RouteMap";
 import {
@@ -14,6 +16,7 @@ import {
   AiAgentGapAction,
   AiAgentStatusPill,
   AiAgentMeta,
+  AutomaticInvestigationSettingsLink,
   getAiAgentAttention,
   getAiAgentCardCommand,
   getAiAgentMeta,
@@ -23,6 +26,7 @@ import {
   getAiAgentSummary,
   getAutomaticInvestigation,
   getAutomaticInvestigationConfirmation,
+  getAutomaticInvestigationSettingsLinks,
   getAutomaticRemediation,
   getAutomaticInvestigationLine,
   getAutomaticInvestigationTurnOnChanges,
@@ -154,8 +158,10 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
   ModelAction,
+  PermissionGateOptions,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -166,7 +172,6 @@ import ButtonType from "Common/UI/Components/Button/ButtonTypes";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicForm, {
   BasicFormHandle,
@@ -176,7 +181,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -203,6 +207,8 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The cluster's AI agent page (AI → Agent): whether OneUptime AI can reach
@@ -656,7 +662,7 @@ const AiAccessSettingsModal: FunctionComponent<SettingsModalProps> = (
           {loadError ? (
             <ErrorMessage message={loadError} />
           ) : isLoading || !saved || !offered ? (
-            <ComponentLoader />
+            <DetailListSkeleton fields={3} columns={1} />
           ) : (
             <BasicForm
               ref={formRef}
@@ -720,6 +726,10 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const modelId: ObjectID = useClusterId();
+
+  // On the cluster's page, what its labels leave the reader (#11259).
+  const clusterOptions: PermissionGateOptions | undefined =
+    useRecordGateOptions(new KubernetesCluster(), modelId);
 
   const [status, setStatus] = useState<KubernetesClusterAiAccessStatus | null>(
     null,
@@ -948,7 +958,7 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
     return (
       <Fragment>
         {heading}
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       </Fragment>
     );
   }
@@ -971,8 +981,10 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
   const settingsGate: PermissionGateResult = PermissionGate.check(
     new KubernetesCluster(),
     ModelAction.Update,
+    clusterOptions,
   );
-  const testGate: PermissionGateResult = getAccessTestPermissionGate();
+  const testGate: PermissionGateResult =
+    getAccessTestPermissionGate(clusterOptions);
   const canConfigureUnattended: boolean =
     canConfigureUnattendedKubernetesAiAccess();
   const canChangeProjectSettings: boolean = canChangeProjectAiSettings();
@@ -1030,8 +1042,6 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
         OneUptimeDate.fromString(status.evaluatedAt),
       )
     : "";
-  // A failed refresh's message, in the reader's language when it has a key.
-  const refreshError: string = translator.translateText(error) || error;
 
   const renderAsk: () => ReactElement = (): ReactElement => {
     return (
@@ -1185,7 +1195,7 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
       },
     },
     resetAgent: {
-      isOffered: aiAgent !== null && canResetKubernetesAiAgent(),
+      isOffered: aiAgent !== null && canResetKubernetesAiAgent(clusterOptions),
       onClick: (): void => {
         setConfirmationError("");
         setPendingConfirmation("reset");
@@ -1308,15 +1318,31 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
             });
           }}
         >
-          <Link
-            to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_AI] as Route,
+          {/*
+           * The AI settings page of each kind it turns on, as the sentence
+           * names them: the alerts' limits are on the alerts' page (#7158).
+           * Right under the sentence (the dialog spaces it already), and
+           * two links as far apart as a notice's actions, so they read as
+           * two where their arrows point left.
+           */}
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            {getAutomaticInvestigationSettingsLinks(automaticInvestigation).map(
+              (link: AutomaticInvestigationSettingsLink) => {
+                return (
+                  <Link
+                    key={link.page}
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[link.page] as Route,
+                    )}
+                    className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800"
+                  >
+                    <span>{translator.translateText(link.label)}</span>
+                    <Icon icon={IconProp.ArrowRight} className="h-3.5 w-3.5" />
+                  </Link>
+                );
+              },
             )}
-            className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800"
-          >
-            <span>{translator.translateText("Open settings")}</span>
-            <Icon icon={IconProp.ArrowRight} className="h-3.5 w-3.5" />
-          </Link>
+          </div>
         </ConfirmModal>
       );
     }
@@ -1333,15 +1359,18 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
           type={AlertType.WARNING}
           strongTitle="Could not refresh the AI agent status"
           title={
-            lastCheckedAt
-              ? translator.translateTemplate(
-                  "{{error}} Showing the last status from {{time}}; this page retries on its own.",
-                  { error: refreshError, time: lastCheckedAt },
-                )
-              : translator.translateTemplate(
-                  "{{error}} Showing the last known status; this page retries on its own.",
-                  { error: refreshError },
-                )
+            lastCheckedAt ? (
+              <ErrorSentence
+                template="{{error}} Showing the last status from {{time}}; this page retries on its own."
+                error={error}
+                values={{ time: lastCheckedAt }}
+              />
+            ) : (
+              <ErrorSentence
+                template="{{error}} Showing the last known status; this page retries on its own."
+                error={error}
+              />
+            )
           }
           dataTestId="ai-access-refresh-warning"
         />
@@ -1438,7 +1467,7 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
               ].map((part: ReactElement, index: number): ReactElement => {
                 return (
                   <Fragment key={`meta-${index}`}>
-                    {index > 0 ? " · " : ""}
+                    {index > 0 ? <InlineSeparator /> : null}
                     {part}
                   </Fragment>
                 );
@@ -1525,16 +1554,19 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
                           {row.command}
                         </span>
                         <Pill
+                          // Worded here either way: drawn as given (#8067).
                           text={
                             row.succeeded
-                              ? "succeeded"
+                              ? translator.translateText("succeeded") ||
+                                "succeeded"
                               : row.exitCode !== null
                                 ? translator.translateTemplate(
                                     "failed (exit {{exitCode}})",
                                     { exitCode: row.exitCode },
                                   )
-                                : "failed"
+                                : translator.translateText("failed") || "failed"
                           }
+                          isUserContent={true}
                           color={row.succeeded ? Green500 : Red500}
                         />
                       </div>

@@ -4,12 +4,19 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
-import Text from "../../../Types/Text";
+import nextQueryParameterName from "./QueryParameterName";
 import Typeof from "../../../Types/Typeof";
 import { FindOperator, Raw } from "typeorm";
 import { FindWhereProperty } from "../../../Types/BaseDatabase/Query";
-import { toLikePattern } from "../../../Types/BaseDatabase/WildcardPattern";
+import {
+  MAX_WILDCARD_PATTERNS,
+  toLikePattern,
+} from "../../../Types/BaseDatabase/WildcardPattern";
 import { OwnedByMatch } from "../../../Types/BaseDatabase/OwnedBy";
+import {
+  NAME_WHITE_SPACE_RUN_PATTERN,
+  getNameKeySql,
+} from "../../../Types/Database/UniqueName";
 import buildJSONColumnQuery, {
   JSONColumnQuery,
   escapeLikePattern,
@@ -19,6 +26,18 @@ export type { FindOperator };
 
 // White space inside a listed value ("10.0.0.5, 10.0.0.6" lists "10.0.0.6").
 const LIST_VALUE_SPACES: RegExp = /\s+/g;
+
+/*
+ * The table a many-to-many relation's join table links to (a monitor's
+ * labels: Label), the column of it the join table names, and the column
+ * that marks its rows deleted, or null when none does
+ * (QueryUtil.getManyToManyRelatedTable).
+ */
+export interface ManyToManyRelatedTable {
+  tableName: string;
+  columnName: string;
+  deleteDateColumnName: string | null;
+}
 
 /*
  * One of the two tables a kind's owners are kept in (MonitorOwnerUser,
@@ -75,7 +94,7 @@ export default class QueryHelper {
       throw new Error("Criteria column name must be a plain identifier.");
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -125,8 +144,8 @@ export default class QueryHelper {
     moduloBy: number,
     reminder: number,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} % :${rid} = :${rid2})`;
@@ -147,7 +166,7 @@ export default class QueryHelper {
       text = (text as string).toLowerCase().trim();
       isString = true;
     }
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return isString
@@ -156,6 +175,36 @@ export default class QueryHelper {
       },
       {
         [rid]: `${text}`,
+      },
+    );
+  }
+
+  /*
+   * A name column holding the name `name` reads as (Types/Database/
+   * UniqueName, #9674): the same whatever its case, the white space around
+   * it, and how much - or which kind of - white space stands between its
+   * words. Both sides are read the same way in Postgres, so a name a project
+   * already holds is matched however it was saved: "Tenants ", "TENANTS"
+   * and "Tenants" are one name. findWithSameText compares case alone, and
+   * only after trimming the name it is handed.
+   */
+  public static findWithSameName(name: string): FindWhereProperty<any> {
+    const nameRid: string = nextQueryParameterName();
+    const patternRid: string = nextQueryParameterName();
+
+    return Raw(
+      (alias: string) => {
+        return `(${getNameKeySql({
+          textSql: alias,
+          patternSql: `:${patternRid}`,
+        })} = ${getNameKeySql({
+          textSql: `CAST(:${nameRid} AS TEXT)`,
+          patternSql: `:${patternRid}`,
+        })})`;
+      },
+      {
+        [nameRid]: `${name}`,
+        [patternRid]: NAME_WHITE_SPACE_RUN_PATTERN,
       },
     );
   }
@@ -173,7 +222,7 @@ export default class QueryHelper {
   public static findWithSameTextAnyOf(
     texts: Array<string>,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     const normalizedTexts: Array<string> = texts.map((text: string): string => {
       return text.toLowerCase().trim();
@@ -203,7 +252,7 @@ export default class QueryHelper {
     const names: Array<string> = [];
 
     for (const prefix of prefixes) {
-      const rid: string = Text.generateRandomText(10);
+      const rid: string = nextQueryParameterName();
       parameters[rid] = `${escapeLikePattern(prefix.toLowerCase().trim())}%`;
       names.push(rid);
     }
@@ -248,7 +297,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -288,7 +337,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -303,27 +352,43 @@ export default class QueryHelper {
   /*
    * A jsonb array of objects holding an object whose `key` is one of these
    * texts, compared without case: the security cases whose entities name
-   * "web-1", however an event spelled it ("WEB-1"). The key and the texts
-   * are bound parameters; anything that is not an array of objects matches
-   * nothing rather than aborting the query. Callers must not pass an empty
-   * list.
+   * "web-1", however an event spelled it ("WEB-1"). `exactTexts`, when
+   * given, are compared as written instead: an ARN or a Google Cloud
+   * resource name, which another case makes another resource (#10034). The
+   * key and the texts are bound parameters; anything that is not an array
+   * of objects matches nothing rather than aborting the query. Callers must
+   * not pass empty lists only.
    */
   public static jsonArrayObjectsHaveTextAnyOf(data: {
     key: string;
     texts: Array<string>;
+    exactTexts?: Array<string> | undefined;
   }): FindWhereProperty<any> {
-    const keyParameter: string = Text.generateRandomText(10);
-    const textsParameter: string = Text.generateRandomText(10);
+    const keyParameter: string = nextQueryParameterName();
+    const textsParameter: string = nextQueryParameterName();
+    const exactTextsParameter: string = nextQueryParameterName();
+    const exactTexts: Array<string> = (data.exactTexts || []).map(
+      (text: string): string => {
+        return text.trim();
+      },
+    );
 
     return Raw(
       (alias: string): string => {
-        return `(EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${alias}) = 'array' THEN ${alias} ELSE '[]'::jsonb END) AS json_array_item(item) WHERE jsonb_typeof(json_array_item.item) = 'object' AND LOWER(json_array_item.item ->> :${keyParameter}) = ANY(CAST(:${textsParameter} AS text[]))))`;
+        const value: string = `json_array_item.item ->> :${keyParameter}`;
+        const matches: string =
+          exactTexts.length > 0
+            ? `(LOWER(${value}) = ANY(CAST(:${textsParameter} AS text[])) OR ${value} = ANY(CAST(:${exactTextsParameter} AS text[])))`
+            : `LOWER(${value}) = ANY(CAST(:${textsParameter} AS text[]))`;
+
+        return `(EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${alias}) = 'array' THEN ${alias} ELSE '[]'::jsonb END) AS json_array_item(item) WHERE jsonb_typeof(json_array_item.item) = 'object' AND ${matches}))`;
       },
       {
         [keyParameter]: data.key,
         [textsParameter]: data.texts.map((text: string): string => {
           return text.toLowerCase().trim();
         }),
+        ...(exactTexts.length > 0 ? { [exactTextsParameter]: exactTexts } : {}),
       },
     );
   }
@@ -348,12 +413,12 @@ export default class QueryHelper {
 
     if (Array.isArray(value)) {
       for (const item of value) {
-        const temp: string = Text.generateRandomText(10);
+        const temp: string = nextQueryParameterName();
         rid.push(temp);
         valuesObj[temp] = item.toString();
       }
     } else {
-      const temp: string = Text.generateRandomText(10);
+      const temp: string = nextQueryParameterName();
       rid.push(temp);
       valuesObj[temp] = value.toString();
     }
@@ -387,7 +452,7 @@ export default class QueryHelper {
   }
 
   public static notEquals(value: string | ObjectID): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} != :${rid})`;
@@ -398,9 +463,37 @@ export default class QueryHelper {
     );
   }
 
+  /*
+   * Anything but this value, an empty column included (NotEqualOrNull,
+   * #10399): `!=` alone is not true of NULL, so notEquals leaves empty rows
+   * out. Postgres's IS DISTINCT FROM, written as notInOrNull writes its own.
+   */
+  public static notEqualsOrNull(
+    value: string | ObjectID,
+  ): FindWhereProperty<any> {
+    const rid: string = nextQueryParameterName();
+    return Raw(
+      (alias: string) => {
+        return `(${alias} != :${rid} OR ${alias} IS NULL)`;
+      },
+      {
+        [rid]: value.toString(),
+      },
+    );
+  }
+
+  /*
+   * Contains, starts with, ends with and does not contain read what was
+   * typed literally: a `%` or `_` in it is escaped, as ClickHouse's
+   * compiler escapes it (Statement.serializeValue) and as searchAllWords
+   * and the search grammar's own wildcard (`*`, toLikePattern) do. They
+   * read them as LIKE wildcards before, so "100% full" also matched
+   * "100 is not full" in a Postgres list while the ClickHouse chart beside
+   * it matched it literally (#10545).
+   */
   public static search(name: string): FindWhereProperty<any> {
-    name = name.toLowerCase().trim();
-    const rid: string = Text.generateRandomText(10);
+    name = escapeLikePattern(name.toLowerCase().trim());
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `((CAST(${alias} AS TEXT) ILIKE :${rid}))`;
@@ -434,7 +527,7 @@ export default class QueryHelper {
       if (!trimmed) {
         continue;
       }
-      const rid: string = Text.generateRandomText(10);
+      const rid: string = nextQueryParameterName();
       rids.push(rid);
       valuesObj[rid] = `%${escapeLikePattern(trimmed)}%`;
     }
@@ -474,8 +567,8 @@ export default class QueryHelper {
     entityPropertyNames: Array<string>,
     value: string,
   ): FindWhereProperty<any> {
-    const trimmed: string = value.toLowerCase().trim();
-    const rid: string = Text.generateRandomText(10);
+    const trimmed: string = escapeLikePattern(value.toLowerCase().trim());
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -497,9 +590,69 @@ export default class QueryHelper {
     );
   }
 
+  /*
+   * Any of these entity properties holds `text` as typed - without case,
+   * "%" and "_" matching only themselves - or matches `pattern`, a Postgres
+   * regular expression read without case (`~*`). Set on any one property,
+   * as multiSearch is: its SQL names them all. Each value is one bound
+   * parameter. With no text and no pattern it matches nothing.
+   *
+   * Search by meaning (Server/Utils/AI/MeaningSearch) asks it for the
+   * records that say what a question says, in any of the words that say it.
+   */
+  public static multiSearchOrPattern(
+    entityPropertyNames: Array<string>,
+    data: { text: string; pattern: string | null },
+  ): FindWhereProperty<any> {
+    const text: string = (data.text || "").toLowerCase().trim();
+    const pattern: string = data.pattern || "";
+
+    if ((!text && !pattern) || entityPropertyNames.length === 0) {
+      return Raw(() => {
+        return "TRUE = FALSE";
+      }, {});
+    }
+
+    const textRid: string = nextQueryParameterName();
+    const patternRid: string = nextQueryParameterName();
+    const parameters: Dictionary<string> = {};
+
+    if (text) {
+      parameters[textRid] = `%${escapeLikePattern(text)}%`;
+    }
+
+    if (pattern) {
+      parameters[patternRid] = pattern;
+    }
+
+    return Raw((alias: string) => {
+      const tableAlias: string = alias.includes(".")
+        ? (alias.split(".")[0] as string)
+        : alias;
+
+      const orConditions: Array<string> = [];
+
+      for (const field of entityPropertyNames) {
+        if (text) {
+          orConditions.push(
+            `(CAST(${tableAlias}.${field} AS TEXT) ILIKE :${textRid})`,
+          );
+        }
+
+        if (pattern) {
+          orConditions.push(
+            `(CAST(${tableAlias}.${field} AS TEXT) ~* :${patternRid})`,
+          );
+        }
+      }
+
+      return `(${orConditions.join(" OR ")})`;
+    }, parameters);
+  }
+
   public static notContains(name: string): FindWhereProperty<any> {
-    name = name.toLowerCase().trim();
-    const rid: string = Text.generateRandomText(10);
+    name = escapeLikePattern(name.toLowerCase().trim());
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) NOT ILIKE :${rid} OR ${alias} IS NULL)`;
@@ -511,8 +664,8 @@ export default class QueryHelper {
   }
 
   public static startsWith(name: string): FindWhereProperty<any> {
-    name = name.toLowerCase().trim();
-    const rid: string = Text.generateRandomText(10);
+    name = escapeLikePattern(name.toLowerCase().trim());
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -524,8 +677,8 @@ export default class QueryHelper {
   }
 
   public static endsWith(name: string): FindWhereProperty<any> {
-    name = name.toLowerCase().trim();
-    const rid: string = Text.generateRandomText(10);
+    name = escapeLikePattern(name.toLowerCase().trim());
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -545,7 +698,7 @@ export default class QueryHelper {
    * a `\A` escape into `\a`.
    */
   public static wildcard(glob: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) ILIKE :${rid})`;
@@ -562,7 +715,7 @@ export default class QueryHelper {
    * would filter it out. Mirrors `notContains` above.
    */
   public static notWildcard(glob: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(CAST(${alias} AS TEXT) NOT ILIKE :${rid} OR ${alias} IS NULL)`;
@@ -573,11 +726,82 @@ export default class QueryHelper {
     );
   }
 
+  /*
+   * Any of several globs - a search's `(a* OR b*)`, or a value and the same
+   * value with an IP address's Hash token in it (HashedAddressSearch,
+   * #10418): one ILIKE per glob, OR-ed in brackets, as ClickHouse compiles
+   * a Wildcard of several (StatementGenerator.buildIlikeDisjunction). A
+   * Wildcard of several used to reach Postgres as its toString(), one
+   * pattern "(a OR b)" that matched nothing.
+   */
+  public static wildcardAny(globs: Array<string>): FindWhereProperty<any> {
+    if (globs.length === 1) {
+      return QueryHelper.wildcard(globs[0]!);
+    }
+
+    const { names, parameters } = QueryHelper.likePatternParameters(globs);
+
+    return Raw((alias: string) => {
+      return `(${names
+        .map((rid: string): string => {
+          return `CAST(${alias} AS TEXT) ILIKE :${rid}`;
+        })
+        .join(" OR ")})`;
+    }, parameters);
+  }
+
+  /*
+   * None of several globs: a row that matches none of them, or has no value
+   * at all - which matches none - as notWildcard lets NULL through.
+   */
+  public static notWildcardAny(globs: Array<string>): FindWhereProperty<any> {
+    if (globs.length === 1) {
+      return QueryHelper.notWildcard(globs[0]!);
+    }
+
+    const { names, parameters } = QueryHelper.likePatternParameters(globs);
+
+    return Raw((alias: string) => {
+      return `((${names
+        .map((rid: string): string => {
+          return `CAST(${alias} AS TEXT) NOT ILIKE :${rid}`;
+        })
+        .join(" AND ")}) OR ${alias} IS NULL)`;
+    }, parameters);
+  }
+
+  // Each glob's LIKE pattern, bound under a name of its own; as many as one filter may carry.
+  private static likePatternParameters(globs: Array<string>): {
+    names: Array<string>;
+    parameters: Record<string, string>;
+  } {
+    if (globs.length > MAX_WILDCARD_PATTERNS) {
+      throw new BadDataException(
+        `A wildcard filter can hold at most ${MAX_WILDCARD_PATTERNS} patterns. Filter by fewer at once.`,
+      );
+    }
+
+    const parameters: Record<string, string> = {};
+    const names: Array<string> = globs.map((glob: string): string => {
+      let rid: string = nextQueryParameterName();
+
+      while (Object.prototype.hasOwnProperty.call(parameters, rid)) {
+        rid = nextQueryParameterName();
+      }
+
+      parameters[rid] = toLikePattern(glob.trim());
+
+      return rid;
+    });
+
+    return { names, parameters };
+  }
+
   public static all(values: Array<string | ObjectID>): FindWhereProperty<any> {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -612,6 +836,12 @@ export default class QueryHelper {
     joinTableName: string;
     ownerColumnName: string;
     relationColumnName: string;
+    /*
+     * The related table, when a link to a deleted row of it should not
+     * count - the exact complement of anyOfEntitiesInManyToMany given the
+     * same table (LinkedTo's NoneOf, #11073).
+     */
+    relatedTable?: ManyToManyRelatedTable | null | undefined;
   }): FindWhereProperty<any> {
     const values: Array<string> = data.values.map(
       (value: string | ObjectID) => {
@@ -625,15 +855,32 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
     const ownerCol: string = data.ownerColumnName.replace(/"/g, '""');
     const relationCol: string = data.relationColumnName.replace(/"/g, '""');
 
+    // The related rows named, those not deleted when they can be.
+    let relatedIds: string = `:...${valuesRid}`;
+
+    if (data.relatedTable?.deleteDateColumnName) {
+      const relatedTable: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.tableName,
+      );
+      const relatedColumn: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.columnName,
+      );
+      const deleteDateColumn: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.deleteDateColumnName,
+      );
+
+      relatedIds = `SELECT "${relatedTable}"."${relatedColumn}" FROM "${relatedTable}" WHERE "${relatedTable}"."${relatedColumn}" IN (:...${valuesRid}) AND "${relatedTable}"."${deleteDateColumn}" IS NULL`;
+    }
+
     return Raw(
       (alias: string) => {
-        return `(${alias} NOT IN (SELECT "${joinTable}"."${ownerCol}" FROM "${joinTable}" WHERE "${joinTable}"."${relationCol}" IN (:...${valuesRid})))`;
+        return `(${alias} NOT IN (SELECT "${joinTable}"."${ownerCol}" FROM "${joinTable}" WHERE "${joinTable}"."${relationCol}" IN (${relatedIds})))`;
       },
       {
         [valuesRid]: values,
@@ -695,7 +942,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const linkedRecords: string = QueryHelper.getRecordsLinkedToAnySql(
       data.joinTables,
@@ -757,7 +1004,7 @@ export default class QueryHelper {
       },
     );
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
     const quote: (identifier: string) => string = QueryHelper.escapeIdentifier;
 
     return Raw(
@@ -935,7 +1182,7 @@ export default class QueryHelper {
   }): FindWhereProperty<any> {
     const table: string = QueryHelper.escapeIdentifier(data.tableName);
     // The record's own alias, so its columns are never read as the outer row's.
-    const recordAlias: string = `record${Text.generateRandomText(10)}`;
+    const recordAlias: string = `record${nextQueryParameterName()}`;
     const getSql: ((alias: string) => string) | null = data.condition
       ? QueryHelper.getRawSql(data.condition)
       : null;
@@ -953,6 +1200,149 @@ export default class QueryHelper {
             .objectLiteralParameters || {}
         : {},
     );
+  }
+
+  /**
+   * inRecordsWhere's counterpart: applied to a key naming a record of
+   * `tableName`, matches the keys that name no record meeting `condition` -
+   * an empty key among them, which names none. For the rows a read keeps
+   * unless a record they name is one it leaves out (ReadAudiencePermission:
+   * a monitor's status timeline is left out with a monitor set apart).
+   * Written as NOT IN, so a key whose record is of another kind - a
+   * telemetry row's resource id - matches as one naming none of these.
+   */
+  public static namesNoRecordWhere(data: {
+    tableName: string;
+    condition: FindWhereProperty<any>;
+  }): FindWhereProperty<any> {
+    const table: string = QueryHelper.escapeIdentifier(data.tableName);
+    // The record's own alias, so its columns are never read as the outer row's.
+    const recordAlias: string = `record${nextQueryParameterName()}`;
+    const getSql: (alias: string) => string = QueryHelper.getRawSql(
+      data.condition,
+    );
+
+    return Raw(
+      (alias: string) => {
+        return `(${alias} IS NULL OR ${alias} NOT IN (SELECT "${recordAlias}"."_id" FROM "${table}" "${recordAlias}" WHERE ${getSql(`"${recordAlias}"."_id"`)}))`;
+      },
+      (data.condition as unknown as FindOperator<unknown>)
+        .objectLiteralParameters || {},
+    );
+  }
+
+  /**
+   * The records a condition this class writes does not match: for the
+   * records a read leaves out, written from the ones it keeps
+   * (ReadAudiencePermission.getSetApartCondition). The condition must be
+   * one that is never NULL - each of this class's is TRUE or FALSE - so
+   * that NOT of it is too.
+   */
+  public static notCondition(
+    condition: FindWhereProperty<any>,
+  ): FindWhereProperty<any> {
+    const getSql: (alias: string) => string = QueryHelper.getRawSql(condition);
+
+    return Raw(
+      (alias: string) => {
+        return `(NOT ${getSql(alias)})`;
+      },
+      (condition as unknown as FindOperator<unknown>).objectLiteralParameters ||
+        {},
+    );
+  }
+
+  /**
+   * The records a condition this class writes is not true of: false, or
+   * unknown - NULL, where it compares an empty column (`status = 'x'` of a
+   * row with no status). For "none of these", which keeps the records whose
+   * column is empty, as a list's "is not" does (FilterGroups' NoneOf,
+   * #11211). notCondition's counterpart for a condition that can be NULL:
+   * NOT of NULL is NULL, which drops the row.
+   */
+  public static isNotTrue(
+    condition: FindWhereProperty<any>,
+  ): FindWhereProperty<any> {
+    const getSql: (alias: string) => string = QueryHelper.getRawSql(condition);
+
+    return Raw(
+      (alias: string) => {
+        return `(${getSql(alias)} IS NOT TRUE)`;
+      },
+      (condition as unknown as FindOperator<unknown>).objectLiteralParameters ||
+        {},
+    );
+  }
+
+  /**
+   * THE RECORDS A LINK TABLE LINKS TO ONE OF `values` (LinkedTo, #11211).
+   * Applied to the record's primary id: the ids a row of `tableName` names
+   * in `recordColumnName` beside one of `values` in `linkedColumnName` - a
+   * team, through a TeamMember row naming one of the people picked. A link
+   * row marked deleted links nothing. With `isNoneOf`, the records no such
+   * row names, those with no link rows at all among them.
+   *
+   * One uncorrelated subquery, through the link table's index on the
+   * linked column: it reads the same in a SELECT, an UPDATE and a DELETE,
+   * and joins nothing into the read. A link row naming no record is left
+   * out of it, so NOT IN is never asked about an empty id. No values link
+   * nothing: no record, or (isNoneOf) every record.
+   */
+  public static linkedThroughTable(data: {
+    values: Array<string | ObjectID>;
+    tableName: string;
+    recordColumnName: string;
+    linkedColumnName: string;
+    deleteDateColumnName?: string | null | undefined;
+    isNoneOf?: boolean | undefined;
+  }): FindWhereProperty<any> {
+    const values: Array<string> = data.values.map(
+      (value: string | ObjectID): string => {
+        return value.toString();
+      },
+    );
+
+    if (values.length === 0) {
+      return Raw(() => {
+        return data.isNoneOf ? `TRUE = TRUE` : `TRUE = FALSE`;
+      }, {});
+    }
+
+    const valuesRid: string = nextQueryParameterName();
+    const table: string = QueryHelper.escapeIdentifier(data.tableName);
+    // The link table's own alias, so its columns are never read as the outer row's.
+    const linkAlias: string = `link${nextQueryParameterName()}`;
+    const recordColumn: string = QueryHelper.escapeIdentifier(
+      data.recordColumnName,
+    );
+    const linkedColumn: string = QueryHelper.escapeIdentifier(
+      data.linkedColumnName,
+    );
+    const notDeleted: string = data.deleteDateColumnName
+      ? ` AND "${linkAlias}"."${QueryHelper.escapeIdentifier(
+          data.deleteDateColumnName,
+        )}" IS NULL`
+      : "";
+
+    return Raw(
+      (alias: string) => {
+        return `(${alias} ${data.isNoneOf ? "NOT IN" : "IN"} (SELECT "${linkAlias}"."${recordColumn}" FROM "${table}" "${linkAlias}" WHERE "${linkAlias}"."${linkedColumn}" IN (:...${valuesRid}) AND "${linkAlias}"."${recordColumn}" IS NOT NULL${notDeleted}))`;
+      },
+      {
+        [valuesRid]: values,
+      },
+    );
+  }
+
+  /**
+   * A flag that is off: FALSE, or never set. For a record kept unless it is
+   * marked - an incident that is not private (ReadAudiencePermission) - as
+   * a condition other conditions of this class can hold.
+   */
+  public static isFalseOrNull(): FindWhereProperty<any> {
+    return Raw((alias: string) => {
+      return `(${alias} IS NULL OR ${alias} = FALSE)`;
+    }, {});
   }
 
   /*
@@ -1066,7 +1456,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const quote: (identifier: string) => string = (
       identifier: string,
@@ -1096,12 +1486,20 @@ export default class QueryHelper {
    * provided related entity ids through a many-to-many join table. The
    * returned FindOperator is intended to be applied to the primary id column
    * of the owner entity. An empty values array matches nothing (fail closed).
+   *
+   * With `relatedTable` - the table the join table links to, with the
+   * column that marks its rows deleted - a link counts only to a related row
+   * that is there and not deleted: the records a filter through the
+   * relation itself matches (`labels: { _id: In(...) }` joins only labels
+   * not marked deleted), with no join in the read. The subquery is
+   * uncorrelated, so it reads the same in a SELECT, an UPDATE and a DELETE.
    */
   public static anyOfEntitiesInManyToMany(data: {
     values: Array<string | ObjectID>;
     joinTableName: string;
     ownerColumnName: string;
     relationColumnName: string;
+    relatedTable?: ManyToManyRelatedTable | null | undefined;
   }): FindWhereProperty<any> {
     const values: Array<string> = data.values.map(
       (value: string | ObjectID) => {
@@ -1115,15 +1513,32 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
 
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
     const ownerCol: string = data.ownerColumnName.replace(/"/g, '""');
     const relationCol: string = data.relationColumnName.replace(/"/g, '""');
 
+    // The related rows named, those not deleted when they can be.
+    let relatedIds: string = `:...${valuesRid}`;
+
+    if (data.relatedTable?.deleteDateColumnName) {
+      const relatedTable: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.tableName,
+      );
+      const relatedColumn: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.columnName,
+      );
+      const deleteDateColumn: string = QueryHelper.escapeIdentifier(
+        data.relatedTable.deleteDateColumnName,
+      );
+
+      relatedIds = `SELECT "${relatedTable}"."${relatedColumn}" FROM "${relatedTable}" WHERE "${relatedTable}"."${relatedColumn}" IN (:...${valuesRid}) AND "${relatedTable}"."${deleteDateColumn}" IS NULL`;
+    }
+
     return Raw(
       (alias: string) => {
-        return `(${alias} IN (SELECT "${joinTable}"."${ownerCol}" FROM "${joinTable}" WHERE "${joinTable}"."${relationCol}" IN (:...${valuesRid})))`;
+        return `(${alias} IN (SELECT "${joinTable}"."${ownerCol}" FROM "${joinTable}" WHERE "${joinTable}"."${relationCol}" IN (${relatedIds})))`;
       },
       {
         [valuesRid]: values,
@@ -1189,7 +1604,7 @@ export default class QueryHelper {
         continue;
       }
 
-      const valuesRid: string = Text.generateRandomText(10);
+      const valuesRid: string = nextQueryParameterName();
 
       parameters[valuesRid] = ids.map((id: string | ObjectID): string => {
         return id.toString();
@@ -1310,8 +1725,8 @@ export default class QueryHelper {
       }, {});
     }
 
-    const valuesRid: string = Text.generateRandomText(10);
-    const countRid: string = Text.generateRandomText(10);
+    const valuesRid: string = nextQueryParameterName();
+    const countRid: string = nextQueryParameterName();
 
     // Escape identifiers so they can safely be embedded in the SQL string.
     const joinTable: string = data.joinTableName.replace(/"/g, '""');
@@ -1335,7 +1750,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID | number) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1359,7 +1774,7 @@ export default class QueryHelper {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1396,7 +1811,7 @@ export default class QueryHelper {
       }, {});
     }
 
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -1408,13 +1823,51 @@ export default class QueryHelper {
     );
   }
 
+  /*
+   * Matches rows whose id column (a uuid) holds one of `ids`, sent as ONE
+   * array parameter: `= ANY(CAST(:ids AS uuid[]))`. `IN (:...ids)` (in,
+   * inOrNull) spends a bind value on every id, and Postgres takes at most
+   * 65,535 in one statement, so a list of every repository a person may read
+   * - however many a project has - is sent this way (#10764). With
+   * `orNull`, rows whose column is empty match too. Empty `ids` match no
+   * row - or, with `orNull`, only the empty ones.
+   */
+  public static anyOfIds(
+    ids: Array<string | ObjectID>,
+    options?: { orNull?: boolean | undefined },
+  ): FindWhereProperty<any> {
+    const values: Array<string> = ids.map((id: string | ObjectID): string => {
+      return id.toString();
+    });
+    const orNull: boolean = Boolean(options?.orNull);
+
+    if (values.length === 0) {
+      return Raw((alias: string) => {
+        return orNull ? `(${alias} IS NULL)` : `TRUE = FALSE`;
+      }, {});
+    }
+
+    const rid: string = nextQueryParameterName();
+
+    return Raw(
+      (alias: string) => {
+        const any: string = `${alias} = ANY(CAST(:${rid} AS uuid[]))`;
+
+        return orNull ? `(${any} OR ${alias} IS NULL)` : `(${any})`;
+      },
+      {
+        [rid]: values,
+      },
+    );
+  }
+
   public static notInOrNull(
     values: Array<string | ObjectID>,
   ): FindWhereProperty<any> {
     values = values.map((value: string | ObjectID) => {
       return value.toString();
     });
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     if (!values || values.length === 0) {
       return Raw(() => {
@@ -1445,7 +1898,7 @@ export default class QueryHelper {
   }
 
   public static equalTo(value: string): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} = :${rid})`;
@@ -1459,7 +1912,7 @@ export default class QueryHelper {
   public static greaterThanEqualTo<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} >= :${rid})`;
@@ -1473,7 +1926,7 @@ export default class QueryHelper {
   public static greaterThanEqualToOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} >= :${rid} or ${alias} IS NULL)`;
@@ -1487,7 +1940,7 @@ export default class QueryHelper {
   public static lessThanEqualTo<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} <= :${rid})`;
@@ -1501,7 +1954,7 @@ export default class QueryHelper {
   public static lessThanOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid} or ${alias} IS NULL)`;
@@ -1515,7 +1968,7 @@ export default class QueryHelper {
   public static lessThanEqualToOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} <= :${rid} or ${alias} IS NULL)`;
@@ -1529,7 +1982,7 @@ export default class QueryHelper {
   public static greaterThan<T extends number | Date | ObjectID>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid})`;
@@ -1555,7 +2008,7 @@ export default class QueryHelper {
     if (!Number.isFinite(data.factor)) {
       throw new BadDataException("The factor must be a finite number.");
     }
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid} * ${QueryHelper.getColumnBeside(alias, data.columnName)})`;
@@ -1569,7 +2022,7 @@ export default class QueryHelper {
   public static greaterThanOrNull<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} > :${rid} or ${alias} IS NULL)`;
@@ -1580,15 +2033,22 @@ export default class QueryHelper {
     ) as FindWhereProperty<any>;
   }
 
+  /*
+   * From `startValue` to `endValue`, both held - or the start only, for a
+   * range that leaves out its end (InBetween.includesEnd): a telemetry
+   * check's window, which a record stamped on its end is not in (#11334).
+   */
   public static inBetween<T extends number | Date>(
     startValue: T,
     endValue: T,
+    options?: { includesEnd?: boolean | undefined },
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
+    const endOperator: string = options?.includesEnd === false ? "<" : "<=";
     return Raw(
       (alias: string) => {
-        return `(${alias} >= :${rid1} and ${alias} <= :${rid2})`;
+        return `(${alias} >= :${rid1} and ${alias} ${endOperator} :${rid2})`;
       },
       {
         [rid1]: startValue,
@@ -1601,8 +2061,8 @@ export default class QueryHelper {
     startValue: T,
     endValue: T,
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(((${alias} >= :${rid1} and ${alias} <= :${rid2})) or (${alias} IS NULL))`;
@@ -1618,8 +2078,8 @@ export default class QueryHelper {
     startValue: T,
     endValue: T,
   ): FindWhereProperty<any> {
-    const rid1: string = Text.generateRandomText(10);
-    const rid2: string = Text.generateRandomText(10);
+    const rid1: string = nextQueryParameterName();
+    const rid2: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid1} or ${alias} > :${rid2})`;
@@ -1706,11 +2166,11 @@ export default class QueryHelper {
       );
     }
 
-    const arrayKeyParameter: string = Text.generateRandomText(10);
-    const discriminatorKeyParameter: string = Text.generateRandomText(10);
-    const discriminatorValueParameter: string = Text.generateRandomText(10);
-    const valueArrayKeyParameter: string = Text.generateRandomText(10);
-    const valuesParameter: string = Text.generateRandomText(10);
+    const arrayKeyParameter: string = nextQueryParameterName();
+    const discriminatorKeyParameter: string = nextQueryParameterName();
+    const discriminatorValueParameter: string = nextQueryParameterName();
+    const valueArrayKeyParameter: string = nextQueryParameterName();
+    const valuesParameter: string = nextQueryParameterName();
 
     return Raw(
       (alias: string): string => {
@@ -1735,7 +2195,7 @@ export default class QueryHelper {
   public static jsonContains(
     value: JSONObject | Array<JSONObject>,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
 
     return Raw(
       (alias: string) => {
@@ -1750,7 +2210,7 @@ export default class QueryHelper {
   public static lessThan<T extends number | Date>(
     value: T,
   ): FindWhereProperty<any> {
-    const rid: string = Text.generateRandomText(10);
+    const rid: string = nextQueryParameterName();
     return Raw(
       (alias: string) => {
         return `(${alias} < :${rid})`;

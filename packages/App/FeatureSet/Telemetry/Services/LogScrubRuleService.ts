@@ -4,55 +4,39 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
-import LogScrubAction from "Common/Types/Log/LogScrubAction";
-import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
-import crypto from "crypto";
 import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
-import PatternWorkScope from "Common/Server/Utils/PatternWorkScope";
+import { ScrubHashedAddressRecorder } from "Common/Server/Utils/Telemetry/ScrubAction";
 import {
-  compileScrubRuleCustomRegex,
-  ScrubRegExp,
-  scrubRegExpFromBuiltIn,
-} from "Common/Types/Telemetry/ScrubRule";
+  compileScrubRule,
+  CompiledScrubRule,
+  getScrubRuleRegex,
+} from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
+import { ScrubRegExp } from "Common/Types/Telemetry/ScrubRule";
+import LogScrubEngine, {
+  LogScrubOptions,
+} from "Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine";
 
-interface CompiledRule {
-  rule: LogScrubRule;
-  regex: ScrubRegExp;
-}
+/*
+ * A PROJECT'S LOG SCRUB RULES, AS INGEST RUNS THEM.
+ *
+ * Loads each project's enabled rules in their order, compiles them once and
+ * keeps them a minute, then hands each log row to the one log engine
+ * (Common/Server/Utils/Telemetry/ScrubEngine/LogScrubEngine) - the code
+ * Data Security's proof of a rule runs too (#10366), so a rule proven on a
+ * finding's records is the rule ingest runs. The engine holds what a rule
+ * does: built-in and custom patterns, the IP Address pattern (#10393),
+ * Sensitive Attribute Keys - whose denylist is written once, in Common
+ * (SCRUB_RULE_SENSITIVE_KEY_REGEX) - Named Attributes and the attributes a
+ * pattern reads (#10366), and the count of the values each rule changes.
+ */
+
+type CompiledRule = CompiledScrubRule<LogScrubRule>;
 
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
 const scrubRuleCache: InMemoryTTLCache<Array<CompiledRule>> =
   new InMemoryTTLCache<Array<CompiledRule>>(MAX_CACHED_PROJECTS);
-
-// Built-in PII detection patterns
-const BUILT_IN_PATTERNS: Record<string, RegExp> = {
-  /*
-   * Each part of the address is length-bounded to the sizes RFC 5321 allows
-   * (local part 64, domain 253, final label 63), so finding addresses in a
-   * log body stays in line with the body's length however long it is - this
-   * runs over every ingested log body for a project with an email scrub rule.
-   */
-  [LogScrubPatternType.Email]:
-    /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}/g,
-  [LogScrubPatternType.CreditCard]: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g,
-  [LogScrubPatternType.SSN]: /\b\d{3}-\d{2}-\d{4}\b/g,
-  [LogScrubPatternType.PhoneNumber]:
-    /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
-  [LogScrubPatternType.IPAddress]: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
-};
-
-/*
- * Attribute-KEY denylist for the SensitiveKeys pattern. Value-regex rules
- * miss secrets that don't look like anything (a random password, an opaque
- * token) — but the attribute key names them. Matched case-insensitively
- * against the attribute key; on a hit the WHOLE value gets the rule's
- * scrub action, whatever the value looks like. Same list as the trace
- * engine — keep them in sync.
- */
-const SENSITIVE_KEY_REGEX: RegExp =
-  /(password|passwd|pwd|secret|token|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?secret|authorization|auth[._-]?header|cookie|session[._-]?id|credit[._-]?card|card[._-]?number|ssn|csrf|xsrf)/i;
 
 export class LogScrubRuleService {
   public static async loadScrubRules(
@@ -82,12 +66,18 @@ export class LogScrubRuleService {
       },
       select: {
         _id: true,
+        // A Hash rule hashes with its project's own key (ScrubHashToken).
+        projectId: true,
         name: true,
         patternType: true,
         customRegex: true,
         scrubAction: true,
         fieldsToScrub: true,
         sortOrder: true,
+        // A rule for one service scrubs that service's logs only (#10433).
+        serviceId: true,
+        // The attributes a rule names (#10366).
+        attributeKeys: true,
       },
       props: {
         isRoot: true,
@@ -98,13 +88,10 @@ export class LogScrubRuleService {
     const compiledPatterns: Array<CompiledRule> = [];
 
     for (const rule of rules) {
-      const regex: ScrubRegExp | null = this.getRegexForPattern(
-        rule.patternType as string,
-        rule.customRegex as string | undefined,
-      );
+      const compiled: CompiledRule | null = compileScrubRule(rule);
 
-      if (regex) {
-        compiledPatterns.push({ rule, regex });
+      if (compiled) {
+        compiledPatterns.push(compiled);
       }
     }
 
@@ -113,229 +100,32 @@ export class LogScrubRuleService {
     return compiledPatterns;
   }
 
-  private static getRegexForPattern(
+  /*
+   * What a rule of this pattern type finds in a value, as ingest compiles
+   * it (ScrubEngine/CompiledScrubRule.getScrubRuleRegex) - for a caller
+   * that compiles one rule by its pattern alone. A rule is loaded and
+   * compiled whole by loadScrubRules, its keys with it.
+   */
+  public static getRegexForPattern(
     patternType: string,
     customRegex?: string,
   ): ScrubRegExp | null {
-    if (patternType === LogScrubPatternType.Custom) {
-      /*
-       * Null for a pattern that is empty or does not compile: the rule
-       * scrubs nothing. The API refuses to save such a rule, and the rules
-       * table flags the ones saved before it did - all three judge the
-       * pattern with Common/Types/Telemetry/ScrubRule, so they cannot
-       * disagree on what ingest does with it.
-       */
-      return compileScrubRuleCustomRegex(customRegex);
-    }
-
-    /*
-     * SensitiveKeys compiles to the KEY regex — it is matched against
-     * attribute keys (not values) by the attribute scrub loop, and
-     * skipped entirely by scrubString.
-     */
-    if (patternType === LogScrubPatternType.SensitiveKeys) {
-      return scrubRegExpFromBuiltIn(SENSITIVE_KEY_REGEX);
-    }
-
-    const builtIn: RegExp | undefined = BUILT_IN_PATTERNS[patternType];
-    if (builtIn) {
-      // An instance of its own, so lastIndex is independent per use.
-      return scrubRegExpFromBuiltIn(builtIn);
-    }
-
-    return null;
+    return getScrubRuleRegex({ patternType, customRegex });
   }
 
-  private static applyScrubAction(
-    match: string,
-    action: string,
-    patternType: string,
-  ): string {
-    switch (action) {
-      case LogScrubAction.Redact:
-        return "[REDACTED]";
-
-      case LogScrubAction.Hash: {
-        const hash: string = crypto
-          .createHash("sha256")
-          .update(match)
-          .digest("hex")
-          .substring(0, 8);
-        return `[HASHED:${hash}]`;
-      }
-
-      case LogScrubAction.Mask:
-        return this.maskValue(match, patternType);
-
-      default:
-        return "[REDACTED]";
-    }
-  }
-
-  private static maskValue(value: string, patternType: string): string {
-    switch (patternType) {
-      case LogScrubPatternType.Email: {
-        const atIndex: number = value.indexOf("@");
-        if (atIndex > 0) {
-          const dotIndex: number = value.lastIndexOf(".");
-          if (dotIndex > atIndex) {
-            return value[0] + "***@***" + value.substring(dotIndex);
-          }
-        }
-        return "***@***.***";
-      }
-
-      case LogScrubPatternType.CreditCard: {
-        // Show last 4 digits only
-        const digits: string = value.replace(/[-\s]/g, "");
-        if (digits.length >= 4) {
-          return "****-****-****-" + digits.substring(digits.length - 4);
-        }
-        return "****-****-****-****";
-      }
-
-      case LogScrubPatternType.SSN:
-        return "***-**-" + value.substring(value.length - 4);
-
-      case LogScrubPatternType.PhoneNumber: {
-        // Show last 4 digits only
-        const phoneDigits: string = value.replace(/[^0-9]/g, "");
-        if (phoneDigits.length >= 4) {
-          return "***-***-" + phoneDigits.substring(phoneDigits.length - 4);
-        }
-        return "***-***-****";
-      }
-
-      case LogScrubPatternType.IPAddress:
-        return "***.***.***.***";
-
-      default: {
-        // Generic masking: keep first and last char, mask middle
-        if (value.length <= 2) {
-          return "***";
-        }
-        return (
-          value[0] +
-          "*".repeat(Math.max(value.length - 2, 3)) +
-          value[value.length - 1]!
-        );
-      }
-    }
-  }
-
-  private static scrubString(
-    value: string,
-    compiledRules: Array<CompiledRule>,
-  ): string {
-    let result: string = value;
-
-    for (const { rule, regex } of compiledRules) {
-      const patternType: string = (rule.patternType as string) || "";
-
-      // Key-targeted rules never scan free text.
-      if (patternType === LogScrubPatternType.SensitiveKeys) {
-        continue;
-      }
-
-      const action: string =
-        (rule.scrubAction as string) || LogScrubAction.Redact;
-
-      result = regex.replace(result, (match: string): string => {
-        return this.applyScrubAction(match, action, patternType);
-      });
-    }
-
-    return result;
-  }
-
+  /*
+   * A log row as the project's rules leave it, in place (LogScrubEngine).
+   * `recorder`: told each address an IP Address Hash rule hides, for
+   * Security Events' address vault (#10395). Each value a rule changes is
+   * counted, by rule, service and version (#10366).
+   */
   public static scrubLog(
     logRow: JSONObject,
-    compiledRules: Array<CompiledRule>,
+    projectRules: Array<CompiledRule>,
+    recorder?: ScrubHashedAddressRecorder | null | undefined,
+    options?: LogScrubOptions | undefined,
   ): JSONObject {
-    if (compiledRules.length === 0) {
-      return logRow;
-    }
-
-    /*
-     * The record's texts add their share to the batch's work allowance when
-     * the first of these patterns is asked about it
-     * (Common/Server/Utils/PatternWorkScope.ts).
-     */
-    PatternWorkScope.handOverRecord(logRow);
-
-    /*
-     * Each rule's `fieldsToScrub` can be "body", "attributes", or
-     * "both" — so we cannot just call scrubString once across the
-     * full ruleset, we have to honour each rule's scope. The old
-     * implementation did `compiledRules.filter(cr => cr.rule === rule)`
-     * inside this loop, which made the loop O(N^2) over the rule
-     * count. We now keep a one-element scratch array per rule and
-     * reuse it across the body / attributes scrubs.
-     */
-    const singleRule: Array<CompiledRule> = new Array<CompiledRule>(1);
-
-    for (const compiled of compiledRules) {
-      singleRule[0] = compiled;
-
-      /*
-       * SensitiveKeys is key-targeted, so it can only ever act on
-       * attributes — a rule saved with a body-only scope would otherwise
-       * be a silent no-op while looking active in the rules table. Force
-       * the attributes scope for it regardless of the stored value.
-       */
-      const isSensitiveKeysRule: boolean =
-        (compiled.rule.patternType as string) ===
-        LogScrubPatternType.SensitiveKeys;
-
-      const fieldsToScrub: string = isSensitiveKeysRule
-        ? "attributes"
-        : (compiled.rule.fieldsToScrub as string) || "both";
-
-      // Scrub body
-      if (
-        (fieldsToScrub === "body" || fieldsToScrub === "both") &&
-        typeof logRow["body"] === "string"
-      ) {
-        logRow["body"] = this.scrubString(logRow["body"] as string, singleRule);
-      }
-
-      // Scrub attributes
-      if (
-        (fieldsToScrub === "attributes" || fieldsToScrub === "both") &&
-        logRow["attributes"] &&
-        typeof logRow["attributes"] === "object"
-      ) {
-        const attributes: JSONObject = logRow["attributes"] as JSONObject;
-        const isKeyTargeted: boolean =
-          (compiled.rule.patternType as string) ===
-          LogScrubPatternType.SensitiveKeys;
-
-        for (const key of Object.keys(attributes)) {
-          if (typeof attributes[key] !== "string") {
-            continue;
-          }
-
-          if (isKeyTargeted) {
-            // Key match → the whole value gets the action.
-            if (compiled.regex.test(key)) {
-              attributes[key] = this.applyScrubAction(
-                attributes[key] as string,
-                (compiled.rule.scrubAction as string) || LogScrubAction.Redact,
-                LogScrubPatternType.SensitiveKeys,
-              );
-            }
-            continue;
-          }
-
-          attributes[key] = this.scrubString(
-            attributes[key] as string,
-            singleRule,
-          );
-        }
-      }
-    }
-
-    return logRow;
+    return LogScrubEngine.scrubLog(logRow, projectRules, recorder, options);
   }
 }
 

@@ -1,5 +1,7 @@
-import AlertStateUtil from "../../Utils/AlertState";
-import IncidentStateUtil from "../../Utils/IncidentState";
+import {
+  getLiveProjectIds,
+  getLiveProjectsKey,
+} from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 /*
@@ -13,12 +15,11 @@ import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
 import Upgrade from "./Upgrade";
 import UserProfile from "./UserProfile";
-import Includes from "Common/Types/BaseDatabase/Includes";
+import { listenToHeaderCountChanges } from "./HeaderLiveCounts";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
-import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
+import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Header from "Common/UI/Components/Header/Header";
 import { HeaderAlertType } from "Common/UI/Components/HeaderAlert/HeaderAlert";
 import {
@@ -29,26 +30,43 @@ import { APP_API_URL, BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
-import AlertState from "Common/Models/DatabaseModels/AlertState";
+import AIInsight from "Common/Models/DatabaseModels/AIInsight";
+import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
-import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import Project from "Common/Models/DatabaseModels/Project";
+import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
+import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
+import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
+import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
+import ObjectID from "Common/Types/ObjectID";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
+import SecurityCaseStatuses from "Common/Utils/SecurityCase/SecurityCaseStatuses";
+import DataObservabilityApi from "../DataObservability/DataObservabilityApi";
+import {
+  getSecurityCaseValues,
+  SecurityCaseValueLists,
+} from "../SecurityCase/SecurityCaseValues";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useEffect,
+  useRef,
   useState,
   useCallback,
 } from "react";
 import { useTranslation } from "react-i18next";
-import Realtime from "Common/UI/Utils/Realtime";
 import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
 import ProjectUtil from "Common/UI/Utils/Project";
-import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import ObjectID from "Common/Types/ObjectID";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
@@ -61,8 +79,23 @@ import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import URL from "Common/Types/API/URL";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import OnCallLookupFailedLine from "./OnCallLookupFailedLine";
+import { getBellItemsOnServer } from "./BellItemsOnServer";
+import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
+import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import CurrentOnCallPolicyModal from "../OnCallPolicy/CurrentOnCallPolicyModal";
+import useNotificationSetupNudge, {
+  NotificationSetupNudgeState,
+} from "./useNotificationSetupNudge";
+import {
+  NOTIFICATION_SETUP_NUDGE_COPY,
+  NOTIFICATION_SETUP_NUDGE_ITEM_ID,
+  getNotificationSetupPage,
+  getNotificationSetupReasonText,
+} from "./NotificationSetupNudge";
+import { NotificationBellSection } from "Common/UI/Components/HeaderAlert/NotificationBell/NotificationItem";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export interface ComponentProps {
   projects: Array<Project>;
@@ -87,15 +120,53 @@ export interface ComponentProps {
  */
 export const HEADER_COUNT_REFRESH_INTERVAL_IN_MS: number = 5000;
 
+// One coalesced read per count the bell shows (CoalescedRefresh).
+interface HeaderCountRefreshes {
+  incidents: CoalescedRefresh;
+  alerts: CoalescedRefresh;
+  alertEpisodes: CoalescedRefresh;
+  incidentEpisodes: CoalescedRefresh;
+}
+
+/*
+ * The widths an entry of the header's right rail is drawn from (see the
+ * rail below): from md (768px), where the phone's menu stops, for Search and
+ * Help; from lg (1024px) for Upgrade and Ask AI.
+ */
+export const FROM_TABLET_WIDTH_CLASS_NAME: string =
+  "max-md:hidden items-center md:flex";
+export const FROM_LAPTOP_WIDTH_CLASS_NAME: string =
+  "max-lg:hidden items-center lg:flex";
+
+const readNonNegativeCount: (value: unknown) => number = (
+  value: unknown,
+): number => {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+};
+
 const DashboardHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  // The server's off list rides in the current project's products answer.
+  const products: ProjectProductsState = useProjectProducts();
   const [incidentsCount, setIncidentsCount] = useState<number>(0);
   const [alertsCount, setAlertsCount] = useState<number>(0);
   const [alertEpisodesCount, setAlertEpisodesCount] = useState<number>(0);
   const [incidentEpisodesCount, setIncidentEpisodesCount] = useState<number>(0);
   const [invitationsCount, setInvitationsCount] = useState<number>(0);
+  const [securityCasesCount, setSecurityCasesCount] = useState<number>(0);
+  const [securityApprovalsCount, setSecurityApprovalsCount] =
+    useState<number>(0);
+  const [dataSecurityIssuesCount, setDataSecurityIssuesCount] =
+    useState<number>(0);
+  const [dataObservabilityIssuesCount, setDataObservabilityIssuesCount] =
+    useState<number>(0);
+  const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
+    useState<number>(0);
+  const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
 
   const [showCurrentOnCallPolicyModal, setShowCurrentOnCallPolicyModal] =
     useState<boolean>(false);
@@ -150,31 +221,23 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
       }
     }, []);
 
+  /*
+   * The episodes count what the page the bell opens lists - Active Alert
+   * Episodes, Active Incident Episodes: episodes nobody has acknowledged yet
+   * (in the state new ones start in), from every project the person belongs
+   * to, as the incidents and alerts counts do. They used to count every
+   * unresolved episode of the open project only, so the bell said "3 Active
+   * Alert Episodes" and the page it opened listed one.
+   */
   const fetchAlertEpisodesCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
       try {
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-        if (!projectId) {
-          setAlertEpisodesCount(0);
-          return;
-        }
-
-        const unresolvedAlertStates: Array<AlertState> =
-          await AlertStateUtil.getUnresolvedAlertStates(projectId);
-
-        if (unresolvedAlertStates.length === 0) {
-          setAlertEpisodesCount(0);
-          return;
-        }
-
         const count: number = await ModelAPI.count<AlertEpisode>({
           modelType: AlertEpisode,
           query: {
-            currentAlertStateId: new Includes(
-              unresolvedAlertStates.map((state: AlertState) => {
-                return state.id!;
-              }),
-            ),
+            currentAlertState: {
+              isCreatedState: true,
+            },
           },
           requestOptions: {
             isMultiTenantRequest: true,
@@ -189,28 +252,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const fetchIncidentEpisodesCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
       try {
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-        if (!projectId) {
-          setIncidentEpisodesCount(0);
-          return;
-        }
-
-        const unresolvedIncidentStates: Array<IncidentState> =
-          await IncidentStateUtil.getUnresolvedIncidentStates(projectId);
-
-        if (unresolvedIncidentStates.length === 0) {
-          setIncidentEpisodesCount(0);
-          return;
-        }
-
         const count: number = await ModelAPI.count<IncidentEpisode>({
           modelType: IncidentEpisode,
           query: {
-            currentIncidentStateId: new Includes(
-              unresolvedIncidentStates.map((state: IncidentState) => {
-                return state.id!;
-              }),
-            ),
+            currentIncidentState: {
+              isCreatedState: true,
+            },
           },
           requestOptions: {
             isMultiTenantRequest: true,
@@ -242,271 +289,110 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     }, []);
 
   /*
-   * Each count is read again when a record of its kind changes - at most
-   * once every HEADER_COUNT_REFRESH_INTERVAL_IN_MS (CoalescedRefresh). A
-   * bulk action that resolves thousands of alerts sends an event for every
-   * one, and each used to read the count again while the action ran.
+   * Each count is read again when a record of its kind changes, in any of
+   * the projects it counts (HeaderLiveCounts) - at most once every
+   * HEADER_COUNT_REFRESH_INTERVAL_IN_MS (CoalescedRefresh). A bulk action
+   * that resolves thousands of alerts sends an event for every one, and each
+   * used to read the count again while the action ran. One refresh per
+   * count for the header's whole life, shared by every project's changes:
+   * the projects heard can change, and a burst stays one read.
    */
-  const realtimeIncidentCountRefresh: (
-    refreshCount: CoalescedRefresh,
-  ) => VoidFunction = (refreshCount: CoalescedRefresh): VoidFunction => {
-    const stopListeningOnCreate: VoidFunction =
-      Realtime.listenToModelEvent<Incident>(
-        {
-          eventType: ModelEventType.Create,
-          modelType: Incident,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnUpdate: VoidFunction =
-      Realtime.listenToModelEvent<Incident>(
-        {
-          eventType: ModelEventType.Update,
-          modelType: Incident,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnDelete: VoidFunction =
-      Realtime.listenToModelEvent<Incident>(
-        {
-          eventType: ModelEventType.Delete,
-          modelType: Incident,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListening: VoidFunction = () => {
-      // on unmount.
-      stopListeningOnCreate();
-      stopListeningOnUpdate();
-      stopListeningOnDelete();
-    };
-
-    return stopListening;
-  };
-
-  const realtimeAlertCountRefresh: (
-    refreshCount: CoalescedRefresh,
-  ) => VoidFunction = (refreshCount: CoalescedRefresh): VoidFunction => {
-    const stopListeningOnCreate: VoidFunction =
-      Realtime.listenToModelEvent<Alert>(
-        {
-          eventType: ModelEventType.Create,
-          modelType: Alert,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnUpdate: VoidFunction =
-      Realtime.listenToModelEvent<Alert>(
-        {
-          eventType: ModelEventType.Update,
-          modelType: Alert,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnDelete: VoidFunction =
-      Realtime.listenToModelEvent<Alert>(
-        {
-          eventType: ModelEventType.Delete,
-          modelType: Alert,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListening: VoidFunction = () => {
-      // on unmount.
-      stopListeningOnCreate();
-      stopListeningOnUpdate();
-      stopListeningOnDelete();
-    };
-
-    return stopListening;
-  };
-
-  const realtimeAlertEpisodeCountRefresh: (
-    refreshCount: CoalescedRefresh,
-  ) => VoidFunction = (refreshCount: CoalescedRefresh): VoidFunction => {
-    const stopListeningOnCreate: VoidFunction =
-      Realtime.listenToModelEvent<AlertEpisode>(
-        {
-          eventType: ModelEventType.Create,
-          modelType: AlertEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnUpdate: VoidFunction =
-      Realtime.listenToModelEvent<AlertEpisode>(
-        {
-          eventType: ModelEventType.Update,
-          modelType: AlertEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnDelete: VoidFunction =
-      Realtime.listenToModelEvent<AlertEpisode>(
-        {
-          eventType: ModelEventType.Delete,
-          modelType: AlertEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListening: VoidFunction = () => {
-      // on unmount.
-      stopListeningOnCreate();
-      stopListeningOnUpdate();
-      stopListeningOnDelete();
-    };
-
-    return stopListening;
-  };
-
-  const realtimeIncidentEpisodeCountRefresh: (
-    refreshCount: CoalescedRefresh,
-  ) => VoidFunction = (refreshCount: CoalescedRefresh): VoidFunction => {
-    const stopListeningOnCreate: VoidFunction =
-      Realtime.listenToModelEvent<IncidentEpisode>(
-        {
-          eventType: ModelEventType.Create,
-          modelType: IncidentEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnUpdate: VoidFunction =
-      Realtime.listenToModelEvent<IncidentEpisode>(
-        {
-          eventType: ModelEventType.Update,
-          modelType: IncidentEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListeningOnDelete: VoidFunction =
-      Realtime.listenToModelEvent<IncidentEpisode>(
-        {
-          eventType: ModelEventType.Delete,
-          modelType: IncidentEpisode,
-          tenantId: ProjectUtil.getCurrentProjectId()!,
-        },
-        () => {
-          refreshCount.request();
-        },
-      );
-
-    const stopListening: VoidFunction = () => {
-      // on unmount.
-      stopListeningOnCreate();
-      stopListeningOnUpdate();
-      stopListeningOnDelete();
-    };
-
-    return stopListening;
-  };
+  const countRefreshesRef: MutableRefObject<HeaderCountRefreshes | null> =
+    useRef<HeaderCountRefreshes | null>(null);
 
   useEffect(() => {
-    const incidentCountRefresh: CoalescedRefresh = new CoalescedRefresh({
-      refresh: fetchIncidentsCount,
-      minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-    });
-    const alertCountRefresh: CoalescedRefresh = new CoalescedRefresh({
-      refresh: fetchAlertsCount,
-      minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-    });
-    const alertEpisodeCountRefresh: CoalescedRefresh = new CoalescedRefresh({
-      refresh: fetchAlertEpisodesCount,
-      minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-    });
-    const incidentEpisodeCountRefresh: CoalescedRefresh = new CoalescedRefresh({
-      refresh: fetchIncidentEpisodesCount,
-      minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-    });
+    const refreshes: HeaderCountRefreshes = {
+      incidents: new CoalescedRefresh({
+        refresh: fetchIncidentsCount,
+        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
+      }),
+      alerts: new CoalescedRefresh({
+        refresh: fetchAlertsCount,
+        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
+      }),
+      alertEpisodes: new CoalescedRefresh({
+        refresh: fetchAlertEpisodesCount,
+        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
+      }),
+      incidentEpisodes: new CoalescedRefresh({
+        refresh: fetchIncidentEpisodesCount,
+        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
+      }),
+    };
 
-    const realtimeIncidentStop: VoidFunction =
-      realtimeIncidentCountRefresh(incidentCountRefresh);
-
-    const realtimeAlertStop: VoidFunction =
-      realtimeAlertCountRefresh(alertCountRefresh);
-
-    const realtimeAlertEpisodeStop: VoidFunction =
-      realtimeAlertEpisodeCountRefresh(alertEpisodeCountRefresh);
-
-    const realtimeIncidentEpisodeStop: VoidFunction =
-      realtimeIncidentEpisodeCountRefresh(incidentEpisodeCountRefresh);
-
-    // Initial fetch of counts
-    fetchIncidentsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchIncidentEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchInvitationsCount().catch(() => {
-      // ignore
-    });
+    countRefreshesRef.current = refreshes;
 
     return () => {
-      realtimeIncidentStop();
-      realtimeAlertStop();
-      realtimeAlertEpisodeStop();
-      realtimeIncidentEpisodeStop();
-      incidentCountRefresh.stop();
-      alertCountRefresh.stop();
-      alertEpisodeCountRefresh.stop();
-      incidentEpisodeCountRefresh.stop();
+      countRefreshesRef.current = null;
+      refreshes.incidents.stop();
+      refreshes.alerts.stop();
+      refreshes.alertEpisodes.stop();
+      refreshes.incidentEpisodes.stop();
     };
   }, [
     fetchIncidentsCount,
     fetchAlertsCount,
     fetchAlertEpisodesCount,
     fetchIncidentEpisodesCount,
-    fetchInvitationsCount,
   ]);
+
+  /*
+   * The projects whose changes the counts hear: every project the person
+   * belongs to, the open one first (Utils/LiveProjects). Read on every
+   * render, so the projects loading after the header - the first page of a
+   * session - and the project opened without a reload are heard; the rooms
+   * are joined again only when the projects themselves change.
+   */
+  const countProjectIds: Array<string> = getLiveProjectIds({
+    projects: props.projects,
+    currentProjectId: ProjectUtil.getCurrentProjectId(),
+  });
+
+  const countSubscriptionKey: string = getLiveProjectsKey(countProjectIds);
+
+  useEffect(() => {
+    if (countProjectIds.length === 0) {
+      return undefined;
+    }
+
+    // The header's refreshes as they are when a change is heard.
+    const stopListening: Array<() => void> = [
+      listenToHeaderCountChanges({
+        modelType: Incident,
+        projectIds: countProjectIds,
+        onChange: () => {
+          countRefreshesRef.current?.incidents.request();
+        },
+      }),
+      listenToHeaderCountChanges({
+        modelType: Alert,
+        projectIds: countProjectIds,
+        onChange: () => {
+          countRefreshesRef.current?.alerts.request();
+        },
+      }),
+      listenToHeaderCountChanges({
+        modelType: AlertEpisode,
+        projectIds: countProjectIds,
+        onChange: () => {
+          countRefreshesRef.current?.alertEpisodes.request();
+        },
+      }),
+      listenToHeaderCountChanges({
+        modelType: IncidentEpisode,
+        projectIds: countProjectIds,
+        onChange: () => {
+          countRefreshesRef.current?.incidentEpisodes.request();
+        },
+      }),
+    ];
+
+    return () => {
+      for (const stop of stopListening) {
+        stop();
+      }
+    };
+  }, [countSubscriptionKey]);
 
   const [
     currentOnCallDutyEscalationPolicyUser,
@@ -522,9 +408,18 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     setCurrentOnCallDutyEscalationPolicySchedule,
   ] = useState<Array<OnCallDutyPolicyEscalationRuleSchedule>>([]);
 
+  /*
+   * Why the policies the person is on duty for could not be read
+   * (API.getFriendlyMessage). Said quietly in the bell, with Try again: it
+   * was a dialog over whatever page they were on, for a lookup they never
+   * asked for (#9120).
+   */
   const [onCallDutyPolicyFetchError, setOnCallDutyPolicyFetchError] = useState<
     string | null
   >(null);
+
+  // Bumped by Try again: the lookup below runs again.
+  const [onCallLookupCount, setOnCallLookupCount] = useState<number>(0);
 
   const [currentOnCallPolicies, setCurrentOnCallPolicies] = useState<
     Array<OnCallDutyPolicy>
@@ -532,6 +427,338 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
 
   const currentProjectId: string | undefined =
     ProjectUtil.getCurrentProjectId()?.toString();
+
+  /*
+   * Product-gated bell counts (#11668): only queried when the product is
+   * actively in use in the current project AND neither hidden nor switched
+   * off on the server, so simple projects incur zero extra bell requests.
+   */
+  const isBellProductActive: (product: ProductKey) => boolean = (
+    product: ProductKey,
+  ): boolean => {
+    return Boolean(
+      currentProjectId &&
+        products.answer.usage[product] === ProductUsage.InUse &&
+        !(products.answer.offOnServer || {})[product] &&
+        !products.answer.hidden.includes(product),
+    );
+  };
+
+  const isSecurityEventsBellActive: boolean = isBellProductActive(
+    ProductKey.SecurityEvents,
+  );
+  const isDataSecurityBellActive: boolean = isBellProductActive(
+    ProductKey.DataSecurity,
+  );
+  const isDataObservabilityBellActive: boolean = isBellProductActive(
+    ProductKey.DataObservability,
+  );
+  const isExceptionsBellActive: boolean = isBellProductActive(
+    ProductKey.Exceptions,
+  );
+  const isAiInsightsBellActive: boolean = isBellProductActive(
+    ProductKey.AIInsights,
+  );
+
+  const hasLoadedBaselineFallbackRef: MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  useEffect(() => {
+    let isCancelled: boolean = false;
+
+    const runFallbackCounts: () => void = (): void => {
+      if (!hasLoadedBaselineFallbackRef.current) {
+        hasLoadedBaselineFallbackRef.current = true;
+        fetchIncidentsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchIncidentEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchInvitationsCount().catch(() => {
+          // ignore
+        });
+      }
+
+      if (!currentProjectId) {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+        setDataSecurityIssuesCount(0);
+        setDataObservabilityIssuesCount(0);
+        setUnresolvedExceptionsCount(0);
+        setAiInsightsCount(0);
+        return;
+      }
+
+      const projectId: ObjectID = new ObjectID(currentProjectId);
+
+      if (isSecurityEventsBellActive) {
+        getSecurityCaseValues(projectId)
+          .then(async (values: SecurityCaseValueLists): Promise<number> => {
+            const openStatusIds: Array<ObjectID> =
+              SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
+                (id: string): ObjectID => {
+                  return new ObjectID(id);
+                },
+              );
+
+            if (openStatusIds.length === 0) {
+              return 0;
+            }
+
+            return await ModelAPI.count<SecurityCase>({
+              modelType: SecurityCase,
+              query: {
+                projectId: projectId,
+                securityCaseStatusId: new Includes(openStatusIds),
+              },
+            });
+          })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityCasesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityCasesCount(0);
+            }
+          });
+
+        ModelAPI.count<SecurityPlaybookRun>({
+          modelType: SecurityPlaybookRun,
+          query: {
+            projectId: projectId,
+            status: SecurityPlaybookRunStatus.WaitingForApproval,
+          },
+        })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(0);
+            }
+          });
+      } else {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+      }
+
+      if (isDataSecurityBellActive) {
+        ModelAPI.count<DataSecurityIssue>({
+          modelType: DataSecurityIssue,
+          query: {
+            projectId: projectId,
+            status: DataSecurityIssueStatus.Open,
+          },
+        })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataSecurityIssuesCount(0);
+      }
+
+      if (isDataObservabilityBellActive) {
+        DataObservabilityApi.getAttentionCount()
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataObservabilityIssuesCount(0);
+      }
+
+      if (isExceptionsBellActive) {
+        ModelAPI.count<TelemetryException>({
+          modelType: TelemetryException,
+          query: {
+            projectId: projectId,
+            isResolved: false,
+            isArchived: false,
+            mergedIntoTelemetryExceptionId: new IsNull(),
+          },
+        })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(0);
+            }
+          });
+      } else {
+        setUnresolvedExceptionsCount(0);
+      }
+
+      if (isAiInsightsBellActive) {
+        ModelAPI.count<AIInsight>({
+          modelType: AIInsight,
+          query: {
+            projectId: projectId,
+            status: new Includes([
+              AIInsightStatus.ActionRequired,
+              AIInsightStatus.Detected,
+            ]),
+          },
+        })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setAiInsightsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setAiInsightsCount(0);
+            }
+          });
+      } else {
+        setAiInsightsCount(0);
+      }
+    };
+
+    /*
+     * Fetch all notification-bell counts in one batched request (#11751),
+     * falling back gracefully to individual ModelAPI.count() calls on 404
+     * during rolling upgrades or if the batched endpoint is unavailable.
+     */
+    const fetchBatchedCounts: PromiseVoidFunction = async (): Promise<void> => {
+      if (typeof API.post !== "function") {
+        runFallbackCounts();
+        return;
+      }
+
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.post<JSONObject>({
+            url: URL.fromString(APP_API_URL.toString()).addRoute(
+              DASHBOARD_HEADER_COUNTS_ROUTE,
+            ),
+            data: {
+              includeSecurityEvents: isSecurityEventsBellActive,
+              includeDataSecurity: isDataSecurityBellActive,
+              includeDataObservability: isDataObservabilityBellActive,
+              includeExceptions: isExceptionsBellActive,
+              includeAiInsights: isAiInsightsBellActive,
+            },
+            headers: ModelAPI.getCommonHeaders(),
+          });
+
+        if (isCancelled) {
+          return;
+        }
+
+        if (
+          !response ||
+          response instanceof HTTPErrorResponse ||
+          response.isFailure()
+        ) {
+          runFallbackCounts();
+          return;
+        }
+
+        const counts: JSONObject = (response.data || {}) as JSONObject;
+        setIncidentsCount(readNonNegativeCount(counts["incidentsCount"]));
+        setAlertsCount(readNonNegativeCount(counts["alertsCount"]));
+        setAlertEpisodesCount(
+          readNonNegativeCount(counts["alertEpisodesCount"]),
+        );
+        setIncidentEpisodesCount(
+          readNonNegativeCount(counts["incidentEpisodesCount"]),
+        );
+        setInvitationsCount(readNonNegativeCount(counts["invitationsCount"]));
+        setSecurityCasesCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityCasesCount"])
+            : 0,
+        );
+        setSecurityApprovalsCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityApprovalsCount"])
+            : 0,
+        );
+        setDataSecurityIssuesCount(
+          isDataSecurityBellActive
+            ? readNonNegativeCount(counts["dataSecurityIssuesCount"])
+            : 0,
+        );
+        setDataObservabilityIssuesCount(
+          isDataObservabilityBellActive
+            ? readNonNegativeCount(counts["dataObservabilityIssuesCount"])
+            : 0,
+        );
+        setUnresolvedExceptionsCount(
+          isExceptionsBellActive
+            ? readNonNegativeCount(counts["unresolvedExceptionsCount"])
+            : 0,
+        );
+        setAiInsightsCount(
+          isAiInsightsBellActive
+            ? readNonNegativeCount(counts["aiInsightsCount"])
+            : 0,
+        );
+      } catch {
+        if (!isCancelled) {
+          runFallbackCounts();
+        }
+      }
+    };
+
+    void fetchBatchedCounts();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    currentProjectId,
+    isSecurityEventsBellActive,
+    isDataSecurityBellActive,
+    isDataObservabilityBellActive,
+    isExceptionsBellActive,
+    isAiInsightsBellActive,
+    fetchIncidentsCount,
+    fetchAlertsCount,
+    fetchAlertEpisodesCount,
+    fetchIncidentEpisodesCount,
+    fetchInvitationsCount,
+  ]);
+
+  const translator: Translator = useTranslator();
+
+  /*
+   * "Finish setting up your notifications" (#7040): asked while the person
+   * is on an on-call policy in this project and OneUptime cannot fully
+   * reach them, by the rule the setup reminder and Readiness use.
+   */
+  const notificationSetup: NotificationSetupNudgeState =
+    useNotificationSetupNudge({
+      userId: User.getUserId()?.toString() || null,
+      projectId: currentProjectId || null,
+    });
 
   useEffect(() => {
     let isCancelled: boolean = false;
@@ -672,7 +899,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             return;
           }
 
-          setOnCallDutyPolicyFetchError(t("header.onCallPoliciesFetchError"));
+          setOnCallDutyPolicyFetchError(API.getFriendlyMessage(err));
         }
       };
 
@@ -684,7 +911,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
       isCancelled = true;
     };
     // Cached and refreshed Project instances share one lookup for the same id.
-  }, [currentProjectId]);
+  }, [currentProjectId, onCallLookupCount]);
 
   const showAddCardButton: boolean = Boolean(
     BILLING_ENABLED &&
@@ -787,6 +1014,103 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         tooltip: t("header.incidentEpisodesTooltip"),
       });
 
+      // Product-gated attention signals (#11668)
+      if (securityCasesCount > 0) {
+        items.push({
+          id: "securityCases",
+          icon: IconProp.ShieldExclamation,
+          title: t(
+            securityCasesCount === 1
+              ? "header.securityCasesOpenOne"
+              : "header.securityCasesOpenOther",
+            { count: securityCasesCount },
+          ),
+          count: securityCasesCount,
+          alertType: HeaderAlertType.ERROR,
+          tooltip: t("header.securityCasesTooltip"),
+        });
+      }
+
+      if (securityApprovalsCount > 0) {
+        items.push({
+          id: "securityApprovals",
+          icon: IconProp.PauseCircle,
+          title: t(
+            securityApprovalsCount === 1
+              ? "header.securityApprovalsPendingOne"
+              : "header.securityApprovalsPendingOther",
+            { count: securityApprovalsCount },
+          ),
+          count: securityApprovalsCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.securityApprovalsTooltip"),
+        });
+      }
+
+      if (dataSecurityIssuesCount > 0) {
+        items.push({
+          id: "dataSecurityIssues",
+          icon: IconProp.ShieldCheck,
+          title: t(
+            dataSecurityIssuesCount === 1
+              ? "header.dataSecurityIssuesOpenOne"
+              : "header.dataSecurityIssuesOpenOther",
+            { count: dataSecurityIssuesCount },
+          ),
+          count: dataSecurityIssuesCount,
+          alertType: HeaderAlertType.ERROR,
+          tooltip: t("header.dataSecurityIssuesTooltip"),
+        });
+      }
+
+      if (dataObservabilityIssuesCount > 0) {
+        items.push({
+          id: "dataObservabilityIssues",
+          icon: IconProp.TableCells,
+          title: t(
+            dataObservabilityIssuesCount === 1
+              ? "header.dataObservabilityIssuesOpenOne"
+              : "header.dataObservabilityIssuesOpenOther",
+            { count: dataObservabilityIssuesCount },
+          ),
+          count: dataObservabilityIssuesCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.dataObservabilityIssuesTooltip"),
+        });
+      }
+
+      if (unresolvedExceptionsCount > 0) {
+        items.push({
+          id: "unresolvedExceptions",
+          icon: IconProp.Bug,
+          title: t(
+            unresolvedExceptionsCount === 1
+              ? "header.unresolvedExceptionsOne"
+              : "header.unresolvedExceptionsOther",
+            { count: unresolvedExceptionsCount },
+          ),
+          count: unresolvedExceptionsCount,
+          alertType: HeaderAlertType.WARNING,
+          tooltip: t("header.unresolvedExceptionsTooltip"),
+        });
+      }
+
+      if (aiInsightsCount > 0) {
+        items.push({
+          id: "aiInsights",
+          icon: IconProp.LightBulb,
+          title: t(
+            aiInsightsCount === 1
+              ? "header.aiInsightsNewOne"
+              : "header.aiInsightsNewOther",
+            { count: aiInsightsCount },
+          ),
+          count: aiInsightsCount,
+          alertType: HeaderAlertType.INFO,
+          tooltip: t("header.aiInsightsTooltip"),
+        });
+      }
+
       // On-Call Policies - SUCCESS type
       if (props.selectedProject && currentOnCallPolicies.length > 0) {
         items.push({
@@ -801,6 +1125,31 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           count: currentOnCallPolicies.length,
           alertType: HeaderAlertType.SUCCESS,
           tooltip: t("header.onDutyTooltip"),
+        });
+      }
+
+      /*
+       * Under On-Call, beside the duty it is about: one click to the page
+       * that fixes it, and Hide puts it away for a week. It goes by itself
+       * once the person can be reached.
+       */
+      if (props.selectedProject && notificationSetup.reason) {
+        items.push({
+          id: NOTIFICATION_SETUP_NUDGE_ITEM_ID,
+          icon: IconProp.BellAlert,
+          title:
+            translator.translateText(NOTIFICATION_SETUP_NUDGE_COPY.title) ||
+            NOTIFICATION_SETUP_NUDGE_COPY.title,
+          description: translator.translateText(
+            getNotificationSetupReasonText(notificationSetup.reason),
+          ),
+          count: 1,
+          alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.OnCall,
+          dismissTitle: translator.translateText(
+            NOTIFICATION_SETUP_NUDGE_COPY.hide,
+          ),
+          onDismiss: notificationSetup.hide,
         });
       }
 
@@ -848,7 +1197,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         });
       }
 
-      return items;
+      // A product switched off on the server or hidden in this project has no item here (#7478, #11666).
+      return getBellItemsOnServer(
+        items,
+        products.answer.offOnServer || {},
+        products.answer.hidden || [],
+      );
     };
 
   const handleNotificationItemClick: (item: NotificationItem) => void = (
@@ -879,6 +1233,44 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
         );
         break;
+      case "securityCases":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(RouteMap[PageMap.SECURITY_CASES]!),
+        );
+        break;
+      case "securityApprovals":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL]!,
+          ),
+        );
+        break;
+      case "dataSecurityIssues":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.DATA_SECURITY_ISSUES]!,
+          ),
+        );
+        break;
+      case "dataObservabilityIssues":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.DATA_OBSERVABILITY_ISSUES]!,
+          ),
+        );
+        break;
+      case "unresolvedExceptions":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.EXCEPTIONS_UNRESOLVED]!,
+          ),
+        );
+        break;
+      case "aiInsights":
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(RouteMap[PageMap.AI_INSIGHTS]!),
+        );
+        break;
       case "invitations":
         Navigation.navigate(
           RouteUtil.populateRouteParams(RouteMap[PageMap.PROJECT_INVITATIONS]!),
@@ -899,28 +1291,24 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           RouteUtil.populateRouteParams(RouteMap[PageMap.MY_ON_CALL_POLICIES]!),
         );
         break;
+      case NOTIFICATION_SETUP_NUDGE_ITEM_ID:
+        if (notificationSetup.reason) {
+          Navigation.navigate(
+            RouteUtil.populateRouteParams(
+              RouteMap[getNotificationSetupPage(notificationSetup.reason)]!,
+            ),
+          );
+        }
+        break;
     }
   };
 
   return (
     <>
-      {onCallDutyPolicyFetchError ? (
-        <ConfirmModal
-          description={onCallDutyPolicyFetchError}
-          title={t("header.errorTitleOnCallPolicies")}
-          onSubmit={() => {
-            setOnCallDutyPolicyFetchError(null);
-          }}
-          submitButtonText={t("common.close")}
-          submitButtonType={ButtonStyleType.NORMAL}
-        />
-      ) : (
-        <></>
-      )}
       <Header
         leftComponents={
           <>
-            <Logo onClick={() => {}} />
+            <Logo />
 
             <ProjectPicker
               showProjectModal={props.showProjectModal}
@@ -934,28 +1322,47 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         rightComponents={
           <>
             {/*
-             * Upgrade, Search and Ask AI are wide-screen entries: two of them
-             * exist to advertise a keyboard chord, and none of the three is
-             * worth the width on a phone. They are grouped rather than moved so
-             * the desktop rail keeps the order it has always had.
+             * Each entry of the rail says from which width it is drawn, in
+             * the order the desktop rail has always had: Upgrade, Search,
+             * Ask AI, the bell, Help, the profile button.
              *
-             * `max-lg:hidden`, not `hidden`: a foreign `.hidden` rule (browser
-             * extension, user stylesheet) would otherwise take them off every
-             * screen, desktop included — see Common's NavBar desktop view.
+             * - Search and Help from md (768px). Below md the phone's menu
+             *   carries them both, at its top (NavBar's mobileMenuTop,
+             *   #6816, #7473), and that menu is drawn only below
+             *   md, so from md the header has to (#7037): between 768 and
+             *   1023px they were in neither, and Search, Help, How OneUptime
+             *   works and the Glossary could not be reached at all on a
+             *   tablet. Help is one square button, and Search fits beside
+             *   it with the project's name still there, in German and
+             *   Arabic too.
+             * - Upgrade and Ask AI from lg (1024px). Ask AI's words alone
+             *   are wider than a tablet's header has to spare in some
+             *   languages (Arabic's are over 200px), and Search reaches it
+             *   (its Ask AI action) on a phone and a tablet alike. Upgrade
+             *   is a link to Billing, which Project Settings has too.
+             *
+             * `max-md:hidden` and `max-lg:hidden`, not `hidden`: a foreign
+             * `.hidden` rule (browser extension, user stylesheet) would
+             * otherwise take them off every screen, desktop included — see
+             * Common's NavBar desktop view.
              */}
-            <div className="max-lg:hidden items-center gap-2 lg:flex">
-              {BILLING_ENABLED &&
-              props.selectedProject?.id &&
-              props.selectedProject.paymentProviderPlanId &&
-              SubscriptionPlan.isFreePlan(
-                props.selectedProject.paymentProviderPlanId,
-                getAllEnvVars(),
-              ) ? (
+            {BILLING_ENABLED &&
+            props.selectedProject?.id &&
+            props.selectedProject.paymentProviderPlanId &&
+            SubscriptionPlan.isFreePlan(
+              props.selectedProject.paymentProviderPlanId,
+              getAllEnvVars(),
+            ) ? (
+              <div className={FROM_LAPTOP_WIDTH_CLASS_NAME}>
                 <Upgrade />
-              ) : (
-                <></>
-              )}
+              </div>
+            ) : (
+              <></>
+            )}
+            <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Search />
+            </div>
+            <div className={FROM_LAPTOP_WIDTH_CLASS_NAME}>
               <AskAI />
             </div>
             {/*
@@ -967,14 +1374,37 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             <NotificationBell
               items={buildNotificationItems()}
               onItemClick={handleNotificationItemClick}
+              notice={
+                onCallDutyPolicyFetchError ? (
+                  <OnCallLookupFailedLine
+                    error={onCallDutyPolicyFetchError}
+                    onTryAgain={() => {
+                      setOnCallLookupCount((count: number): number => {
+                        return count + 1;
+                      });
+                    }}
+                  />
+                ) : undefined
+              }
             />
-            <div className="max-lg:hidden items-center lg:flex">
+            <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Help />
             </div>
             <UserProfile
               onClickUserProfile={() => {
                 Navigation.navigate(RouteMap[PageMap.USER_PROFILE_OVERVIEW]!);
               }}
+              onClickUserSettings={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
             />
           </>
         }

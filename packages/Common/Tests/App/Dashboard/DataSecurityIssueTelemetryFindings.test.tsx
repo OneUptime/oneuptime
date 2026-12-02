@@ -23,7 +23,12 @@ import DataSecurityApi, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/DataSecurity/DataSecurityApi";
 import FindingOccurrences, {
   FINDING_OCCURRENCES_TEST_ID,
+  MATCH_CLASS_NAME,
   NONE_IN_WINDOW,
+  RECORDS_FOOTNOTE,
+  RECORDS_SHOWN_FIRST,
+  SAMPLE_WINDOW_FOOTNOTE,
+  SAMPLED_RECORDS_FOOTNOTE,
   UNAVAILABLE_SENTENCES,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/DataSecurity/FindingOccurrences";
 import {
@@ -39,7 +44,15 @@ import IssueTelemetryFindings, {
   getFindingsBehindIssue,
   getIssueFindingsSelect,
   ISSUE_TELEMETRY_FINDINGS_TEST_ID,
+  NOTHING_LEFT,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/DataSecurity/IssueTelemetryFindings";
+import {
+  getOpenedLogLineWindow,
+  OpenedLogLineAddress,
+  OPENED_LOG_LINE_TIME_SLACK_IN_MS,
+  readOpenedLogLineAddress,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Logs/useOpenedLogLine";
+import ScrubRuleAddressesApi from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/HashInstead/ScrubRuleAddressesApi";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
@@ -50,13 +63,23 @@ import DataConfidence from "../../../Types/DataSecurity/DataConfidence";
 import {
   DataSecurityFindingOccurrence,
   DataSecurityFindingOccurrences,
+  DataSecurityOccurrenceExcerptPartKind,
   DataSecurityOccurrenceRecordKind,
+  DataSecurityOccurrencesSource,
   DataSecurityOccurrencesUnavailableReason,
+  DataSecurityScrubImpact,
 } from "../../../Types/DataSecurity/DataSecurityApiTypes";
 import DataSensitivity from "../../../Types/DataSecurity/DataSensitivity";
 import { DataStoreKind } from "../../../Types/DataSecurity/DataStoreKind";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import {
+  getEmptyTelemetryFieldReadersByKind,
+  TelemetryFieldPart,
+  TelemetryFieldReaderKind,
+  TelemetryFieldReaders,
+  TelemetryFieldUse,
+} from "../../../Types/Telemetry/TelemetryFieldReaders";
 import ModelAPI, { ListResult } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -171,6 +194,13 @@ function issueOf(checkId: string = "sensitive-data-in-telemetry"): {
   return { issue, store };
 }
 
+const Text: DataSecurityOccurrenceExcerptPartKind =
+  DataSecurityOccurrenceExcerptPartKind.Text;
+const Match: DataSecurityOccurrenceExcerptPartKind =
+  DataSecurityOccurrenceExcerptPartKind.Match;
+const Masked: DataSecurityOccurrenceExcerptPartKind =
+  DataSecurityOccurrenceExcerptPartKind.Masked;
+
 const SPAN: DataSecurityFindingOccurrence = {
   time: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
   recordKind: DataSecurityOccurrenceRecordKind.Span,
@@ -185,8 +215,56 @@ let stored: Array<DataStoreFinding>;
 let listSpy: ReturnType<typeof jest.spyOn>;
 let occurrencesSpy: SpyInstance<typeof DataSecurityApi.getFindingOccurrences>;
 let scrubSpy: SpyInstance<typeof DataSecurityApi.scrubFinding>;
+let impactSpy: SpyInstance<typeof DataSecurityApi.getScrubImpact>;
+// The IP Address rules hiding addresses from Security Events (#10396): none, unless a test says.
+let addressRulesSpy: SpyInstance<
+  typeof ScrubRuleAddressesApi.getRulesHidingAddresses
+>;
 let onChanged: Mock<() => void>;
 let occurrences: DataSecurityFindingOccurrences;
+
+const MONITOR_ID: string = "7c7c7c7c-0000-4000-8000-0000000000c3";
+
+/*
+ * What Scrub It's dialog is told before the rule is made (#10433): a rule
+ * for the spans of the service the finding was in, and a monitor that
+ * filters on the attribute it would hide.
+ */
+function ppsImpact(): DataSecurityScrubImpact {
+  const readers: TelemetryFieldReaders = {
+    kinds: getEmptyTelemetryFieldReadersByKind(true),
+    securityEvents: { isChecked: true, sources: [], loses: [] },
+  };
+
+  readers.kinds[TelemetryFieldReaderKind.Monitor].readers = [
+    {
+      id: MONITOR_ID,
+      name: "PPS lookups",
+      reads: [
+        {
+          part: TelemetryFieldPart.Attributes,
+          key: "user.pps",
+          use: TelemetryFieldUse.Filter,
+        },
+      ],
+    },
+  ];
+
+  return {
+    isAvailable: true,
+    rule: {
+      signal: "trace",
+      name: "Data Security: Ireland PPS number in span attributes of checkout",
+      scrubAction: "redact",
+      patternType: "custom",
+      fieldsToScrub: "attributes",
+      dataTypeName: "Ireland PPS number",
+      serviceId: "6b6b6b6b-0000-4000-8000-0000000000b2",
+      serviceName: "checkout",
+    },
+    readers,
+  };
+}
 
 function findingListCalls(): Array<{
   query: Record<string, unknown>;
@@ -284,6 +362,12 @@ beforeEach(() => {
     scrubRuleId: "9c9c9c9c-0000-4000-8000-0000000000c9",
     scrubRuleName: "Data Security: Ireland PPS number in attributes.user.pps",
   });
+  impactSpy = jest
+    .spyOn(DataSecurityApi, "getScrubImpact")
+    .mockResolvedValue(ppsImpact());
+  addressRulesSpy = jest
+    .spyOn(ScrubRuleAddressesApi, "getRulesHidingAddresses")
+    .mockResolvedValue({ isChecked: true, signalsRead: [], rules: [] });
 });
 
 afterEach(() => {
@@ -352,8 +436,9 @@ describe("the card", () => {
     expect(
       within(blocks[0]!).getByText("48 of 50 sampled values matched"),
     ).toBeInTheDocument();
+    // Folded, a finding shows its masked samples.
     expect(
-      within(blocks[0]!)
+      within(blocks[2]!)
         .getAllByTestId("data-security-issue-finding-sample")
         .map((sample: HTMLElement): string => {
           return sample.textContent as string;
@@ -361,6 +446,79 @@ describe("the card", () => {
     ).toEqual(["******7A", "******2W"]);
     expect(within(card).queryByText("GitHub token")).not.toBeInTheDocument();
     expect(within(card).queryByText("Phone number")).not.toBeInTheDocument();
+  });
+
+  test("open, a finding shows the records it was found in in place of its samples (#9549)", async () => {
+    renderCard();
+
+    const blocks: Array<HTMLElement> = await screen.findAllByTestId(
+      "data-security-issue-finding",
+    );
+
+    await within(blocks[0]!).findByTestId("data-security-finding-occurrence");
+
+    expect(
+      within(blocks[0]!).queryByTestId("data-security-issue-finding-samples"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(blocks[1]!).getByTestId("data-security-issue-finding-samples"),
+    ).toBeInTheDocument();
+
+    // Opened, the IP address's records take the place of its samples.
+    fireEvent.click(
+      within(blocks[1]!).getByTestId(
+        "data-security-issue-finding-records-toggle",
+      ),
+    );
+
+    expect(
+      within(blocks[1]!).queryByTestId("data-security-issue-finding-samples"),
+    ).not.toBeInTheDocument();
+    expect(
+      await within(blocks[1]!).findByTestId(FINDING_OCCURRENCES_TEST_ID),
+    ).toBeInTheDocument();
+  });
+
+  test("each record names the service that sent it, and its time", async () => {
+    renderCard();
+
+    const record: HTMLElement = await screen.findByTestId(
+      "data-security-finding-occurrence",
+    );
+
+    expect(
+      within(record).getByTestId("data-security-finding-occurrence-service"),
+    ).toHaveTextContent("oneuptime-app");
+    expect(
+      within(record).getByTestId("data-security-finding-occurrence-time"),
+    ).toHaveTextContent("3 minutes ago");
+  });
+
+  test("an open finding with no record to show says why, and shows its masked samples under it", async () => {
+    occurrences = {
+      ...occurrences,
+      occurrences: [],
+      source: DataSecurityOccurrencesSource.SampledRecords,
+      lastSeenAt: new Date(Date.now() - 12 * 86_400_000).toISOString(),
+    };
+    renderCard();
+
+    const blocks: Array<HTMLElement> = await screen.findAllByTestId(
+      "data-security-issue-finding",
+    );
+
+    expect(
+      await within(blocks[0]!).findByText(
+        "The records it was found in 12 days ago are no longer kept.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(blocks[0]!)
+        .getAllByTestId("data-security-issue-finding-sample")
+        .map((sample: HTMLElement): string => {
+          return sample.textContent as string;
+        }),
+    ).toEqual(["******7A", "******2W"]);
   });
 
   test("reads the store's findings that count, still seen, the most matched first", async () => {
@@ -377,7 +535,7 @@ describe("the card", () => {
     expect(read!.limit).toBe(100);
   });
 
-  test("opens the first unscrubbed finding's newest records, each leading to the trace", async () => {
+  test("opens the first unscrubbed finding's records, each leading to the trace", async () => {
     renderCard();
 
     const records: HTMLElement = await screen.findByTestId(
@@ -460,6 +618,93 @@ describe("the card", () => {
     ).toBeEnabled();
   });
 
+  /*
+   * An IP address scrubbed by a Redact or Mask rule where Security Events
+   * reads the spans says what it costs, with Hash Instead (#10396): the
+   * switch is the person's, and the rules are read again after it.
+   */
+  test("a scrubbed IP address names the rule that hides it from Security Events, and Hash Instead switches it", async () => {
+    const RULE_ID: string = "9d9d9d9d-0000-4000-8000-0000000000d9";
+
+    stored = [
+      findingOf(IP_ID, {
+        dataTypeId: "ip-address",
+        dataTypeName: "IP address",
+        sensitivity: DataSensitivity.Confidential,
+        location: "attributes.http.client_ip",
+        maskedSamples: ["81.***.***.***"],
+        isScrubbed: true,
+      }),
+    ];
+    addressRulesSpy.mockResolvedValue({
+      isChecked: true,
+      signalsRead: ["trace"],
+      rules: [
+        {
+          signal: "trace",
+          ruleId: RULE_ID,
+          ruleName: "Scrub IP addresses",
+          scrubAction: "redact",
+        },
+      ],
+    });
+    const hashSpy: SpyInstance<typeof ScrubRuleAddressesApi.hashInstead> = jest
+      .spyOn(ScrubRuleAddressesApi, "hashInstead")
+      .mockResolvedValue({
+        signal: "trace",
+        ruleId: RULE_ID,
+        ruleName: "Scrub IP addresses",
+        scrubAction: "hash",
+      });
+
+    renderCard();
+
+    const notice: HTMLElement = await screen.findByTestId(
+      "data-security-issue-finding-hash-instead",
+    );
+
+    expect(notice).toHaveTextContent(
+      "The scrub rule Scrub IP addresses also hides addresses from Security Events, so it can't tell you which address to block.",
+    );
+
+    fireEvent.click(
+      within(notice).getByRole("button", { name: "Hash Instead" }),
+    );
+
+    await waitFor(() => {
+      expect(hashSpy).toHaveBeenCalledWith({
+        signal: "trace",
+        ruleId: RULE_ID,
+      });
+    });
+    // The rules are read again: the one switched no longer hides anything.
+    await waitFor(() => {
+      expect(addressRulesSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test("an IP address finding says nothing of Security Events while no rule hides addresses from it", async () => {
+    stored = [
+      findingOf(IP_ID, {
+        dataTypeId: "ip-address",
+        dataTypeName: "IP address",
+        location: "attributes.http.client_ip",
+        isScrubbed: true,
+      }),
+    ];
+
+    renderCard();
+
+    await screen.findAllByTestId("data-security-issue-finding");
+    await waitFor(() => {
+      expect(addressRulesSpy).toHaveBeenCalled();
+    });
+
+    expect(
+      screen.queryByTestId("data-security-issue-finding-hash-instead"),
+    ).not.toBeInTheDocument();
+  });
+
   test("Scrub It asks first, makes the rule, says which, reads the findings again and tells the issue", async () => {
     renderCard();
 
@@ -474,6 +719,22 @@ describe("the card", () => {
     expect(
       await screen.findByText("Scrub This Data at Ingest"),
     ).toBeInTheDocument();
+    // What the rule does, and to whose spans (#10433)...
+    expect(
+      await screen.findByTestId("data-security-scrub-it-scope"),
+    ).toHaveTextContent(
+      "OneUptime adds a scrub rule to the spans checkout sends, before they are stored. Other services' spans stay as they are.",
+    );
+    expect(impactSpy).toHaveBeenCalledWith(new ObjectID(PPS_ID));
+    // ...and the monitor it would leave matching nothing, opening it.
+    expect(
+      within(screen.getByTestId("telemetry-field-readers-Monitor"))
+        .getByText("PPS lookups")
+        .closest("a"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/monitors/${MONITOR_ID}`,
+    );
     expect(scrubSpy).not.toHaveBeenCalled();
 
     const before: number = findingListCalls().length;
@@ -491,14 +752,17 @@ describe("the card", () => {
 
     expect(scrubSpy).toHaveBeenCalledWith(new ObjectID(PPS_ID));
     expect(notice).toHaveTextContent(
-      "The scrub rule Data Security: Ireland PPS number in attributes.user.pps now masks this data in new traces.",
+      "The scrub rule Data Security: Ireland PPS number in attributes.user.pps now hides this data in new traces.",
     );
+    // One sentence: the rule's name in it opens the list the rule is in.
     expect(
       within(notice)
-        .getByText("View scrub rules")
-        .closest("a")
-        ?.getAttribute("href"),
-    ).toBe(routeFor(PageMap.TRACES_SETTINGS_SCRUB_RULES));
+        .getByRole("link", {
+          name: "Data Security: Ireland PPS number in attributes.user.pps",
+        })
+        .getAttribute("href"),
+    ).toBe(`${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=traces`);
+    expect(within(notice).getAllByRole("link")).toHaveLength(1);
     expect(onChanged).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(findingListCalls().length).toBe(before + 1);
@@ -521,6 +785,8 @@ describe("the card", () => {
     fireEvent.click(
       within(blocks[0]!).getByTestId("data-security-issue-finding-scrub"),
     );
+    // Pressed once the dialog has said what the rule does.
+    await screen.findByTestId("data-security-scrub-it-scope");
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Scrub It",
@@ -570,20 +836,26 @@ describe("the card", () => {
     stored = [stored[3]!, stored[4]!];
     renderCard();
 
-    expect(
-      await screen.findByText(
-        "Nothing is left to scrub: every finding behind this issue is masked at ingest, or no longer seen.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(NOTHING_LEFT)).toBeInTheDocument();
+    expect(NOTHING_LEFT).toBe(
+      "Nothing is left to scrub: every finding behind this issue is hidden at ingest, or no longer seen.",
+    );
   });
 
   test("a read that fails says so, and reads again when asked", async () => {
     listSpy.mockRejectedValueOnce(new Error("Something went wrong."));
     renderCard();
 
+    /*
+     * A bare "Something went wrong." explains nothing, so the card says what
+     * it means instead (#6836).
+     */
     expect(
-      await screen.findByText("Something went wrong."),
+      await screen.findByText(
+        "The server ran into a problem it could not explain. Try again in a moment.",
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Something went wrong.")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /refresh|try again/i }));
 
@@ -734,6 +1006,240 @@ describe("the records", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  /*
+   * The line itself (#9549): "show maybe actual log lines where things are
+   * found and highlight sections".
+   */
+  test("a record shows its line, the finding's data marked and every other sensitive value masked", async () => {
+    occurrences = {
+      ...occurrences,
+      source: DataSecurityOccurrencesSource.SampledRecords,
+      occurrences: [
+        {
+          ...SPAN,
+          recordKind: DataSecurityOccurrenceRecordKind.Log,
+          name: undefined,
+          severity: "Error",
+          excerpt: {
+            parts: [
+              { kind: Text, text: "Ping to " },
+              { kind: Match, text: "34.***.***.***" },
+              { kind: Text, text: " by " },
+              { kind: Masked, text: "j***@a********.com" },
+              { kind: Text, text: " took 120 ms" },
+            ],
+            isCutAtStart: true,
+            isCutAtEnd: false,
+          },
+        },
+      ],
+    };
+    renderRecords();
+
+    const excerpt: HTMLElement = await screen.findByTestId(
+      "data-security-finding-occurrence-excerpt",
+    );
+
+    expect(excerpt.tagName).toBe("PRE");
+    expect(excerpt).toHaveAttribute("dir", "ltr");
+    expect(excerpt).toHaveTextContent(
+      "…Ping to 34.***.***.*** by j***@a********.com took 120 ms",
+    );
+
+    const match: HTMLElement = within(excerpt).getByTestId(
+      "data-security-finding-occurrence-value",
+    );
+
+    expect(match.tagName).toBe("MARK");
+    expect(match).toHaveTextContent("34.***.***.***");
+    expect(match.className).toBe(MATCH_CLASS_NAME);
+    expect(
+      within(excerpt).getByTestId("data-security-finding-occurrence-masked"),
+    ).toHaveTextContent("j***@a********.com");
+    // The cut mark is drawn for the eye only.
+    expect(within(excerpt).getByText("…")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(
+      screen.getByTestId("data-security-finding-occurrence-severity"),
+    ).toHaveTextContent("Error");
+    expect(
+      screen.getByText(
+        "The records the last scan found it in. Values are masked: open a record to see it in full.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("an attribute's line names its key, as the record has it", async () => {
+    occurrences = {
+      ...occurrences,
+      occurrences: [
+        {
+          ...SPAN,
+          excerpt: {
+            field: "gen_ai.prompt.3.content",
+            parts: [
+              { kind: Text, text: "Write to " },
+              { kind: Match, text: "j***@a********.com" },
+            ],
+            isCutAtStart: false,
+            isCutAtEnd: false,
+          },
+        },
+      ],
+    };
+    renderRecords();
+
+    expect(
+      await screen.findByTestId("data-security-finding-occurrence-excerpt"),
+    ).toHaveTextContent("gen_ai.prompt.3.content: Write to j***@a********.com");
+  });
+
+  test("a record from a server that sends no line shows its masked value", async () => {
+    renderRecords();
+
+    const value: HTMLElement = await screen.findByTestId(
+      "data-security-finding-occurrence-value",
+    );
+
+    expect(value.tagName).toBe("CODE");
+    expect(value).toHaveTextContent("******7A");
+    expect(
+      screen.queryByTestId("data-security-finding-occurrence-excerpt"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("the first three records show; the rest are a click away, and fold again", async () => {
+    const many: Array<DataSecurityFindingOccurrence> = [];
+
+    for (let index: number = 0; index < 5; index++) {
+      many.push({
+        ...SPAN,
+        spanId: `span-${index}`,
+        time: new Date(Date.now() - (index + 1) * 60_000).toISOString(),
+      });
+    }
+
+    occurrences = { ...occurrences, occurrences: many };
+    renderRecords();
+
+    expect(
+      await screen.findAllByTestId("data-security-finding-occurrence"),
+    ).toHaveLength(RECORDS_SHOWN_FIRST);
+
+    const more: HTMLElement = screen.getByTestId(
+      "data-security-finding-occurrences-more",
+    );
+
+    expect(more).toHaveTextContent("Show 2 more records");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(more);
+
+    expect(
+      screen.getAllByTestId("data-security-finding-occurrence"),
+    ).toHaveLength(5);
+    expect(more).toHaveTextContent("Show fewer records");
+    expect(more).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(more);
+
+    expect(
+      screen.getAllByTestId("data-security-finding-occurrence"),
+    ).toHaveLength(RECORDS_SHOWN_FIRST);
+  });
+
+  test("three records or fewer have nothing to fold", async () => {
+    renderRecords();
+
+    await screen.findByTestId("data-security-finding-occurrence");
+
+    expect(
+      screen.queryByTestId("data-security-finding-occurrences-more"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("each footnote says where the records come from", async () => {
+    for (const [source, footnote] of [
+      [DataSecurityOccurrencesSource.SampledRecords, SAMPLED_RECORDS_FOOTNOTE],
+      [DataSecurityOccurrencesSource.SampleWindow, SAMPLE_WINDOW_FOOTNOTE],
+      [DataSecurityOccurrencesSource.Recent, RECORDS_FOOTNOTE],
+    ] as Array<[DataSecurityOccurrencesSource, string]>) {
+      occurrences = { ...occurrences, source };
+      renderRecords();
+
+      expect(await screen.findByText(footnote)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("with no record to show, it says why, by where the records were read", async () => {
+    const lastSeenAt: string = new Date(
+      Date.now() - 12 * 86_400_000,
+    ).toISOString();
+    const cases: Array<[Partial<DataSecurityFindingOccurrences>, string]> = [
+      [
+        { source: DataSecurityOccurrencesSource.SampledRecords, lastSeenAt },
+        "The records it was found in 12 days ago are no longer kept.",
+      ],
+      [
+        {
+          source: DataSecurityOccurrencesSource.SampleWindow,
+          lastSeenAt,
+          isComplete: true,
+        },
+        "No record kept from when it was last seen, 12 days ago, carries it.",
+      ],
+      [
+        {
+          source: DataSecurityOccurrencesSource.SampleWindow,
+          lastSeenAt,
+          isComplete: false,
+          recordsRead: 300,
+        },
+        "None of the 300 records read from when it was last seen, 12 days ago, carries it.",
+      ],
+    ];
+
+    for (const [answer, sentence] of cases) {
+      occurrences = { ...occurrences, ...answer, occurrences: [] };
+      renderRecords();
+
+      expect(await screen.findByText(sentence)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("with no record to show, what the page hands it shows under the sentence", async () => {
+    occurrences = { ...occurrences, occurrences: [] };
+    render(
+      <MemoryRouter>
+        <FindingOccurrences
+          findingId={new ObjectID(PPS_ID)}
+          fallback={<span data-testid="the-samples">samples</span>}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(NONE_IN_WINDOW)).toBeInTheDocument();
+    expect(screen.getByTestId("the-samples")).toBeInTheDocument();
+  });
+
+  test("while it reads, it draws the shape of the records, busy", async () => {
+    occurrencesSpy.mockImplementation(() => {
+      return new Promise<DataSecurityFindingOccurrences>(() => {});
+    });
+    renderRecords();
+
+    const list: HTMLElement = screen.getByTestId(FINDING_OCCURRENCES_TEST_ID);
+
+    expect(list).toHaveAttribute("aria-busy", "true");
+    expect(within(list).getAllByTestId("card-list-skeleton-card")).toHaveLength(
+      2,
+    );
+  });
 });
 
 describe("where a record opens", () => {
@@ -809,6 +1315,142 @@ describe("where a record opens", () => {
     expect(new Date(query.get("start") || "").getTime()).toBe(
       time.getTime() - NEIGHBOUR_LOGS_WINDOW_IN_SECONDS * 1000,
     );
+  });
+
+  /*
+   * A log occurrence names its line by its id (#9793): the logs explorer
+   * opens that very line above its list (#9620's `log` and `logTime`),
+   * and the list under it keeps the request's or the service's lines.
+   */
+  const LOG_ID: string = "0192f1a0-0000-7000-8000-00000009793a";
+
+  test("a log line in a request, named by its id: that very line, over its span's lines", () => {
+    const time: Date = new Date("2026-11-03T12:00:00.123Z");
+    const links: Array<OccurrenceLink> = getOccurrenceLinks({
+      ...SPAN,
+      time: time.toISOString(),
+      recordKind: DataSecurityOccurrenceRecordKind.Log,
+      logId: LOG_ID,
+    });
+
+    // Still opens in Logs, then its trace.
+    expect(
+      links.map((link: OccurrenceLink): OccurrenceLinkKind => {
+        return link.kind;
+      }),
+    ).toEqual([OccurrenceLinkKind.Logs, OccurrenceLinkKind.Trace]);
+
+    const logs: string = links[0]!.route.toString();
+    const query: URLSearchParams = queryOf(logs);
+
+    expect(logs.startsWith(routeFor(PageMap.LOGS))).toBe(true);
+    expect(query.get("log")).toBe(LOG_ID);
+    expect(new Date(query.get("logTime") || "").getTime()).toBe(time.getTime());
+    // The list under the line: the request's, as before.
+    expect(JSON.parse(query.get("filters") || "[]")).toEqual([
+      ["traceId", [SPAN.traceId]],
+      ["spanId", [SPAN.spanId]],
+    ]);
+    expect(new Date(query.get("start") || "").getTime()).toBe(
+      time.getTime() - REQUEST_LOGS_WINDOW_IN_MINUTES * 60_000,
+    );
+  });
+
+  test("a log line outside any request, named by its id: that very line, over its service's second", () => {
+    const time: Date = new Date("2026-11-03T12:00:00.000Z");
+    const query: URLSearchParams = queryOf(
+      getOccurrenceLogsRoute({
+        time: time.toISOString(),
+        recordKind: DataSecurityOccurrenceRecordKind.Log,
+        serviceId: SERVICE_ID,
+        logId: LOG_ID,
+        maskedValue: "******7A",
+      })?.toString() || "",
+    );
+
+    expect(query.get("log")).toBe(LOG_ID);
+    expect(new Date(query.get("logTime") || "").getTime()).toBe(time.getTime());
+    expect(JSON.parse(query.get("filters") || "[]")).toEqual([
+      ["primaryEntityId", [SERVICE_ID]],
+    ]);
+    expect(new Date(query.get("end") || "").getTime()).toBe(
+      time.getTime() + NEIGHBOUR_LOGS_WINDOW_IN_SECONDS * 1000,
+    );
+  });
+
+  test("the address a log occurrence writes is the one the logs explorer opens its line from", () => {
+    const time: Date = new Date("2026-11-03T12:00:00.123Z");
+    const route: string =
+      getOccurrenceLogsRoute({
+        time: time.toISOString(),
+        recordKind: DataSecurityOccurrenceRecordKind.Log,
+        serviceId: SERVICE_ID,
+        logId: LOG_ID,
+        maskedValue: "******7A",
+      })?.toString() || "";
+    const address: OpenedLogLineAddress | null = readOpenedLogLineAddress(
+      route.slice(route.indexOf("?")),
+    );
+
+    expect(address?.logId).toBe(LOG_ID);
+    expect(address?.logTime?.getTime()).toBe(time.getTime());
+    // Read in the second around when it was written: a lookup, not a search.
+    expect(
+      getOpenedLogLineWindow({ address: address!, now: new Date() }),
+    ).toEqual({
+      start: new Date(time.getTime() - OPENED_LOG_LINE_TIME_SLACK_IN_MS),
+      end: new Date(time.getTime() + OPENED_LOG_LINE_TIME_SLACK_IN_MS),
+    });
+  });
+
+  test("a RUM application's log line opens on its line too, over its application's lines", () => {
+    const time: Date = new Date("2026-11-03T12:00:00.000Z");
+    const query: URLSearchParams = queryOf(
+      getOccurrenceLogsRoute({
+        time: time.toISOString(),
+        recordKind: DataSecurityOccurrenceRecordKind.Log,
+        rumApplicationId: WEB_APP_ID,
+        sessionId: "session-1",
+        logId: LOG_ID,
+        maskedValue: "******7A",
+      })?.toString() || "",
+    );
+
+    expect(query.get("log")).toBe(LOG_ID);
+    expect(JSON.parse(query.get("filters") || "[]")).toEqual([
+      ["primaryEntityId", [WEB_APP_ID]],
+    ]);
+  });
+
+  test("regression: a log occurrence that names no line, or an id that is not one, opens its list as before", () => {
+    const time: Date = new Date("2026-11-03T12:00:00.000Z");
+
+    for (const logId of [undefined, "", "  ", "not-an-id", "12345"]) {
+      const query: URLSearchParams = queryOf(
+        getOccurrenceLogsRoute({
+          ...SPAN,
+          time: time.toISOString(),
+          recordKind: DataSecurityOccurrenceRecordKind.Log,
+          logId,
+        })?.toString() || "",
+      );
+
+      expect(query.get("log")).toBeNull();
+      expect(query.get("logTime")).toBeNull();
+      expect(JSON.parse(query.get("filters") || "[]")).toEqual([
+        ["traceId", [SPAN.traceId]],
+        ["spanId", [SPAN.spanId]],
+      ]);
+    }
+  });
+
+  test("only a log line opens a line: a span's id is never sent as one", () => {
+    for (const link of getOccurrenceLinks({
+      ...SPAN,
+      logId: LOG_ID,
+    })) {
+      expect(queryOf(link.route.toString()).get("log")).toBeNull();
+    }
   });
 
   test("a log line with no time, or nothing to filter by, opens nowhere in the logs", () => {

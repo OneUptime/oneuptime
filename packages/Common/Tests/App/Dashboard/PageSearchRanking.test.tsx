@@ -178,11 +178,19 @@ describe("what the maintainer searched for comes first", () => {
     expect(rows("API key")[0]).toBe("API Keys — Project Settings › Advanced");
   });
 
-  test("'delete project' offers the action, then the page it is done on", () => {
-    expect(rows("delete project").slice(0, 2)).toEqual([
+  /*
+   * The page is named for the action done on it since #9134, so the action
+   * stands in for it: one row, not two of one name.
+   */
+  test("'delete project' offers the action, once", () => {
+    expect(rows("delete project")[0]).toBe(
       "Delete Project — Project Settings › Danger Zone",
-      "Danger Zone — Project Settings",
-    ]);
+    );
+    expect(
+      rows("delete project").filter((row: string): boolean => {
+        return row.startsWith("Delete Project — ");
+      }),
+    ).toHaveLength(1);
   });
 
   test("on-call schedules and policies, however they are written", () => {
@@ -191,9 +199,7 @@ describe("what the maintainer searched for comes first", () => {
       "on call schedule",
       "oncall schedules",
     ]) {
-      expect(rows(query)[0]).toBe(
-        "On-Call Schedules — On-Call Duty › Schedules",
-      );
+      expect(rows(query)[0]).toBe("On-Call Schedules — On-Call › Schedules");
     }
 
     for (const query of [
@@ -201,28 +207,26 @@ describe("what the maintainer searched for comes first", () => {
       "On Call Policies",
       "oncall policy",
     ]) {
-      expect(rows(query)[0]).toBe("On-Call Policies — On-Call Duty › Policies");
+      expect(rows(query)[0]).toBe("On-Call Policies — On-Call › Policies");
     }
   });
 
   test("'pager', 'escalation' and 'rota' find on-call, and only on-call", () => {
     expect(rows("pager")).toEqual(
       expect.arrayContaining([
-        "On-Call Duty",
-        "On-Call Policies — On-Call Duty › Policies",
+        "On-Call",
+        "On-Call Policies — On-Call › Policies",
       ]),
     );
     // "pager" is a real word here: Status Pages is not offered for it.
     expect(rows("pager")).not.toContain("Status Pages");
 
     expect(rows("escalation").slice(0, 2)).toEqual([
-      "On-Call Duty",
-      "On-Call Policies — On-Call Duty › Policies",
+      "On-Call",
+      "On-Call Policies — On-Call › Policies",
     ]);
 
-    expect(rows("rota")[0]).toBe(
-      "On-Call Schedules — On-Call Duty › Schedules",
-    );
+    expect(rows("rota")[0]).toBe("On-Call Schedules — On-Call › Schedules");
   });
 });
 
@@ -239,9 +243,7 @@ describe("a name many pages share gives way to a distinctive one", () => {
     const listed: Array<string> = rows("settings");
 
     expect(listed.slice(0, 2)).toEqual(["Project Settings", "User Settings"]);
-    expect(
-      listed.indexOf("Settings — Project Settings › Audit Logs"),
-    ).toBeGreaterThan(1);
+    expect(listed.indexOf("Settings — Incidents › AI")).toBeGreaterThan(1);
   });
 
   test("'monitors' opens the Monitors product, where Security Events monitors are listed too", () => {
@@ -265,7 +267,7 @@ describe("a name many pages share gives way to a distinctive one", () => {
       expect.arrayContaining([
         "Slack — Incidents › Workspace",
         "Slack — Alerts › Workspace",
-        "Slack — On-Call Duty › Workspace",
+        "Slack — On-Call › Workspace",
         "Slack — User Settings › Workspace",
       ]),
     );
@@ -279,7 +281,7 @@ describe("the breadcrumb tells pages apart and narrows a search", () => {
         "Custom Fields — Incidents › Settings",
         "Custom Fields — Alerts › Settings",
         "Custom Fields — Monitors › Settings",
-        "Custom Fields — On-Call Duty › Settings",
+        "Custom Fields — On-Call › Settings",
         "Custom Fields — Status Pages › Settings",
         "Custom Fields — Teams › Settings",
         "Custom Fields — Users › Settings",
@@ -317,11 +319,11 @@ describe("the breadcrumb tells pages apart and narrows a search", () => {
     expect(rows("incident settings")).toContain("Settings — Incidents › AI");
   });
 
-  test("the AI section's Insights and Logs are found by the product and the page", () => {
+  test("the AI section's Insights and Activity are found by the product and the page", () => {
     expect(rows("incident ai insights")[0]).toBe("Insights — Incidents › AI");
     expect(rows("alert ai insights")[0]).toBe("Insights — Alerts › AI");
-    expect(rows("incident ai logs")[0]).toBe("Logs — Incidents › AI");
-    expect(rows("alert ai logs")[0]).toBe("Logs — Alerts › AI");
+    expect(rows("incident ai logs")[0]).toBe("Activity — Incidents › AI");
+    expect(rows("alert ai logs")[0]).toBe("Activity — Alerts › AI");
     expect(rows("recurring problems")).toEqual(
       expect.arrayContaining([
         "Insights — Incidents › AI",
@@ -354,13 +356,16 @@ describe("search forgives the way people type", () => {
     expect(rows("NOTIFICATION-SETTINGS")[0]).toMatch(
       /^Notification Settings — /,
     );
-    expect(rows("dángér zóne")[0]).toBe("Danger Zone — Project Settings");
+    // The page's old name, which Search still knows it by.
+    expect(rows("dángér zóne")[0]).toBe(
+      "Delete Project — Project Settings › Danger Zone",
+    );
   });
 
   test("words can come in any order, and a plural need not match", () => {
     expect(rows("keys api")[0]).toBe("API Keys — Project Settings › Advanced");
     expect(rows("policies on-call")[0]).toBe(
-      "On-Call Policies — On-Call Duty › Policies",
+      "On-Call Policies — On-Call › Policies",
     );
   });
 
@@ -380,13 +385,13 @@ describe("search forgives the way people type", () => {
   test("a typo is forgiven when nothing matches as typed", () => {
     expect(rows("incidnets")[0]).toBe("Incidents");
     expect(rows("shedules")).toContain(
-      "On-Call Schedules — On-Call Duty › Schedules",
+      "On-Call Schedules — On-Call › Schedules",
     );
   });
 
   test("initials find a page when nothing matches better", () => {
     expect(rows("ak")[0]).toBe("API Keys — Project Settings › Advanced");
-    expect(rows("ocp")[0]).toBe("On-Call Policies — On-Call Duty › Policies");
+    expect(rows("ocp")[0]).toBe("On-Call Policies — On-Call › Policies");
 
     // "ai" names the AI pages, so Active Incidents is not offered for its initials.
     const ai: Array<string> = rows("ai");
@@ -414,13 +419,12 @@ describe("search forgives the way people type", () => {
 describe("a setting is found by the name its card shows", () => {
   test.each([
     [
-      "require sso for login",
-      "Require SSO for Login — Project Settings › Security › SSO",
+      "require sso to sign in",
+      "Require SSO to Sign In — Project Settings › Security › SSO",
     ],
-    [
-      "monitor groups",
-      "Monitor Groups — Project Settings › Advanced › Feature Flags",
-    ],
+    // On Products, under Monitors, since Feature Flags went (#7324).
+    ["monitor groups", "Monitor Groups — Project Settings › Basic › Products"],
+    ["feature flags", "Products — Project Settings › Basic"],
     [
       "customer support access",
       "Customer Support Access — Project Settings › Basic › Project",
@@ -433,9 +437,10 @@ describe("a setting is found by the name its card shows", () => {
       "business details",
       "Business Details / Billing Address — Project Settings › Billing and Invoices › Billing",
     ],
+    // A folded card: its page took the name the switches' card had (#6817).
     [
-      "notification channels",
-      "Notification Channels — Project Settings › Notifications › Notification Settings",
+      "custom smtp configs",
+      "Custom SMTP Configs — Project Settings › Notifications › Notification Channels",
     ],
     ["ai context", "AI context — Project Settings › AI › AI Features"],
     [
@@ -446,42 +451,58 @@ describe("a setting is found by the name its card shows", () => {
     ["time zone", "Timezone — User Profile › Basic › Overview"],
     [
       "remind me before shifts",
-      "Remind me before shifts — User Settings › Calendar › Calendar Feed",
+      "Remind me before shifts — User Settings › Profile & Calendar › Calendar Feed",
     ],
   ])('"%s" lists %s first', (query: string, row: string) => {
     expect(rows(query)[0]).toBe(row);
   });
 
+  /*
+   * Require SSO to Sign In was Require SSO for Login, and Force SSO for
+   * Login before that (#9278): people who learned those names still find
+   * the page that holds the switch.
+   */
+  test.each(["require sso for login", "force sso for login"])(
+    '"%s", an old name, still finds the SSO page',
+    (query: string) => {
+      expect(rows(query)[0]).toBe("SSO — Project Settings › Security");
+    },
+  );
+
   test("a setting is listed among the pages, by how well it matches", () => {
     /*
-     * The SSO page, then its three cards that hold the word, then the pages
+     * The SSO page, then its four cards that hold the word, then the pages
      * that only hold it inside a keyword ("processors"): a group of their
      * own would have drawn every page above every setting.
      */
     expect(rows("sso").slice(0, 6)).toEqual([
       "SSO — Project Settings › Security",
+      "SSO Sign-in Link — Project Settings › Security › SSO",
       "SSO Settings — Project Settings › Security › SSO",
-      "Test Single Sign On (SSO) — Project Settings › Security › SSO",
-      "Require SSO for Login — Project Settings › Security › SSO",
+      "Require SSO to Sign In — Project Settings › Security › SSO",
+      "Manage Sign-In with SSO — Project Settings › Security › SSO",
       "Pipelines — Logs › Log Settings",
-      "Pipelines — Traces › Trace Settings",
     ]);
   });
 
   test("a setting never comes before the page it is on", () => {
     /*
      * "saml" is a word for the SSO page and the name of its SAML card;
-     * "single sign-on" is a word for the page and in its Test Single Sign
-     * On (SSO) card's name. The page first, its card right after it.
+     * "sso link" is a word for the page and in its SSO Sign-in Link card's
+     * name. The page first, its card right after it.
      */
     expect(rows("saml").slice(0, 2)).toEqual([
       "SSO — Project Settings › Security",
       "SAML — Project Settings › Security › SSO",
     ]);
-    expect(rows("single sign-on").slice(0, 2)).toEqual([
+    expect(rows("sso link").slice(0, 2)).toEqual([
       "SSO — Project Settings › Security",
-      "Test Single Sign On (SSO) — Project Settings › Security › SSO",
+      "SSO Sign-in Link — Project Settings › Security › SSO",
     ]);
+    // The card's old name still finds its page (#9918).
+    expect(rows("test single sign on")[0]).toBe(
+      "SSO — Project Settings › Security",
+    );
   });
 
   test("a page whose own name matches as well comes before a setting", () => {

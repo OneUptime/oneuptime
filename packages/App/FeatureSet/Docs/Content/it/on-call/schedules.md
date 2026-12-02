@@ -18,7 +18,7 @@ Quando crei una pianificazione nella pagina **Pianificazioni di reperibilità**,
 
 :::steps
 1. Vai in **Reperibilità** > **Pianificazioni di reperibilità** e fai clic su **Crea pianificazione di reperibilità**.
-2. Inserisci un **Nome**.
+2. Inserisci un **Nome**. Un nome già usato da un'altra pianificazione del progetto viene rifiutato, comunque siano scritte maiuscole, minuscole e spazi, così ogni selettore distingue le pianificazioni tra loro.
 3. In **Chi si alterna?**, fai clic su **Aggiungi utente** e scegli le persone, nell'ordine in cui si alternano.
 4. Se vuoi, apri **Altri campi** per cambiare quanto dura ogni turno, il fuso orario, la descrizione o le etichette.
 5. Fai clic su **Crea pianificazione di reperibilità**. La nuova pianificazione si apre poi nella sua pagina **Livelli**, dove puoi cambiare la rotazione o aggiungere altri livelli.
@@ -40,11 +40,13 @@ Tutto il resto si trova in **Altri campi**, chiuso finché non lo apri:
 | Campo | Che cosa fa |
 | --- | --- |
 | **Ogni turno dura** | **1 giorno**, **1 settimana**, **2 settimane** o **1 mese**, e **1 settimana** se non lo cambi. Viene chiesto non appena qualcuno si alterna. Ogni persona è reperibile per quel tempo, poi subentra la successiva, all'ora del giorno in cui è stata creata la pianificazione. |
-| **Fuso orario** | Il fuso orario in cui valgono gli orari di passaggio e gli orari di reperibilità. Parte dal tuo. |
+| **Fuso orario** | Il fuso orario in cui valgono gli orari di passaggio e gli orari di reperibilità. Parte dal tuo. Cambiarlo in seguito lascia ogni orario così come si legge: un passaggio alle 09:00 resta alle 09:00, e una fascia di lunedì resta di lunedì. Ogni fuso orario segue le regole attuali della sua regione: America/Vancouver (Columbia Britannica) resta su UTC-7 tutto l'anno dal 2026. |
 | **Descrizione** | Note sulla pianificazione. |
 | **Etichette** | Etichette per trovare e raggruppare la pianificazione. |
 
 Finché qualcuno si alterna e in **Altri campi** non cambia nulla, la sua intestazione chiusa dice cosa succederà: ogni persona è reperibile per una settimana, poi subentra la successiva.
+
+Anche una persona invitata al progetto che non vi è ancora entrata può alternarsi, ma nulla la avvisa finché non accetta il suo invito, e non le viene detto nulla. Il suo turno è un buco di copertura, e i canali e il feed di ogni policy di reperibilità che avvisa la pianificazione lo dicono, nominandola con il nome scritto con il suo invito, mai con il suo indirizzo e-mail: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." Anche `/oneuptime oncall` in Slack e `oncall` in Microsoft Teams lo dicono. Appena entra, gli avvisi la raggiungono, le viene detto quali policy di reperibilità la avvisano ora, e i canali ricevono "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Fino ad allora, [Prontezza e report](/docs/on-call/readiness) la elenca, con cosa fare.
 
 ## Livelli
 
@@ -67,15 +69,30 @@ flowchart TB
 | **La rotazione inizia il** | La data e l'ora in cui inizia la rotazione del livello. |
 | **Ruota ogni** | Ogni quanto la reperibilità passa alla persona successiva del livello. |
 | **Ora del primo passaggio** | Il primo passaggio alla persona successiva, all'inizio o dopo. I passaggi successivi seguono ogni intervallo di rotazione. |
-| **Restrizioni** | Gli orari in cui il livello è reperibile: **Nessuna restrizione**, **Orari specifici del giorno** o **Orari specifici della settimana**, nel fuso orario della pianificazione. Fuori da questi orari subentrano i livelli inferiori. |
+| **Restrizioni** | Gli orari in cui il livello è reperibile (**Ore attive**): **Nessuna restrizione**, **Orari specifici del giorno** o **Orari specifici della settimana**, nel fuso orario della pianificazione. Fuori da questi orari subentrano i livelli inferiori. |
 
-Per cambiare quale livello viene prima, usa **Sposta il livello in alto (priorità più alta)** o **Sposta il livello in basso (priorità più bassa)** nel menu di un livello.
+Una fascia di **Orari specifici della settimana** va dal giorno e dall'ora sotto **Da:** al giorno e all'ora sotto **A:**, e i giorni che mostra sono i giorni in cui è reperibile. Una fascia i cui orari cadono in giorni diversi da quelli con cui è stata salvata, come una scritta tramite l'API con gli orari datati in altri giorni, o una salvata prima che cambiasse il fuso orario della sua pianificazione, è contrassegnata con **Ore attive da verificare** sul suo livello e sotto indica con quali giorni è stata salvata. Resta reperibile nei giorni mostrati, e **Salva livello** la mantiene lì: scegli i giorni che intendi prima di salvare.
+
+Con le ore attive, ogni fascia è un turno a sé. Dalle 17:00 alle 07:00 è un solo turno, che finisce alle 07:00 del mattino dopo: nella **Cronologia delle reperibilità**, nelle email, nell'app mobile e in Slack e Microsoft Teams allo stesso modo, nel fuso orario della pianificazione e anche nelle notti del cambio d'ora. Il turno di una persona comprende tutte le sue fasce fino al passaggio successivo, e viene avvisata una volta per ogni verso: "You are now on-call" quando inizia la prima fascia del suo turno, con la fine di quella fascia e la fine del suo turno, e "You are no longer on-call" quando finisce l'ultima fascia, non a ogni fascia. Per ricevere un promemoria prima di ogni fascia, scegli un orario in **Ricordamelo prima dei turni**, come descrive [Feed calendario](/docs/on-call/calendar-feeds#promemoria-e-avvisi-di-riassegnazione). Quando tra due sue fasce è reperibile qualcun altro, per una sostituzione o un livello inferiore, o una modifica dei livelli dà la fascia successiva a qualcun altro, è un passaggio di turno e viene annunciato come tale. Il suo tempo di reperibilità continua a essere registrato fascia per fascia, e i canali e il feed della policy di reperibilità continuano a dire ogni volta chi è reperibile.
+
+Per cambiare quale livello viene prima, usa le frecce sulla scheda di un livello: **Sposta il livello in alto (priorità più alta)** o **Sposta il livello in basso (priorità più bassa)**.
+
+Le modifiche a chi si alterna aspettano che tu le salvi, così puoi farne diverse e controllarle prima che il turno di qualcuno cambi. Trascina le persone in un nuovo ordine, aggiungi o rimuovi persone, sposta un livello in alto o in basso o eliminane uno, e la pagina mostra ogni modifica prima che sia salvata:
+
+- Chi hai aggiunto è contrassegnato con **Nuovo**, e chi hai trascinato in un nuovo posto con **Spostato**. Le persone che hai rimosso sono elencate in **Rimossi al salvataggio**, ognuna con **Annulla**.
+- Un livello che elimini indica che verrà eliminato al salvataggio, con **Annulla**.
+- Ogni livello e la pianificazione finale mostrano la rotazione come sarà. La pianificazione finale è contrassegnata con **Include modifiche non salvate**.
+- Una barra in fondo alla pagina elenca le modifiche, con **Salva modifiche** e **Scarta**.
+
+**Salva modifiche** salva tutte le modifiche in una volta. Chi è di turno viene poi calcolato una sola volta, per i livelli come sono stati salvati: chi entra o esce dal turno, o è il prossimo, lo viene a sapere una volta, non una volta per ogni modifica. **Scarta** riporta i livelli a com'erano all'ultimo salvataggio. Lasciare la pagina prima di salvare chiede prima conferma: **Salva modifiche** salva e poi lascia la pagina, **Continua a modificare** resta sulla pagina, e **Annulla modifiche** la lascia senza salvare.
+
+Se qualcun altro ha modificato i livelli dopo che hai aperto la pagina, le tue modifiche non vengono salvate sopra le sue. La barra lo dice, e **Ricarica livelli** mostra i livelli come sono ora, così puoi rifare le tue modifiche. **Aggiungi livello** aggiunge subito il suo livello, e le impostazioni di un livello si salvano con il suo pulsante **Salva livello**.
 
 Ogni persona mantiene un unico colore ovunque, così puoi seguirla a colpo d'occhio: su ogni livello, nella pianificazione finale e nelle sue sostituzioni, e nella **Cronologia delle reperibilità**.
 
 ## Quando qualcuno è assente
 
-Quando qualcuno va in vacanza, saltalo finché non torna. Nella pagina **Livelli** della pianificazione, espandi un livello e fai clic su **Salta fino a…** accanto al suo nome. Si apre il modulo per le assenze con quella persona in **Chi è assente?**, **Persona successiva nella rotazione** in **Chi sostituisce?** e **Inizia** da adesso: imposta **Termina** su quando torna e salva.
+Quando qualcuno va in vacanza, saltalo finché non torna. Nella pagina **Livelli** della pianificazione, espandi un livello e fai clic su **Salta fino a…** accanto al suo nome. Si apre il modulo per le assenze con quella persona in **Chi è assente?**, **Persona successiva nella rotazione** in **Chi sostituisce?** e **Inizia** da adesso: imposta **Termina** su quando torna e salva. Se ha già un'assenza in quegli orari, il modulo lo dice accanto agli orari mentre li scegli, con **Modifica quella sostituzione** per modificare invece quella.
 
 Mentre è assente:
 
@@ -86,9 +103,11 @@ Mentre è assente:
 
 Se invece scegli qualcuno in **Chi sostituisce?**, quella persona riceve tutti i suoi avvisi, da ogni pianificazione e da ogni policy, invece che la rotazione prenda i suoi turni.
 
-Un'assenza aggiunta così vale per tutte le policy di reperibilità, quindi richiede il permesso per le sostituzioni sull'intero progetto. Se il ruolo del tuo team è limitato alle sue policy o ad alcune etichette, viene aggiunta invece sulle policy di questa pianificazione su cui puoi aggiungere sostituzioni, con una sostituzione per policy, elencata nella pagina **Sostituzioni utente** di ciascuna policy; se sono più d'una, le selezioni in **Policy di reperibilità**. **Salta fino a…** è bloccato e dice perché solo dove non puoi su nessuna. È elencata in **Reperibilità** > **Avanzato** > **Sostituzioni utente**, dove puoi eliminarla per farla rientrare prima. Per saltare qualcuno in una sola policy, aggiungi la sostituzione nella pagina **Sostituzioni utente** di quella policy e lascia **Chi sostituisce?** com'è. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
+Un'assenza aggiunta così vale per tutte le policy di reperibilità, quindi richiede il permesso per le sostituzioni sull'intero progetto. Se il ruolo del tuo team è limitato alle sue policy o ad alcune etichette, viene aggiunta invece sulle policy di questa pianificazione su cui puoi aggiungere sostituzioni, con una sostituzione per policy, elencata nella pagina **Sostituzioni utente** di ciascuna policy; se sono più d'una, le selezioni in **Policy di reperibilità**. **Salta fino a…** è bloccato e dice perché solo dove non puoi su nessuna. È elencata in **Reperibilità** > **Pianificazioni** > **Sostituzioni utente**, e tra le sostituzioni utente della pianificazione nella sua pagina **Livelli**, dove **Termina ora** la fa rientrare prima. Per saltare qualcuno in una sola policy, aggiungi la sostituzione nella pagina **Sostituzioni utente** di quella policy e lascia **Chi sostituisce?** com'è. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
 
 Con l'API, una sostituzione utente (`/api/on-call-duty-policy-user-override`) creata senza `routeAlertsToUserId` salta la persona in `overrideUserId` da `startsAt` a `endsAt`.
+
+La **Panoramica** di una pianificazione ha una scheda **Usato da**: le policy di reperibilità le cui regole di escalation chiamano chi è reperibile, con le regole che lo fanno. Se nessuna lo fa, lo dice e rimanda alle policy di reperibilità. Eliminare la pianificazione, dalla sua pagina o dall'elenco, dice prima quali policy chiamano tramite essa. Le policy che non puoi aprire vengono contate, non nominate. Una pianificazione che ha lo stesso nome di un'altra pianificazione, da prima che i nomi dovessero essere diversi, è contrassegnata con **Stesso nome di un'altra pianificazione** nell'elenco **Pianificazioni di reperibilità**, che indica quante sono: confronta i loro livelli, poi rinominane una con **Rinomina** nella sua riga.
 
 ## Creare pianificazioni con l'API o Terraform
 
@@ -96,7 +115,16 @@ Le pianificazioni di reperibilità sono la risorsa `/api/on-call-duty-policy-sch
 
 - Creare una pianificazione con `firstLayerUsers` (un elenco di ID utente, nell'ordine in cui si alternano) nei suoi `miscDataProps` le dà il suo primo livello, come fa la dashboard: **Layer 1**, reperibile da adesso, 24 ore su 24. `firstLayerRotation` indica quanto dura ogni turno, come una rotazione del tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; senza, una settimana. Ogni utente deve essere membro del progetto e il chiamante deve poter creare livelli, altrimenti la pianificazione non viene creata.
 - Una pianificazione creata senza di essi non ha livelli, come prima; la risorsa Terraform delle pianificazioni non li invia.
-- Un livello creato senza `rotation` passa il turno ogni giorno, come sempre.
+- Un livello creato senza `rotation` passa il turno ogni settimana, e uno senza `restrictionTimes` è reperibile 24 ore su 24, come inizia un nuovo livello nella dashboard.
+- I `restrictionTimes` di un livello, le sue ore attive, indicano il tipo sotto `restrictionType`: `None` (reperibile 24 ore su 24), `Daily` o `Weekly`. Viene letto anche `restictionType`, la grafia precedente senza la seconda "r", e ogni risposta riporta il tipo sotto entrambe, così un client o una configurazione Terraform scritti con l'una o con l'altra continuano a funzionare; il livello viene salvato con `restrictionType`. `restictionType` nelle risposte è deprecato: le risposte lo riportano fino alla prima versione principale rilasciata il 1° giugno 2027 o dopo, e le scritture lo leggeranno sempre. Scrivi `restrictionType`.
+- Una fascia `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, è reperibile nei giorni che indica: i suoi `startTime` e `endTime` devono cadere nei suoi `startDay` e `endDay` nel fuso orario della pianificazione. Una fascia il cui orario cade in un altro giorno viene rifiutata con un `400` che indica la fascia, il giorno in cui cade il suo orario e un orario nel giorno indicato da inviare al suo posto. Un giorno omesso è il giorno in cui cade il suo orario. Una fascia rinviata esattamente come la contiene il livello non viene valutata di nuovo, così un client che legge un livello e lo riscrive non viene rifiutato per questo. In una pianificazione senza fuso orario, i cui orari sono letti in quello del server, un orario viene rifiutato solo se non cade nel suo giorno in nessun fuso orario.
+- L'aggiornamento di OneUptime sposta ogni fascia salvata i cui orari cadono in giorni diversi da quelli che indica, e in nessun fuso orario in quei giorni, nei giorni che indica alla stessa ora del giorno, e ricalcola chi è reperibile. Una fascia i cui orari cadono nei suoi giorni in un altro fuso orario, come può accadere a una impostata in un altro fuso o salvata prima che cambiasse il fuso orario della sua pianificazione, viene lasciata com'è, così da avvisare come prima, e contrassegnata con **Ore attive da verificare**.
+- Cambiare il `timezone` di una pianificazione da un fuso a un altro porta `startsAt`, `handOffTime` e `restrictionTimes` dei suoi livelli sull'orologio del nuovo fuso: ognuno vi indica la stessa data, lo stesso giorno e la stessa ora del giorno di prima. Dare a una pianificazione il suo primo fuso orario, o toglierglielo, mantiene gli istanti come sono.
+- Una scrittura che lascerebbe un livello reperibile in nessun momento viene rifiutata con un `400` che indica la chiave: un tipo mancante, sconosciuto o diverso nelle due grafie (un aggiornamento prende quello che differisce dal tipo attuale del livello); una fascia `Daily` i cui `startTime` e `endTime` non sono date e orari (`"09:00"` da solo viene rifiutato); una restrizione `Weekly` senza `weeklyRestrictionTimes`; o una fascia che si apre e si chiude alla stessa ora. Una `rotation` il cui `intervalType` non è `Hour`, `Day`, `Week`, `Month` o `Year` viene rifiutata allo stesso modo.
+- Un livello salvato prima che queste scritture venissero rifiutate, senza un tipo che venisse letto, non era mai reperibile. L'aggiornamento di OneUptime legge ognuno di questi livelli in base alle ore che contiene, lo salva così e ricalcola chi è reperibile nella sua pianificazione, in modo che le sue persone vengano avvisate da quel momento e lo sappiano.
+- Una modifica ai livelli di una pianificazione e alle persone che vi appartengono, fatta con l'API o Terraform, viene comunicata come un'unica modifica: chi è reperibile viene calcolato quando i livelli sono rimasti per mezzo minuto senza modifiche, e chi entra o esce dal turno, o è il prossimo, lo viene a sapere una volta, non una volta per ogni livello o persona scritti. Gli avvisi arrivano a chi i livelli rendono reperibile non appena ogni modifica è salvata.
+- Per cambiare in un colpo solo chi fa i turni nei livelli di una pianificazione, come fa **Salva modifiche** nella pagina **Livelli**, leggi i livelli con `GET /api/on-call-duty-policy-schedule/<schedule-id>/layers` e rimandali, modificati, a `POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`. Elencano ogni livello che la pianificazione mantiene, quello con la priorità più alta per primo, ciascuno con le sue persone nell'ordine dei turni: chi è già in un livello con il suo `layerUserId`, chi viene aggiunto con il solo `userId`. `deletedLayerIds` elenca i livelli da eliminare.
+- Un salvataggio viene scritto per intero o per niente, e chi è reperibile viene calcolato una volta sola, subito. Uno fatto dopo che qualcun altro ha cambiato i livelli viene rifiutato con 409, perché il suo `basedOnVersion` non è più quello dei livelli: rileggi i livelli e applica la modifica a ciò che c'è adesso. La risorsa Terraform `oneuptime_on_call_schedule_layers` salva così i livelli di una pianificazione.
 
 ```bash
 curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
@@ -115,11 +143,75 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
   }'
 ```
 
+```bash
+curl -X POST https://oneuptime.com/api/on-call-duty-schedule-layer \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "name": "Nights",
+      "onCallDutyPolicyScheduleId": "<schedule-id>",
+      "startsAt": "2026-11-23T08:00:00.000Z",
+      "handOffTime": "2026-11-30T08:00:00.000Z",
+      "rotation": {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": {"_type": "PositiveNumber", "value": 1}}},
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Daily",
+        "dayRestrictionTimes": {
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T17:00:00+01:00"},
+          "endTime": {"_type": "DateTime", "value": "2026-01-05T07:00:00+01:00"}
+        }
+      }}
+    }
+  }'
+```
+
+```bash
+curl -X PUT https://oneuptime.com/api/on-call-duty-schedule-layer/<layer-id> \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Weekly",
+        "weeklyRestrictionTimes": [{
+          "startDay": "Monday",
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T09:00:00+01:00"},
+          "endDay": "Friday",
+          "endTime": {"_type": "DateTime", "value": "2026-01-09T17:00:00+01:00"}
+        }]
+      }}
+    }
+  }'
+```
+
+```bash
+curl https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/layers \
+  -H "apikey: $ONEUPTIME_API_KEY"
+
+curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/save-layers \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basedOnVersion": "<the version the read answered>",
+    "layers": [
+      {
+        "layerId": "<layer-id>",
+        "users": [
+          {"layerUserId": "<row-of-user-2>", "userId": "<user-id-2>"},
+          {"layerUserId": "<row-of-user-1>", "userId": "<user-id-1>"},
+          {"userId": "<user-id-4>"}
+        ]
+      }
+    ],
+    "deletedLayerIds": []
+  }'
+```
+
 ## Passaggi successivi
 
 :::cards
 - [Regole di escalation](/docs/on-call/escalation-rules): Fai avvisare questa pianificazione da un livello di una policy di reperibilità.
 - [Cronologia delle reperibilità](/docs/on-call/schedule-timeline): Guarda tutte le pianificazioni affiancate, con i buchi di copertura.
 - [Feed calendario](/docs/on-call/calendar-feeds): Porta i turni in Google Calendar, Outlook o Calendario di Apple.
-- [Regole di reperibilità personali](/docs/notifications/on-call-rules): Decidete come vi raggiunge un avviso mentre siete reperibili.
+- [Come contattarmi](/docs/notifications/on-call-rules): Decidete come vi raggiunge un avviso mentre siete reperibili.
 :::

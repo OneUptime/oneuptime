@@ -9,7 +9,17 @@ import OnCallDutyPolicyEscalationRuleService, {
 } from "../../../../Server/Services/OnCallDutyPolicyEscalationRuleService";
 import OnCallDutyPolicyExecutionLogService from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyExecutionLogTimelineService from "../../../../Server/Services/OnCallDutyPolicyExecutionLogTimelineService";
+import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import logger from "../../../../Server/Utils/Logger";
+import OnCallPageTiming from "../../../../Server/Utils/OnCall/OnCallPageTiming";
+import OnCallSendLag, {
+  OnCallScheduledSend,
+} from "../../../../Server/Utils/OnCall/OnCallSendLag";
+import Telemetry from "../../../../Server/Utils/Telemetry";
+import {
+  NotificationSchedule,
+  OnCallPageStart,
+} from "../../../../Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import OnCallEscalationAdvance, {
   ON_CALL_POLICY_RUN_MOVE_ON_FAILED_MESSAGE,
   ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
@@ -17,6 +27,7 @@ import OnCallEscalationAdvance, {
   OnCallEscalationAdvanceResult,
 } from "../../../../Server/Utils/OnCall/OnCallEscalationAdvance";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
+import BadDataException from "../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../Types/ObjectID";
 import OnCallDutyExecutionLogTimelineStatus from "../../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import {
@@ -78,6 +89,10 @@ function runOn(
   run.userNotificationEventType = UserNotificationEventType.IncidentCreated;
   run.status = OnCallDutyPolicyStatus.Executing;
   run.lastExecutedEscalationRuleOrder = order;
+  // A run on a level names its rule (one with none was deleted, issue #9036).
+  if (order > 0) {
+    run.lastExecutedEscalationRuleId = ruleOf(order).id!;
+  }
   run.lastEscalationRuleExecutedAt = STARTED;
   run.onCallPolicyExecutionRepeatCount = settings.pass || 1;
   run.onCallDutyPolicy = {
@@ -143,15 +158,19 @@ beforeEach(() => {
       lastEscalationRuleExecutedAt: NOW,
     } as never);
 
+  // The policy's levels, as they are now (OnCallRunLevel, issue #9036).
   jest
-    .spyOn(OnCallDutyPolicyEscalationRuleService, "findOneBy")
-    .mockImplementation((async (data: { query: { order: number } }) => {
-      return (
-        rules.find((rule: OnCallDutyPolicyEscalationRule) => {
-          return rule.order === data.query.order;
-        }) || null
-      );
+    .spyOn(OnCallDutyPolicyEscalationRuleService, "findBy")
+    .mockImplementation((async () => {
+      return [...rules];
     }) as never);
+
+  jest
+    .spyOn(
+      OnCallDutyPolicyEscalationRuleService,
+      "recordLevelSkippedByEscalation",
+    )
+    .mockResolvedValue(undefined);
 
   startSpy = jest
     .spyOn(OnCallDutyPolicyEscalationRuleService, "startRuleExecution")
@@ -389,13 +408,26 @@ describe("a rule that only people who passed it on were on", () => {
   });
 
   test("a loop of them stops: a guard, not a limit anybody meets", async () => {
-    // Every rule, for ever, pages nobody but people who passed it on.
-    startSpy.mockResolvedValue(outcome({ movesOnAtOnce: true }));
-    jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "findOneBy")
-      .mockResolvedValue(rules[1]! as never);
+    // A policy of 250 levels, every one of which pages nobody.
+    rules = [];
 
-    const result: OnCallEscalationAdvanceResult = await advance(runOn(1));
+    for (let order: number = 1; order <= 250; order++) {
+      const rule: OnCallDutyPolicyEscalationRule =
+        new OnCallDutyPolicyEscalationRule();
+      rule.id = new ObjectID(
+        `0f700000-0000-4000-8000-${order.toString().padStart(12, "0")}`,
+      );
+      rule.order = order;
+      rule.name = `Level ${order}`;
+      rules.push(rule);
+    }
+
+    startSpy.mockResolvedValue(outcome({ movesOnAtOnce: true }));
+
+    const run: OnCallDutyPolicyExecutionLog = runOn(1);
+    run.lastExecutedEscalationRuleId = rules[0]!.id!;
+
+    const result: OnCallEscalationAdvanceResult = await advance(run);
 
     expect(startSpy).toHaveBeenCalledTimes(200);
     expect(result.kind).toBe(OnCallEscalationAdvanceKind.RuleStarted);
@@ -474,13 +506,32 @@ describe("after the last rule", () => {
     );
   });
 
-  test("a policy whose first rule is gone ends rather than repeating nothing", async () => {
+  /*
+   * Its levels numbered from 2 - written so through the API: it starts
+   * again from its first level, whatever its number, where it used to look
+   * for a level 1 and end, paging nobody again (issue #9036).
+   */
+  test("a policy whose levels do not start at 1 starts again from its first", async () => {
     rules = [ruleOf(2), ruleOf(3)];
 
     const result: OnCallEscalationAdvanceResult = await advance(
       runOn(3, { pass: 1, repeats: 1 }),
     );
 
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(2).id);
+    expect(result.kind).toBe(OnCallEscalationAdvanceKind.PolicyStartedAgain);
+    expect(result.rule?.order).toBe(2);
+  });
+
+  test("a policy with no level left ends rather than repeating nothing", async () => {
+    // Every level deleted while the run was on its last (issue #9036).
+    rules = [];
+
+    const result: OnCallEscalationAdvanceResult = await advance(
+      runOn(3, { pass: 1, repeats: 1 }),
+    );
+
+    expect(startSpy).not.toHaveBeenCalled();
     expect(result.kind).toBe(OnCallEscalationAdvanceKind.Ended);
     expect(result.endedWithMessage).toBe(
       ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
@@ -867,12 +918,74 @@ describe("moving on at once from the rule a run starts with", () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
-  test("a move that fails ends the run with an error that says why - and never throws", async () => {
+  /*
+   * A move that fails for a reason a retry can outlast - the database, the
+   * network, or something not recognised - leaves the run paging, its
+   * empty rule's wait cut to nothing, so the worker moves it on at its next
+   * tick (issue #8167). It used to end the run in Error, and none of its
+   * later rules was ever paged.
+   */
+  test("REGRESSION: a move that fails for a moment leaves the run paging, its rule's wait cut to nothing - and never throws", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
+      .mockResolvedValue(storedRun() as never);
+    startSpy.mockImplementation((async () => {
+      throw Object.assign(new Error("Connection terminated unexpectedly"), {
+        code: "ECONNRESET",
+      });
+    }) as never);
+
+    expect(
+      await OnCallEscalationAdvance.moveOnAtOnce({ runId: RUN }),
+    ).toBeNull();
+
+    expect(updateSpy).toHaveBeenLastCalledWith({
+      id: RUN,
+      data: {
+        executeNextEscalationRuleInMinutes: 0,
+      },
+      props: { isRoot: true },
+    });
+    expect(
+      updateSpy.mock.calls.some((call: Array<unknown>) => {
+        return (
+          (call[0] as { data: { status?: string } }).data.status ===
+          OnCallDutyPolicyStatus.Error
+        );
+      }),
+    ).toBe(false);
+    expect(errors.join("\n")).toContain(
+      "on at once from a rule that paged nobody",
+    );
+  });
+
+  test("a move that fails for a reason not recognised is left to the worker's bounded tries too", async () => {
     jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
       .mockResolvedValue(storedRun() as never);
     startSpy.mockImplementation((async () => {
       throw new Error("The SMS provider is down.");
+    }) as never);
+
+    await OnCallEscalationAdvance.moveOnAtOnce({ runId: RUN });
+
+    expect(updateSpy).toHaveBeenLastCalledWith({
+      id: RUN,
+      data: {
+        executeNextEscalationRuleInMinutes: 0,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("a move that fails for a reason a retry cannot fix ends the run with an error that says why - and never throws", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
+      .mockResolvedValue(storedRun() as never);
+    startSpy.mockImplementation((async () => {
+      throw new BadDataException(
+        "The escalation rule 2 no longer exists. It may have been deleted.",
+      );
     }) as never);
 
     expect(
@@ -883,20 +996,18 @@ describe("moving on at once from the rule a run starts with", () => {
       id: RUN,
       data: {
         status: OnCallDutyPolicyStatus.Error,
-        statusMessage: "The SMS provider is down.",
+        statusMessage:
+          "The escalation rule 2 no longer exists. It may have been deleted.",
       },
       props: { isRoot: true },
     });
-    expect(errors.join("\n")).toContain(
-      "on at once from a rule that paged nobody",
-    );
   });
 
   test("an error with no words of its own ends the run in the worker's words", async () => {
     jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
       .mockImplementation((async () => {
-        throw new Error("");
+        throw new BadDataException("");
       }) as never);
 
     await OnCallEscalationAdvance.moveOnAtOnce({ runId: RUN });
@@ -1004,5 +1115,592 @@ describe("how a run that went through every rule ends", () => {
       status: true,
     });
     expect(read["limit"]).toBe(LIMIT_PER_PROJECT);
+  });
+});
+
+/*
+ * WHAT A MOVE ON PAGES IS TIMED FROM WHEN IT WAS DUE (OnCallSendLag,
+ * notification.send.lag, issue #6646): each rule a move on starts writes
+ * its notifications inside a scheduled send - due when the wait ran out,
+ * for the worker's; now, for a person passing the page on - as an
+ * escalation, and from the moment the policy starts again, as a policy
+ * repeat.
+ */
+describe("what a move on pages, timed from when it was due", () => {
+  // The rule's wait ran out at 03:15; the worker got to it at 03:30.
+  const WAIT_RAN_OUT: Date = new Date("2026-10-16T03:15:00.000Z");
+
+  const PAGED_BOB: OnCallRuleExecutionOutcome = outcome({
+    paged: [
+      { userId: BOB, coveringForUserId: null, teamId: null, scheduleId: null },
+    ],
+  });
+  const EMPTY: OnCallRuleExecutionOutcome = outcome({ movesOnAtOnce: true });
+
+  // What each rule started was told, in order.
+  let seen: Array<OnCallScheduledSend | null>;
+
+  // Each rule started answers the next outcome; the last one for the rest.
+  function rulesAnswer(outcomes: Array<OnCallRuleExecutionOutcome>): void {
+    let started: number = 0;
+
+    startSpy.mockImplementation((async () => {
+      // What a notification the rule writes later in its call is told.
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+      seen.push(OnCallSendLag.getScheduledSend());
+
+      const answer: OnCallRuleExecutionOutcome =
+        outcomes[Math.min(started, outcomes.length - 1)]!;
+      started++;
+      return answer;
+    }) as never);
+  }
+
+  beforeEach(() => {
+    seen = [];
+    rulesAnswer([PAGED_BOB]);
+  });
+
+  test("the worker's: the next level's notifications are due when the wait ran out, as an escalation", async () => {
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(seen).toEqual([
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.Escalation },
+    ]);
+  });
+
+  test("a person passing the page on - no due moment - is due now", async () => {
+    await OnCallEscalationAdvance.advance({ run: runOn(1), now: NOW });
+
+    expect(seen).toEqual([
+      { dueAt: NOW, schedule: NotificationSchedule.Escalation },
+    ]);
+  });
+
+  test("a level the person picked, past the next: due now, as an escalation", async () => {
+    // The picked level, and the levels it skips, are read with the policy's levels.
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      toRuleId: rules[2]!.id!,
+    });
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(rules[2]!.id);
+    expect(seen).toEqual([
+      { dueAt: NOW, schedule: NotificationSchedule.Escalation },
+    ]);
+  });
+
+  test.each([
+    ["after now - two servers' clocks apart", new Date(NOW.getTime() + 5_000)],
+    ["that is no moment", new Date(NaN)],
+  ])("a due moment %s is now", async (_what: string, dueAt: Date) => {
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      dueAt: dueAt,
+    });
+
+    expect(seen).toEqual([
+      { dueAt: NOW, schedule: NotificationSchedule.Escalation },
+    ]);
+  });
+
+  test("a level moved past at once is due at the same moment - and so is the level after it", async () => {
+    rulesAnswer([EMPTY, PAGED_BOB]);
+
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(seen).toEqual([
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.Escalation },
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.Escalation },
+    ]);
+  });
+
+  test("the policy starting again: its first level is a policy repeat, due when the last level's wait ran out", async () => {
+    await OnCallEscalationAdvance.advance({
+      run: runOn(3, { pass: 1, repeats: 2 }),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(rules[0]!.id);
+    expect(seen).toEqual([
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.PolicyRepeat },
+    ]);
+  });
+
+  test("a repeat's first level moved past at once: the level after it is part of the policy repeat", async () => {
+    rulesAnswer([EMPTY, PAGED_BOB]);
+
+    await OnCallEscalationAdvance.advance({
+      run: runOn(3, { pass: 1, repeats: 1 }),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(seen).toEqual([
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.PolicyRepeat },
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.PolicyRepeat },
+    ]);
+  });
+
+  test("an empty last level, then the policy again: an escalation, then a policy repeat - each kept as it was told", async () => {
+    rulesAnswer([EMPTY, PAGED_BOB]);
+
+    await OnCallEscalationAdvance.advance({
+      run: runOn(2, { pass: 1, repeats: 1 }),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(
+      startSpy.mock.calls.map((call: Array<unknown>) => {
+        return String(call[0]);
+      }),
+    ).toEqual([rules[2]!.id!.toString(), rules[0]!.id!.toString()]);
+
+    // Read after the advance finished: the last level's send was not changed under it.
+    expect(seen).toEqual([
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.Escalation },
+      { dueAt: WAIT_RAN_OUT, schedule: NotificationSchedule.PolicyRepeat },
+    ]);
+  });
+
+  test("nothing outside the move on is told a send", async () => {
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(OnCallSendLag.getScheduledSend()).toBeNull();
+  });
+
+  test("a lost claim starts nothing, and tells nothing", async () => {
+    claimSpy.mockResolvedValue(false);
+
+    await OnCallEscalationAdvance.advance({
+      run: runOn(1),
+      now: NOW,
+      dueAt: WAIT_RAN_OUT,
+    });
+
+    expect(seen).toEqual([]);
+  });
+
+  test("a move on inside a page's start - a run starting, its first level empty - keeps no due moment: the page's start times it", async () => {
+    jest.spyOn(Telemetry, "isMetricsEnabled").mockReturnValue(true);
+    const setString: SpyInstance<typeof GlobalCache.setString> = jest
+      .spyOn(GlobalCache, "setString")
+      .mockResolvedValue(undefined as never);
+    const notificationId: ObjectID = ObjectID.generate();
+
+    startSpy.mockImplementation((async () => {
+      await OnCallSendLag.rememberDueTimeOf(notificationId);
+      return PAGED_BOB;
+    }) as never);
+
+    await OnCallPageTiming.runInPageStart(
+      { startedAt: STARTED, start: OnCallPageStart.RecordCreated },
+      async (): Promise<void> => {
+        await OnCallEscalationAdvance.advance({ run: runOn(1), now: NOW });
+      },
+    );
+
+    // Its due moments; the move itself is kept in flight beside them (issue #8410).
+    const dueMoments: () => Array<unknown> = (): Array<unknown> => {
+      return setString.mock.calls.filter((call: Array<unknown>): boolean => {
+        return call[0] === OnCallSendLag.CACHE_NAMESPACE;
+      });
+    };
+
+    expect(dueMoments()).toHaveLength(0);
+
+    // The same move on outside a page's start keeps one.
+    await OnCallEscalationAdvance.advance({ run: runOn(1), now: NOW });
+
+    expect(dueMoments()).toHaveLength(1);
+  });
+});
+
+describe("when a move on was due (getDueAt)", () => {
+  test("the moment the wait ran out, as a Date of its own", () => {
+    const dueAt: Date = new Date(STARTED.getTime());
+    const result: Date = OnCallEscalationAdvance.getDueAt({
+      dueAt: dueAt,
+      now: NOW,
+    });
+
+    expect(result).toEqual(STARTED);
+    expect(result).not.toBe(dueAt);
+  });
+
+  test("no moment: now", () => {
+    expect(OnCallEscalationAdvance.getDueAt({ now: NOW })).toEqual(NOW);
+    expect(
+      OnCallEscalationAdvance.getDueAt({ dueAt: undefined, now: NOW }),
+    ).toEqual(NOW);
+  });
+
+  test("this very moment: now", () => {
+    expect(
+      OnCallEscalationAdvance.getDueAt({
+        dueAt: new Date(NOW.getTime()),
+        now: NOW,
+      }),
+    ).toEqual(NOW);
+  });
+
+  test("a moment after now - a clock ahead - is now: never later", () => {
+    expect(
+      OnCallEscalationAdvance.getDueAt({
+        dueAt: new Date(NOW.getTime() + 1),
+        now: NOW,
+      }),
+    ).toEqual(NOW);
+  });
+
+  test("a moment that is no moment is now", () => {
+    expect(
+      OnCallEscalationAdvance.getDueAt({ dueAt: new Date(NaN), now: NOW }),
+    ).toEqual(NOW);
+  });
+});
+
+/*
+ * A MOVE THAT FAILED AFTER ITS CLAIM GIVES THE CLAIM BACK (issue #8167).
+ *
+ * The claim starts the wait of the rule the run is on afresh: a move that
+ * then failed before it started its next rule would leave the run to wait
+ * that rule's whole wait again. The claim is given back, as the run was
+ * read, and the failure goes on to the worker; the service gives it back
+ * only while nobody was paged (giveBackEscalationAdvance).
+ */
+describe("a move that fails after its claim", () => {
+  let giveBackSpy: SpyInstance<
+    typeof OnCallDutyPolicyExecutionLogService.giveBackEscalationAdvance
+  >;
+
+  beforeEach(() => {
+    giveBackSpy = jest
+      .spyOn(OnCallDutyPolicyExecutionLogService, "giveBackEscalationAdvance")
+      .mockResolvedValue(true);
+  });
+
+  test("gives the claim back, as the run was read, and throws on", async () => {
+    const run: OnCallDutyPolicyExecutionLog = runOn(1, { pass: 2 });
+    run.lastExecutedEscalationRuleId = rules[0]!.id!;
+    const failure: Error = new Error("Connection terminated unexpectedly");
+    // The policy's levels cannot be read.
+    jest
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "findBy")
+      .mockRejectedValue(failure as never);
+
+    await expect(advance(run)).rejects.toBe(failure);
+
+    expect(giveBackSpy).toHaveBeenCalledTimes(1);
+    expect(giveBackSpy.mock.calls[0]![0]).toEqual({
+      executionLogId: RUN,
+      claimedLastEscalationRuleExecutedAt: NOW,
+      previousLastEscalationRuleExecutedAt: STARTED,
+      lastExecutedEscalationRuleId: rules[0]!.id!,
+      onCallPolicyExecutionRepeatCount: 2,
+      // A give-back the database fails is left in flight for the worker (issue #8410).
+      throwOnError: true,
+      // A claim past no empty level leaves the wait of the rule as it is (issue #8515).
+      clearWait: false,
+    });
+  });
+
+  test("a run read before its first rule - no moment of its own - has none put back", async () => {
+    const run: OnCallDutyPolicyExecutionLog = runOn(0);
+    run.lastEscalationRuleExecutedAt = undefined as unknown as Date;
+    startSpy.mockRejectedValue(new Error("Connection is closed.") as never);
+
+    await expect(advance(run)).rejects.toThrow("Connection is closed.");
+
+    expect(giveBackSpy.mock.calls[0]![0]).toMatchObject({
+      previousLastEscalationRuleExecutedAt: null,
+      lastExecutedEscalationRuleId: null,
+    });
+  });
+
+  test("gives back the time the claim wrote: a moment past the one read, when the clock had not moved on", async () => {
+    const run: OnCallDutyPolicyExecutionLog = runOn(1);
+    run.lastEscalationRuleExecutedAt = NOW;
+    startSpy.mockRejectedValue(new Error("reset") as never);
+
+    await expect(advance(run)).rejects.toThrow("reset");
+
+    expect(
+      giveBackSpy.mock.calls[0]![0].claimedLastEscalationRuleExecutedAt,
+    ).toEqual(new Date(NOW.getTime() + 1));
+    expect(claimSpy.mock.calls[0]![0].newLastEscalationRuleExecutedAt).toEqual(
+      new Date(NOW.getTime() + 1),
+    );
+  });
+
+  test("a level picked by the person escalating keeps its claim: theirs to pick again", async () => {
+    startSpy.mockRejectedValue(new Error("reset") as never);
+
+    await expect(
+      OnCallEscalationAdvance.advance({
+        run: runOn(1),
+        now: NOW,
+        toRuleId: rules[2]!.id!,
+      }),
+    ).rejects.toThrow("reset");
+
+    expect(giveBackSpy).not.toHaveBeenCalled();
+  });
+
+  test("a claim it lost is nobody's to give back", async () => {
+    claimSpy.mockResolvedValue(false);
+    startSpy.mockRejectedValue(new Error("reset") as never);
+
+    const result: OnCallEscalationAdvanceResult = await advance(runOn(1));
+
+    expect(result.kind).toBe(OnCallEscalationAdvanceKind.NotClaimed);
+    expect(giveBackSpy).not.toHaveBeenCalled();
+  });
+
+  test("a claim that failed is nothing to give back: the failure goes on as it was", async () => {
+    claimSpy.mockRejectedValue(new Error("Connection is closed.") as never);
+
+    await expect(advance(runOn(1))).rejects.toThrow("Connection is closed.");
+
+    expect(giveBackSpy).not.toHaveBeenCalled();
+  });
+
+  test("a move that goes through gives nothing back", async () => {
+    await advance(runOn(1));
+
+    expect(giveBackSpy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * THE POLICY'S LEVELS CHANGED UNDER A RUN THAT PAGES (issue #9036).
+ *
+ * Deleting an escalation rule used to delete every run on it - with its
+ * timeline - so a run paging on a level that was deleted simply vanished,
+ * and nobody paged its later levels. The run stays now, its rule cleared
+ * (ON DELETE SET NULL), its place kept; it waits out the wait it started,
+ * then moves on - here - to the level that moved up into the deleted one's
+ * place. And where a run is is read from the levels as they are now, so a
+ * level added, deleted or moved before it neither skips a level nor pages
+ * its own again.
+ */
+describe("the policy's levels changed while the run pages (issue #9036)", () => {
+  // A level as it is now: its rule, at a place that may have changed.
+  function levelAt(
+    rule: number,
+    order: number,
+  ): OnCallDutyPolicyEscalationRule {
+    const level: OnCallDutyPolicyEscalationRule = ruleOf(rule);
+    level.order = order;
+    return level;
+  }
+
+  // A run whose level was deleted under it: its rule cleared, its place kept.
+  function runOnDeletedLevel(
+    order: number,
+    settings: { pass?: number; repeats?: number } = {},
+  ): OnCallDutyPolicyExecutionLog {
+    const run: OnCallDutyPolicyExecutionLog = runOn(order, settings);
+    run.lastExecutedEscalationRuleId = undefined as unknown as ObjectID;
+    return run;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(logger, "warn").mockImplementation((() => {
+      return undefined;
+    }) as never);
+  });
+
+  test("on a level deleted under it, the run goes on to the level that moved up into its place", async () => {
+    // Level 2 deleted: Level 3 moved up to its place.
+    rules = [levelAt(1, 1), levelAt(3, 2)];
+
+    const result: OnCallEscalationAdvanceResult = await advance(
+      runOnDeletedLevel(2),
+    );
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(3).id);
+    expect(result.kind).toBe(OnCallEscalationAdvanceKind.RuleStarted);
+    expect(result.rule).toEqual({
+      id: ruleOf(3).id,
+      order: 2,
+      name: "Level 3",
+    });
+  });
+
+  test("the level after it there, renumbered or not, is next: none is skipped", async () => {
+    // A delete that left the numbering as it was (no level moved up).
+    rules = [levelAt(1, 1), levelAt(3, 3)];
+
+    await advance(runOnDeletedLevel(2));
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(3).id);
+  });
+
+  test("its claim, and what it pages, are a move on like any other", async () => {
+    rules = [levelAt(1, 1), levelAt(3, 2)];
+
+    await advance(runOnDeletedLevel(2));
+
+    expect(claimSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy.mock.calls[0]![1]).toMatchObject({
+      onCallPolicyExecutionLogId: RUN,
+      onCallPolicyId: POLICY,
+    });
+  });
+
+  test("the last level deleted: the policy starts again from its first, as its Repeat Policy says", async () => {
+    rules = [levelAt(1, 1), levelAt(2, 2)];
+
+    const result: OnCallEscalationAdvanceResult = await advance(
+      runOnDeletedLevel(3, { pass: 1, repeats: 1 }),
+    );
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(1).id);
+    expect(result.kind).toBe(OnCallEscalationAdvanceKind.PolicyStartedAgain);
+  });
+
+  test("the last level deleted, no repeat left: the run ends as one that went through every level - never silently", async () => {
+    lines = [line(ANA, OnCallDutyExecutionLogTimelineStatus.NotificationSent)];
+    rules = [levelAt(1, 1), levelAt(2, 2)];
+
+    const result: OnCallEscalationAdvanceResult = await advance(
+      runOnDeletedLevel(3),
+    );
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      kind: OnCallEscalationAdvanceKind.Ended,
+      pagedUserIds: [],
+      endedWithStatus: OnCallDutyPolicyStatus.Completed,
+      endedWithMessage: ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+    });
+  });
+
+  test("a level deleted before the run's own does not make it skip one", async () => {
+    // On Level 3 (place 3 when it got there); Level 2 deleted since.
+    rules = [levelAt(1, 1), levelAt(3, 2), levelAt(4, 3)];
+
+    const result: OnCallEscalationAdvanceResult = await advance(runOn(3));
+
+    // It used to look for place 4, find none, and end with Level 4 unpaged.
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(4).id);
+    expect(result.rule?.order).toBe(3);
+  });
+
+  test("a level added before the run's own does not page its own again", async () => {
+    // On Level 2 (place 2); a new first level moved everybody down one.
+    rules = [levelAt(9, 1), levelAt(1, 2), levelAt(2, 3), levelAt(3, 4)];
+
+    await advance(runOn(2));
+
+    // It used to page place 3: Level 2 itself, again.
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(3).id);
+  });
+
+  test("gaps in the numbering skip nothing", async () => {
+    rules = [levelAt(1, 1), levelAt(2, 3), levelAt(3, 7)];
+
+    await advance(runOn(1));
+
+    // It used to look for place 2, find none, and end.
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(2).id);
+  });
+
+  test("a level deleted as the run moves on to it is passed: the run goes on to the level now at its place", async () => {
+    // Level 2 is deleted after the levels were read, before it is paged.
+    startSpy.mockImplementationOnce((async () => {
+      rules = [levelAt(1, 1), levelAt(3, 2)];
+      throw new BadDataException(
+        `The escalation rule ${ruleOf(2).id!.toString()} no longer exists. It may have been deleted.`,
+      );
+    }) as never);
+
+    const result: OnCallEscalationAdvanceResult = await advance(runOn(1));
+
+    expect(
+      startSpy.mock.calls.map((call: Array<unknown>) => {
+        return String(call[0]);
+      }),
+    ).toEqual([ruleOf(2).id!.toString(), ruleOf(3).id!.toString()]);
+    // Moving past the deleted level is claimed, as any move on is.
+    expect(claimSpy).toHaveBeenCalledTimes(2);
+    expect(result.kind).toBe(OnCallEscalationAdvanceKind.RuleStarted);
+    expect(result.rule?.id).toEqual(ruleOf(3).id);
+    // Not an error that ends the run.
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  test("a next level that fails to page while still there is the move's failure, as it was", async () => {
+    const failure: BadDataException = new BadDataException(
+      "The record this run pages about is gone.",
+    );
+    startSpy.mockRejectedValueOnce(failure as never);
+
+    await expect(advance(runOn(1))).rejects.toBe(failure);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("the run ended while it moved past a deleted level: nobody else is paged", async () => {
+    startSpy.mockImplementationOnce((async () => {
+      rules = [levelAt(1, 1), levelAt(3, 2)];
+      throw new BadDataException("The escalation rule no longer exists.");
+    }) as never);
+    jest
+      .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
+      .mockResolvedValue({
+        status: OnCallDutyPolicyStatus.Completed,
+      } as never);
+
+    const result: OnCallEscalationAdvanceResult = await advance(runOn(1));
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      kind: OnCallEscalationAdvanceKind.NotClaimed,
+      pagedUserIds: [],
+    });
+  });
+
+  test("a level picked by the person escalating from a deleted level is paged, and the levels between are skipped", async () => {
+    const skipped: SpyInstance<
+      typeof OnCallDutyPolicyEscalationRuleService.recordLevelSkippedByEscalation
+    > = jest
+      .spyOn(
+        OnCallDutyPolicyEscalationRuleService,
+        "recordLevelSkippedByEscalation",
+      )
+      .mockResolvedValue(undefined);
+    // Level 2 deleted under the run; Level 3 and Level 4 moved up.
+    rules = [levelAt(1, 1), levelAt(3, 2), levelAt(4, 3)];
+
+    await OnCallEscalationAdvance.advance({
+      run: runOnDeletedLevel(2),
+      now: NOW,
+      toRuleId: ruleOf(4).id!,
+    });
+
+    expect(startSpy.mock.calls[0]![0]).toEqual(ruleOf(4).id);
+    expect(skipped).toHaveBeenCalledTimes(1);
+    expect(skipped.mock.calls[0]![0]).toEqual(ruleOf(3).id);
+    // The level skipped is recorded on its line as it is now.
+    expect(skipped.mock.calls[0]![2]).toEqual({ order: 2, name: "Level 3" });
   });
 });

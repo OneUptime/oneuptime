@@ -1,4 +1,6 @@
 import { getHandDrawnLookClassName } from "../Button/ButtonStates";
+import Timezone from "../../../Types/Timezone";
+import TableSkeleton from "../Skeleton/TableSkeleton";
 import React, {
   MutableRefObject,
   ReactElement,
@@ -48,6 +50,7 @@ import TelemetrySearchBar, {
 import TelemetryFacetSidebar from "./components/TelemetryFacetSidebar";
 import { hasLockedTelemetryScope } from "./FacetVisibility";
 import TelemetryActiveFilterChips from "./components/TelemetryActiveFilterChips";
+import HashedAddressSearchNote from "./components/HashedAddressSearchNote";
 import { TelemetrySignal } from "../../../Utils/Telemetry/LockedFilterSearch";
 import TelemetryHistogram from "./components/TelemetryHistogram";
 import TelemetryPagination from "./components/TelemetryPagination";
@@ -55,7 +58,6 @@ import TelemetryResultTotal from "./components/TelemetryResultTotal";
 import ResultTotalUtil, {
   ResultTotal,
 } from "../../Utils/Telemetry/ResultTotal";
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import Icon from "../Icon/Icon";
 import TelemetryLoadErrorMessage from "./components/TelemetryLoadErrorMessage";
 import TelemetryLoadErrorUtil, {
@@ -120,6 +122,9 @@ export const TELEMETRY_VIEWER_SELECT_ROW_TEST_ID: string =
   "telemetry-viewer-select-row";
 export const TELEMETRY_VIEWER_SELECT_PAGE_WORDS_TEST_ID: string =
   "telemetry-viewer-select-page-words";
+// A section's heading in the list (renderGroupHeading).
+export const TELEMETRY_VIEWER_GROUP_HEADING_TEST_ID: string =
+  "telemetry-viewer-group-heading";
 
 /*
  * Where a row's box sits: at the row's start, level with the row's first
@@ -178,10 +183,24 @@ export interface TelemetryViewerProps<T> {
   emptyContent?: ReactNode;
 
   // -- Layout --
-  /** Render one item row in the main list. */
-  renderRow: (item: T, index: number) => ReactElement;
+  /*
+   * Render one item row in the main list. Null draws no row: an item that
+   * only stands for its section's heading (a metrics list's section none
+   * of whose metrics reported), which renderGroupHeading draws.
+   */
+  renderRow: (item: T, index: number) => ReactElement | null;
   /** Unique key accessor per row (used for React keys). */
   getRowKey: (item: T, index: number) => string;
+  /*
+   * A heading drawn above a row that starts a section of the list (a cloud
+   * resource's Traffic, Errors, Latency...), in the reader's language;
+   * null for a row that does not. Its own list item, presentation only: a
+   * screen reader reads it as the heading it is, and a row's selection and
+   * keys are the row's alone. Unset: no headings.
+   */
+  renderGroupHeading?:
+    | ((item: T, index: number) => ReactElement | null)
+    | undefined;
 
   // -- Toolbar: search --
   searchValue: string;
@@ -288,6 +307,11 @@ export interface TelemetryViewerProps<T> {
    * bucketed them. It is what lets a click on a bar open that bar's rows.
    */
   histogramBucketIntervalMs?: number | undefined;
+  /*
+   * The zone the histogram's day bars were cut in (the answer's
+   * bucketTimezone, #7923).
+   */
+  histogramBucketTimezone?: Timezone | undefined;
   onHistogramTimeRangeSelect?:
     | ((startTime: Date, endTime: Date) => void)
     | undefined;
@@ -334,6 +358,13 @@ export interface TelemetryViewerProps<T> {
 
   // -- Bulk Actions on the page's rows; left out, the rows have no boxes --
   bulk?: TelemetryViewerBulk<T> | undefined;
+
+  /*
+   * The addresses the search also matched by the project's IP Address Hash
+   * token (#10418): the results say so, once, above them
+   * (HashedAddressSearchNote). Empty or left out, nothing is said.
+   */
+  hashedAddresses?: Array<string> | undefined;
 }
 
 const DEFAULT_PAGE_SIZE_OPTIONS: Array<number> = [25, 50, 100, 200];
@@ -592,12 +623,11 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
   const viewer: ReactElement = (
     <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
       {/*
-       * Toolbar. Its own width is what a button in it may ask about
-       * (@container): the Traces page's Create monitor says its words only
-       * where the row has room for them.
+       * Toolbar. It wraps: a button that does not fit beside the search goes
+       * onto a row of its own, with its words, never a bare icon (#9455).
        */}
       <div
-        className="flex flex-wrap items-center gap-2 [container-type:inline-size]"
+        className="flex flex-wrap items-center gap-2"
         data-testid={TELEMETRY_VIEWER_TOOLBAR_TEST_ID}
       >
         {/*
@@ -661,8 +691,9 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           value={props.timeRange}
           onChange={viewerZoom.onTimeRangeChange || props.onTimeRangeChange}
           /*
-           * A followed zoom's way back is shown by whoever offers it (the
-           * snapshot's, beside its badge): one Reset zoom per zoom.
+           * A followed zoom's way back is shown by whoever offers it (an
+           * event's telemetry card, beside its time picker): one Reset zoom
+           * per zoom.
            */
           showResetZoom={!viewerZoom.followsEnclosingZoom}
         />
@@ -728,6 +759,11 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
         />
       )}
 
+      {/* What the search matched by an address's hash token, once (#10418) */}
+      {!listError && (
+        <HashedAddressSearchNote addresses={props.hashedAddresses} />
+      )}
+
       {/* Main content override (e.g. analytics view) */}
       {props.mainContentOverride}
 
@@ -750,6 +786,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
             series={props.histogramSeries}
             title={props.histogramTitle}
             bucketIntervalMs={props.histogramBucketIntervalMs}
+            bucketTimezone={props.histogramBucketTimezone}
             onTimeRangeSelect={viewerZoom.onTimeRangeSelect}
             onZoomOut={viewerZoom.onZoomOut}
             headerActions={props.histogramHeaderActions}
@@ -843,6 +880,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                   value={pageSelection === PageSelectionState.All}
                   isIndeterminate={pageSelection === PageSelectionState.Some}
                   ariaLabel={pageBoxWords}
+                  isAriaLabelTranslated={true}
                   title={
                     shownSelection.length > 0 ? undefined : (
                       <span
@@ -916,7 +954,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {props.isLoading && props.items.length === 0 ? (
                 <div className="flex h-48 items-center justify-center">
-                  <ComponentLoader />
+                  <TableSkeleton rows={4} hasHeader={false} />
                 </div>
               ) : props.items.length === 0 ? (
                 props.emptyContent !== undefined ? (
@@ -930,7 +968,7 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                     <p className="text-sm font-medium text-gray-500">
                       {translateString(props.emptyMessage || "No results")}
                     </p>
-                    <p className="text-xs text-gray-400">
+                    <p className="text-xs text-gray-500">
                       {translateString("Try adjusting filters or time range.")}
                     </p>
                   </div>
@@ -938,11 +976,45 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
               ) : (
                 <ul className="divide-y divide-gray-100">
                   {props.items.map((item: T, index: number) => {
+                    const heading: ReactElement | null =
+                      props.renderGroupHeading
+                        ? props.renderGroupHeading(item, index)
+                        : null;
+                    const headingItem: ReactElement | null = heading ? (
+                      <li
+                        key={`heading-${props.getRowKey(item, index)}`}
+                        role="presentation"
+                        data-testid={TELEMETRY_VIEWER_GROUP_HEADING_TEST_ID}
+                      >
+                        {heading}
+                      </li>
+                    ) : null;
+
                     if (!bulk) {
+                      const row: ReactElement | null = props.renderRow(
+                        item,
+                        index,
+                      );
+
                       return (
-                        <li key={props.getRowKey(item, index)}>
-                          {props.renderRow(item, index)}
-                        </li>
+                        <React.Fragment key={props.getRowKey(item, index)}>
+                          {headingItem}
+                          {row ? <li>{row}</li> : null}
+                        </React.Fragment>
+                      );
+                    }
+
+                    const bulkRow: ReactElement | null = props.renderRow(
+                      item,
+                      index,
+                    );
+
+                    // An item that draws no row has no box to tick either.
+                    if (!bulkRow) {
+                      return (
+                        <React.Fragment key={props.getRowKey(item, index)}>
+                          {headingItem}
+                        </React.Fragment>
                       );
                     }
 
@@ -958,62 +1030,65 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
                     );
 
                     return (
-                      <li
-                        key={props.getRowKey(item, index)}
-                        className={`flex items-start${
-                          isSelected ? ` ${TABLE_SELECTED_ROW_CLASS_NAME}` : ""
-                        }`}
-                        data-selected={isSelected ? "true" : "false"}
-                      >
-                        <div className={TELEMETRY_VIEWER_ROW_BOX_CLASS_NAME}>
-                          <CheckboxElement
-                            dataTestId={TELEMETRY_VIEWER_SELECT_ROW_TEST_ID}
-                            value={isSelected}
-                            ariaLabel={translateTemplate("Select {{name}}", {
-                              name: bulk.itemToString(item),
-                            })}
-                            outerDivClassName="[&>div:last-child]:ml-0"
-                            onChange={(value: boolean) => {
-                              /*
-                               * A row of every match unticked: the
-                               * selection is the page's ticked rows again,
-                               * as a mail list does - "all but one", over
-                               * rows out of sight, is not what the line
-                               * said it held.
-                               */
-                              const isLeavingEveryMatch: boolean =
-                                Boolean(everyMatch) && !value;
+                      <React.Fragment key={props.getRowKey(item, index)}>
+                        {headingItem}
+                        <li
+                          className={`flex items-start${
+                            isSelected
+                              ? ` ${TABLE_SELECTED_ROW_CLASS_NAME}`
+                              : ""
+                          }`}
+                          data-selected={isSelected ? "true" : "false"}
+                        >
+                          <div className={TELEMETRY_VIEWER_ROW_BOX_CLASS_NAME}>
+                            <CheckboxElement
+                              dataTestId={TELEMETRY_VIEWER_SELECT_ROW_TEST_ID}
+                              value={isSelected}
+                              ariaLabel={translateTemplate("Select {{name}}", {
+                                name: bulk.itemToString(item),
+                              })}
+                              isAriaLabelTranslated={true}
+                              outerDivClassName="[&>div:last-child]:ml-0"
+                              onChange={(value: boolean) => {
+                                /*
+                                 * A row of every match unticked: the
+                                 * selection is the page's ticked rows again,
+                                 * as a mail list does - "all but one", over
+                                 * rows out of sight, is not what the line
+                                 * said it held.
+                                 */
+                                const isLeavingEveryMatch: boolean =
+                                  Boolean(everyMatch) && !value;
 
-                              if (isLeavingEveryMatch) {
-                                everyMatchReadRef.current++;
-                                setEveryMatch(null);
-                              }
+                                if (isLeavingEveryMatch) {
+                                  everyMatchReadRef.current++;
+                                  setEveryMatch(null);
+                                }
 
-                              setSelectedItems(
-                                (selected: Array<T>): Array<T> => {
-                                  const changed: Array<T> = setRowSelected(
-                                    selected,
-                                    item,
-                                    value,
-                                    bulk.getItemId,
-                                  );
+                                setSelectedItems(
+                                  (selected: Array<T>): Array<T> => {
+                                    const changed: Array<T> = setRowSelected(
+                                      selected,
+                                      item,
+                                      value,
+                                      bulk.getItemId,
+                                    );
 
-                                  return isLeavingEveryMatch
-                                    ? keepSelectedOnPage(
-                                        changed,
-                                        props.items,
-                                        bulk.getItemId,
-                                      )
-                                    : changed;
-                                },
-                              );
-                            }}
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          {props.renderRow(item, index)}
-                        </div>
-                      </li>
+                                    return isLeavingEveryMatch
+                                      ? keepSelectedOnPage(
+                                          changed,
+                                          props.items,
+                                          bulk.getItemId,
+                                        )
+                                      : changed;
+                                  },
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">{bulkRow}</div>
+                        </li>
+                      </React.Fragment>
                     );
                   })}
                 </ul>

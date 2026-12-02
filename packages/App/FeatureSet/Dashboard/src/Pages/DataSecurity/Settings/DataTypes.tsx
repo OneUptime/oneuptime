@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import PageComponentProps from "../../PageComponentProps";
 import {
   ConfidencePill,
@@ -16,6 +18,28 @@ import {
 import useDataSecuritySetting, {
   DataSecuritySettingState,
 } from "../../../Components/DataSecurity/UseDataSecuritySetting";
+import DataSecurityApi from "../../../Components/DataSecurity/DataSecurityApi";
+import DataTypesToReview, {
+  DataTypeToReview,
+  readDataTypeToReview,
+} from "../../../Components/DataSecurity/DataTypesToReview";
+import {
+  DataTypesToReviewCopy,
+  DescribeDataTypeCopy,
+} from "../../../Components/DataSecurity/DataTypesToReviewCopy";
+import DescribeDataType from "../../../Components/DataSecurity/DescribeDataType";
+import DataSecurityAiProposal from "Common/Models/DatabaseModels/DataSecurityAiProposal";
+import { DataSecurityAiProposalKind } from "Common/Types/DataSecurity/DataSecurityAi";
+import { JSONObject } from "Common/Types/JSON";
+import {
+  getOfferedDraft,
+  toCustomDataTypeFormValues,
+} from "Common/Utils/DataSecurity/DataTypeProposal";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import { REFRESH_SIDEBAR_COUNT_EVENT } from "Common/UI/Components/SideMenu/CountModelSideMenuItem";
+import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import {
   getWordListElement,
   lowerCaseWord,
@@ -23,7 +47,6 @@ import {
 import DataSecurityCustomDataType from "Common/Models/DatabaseModels/DataSecurityCustomDataType";
 import DataSecuritySetting from "Common/Models/DatabaseModels/DataSecuritySetting";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Green, Red } from "Common/Types/BrandColors";
 import DataCategory, {
   ALL_DATA_CATEGORIES,
   DATA_CATEGORY_DESCRIPTION,
@@ -42,7 +65,6 @@ import { CustomDataTypeValidator } from "Common/Utils/DataSecurity/CustomDataTyp
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
@@ -56,7 +78,6 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Input from "Common/UI/Components/Input/Input";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import Pill from "Common/UI/Components/Pill/Pill";
 import SaveStatus, {
   SaveState,
 } from "Common/UI/Components/SaveStatus/SaveStatus";
@@ -77,6 +98,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import React, {
   Fragment,
   FunctionComponent,
@@ -88,6 +110,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * Data Security > Settings > Data Types: what a scan looks for.
@@ -102,8 +126,20 @@ import React, {
  *   - Your Data Types: the project's own (DataSecurityCustomDataType) - an
  *     employee ID, a policy number - with a form that asks what the type is,
  *     then how it is found, and a Test It panel that runs the scanner on
- *     text pasted into it, in the browser (CustomDataTypeTest).
+ *     text pasted into it, in the browser (CustomDataTypeTest). The
+ *     names-and-addresses model is not in the browser, and the panel says
+ *     its findings are not shown there. Describe It, at the top of a new
+ *     type's form, has OneUptime AI fill the form in from a sentence and
+ *     the shapes of the person's examples, and puts the examples into
+ *     Test It (#10371).
+ *   - Data Types to Review, first while any waits: the data types OneUptime
+ *     AI found in the fields scans could not place, proven on their stores
+ *     (#10371). Add Data Type opens the form filled in; the type saved there
+ *     closes the proposal. A link may ask for one (ADD_DATA_TYPE_PARAM).
  */
+
+// The address's ask for a proposal's form: Data Security > AI links here so.
+export const ADD_DATA_TYPE_PARAM: string = "add-data-type";
 
 export const BUILT_IN_DATA_TYPES_TEST_ID: string =
   "data-security-built-in-data-types";
@@ -113,6 +149,14 @@ export const CUSTOM_DATA_TYPES_TABLE_ID: string =
 
 export const CUSTOM_DATA_TYPE_TEST_PANEL_TEST_ID: string =
   "data-security-custom-data-type-test";
+
+export const CUSTOM_DATA_TYPE_TEST_PANEL_MODEL_NOTE_TEST_ID: string =
+  "data-security-custom-data-type-test-model-note";
+
+// Test It's last line: what scans find with their model is not shown here.
+export const TEST_PANEL_MODEL_NOTE: string = translationKey(
+  "Scans also find names and street addresses in free text with a small model. It runs only in the scanner, so what it finds is not shown here.",
+);
 
 // The most keywords or field names one type keeps (the server's limit).
 const MAX_WORDS: number = 50;
@@ -427,7 +471,7 @@ const BuiltInDataTypesCard: FunctionComponent = (): ReactElement => {
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (settingState.isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={3} columns={1} />;
     }
 
     if (settingState.error) {
@@ -589,6 +633,8 @@ export interface TestPanelProps {
   values: FormValues<DataSecurityCustomDataType>;
   ariaLabelledby?: string | undefined;
   ariaDescribedby?: string | undefined;
+  // Text put in for the person: Describe It's examples (#10371).
+  initialSample?: string | undefined;
 }
 
 /*
@@ -599,8 +645,15 @@ export const CustomDataTypeTestPanel: FunctionComponent<TestPanelProps> = (
   props: TestPanelProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [sample, setSample] = useState<string>("");
+  const [sample, setSample] = useState<string>(props.initialSample || "");
   const deferredSample: string = useDeferredValue(sample);
+
+  // Examples Describe It put in replace the text, as pasting them would.
+  useEffect(() => {
+    if (props.initialSample) {
+      setSample(props.initialSample);
+    }
+  }, [props.initialSample]);
   const values: Record<string, unknown> = (props.values || {}) as Record<
     string,
     unknown
@@ -731,6 +784,20 @@ export const CustomDataTypeTestPanel: FunctionComponent<TestPanelProps> = (
       ) : (
         <></>
       )}
+      {/*
+       * The names-and-addresses model runs in scans, inside the scanner,
+       * never in the browser (#10373): what it would find is not here.
+       */}
+      <p
+        className="flex items-start gap-1.5 text-xs text-gray-500"
+        data-testid={CUSTOM_DATA_TYPE_TEST_PANEL_MODEL_NOTE_TEST_ID}
+      >
+        <Icon
+          icon={IconProp.InformationCircle}
+          className="mt-px h-3.5 w-3.5 shrink-0 text-gray-400"
+        />
+        <span>{translator.translateText(TEST_PANEL_MODEL_NOTE)}</span>
+      </p>
     </div>
   );
 };
@@ -753,10 +820,70 @@ const getWordsError: (
     : null;
 };
 
-// The project's own data types, with Test It in their form.
-const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
+interface CustomDataTypesTableProps {
+  // A proposal whose form to open, filled in with its draft (#10371).
+  adding: DataTypeToReview | null;
+  // The form it opened is closed, saved or not.
+  onAddClosed: () => void;
+  // A type saved from a proposal's form closed the proposal.
+  onAdded: () => void;
+}
+
+// What a new type's form starts from: the defaults, or a proposal's draft.
+const CREATE_DEFAULTS: FormValues<DataSecurityCustomDataType> = {
+  category: DataCategory.ContactAndIdentity,
+  sensitivity: DataSensitivity.Confidential,
+};
+
+// The project's own data types, with Describe It and Test It in their form.
+const CustomDataTypesTable: FunctionComponent<CustomDataTypesTableProps> = (
+  props: CustomDataTypesTableProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+  // The proposal the open form was filled in from, and the one a save is of.
+  const openedFrom: MutableRefObject<DataTypeToReview | null> =
+    useRef<DataTypeToReview | null>(null);
+  const savingFrom: MutableRefObject<DataTypeToReview | null> =
+    useRef<DataTypeToReview | null>(null);
+
+  useEffect(() => {
+    if (props.adding) {
+      openedFrom.current = props.adding;
+    }
+  }, [props.adding]);
+
+  // The type saved from a proposal's form is what the proposal adds.
+  const closeProposal: (
+    item: DataSecurityCustomDataType,
+  ) => Promise<void> = async (
+    item: DataSecurityCustomDataType,
+  ): Promise<void> => {
+    const proposal: DataTypeToReview | null = savingFrom.current;
+
+    savingFrom.current = null;
+
+    if (!proposal || !item._id) {
+      return;
+    }
+
+    try {
+      await DataSecurityApi.approveAiProposal({
+        proposalId: proposal.id,
+        expectedPlanFingerprint: proposal.planFingerprint,
+        changes: { customDataTypeId: item._id.toString() },
+      });
+      GlobalEvents.dispatchEvent(REFRESH_SIDEBAR_COUNT_EVENT);
+    } catch (error) {
+      Toast.error(
+        translator.translateTemplate(DataTypesToReviewCopy.addedButNotClosed, {
+          error: errorInSentence(API.getFriendlyMessage(error)),
+        }),
+      );
+    }
+
+    props.onAdded();
+  };
 
   return (
     <ModelTable<DataSecurityCustomDataType>
@@ -783,9 +910,34 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
         icon: IconProp.Fingerprint,
       }}
       rowSwitch={{ column: "isEnabled" }}
-      createInitialValues={{
-        category: DataCategory.ContactAndIdentity,
-        sensitivity: DataSensitivity.Confidential,
+      createInitialValues={
+        props.adding
+          ? (toCustomDataTypeFormValues(
+              getOfferedDraft(props.adding.plan),
+            ) as FormValues<DataSecurityCustomDataType>)
+          : CREATE_DEFAULTS
+      }
+      showCreateForm={Boolean(props.adding)}
+      onCreateEditModalClose={() => {
+        openedFrom.current = null;
+        props.onAddClosed();
+      }}
+      onBeforeCreate={async (
+        item: DataSecurityCustomDataType,
+      ): Promise<DataSecurityCustomDataType> => {
+        // Saved from a proposal's form: the proposal is closed once it is.
+        savingFrom.current = openedFrom.current;
+        return item;
+      }}
+      onCreateSuccess={async (
+        item: DataSecurityCustomDataType,
+        modalType?: ModalType,
+      ): Promise<DataSecurityCustomDataType> => {
+        if (modalType !== ModalType.Edit) {
+          await closeProposal(item);
+        }
+
+        return item;
       }}
       selectMoreFields={{
         description: true,
@@ -797,6 +949,54 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
         { title: "How It Is Found", id: "how-it-is-found" },
       ]}
       formFields={[
+        {
+          // OneUptime AI fills the form in from a sentence; saves nothing (#10371).
+          overrideField: { name: true },
+          overrideFieldKey: "describeDataType",
+          formOnly: true,
+          title: DescribeDataTypeCopy.title,
+          description: DescribeDataTypeCopy.description,
+          stepId: "data-type",
+          fieldType: FormFieldSchemaType.CustomComponent,
+          required: false,
+          doNotShowWhenEditing: true,
+          getCustomElement: (
+            _values: FormValues<DataSecurityCustomDataType>,
+            elementProps: CustomElementProps,
+          ): ReactElement => {
+            return (
+              <DescribeDataType
+                ariaDescribedby={elementProps.ariaDescribedby}
+                onDraft={(values: JSONObject, examples: Array<string>) => {
+                  elementProps.onChange?.({ values, examples });
+                }}
+              />
+            );
+          },
+          onChange: (
+            value: unknown,
+            currentValues: FormValues<DataSecurityCustomDataType>,
+            setFormValues: (
+              values: FormValues<DataSecurityCustomDataType>,
+            ) => void,
+          ): void => {
+            const drafted: { values?: JSONObject; examples?: Array<string> } =
+              value && typeof value === "object"
+                ? (value as { values?: JSONObject; examples?: Array<string> })
+                : {};
+
+            if (!drafted.values) {
+              return;
+            }
+
+            setFormValues({
+              ...currentValues,
+              ...drafted.values,
+              // What Test It runs: the examples, in this browser only.
+              testDataType: (drafted.examples || []).join("\n"),
+            } as FormValues<DataSecurityCustomDataType>);
+          },
+        },
         {
           field: { name: true },
           title: "Name",
@@ -936,11 +1136,16 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
             values: FormValues<DataSecurityCustomDataType>,
             elementProps: CustomElementProps,
           ): ReactElement => {
+            const sample: unknown = (values as Record<string, unknown>)[
+              "testDataType"
+            ];
+
             return (
               <CustomDataTypeTestPanel
                 values={values}
                 ariaLabelledby={elementProps.ariaLabelledby}
                 ariaDescribedby={elementProps.ariaDescribedby}
+                initialSample={typeof sample === "string" ? sample : undefined}
               />
             );
           },
@@ -1010,16 +1215,20 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
           field: { name: true },
           title: "Name",
           type: FieldType.Element,
+          // A description under the name: each reads its own way.
+          getLineText: drawsItsOwnLines,
           getElement: (item: DataSecurityCustomDataType): ReactElement => {
             return (
               <div className="min-w-0">
-                <div className="text-sm font-medium text-gray-900">
-                  {item.name || ""}
-                </div>
+                <IsolatedLine
+                  text={item.name || ""}
+                  className="truncate text-sm font-medium text-gray-900"
+                />
                 {item.description ? (
-                  <div className="mt-0.5 text-sm text-gray-500">
-                    {item.description}
-                  </div>
+                  <IsolatedLine
+                    text={item.description}
+                    className="mt-0.5 truncate text-sm text-gray-500"
+                  />
                 ) : (
                   <></>
                 )}
@@ -1076,11 +1285,7 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: DataSecurityCustomDataType): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}
@@ -1088,13 +1293,65 @@ const CustomDataTypesTable: FunctionComponent = (): ReactElement => {
   );
 };
 
+// A proposal a link asked for (ADD_DATA_TYPE_PARAM), or null.
+async function readAskedProposal(): Promise<DataTypeToReview | null> {
+  const asked: string =
+    Navigation.getQueryStringByName(ADD_DATA_TYPE_PARAM) || "";
+
+  if (!ObjectID.isValidUUID(asked)) {
+    return null;
+  }
+
+  const proposal: DataSecurityAiProposal | null =
+    await ModelAPI.getItem<DataSecurityAiProposal>({
+      modelType: DataSecurityAiProposal,
+      id: new ObjectID(asked),
+      select: { _id: true, kind: true, status: true, plan: true },
+    });
+
+  return proposal?.kind === DataSecurityAiProposalKind.AddDataType
+    ? readDataTypeToReview(proposal)
+    : null;
+}
+
 const DataSecurityDataTypes: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const [adding, setAdding] = useState<DataTypeToReview | null>(null);
+  const [refreshToggle, setRefreshToggle] = useState<string>("");
+
+  // Data Security > AI's Add Data Type opens the form here, filled in.
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    readAskedProposal()
+      .then((proposal: DataTypeToReview | null) => {
+        if (isCurrent && proposal) {
+          setAdding(proposal);
+        }
+      })
+      .catch(() => {
+        // A proposal that cannot be read opens nothing; the list still shows it.
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
   return (
     <Fragment>
+      <DataTypesToReview onAdd={setAdding} refreshToggle={refreshToggle} />
       <BuiltInDataTypesCard />
-      <CustomDataTypesTable />
+      <CustomDataTypesTable
+        adding={adding}
+        onAddClosed={() => {
+          setAdding(null);
+        }}
+        onAdded={() => {
+          setRefreshToggle(ObjectID.generate().toString());
+        }}
+      />
     </Fragment>
   );
 };

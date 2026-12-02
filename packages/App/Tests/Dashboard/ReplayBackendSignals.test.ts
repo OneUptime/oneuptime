@@ -18,10 +18,8 @@ import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 
 /*
- * ReplayBackendSignals imports AnalyticsModelAPI, which transitively loads
- * Common/UI/Config - that reads `window` at import time and throws in this
- * node environment. Mocking it keeps the import graph browser-free and
- * doubles as the seam for the "default fetcher delegates" test.
+ * ReplayBackendSignals reads through AnalyticsModelAPI. Mocking it keeps
+ * the network out and is the seam for the "default fetcher delegates" test.
  */
 jest.mock("Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
   return {
@@ -416,15 +414,15 @@ describe("classifyBackendSignalsFailure", () => {
 
     expect(classifyBackendSignalsFailure(forbidden, "log")).toEqual({
       status: "locked",
-      lockedPermission: "Read Telemetry Service Log",
+      lockedPermission: "Read Logs",
     });
     expect(classifyBackendSignalsFailure(forbidden, "span")).toEqual({
       status: "locked",
-      lockedPermission: "Read Telemetry Service Traces",
+      lockedPermission: "Read Traces",
     });
     expect(classifyBackendSignalsFailure(forbidden, "exception")).toEqual({
       status: "locked",
-      lockedPermission: "Read Telemetry Service Exception",
+      lockedPermission: "Read Exceptions",
     });
     expect(REPLAY_BACKEND_SIGNAL_PERMISSIONS).toEqual({
       log: Permission.ReadTelemetryServiceLog,
@@ -617,7 +615,7 @@ describe("ReplayBackendSignalsStore", () => {
     const slot: ReplayBackendSignalsSlot = store.getSlot("log");
 
     expect(slot.status).toBe("locked");
-    expect(slot.lockedPermission).toBe("Read Telemetry Service Log");
+    expect(slot.lockedPermission).toBe("Read Logs");
     expect(slot.rowCount).toBeNull();
     expect(slot.isTruncated).toBe(false);
   });
@@ -2163,9 +2161,7 @@ describe("ReplayBackendSignalsStore: the trace-id read", () => {
     await logs;
 
     expect(store.getSlot("log").status).toBe("locked");
-    expect(store.getSlot("log").lockedPermission).toBe(
-      "Read Telemetry Service Log",
-    );
+    expect(store.getSlot("log").lockedPermission).toBe("Read Logs");
 
     fetcher.resolveTraceIds(0, [traceIdOf(9)]);
     await settle();

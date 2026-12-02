@@ -3,6 +3,7 @@ import MonitorStepHostMonitor, {
 } from "Common/Types/Monitor/MonitorStepHostMonitor";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricQueries from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import ObjectID from "Common/Types/ObjectID";
 import React, {
   FunctionComponent,
@@ -36,6 +37,8 @@ import {
 import AlertTemplateConfiguration from "../AlertTemplatePicker/AlertTemplateConfiguration";
 import { HostMetricDefinition } from "Common/Types/Monitor/HostMetricCatalog";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import AddHostModal from "../../../HostCollector/AddHostModal";
 import InfrastructureMonitorSetup from "../InfrastructureMonitorSetup/InfrastructureMonitorSetup";
 import InfrastructureResourceField from "../InfrastructureMonitorSetup/InfrastructureResourceField";
@@ -70,6 +73,7 @@ const aggregationOptions: Array<DropdownOption> = [
 const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [rollingTime, setRollingTime] = React.useState<RollingTime | null>(
     null,
   );
@@ -82,6 +86,9 @@ const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
 
   const hosts: InfrastructureResources<Host> = useInfrastructureResources<Host>(
     {
+      valueField: "hostIdentifier",
+      searchFields: ["name", "hostIdentifier"],
+      heldValue: monitorStepHostMonitor.hostIdentifier,
       modelType: Host,
       select: {
         _id: true,
@@ -92,6 +99,8 @@ const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
       toOption: (host: Host): DropdownOption => {
         return {
           label: host.name || host.hostIdentifier || "Unknown",
+          // Its own name as written; "Unknown" in the reader's words.
+          isUserContent: Boolean(host.name || host.hostIdentifier),
           value: host.hostIdentifier || "",
         };
       },
@@ -275,6 +284,7 @@ const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
             props.defaultIncidentSeverityId || ObjectID.generate(),
           defaultAlertSeverityId:
             props.defaultAlertSeverityId || ObjectID.generate(),
+          translator: translator,
         }),
       );
     }
@@ -293,6 +303,7 @@ const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
         onChange={changeHost}
         isLoading={hosts.isLoading}
         lastSeenAtByValue={hosts.lastSeenAtByValue}
+        onSearchTextChange={hosts.onSearchTextChange}
         addResource={{
           title: "Add Host",
           renderModal: (input: {
@@ -477,6 +488,15 @@ const HostMonitorStepForm: FunctionComponent<ComponentProps> = (
               formulaConfigs:
                 monitorStepHostMonitor.metricViewConfig.formulaConfigs,
             }}
+            /*
+             * Charted as the monitor reads them: narrowed to the resource
+             * picked above and its filters, which the worker adds before
+             * each check and the step never saves (issue #6264).
+             */
+            chartQueryConfigs={MonitorStepMetricQueries.getReadQueryConfigs({
+              monitorType: MonitorType.Host,
+              settings: monitorStepHostMonitor,
+            })}
             hideCardInQueryElements={true}
             hideCardInCharts={true}
             chartCssClass="rounded-lg border border-gray-200 shadow-sm"

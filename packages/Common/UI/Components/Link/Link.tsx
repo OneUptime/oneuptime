@@ -1,9 +1,11 @@
+import LeaveGuard from "../../Utils/LeaveGuard";
 import Navigation from "../../Utils/Navigation";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import { JSONObject } from "../../../Types/JSON";
 import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import useTranslateValue from "../../Utils/Translation";
+import { ReadingDirection } from "../../../Types/ReadingDirection";
 
 export interface ComponentProps {
   children: ReactNode;
@@ -17,7 +19,14 @@ export interface ComponentProps {
   onMouseOut?: (() => void) | undefined;
   onMouseLeave?: (() => void) | undefined;
   id?: string | undefined;
+  /*
+   * Its hover tip and its name for a screen reader, in English: looked up
+   * here. One in the reader's words already - a front end's own keyed
+   * text, a sentence built around a name - is said so with
+   * isTitleTranslated and drawn as given (#7790).
+   */
   title?: string | undefined;
+  isTitleTranslated?: boolean | undefined;
   dataTestId?: string | undefined;
   /*
    * The link is to the page (or the section) the user is on, as the nav
@@ -32,6 +41,23 @@ export interface ComponentProps {
    * screen reader. It wins over isCurrentPage.
    */
   ariaCurrent?: LinkAriaCurrent | undefined;
+  /*
+   * The id of what says more about where it leads, read after its name: a
+   * list row's facts, when only the row's name is its link.
+   */
+  ariaDescribedBy?: string | undefined;
+  /*
+   * The way its words read when that is not the page's (getIsolatedLine): a
+   * link that is a name on a line of its own, cut short at its own end.
+   */
+  dir?: ReadingDirection | undefined;
+  /*
+   * A row of a menu (role="menu"): the link, or the action drawn as one, is
+   * a menu item, which the menu's arrow keys move the focus to (tabIndex
+   * -1), never a stop of its own for Tab (the header's Help and profile
+   * menus, #7237). Left out, it is a link, or a button when it only acts.
+   */
+  isMenuItem?: boolean | undefined;
 }
 
 export type LinkAriaCurrent = "page" | "true";
@@ -40,7 +66,9 @@ const Link: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
-  const title: string | undefined = translateString(props.title);
+  const title: string | undefined = props.isTitleTranslated
+    ? props.title
+    : translateString(props.title);
   const ariaCurrent: LinkAriaCurrent | undefined =
     props.ariaCurrent || (props.isCurrentPage ? "page" : undefined);
   let children: ReactNode;
@@ -65,6 +93,7 @@ const Link: FunctionComponent<ComponentProps> = (
       <span
         id={props.id}
         data-testid={props.dataTestId}
+        dir={props.dir}
         className={`cursor-default ${props.className || ""}`}
         onMouseOver={props.onMouseOver}
         onMouseOut={props.onMouseOut}
@@ -96,6 +125,11 @@ const Link: FunctionComponent<ComponentProps> = (
     linkProps["tabIndex"] = 0;
   }
 
+  if (props.isMenuItem) {
+    linkProps["role"] = "menuitem";
+    linkProps["tabIndex"] = -1;
+  }
+
   if (props.openInNewTab) {
     linkProps["target"] = "_blank";
   }
@@ -108,6 +142,7 @@ const Link: FunctionComponent<ComponentProps> = (
     <a
       id={props.id}
       data-testid={props.dataTestId}
+      dir={props.dir}
       className={`${cursorClassName} ${props.className || ""}`}
       onMouseOver={props.onMouseOver}
       onMouseOut={props.onMouseOut}
@@ -116,6 +151,7 @@ const Link: FunctionComponent<ComponentProps> = (
       title={title}
       aria-label={title}
       aria-current={ariaCurrent}
+      aria-describedby={props.ariaDescribedBy}
       onKeyDown={(event: React.KeyboardEvent<HTMLAnchorElement>) => {
         /*
          * For onClick-only links (no href) we render role="button"; activate them
@@ -147,12 +183,46 @@ const Link: FunctionComponent<ComponentProps> = (
         }
       }}
       onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
+        const isModifiedClick: boolean =
+          event.metaKey || event.ctrlKey || event.shiftKey;
+
+        /*
+         * A page of this app, while the page shown holds work nobody has
+         * saved (LeaveGuard): the whole click waits for the page's answer -
+         * what it does first (a side menu's scroll to the top), the step,
+         * and what follows it. Keep Editing leaves the page exactly as it
+         * was; Discard Changes does all of it, as a click always did.
+         */
+        if (
+          props.to instanceof Route &&
+          !isModifiedClick &&
+          !props.openInNewTab &&
+          LeaveGuard.asksBeforeGoingTo(props.to.toString())
+        ) {
+          event.preventDefault();
+
+          const to: Route = props.to;
+
+          LeaveGuard.whenLeaving(to.toString(), () => {
+            if (props.onClick) {
+              props.onClick();
+            }
+
+            Navigation.navigate(to);
+
+            if (props.onNavigateComplete) {
+              props.onNavigateComplete();
+            }
+          });
+          return;
+        }
+
         if (props.onClick) {
           props.onClick();
         }
 
         // Let the browser handle modifier-key clicks natively (open in new tab/window).
-        if (event.metaKey || event.ctrlKey || event.shiftKey) {
+        if (isModifiedClick) {
           return;
         }
 

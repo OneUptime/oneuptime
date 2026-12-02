@@ -64,14 +64,117 @@ import { registerToolHandlers } from "../Handlers/ToolHandler";
 import { McpServer, createMCPServerInstance } from "../Server/MCPServer";
 import { DESCRIBE_RESOURCE_TOOL_NAME } from "../Tools/HelperTools";
 import { generateAllTools } from "../Tools/ToolGenerator";
+import {
+  CORE_TOOLSET_MAX_TOOLS,
+  filterToolsByToolsets,
+} from "../Tools/Toolsets";
 import McpCredentialUtil from "../Types/McpCredential";
 import { McpToolInfo } from "../Types/McpTypes";
+import ModelType from "../Types/ModelType";
 
-// The budget for the whole answer: about 62,500 tokens at four bytes a token.
-const MAX_TOOLS_LIST_BYTES: number = 250_000;
+/*
+ * The budget for the whole answer: about 70,000 tokens at four bytes a token.
+ * 250,000 on 2026-11-02; 260,000 on 2026-11-04, when Cloud Budget's six
+ * tools (about 5,600 bytes) took the answer to 254,308, so AI agents manage
+ * cloud budgets as people do (fu-cloud-costs); 280,000 on 2026-11-16, when
+ * every database list tool's sort took a relation's field and { direction,
+ * nulls } as the API does (#8840): 262 bytes on each of 54 list tools took
+ * the answer from 259,929 to 274,077, so an agent can list incidents by
+ * severity and put the undeclared last; 290,000 on 2026-11-19, when Ask
+ * AI's setup actions became five tools of their own (4,672 bytes: set up
+ * website monitoring, paging, a status page, monitors on one, and who is
+ * told) and took the answer from 276,431 to 281,103, so an agent sets up a
+ * monitor, who is paged and a status page with one call each, where
+ * create_monitor alone takes some hundred lines of JSON (#7241). Kept at
+ * 290,000 on 2026-11-20, when Ask AI's other four setup actions became
+ * tools too (4,795 bytes: a service's recommended monitors, people added
+ * to a policy, invitations, and How to Reach Me) and the two that make a
+ * monitor said what it costs on the Free plan, which took the answer to
+ * 284,919 (#10041, #9995). 300,000 on 2026-11-26, when Ask AI's Data
+ * Security actions became ten tools (10,132 bytes: scrub a finding, judge
+ * one, change an issue, set a store's owners, draft a rule from a sentence
+ * and save it, respond on a store, Fix with AI, and read and decide OneUptime
+ * AI's proposals) and took the answer from 286,206 to 296,338, so an agent
+ * acts on Data Security as its buttons do, as the person signed in (#10378,
+ * #10889). They were cut by 990 bytes first: the actions a response can take
+ * are named once, in its schema, and a saved draft's fields say only which
+ * kind of rule they belong to. 313,500 on 2026-11-26: Cloud Cost View,
+ * Cloud Cost Group and Cloud Cost Line Item's eighteen tools (12,458 bytes,
+ * #11006) had taken the answer past 300,000 with no word here, and Required
+ * Tag's six tools (3,592 bytes, #11012) took it from 309,708 to 313,300, so
+ * an agent allocates a cloud bill to teams and sets the tags a cloud's
+ * resources must carry as people do. Those are generated, as every model's
+ * are, and say each thing once - the create a model's required fields, in
+ * its own words, an update nothing more - so there was nothing on them to
+ * cut. The Data Security tools were cut by 726 bytes, by their own rule:
+ * what an argument is, its schema says once (no description restates an
+ * argument's values, no argument repeats its enum, no ID says it is an ID),
+ * which took the answer to 312,574. The budget is that and a small margin,
+ * not the 315,000 the Required Tag tools set. Cloud Tag Setting, the one
+ * row of who is told about an untagged resource, has no tools. 315,000 on
+ * 2026-11-27: Cloud Budget's create and update took twelve fields more
+ * (#11008) - what a budget counts (a scope, a cost group, a filter), its
+ * period, fiscal year and plan, its own unusual day, and who is told below
+ * 100% - which took the answer past 313,500 to 314,246, so an agent makes a
+ * quarterly budget for a cost group as people do. They are generated and
+ * say each thing once; the amount's description was cut by 101 bytes first.
+ * 320,500 the same day: Cloud Cost Report's six tools (#11009) took the
+ * answer to 319,980 with no word here, so an agent schedules a cost report
+ * as people do. They are generated too, with nothing on them to cut.
+ * 320,250 later that day: the descriptions of our own models' columns that
+ * a create tool still carried were cut where they said what the schema
+ * already says, by 213 bytes - a budget's amount named the periods its
+ * period's enum lists (#11008), a cost group's view (#11006) and a
+ * compliance setting's resource said they were IDs, which their format
+ * says, and a compliance setting's kind of resource and framework listed
+ * the values their enums list (the framework's list had missed NSA/CISA
+ * Hardening, which the enum has). That took the answer to 319,767; the
+ * budget is that and a small margin. Kept at 320,250 on 2026-11-28: a cost
+ * report's scope, period and cost basis, a cost group's split, a line
+ * item's kind and repeat and a view's grouping now list their values
+ * (6fd66defbef, e67ba4095bc), and a data store may be OpenSearch
+ * (6e799311ccb), which took the answer to 320,346. Those enums are what
+ * the API accepts, so the cut was where a description said them again: a
+ * reconciliation's two measures, a custom data type's sensitivity and
+ * oneuptime_help's topic, by 215 bytes, to 320,131. 355,000 on 2026-11-29
+ * (#11689): six missing core SRE models joined the catalog (Service Level
+ * Objective, On-Call Schedule, Workflow, Runbook, Service and Host: 36 CRUD
+ * tools), plus get_setup_health, search_docs and read_docs, and DateTime and
+ * Color fields now accept either a plain ISO-8601/hex string or the API's
+ * {_type, value} envelope via anyOf — taking the full ?toolsets=all catalog to
+ * ~351,228 bytes. At the same time, the default `/mcp` endpoint now serves the
+ * curated `core` profile (<= 60 tools, <= 50,000 bytes, tested below), so IDE
+ * clients like VS Code and Cursor stay well below their tool-count and token
+ * limits out of the box. 357,000 on 2026-11-29 (#11669): Ask AI's three new
+ * conversational setup actions joined MCP (set_up_monitor, set_up_slo, and
+ * apply_setup_health_fix), trimmed by 746 bytes so no description restates
+ * its enum, taking the full ?toolsets=all catalog to 355,369 bytes while the
+ * default `core` profile stays well below 50,000 bytes.
+ */
+const MAX_TOOLS_LIST_BYTES: number = 357_000;
 
-// The most any one tool may take of it.
-const MAX_TOOL_BYTES: number = 5_000;
+/*
+ * The budget for the default curated `core` profile served at `/mcp`. 60,000
+ * on 2026-12-01 (#11909): the ChatGPT and coding agent plugins connect to
+ * `/mcp` with no ?toolsets=, so core is every tool they can call, and it
+ * lacked eight that their skills and ChatGPT's review test cases call
+ * (list_incident_states, create_monitor, set_up_service_monitor,
+ * add_monitors_to_status_page, add_to_on_call_policy, set_how_to_reach_me,
+ * invite_people and list_change_events). They took core from 46,749 bytes to
+ * 58,042. Staying under 50,000 meant cutting 8,000 bytes from descriptions
+ * that the full catalog serves too.
+ */
+const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
+
+/*
+ * The most any one tool may take of it. 5,500 on 2026-12-01 (#11910): a
+ * create or update tool names and types every field of its model, so a
+ * client can check a call, and Status Page has more fields than any other
+ * model (76). Its visualTheme field (#11871: a type, a default and four
+ * values, 95 bytes) took create_status_page to 5,078 bytes and
+ * update_status_page to 5,043, with no description left to trim.
+ */
+const MAX_TOOL_BYTES: number = 5_500;
 
 const LIST_OR_COUNT_TOOL: RegExp = /^(list|count)_/;
 
@@ -250,6 +353,48 @@ describe("tools/list stays small enough for a client to load", () => {
     }
   });
 
+  /*
+   * A database list sorts through a relation and puts the records with no
+   * value where it is told (#8840); a telemetry list orders by ASC or DESC
+   * alone, all ClickHouse is asked. Said in the schema, not spelled out
+   * field by field: ListToolsSortAsTheApiDoes holds each form to the API.
+   */
+  test("a database list tool's sort takes a relation's field and { direction, nulls }, and a telemetry one only a direction", () => {
+    const validator: AjvJsonSchemaValidator = new AjvJsonSchemaValidator();
+    let databaseLists: number = 0;
+    let telemetryLists: number = 0;
+
+    for (const tool of listOrCountTools().filter((tool: Tool): boolean => {
+      return tool.name.startsWith("list_");
+    })) {
+      const check: (input: unknown) => { valid: boolean } =
+        validator.getValidator(tool.inputSchema as never);
+      const isTelemetry: boolean =
+        tools.find((generated: McpToolInfo): boolean => {
+          return generated.name === tool.name;
+        })?.modelType === ModelType.Analytics;
+
+      const takes: (sort: unknown) => boolean = (sort: unknown): boolean => {
+        return check({ sort }).valid;
+      };
+
+      expect([
+        tool.name,
+        takes({ anyRelation: { anyField: "ASC" } }),
+        takes({ anyField: { direction: "DESC", nulls: "LAST" } }),
+      ]).toEqual([tool.name, !isTelemetry, !isTelemetry]);
+
+      if (isTelemetry) {
+        telemetryLists++;
+      } else {
+        databaseLists++;
+      }
+    }
+
+    expect(databaseLists).toBeGreaterThan(50);
+    expect(telemetryLists).toBeGreaterThan(5);
+  });
+
   test("a create or update tool still names and types every field, so a client can check a call", () => {
     const validator: AjvJsonSchemaValidator = new AjvJsonSchemaValidator();
 
@@ -299,7 +444,7 @@ describe("tools/list stays small enough for a client to load", () => {
     }
   });
 
-  test("a typed value keeps the shape the API reads, though its example is gone", () => {
+  test("a typed value accepts plain DateTime/Color strings as well as the API envelope", () => {
     const declaredAt: Record<string, unknown> | undefined = findTool(
       "create_incident",
     ).inputSchema.properties?.["declaredAt"] as
@@ -307,27 +452,53 @@ describe("tools/list stays small enough for a client to load", () => {
       | undefined;
 
     expect(declaredAt).toEqual({
-      type: "object",
-      properties: {
-        _type: { type: "string", enum: ["DateTime"] },
-        value: { type: "string" },
-      },
-      required: ["_type", "value"],
+      anyOf: [
+        { type: "string" },
+        {
+          type: "object",
+          properties: {
+            _type: { type: "string", enum: ["DateTime"] },
+            value: { type: "string" },
+          },
+          required: ["_type", "value"],
+        },
+      ],
     });
 
-    const check: (input: unknown) => { valid: boolean } =
-      new AjvJsonSchemaValidator().getValidator(
-        findTool("update_label").inputSchema as never,
-      );
+    const validator: AjvJsonSchemaValidator = new AjvJsonSchemaValidator();
+    const checkIncident: (input: unknown) => { valid: boolean } =
+      validator.getValidator(findTool("create_incident").inputSchema as never);
+    const checkLabel: (input: unknown) => { valid: boolean } =
+      validator.getValidator(findTool("update_label").inputSchema as never);
 
     expect(
-      check({
+      checkIncident({
+        title: "Outage",
+        incidentSeverityId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: "2026-07-04T00:00:00Z",
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkIncident({
+        title: "Outage",
+        incidentSeverityId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: { _type: "DateTime", value: "2026-07-04T00:00:00Z" },
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkLabel({
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        color: "#ff0000",
+      }).valid,
+    ).toBe(true);
+    expect(
+      checkLabel({
         id: "550e8400-e29b-41d4-a716-446655440000",
         color: { _type: "Color", value: "#ff0000" },
       }).valid,
     ).toBe(true);
     expect(
-      check({
+      checkLabel({
         id: "550e8400-e29b-41d4-a716-446655440000",
         color: { _type: "Name", value: "#ff0000" },
       }).valid,
@@ -342,5 +513,61 @@ describe("tools/list stays small enough for a client to load", () => {
         return validator.getValidator(tool.inputSchema as never);
       }).not.toThrow();
     }
+  });
+});
+
+describe("default core toolset stays small enough for IDE MCP clients", () => {
+  const allTools: Array<McpToolInfo> = generateAllTools();
+  const coreTools: Array<McpToolInfo> = filterToolsByToolsets(allTools, [
+    "core",
+  ]);
+
+  let listing: ListToolsResult | undefined;
+  let mcpServer: McpServer | undefined;
+  let client: Client | undefined;
+
+  beforeAll(async () => {
+    const [clientTransport, serverTransport]: [
+      InMemoryTransport,
+      InMemoryTransport,
+    ] = InMemoryTransport.createLinkedPair();
+
+    mcpServer = createMCPServerInstance();
+    registerToolHandlers(
+      mcpServer,
+      allTools,
+      McpCredentialUtil.none(),
+      coreTools,
+    );
+    await mcpServer.connect(serverTransport);
+
+    client = new Client({
+      name: "core-toolset-budget-test",
+      version: "1.0.0",
+    });
+    await client.connect(clientTransport);
+
+    listing = await client.listTools();
+  });
+
+  afterAll(async () => {
+    await client?.close();
+    await mcpServer?.close();
+  });
+
+  test(`core toolset lists at most ${CORE_TOOLSET_MAX_TOOLS} tools`, () => {
+    const listedTools: Array<Tool> = listing?.tools || [];
+    expect(listedTools.length).toBeGreaterThanOrEqual(40);
+    expect(listedTools.length).toBeLessThanOrEqual(CORE_TOOLSET_MAX_TOOLS);
+  });
+
+  test(`core toolset answer is at most ${MAX_CORE_TOOLS_LIST_BYTES} bytes`, () => {
+    const bytes: number = bytesOf({ result: listing, jsonrpc: "2.0", id: 1 });
+    expect({ bytes, withinBudget: bytes <= MAX_CORE_TOOLS_LIST_BYTES }).toEqual(
+      {
+        bytes,
+        withinBudget: true,
+      },
+    );
   });
 });

@@ -51,7 +51,7 @@ stateDiagram-v2
 
 ### Tips på diagrammene
 
-De fleste diagrammer som zoomer, nevner bevegelsen over tegneflaten, **Dra for å zoome** eller **Klikk eller dra for å zoome**, og legger mens en zoom er aktiv til påminnelsen **dobbeltklikk for å tilbakestille**. Målingskort, målingsutforskeren og utforskernes volumdiagrammer viser alltid tipset. På diagramkortene i ressursoversikter og SLO-er, og på enkelte dashbord-widgeter, vises det bare mens du peker på kortet eller tabber inn i det.
+De fleste diagrammer som zoomer, nevner bevegelsen over tegneflaten, **Dra for å zoome** eller **Klikk eller dra for å zoome**, og legger mens en zoom er aktiv til påminnelsen **dobbeltklikk for å tilbakestille**. Målingskort, målingsutforskeren og utforskernes volumdiagrammer viser alltid tipset. På diagramkortene i ressursoversikter og SLO-er, og på enkelte dashbord-widgeter, vises det bare mens du peker på kortet eller tabber inn i det. På en telefon eller et nettbrett viser ikke målingsort og diagramkort tipset: Med en finger kan du ikke dra et zoomområde.
 
 ## Hvor det virker
 
@@ -69,7 +69,7 @@ Zooming endrer hele sidens intervall på:
 
 Diagrammer med eget vindu zoomer bare det vinduet og endrer derfor aldri noe annet på siden. Det gjelder en forhåndsvisning av en måling i en monitors skjema (monitoren fortsetter å evaluere sitt eget rullerende vindu), et unntaks Occurrence Trend, et diagram åpnet i en popup eller i undersøkelsespanelet og diagrammer i svar fra AI-chatten. Et dobbeltklikk på et av dem, eller knappen **Tilbakestill zoom** til det, setter det egne vinduet tilbake.
 
-Telemetri-øyeblikksbildet på siden til en hendelse, et varsel eller en episode har også sitt eget vindu. Et dra i diagrammet dets (målingsdiagrammet, eller volumdiagrammet for logger, spor eller unntak når det er det øyeblikksbildet viser) zoomer hele øyeblikksbildet, slik at fanene Målinger, Logger, Spor og Unntak alle viser utsnittet du dro opp. **Tilbakestill zoom** ved siden av øyeblikksbildets merke, eller et dobbeltklikk på det diagrammet, setter øyeblikksbildets vindu tilbake.
+Telemetrikortet på siden til en hendelse, et varsel eller en episode har også sitt eget tidsrom, som du velger i kortets tidsvelger, på hvilken som helst av fanene: først tidsrommene rundt hendelsen (rundt starten, timen eller dagen før den startet, fra starten til nå eller til den ble løst, og det monitoren så), deretter tidsrom relativt til nå. Kortet starter på det monitoren så når en logg-, spor- eller unntaksmonitor åpnet hendelsen, og på 30 minutter på hver side av starten når en målingsmonitor gjorde det; siden Rotårsak for en hendelse, et varsel eller en episode viser målingene på samme måte. Et dra i kortets diagram (volumdiagrammet for logger, spor eller unntak, eller et målingsdiagram) zoomer det tidsrommet, slik at fanene Målinger, Logger, Spor og Unntak alle viser utsnittet du dro opp. **Tilbakestill zoom** ved siden av tidsvelgeren, eller et dobbeltklikk på det diagrammet, går tilbake til tidsrommet du valgte, og **Tilbakestill** går tilbake til der kortet startet.
 
 ## Diagrammer uten zoom
 
@@ -86,5 +86,5 @@ Noen få visualiseringer har ingen tidsakse å dra over, er for små til å dra 
 :::cards
 - [Opprette et dashbord](/docs/dashboards/authoring): Zoom virker i alle diagrammer på et dashbord.
 - [Søkesyntaks](/docs/telemetry/search-syntax): Filtrere utforskerne når du har funnet øyeblikket.
-- [Metrikk-overvåking](/docs/monitor/metrics-monitor): Få varsel på målingen du så på.
+- [Målingsmonitor](/docs/monitor/metrics-monitor): Få varsel på målingen du så på.
 :::

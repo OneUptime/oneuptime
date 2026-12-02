@@ -6,7 +6,9 @@ import {
   digitsOnly,
   hasDigit,
   isPlaceholderDigits,
+  withEveryReading,
 } from "../Detector";
+import { DIGITS_BEYOND_ASCII_CLASS } from "../DigitReadings";
 import {
   base58Check,
   base58Version,
@@ -223,6 +225,31 @@ const groupedCardDetector: DataTypeDetector = {
   confidenceWithoutContext: DataConfidence.High,
   specificity: 3,
   isTestValue: isTestCardNumber,
+  /*
+   * A card in another script's digits, as Japanese text writes one in
+   * fullwidth digits (４１１１ １１１１ １１１１ １１１１) and Arabic and Persian
+   * text in their own (#10960): each script's digits read alone, then all
+   * of them together, each by its value (DigitReadings), as the Android
+   * agent's redactor reads a card. The Luhn check, the brand and its length
+   * then read the ASCII digits the values make.
+   */
+  readsDigitsOfEveryScript: true,
+  /*
+   * And in a URL, its groups apart by an escaped space or a "+" as a
+   * query string writes one (#11199): card=4539%201488%200343%206467,
+   * card=4539+1488+0343+6467 - placed on the characters it is written
+   * with, escapes and "+"s and all.
+   */
+  readsPercentEncoded: true,
+  readsPlusAsSpace: true,
+  /*
+   * And typed wholly in fullwidth, its groups apart by fullwidth hyphens
+   * or ideographic spaces (#11115): ４１１１－１１１１－１１１１－１１１１ - or by
+   * another dash, 4111–1111–1111–1111, and its words typed in fullwidth
+   * (#11385).
+   */
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
 
 const grouped19DigitCardDetector: DataTypeDetector = {
@@ -255,7 +282,26 @@ const contiguousCardDetector: DataTypeDetector = {
   specificity: 3,
   isTestValue: isTestCardNumber,
   fieldValuePattern: /^[0-9][0-9 -]{10,22}[0-9]$/,
+  // In another script's digits (#10960), in a URL (#11199) and in fullwidth (#11115, #11385), as groupedCardDetector.
+  readsDigitsOfEveryScript: true,
+  readsPercentEncoded: true,
+  readsPlusAsSpace: true,
+  readsFullwidthForms: true,
+  readsFullwidthLetters: true,
 };
+
+/*
+ * WHAT DATA SECURITY CALLS A CARD NUMBER: grouped as its brand writes it,
+ * in 19 digits as 4-4-4-4-3, or as one run, in any script's digits. A
+ * Credit Card scrub rule hides what these find, as well as what its own
+ * pattern does (Utils/Telemetry/ScrubBuiltInPatterns.ts), so a finding and
+ * the rule that covers it never disagree on what a card is.
+ */
+export const CARD_NUMBER_DETECTORS: ReadonlyArray<DataTypeDetector> = [
+  groupedCardDetector,
+  grouped19DigitCardDetector,
+  contiguousCardDetector,
+];
 
 /*
  * A card security code, only where it is labelled: three or four digits
@@ -480,8 +526,18 @@ const BIC_COUNTRY_CODES: ReadonlySet<string> = new Set(
   ).split(" "),
 );
 
-const BIC_PATTERN: RegExp =
-  /(?<![A-Za-z0-9])[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])/g;
+/*
+ * Never cut at a digit of another script: a BIC read in every script's
+ * digits (#11200) whose branch is in Arabic-Indic ones - DEUTDEFF٥٠٠ - is
+ * the whole code, never its first eight letters alone, and twelve
+ * characters with such a digit among them are no BIC at all. (It needs
+ * its words, so no Scrub It rule is made of it, whose pattern this would
+ * make too long.)
+ */
+const BIC_PATTERN: RegExp = new RegExp(
+  `(?<![A-Za-z0-9${DIGITS_BEYOND_ASCII_CLASS}])[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9${DIGITS_BEYOND_ASCII_CLASS}])`,
+  "g",
+);
 
 const bicDetector: DataTypeDetector = {
   dataTypeId: "swift-bic",
@@ -641,22 +697,37 @@ const ethereumDetector: DataTypeDetector = {
   specificity: 1,
 };
 
+/*
+ * Every number and code of a card or a bank read however it is written
+ * (withEveryReading), as a card is: in every script's digits (#11033,
+ * #11200) - DE٨٩ ٣٧٠٤ ... is the IBAN its mod 97 proves, a routing
+ * number's ABA check digit proves one beside its word, and a card's code,
+ * its expiry, a bank account number, a sort code, a BSB, a BIC or an IFSC
+ * is the same code in Arabic-Indic or fullwidth digits, beside the same
+ * words - and in a URL (#11199): an IBAN with %20 or "+" between its
+ * groups, iban=DE44+5001+0517+5407+3249+31, a code after its words written
+ * so, security+code=123, exp=04%2F27. The card's own detectors read so
+ * already. And a wallet's address (#11340): never typed in groups, but in a
+ * URL inside another's query string it follows an escaped "=", which its
+ * own look-behind refuses as written - next=%2Fpay%3Faddr%3D0x5290... - and
+ * the words beside it may be written as a query string writes them.
+ */
 export const FINANCIAL_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   groupedCardDetector,
   grouped19DigitCardDetector,
   contiguousCardDetector,
-  cardSecurityCodeDetector,
-  cardExpiryDetector,
-  ibanDetector,
-  bankAccountDetector,
-  bicDetector,
-  routingNumberDetector,
-  sortCodeDetector,
-  ifscDetector,
-  bsbDetector,
-  bitcoinLegacyDetector,
-  bitcoinBech32Detector,
-  ethereumDetector,
+  withEveryReading(cardSecurityCodeDetector),
+  withEveryReading(cardExpiryDetector),
+  withEveryReading(ibanDetector),
+  withEveryReading(bankAccountDetector),
+  withEveryReading(bicDetector),
+  withEveryReading(routingNumberDetector),
+  withEveryReading(sortCodeDetector),
+  withEveryReading(ifscDetector),
+  withEveryReading(bsbDetector),
+  withEveryReading(bitcoinLegacyDetector),
+  withEveryReading(bitcoinBech32Detector),
+  withEveryReading(ethereumDetector),
 ];
 
 export default FINANCIAL_DETECTORS;

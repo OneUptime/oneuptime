@@ -1,4 +1,6 @@
 import PageComponentProps from "../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import AppLink from "../../Components/AppLink/AppLink";
 import DataObservabilityApi from "../../Components/DataObservability/DataObservabilityApi";
 import PageMap from "../../Utils/PageMap";
@@ -11,6 +13,7 @@ import {
   DataObservabilitySpendTable,
 } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import ObjectID from "Common/Types/ObjectID";
+import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import Card from "Common/UI/Components/Card/Card";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -23,6 +26,11 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * What the project's warehouses spent over the last day: Snowflake credits
@@ -44,7 +52,7 @@ export function formatBytesBilled(bytes: number | null | undefined): string {
     unit++;
   }
 
-  return `${scaled >= 100 || unit === 0 ? Math.round(scaled) : scaled.toFixed(1)} ${units[unit]}`;
+  return `${scaled >= 100 || unit === 0 ? Math.round(scaled) : scaled.toFixed(1)}\u00A0${units[unit]}`;
 }
 
 export function formatCredits(credits: number | null | undefined): string {
@@ -63,7 +71,7 @@ const Stat: FunctionComponent<{
         {props.title}
       </div>
       <div className="mt-1 text-xl font-semibold text-gray-900">
-        {props.value}
+        {getFigure(props.value)}
       </div>
     </div>
   );
@@ -112,7 +120,7 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           : "",
       ]
         .filter(Boolean)
-        .join(" · ") || "-"
+        .join(" · ") || EMPTY_VALUE_MARK
     );
   };
 
@@ -123,7 +131,7 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
         description="What your warehouses spent over the last day: Snowflake credits and BigQuery bytes billed, read once an hour, by team and by table, and what goes to jobs that fail or write tables nobody reads."
       >
         {summary ? (
-          <div className="space-y-6 px-6 pb-6">
+          <div className="space-y-6">
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <Stat
                 title={translator.translateText("Credits (24h)")}
@@ -145,7 +153,15 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 )}
               />
             </div>
-            <div className="grid gap-6 lg:grid-cols-2">
+            {/*
+             * By Team and Costliest Tables: one column on a phone, two from
+             * a laptop. Each column is the card's width at most (grid-cols-1
+             * is minmax(0, 1fr)): a table name with no place to break, such
+             * as marketing.campaign_touchpoints_daily_rollup, widened an auto
+             * column past the card on a phone, and the spend at each row's
+             * end ran off the card's edge.
+             */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <div>
                 <h3 className="text-sm font-semibold text-gray-900">
                   {translator.translateText("By Team")}
@@ -165,13 +181,15 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                         return (
                           <li
                             key={team.team}
-                            className="flex items-center justify-between py-2 text-sm"
+                            className="flex items-center justify-between gap-x-4 py-2 text-sm"
                           >
                             <span className="font-medium text-gray-900 [overflow-wrap:anywhere]">
                               {team.team}
                             </span>
-                            <span className="text-gray-600">
-                              {spendOf(team.credits, team.bytesBilled)}
+                            <span className="text-end text-gray-600">
+                              {getValueOrQuietDash(
+                                spendOf(team.credits, team.bytesBilled),
+                              )}
                             </span>
                           </li>
                         );
@@ -197,9 +215,15 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                         return (
                           <li
                             key={table.dataAssetId}
-                            className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
+                            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-sm"
                           >
-                            <span className="flex items-center gap-2">
+                            {/*
+                             * A name too long for the row takes its line,
+                             * breaking after its dots first (BreakableName),
+                             * and its spend moves under it to the row's
+                             * end, where every row's spend is.
+                             */}
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                               <AppLink
                                 to={RouteUtil.populateRouteParams(
                                   RouteMap[
@@ -207,9 +231,11 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                   ] as Route,
                                   { modelId: new ObjectID(table.dataAssetId) },
                                 )}
-                                className="font-mono font-medium text-gray-900 hover:underline"
+                                className="min-w-0 font-mono font-medium text-gray-900 [overflow-wrap:anywhere] hover:underline"
                               >
-                                <span>{table.table}</span>
+                                <span>
+                                  <BreakableName text={table.table} />
+                                </span>
                               </AppLink>
                               {table.isUnused ? (
                                 <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800">
@@ -219,10 +245,12 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                 <></>
                               )}
                             </span>
-                            <span className="text-gray-600">
-                              {spendOf(
-                                table.credits || 0,
-                                table.bytesBilled || 0,
+                            <span className="ms-auto text-gray-600">
+                              {getValueOrQuietDash(
+                                spendOf(
+                                  table.credits || 0,
+                                  table.bytesBilled || 0,
+                                ),
                               )}
                             </span>
                           </li>
@@ -279,12 +307,16 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
             getExportValue: (item: DataWarehouseJob): string => {
               return item.name || "";
             },
+            // The page's words beside the name: only the name reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: DataWarehouseJob): ReactElement => {
               return (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-gray-900 [overflow-wrap:anywhere]">
-                    {item.name || ""}
-                  </span>
+                  <IsolatedLine
+                    as="span"
+                    text={item.name || ""}
+                    className="min-w-0 font-medium text-gray-900 [overflow-wrap:anywhere]"
+                  />
                   {item.writesOnlyUnusedTables ? (
                     <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800">
                       {translator.translateText("Writes unused tables")}
@@ -322,9 +354,11 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
             getElement: (item: DataWarehouseJob): ReactElement => {
               return (
                 <span className="text-gray-700">
-                  {item.credits !== undefined && item.credits !== null
-                    ? formatCredits(item.credits)
-                    : "-"}
+                  {item.credits !== undefined && item.credits !== null ? (
+                    formatCredits(item.credits)
+                  ) : (
+                    <TableEmptyValue />
+                  )}
                 </span>
               );
             },
@@ -336,7 +370,11 @@ const SpendPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
             getElement: (item: DataWarehouseJob): ReactElement => {
               return (
                 <span className="text-gray-700">
-                  {item.bytesBilled ? formatBytesBilled(item.bytesBilled) : "-"}
+                  {item.bytesBilled ? (
+                    formatBytesBilled(item.bytesBilled)
+                  ) : (
+                    <TableEmptyValue />
+                  )}
                 </span>
               );
             },

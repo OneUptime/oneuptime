@@ -8,7 +8,9 @@ import {
   test,
 } from "@jest/globals";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { createInstance, i18n } from "i18next";
 import * as React from "react";
+import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
@@ -257,6 +259,12 @@ import {
   buildPingMonitorDescription,
 } from "../../../Utils/NetworkDiscovery/PingMonitorBuilder";
 import SnmpVendorTemplateUtil from "../../../Types/Monitor/SnmpMonitor/SnmpVendorTemplate";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
 
 /*
  * Below the imports on purpose: the jest.mock factories above are hoisted,
@@ -309,23 +317,32 @@ function networkDevice(data: {
 
 const navigateMock: MockFunction = getJestMockFunction();
 
-function renderCreatePage(): void {
+// readerI18n: the Dashboard in a reader's language, when a test sets one.
+function renderCreatePage(readerI18n?: i18n): void {
   const project: Project = new Project();
   project.id = PROJECT_ID;
 
-  render(
+  const page: React.ReactElement = (
     <MemoryRouter>
       <MonitorCreate
         pageRoute={new Route("/dashboard/monitors/create")}
         currentProject={project}
         hasPaymentMethod={true}
       />
-    </MemoryRouter>,
+    </MemoryRouter>
+  );
+
+  render(
+    readerI18n ? (
+      <I18nextProvider i18n={readerI18n}>{page}</I18nextProvider>
+    ) : (
+      page
+    ),
   );
 }
 
-async function openForm(): Promise<CapturedFormProps> {
-  renderCreatePage();
+async function openForm(readerI18n?: i18n): Promise<CapturedFormProps> {
+  renderCreatePage(readerI18n);
 
   await waitFor(() => {
     expect(capturedForm).not.toBeNull();
@@ -463,6 +480,44 @@ describe("the monitor create page opened from a network device", () => {
       ).toBe(true);
     });
 
+    /*
+     * The monitor is the person's, written in their language (#6542): its
+     * criteria's names and the titles of what they open.
+     */
+    test("the step's criteria, and what they open, are in the reader's language", async () => {
+      const chinese: i18n = createInstance();
+
+      await chinese.init({
+        lng: "zh-CN",
+        fallbackLng: "zh-CN",
+        resources: {
+          "zh-CN": {
+            translation: {
+              "Check if {{monitorName}} is offline":
+                "检查 {{monitorName}} 是否离线",
+              "{{monitorName}} is offline": "{{monitorName}} 已离线",
+            },
+          },
+        },
+        interpolation: { escapeValue: false },
+        keySeparator: false,
+        nsSeparator: false,
+      });
+
+      const form: CapturedFormProps = await openForm(chinese);
+
+      const steps: MonitorSteps = MonitorSteps.fromJSON(
+        form.initialValues["monitorSteps"] as JSONObject,
+      );
+      const offline: MonitorCriteriaInstance | undefined =
+        steps.data?.monitorStepsInstanceArray[0]?.data?.monitorCriteria.data
+          ?.monitorCriteriaInstanceArray[0];
+
+      expect(offline?.data?.name).toBe("检查 Ping Lobby AP 是否离线");
+      expect(offline?.data?.alerts[0]?.title).toBe("Ping Lobby AP 已离线");
+      expect(offline?.data?.incidents[0]?.title).toBe("Ping Lobby AP 已离线");
+    });
+
     test("reads the method, address and probe in the one device request", async () => {
       await openForm();
 
@@ -482,6 +537,9 @@ describe("the monitor create page opened from a network device", () => {
         oidTemplate: {
           tables: true,
         },
+        // And a SAN switch's own alerts, by the platform it answered as.
+        sysObjectId: true,
+        sysDescr: true,
       });
     });
 
@@ -641,6 +699,61 @@ describe("the monitor create page opened from a network device", () => {
 
       expect(names).toContain("Device unreachable");
       expect(names).toContain("IPsec Tunnels: row unhealthy");
+    });
+
+    function seededNames(form: CapturedFormProps): Array<string | undefined> {
+      const step: MonitorStep = MonitorSteps.fromJSON(
+        form.initialValues["monitorSteps"] as JSONObject,
+      ).data!.monitorStepsInstanceArray[0]!;
+
+      return (
+        step.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray || []
+      ).map((instance: MonitorCriteriaInstance): string | undefined => {
+        return instance.data?.name;
+      });
+    }
+
+    /*
+     * A SAN switch (#11014, #11015): its Fibre Channel errors in place of the
+     * once-a-second interface errors, and the fabric's own alerts, from the
+     * platform the device answered as.
+     */
+    test("a Brocade switch starts with its Fibre Channel and fabric alerts", async () => {
+      deviceRow!.sysObjectId = "1.3.6.1.4.1.1588.2.1.1.109";
+      deviceRow!.sysDescr = "Fibre Channel Switch";
+
+      const names: Array<string | undefined> = seededNames(await openForm());
+
+      expect(names).toContain("Device unreachable");
+      expect(names).toContain("Fibre Channel port errors");
+      expect(names).toContain("Inter-switch link down");
+      expect(names).toContain("Zone configuration changed");
+      expect(names).not.toContain("Interface errors");
+    });
+
+    test("an MDS starts with its slow-drain and port-monitor alerts", async () => {
+      deviceRow!.sysObjectId = "1.3.6.1.4.1.9.12.3.1.3.1660";
+      deviceRow!.sysDescr =
+        "Cisco NX-OS(tm) m9300, Software (m9300-s6ek9-mz), Version 9.3(2)";
+
+      const names: Array<string | undefined> = seededNames(await openForm());
+
+      expect(names).toContain("Fibre Channel port errors");
+      expect(names).toContain("Credit loss (slow drain)");
+      expect(names).toContain("Port monitor alarm");
+      expect(names).not.toContain("Interface errors");
+      expect(names).not.toContain("Inter-switch link down");
+    });
+
+    test("any other device keeps the interface errors, and no SAN alert", async () => {
+      deviceRow!.sysObjectId = "1.3.6.1.4.1.9.1.2066";
+      deviceRow!.sysDescr = "Cisco IOS Software, C2960X Software";
+
+      const names: Array<string | undefined> = seededNames(await openForm());
+
+      expect(names).toContain("Interface errors");
+      expect(names).not.toContain("Fibre Channel port errors");
+      expect(names).not.toContain("Credit loss (slow drain)");
     });
 
     test("lands on the monitor, and binds nothing", async () => {

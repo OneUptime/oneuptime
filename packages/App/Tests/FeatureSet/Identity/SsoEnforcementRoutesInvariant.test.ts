@@ -22,6 +22,7 @@ import FakeEnterpriseModule, {
   uninstallEnterpriseModule,
 } from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
+import { answerMultiTenantReadsProjectByProject } from "Common/Tests/Server/TestingUtils/MultiTenantReads";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import IdentityFeatureSet from "../../../FeatureSet/Identity/Index";
 import {
@@ -80,9 +81,31 @@ jest.mock("../../../FeatureSet/Identity/API/GoogleSignIn", () => {
 jest.mock("../../../FeatureSet/Identity/API/SignInMethods", () => {
   return { __esModule: true, default: { coreRouter: "sign-in-methods" } };
 });
+jest.mock("../../../FeatureSet/Identity/API/SsoSignInLinks", () => {
+  return { __esModule: true, default: { coreRouter: "sso-sign-in-links" } };
+});
+jest.mock("../../../FeatureSet/Identity/API/MobileSsoExchange", () => {
+  return { __esModule: true, default: { coreRouter: "mobile-sso-exchange" } };
+});
 jest.mock("../../../FeatureSet/Identity/API/StatusPageAuthentication", () => {
   return { __esModule: true, default: { coreRouter: "status-page" } };
 });
+// The sign-ins of a dashboard's and a form's private users (#10250, #10249).
+jest.mock(
+  "../../../FeatureSet/Identity/API/DashboardPrivateUserAuthentication",
+  () => {
+    return {
+      __esModule: true,
+      default: { coreRouter: "dashboard-private-user" },
+    };
+  },
+);
+jest.mock(
+  "../../../FeatureSet/Identity/API/FormPrivateUserAuthentication",
+  () => {
+    return { __esModule: true, default: { coreRouter: "form-private-user" } };
+  },
+);
 
 type MountRecord = { paths: unknown; router: unknown };
 
@@ -227,7 +250,7 @@ const isProjectSsoEnforcedInFanOut: (data?: {
   return permissions?.[PROJECT_ID.toString()] !== TENANT_PERMISSION;
 };
 
-// Only the instance-wide "Require SSO for Login" is set.
+// Only the instance-wide "Require SSO to Sign In" is set.
 const requireSsoInstanceWideOnly: () => void = (): void => {
   jest.spyOn(ProjectService, "getRequireSsoForLogin").mockResolvedValue(false);
   jest
@@ -260,6 +283,8 @@ describe("SSO enforcement and the SSO login routes: on together, in every state"
     jest
       .spyOn(AccessTokenService, "getUserTenantAccessPermission")
       .mockResolvedValue(TENANT_PERMISSION);
+    // The fan-out's reads, answered through the stubbed lookups above.
+    answerMultiTenantReadsProjectByProject();
     jest
       .spyOn(UserMiddleware, "isSsoSatisfiedForProject")
       .mockResolvedValue(false);
@@ -377,10 +402,14 @@ describe("SSO enforcement and the SSO login routes: on together, in every state"
       { coreRouter: "microsoft-sign-in" },
       { coreRouter: "google-sign-in" },
       { coreRouter: "sign-in-methods" },
+      { coreRouter: "sso-sign-in-links" },
+      { coreRouter: "mobile-sso-exchange" },
       ...SSO_ROUTERS.map((entry: SsoRouterEntry): ExpressRouter => {
         return entry.router;
       }),
       { coreRouter: "status-page" },
+      { coreRouter: "dashboard-private-user" },
+      { coreRouter: "form-private-user" },
     ]);
   });
 
@@ -406,12 +435,16 @@ describe("SSO enforcement and the SSO login routes: on together, in every state"
       { coreRouter: "microsoft-sign-in" },
       { coreRouter: "google-sign-in" },
       { coreRouter: "sign-in-methods" },
+      { coreRouter: "sso-sign-in-links" },
+      { coreRouter: "mobile-sso-exchange" },
       ...SSO_ROUTERS.map((entry: SsoRouterEntry): ExpressRouter => {
         return entry.router;
       }),
       EE_SCIM_ROUTER,
       EE_VERCEL_SIGN_IN_ROUTER,
       { coreRouter: "status-page" },
+      { coreRouter: "dashboard-private-user" },
+      { coreRouter: "form-private-user" },
     ]);
   });
 

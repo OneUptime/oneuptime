@@ -1,6 +1,10 @@
 import DataToProcess from "../DataToProcess";
 import CompareCriteria from "./CompareCriteria";
-import EvaluateOverTime, { OverTimeCriteriaValue } from "./EvaluateOverTime";
+import EvaluateOverTime, {
+  OverTimeCriteriaValue,
+  OverTimeWindowReads,
+} from "./EvaluateOverTime";
+import { MonitorStepSeriesScope } from "../../../../Types/Monitor/MonitorStepSeries";
 import { JSONObject } from "../../../../Types/JSON";
 import {
   CheckOn,
@@ -10,6 +14,8 @@ import {
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
 import Typeof from "../../../../Types/Typeof";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import EvaluationSentenceMemo from "../EvaluationSentenceMemo";
+import { translatableSentence } from "../../../../Types/Monitor/EvaluationSentence";
 
 export default class APIRequestCriteria {
   @CaptureSpan()
@@ -23,6 +29,16 @@ export default class APIRequestCriteria {
      * whole window is breaching.
      */
     monitoringInterval?: string | undefined;
+    /*
+     * The step's rows of the series an over-time window reads
+     * (MonitorStepSeries, #10906): never another step's checks.
+     */
+    stepScope?: MonitorStepSeriesScope | undefined;
+    /*
+     * The over-time windows read for the probe result being judged
+     * (OverTimeWindowReads): each read once, whatever asks for it.
+     */
+    windowReads?: OverTimeWindowReads | undefined;
   }): Promise<string | null> {
     // Server Monitoring Checks
 
@@ -46,6 +62,8 @@ export default class APIRequestCriteria {
             ? (input.criteriaFilter.serverMonitorOptions as JSONObject)
             : undefined,
         monitoringInterval: input.monitoringInterval,
+        stepScope: input.stepScope,
+        windowReads: input.windowReads,
       });
 
     /*
@@ -214,7 +232,11 @@ export default class APIRequestCriteria {
           responseBody &&
           (responseBody as string).includes(threshold as string)
         ) {
-          return `Response body contains ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence("Response body contains {{text}}.", {
+              text: String(threshold),
+            }),
+          );
         }
         return null;
       }
@@ -225,12 +247,24 @@ export default class APIRequestCriteria {
           responseBody &&
           !(responseBody as string).includes(threshold as string)
         ) {
-          return `Response body does not contain ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence("Response body does not contain {{text}}.", {
+              text: String(threshold),
+            }),
+          );
         }
         return null;
       }
     }
 
+    /*
+     * The headers' findings say which of the two checks met (issue #6581):
+     * Response Header looks for a header by its name, Response Header Value
+     * for a header whose value is exactly the text, both in lowercase. They
+     * read "Response header contains ..." and "Response header threshold
+     * contains ..." until then; a sentence stored that way is read through
+     * its current wording (RetiredEvaluationTemplates).
+     */
     if (input.criteriaFilter.checkOn === CheckOn.ResponseHeader) {
       const headerKeys: Array<string> = Object.keys(
         (input.dataToProcess as ProbeMonitorResponse).responseHeaders || {},
@@ -245,7 +279,11 @@ export default class APIRequestCriteria {
           headerKeys &&
           headerKeys.includes(threshold as string)
         ) {
-          return `Response header contains ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence("The response has the header {{text}}.", {
+              text: String(threshold),
+            }),
+          );
         }
         return null;
       }
@@ -256,7 +294,12 @@ export default class APIRequestCriteria {
           headerKeys &&
           !headerKeys.includes(threshold as string)
         ) {
-          return `Response header does not contain ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence(
+              "The response does not have the header {{text}}.",
+              { text: String(threshold) },
+            ),
+          );
         }
         return null;
       }
@@ -276,7 +319,11 @@ export default class APIRequestCriteria {
           headerValues &&
           headerValues.includes(threshold as string)
         ) {
-          return `Response header threshold contains ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence("A response header has the value {{text}}.", {
+              text: String(threshold),
+            }),
+          );
         }
         return null;
       }
@@ -287,7 +334,11 @@ export default class APIRequestCriteria {
           headerValues &&
           !headerValues.includes(threshold as string)
         ) {
-          return `Response header threshold does not contain ${threshold}.`;
+          return EvaluationSentenceMemo.write(
+            translatableSentence("No response header has the value {{text}}.", {
+              text: String(threshold),
+            }),
+          );
         }
         return null;
       }

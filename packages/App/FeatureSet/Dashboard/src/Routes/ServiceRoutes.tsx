@@ -9,11 +9,16 @@ import { Route as PageRoute, Routes } from "react-router-dom";
 
 // Pages
 import Services from "../Pages/Service/Services";
+import ServicesGuidedSetup from "../Pages/Service/GuidedSetup";
 import ServiceView from "../Pages/Service/View/Index";
 
 import ServiceViewRecommendations from "../Pages/Service/View/Recommendations";
+import ServiceViewMonitors from "../Pages/Service/View/Monitors";
+import ServiceViewDependencies from "../Pages/Service/View/Dependencies";
+import ServiceViewCustomFields from "../Pages/Service/View/CustomFields";
 
 import ServiceViewLogs from "../Pages/Service/View/Logs";
+import ServiceViewSecurityEvents from "../Pages/Service/View/SecurityEvents";
 
 import ServiceViewTraces from "../Pages/Service/View/Traces";
 
@@ -38,11 +43,17 @@ import ServiceViewIncidents from "../Pages/Service/View/Incidents";
 
 import ServiceViewAlerts from "../Pages/Service/View/Alerts";
 
+import ServiceViewSlos from "../Pages/Service/View/Slos";
+
 import ServiceViewScheduledMaintenance from "../Pages/Service/View/ScheduledMaintenance";
+import ServiceViewDataSecurity from "../Pages/Service/View/DataSecurity";
+import ServiceViewCompliance from "../Pages/Service/View/Compliance";
 
 import ServiceSettingsOwnerRules from "../Pages/Service/Settings/OwnerRules";
 
 import ServiceSettingsLabelRules from "../Pages/Service/Settings/LabelRules";
+import ServiceRulesAuditLogs from "../Pages/Service/Settings/RulesAuditLogs";
+import ServiceSettingsCustomFields from "../Pages/Service/Settings/CustomFields";
 
 import ServiceArchived from "../Pages/Service/Archived";
 import ServiceLabelRule from "Common/Models/DatabaseModels/ServiceLabelRule";
@@ -102,6 +113,20 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+
+        <PageRoute
+          path={
+            ServiceRoutePath[PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS] || ""
+          }
+          element={
+            <ServiceRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS] as Route
+              }
+            />
+          }
+        />
         <PageRoute
           path={
             ServiceRoutePath[PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW] || ""
@@ -113,6 +138,17 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
                 RouteMap[PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW] as Route
               }
               ruleViewModelType={ServiceLabelRule}
+            />
+          }
+        />
+        <PageRoute
+          path={ServiceRoutePath[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS] || ""}
+          element={
+            <ServiceSettingsCustomFields
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS] as Route
+              }
             />
           }
         />
@@ -133,6 +169,20 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
           mountPageKey: PageMap.SERVICE_ROOT,
         })}
       </PageRoute>
+
+      {/*
+       * Guided setup: send logs, metrics and traces, then get alerted
+       * (#6806), with no side menu.
+       */}
+      <PageRoute
+        path={ServiceRoutePath[PageMap.SERVICES_GUIDED_SETUP] || ""}
+        element={
+          <ServicesGuidedSetup
+            {...props}
+            pageRoute={RouteMap[PageMap.SERVICES_GUIDED_SETUP] as Route}
+          />
+        }
+      />
 
       <PageRoute
         path={ServiceRoutePath[PageMap.SERVICE_VIEW] || ""}
@@ -163,6 +213,36 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_MONITORS)}
+          element={
+            <ServiceViewMonitors
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_MONITORS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_DEPENDENCIES)}
+          element={
+            <ServiceViewDependencies
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_DEPENDENCIES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_CUSTOM_FIELDS)}
+          element={
+            <ServiceViewCustomFields
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_CUSTOM_FIELDS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_DELETE)}
           element={
             <ServiceViewDelete
@@ -188,6 +268,20 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
             <ServiceViewLogs
               {...props}
               pageRoute={RouteMap[PageMap.SERVICE_VIEW_LOGS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SERVICE_VIEW_SECURITY_EVENTS,
+          )}
+          element={
+            <ServiceViewSecurityEvents
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SERVICE_VIEW_SECURITY_EVENTS] as Route
+              }
             />
           }
         />
@@ -284,6 +378,16 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_SLOS)}
+          element={
+            <ServiceViewSlos
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_SLOS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE,
           )}
@@ -293,6 +397,28 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
               pageRoute={
                 RouteMap[PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE] as Route
               }
+            />
+          }
+        />
+
+        {/* Data Security: the sensitive data in this service's telemetry, and what to fix */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_DATA_SECURITY)}
+          element={
+            <ServiceViewDataSecurity
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_DATA_SECURITY] as Route}
+            />
+          }
+        />
+
+        {/* Compliance: how this service's telemetry stands against each framework */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_COMPLIANCE)}
+          element={
+            <ServiceViewCompliance
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_COMPLIANCE] as Route}
             />
           }
         />

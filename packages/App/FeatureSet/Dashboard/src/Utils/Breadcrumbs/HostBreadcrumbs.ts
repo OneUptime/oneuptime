@@ -46,7 +46,7 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Hosts",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW_AI_AGENT, [
       "Project",
@@ -105,6 +105,12 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Hosts",
       "View Host",
       "Logs",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW_SECURITY_EVENTS, [
+      "Project",
+      "Hosts",
+      "View Host",
+      "Security Events",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW_INCIDENTS, [
       "Project",
@@ -168,7 +174,7 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Hosts",
       "View Host",
-      "Performance Profiles",
+      "Profiles",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW_FEED, [
       "Project",
@@ -200,6 +206,12 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Hosts",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Hosts",
+      "Settings",
+      "Rule Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

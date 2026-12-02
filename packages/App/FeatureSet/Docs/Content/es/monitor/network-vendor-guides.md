@@ -1,11 +1,13 @@
 # Guías por fabricante de red (Sophos, Extreme, Cambium)
 
-Cómo monitorear de principio a fin tres parques habituales con OneUptime: un Sophos Firewall (XGS, SFOS) con sus túneles IPsec, sus enlaces WAN y su SD-WAN; los switches de Extreme Networks (EXOS / Switch Engine y Fabric Engine / VOSS) con su fabric; y los switches cnMatrix y los puntos de acceso Wi-Fi empresariales de Cambium Networks, hasta el canal y la potencia de transmisión de cada radio.
+Cómo monitorear de principio a fin tres parques habituales con OneUptime: un Sophos Firewall (XGS, SFOS) con sus túneles IPsec, sus enlaces WAN y su SD-WAN; los switches de Extreme Networks (EXOS / Switch Engine y Fabric Engine / VOSS) con su fabric; y los switches cnMatrix y los puntos de acceso Wi-Fi empresariales de Cambium Networks, hasta el canal y la potencia de transmisión de cada radio. También cubre los switches SAN, Brocade Fabric OS y Cisco MDS 9000, hasta los errores de cada puerto Fibre Channel.
 
 :::cards
 - [Sophos Firewall](#sophos-firewall-xgs-sfos): Túneles, enlaces WAN, gateways y SD-WAN.
 - [Extreme Networks](#extreme-networks-exos-switch-engine-y-fabric-engine-voss): Los switches, el fabric y su hardware.
 - [Cambium Networks](#cambium-networks-wi-fi-empresarial-y-cnmatrix): Los puntos de acceso hasta cada radio, y los switches cnMatrix.
+- [Brocade Fabric OS](#brocade-fabric-os): Puertos Fibre Channel, ópticas, sensores y eventos de la fabric.
+- [Cisco MDS 9000](#cisco-mds-9000): Interfaces Fibre Channel, VSAN, slow drain y alarmas de port-monitor.
 :::
 
 ## Cómo funciona
@@ -58,13 +60,13 @@ Tras el siguiente sondeo, la página **Tablas SNMP** del dispositivo lista cada 
 
 ### Alertar sobre cada túnel IPsec
 
-En la página del dispositivo, haz clic en **Crear monitor**. Las alertas recomendadas incluyen **IPsec Tunnels: row unhealthy**, un criterio **SNMP Table Row Is Unhealthy** sobre la tabla `ipsec_tunnels` con Row `*`: abre un incidente por cada túnel que no está activo, con el nombre del túnel, y resuelve cada uno cuando su túnel vuelve.
+En la página del dispositivo, haz clic en **Crear monitor**. Las alertas recomendadas incluyen **IPsec Tunnels: row unhealthy**, un criterio **Fila de la tabla SNMP con problemas** sobre la tabla `ipsec_tunnels` con Row `*`: abre un incidente por cada túnel que no está activo, con el nombre del túnel, y resuelve cada uno cuando su túnel vuelve.
 
 Un túnel que Sophos informa como activo solo tiene sus asociaciones de seguridad establecidas. Para comprobar que el tráfico lo atraviesa, añade un [monitor Ping](/docs/monitor/ping-monitor) desde una sonda en un sitio hacia un host al otro lado de cada túnel, y dibuja el túnel como un enlace de sitio en **Red → Topología → Enlaces del sitio** entre los dos [sitios](/docs/monitor/network-sites), vinculado a ese monitor: el enlace del mapa toma entonces el color del monitor.
 
 ### Enlaces WAN
 
-- **Salud de los puertos.** El recorrido de interfaces ya mide el estado, los bits de entrada y salida, el uso y los errores de cada puerto WAN. En el monitor del firewall, un criterio **SNMP Interface Is Down** o **SNMP Interface Utilization (in %)** con **Interfaz** puesto en el nombre del puerto WAN, o `*` para cada puerto, alerta por enlace.
+- **Salud de los puertos.** El recorrido de interfaces ya mide el estado, los bits de entrada y salida, el uso y los errores de cada puerto WAN. En el monitor del firewall, un criterio **Interfaz SNMP caída** o **Utilización de la interfaz SNMP (en %)** con **Interfaz** puesto en el nombre del puerto WAN, o `*` para cada puerto, alerta por enlace.
 - **Calidad del camino.** La latencia, la pérdida de paquetes y la fluctuación de cada enlace se miden desde fuera del firewall: un monitor Ping desde las sondas en la nube de OneUptime hacia la dirección pública de cada enlace WAN, y un monitor Ping desde una sonda del sitio hacia el gateway de cada proveedor. Los criterios de pérdida de paquetes y de fluctuación de esos monitores alertan por enlace, y **Red → Topología → Matriz de latencia** muestra de un vistazo cada sonda frente a cada monitor.
 - **Tráfico.** SFOS exporta NetFlow v5. Envíalo a la sonda en UDP 2055, donde escucha por defecto el colector de flujos de la sonda, y la página **Tráfico** del dispositivo muestra quién habla con quién por cada enlace WAN; [Tráfico de red](/docs/monitor/network-traffic) tiene los detalles.
 
@@ -88,7 +90,7 @@ Las dos primeras están en la lista de **Crear alerta**; para la tercera, abre u
 
 ### Traps
 
-Cada notificación de Sophos es el mismo trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), con el evento como texto en `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Para alertar sobre un tipo de evento, combina **SNMP Trap Received (Trap OID)** Igual a `1.3.6.1.4.1.2604.5.1.8.1.1` con **SNMP Trap Varbind Value** sobre esa varbind, Contiene `IPSec` por ejemplo. Pon el destino de traps del firewall en SNMP v2c: el receptor de traps de la sonda acepta traps v1 y v2c.
+Cada notificación de Sophos es el mismo trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), con el evento como texto en `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Para alertar sobre un tipo de evento, combina **Trap SNMP recibido (OID del trap)** Igual a `1.3.6.1.4.1.2604.5.1.8.1.1` con **Valor del varbind del trap SNMP** sobre esa varbind, Contiene `IPSec` por ejemplo. Pon el destino de traps del firewall en SNMP v2c: el receptor de traps de la sonda acepta traps v1 y v2c.
 
 ## Extreme Networks (EXOS / Switch Engine y Fabric Engine / VOSS)
 
@@ -105,7 +107,7 @@ Fabric Engine en el hardware universal de Extreme (las series 5000 y 7000) infor
 
 ### Alertas del fabric y del hardware
 
-Las alertas recomendadas en un switch Fabric Engine incluyen **Fabric Adjacencies (IS-IS): row unhealthy**, un incidente por cada vecino cuya adyacencia no está activa. Fabric Engine también envía un trap cuando cambia una adyacencia, `rcnIsisPlsbAdjStateTrap` (`1.3.6.1.4.1.2272.1.21.0.281`), y un criterio **SNMP Trap Received (Trap OID)** sobre él alerta en segundos, antes del siguiente sondeo.
+Las alertas recomendadas en un switch Fabric Engine incluyen **Fabric Adjacencies (IS-IS): row unhealthy**, un incidente por cada vecino cuya adyacencia no está activa. Fabric Engine también envía un trap cuando cambia una adyacencia, `rcnIsisPlsbAdjStateTrap` (`1.3.6.1.4.1.2272.1.21.0.281`), y un criterio **Trap SNMP recibido (OID del trap)** sobre él alerta en segundos, antes del siguiente sondeo.
 
 Las fuentes de alimentación, los ventiladores, los sensores de temperatura y los miembros de la pila son tablas que declaran sus valores sanos, así que cada una recibe una alerta por fila en las alertas recomendadas.
 
@@ -129,10 +131,10 @@ Alertas útiles, todas sobre la tabla `wifi_radios` con Row `*`, para que cada r
 
 | Alerta | Criterio |
 | --- | --- |
-| Una radio apagada | **SNMP Table Row Is Unhealthy**, parte de las alertas recomendadas |
-| Cambió la potencia de transmisión | **SNMP Table Value**, columna TX Power, Distinto de tu potencia planificada |
-| Una radio saturada | **SNMP Table Value**, columna Clients, Mayor que tu límite |
-| Un canal ruidoso | **SNMP Table Value**, columna Noise Floor, Mayor que `-80` |
+| Una radio apagada | **Fila de la tabla SNMP con problemas**, parte de las alertas recomendadas |
+| Cambió la potencia de transmisión | **Valor de la tabla SNMP**, columna TX Power, Distinto de tu potencia planificada |
+| Una radio saturada | **Valor de la tabla SNMP**, columna Clients, Mayor que tu límite |
+| Un canal ruidoso | **Valor de la tabla SNMP**, columna Noise Floor, Mayor que `-80` |
 
 Cada valor numérico de radio es también una métrica (`oneuptime.monitor.snmp.table.value`, una serie por radio y columna), así que el canal, la potencia y los clientes se pueden graficar a lo largo del tiempo en un panel; un canal que no deja de cambiar es DFS en acción.
 
@@ -145,6 +147,76 @@ La plantilla **Cambium Networks cnMatrix** recopila la CPU, la RAM, la flash, la
 ### Alarmas de cnMaestro
 
 cnMaestro puede enviar sus alarmas, como un punto de acceso que se desconecta, a un webhook HTTPS. Apúntalo a un [monitor de solicitudes entrantes](/docs/monitor/incoming-request-monitor) para convertir esas alarmas en incidentes de OneUptime junto a los datos SNMP.
+
+## Brocade Fabric OS
+
+| Lo que quieres ver | De dónde sale |
+| --- | --- |
+| Estado del switch, firmware, CPU y memoria | SNMP, con la plantilla del fabricante **Brocade Fabric OS (SAN switches)** |
+| El estado del switch, sus sensores y sus unidades reemplazables (FRU), fila por fila | Las tablas `switch_status`, `sensors` y `frus` de la plantilla |
+| El tipo de cada puerto Fibre Channel, por qué un puerto caído está caído, y sus errores, tramas descartadas y esperas de crédito por segundo | SW-MIB y FCMGMT-MIB, en la página **Interfaces** del dispositivo |
+| La potencia recibida y transmitida, la temperatura, el voltaje y la corriente de polarización de cada óptica | FA-EXT-MIB, en la tarjeta **Transceptores** |
+| Un enlace entre switches caído, la fabric segmentada o reconfigurada, un cambio de zoning, una alerta de MAPS, una FRU cambiada | Traps SNMPv3 |
+
+Cada switch y director con Fabric OS informa un ID de objeto de sistema bajo `1.3.6.1.4.1.1588.2.1.1`, así que la plantilla se aplica a todos ellos y a nada más de Brocade: los switches VDX y SLX conservan su plantilla.
+
+### Configurar SNMP en Fabric OS
+
+:::steps
+1. Añade un usuario SNMPv3 con autenticación y privacidad, SHA y AES: `snmpconfig --set snmpv3` pide el usuario, sus protocolos y sus frases de paso.
+2. Activa la FA-MIB con `snmpconfig --set mibCapability`. Contiene los contadores de errores de 64 bits de cada puerto y su óptica; sin ella, un puerto solo informa sus errores de CRC, errores de codificación, tramas de clase 3 descartadas y esperas de crédito, como contadores de 32 bits.
+3. En OneUptime, añade el switch con su dirección de gestión y ese usuario. Con **Aplicar automáticamente la plantilla de salud del fabricante** activado, el primer sondeo aplica la plantilla **Brocade Fabric OS (SAN switches)**; si no, aplícala desde **Plantilla de salud del fabricante** en la página **Ajustes** del dispositivo.
+:::
+
+La página **Interfaces** del dispositivo marca entonces cada puerto Fibre Channel con su tipo, como E-Port o F-Port, y dice por qué está caído un puerto caído, como lo dice `switchshow`: No light, No module, Disabled. Su tarjeta **Puertos Fibre Channel** grafica por segundo los errores, las tramas descartadas y los contadores de crédito de cada puerto.
+
+Los errores de CRC, las palabras de transmisión no válidas, los fallos de enlace y las pérdidas de sincronización y de señal de un puerto son sus errores: **Errores de la interfaz SNMP (por segundo)** alerta sobre ellos, y las alertas recomendadas incluyen **Fibre Channel port errors**, a partir de más de un error cada diez segundos. Las tramas descartadas y las esperas de crédito no son errores; alerta sobre una de ellas con **Contador de Fibre Channel SNMP (por segundo)**.
+
+### Virtual Fabrics
+
+Un chasis con Virtual Fabrics responde por cada switch lógico en su propio contexto SNMPv3: `VF:` y el ID de fabric del switch lógico. Añade un dispositivo por switch lógico, todos en la dirección de gestión del chasis, y define en cada uno su **Contexto SNMP v3** (`VF:128`, `VF:20`); un dispositivo sin contexto lee el switch lógico predeterminado.
+
+### Traps de Brocade
+
+Fabric OS envía sus traps por SNMPv3. Con `snmpconfig --set snmpv3`, añade la sonda como receptora de traps para el usuario con el que OneUptime sondea, en el puerto UDP 162: la sonda acepta los traps SNMPv3 de los usuarios de los dispositivos que sondea (consulta [Traps e informs SNMPv3](/docs/monitor/network-device-monitor#traps-e-informs-snmpv3)), y los traps de cada switch lógico nombran su contexto, así que solo se disparan en su dispositivo. Una actualización de Fabric OS puede volver a desactivar traps concretos: revísalos con `snmpconfig --show mibCapability` tras una actualización, y vuelve a activar uno con `snmpconfig --enable mibCapability -mib_name SW-MIB -trap_name swFCPortScn`.
+
+Las alertas recomendadas en un switch Brocade incluyen una por cada evento de la fabric que importa: **Inter-switch link down** (un E-Port que se desconecta), **Fabric segmented**, **Fabric reconfigured**, **Zone configuration changed**, **MAPS alert** y **Field-replaceable unit changed**.
+
+## Cisco MDS 9000
+
+| Lo que quieres ver | De dónde sale |
+| --- | --- |
+| CPU y memoria | SNMP, con la plantilla del fabricante **Cisco MDS 9000 (SAN switches)** |
+| Fuentes de alimentación, módulos y bandejas de ventiladores, fila por fila | Las tablas `power_supplies`, `modules` y `fan_trays` de la plantilla |
+| Cada VSAN, con su estado | La tabla `vsans` de la plantilla |
+| El tipo de cada interfaz fc, por qué una caída está caída, y sus errores, tramas descartadas, pérdidas de crédito y esperas de crédito por segundo | CISCO-FC-FE-MIB, en la página **Interfaces** del dispositivo |
+| Las lecturas y los umbrales de alarma de cada óptica | CISCO-ENTITY-SENSOR-MIB, en la tarjeta **Transceptores** |
+| Alarmas de port-monitor, enlaces caídos, cambios de zonas, VSAN, fabric y FRU | Traps |
+
+Un MDS comparte el número de empresa de Cisco con todos los demás dispositivos Cisco, así que OneUptime lo reconoce por su modelo, o por una descripción del sistema que empieza por `Cisco NX-OS(tm) m9`: los switches IOS, IOS-XE y Nexus conservan su plantilla de Cisco.
+
+### Configurar SNMP en NX-OS
+
+:::steps
+1. Añade un usuario SNMPv3 de solo lectura: `snmp-server user oneuptime network-operator auth sha <auth-passphrase> priv aes-128 <priv-passphrase>`. El rol `network-operator` lee y no puede cambiar nada.
+2. Envía los traps a la sonda como ese usuario: `snmp-server host <probe-address> traps version 3 priv oneuptime`.
+3. Activa los traps que están desactivados por defecto: `snmp-server enable traps zone`, `snmp-server enable traps vsan`, `snmp-server enable traps fcdomain`, `snmp-server enable traps fspf` y, para las ópticas, `snmp-server enable traps link cisco-xcvr-mon-status-chg`.
+4. En OneUptime, añade el switch con su dirección de gestión y ese usuario: la plantilla **Cisco MDS 9000 (SAN switches)** se aplica igual.
+:::
+
+Las alertas recomendadas en un MDS incluyen **Credit loss (slow drain)** y **Timeout discards (slow drain)**, una vez por interfaz: un host o una cabina que deja de devolver crédito de búfer ralentiza todos los flujos detrás de él, y estos contadores lo muestran primero.
+
+### Alarmas de port-monitor
+
+Una política de port-monitor de un MDS lanza una alarma RMON cuando un contador de un puerto supera su umbral. Las alertas recomendadas incluyen **Port monitor alarm**, cuya alerta nombra el contador y la interfaz, como "Port monitor: Credit loss rising on fc1/5". Una política que vigila el slow drain:
+
+```text
+port-monitor name slow-drain
+  logical-type edge
+  counter credit-loss-reco poll-interval 1 delta rising-threshold 1 event 4 falling-threshold 0 event 4
+  counter timeout-discards poll-interval 60 delta rising-threshold 200 event 4 falling-threshold 10 event 4
+port-monitor activate slow-drain
+```
 
 ## Solución de problemas
 

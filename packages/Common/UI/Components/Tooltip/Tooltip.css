@@ -1,0 +1,73 @@
+/*
+ * A tooltip is drawn on the page's body (TooltipLayer), so nothing its
+ * trigger is in can cut it off, and it follows its trigger as the page or
+ * a box around the trigger scrolls. Once that box has scrolled the trigger
+ * out of sight - a list scrolled sideways, a panel scrolled past - the
+ * tooltip goes too, rather than float over whatever is there now. Popper
+ * says when (its hide modifier), and Tippy marks the box.
+ */
+.tippy-box[data-reference-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/*
+ * So does a menu or a panel drawn on the same layer (LayeredPopover): Popper
+ * marks the layer's own element itself there.
+ */
+.layered-popover[data-popper-reference-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/*
+ * Subtle directional entrance for menus and panels on the tooltip layer.
+ * Animate the portalled child rather than `.layered-popover` itself so Popper's
+ * inline `transform: translate3d(...)` positioning is untouched, and omit
+ * `forwards` so no transform lingers once the 140ms entrance settles.
+ * Keep the entrance purely vertical (`translateY`) so horizontal width and
+ * trigger-aligned left/right edges stay exact from frame 0 (important for
+ * right-aligned panels like the time range picker and width-matched combobox
+ * suggestion lists).
+ */
+@keyframes ou-popover-enter-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-popover-enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layered-popover[data-popper-placement^="bottom"] > :first-child {
+    animation: ou-popover-enter-down var(--ou-duration-fast, 140ms)
+      var(--ou-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .layered-popover[data-popper-placement^="top"] > :first-child {
+    animation: ou-popover-enter-up var(--ou-duration-fast, 140ms)
+      var(--ou-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tippy-box {
+    transition-duration: 0ms !important;
+  }
+}

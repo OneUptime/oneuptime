@@ -1,6 +1,10 @@
 import PageComponentProps from "../../PageComponentProps";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import TransceiverHealthCard from "../../../Components/NetworkDevice/TransceiverHealthCard";
+import FibreChannelPortsCard from "../../../Components/NetworkDevice/FibreChannelPortsCard";
+import SnmpFibreChannelUtil from "Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -22,10 +26,18 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useMemo,
   useState,
 } from "react";
+import Query from "Common/Types/BaseDatabase/Query";
+import {
+  DOWN_INTERFACES_QUERY,
+  INTERFACES_SHOW_DOWN,
+  INTERFACES_SHOW_PARAM,
+} from "../../../Components/NetworkDevice/InterfaceListRoute";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Full interface inventory for one device: counts up top, the optics in its
@@ -48,6 +60,21 @@ const NetworkDeviceInterfaces: FunctionComponent<
   }
 
   const [counts, setCounts] = useState<InterfaceCounts | null>(null);
+  /*
+   * The table on the interfaces that are down (#9596): the Down card turns
+   * it on and off, and the device hero's "2 down" opens the page with it
+   * on (?show=down).
+   */
+  const [isDownOnly, setIsDownOnly] = useState<boolean>(
+    Navigation.getQueryStringByName(INTERFACES_SHOW_PARAM) ===
+      INTERFACES_SHOW_DOWN,
+  );
+  // A stable query: the table reads again only when it changes.
+  const tableQuery: Query<NetworkInterface> = useMemo(() => {
+    return isDownOnly
+      ? { networkDeviceId: modelId.toString(), ...DOWN_INTERFACES_QUERY }
+      : { networkDeviceId: modelId.toString() };
+  }, [isDownOnly, modelId.toString()]);
   // Bumped after a bulk mute/unmute so the count strip refetches.
   const [countsRefreshToken, setCountsRefreshToken] = useState<number>(0);
 
@@ -133,6 +160,42 @@ const NetworkDeviceInterfaces: FunctionComponent<
     item: NetworkInterface,
   ) => ReactElement;
 
+  /*
+   * Why a port is down, in the switch's own words, under its status: a
+   * SAN switch says it ("No light", "SFP not present", "Link failure or
+   * not-connected"), and nothing else does. Left out when it only repeats
+   * the status.
+   */
+  type GetDownReasonElementFunction = (
+    item: NetworkInterface,
+    statusWord: string,
+  ) => ReactElement;
+
+  const getDownReasonElement: GetDownReasonElementFunction = (
+    item: NetworkInterface,
+    statusWord: string,
+  ): ReactElement => {
+    const reason: string = (item.downReason || "").trim();
+
+    if (
+      !reason ||
+      reason.toLowerCase() === statusWord.toLowerCase() ||
+      reason.toLowerCase() ===
+        (translator.translateText(statusWord) || statusWord).toLowerCase()
+    ) {
+      return <></>;
+    }
+
+    return (
+      <div
+        className="mt-0.5 text-xs text-gray-500"
+        data-testid="interface-down-reason"
+      >
+        {reason}
+      </div>
+    );
+  };
+
   const getInterfaceStatusElement: GetInterfaceStatusElementFunction = (
     item: NetworkInterface,
   ): ReactElement => {
@@ -141,11 +204,14 @@ const NetworkDeviceInterfaces: FunctionComponent<
 
     if (!isAdminUp) {
       return (
-        <div className="flex items-center gap-2">
-          <span className="inline-block w-2 h-2 rounded-full bg-gray-400" />
-          <span className="text-sm font-medium text-gray-500">
-            {translator.translateText("Disabled")}
-          </span>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-gray-400" />
+            <span className="text-sm font-medium text-gray-500">
+              {translator.translateText("Disabled")}
+            </span>
+          </div>
+          {getDownReasonElement(item, "Disabled")}
         </div>
       );
     }
@@ -162,12 +228,47 @@ const NetworkDeviceInterfaces: FunctionComponent<
     }
 
     return (
-      <div className="flex items-center gap-2">
-        <span className="inline-block w-2 h-2 rounded-full bg-red-500" />
-        <span className="text-sm font-medium text-red-700">
-          {translator.translateText("Down")}
-        </span>
+      <div>
+        <div className="flex items-center gap-2">
+          <span className="inline-block w-2 h-2 rounded-full bg-red-500" />
+          <span className="text-sm font-medium text-red-700">
+            {translator.translateText("Down")}
+          </span>
+        </div>
+        {getDownReasonElement(item, "Down")}
       </div>
+    );
+  };
+
+  /*
+   * A Fibre Channel port's type beside its name: E-Port (an inter-switch
+   * link, drawn as worth knowing), F-Port (a host or an array) and the rest.
+   */
+  type GetPortTypeElementFunction = (item: NetworkInterface) => ReactElement;
+
+  const getPortTypeElement: GetPortTypeElementFunction = (
+    item: NetworkInterface,
+  ): ReactElement => {
+    const title: string | undefined = SnmpFibreChannelUtil.getPortTypeTitle(
+      item.fibreChannelPortType,
+    );
+
+    if (!title) {
+      return <></>;
+    }
+
+    // The type's English name, which the badge looks up once.
+    return (
+      <Pill
+        text={title}
+        tone={
+          SnmpFibreChannelUtil.isInterSwitchLink(item.fibreChannelPortType)
+            ? PillTone.Info
+            : PillTone.Neutral
+        }
+        isDotHidden={true}
+        size={PillSize.Small}
+      />
     );
   };
 
@@ -196,6 +297,18 @@ const NetworkDeviceInterfaces: FunctionComponent<
           <InfoCard
             title="Down"
             tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.interfacesDown}
+            /*
+             * Which ones: the table below on the interfaces that are down,
+             * pressed again for every interface.
+             */
+            onClick={
+              counts.down > 0 || isDownOnly
+                ? () => {
+                    setIsDownOnly(!isDownOnly);
+                  }
+                : undefined
+            }
+            isSelected={counts.down > 0 || isDownOnly ? isDownOnly : undefined}
             value={
               <div
                 className={`mt-1 text-3xl font-semibold ${
@@ -222,13 +335,16 @@ const NetworkDeviceInterfaces: FunctionComponent<
        * that reports no transceivers.
        */}
       <TransceiverHealthCard networkDeviceId={modelId} />
+      {/*
+       * A SAN switch's Fibre Channel errors, discards and credit counters,
+       * port by port. Draws nothing on a device with no Fibre Channel ports.
+       */}
+      <FibreChannelPortsCard networkDeviceId={modelId} />
       <ModelTable<NetworkInterface>
         modelType={NetworkInterface}
         id="network-interfaces-table"
         userPreferencesKey="network-interfaces-table"
-        query={{
-          networkDeviceId: modelId.toString(),
-        }}
+        query={tableQuery}
         isDeleteable={false}
         isEditable={true}
         isCreateable={false}
@@ -308,6 +424,8 @@ const NetworkDeviceInterfaces: FunctionComponent<
           isAdministrativelyUp: true,
           outRateMbps: true,
           alias: true,
+          fibreChannelPortType: true,
+          downReason: true,
         }}
         columns={[
           {
@@ -323,11 +441,18 @@ const NetworkDeviceInterfaces: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: NetworkInterface): string | undefined => {
+              return item.name;
+            },
             getElement: (item: NetworkInterface): ReactElement => {
               return (
                 <div>
-                  <div className="text-sm font-medium text-gray-900">
-                    {item.name}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-gray-900">
+                      {item.name}
+                    </span>
+                    {getPortTypeElement(item)}
                   </div>
                   {item.alias && (
                     <div className="text-xs text-gray-500">{item.alias}</div>
@@ -380,9 +505,9 @@ const NetworkDeviceInterfaces: FunctionComponent<
                 (item.outRateMbps as number | undefined) ?? undefined;
               return (
                 <span className="text-sm text-gray-700">
-                  {inRate !== undefined ? inRate : "—"}
+                  {inRate !== undefined ? inRate : <TableEmptyValue />}
                   <span className="text-gray-400"> / </span>
-                  {outRate !== undefined ? outRate : "—"}
+                  {outRate !== undefined ? outRate : <TableEmptyValue />}
                 </span>
               );
             },

@@ -10,6 +10,8 @@ import {
   renderCustomFieldValue,
 } from "../../../../UI/Components/ModelTable/CustomFieldColumns";
 import FieldType from "../../../../UI/Components/Types/FieldType";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../../UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "../../../../UI/Components/Detail/EmptyValue";
 import { getPillColors } from "../../../../UI/Components/Pill/PillColors";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import MonitorCustomField from "../../../../Models/DatabaseModels/MonitorCustomField";
@@ -106,11 +108,20 @@ const getBadgeLabels: GetBadgeLabelsFunction = (
 
 type GetPlaceholderFunction = (container: HTMLElement) => Element | null;
 
+/*
+ * An empty value is the quiet dash every empty cell is (TableEmptyValue,
+ * #7264): a hyphen of its own was darker, with nothing for a screen reader.
+ */
 const getPlaceholder: GetPlaceholderFunction = (
   container: HTMLElement,
 ): Element | null => {
-  return container.querySelector("span.text-gray-400");
+  return container.querySelector(
+    `[data-testid="${TABLE_EMPTY_VALUE_TEST_ID}"]`,
+  );
 };
+
+// What the quiet dash reads as: its mark, and "Not set" for a screen reader.
+const EMPTY_CELL_TEXT: string = `${EMPTY_VALUE_MARK}Not set`;
 
 const requireElement: (
   element: HTMLElement | null | undefined,
@@ -923,13 +934,13 @@ describe("CustomFieldColumns.renderCustomFieldValue", () => {
       renderValue({
         value: true,
         definition: booleanDefinition,
-      }).querySelector("span.bg-green-50"),
+      }).querySelector('[data-tone="success"]'),
     ).not.toBeNull();
     expect(
       renderValue({
         value: false,
         definition: booleanDefinition,
-      }).querySelector("span.bg-gray-50"),
+      }).querySelector('[data-tone="neutral"]'),
     ).not.toBeNull();
   });
 
@@ -1128,7 +1139,7 @@ describe("CustomFieldColumns.renderCustomFieldValue", () => {
 
     expect(getBadgeLabels(container)).toEqual([]);
     expect(getPlaceholder(container)).not.toBeNull();
-    expect(container.textContent).toEqual("-");
+    expect(container.textContent).toEqual(EMPTY_CELL_TEXT);
   });
 
   test("renders the placeholder when every multi-select entry is empty", () => {
@@ -1147,7 +1158,7 @@ describe("CustomFieldColumns.renderCustomFieldValue", () => {
         definition: textDefinition,
       });
 
-      expect(container.textContent).toEqual("-");
+      expect(container.textContent).toEqual(EMPTY_CELL_TEXT);
       expect(getPlaceholder(container)).not.toBeNull();
     }
   });
@@ -1456,7 +1467,7 @@ describe("CustomFieldColumns date custom fields", () => {
       });
 
       expect(container.textContent).toEqual("Aug 17, 14:30");
-      expect(dateOf(container).title).toEqual("Aug 17 2026, 14:30 UTC");
+      expect(dateOf(container).title).toEqual("Aug 17, 2026, 14:30 UTC");
     });
 
     test("writes another year's instant by its day and year, the time under the pointer", () => {
@@ -1466,7 +1477,7 @@ describe("CustomFieldColumns date custom fields", () => {
       });
 
       expect(container.textContent).toEqual("Aug 17, 2025");
-      expect(dateOf(container).title).toEqual("Aug 17 2025, 14:30 UTC");
+      expect(dateOf(container).title).toEqual("Aug 17, 2025, 14:30 UTC");
     });
 
     test("renders the very same stored string differently for Date and DateTime", () => {
@@ -1503,7 +1514,7 @@ describe("CustomFieldColumns date custom fields", () => {
       });
 
       expect(container.textContent).toEqual("Aug 17, 10:30");
-      expect(dateOf(container).title).toEqual("Aug 17 2026, 10:30 EDT");
+      expect(dateOf(container).title).toEqual("Aug 17, 2026, 10:30 EDT");
     });
 
     test("reads an offset-form ISO string as the same instant as the Z form", () => {
@@ -1518,7 +1529,7 @@ describe("CustomFieldColumns date custom fields", () => {
       });
 
       expect(container.textContent).toEqual("Aug 17, 14:30");
-      expect(dateOf(container).title).toEqual("Aug 17 2026, 14:30 UTC");
+      expect(dateOf(container).title).toEqual("Aug 17, 2026, 14:30 UTC");
       expect(dateOf(container).dateTime).toEqual(storedIsoValue);
     });
 
@@ -1553,7 +1564,7 @@ describe("CustomFieldColumns date custom fields", () => {
             definition: definition,
           });
 
-          expect(container.textContent).toEqual("-");
+          expect(container.textContent).toEqual(EMPTY_CELL_TEXT);
           expect(getPlaceholder(container)).not.toBeNull();
         }
       }
@@ -1699,7 +1710,7 @@ describe("CustomFieldColumns date custom fields", () => {
       );
 
       expect(cell.textContent).toEqual("Aug 17, 14:30");
-      expect(dateOf(cell).title).toEqual("Aug 17 2026, 14:30 UTC");
+      expect(dateOf(cell).title).toEqual("Aug 17, 2026, 14:30 UTC");
     });
 
     test("renders the placeholder for a row with no date stored", () => {

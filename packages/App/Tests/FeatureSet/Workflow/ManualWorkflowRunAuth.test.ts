@@ -91,23 +91,19 @@ const mockRoutes: Array<MockRoute> = [];
 
 type RegisterRouteFunction = (
   method: string,
-) => (
-  uri: string,
-  middleware: RouterFunction,
-  handlerFunction: RouterFunction,
-) => void;
+) => (uri: string, ...functions: Array<RouterFunction>) => void;
 
 const registerRoute: RegisterRouteFunction = (method: string) => {
-  return (
-    uri: string,
-    middleware: RouterFunction,
-    handlerFunction: RouterFunction,
-  ): void => {
+  /*
+   * The user middleware first and the handler last; between them, only a
+   * refusal while a product is switched off on the server (#7479, #9489).
+   */
+  return (uri: string, ...functions: Array<RouterFunction>): void => {
     mockRoutes.push({
       method: method.toUpperCase(),
-      uri,
-      middleware,
-      handlerFunction,
+      uri: uri,
+      middleware: functions[0]!,
+      handlerFunction: functions[functions.length - 1]!,
     });
   };
 };
@@ -615,7 +611,7 @@ describe("POST /workflow/manual/run/:workflowId requires an authorized member of
      * sending their own tenant header while pointing the path at project B's
      * workflow id.
      */
-    test("rejects a project owner of one project targeting another project's workflow", async () => {
+    test("rejects a Project Owner of one project targeting another project's workflow", async () => {
       mockProps(
         buildUserProps({
           projectId: callerProjectId,
@@ -693,7 +689,12 @@ describe("POST /workflow/manual/run/:workflowId requires an authorized member of
       };
 
       expect(readArgs.id.toString()).toBe(workflowId.toString());
-      expect(readArgs.select).toEqual({ projectId: true });
+      // Its project, and what it runs as, which decides who may run it (#9695).
+      expect(readArgs.select).toEqual({
+        projectId: true,
+        runAs: true,
+        runAsCustomRoleId: true,
+      });
       expect(readArgs.props["isRoot"]).toBe(true);
     });
 

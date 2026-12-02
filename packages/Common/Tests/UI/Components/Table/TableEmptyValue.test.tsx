@@ -70,6 +70,21 @@ describe("the dash", () => {
     ).toHaveTextContent("No labels attached.");
   });
 
+  test.each(
+    DASH_PLACEHOLDERS.map((dash: string): [string] => {
+      return [dash];
+    }),
+  )(
+    "a dash for words ('%s') says 'Not set', not the dash, to a screen reader (#7264)",
+    (dash: string) => {
+      render(<TableEmptyValue screenReaderText={` ${dash} `} />);
+
+      expect(
+        screen.getByTestId(TABLE_EMPTY_VALUE_TEST_ID).querySelector(".sr-only"),
+      ).toHaveTextContent("Not set");
+    },
+  );
+
   test("blank words fall back to 'Not set'", () => {
     render(<TableEmptyValue screenReaderText="   " />);
 
@@ -84,7 +99,13 @@ describe("the dash", () => {
     expect(screen.getByTestId(TABLE_EMPTY_VALUE_TEST_ID).className).toBe(
       TABLE_EMPTY_VALUE_CLASS_NAME,
     );
+    /*
+     * relative: the sr-only words (position: absolute) stay in the dash's
+     * box. Placed against the page, they reached past a table scrolling
+     * sideways in its card, and a phone's page scrolled sideways with them.
+     */
     expect(TABLE_EMPTY_VALUE_CLASS_NAME.split(" ")).toEqual([
+      "relative",
       "text-sm",
       "leading-6",
       "text-gray-400",

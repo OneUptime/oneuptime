@@ -89,12 +89,15 @@ import DashboardCanvas, {
   DASHBOARD_BOARD_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index";
 import {
-  PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES,
+  isWidgetDrawnHere,
   setPublicDashboardContext,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
-import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import DashboardComponentType, {
+  DataSourceComponentTypes,
+} from "../../../Types/Dashboard/DashboardComponentType";
+import { PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES } from "../../../Types/Dashboard/PublicDashboardServedSettings";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
@@ -212,7 +215,7 @@ const CONFIG: DashboardViewConfig = {
   ],
 };
 
-function renderBoard(): void {
+async function renderBoard(): Promise<void> {
   render(
     <DashboardCanvas
       dashboardViewConfig={CONFIG}
@@ -226,6 +229,15 @@ function renderBoard(): void {
       dashboardStartAndEndDate={{ range: TimeRange.PAST_ONE_HOUR }}
     />,
   );
+
+  /*
+   * The log, trace and security widgets are files of their own, which the
+   * board loads the first time it draws one (LazyDashboardWidget): each is
+   * drawn once its file has arrived.
+   */
+  for (const id of Object.values(ID)) {
+    await screen.findByTestId(`widget-${id}`);
+  }
 }
 
 function heightOf(key: string): number {
@@ -273,21 +285,15 @@ describe("a phone's public dashboard: a widget it cannot draw takes the room of 
     });
   });
 
-  test("the log, trace, security and Data Source widgets, which say they are not available there, take two rows - not a chart's 400px, not their own five", () => {
-    renderBoard();
+  test("the log, trace and security widgets, which say they are not available there, take two rows - not a chart's 400px, not their own five", async () => {
+    await renderBoard();
 
     expect(screen.getByTestId(DASHBOARD_BOARD_TEST_ID)).toHaveAttribute(
       "data-arrangement",
       DashboardBoardArrangement.Stacked,
     );
 
-    for (const key of [
-      "logs",
-      "traces",
-      "dataSource",
-      "traceTable",
-      "securityEvents",
-    ]) {
+    for (const key of ["logs", "traces", "traceTable", "securityEvents"]) {
       expect([key, heightOf(key)]).toEqual([key, TWO_ROWS]);
       expect([key, wrapperHeight(key)]).toEqual([key, `${TWO_ROWS}px`]);
     }
@@ -308,19 +314,22 @@ describe("a phone's public dashboard: a widget it cannot draw takes the room of 
     }
   });
 
-  test("a metric chart, which a public dashboard draws, keeps a chart's 400px", () => {
-    renderBoard();
+  test("a metric chart and a PromQL chart, which a public dashboard draws, keep a chart's 400px", async () => {
+    await renderBoard();
 
     expect(heightOf("metrics")).toBe(400);
     expect(wrapperHeight("metrics")).toBe("400px");
+    // A Data Source chart of this project's metrics is drawn (issue #10226).
+    expect(heightOf("dataSource")).toBe(400);
+    expect(wrapperHeight("dataSource")).toBe("400px");
     // A widget that is no chart is as tall as its rows, as ever.
     expect(heightOf("title")).toBe(70);
   });
 });
 
 describe("inside OneUptime, where every widget is drawn", () => {
-  test("every chart keeps a chart's 400px on a phone, and a table or a list its rows", () => {
-    renderBoard();
+  test("every chart keeps a chart's 400px on a phone, and a table or a list its rows", async () => {
+    await renderBoard();
 
     for (const key of ["metrics", "logs", "traces", "dataSource"]) {
       expect(heightOf(key)).toBe(400);
@@ -328,6 +337,51 @@ describe("inside OneUptime, where every widget is drawn", () => {
 
     for (const key of ["traceTable", "securityEvents"]) {
       expect(heightOf(key)).toBe(FIVE_ROWS);
+    }
+  });
+});
+
+/*
+ * The widgets the board lays out as the words they are: those a public
+ * dashboard cannot draw - the list the page shares with the server, which
+ * serves them their title only (issue #6338). The Data Source widgets are
+ * drawn: the server serves only those of this project's metrics, whose
+ * data its PromQL route reads (issue #10226), and leaves the rest out.
+ */
+const PUBLIC_PLACEHOLDER_TYPES: ReadonlyArray<DashboardComponentType> = [
+  ...PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES,
+];
+
+describe("which widgets the board lays out as a placeholder", () => {
+  test("on a public dashboard: those it cannot draw, and no other - not the Data Source widgets", () => {
+    setPublicDashboardContext({
+      dashboardId: new ObjectID("66666666-6666-4666-8666-666666666660"),
+      apiUrl: URL.fromString("https://oneuptime.example/public-dashboard-api"),
+      postJSON: async () => {
+        throw new Error("No read in this test.");
+      },
+      apiClient: API,
+    });
+
+    for (const componentType of Object.values(DashboardComponentType)) {
+      expect([componentType, isWidgetDrawnHere(componentType)]).toEqual([
+        componentType,
+        !PUBLIC_PLACEHOLDER_TYPES.includes(componentType),
+      ]);
+    }
+
+    // Matched exactly, as every board matches a type.
+    for (const notAType of [" LogChart ", "logchart", "", undefined]) {
+      expect([notAType, isWidgetDrawnHere(notAType)]).toEqual([notAType, true]);
+    }
+  });
+
+  test("inside OneUptime: every widget", () => {
+    for (const componentType of Object.values(DashboardComponentType)) {
+      expect([componentType, isWidgetDrawnHere(componentType)]).toEqual([
+        componentType,
+        true,
+      ]);
     }
   });
 });
@@ -358,6 +412,34 @@ describe("the widgets a public dashboard cannot draw", () => {
   const REGISTRY_ENTRY: RegExp = /\[DashboardComponentType\.(\w+)\]:\s*(\w+),/g;
   // `import DashboardLogChartComponent from "./DashboardLogChartComponent";`
   const WIDGET_IMPORT: RegExp = /^import (\w+) from "\.\/(\w+)";$/gm;
+  /*
+   * A widget the board loads the first time it draws one
+   * (LazyDashboardWidget): `const DashboardLogChartComponent: ... =
+   * lazyDashboardWidget({ ... import("./DashboardLogChartComponent") ...`.
+   */
+  const LAZY_WIDGET: RegExp =
+    /^const (\w+): ComponentType<any> =\s*lazyDashboardWidget\(\s*\{[\s\S]*?import\("\.\/(\w+)"\)/gm;
+
+  function readRegistry(): string {
+    return fs.readFileSync(
+      path.join(COMPONENTS_DIR, "DashboardBaseComponent.tsx"),
+      "utf8",
+    );
+  }
+
+  // The widget each identifier the registry names is drawn by, lazily or not.
+  function widgetFileByIdentifier(registry: string): Map<string, string> {
+    const fileByIdentifier: Map<string, string> = new Map<string, string>();
+
+    for (const match of [
+      ...registry.matchAll(WIDGET_IMPORT),
+      ...registry.matchAll(LAZY_WIDGET),
+    ]) {
+      fileByIdentifier.set(match[1]!, `${match[2]!}.tsx`);
+    }
+
+    return fileByIdentifier;
+  }
 
   // What a widget that declines on a public dashboard writes or draws there.
   const NOT_AVAILABLE_HERE: string = "not available on public dashboards";
@@ -372,16 +454,19 @@ describe("the widgets a public dashboard cannot draw", () => {
     "DataSourceWidgetPlaceholder.tsx";
   const LIST_BASE_FILE: string = "DashboardResourceListBase.tsx";
 
-  function widgetSourcesByType(): Map<string, string> {
-    const registry: string = fs.readFileSync(
-      path.join(COMPONENTS_DIR, "DashboardBaseComponent.tsx"),
-      "utf8",
-    );
-    const fileByIdentifier: Map<string, string> = new Map<string, string>();
+  /*
+   * The Funnel and User Retention widgets (issue #6630) say it through the
+   * frame they share: a widget drawn in ProductAnalyticsWidgetFrame is read
+   * with the frame's source, whose words and placeholder it draws.
+   */
+  const PRODUCT_ANALYTICS_FRAME: string = "<ProductAnalyticsWidgetFrame";
+  const PRODUCT_ANALYTICS_FRAME_FILE: string =
+    "DashboardProductAnalyticsWidget.tsx";
 
-    for (const match of registry.matchAll(WIDGET_IMPORT)) {
-      fileByIdentifier.set(match[1]!, `${match[2]!}.tsx`);
-    }
+  function widgetSourcesByType(): Map<string, string> {
+    const registry: string = readRegistry();
+    const fileByIdentifier: Map<string, string> =
+      widgetFileByIdentifier(registry);
 
     const sources: Map<string, string> = new Map<string, string>();
 
@@ -389,9 +474,20 @@ describe("the widgets a public dashboard cannot draw", () => {
       const file: string | undefined = fileByIdentifier.get(match[2]!);
 
       if (file) {
+        const source: string = fs.readFileSync(
+          path.join(COMPONENTS_DIR, file),
+          "utf8",
+        );
+
         sources.set(
           match[1]!,
-          fs.readFileSync(path.join(COMPONENTS_DIR, file), "utf8"),
+          source.includes(PRODUCT_ANALYTICS_FRAME)
+            ? `${source}
+${fs.readFileSync(
+  path.join(COMPONENTS_DIR, PRODUCT_ANALYTICS_FRAME_FILE),
+  "utf8",
+)}`
+            : source,
         );
       }
     }
@@ -414,10 +510,60 @@ describe("the widgets a public dashboard cannot draw", () => {
     }
   });
 
+  /*
+   * There, each only says under its title that it is not available, so its
+   * code - and the models it reads - is loaded the first time a board draws
+   * one, not before every public dashboard draws
+   * (packages/Common/Scripts/first-load-budgets.js).
+   */
+  test("each widget the board names is a file of its own, loaded the first time a board draws one", () => {
+    const registry: string = readRegistry();
+    const lazyFileByIdentifier: Map<string, string> = new Map<string, string>(
+      Array.from(registry.matchAll(LAZY_WIDGET)).map(
+        (match: RegExpMatchArray): [string, string] => {
+          return [match[1]!, match[2]!];
+        },
+      ),
+    );
+    const staticallyImported: Set<string> = new Set<string>(
+      Array.from(registry.matchAll(WIDGET_IMPORT)).map(
+        (match: RegExpMatchArray): string => {
+          return match[2]!;
+        },
+      ),
+    );
+    const identifierByType: Map<string, string> = new Map<string, string>(
+      Array.from(registry.matchAll(REGISTRY_ENTRY)).map(
+        (match: RegExpMatchArray): [string, string] => {
+          return [match[1]!, match[2]!];
+        },
+      ),
+    );
+
+    for (const componentType of PUBLIC_PLACEHOLDER_TYPES) {
+      const lazyFile: string | undefined = lazyFileByIdentifier.get(
+        identifierByType.get(componentType) || "",
+      );
+
+      expect({
+        componentType,
+        isLoadedWhenDrawn: Boolean(lazyFile),
+        // Nor does a static import bring its module in after all.
+        isImportedStatically: Boolean(
+          lazyFile && staticallyImported.has(lazyFile),
+        ),
+      }).toEqual({
+        componentType,
+        isLoadedWhenDrawn: true,
+        isImportedStatically: false,
+      });
+    }
+  });
+
   test("each widget the board names declines on a public dashboard, saying so in its place", () => {
     const sources: Map<string, string> = widgetSourcesByType();
 
-    for (const componentType of PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES) {
+    for (const componentType of PUBLIC_PLACEHOLDER_TYPES) {
       expect({
         componentType,
         declines: declinesOnPublicDashboards(sources.get(componentType)!),
@@ -428,7 +574,7 @@ describe("the widgets a public dashboard cannot draw", () => {
   test("and says so with the one placeholder, as the Data Source widgets and the lists do", () => {
     const sources: Map<string, string> = widgetSourcesByType();
 
-    for (const componentType of PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES) {
+    for (const componentType of PUBLIC_PLACEHOLDER_TYPES) {
       const source: string = sources.get(componentType)!;
       const saysItWithThePlaceholder: boolean =
         source.includes(PLACEHOLDER) ||
@@ -441,7 +587,11 @@ describe("the widgets a public dashboard cannot draw", () => {
       });
     }
 
-    for (const file of [DATA_SOURCE_PLACEHOLDER_FILE, LIST_BASE_FILE]) {
+    for (const file of [
+      DATA_SOURCE_PLACEHOLDER_FILE,
+      LIST_BASE_FILE,
+      PRODUCT_ANALYTICS_FRAME_FILE,
+    ]) {
       expect([
         file,
         fs
@@ -456,7 +606,10 @@ describe("the widgets a public dashboard cannot draw", () => {
 
     for (const [componentType, source] of sources) {
       if (
-        PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES.includes(
+        PUBLIC_PLACEHOLDER_TYPES.includes(
+          componentType as DashboardComponentType,
+        ) ||
+        DataSourceComponentTypes.includes(
           componentType as DashboardComponentType,
         )
       ) {
@@ -467,6 +620,33 @@ describe("the widgets a public dashboard cannot draw", () => {
         componentType,
         declines: declinesOnPublicDashboards(source),
       }).toEqual({ componentType, declines: false });
+    }
+  });
+
+  /*
+   * A Data Source widget is drawn there from what it is served (issue
+   * #10226), through the public PromQL route; it keeps the placeholder
+   * only for a widget it is served no query of, which the server never
+   * sends.
+   */
+  test("a Data Source widget reads its served queries through the public route, and declines only with none", () => {
+    const sources: Map<string, string> = widgetSourcesByType();
+    const READS_THE_PUBLIC_ROUTE: RegExp = /fetchPublic(TimeSeries|Table)\(/;
+    const DECLINES_WITH_NOTHING_TO_RUN: RegExp =
+      /isPublicDashboard\(\) && (!isConfigured|queryConfigs\.length === 0)\)/;
+
+    for (const componentType of DataSourceComponentTypes) {
+      const source: string = sources.get(componentType)!;
+
+      expect({
+        componentType,
+        readsThePublicRoute: READS_THE_PUBLIC_ROUTE.test(source),
+        declinesOnlyWithNothingToRun: DECLINES_WITH_NOTHING_TO_RUN.test(source),
+      }).toEqual({
+        componentType,
+        readsThePublicRoute: true,
+        declinesOnlyWithNothingToRun: true,
+      });
     }
   });
 });

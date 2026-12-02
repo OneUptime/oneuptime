@@ -22,6 +22,8 @@ import {
 import { getMobileAppServerUrl } from "../../../../App/FeatureSet/Dashboard/src/Utils/MobileAppServerUrl";
 import { isRightToLeftLanguage } from "../../../Types/ReadingDirection";
 import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 /*
  * The push devices card's critical alerts in every language the Dashboard
@@ -41,24 +43,7 @@ const LOCALES_DIR: string = path.resolve(
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // The placeholders that draw one of the app's own labels.
 const APP_LABEL_PLACEHOLDER: RegExp =
@@ -85,7 +70,12 @@ for (const language of LANGUAGES) {
 
 // The locale's sentence, with the app's labels where the dialog puts them.
 function expectedStep(language: string, template: string): string {
-  const sentence: string = LOCALES[language]![template] || template;
+  const worded: string | undefined = LOCALES[language]![template];
+  // As the page draws it: French's guillemets kept with their words.
+  const sentence: string =
+    worded && worded !== template
+      ? withNoBreakSpaces(worded, template, language)
+      : worded || template;
 
   return sentence
     .split("{{app}}")

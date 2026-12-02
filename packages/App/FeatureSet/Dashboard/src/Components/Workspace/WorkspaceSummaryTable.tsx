@@ -2,22 +2,30 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import Label from "Common/Models/DatabaseModels/Label";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   Fragment,
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useEffect,
   useMemo,
+  useRef,
 } from "react";
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
 } from "Common/Types/Workspace/WorkspaceType";
+import {
+  WORKSPACE_SUMMARY_TYPE_COPY,
+  WorkspaceSummaryTypeCopy,
+} from "./WorkspaceSummaryCopy";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import Toast from "Common/UI/Utils/Toast";
 import WorkspaceNotificationSummary from "Common/Models/DatabaseModels/WorkspaceNotificationSummary";
 import WorkspaceNotificationSummaryType from "Common/Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryType";
 import WorkspaceNotificationSummaryItem from "Common/Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryItem";
@@ -27,10 +35,34 @@ import NotificationRuleCondition, {
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
 import NotificationRuleConditions from "./NotificationRuleForm/NotificationRuleConditions";
-import { NOTIFICATION_RULE_CONDITIONS_TITLES } from "./NotificationRuleForm/NotificationRuleCopy";
+import {
+  EXISTING_CHANNELS_MATTERMOST_TEAM_DESCRIPTION,
+  EXISTING_CHANNELS_TEAM_DESCRIPTION,
+  getMattermostTeamOptions,
+  getMattermostTeamsNotJoined,
+  MATTERMOST_TEAM_PLACEHOLDER,
+  MATTERMOST_TEAM_TITLE,
+  MattermostRuleTeams,
+  NOTIFICATION_RULE_CONDITIONS_TITLES,
+  TEAM_PLACEHOLDER,
+  TEAM_TITLE,
+} from "./NotificationRuleForm/NotificationRuleCopy";
+import {
+  fetchMicrosoftTeamsSummaryTeams,
+  getKeptMicrosoftTeamsTeam,
+  getMicrosoftTeamsTeamOptions,
+  isMicrosoftTeamsTeamPickerShown,
+  MicrosoftTeamsSummaryTeams,
+} from "./WorkspaceSummaryTeamsTeam";
+import { fetchMattermostRuleTeams } from "../Mattermost/MattermostTeamsCard";
+import { MattermostConnectionTeam } from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import { isFilterConditionNeeded } from "Common/Types/Filter/FilterConditionUtil";
 import WorkspaceSummaryScheduleUtil from "Common/Utils/Workspace/WorkspaceSummarySchedule";
+import WorkspaceSummarySetup, {
+  MAX_LOOKBACK_DAYS,
+  MIN_LOOKBACK_DAYS,
+} from "Common/Utils/Workspace/WorkspaceSummarySetup";
 import WorkspaceSummaryFirstSendPreview from "./WorkspaceSummaryFirstSendPreview";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -56,7 +88,7 @@ import Recurring from "Common/Types/Events/Recurring";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import OneUptimeDate from "Common/Types/Date";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import CheckboxElement from "Common/UI/Components/Checkbox/Checkbox";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -66,6 +98,15 @@ import {
   TestSendLock,
   TestSendTargets,
 } from "../TestSend/TestSendLock";
+import {
+  getWorkspaceSummaryTestChannels,
+  WorkspaceSummaryTestChannel,
+} from "Common/Types/Workspace/NotificationSummary/WorkspaceSummaryTestChannel";
+import WorkspaceSummaryTestFailure, {
+  getChannelsNotPostedIn,
+  getWorkspaceSummaryTestLead,
+  getWorkspaceSummaryTestNextStep,
+} from "./WorkspaceSummaryTestFailure";
 
 export interface ComponentProps {
   workspaceType: WorkspaceType;
@@ -75,12 +116,18 @@ export interface ComponentProps {
 const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
   const [error, setError] = React.useState<string | undefined>(undefined);
 
-  // Dropdown data for filters
-  const [monitors, setMonitors] = React.useState<Array<Monitor>>([]);
-  const [labels, setLabels] = React.useState<Array<Label>>([]);
+  /*
+   * The short lists a condition picks from whole. Its monitors and labels
+   * are searched on the server, and which of an owners condition's picks
+   * are teams is read by their ids (RecordConditionPicker,
+   * useTeamIdsAmong, #10646, #10689): the page read the project's first
+   * 10,000 labels and teams, and a summary's label or team past them read
+   * as gone.
+   */
   const [alertStates, setAlertStates] = React.useState<Array<AlertState>>([]);
   const [alertSeverities, setAlertSeverities] = React.useState<
     Array<AlertSeverity>
@@ -91,6 +138,44 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
   const [incidentStates, setIncidentStates] = React.useState<
     Array<IncidentState>
   >([]);
+
+  /*
+   * A Mattermost project's connection: the teams its bot is a member of,
+   * for a summary to pick the team of its channels from, and those it was
+   * taken out of. Undefined for another workspace, or when it cannot be
+   * read: no picker, as before.
+   */
+  const [mattermostConnection, setMattermostConnection] = React.useState<
+    MattermostRuleTeams | undefined
+  >(undefined);
+
+  /*
+   * A Microsoft Teams project's teams, for a summary to pick the team of
+   * its channels from (WorkspaceSummaryTeamsTeam). Undefined for another
+   * workspace, or when they cannot be listed: the form then asks for the
+   * team's name as text, as it did.
+   */
+  const [microsoftTeamsTeams, setMicrosoftTeamsTeams] =
+    React.useState<MicrosoftTeamsSummaryTeams>(undefined);
+
+  /*
+   * The team the open form's summary held as it was typed: still offered,
+   * and the picker still shown, after another team is picked - changed
+   * and back too - until the form closes, for the next one.
+   */
+  const summaryTeamKeptAsTyped: MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(undefined);
+
+  /*
+   * The teams the bot was taken out of that the open form's summary picks:
+   * still offered, said to be so, while the form is open - changed to
+   * another team and back too - as a notification rule's are. Emptied when
+   * the form closes, for the next one.
+   */
+  const summaryTeamsNotJoined: MutableRefObject<
+    Array<MattermostConnectionTeam>
+  > = useRef<Array<MattermostConnectionTeam>>([]);
 
   // Locked, saying why, for someone who may not send a test (TestSendLock).
   const testSummaryLock: TestSendLock = getTestSendLock(
@@ -106,8 +191,23 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
   const [testSummary, setTestSummary] = React.useState<
     WorkspaceNotificationSummary | undefined
   >(undefined);
-  const [showTestSuccessModal, setShowTestSuccessModal] =
+  /*
+   * What a test that failed came to (Summary Sent is a toast): Test Failed
+   * with what the server said - each channel the summary was not posted
+   * in, and why. A test that failed in one channel may have been posted in
+   * the others, so it is reported, not offered again to send.
+   */
+  const [showTestResultModal, setShowTestResultModal] =
     React.useState<boolean>(false);
+  /*
+   * A failed test's channels, as the test route answers them: listed in
+   * Test Failed, each under why it did not get the test. Empty for a
+   * failure the route says only in words (a summary with no channels, a
+   * network error): the dialog says those words.
+   */
+  const [testChannels, setTestChannels] = React.useState<
+    Array<WorkspaceSummaryTestChannel>
+  >([]);
 
   // The time zones the Timezone field offers: worked out once, not per render.
   const timezoneOptions: Array<DropdownOption> =
@@ -141,30 +241,23 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
       setIsLoading(true);
       setError(undefined);
 
-      const monitorsResult: ListResult<Monitor> = await ModelAPI.getList({
-        modelType: Monitor,
-        query: { projectId: ProjectUtil.getCurrentProjectId()! },
-        select: { name: true, _id: true },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        sort: { name: SortOrder.Ascending },
-      });
-      setMonitors(monitorsResult.data);
-
-      const labelsResult: ListResult<Label> = await ModelAPI.getList({
-        modelType: Label,
-        query: { projectId: ProjectUtil.getCurrentProjectId()! },
-        select: { name: true, _id: true, color: true },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        sort: { name: SortOrder.Ascending },
-      });
-      setLabels(labelsResult.data);
-
+      /*
+       * Each list of values a condition picks from is read with whether each
+       * value is archived: a picker leaves an archived one out for a new
+       * pick, and marks one a summary holds already (#7582). Monitors,
+       * labels and teams are not read here: a condition searches the server
+       * for them and names the ones it holds by their ids (#10646, #10689).
+       */
       const alertStatesResult: ListResult<AlertState> = await ModelAPI.getList({
         modelType: AlertState,
         query: { projectId: ProjectUtil.getCurrentProjectId()! },
-        select: { name: true, _id: true, color: true, order: true },
+        select: {
+          name: true,
+          _id: true,
+          color: true,
+          order: true,
+          isArchived: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         sort: {
@@ -176,7 +269,13 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
       const alertSevResult: ListResult<AlertSeverity> = await ModelAPI.getList({
         modelType: AlertSeverity,
         query: { projectId: ProjectUtil.getCurrentProjectId()! },
-        select: { name: true, _id: true, color: true, order: true },
+        select: {
+          name: true,
+          _id: true,
+          color: true,
+          order: true,
+          isArchived: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         sort: {
@@ -189,7 +288,13 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
         {
           modelType: IncidentSeverity,
           query: { projectId: ProjectUtil.getCurrentProjectId()! },
-          select: { name: true, _id: true, color: true, order: true },
+          select: {
+            name: true,
+            _id: true,
+            color: true,
+            order: true,
+            isArchived: true,
+          },
           skip: 0,
           limit: LIMIT_PER_PROJECT,
           sort: {
@@ -203,7 +308,13 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
         {
           modelType: IncidentState,
           query: { projectId: ProjectUtil.getCurrentProjectId()! },
-          select: { name: true, _id: true, color: true, order: true },
+          select: {
+            name: true,
+            _id: true,
+            color: true,
+            order: true,
+            isArchived: true,
+          },
           skip: 0,
           limit: LIMIT_PER_PROJECT,
           sort: {
@@ -212,6 +323,16 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
         },
       );
       setIncidentStates(incStatesResult.data);
+
+      // A Mattermost summary picks the team of its channels among the bot's.
+      if (props.workspaceType === WorkspaceType.Mattermost) {
+        setMattermostConnection(await fetchMattermostRuleTeams());
+      }
+
+      // A Microsoft Teams summary picks its team among the connection's.
+      if (props.workspaceType === WorkspaceType.MicrosoftTeams) {
+        setMicrosoftTeamsTeams(await fetchMicrosoftTeamsSummaryTeams());
+      }
     } catch (err) {
       setError(API.getFriendlyErrorMessage(err as Exception));
     }
@@ -225,7 +346,7 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -240,6 +361,7 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
     try {
       setIsTestLoading(true);
       setTestError(undefined);
+      setTestChannels([]);
 
       const response: HTTPResponse<EmptyResponseData> | HTTPErrorResponse =
         await API.post({
@@ -250,27 +372,65 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
           headers: ModelAPI.getCommonHeaders(),
         });
 
-      if (response.isSuccess()) {
-        setIsTestLoading(false);
-        setShowTestModal(false);
-        setShowTestSuccessModal(true);
-      }
-
       if (response instanceof HTTPErrorResponse) {
         throw response;
       }
 
       setIsTestLoading(false);
+
+      if (response.isSuccess()) {
+        setShowTestModal(false);
+        setTestSummary(undefined);
+        /*
+         * Said in the corner: Summary Sent was a dialog to click away
+         * (#9120). Test Failed stays a dialog, to be read.
+         */
+        Toast.success(
+          translator.translateText("Summary Sent") || "Summary Sent",
+          {
+            description: translator.translateTemplate(
+              "The test summary was sent successfully. Check your {{workspace}} channel to see how it looks.",
+              { workspace: workspaceName },
+            ),
+          },
+        );
+      }
     } catch (err) {
+      setTestChannels(
+        err instanceof HTTPErrorResponse
+          ? getWorkspaceSummaryTestChannels(err.jsonData)
+          : [],
+      );
       setTestError(API.getFriendlyErrorMessage(err as Exception));
       setIsTestLoading(false);
+      setShowTestModal(false);
+      setShowTestResultModal(true);
     }
   };
+
+  /*
+   * Test Failed's red line: how many channels did not get the test, in the
+   * reader's language, when the route said which - else its own words.
+   * Summary Sent has none.
+   */
+  const testFailureLead: string | undefined = testError
+    ? getWorkspaceSummaryTestLead(translator, testChannels) || testError
+    : undefined;
+  const hasTestChannelsNotPostedIn: boolean =
+    getChannelsNotPostedIn(testChannels).length > 0;
 
   const allSummaryItems: Array<WorkspaceNotificationSummaryItem> =
     Object.values(WorkspaceNotificationSummaryItem);
 
   const typeLabel: string = props.summaryType;
+
+  // This kind's sentences, each worded whole (WorkspaceSummaryCopy).
+  const copy: WorkspaceSummaryTypeCopy =
+    WORKSPACE_SUMMARY_TYPE_COPY[props.summaryType];
+
+  const workspaceName: string = getWorkspaceTypeDisplayName(
+    props.workspaceType,
+  );
 
   return (
     <Fragment>
@@ -307,20 +467,28 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             },
           },
         ]}
-        singularName={`${typeLabel} Summary`}
-        pluralName={`${typeLabel} Summaries`}
+        singularName={copy.singularName}
+        pluralName={copy.pluralName}
         id={`workspace-summary-table-${props.summaryType}`}
         name={`${typeLabel} Workspace Summaries`}
         isDeleteable={true}
         isEditable={true}
         createEditModalWidth={ModalWidth.Large}
+        onCreateEditModalClose={() => {
+          summaryTeamsNotJoined.current = [];
+          summaryTeamKeptAsTyped.current = undefined;
+        }}
         isCreateable={true}
         cardProps={{
-          title: `${typeLabel} Summary - ${getWorkspaceTypeDisplayName(props.workspaceType)}`,
-          description: `Set up recurring ${typeLabel.toLowerCase()} summary reports posted to ${getWorkspaceTypeDisplayName(props.workspaceType)}. Each summary includes stats like total count, MTTA/MTTR, severity breakdown, and a list of ${typeLabel.toLowerCase()}s with links.`,
+          title: translator.translateTemplate(copy.cardTitle, {
+            workspace: workspaceName,
+          }),
+          description: translator.translateTemplate(copy.cardDescription, {
+            workspace: workspaceName,
+          }),
         }}
         showAs={ShowAs.List}
-        noItemsMessage={`No ${typeLabel.toLowerCase()} summary rules configured yet. Create one to start receiving periodic reports.`}
+        noItemsMessage={translator.translateTemplate(copy.noItemsMessage)}
         /*
          * A new summary goes out every week, as its other defaults - the
          * last 7 days, a "Weekly ... Summary" - already assumed, so it can
@@ -363,16 +531,11 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
               });
           }
 
-          // Parse channel names from comma-separated string
-          if (values.channelNames && typeof values.channelNames === "string") {
-            values.channelNames = (values.channelNames as unknown as string)
-              .split(",")
-              .map((name: string) => {
-                return name.trim();
-              })
-              .filter((name: string) => {
-                return name.length > 0;
-              });
+          // The channel names typed, comma-separated, as the list they name.
+          if (values.channelNames) {
+            values.channelNames = WorkspaceSummarySetup.readChannelNames(
+              values.channelNames,
+            );
           }
 
           // Default to "All" if none selected
@@ -420,6 +583,30 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
 
           return Promise.resolve(values);
         }}
+        /*
+         * An edit saves what a create does. Channel Names edited in its
+         * text box went to the server as the text typed, "#ops, #alerts",
+         * saved as it was, and the summary was then posted in a channel
+         * per letter; it is the list it names. With nothing to include
+         * picked, it includes everything, as a new summary does - one
+         * saved with nothing could never be sent (#7116).
+         */
+        onBeforeUpdate={(values: WorkspaceNotificationSummary) => {
+          if (values.channelNames !== undefined) {
+            values.channelNames = WorkspaceSummarySetup.readChannelNames(
+              values.channelNames,
+            );
+          }
+
+          if (
+            Array.isArray(values.summaryItems) &&
+            values.summaryItems.length === 0
+          ) {
+            values.summaryItems = [WorkspaceNotificationSummaryItem.All];
+          }
+
+          return Promise.resolve(values);
+        }}
         formFields={[
           {
             field: {
@@ -429,7 +616,8 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             fieldType: FormFieldSchemaType.Text,
             required: true,
             stepId: "basic",
-            placeholder: `Weekly ${typeLabel} Summary`,
+            // In English: the form's control looks it up, once (#7682).
+            placeholder: copy.namePlaceholder,
             validation: {
               minLength: 2,
             },
@@ -442,7 +630,7 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             title: "Description",
             fieldType: FormFieldSchemaType.LongText,
             required: false,
-            placeholder: `e.g., Weekly ${typeLabel.toLowerCase()} summary for the engineering team.`,
+            placeholder: copy.descriptionPlaceholder,
           },
           {
             field: {
@@ -450,12 +638,144 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             },
             stepId: "basic",
             title: "Channel Names",
-            description: `Enter one or more ${getWorkspaceTypeDisplayName(props.workspaceType)} channel names (comma-separated) where the summary will be posted.`,
+            description: translator.translateTemplate(
+              "Enter one or more {{workspace}} channel names (comma-separated) where the summary will be posted.",
+              { workspace: workspaceName },
+            ),
             fieldType: FormFieldSchemaType.Text,
             required: true,
             placeholder: "#incidents-summary, #engineering",
           },
-          ...(props.workspaceType === WorkspaceType.MicrosoftTeams
+          /*
+           * Mattermost, whose bot is a member of two or more teams - or a
+           * summary that picks a team the bot was taken out of: the team its
+           * channels are in, as a notification rule picks it. Left empty,
+           * they are looked for in the default team first, then in the
+           * bot's other teams. Kept as the team's id in teamName, which the
+           * summary hands Mattermost as the team of its channels
+           * (WorkspaceNotificationSummaryService).
+           */
+          ...(props.workspaceType === WorkspaceType.Mattermost &&
+          mattermostConnection
+            ? [
+                {
+                  field: {
+                    teamName: true,
+                  },
+                  stepId: "basic",
+                  title: MATTERMOST_TEAM_TITLE,
+                  description: EXISTING_CHANNELS_MATTERMOST_TEAM_DESCRIPTION,
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  required: false,
+                  placeholder: MATTERMOST_TEAM_PLACEHOLDER,
+                  dropdownOptions: getMattermostTeamOptions({
+                    connection: mattermostConnection,
+                    teams: mattermostConnection.teams,
+                    notJoined: [],
+                    translator: translator,
+                  }),
+                  fetchDropdownOptions: async (
+                    values: FormValues<WorkspaceNotificationSummary>,
+                  ): Promise<Array<DropdownOption>> => {
+                    /*
+                     * Run each time the step opens, on the form's values: a
+                     * pick of a team the bot left is kept till the form closes.
+                     */
+                    for (const team of getMattermostTeamsNotJoined({
+                      connection: mattermostConnection,
+                      teamIds: [
+                        typeof values.teamName === "string"
+                          ? values.teamName
+                          : undefined,
+                      ],
+                    })) {
+                      if (
+                        !summaryTeamsNotJoined.current.some(
+                          (kept: MattermostConnectionTeam): boolean => {
+                            return kept.id === team.id;
+                          },
+                        )
+                      ) {
+                        summaryTeamsNotJoined.current = [
+                          ...summaryTeamsNotJoined.current,
+                          team,
+                        ];
+                      }
+                    }
+
+                    return getMattermostTeamOptions({
+                      connection: mattermostConnection,
+                      teams: mattermostConnection.teams,
+                      notJoined: summaryTeamsNotJoined.current,
+                      translator: translator,
+                    });
+                  },
+                  showIf: (): boolean => {
+                    return (
+                      mattermostConnection.teams.length > 1 ||
+                      summaryTeamsNotJoined.current.length > 0
+                    );
+                  },
+                },
+              ]
+            : []),
+          /*
+           * Microsoft Teams: the team its channels are in, picked from the
+           * connection's teams and kept as the team's id in teamName
+           * (WorkspaceSummaryTeamsTeam) - a typed name could be typed
+           * wrong, found out only from Send Test Now or the logs (#7118).
+           * One team needs no pick; a summary that holds a name typed
+           * before keeps it, offered as typed, until a team is picked.
+           * When the teams cannot be listed, the name is typed, as before.
+           */
+          ...(props.workspaceType === WorkspaceType.MicrosoftTeams &&
+          microsoftTeamsTeams
+            ? [
+                {
+                  field: {
+                    teamName: true,
+                  },
+                  stepId: "basic",
+                  title: TEAM_TITLE,
+                  description: EXISTING_CHANNELS_TEAM_DESCRIPTION,
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  required: false,
+                  placeholder: TEAM_PLACEHOLDER,
+                  dropdownOptions: getMicrosoftTeamsTeamOptions({
+                    teams: microsoftTeamsTeams,
+                    keptTeam: undefined,
+                    translator: translator,
+                  }),
+                  fetchDropdownOptions: async (
+                    values: FormValues<WorkspaceNotificationSummary>,
+                  ): Promise<Array<DropdownOption>> => {
+                    // Run each time the step opens, on the form's values.
+                    summaryTeamKeptAsTyped.current = getKeptMicrosoftTeamsTeam({
+                      teams: microsoftTeamsTeams,
+                      value: values.teamName,
+                      kept: summaryTeamKeptAsTyped.current,
+                    });
+
+                    return getMicrosoftTeamsTeamOptions({
+                      teams: microsoftTeamsTeams,
+                      keptTeam: summaryTeamKeptAsTyped.current,
+                      translator: translator,
+                    });
+                  },
+                  showIf: (
+                    values: FormValues<WorkspaceNotificationSummary>,
+                  ): boolean => {
+                    return isMicrosoftTeamsTeamPickerShown({
+                      teams: microsoftTeamsTeams,
+                      value: values.teamName,
+                      kept: summaryTeamKeptAsTyped.current,
+                    });
+                  },
+                },
+              ]
+            : []),
+          ...(props.workspaceType === WorkspaceType.MicrosoftTeams &&
+          !microsoftTeamsTeams
             ? [
                 {
                   field: {
@@ -586,6 +906,15 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
              * until a number was typed.
              */
             defaultValue: 7,
+            /*
+             * 1 to 365 days, as the server holds every write to
+             * (WorkspaceSummarySetup): it took 0, which the server refused
+             * by the column's name, and -5, which it saved.
+             */
+            validation: {
+              minValue: MIN_LOOKBACK_DAYS,
+              maxValue: MAX_LOOKBACK_DAYS,
+            },
           },
           {
             field: {
@@ -726,14 +1055,16 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
               return (
                 <NotificationRuleConditions
                   eventType={eventType}
-                  monitors={monitors}
-                  labels={labels}
                   alertStates={alertStates}
                   alertSeverities={alertSeverities}
                   incidentSeverities={incidentSeverities}
                   incidentStates={incidentStates}
                   scheduledMaintenanceStates={[]}
                   monitorStatus={[]}
+                  // "And" or "Or" between the conditions, as Match Condition says.
+                  filterCondition={
+                    value.filterCondition as FilterCondition | undefined
+                  }
                   onChange={(conditions: Array<NotificationRuleCondition>) => {
                     if (elementProps.onChange) {
                       elementProps.onChange(conditions);
@@ -866,7 +1197,6 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             field: {
               sendFirstReportAt: true,
             },
-            noValueMessage: "-",
             title: "First Report",
             type: FieldType.DateTime,
           },
@@ -876,8 +1206,18 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             },
             title: "Lookback",
             type: FieldType.Element,
+            // The days the summary covers, read as its report reads them.
             getElement: (value: WorkspaceNotificationSummary): ReactElement => {
-              return <span>{value.numberOfDaysOfData} days</span>;
+              return (
+                <span>
+                  {translator.translatePlural(
+                    { one: "{{count}} day", other: "{{count}} days" },
+                    WorkspaceSummarySetup.getLookbackDays(
+                      value.numberOfDaysOfData,
+                    ),
+                  )}
+                </span>
+              );
             },
           },
           {
@@ -892,7 +1232,6 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
             field: {
               nextSendAt: true,
             },
-            noValueMessage: "-",
             title: "Next Send",
             type: FieldType.DateTime,
           },
@@ -902,8 +1241,17 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
       {showTestModal && testSummary ? (
         <ConfirmModal
           title={`Send Test Summary Now`}
-          error={testError}
-          description={`Send the "${testSummary.name}" summary to ${getWorkspaceTypeDisplayName(props.workspaceType)} now, with the last ${testSummary.numberOfDaysOfData || 7} days of data. The regular schedule is not affected.`}
+          description={translator.translatePlural(
+            {
+              one: 'Send the "{{name}}" summary to {{workspace}} now, with the last {{count}} day of data. The regular schedule is not affected.',
+              other:
+                'Send the "{{name}}" summary to {{workspace}} now, with the last {{count}} days of data. The regular schedule is not affected.',
+            },
+            WorkspaceSummarySetup.getLookbackDays(
+              testSummary.numberOfDaysOfData,
+            ),
+            { name: testSummary.name || "", workspace: workspaceName },
+          )}
           submitButtonText={"Send Now"}
           onClose={() => {
             setShowTestModal(false);
@@ -922,22 +1270,36 @@ const WorkspaceSummaryTable: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
-      {showTestSuccessModal ? (
+      {/*
+       * No onClose: a dialog that only reports an outcome needs one way
+       * out, and "Close" is it (SendTestNotificationButton's, the same).
+       * A failure says how many channels did not get the test, lists each
+       * under why (WorkspaceSummaryTestFailure), then what to do next.
+       */}
+      {showTestResultModal && testError ? (
         <ConfirmModal
-          title={testError ? `Test Failed` : `Summary Sent`}
-          error={testError}
+          title={`Test Failed`}
+          error={testFailureLead}
+          // What failed is the Send Test Now the person pressed (#7680).
+          errorWhatFailed={getDialogWhatFailed(
+            translator,
+            translator.translateText("Send Test Now") || "Send Test Now",
+          )}
           description={
-            testError
-              ? `The test summary could not be sent. Please check your channel names and workspace connection settings.`
-              : `The test summary was sent successfully. Check your ${getWorkspaceTypeDisplayName(props.workspaceType)} channel to see how it looks.`
+            hasTestChannelsNotPostedIn ? (
+              <WorkspaceSummaryTestFailure channels={testChannels} />
+            ) : (
+              getWorkspaceSummaryTestNextStep(translator, 1)
+            )
           }
           submitButtonType={ButtonStyleType.NORMAL}
           submitButtonText={"Close"}
           onSubmit={async () => {
-            setShowTestSuccessModal(false);
+            setShowTestResultModal(false);
             setTestSummary(undefined);
             setShowTestModal(false);
-            setTestError("");
+            setTestError(undefined);
+            setTestChannels([]);
           }}
         />
       ) : (

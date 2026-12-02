@@ -14,6 +14,7 @@ import {
   MicrosoftTeamsRemediationActionType,
 } from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/ActionTypes";
 import MicrosoftTeamsRemediationActions from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/Remediation";
+import { ApprovalStepChangedException } from "../../../../../Server/Utils/AutoRemediation/RemediationApproval";
 import MicrosoftTeamsConnectPrompt from "../../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsConnectPrompt";
 import SlackActionType from "../../../../../Server/Utils/Workspace/Slack/Actions/ActionTypes";
 import { WorkspaceConnectRequestAgainKind } from "../../../../../Server/Utils/Workspace/WorkspaceConnectRequest";
@@ -21,6 +22,7 @@ import WorkspaceRemediationActions, {
   RemediationApprovalDialog,
 } from "../../../../../Server/Utils/Workspace/WorkspaceRemediationActions";
 import AutoRemediationSuggestionStatus from "../../../../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
+import { RemediationApprovalStepKind } from "../../../../../Types/AutoRemediation/RemediationApprovals";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
@@ -353,6 +355,30 @@ describe("Approve and run", () => {
     expect(turn.deleted).toEqual([]);
     expect(turn.replies).toEqual([]);
   });
+
+  /*
+   * A card opened as the first of two approvals, pressed after someone else
+   * approved first (#6421): the server did nothing. The presser is told to
+   * review the fix again, and the card - which anyone in the channel can
+   * press, and which no longer says what pressing it does - is taken away.
+   */
+  test("a card whose press no longer does what it says asks for a fresh review, and is taken away", async () => {
+    const changed: string =
+      "Maya Chen approved this fix while you were reviewing it, so approving it now would run it. Nothing was done: review it again before you approve.";
+    approve.mockRejectedValue(
+      new ApprovalStepChangedException(changed) as never,
+    );
+    const turn: FakeTurn = createTurn();
+
+    await handle(
+      MicrosoftTeamsRemediationActionType.SubmitApproveRemediation,
+      turn,
+    );
+
+    expect(turn.replies).toHaveLength(1);
+    expect(replyText(turn.replies[0])).toContain(changed);
+    expect(turn.deleted).toEqual(["approval-card-activity"]);
+  });
 });
 
 describe("Dismiss", () => {
@@ -372,6 +398,96 @@ describe("Dismiss", () => {
     );
     expect(replyText(turn.replies[0])).toContain("You dismissed this fix.");
     expect(approve).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * Two people approve a riskier fix (#6148's follow-up): the person who
+ * gave its first approval is told why approving again does nothing - before
+ * an approval card opens on a press the server would refuse, and in place
+ * of a refusal on a card left open. Dismiss is theirs as anyone's.
+ */
+describe("the person who approved a riskier fix first", () => {
+  const ALREADY: string =
+    "You already approved this fix. It holds a riskier change, and this project asks two people to approve one, so it runs once someone else approves it too.";
+
+  function approvedFirstBy(userId: ObjectID): AutoRemediationSuggestion {
+    const row: AutoRemediationSuggestion = new AutoRemediationSuggestion();
+    row.id = SUGGESTION_ID;
+    row.projectId = PROJECT_ID;
+    row.status = AutoRemediationSuggestionStatus.Suggested;
+    row.firstApprovedByUserId = userId;
+    return row;
+  }
+
+  beforeEach(() => {
+    readFix.mockResolvedValue(approvedFirstBy(USER_ID) as never);
+    // The first approval that counts is theirs: a press is the second, after them.
+    jest
+      .spyOn(WorkspaceRemediationActions, "getFixApprovals")
+      .mockResolvedValue({
+        needed: 2,
+        hasFirstApproval: true,
+        firstApproverName: "Maya Chen",
+        step: {
+          kind: RemediationApprovalStepKind.Second,
+          firstApprovedByUserId: USER_ID.toString(),
+        },
+      } as never);
+  });
+
+  test("pressing Review and approve answers why, with no approval card", async () => {
+    const turn: FakeTurn = createTurn();
+
+    await handle(
+      MicrosoftTeamsRemediationActionType.ViewApproveRemediation,
+      turn,
+    );
+
+    expect(turn.replies).toHaveLength(1);
+    expect(replyText(turn.replies[0])).toContain(ALREADY);
+    expect(
+      (card(turn.replies[0])["actions"] as Array<unknown> | undefined) || [],
+    ).toHaveLength(0);
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  test("pressing Approve and run on a card left open answers the same, approves nothing and keeps the card", async () => {
+    const turn: FakeTurn = createTurn();
+
+    await handle(
+      MicrosoftTeamsRemediationActionType.SubmitApproveRemediation,
+      turn,
+    );
+
+    expect(approve).not.toHaveBeenCalled();
+    expect(turn.deleted).toEqual([]);
+    expect(replyText(turn.replies[0])).toContain(ALREADY);
+  });
+
+  test("Dismiss is still theirs", async () => {
+    const turn: FakeTurn = createTurn();
+
+    await handle(MicrosoftTeamsRemediationActionType.DismissRemediation, turn);
+
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(replyText(turn.replies[0])).toContain("You dismissed this fix.");
+  });
+
+  test("someone else's press answers with the approval card, as the second approval", async () => {
+    readFix.mockResolvedValue(
+      approvedFirstBy(
+        new ObjectID("90000000-0000-4000-8000-000000000009"),
+      ) as never,
+    );
+    const turn: FakeTurn = createTurn();
+
+    await handle(
+      MicrosoftTeamsRemediationActionType.ViewApproveRemediation,
+      turn,
+    );
+
+    expect(replyText(turn.replies[0])).toContain("Approve this fix?");
   });
 });
 

@@ -29,6 +29,7 @@
  * cannot be blown up by a flapping monitor.
  */
 
+import MonitorPausedBy from "../Monitor/MonitorPausedBy";
 import ObjectID from "../ObjectID";
 
 /**
@@ -75,6 +76,41 @@ export interface UptimeDayBucket {
 
   /* Seconds spent in each status, summed within the bucket. */
   statusDurations: Array<UptimeStatusDuration>;
+
+  /*
+   * Seconds of this bucket nothing checked the monitor because its
+   * monitoring was turned off (MonitorStatusTimeline.isMonitoringOff, issue
+   * #6480). That time is in no status, so it is NOT in coveredSeconds or the
+   * durations: a day with no coverage and some of this is a day monitoring
+   * was off, which the bars say (issue #7112), not a day nothing was
+   * recorded; a day with both is measured over its checked time and says
+   * for how long monitoring was off.
+   *
+   * A monitor group's: the time at least one of its monitors had monitoring
+   * off while none of them was checked.
+   *
+   * Left out when monitoring was on for the whole bucket, so a payload or a
+   * reader from before it reads every bucket as it always did.
+   *
+   * It holds the time a pause left out too (pausedSeconds), so every reader
+   * of it counts that time as it always has.
+   */
+  monitoringOffSeconds?: number | undefined;
+
+  /*
+   * Of monitoringOffSeconds, the time an incident declared by hand or a
+   * scheduled maintenance event paused the monitor's checks with no status
+   * set for it (MonitorStatusTimeline.pausedBy, issue #11433), rather than
+   * its monitoring being turned off. The bars, their name and their dialog
+   * say such time is "paused", and why (pausedBy), and keep "monitoring
+   * off" for the rest. A monitor group's: the time at least one of its
+   * monitors was paused while none of them was checked.
+   *
+   * Left out, with pausedBy, when nothing paused the monitor that day.
+   */
+  pausedSeconds?: number | undefined;
+  // What paused it that day: an incident, maintenance, or both.
+  pausedBy?: MonitorPausedBy | undefined;
 }
 
 /**
@@ -121,5 +157,34 @@ export interface UptimeDailyAggregate {
    * capped timeline rows and could come out grey. East of UTC, today's bar
    * had no reading for the first hours of every local day.
    */
+  timezone?: string | undefined;
+}
+
+/**
+ * One monitor group's reading for each day bucket: how long the GROUP spent
+ * in each status that day, in the same shape as a monitor's.
+ *
+ * A group is in the worst status among its monitors recorded at each
+ * instant, the page's downtime statuses outranking the rest (see
+ * MonitorStatusTimelineService.getMonitorGroupDailyUptimeAggregate). So a
+ * bucket's durations add up to its coveredSeconds - the time at least one
+ * of the group's monitors was recorded that day - and never to more than
+ * the day. Summing every monitor's buckets instead would count an hour two
+ * monitors spent Offline as two hours of the group's (issue #6697).
+ */
+export interface MonitorGroupUptimeDaily {
+  monitorGroupId: ObjectID;
+  buckets: Array<UptimeDayBucket>;
+}
+
+/**
+ * Every monitor group's day buckets, for a status page request. Cut on the
+ * same day grid, in the same zone, as the monitors' UptimeDailyAggregate,
+ * so a group's bars line up with every monitor's.
+ */
+export interface MonitorGroupUptimeDailyAggregate {
+  monitorGroups: Array<MonitorGroupUptimeDaily>;
+
+  /* The IANA zone the day buckets were cut in. Absent means UTC. */
   timezone?: string | undefined;
 }

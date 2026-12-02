@@ -1222,7 +1222,7 @@ describe("where the step sits in the ingest service", () => {
       source.indexOf("LlmSpanUtil.extract("),
     );
     expect(source.indexOf(attributeKeys)).toBeLessThan(
-      source.indexOf("this.buildSpanEvaluationRow({"),
+      source.indexOf("this.buildSpanRow({"),
     );
     expect(source).toContain("name: obiSpan.name, kind: obiSpan.kind,");
   });

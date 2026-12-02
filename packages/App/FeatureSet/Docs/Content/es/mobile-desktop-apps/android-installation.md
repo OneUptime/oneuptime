@@ -68,6 +68,8 @@ Después, la aplicación registra el teléfono en cada uno de sus proyectos. Cad
 
 La aplicación muestra un proyecto a la vez: toque el nombre del proyecto en la parte superior de una pantalla para cambiar. Un proyecto que exige inicio de sesión único aparece como **SSO Required** en **Settings → Manage Projects** hasta que toque allí **Authenticate with SSO**.
 
+En una instalación nueva, la aplicación abre después **Get Ready for On-Call** una vez: tres pasos para que un aviso llegue al teléfono, incluso de noche con No molestar activado. Permita las notificaciones, toque **Turn On Critical Alerts** y después **Send Test Page**, y reconozca el aviso de prueba desde su notificación. **Not Now** cierra la pantalla, y **Settings → Get Ready for On-Call** la vuelve a abrir cuando quiera. Si el acceso a No molestar debe permitirse en los ajustes de Android, las alertas críticas se activan en cuanto vuelva a la aplicación.
+
 ## Comprobar que los avisos llegan al teléfono
 
 :::steps
@@ -78,7 +80,7 @@ En el panel, abra **Ajustes de usuario → Métodos de notificación** y la pest
 Haga clic en **Notificación de prueba** en la fila del teléfono. Llega una notificación al teléfono; tóquela para abrir la aplicación.
 :::
 
-Sus reglas de guardia deciden qué avisos van al teléfono, y con qué rapidez: consulte **Ajustes de usuario → Reglas de guardia**. Un teléfono nuevo recibe las mismas reglas predeterminadas que cualquier otro método que añada.
+Sus reglas de guardia deciden qué avisos van al teléfono, y con qué rapidez: consulte **Ajustes de usuario → Cómo contactarme**. Un teléfono nuevo recibe las mismas reglas predeterminadas que cualquier otro método que añada.
 
 ## Sonar pese al modo silencio
 
@@ -121,12 +123,12 @@ OneUptime envía los avisos de guardia con prioridad alta, que Android entrega i
 
 ## Bloquear la aplicación
 
-Active **Biometrics Login** en **Settings** dentro de la aplicación, y le pedirá su huella, su cara o el bloqueo de pantalla del teléfono cada vez que se inicie. El interruptor aparece cuando el teléfono tiene configurado el desbloqueo con huella o con cara. **Appearance**, en la misma pantalla, elige el aspecto claro u oscuro, o sigue al teléfono.
+Active **Biometric Unlock** en **Settings** dentro de la aplicación, y le pedirá su huella, su cara o el bloqueo de pantalla del teléfono cada vez que se inicie. El interruptor aparece cuando el teléfono tiene configurado el desbloqueo con huella o con cara. **Appearance**, en la misma pantalla, elige el aspecto claro u oscuro, o sigue al teléfono.
 
 ## Actualizar, cerrar sesión o desinstalar
 
 - **Actualizar.** Google Play actualiza la aplicación. Con el APK, instale encima el más reciente. La versión de la aplicación aparece al final de su pantalla **Settings**.
-- **Cerrar sesión.** **Settings → Log Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus reglas de guardia. Si vuelve a iniciar sesión, vuelve con las reglas predeterminadas.
+- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus reglas de guardia. Si vuelve a iniciar sesión, vuelve con las reglas predeterminadas.
 - **Desinstalar.** Quite la aplicación como cualquier otra. Si seguía con la sesión iniciada, el teléfono sigue en su lista hasta que falla un push hacia él: OneUptime lo marca entonces como **No recibe notificaciones**. Elimine esa entrada con **Eliminar**: si reinstala la aplicación e inicia sesión, el teléfono se añade como una entrada nueva, con las reglas predeterminadas.
 
 ## Solución de problemas
@@ -139,7 +141,7 @@ La aplicación no pudo llegar a `https://<your-oneuptime>/api/status`. Compruebe
 - Compruebe en los ajustes de Android que las notificaciones de la aplicación están activadas, y que No molestar está desactivado o las alertas críticas activadas.
 - Compruebe que el teléfono aparece en **Notificaciones push** en **Ajustes de usuario → Métodos de notificación**, y envíele una **Notificación de prueba**.
 - Si el teléfono está marcado como **No recibe notificaciones**, abra la aplicación con la sesión iniciada. Vuelve a registrar el teléfono; consulte [Cuando un teléfono tiene que volver a registrarse](/docs/mobile-desktop-apps/faq-troubleshooting#cuando-un-teléfono-tiene-que-volver-a-registrarse).
-- Compruebe sus reglas de guardia en **Ajustes de usuario → Reglas de guardia**.
+- Compruebe sus reglas de guardia en **Ajustes de usuario → Cómo contactarme**.
 - En un OneUptime autoalojado, compruebe que su servidor llega a su relé push: consulte [Notificaciones push](/docs/self-hosted/push-notifications#acceso-de-red).
 :::
 
@@ -151,7 +153,7 @@ Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** 
 OneUptime On-Call ya está en el teléfono desde otra fuente, como Google Play, y Android no instala una encima de la otra. Desinstálela, instale el APK y vuelva a iniciar sesión.
 :::
 
-:::details No hay interruptor Biometrics Login
+:::details No hay interruptor Biometric Unlock
 El interruptor aparece cuando el desbloqueo con huella o con cara está configurado en los ajustes de Android.
 :::
 

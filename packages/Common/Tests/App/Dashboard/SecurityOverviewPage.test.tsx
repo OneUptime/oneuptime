@@ -114,6 +114,12 @@ import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import PermissionUtil from "../../../UI/Utils/Permission";
+import UserUtil from "../../../UI/Utils/User";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Permission from "../../../Types/Permission";
+import { PRIVATE_ADDRESSES_NOTICE_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityPrivateAddressesNoticeCopy";
 import type { SpyInstance } from "jest-mock";
 import { resolveSpacing } from "../../ResponsiveSpacing";
 import {
@@ -237,6 +243,8 @@ function overview(
     riskiestEntities: { threshold: 100, total: 0, entities: [] },
     priorities: PRIORITY_VALUES,
     statuses: STATUS_VALUES,
+    // OneUptime AI has worked no case: its figures are not drawn.
+    aiMeasures: null,
     ...top,
   };
 }
@@ -1623,6 +1631,57 @@ describe("a project with Security set up", () => {
     );
   });
 
+  // How OneUptime AI worked the cases (#10352), once it worked or asked about one.
+  test("OneUptime AI's figures follow the case figures once it has worked a case, and are not drawn before", async () => {
+    answerStatus(status({ ...SET_UP, openCases: 1 }));
+    answerOverview(
+      overview(
+        { openCases: 1, casesOpenedInWindow: 3, casesClosedInWindow: 2 },
+        {
+          aiMeasures: {
+            casesWorkedByAi: 3,
+            casesResolvedByAi: 2,
+            meanTimeToContainWithAiInMinutes: 12,
+            meanTimeToContainWithoutAiInMinutes: 190,
+            meanTimeToCloseWithAiInMinutes: 1500,
+            meanTimeToCloseWithoutAiInMinutes: null,
+            approvalsAsked: 4,
+            approvalsAnswered: 3,
+            medianTimeToAnswerInMinutes: 6,
+            stepsUndone: 1,
+            hasActivity: true,
+          },
+        },
+      ),
+    );
+    await renderPage();
+
+    const ai: HTMLElement = screen.getByRole("group", {
+      name: "OneUptime AI figures",
+    });
+
+    expect(within(ai).getByText("Resolved by OneUptime AI")).toBeVisible();
+    expect(within(ai).getByText("Of 3 cases it worked")).toBeVisible();
+    expect(within(ai).getByText("Time to Contain with AI")).toBeVisible();
+    expect(within(ai).getByText("3 h 10 min without AI")).toBeVisible();
+    expect(within(ai).getByText("Approvals Asked")).toBeVisible();
+    expect(within(ai).getByText("1 step people undid")).toBeVisible();
+    // Under the case figures, as they are drawn.
+    expect(
+      figures().compareDocumentPosition(ai) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("a project whose cases OneUptime AI has not worked sees no AI figures", async () => {
+    answerStatus(status({ ...SET_UP, openCases: 1 }));
+    answerOverview(overview({ openCases: 1, casesOpenedInWindow: 1 }));
+    await renderPage();
+
+    expect(
+      screen.queryByRole("group", { name: "OneUptime AI figures" }),
+    ).toBeNull();
+  });
+
   test("urgent cases read on the pipeline and turn the band red, and the figures below keep to the timings instead of counting the open cases again", async () => {
     answerStatus(status({ ...SET_UP, openCases: 4 }));
     answerOverview(
@@ -2161,8 +2220,7 @@ describe("Riskiest Entities, by risk score", () => {
   function kindsAndLevelsOf(card: HTMLElement): Array<[string, string]> {
     return rowsOf(card).map((row: HTMLElement): [string, string] => {
       return [
-        (row.querySelector(".text-\\[11px\\]") as HTMLElement)
-          .textContent as string,
+        within(row).getByTestId("ranked-bar-hint").textContent as string,
         within(row).getByTestId(ENTITY_RISK_TEST_IDS.levelPill)
           .textContent as string,
       ];
@@ -2204,7 +2262,9 @@ describe("Riskiest Entities, by risk score", () => {
       entities: [{ value: "odd-entity", type: null, score: 60 }],
     });
 
-    expect(rowsOf(card)[0]!.querySelector(".text-\\[11px\\]")).toBeNull();
+    expect(
+      within(rowsOf(card)[0]!).queryByTestId("ranked-bar-hint"),
+    ).toBeNull();
     expect(
       within(rowsOf(card)[0]!).getByTestId(ENTITY_RISK_TEST_IDS.levelPill),
     ).toHaveTextContent("Medium");
@@ -3013,5 +3073,66 @@ describe("before the first reads land, and when they cannot", () => {
     expect(screen.queryByTestId("security-pipeline-error")).toBeNull();
     expect(screen.getByTestId(SECURITY_PIPELINE_ID)).toBeInTheDocument();
     expect(band()).toHaveAttribute("data-kind", SecurityHeadlineKind.Quiet);
+  });
+});
+
+/*
+ * #11499: a project from before #11389 still trusts every private address
+ * as a proxy. Whoever may change that is told so here, under the card -
+ * once, until it is off or someone dismisses it (SecurityProxyTrustNotices
+ * holds what it says and who sees it) - and never while Get started is the
+ * page's one next step.
+ */
+describe("a project that still trusts every private address as a proxy", () => {
+  let projectReads: number = 0;
+
+  beforeEach(() => {
+    projectReads = 0;
+    PermissionGate.clearPermissionPropsCache();
+    jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(false);
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectUser, Permission.ProjectOwner]);
+    jest
+      .spyOn(ModelAPI, "getItem")
+      .mockImplementation(async (): Promise<BaseModel | null> => {
+        projectReads += 1;
+
+        const project: Project = new Project();
+
+        project._id = PROJECT_ID.toString();
+        project.securityTrustPrivateAddresses = true;
+
+        return project;
+      });
+  });
+
+  test("its owner is told under the card", async () => {
+    answerStatus(status(SET_UP));
+    await renderPage();
+
+    const notice: HTMLElement = await screen.findByTestId(
+      PRIVATE_ADDRESSES_NOTICE_TEST_IDS.notice,
+    );
+
+    expect(
+      card().compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(card().contains(notice)).toBe(false);
+  });
+
+  test("never during Get started: the page's one next step is setting Security up", async () => {
+    await renderPage();
+
+    expect(screen.getByTestId(SECURITY_GETTING_STARTED_ID)).toBeInTheDocument();
+    await act(async () => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(
+      screen.queryByTestId(PRIVATE_ADDRESSES_NOTICE_TEST_IDS.notice),
+    ).toBeNull();
+    expect(projectReads).toBe(0);
   });
 });

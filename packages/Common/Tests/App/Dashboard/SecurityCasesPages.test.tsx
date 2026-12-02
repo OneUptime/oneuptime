@@ -185,6 +185,8 @@ import {
   SECURITY_CASE_ROW_NUMBER_TEST_ID,
   SECURITY_CASE_ROW_SOURCE_LINE_TEST_ID,
   SECURITY_CASE_ROW_TEAM_TEST_ID,
+  SECURITY_CASE_ROW_TITLE_TEST_ID,
+  SECURITY_CASE_TITLE_CLASS_NAME,
   VIEW_UNASSIGNED_CASES,
   VIEW_UNASSIGNED_CASES_TEST_ID,
   getSecurityCasesTablePreferencesKey,
@@ -222,6 +224,7 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 type RealModelTableType = (props: Record<string, unknown>) => ReactElement;
 
@@ -1044,7 +1047,9 @@ describe("the list a person sees", () => {
     });
 
     expect(teamColumn).toBeGreaterThan(-1);
-    expect(noTeamRow?.children[teamColumn]?.textContent?.trim()).toBe("-");
+    expect(noTeamRow?.children[teamColumn]?.textContent?.trim()).toBe(
+      QUIET_DASH_TEXT,
+    );
   });
 
   test("a case OneUptime AI has read shows the read under its title, with the AI mark", async () => {
@@ -1497,7 +1502,111 @@ describe("the list a person sees", () => {
     ).toEqual(["CASE-154", "CASE-155"]);
     expect(numbers[0]!.nextElementSibling).toBe(english);
     expect(numbers[1]!.nextElementSibling).toBe(persian);
-    expect(english.parentElement).toHaveClass("line-clamp-2", "break-words");
+    expect(english.parentElement).toHaveClass("line-clamp-3", "break-words");
+  });
+
+  /*
+   * Only the title reads its own way: the cell round it - the number, the
+   * line of the page's own words under the title, the entity chips - is
+   * laid out the page's way. Read by its title (Table/ColumnLineText's
+   * default for a column on a record's title), a Persian title turned its
+   * whole cell round on an English page, and an English one did on a
+   * Persian page, where the number went to the title's left
+   * (SecurityOperations.spec.ts measures it there).
+   */
+  test("a case's cell reads the page's way, whichever way its title reads", async () => {
+    listedRows = [
+      unassignedCase(
+        "20000000-0000-4000-8000-000000000158",
+        "CASE-158",
+        "ورود مشکوک به حساب مدیر",
+        undefined,
+      ),
+      unassignedCase(
+        "20000000-0000-4000-8000-000000000159",
+        "CASE-159",
+        "Password spray against Okta from 203.0.113.47",
+        undefined,
+      ),
+    ];
+
+    await drawTable(await capture("open"));
+
+    const persian: HTMLElement = await screen.findByText(
+      "ورود مشکوک به حساب مدیر",
+    );
+    const numbers: Array<HTMLElement> = screen.getAllByTestId(
+      SECURITY_CASE_ROW_NUMBER_TEST_ID,
+    );
+
+    // The title, on this English page, in an isolate read from the right.
+    expect(persian.tagName).toBe("BDI");
+    expect(persian).toHaveAttribute("dir", "rtl");
+    expect(numbers).toHaveLength(2);
+
+    for (const number of numbers) {
+      // The cell's line: the box the table gives a cell's value.
+      const line: HTMLElement | null = number.closest("td > div");
+
+      expect(line).not.toBeNull();
+      expect({
+        case: number.textContent,
+        dir: line!.getAttribute("dir"),
+      }).toEqual({ case: number.textContent, dir: null });
+    }
+  });
+
+  /*
+   * "Russian Security case names still cut at 1280" (#5485's follow-up):
+   * at the Case column's 14rem floor two lines cut the longer languages'
+   * titles at a 1280 laptop. A title has three lines now - one class, on
+   * every row's title, and nothing else about the cell changes (the
+   * browser suite, SecurityOperations.spec.ts, reads the titles whole).
+   */
+  test("each case's number and title share one line box of at most three lines, the cell's floor as it was", async () => {
+    listedRows = [
+      unassignedCase(
+        "20000000-0000-4000-8000-000000000156",
+        "CASE-156",
+        "Impossible travel for k.morgan@acme-commerce.example",
+        undefined,
+      ),
+      unassignedCase(
+        "20000000-0000-4000-8000-000000000157",
+        "CASE-157",
+        "Defender XDR: suspicious PowerShell on web-03",
+        undefined,
+      ),
+    ];
+
+    await drawTable(await capture("open"));
+
+    const titles: Array<HTMLElement> = await screen.findAllByTestId(
+      SECURITY_CASE_ROW_TITLE_TEST_ID,
+    );
+
+    expect(titles.length).toBeGreaterThan(0);
+
+    for (const title of titles) {
+      expect(title.className).toBe(SECURITY_CASE_TITLE_CLASS_NAME);
+      // The number first, inside the clamped line.
+      expect(
+        title.querySelector(
+          `[data-testid=${SECURITY_CASE_ROW_NUMBER_TEST_ID}]`,
+        ),
+      ).not.toBeNull();
+      // The cell keeps its one track and its 14rem floor.
+      expect(title.closest(".grid")).toHaveClass(
+        "grid",
+        "min-w-[14rem]",
+        "grid-cols-1",
+      );
+    }
+
+    const classes: Array<string> = SECURITY_CASE_TITLE_CLASS_NAME.split(" ");
+    expect(classes).toContain("line-clamp-3");
+    expect(classes).not.toContain("line-clamp-2");
+    expect(classes).toEqual(expect.arrayContaining(["break-words"]));
   });
 
   /*

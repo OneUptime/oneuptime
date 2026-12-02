@@ -46,6 +46,36 @@ export default class GracefulShutdown {
   private static handlers: Array<RegisteredShutdownHandler> = [];
   private static signalListenersInstalled: boolean = false;
   private static isShuttingDown: boolean = false;
+  private static started: Promise<void> | null = null;
+  private static resolveStarted: (() => void) | null = null;
+
+  /*
+   * Whether a graceful shutdown has begun. Work that may otherwise wait a
+   * long time - the fan-in writer holding rows ClickHouse refuses - stops
+   * waiting and hands its work back, instead of holding the shutdown up
+   * until the process is killed with that work in hand.
+   */
+  public static isInProgress(): boolean {
+    return this.isShuttingDown;
+  }
+
+  /*
+   * Settles when a graceful shutdown begins, before any handler runs (at
+   * once if it already has). Never rejects.
+   */
+  public static whenStarted(): Promise<void> {
+    if (this.isShuttingDown) {
+      return Promise.resolve();
+    }
+
+    if (!this.started) {
+      this.started = new Promise<void>((resolve: () => void) => {
+        this.resolveStarted = resolve;
+      });
+    }
+
+    return this.started;
+  }
 
   /*
    * How long a single handler may run before we give up on it and move on.
@@ -114,6 +144,7 @@ export default class GracefulShutdown {
     }
 
     this.isShuttingDown = true;
+    this.resolveStarted?.();
     logger.info(
       `GracefulShutdown: received ${signal}. Draining ${this.handlers.length} handler(s)...`,
     );

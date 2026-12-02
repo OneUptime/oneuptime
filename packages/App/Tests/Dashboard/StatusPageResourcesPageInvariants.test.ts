@@ -66,6 +66,12 @@ const RESOURCE_FORM_FIELDS: Array<string> = [
   "StatusPageResourceFormFields.ts",
 ];
 
+const RESOURCE_PANEL: Array<string> = [
+  "Components",
+  "StatusPage",
+  "StatusPageResourcePanel.tsx",
+];
+
 // The title of each <SideMenuSection> a menu writes out, in order.
 const SIDE_MENU_SECTION_TITLE: RegExp = /<SideMenuSection\s+title="([^"]+)"/g;
 
@@ -309,6 +315,8 @@ describe("the group fetch", () => {
     ["parentStatusPageGroupId"],
     ["isExpandedByDefault"],
     ["showUptimePercent"],
+    ["statusAggregation"],
+    ["offlineThresholdPercent"],
     ["viewMode"],
     ["rowAxisLabel"],
     ["columnAxisLabel"],
@@ -407,13 +415,32 @@ describe("permissions", () => {
     expect(pane).toContain("canDeleteGroup={canDeleteGroup}");
   });
 
+  /*
+   * The header's buttons start with View Documentation (#6822), which anyone
+   * who can open the page may read; "New Group" is added after it, and only
+   * for someone who can create.
+   */
   test("the create-group button is not drawn for someone who cannot create", () => {
     expect(
       between(
-        "const buttons: Array<CardButtonSchema | ReactElement> = [];",
+        "const buttons: Array<CardButtonSchema | ReactElement> = [",
         "return buttons;",
       ),
-    ).toContain("if (canCreateGroup) {");
+    ).toContain('if (canCreateGroup) { buttons.push({ title: "New Group",');
+  });
+
+  test("the page's documentation opens from its header, for everyone, before New Group", () => {
+    const firstButtons: string = between(
+      "const buttons: Array<CardButtonSchema | ReactElement> = [",
+      "];",
+    );
+
+    expect(firstButtons).toContain('title: "View Documentation",');
+    expect(firstButtons).toContain(
+      'Route.fromString("/docs/status-pages/resources-and-groups"),',
+    );
+    expect(firstButtons).toContain("{ openInNewTab: true }");
+    expect(firstButtons).not.toContain("canCreateGroup");
   });
 });
 
@@ -550,42 +577,55 @@ describe("the parent picker", () => {
 
 describe("reordering a group", () => {
   /*
-   * `order` is one flat sequence across the whole status page and the service
-   * renumbers everything between the two rows on every write. Inventing an
-   * order here rather than targeting the neighbour's would reshuffle groups
-   * nobody touched.
+   * `order` is one flat sequence across the whole status page. A move takes
+   * the neighbouring sibling's place and the service steps everything
+   * between the two aside; inventing a position here rather than naming the
+   * neighbour would reshuffle groups nobody touched.
    */
-  test("targets the neighbouring sibling's order, worked out by the shared util", () => {
+  test("takes the neighbouring sibling's place, worked out by the shared util", () => {
     const move: string = between(
       "const moveGroup: MoveGroupFunction",
       "const deleteGroup:",
     );
 
     expect(move).toContain(
-      "StatusPageGroupHierarchyViewUtil.getReorderTargetOrder(",
+      "StatusPageGroupHierarchyViewUtil.getReorderTargetId(",
     );
     expect(move).toContain("direction: direction,");
   });
 
-  test("writes nothing at all when there is no neighbour that way", () => {
+  test("moves nothing at all when there is no neighbour that way", () => {
     expect(
       between("const moveGroup: MoveGroupFunction", "setBusyGroupId("),
-    ).toContain("if (targetOrder === null) { return; }");
+    ).toContain("if (placeOfId === null) { return; }");
   });
 
-  test("writes only the order column", () => {
-    const update: string = between(
-      "await ModelAPI.updateById<StatusPageGroup>(",
+  /*
+   * A write of a group's `order` places that group alone - what Terraform
+   * needs, numbering a page's groups one write each (issue #9573) - so a
+   * move is its own request, and never a write of the order column.
+   */
+  test("is a move to the neighbour's place, never a write of the order column", () => {
+    const move: string = between(
+      "const moveGroup: MoveGroupFunction",
+      "const deleteGroup:",
+    );
+
+    const request: string = between(
+      "await ModelAPI.moveInList<StatusPageGroup>(",
       "});",
     );
 
-    expect(update).toContain("data: { order: targetOrder, },");
-    expect(update).not.toContain("parentStatusPageGroupId");
+    expect(request).toContain("modelType: StatusPageGroup,");
+    expect(request).toContain("placeOfId: new ObjectID(placeOfId),");
+    expect(request).not.toContain("parentStatusPageGroupId");
+    expect(move).not.toContain("ModelAPI.updateById");
+    expect(move).not.toContain("order:");
   });
 
   /*
    * Two reorders in flight at once resolve against a hierarchy neither of them
-   * saw, because the service renumbers siblings on every write.
+   * saw, because the service renumbers siblings on every move.
    */
   test("locks the row while its write is in flight, and unlocks it after", () => {
     const move: string = between(
@@ -727,7 +767,7 @@ describe("what the operator sees while nothing is on screen", () => {
   test("only a first load shows a loader, not every refetch", () => {
     expect(code).toContain(
       squash(
-        "if (isLoading && groups.length === 0) { return <ComponentLoader />; }",
+        "if (isLoading && groups.length === 0) { return <CardListSkeleton count={4} lines={1} />; }",
       ),
     );
   });
@@ -794,7 +834,7 @@ describe("the group form survived the merge intact", () => {
   test("folds the layout into a section of its own, and the rest under Advanced", () => {
     const groupForm: string = between(
       "const getGroupFormFields:",
-      "const getFooterForMonitor:",
+      "type GetPanelFunction",
     );
 
     expect(groupForm).toContain(
@@ -808,7 +848,7 @@ describe("the group form survived the merge intact", () => {
     ).toBe(5);
     expect(
       groupForm.split("collapsibleSection: advancedSection,").length - 1,
-    ).toBe(5);
+    ).toBe(7);
     expect(groupForm).not.toContain("stepId");
   });
 
@@ -823,6 +863,8 @@ describe("the group form survived the merge intact", () => {
     ["columnAxisLabel"],
     ["columnAxisValues"],
     ["showCurrentStatus"],
+    ["statusAggregation"],
+    ["offlineThresholdPercent"],
     ["showUptimePercent"],
     ["uptimePercentPrecision"],
   ])("keeps the %s field", (field: string) => {
@@ -844,25 +886,47 @@ describe("the group form survived the merge intact", () => {
 /*
  * The resource form shares the page with the group form - and two ModelForms
  * in one file is exactly the shape where one quietly ends up rendering the
- * other's fields. It is one page now, built by the shared resource form
+ * other's fields. It is one page, built by the shared resource form
  * (StatusPageResourceFormFields): the monitor and its display name, which
  * follows the monitor's name, and the rest folded under Advanced.
+ *
+ * The pane builds it, Add and Edit apart (issue #6540): the page handed it
+ * one field list built from the Add form's monitor/monitor group choice,
+ * which Edit opened on too - a monitor group's resource opened with an empty
+ * Monitor field. The page keeps only that Add choice now.
  */
 describe("the resource form is still its own form", () => {
-  test("is built by the shared resource form, not written out on the page", () => {
-    expect(code).toContain(
+  test("is built by the shared resource form, in the pane, not on the page", () => {
+    const panel: string = readCode(...RESOURCE_PANEL);
+
+    expect(panel).toContain(
       squash(
-        "getStatusPageResourceFormFields({ addMonitorGroup: addMonitorGroup, targetFooterElement: getFooterForMonitor(), })",
+        "getStatusPageResourceFormFields({ targetType: data.targetType, savedTargetName: data.savedTargetName,",
       ),
     );
+    expect(code).not.toContain("getStatusPageResourceFormFields");
   });
 
-  test("the pane is handed the resource fields, not the group's, and no steps", () => {
+  test("the pane is handed the Add form's choice, not fields, and no steps", () => {
     const pane: string = between("<StatusPageResourcePanel", "/>");
 
-    expect(pane).toContain("baseFormFields={formFields}");
+    expect(pane).toContain("isAddingMonitorGroup={addMonitorGroup}");
+    expect(pane).toContain("onIsAddingMonitorGroupChange={setAddMonitorGroup}");
+    expect(pane).not.toContain("baseFormFields");
     expect(pane).not.toContain("formSteps");
     expect(code).not.toContain("FORM_STEPS");
+  });
+
+  test("Edit opens on what the clicked resource shows, never on the Add form's choice", () => {
+    const panel: string = readCode(...RESOURCE_PANEL);
+    const openEdit: string =
+      panel.split("const openEdit: OpenEditFunction")[1]?.split("};")[0] || "";
+
+    expect(openEdit).toContain(
+      "targetType: getStatusPageResourceTargetType(statusPageResource),",
+    );
+    expect(openEdit).not.toContain("isAddingMonitorGroup");
+    expect(panel.split("onEdit={openEdit}").length - 1).toBe(2);
   });
 
   test("a monitor group can still be published instead of a monitor", () => {

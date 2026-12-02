@@ -28,7 +28,7 @@ export const GLOBAL_VARIABLES_TITLE: string =
  * own.
  */
 export const GLOBAL_VARIABLES_DESCRIPTION: string = translationKey(
-  "Values every runbook in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{reference}}.",
+  "Values every runbook and workflow in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{reference}}.",
 );
 
 export const RUNBOOK_VARIABLES_TITLE: string = translationKey("Variables");
@@ -65,7 +65,7 @@ export const NO_SECRET_VARIABLES_ADD_ONE_TEMPLATE: string = translationKey(
 );
 
 export const NO_SECRET_VARIABLES_ASK_TEMPLATE: string = translationKey(
-  "No secret variables yet. Ask a project owner or admin to add one under {{location}}, then pick it here.",
+  "No secret variables yet. Ask a Project Owner or Project Admin to add one under {{location}}, then pick it here.",
 );
 
 /*
@@ -78,7 +78,7 @@ export const NOT_FOR_RUNNER_EDIT_TEMPLATE: string = translationKey(
 );
 
 export const NOT_FOR_RUNNER_ASK_TEMPLATE: string = translationKey(
-  "The Runner picked above may not use {{name}}, so the step will fail when it runs. Pick one of the variable's Runners for this step, or ask a project owner or admin to add this Runner to it under {{location}}.",
+  "The Runner picked above may not use {{name}}, so the step will fail when it runs. Pick one of the variable's Runners for this step, or ask a Project Owner or Project Admin to add this Runner to it under {{location}}.",
 );
 
 // The form's steps: what the variable is, then who may use a secret.
@@ -150,13 +150,14 @@ export const EVERY_RUNNER_TEXT: string = translationKey("Every Runner");
 
 /*
  * Under an HTTP request step's URL and body: it names variables as a script
- * does ({{reference}} is drawn as code). OneUptime sends the request
- * itself, so a secret is filled in too - no Runner is involved - and is
- * hidden in what the step records. Why a secret reaches it (no Runner's
- * list applies) is the docs' to explain; the step says what happens.
+ * does ({{reference}} is drawn as code), in its URL, headers and body, and
+ * in its CA certificate (#10441). OneUptime sends the request itself, so a
+ * secret is filled in too - no Runner is involved - and is hidden in what
+ * the step records. Why a secret reaches it (no Runner's list applies) is
+ * the docs' to explain; the step says what happens.
  */
 export const HTTP_STEP_VARIABLES_HELP: string = translationKey(
-  "Use a variable in the URL, the headers or the body as {{reference}}. Secrets are filled in too, and hidden in what the step records.",
+  "Use a variable in the URL, headers, body or CA certificate as {{reference}}. Secrets are filled in too, and hidden in what the step records.",
 );
 
 // The Value column of a secret: it is never shown.

@@ -1,4 +1,5 @@
 import { DocsFence, readPage, scanMarkdown } from "./DocsContentSupport";
+import { escapeRegExp } from "./DocsTranslationChecks";
 import {
   DOCKER_DEFAULT_API_VERSION,
   DOCKER_DEFAULT_HOST_NAME,
@@ -34,7 +35,13 @@ import {
   getKubernetesSetupGuide,
 } from "../../../FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
-import { HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
+import {
+  HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
+  JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
+  JOURNALD_SYSTEMD_RESULT_ATTRIBUTE,
+  JOURNALD_SYSTEMD_UNIT_ATTRIBUTE,
+} from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
 import {
   MIN_OTELCOL_CONTRIB_VERSION,
   SYSTEMD_ACTIVE_STATES,
@@ -97,6 +104,7 @@ import {
   CloudAiAgentEnvironmentVariable,
   getCloudAiAgentEnvironment,
 } from "Common/Types/CloudConnection/CloudAiAgentSetupCommands";
+import { buildCloudAiAgentKey } from "Common/Types/CloudConnection/CloudAiAgentKey";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -129,6 +137,8 @@ const CHART_DIR: string = path.join(
 );
 
 const HOST_PAGE: string = "telemetry/host-otel-collector";
+// Hosts: one command, and the Collector Configs OneUptime sends the collector.
+const HOSTS_PAGE: string = "telemetry/hosts";
 const KUBERNETES_PAGE: string = "telemetry/kubernetes-agent";
 const COST_PAGE: string = "telemetry/kubernetes-cost";
 const DOCKER_PAGE: string = "telemetry/docker-host";
@@ -473,11 +483,14 @@ describe("the Proxmox agent page, against the agent", () => {
     for (const job of jobs) {
       expect(job["scrape_interval"]).toBe("30s");
     }
-    expect(at(jobs[0], "params")).toEqual({
-      target: ["${env:PVE_HOST}"],
-      cluster: ["1"],
-      node: ["0"],
-    });
+    // The cluster collectors' target is the node pve-api-failover picked.
+    expect(at(jobs[0], "params")).toEqual({ cluster: ["1"], node: ["0"] });
+    expect(jobs[0]!["file_sd_configs"]).toEqual([
+      {
+        files: ["/etc/oneuptime/pve-api/target.json"],
+        refresh_interval: "30s",
+      },
+    ]);
     expect(at(jobs[1], "params")).toEqual({ cluster: ["0"], node: ["1"] });
     expect(jobs[1]!["static_configs"]).toEqual([
       { targets: "${env:PVE_NODES}" },
@@ -488,7 +501,7 @@ describe("the Proxmox agent page, against the agent", () => {
 
     lineWith(
       PROXMOX_PAGE,
-      "scrapes the exporter every 30 seconds: its cluster collectors once, at `PVE_HOST`, and its node collectors once for each node in `PVE_NODES`",
+      "scrapes the exporter every 30 seconds: its cluster collectors once, at `PVE_HOST` (or the node it reads the cluster from while `PVE_HOST` is down), and its node collectors once for each node in `PVE_NODES`",
     );
     expect(rowOf(PROXMOX_PAGE, "`PVE_NODES`")[2]).toContain(
       "comma-separated in square brackets, such as `[192.168.1.10,192.168.1.11,192.168.1.12]`",
@@ -502,11 +515,50 @@ describe("the Proxmox agent page, against the agent", () => {
     lineWith(PROXMOX_PAGE, "`cluster=1`", '`cluster: ["1"]`');
   });
 
-  it("says a virtual IP serves PVE_HOST, never PVE_NODES", () => {
+  /*
+   * #6844: the agent reads the cluster from PVE_HOST and, when that node
+   * goes down, from the next node of PVE_NODES (pve-api-failover), so the
+   * page no longer sends anyone to set up a virtual IP for PVE_HOST - and
+   * PVE_NODES is still each node's own address, never a virtual IP.
+   */
+  it("says the agent reads the cluster from the next node with no virtual IP, and PVE_NODES lists every node's own address", () => {
     lineWith(
       PROXMOX_PAGE,
-      "point `PVE_HOST` at a virtual IP or round-robin DNS name",
-      "`PVE_NODES` is different: it lists every node at its own address, never a virtual IP",
+      "It reads the cluster from `PVE_HOST` and, when that node goes down, from the next node in `PVE_NODES`, so it needs no virtual IP",
+      "`PVE_NODES` lists every node at its own address, never a virtual IP",
+    );
+    expect(english(PROXMOX_PAGE)).not.toContain(
+      "point `PVE_HOST` at a virtual IP",
+    );
+  });
+
+  it("says when a node goes down: the failover container, its interval and logs, quorum, and the one machine it cannot cover", () => {
+    const section: string = english(PROXMOX_PAGE).slice(
+      english(PROXMOX_PAGE).indexOf("## When a node goes down"),
+      english(PROXMOX_PAGE).indexOf("## Send Proxmox VE's notifications"),
+    );
+    const failover: YamlNode = at(
+      yamlOf(compose),
+      "services.pve-api-failover",
+    ) as YamlNode;
+    const script: string = String((failover["command"] as Array<unknown>)[0]);
+
+    // Read from .env, so a second cluster's agent names its own (#11434).
+    expect(failover["container_name"]).toBe(
+      "${PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME:-oneuptime-pve-api-failover}",
+    );
+    expect(section).toContain(
+      "Every 15 seconds its `oneuptime-pve-api-failover` container checks that node",
+    );
+    expect(script).toContain("sleep 15 &");
+    expect(section).toContain("cut off from the quorate part of the cluster");
+    expect(script).toContain("/api2/json/cluster/status");
+    expect(section).toContain("`docker logs oneuptime-pve-api-failover`");
+    expect(section).toContain("**Cluster Stopped Reporting** fires");
+    expect(section).toContain("`ha-manager add vm:<vmid>`");
+    lineWith(
+      PROXMOX_PAGE,
+      "`docker compose ps` lists the collector (`oneuptime-proxmox-agent`), the node failover (`oneuptime-pve-api-failover`)",
     );
   });
 
@@ -975,7 +1027,7 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
         const guide: string = textsOf(
           getKubernetesSetupGuide({
             oneuptimeUrl: URL_PLACEHOLDER,
-            apiKey: "YOUR_ONEUPTIME_API_KEY",
+            apiKey: "<YOUR_INGESTION_KEY>",
             platform: platform,
           }),
         ).join("\n");
@@ -1099,11 +1151,20 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
       "controlPlane.enabled",
       "kubeStateMetrics.enabled",
       "ebpf.features.networkInterZoneMetrics",
-      "cost.enabled",
     ]) {
       expect([option, at(chartValues, option)]).toEqual([option, false]);
       rowOf(KUBERNETES_PAGE, `\`${option}\``);
     }
+    // Cost is off by default for a lightweight install; the page says so under the table.
+    expect(at(chartValues, "cost.enabled")).toBe(false);
+    expect(() => {
+      rowOf(KUBERNETES_PAGE, "`cost.enabled`");
+    }).toThrow();
+    lineWith(
+      KUBERNETES_PAGE,
+      "Cost observability (`cost.enabled`) is off by default as well",
+      "`--set cost.enabled=auto`",
+    );
     expect(at(chartValues, "kubeletstats.volumeMetrics.enabled")).toBe(true);
     lineWith(
       KUBERNETES_PAGE,
@@ -1120,8 +1181,8 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
 
   it("gives the AI agent's image and resources as the chart does", () => {
     const template: string = chartFile("templates/ai-agent.yaml");
-    expect(at(chartValues, "aiAgent.enabled")).toBe(true);
-    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.enabled`")[1]).toBe("`true`");
+    expect(at(chartValues, "aiAgent.enabled")).toBe(false);
+    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.enabled`")[1]).toBe("`false`");
 
     expect(at(chartValues, "aiAgent.image.repository")).toBe(
       "oneuptime/kubernetes-ai-agent",
@@ -1380,6 +1441,98 @@ describe("the host collector page, against the setup guide", () => {
         }
       }
     });
+
+    /*
+     * OneUptime's default host config files each journal line under its
+     * systemd unit, with systemd's result and exit status (#9748), and a
+     * failed unit's page says why it failed from them. A host running the
+     * page's Linux config still sent each line as its whole journal entry
+     * in JSON, under no unit, and its unit pages said the journal did not
+     * say why (#9957). The fixture is the default itself
+     * (HostCollectorDefaultConfig.test.ts fails while they differ).
+     */
+    it("files journal lines under their systemd unit with the default's journald receiver (#9957)", () => {
+      const journald: unknown = at(
+        yamlOf(repoFile("Tests/Ops/HostCollectorDefaults/linux.yaml")),
+        "receivers.journald",
+      );
+      const journalds: Array<unknown> = configs
+        .map((config: YamlNode): unknown => {
+          return at(config, "receivers.journald");
+        })
+        .filter(Boolean);
+
+      expect(journald).toEqual(
+        expect.objectContaining({
+          convert_message_bytes: true,
+          operators: expect.arrayContaining([
+            expect.objectContaining({
+              to: `attributes["${JOURNALD_SYSTEMD_UNIT_ATTRIBUTE}"]`,
+            }),
+          ]),
+        }),
+      );
+      // Only the Linux config reads the journal, and it reads it as the default does.
+      expect(journalds).toEqual([journald]);
+    });
+  });
+
+  describe("the systemd journal it reads (#9957)", () => {
+    const KEEP_THE_OPERATORS: string =
+      "# Keep convert_message_bytes and the operators of the config above.";
+
+    it("says what the operators send, and that nothing else of an entry leaves the machine", () => {
+      lineWith(
+        HOST_PAGE,
+        "its `operators` send each entry as its message, at its syslog level, filed under the unit it is about",
+        `(\`${JOURNALD_SYSTEMD_UNIT_ATTRIBUTE}\`)`,
+        `(\`${JOURNALD_SYSTEMD_RESULT_ATTRIBUTE}\`, \`${JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE}\`, \`${JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE}\`)`,
+        "the host's **Systemd Units** page says why it failed",
+        "Nothing else of an entry leaves the machine: no command line, user or cursor.",
+      );
+      lineWith(
+        HOST_PAGE,
+        "Keep the operators when you change the receiver",
+        "under no unit, and a failed unit's page cannot say why it failed",
+      );
+    });
+
+    it("keeps the operators in every journald receiver it narrows, and reads the journal where journalctl does", () => {
+      const narrowed: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return (
+            fence.lang === "yaml" &&
+            fence.info !== 'yaml title="config.yaml"' &&
+            Boolean(at(yamlOf(fence.code), "receivers.journald"))
+          );
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        });
+
+      // "Narrow it to some units" and "Read only the logs you need".
+      expect(narrowed).toHaveLength(2);
+      for (const code of narrowed) {
+        expect(code).toContain(KEEP_THE_OPERATORS);
+        expect(at(yamlOf(code), "receivers.journald.units")).toEqual(
+          expect.arrayContaining(["ssh.service", "nginx.service"]),
+        );
+      }
+
+      // No journald receiver on the page reads only the persistent journal.
+      for (const fence of fencesOf(HOST_PAGE)) {
+        expect(fence.code).not.toContain("directory: /var/log/journal");
+      }
+    });
+
+    it("tells a project's own Collector Config to keep them (Hosts)", () => {
+      lineWith(
+        HOSTS_PAGE,
+        "select **Edit config**",
+        "In a Linux config, keep the `journald` receiver's `operators`: they file each journal line under its systemd unit",
+        "the Linux default's **View config**",
+      );
+    });
   });
 });
 
@@ -1460,13 +1613,6 @@ const DISCONNECTS: Array<Disconnect> = [
     method: "markDisconnectedArrays",
     job: "StorageArray",
   },
-  {
-    page: SERVERLESS_PAGE,
-    noun: "function",
-    service: "ServerlessFunctionService",
-    method: "markDisconnectedFunctions",
-    job: "Serverless",
-  },
 ];
 
 describe("when a task 22 page says a resource turns Disconnected", () => {
@@ -1495,6 +1641,46 @@ describe("when a task 22 page says a resource turns Disconnected", () => {
       );
     },
   );
+
+  /*
+   * Issue #6269: a function sends telemetry only while it runs, so the
+   * same sweep turns it "No recent invocations" in the Dashboard - never
+   * Disconnected - and its page says so in those words. The minutes come
+   * from the status module the words are written in, which the sweep reads.
+   */
+  it(`${SERVERLESS_PAGE}: No recent invocations after the status module's 15 minutes of receiving time, checked every 5 minutes`, () => {
+    const service: string = repoFile(
+      "packages/Common/Server/Services/ServerlessFunctionService.ts",
+    );
+    const start: number = service.indexOf(
+      "public async markDisconnectedFunctions()",
+    );
+    expect(start).toBeGreaterThan(-1);
+    const method: string = service.slice(start, start + 1500);
+    expect(method).toContain("ReceivingCoverage.getSilenceCutoff({");
+    expect(method).toContain(
+      "silenceInMinutes: SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES,",
+    );
+    expect(
+      repoFile("packages/Common/Types/Serverless/ServerlessFunctionStatus.ts"),
+    ).toContain(
+      "export const SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES: number = 15;",
+    );
+
+    const job: string = repoFile(
+      "packages/App/FeatureSet/Workers/Jobs/Serverless/CleanupStaleResources.ts",
+    );
+    expect(job).toContain("schedule: EVERY_FIVE_MINUTE");
+    expect(job).toContain(
+      "ServerlessFunctionService.markDisconnectedFunctions()",
+    );
+
+    lineWith(
+      SERVERLESS_PAGE,
+      "A function shows **No recent invocations** when OneUptime has received nothing from it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count.",
+    );
+    expect(english(SERVERLESS_PAGE)).not.toMatch(/\bDisconnected\b/);
+  });
 });
 
 interface SystemdUnit {
@@ -1845,7 +2031,7 @@ describe("the Docker Swarm agent page, against the agent and its setup guide", (
     );
   });
 
-  it("names the three containers the compose file runs", () => {
+  it("names the three containers the compose file runs, beside the config check that runs once before them", () => {
     const services: YamlNode = at(yamlOf(compose), "services") as YamlNode;
     const names: Array<string> = Object.values(services).map(
       (service: unknown): string => {
@@ -1854,8 +2040,22 @@ describe("the Docker Swarm agent page, against the agent and its setup guide", (
     );
     expect(names).toEqual([
       "oneuptime-docker-swarm-agent",
+      "oneuptime-docker-swarm-agent-config-check",
       "oneuptime-docker-swarm-inventory",
       "oneuptime-docker-swarm-ai-agent",
+    ]);
+    /*
+     * The check of the collector's config with your log operators (#11225)
+     * runs once and exits, so `docker compose ps`, which lists the running
+     * ones, shows the three.
+     */
+    const check: YamlNode = (services as Record<string, YamlNode>)[
+      "oneuptime-docker-swarm-agent-config-check"
+    ] as YamlNode;
+    expect(check["restart"]).toBe("no");
+    expect(check["command"]).toEqual([
+      "validate",
+      "--config=/etc/otelcol-contrib/config.yaml",
     ]);
     lineWith(
       DOCKER_SWARM_PAGE,
@@ -1907,9 +2107,14 @@ describe("the Docker Swarm agent page, against the agent and its setup guide", (
     expect(install).not.toContain("env_file_value ONEUPTIME_AI_ALLOW_WRITES");
     expect(install).toContain("--no-ai-agent) INSTALL_AI_AGENT=false ;;");
 
+    // And each log operator (#11225), read back from .env as it wrote it.
+    expect(install).toContain(
+      'value="$(sed -n "s/^${name}=\'\\(.*\\)\'\\$/\\1/p" "${INSTALL_DIR}/.env" | tail -n 1)"',
+    );
+
     lineWith(
       DOCKER_SWARM_PAGE,
-      "It keeps only the AI agent's target lists and what AI may do (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`)",
+      "It keeps only the AI agent's target lists, what AI may do (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`) and your log operators (`ONEUPTIME_LOG_OPERATOR_1` to `ONEUPTIME_LOG_OPERATOR_5`)",
     );
     lineWith(
       DOCKER_SWARM_PAGE,
@@ -2061,9 +2266,27 @@ function conditionNames(answer: string): string {
   return answer.split(CONDITION_SEPARATOR).join(", ");
 }
 
-// Whether a compose file defaults the variable, in either of its two forms.
+/*
+ * Whether a compose file gives the variable a real non-empty default (ignoring
+ * empty defaults `${VAR:-}` and legacy-variable fallback chains `${VAR:-${OLD:-}}`).
+ */
+const EMPTY_FALLBACK_CHAIN: RegExp = /^\$\{[A-Z0-9_]+:?-$/;
+
 function composeDefaults(compose: string, name: string): boolean {
-  return compose.includes(`\${${name}:-`) || compose.includes(`\${${name}-`);
+  const pattern: RegExp = new RegExp(
+    `\\$\\{${escapeRegExp(name)}:?-([^}]*)\\}`,
+    "g",
+  );
+
+  for (const match of compose.matchAll(pattern)) {
+    const fallback: string = match[1]!;
+
+    if (fallback.length > 0 && !EMPTY_FALLBACK_CHAIN.test(fallback)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 describe("the agent pages' Required columns, against the compose files", () => {
@@ -2401,7 +2624,10 @@ describe("where the Ceph and VMware agents' fix mode is set", () => {
           getCloudAiAgentEnvironment({
             provider: CloudProvider.AWS,
             oneuptimeUrl: "https://oneuptime.com",
-            ingestionKey: "ingestion-key",
+            agentKey: buildCloudAiAgentKey({
+              cloudAccountId: "11111111-1111-1111-1111-111111111111",
+              secret: "a".repeat(64),
+            }),
             cloudAccountId: "11111111-1111-1111-1111-111111111111",
             accountId: "123456789012",
             fixesMode,

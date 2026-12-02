@@ -5,6 +5,7 @@ import React, {
   Suspense,
   useEffect,
 } from "react";
+import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import {
   Location,
   Navigate,
@@ -18,8 +19,11 @@ import {
 import Navigation from "Common/UI/Utils/Navigation";
 import AccountsTheme from "./Utils/AccountsTheme";
 import { isFormDomainPage } from "./Utils/FormDomainPage";
-import { MASTER_ADMIN_SIGN_IN_PATH } from "Common/Types/SSO/SignInMethods";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import {
+  MASTER_ADMIN_SIGN_IN_PATH,
+  PROJECT_SSO_SIGN_IN_PATH,
+} from "Common/Types/SSO/SignInMethods";
+import { MOBILE_PASSKEY_ENROLMENT_PAGE_PATH } from "Common/Types/Accounts/SecondStepEnrolment";
 import Footer from "./Components/Footer/Footer";
 
 // Lazy load page components
@@ -52,23 +56,35 @@ const MobilePasskeyPage: React.LazyExoticComponent<() => JSX.Element> = lazy(
     return import("./Pages/MobilePasskey");
   },
 );
+// A passkey the mobile app sets up when sign-in requires a second step (#9817).
+const MobilePasskeyEnrolmentPage: React.LazyExoticComponent<() => JSX.Element> =
+  lazy(() => {
+    return import("./Pages/MobilePasskeyEnrolment");
+  });
 // Drawn on its own here, with none of the props the sign-in page hands it.
 const LoginWithSSO: React.LazyExoticComponent<
   ComponentType<{ showEditionLabel?: boolean | undefined }>
 > = lazy(() => {
   return import("./Pages/LoginWithSSO");
 });
+// A project's SSO sign-in link: its providers, by the project's id alone.
+const LoginWithProjectSso: React.LazyExoticComponent<ComponentType> = lazy(
+  () => {
+    return import("./Pages/LoginWithProjectSso");
+  },
+);
 const NotFound: React.LazyExoticComponent<() => JSX.Element> = lazy(() => {
   return import("./Pages/NotFound");
 });
 const RegisterPage: React.LazyExoticComponent<() => JSX.Element> = lazy(() => {
   return import("./Pages/Register");
 });
-const ResetPasswordPage: React.LazyExoticComponent<() => JSX.Element> = lazy(
-  () => {
-    return import("./Pages/ResetPassword");
-  },
-);
+// Also the set-password page of an account made for someone, by its prop.
+const ResetPasswordPage: React.LazyExoticComponent<
+  ComponentType<{ isSettingFirstPassword?: boolean | undefined }>
+> = lazy(() => {
+  return import("./Pages/ResetPassword");
+});
 const VerifyEmail: React.LazyExoticComponent<() => JSX.Element> = lazy(() => {
   return import("./Pages/VerifyEmail");
 });
@@ -130,7 +146,7 @@ function App(): ReactElement {
   if (isFormDomainPage()) {
     return (
       <div className="m-auto flex min-h-screen flex-col">
-        <Suspense fallback={<PageLoader isVisible={true} />}>
+        <Suspense fallback={<AuthPageSkeleton fields={3} />}>
           <div className="flex flex-grow flex-col justify-center">
             <FormPage isOnCustomDomain={true} />
           </div>
@@ -142,7 +158,7 @@ function App(): ReactElement {
 
   return (
     <div className="m-auto flex min-h-screen flex-col">
-      <Suspense fallback={<PageLoader isVisible={true} />}>
+      <Suspense fallback={<AuthPageSkeleton />}>
         <div className="flex flex-grow flex-col justify-center">
           <Routes>
             <Route path="/accounts" element={<LoginPage />} />
@@ -161,8 +177,22 @@ function App(): ReactElement {
               path="/accounts/mobile-passkey"
               element={<MobilePasskeyPage />}
             />
+            <Route
+              path={MOBILE_PASSKEY_ENROLMENT_PAGE_PATH}
+              element={<MobilePasskeyEnrolmentPage />}
+            />
             <Route path="/accounts/forbidden" element={<ForbiddenPage />} />
             <Route path="/accounts/sso" element={<LoginWithSSO />} />
+            {/*
+             * A project's SSO sign-in link (Common/Types/SSO/SignInMethods,
+             * #9918): the providers that sign people in to one project, for
+             * people whose address "Sign in with SSO" cannot find them by -
+             * an address on another domain, a domain not verified yet.
+             */}
+            <Route
+              path={PROJECT_SSO_SIGN_IN_PATH}
+              element={<LoginWithProjectSso />}
+            />
             <Route
               path="/accounts/forgot-password"
               element={<ForgotPasswordPage />}
@@ -203,6 +233,19 @@ function App(): ReactElement {
             <Route
               path="/accounts/reset-password/:token"
               element={<ResetPasswordPage />}
+            />
+            {/*
+             * The first password of an account a master admin created
+             * (Common/Types/Accounts/SetPasswordLink): the reset page, in
+             * its own words.
+             */}
+            <Route
+              path="/accounts/set-password"
+              element={<ResetPasswordPage isSettingFirstPassword={true} />}
+            />
+            <Route
+              path="/accounts/set-password/:token"
+              element={<ResetPasswordPage isSettingFirstPassword={true} />}
             />
             <Route path="/accounts/register" element={<RegisterPage />} />
             <Route path="/accounts/verify-email" element={<VerifyEmail />} />

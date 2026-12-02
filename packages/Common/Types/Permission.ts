@@ -4,6 +4,8 @@ import PermissionScope from "./Database/AccessControl/PermissionScope";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject } from "./JSON";
 import ObjectID from "./ObjectID";
+import ProductKey from "./Product/ProductKey";
+import { PRODUCT_TITLES } from "./Product/ProductCatalog";
 
 export enum PermissionGroup {
   Project = "Project",
@@ -13,7 +15,7 @@ export enum PermissionGroup {
   SLO = "SLO",
   StatusPage = "Status Page",
   ScheduledMaintenance = "Scheduled Maintenance",
-  OnCallDutyPolicy = "On-Call Duty Policy",
+  OnCallDutyPolicy = "On-Call",
   Telemetry = "Telemetry",
   Workflow = "Workflow",
   Runbook = "Runbook",
@@ -22,13 +24,15 @@ export enum PermissionGroup {
   AutoRemediation = "AI Rules",
   Team = "Team",
   Billing = "Billing",
-  ServiceCatalog = "Service Catalog",
+  ServiceCatalog = "Services",
   Settings = "Settings",
   AIAgent = "AI Agent",
   Probe = "Probe",
   NotificationLog = "Notification Log",
   AuditLog = "Audit Log",
   Security = "Security",
+  // One product at a level: Cloud Admin, Network Viewer (#10289).
+  ProductAccess = "Product Access",
 }
 
 export interface PermissionProps {
@@ -63,8 +67,42 @@ enum Permission {
 
   AuthenticatedRequest = "AuthenticatedRequest", // Authenticated request - could be API, User, MCP server or any other authenticated request.
 
-  // Users who are in the project but do not have SSO authorization.
+  /*
+   * WHAT A SESSION READS OF A PROJECT BEFORE IT SIGNS IN WITH THE SSO THE
+   * PROJECT REQUIRES (#11653).
+   *
+   * Every caller's set in a project starts with it (UserPermissionUtil
+   * .getDefaultUserTenantAccessPermission): each member, API key and step
+   * of a workflow holds it. A session that has not signed in with the SSO
+   * its project requires holds it alone. A request in that one project is
+   * refused it outright (SsoAuthorizationException); a request across
+   * projects answers that project with this permission and nothing else, not
+   * even what every signed-in user holds
+   * (UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission).
+   *
+   * So whatever lists it is read before that sign-in, and only what such a
+   * session needs to be sent to sign in with SSO may: the project in the
+   * project list - its id, name and slug - and its sign-in rules.
+   * UnAuthorizedSsoUserReadsGuard holds every list that names it to that,
+   * with the reason for each. Everything else a member reads is read through
+   * Project User, which every member who may open the project holds, and
+   * what an API key reads through Project API Key.
+   */
   UnAuthorizedSsoUser = "UnAuthorizedSsoUser",
+
+  /*
+   * Held by every API key of a project, in that project, whatever
+   * permissions the key was given (APIKeyAccessPermission): the API key's
+   * counterpart of Project User. A key reads through it what every member
+   * reads through Project User, where a list names both - the project's
+   * settings, its SSO providers' names. SSO does not apply to a key, so it
+   * reads them as it did when the SSO marker above opened them to every
+   * caller. No team, custom role or key can be given it, and it never stands
+   * on a read list without Project User (UnAuthorizedSsoUserReadsGuard).
+   * Like the SSO marker it has no PermissionProps: no picker offers it, and
+   * no refusal asks anyone to give it.
+   */
+  ProjectApiKey = "ProjectApiKey",
 
   // Owner of a Project
   ProjectOwner = "ProjectOwner",
@@ -141,6 +179,134 @@ enum Permission {
   RunbookMember = "RunbookMember",
   RunbookViewer = "RunbookViewer",
 
+  /*
+   * PRODUCT LEVELS (#10289): ONE PRODUCT, AT A LEVEL, AND NOTHING ELSE.
+   *
+   * Cloud Admin, Network Viewer, Host Member. Each does on its product's
+   * own records what a project-wide role does on every record of the
+   * project: a product's Viewer reads what Viewer reads, its Member does
+   * what Project Member does and its Admin what Project Admin does - the
+   * product's settings, connections and rules among them. Nowhere else:
+   * not another product, nor the project's settings, teams, members, API
+   * keys, SSO or billing, which are no product's records.
+   *
+   * No model names them. Types/Product/ProductLevels adds each to the lists
+   * of its product's tables, wherever the role it follows is on them, as
+   * the lists are read (Types/Database/AccessControl, AnalyticsBaseModel),
+   * so every check - the API's, a custom route's, the Dashboard's - weighs
+   * them as it weighs the role, and a product's table added later takes
+   * its levels with it. Products with roles of their own (Monitors,
+   * Incidents, Telemetry and the rest) have none here
+   * (PRODUCTS_WITHOUT_LEVELS). Given to teams, custom roles and API keys
+   * like any permission: labels, owned records and blocks narrow them.
+   *
+   * Stored by these names: never rename one.
+   */
+  SloAdmin = "SloAdmin",
+  SloMember = "SloMember",
+  SloViewer = "SloViewer",
+
+  LlmObservabilityAdmin = "LlmObservabilityAdmin",
+  LlmObservabilityViewer = "LlmObservabilityViewer",
+
+  DataObservabilityAdmin = "DataObservabilityAdmin",
+  DataObservabilityMember = "DataObservabilityMember",
+  DataObservabilityViewer = "DataObservabilityViewer",
+
+  CodeAdmin = "CodeAdmin",
+  CodeMember = "CodeMember",
+  CodeViewer = "CodeViewer",
+
+  InventoryAdmin = "InventoryAdmin",
+  InventoryViewer = "InventoryViewer",
+
+  ServiceAdmin = "ServiceAdmin",
+  ServiceMember = "ServiceMember",
+  ServiceViewer = "ServiceViewer",
+
+  DatabaseAdmin = "DatabaseAdmin",
+  DatabaseMember = "DatabaseMember",
+  DatabaseViewer = "DatabaseViewer",
+
+  QueueAdmin = "QueueAdmin",
+  QueueMember = "QueueMember",
+  QueueViewer = "QueueViewer",
+
+  RumAdmin = "RumAdmin",
+  RumMember = "RumMember",
+  RumViewer = "RumViewer",
+
+  HostAdmin = "HostAdmin",
+  HostMember = "HostMember",
+  HostViewer = "HostViewer",
+
+  KubernetesAdmin = "KubernetesAdmin",
+  KubernetesMember = "KubernetesMember",
+  KubernetesViewer = "KubernetesViewer",
+
+  DockerAdmin = "DockerAdmin",
+  DockerMember = "DockerMember",
+  DockerViewer = "DockerViewer",
+
+  DockerSwarmAdmin = "DockerSwarmAdmin",
+  DockerSwarmMember = "DockerSwarmMember",
+  DockerSwarmViewer = "DockerSwarmViewer",
+
+  PodmanAdmin = "PodmanAdmin",
+  PodmanMember = "PodmanMember",
+  PodmanViewer = "PodmanViewer",
+
+  ProxmoxAdmin = "ProxmoxAdmin",
+  ProxmoxMember = "ProxmoxMember",
+  ProxmoxViewer = "ProxmoxViewer",
+
+  XcpNgAdmin = "XcpNgAdmin",
+  XcpNgMember = "XcpNgMember",
+  XcpNgViewer = "XcpNgViewer",
+
+  OpenStackAdmin = "OpenStackAdmin",
+  OpenStackMember = "OpenStackMember",
+  OpenStackViewer = "OpenStackViewer",
+
+  VMwareAdmin = "VMwareAdmin",
+  VMwareMember = "VMwareMember",
+  VMwareViewer = "VMwareViewer",
+
+  CephAdmin = "CephAdmin",
+  CephMember = "CephMember",
+  CephViewer = "CephViewer",
+
+  StorageArrayAdmin = "StorageArrayAdmin",
+  StorageArrayMember = "StorageArrayMember",
+  StorageArrayViewer = "StorageArrayViewer",
+
+  NetworkAdmin = "NetworkAdmin",
+  NetworkMember = "NetworkMember",
+  NetworkViewer = "NetworkViewer",
+
+  IoTAdmin = "IoTAdmin",
+  IoTMember = "IoTMember",
+  IoTViewer = "IoTViewer",
+
+  CloudAdmin = "CloudAdmin",
+  CloudMember = "CloudMember",
+  CloudViewer = "CloudViewer",
+
+  AppPlatformAdmin = "AppPlatformAdmin",
+  AppPlatformMember = "AppPlatformMember",
+  AppPlatformViewer = "AppPlatformViewer",
+
+  ServerlessAdmin = "ServerlessAdmin",
+  ServerlessMember = "ServerlessMember",
+  ServerlessViewer = "ServerlessViewer",
+
+  DashboardAdmin = "DashboardAdmin",
+  DashboardMember = "DashboardMember",
+  DashboardViewer = "DashboardViewer",
+
+  FormAdmin = "FormAdmin",
+  FormViewer = "FormViewer",
+
   User = "User", //registered user. Can or cannot belong to a project.
 
   CurrentUser = "CurrentUser", // Current logged in user.
@@ -195,6 +361,25 @@ enum Permission {
   EditDashboardDomain = "EditDashboardDomain",
   ReadDashboardDomain = "ReadDashboardDomain",
 
+  /*
+   * Dashboard Private Users and Single Sign-On: who signs in on the public
+   * link of a dashboard that asks its visitors to sign in (#10250).
+   */
+  CreateDashboardPrivateUser = "CreateDashboardPrivateUser",
+  DeleteDashboardPrivateUser = "DeleteDashboardPrivateUser",
+  EditDashboardPrivateUser = "EditDashboardPrivateUser",
+  ReadDashboardPrivateUser = "ReadDashboardPrivateUser",
+
+  CreateDashboardSSO = "CreateDashboardSSO",
+  DeleteDashboardSSO = "DeleteDashboardSSO",
+  EditDashboardSSO = "EditDashboardSSO",
+  ReadDashboardSSO = "ReadDashboardSSO",
+
+  CreateDashboardOIDC = "CreateDashboardOIDC",
+  DeleteDashboardOIDC = "DeleteDashboardOIDC",
+  EditDashboardOIDC = "EditDashboardOIDC",
+  ReadDashboardOIDC = "ReadDashboardOIDC",
+
   // Dashboard Playlists (dashboards shown one after another on a screen)
   CreateDashboardPlaylist = "CreateDashboardPlaylist",
   DeleteDashboardPlaylist = "DeleteDashboardPlaylist",
@@ -246,6 +431,17 @@ enum Permission {
   EditSecurityCaseTask = "EditSecurityCaseTask",
   ReadSecurityCaseTask = "ReadSecurityCaseTask",
 
+  // Security Case Step Checks (what OneUptime found of a Response Plan step, written by OneUptime)
+  ReadSecurityCaseStepCheck = "ReadSecurityCaseStepCheck",
+
+  // Security Case Pull Requests (a person's own fix, linked to a case's Fix step, #10604)
+  CreateSecurityCasePullRequest = "CreateSecurityCasePullRequest",
+  DeleteSecurityCasePullRequest = "DeleteSecurityCasePullRequest",
+  ReadSecurityCasePullRequest = "ReadSecurityCasePullRequest",
+
+  // Security Case AI Actions (what OneUptime AI did, asked or left on a case it works, written by OneUptime)
+  ReadSecurityCaseAiAction = "ReadSecurityCaseAiAction",
+
   // Security Case Evidence (files and links kept on a case)
   CreateSecurityCaseEvidence = "CreateSecurityCaseEvidence",
   DeleteSecurityCaseEvidence = "DeleteSecurityCaseEvidence",
@@ -291,6 +487,21 @@ enum Permission {
   EditSecurityPlaybookRun = "EditSecurityPlaybookRun",
   ReadSecurityPlaybookRun = "ReadSecurityPlaybookRun",
 
+  // The Blocklist (the addresses the project blocks, and where each is enforced)
+  CreateSecurityBlock = "CreateSecurityBlock",
+  EditSecurityBlock = "EditSecurityBlock",
+  ReadSecurityBlock = "ReadSecurityBlock",
+
+  // Blocklist Feeds (the secret URLs firewalls and proxies read the blocklist from)
+  CreateSecurityBlocklistFeed = "CreateSecurityBlocklistFeed",
+  DeleteSecurityBlocklistFeed = "DeleteSecurityBlocklistFeed",
+  EditSecurityBlocklistFeed = "EditSecurityBlocklistFeed",
+  ReadSecurityBlocklistFeed = "ReadSecurityBlocklistFeed",
+
+  // Erasure Requests (erasing one person from Security Events' user vault, #10908)
+  CreateSecurityUserErasureRequest = "CreateSecurityUserErasureRequest",
+  ReadSecurityUserErasureRequest = "ReadSecurityUserErasureRequest",
+
   // Data Stores: the buckets, databases, warehouses and telemetry Data Security watches
   CreateDataStore = "CreateDataStore",
   DeleteDataStore = "DeleteDataStore",
@@ -320,6 +531,10 @@ enum Permission {
 
   // Data Security Issue Feed: what happened on an issue, written by OneUptime
   ReadDataSecurityIssueFeed = "ReadDataSecurityIssueFeed",
+
+  // Data Security AI: what OneUptime AI proposes for an issue, and why it did or did not act
+  ReadDataSecurityAiProposal = "ReadDataSecurityAiProposal",
+  ReadDataSecurityAiDecision = "ReadDataSecurityAiDecision",
 
   // Data Security Scans: what each scan read and found
   DeleteDataSecurityScan = "DeleteDataSecurityScan",
@@ -385,11 +600,29 @@ enum Permission {
   EditDataAssetOwnerTeam = "EditDataAssetOwnerTeam",
   ReadDataAssetOwnerTeam = "ReadDataAssetOwnerTeam",
 
+  // Pipeline User Owners
+  CreateDataPipelineOwnerUser = "CreateDataPipelineOwnerUser",
+  DeleteDataPipelineOwnerUser = "DeleteDataPipelineOwnerUser",
+  EditDataPipelineOwnerUser = "EditDataPipelineOwnerUser",
+  ReadDataPipelineOwnerUser = "ReadDataPipelineOwnerUser",
+
+  // Pipeline Team Owners
+  CreateDataPipelineOwnerTeam = "CreateDataPipelineOwnerTeam",
+  DeleteDataPipelineOwnerTeam = "DeleteDataPipelineOwnerTeam",
+  EditDataPipelineOwnerTeam = "EditDataPipelineOwnerTeam",
+  ReadDataPipelineOwnerTeam = "ReadDataPipelineOwnerTeam",
+
   // Table Owner Rules: owners assigned to matching stores
   CreateDataAssetOwnerRule = "CreateDataAssetOwnerRule",
   DeleteDataAssetOwnerRule = "DeleteDataAssetOwnerRule",
   EditDataAssetOwnerRule = "EditDataAssetOwnerRule",
   ReadDataAssetOwnerRule = "ReadDataAssetOwnerRule",
+
+  // Pipeline Owner Rules: owners assigned to matching pipelines (#9527)
+  CreateDataPipelineOwnerRule = "CreateDataPipelineOwnerRule",
+  DeleteDataPipelineOwnerRule = "DeleteDataPipelineOwnerRule",
+  EditDataPipelineOwnerRule = "EditDataPipelineOwnerRule",
+  ReadDataPipelineOwnerRule = "ReadDataPipelineOwnerRule",
 
   // Table Label Rules: labels added to matching stores
   CreateDataAssetLabelRule = "CreateDataAssetLabelRule",
@@ -495,6 +728,12 @@ enum Permission {
   EditTelemetrySourceMap = "EditTelemetrySourceMap",
   ReadTelemetrySourceMap = "ReadTelemetrySourceMap",
 
+  // dSYMs (symbolicate an iOS app's crash and hang stacks)
+  CreateTelemetryDsym = "CreateTelemetryDsym",
+  DeleteTelemetryDsym = "DeleteTelemetryDsym",
+  EditTelemetryDsym = "EditTelemetryDsym",
+  ReadTelemetryDsym = "ReadTelemetryDsym",
+
   // Spans
   CreateTelemetryServiceTraces = "CreateTelemetryServiceTraces",
   DeleteTelemetryServiceTraces = "DeleteTelemetryServiceTraces",
@@ -522,6 +761,7 @@ enum Permission {
   ReadProjectTeam = "ReadProjectTeam",
   EditProjectTeam = "EditProjectTeam",
   InviteProjectTeamMembers = "InviteProjectTeamMembers",
+  RemoveProjectTeamMembers = "RemoveProjectTeamMembers",
   EditProjectTeamPermissions = "EditProjectTeamPermissions",
 
   CreateProjectProbe = "CreateProjectProbe",
@@ -580,6 +820,14 @@ enum Permission {
   EditOnCallDutyPolicyScheduleLayer = "EditOnCallDutyPolicyScheduleLayer",
   ReadOnCallDutyPolicyScheduleLayer = "ReadOnCallDutyPolicyScheduleLayer",
 
+  /*
+   * Retired: the people in a layer of an on-call schedule have been added,
+   * moved, taken out and read with the layer's own permissions (above)
+   * since the layers were made, so nothing checks these four. They grant
+   * nothing, are offered to no team, API key or custom role, and the
+   * migration RemovePermissionsThatGrantNothing took them from every one
+   * that held them. The values stay, so a stored or sent value still parses.
+   */
   CreateOnCallDutyPolicyScheduleLayerUser = "CreateOnCallDutyPolicyScheduleLayerUser",
   DeleteOnCallDutyPolicyScheduleLayerUser = "DeleteOnCallDutyPolicyScheduleLayerUser",
   EditOnCallDutyPolicyScheduleLayerUser = "EditOnCallDutyPolicyScheduleLayerUser",
@@ -868,15 +1116,19 @@ enum Permission {
    * Docker Swarm Cluster Owner Rule Permissions
    */
   CreateProxmoxClusterOwnerRule = "CreateProxmoxClusterOwnerRule",
+  CreateXcpNgPoolOwnerRule = "CreateXcpNgPoolOwnerRule",
   CreateOpenStackCloudOwnerRule = "CreateOpenStackCloudOwnerRule",
   CreateDockerSwarmClusterOwnerRule = "CreateDockerSwarmClusterOwnerRule",
   DeleteProxmoxClusterOwnerRule = "DeleteProxmoxClusterOwnerRule",
+  DeleteXcpNgPoolOwnerRule = "DeleteXcpNgPoolOwnerRule",
   DeleteOpenStackCloudOwnerRule = "DeleteOpenStackCloudOwnerRule",
   DeleteDockerSwarmClusterOwnerRule = "DeleteDockerSwarmClusterOwnerRule",
   EditProxmoxClusterOwnerRule = "EditProxmoxClusterOwnerRule",
+  EditXcpNgPoolOwnerRule = "EditXcpNgPoolOwnerRule",
   EditOpenStackCloudOwnerRule = "EditOpenStackCloudOwnerRule",
   EditDockerSwarmClusterOwnerRule = "EditDockerSwarmClusterOwnerRule",
   ReadProxmoxClusterOwnerRule = "ReadProxmoxClusterOwnerRule",
+  ReadXcpNgPoolOwnerRule = "ReadXcpNgPoolOwnerRule",
   ReadOpenStackCloudOwnerRule = "ReadOpenStackCloudOwnerRule",
   ReadDockerSwarmClusterOwnerRule = "ReadDockerSwarmClusterOwnerRule",
 
@@ -891,15 +1143,19 @@ enum Permission {
    * Docker Swarm Cluster Label Rule Permissions
    */
   CreateProxmoxClusterLabelRule = "CreateProxmoxClusterLabelRule",
+  CreateXcpNgPoolLabelRule = "CreateXcpNgPoolLabelRule",
   CreateOpenStackCloudLabelRule = "CreateOpenStackCloudLabelRule",
   CreateDockerSwarmClusterLabelRule = "CreateDockerSwarmClusterLabelRule",
   DeleteProxmoxClusterLabelRule = "DeleteProxmoxClusterLabelRule",
+  DeleteXcpNgPoolLabelRule = "DeleteXcpNgPoolLabelRule",
   DeleteOpenStackCloudLabelRule = "DeleteOpenStackCloudLabelRule",
   DeleteDockerSwarmClusterLabelRule = "DeleteDockerSwarmClusterLabelRule",
   EditProxmoxClusterLabelRule = "EditProxmoxClusterLabelRule",
+  EditXcpNgPoolLabelRule = "EditXcpNgPoolLabelRule",
   EditOpenStackCloudLabelRule = "EditOpenStackCloudLabelRule",
   EditDockerSwarmClusterLabelRule = "EditDockerSwarmClusterLabelRule",
   ReadProxmoxClusterLabelRule = "ReadProxmoxClusterLabelRule",
+  ReadXcpNgPoolLabelRule = "ReadXcpNgPoolLabelRule",
   ReadOpenStackCloudLabelRule = "ReadOpenStackCloudLabelRule",
   ReadDockerSwarmClusterLabelRule = "ReadDockerSwarmClusterLabelRule",
 
@@ -1231,6 +1487,15 @@ enum Permission {
   EditProjectLabel = "EditProjectLabel",
   ReadProjectLabel = "ReadProjectLabel",
   DeleteProjectLabel = "DeleteProjectLabel",
+  /*
+   * Retired: a label is put on a monitor, an incident or any other resource
+   * with that resource's own Edit permission (its labels column's update
+   * list), and a label also decides what a grant limited to labels reaches,
+   * so labelling must not take less than editing. Nothing checks this. It
+   * grants nothing, is offered to no team, API key or custom role, and the
+   * migration RemovePermissionsThatGrantNothing took it from every one that
+   * held it. The value stays, so a stored or sent value still parses.
+   */
   AddLabelsToProjectResources = "AddLabelsToProjectResources",
 
   // Scheduled Maintenance
@@ -1292,6 +1557,16 @@ enum Permission {
   ReadIncidentStateTimeline = "ReadIncidentStateTimeline",
   DeleteIncidentStateTimeline = "DeleteIncidentStateTimeline",
 
+  /*
+   * A feed (an incident's, a monitor's, a cluster's and every other's below)
+   * only records what happened: its entries are written by OneUptime and
+   * are never edited (every feed model's update list is empty). So every
+   * Edit ... Feed permission is retired: it grants nothing, is offered to no
+   * team, API key or custom role (isAssignableToTenant: false), and the
+   * migration RemovePermissionsThatGrantNothing took it from every one that
+   * held it. The values stay, so a permission an API call still sends parses
+   * and shows its title.
+   */
   CreateIncidentFeed = "CreateIncidentFeed",
   EditIncidentFeed = "EditIncidentFeed",
   ReadIncidentFeed = "ReadIncidentFeed",
@@ -1345,10 +1620,12 @@ enum Permission {
   ReadPodmanHostFeed = "ReadPodmanHostFeed",
 
   CreateProxmoxClusterFeed = "CreateProxmoxClusterFeed",
+  CreateXcpNgPoolFeed = "CreateXcpNgPoolFeed",
   CreateOpenStackCloudFeed = "CreateOpenStackCloudFeed",
   EditProxmoxClusterFeed = "EditProxmoxClusterFeed",
   EditOpenStackCloudFeed = "EditOpenStackCloudFeed",
   ReadProxmoxClusterFeed = "ReadProxmoxClusterFeed",
+  ReadXcpNgPoolFeed = "ReadXcpNgPoolFeed",
   ReadOpenStackCloudFeed = "ReadOpenStackCloudFeed",
 
   CreateHostFeed = "CreateHostFeed",
@@ -1362,6 +1639,12 @@ enum Permission {
   CreateServiceFeed = "CreateServiceFeed",
   EditServiceFeed = "EditServiceFeed",
   ReadServiceFeed = "ReadServiceFeed",
+
+  // What a service's team tells OneUptime AI about it (#7672).
+  CreateServiceAINote = "CreateServiceAINote",
+  EditServiceAINote = "EditServiceAINote",
+  DeleteServiceAINote = "DeleteServiceAINote",
+  ReadServiceAINote = "ReadServiceAINote",
 
   // Incident Status Permissions (Owner + Admin Permission by default)
   CreateMonitorStatusTimeline = "CreateMonitorStatusTimeline",
@@ -1405,6 +1688,12 @@ enum Permission {
   DeleteIncidentInternalNote = "DeleteIncidentInternalNote",
   ReadIncidentInternalNote = "ReadIncidentInternalNote",
 
+  // Postmortem Action Items (what a postmortem says the team will do, and who does it)
+  CreateIncidentPostmortemActionItem = "CreateIncidentPostmortemActionItem",
+  EditIncidentPostmortemActionItem = "EditIncidentPostmortemActionItem",
+  DeleteIncidentPostmortemActionItem = "DeleteIncidentPostmortemActionItem",
+  ReadIncidentPostmortemActionItem = "ReadIncidentPostmortemActionItem",
+
   CreateAlertInternalNote = "CreateAlertInternalNote",
   EditAlertInternalNote = "EditAlertInternalNote",
   DeleteAlertInternalNote = "DeleteAlertInternalNote",
@@ -1423,6 +1712,15 @@ enum Permission {
   DeleteIncidentPublicNote = "DeleteIncidentPublicNote",
   ReadIncidentPublicNote = "ReadIncidentPublicNote",
 
+  /*
+   * Invoices come from the payment provider: OneUptime creates and deletes
+   * none (BillingInvoice's create and delete lists are empty), so Create
+   * Invoices and Delete Invoices are retired - they grant nothing, are
+   * offered to no team, API key or custom role, and the migration
+   * RemovePermissionsThatGrantNothing took them from every one that held
+   * them. Read Invoices reads them, and Edit Invoices pays an open one
+   * (PROJECT_INVOICE_PAY_PERMISSIONS).
+   */
   CreateInvoices = "CreateInvoices",
   EditInvoices = "EditInvoices",
   DeleteInvoices = "DeleteInvoices",
@@ -1516,6 +1814,13 @@ enum Permission {
   EditOnCallDutyPolicyUserOverride = "EditOnCallDutyPolicyUserOverride",
   DeleteOnCallDutyPolicyUserOverride = "DeleteOnCallDutyPolicyUserOverride",
   ReadOnCallDutyPolicyUserOverride = "ReadOnCallDutyPolicyUserOverride",
+  /*
+   * Adds, edits and deletes user overrides only for the people in the team
+   * that gives it (issue #9733): the person who is away and the person who
+   * covers both have to be in that team. See
+   * Types/OnCallDutyPolicy/UserOverrideTeamAccess.
+   */
+  ManageTeamOnCallDutyPolicyUserOverride = "ManageTeamOnCallDutyPolicyUserOverride",
 
   ReadOnCallDutyPolicyTimeLog = "ReadOnCallDutyPolicyTimeLog",
 
@@ -1536,6 +1841,19 @@ enum Permission {
   EditMonitorSecret = "EditMonitorSecret",
   DeleteMonitorSecret = "DeleteMonitorSecret",
   ReadMonitorSecret = "ReadMonitorSecret",
+
+  /*
+   * Incoming Request Secret Permissions (issue #8502): the secrets a
+   * project's Incoming Request monitors can require on every request, and
+   * the switch that requires them (IncomingRequestSecret,
+   * Project.requireIncomingRequestSecret). Owners and admins hold all four;
+   * a custom role is given them to manage the secrets without being an
+   * admin. No built-in role below the admins holds them.
+   */
+  CreateIncomingRequestSecret = "CreateIncomingRequestSecret",
+  EditIncomingRequestSecret = "EditIncomingRequestSecret",
+  DeleteIncomingRequestSecret = "DeleteIncomingRequestSecret",
+  ReadIncomingRequestSecret = "ReadIncomingRequestSecret",
 
   CreateProjectOnCallDutyPolicyEscalationRuleTeam = "CreateProjectOnCallDutyPolicyEscalationRuleTeam",
   EditProjectOnCallDutyPolicyEscalationRuleTeam = "EditProjectOnCallDutyPolicyEscalationRuleTeam",
@@ -1565,25 +1883,25 @@ enum Permission {
   EditIncomingCallPolicyOwnerUser = "EditIncomingCallPolicyOwnerUser",
   ReadIncomingCallPolicyOwnerUser = "ReadIncomingCallPolicyOwnerUser",
 
-  // On-Call Duty Policy Label Rule Permissions
+  // On-Call Policy Label Rule Permissions
   CreateOnCallDutyPolicyLabelRule = "CreateOnCallDutyPolicyLabelRule",
   DeleteOnCallDutyPolicyLabelRule = "DeleteOnCallDutyPolicyLabelRule",
   EditOnCallDutyPolicyLabelRule = "EditOnCallDutyPolicyLabelRule",
   ReadOnCallDutyPolicyLabelRule = "ReadOnCallDutyPolicyLabelRule",
 
-  // On-Call Duty Policy Owner Rule Permissions
+  // On-Call Policy Owner Rule Permissions
   CreateOnCallDutyPolicyOwnerRule = "CreateOnCallDutyPolicyOwnerRule",
   DeleteOnCallDutyPolicyOwnerRule = "DeleteOnCallDutyPolicyOwnerRule",
   EditOnCallDutyPolicyOwnerRule = "EditOnCallDutyPolicyOwnerRule",
   ReadOnCallDutyPolicyOwnerRule = "ReadOnCallDutyPolicyOwnerRule",
 
-  // On-Call Duty Schedule Label Rule Permissions
+  // On-Call Schedule Label Rule Permissions
   CreateOnCallDutyPolicyScheduleLabelRule = "CreateOnCallDutyPolicyScheduleLabelRule",
   DeleteOnCallDutyPolicyScheduleLabelRule = "DeleteOnCallDutyPolicyScheduleLabelRule",
   EditOnCallDutyPolicyScheduleLabelRule = "EditOnCallDutyPolicyScheduleLabelRule",
   ReadOnCallDutyPolicyScheduleLabelRule = "ReadOnCallDutyPolicyScheduleLabelRule",
 
-  // On-Call Duty Schedule Owner Rule Permissions
+  // On-Call Schedule Owner Rule Permissions
   CreateOnCallDutyPolicyScheduleOwnerRule = "CreateOnCallDutyPolicyScheduleOwnerRule",
   DeleteOnCallDutyPolicyScheduleOwnerRule = "DeleteOnCallDutyPolicyScheduleOwnerRule",
   EditOnCallDutyPolicyScheduleOwnerRule = "EditOnCallDutyPolicyScheduleOwnerRule",
@@ -1679,6 +1997,16 @@ enum Permission {
   EditNetworkSite = "EditNetworkSite",
   ReadNetworkSite = "ReadNetworkSite",
 
+  CreateNetworkSiteOwnerTeam = "CreateNetworkSiteOwnerTeam",
+  DeleteNetworkSiteOwnerTeam = "DeleteNetworkSiteOwnerTeam",
+  EditNetworkSiteOwnerTeam = "EditNetworkSiteOwnerTeam",
+  ReadNetworkSiteOwnerTeam = "ReadNetworkSiteOwnerTeam",
+
+  CreateNetworkSiteOwnerUser = "CreateNetworkSiteOwnerUser",
+  DeleteNetworkSiteOwnerUser = "DeleteNetworkSiteOwnerUser",
+  EditNetworkSiteOwnerUser = "EditNetworkSiteOwnerUser",
+  ReadNetworkSiteOwnerUser = "ReadNetworkSiteOwnerUser",
+
   CreateNetworkSiteType = "CreateNetworkSiteType",
   DeleteNetworkSiteType = "DeleteNetworkSiteType",
   EditNetworkSiteType = "EditNetworkSiteType",
@@ -1739,6 +2067,11 @@ enum Permission {
   EditNetworkSiteAssignmentRule = "EditNetworkSiteAssignmentRule",
   ReadNetworkSiteAssignmentRule = "ReadNetworkSiteAssignmentRule",
 
+  CreateNetworkDeviceNamingRule = "CreateNetworkDeviceNamingRule",
+  DeleteNetworkDeviceNamingRule = "DeleteNetworkDeviceNamingRule",
+  EditNetworkDeviceNamingRule = "EditNetworkDeviceNamingRule",
+  ReadNetworkDeviceNamingRule = "ReadNetworkDeviceNamingRule",
+
   CreatePodmanHost = "CreatePodmanHost",
   DeletePodmanHost = "DeletePodmanHost",
   EditPodmanHost = "EditPodmanHost",
@@ -1775,15 +2108,19 @@ enum Permission {
   ReadPodmanHostOwnerUser = "ReadPodmanHostOwnerUser",
 
   CreateProxmoxCluster = "CreateProxmoxCluster",
+  CreateXcpNgPool = "CreateXcpNgPool",
   CreateOpenStackCloud = "CreateOpenStackCloud",
   CreateDockerSwarmCluster = "CreateDockerSwarmCluster",
   DeleteProxmoxCluster = "DeleteProxmoxCluster",
+  DeleteXcpNgPool = "DeleteXcpNgPool",
   DeleteOpenStackCloud = "DeleteOpenStackCloud",
   DeleteDockerSwarmCluster = "DeleteDockerSwarmCluster",
   EditProxmoxCluster = "EditProxmoxCluster",
+  EditXcpNgPool = "EditXcpNgPool",
   EditOpenStackCloud = "EditOpenStackCloud",
   EditDockerSwarmCluster = "EditDockerSwarmCluster",
   ReadProxmoxCluster = "ReadProxmoxCluster",
+  ReadXcpNgPool = "ReadXcpNgPool",
   ReadOpenStackCloud = "ReadOpenStackCloud",
   ReadDockerSwarmCluster = "ReadDockerSwarmCluster",
 
@@ -1825,15 +2162,19 @@ enum Permission {
   ReadDataAssetFeed = "ReadDataAssetFeed",
 
   CreateProxmoxClusterOwnerTeam = "CreateProxmoxClusterOwnerTeam",
+  CreateXcpNgPoolOwnerTeam = "CreateXcpNgPoolOwnerTeam",
   CreateOpenStackCloudOwnerTeam = "CreateOpenStackCloudOwnerTeam",
   CreateDockerSwarmClusterOwnerTeam = "CreateDockerSwarmClusterOwnerTeam",
   DeleteProxmoxClusterOwnerTeam = "DeleteProxmoxClusterOwnerTeam",
+  DeleteXcpNgPoolOwnerTeam = "DeleteXcpNgPoolOwnerTeam",
   DeleteOpenStackCloudOwnerTeam = "DeleteOpenStackCloudOwnerTeam",
   DeleteDockerSwarmClusterOwnerTeam = "DeleteDockerSwarmClusterOwnerTeam",
   EditProxmoxClusterOwnerTeam = "EditProxmoxClusterOwnerTeam",
+  EditXcpNgPoolOwnerTeam = "EditXcpNgPoolOwnerTeam",
   EditOpenStackCloudOwnerTeam = "EditOpenStackCloudOwnerTeam",
   EditDockerSwarmClusterOwnerTeam = "EditDockerSwarmClusterOwnerTeam",
   ReadProxmoxClusterOwnerTeam = "ReadProxmoxClusterOwnerTeam",
+  ReadXcpNgPoolOwnerTeam = "ReadXcpNgPoolOwnerTeam",
   ReadOpenStackCloudOwnerTeam = "ReadOpenStackCloudOwnerTeam",
   ReadDockerSwarmClusterOwnerTeam = "ReadDockerSwarmClusterOwnerTeam",
 
@@ -1843,15 +2184,19 @@ enum Permission {
   ReadIoTFleetOwnerTeam = "ReadIoTFleetOwnerTeam",
 
   CreateProxmoxClusterOwnerUser = "CreateProxmoxClusterOwnerUser",
+  CreateXcpNgPoolOwnerUser = "CreateXcpNgPoolOwnerUser",
   CreateOpenStackCloudOwnerUser = "CreateOpenStackCloudOwnerUser",
   CreateDockerSwarmClusterOwnerUser = "CreateDockerSwarmClusterOwnerUser",
   DeleteProxmoxClusterOwnerUser = "DeleteProxmoxClusterOwnerUser",
+  DeleteXcpNgPoolOwnerUser = "DeleteXcpNgPoolOwnerUser",
   DeleteOpenStackCloudOwnerUser = "DeleteOpenStackCloudOwnerUser",
   DeleteDockerSwarmClusterOwnerUser = "DeleteDockerSwarmClusterOwnerUser",
   EditProxmoxClusterOwnerUser = "EditProxmoxClusterOwnerUser",
+  EditXcpNgPoolOwnerUser = "EditXcpNgPoolOwnerUser",
   EditOpenStackCloudOwnerUser = "EditOpenStackCloudOwnerUser",
   EditDockerSwarmClusterOwnerUser = "EditDockerSwarmClusterOwnerUser",
   ReadProxmoxClusterOwnerUser = "ReadProxmoxClusterOwnerUser",
+  ReadXcpNgPoolOwnerUser = "ReadXcpNgPoolOwnerUser",
   ReadOpenStackCloudOwnerUser = "ReadOpenStackCloudOwnerUser",
   ReadDockerSwarmClusterOwnerUser = "ReadDockerSwarmClusterOwnerUser",
 
@@ -2017,6 +2362,15 @@ enum Permission {
   EditService = "EditService",
   ReadService = "ReadService",
 
+  /*
+   * Retired: they guarded the links between a service and its telemetry
+   * services (the ServiceTelemetryService model), which went when telemetry
+   * came to name its service directly. No model, API or page checks them, so
+   * they are not offered (isAssignableToTenant: false), and the migration
+   * RemoveServiceTelemetryLinkPermissions took them from every team, API key
+   * and custom role. The values stay, so a permission an API call still
+   * sends parses and shows its title.
+   */
   CreateServiceTelemetryService = "CreateServiceTelemetryService",
   DeleteServiceTelemetryService = "DeleteServiceTelemetryService",
   EditServiceTelemetryService = "EditServiceTelemetryService",
@@ -2058,6 +2412,12 @@ enum Permission {
   EditWorkspaceNotificationRule = "EditWorkspaceNotificationRule",
   ReadWorkspaceNotificationRule = "ReadWorkspaceNotificationRule",
 
+  // Workspace Notification Rule Owning Team Permissions
+  CreateWorkspaceNotificationRuleOwningTeam = "CreateWorkspaceNotificationRuleOwningTeam",
+  DeleteWorkspaceNotificationRuleOwningTeam = "DeleteWorkspaceNotificationRuleOwningTeam",
+  EditWorkspaceNotificationRuleOwningTeam = "EditWorkspaceNotificationRuleOwningTeam",
+  ReadWorkspaceNotificationRuleOwningTeam = "ReadWorkspaceNotificationRuleOwningTeam",
+
   CreateVideoCallConnection = "CreateVideoCallConnection",
   DeleteVideoCallConnection = "DeleteVideoCallConnection",
   EditVideoCallConnection = "EditVideoCallConnection",
@@ -2098,6 +2458,12 @@ enum Permission {
   EditAlertOnCallRule = "EditAlertOnCallRule",
   ReadAlertOnCallRule = "ReadAlertOnCallRule",
 
+  // Alert On-Call Rule Owning Team Permissions
+  CreateAlertOnCallRuleOwningTeam = "CreateAlertOnCallRuleOwningTeam",
+  DeleteAlertOnCallRuleOwningTeam = "DeleteAlertOnCallRuleOwningTeam",
+  EditAlertOnCallRuleOwningTeam = "EditAlertOnCallRuleOwningTeam",
+  ReadAlertOnCallRuleOwningTeam = "ReadAlertOnCallRuleOwningTeam",
+
   // Alert Incident Rule Permissions
   CreateAlertIncidentRule = "CreateAlertIncidentRule",
   DeleteAlertIncidentRule = "DeleteAlertIncidentRule",
@@ -2120,6 +2486,12 @@ enum Permission {
   DeleteAlertEpisodeOnCallRule = "DeleteAlertEpisodeOnCallRule",
   EditAlertEpisodeOnCallRule = "EditAlertEpisodeOnCallRule",
   ReadAlertEpisodeOnCallRule = "ReadAlertEpisodeOnCallRule",
+
+  // Alert Episode On-Call Rule Owning Team Permissions
+  CreateAlertEpisodeOnCallRuleOwningTeam = "CreateAlertEpisodeOnCallRuleOwningTeam",
+  DeleteAlertEpisodeOnCallRuleOwningTeam = "DeleteAlertEpisodeOnCallRuleOwningTeam",
+  EditAlertEpisodeOnCallRuleOwningTeam = "EditAlertEpisodeOnCallRuleOwningTeam",
+  ReadAlertEpisodeOnCallRuleOwningTeam = "ReadAlertEpisodeOnCallRuleOwningTeam",
 
   // Alert Episode Owner Rule Permissions
   CreateAlertEpisodeOwnerRule = "CreateAlertEpisodeOwnerRule",
@@ -2168,7 +2540,7 @@ enum Permission {
   EditAlertEpisodeInternalNote = "EditAlertEpisodeInternalNote",
   ReadAlertEpisodeInternalNote = "ReadAlertEpisodeInternalNote",
 
-  // Alert Episode Feed Permissions
+  // Alert Episode Feed Permissions (Edit is retired, as every feed's is: see CreateIncidentFeed)
   CreateAlertEpisodeFeed = "CreateAlertEpisodeFeed",
   EditAlertEpisodeFeed = "EditAlertEpisodeFeed",
   ReadAlertEpisodeFeed = "ReadAlertEpisodeFeed",
@@ -2217,6 +2589,25 @@ enum Permission {
   EditFormDomain = "EditFormDomain",
   ReadFormDomain = "ReadFormDomain",
 
+  /*
+   * Form Private Users and Single Sign-On: who signs in on the public
+   * link of a form that asks its visitors to sign in (#10249).
+   */
+  CreateFormPrivateUser = "CreateFormPrivateUser",
+  DeleteFormPrivateUser = "DeleteFormPrivateUser",
+  EditFormPrivateUser = "EditFormPrivateUser",
+  ReadFormPrivateUser = "ReadFormPrivateUser",
+
+  CreateFormSSO = "CreateFormSSO",
+  DeleteFormSSO = "DeleteFormSSO",
+  EditFormSSO = "EditFormSSO",
+  ReadFormSSO = "ReadFormSSO",
+
+  CreateFormOIDC = "CreateFormOIDC",
+  DeleteFormOIDC = "DeleteFormOIDC",
+  EditFormOIDC = "EditFormOIDC",
+  ReadFormOIDC = "ReadFormOIDC",
+
   // Incident Episode State Timeline Permissions
   CreateIncidentEpisodeStateTimeline = "CreateIncidentEpisodeStateTimeline",
   DeleteIncidentEpisodeStateTimeline = "DeleteIncidentEpisodeStateTimeline",
@@ -2241,7 +2632,7 @@ enum Permission {
   EditIncidentEpisodeInternalNote = "EditIncidentEpisodeInternalNote",
   ReadIncidentEpisodeInternalNote = "ReadIncidentEpisodeInternalNote",
 
-  // Incident Episode Feed Permissions
+  // Incident Episode Feed Permissions (Edit is retired, as every feed's is: see CreateIncidentFeed)
   CreateIncidentEpisodeFeed = "CreateIncidentEpisodeFeed",
   EditIncidentEpisodeFeed = "EditIncidentEpisodeFeed",
   ReadIncidentEpisodeFeed = "ReadIncidentEpisodeFeed",
@@ -2264,11 +2655,23 @@ enum Permission {
   EditIncidentOnCallRule = "EditIncidentOnCallRule",
   ReadIncidentOnCallRule = "ReadIncidentOnCallRule",
 
+  // Incident On-Call Rule Owning Team Permissions
+  CreateIncidentOnCallRuleOwningTeam = "CreateIncidentOnCallRuleOwningTeam",
+  DeleteIncidentOnCallRuleOwningTeam = "DeleteIncidentOnCallRuleOwningTeam",
+  EditIncidentOnCallRuleOwningTeam = "EditIncidentOnCallRuleOwningTeam",
+  ReadIncidentOnCallRuleOwningTeam = "ReadIncidentOnCallRuleOwningTeam",
+
   // Incident Owner Rule Permissions
   CreateIncidentOwnerRule = "CreateIncidentOwnerRule",
   DeleteIncidentOwnerRule = "DeleteIncidentOwnerRule",
   EditIncidentOwnerRule = "EditIncidentOwnerRule",
   ReadIncidentOwnerRule = "ReadIncidentOwnerRule",
+
+  // Incident Owner Rule Owning Team Permissions
+  CreateIncidentOwnerRuleOwningTeam = "CreateIncidentOwnerRuleOwningTeam",
+  DeleteIncidentOwnerRuleOwningTeam = "DeleteIncidentOwnerRuleOwningTeam",
+  EditIncidentOwnerRuleOwningTeam = "EditIncidentOwnerRuleOwningTeam",
+  ReadIncidentOwnerRuleOwningTeam = "ReadIncidentOwnerRuleOwningTeam",
 
   CreateIncidentPrivacyRule = "CreateIncidentPrivacyRule",
   DeleteIncidentPrivacyRule = "DeleteIncidentPrivacyRule",
@@ -2280,6 +2683,12 @@ enum Permission {
   DeleteIncidentEpisodeOnCallRule = "DeleteIncidentEpisodeOnCallRule",
   EditIncidentEpisodeOnCallRule = "EditIncidentEpisodeOnCallRule",
   ReadIncidentEpisodeOnCallRule = "ReadIncidentEpisodeOnCallRule",
+
+  // Incident Episode On-Call Rule Owning Team Permissions
+  CreateIncidentEpisodeOnCallRuleOwningTeam = "CreateIncidentEpisodeOnCallRuleOwningTeam",
+  DeleteIncidentEpisodeOnCallRuleOwningTeam = "DeleteIncidentEpisodeOnCallRuleOwningTeam",
+  EditIncidentEpisodeOnCallRuleOwningTeam = "EditIncidentEpisodeOnCallRuleOwningTeam",
+  ReadIncidentEpisodeOnCallRuleOwningTeam = "ReadIncidentEpisodeOnCallRuleOwningTeam",
 
   // Incident Episode Owner Rule Permissions
   CreateIncidentEpisodeOwnerRule = "CreateIncidentEpisodeOwnerRule",
@@ -2361,13 +2770,19 @@ enum Permission {
   EditServiceLevelObjectiveBurnRateRule = "EditServiceLevelObjectiveBurnRateRule",
   ReadServiceLevelObjectiveBurnRateRule = "ReadServiceLevelObjectiveBurnRateRule",
 
+  // Service Level Objective Error Budget Policy Tier Permissions
+  CreateServiceLevelObjectiveErrorBudgetPolicyTier = "CreateServiceLevelObjectiveErrorBudgetPolicyTier",
+  DeleteServiceLevelObjectiveErrorBudgetPolicyTier = "DeleteServiceLevelObjectiveErrorBudgetPolicyTier",
+  EditServiceLevelObjectiveErrorBudgetPolicyTier = "EditServiceLevelObjectiveErrorBudgetPolicyTier",
+  ReadServiceLevelObjectiveErrorBudgetPolicyTier = "ReadServiceLevelObjectiveErrorBudgetPolicyTier",
+
   // Service Level Objective Monitor Rule Permissions
   CreateServiceLevelObjectiveMonitorRule = "CreateServiceLevelObjectiveMonitorRule",
   DeleteServiceLevelObjectiveMonitorRule = "DeleteServiceLevelObjectiveMonitorRule",
   EditServiceLevelObjectiveMonitorRule = "EditServiceLevelObjectiveMonitorRule",
   ReadServiceLevelObjectiveMonitorRule = "ReadServiceLevelObjectiveMonitorRule",
 
-  // Service Level Objective Feed Permissions
+  // Service Level Objective Feed Permissions (Edit is retired, as every feed's is: see CreateIncidentFeed)
   CreateServiceLevelObjectiveFeed = "CreateServiceLevelObjectiveFeed",
   EditServiceLevelObjectiveFeed = "EditServiceLevelObjectiveFeed",
   ReadServiceLevelObjectiveFeed = "ReadServiceLevelObjectiveFeed",
@@ -2437,6 +2852,274 @@ enum Permission {
   CreateAllOperationalResources = "CreateAllOperationalResources",
 }
 
+/*
+ * EVERY PRODUCT THAT HAS LEVELS OF ITS OWN, AND THE PERMISSION OF EACH
+ * LEVEL (#10289).
+ *
+ * In the products menu's order. A product has a Member level only where
+ * Project Member changes something of it: Project Member reads AI / LLM,
+ * Inventory and Forms and changes nothing there, so their Member would be
+ * their Viewer under another name. Types/Product/ProductLevels reads this
+ * for the rule that adds the levels to the products' tables; the
+ * permissions' names and descriptions below are built from it.
+ *
+ * Here and not in Types/Product, which reads Permission: the catalog of
+ * permissions is built from it as this file loads.
+ */
+export interface ProductLevelPermissions {
+  product: ProductKey;
+  // What the product's roles are called: "Cloud" in Cloud Admin.
+  roleName: string;
+  admin: Permission;
+  member?: Permission | undefined;
+  viewer: Permission;
+}
+
+export const PRODUCT_LEVEL_PERMISSIONS: ReadonlyArray<ProductLevelPermissions> =
+  [
+    {
+      product: ProductKey.Slos,
+      roleName: "SLO",
+      admin: Permission.SloAdmin,
+      member: Permission.SloMember,
+      viewer: Permission.SloViewer,
+    },
+    {
+      product: ProductKey.Llm,
+      roleName: "LLM Observability",
+      admin: Permission.LlmObservabilityAdmin,
+      viewer: Permission.LlmObservabilityViewer,
+    },
+    {
+      product: ProductKey.DataObservability,
+      roleName: "Data Observability",
+      admin: Permission.DataObservabilityAdmin,
+      member: Permission.DataObservabilityMember,
+      viewer: Permission.DataObservabilityViewer,
+    },
+    {
+      product: ProductKey.Code,
+      roleName: "Code",
+      admin: Permission.CodeAdmin,
+      member: Permission.CodeMember,
+      viewer: Permission.CodeViewer,
+    },
+    {
+      product: ProductKey.Inventory,
+      roleName: "Inventory",
+      admin: Permission.InventoryAdmin,
+      viewer: Permission.InventoryViewer,
+    },
+    {
+      product: ProductKey.Services,
+      roleName: "Service",
+      admin: Permission.ServiceAdmin,
+      member: Permission.ServiceMember,
+      viewer: Permission.ServiceViewer,
+    },
+    {
+      product: ProductKey.Databases,
+      roleName: "Database",
+      admin: Permission.DatabaseAdmin,
+      member: Permission.DatabaseMember,
+      viewer: Permission.DatabaseViewer,
+    },
+    {
+      product: ProductKey.Queues,
+      roleName: "Queue",
+      admin: Permission.QueueAdmin,
+      member: Permission.QueueMember,
+      viewer: Permission.QueueViewer,
+    },
+    {
+      product: ProductKey.Rum,
+      roleName: "RUM",
+      admin: Permission.RumAdmin,
+      member: Permission.RumMember,
+      viewer: Permission.RumViewer,
+    },
+    {
+      product: ProductKey.Hosts,
+      roleName: "Host",
+      admin: Permission.HostAdmin,
+      member: Permission.HostMember,
+      viewer: Permission.HostViewer,
+    },
+    {
+      product: ProductKey.Kubernetes,
+      roleName: "Kubernetes",
+      admin: Permission.KubernetesAdmin,
+      member: Permission.KubernetesMember,
+      viewer: Permission.KubernetesViewer,
+    },
+    {
+      product: ProductKey.Docker,
+      roleName: "Docker",
+      admin: Permission.DockerAdmin,
+      member: Permission.DockerMember,
+      viewer: Permission.DockerViewer,
+    },
+    {
+      product: ProductKey.DockerSwarm,
+      roleName: "Docker Swarm",
+      admin: Permission.DockerSwarmAdmin,
+      member: Permission.DockerSwarmMember,
+      viewer: Permission.DockerSwarmViewer,
+    },
+    {
+      product: ProductKey.Podman,
+      roleName: "Podman",
+      admin: Permission.PodmanAdmin,
+      member: Permission.PodmanMember,
+      viewer: Permission.PodmanViewer,
+    },
+    {
+      product: ProductKey.Proxmox,
+      roleName: "Proxmox",
+      admin: Permission.ProxmoxAdmin,
+      member: Permission.ProxmoxMember,
+      viewer: Permission.ProxmoxViewer,
+    },
+    {
+      product: ProductKey.OpenStack,
+      roleName: "OpenStack",
+      admin: Permission.OpenStackAdmin,
+      member: Permission.OpenStackMember,
+      viewer: Permission.OpenStackViewer,
+    },
+    {
+      product: ProductKey.VMware,
+      roleName: "VMware",
+      admin: Permission.VMwareAdmin,
+      member: Permission.VMwareMember,
+      viewer: Permission.VMwareViewer,
+    },
+    {
+      product: ProductKey.XcpNg,
+      roleName: "XCP-ng",
+      admin: Permission.XcpNgAdmin,
+      member: Permission.XcpNgMember,
+      viewer: Permission.XcpNgViewer,
+    },
+    {
+      product: ProductKey.Ceph,
+      roleName: "Ceph",
+      admin: Permission.CephAdmin,
+      member: Permission.CephMember,
+      viewer: Permission.CephViewer,
+    },
+    {
+      product: ProductKey.StorageArrays,
+      roleName: "Storage Array",
+      admin: Permission.StorageArrayAdmin,
+      member: Permission.StorageArrayMember,
+      viewer: Permission.StorageArrayViewer,
+    },
+    {
+      product: ProductKey.Network,
+      roleName: "Network",
+      admin: Permission.NetworkAdmin,
+      member: Permission.NetworkMember,
+      viewer: Permission.NetworkViewer,
+    },
+    {
+      product: ProductKey.IoT,
+      roleName: "IoT",
+      admin: Permission.IoTAdmin,
+      member: Permission.IoTMember,
+      viewer: Permission.IoTViewer,
+    },
+    {
+      product: ProductKey.Cloud,
+      roleName: "Cloud",
+      admin: Permission.CloudAdmin,
+      member: Permission.CloudMember,
+      viewer: Permission.CloudViewer,
+    },
+    {
+      product: ProductKey.AppPlatforms,
+      roleName: "App Platform",
+      admin: Permission.AppPlatformAdmin,
+      member: Permission.AppPlatformMember,
+      viewer: Permission.AppPlatformViewer,
+    },
+    {
+      product: ProductKey.Serverless,
+      roleName: "Serverless",
+      admin: Permission.ServerlessAdmin,
+      member: Permission.ServerlessMember,
+      viewer: Permission.ServerlessViewer,
+    },
+    {
+      product: ProductKey.Dashboards,
+      roleName: "Dashboard",
+      admin: Permission.DashboardAdmin,
+      member: Permission.DashboardMember,
+      viewer: Permission.DashboardViewer,
+    },
+    {
+      product: ProductKey.Forms,
+      roleName: "Form",
+      admin: Permission.FormAdmin,
+      viewer: Permission.FormViewer,
+    },
+  ];
+
+// What no product level reaches, as each level's description says it.
+const OUTSIDE_A_PRODUCT: string =
+  "Nothing outside it: no other product, and none of the project's settings, teams, members, API keys, SSO or billing.";
+
+/*
+ * Each product level's title and description, built from the table above
+ * so every product's levels read alike: what the project-wide role it
+ * follows does, on the product's records alone.
+ */
+const PRODUCT_LEVEL_PERMISSION_PROPS: Array<PermissionProps> =
+  PRODUCT_LEVEL_PERMISSIONS.flatMap(
+    (levels: ProductLevelPermissions): Array<PermissionProps> => {
+      const product: string = PRODUCT_TITLES[levels.product];
+      const below: string = levels.member
+        ? `${levels.roleName} Member`
+        : `${levels.roleName} Viewer`;
+
+      const props: Array<PermissionProps> = [
+        {
+          permission: levels.admin,
+          title: `${levels.roleName} Admin`,
+          description: `Does everything ${below} does, and also does what Project Admin does on ${product}'s records, ${product}'s settings, connections and rules among them. ${OUTSIDE_A_PRODUCT}`,
+          isAssignableToTenant: true,
+          isAccessControlPermission: false,
+          isRolePermission: false,
+          group: PermissionGroup.ProductAccess,
+        },
+      ];
+
+      if (levels.member) {
+        props.push({
+          permission: levels.member,
+          title: `${levels.roleName} Member`,
+          description: `Does everything ${levels.roleName} Viewer does, and also creates, changes and deletes ${product}'s records as Project Member does. ${product}'s settings, connections and rules take ${levels.roleName} Admin. ${OUTSIDE_A_PRODUCT}`,
+          isAssignableToTenant: true,
+          isAccessControlPermission: false,
+          isRolePermission: false,
+          group: PermissionGroup.ProductAccess,
+        });
+      }
+
+      props.push({
+        permission: levels.viewer,
+        title: `${levels.roleName} Viewer`,
+        description: `Reads ${product}'s records as Viewer reads them, and changes nothing. ${OUTSIDE_A_PRODUCT}`,
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.ProductAccess,
+      });
+
+      return props;
+    },
+  );
+
 export class PermissionHelper {
   public static doesPermissionsIntersect(
     permissions1: Array<Permission>,
@@ -2469,6 +3152,29 @@ export class PermissionHelper {
     return this.getAllPermissionProps().filter((item: PermissionProps) => {
       return item.isAssignableToTenant;
     });
+  }
+
+  /*
+   * The values a team, an API key or a custom role may be given: the
+   * tenant permissions, which every permission picker offers. The rest are
+   * OneUptime's own (Logged in User, Customer Support, User, Public and the
+   * markers with no props, which it gives where they apply), retired ones
+   * that grant nothing, or no permission at all.
+   */
+  public static getTenantPermissionValues(): Set<string> {
+    return new Set<string>(
+      this.getTenantPermissionProps().map((item: PermissionProps): string => {
+        return item.permission;
+      }),
+    );
+  }
+
+  // Whether `permission` is one a team, an API key or a custom role may be given.
+  public static isAssignableToTenant(permission: unknown): boolean {
+    return (
+      typeof permission === "string" &&
+      this.getTenantPermissionValues().has(permission)
+    );
   }
 
   public static getRolePermissionProps(): Array<PermissionProps> {
@@ -2814,7 +3520,7 @@ export class PermissionHelper {
         permission: Permission.OnCallAdmin,
         title: "On-Call Admin",
         description:
-          "Creates, changes and deletes on-call duty policies with their escalation rules, on-call schedules with their layers, and user overrides. On-call rules and custom fields take Project Admin. Incoming call policies are not part of it.",
+          "Creates, changes and deletes on-call policies with their escalation rules, on-call schedules with their layers, and user overrides. On-call rules and custom fields take Project Admin. Incoming call policies are not part of it.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2824,7 +3530,7 @@ export class PermissionHelper {
         permission: Permission.OnCallMember,
         title: "On-Call Member",
         description:
-          "Same as On-Call Admin: creates, changes and deletes on-call duty policies with their escalation rules, on-call schedules with their layers, and user overrides.",
+          "Same as On-Call Admin: creates, changes and deletes on-call policies with their escalation rules, on-call schedules with their layers, and user overrides.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2833,7 +3539,7 @@ export class PermissionHelper {
       {
         permission: Permission.OnCallViewer,
         title: "On-Call Viewer",
-        description: "Read-only access to on-call duty policies and schedules.",
+        description: "Read-only access to on-call policies and schedules.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2853,7 +3559,7 @@ export class PermissionHelper {
         permission: Permission.ScheduledMaintenanceMember,
         title: "Scheduled Maintenance Member",
         description:
-          "Creates, changes and deletes scheduled maintenance events with their notes, state timelines and owners, and scheduled maintenance and note templates. Cannot change maintenance states.",
+          "Creates, changes and deletes maintenance events with their notes, state timelines and owners, and scheduled maintenance and note templates. Cannot change maintenance states.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2903,7 +3609,7 @@ export class PermissionHelper {
         permission: Permission.SecurityAdmin,
         title: "Security Admin",
         description:
-          "Full control over security operations: security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, response playbooks and their runs, Sigma detection rules, threat intelligence feeds and their indicators, and security event connections (Google SecOps, Microsoft Sentinel, CrowdStrike Falcon and other sources). Outside the Security roles, only Project Owner and Project Admin read security data.",
+          "Full control over security operations: security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, response playbooks and their runs, the blocklist and its protected addresses, Sigma detection rules, threat intelligence feeds and their indicators, and security event connections (Google SecOps, Microsoft Sentinel, CrowdStrike Falcon and other sources). Outside the Security roles, only Project Owner and Project Admin read security data.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2913,7 +3619,7 @@ export class PermissionHelper {
         permission: Permission.SecurityMember,
         title: "Security Member",
         description:
-          "Reads security events and threat intelligence, sends security events, works security cases (opens, assigns, changes and closes them, fills in their custom fields, writes their notes, works their tasks and adds evidence), runs playbooks and approves their steps, and creates, changes and deletes detection rules and threat intel feeds. Cannot configure playbooks, security event connections or the cases' settings, or delete security data.",
+          "Reads security events and threat intelligence, sends security events, works security cases (opens, assigns, changes and closes them, fills in their custom fields, writes their notes, works their tasks and adds evidence), runs playbooks and approves their steps, blocks addresses on the blocklist and lifts their blocks, and creates, changes and deletes detection rules and threat intel feeds. Cannot configure playbooks, security event connections or the cases' settings, or delete security data.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -2923,7 +3629,7 @@ export class PermissionHelper {
         permission: Permission.SecurityViewer,
         title: "Security Viewer",
         description:
-          "Read-only access to security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, playbooks and their runs, detection rules, threat intelligence feeds and indicators, and security event connections.",
+          "Read-only access to security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, playbooks and their runs, the blocklist, detection rules, threat intelligence feeds and indicators, and security event connections.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: true,
@@ -3175,9 +3881,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryIngestionKey,
-        title: "Create Telemetry Ingestion Key",
+        title: "Create Ingestion Key",
         description:
-          "This permission can create Telemetry Ingestion Keys of this project",
+          "This permission can create ingestion keys of this project",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -3185,9 +3891,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryIngestionKey,
-        title: "Delete Telemetry Ingestion Key",
+        title: "Delete Ingestion Key",
         description:
-          "This permission can delete Telemetry Ingestion Keys of this project.",
+          "This permission can delete ingestion keys of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -3195,9 +3901,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryIngestionKey,
-        title: "Edit Telemetry Ingestion Key",
-        description:
-          "This permission can edit Telemetry Ingestion Keys of this project.",
+        title: "Edit Ingestion Key",
+        description: "This permission can edit ingestion keys of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -3205,9 +3910,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryIngestionKey,
-        title: "Read Telemetry Ingestion Key",
-        description:
-          "This permission can read Telemetry Ingestion Keys of this project.",
+        title: "Read Ingestion Key",
+        description: "This permission can read ingestion keys of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -3502,6 +4206,128 @@ export class PermissionHelper {
         group: PermissionGroup.Settings,
       },
 
+      // Dashboard Private User permissions.
+      {
+        permission: Permission.CreateDashboardPrivateUser,
+        title: "Create Dashboard Private User",
+        description:
+          "This permission can invite private users to dashboards of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.DeleteDashboardPrivateUser,
+        title: "Delete Dashboard Private User",
+        description:
+          "This permission can remove private users from dashboards of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.EditDashboardPrivateUser,
+        title: "Edit Dashboard Private User",
+        description:
+          "This permission can edit private users of dashboards of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.ReadDashboardPrivateUser,
+        title: "Read Dashboard Private User",
+        description:
+          "This permission can read private users of dashboards of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+
+      // Dashboard SSO (SAML) permissions.
+      {
+        permission: Permission.CreateDashboardSSO,
+        title: "Create Dashboard SSO",
+        description:
+          "This permission can create Dashboard SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.DeleteDashboardSSO,
+        title: "Delete Dashboard SSO",
+        description:
+          "This permission can delete Dashboard SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.EditDashboardSSO,
+        title: "Edit Dashboard SSO",
+        description: "This permission can edit Dashboard SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.ReadDashboardSSO,
+        title: "Read Dashboard SSO",
+        description: "This permission can read Dashboard SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+
+      // Dashboard OIDC permissions.
+      {
+        permission: Permission.CreateDashboardOIDC,
+        title: "Create Dashboard OIDC",
+        description:
+          "This permission can create Dashboard OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.DeleteDashboardOIDC,
+        title: "Delete Dashboard OIDC",
+        description:
+          "This permission can delete Dashboard OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.EditDashboardOIDC,
+        title: "Edit Dashboard OIDC",
+        description: "This permission can edit Dashboard OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.ReadDashboardOIDC,
+        title: "Read Dashboard OIDC",
+        description: "This permission can read Dashboard OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+
       /*
        * Dashboard Playlist permissions. Playing a playlist takes Read
        * Dashboard Playlist; each of its dashboards is still shown only to
@@ -3605,12 +4431,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Settings,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.AddLabelsToProjectResources,
         title: "Add Label to Resources",
         description:
-          "This permission can add project labels to resources of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: a label is added to a resource with that resource's own Edit permission, such as Edit Monitor, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Settings,
@@ -3788,6 +4615,46 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Settings,
       },
+      {
+        permission: Permission.CreateWorkspaceNotificationRuleOwningTeam,
+        title: "Create Workspace Notification Rule Owning Team",
+        description:
+          "This permission can make teams owners of Workspace Notification Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.DeleteWorkspaceNotificationRuleOwningTeam,
+        title: "Delete Workspace Notification Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Workspace Notification Rules of this project. A rule with no owning teams can be changed by everyone who may change Workspace Notification Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.EditWorkspaceNotificationRuleOwningTeam,
+        title: "Edit Workspace Notification Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Workspace Notification Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
+      {
+        permission: Permission.ReadWorkspaceNotificationRuleOwningTeam,
+        title: "Read Workspace Notification Rule Owning Team",
+        description:
+          "This permission can read which teams own Workspace Notification Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Settings,
+      },
 
       {
         permission: Permission.CreateVideoCallConnection,
@@ -3922,12 +4789,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Monitor,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditMonitorFeed,
         title: "Edit Monitor Feed",
         description:
-          "This permission can edit log of an monitor in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a monitor only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Monitor,
@@ -3953,12 +4821,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Incident,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditIncidentFeed,
         title: "Edit Incident Feed",
         description:
-          "This permission can edit log of an incident in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an incident only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Incident,
@@ -3976,7 +4845,7 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyFeed,
-        title: "Create On Call Duty Policy Feed",
+        title: "Create On-Call Policy Feed",
         description:
           "This permission can create log of an on-call policy in this project.",
         isAssignableToTenant: true,
@@ -3984,19 +4853,20 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditOnCallDutyPolicyFeed,
-        title: "Edit On Call Duty Policy Feed",
+        title: "Edit On-Call Policy Feed",
         description:
-          "This permission can edit log of an on-call policy in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an on-call policy only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
       {
         permission: Permission.ReadOnCallDutyPolicyFeed,
-        title: "Read On Call Duty Policy Feed",
+        title: "Read On-Call Policy Feed",
         description:
           "This permission can read log of an on-call policy in this project.",
         isAssignableToTenant: true,
@@ -4015,12 +4885,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditKubernetesClusterFeed,
         title: "Edit Kubernetes Cluster Feed",
         description:
-          "This permission can edit the activity feed of a Kubernetes cluster in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Kubernetes cluster only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4046,12 +4917,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditDockerHostFeed,
         title: "Edit Docker Host Feed",
         description:
-          "This permission can edit the activity feed of a Docker host in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Docker host only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4077,12 +4949,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditDockerSwarmClusterFeed,
         title: "Edit Docker Swarm Cluster Feed",
         description:
-          "This permission can edit the activity feed of a Docker Swarm cluster in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Docker Swarm cluster only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4108,12 +4981,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditCephClusterFeed,
         title: "Edit Ceph Cluster Feed",
         description:
-          "This permission can edit the activity feed of a Ceph cluster in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Ceph cluster only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4138,12 +5012,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditStorageArrayFeed,
         title: "Edit Storage Array Feed",
         description:
-          "This permission can edit the activity feed of a storage array in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a storage array only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4169,12 +5044,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditVMwareVCenterFeed,
         title: "Edit vCenter Feed",
         description:
-          "This permission can edit the activity feed of a vCenter in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a vCenter only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4200,12 +5076,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditDatabaseServerFeed,
         title: "Edit Database Feed",
         description:
-          "This permission can edit the activity feed of a database in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a database only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4231,12 +5108,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditPodmanHostFeed,
         title: "Edit Podman Host Feed",
         description:
-          "This permission can edit the activity feed of a Podman host in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Podman host only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4263,6 +5141,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPoolFeed,
+        title: "Create XCP-ng Pool Feed",
+        description:
+          "This permission can create the activity feed of an XCP-ng pool in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloudFeed,
         title: "Create OpenStack Cloud Feed",
         description:
@@ -4272,22 +5160,24 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditProxmoxClusterFeed,
         title: "Edit Proxmox Cluster Feed",
         description:
-          "This permission can edit the activity feed of a Proxmox cluster in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a Proxmox cluster only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditOpenStackCloudFeed,
         title: "Edit OpenStack Cloud Feed",
         description:
-          "This permission can edit the activity feed of a OpenStack cloud in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an OpenStack cloud only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4297,6 +5187,16 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster Feed",
         description:
           "This permission can read the activity feed of a Proxmox cluster in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPoolFeed,
+        title: "Read XCP-ng Pool Feed",
+        description:
+          "This permission can read the activity feed of an XCP-ng pool in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -4323,12 +5223,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditHostFeed,
         title: "Edit Host Feed",
         description:
-          "This permission can edit the activity feed of a host in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a host only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4354,12 +5255,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditCloudResourceFeed,
         title: "Edit Cloud Resource Feed",
         description:
-          "This permission can edit the activity feed of a cloud resource in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a cloud resource only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Telemetry,
@@ -4385,12 +5287,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditServiceFeed,
         title: "Edit Service Feed",
         description:
-          "This permission can edit the activity feed of a service in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a service only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
@@ -4407,6 +5310,47 @@ export class PermissionHelper {
       },
 
       {
+        permission: Permission.CreateServiceAINote,
+        title: "Create Service AI Note",
+        description:
+          "This permission can write notes for OneUptime AI on a service in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.ServiceCatalog,
+      },
+      {
+        permission: Permission.EditServiceAINote,
+        title: "Edit Service AI Note",
+        description:
+          "This permission can edit the notes for OneUptime AI on a service in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.ServiceCatalog,
+      },
+      {
+        permission: Permission.DeleteServiceAINote,
+        title: "Delete Service AI Note",
+        description:
+          "This permission can delete the notes for OneUptime AI on a service in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.ServiceCatalog,
+      },
+      {
+        permission: Permission.ReadServiceAINote,
+        title: "Read Service AI Note",
+        description:
+          "This permission can read the notes for OneUptime AI on a service in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.ServiceCatalog,
+      },
+
+      {
         permission: Permission.CreateAlertFeed,
         title: "Create Alert Feed",
         description:
@@ -4416,12 +5360,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Alert,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditAlertFeed,
         title: "Edit Alert Feed",
         description:
-          "This permission can edit log of an alert in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an alert only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Alert,
@@ -4439,29 +5384,30 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateScheduledMaintenanceFeed,
-        title: "Create Scheduled Maintenance Log",
+        title: "Create Scheduled Maintenance Feed",
         description:
-          "This permission can create log of a scheduled maintenance in this project.",
+          "This permission can add entries to the feed of a maintenance event in this project: the log of what happened to it (once called Scheduled Maintenance Log).",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ScheduledMaintenance,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditScheduledMaintenanceFeed,
-        title: "Edit Scheduled Maintenance Log",
+        title: "Edit Scheduled Maintenance Feed",
         description:
-          "This permission can edit log of an scheduled maintenance in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of a maintenance event only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ScheduledMaintenance,
       },
       {
         permission: Permission.ReadScheduledMaintenanceFeed,
-        title: "Read Scheduled Maintenance Log",
+        title: "Read Scheduled Maintenance Feed",
         description:
-          "This permission can read log of an scheduled maintenance in this project.",
+          "This permission can read the feed of a maintenance event in this project: the log of what happened to it (once called Scheduled Maintenance Log).",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -4706,9 +5652,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateStatusPageSubscriberNotificationTemplate,
-        title: "Create Status Page Subscriber Notification Template",
+        title: "Create Subscriber Notification Template",
         description:
-          "This permission can create Status Page Subscriber Notification Templates in this project.",
+          "This permission can create Subscriber Notification Templates in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -4716,9 +5662,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteStatusPageSubscriberNotificationTemplate,
-        title: "Delete Status Page Subscriber Notification Template",
+        title: "Delete Subscriber Notification Template",
         description:
-          "This permission can delete Status Page Subscriber Notification Templates of this project.",
+          "This permission can delete Subscriber Notification Templates of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -4726,9 +5672,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditStatusPageSubscriberNotificationTemplate,
-        title: "Edit Status Page Subscriber Notification Template",
+        title: "Edit Subscriber Notification Template",
         description:
-          "This permission can edit Status Page Subscriber Notification Templates of this project.",
+          "This permission can edit Subscriber Notification Templates of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -4736,9 +5682,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadStatusPageSubscriberNotificationTemplate,
-        title: "Read Status Page Subscriber Notification Template",
+        title: "Read Subscriber Notification Template",
         description:
-          "This permission can read Status Page Subscriber Notification Templates of this project.",
+          "This permission can read Subscriber Notification Templates of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -5697,7 +6643,7 @@ export class PermissionHelper {
         permission: Permission.ReadAuditLog,
         title: "Read Audit Log",
         description:
-          "This permission can read audit log records of this project.",
+          "This permission can read audit log records of this project, with the values of the fields it may also read on each resource itself.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6137,7 +7083,7 @@ export class PermissionHelper {
       {
         permission: Permission.CreateProjectTeam,
         title: "Create Team",
-        description: "This permission can create teams this project.",
+        description: "This permission can create teams in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6146,7 +7092,8 @@ export class PermissionHelper {
       {
         permission: Permission.DeleteProjectTeam,
         title: "Delete Team",
-        description: "This permission can delete teams of this project.",
+        description:
+          "This permission can delete teams of this project, and remove people from them.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6155,7 +7102,24 @@ export class PermissionHelper {
       {
         permission: Permission.InviteProjectTeamMembers,
         title: "Invite New Members",
-        description: "This permission can invite users to the team.",
+        description:
+          "This permission can invite people to teams of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Team,
+      },
+      {
+        /*
+         * Taking someone out of a team, without deleting it: with Invite New
+         * Members, what a team's owners need to look after who is in it
+         * when both are limited to the teams they own. Delete Team removes
+         * people too, as it always has: deleting a team takes everyone out.
+         */
+        permission: Permission.RemoveProjectTeamMembers,
+        title: "Remove Team Members",
+        description:
+          "This permission can remove people from teams of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6165,7 +7129,7 @@ export class PermissionHelper {
         permission: Permission.EditProjectTeamPermissions,
         title: "Edit Team Permissions",
         description:
-          "This permission can edit team permissions of this project.",
+          "This permission can change what teams of this project may do: their permissions and custom roles.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6174,7 +7138,8 @@ export class PermissionHelper {
       {
         permission: Permission.EditProjectTeam,
         title: "Edit Team",
-        description: "This permission can edit teams of this project.",
+        description:
+          "This permission can edit teams of this project: their name, description and owners.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6303,6 +7268,48 @@ export class PermissionHelper {
         title: "Read Incident Internal Note",
         description:
           "This permission can read Incident Internal Note of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+
+      // Postmortem Action Item Permissions
+      {
+        permission: Permission.CreateIncidentPostmortemActionItem,
+        title: "Create Postmortem Action Item",
+        description:
+          "This permission can add action items to the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.DeleteIncidentPostmortemActionItem,
+        title: "Delete Postmortem Action Item",
+        description:
+          "This permission can delete action items of the postmortems of incidents of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.EditIncidentPostmortemActionItem,
+        title: "Edit Postmortem Action Item",
+        description:
+          "This permission can edit action items of the postmortems of incidents of this project: rename them, give them an owner and a due date, and mark them done.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentPostmortemActionItem,
+        title: "Read Postmortem Action Item",
+        description:
+          "This permission can read action items of the postmortems of incidents of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6453,20 +7460,24 @@ export class PermissionHelper {
         group: PermissionGroup.Incident,
       },
 
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.CreateInvoices,
         title: "Create Invoices",
-        description: "This permission can create Invoices this project.",
-        isAssignableToTenant: true,
+        description:
+          "Grants nothing: invoices come from the payment provider, and OneUptime creates none, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Billing,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.DeleteInvoices,
         title: "Delete Invoices",
-        description: "This permission can delete Invoices of this project.",
-        isAssignableToTenant: true,
+        description:
+          "Grants nothing: invoices come from the payment provider, and none can be deleted in OneUptime, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Billing,
@@ -6530,9 +7541,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.ReadProjectOnCallDutyPolicyExecutionLogTimeline,
-        title: "Read On-Call Duty Policy Execution Log Timeline",
+        title: "Read On-Call Policy Execution Log Timeline",
         description:
-          "This permission can read teams in on-call duty execution log timeline.",
+          "This permission can read teams in on-call policy execution log timeline.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6541,8 +7552,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.ReadProjectOnCallDutyPolicyExecutionLog,
-        title: "Read On-Call Duty Policy Execution Log",
-        description: "This permission can read on-call duty execution log.",
+        title: "Read On-Call Policy Execution Log",
+        description: "This permission can read on-call policy execution log.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6556,12 +7567,13 @@ export class PermissionHelper {
          * Execute On-Call Policy, Page now on a page OneUptime AI holds, a
          * chat's /oneuptime page, the API. Named after what it allows, as
          * the lock on those buttons names it ("You need this permission:
-         * Execute On-Call Duty Policy."), not after the row it writes - and
-         * as its siblings name the policy (Create, Edit, Read On-Call Duty
-         * Policy), so it is never the record's button's own words, which a
-         * translated page draws in its language.
+         * Execute On-Call Policies."), not after the row it writes, and never
+         * the record's button's own words ("Execute On-Call Policy"), which a
+         * translated page draws in its language while it names permissions
+         * in English. It was "Execute On-Call Duty Policy" until the product
+         * became On-Call (#6817); the plural keeps it apart from the button.
          */
-        title: "Execute On-Call Duty Policy",
+        title: "Execute On-Call Policies",
         description:
           "This permission can execute on-call policies: page their escalation rules about an incident, an alert or an episode.",
         isAssignableToTenant: true,
@@ -6572,9 +7584,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateProjectOnCallDutyPolicyEscalationRuleTeam,
-        title: "Create On-Call Duty Policy Escalation Rule",
+        title: "Create On-Call Policy Escalation Rule",
         description:
-          "This permission can create teams in on-call duty escalation rule this project.",
+          "This permission can create teams in on-call escalation rule this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6582,9 +7594,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteProjectOnCallDutyPolicyEscalationRuleTeam,
-        title: "Delete On-Call Duty Policy Escalation Rule Team",
+        title: "Delete On-Call Policy Escalation Rule Team",
         description:
-          "This permission can delete teams in on-call duty escalation rule of this project.",
+          "This permission can delete teams in on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6592,9 +7604,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditProjectOnCallDutyPolicyEscalationRuleTeam,
-        title: "Edit On-Call Duty Policy Escalation Rule Team",
+        title: "Edit On-Call Policy Escalation Rule Team",
         description:
-          "This permission can edit teams in on-call duty escalation rule of this project.",
+          "This permission can edit teams in on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6602,9 +7614,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadProjectOnCallDutyPolicyEscalationRuleTeam,
-        title: "Read On-Call Duty Policy Escalation Rule Team",
+        title: "Read On-Call Policy Escalation Rule Team",
         description:
-          "This permission can read teams in on-call duty escalation rule of this project.",
+          "This permission can read teams in on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6779,12 +7791,12 @@ export class PermissionHelper {
         group: PermissionGroup.OnCallDutyPolicy,
       },
 
-      // On-Call Duty Policy Label Rule Permissions
+      // On-Call Policy Label Rule Permissions
       {
         permission: Permission.CreateOnCallDutyPolicyLabelRule,
-        title: "Create On-Call Duty Policy Label Rule",
+        title: "Create On-Call Policy Label Rule",
         description:
-          "This permission can create On-Call Duty Policy Label Rule of this project.",
+          "This permission can create On-Call Policy Label Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6792,9 +7804,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyLabelRule,
-        title: "Delete On-Call Duty Policy Label Rule",
+        title: "Delete On-Call Policy Label Rule",
         description:
-          "This permission can delete On-Call Duty Policy Label Rule of this project.",
+          "This permission can delete On-Call Policy Label Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6802,9 +7814,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyLabelRule,
-        title: "Edit On-Call Duty Policy Label Rule",
+        title: "Edit On-Call Policy Label Rule",
         description:
-          "This permission can edit On-Call Duty Policy Label Rule of this project.",
+          "This permission can edit On-Call Policy Label Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6812,21 +7824,21 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyLabelRule,
-        title: "Read On-Call Duty Policy Label Rule",
+        title: "Read On-Call Policy Label Rule",
         description:
-          "This permission can read On-Call Duty Policy Label Rule of this project.",
+          "This permission can read On-Call Policy Label Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
 
-      // On-Call Duty Policy Owner Rule Permissions
+      // On-Call Policy Owner Rule Permissions
       {
         permission: Permission.CreateOnCallDutyPolicyOwnerRule,
-        title: "Create On-Call Duty Policy Owner Rule",
+        title: "Create On-Call Policy Owner Rule",
         description:
-          "This permission can create On-Call Duty Policy Owner Rule of this project.",
+          "This permission can create On-Call Policy Owner Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6834,9 +7846,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyOwnerRule,
-        title: "Delete On-Call Duty Policy Owner Rule",
+        title: "Delete On-Call Policy Owner Rule",
         description:
-          "This permission can delete On-Call Duty Policy Owner Rule of this project.",
+          "This permission can delete On-Call Policy Owner Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6844,9 +7856,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyOwnerRule,
-        title: "Edit On-Call Duty Policy Owner Rule",
+        title: "Edit On-Call Policy Owner Rule",
         description:
-          "This permission can edit On-Call Duty Policy Owner Rule of this project.",
+          "This permission can edit On-Call Policy Owner Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -6854,16 +7866,16 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyOwnerRule,
-        title: "Read On-Call Duty Policy Owner Rule",
+        title: "Read On-Call Policy Owner Rule",
         description:
-          "This permission can read On-Call Duty Policy Owner Rule of this project.",
+          "This permission can read On-Call Policy Owner Rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
 
-      // On-Call Duty Schedule Label Rule Permissions
+      // On-Call Schedule Label Rule Permissions
       {
         permission: Permission.CreateOnCallDutyPolicyScheduleLabelRule,
         title: "Create On-Call Schedule Label Rule",
@@ -6905,7 +7917,7 @@ export class PermissionHelper {
         group: PermissionGroup.OnCallDutyPolicy,
       },
 
-      // On-Call Duty Schedule Owner Rule Permissions
+      // On-Call Schedule Owner Rule Permissions
       {
         permission: Permission.CreateOnCallDutyPolicyScheduleOwnerRule,
         title: "Create On-Call Schedule Owner Rule",
@@ -7058,9 +8070,9 @@ export class PermissionHelper {
       {
         permission:
           Permission.CreateProjectOnCallDutyPolicyEscalationRuleSchedule,
-        title: "Create On-Call Duty Policy Escalation Rule Schedule",
+        title: "Create On-Call Policy Escalation Rule Schedule",
         description:
-          "This permission can create teams in on-call duty escalation rule schedule this project.",
+          "This permission can create teams in on-call escalation rule schedule this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7069,9 +8081,9 @@ export class PermissionHelper {
       {
         permission:
           Permission.DeleteProjectOnCallDutyPolicyEscalationRuleSchedule,
-        title: "Delete On-Call Duty Policy Escalation Rule Schedule",
+        title: "Delete On-Call Policy Escalation Rule Schedule",
         description:
-          "This permission can delete teams in on-call duty escalation rule schedule of this project.",
+          "This permission can delete teams in on-call escalation rule schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7080,9 +8092,9 @@ export class PermissionHelper {
       {
         permission:
           Permission.EditProjectOnCallDutyPolicyEscalationRuleSchedule,
-        title: "Edit On-Call Duty Policy Escalation Rule Schedule",
+        title: "Edit On-Call Policy Escalation Rule Schedule",
         description:
-          "This permission can edit teams in on-call duty escalation rule schedule of this project.",
+          "This permission can edit teams in on-call escalation rule schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7091,9 +8103,9 @@ export class PermissionHelper {
       {
         permission:
           Permission.ReadProjectOnCallDutyPolicyEscalationRuleSchedule,
-        title: "Read On-Call Duty Policy Escalation Rule Schedule",
+        title: "Read On-Call Policy Escalation Rule Schedule",
         description:
-          "This permission can read teams in on-call duty escalation rule schedule of this project.",
+          "This permission can read teams in on-call escalation rule schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7138,10 +8150,51 @@ export class PermissionHelper {
       },
 
       {
-        permission: Permission.CreateProjectOnCallDutyPolicyEscalationRuleUser,
-        title: "Create On-Call Duty Policy Escalation Rule User",
+        permission: Permission.CreateIncomingRequestSecret,
+        title: "Create Incoming Request Secret",
         description:
-          "This permission can create on-call duty escalation rule this project.",
+          "This permission can create incoming request secrets, which senders send to the project's Incoming Request monitors.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.DeleteIncomingRequestSecret,
+        title: "Delete Incoming Request Secret",
+        description:
+          "This permission can delete incoming request secrets. While the project requires a secret, senders that still send a deleted one are refused.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.EditIncomingRequestSecret,
+        title: "Edit Incoming Request Secret",
+        description:
+          "This permission can rename incoming request secrets, change which monitors can use them, and turn Require a secret on every request on or off.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.ReadIncomingRequestSecret,
+        title: "Read Incoming Request Secret",
+        description:
+          "This permission can read incoming request secrets, their values included, to set up senders.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+
+      {
+        permission: Permission.CreateProjectOnCallDutyPolicyEscalationRuleUser,
+        title: "Create On-Call Policy Escalation Rule User",
+        description:
+          "This permission can create on-call escalation rule this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7149,9 +8202,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteProjectOnCallDutyPolicyEscalationRuleUser,
-        title: "Delete On-Call Duty Policy Escalation Rule User",
+        title: "Delete On-Call Policy Escalation Rule User",
         description:
-          "This permission can delete on-call duty escalation rule of this project.",
+          "This permission can delete on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7159,9 +8212,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditProjectOnCallDutyPolicyEscalationRuleUser,
-        title: "Edit On-Call Duty Policy Escalation Rule User",
+        title: "Edit On-Call Policy Escalation Rule User",
         description:
-          "This permission can edit on-call duty escalation rule of this project.",
+          "This permission can edit on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7169,9 +8222,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadProjectOnCallDutyPolicyEscalationRuleUser,
-        title: "Read On-Call Duty Policy Escalation Rule User",
+        title: "Read On-Call Policy Escalation Rule User",
         description:
-          "This permission can read on-call duty escalation rule of this project.",
+          "This permission can read on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7180,9 +8233,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateProjectOnCallDutyPolicyEscalationRule,
-        title: "Create On-Call Duty Policy Escalation Rule",
+        title: "Create On-Call Policy Escalation Rule",
         description:
-          "This permission can create on-call duty escalation rule this project.",
+          "This permission can create on-call escalation rule this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7190,9 +8243,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteProjectOnCallDutyPolicyEscalationRule,
-        title: "Delete On-Call Duty Policy Escalation Rule",
+        title: "Delete On-Call Policy Escalation Rule",
         description:
-          "This permission can delete on-call duty escalation rule of this project.",
+          "This permission can delete on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7200,9 +8253,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditProjectOnCallDutyPolicyEscalationRule,
-        title: "Edit On-Call Duty Policy Escalation Rule",
+        title: "Edit On-Call Policy Escalation Rule",
         description:
-          "This permission can edit on-call duty escalation rule of this project.",
+          "This permission can edit on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7210,9 +8263,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadProjectOnCallDutyPolicyEscalationRule,
-        title: "Read On-Call Duty Policy Escalation Rule",
+        title: "Read On-Call Policy Escalation Rule",
         description:
-          "This permission can read on-call duty escalation rule of this project.",
+          "This permission can read on-call escalation rule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7232,9 +8285,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyUserOverride,
-        title: "Create On-Call Duty Policy User Override",
+        title: "Create On-Call Policy User Override",
         description:
-          "This permission can create on-call duty policy user override this project.",
+          "This permission can create on-call policy user override this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7242,9 +8295,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyUserOverride,
-        title: "Delete On-Call Duty Policy User Override",
+        title: "Delete On-Call Policy User Override",
         description:
-          "This permission can delete on-call duty policy user override of this project.",
+          "This permission can delete on-call policy user override of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7252,9 +8305,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyUserOverride,
-        title: "Edit On-Call Duty Policy User Override",
+        title: "Edit On-Call Policy User Override",
         description:
-          "This permission can edit on-call duty policy user override of this project.",
+          "This permission can edit on-call policy user override of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7262,9 +8315,24 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyUserOverride,
-        title: "Read On-Call Duty Policy User Override",
+        title: "Read On-Call Policy User Override",
         description:
-          "This permission can read on-call duty policy user override of this project.",
+          "This permission can read on-call policy user override of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.OnCallDutyPolicy,
+      },
+      /*
+       * Not a role (isRolePermission false), so no default role gains it:
+       * the roles that manage overrides already manage everyone's, and
+       * the people a team may cover for are given on purpose.
+       */
+      {
+        permission: Permission.ManageTeamOnCallDutyPolicyUserOverride,
+        title: "Manage On-Call Policy User Overrides for Own Team",
+        description:
+          "This permission can add, edit and delete user overrides for the people in the team it is given to: the person who is away and the person who covers must both be in that team. An API key is in no team, so it reaches nobody. Seeing the overrides takes Read On-Call Policy User Override.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7273,8 +8341,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateProjectOnCallDutyPolicy,
-        title: "Create On-Call Duty Policy",
-        description: "This permission can create on-call duty this project.",
+        title: "Create On-Call Policy",
+        description: "This permission can create on-call this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7282,8 +8350,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteProjectOnCallDutyPolicy,
-        title: "Delete On-Call Duty Policy",
-        description: "This permission can delete on-call duty of this project.",
+        title: "Delete On-Call Policy",
+        description: "This permission can delete on-call of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7291,8 +8359,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditProjectOnCallDutyPolicy,
-        title: "Edit On-Call Duty Policy",
-        description: "This permission can edit on-call duty of this project.",
+        title: "Edit On-Call Policy",
+        description: "This permission can edit on-call of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7300,8 +8368,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadProjectOnCallDutyPolicy,
-        title: "Read On-Call Duty Policy",
-        description: "This permission can read on-call duty of this project.",
+        title: "Read On-Call Policy",
+        description: "This permission can read on-call of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7362,9 +8430,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateProjectOnCallDutyPolicySchedule,
-        title: "Create On-Call Duty Policy Schedule",
+        title: "Create On-Call Schedule",
         description:
-          "This permission can create on-call duty schedule this project.",
+          "This permission can create on-call schedule this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7372,9 +8440,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteProjectOnCallDutyPolicySchedule,
-        title: "Delete On-Call Duty Policy Schedule",
+        title: "Delete On-Call Schedule",
         description:
-          "This permission can delete on-call duty schedule of this project.",
+          "This permission can delete on-call schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7382,9 +8450,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditProjectOnCallDutyPolicySchedule,
-        title: "Edit On-Call Duty Policy Schedule",
+        title: "Edit On-Call Schedule",
         description:
-          "This permission can edit on-call duty schedule of this project.",
+          "This permission can edit on-call schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7392,9 +8460,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadProjectOnCallDutyPolicySchedule,
-        title: "Read On-Call Duty Policy Schedule",
+        title: "Read On-Call Schedule",
         description:
-          "This permission can read on-call duty schedule of this project.",
+          "This permission can read on-call schedule of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7596,9 +8664,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryService,
-        title: "Create Telemetry Service",
+        title: "Create Inventory Item",
         description:
-          "This permission can create Telemetry Service this project.",
+          "This permission can create the inventory's items in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7606,9 +8674,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryService,
-        title: "Delete Telemetry Service",
+        title: "Delete Inventory Item",
         description:
-          "This permission can delete Telemetry Service of this project.",
+          "This permission can delete the inventory's items in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7616,9 +8684,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryService,
-        title: "Edit Telemetry Service",
+        title: "Edit Inventory Item",
         description:
-          "This permission can edit Telemetry Service of this project.",
+          "This permission can edit the inventory's items in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7626,8 +8694,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryService,
-        title: "Read Telemetry Service",
-        description: "This permission can read Service of this project.",
+        title: "Read Inventory Item",
+        description:
+          "This permission can read the inventory's items in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -7716,7 +8785,7 @@ export class PermissionHelper {
         permission: Permission.CreateOnCallDutyPolicyScheduleLayer,
         title: "Create On-Call Schedule Layer",
         description:
-          "This permission can create On-Call Schedule Layer this project.",
+          "This permission can add layers to the on-call schedules of this project, and add people to a layer.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7726,7 +8795,7 @@ export class PermissionHelper {
         permission: Permission.DeleteOnCallDutyPolicyScheduleLayer,
         title: "Delete On-Call Schedule Layer",
         description:
-          "This permission can delete On-Call Schedule Layer of this project.",
+          "This permission can delete layers of the on-call schedules of this project, and take people out of a layer.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7736,7 +8805,7 @@ export class PermissionHelper {
         permission: Permission.EditOnCallDutyPolicyScheduleLayer,
         title: "Edit On-Call Schedule Layer",
         description:
-          "This permission can edit On-Call Schedule Layer of this project.",
+          "This permission can edit layers of the on-call schedules of this project, and change the order the people of a layer take turns in.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -7746,49 +8815,53 @@ export class PermissionHelper {
         permission: Permission.ReadOnCallDutyPolicyScheduleLayer,
         title: "Read On-Call Schedule Layer",
         description:
-          "This permission can read On-Call Schedule Layer of this project.",
+          "This permission can read the layers of the on-call schedules of this project, and who is in each.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
 
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.CreateOnCallDutyPolicyScheduleLayerUser,
         title: "Create On-Call Schedule Layer User",
         description:
-          "This permission can create On-Call Schedule Layer User this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: people are added to a layer of an on-call schedule with Create On-Call Schedule Layer, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.DeleteOnCallDutyPolicyScheduleLayerUser,
         title: "Delete On-Call Schedule Layer User",
         description:
-          "This permission can delete On-Call Schedule Layer User of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: people are taken out of a layer of an on-call schedule with Delete On-Call Schedule Layer, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditOnCallDutyPolicyScheduleLayerUser,
         title: "Edit On-Call Schedule Layer User",
         description:
-          "This permission can edit On-Call Schedule Layer User of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the order the people of a layer take turns in is changed with Edit On-Call Schedule Layer, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.ReadOnCallDutyPolicyScheduleLayerUser,
         title: "Read On-Call Schedule Layer User",
         description:
-          "This permission can read On-Call Schedule Layer User of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: who is in a layer of an on-call schedule is read with Read On-Call Schedule Layer, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.OnCallDutyPolicy,
@@ -8204,9 +9277,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryServiceLog,
-        title: "Create Telemetry Service Log",
-        description:
-          "This permission can create Telemetry Service Log this project.",
+        title: "Create Logs",
+        description: "This permission can create the logs of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -8214,9 +9286,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryServiceLog,
-        title: "Delete Telemetry Service Log",
-        description:
-          "This permission can delete Telemetry Service Log of this project.",
+        title: "Delete Logs",
+        description: "This permission can delete the logs of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -8224,9 +9295,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryServiceLog,
-        title: "Edit Telemetry Service Log",
-        description:
-          "This permission can edit Telemetry Service Log of this project.",
+        title: "Edit Logs",
+        description: "This permission can edit the logs of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -8234,9 +9304,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryServiceLog,
-        title: "Read Telemetry Service Log",
-        description:
-          "This permission can read Telemetry Service Log of this project.",
+        title: "Read Logs",
+        description: "This permission can read the logs of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -8500,6 +9569,62 @@ export class PermissionHelper {
         title: "Read Security Case Task",
         description:
           "This permission can read tasks of Security Cases of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Security Case Step Check Permissions
+      {
+        permission: Permission.ReadSecurityCaseStepCheck,
+        title: "Read Security Case Step Check",
+        description:
+          "This permission can read what OneUptime found when it checked the steps of Security Cases' Response Plans of this project, and the evidence for it.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Security Case Pull Request Permissions
+      {
+        permission: Permission.CreateSecurityCasePullRequest,
+        title: "Create Security Case Pull Request",
+        description:
+          "This permission can link a pull request to a Security Case of this project as its fix, for OneUptime to follow to its deploy.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.DeleteSecurityCasePullRequest,
+        title: "Delete Security Case Pull Request",
+        description:
+          "This permission can take a pull request linked to a Security Case of this project off it.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.ReadSecurityCasePullRequest,
+        title: "Read Security Case Pull Request",
+        description:
+          "This permission can read the pull requests linked to Security Cases of this project, and whether each merged and shipped.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Security Case AI Action Permissions
+      {
+        permission: Permission.ReadSecurityCaseAiAction,
+        title: "Read Security Case AI Action",
+        description:
+          "This permission can read what OneUptime AI did, asked a person about or left to a person on the Security Cases of this project it works, and why.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -8812,6 +9937,102 @@ export class PermissionHelper {
         group: PermissionGroup.Security,
       },
 
+      // Blocklist Permissions
+      {
+        permission: Permission.CreateSecurityBlock,
+        title: "Create Security Block",
+        description:
+          "This permission can block IP addresses and ranges on the Blocklist of this project, except the project's protected addresses.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.EditSecurityBlock,
+        title: "Edit Security Block",
+        description:
+          "This permission can lift and extend the blocks on the Blocklist of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.ReadSecurityBlock,
+        title: "Read Security Block",
+        description:
+          "This permission can read the Blocklist of this project: what is blocked, why, until when and where it is enforced.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Blocklist Feed Permissions
+      {
+        permission: Permission.CreateSecurityBlocklistFeed,
+        title: "Create Security Blocklist Feed",
+        description:
+          "This permission can create the Blocklist feeds of this project: the secret URLs firewalls and proxies read the Blocklist from.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.DeleteSecurityBlocklistFeed,
+        title: "Delete Security Blocklist Feed",
+        description:
+          "This permission can delete the Blocklist feeds of this project, which stops their URLs working.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.EditSecurityBlocklistFeed,
+        title: "Edit Security Blocklist Feed",
+        description:
+          "This permission can change, rotate and revoke the secrets of the Blocklist feeds of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.ReadSecurityBlocklistFeed,
+        title: "Read Security Blocklist Feed",
+        description:
+          "This permission can read the Blocklist feeds of this project and when each firewall last fetched one, never their secrets.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Erasure Request Permissions (#10908)
+      {
+        permission: Permission.CreateSecurityUserErasureRequest,
+        title: "Create Security Erasure Request",
+        description:
+          "This permission can erase a person from Security Events' user vault, for example to satisfy a right-to-erasure request: the vault never names them again, and the events, cases and proposals it named them in show the token instead.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.ReadSecurityUserErasureRequest,
+        title: "Read Security Erasure Request",
+        description:
+          "This permission can read Security Events' erasure requests and what each one changed. They never name the person.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
       // Data Store Permissions
       {
         permission: Permission.CreateDataStore,
@@ -8974,6 +10195,28 @@ export class PermissionHelper {
         title: "Read Data Security Issue Feed",
         description:
           "This permission can read the timelines of Data Security Issues of this project: what happened on each issue and when.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+
+      // Data Security AI Permissions
+      {
+        permission: Permission.ReadDataSecurityAiProposal,
+        title: "Read Data Security AI Proposal",
+        description:
+          "This permission can read what OneUptime AI proposes for the Data Security Issues of this project, and what it did without asking. Approving one takes the permission to make the change itself.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Security,
+      },
+      {
+        permission: Permission.ReadDataSecurityAiDecision,
+        title: "Read Data Security AI Decision",
+        description:
+          "This permission can read why OneUptime AI did, or did not, act on each Data Security Issue of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -9422,6 +10665,90 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
 
+      // Pipeline User Owner Permissions
+      {
+        permission: Permission.CreateDataPipelineOwnerUser,
+        title: "Create Pipeline User Owner",
+        description:
+          "This permission can create Pipeline User Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteDataPipelineOwnerUser,
+        title: "Delete Pipeline User Owner",
+        description:
+          "This permission can delete Pipeline User Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.EditDataPipelineOwnerUser,
+        title: "Edit Pipeline User Owner",
+        description:
+          "This permission can edit Pipeline User Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadDataPipelineOwnerUser,
+        title: "Read Pipeline User Owner",
+        description:
+          "This permission can read Pipeline User Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+
+      // Pipeline Team Owner Permissions
+      {
+        permission: Permission.CreateDataPipelineOwnerTeam,
+        title: "Create Pipeline Team Owner",
+        description:
+          "This permission can create Pipeline Team Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteDataPipelineOwnerTeam,
+        title: "Delete Pipeline Team Owner",
+        description:
+          "This permission can delete Pipeline Team Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.EditDataPipelineOwnerTeam,
+        title: "Edit Pipeline Team Owner",
+        description:
+          "This permission can edit Pipeline Team Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadDataPipelineOwnerTeam,
+        title: "Read Pipeline Team Owner",
+        description:
+          "This permission can read Pipeline Team Owners of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+
       // Table Owner Rule Permissions
       {
         permission: Permission.CreateDataAssetOwnerRule,
@@ -9458,6 +10785,48 @@ export class PermissionHelper {
         title: "Read Table Owner Rule",
         description:
           "This permission can read Table Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+
+      // Pipeline Owner Rule Permissions
+      {
+        permission: Permission.CreateDataPipelineOwnerRule,
+        title: "Create Pipeline Owner Rule",
+        description:
+          "This permission can create Pipeline Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteDataPipelineOwnerRule,
+        title: "Delete Pipeline Owner Rule",
+        description:
+          "This permission can delete Pipeline Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.EditDataPipelineOwnerRule,
+        title: "Edit Pipeline Owner Rule",
+        description:
+          "This permission can edit Pipeline Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadDataPipelineOwnerRule,
+        title: "Read Pipeline Owner Rule",
+        description:
+          "This permission can read Pipeline Owner Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10116,9 +11485,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryException,
-        title: "Create Telemetry Service Exception",
+        title: "Create Exceptions",
         description:
-          "This permission can create Telemetry Service Exception this project.",
+          "This permission can create the exceptions of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10126,9 +11495,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryException,
-        title: "Delete Telemetry Service Exception",
+        title: "Delete Exceptions",
         description:
-          "This permission can delete Telemetry Service Exception of this project.",
+          "This permission can delete the exceptions of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10136,9 +11505,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryException,
-        title: "Edit Telemetry Service Exception",
-        description:
-          "This permission can edit Telemetry Service Exception of this project.",
+        title: "Edit Exceptions",
+        description: "This permission can edit the exceptions of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10146,9 +11514,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryException,
-        title: "Read Telemetry Service Exception",
-        description:
-          "This permission can read Telemetry Service Exception of this project.",
+        title: "Read Exceptions",
+        description: "This permission can read the exceptions of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10190,6 +11557,47 @@ export class PermissionHelper {
         title: "Read Telemetry Source Map",
         description:
           "This permission can read source maps for telemetry services of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+
+      {
+        permission: Permission.CreateTelemetryDsym,
+        title: "Create Telemetry dSYM",
+        description:
+          "This permission can upload the dSYMs of this project's iOS apps.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteTelemetryDsym,
+        title: "Delete Telemetry dSYM",
+        description:
+          "This permission can delete the dSYMs of this project's iOS apps.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.EditTelemetryDsym,
+        title: "Edit Telemetry dSYM",
+        description:
+          "This permission can edit the dSYMs of this project's iOS apps.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadTelemetryDsym,
+        title: "Read Telemetry dSYM",
+        description:
+          "This permission can read the dSYMs of this project's iOS apps, the function symbols of each build included.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -10612,6 +12020,86 @@ export class PermissionHelper {
         description: "This permission can read Network Site of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.CreateNetworkSiteOwnerTeam,
+        title: "Create Network Site Team Owner",
+        description:
+          "This permission can create Network Site Team Owner in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.DeleteNetworkSiteOwnerTeam,
+        title: "Delete Network Site Team Owner",
+        description:
+          "This permission can delete Network Site Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.EditNetworkSiteOwnerTeam,
+        title: "Edit Network Site Team Owner",
+        description:
+          "This permission can edit Network Site Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.ReadNetworkSiteOwnerTeam,
+        title: "Read Network Site Team Owner",
+        description:
+          "This permission can read Network Site Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.CreateNetworkSiteOwnerUser,
+        title: "Create Network Site User Owner",
+        description:
+          "This permission can create Network Site User Owner in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.DeleteNetworkSiteOwnerUser,
+        title: "Delete Network Site User Owner",
+        description:
+          "This permission can delete Network Site User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.EditNetworkSiteOwnerUser,
+        title: "Edit Network Site User Owner",
+        description:
+          "This permission can edit Network Site User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.ReadNetworkSiteOwnerUser,
+        title: "Read Network Site User Owner",
+        description:
+          "This permission can read Network Site User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Monitor,
       },
@@ -11096,6 +12584,46 @@ export class PermissionHelper {
         group: PermissionGroup.Monitor,
       },
       {
+        permission: Permission.CreateNetworkDeviceNamingRule,
+        title: "Create Network Device Naming Rule",
+        description:
+          "This permission can create Network Device Naming Rule in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.DeleteNetworkDeviceNamingRule,
+        title: "Delete Network Device Naming Rule",
+        description:
+          "This permission can delete Network Device Naming Rule of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.EditNetworkDeviceNamingRule,
+        title: "Edit Network Device Naming Rule",
+        description:
+          "This permission can edit Network Device Naming Rule of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
+        permission: Permission.ReadNetworkDeviceNamingRule,
+        title: "Read Network Device Naming Rule",
+        description:
+          "This permission can read Network Device Naming Rule of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Monitor,
+      },
+      {
         permission: Permission.CreatePodmanHost,
         title: "Create Podman Host",
         description: "This permission can create Podman Host in this project.",
@@ -11143,6 +12671,15 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPool,
+        title: "Create XCP-ng Pool",
+        description: "This permission can add XCP-ng pools to this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloud,
         title: "Create OpenStack Cloud",
         description:
@@ -11167,6 +12704,15 @@ export class PermissionHelper {
         title: "Delete Proxmox Cluster",
         description:
           "This permission can delete Proxmox Cluster of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteXcpNgPool,
+        title: "Delete XCP-ng Pool",
+        description: "This permission can delete XCP-ng pools of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -11203,6 +12749,15 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.EditXcpNgPool,
+        title: "Edit XCP-ng Pool",
+        description: "This permission can edit XCP-ng pools of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.EditOpenStackCloud,
         title: "Edit OpenStack Cloud",
         description:
@@ -11227,6 +12782,15 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster",
         description:
           "This permission can read Proxmox Cluster of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: true,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPool,
+        title: "Read XCP-ng Pool",
+        description: "This permission can read XCP-ng pools of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: true,
         isRolePermission: false,
@@ -12325,6 +13889,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPoolOwnerTeam,
+        title: "Create XCP-ng Pool Team Owner",
+        description:
+          "This permission can create XCP-ng Pool Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloudOwnerTeam,
         title: "Create OpenStack Cloud Team Owner",
         description:
@@ -12349,6 +13923,16 @@ export class PermissionHelper {
         title: "Delete Proxmox Cluster Team Owner",
         description:
           "This permission can delete Proxmox Cluster Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteXcpNgPoolOwnerTeam,
+        title: "Delete XCP-ng Pool Team Owner",
+        description:
+          "This permission can delete XCP-ng Pool Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -12385,6 +13969,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.EditXcpNgPoolOwnerTeam,
+        title: "Edit XCP-ng Pool Team Owner",
+        description:
+          "This permission can edit XCP-ng Pool Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.EditOpenStackCloudOwnerTeam,
         title: "Edit OpenStack Cloud Team Owner",
         description:
@@ -12409,6 +14003,16 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster Team Owner",
         description:
           "This permission can read Proxmox Cluster Team Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPoolOwnerTeam,
+        title: "Read XCP-ng Pool Team Owner",
+        description:
+          "This permission can read XCP-ng Pool Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -12487,6 +14091,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPoolOwnerUser,
+        title: "Create XCP-ng Pool User Owner",
+        description:
+          "This permission can create XCP-ng Pool User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloudOwnerUser,
         title: "Create OpenStack Cloud User Owner",
         description:
@@ -12511,6 +14125,16 @@ export class PermissionHelper {
         title: "Delete Proxmox Cluster User Owner",
         description:
           "This permission can delete Proxmox Cluster User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteXcpNgPoolOwnerUser,
+        title: "Delete XCP-ng Pool User Owner",
+        description:
+          "This permission can delete XCP-ng Pool User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -12547,6 +14171,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.EditXcpNgPoolOwnerUser,
+        title: "Edit XCP-ng Pool User Owner",
+        description:
+          "This permission can edit XCP-ng Pool User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.EditOpenStackCloudOwnerUser,
         title: "Edit OpenStack Cloud User Owner",
         description:
@@ -12571,6 +14205,16 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster User Owner",
         description:
           "This permission can read Proxmox Cluster User Owner of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPoolOwnerUser,
+        title: "Read XCP-ng Pool User Owner",
+        description:
+          "This permission can read XCP-ng Pool User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13405,42 +15049,47 @@ export class PermissionHelper {
         group: PermissionGroup.ServiceCatalog,
       },
 
+      /*
+       * Retired (see the enum): nothing checks them, so a team, an API key
+       * or a custom role is never offered them. Their props stay so a stored
+       * or sent value still has a title.
+       */
       {
         permission: Permission.CreateServiceTelemetryService,
-        title: "Create Service Telemetry Service",
+        title: "Create Service Telemetry Link",
         description:
-          "This permission can create Service Telemetry Service in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: OneUptime no longer keeps links between services and their telemetry, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
       },
       {
         permission: Permission.DeleteServiceTelemetryService,
-        title: "Delete Service Telemetry Service",
+        title: "Delete Service Telemetry Link",
         description:
-          "This permission can delete Service Telemetry Service of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: OneUptime no longer keeps links between services and their telemetry, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
       },
       {
         permission: Permission.EditServiceTelemetryService,
-        title: "Edit Service Telemetry Service",
+        title: "Edit Service Telemetry Link",
         description:
-          "This permission can edit Service Telemetry Service of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: OneUptime no longer keeps links between services and their telemetry, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
       },
       {
         permission: Permission.ReadServiceTelemetryService,
-        title: "Read Service Telemetry Service",
+        title: "Read Service Telemetry Link",
         description:
-          "This permission can read Service Telemetry Service of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: OneUptime no longer keeps links between services and their telemetry, so no record checks this permission.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.ServiceCatalog,
@@ -13490,9 +15139,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryServiceTraces,
-        title: "Create Telemetry Service Traces",
-        description:
-          "This permission can create Telemetry Service Traces this project.",
+        title: "Create Traces",
+        description: "This permission can create the traces of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13500,9 +15148,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryServiceTraces,
-        title: "Delete Telemetry Service Traces",
-        description:
-          "This permission can delete Telemetry Service Traces of this project.",
+        title: "Delete Traces",
+        description: "This permission can delete the traces of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13510,9 +15157,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryServiceTraces,
-        title: "Edit Telemetry Service Traces",
-        description:
-          "This permission can edit Telemetry Service Traces of this project.",
+        title: "Edit Traces",
+        description: "This permission can edit the traces of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13520,9 +15166,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryServiceTraces,
-        title: "Read Telemetry Service Traces",
-        description:
-          "This permission can read Telemetry Service Traces of this project.",
+        title: "Read Traces",
+        description: "This permission can read the traces of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13531,9 +15176,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryServiceMetrics,
-        title: "Create Telemetry Service Metrics",
-        description:
-          "This permission can create Telemetry Service Metrics this project.",
+        title: "Create Metrics",
+        description: "This permission can create the metrics of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13541,9 +15185,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryServiceMetrics,
-        title: "Delete Telemetry Service Metrics",
-        description:
-          "This permission can delete Telemetry Service Metrics of this project.",
+        title: "Delete Metrics",
+        description: "This permission can delete the metrics of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13551,9 +15194,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryServiceMetrics,
-        title: "Edit Telemetry Service Metrics",
-        description:
-          "This permission can edit Telemetry Service Metrics of this project.",
+        title: "Edit Metrics",
+        description: "This permission can edit the metrics of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13561,9 +15203,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryServiceMetrics,
-        title: "Read Telemetry Service Metrics",
-        description:
-          "This permission can read Telemetry Service Metrics of this project.",
+        title: "Read Metrics",
+        description: "This permission can read the metrics of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13572,9 +15213,8 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateTelemetryServiceProfiles,
-        title: "Create Telemetry Service Profiles",
-        description:
-          "This permission can create Telemetry Service Profiles this project.",
+        title: "Create Profiles",
+        description: "This permission can create the profiles of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13582,9 +15222,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteTelemetryServiceProfiles,
-        title: "Delete Telemetry Service Profiles",
-        description:
-          "This permission can delete Telemetry Service Profiles of this project.",
+        title: "Delete Profiles",
+        description: "This permission can delete the profiles of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13592,9 +15231,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditTelemetryServiceProfiles,
-        title: "Edit Telemetry Service Profiles",
-        description:
-          "This permission can edit Telemetry Service Profiles of this project.",
+        title: "Edit Profiles",
+        description: "This permission can edit the profiles of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -13602,9 +15240,8 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadTelemetryServiceProfiles,
-        title: "Read Telemetry Service Profiles",
-        description:
-          "This permission can read Telemetry Service Profiles of this project.",
+        title: "Read Profiles",
+        description: "This permission can read the profiles of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -15361,6 +16998,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPoolOwnerRule,
+        title: "Create XCP-ng Pool Owner Rule",
+        description:
+          "This permission can create XCP-ng Pool Owner Rules in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloudOwnerRule,
         title: "Create OpenStack Cloud Owner Rule",
         description:
@@ -15385,6 +17032,16 @@ export class PermissionHelper {
         title: "Delete Proxmox Cluster Owner Rule",
         description:
           "This permission can delete Proxmox Cluster Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteXcpNgPoolOwnerRule,
+        title: "Delete XCP-ng Pool Owner Rule",
+        description:
+          "This permission can delete XCP-ng Pool Owner Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -15421,6 +17078,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.EditXcpNgPoolOwnerRule,
+        title: "Edit XCP-ng Pool Owner Rule",
+        description:
+          "This permission can edit XCP-ng Pool Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.EditOpenStackCloudOwnerRule,
         title: "Edit OpenStack Cloud Owner Rule",
         description:
@@ -15445,6 +17112,16 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster Owner Rule",
         description:
           "This permission can read Proxmox Cluster Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPoolOwnerRule,
+        title: "Read XCP-ng Pool Owner Rule",
+        description:
+          "This permission can read XCP-ng Pool Owner Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -15528,6 +17205,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.CreateXcpNgPoolLabelRule,
+        title: "Create XCP-ng Pool Label Rule",
+        description:
+          "This permission can create XCP-ng Pool Label Rules in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.CreateOpenStackCloudLabelRule,
         title: "Create OpenStack Cloud Label Rule",
         description:
@@ -15552,6 +17239,16 @@ export class PermissionHelper {
         title: "Delete Proxmox Cluster Label Rule",
         description:
           "This permission can delete Proxmox Cluster Label Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.DeleteXcpNgPoolLabelRule,
+        title: "Delete XCP-ng Pool Label Rule",
+        description:
+          "This permission can delete XCP-ng Pool Label Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -15588,6 +17285,16 @@ export class PermissionHelper {
         group: PermissionGroup.Telemetry,
       },
       {
+        permission: Permission.EditXcpNgPoolLabelRule,
+        title: "Edit XCP-ng Pool Label Rule",
+        description:
+          "This permission can edit XCP-ng Pool Label Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
         permission: Permission.EditOpenStackCloudLabelRule,
         title: "Edit OpenStack Cloud Label Rule",
         description:
@@ -15612,6 +17319,16 @@ export class PermissionHelper {
         title: "Read Proxmox Cluster Label Rule",
         description:
           "This permission can read Proxmox Cluster Label Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Telemetry,
+      },
+      {
+        permission: Permission.ReadXcpNgPoolLabelRule,
+        title: "Read XCP-ng Pool Label Rule",
+        description:
+          "This permission can read XCP-ng Pool Label Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16351,9 +18068,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyOwnerUser,
-        title: "Create On Call Duty Policy User Owner",
+        title: "Create On-Call Policy User Owner",
         description:
-          "This permission can create On Call Duty Policy User Owner this project.",
+          "This permission can create On-Call Policy User Owner this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16361,9 +18078,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyOwnerUser,
-        title: "Delete On Call Duty Policy User Owner",
+        title: "Delete On-Call Policy User Owner",
         description:
-          "This permission can delete On Call Duty Policy User Owner of this project.",
+          "This permission can delete On-Call Policy User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16371,9 +18088,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyOwnerUser,
-        title: "Edit On Call Duty Policy User Owner",
+        title: "Edit On-Call Policy User Owner",
         description:
-          "This permission can edit On Call Duty Policy User Owner of this project.",
+          "This permission can edit On-Call Policy User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16381,9 +18098,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyOwnerUser,
-        title: "Read On Call Duty Policy User Owner",
+        title: "Read On-Call Policy User Owner",
         description:
-          "This permission can read On Call Duty Policy User Owner of this project.",
+          "This permission can read On-Call Policy User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16392,9 +18109,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyOwnerTeam,
-        title: "Create On Call Duty Policy Team Owner",
+        title: "Create On-Call Policy Team Owner",
         description:
-          "This permission can create On Call Duty Policy Team Owner this project.",
+          "This permission can create On-Call Policy Team Owner this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16402,9 +18119,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyOwnerTeam,
-        title: "Delete On Call Duty Policy Team Owner",
+        title: "Delete On-Call Policy Team Owner",
         description:
-          "This permission can delete On Call Duty Policy Team Owner of this project.",
+          "This permission can delete On-Call Policy Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16412,9 +18129,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyOwnerTeam,
-        title: "Edit On Call Duty Policy Team Owner",
+        title: "Edit On-Call Policy Team Owner",
         description:
-          "This permission can edit On Call Duty Policy Team Owner of this project.",
+          "This permission can edit On-Call Policy Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16422,9 +18139,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyOwnerTeam,
-        title: "Read On Call Duty Policy Team Owner",
+        title: "Read On-Call Policy Team Owner",
         description:
-          "This permission can read On Call Duty Policy Team Owner of this project.",
+          "This permission can read On-Call Policy Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16433,9 +18150,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyScheduleOwnerUser,
-        title: "Create On Call Duty Schedule User Owner",
+        title: "Create On-Call Schedule User Owner",
         description:
-          "This permission can create On Call Duty Schedule User Owner this project.",
+          "This permission can create On-Call Schedule User Owner this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16443,9 +18160,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyScheduleOwnerUser,
-        title: "Delete On Call Duty Schedule User Owner",
+        title: "Delete On-Call Schedule User Owner",
         description:
-          "This permission can delete On Call Duty Schedule User Owner of this project.",
+          "This permission can delete On-Call Schedule User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16453,9 +18170,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyScheduleOwnerUser,
-        title: "Edit On Call Duty Schedule User Owner",
+        title: "Edit On-Call Schedule User Owner",
         description:
-          "This permission can edit On Call Duty Schedule User Owner of this project.",
+          "This permission can edit On-Call Schedule User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16463,9 +18180,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyScheduleOwnerUser,
-        title: "Read On Call Duty Schedule User Owner",
+        title: "Read On-Call Schedule User Owner",
         description:
-          "This permission can read On Call Duty Schedule User Owner of this project.",
+          "This permission can read On-Call Schedule User Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16474,9 +18191,9 @@ export class PermissionHelper {
 
       {
         permission: Permission.CreateOnCallDutyPolicyScheduleOwnerTeam,
-        title: "Create On Call Duty Schedule Team Owner",
+        title: "Create On-Call Schedule Team Owner",
         description:
-          "This permission can create On Call Duty Schedule Team Owner this project.",
+          "This permission can create On-Call Schedule Team Owner this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16484,9 +18201,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.DeleteOnCallDutyPolicyScheduleOwnerTeam,
-        title: "Delete On Call Duty Schedule Team Owner",
+        title: "Delete On-Call Schedule Team Owner",
         description:
-          "This permission can delete On Call Duty Schedule Team Owner of this project.",
+          "This permission can delete On-Call Schedule Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16494,9 +18211,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.EditOnCallDutyPolicyScheduleOwnerTeam,
-        title: "Edit On Call Duty Schedule Team Owner",
+        title: "Edit On-Call Schedule Team Owner",
         description:
-          "This permission can edit On Call Duty Schedule Team Owner of this project.",
+          "This permission can edit On-Call Schedule Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16504,9 +18221,9 @@ export class PermissionHelper {
       },
       {
         permission: Permission.ReadOnCallDutyPolicyScheduleOwnerTeam,
-        title: "Read On Call Duty Schedule Team Owner",
+        title: "Read On-Call Schedule Team Owner",
         description:
-          "This permission can read On Call Duty Schedule Team Owner of this project.",
+          "This permission can read On-Call Schedule Team Owner of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16839,7 +18556,7 @@ export class PermissionHelper {
         permission: Permission.CreateScheduledMaintenanceStateTimeline,
         title: "Create Scheduled Maintenance State Timeline",
         description:
-          "This permission can create Scheduled Maintenance state history of an Scheduled Maintenance in this project.",
+          "This permission can create the state history of a maintenance event in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16849,7 +18566,7 @@ export class PermissionHelper {
         permission: Permission.DeleteScheduledMaintenanceStateTimeline,
         title: "Delete Scheduled Maintenance State Timeline",
         description:
-          "This permission can delete Scheduled Maintenance state history of an Scheduled Maintenance in this project.",
+          "This permission can delete the state history of a maintenance event in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16859,7 +18576,7 @@ export class PermissionHelper {
         permission: Permission.EditScheduledMaintenanceStateTimeline,
         title: "Edit Scheduled Maintenance State Timeline",
         description:
-          "This permission can edit Scheduled Maintenance state history of an Scheduled Maintenance in this project.",
+          "This permission can edit the state history of a maintenance event in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -16869,7 +18586,7 @@ export class PermissionHelper {
         permission: Permission.ReadScheduledMaintenanceStateTimeline,
         title: "Read Scheduled Maintenance State Timeline",
         description:
-          "This permission can read Scheduled Maintenance state history of an Scheduled Maintenance in this project.",
+          "This permission can read the state history of a maintenance event in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -17291,6 +19008,46 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Alert,
       },
+      {
+        permission: Permission.CreateAlertOnCallRuleOwningTeam,
+        title: "Create Alert On-Call Rule Owning Team",
+        description:
+          "This permission can make teams owners of Alert On-Call Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.DeleteAlertOnCallRuleOwningTeam,
+        title: "Delete Alert On-Call Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Alert On-Call Rules of this project. A rule with no owning teams can be changed by everyone who may change Alert On-Call Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.EditAlertOnCallRuleOwningTeam,
+        title: "Edit Alert On-Call Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Alert On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.ReadAlertOnCallRuleOwningTeam,
+        title: "Read Alert On-Call Rule Owning Team",
+        description:
+          "This permission can read which teams own Alert On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
 
       // Alert Incident Rule Permissions
       {
@@ -17454,6 +19211,46 @@ export class PermissionHelper {
         title: "Read Alert Episode On-Call Rule",
         description:
           "This permission can read Alert Episode On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.CreateAlertEpisodeOnCallRuleOwningTeam,
+        title: "Create Alert Episode On-Call Rule Owning Team",
+        description:
+          "This permission can make teams owners of Alert Episode On-Call Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.DeleteAlertEpisodeOnCallRuleOwningTeam,
+        title: "Delete Alert Episode On-Call Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Alert Episode On-Call Rules of this project. A rule with no owning teams can be changed by everyone who may change Alert Episode On-Call Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.EditAlertEpisodeOnCallRuleOwningTeam,
+        title: "Edit Alert Episode On-Call Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Alert Episode On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Alert,
+      },
+      {
+        permission: Permission.ReadAlertEpisodeOnCallRuleOwningTeam,
+        title: "Read Alert Episode On-Call Rule Owning Team",
+        description:
+          "This permission can read which teams own Alert Episode On-Call Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -17807,12 +19604,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Alert,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditAlertEpisodeFeed,
         title: "Edit Alert Episode Feed",
         description:
-          "This permission can edit Alert Episode feed items of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an alert episode only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Alert,
@@ -17959,7 +19757,7 @@ export class PermissionHelper {
         permission: Permission.CreateForm,
         title: "Create Form",
         description:
-          "This permission can create forms in this project. Anyone with a form's link can fill it in, and each submission creates an incident or a scheduled maintenance event.",
+          "This permission can create forms in this project. Anyone with a form's link can fill it in, and each submission creates an incident, an alert or a maintenance event. Setting up a form also takes permission to create the kind of record it creates.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -17978,7 +19776,7 @@ export class PermissionHelper {
         permission: Permission.EditForm,
         title: "Edit Form",
         description:
-          "This permission can edit forms in this project: their questions, what a submission creates, turning a form off, resetting its link and the form's own domains.",
+          "This permission can edit forms in this project: their questions, what a submission creates, turning a form off, resetting its link and the form's own domains. Changing what a form creates, its questions, its templates or its On Submit settings also takes permission to create the kind of record it creates.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -18053,6 +19851,124 @@ export class PermissionHelper {
         title: "Read Form Domain",
         description:
           "This permission can read the domains of forms in this project, their DNS records and where each one is on its way to HTTPS.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+
+      // Form Private User permissions.
+      {
+        permission: Permission.CreateFormPrivateUser,
+        title: "Create Form Private User",
+        description:
+          "This permission can invite private users to forms of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.DeleteFormPrivateUser,
+        title: "Delete Form Private User",
+        description:
+          "This permission can remove private users from forms of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.EditFormPrivateUser,
+        title: "Edit Form Private User",
+        description:
+          "This permission can edit private users of forms of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.ReadFormPrivateUser,
+        title: "Read Form Private User",
+        description:
+          "This permission can read private users of forms of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+
+      // Form SSO (SAML) permissions.
+      {
+        permission: Permission.CreateFormSSO,
+        title: "Create Form SSO",
+        description: "This permission can create Form SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.DeleteFormSSO,
+        title: "Delete Form SSO",
+        description: "This permission can delete Form SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.EditFormSSO,
+        title: "Edit Form SSO",
+        description: "This permission can edit Form SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.ReadFormSSO,
+        title: "Read Form SSO",
+        description: "This permission can read Form SSO in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+
+      // Form OIDC permissions.
+      {
+        permission: Permission.CreateFormOIDC,
+        title: "Create Form OIDC",
+        description: "This permission can create Form OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.DeleteFormOIDC,
+        title: "Delete Form OIDC",
+        description: "This permission can delete Form OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.EditFormOIDC,
+        title: "Edit Form OIDC",
+        description: "This permission can edit Form OIDC in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Form,
+      },
+      {
+        permission: Permission.ReadFormOIDC,
+        title: "Read Form OIDC",
+        description: "This permission can read Form OIDC in this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -18238,12 +20154,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Incident,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditIncidentEpisodeFeed,
         title: "Edit Incident Episode Feed",
         description:
-          "This permission can edit Incident Episode feed items of this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an incident episode only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.Incident,
@@ -18384,6 +20301,46 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.Incident,
       },
+      {
+        permission: Permission.CreateIncidentOnCallRuleOwningTeam,
+        title: "Create Incident On-Call Rule Owning Team",
+        description:
+          "This permission can make teams owners of Incident On-Call Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.DeleteIncidentOnCallRuleOwningTeam,
+        title: "Delete Incident On-Call Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Incident On-Call Rules of this project. A rule with no owning teams can be changed by everyone who may change Incident On-Call Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.EditIncidentOnCallRuleOwningTeam,
+        title: "Edit Incident On-Call Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Incident On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentOnCallRuleOwningTeam,
+        title: "Read Incident On-Call Rule Owning Team",
+        description:
+          "This permission can read which teams own Incident On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
 
       // Incident Owner Rule Permissions
       {
@@ -18421,6 +20378,46 @@ export class PermissionHelper {
         title: "Read Incident Owner Rule",
         description:
           "This permission can read Incident Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.CreateIncidentOwnerRuleOwningTeam,
+        title: "Create Incident Owner Rule Owning Team",
+        description:
+          "This permission can make teams owners of Incident Owner Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.DeleteIncidentOwnerRuleOwningTeam,
+        title: "Delete Incident Owner Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Incident Owner Rules of this project. A rule with no owning teams can be changed by everyone who may change Incident Owner Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.EditIncidentOwnerRuleOwningTeam,
+        title: "Edit Incident Owner Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Incident Owner Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentOwnerRuleOwningTeam,
+        title: "Read Incident Owner Rule Owning Team",
+        description:
+          "This permission can read which teams own Incident Owner Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -18505,6 +20502,46 @@ export class PermissionHelper {
         title: "Read Incident Episode On-Call Rule",
         description:
           "This permission can read Incident Episode On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.CreateIncidentEpisodeOnCallRuleOwningTeam,
+        title: "Create Incident Episode On-Call Rule Owning Team",
+        description:
+          "This permission can make teams owners of Incident Episode On-Call Rules of this project. Only an owning team's members, and Project Admins, can change or delete a rule with owning teams.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.DeleteIncidentEpisodeOnCallRuleOwningTeam,
+        title: "Delete Incident Episode On-Call Rule Owning Team",
+        description:
+          "This permission can remove owning teams from Incident Episode On-Call Rules of this project. A rule with no owning teams can be changed by everyone who may change Incident Episode On-Call Rules.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.EditIncidentEpisodeOnCallRuleOwningTeam,
+        title: "Edit Incident Episode On-Call Rule Owning Team",
+        description:
+          "This permission can edit the owning teams of Incident Episode On-Call Rules of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.Incident,
+      },
+      {
+        permission: Permission.ReadIncidentEpisodeOnCallRuleOwningTeam,
+        title: "Read Incident Episode On-Call Rule Owning Team",
+        description:
+          "This permission can read which teams own Incident Episode On-Call Rules of this project.",
         isAssignableToTenant: true,
         isAccessControlPermission: false,
         isRolePermission: false,
@@ -19049,6 +21086,48 @@ export class PermissionHelper {
         group: PermissionGroup.SLO,
       },
 
+      // Service Level Objective Error Budget Policy Tier Permissions
+      {
+        permission: Permission.CreateServiceLevelObjectiveErrorBudgetPolicyTier,
+        title: "Create SLO Error Budget Policy Tier",
+        description:
+          "Permission to create SLO Error Budget Policy Tiers, which record what the team does as an SLO's error budget runs down, in this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.SLO,
+      },
+      {
+        permission: Permission.DeleteServiceLevelObjectiveErrorBudgetPolicyTier,
+        title: "Delete SLO Error Budget Policy Tier",
+        description:
+          "Permission to delete SLO Error Budget Policy Tiers of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.SLO,
+      },
+      {
+        permission: Permission.EditServiceLevelObjectiveErrorBudgetPolicyTier,
+        title: "Edit SLO Error Budget Policy Tier",
+        description:
+          "Permission to edit SLO Error Budget Policy Tiers of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.SLO,
+      },
+      {
+        permission: Permission.ReadServiceLevelObjectiveErrorBudgetPolicyTier,
+        title: "Read SLO Error Budget Policy Tier",
+        description:
+          "Permission to read SLO Error Budget Policy Tiers of this project.",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.SLO,
+      },
+
       // Service Level Objective Monitor Rule Permissions
       {
         permission: Permission.CreateServiceLevelObjectiveMonitorRule,
@@ -19099,12 +21178,13 @@ export class PermissionHelper {
         isRolePermission: false,
         group: PermissionGroup.SLO,
       },
+      // Retired (see the enum): it grants nothing, so it is never offered.
       {
         permission: Permission.EditServiceLevelObjectiveFeed,
         title: "Edit SLO Feed",
         description:
-          "This permission can edit the activity feed of a Service Level Objective in this project.",
-        isAssignableToTenant: true,
+          "Grants nothing: the feed of an SLO only records what happened, so no entry of it can be edited.",
+        isAssignableToTenant: false,
         isAccessControlPermission: false,
         isRolePermission: false,
         group: PermissionGroup.SLO,
@@ -19347,7 +21427,11 @@ export class PermissionHelper {
       },
     ];
 
-    return [...permissions, ...morePermissionProps];
+    return [
+      ...permissions,
+      ...morePermissionProps,
+      ...PRODUCT_LEVEL_PERMISSION_PROPS,
+    ];
   }
 
   public static getPermissionsByGroup(
@@ -19401,12 +21485,28 @@ export interface UserPermission extends JSONObject {
    * which is Owned. An Owned row without it reaches only what the user owns.
    */
   teamId?: ObjectID | undefined;
+  /*
+   * The name of the team whose block permission this row carries, so block
+   * refusals can name the blocking team instead of saying only "your team".
+   * Populated for block rows when AccessTokenService builds the set.
+   */
+  teamName?: string | undefined;
 }
 
 export interface UserTenantAccessPermission extends JSONObject {
   _type: "UserTenantAccessPermission";
   projectId: ObjectID;
   permissions: Array<UserPermission>;
+  /*
+   * True on the set a request across projects gives a project whose SSO
+   * requirement the session has not met
+   * (UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission): that
+   * project is weighed with this set's rows alone, never with the caller's
+   * global permissions (DatabaseCommonInteractionPropsUtil
+   * .getUserPermissions), so it answers only what Permission
+   * .UnAuthorizedSsoUser reads. Absent on every other set.
+   */
+  isSsoSignInAwaited?: boolean | undefined;
 }
 
 export const PermissionsArray: Array<string> = [

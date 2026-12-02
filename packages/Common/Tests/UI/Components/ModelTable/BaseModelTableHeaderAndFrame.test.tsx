@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import React from "react";
+import FormValues from "../../../../UI/Components/Forms/Types/FormValues";
 import {
   afterEach,
   beforeEach,
@@ -392,7 +393,7 @@ describe("a table's header controls on a phone", () => {
     expect(slot).not.toHaveClass("w-44");
   });
 
-  test("opened, it is the card's width on a phone; the buttons beside it fold away without spilling past the card", async () => {
+  test("opened, it shares the toolbar with the buttons instead of locking them out (#11678)", async () => {
     await renderWithSearch();
 
     const toolbar: HTMLElement = screen.getByTestId(
@@ -400,10 +401,9 @@ describe("a table's header controls on a phone", () => {
     );
     const buttons: HTMLElement = toolbar.lastElementChild as HTMLElement;
 
-    // Folded only while the search is open: the ⋯ menu opens out of them.
     expect(buttons).not.toHaveClass("overflow-hidden");
     expect(buttons).not.toHaveClass("invisible");
-    expect(buttons).toHaveClass("max-w-[600px]");
+    expect(buttons).toHaveClass("max-w-[900px]");
 
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Open search" }));
@@ -416,25 +416,142 @@ describe("a table's header controls on a phone", () => {
     );
     expect(MODEL_TABLE_EXPANDED_SEARCH_CLASS_NAME.split(" ")).toEqual([
       "w-full",
-      "md:w-[26rem]",
-      "lg:w-[32rem]",
+      "md:w-[20rem]",
+      "lg:w-[24rem]",
       // What the buttons leave of a line of their own.
       "[[data-actions-under-title=true]_&]:flex-1",
     ]);
 
-    expect(buttons).toHaveClass(
+    // Active search never hides or disables the toolbar controls beside it.
+    expect(buttons).not.toHaveClass(
       ...MODEL_TABLE_FOLDED_BUTTONS_CLASS_NAME.split(" "),
     );
-    // Clipped, and on one line - squeezed, "Create Monitor" broke over two.
-    expect(buttons).toHaveClass(
-      "max-w-0",
-      "overflow-hidden",
-      "whitespace-nowrap",
-      "pointer-events-none",
+    expect(buttons).not.toHaveClass("max-w-0");
+    expect(buttons).not.toHaveClass("pointer-events-none");
+    expect(buttons).not.toHaveClass("invisible");
+    expect(buttons).toHaveAttribute("aria-hidden", "false");
+  });
+
+  test("promotes Filter to the primary toolbar beside Search and keeps it usable while searching", async () => {
+    render(
+      <BaseModelTable<Monitor>
+        {...makeProps({
+          title: "Monitors",
+          description: "Monitors check your websites and APIs.",
+        })}
+        filters={[
+          {
+            title: "Name",
+            type: FieldType.Text,
+            field: { name: true },
+          },
+        ]}
+      />,
     );
-    // Out of the keyboard's way too, as of a screen reader's.
-    expect(buttons).toHaveClass("invisible");
-    expect(buttons).toHaveAttribute("aria-hidden", "true");
+
+    await screen.findByText("Checkout API");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Open search" }));
+    });
+
+    const slot: HTMLElement = screen.getByTestId("model-table-search-slot");
+
+    act(() => {
+      fireEvent.change(within(slot).getByRole("textbox"), {
+        target: { value: "checkout" },
+      });
+    });
+
+    const filterButton: HTMLElement = screen.getByTestId(
+      "model-table-filter-button",
+    );
+
+    expect(filterButton).toBeVisible();
+    expect(filterButton).toHaveAccessibleName("Filter");
+
+    act(() => {
+      fireEvent.click(filterButton);
+    });
+
+    expect(await screen.findByText("Filter Monitors")).toBeInTheDocument();
+  });
+
+  test("enables default inline search when searchableFields is omitted and respects searchableFields={[]}", async () => {
+    const defaultProps: BaseModelTableProps<Monitor> = makeProps({
+      title: "Monitors",
+      description: "Monitors check your websites and APIs.",
+    });
+
+    delete defaultProps.searchableFields;
+
+    const { unmount } = render(<BaseModelTable<Monitor> {...defaultProps} />);
+
+    await screen.findByText("Checkout API");
+    expect(
+      screen.getByRole("button", { name: "Open search" }),
+    ).toBeInTheDocument();
+
+    unmount();
+
+    render(
+      <BaseModelTable<Monitor>
+        {...makeProps({
+          title: "Monitors",
+          description: "Monitors check your websites and APIs.",
+        })}
+        searchableFields={[]}
+      />,
+    );
+
+    await screen.findByText("Checkout API");
+    expect(screen.queryByRole("button", { name: "Open search" })).toBeNull();
+  });
+
+  test("Duplicate opens the Create modal prefilled with cloned values when showDuplicateButton is enabled", async () => {
+    const capturedModalArgs: Array<{
+      initialValuesOverride?: FormValues<Monitor> | undefined;
+      createFormTitleOverride?: string | undefined;
+    }> = [];
+    const baseProps: BaseModelTableProps<Monitor> = makeProps({
+      title: "Monitors",
+      description: "Monitors check your websites and APIs.",
+    });
+
+    baseProps.isCreateable = true;
+    baseProps.showDuplicateButton = true;
+    baseProps.callbacks.showCreateEditModal = (data: {
+      initialValuesOverride?: FormValues<Monitor> | undefined;
+      createFormTitleOverride?: string | undefined;
+    }): React.ReactElement => {
+      capturedModalArgs.push({
+        initialValuesOverride: data.initialValuesOverride,
+        createFormTitleOverride: data.createFormTitleOverride,
+      });
+      return <div data-testid="duplicate-create-modal" />;
+    };
+
+    render(<BaseModelTable<Monitor> {...baseProps} />);
+
+    await screen.findByText("Checkout API");
+
+    const rowActions: HTMLElement = screen.getByTestId("row-actions");
+    const duplicateButton: HTMLElement = within(rowActions).getByRole(
+      "button",
+      { name: "Duplicate" },
+    );
+
+    act(() => {
+      fireEvent.click(duplicateButton);
+    });
+
+    expect(
+      await screen.findByTestId("duplicate-create-modal"),
+    ).toBeInTheDocument();
+    expect(capturedModalArgs[capturedModalArgs.length - 1]).toEqual({
+      initialValuesOverride: { name: "Checkout API (Copy)" },
+      createFormTitleOverride: "Duplicate Monitor",
+    });
   });
 
   /*

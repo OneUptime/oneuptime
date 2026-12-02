@@ -50,8 +50,9 @@ import {
   noCostDataMessage,
 } from "./Utils/KubernetesCostTableCells";
 import KubernetesCostTrendChart from "./View/KubernetesCostTrendChart";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { KUBERNETES_COST_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/KubernetesClusterMetricDescriptions";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * `description` explains a section whose chart has no title of its own -
@@ -65,8 +66,13 @@ function getSectionTitle(
   return (
     <div className="flex items-center gap-2">
       <Icon icon={icon} className="h-5 w-5 text-gray-500" />
-      <span>{title}</span>
-      <InfoTooltip label={title} text={description} />
+      {/* The (i) after the title's last word (#7348, #8044). */}
+      <WordsWithInfoTooltip
+        className="min-w-0"
+        text={title}
+        label={title}
+        description={description}
+      />
     </div>
   );
 }
@@ -233,7 +239,7 @@ const KubernetesCosts: FunctionComponent<
           );
 
           if (!row.clusterName) {
-            return <span className="text-gray-400">-</span>;
+            return <TableEmptyValue />;
           }
 
           if (!clusterId) {
@@ -353,7 +359,7 @@ const KubernetesCosts: FunctionComponent<
               title="Total Spend"
               icon={IconProp.CurrencyDollar}
               iconColor="emerald"
-              value={showFigures ? formatCost(totalSpend) : "—"}
+              value={showFigures ? formatCost(totalSpend) : undefined}
               sublabel={totalSpendSublabel}
               description={KUBERNETES_COST_METRIC_DESCRIPTIONS.fleetTotalSpend}
             />
@@ -361,7 +367,9 @@ const KubernetesCosts: FunctionComponent<
               title="Workload Spend"
               icon={IconProp.Cube}
               iconColor="blue"
-              value={showFigures ? formatCost(totalSpend - idleSpend) : "—"}
+              value={
+                showFigures ? formatCost(totalSpend - idleSpend) : undefined
+              }
               sublabel="attributed to workloads"
               description={
                 KUBERNETES_COST_METRIC_DESCRIPTIONS.fleetWorkloadSpend
@@ -371,7 +379,7 @@ const KubernetesCosts: FunctionComponent<
               title="Idle Spend"
               icon={IconProp.Clock}
               iconColor="amber"
-              value={showFigures ? formatCost(idleSpend) : "—"}
+              value={showFigures ? formatCost(idleSpend) : undefined}
               sublabel="provisioned but unused"
               description={KUBERNETES_COST_METRIC_DESCRIPTIONS.fleetIdleSpend}
             />
@@ -381,7 +389,7 @@ const KubernetesCosts: FunctionComponent<
               iconColor="slate"
               value={
                 !showFigures || idlePercent === null
-                  ? "—"
+                  ? undefined
                   : `${Math.round(idlePercent)}%`
               }
               sublabel="share of total spend"

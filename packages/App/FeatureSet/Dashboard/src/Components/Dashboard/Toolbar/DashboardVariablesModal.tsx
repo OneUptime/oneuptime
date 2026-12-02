@@ -12,6 +12,7 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import AutocompleteTextInput from "Common/UI/Components/AutocompleteTextInput/AutocompleteTextInput";
 import DashboardVariable, {
   DashboardVariableType,
@@ -19,6 +20,11 @@ import DashboardVariable, {
 } from "Common/Types/Dashboard/DashboardVariable";
 import ObjectID from "Common/Types/ObjectID";
 import Label from "Common/Models/DatabaseModels/Label";
+import {
+  SharedNameFacts,
+  getSharedNameFacts,
+  getSharedNameSelect,
+} from "Common/UI/Utils/SharedNameOptions";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import API from "Common/UI/Utils/API/API";
@@ -27,9 +33,56 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  getTranslatedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getDashboardVariableTypeName } from "./DashboardVariableTypeNames";
+import {
+  DASHBOARD_RESOURCE_SCOPES,
+  DashboardResourceScope,
+  getDashboardResourceScopeIdentityKey,
+  isDashboardResourceScope,
+} from "Common/Types/Dashboard/DashboardResourceScope";
+import { getDashboardResourceScopeName } from "Common/UI/Components/Dashboard/DashboardResourceScopeWords";
+
+/*
+ * A Project Labels variable's default: one of its allowed labels, drawn as
+ * the label is named. A default no longer among them is kept, named
+ * "Unavailable label", so it can be seen and changed.
+ */
+export function getDefaultLabelOptions(
+  variable: DashboardVariable,
+  translator: Translator,
+): Array<DropdownOption> {
+  const labelOptions: Array<DashboardVariableOption> =
+    variable.labelOptions || [];
+  const isDefaultGone: boolean = Boolean(
+    variable.defaultValue &&
+      !labelOptions.some((option: DashboardVariableOption): boolean => {
+        return option.value === variable.defaultValue;
+      }),
+  );
+
+  return [
+    ...(isDefaultGone && variable.defaultValue
+      ? [
+          getTranslatedDropdownOption(
+            variable.defaultValue,
+            translator.translateText("Unavailable label") ||
+              "Unavailable label",
+          ),
+        ]
+      : []),
+    ...labelOptions.map((option: DashboardVariableOption): DropdownOption => {
+      return getNamedDropdownOption(option.value, option.label);
+    }),
+  ];
+}
 
 export interface ComponentProps {
   variables: Array<DashboardVariable>;
@@ -59,6 +112,14 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [options, setOptions] = useState<Array<DashboardVariableOption>>([]);
+  /*
+   * What tells two labels of one name apart, by id, for the picker alone
+   * (#10314): what is saved is each label's name and id - the dashboard's
+   * toolbar and its shared pages show that, never a label's description.
+   */
+  const [factsById, setFactsById] = useState<Map<string, SharedNameFacts>>(
+    new Map<string, SharedNameFacts>(),
+  );
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>();
 
@@ -71,12 +132,16 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
           throw new Error("Select a project to choose labels.");
         }
         const choices: Array<DashboardVariableOption> = [];
+        const facts: Map<string, SharedNameFacts> = new Map<
+          string,
+          SharedNameFacts
+        >();
         let skip: number = 0;
         while (!cancelled) {
           const result: ListResult<Label> = await ModelAPI.getList<Label>({
             modelType: Label,
             query: { projectId },
-            select: { _id: true, name: true },
+            select: { _id: true, name: true, ...getSharedNameSelect(Label) },
             sort: { name: SortOrder.Ascending },
             skip,
             limit: 1000,
@@ -84,6 +149,13 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
           for (const label of result.data) {
             if (label._id && label.name) {
               choices.push({ label: label.name, value: label._id.toString() });
+
+              const labelFacts: SharedNameFacts | undefined =
+                getSharedNameFacts(label);
+
+              if (labelFacts) {
+                facts.set(label._id.toString(), labelFacts);
+              }
             }
           }
           skip += result.data.length;
@@ -93,6 +165,7 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
         }
         if (!cancelled) {
           setOptions(choices);
+          setFactsById(facts);
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -128,15 +201,28 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
           {translator.translateText("Loading project labels…")}
         </p>
       ) : error ? (
-        <p role="alert" className="text-xs text-red-600">
-          {error}
-        </p>
+        <FieldError message={error} className="text-xs" />
       ) : (
         <Dropdown
           ariaLabel="Allowed project labels"
           isMultiSelect={true}
           placeholder="Choose labels for this variable"
-          options={allOptions}
+          options={allOptions.map(
+            (option: DashboardVariableOption): DropdownOption => {
+              const facts: SharedNameFacts | undefined = factsById.get(
+                option.value,
+              );
+
+              // Two labels of one name told apart while choosing (#10314).
+              return facts
+                ? {
+                    label: option.label,
+                    value: option.value,
+                    sharedName: facts,
+                  }
+                : option;
+            },
+          )}
           value={savedOptions}
           onChange={(values: DropdownValue | Array<DropdownValue> | null) => {
             const selected: Array<string> = Array.isArray(values)
@@ -168,10 +254,97 @@ const LabelChoices: FunctionComponent<LabelChoicesProps> = (
           }}
         />
       )}
-      <p className="text-[11px] text-gray-500 mt-1">
+      <p className="text-xs text-gray-500 mt-1">
         {translator.translateText(
           "Choose up to 1,000 labels. Their names appear in the toolbar and on shared dashboards. Bind this variable in a Monitor List widget’s Label Variable setting.",
         )}
+      </p>
+    </div>
+  );
+};
+
+/*
+ * The kind of resource a Telemetry Attribute variable picks among
+ * (DashboardResourceScope, issue #11258): set by an infrastructure template
+ * on its own variable, and chosen here for one of your own. With a kind,
+ * every widget shows only that kind's data and "All" means all of them;
+ * "Any resource type" filters nothing until a value is picked, as before.
+ * Picking a kind for a variable with no attribute key yet fills in the
+ * attribute its resources are named by.
+ */
+const ResourceTypeChoice: FunctionComponent<{
+  variable: DashboardVariable;
+  onChange: (variable: DashboardVariable) => void;
+}> = (props: {
+  variable: DashboardVariable;
+  onChange: (variable: DashboardVariable) => void;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const scope: DashboardResourceScope | undefined = isDashboardResourceScope(
+    props.variable.resourceScope,
+  )
+    ? props.variable.resourceScope
+    : undefined;
+
+  const options: Array<DropdownOption> = [
+    getTranslatedDropdownOption(
+      "",
+      translator.translateText("Any resource type") || "Any resource type",
+    ),
+    ...DASHBOARD_RESOURCE_SCOPES.map(
+      (choice: DashboardResourceScope): DropdownOption => {
+        return getTranslatedDropdownOption(
+          choice,
+          getDashboardResourceScopeName(translator, choice),
+        );
+      },
+    ),
+  ];
+
+  return (
+    <div className="mt-3">
+      <label className="text-[11px] font-medium text-gray-500 uppercase tracking-wide block mb-1">
+        {translator.translateText("Resource Type")}
+      </label>
+      <Dropdown
+        ariaLabel={translator.translateText("Resource Type")}
+        isAriaLabelTranslated={true}
+        isClearable={false}
+        options={options}
+        value={findDropdownOption(options, scope || "")}
+        onChange={(next: DropdownValue | Array<DropdownValue> | null) => {
+          const picked: string | null = readPickedDropdownValue(next);
+          const nextScope: DashboardResourceScope | undefined =
+            isDashboardResourceScope(picked) ? picked : undefined;
+
+          if (nextScope === scope) {
+            return;
+          }
+
+          const updated: DashboardVariable = { ...props.variable };
+
+          if (nextScope) {
+            updated.resourceScope = nextScope;
+
+            if (!updated.attributeKey || !updated.attributeKey.trim()) {
+              updated.attributeKey =
+                getDashboardResourceScopeIdentityKey(nextScope);
+            }
+          } else {
+            delete updated.resourceScope;
+          }
+
+          props.onChange(updated);
+        }}
+      />
+      <p className="text-xs text-gray-500 mt-1">
+        {scope
+          ? translator.translateText(
+              'Every widget shows only this resource type\'s data. "All" shows all of them, and picking values narrows it to those.',
+            )
+          : translator.translateText(
+              "Pick a resource type to show only its data on every widget, even before a value is picked.",
+            )}
       </p>
     </div>
   );
@@ -202,9 +375,10 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
             }}
           />
           {props.nameError && (
-            <p className="text-[11px] text-red-500 mt-1">
-              {translator.translateText(props.nameError)}
-            </p>
+            <FieldError
+              message={props.nameError}
+              className="mt-1 text-[11px]"
+            />
           )}
         </div>
 
@@ -236,39 +410,28 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
            * stored value is kept so unticking the box restores it.
            */}
           {variable.type === DashboardVariableType.ProjectLabel ? (
-            <select
-              aria-label={translator.translateText("Default label")}
-              className="w-full text-sm border border-gray-200 rounded-md px-2 py-1.5 bg-white text-gray-700 disabled:bg-gray-50"
-              value={variable.defaultValue || ""}
+            <Dropdown
+              className="relative w-full overflow-visible"
+              options={getDefaultLabelOptions(variable, translator)}
+              value={findDropdownOption(
+                getDefaultLabelOptions(variable, translator),
+                variable.defaultValue,
+              )}
+              // Cleared, the variable starts on every label: "All".
+              placeholder={translator.translateText("All")}
+              isPlaceholderTranslated={true}
+              ariaLabel={translator.translateText("Default label")}
+              isAriaLabelTranslated={true}
               disabled={Boolean(variable.isMultiSelect)}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                return props.onChange({
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                props.onChange({
                   ...variable,
-                  defaultValue: e.target.value,
+                  defaultValue: readPickedDropdownValue(next) || "",
                 });
               }}
-            >
-              <option value="">{translator.translateText("All")}</option>
-              {variable.defaultValue &&
-                !variable.labelOptions?.some(
-                  (option: DashboardVariableOption) => {
-                    return option.value === variable.defaultValue;
-                  },
-                ) && (
-                  <option value={variable.defaultValue}>
-                    {translator.translateText("Unavailable label")}
-                  </option>
-                )}
-              {(variable.labelOptions || []).map(
-                (option: DashboardVariableOption) => {
-                  return (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  );
-                },
-              )}
-            </select>
+            />
           ) : (
             <input
               type="text"
@@ -290,7 +453,7 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
               }}
             />
           )}
-          <label className="mt-2 flex items-center gap-1.5 text-[11px] text-gray-500">
+          <label className="mt-2 flex items-center gap-1.5 text-xs text-gray-500">
             <input
               type="checkbox"
               className="h-3.5 w-3.5"
@@ -327,6 +490,12 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
           </label>
           <Dropdown
             ariaLabel="Variable source"
+            /*
+             * A variable always has a source: another is picked in its
+             * place, never none. Its clear button did nothing - the empty
+             * pick is ignored below - as a required pick's has none.
+             */
+            isClearable={false}
             options={[
               DashboardVariableType.TelemetryAttribute,
               DashboardVariableType.ProjectLabel,
@@ -338,11 +507,14 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
             ].map((type: DashboardVariableType): DropdownOption => {
               return {
                 label: getDashboardVariableTypeName(type),
+                // A source's name is the product's word, looked up.
+                isUserContent: false,
                 value: type,
               };
             })}
             value={{
               label: getDashboardVariableTypeName(variable.type),
+              isUserContent: false,
               value: variable.type,
             }}
             onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
@@ -394,13 +566,21 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
                   return props.onChange({ ...variable, attributeKey: value });
                 }}
               />
-              <p className="text-[11px] text-gray-400 mt-1">
-                {translator.translateText(
-                  variable.isMultiSelect
-                    ? 'Widgets that support this attribute will be scoped to the selected value. Choosing "All" removes this attribute filter — a multi-select with nothing picked is All.'
-                    : 'Widgets that support this attribute will be scoped to the selected value. Choosing "All" removes this attribute filter.',
-                )}
-              </p>
+              {isDashboardResourceScope(variable.resourceScope) ? (
+                <></>
+              ) : (
+                <p className="text-xs text-gray-500 mt-1">
+                  {translator.translateText(
+                    variable.isMultiSelect
+                      ? 'Widgets that support this attribute will be scoped to the selected value. Choosing "All" removes this attribute filter — a multi-select with nothing picked is All.'
+                      : 'Widgets that support this attribute will be scoped to the selected value. Choosing "All" removes this attribute filter.',
+                  )}
+                </p>
+              )}
+              <ResourceTypeChoice
+                variable={variable}
+                onChange={props.onChange}
+              />
             </>
           ) : variable.type === DashboardVariableType.ProjectLabel ? (
             <>
@@ -409,9 +589,10 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
               </label>
               <LabelChoices variable={variable} onChange={props.onChange} />
               {props.labelError && (
-                <p role="alert" className="text-xs text-red-600 mt-1">
-                  {translator.translateText(props.labelError)}
-                </p>
+                <FieldError
+                  message={props.labelError}
+                  className="mt-1 text-xs"
+                />
               )}
             </>
           ) : variable.type === DashboardVariableType.CustomList ? (
@@ -431,14 +612,14 @@ const VariableRow: FunctionComponent<VariableRowProps> = (
                   });
                 }}
               />
-              <p className="text-[11px] text-gray-500 mt-1">
+              <p className="text-xs text-gray-500 mt-1">
                 {translator.translateText(
                   "Comma-separated values for text and query placeholders. Use Project Labels to filter Monitor Lists.",
                 )}
               </p>
             </>
           ) : (
-            <p className="text-[11px] text-gray-500">
+            <p className="text-xs text-gray-500">
               {translator.translateText(
                 variable.type === DashboardVariableType.Query
                   ? "This legacy query variable is preserved. Query option loading is not supported."
@@ -576,7 +757,7 @@ const DashboardVariablesModal: FunctionComponent<ComponentProps> = (
             <p className="text-sm text-gray-500 mb-1">
               {translator.translateText("No variables yet")}
             </p>
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-gray-500">
               {translator.translateText(
                 "Add a variable, then configure the widgets it should filter.",
               )}

@@ -1,4 +1,5 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ProjectUtil from "Common/UI/Utils/Project";
 import IncidentEpisodeElement from "./IncidentEpisode";
 import { Black } from "Common/Types/BrandColors";
@@ -17,6 +18,8 @@ import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
@@ -26,6 +29,8 @@ import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners from "../ResourceOwners/useResourceOwners";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -44,6 +49,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   query?: Query<IncidentEpisode> | undefined;
@@ -59,7 +65,13 @@ export interface ComponentProps {
 const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in English (a key), said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [incidentStates, setIncidentStates] = useState<IncidentState[]>([]);
 
   /*
@@ -179,6 +191,9 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
             });
           setIncidentStates(result.data);
         } catch (err) {
+          setErrorWhatFailed(
+            translationKey("The incident states could not be loaded."),
+          );
           setError(API.getFriendlyMessage(err));
         }
       };
@@ -257,6 +272,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
           description:
             props.description ||
             "Episodes group related incidents so you can respond to them together. Grouping rules open episodes for you, or you can create one yourself.",
+          titleGlossaryTerm: GlossaryTerm.Episode,
         }}
         noItemsMessage={props.noItemsMessage}
         emptyState={{ ...props.emptyState, ...facetEmptyState }}
@@ -345,7 +361,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Text,
             getElement: (item: IncidentEpisode): ReactElement => {
               if (!item.episodeNumber) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
 
               return (
@@ -380,6 +396,10 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
                     isMinimal={true}
                     color={item.currentIncidentState.color || Black}
                     text={item.currentIncidentState.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentState,
+                      item.currentIncidentState.name,
+                    )}
                   />
                 );
               }
@@ -404,6 +424,10 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
                     isMinimal={false}
                     color={item.incidentSeverity.color || Black}
                     text={item.incidentSeverity.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentSeverity,
+                      item.incidentSeverity.name,
+                    )}
                   />
                 );
               }
@@ -477,6 +501,11 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title={`Error`}
           description={`${error}`}
+          errorWhatFailed={
+            errorWhatFailed
+              ? translator.translateText(errorWhatFailed) || errorWhatFailed
+              : undefined
+          }
           submitButtonText={"Close"}
           onSubmit={() => {
             return setError("");

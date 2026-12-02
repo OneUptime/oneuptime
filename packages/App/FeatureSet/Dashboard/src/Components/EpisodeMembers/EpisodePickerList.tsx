@@ -6,8 +6,14 @@ import { Black } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  recordNameInSentence,
+  translateRecordName,
+} from "Common/Utils/DefaultRecordNames";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -17,6 +23,7 @@ import React, {
 } from "react";
 import RelativeTime from "../EpisodeView/RelativeTime";
 import { EpisodePickerPill } from "./EpisodeMembersApi";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The list the episode dialogs pick from: incidents or alerts to add to an
@@ -98,7 +105,10 @@ export const EPISODE_PICKER_DISABLED_CLASS_NAME: string =
 const PILL_CLASS_NAME: string =
   "inline-flex max-w-full items-center gap-1.5 rounded-full bg-white px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200";
 
-// The state and severity pills, as the episode's members card draws them.
+/*
+ * The state and severity pills, as the episode's members card draws them,
+ * each name read by its list (Common/Utils/DefaultRecordNames).
+ */
 export const EpisodePickerPillBadge: FunctionComponent<{
   pill: EpisodePickerPill;
   testId: string;
@@ -108,6 +118,8 @@ export const EpisodePickerPillBadge: FunctionComponent<{
   testId: string;
   tooltip: string;
 }): ReactElement => {
+  const translator: Translator = useTranslator();
+
   return (
     <span
       data-testid={props.testId}
@@ -119,7 +131,9 @@ export const EpisodePickerPillBadge: FunctionComponent<{
         className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
         style={{ backgroundColor: (props.pill.color || Black).toString() }}
       />
-      <span className="truncate">{props.pill.name}</span>
+      <span className="truncate">
+        {translateRecordName(translator, props.pill.list, props.pill.name)}
+      </span>
     </span>
   );
 };
@@ -245,12 +259,14 @@ const EpisodePickerList: FunctionComponent<ComponentProps> = (
               className={`flex min-w-0 items-start gap-2${fadedClassName}`}
             >
               {item.number && (
-                <span
-                  data-testid={`${props.testId}-option-number`}
-                  className="mt-px inline-flex flex-shrink-0 items-center rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-gray-600"
-                >
-                  {item.number}
-                </span>
+                <Pill
+                  dataTestId={`${props.testId}-option-number`}
+                  text={item.number}
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  isDotHidden={true}
+                  className="mt-px flex-shrink-0 tabular-nums"
+                />
               )}
               <span
                 data-testid={`${props.testId}-option-title`}
@@ -274,7 +290,10 @@ const EpisodePickerList: FunctionComponent<ComponentProps> = (
                     pill={item.state}
                     testId={`${props.testId}-option-state`}
                     tooltip={translator.translateTemplate("State: {{name}}", {
-                      name: item.state.name,
+                      name: recordNameInSentence(
+                        item.state.list,
+                        item.state.name,
+                      ),
                     })}
                   />
                 )}
@@ -285,7 +304,10 @@ const EpisodePickerList: FunctionComponent<ComponentProps> = (
                     tooltip={translator.translateTemplate(
                       "Severity: {{name}}",
                       {
-                        name: item.severity.name,
+                        name: recordNameInSentence(
+                          item.severity.list,
+                          item.severity.name,
+                        ),
                       },
                     )}
                   />
@@ -299,7 +321,7 @@ const EpisodePickerList: FunctionComponent<ComponentProps> = (
                   <div
                     data-testid={`${props.testId}-option-private`}
                     title={translator.translateText(
-                      "Private: only its owners, project admins and project owners can see it.",
+                      "Private: only its owners, Project Admins and Project Owners can see it.",
                     )}
                     className={PILL_CLASS_NAME}
                   >
@@ -320,7 +342,7 @@ const EpisodePickerList: FunctionComponent<ComponentProps> = (
                     {item.meta && item.date && (
                       // A count and a time are two facts, not one phrase.
                       <span aria-hidden="true" className="text-gray-400">
-                        ·
+                        <InlineSeparator markOnly />
                       </span>
                     )}
                     {item.date && (

@@ -15,7 +15,6 @@ import CloudLiveRead, {
 } from "../../CloudConnection/CloudLiveRead";
 import {
   DEFAULT_RESOURCE_COMMAND_TIMEOUT_MS,
-  MAX_RESOURCE_COMMANDS_PER_INVESTIGATION,
   MAX_RESOURCE_COMMAND_TIMEOUT_MS,
   ResourceAiAccessStatus,
   ResourceCommandTier,
@@ -30,7 +29,10 @@ import KubectlWaitBudget, {
 import { describeResourceNoun } from "../../../Services/ResourceAiAccessService";
 import { ToolCallOutcome } from "../Toolbox/Index";
 import { ToolArgs } from "../Toolbox/ToolTypes";
-import { ObservabilityAssistantExtraTool } from "../Chat/ObservabilityAssistant";
+import {
+  ExtraToolCall,
+  ObservabilityAssistantExtraTool,
+} from "../Chat/ObservabilityAssistant";
 import ResourceCommandJobRunner, {
   RESOURCE_COMMAND_CLAIM_TIMEOUT_MS,
   ResourceCommandJobOutcome,
@@ -43,6 +45,8 @@ import {
 } from "./ResourceAccessToolNames";
 import ResourceAccessContext, {
   describeResource,
+  describeResourceInSentence,
+  describeResourceInSentenceWords,
 } from "./ResourceAccessContext";
 import ToolOutputPager, {
   hasAgentTruncationMarker,
@@ -50,11 +54,14 @@ import ToolOutputPager, {
   READ_TOOL_OUTPUT_TOOL_NAME,
 } from "../Chat/ToolOutputPager";
 
+import { AI_TOOLKIT_CITATIONS } from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, ToolCitation } from "../Toolbox/ReadTableWords";
 /*
  * The run-scoped, READ-ONLY infrastructure command toolkit for an
  * investigation — the sibling of KubectlInvestigationToolkit for every
  * resource with a resource AI agent (Docker and Podman hosts, Docker Swarm,
- * Proxmox, VMware and Ceph clusters, OpenStack clouds, database servers, hosts).
+ * Proxmox, VMware and Ceph clusters, OpenStack clouds, XCP-ng pools, database
+ * servers, hosts).
  *
  * One instance backs one AIRun. It is handed to the agent loop as
  * extraTools and only ever offers resources the access service called
@@ -87,8 +94,10 @@ export interface InfrastructureInvestigationToolkitOptions {
   aiRunId: ObjectID;
   resources: Array<ResourceAiAccessStatus>;
   /*
-   * Commands one run may send. Defaults to the runaway guard: an
-   * investigation runs as many commands as it needs.
+   * Commands one run may send, when its caller sets a cap. None by default:
+   * an investigation runs as many commands as it needs, held only to the
+   * run's own limits (the project's tool calls per run, loop detection and
+   * the time limit: Types/AI/AIAgentRunLimits).
    */
   maxCommands?: number | undefined;
   /*
@@ -104,9 +113,13 @@ export interface InfrastructureInvestigationToolkitOptions {
    */
   readinessCheck?: "investigation" | "remediation" | undefined;
   /*
-   * When the run's configured time limit ends (epoch milliseconds). Every
-   * command's wait is planned to end before it; absent (the default — no
-   * time limit), commands are only bounded by their own timeouts.
+   * When the run's time limit ends (epoch milliseconds): an investigation's
+   * or a remediation's runner passes it, since every run has one. Every
+   * command's wait is planned to end before it. An Ask AI answer hands its
+   * deadline to each call instead (ExtraToolCall, issue #6496): its tools
+   * are built before its loop reads its limits, and its clock starts again
+   * when it resumes after an approval. With both, the earlier holds; with
+   * neither, commands are only bounded by their own timeouts.
    */
   runDeadlineAtMs?: number | undefined;
 }
@@ -260,7 +273,7 @@ export default class InfrastructureInvestigationToolkit {
     return {
       definition: {
         name: LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
-        description: `List the infrastructure resources (Docker and Podman hosts, Docker Swarm, Proxmox, VMware and Ceph clusters, OpenStack clouds, database servers, hosts) linked to this signal that OneUptime AI may inspect with read-only commands through their AI agents, with their resourceId and the programs each one runs. Call this once before ${RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME} if you are unsure which resource to target.`,
+        description: `List the infrastructure resources (Docker and Podman hosts, Docker Swarm, Proxmox, VMware and Ceph clusters, OpenStack clouds, XCP-ng pools, database servers, hosts) linked to this signal that OneUptime AI may inspect with read-only commands through their AI agents, with their resourceId and the programs each one runs. Call this once before ${RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME} if you are unsure which resource to target.`,
         inputSchema: { type: "object", properties: {} },
       },
       execute: async (): Promise<ToolCallOutcome> => {
@@ -289,7 +302,8 @@ export default class InfrastructureInvestigationToolkit {
           result: {
             dataForLlm: text,
             rowCount: ready.length,
-            citationLabel: "Infrastructure OneUptime AI can inspect",
+            // In the reader's language (#8511).
+            ...citationSentence(AI_TOOLKIT_CITATIONS.infrastructureAvailable),
             redactionCount: 0,
             isTruncated: false,
           },
@@ -299,14 +313,13 @@ export default class InfrastructureInvestigationToolkit {
   }
 
   private buildRunCommandTool(): ObservabilityAssistantExtraTool {
-    const maxCommands: number =
-      this.options.maxCommands ?? MAX_RESOURCE_COMMANDS_PER_INVESTIGATION;
+    const maxCommands: number | undefined = this.options.maxCommands;
 
     return {
       definition: {
         name: RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
         description: `Run ONE read-only command on a linked infrastructure resource through its AI agent and get its output. The resources you may inspect:\n${this.describeReadyResources()}\n\nWhat each kind of resource accepts:\n\n${this.describeReadCommandGuides()}\n\nOne command per call, written as the program followed by its arguments — never a shell line: pipes, redirects, ;, &&, $( ) and sudo are refused. Anything that changes a resource is refused here — this is an investigation — and so is anything that would read credentials; credential-looking values (passwords, tokens, keys, connection strings) are redacted from every output before you see it, so do not spend commands on them. Output is never cut off: a long output shows its first page and tells you how to read the rest with ${READ_TOOL_OUTPUT_TOOL_NAME}. Run as many commands as the investigation needs.${
-          maxCommands < MAX_RESOURCE_COMMANDS_PER_INVESTIGATION
+          maxCommands !== undefined
             ? ` At most ${maxCommands} commands in this run.`
             : ""
         }`,
@@ -320,7 +333,7 @@ export default class InfrastructureInvestigationToolkit {
             command: {
               type: "string",
               description:
-                'The command, starting with one of the resource\'s programs, e.g. "docker ps -a", "docker logs --tail 100 web", "systemctl status nginx --no-pager", "pvesh get /cluster/resources", "ceph health detail", "openstack compute service list" or "db sessions --limit 20". One line, no shell operators.',
+                'The command, starting with one of the resource\'s programs, e.g. "docker ps -a", "docker logs --tail 100 web", "systemctl status nginx --no-pager", "pvesh get /cluster/resources", "ceph health detail", "openstack compute service list", "xo-cli rest get vms fields=name_label,power_state" or "db sessions --limit 20". One line, no shell operators.',
             },
             rationale: {
               type: "string",
@@ -331,7 +344,7 @@ export default class InfrastructureInvestigationToolkit {
               type: "number",
               description: `Timeout in milliseconds (default ${DEFAULT_RESOURCE_COMMAND_TIMEOUT_MS}, max ${MAX_RESOURCE_COMMAND_TIMEOUT_MS}).${
                 this.options.runDeadlineAtMs !== undefined
-                  ? " Shortened automatically when the investigation's configured time limit is close."
+                  ? " Shortened automatically when the investigation's time limit is close."
                   : ""
               }`,
             },
@@ -339,17 +352,21 @@ export default class InfrastructureInvestigationToolkit {
           required: ["resourceId", "command", "rationale"],
         },
       },
-      execute: async (args: JSONObject): Promise<ToolCallOutcome> => {
-        return this.runCommand(args, maxCommands);
+      execute: async (
+        args: JSONObject,
+        call?: ExtraToolCall | undefined,
+      ): Promise<ToolCallOutcome> => {
+        return this.runCommand(args, maxCommands, call);
       },
     };
   }
 
   private async runCommand(
     args: JSONObject,
-    maxCommands: number,
+    maxCommands: number | undefined,
+    call?: ExtraToolCall | undefined,
   ): Promise<ToolCallOutcome> {
-    if (this.commandsRun >= maxCommands) {
+    if (maxCommands !== undefined && this.commandsRun >= maxCommands) {
       return this.failure(
         `This run has already sent ${maxCommands} infrastructure commands, the most one run may send. Finish your analysis with what you have.`,
       );
@@ -380,7 +397,9 @@ export default class InfrastructureInvestigationToolkit {
 
     const info: AiResourceTypeInfo =
       AI_RESOURCE_TYPE_INFO[resource.resourceType];
-    const label: string = describeResource(resource);
+    // 'host "db"': every line below names the resource mid-sentence.
+    const label: string = describeResourceInSentence(resource);
+    const noun: string = describeResourceNoun(resource.resourceType);
 
     const command: string = ToolArgs.getString(args, "command") || "";
 
@@ -396,10 +415,10 @@ export default class InfrastructureInvestigationToolkit {
 
     if (policy.tier === ResourceCommandTier.Denied) {
       return this.failure(
-        `Refused by the ${info.displayName} command policy: ${policy.reason}. Nothing was run. What ${label} accepts:\n${ResourceCommandPolicy.getReadCommandGuide(
+        `Refused by the ${noun} command policy: ${policy.reason}. Nothing was run. What ${label} accepts:\n${ResourceCommandPolicy.getReadCommandGuide(
           resource.resourceType,
         )}`,
-        `Refused by the ${info.displayName} command policy on ${label}. Nothing was run.`,
+        `Refused by the ${noun} command policy on ${label}. Nothing was run.`,
       );
     }
 
@@ -462,12 +481,15 @@ export default class InfrastructureInvestigationToolkit {
     const budget: KubectlWaitBudgetResult = KubectlWaitBudget.plan({
       requestedTimeoutInMs,
       maxClaimTimeoutInMs: RESOURCE_COMMAND_CLAIM_TIMEOUT_MS,
-      deadlineAtMs: this.options.runDeadlineAtMs,
+      deadlineAtMs: KubectlWaitBudget.getEarlierDeadline(
+        this.options.runDeadlineAtMs,
+        call?.runDeadlineAtMs,
+      ),
     });
 
     if (!budget.ok) {
       return this.failure(
-        `Not enough time is left before this investigation's configured time limit to run another infrastructure command (about ${InfrastructureInvestigationToolkit.describeSeconds(
+        `Not enough time is left before this investigation's time limit to run another infrastructure command (about ${InfrastructureInvestigationToolkit.describeSeconds(
           budget.refusal.remainingBudgetMs,
         )} remain; a command needs at least ${InfrastructureInvestigationToolkit.describeSeconds(
           budget.refusal.minimumBudgetMs,
@@ -575,8 +597,9 @@ export default class InfrastructureInvestigationToolkit {
       );
     }
 
-    const citationLabel: string =
-      InfrastructureInvestigationToolkit.getCitationLabel({
+    // In the reader's language (#8511).
+    const citation: ToolCitation =
+      InfrastructureInvestigationToolkit.getCitation({
         displayCommand: outcome.displayCommand,
         resource,
       });
@@ -587,7 +610,8 @@ export default class InfrastructureInvestigationToolkit {
      * read_tool_output — nothing is cut away.
      */
     const paged: PagedToolOutput = this.outputPager.paginate({
-      label: citationLabel,
+      label: citation.citationLabel,
+      words: citation.citationWords,
       text: outcome.output,
     });
 
@@ -602,7 +626,7 @@ export default class InfrastructureInvestigationToolkit {
       result: {
         dataForLlm: text,
         rowCount: outcome.succeeded ? 1 : 0,
-        citationLabel,
+        ...citation,
         redactionCount: outcome.redactionCount ?? 0,
         // Paged output is complete; only an output the agent cut is not.
         isTruncated:
@@ -640,14 +664,16 @@ export default class InfrastructureInvestigationToolkit {
       );
     }
 
-    const citationLabel: string =
-      InfrastructureInvestigationToolkit.getCitationLabel({
+    // In the reader's language (#8511).
+    const citation: ToolCitation =
+      InfrastructureInvestigationToolkit.getCitation({
         displayCommand: outcome.displayCommand,
         resource: data.resource,
       });
 
     const paged: PagedToolOutput = this.outputPager.paginate({
-      label: citationLabel,
+      label: citation.citationLabel,
+      words: citation.citationWords,
       text: outcome.output,
     });
 
@@ -666,7 +692,7 @@ export default class InfrastructureInvestigationToolkit {
       result: {
         dataForLlm: text,
         rowCount: 1,
-        citationLabel,
+        ...citation,
         redactionCount: outcome.redactionCount,
         isTruncated: outcome.isTruncated,
       },
@@ -674,18 +700,33 @@ export default class InfrastructureInvestigationToolkit {
   }
 
   /*
-   * How a command that ran is cited: `docker ps -a` on Docker host "web-1".
-   * The report's evidence list and the panel show it as is.
+   * How a command that ran is cited: `docker ps -a` on Docker host "web-1",
+   * `uptime` on host "db". The report's evidence list and the panel show it
+   * as is, so the kind reads as the middle of a sentence names it, as the
+   * card's and the activity's lines do (#8133), never the label's "Host"
+   * beside "Docker host". The quoted name keeps a bare name from running
+   * into the command. Readers find a citation by its id, never by these
+   * words.
    */
   public static getCitationLabel(data: {
     displayCommand: string;
     resource: ResourceAiAccessStatus;
   }): string {
-    const displayName: string = isAiResourceType(data.resource.resourceType)
-      ? AI_RESOURCE_TYPE_INFO[data.resource.resourceType].displayName
-      : "resource";
+    return `\`${data.displayCommand}\` on ${describeResourceInSentence(data.resource)}`;
+  }
 
-    return `\`${data.displayCommand}\` on ${displayName} "${data.resource.resourceName}"`;
+  /*
+   * The same label as words (#8511), whose English is getCitationLabel's:
+   * the command as run, the resource by its kind and name.
+   */
+  public static getCitation(data: {
+    displayCommand: string;
+    resource: ResourceAiAccessStatus;
+  }): ToolCitation {
+    return citationSentence(AI_TOOLKIT_CITATIONS.commandOnResource, {
+      command: `\`${data.displayCommand}\``,
+      resource: describeResourceInSentenceWords(data.resource),
+    });
   }
 
   // A redacted reason that ends a sentence.

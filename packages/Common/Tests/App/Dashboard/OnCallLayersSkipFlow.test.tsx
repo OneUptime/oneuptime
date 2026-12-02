@@ -191,6 +191,8 @@ import RestrictionTimes, {
   RestrictionType,
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import Timezone from "../../../Types/Timezone";
+import { DEFINED_TERM_DEFINITION_TEST_ID } from "../../../UI/Components/Glossary/DefinedTerm";
+import { clearGlossaryReads } from "../../../UI/Utils/Glossary";
 
 jest.setTimeout(30000);
 
@@ -379,6 +381,15 @@ async function renderLayers(): Promise<void> {
   await screen.findAllByTestId("layer-user-skip-button", undefined, {
     timeout: 10000,
   });
+
+  /*
+   * And the page at rest before anything is clicked: what its first draw
+   * set going in effects drawn too. The layers' people come with the
+   * page's own read, so the list can show before those effects are.
+   */
+  await act(async (): Promise<void> => {
+    await Promise.resolve();
+  });
 }
 
 function skipButtonOf(id: string): HTMLElement {
@@ -536,5 +547,176 @@ describe("Skip until... on the Layers page", () => {
     });
     expect(createOrUpdateMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("layer-user-away-now")).toBeNull();
+  });
+
+  /*
+   * Issue #7898: a skip that overlaps another override of the person is
+   * said under Ends as the times are picked, and "Edit that override"
+   * opens that one's Edit in the Skip dialog's place, as the schedule's
+   * user overrides card on the same page opens one.
+   */
+  test("an overlap is said under Ends, and Edit that override opens that one's Edit in the dialog's place", async () => {
+    const other: OnCallDutyPolicyUserOverride =
+      new OnCallDutyPolicyUserOverride();
+    other._id = "0d600000-0000-4000-8000-0000000000f9";
+    other.projectId = new ObjectID(PROJECT_ID);
+    other.overrideUserId = new ObjectID(BOB);
+    other.overrideUser = user(BOB);
+    other.routeAlertsToUserId = new ObjectID(CAROL);
+    other.routeAlertsToUser = user(CAROL);
+    other.startsAt = OneUptimeDate.addRemoveDays(
+      OneUptimeDate.getCurrentDate(),
+      1,
+    );
+    other.endsAt = OneUptimeDate.addRemoveDays(
+      OneUptimeDate.getCurrentDate(),
+      2,
+    );
+    // To the minute, as its Edit holds it.
+    (other.startsAt as Date).setUTCSeconds(0, 0);
+    (other.endsAt as Date).setUTCSeconds(0, 0);
+    other.createdAt = OneUptimeDate.addRemoveDays(
+      OneUptimeDate.getCurrentDate(),
+      -1,
+    );
+    overrides = [other];
+
+    getItemMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyUserOverride) {
+        return other;
+      }
+
+      if (params.modelType === OnCallDutyPolicySchedule) {
+        const schedule: OnCallDutyPolicySchedule =
+          new OnCallDutyPolicySchedule();
+        schedule._id = SCHEDULE_ID;
+        schedule.timezone = Timezone.UTC;
+        return schedule;
+      }
+
+      if (params.modelType === OnCallDutyPolicyScheduleLayer) {
+        return makeLayer();
+      }
+
+      return null;
+    });
+
+    await renderLayers();
+
+    const modal: HTMLElement = await openSkip(BOB);
+
+    fireEvent.change(timeInput(modal, "Ends"), {
+      target: {
+        value: OneUptimeDate.toDateTimeLocalString(
+          OneUptimeDate.addRemoveDays(OneUptimeDate.getCurrentDate(), 3),
+        ),
+      },
+    });
+
+    const conflict: HTMLElement = await within(modal).findByTestId(
+      "user-override-overlap-conflict",
+      {},
+      { timeout: 3000 },
+    );
+
+    fireEvent.click(
+      within(conflict).getByRole("button", { name: "Edit that override" }),
+    );
+
+    const editing: HTMLElement = await screen.findByRole("heading", {
+      name: "Edit User Override",
+    });
+
+    expect(screen.getAllByTestId("modal")).toHaveLength(1);
+
+    const editModal: HTMLElement = editing.closest(
+      '[data-testid="modal"]',
+    ) as HTMLElement;
+
+    await waitFor(() => {
+      expect(timeInput(editModal, "Ends").value).toBe(
+        OneUptimeDate.toDateTimeLocalString(other.endsAt as Date).slice(0, 16),
+      );
+    });
+    expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * THE PAGE'S HEADING, WITH ITS WORD'S DEFINITION OPEN (#7594).
+ *
+ * This file draws the real Layers page with its layers, so the heading over
+ * them is held here too. "Rotation layers" is a defined term, and its
+ * definition - a dialog named by its word - was drawn inside the heading:
+ * while it showed, the heading was named "Rotation layers Rotation layers".
+ * It is drawn on the page's body now, as every tooltip is (TooltipLayer),
+ * never inside the heading.
+ */
+describe("the Rotation layers heading, with its word's definition open", () => {
+  const originalFetch: unknown = (globalThis as Record<string, unknown>)[
+    "fetch"
+  ];
+
+  afterEach(() => {
+    (globalThis as Record<string, unknown>)["fetch"] = originalFetch;
+    clearGlossaryReads();
+  });
+
+  test("holds its words alone: the definition is drawn on the page's body", async () => {
+    // The glossary answers its read; the rest of the network is stubbed above.
+    (globalThis as Record<string, unknown>)["fetch"] = (
+      url: unknown,
+    ): Promise<unknown> => {
+      if (!String(url).includes("/glossary/")) {
+        return Promise.reject(new Error(`Not read here: ${String(url)}`));
+      }
+
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: (): Promise<unknown> => {
+          return Promise.resolve({
+            lang: "en",
+            entries: [
+              {
+                id: "layer",
+                term: "Layer",
+                definition: "One rotation of people in an on-call schedule.",
+              },
+            ],
+          });
+        },
+      });
+    };
+
+    await renderLayers();
+
+    const word: HTMLElement = screen.getByRole("button", {
+      name: "Rotation layers",
+    });
+    const heading: HTMLElement = word.closest("h2") as HTMLElement;
+
+    fireEvent.click(word);
+
+    const open: HTMLElement = await waitFor((): HTMLElement => {
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: "Rotation layers",
+      });
+
+      expect(
+        within(dialog).getByTestId(DEFINED_TERM_DEFINITION_TEST_ID),
+      ).toBeInTheDocument();
+
+      return dialog;
+    });
+
+    expect((heading.textContent || "").replace(/\s+/g, " ").trim()).toBe(
+      "Rotation layers",
+    );
+    expect(heading).not.toContainElement(open);
+    // On the page's body (TooltipLayer), outside whatever holds the heading.
+    expect(open.closest<HTMLElement>("[data-tippy-root]")?.parentElement).toBe(
+      document.body,
+    );
   });
 });

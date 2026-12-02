@@ -8,12 +8,14 @@ import MonitorService from "../../Services/MonitorService";
 import NetworkDeviceService from "../../Services/NetworkDeviceService";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import ObjectID from "../../../Types/ObjectID";
+import QueryHelper from "../../Types/Database/QueryHelper";
 import MonitorStepResourceIdentity from "./MonitorStepResourceIdentity";
 import InfrastructureResourceBinding from "./InfrastructureResourceBinding";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import { SeriesResourceRefs } from "./SeriesResourceLabels";
 import SeriesResourceLinker, {
   SeriesResolvedResourceIds,
+  SeriesResourcesOfEvaluation,
 } from "./SeriesResourceLinker";
 
 /*
@@ -44,7 +46,71 @@ import SeriesResourceLinker, {
  * thing for exactly four cluster types (Proxmox / Ceph / Docker Swarm /
  * IoT) with a hand-rolled findOneBy per identifier.
  */
+
+/*
+ * What the incidents and alerts one evaluation opens are about, beyond
+ * their series: the resources the monitor's config names
+ * (resolveResourceContextForMonitor) and those someone linked it to by hand
+ * (resolveLinkedResourcesForMonitor). Each is read the first time a record
+ * is really created, and once for every incident and alert of the
+ * evaluation (issue #8118): one that opens an incident and an alert used to
+ * read both twice, once per creator - a dozen statements for the linked
+ * resources alone - and an evaluation that opens nothing reads neither.
+ *
+ * Both creators only read what is handed back (SeriesResourceLinker merges
+ * it into each record), so one answer serves them all.
+ */
+export interface MonitorRecordResources {
+  getResourceContext: () => Promise<SeriesResolvedResourceIds>;
+  getLinkedResources: () => Promise<SeriesResolvedResourceIds>;
+  /*
+   * What each record's series names, resolved for every series a create
+   * pass will open a record for before the pass (#10315): one read per
+   * resource kind, not one per series, kept for the evaluation's incidents
+   * and alerts alike.
+   */
+  seriesResources: SeriesResourcesOfEvaluation;
+}
+
 export default class MonitorResourceContextUtil {
+  /*
+   * The record resources of one evaluation of `monitor`, each read at most
+   * once and only when first asked for (MonitorRecordResources).
+   */
+  public static forEvaluation(input: {
+    monitor: Monitor;
+  }): MonitorRecordResources {
+    let resourceContext: Promise<SeriesResolvedResourceIds> | null = null;
+    let linkedResources: Promise<SeriesResolvedResourceIds> | null = null;
+
+    return {
+      getResourceContext: (): Promise<SeriesResolvedResourceIds> => {
+        if (!resourceContext) {
+          resourceContext =
+            MonitorResourceContextUtil.resolveResourceContextForMonitor({
+              monitor: input.monitor,
+            });
+        }
+
+        return resourceContext;
+      },
+      getLinkedResources: (): Promise<SeriesResolvedResourceIds> => {
+        if (!linkedResources) {
+          linkedResources =
+            MonitorResourceContextUtil.resolveLinkedResourcesForMonitor({
+              monitor: input.monitor,
+            });
+        }
+
+        return linkedResources;
+      },
+      seriesResources: new SeriesResourcesOfEvaluation({
+        projectId: input.monitor.projectId,
+        monitorType: input.monitor.monitorType,
+      }),
+    };
+  }
+
   /*
    * Resolve the resource rows the monitor's configuration names.
    *
@@ -183,6 +249,7 @@ export default class MonitorResourceContextUtil {
           projectId: input.monitor.projectId,
           autoProvisionedNetworkDeviceId:
             input.monitor.autoProvisionedNetworkDeviceId,
+          networkDeviceId: input.monitor.networkDeviceId,
         }).catch((err: unknown): Array<string> => {
           logger.error(
             `Failed to read the network devices monitor ${input.monitor.id?.toString()} reports on: ${err}`,
@@ -219,13 +286,14 @@ export default class MonitorResourceContextUtil {
    * The network devices a monitor reports on without its steps naming them
    * (issue #5341): the device bound to it - a device whose monitoring
    * method is Monitor takes its status from this monitor
-   * (NetworkDevice.monitorId) - and the device a discovery import made it
-   * for (Monitor.autoProvisionedNetworkDeviceId), an ordinary Ping, IP,
-   * Port or NTP monitor of the device's address. A Network Device monitor
-   * names its device in its steps instead, which
-   * resolveResourceContextForMonitor reads. The same three ways the
-   * device's own Monitors page lists (DeviceMonitorLookupUtil), so the
-   * device's Incidents and Alerts tabs show what those monitors raise.
+   * (NetworkDevice.monitorId) - the device a discovery import made it for
+   * (Monitor.autoProvisionedNetworkDeviceId), an ordinary Ping, IP, Port,
+   * NTP, Website, API or SSL Certificate monitor of the device, and the
+   * device a person tied it to (Monitor.networkDeviceId, issue #9545). A
+   * Network Device monitor names its device in its steps instead, which
+   * resolveResourceContextForMonitor reads. The same ways the device's own
+   * Monitors page lists (DeviceMonitorLookupUtil), so the device's
+   * Incidents and Alerts tabs show what those monitors raise.
    *
    * Held to the monitor's project like every lookup here; at most a page of
    * bound devices, though a monitor is bound to one device in practice.
@@ -234,12 +302,19 @@ export default class MonitorResourceContextUtil {
     monitorId: ObjectID;
     projectId: ObjectID;
     autoProvisionedNetworkDeviceId?: ObjectID | undefined | null;
+    networkDeviceId?: ObjectID | undefined | null;
   }): Promise<Array<string>> {
     let madeForDeviceId: ObjectID | undefined | null =
       input.autoProvisionedNetworkDeviceId;
+    let tiedToDeviceId: ObjectID | undefined | null = input.networkDeviceId;
 
-    if (!madeForDeviceId) {
-      // Not every caller selects the column: read it off the monitor's row.
+    /*
+     * Not every caller selects the two columns: with neither on the
+     * monitor, they are read off its row. A monitor made for a device is
+     * that device's, and a person ties a monitor nothing made, so one known
+     * is enough.
+     */
+    if (!madeForDeviceId && !tiedToDeviceId) {
       const monitor: Monitor | null = await MonitorService.findOneBy({
         query: {
           _id: input.monitorId,
@@ -248,6 +323,7 @@ export default class MonitorResourceContextUtil {
         select: {
           _id: true,
           autoProvisionedNetworkDeviceId: true,
+          networkDeviceId: true,
         },
         props: {
           isRoot: true,
@@ -255,6 +331,24 @@ export default class MonitorResourceContextUtil {
       });
 
       madeForDeviceId = monitor?.autoProvisionedNetworkDeviceId;
+      tiedToDeviceId = monitor?.networkDeviceId;
+    }
+
+    // The device it was made for and the one it is tied to, each once.
+    const ownDeviceIds: Array<ObjectID> = [];
+
+    for (const deviceId of [madeForDeviceId, tiedToDeviceId]) {
+      if (
+        deviceId &&
+        !ownDeviceIds.some((listed: ObjectID): boolean => {
+          return (
+            listed.toString().toLowerCase() ===
+            deviceId.toString().toLowerCase()
+          );
+        })
+      ) {
+        ownDeviceIds.push(deviceId);
+      }
     }
 
     const [boundDevices, madeForDevices]: [
@@ -271,15 +365,18 @@ export default class MonitorResourceContextUtil {
         limit: MAX_BOUND_NETWORK_DEVICES,
         props: { isRoot: true },
       }),
-      madeForDeviceId
+      ownDeviceIds.length > 0
         ? NetworkDeviceService.findBy({
             query: {
               projectId: input.projectId,
-              _id: madeForDeviceId,
+              _id:
+                ownDeviceIds.length === 1
+                  ? ownDeviceIds[0]!
+                  : QueryHelper.any(ownDeviceIds),
             },
             select: { _id: true },
             skip: 0,
-            limit: 1,
+            limit: ownDeviceIds.length,
             props: { isRoot: true },
           })
         : Promise.resolve([]),
@@ -308,6 +405,7 @@ export default class MonitorResourceContextUtil {
       proxmoxClusterIds: [],
       openStackCloudIds: [],
       vmwareVCenterIds: [],
+      xcpNgPoolIds: [],
       cephClusterIds: [],
       dockerSwarmClusterIds: [],
       iotFleetIds: [],
@@ -338,6 +436,7 @@ const LINKED_RESOURCE_KEYS: Partial<
   [LinkedAffectedResourceType.ProxmoxCluster]: "proxmoxClusterIds",
   [LinkedAffectedResourceType.OpenStackCloud]: "openStackCloudIds",
   [LinkedAffectedResourceType.VMwareVCenter]: "vmwareVCenterIds",
+  [LinkedAffectedResourceType.XcpNgPool]: "xcpNgPoolIds",
   [LinkedAffectedResourceType.CephCluster]: "cephClusterIds",
   [LinkedAffectedResourceType.StorageArray]: "storageArrayIds",
   [LinkedAffectedResourceType.DockerSwarmCluster]: "dockerSwarmClusterIds",

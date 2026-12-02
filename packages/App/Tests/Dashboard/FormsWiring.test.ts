@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 
 /*
  * Source wiring of the dashboard's Forms product: forms anyone with the link
@@ -20,8 +21,8 @@ import path from "path";
  *     page keys, files or breadcrumbs - and the old URLs forward to the same
  *     form in Forms, outside the Incidents layout;
  *   - a form's menu walks the order a form is set up in - its own domain
- *     right after its link - and Duplicate Form and Delete Form are in
- *     Advanced.
+ *     right after its link - and Duplicate Form, Audit Logs and Delete Form
+ *     are in Advanced.
  *
  * The behaviour behind these is covered by jsdom tests in Common
  * (FormsPages, FormShareLinkCard, FormBuilderState, FormOnSubmit,
@@ -177,6 +178,14 @@ const PAGES: Array<FormsPageCase> = [
     breadcrumb: ["Project", "Forms", "View Form", "Duplicate Form"],
   },
   {
+    pageKey: "FORM_VIEW_AUDIT_LOGS",
+    relativePath: "`${RouteParams.ModelID}/audit-logs`",
+    pageComponent: "FormAuditLogs",
+    page: "Pages/Forms/View/AuditLogs",
+    layout: "view",
+    breadcrumb: ["Project", "Forms", "View Form", "Audit Logs"],
+  },
+  {
     pageKey: "FORM_VIEW_DELETE",
     relativePath: "`${RouteParams.ModelID}/delete`",
     pageComponent: "FormDelete",
@@ -202,11 +211,16 @@ describe("the product's mount", () => {
       'constFormsRoutes:LazyRoutes=lazy(()=>{returnimport("./Routes/FormsRoutes");});',
     );
     expect(
-      countOf(
-        app,
-        '<PageRoutepath={RouteMap[PageMap.FORMS_ROOT]?.toString()||""}element={<FormsRoutes{...commonPageProps}/>}/>',
+      routesAt(
+        pageRoutesIn(path.join(DASHBOARD_SRC, "App.tsx")),
+        routeMapPath("FORMS_ROOT"),
       ),
-    ).toBe(1);
+    ).toEqual([
+      {
+        path: routeMapPath("FORMS_ROOT"),
+        element: "<FormsRoutes {...commonPageProps} />",
+      },
+    ]);
     expect(dense(ALL_ROUTES)).toContain(
       'export{defaultasFormsRoutes}from"./FormsRoutes";',
     );
@@ -346,11 +360,16 @@ describe("the menus", () => {
       "Build",
       "Templates",
       "OnSubmit",
+      "Submissions",
+      "PublicLink",
       "Share",
       "CustomDomains",
-      "Submissions",
+      // Who may sign in, once only people who sign in can open it (#10249).
+      "PrivateUsers",
+      "SingleSign-On",
       "Advanced",
       "DuplicateForm",
+      "AuditLogs",
       "DeleteForm",
     ]);
 
@@ -420,7 +439,7 @@ describe("the product menu", () => {
     expect(item).toContain("activeRoute:RouteMap[PageMap.FORMS],");
     expect(item).toContain("icon:IconProp.ClipboardDocumentList,");
     expect(item).toContain(
-      'description:t("navbar.items.formsDescription","Formsanyonecanfillinthatcreateincidentsorscheduledmaintenanceevents.",),',
+      'description:t("navbar.items.formsDescription","Formsanyonecanfillinthatcreateincidents,alerts,ormaintenanceevents.",),',
     );
   });
 
@@ -534,11 +553,16 @@ describe("the share link", () => {
   });
 
   test("matches the route the Accounts app mounts the public page on", () => {
-    const accountsApp: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet/Accounts/src/App.tsx"),
-      "utf8",
-    );
-
-    expect(accountsApp).toContain('path="/accounts/form/:shareKey"');
+    expect(
+      routesAt(
+        pageRoutesIn(
+          path.join(APP_ROOT, "FeatureSet/Accounts/src/App.tsx"),
+          "Route",
+        ),
+        '"/accounts/form/:shareKey"',
+      ),
+    ).toEqual([
+      { path: '"/accounts/form/:shareKey"', element: "<FormPage />" },
+    ]);
   });
 });

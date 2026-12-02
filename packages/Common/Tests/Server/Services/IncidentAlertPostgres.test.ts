@@ -21,6 +21,7 @@ import IncidentFeedService from "../../../Server/Services/IncidentFeedService";
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import IncidentLabelRuleEngineService from "../../../Server/Services/IncidentLabelRuleEngineService";
 import IncidentOnCallRuleEngineService from "../../../Server/Services/IncidentOnCallRuleEngineService";
+import { getNoOnCallRulesPaging } from "../../../Server/Utils/OnCall/OnCallRulePageAs";
 import IncidentOwnerRuleEngineService from "../../../Server/Services/IncidentOwnerRuleEngineService";
 import IncidentOwnerUserService from "../../../Server/Services/IncidentOwnerUserService";
 import IncidentPrivacyRuleEngineService from "../../../Server/Services/IncidentPrivacyRuleEngineService";
@@ -398,7 +399,6 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
         // confdeltype: c = CASCADE, n = SET NULL
         ["alertId", "Alert", "c"],
         ["createdByUserId", "User", "n"],
-        ["deletedByUserId", "User", "n"],
         ["incidentId", "Incident", "c"],
         ["projectId", "Project", "c"],
       ]);
@@ -1006,7 +1006,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       "This project has no Acknowledged alert state, so the alerts cannot be acknowledged. Declare the incident without acknowledging them, or add an Acknowledged state in the alert settings.";
 
     const NO_PERMISSION_TO_ACKNOWLEDGE_MESSAGE: string =
-      "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a project admin for permission.";
+      "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a Project Admin for permission.";
 
     const PRIVATE_INCIDENT_CAUSE: string =
       "Acknowledged because a private incident was declared from this alert.";
@@ -1168,7 +1168,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       own(
         jest
           .spyOn(IncidentOnCallRuleEngineService, "applyRulesToIncident")
-          .mockResolvedValue(new Map()),
+          .mockResolvedValue(getNoOnCallRulesPaging()),
       );
       own(
         jest

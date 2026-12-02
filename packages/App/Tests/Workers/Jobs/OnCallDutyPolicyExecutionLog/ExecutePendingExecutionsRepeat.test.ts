@@ -38,6 +38,17 @@ jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   };
 });
 
+/*
+ * Where each run's record stands, answered one record at a time by the
+ * per-record reads this suite mocks, as the worker read them before it read
+ * a page's records together (Fixtures/OnCallRecordStatesPerRecord).
+ */
+jest.mock("Common/Server/Utils/OnCall/OnCallRecordStates", () => {
+  return jest
+    .requireActual("../Fixtures/OnCallRecordStatesPerRecord")
+    .onCallRecordStatesReadPerRecord();
+});
+
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
@@ -54,7 +65,7 @@ jest.mock("Common/Server/Services/OnCallDutyPolicyExecutionLogService", () => {
   return {
     __esModule: true,
     default: {
-      findAllBy: jest.fn(),
+      findBy: jest.fn(),
       updateOneById: jest.fn(),
       claimEscalationAdvance: jest.fn(),
     },
@@ -68,6 +79,8 @@ jest.mock(
       __esModule: true,
       default: {
         findOneBy: jest.fn(),
+        // The policy's levels a run moves on through (OnCallRunLevel).
+        findBy: jest.fn(),
         startRuleExecution: jest.fn(),
       },
     };
@@ -126,20 +139,22 @@ const JOB_NAME: string =
   "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions";
 
 const executionLogService: {
-  findAllBy: jest.Mock;
+  findBy: jest.Mock;
   updateOneById: jest.Mock;
   claimEscalationAdvance: jest.Mock;
 } = OnCallDutyPolicyExecutionLogService as unknown as {
-  findAllBy: jest.Mock;
+  findBy: jest.Mock;
   updateOneById: jest.Mock;
   claimEscalationAdvance: jest.Mock;
 };
 
 const ruleService: {
   findOneBy: jest.Mock;
+  findBy: jest.Mock;
   startRuleExecution: jest.Mock;
 } = OnCallDutyPolicyEscalationRuleService as unknown as {
   findOneBy: jest.Mock;
+  findBy: jest.Mock;
   startRuleExecution: jest.Mock;
 };
 
@@ -152,6 +167,7 @@ const incidentService: { isIncidentAcknowledged: jest.Mock } =
   IncidentService as unknown as { isIncidentAcknowledged: jest.Mock };
 
 const FIRST_RULE_ID: ObjectID = ObjectID.generate();
+const SECOND_RULE_ID: ObjectID = ObjectID.generate();
 
 // The person an earlier rule of the run paged.
 const PAGED_USER_ID: ObjectID = ObjectID.generate();
@@ -219,6 +235,7 @@ function atTheEndOfTheLastRule(
   log.triggeredByIncidentId = ObjectID.generate();
   log.status = OnCallDutyPolicyStatus.Executing;
   log.lastExecutedEscalationRuleOrder = 2;
+  log.lastExecutedEscalationRuleId = SECOND_RULE_ID;
   log.executeNextEscalationRuleInMinutes = 0;
   log.lastEscalationRuleExecutedAt = new Date(Date.now() - 60 * 60 * 1000);
   log.createdAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
@@ -310,6 +327,22 @@ beforeEach(() => {
   timelineService.findBy.mockImplementation(readTimeline);
 
   // The policy has two rules: no third after the second, the first on a repeat.
+  ruleService.findBy.mockImplementation(
+    (): Promise<Array<OnCallDutyPolicyEscalationRule>> => {
+      return Promise.resolve(
+        [FIRST_RULE_ID, SECOND_RULE_ID].map(
+          (id: ObjectID, index: number): OnCallDutyPolicyEscalationRule => {
+            const rule: OnCallDutyPolicyEscalationRule =
+              new OnCallDutyPolicyEscalationRule();
+            rule.id = id;
+            rule.order = index + 1;
+            return rule;
+          },
+        ),
+      );
+    },
+  );
+
   ruleService.findOneBy.mockImplementation(
     (args: {
       query: { order: number };
@@ -333,7 +366,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 2,
       pass: 1,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -354,7 +387,7 @@ describe("a policy whose last rule went unacknowledged", () => {
         times: 2,
         pass: pass,
       });
-      executionLogService.findAllBy.mockResolvedValue([log]);
+      executionLogService.findBy.mockResolvedValue([log]);
 
       await tick();
 
@@ -374,7 +407,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 2,
       pass: 3,
     });
-    executionLogService.findAllBy.mockResolvedValue([last]);
+    executionLogService.findBy.mockResolvedValue([last]);
 
     await tick();
 
@@ -394,7 +427,7 @@ describe("a policy whose last rule went unacknowledged", () => {
         times: times,
         pass: 1,
       });
-      executionLogService.findAllBy.mockResolvedValue([log]);
+      executionLogService.findBy.mockResolvedValue([log]);
 
       await tick();
 
@@ -415,7 +448,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 3,
       pass: 1,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -447,7 +480,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 3,
       pass: 1,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -468,7 +501,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 0,
       pass: 1,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -482,7 +515,7 @@ describe("a policy whose last rule went unacknowledged", () => {
       times: 2,
       pass: 1,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -490,12 +523,12 @@ describe("a policy whose last rule went unacknowledged", () => {
   });
 
   test("the sweep reads the switch with the number", async () => {
-    executionLogService.findAllBy.mockResolvedValue([]);
+    executionLogService.findBy.mockResolvedValue([]);
 
     await tick();
 
     const select: Record<string, Record<string, unknown>> = (
-      executionLogService.findAllBy.mock.calls[0]![0] as {
+      executionLogService.findBy.mock.calls[0]![0] as {
         select: Record<string, Record<string, unknown>>;
       }
     ).select;

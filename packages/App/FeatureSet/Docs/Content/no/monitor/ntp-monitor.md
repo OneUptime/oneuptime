@@ -1,4 +1,4 @@
-# NTP-overvåking
+# NTP-monitor
 
 En NTP-monitor kontrollerer at en tidsserver svarer på UDP-port 123 og leverer pålitelig tid: at den er synkronisert, på et fornuftig stratum, og at klokken dens stemmer med sondens. Bruk den for tidsserverne du drifter selv, som en GPS-klokke i datasenteret eller de interne serverne maskinene dine synkroniserer mot, og for de offentlige serverne du er avhengig av.
 
@@ -29,11 +29,11 @@ Ut fra de fire tidsstemplene regner sonden ut **klokkeavviket**, ((T2 − T1) + 
 > [!NOTE]
 > Avviket måles mot sondens egen klokke. OneUptime Clouds sonder holder klokkene sine synkronisert. På en [egendefinert sonde](/docs/probe/custom-probe) må vertens klokke også holdes synkronisert, med chrony eller systemd-timesyncd, ellers kan et avviksvarsel handle om sonden og ikke om serveren.
 
-En server som svarer, blir ikke spurt igjen, heller ikke når den svarer uten pålitelig tid. Stillhet, en avvist port og et mislykket DNS-oppslag prøves på nytt med en ny forespørsel. Når serveren ikke svarer i det hele tatt, sporer sonden også ruten dit og legger ved det den fant som **Network Path at Time of Failure**. En sonde som har mistet sin egen nettverksforbindelse, rapporterer ikke noe resultat, så den kan ikke markere serveren din som frakoblet.
+En server som svarer, blir ikke spurt igjen, heller ikke når den svarer uten pålitelig tid. Stillhet, en avvist port og et mislykket DNS-oppslag prøves på nytt med en ny forespørsel. Når serveren ikke svarer i det hele tatt, sporer sonden også ruten dit og legger ved det den fant som **Nettverksbane på feiltidspunktet**. En sonde som har mistet sin egen nettverksforbindelse, rapporterer ikke noe resultat, så den kan ikke markere serveren din som offline.
 
 ## Før du begynner
 
-- **En rolle som kan opprette monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en egendefinert rolle med tillatelsen Create Monitor.
+- **En rolle som kan opprette monitorer**: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Monitoradministrator eller Monitormedlem, eller en egendefinert rolle med tillatelsen Create Monitor.
 - **En sonde som når UDP-port 123 på serveren.** Alle sonder kan kontrollere en offentlig tidsserver. For en server på et privat nettverk bruker du en [egendefinert sonde](/docs/probe/custom-probe) inne i det nettverket. En brannmur foran serveren må slippe gjennom UDP, ikke bare TCP, fra [IP-adressene til OneUptime Clouds sonder](/docs/configuration/ip-addresses) eller fra den egendefinerte sonden din.
 
 ## Opprett en NTP-monitor
@@ -43,21 +43,21 @@ En server som svarer, blir ikke spurt igjen, heller ikke når den svarer uten p�
 
 Gå til **Monitorer** og klikk på **Opprett monitor**. Under **Monitortype** skriver du `ntp` i søkefeltet og velger **NTP**. Den finnes også under **Flere monitortyper**, i gruppen Nettverk.
 
-### Gi den et navn
-
-Skriv inn et **Navn**, for eksempel `GPS-tidsserver`, og klikk på **Neste**.
-
 ### Skriv inn serveren
 
-I **NTP-server** skriver du inn serverens vertsnavn eller IP-adresse, for eksempel `time.example.com` eller `192.168.1.10`. Forespørselen går til port 123. Åpne **Flere felt** og angi **Port** for å bruke en annen port.
+I **NTP-server** skriver du inn serverens vertsnavn eller IP-adresse, for eksempel `time.example.com` eller `192.168.1.10`. Forespørselen går til port 123.
+
+### Gi den et navn
+
+**Navn** fylles ut fra det du anga, som `time.example.com`. Behold det, eller angi ditt eget, som `GPS-tidsserver`, og klikk så på **Neste**.
 
 ### Test den
 
-Klikk på **Test monitor**, velg en sonde under **Velg sonde** og klikk på **Kjør test**. **Resultat av overvåkingstest** viser om serveren svarte, om den er synkronisert, stratumet dens og hvor mye klokken dens avviker.
+Åpne **Flere felt** under **Monitor-mål** og angi **Port** for å bruke en annen port. Klikk på **Test monitor**: testen starter på en sonde som sjekker monitoren. Velg en annen under **Velg sonde** om du vil, og klikk så på **Kjør test**. **Resultat av monitortest** viser om serveren svarte, om den er synkronisert, stratumet dens og hvor mye klokken dens avviker. Det sier også hvilket kriterium svaret oppfyller og hva som ville fulgt: statusen, hendelsen eller varselet, og hvem som får beskjed.
 
 ### Gå gjennom kriteriene
 
-**Monitorkriterier** starter med [standardkriteriene](#standardkriterier): frakoblet når serveren ikke leverer pålitelig tid, online når den gjør det. Endre dem ved behov, og klikk på **Neste**.
+**Kriterier** starter med [standardkriteriene](#standardkriterier): offline når serveren ikke leverer pålitelig tid, online når den gjør det. Endre dem ved behov, og klikk på **Neste**.
 
 ### Velg sonder og opprett
 
@@ -95,7 +95,7 @@ En server som nekter å oppgi tiden, sender i stedet et **kiss-o'-death**: et sv
 
 ## Overvåkingskriterier
 
-Kriterier avgjør når serveren regnes som online, redusert eller frakoblet, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium kontrollerer ett eller flere filtre:
+Kriterier avgjør når serveren regnes som online, redusert eller offline, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium kontrollerer ett eller flere filtre:
 
 | Filter | Betingelser | Hva det kontrollerer |
 | --- | --- | --- |
@@ -112,14 +112,14 @@ Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvar
 
 En ny NTP-monitor starter med to kriterier:
 
-- **Frakoblet** — serveren svarer ikke, er ikke synkronisert, eller klokken dens er `1000` ms eller mer fra sondens. Monitoren markeres som **Frakoblet**, og det opprettes en hendelse som heter "_monitornavn_ is not serving good time". Den løser seg selv når serveren igjen leverer pålitelig tid.
+- **Offline** — serveren svarer ikke, er ikke synkronisert, eller klokken dens er `1000` ms eller mer fra sondens. Monitoren markeres som **Offline**, og det opprettes en hendelse som heter "_monitornavn_ leverer ikke riktig tid". Den løser seg selv når serveren igjen leverer pålitelig tid.
 - **Online** — serveren svarer, er synkronisert, og klokken dens er innenfor `1000` ms fra sondens. Monitoren markeres som **I drift**.
 
 Kriteriene kontrolleres ovenfra og ned, og det første som samsvarer, avgjør hva som skjer. En server som svarer med feil tid, behandles med vilje som nede: hver klient som følger den, ville også ta den tiden.
 
 ### Evaluering over en tidsperiode
 
-**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under hvert NTP-filter. Slå den på for å vurdere et vindu med tidligere kontroller i stedet for den siste: velg en aggregering under **Evaluer** og et vindu, fra 2 til 60 minutter, under **For de siste (i minutter)**. Bare kontroller serveren svarte på, har et stratum, et avvik og en rotspredning, så et vindu med stillhet har ingen data for de filtrene, og **Hvis ingen data** avgjør hva som skjer.
+**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under hvert NTP-filter. Slå den på for å vurdere et vindu med tidligere kontroller i stedet for den siste: velg en aggregering under **Evaluer** og et vindu, fra 2 minutter til 24 timer, under **For de siste**. Bare kontroller serveren svarte på, har et stratum, et avvik og en rotspredning, så et vindu med stillhet har ingen data for de filtrene, og **Hvis ingen data** avgjør hva som skjer.
 
 ### Eksempler på kriterier
 
@@ -133,7 +133,7 @@ Kriteriene kontrolleres ovenfra og ned, og det første som samsvarer, avgjør hv
 ## Feilsøking
 
 :::details Serveren kjører, men monitoren sier at den ikke svarte
-Forespørselen eller svaret gikk tapt underveis. En brannmur som tillater TCP men ikke UDP, en ntpd-regel `restrict` eller chrony-regel `allow` som utelater sondens adresse, eller en server som bare lytter på et internt grensesnitt, ser alle slik ut. **Network Path at Time of Failure** viser hvor langt ruten kom. Slipp sonden gjennom, eller kontroller serveren fra en [egendefinert sonde](/docs/probe/custom-probe) inne i nettverket.
+Forespørselen eller svaret gikk tapt underveis. En brannmur som tillater TCP men ikke UDP, en ntpd-regel `restrict` eller chrony-regel `allow` som utelater sondens adresse, eller en server som bare lytter på et internt grensesnitt, ser alle slik ut. **Nettverksbane på feiltidspunktet** viser hvor langt ruten kom. Slipp sonden gjennom, eller kontroller serveren fra en [egendefinert sonde](/docs/probe/custom-probe) inne i nettverket.
 :::
 
 :::details Monitoren sier at serveren avviste forespørselen
@@ -155,8 +155,8 @@ Sonden er langt fra serveren, eller veien er tregere den ene veien enn den andre
 ## Neste trinn
 
 :::cards
-- [Ping-overvåking](/docs/monitor/ping-monitor): Kontroller at selve verten kan nås.
-- [Port-overvåking](/docs/monitor/port-monitor): Kontroller TCP-tjenestene på samme vert.
-- [Egendefinerte probes](/docs/probe/custom-probe): Kontroller tidsservere på ditt eget nettverk.
+- [Ping-monitor](/docs/monitor/ping-monitor): Kontroller at selve verten kan nås.
+- [Port-monitor](/docs/monitor/port-monitor): Kontroller TCP-tjenestene på samme vert.
+- [Egendefinerte sonder](/docs/probe/custom-probe): Kontroller tidsservere på ditt eget nettverk.
 - [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating): Sett stratum og avvik i tittelen på en hendelse.
 :::

@@ -10,6 +10,7 @@ import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRule from "./OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import Team from "./Team";
+import UserOnCallLogTimeline from "./UserOnCallLogTimeline";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import CallStatus from "../../Types/Call/CallStatus";
@@ -24,6 +25,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -63,6 +65,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project
 @Index(["projectId", "status"]) // Notification logs table: status filter per project
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_CALLLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class CallLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -725,8 +729,8 @@ export default class CallLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policy",
-    description: "On-Call Duty Policy associated with this Call (if any)",
+    title: "On-Call Policy",
+    description: "On-Call Policy associated with this Call (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
   @ManyToOne(
@@ -759,8 +763,8 @@ export default class CallLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy ID",
-    description: "ID of On-Call Duty Policy associated with this Call (if any)",
+    title: "On-Call Policy ID",
+    description: "ID of On-Call Policy associated with this Call (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
   @Column({
@@ -785,9 +789,9 @@ export default class CallLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyEscalationRuleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicyEscalationRule,
-    title: "On-Call Duty Policy Escalation Rule",
+    title: "On-Call Policy Escalation Rule",
     description:
-      "On-Call Duty Policy Escalation Rule associated with this Call (if any)",
+      "On-Call Policy Escalation Rule associated with this Call (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
   @ManyToOne(
@@ -797,7 +801,11 @@ export default class CallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the escalation rule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -821,9 +829,9 @@ export default class CallLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Escalation Rule ID",
+    title: "On-Call Policy Escalation Rule ID",
     description:
-      "ID of On-Call Duty Policy Escalation Rule associated with this Call (if any)",
+      "ID of On-Call Policy Escalation Rule associated with this Call (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
   @Column({
@@ -848,9 +856,8 @@ export default class CallLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On-Call Duty Policy Schedule",
-    description:
-      "On-Call Duty Policy Schedule associated with this Call (if any)",
+    title: "On-Call Schedule",
+    description: "On-Call Schedule associated with this Call (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
   @ManyToOne(
@@ -860,7 +867,11 @@ export default class CallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the schedule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -883,9 +894,8 @@ export default class CallLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Schedule ID",
-    description:
-      "ID of On-Call Duty Policy Schedule associated with this Call (if any)",
+    title: "On-Call Schedule ID",
+    description: "ID of On-Call Schedule associated with this Call (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
   @Column({
@@ -921,7 +931,11 @@ export default class CallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the team keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -961,45 +975,81 @@ export default class CallLog extends BaseModel {
     update: [],
   })
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
+    secret: true,
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Status Callback Token",
     description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "f2a3b4c5-0123-abf5-cdef-cdef01234567",
+      "Secret token embedded in the provider call-status callback URL. Used to authenticate the callback that says how the call ended. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public statusCallbackToken?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
     update: [],
   })
   @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
+    manyToOneRelationColumn: "userOnCallLogTimelineId",
+    type: TableColumnType.Entity,
+    modelType: UserOnCallLogTimeline,
+    title: "User On-Call Log Timeline",
     description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "f2a3b4c5-0123-abf5-cdef-cdef01234567",
+      "On-call notification timeline entry this call was made for (if any). Lets how the call ended - answered, not answered, busy or failed - be reflected back onto the on-call log.",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
+  })
+  @ManyToOne(
+    () => {
+      return UserOnCallLogTimeline;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "CASCADE",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "userOnCallLogTimelineId" })
+  public userOnCallLogTimeline?: UserOnCallLogTimeline = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "User On-Call Log Timeline ID",
+    description:
+      "ID of the on-call notification timeline entry this call was made for (if any).",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
   @Column({
     type: ColumnType.ObjectID,
     nullable: true,
     transformer: ObjectID.getDatabaseTransformer(),
   })
-  public deletedByUserId?: ObjectID = undefined;
+  public userOnCallLogTimelineId?: ObjectID = undefined;
 }

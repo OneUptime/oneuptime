@@ -39,6 +39,7 @@ import ActiveFilterChips from "../../../UI/Components/LogsViewer/components/Acti
 import { ActiveFilter } from "../../../UI/Components/LogsViewer/types";
 import { DictionaryEntryValue } from "../../../UI/Components/Dictionary/DictionaryFilterOperator";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import Search from "../../../Types/BaseDatabase/Search";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import BasicForm from "../../../UI/Components/Forms/BasicForm";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
@@ -118,8 +119,6 @@ const LogHarness: React.FunctionComponent<{ recorder: Recorder }> = (props: {
                   }}
                   attributeKeys={ATTRIBUTE_KEYS}
                   attributeValueSuggestions={ATTRIBUTE_VALUE_SUGGESTIONS}
-                  telemetryServices={[]}
-                  telemetryEntities={[]}
                 />
               );
             },
@@ -208,7 +207,7 @@ const valueMultiSelect: ValueMultiSelectFunction = (): HTMLElement => {
  * Open the criteria form, open More fields and add one attribute filter row
  * keyed on `logtype` — the state the reporter's screenshot was in.
  */
-function openFormWithAttributeRow(): Recorder {
+async function openFormWithAttributeRow(): Promise<Recorder> {
   const recorder: Recorder = { closeCount: 0, latestLogMonitor: null };
 
   render(<LogHarness recorder={recorder} />);
@@ -225,7 +224,15 @@ function openFormWithAttributeRow(): Recorder {
 
   fireEvent.click(moreFields);
 
-  fireEvent.click(screen.getByText("Add Filter by Attributes"));
+  /*
+   * The key/value list is a file of its own, which the form loads as it is
+   * drawn (LazyDictionary): until it has arrived, its place draws its Add
+   * button, which cannot be pressed yet. It is pressed once the list is
+   * there, as a person presses it.
+   */
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Add Filter by Attributes" }),
+  );
 
   const keyBox: HTMLInputElement = document.querySelector<HTMLInputElement>(
     'input[aria-controls^="autocomplete-suggestions-"]',
@@ -264,8 +271,8 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     cleanup();
   });
 
-  test("choosing 'is any of' emits a filter the preview can render — the reported crash, end to end", () => {
-    const recorder: Recorder = openFormWithAttributeRow();
+  test("choosing 'is any of' emits a filter the preview can render — the reported crash, end to end", async () => {
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     selectOption(operatorSelect(), "is any of");
 
@@ -285,8 +292,8 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     expect(document.body.textContent).not.toContain("[object Object]");
   });
 
-  test("choosing 'contains' and typing a value shows the filter as text", () => {
-    const recorder: Recorder = openFormWithAttributeRow();
+  test("choosing 'contains' and typing a value shows the filter as text", async () => {
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     selectOption(operatorSelect(), "contains");
     fireEvent.change(valueInput(), { target: { value: "web" } });
@@ -298,10 +305,15 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     expect(chips).toHaveLength(1);
     expect(chips[0]!.displayKey).toBe("logtype");
     expect(chips[0]!.displayValue).toBe("contains web");
+    // The stored filter rides along, for the chip to say as a sentence.
+    expect(chips[0]!.filterValue).toBeInstanceOf(Search);
 
     renderChips(chips);
 
-    expect(screen.getByText("contains web")).toBeInTheDocument();
+    // One sentence in the reader's language (#8309), English without one.
+    expect(screen.getByTestId("locked-filter-chip").textContent).toBe(
+      "logtype contains web",
+    );
   });
 
   /*
@@ -326,8 +338,8 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     ["is not empty", "none", "is not empty"],
   ])(
     "the '%s' operator survives the round trip to a chip",
-    (optionText: string, mode: string, expectedText: string) => {
-      const recorder: Recorder = openFormWithAttributeRow();
+    async (optionText: string, mode: string, expectedText: string) => {
+      const recorder: Recorder = await openFormWithAttributeRow();
 
       selectOption(operatorSelect(), optionText);
 
@@ -353,14 +365,14 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     },
   );
 
-  test("a value-less operator really does render no usable value box", () => {
+  test("a value-less operator really does render no usable value box", async () => {
     /*
      * Guards the "none" rows above: those cases type nothing, so if `is empty`
      * ever grew a working value input they would silently stop covering the
      * value-less path. The row does render an input, but a disabled one
      * labelled with the operator instead of "Value"/"Number".
      */
-    const recorder: Recorder = openFormWithAttributeRow();
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     selectOption(operatorSelect(), "is empty");
 
@@ -377,7 +389,7 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     );
   });
 
-  test("a populated multi-select reaches the chip as its selection, not as an empty filter", () => {
+  test("a populated multi-select reaches the chip as its selection, not as an empty filter", async () => {
     /*
      * `is any of` is the operator from the bug report, and an EMPTY Includes
      * is the documented "All" no-op on both sides — so a test that only ever
@@ -385,7 +397,7 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
      * plumbing selections through, while a saved monitor silently stopped
      * filtering.
      */
-    const recorder: Recorder = openFormWithAttributeRow();
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     selectOption(operatorSelect(), "is any of");
     selectOption(valueMultiSelect(), "web");
@@ -405,15 +417,17 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
 
     renderChips(chips);
 
-    expect(screen.getByText("is any of web, api")).toBeInTheDocument();
+    expect(screen.getByTestId("locked-filter-chip").textContent).toBe(
+      "logtype is any of: web, api",
+    );
   });
 
-  test("a numeric operator carries the typed threshold, not a coerced zero", () => {
+  test("a numeric operator carries the typed threshold, not a coerced zero", async () => {
     /*
      * `Number("")` is 0, so an operator picked but never filled would compile
      * to a real `> 0` predicate. Pin that the typed value is what travels.
      */
-    const recorder: Recorder = openFormWithAttributeRow();
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     selectOption(operatorSelect(), ">");
     fireEvent.change(valueInput(), { target: { value: "1.5" } });
@@ -428,7 +442,7 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     );
   });
 
-  test("picking an operator does not disturb the criteria form itself", () => {
+  test("picking an operator does not disturb the criteria form itself", async () => {
     /*
      * Companion to the chip tests above rather than a second guard on the
      * crash: the preview is stubbed here, so this half of the chain cannot
@@ -436,7 +450,7 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
      * and the modal alone — the failure mode reported separately against this
      * screen, where interacting with a filter row dismissed the dialog.
      */
-    const recorder: Recorder = openFormWithAttributeRow();
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     // The logs the filters match, folded until opened.
     fireEvent.click(screen.getByRole("button", { name: "Matching logs" }));
@@ -448,8 +462,8 @@ describe("Log monitor criteria — attribute filter operators reach the preview"
     expect(recorder.closeCount).toBe(0);
   });
 
-  test("plain equality still produces the chip it always did", () => {
-    const recorder: Recorder = openFormWithAttributeRow();
+  test("plain equality still produces the chip it always did", async () => {
+    const recorder: Recorder = await openFormWithAttributeRow();
 
     fireEvent.change(valueInput(), { target: { value: "web" } });
 

@@ -250,7 +250,7 @@ describe("the Overview's strip", () => {
 
     expect(loading.loading).toBe(true);
     expect(failed.loading).toBe(false);
-    expect(failed.value).toBe("—");
+    expect(failed.value).toBeUndefined();
   });
 
   test("before any account's costs are read, the spend tile leads to how to read them", () => {
@@ -268,10 +268,40 @@ describe("the Overview's strip", () => {
         "spend",
       ),
     ).toMatchObject({
-      value: "—",
+      value: undefined,
       sublabel: COSTS_NOT_READ_YET,
       to: ROUTES.costs,
     });
+  });
+
+  /*
+   * The one tile of four that opened nothing (#9594): it opens the list it
+   * counts, as the others open theirs - read or not yet, as they do.
+   */
+  test("Needs attention opens the resources it counts, a click away like the tiles beside it", () => {
+    const attentionRoute: Route = new Route(
+      "/dashboard/p/cloud/resources?cloud-monitored-resources-table-filter=x",
+    );
+    for (const attention of [
+      { unhealthy: 2, degraded: 1, isMore: false },
+      { unhealthy: 0, degraded: 0, isMore: false },
+      null,
+    ]) {
+      expect(
+        tile(
+          getCloudOverviewTiles({
+            accounts: [READING],
+            resources: 12,
+            costs: totalCloudCosts([summary()]),
+            attention: attention,
+            now: NOW,
+            translator: T,
+            routes: { ...ROUTES, attention: attentionRoute },
+          }),
+          "attention",
+        ).to,
+      ).toBe(attentionRoute);
+    }
   });
 });
 
@@ -352,7 +382,7 @@ describe("the Costs and Savings strips", () => {
     );
 
     expect(notRead).toMatchObject({
-      value: "—",
+      value: undefined,
       sublabel: RECOMMENDATIONS_NOT_READ_YET,
       tone: "neutral",
     });

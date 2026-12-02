@@ -37,6 +37,12 @@ import IncidentPublicNoteService from "../../../../../Server/Services/IncidentPu
 import IncidentInternalNoteService from "../../../../../Server/Services/IncidentInternalNoteService";
 import AlertInternalNoteService from "../../../../../Server/Services/AlertInternalNoteService";
 import ScheduledMaintenancePublicNoteService from "../../../../../Server/Services/ScheduledMaintenancePublicNoteService";
+import IncidentEpisodePublicNoteService from "../../../../../Server/Services/IncidentEpisodePublicNoteService";
+import AlertEpisodeService from "../../../../../Server/Services/AlertEpisodeService";
+import IncidentEpisodeService from "../../../../../Server/Services/IncidentEpisodeService";
+import PublicNoteApprovalEngine from "../../../../../Server/Utils/Notes/PublicNoteApprovalEngine";
+import { PublicNoteApprovalWaitingFor } from "../../../../../Server/Utils/Notes/PublicNoteApprovalFeed";
+import PublicNoteApprovalPolicy from "../../../../../Server/Utils/Notes/PublicNoteApprovalPolicy";
 import IncidentPublicNote from "../../../../../Models/DatabaseModels/IncidentPublicNote";
 import IncidentInternalNote from "../../../../../Models/DatabaseModels/IncidentInternalNote";
 import IncidentStateTimeline from "../../../../../Models/DatabaseModels/IncidentStateTimeline";
@@ -162,7 +168,10 @@ describe("MattermostActions", () => {
 
     findProjectConnection = jest
       .spyOn(WorkspaceProjectAuthTokenService, "findOneBy")
-      .mockResolvedValue({ authToken: AUTH_TOKEN } as never);
+      .mockResolvedValue({
+        authToken: AUTH_TOKEN,
+        workspaceProjectId: TEAM_ID,
+      } as never);
     jest
       .spyOn(WorkspaceProjectAuthTokenService, "countBy")
       .mockResolvedValue(new PositiveNumber(1));
@@ -299,25 +308,62 @@ describe("MattermostActions", () => {
       );
     });
 
-    test("the record's project must be connected to the team the press came from", async () => {
+    test("the record's project must be connected to Mattermost", async () => {
       findProjectConnection.mockResolvedValue(null);
 
       const answer: MattermostPressAnswer = await MattermostActions.handlePress(
         press(SlackActionType.AcknowledgeIncident),
       );
 
+      /*
+       * Read by the project alone: which teams it works in is the
+       * connection's to say (MattermostTeams), below.
+       */
       expect(findProjectConnection).toHaveBeenCalledWith(
         expect.objectContaining({
           query: {
             projectId: projectId,
             workspaceType: WorkspaceType.Mattermost,
-            workspaceProjectId: TEAM_ID,
           },
         }),
       );
       expect(answer.ephemeral_text).toContain(
         "no longer connected to the OneUptime project",
       );
+      expect(acknowledge).not.toHaveBeenCalled();
+    });
+
+    test("the record's project must work in the team the press came from", async () => {
+      findProjectConnection.mockResolvedValue({
+        authToken: AUTH_TOKEN,
+        workspaceProjectId: OTHER_TEAM_ID,
+        miscData: {
+          teamId: OTHER_TEAM_ID,
+          teams: [
+            { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+          ],
+          teamsReadAt: new Date().toISOString(),
+        },
+      } as never);
+      const listTeams: jest.SpyInstance = jest
+        .spyOn(MattermostUtil, "getTeamsOfBot")
+        .mockResolvedValue([
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ]);
+      jest
+        .spyOn(WorkspaceProjectAuthTokenService, "updateMattermostTeams")
+        .mockResolvedValue(undefined);
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        press(SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(answer.ephemeral_text).toBe(
+        "This Mattermost team is no longer connected to the OneUptime project this message is from.",
+      );
+      // Asked once whether the bot was added to the team since.
+      expect(listTeams).toHaveBeenCalledTimes(1);
+      expect(findUserLink).not.toHaveBeenCalled();
       expect(acknowledge).not.toHaveBeenCalled();
     });
 
@@ -387,6 +433,325 @@ describe("MattermostActions", () => {
     });
   });
 
+  /*
+   * One project, several teams of its Mattermost server (MattermostTeams):
+   * a press is acted on from any team the project's bot is a member of -
+   * signed, as every press is, for the team it came from.
+   */
+  describe("a project in several teams of its server", () => {
+    const LISTED_NOW: string = new Date().toISOString();
+    // Older than the ten minutes the teams a server listed are used for.
+    const LISTED_LONG_AGO: string = new Date(
+      Date.now() - 60 * 60 * 1000,
+    ).toISOString();
+
+    let listTeams: jest.SpyInstance;
+    let keepTeams: jest.SpyInstance;
+
+    function pressFrom(teamId: string, actionId: string): JSONObject {
+      return press(actionId, {
+        team_id: teamId,
+        context: MattermostActionContext.toContext({
+          teamId: teamId,
+          actions: [{ actionId: actionId, value: recordId.toString() }],
+        }),
+      });
+    }
+
+    function connectedWith(miscData: JSONObject): void {
+      findProjectConnection.mockResolvedValue({
+        authToken: AUTH_TOKEN,
+        workspaceProjectId: TEAM_ID,
+        miscData: {
+          teamId: TEAM_ID,
+          teamName: "engineering",
+          ...miscData,
+        },
+      } as never);
+    }
+
+    beforeEach(() => {
+      listTeams = jest.spyOn(MattermostUtil, "getTeamsOfBot");
+      keepTeams = jest
+        .spyOn(WorkspaceProjectAuthTokenService, "updateMattermostTeams")
+        .mockResolvedValue(undefined);
+    });
+
+    test("a press from another team the bot is in is acted on, nothing asked of the server", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(acknowledge).toHaveBeenCalledWith({ event: event, props: props });
+      expect(answer.ephemeral_text).toBe("✅ **INC-42** acknowledged by you.");
+      expect(listTeams).not.toHaveBeenCalled();
+    });
+
+    test("a press from a team the bot was added to since its teams were listed: asked once, then acted on", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+      listTeams.mockResolvedValue([
+        { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+      ]);
+
+      await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(listTeams).toHaveBeenCalledTimes(1);
+      // Kept for the next press.
+      expect(keepTeams).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: projectId,
+          workspaceProjectId: TEAM_ID,
+          teams: [
+            { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+            { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+          ],
+        }),
+      );
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+    });
+
+    test("a press from a team the bot is not in is refused, the server asked once", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+      listTeams.mockResolvedValue([
+        { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+      ]);
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(answer.ephemeral_text).toBe(
+        "This Mattermost team is no longer connected to the OneUptime project this message is from.",
+      );
+      expect(listTeams).toHaveBeenCalledTimes(1);
+      expect(acknowledge).not.toHaveBeenCalled();
+    });
+
+    test("a server that does not answer leaves a press from a team never listed refused, never failed", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+      listTeams.mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(answer.ephemeral_text).toBe(
+        "This Mattermost team is no longer connected to the OneUptime project this message is from.",
+      );
+      expect(acknowledge).not.toHaveBeenCalled();
+    });
+
+    test("a press from another team, its teams listed long ago: asked again, and acted on while the bot is still in it", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_LONG_AGO,
+      });
+      listTeams.mockResolvedValue([
+        { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+      ]);
+
+      await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(listTeams).toHaveBeenCalledTimes(1);
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+    });
+
+    test("REGRESSION: a team the bot was taken out of: its buttons stop working once its teams are listed again", async () => {
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_LONG_AGO,
+      });
+      listTeams.mockResolvedValue([
+        { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+      ]);
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(answer.ephemeral_text).toBe(
+        "This Mattermost team is no longer connected to the OneUptime project this message is from.",
+      );
+      expect(listTeams).toHaveBeenCalledTimes(1);
+      expect(acknowledge).not.toHaveBeenCalled();
+    });
+
+    test("presses from the default team and the team it was connected to never ask the server, however old the teams", async () => {
+      connectedWith({
+        teamId: OTHER_TEAM_ID,
+        teamName: "support",
+        teams: [{ id: OTHER_TEAM_ID, name: "support", displayName: "Support" }],
+        teamsReadAt: LISTED_LONG_AGO,
+      });
+      listTeams.mockResolvedValue([
+        { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+      ]);
+
+      await MattermostActions.handlePress(
+        pressFrom(TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+      await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(acknowledge).toHaveBeenCalledTimes(2);
+      expect(listTeams).not.toHaveBeenCalled();
+    });
+
+    test("a press from the team the project was connected to still acts once another team is the default", async () => {
+      connectedWith({
+        teamId: OTHER_TEAM_ID,
+        teamName: "support",
+        teams: [{ id: OTHER_TEAM_ID, name: "support", displayName: "Support" }],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      await MattermostActions.handlePress(
+        pressFrom(TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+      expect(listTeams).not.toHaveBeenCalled();
+    });
+
+    test("the form a press opens is opened in the team the press came from", async () => {
+      jest.spyOn(WorkspaceNoteForm, "isPrivateRecord").mockResolvedValue(false);
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.ViewAddIncidentNote),
+      );
+
+      expect(showModal).toHaveBeenCalledTimes(1);
+      expect(showModal.mock.calls[0][0]).toMatchObject({
+        authToken: AUTH_TOKEN,
+        teamId: OTHER_TEAM_ID,
+      });
+    });
+
+    test("a form sent from another team the bot is in is acted on", async () => {
+      jest.spyOn(WorkspaceNoteForm, "isPrivateRecord").mockResolvedValue(false);
+      jest
+        .spyOn(WorkspaceActionAuthorization, "assertCanCreate")
+        .mockResolvedValue(undefined);
+      const addPublic: jest.SpyInstance = jest
+        .spyOn(IncidentPublicNoteService, "addNote")
+        .mockResolvedValue({} as never);
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      await MattermostActions.handleDialogSubmission(
+        submission(
+          SlackActionType.SubmitIncidentNote,
+          {
+            [MATTERMOST_NOTE_FIELD]: "Rolled back.",
+            [MATTERMOST_NOTE_TYPE_FIELD]: "public",
+          },
+          {
+            team_id: OTHER_TEAM_ID,
+            state: MattermostActionContext.toDialogState({
+              teamId: OTHER_TEAM_ID,
+              actionId: SlackActionType.SubmitIncidentNote,
+              value: recordId.toString(),
+            }),
+          },
+        ),
+      );
+
+      expect(addPublic).toHaveBeenCalledWith(
+        expect.objectContaining({ incidentId: recordId, note: "Rolled back." }),
+      );
+    });
+
+    test("in another team than the one it was connected to, the connect prompt names the project", async () => {
+      findUserLink.mockResolvedValue(null);
+      jest
+        .spyOn(ProjectService, "findOneById")
+        .mockResolvedValue({ name: "Production" } as never);
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(OTHER_TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      // Another project may be connected to that team: which one is said.
+      expect(answer.ephemeral_text).toContain(
+        "Connect your Mattermost account in Production to acknowledge this incident.",
+      );
+    });
+
+    test("in the team it was connected to, alone there, the prompt names no project", async () => {
+      findUserLink.mockResolvedValue(null);
+      connectedWith({
+        teams: [
+          { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+          { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+        ],
+        teamsReadAt: LISTED_NOW,
+      });
+
+      const answer: MattermostPressAnswer = await MattermostActions.handlePress(
+        pressFrom(TEAM_ID, SlackActionType.AcknowledgeIncident),
+      );
+
+      expect(answer.ephemeral_text).toContain(
+        "Connect your Mattermost account to acknowledge this incident.",
+      );
+    });
+  });
+
   describe("presses that change where a record stands", () => {
     test("Acknowledge acknowledges, as the member, and answers that it did", async () => {
       const answer: MattermostPressAnswer = await MattermostActions.handlePress(
@@ -442,6 +807,77 @@ describe("MattermostActions", () => {
         }),
       );
       expect(answer.ephemeral_text).toBe("INC-42 was acknowledged already.");
+    });
+
+    /*
+     * A policy a person started by hand for an episode goes on until
+     * somebody it paged answers it (OnCallPolicyStartedByHand, #7596):
+     * Acknowledge on the episode somebody else is on answers the presser's
+     * own pages about it, as on an incident or an alert.
+     */
+    test.each([
+      {
+        actionId: SlackActionType.AcknowledgeIncidentEpisode,
+        type: WorkspaceEventType.IncidentEpisode,
+        kind: "incident episode",
+      },
+      {
+        actionId: SlackActionType.AcknowledgeAlertEpisode,
+        type: WorkspaceEventType.AlertEpisode,
+        kind: "alert episode",
+      },
+    ])(
+      "Acknowledge on an acknowledged $kind answers the presser's own pages about it, and changes nothing",
+      async (data: {
+        actionId: SlackActionType;
+        type: WorkspaceEventType;
+        kind: string;
+      }) => {
+        jest
+          .spyOn(IncidentEpisodeService, "findOneById")
+          .mockResolvedValue({ projectId: projectId } as never);
+        jest
+          .spyOn(AlertEpisodeService, "findOneById")
+          .mockResolvedValue({ projectId: projectId } as never);
+        authorize.mockResolvedValue({ ...event, type: data.type });
+        getStanding.mockResolvedValue({
+          isAcknowledged: true,
+          isResolved: false,
+          hasStarted: false,
+          isComplete: false,
+        });
+
+        await MattermostActions.handlePress(press(data.actionId));
+
+        expect(acknowledge).not.toHaveBeenCalled();
+        expect(
+          OnCallPersonPageAnswer.onAcknowledgePressed,
+        ).toHaveBeenCalledWith({
+          kind: data.kind,
+          recordId: recordId,
+          projectId: projectId,
+          pressedByUserId: userId,
+          isResolved: false,
+        });
+      },
+    );
+
+    test("Resolve on a resolved incident answers no page", async () => {
+      getStanding.mockResolvedValue({
+        isAcknowledged: true,
+        isResolved: true,
+        hasStarted: false,
+        isComplete: false,
+      });
+
+      await MattermostActions.handlePress(
+        press(SlackActionType.ResolveIncident),
+      );
+
+      expect(resolve).not.toHaveBeenCalled();
+      expect(
+        OnCallPersonPageAnswer.onAcknowledgePressed,
+      ).not.toHaveBeenCalled();
     });
 
     test("Resolve resolves an alert, as the member", async () => {
@@ -987,6 +1423,199 @@ describe("MattermostActions", () => {
 
       expect(answer.error).toContain("Connect your Mattermost account");
     });
+  });
+
+  /*
+   * A public note held for approval (#6254) is posted to no channel until
+   * it is approved, and a form closes saying nothing: so its sender is told
+   * in the channel, in a post only they see, that it waits and for whom.
+   */
+  describe("a public note that waits for approval", () => {
+    const WAITING_FOR: PublicNoteApprovalWaitingFor = {
+      position: {
+        step: {
+          id: "s1",
+          name: "Support",
+          order: 1,
+          userIds: [],
+          teamIds: [],
+        },
+        number: 1,
+        count: 2,
+        isFinal: false,
+        isAskedAgain: false,
+      },
+      approverNames: ["Bob", "Platform"],
+    };
+    const HELD_ANSWER: string =
+      "⏳ Sent for approval: your public note on **[Incident INC-42](https://oneuptime.example/incidents/42)** is published on status pages once it is approved. It waits for step 1 of 2 (Support): Bob, Platform.";
+
+    let postEphemeral: jest.SpyInstance;
+
+    beforeEach(() => {
+      jest.spyOn(WorkspaceNoteForm, "isPrivateRecord").mockResolvedValue(false);
+      jest
+        .spyOn(WorkspaceActionAuthorization, "assertCanCreate")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(PublicNoteApprovalEngine, "getWaitingForNote")
+        .mockResolvedValue(WAITING_FOR);
+      jest
+        .spyOn(WorkspaceMemberActions, "findEventForMember")
+        .mockResolvedValue({ record: {}, event: event } as never);
+      jest.spyOn(WorkspaceActionAnswers, "getRecordName").mockResolvedValue({
+        label: "Incident INC-42",
+        link: "https://oneuptime.example/incidents/42",
+      });
+      postEphemeral = jest
+        .spyOn(MattermostUtil, "postEphemeral")
+        .mockResolvedValue(undefined);
+    });
+
+    test.each([
+      [
+        "an incident",
+        SlackActionType.SubmitIncidentNote,
+        IncidentPublicNoteService,
+      ],
+      [
+        "an incident episode",
+        SlackActionType.SubmitIncidentEpisodeNote,
+        IncidentEpisodePublicNoteService,
+      ],
+      [
+        "a scheduled maintenance event",
+        SlackActionType.SubmitScheduledMaintenanceNote,
+        ScheduledMaintenancePublicNoteService,
+      ],
+    ])(
+      "on %s: the form closes, and its sender alone is told it waits, and for whom",
+      async (
+        _record: string,
+        actionId: string,
+        service:
+          | typeof IncidentPublicNoteService
+          | typeof IncidentEpisodePublicNoteService
+          | typeof ScheduledMaintenancePublicNoteService,
+      ) => {
+        jest
+          .spyOn(IncidentEpisodeService, "findOneById")
+          .mockResolvedValue({ projectId: projectId } as never);
+        jest
+          .spyOn(service, "addNote")
+          .mockResolvedValue({ isPublished: false } as never);
+
+        const answer: MattermostDialogAnswer =
+          await MattermostActions.handleDialogSubmission(
+            submission(actionId, {
+              [MATTERMOST_NOTE_FIELD]: "We are rolling back the deploy.",
+              [MATTERMOST_NOTE_TYPE_FIELD]: "public",
+            }),
+          );
+
+        expect(answer).toEqual({});
+        expect(postEphemeral).toHaveBeenCalledTimes(1);
+        expect(postEphemeral).toHaveBeenCalledWith({
+          authToken: AUTH_TOKEN,
+          userId: MATTERMOST_USER_ID,
+          channelId: CHANNEL_ID,
+          markdown: HELD_ANSWER,
+        });
+      },
+    );
+
+    test("published as it was posted: nothing more is posted, as before", async () => {
+      jest
+        .spyOn(IncidentPublicNoteService, "addNote")
+        .mockResolvedValue({ isPublished: true } as never);
+
+      await MattermostActions.handleDialogSubmission(
+        submission(SlackActionType.SubmitIncidentNote, {
+          [MATTERMOST_NOTE_FIELD]: "We are rolling back the deploy.",
+          [MATTERMOST_NOTE_TYPE_FIELD]: "public",
+        }),
+      );
+
+      expect(postEphemeral).not.toHaveBeenCalled();
+    });
+
+    test("a private note is never held, and nothing is posted", async () => {
+      jest
+        .spyOn(IncidentInternalNoteService, "addNote")
+        .mockResolvedValue({} as never);
+
+      await MattermostActions.handleDialogSubmission(
+        submission(SlackActionType.SubmitIncidentNote, {
+          [MATTERMOST_NOTE_FIELD]: "Rolled back 4.2.1.",
+          [MATTERMOST_NOTE_TYPE_FIELD]: "private",
+        }),
+      );
+
+      expect(postEphemeral).not.toHaveBeenCalled();
+    });
+
+    test("the note is written by now: an answer that cannot be posted still closes the form as done", async () => {
+      jest
+        .spyOn(IncidentPublicNoteService, "addNote")
+        .mockResolvedValue({ isPublished: false } as never);
+      postEphemeral.mockRejectedValue(new Error("Mattermost is down"));
+
+      await expect(
+        MattermostActions.handleDialogSubmission(
+          submission(SlackActionType.SubmitIncidentNote, {
+            [MATTERMOST_NOTE_FIELD]: "We are rolling back the deploy.",
+            [MATTERMOST_NOTE_TYPE_FIELD]: "public",
+          }),
+        ),
+      ).resolves.toEqual({});
+    });
+
+    test("a form sent from no channel has nowhere to say it, and posts nothing", async () => {
+      jest
+        .spyOn(IncidentPublicNoteService, "addNote")
+        .mockResolvedValue({ isPublished: false } as never);
+
+      await expect(
+        MattermostActions.handleDialogSubmission(
+          submission(
+            SlackActionType.SubmitIncidentNote,
+            {
+              [MATTERMOST_NOTE_FIELD]: "We are rolling back the deploy.",
+              [MATTERMOST_NOTE_TYPE_FIELD]: "public",
+            },
+            { channel_id: undefined },
+          ),
+        ),
+      ).resolves.toEqual({});
+      expect(postEphemeral).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [SlackActionType.ViewAddIncidentNote],
+      [SlackActionType.ViewAddScheduledMaintenanceNote],
+    ])(
+      "the note form (%s) says the public note is posted once approved",
+      async (actionId: string) => {
+        jest
+          .spyOn(PublicNoteApprovalPolicy, "isRequired")
+          .mockResolvedValue(true);
+
+        await MattermostActions.handlePress(press(actionId));
+
+        const modalBlock: WorkspaceModalBlock =
+          showModal.mock.calls[0][0].modalBlock;
+        const noteType: WorkspaceDropdownBlock = modalBlock.blocks.find(
+          (block: { _type: string }) => {
+            return block._type === "WorkspaceDropdownBlock";
+          },
+        ) as WorkspaceDropdownBlock;
+
+        expect(noteType.options[0]).toEqual({
+          label: "Public Note (Posted on Status Page once approved)",
+          value: "public",
+        });
+      },
+    );
   });
 
   describe("the action table", () => {

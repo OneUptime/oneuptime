@@ -3,6 +3,7 @@ import DashboardStorageArrayHardwareListComponent from "Common/Types/Dashboard/D
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -34,14 +35,19 @@ import {
   StorageArrayWidgetState,
   getHardwareDetail,
   getHardwareStatusState,
+  getHardwareStatusText,
   getHardwareTypeText,
-  humanizeArrayValue,
 } from "./StorageArrayWidgetData";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import {
+  getGlobalTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * `component_name` is the datapoint label every FlashArray hardware and
- * drive series carries (purefa_hw_component_status,
- * purefa_drive_capacity_bytes) and is stored verbatim as
+ * drive series carries (its component status and drive capacity series)
+ * and is stored verbatim as
  * StorageArrayResource.externalId, so a dashboard variable bound to
  * `component_name` narrows this list too. This map must stay byte-identical
  * to STORAGE_ARRAY_HARDWARE_ATTRIBUTE_TO_COLUMN in
@@ -56,12 +62,18 @@ export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardStorageArrayHardwareListComponent;
 }
 
+/*
+ * The last column names the storage array a component is in: "Array
+ * (storage array)", a key of its own (Common/Types/MeaningKeys), which
+ * English reads as "Array". The bare "Array" read as a programming array
+ * in six languages - 配列, Matriz, Tableau, 배열, 数组, Matrise (#7522).
+ */
 const COLUMNS: Array<ResourceListColumn> = [
   { label: "Component", widthPct: "24%", sortKey: "name" },
   { label: "Type", widthPct: "20%", sortKey: "type" },
   { label: "Status", widthPct: "18%", sortKey: "status" },
   { label: "Detail", widthPct: "20%" },
-  { label: "Array", widthPct: "18%", sortKey: "array" },
+  { label: "Array (storage array)", widthPct: "18%", sortKey: "array" },
 ];
 
 /*
@@ -118,14 +130,16 @@ function getHardwareRoute(r: StorageArrayResource): Route | undefined {
 }
 
 function getComponentDisplayName(r: StorageArrayResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
 function renderComponentRow(r: StorageArrayResource): ReactElement {
+  // Its type, status and detail in the reader's words (#7091, #7521).
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getComponentDisplayName(r);
   const state: StorageArrayWidgetState = getHardwareStatusState(r.status);
-  const arrayName: string = (r.storageArray?.name as string) || "—";
+  const arrayName: string | undefined = r.storageArray?.name as string;
   const route: Route | undefined = getHardwareRoute(r);
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -145,10 +159,16 @@ function renderComponentRow(r: StorageArrayResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {getHardwareTypeText(r)}
-      </td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
+      <ResourceListNameCell
+        name={getHardwareTypeText(r, translator)}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
       <td className="px-3 py-2">
         <span
           className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -159,19 +179,24 @@ function renderComponentRow(r: StorageArrayResource): ReactElement {
             style={{ backgroundColor: state.color }}
           ></span>
           <span style={{ color: state.textColor }}>
-            {humanizeArrayValue(r.status)}
+            {getHardwareStatusText(r.status, translator)}
           </span>
         </span>
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {getHardwareDetail(r)}
-      </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">{arrayName}</td>
+      <ResourceListNameCell
+        name={getHardwareDetail(r, translator)}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
+      <ResourceListNameCell
+        name={arrayName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
 
 function buildComponentTile(r: StorageArrayResource): HoneycombTile {
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getComponentDisplayName(r);
   const state: StorageArrayWidgetState = getHardwareStatusState(r.status);
@@ -184,10 +209,16 @@ function buildComponentTile(r: StorageArrayResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "Array", value: (r.storageArray?.name as string) || "—" },
-        { label: "Type", value: getHardwareTypeText(r) },
-        { label: "Reported Status", value: humanizeArrayValue(r.status) },
-        { label: "Detail", value: getHardwareDetail(r) },
+        {
+          label: "Array (storage array)",
+          value: r.storageArray?.name as string,
+        },
+        { label: "Type", value: getHardwareTypeText(r, translator) },
+        {
+          label: "Reported Status",
+          value: getHardwareStatusText(r.status, translator),
+        },
+        { label: "Detail", value: getHardwareDetail(r, translator) },
       ],
     },
   };
@@ -241,7 +272,10 @@ const DashboardStorageArrayHardwareListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="storage-array-resource"
       title={args.title}
-      pluralLabel="components"
+      countLabel={{
+        one: "{{count}} component",
+        other: "{{count}} components",
+      }}
       emptyMessage="No storage array hardware found"
       emptyIcon={IconProp.CPUChip}
       columns={COLUMNS}

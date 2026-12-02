@@ -6,7 +6,7 @@ La configurazione degli avvisi sta dentro **Avvisi**, non nelle **Impostazioni d
 - [Le regole che un nuovo avviso attraversa](#le-regole-che-un-nuovo-avviso-attraversa): In ordine, e che cosa fa ciascuna.
 - [Regole di reperibilità](#regole-di-reperibilità): Chiamare le persone giuste senza scegliere una policy ogni volta.
 - [Regole di promemoria](#regole-di-promemoria): Ricordare ai proprietari un avviso finché resta aperto.
-- [Impostazioni](#impostazioni): Modelli di note, campi personalizzati, misurazioni, appartenenza agli episodi e numerazione.
+- [Impostazioni](#impostazioni): Modelli di note, campi personalizzati, misurazioni, appartenenza agli episodi, numerazione e conservazione dei dati.
 :::
 
 ## Dove si trovano le impostazioni degli avvisi
@@ -24,7 +24,7 @@ Aprite **Avvisi** dal menu **Prodotti** nella barra superiore. Le sezioni **Rego
 | **Regole etichette**           | Aggiunge etichette agli avvisi e agli episodi corrispondenti.                                  |
 | **Regole dei promemoria**             | Ricorda ai proprietari, a intervalli, un avviso finché è aperto.                               |
 
-La sezione **Impostazioni** contiene **Stato avviso** e **Gravità avviso**, trattati in [Stati e gravità degli avvisi](/docs/alerts/states-and-severities), poi **Modelli di note**, **Campi personalizzati**, **Misurazioni**, **Appartenenza agli episodi** e **Numerazione**, trattati più sotto.
+La sezione **Impostazioni** contiene **Stato avviso** e **Gravità avviso**, trattati in [Stati e gravità degli avvisi](/docs/alerts/states-and-severities), poi **Modelli di note**, **Campi personalizzati**, **Misurazioni**, **Appartenenza agli episodi**, **Numerazione** e **Conservazione dei dati**, trattati più sotto.
 
 Altre due sezioni agiscono sugli avvisi. **Avvisi → IA → Impostazioni** decide che cosa fa OneUptime AI da solo: **Indaga sui nuovi avvisi**, attivo nei nuovi progetti, e **Correggi automaticamente i nuovi avvisi**, disattivato finché non lo attivate. Vedere [AI SRE](/docs/ai/ai-sre). **Avvisi → Area di lavoro** contiene le regole di Slack e Microsoft Teams che pubblicano avvisi ed episodi nei canali, e la sua scheda **Riepilogo**. Vedere [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ Le regole differiscono nel modo in cui si risolvono più corrispondenze:
 - **Regole di raggruppamento**, **Regole degli incidenti** e **Regole dei promemoria** vengono controllate dall'alto verso il basso del loro elenco, e vince la prima corrispondenza. Trascinate una regola per cambiarne la posizione; una nuova regola va in fondo.
 - **Regole di reperibilità**, **Regole del proprietario**, **Regole etichette**, **Regole di privacy** e **Regole di runbook** agiscono tutte quando corrispondono. Policy di reperibilità, proprietari ed etichette aggiunti da più regole vengono aggiunti una sola volta.
 
-**Regole di reperibilità**, **Regole del proprietario**, **Regole etichette** e **Regole di privacy** hanno due schede: **Alert Rules**, per gli avvisi, ed **Episode Rules**, che agiscono allo stesso modo su ogni nuovo episodio di avviso. Una nuova regola parte abilitata; disattivate **Abilitato** nel suo modulo di modifica per sospenderla, e l'elenco mostra un **Abilitato** verde o un **Disabilitato** rosso per ogni regola.
+**Regole di reperibilità**, **Regole del proprietario**, **Regole etichette** e **Regole di privacy** hanno due schede: **Regole degli avvisi**, per gli avvisi, ed **Regole degli episodi**, che agiscono allo stesso modo su ogni nuovo episodio di avviso. Una nuova regola parte abilitata; disattivate **Abilitato** nel suo modulo di modifica per sospenderla, e l'elenco mostra un **Abilitato** verde o un **Disabilitato** grigio per ogni regola.
 
 La maggior parte delle regole agisce sugli avvisi e sugli episodi creati dopo il salvataggio. Per applicare una regola del proprietario, delle etichette o di privacy a quelli che avete già, usate **Esegui ora**: vedere [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now). Le regole di promemoria sono l'eccezione: salvarne una ricalcola ogni avviso aperto.
 
@@ -68,7 +68,7 @@ Le condizioni di una regola decidono su quali avvisi agisce, e si leggono come f
 
 | Condizione                                                    | Confronta con                                                                                                  |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **Monitor**, **Avviso Gravità**, **Etichette dell'avviso**, **Etichette del monitor** | **Ha uno qualsiasi di**, **Ha tutti i** o **Non ha nessuno di**, rispetto ai valori che scegliete.     |
+| **Monitor**, **Gravità degli avvisi**, **Etichette dell'avviso**, **Etichette del monitor** | **Ha uno qualsiasi di**, **Ha tutti i** o **Non ha nessuno di**, rispetto ai valori che scegliete.     |
 | **Titolo dell'avviso**, **Descrizione dell'avviso**, **Nome del monitor**, **Descrizione del monitor** | **Contiene**, **Non contiene**, **Uguale a**, **Diverso da**, **Inizia con**, **Termina con**, senza distinguere maiuscole e minuscole, oppure **Corrisponde al pattern** e **Non corrisponde al pattern**, per un'espressione regolare o un carattere jolly `*`. |
 
 Con due o più condizioni, scegliete **Soddisfa tutte**, dove ognuna deve valere, oppure **Soddisfa almeno una**, dove ne basta una. Le regole degli episodi corrispondono invece a gravità, etichette, titolo e descrizione di un episodio.
@@ -80,20 +80,28 @@ Con due o più condizioni, scegliete **Soddisfa tutte**, dove ognuna deve valere
 :::steps
 ### Scegliere gli avvisi
 
-Fate clic su **Crea: Alert On-Call Rule**. In **Corrispondenza**, **Tutti gli avvisi**, da cui parte una nuova regola, corrisponde a ogni nuovo avviso. Per restringerla, scegliete **Solo gli avvisi che soddisfano le condizioni** e aggiungete le condizioni che un avviso deve soddisfare.
+Fate clic su **Crea: Regola di reperibilità degli avvisi**. In **Corrispondenza**, **Tutti gli avvisi**, da cui parte una nuova regola, corrisponde a ogni nuovo avviso. Per restringerla, scegliete **Solo gli avvisi che soddisfano le condizioni** e aggiungete le condizioni che un avviso deve soddisfare.
 
 ### Scegliere le policy
 
 In **Policy di reperibilità**, scegliete le **Policy di reperibilità** che la regola attiva. Il suo **Nome** le segue, come «Chiama Platform on-call», finché non ne digitate uno vostro, e una **Descrizione** attende sotto **Altri campi**. Poi create la regola.
 :::
 
-Una gravità da sola non chiama nessuno: una regola di reperibilità che corrisponde su **Avviso Gravità** è il modo per impostare «chiamare il team del database per ogni avviso High». Per vedere che cosa è stato eseguito per un avviso, aprite la sua pagina **Esecuzioni di reperibilità**. Ogni persona viene poi raggiunta nel modo impostato in **Impostazioni utente → Regole di reperibilità**, nella scheda **Avvisi**; vedere [Regole di escalation](/docs/on-call/escalation-rules).
+Una gravità da sola non chiama nessuno: una regola di reperibilità che corrisponde su **Gravità degli avvisi** è il modo per impostare «chiamare il team del database per ogni avviso High». Per vedere che cosa è stato eseguito per un avviso, aprite la sua pagina **Esecuzioni di reperibilità**. Ogni persona viene poi raggiunta nel modo impostato in **Impostazioni utente → Come contattarmi**, nella scheda **Avvisi**; vedere [Regole di escalation](/docs/on-call/escalation-rules).
+
+Una regola di reperibilità può anche verificare chi è il proprietario dell'avviso. **Proprietario dell'avviso** con **È uno tra** è vera quando una delle persone e dei team che scegli è tra i proprietari dell'avviso, e con **Non è nessuno tra** quando nessuno lo è. Contano solo le persone e i team aggiunti come proprietari: essere membro di un team proprietario non conta. I proprietari vengono spesso aggiunti dopo la creazione dell'avviso, a mano, da un flusso di lavoro o da Slack. Quando un proprietario viene aggiunto a un avviso non risolto o rimosso, le regole con una condizione **Proprietario dell'avviso** vengono verificate di nuovo: una regola a cui ora l'avviso corrisponde chiama le sue policy, una volta, e il feed dell'avviso spiega perché. **Quando va giù** confronta queste regole con i proprietari che avrà un avviso aperto da un monitor: le persone e i team indicati dai suoi criteri, i proprietari del dispositivo di rete che controlla e quelli che aggiungono le regole del proprietario.
 
 Una regola chiama appena un avviso corrisponde. Perché attenda invece l'orario di lavoro, rispondete **Solo durante l'orario di lavoro** a **Quando deve chiamare questa regola?** sotto **Altri campi**. L'**Orario di lavoro** parte dal lunedì al venerdì, dalle 09:00 alle 17:00, nel vostro fuso orario: scegliete altri giorni, un'altra **Ora di inizio** o **Ora di fine**, o un altro **Fuso orario**, e una frase sotto la scelta dice cosa succederà. Nell'elenco, la regola mostra il suo orario sotto il nome. Un avviso che corrisponde fuori da quell'orario riceve un'esecuzione che attende e non chiama nessuno; quando inizia l'orario, la policy chiama con la sua prima regola di escalation ed esegue l'escalation come sempre. Se l'avviso viene riconosciuto o risolto prima, nessuno viene chiamato. Se l'avviso cambia mentre attende e ora corrisponde a una regola che chiama subito, per esempio perché ne è stata alzata la gravità, l'esecuzione inizia a chiamare in quel momento, e il feed dell'avviso dice perché. Due regole che attivano la stessa policy la attivano appena una delle due lo consente: una regola per le gravità più alte che chiama subito, accanto a una regola per il resto che attende l'orario di lavoro, tiene tranquille le notti.
 
+L'orario di lavoro scritto con l'API, Terraform o il server MCP cade nei giorni che indica: i `startTime` e `endTime` di ogni fascia settimanale devono cadere nei suoi `startDay` e `endDay` nel `workingHoursTimezone` della regola, altrimenti la scrittura viene rifiutata con un `400` che indica la fascia e dà un orario nel giorno indicato da inviare. Un giorno omesso viene ricavato dal suo orario, e un nuovo `workingHoursTimezone` scritto senza l'orario lo mantiene sul suo orologio, come fa il modulo. L'aggiornamento di OneUptime ha spostato ogni fascia salvata i cui orari cadevano in un giorno diverso da quello che indicava, e in nessun fuso orario in quel giorno, nel giorno che indica alla stessa ora del giorno, e lo ha annotato nel feed di ogni policy di reperibilità che la regola attiva. Una fascia che un fuso orario poteva spiegare è stata lasciata com'è, così che la regola chiami come prima: la regola mostra **Orario di lavoro da verificare** sotto il nome, e il suo modulo dice come è stata salvata la fascia. Scegliete i giorni che intendete, poi salvate la regola.
+
+Una regola chiama le persone delle sue policy perché rispondano: riconoscere la chiamata riconosce l'avviso. Per tenere informato un team mentre un altro risponde, rispondete **Osservatori** a **Chiama le persone di queste policy come** sotto **Altri campi**. La loro chiamata dice che sono osservatori, e riconoscerla dice solo che l'hanno vista: l'avviso non viene riconosciuto e la chiamata di nessun altro si ferma. La loro chiamata continua finché uno di loro risponde o l'avviso viene risolto, e nell'elenco la regola dice sotto il nome che chiama come osservatori. Una policy che una regola corrispondente chiama per rispondere e un'altra come osservatori chiama per rispondere.
+
+Una regola può appartenere a dei team. **Team responsabili**, sotto **Altri campi**, la riserva ai team che scegli: solo i loro membri e gli Amministratori del progetto possono modificarla o eliminarla, e tutti gli altri che vedono le regole la vedono in sola lettura. Una regola che non appartiene a nessun team può essere modificata da chiunque possa modificare le regole di reperibilità, e anche le regole degli episodi possono appartenere a dei team. Vedi [Regole che appartengono a dei team](/docs/permissions/index#regole-che-appartengono-a-dei-team).
+
 ## Regole degli incidenti
 
-**Avvisi → Regole → Regole degli incidenti** trasforma da sole gli avvisi in incidenti. La prima regola che corrisponde a un nuovo avviso, dall'alto verso il basso dell'elenco, ne dichiara un incidente, come farebbe **Dichiara incidente** sulla pagina dell'avviso, e vi collega l'avviso.
+**Avvisi → Regole → Regole degli incidenti** trasforma da sole gli avvisi in incidenti. La prima regola che corrisponde a un nuovo avviso, dall'alto verso il basso dell'elenco, ne dichiara un incidente, come farebbe **Dichiara incidente** sulla pagina dell'avviso, e vi collega l'avviso. L'incidente parte con i proprietari dell'avviso come suoi proprietari, che ne vengono informati una volta sola, dalla sua notifica **Incidente creato**.
 
 :::steps
 ### Scegliere gli avvisi interessati
@@ -119,7 +127,7 @@ Le **Regole del proprietario** aggiungono utenti e team proprietari ai nuovi avv
 
 ## Regole di privacy e di runbook
 
-Le **Regole di privacy** rendono privati i nuovi avvisi corrispondenti, prima che giri qualsiasi altra cosa: solo i loro proprietari e gli amministratori e proprietari del progetto possono vederli. Una regola ha due passaggi: **Corrispondenza**, gli avvisi che rende privati, poi **Nome**, già compilato come «Rendi privati gli avvisi». Vedere [Avvisi privati](/docs/alerts/index#avvisi-privati).
+Le **Regole di privacy** rendono privati i nuovi avvisi corrispondenti, prima che giri qualsiasi altra cosa: solo i loro proprietari e gli Amministratori del progetto e Proprietari del progetto possono vederli. Una regola ha due passaggi: **Corrispondenza**, gli avvisi che rende privati, poi **Nome**, già compilato come «Rendi privati gli avvisi». Vedere [Avvisi privati](/docs/alerts/index#avvisi-privati).
 
 Le **Regole di runbook** avviano un runbook quando un nuovo avviso corrisponde, a meno che l'avviso non sia stato creato risolto. Vedere [Regole di runbook](/docs/runbooks/rules).
 
@@ -130,7 +138,7 @@ Le **Regole di runbook** avviano un runbook quando un nuovo avviso corrisponde, 
 :::steps
 ### Scegliere gli avvisi da ricordare
 
-Fate clic su **Crea: Alert Reminder Rule**. In **Corrispondenza**, lasciate selezionato **Tutti gli avvisi** per ricordare ogni avviso, oppure scegliete **Solo gli avvisi che soddisfano le condizioni** e poi le **Avviso Gravità** e le **Etichette** a cui si applica.
+Fate clic su **Crea: Alert Reminder Rule**. In **Corrispondenza**, lasciate selezionato **Tutti gli avvisi** per ricordare ogni avviso, oppure scegliete **Solo gli avvisi che soddisfano le condizioni** e poi le **Gravità degli avvisi** e le **Etichette** a cui si applica.
 
 ### Impostare l'intervallo
 
@@ -143,7 +151,7 @@ I proprietari ricevono ogni promemoria come **Promemoria avviso**, attivo via e-
 
 ### Modelli di note
 
-**Avvisi → Impostazioni → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Avviso Nota Modello** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
+**Avvisi → Impostazioni → Modelli di note** contiene testo già pronto per le note private. La scheda **Modelli di nota privata per gli avvisi** li elenca; **Crea: Modello di nota per avvisi** chiede un **Nome del modello**, una **Descrizione del modello** e la **Nota**. Un modello viene proposto quando qualcuno scrive una nota privata su un avviso o un episodio, e quando ne riconosce o ne risolve uno, e il suo testo può essere modificato prima della pubblicazione. I modelli di nota degli avvisi sono testo semplice: a differenza dei modelli di nota degli incidenti, non compilano variabili.
 
 ### Campi personalizzati
 
@@ -157,7 +165,7 @@ La misurazione **Tempo di riconoscimento dopo la chiamata** conta da **Qualcuno 
 
 ### Appartenenza agli episodi
 
-**Avvisi → Impostazioni → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Project Owners e i Project Admins possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
+**Avvisi → Impostazioni → Appartenenza agli episodi** decide se un avviso può far parte di più di un episodio. Attivate **Un avviso può far parte di un solo episodio** e un avviso che fa parte di un episodio non viene aggiunto a nessun altro, né dalla dashboard né tramite l'API, un flusso di lavoro o una regola di raggruppamento, se prima non viene tolto da quell'episodio. È disattivato finché non lo attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo. Attivarlo non toglie nessun avviso da un episodio. Vedere [Un solo episodio per incidente](/docs/incidents/episodes#un-solo-episodio-per-incidente), che funziona allo stesso modo per gli avvisi.
 
 ### Numerazione
 
@@ -165,16 +173,20 @@ La misurazione **Tempo di riconoscimento dopo la chiamata** conta da **Qualcuno 
 
 La scheda **Numero successivo** sotto imposta il numero che ricevono il prossimo avviso e il prossimo episodio, per proseguire i numeri di un altro strumento: **Aggiorna** apre **Numero successivo dell'avviso** e **Numero successivo dell'episodio di avviso**, ciascuno maggiore del più alto usato finora. Vedete [Numeri successivi](/docs/incidents/settings#numeri-successivi).
 
+### Conservazione dei dati
+
+**Avvisi → Impostazioni → Conservazione dei dati** elimina gli avvisi quando sono risolti da abbastanza tempo, come fa [Conservazione dei dati](/docs/incidents/settings#conservazione-dei-dati) per gli incidenti. La sua scheda **Avvisi risolti** chiede **Elimina dopo**, **Mai** finché non scegliete una durata, e chiede conferma prima di eliminare di più, con **Elimina gli avvisi vecchi**, dicendo quanti avvisi elimina ora. Un avviso se ne va con la sua cronologia, le sue note e i file allegati a esse, a meno che qualcos'altro non usi ancora un file. Un avviso resta finché non è risolto, finché fa parte di un episodio ancora aperto o risolto più di recente, e finché resta un incidente a cui è collegato. Solo i Proprietari del progetto e gli Amministratori del progetto possono modificarla; nell'API è `alertRetentionInDays` del progetto. Su un server self-hosted, un amministratore principale può sottoporre tutti i progetti a un limite e scegliere da dove partono i nuovi progetti: vedete [Un limite per tutto il server](/docs/incidents/settings#un-limite-per-tutto-il-server).
+
 > [!NOTE]
 > Su OneUptime Cloud, i modelli di note e i campi personalizzati richiedono il piano **Growth** o superiore.
 
-## Workflow
+## Flussi di lavoro
 
-Ogni modello di avviso ha trigger e azioni di workflow che portano il suo nome: **On Create Alert**, **On Update Alert**, **On Create or Update Alert** e **On Delete Alert**, lo stesso per **Avviso Episodio**, **Avviso Stato Cronologia** e gli altri, e azioni come **Create One Alert** e **Update One Alert**. Le definizioni dei campi personalizzati degli avvisi sono l'unica eccezione: non hanno trigger di workflow. Vedere [Panoramica dei workflow](/docs/workflows/index).
+Ogni modello di avviso ha trigger e azioni dei flussi di lavoro che portano il suo nome: **Alla creazione: Avviso**, **All'aggiornamento: Avviso**, **Alla creazione o all'aggiornamento: Avviso** e **All'eliminazione: Avviso**, lo stesso per **Episodio di avvisi**, **Cronologia stati dell'avviso** e gli altri, e azioni come **Crea: Avviso (un record)** e **Aggiorna: Avviso (un record)**. Le definizioni dei campi personalizzati degli avvisi sono l'unica eccezione: non hanno trigger del flusso di lavoro. Vedere [Panoramica dei flussi di lavoro](/docs/workflows/index).
 
 ## Chi può modificarle
 
-Regole, campi personalizzati e misurazioni richiedono un Project Owner o un Project Admin, o un ruolo personalizzato con il permesso specifico di quella regola. **Membro degli avvisi** lavora con avvisi ed episodi, le loro note, i proprietari e le cronologie degli stati, e con i modelli di note, e **Amministratore degli avvisi** gestisce anche gli stati e le gravità degli avvisi. Vedere [Utenti, team e autorizzazioni](/docs/permissions/index).
+Regole, campi personalizzati e misurazioni richiedono un Proprietario del progetto o un Amministratore del progetto, o un ruolo personalizzato con il permesso specifico di quella regola. **Membro degli avvisi** lavora con avvisi ed episodi, le loro note, i proprietari e le cronologie degli stati, e con i modelli di note, e **Amministratore degli avvisi** gestisce anche gli stati e le gravità degli avvisi. Vedere [Utenti, team e autorizzazioni](/docs/permissions/index).
 
 ## Passi successivi
 

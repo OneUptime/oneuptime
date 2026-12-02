@@ -3,11 +3,14 @@ import FeedMarkdown, {
   MarkdownValue,
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
+import Email from "../../../Types/Email";
+import Name from "../../../Types/Name";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
 
 /*
  * THE FEED ENTRY THAT SAYS A RECORD'S OWNERS WERE TOLD SOMETHING.
  *
- * When an incident, alert, episode or scheduled maintenance event is
+ * When an incident, alert, episode or maintenance event is
  * created, changes state, gets a note or stays open too long, its owners are
  * notified by email, SMS, call or push, and the record's feed says so. Those
  * entries used to read like a log - "🔔 Owners Notified because private note
@@ -34,13 +37,19 @@ import FeedMarkdown, {
  *
  *   The project's owners were notified that this incident was created, as
  *   it has no owners yet.
+ *
+ * And the "created" entry names, after them, the owners it left out because
+ * the record's on-call page had reached them already (#7987), so it never
+ * lists somebody it did not notify:
+ *
+ *   Not notified again, as the on-call page reached them: Ana Lopez.
  */
 export type OwnerNotificationRecordNoun =
   | "incident"
   | "alert"
   | "incident episode"
   | "alert episode"
-  | "scheduled maintenance event";
+  | "maintenance event";
 
 /*
  * Who was told: the record's own owners, or the project's owners standing in
@@ -125,7 +134,7 @@ export default class OwnerNotificationFeedText {
       ? mdText`, as this ${data.recordNoun} has no owners yet`
       : mdText`, as it has no owners yet`;
 
-    return mdText`The project's owners ${data.sentence}${reason}.`.toString();
+    return mdText`The Project Owners ${data.sentence}${reason}.`.toString();
   }
 
   /*
@@ -178,7 +187,7 @@ export default class OwnerNotificationFeedText {
 
   /*
    * One person notified, as a Markdown line of the entry's details: "- Nitin
-   * Kumar (nitin@example.com)" - a list, where the old "Notified:" lines ran
+   * Kumar" - a list, where the old "Notified:" lines ran
    * together into one paragraph. Named for Markdown, as what it returns is
    * appended to the details as it is (FeedAndChatPlainTextEscapedGuard).
    */
@@ -186,18 +195,49 @@ export default class OwnerNotificationFeedText {
     return mdText`- ${person}\n`.toString();
   }
 
-  // A person as their name and address: "Nitin Kumar (nitin@example.com)".
-  public static nameAndEmail(data: {
-    name: string | undefined;
-    email: string | undefined;
-  }): MarkdownText {
-    const name: string = (data.name || "").trim();
-    const email: string = (data.email || "").trim();
-
-    if (name && email) {
-      return mdText`${name} (${email})`;
+  /*
+   * The people a record's "created" notification left out because its
+   * on-call page had reached them already (OwnersReachedByAPage, #7987), as
+   * the last paragraph of the entry's details, after the list of who was
+   * notified:
+   *
+   *   - Bo Chen
+   *
+   *   Not notified again, as the on-call page reached them: Ana Lopez.
+   *
+   * A paragraph of its own, after a blank line, so that it is not read as
+   * one more person notified. Empty when nobody was left out. Named for
+   * Markdown, as what it returns is appended to the details as it is.
+   */
+  public static reachedByPageMarkdown(people: Array<MarkdownValue>): string {
+    if (people.length === 0) {
+      return "";
     }
 
-    return mdText`${name || email || "Unknown user"}`;
+    return mdText`\nNot notified again, as the on-call page reached them: ${FeedMarkdown.join(people)}.\n`.toString();
+  }
+
+  /*
+   * An owner who was told, as every feed entry names a member
+   * (FeedPersonName): "Nitin Kumar", else the part of their address before
+   * the "@" - never the address itself, nor the address after the name: the
+   * feed is read beyond the project, through workflows and the API (#10669).
+   * Only the project's members are told, so only members are named here.
+   */
+  public static personName(
+    person:
+      | {
+          name?: Name | string | null | undefined;
+          email?: Email | string | null | undefined;
+        }
+      | null
+      | undefined,
+  ): MarkdownText {
+    return mdText`${
+      FeedPersonNameRule.getMemberName({
+        name: person?.name,
+        email: person?.email,
+      }) || "Unknown user"
+    }`;
   }
 }

@@ -10,13 +10,47 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import QueueJobTraceContext from "../Utils/Telemetry/QueueJobTraceContext";
 import logger from "../Utils/Logger";
 import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import type { Attributes, ObservableResult } from "@opentelemetry/api";
 import Redis from "./Redis";
 
 export enum QueueName {
   Workflow = "Workflow",
   Worker = "Worker",
+  /*
+   * Latency-sensitive / life-critical crons (on-call paging, escalations,
+   * heartbeat & online-status checks, SLA checks). Isolated from general
+   * batch crons and subscriber fan-outs so head-of-line blocking can never
+   * delay paging (#11749).
+   */
+  WorkerCritical = "WorkerCritical",
+  /*
+   * StatusPage subscriber fan-outs, status page reports, email rollups, and
+   * bulk notification chunk jobs. Isolated so a 100k-subscriber burst never
+   * starves crons or on-call paging (#11749).
+   */
+  WorkerNotifications = "WorkerNotifications",
   Telemetry = "Telemetry",
+  /*
+   * Probe check results (single and batched), monitor tests, SNMP traps,
+   * network device polls, incoming emails, server monitor reports, and
+   * incoming request monitors. Isolated from bulk OTLP telemetry so a
+   * telemetry flood can never starve active monitoring (#11744).
+   */
+  MonitorIngest = "MonitorIngest",
+  /*
+   * Scheduled telemetry monitor evaluations (log, trace, metric, exception,
+   * profile, security-event, LLM, PromQL). Isolated on its own queue and
+   * worker concurrency pool so slow ClickHouse reads can never exhaust OTLP
+   * or probe ingest slots (#9237, #11744).
+   */
+  TelemetryMonitorEvaluation = "TelemetryMonitorEvaluation",
+  /*
+   * Browser and mobile session replay chunk decoding, scrubbing, and storage.
+   * Isolated on its own queue with native BullMQ concurrency instead of
+   * parking inside Telemetry worker slots (#11744).
+   */
+  SessionReplay = "SessionReplay",
   Runbook = "Runbook",
   /*
    * Outbound marketing conversion webhooks. Data-carrying (the job holds the
@@ -37,8 +71,27 @@ export enum QueueName {
 export type QueueJob = Job;
 type BullBoardQueues = Parameters<typeof createBullBoard>[0]["queues"];
 
+export interface QueueBulkJobInput {
+  jobId: string;
+  jobName: string;
+  data: JSONObject;
+  options?: {
+    delayInMs?: number | undefined;
+    attempts?: number | undefined;
+    backoffDelayInMs?: number | undefined;
+    priority?: number | undefined;
+    removeWhenDone?: boolean | undefined;
+    deduplication?:
+      | { id: string; keepLastIfActive?: boolean | undefined }
+      | undefined;
+  };
+}
+
 export default class Queue {
   private static queueDict: Dictionary<BullQueue> = {};
+  // Coalesce concurrent getRepeatableJobs() calls during boot (~287 crons -> 1 Redis call).
+  private static inFlightRepeatableJobs: Dictionary<Promise<RepeatableJob[]>> =
+    {};
   // track queues we have already run initial cleanup on
   private static cleanedQueueNames: Set<string> = new Set<string>();
   private static queueSizeMetricRegistered: boolean = false;
@@ -112,8 +165,16 @@ export default class Queue {
     typeof setInterval
   > | null = null;
 
+  private static getScheduleClaimedQueues(): ReadonlyArray<QueueName> {
+    return [
+      QueueName.Worker,
+      QueueName.WorkerCritical,
+      QueueName.WorkerNotifications,
+    ];
+  }
+
   public static isScheduleClaimedQueue(queueName: QueueName): boolean {
-    return queueName === QueueName.Worker;
+    return this.getScheduleClaimedQueues().includes(queueName);
   }
 
   private static getScheduleClaimKey(
@@ -202,44 +263,44 @@ export default class Queue {
 
   // Claims again every schedule this process holds. Never throws.
   public static async refreshScheduleClaims(): Promise<void> {
-    const queueName: QueueName = QueueName.Worker;
-
-    const held: Array<{
-      jobName: string;
-      data: JSONObject;
-      options: JobsOptions;
-    }> = Object.values(this.repeatableJobs[queueName] || {}).filter(
-      (
-        entry:
-          | { jobName: string; data: JSONObject; options: JobsOptions }
-          | undefined,
-      ): entry is {
+    for (const queueName of this.getScheduleClaimedQueues()) {
+      const held: Array<{
         jobName: string;
         data: JSONObject;
         options: JobsOptions;
-      } => {
-        return Boolean(entry);
-      },
-    );
-
-    if (held.length === 0) {
-      return;
-    }
-
-    try {
-      await this.claimSchedules(
-        queueName,
-        held.map((entry: { jobName: string }) => {
-          return entry.jobName;
-        }),
+      }> = Object.values(this.repeatableJobs[queueName] || {}).filter(
+        (
+          entry:
+            | { jobName: string; data: JSONObject; options: JobsOptions }
+            | undefined,
+        ): entry is {
+          jobName: string;
+          data: JSONObject;
+          options: JobsOptions;
+        } => {
+          return Boolean(entry);
+        },
       );
 
-      await this.restoreRetiredSchedules(queueName, held);
-    } catch (err) {
-      logger.error(
-        `Could not refresh the schedule claims on queue ${queueName}`,
-      );
-      logger.error(err);
+      if (held.length === 0) {
+        continue;
+      }
+
+      try {
+        await this.claimSchedules(
+          queueName,
+          held.map((entry: { jobName: string }) => {
+            return entry.jobName;
+          }),
+        );
+
+        await this.restoreRetiredSchedules(queueName, held);
+      } catch (err) {
+        logger.error(
+          `Could not refresh the schedule claims on queue ${queueName}`,
+        );
+        logger.error(err);
+      }
     }
   }
 
@@ -431,20 +492,31 @@ export default class Queue {
       return this.queueDict[queueName] as BullQueue;
     }
 
+    const isHighVolumeTelemetryQueue: boolean =
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay;
+    const connection: ReturnType<typeof Redis.getBullMQConnection> =
+      typeof Redis.getBullMQConnection === "function"
+        ? Redis.getBullMQConnection()
+        : Redis.getRedisOptions();
+
     const queue: BullQueue = new BullQueue(queueName, {
-      connection: Redis.getRedisOptions(),
+      connection,
+      skipVersionCheck: true,
       // Keep BullMQ data under control to avoid Redis bloat
       defaultJobOptions: {
-        // keep only recent completed/failed jobs
-        removeOnComplete: { count: 500 }, // keep last 500 completed jobs
-        removeOnFail: { count: 100 }, // keep last 100 failed jobs
+        // High-volume Telemetry jobs retain fewer terminal hashes to save Valkey RAM
+        removeOnComplete: { count: isHighVolumeTelemetryQueue ? 50 : 500 },
+        removeOnFail: { count: isHighVolumeTelemetryQueue ? 50 : 100 },
       },
       /*
-       * Optionally cap the event stream length (supported in BullMQ >= v5)
-       * This helps prevent the :events stream from growing indefinitely
+       * Cap the event stream tightly — no QueueEvents consumers listen to these
+       * streams, so keeping 1000 entries per queue wastes Valkey RAM and XADD CPU.
        */
       streams: {
-        events: { maxLen: 1000 },
+        events: { maxLen: 50 },
       },
     });
 
@@ -646,6 +718,25 @@ export default class Queue {
     return await this.removeSchedulesNamed(queueName, jobName);
   }
 
+  private static getRepeatableJobsCoalesced(
+    queueName: QueueName,
+    queue: BullQueue,
+  ): Promise<RepeatableJob[]> {
+    let repeatableJobsPromise: Promise<RepeatableJob[]> | undefined =
+      this.inFlightRepeatableJobs[queueName];
+
+    if (!repeatableJobsPromise) {
+      repeatableJobsPromise = queue.getRepeatableJobs().finally(() => {
+        if (this.inFlightRepeatableJobs[queueName] === repeatableJobsPromise) {
+          delete this.inFlightRepeatableJobs[queueName];
+        }
+      });
+      this.inFlightRepeatableJobs[queueName] = repeatableJobsPromise;
+    }
+
+    return repeatableJobsPromise;
+  }
+
   /*
    * The removal in Redis alone. Retiring a schedule nobody claims uses only
    * this: the worker that retires it does not hold it, and must not touch
@@ -657,7 +748,8 @@ export default class Queue {
   ): Promise<number> {
     const queue: BullQueue = this.getQueue(queueName);
 
-    const repeatableJobs: RepeatableJob[] = await queue.getRepeatableJobs();
+    const repeatableJobs: RepeatableJob[] =
+      await this.getRepeatableJobsCoalesced(queueName, queue);
 
     let removedCount: number = 0;
 
@@ -709,6 +801,64 @@ export default class Queue {
     return serverAdapter.getRouter();
   }
 
+  private static buildJobOptions(
+    queueName: QueueName,
+    sanitizedJobId: string,
+    options?: {
+      delayInMs?: number | undefined;
+      attempts?: number | undefined;
+      backoffDelayInMs?: number | undefined;
+      priority?: number | undefined;
+      removeWhenDone?: boolean | undefined;
+      deduplication?:
+        | { id: string; keepLastIfActive?: boolean | undefined }
+        | undefined;
+    },
+  ): JobsOptions {
+    const optionsObject: JobsOptions = {
+      jobId: sanitizedJobId,
+    };
+
+    if (options && options.delayInMs && options.delayInMs > 0) {
+      optionsObject.delay = options.delayInMs;
+    }
+
+    const defaultRetryAttempts: number =
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay
+        ? 3
+        : 1;
+    const attempts: number = options?.attempts ?? defaultRetryAttempts;
+
+    if (attempts > 1) {
+      optionsObject.attempts = attempts;
+      optionsObject.backoff = {
+        type: "exponential",
+        delay: options?.backoffDelayInMs ?? 5000,
+      };
+    }
+
+    if (options?.priority && options.priority > 0) {
+      optionsObject.priority = options.priority;
+    }
+
+    if (options?.removeWhenDone) {
+      optionsObject.removeOnComplete = true;
+      optionsObject.removeOnFail = true;
+    }
+
+    if (options?.deduplication?.id) {
+      optionsObject.deduplication = {
+        id: this.sanitizeJobId(options.deduplication.id),
+        keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
+      };
+    }
+
+    return optionsObject;
+  }
+
   @CaptureSpan()
   public static async addJob(
     queueName: QueueName,
@@ -728,8 +878,10 @@ export default class Queue {
       /**
        * Total number of times BullMQ runs the job before marking it
        * failed (1 = no retries). Defaults to 3 for the Telemetry queue
-       * (consumers there are idempotent via insert dedup tokens) and 1
-       * everywhere else, preserving prior behavior.
+       * (a job there fails when ClickHouse refused its rows, which stored
+       * none of them, so its retry stores them once; what else a retry
+       * may repeat is said in ProcessTelemetry) and 1 everywhere else,
+       * preserving prior behavior.
        */
       attempts?: number | undefined;
       /**
@@ -777,43 +929,15 @@ export default class Queue {
     },
   ): Promise<Job> {
     const sanitizedJobId: string = this.sanitizeJobId(jobId.toString());
-
-    const optionsObject: JobsOptions = {
-      jobId: sanitizedJobId,
-    };
-
-    if (options && options.delayInMs && options.delayInMs > 0) {
-      optionsObject.delay = options.delayInMs;
-    }
-
-    const attempts: number =
-      options?.attempts ?? (queueName === QueueName.Telemetry ? 3 : 1);
-
-    if (attempts > 1) {
-      optionsObject.attempts = attempts;
-      optionsObject.backoff = {
-        type: "exponential",
-        delay: options?.backoffDelayInMs ?? 5000,
-      };
-    }
-
-    if (options?.priority && options.priority > 0) {
-      optionsObject.priority = options.priority;
-    }
-
-    if (options?.removeWhenDone) {
-      optionsObject.removeOnComplete = true;
-      optionsObject.removeOnFail = true;
-    }
-
-    if (options?.deduplication?.id) {
-      optionsObject.deduplication = {
-        id: this.sanitizeJobId(options.deduplication.id),
-        keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
-      };
-    }
+    const optionsObject: JobsOptions = this.buildJobOptions(
+      queueName,
+      sanitizedJobId,
+      options,
+    );
 
     const queue: BullQueue = this.getQueue(queueName);
+
+    let existingMatchingRepeatable: RepeatableJob | null = null;
 
     if (options && options.scheduleAt) {
       optionsObject.repeat = {
@@ -834,26 +958,41 @@ export default class Queue {
         this.startScheduleClaimRefresh();
       }
 
-      const repeatableJobs: RepeatableJob[] = await queue.getRepeatableJobs();
+      const repeatableJobs: RepeatableJob[] =
+        await this.getRepeatableJobsCoalesced(queueName, queue);
 
       for (const repeatableJob of repeatableJobs) {
-        /*
-         * A claimed queue's job has one schedule, so its schedules with
-         * another pattern are the ones an earlier release registered before
-         * the cron's schedule changed: left alone, they would keep running the
-         * job on the old schedule too, forever.
-         */
-        const isSameJob: boolean =
-          repeatableJob.name === jobName &&
-          (isClaimed || repeatableJob.pattern === options.scheduleAt);
+        if (repeatableJob.name !== jobName) {
+          continue;
+        }
 
-        if (isSameJob) {
+        if (isClaimed) {
+          /*
+           * A claimed queue's job has one schedule. Remove stale patterns from
+           * earlier releases and deduplicate extras, but when an existing
+           * repeatable ALREADY matches name and pattern (with no explicit
+           * repeatableKey override and empty payload), keep it in place rather
+           * than deleting and re-adding every cron on every booting pod
+           * (#11749).
+           */
+          const canKeepExisting: boolean =
+            repeatableJob.pattern === options.scheduleAt &&
+            !options.repeatableKey &&
+            Object.keys(data).length === 0 &&
+            existingMatchingRepeatable === null;
+
+          if (canKeepExisting) {
+            existingMatchingRepeatable = repeatableJob;
+          } else {
+            await queue.removeRepeatableByKey(repeatableJob.key);
+          }
+        } else if (repeatableJob.pattern === options.scheduleAt) {
           await queue.removeRepeatableByKey(repeatableJob.key);
         }
       }
     }
 
-    if (!options?.skipExistenceCheck) {
+    if (!options?.skipExistenceCheck && !options?.scheduleAt) {
       const job: Job | undefined = await queue.getJob(sanitizedJobId);
 
       if (job) {
@@ -878,6 +1017,16 @@ export default class Queue {
       };
     }
 
+    if (existingMatchingRepeatable) {
+      this.recordQueueEnqueueMetric(queueName, "deduplicated");
+      return {
+        id: existingMatchingRepeatable.id ?? sanitizedJobId,
+        name: jobName,
+        data,
+        repeatJobKey: existingMatchingRepeatable.key,
+      } as unknown as Job;
+    }
+
     /*
      * A one-off job carries this span's context, so its own trace links back
      * to the request or job that enqueued it (QueueJobTraceContext). A
@@ -888,9 +1037,81 @@ export default class Queue {
         ? data
         : QueueJobTraceContext.addToJobData(data);
 
-    const jobAdded: Job = await queue.add(jobName, jobData, optionsObject);
+    try {
+      const jobAdded: Job = await queue.add(jobName, jobData, optionsObject);
+      this.recordQueueEnqueueMetric(queueName, "enqueued");
+      return jobAdded;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error");
+      throw err;
+    }
+  }
 
-    return jobAdded;
+  /*
+   * Enqueues a batch of one-off jobs in a single BullMQ Redis pipeline
+   * (queue.addBulk), preserving deduplication and trace context propagation
+   * while reducing N Redis round trips to one (#11922).
+   */
+  @CaptureSpan()
+  public static async addJobs(
+    queueName: QueueName,
+    jobs: Array<QueueBulkJobInput>,
+  ): Promise<Array<Job>> {
+    if (jobs.length === 0) {
+      return [];
+    }
+
+    const queue: BullQueue = this.getQueue(queueName);
+
+    const bulkEntries: Array<{
+      name: string;
+      data: JSONObject;
+      opts: JobsOptions;
+    }> = jobs.map((job: QueueBulkJobInput) => {
+      const sanitizedJobId: string = this.sanitizeJobId(job.jobId.toString());
+      const optionsObject: JobsOptions = this.buildJobOptions(
+        queueName,
+        sanitizedJobId,
+        job.options,
+      );
+
+      return {
+        name: job.jobName,
+        data: QueueJobTraceContext.addToJobData(job.data),
+        opts: optionsObject,
+      };
+    });
+
+    try {
+      const addedJobs: Array<Job> = await queue.addBulk(bulkEntries);
+      this.recordQueueEnqueueMetric(queueName, "enqueued", addedJobs.length);
+      return addedJobs;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error", jobs.length);
+      throw err;
+    }
+  }
+
+  private static recordQueueEnqueueMetric(
+    queueName: QueueName,
+    outcome: "enqueued" | "deduplicated" | "error",
+    count: number = 1,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getQueueEnqueueCounter === "function"
+      ) {
+        AppMetrics.getQueueEnqueueCounter().add(count, {
+          "messaging.system": "bullmq",
+          "messaging.destination.name": queueName,
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt job enqueuing.
+    }
   }
 
   private static registerQueueSizeMetric(): void {
@@ -911,32 +1132,52 @@ export default class Queue {
         callback: async (
           result: ObservableResult<Attributes>,
         ): Promise<void> => {
-          for (const queueName of Object.keys(this.queueDict)) {
-            try {
-              const stats: {
-                waiting: number;
-                active: number;
-                completed: number;
-                failed: number;
-                delayed: number;
-                total: number;
-              } = await this.getQueueStats(queueName as QueueName);
+          await Promise.all(
+            Object.keys(this.queueDict).map(
+              async (queueName: string): Promise<void> => {
+                try {
+                  /*
+                   * Use unspanned readQueueStats() here so periodic metric
+                   * scrapes do not generate orphan root traces per queue.
+                   */
+                  const stats: {
+                    waiting: number;
+                    active: number;
+                    completed: number;
+                    failed: number;
+                    delayed: number;
+                    total: number;
+                  } = await this.readQueueStats(queueName as QueueName);
 
-              const baseAttrs: Attributes = {
-                "messaging.system": "bullmq",
-                "messaging.destination.name": queueName,
-              };
+                  const baseAttrs: Attributes = {
+                    "messaging.system": "bullmq",
+                    "messaging.destination.name": queueName,
+                  };
 
-              result.observe(stats.waiting, { ...baseAttrs, state: "waiting" });
-              result.observe(stats.active, { ...baseAttrs, state: "active" });
-              result.observe(stats.delayed, { ...baseAttrs, state: "delayed" });
-              result.observe(stats.failed, { ...baseAttrs, state: "failed" });
-            } catch (err) {
-              // Don't let one queue's stat failure break others.
-              logger.debug("Failed to read queue stats");
-              logger.debug(err);
-            }
-          }
+                  result.observe(stats.waiting, {
+                    ...baseAttrs,
+                    state: "waiting",
+                  });
+                  result.observe(stats.active, {
+                    ...baseAttrs,
+                    state: "active",
+                  });
+                  result.observe(stats.delayed, {
+                    ...baseAttrs,
+                    state: "delayed",
+                  });
+                  result.observe(stats.failed, {
+                    ...baseAttrs,
+                    state: "failed",
+                  });
+                } catch (err) {
+                  // Don't let one queue's stat failure break others.
+                  logger.debug("Failed to read queue stats");
+                  logger.debug(err);
+                }
+              },
+            ),
+          );
         },
       });
 
@@ -967,11 +1208,37 @@ export default class Queue {
   @CaptureSpan()
   public static async getQueueSize(queueName: QueueName): Promise<number> {
     const queue: BullQueue = this.getQueue(queueName);
-    const waitingCount: number = await queue.getWaitingCount();
-    const activeCount: number = await queue.getActiveCount();
-    const delayedCount: number = await queue.getDelayedCount();
 
-    return waitingCount + activeCount + delayedCount;
+    if (typeof queue.getJobCounts === "function") {
+      const counts: Record<string, number> = await queue.getJobCounts(
+        "waiting",
+        "prioritized",
+        "active",
+        "delayed",
+      );
+
+      return (
+        (counts["waiting"] || 0) +
+        (counts["prioritized"] || 0) +
+        (counts["active"] || 0) +
+        (counts["delayed"] || 0)
+      );
+    }
+
+    // Jobs waiting with a priority are waiting too (getPrioritizedJobCount).
+    const [waitingCount, prioritizedCount, activeCount, delayedCount]: [
+      number,
+      number,
+      number,
+      number,
+    ] = await Promise.all([
+      queue.getWaitingCount(),
+      this.getPrioritizedJobCount(queue),
+      queue.getActiveCount(),
+      queue.getDelayedCount(),
+    ]);
+
+    return waitingCount + prioritizedCount + activeCount + delayedCount;
   }
 
   /*
@@ -997,10 +1264,11 @@ export default class Queue {
   /*
    * How many jobs wait with a priority. BullMQ keeps them in a set of their
    * own, which getWaitingCount() does not count, but they are waiting work
-   * all the same. Only the AIInvestigation queue adds such jobs (its
-   * background runs), so this is 0 for every other queue - and guarded like
-   * the scheduler count, so a client without it reads 0 instead of taking
-   * the whole scaling metric offline.
+   * all the same. The AIInvestigation queue adds such jobs (its background
+   * runs), and the Telemetry queue does for its bulk telemetry, which waits
+   * behind the monitoring work (TelemetryQueueService); every other queue
+   * has none. Guarded like the scheduler count, so a client without it
+   * reads 0 instead of taking the whole scaling metric offline.
    */
   private static async getPrioritizedJobCount(
     queue: BullQueue,
@@ -1068,6 +1336,14 @@ export default class Queue {
   @CaptureSpan()
   public static async getQueueBacklogSize(
     queueName: QueueName,
+    options?: {
+      /*
+       * Leave out the jobs waiting with a priority: the Telemetry queue's
+       * bulk telemetry, which the autoscaler must not scale on while
+       * ClickHouse is refusing its inserts (TelemetryInsertBackpressure).
+       */
+      withoutPrioritized?: boolean | undefined;
+    },
   ): Promise<number> {
     const queue: BullQueue = this.getQueue(queueName);
     const [waitingCount, prioritizedCount, delayedCount, schedulerCount]: [
@@ -1078,7 +1354,9 @@ export default class Queue {
     ] = await Promise.all([
       queue.getWaitingCount(),
       // Jobs waiting with a priority are backlog too (getPrioritizedJobCount).
-      this.getPrioritizedJobCount(queue),
+      options?.withoutPrioritized
+        ? Promise.resolve(0)
+        : this.getPrioritizedJobCount(queue),
       queue.getDelayedCount(),
       this.getJobSchedulerCount(queue),
     ]);
@@ -1099,15 +1377,68 @@ export default class Queue {
     delayed: number;
     total: number;
   }> {
+    return this.readQueueStats(queueName);
+  }
+
+  private static async readQueueStats(queueName: QueueName): Promise<{
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+    delayed: number;
+    total: number;
+  }> {
     const queue: BullQueue = this.getQueue(queueName);
+
+    if (typeof queue.getJobCounts === "function") {
+      const counts: Record<string, number> = await queue.getJobCounts(
+        "waiting",
+        "prioritized",
+        "active",
+        "completed",
+        "failed",
+        "delayed",
+      );
+
+      const waitingCount: number =
+        (counts["waiting"] || 0) + (counts["prioritized"] || 0);
+      const activeCount: number = counts["active"] || 0;
+      const completedCount: number = counts["completed"] || 0;
+      const failedCount: number = counts["failed"] || 0;
+      const delayedCount: number = counts["delayed"] || 0;
+
+      return {
+        waiting: waitingCount,
+        active: activeCount,
+        completed: completedCount,
+        failed: failedCount,
+        delayed: delayedCount,
+        total:
+          waitingCount +
+          activeCount +
+          completedCount +
+          failedCount +
+          delayedCount,
+      };
+    }
+
     // Jobs waiting with a priority are waiting too (getPrioritizedJobCount).
-    const waitingCount: number =
-      (await queue.getWaitingCount()) +
-      (await this.getPrioritizedJobCount(queue));
-    const activeCount: number = await queue.getActiveCount();
-    const completedCount: number = await queue.getCompletedCount();
-    const failedCount: number = await queue.getFailedCount();
-    const delayedCount: number = await queue.getDelayedCount();
+    const [
+      rawWaitingCount,
+      prioritizedCount,
+      activeCount,
+      completedCount,
+      failedCount,
+      delayedCount,
+    ]: [number, number, number, number, number, number] = await Promise.all([
+      queue.getWaitingCount(),
+      this.getPrioritizedJobCount(queue),
+      queue.getActiveCount(),
+      queue.getCompletedCount(),
+      queue.getFailedCount(),
+      queue.getDelayedCount(),
+    ]);
+    const waitingCount: number = rawWaitingCount + prioritizedCount;
 
     return {
       waiting: waitingCount,

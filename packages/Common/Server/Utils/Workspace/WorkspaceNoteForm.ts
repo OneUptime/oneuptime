@@ -36,6 +36,11 @@ import WorkspaceMemberActions, {
  * "public": that note is saved as a private note too, and the answer says
  * so (getSubmittedNoteType) - the person's words are kept, for the people
  * who can see the record, and nothing reaches anyone else.
+ *
+ * While the project asks for public notes to be approved, the public
+ * option says the note is posted once it is approved (getPublicOption),
+ * and the answer once it is sent says who it waits for
+ * (WorkspaceHeldPublicNote).
  */
 
 // The words of the form, shared by both chats.
@@ -45,7 +50,7 @@ export const WORKSPACE_NOTE_FORM_TEXT: {
   noteTypeLabel: string;
   noteTypePlaceholder: string;
   publicOption: string;
-  privateOption: string;
+  publicOptionWithApproval: string;
   noteLabel: string;
   notePlaceholder: string;
   noteDescription: string;
@@ -57,13 +62,20 @@ export const WORKSPACE_NOTE_FORM_TEXT: {
   noteTypeLabel: "Note Type",
   noteTypePlaceholder: "Select Note Type",
   publicOption: "Public Note (Will be posted on Status Page)",
-  privateOption: "Private Note (Only visible to team members)",
+  publicOptionWithApproval: "Public Note (Posted on Status Page once approved)",
   noteLabel: "Note",
   notePlaceholder: "Note",
   noteDescription: "Please type in plain text or markdown.",
   submit: "Submit",
   cancel: "Cancel",
 };
+
+/*
+ * A scheduled maintenance event, as its form's private option names it:
+ * "the maintenance event", as the Dashboard's private note does, and
+ * short enough for Slack's 75 characters (getPrivateOption).
+ */
+export const SCHEDULED_MAINTENANCE_NOTE_NOUN: string = "maintenance event";
 
 // The form's Note Type values, as the forms send them.
 export enum WorkspaceNoteFormType {
@@ -184,12 +196,41 @@ export default class WorkspaceNoteForm {
   }
 
   /*
+   * The form's private option: who can read a private note - the people
+   * who can see the record it is on, as the private record's line says.
+   * It used to say "Only visible to team members", which read as one of
+   * OneUptime's Teams, or as the team in Microsoft Teams (#7595). Slack
+   * refuses an option longer than 75 characters: "incident episode" and
+   * "maintenance event" fit.
+   */
+  public static getPrivateOption(recordNoun: string): string {
+    return `Private Note (Only people who can see the ${recordNoun} can read it)`;
+  }
+
+  // The private option of an incident's or an incident episode's form.
+  public static getRecordPrivateOption(kind: PrivateRecordKind): string {
+    return WorkspaceNoteForm.getPrivateOption(RECORD_NOUNS[kind]);
+  }
+
+  /*
+   * The form's public option: posted on the status page, or - while the
+   * project asks for public notes to be approved - posted once approved.
+   */
+  public static getPublicOption(isApprovalRequired: boolean): string {
+    return isApprovalRequired
+      ? WORKSPACE_NOTE_FORM_TEXT.publicOptionWithApproval
+      : WORKSPACE_NOTE_FORM_TEXT.publicOption;
+  }
+
+  /*
    * A Slack form's title, and its blocks: the Note Type and the note, or -
    * for a private record - its one line and the note.
    */
   public static getSlackForm(data: {
     kind: PrivateRecordKind;
     isPrivateRecord: boolean;
+    // The project asks for public notes to be approved (getPublicOption).
+    isPublicNoteApprovalRequired?: boolean | undefined;
   }): { title: string; blocks: Array<WorkspaceMessageBlock> } {
     const noteTextArea: WorkspaceTextAreaBlock = {
       _type: "WorkspaceTextAreaBlock",
@@ -220,11 +261,13 @@ export default class WorkspaceNoteForm {
       placeholder: WORKSPACE_NOTE_FORM_TEXT.noteTypePlaceholder,
       options: [
         {
-          label: WORKSPACE_NOTE_FORM_TEXT.publicOption,
+          label: WorkspaceNoteForm.getPublicOption(
+            Boolean(data.isPublicNoteApprovalRequired),
+          ),
           value: WorkspaceNoteFormType.Public,
         },
         {
-          label: WORKSPACE_NOTE_FORM_TEXT.privateOption,
+          label: WorkspaceNoteForm.getRecordPrivateOption(data.kind),
           value: WorkspaceNoteFormType.Private,
         },
       ],

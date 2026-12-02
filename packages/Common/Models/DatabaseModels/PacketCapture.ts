@@ -102,7 +102,9 @@ const DELETE_PERMISSIONS: Array<Permission> = [
 /*
  * Starting a capture and deleting one are recorded. Updates are not: after
  * creation only the probe and the server write to a capture, and those
- * writes go round the hooks.
+ * writes go round the hooks. The two a person asks for are recorded where
+ * they are made: a Stop (PacketCaptureService.requestStop) and a download
+ * of its file (PacketCaptureAPI).
  */
 @EnableAuditLog({
   create: true,
@@ -657,50 +659,4 @@ export default class PacketCapture extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READ_PERMISSIONS,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READ_PERMISSIONS,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

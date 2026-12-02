@@ -5,6 +5,7 @@ import UserWebhookService from "../../../Server/Services/UserWebhookService";
 import AuditLogService from "../../../Server/Services/AuditLogService";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import Encryption from "../../../Server/Utils/Encryption";
+import EncryptedColumnValue from "../../../Server/Utils/Database/EncryptedColumnValue";
 import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSource from "../../../Models/DatabaseModels/DataSource";
@@ -15,6 +16,7 @@ import HashedString from "../../../Types/HashedString";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
+import TableColumnType from "../../../Types/Database/TableColumnType";
 import CryptoJS from "crypto-js";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -497,7 +499,7 @@ describe("the write path unwraps HashedString for every column that is not a has
     );
   });
 
-  test("an unencrypted column (a webhook signing secret) stores the secret itself, not the envelope", async () => {
+  test("a webhook signing secret, encrypted at rest, stores a ciphertext of the secret itself, not of the envelope", async () => {
     const webhookId: ObjectID = ObjectID.generate();
     const existing: UserWebhook = new UserWebhook();
     existing._id = webhookId.toString();
@@ -518,8 +520,49 @@ describe("the write path unwraps HashedString for every column that is not a has
       props: { isRoot: true },
     });
 
-    // HMAC signatures are computed with this value; the envelope was the wrong key.
-    expect(storedSetValue(repository, "secret")).toBe("shared_signing_secret");
+    /*
+     * HMAC signatures are computed with what this decrypts to; the envelope
+     * was the wrong key. The secret is kept encrypted at rest
+     * (UserWebhook.secret is encrypted: true).
+     */
+    await expectCipherTextOf(
+      storedSetValue(repository, "secret"),
+      "shared_signing_secret",
+    );
+  });
+
+  test("an unencrypted column stores the string itself, not the envelope", async () => {
+    /*
+     * Every secret a Password field collects is encrypted at rest now, the
+     * webhook signing secret last. But a request body can carry a
+     * HashedString for any column - JSONFunctions.deserialize makes one of
+     * its JSON wherever it is - and a column that is neither hashed nor
+     * encrypted, the webhook's name here, must still hold the string.
+     */
+    const webhookId: ObjectID = ObjectID.generate();
+    const existing: UserWebhook = new UserWebhook();
+    existing._id = webhookId.toString();
+
+    expect(existing.getEncryptedColumns().columns).not.toContain("name");
+    expect(existing.isHashedStringColumn("name")).toBe(false);
+
+    const repository: StubbedRepository = stubRepository(UserWebhookService);
+    stubSideEffects(UserWebhookService);
+    jest
+      .spyOn(UserWebhookService as any, "_findBy")
+      .mockResolvedValue([existing] as never);
+
+    const requestBody: JSONObject = sendOverTheWire({
+      name: passwordFieldValue("Deploy alerts"),
+    } as unknown as JSONObject);
+
+    await UserWebhookService.updateOneById({
+      id: webhookId,
+      data: JSONFunctions.deserialize(requestBody) as never,
+      props: { isRoot: true },
+    });
+
+    expect(storedSetValue(repository, "name")).toBe("Deploy alerts");
   });
 
   test("every encrypted column in every model stores a plain ciphertext when handed a HashedString", async () => {
@@ -529,6 +572,17 @@ describe("the write path unwraps HashedString for every column that is not a has
       const model: BaseModel = new modelType();
 
       for (const column of model.getEncryptedColumns().columns) {
+        /*
+         * A key presented to OneUptime kept in an id-typed column (#9012)
+         * is written as an id, which no password field writes: an id
+         * column refuses a HashedString before anything reads it.
+         */
+        if (
+          model.getTableColumnMetadata(column).type === TableColumnType.ObjectID
+        ) {
+          continue;
+        }
+
         jest.restoreAllMocks();
 
         const service: DatabaseService<BaseModel> =
@@ -551,9 +605,21 @@ describe("the write path unwraps HashedString for every column that is not a has
           props: { isRoot: true },
         });
 
+        /*
+         * A URL column stores the text its transformer writes for the
+         * value, encrypted (#9013): what a URL column is handed is read
+         * as a URL first, as it is when the column is not encrypted.
+         */
+        const written: string = `secret_for_${column}`;
+        const urlTransformer: ReturnType<
+          typeof EncryptedColumnValue.getPropertyTransformer
+        > = EncryptedColumnValue.getPropertyTransformer(
+          model.getTableColumnMetadata(column),
+        );
+
         await expectCipherTextOf(
           storedSetValue(repository, column),
-          `secret_for_${column}`,
+          urlTransformer ? (urlTransformer.to(written) as string) : written,
         );
 
         encryptedColumnsChecked.push(`${modelType.name}.${column}`);
@@ -567,6 +633,7 @@ describe("the write path unwraps HashedString for every column that is not a has
         "ThreatIntelFeed.basicAuthPassword",
         "DataSource.password",
         "DataSource.apiToken",
+        "UserWebhook.secret",
       ]),
     );
   });

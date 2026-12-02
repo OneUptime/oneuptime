@@ -84,9 +84,10 @@ const PICKER_STRINGS: Array<string> = [
   "Try other words, or start from scratch.",
   "Search all templates",
   "How It Works",
-  "Trigger",
+  // What a screen reader hears around a chip's name: one sentence each (#8076).
+  "Trigger: {{name}}",
   "What you'll need",
-  "Secret",
+  "{{name}}, Secret",
   "Optional",
   "Nothing to fill in.",
 ];
@@ -212,6 +213,9 @@ const NEW_STRINGS: Array<string> = [
   // Who a template pages, asked in the wizard.
   "Pick who this workflow pages. You can change it later on its Page step in the Builder.",
   "Pick who to page.",
+  // A chip's and a setting's words for a screen reader, one sentence each (#8076).
+  "Trigger: {{name}}",
+  "{{name}}, Secret",
 ];
 
 /*
@@ -220,6 +224,7 @@ const NEW_STRINGS: Array<string> = [
  * translate.
  */
 const NON_ENGLISH_LANGUAGES: Array<string> = [
+  "ar",
   "da",
   "de",
   "es",
@@ -255,6 +260,7 @@ const IDENTICAL_TO_ENGLISH: Record<string, Array<string>> = {
    * the label as the Dashboard draws it.
    */
   Trigger: ["da", "it", "nl"],
+  "Trigger: {{name}}": ["da", "it", "nl"],
   // French spells it the same.
   Maintenance: ["fr"],
 };
@@ -377,8 +383,8 @@ const literalArguments: LiteralArgumentsFunction = (
 };
 
 describe("Create a workflow's strings", () => {
-  test("seventeen locales are checked", () => {
-    expect(LOCALE_FILES).toHaveLength(17);
+  test("eighteen locales are checked", () => {
+    expect(LOCALE_FILES).toHaveLength(18);
     expect(LOCALE_FILES).toContain("en.json");
   });
 
@@ -645,6 +651,31 @@ describe("Create a workflow's strings", () => {
         if (file !== "en.json") {
           expect(locale[line]).not.toBe(line);
         }
+      }
+    },
+  );
+
+  /*
+   * The SLOs category (#8447), whose templates turn a feature flag off when
+   * an SLO burns its error budget too fast: named by the menu's own SLOs,
+   * and its line naming the SLO as every language writes it.
+   */
+  test.each(LOCALE_FILES)(
+    "%s carries the SLOs category's name and its line, naming the SLO",
+    (file: string) => {
+      const locale: Record<string, unknown> = readLocale(file);
+      const info: { label: string; description: string } =
+        getWorkflowTemplateCategoryInfo(WorkflowTemplateCategory.Slos);
+
+      expect(info.label).toBe("SLOs");
+      expect(STRINGS).toContain("SLOs");
+      expect({ file, line: locale[info.description] }).toEqual({
+        file,
+        line: expect.stringContaining("SLO"),
+      });
+
+      if (file !== "en.json") {
+        expect(locale[info.description]).not.toBe(info.description);
       }
     },
   );

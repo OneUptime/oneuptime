@@ -2,6 +2,9 @@
 
 An on-call policy pages people in levels. Each escalation rule is one level: who gets paged, and how long to wait for somebody to acknowledge before the next level is paged. A policy's rules are listed, in order, on its **Escalation Rules** page.
 
+> [!TIP]
+> New here? Follow the guide first: [Get Paged by Phone, SMS or Push](/docs/guides/paging).
+
 ```mermaid title="An on-call policy pages level by level until someone acknowledges"
 flowchart TB
     trigger["Incident or alert"] --> level1["Level 1 pages"]
@@ -29,7 +32,7 @@ flowchart TB
 When you create an on-call policy on the **On-Call Policies** page, the form asks for its **Name** and **Who gets paged first?**. The question uses the same picker as **Notify**: on-call schedules, teams and people, as many as you need. Whoever you pick becomes the policy's first escalation rule, **Level 1**, which waits **30 minutes** for an acknowledgement before the next level is paged.
 
 :::steps
-1. Go to **On-Call Duty** > **On-Call Policies** and click **Create On-Call Policy**.
+1. Go to **On-Call** > **On-Call Policies** and click **Create On-Call Policy**.
 2. Enter a **Name**.
 3. Under **Who gets paged first?**, click **Add responder** and pick the on-call schedules, teams and people to page first.
 4. Click **Create On-Call Policy**. The new policy then opens on its **Escalation Rules** page, where you can add more levels.
@@ -42,7 +45,7 @@ When you create an on-call policy on the **On-Call Policies** page, the form ask
 :::steps
 ### Open the policy's escalation rules
 
-Open the on-call policy, choose **Escalation Rules** in its side menu and click **Add Escalation Rule**. The dialog is one short page.
+Open the on-call policy, choose **Escalation Rules** in its side menu and click **Add Escalation Rule**. The dialog is one short page. It says which level of the policy the rule adds.
 
 ### Choose who to notify
 
@@ -58,6 +61,10 @@ Under **Notify**, click **Add responder**, search, and pick as many on-call sche
 ### Set how long to wait
 
 **Escalate after (in minutes)** is how long to wait for an acknowledgement before the next level is paged. It starts at **30 minutes**; change it to whatever suits the level.
+
+![The "Add Escalation Rule" dialog on a policy with one level, with "Paged after (in minutes)" ringed](screen:escalation-rule-paged-after)
+
+A rule added after the first asks **Paged after (in minutes)** instead: how long the level before it waits for an acknowledgement before this one is paged. It starts at that level's wait and is saved as it; the new level itself waits 30 minutes until you add one after it. Someone who may add rules but not change them is asked **Escalate after (in minutes)**, and the dialog says when the new level is paged.
 
 ### Name the rule, if you want to
 
@@ -89,7 +96,7 @@ The summary at the top of the **Escalation Rules** page shows the whole ladder: 
 
 ### How each person is reached
 
-Each person a level pages is reached the way their own on-call rules say: **User Settings** > **On-Call Rules**, with a tab for incidents, incident episodes, alerts and alert episodes, and a card per severity listing which notification method is tried and after how long. A project admin can see and change a member's rules under **Users** > the member > **On-Call Rules**. See [Personal On-Call Rules](/docs/notifications/on-call-rules).
+Each person a level pages is reached the way they set it up in How to Reach Me: **User Settings** > **How to Reach Me**, with a tab for incidents, incident episodes, alerts and alert episodes, and a card per severity listing which notification method is tried and after how long. A Project Admin can see and change a member's rules under **Users** > the member > **How to Reach Me**. See [How to Reach Me](/docs/notifications/on-call-rules).
 
 ```mermaid title="Who a level pages, and how each person is reached"
 flowchart TB
@@ -102,7 +109,7 @@ flowchart TB
     schedule -->|"whoever is on call"| person["Person paged"]
     team -->|"every member"| person
     user -->|directly| person
-    person --> rules["Their On-Call Rules"]
+    person --> rules["Their How to Reach Me"]
     rules --> methods["Their notification methods"]
 ```
 
@@ -162,16 +169,18 @@ A page that is not sent says why in the person's **On-Call Logs** (User Settings
 - the project's balance could not pay for it, and who can add balance;
 - the channel is off in the project, and who can turn it on.
 
-The project's owners are emailed about it once, until the balance is topped up or the channel is on again.
+Project Owners are emailed about it once, until the balance is topped up or the channel is on again.
 
-On OneUptime Cloud each SMS, call, WhatsApp and Telegram message is paid from the project's balance on **Project Settings > Notifications > Notification Settings**: its exact cost comes off the balance when the provider takes it, however many messages go out at once.
+A page that could not reach OneUptime's notification service says `Could not reach the Notification service to send this (ECONNREFUSED).`, with the network error's code in the brackets. A page whose send never finished, for example because a server restarted while sending it, says `Sending did not finish within 15 minutes, so this notification may not have been sent.` If the send finishes after all, its result replaces that message.
+
+On OneUptime Cloud each SMS, call, WhatsApp and Telegram message is paid from the project's balance on **Project Settings > Notifications > Notification Channels**: its exact cost comes off the balance when the provider takes it, however many messages go out at once.
 
 - With **Auto Recharge** on there, the message that finds the balance below its threshold adds the amount Auto Recharge is set to first, charging the project's card; messages that find it low at the same moment charge the card once.
-- If that charge fails (there is no payment method, or the card was declined), Auto Recharge tries the card again an hour later, and **Notification Settings** says so at the top until then. Adding balance by hand, or saving Auto Recharge again, tries at once.
+- If that charge fails (there is no payment method, or the card was declined), Auto Recharge tries the card again an hour later, and **Notification Channels** says so at the top until then. Adding balance by hand, or saving Auto Recharge again, tries at once.
 - Pages keep going out on the balance that is left while Auto Recharge cannot charge the card.
 
 > [!IMPORTANT]
-> SMS, phone calls, WhatsApp and Telegram start off in a new project: on OneUptime Cloud every message is paid from the project's balance, and a self-hosted installation needs a Twilio account, an SMS and call gateway or a Telegram bot set up first. Until a channel is on, nobody in the project can add a method on it. Only a project owner, a **Billing Admin** or someone with the **Manage Billing** permission can turn one on, in the **Notification Channels** card on **Project Settings > Notifications > Notification Settings** — a project admin cannot. Everyone else is told exactly who can, wherever a channel is off: above their own list of methods on it, on their setup checklist, and in the message they get when something needs it.
+> SMS, phone calls, WhatsApp and Telegram start off in a new project: on OneUptime Cloud every message is paid from the project's balance, and a self-hosted installation needs a Twilio account, an SMS and call gateway or a Telegram bot set up first. Until a channel is on, nobody in the project can add a method on it. Only a Project Owner, a **Billing Admin** or someone with the **Manage Billing** permission can turn one on, in the **Notification Channels** card on **Project Settings > Notifications > Notification Channels** — a Project Admin cannot. Everyone else is told exactly who can, wherever a channel is off: above their own list of methods on it, on their setup checklist, and in the message they get when something needs it.
 
 ## Escalating to the next person in the rotation
 
@@ -185,7 +194,7 @@ A level can page the next person in an on-call schedule's rotation: the person a
 
 :::steps
 1. Make sure the policy's first level, **Level 1**, notifies the on-call schedule.
-2. Click **Add Escalation Rule**, then **Add responder**, and pick the same schedule under **Next in rotation**. Set **Escalate after (in minutes)** and click **Create Rule**.
+2. Click **Add Escalation Rule**, then **Add responder**, and pick the same schedule under **Next in rotation**. Set **Paged after (in minutes)** and click **Create Rule**.
 3. Add one more level for the team or the manager who should hear next.
 :::
 
@@ -258,6 +267,7 @@ Escalation rules are the `/api/on-call-duty-policy-escalation-rule` resource; th
 - `escalateAfterInMinutes` has no default outside the dashboard. A rule created without it does not wait: the next level is paged as soon as this one has run. Set it explicitly — 30 is what the dashboard suggests.
 - A rule created with `onCallSchedules`, `teams` or `users` (lists of ids) in its `miscDataProps` gets those responders, which is how the dashboard's **Notify** picker sends them. A rule created without them pages nobody until you add responders through the resources above.
 - A rule created with `nextInRotationSchedules` (a list of schedule ids) in its `miscDataProps` pages the next person in each of those schedules' rotations. On the `-schedule` resource, a row with `pageNextInRotation` set to `true` does the same; it is set when the row is created.
+- A rule pages each person, team and schedule once, and a schedule once for each way it pages it. Adding one that the rule pages already, through the resources above or Terraform, is refused with an error that names it and the rule, and nothing changes. An id named twice in a list in `miscDataProps` is added once.
 - Renaming rules that are named after their level happens when you move or delete rules in the dashboard. Changing `order` through the API or Terraform changes only the order.
 - Creating an on-call policy at `/api/on-call-duty-policy` with `onCallSchedules`, `teams` or `users` (lists of ids) in its `miscDataProps` gives it its first escalation rule, as the dashboard does: **Level 1**, paging them, with an `escalateAfterInMinutes` of 30. Every id must belong to the project and the caller must be allowed to create escalation rules, or the policy is not created. A policy created without them has no rules, as before; Terraform's policy resource does not send them.
 

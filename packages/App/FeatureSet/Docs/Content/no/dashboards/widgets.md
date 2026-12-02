@@ -4,7 +4,7 @@ En widget er én flis på et dashbord. Denne siden går gjennom hver widget i ka
 
 :::cards
 - [Hvilken widget bør jeg bruke?](#hvilken-widget-bør-jeg-bruke): Velg ut fra spørsmålet flisen svarer på.
-- [Diagrammer og tall](#diagrammer-og-tall): Diagram, Verdi, Måler og Tabell, fra en metrikkspørring.
+- [Diagrammer og tall](#diagrammer-og-tall): Diagram, Verdi, Måler og Tabell, fra en målingsspørring.
 - [Logger, spor og sikkerhet](#logger-spor-og-sikkerhet): Volumdiagrammer, sanntidsstrømmer og lister.
 - [Sortere lister og tabeller](#sortere-lister-og-tabeller): Sorter etter en kolonne, og velg rekkefølgen alle ser.
 - [Når en widget ikke kan vises](#når-en-widget-ikke-kan-vises): Hva en ødelagt widget viser, og hvordan du fikser den.
@@ -16,16 +16,18 @@ Start med spørsmålet flisen skal svare på:
 
 | Spørsmålet | Widgeten |
 | --- | --- |
-| Hvordan har en metrikk endret seg over tid? | **Diagram** |
+| Hvordan har en måling endret seg over tid? | **Diagram** |
 | Hvor mange logger, av hvilken alvorlighet, over tid? | **Loggdiagram** |
 | Hvor raske er forespørslene, og hvor mange feiler, over tid? | **Spordiagram** |
 | Hva er ett bestemt tall akkurat nå? | **Verdi**, eller **Måler** når det har et kjent område |
 | Hvilke verter, tjenester eller endepunkter skiller seg ut? | **Tabell** eller **Sportabell** |
 | Hva skjer akkurat nå? | **Loggstrøm**, **Sporliste**, **Hendelsesliste** eller **Varselliste** |
-| Er alle nettstedene våre oppe? | **Overvåkingsliste** |
+| Er alle nettstedene våre oppe? | **Monitorliste** |
 | Holder vi påliteligheten vi har lovet? | **SLO** eller **SLO-liste** |
+| Kommer folk gjennom en flyt, og kommer de tilbake? | **Trakt** eller **Brukerlojalitet** |
 | Hvilken tilstand er klyngene og vertene våre i? | En widget fra gruppen Infrastruktur |
 | Hvor i verden er nettverket vårt, og hva er nede? | **Nettverkskart** |
+| Hva koster skyene våre, og hvilket team bruker pengene? | **Skykostnad** |
 | En overskrift, et notat, klokka på et annet kontor? | **Tekst** eller **Klokke** |
 | Data som ligger utenfor OneUptime? | En widget fra gruppen Eksterne datakilder |
 | Noe ingen widget dekker? | **HTML**, når du er sikker på at ingen annen widget gjør det |
@@ -44,33 +46,37 @@ De fleste dashbord blander noen få: et diagram øverst, en verdi eller to ved s
 
 ## Diagrammer og tall
 
-Disse fire widgetene leser en metrikkspørring, bygget slik metrikkutforskeren bygger en: velg en metrikk og en aggregering, legg til attributtfiltre, og grupper etter et attributt for å få én serie per verdi.
+Disse fire widgetene leser en målingsspørring, bygget slik målingsutforskeren bygger en: velg en måling og en aggregering, legg til attributtfiltre, og grupper etter et attributt for å få én serie per verdi.
 
 ### Diagram
 
-En tidsserie med én eller flere metrikkspørringer over dashbordets tidsintervall. **Chart Type** tegner den som et linje-, stolpe-, areal-, stablet areal- eller kakediagram. **Additional Queries** legger flere metrikker på de samme aksene, og **Formulas** kombinerer dem med `+`, `-`, `*`, `/`, `%`, `^` og parenteser, som i `(1 - a) * 100`. Hver spørrings visningsinnstillinger legger til en forklaring og en enhet, en farge, varsel- og kritiske linjer og en rate per sekund for tellere som bare vokser.
+En tidsserie med én eller flere målingsspørringer over dashbordets tidsintervall. **Diagramtype** tegner den som et linje-, stolpe-, areal-, stablet areal- eller kakediagram. **Legg til spørring** legger til enda en målingsspørring, og **Legg til formel** en formel som kombinerer dem med `+`, `-`, `*`, `/`, `%`, `^` og parenteser, som i `(1 - a) * 100`. Hver spørrings **Visningsinnstillinger** legger til en forklaring og en enhet, en farge, varsel- og kritiske linjer og en rate per sekund for tellere som bare vokser.
+
+Hver spørring tegner sitt eget diagram, under hverandre i widgeten. For å tegne en spørring i diagrammet til spørringen før den i stedet, som flere linjer på de samme aksene, slår du på **Legg over forrige spørring** i dens **Visningsinnstillinger**: for eksempel `mem_used` og `mem_total` i ett diagram. Alle spørringer etter den første har bryteren, og hver spørring som har den på, kommer i samme diagram, så tre eller flere spørringer kan dele ett. Slå den av for å gi spørringen sitt eget diagram igjen.
+
+Et overlagt diagram tar tittelen, diagramtypen og den venstre verdiaksen fra sin første spørring, så en spørring i det leses i den spørringens enhet der det går an. En spørring i en annen enhet av samme slag tegnes i diagrammets enhet, som megabyte i et diagram i gigabyte, eller sekunder i et diagram i millisekunder. En spørring i en enhet av et annet slag, som byte i et diagram i prosent, tegnes mot en ekstra verdiakse på høyre side av diagrammet, i sin egen enhet, og bryteren sier det. Forklaringen under diagrammet nevner hver akses enhet og aksen hver serie tegnes mot. Bare et tredje slag enhet passer på ingen av aksene: den tegnes på sin egen skala, uten akse, og både diagrammet og bryteren sier det. Les verdiene i forklaringen og verktøytipset, eller gi en slik spørring sitt eget diagram for å lese den mot en akse.
 
 Bruk den når formen på linjen forteller historien: ventetid, feil, gjennomstrømning eller kødybde.
 
 ### Verdi
 
-Ett stort tall med en sparkline: spørringens verdi over hele tidsintervallet, summert for en sum eller en telling, den høyeste for et maksimum, den laveste for et minimum og ellers gjennomsnittet. En pil sammenligner den andre halvdelen av intervallet med den første, hver halvdel regnet ut på samme måte, farget etter **Trend Direction**: om en høyere verdi er bedre eller verre, eller lest ut fra metrikkens navn. Pek på pilen for å se verdien for hver halvdel, og på sparklinen for å lese verdien og tidspunktet for et punkt. **Warning Threshold** gjør bakgrunnen gul og **Critical Threshold** rød når verdien når dem.
+Ett stort tall med en sparkline: spørringens verdi over hele tidsintervallet, summert for en sum eller en telling, den høyeste for et maksimum, den laveste for et minimum og ellers gjennomsnittet. En pil sammenligner den andre halvdelen av intervallet med den første, hver halvdel regnet ut på samme måte, farget etter **Trendretning**: om en høyere verdi er bedre eller verre, eller lest ut fra målingens navn. Pek på pilen for å se verdien for hver halvdel, og på sparklinen for å lese verdien og tidspunktet for et punkt. **Varselsterskel** gjør bakgrunnen gul og **Kritisk terskel** rød når verdien når dem.
 
 Bruk den når ett tall svarer på spørsmålet: feilraten, P95-ventetiden eller antall forespørsler betjent i dag.
 
 ### Måler
 
-En skive mellom et minimum og et maksimum, 0 og 100 med mindre du angir dem, med en gul sone fra **Warning Threshold** og en rød sone fra **Critical Threshold**.
+En skive mellom et minimum og et maksimum, 0 og 100 med mindre du angir dem, med en gul sone fra **Varselsterskel** og en rød sone fra **Kritisk terskel**.
 
 Bruk den når verdien lever i et kjent område: CPU- eller diskbruk i prosent, eller kapasiteten til en kø.
 
 ### Tabell
 
-Metrikkverdier som rader. **Group By Attributes** gir én rad per verdi, for eksempel én per `host.name`; uten den er hver rad en tidsbolk. **Metrics & Columns** angir kolonnene: metrikker og formler over dem, som tilgjengelighet i prosent. Når du grupperer, gjør **Reduce across time** hver rads serie om til én verdi: den siste verdien, gjennomsnittet, summen, minimum eller maksimum.
+Målingsverdier som rader. **Grupper etter attributter** gir én rad per verdi, for eksempel én per `host.name`; uten den er hver rad en tidsbolk. **Målinger og kolonner** angir kolonnene: målinger og formler over dem, som tilgjengelighet i prosent. Når du grupperer, gjør **Slå sammen over tid** hver rads serie om til én verdi: den siste verdien, gjennomsnittet, summen, minimum eller maksimum.
 
 Slå på **Farg etter terskler** i en kolonne for å farge verdiene: En verdi som når **Advarselsterskel**, blir ravgul med en trekant, og en som når **Kritisk terskel**, blir rød og fet med en sirkel. En prosentkolonne starter på 80 og 90. For en kolonne der lave verdier er problemet, som ledig diskplass, velger du **Lavere er verre** under **Retning**.
 
-Terskler leser tallet tabellen viser, så en utnyttelsesmetrikk som sendes som en brøkdel av 1, som `system.cpu.utilization`, vises og sammenlignes som prosent. Under **Terskelfarger** fyller **Farget bakgrunn** hele cellen i stedet for å farge tallet.
+Terskler leser tallet tabellen viser, så en utnyttelsesmåling som sendes som en brøkdel av 1, som `system.cpu.utilization`, vises og sammenlignes som prosent. Under **Terskelfarger** fyller **Farget bakgrunn** hele cellen i stedet for å farge tallet.
 
 Bruk den til en oppdeling i stedet for en trend: de mest støyende vertene, feilene per tjeneste, forespørslene per endepunkt.
 
@@ -119,11 +125,11 @@ Widgeten lastes inn på nytt hver gang dashbordet oppdateres, så en widget som 
 
 #### Tillatelser
 
-**Run JavaScript** (på som standard) kjører skriptet ditt. Slå den av for bare å gjengi markering og stiler: skriptet utelates da helt fra widgeten i stedet for bare å bli blokkert.
+**Kjør JavaScript** (på som standard) kjører skriptet ditt. Slå den av for bare å gjengi markering og stiler: skriptet utelates da helt fra widgeten i stedet for bare å bli blokkert.
 
-**Open links in a new tab** (på som standard) lar lenker og `window.open` åpne en nettleserfane. Lenker åpnes alltid i en ny fane; widgeten kan aldri få selve dashbordet til å navigere.
+**Åpne lenker i en ny fane** (på som standard) lar lenker og `window.open` åpne en nettleserfane. Lenker åpnes alltid i en ny fane; widgeten kan aldri få selve dashbordet til å navigere.
 
-**Allow forms to submit** (av som standard) lar et `<form>` inne i widgeten sendes.
+**Tillat innsending av skjemaer** (av som standard) lar et `<form>` inne i widgeten sendes.
 
 Den som kan redigere dashbordet, bestemmer hva denne widgeten kjører, og alle som ser dashbordet, kjører det: på et offentlig dashbord gjelder det også anonyme besøkende. Behandle redigeringstilgang til et dashbord med en HTML-widget slik du ville behandlet tilgang til all annen kode du leverer.
 
@@ -133,7 +139,7 @@ Den som kan redigere dashbordet, bestemmer hva denne widgeten kjører, og alle s
 | --- | --- | --- |
 | **Loggdiagram** | Loggvolum over tid, én serie per alvorlighet, som stolper, linjer eller arealer. | Alvorligheter, tekst innholdet inneholder, attributtfiltre. |
 | **Loggstrøm** | De nyeste logglinjene som samsvarer med et filter. | Alvorlighet, tekst innholdet inneholder, attributtfiltre som `@service.name:checkout`, hvor mange rader. |
-| **Spordiagram** | Antall forespørsler, antall feil eller responstid (gjennomsnitt, minimum, maksimum, P50 til P99) over tid. | Metrikken, hvilke spenn som telles, og et attributt seriene deles opp etter. |
+| **Spordiagram** | Antall forespørsler, antall feil eller responstid (gjennomsnitt, minimum, maksimum, P50 til P99) over tid. | Målingen, hvilke spenn som telles, og et attributt seriene deles opp etter. |
 | **Sporliste** | De nyeste sporene, med varighet og status. | Status, hvor mange rader. |
 | **Sportabell** | De største spennavnene, statusene eller attributtverdiene etter antall forespørsler, med median, gjennomsnittlig, minste og største responstid. | Hva radene grupperes etter, og hvilke spenn som telles. |
 | **Sikkerhetshendelser** | De nyeste sikkerhetshendelsene, med alvorlighet, hendelsesklasse og vert. | Alvorligheter, hendelsesklasser, tekst meldingen inneholder. |
@@ -141,13 +147,13 @@ Den som kan redigere dashbordet, bestemmer hva denne widgeten kjører, og alle s
 
 Sporwidgetene teller bare rotspenn, slik sporutforskeren gjør, med mindre du tar med underordnede spenn i innstillingene deres. Et vanlig mønster er et ventetidsdiagram øverst med en liste over trege spor under.
 
-## Hendelser, varsler og overvåkinger
+## Hendelser, varsler og monitorer
 
 | Widget | Hva den viser | Filtre |
 | --- | --- | --- |
-| **Hendelsesliste** | Hendelser med tilstand og alvorlighet. | Uløste, bekreftede eller løste; alvorlighet, tilstand, overvåkinger og etiketter. |
-| **Varselliste** | Varsler med tilstand og alvorlighet. | Uløste, bekreftede eller løste; alvorlighet, tilstand, overvåkinger og etiketter. |
-| **Overvåkingsliste** | Overvåkinger med nåværende status. | I drift eller ikke, status, overvåkingstype og etiketter, eller en **Etikettvariabel** som seerne velger i verktøylinjen. |
+| **Hendelsesliste** | Hendelser med tilstand og alvorlighet. | Uløste, bekreftede eller løste; alvorlighet, tilstand, monitorer og etiketter. |
+| **Varselliste** | Varsler med tilstand og alvorlighet. | Uløste, bekreftede eller løste; alvorlighet, tilstand, monitorer og etiketter. |
+| **Monitorliste** | Monitorer med nåværende status. | I drift eller ikke, status, monitortype og etiketter, eller en **Etikettvariabel** som seerne velger i verktøylinjen. |
 
 Som de fleste listewidgets kan disse tre tegne en bikube av celler farget etter status i stedet for en tabell: velg det under **Visningsmodus**. De viser den nåværende tilstanden, uansett dashbordets tidsintervall.
 
@@ -159,16 +165,25 @@ Ett tjenestenivåmål (SLO), tegnet enten som ett tall eller som en linje over t
 
 **Innstillinger**: hvilket SLO, eller SLO-et som er valgt i en dashbordvariabel; hvilket av de tre tallene (SLI, Error Budget Remaining eller Burn Rate); visning som Tile eller Diagram; og en valgfri tittel.
 
-- **Tile** viser det nåværende tallet, pluss en andre linje der det finnes en: målet under SLI-et, gjenstående minutter under feilbudsjettet. En statusetikett farger det hele.
+- **Flis** viser det nåværende tallet, pluss en andre linje der det finnes en: målet under SLI-et, gjenstående minutter under feilbudsjettet. En statusetikett farger det hele.
 - **Diagram** tegner det samme tallet over dashbordets tidsintervall, med målet markert som en stiplet linje på SLI-serien. Historikken skrives med noen minutters mellomrom av evalueringsworkeren, så et helt nytt SLO vises som et tomt diagram til det er evaluert første gang.
 
 Bruk den når dashbordet svarer på "holder vi det vi har lovet?" heller enn "hva skjer akkurat nå?".
 
-SLO-widgeten fungerer på [offentlige dashbord](/docs/dashboards/sharing). Det som publiseres, er SLO-ets nøkkeltall (navn, mål, nåværende SLI, gjenstående feilbudsjett, burn rate og status), uansett hvilket av dem widgeten tegner. Definisjonen forblir privat: overvåkingene det følger med på, etikettene, beskrivelsen, spørringen og evalueringsplanen sendes aldri til en offentlig seer. En Tile-widget publiserer bare disse nåværende tallene; en Diagram-widget publiserer også historikken til den ene serien den tegner, og ingenting annet.
+SLO-widgeten fungerer på [offentlige dashbord](/docs/dashboards/sharing). Det som publiseres, er SLO-ets nøkkeltall (navn, mål, nåværende SLI, gjenstående feilbudsjett, burn rate og status), uansett hvilket av dem widgeten tegner. Definisjonen forblir privat: monitorene det følger med på, etikettene, beskrivelsen, spørringen og evalueringsplanen sendes aldri til en offentlig seer. En Tile-widget publiserer bare disse nåværende tallene; en Diagram-widget publiserer også historikken til den ene serien den tegner, og ingenting annet.
 
 ### SLO List
 
-Hvert SLO med status, SLI, feilbudsjett og burn rate, med minst gjenstående budsjett først. Filtrer den etter status eller etiketter, eller med en **Etikettvariabel** som seerne velger i verktøylinjen. [SLO-metrikker og -dashbord](/docs/slo/metrics) viser begge SLO-widgetene i bruk.
+Hvert SLO med status, SLI, feilbudsjett og burn rate, med minst gjenstående budsjett først. Filtrer den etter status eller etiketter, eller med en **Etikettvariabel** som seerne velger i verktøylinjen. [SLO-målinger og -dashbord](/docs/slo/metrics) viser begge SLO-widgetene i bruk.
+
+## Produktanalyse
+
+| Widget | Hva den viser |
+| --- | --- |
+| **Trakt** | En trakt lagret på siden **Trakter** i en RUM-applikasjon: av personene som utførte det første trinnet i dashbordets tidsintervall, hvor mange som gikk videre til hvert neste trinn. |
+| **Brukerlojalitet** | En lojalitetstabell lagret på siden **Brukerlojalitet**: personer gruppert etter når de første gang utførte starthendelsen, og andelen av hver gruppe som kom tilbake i hver periode etter, med **Alle kohorter** over dem. |
+
+Lagre trakten eller lojalitetstabellen på siden dens først (se [Lagrede trakter og lojalitetstabeller](/docs/rum/product-analytics#lagrede-trakter-og-lojalitetstabeller)), og velg den så i widgetens innstillinger. Widgeten bruker navnet som tittel med mindre du gir den en, og leser den på nytt ved hver oppdatering, så en endring som lagres på siden, vises på dashbordet. **Åpne i Trakter** eller **Åpne i Brukerlojalitet** åpner den på siden dens, i dashbordets tidsintervall. Å se den krever det samme som å se siden. Et offentlig dashbord viser bare tittelen: tallene teller applikasjonens sluttbrukere. Er widgeten for smal for alle periodene i tabellen, viser den de første som får plass, og sier under tabellen hvor mange flere det er; også den linjen åpner tabellen på siden dens.
 
 ## Infrastruktur
 
@@ -176,21 +191,23 @@ Hver av disse widgetene viser ressursene som en agent eller en collector rapport
 
 | Gruppe | Widgets | Fylles av |
 | --- | --- | --- |
-| **Verter** | **Verter**, med tilkoblingsstatus, OS, CPU og minne | Enhver OpenTelemetry-collector som sender `host.name` |
+| **Verter** | **Verter**, med tilkoblingsstatus, OS, CPU og minne | Innsamleren på hver vert: se [Hva som teller som en vert](/docs/telemetry/hosts#hva-som-teller-som-en-vert) |
 | **Kubernetes** | **Pods**, **Noder**, **Navnerom**, **Distribusjoner**, **StatefulSets**, **DaemonSets**, **Jobber**, **CronJobs** | [Kubernetes-agent](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Verter**, **Containere**, **Bilder**, **Nettverk**, **Volumer** | Docker-agenten |
 | **Docker Swarm** | **Noder**, **Tjenester** | Docker Swarm-agenten |
 | **Podman** | **Verter**, **Containere**, **Bilder**, **Nettverk**, **Volumer** | Podman-agenten |
 | **Proxmox** | **Noder**, **Gjester** | Proxmox-agenten |
 | **VMware** | **Verter**, **Virtuelle maskiner** | VMware-agenten, eller et vCenter du kobler til |
+| **XCP-ng** | **Verter**, **VM-er** | XCP-ng-agenten |
 | **Ceph** | **OSD-er**, som en vegg farget etter tilstand, og **Pools** | Ceph-agenten |
-| **Lagringsarrayer** | **Volumer**, og **Maskinvare** som en vegg farget etter status | Storage Array-agenten |
+| **Lagringsarrayer** | **Volumer**, og **Maskinvare** som en vegg farget etter status | Lagringsarray-agenten |
+| **Skykostnader** | **Skykostnad**, en sum, en oppdeling eller en trend for forbruket | Kostnadene [skykontoene](/docs/telemetry/cloud-accounts) dine rapporterer |
 
-Bruk dem til én side som blander tilstanden til infrastrukturen din med telemetrien fra arbeidslastene som kjører på den.
+Bruk dem til én side som blander tilstanden til infrastrukturen din med telemetrien fra arbeidslastene som kjører på den. Widgeten Skykostnad er ingen liste: se [Skykostnader](#skykostnader).
 
 ### Network Map
 
-Nettverkslokasjonene dine tegnet på verdenskartet, hver festet på sin egen breddegrad og lengdegrad og farget etter overvåkingsstatusen som er samlet på den. Lokasjoner nær hverandre deler en markør med antallet skrevet inni; en markør som står for nøyaktig én lokasjon, åpner den lokasjonen når du klikker på den.
+Nettverkslokasjonene dine tegnet på verdenskartet, hver festet på sin egen breddegrad og lengdegrad og farget etter monitorstatusen som er samlet på den. Lokasjoner nær hverandre deler en markør med antallet skrevet inni; en markør som står for nøyaktig én lokasjon, åpner den lokasjonen når du klikker på den.
 
 Kartet rammer seg selv inn rundt lokasjonene det tegnet: et nettverk innenfor ett land fyller rammen med det landet, og ett spredt over kontinenter åpnes på hele verden. Det finnes ingen kontroller for å zoome eller panorere: en dashbordflis er et bilde, og siden Network Map under Network er der du går gjennom hierarkiet.
 
@@ -199,6 +216,19 @@ Over kartet står det hvor mange lokasjoner som er nede, fordi en rød prikk på
 **Innstillinger**: tittel, kart- eller listevisning, høyeste antall tegnede lokasjoner, om lokasjonsnavn skal skrives, og filtre etter lokasjonstype og etter status. Lokasjonsnavn forsvinner automatisk når kartet blir for fullt til at de kan leses; verktøytipset navngir fortsatt hver markør.
 
 En lokasjon vises bare hvis den har koordinater. Legg til breddegrad og lengdegrad på lokasjonen (eller importer dem fra en CSV) for å feste den.
+
+## Skykostnader
+
+### Skykostnad
+
+Hva skyene dine koster, ved siden av tjenestene som bruker pengene, for dashbordets tidsrom. Den leser de samme tallene som **Sky → Forbruk → Kostnader** og siden til en kostnadsgruppe, for de samme dagene.
+
+- **Dekker**: alle kontoer, én **Konto**, en **Kostnadsgruppe** eller en **Kostnadsvisning**. Velg kontoen, gruppen eller visningen i innstillingen under.
+- **Vis**: en sum mot perioden før, en oppdeling av de største delene eller en trend for hver dags forbruk.
+- **Del opp etter**: tjenester, regioner, kontoer eller ressurser. Oppdelingen av en kostnadsvisning viser gruppene og det ingen gruppe tar.
+- **Kostnadsgrunnlag**: fakturert, amortisert eller netto. Tomt er det prosjektets, som Kostnader åpner med.
+
+Tallene er i valutaen de fleste av kontoene dine faktureres i. Å se den krever det samme som å se Kostnader: hver leser ser det de kan lese. Et offentlig dashbord viser bare tittelen. Se [Skykostnader og besparelser](/docs/telemetry/cloud-costs#rapporter-og-eksporter) for rapporter og eksporter av de samme tallene.
 
 ## Eksterne datakilder
 
@@ -235,8 +265,8 @@ Gjennom API-et og Terraform er rekkefølgen widgetens `arguments.sort`: en kolon
 
 Et [offentlig dashbord](/docs/dashboards/sharing) tegner de fleste widgets for de besøkende, og hver viser bare det den er satt opp til å vise. Noen få kan ikke vises uten en pålogget økt:
 
-- **Loggdiagram**, **Spordiagram**, **Sportabell**, **Sikkerhetshendelser** og **Flyt av sikkerhetshendelser** sier på sin plass at de ikke er tilgjengelige på offentlige dashbord.
-- Widgetene fra Eksterne datakilder utelates helt fra et offentlig dashbord, fordi innstillingene deres er selve spørringen.
+- **Loggdiagram**, **Spordiagram**, **Sportabell**, **Sikkerhetshendelser**, **Flyt av sikkerhetshendelser**, **Trakt**, **Brukerlojalitet** og **Skykostnad** sier på sin plass at de ikke er tilgjengelige på offentlige dashbord.
+- Widgetene fra Eksterne datakilder viser dataene sine når de leser **Målingene i dette prosjektet (PromQL)**, aldri spørringene sine. En widget med en ekstern datakilde utelates helt fra et offentlig dashbord.
 
 ## Når en widget ikke kan vises
 

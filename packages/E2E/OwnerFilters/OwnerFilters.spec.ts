@@ -9,7 +9,9 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs";
 import path from "path";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { pickDropdownOption } from "../SuiteHelpers/Dropdowns";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * "I can't filter by Owner/team on /on-call-duty/schedules." - the
@@ -254,6 +256,13 @@ async function pick(page: Page, label: string, option: string): Promise<void> {
   await offered(popover).filter({ hasText: option }).click();
 }
 
+const OPERATOR_WORDS: Record<string, string> = {
+  is: "is",
+  is_not: "is not",
+  is_empty: "is empty",
+  is_not_empty: "is not empty",
+};
+
 async function setOperator(
   page: Page,
   label: string,
@@ -261,7 +270,12 @@ async function setOperator(
 ): Promise<void> {
   const popover: Locator = await openChip(page, label);
 
-  await popover.getByRole("combobox").selectOption(operator);
+  // The operator is the shared Dropdown; its options are its words.
+  await pickDropdownOption(
+    page,
+    popover.getByRole("combobox"),
+    OPERATOR_WORDS[operator]!,
+  );
 }
 
 // Close a chip's popover by clicking away from it.
@@ -318,20 +332,14 @@ async function headerButtons(
     name: names.create,
   });
 
-  return {
-    card: await boxOf(
-      header.locator("xpath=ancestor::*[@data-testid='card'][1]"),
-    ),
-    savedViews: await boxOf(
-      header.getByText(names.savedViews).locator("xpath=.."),
-    ),
-    create: await boxOf(createButton),
-    more: await boxOf(
-      header
-        .locator('[data-testid="model-table-header-toolbar"] button')
-        .last(),
-    ),
-  };
+  const [card, savedViews, create, more] = (await boxesInOneFrame([
+    header.locator("xpath=ancestor::*[@data-testid='card'][1]"),
+    header.getByText(names.savedViews).locator("xpath=.."),
+    createButton,
+    header.locator('[data-testid="model-table-header-toolbar"] button').last(),
+  ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+
+  return { card, savedViews, create, more };
 }
 
 test.describe("On-Call Schedules, filtered by its owners", () => {
@@ -978,3 +986,17 @@ async function fillOf(locator: Locator): Promise<string> {
     return `${style.backgroundImage} ${style.backgroundColor}`;
   });
 }
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return language === "en" ? PAGE_PATH : `${PAGE_PATH}?lang=${language}`;
+  },
+});

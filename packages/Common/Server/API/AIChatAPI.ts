@@ -28,10 +28,22 @@ import AIChatPermissionMode, {
   AIChatPermissionModeHelper,
 } from "../../Types/AI/AIChatPermissionMode";
 import {
+  AIChatTestPageOffer,
+  AIChatTestPageSent,
   AIChatToolAction,
   AIChatToolActionStatus,
+  AIChatWidget,
 } from "../../Types/AI/AIChatTypes";
+import {
+  getAnswerTestPageOffer,
+  isTestPageOfOffer,
+  withAnswerTestPageSent,
+} from "../../Types/AI/AIChatTestPage";
+import { OnCallTestPageResult } from "../../Types/OnCallDutyPolicy/OnCallTestPage";
+import OnCallTestPageService from "../Services/OnCallTestPageService";
 import { JSONArray, JSONObject } from "../../Types/JSON";
+import { readRequestedReaderLanguage } from "../../Types/ReaderLanguage";
+import AggregationIntervalUtil from "../../Types/BaseDatabase/AggregationIntervalUtil";
 import AIRunStatus from "../../Types/AI/AIRunStatus";
 import AIRunType from "../../Types/AI/AIRunType";
 import AIConversation from "../../Models/DatabaseModels/AIConversation";
@@ -55,6 +67,15 @@ import ChatRunCancellation, {
   ChatRunCancellationResult,
 } from "../Utils/AI/Chat/ChatRunCancellation";
 import logger from "../Utils/Logger";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
+import ProductKey from "../../Types/Product/ProductKey";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductFeedbackService from "../Services/ProductFeedbackService";
+import Permission from "../../Types/Permission";
+import {
+  ASK_AI_RATINGS_ROUTE,
+  AskAiProjectRatings,
+} from "../../Types/AI/AskAiRatings";
 
 const MAX_USER_MESSAGE_LENGTH: number = 8000;
 const MAX_CONCURRENT_RUNS_PER_PROJECT: number = 3;
@@ -89,6 +110,12 @@ router.post(
       const projectId: ObjectID =
         CommonAPI.assertAuthenticatedProjectMember(props);
       const userId: ObjectID = props.userId!;
+
+      /*
+       * Ask AI (the products menu's Chat) switched off on this server
+       * (#6815): no new turn, and the answer says who can switch it on.
+       */
+      await ServerProducts.assertProductIsOn(ProductKey.AIChat);
 
       const content: string = (req.body["content"] as string) || "";
 
@@ -134,7 +161,7 @@ router.post(
 
         if (!isAccessible) {
           throw new BadDataException(
-            "The selected AI provider is not available for this project.",
+            "The selected LLM provider is not available for this project.",
           );
         }
       }
@@ -464,6 +491,22 @@ router.post(
          * through its AI agents, for the person asking (issue #5259).
          */
         offersPageInfrastructure: true,
+        /*
+         * The project's external MCP servers, on every page, for the
+         * person asking: their tools that only read at once, any other
+         * once the person approves the call (issue #10879).
+         */
+        offersExternalMcpServers: true,
+        // The language the asker reads the Dashboard in (#7247).
+        language: readRequestedReaderLanguage(req.body["language"]),
+        /*
+         * The asker's time zone: a chart over days cuts them at their
+         * midnight (#7922). A hint like the page context - one the list
+         * does not name is dropped, never an error.
+         */
+        timezone: AggregationIntervalUtil.readRequestedTimezone(
+          req.body["timezone"],
+        ),
       }).catch((error: Error) => {
         logger.error(`AI chat turn crashed: ${error.message}`);
       });
@@ -522,7 +565,7 @@ router.post(
         databaseProps: props,
         allowedPermissions: new LlmProvider().getReadPermissions(),
         errorMessage:
-          "You do not have permission to read this project's AI providers.",
+          "You do not have permission to read this project's LLM providers.",
       });
 
       const [providers, defaultProvider, project]: [
@@ -582,6 +625,7 @@ router.post(
 router.post(
   "/ai-chat/respond-to-approval",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -732,6 +776,20 @@ router.post(
           props: props,
           // The paused turn's command tools, built again for its subject.
           offersPageInfrastructure: true,
+          /*
+           * And its MCP servers' tools, built again for whoever approves:
+           * an approved call of one is sent with their permissions.
+           */
+          offersExternalMcpServers: true,
+          /*
+           * The language the approver reads the Dashboard in: what an
+           * approved setup action writes into the records it makes (#7247).
+           */
+          language: readRequestedReaderLanguage(req.body["language"]),
+          // The approver's time zone, for the charts the turn goes on to draw.
+          timezone: AggregationIntervalUtil.readRequestedTimezone(
+            req.body["timezone"],
+          ),
         },
         decisions,
       ).catch((error: Error) => {
@@ -764,6 +822,7 @@ router.post(
 router.post(
   "/ai-chat/cancel-run",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -841,6 +900,7 @@ router.post(
 router.post(
   "/ai-chat/message-feedback",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -942,6 +1002,199 @@ router.post(
         messageId: messageId.toString(),
         feedback: feedback,
       });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+// An id from a request's body, when it is one.
+function readBodyObjectId(body: JSONObject, name: string): ObjectID | null {
+  const value: unknown = body[name];
+
+  return typeof value === "string" && ObjectID.isValidUUID(value)
+    ? new ObjectID(value)
+    : null;
+}
+
+/*
+ * Records a test page sent from an answer's offer on that answer (#7249):
+ * the line under it then says what became of it after a reload and on
+ * another device, and the model reads it in the next turn
+ * (ChatTestPageNotes). Ownership as message-feedback's: the message and
+ * its conversation resolve under the person's props, and only an
+ * assistant's answer that offers a test page takes one. The run must be
+ * one the person may read (OnCallTestPageService.getResult's own check),
+ * of the test page the answer offers: its policy's, or one to themselves.
+ * A later test page from the same answer takes the earlier one's place.
+ */
+router.post(
+  "/ai-chat/message-test-page",
+  UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      // Membership, not just a session - see the note on send-message.
+      const projectId: ObjectID =
+        CommonAPI.assertAuthenticatedProjectMember(props);
+
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const messageId: ObjectID | null = readBodyObjectId(body, "messageId");
+      const executionLogId: ObjectID | null = readBodyObjectId(
+        body,
+        "executionLogId",
+      );
+
+      if (!messageId) {
+        throw new BadDataException("A message id is required.");
+      }
+
+      if (!executionLogId) {
+        throw new BadDataException("A test page's run id is required.");
+      }
+
+      // The privacy pin makes this return null for other users' rows.
+      const message: AIConversationMessage | null =
+        await AIConversationMessageService.findOneById({
+          id: messageId,
+          select: {
+            _id: true,
+            conversationId: true,
+            role: true,
+            widgets: true,
+          },
+          props: props,
+        });
+
+      if (!message || !message.conversationId) {
+        throw new BadDataException("Message not found.");
+      }
+
+      const conversation: AIConversation | null =
+        await AIConversationService.findOneById({
+          id: message.conversationId,
+          select: { _id: true },
+          props: props,
+        });
+
+      if (!conversation || message.role !== AIChatMessageRole.Assistant) {
+        throw new BadDataException("Message not found.");
+      }
+
+      const widgets: Array<AIChatWidget> = message.widgets || [];
+      const offer: AIChatTestPageOffer | null = getAnswerTestPageOffer(widgets);
+
+      if (!offer) {
+        throw new BadDataException("This answer offers no test page.");
+      }
+
+      // Refused when the person may not read it, or it is no test page.
+      const result: OnCallTestPageResult =
+        await OnCallTestPageService.getResult({
+          projectId: projectId,
+          executionLogId: executionLogId,
+          props: props,
+        });
+
+      if (
+        !isTestPageOfOffer({
+          offer: offer,
+          result: result,
+          userId: props.userId?.toString() || "",
+        })
+      ) {
+        throw new BadDataException(
+          "This test page is not the one this answer offers.",
+        );
+      }
+
+      const sent: AIChatTestPageSent = {
+        executionLogId: executionLogId.toString(),
+        sentAt:
+          result.startedAt || OneUptimeDate.getCurrentDate().toISOString(),
+      };
+
+      // Root write: message columns are deliberately not user-writable.
+      await AIConversationMessageService.updateOneById({
+        id: messageId,
+        data: {
+          widgets: withAnswerTestPageSent(widgets, sent),
+        } as never,
+        props: { isRoot: true },
+      });
+
+      Response.sendJsonObjectResponse(req, res, {
+        messageId: messageId.toString(),
+        testPage: sent as unknown as JSONObject,
+      });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+/*
+ * How the project's Ask AI answers were rated (#7365, Types/AI/
+ * AskAiRatings): the last 90 days' helpful and not helpful counts, and what
+ * the answers rated down drew on, for the project's owners and admins
+ * (Project Settings > AI > AI Results). Never a word of a question or an
+ * answer: each conversation is private to the person who had it (the
+ * privacy pin of AIConversationMessageService), so the service reads, as
+ * the server, only the thumbs and the names of the tools each answer ran.
+ */
+export const ASK_AI_RATINGS_PERMISSIONS: Array<Permission> = [
+  Permission.ProjectOwner,
+  Permission.ProjectAdmin,
+];
+
+export const ASK_AI_RATINGS_REFUSED_MESSAGE: string =
+  "Only Project Owners and Project Admins see how Ask AI's answers were rated. Ask one of them, or ask for the Project Admin role.";
+
+router.get(
+  ASK_AI_RATINGS_ROUTE,
+  UserMiddleware.getUserMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      const projectId: ObjectID =
+        CommonAPI.assertAuthenticatedProjectMember(props);
+
+      CommonAPI.assertPermittedInProject({
+        databaseProps: props,
+        allowedPermissions: ASK_AI_RATINGS_PERMISSIONS,
+        errorMessage: ASK_AI_RATINGS_REFUSED_MESSAGE,
+      });
+
+      Response.setNoCacheHeaders(res);
+
+      const ratings: AskAiProjectRatings =
+        await ProductFeedbackService.getProjectAskAiRatings({
+          projectId: projectId,
+          now: new Date(),
+        });
+
+      Response.sendJsonObjectResponse(
+        req,
+        res,
+        ratings as unknown as JSONObject,
+      );
       return;
     } catch (err) {
       next(err);

@@ -1,12 +1,17 @@
 import {
+  getMessageIdStatusMessage,
+  WHATSAPP_MESSAGE_SENT_MESSAGE,
+} from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import {
   WhatsAppTextDefaultCostInCents,
   getMetaWhatsAppConfig,
   MetaWhatsAppConfig,
   DEFAULT_META_WHATSAPP_API_VERSION,
 } from "../Config";
+import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
-import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import WhatsAppMessage from "Common/Types/WhatsApp/WhatsAppMessage";
 import WhatsAppStatus from "Common/Types/WhatsAppStatus";
 import {
@@ -38,33 +43,64 @@ import Protocol from "Common/Types/API/Protocol";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { fitWhatsAppTemplateVariables } from "Common/Utils/WhatsAppTemplateFit";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDispatch,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 
 const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
 
+export interface WhatsAppSendOptions {
+  projectId?: ObjectID | undefined;
+  isSensitive?: boolean | undefined;
+  userOnCallLogTimelineId?: ObjectID | undefined;
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+  monitorId?: ObjectID | undefined;
+  scheduledMaintenanceId?: ObjectID | undefined;
+  statusPageId?: ObjectID | undefined;
+  statusPageAnnouncementId?: ObjectID | undefined;
+  userId?: ObjectID | undefined;
+  onCallPolicyId?: ObjectID | undefined;
+  onCallPolicyEscalationRuleId?: ObjectID | undefined;
+  onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
+  onCallScheduleId?: ObjectID | undefined;
+  teamId?: ObjectID | undefined;
+}
+
 export default class WhatsAppService {
+  @CaptureSpan()
   public static async sendWhatsApp(
     message: WhatsAppMessage,
-    options: {
-      projectId?: ObjectID | undefined;
-      isSensitive?: boolean | undefined;
-      userOnCallLogTimelineId?: ObjectID | undefined;
-      incidentId?: ObjectID | undefined;
-      alertId?: ObjectID | undefined;
-      monitorId?: ObjectID | undefined;
-      scheduledMaintenanceId?: ObjectID | undefined;
-      statusPageId?: ObjectID | undefined;
-      statusPageAnnouncementId?: ObjectID | undefined;
-      userId?: ObjectID | undefined;
-      onCallPolicyId?: ObjectID | undefined;
-      onCallPolicyEscalationRuleId?: ObjectID | undefined;
-      onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
-      onCallScheduleId?: ObjectID | undefined;
-      teamId?: ObjectID | undefined;
-    } = {},
+    options: WhatsAppSendOptions = {},
+  ): Promise<void> {
+    // How it went, for the platform's operator (NotificationDeliveryMetrics).
+    await NotificationDeliveryMetrics.measureDispatch(
+      {
+        channel: NotificationDeliveryChannel.WhatsApp,
+        provider: NotificationDeliveryProvider.MetaWhatsApp,
+        isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+      },
+      (dispatch: NotificationDispatch): Promise<void> => {
+        return this.sendWhatsAppMessage(message, options, dispatch);
+      },
+    );
+  }
+
+  private static async sendWhatsAppMessage(
+    message: WhatsAppMessage,
+    options: WhatsAppSendOptions,
+    dispatch: NotificationDispatch,
   ): Promise<void> {
     let sendError: Error | null = null;
     const whatsAppLog: WhatsAppLog = new WhatsAppLog();
+    /*
+     * Set once the log is written, just before the message is handed to
+     * Meta, so the send's result below is an update of it, not an insert.
+     */
+    let whatsAppLogId: ObjectID | null = null;
 
     try {
       if (!message.to) {
@@ -144,6 +180,15 @@ export default class WhatsAppService {
         whatsAppLog.onCallDutyPolicyScheduleId = options.onCallScheduleId;
       }
 
+      /*
+       * The on-call page it was sent for, if any: Meta's status webhook
+       * reads it from the log to tell, as the send's metric did, that the
+       * message was a page (API/WhatsApp.ts).
+       */
+      if (options.userOnCallLogTimelineId) {
+        whatsAppLog.userOnCallLogTimelineId = options.userOnCallLogTimelineId;
+      }
+
       const config: MetaWhatsAppConfig = await getMetaWhatsAppConfig();
 
       const shouldChargeForMessage: boolean = IsBillingEnabled;
@@ -185,6 +230,7 @@ export default class WhatsAppService {
             userOnCallLogTimelineId: options.userOnCallLogTimelineId,
             reason: whatsAppLog.statusMessage!,
           });
+          dispatch.markNotSent();
           return;
         }
 
@@ -265,6 +311,7 @@ export default class WhatsAppService {
               userOnCallLogTimelineId: options.userOnCallLogTimelineId,
               reason: whatsAppLog.statusMessage!,
             });
+            dispatch.markNotSent();
             return;
           }
         }
@@ -385,7 +432,35 @@ export default class WhatsAppService {
         new Route(`${apiVersion}/${config.phoneNumberId}/messages`),
       );
 
-      logger.debug(`WhatsApp API request: ${JSON.stringify(payload)}`);
+      // Never the number it goes to, nor what the message says.
+      logger.debug(
+        `WhatsApp API request: template ${message.templateKey} (${message.templateLanguageCode || "en"}).`,
+      );
+
+      /*
+       * Written BEFORE the message is handed to Meta, as an SMS's log is
+       * (SmsService): Queued, with no message id yet - the id comes back
+       * with Meta's answer, and is written with the send's result below. A
+       * status Meta reports before that write lands finds no log by its id,
+       * but finds this send on its way, and Meta's status webhook
+       * (API/WhatsApp.ts) asks Meta to send it again rather than drop it.
+       * Delivery is tracked for a project's messages only, as only their
+       * logs are kept.
+       */
+      if (options.projectId) {
+        whatsAppLog.status = WhatsAppStatus.Queued;
+
+        const createdWhatsAppLog: WhatsAppLog = await WhatsAppLogService.create(
+          {
+            data: whatsAppLog,
+            props: {
+              isRoot: true,
+            },
+          },
+        );
+
+        whatsAppLogId = createdWhatsAppLog.id || null;
+      }
 
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.post<JSONObject>({
@@ -444,10 +519,12 @@ export default class WhatsAppService {
         whatsAppLog.whatsAppMessageId = messageId;
       }
 
+      dispatch.markSucceeded();
+
       whatsAppLog.status = WhatsAppStatus.Sent;
       whatsAppLog.statusMessage = messageId
-        ? `Message ID: ${messageId}`
-        : "WhatsApp message sent successfully";
+        ? getMessageIdStatusMessage(messageId)
+        : WHATSAPP_MESSAGE_SENT_MESSAGE;
 
       if (shouldChargeForMessage && project) {
         whatsAppLog.whatsAppCostInUSDCents = messageCostInUSDCents;
@@ -472,31 +549,53 @@ export default class WhatsAppService {
     }
 
     if (options.projectId) {
-      await WhatsAppLogService.create({
-        data: whatsAppLog,
-        props: {
-          isRoot: true,
-        },
-      });
+      if (whatsAppLogId) {
+        /*
+         * The log was written before the send: the send's result, with the
+         * message's id, in one hookless UPDATE - WhatsAppLog has update
+         * workflows disabled and no audit/realtime decorators or service
+         * update hooks, as SmsLog (SmsService). Nothing else writes the log
+         * before this: Meta's status webhook finds it only by the id this
+         * write gives it.
+         */
+        await WhatsAppLogService.updateColumnsByIdWithoutHooks({
+          id: whatsAppLogId,
+          data: {
+            status: whatsAppLog.status!,
+            statusMessage: whatsAppLog.statusMessage!,
+            whatsAppCostInUSDCents: whatsAppLog.whatsAppCostInUSDCents!,
+            ...(whatsAppLog.whatsAppMessageId
+              ? { whatsAppMessageId: whatsAppLog.whatsAppMessageId }
+              : {}),
+          },
+        });
+      } else {
+        // The send failed before the log could be written (no template, say).
+        await WhatsAppLogService.create({
+          data: whatsAppLog,
+          props: {
+            isRoot: true,
+          },
+        });
+      }
     }
 
     if (options.userOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: options.userOnCallLogTimelineId,
-        data: {
-          status: [
-            WhatsAppStatus.Success,
-            WhatsAppStatus.Sent,
-            WhatsAppStatus.Delivered,
-            WhatsAppStatus.Read,
-          ].includes(whatsAppLog.status || WhatsAppStatus.Error)
-            ? UserNotificationStatus.Sent
-            : UserNotificationStatus.Error,
-          statusMessage: whatsAppLog.statusMessage,
-        },
-        props: {
-          isRoot: true,
-        },
+      /*
+       * Only while the page's timeline entry still says Sending
+       * (OnCallNotificationStatus): Meta's report that the message failed
+       * (API/WhatsApp.ts) can land there first, once the log has its id,
+       * and the person may have acknowledged the page meanwhile.
+       */
+      await recordSendResult({
+        userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+        isSent: [
+          WhatsAppStatus.Success,
+          WhatsAppStatus.Sent,
+          WhatsAppStatus.Delivered,
+          WhatsAppStatus.Read,
+        ].includes(whatsAppLog.status || WhatsAppStatus.Error),
+        statusMessage: whatsAppLog.statusMessage || "",
       });
     }
 

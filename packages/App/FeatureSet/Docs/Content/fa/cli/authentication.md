@@ -20,14 +20,16 @@
 `oneuptime login` یک کلید API و نشانی OneUptime شما را به‌عنوان یک زمینه ذخیره می‌کند و آن را زمینهٔ فعلی می‌کند:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | آرگومان یا گزینه | چیست |
 | --- | --- |
-| `<api-key>` | یک کلید API از پروژهٔ شما |
-| `<instance-url>` | نشانی OneUptime شما: `https://oneuptime.com`، یا نشانی سرور خودتان، مانند `https://oneuptime.example.com` |
+| `[api-key]` | یک کلید API از پروژهٔ شما (برای ورود امن آن را حذف کنید، از `--api-key-stdin` استفاده کنید یا `ONEUPTIME_API_KEY` را تنظیم کنید) |
+| `[instance-url]` | نشانی OneUptime شما: `https://oneuptime.com`، یا نشانی سرور خودتان، مانند `https://oneuptime.example.com` |
 | `--context-name <name>` | نامی که زمینه با آن ذخیره می‌شود. پیش‌فرض: `default` |
+| `--api-key-stdin` | خواندن کلید API از ورودی استاندارد |
+| `--skip-verify` | ذخیرهٔ اطلاعات ورود بدون اعتبارسنجی در برابر OneUptime |
 
 برای نمونه، زمینه‌ای به نام `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 پاسخ آن `Logged in successfully. Context "production" is now active.` است. اسلش پایان نشانی حذف می‌شود، و ورود دوباره با همان نام آن زمینه را جایگزین می‌کند.
 
 > [!NOTE]
-> `login` کلید را بدون پرسیدن از OneUptime ذخیره می‌کند. برای دیدن این‌که OneUptime آن را می‌پذیرد، `oneuptime whoami --check` را اجرا کنید.
+> `login` پیش از ذخیرهٔ کلید، آن را در برابر OneUptime بررسی می‌کند، مگر اینکه `--skip-verify` داده شود. در ترمینال، `[api-key]` را حذف کنید تا با اعلان مخفی وارد شود، یا آن را با `--api-key-stdin` ارسال کنید.
 
 ## زمینه‌ها
 
@@ -199,7 +201,7 @@ oneuptime whoami --check
 :::
 
 :::details پیام «API error (400): Invalid API Key»
-کلید، کلید API OneUptime نیست، منقضی شده، یا بازنشانی شده است. آن را دوباره از صفحه‌اش در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** کپی کنید، جایی که تاریخ **انقضا** آن هم هست، و با همان نام زمینه دوباره وارد شوید. دستور با کد `2` خارج می‌شود.
+کلید، کلید API OneUptime نیست، منقضی شده، یا بازنشانی شده است. آن را در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** از روی پایانش پیدا کنید، و تاریخ **انقضا** آن را بررسی کنید. کلیدی که دیگر ندارید دوباره نشان داده نمی‌شود: آن را در صفحه‌اش بازنشانی کنید، و با کلید تازه با همان نام زمینه دوباره وارد شوید. دستور با کد `2` خارج می‌شود.
 :::
 
 :::details پیام «API error (402): API keys need the Growth plan»

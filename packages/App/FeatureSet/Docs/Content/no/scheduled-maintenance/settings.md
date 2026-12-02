@@ -19,10 +19,11 @@ Konfigurasjonen av vedlikehold ligger i **Planlagt vedlikehold**, ikke i **Prosj
 | **Runbook-regler** | Starter runbooks for matchende hendelser.                           |
 | **Etikettregler**  | Legger til etiketter på matchende hendelser.                        |
 | **Påminnelsesregler** | Påminner eierne med et intervall til en hendelse er fullført.       |
+| **Revisjonslogger** | Viser hvem som opprettet, endret eller slettet en av disse reglene, og når. |
 
-Seksjonen **Innstillinger** rommer **Hendelsesstatus**, beskrevet på [Vedlikeholdstilstander](/docs/scheduled-maintenance/states), **Hendelsesmaler**, beskrevet på [Maler og gjentakende hendelser](/docs/scheduled-maintenance/templates), og deretter **Notatmaler**, **Egendefinerte felt**, **Målinger**, **Kalenderinnstillinger** og **Nummerering**. **Kalenderinnstillinger** er beskrevet på [Vedlikeholdskalender](/docs/scheduled-maintenance/calendar#eksterne-kalendere), resten nedenfor.
+Seksjonen **Innstillinger** rommer **Vedlikeholdsstatus**, beskrevet på [Vedlikeholdstilstander](/docs/scheduled-maintenance/states), **Vedlikeholdsmaler**, beskrevet på [Maler og gjentakende hendelser](/docs/scheduled-maintenance/templates), og deretter **Notatmaler**, **Godkjenning av offentlige notater**, **Egendefinerte felt**, **Målinger**, **Kalenderinnstillinger** og **Nummerering**. **Kalenderinnstillinger** er beskrevet på [Vedlikeholdskalender](/docs/scheduled-maintenance/calendar#eksterne-kalendere), resten nedenfor.
 
-Seksjonen **Arbeidsområde** rommer Slack- og Microsoft Teams-reglene som poster hendelser i kanaler. Se [Slack](/docs/workspace-connections/slack#varslingsregler) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams#varslingsregler).
+Seksjonen **Arbeidsområde** rommer Slack- og Microsoft Teams-reglene som poster hendelser i kanaler: hver hendelse når den opprettes, deretter statusendringene, notatene, eierne som legges til og fjernes, og påminnelsene, slik hver regel velger i steget **Oppdateringer**. Se [Slack](/docs/workspace-connections/slack#varslingsregler) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams#varslingsregler).
 
 ## Reglene en ny hendelse går gjennom
 
@@ -39,18 +40,18 @@ Reglene er forskjellige i hvordan flere treff avgjøres:
 - **Eierregler**, **Etikettregler** og **Runbook-regler** virker alle når de matcher. Eiere og etiketter som flere regler legger til, legges til én gang.
 - **Påminnelsesregler** sjekkes fra toppen av listen og nedover, og det første treffet vinner. Dra en regel for å endre plassen; en ny regel havner sist.
 
-En ny regel starter aktivert; slå av **Aktivert** i redigeringsskjemaet for å sette den på pause, og listen viser en grønn **Aktivert** eller en rød **Deaktivert** for hver regel. Eier-, etikett- og runbook-regler virker på hendelser som opprettes etter at du har lagret dem. For å bruke en eier- eller etikettregel på hendelsene du allerede har, bruker du **Kjør nå**: se [Kjøre regler på eksisterende ressurser](/docs/configuration/run-rules-now).
+En ny regel starter aktivert; slå av **Aktivert** i redigeringsskjemaet for å sette den på pause, og listen viser en grønn **Aktivert** eller en grå **Deaktivert** for hver regel. Eier-, etikett- og runbook-regler virker på hendelser som opprettes etter at du har lagret dem. For å bruke en eier- eller etikettregel på hendelsene du allerede har, bruker du **Kjør nå**: se [Kjøre regler på eksisterende ressurser](/docs/configuration/run-rules-now).
 
 ## Eier- og etikettregler
 
 **Eierregler** legger til eierbrukere og -team på nye hendelser som matcher, og **Etikettregler** legger til etiketter. Å opprette en tar to trinn: **Treff**, betingelsene, og deretter **Eiere** eller **Etiketter**, det regelen legger til.
 
-| Betingelse                                                      | Matcher                                                                    |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitorer**, **Hendelsesetiketter**, **Overvåkingsetiketter** | Hendelser med en av monitorene eller etikettene du velger.                 |
-| **Hendelsestittel**, **Hendelsesbeskrivelse**, **Overvåkingsnavn**, **Overvåkingsbeskrivelse** | Et mønster, som et regulært uttrykk, uten forskjell på store og små bokstaver. |
+I trinnet **Treff** starter **Gjelder for** på **Alle vedlikeholdshendelser**: regelen virker på hver ny hendelse. For å snevre den inn velger du **Bare vedlikeholdshendelser som oppfyller betingelsene**, fyller ut betingelsen som åpnes, og klikker deretter på **Legg til betingelse** for hver av de andre. Med to eller flere betingelser velger du **Samsvar med alle**, der hver betingelse må stemme, eller **Samsvar med én**, der én er nok.
 
-En regel matcher bare når hver betingelse du fyller ut, holder; en betingelse som står tom, hoppes over.
+| Betingelse                                                      | Sammenligner med                                                           |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitorer**, **Hendelsesetiketter**, **Monitoretiketter** | **Har en av**, **Har alle** eller **Har ingen av** monitorene eller etikettene du velger. |
+| **Hendelsestittel**, **Hendelsesbeskrivelse**, **Monitornavn**, **Monitorbeskrivelse** | **Inneholder**, **Inneholder ikke**, **Er lik**, **Er ikke lik**, **Starter med**, **Slutter med**, uten hensyn til store og små bokstaver, eller **Samsvarer med mønster** og **Samsvarer ikke med mønster** for et regulært uttrykk eller et `*`-jokertegn. |
 
 - **En regel kan arve.** Sammenslått under **Arv eiere** eller **Arv etiketter** gir seks brytere videre eierne eller etikettene til hendelsens monitorer, verter, Kubernetes-klynger, Docker-verter, Podman-verter og tjenester.
 - **En ny regel må legge til noe**: velg minst én eier eller etikett, eller slå på en bryter.
@@ -69,7 +70,7 @@ En regel matcher bare når hver betingelse du fyller ut, holder; en betingelse s
 :::steps
 ### Velg hvilke hendelser det skal påminnes om
 
-Klikk på **Opprett Scheduled Maintenance Reminder Rule**. Under **Treff** lar du **Alle planlagte vedlikeholdshendelser** være valgt for å påminne om hver hendelse, eller du velger **Bare planlagte vedlikeholdshendelser som oppfyller betingelsene** og deretter **Etiketter** den gjelder for.
+Klikk på **Opprett Scheduled Maintenance Reminder Rule**. Under **Treff** lar du **Alle vedlikeholdshendelser** være valgt for å påminne om hver hendelse, eller du velger **Bare vedlikeholdshendelser som oppfyller betingelsene** og deretter **Etiketter** den gjelder for.
 
 ### Still inn intervallet
 
@@ -92,7 +93,11 @@ Disse påminnelsene er for teamet ditt. Påminnelsene statussideabonnentene dine
 
 ### Notatmaler
 
-**Planlagt vedlikehold → Innstillinger → Notatmaler** rommer ferdigskrevet tekst for oppdateringer om vedlikehold. Kortet **Maler for offentlige eller private notater for planlagte vedlikeholdshendelser** viser dem; **Opprett Planlagt Vedlikehold Notat Mal** ber om et **Malnavn**, en **Malbeskrivelse** og **Notat**. En mal tilbys når noen skriver et offentlig eller privat notat på en hendelse, og når de endrer tilstanden, og teksten kan redigeres før den publiseres. I motsetning til notatmalene for uplanlagte hendelser fyller notatmaler for vedlikehold ikke ut noen variabler.
+**Planlagt vedlikehold → Innstillinger → Notatmaler** rommer ferdigskrevet tekst for oppdateringer om vedlikehold. Kortet **Maler for offentlige eller private notater for vedlikeholdshendelser** viser dem; **Opprett Notatmal for planlagt vedlikehold** ber om et **Malnavn**, en **Malbeskrivelse** og **Notat**. En mal tilbys når noen skriver et offentlig eller privat notat på en hendelse, og når de endrer tilstanden, og teksten kan redigeres før den publiseres. I motsetning til notatmalene for uplanlagte hendelser fyller notatmaler for vedlikehold ikke ut noen variabler.
+
+### Godkjenning av offentlige notater
+
+**Planlagt vedlikehold → Innstillinger → Godkjenning av offentlige notater** får de offentlige notatene på vedlikeholdshendelser godkjent før de publiseres. Siden fungerer som hendelsenes, med egen bryter og egne trinn: slå på **Krev godkjenning før offentlige notater publiseres**, og velg under **Hvem godkjenner** hvem som godkjenner. Dermed kan vedlikeholdsnotater kreve godkjenning mens hendelsesnotater ikke gjør det, eller godkjennes av andre personer. Bare **Prosjekteier** og **Prosjektadministrator** kan endre den. Se [Godkjenning av offentlige notater](/docs/incidents/settings#godkjenning-av-offentlige-notater) for trinnene, og [Godkjenning av offentlige notater](/docs/incidents/notes-owners-and-feed#godkjenning-av-offentlige-notater) for hva et notat gjør mens det venter.
 
 ### Egendefinerte felt
 
@@ -113,7 +118,7 @@ Kortet **Neste nummer** under setter nummeret den neste hendelsen får, for å f
 
 ## Arbeidsflyter
 
-Hver vedlikeholdsmodell har arbeidsflytutløsere og -handlinger, oppkalt etter seg: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** og **On Delete Scheduled Maintenance Event**, det samme for **Scheduled Maintenance State Timeline** og de andre, og handlinger som **Create One Scheduled Maintenance Event** og **Update One Scheduled Maintenance Event**. Definisjoner av egendefinerte felt og måleverdier er unntakene: de har ingen arbeidsflyttrinn. Se [Oversikt over arbeidsflyter](/docs/workflows/index).
+Hver vedlikeholdsmodell har arbeidsflytutløsere og -handlinger, oppkalt etter seg: **Ved oppretting: Vedlikeholdshendelse**, **Ved oppdatering: Vedlikeholdshendelse**, **Ved oppretting eller oppdatering: Vedlikeholdshendelse** og **Ved sletting: Vedlikeholdshendelse**, det samme for **Scheduled Maintenance State Timeline** og de andre, og handlinger som **Opprett Vedlikeholdshendelse (én post)** og **Oppdater Vedlikeholdshendelse (én post)**. Definisjoner av egendefinerte felt og måleverdier er unntakene: de har ingen arbeidsflyttrinn. Se [Oversikt over arbeidsflyter](/docs/workflows/index).
 
 ## Hvem som kan endre dette
 
@@ -128,18 +133,18 @@ Regler, egendefinerte felt og målinger krever **Prosjekteier** eller **Prosjekt
 ## Feilsøking
 
 :::details En eierregel la ikke til noen på en ny hendelse
-Åpne regelen og sjekk betingelsene: hver betingelse du har fylt ut, må holde. Et tittelmønster er et regulært uttrykk, så `db upgrade` matcher ikke "DB-Upgrade"; skriv `db.upgrade`. En regel virker også bare på hendelser som er opprettet etter at den ble lagret: bruk **Kjør nå** for dem du allerede har.
+Åpne regelen og sjekk betingelsene: med **Samsvar med alle** må hver av dem stemme. Tekst sammenlignes slik den er skrevet, bortsett fra store og små bokstaver, så **Inneholder** `db upgrade` matcher ikke "DB-Upgrade"; velg **Samsvarer med mønster** og skriv `db.upgrade`. En regel virker også bare på hendelser som er opprettet etter at den ble lagret: bruk **Kjør nå** for dem du allerede har.
 :::
 
 :::details Eierne fikk ingen påminnelse
-Sjekk at en påminnelsesregel matcher etikettene til hendelsen, at **Send påminnelser** for hendelsen er på, og at **Påminnelse om vedlikehold** er på i varselinnstillingene til eierne. En regel med **Mens den pågår** sender ingenting før hendelsen starter.
+Sjekk at en påminnelsesregel matcher etikettene til hendelsen, at **Send påminnelser** for hendelsen er på, og at **Påminnelse om vedlikehold** er på i varslingsinnstillingene til eierne. En regel med **Mens den pågår** sender ingenting før hendelsen starter.
 :::
 
 ## Neste steg
 
 :::cards
-- [Vedlikeholdstilstander](/docs/scheduled-maintenance/states): Siden Hendelsesstatus, og hva hver tilstand gjør.
-- [Maler og gjentakende hendelser](/docs/scheduled-maintenance/templates): Siden Hendelsesmaler, i dybden.
+- [Vedlikeholdstilstander](/docs/scheduled-maintenance/states): Siden Vedlikeholdsstatus, og hva hver tilstand gjør.
+- [Maler og gjentakende hendelser](/docs/scheduled-maintenance/templates): Siden Vedlikeholdsmaler, i dybden.
 - [Etikett- og eierregler](/docs/configuration/label-and-owner-rules): Regelskjemaet, trinn for trinn.
-- [Varselinnstillinger](/docs/notifications/notification-settings): Hvordan hver eier velger hva som når frem til dem.
+- [Varslingsinnstillinger](/docs/notifications/notification-settings): Hvordan hver eier velger hva som når frem til dem.
 :::

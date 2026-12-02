@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name` er applikationens identitet og sammenlignes uden forskel på store og små bogstaver: `Storefront-Web` og `storefront-web` er én applikation.
-- Et nyt `service.name` starter en ny applikation. Den gamle beholder sin historik og skifter til **Afbrudt**, den nye starter tom, og de to bliver aldrig slået sammen.
+- Et nyt `service.name` starter en ny applikation. Den gamle beholder sin historik og viser **Ingen nylig trafik**, når dens data holder op, den nye starter tom, og de to bliver aldrig slået sammen.
 - Brug ét `service.name` pr. app, ikke ét pr. miljø. Skeln mellem miljøer med en etiket som `oneuptime.label.env=production`, så de deler én applikation og én historik.
 
 ### Omdøb en applikation
@@ -52,13 +52,19 @@ Derefter åbner applikationens opsætningsvejledning af sig selv, med app-navnet
 
 Hvis projektet allerede har en applikation med det `service.name`, opdaget, tilføjet tidligere eller arkiveret, siger formularen det i stedet for at oprette en til.
 
-## Forbindelsesstatus
+## Status
 
-En applikation viser **Forbundet**, mens der kommer telemetri ind, og **Afbrudt** efter 15 minutter uden. Både OpenTelemetry-telemetri og trafik fra sessionsafspilning tæller med.
+En applikations **Status** siger, om dens data kommer ind, og når du holder musen over den, hvad den betyder. Både OpenTelemetry-telemetri og trafik fra sessionsafspilning tæller med.
+
+| Status | Hvad det betyder |
+| --- | --- |
+| **Modtager data** | Der er kommet telemetri inden for de sidste 15 minutter. |
+| **Ingen nylig trafik** | Der er kommet telemetri før, men ingen inden for de sidste 15 minutter. En app sender kun data, mens folk bruger den, så det er normalt, når ingen gør, for eksempel om natten. |
+| **Venter på data** | Der er endnu ikke kommet noget: applikationen blev tilføjet manuelt, og dens app har ikke sendt noget. Dens **Oversigt** viser, hvordan du sætter den op. |
 
 **Sidst set** opdateres med få minutters mellemrum i stedet for ved hver batch, så den kan halte op til omkring fem minutter efter den reelle trafik, og de 15 minutter giver plads til det. Tid, hvor OneUptime selv var nede eller var ved at indhente sin indtagelseskø, tæller ikke.
 
-**Afbrudt** er ikke en fejl i sig selv: et internt værktøj uden besøgende om natten er virkelig afbrudt. Hvis folk bruger appen, så se [RUM-fejlfinding](/docs/rum/troubleshooting).
+**Ingen nylig trafik** er ikke en fejl. Hvis folk bruger appen lige nu, viser applikationens **Oversigt**, hvad du skal tjekke, og [RUM-fejlfinding](/docs/rum/troubleshooting) gennemgår hvert tjek.
 
 ## Etiketter
 
@@ -128,10 +134,10 @@ En længere opbevaring af telemetri bevarer ikke optagelser længere. En session
 
 ## Arkivering og sletning
 
-**Arkiver** skjuler en applikation fra **Alle applikationer**, mens den fortsætter med at indsamle telemetri. Arkivér en applikation, du ikke længere holder øje med, men hvis historik du vil beholde.
+**Arkiver** skjuler en applikation fra **Alle applikationer**, mens den fortsætter med at indsamle telemetri. Arkiver en applikation, du ikke længere holder øje med, men hvis historik du vil beholde.
 
-- Klik på **Arkiver** på applikationens side **Indstillinger**, eller vælg flere applikationer i listen, og arkivér dem samlet.
-- Arkiverede applikationer findes under **Overvågning af reelle brugere → Avanceret → Arkiveret**. **Avanceret** starter sammenklappet i sidemenuen: klik på den for at vise **Arkiveret**. Brug **Fjern fra arkiv** der på én applikation eller på flere ad gangen.
+- Klik på **Arkiver** på applikationens side **Indstillinger**, eller vælg flere applikationer i listen, og arkiver dem samlet.
+- Arkiverede applikationer findes under **Overvågning af reelle brugere → Avanceret → Arkiveret**. **Avanceret** starter sammenklappet i sidemenuen: klik på den for at vise **Arkiveret**. Brug **Fjern fra arkivet** der på én applikation eller på flere ad gangen.
 
 **Slet applikation**, i sektionen **Avanceret** i applikationens sidemenu, sletter applikationen permanent. Hvis appen stadig sender telemetri, genopretter dens næste batch applikationen uden nogen af dens indstillinger, så stop instrumenteringen først.
 
@@ -139,7 +145,7 @@ For at slette én persons data i stedet for en hel applikation skal du indsende 
 
 ## Tilladelser
 
-Alle med projektets Viewer-rolle kan se RUM-applikationer og deres telemetri. Sessionsafspilning er holdt uden for den rolle med vilje: at vise optagelser, at se en og at læse, hvem der så den, er separate tilladelser. Projektejere og -administratorer har dem alle. Tilladelsesvælgerne viser hver tilladelse med dens titel, her vist i kursiv.
+Alle med projektets Seer-rolle kan se RUM-applikationer og deres telemetri. Sessionsafspilning er holdt uden for den rolle med vilje: at vise optagelser, at se en og at læse, hvem der så den, er separate tilladelser. Projektejere og Projektadministratorer har dem alle. Tilladelsesvælgerne viser hver tilladelse med dens titel, her vist i kursiv.
 
 | Tilladelse | Lader et medlem |
 | --- | --- |
@@ -157,19 +163,21 @@ En nyttig fordeling: giv en supportmedarbejder `ReadRumApplication` og `ReadRumS
 
 ## Alarmer på RUM-data
 
-RUM-telemetri er almindelige logs, metrikker og spor, så der er ingen separat RUM-monitor: de sædvanlige monitorer virker med den. Den hurtigste start er applikationens side **Anbefalinger**, som tilbyder monitorer, der allerede er afgrænset til applikationen:
+RUM-telemetri er almindelige logs, metrikker og spor, så der er ingen separat RUM-monitor: de sædvanlige monitorer virker med den. Den hurtigste start er applikationens side **Anbefalinger**, som tilbyder monitorer, der allerede er afgrænset til applikationen, de monitorer, der passer til en webapp eller en mobilapp:
 
 | Gruppe | Anbefalinger |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint og Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
-| Fejl | Failed User Operations og Unhandled Browser Exceptions. |
+| Core Web Vitals | For en webapp: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint og Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
+| Fejl | App Crashes og App Not Responding (ANR) for en mobilapp samt deres rater, App Crash Rate og App ANR Rate, for en app med hundredvis af sessioner i timen, og Daily Crash Rate og Daily ANR Rate, andelen af en dags installationer, der gik ned eller frøs; Failed User Operations for begge og Unhandled Browser Exceptions for en webapp. |
+| Ydeevne | For en mobilapp: Slow Cold Start, når en koldstart tager 5 sekunder eller mere, hvilket Android vitals regner som overdrevent, og Frozen Frames, når det tager længere end 700 ms at rendere en frame. |
+| Tilgængelighed | For en mobilapp: App Stopped Reporting, når appen ikke sender nogen spans i 30 minutter, og Device Stopped Reporting, når en af dens enheder ikke sender nogen i en time efter at have sendt nogle i den seneste uge. |
 | Sessionsafspilning | De fire [alarmer for lagerbudgettet](/docs/telemetry/session-replay#alarmer-for-lagerbudgettet), som advarer, før projektets daglige grænse eller applikationens månedlige budget er brugt op. De tilbydes, så snart applikationen har optaget en afspilning, og det månedlige par, når den også har et månedligt budget. |
 
 For at oprette din egen monitor skal du vælge den, der læser signalet:
 
 - [Metrik-monitor](/docs/monitor/metrics-monitor): en Core Web Vital eller en anden metrik, din app sender.
-- [Trace-monitor](/docs/monitor/traces-monitor): fejlrate eller latens på klientsiden.
-- [Log-monitor](/docs/monitor/logs-monitor): et mønster i browserlogs.
+- [Trace-monitor](/docs/monitor/traces-monitor): fejlrate eller latens på klientsiden eller appstarter, der er langsommere end en varighed, du angiver.
+- [Log-monitor](/docs/monitor/logs-monitor): et mønster i browserlogs eller en mobilapps hændelser `app.crash`, `device.anr` og `app.jank`.
 - [Undtagelse-monitor](/docs/monitor/exceptions-monitor): nye eller hastigt stigende undtagelser på klientsiden.
 
 Afgræns den monitor, du opretter, til applikationen, så en backend-tjeneste med en lignende signatur ikke udløser den.
@@ -180,5 +188,5 @@ Afgræns den monitor, du opretter, til applikationen, så en backend-tjeneste me
 - [Sessionsafspilning](/docs/telemetry/session-replay): Optag, hvad brugerne så, med sin egen politik og opbevaring.
 - [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules): De to regelformularer, trin for trin.
 - [Kør regler på eksisterende ressourcer](/docs/configuration/run-rules-now): Anvend en ny regel på de applikationer, du allerede har.
-- [RUM-fejlfinding](/docs/rum/troubleshooting): Når en applikation mangler, er tom eller viser Afbrudt.
+- [RUM-fejlfinding](/docs/rum/troubleshooting): Når en applikation mangler eller er tom, eller ikke har nylig trafik, mens folk bruger den.
 :::

@@ -12,6 +12,7 @@ import {
   DASHBOARDS_PAGES,
   DATA_SOURCES,
   DashboardsDocsPageEntry,
+  IMPORT,
   KEPT_AS_WRITTEN,
   MENU_ITEM_LABELS,
   NAME_TABS,
@@ -142,6 +143,7 @@ const WIDEST_DIAGRAM_LINE: Record<string, number> = {
   [WIDGETS]: 23,
   [VARIABLES]: 26,
   [DATA_SOURCES]: 26,
+  [IMPORT]: 26,
   [SHARING]: 25,
   [PLAYLISTS]: 25,
   [CONFIGURATION]: 24,
@@ -1089,12 +1091,19 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 });
 
 describe("the helpers, on these pages' shapes", () => {
-  it("draw a path through the Products menu from the menu's keys: the Russian menu's Dashboards, not the page title's", () => {
+  it("draw a path through the Products menu from the menu's keys, which name Dashboards as its page title does (#8029)", () => {
     expect(drawnPath("en", ["Products", "Dashboards"])).toBe(
       "**Products → Dashboards**",
     );
+    const russianMenu: { navbar: { items: Record<string, string> } } =
+      dashboardLocale("ru") as { navbar: { items: Record<string, string> } };
+
     expect(drawnPathSegment("ru", ["Products", "Dashboards"], 1)).toBe(
-      "Дашборды",
+      russianMenu.navbar.items["dashboardsTitle"],
+    );
+    // The Russian menu said "Дашборды" over a page titled "Панели".
+    expect(drawnPathSegment("ru", ["Products", "Dashboards"], 1)).toBe(
+      "Панели",
     );
     expect(drawnActionLabel("ru", "Dashboards")).toBe("Панели");
     expect(drawnPath("fa", ["Products", "Teams"])).toBe(

@@ -1,7 +1,9 @@
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
+import { translationKey } from "../../../Types/Translator";
 import type { DropdownOption } from "../Dropdown/Dropdown";
 import type { DropdownChange } from "../Dropdown/DropdownChange";
+import type { SharedNameFacts } from "../../Utils/SharedNameOptions";
 
 /*
  * The people picker's plain data: what kinds of record it picks, how a pick
@@ -66,6 +68,12 @@ export interface PeoplePickerOption {
    * deleted team. Still shown, so it can be removed.
    */
   isUnknown?: boolean | undefined;
+  /*
+   * A team, a schedule or a policy: what tells it from another of its kind
+   * of the same name (SharedNameOptions, #10064). The search list marks
+   * the ones that share a name, and says what sets each apart.
+   */
+  sharedName?: SharedNameFacts | undefined;
 }
 
 /*
@@ -133,6 +141,30 @@ export interface PeoplePickerFieldConfig {
    * back. Leave it out for a picker whose empty value needs no words.
    */
   whenNobodyPicked?: PeoplePickerNobodyPicked | undefined;
+  /*
+   * The picks shown, never changed, whoever opens the form: the chips
+   * alone, with no Change or Add button and no remove on a chip (the
+   * picker's readOnly). An Edit User Override dialog's "Who is away?" - a
+   * different person is another override. A disabled field, by contrast,
+   * keeps its button, locked.
+   */
+  isReadOnly?: boolean | undefined;
+  /*
+   * The search list offers only the people of these teams - their accepted
+   * members - by team id: a user override's pickers, for a reader whose
+   * permission reaches the people of their own team only (Manage On-Call
+   * Policy User Overrides for Own Team, issue #9733). An empty list offers
+   * nobody. Teams and the other kinds are offered as ever, and a pick
+   * already made still shows as a chip. Leave it out to offer every person
+   * in the project.
+   */
+  onlyMembersOfTeamIds?: Array<string> | undefined;
+  /*
+   * A line above the search list saying why it offers whom it does, in the
+   * reader's words already: "Only people in Payments are listed: ...".
+   * Drawn as given.
+   */
+  searchHint?: string | undefined;
 }
 
 // What an empty picker stands for (PeoplePickerFieldConfig.whenNobodyPicked).
@@ -142,6 +174,21 @@ export interface PeoplePickerNobodyPicked {
   // Drawn before the words. Default: none.
   icon?: IconProp | undefined;
 }
+
+/*
+ * Words the picker says, here rather than beside it so its place while its
+ * file loads (LazyPeoplePicker) says them too, without loading it.
+ */
+
+// The button that opens the search list, when the field names it nothing else.
+export const PEOPLE_PICKER_ADD_BUTTON_TEXT: string = translationKey("Add");
+
+// The button of a single-pick picker once something is picked.
+export const PEOPLE_PICKER_CHANGE_BUTTON_TEXT: string =
+  translationKey("Change");
+
+// A read-only picker with nothing picked (readOnly), as PeopleList says it.
+export const PEOPLE_PICKER_NONE_TEXT: string = translationKey("None");
 
 /*
  * What a picker field writes to one kind's form value: the kind's ids, or,
@@ -446,6 +493,8 @@ export const toPeoplePickerDropdownChange: (
     return {
       value: getPeoplePickerOptionKey(option.kind, option.id),
       label: option.name,
+      // A person's or a team's name, as they are called.
+      isUserContent: true,
     };
   };
 

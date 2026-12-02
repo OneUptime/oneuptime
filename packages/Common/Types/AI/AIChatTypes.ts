@@ -1,7 +1,16 @@
 import { JSONObject } from "../JSON";
-import { AIActionCardWords, AIActionWords } from "./AIActionWords";
+import { WORKFLOW_DRAFT_PROPOSED_ON_KEY } from "../Workflow/WorkflowDraftProposedOnKey";
+import { CODE_CHANGE_PROPOSED_ON_KEY } from "../CodeRepository/CodeChangeProposedOnKey";
+import {
+  AIActionCardWords,
+  AIActionSentence,
+  AIActionTableWords,
+  AIActionWords,
+} from "./AIActionWords";
+import { AIChatRecordSeen } from "./AIChatRecordSeen";
 import { AiContextActivity } from "./AiContext";
 import { LlmProviderActivity } from "./LlmProviderChoice";
+import { AIRunAttemptEnd } from "./AIRunAttempt";
 
 /*
  * Shared types for the AI observability chat feature. These shapes are
@@ -70,6 +79,27 @@ export enum AIChatCitationTargetType {
   DataSecurityAccess = "DataSecurityAccess",
   // Data Observability: one watched table ({ dataAssetId }).
   DataTableView = "DataTableView",
+  // Data Observability: one watched table's Lineage tab ({ dataAssetId }).
+  DataTableLineageView = "DataTableLineageView",
+  /*
+   * A page of the installation's own docs, read by read_docs; params:
+   * { page, language, anchor? } - the page's address under /docs/<lang>/
+   * ("monitor/website-monitor"), the language it was read in, and the
+   * section's anchor. Opens the docs in a new tab (DocsTools).
+   */
+  DocsPage = "DocsPage",
+  /*
+   * A page of the Dashboard, found by find_dashboard_page in the catalog
+   * built from Search's page index; params: { path, title, titleKey?,
+   * titleValues? } - its route template
+   * ("/dashboard/:projectId/monitors/create"), which the Dashboard opens
+   * only when it is one of its own routes, its English title, the locale
+   * key its "Go to ..." button draws where that is not the title
+   * ("Insights (explorer analytics)" for "Insights", #8817), and, where
+   * that key is a template, what fills it as JSON ("Import from {{tool}}"
+   * with {"tool":"PagerDuty"}, #8834).
+   */
+  DashboardPage = "DashboardPage",
 }
 
 export interface AIChatCitationTarget {
@@ -87,9 +117,26 @@ export interface AIChatCitation {
   id: string; // "C1", "C2" — sequential per message
   toolName: string;
   label: string;
+  /*
+   * The label as a sentence of Types/AI/AIActionWords (issue #7980): the
+   * chip says it in the reader's language when its English is the label,
+   * and the label as stored otherwise - a citation saved before it had
+   * words, or words that are not the module's.
+   */
+  words?: AIActionSentence | undefined;
   queryArguments: JSONObject; // validated tool args as executed — replayable
   rowCount: number;
   target?: AIChatCitationTarget | undefined;
+  /*
+   * What the result showed the model of a record it may change from it
+   * later - a workflow's steps, by keyed fingerprints, or a repository's
+   * file on a branch - so a change it proposes afterwards, in this turn or
+   * a later one, can say what it would undo that was saved since
+   * (AIChatRecordSeen, issues #6291 and #6313). A list for a result that
+   * showed several: the files a commit wrote. Written by the server alone,
+   * from its own read; absent for every other result.
+   */
+  recordSeen?: AIChatRecordSeen | Array<AIChatRecordSeen> | undefined;
 }
 
 /*
@@ -163,18 +210,64 @@ export interface AIChatWidgetSpan {
 }
 
 /*
+ * Which kind of tool left a ResourceCard (issue #6968). A read shows a
+ * record as it is - a monitor that is Offline, one whose monitoring is
+ * off - so its card is drawn plain; a write created or changed the record,
+ * and its card is drawn as done, with a check. A card saved before cards
+ * said which has none, and is drawn as a write's, as it was then.
+ */
+export enum AIChatResourceCardOrigin {
+  Read = "Read",
+  Write = "Write",
+}
+
+// A status colour a card may draw: "#rgb" or "#rrggbb", nothing else.
+const RESOURCE_CARD_STATUS_COLOR: RegExp = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/*
+ * The status colour a card's data names, when it is one (a stored card is
+ * read as untrusted): null for anything else, and the card draws no dot.
+ */
+export function getAIChatResourceCardStatusColor(
+  value: unknown,
+): string | null {
+  return typeof value === "string" && RESOURCE_CARD_STATUS_COLOR.test(value)
+    ? value
+    : null;
+}
+
+// Whether a card was left by a read, and is drawn plain (issue #6968).
+export function isAIChatReadResourceCard(data: AIChatWidgetData): boolean {
+  return data.origin === AIChatResourceCardOrigin.Read;
+}
+
+/*
  * Type-specific widget payload. Only the fields relevant to `type` are set:
  * - TimeSeriesChart / BarChart: `series` (+ `stacked`, `unit`, `xIsTime`)
- * - Table: `columns` + `rows`
+ * - Table: `columns` + `rows` (+ `tableWords`)
  * - TraceWaterfall: `spans` + `totalDurationMs`
  * - IncidentList / AlertList / ExceptionList: `items`
  * - StatCards: `stats`
+ * - every widget but a ResourceCard: `tableWords`, its title and line
  * - ResourceCard: `resourceType`, `heading`, `subheading`, `fields`, `link`
+ *   (+ `origin`, `statusColor`, `words`)
  */
 export interface AIChatWidgetData {
   series?: Array<AIChatWidgetSeries> | undefined;
   stacked?: boolean | undefined;
   xIsTime?: boolean | undefined;
+  /*
+   * A time chart whose buckets are days (or weeks, months, years): the zone
+   * they were cut in, as the tool read them (issue #8206) - the asker's
+   * (ToolContext.readerTimezone), or UTC for a run with no reader, such as
+   * an autonomous investigation. The chart is a snapshot, read later by
+   * whoever opens the thread or the incident; it draws each bucket on the
+   * day it counted in this zone, and says so when that is not the
+   * reader's own (Common/Types/AI/AIChatChartCalendar). Left out for finer
+   * buckets, which are the same instants in every zone, and on a chart
+   * saved before, which is drawn on the reader's calendar as it was.
+   */
+  bucketTimezone?: string | undefined;
   unit?: string | undefined;
   valueLabel?: string | undefined;
   columns?: Array<AIChatWidgetColumn> | undefined;
@@ -194,7 +287,59 @@ export interface AIChatWidgetData {
    * what a card saved before it had words reads as.
    */
   words?: AIActionCardWords | undefined;
+  /*
+   * A Table a read left (issue #7394): its title, the line under it and
+   * the cells that are OneUptime's words, as sentences and terms
+   * (Types/AI/AIActionWords), which the chat says in the reader's
+   * language. The title, description and rows store the same words in
+   * English - what the exports print and the model reads, and what a
+   * table saved before it had words reads as. A chart, a list of
+   * incidents, alerts or exceptions, a trace waterfall and stat cards
+   * carry their title and line the same way, with no cells (issue #8312).
+   */
+  tableWords?: AIActionTableWords | undefined;
+  /*
+   * A ResourceCard: whether a read or a write left it (issue #6968). Left
+   * out on a card saved before, which is drawn as a write's.
+   */
+  origin?: AIChatResourceCardOrigin | undefined;
+  /*
+   * A ResourceCard of a record with a status, read: the status's own
+   * colour ("#ef4444"), drawn as a dot before the line that names it - as
+   * the Monitors table draws a status, gray for one whose monitoring is off.
+   */
+  statusColor?: string | undefined;
   link?: AIChatCitationTarget | undefined;
+  /*
+   * The test page a setup action's card offers once its record exists
+   * (#6829, #6811): to yourself for a monitor you now own, or to the
+   * on-call policy just made. The Dashboard offers it once under the
+   * answer (the policy's first), and the test page's own route checks the
+   * person may send it.
+   */
+  testPage?: AIChatTestPageOffer | undefined;
+}
+
+/*
+ * Who a test page goes to (#6811's POST /on-call-test-page/page-person and
+ * /page-policy): the person reading the answer, or an on-call policy by id.
+ * Once one is sent from the answer, `sent` is its run (#7249, recorded by
+ * POST /ai-chat/message-test-page): what became of it is read from there,
+ * after a reload, on another device, and by the model in the next turn.
+ */
+export type AIChatTestPageOffer =
+  | { kind: "self"; sent?: AIChatTestPageSent | undefined }
+  | {
+      kind: "policy";
+      policyId: string;
+      policyName?: string | undefined;
+      sent?: AIChatTestPageSent | undefined;
+    };
+
+// A test page sent from an answer: its run, and when it started (ISO).
+export interface AIChatTestPageSent {
+  executionLogId: string;
+  sentAt: string;
 }
 
 export interface AIChatWidget {
@@ -256,6 +401,19 @@ export interface AIChatToolAction {
 }
 
 /*
+ * Arguments OneUptime writes into an action for itself, never the model or
+ * the person: what an Ask AI change to a workflow was proposed on (issue
+ * #6274), and the files an Ask AI code change writes as the branch had them
+ * when its card was shown (issue #6313), which its approval is checked
+ * against. Nothing in them is for a person to decide by, so the approval
+ * card and the exports leave them out.
+ */
+export const AI_ACTION_ARGUMENTS_KEPT_BY_ONEUPTIME: ReadonlyArray<string> = [
+  WORKFLOW_DRAFT_PROPOSED_ON_KEY,
+  CODE_CHANGE_PROPOSED_ON_KEY,
+];
+
+/*
  * Why a tool call was refused rather than run (the AI toolbox's gate and
  * the services behind it). A refused call is never tried again, so the
  * run's activity says it was not done, and why, in the reader's language -
@@ -273,6 +431,11 @@ export enum AIToolRefusal {
    * not reach, a private record, or a request for another project.
    */
   NotAllowed = "NotAllowed",
+  /*
+   * Its product is switched off on this server (#6815): an admin switched
+   * it off, or telemetry ingestion is stopped.
+   */
+  ProductOff = "ProductOff",
 }
 
 export const AI_TOOL_REFUSALS: ReadonlyArray<string> =
@@ -283,6 +446,13 @@ export function isAIToolRefusal(value: unknown): value is AIToolRefusal {
 }
 
 export interface AIRunEventResultSummary {
+  /*
+   * AttemptEnded and RunFailed events of a durable run: how its attempt
+   * ended, the kind of failure the dashboard words in the reader's
+   * language, and when the next attempt is due (Types/AI/AIRunAttempt,
+   * read with parseAIRunAttemptEnd).
+   */
+  attemptEnd?: AIRunAttemptEnd | undefined;
   rowCount?: number | undefined;
   durationInMs?: number | undefined;
   isTruncated?: boolean | undefined;
@@ -314,6 +484,13 @@ export interface AIRunEventResultSummary {
    * (Utils/AI/InvestigationLogStall, read with parseInvestigationLogStall).
    */
   logStall?: JSONObject | undefined;
+  /*
+   * InvestigationImpact events: who and what the incident or alert hurts,
+   * in numbers - the users, sessions or requests, the services and the SLOs
+   * (Utils/AI/InvestigationImpactNumbers, read with
+   * parseInvestigationImpactNumbers).
+   */
+  impactNumbers?: JSONObject | undefined;
   /*
    * The server-minted citation label and deep-link target of the tool call
    * that completed (ToolCallCompleted events of autonomous investigations).
@@ -501,6 +678,13 @@ export interface AIRunPausedState {
   toolActions: Array<AIChatToolAction>;
   egressToolEntries: Array<AIRunEgressManifestToolEntry>;
   startedAtMs: number;
+  /*
+   * What the model had been shown of records in the turns before this one
+   * (the citations of the history it replays), kept for the turn's later
+   * proposals once it resumes (issue #6291). Absent from a turn paused
+   * before OneUptime kept it: it then knows only this turn's.
+   */
+  recordsSeenBeforeTurn?: Array<AIChatRecordSeen> | undefined;
 }
 
 export interface AIRunEgressManifest {

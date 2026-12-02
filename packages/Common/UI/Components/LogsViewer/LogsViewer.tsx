@@ -1,3 +1,4 @@
+import Timezone from "../../../Types/Timezone";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -10,7 +11,6 @@ import React, {
   useState,
 } from "react";
 import Query from "../../../Types/BaseDatabase/Query";
-import { PromiseVoidFunction } from "../../../Types/FunctionTypes";
 import Log from "../../../Models/AnalyticsModels/Log";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import Route from "../../../Types/API/Route";
@@ -20,16 +20,9 @@ import { JSONObject } from "../../../Types/JSON";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import API from "../../Utils/API/API";
 import { APP_API_URL } from "../../Config";
-import PageLoader from "../Loader/PageLoader";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import Service from "../../../Models/DatabaseModels/Service";
-import Host from "../../../Models/DatabaseModels/Host";
-import DockerHost from "../../../Models/DatabaseModels/DockerHost";
-import PodmanHost from "../../../Models/DatabaseModels/PodmanHost";
-import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
-import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
-import ListResult from "../../../Types/BaseDatabase/ListResult";
 import Dictionary from "../../../Types/Dictionary";
 import LogsFilterCard from "./components/LogsFilterCard";
 import LogsViewerToolbar, {
@@ -39,11 +32,20 @@ import useResizableColumns, {
   ResizableColumns,
 } from "../Table/ColumnResize/useResizableColumns";
 import LogsTable, {
+  LOGS_TABLE_EMPTY_HINT,
+  LogsEmptyMessage,
   LogsTableSortField,
   resolveLogIdentifier,
 } from "./components/LogsTable";
+import {
+  getTimeRangeButtonLabel,
+  getTimeRangeLabel,
+  TIME_RANGE_LABEL_SEPARATOR,
+} from "../Date/TimeRangePickerDropdown";
 import LogsPagination from "./components/LogsPagination";
 import LogDetailsPanel from "./components/LogDetailsPanel";
+import { copyLogLineLink } from "./components/CopyLogLineLinkButton";
+import OpenedLogLine, { LogsViewerOpenedLog } from "./components/OpenedLogLine";
 import LogsHistogram from "./components/LogsHistogram";
 import LogsFacetSidebar from "./components/LogsFacetSidebar";
 import ActiveFilterChips from "./components/ActiveFilterChips";
@@ -82,29 +84,47 @@ import { exportLogs, LogExportFormat } from "../../Utils/LogExport";
 import ProjectUtil from "../../Utils/Project";
 import TelemetryServiceUtil from "../../Utils/TelemetryService";
 import ObjectID from "../../../Types/ObjectID";
+import ServiceType from "../../../Types/Telemetry/ServiceType";
 import OneUptimeDate from "../../../Types/Date";
-import { inEnglishDates } from "../../../Types/DateLanguage";
+import { withDateDisplayLanguage } from "../../../Types/DateLanguage";
 import useViewerTimeRangeZoom, {
   ViewerTimeRangeZoom,
 } from "../TelemetryViewer/useViewerTimeRangeZoom";
 import { hasLockedTelemetryScope } from "../TelemetryViewer/FacetVisibility";
 import { TimeRangeZoomProvider } from "../Charts/TimeRangeZoom/TimeRangeZoomContext";
-import useTelemetryEntityNames from "../../Utils/Telemetry/UseTelemetryEntityNames";
+import {
+  TelemetryEntityLookup,
+  useTelemetryEntityLookup,
+} from "../../Utils/Telemetry/UseTelemetryEntityNames";
 import ResultTotalUtil, {
   ResultTotal,
 } from "../../Utils/Telemetry/ResultTotal";
 import { TelemetryLoadError } from "../../Utils/Telemetry/TelemetryLoadError";
 import TelemetryLoadErrorMessage from "../TelemetryViewer/components/TelemetryLoadErrorMessage";
+import ErrorSentence from "../ErrorMessage/ErrorSentence";
+import {
+  TelemetryServicesOnPage,
+  useTelemetryServicesOnPage,
+} from "../../Utils/TelemetryServicesOnPage";
+import { findServiceIdByName } from "../../Utils/TelemetryServiceNameSearch";
+import HashedAddressSearchNote from "../TelemetryViewer/components/HashedAddressSearchNote";
 import { TelemetryEntityNameMap } from "../../Utils/Telemetry/TelemetryEntityNames";
 import {
   collectLogsEntityIdsToResolve,
+  collectLogsServiceIdsToRead,
   enrichLogsActiveFilters,
   LogsEntityLookupMaps,
   LogsEntityResolutionRequest,
   PrimaryEntitySuggestions,
   resolvePrimaryEntitySuggestions,
 } from "./LogsEntityNames";
-import { Translator, translationKey } from "../../Utils/TranslateTemplate";
+import {
+  composedValue,
+  TemplateValue,
+  translatableTerm,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 
 export interface ComponentProps {
@@ -153,6 +173,9 @@ export interface ComponentProps {
    * click/expand so the id can still link out (see LogsTable /
    * LogDetailsPanel).
    */
+  getEntityRoute?:
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined;
   resolveSpanRoute?:
     | ((spanId: string, log: Log) => Promise<Route | URL | undefined>)
     | undefined;
@@ -168,6 +191,16 @@ export interface ComponentProps {
     | undefined;
   // A section the app adds to an opened line (LogDetailsPanel).
   renderLogExtraSection?: ((log: Log) => ReactNode) | undefined;
+  /*
+   * The link that opens one line (#9794): a row's details and the line a
+   * link opened both offer Copy Link with it (LogDetailsPanel).
+   */
+  getLogLink?: ((log: Log) => string | null | undefined) | undefined;
+  /*
+   * One line a link opened by its id (#9620), drawn above the list in the
+   * panel a row opens: the Logs page's `log` param (OpenedLogLine).
+   */
+  openedLog?: LogsViewerOpenedLog | undefined;
   projectId?: ObjectID | undefined;
   /*
    * How many logs the query matches — or the lower bound the logs list
@@ -198,6 +231,11 @@ export interface ComponentProps {
    * bucketed them. It is what lets a click on a bar open that bar's logs.
    */
   histogramBucketIntervalMs?: number | undefined;
+  /*
+   * The zone the histogram's day bars were cut in (the answer's
+   * bucketTimezone, #7923).
+   */
+  histogramBucketTimezone?: Timezone | undefined;
   onHistogramTimeRangeSelect?: (startTime: Date, endTime: Date) => void;
   facetData?: FacetData;
   facetLoading?: boolean;
@@ -234,6 +272,13 @@ export interface ComponentProps {
   selectedColumns?: Array<string> | undefined;
   onSelectedColumnsChange?: ((columns: Array<string>) => void) | undefined;
   savedViews?: Array<LogsSavedViewOption> | undefined;
+  /*
+   * How many saved views the host has, when it hands over only its first
+   * ones, and what is typed into a saved-view search, for it to search the
+   * rest on the server (#10646).
+   */
+  savedViewCount?: number | undefined;
+  onSavedViewSearch?: ((text: string) => void) | undefined;
   selectedSavedViewId?: string | null;
   onSavedViewSelect?: ((viewId: string) => void) | undefined;
   // Deselect the active saved view and reset the explorer to its default.
@@ -245,17 +290,34 @@ export interface ComponentProps {
   onShowDocumentation?: (() => void) | undefined;
   // "Create monitor" in the toolbar: a monitor watching what the view shows.
   onCreateMonitor?: (() => void) | undefined;
+  // "Add to dashboard" in the toolbar: pins a LogChart widget from this view.
+  onAddToDashboard?: (() => void) | undefined;
+  // "Declare incident" in the toolbar: declares an incident with this scope.
+  onDeclareIncident?: (() => void) | undefined;
   viewMode?: LogsViewMode | undefined;
   onViewModeChange?: ((mode: LogsViewMode) => void) | undefined;
   analyticsServiceIds?: Array<string> | undefined;
   analyticsSessionIds?: Array<string> | undefined;
   analyticsAppliedFacetFilters?: Map<string, Set<string>> | undefined;
+  /*
+   * Everything the list is narrowed by but its window - the page's scope,
+   * the chips and what the search bar typed - as the aggregate endpoints
+   * read it: the rows the Analytics chart reads (LogsAnalyticsView's
+   * requestScope, #7716).
+   */
+  analyticsScope?: JSONObject | undefined;
   signalPivotActions?: Array<LogsSignalPivotAction> | undefined;
   /*
    * Which explorer this is — names the explorer in the locked chips'
    * tooltips. Forwarded to the chip list.
    */
   lockedFilterSignal?: TelemetrySignal | undefined;
+  /*
+   * The addresses the search also matched by the project's IP Address Hash
+   * token (#10418): the results say so, once, above them
+   * (HashedAddressSearchNote). Empty or left out, nothing is said.
+   */
+  hashedAddresses?: Array<string> | undefined;
 }
 
 export type LogsSortField = LogsTableSortField;
@@ -272,6 +334,44 @@ const PAGE_SIZE_OPTIONS: Array<number> = [100, 250, 500, 1000];
 
 export const LOGS_VIEWER_MAIN_AREA_TEST_ID: string = "logs-viewer-main-area";
 export const LOGS_VIEWER_LIST_TEST_ID: string = "logs-viewer-list";
+
+// What Enter presses by itself: a button, a link, or a control drawn as one.
+const PRESSABLE_CONTROL_SELECTOR: string =
+  "button, a[href], [role='button'], [role='link'], [role='tab'], [role='menuitem'], [role='option'], [role='checkbox'], [role='switch'], summary";
+
+/*
+ * Whether a key pressed on `target` is a control's own: Enter presses a
+ * focused button or link, so the list's Enter (open or close the row its
+ * focus is on) leaves it be.
+ */
+export function isPressableControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest(PRESSABLE_CONTROL_SELECTOR) !== null
+  );
+}
+
+/*
+ * The line a row shortcut acts on (l, #9944): the row the keyboard is on
+ * (j and k), or, with none, the row that is open. None when neither is.
+ */
+export function getShortcutLog(data: {
+  logs: Array<Log>;
+  focusedRowIndex: number;
+  selectedLogId: string | null;
+}): Log | undefined {
+  if (data.focusedRowIndex >= 0 && data.focusedRowIndex < data.logs.length) {
+    return data.logs[data.focusedRowIndex];
+  }
+
+  if (!data.selectedLogId) {
+    return undefined;
+  }
+
+  return data.logs.find((log: Log, index: number): boolean => {
+    return resolveLogIdentifier(log, index) === data.selectedLogId;
+  });
+}
 
 const severityWeight: Record<string, number> = {
   fatal: 6,
@@ -299,37 +399,123 @@ export function isNarrowedByReader(data: {
 }
 
 /*
- * Exported so the window it reports can be unit-tested directly - rendering the
- * whole viewer to read one sentence is not worth the setup.
+ * The line under "No logs found" that names the window a search covered,
+ * when the page hands over no line of its own: one sentence in every
+ * language, with the window as its value - a preset's name ("Time range:
+ * past 1 hour.") or a custom window's two ends ("Time range: Mar 1, 2:30 PM
+ * – Mar 1, 6:45 PM."). After a colon, the window is a label, so one
+ * wording takes either.
+ */
+export const LOGS_TIME_RANGE_EMPTY_HINT: string = translationKey(
+  "Time range: {{range}}. Try adjusting filters or expanding the time range.",
+);
+
+const NO_BREAK_SPACE: string = String.fromCharCode(0x00a0);
+
+const SPACE_REGEX: RegExp = / /g;
+
+/*
+ * A custom window's two ends as a sentence holds them: each kept on one
+ * line, with the one break between them after the dash ("Mar 1, 2:30 PM –"
+ * over "Mar 1, 6:45 PM"), as the picker's list writes a window
+ * (renderTimeRangeDetail). As loose text a phone's narrow line left a time
+ * or an "AM" alone on the next one.
+ */
+const keepEachEndWhole: (window: string) => string = (
+  window: string,
+): string => {
+  const ends: Array<string> = window.split(TIME_RANGE_LABEL_SEPARATOR);
+
+  if (ends.length !== 2) {
+    return window;
+  }
+
+  const whole: (end: string) => string = (end: string): string => {
+    return end.replace(SPACE_REGEX, NO_BREAK_SPACE);
+  };
+
+  return `${whole(ends[0] || "")}${NO_BREAK_SPACE}${TIME_RANGE_LABEL_SEPARATOR.trim()} ${whole(ends[1] || "")}`;
+};
+
+const FULL_STOP: string = ".";
+
+// The window, then the sentence's own full stop: "Time range: {{range}}."
+const RANGE_THEN_FULL_STOP: string = `{{range}}${FULL_STOP}`;
+
+/*
+ * A window whose last time ends in its abbreviation's full stop - "9:49
+ * a. m." in Spanish, "a.m." in Dutch and Norwegian, "ق.ظ." in Persian, on a
+ * 12-hour clock - ends the sentence with that full stop, as a sentence
+ * that ends in an abbreviation does. With the sentence's own one after it,
+ * the line read "a. m.." and "ق.ظ..". `sentence` is the language the
+ * sentence came out in; its wording says whether a full stop follows.
+ */
+const endingTheSentence: (window: string, sentence: Translator) => string = (
+  window: string,
+  sentence: Translator,
+): string => {
+  const wording: string =
+    sentence.translateText(LOGS_TIME_RANGE_EMPTY_HINT) ||
+    LOGS_TIME_RANGE_EMPTY_HINT;
+
+  return window.endsWith(FULL_STOP) && wording.includes(RANGE_THEN_FULL_STOP)
+    ? window.slice(0, -FULL_STOP.length)
+    : window;
+};
+
+/*
+ * The line under "No logs found" for a list nothing narrowed, when the page
+ * hands over none: the window searched and what to try - a sentence with
+ * the window as its value, worded in the reader's language where it is
+ * drawn (LogsTable's writeLogsEmptyMessage). Built as one English string
+ * with the dates inside it, it had no wording in any language and read
+ * English on every page (issue #7280).
+ *
+ * The window says what the picker button above it says: a preset by its
+ * name ("past 1 hour", "letzte Stunde"), and a custom window by its two
+ * ends on the reader's clock, in their timezone, with both years when it is
+ * not all in this year (getTimeRangeButtonLabel, issue #7124) - written in
+ * the language the sentence came out in, so a German sentence holds German
+ * dates and digits and a sentence still in English holds English ones.
+ *
+ * Exported so the window it reports can be unit-tested directly - rendering
+ * the whole viewer to read one sentence is not worth the setup.
  */
 export function getEmptyMessageWithTimeRange(
   timeRange: RangeStartAndEndDateTime | undefined,
-): string {
-  if (!timeRange) {
-    return "Adjust filters or check again later.";
+  // The moment "this year" is read from: now, unless a caller says.
+  now?: Date | undefined,
+): LogsEmptyMessage {
+  /*
+   * No window to name: the list's own hint. A custom window with no dates
+   * read "Time range: custom." - a word, not a window - and "Период:
+   * другое." ("other") in Russian.
+   */
+  if (
+    !timeRange ||
+    (timeRange.range === TimeRange.CUSTOM && !timeRange.startAndEndDate)
+  ) {
+    return LOGS_TABLE_EMPTY_HINT;
   }
 
-  if (timeRange.range === TimeRange.CUSTOM && timeRange.startAndEndDate) {
-    const startDate: Date = timeRange.startAndEndDate.startValue;
-    const endDate: Date = timeRange.startAndEndDate.endValue;
-    /*
-     * Same shape, clock and timezone as the label on the picker button that
-     * set this window - pinning en-US here handed a US viewer AM/PM even on a
-     * 24-hour machine, and read the digits in the browser's zone rather than
-     * the one configured in User Settings.
-     */
-    const fmt: (d: Date) => string = (d: Date): string => {
-      // In English, as the sentence it goes into is.
-      return inEnglishDates((): string => {
-        return OneUptimeDate.getDateAsLocalShortDateTimeString(d);
-      });
-    };
+  const range: TemplateValue =
+    timeRange.range === TimeRange.CUSTOM && timeRange.startAndEndDate
+      ? composedValue((sentence: Translator): string => {
+          return withDateDisplayLanguage(sentence.language, (): string => {
+            return endingTheSentence(
+              keepEachEndWhole(getTimeRangeButtonLabel(timeRange, now)),
+              sentence,
+            );
+          });
+        })
+      : translatableTerm(getTimeRangeLabel(timeRange.range), {
+          inSentence: true,
+        });
 
-    return `Time range: ${fmt(startDate)} – ${fmt(endDate)}. Try adjusting filters or expanding the time range.`;
-  }
-
-  const rangeLabel: string = timeRange.range.toLowerCase();
-  return `Time range: ${rangeLabel}. Try adjusting filters or expanding the time range.`;
+  return {
+    template: LOGS_TIME_RANGE_EMPTY_HINT,
+    values: { range },
+  };
 }
 
 /*
@@ -356,7 +542,7 @@ export function getLogsEmptyMessage(data: {
   noLogsMessage: string | undefined;
   isNarrowedByReader: boolean;
   timeRange: RangeStartAndEndDateTime | undefined;
-}): string {
+}): LogsEmptyMessage {
   if (data.isNarrowedByReader) {
     return LOGS_NARROWED_EMPTY_HINT;
   }
@@ -426,20 +612,55 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
   const [attributesLoading, setAttributesLoading] = useState<boolean>(true);
   const [attributesFailed, setAttributesFailed] = useState<boolean>(false);
 
-  const [isPageLoading, setIsPageLoading] = useState<boolean>(true);
-  const [pageError, setPageError] = useState<string>("");
+  /*
+   * The services the logs on screen name - their rows', the Service
+   * facet's, the chips' and the `service:` suggestions' - read by their ids
+   * as they land (#11072). The viewer read the project's first 10,000
+   * services, and its first 10,000 hosts, Docker and Podman hosts and
+   * Kubernetes clusters, before it showed anything: a log of a service
+   * past them read as its id, and one failed read left the whole page
+   * saying it could not load. Hosts and clusters are named by the facets'
+   * server displayName and the entity name resolver (entityNameMap, below).
+   */
+  const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
 
-  const [serviceMap, setServiceMap] = useState<Dictionary<Service>>({});
-  const [hostMap, setHostMap] = useState<Dictionary<Host>>({});
-  const [dockerHostMap, setDockerHostMap] = useState<Dictionary<DockerHost>>(
-    {},
+  // Why a typed `service:` name could not be looked up; "" when it could.
+  const [serviceSearchError, setServiceSearchError] = useState<string>("");
+  // What a failed lookup of a typed name does again, on Try again.
+  const retryServiceSearchRef: React.MutableRefObject<(() => void) | null> =
+    useRef<(() => void) | null>(null);
+
+  /*
+   * A typed `service:` name the page has not read, looked up on the server
+   * by that name, past any number of services (#11072): it used to match
+   * only the project's first 10,000 by name, and filtered by the name
+   * itself - no logs - when the service sorted past them. `apply` gets its
+   * service's id, or undefined when no service has that name. A lookup that
+   * fails is said, and nothing is applied: Try again runs `retry`.
+   */
+  const lookUpTypedService: (data: {
+    name: string;
+    apply: (id: string | undefined) => void;
+    retry: () => void;
+  }) => void = useCallback(
+    (data: {
+      name: string;
+      apply: (id: string | undefined) => void;
+      retry: () => void;
+    }): void => {
+      void findServiceIdByName({ name: data.name })
+        .then((id: string | undefined) => {
+          retryServiceSearchRef.current = null;
+          setServiceSearchError("");
+          data.apply(id);
+        })
+        .catch((err: unknown) => {
+          retryServiceSearchRef.current = data.retry;
+          setServiceSearchError(API.getFriendlyErrorMessage(err as Error));
+        });
+    },
+    [],
   );
-  const [podmanHostMap, setPodmanHostMap] = useState<Dictionary<PodmanHost>>(
-    {},
-  );
-  const [kubernetesClusterMap, setKubernetesClusterMap] = useState<
-    Dictionary<KubernetesCluster>
-  >({});
 
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(-1);
@@ -644,164 +865,6 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     }
   }, [displayedLogs, selectedLogId]);
 
-  const loadServices: PromiseVoidFunction =
-    useCallback(async (): Promise<void> => {
-      try {
-        setIsPageLoading(true);
-        setPageError("");
-
-        const [
-          telemetryServices,
-          hosts,
-          dockerHosts,
-          podmanHosts,
-          kubernetesClusters,
-        ]: [
-          ListResult<Service>,
-          ListResult<Host>,
-          ListResult<DockerHost>,
-          ListResult<PodmanHost>,
-          ListResult<KubernetesCluster>,
-        ] = await Promise.all([
-          ModelAPI.getList({
-            modelType: Service,
-            query: {},
-            select: {
-              name: true,
-              serviceColor: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-          }),
-          ModelAPI.getList({
-            modelType: Host,
-            query: {},
-            select: {
-              name: true,
-              hostIdentifier: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-          }),
-          ModelAPI.getList({
-            modelType: DockerHost,
-            query: {},
-            select: {
-              name: true,
-              hostIdentifier: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-          }),
-          ModelAPI.getList({
-            modelType: PodmanHost,
-            query: {},
-            select: {
-              name: true,
-              hostIdentifier: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-          }),
-          ModelAPI.getList({
-            modelType: KubernetesCluster,
-            query: {},
-            select: {
-              name: true,
-              clusterIdentifier: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-          }),
-        ]);
-
-        const services: Dictionary<Service> = {};
-        telemetryServices.data.forEach((service: Service) => {
-          if (!service.id) {
-            return;
-          }
-          services[service.id.toString()] = service;
-        });
-
-        /*
-         * Logs without a service.name are tagged with the projectId
-         * (ServiceType.Unknown) and have no Service row. Register a
-         * synthetic "Unknown Service" keyed by the projectId so the
-         * primaryEntityId -> name resolution and the service facet render
-         * "Unknown Service" instead of a raw id. Harmless when no logs
-         * are unattributed — nothing resolves against it.
-         */
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-        if (projectId) {
-          services[projectId.toString()] =
-            TelemetryServiceUtil.getUnknownService(projectId);
-        }
-
-        const hostsById: Dictionary<Host> = {};
-        hosts.data.forEach((host: Host) => {
-          if (!host.id) {
-            return;
-          }
-          hostsById[host.id.toString()] = host;
-        });
-
-        const dockerHostsById: Dictionary<DockerHost> = {};
-        dockerHosts.data.forEach((dockerHost: DockerHost) => {
-          if (!dockerHost.id) {
-            return;
-          }
-          dockerHostsById[dockerHost.id.toString()] = dockerHost;
-        });
-
-        const podmanHostsById: Dictionary<PodmanHost> = {};
-        podmanHosts.data.forEach((podmanHost: PodmanHost) => {
-          if (!podmanHost.id) {
-            return;
-          }
-          podmanHostsById[podmanHost.id.toString()] = podmanHost;
-        });
-
-        const clustersById: Dictionary<KubernetesCluster> = {};
-        kubernetesClusters.data.forEach((cluster: KubernetesCluster) => {
-          if (!cluster.id) {
-            return;
-          }
-          clustersById[cluster.id.toString()] = cluster;
-        });
-
-        setServiceMap(services);
-        setHostMap(hostsById);
-        setDockerHostMap(dockerHostsById);
-        setPodmanHostMap(podmanHostsById);
-        setKubernetesClusterMap(clustersById);
-      } catch (err) {
-        setPageError(
-          `We couldn't load telemetry resource metadata. ${API.getFriendlyErrorMessage(err as Error)}`,
-        );
-      } finally {
-        setIsPageLoading(false);
-      }
-    }, []);
-
-  useEffect(() => {
-    void loadServices();
-  }, [loadServices]);
-
   useEffect(() => {
     let isCancelled: boolean = false;
 
@@ -888,6 +951,29 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
   }, [props.onPageChange, props.page]);
 
   /*
+   * The services read so far, by id - and the synthetic "Unknown Service"
+   * under the project's own id: logs without a service.name are tagged
+   * with it (ServiceType.Unknown) and have no Service row, so the rows and
+   * the Service facet read "Unknown Service" rather than a raw id.
+   */
+  const serviceMap: Dictionary<Service> = useMemo(() => {
+    const services: Dictionary<Service> = {};
+
+    for (const [id, service] of servicesOnPage.knownServices) {
+      services[id] = service;
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (projectId) {
+      services[projectId.toString()] =
+        TelemetryServiceUtil.getUnknownService(projectId);
+    }
+
+    return services;
+  }, [servicesOnPage.knownServices]);
+
+  /*
    * What the rows, the sidebar and the suggestions read names from: the
    * stand-in for unattributed logs in the reader's language. `serviceMap`
    * keeps its English name, which a typed `service:` search still finds.
@@ -898,20 +984,8 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
   }, [serviceMap, translator.language]);
 
   const entityLookupMaps: LogsEntityLookupMaps = useMemo(() => {
-    return {
-      serviceMap: drawnServiceMap,
-      hostMap,
-      dockerHostMap,
-      podmanHostMap,
-      kubernetesClusterMap,
-    };
-  }, [
-    drawnServiceMap,
-    hostMap,
-    dockerHostMap,
-    podmanHostMap,
-    kubernetesClusterMap,
-  ]);
+    return { serviceMap: drawnServiceMap };
+  }, [drawnServiceMap]);
 
   /*
    * primaryEntityId values the `service:` dropdown offers. The lazily
@@ -925,20 +999,46 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     );
   }, [attributeValueSuggestions, props.valueSuggestions]);
 
+  // The ids on screen that name services, read by their ids as they land.
+  const serviceIdsOnScreen: Array<string> = useMemo(() => {
+    return collectLogsServiceIdsToRead({
+      filters: [
+        ...(props.baseActiveFilters || []),
+        ...(props.activeFilters || []),
+      ],
+      logs: displayedLogs,
+      facetData: props.facetData,
+      suggestionIds: primaryEntitySuggestionIds,
+    });
+  }, [
+    props.baseActiveFilters,
+    props.activeFilters,
+    displayedLogs,
+    props.facetData,
+    primaryEntitySuggestionIds,
+  ]);
+
+  useEffect(() => {
+    void servicesOnPage.readServicesOf(serviceIdsOnScreen);
+  }, [serviceIdsOnScreen]);
+
+  // Those whose service read has not answered yet, as one key.
+  const unansweredServiceIds: string = serviceIdsOnScreen
+    .filter((id: string): boolean => {
+      return !servicesOnPage.isAnswered(id);
+    })
+    .join(",");
+
   /*
-   * One resolver request for every id on screen the preloaded maps cannot
+   * One resolver request for every id on screen the services read cannot
    * name: chips, the Service column / details header of the displayed logs,
-   * `service:` suggestions and sidebar facet rows. A RUM application's or a
-   * serverless function's logs otherwise read as raw UUIDs, because only
-   * Services / hosts / clusters are preloaded. Held back while those maps
-   * load so ids they will name are not looked up twice.
+   * `service:` suggestions and sidebar facet rows - a RUM application's, a
+   * serverless function's, a host's or a cluster's. An id read as a service
+   * is held back until that read answers, so one it names is not looked up
+   * twice.
    */
   const entityResolutionRequest: LogsEntityResolutionRequest = useMemo(() => {
-    if (isPageLoading) {
-      return { ids: [], typeHints: {} };
-    }
-
-    return collectLogsEntityIdsToResolve({
+    const request: LogsEntityResolutionRequest = collectLogsEntityIdsToResolve({
       filters: [
         ...(props.baseActiveFilters || []),
         ...(props.activeFilters || []),
@@ -948,20 +1048,37 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
       suggestionIds: primaryEntitySuggestionIds,
       maps: entityLookupMaps,
     });
+    const waiting: Set<string> = new Set<string>(
+      unansweredServiceIds ? unansweredServiceIds.split(",") : [],
+    );
+
+    return {
+      ids: request.ids.filter((id: string): boolean => {
+        return !waiting.has(id.toLowerCase());
+      }),
+      typeHints: request.typeHints,
+    };
   }, [
-    isPageLoading,
     props.baseActiveFilters,
     props.activeFilters,
     displayedLogs,
     props.facetData,
     primaryEntitySuggestionIds,
     entityLookupMaps,
+    unansweredServiceIds,
   ]);
 
-  const entityNameMap: TelemetryEntityNameMap = useTelemetryEntityNames(
+  /*
+   * The names, and the ids every read answered nothing for: a chip naming
+   * one reads "No longer available" (#11213). An id read as a service is
+   * only asked of the resolver once that read answered without it, so it
+   * is never said to be gone while a read of it is in flight.
+   */
+  const entityLookup: TelemetryEntityLookup = useTelemetryEntityLookup(
     entityResolutionRequest.ids,
     { typeHints: entityResolutionRequest.typeHints },
   );
+  const entityNameMap: TelemetryEntityNameMap = entityLookup.names;
 
   const primaryEntitySuggestions: PrimaryEntitySuggestions = useMemo(() => {
     return resolvePrimaryEntitySuggestions({
@@ -984,31 +1101,54 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
       searchQuery,
     ) as Record<string, unknown>;
 
+    const applySearch: () => void = (): void => {
+      const mergedFilter: Query<Log> = {
+        ...filterData,
+        ...queryFilter,
+      } as Query<Log>;
+
+      setServiceSearchError("");
+      resetPage();
+      setSelectedLogId(null);
+      props.onFilterChanged(mergedFilter);
+    };
+
     // Resolve human-readable service name to UUID if needed
     if (
-      queryFilter["primaryEntityId"] &&
-      typeof queryFilter["primaryEntityId"] === "string"
+      !queryFilter["primaryEntityId"] ||
+      typeof queryFilter["primaryEntityId"] !== "string"
     ) {
-      const serviceName: string = queryFilter["primaryEntityId"] as string;
-      const resolvedId: string | undefined = resolveServiceNameToId(
-        serviceName,
-        serviceMap,
-        primaryEntitySuggestions.labelToId,
-      );
-
-      if (resolvedId) {
-        queryFilter["primaryEntityId"] = resolvedId;
-      }
+      applySearch();
+      return;
     }
 
-    const mergedFilter: Query<Log> = {
-      ...filterData,
-      ...queryFilter,
-    } as Query<Log>;
+    const serviceName: string = queryFilter["primaryEntityId"] as string;
+    const resolvedId: string | undefined = resolveServiceNameToId(
+      serviceName,
+      serviceMap,
+      primaryEntitySuggestions.labelToId,
+    );
 
-    resetPage();
-    setSelectedLogId(null);
-    props.onFilterChanged(mergedFilter);
+    if (resolvedId || ObjectID.isValidUUID(serviceName.trim())) {
+      queryFilter["primaryEntityId"] = resolvedId || serviceName.trim();
+      applySearch();
+      return;
+    }
+
+    // A name the page has not read: looked up on the server.
+    lookUpTypedService({
+      name: serviceName,
+      apply: (id: string | undefined): void => {
+        if (id) {
+          queryFilter["primaryEntityId"] = id;
+        }
+
+        applySearch();
+      },
+      retry: (): void => {
+        handleSearchSubmit();
+      },
+    });
   }, [
     searchQuery,
     serviceMap,
@@ -1106,7 +1246,39 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
         return;
       }
 
+      /*
+       * l copies the link to the row the keyboard is on - or, with none,
+       * the opened one - as the row's Copy Link does (#9944). Never with a
+       * modifier: Ctrl+L and ⌘L are the browser's address bar.
+       */
+      if (e.key === "l" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const log: Log | undefined = getShortcutLog({
+          logs: displayedLogs,
+          focusedRowIndex,
+          selectedLogId,
+        });
+        const link: string =
+          log && props.getLogLink ? props.getLogLink(log) || "" : "";
+
+        if (link) {
+          e.preventDefault();
+          void copyLogLineLink({ link, translator });
+        }
+
+        return;
+      }
+
       if (e.key === "Enter") {
+        /*
+         * Enter on a button or a link presses it, and is no more than that:
+         * on an opened row's Copy Link or Close it also opened or closed the
+         * row the list's own focus was on, so the panel it was pressed in
+         * closed under the reader.
+         */
+        if (isPressableControl(target)) {
+          return;
+        }
+
         if (focusedRowIndex >= 0 && focusedRowIndex < logCount) {
           const log: Log = displayedLogs[focusedRowIndex]!;
           const rowId: string = resolveLogIdentifier(log, focusedRowIndex);
@@ -1131,6 +1303,8 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     selectedLogId,
     showKeyboardShortcuts,
     handleSearchSubmit,
+    props.getLogLink,
+    translator,
   ]);
 
   const handlePageChange: (page: number) => void = (page: number): void => {
@@ -1191,16 +1365,28 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
       props.activeFilters,
       entityLookupMaps,
       entityNameMap,
+      entityLookup.notFound,
     );
-  }, [props.activeFilters, entityLookupMaps, entityNameMap]);
+  }, [
+    props.activeFilters,
+    entityLookupMaps,
+    entityNameMap,
+    entityLookup.notFound,
+  ]);
 
   const enrichedBaseActiveFilters: Array<ActiveFilter> = useMemo(() => {
     return enrichLogsActiveFilters(
       props.baseActiveFilters,
       entityLookupMaps,
       entityNameMap,
+      entityLookup.notFound,
     );
-  }, [props.baseActiveFilters, entityLookupMaps, entityNameMap]);
+  }, [
+    props.baseActiveFilters,
+    entityLookupMaps,
+    entityNameMap,
+    entityLookup.notFound,
+  ]);
 
   /*
    * Replace primaryEntityId UUIDs with human-readable names in value suggestions,
@@ -1244,7 +1430,10 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
       return undefined;
     }
 
-    return (fieldKey: string, value: string): void => {
+    const select: (fieldKey: string, value: string) => void = (
+      fieldKey: string,
+      value: string,
+    ): void => {
       if (fieldKey === "service") {
         const resolvedId: string | undefined = resolveServiceNameToId(
           value,
@@ -1256,11 +1445,32 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           props.onFieldValueSelect!(fieldKey, resolvedId);
           return;
         }
+
+        // A name the page has not read (an id typed in names itself).
+        if (!ObjectID.isValidUUID(value.trim())) {
+          lookUpTypedService({
+            name: value,
+            apply: (id: string | undefined): void => {
+              props.onFieldValueSelect!(fieldKey, id || value);
+            },
+            retry: (): void => {
+              select(fieldKey, value);
+            },
+          });
+          return;
+        }
       }
 
       props.onFieldValueSelect!(fieldKey, value);
     };
-  }, [props.onFieldValueSelect, serviceMap, primaryEntitySuggestions]);
+
+    return select;
+  }, [
+    props.onFieldValueSelect,
+    serviceMap,
+    primaryEntitySuggestions,
+    lookUpTypedService,
+  ]);
 
   const selectedColumns: Array<string> = props.selectedColumns
     ? normalizeLogsTableColumns(props.selectedColumns)
@@ -1297,14 +1507,6 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
 
     return [...CORE_LOGS_TABLE_COLUMN_OPTIONS, ...attributeColumns];
   }, [logAttributes]);
-
-  if (isPageLoading) {
-    return <PageLoader isVisible={true} />;
-  }
-
-  if (pageError) {
-    return <ErrorMessage message={pageError} />;
-  }
 
   const currentViewMode: LogsViewMode = props.viewMode ?? internalViewMode;
 
@@ -1344,6 +1546,8 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     viewMode: currentViewMode,
     onViewModeChange: handleViewModeChange,
     savedViews: props.savedViews,
+    savedViewCount: props.savedViewCount,
+    onSavedViewSearch: props.onSavedViewSearch,
     selectedSavedViewId: props.selectedSavedViewId,
     onSavedViewSelect: props.onSavedViewSelect,
     onClearSavedView: props.onClearSavedView,
@@ -1379,8 +1583,9 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           timeRange: props.timeRange,
           onTimeRangeChange: viewerZoom.onTimeRangeChange,
           /*
-           * A followed zoom's way back is shown by whoever offers it (the
-           * snapshot's, beside its badge): one Reset zoom per zoom.
+           * A followed zoom's way back is shown by whoever offers it (an
+           * event's telemetry card, beside its time picker): one Reset zoom
+           * per zoom.
            */
           showResetZoom: !viewerZoom.followsEnclosingZoom,
         }
@@ -1393,6 +1598,8 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     },
     onShowDocumentation: props.onShowDocumentation,
     onCreateMonitor: props.onCreateMonitor,
+    onAddToDashboard: props.onAddToDashboard,
+    onDeclareIncident: props.onDeclareIncident,
     signalPivotActions: props.signalPivotActions,
     ...(showFacetPanelToggle
       ? {
@@ -1413,8 +1620,33 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
     searchQuery: searchQuery,
   });
 
+  const servicesError: string = servicesOnPage.error || serviceSearchError;
+
   const viewer: ReactElement = (
     <div className="space-y-2">
+      {servicesError && (
+        <ErrorMessage
+          message={
+            <ErrorSentence
+              template="We couldn't load telemetry services. {{error}}"
+              error={servicesError}
+            />
+          }
+          onRefreshClick={() => {
+            if (serviceSearchError) {
+              const retry: (() => void) | null = retryServiceSearchRef.current;
+
+              retryServiceSearchRef.current = null;
+              setServiceSearchError("");
+              retry?.();
+              return;
+            }
+
+            void servicesOnPage.retry();
+          }}
+        />
+      )}
+
       {props.showFilters && (
         <div>
           <LogsFilterCard
@@ -1446,6 +1678,11 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
         />
       )}
 
+      {/* What the search matched by an address's hash token, once (#10418) */}
+      {!props.listError && (
+        <HashedAddressSearchNote addresses={props.hashedAddresses} />
+      )}
+
       {/* Histogram */}
       {/*
        * When the list says the search could not finish, a chart that could
@@ -1459,6 +1696,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           error={props.histogramError}
           onRetry={props.onRetryHistogram}
           bucketIntervalMs={props.histogramBucketIntervalMs}
+          bucketTimezone={props.histogramBucketTimezone}
           onTimeRangeSelect={viewerZoom.onTimeRangeSelect}
           onZoomOut={viewerZoom.onZoomOut}
         />
@@ -1471,6 +1709,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
           serviceIds={props.analyticsServiceIds}
           sessionIds={props.analyticsSessionIds}
           appliedFacetFilters={props.analyticsAppliedFacetFilters || new Map()}
+          requestScope={props.analyticsScope}
           logAttributes={logAttributes}
         />
       ) : (
@@ -1493,16 +1732,14 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
               onRetryFacets={props.onRetryFacets}
               showCountsNotice={!props.listError}
               serviceMap={drawnServiceMap}
-              hostMap={hostMap}
-              dockerHostMap={dockerHostMap}
-              podmanHostMap={podmanHostMap}
-              kubernetesClusterMap={kubernetesClusterMap}
               entityNameMap={entityNameMap}
               onIncludeFilter={props.onFacetInclude || (() => {})}
               onExcludeFilter={props.onFacetExclude}
               onRemoveFilter={props.onRemoveFilter || (() => {})}
               activeFilters={props.activeFilters}
               savedViews={props.savedViews}
+              savedViewCount={props.savedViewCount}
+              onSavedViewSearch={props.onSavedViewSearch}
               selectedSavedViewId={props.selectedSavedViewId}
               onSavedViewSelect={props.onSavedViewSelect}
               onClearSavedView={props.onClearSavedView}
@@ -1522,6 +1759,39 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                 <div className="border-b border-gray-100 bg-gray-50/50 px-4 py-3">
                   <LogsViewerToolbar {...toolbarProps} />
                 </div>
+              )}
+
+              {props.openedLog ? (
+                <OpenedLogLine
+                  opened={props.openedLog}
+                  renderLog={(log: Log): ReactElement => {
+                    return (
+                      <LogDetailsPanel
+                        log={log}
+                        serviceMap={drawnServiceMap}
+                        resourceEntityMaps={entityLookupMaps}
+                        entityNameMap={entityNameMap}
+                        onClose={() => {
+                          props.openedLog?.onClose();
+                        }}
+                        getEntityRoute={props.getEntityRoute}
+                        getTraceRoute={props.getTraceRoute}
+                        getSpanRoute={props.getSpanRoute}
+                        resolveSpanRoute={props.resolveSpanRoute}
+                        getSessionRoute={props.getSessionRoute}
+                        renderExtraSection={props.renderLogExtraSection}
+                        getLogLink={props.getLogLink}
+                        variant="embedded"
+                        projectId={props.projectId}
+                        onFilterByAttribute={
+                          handleFieldValueSelectWithServiceResolve
+                        }
+                      />
+                    );
+                  }}
+                />
+              ) : (
+                <></>
               )}
 
               {props.listError ? (
@@ -1565,9 +1835,11 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                   onSortChange={handleSortChange}
                   selectedColumns={selectedColumns}
                   resizableColumns={resizableColumns}
+                  getEntityRoute={props.getEntityRoute}
                   getTraceRoute={props.getTraceRoute}
                   getSpanRoute={props.getSpanRoute}
                   resolveSpanRoute={props.resolveSpanRoute}
+                  getLogLink={props.getLogLink}
                   renderExpandedContent={(log: Log) => {
                     return (
                       <LogDetailsPanel
@@ -1578,11 +1850,13 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
                         onClose={() => {
                           setSelectedLogId(null);
                         }}
+                        getEntityRoute={props.getEntityRoute}
                         getTraceRoute={props.getTraceRoute}
                         getSpanRoute={props.getSpanRoute}
                         resolveSpanRoute={props.resolveSpanRoute}
                         getSessionRoute={props.getSessionRoute}
                         renderExtraSection={props.renderLogExtraSection}
+                        getLogLink={props.getLogLink}
                         variant="embedded"
                         projectId={props.projectId}
                         onFilterByAttribute={

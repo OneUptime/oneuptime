@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * The calendar-feed feature is one new User Settings page, one new On-Call
@@ -34,25 +35,7 @@ const COMMON_TESTS_UI: string = path.join(
   "UI",
 );
 
-const LOCALES: Array<string> = [
-  "en",
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LOCALES: Array<string> = ["en", ...DASHBOARD_LANGUAGES];
 
 function squash(text: string): string {
   return text.replace(/\s+/g, " ");
@@ -175,7 +158,7 @@ describe("Breadcrumbs", () => {
       '...BuildBreadcrumbLinksByTitles( PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED, ["Project", "User Settings", "Calendar Feed"], )',
     );
     expect(onCall).toContain(
-      '...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_CALENDAR_FEEDS, [ "Project", "On-Call Duty", "Calendar Feeds", ])',
+      '...BuildBreadcrumbLinksByTitles(PageMap.ON_CALL_DUTY_CALENDAR_FEEDS, [ "Project", "On-Call", "Calendar Feeds", ])',
     );
   });
 
@@ -209,7 +192,7 @@ describe("Breadcrumbs", () => {
       '{ getter: "getUserSettingsBreadcrumbs", pagePattern: "/dashboard/:projectId/user-settings/calendar-feed", titles: ["Project", "User Settings", "Calendar Feed"], }',
     );
     expect(trails).toContain(
-      '{ getter: "getOnCallDutyBreadcrumbs", pagePattern: "/dashboard/:projectId/on-call-duty/calendar-feeds", titles: ["Project", "On-Call Duty", "Calendar Feeds"], }',
+      '{ getter: "getOnCallDutyBreadcrumbs", pagePattern: "/dashboard/:projectId/on-call-duty/calendar-feeds", titles: ["Project", "On-Call", "Calendar Feeds"], }',
     );
     expect(patterns).toContain(
       '"/dashboard/:projectId/user-settings/calendar-feed"',
@@ -225,11 +208,11 @@ describe("Side menus", () => {
    * The section folds down to its title until opened, like every section of
    * User Settings after Alerts & Notifications: the feed is set up once.
    */
-  test("User Settings has a Calendar section before Workspace, holding Calendar Feed", () => {
+  test("User Settings has a Profile & Calendar section before Workspace, led by Calendar Feed", () => {
     const menu: string = readCode("Pages", "UserSettings", "SideMenu.tsx");
 
     const calendarIndex: number = menu.indexOf(
-      '{ title: "Calendar", defaultCollapsed: true, items: [ { link: { title: "Calendar Feed", to: RouteUtil.populateRouteParams( RouteMap[PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED] as Route, ), }, icon: IconProp.Calendar, }, ], }',
+      '{ title: "Profile & Calendar", defaultCollapsed: true, items: [ { link: { title: "Calendar Feed", to: RouteUtil.populateRouteParams( RouteMap[PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED] as Route, ), }, icon: IconProp.Calendar, },',
     );
     /*
      * The Workspace section lists only the chat workspaces the project has
@@ -244,7 +227,7 @@ describe("Side menus", () => {
     expect(workspaceIndex).toBeGreaterThan(calendarIndex);
   });
 
-  test("On-Call Duty lists Calendar Feeds in the Schedules section", () => {
+  test("On-Call lists Calendar Feeds in the Schedules section", () => {
     const menu: string = readCode("Pages", "OnCallDuty", "SideMenu.tsx");
 
     expect(menu).toContain(
@@ -282,7 +265,7 @@ describe("Pages and cards", () => {
     );
   });
 
-  test("the On-Call Duty page hosts the project-wide shared feed card", () => {
+  test("the On-Call page hosts the project-wide shared feed card", () => {
     const page: string = readCode("Pages", "OnCallDuty", "CalendarFeeds.tsx");
 
     expect(page).toContain(
@@ -553,7 +536,7 @@ const RETIRED_UPCOMING_SHIFTS_KEYS: Array<string> = [
 
 // A date written by one of OneUptimeDate's own formatters, moment's English.
 const DATE_FORMATTING_CALL: RegExp =
-  /OneUptimeDate\.(?:toTimeString|getDateAs\w*|fromNow|getZoneAbbr\w*)/;
+  /OneUptimeDate\.(?:getDateAs\w*|fromNow|getZoneAbbr\w*)/;
 
 describe("Upcoming shifts card", () => {
   const card: string = readCode(
@@ -827,6 +810,12 @@ describe("Locales", () => {
         "OnCallPolicy",
         "CalendarFeed",
         "SharedCalendarFeedCard.tsx",
+      ),
+      readSource(
+        "Components",
+        "OnCallPolicy",
+        "CalendarFeed",
+        "ShiftReminderLeadChips.tsx",
       ),
       readSource(
         "Components",

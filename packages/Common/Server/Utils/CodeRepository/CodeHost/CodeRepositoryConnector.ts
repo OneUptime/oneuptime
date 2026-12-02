@@ -33,6 +33,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import CodeHostAccess from "./CodeHostAccess";
+import CodeRepositoryMintedTokens from "./CodeRepositoryMintedTokens";
 import CodeHostHttp, {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
@@ -356,9 +357,12 @@ export default class CodeRepositoryConnector {
                 id,
               );
 
+        /*
+         * Its owner, however deeply nested its group, is kept whole
+         * (CodeRepository.organizationName); its own name has to fit.
+         */
         if (
           !repository.canPush ||
-          repository.ownerPath.length > ColumnLength.ShortText ||
           repository.name.length > ColumnLength.ShortText
         ) {
           skipped++;
@@ -462,12 +466,10 @@ export default class CodeRepositoryConnector {
       address.username ||
       "";
 
-    if (
-      address.organizationName.length > ColumnLength.ShortText ||
-      address.repositoryName.length > ColumnLength.ShortText
-    ) {
+    // The path before its name is kept whole, as long as the address is.
+    if (address.repositoryName.length > ColumnLength.ShortText) {
       throw new BadDataException(
-        "That repository's path is longer than OneUptime keeps.",
+        "That repository's name is longer than OneUptime keeps.",
       );
     }
 
@@ -676,6 +678,16 @@ export default class CodeRepositoryConnector {
         refusedAt: null as unknown as Date,
       },
       props: { isRoot: true },
+    });
+
+    /*
+     * What GitLab refused the old token - a short-lived token for each fix,
+     * which only a Maintainer's token with the api scope makes - is asked
+     * of the new one at the next fix.
+     */
+    await CodeRepositoryMintedTokens.clearRefusalsOfConnection({
+      projectId: data.projectId,
+      connectionId: connection.id!,
     });
 
     return { accountLogin, credentialHint };

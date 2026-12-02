@@ -35,6 +35,12 @@ import MonitorType, {
   MonitorTypeProps,
 } from "Common/Types/Monitor/MonitorType";
 import { getStorageArrayMetric } from "Common/Types/Monitor/StorageArrayMetricCatalog";
+import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
+import {
+  StorageArrayPlatform,
+  StorageArrayResourceFilter,
+} from "Common/Types/StorageArray/StorageArrayPlatform";
+import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import {
   VMwareAlertTemplate,
   getAllVMwareAlertTemplates,
@@ -42,6 +48,7 @@ import {
   getVMwareDefaultAlertTemplateId,
 } from "Common/Types/Monitor/VMwareAlertTemplates";
 import ObjectID from "Common/Types/ObjectID";
+import TelemetryMonitorSchedule from "Common/Server/Utils/Monitor/TelemetryMonitorSchedule";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import { DEFAULT_VMWARE_COLLECTION_INTERVAL_IN_MINUTES } from "Common/Utils/VMware/VMwareCollectionSettings";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -484,18 +491,27 @@ describe("creating a storage array, IoT device or VMware monitor", () => {
   it.each(CREATE_FACTS)(
     "$page: the monitor is checked every minute, with the other telemetry monitors",
     (facts: CreateFacts) => {
+      /*
+       * The scheduler runs every 10 seconds and queues each evaluation at
+       * its monitor's own moment of its interval (#11060); a monitor with no
+       * interval of its own is evaluated every minute.
+       */
       expect(
         source(
           "packages/App/FeatureSet/Workers/Jobs/TelemetryMonitor/ScheduleTelemetryMonitorEvaluations.ts",
         ),
-      ).toContain("{ schedule: EVERY_MINUTE, runOnStartup: false }");
+      ).toContain("{ schedule: EVERY_TEN_SECONDS, runOnStartup: false }");
+      expect(TelemetryMonitorSchedule.read(undefined)).toMatchObject({
+        cron: "* * * * *",
+        cadenceInMs: 60 * 1000,
+      });
       // The worker schedules every telemetry monitor type, from the one list.
       expect(
         source(
           "packages/App/FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
         ),
       ).toContain(
-        "monitorType: DatabaseQueryHelper.any(\n          MonitorTypeHelper.getTelemetryMonitorTypes(),\n        ),",
+        "monitorType: DatabaseQueryHelper.any(\n            MonitorTypeHelper.getTelemetryMonitorTypes(),\n          ),",
       );
       expect(MonitorTypeHelper.getTelemetryMonitorTypes()).toContain(
         facts.monitorType,
@@ -599,9 +615,7 @@ describe("the criteria of these monitors", () => {
   // The Proxmox page's criteria table, which InfrastructureMonitorDocsFacts holds to the form.
   const proxmoxRows: Array<Array<string>> = tableBody(
     readPage("en", "monitor/proxmox-monitor").slice(
-      readPage("en", "monitor/proxmox-monitor").indexOf(
-        "## Monitoring criteria",
-      ),
+      readPage("en", "monitor/proxmox-monitor").indexOf("## Criteria"),
     ),
   );
 
@@ -624,9 +638,8 @@ describe("the criteria of these monitors", () => {
     }
 
     /*
-     * An IoT device monitor is not one of the metric-only types, so its
-     * criteria show the Filter Type, with Metric Value alone in it, and the
-     * metric field under its general title.
+     * Storage Array, VMware, and IoT Device are all metric-only types, so
+     * their criteria hide Filter Type and check the metric value directly.
      */
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.StorageArray),
@@ -636,7 +649,7 @@ describe("the criteria of these monitors", () => {
     );
     expect(
       CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.IoTDevice),
-    ).toBe(false);
+    ).toBe(true);
     expect(criteriaForm).toContain("{!isMetricOnly && (");
     expect(criteriaForm).toContain('<FieldLabelElement title="Filter Type" />');
     expect(criteriaForm).toContain(
@@ -659,7 +672,7 @@ describe("the criteria of these monitors", () => {
     "%s describes the criteria fields as the Proxmox page does",
     (page: string) => {
       const all: Array<Array<string>> = tableBody(
-        sectionOf(page, "## Monitoring criteria"),
+        sectionOf(page, "## Criteria"),
       );
       // The IoT form draws the Filter Type, and the metric field under its general title.
       const rows: Array<Array<string>> =
@@ -1204,7 +1217,21 @@ describe("the VMware templates", () => {
       );
 
       if (Number(criteria.recover.value) === 0) {
-        expect(row.recovers).toBe("At 0");
+        if (
+          criteria.recover.metricMonitorOptions?.onNoDataPolicy ===
+          NoDataPolicy.TreatAsZero
+        ) {
+          /*
+           * A series that is gone counts as 0: a datacenter's count (the
+           * page's lead says so for all of them), or a VM's or pool's
+           * swap-out rate, whose row says it recovers then too (#11468).
+           */
+          expect(row.recovers).toMatch(
+            /^At 0(, or once the (VM|pool) stops reporting)?$/,
+          );
+        } else {
+          expect(row.recovers).toBe("At 0");
+        }
       } else {
         expect(criteria.recover.filterType).toBe(FilterType.LessThanOrEqualTo);
         expect(row.recovers.startsWith("At or below ")).toBe(true);
@@ -1304,27 +1331,62 @@ describe("the Storage Array page against the form and the agent", () => {
       sectionOf(STORAGE, "## Monitor settings"),
     );
 
-    for (const [title, onlyOn] of [
-      ["Volume", "FlashArray only."],
-      ["Host", "FlashArray only."],
-      ["Pod", "FlashArray only."],
-      ["Hardware Component", ""],
-      ["File System", "FlashBlade only."],
-      ["Bucket", "FlashBlade only."],
-    ] as Array<[string, string]>) {
-      const at: number = form.indexOf(`title: "${title}",`);
-      const platforms: string = form.slice(
-        at,
-        form.indexOf("},", form.indexOf("storageSystems:", at)),
-      );
+    const flashArray: StorageSystem = StorageSystem.PureStorageFlashArray;
+    const flashBlade: StorageSystem = StorageSystem.PureStorageFlashBlade;
+    const ontap: StorageSystem = StorageSystem.NetAppOntap;
 
-      expect(at).toBeGreaterThan(0);
-      expect(platforms.includes("PureStorageFlashArray")).toBe(
-        onlyOn !== "FlashBlade only.",
-      );
-      expect(platforms.includes("PureStorageFlashBlade")).toBe(
-        onlyOn !== "FlashArray only.",
-      );
+    /*
+     * A filter one platform alone offers says so first ("FlashArray
+     * only."); one that more offer never says "only" (#11001: ONTAP's
+     * volumes take the Volume filter, its nodes, disks, shelves and ports
+     * the Hardware Component one). Pure's and ONTAP's are held here; Dell
+     * PowerStore's filters are its own rows' to name.
+     */
+    for (const [title, offeredOn, onlyOn] of [
+      ["Volume", [flashArray, ontap], ""],
+      // HPE 3PAR / Primera / Alletra (#11857) and HPE Alletra 6000 / Nimble (#11867) offer Host too, so it is not FlashArray's only.
+      ["Host", [flashArray], ""],
+      ["Pod", [flashArray], "FlashArray only."],
+      ["Hardware Component", [flashArray, flashBlade, ontap], ""],
+      // A PowerScale's quotas take it too, so it is not FlashBlade's only.
+      ["File System", [flashBlade], ""],
+      ["Bucket", [flashBlade], "FlashBlade only."],
+    ] as Array<[string, Array<StorageSystem>, string]>) {
+      // The form's title for a filter, by the filter's key...
+      const key: string | undefined = new RegExp(
+        `(\\w+): \\{\\s*title: "${title}",`,
+      ).exec(form)?.[1];
+      // ...offered on the platforms that declare that filter (#11000).
+      const platforms: Array<string> =
+        StorageArrayPlatformRegistry.getPlatforms()
+          .filter((platform: StorageArrayPlatform): boolean => {
+            return platform.resourceFilters.some(
+              (filter: StorageArrayResourceFilter): boolean => {
+                return filter.key === key;
+              },
+            );
+          })
+          .map((platform: StorageArrayPlatform): string => {
+            return platform.storageSystem;
+          });
+
+      expect(key).toBeDefined();
+      expect({
+        title,
+        platforms: platforms
+          .filter((system: string): boolean => {
+            /*
+             * As StorageSystem: each const above narrows to its own member,
+             * and an array of the three would take no other.
+             */
+            const held: Array<StorageSystem> = [flashArray, flashBlade, ontap];
+            return held.includes(system as StorageSystem);
+          })
+          .sort(),
+      }).toEqual({
+        title,
+        platforms: [...offeredOn].sort(),
+      });
 
       const row: Array<string> | undefined = rows.find(
         (cells: Array<string>): boolean => {

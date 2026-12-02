@@ -1,7 +1,6 @@
 import LlmObservabilityConnection from "Common/Models/DatabaseModels/LlmObservabilityConnection";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import OneUptimeDate from "Common/Types/Date";
 import { VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -41,14 +40,16 @@ import {
 import {
   LlmConnectionHealth,
   getLlmConnectionHealth,
-  getLlmConnectionLastReadSummary,
 } from "./LlmConnectionHealth";
+import LlmConnectionLastRead from "./LlmConnectionLastRead";
 import LlmConnectionLogo from "./LlmConnectionLogo";
 import LlmConnectionTestPanel from "./LlmConnectionTestPanel";
 import {
   LlmConnectionTestWords,
   getLlmConnectionReadFailureWords,
 } from "./LlmConnectionTestWords";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * The project's connections of one kind: how each is doing, when it was
@@ -254,7 +255,7 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
           title: isTool ? "Connected AI tools" : "Connected provider accounts",
           description: isTool
             ? "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations."
-            : "Read every 15 minutes. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.",
+            : "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.",
         }}
         noItemsMessage={
           isTool
@@ -399,6 +400,8 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
             field: { name: true },
             title: "Connection",
             type: FieldType.Element,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: LlmObservabilityConnection): ReactElement => {
               const definition: LlmConnectionDefinition | undefined =
                 getLlmConnectionDefinition(item.provider);
@@ -407,9 +410,10 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
                 <div className="flex items-center gap-3">
                   <LlmConnectionLogo provider={item.provider} size="md" />
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-gray-900">
-                      {item.name}
-                    </div>
+                    <IsolatedLine
+                      text={item.name || ""}
+                      className="truncate text-sm font-medium text-gray-900"
+                    />
                     <div className="truncate text-xs text-gray-500">
                       {definition
                         ? translator.translateText(definition.title)
@@ -436,6 +440,7 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
                       ? health.tooltip
                       : translator.translateText(health.tooltip)
                   }
+                  isTooltipUserContent={true}
                 />
               );
             },
@@ -444,38 +449,16 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
             field: { lastSuccessfulPullAt: true },
             title: "Last read",
             type: FieldType.Element,
+            /*
+             * Its lines are sentences, and a big team's runs long in German
+             * ("1.031 von 1.248 Mitgliedern in den letzten 7 Tagen aktiv"):
+             * they wrap rather than being cut off at the column's edge.
+             */
+            wrapContent: true,
+            wrapMaxWidthClassName: "max-w-sm",
             getElement: (item: LlmObservabilityConnection): ReactElement => {
-              const summary:
-                | { template: string; values: Record<string, string> }
-                | undefined = getLlmConnectionLastReadSummary(item);
-
-              if (!item.lastSuccessfulPullAt) {
-                return (
-                  <span className="text-sm text-gray-500">
-                    {translator.translateText("Not yet")}
-                  </span>
-                );
-              }
-
-              return (
-                <div className="min-w-0">
-                  <div className="text-sm text-gray-900">
-                    {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                      item.lastSuccessfulPullAt,
-                    )}
-                  </div>
-                  {summary ? (
-                    <div className="text-xs text-gray-500">
-                      {translator.translateTemplate(
-                        summary.template,
-                        summary.values,
-                      )}
-                    </div>
-                  ) : (
-                    <></>
-                  )}
-                </div>
-              );
+              // What it read, a team's members (Cursor), a read catching up.
+              return <LlmConnectionLastRead connection={item} />;
             },
           },
           ...(isTool
@@ -499,7 +482,7 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
                                 "Everyone who can read AI calls",
                               )
                             : translator.translateText(
-                                "Project owners and admins",
+                                "Project Owners and Project Admins",
                               )}
                         </div>
                         {item.storeConversationText === false ? (
@@ -525,6 +508,7 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
           title={translator.translateTemplate("Test {{name}}", {
             name: testItem.name || "",
           })}
+          isTitleTranslated={true}
           description="A small read with the saved settings. Nothing is imported or stored."
           modalWidth={ModalWidth.Medium}
           closeButtonText="Close"

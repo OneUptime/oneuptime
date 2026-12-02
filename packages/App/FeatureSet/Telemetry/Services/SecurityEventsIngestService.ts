@@ -6,7 +6,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import ObjectID from "Common/Types/ObjectID";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
@@ -32,6 +32,13 @@ import TelemetryFanInWriter, {
   FanInSubmitResult,
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
+import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
+import PushedConnectionAlerts from "Common/Server/Utils/SecurityEvent/Connectors/PushedConnectionAlerts";
+import {
+  PUSHED_CONNECTION_HEADER,
+  PUSHED_CONNECTION_QUERY_PARAM,
+} from "Common/Types/SecurityEvent/Connectors/PushedConnectionAddress";
 
 class SecurityEventStorageFlushError extends Error {
   public constructor(error: unknown) {
@@ -79,11 +86,32 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
         );
       }
 
-      const format: SecurityEventFormat | null = this.getRequestedFormat(req);
+      /*
+       * The connection a product names its alerts with (CrowdSec's
+       * notification plugin, #11158): refused here, with what to do, when
+       * this project has no such connection - the sender reads why in its
+       * own log.
+       */
+      const connectionId: string = this.getRequestedConnectionId(req);
+      const connection: SecurityEventConnection | null = connectionId
+        ? await PushedConnectionAlerts.findConnection({
+            projectId: (req as TelemetryRequest).projectId,
+            connectionId,
+          })
+        : null;
+
+      const format: SecurityEventFormat | null =
+        this.getRequestedFormat(req) ||
+        (connection?.provider === SecurityEventConnectorProvider.CrowdSec
+          ? SecurityEventFormat.CrowdSec
+          : connection?.provider === SecurityEventConnectorProvider.NeuVector
+            ? SecurityEventFormat.NeuVector
+            : null);
 
       req.body = {
         events: entries,
         ...(format ? { format } : {}),
+        ...(connection?.id ? { connectionId: connection.id.toString() } : {}),
       } satisfies JSONObject;
 
       /*
@@ -131,13 +159,22 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
        * when no explicit service-name header was sent.
        */
       const normalizedEvents: Array<NormalizedSecurityEvent> = [];
-      let entryCounter: number = 0;
+
+      /*
+       * The event loop is handed back by the time the work took, not every
+       * 500 events: an event's work grows with what it carries - a CEF or
+       * LEEF line, a cloud audit record with nested request and response
+       * parameters - so a count held the loop for as long as 500 of the
+       * largest took. One budget for the batch, asked before each event as
+       * it is normalized and again as it is written
+       * (Common/Server/Utils/EventLoop.ts, #8925).
+       */
+      const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
 
       for (const entry of entries) {
-        if (entryCounter % 500 === 0) {
-          await EventLoop.yieldToEventLoop();
+        if (eventLoopBudget.isSpent()) {
+          await eventLoopBudget.handBack();
         }
-        entryCounter++;
 
         try {
           const normalized: NormalizedSecurityEvent | null =
@@ -157,6 +194,36 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
           "Security events ingest: no valid events after normalization",
         );
         return;
+      }
+
+      // Alerts sent through a connection are kept as its poll would keep them, and open its cases.
+      const connectionId: string =
+        typeof body["connectionId"] === "string" ? body["connectionId"] : "";
+
+      if (connectionId) {
+        let connection: SecurityEventConnection | null = null;
+
+        try {
+          connection = await PushedConnectionAlerts.findConnection({
+            projectId,
+            connectionId,
+          });
+        } catch (error) {
+          // Deleted since the request was taken: kept as events, opening nothing.
+          logger.warn(
+            `Security events ingest: the connection ${connectionId} the alerts name is gone; storing them as events. ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+
+        if (connection) {
+          await PushedConnectionAlerts.receive({
+            projectId,
+            connection,
+            events: normalizedEvents,
+          });
+
+          return;
+        }
       }
 
       /*
@@ -197,8 +264,8 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
 
       for (const normalized of normalizedEvents) {
         try {
-          if (processed % 500 === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
 
           dbRows.push(
@@ -278,6 +345,16 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
       return [];
     }
 
+    /*
+     * Bytes are no events (#10795): a gzip body of no JSON type, or
+     * protobuf, which the route hands on as they are. Refused as plain
+     * text is, which no parser reads. Their numbered keys made them one
+     * event of their bytes, stored as { type: "Buffer", data: [...] }.
+     */
+    if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
+      return [];
+    }
+
     if (Array.isArray(body)) {
       return (body as JSONArray).filter((item: unknown): boolean => {
         return (
@@ -304,6 +381,18 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
     }
 
     return [];
+  }
+
+  // The connection a request's alerts belong to: ?connection=, or the header.
+  private static getRequestedConnectionId(req: ExpressRequest): string {
+    const fromQuery: unknown = req.query?.[PUSHED_CONNECTION_QUERY_PARAM];
+    const fromHeader: unknown = req.headers?.[PUSHED_CONNECTION_HEADER];
+
+    return String(
+      (typeof fromQuery === "string" ? fromQuery : "") ||
+        (typeof fromHeader === "string" ? fromHeader : "") ||
+        "",
+    ).trim();
   }
 
   private static getRequestedFormat(

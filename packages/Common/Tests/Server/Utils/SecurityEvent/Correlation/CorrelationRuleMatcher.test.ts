@@ -6,7 +6,9 @@ import CorrelationQueries, {
 } from "../../../../../Server/Utils/SecurityEvent/Correlation/CorrelationQueries";
 import CorrelationRuleMatcher, {
   CorrelationMatchResult,
+  CorrelationRuleMatchInput,
   describeGap,
+  getCorrelationMatchedEventsStart,
 } from "../../../../../Server/Utils/SecurityEvent/Correlation/CorrelationRuleMatcher";
 import ObjectID from "../../../../../Types/ObjectID";
 import { DetectionRuleDefinition } from "../../../../../Types/SecurityEvent/SigmaCorrelation";
@@ -326,6 +328,128 @@ detection:
     );
   });
 
+  /*
+   * IN REAL TIME a run is a window as one write found it: a sequence the
+   * run had found already with what came in before the write was reported
+   * by the write that completed it.
+   */
+  test("in real time, a sequence is reported by the write that completes it, and only by it", async () => {
+    const arrival: CorrelationRuleMatchInput["arrival"] = {
+      candidateIds: ["019a4f00-0009-7000-8000-000000000009"],
+      firstId: "019a4f00-0009-7000-8000-000000000009",
+      lastId: "019a4f00-0009-7000-8000-000000000009",
+      candidateStartTime: new Date(at(4) - 1000),
+      candidateEndTime: new Date(at(4) + 1000),
+    };
+    const read: SpyInstance<typeof CorrelationQueries.findTemporalGroups> = jest
+      .spyOn(CorrelationQueries, "findTemporalGroups")
+      .mockResolvedValue([
+        // carol: the write brought her success - the chain completes now.
+        {
+          ...temporalRow(["carol"], [[at(0), at(1), at(2)], [at(4)]]),
+          stepTimesBefore: [[at(0), at(1), at(2)], []],
+        },
+        // dave: his chain was complete before the write - reported then.
+        {
+          ...temporalRow(
+            ["dave"],
+            [
+              [at(0), at(1), at(2)],
+              [at(3), at(4)],
+            ],
+          ),
+          stepTimesBefore: [[at(0), at(1), at(2)], [at(3)]],
+        },
+        // erin: the write brought the third failure, after her success - no chain.
+        {
+          ...temporalRow(["erin"], [[at(0), at(1), at(5)], [at(4)]]),
+          stepTimesBefore: [[at(0), at(1)], [at(4)]],
+        },
+      ]);
+
+    const result: CorrelationMatchResult =
+      await CorrelationRuleMatcher.findMatches({
+        projectId: PROJECT_ID,
+        correlation: correlation(SEQUENCE).correlation,
+        steps: correlation(SEQUENCE).steps,
+        startTime: START,
+        endTime: END,
+        maxGroups: 100,
+        arrival,
+      });
+
+    expect(read.mock.calls[0]![0].window.arrival).toEqual(arrival);
+    expect(
+      result.groups.map((group: { groupValue: string }): string => {
+        return group.groupValue;
+      }),
+    ).toEqual(["carol"]);
+  });
+
+  test("in real time, events together the write brought fire; ones already together do not", async () => {
+    const definition: Extract<
+      DetectionRuleDefinition,
+      { kind: "correlation" }
+    > = correlation(`title: Both
+correlation:
+  type: temporal
+  rules: [failed_sign_in, successful_sign_in]
+  group-by: [principalHost]
+  timespan: 5m
+---
+${FAILED}
+---
+${SUCCEEDED}`);
+
+    jest.spyOn(CorrelationQueries, "findTemporalGroups").mockResolvedValue([
+      {
+        ...temporalRow(["web-1"], [[at(1)], [at(3)]]),
+        stepTimesBefore: [[at(1)], []],
+      },
+      {
+        ...temporalRow(["web-2"], [[at(1), at(3)], [at(2)]]),
+        stepTimesBefore: [[at(1)], [at(2)]],
+      },
+    ]);
+
+    const result: CorrelationMatchResult =
+      await CorrelationRuleMatcher.findMatches({
+        projectId: PROJECT_ID,
+        correlation: definition.correlation,
+        steps: definition.steps,
+        startTime: START,
+        endTime: END,
+        maxGroups: 100,
+        arrival: {
+          candidateIds: ["a"],
+          firstId: "a",
+          lastId: "a",
+          candidateStartTime: START,
+          candidateEndTime: END,
+        },
+      });
+
+    expect(
+      result.groups.map((group: { groupValue: string }): string => {
+        return group.groupValue;
+      }),
+    ).toEqual(["web-1"]);
+  });
+
+  test("on a schedule, the times before a write are never asked for", async () => {
+    jest.spyOn(CorrelationQueries, "findTemporalGroups").mockResolvedValue([
+      // A row of a real-time read, read without real time: the times before do not count.
+      {
+        ...temporalRow(["carol"], [[at(0), at(1), at(2)], [at(4)]]),
+        stepTimesBefore: [[at(0), at(1), at(2)], [at(4)]],
+      },
+    ]);
+
+    const result: CorrelationMatchResult = await match(correlation(SEQUENCE));
+
+    expect(result.groups).toHaveLength(1);
+  });
+
   test("stops at the groups a run records, and says when it read its candidate limit", async () => {
     const rows: Array<CorrelationTemporalRow> = [];
 
@@ -350,6 +474,67 @@ detection:
 
     expect(result.groups).toHaveLength(5);
     expect(result.candidatesCapped).toBe(true);
+  });
+});
+
+describe("CorrelationRuleMatcher: every read takes a real-time window as the write found it", () => {
+  const ARRIVAL: NonNullable<CorrelationRuleMatchInput["arrival"]> = {
+    candidateIds: ["019a4f00-0009-7000-8000-000000000009"],
+    firstId: "019a4f00-0009-7000-8000-000000000009",
+    lastId: "019a4f00-0009-7000-8000-000000000009",
+    candidateStartTime: START,
+    candidateEndTime: END,
+  };
+
+  async function matchInRealTime(yaml: string): Promise<void> {
+    const definition: Extract<
+      DetectionRuleDefinition,
+      { kind: "correlation" }
+    > = correlation(yaml);
+
+    await CorrelationRuleMatcher.findMatches({
+      projectId: PROJECT_ID,
+      correlation: definition.correlation,
+      steps: definition.steps,
+      startTime: START,
+      endTime: END,
+      maxGroups: 100,
+      arrival: ARRIVAL,
+    });
+  }
+
+  test("counts, sequences and first seen alike", async () => {
+    const counts: SpyInstance<typeof CorrelationQueries.findCountGroups> = jest
+      .spyOn(CorrelationQueries, "findCountGroups")
+      .mockResolvedValue([]);
+    const newValues: SpyInstance<typeof CorrelationQueries.findNewValueGroups> =
+      jest
+        .spyOn(CorrelationQueries, "findNewValueGroups")
+        .mockResolvedValue([]);
+
+    await matchInRealTime(`title: Brute force
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  group-by: [principalIp]
+  timespan: 10m
+  condition:
+    gte: 10
+---
+${FAILED}`);
+    await matchInRealTime(`title: New address
+correlation:
+  type: new_value
+  rules: [successful_sign_in]
+  group-by: [principalUser]
+  timespan: 14d
+  condition:
+    field: principalIp
+---
+${SUCCEEDED}`);
+
+    expect(counts.mock.calls[0]![0].window.arrival).toEqual(ARRIVAL);
+    expect(newValues.mock.calls[0]![0].window.arrival).toEqual(ARRIVAL);
   });
 });
 
@@ -450,5 +635,260 @@ ${SUCCEEDED}`);
     expect(result.groups[0]!.summary).toBe(
       "First principalIp / principalHost in 1 week: 203.0.113.1 / laptop-9",
     );
+  });
+});
+
+/*
+ * #10432: told how long the project keeps its security events and the
+ * moment it reads at, every read is of the events kept then, and a First
+ * seen rule says the history it could see: "in 15 days" when 30 were asked
+ * for and 15 are kept - never a span it did not read. Its timespan, kept in
+ * full, says it as before.
+ */
+describe("CorrelationRuleMatcher: the events the project keeps", () => {
+  const READ_AT: Date = new Date("2026-10-21T10:16:00.000Z");
+
+  const FIRST_SEEN_30_DAYS: string = `title: AWS activity in a new region
+correlation:
+  type: new_value
+  rules: [successful_sign_in]
+  group-by: [targetHost]
+  timespan: 30d
+  condition:
+    field: awsRegion
+---
+${SUCCEEDED}`;
+
+  const ROW: CorrelationNewValueRow = {
+    values: ["123456789012"],
+    newValues: ["eu-west-3"],
+    newValueCount: 1,
+    matchCount: 4,
+    firstSeenAt: new Date(at(2)),
+    sampleMessage: "RunInstances",
+    sampleObservables: ["123456789012"],
+  };
+
+  async function matchKept(
+    yaml: string,
+    retentionInDays: number,
+  ): Promise<CorrelationMatchResult> {
+    const definition: Extract<
+      DetectionRuleDefinition,
+      { kind: "correlation" }
+    > = correlation(yaml);
+
+    return CorrelationRuleMatcher.findMatches({
+      projectId: PROJECT_ID,
+      correlation: definition.correlation,
+      steps: definition.steps,
+      startTime: START,
+      endTime: END,
+      maxGroups: 100,
+      kept: { retentionInDays, at: READ_AT },
+    });
+  }
+
+  test("a 30-day First seen rule in a project keeping 15 days says the 15 days it could see", async () => {
+    const read: SpyInstance<typeof CorrelationQueries.findNewValueGroups> = jest
+      .spyOn(CorrelationQueries, "findNewValueGroups")
+      .mockResolvedValue([ROW]);
+
+    const result: CorrelationMatchResult = await matchKept(
+      FIRST_SEEN_30_DAYS,
+      15,
+    );
+
+    // Every read is of the events kept as it reads.
+    expect(read.mock.calls[0]![0].window.keptAt).toBe(READ_AT);
+    expect(result.groups[0]!.summary).toBe(
+      "First awsRegion in 15 days: eu-west-3",
+    );
+  });
+
+  test("with the whole timespan kept, it says the timespan", async () => {
+    for (const retentionInDays of [30, 31, 90]) {
+      jest.restoreAllMocks();
+      jest
+        .spyOn(CorrelationQueries, "findNewValueGroups")
+        .mockResolvedValue([ROW]);
+
+      const result: CorrelationMatchResult = await matchKept(
+        FIRST_SEEN_30_DAYS,
+        retentionInDays,
+      );
+
+      expect(result.groups[0]!.summary).toBe(
+        "First awsRegion in 30 days: eu-west-3",
+      );
+    }
+  });
+
+  test("a week kept, as the sentence says a week", async () => {
+    jest
+      .spyOn(CorrelationQueries, "findNewValueGroups")
+      .mockResolvedValue([ROW]);
+
+    const result: CorrelationMatchResult = await matchKept(
+      FIRST_SEEN_30_DAYS,
+      7,
+    );
+
+    expect(result.groups[0]!.summary).toBe(
+      "First awsRegion in 1 week: eu-west-3",
+    );
+  });
+
+  test("the history is still asked for from the rule's whole timespan back: what is no longer kept is left out by the read", async () => {
+    const read: SpyInstance<typeof CorrelationQueries.findNewValueGroups> = jest
+      .spyOn(CorrelationQueries, "findNewValueGroups")
+      .mockResolvedValue([]);
+
+    await matchKept(FIRST_SEEN_30_DAYS, 15);
+
+    expect(read.mock.calls[0]![0].historyFrom.toISOString()).toBe(
+      "2026-09-21T10:00:00.000Z",
+    );
+  });
+
+  test("counts and sequences read only kept events too", async () => {
+    const counts: SpyInstance<typeof CorrelationQueries.findCountGroups> = jest
+      .spyOn(CorrelationQueries, "findCountGroups")
+      .mockResolvedValue([]);
+    const temporal: SpyInstance<typeof CorrelationQueries.findTemporalGroups> =
+      jest
+        .spyOn(CorrelationQueries, "findTemporalGroups")
+        .mockResolvedValue([]);
+
+    await matchKept(
+      `title: Brute force
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  group-by: [principalIp]
+  timespan: 10m
+  condition:
+    gte: 10
+---
+${FAILED}`,
+      15,
+    );
+    await matchKept(
+      `title: Failure then success
+correlation:
+  type: temporal_ordered
+  rules: [failed_sign_in, successful_sign_in]
+  group-by: [principalUser]
+  timespan: 10m
+---
+${FAILED}
+---
+${SUCCEEDED}`,
+      15,
+    );
+
+    expect(counts.mock.calls[0]![0].window.keptAt).toBe(READ_AT);
+    expect(temporal.mock.calls[0]![0].window.keptAt).toBe(READ_AT);
+  });
+
+  test("told nothing of what is kept, a read is as it was", async () => {
+    const read: SpyInstance<typeof CorrelationQueries.findNewValueGroups> = jest
+      .spyOn(CorrelationQueries, "findNewValueGroups")
+      .mockResolvedValue([ROW]);
+
+    const result: CorrelationMatchResult = await match(
+      correlation(FIRST_SEEN_30_DAYS),
+    );
+
+    expect(read.mock.calls[0]![0].window.keptAt).toBeUndefined();
+    expect(result.groups[0]!.summary).toBe(
+      "First awsRegion in 30 days: eu-west-3",
+    );
+  });
+});
+
+/*
+ * Where the events a correlation's run matched start, for keeping them
+ * (#9795): the window each type counts in, as the matcher reads it - but a
+ * new value's run itself, never the history its values are new against.
+ */
+describe("getCorrelationMatchedEventsStart", () => {
+  function startOf(yaml: string): Date {
+    const definition: Extract<
+      DetectionRuleDefinition,
+      { kind: "correlation" }
+    > = correlation(yaml);
+
+    return getCorrelationMatchedEventsStart({
+      correlation: definition.correlation,
+      steps: definition.steps,
+      startTime: START,
+    });
+  }
+
+  test("a burst: the rolling window the matcher counts in, from the step a timespan before the run", async () => {
+    const yaml: string = `title: Many failures
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  group-by: [principalIp]
+  timespan: 5m
+  condition:
+    gte: 3
+---
+${FAILED}`;
+    const read: SpyInstance<typeof CorrelationQueries.findCountGroups> = jest
+      .spyOn(CorrelationQueries, "findCountGroups")
+      .mockResolvedValue([]);
+
+    await match(correlation(yaml));
+
+    expect(startOf(yaml)).toEqual(read.mock.calls[0]![0].window.readFrom);
+    expect(startOf(yaml).toISOString()).toBe("2026-10-21T09:55:05.000Z");
+  });
+
+  test("a sequence: its timespan and its longest counting step before the run, as the matcher reads it", async () => {
+    const yaml: string = `title: Many failures then success
+correlation:
+  type: temporal_ordered
+  rules: [many_failures, successful_sign_in]
+  group-by: [principalUser]
+  timespan: 10m
+---
+title: Many failures
+name: many_failures
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  timespan: 5m
+  condition:
+    gte: 3
+---
+${FAILED}
+---
+${SUCCEEDED}`;
+    const read: SpyInstance<typeof CorrelationQueries.findTemporalGroups> = jest
+      .spyOn(CorrelationQueries, "findTemporalGroups")
+      .mockResolvedValue([]);
+
+    await match(correlation(yaml));
+
+    expect(startOf(yaml)).toEqual(read.mock.calls[0]![0].window.readFrom);
+    expect(startOf(yaml).toISOString()).toBe("2026-10-21T09:45:00.000Z");
+  });
+
+  test("a new value: the run's own window, not the history before it", () => {
+    expect(
+      startOf(`title: New address
+correlation:
+  type: new_value
+  rules: [successful_sign_in]
+  group-by: [principalUser]
+  timespan: 30d
+  condition:
+    field: principalIp
+---
+${SUCCEEDED}`),
+    ).toEqual(START);
   });
 });

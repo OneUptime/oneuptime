@@ -82,8 +82,7 @@ On the **Payment Methods** card, click **Add Payment Method**.
 Enter the payment details and click **Save payment method**. The method you add becomes the default, and adding one turns on pay-as-you-go usage. It does not change your plan.
 :::
 
-- **Set as Default** makes another method on the list the one invoices are charged to.
-- **Re-sync Autopay**, on the default method, fixes a renewal that still charges an older card.
+- **Set as Default** makes another method on the list the one invoices and subscription renewals are charged to.
 - The project keeps at least one payment method: add another before you delete the last one.
 
 ## Billing address and invoice email
@@ -106,7 +105,7 @@ When your bank is still processing a payment, OneUptime says so: some banks take
 
 ## Usage history
 
-**Project Settings → Billing and Invoices → Usage History** shows the telemetry the project sent, one row per product, service and day:
+**Project Settings → Telemetry & APM → Usage** shows how much telemetry the project sent, by day, signal and resource: see [Telemetry Usage](/docs/telemetry/usage). On OneUptime Cloud, its **Telemetry Usage History** list says what each day cost too, one row per product, service and day:
 
 | Column | What it shows |
 | --- | --- |
@@ -117,7 +116,9 @@ When your bank is still processing a payment, OneUptime says so: some banks take
 | **Data Retention (in Days)** | How long it is kept. |
 | **Total Cost** | What it cost, in US dollars. |
 
-A day's usage shows up once the day is over. Filter by **Product**, **Day** or **Service** to find what grew.
+A day's usage shows up once the day is over, by about 08:00 UTC the next day. Filter by **Product**, **Day** or **Service** to find what grew.
+
+To send less, a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) throws away the logs and spans you never read before they are stored, and what it drops is not billed. Before you save one, its form says how much of the last day's telemetry it matches, and what it would take from the monitors, dashboards, SLOs and Security Events that read the same records: see [What a filter would take](/docs/telemetry/drop-filters-and-scrub-rules#what-a-filter-would-take).
 
 ## Prepaid balances
 
@@ -125,20 +126,20 @@ SMS, phone calls, WhatsApp and Telegram messages are paid from the project's bal
 
 | Balance | Where |
 | --- | --- |
-| SMS, calls, WhatsApp and Telegram | **Project Settings → Notifications → Notification Settings** |
+| SMS, calls, WhatsApp and Telegram | **Project Settings → Notifications → Notification Channels** |
 | OneUptime AI | **Project Settings → AI → AI Credits** |
 
 :::steps
-### Recharge it now
+### Add to it now
 
-On the page's **Current Balance** card, click **Recharge Balance**. Enter an amount from $20 to $1,000 and click **Recharge**. The amount is charged to the project's card.
+On the page's **Current Balance** card, click **Add to Balance**. Enter an amount from $20 to $1,000 and click **Add to Balance**. The amount is charged to the project's card.
 
 ### Or let it recharge itself
 
 On the **Auto Recharge** card, click **Edit Auto Recharge** and turn on **Enable Auto Recharge**. It starts off. Once it is on, OneUptime adds $20 whenever the balance falls to $10, or the amounts you pick.
 :::
 
-When a balance cannot pay, the message is not sent, or OneUptime AI stops, and the project's owners are emailed. See [When a page is not sent](/docs/on-call/escalation-rules#when-a-page-is-not-sent) and [When AI credits run out](/docs/ai/ai-sre#when-ai-credits-run-out).
+When a balance cannot pay, the message is not sent, or OneUptime AI stops, and the Project Owners are emailed. See [When a page is not sent](/docs/on-call/escalation-rules#when-a-page-is-not-sent) and [When AI credits run out](/docs/ai/ai-sre#when-ai-credits-run-out).
 
 ## Who can do what
 
@@ -150,7 +151,7 @@ When a balance cannot pay, the message is not sent, or OneUptime AI stops, and t
 | Turn SMS, calls, WhatsApp or Telegram on or off | Project Owner, **Manage Billing** or **Billing Admin** |
 | Add a payment method | Project Owner, **Manage Billing** or **Create Payment Method** |
 | Pay an invoice | Project Owner, **Manage Billing** or **Edit Invoices** |
-| Change the plan, recharge a balance or change Auto Recharge | Project Owner or **Manage Billing** |
+| Change the plan, add to a balance or change Auto Recharge | Project Owner or **Manage Billing** |
 
 A button you may not use is shown locked, and says who may. See [Users, Teams & Permissions](/docs/permissions/index#teams) for the billing roles.
 
@@ -172,7 +173,13 @@ On OneUptime Cloud, these administration settings need a plan. A page whose plan
 
 ## Cancel the plan
 
-To stop paying for a project, delete it: billing stops when it is deleted. See [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
+To stop paying for seats, move the project to the Free plan. On the **Cancel Plan** card, click **Switch to Free Plan**: OneUptime says what the Free plan stops, and moves the project when you click **Switch to Free Plan** again. It takes a Project Owner or **Manage Billing**, and a payment method, as any plan change does.
+
+- **Nothing is deleted.** Your monitors, incidents, status pages and their history stay. Features the Free plan does not include stop working, and work again when you change back to a plan that includes them.
+- **Usage is still billed.** Pay as you go carries on on the Free plan: the telemetry your services send, and every monitor that is not a Manual monitor. Stop sending telemetry and delete the monitors you no longer need to stop those charges too.
+- **Questions about your bill?** Click **Contact Support** on the same card to write to support@oneuptime.com.
+
+Deleting the project stops all billing, and removes everything in it for good: see [Delete the project](/docs/configuration/project-settings#delete-the-project). A project bought through a reseller is cancelled with the reseller, and one bought through a cloud marketplace on the marketplace.
 
 ## Troubleshooting
 
@@ -188,8 +195,8 @@ A project with unpaid invoices becomes inactive, and is deleted if they stay unp
 The project has no payment method yet. Add one, then change the plan.
 :::
 
-:::details Usage History is empty
-Usage is counted per day, and a day shows up once it is over. A project that sent no telemetry has no rows.
+:::details Telemetry Usage History is empty
+Usage is counted per day, and a day shows up once it is over, by about 08:00 UTC the next day. A project that sent no telemetry has no rows.
 :::
 
 ## Next steps

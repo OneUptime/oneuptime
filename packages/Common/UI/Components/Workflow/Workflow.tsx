@@ -1,11 +1,15 @@
+import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import WorkflowComponent from "./Component";
-import ComponentSettingsModal from "./ComponentSettingsModal";
+import ComponentSettingsModal, {
+  RunStepOptions,
+} from "./ComponentSettingsModal";
 import ComponentsModal from "./ComponentsModal";
-import RunModal from "./RunModal";
+import RunModal, { WorkflowRunOptions } from "./RunModal";
 import {
   WorkflowCanvasNode,
   WorkflowCanvasRect,
   WorkflowCanvasViewport,
+  autoLayoutWorkflowNodes,
   getNewWorkflowNodePosition,
   getViewportToRevealNode,
   getViewportToRevealTrigger,
@@ -17,8 +21,10 @@ import {
   lintWorkflowGraph,
 } from "./GraphLint";
 import {
+  WorkflowNodeExecutionOverlay,
   WorkflowNodeIssueSummary,
   WorkflowNodeRenderData,
+  buildNodeExecutionOverlays,
   buildNodeIssueSummaries,
   findStepNodeToOpen,
 } from "./GraphLintSummary";
@@ -56,6 +62,8 @@ import {
   hasOutPortsFromSettings,
 } from "../../../Types/Workflow/ComponentOutPorts";
 import { getNewPageStepArguments } from "../../../Types/Workflow/Components/OnCallPageNewStep";
+import { WorkflowStepTrace } from "../../../Types/Workflow/StepTrace";
+import { renameComponentReferencesInValue } from "../../../Types/Workflow/TemplateSyntax";
 import React, {
   FunctionComponent,
   useCallback,
@@ -75,6 +83,7 @@ import ReactFlow, {
   Node,
   NodeTypes,
   OnConnect,
+  Panel,
   ProOptions,
   ReactFlowInstance,
   ReactFlowState,
@@ -276,7 +285,10 @@ export interface ComponentProps {
   onComponentPickerModalUpdate: (isModalShown: boolean) => void;
   workflowId: ObjectID;
   onRunModalUpdate: (isModalShown: boolean) => void;
-  onRun: (trigger: NodeDataProp) => void;
+  onRun: (
+    trigger: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
+  ) => void;
   /*
    * Starts a new run with what an earlier run started with, which the Run
    * Workflow panel offers for its last run (RunAgain/RunAgainFromLastRun).
@@ -289,7 +301,14 @@ export interface ComponentProps {
    */
   runsAreTestRuns?: boolean | undefined;
   /** Run one component on its own. */
-  onRunStep?: ((component: NodeDataProp) => void) | undefined;
+  onRunStep?:
+    | ((component: NodeDataProp, options?: RunStepOptions | undefined) => void)
+    | undefined;
+  /**
+   * Optional run step trace to display as a canvas execution overlay (pass,
+   * simulated, failed, or skipped badges and step durations on each node).
+   */
+  executionOverlayTrace?: WorkflowStepTrace | null | undefined;
   /*
    * Why "Run just this step" is locked for this user - it takes permission
    * to edit the workflow (WorkflowRunGate) - or undefined when it is not.
@@ -344,6 +363,25 @@ export interface ComponentProps {
    * nothing either.
    */
   editDisabledReason?: string | undefined;
+  /*
+   * A graph for the canvas to show in place of its own - a step of Undo or
+   * Redo, a version restored, what Ask AI saved - drawn when its revision
+   * changes, where the canvas is: the view stays as it was. The canvas then
+   * reports it like any graph it draws (onWorkflowUpdated).
+   */
+  graphToShow?: WorkflowGraphToShow | null | undefined;
+  /*
+   * How tall the canvas is, as CSS: the builder's, under its toolbar, unless
+   * given (a version's preview, in a dialog).
+   */
+  canvasHeight?: string | undefined;
+}
+
+export interface WorkflowGraphToShow {
+  // A new number for every graph handed over.
+  revision: number;
+  nodes: Array<Node>;
+  edges: Array<Edge>;
 }
 
 const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
@@ -544,6 +582,36 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     }),
   );
 
+  /*
+   * A graph handed over by the page (graphToShow), drawn once per revision.
+   * The revision the canvas was opened with is drawn already: its initial
+   * nodes are that graph.
+   */
+  const shownRevisionRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(props.graphToShow ? props.graphToShow.revision : null);
+
+  useEffect(() => {
+    const graphToShow: WorkflowGraphToShow | null | undefined =
+      props.graphToShow;
+
+    if (!graphToShow || graphToShow.revision === shownRevisionRef.current) {
+      return;
+    }
+
+    shownRevisionRef.current = graphToShow.revision;
+
+    setNodes(graphToShow.nodes);
+    setEdges(
+      graphToShow.edges.map((edge: Edge): Edge => {
+        return {
+          ...edge,
+          ...getEdgeDefaultProps(false),
+        } as Edge;
+      }),
+    );
+  }, [props.graphToShow?.revision]);
+
   useEffect(() => {
     if (props.onWorkflowUpdated) {
       props.onWorkflowUpdated(nodes, edges);
@@ -675,14 +743,24 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       });
     }, [nodes, edges, selectedNodeData]);
 
+  const executionOverlaysByNodeId: Dictionary<WorkflowNodeExecutionOverlay> =
+    useMemo(() => {
+      return buildNodeExecutionOverlays({
+        trace: props.executionOverlayTrace,
+        nodes: nodes,
+      });
+    }, [props.executionOverlayTrace, nodes]);
+
   const nodesToRender: Array<Node> = useMemo(() => {
     return nodes.map((node: Node) => {
       const error: string = lintResult.errorsByNodeId[node.id] || "";
       const issueSummary: WorkflowNodeIssueSummary | undefined =
         issueSummariesByNodeId[node.id];
+      const executionOverlay: WorkflowNodeExecutionOverlay | undefined =
+        executionOverlaysByNodeId[node.id];
 
       // Same object when there is nothing to say, so react-flow can bail early.
-      if (!error && !issueSummary && !node.data.error) {
+      if (!error && !issueSummary && !executionOverlay && !node.data.error) {
         return node;
       }
 
@@ -690,6 +768,7 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         ...(node.data as NodeDataProp),
         error: error,
         issueSummary: issueSummary,
+        executionOverlay: executionOverlay,
       };
 
       return {
@@ -697,7 +776,7 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         data: data,
       };
     });
-  }, [nodes, lintResult, issueSummariesByNodeId]);
+  }, [nodes, lintResult, issueSummariesByNodeId, executionOverlaysByNodeId]);
 
   /*
    * A step that was just added takes the keyboard focus once the canvas has
@@ -1040,9 +1119,132 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     nodeIdToFocusRef.current = compToAdd.id;
   };
 
+  type DuplicateNodeFunction = (componentId: string) => void;
+
+  /**
+   * Clones a non-trigger step with a fresh unique ID and offsets it neatly on
+   * the canvas so the builder can copy configured steps in one click or Cmd/Ctrl+D.
+   */
+  const duplicateNode: DuplicateNodeFunction = (componentId: string): void => {
+    if (isViewOnlyRef.current) {
+      return;
+    }
+
+    const sourceNode: Node | undefined = nodes.find((n: Node) => {
+      return (n.data as NodeDataProp)?.id === componentId;
+    });
+
+    if (
+      !sourceNode ||
+      (sourceNode.data as NodeDataProp).nodeType === NodeType.PlaceholderNode ||
+      (sourceNode.data as NodeDataProp).componentType === ComponentType.Trigger
+    ) {
+      return;
+    }
+
+    const sourceData: NodeDataProp = sourceNode.data as NodeDataProp;
+    const baseId: string = sourceData.metadataId || sourceData.id;
+    const existingIds: Set<string> = new Set<string>(
+      nodes.map((candidate: Node): string => {
+        return (candidate.data as NodeDataProp)?.id || "";
+      }),
+    );
+    let idCounter: number = 1;
+
+    while (existingIds.has(`${baseId}-${idCounter}`)) {
+      idCounter++;
+    }
+
+    const clonedArguments: JSONObject = sourceData.arguments
+      ? (JSON.parse(JSON.stringify(sourceData.arguments)) as JSONObject)
+      : {};
+
+    const duplicatedNode: Node = {
+      id: ObjectID.generate().toString(),
+      type: "node",
+      position: {
+        x: Math.round((sourceNode.position.x + 48) / 16) * 16,
+        y: Math.round((sourceNode.position.y + 48) / 16) * 16,
+      },
+      selected: true,
+      data: {
+        ...sourceData,
+        id: `${baseId}-${idCounter}`,
+        internalId: ObjectID.generate().toString(),
+        arguments: clonedArguments,
+        returnValues: {},
+        error: "",
+      } as NodeDataProp,
+    };
+
+    delete (duplicatedNode.data as WorkflowNodeRenderData).issueSummary;
+    delete (duplicatedNode.data as WorkflowNodeRenderData).executionOverlay;
+
+    setNodes((nds: Array<Node>): Array<Node> => {
+      return [
+        ...nds.map((n: Node): Node => {
+          return { ...n, selected: false };
+        }),
+        duplicatedNode,
+      ];
+    });
+
+    revealNode(duplicatedNode);
+    nodeIdToFocusRef.current = duplicatedNode.id;
+  };
+
+  const handleAutoTidyLayout: VoidFunction = (): void => {
+    if (isViewOnlyRef.current) {
+      return;
+    }
+
+    setNodes((nds: Array<Node>) => {
+      return autoLayoutWorkflowNodes(nds, edges);
+    });
+
+    setTimeout(() => {
+      flowInstance.current?.fitView({
+        maxZoom: 1,
+        duration: prefersReducedMotion() ? 0 : 200,
+      });
+    }, 30);
+  };
+
   type OnCanvasKeyDownFunction = (
     event: React.KeyboardEvent<HTMLDivElement>,
   ) => void;
+
+  /*
+   * The step the keyboard is on, when the key was pressed on the step itself,
+   * not something inside it or elsewhere on the canvas, and with no modifier.
+   */
+  const getFocusedStep: (
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ) => Node | undefined = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ): Node | undefined => {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return undefined;
+    }
+
+    const target: HTMLElement = event.target as HTMLElement;
+
+    if (!target.classList || !target.classList.contains("react-flow__node")) {
+      return undefined;
+    }
+
+    const nodeId: string | null = target.getAttribute("data-id");
+
+    return nodesToRender.find((candidate: Node) => {
+      return candidate.id === nodeId;
+    });
+  };
 
   /*
    * Enter on a step opens its settings, the way a click does. react-flow makes
@@ -1052,29 +1254,34 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const onCanvasKeyDown: OnCanvasKeyDownFunction = (
     event: React.KeyboardEvent<HTMLDivElement>,
   ): void => {
+    // Cmd/Ctrl + D duplicates the selected non-trigger step.
     if (
-      event.key !== "Enter" ||
-      event.defaultPrevented ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === "d" &&
+      !isViewOnlyRef.current &&
+      !isModalOpen
     ) {
+      const selectedActionNode: Node | undefined = nodes.find((n: Node) => {
+        return (
+          Boolean(n.selected) &&
+          (n.data as NodeDataProp).nodeType !== NodeType.PlaceholderNode &&
+          (n.data as NodeDataProp).componentType !== ComponentType.Trigger
+        );
+      });
+
+      if (selectedActionNode) {
+        event.preventDefault();
+        duplicateNode((selectedActionNode.data as NodeDataProp).id);
+        return;
+      }
+    }
+
+    if (event.key !== "Enter") {
       return;
     }
 
-    const target: HTMLElement = event.target as HTMLElement;
-
-    // The step itself, not something inside it or elsewhere on the canvas.
-    if (!target.classList || !target.classList.contains("react-flow__node")) {
-      return;
-    }
-
-    const nodeId: string | null = target.getAttribute("data-id");
-
-    const node: Node | undefined = nodesToRender.find((candidate: Node) => {
-      return candidate.id === nodeId;
-    });
+    const node: Node | undefined = getFocusedStep(event);
 
     if (!node) {
       return;
@@ -1089,12 +1296,37 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     onNodeClick(node.data as NodeDataProp);
   };
 
+  /*
+   * Space presses a step too, as it presses any button (#9223). On its way
+   * up, not down: held down, Space is the canvas's pan key, which react-flow
+   * hears on the page and lets go of on this same key-up - opened on the way
+   * down, the settings would take that key-up away and leave the canvas
+   * panning under every pointer once they close.
+   */
+  const onCanvasKeyUp: OnCanvasKeyDownFunction = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+  ): void => {
+    if (event.key !== " " && event.key !== "Spacebar") {
+      return;
+    }
+
+    const node: Node | undefined = getFocusedStep(event);
+
+    if (!node) {
+      return;
+    }
+
+    event.preventDefault();
+    refreshEdges();
+    onNodeClick(node.data as NodeDataProp);
+  };
+
   return (
     <div
       ref={canvasRef}
       style={{
-        height: "calc(100vh - 220px)",
-        minHeight: "400px",
+        height: props.canvasHeight || "calc(100vh - 220px)",
+        minHeight: props.canvasHeight ? undefined : "400px",
         borderRadius: "8px",
         overflow: "hidden",
         border: "1px solid var(--ou-border-default, #e2e8f0)",
@@ -1192,11 +1424,12 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             onNodeClick(node.data as NodeDataProp);
           }}
           onKeyDown={onCanvasKeyDown}
+          onKeyUp={onCanvasKeyUp}
           proOptions={proOptions}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
-          multiSelectionKeyCode={null}
+          multiSelectionKeyCode={isModalOpen ? null : ["Meta", "Control"]}
           /*
            * A view moves, connects and deletes nothing: a step can only be
            * clicked, to read its settings.
@@ -1247,6 +1480,18 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
            * store), so a view zooms and fits only.
            */}
           <Controls showInteractive={!isViewOnly} />
+          {!isViewOnly && nodes.length > 1 && (
+            <Panel position="top-right">
+              <Button
+                title="Tidy Layout"
+                icon={IconProp.Layout}
+                buttonSize={ButtonSize.Small}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                dataTestId="workflow-tidy-layout-button"
+                onClick={handleAutoTidyLayout}
+              />
+            </Panel>
+          )}
           <Background
             variant={BackgroundVariant.Dots}
             gap={20}
@@ -1326,6 +1571,14 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           onDelete={(component: NodeDataProp) => {
             deleteNode(component.id);
           }}
+          onDuplicate={
+            !isViewOnly &&
+            selectedNodeData.componentType !== ComponentType.Trigger
+              ? (component: NodeDataProp) => {
+                  duplicateNode(component.id);
+                }
+              : undefined
+          }
           /*
            * Triggers have nothing to run on their own — they are the thing
            * that starts a run, so "run just this step" is meaningless for one.
@@ -1353,20 +1606,50 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
              * comes back carries whatever lint message was on it. Clear that
              * before it reaches node state — state is what gets saved, and a
              * message about today's mistake has no business being written into
-             * the workflow. The same goes for the sorted summary the canvas
-             * draws its "Click to set up" and badges from.
+             * the workflow. The same goes for the sorted summary and execution
+             * overlay the canvas draws from.
              */
             const dataToStore: WorkflowNodeRenderData = {
               ...componentData,
               error: "",
             };
-            delete dataToStore.onClick;
             delete dataToStore.issueSummary;
+            delete dataToStore.executionOverlay;
+
+            const savedNode: Node | undefined = nodes.find((n: Node) => {
+              return n.data.internalId === dataToStore.internalId;
+            });
+            const previousComponentId: string =
+              (savedNode?.data as NodeDataProp | undefined)?.id?.trim() || "";
+            const nextComponentId: string = (dataToStore.id || "").trim();
+            const shouldRefactorReferences: boolean =
+              Boolean(previousComponentId) &&
+              Boolean(nextComponentId) &&
+              previousComponentId !== nextComponentId;
 
             setNodes((nds: Array<Node>) => {
               return nds.map((n: Node) => {
                 if (n.data.internalId === dataToStore.internalId) {
                   return { ...n, data: dataToStore };
+                }
+
+                if (shouldRefactorReferences && n.data?.arguments) {
+                  const refactoredArgs: JSONObject =
+                    renameComponentReferencesInValue({
+                      value: n.data.arguments,
+                      oldComponentId: previousComponentId,
+                      newComponentId: nextComponentId,
+                    }) as JSONObject;
+
+                  if (refactoredArgs !== n.data.arguments) {
+                    return {
+                      ...n,
+                      data: {
+                        ...n.data,
+                        arguments: refactoredArgs,
+                      },
+                    };
+                  }
                 }
 
                 return n;
@@ -1380,10 +1663,6 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
              * settings said so before Save, case by case, with a way to put
              * the case back.
              */
-            const savedNode: Node | undefined = nodes.find((n: Node) => {
-              return n.data.internalId === dataToStore.internalId;
-            });
-
             if (
               savedNode &&
               hasOutPortsFromSettings(dataToStore.metadata?.id)
@@ -1439,8 +1718,15 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           onClose={() => {
             setShowRunModal(false);
           }}
-          onRun={(trigger: NodeDataProp) => {
-            props.onRun(trigger);
+          onRun={(
+            trigger: NodeDataProp,
+            options?: WorkflowRunOptions | undefined,
+          ) => {
+            if (options !== undefined) {
+              props.onRun(trigger, options);
+            } else {
+              props.onRun(trigger);
+            }
           }}
           onRunAgain={props.onRunAgain}
         />

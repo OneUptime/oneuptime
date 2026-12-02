@@ -43,6 +43,13 @@ export enum ScheduledMaintenanceFeedEventType {
   OwnerRuleExecuted = "OwnerRuleExecuted",
   LabelRuleExecuted = "LabelRuleExecuted",
   ChannelMemberAdded = "ChannelMemberAdded",
+  /*
+   * A public note's approval: sent for approval, approved for a step,
+   * rejected, an edit withdrawn (PublicNoteApprovalFeed). Never posted to a
+   * chat channel; the note itself is posted as a PublicNote once it is
+   * published.
+   */
+  PublicNoteApproval = "PublicNoteApproval",
 }
 
 @EnableDocumentation()
@@ -329,54 +336,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "2b3c4d5e-6f7a-8b9c-0d1e-2f3a4b5c6d7e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "2b3c4d5e-6f7a-8b9c-0d1e-2f3a4b5c6d7e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

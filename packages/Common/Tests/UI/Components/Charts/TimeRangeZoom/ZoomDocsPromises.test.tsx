@@ -1066,9 +1066,15 @@ describe("the hints the charts show", () => {
             bucketIntervalMs: bucketIntervalMs,
           }),
         );
+        // The header's hints: small grey text beside its medium-weight title.
         container
-          .querySelectorAll("span.text-\\[10px\\]")
+          .querySelectorAll("span.text-xs.text-gray-500:not(.font-medium)")
           .forEach((span: Element) => {
+            // A legend's series name, beside its colour swatch, is no hint.
+            if (span.previousElementSibling?.classList.contains("rounded-sm")) {
+              return;
+            }
+
             collect(span.textContent);
           });
         cleanup();

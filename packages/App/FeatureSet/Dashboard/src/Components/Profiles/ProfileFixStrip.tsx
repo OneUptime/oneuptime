@@ -12,10 +12,6 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import Dropdown, {
-  DropdownOption,
-  DropdownValue,
-} from "Common/UI/Components/Dropdown/Dropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -25,6 +21,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import {
   ProfileCategory,
   formatProfileShare,
@@ -33,7 +30,6 @@ import SuggestionOffer from "Common/Utils/Suggestions/SuggestionOffer";
 import {
   NO_PROFILE_FIX_SUGGESTION,
   ProfileFixReason,
-  ProfileFixRepository,
   ProfileFixSuggestion,
 } from "Common/Utils/Suggestions/ProfileFixSuggestion";
 import PageMap from "../../Utils/PageMap";
@@ -41,6 +37,8 @@ import { PROFILE_KIND_NOUNS } from "../../Utils/ProfilesView";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import useAiOffered from "../../Utils/UseAiOffered";
 import CodeBlockerNotice from "../Code/CodeBlockerNotice";
+import CodeRepositorySearchField from "../Code/CodeRepositorySearchField";
+import CodeTaskHiddenNotice from "../Code/CodeTaskHiddenNotice";
 import {
   FIX_CONNECT_REPOSITORY,
   FIX_COULD_NOT_START,
@@ -64,7 +62,12 @@ import {
   FIX_STRIP_ACTION_ROW_CLASS_NAME,
   FIX_STRIP_BUTTON_CLASS_NAME,
   FIX_STRIP_PICKER_CLASS_NAME,
+  TELEMETRY_AI_FIX_COPY,
 } from "../TelemetryAi/TelemetryAiFixCopy";
+
+// The repository field's own test id: its search box, or its value once picked.
+export const PROFILE_FIX_REPOSITORY_PICKER_TEST_ID: string =
+  "profiles-fix-repository-picker";
 
 /*
  * "FIX WITH AI", ONLY WHERE IT APPLIES, SAYING WHY.
@@ -80,7 +83,9 @@ import {
  *               certain;
  *   SetUp       the one step in the way: connect GitHub, or what Code's
  *               gate says (credits, a Runner, the plan) with its fix;
- *   InProgress  a link to the Code task already working on it;
+ *   InProgress  a link to the Code task already working on it - or, in a
+ *               task the person may not read (isHidden), why nothing of it
+ *               shows (CodeTaskHiddenNotice);
  *   None        nothing at all.
  *
  * With AI off for the project nothing is asked or drawn. The fix is a Code
@@ -310,6 +315,14 @@ const ProfileFixStrip: FunctionComponent<ComponentProps> = (
       );
     }
 
+    // A fix on its way in a task the person may not read: there, and nothing of it.
+    if (
+      suggestion.offer === SuggestionOffer.InProgress &&
+      suggestion.isHidden
+    ) {
+      return <CodeTaskHiddenNotice dataTestId="profiles-fix-hidden" />;
+    }
+
     if (suggestion.offer === SuggestionOffer.SetUp && suggestion.blocker) {
       if (
         suggestion.blocker.type === CodeTaskBlockerType.RepositoryNotConnected
@@ -332,18 +345,12 @@ const ProfileFixStrip: FunctionComponent<ComponentProps> = (
       return <CodeBlockerNotice blocker={suggestion.blocker} isInline={true} />;
     }
 
-    const repositoryOptions: Array<DropdownOption> =
-      suggestion.repositories.map(
-        (repository: ProfileFixRepository): DropdownOption => {
-          return {
-            value: repository.id,
-            label: repository.name,
-            isUserContent: true,
-          };
-        },
-      );
-
-    // Side by side only where the strip is wide enough (TelemetryAiFixCopy).
+    /*
+     * Side by side only where the strip is wide enough (TelemetryAiFixCopy).
+     * The pick is searched on the server among the repositories the fix
+     * works in - connected, whose code OneUptime reads, that the person may
+     * ask OneUptime AI to work in (#10921) - never one long fixed list.
+     */
     return (
       <div className={FIX_STRIP_ACTION_CONTAINER_CLASS_NAME}>
         <div className={FIX_STRIP_ACTION_ROW_CLASS_NAME}>
@@ -358,22 +365,17 @@ const ProfileFixStrip: FunctionComponent<ComponentProps> = (
               >
                 {translator.translateText(FIX_PICK_REPOSITORY)}
               </p>
-              <Dropdown
-                options={repositoryOptions}
-                value={repositoryOptions.find(
-                  (option: DropdownOption): boolean => {
-                    return option.value === pickedRepositoryId;
-                  },
-                )}
-                placeholder={translator.translateText(
-                  FIX_PICK_REPOSITORY_PLACEHOLDER,
-                )}
-                ariaLabelledby="profiles-fix-repository-label"
+              <CodeRepositorySearchField
+                value={pickedRepositoryId || null}
+                isAskableOnly={true}
+                isCodeReadableOnly={true}
                 isClearable={false}
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  setPickedRepositoryId(value ? value.toString() : "");
+                placeholder={FIX_PICK_REPOSITORY_PLACEHOLDER}
+                emptyListText={TELEMETRY_AI_FIX_COPY.noAskableRepository}
+                ariaLabelledby="profiles-fix-repository-label"
+                dataTestId={PROFILE_FIX_REPOSITORY_PICKER_TEST_ID}
+                onChange={(repositoryId: string | null) => {
+                  setPickedRepositoryId(repositoryId || "");
                 }}
               />
             </div>
@@ -430,7 +432,7 @@ const ProfileFixStrip: FunctionComponent<ComponentProps> = (
           data-testid="profiles-fix-error"
         >
           {translator.translateTemplate(FIX_COULD_NOT_START, {
-            reason: error.reason,
+            reason: errorInSentence(error.reason),
           })}
         </p>
       ) : (

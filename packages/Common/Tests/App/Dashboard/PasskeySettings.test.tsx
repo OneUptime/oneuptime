@@ -28,6 +28,11 @@ import ObjectID from "../../../Types/ObjectID";
 import Route from "../../../Types/API/Route";
 import { JSONObject } from "../../../Types/JSON";
 import UiAnalytics from "../../../UI/Utils/Analytics";
+import Reauthentication from "../../../UI/Utils/Reauthentication";
+import {
+  isReauthenticationStatusRequest,
+  reauthenticationStatusAnswer,
+} from "../../Helpers/ReauthenticationStatus";
 import WebAuthnTestUtil, {
   registrationOptions,
 } from "../../Utils/WebAuthnTestUtil";
@@ -155,6 +160,8 @@ type PostedRequest = {
 };
 let posted: Array<PostedRequest> = [];
 let backupCodes: Array<string> = [];
+// Whether the session has confirmed it's its person's (#10155).
+let isSessionConfirmed: boolean = true;
 
 const renderPage: (isPasskey?: boolean) => void = (
   isPasskey: boolean = true,
@@ -313,6 +320,40 @@ describe("Passkey settings registration", () => {
       .spyOn(UserUtil, "getUserId")
       .mockReturnValue(new ObjectID("33333333-3333-4333-8333-333333333333"));
     jest.spyOn(UiAnalytics, "capture").mockImplementation(() => {});
+    /*
+     * Where the person stands on two-factor authentication (#9666), which
+     * the Passkeys page reads to lock the last second step: off, with
+     * nothing set up, so every passkey can be removed.
+     */
+    isSessionConfirmed = true;
+    jest
+      .spyOn(API, "get")
+      .mockImplementation(
+        async (
+          options: Parameters<typeof API.get>[0],
+        ): Promise<HTTPResponse<JSONObject>> => {
+          const url: string = options.url?.toString() || "";
+          /*
+           * Add confirms the session first (#10155): here it has, unless a
+           * test says otherwise, so the browser's prompt opens at once.
+           */
+          if (isReauthenticationStatusRequest(url)) {
+            return new HTTPResponse<JSONObject>(
+              200,
+              reauthenticationStatusAnswer(isSessionConfirmed),
+              {},
+            );
+          }
+          if (!url.endsWith("/user/two-factor-auth-status")) {
+            throw new Error(`Unexpected request: ${url}`);
+          }
+          return new HTTPResponse<JSONObject>(
+            200,
+            { status: "NotEnabled", verifiedMethodCount: 0 },
+            {},
+          );
+        },
+      );
     jest
       .spyOn(API, "post")
       .mockImplementation(
@@ -339,6 +380,52 @@ describe("Passkey settings registration", () => {
   afterEach(() => {
     cleanup();
     jest.restoreAllMocks();
+    Reauthentication.setAsker(null);
+  });
+
+  test("a session that has not confirmed it's you is asked first, and the key's registration opens only once it has (#10155)", async () => {
+    isSessionConfirmed = false;
+    let answer: boolean = false;
+    let asked: number = 0;
+    Reauthentication.setAsker(async (): Promise<boolean> => {
+      asked++;
+      return answer;
+    });
+    jest.spyOn(navigator.credentials, "create");
+    renderPage();
+
+    // Cancelled: nothing opens, nothing is asked of the browser or server.
+    await click(screen.getByRole("button", { name: "Add Passkey" }));
+    expect(asked).toBe(1);
+    expect(
+      screen.queryByRole("button", { name: "Create Passkey" }),
+    ).not.toBeInTheDocument();
+    expect(posted).toHaveLength(0);
+    expect(navigator.credentials.create).not.toHaveBeenCalled();
+
+    // Confirmed: the registration opens, as it does for a confirmed session.
+    answer = true;
+    await click(screen.getByRole("button", { name: "Add Passkey" }));
+    expect(asked).toBe(2);
+    expect(
+      await screen.findByRole("button", { name: "Create Passkey" }),
+    ).toBeVisible();
+  });
+
+  test("a session that has confirmed is not asked again", async () => {
+    let asked: number = 0;
+    Reauthentication.setAsker(async (): Promise<boolean> => {
+      asked++;
+      return true;
+    });
+    renderPage();
+
+    await click(screen.getByRole("button", { name: "Add Passkey" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Create Passkey" }),
+    ).toBeVisible();
+    expect(asked).toBe(0);
   });
 
   test("keeps passwordless sign-in on a dedicated passkeys page", () => {
@@ -1256,9 +1343,49 @@ describe("Passkey settings registration", () => {
       });
       expect(code).toHaveAttribute("autocomplete", "one-time-code");
       expect(code).toHaveAttribute("inputmode", "numeric");
+      // The page holds the figure to its duration's word (#8811).
       expect(code).toHaveAccessibleDescription(
-        /Codes refresh every 30 seconds/,
+        /Codes refresh every 30\u00A0seconds/,
       );
+      expect(API.post).not.toHaveBeenCalled();
+    });
+
+    /*
+     * Issue #6638: every QR code once failed to draw, and setup offered
+     * nothing else. The setup key unfolds under the code, for whoever cannot
+     * scan it, and the code field is still there to finish with.
+     */
+    test("offers the setup key under the QR code, for whoever cannot scan it", async () => {
+      await openSetup();
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: "Set up My authenticator",
+      });
+      const toggle: HTMLElement = within(dialog).getByRole("button", {
+        name: "Can't scan the QR code?",
+      });
+
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(
+        within(dialog).queryByTestId("authenticator-setup-key"),
+      ).not.toBeInTheDocument();
+
+      await click(toggle);
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(
+        within(dialog).getByTestId("authenticator-setup-key"),
+      ).toHaveTextContent("TESTONLY");
+      expect(
+        within(dialog).getByText(
+          "Enter this setup key in your authenticator app instead.",
+        ),
+      ).toBeVisible();
+      expect(within(dialog).getByTestId("authenticator-qr")).toHaveTextContent(
+        "otpauth://totp/OneUptime?secret=TESTONLY",
+      );
+      expect(
+        within(dialog).getByRole("textbox", { name: "Verification code" }),
+      ).toBeInTheDocument();
       expect(API.post).not.toHaveBeenCalled();
     });
 

@@ -1,5 +1,6 @@
 import axios, { AxiosResponse } from "axios";
 import logger from "Common/Server/Utils/Logger";
+import ResponseTooLarge from "Common/Utils/ResponseTooLarge";
 import {
   BashStepConfig,
   HttpRequestStepConfig,
@@ -31,6 +32,13 @@ import {
   getHttpStepVariableTexts,
   redactHttpStepSecrets,
 } from "Common/Types/Runbook/HttpStepVariables";
+import {
+  HttpStepCertificateSettings,
+  getHttpStepCaCertificateVariable,
+  getHttpStepCertificateFailureMessage,
+  getHttpStepCertificateSettings,
+} from "Common/Types/Runbook/HttpStepCertificates";
+import { getHttpStepCaCertificateRunRefusal } from "Common/Server/Utils/Runbook/HttpStepCaCertificate";
 import { getSshHostKeyProblem } from "Common/Types/Runbook/SshHostKey";
 import { JSONObject } from "Common/Types/JSON";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
@@ -46,6 +54,7 @@ import RunnerJobStatus from "Common/Types/Runbook/RunnerJobStatus";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
 import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
+import ProxyTunnelRefusal from "Common/Utils/ProxyTunnelRefusal";
 import RunbookTriggerType from "Common/Types/Runbook/RunbookTriggerType";
 import GlobalRunnerChoice from "Common/Server/Utils/Runner/GlobalRunnerChoice";
 import {
@@ -91,6 +100,15 @@ export interface StepExecutionContext {
 }
 
 const MAX_OUTPUT_BYTES: number = 50_000;
+
+/*
+ * The most of an answer an HTTP step reads: 10 MB, as a workflow's API steps
+ * do (API_COMPONENT_MAX_RESPONSE_BYTES). Its output keeps only the first
+ * MAX_OUTPUT_BYTES, but axios holds the whole answer first, so without a cap
+ * a step pointed at an endpoint that streams forever fills the worker's
+ * memory. A larger answer fails the step, unread, and says so.
+ */
+export const HTTP_STEP_MAX_RESPONSE_BYTES: number = 10 * 1024 * 1024;
 
 export function truncate(s: string): string {
   if (Buffer.byteLength(s, "utf8") <= MAX_OUTPUT_BYTES) {
@@ -437,10 +455,14 @@ export const HTTP_STEP_VARIABLES_UNREAD_MESSAGE: string =
 
 /*
  * An HTTP request step: OneUptime sends the request itself, from its own
- * servers, with the runbook variables its URL, headers and body name filled
- * in (Common/Types/Runbook/HttpStepVariables) - a secret too, since no
- * Runner is involved. What it records - the response's status, headers and
- * body, or the error - has every secret it was given hidden.
+ * servers, with the runbook variables its URL, headers, body and CA
+ * certificate name filled in (Common/Types/Runbook/HttpStepVariables) - a
+ * secret too, since no Runner is involved. What it records - the
+ * response's status, headers and body, or the error - has every secret it
+ * was given hidden. The server's certificate is checked as the step says:
+ * as every request's, against the step's own CA certificate - pasted in,
+ * or the value of the variable it names - or not at all, for this request
+ * alone (Common/Types/Runbook/HttpStepCertificates).
  */
 export async function runHttpStep(
   step: RunbookStep,
@@ -542,6 +564,38 @@ export async function runHttpStep(
     }
   }
 
+  /*
+   * How the server's certificate is checked: as every request's, against
+   * the step's own CA certificate, or not at all
+   * (Common/Types/Runbook/HttpStepCertificates) - read from the step as it
+   * is sent, so a CA certificate that names a variable is the variable's
+   * value. A CA certificate a save would refuse, or a variable that holds no
+   * certificate, is refused here, before anything is sent: Node takes text
+   * that is not a certificate without a word, and the step would fail on
+   * the certificate it was meant to trust.
+   */
+  const certificates: HttpStepCertificateSettings =
+    getHttpStepCertificateSettings(config);
+  const caCertificateVariable: RunbookVariableReference | null =
+    getHttpStepCaCertificateVariable(storedConfig);
+
+  const caCertificateRefusal: string | null =
+    getHttpStepCaCertificateRunRefusal({
+      settings: certificates,
+      variable: caCertificateVariable,
+    });
+
+  if (caCertificateRefusal) {
+    return {
+      success: false,
+      output: "",
+      errorMessage: redact(caCertificateRefusal),
+    };
+  }
+
+  // The URL as the guard approved it, once it has: what an error names.
+  let target: URL | undefined = undefined;
+
   try {
     /*
      * url/method/headers/body come verbatim out of the Runbook's steps JSON,
@@ -555,26 +609,60 @@ export async function runHttpStep(
      * redirects — pinning covers only the host that was validated, so a 3xx
      * would walk around it. maxRedirects rather than doNotFollowRedirects
      * because this is raw axios, not Common's API wrapper. The URL checked is
-     * the one sent: its variables filled in.
+     * the one sent - its variables filled in - as the guard read it, so its
+     * host name is the one the agents dial. Behind an outbound proxy
+     * (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY) the request goes through it, as
+     * every other request of the worker does, whether the proxy is named by
+     * address or by host name; a host in NO_PROXY is dialled directly, at
+     * the address the guard checked.
+     *
+     * The agents, not axios, go through the proxy (`proxy: false` below):
+     * axios's own tunnel hands the https agent's options to its connection
+     * to an https:// proxy, so the step's certificate settings would loosen
+     * or break that connection too. Node's tunnel keeps them to the
+     * connection to the target, and the agents are this request's alone.
      */
-    const { httpAgent, httpsAgent } =
-      await DataSourceEgressGuard.assertUrlAllowedAndPin(config.url || "", {
-        targetLabel: "Runbook HTTP step",
-      });
+    const { url, httpAgent, httpsAgent } =
+      await DataSourceEgressGuard.assertUrlAllowedAndPin(
+        config.url || "",
+        {
+          targetLabel: "Runbook HTTP step",
+        },
+        {
+          tls: {
+            rejectUnauthorized: !certificates.skipsCertificateChecks,
+            ca: certificates.caCertificate,
+          },
+        },
+      );
 
-    const response: AxiosResponse = await axios.request({
-      url: config.url,
-      method: config.method,
-      headers,
-      data: parsedBody,
-      timeout,
-      maxRedirects: 0,
-      httpAgent,
-      httpsAgent,
-      validateStatus: () => {
-        return true;
-      },
-    });
+    target = url;
+
+    let response: AxiosResponse;
+
+    try {
+      response = await axios.request({
+        // Only Node's http adapter uses the pinned agents.
+        adapter: "http",
+        url: url.href,
+        method: config.method,
+        headers,
+        data: parsedBody,
+        timeout,
+        maxRedirects: 0,
+        maxContentLength: HTTP_STEP_MAX_RESPONSE_BYTES,
+        httpAgent,
+        httpsAgent,
+        // The agents go through the outbound proxy themselves (above).
+        proxy: false,
+        validateStatus: () => {
+          return true;
+        },
+      });
+    } finally {
+      httpAgent.destroy();
+      httpsAgent.destroy();
+    }
 
     const body: string =
       typeof response.data === "string"
@@ -599,12 +687,93 @@ export async function runHttpStep(
       errorMessage: `HTTP ${response.status}`,
     };
   } catch (err) {
+    // "The answer was larger than 10 MB, so it was not read."
+    if (ResponseTooLarge.isError(err)) {
+      return {
+        success: false,
+        output: "",
+        errorMessage: ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES),
+      };
+    }
+
+    const code: string | undefined = getErrorCode(err);
+
+    /*
+     * A certificate the step refused says why, and what in the step would
+     * let it through - Node's own words end with advice for whoever runs
+     * Node ("try running Node.js with --use-system-ca").
+     */
+    const certificateMessage: string | null = target
+      ? getHttpStepCertificateFailureMessage({
+          code,
+          host: target.hostname,
+          settings: certificates,
+          caCertificateVariable,
+        })
+      : null;
+
+    if (certificateMessage) {
+      return {
+        success: false,
+        output: "",
+        errorMessage: redact(certificateMessage),
+      };
+    }
+
+    if (target && code === "ERR_PROXY_TUNNEL") {
+      return {
+        success: false,
+        output: "",
+        errorMessage: redact(
+          getHttpStepProxyTunnelMessage({
+            target,
+            nodeMessage: err instanceof Error ? err.message : String(err),
+          }),
+        ),
+      };
+    }
+
     return {
       success: false,
       output: "",
       errorMessage: redact(err instanceof Error ? err.message : String(err)),
     };
   }
+}
+
+// The code a failed request came with: axios's, or the socket's under it.
+function getErrorCode(err: unknown): string | undefined {
+  const withCode: { code?: unknown; cause?: { code?: unknown } } = (err ||
+    {}) as { code?: unknown; cause?: { code?: unknown } };
+
+  if (typeof withCode.code === "string") {
+    return withCode.code;
+  }
+
+  return typeof withCode.cause?.code === "string"
+    ? withCode.cause.code
+    : undefined;
+}
+
+/*
+ * What an HTTPS request step says when the outbound proxy would not open a
+ * tunnel to the target: that the proxy refused, not the target, and what
+ * the proxy answered - a 407 being the proxy not taking OneUptime's user name
+ * and password - in the words every request uses (ProxyTunnelRefusal).
+ * Node's own message names the proxy's address, which is the operator's and
+ * not the step's: it is left out.
+ */
+export function getHttpStepProxyTunnelMessage(data: {
+  target: URL;
+  nodeMessage: string;
+}): string {
+  const port: string =
+    data.target.port || (data.target.protocol === "https:" ? "443" : "80");
+
+  return ProxyTunnelRefusal.word({
+    destination: `${data.target.hostname}:${port}`,
+    answer: ProxyTunnelRefusal.getAnswer(data.nodeMessage),
+  });
 }
 
 export async function runBashStep(

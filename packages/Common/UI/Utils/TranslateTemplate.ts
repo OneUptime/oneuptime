@@ -4,11 +4,13 @@ import {
   DEFAULT_LANGUAGE,
   getTemplateAround,
   PluralTemplate,
+  SentenceOptions,
   TemplateAround,
   TemplateAroundOptions,
   TemplateValues,
   TermOptions,
   Translator,
+  TranslatorOptions,
 } from "../../Types/Translator";
 
 /*
@@ -24,14 +26,17 @@ import {
 
 export * from "../../Types/Translator";
 
+const ON_A_PAGE: TranslatorOptions = { drawsOnPage: true };
+
 /*
  * The translator for the global i18next instance - the one each front end
  * initializes in its Utils/i18n.ts. Before (or without) that, it answers in
- * English.
+ * English. A page's translator: its English holds a duration's figure to
+ * its word too ("Every 5\u00A0minutes", drawsOnPage, #8770).
  */
 export const getGlobalTranslator: () => Translator = (): Translator => {
   if (!i18next.isInitialized) {
-    return createTranslator(undefined, DEFAULT_LANGUAGE);
+    return createTranslator(undefined, DEFAULT_LANGUAGE, ON_A_PAGE);
   }
 
   return createTranslator(
@@ -45,6 +50,7 @@ export const getGlobalTranslator: () => Translator = (): Translator => {
       return typeof translated === "string" ? translated : undefined;
     },
     i18next.resolvedLanguage || i18next.language || DEFAULT_LANGUAGE,
+    ON_A_PAGE,
   );
 };
 
@@ -64,13 +70,20 @@ export const translateTerm: (
 };
 
 /*
- * The sentence in the reader's language, with its values filled in.
+ * The sentence in the reader's language, with its values filled in - each
+ * set apart from its words when it is drawn on the page and nothing else
+ * (SentenceOptions' setsValuesApart).
  */
 export const translateTemplate: (
   template: string,
   values?: TemplateValues,
-) => string = (template: string, values: TemplateValues = {}): string => {
-  return getGlobalTranslator().translateTemplate(template, values);
+  options?: SentenceOptions,
+) => string = (
+  template: string,
+  values: TemplateValues = {},
+  options?: SentenceOptions,
+): string => {
+  return getGlobalTranslator().translateTemplate(template, values, options);
 };
 
 /*
@@ -80,12 +93,19 @@ export const translatePlural: (
   template: PluralTemplate,
   count: number,
   values?: TemplateValues,
+  options?: SentenceOptions,
 ) => string = (
   template: PluralTemplate,
   count: number,
   values: TemplateValues = {},
+  options?: SentenceOptions,
 ): string => {
-  return getGlobalTranslator().translatePlural(template, count, values);
+  return getGlobalTranslator().translatePlural(
+    template,
+    count,
+    values,
+    options,
+  );
 };
 
 /*

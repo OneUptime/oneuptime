@@ -69,6 +69,31 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+const getForDraftMock: MockFunction = getJestMockFunction();
+
+/*
+ * Who is told, as the result's verdict reads it (#7074): the resolver's
+ * answer for the monitor the test ran, stood in for.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/WhoIsToldApi",
+  () => {
+    const actual: Record<string, unknown> = jest.requireActual(
+      "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/WhoIsToldApi",
+    ) as Record<string, unknown>;
+
+    return {
+      ...actual,
+      __esModule: true,
+      default: {
+        getForDraft: (...args: Array<unknown>): unknown => {
+          return getForDraftMock(...args);
+        },
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/Permission", () => {
   return {
     __esModule: true,
@@ -101,9 +126,25 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 import MonitorTestForm, {
+  getStartingTestProbeId,
   MONITOR_TEST_MAX_POLL_ATTEMPTS,
+  MONITOR_TEST_TIMED_OUT_MESSAGE,
   MONITOR_TEST_POLL_INTERVAL_IN_MS,
+  toProbeIds,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorTest";
+import {
+  getMonitorTestJudgement,
+  getStatusCriteriaAfterMatch,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorTestVerdict";
+import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
+import { MonitorEvaluationCriteriaResult } from "../../../Types/Monitor/MonitorEvaluationSummary";
+import {
+  WhoIsToldCriteria,
+  WhoIsToldOwnersSource,
+  WhoIsToldResult,
+} from "../../../Types/Monitor/WhoIsTold";
+import { OnCallTestPageRecordKind } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
+import FilterCondition from "../../../Types/Filter/FilterCondition";
 import { MonitorStepProbeResponse } from "../../../Models/DatabaseModels/MonitorProbe";
 import MonitorTest from "../../../Models/DatabaseModels/MonitorTest";
 import Probe from "../../../Models/DatabaseModels/Probe";
@@ -157,26 +198,24 @@ interface RenderOptions {
   probes?: Array<Probe> | undefined;
   // The create-monitor flow tests steps that belong to no monitor yet.
   withoutMonitorId?: boolean | undefined;
+  preferredProbeIds?: Array<string> | undefined;
+  monitorSteps?: MonitorSteps | undefined;
+  monitorName?: string | undefined;
+  labels?: Array<unknown> | undefined;
 }
 
 function renderForm(options: RenderOptions = {}): RenderResult {
-  if (options.withoutMonitorId) {
-    return render(
-      <MonitorTestForm
-        monitorSteps={steps()}
-        monitorType={options.monitorType || MonitorType.Website}
-        probes={options.probes || PROBES}
-        buttonSize={ButtonSize.Normal}
-      />,
-    );
-  }
-
   return render(
     <MonitorTestForm
-      monitorId={new ObjectID(MONITOR_ID)}
-      monitorSteps={steps()}
+      monitorId={
+        options.withoutMonitorId ? undefined : new ObjectID(MONITOR_ID)
+      }
+      monitorSteps={options.monitorSteps || steps()}
       monitorType={options.monitorType || MonitorType.Website}
       probes={options.probes || PROBES}
+      preferredProbeIds={options.preferredProbeIds}
+      monitorName={options.monitorName}
+      labels={options.labels}
       buttonSize={ButtonSize.Normal}
     />,
   );
@@ -226,6 +265,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   createMock.mockReset();
   getItemMock.mockReset();
+  getForDraftMock.mockReset();
   currentPermissions = [Permission.ProjectAdmin];
   isMasterAdmin = false;
   createMock.mockResolvedValue({
@@ -346,6 +386,7 @@ describe("choosing a probe", () => {
     await clickTestMonitor();
 
     expect(screen.getByText("Select Probe")).toBeInTheDocument();
+    expect(screen.getByText("Where the check runs from.")).toBeInTheDocument();
 
     const combobox: HTMLElement = screen.getByRole("combobox");
 
@@ -465,9 +506,7 @@ describe("waiting for the probe to report", () => {
     }
 
     expect(
-      screen.getByText(
-        "Monitor Test took too long to complete. Please try again later.",
-      ),
+      screen.getByText(MONITOR_TEST_TIMED_OUT_MESSAGE),
     ).toBeInTheDocument();
 
     const callsAtGiveUp: number = getItemMock.mock.calls.length;
@@ -497,9 +536,7 @@ describe("waiting for the probe to report", () => {
 
     expect(getItemMock).toHaveBeenCalledTimes(2);
     expect(
-      screen.queryByText(
-        "Monitor Test took too long to complete. Please try again later.",
-      ),
+      screen.queryByText(MONITOR_TEST_TIMED_OUT_MESSAGE),
     ).not.toBeInTheDocument();
   });
 });
@@ -674,12 +711,13 @@ describe("the result", () => {
 });
 
 /*
- * Where the button sits. NORMAL Buttons carry md:ml-3, a dialog footer's
- * gap, from md up; the box round this one took it back with a bare -ml-3,
- * which on a phone - where the button has no margin - pulled it 12px past
- * the left edge of everything else on Create Monitor's criteria step (and
- * of the card header it sits in on the criteria page). Read the way the
- * cascade does (ResponsiveSpacing): jsdom has no stylesheet.
+ * Where the button sits. NORMAL Buttons once carried md:ml-3, a dialog
+ * footer's gap, from md up; the box round this one took it back with a bare
+ * -ml-3, which on a phone - where the button had no margin - pulled it 12px
+ * past the left edge of everything else on Create Monitor's criteria step
+ * (and of the card header it sits in on the criteria page). No Button
+ * carries a margin now (#9128), and the box takes nothing back. Read the
+ * way the cascade does (ResponsiveSpacing): jsdom has no stylesheet.
  */
 describe("where the button sits", () => {
   function margins(width: number): { box: BoxSpacing; button: BoxSpacing } {
@@ -702,7 +740,7 @@ describe("where the button sits", () => {
     }
   });
 
-  test("from md up, the box takes back the button's own margin, as before", () => {
+  test("from md up too, neither the button nor its box carries a margin", () => {
     renderForm();
 
     for (const width of [768, 1024, 1280]) {
@@ -710,10 +748,724 @@ describe("where the button sits", () => {
 
       expect([width, button.left, box.left + button.left, box.right]).toEqual([
         width,
-        12,
         0,
-        8,
+        0,
+        0,
       ]);
     }
+  });
+});
+
+// The value the open dialog's probe picker shows, or null when it is empty.
+function pickedProbeName(): string | null {
+  const dialog: HTMLElement | null = screen
+    .getByText("Test Monitor", { selector: "h3, h2, [id]" })
+    .closest("[role='dialog']");
+  const root: HTMLElement = (dialog as HTMLElement) || document.body;
+
+  for (const name of ["Ohio Probe", "Frankfurt Probe", "Probe-1"]) {
+    if (within(root).queryByText(name)) {
+      return name;
+    }
+  }
+
+  return null;
+}
+
+async function pressRunTest(): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByText("Run Test"));
+  });
+
+  await flush();
+}
+
+/*
+ * #7985: Select Probe opened empty in a project with one probe, and with
+ * the two probes the form had already picked. The walker opened the list to
+ * pick the only entry in it.
+ */
+describe("the probe the test starts on", () => {
+  test("one probe in the project: no picker, the dialog says which probe runs it, and Run Test runs there", async () => {
+    renderForm({ probes: [probe(PROBE_ID, "Probe-1")] });
+    await clickTestMonitor();
+
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getByTestId("test-monitor-only-probe")).toHaveTextContent(
+      "The check runs from Probe-1.",
+    );
+
+    await pressRunTest();
+
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    const request: { model: MonitorTest } = createMock.mock.calls[0]![0] as {
+      model: MonitorTest;
+    };
+
+    expect(request.model.probeId?.toString()).toBe(PROBE_ID);
+  });
+
+  test("two probes the form picked: the picker starts on the first, and Run Test runs there untouched", async () => {
+    renderForm({ preferredProbeIds: [OTHER_PROBE_ID, PROBE_ID] });
+    await clickTestMonitor();
+
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+    expect(pickedProbeName()).toBe("Frankfurt Probe");
+
+    await pressRunTest();
+
+    const request: { model: MonitorTest } = createMock.mock.calls[0]![0] as {
+      model: MonitorTest;
+    };
+
+    expect(request.model.probeId?.toString()).toBe(OTHER_PROBE_ID);
+  });
+
+  test("a picked probe the list does not offer is passed over for the next", async () => {
+    renderForm({
+      preferredProbeIds: ["99999999-9999-4999-8999-999999999999", PROBE_ID],
+    });
+    await clickTestMonitor();
+
+    expect(pickedProbeName()).toBe("Ohio Probe");
+  });
+
+  test("two probes and none picked: the picker starts empty, and asks for one", async () => {
+    renderForm();
+    await clickTestMonitor();
+
+    expect(pickedProbeName()).toBeNull();
+
+    await pressRunTest();
+
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test("the starting probe, worked out", () => {
+    const two: Array<Probe> = PROBES;
+    const one: Array<Probe> = [probe(PROBE_ID, "Probe-1")];
+
+    expect(getStartingTestProbeId({ probes: one })).toBe(PROBE_ID);
+    expect(
+      getStartingTestProbeId({
+        probes: two,
+        preferredProbeIds: [OTHER_PROBE_ID],
+      }),
+    ).toBe(OTHER_PROBE_ID);
+    expect(getStartingTestProbeId({ probes: two })).toBeUndefined();
+    expect(
+      getStartingTestProbeId({ probes: two, preferredProbeIds: ["unknown"] }),
+    ).toBeUndefined();
+    expect(getStartingTestProbeId({ probes: [] })).toBeUndefined();
+  });
+
+  test("a form's or a monitor's probes, read as ids", () => {
+    expect(
+      toProbeIds([
+        PROBE_ID,
+        new ObjectID(OTHER_PROBE_ID),
+        { value: PROBE_ID },
+        { probeId: new ObjectID(OTHER_PROBE_ID) },
+        { _id: "55555555-5555-4555-8555-000000000000" },
+        null,
+        7,
+      ]),
+    ).toEqual([
+      PROBE_ID,
+      OTHER_PROBE_ID,
+      "55555555-5555-4555-8555-000000000000",
+    ]);
+    expect(toProbeIds(undefined)).toEqual([]);
+    expect(toProbeIds("not a list")).toEqual([]);
+  });
+});
+
+// A finished test row whose answer its criteria judged (#7074).
+function judgedRow(
+  criteriaResults: Array<MonitorEvaluationCriteriaResult>,
+): MonitorTest {
+  const row: MonitorTest = finishedRow();
+  const response: MonitorStepProbeResponse =
+    row.monitorStepProbeResponse as MonitorStepProbeResponse;
+
+  response["step-1"] = {
+    ...response["step-1"]!,
+    isOnline: false,
+    responseCode: 503,
+    evaluationSummary: {
+      evaluatedAt: new Date(),
+      criteriaResults: criteriaResults,
+      events: [],
+    },
+  };
+
+  return row;
+}
+
+function criteriaResult(
+  overrides: Partial<MonitorEvaluationCriteriaResult>,
+): MonitorEvaluationCriteriaResult {
+  return {
+    criteriaId: "offline",
+    criteriaName: "Check if Acme is offline",
+    filterCondition: FilterCondition.Any,
+    met: false,
+    message: "",
+    filters: [],
+    ...overrides,
+  };
+}
+
+function whoIsTold(criteria: Array<WhoIsToldCriteria>): WhoIsToldResult {
+  return {
+    monitorId: "",
+    monitorName: "Acme",
+    checkedAt: new Date().toISOString(),
+    criteria: criteria,
+    channels: {
+      isBillingEnabled: false,
+      isSmsOn: true,
+      isCallOn: true,
+      isWhatsAppOn: true,
+      isTelegramOn: true,
+      hasOwnTwilioForSms: false,
+      hasOwnTwilioForCalls: false,
+      serverCanSendEmail: true,
+      serverCanSendSms: true,
+      serverCanCall: true,
+    },
+    breaks: [],
+  };
+}
+
+const OFFLINE_CRITERIA: WhoIsToldCriteria = {
+  id: "offline",
+  name: "Check if Acme is offline",
+  statusName: "Offline",
+  events: [
+    {
+      kind: OnCallTestPageRecordKind.Incident,
+      title: "Acme is offline",
+      severityName: "Critical Incident",
+      owners: {
+        source: WhoIsToldOwnersSource.ProjectOwners,
+        userNames: ["Ana Lopez"],
+        teamNames: [],
+      },
+      ownerRules: [],
+      rules: [],
+      policies: [],
+      statusPages: [],
+    },
+  ],
+};
+
+async function runJudgedTest(row: MonitorTest): Promise<void> {
+  getItemMock.mockImplementation((request: unknown) => {
+    const modelType: unknown = (request as { modelType: unknown }).modelType;
+
+    if (modelType === MonitorStatus) {
+      return Promise.resolve(
+        Object.assign(new MonitorStatus(), { name: "Operational" }),
+      );
+    }
+
+    return Promise.resolve(row);
+  });
+
+  await clickTestMonitor();
+  await runTestOnProbe("Ohio Probe");
+  await tick();
+  await flush();
+  await flush();
+}
+
+/*
+ * #7074: Test Monitor's result said what the probe found and nothing of
+ * what it meant. It says which criteria the answer matched and what would
+ * follow - the status, what opens and its severity, who is told - in the
+ * words the monitor's "When this goes down" card says them in.
+ */
+describe("what the result says would follow", () => {
+  test("a matched criteria: which it is, and what it sets off, who is told included", async () => {
+    getForDraftMock.mockResolvedValue(whoIsTold([OFFLINE_CRITERIA]));
+
+    renderForm();
+    await runJudgedTest(
+      judgedRow([
+        criteriaResult({
+          criteriaId: "online",
+          criteriaName: "Check if Acme is online",
+        }),
+        criteriaResult({ met: true }),
+      ]),
+    );
+
+    const verdict: HTMLElement = screen.getByTestId("monitor-test-verdict");
+
+    expect(verdict).toHaveAttribute("data-matched", "true");
+    expect(
+      within(verdict).getByTestId("monitor-test-verdict-criteria"),
+    ).toHaveTextContent("This result matches Check if Acme is offline.");
+    expect(
+      within(verdict).getByTestId("monitor-test-verdict-follows"),
+    ).toHaveTextContent(
+      "OneUptime marks it Offline and opens an incident (Critical Incident). It emails the Project Owners (Ana Lopez). Nobody is paged.",
+    );
+  });
+
+  test("who is told is read for the monitor the test ran, its steps as they were tested", async () => {
+    getForDraftMock.mockResolvedValue(whoIsTold([OFFLINE_CRITERIA]));
+    const tested: MonitorSteps = steps();
+
+    renderForm({
+      withoutMonitorId: true,
+      monitorSteps: tested,
+      monitorName: "Acme",
+      labels: ["66666666-6666-4666-8666-666666666666"],
+    });
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    expect(getForDraftMock).toHaveBeenCalledTimes(1);
+
+    const draft: {
+      monitorId?: ObjectID;
+      name: string;
+      monitorType: MonitorType;
+      monitorSteps: MonitorSteps;
+      labelIds: Array<ObjectID>;
+    } = (getForDraftMock.mock.calls[0]![0] as { draft: never }).draft;
+
+    expect(draft.monitorId).toBeUndefined();
+    expect(draft.name).toBe("Acme");
+    expect(draft.monitorType).toBe(MonitorType.Website);
+    expect(draft.monitorSteps).toBe(tested);
+    expect(
+      draft.labelIds.map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual(["66666666-6666-4666-8666-666666666666"]);
+  });
+
+  test("a saved monitor's test is read as that monitor", async () => {
+    getForDraftMock.mockResolvedValue(whoIsTold([OFFLINE_CRITERIA]));
+
+    renderForm();
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    const draft: { monitorId?: ObjectID } = (
+      getForDraftMock.mock.calls[0]![0] as { draft: { monitorId?: ObjectID } }
+    ).draft;
+
+    expect(draft.monitorId?.toString()).toBe(MONITOR_ID);
+  });
+
+  test("no criteria matched: it says so, and that the monitor shows its default status", async () => {
+    const tested: MonitorSteps = steps();
+    tested.data!.defaultMonitorStatusId = new ObjectID(
+      "77777777-7777-4777-8777-777777777777",
+    );
+
+    renderForm({ monitorSteps: tested });
+    await runJudgedTest(judgedRow([criteriaResult({ met: false })]));
+
+    const verdict: HTMLElement = screen.getByTestId("monitor-test-verdict");
+
+    expect(verdict).toHaveAttribute("data-matched", "false");
+    expect(verdict).toHaveTextContent("This result matches no criteria.");
+    expect(verdict).toHaveTextContent(
+      "The monitor shows its default status, Operational, and nothing opens.",
+    );
+    // Nothing matched, so nobody is asked who would be told.
+    expect(getForDraftMock).not.toHaveBeenCalled();
+  });
+
+  test("a matched criteria that sets nothing off says so", async () => {
+    // The resolver leaves out a criteria with no status and nothing to open.
+    getForDraftMock.mockResolvedValue(whoIsTold([]));
+
+    renderForm();
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    expect(
+      screen.getByTestId("monitor-test-verdict-follows"),
+    ).toHaveTextContent("It changes no status and opens nothing.");
+  });
+
+  test("a private incident the reader can't see: what opens, never whom it tells", async () => {
+    getForDraftMock.mockResolvedValue(
+      whoIsTold([
+        {
+          ...OFFLINE_CRITERIA,
+          events: [
+            {
+              ...OFFLINE_CRITERIA.events[0]!,
+              owners: {
+                source: WhoIsToldOwnersSource.Named,
+                userNames: [],
+                teamNames: [],
+              },
+              isPrivate: true,
+              isHidden: true,
+            },
+          ],
+        },
+      ]),
+    );
+
+    renderForm();
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    const follows: HTMLElement = screen.getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(follows).toHaveTextContent(
+      "It's private, so you can't see who it tells.",
+    );
+    expect(follows).not.toHaveTextContent("Ana Lopez");
+  });
+
+  test("who is told cannot be worked out: it says so, the criteria still named", async () => {
+    getForDraftMock.mockRejectedValue(
+      new Error("You can't read this monitor."),
+    );
+
+    renderForm();
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    expect(
+      screen.getByTestId("monitor-test-verdict-criteria"),
+    ).toHaveTextContent("This result matches Check if Acme is offline.");
+    expect(screen.getByTestId("monitor-test-verdict-error")).toHaveTextContent(
+      "Couldn't work out who is told.",
+    );
+  });
+
+  test("a result kept before answers were judged says nothing more than it did", async () => {
+    getItemMock.mockResolvedValue(finishedRow());
+
+    renderForm();
+    await clickTestMonitor();
+    await runTestOnProbe("Ohio Probe");
+    await tick();
+
+    expect(
+      screen.queryByTestId("monitor-test-verdict"),
+    ).not.toBeInTheDocument();
+    expect(getForDraftMock).not.toHaveBeenCalled();
+  });
+
+  test("the criteria that matched is the first met, as the monitor acts on it", () => {
+    expect(getMonitorTestJudgement([])).toBeUndefined();
+    expect(
+      getMonitorTestJudgement([
+        finishedRow().monitorStepProbeResponse!["step-1"]!,
+      ]),
+    ).toBeUndefined();
+
+    const judged: MonitorTest = judgedRow([
+      criteriaResult({ criteriaId: "a", met: false }),
+      criteriaResult({ criteriaId: "b", met: true, skipped: true }),
+      criteriaResult({ criteriaId: "c", met: true }),
+      criteriaResult({ criteriaId: "d", met: true }),
+    ]);
+
+    expect(
+      getMonitorTestJudgement([judged.monitorStepProbeResponse!["step-1"]!])
+        ?.matched?.criteriaId,
+    ).toBe("c");
+    expect(
+      getMonitorTestJudgement([
+        judgedRow([criteriaResult({ met: false })]).monitorStepProbeResponse![
+          "step-1"
+        ]!,
+      ]),
+    ).toEqual({ matched: null });
+  });
+});
+
+/*
+ * #11238: a criteria that changes no status decides none. The first
+ * criteria met after it that changes the status sets it, and with none the
+ * monitor shows its default status. Test Monitor says so after what the
+ * first match opens, the status from the criteria that sets it.
+ */
+const SLOW_CRITERIA: WhoIsToldCriteria = {
+  id: "slow",
+  name: "Check if Acme is slow",
+  events: [
+    {
+      kind: OnCallTestPageRecordKind.Alert,
+      title: "Acme is slow",
+      severityName: "Warning",
+      owners: {
+        source: WhoIsToldOwnersSource.ProjectOwners,
+        userNames: ["Ana Lopez"],
+        teamNames: [],
+      },
+      ownerRules: [],
+      rules: [],
+      policies: [],
+      statusPages: [],
+    },
+  ],
+};
+
+const DEGRADED_CRITERIA: WhoIsToldCriteria = {
+  id: "degraded",
+  name: "Check if Acme is degraded",
+  statusName: "Degraded",
+  events: [],
+};
+
+function slowFirst(
+  after: Array<MonitorEvaluationCriteriaResult>,
+): Array<MonitorEvaluationCriteriaResult> {
+  return [
+    criteriaResult({
+      criteriaId: "slow",
+      criteriaName: "Check if Acme is slow",
+      met: true,
+    }),
+    ...after,
+  ];
+}
+
+describe("what the result says when the criteria it matches changes no status", () => {
+  test("a criteria after it that sets the status: named, with the status it sets", async () => {
+    getForDraftMock.mockResolvedValue(
+      whoIsTold([SLOW_CRITERIA, OFFLINE_CRITERIA]),
+    );
+
+    renderForm();
+    await runJudgedTest(judgedRow(slowFirst([criteriaResult({ met: true })])));
+
+    const verdict: HTMLElement = screen.getByTestId("monitor-test-verdict");
+    const follows: HTMLElement = within(verdict).getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(verdict).toHaveAttribute("data-matched", "true");
+    // The criteria that acts is still the first match.
+    expect(
+      within(verdict).getByTestId("monitor-test-verdict-criteria"),
+    ).toHaveTextContent("This result matches Check if Acme is slow.");
+    expect(follows).toHaveTextContent(
+      "Check if Acme is offline matches too, so OneUptime marks it Offline.",
+    );
+    // What the first match opens, and whom it tells, come first.
+    expect(follows.textContent!.indexOf("Ana Lopez")).toBeGreaterThanOrEqual(0);
+    expect(follows.textContent!.indexOf("Ana Lopez")).toBeLessThan(
+      follows.textContent!.indexOf("matches too"),
+    );
+    // The criteria that sets the status opens nothing on this check.
+    expect(follows).not.toHaveTextContent("Critical Incident");
+    expect(follows).not.toHaveTextContent("default status");
+  });
+
+  test("the first criteria after it that sets a status sets it, not a later one", async () => {
+    getForDraftMock.mockResolvedValue(
+      whoIsTold([SLOW_CRITERIA, DEGRADED_CRITERIA, OFFLINE_CRITERIA]),
+    );
+
+    renderForm();
+    await runJudgedTest(
+      judgedRow(
+        slowFirst([
+          criteriaResult({
+            criteriaId: "degraded",
+            criteriaName: "Check if Acme is degraded",
+            met: true,
+          }),
+          criteriaResult({ met: true }),
+        ]),
+      ),
+    );
+
+    const follows: HTMLElement = screen.getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(follows).toHaveTextContent(
+      "Check if Acme is degraded matches too, so OneUptime marks it Degraded.",
+    );
+    expect(follows).not.toHaveTextContent("Offline");
+  });
+
+  test("no criteria after it sets the status: the monitor shows its default status, by name", async () => {
+    getForDraftMock.mockResolvedValue(
+      whoIsTold([SLOW_CRITERIA, OFFLINE_CRITERIA]),
+    );
+    const tested: MonitorSteps = steps();
+    tested.data!.defaultMonitorStatusId = new ObjectID(
+      "77777777-7777-4777-8777-777777777777",
+    );
+
+    renderForm({ monitorSteps: tested });
+    await runJudgedTest(judgedRow(slowFirst([criteriaResult({ met: false })])));
+
+    const follows: HTMLElement = screen.getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(follows).toHaveTextContent(
+      "The monitor shows its default status, Operational.",
+    );
+    // What the alert opens is said before it, so not "and nothing opens".
+    expect(follows).not.toHaveTextContent("nothing opens");
+    expect(follows).not.toHaveTextContent("matches too");
+  });
+
+  test("a criteria met after it that the resolver says sets no status does not set one", async () => {
+    // The resolver leaves out a criteria that sets no status and opens nothing.
+    getForDraftMock.mockResolvedValue(whoIsTold([SLOW_CRITERIA]));
+    const tested: MonitorSteps = steps();
+    tested.data!.defaultMonitorStatusId = new ObjectID(
+      "77777777-7777-4777-8777-777777777777",
+    );
+
+    renderForm({ monitorSteps: tested });
+    await runJudgedTest(
+      judgedRow(
+        slowFirst([
+          criteriaResult({
+            criteriaId: "notes",
+            criteriaName: "Note slow pages",
+            met: true,
+          }),
+        ]),
+      ),
+    );
+
+    expect(
+      screen.getByTestId("monitor-test-verdict-follows"),
+    ).toHaveTextContent("The monitor shows its default status, Operational.");
+  });
+
+  test("a match that sets nothing off and a default status that cannot be read: the default status, unnamed", async () => {
+    getForDraftMock.mockResolvedValue(whoIsTold([]));
+
+    renderForm();
+    await runJudgedTest(judgedRow([criteriaResult({ met: true })]));
+
+    const follows: HTMLElement = screen.getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(follows).toHaveTextContent(
+      "It changes no status and opens nothing.",
+    );
+    expect(follows).toHaveTextContent("The monitor shows its default status.");
+    expect(follows).not.toHaveTextContent("Operational");
+  });
+
+  test("a first match that sets the status says what it always said", async () => {
+    getForDraftMock.mockResolvedValue(
+      whoIsTold([OFFLINE_CRITERIA, DEGRADED_CRITERIA]),
+    );
+
+    renderForm();
+    await runJudgedTest(
+      judgedRow([
+        criteriaResult({ met: true }),
+        criteriaResult({
+          criteriaId: "degraded",
+          criteriaName: "Check if Acme is degraded",
+          met: true,
+        }),
+      ]),
+    );
+
+    const follows: HTMLElement = screen.getByTestId(
+      "monitor-test-verdict-follows",
+    );
+
+    expect(follows).toHaveTextContent(
+      "OneUptime marks it Offline and opens an incident (Critical Incident). It emails the Project Owners (Ana Lopez). Nobody is paged.",
+    );
+    expect(follows).not.toHaveTextContent("matches too");
+    expect(follows).not.toHaveTextContent("default status");
+  });
+
+  test("the criteria met after the first match are kept in order, for the status", () => {
+    const judged: MonitorTest = judgedRow([
+      criteriaResult({ criteriaId: "a", met: false }),
+      criteriaResult({ criteriaId: "b", met: true }),
+      criteriaResult({ criteriaId: "c", met: false }),
+      criteriaResult({ criteriaId: "d", met: true, skipped: true }),
+      criteriaResult({ criteriaId: "e", met: true }),
+      criteriaResult({ criteriaId: "f", met: true }),
+    ]);
+
+    const judgement: ReturnType<typeof getMonitorTestJudgement> =
+      getMonitorTestJudgement([judged.monitorStepProbeResponse!["step-1"]!]);
+
+    expect(judgement?.matched?.criteriaId).toBe("b");
+    expect(
+      (judgement?.matchedAfter || []).map(
+        (result: MonitorEvaluationCriteriaResult) => {
+          return result.criteriaId;
+        },
+      ),
+    ).toEqual(["e", "f"]);
+
+    // A first match with nothing met after it keeps the shape it had.
+    expect(
+      getMonitorTestJudgement([
+        judgedRow([criteriaResult({ criteriaId: "a", met: true })])
+          .monitorStepProbeResponse!["step-1"]!,
+      ]),
+    ).toEqual({ matched: expect.objectContaining({ criteriaId: "a" }) });
+  });
+
+  test("the criteria that sets the status is the first met after the match that the resolver says sets one", () => {
+    const matched: MonitorEvaluationCriteriaResult = criteriaResult({
+      criteriaId: "slow",
+      met: true,
+    });
+
+    expect(
+      getStatusCriteriaAfterMatch({
+        judgement: {
+          matched: matched,
+          matchedAfter: [
+            criteriaResult({ criteriaId: "notes", met: true }),
+            criteriaResult({ criteriaId: "degraded", met: true }),
+            criteriaResult({ criteriaId: "offline", met: true }),
+          ],
+        },
+        criteria: [SLOW_CRITERIA, OFFLINE_CRITERIA, DEGRADED_CRITERIA],
+      })?.id,
+    ).toBe("degraded");
+
+    // None met after it, or none the resolver knows to set a status.
+    expect(
+      getStatusCriteriaAfterMatch({
+        judgement: { matched: matched },
+        criteria: [SLOW_CRITERIA, OFFLINE_CRITERIA],
+      }),
+    ).toBeUndefined();
+    expect(
+      getStatusCriteriaAfterMatch({
+        judgement: {
+          matched: matched,
+          matchedAfter: [criteriaResult({ criteriaId: "notes", met: true })],
+        },
+        criteria: [SLOW_CRITERIA, OFFLINE_CRITERIA],
+      }),
+    ).toBeUndefined();
+
+    // A result with no criteria id names no criteria.
+    expect(
+      getStatusCriteriaAfterMatch({
+        judgement: {
+          matched: matched,
+          matchedAfter: [criteriaResult({ criteriaId: "", met: true })],
+        },
+        criteria: [{ ...OFFLINE_CRITERIA, id: "" }],
+      }),
+    ).toBeUndefined();
   });
 });

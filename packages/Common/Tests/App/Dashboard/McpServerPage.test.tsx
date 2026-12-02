@@ -188,6 +188,7 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 });
 
 import McpServerPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/McpServer";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 interface GrantData {
   name?: string | undefined;
@@ -621,7 +622,7 @@ describe("the Connected MCP Clients table", () => {
       renderPage();
 
       expect(lines(0).map(textOf)).toEqual([
-        "3 hours ago",
+        "3\u00A0hours ago",
         `Connected ${format(CONNECTED_ON, true)}`,
       ]);
 
@@ -637,7 +638,7 @@ describe("the Connected MCP Clients table", () => {
       renderPage();
 
       expect(lines(0)[0]).toHaveAttribute("title", format(LAST_USED_ON));
-      expect(format(LAST_USED_ON)).not.toBe("3 hours ago");
+      expect(format(LAST_USED_ON)).not.toBe("3\u00A0hours ago");
     });
 
     test("the connection line carries the day and no time of day", () => {
@@ -918,7 +919,7 @@ describe("the Connected MCP Clients table", () => {
     test("a row whose member could not be read shows a dash", () => {
       renderPage();
 
-      expect(cell(2, "Connected By").textContent).toBe("-");
+      expect(cell(2, "Connected By").textContent).toBe(QUIET_DASH_TEXT);
     });
   });
 });

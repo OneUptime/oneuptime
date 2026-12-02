@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -18,6 +19,7 @@ import {
   getEpisodeTiming,
   getLatestTimelineStateId,
 } from "../../FeatureSet/Dashboard/src/Components/EpisodeView/EpisodeTiming";
+import { EventStanding } from "../../FeatureSet/Dashboard/src/Utils/EventDuration";
 import {
   ALERT_EPISODE_FEED_ICONS,
   INCIDENT_EPISODE_FEED_ICONS,
@@ -105,8 +107,8 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("42 minutes");
-    expect(timing.timeToResolve).toBe("2 hours, 5 minutes");
+    expect(timing.timeToAcknowledge).toBe("42\u00A0minutes");
+    expect(timing.timeToResolve).toBe("2\u00A0hours, 5\u00A0minutes");
     expect(timing.durationStartsAt).toBe(START);
     expect(timing.durationEndsAt).toEqual(at(125));
     expect(timing.isResolved).toBe(true);
@@ -127,7 +129,7 @@ describe("getEpisodeTiming", () => {
 
     expect(timing.isResolved).toBe(true);
     expect(timing.durationEndsAt).toEqual(at(60));
-    expect(timing.timeToResolve).toBe("1 hour");
+    expect(timing.timeToResolve).toBe("1\u00A0hour");
   });
 
   test("an episode moved straight into a state after Resolved is resolved, from then", () => {
@@ -143,7 +145,7 @@ describe("getEpisodeTiming", () => {
 
     expect(timing.isResolved).toBe(true);
     expect(timing.durationEndsAt).toEqual(at(45));
-    expect(timing.timeToResolve).toBe("45 minutes");
+    expect(timing.timeToResolve).toBe("45\u00A0minutes");
   });
 
   /*
@@ -163,7 +165,7 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("9 minutes");
+    expect(timing.timeToAcknowledge).toBe("9\u00A0minutes");
     expect(timing.timeToResolve).toBe("Not yet resolved");
     expect(timing.isResolved).toBe(false);
   });
@@ -180,7 +182,7 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("4 minutes");
+    expect(timing.timeToAcknowledge).toBe("4\u00A0minutes");
   });
 
   test("a resolution before the first acknowledgement is the first response", () => {
@@ -196,11 +198,17 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("15 minutes");
-    expect(timing.timeToResolve).toBe("15 minutes");
+    expect(timing.timeToAcknowledge).toBe("15\u00A0minutes");
+    expect(timing.timeToResolve).toBe("15\u00A0minutes");
   });
 
-  test("uses the state names the project configured", () => {
+  /*
+   * A name the project gave its state is its own and reads as written
+   * (Common/Utils/DefaultRecordNames, #8064); only OneUptime's own names
+   * are cased for the middle of the sentence, as the tests above and below
+   * read "Not yet acknowledged" and "Not yet resolved".
+   */
+  test("uses the state names the project configured, as written", () => {
     const timing: EpisodeTiming = getEpisodeTiming({
       list: StateListType.IncidentState,
       startedAt: START,
@@ -213,8 +221,8 @@ describe("getEpisodeTiming", () => {
 
     expect(timing.acknowledgedStateName).toBe("Triaged");
     expect(timing.resolvedStateName).toBe("Fixed");
-    expect(timing.timeToAcknowledge).toBe("Not yet triaged");
-    expect(timing.timeToResolve).toBe("Not yet fixed");
+    expect(timing.timeToAcknowledge).toBe("Not yet Triaged");
+    expect(timing.timeToResolve).toBe("Not yet Fixed");
   });
 
   test("falls back to generic names when no state is flagged", () => {
@@ -244,8 +252,8 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("15 minutes");
-    expect(timing.timeToResolve).toBe("15 minutes");
+    expect(timing.timeToAcknowledge).toBe("15\u00A0minutes");
+    expect(timing.timeToResolve).toBe("15\u00A0minutes");
   });
 
   test("uses the FIRST acknowledge and resolve, so reopening does not rewrite them", () => {
@@ -262,8 +270,8 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("5 minutes");
-    expect(timing.timeToResolve).toBe("20 minutes");
+    expect(timing.timeToAcknowledge).toBe("5\u00A0minutes");
+    expect(timing.timeToResolve).toBe("20\u00A0minutes");
     // The duration runs to the resolve that is current now.
     expect(timing.durationEndsAt).toEqual(at(180));
   });
@@ -281,7 +289,7 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToResolve).toBe("20 minutes");
+    expect(timing.timeToResolve).toBe("20\u00A0minutes");
     expect(timing.durationEndsAt).toBeUndefined();
     expect(timing.isResolved).toBe(false);
   });
@@ -298,7 +306,7 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("10 minutes");
+    expect(timing.timeToAcknowledge).toBe("10\u00A0minutes");
     expect(timing.durationEndsAt).toEqual(at(50));
   });
 
@@ -330,8 +338,8 @@ describe("getEpisodeTiming", () => {
       ],
     });
 
-    expect(timing.timeToAcknowledge).toBe("-");
-    expect(timing.timeToResolve).toBe("-");
+    expect(timing.timeToAcknowledge).toBe(EMPTY_VALUE_MARK);
+    expect(timing.timeToResolve).toBe(EMPTY_VALUE_MARK);
     expect(timing.durationStartsAt).toBeUndefined();
   });
 
@@ -399,7 +407,7 @@ describe("getEpisodeTiming", () => {
     });
 
     expect(timing.acknowledgedStateName).toBe("Acknowledged");
-    expect(timing.timeToAcknowledge).toBe("7 minutes");
+    expect(timing.timeToAcknowledge).toBe("7\u00A0minutes");
   });
 
   test("does not mutate the timelines it was given", () => {
@@ -417,6 +425,111 @@ describe("getEpisodeTiming", () => {
 
     expect(timelines[0]!.stateId).toBe(RESOLVED.id);
     expect(timelines[1]!.stateId).toBe(CREATED.id);
+  });
+});
+
+/*
+ * Where an episode stands now, as an incident's and an alert's pages read
+ * theirs (getEventStanding): what its feed's Execute On-Call Policy offers
+ * follows it (issue #7839) - locked on a resolved episode, and saying on an
+ * acknowledged one that the policy still pages until one of its people
+ * answers.
+ */
+describe("getEpisodeTiming: where the episode stands now", () => {
+  const standingOf: (
+    timelines: Array<{ stateId: string; startsAt?: Date | undefined }>,
+    states?: Array<EpisodeTimingState>,
+  ) => EventStanding | undefined = (
+    timelines: Array<{ stateId: string; startsAt?: Date | undefined }>,
+    states?: Array<EpisodeTimingState>,
+  ): EventStanding | undefined => {
+    return getEpisodeTiming({
+      list: StateListType.IncidentState,
+      startedAt: START,
+      states: states || [...STATES, INVESTIGATING, CLOSED],
+      timelines: timelines,
+    }).standing;
+  };
+
+  test("open while it is in a state before Acknowledged", () => {
+    expect(standingOf([{ stateId: CREATED.id, startsAt: START }])).toBe(
+      EventStanding.Open,
+    );
+  });
+
+  test("acknowledged in Acknowledged, and in a state after it short of Resolved", () => {
+    expect(
+      standingOf([
+        { stateId: CREATED.id, startsAt: START },
+        { stateId: ACKNOWLEDGED.id, startsAt: at(5) },
+      ]),
+    ).toBe(EventStanding.Acknowledged);
+    expect(
+      standingOf([
+        { stateId: CREATED.id, startsAt: START },
+        { stateId: INVESTIGATING.id, startsAt: at(5) },
+      ]),
+    ).toBe(EventStanding.Acknowledged);
+  });
+
+  test("resolved in Resolved, and in a state placed after it", () => {
+    expect(
+      standingOf([
+        { stateId: ACKNOWLEDGED.id, startsAt: at(5) },
+        { stateId: RESOLVED.id, startsAt: at(9) },
+      ]),
+    ).toBe(EventStanding.Resolved);
+    expect(
+      standingOf([
+        { stateId: RESOLVED.id, startsAt: at(9) },
+        { stateId: CLOSED.id, startsAt: at(12) },
+      ]),
+    ).toBe(EventStanding.Resolved);
+  });
+
+  test("reopened, it is where it moved back to: a policy may be started on it again", () => {
+    expect(
+      standingOf([
+        { stateId: CREATED.id, startsAt: START },
+        { stateId: RESOLVED.id, startsAt: at(9) },
+        { stateId: CREATED.id, startsAt: at(20) },
+      ]),
+    ).toBe(EventStanding.Open);
+  });
+
+  test("by its latest dated state, however the timeline arrives", () => {
+    expect(
+      standingOf([
+        { stateId: RESOLVED.id, startsAt: at(30) },
+        { stateId: CREATED.id, startsAt: START },
+        { stateId: ACKNOWLEDGED.id, startsAt: at(10) },
+      ]),
+    ).toBe(EventStanding.Resolved);
+    expect(
+      standingOf([
+        { stateId: ACKNOWLEDGED.id, startsAt: at(10) },
+        { stateId: RESOLVED.id },
+      ]),
+    ).toBe(EventStanding.Acknowledged);
+  });
+
+  test("not known while no state is dated: nothing is assumed", () => {
+    expect(standingOf([])).toBeUndefined();
+    expect(standingOf([{ stateId: RESOLVED.id }])).toBeUndefined();
+  });
+
+  test("as an alert episode's, by the alert states", () => {
+    expect(
+      getEpisodeTiming({
+        list: StateListType.AlertState,
+        startedAt: START,
+        states: STATES,
+        timelines: [
+          { stateId: CREATED.id, startsAt: START },
+          { stateId: ACKNOWLEDGED.id, startsAt: at(3) },
+        ],
+      }).standing,
+    ).toBe(EventStanding.Acknowledged);
   });
 });
 

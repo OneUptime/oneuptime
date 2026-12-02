@@ -1,3 +1,7 @@
+import SubscribeConfirmation, {
+  SubscribeConfirmationTone,
+} from "../../Components/Subscribe/SubscribeConfirmation";
+import IconProp from "Common/Types/Icon/IconProp";
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
@@ -129,6 +133,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       fieldType: FormFieldSchemaType.Phone,
       required: true,
       placeholder: t("subscribe.sms.placeholder"),
+      isPlaceholderTranslated: true,
       disableSpellCheck: true,
     },
     // On a page that lets subscribers choose: Preferences, folded.
@@ -193,6 +198,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
               fieldType: FormFieldSchemaType.Phone,
               required: true,
               placeholder: t("subscribe.sms.placeholder"),
+              isPlaceholderTranslated: true,
               disableSpellCheck: true,
             },
           ]}
@@ -218,9 +224,11 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
   return (
     <Page
       title={t("subscribe.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("nav.overview"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_OVERVIEW] as Route)
@@ -229,6 +237,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
         },
         {
           title: t("subscribe.title"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_SUBSCRIBE_SMS] as Route)
@@ -268,17 +277,20 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
              * opened.
              */}
             {isSuccess && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {" "}
-                {t("subscribe.sms.confirmationSent")}
-              </p>
+              <SubscribeConfirmation
+                title={t("subscribe.checkPhoneTitle")}
+                message={t("subscribe.sms.confirmationSent")}
+                icon={IconProp.DevicePhoneMobile}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
             )}
 
             {isManageLinkRequested && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {" "}
-                {t("subscribe.manageLinkSent")}
-              </p>
+              <SubscribeConfirmation
+                message={t("subscribe.manageLinkSent")}
+                icon={IconProp.Link}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
             )}
 
             {!isSuccess && !isManageLinkRequested ? (
@@ -288,6 +300,8 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
                   description={t("subscribe.sms.description")}
                 >
                   <Tabs
+                    label={t("subscribe.sms.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

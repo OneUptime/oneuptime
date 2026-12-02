@@ -8,7 +8,9 @@ import {
 import {
   drawnCreateButton,
   drawnDashboardLabel,
+  drawnLabelOnPage,
   isDashboardLabel,
+  writtenDashboardLabel,
 } from "./DocsDashboardLabels";
 import {
   CARD_LINE,
@@ -82,12 +84,15 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Copy https link",
   ],
   "on-call/incoming-call-policy": [
-    // The workflow builder: its trigger's fields and its ports, which are not translated.
+    /*
+     * The workflow builder's trigger's fields, which are not translated. Its
+     * If / Else's Yes port is: the canvas draws it in the reader's words,
+     * and the page names it so (#7511, WorkflowStepNamesAsDrawnDocs).
+     */
     "Ended At",
     "Caller Phone Number",
     "Routing Phone Number",
     "Status",
-    "Yes",
   ],
 };
 
@@ -136,22 +141,22 @@ const TABLE_CREATE_BUTTONS: Record<string, Array<string>> = {
   "on-call/incoming-call-policy": ["Create Twilio Config"],
 };
 
-// How this language's Dashboard draws a bold label of a page.
+// How this language's Dashboard draws a bold label of a page, a plan's name as written.
 function drawnLabel(language: string, page: string, label: string): string {
   return (TABLE_CREATE_BUTTONS[page] || []).includes(label)
     ? drawnCreateButton(language, label)
-    : drawnDashboardLabel(language, label);
+    : drawnLabelOnPage(language, page, label, writtenDashboardLabel);
 }
 
 /*
  * A menu path written as one bold span: "**A > B > C**". Each segment is the
  * language's Dashboard label. Persian is the one exception: its pages write
- * the Notification Settings path as its status page subscribers page does,
+ * the Notification Channels path as its status page subscribers page does,
  * in English (NotificationChannelsWhoCanDocs holds the two to each other).
  */
 const PATH_SEPARATOR: string = " > ";
 const PATHS_KEPT_IN_ENGLISH: Record<string, Array<string>> = {
-  fa: ["Project Settings > Notifications > Notification Settings"],
+  fa: ["Project Settings > Notifications > Notification Channels"],
 };
 
 function englishPage(page: string): string {
@@ -458,10 +463,10 @@ describe("the comparisons, on these pages' diagrams", () => {
 
   it("tell a menu path from a label", () => {
     const markdown: string =
-      "**Project Settings > Notifications > Notification Settings** and **Escalation Rules**";
+      "**Project Settings > Notifications > Notification Channels** and **Escalation Rules**";
 
     expect(menuPaths(markdown)).toEqual([
-      ["Project Settings", "Notifications", "Notification Settings"],
+      ["Project Settings", "Notifications", "Notification Channels"],
     ]);
     expect(boldLabels(markdown)).toEqual(["Escalation Rules"]);
   });

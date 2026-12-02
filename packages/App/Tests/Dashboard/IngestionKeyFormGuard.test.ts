@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#ask-only-what-you-cannot-work-out
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -5,7 +6,7 @@ import path from "path";
 /*
  * ONE CREATE FORM FOR A TELEMETRY INGESTION KEY, BEHIND EVERY DOOR.
  *
- * A key is created from Settings > Telemetry Ingestion Keys and from the
+ * A key is created from Settings > Ingestion Keys and from the
  * "Choose an ingestion key" step of every setup guide. The two used to be
  * hand-copied forms that drifted apart: the guide's Key Type was a dropdown
  * with other help, its Allowed Origins skipped the origin checks the
@@ -228,8 +229,12 @@ describe("Telemetry ingestion key create form", () => {
           file: card.file,
           names: true,
         });
-        // "Kubernetes key": the product, then "key".
-        expect(name?.[1]).toMatch(/^[A-Z][A-Za-z ]* key$/);
+        /*
+         * "Kubernetes key": the product, then "key". A product's own name
+         * may join its words with a hyphen ("XCP-ng key"), never stand one
+         * apart.
+         */
+        expect(name?.[1]).toMatch(/^[A-Z][A-Za-z]*(?:[ -][A-Za-z]+)* key$/);
       }
 
       // No two products name their keys the same.
@@ -263,8 +268,11 @@ describe("Telemetry ingestion key create form", () => {
       ).toEqual(
         [
           "Components/AI/Connect/LlmAppsPath.tsx",
-          "Components/Cloud/CloudAiAgentSetupModal.tsx",
           "Components/DataObservability/ConnectSyncToolModal.tsx",
+          // The notification CrowdSec sends its alerts with (#11158).
+          "Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx",
+          // The webhook NeuVector sends its alerts with (#11913).
+          "Components/SecurityEvents/NeuVector/NeuVectorSendAlertsModal.tsx",
           "Components/SecurityEvents/SecurityEventsSetupGuide.tsx",
           "Components/SetupGuide/SetupGuideCard.tsx",
           "Components/Telemetry/Documentation.tsx",
@@ -289,14 +297,24 @@ describe("Telemetry ingestion key create form", () => {
       expect(
         read("Components/SecurityEvents/SecurityEventsSetupGuide.tsx"),
       ).toContain("keyTypeFilter={TelemetryIngestionKeyType.Server}");
+      // CrowdSec's Local API posts its alerts from the server it runs on.
+      expect(
+        read("Components/SecurityEvents/CrowdSec/CrowdSecSendAlertsModal.tsx"),
+      ).toContain("keyTypeFilter={TelemetryIngestionKeyType.Server}");
       // An app's AI calls are sent by its server SDK or a gateway.
       expect(read("Components/AI/Connect/LlmAppsPath.tsx")).toContain(
         "keyTypeFilter={TelemetryIngestionKeyType.Server}",
       );
-      // The Cloud AI agent registers with its key from the customer's cloud.
-      expect(read("Components/Cloud/CloudAiAgentSetupModal.tsx")).toContain(
-        "keyTypeFilter={TelemetryIngestionKeyType.Server}",
+      /*
+       * The Cloud AI agent connects with a key made for its account's agent
+       * alone, never an ingestion key: its dialog asks for that key, and
+       * offers no ingestion key to pick.
+       */
+      const cloudAgentDialog: string = read(
+        "Components/Cloud/CloudAiAgentSetupModal.tsx",
       );
+      expect(cloudAgentDialog).not.toContain("IngestionKeySelector");
+      expect(cloudAgentDialog).toContain("RESOURCE_AI_ACCESS_AGENT_KEY_ROUTE");
       expect(read("Components/Telemetry/Documentation.tsx")).toMatch(
         /isBrowserSdkGuide\s*\?\s*TelemetryIngestionKeyType\.Browser\s*:\s*TelemetryIngestionKeyType\.Server/,
       );

@@ -485,6 +485,8 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
                   number: index + 1,
                 })
               }
+              // Looked up here, around the option's number: drawn as given.
+              isPlaceholderTranslated={true}
               onChange={(newValue: string) => {
                 updateAt(option.id, { value: newValue });
               }}
@@ -627,6 +629,7 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
                 "What happens to {{option}}",
                 { option: entry.value },
               )}
+              isAriaLabelTranslated={true}
               onChange={(
                 value: DropdownValue | Array<DropdownValue> | null,
               ) => {
@@ -651,6 +654,7 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
               ariaLabel={translator.translateTemplate("Put {{option}} back", {
                 option: entry.value,
               })}
+              isAriaLabelTranslated={true}
               onClick={() => {
                 if (entry.removed) {
                   undoRemove(entry.removed);
@@ -756,7 +760,7 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
       {props.error ? (
         <FieldError
           message={props.error}
-          className="mt-2 text-sm text-red-500"
+          className="mt-2 text-sm"
           announce="none"
         />
       ) : null}

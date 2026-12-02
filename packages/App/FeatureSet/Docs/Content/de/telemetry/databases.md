@@ -31,7 +31,7 @@ flowchart LR
 
 Engine-Metriken kommen immer nur von einem Collector, der mit der Datenbank selbst spricht (oder, bei einer verwalteten Cloud-Datenbank, mit der Monitoring-API ihres Anbieters). Traces und Container-Inventare sagen OneUptime, dass eine Datenbank existiert und wie sie genutzt wird, aber nicht, wie es in ihr aussieht – der Status **Engine-Metriken** jeder Datenbank zeigt, ob dieser Teil verbunden ist.
 
-Sie können eine Datenbank auch von Hand hinzufügen: **Datenbanken → Datenbank erstellen** mit ihrer Engine, Adresse und ihrem Port. Für eine Integritätsprüfung von einer Probe aus, die gar keinen Agent braucht, siehe die [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor).
+Sie können eine Datenbank auch von Hand hinzufügen: **Datenbanken → Datenbank erstellen** mit ihrer Engine, Adresse und ihrem Port. Für eine Integritätsprüfung von einer Sonde aus, die gar keinen Agent braucht, siehe die [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor).
 
 ## Unterstützte Datenbanken
 
@@ -211,7 +211,7 @@ Der OneUptime Database Agent ist ein vorkonfigurierter OpenTelemetry Collector f
 
 **Ein Agent überwacht einen Datenbankserver.** Die Identität wird auf alles gesetzt, was der Agent sendet; betreiben Sie daher einen Agent – ein Installationsverzeichnis – pro Server und einen pro Replikat, wenn Sie Replikate auf eigenen Seiten sehen möchten.
 
-Der Agent liegt im [Verzeichnis DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent): `docker-compose.yml`, eine Collector-Konfiguration pro Receiver (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` und eine systemd-Unit. Ein Fork oder Drop-in-Ersatz führt die Konfiguration seiner Familie aus und meldet seinen eigenen Namen: `DATABASE_SYSTEM=mariadb` führt `configs/mysql.yaml` aus, und die Datenbank erscheint als MariaDB.
+Der Agent liegt im [Verzeichnis DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent): `docker-compose.yml`, eine Collector-Konfiguration pro Receiver (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` und eine systemd-Unit. Ein Fork oder Drop-in-Ersatz führt die Konfiguration seiner Familie aus und meldet seinen eigenen Namen: `DATABASE_SYSTEM=mariadb` führt `configs/mysql.yaml` aus, und die Datenbank erscheint als MariaDB.
 
 ### Bevor Sie beginnen
 
@@ -330,7 +330,7 @@ Legen Sie daneben eine `.env`-Datei an (`chmod 600 .env` – sie enthält ein Pa
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Nach der ersten Erfassung erscheint die Datenbank unter **Datenbanken** – oder
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Die URL Ihrer OneUptime-Instanz (zum Beispiel `https://oneuptime.com` oder Ihr selbst gehosteter Host) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** |
 | `DATABASE_SYSTEM` | Ja | Die Engine, gesetzt als `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` oder `memcached`. `install.sh` akzeptiert die üblichen Schreibweisen und lädt die passende Konfiguration herunter |
 | `DATABASE_ENDPOINT` | Ja | `host:port`, mit dem sich der Agent verbindet. Verwenden Sie `host.docker.internal:<port>`, wenn der Agent auf dem Datenbankrechner läuft (siehe [Fehlerbehebung](#fehlerbehebung), falls das abgelehnt wird). Für Elasticsearch / OpenSearch eine URL: `http://host:9200` oder `https://` für TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | Der Host von `DATABASE_ENDPOINT` für sich – der SQL Server-Receiver nimmt Host und Port getrennt. `install.sh` schreibt ihn |
@@ -454,8 +454,19 @@ Seine eigenen Variablen, in derselben `.env` (die Compose-Datei gibt sie nur an 
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Ein PEM-CA-Bundle, in den Container gemountet (siehe die auskommentierten `volumes` von `oneuptime-database-ai-agent`), gegen das das Zertifikat des Servers geprüft wird, wenn `DATABASE_TLS_INSECURE=false` |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | die Identität des Collectors | Registriert den KI-Agent als eine andere Datenbank als die des Collectors: ihre ID in OneUptime oder `<engine>\|<address>:<port>`. Lassen Sie es leer |
 | `LOG_LEVEL` | `info` | Die Log-Stufe des KI-Agents: `debug`, `info`, `warn` oder `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lässt den Agent die Datenbanken dieses Servers für Data Observability lesen; alles andere lässt das ausgeschaltet |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | das Überwachungs-Login | Das Login, mit dem Data Observability den Katalog liest. So geschrieben, wie es ist: Seine `$` werden nicht verdoppelt |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | Das Passwort dieses Logins; setzen Sie es in einfache Anführungszeichen |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` führt keine Datenprüfung aus: nur den Katalog |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | das Katalog-Login | Das Login, mit dem Datenprüfungen Zeilen lesen |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | Das Passwort dieses Logins; setzen Sie es in einfache Anführungszeichen |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` führt Prüfungen vom Typ Benutzerdefiniertes SQL und Fehlerhafte Zeilen aus |
 
 Was er ausführen darf, wie Korrekturen funktionieren und wie Sie Fehler beheben: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#datenbankserver).
+
+### Data Observability über denselben Agent
+
+Derselbe Agent kann die PostgreSQL-, MySQL- und MariaDB-Datenbanken dieses Servers für [Data Observability](/docs/data-observability/index) lesen: ihre Tabellen und Spalten, Aktualität und Volumen, Schemaänderungen und die Prüfungen, die Sie einrichten. Er liest schreibgeschützt, mit Logins aus seiner eigenen Umgebung und Anweisungen, die er selbst baut, und sendet keine Zeile und kein Login zurück. Er ist ausgeschaltet, bis Sie `ONEUPTIME_DATA_OBSERVABILITY=true` in derselben `.env` setzen. [Eine Datenbank verbinden](/docs/data-observability/connect#über-einen-database-agent) beschreibt, wie Sie den Agent auswählen und welche Logins Sie ihm geben.
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ Legen Sie die Konfiguration für Ihre Engine in eine ConfigMap und die Geheimnis
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ Die Dokumentation eines Receivers listet auf, was er melden kann, nicht was aus 
 Ein selbst gebauter Monitor verknüpft seine Warnungen und Vorfälle mit einer Datenbank, wenn er die Datenbank nennt:
 
 - **Über die ID.** Ein **Metriken**-Monitor über eine Engine-Metrik oder ein **Protokolle**-Monitor über ihre Abfrageereignisse und Logdatei, der auf `oneuptime.database.server.id` filtert – die ID im Tab **Dokumentation** der Datenbank. Um viele Datenbanken mit einem Monitor zu beobachten, gruppieren Sie die Abfrage stattdessen nach `oneuptime.database.server.id`: Jede Serie wird dann ihrer eigenen Datenbank zugeordnet und nur durch die geplante Wartung dieser Datenbank stummgeschaltet.
-- **Über den Endpunkt.** Monitore für **Datenbank-Integrität** und **SQL-Abfrage** werden der Datenbank zugeordnet, deren Endpunkte den Host und Port enthalten, mit dem sie sich verbinden (bei einer benannten SQL Server-Instanz `host\instance`, ihr Host und ihre Instanz: Der Treiber ignoriert den Port bei einer benannten Instanz und fragt SQL Browser nach dem eigenen der Instanz), und ebenso Metrik- und **Traces**-Monitore, die auf `server.address` filtern – mit `server.port` oder sonst dem Standardport der Engine, die ein Filter auf `db.system.name` oder eine Receiver-Metrik (`postgresql.backends`) nennt. Ein Traces-Monitor auf die fehlgeschlagenen Aufrufe an `orders-db.example.com` gehört zu dieser Datenbank. Die Adresse wird so gelesen wie die eines Spans, daher vervollständigt und qualifiziert ein Filter auf `k8s.namespace.name` oder `k8s.cluster.name` neben einem clusterlokalen Namen diesen; eine Probe trägt keinen Cluster, daher passt sie auf einen Namen, der nur innerhalb eines Clusters auflöst, nur solange die Datenbank ihn auch unqualifiziert hat (ein Projekt mit einem Kubernetes-Cluster).
+- **Über den Endpunkt.** Monitore für **Datenbank-Integrität** und **SQL-Abfrage** werden der Datenbank zugeordnet, deren Endpunkte den Host und Port enthalten, mit dem sie sich verbinden (bei einer benannten SQL Server-Instanz `host\instance`, ihr Host und ihre Instanz: Der Treiber ignoriert den Port bei einer benannten Instanz und fragt SQL Browser nach dem eigenen der Instanz), und ebenso Metrik- und **Traces**-Monitore, die auf `server.address` filtern – mit `server.port` oder sonst dem Standardport der Engine, die ein Filter auf `db.system.name` oder eine Receiver-Metrik (`postgresql.backends`) nennt. Ein Traces-Monitor auf die fehlgeschlagenen Aufrufe an `orders-db.example.com` gehört zu dieser Datenbank. Die Adresse wird so gelesen wie die eines Spans, daher vervollständigt und qualifiziert ein Filter auf `k8s.namespace.name` oder `k8s.cluster.name` neben einem clusterlokalen Namen diesen; eine Sonde trägt keinen Cluster, daher passt sie auf einen Namen, der nur innerhalb eines Clusters auflöst, nur solange die Datenbank ihn auch unqualifiziert hat (ein Projekt mit einem Kubernetes-Cluster).
 
 Am schnellsten bauen Sie einen aus dem Diagramm selbst: Ein aus dem Tab **Metriken** der Datenbank geöffnetes Diagramm hat **Monitor erstellen**, was einen neuen Metrik-Monitor über diese Metrik öffnet – mit der Aggregation, den Attributfiltern und dem Zeitraum des Diagramms –, gefiltert auf die `oneuptime.database.server.id` der Datenbank, sodass er von Anfang an zur Datenbank gehört. Eine kuratierte Gauge, die das Diagramm über Serien hinweg addiert – Verbindungen pro Datenbank, ein Agent pro Mitglied des Replica Sets –, wird zu einem Monitor, der für jede Serie warnt (ein Monitor kann Serien nicht addieren), und eine, deren Diagramm das Maximum oder Minimum ihrer Serien zeigt, wird mit Max oder Min gelesen; eine Zeile unter der Schaltfläche sagt das. Die Schaltfläche ist deaktiviert und sagt warum bei einem kumulativen Zähler (das Diagramm zeigt seine Rate, und ein Monitor hat keine Rate) und bei einer Metrik, die die ID der Datenbank nicht trägt: `db.client.*`-Metriken der Anwendungen, die sie aufrufen, oder CPU und Speicher der Pods und Container, als die sie läuft. Bauen Sie diese stattdessen im Metrik-Explorer.
 
@@ -682,7 +693,7 @@ Führen Sie nur die Zähler auf, auf die Sie warnen: Von da an zeigen die Diagra
 
 Die `sqlserver.*.rate`-Metriken von SQL Server (Batch-Anfragen, Kompilierungen, Sperrwartezeiten, Deadlocks) sind verkleidete Zähler: Über die direkte Verbindung des Agents tragen sie die Gesamtsumme des Zählers seit dem Serverstart statt einer Rate pro Sekunde (nur Windows-Leistungsindikatoren melden die Rate), und `cumulativetodelta` lässt sie in Ruhe, weil der Receiver sie als Gauges meldet. Warnen Sie stattdessen auf die Momentanwerte von SQL Server – blockierte Sitzungen, ausstehende Speicherzuteilungen, Page Life Expectancy, Buffer-Cache-Trefferquote.
 
-Für eine Probe, die eine Datenbank ganz ohne Agent prüft, siehe die [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor).
+Für eine Sonde, die eine Datenbank ganz ohne Agent prüft, siehe die [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor).
 
 ## Lebenszyklus, Archivierung und Aufbewahrung
 
@@ -714,7 +725,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/troubleshoot.sh -o troub
 bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-database-agent
 ```
 
-Es prüft den Container, die Identität in `.env`, die TCP-Erreichbarkeit der Datenbank aus dem eigenen Netzwerk des Agents, Login-, Berechtigungs- und TLS-Fehler im Collector-Log (und nennt jeden anderen Receiver-Fehler, den es dort findet) sowie den Ingestion-Schlüssel. Die Schlüsselprüfung ist wichtig: Die OTLP-Endpunkte von OneUptime lehnen einen falschen Schlüssel mit `401` ab (`422` für einen deaktivierten Schlüssel oder einen Browser-Schlüssel), und der Collector verwirft jeden Batch, den er nicht zustellen kann, und protokolliert pro Batch eine `Exporting failed`-Zeile, die in der Ausgabe des Receivers leicht übersehen wird. Das Skript ruft `GET <url>/otlp/v1/validate` auf, das direkt `200` oder `401` antwortet. Es führt seine Proben von einem fest versionierten curl-Image aus und übergibt ihm den Schlüssel über stdin, nie auf einer Befehlszeile.
+Es prüft den Container, die Identität in `.env`, die TCP-Erreichbarkeit der Datenbank aus dem eigenen Netzwerk des Agents, Login-, Berechtigungs- und TLS-Fehler im Collector-Log (und nennt jeden anderen Receiver-Fehler, den es dort findet) sowie den Ingestion-Schlüssel. Die Schlüsselprüfung ist wichtig: Die OTLP-Endpunkte von OneUptime lehnen einen falschen Schlüssel mit `401` ab (`422` für einen deaktivierten Schlüssel oder einen Browser-Schlüssel), und der Collector verwirft jeden Batch, den er nicht zustellen kann, und protokolliert pro Batch eine `Exporting failed`-Zeile, die in der Ausgabe des Receivers leicht übersehen wird. Das Skript ruft `GET <url>/otlp/v1/validate` auf, das direkt `200` oder `401` antwortet. Es führt seine Sonden von einem fest versionierten curl-Image aus und übergibt ihm den Schlüssel über stdin, nie auf einer Befehlszeile.
 
 ### Der Agent läuft, aber keine Datenbank erscheint
 
@@ -785,7 +796,7 @@ Der Monitor nennt die Datenbank nicht. Filtern oder gruppieren Sie einen Metrik-
 
 :::cards
 - [Metriken-Überwachung](/docs/monitor/metrics-monitor): Bei den Engine-Metriken einer Datenbank warnen, gefiltert auf ihre `oneuptime.database.server.id`.
-- [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor): PostgreSQL, MySQL oder SQL Server von einer Probe aus prüfen, ohne Agent.
+- [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor): PostgreSQL, MySQL oder SQL Server von einer Sonde aus prüfen, ohne Agent.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Instrumentieren Sie Ihre Anwendungen, damit ihre Datenbankaufrufe **Abfragen von Anwendungen** füllen.
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Was der Datenbank-KI-Agent ausführen darf und wie Korrekturen funktionieren.
 :::

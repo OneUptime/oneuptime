@@ -85,7 +85,7 @@ provider "oneuptime" {
 
 这些页面从不显示机密。当配置需要机密时（例如监视器的 `Authorization` 请求头），会从标记为 `sensitive` 的 Terraform 变量中读取。不需要的机密会被省略，Terraform 会保持它们在 OneUptime 中的原样。
 
-同一分区中还有一个 **API** 页面，提供该资源的 `curl` 命令；一个 **CLI** 页面，以 `oneuptime` 命令给出同样的请求；以及一个 **AI 助手** 页面，可把 Claude、GitHub Copilot 或 Cursor 连接到 [MCP 服务器](/docs/ai/mcp-server)。
+同一分区中还有一个 **Crossplane** 页面，以 [Crossplane 提供程序](/docs/crossplane/index) 的清单写出该资源；一个 **API** 页面，提供该资源的 `curl` 命令；一个 **CLI** 页面，以 `oneuptime` 命令给出同样的请求；以及一个 **AI 助手** 页面，可把 Claude、GitHub Copilot 或 Cursor 连接到 [MCP 服务器](/docs/ai/mcp-server)。
 
 ## 可以管理的内容
 
@@ -105,7 +105,7 @@ provider "oneuptime" {
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | 事件，以及事件的严重程度和状态 |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | 警报，以及警报的严重程度和状态 |
 | `oneuptime_scheduled_maintenance_event` | 计划维护时间窗口 |
-| `oneuptime_probe` | 你自己的探针，从你的网络发起检查 |
+| `oneuptime_probe` | 你自己的探测器，从你的网络发起检查 |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) 列出了每个资源及其所有属性。
 

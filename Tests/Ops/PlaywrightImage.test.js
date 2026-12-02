@@ -72,6 +72,8 @@ const RETRY_WAIT_SECONDS = 10;
  * real Chromium (BrowserRecorder's vitals, the Probe's synthetic monitors).
  */
 const BROWSER_JOBS = [
+  // The docs' screenshots drawn again on main (#6823).
+  "docs-screens.yml check",
   "lighthouse-production.yml scan",
   "test.app.yaml dashboard-offline-ui",
   "test.app.yaml session-replay-ui",
@@ -213,7 +215,9 @@ function runsE2eSuites(step) {
     },
   );
   const runsSuite =
-    /\bnpm run "\$\{?\w+\}?"|\bplaywright test\b/.test(command) ||
+    /\bnpm run "\$\{?\w+\}?"|\bplaywright test\b|\bnode Scripts\/RunUiSuites\.js\b/.test(
+      command,
+    ) ||
     scripts.some((script) => {
       return !LISTING_SCRIPTS.includes(script);
     });

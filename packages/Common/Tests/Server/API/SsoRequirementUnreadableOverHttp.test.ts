@@ -76,6 +76,8 @@ import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
 import timers from "timers";
+import { answerMultiTenantReadsProjectByProject } from "../TestingUtils/MultiTenantReads";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
 
 /*
  * A real Express app: an error that walks the routes registered after the
@@ -93,7 +95,7 @@ if (
 /*
  * A SIGN-IN RULE THAT CANNOT BE READ IS NOT A RULE THAT IS OFF, OVER HTTP.
  *
- * Require SSO for Login is a rule of the whole server (Admin Dashboard >
+ * Require SSO to Sign In is a rule of the whole server (Admin Dashboard >
  * Settings > Authentication) and of each project (Project Settings > SSO).
  * Every request in a project asks it (UserMiddleware) whether the person's
  * session must also carry an SSO sign-in. The rules are kept for a minute on
@@ -381,6 +383,7 @@ function readsCanFail(table: InMemoryTable, statement: string): void {
 
 beforeAll(async () => {
   jest.spyOn(UserService, "isUserBlocked").mockResolvedValue(false as never);
+  treatEverySessionAsLive();
 
   // The server admin's account says they are one still; the member's does not.
   jest.spyOn(UserService, "isUserMasterAdmin").mockImplementation((async (
@@ -466,6 +469,13 @@ beforeAll(async () => {
 
       return memberPermissionIn(projectId);
     }) as never);
+  /*
+   * A request across projects, answered through the lookups here: each
+   * project's rule is read by its own getter, as the reads that fail below
+   * expect (the one read of every project's rows that comes first, and its
+   * failure, are ProjectAccessRulesRead's and MultiTenantProjectLookups').
+   */
+  answerMultiTenantReadsProjectByProject();
   jest
     .spyOn(TeamMemberService, "getTeamIdsForUser")
     .mockResolvedValue([] as never);
@@ -1057,7 +1067,7 @@ describe("a request across the member's projects", () => {
     expect(result.status).toBe(200);
 
     const signedOut: Array<string> = namesOf(
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(PROJECT_ID),
+      UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(PROJECT_ID),
     );
 
     expectListedAs({
@@ -1138,7 +1148,7 @@ describe("a request across the member's projects", () => {
         [PROJECT_ID.toString()]: [Permission.ProjectAdmin],
         [SECOND_PROJECT_ID.toString()]: [Permission.ProjectAdmin],
         [PROJECT_REQUIRING_SSO.toString()]: namesOf(
-          UserPermissionUtil.getDefaultUserTenantAccessPermission(
+          UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
             PROJECT_REQUIRING_SSO,
           ),
         ),

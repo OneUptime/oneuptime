@@ -10,6 +10,15 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import CodeEditor from "Common/UI/Components/CodeEditor/CodeEditor";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
@@ -25,6 +34,13 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import {
+  formatInline,
+  translateText,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatMillisecondsIn } from "./HealthUnits";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -33,6 +49,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 type QueryEngine = "postgres" | "clickhouse" | "redis";
 
@@ -276,13 +293,13 @@ const renderCell: (value: JSONValue) => ReactElement = (
   value: JSONValue,
 ): ReactElement => {
   if (value === null || value === undefined) {
-    return <span className="text-gray-300 italic">NULL</span>;
+    return <span className="text-gray-500 italic">{SQL_NULL}</span>;
   }
   if (typeof value === "object") {
     return <span className="font-mono text-xs">{JSON.stringify(value)}</span>;
   }
   if (typeof value === "boolean") {
-    return <span className="font-mono">{value ? "true" : "false"}</span>;
+    return <span className="font-mono">{String(value)}</span>;
   }
   return <span>{String(value)}</span>;
 };
@@ -308,7 +325,11 @@ const getResultColumnIds: (columns: Array<string>) => Array<string> = (
 
 // --- Component ------------------------------------------------------------
 
+// SQL's null, drawn as SQL writes it in every language.
+const SQL_NULL: string = "NULL";
+
 const QueryConsoleContent: FunctionComponent = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const [engine, setEngine] = useState<QueryEngine>("postgres");
   const [queries, setQueries] = useState<Record<QueryEngine, string>>({
     postgres: "",
@@ -318,6 +339,15 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
   const [readOnly, setReadOnly] = useState<boolean>(true);
   const readOnlySwitchId: string = useId();
   const [maxRows, setMaxRows] = useState<number>(100);
+  const rowLimitPickerId: string = useId();
+  const rowLimitOptions: Array<DropdownOption> = ROW_LIMIT_OPTIONS.map(
+    (option: number): DropdownOption => {
+      return getNamedDropdownOption(option, String(option));
+    },
+  );
+  const examplePickerId: string = useId();
+  // How many examples were loaded: the examples picker is drawn afresh after each.
+  const [examplesPicked, setExamplesPicked] = useState<number>(0);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [result, setResult] = useState<ConsoleResult | null>(null);
   const [history, setHistory] = useState<Array<HistoryEntry>>([]);
@@ -403,7 +433,9 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
       if (!data["success"]) {
         setResult({
           kind: "error",
-          error: String(data["error"] || "Query failed."),
+          error:
+            String(data["error"] || "") ||
+            (translateText("Query failed.") as string),
           executionTimeMs:
             typeof data["executionTimeMs"] === "number"
               ? (data["executionTimeMs"] as number)
@@ -532,7 +564,9 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
             });
           }}
         />
-        <span className="text-xs text-gray-400 -ml-2">⌘ / Ctrl + ↵</span>
+        <span className="text-xs text-gray-500 -ml-2">
+          {translator.translateText("⌘ / Ctrl + ↵")}
+        </span>
 
         <div className="flex items-center gap-2">
           {/*
@@ -551,61 +585,78 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
             htmlFor={readOnlySwitchId}
             className="cursor-pointer text-sm text-gray-600"
           >
-            Read-only
+            {translator.translateText("Read-only")}
           </label>
         </div>
 
         {config.tabular ? (
           <div className="flex items-center gap-2">
-            <span className="text-sm text-gray-600">Row limit</span>
-            <select
-              value={maxRows}
-              onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                setMaxRows(Number(event.target.value));
+            <label htmlFor={rowLimitPickerId} className="text-sm text-gray-600">
+              {translator.translateText("Row limit")}
+            </label>
+            <Dropdown
+              inputId={rowLimitPickerId}
+              className="relative w-28 overflow-visible"
+              // A number of rows, drawn as it is.
+              options={rowLimitOptions}
+              value={findDropdownOption(rowLimitOptions, maxRows)}
+              // A query always returns at most some number of rows.
+              isClearable={false}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                const picked: string | null = readPickedDropdownValue(next);
+
+                if (picked !== null) {
+                  setMaxRows(Number(picked));
+                }
               }}
-              className="rounded-md border border-gray-300 bg-white py-1.5 pl-2 pr-8 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            >
-              {ROW_LIMIT_OPTIONS.map((option: number): ReactElement => {
-                return (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                );
-              })}
-            </select>
+            />
           </div>
         ) : (
           <></>
         )}
 
         <div className="flex items-center gap-2">
-          <span className="text-sm text-gray-600">Examples</span>
-          <select
-            value=""
-            onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
+          <label htmlFor={examplePickerId} className="text-sm text-gray-600">
+            {translator.translateText("Examples")}
+          </label>
+          {/*
+           * Picking an example loads it and leaves the picker on its prompt
+           * again (a new key draws it afresh): it is an action, not a
+           * setting the console keeps.
+           */}
+          <Dropdown
+            key={`${engine}-${examplesPicked}`}
+            inputId={examplePickerId}
+            className="relative w-72 max-w-full overflow-visible"
+            placeholder={translator.translateText(
+              "Load an example… (replaces editor)",
+            )}
+            isPlaceholderTranslated={true}
+            options={config.samples.map(
+              (sample: { label: string; query: string }): DropdownOption => {
+                return getNamedDropdownOption(sample.label, sample.label);
+              },
+            )}
+            isClearable={false}
+            onChange={(
+              next: DropdownValue | Array<DropdownValue> | null,
+            ): void => {
               const selected: EngineConfig["samples"][number] | undefined =
                 config.samples.find(
                   (sample: { label: string; query: string }): boolean => {
-                    return sample.label === event.target.value;
+                    return sample.label === readPickedDropdownValue(next);
                   },
                 );
               if (selected) {
                 setQueryForEngine(selected.query);
               }
+              setExamplesPicked((count: number): number => {
+                return count + 1;
+              });
             }}
-            className="rounded-md border border-gray-300 bg-white py-1.5 pl-2 pr-8 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          >
-            <option value="">Load an example… (replaces editor)</option>
-            {config.samples.map(
-              (sample: { label: string; query: string }): ReactElement => {
-                return (
-                  <option key={sample.label} value={sample.label}>
-                    {sample.label}
-                  </option>
-                );
-              },
-            )}
-          </select>
+          />
         </div>
 
         <Button
@@ -639,8 +690,29 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
           title={
             tableResult.message ||
             (tableResult.affectedRows !== null
-              ? `Statement executed in ${tableResult.executionTimeMs} ms. ${tableResult.affectedRows} row(s) affected.`
-              : `Statement executed in ${tableResult.executionTimeMs} ms. No rows returned.`)
+              ? translator.translatePlural(
+                  {
+                    one: "Statement executed in {{duration}}. {{count}} row affected.",
+                    other:
+                      "Statement executed in {{duration}}. {{count}} rows affected.",
+                  },
+                  tableResult.affectedRows,
+                  {
+                    duration: formatMillisecondsIn(
+                      tableResult.executionTimeMs,
+                      translator,
+                    ),
+                  },
+                )
+              : translator.translateTemplate(
+                  "Statement executed in {{duration}}. No rows returned.",
+                  {
+                    duration: formatMillisecondsIn(
+                      tableResult.executionTimeMs,
+                      translator,
+                    ),
+                  },
+                ))
           }
         />
       );
@@ -651,19 +723,28 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="text-sm text-gray-500">
             <span className="font-medium text-gray-700">
-              {tableResult.rowsReturned.toLocaleString()}
-            </span>{" "}
-            {tableResult.rowsReturned === 1 ? "row" : "rows"}
+              {translator.translatePlural(
+                { one: "{{count}} row", other: "{{count}} rows" },
+                tableResult.rowsReturned,
+              )}
+            </span>
             {tableResult.truncated ? (
               <span className="text-yellow-600">
                 {" "}
-                (truncated — more rows available; increase the row limit to see
-                more)
+                {translator.translateText(
+                  "(truncated — more rows available; increase the row limit to see more)",
+                )}
               </span>
             ) : (
               <></>
-            )}{" "}
-            · {tableResult.executionTimeMs} ms
+            )}
+            {formatInline(
+              [
+                "",
+                formatMillisecondsIn(tableResult.executionTimeMs, translator),
+              ],
+              translator,
+            )}
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -714,7 +795,7 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
           >
             <thead className="bg-gray-50 sticky top-0 z-10">
               <tr>
-                <th className="px-3 py-2 text-left text-xs font-medium text-gray-400 w-12">
+                <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 w-12">
                   #
                 </th>
                 {tableResult.columns.map(
@@ -738,7 +819,7 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
                       >
                         <span>{column}</span>
                         {columnType ? (
-                          <span className="ml-1 font-normal text-gray-400">
+                          <span className="ml-1 font-normal text-gray-500">
                             {columnType.type}
                           </span>
                         ) : (
@@ -755,9 +836,11 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
                 <tr>
                   <td
                     colSpan={tableResult.columns.length + 1}
-                    className="px-3 py-6 text-center text-sm text-gray-400"
+                    className="px-3 py-6 text-center text-sm text-gray-500"
                   >
-                    0 rows — the query ran successfully but matched no rows.
+                    {translator.translateText(
+                      "0 rows — the query ran successfully but matched no rows.",
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -768,7 +851,7 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
                   const rowObject: JSONObject = (row || {}) as JSONObject;
                   return (
                     <tr key={rowIndex} className="hover:bg-gray-50">
-                      <td className="px-3 py-2 text-xs text-gray-300 tabular-nums">
+                      <td className="px-3 py-2 text-xs text-gray-500 tabular-nums">
                         {rowIndex + 1}
                       </td>
                       {tableResult.columns.map(
@@ -802,10 +885,15 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
       <div>
         <div className="text-sm text-gray-500 mb-3">
           <span className="font-medium text-gray-700">
-            {redisResult.commandsRun}
-          </span>{" "}
-          {redisResult.commandsRun === 1 ? "command" : "commands"} ·{" "}
-          {redisResult.executionTimeMs} ms
+            {translator.translatePlural(
+              { one: "{{count}} command", other: "{{count}} commands" },
+              redisResult.commandsRun,
+            )}
+          </span>
+          {formatInline(
+            ["", formatMillisecondsIn(redisResult.executionTimeMs, translator)],
+            translator,
+          )}
         </div>
         <div className="space-y-3">
           {redisResult.results.map(
@@ -828,7 +916,12 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
                             : String(item.reply)}
                       </pre>
                     ) : (
-                      <span className="text-sm text-red-600">{item.error}</span>
+                      <span className="text-sm text-red-600">
+                        <ErrorInSentence
+                          message={item.error}
+                          showWhereToLook={true}
+                        />
+                      </span>
                     )}
                   </div>
                 </div>
@@ -843,8 +936,8 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
   const renderResult: () => ReactElement = (): ReactElement => {
     if (!result) {
       return (
-        <div className="text-sm text-gray-400 py-8 text-center">
-          Run a query to see results here.
+        <div className="text-sm text-gray-500 py-8 text-center">
+          {translator.translateText("Run a query to see results here.")}
         </div>
       );
     }
@@ -860,7 +953,7 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
           strongTitle="Query failed"
           title={
             <span className="font-mono whitespace-pre-wrap break-words">
-              {result.error}
+              <ErrorInSentence message={result.error} showWhereToLook={true} />
             </span>
           }
         />
@@ -917,7 +1010,10 @@ const QueryConsoleContent: FunctionComponent = (): ReactElement => {
       {history.length > 0 ? (
         <Card
           title="Query history"
-          description={`Your last ${config.label} queries (stored in this browser only).`}
+          description={translator.translateTemplate(
+            "Your last {{datastore}} queries (stored in this browser only).",
+            { datastore: config.label },
+          )}
         >
           <div className="space-y-2">
             {history.map((entry: HistoryEntry, index: number): ReactElement => {

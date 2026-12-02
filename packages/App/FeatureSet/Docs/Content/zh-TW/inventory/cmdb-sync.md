@@ -59,11 +59,11 @@ flowchart TB
 
 ### 只授予所需的權限
 
-唯讀匯出需要一項權限，即 **Read Telemetry Service**：資產清單共用遙測權限，而沒有自己的權限。在金鑰的頁面上點選 **新增權限** 並選擇它。若要寫回值，還需新增 **Edit Telemetry Service**。
+唯讀匯出需要一項權限，即 **Read Inventory Item**：資產清單共用遙測權限，而沒有自己的權限。在金鑰的頁面上點選 **新增權限** 並選擇它。若要寫回值，還需新增 **Edit Inventory Item**。
 
 ### 複製金鑰
 
-從金鑰的頁面複製 **API 金鑰**，並讓你的工作可以使用它：
+使用你建立金鑰時 OneUptime 只顯示過一次的那個金鑰，並讓你的工作可以使用它：
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-每個網路裝置的 `descriptiveAttributes` 包含其主機名稱、IP 位址、序號、MAC 位址、製造商、型號、韌體、作業系統、角色、站點和位置：請參閱下文的 [網路裝置資產屬性](#網路裝置資產屬性)。輪詢器知道的其他資訊（例如介面和鄰居）位於 Network Device 記錄本身：順著 `resourceId` 存取 `/api/network-device/:id/get-item`，或直接拉取 `/api/network-device/get-list`。
+每個網路裝置的 `descriptiveAttributes` 包含其主機名稱、IP 位址、序號、MAC 位址、製造商、型號、韌體、作業系統、角色、站點和位置：請參閱下文的 [網路裝置資產屬性](#網路裝置資產屬性)。輪詢器知道的其他資訊（例如介面和鄰居）位於 網路裝置 記錄本身：順著 `resourceId` 存取 `/api/network-device/:id/get-item`，或直接拉取 `/api/network-device/get-list`。
 
 ### 以 CSV 格式
 
@@ -130,7 +130,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
   -o inventory.csv
 ```
 
-儀表板中的 **所有項目** 清單也以同樣方式匯出，包含你已開啟的自訂欄位欄。每項 [資產詳細資料](#資產詳細資料) 在那裡也是一欄：**主機名稱**、**IP 位址**、**序號**、**模型** 等一開始是隱藏的，請在欄選擇器中開啟它們，匯出就會為每項資訊包含一欄，無論該列是主機還是網路裝置。
+儀表板中的 **所有項目** 清單也以同樣方式匯出，包含你已開啟的自訂欄位欄。每項 [資產詳細資料](#資產詳細資料) 在那裡也是一欄：**主機名稱**、**IP 位址**、**序號**、**型號** 等一開始是隱藏的，請在欄選擇器中開啟它們，匯出就會為每項資訊包含一欄，無論該列是主機還是網路裝置。
 
 ## 資產詳細資料
 
@@ -143,7 +143,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 | MAC 位址 | `host.mac` | 偵測取得 | 在裝置上輸入，從走訪過的路由器的 ARP 表中得知，或從裝置自身的連接埠讀取 |
 | 序號 | `host.serial_number` | 標記 | ENTITY-MIB，否則為供應商自己的 MIB |
 | 製造商 | `device.manufacturer` | 標記 | ENTITY-MIB，否則為 `sysDescr` 或 `sysObjectID` 指明的內容 |
-| 模型 | `device.model.name` | 標記 | ENTITY-MIB，否則為 `sysDescr` 指明的內容 |
+| 型號 | `device.model.name` | 標記 | ENTITY-MIB，否則為 `sysDescr` 指明的內容 |
 | 韌體版本 | `device.firmware.version` | 標記 | ENTITY-MIB，否則為 `sysDescr` 指明的內容 |
 | 作業系統 | `os.name` | `os.description`（或 `os.type`） | `sysDescr` 指明的內容：Cisco IOS、Junos OS、Arista EOS、Linux |
 | 作業系統版本 | `os.version` | 偵測取得 | ENTITY-MIB，否則為 `sysDescr` 指明的內容 |
@@ -171,6 +171,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 | 作業系統名稱 | `os.name` | 僅來自會回報它的 SDK：否則由 `os.description` 指明作業系統 |
 | 裝置類型 | `device.type` | 選用：以同樣方式標記（`Hypervisor`、`Workstation`） |
 | 位置 | `device.location` | 選用：以同樣方式標記（`Frankfurt DC, Rack B4`） |
+| 安全性修補程式等級 | `android.os.security_patch` | 在 Android 裝置上：來自 Android 代理程式或其裝置管理服務 |
 
 所有標為「是」的項目都來自收集器的 `resourcedetection` 處理器，並且已經包含在 OneUptime 為你產生的設定中。
 
@@ -184,7 +185,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 
 ## 網路裝置資產屬性
 
-網路裝置（`entityType: network.device`）從其 Network Device 記錄鏡像而來，其 `descriptiveAttributes` 對相同的資訊使用與主機相同的鍵，因此無論該列是伺服器還是交換器，CMDB 的同一欄都儲存序號：
+網路裝置（`entityType: network.device`）從其 網路裝置 記錄鏡像而來，其 `descriptiveAttributes` 對相同的資訊使用與主機相同的鍵，因此無論該列是伺服器還是交換器，CMDB 的同一欄都儲存序號：
 
 | 欄位 | 鍵 | 來源 |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ ENTITY-MIB 列會在裝置的首次 SNMP 走訪之後填入。未被走訪的裝
 
 主機名稱永遠不會是 IP 位址。只有位址能命名的裝置有 `host.ip`，沒有 `host.name`。一旦它的 SNMP 走訪回報了系統名稱，`host.name` 會在下一輪處理時出現。
 
-這些值每十五分鐘從 Network Device 記錄複製一次，並且會 **取代** 先前的值，而不是附加到先前的值上，因此在裝置上清除的值（例如移除的 MAC 位址）也會從資產清單項目中消失。
+這些值每十五分鐘從 網路裝置 記錄複製一次，並且會 **取代** 先前的值，而不是附加到先前的值上，因此在裝置上清除的值（例如移除的 MAC 位址）也會從資產清單項目中消失。
 
 沒有*可用升級*版本：SNMP 沒有用於此的標準物件，因此 OneUptime 記錄的是裝置正在執行的版本。
 
@@ -232,9 +233,9 @@ ENTITY-MIB 列會在裝置的首次 SNMP 走訪之後填入。未被走訪的裝
 
 ## 寫回
 
-相同的端點也接受寫入，因此同步可以把值推送到 `customFields`：例如，把你的 CMDB 已擁有的資產標籤標記到對應的 OneUptime 項目上。為此，金鑰需要 **Edit Telemetry Service**。
+相同的端點也接受寫入，因此同步可以把值推送到 `customFields`：例如，把你的 CMDB 已擁有的資產標籤標記到對應的 OneUptime 項目上。為此，金鑰需要 **Edit Inventory Item**。
 
-你也可以為 OneUptime 看不到的東西新增項目：使用 `POST /api/inventory-item`，`entityType` 為 `external.service`、`external.database` 或 `appliance`，並提供 `displayName`。OneUptime 會為你計算身分鍵，這些項目永遠不會到期。為此，金鑰需要 **Create Telemetry Service**。
+你也可以為 OneUptime 看不到的東西新增項目：使用 `POST /api/inventory-item`，`entityType` 為 `external.service`、`external.database` 或 `appliance`，並提供 `displayName`。OneUptime 會為你計算身分鍵，這些項目永遠不會到期。為此，金鑰需要 **Create Inventory Item**。
 
 ## 疑難排解
 
@@ -243,7 +244,7 @@ ENTITY-MIB 列會在裝置的首次 SNMP 走訪之後填入。未被走訪的裝
 :::
 
 :::details 每個請求都傳回 422 You do not have permissions
-該金鑰沒有任何可讀取資產清單的權限。用 **稍後選擇權限** 建立的金鑰在取得權限之前什麼也做不了：依照 [開始之前](#開始之前) 的說明，在其頁面上新增 **Read Telemetry Service**。
+該金鑰沒有任何可讀取資產清單的權限。用 **稍後選擇權限** 建立的金鑰在取得權限之前什麼也做不了：依照 [開始之前](#開始之前) 的說明，在其頁面上新增 **Read Inventory Item**。
 :::
 
 :::details 清單傳回時缺少我需要的欄

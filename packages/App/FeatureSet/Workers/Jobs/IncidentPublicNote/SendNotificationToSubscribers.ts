@@ -1016,6 +1016,7 @@ const notifySubscribersOfIncidentPublicNote: (data: {
                   return StatusPageSubscriberWebhookUtil.sendWebhookNotification(
                     {
                       webhookUrl: subscriberWebhook,
+                      isAddedByTeam: subscriber.isAddedByTeam,
                       payload: {
                         eventType: copy.webhookEventType,
                         statusPageId: statuspage.id!.toString(),
@@ -1237,6 +1238,8 @@ RunCron(
             subscriberNotificationStatusOnNoteCreated:
               StatusPageSubscriberNotificationStatus.Pending,
             shouldStatusPageSubscribersBeNotifiedOnNoteCreated: true,
+            // Published notes only: one waiting for approval is told to nobody yet.
+            isPublished: true,
           },
           props: {
             isRoot: true,
@@ -1321,6 +1324,8 @@ RunCron(
           query: {
             subscriberNotificationStatusOnNoteUpdated:
               StatusPageSubscriberNotificationStatus.Pending,
+            // Published notes only: one waiting for approval is told to nobody yet.
+            isPublished: true,
           },
           props: {
             isRoot: true,

@@ -11,7 +11,9 @@
  *   AgentPlugins/), and its listing to the limits in OpenAI's submission
  *   guide;
  * - the review test cases: five positive and three negative, every tool a
- *   positive case expects being one this server lists;
+ *   positive case expects being one the server lists at mcp.json's address,
+ *   since ChatGPT calls only tools it is shown (with no ?toolsets=, the core
+ *   toolset);
  * - mcp.json: one streamable HTTP server, at the address server.json lists in
  *   the MCP Registry, signed in to with OAuth for scopes the server issues;
  * - the skills the ZIP carries for ChatGPT and Codex, which are the coding
@@ -27,6 +29,7 @@ jest.mock("../Utils/MCPLogger");
 import fs from "fs";
 import path from "path";
 import { generateAllTools } from "../Tools/ToolGenerator";
+import { resolveRequestTools } from "../Tools/Toolsets";
 import { McpToolInfo } from "../Types/McpTypes";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import {
@@ -189,6 +192,28 @@ const OPENAI: OpenAiManifest = objectAt(
   "com.openai",
 ) as unknown as OpenAiManifest;
 
+// The address ChatGPT connects to: mcp.json's one server.
+const SERVER_URL: string = (
+  Object.values(objectAt(MCP_CONFIG, "mcpServers"))[0] as JSONObject
+)["url"] as string;
+
+/*
+ * The tools the server shows a client at an address, read as the route reads
+ * them: with no ?toolsets=, its curated core profile, not every tool it has.
+ */
+function toolsListedAt(url: string): Set<string> {
+  const toolsets: string | null = new URL(url).searchParams.get("toolsets");
+
+  return new Set(
+    resolveRequestTools(
+      generateAllTools(),
+      toolsets === null ? undefined : toolsets,
+    ).listedTools.map((tool: McpToolInfo): string => {
+      return tool.name;
+    }),
+  );
+}
+
 describe("the ChatGPT plugin package", () => {
   describe("plugin.json", () => {
     const fields: JSONObject = objectAt(MANIFEST_SCHEMA, "properties");
@@ -275,6 +300,34 @@ describe("the ChatGPT plugin package", () => {
           capability,
           true,
         ]);
+      }
+    });
+
+    /*
+     * OpenAI's app submission guidelines: a subtitle or a description must
+     * "not advertise pricing, subscriptions, free trials, discounts, or
+     * promotions", and the directory's scan flags one that names a plan. It
+     * flagged 1.1.0's "a OneUptime Cloud account on the Growth plan or
+     * higher" with "Remove pricing, subscription offers, and temporary
+     * promotions from the description" (2026-11-17). The guidelines still let
+     * a plugin say, when it is used, that someone's plan lacks a feature: the
+     * server's own errors do. These are the words a person reads in the
+     * listing; the review test cases are for reviewers, and one names a plan.
+     */
+    test("names no price, plan, subscription, trial, discount or promotion", () => {
+      const pricing: RegExp =
+        /\b(?:prices?|priced|pricing|plans?|subscri\w*|trials?|discount\w*|promo\w*|billing|upgrade\w*|free)\b|\$\s?\d/i;
+      const texts: Array<string> = [
+        String(MANIFEST["description"]),
+        listing.shortDescription,
+        listing.longDescription,
+        ...(listing.capabilities || []),
+        ...(listing.defaultPrompt || []),
+        OPENAI.publication.release_notes,
+      ];
+
+      for (const text of texts) {
+        expect([text, text.match(pricing)?.[0] || null]).toEqual([text, null]);
       }
     });
 
@@ -370,12 +423,8 @@ describe("the ChatGPT plugin package", () => {
       }
     });
 
-    test("expect only tools this server lists", () => {
-      const toolNames: Set<string> = new Set(
-        generateAllTools().map((tool: McpToolInfo): string => {
-          return tool.name;
-        }),
-      );
+    test("expect only tools the server lists at the plugin's address, the only ones ChatGPT calls", () => {
+      const toolNames: Set<string> = toolsListedAt(SERVER_URL);
 
       const expected: Array<string> = cases.positive.flatMap(
         (reviewCase: ReviewCase): Array<string> => {

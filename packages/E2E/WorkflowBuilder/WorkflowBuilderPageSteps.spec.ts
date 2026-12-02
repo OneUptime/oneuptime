@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The Page steps in the real workflow builder.
@@ -302,9 +303,16 @@ test.describe("Workflow builder: the Page steps", () => {
     // Nothing about a new alert: this page is about an incident.
     await expect(textbox(dialog, "Title")).toHaveCount(0);
     await expect(textbox(dialog, "Alert ID")).toHaveCount(0);
-    await expect(
-      dialog.getByRole("button", { name: /^More fields/ }),
-    ).toHaveCount(0);
+    /*
+     * Folded under More fields: whether the people paged respond or only
+     * observe - a page about an incident that is already there - and no
+     * new alert's Severity.
+     */
+    const moreFields: Locator = dialog.getByRole("button", {
+      name: /^More fields/,
+    });
+    await expect(moreFields).toContainText("Page As");
+    await expect(moreFields).not.toContainText("Severity");
     await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
@@ -400,11 +408,11 @@ test.describe("Workflow builder: the Page steps", () => {
     await expect(valueChips.first()).not.toContainText("{{");
 
     // After the picks, before { }: one row, in one order.
-    const lastPick: Box = await boxOf(picks(users).last());
-    const chip: Box = await boxOf(valueChips.first());
-    const insert: Box = await boxOf(
+    const [lastPick, chip, insert] = (await boxesInOneFrame([
+      picks(users).last(),
+      valueChips.first(),
       users.getByTestId("workflow-argument-users-insert-value"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(
       chip.y > lastPick.y + 1 || chip.x >= lastPick.x + lastPick.width - 0.5,
@@ -488,17 +496,20 @@ test.describe("Workflow builder: the Page steps", () => {
     await expect(textbox(dialog, "Title")).toContainText(
       "Payments are failing",
     );
-    await expect(
-      dialog.getByRole("button", { name: /^More fields/ }),
-    ).toContainText("Severity");
+    const moreFields: Locator = dialog.getByRole("button", {
+      name: /^More fields/,
+    });
+    await expect(moreFields).toContainText("Severity");
+    // Observers are told about something already there, not a new alert.
+    await expect(moreFields).not.toContainText("Page As");
 
     await dialog.getByRole("radio", { name: "An incident" }).check();
 
     await expect(textbox(dialog, "Title")).toHaveCount(0);
     await expect(textbox(dialog, "Message")).toHaveCount(0);
-    await expect(
-      dialog.getByRole("button", { name: /^More fields/ }),
-    ).toHaveCount(0);
+    // The new alert's Severity goes; whether to respond or observe comes.
+    await expect(moreFields).not.toContainText("Severity");
+    await expect(moreFields).toContainText("Page As");
     await expect(recordPicker(dialog, "Incident ID")).toBeVisible();
     // Required, and empty: nothing to save yet.
     await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();

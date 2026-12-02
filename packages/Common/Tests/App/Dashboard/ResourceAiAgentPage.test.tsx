@@ -102,6 +102,7 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
 import { getConfiguredOneUptimeUrl } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/ConfiguredOneUptimeUrl";
+import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 
 jest.mock("react-i18next", () => {
   return {
@@ -143,6 +144,7 @@ const DOCKER: ResourceAiAgentDescriptor = getResourceAiAgentDescriptor(
 const STATUS_ROUTE: string = "/resource-ai-access/status";
 const TEST_ROUTE: string = "/resource-ai-access/test";
 const RESET_ROUTE: string = "/resource-ai-access/reset-agent";
+const AGENT_KEY_ROUTE: string = "/resource-ai-access/agent-key";
 
 const SETTINGS_CARD_TITLE: string = "What AI may do";
 const GAPS_CARD_TITLE: string = "Needs attention";
@@ -284,6 +286,14 @@ function serve(
         return handlers.reset
           ? await handlers.reset()
           : new HTTPResponse<JSONObject>(200, { ok: true }, {});
+      }
+      // A cloud account's setup command: a key made for its agent alone.
+      if (url.endsWith(AGENT_KEY_ROUTE)) {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { agentKey: `ouca_${RESOURCE_ID}_${"a".repeat(64)}` },
+          {},
+        );
       }
       return statusResponse(status);
     },
@@ -792,8 +802,9 @@ describe("the agent card", () => {
     openAgentPage();
 
     expect(await findTestId("ai-agent-status")).toHaveTextContent("Offline");
+    // toHaveTextContent reads the sentence's held "5 minutes" with a plain space.
     expect(screen.getByTestId("ai-agent-sentence")).toHaveTextContent(
-      getResourceAiAgentSilentText(DOCKER),
+      withPlainSpaces(getResourceAiAgentSilentText(DOCKER)),
     );
     expect(codeIn(screen.getByTestId("ai-agent-logs-command"))).toBe(
       getResourceAiAgentLogsCommand(AiResourceType.DockerHost),
@@ -1134,7 +1145,7 @@ describe("Needs attention", () => {
       within(steps[1]!).getByTestId("ai-agent-gap-number"),
     ).toHaveTextContent("2.");
     expect(steps[1]).toHaveTextContent(
-      "Add an AI provider for this project, or use OneUptime AI credits.",
+      "Add an LLM provider for this project, or use OneUptime AI credits.",
     );
 
     // Not a row per gap with the server's title and next step any more.
@@ -1341,7 +1352,7 @@ describe("Needs attention", () => {
       within(investigation).queryByTestId("ai-agent-gap-ask"),
     ).not.toBeInTheDocument();
     expect(within(provider).getByTestId("ai-agent-gap-ask")).toHaveTextContent(
-      "Ask a project owner or admin.",
+      "Ask a Project Owner or Project Admin.",
     );
     expect(
       within(provider).queryByText("Open LLM Providers"),
@@ -1441,7 +1452,7 @@ describe("Needs attention", () => {
       "ai-agent-gap-investigation_disabled",
     );
     expect(within(row).getByTestId("ai-agent-gap-ask")).toHaveTextContent(
-      "Ask a project owner or admin.",
+      "Ask a Project Owner or Project Admin.",
     );
     expect(
       screen.queryByTestId("ai-agent-gap-turn-on-investigation"),
@@ -1481,7 +1492,7 @@ describe("Needs attention", () => {
       within(credits).queryByText("Open AI Credits"),
     ).not.toBeInTheDocument();
     expect(credits).toHaveTextContent(
-      "A project owner or someone with Manage Billing can add AI credits.",
+      "A Project Owner or someone with Manage Billing can add AI credits.",
     );
   });
 
@@ -1493,7 +1504,7 @@ describe("Needs attention", () => {
    * way.
    */
   test.each([
-    ["a project owner", Permission.ProjectOwner],
+    ["a Project Owner", Permission.ProjectOwner],
     ["someone with Manage Billing", Permission.ManageProjectBilling],
   ])(
     "out of AI credits: %s is linked to AI Credits",
@@ -1523,7 +1534,7 @@ describe("Needs attention", () => {
   );
 
   test.each([
-    ["a project admin", ADMIN_PERMISSIONS],
+    ["a Project Admin", ADMIN_PERMISSIONS],
     ["a member", MEMBER_PERMISSIONS],
   ])(
     "out of AI credits: %s is told who can add them - not linked, not sent to an admin",
@@ -1543,12 +1554,14 @@ describe("Needs attention", () => {
       expect(
         within(row).getByTestId("ai-agent-gap-who-can-add-ai-credits"),
       ).toHaveTextContent(
-        "A project owner or someone with Manage Billing can add AI credits.",
+        "A Project Owner or someone with Manage Billing can add AI credits.",
       );
       expect(
         within(row).queryByText("Open AI Credits"),
       ).not.toBeInTheDocument();
-      expect(row).not.toHaveTextContent("Ask a project owner or admin.");
+      expect(row).not.toHaveTextContent(
+        "Ask a Project Owner or Project Admin.",
+      );
       expect(row).toHaveTextContent("Add AI credits to this project.");
       expect(row).not.toHaveTextContent(/auto-recharge/i);
     },
@@ -1571,7 +1584,7 @@ describe("Needs attention", () => {
     expect(
       within(row).queryByTestId("ai-agent-gap-who-can-add-ai-credits"),
     ).not.toBeInTheDocument();
-    expect(row).not.toHaveTextContent("Ask a project owner or admin.");
+    expect(row).not.toHaveTextContent("Ask a Project Owner or Project Admin.");
   });
 
   test("project-level gaps tell a member who to ask", async () => {
@@ -1586,7 +1599,7 @@ describe("Needs attention", () => {
     const row: HTMLElement = await findTestId(
       "ai-agent-gap-ai_disabled_for_project",
     );
-    expect(row).toHaveTextContent("Ask a project owner or admin.");
+    expect(row).toHaveTextContent("Ask a Project Owner or Project Admin.");
     expect(within(row).queryByText("Open AI Features")).not.toBeInTheDocument();
   });
 
@@ -1630,7 +1643,7 @@ describe("Needs attention", () => {
     const row: HTMLElement = await findTestId(
       "ai-agent-gap-auto_remediation_disabled_for_project",
     );
-    expect(row).toHaveTextContent("Ask a project owner or admin.");
+    expect(row).toHaveTextContent("Ask a Project Owner or Project Admin.");
     expect(within(row).queryByText("Open AI Features")).not.toBeInTheDocument();
   });
 
@@ -1897,7 +1910,7 @@ describe("What AI may do", () => {
     openAgentPage();
 
     expect(await findTestId("ai-access-fixes-off-hint")).toHaveTextContent(
-      "Ask a project owner or admin to choose Ask for approval.",
+      "Ask a Project Owner or Project Admin to choose Ask for approval.",
     );
   });
 
@@ -2889,6 +2902,231 @@ describe("Test connection", () => {
     );
   });
 
+  /*
+   * cloud whoami answers a sentence a line, its verdict at the line's end
+   * ("Write identity: ..., which the agent signs in as for each change
+   * (the agent can NOT sign in as it, so every change fails: ...)"): a
+   * cloud account's output wraps, so the verdict is read without
+   * scrolling sideways. Another agent's test prints tables (docker node
+   * ls, pvesh), which keep their columns and scroll.
+   */
+  test.each(CLOUD_AI_RESOURCE_TYPES)(
+    "%s: cloud whoami's output wraps its long lines, so each line's verdict is in sight",
+    async (type: AiResourceType) => {
+      const descriptor: ResourceAiAgentDescriptor =
+        getResourceAiAgentDescriptor(type);
+      const verdict: string =
+        "Write identity: oneuptime-ai-agent-write (resource group oneuptime-ai-agent), which the agent signs in as for each change (the agent can NOT sign in as it, so every change fails: the managed identity endpoint answered HTTP 400 and no token of the write identity oneuptime-ai-agent-write.)";
+      const running: ResourceAiAccessStatus = makeStatus({
+        resourceType: type,
+        aiSettingsSource: "agent_configuration",
+        aiRemediationMode: ResourceAiRemediationMode.RequireApproval,
+        gaps: [],
+        isRemediationReady: true,
+        agent: makeAgent({
+          posture: makePosture({ resourceType: type, allowWrites: true }),
+        }),
+      });
+
+      serve(running, {
+        test: async (): Promise<HTTPResponse<JSONObject>> => {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              ok: true,
+              message: "The Cloud AI agent answered.",
+              results: [
+                {
+                  command: "cloud whoami",
+                  succeeded: true,
+                  exitCode: 0,
+                  output: `Cloud: Azure\n${verdict}`,
+                  errorMessage: null,
+                },
+              ],
+              status: running as unknown as JSONObject,
+            },
+            {},
+          );
+        },
+      });
+      openAgentPage(descriptor, cloudAccountOf(type));
+
+      await pickAgentAction(TEST_ACTION_TEST_ID);
+
+      const output: HTMLElement = await findTestId(
+        "ai-agent-test-result-output",
+      );
+
+      expect(output.tagName).toBe("PRE");
+      expect(output).toHaveTextContent(verdict);
+      expect(output).toHaveClass("whitespace-pre-wrap", "break-words");
+    },
+  );
+
+  /*
+   * A cloud account's agent that reads, but whose every change would fail
+   * as it is set up - its write role, identity or account cannot be used:
+   * the server answers ok (the commands worked) with the problem
+   * (writePathProblem) and what fixes it. Said in amber, never "The
+   * connection works" (#6212). The other verdicts read as they always did.
+   */
+  test.each(CLOUD_AI_RESOURCE_TYPES)(
+    "%s: reads that work and changes that would fail are said in amber, with what fixes them",
+    async (type: AiResourceType) => {
+      const descriptor: ResourceAiAgentDescriptor =
+        getResourceAiAgentDescriptor(type);
+      const fix: string =
+        "The Cloud AI agent reads this account, but every change will fail: it could not sign in as its write role. Run its setup command again from Change on this page.";
+      const running: ResourceAiAccessStatus = makeStatus({
+        resourceType: type,
+        aiSettingsSource: "agent_configuration",
+        aiRemediationMode: ResourceAiRemediationMode.RequireApproval,
+        gaps: [],
+        isRemediationReady: true,
+        agent: makeAgent({
+          posture: makePosture({ resourceType: type, allowWrites: true }),
+        }),
+      });
+
+      serve(running, {
+        test: async (): Promise<HTTPResponse<JSONObject>> => {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              ok: true,
+              message: fix,
+              writePathProblem: "cannot-sign-in",
+              results: [
+                {
+                  command: "cloud whoami",
+                  succeeded: true,
+                  exitCode: 0,
+                  output: "Cloud: AWS",
+                  errorMessage: null,
+                },
+              ],
+              status: running as unknown as JSONObject,
+            },
+            {},
+          );
+        },
+      });
+      openAgentPage(descriptor, cloudAccountOf(type));
+
+      await pickAgentAction(TEST_ACTION_TEST_ID);
+
+      const verdict: HTMLElement = await findTestId("ai-agent-test-verdict");
+
+      expect(verdict).toHaveTextContent("Reads work, but changes will fail");
+      expect(verdict).toHaveTextContent(fix);
+      expect(verdict).not.toHaveTextContent("The connection works");
+      // Amber: the warning alert, never the success one.
+      expect(verdict.className).toContain("bg-amber-50");
+      expect(verdict.className).not.toContain("bg-emerald-50");
+      // The command still reads as having worked.
+      expect(
+        within(await findTestId("ai-agent-test-results")).getByTestId(
+          "ai-agent-test-result-row",
+        ),
+      ).toHaveTextContent("succeeded");
+    },
+  );
+
+  test.each<[string, JSONObject, string, string]>([
+    ["changes can run", { ok: true }, "The connection works", "bg-emerald-50"],
+    [
+      "an agent too old to say",
+      { ok: true, writePathProblem: undefined },
+      "The connection works",
+      "bg-emerald-50",
+    ],
+    [
+      "a problem this page does not know",
+      { ok: true, writePathProblem: "gremlins" },
+      "The connection works",
+      "bg-emerald-50",
+    ],
+    [
+      "the commands failed, whatever else it says",
+      { ok: false, writePathProblem: "cannot-sign-in" },
+      "The connection is not working yet",
+      "bg-amber-50",
+    ],
+  ])(
+    "%s: %j reads as before",
+    async (
+      _name: string,
+      answer: JSONObject,
+      title: string,
+      background: string,
+    ) => {
+      const type: AiResourceType = AiResourceType.AzureSubscription;
+
+      serve(makeStatus({ resourceType: type }), {
+        test: async (): Promise<HTTPResponse<JSONObject>> => {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              message: "The answer.",
+              results: [],
+              status: makeStatus({
+                resourceType: type,
+              }) as unknown as JSONObject,
+              ...answer,
+            },
+            {},
+          );
+        },
+      });
+      openAgentPage(getResourceAiAgentDescriptor(type), cloudAccountOf(type));
+
+      await pickAgentAction(TEST_ACTION_TEST_ID);
+
+      const verdict: HTMLElement = await findTestId("ai-agent-test-verdict");
+
+      expect(verdict).toHaveTextContent(title);
+      expect(verdict).not.toHaveTextContent(
+        "Reads work, but changes will fail",
+      );
+      expect(verdict.className).toContain(background);
+    },
+  );
+
+  test("another agent's test output keeps its columns: it scrolls, never wraps", async () => {
+    serve(makeStatus(), {
+      test: async (): Promise<HTTPResponse<JSONObject>> => {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            ok: true,
+            message: "docker version worked.",
+            results: [
+              {
+                command: "docker version",
+                succeeded: true,
+                exitCode: 0,
+                output: "Client: Docker Engine - Community\n Version: 27.3.1",
+                errorMessage: null,
+              },
+            ],
+            status: makeStatus() as unknown as JSONObject,
+          },
+          {},
+        );
+      },
+    });
+    openAgentPage();
+
+    await pickAgentAction(TEST_ACTION_TEST_ID);
+
+    const output: HTMLElement = await findTestId("ai-agent-test-result-output");
+
+    expect(output).toHaveClass("overflow-auto");
+    expect(output).not.toHaveClass("whitespace-pre-wrap");
+    expect(output).not.toHaveClass("break-words");
+  });
+
   test("a refused test says what it needs, not what the server says about settings", async () => {
     serve(makeStatus(), {
       test: async (): Promise<HTTPErrorResponse> => {
@@ -3529,6 +3767,14 @@ describe("every resource type", () => {
       fireEvent.click(screen.getByTestId("ai-agent-cloud-set-up"));
 
       expect(await findTestId("cloud-ai-agent-setup")).toBeInTheDocument();
+      // Its setup command's key is made for this account as it opens.
+      await waitFor(() => {
+        expect(postsTo(AGENT_KEY_ROUTE)).toHaveLength(1);
+      });
+      expect(postsTo(AGENT_KEY_ROUTE)[0]!["data"]).toEqual({
+        resourceType: type,
+        resourceId: RESOURCE_ID,
+      });
     },
   );
 
@@ -3576,6 +3822,60 @@ describe("every resource type", () => {
       fireEvent.click(await findTestId("ai-access-change-button"));
       expect(await findTestId("cloud-ai-agent-setup")).toBeInTheDocument();
       expect(screen.queryByTestId("agent-ai-settings-dialog")).toBeNull();
+    },
+  );
+
+  /*
+   * A Cloud AI agent set up before its cloud's setup command made a write
+   * role, identity or account still makes its changes as the identity it
+   * reads with: Needs attention says to run the command again, with Show
+   * how, which opens the setup dialog with the command (#6212).
+   */
+  test.each(CLOUD_AI_RESOURCE_TYPES)(
+    "%s: an agent that makes its changes as itself is told to run its setup command again, and Show how opens it",
+    async (type: AiResourceType) => {
+      const descriptor: ResourceAiAgentDescriptor =
+        getResourceAiAgentDescriptor(type);
+      serve(
+        makeStatus({
+          resourceType: type,
+          aiSettingsSource: "agent_configuration",
+          aiRemediationMode: ResourceAiRemediationMode.RequireApproval,
+          gaps: [
+            {
+              code: "cloud_agent_changes_as_itself",
+              title:
+                "The Cloud AI agent makes its changes as the identity it reads with",
+              nextStep: "Run its setup command again.",
+              blocksInvestigation: false,
+              blocksRemediation: false,
+            },
+          ],
+          isInvestigationReady: true,
+          isRemediationReady: true,
+          agent: makeAgent({
+            posture: makePosture({ resourceType: type, allowWrites: true }),
+          }),
+        }),
+      );
+      openAgentPage(descriptor, cloudAccountOf(type));
+
+      expect(await findTestId("ai-agent-attention-title")).toHaveTextContent(
+        "The Cloud AI agent makes its changes as the identity it reads with",
+      );
+
+      const step: HTMLElement = await findTestId(
+        "ai-agent-gap-cloud_agent_changes_as_itself",
+      );
+
+      expect(step).toHaveTextContent(/^Run the setup command again[.]/);
+      expect(screen.queryByTestId("cloud-ai-agent-setup")).toBeNull();
+
+      fireEvent.click(
+        within(step).getByTestId("ai-agent-gap-show-cloud-agent-setup"),
+      );
+
+      expect(await findTestId("cloud-ai-agent-setup")).toBeInTheDocument();
     },
   );
 
@@ -3875,15 +4175,23 @@ describe("every resource type", () => {
       const confirm: HTMLElement = await findDialogTitled(
         "Reset the AI agent?",
       );
+      /*
+       * A cloud account's agent comes back only with a new key, which its
+       * setup command carries: the dialog says so before, the notice after.
+       */
       expect(confirm).toHaveTextContent(
-        `This revokes the ${descriptor.agentName}'s key.`,
+        descriptor.isCloudAccount
+          ? `This revokes the ${descriptor.agentName}'s key at once. It stays disconnected until you run its setup command again: Change shows it, with a new key.`
+          : `This revokes the ${descriptor.agentName}'s key. The agent registers again on its own within a few minutes. Use it if the agent moved or its key may have leaked.`,
       );
       expect(postsTo(RESET_ROUTE)).toHaveLength(0);
 
       fireEvent.click(within(confirm).getByText("Reset agent"));
 
       expect(await findTestId("ai-agent-action-notice")).toHaveTextContent(
-        `The ${descriptor.agentName} was reset.`,
+        descriptor.isCloudAccount
+          ? `The ${descriptor.agentName} was reset, and its key no longer works. Run its setup command again to connect it: Change shows it.`
+          : `The ${descriptor.agentName} was reset. It reconnects on its own within a few minutes.`,
       );
       expect(postsTo(RESET_ROUTE)).toHaveLength(1);
       expect(postsTo(RESET_ROUTE)[0]!["data"]).toEqual({

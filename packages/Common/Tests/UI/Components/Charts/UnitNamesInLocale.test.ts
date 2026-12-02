@@ -4,14 +4,17 @@ import path from "path";
 import ValueFormatter from "../../../../Utils/ValueFormatter";
 import {
   getUnitNameInLanguage,
+  getValueFormatterOptionsForReader,
   RATE_PERIOD_NAMES,
   UNIT_NAMES,
+  UNIT_PER_TEMPLATE,
   UNIT_RATE_TEMPLATE,
 } from "../../../../UI/Components/Charts/Utils/UnitNames";
 import {
   createTranslator,
   Translator,
 } from "../../../../UI/Utils/TranslateTemplate";
+import { DASHBOARD_LANGUAGES } from "../../../Helpers/TranslatedLanguages";
 
 /*
  * A metric chart's unit badge, a metric's row and its details said the unit
@@ -28,24 +31,7 @@ const DASHBOARD: string = path.resolve(
   "../../../../../App/FeatureSet/Dashboard",
 );
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 // The legend toolbar's and the series list's words (Components/Metrics/MetricCharts).
 const TOOLBAR_WORDS: ReadonlyArray<string> = [
@@ -132,6 +118,7 @@ describe("the unit names", () => {
       ...UNIT_NAMES,
       ...RATE_PERIOD_NAMES,
       UNIT_RATE_TEMPLATE,
+      UNIT_PER_TEMPLATE,
     ]) {
       expect({ key, english: ENGLISH[key] }).toEqual({ key, english: key });
     }
@@ -146,6 +133,7 @@ describe("the unit names", () => {
         ...UNIT_NAMES,
         ...RATE_PERIOD_NAMES,
         UNIT_RATE_TEMPLATE,
+        UNIT_PER_TEMPLATE,
         ...TOOLBAR_WORDS,
         ...ROW_WORDS,
       ].filter((key: string): boolean => {
@@ -191,6 +179,8 @@ describe("getUnitNameInLanguage", () => {
     ["ru", "By/s", "Байты/секунда"],
     ["fa", "By/s", "بایت بر ثانیه"],
     ["it", "By/s", "Byte/secondo"],
+    // Danish shortens "per" to "pr.", whose full stop ends no sentence.
+    ["da", "By/s", "Byte pr. sekund"],
   ])("%s writes %s as %s", (language: string, unit: string, name: string) => {
     expect(getUnitNameInLanguage(unit, translatorFor(language))).toBe(name);
   });
@@ -223,5 +213,102 @@ describe("getUnitNameInLanguage", () => {
     }, "fr");
 
     expect(getUnitNameInLanguage("By/s", bare)).toBe("Bytes per Second");
+  });
+
+  /*
+   * A rate of a dimensionless count ("1/s") has no numerator to name
+   * (#7518): "per Second" in English, where it read " per Second", and
+   * the reader's own words for it.
+   */
+  test.each([
+    ["en", "1/s", "per Second"],
+    ["de", "1/s", "pro Sekunde"],
+    ["de", "1/min", "pro Minute"],
+    ["fr", "1/s", "par seconde"],
+    ["ko", "1/s", "초당"],
+    ["fa", "1/s", "بر ثانیه"],
+    ["ar", "1/s", "لكل ثانية"],
+  ])("%s names %s %s", (language: string, unit: string, name: string) => {
+    expect(getUnitNameInLanguage(unit, translatorFor(language))).toBe(name);
+  });
+
+  test("a language that has not worded a rate with no numerator says the English", () => {
+    const bare: Translator = createTranslator((text: string) => {
+      return text === "Second" ? "Seconde" : undefined;
+    }, "fr");
+
+    expect(getUnitNameInLanguage("1/s", bare)).toBe("per Second");
+  });
+});
+
+/*
+ * What a Gauge or a Value widget hands the formatter for its reader
+ * (#7518): their language, and their words for a unit the formatter names.
+ */
+describe("getValueFormatterOptionsForReader", () => {
+  test("in English, every value reads exactly as the formatter writes it", () => {
+    const options: ReturnType<typeof getValueFormatterOptionsForReader> =
+      getValueFormatterOptionsForReader(translatorFor("en"), "");
+
+    for (const [value, unit] of [
+      [21.5, "Cel"],
+      [12.5, "1/s"],
+      [12.5, "{request}/s"],
+      [5, "requests/s"],
+      [3600, "s"],
+      [1234, "1"],
+      [1.96e6, "By/s"],
+    ] as Array<[number, string]>) {
+      expect(ValueFormatter.formatValue(value, unit, options)).toBe(
+        ValueFormatter.formatValue(value, unit),
+      );
+    }
+  });
+
+  test("in German and Persian, a unit's symbol beside its value, a name with none in the reader's words, a rate with its slash", () => {
+    const german: ReturnType<typeof getValueFormatterOptionsForReader> =
+      getValueFormatterOptionsForReader(translatorFor("de"));
+    const persian: ReturnType<typeof getValueFormatterOptionsForReader> =
+      getValueFormatterOptionsForReader(translatorFor("fa"));
+
+    // A symbol reads alike in every language, never an English word (#8284).
+    expect(ValueFormatter.formatValue(21.5, "Hz", german)).toBe("21,5\u00A0Hz");
+    expect(ValueFormatter.formatValue(21.5, "Hz", persian)).toBe(
+      "۲۱٫۵\u00A0Hz",
+    );
+    expect(ValueFormatter.formatValue(230, "V", persian)).toBe("۲۳۰\u00A0V");
+    expect(ValueFormatter.formatValue(23.5, "Cel", german)).toBe(
+      "23,5\u00A0°C",
+    );
+    // A unit with no symbol is named in the reader's words.
+    expect(ValueFormatter.formatValue(300, "K", german)).toBe(
+      `300\u00A0${String(locale("de")["Kelvin"])}`,
+    );
+    expect(ValueFormatter.formatValue(300, "K", persian)).toBe(
+      "۳۰۰\u00A0کلوین",
+    );
+    expect(ValueFormatter.formatValue(3600, "s", german)).toBe("1\u00A0Stunde");
+    // A rate keeps the slash a chart writes it with (#8049).
+    expect(ValueFormatter.formatValue(12.5, "1/s", german)).toBe("12,5/s");
+    expect(ValueFormatter.formatValue(12.5, "{request}/s", german)).toBe(
+      "12,5\u00A0request/s",
+    );
+  });
+
+  test("it carries the metric's name, for the formatter's name-based rules", () => {
+    const options: ReturnType<typeof getValueFormatterOptionsForReader> =
+      getValueFormatterOptionsForReader(
+        translatorFor("de"),
+        "system.cpu.utilization",
+      );
+
+    expect(options.metricName).toBe("system.cpu.utilization");
+    expect(options.language).toBe("de");
+    expect(ValueFormatter.formatValue(0.25, "1", options)).toBe(
+      `25,00${String.fromCharCode(0xa0)}%`,
+    );
+    expect(
+      getValueFormatterOptionsForReader(translatorFor("de")).metricName,
+    ).toBeUndefined();
   });
 });

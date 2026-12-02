@@ -396,7 +396,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: `'${URL}'`,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${KEY}'`,
       // Unquoted, Compose would cut it at " #".
       PROXMOX_CLUSTER_NAME: "'pve prod #1'",
       PVE_HOST: "'192.168.1.10'",
@@ -419,6 +419,11 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       ONEUPTIME_AI_PROTECTED_TARGETS: "''",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "''",
       LOG_LEVEL: "''",
+      // Named after its directory, agent/ (ProxmoxAgentContainerNames.test.js).
+      PROXMOX_AGENT_CONTAINER_NAME: "'oneuptime-proxmox-agent-agent'",
+      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME: "'oneuptime-pve-api-failover-agent'",
+      PROXMOX_PVE_EXPORTER_CONTAINER_NAME: "'oneuptime-pve-exporter-agent'",
+      PROXMOX_AI_AGENT_CONTAINER_NAME: "'oneuptime-proxmox-ai-agent-agent'",
     });
     expect(composeReadAll(run.envFile).PVE_API_TOKEN_SECRET).toBe(TOKEN_SECRET);
     // It holds the token secret.
@@ -545,7 +550,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(composeReadAll(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       PROXMOX_CLUSTER_NAME: "pve-prod",
       PVE_HOST: "192.168.1.10",
       // An .env from before PVE_NODES keeps reading PVE_HOST alone.
@@ -566,6 +571,11 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       ONEUPTIME_AI_PROTECTED_TARGETS: "",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "",
       LOG_LEVEL: "debug",
+      // An .env without the names: the directory's.
+      PROXMOX_AGENT_CONTAINER_NAME: "oneuptime-proxmox-agent-agent",
+      PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME: "oneuptime-pve-api-failover-agent",
+      PROXMOX_PVE_EXPORTER_CONTAINER_NAME: "oneuptime-pve-exporter-agent",
+      PROXMOX_AI_AGENT_CONTAINER_NAME: "oneuptime-proxmox-ai-agent-agent",
     });
     // ... and is told how to add the other nodes.
     expect(run.output).toContain(
@@ -573,6 +583,10 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     );
     expect(run.output).toContain(
       "node's own address there, e.g. PVE_NODES=[<node1>,<node2>,...], then:",
+    );
+    // The list is also where the agent reads the cluster from when PVE_HOST is down.
+    expect(run.output).toContain(
+      "The agent then also reads the cluster from another node when",
     );
   });
 
@@ -585,9 +599,7 @@ describe("agents/ProxmoxAgent/install.sh", () => {
     });
 
     expect(run.status).toBe(0);
-    expect(envLines(run.envFile).ONEUPTIME_TELEMETRY_INGESTION_KEY).toBe(
-      `'${NEW_KEY}'`,
-    );
+    expect(envLines(run.envFile).ONEUPTIME_INGESTION_KEY).toBe(`'${NEW_KEY}'`);
     expect(envLines(run.envFile).PROXMOX_CLUSTER_NAME).toBe("'pve prod #1'");
   });
 
@@ -723,8 +735,15 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       expect(run.output).toContain(
         "node it asks, so the agent asks every node at its own address (not a virtual IP).",
       );
+      expect(run.output).toContain(
+        "When the first node's API stops answering, the agent reads the cluster from the next.",
+      );
       expect(envLines(run.envFile).PVE_NODES).toBe(
         "'[10.0.0.11,10.0.0.12,10.0.0.13]'",
+      );
+      // Where to see which node it reads the cluster from.
+      expect(run.output).toContain(
+        "Node it reads:    docker logs oneuptime-pve-api-failover",
       );
     });
 
@@ -858,7 +877,7 @@ describe("agents/CephAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(envLines(run.envFile)).toEqual({
       ONEUPTIME_URL: `'${URL}'`,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: `'${KEY}'`,
+      ONEUPTIME_INGESTION_KEY: `'${KEY}'`,
       CEPH_CLUSTER_NAME: "'ceph'",
       CEPH_MGR_ENDPOINTS: "'[mon1:9283,mon2:9283]'",
       // A validated client name stays bare.
@@ -870,6 +889,9 @@ describe("agents/CephAgent/install.sh", () => {
       ONEUPTIME_AI_PROTECTED_TARGETS: "''",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "''",
       LOG_LEVEL: "''",
+      // Named after its directory, agent/ (CephAgentContainerNames.test.js).
+      CEPH_AGENT_CONTAINER_NAME: "'oneuptime-ceph-agent-agent'",
+      CEPH_AI_AGENT_CONTAINER_NAME: "'oneuptime-ceph-ai-agent-agent'",
     });
     expect(fs.statSync(path.join(run.installDir, ".env")).mode & 0o777).toBe(
       0o600,
@@ -919,7 +941,7 @@ describe("agents/CephAgent/install.sh", () => {
     expect(run.status).toBe(0);
     expect(composeReadAll(run.envFile)).toEqual({
       ONEUPTIME_URL: URL,
-      ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+      ONEUPTIME_INGESTION_KEY: KEY,
       CEPH_CLUSTER_NAME: "ceph-prod",
       CEPH_MGR_ENDPOINTS: "[mon1:9283,mon2:9283,mon3:9283]",
       CEPH_CLIENT_ID: "oneuptime-ai",
@@ -930,6 +952,9 @@ describe("agents/CephAgent/install.sh", () => {
       ONEUPTIME_AI_PROTECTED_TARGETS: "cluster",
       ONEUPTIME_AI_AGENT_RESOURCE_NAME: "ceph-prod-ai",
       LOG_LEVEL: "warn",
+      // An .env without the names: the directory's.
+      CEPH_AGENT_CONTAINER_NAME: "oneuptime-ceph-agent-agent",
+      CEPH_AI_AGENT_CONTAINER_NAME: "oneuptime-ceph-ai-agent-agent",
     });
   });
 
@@ -1218,7 +1243,7 @@ describe.each([["proxmox"], ["ceph"]])(
         : ["ceph-prod", "mon1:9283", "n"];
     const FRESH = answers(URL, KEY, ...REST);
     const SERVED = `${URL}/install/${AGENTS[agent].installName}`;
-    const GITHUB = `https://raw.githubusercontent.com/OneUptime/oneuptime/master/agents/${AGENTS[agent].dir}`;
+    const GITHUB = `https://raw.githubusercontent.com/OneUptime/oneuptime/main/agents/${AGENTS[agent].dir}`;
 
     function downloads(dir) {
       return readIfExists(path.join(dir, "curl.log"))
@@ -1382,7 +1407,10 @@ describe.each([["proxmox"], ["ceph"]])("%s install.sh, statically", (agent) => {
 
   test("keeps every variable docker-compose.yml reads, and writes exactly those", () => {
     const names = envNames(script);
-    const expected = composeVariables(agent);
+    // ONEUPTIME_TELEMETRY_INGESTION_KEY is a legacy fallback alias read by docker-compose.yml (#11671).
+    const expected = composeVariables(agent).filter((name) => {
+      return name !== "ONEUPTIME_TELEMETRY_INGESTION_KEY";
+    });
     if (agent === "proxmox") {
       // Compose itself reads which profiles to start from .env.
       expected.push("COMPOSE_PROFILES");
@@ -1430,11 +1458,14 @@ describe.each([["proxmox"], ["ceph"]])("%s install.sh, statically", (agent) => {
     }
   });
 
+  // And says what to do when Docker refuses a container's name.
   test("starts the agent once, recreating it, so a re-run runs the files it downloaded", () => {
     const starts = script.split("\n").filter((line) => {
-      return /^\s*docker compose up\b/.test(line);
+      return /^\s*(if ! )?docker compose up\b/.test(line);
     });
-    expect(starts).toEqual(["docker compose up -d --force-recreate"]);
+    expect(starts).toEqual([
+      "if ! docker compose up -d --force-recreate; then",
+    ]);
   });
 
   test("installs where the systemd unit and the doctor script look", () => {
@@ -1462,7 +1493,7 @@ describe.each([["proxmox"], ["ceph"]])("%s install.sh, statically", (agent) => {
   });
 
   test("passes bash -n", () => {
-    const result = spawnSync("bash", ["-n", "-c", script], {
+    const result = spawnSync("bash", ["--norc", "-n", "-c", script], {
       encoding: "utf8",
     });
     expect(result.stderr).toBe("");
@@ -1498,13 +1529,23 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
       expect(Object.keys(config.services).sort()).toEqual([
         "oneuptime-proxmox-agent",
         "oneuptime-proxmox-ai-agent",
+        "pve-api-failover",
         "pve-exporter",
       ]);
+      // The nodes to read the cluster from, in order, and the token to ask
+      // each whether it is part of the quorate cluster.
+      expect(serviceEnvironment(config, "pve-api-failover")).toEqual({
+        PVE_HOST: "192.168.1.10",
+        PVE_NODES: "[192.168.1.10,192.168.1.11]",
+        PVE_API_TOKEN_ID: TOKEN_ID,
+        PVE_API_TOKEN_SECRET: TOKEN_SECRET,
+        PVE_VERIFY_SSL: "false",
+      });
       expect(
         serviceEnvironment(config, "oneuptime-proxmox-agent"),
       ).toMatchObject({
         ONEUPTIME_URL: URL,
-        ONEUPTIME_TELEMETRY_INGESTION_KEY: KEY,
+        ONEUPTIME_INGESTION_KEY: KEY,
         PROXMOX_CLUSTER_NAME: "pve prod #1",
         PVE_HOST: "192.168.1.10",
         // The YAML list the collector's node scrape reads.
@@ -1522,6 +1563,8 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
         PVE_API_TOKEN_SECRET: TOKEN_SECRET,
         ONEUPTIME_AI_ALLOW_WRITES: "false",
         LOG_LEVEL: "info",
+        // Where it calls when PVE_HOST's API cannot be reached.
+        PVE_NODES: "[192.168.1.10,192.168.1.11]",
       });
     },
   );
@@ -1559,6 +1602,13 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
         PVE_HOST: "192.168.1.10",
         PVE_NODES: "[192.168.1.10]",
       });
+      // ...which is all the failover container has to try, too.
+      expect(
+        serviceEnvironment(config, "pve-api-failover"),
+      ).toMatchObject({
+        PVE_HOST: "192.168.1.10",
+        PVE_NODES: "[192.168.1.10]",
+      });
     },
   );
 
@@ -1584,6 +1634,8 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
     expect(
       serviceEnvironment(config, "oneuptime-proxmox-agent").PVE_EXPORTER_URL,
     ).toBe("10.0.0.5:9221");
+    // Your own exporter still has the cluster read at whichever node answers.
+    expect(Object.keys(config.services)).toContain("pve-api-failover");
   });
 
   maybe(

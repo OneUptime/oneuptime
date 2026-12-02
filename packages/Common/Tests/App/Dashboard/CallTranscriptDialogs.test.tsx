@@ -49,7 +49,6 @@ jest.mock("../../../UI/Utils/Translation", () => {
 });
 
 import AddCallTranscriptModal, {
-  formatFileSize,
   getTranscriptSourceHint,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/VideoCall/AddCallTranscriptModal";
 import CallTranscriptModal, {
@@ -58,6 +57,7 @@ import CallTranscriptModal, {
   getRowsShownFirst,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/VideoCall/CallTranscriptModal";
 import { MAX_TRANSCRIPT_FILE_BYTES } from "../../../../App/FeatureSet/Dashboard/src/Components/VideoCall/CallTranscriptState";
+import { formatFileSize } from "../../../Types/File/FileSize";
 import IncidentVideoCall from "../../../Models/DatabaseModels/IncidentVideoCall";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -262,6 +262,42 @@ describe("Add transcript", () => {
     expect(screen.getByTestId("add-call-transcript-text")).toBeVisible();
   });
 
+  /*
+   * A drop of several files took the first and left the rest out without
+   * a word (#8041): it takes none now, and says to add one at a time, as
+   * every picker of one file says it.
+   */
+  test("several files dropped are refused together, and none is chosen", async () => {
+    renderAdd({});
+
+    fireEvent.drop(screen.getByTestId("add-call-transcript-choose-file"), {
+      dataTransfer: {
+        files: [
+          transcriptFile(VTT, "checkout-call.vtt"),
+          transcriptFile(VTT, "checkout-call-part-2.vtt"),
+        ],
+        types: ["Files"],
+      },
+    });
+
+    expect(await screen.findByText("Add one file at a time.")).toBeVisible();
+    expect(screen.queryByTestId("add-call-transcript-file")).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+
+    // One file dropped is chosen, and the line goes.
+    fireEvent.drop(screen.getByTestId("add-call-transcript-choose-file"), {
+      dataTransfer: {
+        files: [transcriptFile(VTT, "checkout-call.vtt")],
+        types: ["Files"],
+      },
+    });
+
+    expect(
+      await screen.findByTestId("add-call-transcript-file"),
+    ).toHaveTextContent("checkout-call.vtt");
+    expect(screen.queryByText("Add one file at a time.")).toBeNull();
+  });
+
   test("a file too large is refused at once, without sending it", async () => {
     renderAdd({});
 
@@ -341,11 +377,11 @@ describe("Add transcript", () => {
     );
   });
 
-  test("file sizes read as a person writes them", () => {
-    expect(formatFileSize(512)).toBe("512 B");
-    expect(formatFileSize(2048)).toBe("2 KB");
-    expect(formatFileSize(MAX_TRANSCRIPT_FILE_BYTES)).toBe("5 MB");
-    expect(formatFileSize(2.44 * 1024 * 1024)).toBe("2.4 MB");
+  test("file sizes read as a person writes them, as every list of files writes them (Types/File/FileSize)", () => {
+    expect(formatFileSize(512)).toBe("512\u00A0B");
+    expect(formatFileSize(2048)).toBe("2\u00A0KB");
+    expect(formatFileSize(MAX_TRANSCRIPT_FILE_BYTES)).toBe("5\u00A0MB");
+    expect(formatFileSize(2.44 * 1024 * 1024)).toBe("2.4\u00A0MB");
   });
 });
 

@@ -6,6 +6,8 @@ Envie o e-mail do OneUptime pelo seu próprio servidor de e-mail. Um projeto adi
 - **OAuth 2.0**: para Microsoft 365 e Google Workspace, onde a autenticação básica costuma estar desligada.
 - **Nenhum**: para servidores de retransmissão que não exigem autenticação.
 
+Para enviar pelo Amazon SES, SendGrid, Mailgun, Postmark ou Resend em vez de um servidor de e-mail, veja [Provedores de e-mail](/docs/emails/email-providers).
+
 ```mermaid title="Qual servidor de e-mail envia o quê"
 flowchart TB
     SP["E-mail de uma<br/>página de status"] --> Q{"Configuração SMTP<br/>personalizada<br/>escolhida para a página?"}
@@ -17,7 +19,7 @@ flowchart TB
 Numa instalação auto-hospedada, o servidor de e-mail do OneUptime é o definido no Admin Dashboard. Uma página de status escolhe sua configuração SMTP na página **Configurações de assinantes**, no cartão **SMTP Personalizado**.
 
 :::cards
-- [Adicionar um servidor de e-mail](#adicionar-um-servidor-smtp): Duas etapas, com todo o resto recolhido.
+- [Adicionar um servidor de e-mail](#adicionar-um-servidor-smtp): Algumas etapas, com todo o resto recolhido.
 - [Microsoft 365](#configuração-do-microsoft-365): OAuth com um registro de aplicativo no Entra.
 - [Google Workspace](#configuração-do-google-workspace): OAuth com uma conta de serviço.
 - [Solução de problemas](#solução-de-problemas): Erros comuns e o que significam.
@@ -25,25 +27,29 @@ Numa instalação auto-hospedada, o servidor de e-mail do OneUptime é o definid
 
 ## Adicionar um servidor SMTP
 
-Adicione o servidor de e-mail de um projeto em **Configurações do projeto > Notificações > Configurações de notificação**, no cartão **Configurações SMTP Personalizadas**, em **Mais configurações**. Numa instalação auto-hospedada, o servidor pelo qual o próprio OneUptime envia é definido em **Admin Dashboard > Configurações > Notificações > E-mails**, no cartão **Configurações personalizadas de e-mail e SMTP**. Os dois formulários pedem as mesmas coisas, em duas etapas.
+Adicione o servidor de e-mail de um projeto em **Configurações do projeto > Notificações > Canais de notificação**, no cartão **Configurações SMTP Personalizadas**, em **Mais configurações**. Numa instalação auto-hospedada, o servidor pelo qual o próprio OneUptime envia é definido em **Admin Dashboard > Configurações > Notificações > E-mails**, no cartão **Configurações personalizadas de e-mail e SMTP**. Os dois formulários pedem o servidor e o remetente; o formulário de um projeto pede primeiro o **Provedor**.
 
 :::steps
 ### Abrir o formulário
 
 :::tabs
 @tab Projeto
-Em **Configurações do projeto > Notificações > Configurações de notificação**, abra **Mais configurações** e clique em **Criar: SMTP Configuração** no cartão **Configurações SMTP Personalizadas**.
+Em **Configurações do projeto > Notificações > Canais de notificação**, abra **Mais configurações** e clique em **Criar: Configuração SMTP** no cartão **Configurações SMTP Personalizadas**.
 @tab Instância auto-hospedada
 No Admin Dashboard, abra **Configurações** e depois **Notificações > E-mails** no menu lateral (**Notificações** começa recolhido). No cartão **Configurações do servidor de e-mail**, clique em **Editar servidor** e defina **Tipo de servidor de e-mail** como `Custom SMTP`. Depois clique em **Editar config SMTP** no cartão **Configurações personalizadas de e-mail e SMTP**, que aparece abaixo.
 :::
 
+### Escolher o provedor
+
+O formulário de um projeto abre na etapa **Provedor**: informe o **Nome** e mantenha **Servidor SMTP** escolhido para enviar por um servidor de e-mail. Para enviar pelo Microsoft Graph ou por um [provedor de e-mail](/docs/emails/email-providers), escolha-o aqui. A **Descrição**, uma nota para a sua equipe, fica recolhida em **Mais campos**. O formulário da instância não tem a etapa **Provedor**.
+
 ### Preencher a etapa Servidor
 
-Na etapa **Servidor**, informe o **Nome** (só em configurações de projeto), o **Nome do host**, a **Porta** (uma configuração de projeto nova começa em `587`), o **Nome de usuário** e a **Senha**.
+Na etapa **Servidor**, informe o **Nome do host**, a **Porta** (uma configuração de projeto nova começa em `587`), o **Nome de usuário** e a **Senha**.
 
 ### Conferir Mais campos
 
-Todo o resto fica recolhido em **Mais campos**, no fim da etapa **Servidor**. Enquanto está recolhido, o cabeçalho diz como o e-mail é enviado, por exemplo "O e-mail é enviado por SMTP, com login por nome de usuário e senha. O TLS é obrigatório." Abra só se precisar mudar uma das configurações da tabela abaixo.
+As demais configurações do servidor ficam recolhidas em **Mais campos**, no fim da etapa **Servidor**. Enquanto está recolhido, o cabeçalho diz como o e-mail é enviado, por exemplo "O e-mail é enviado por SMTP, com login por nome de usuário e senha. O TLS é obrigatório." Abra só se precisar mudar uma das configurações da tabela abaixo. No formulário de um projeto, os campos de OAuth têm uma etapa **OAuth** própria, depois de **Servidor**.
 
 ### Preencher a etapa Remetente
 
@@ -60,13 +66,15 @@ Estas são as configurações em **Mais campos**:
 
 | Campo | O que faz |
 | --- | --- |
-| **Transporte** | `SMTP` (o padrão), ou `Microsoft Graph` para um locatário do Microsoft 365 com o SMTP AUTH desligado. Escolher Microsoft Graph oculta o nome do host, a porta, o nome de usuário e a senha, e mostra os campos de OAuth. |
+| **Transporte** | `SMTP` (o padrão), ou `Microsoft Graph` para um locatário do Microsoft 365 com o SMTP AUTH desligado. Escolher Microsoft Graph oculta o nome do host, a porta, o nome de usuário e a senha, e mostra os campos de OAuth. Só no formulário da instância: um projeto escolhe o seu **Provedor** em vez disso. |
 | **Exigir TLS** | Ligado numa configuração de projeto nova. Enviar e-mails só por uma conexão criptografada com certificado válido. Quando esta opção está desativada, o certificado não é verificado. A porta 465 é sempre criptografada. Quando esta opção está desativada, o e-mail em outras portas só é criptografado se o servidor oferecer. |
 | **Tipo de autenticação** | `Username and Password` (o padrão), `OAuth`, ou `None` para um relay que não exige login. |
-| **Campos de OAuth** | **Tipo de provedor OAuth**, **OAuth Client ID**, **OAuth Client Secret**, **URL do token OAuth** e **Escopo OAuth**, mostrados quando OAuth ou Microsoft Graph é escolhido. |
-| **Descrição** | Uma nota para a sua equipe (só em configurações de projeto). |
+| **Campos de OAuth** | **Tipo de provedor OAuth**, **OAuth Client ID**, **OAuth Client Secret**, **URL do token OAuth** e **Escopo OAuth**, mostrados quando OAuth ou Microsoft Graph é escolhido. O formulário de um projeto os pede na etapa **OAuth** dele. |
+| **Descrição** | Uma nota para a sua equipe (só em configurações de projeto), na etapa **Provedor**. |
 
-**Microsoft Graph.** Abra **Mais campos**, defina **Transporte** como `Microsoft Graph` e preencha os dados de um aplicativo do Azure que tenha a permissão de aplicativo **Mail.Send**: o client ID e o client secret dele, a URL do token `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` e o escopo `https://graph.microsoft.com/.default`. O e-mail sai da caixa de correio do **E-mail de origem**, que precisa ser uma caixa licenciada no seu locatário.
+**Microsoft Graph.** No formulário de um projeto, escolha `Microsoft Graph` como **Provedor**; no formulário da instância, abra **Mais campos** e defina **Transporte** como `Microsoft Graph`. Depois preencha os dados de um aplicativo do Azure que tenha a permissão de aplicativo **Mail.Send**: o client ID e o client secret dele, a URL do token `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` e o escopo `https://graph.microsoft.com/.default`. O e-mail sai da caixa de correio do **E-mail de origem**, que precisa ser uma caixa licenciada no seu locatário.
+
+**Terraform.** As configurações SMTP de um projeto também são o recurso `oneuptime_smtp_config` do [provider do Terraform](/docs/terraform/index). A senha, o client secret OAuth e as chaves dos provedores de e-mail são sensíveis, então planos, logs e saídas nunca os exibem. Eles também são somente gravação: o OneUptime os guarda criptografados e nunca os devolve, então o Terraform mantém os valores que você configurou, e uma chave alterada fora do Terraform não aparece em um plano. Um provider mais antigo ainda os pede ao ler uma configuração e é recusado: execute `terraform init -upgrade`. O `smtp_config_id` de uma página de status recebe o `id` de uma configuração.
 
 > [!NOTE]
 > No OneUptime Cloud, o servidor de e-mail de um projeto precisa ser acessível pela internet: um host que resolve para um endereço privado ou interno é recusado. Numa instalação auto-hospedada, endereços privados são permitidos, a menos que `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` seja `true`; endereços de loopback e link-local são sempre recusados. O servidor de e-mail da própria instância não é verificado dessa forma.
@@ -90,7 +98,7 @@ sequenceDiagram
     O->>M: Envia o e-mail
 ```
 
-**Tipo de autenticação** e os campos de OAuth ficam em **Mais campos**, na etapa Servidor do formulário. Para fazer login com OAuth, preencha:
+**Tipo de autenticação** fica em **Mais campos**, na etapa Servidor do formulário. Os campos de OAuth também ficam lá no formulário da instância, e na etapa **OAuth** no de um projeto. Para fazer login com OAuth, preencha:
 
 | Campo | Descrição |
 | --- | --- |
@@ -270,20 +278,20 @@ Depois use **Enviar e-mail de teste** para verificar.
 
 ### Outros problemas
 
-:::details "Cannot send email. Please check your SMTP config."
-**Enviar e-mail de teste** mostra isto quando um servidor em que se faz login com nome de usuário e senha, ou sem login, não aceita o e-mail. Confira o **Nome do host**, a **Porta**, o **Nome de usuário** e a **Senha**. Se o seu servidor não oferece TLS, ou o certificado dele não é válido para o nome do host, desligue **Exigir TLS** em **Mais campos** e tente de novo. A resposta do próprio servidor fica guardada com o teste: abra a aba **E-mail** de **Configurações do projeto > Notificações > Logs de notificação** e selecione **Ver mensagem de status** na linha dele.
+:::details "The SMTP server did not take the test email."
+**Enviar e-mail de teste** mostra isto quando um servidor em que se faz login com nome de usuário e senha, ou sem login, não aceita o e-mail. Confira o **Nome do host**, a **Porta**, o **Nome de usuário** e a **Senha**. Se o seu servidor não oferece TLS, ou o certificado dele não é válido para o nome do host, desligue **Exigir TLS** em **Mais campos** e tente de novo. A resposta do próprio servidor fica em **Detalhes**, abaixo da mensagem.
 :::
 
-:::details "Cannot send email with OAuth authentication"
-O login com OAuth falhou, e a mensagem termina com o erro devolvido pelo seu provedor. Confira o **OAuth Client ID**, o **OAuth Client Secret**, a **URL do token OAuth** e o **Escopo OAuth**, se o aplicativo tem as permissões acima e se o consentimento do administrador foi concedido. Se o seu locatário do Microsoft 365 tem o SMTP AUTH desligado, defina **Transporte** como `Microsoft Graph`.
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+O login com OAuth falhou, e o erro devolvido pelo seu provedor fica em **Detalhes**, abaixo da mensagem. Confira o **OAuth Client ID**, o **OAuth Client Secret**, a **URL do token OAuth** e o **Escopo OAuth**, se o aplicativo tem as permissões acima e se o consentimento do administrador foi concedido. Se o seu locatário do Microsoft 365 tem o SMTP AUTH desligado, defina **Transporte** como `Microsoft Graph`.
 :::
 
-:::details "Microsoft Graph send failed"
-Uma configuração cujo **Transporte** é `Microsoft Graph` mostra isto quando o Graph não aceita o e-mail, seguido do erro da própria Microsoft. Confira se o aplicativo tem a permissão de aplicativo **Mail.Send** com o consentimento do administrador concedido, se o **Escopo OAuth** é `https://graph.microsoft.com/.default` e se o **E-mail de origem** é uma caixa de correio licenciada no seu locatário.
+:::details "Microsoft Graph did not take the test email."
+Uma configuração cujo **Transporte** é `Microsoft Graph` mostra isto quando o Graph não aceita o e-mail, com o erro da própria Microsoft em **Detalhes**. Confira se o aplicativo tem a permissão de aplicativo **Mail.Send** com o consentimento do administrador concedido, se o **Escopo OAuth** é `https://graph.microsoft.com/.default` e se o **E-mail de origem** é uma caixa de correio licenciada no seu locatário.
 :::
 
 :::details "SMTP server host … could not be reached"
-O OneUptime se recusou a conectar ao servidor de e-mail do projeto. No OneUptime Cloud, um nome de host que não resolve, ou que resolve para um endereço privado, de loopback ou link-local, é recusado com esta mensagem, que nunca diz qual foi o caso: use o nome de host público do servidor de e-mail. Numa instalação auto-hospedada, e para um servidor de e-mail informado pelo endereço IP, a mensagem diz o motivo. **Enviar e-mail de teste** só a mostra numa configuração OAuth; nas outras, encontre-a com **Ver mensagem de status** na aba **E-mail** dos logs de notificação.
+O OneUptime se recusou a conectar ao servidor de e-mail do projeto. No OneUptime Cloud, um nome de host que não resolve, ou que resolve para um endereço privado, de loopback ou link-local, é recusado com esta mensagem, que nunca diz qual foi o caso: use o nome de host público do servidor de e-mail. Numa instalação auto-hospedada, e para um servidor de e-mail informado pelo endereço IP, a mensagem diz o motivo. **Enviar e-mail de teste** a mostra em **Detalhes**, abaixo da mensagem.
 :::
 
 :::details O e-mail de teste não chega
@@ -309,6 +317,7 @@ Confira o **E-mail de origem**: o seu servidor precisa permitir o envio a partir
 ## Próximos passos
 
 :::cards
+- [Provedores de e-mail](/docs/emails/email-providers): Enviar, em vez disso, pelo Amazon SES, SendGrid, Mailgun, Postmark ou Resend.
 - [Resumo de notificações](/docs/emails/notification-rollup): Como o OneUptime agrupa rajadas de e-mails para os proprietários.
 - [Assinantes e comunicados](/docs/status-pages/subscribers): Enviar o e-mail aos assinantes de uma página de status por uma configuração SMTP do projeto.
 :::

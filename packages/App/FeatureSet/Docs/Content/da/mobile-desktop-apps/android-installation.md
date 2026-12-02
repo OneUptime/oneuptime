@@ -58,7 +58,7 @@ Brug den måde, din konto logger ind på:
 - **Sign in with SSO**, hvis din organisation bruger single sign-on. Vælg din udbyder, eller indtast din arbejds-e-mail og tryk på **Continue**. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
 - **Sign in with a passkey**, når du har tilføjet en i dashboardet: se [Tilføj en adgangsnøgle](/docs/introduction/your-account#tilføj-en-adgangsnøgle). Din browser åbner for at bekræfte den og sender dig derefter tilbage.
 
-Med totrinsgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator totrinsgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
+Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator tofaktorgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
 
 ### Tillad notifikationer
 Når Android spørger, om OneUptime On-Call må sende notifikationer, trykker du på **Tillad**. Android 13 og nyere spørger; ældre versioner tillader dem, så længe du ikke slår dem fra.
@@ -67,6 +67,8 @@ Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt vi
 :::
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
+
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når telefonen, også om natten med Forstyr ikke slået til. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal adgang til Forstyr ikke tillades i Androids indstillinger, slås kritiske advarsler til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når telefonen
 
@@ -78,7 +80,7 @@ Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skær
 Klik på **Testnotifikation** i telefonens række. En notifikation kommer frem på telefonen; tryk på den for at åbne appen.
 :::
 
-Dine vagtregler bestemmer, hvilke alarmer der går til telefonen, og hvor hurtigt: se **Brugerindstillinger → Vagtregler**. En ny telefon får de samme standardregler som enhver anden metode, du tilføjer.
+Dine vagtregler bestemmer, hvilke alarmer der går til telefonen, og hvor hurtigt: se **Brugerindstillinger → Sådan når man mig**. En ny telefon får de samme standardregler som enhver anden metode, du tilføjer.
 
 ## Ring igennem lydløs
 
@@ -121,12 +123,12 @@ OneUptime sender vagtalarmer med høj prioritet, som Android leverer selv til en
 
 ## Lås appen
 
-Slå **Biometrics Login** til under **Settings** i appen, så spørger appen om dit fingeraftryk, dit ansigt eller telefonens skærmlås, hver gang den starter. Kontakten vises, når telefonen har oplåsning med fingeraftryk eller ansigt sat op. **Appearance** på samme skærm vælger det lyse eller mørke udseende, eller følger telefonen.
+Slå **Biometric Unlock** til under **Settings** i appen, så spørger appen om dit fingeraftryk, dit ansigt eller telefonens skærmlås, hver gang den starter. Kontakten vises, når telefonen har oplåsning med fingeraftryk eller ansigt sat op. **Appearance** på samme skærm vælger det lyse eller mørke udseende, eller følger telefonen.
 
 ## Opdater, log ud eller afinstaller
 
 - **Opdater.** Google Play opdaterer appen. Til APK'en installerer du den nyeste oven på. Appens version står nederst på dens skærm **Settings**.
-- **Log ud.** **Settings → Log Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
+- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
 - **Afinstaller.** Fjern appen som enhver anden. Var du stadig logget ind, bliver telefonen på din liste, indtil et push til den mislykkes: OneUptime markerer den så som **Modtager ikke notifikationer**. Slet den post med **Slet**: installerer du appen igen og logger ind, tilføjes telefonen som en ny post med standardreglerne.
 
 ## Fejlfinding
@@ -139,7 +141,7 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 - Tjek i Androids indstillinger, at notifikationer er slået til for appen, og at Forstyr ikke er slået fra eller kritiske advarsler slået til.
 - Tjek, at telefonen står under **Push-notifikationer** i **Brugerindstillinger → Notifikationsmetoder**, og send den en **Testnotifikation**.
 - Er telefonen markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind. Den registrerer telefonen igen; se [Når en telefon skal registreres igen](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-skal-registreres-igen).
-- Tjek dine vagtregler under **Brugerindstillinger → Vagtregler**.
+- Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**.
 - På et selv-hostet OneUptime skal du tjekke, at din server kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
 :::
 
@@ -151,7 +153,7 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 OneUptime On-Call er allerede på telefonen fra en anden kilde, som Google Play, og Android installerer ikke den ene oven på den anden. Afinstaller den, installer APK'en, og log ind igen.
 :::
 
-:::details Ingen kontakt til Biometrics Login
+:::details Ingen kontakt til Biometric Unlock
 Kontakten vises, når oplåsning med fingeraftryk eller ansigt er sat op i Androids indstillinger.
 :::
 

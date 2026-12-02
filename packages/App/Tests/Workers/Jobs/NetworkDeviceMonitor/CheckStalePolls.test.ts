@@ -1,10 +1,13 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import Project from "Common/Models/DatabaseModels/Project";
 import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
-import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 
 /*
  * NetworkDeviceMonitor:CheckStalePolls. A Network Device monitor is
@@ -12,24 +15,31 @@ import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
  * stopped (the probe went down or fell behind, the device lost its probe)
  * it kept the status of its last poll and "Device unreachable" never fired.
  * The job evaluates such a monitor as a poll that found the device
- * unreachable, saying why none came. What counts as stale is pinned in
- * Common (NetworkDeviceStalePoll.test.ts); this pins the job: which
- * monitors it reads, what it hands the evaluator, and what it leaves alone.
+ * unreachable, saying why none came - once per stale spell. What counts as
+ * stale is pinned in Common (NetworkDeviceStalePoll.test.ts), the spell
+ * stamps in NetworkDeviceStalePollReports.test.ts; this pins the job: that
+ * it reads from the devices, in pages, which monitors it evaluates, what it
+ * hands the evaluator, and that a stale device's monitors are evaluated once
+ * per spell rather than on every run.
  *
  * The job registers itself through RunCron at import time, so the Cron util
- * is mocked to capture the handler, as the other job suites do.
+ * is mocked to capture the handler, as the other job suites do. The spell
+ * stamps live in a Map here.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
+const mockCronOptions: Record<string, unknown> = {};
+const mockStamps: Map<string, string> = new Map();
 
 jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   return {
     __esModule: true,
     default: jest.fn(
-      (jobName: string, _options: unknown, runFunction: CronHandler): void => {
+      (jobName: string, options: unknown, runFunction: CronHandler): void => {
         mockCapturedJobs[jobName] = runFunction;
+        mockCronOptions[jobName] = options;
       },
     ),
   };
@@ -47,40 +57,92 @@ jest.mock("Common/Server/Utils/Logger", () => {
   };
 });
 
-jest.mock("Common/Server/Infrastructure/Semaphore", () => {
+jest.mock("Common/Server/Services/NetworkDeviceService", () => {
   return {
     __esModule: true,
-    SemaphoreLockTimeoutError: class extends Error {},
-    default: {
-      lock: jest.fn().mockImplementation(async () => {
-        return { isAcquired: true };
-      }),
-      release: jest.fn().mockResolvedValue(undefined),
-    },
-  };
-});
-
-jest.mock("Common/Server/Services/MonitorService", () => {
-  return {
-    __esModule: true,
-    default: {
-      findBy: jest.fn(),
-      getEnabledMonitorQuery: jest.fn(),
-    },
+    default: { findBy: jest.fn() },
   };
 });
 
 jest.mock("Common/Server/Services/ProjectService", () => {
   return {
     __esModule: true,
-    default: { getActiveProjectStatusQuery: jest.fn() },
+    default: { findBy: jest.fn(), getActiveProjectStatusQuery: jest.fn() },
   };
 });
 
-jest.mock("Common/Server/Services/NetworkDeviceService", () => {
+jest.mock("Common/Server/Services/MonitorNetworkDeviceService", () => {
   return {
     __esModule: true,
-    default: { findOneBy: jest.fn() },
+    default: { findRowsOfGoneDevices: jest.fn() },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/NetworkDeviceWalkUtil", () => {
+  return {
+    __esModule: true,
+    default: { findMonitorsWatchingDevices: jest.fn() },
+  };
+});
+
+jest.mock("Common/Server/Utils/Monitor/NetworkDeviceStalePollReports", () => {
+  const actual: {
+    default: { spellOf: (device: unknown) => string };
+  } = jest.requireActual(
+    "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports",
+  );
+
+  const key: (report: {
+    monitorId: unknown;
+    deviceId: string;
+  }) => string = (report: { monitorId: unknown; deviceId: string }): string => {
+    return `${String(report.monitorId)}:${report.deviceId}`;
+  };
+
+  return {
+    __esModule: true,
+    default: {
+      spellOf: actual.default.spellOf,
+      getKey: (monitorId: unknown, deviceId: string): string => {
+        return key({ monitorId, deviceId });
+      },
+      getReported: jest.fn(
+        async (
+          reports: Array<{
+            monitorId: unknown;
+            deviceId: string;
+            spell: string;
+          }>,
+        ): Promise<Set<string>> => {
+          return new Set(
+            reports
+              .filter(
+                (report: {
+                  monitorId: unknown;
+                  deviceId: string;
+                  spell: string;
+                }) => {
+                  return mockStamps.get(key(report)) === report.spell;
+                },
+              )
+              .map(key),
+          );
+        },
+      ),
+      markReported: jest.fn(
+        async (
+          reports: Array<{
+            monitorId: unknown;
+            deviceId: string;
+            spell: string;
+          }>,
+        ): Promise<void> => {
+          for (const report of reports) {
+            mockStamps.set(key(report), report.spell);
+          }
+        },
+      ),
+    },
   };
 });
 
@@ -92,29 +154,45 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
   };
 });
 
-import MonitorService from "Common/Server/Services/MonitorService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import MonitorNetworkDeviceService from "Common/Server/Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
-import { JOB_NAME } from "../../../../FeatureSet/Workers/Jobs/NetworkDeviceMonitor/CheckStalePolls";
+import NetworkDeviceStalePollReports from "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports";
+import NetworkDeviceWalkUtil from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
+import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
+import {
+  JOB_NAME,
+  STALE_DEVICE_PAGE_SIZE,
+  STALE_POLL_EVALUATION_CONCURRENCY,
+  STALE_POLL_REPORT_FLUSH_BATCH_SIZE,
+} from "../../../../FeatureSet/Workers/Jobs/NetworkDeviceMonitor/CheckStalePolls";
 
-const monitorFindBy: jest.Mock = MonitorService.findBy as unknown as jest.Mock;
-const deviceFindOneBy: jest.Mock =
-  NetworkDeviceService.findOneBy as unknown as jest.Mock;
+const deviceFindBy: jest.Mock =
+  NetworkDeviceService.findBy as unknown as jest.Mock;
+const projectFindBy: jest.Mock = ProjectService.findBy as unknown as jest.Mock;
+const goneRows: jest.Mock =
+  MonitorNetworkDeviceService.findRowsOfGoneDevices as unknown as jest.Mock;
+const findMonitors: jest.Mock =
+  NetworkDeviceWalkUtil.findMonitorsWatchingDevices as unknown as jest.Mock;
 const monitorResource: jest.Mock =
   MonitorResourceUtil.monitorResource as unknown as jest.Mock;
-const mockedLogger: { error: jest.Mock } = logger as unknown as {
-  error: jest.Mock;
-};
+const markReported: jest.Mock =
+  NetworkDeviceStalePollReports.markReported as unknown as jest.Mock;
+const getReported: jest.Mock =
+  NetworkDeviceStalePollReports.getReported as unknown as jest.Mock;
+const mockedLogger: { error: jest.Mock; debug: jest.Mock } =
+  logger as unknown as {
+    error: jest.Mock;
+    debug: jest.Mock;
+  };
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const PROBE_ID: ObjectID = ObjectID.generate();
-const ENABLED_MONITOR_QUERY: Record<string, unknown> = {
-  disableActiveMonitoring: false,
-};
 const ACTIVE_PROJECT_QUERY: Record<string, unknown> = {
-  markedForDeletion: false,
+  isBlocked: false,
 };
 
 function minutesAgo(minutes: number): Date {
@@ -162,31 +240,38 @@ function monitorWith(...steps: Array<MonitorStep>): Monitor {
   const monitor: Monitor = new Monitor(ObjectID.generate());
   monitor.projectId = PROJECT_ID;
   monitor.createdAt = minutesAgo(60 * 24);
+  monitor.isArchived = false;
+  monitor.disableActiveMonitoring = false;
   const monitorSteps: MonitorSteps = new MonitorSteps();
   monitorSteps.data!.monitorStepsInstanceArray = steps;
   monitor.monitorSteps = monitorSteps;
   return monitor;
 }
 
-// The devices the job reads, by id.
-let devices: Record<string, Record<string, unknown> | null> = {};
+// What a test changes on a device; `lastPolledAt: undefined` is a device never polled.
+type DeviceOverrides = Omit<Partial<NetworkDevice>, "lastPolledAt"> & {
+  lastPolledAt?: Date | undefined;
+};
 
-function device(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    lastPolledAt: minutesAgo(1),
-    pollingIntervalInMinutes: 5,
-    isPollingEnabled: true,
-    probeId: PROBE_ID,
-    hostname: "10.0.0.1",
-    createdAt: minutesAgo(60 * 24),
-    ...overrides,
-  };
+function device(overrides: DeviceOverrides = {}): NetworkDevice {
+  const value: NetworkDevice = new NetworkDevice(ObjectID.generate());
+  value.projectId = PROJECT_ID;
+  value.lastPolledAt = minutesAgo(1);
+  value.pollingIntervalInMinutes = 5;
+  value.isPollingEnabled = true;
+  value.probeId = PROBE_ID;
+  value.hostname = "10.0.0.1";
+  value.createdAt = minutesAgo(60 * 24);
+  Object.assign(value, overrides);
+  return value;
 }
 
-async function tick(monitors: Array<Monitor>): Promise<void> {
-  monitorFindBy.mockResolvedValueOnce(monitors).mockResolvedValue([]);
+// What the job reads: the devices it is handed and the monitors watching them.
+let devices: Array<NetworkDevice> = [];
+let monitors: Array<Monitor> = [];
+let activeProjects: Array<string> = [];
+
+async function tick(): Promise<void> {
   await mockCapturedJobs[JOB_NAME]!();
 }
 
@@ -198,42 +283,104 @@ function evaluated(): Array<ProbeMonitorResponse> {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  devices = {};
-  (MonitorService.getEnabledMonitorQuery as jest.Mock).mockReturnValue(
-    ENABLED_MONITOR_QUERY,
-  );
+  mockStamps.clear();
+  devices = [];
+  monitors = [];
+  activeProjects = [PROJECT_ID.toString()];
+
   (ProjectService.getActiveProjectStatusQuery as jest.Mock).mockReturnValue(
     ACTIVE_PROJECT_QUERY,
   );
-  deviceFindOneBy.mockImplementation(async (args: unknown) => {
-    const id: string = String((args as { query: { _id: ObjectID } }).query._id);
-    return devices[id] === undefined ? null : devices[id];
+
+  // One page of every device handed to the job, in id order.
+  deviceFindBy.mockImplementation(
+    async (args: { query: Record<string, unknown> }) => {
+      return args.query["_id"] ? [] : devices;
+    },
+  );
+
+  projectFindBy.mockImplementation(async () => {
+    return activeProjects.map((id: string): Project => {
+      return new Project(new ObjectID(id));
+    });
   });
+
+  goneRows.mockResolvedValue([]);
+
+  findMonitors.mockImplementation(
+    async (args: { projectId: ObjectID; deviceIds: Array<string> }) => {
+      return monitors.filter((monitor: Monitor): boolean => {
+        return (
+          monitor.projectId!.toString() === args.projectId.toString() &&
+          (monitor.monitorSteps?.data?.monitorStepsInstanceArray || []).some(
+            (step: MonitorStep): boolean => {
+              return args.deviceIds.includes(
+                step.data?.networkDeviceMonitor?.networkDeviceId || "",
+              );
+            },
+          )
+        );
+      });
+    },
+  );
+
   monitorResource.mockResolvedValue({});
 });
 
 describe("NetworkDeviceMonitor:CheckStalePolls", () => {
-  test("registers, and sweeps the enabled Network Device monitors of active projects", async () => {
+  test("registers to run every five minutes", () => {
     expect(mockCapturedJobs[JOB_NAME]).toBeDefined();
-
-    await tick([]);
-
-    const sweep: { query: Record<string, unknown> } = monitorFindBy.mock
-      .calls[0]![0] as { query: Record<string, unknown> };
-    expect(sweep.query).toMatchObject({
-      monitorType: MonitorType.NetworkDevice,
-      ...ENABLED_MONITOR_QUERY,
-      project: ACTIVE_PROJECT_QUERY,
+    expect(mockCronOptions[JOB_NAME]).toMatchObject({
+      schedule: EVERY_FIVE_MINUTE,
+      runOnStartup: false,
     });
   });
 
-  test("a device whose polls stopped is evaluated as unreachable, saying why", async () => {
-    const deviceId: string = ObjectID.generate().toString();
-    devices[deviceId] = device({ lastPolledAt: minutesAgo(25) });
-    const step: MonitorStep = deviceStep({ deviceId });
-    const monitor: Monitor = monitorWith(step);
+  test("reads from the devices whose last poll is older than the shortest stale window, polled ones only, in id order, as root", async () => {
+    await tick();
 
-    await tick([monitor]);
+    const read: {
+      query: Record<string, unknown>;
+      sort: Record<string, unknown>;
+      limit: number;
+      props: { isRoot: boolean };
+      select: Record<string, boolean>;
+    } = deviceFindBy.mock.calls[0]![0];
+
+    expect(read.query["isPollingEnabled"]).toBe(true);
+    expect(read.query["lastPolledAt"]).toBeDefined();
+    expect(read.query["_id"]).toBeUndefined();
+    expect(read.sort).toEqual({ _id: "ASC" });
+    expect(read.limit).toBe(STALE_DEVICE_PAGE_SIZE);
+    expect(read.props.isRoot).toBe(true);
+    expect(read.select).toMatchObject({
+      lastPolledAt: true,
+      pollingIntervalInMinutes: true,
+      monitoringMethod: true,
+      createdAt: true,
+      probeId: true,
+      hostname: true,
+    });
+  });
+
+  test("no longer reads every Network Device monitor: monitors are looked up only for stale devices", async () => {
+    devices = [device({ lastPolledAt: minutesAgo(12) })];
+
+    await tick();
+
+    // 12 minutes is within 3 x 5: not stale.
+    expect(findMonitors).not.toHaveBeenCalled();
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a device whose polls stopped has its monitors evaluated as unreachable, saying why", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(25) });
+    devices = [stale];
+    const step: MonitorStep = deviceStep({ deviceId: stale.id!.toString() });
+    const monitor: Monitor = monitorWith(step);
+    monitors = [monitor];
+
+    await tick();
 
     expect(evaluated()).toHaveLength(1);
     const response: ProbeMonitorResponse = evaluated()[0]!;
@@ -245,76 +392,951 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
     expect(response.failureCause).toContain(
       "No poll of this device has arrived for 25 minutes",
     );
-    // No walk and no ping ran: walk criteria see "not evaluated".
+    // No walk ran: walk criteria see "not evaluated".
     expect(response.snmpResponse).toBeUndefined();
-    expect(response.pingResponse).toBeUndefined();
-  });
-
-  test("a device polled on time, or with polling turned off, is left to its polls", async () => {
-    const onTime: string = ObjectID.generate().toString();
-    const paused: string = ObjectID.generate().toString();
-    devices[onTime] = device({ lastPolledAt: minutesAgo(4) });
-    devices[paused] = device({
-      lastPolledAt: minutesAgo(600),
-      isPollingEnabled: false,
+    /*
+     * ...and no echo came back, so the ping's own checks judge it
+     * unreachable as the device's do (issue #11071).
+     */
+    expect(response.pingResponse).toEqual({
+      packetsSent: 0,
+      packetsReceived: 0,
+      packetLossPercent: 100,
+      isReachable: false,
     });
 
-    await tick([
-      monitorWith(deviceStep({ deviceId: onTime })),
-      monitorWith(deviceStep({ deviceId: paused })),
-    ]);
-
-    expect(monitorResource).not.toHaveBeenCalled();
+    // Looked up by the device, in its project, with the monitor's creation time.
+    expect(findMonitors).toHaveBeenCalledTimes(1);
+    expect(findMonitors.mock.calls[0]![0]).toMatchObject({
+      deviceIds: [stale.id!.toString()],
+      select: { createdAt: true },
+    });
   });
 
-  test("a monitor that cannot say a device is unreachable reads no device", async () => {
-    const deviceId: string = ObjectID.generate().toString();
-    devices[deviceId] = device({ lastPolledAt: minutesAgo(600) });
-
-    await tick([
+  /*
+   * Issue #11071. A monitor whose Offline is "no answer to ping" - a fleet
+   * that always answers ping - says so when its polls stop too, rather
+   * than keeping the status of its last poll.
+   */
+  test("a monitor whose Offline is Device Is Reachable (ICMP) = False is evaluated as unreachable too", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(25) });
+    devices = [stale];
+    monitors = [
       monitorWith(
         deviceStep({
-          deviceId,
-          checkOn: CheckOn.SnmpWalkIsSucceeding,
+          deviceId: stale.id!.toString(),
+          checkOn: CheckOn.IcmpIsReachable,
           filterType: FilterType.False,
         }),
       ),
-    ]);
+    ];
 
-    expect(deviceFindOneBy).not.toHaveBeenCalled();
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.pingResponse?.isReachable).toBe(false);
+  });
+
+  test("ONCE PER SPELL: the next runs leave it alone while the polls stay away", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(25) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    await tick();
+    await tick();
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+  });
+
+  test("a poll ends the spell: when polls stop again, the monitor is evaluated again, once", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(25) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    await tick();
+    expect(evaluated()).toHaveLength(1);
+
+    // A poll came, then the polls stopped again.
+    stale.lastPolledAt = minutesAgo(16);
+
+    await tick();
+    await tick();
+
+    expect(evaluated()).toHaveLength(2);
+  });
+
+  test("a probe outage: thousands of devices are evaluated on the first run and none on the next", async () => {
+    devices = Array.from({ length: 1500 }, () => {
+      return device({ lastPolledAt: minutesAgo(40) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    await tick();
+    expect(evaluated()).toHaveLength(1500);
+
+    monitorResource.mockClear();
+    await tick();
     expect(monitorResource).not.toHaveBeenCalled();
   });
 
-  test("a deleted device is unreachable too, and the device is read in the monitor's project", async () => {
-    const deviceId: string = ObjectID.generate().toString();
+  test("a monitor added to a device mid-spell is evaluated once too", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(60) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
 
-    await tick([monitorWith(deviceStep({ deviceId }))]);
+    await tick();
 
-    const read: { query: { projectId: ObjectID } } = deviceFindOneBy.mock
-      .calls[0]![0] as { query: { projectId: ObjectID } };
-    expect(read.query.projectId.toString()).toBe(PROJECT_ID.toString());
+    const added: Monitor = monitorWith(
+      deviceStep({ deviceId: stale.id!.toString() }),
+    );
+    monitors.push(added);
+
+    await tick();
+    await tick();
+
+    expect(evaluated()).toHaveLength(2);
+    expect(evaluated()[1]!.monitorId.toString()).toBe(added.id!.toString());
+  });
+
+  test("an evaluation that fails is not recorded, and is tried again on the next run", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+    monitorResource.mockRejectedValueOnce(new Error("database is down"));
+
+    await tick();
+    expect(mockedLogger.error).toHaveBeenCalled();
+
+    await tick();
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A monitor paused, archived or disabled after the run read it is refused
+   * by MonitorResource (issue #8069): logged at debug, never at error, and
+   * the run goes on. It is not recorded for the spell, so a monitor that is
+   * monitored again while its device is still stale is evaluated then.
+   */
+  test.each([
+    ExceptionMessages.MonitorDisabledBecauseOfManualIncident,
+    ExceptionMessages.MonitorDisabledBecauseOfScheduledMaintenanceEvent,
+    ExceptionMessages.MonitorDisabled,
+    ExceptionMessages.MonitorArchived,
+    ExceptionMessages.MonitorNotFound,
+  ])(
+    "a monitor refused mid-check ('%s') is logged at debug, not error, the others go on, and it is not recorded",
+    async (refusal: string) => {
+      const first: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+      const second: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+      devices = [first, second];
+      const paused: Monitor = monitorWith(
+        deviceStep({ deviceId: first.id!.toString() }),
+      );
+      const watching: Monitor = monitorWith(
+        deviceStep({ deviceId: second.id!.toString() }),
+      );
+      monitors = [paused, watching];
+
+      monitorResource.mockImplementation(
+        async (response: ProbeMonitorResponse) => {
+          if (response.monitorId.toString() === paused.id!.toString()) {
+            throw new BadDataException(refusal);
+          }
+
+          return {};
+        },
+      );
+
+      await tick();
+
+      expect(mockedLogger.error).not.toHaveBeenCalled();
+
+      const refusalLines: Array<string> = mockedLogger.debug.mock.calls
+        .map((call: Array<unknown>): string => {
+          return String(call[0]);
+        })
+        .filter((line: string): boolean => {
+          return line.includes(refusal);
+        });
+
+      expect(refusalLines).toHaveLength(1);
+      expect(refusalLines[0]).toContain(paused.id!.toString());
+
+      // The other monitor was evaluated and recorded; the refused one was not.
+      expect(monitorResource).toHaveBeenCalledTimes(2);
+      expect(
+        markReported.mock.calls[0]![0].map(
+          (report: { monitorId: ObjectID }): string => {
+            return report.monitorId.toString();
+          },
+        ),
+      ).toEqual([watching.id!.toString()]);
+
+      // The run's summary counts it apart from the failures.
+      const summary: string | undefined = mockedLogger.debug.mock.calls
+        .map((call: Array<unknown>): string => {
+          return String(call[0]);
+        })
+        .find((line: string): boolean => {
+          return line.includes("whose polls may have stopped");
+        });
+
+      expect(summary).toContain("1 no longer monitored, 0 failed");
+    },
+  );
+
+  test("any other evaluation failure is still logged at error", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+    const failure: Error = new Error("database is down");
+    monitorResource.mockRejectedValueOnce(failure);
+
+    await tick();
+
+    expect(mockedLogger.error).toHaveBeenCalledWith(failure, {
+      projectId: PROJECT_ID.toString(),
+    });
+  });
+
+  test("a failure on one monitor does not stop the others", async () => {
+    const first: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    const second: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [first, second];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: first.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: second.id!.toString() })),
+    ];
+    monitorResource.mockRejectedValueOnce(new Error("database is down"));
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(2);
+    expect(markReported.mock.calls[0]![0]).toHaveLength(1);
+  });
+
+  test("each step on the stale device is evaluated, and the monitor is recorded once", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    const other: NetworkDevice = device({ lastPolledAt: minutesAgo(1) });
+    devices = [stale, other];
+    monitors = [
+      monitorWith(
+        deviceStep({ deviceId: stale.id!.toString() }),
+        deviceStep({ deviceId: stale.id!.toString() }),
+        deviceStep({ deviceId: other.id!.toString() }),
+      ),
+    ];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(2);
+    expect(markReported.mock.calls[0]![0]).toHaveLength(1);
+  });
+
+  test("a device polled on time by its own interval is left to its polls", async () => {
+    devices = [
+      device({ lastPolledAt: minutesAgo(40), pollingIntervalInMinutes: 60 }),
+    ];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: devices[0]!.id!.toString() })),
+    ];
+
+    await tick();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a device with polling turned off, or monitor-backed, is left alone", async () => {
+    devices = [
+      device({ lastPolledAt: minutesAgo(600), isPollingEnabled: false }),
+      device({ lastPolledAt: undefined, monitoringMethod: "Monitor" }),
+    ];
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    await tick();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a device never polled is stale only once the newer of it and the monitor has existed long enough", async () => {
+    const neverPolled: NetworkDevice = device({
+      lastPolledAt: undefined,
+      createdAt: minutesAgo(60),
+    });
+    devices = [neverPolled];
+    const fresh: Monitor = monitorWith(
+      deviceStep({ deviceId: neverPolled.id!.toString() }),
+    );
+    fresh.createdAt = minutesAgo(5);
+    const old: Monitor = monitorWith(
+      deviceStep({ deviceId: neverPolled.id!.toString() }),
+    );
+    monitors = [fresh, old];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.monitorId.toString()).toBe(old.id!.toString());
+    expect(evaluated()[0]!.failureCause).toContain("has not been polled");
+  });
+
+  test("a paused monitor, or a step that cannot say unreachable, is not evaluated", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(600) });
+    devices = [stale];
+    const paused: Monitor = monitorWith(
+      deviceStep({ deviceId: stale.id!.toString() }),
+    );
+    paused.disableActiveMonitoring = true;
+    const walkOnly: Monitor = monitorWith(
+      deviceStep({
+        deviceId: stale.id!.toString(),
+        checkOn: CheckOn.SnmpWalkIsSucceeding,
+        filterType: FilterType.False,
+      }),
+    );
+    monitors = [paused, walkOnly];
+
+    await tick();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(markReported).not.toHaveBeenCalled();
+  });
+
+  test("a device in a project that is not active is left alone, and the project is read once per run", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(600) });
+    const alsoStale: NetworkDevice = device({ lastPolledAt: minutesAgo(600) });
+    devices = [stale, alsoStale];
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+    activeProjects = [];
+
+    await tick();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(projectFindBy).toHaveBeenCalledTimes(1);
+    expect(projectFindBy.mock.calls[0]![0].query).toMatchObject(
+      ACTIVE_PROJECT_QUERY,
+    );
+  });
+
+  test("devices are read page after page, each asked after the last one's id, in one pass", async () => {
+    const pageOne: Array<NetworkDevice> = Array.from(
+      { length: STALE_DEVICE_PAGE_SIZE },
+      () => {
+        return device({ lastPolledAt: minutesAgo(1) });
+      },
+    ).sort((a: NetworkDevice, b: NetworkDevice) => {
+      return a.id!.toString().localeCompare(b.id!.toString());
+    });
+    const last: NetworkDevice = pageOne[pageOne.length - 1]!;
+    const pageTwo: Array<NetworkDevice> = [
+      device({ lastPolledAt: minutesAgo(1) }),
+    ];
+
+    deviceFindBy.mockImplementation(
+      async (args: { query: Record<string, unknown> }) => {
+        return args.query["_id"] ? pageTwo : pageOne;
+      },
+    );
+
+    await tick();
+
+    expect(deviceFindBy).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.stringify(deviceFindBy.mock.calls[1]![0].query["_id"]),
+    ).toContain(last.id!.toString());
+  });
+
+  test("a monitor watching a device that no longer exists is evaluated once, saying so", async () => {
+    const goneDeviceId: string = ObjectID.generate().toString();
+    const monitor: Monitor = monitorWith(
+      deviceStep({ deviceId: goneDeviceId }),
+    );
+    monitors = [monitor];
+    goneRows.mockImplementation(async (args: { afterId?: ObjectID }) => {
+      return args.afterId
+        ? []
+        : [
+            {
+              id: ObjectID.generate(),
+              monitorId: monitor.id!,
+              networkDeviceId: new ObjectID(goneDeviceId),
+              projectId: PROJECT_ID,
+            },
+          ];
+    });
+
+    await tick();
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
     expect(evaluated()[0]!.failureCause).toBe(
       "The network device this monitor watches no longer exists, so nothing polls it.",
     );
     expect(evaluated()[0]!.probeId).toBeUndefined();
   });
 
-  test("a failure on one device does not stop the others", async () => {
-    const broken: string = ObjectID.generate().toString();
-    const stale: string = ObjectID.generate().toString();
-    devices[stale] = device({ lastPolledAt: minutesAgo(30) });
-    deviceFindOneBy.mockImplementationOnce(async () => {
-      throw new Error("database is down");
+  test("a run whose deadline has passed reads nothing more, and the next run starts over", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(600) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    const passed: JobDeadline = new JobDeadline();
+    passed.end();
+    await mockCapturedJobs[JOB_NAME]!(passed);
+
+    expect(deviceFindBy).not.toHaveBeenCalled();
+    expect(monitorResource).not.toHaveBeenCalled();
+
+    await tick();
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+  });
+
+  test("a deadline that passes between pages stops the run at the next page", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    const pageOne: Array<NetworkDevice> = Array.from(
+      { length: STALE_DEVICE_PAGE_SIZE },
+      () => {
+        return device({ lastPolledAt: minutesAgo(1) });
+      },
+    );
+
+    deviceFindBy.mockImplementation(async () => {
+      deadline.end();
+      return pageOne;
     });
 
-    await tick([
-      monitorWith(
-        deviceStep({ deviceId: broken }),
-        deviceStep({ deviceId: stale }),
-      ),
-    ]);
+    await mockCapturedJobs[JOB_NAME]!(deadline);
 
+    expect(deviceFindBy).toHaveBeenCalledTimes(1);
+    expect(goneRows).not.toHaveBeenCalled();
+  });
+
+  test("a stamp that cannot be written is logged; the evaluations stand", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+    markReported.mockRejectedValueOnce(new Error("Redis went away"));
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(1);
     expect(mockedLogger.error).toHaveBeenCalled();
-    expect(evaluated()).toHaveLength(1);
+  });
+
+  test("a deadline that passes mid-page stops evaluating, stamps completed monitors, and the next run finishes the rest", async () => {
+    const totalDevices: number = STALE_POLL_EVALUATION_CONCURRENCY * 4;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    const deadline: JobDeadline = new JobDeadline();
+    let started: number = 0;
+
+    monitorResource.mockImplementation(async () => {
+      started++;
+      if (started === 3) {
+        deadline.end();
+      }
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    const evaluatedFirstRun: number = monitorResource.mock.calls.length;
+    /*
+     * Only the workers already in flight when the deadline passed finish; the
+     * remaining items in the page are never started.
+     */
+    expect(evaluatedFirstRun).toBeGreaterThanOrEqual(3);
+    expect(evaluatedFirstRun).toBeLessThan(totalDevices);
+    expect(goneRows).not.toHaveBeenCalled();
+
+    // Completed evaluations from the interrupted page were checkpointed.
+    expect(mockStamps.size).toBe(evaluatedFirstRun);
+
+    const summary: string | undefined = mockedLogger.debug.mock.calls
+      .map((call: Array<unknown>): string => {
+        return String(call[0]);
+      })
+      .find((line: string): boolean => {
+        return line.includes("whose polls may have stopped");
+      });
+
+    expect(summary).toContain("stopped at the job's deadline");
+
+    // Next run skips already-checkpointed monitors and evaluates only the rest.
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(
+      totalDevices - evaluatedFirstRun,
+    );
+    expect(mockStamps.size).toBe(totalDevices);
+  });
+
+  test("completed stale-poll stamps are flushed incrementally in bounded batches within a page", async () => {
+    const totalDevices: number = STALE_POLL_REPORT_FLUSH_BATCH_SIZE * 2 + 10;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(totalDevices);
+    expect(markReported.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    const stampedTotal: number = markReported.mock.calls.reduce(
+      (sum: number, call: Array<unknown>): number => {
+        return sum + (call[0] as Array<unknown>).length;
+      },
+      0,
+    );
+
+    expect(stampedTotal).toBe(totalDevices);
+    expect(mockStamps.size).toBe(totalDevices);
+  });
+
+  test("a deadline that passes between steps of a multi-step monitor stops without stamping it as fully evaluated", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(45) });
+    devices = [stale];
+    monitors = [
+      monitorWith(
+        deviceStep({ deviceId: stale.id!.toString() }),
+        deviceStep({ deviceId: stale.id!.toString() }),
+      ),
+    ];
+
+    const deadline: JobDeadline = new JobDeadline();
+    monitorResource.mockImplementationOnce(async () => {
+      deadline.end();
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+    expect(mockStamps.size).toBe(0);
+
+    // Next run evaluates both steps and records the monitor.
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(2);
+    expect(mockStamps.size).toBe(1);
+  });
+
+  test("a deadline that passes mid-page during gone-device evaluation stops and checkpoints completed monitors", async () => {
+    const totalGone: number = STALE_POLL_EVALUATION_CONCURRENCY * 3;
+    const rows: Array<{
+      id: ObjectID;
+      monitorId: ObjectID;
+      networkDeviceId: ObjectID;
+      projectId: ObjectID;
+    }> = [];
+
+    for (let i: number = 0; i < totalGone; i++) {
+      const goneDeviceId: ObjectID = ObjectID.generate();
+      const monitor: Monitor = monitorWith(
+        deviceStep({ deviceId: goneDeviceId.toString() }),
+      );
+      monitors.push(monitor);
+      rows.push({
+        id: ObjectID.generate(),
+        monitorId: monitor.id!,
+        networkDeviceId: goneDeviceId,
+        projectId: PROJECT_ID,
+      });
+    }
+
+    goneRows.mockImplementation(async (args: { afterId?: ObjectID }) => {
+      return args.afterId ? [] : rows;
+    });
+
+    const deadline: JobDeadline = new JobDeadline();
+    let started: number = 0;
+
+    monitorResource.mockImplementation(async () => {
+      started++;
+      if (started === 2) {
+        deadline.end();
+      }
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    const evaluatedFirstRun: number = monitorResource.mock.calls.length;
+    expect(evaluatedFirstRun).toBeGreaterThanOrEqual(2);
+    expect(evaluatedFirstRun).toBeLessThan(totalGone);
+    expect(mockStamps.size).toBe(evaluatedFirstRun);
+
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(
+      totalGone - evaluatedFirstRun,
+    );
+    expect(mockStamps.size).toBe(totalGone);
+  });
+
+  test("keeps page size bounded so one page cannot monopolize the worker window", () => {
+    expect(STALE_DEVICE_PAGE_SIZE).toBe(200);
+    expect(STALE_POLL_REPORT_FLUSH_BATCH_SIZE).toBe(25);
+  });
+
+  test("a deadline that passes after loading active projects skips monitor lookup and evaluation", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(45) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    const deadline: JobDeadline = new JobDeadline();
+    projectFindBy.mockImplementationOnce(async () => {
+      deadline.end();
+      return [new Project(PROJECT_ID)];
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(findMonitors).not.toHaveBeenCalled();
+    expect(getReported).not.toHaveBeenCalled();
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(goneRows).not.toHaveBeenCalled();
+  });
+
+  test("a deadline that passes between project monitor lookups stops before scanning remaining projects", async () => {
+    const projectA: ObjectID = ObjectID.generate();
+    const projectB: ObjectID = ObjectID.generate();
+    const deviceA: NetworkDevice = device({
+      projectId: projectA,
+      lastPolledAt: minutesAgo(45),
+    });
+    const deviceB: NetworkDevice = device({
+      projectId: projectB,
+      lastPolledAt: minutesAgo(45),
+    });
+    devices = [deviceA, deviceB];
+    activeProjects = [projectA.toString(), projectB.toString()];
+
+    const monA: Monitor = monitorWith(
+      deviceStep({ deviceId: deviceA.id!.toString() }),
+    );
+    monA.projectId = projectA;
+    const monB: Monitor = monitorWith(
+      deviceStep({ deviceId: deviceB.id!.toString() }),
+    );
+    monB.projectId = projectB;
+    monitors = [monA, monB];
+
+    const deadline: JobDeadline = new JobDeadline();
+    findMonitors.mockImplementationOnce(async () => {
+      deadline.end();
+      return [monA];
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(findMonitors).toHaveBeenCalledTimes(1);
+    expect(getReported).not.toHaveBeenCalled();
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a deadline that passes during getReported stops before starting any evaluations", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(45) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+
+    const deadline: JobDeadline = new JobDeadline();
+    getReported.mockImplementationOnce(async () => {
+      deadline.end();
+      return new Set<string>();
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(getReported).toHaveBeenCalledTimes(1);
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(markReported).not.toHaveBeenCalled();
+  });
+
+  test("an incremental flush failure logs the error and does not prevent subsequent batches from checkpointing", async () => {
+    const totalDevices: number = STALE_POLL_REPORT_FLUSH_BATCH_SIZE * 2 + 5;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    // Fail the very first incremental batch flush; later batches succeed.
+    markReported.mockRejectedValueOnce(new Error("Valkey transient error"));
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(totalDevices);
+    expect(mockedLogger.error).toHaveBeenCalled();
+    // Subsequent batches were still flushed and recorded.
+    expect(mockStamps.size).toBeGreaterThanOrEqual(
+      totalDevices - STALE_POLL_REPORT_FLUSH_BATCH_SIZE,
+    );
+    expect(mockStamps.size).toBeLessThan(totalDevices);
+
+    // Next run retries only the monitors whose batch failed to record.
+    const missed: number = totalDevices - mockStamps.size;
+    monitorResource.mockClear();
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(missed);
+    expect(mockStamps.size).toBe(totalDevices);
+  });
+
+  test("mixed succeeded, refused, failed, and deadline-skipped monitors only checkpoint succeeded ones", async () => {
+    const totalDevices: number = STALE_POLL_EVALUATION_CONCURRENCY * 3;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    const refusedId: string = monitors[0]!.id!.toString();
+    const failedId: string = monitors[1]!.id!.toString();
+    const deadline: JobDeadline = new JobDeadline();
+    let succeededCount: number = 0;
+
+    monitorResource.mockImplementation(
+      async (response: ProbeMonitorResponse) => {
+        const id: string = response.monitorId.toString();
+
+        if (id === refusedId) {
+          throw new BadDataException(ExceptionMessages.MonitorDisabled);
+        }
+
+        if (id === failedId) {
+          throw new Error("database connection reset");
+        }
+
+        succeededCount++;
+
+        if (succeededCount === 4) {
+          deadline.end();
+        }
+
+        return {};
+      },
+    );
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    // Neither refused nor failed monitors are stamped.
+    expect(
+      Array.from(mockStamps.keys()).some((k: string): boolean => {
+        return k.startsWith(`${refusedId}:`) || k.startsWith(`${failedId}:`);
+      }),
+    ).toBe(false);
+    // Every monitor that succeeded before the deadline IS stamped.
+    expect(mockStamps.size).toBe(succeededCount);
+    expect(succeededCount).toBeGreaterThanOrEqual(4);
+    expect(succeededCount).toBeLessThan(totalDevices - 2);
+  });
+
+  test("drains a multi-page backlog cleanly across runs when a deadline fires mid-page-2 with zero duplicates", async () => {
+    const totalDevices: number = STALE_DEVICE_PAGE_SIZE * 2 + 50;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(60) });
+    }).sort((a: NetworkDevice, b: NetworkDevice) => {
+      const aId: string = a.id!.toString();
+      const bId: string = b.id!.toString();
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    // Paginate by cursor id just like Postgres does.
+    deviceFindBy.mockImplementation(
+      async (args: {
+        query: Record<string, unknown>;
+        limit: number;
+      }): Promise<Array<NetworkDevice>> => {
+        const afterRaw:
+          | { objectLiteralParameters?: Record<string, string> }
+          | undefined = args.query["_id"] as
+          | { objectLiteralParameters?: Record<string, string> }
+          | undefined;
+        const afterId: string | undefined = afterRaw?.objectLiteralParameters
+          ? Object.values(afterRaw.objectLiteralParameters)[0]
+          : undefined;
+        const matching: Array<NetworkDevice> = afterId
+          ? devices.filter((each: NetworkDevice): boolean => {
+              return each.id!.toString() > afterId;
+            })
+          : devices;
+        return matching.slice(0, args.limit);
+      },
+    );
+
+    const deadline: JobDeadline = new JobDeadline();
+    const evaluatedIdsRun1: Set<string> = new Set();
+
+    monitorResource.mockImplementation(
+      async (response: ProbeMonitorResponse) => {
+        evaluatedIdsRun1.add(response.monitorId.toString());
+        // Let page 1 finish completely, then fire deadline partway into page 2.
+        if (evaluatedIdsRun1.size === STALE_DEVICE_PAGE_SIZE + 30) {
+          deadline.end();
+        }
+        return {};
+      },
+    );
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    // Page 3 was never read on run 1.
+    expect(deviceFindBy).toHaveBeenCalledTimes(2);
+    expect(evaluatedIdsRun1.size).toBeGreaterThanOrEqual(
+      STALE_DEVICE_PAGE_SIZE + 30,
+    );
+    expect(evaluatedIdsRun1.size).toBeLessThan(totalDevices);
+    expect(mockStamps.size).toBe(evaluatedIdsRun1.size);
+
+    // Run 2 drains the remaining monitors across page 2 and page 3 without re-evaluating any from run 1.
+    const evaluatedIdsRun2: Set<string> = new Set();
+    monitorResource.mockImplementation(
+      async (response: ProbeMonitorResponse) => {
+        const id: string = response.monitorId.toString();
+        expect(evaluatedIdsRun1.has(id)).toBe(false);
+        evaluatedIdsRun2.add(id);
+        return {};
+      },
+    );
+
+    await tick();
+
+    expect(evaluatedIdsRun1.size + evaluatedIdsRun2.size).toBe(totalDevices);
+    expect(mockStamps.size).toBe(totalDevices);
+
+    // Run 3 finds every monitor already reported for this spell.
+    monitorResource.mockClear();
+    await tick();
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a deadline firing between pages of gone-device rows checkpoints page 1 and resumes page 2 next run", async () => {
+    type GoneRow = {
+      id: ObjectID;
+      monitorId: ObjectID;
+      networkDeviceId: ObjectID;
+      projectId: ObjectID;
+    };
+
+    const makeGoneBatch: (count: number) => Array<GoneRow> = (
+      count: number,
+    ): Array<GoneRow> => {
+      return Array.from({ length: count }, (): GoneRow => {
+        const goneDeviceId: ObjectID = ObjectID.generate();
+        const monitor: Monitor = monitorWith(
+          deviceStep({ deviceId: goneDeviceId.toString() }),
+        );
+        monitors.push(monitor);
+        return {
+          id: ObjectID.generate(),
+          monitorId: monitor.id!,
+          networkDeviceId: goneDeviceId,
+          projectId: PROJECT_ID,
+        };
+      });
+    };
+
+    const page1: Array<GoneRow> = makeGoneBatch(STALE_DEVICE_PAGE_SIZE);
+    const page2: Array<GoneRow> = makeGoneBatch(5);
+
+    const deadline: JobDeadline = new JobDeadline();
+    let gonePagesRequested: number = 0;
+
+    goneRows.mockImplementation(async (args: { afterId?: ObjectID }) => {
+      gonePagesRequested++;
+      if (!args.afterId) {
+        return page1;
+      }
+      return page2;
+    });
+
+    monitorResource.mockImplementation(async () => {
+      // End deadline as soon as the final item of page 1 runs.
+      if (monitorResource.mock.calls.length === STALE_DEVICE_PAGE_SIZE) {
+        deadline.end();
+      }
+      return {};
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(gonePagesRequested).toBe(1);
+    expect(mockStamps.size).toBe(STALE_DEVICE_PAGE_SIZE);
+
+    // Next run skips page 1's stamped monitors and evaluates page 2's 5 monitors.
+    monitorResource.mockClear();
+    monitorResource.mockResolvedValue({});
+
+    await tick();
+
+    expect(monitorResource).toHaveBeenCalledTimes(5);
+    expect(mockStamps.size).toBe(STALE_DEVICE_PAGE_SIZE + 5);
+  });
+
+  test("concurrent incremental flushes never submit duplicate stamps for the same monitor", async () => {
+    const totalDevices: number = STALE_POLL_REPORT_FLUSH_BATCH_SIZE * 3 + 7;
+    devices = Array.from({ length: totalDevices }, () => {
+      return device({ lastPolledAt: minutesAgo(45) });
+    });
+    monitors = devices.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+
+    // Yield inside markReported so multiple concurrent workers can race across flush boundaries.
+    const seenKeys: Array<string> = [];
+    markReported.mockImplementation(
+      async (
+        reports: Array<{
+          monitorId: ObjectID;
+          deviceId: string;
+          spell: string;
+        }>,
+      ) => {
+        await Promise.resolve();
+        for (const report of reports) {
+          const key: string = `${report.monitorId.toString()}:${report.deviceId}`;
+          seenKeys.push(key);
+          mockStamps.set(key, report.spell);
+        }
+      },
+    );
+
+    await tick();
+
+    expect(seenKeys).toHaveLength(totalDevices);
+    expect(new Set(seenKeys).size).toBe(totalDevices);
   });
 });

@@ -19,10 +19,11 @@ Konfigurationen af vedligeholdelse findes i **Planlagt vedligeholdelse**, ikke i
 | **Runbook-regler** | Starter runbooks for matchende begivenheder.                           |
 | **Etiketregler**   | Tilføjer etiketter til matchende begivenheder.                         |
 | **Påmindelsesregler** | Minder ejerne om begivenheden med et interval, indtil den er fuldført. |
+| **Auditlogs** | Viser, hvem der oprettede, ændrede eller slettede en af disse regler, og hvornår. |
 
-Sektionen **Indstillinger** rummer **Begivenhedsstatus**, som er beskrevet på [Vedligeholdelsestilstande](/docs/scheduled-maintenance/states), **Begivenhedsskabeloner**, som er beskrevet på [Skabeloner og tilbagevendende begivenheder](/docs/scheduled-maintenance/templates), og derefter **Noteskabeloner**, **Brugerdefinerede felter**, **Målinger**, **Kalenderindstillinger** og **Nummerering**. **Kalenderindstillinger** er beskrevet på [Vedligeholdelseskalender](/docs/scheduled-maintenance/calendar#eksterne-kalendere), resten nedenfor.
+Sektionen **Indstillinger** rummer **Vedligeholdelsesstatus**, som er beskrevet på [Vedligeholdelsestilstande](/docs/scheduled-maintenance/states), **Vedligeholdelsesskabeloner**, som er beskrevet på [Skabeloner og tilbagevendende begivenheder](/docs/scheduled-maintenance/templates), og derefter **Noteskabeloner**, **Godkendelse af offentlige noter**, **Brugerdefinerede felter**, **Målinger**, **Kalenderindstillinger** og **Nummerering**. **Kalenderindstillinger** er beskrevet på [Vedligeholdelseskalender](/docs/scheduled-maintenance/calendar#eksterne-kalendere), resten nedenfor.
 
-Sektionen **Arbejdsområde** rummer de Slack- og Microsoft Teams-regler, der poster begivenheder i kanaler. Se [Slack](/docs/workspace-connections/slack#notifikationsregler) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams#notifikationsregler).
+Sektionen **Arbejdsområde** rummer de Slack- og Microsoft Teams-regler, der poster begivenheder i kanaler: hver begivenhed, når den oprettes, og derefter dens tilstandsændringer, noter, tilføjede og fjernede ejere og påmindelser, sådan som hver regel vælger i sit trin **Opdateringer**. Se [Slack](/docs/workspace-connections/slack#notifikationsregler) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams#notifikationsregler).
 
 ## Reglerne, en ny begivenhed går igennem
 
@@ -39,18 +40,18 @@ Reglerne er forskellige i, hvordan flere match afgøres:
 - **Ejerregler**, **Etiketregler** og **Runbook-regler** handler alle, når de matcher. Ejere og etiketter, som flere regler tilføjer, tilføjes én gang.
 - **Påmindelsesregler** kontrolleres fra toppen af deres liste og nedad, og det første match vinder. Træk en regel for at ændre dens plads; en ny regel kommer sidst.
 
-En ny regel starter aktiveret; slå **Aktiveret** fra i dens redigeringsformular for at sætte den på pause, og listen viser et grønt **Aktiveret** eller et rødt **Deaktiveret** for hver regel. Ejer-, etiket- og runbook-regler handler på begivenheder, der oprettes, efter du har gemt dem. For at anvende en ejer- eller etiketregel på de begivenheder, du allerede har, bruger du **Kør nu**: se [Kør regler på eksisterende ressourcer](/docs/configuration/run-rules-now).
+En ny regel starter aktiveret; slå **Aktiveret** fra i dens redigeringsformular for at sætte den på pause, og listen viser et grønt **Aktiveret** eller et gråt **Deaktiveret** for hver regel. Ejer-, etiket- og runbook-regler handler på begivenheder, der oprettes, efter du har gemt dem. For at anvende en ejer- eller etiketregel på de begivenheder, du allerede har, bruger du **Kør nu**: se [Kør regler på eksisterende ressourcer](/docs/configuration/run-rules-now).
 
 ## Ejer- og etiketregler
 
 **Ejerregler** tilføjer ejerbrugere og -teams til nye begivenheder, der matcher, og **Etiketregler** tilføjer etiketter. At oprette en tager to trin: **Match**, betingelserne, og derefter **Ejere** eller **Etiketter**, det, reglen tilføjer.
 
-| Betingelse                                                         | Matcher                                                                    |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| **Monitorer**, **Begivenhedsetiketter**, **Overvågningsetiketter** | Begivenheder med en af de monitorer eller etiketter, du vælger.            |
-| **Begivenhedstitel**, **Hændelsesbeskrivelse**, **Overvågningsnavn**, **Overvågningsbeskrivelse** | Et mønster, som et regulært udtryk, uden forskel på store og små bogstaver. |
+I trinnet **Match** starter **Gælder for** på **Alle vedligeholdelseshændelser**: reglen handler på hver ny begivenhed. For at indsnævre den vælger du **Kun vedligeholdelseshændelser, der opfylder betingelserne**, udfylder den betingelse, der åbnes, og klikker derefter på **Tilføj betingelse** for hver af de andre. Med to eller flere betingelser vælger du **Alle skal matche**, hvor hver betingelse skal holde, eller **Én skal matche**, hvor én er nok.
 
-En regel matcher kun, når hver betingelse, du udfylder, holder; en betingelse, der står tom, springes over.
+| Betingelse                                                         | Sammenligner med                                                           |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| **Monitorer**, **Begivenhedsetiketter**, **Monitoretiketter** | **Har en af**, **Har alle** eller **Har ingen af** de monitorer eller etiketter, du vælger. |
+| **Begivenhedstitel**, **Hændelsesbeskrivelse**, **Monitornavn**, **Monitorbeskrivelse** | **Indeholder**, **Indeholder ikke**, **Er lig med**, **Er ikke lig med**, **Starter med**, **Slutter med**, uden hensyn til store og små bogstaver, eller **Matcher mønster** og **Matcher ikke mønster** for et regulært udtryk eller et `*`-jokertegn. |
 
 - **En regel kan nedarve.** Foldet sammen under **Nedarv ejere** eller **Nedarv etiketter** giver seks kontakter ejerne eller etiketterne videre fra begivenhedens monitorer, værter, Kubernetes-klynger, Docker-værter, Podman-værter og tjenester.
 - **En ny regel skal tilføje noget**: vælg mindst én ejer eller etiket, eller slå en kontakt til.
@@ -69,7 +70,7 @@ En regel matcher kun, når hver betingelse, du udfylder, holder; en betingelse, 
 :::steps
 ### Vælg, hvilke begivenheder der mindes om
 
-Klik på **Opret Scheduled Maintenance Reminder Rule**. Under **Match** lader du **Alle planlagte vedligeholdelsesbegivenheder** være valgt for at minde om hver begivenhed, eller du vælger **Kun planlagte vedligeholdelsesbegivenheder, der opfylder betingelserne** og derefter de **Etiketter**, den gælder for.
+Klik på **Opret Scheduled Maintenance Reminder Rule**. Under **Match** lader du **Alle vedligeholdelseshændelser** være valgt for at minde om hver begivenhed, eller du vælger **Kun vedligeholdelseshændelser, der opfylder betingelserne** og derefter de **Etiketter**, den gælder for.
 
 ### Indstil intervallet
 
@@ -92,7 +93,11 @@ Disse påmindelser er til dit team. De påmindelser, dine statussideabonnenter f
 
 ### Noteskabeloner
 
-**Planlagt vedligeholdelse → Indstillinger → Noteskabeloner** rummer færdigskrevet tekst til opdateringer om vedligeholdelse. Kortet **Skabeloner til offentlige eller private noter for planlagte vedligeholdelseshændelser** viser dem; **Opret Planlagt Vedligeholdelse Note Skabelon** beder om et **Skabelonnavn**, en **Skabelonbeskrivelse** og **Note**. En skabelon tilbydes, når nogen skriver en offentlig eller privat note på en begivenhed, og når de ændrer dens tilstand, og dens tekst kan redigeres, før den postes. I modsætning til noteskabeloner for hændelser udfylder noteskabeloner for vedligeholdelse ingen variabler.
+**Planlagt vedligeholdelse → Indstillinger → Noteskabeloner** rummer færdigskrevet tekst til opdateringer om vedligeholdelse. Kortet **Skabeloner til offentlige eller private noter for vedligeholdelseshændelser** viser dem; **Opret Noteskabelon for planlagt vedligeholdelse** beder om et **Skabelonnavn**, en **Skabelonbeskrivelse** og **Note**. En skabelon tilbydes, når nogen skriver en offentlig eller privat note på en begivenhed, og når de ændrer dens tilstand, og dens tekst kan redigeres, før den postes. I modsætning til noteskabeloner for hændelser udfylder noteskabeloner for vedligeholdelse ingen variabler.
+
+### Godkendelse af offentlige noter
+
+**Planlagt vedligeholdelse → Indstillinger → Godkendelse af offentlige noter** får de offentlige noter på vedligeholdelseshændelser godkendt, før de offentliggøres. Siden fungerer som hændelsernes, med sin egen kontakt og sine egne trin: slå **Kræv godkendelse, før offentlige noter offentliggøres** til, og vælg under **Hvem godkender**, hvem der godkender. Så kan vedligeholdelsesnoter kræve godkendelse, mens hændelsesnoter ikke gør, eller godkendes af andre personer. Kun **Projektejer** og **Projektadministrator** kan ændre den. Se [Godkendelse af offentlige noter](/docs/incidents/settings#godkendelse-af-offentlige-noter) for trinnene, og [Godkendelse af offentlige noter](/docs/incidents/notes-owners-and-feed#godkendelse-af-offentlige-noter) for, hvad en note gør, mens den venter.
 
 ### Brugerdefinerede felter
 
@@ -111,9 +116,9 @@ Kortet **Næste nummer** nedenunder sætter det nummer, den næste begivenhed f�
 > [!NOTE]
 > På OneUptime Cloud kræver brugerdefinerede felter abonnementet **Growth** eller højere, og det samme gør tilføjelse og ændring af vedligeholdelsestilstande og skabeloner.
 
-## Workflows
+## Arbejdsgange
 
-Hver vedligeholdelsesmodel har workflow-udløsere og -handlinger, opkaldt efter den: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** og **On Delete Scheduled Maintenance Event**, det samme for **Scheduled Maintenance State Timeline** og de andre, og handlinger som **Create One Scheduled Maintenance Event** og **Update One Scheduled Maintenance Event**. Definitioner af brugerdefinerede felter og måleværdier er undtagelserne: de har ingen workflow-trin. Se [Workflows – Oversigt](/docs/workflows/index).
+Hver vedligeholdelsesmodel har arbejdsgangsudløsere og -handlinger, opkaldt efter den: **Ved oprettelse: Vedligeholdelseshændelse**, **Ved opdatering: Vedligeholdelseshændelse**, **Ved oprettelse eller opdatering: Vedligeholdelseshændelse** og **Ved sletning: Vedligeholdelseshændelse**, det samme for **Scheduled Maintenance State Timeline** og de andre, og handlinger som **Opret Vedligeholdelseshændelse (én post)** og **Opdater Vedligeholdelseshændelse (én post)**. Definitioner af brugerdefinerede felter og måleværdier er undtagelserne: de har ingen arbejdsgangstrin. Se [Arbejdsgange – Oversigt](/docs/workflows/index).
 
 ## Hvem der kan ændre dem
 
@@ -128,7 +133,7 @@ Regler, brugerdefinerede felter og målinger kræver **Projektejer** eller **Pro
 ## Fejlfinding
 
 :::details En ejerregel tilføjede ingen til en ny begivenhed
-Åbn reglen, og kontrollér dens betingelser: hver betingelse, du har udfyldt, skal holde. Et titelmønster er et regulært udtryk, så `db upgrade` matcher ikke "DB-Upgrade"; skriv `db.upgrade`. En regel handler også kun på begivenheder, der er oprettet, efter den blev gemt: brug **Kør nu** til dem, du allerede har.
+Åbn reglen, og kontrollér dens betingelser: med **Alle skal matche** skal hver af dem holde. Tekst sammenlignes, som den er skrevet, bortset fra store og små bogstaver, så **Indeholder** `db upgrade` matcher ikke "DB-Upgrade"; vælg **Matcher mønster**, og skriv `db.upgrade`. En regel handler også kun på begivenheder, der er oprettet, efter den blev gemt: brug **Kør nu** til dem, du allerede har.
 :::
 
 :::details Ejerne fik ingen påmindelse
@@ -138,8 +143,8 @@ Kontrollér, at en påmindelsesregel matcher begivenhedens etiketter, at begiven
 ## Næste skridt
 
 :::cards
-- [Vedligeholdelsestilstande](/docs/scheduled-maintenance/states): Siden Begivenhedsstatus, og hvad hver tilstand gør.
-- [Skabeloner og tilbagevendende begivenheder](/docs/scheduled-maintenance/templates): Siden Begivenhedsskabeloner i dybden.
+- [Vedligeholdelsestilstande](/docs/scheduled-maintenance/states): Siden Vedligeholdelsesstatus, og hvad hver tilstand gør.
+- [Skabeloner og tilbagevendende begivenheder](/docs/scheduled-maintenance/templates): Siden Vedligeholdelsesskabeloner i dybden.
 - [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules): Regelformularen trin for trin.
 - [Notifikationsindstillinger](/docs/notifications/notification-settings): Hvordan hver ejer vælger, hvad der når frem til dem.
 :::

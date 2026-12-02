@@ -1,6 +1,6 @@
 # Eine Datenbank verbinden
 
-Data Observability liest jede Datenbank mit einem Login, das nur ihren Katalog liest: welche Tabellen und Views sie enthält, deren Spalten, Zeilen und Größe und wann sie sich geändert haben. Diese Seite nennt das Minimum, das jede Engine braucht, und zeigt, wie Sie die Verbindungszeichenfolge mit einer Sonde in Ihrem Netzwerk halten.
+Data Observability liest jede Datenbank mit einem Login, das nur ihren Katalog liest: welche Tabellen und Views sie enthält, deren Spalten, Zeilen und Größe und wann sie sich geändert haben. Diese Seite nennt das Minimum, das jede Engine braucht, zeigt, wie Sie die Verbindungszeichenfolge mit einer Sonde oder dem Database Agent, den Sie bereits betreiben, in Ihrem Netzwerk halten, und wie Sie eine Datenbank später ändern, entfernen oder löschen.
 
 ## Bevor Sie beginnen
 
@@ -12,13 +12,22 @@ Data Observability liest jede Datenbank mit einem Login, das nur ihren Katalog l
 Wählen Sie unter **Data Observability > Datenbanken** die Option **Datenbank verbinden** und dann:
 
 - **OneUptime verbindet sich**: Fügen Sie eine Verbindungszeichenfolge ein. Sie wird verschlüsselt gespeichert, nur von den Workern von OneUptime verwendet und nie wieder angezeigt.
-- **Eine Sonde in meinem Netzwerk verbindet sich**: Wählen Sie eine Ihrer Sonden und nennen Sie die Umgebungsvariable auf der Sonde, die die Verbindungszeichenfolge enthält, etwa `ORDERS_DB_URL`. Die Verbindungszeichenfolge verlässt Ihr Netzwerk nie. Siehe [Benutzerdefinierte Probes](/docs/probe/custom-probe).
+- **Eine Sonde in meinem Netzwerk verbindet sich**: Wählen Sie eine Ihrer Sonden und nennen Sie die Umgebungsvariable auf der Sonde, die die Verbindungszeichenfolge enthält, etwa `ORDERS_DB_URL`. Die Verbindungszeichenfolge verlässt Ihr Netzwerk nie. Siehe [Benutzerdefinierte Sonden](/docs/probe/custom-probe).
+- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein [Database Agent](/docs/telemetry/databases) bereits läuft, und nennen Sie die Datenbank darauf, die gelesen werden soll. Der Agent liest sie mit Logins aus seiner eigenen Umgebung, sodass kein Login in OneUptime gespeichert wird. Siehe [Über einen Database Agent](#über-einen-database-agent).
 
 Eine Datenbank, die bereits für Datensicherheit verbunden ist, wird ebenfalls überwacht, ohne dass Sie etwas verbinden müssen, und ebenso jedes BigQuery-Dataset, das Ihre [Cloud-Verbindung](/docs/telemetry/cloud-accounts) gefunden hat.
 
 ## Datenbanken, die Sie verbinden könnten
 
 **Datenbanken, die Sie verbinden könnten** unter **Datenbanken** listet auf, was Ihr Projekt bereits kennt und niemand verbunden hat: Datenbanken, mit denen Ihre Traces sprechen, solche in Ihren Cloud-Konten und solche, die Datenbank-Monitoring überwacht. **Verbinden** startet das Formular mit dem, was über jede bekannt ist, mit einer Verbindungszeichenfolge zum Ausfüllen. **Ausblenden** verhindert, dass eine wiederkommt. Es wird nichts gelesen, bis Sie sie verbinden.
+
+## Über einen Database Agent
+
+Ein Database Agent erreicht seinen Datenbankserver bereits und sendet dessen Metriken. Er kann die PostgreSQL-, MySQL- und MariaDB-Datenbanken dieses Servers auch für Data Observability lesen, sobald sein Betreiber das einschaltet: Fügen Sie `ONEUPTIME_DATA_OBSERVABILITY=true` zur `.env` des Agents hinzu und führen Sie `docker compose up -d` aus. Bis dahin wird der Agent mit **Data Observability aus** aufgeführt, und eine über ihn verbundene Datenbank sagt, was zu tun ist.
+
+OneUptime teilt dem Agent mit, welche Datenbank er lesen soll und welche Prüfungen fällig sind, jede mit ihrem Typ und der Tabelle und den Spalten, die sie liest. Es sendet nie eine Anweisung oder ein Login. Der Agent baut jede Anweisung selbst, aus denselben festen Formen, die auch die eigenen Collectors von OneUptime verwenden, und führt jede in einer schreibgeschützten Transaktion mit einem Limit von 30 Sekunden aus. Er führt eine Prüfung nur aus, wenn jede Tabelle und Spalte, die sie nennt, in dem Katalog steht, den er gerade gelesen hat, bindet jeden Wert, mit dem die Prüfung vergleicht, und sendet pro Prüfung eine Zahl zurück, nie eine Zeile. Prüfungen vom Typ **Benutzerdefiniertes SQL** und **Fehlerhafte Zeilen** laufen nur, wo der Betreiber des Agents `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` setzt; anderswo sagen sie das, und jede andere Prüfung läuft.
+
+Der Agent liest den Katalog mit `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` oder dem Login des Collectors und führt Prüfungen mit `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` oder dem Login des Katalogs aus: Geben Sie jedem nur, was die Tabs unten dafür auflisten. Die README des Agents listet jede Variable auf.
 
 ## Ein schreibgeschütztes Login, je Engine
 
@@ -134,6 +143,22 @@ db.createUser({
 ```
 
 MongoDB wird über seinen eigenen Treiber gelesen: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` oder `mongodb://` mit den Hosts eines Replica Sets. Eine Datenbank im Pfad ist die einzige, die überwacht wird; ohne eine wird jede Datenbank überwacht, die der Login lesen darf, und `{ role: "read", db: "orders" }` anstelle von `readAnyDatabase` beschränkt ihn auf eine. Dokumente, Größe und Schreibvorgänge jeder Collection kommen aus `$collStats`, und wann sie zuletzt ein Dokument aufgenommen hat, aus ihrer neuesten `_id`. Ihre Felder kommen aus dem JSON-Schema ihres Validators oder sonst aus den Namen und Typen der Felder ihrer 100 neuesten Dokumente, in der Datenbank ermittelt, sodass kein Wert sie verlässt. Dokumente werden auf einem Secondary gelesen, wo es einen gibt, und eine benutzerdefinierte Prüfung ist eine Aggregations-Pipeline als JSON.
+@tab Microsoft Dataverse
+OneUptime meldet sich bei der Umgebung als App an. Registrieren Sie eine in Microsoft Entra ID und geben Sie ihr ein Client-Secret. Fügen Sie sie dann der Umgebung als Anwendungsbenutzer hinzu: Öffnen Sie im Power Platform admin center die Umgebung und dann **Settings** > **Users + permissions** > **Application users** > **New app user**. Geben Sie ihr eine Sicherheitsrolle, die die Tabellen lesen darf, die Sie überwachen.
+
+Verbinden Sie sich mit JSON:
+
+```json
+{ "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47", "clientId": "11111111-2222-3333-4444-555555555555", "clientSecret": "..." }
+```
+
+Oder mit einer Dataverse-Verbindungszeichenfolge, wie die SDKs von Dataverse sie erwarten: `AuthType=ClientSecret;Url=https://contoso.crm.dynamics.com;ClientId=...;ClientSecret=...`. Lassen Sie den Mandanten weg, und die Umgebung sagt, in welchem sie liegt.
+
+Eine Umgebung enthält Hunderte eigener Tabellen, daher werden nur diese überwacht: die zentralen Geschäftstabellen (`account`, `contact`, `lead`, `opportunity`, `quote`, `salesorder`, `invoice`, `product`, `incident`, `email`, `phonecall`, `appointment`, `task` und `annotation`) und Ihre eigenen benutzerdefinierten Tabellen. Die Tabellen der Microsoft-Apps, deren Namen mit `msdyn_`, `adx_` oder einem anderen `ms`-Präfix beginnen, werden ausgelassen. Nennen Sie jede andere Tabelle mit ihrem logischen Namen, um auch sie zu überwachen: `"tables": ["msdyn_workorder", "systemuser"]`.
+
+Alle fünf Minuten liefert die Web API die Definition jeder Tabelle, ihre Zeilen und den neuesten Wert von `modifiedon`, also wann sie sich zuletzt geändert hat. Die Zeilen stammen aus der Zählung, die Dataverse einmal pro Tag vornimmt, und hinken daher bis zu einem Tag hinterher. Die Spalten werden einmal pro Stunde gelesen. Jede Erfassung stellt zwei Anfragen und eine weitere pro überwachte Tabelle, angerechnet auf das Limit der App von 6.000 Anfragen in fünf Minuten. Eine Anfrage, die bei Dataverse kurzzeitig fehlschlägt oder für die Dataverse um ein paar Sekunden Wartezeit bittet, wird erneut gesendet, höchstens zweimal; bittet Dataverse um eine längere Wartezeit, warten die übrigen Lesevorgänge auf die nächste Erfassung. Eine Tabelle, die Dataverse nicht lesen kann, wird einzeln ausgelassen, mit dem Fehlercode und der Fehlermeldung von Dataverse selbst, und bis zu ihrem nächsten Versuch übersprungen: nach einer Stunde, dann nach zwei Stunden, dann nach vier, bis zu einem Tag. Die Seite der Datenbank listet die übersprungenen Tabellen unter **Übersprungene Tabellen** auf. **Jetzt erfassen** fragt sie alle sofort erneut ab, ebenso eine Änderung an den Tabellen der Umgebung oder an der App, die sie liest. Schließen Sie eine Tabelle aus, damit sie nicht mehr gelesen wird.
+
+Prüfungen laufen als schreibgeschütztes SQL auf dem TDS-Endpunkt der Umgebung, auf Port 1433 oder 5558, angemeldet als dieselbe App. Der Endpunkt ist eingeschaltet, es sei denn, ein Administrator hat ihn ausgeschaltet. Wo dafür die Zugriffssteuerung auf Benutzerebene eingeschaltet ist, braucht die Rolle der App die Berechtigung **Allow user to access TDS endpoint**. Sein SQL kennt keine regulären Ausdrücke, kein `WITH` und keine Stichproben, sodass eine Prüfung dort jede Zeile liest.
 :::
 
 ## Was gelesen wird, und wie oft
@@ -144,7 +169,19 @@ MongoDB wird über seinen eigenen Treiber gelesen: `mongodb+srv://oneuptime_read
 | Prüfungen | Alle 15 Minuten, stündlich, alle 6 Stunden oder täglich, wie jede es angibt |
 | Lineage und letzte Lesezugriffe aus dem Abfrageverlauf | Einmal pro Stunde, zurück bis zum letzten Lesen |
 
-Jede Anweisung läuft schreibgeschützt, mit einem Timeout für Anweisungen und Sperren, wo die Engine sie kennt. Die Verbindungszeichenfolge wird nie protokolliert und aus jeder Fehlermeldung entfernt. Eine Statistik, die das Login nicht lesen darf, wird mit einem Hinweis an der Datenbank ausgelassen, nie mit einer fehlgeschlagenen Erfassung. Verbindungen zu privaten Adressen werden bei OneUptime Cloud abgelehnt: Verwenden Sie eine Sonde.
+Jede Anweisung läuft schreibgeschützt, mit einem Timeout für Anweisungen und Sperren, wo die Engine sie kennt. Eine Anfrage, die Snowflake, Databricks, BigQuery, Athena, ClickHouse oder Dataverse kurzzeitig abweist oder die dort kurzzeitig fehlschlägt, mit einem 429, einem 503 oder der eigenen Antwort des Dienstes, dass er ausgelastet ist, wird erneut gesendet, höchstens zweimal und mit höchstens einer Minute Wartezeit pro Erfassung, und nie so, dass eine Anweisung zweimal laufen könnte. Die Verbindungszeichenfolge wird nie protokolliert und aus jeder Fehlermeldung entfernt. Eine Statistik, die das Login nicht lesen darf, wird mit einem Hinweis an der Datenbank ausgelassen, nie mit einer fehlgeschlagenen Erfassung. Verbindungen zu privaten Adressen werden bei OneUptime Cloud abgelehnt: Verwenden Sie eine Sonde.
+
+## Eine Datenbank verwalten
+
+Jede Datenbank hat eine Seite **Einstellungen**: Wählen Sie **Einstellungen** in ihrer Zeile unter **Datenbanken** oder in ihrem Menü.
+
+- **Details bearbeiten** benennt sie um. Datensicherheit zeigt denselben Namen.
+- **Verbindung ändern** gibt ihr ein neues Login, eine andere Sonde oder einen Database Agent. Eine gespeicherte Verbindungszeichenfolge wird nie wieder angezeigt: Lassen Sie das Feld leer, um sie zu behalten. Wechselt eine Datenbank zu einem Database Agent, wird ihre gespeicherte Verbindungszeichenfolge gelöscht, es sei denn, Datensicherheit entnimmt damit Stichproben des Inhalts der Datenbank.
+- **Überwachung beenden** in ihrer **Übersicht** liest sie eine Weile nicht mehr und behält ihre Tabellen und deren Verlauf. **Wieder überwachen** startet erneut.
+- **Aus Data Observability entfernen** liest sie nicht mehr und verwirft ihre Tabellen, deren Prüfungen und deren Verlauf. Datensicherheit behält die Datenbank, ihre Verbindung und das, was ihre Scans gefunden haben, und sie wird wieder unter **Datenbanken, die Sie verbinden könnten** angeboten.
+- **Datenbank löschen** löscht sie aus OneUptime, mitsamt dem, was Data Observability und Datensicherheit von ihr speichern. Die Bestätigung listet vorher auf, was dabei wegfällt.
+
+Eine Datenbank hier ist zugleich ein Datenspeicher von Datensicherheit. Solange Datensicherheit sich auf sie stützt (sie hat die Datenbank gefunden, jemand hat sie dort hinzugefügt, oder sie enthält Befunde, Probleme, Scans, Eigentümer oder einen Eintrag im Verarbeitungsverzeichnis zu ihr), kann sie nur löschen, wer Datenspeicher von Datensicherheit löschen darf, und die Verbindung, mit der Datensicherheit Stichproben des Inhalts entnimmt, kann nur ändern, wer sie bearbeiten darf. Die Einstellungen sagen das an der jeweiligen Schaltfläche. Monitore, die eine Datenbank überwachen, bleiben erhalten, wenn sie entfernt wird: Löschen Sie sie unter **Monitore**.
 
 ## Lesereplikate
 
@@ -158,10 +195,14 @@ Jeder Pfad erscheint dann unter **Tabellen**: Sein neuestes Objekt ist seine let
 
 ## Fehlerbehebung
 
-- **Die Datenbank zeigt den Status Fehlgeschlagen.** Ihre Meldung sagt, warum: ein Host, den OneUptime nicht erreicht, ein abgelehntes Login, ein TLS-Modus, den der Server nicht akzeptiert. Verbinden Sie eine Datenbank innerhalb Ihres Netzwerks über eine Sonde.
+- **Die Datenbank zeigt den Status Datenbank-Agent nicht bereit.** Der Agent kann sie gerade nicht lesen, und die Seite der Datenbank sagt, warum: An ihrem Server ist kein Database Agent verbunden, oder der Agent ist für Data Observability ausgeschaltet (`ONEUPTIME_DATA_OBSERVABILITY=true` schaltet ihn ein), hat sich nicht gemeldet, ist zu alt (führen Sie sein `install.sh` erneut aus) oder läuft an einem Server, der weder PostgreSQL noch MySQL ist.
+- **Die Datenbank zeigt den Status Fehlgeschlagen.** Ihre Meldung sagt, warum: ein Host, den OneUptime nicht erreicht, ein abgelehntes Login, ein TLS-Modus, den der Server nicht akzeptiert. Verbinden Sie eine Datenbank innerhalb Ihres Netzwerks über eine Sonde. Bei Snowflake, Databricks, BigQuery, Athena, ClickHouse und Dataverse nennt die Meldung, was gerade gelesen wurde, den Fehlercode und die Fehlermeldung des Dienstes selbst sowie die Anfrage- oder Abfrage-ID, die sein Support zurückverfolgen kann, sofern er eine angibt. **Jetzt erfassen** versucht es sofort erneut, und die Seite zeigt, wie es gelaufen ist.
 - **Tabellen zeigen keine letzte Änderung.** Das Login kann die Statistiken der Engine nicht lesen: Gewähren Sie, was der Tab Ihrer Engine auflistet, oder warten Sie, bis sich die Zeilen einer Tabelle zweimal geändert haben.
 - **Eine Tabelle fehlt.** Sie liegt in einem Schema, das das Login nicht nutzen kann, oder sie ist an der Datenbank ausgeschlossen. Gewähren Sie `USAGE` auf ihr Schema oder entfernen Sie den Ausschluss.
 - **Eine MySQL-Tabelle hat keine Spalten.** Das Login braucht `REFERENCES`, wie oben: Es zeigt die Spalten einer Tabelle, ohne irgendeinen Lesezugriff auf ihre Zeilen zu geben.
+- **Eine Dataverse-Umgebung sagt, dass sie die App abgelehnt hat.** Fügen Sie die App der Umgebung als Anwendungsbenutzer hinzu, mit einer Sicherheitsrolle, die die Tabellen lesen darf, wie im Tab Microsoft Dataverse beschrieben.
+- **Eine Dataverse-Tabelle wird übersprungen.** Dataverse konnte sie nicht lesen, und **Übersprungene Tabellen** auf der Seite der Datenbank sagt mit den eigenen Worten von Dataverse, warum. Wenn die Sicherheitsrolle der App die Tabelle nicht lesen darf, geben Sie ihr Lesezugriff darauf und wählen Sie dann **Jetzt erfassen**: Jede übersprungene Tabelle wird sofort erneut abgefragt.
+- **Eine Dataverse-Tabelle fehlt.** Überwacht werden nur die zentralen Geschäftstabellen und Ihre eigenen benutzerdefinierten Tabellen. Nennen Sie sie in `tables`, mit ihrem logischen Namen.
 
 ## Nächste Schritte
 

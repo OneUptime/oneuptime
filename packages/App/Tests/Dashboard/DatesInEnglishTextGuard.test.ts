@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#numbers-dates-and-plurals
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -45,9 +46,13 @@ const DISPLAY_HELPERS: ReadonlySet<string> = new Set<string>([
   // A list's cell: "Oct 22, 7:25 AM", "22. Okt., 07:25" (TableDate).
   "getDateAsCompactLocalString",
   "getDateAsLocalDayMonthString",
+  // A day of a year-long chart axis: "12 Nov 2025", "12. Nov. 2025".
+  "getDateAsLocalDayMonthYearString",
   "getDateAsLocalDayMonthHourString",
   "getDateAsLocalDayMonthTimeString",
   "getDateAsLocalMonthYearString",
+  // A year alone, on a yearly chart axis: "2026", "۲۰۲۶", "2026年" (#7204).
+  "getDateAsLocalYearString",
   "getDateAsFormattedStringInTimezone",
   "getDateAsCustomFormattedStringInTimezone",
   "getDateAsFormattedArrayInMultipleTimezones",
@@ -69,6 +74,14 @@ const DISPLAY_HELPERS: ReadonlySet<string> = new Set<string>([
   "getLocalTimeString",
   "getLocalHourAndMinuteFromDate",
   "getHourAndMinuteInTimezoneString",
+  // A time in a schedule's zone, and a clock of the day: "17.00" in Danish.
+  "getTimeStringInTimezone",
+  "getClockTimeString",
+  // A day's name standing alone: "Lun" over a Spanish column (#7660).
+  "getDayOfWeekName",
+  // A run of days, and a window's two ends (#7281, #7721).
+  "getDayRangeInTimezoneString",
+  "getLocalDateTimeRangeEnds",
 ]);
 
 // Helpers of their own the Dashboard writes the same words with.

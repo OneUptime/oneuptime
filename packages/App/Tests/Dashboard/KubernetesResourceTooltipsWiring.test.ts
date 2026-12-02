@@ -175,6 +175,10 @@ const DETAIL_FIELDS: Record<
   NodeDetail: [
     ['"CPU (Capacity / Allocatable)"', "nodeCpuCapacity"],
     ['"Memory (Capacity / Allocatable)"', "nodeMemoryCapacity"],
+    [
+      '"Ephemeral Storage (Capacity / Allocatable)"',
+      "nodeEphemeralStorageCapacity",
+    ],
     ['"Pods (Capacity)"', "nodePodCapacity"],
   ],
   PodDetail: [['"Restarts"', "podRestarts"]],
@@ -365,17 +369,19 @@ describe("NodeDetail: the Network Throughput chart header", () => {
   );
 
   test("the header carries an (i) with the throughput text", () => {
+    // The (i) after the header's last word (WordsWithInfoTooltip, #8044).
     expect(code).toContain(
       compact(
-        'import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";',
+        'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";',
       ),
     );
     expect(extraCharts).toContain(
       compact(
-        `<span>{translator.translateText("Network Throughput")}</span>
-         <InfoTooltip
+        `<WordsWithInfoTooltip
+           className="min-w-0"
+           text={translator.translateText("Network Throughput") || "Network Throughput"}
            label="Network Throughput"
-           text={ ${REC}.nodeNetworkThroughput }
+           description={ ${REC}.nodeNetworkThroughput }
          />`,
       ),
     );
@@ -414,10 +420,32 @@ interface ListPage {
   columns: Array<[string, KubernetesResourceMetric]>;
   // Rows carry pod sums from the aggregate endpoints.
   sumsPods: boolean;
+  /*
+   * The texts of the table's own Used and Free columns, for a list of claims
+   * or volumes (storageUsageColumns, #9539).
+   */
+  storage?: [KubernetesResourceMetric, KubernetesResourceMetric] | undefined;
+  /*
+   * A list of nodes' disk columns (#9645): Disk, Disk Free, Disk Capacity
+   * and the image disk's, after CPU and Memory.
+   */
+  disk?:
+    | [
+        KubernetesResourceMetric,
+        KubernetesResourceMetric,
+        KubernetesResourceMetric,
+        KubernetesResourceMetric,
+      ]
+    | undefined;
 }
 
 const LIST_PAGES: Record<string, ListPage> = {
-  Nodes: { builtIn: ["nodeCpu", "nodeMemory"], columns: [], sumsPods: false },
+  Nodes: {
+    builtIn: ["nodeCpu", "nodeMemory"],
+    columns: [],
+    sumsPods: false,
+    disk: ["nodeDiskUsed", "nodeDiskFree", "nodeDiskCapacity", "nodeImageDisk"],
+  },
   Pods: {
     builtIn: ["podCpu", "podMemory"],
     columns: [
@@ -473,11 +501,13 @@ const LIST_PAGES: Record<string, ListPage> = {
     builtIn: null,
     columns: [["Capacity", "pvcCapacity"]],
     sumsPods: false,
+    storage: ["pvcUsed", "pvcFree"],
   },
   PersistentVolumes: {
     builtIn: null,
     columns: [["Capacity", "pvCapacity"]],
     sumsPods: false,
+    storage: ["pvUsed", "pvFree"],
   },
 };
 
@@ -616,9 +646,60 @@ describe("list pages: custom metric columns carry their tooltip", () => {
             return column[1];
           },
         ),
+        ...(list.storage || []),
+        ...(list.disk || []),
       ];
 
       expect(referencedKeys(code).sort()).toEqual(expected.sort());
+    },
+  );
+
+  test("Nodes hands the table its disk texts, its disk after its CPU and memory", () => {
+    const code: string = readCode(`${PAGES}/Nodes.tsx`);
+    const [used, free, capacity, image] = LIST_PAGES["Nodes"]!.disk!;
+
+    expect(code).toContain(
+      compact(
+        `storageUsageColumns={{
+          usedTitle: translationKey("Disk"),
+          freeTitle: translationKey("Disk Free"),
+          usedDescription: ${REC}.${used},
+          freeDescription: ${REC}.${free},
+          capacity: {
+            title: translationKey("Disk Capacity"),
+            description: ${REC}.${capacity},
+          },
+          secondary: {
+            title: translationKey("Image Disk"),
+            description: ${REC}.${image},
+          },
+          isAfterResourceMetrics: true,
+        }}`,
+      ),
+    );
+  });
+
+  test.each(
+    Object.entries(LIST_PAGES).filter((entry: [string, ListPage]): boolean => {
+      return Boolean(entry[1].storage);
+    }),
+  )(
+    "%s hands the table its Used and Free texts",
+    (page: string, list: ListPage) => {
+      const code: string = readCode(`${PAGES}/${page}.tsx`);
+      const [used, free] = list.storage as [
+        KubernetesResourceMetric,
+        KubernetesResourceMetric,
+      ];
+
+      expect(code).toContain(
+        compact(
+          `storageUsageColumns={{
+            usedDescription: ${REC}.${used},
+            freeDescription: ${REC}.${free},
+          }}`,
+        ),
+      );
     },
   );
 
@@ -750,11 +831,18 @@ describe("the texts match the computations behind the lists", () => {
     expect(table).toContain(
       compact("const pct: number = Math.min(resource.memoryUtilization, 100);"),
     );
+    // In full, in the reader's digits (issue #7106).
     expect(table).toContain(
-      compact("{resource.memoryUtilization.toFixed(1)}%"),
+      compact(
+        "{formatReaderFigure(resource.memoryUtilization, { decimals: 1, isPercent: true })}",
+      ),
     );
     // A limit-based percentage is capped in the number too.
-    expect(table).toContain(compact("{Math.round(pct)}%"));
+    expect(table).toContain(
+      compact(
+        "{formatReaderFigure(Math.round(pct), { decimals: 0, isPercent: true })}",
+      ),
+    );
   });
 
   test("workload sums are keyed by namespace and name - the texts make no same-name caveat", () => {
@@ -937,13 +1025,15 @@ describe("KubernetesContainersTab: the container cards explain their numbers", (
   ] as Array<[string, KubernetesResourceMetric]>)(
     "the %s header has an (i) with %s",
     (title: string, key: KubernetesResourceMetric) => {
+      // The (i) after the header's last word (WordsWithInfoTooltip, #8044).
       expect(code).toContain(
         compact(
-          `<span>{translator.translateText("${title}")}</span>
-           <InfoTooltip
+          `<WordsWithInfoTooltip
+             className="min-w-0"
+             text={translator.translateText("${title}") || "${title}"}
              label="${title}"
-             text={${REC}.${key}}
-             className="normal-case tracking-normal"
+             description={${REC}.${key}}
+             infoClassName="normal-case tracking-normal"
            />`,
         ),
       );
@@ -951,7 +1041,8 @@ describe("KubernetesContainersTab: the container cards explain their numbers", (
   );
 
   test("exactly two inline (i)s, and neither inside the expand buttons", () => {
-    expect(countOf(code, "<InfoTooltip")).toBe(2);
+    expect(countOf(code, "<WordsWithInfoTooltip")).toBe(2);
+    expect(countOf(code, "<InfoTooltip")).toBe(0);
 
     for (const toggle of [
       "setShowEnv(!showEnv);",

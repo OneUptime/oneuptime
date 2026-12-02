@@ -13,6 +13,13 @@ export interface ErrorContext {
   resource?: string | undefined;
   // Its subcommand: `create`.
   operation?: string | undefined;
+  /*
+   * What to do next, from a command that knows better than the error's
+   * kind: a delete OneUptime refused for the choices it needs says which
+   * flags give them (Utils/DeleteChoiceFlags). It takes the place of the
+   * hint an error OneUptime refused with would otherwise have.
+   */
+  hint?: string | null | undefined;
 }
 
 /*
@@ -75,7 +82,11 @@ function authHint(message: string, status: number | null): string | null {
     return "Pass --api-key, set ONEUPTIME_API_KEY, or run `oneuptime login <api-key> <instance-url>`.";
   }
 
-  return `Copy the key again from ${KEYS_PAGE}, and check its Expires date there. Then run \`oneuptime login\` again, or set ONEUPTIME_API_KEY.`;
+  /*
+   * A key is stored as its hash and shown only once, when it is made or
+   * reset (#8902): the page says how it ends, never what it is.
+   */
+  return `Find the key in ${KEYS_PAGE} by how it ends, and check its Expires date there. A key is shown only once: if you no longer have it, reset it there. Then run \`oneuptime login\` again, or set ONEUPTIME_API_KEY.`;
 }
 
 function notFoundHint(context: ErrorContext): string {
@@ -161,7 +172,7 @@ export function describeError(
     line: message.includes("API error") ? message : `Error: ${message}`,
     message,
     status,
-    hint: generalHint(message, status, context),
+    hint: context.hint || generalHint(message, status, context),
   };
 }
 

@@ -108,6 +108,9 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
     default: () => {
       return new Map();
     },
+    useTelemetryEntityLookup: () => {
+      return { names: {}, notFound: new Set<string>() };
+    },
   };
 });
 
@@ -131,7 +134,7 @@ jest.mock(
       default: () => {
         return null;
       },
-      formatDurationMs: (ms: number) => {
+      formatDurationMsInLanguage: (ms: number) => {
         return `${ms} ms`;
       },
     };
@@ -331,9 +334,14 @@ function searchBox(): HTMLInputElement {
  */
 function sectionFor(title: string): HTMLElement {
   const header: HTMLElement | undefined = Array.from(
-    document.querySelectorAll<HTMLElement>("button[aria-expanded]"),
+    document.querySelectorAll<HTMLElement>(
+      "button[aria-expanded]:not([data-testid='defined-term'])",
+    ),
   ).find((button: HTMLElement): boolean => {
-    return (button.textContent || "").trim().startsWith(title);
+    // A title drawn as a defined term (Span Type) names its fold button.
+    return (button.getAttribute("aria-label") || button.textContent || "")
+      .trim()
+      .startsWith(title);
   });
   expect(header).toBeDefined();
   return header!.parentElement!.parentElement as HTMLElement;
@@ -350,6 +358,7 @@ async function search(text: string): Promise<void> {
 }
 
 beforeEach(() => {
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   getListMock.mockReset();
   analyticsGetListMock.mockReset();
@@ -423,6 +432,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
   window.history.replaceState({}, "", "/");
 });

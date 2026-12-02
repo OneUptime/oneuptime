@@ -31,7 +31,7 @@ La sonde ne rapporte que :
 
 | Valeur | Ce que c'est |
 |---|---|
-| **Row Count** | Le nombre de lignes renvoyées par la requête (borné par la limite Lignes max). |
+| **Nombre de lignes** | Le nombre de lignes renvoyées par la requête (borné par la limite Lignes max). |
 | **Valeur scalaire** | La première colonne de la première ligne. C'est la valeur naturelle d'une requête de type `SELECT COUNT(*)`. |
 | **Première ligne** | La première ligne sous forme de paires colonne/valeur, affichée dans le résumé de la vérification pour le contexte. |
 | **Durée d'exécution** | La durée de la vérification, en millisecondes — connexion comprise, pas seulement la requête. |
@@ -108,7 +108,7 @@ Pour un octroi plus restreint, donnez à l'utilisateur `SELECT` sur les seules t
 :::steps
 ### Commencer un nouveau moniteur
 
-Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **SQL Query** sous **Surveillance des bases de données**, ou tapez `query` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
+Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **Requête SQL** sous **Surveillance des bases de données**, ou tapez `query` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
 
 ### Saisir les informations de connexion
 
@@ -116,7 +116,7 @@ Choisissez le **Type de base de données** — le port passe à la valeur par d�
 
 ### Saisir la requête
 
-Tapez une seule instruction en lecture seule dans **SQL Query** (voir [Écrire la requête](#écrire-la-requête)).
+Tapez une seule instruction en lecture seule dans **Requête SQL** (voir [Écrire la requête](#écrire-la-requête)).
 
 ### La tester
 
@@ -142,7 +142,7 @@ Sélectionnez les **Sondes** qui atteignent la base de données et un **Interval
 | **Authentification** | Microsoft SQL Server uniquement : **Nom d'utilisateur et mot de passe**, par défaut, ou **Windows Integrated Authentication**, qui se connecte avec le compte qui exécute la sonde. Voir [Authentification Windows intégrée](#authentification-windows-intégrée). |
 | **Nom d'utilisateur** | Un utilisateur de base de données en lecture seule, à privilèges minimaux. |
 | **Mot de passe** | Le mot de passe de la base de données. Nous recommandons vivement de faire référence à un [secret de moniteur](/docs/monitor/monitor-secrets) avec `{{monitorSecrets.name}}` plutôt que de saisir le mot de passe en clair (voir [Utiliser un secret de moniteur pour le mot de passe](#utiliser-un-secret-de-moniteur-pour-le-mot-de-passe)). |
-| **SQL Query** | La requête en lecture seule à exécuter (voir [Écrire la requête](#écrire-la-requête)). |
+| **Requête SQL** | La requête en lecture seule à exécuter (voir [Écrire la requête](#écrire-la-requête)). |
 | **Use SSL/TLS** | Activez-le pour vous connecter en TLS. Une fois activé, vous pouvez désactiver **Verify server certificate** si la base de données utilise un certificat auto-signé. |
 
 ### Plus de champs
@@ -204,19 +204,19 @@ WHERE status = 'CANCELLED'
 :::
 
 > [!TIP]
-> Pour une requête de type `COUNT(*)`, le nombre est disponible à la fois comme **Row Count** (qui vaut `1`, puisqu'une ligne est renvoyée) et comme **Valeur scalaire** (le nombre lui-même, tiré de la première colonne). Pour alerter sur « combien », comparez à la **Valeur scalaire**.
+> Pour une requête de type `COUNT(*)`, le nombre est disponible à la fois comme **Nombre de lignes** (qui vaut `1`, puisqu'une ligne est renvoyée) et comme **Valeur scalaire** (le nombre lui-même, tiré de la première colonne). Pour alerter sur « combien », comparez à la **Valeur scalaire**.
 
 ## Utiliser un secret de moniteur pour le mot de passe
 
 Pour que le mot de passe de la base de données ne soit jamais stocké en clair sur le moniteur, créez un [secret de moniteur](/docs/monitor/monitor-secrets) et faites-y référence depuis le champ Mot de passe :
 
 :::steps
-1. Allez dans **Moniteurs → Paramètres → Secrets** et créez un secret de moniteur.
+1. Allez dans **Moniteurs → Paramètres → Secrets sortants des moniteurs** et créez un secret de moniteur.
 2. Nommez-le (par exemple `dbPassword`) et donnez à ce moniteur l'accès à ce secret.
 3. Dans le champ **Mot de passe** du moniteur, saisissez `{{monitorSecrets.dbPassword}}`.
 :::
 
-OneUptime résout le secret côté serveur avant de remettre la configuration à la sonde. OneUptime ne crée jamais ces secrets à votre place — y faire référence est votre choix. Les champs **Nom d'utilisateur**, **Hôte**, **Nom de la base de données** et **SQL Query** acceptent aussi les références à des secrets ; **Port** non.
+OneUptime résout le secret côté serveur avant de remettre la configuration à la sonde. OneUptime ne crée jamais ces secrets à votre place — y faire référence est votre choix. Les champs **Nom d'utilisateur**, **Hôte**, **Nom de la base de données** et **Requête SQL** acceptent aussi les références à des secrets ; **Port** non.
 
 ## Configurer les critères
 
@@ -224,16 +224,16 @@ Ajoutez des critères pour décider quand le moniteur est considéré comme en l
 
 | Type de filtre | Ce qu'il vérifie |
 |---|---|
-| **SQL Is Online** | Si la base de données était joignable et si la requête a réussi. |
-| **SQL Query Row Count** | Le nombre de lignes renvoyées. Comparez avec des opérateurs comme supérieur à, inférieur à ou égal à. |
-| **SQL Query Scalar Value** | La première colonne de la première ligne. Comparée comme un nombre quand la valeur saisie est un nombre, sinon comme une chaîne. C'est la vérification à utiliser pour les requêtes de type `COUNT(*)`. |
-| **SQL Query Execution Time (in ms)** | La durée de la requête. Utile pour repérer une base de données lente. |
-| **SQL Query Error** | Le message d'erreur de la requête. Alertez quand il est vide (ou non), ou quand il correspond à une chaîne précise. |
-| **JavaScript Expression** | Évaluer une expression JavaScript personnalisée sur `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` et `isOnline`. Voir [Expressions JavaScript](/docs/monitor/javascript-expression#moniteurs-de-requêtes-sql). |
+| **SQL en ligne** | Si la base de données était joignable et si la requête a réussi. |
+| **Nombre de lignes de la requête SQL** | Le nombre de lignes renvoyées. Comparez avec des opérateurs comme supérieur à, inférieur à ou égal à. |
+| **Valeur scalaire de la requête SQL** | La première colonne de la première ligne. Comparée comme un nombre quand la valeur saisie est un nombre, sinon comme une chaîne. C'est la vérification à utiliser pour les requêtes de type `COUNT(*)`. |
+| **Temps d'exécution de la requête SQL (en ms)** | La durée de la requête. Utile pour repérer une base de données lente. |
+| **Erreur de requête SQL** | Le message d'erreur de la requête. Alertez quand il est vide (ou non), ou quand il correspond à une chaîne précise. |
+| **Expression JavaScript** | Évaluer une expression JavaScript personnalisée sur `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` et `isOnline`. Voir [Expressions JavaScript](/docs/monitor/javascript-expression#moniteurs-de-requêtes-sql). |
 
-Les seuils numériques sont des nombres entiers : écrivez `10`, pas `10.5`. Les filtres SQL Query ne peuvent pas être évalués sur une période ; chaque vérification est indépendante.
+Les seuils numériques sont des nombres entiers : écrivez `10`, pas `10.5`. Les filtres Requête SQL ne peuvent pas être évalués sur une période ; chaque vérification est indépendante.
 
-Un nouveau moniteur de requête SQL commence avec deux critères : **SQL Is Online** est faux — le moniteur passe hors ligne et déclare un incident qui se résout de lui-même — et **SQL Is Online** est vrai, ce qui le marque en ligne. **Ajouter un critère** en ajoute un en bas de la liste ; faites-le glisser au-dessus du critère en ligne, car les critères sont vérifiés depuis le haut et le premier qui correspond décide.
+Un nouveau moniteur de requête SQL commence avec deux critères : **SQL en ligne** est faux — le moniteur passe hors ligne et déclare un incident qui se résout de lui-même — et **SQL en ligne** est vrai, ce qui le marque en ligne. **Ajouter un critère** en ajoute un en bas de la liste ; faites-le glisser au-dessus du critère en ligne, car les critères sont vérifiés depuis le haut et le premier qui correspond décide.
 
 ### Exemple : alerter quand les annulations s'envolent
 
@@ -250,7 +250,7 @@ Associez une politique d'astreinte au critère pour que les bonnes personnes soi
 
 - La requête s'exécute à chaque vérification, alors gardez-la peu coûteuse. Utilisez des index et des fenêtres de temps étroites, et comptez sur le délai d'instruction comme filet de sécurité.
 - Seuls le nombre de lignes, la première cellule (scalaire) et la première ligne sont rapportés — concevez votre requête pour que la valeur sur laquelle vous voulez alerter soit dans la première colonne.
-- Si le résultat est tronqué parce qu'il dépassait Lignes max, le résumé de la vérification affiche **Rows Truncated** : "Yes (result capped)". N'augmentez Lignes max qu'en cas de besoin ; des jeux de résultats plus grands coûtent plus de mémoire sur la sonde.
+- Si le résultat est tronqué parce qu'il dépassait Lignes max, le résumé de la vérification affiche **Lignes tronquées** : "Oui (résultat plafonné)". N'augmentez Lignes max qu'en cas de besoin ; des jeux de résultats plus grands coûtent plus de mémoire sur la sonde.
 - Les écritures et le DDL sont toujours rejetés. Si vous devez tester un chemin d'écriture, ce n'est pas le rôle de ce moniteur.
 - Préférez un secret de moniteur à un mot de passe en clair pour que l'identifiant reste chiffré au repos.
 - Une vérification dont la requête échoue est retentée une seconde plus tard, jusqu'à trois fois de plus, avant de rapporter l'erreur, pour qu'une brève coupure de connexion ne mette pas le moniteur hors ligne. Sur une sonde auto-hébergée, `PROBE_MONITOR_RETRY_LIMIT` définit le nombre de tentatives.

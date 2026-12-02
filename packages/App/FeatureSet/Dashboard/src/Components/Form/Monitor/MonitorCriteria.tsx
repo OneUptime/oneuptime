@@ -45,6 +45,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { SnmpTableDefinition } from "Common/Types/Monitor/SnmpMonitor/SnmpTable";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 export interface ComponentProps {
   value: MonitorCriteria | undefined;
@@ -52,8 +53,6 @@ export interface ComponentProps {
   monitorStatusDropdownOptions: Array<DropdownOption>;
   incidentSeverityDropdownOptions: Array<DropdownOption>;
   alertSeverityDropdownOptions: Array<DropdownOption>;
-  onCallPolicyDropdownOptions: Array<DropdownOption>;
-  labelDropdownOptions: Array<DropdownOption>;
   userDropdownOptions: Array<DropdownOption>;
   incidentRoleOptions?: Array<IncidentRoleOption> | undefined;
   monitorType: MonitorType;
@@ -77,6 +76,11 @@ export interface ComponentProps {
   networkDeviceTableCatalogue?:
     | Array<NetworkDeviceTableCatalogueEntry>
     | undefined;
+  /*
+   * The device's vendor template, so "Add Recommended Alerts" adds the
+   * alerts only its platform has (a SAN switch's Fibre Channel ones).
+   */
+  networkDeviceVendorTemplateId?: string | undefined;
   isNetworkDeviceCatalogueLoaded?: boolean | undefined;
   /*
    * The project's offline (worst, non-operational) monitor status.
@@ -85,6 +89,13 @@ export interface ComponentProps {
    * instead of "change status to <nothing>".
    */
   offlineMonitorStatusId?: ObjectID | undefined;
+  /*
+   * The status of a device that is up - the monitor's default status. The
+   * pack's "SNMP walk failing" moves the monitor to it, so a device back
+   * from one unreachable poll with SNMP still failing is not left at the
+   * offline status (issue #11071).
+   */
+  upMonitorStatusId?: ObjectID | undefined;
   /*
    * Start each criteria folded to its one-line header (name, what it checks,
    * what it does), not open across a screen of filters and actions. Create
@@ -224,7 +235,7 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
     }
 
     if (actions.length > 0) {
-      parts.push(actions.join(", "));
+      parts.push(joinList(actions));
     }
 
     return parts.join(" | ");
@@ -388,16 +399,31 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
                                       )}
                                     </div>
                                   </div>
+                                  {/*
+                                   * Where the criteria sits in the order, in
+                                   * the reader's words and digits ("1 von
+                                   * 2", "۱ از ۲"), and in the grey of the
+                                   * summary beside the name: the English
+                                   * "1 of 2" read "of 2 1" on a Persian page,
+                                   * and its lighter grey was 2.4:1 on the
+                                   * header's ground.
+                                   */}
                                   <div className="flex items-center ml-2">
-                                    <span className="text-xs text-gray-400 mr-2">
+                                    <span
+                                      className="text-xs text-gray-500 mr-2"
+                                      data-testid="monitor-criteria-position"
+                                    >
                                       {translator.translateTemplate(
                                         "{{position}} of {{total}}",
                                         {
-                                          position: index + 1,
-                                          total:
+                                          position: translator.formatNumber(
+                                            index + 1,
+                                          ),
+                                          total: translator.formatNumber(
                                             monitorCriteria.data
                                               ?.monitorCriteriaInstanceArray
                                               .length || 0,
+                                          ),
                                         },
                                       )}
                                     </span>
@@ -465,12 +491,6 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
                                     alertSeverityDropdownOptions={
                                       props.alertSeverityDropdownOptions
                                     }
-                                    onCallPolicyDropdownOptions={
-                                      props.onCallPolicyDropdownOptions
-                                    }
-                                    labelDropdownOptions={
-                                      props.labelDropdownOptions
-                                    }
                                     userDropdownOptions={
                                       props.userDropdownOptions
                                     }
@@ -478,6 +498,7 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
                                       props.incidentRoleOptions
                                     }
                                     value={i}
+                                    isFirstCriteria={index === 0}
                                     onDelete={() => {
                                       if (
                                         monitorCriteria.data
@@ -570,8 +591,7 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
           }}
         </Droppable>
       </DragDropContext>
-      {/* md:-ml-3 takes back the Button's own md:ml-3. */}
-      <div className="mt-4 md:-ml-3 flex">
+      <div className="mt-4 flex">
         <Button
           title="Add Criteria"
           buttonSize={ButtonSize.Small}
@@ -630,6 +650,8 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
                 ...(monitorCriteria.data?.monitorCriteriaInstanceArray || []),
                 ...NetworkDeviceAlertPackUtil.buildCriteriaInstances({
                   downMonitorStatusId: props.offlineMonitorStatusId,
+                  upMonitorStatusId: props.upMonitorStatusId,
+                  vendorTemplateId: props.networkDeviceVendorTemplateId,
                   tables: (props.networkDeviceTableCatalogue || []).map(
                     (
                       entry: NetworkDeviceTableCatalogueEntry,

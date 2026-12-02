@@ -1,4 +1,9 @@
 import { translationKey } from "../Translator";
+import {
+  CloudCommitmentSummary,
+  readCloudCommitmentSummary,
+} from "./CloudCommitments";
+import { CloudCostBasis, isCloudCostBasis } from "./CloudCostBasis";
 
 /*
  * WHAT A CLOUD ACCOUNT COSTS, AND HOW TO SPEND LESS.
@@ -9,8 +14,10 @@ import { translationKey } from "../Translator";
  * where the cloud says it, resource (CloudCost, a table of their own). It
  * reads the ways to spend less from each cloud's own recommender - AWS
  * Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender - as
- * CloudCostRecommendation rows. Costs are before credits and refunds: what
- * the resources cost, not what a promotion paid for.
+ * CloudCostRecommendation rows. Each cost is kept on three bases
+ * (CloudCostBasis): billed, before credits and refunds; amortized, its
+ * commitments spread over what they cover; and net, less credits, refunds
+ * and discounts.
  *
  * Shared by the server (the lanes that read them, the budgets that watch
  * them) and the Dashboard (the Cloud Overview, Costs and Savings, an
@@ -43,13 +50,18 @@ export const CLOUD_COST_DEFAULT_CURRENCY: string = "USD";
  *     command again gives it the permission;
  *   - not-set-up: the cloud has nothing to read until someone sets it up
  *     (Cost Explorer turned on, a billing export to BigQuery chosen);
- *   - failed: the cloud answered with an error; the next read tries again.
+ *   - failed: the cloud answered with an error; the next read tries again;
+ *   - queued: its first figures wait their turn - its cloud limits how fast
+ *     costs are read (Azure Cost Management, a tenant at a time) - and are
+ *     read at nextReadAt. An account that has figures keeps them, and stays
+ *     reading, while its next read waits.
  */
 export enum CloudCostState {
   Reading = "reading",
   NotAllowed = "not-allowed",
   NotSetUp = "not-set-up",
   Failed = "failed",
+  Queued = "queued",
 }
 
 /*
@@ -83,8 +95,198 @@ export interface CloudAccountCostSummary {
   topServices: Array<{ service: string; amount: number }>;
   // The newest day the cloud has reported a cost for, "2026-11-02".
   latestDay?: string | undefined;
+  /*
+   * The spend of its last 14 full days that ran far above its usual - a
+   * service's or the whole account's (CloudCostAnomaly), newest first: what
+   * a budget alerts on before the month adds it up.
+   */
+  anomalies?: Array<CloudCostAnomaly> | undefined;
+  /*
+   * The tags its costs carry, by what the costs that carry each one cost
+   * over the last 30 days, the most first (at most
+   * CLOUD_COST_SUMMARY_TAG_KEYS): what Costs offers to break the spend down
+   * by.
+   */
+  tagKeys?: Array<CloudCostTagKey> | undefined;
+  /*
+   * AWS, for a connection that reads costs per resource (its Costs per
+   * resource setting): whether Cost Explorer's resource-level data could be
+   * read, and why not. Absent where the cloud bills every resource by name
+   * anyway, or the setting is off.
+   */
+  resources?: CloudResourceCostsStatus | undefined;
+  /*
+   * Queued: when its costs are read, as an ISO time - its cloud's word for
+   * when it may be asked again, or the connection's next read, whichever is
+   * later.
+   */
+  nextReadAt?: string | undefined;
+  /*
+   * The same figures on the amortized and net bases (CloudCostBasis), from
+   * the same read: the figures above are billed. Absent from a summary
+   * written before the bases, until the account's costs are read again -
+   * its pages then show the billed figures in every basis.
+   */
+  bases?: CloudCostSummaryBases | undefined;
   // When the costs were last read.
   readAt: string;
+}
+
+/*
+ * An account's figures on one basis: what its summary says of the month,
+ * last month, the last 30 days and the services that cost the most, and
+ * its unusual days - a day that cost far more than usual on the billed
+ * basis (a commitment bought up front) may be an ordinary day amortized.
+ */
+export interface CloudCostBasisFigures {
+  monthToDate: number;
+  lastMonth: number;
+  monthFullDays: number;
+  lastMonthToDate: number;
+  projectedMonth: number;
+  last30Days: number;
+  topServices: Array<{ service: string; amount: number }>;
+  latestDay?: string | undefined;
+  anomalies?: Array<CloudCostAnomaly> | undefined;
+}
+
+// The amortized and net figures of a summary.
+export type CloudCostSummaryBases = Partial<
+  Record<CloudCostBasis.Amortized | CloudCostBasis.Net, CloudCostBasisFigures>
+>;
+
+// The figures a summary keeps for a basis, taken from a summary on it.
+export function toCloudCostBasisFigures(
+  summary: CloudAccountCostSummary,
+): CloudCostBasisFigures {
+  return {
+    monthToDate: summary.monthToDate,
+    lastMonth: summary.lastMonth,
+    monthFullDays: summary.monthFullDays,
+    lastMonthToDate: summary.lastMonthToDate,
+    projectedMonth: summary.projectedMonth,
+    last30Days: summary.last30Days,
+    topServices: summary.topServices,
+    ...(summary.latestDay ? { latestDay: summary.latestDay } : {}),
+    ...(summary.anomalies && summary.anomalies.length > 0
+      ? { anomalies: summary.anomalies }
+      : {}),
+  };
+}
+
+/*
+ * Whether a summary holds figures on a basis: billed always; amortized and
+ * net once its costs were read with them.
+ */
+export function hasCloudCostBasisFigures(
+  summary: CloudAccountCostSummary | null,
+  basis: CloudCostBasis,
+): boolean {
+  if (!summary) {
+    return false;
+  }
+
+  if (basis === CloudCostBasis.Billed) {
+    return true;
+  }
+
+  return Boolean(summary.bases?.[basis]);
+}
+
+/*
+ * A summary on one basis: its figures swapped for the basis's, where it
+ * holds them - the billed ones otherwise (a summary written before the
+ * bases), so a page and a budget always have figures to read. Everything
+ * else (its state, currency, tags) is the summary's own.
+ */
+export function getCloudAccountCostSummaryInBasis(
+  summary: CloudAccountCostSummary,
+  basis: CloudCostBasis,
+): CloudAccountCostSummary {
+  if (basis === CloudCostBasis.Billed) {
+    return summary;
+  }
+
+  const figures: CloudCostBasisFigures | undefined = summary.bases?.[basis];
+
+  if (!figures) {
+    return summary;
+  }
+
+  return {
+    ...summary,
+    monthToDate: figures.monthToDate,
+    lastMonth: figures.lastMonth,
+    monthFullDays: figures.monthFullDays,
+    lastMonthToDate: figures.lastMonthToDate,
+    projectedMonth: figures.projectedMonth,
+    last30Days: figures.last30Days,
+    topServices: figures.topServices,
+    latestDay: figures.latestDay || summary.latestDay,
+    anomalies: figures.anomalies,
+  };
+}
+
+// A tag the costs carry, and what the costs that carry it cost.
+export interface CloudCostTagKey {
+  key: string;
+  amount: number;
+}
+
+// Whether an account's resource-level costs could be read, and why not.
+export interface CloudResourceCostsStatus {
+  state: CloudCostState;
+  message?: string | undefined;
+}
+
+// At most this many tags are kept on an account's summary.
+export const CLOUD_COST_SUMMARY_TAG_KEYS: number = 25;
+
+/*
+ * A day that cost far more than usual: a service's, or - with no service -
+ * the whole account's, against the median of the 14 days before it.
+ */
+export interface CloudCostAnomaly {
+  // The day, "2026-11-03".
+  day: string;
+  // The service; empty for the account as a whole.
+  service: string;
+  // What the day cost, and what a day usually costs.
+  amount: number;
+  usual: number;
+}
+
+// A day as the costs keep it, as text: "2026-11-02".
+const CLOUD_COST_DAY: RegExp = /^\d{4}-\d{2}-\d{2}$/;
+
+// An anomaly as stored, read back: null when it is malformed.
+export function readCloudCostAnomaly(value: unknown): CloudCostAnomaly | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  const day: unknown = record["day"];
+  const amount: number = Number(record["amount"]);
+  const usual: number = Number(record["usual"]);
+
+  if (
+    typeof day !== "string" ||
+    !CLOUD_COST_DAY.test(day) ||
+    !Number.isFinite(amount) ||
+    !Number.isFinite(usual) ||
+    amount <= 0 ||
+    usual < 0
+  ) {
+    return null;
+  }
+
+  return {
+    day,
+    service: typeof record["service"] === "string" ? record["service"] : "",
+    amount,
+    usual,
+  };
 }
 
 // At most this many services are kept on an account's summary.
@@ -162,7 +364,16 @@ export function projectCloudMonthCost(data: {
   // Each day's total, "2026-11-02" -> amount.
   dailyTotals: Map<string, number>;
   now: Date;
-}): { monthToDate: number; projectedMonth: number; latestDay?: string } {
+}): {
+  monthToDate: number;
+  projectedMonth: number;
+  latestDay?: string;
+  /*
+   * The pace the days left were projected at: what a budget's later months
+   * are projected at too, where they have no forecast (CloudBudget).
+   */
+  dailyPace?: number;
+} {
   const monthStart: Date = startOfUtcMonth(data.now);
   const monthStartDay: string = toCloudCostDay(monthStart);
   const days: Array<string> = Array.from(data.dailyTotals.keys()).sort();
@@ -206,6 +417,7 @@ export function projectCloudMonthCost(data: {
     monthToDate,
     projectedMonth: monthToDate + pace * daysLeft,
     latestDay,
+    dailyPace: pace,
   };
 }
 
@@ -312,6 +524,101 @@ export function summarizeCloudAccountCosts(data: {
 }
 
 /*
+ * ---------------------------------------------------------------------------
+ * Tags
+ * ---------------------------------------------------------------------------
+ *
+ * A cost keeps the tags of what it is for (CloudCost.tags): a Google Cloud
+ * billing export's labels, else the tags OneUptime holds for the resource
+ * it is billed to. Costs breaks the spend down by any of them. A cost's
+ * tags are the ones it had when it was last read: a day read again after a
+ * resource is tagged takes the new tags.
+ */
+
+// The most tags a cost keeps, and how long a key and a value may be.
+export const CLOUD_COST_MAX_TAGS: number = 50;
+export const CLOUD_COST_TAG_KEY_MAX_LENGTH: number = 128;
+export const CLOUD_COST_TAG_VALUE_MAX_LENGTH: number = 256;
+
+/*
+ * A cost's tags as they are kept: keys and values as text, trimmed and cut
+ * to their lengths, empty keys left out, the keys in order (so one set of
+ * tags is always written the same way, and its costs are one series), and
+ * the first CLOUD_COST_MAX_TAGS of them.
+ */
+export function normalizeCloudCostTags(
+  tags: Record<string, unknown> | null | undefined,
+): Record<string, string> {
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) {
+    return {};
+  }
+
+  const entries: Array<[string, string]> = [];
+
+  for (const [rawKey, rawValue] of Object.entries(tags)) {
+    const key: string = String(rawKey)
+      .trim()
+      .slice(0, CLOUD_COST_TAG_KEY_MAX_LENGTH);
+
+    if (!key) {
+      continue;
+    }
+
+    const value: string =
+      rawValue === null || rawValue === undefined
+        ? ""
+        : String(rawValue).trim().slice(0, CLOUD_COST_TAG_VALUE_MAX_LENGTH);
+
+    entries.push([key, value]);
+  }
+
+  entries.sort((a: [string, string], b: [string, string]): number => {
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  });
+
+  const normalized: Record<string, string> = {};
+
+  for (const [key, value] of entries.slice(0, CLOUD_COST_MAX_TAGS)) {
+    normalized[key] = value;
+  }
+
+  return normalized;
+}
+
+// One set of tags as text, for telling two series apart: the same set is the same text.
+export function getCloudCostTagsKey(tags: Record<string, string>): string {
+  return JSON.stringify(Object.entries(normalizeCloudCostTags(tags)));
+}
+
+/*
+ * The tags the costs of a window carry, by what the costs that carry each
+ * cost, the most first - the first CLOUD_COST_SUMMARY_TAG_KEYS.
+ */
+export function summarizeCloudCostTagKeys(
+  points: Array<{ tags?: Record<string, string> | undefined; amount: number }>,
+): Array<CloudCostTagKey> {
+  const totals: Map<string, number> = new Map();
+
+  for (const point of points) {
+    for (const key of Object.keys(point.tags || {})) {
+      totals.set(key, (totals.get(key) || 0) + point.amount);
+    }
+  }
+
+  return Array.from(totals.entries())
+    .filter(([, amount]: [string, number]): boolean => {
+      return amount > 0;
+    })
+    .sort((a: [string, number], b: [string, number]): number => {
+      return b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+    })
+    .slice(0, CLOUD_COST_SUMMARY_TAG_KEYS)
+    .map(([key, amount]: [string, number]): CloudCostTagKey => {
+      return { key, amount: roundCost(amount) };
+    });
+}
+
+/*
  * How a resource's costs are kept apart, from its id in its cloud: an
  * Azure ARM id in lower case (Cost Management writes ids in lower case and
  * Resource Graph does not - ARM ids are not case sensitive), any other id
@@ -353,6 +660,37 @@ export function readCloudAccountCostSummary(
     return null;
   }
 
+  const bases: CloudCostSummaryBases | undefined = readCloudCostSummaryBases(
+    record["bases"],
+  );
+
+  return {
+    state: state as CloudCostState,
+    message:
+      typeof record["message"] === "string" && record["message"]
+        ? record["message"]
+        : undefined,
+    currency:
+      typeof record["currency"] === "string" && record["currency"]
+        ? record["currency"]
+        : CLOUD_COST_DEFAULT_CURRENCY,
+    ...readCloudCostBasisFigures(record),
+    tagKeys: readCloudCostTagKeys(record["tagKeys"]),
+    resources: readCloudResourceCostsStatus(record["resources"]),
+    nextReadAt:
+      typeof record["nextReadAt"] === "string" &&
+      Number.isFinite(Date.parse(record["nextReadAt"]))
+        ? record["nextReadAt"]
+        : undefined,
+    ...(bases ? { bases } : {}),
+    readAt: typeof record["readAt"] === "string" ? record["readAt"] : "",
+  };
+}
+
+// A summary's figures on one basis, read back from what was stored.
+function readCloudCostBasisFigures(
+  record: Record<string, unknown>,
+): CloudCostBasisFigures {
   const topServices: Array<{ service: string; amount: number }> = Array.isArray(
     record["topServices"],
   )
@@ -375,15 +713,6 @@ export function readCloudAccountCostSummary(
     : [];
 
   return {
-    state: state as CloudCostState,
-    message:
-      typeof record["message"] === "string" && record["message"]
-        ? record["message"]
-        : undefined,
-    currency:
-      typeof record["currency"] === "string" && record["currency"]
-        ? record["currency"]
-        : CLOUD_COST_DEFAULT_CURRENCY,
     monthToDate: readNumber(record["monthToDate"]),
     lastMonth: readNumber(record["lastMonth"]),
     monthFullDays: readNumber(record["monthFullDays"]),
@@ -395,7 +724,97 @@ export function readCloudAccountCostSummary(
       typeof record["latestDay"] === "string" && record["latestDay"]
         ? record["latestDay"]
         : undefined,
-    readAt: typeof record["readAt"] === "string" ? record["readAt"] : "",
+    anomalies: Array.isArray(record["anomalies"])
+      ? (record["anomalies"] as Array<unknown>)
+          .map(readCloudCostAnomaly)
+          .filter((anomaly: CloudCostAnomaly | null): boolean => {
+            return anomaly !== null;
+          })
+          .map((anomaly: CloudCostAnomaly | null): CloudCostAnomaly => {
+            return anomaly as CloudCostAnomaly;
+          })
+      : undefined,
+  };
+}
+
+/*
+ * A summary's amortized and net figures, read back: each well-formed one,
+ * or none - a summary written before the bases has none.
+ */
+function readCloudCostSummaryBases(
+  value: unknown,
+): CloudCostSummaryBases | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const bases: CloudCostSummaryBases = {};
+
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      !isCloudCostBasis(key) ||
+      key === CloudCostBasis.Billed ||
+      !entry ||
+      typeof entry !== "object" ||
+      Array.isArray(entry)
+    ) {
+      continue;
+    }
+
+    bases[key] = readCloudCostBasisFigures(entry as Record<string, unknown>);
+  }
+
+  return Object.keys(bases).length > 0 ? bases : undefined;
+}
+
+// A summary's tags, read back: the well-formed ones, as they were kept.
+function readCloudCostTagKeys(
+  value: unknown,
+): Array<CloudCostTagKey> | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const tagKeys: Array<CloudCostTagKey> = [];
+
+  for (const entry of value as Array<unknown>) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+
+    const record: Record<string, unknown> = entry as Record<string, unknown>;
+
+    if (typeof record["key"] !== "string" || !record["key"]) {
+      continue;
+    }
+
+    tagKeys.push({ key: record["key"], amount: readNumber(record["amount"]) });
+  }
+
+  return tagKeys;
+}
+
+function readCloudResourceCostsStatus(
+  value: unknown,
+): CloudResourceCostsStatus | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+
+  if (
+    !Object.values(CloudCostState).includes(record["state"] as CloudCostState)
+  ) {
+    return undefined;
+  }
+
+  return {
+    state: record["state"] as CloudCostState,
+    message:
+      typeof record["message"] === "string" && record["message"]
+        ? record["message"]
+        : undefined,
   };
 }
 
@@ -436,6 +855,29 @@ export interface CloudCostTotals {
   accountsNotAllowed: number;
   accountsNotSetUp: number;
   accountsFailed: number;
+  // Accounts whose first costs wait their turn: their cloud limits how fast they are read.
+  accountsQueued: number;
+}
+
+/*
+ * Several accounts' summaries as one on a basis: each account's figures on
+ * it (its billed ones until its costs are read with the bases).
+ */
+export function totalCloudCostsInBasis(
+  summaries: Array<CloudAccountCostSummary | null>,
+  basis: CloudCostBasis,
+): CloudCostTotals {
+  return totalCloudCosts(
+    summaries.map(
+      (
+        summary: CloudAccountCostSummary | null,
+      ): CloudAccountCostSummary | null => {
+        return summary
+          ? getCloudAccountCostSummaryInBasis(summary, basis)
+          : null;
+      },
+    ),
+  );
 }
 
 export function totalCloudCosts(
@@ -445,6 +887,7 @@ export function totalCloudCosts(
   let accountsNotAllowed: number = 0;
   let accountsNotSetUp: number = 0;
   let accountsFailed: number = 0;
+  let accountsQueued: number = 0;
 
   for (const summary of summaries) {
     if (!summary) {
@@ -457,6 +900,8 @@ export function totalCloudCosts(
       accountsNotAllowed++;
     } else if (summary.state === CloudCostState.NotSetUp) {
       accountsNotSetUp++;
+    } else if (summary.state === CloudCostState.Queued) {
+      accountsQueued++;
     } else {
       accountsFailed++;
     }
@@ -486,6 +931,7 @@ export function totalCloudCosts(
     accountsNotAllowed,
     accountsNotSetUp,
     accountsFailed,
+    accountsQueued,
   };
 
   for (const summary of read) {
@@ -637,6 +1083,12 @@ export interface CloudAccountSavingsSummary {
   // The same by what they ask: rightsize, stop or delete, commit...
   byKind: Partial<Record<CloudSavingKind, CloudSavingsKindTotal>>;
   currency: string;
+  /*
+   * How much of the spend its commitments cover and how much of them is
+   * used, over the last 30 full days (CloudCommitments) - read with the
+   * ways to spend less, once a day.
+   */
+  commitments?: CloudCommitmentSummary | undefined;
   // When they were last read.
   readAt: string;
 }
@@ -759,8 +1211,24 @@ export function readCloudAccountSavingsSummary(
       typeof record["currency"] === "string" && record["currency"]
         ? record["currency"]
         : CLOUD_COST_DEFAULT_CURRENCY,
+    commitments: readCommitments(record["commitments"]),
     readAt: typeof record["readAt"] === "string" ? record["readAt"] : "",
   };
+}
+
+// The commitments kept on a savings summary, read back: in one of the states.
+function readCommitments(value: unknown): CloudCommitmentSummary | undefined {
+  const summary: CloudCommitmentSummary | null =
+    readCloudCommitmentSummary(value);
+
+  if (
+    !summary ||
+    !Object.values(CloudCostState).includes(summary.state as CloudCostState)
+  ) {
+    return undefined;
+  }
+
+  return summary;
 }
 
 /*

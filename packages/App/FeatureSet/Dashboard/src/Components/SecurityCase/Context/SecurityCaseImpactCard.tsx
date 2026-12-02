@@ -1,4 +1,5 @@
 import AppLink from "../../AppLink/AppLink";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { formatNameList } from "../../AiAccess/AiAccessModes";
 import { formatTrafficBytes } from "../../NetworkTraffic/NetworkTrafficFormat";
 import {
@@ -93,17 +94,29 @@ import {
   summarizeImpact,
 } from "Common/Utils/SecurityCase/SecurityCaseImpactFacts";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import TableEmptyState, {
   TableEmptyStateKind,
 } from "Common/UI/Components/Table/TableEmptyState";
 import API from "Common/UI/Utils/API/API";
-import { Translator, composedValue } from "Common/UI/Utils/TranslateTemplate";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { useSentenceLanguage } from "Common/UI/Utils/SentenceLanguage";
+import {
+  DEFAULT_LANGUAGE,
+  Translator,
+  composedValue,
+  createTranslator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { getChangeTitleForReader } from "Common/Utils/Telemetry/CloudChangeTitle";
+import {
+  getChangeTitleDirection,
+  getChangeTitleForReader,
+} from "Common/Utils/Telemetry/CloudChangeTitle";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -111,6 +124,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import SecurityCaseEdgeSection from "./SecurityCaseEdgeSection";
 
 /*
  * A SECURITY CASE'S IMPACT, on its Overview: what the case puts at risk, as
@@ -137,6 +151,28 @@ export interface ComponentProps {
 
 // How many peers a record's row names before "+N more".
 const PEERS_SHOWN: number = 3;
+
+// What words a title inside a sentence still in English: no lookup, English throughout.
+const ENGLISH_SENTENCE_TRANSLATOR: Translator = createTranslator(
+  undefined,
+  DEFAULT_LANGUAGE,
+);
+
+/*
+ * The last change's version tag, "Version 2.3.1": its words in the page's
+ * font in every language and the version in monospace, as a record's ID
+ * line draws its label and its value. A monospace font draws no Persian or
+ * Japanese letter of its own, and the one it borrows set "نسخه" and
+ * "バージョン" apart from the sentence beside them (#6149's UI review).
+ *
+ * Kept whole: from its start to its version it moves to the next line as
+ * one piece, never "Version" at the end of a line and the version under
+ * it; a version longer than the whole line still breaks inside itself.
+ */
+export const IMPACT_VERSION_TAG_CLASS_NAME: string =
+  "inline-block max-w-full text-xs text-gray-500";
+
+export const IMPACT_VERSION_CLASS_NAME: string = "font-mono";
 
 const SECTION_HEADING_CLASS_NAME: string =
   "text-xs font-medium uppercase tracking-wide text-gray-500";
@@ -182,9 +218,13 @@ const Figure: FunctionComponent<{ text: string; icon: IconProp }> = (props: {
   icon: IconProp;
 }): ReactElement => {
   return (
-    <li className="inline-flex items-center gap-1.5 rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200">
-      <Icon icon={props.icon} className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-      <span>{props.text}</span>
+    <li className="flex max-w-full">
+      <Pill
+        text={props.text}
+        isUserContent={true}
+        tone={PillTone.Neutral}
+        icon={props.icon}
+      />
     </li>
   );
 };
@@ -345,6 +385,10 @@ const ImpactRecord: FunctionComponent<{
                           {monitor.stateName ? (
                             <Pill
                               text={monitor.stateName}
+                              isUserContent={isRecordNameAsWritten(
+                                StateListType.MonitorStatus,
+                                monitor.stateName,
+                              )}
                               color={
                                 monitor.stateColor
                                   ? new Color(monitor.stateColor)
@@ -415,6 +459,48 @@ const ImpactRecord: FunctionComponent<{
   );
 };
 
+/*
+ * The last change's title in the language of the sentence it is drawn in
+ * (TranslatedSentence's, the reader's once their language words it): a
+ * cloud change or a health event worded from its facts, any other change
+ * by the title it was stored with. Set apart, and laid out the way it
+ * reads: a title worded for the reader their way - a Persian health event
+ * right to left, though it starts with "AWS Health:" - and a title as
+ * written its own way (getChangeTitleDirection).
+ */
+const ImpactChangeTitle: FunctionComponent<{
+  change: NonNullable<SecurityCaseImpactRecordJson["lastChange"]>;
+}> = (props: {
+  change: NonNullable<SecurityCaseImpactRecordJson["lastChange"]>;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const sentenceLanguage: string | null = useSentenceLanguage();
+  // A sentence its language does not word yet is English, and so is its title.
+  const sentence: Translator =
+    sentenceLanguage !== null && sentenceLanguage !== translator.language
+      ? ENGLISH_SENTENCE_TRANSLATOR
+      : translator;
+
+  return (
+    <bdi
+      dir={getChangeTitleDirection({
+        facts: props.change.cloudChange,
+        health: props.change.cloudHealth,
+        translator: sentence,
+      })}
+      data-testid={SECURITY_CASE_CONTEXT_TEST_IDS.impactLastChangeTitle}
+    >
+      {getChangeTitleForReader({
+        title: props.change.title,
+        eventType: props.change.eventType,
+        facts: props.change.cloudChange,
+        health: props.change.cloudHealth,
+        translator: sentence,
+      })}
+    </bdi>
+  );
+};
+
 // Why OneUptime says the records are reachable from the internet: one line a piece.
 const EvidenceLine: FunctionComponent<{
   evidence: SecurityCaseExposureEvidenceJson;
@@ -435,23 +521,32 @@ const EvidenceLine: FunctionComponent<{
 
     return (
       <li>
-        {translator.translateTemplate(IMPACT_EVIDENCE[evidence.kind], {
-          address: evidence.address,
-          outcome,
-          time: evidence.time
-            ? OneUptimeDate.fromNow(new Date(evidence.time))
-            : "",
-        })}
+        {translator.translateTemplate(
+          IMPACT_EVIDENCE[evidence.kind],
+          {
+            address: evidence.address,
+            outcome,
+            time: evidence.time
+              ? OneUptimeDate.fromNow(new Date(evidence.time))
+              : "",
+          },
+          // An address in a Persian sentence keeps its dots and digits in place.
+          { setsValuesApart: true },
+        )}
       </li>
     );
   }
 
   return (
     <li>
-      {translator.translateTemplate(IMPACT_EVIDENCE[evidence.kind], {
-        name: evidence.recordName || "",
-        address: evidence.address,
-      })}
+      {translator.translateTemplate(
+        IMPACT_EVIDENCE[evidence.kind],
+        {
+          name: evidence.recordName || "",
+          address: evidence.address,
+        },
+        { setsValuesApart: true },
+      )}
     </li>
   );
 };
@@ -502,11 +597,12 @@ const SecurityCaseImpactCard: FunctionComponent<ComponentProps> = (
       </div>
     );
   } else if (!impact) {
-    body = <ComponentLoader />;
+    body = <DetailListSkeleton fields={4} />;
   } else if (
     impact.records.length === 0 &&
     impact.internet.evidence.length === 0 &&
-    !hasDataAtRisk(impact.dataAtRisk)
+    !hasDataAtRisk(impact.dataAtRisk) &&
+    !impact.edge?.addresses.length
   ) {
     body = (
       <div data-testid={SECURITY_CASE_CONTEXT_TEST_IDS.impactEmpty}>
@@ -630,6 +726,12 @@ const SecurityCaseImpactCard: FunctionComponent<ComponentProps> = (
           )}
         </ul>
 
+        {/*
+         * What the edge in front of the app did with the case's addresses,
+         * beside what reached the app: drawn only when an edge acted on one.
+         */}
+        <SecurityCaseEdgeSection edge={impact.edge} />
+
         <section>
           <h3 className={`mb-2 ${SECTION_HEADING_CLASS_NAME}`}>
             {translator.translateText(IMPACT_EXPOSURE_HEADING)}
@@ -666,26 +768,26 @@ const SecurityCaseImpactCard: FunctionComponent<ComponentProps> = (
                       {owners.teams.map(
                         (team: { id: string; name: string }): ReactElement => {
                           return (
-                            <span
+                            <Pill
                               key={`team-${team.id}`}
-                              className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700"
-                            >
-                              <Icon icon={IconProp.Team} className="h-3 w-3" />
-                              <bdi>{team.name}</bdi>
-                            </span>
+                              text={team.name}
+                              isUserContent={true}
+                              tone={PillTone.Info}
+                              icon={IconProp.Team}
+                            />
                           );
                         },
                       )}
                       {owners.users.map(
                         (user: { id: string; name: string }): ReactElement => {
                           return (
-                            <span
+                            <Pill
                               key={`user-${user.id}`}
-                              className="inline-flex items-center gap-1 rounded-md bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
-                            >
-                              <Icon icon={IconProp.User} className="h-3 w-3" />
-                              <bdi>{user.name}</bdi>
-                            </span>
+                              text={user.name}
+                              isUserContent={true}
+                              tone={PillTone.Neutral}
+                              icon={IconProp.User}
+                            />
                           );
                         },
                       )}
@@ -707,37 +809,52 @@ const SecurityCaseImpactCard: FunctionComponent<ComponentProps> = (
                 <FactRow label={IMPACT_LAST_CHANGE}>
                   {leading ? (
                     <span className="[overflow-wrap:anywhere]">
-                      {translator.translateTemplate(
-                        leading.change.isBeforeFirstDetection
-                          ? IMPACT_CHANGE_BEFORE
-                          : IMPACT_CHANGE_AFTER,
-                        {
-                          /*
-                           * A cloud change's title in the sentence's own
-                           * language, worded from its facts.
-                           */
-                          title: composedValue(
-                            (sentence: Translator): string => {
-                              return getChangeTitleForReader({
-                                title: leading.change.title,
-                                eventType: leading.change.eventType,
-                                facts: leading.change.cloudChange,
-                                translator: sentence,
-                              });
-                            },
-                          ),
-                          name: leading.record.name,
+                      {/*
+                       * One sentence in the reader's language, the change's
+                       * title and the record's name each set apart in it
+                       * (ImpactChangeTitle): a Latin name or a Persian
+                       * health title keeps its words in their order.
+                       */}
+                      <TranslatedSentence
+                        template={
+                          leading.change.isBeforeFirstDetection
+                            ? IMPACT_CHANGE_BEFORE
+                            : IMPACT_CHANGE_AFTER
+                        }
+                        values={{
                           time: OneUptimeDate.fromNow(
                             new Date(leading.change.time),
                           ),
-                        },
-                      )}
+                        }}
+                        slots={{
+                          title: <ImpactChangeTitle change={leading.change} />,
+                          name: <bdi>{leading.record.name}</bdi>,
+                        }}
+                      />
                       {leading.change.version ? (
-                        <span className="ml-1.5 font-mono text-xs text-gray-500">
-                          {translator.translateTemplate(IMPACT_VERSION, {
-                            version: leading.change.version,
-                          })}
-                        </span>
+                        <>
+                          {/*
+                           * A space of the sentence's own, so the line reads
+                           * and copies as "... detection Version 2.3.1".
+                           */}{" "}
+                          <span
+                            className={IMPACT_VERSION_TAG_CLASS_NAME}
+                            data-testid={
+                              SECURITY_CASE_CONTEXT_TEST_IDS.impactLastChangeVersion
+                            }
+                          >
+                            <TranslatedSentence
+                              template={IMPACT_VERSION}
+                              slots={{
+                                version: (
+                                  <bdi className={IMPACT_VERSION_CLASS_NAME}>
+                                    {leading.change.version}
+                                  </bdi>
+                                ),
+                              }}
+                            />
+                          </span>
+                        </>
                       ) : (
                         <></>
                       )}
@@ -837,6 +954,7 @@ const SecurityCaseImpactCard: FunctionComponent<ComponentProps> = (
                                   peer: peer.peerAddress,
                                   bytes: formatTrafficBytes(peer.bytes),
                                 },
+                                { setsValuesApart: true },
                               )}
                             </li>
                           );

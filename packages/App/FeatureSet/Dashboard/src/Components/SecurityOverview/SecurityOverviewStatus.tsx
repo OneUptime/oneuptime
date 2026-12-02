@@ -13,11 +13,21 @@ import {
   SecurityHeadlineAction,
   SecurityOverviewQueue,
   SecurityStatusTone,
+  getRecentSecurityRefusedTelemetry,
   getSecurityHeadline,
   translateSecurityOverviewText,
 } from "./SecurityOverviewStatusModel";
+import RefusedTelemetryLines from "../SecurityEvents/RefusedTelemetry/RefusedTelemetryLines";
+import { RefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 import { SETUP_TEST_FAILED_TITLE } from "./SecurityGettingStarted";
-import { SecuritySetupStatus } from "./SecuritySetupModel";
+import {
+  SecurityAddressScrubItem,
+  SecuritySetupStatus,
+  getSecurityAddressScrubItems,
+} from "./SecuritySetupModel";
+import { OPEN_SCRUB_RULES } from "../SecurityEvents/HiddenClientAddressCopy";
+import { HashInsteadButton } from "../Telemetry/HashInstead/HashInsteadNotice";
+import Navigation from "Common/UI/Utils/Navigation";
 import {
   SecuritySetupTestButton,
   SecuritySetupTestResultLine,
@@ -25,10 +35,12 @@ import {
   useSecuritySetupTest,
 } from "./SecuritySetupTest";
 import SecurityTurnOnProblems from "./SecurityTurnOnProblems";
+import SecurityRecommendedRules from "./SecurityRecommendedRules";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -107,10 +119,17 @@ const AttentionLink: FunctionComponent<{
           />
           {/* Pretty: a label that wraps never leaves "up" alone on its last line. */}
           <span className="min-w-0 text-pretty text-gray-700 group-hover:underline">
-            <span className="font-semibold tabular-nums text-gray-900">
-              {translator.formatNumber(props.item.count)}
-            </span>{" "}
-            {translator.translatePlural(props.item.label, props.item.count)}
+            <TranslatedSentence
+              template={props.item.label}
+              count={props.item.count}
+              slots={{
+                count: (
+                  <span className="font-semibold tabular-nums text-gray-900">
+                    {translator.formatNumber(props.item.count)}
+                  </span>
+                ),
+              }}
+            />
           </span>
           {/*
            * Forward in the reading direction: left in a right-to-left page,
@@ -125,6 +144,88 @@ const AttentionLink: FunctionComponent<{
     </li>
   );
 };
+
+export const SECURITY_ADDRESS_SCRUB_TEST_ID: string =
+  "security-address-scrub-rule";
+
+/*
+ * A scrub rule keeps Security Events from naming the address attacks came
+ * from (#10397): said once for the logs it reads and once for the traces,
+ * with the rule that does it, Hash Instead (#10396), which switches the
+ * rule to Hash - people still read a token, and Security Events names the
+ * address behind it - and a way to the rule - an exception to act on, at
+ * the card's foot where the pipeline's other lines are, on a project set up
+ * or not (Get started's steps say nothing of it). Switched, the card reads
+ * its figures again.
+ */
+const AddressScrubRow: FunctionComponent<{
+  item: SecurityAddressScrubItem;
+  onSwitched: () => void;
+}> = (props: {
+  item: SecurityAddressScrubItem;
+  onSwitched: () => void;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <div
+      data-testid={`${SECURITY_ADDRESS_SCRUB_TEST_ID}-${props.item.signal}`}
+      className="flex flex-col gap-3 border-t border-gray-200 px-4 py-4 sm:px-5 md:flex-row md:items-center md:justify-between"
+    >
+      <div className="flex min-w-0 items-start gap-2 text-sm">
+        <Icon
+          icon={IconProp.EyeSlash}
+          className="mt-0.5 h-4 w-4 flex-none text-amber-600"
+        />
+        <div className="min-w-0">
+          <p className="text-pretty text-gray-700">
+            {translator.translateText(props.item.sentence)}
+          </p>
+          {props.item.ruleName ? (
+            <p className="mt-0.5 text-gray-500">
+              <TranslatedSentence
+                template={props.item.ruleSentence}
+                slots={{
+                  rule: (
+                    <span className="font-medium text-gray-700 [overflow-wrap:anywhere]">
+                      {props.item.ruleName}
+                    </span>
+                  ),
+                }}
+              />
+            </p>
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-2 self-end md:self-auto">
+        <HashInsteadButton
+          rule={{
+            signal: props.item.signal,
+            ruleId: props.item.ruleId,
+            ruleName: props.item.ruleName,
+          }}
+          buttonStyle={ButtonStyleType.NORMAL}
+          onSwitched={props.onSwitched}
+          dataTestId={`${SECURITY_ADDRESS_SCRUB_TEST_ID}-${props.item.signal}-hash-instead`}
+        />
+        <Button
+          title={OPEN_SCRUB_RULES}
+          icon={IconProp.EyeSlash}
+          buttonStyle={ButtonStyleType.NORMAL}
+          dataTestId={`${SECURITY_ADDRESS_SCRUB_TEST_ID}-${props.item.signal}-open`}
+          onClick={() => {
+            Navigation.navigate(route(props.item.rulesPage));
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+export const SECURITY_REFUSED_TELEMETRY_TEST_ID: string =
+  "security-refused-telemetry";
 
 export interface ComponentProps {
   queue: SecurityOverviewQueue;
@@ -158,8 +259,11 @@ export interface ComponentProps {
  * picked up, that nothing is being watched for threats yet (with Set up Security),
  * or that all is quiet (with Send a test attack, for whoever wants to see a
  * case open). Under it, the pipeline: sources, detections, cases and
- * playbooks, each with its figure and how it is doing. A SIEM the events go
- * to is named at the card's foot.
+ * playbooks, each with its figure and how it is doing. Under that, a
+ * recommended rule OneUptime turned on itself, and the recommended rules
+ * the project does not have, each with what it catches and Turn On
+ * (SecurityRecommendedRules, #11037). A SIEM the events go to is named at
+ * the card's foot.
  *
  * The test attack's state lives here, not in the band's quiet branch: the
  * case it opens turns the band to Needs attention, and the line that links
@@ -177,6 +281,12 @@ const SecurityOverviewStatus: FunctionComponent<ComponentProps> = (
   });
   const tone: ToneClassNames = TONE_CLASS_NAMES[headline.tone];
   const titleId: string = `${SECURITY_OVERVIEW_STATUS_ID}-title`;
+  const addressScrubItems: Array<SecurityAddressScrubItem> = props.status
+    ? getSecurityAddressScrubItems(props.status)
+    : [];
+  // What a budget or a rate refused in the last day, what goes on first (#10431).
+  const refusedTelemetry: Array<RefusedTelemetry> =
+    getRecentSecurityRefusedTelemetry(props.status, props.now);
 
   return (
     <section
@@ -254,14 +364,14 @@ const SecurityOverviewStatus: FunctionComponent<ComponentProps> = (
            * up (Button's own); here they sit on the content's edge.
            */}
           {headline.action === SecurityHeadlineAction.TestAttack ? (
-            <div className="flex-shrink-0 self-end lg:self-auto [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+            <div className="flex-shrink-0 self-end lg:self-auto">
               <SecuritySetupTestButton test={test} />
             </div>
           ) : (
             <></>
           )}
           {headline.action === SecurityHeadlineAction.SetUp ? (
-            <div className="flex-shrink-0 self-end lg:self-auto [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+            <div className="flex-shrink-0 self-end lg:self-auto">
               <Button
                 title={SET_UP_SECURITY}
                 icon={IconProp.ShieldCheck}
@@ -320,7 +430,7 @@ const SecurityOverviewStatus: FunctionComponent<ComponentProps> = (
             />
             <span>{translator.translateText(STATUS_READ_FAILED)}</span>
           </div>
-          <div className="flex-shrink-0 self-end md:self-auto [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+          <div className="flex-shrink-0 self-end md:self-auto">
             <Button
               title="Try again"
               icon={IconProp.Refresh}
@@ -332,6 +442,48 @@ const SecurityOverviewStatus: FunctionComponent<ComponentProps> = (
             />
           </div>
         </div>
+      ) : (
+        <></>
+      )}
+
+      {addressScrubItems.map((item: SecurityAddressScrubItem): ReactElement => {
+        return (
+          <AddressScrubRow
+            key={item.signal}
+            item={item}
+            onSwitched={props.onChanged}
+          />
+        );
+      })}
+
+      {/*
+       * What an ingestion budget or rate refused of the logs and traces
+       * Security Events reads (#10431): whose budget, when, how much - an
+       * exception to act on, at the card's foot, set up or not.
+       */}
+      {refusedTelemetry.length > 0 ? (
+        <div className="border-t border-gray-200 px-4 py-4 sm:px-5">
+          <RefusedTelemetryLines
+            refusals={refusedTelemetry}
+            showsSource={true}
+            showsOpenBudgets={true}
+            dataTestId={SECURITY_REFUSED_TELEMETRY_TEST_ID}
+          />
+        </div>
+      ) : (
+        <></>
+      )}
+
+      {/*
+       * The recommended rules (#11037): one OneUptime turned on itself, and
+       * those the project does not have - what each catches, with Turn On -
+       * under the pipeline whose Detections cell counts them.
+       */}
+      {props.showPipeline && props.status ? (
+        <SecurityRecommendedRules
+          status={props.status}
+          onChanged={props.onChanged}
+        />
       ) : (
         <></>
       )}
@@ -449,7 +601,7 @@ export const SecurityOverviewFailed: FunctionComponent<{
             </p>
           </div>
         </div>
-        <div className="flex-shrink-0 self-end md:self-auto [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+        <div className="flex-shrink-0 self-end md:self-auto">
           <Button
             title="Try again"
             icon={IconProp.Refresh}

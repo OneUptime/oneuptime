@@ -83,7 +83,7 @@ oneuptime incident list --all --fields title,currentIncidentState.name,createdAt
 
 列表会向 OneUptime 请求密钥可读取的每条记录的所有字段。`--fields` 则只请求它指定的字段，点号后面的则是关联记录的字段，例如 `currentIncidentState.name`。表格显示六个字段；JSON 显示全部（参见 [输出格式](/docs/cli/output-formats)）。`--all` 每次读取 100 条记录，逐页读完，最多 100,000 条；`count` 会告诉你总数。
 
-标签按名称排列，而不是最新的在前：名称以数字开头的标签排在前面，按该数字的大小排序（`2. Team` 在 `10. Owner` 之前），其余标签按字母顺序排在后面。要按其他顺序列出，请指定 `--sort`。
+标签按名称排列，而不是最新的在前：名称以数字开头的标签排在前面，按该数字的大小排序（`2. Team` 在 `10. Owner` 之前），其余标签按字母顺序排在后面。通过拖动排序的记录（例如事件状态）按该顺序列出。要按其他顺序列出，请指定 `--sort`。
 
 ### 筛选列表
 
@@ -174,7 +174,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 
 ## 确认、解决和添加备注
 
-事件、警报、它们的片段以及计划维护事件都有命令，用来执行仪表盘按钮对它们所做的操作：
+事件、警报、它们的片段以及维护事件都有命令，用来执行仪表盘按钮对它们所做的操作：
 
 | 命令 | 作用 | 资源 |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 | `resolve <id>` | 把它移到项目的已解决状态 | 同样这四种 |
 | `start <id>` | 把该事件移到项目的进行中状态 | `scheduled-maintenance-event` |
 | `end <id>` | 把它移到项目的已结束状态 | `scheduled-maintenance-event` |
-| `add-note <id> --note <markdown>` | 添加团队可见的备注，加上 `--public` 时则在记录的状态页面上发布备注 | 全部五种 |
+| `add-note <id> --note <markdown>` | 添加只有能查看该记录的人才能阅读的备注，加上 `--public` 时则在记录的状态页面上发布备注 | 全部五种 |
 
 ```bash
 oneuptime incident acknowledge 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
@@ -205,7 +205,21 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 它回答 `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` 使用 `-o json` 时，它回答记录的 `_id` 和 `"deleted": true`。
 
 > [!CAUTION]
-> `delete` 会立即删除记录。CLI 不会请你确认，也无法撤销。它接受 `--force`，以兼容带有该标志的脚本，但 `--force` 不会改变任何行为。
+> 此操作不可撤销。在终端中，`delete` 会在删除记录前请求确认。在非交互式脚本或管道中，除非提供 `--force` 或 `-y`（`--yes`），否则会拒绝删除。
+
+### 工作流以其身份运行的自定义角色
+
+只有当删除说明了工作流改以什么身份运行时，OneUptime 才会删除工作流以其身份运行的自定义角色；没有说明的删除会被拒绝，并列出这些工作流的名称。用 `--workflows-run-as` 说明：`Default` 即默认权限，`CustomRole` 即你可以授予团队的另一个自定义角色，并在 `--workflows-run-as-custom-role-id` 中给出它的 ID。绝不会是项目所有者：删除角色绝不会扩大工作流能做的事。
+
+```bash
+# They run with the default permissions
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as Default
+
+# They run as another custom role
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as CustomRole --workflows-run-as-custom-role-id 7d3b6c9e-8a0f-4b2c-8d5e-6f7a8b9c0d1e
+```
+
+被拒绝的删除会打印 OneUptime 的拒绝信息（其中列出了这些工作流），然后打印重新运行时要加的标志。没有任何工作流以其身份运行的角色，两个标志都不需要。
 
 ## 统计记录
 

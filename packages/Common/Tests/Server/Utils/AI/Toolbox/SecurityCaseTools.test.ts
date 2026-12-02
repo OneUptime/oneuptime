@@ -37,7 +37,12 @@ import SecurityCaseNote from "../../../../../Models/DatabaseModels/SecurityCaseN
 import SecurityDetection from "../../../../../Models/DatabaseModels/SecurityDetection";
 import SecurityPlaybook from "../../../../../Models/DatabaseModels/SecurityPlaybook";
 import SecurityPlaybookRun from "../../../../../Models/DatabaseModels/SecurityPlaybookRun";
-import { AIChatCitationTargetType } from "../../../../../Types/AI/AIChatTypes";
+import {
+  AIChatCitationTargetType,
+  AIChatResourceCardOrigin,
+  AIChatWidgetData,
+} from "../../../../../Types/AI/AIChatTypes";
+import { Blue, Red } from "../../../../../Types/BrandColors";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../../../Types/BaseDatabase/Includes";
 import OneUptimeDate from "../../../../../Types/Date";
@@ -61,6 +66,12 @@ import { stubSecurityCaseValues } from "../../../../Helpers/SecurityCaseValuesSt
 import { SecurityPlaybookActionType } from "../../../../../Types/SecurityPlaybook/SecurityPlaybookAction";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { actionCardText } from "../../../../Helpers/AIActionCardText";
+import {
+  AIActionCardWords,
+  describeAIActionCardWords,
+} from "../../../../../Types/AI/AIActionWords";
+import { dashboardTranslator } from "../../../../Helpers/DashboardLocales";
+import { expectReadCardWorded } from "../../../../Helpers/ReadCardWords";
 
 /*
  * The security case tools: how OneUptime AI reads a case and what is
@@ -573,6 +584,64 @@ describe("query_security_playbooks", () => {
     );
   });
 
+  test("a step that waits on several results says each, with and or or, and a Stop step says why it stops", () => {
+    const step: (
+      id: string,
+      action: SecurityPlaybookActionType,
+      config: Record<string, unknown>,
+      runIf?: unknown,
+    ) => Record<string, unknown> = (
+      id: string,
+      action: SecurityPlaybookActionType,
+      config: Record<string, unknown>,
+      runIf?: unknown,
+    ): Record<string, unknown> => {
+      return {
+        id,
+        action,
+        config,
+        requiresApproval: false,
+        continueOnFailure: false,
+        onlyIfThreatIntelMatched: false,
+        ...(runIf ? { runIf } : {}),
+      };
+    };
+
+    expect(
+      describePlaybookSteps([
+        step("s1", SecurityPlaybookActionType.CheckThreatIntel, {}),
+        step("s2", SecurityPlaybookActionType.LookUpEntityActivity, {}),
+        step(
+          "s3",
+          SecurityPlaybookActionType.StopRun,
+          { reason: "Nothing to contain" },
+          {
+            match: "All",
+            conditions: [
+              { stepId: "s1", outcome: "Found Nothing" },
+              { stepId: "s2", outcome: "Found Nothing" },
+            ],
+          },
+        ),
+        step(
+          "s4",
+          SecurityPlaybookActionType.AddCaseNote,
+          { note: "Look closer." },
+          {
+            match: "Any",
+            conditions: [
+              { stepId: "s1", outcome: "Found" },
+              { stepId: "s2", outcome: "Found" },
+            ],
+          },
+        ),
+        step("s5", SecurityPlaybookActionType.StopRun, {}),
+      ]),
+    ).toBe(
+      "Check entities against threat intel, then Look up entity activity, then Stop the run (only if step 1 found nothing known-bad and step 2 found no activity; because: Nothing to contain), then Add a note (only if step 1 found a known-bad entity or step 2 found activity), then Stop the run",
+    );
+  });
+
   test("steps that cannot be read say so instead of failing every playbook", () => {
     expect(describePlaybookSteps("not json")).toBe(
       "(its steps could not be read)",
@@ -839,5 +908,209 @@ describe("who may call them", () => {
       expect(outcome.success).toBe(false);
     }
     expect(findBy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * Issue #7175: one case's card said "Detections", "Entities" and
+ * "IP Address" in English on a German page. Its words are OneUptime's own
+ * now: its status and priority by the names the project gave them, each
+ * entity by its kind's word and its value as written.
+ */
+describe("query_security_cases - one case's card, in the reader's language", () => {
+  test("its status and priority as named, each entity by its kind", async () => {
+    jest.spyOn(SecurityCaseService, "findOneBy").mockResolvedValue({
+      id: caseId,
+      caseNumberWithPrefix: "CASE-42",
+      title: "Brute force from 203.0.113.9",
+      securityCaseStatusId: testStatusId(SecurityCaseStage.New),
+      securityCasePriorityId: testPriorityId(SecurityCasePriorityLevel.High),
+      entities: [
+        { type: SecurityEntityType.IpAddress, value: "203.0.113.9" },
+        { type: SecurityEntityType.User, value: "alice" },
+      ],
+      detectionCount: 2,
+    } as unknown as SecurityCase);
+    jest.spyOn(SecurityDetectionService, "findBy").mockResolvedValue([]);
+
+    const result: ToolExecutionResult = await QuerySecurityCasesTool.execute(
+      { securityCaseId: caseId.toString() },
+      context(),
+    );
+    const words: AIActionCardWords = expectReadCardWorded(result.widget);
+
+    expect(describeAIActionCardWords(words)).toEqual({
+      kind: "Security case",
+      line: "New · High",
+      facts: [
+        { label: "Detections", value: "2" },
+        { label: "Entities", value: "IP Address: 203.0.113.9, User: alice" },
+      ],
+    });
+    // The project named its status and priority: data, in every language.
+    expect(words.line).toEqual(["New", "High"]);
+    expect(describeAIActionCardWords(words, dashboardTranslator("de"))).toEqual(
+      {
+        kind: "Sicherheitsfall",
+        line: "New · High",
+        facts: [
+          { label: "Erkennungen", value: "2" },
+          {
+            label: "Entitäten",
+            value: "IP-Adresse: 203.0.113.9, Benutzer: alice",
+          },
+        ],
+      },
+    );
+  });
+});
+
+/*
+ * Issue #7176: a monitor's card draws its status in the status's own
+ * colour, a dot before the line that names it; a case's card named its
+ * status ("New · High") with no dot. It carries its status's colour now,
+ * as the Security Cases pages draw it - and nothing when there is none to
+ * draw, so no dot ever sits beside the priority.
+ */
+describe("query_security_cases - one case's card, in its status's own colour", () => {
+  const cardOf: (
+    securityCaseStatusId: ObjectID | undefined,
+  ) => Promise<AIChatWidgetData> = async (
+    securityCaseStatusId: ObjectID | undefined,
+  ): Promise<AIChatWidgetData> => {
+    jest.spyOn(SecurityCaseService, "findOneBy").mockResolvedValue({
+      id: caseId,
+      caseNumberWithPrefix: "CASE-42",
+      title: "Brute force from 203.0.113.9",
+      securityCaseStatusId,
+      securityCasePriorityId: testPriorityId(SecurityCasePriorityLevel.High),
+      detectionCount: 2,
+    } as unknown as SecurityCase);
+    jest.spyOn(SecurityDetectionService, "findBy").mockResolvedValue([]);
+
+    const result: ToolExecutionResult = await QuerySecurityCasesTool.execute(
+      { securityCaseId: caseId.toString() },
+      context(),
+    );
+
+    return result.widget!.data;
+  };
+
+  test("a new case: the New status's red, beside the line that starts with it", async () => {
+    const card: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.New),
+    );
+
+    expect(card.origin).toBe(AIChatResourceCardOrigin.Read);
+    expect(card.subheading).toBe("New · High");
+    expect(card.statusColor).toBe(Red.toString());
+    expect(card.statusColor).toBe("#fd625e");
+  });
+
+  test("each status in its own colour, as the project chose it", async () => {
+    stubSecurityCaseValues({
+      statuses: [
+        buildTestStatus({
+          id: TEST_STATUS_IDS[SecurityCaseStage.New],
+          name: "Triage",
+          order: 1,
+          color: "#a855f7",
+          stage: SecurityCaseStage.New,
+        }),
+        buildTestStatus({
+          id: TEST_STATUS_IDS[SecurityCaseStage.Contained],
+          name: "Contained",
+          order: 2,
+          stage: SecurityCaseStage.Contained,
+        }),
+      ],
+    });
+
+    const triage: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.New),
+    );
+    const contained: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.Contained),
+    );
+
+    expect(triage.subheading).toBe("Triage · High");
+    expect(triage.statusColor).toBe("#a855f7");
+    expect(contained.subheading).toBe("Contained · High");
+    expect(contained.statusColor).toBe(Blue.toString());
+  });
+
+  test("a status with no colour: no dot", async () => {
+    const uncoloured: SecurityCaseStatus = buildTestStatus({
+      id: TEST_STATUS_IDS[SecurityCaseStage.New],
+      name: "Triage",
+      order: 1,
+    });
+    stubSecurityCaseValues({ statuses: [uncoloured] });
+
+    const card: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.New),
+    );
+
+    expect(uncoloured.color).toBeUndefined();
+    expect(card.subheading).toBe("Triage · High");
+    expect(card.statusColor).toBeUndefined();
+    expect(Object.keys(card)).not.toContain("statusColor");
+  });
+
+  test("a case with no status, or one the project no longer has: no dot beside its priority", async () => {
+    const none: AIChatWidgetData = await cardOf(undefined);
+    const gone: AIChatWidgetData = await cardOf(
+      new ObjectID("c2000000-0000-4000-8000-0000000000ff"),
+    );
+
+    for (const card of [none, gone]) {
+      // The line is the priority alone, which has no dot.
+      expect(card.subheading).toBe("High");
+      expect(card.statusColor).toBeUndefined();
+    }
+  });
+
+  test("a status with a colour but no name: no dot beside the priority its line starts with", async () => {
+    stubSecurityCaseValues({
+      statuses: [
+        buildTestStatus({
+          id: TEST_STATUS_IDS[SecurityCaseStage.New],
+          name: "",
+          order: 1,
+          color: "#a855f7",
+          stage: SecurityCaseStage.New,
+        }),
+      ],
+    });
+
+    const card: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.New),
+    );
+
+    expect(card.subheading).toBe("High");
+    expect(card.statusColor).toBeUndefined();
+  });
+
+  test("a colour that is not one is never drawn", async () => {
+    const odd: SecurityCaseStatus = buildTestStatus({
+      id: TEST_STATUS_IDS[SecurityCaseStage.New],
+      name: "Triage",
+      order: 1,
+      stage: SecurityCaseStage.New,
+    });
+    // As a stored row could hold it.
+    (odd as unknown as { color: { toString: () => string } }).color = {
+      toString: (): string => {
+        return "red; background: url(x)";
+      },
+    };
+    stubSecurityCaseValues({ statuses: [odd] });
+
+    const card: AIChatWidgetData = await cardOf(
+      testStatusId(SecurityCaseStage.New),
+    );
+
+    expect(card.subheading).toBe("Triage · High");
+    expect(card.statusColor).toBeUndefined();
   });
 });

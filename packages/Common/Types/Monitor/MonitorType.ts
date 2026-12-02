@@ -14,6 +14,11 @@ enum MonitorType {
   Proxmox = "Proxmox",
   OpenStack = "OpenStack",
   VMware = "VMware",
+  /*
+   * XCP-ng pools, read from Xen Orchestra (the XCP-ng Agent scrapes its
+   * OpenMetrics plugin). The value is stored on monitors; never rename it.
+   */
+  XcpNg = "XCP-ng",
   Ceph = "Ceph",
   StorageArray = "Storage Array",
   IoTDevice = "IoT Device",
@@ -119,6 +124,7 @@ const METRIC_BACKED_MONITOR_TYPES: ReadonlyArray<MonitorType> = [
   MonitorType.Proxmox,
   MonitorType.OpenStack,
   MonitorType.VMware,
+  MonitorType.XcpNg,
   MonitorType.Ceph,
   MonitorType.StorageArray,
   MonitorType.IoTDevice,
@@ -239,9 +245,16 @@ export class MonitorTypeHelper {
           MonitorType.Proxmox,
           MonitorType.OpenStack,
           MonitorType.VMware,
+          MonitorType.XcpNg,
           MonitorType.Ceph,
           MonitorType.StorageArray,
           MonitorType.IoTDevice,
+          /*
+           * Legacy lightweight server monitor (Infrastructure Agent). Kept in
+           * Infrastructure so existing setups and monitor templates can still
+           * locate it instead of leaving MonitorType.Server uncategorized.
+           */
+          MonitorType.Server,
         ],
       },
       {
@@ -279,15 +292,12 @@ export class MonitorTypeHelper {
    * (TemplateVariablesCatalog), and their monitor page charts the metric
    * view.
    *
-   * This is the one list every one of those reads. They used to keep copies,
+   * This is the one list every one of those reads, including the Dashboard's
+   * CriteriaFilterUtil.isMetricOnlyMonitorType. They used to keep copies,
    * and two of them left IoT Device out: its incidents kept {{metricName}}
    * as written, and the editor never offered {{device.id}}. A type added
    * here gets all of the above at once. MetricBackedMonitorTypes.test.ts
    * refuses a new copy anywhere in the code.
-   *
-   * Not the same as the Dashboard's CriteriaFilterUtil.isMetricOnlyMonitorType:
-   * IoT Device is metric-backed, but its criteria form keeps the full filter
-   * UI.
    */
   public static getMetricBackedMonitorTypes(): Array<MonitorType> {
     return [...METRIC_BACKED_MONITOR_TYPES];
@@ -306,7 +316,8 @@ export class MonitorTypeHelper {
   /*
    * The metric-backed types that watch one resource an agent reports on -
    * Host, Kubernetes, Docker, Podman, Docker Swarm, Proxmox, OpenStack, VMware,
-   * Ceph, Storage Array, IoT Device: every metric-backed type but Metrics.
+   * XCP-ng, Ceph, Storage Array, IoT Device: every metric-backed type but
+   * Metrics.
    *
    * Their data is scraped on a schedule, so a window with no data at all
    * means the agent (or the resource) stopped sending, never "all is
@@ -341,6 +352,19 @@ export class MonitorTypeHelper {
 
   public static isManualMonitor(monitorType: MonitorType): boolean {
     return monitorType === MonitorType.Manual;
+  }
+
+  /*
+   * Whether a monitor of this type has a Monitoring Logs page: every type
+   * but Manual. Each check of any other type is evaluated by
+   * MonitorResourceUtil.monitorResource, which writes one MonitorLog row
+   * for it - a probe's result, an incoming request or email, a server's
+   * report, a Probe Status evaluation, and the telemetry worker's check of
+   * a Logs, Metrics, Kubernetes or any other telemetry monitor alike. A
+   * Manual monitor checks nothing, so it has nothing to log.
+   */
+  public static hasMonitoringLogs(monitorType: MonitorType): boolean {
+    return !this.isManualMonitor(monitorType);
   }
 
   /*
@@ -463,7 +487,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.Host,
         title: "Host",
         description:
-          "CPU, memory, disk, network, and load for hosts running the Infrastructure Agent.",
+          "CPU, memory, disk, network, and load for hosts running the OpenTelemetry Collector.",
         icon: IconProp.Server,
         keywords: [
           "server",
@@ -573,6 +597,30 @@ export class MonitorTypeHelper {
         ],
       },
       {
+        monitorType: MonitorType.XcpNg,
+        title: "XCP-ng",
+        description:
+          "Pool, host, VM and storage repository health, read from Xen Orchestra.",
+        icon: IconProp.XcpNg,
+        keywords: [
+          "xen",
+          "xenserver",
+          "xen orchestra",
+          "xo",
+          "xoa",
+          "xcp",
+          "xapi",
+          "vates",
+          "pool",
+          "hypervisor",
+          "vm",
+          "virtual machine",
+          "virtualization",
+          "storage repository",
+          "sr",
+        ],
+      },
+      {
         monitorType: MonitorType.Ceph,
         title: "Ceph",
         description:
@@ -670,7 +718,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.Server,
         title: "Server / VM",
         description:
-          "Any server, VM, or machine, reporting in through the OneUptime agent.",
+          "Legacy server monitor via Infrastructure Agent. Use Hosts and Host monitors for new servers.",
         icon: IconProp.Cube,
         keywords: [
           "vm",
@@ -687,7 +735,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.ProbeStatus,
         title: "Probe Status",
         description:
-          "Alert when a probe disconnects - one incident per outage, resolved when it reconnects.",
+          "Alert when a probe disconnects or falls behind - resolved by itself once it is back.",
         icon: IconProp.SignalSlash,
         keywords: [
           "offline",
@@ -696,6 +744,7 @@ export class MonitorTypeHelper {
           "global probe",
           "private location",
           "probe down",
+          "probe behind",
         ],
       },
       {
@@ -770,10 +819,13 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.SyntheticMonitor,
         title: "Synthetic Monitor",
         description:
-          "Drive your web app in a real browser and alert when the journey fails.",
+          "Run a Playwright script in a real browser (Chromium or Firefox) and alert when a user journey fails.",
         icon: IconProp.Window,
         keywords: [
           "browser",
+          "real browser",
+          "chromium",
+          "firefox",
           "playwright",
           "e2e",
           "user journey",
@@ -788,7 +840,7 @@ export class MonitorTypeHelper {
         monitorType: MonitorType.CustomJavaScriptCode,
         title: "Custom JavaScript Code",
         description:
-          "Run your own JavaScript on a schedule and alert on what it returns.",
+          "Run lightweight server-side JavaScript without a browser on a schedule and alert on what it returns.",
         icon: IconProp.Code,
         keywords: [
           "js",
@@ -797,6 +849,9 @@ export class MonitorTypeHelper {
           "code",
           "custom",
           "node",
+          "no browser",
+          "server-side",
+          "axios",
           "programmatic",
         ],
       },
@@ -1152,6 +1207,7 @@ export class MonitorTypeHelper {
       MonitorType.Proxmox,
       MonitorType.OpenStack,
       MonitorType.VMware,
+      MonitorType.XcpNg,
       MonitorType.Ceph,
       MonitorType.StorageArray,
       MonitorType.IoTDevice,

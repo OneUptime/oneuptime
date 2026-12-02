@@ -16,6 +16,9 @@ import { JSONObject } from "../../../Types/JSON";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import {
   ACTIVE_DISCOVERY_IMPORT_STATUSES,
+  DEFAULT_DISCOVERY_IMPORT_POLLING_INTERVAL_IN_MINUTES,
+  DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON,
+  DISCOVERY_IMPORT_DEVICE_GONE_REASON,
   DISCOVERY_IMPORT_MONITOR_BACKED_REASON,
   DISCOVERY_IMPORT_NO_DEVICE_NO_MONITOR_REASON,
   DISCOVERY_IMPORT_STOPPED_REASON,
@@ -27,9 +30,12 @@ import {
   DiscoveryImportMonitorOutcome,
   DiscoveryImportProgress,
   DiscoveryImportSettings,
+  DiscoveryImportSource,
   DiscoveryImportStatus,
   DiscoveryImportView,
+  MAX_DEVICES_PER_MONITOR_CREATION,
   MAX_HOSTS_PER_DISCOVERY_IMPORT,
+  getDiscoveryImportHostKey,
   getRetryableHostResults,
   isDiscoveryImportActive,
   readDiscoveryImportHostResults,
@@ -38,38 +44,69 @@ import {
   summarizeDiscoveryImportResults,
 } from "../../../Types/NetworkDevice/DiscoveryImport";
 import { NetworkDeviceMonitoringMethodUtil } from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
+import { DeviceNamingPreview } from "../../../Types/NetworkDevice/DeviceNaming";
 import ObjectID from "../../../Types/ObjectID";
 import DeviceMonitorTemplateUtil, {
   DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL,
-  isDeviceAddressMonitorType,
+  isDeviceTargetMonitorType,
   isDeviceMonitorTemplateType,
 } from "../../../Utils/Monitor/DeviceMonitorTemplateUtil";
+import { DeviceMonitorFacts } from "../../../Utils/Monitor/DeviceMonitorDuplicates";
+import { WhenReachUnknown } from "../../../Utils/NetworkDevice/DeviceAddressScope";
 import {
   buildDeviceName,
   buildFallbackDeviceName,
   buildNetworkDeviceFromDiscoveredHost,
 } from "../../../Utils/NetworkDiscovery/DiscoveredDeviceBuilder";
+import {
+  buildDiscoveredDeviceFallbackName,
+  buildNetworkDeviceFromDiscoveredDevice,
+} from "../../../Utils/NetworkDiscovery/DiscoveredEndpointDeviceBuilder";
+import {
+  DiscoveredDeviceImportFacts,
+  readDiscoveredDeviceIds,
+  readDiscoveredDeviceImportFacts,
+} from "../../../Types/NetworkDevice/DiscoveredDevice";
+import NetworkDeviceRole from "../../../Models/DatabaseModels/NetworkDeviceRole";
+import NetworkSnmpCredentialProfile from "../../../Models/DatabaseModels/NetworkSnmpCredentialProfile";
 import { normalizeDiscoveredHosts } from "../../../Utils/NetworkDiscovery/DiscoveredHostUtil";
 import { isPingOnlyDiscoveredHost } from "../../../Utils/NetworkDiscovery/DiscoveryImportEligibility";
 import {
-  DISCOVERY_SCAN_STARTED_MESSAGE,
   DiscoveryScanStatus,
+  isDiscoveryScanWaitingForFirstReport,
 } from "../../../Utils/NetworkDiscovery/DiscoveryScanStatus";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
+import ColumnsOnlyOneUptimeWrites from "../Database/ColumnsOnlyOneUptimeWrites";
+import ServerSetColumns from "../Database/ServerSetColumns";
 import Semaphore, { SemaphoreMutex } from "../../Infrastructure/Semaphore";
 import MonitorService from "../../Services/MonitorService";
 import MonitorTemplateService from "../../Services/MonitorTemplateService";
 import { AUTO_IMPORT_SCAN_BUILDER_SELECT } from "../../Services/NetworkDeviceAutoImportRuleEngineService";
 import NetworkDeviceDiscoveryImportService from "../../Services/NetworkDeviceDiscoveryImportService";
 import NetworkDeviceDiscoveryScanService from "../../Services/NetworkDeviceDiscoveryScanService";
+import NetworkDeviceNamingRuleEngineService, {
+  ImportNaming,
+  ImportNamingSession,
+  nameDeviceByRule,
+} from "../../Services/NetworkDeviceNamingRuleEngineService";
 import NetworkDeviceService from "../../Services/NetworkDeviceService";
+import NetworkDeviceRoleService from "../../Services/NetworkDeviceRoleService";
+import NetworkSnmpCredentialProfileService from "../../Services/NetworkSnmpCredentialProfileService";
+import QueryHelper from "../../Types/Database/QueryHelper";
+import DiscoveredDevices, {
+  ClassifiedDiscoveredDevice,
+} from "../NetworkDevice/DiscoveredDevices";
+import DeviceMonitorDuplicateCheck from "../NetworkDevice/DeviceMonitorDuplicateCheck";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
 import ModelPermission from "../../Types/Database/Permissions/Index";
+import TablePermission from "../../Types/Database/Permissions/TablePermission";
+import DatabaseRequestType from "../../Types/BaseDatabase/DatabaseRequestType";
 import ActiveMonitorLimit from "../Billing/ActiveMonitorLimit";
 import CallerPlan from "../Billing/CallerPlan";
 import logger, { LogAttributes } from "../Logger";
 import RuleRecordScope from "../Rules/RuleRecordScope";
+import { RuleRunWriteProps } from "../Rules/RuleRun/RuleApplication";
 import WorkspaceActionAuthorization from "../Workspace/WorkspaceActionAuthorization";
 
 /*
@@ -80,7 +117,8 @@ import WorkspaceActionAuthorization from "../Workspace/WorkspaceActionAuthorizat
  *            refused is refused here, at once and in one sentence - no
  *            right to create devices or monitors, a scan the person cannot
  *            read, a template no device's monitor can be made from (any but
- *            a Network Device, Ping, IP, Port or NTP one), a plan with no
+ *            a Network Device, Ping, IP, Port, NTP, Website, API or SSL
+ *            Certificate one), a plan with no
  *            room for another monitor - and the import is recorded and
  *            queued.
  *   (worker) creates each host's device, then its monitor, acting as the
@@ -90,8 +128,9 @@ import WorkspaceActionAuthorization from "../Workspace/WorkspaceActionAuthorizat
  *   stop     stops it before its next hosts; what it created stays.
  *   retry    a new import of the hosts that failed, and only those. Nothing
  *            is ever created twice: a device is looked up at its address
- *            before it is created, and a monitor by the (device, template)
- *            pair every monitor made from a template carries.
+ *            before it is created, and a monitor is not made when the device
+ *            has one it would duplicate - from the same template, or of the
+ *            same kind checking the same thing (DeviceMonitorDuplicateCheck).
  *
  * ONE IMPORT OF A PROJECT RUNS AT A TIME. The worker's job is "run this
  * project's imports", queued once per project (the queue folds repeats into
@@ -243,6 +282,31 @@ export const MONITOR_SKIPPED_DEVICE_NOT_IMPORTED: string =
   DISCOVERY_IMPORT_NO_DEVICE_NO_MONITOR_REASON;
 export const MONITOR_SKIPPED_MONITOR_BACKED: string =
   DISCOVERY_IMPORT_MONITOR_BACKED_REASON;
+export const MONITOR_SKIPPED_AMBIGUOUS_DEVICE: string =
+  DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON;
+export const MONITOR_SKIPPED_DEVICE_GONE: string =
+  DISCOVERY_IMPORT_DEVICE_GONE_REASON;
+
+/*
+ * What a host of Create Monitors (issue #10990) carries: the device it is,
+ * and its name when it was selected, for the progress list.
+ */
+export interface ExistingDeviceFacts {
+  deviceId: string;
+  name: string;
+}
+
+// How many selected devices one read names, as the person.
+export const DEVICE_READ_CHUNK_SIZE: number = 500;
+
+/*
+ * A scan's host at an address whose devices its probe cannot tell apart
+ * (issue #9677): a device is there, but which one this host is is not known.
+ */
+const AMBIGUOUS_DEVICE: unique symbol = Symbol("AmbiguousDevice");
+
+// What looking for the device a host already is finds.
+type FoundDevice = NetworkDevice | typeof AMBIGUOUS_DEVICE | null;
 export const DEVICE_NOT_REACHED_STOPPED: string =
   DISCOVERY_IMPORT_STOPPED_REASON;
 export const DEVICE_NOT_REACHED_FAILED: string =
@@ -250,9 +314,11 @@ export const DEVICE_NOT_REACHED_FAILED: string =
 
 /*
  * What the import reads of a device it created or found: its name and
- * address for its monitor, how its health is established, and the probe
- * that polls it - the probe a Ping, IP, Port or NTP monitor made for it
- * runs on.
+ * address for its monitor, how its health is established, the probe that
+ * polls it - the probe a Ping, IP, Port, NTP, Website, API or SSL
+ * Certificate monitor made for it runs on - and the monitor bound to it,
+ * which a second monitor checking the same thing would duplicate
+ * (DeviceMonitorDuplicateCheck).
  */
 const IMPORTED_DEVICE_SELECT: {
   _id: true;
@@ -261,6 +327,9 @@ const IMPORTED_DEVICE_SELECT: {
   hostname: true;
   monitoringMethod: true;
   probeId: true;
+  monitorId: true;
+  // A device Create Monitors was asked about may have been archived since.
+  isArchived: true;
 } = {
   _id: true,
   projectId: true,
@@ -268,6 +337,8 @@ const IMPORTED_DEVICE_SELECT: {
   hostname: true,
   monitoringMethod: true,
   probeId: true,
+  monitorId: true,
+  isArchived: true,
 };
 
 // The state one worker keeps while it imports one import's hosts.
@@ -278,7 +349,8 @@ interface ImportRunState {
   settings: DiscoveryImportSettings;
   hosts: Array<DiscoveredNetworkDevice>;
   results: Array<DiscoveryImportHostResult>;
-  scan: NetworkDeviceDiscoveryScan;
+  // Null on an import from the Discovered Devices list.
+  scan: NetworkDeviceDiscoveryScan | null;
   template: MonitorTemplate | null;
   props: DatabaseCommonInteractionProps;
   propsReadAt: number;
@@ -289,6 +361,11 @@ interface ImportRunState {
   lastMonitorFailure: string;
   // Set once monitors stop being tried: the reason every one left fails with.
   monitorHaltReason: string | null;
+  /*
+   * The project's naming rules for this run (issue #6619), or null when it
+   * has none: each device is created under the name they give it.
+   */
+  naming: ImportNamingSession | null;
 }
 
 export type DiscoveryImportFinish = "done" | "stopped" | "handover";
@@ -438,6 +515,514 @@ export default class DiscoveryImportRunner {
   }
 
   /*
+   * Record an import of devices from the Discovered Devices list (issue
+   * #5775) and queue it: the same import, run by the same worker one host at
+   * a time, as one from a scan. A device is looked for again when its turn
+   * comes - by its MAC, then at its address in its site - so one a person,
+   * a rule or another import added meanwhile is found, not made twice.
+   */
+  public static async startFromDiscoveredDevices(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    endpointIds: unknown;
+    settings: unknown;
+  }): Promise<NetworkDeviceDiscoveryImport> {
+    const userId: ObjectID | undefined = data.props.userId;
+
+    if (!userId) {
+      throw new NotAuthorizedException(
+        "An import acts as the person who asks for it, so it needs a person signed in to the project.",
+      );
+    }
+
+    const endpointIds: Array<string> = readDiscoveredDeviceIds(
+      data.endpointIds,
+    );
+    const settings: DiscoveryImportSettings = readDiscoveryImportSettings(
+      data.settings,
+    );
+
+    DiscoveredDevices.assertCanRead(data.props);
+    this.assertCanCreateDevices(data.props);
+
+    if (settings.alerting === DiscoveryImportAlerting.MonitorTemplate) {
+      this.assertCanCreateMonitors(data.props);
+    }
+
+    await this.assertDiscoveredDeviceSettingsReadable({
+      projectId: data.projectId,
+      props: data.props,
+      settings: settings,
+    });
+
+    const rows: Array<ClassifiedDiscoveredDevice> =
+      await DiscoveredDevices.classify({
+        projectId: data.projectId,
+        endpointIds: endpointIds,
+      });
+
+    const hosts: Array<DiscoveredNetworkDevice> =
+      await this.hostsFromDiscoveredDevices({
+        projectId: data.projectId,
+        endpointIds: endpointIds,
+        rows: rows,
+      });
+
+    if (hosts.length === 0) {
+      throw new BadDataException(
+        rows.length === 0
+          ? "None of the selected devices are in the Discovered Devices list any more. Refresh the list and select them again."
+          : "None of the selected devices has an IP address, so OneUptime cannot check them. A device is listed with its address once a router's ARP table or a network controller reports one.",
+      );
+    }
+
+    let monitorTemplateName: string | undefined = undefined;
+
+    if (settings.alerting === DiscoveryImportAlerting.MonitorTemplate) {
+      const template: MonitorTemplate = await this.readTemplateAsPerson({
+        templateId: new ObjectID(settings.monitorTemplateId!),
+        projectId: data.projectId,
+        props: data.props,
+      });
+
+      monitorTemplateName = template.templateName || undefined;
+
+      await ActiveMonitorLimit.assertRoomFor({
+        projectId: data.projectId,
+      });
+    }
+
+    const row: NetworkDeviceDiscoveryImport =
+      new NetworkDeviceDiscoveryImport();
+    row.projectId = data.projectId;
+    row.status = DiscoveryImportStatus.Queued;
+    row.settings = settings as unknown as JSONObject;
+    row.hosts = hosts;
+    const results: Array<DiscoveryImportHostResult> = this.initialResults({
+      hosts: hosts,
+      scan: null,
+      settings: settings,
+    });
+    row.results = results as unknown as Array<JSONObject>;
+    row.progress = summarizeDiscoveryImportResults(
+      results,
+    ) as unknown as JSONObject;
+    row.createdByUserId = userId;
+    row.resumeCount = 0;
+
+    if (monitorTemplateName) {
+      row.monitorTemplateName = monitorTemplateName.substring(0, 100);
+    }
+
+    const created: NetworkDeviceDiscoveryImport =
+      await NetworkDeviceDiscoveryImportService.create({
+        data: row,
+        props: { isRoot: true },
+      });
+
+    await this.enqueue(data.projectId);
+
+    return created;
+  }
+
+  /*
+   * CREATE MONITORS FOR DEVICES ALREADY IN THE INVENTORY (issue #10990).
+   *
+   * Network > Devices > Bulk Actions > Create Monitors: the devices the
+   * person selected - however they were added, a scan, by hand, a CSV, a
+   * controller - each get one monitor from the template they picked. Nothing
+   * is imported. The same import, run by the same worker one device at a
+   * time, as a scan's: progress anyone can trust, Stop, and Retry for the
+   * ones that failed. A device that has a monitor the template's would
+   * duplicate - from the same template, or for a Ping, IP, Port, NTP or web
+   * template one of the same kind checking the same thing - keeps it, and
+   * reads Already monitored (DeviceMonitorDuplicateCheck): running it twice
+   * makes nothing twice.
+   *
+   * As the person: they must be allowed to create monitors, and they give a
+   * monitor only to the devices they may read - one they may not is left
+   * out, as if it had not been selected. A device that takes its status
+   * from a bound monitor gets no Network Device monitor (it would have
+   * nothing to read), and says so.
+   */
+  public static async startFromDevices(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    deviceIds: unknown;
+    monitorTemplateId: unknown;
+  }): Promise<NetworkDeviceDiscoveryImport> {
+    const userId: ObjectID | undefined = data.props.userId;
+
+    if (!userId) {
+      throw new NotAuthorizedException(
+        "Creating monitors acts as the person who asks for it, so it needs a person signed in to the project.",
+      );
+    }
+
+    const deviceIds: Array<string> = this.readDeviceIds(data.deviceIds);
+    const templateId: ObjectID = this.readId(
+      data.monitorTemplateId,
+      "Pick the monitor template to create the monitors from.",
+    );
+
+    this.assertCanReadDevices(data.props);
+    this.assertCanCreateMonitors(data.props);
+
+    const template: MonitorTemplate = await this.readTemplateAsPerson({
+      templateId: templateId,
+      projectId: data.projectId,
+      props: data.props,
+    });
+
+    const devices: Array<NetworkDevice> = await this.readDevicesAsPerson({
+      projectId: data.projectId,
+      deviceIds: deviceIds,
+      props: data.props,
+    });
+
+    if (devices.length === 0) {
+      throw new BadDataException(
+        "None of the selected devices are in the Devices list any more. Refresh the list and select them again.",
+      );
+    }
+
+    await ActiveMonitorLimit.assertRoomFor({
+      projectId: data.projectId,
+    });
+
+    const settings: DiscoveryImportSettings = {
+      pollingIntervalInMinutes:
+        DEFAULT_DISCOVERY_IMPORT_POLLING_INTERVAL_IN_MINUTES,
+      applyVendorTemplates: false,
+      alerting: DiscoveryImportAlerting.MonitorTemplate,
+      monitorTemplateId: templateId.toString(),
+    };
+
+    const hosts: Array<DiscoveredNetworkDevice> = devices.map(
+      (device: NetworkDevice): DiscoveredNetworkDevice => {
+        const facts: ExistingDeviceFacts = {
+          deviceId: device.id!.toString(),
+          name: device.name || device.hostname || "",
+        };
+
+        return {
+          ipAddress: device.hostname || "",
+          existingDevice: facts,
+        } as unknown as DiscoveredNetworkDevice;
+      },
+    );
+
+    const row: NetworkDeviceDiscoveryImport =
+      new NetworkDeviceDiscoveryImport();
+    row.projectId = data.projectId;
+    row.status = DiscoveryImportStatus.Queued;
+    row.settings = settings as unknown as JSONObject;
+    row.hosts = hosts;
+    const results: Array<DiscoveryImportHostResult> = this.initialResults({
+      hosts: hosts,
+      scan: null,
+      settings: settings,
+    });
+    row.results = results as unknown as Array<JSONObject>;
+    row.progress = summarizeDiscoveryImportResults(
+      results,
+    ) as unknown as JSONObject;
+    row.createdByUserId = userId;
+    row.resumeCount = 0;
+
+    if (template.templateName) {
+      row.monitorTemplateName = template.templateName.substring(0, 100);
+    }
+
+    const created: NetworkDeviceDiscoveryImport =
+      await NetworkDeviceDiscoveryImportService.create({
+        data: row,
+        props: { isRoot: true },
+      });
+
+    await this.enqueue(data.projectId);
+
+    return created;
+  }
+
+  /*
+   * The devices the person selected: ids, each once, in the order sent.
+   * Refused when there are none, or more than one run gives monitors to.
+   */
+  public static readDeviceIds(value: unknown): Array<string> {
+    if (!Array.isArray(value)) {
+      throw new BadDataException("Select the devices to create monitors for.");
+    }
+
+    const deviceIds: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const item of value) {
+      if (typeof item !== "string" || !ObjectID.isValidUUID(item.trim())) {
+        continue;
+      }
+
+      const deviceId: string = item.trim();
+      const key: string = deviceId.toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+      deviceIds.push(deviceId);
+    }
+
+    if (deviceIds.length === 0) {
+      throw new BadDataException("Select the devices to create monitors for.");
+    }
+
+    if (deviceIds.length > MAX_DEVICES_PER_MONITOR_CREATION) {
+      throw new BadDataException(
+        `Monitors are created for up to ${MAX_DEVICES_PER_MONITOR_CREATION.toLocaleString("en-US")} devices at a time, and ${deviceIds.length.toLocaleString("en-US")} are selected. Narrow the list - by site, role or label - and create them in parts: devices that already have the template's monitor are left as they are.`,
+      );
+    }
+
+    return deviceIds;
+  }
+
+  /*
+   * The selected devices the person may read, in the order they were
+   * selected, read as them: a device a team's labels or ownership keep from
+   * them is not theirs to give a monitor, and is left out. Archived devices
+   * are left out too: nothing polls them.
+   */
+  private static async readDevicesAsPerson(data: {
+    projectId: ObjectID;
+    deviceIds: Array<string>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Array<NetworkDevice>> {
+    const byId: Map<string, NetworkDevice> = new Map<string, NetworkDevice>();
+
+    for (
+      let offset: number = 0;
+      offset < data.deviceIds.length;
+      offset += DEVICE_READ_CHUNK_SIZE
+    ) {
+      const chunk: Array<string> = data.deviceIds.slice(
+        offset,
+        offset + DEVICE_READ_CHUNK_SIZE,
+      );
+
+      let found: Array<NetworkDevice>;
+
+      try {
+        found = await NetworkDeviceService.findBy({
+          query: {
+            projectId: data.projectId,
+            _id: QueryHelper.any(chunk),
+            isArchived: false,
+          },
+          select: { _id: true, name: true, hostname: true },
+          limit: chunk.length,
+          skip: 0,
+          props: data.props,
+        });
+      } catch (error) {
+        if (isRefusalOfThePerson(error)) {
+          throw new NotAuthorizedException(
+            "You may not read this project's network devices, so you cannot give them monitors.",
+          );
+        }
+
+        throw error;
+      }
+
+      for (const device of found) {
+        if (device.id && device.hostname) {
+          byId.set(device.id.toString().toLowerCase(), device);
+        }
+      }
+    }
+
+    return data.deviceIds
+      .map((deviceId: string): NetworkDevice | undefined => {
+        return byId.get(deviceId.toLowerCase());
+      })
+      .filter((device: NetworkDevice | undefined): device is NetworkDevice => {
+        return Boolean(device);
+      });
+  }
+
+  /*
+   * The hosts an import from the Discovered Devices list carries, in the
+   * order they were selected: each device with an address, with what it is
+   * created from. One with no address cannot be polled and is left out.
+   */
+  private static async hostsFromDiscoveredDevices(data: {
+    projectId: ObjectID;
+    endpointIds: Array<string>;
+    rows: Array<ClassifiedDiscoveredDevice>;
+  }): Promise<Array<DiscoveredNetworkDevice>> {
+    const byId: Map<string, ClassifiedDiscoveredDevice> = new Map<
+      string,
+      ClassifiedDiscoveredDevice
+    >(
+      data.rows.map(
+        (
+          row: ClassifiedDiscoveredDevice,
+        ): [string, ClassifiedDiscoveredDevice] => {
+          return [row.id.toLowerCase(), row];
+        },
+      ),
+    );
+
+    const picked: Array<ClassifiedDiscoveredDevice> = [];
+
+    for (const id of data.endpointIds) {
+      const row: ClassifiedDiscoveredDevice | undefined = byId.get(
+        id.toLowerCase(),
+      );
+
+      if (row?.ipAddress) {
+        picked.push(row);
+      }
+    }
+
+    // The probe that polls the switch each was seen on: it can reach it.
+    const switchIds: Array<string> = Array.from(
+      new Set<string>(
+        picked
+          .map((row: ClassifiedDiscoveredDevice): string => {
+            return row.seenOnDeviceId || "";
+          })
+          .filter((id: string): boolean => {
+            return Boolean(id);
+          }),
+      ),
+    );
+    const probeBySwitch: Map<string, string> = new Map<string, string>();
+
+    if (switchIds.length > 0) {
+      const switches: Array<NetworkDevice> = await NetworkDeviceService.findBy({
+        query: {
+          projectId: data.projectId,
+          _id: QueryHelper.any(switchIds),
+        },
+        select: { _id: true, probeId: true },
+        limit: switchIds.length,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+      for (const device of switches) {
+        if (device.id && device.probeId) {
+          probeBySwitch.set(device.id.toString(), device.probeId.toString());
+        }
+      }
+    }
+
+    return picked.map(
+      (row: ClassifiedDiscoveredDevice): DiscoveredNetworkDevice => {
+        const facts: DiscoveredDeviceImportFacts = {
+          endpointId: row.id,
+          name: row.name,
+          macAddress: row.macAddress,
+        };
+
+        if (row.siteId) {
+          facts.siteId = row.siteId;
+        }
+
+        const probeId: string | undefined = row.seenOnDeviceId
+          ? probeBySwitch.get(row.seenOnDeviceId)
+          : undefined;
+
+        if (probeId) {
+          facts.probeId = probeId;
+        }
+
+        if (row.vendor) {
+          facts.vendor = row.vendor;
+        }
+
+        if (row.hostname) {
+          facts.hostname = row.hostname;
+        }
+
+        return {
+          ipAddress: row.ipAddress!,
+          discoveredDevice: facts,
+        } as unknown as DiscoveredNetworkDevice;
+      },
+    );
+  }
+
+  /*
+   * What an import from the Discovered Devices list says the devices are and
+   * which credentials they are walked with, read as the person: a role or a
+   * credential profile they may not read is not theirs to give a device.
+   */
+  private static async assertDiscoveredDeviceSettingsReadable(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    settings: DiscoveryImportSettings;
+  }): Promise<void> {
+    if (data.settings.networkDeviceRoleId) {
+      let role: NetworkDeviceRole | null;
+
+      try {
+        role = await NetworkDeviceRoleService.findOneBy({
+          query: {
+            _id: data.settings.networkDeviceRoleId,
+            projectId: data.projectId,
+          },
+          select: { _id: true },
+          props: data.props,
+        });
+      } catch (error) {
+        if (isRefusalOfThePerson(error)) {
+          throw new NotAuthorizedException(
+            "You may not read this project's device roles, so you cannot say what the devices are.",
+          );
+        }
+
+        throw error;
+      }
+
+      if (!role) {
+        throw new BadDataException(
+          "This device role was not found. It may have been deleted: pick another one.",
+        );
+      }
+    }
+
+    if (data.settings.snmpCredentialProfileId) {
+      let profile: NetworkSnmpCredentialProfile | null;
+
+      try {
+        profile = await NetworkSnmpCredentialProfileService.findOneBy({
+          query: {
+            _id: data.settings.snmpCredentialProfileId,
+            projectId: data.projectId,
+          },
+          select: { _id: true },
+          props: data.props,
+        });
+      } catch (error) {
+        if (isRefusalOfThePerson(error)) {
+          throw new NotAuthorizedException(
+            "You may not read this project's SNMP credentials, so you cannot pick them for the imported devices.",
+          );
+        }
+
+        throw error;
+      }
+
+      if (!profile) {
+        throw new BadDataException(
+          "These SNMP credentials were not found. They may have been deleted: pick others.",
+        );
+      }
+    }
+  }
+
+  /*
    * A new import of the hosts an earlier one did not finish: devices that
    * failed or were never reached, and devices whose monitor failed. Asked
    * for by anyone who may import - it acts as them - with the earlier
@@ -470,8 +1055,13 @@ export default class DiscoveryImportRunner {
     const settings: DiscoveryImportSettings = readDiscoveryImportSettings(
       earlier.settings,
     );
+    const source: DiscoveryImportSource = this.sourceOf(earlier);
 
-    this.assertCanCreateDevices(data.props);
+    if (source === DiscoveryImportSource.Devices) {
+      this.assertCanReadDevices(data.props);
+    } else {
+      this.assertCanCreateDevices(data.props);
+    }
 
     if (settings.alerting === DiscoveryImportAlerting.MonitorTemplate) {
       this.assertCanCreateMonitors(data.props);
@@ -483,33 +1073,48 @@ export default class DiscoveryImportRunner {
       getRetryableHostResults(
         readDiscoveryImportHostResults(earlier.results),
       ).map((result: DiscoveryImportHostResult): string => {
-        return result.ipAddress;
+        return getDiscoveryImportHostKey(result);
       }),
     );
 
     const hosts: Array<DiscoveredNetworkDevice> = earlierHosts.filter(
       (host: DiscoveredNetworkDevice): boolean => {
-        return retryable.has(host.ipAddress);
+        return retryable.has(this.hostKeyOf(host));
       },
     );
 
     if (hosts.length === 0) {
       throw new BadDataException(
-        "Every host of this import was imported, so there is nothing to try again.",
+        source === DiscoveryImportSource.Devices
+          ? "Every device was given its monitor or has one already, so there is nothing to try again."
+          : "Every host of this import was imported, so there is nothing to try again.",
       );
     }
 
     /*
      * The scan is read again, as the person: it is where the credentials
      * live, and the person retrying must be able to read them as much as
-     * the person who started the import.
+     * the person who started the import. An import from the Discovered
+     * Devices list has no scan: the person must be able to read the list,
+     * and the role and credentials it gives the devices.
      */
-    const scan: NetworkDeviceDiscoveryScan = await this.readScanAsPerson({
-      scanId: earlier.networkDeviceDiscoveryScanId!,
-      projectId: data.projectId,
-      props: data.props,
-      withHosts: false,
-    });
+    let scan: NetworkDeviceDiscoveryScan | null = null;
+
+    if (earlier.networkDeviceDiscoveryScanId) {
+      scan = await this.readScanAsPerson({
+        scanId: earlier.networkDeviceDiscoveryScanId,
+        projectId: data.projectId,
+        props: data.props,
+        withHosts: false,
+      });
+    } else if (source === DiscoveryImportSource.DiscoveredDevices) {
+      DiscoveredDevices.assertCanRead(data.props);
+      await this.assertDiscoveredDeviceSettingsReadable({
+        projectId: data.projectId,
+        props: data.props,
+        settings: settings,
+      });
+    }
 
     let monitorTemplateName: string | undefined =
       earlier.monitorTemplateName || undefined;
@@ -527,7 +1132,11 @@ export default class DiscoveryImportRunner {
     const row: NetworkDeviceDiscoveryImport =
       new NetworkDeviceDiscoveryImport();
     row.projectId = data.projectId;
-    row.networkDeviceDiscoveryScanId = earlier.networkDeviceDiscoveryScanId!;
+
+    if (earlier.networkDeviceDiscoveryScanId) {
+      row.networkDeviceDiscoveryScanId = earlier.networkDeviceDiscoveryScanId;
+    }
+
     row.status = DiscoveryImportStatus.Queued;
     row.settings = settings as unknown as JSONObject;
     row.hosts = hosts;
@@ -943,6 +1552,7 @@ export default class DiscoveryImportRunner {
     const view: DiscoveryImportView = {
       id: row.id!.toString(),
       scanId: row.networkDeviceDiscoveryScanId?.toString() || "",
+      source: DiscoveryImportRunner.sourceOf(row),
       status: row.status!,
       settings: settings,
       progress: progress,
@@ -1034,7 +1644,31 @@ export default class DiscoveryImportRunner {
     } catch (error) {
       if (isRefusalOfThePerson(error)) {
         throw new NotAuthorizedException(
-          "You may not create network devices in this project, so you cannot import them. Ask a project owner or admin.",
+          "You may not create network devices in this project, so you cannot import them. Ask a Project Owner or Project Admin.",
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  /*
+   * Create Monitors (issue #10990) gives devices that exist a monitor, so it
+   * asks the person to see the devices, not to create them.
+   */
+  public static assertCanReadDevices(
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    try {
+      TablePermission.checkTableLevelPermissions(
+        NetworkDevice,
+        props,
+        DatabaseRequestType.Read,
+      );
+    } catch (error) {
+      if (isRefusalOfThePerson(error)) {
+        throw new NotAuthorizedException(
+          "You may not read this project's network devices, so you cannot give them monitors.",
         );
       }
 
@@ -1050,7 +1684,7 @@ export default class DiscoveryImportRunner {
     } catch (error) {
       if (isRefusalOfThePerson(error)) {
         throw new NotAuthorizedException(
-          "You may not create monitors in this project, so the import cannot give each device a monitor. Import them without monitors, or ask a project owner or admin.",
+          "You may not create monitors in this project, so the import cannot give each device a monitor. Import them without monitors, or ask a Project Owner or Project Admin.",
         );
       }
 
@@ -1131,7 +1765,7 @@ export default class DiscoveryImportRunner {
     } catch (error) {
       if (isRefusalOfThePerson(error)) {
         throw new NotAuthorizedException(
-          "You may not read this scan's results and SNMP credentials, which the imported devices are created with. Ask a project owner or admin to import them.",
+          "You may not read this scan's results and SNMP credentials, which the imported devices are created with. Ask a Project Owner or Project Admin to import them.",
         );
       }
 
@@ -1154,8 +1788,7 @@ export default class DiscoveryImportRunner {
    */
   private static assertScanHasResults(scan: NetworkDeviceDiscoveryScan): void {
     const isWaitingForFirstProgress: boolean =
-      scan.status === DiscoveryScanStatus.InProgress &&
-      scan.statusMessage === DISCOVERY_SCAN_STARTED_MESSAGE;
+      isDiscoveryScanWaitingForFirstReport(scan);
 
     if (
       scan.status === DiscoveryScanStatus.Pending ||
@@ -1241,8 +1874,9 @@ export default class DiscoveryImportRunner {
     /*
      * A Network Device template's monitor reads each device's polls; a
      * Ping, IP, Port or NTP template's checks each device's address
-     * (#5145). No other kind of template has anything of a device's to
-     * check.
+     * (#5145), and a Website, API or SSL Certificate template's checks its
+     * URL with each device's address as the host (#9546). No other kind of
+     * template has anything of a device's to check.
      */
     if (!isDeviceMonitorTemplateType(template.monitorType)) {
       throw new BadDataException(DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL);
@@ -1253,7 +1887,7 @@ export default class DiscoveryImportRunner {
 
   private static initialResults(data: {
     hosts: Array<DiscoveredNetworkDevice>;
-    scan: NetworkDeviceDiscoveryScan;
+    scan: NetworkDeviceDiscoveryScan | null;
     settings: DiscoveryImportSettings;
   }): Array<DiscoveryImportHostResult> {
     const wantsMonitors: boolean =
@@ -1261,9 +1895,48 @@ export default class DiscoveryImportRunner {
 
     return data.hosts.map(
       (host: DiscoveredNetworkDevice): DiscoveryImportHostResult => {
+        const existing: ExistingDeviceFacts | null =
+          this.existingDeviceOf(host);
+
+        /*
+         * A device of Create Monitors (issue #10990): in the inventory
+         * already, so nothing is imported and its monitor is the work.
+         */
+        if (existing) {
+          return {
+            ipAddress: host.ipAddress,
+            existingDeviceId: existing.deviceId,
+            name: existing.name || host.ipAddress,
+            isPingOnly: false,
+            device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+            deviceId: existing.deviceId,
+            monitor: wantsMonitors
+              ? DiscoveryImportMonitorOutcome.Pending
+              : DiscoveryImportMonitorOutcome.NotRequested,
+          };
+        }
+
+        const facts: DiscoveredDeviceImportFacts | null = this.factsOf(host);
+
+        if (facts) {
+          return {
+            ipAddress: host.ipAddress,
+            endpointId: facts.endpointId,
+            name: facts.name || host.ipAddress,
+            // Walked only with the credentials picked, or its site's.
+            isPingOnly: !data.settings.snmpCredentialProfileId,
+            device: DiscoveryImportDeviceOutcome.Pending,
+            monitor: wantsMonitors
+              ? DiscoveryImportMonitorOutcome.Pending
+              : DiscoveryImportMonitorOutcome.NotRequested,
+          };
+        }
+
         return {
           ipAddress: host.ipAddress,
-          name: buildDeviceName(host, data.scan) || host.ipAddress,
+          name:
+            (data.scan ? buildDeviceName(host, data.scan) : "") ||
+            host.ipAddress,
           isPingOnly: isPingOnlyDiscoveredHost(host),
           device: DiscoveryImportDeviceOutcome.Pending,
           monitor: wantsMonitors
@@ -1272,6 +1945,81 @@ export default class DiscoveryImportRunner {
         };
       },
     );
+  }
+
+  // What a host from the Discovered Devices list is created from; null for a scan's.
+  private static factsOf(
+    host: DiscoveredNetworkDevice,
+  ): DiscoveredDeviceImportFacts | null {
+    return readDiscoveredDeviceImportFacts(
+      (host as unknown as Record<string, unknown>)["discoveredDevice"],
+    );
+  }
+
+  private static hostKeyOf(host: DiscoveredNetworkDevice): string {
+    return getDiscoveryImportHostKey({
+      ipAddress: host.ipAddress,
+      endpointId: this.factsOf(host)?.endpointId,
+      existingDeviceId: this.existingDeviceOf(host)?.deviceId,
+    });
+  }
+
+  // The device a host of Create Monitors is (issue #10990); null for any other.
+  private static existingDeviceOf(
+    host: DiscoveredNetworkDevice,
+  ): ExistingDeviceFacts | null {
+    const value: unknown = (host as unknown as Record<string, unknown>)[
+      "existingDevice"
+    ];
+
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+
+    const record: Record<string, unknown> = value as Record<string, unknown>;
+    const deviceId: unknown = record["deviceId"];
+
+    if (typeof deviceId !== "string" || !ObjectID.isValidUUID(deviceId)) {
+      return null;
+    }
+
+    return {
+      deviceId: deviceId,
+      name: typeof record["name"] === "string" ? record["name"] : "",
+    };
+  }
+
+  /*
+   * What an import's hosts were picked from: a scan's results, the
+   * Discovered Devices list, or the Devices list's Create Monitors - told by
+   * the scan it names, else by what its hosts and results carry. Read from
+   * the results as well as the hosts, because the API describes an import
+   * without its hosts.
+   */
+  public static sourceOf(
+    row: Pick<
+      NetworkDeviceDiscoveryImport,
+      "networkDeviceDiscoveryScanId" | "hosts" | "results"
+    >,
+  ): DiscoveryImportSource {
+    if (row.networkDeviceDiscoveryScanId) {
+      return DiscoveryImportSource.Scan;
+    }
+
+    const isOfDevices: boolean =
+      readDiscoveryImportHostResults(row.results).some(
+        (result: DiscoveryImportHostResult): boolean => {
+          return Boolean(result.existingDeviceId);
+        },
+      ) ||
+      (Array.isArray(row.hosts) &&
+        row.hosts.some((host: DiscoveredNetworkDevice): boolean => {
+          return Boolean(host && DiscoveryImportRunner.existingDeviceOf(host));
+        }));
+
+    return isOfDevices
+      ? DiscoveryImportSource.Devices
+      : DiscoveryImportSource.DiscoveredDevices;
   }
 
   private static async enqueue(projectId: ObjectID): Promise<void> {
@@ -1342,19 +2090,40 @@ export default class DiscoveryImportRunner {
       row.createdByUserId,
       row.projectId!,
     );
+    const source: DiscoveryImportSource = this.sourceOf(row);
 
-    this.assertCanCreateDevices(props);
+    /*
+     * Create Monitors (issue #10990) makes no device: it asks to see the
+     * devices, where an import asks to create them.
+     */
+    if (source === DiscoveryImportSource.Devices) {
+      this.assertCanReadDevices(props);
+    } else {
+      this.assertCanCreateDevices(props);
+    }
 
     if (settings.alerting === DiscoveryImportAlerting.MonitorTemplate) {
       this.assertCanCreateMonitors(props);
     }
 
-    const scan: NetworkDeviceDiscoveryScan = await this.readScanAsPerson({
-      scanId: row.networkDeviceDiscoveryScanId!,
-      projectId: row.projectId!,
-      props: props,
-      withHosts: false,
-    });
+    /*
+     * An import from the Discovered Devices list has no scan: what its
+     * devices are created from travels with each host. Nor has Create
+     * Monitors: its devices exist.
+     */
+    const scan: NetworkDeviceDiscoveryScan | null =
+      row.networkDeviceDiscoveryScanId
+        ? await this.readScanAsPerson({
+            scanId: row.networkDeviceDiscoveryScanId,
+            projectId: row.projectId!,
+            props: props,
+            withHosts: false,
+          })
+        : null;
+
+    if (!scan && source === DiscoveryImportSource.DiscoveredDevices) {
+      DiscoveredDevices.assertCanRead(props);
+    }
 
     let template: MonitorTemplate | null = null;
 
@@ -1374,9 +2143,10 @@ export default class DiscoveryImportRunner {
     /*
      * One result per host, in the hosts' order. A row whose results do not
      * line up with its hosts (written by an older build, or by hand) is
-     * rebuilt from the hosts, keeping what it says about each address.
+     * rebuilt from the hosts, keeping what it says about each host - by
+     * address for a scan's, by discovered device for the list's.
      */
-    const storedByAddress: Map<string, DiscoveryImportHostResult> = new Map<
+    const storedByKey: Map<string, DiscoveryImportHostResult> = new Map<
       string,
       DiscoveryImportHostResult
     >(
@@ -1384,7 +2154,7 @@ export default class DiscoveryImportRunner {
         (
           result: DiscoveryImportHostResult,
         ): [string, DiscoveryImportHostResult] => {
-          return [result.ipAddress, result];
+          return [getDiscoveryImportHostKey(result), result];
         },
       ),
     );
@@ -1395,7 +2165,7 @@ export default class DiscoveryImportRunner {
     });
     const results: Array<DiscoveryImportHostResult> = initial.map(
       (result: DiscoveryImportHostResult): DiscoveryImportHostResult => {
-        return storedByAddress.get(result.ipAddress) || result;
+        return storedByKey.get(getDiscoveryImportHostKey(result)) || result;
       },
     );
 
@@ -1415,7 +2185,102 @@ export default class DiscoveryImportRunner {
       consecutiveMonitorFailures: 0,
       lastMonitorFailure: "",
       monitorHaltReason: null,
+      naming: await this.startNaming(row.projectId!),
     };
+  }
+
+  /*
+   * The project's naming rules, read once for this run of the import - and
+   * again on a later run of the same import, with the devices the earlier
+   * one created among the names taken. A failure to read them never stops
+   * an import: its devices are created under their discovered names, as
+   * before the rules existed, and the failure is logged.
+   */
+  private static async startNaming(
+    projectId: ObjectID,
+  ): Promise<ImportNamingSession | null> {
+    try {
+      return await NetworkDeviceNamingRuleEngineService.startImportSession(
+        projectId,
+      );
+    } catch (error) {
+      logger.error(
+        `Discovery import: could not read the naming rules, so devices are created under their discovered names: ${toText(error)}`,
+        { projectId: projectId.toString() } as LogAttributes,
+      );
+      return null;
+    }
+  }
+
+  /*
+   * What the naming rules call each host an import would create (issue
+   * #6619), for the Choose step: read as the person, exactly as start reads
+   * the scan, so nobody learns a name of a scan they may not import from.
+   */
+  public static async previewScanNames(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    scanId: unknown;
+    ipAddresses: unknown;
+  }): Promise<DeviceNamingPreview> {
+    const scanId: ObjectID = this.readId(
+      data.scanId,
+      "Pick the discovery scan to import from.",
+    );
+    const addresses: Array<string> = this.readAddresses(data.ipAddresses);
+    const scan: NetworkDeviceDiscoveryScan = await this.readScanAsPerson({
+      scanId: scanId,
+      projectId: data.projectId,
+      props: data.props,
+      withHosts: true,
+    });
+
+    return await NetworkDeviceNamingRuleEngineService.previewScanHosts({
+      projectId: data.projectId,
+      hosts: this.pickHosts({ scan: scan, addresses: addresses }),
+      scan: scan,
+    });
+  }
+
+  // The same, for devices the Discovered Devices list adds.
+  public static async previewDiscoveredDeviceNames(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    endpointIds: unknown;
+  }): Promise<DeviceNamingPreview> {
+    const endpointIds: Array<string> = readDiscoveredDeviceIds(
+      data.endpointIds,
+    );
+
+    DiscoveredDevices.assertCanRead(data.props);
+
+    const rows: Array<ClassifiedDiscoveredDevice> =
+      await DiscoveredDevices.classify({
+        projectId: data.projectId,
+        endpointIds: endpointIds,
+      });
+    const hosts: Array<DiscoveredNetworkDevice> =
+      await this.hostsFromDiscoveredDevices({
+        projectId: data.projectId,
+        endpointIds: endpointIds,
+        rows: rows,
+      });
+
+    return await NetworkDeviceNamingRuleEngineService.previewDiscoveredDevices({
+      projectId: data.projectId,
+      hosts: hosts
+        .map((host: DiscoveredNetworkDevice) => {
+          return { ipAddress: host.ipAddress, facts: this.factsOf(host) };
+        })
+        .filter(
+          (host: {
+            ipAddress: string;
+            facts: DiscoveredDeviceImportFacts | null;
+          }): boolean => {
+            return Boolean(host.facts);
+          },
+        ) as Array<{ ipAddress: string; facts: DiscoveredDeviceImportFacts }>,
+    });
   }
 
   private static async readPersonProps(
@@ -1476,7 +2341,7 @@ export default class DiscoveryImportRunner {
 
     if (!template || !isDeviceMonitorTemplateType(template.monitorType)) {
       throw new BadDataException(
-        "The monitor template this import uses was deleted, or is no longer a Network Device, Ping, IP, Port or NTP template. Start the import again with another template.",
+        "The monitor template this import uses was deleted, or is no longer a kind of template that can check a device. Start the import again with another template.",
       );
     }
 
@@ -1522,6 +2387,16 @@ export default class DiscoveryImportRunner {
       return;
     }
 
+    /*
+     * A device Create Monitors was asked about (issue #10990) that was
+     * deleted, or archived - nothing polls it - since it was selected.
+     */
+    if (result.existingDeviceId && (!device || device.isArchived)) {
+      result.monitor = DiscoveryImportMonitorOutcome.Skipped;
+      result.monitorError = MONITOR_SKIPPED_DEVICE_GONE;
+      return;
+    }
+
     if (!device) {
       result.monitor = DiscoveryImportMonitorOutcome.Skipped;
       result.monitorError = MONITOR_SKIPPED_DEVICE_NOT_IMPORTED;
@@ -1557,36 +2432,174 @@ export default class DiscoveryImportRunner {
     return device;
   }
 
+  /*
+   * The device a scan's host already is: the one the scan's probe sees at
+   * its address (issue #9677) - the device it polls there, else the one in
+   * a site it looks into. Two sites can each have a 10.0.0.5, and another
+   * site's is not this host. AMBIGUOUS_DEVICE when devices there cannot be
+   * told apart from the probe: the host is a device, but which one is not
+   * known. Where the probe's site cannot be known, the one device at the
+   * address is this host's, as before, so an import never adds a box twice.
+   */
   private static async findDeviceAt(
     state: ImportRunState,
     address: string,
-  ): Promise<NetworkDevice | null> {
+  ): Promise<FoundDevice> {
+    const ambiguous: Set<string> = new Set<string>();
+
     const found: Map<string, NetworkDevice> =
       await NetworkDeviceService.getDevicesByHostnames({
         projectId: state.projectId,
         hostnames: [address],
         select: IMPORTED_DEVICE_SELECT,
         props: { isRoot: true },
+        seenFrom: {
+          probeIds: state.scan?.probeId ? [state.scan.probeId] : [],
+          whenReachUnknown: WhenReachUnknown.OnlyDeviceAnywhere,
+        },
+        ambiguousHostnames: ambiguous,
       });
+
+    if (ambiguous.has(address)) {
+      return AMBIGUOUS_DEVICE;
+    }
 
     return found.get(address) || null;
   }
 
   /*
-   * One host's device: found at its address, or created - under the name
-   * the dialog showed, then once more with the address added when another
-   * device already has that name (two hosts sharing a name is ordinary: a
-   * wildcard reverse zone, a cloned config). A refusal names its reason.
+   * A host at an address whose devices its scan's probe cannot tell apart:
+   * a device is there, so none is created, and none is given a monitor,
+   * since which one this host is cannot be known.
    */
+  private static recordAmbiguousDevice(
+    result: DiscoveryImportHostResult,
+  ): null {
+    result.device = DiscoveryImportDeviceOutcome.AlreadyAdded;
+    delete result.deviceId;
+
+    if (result.monitor === DiscoveryImportMonitorOutcome.Pending) {
+      result.monitor = DiscoveryImportMonitorOutcome.Skipped;
+      result.monitorError = MONITOR_SKIPPED_AMBIGUOUS_DEVICE;
+    }
+
+    return null;
+  }
+
+  /*
+   * The device a discovered device already is, archived ones included -
+   * importing one of those again would make a second: one with its MAC
+   * anywhere in the project, else one at its address in the same site
+   * (every branch has a 10.0.0.5; no site on either side is a site of its
+   * own, as on the map).
+   */
+  private static async findDiscoveredDevice(
+    state: ImportRunState,
+    address: string,
+    facts: DiscoveredDeviceImportFacts,
+  ): Promise<NetworkDevice | null> {
+    const mac: string = (facts.macAddress || "").trim().toLowerCase();
+
+    if (mac) {
+      const byMac: NetworkDevice | null = await NetworkDeviceService.findOneBy({
+        query: {
+          projectId: state.projectId,
+          macAddress: QueryHelper.any(
+            Array.from(new Set<string>([mac, mac.toUpperCase()])),
+          ),
+        },
+        select: IMPORTED_DEVICE_SELECT,
+        props: { isRoot: true },
+      });
+
+      if (byMac?.id) {
+        return byMac;
+      }
+    }
+
+    const atAddress: Array<NetworkDevice> = await NetworkDeviceService.findBy({
+      query: {
+        projectId: state.projectId,
+        hostname: address,
+      },
+      select: { ...IMPORTED_DEVICE_SELECT, siteId: true },
+      sort: { createdAt: SortOrder.Ascending },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const siteKey: string = facts.siteId || "";
+
+    return (
+      atAddress.find((device: NetworkDevice): boolean => {
+        return (device.siteId?.toString() || "") === siteKey;
+      }) || null
+    );
+  }
+
+  /*
+   * One host's device: found at its address, or created - under the name
+   * its naming rules give it, else the name the dialog showed, then once
+   * more with the address added when another device already has that name.
+   * A refusal names its reason.
+   */
+  /*
+   * What discovery found for a device - the name it was seen under and its
+   * source, the name a naming rule gave it, its details, whether its MAC was
+   * learned - is OneUptime's to write, for the person who imports it
+   * (ServerSetColumns): the API takes no value for a column only OneUptime
+   * writes from a person (ColumnsOnlyOneUptimeWrites, #10053), and the
+   * device's service reads these as it creates the device.
+   */
+  private static asDiscovered(device: NetworkDevice): NetworkDevice {
+    ServerSetColumns.mark(
+      device,
+      ColumnsOnlyOneUptimeWrites.getColumns(device).filter(
+        (column: string): boolean => {
+          return (
+            (device as unknown as Record<string, unknown>)[column] !== undefined
+          );
+        },
+      ),
+    );
+
+    return device;
+  }
+
   private static async ensureDevice(
     state: ImportRunState,
     host: DiscoveredNetworkDevice,
     result: DiscoveryImportHostResult,
   ): Promise<NetworkDevice | null> {
-    const existing: NetworkDevice | null = await this.findDeviceAt(
-      state,
-      host.ipAddress,
-    );
+    const facts: DiscoveredDeviceImportFacts | null = this.factsOf(host);
+    const scan: NetworkDeviceDiscoveryScan | null = state.scan;
+
+    if (!facts && !scan) {
+      result.device = DiscoveryImportDeviceOutcome.Failed;
+      result.deviceError =
+        "This host's scan is gone, so there is nothing to import it from.";
+      return null;
+    }
+
+    /*
+     * A scan's host is found at its address, as its probe sees it (issue
+     * #9677). A discovered device by its MAC first - it names one box
+     * wherever it is - then at its address in its own site, the way the map
+     * recognises it.
+     */
+    const findExisting: () => Promise<FoundDevice> =
+      async (): Promise<FoundDevice> => {
+        return facts
+          ? await this.findDiscoveredDevice(state, host.ipAddress, facts)
+          : await this.findDeviceAt(state, host.ipAddress);
+      };
+
+    const existing: FoundDevice = await findExisting();
+
+    if (existing === AMBIGUOUS_DEVICE) {
+      return this.recordAmbiguousDevice(result);
+    }
 
     if (existing?.id) {
       result.device = DiscoveryImportDeviceOutcome.AlreadyAdded;
@@ -1599,63 +2612,145 @@ export default class DiscoveryImportRunner {
     const build: (name?: string) => NetworkDevice = (
       name?: string,
     ): NetworkDevice => {
+      if (facts) {
+        return buildNetworkDeviceFromDiscoveredDevice({
+          projectId: state.projectId,
+          ipAddress: host.ipAddress,
+          facts: facts,
+          settings: state.settings,
+          name: name,
+        });
+      }
+
       return buildNetworkDeviceFromDiscoveredHost({
         projectId: state.projectId,
         name: name,
         autoApplyVendorHealthTemplate: state.settings.applyVendorTemplates,
         pollingIntervalInMinutes: state.settings.pollingIntervalInMinutes,
         host: host,
-        scan: state.scan,
+        scan: state.scan!,
       });
     };
 
-    let created: NetworkDevice;
+    /*
+     * The naming rules' name first (issue #6619), when they name the host:
+     * the device is created under it, with the name discovery found kept as
+     * its discovered name. A create under it that fails - another device
+     * took the name meanwhile - is tried under the discovered name below, as
+     * an import without naming rules does, unless the host itself was added
+     * meanwhile.
+     */
+    const naming: ImportNaming | null = state.naming
+      ? facts
+        ? state.naming.nameDiscoveredDevice(host.ipAddress, facts)
+        : state.naming.nameScanHost(host, state.scan!)
+      : null;
+
+    let created: NetworkDevice | null = null;
     let attempted: NetworkDevice = build();
 
-    try {
-      created = await NetworkDeviceService.create({
-        data: attempted,
-        props: state.props,
+    if (naming?.name) {
+      attempted = nameDeviceByRule({
+        device: build(naming.name),
+        naming: naming,
+        address: host.ipAddress,
+        isDiscoveredDevice: Boolean(facts),
       });
-    } catch (firstError) {
-      /*
-       * A refusal of the person is the same for every name: it is not
-       * retried under another one.
-       */
-      if (isRefusalOfThePerson(firstError)) {
-        result.device = DiscoveryImportDeviceOutcome.Failed;
-        result.deviceError = toText(firstError);
-        return null;
-      }
-
-      // Another import, a rule or a person created it meanwhile.
-      const meanwhile: NetworkDevice | null = await this.findDeviceAt(
-        state,
-        host.ipAddress,
-      );
-
-      if (meanwhile?.id) {
-        result.device = DiscoveryImportDeviceOutcome.AlreadyAdded;
-        result.deviceId = meanwhile.id.toString();
-        result.name = meanwhile.name || result.name;
-        state.devicesById.set(meanwhile.id.toString(), meanwhile);
-        return meanwhile;
-      }
-
-      attempted = build(buildFallbackDeviceName(host, state.scan));
 
       try {
         created = await NetworkDeviceService.create({
-          data: attempted,
+          data: this.asDiscovered(attempted),
           props: state.props,
         });
-      } catch {
-        // The first refusal says why; the second is usually its consequence.
-        result.device = DiscoveryImportDeviceOutcome.Failed;
-        result.deviceError = toText(firstError);
-        return null;
+      } catch (ruleNameError) {
+        // A refusal of the person is the same for every name.
+        if (isRefusalOfThePerson(ruleNameError)) {
+          result.device = DiscoveryImportDeviceOutcome.Failed;
+          result.deviceError = toText(ruleNameError);
+          return null;
+        }
+
+        const meanwhile: FoundDevice = await findExisting();
+
+        if (meanwhile === AMBIGUOUS_DEVICE) {
+          return this.recordAmbiguousDevice(result);
+        }
+
+        if (meanwhile?.id) {
+          result.device = DiscoveryImportDeviceOutcome.AlreadyAdded;
+          result.deviceId = meanwhile.id.toString();
+          result.name = meanwhile.name || result.name;
+          state.devicesById.set(meanwhile.id.toString(), meanwhile);
+          return meanwhile;
+        }
       }
     }
+
+    /*
+     * Under the name discovery found - the name the dialog showed - then once
+     * more with the address added when another device already has it (two
+     * hosts sharing a name is ordinary: a wildcard reverse zone, a cloned
+     * config).
+     */
+    if (!created) {
+      attempted = build();
+
+      try {
+        created = await NetworkDeviceService.create({
+          data: this.asDiscovered(attempted),
+          props: state.props,
+        });
+      } catch (firstError) {
+        /*
+         * A refusal of the person is the same for every name: it is not
+         * retried under another one.
+         */
+        if (isRefusalOfThePerson(firstError)) {
+          result.device = DiscoveryImportDeviceOutcome.Failed;
+          result.deviceError = toText(firstError);
+          return null;
+        }
+
+        // Another import, a rule or a person created it meanwhile.
+        const meanwhile: FoundDevice = await findExisting();
+
+        if (meanwhile === AMBIGUOUS_DEVICE) {
+          return this.recordAmbiguousDevice(result);
+        }
+
+        if (meanwhile?.id) {
+          result.device = DiscoveryImportDeviceOutcome.AlreadyAdded;
+          result.deviceId = meanwhile.id.toString();
+          result.name = meanwhile.name || result.name;
+          state.devicesById.set(meanwhile.id.toString(), meanwhile);
+          return meanwhile;
+        }
+
+        attempted = build(
+          facts
+            ? buildDiscoveredDeviceFallbackName(
+                facts.name || host.ipAddress,
+                host.ipAddress,
+              )
+            : buildFallbackDeviceName(host, state.scan!),
+        );
+
+        try {
+          created = await NetworkDeviceService.create({
+            data: this.asDiscovered(attempted),
+            props: state.props,
+          });
+        } catch {
+          // The first refusal says why; the second is usually its consequence.
+          result.device = DiscoveryImportDeviceOutcome.Failed;
+          result.deviceError = toText(firstError);
+          return null;
+        }
+      }
+    }
+
+    // Held, so a later host's rule name never takes it.
+    state.naming?.hold(created?.name || attempted.name);
 
     const device: NetworkDevice = created || attempted;
 
@@ -1696,11 +2791,14 @@ export default class DiscoveryImportRunner {
   }
 
   /*
-   * One device's monitor from the template: found by the (device, template)
-   * pair if it is there - an alert policy using the same template may have
-   * made it the moment the device was created - else created. The person's
-   * own check runs on the monitor itself first; OneUptime then writes it,
-   * provenance and all.
+   * One device's monitor from the template, unless the device has one it
+   * would duplicate (issue #9509): one from the same template - an alert
+   * policy using it may have made it the moment the device was created - or,
+   * for a Ping, IP, Port or NTP template, one of the same kind that checks
+   * the same thing (DeviceMonitorDuplicates). That one is reported as the
+   * device's monitor, Already monitored; otherwise the monitor is created.
+   * The person's own check runs on the monitor itself first; OneUptime then
+   * writes it, provenance and all.
    *
    * A Network Device template's monitor reads the device's polls. A Ping,
    * IP or Port template's checks the device's address (#5145), run by the
@@ -1734,15 +2832,15 @@ export default class DiscoveryImportRunner {
       return;
     }
 
-    const existing: Monitor | null = await this.findTemplateMonitor(
+    const existing: DeviceMonitorFacts | null = await this.findExistingMonitor(
       state,
-      device.id!,
-      template.id,
+      device,
+      template,
     );
 
     if (existing?.id) {
       result.monitor = DiscoveryImportMonitorOutcome.AlreadyThere;
-      result.monitorId = existing.id.toString();
+      result.monitorId = existing.id;
       return;
     }
 
@@ -1794,37 +2892,82 @@ export default class DiscoveryImportRunner {
     monitor.createdByUserId = state.userId;
 
     try {
-      const created: Monitor = await MonitorService.create({
-        data: monitor,
-        ...(isDeviceAddressMonitorType(template.monitorType)
-          ? {
-              miscDataProps: this.getAddressMonitorProbes({
-                device: device,
-                scan: state.scan,
-              }),
+      /*
+       * Under the device's lock for a Ping, IP, Port or NTP template, and
+       * asked again inside it: an auto import rule may be giving the same
+       * device a monitor from another template this very moment, and no
+       * index can see that pair (DeviceMonitorDuplicateCheck).
+       */
+      const settled: { created?: Monitor; existing?: DeviceMonitorFacts } =
+        await DeviceMonitorDuplicateCheck.underDeviceLock(
+          { deviceId: device.id!, monitorType: template.monitorType },
+          async (): Promise<{
+            created?: Monitor;
+            existing?: DeviceMonitorFacts;
+          }> => {
+            if (
+              DeviceMonitorDuplicateCheck.needsDeviceLock(template.monitorType)
+            ) {
+              const meanwhile: DeviceMonitorFacts | null =
+                await this.findExistingMonitor(state, device, template);
+
+              if (meanwhile?.id) {
+                return { existing: meanwhile };
+              }
             }
-          : {}),
-        props: {
-          isRoot: true,
-          tenantId: state.projectId,
-        },
-      });
+
+            return {
+              created: await MonitorService.create({
+                data: monitor,
+                ...(isDeviceTargetMonitorType(template.monitorType)
+                  ? {
+                      miscDataProps: this.getAddressMonitorProbes({
+                        device: device,
+                        scan: state.scan,
+                      }),
+                    }
+                  : {}),
+                /*
+                 * As OneUptime, in the device's project, on the person's
+                 * behalf (issue #10990): their own check passed above, and
+                 * the monitor is theirs - its creator, and their entry in
+                 * the audit log. A root write in a project that only named
+                 * them in the row lost them: a write in a project keeps no
+                 * creator it is sent (UserAttribution), so every imported
+                 * monitor had none.
+                 */
+                props: RuleRunWriteProps.getInProject(
+                  state.props,
+                  state.projectId,
+                ),
+              }),
+            };
+          },
+        );
+
+      if (settled.existing?.id) {
+        result.monitor = DiscoveryImportMonitorOutcome.AlreadyThere;
+        result.monitorId = settled.existing.id;
+        return;
+      }
 
       result.monitor = DiscoveryImportMonitorOutcome.Created;
-      result.monitorId = (created?.id || monitor.id)?.toString() || undefined;
+      result.monitorId =
+        (settled.created?.id || monitor.id)?.toString() || undefined;
       state.consecutiveMonitorFailures = 0;
       state.lastMonitorFailure = "";
     } catch (error) {
-      // Made by someone else meanwhile: the unique (device, template) pair.
-      const meanwhile: Monitor | null = await this.findTemplateMonitor(
-        state,
-        device.id!,
-        template.id,
-      );
+      /*
+       * Made by someone else meanwhile - the unique (device, template) pair
+       * refused this one, or another path held the device until it had made
+       * its monitor.
+       */
+      const meanwhile: DeviceMonitorFacts | null =
+        await this.findExistingMonitor(state, device, template);
 
       if (meanwhile?.id) {
         result.monitor = DiscoveryImportMonitorOutcome.AlreadyThere;
-        result.monitorId = meanwhile.id.toString();
+        result.monitorId = meanwhile.id;
         return;
       }
 
@@ -1833,21 +2976,15 @@ export default class DiscoveryImportRunner {
   }
 
   /*
-   * The probe a Ping, IP, Port or NTP monitor made for a device runs on: the one
-   * that polls the device, else the scan's - each reached the address. The
-   * project's default probes would be global ones, which cannot reach a
-   * device on a private network, so they are what a device with neither
-   * gets, and only then (the monitor create attaches them when no probe is
-   * named, MonitorService.addProbesToMonitor).
+   * The probe a Ping, IP, Port or NTP monitor made for a device runs on (the
+   * device's, else the scan's): see DeviceMonitorDuplicateCheck, which an
+   * auto import rule's monitors are given theirs by too.
    */
   public static getAddressMonitorProbes(data: {
     device: NetworkDevice;
-    scan: NetworkDeviceDiscoveryScan;
+    scan: NetworkDeviceDiscoveryScan | null;
   }): JSONObject {
-    const probeId: string =
-      data.device.probeId?.toString() || data.scan.probeId?.toString() || "";
-
-    return probeId ? { probes: [probeId] } : {};
+    return DeviceMonitorDuplicateCheck.getAddressMonitorProbes(data);
   }
 
   private static recordMonitorFailure(
@@ -1875,21 +3012,20 @@ export default class DiscoveryImportRunner {
     }
   }
 
-  private static async findTemplateMonitor(
+  /*
+   * The monitor of the device's that the template's would duplicate - from
+   * the same template, or of the same kind checking the same thing - or
+   * null (DeviceMonitorDuplicateCheck).
+   */
+  private static async findExistingMonitor(
     state: ImportRunState,
-    deviceId: ObjectID,
-    templateId: ObjectID,
-  ): Promise<Monitor | null> {
-    return await MonitorService.findOneBy({
-      query: {
-        projectId: state.projectId,
-        monitorTemplateId: templateId,
-        autoProvisionedNetworkDeviceId: deviceId,
-      },
-      select: {
-        _id: true,
-      },
-      props: { isRoot: true },
+    device: NetworkDevice,
+    template: MonitorTemplate,
+  ): Promise<DeviceMonitorFacts | null> {
+    return await DeviceMonitorDuplicateCheck.findDuplicate({
+      projectId: state.projectId,
+      device: device,
+      template: template,
     });
   }
 

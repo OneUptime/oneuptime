@@ -131,7 +131,7 @@ const RULE_B_ID: ObjectID = new ObjectID(
  * operator different stories.
  */
 const NO_RULES_MESSAGE: string =
-  "No notification rules found for this user. User should add the rules in User Settings > On-Call Rules.";
+  "No notification rules found for this user. User should add the rules in User Settings > How to Reach Me.";
 
 /* The channel the stubbed fallback claims to have delivered on. */
 const FALLBACK_CHANNEL: string = "Email";
@@ -597,7 +597,7 @@ describe("UserOnCallLogService.onCreateSuccess - zero matching notification rule
     expect(updates[1]!.data.status).toBe(UserNotificationExecutionStatus.Error);
     expect(updates[1]!.data.statusMessage).toBe(NO_RULES_MESSAGE);
     expect(updates[1]!.data.statusMessage).toContain(
-      "User Settings > On-Call Rules",
+      "User Settings > How to Reach Me",
     );
 
     expect(timeline).toHaveLength(1);
@@ -1181,9 +1181,21 @@ describe("UserOnCallLogService.getNotificationRuleType", () => {
       UserNotificationEventType,
     );
 
-    expect(eventTypes).toHaveLength(4);
+    expect(eventTypes).toHaveLength(5);
 
-    for (const eventType of eventTypes) {
+    /*
+     * A test page is the one member left out on purpose: its run says which
+     * kind of record it stands in for (see the test below), so a new event
+     * type still has to be mapped or added here deliberately.
+     */
+    const recordEventTypes: Array<UserNotificationEventType> =
+      eventTypes.filter((eventType: UserNotificationEventType): boolean => {
+        return eventType !== UserNotificationEventType.TestPage;
+      });
+
+    expect(recordEventTypes).toHaveLength(4);
+
+    for (const eventType of recordEventTypes) {
       expect(() => {
         return UserOnCallLogService.getNotificationRuleType(eventType);
       }).not.toThrow();
@@ -1215,15 +1227,33 @@ describe("UserOnCallLogService.getNotificationRuleType", () => {
      */
     const produced: Array<NotificationRuleType> = Object.values(
       UserNotificationEventType,
-    ).map((eventType: UserNotificationEventType): NotificationRuleType => {
-      return UserOnCallLogService.getNotificationRuleType(eventType);
-    });
+    )
+      .filter((eventType: UserNotificationEventType): boolean => {
+        // A test page reads its rule type from its run (see below).
+        return eventType !== UserNotificationEventType.TestPage;
+      })
+      .map((eventType: UserNotificationEventType): NotificationRuleType => {
+        return UserOnCallLogService.getNotificationRuleType(eventType);
+      });
 
     expect(produced).not.toContain(NotificationRuleType.WHEN_USER_GOES_ON_CALL);
     expect(produced).not.toContain(
       NotificationRuleType.WHEN_USER_GOES_OFF_CALL,
     );
     expect(new Set(produced).size).toBe(4);
+  });
+
+  test("a test page has no rule type of its own: its run says which it stands in for", () => {
+    /*
+     * A test page (OnCallTestPage) runs the rules of the kind of record its
+     * run names (testPageRecordKind), so mapping its event type alone would
+     * be a guess - and is refused rather than made.
+     */
+    expect(() => {
+      return UserOnCallLogService.getNotificationRuleType(
+        UserNotificationEventType.TestPage,
+      );
+    }).toThrow("Invalid user notification event type.");
   });
 });
 
@@ -1396,19 +1426,98 @@ describe("UserOnCallLogService.onUpdateSuccess - status translation", () => {
     },
   );
 
+  /*
+   * A page merged into the person's open page from another policy's run
+   * (OnCallPageMerge): its step says Already Paged, and keeps saying so when
+   * the page ends without taking the page over - it sent nothing, the other
+   * page did. Taking the page over moves it on, as any page's.
+   */
+  test("a merged page's log marks its step Already Paged, with the log's message", async () => {
+    await callOnUpdateSuccess({
+      status: UserNotificationExecutionStatus.AlreadyPaged,
+      statusMessage:
+        "Already paged about this by Payments, so not paged again.",
+    });
+
+    expect(timelineUpdates()[0]!.data).toEqual({
+      status: OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
+      statusMessage:
+        "Already paged about this by Payments, so not paged again.",
+    });
+  });
+
+  test("a merged page that ends without taking the page over leaves its step saying Already Paged, not Notification Sent", async () => {
+    logFindBySpy.mockResolvedValue([
+      {
+        onCallDutyPolicyExecutionLogTimelineId: TIMELINE_ID,
+        onCallDutyPolicyExecutionLogTimeline: {
+          status: OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
+        },
+      },
+    ] as never);
+
+    await callOnUpdateSuccess({
+      status: UserNotificationExecutionStatus.Completed,
+      statusMessage: "Execution completed because incident is acknowledged.",
+    });
+
+    expect(timelineUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  test.each<
+    [UserNotificationExecutionStatus, OnCallDutyExecutionLogTimelineStatus]
+  >([
+    [
+      UserNotificationExecutionStatus.Executing,
+      OnCallDutyExecutionLogTimelineStatus.Executing,
+    ],
+    [
+      UserNotificationExecutionStatus.PassedOn,
+      OnCallDutyExecutionLogTimelineStatus.PassedOn,
+    ],
+  ])(
+    "a merged page that is %s - it took the page over, or was escalated - moves its step on",
+    async (
+      status: UserNotificationExecutionStatus,
+      stepStatus: OnCallDutyExecutionLogTimelineStatus,
+    ): Promise<void> => {
+      logFindBySpy.mockResolvedValue([
+        {
+          onCallDutyPolicyExecutionLogTimelineId: TIMELINE_ID,
+          onCallDutyPolicyExecutionLogTimeline: {
+            status: OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
+          },
+        },
+      ] as never);
+
+      await callOnUpdateSuccess({
+        status: status,
+        statusMessage:
+          "Their page from Payments is over, so this policy pages them now.",
+      });
+
+      expect(timelineUpdates()[0]!.data).toEqual({
+        status: stepStatus,
+        statusMessage:
+          "Their page from Payments is over, so this policy pages them now.",
+      });
+    },
+  );
+
   test("every member of UserNotificationExecutionStatus has a case - the default is unreachable for valid members", async () => {
     /*
-     * The enum has exactly six members and the switch has exactly six cases,
-     * so `default: throw new BadDataException("Invalid status")` cannot be hit
-     * by a value that came out of the enum. It is reachable only when a caller
-     * pushes a string that was never a member (an API payload, a migration, or
-     * a cast) into `data.status`.
+     * The enum has exactly seven members and the switch has exactly seven
+     * cases, so `default: throw new BadDataException("Invalid status")`
+     * cannot be hit by a value that came out of the enum. It is reachable
+     * only when a caller pushes a string that was never a member (an API
+     * payload, a migration, or a cast) into `data.status`.
      */
     const all: Array<UserNotificationExecutionStatus> = Object.values(
       UserNotificationExecutionStatus,
     );
 
     expect(all.sort()).toEqual([
+      UserNotificationExecutionStatus.AlreadyPaged,
       UserNotificationExecutionStatus.Completed,
       UserNotificationExecutionStatus.Error,
       UserNotificationExecutionStatus.Executing,

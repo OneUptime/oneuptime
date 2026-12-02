@@ -27,7 +27,7 @@ flowchart TB
 
 - Podman 4.0 или новее и доступ root на хосте.
 - Сокет API Podman по адресу `/run/podman/podman.sock`. Включите его командой `sudo systemctl enable --now podman.socket`.
-- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приема** и скопируйте значение.
+- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приёма** и скопируйте значение.
 - Исходящий HTTPS с хоста на ваш URL OneUptime.
 - Для логов контейнеров — контейнеры, которые используют драйвер логов `k8s-file`. Podman в режиме rootful по умолчанию пишет логи в `journald`, который агент читать не может. См. [Для логов контейнеров нужен драйвер логов k8s-file](#для-логов-контейнеров-нужен-драйвер-логов-k8s-file).
 
@@ -48,7 +48,7 @@ podman run -d \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -63,7 +63,7 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_SERVICE_TOKEN` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приема**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `PODMAN_HOST_NAME` | Нет | Имя хоста в OneUptime. По умолчанию `podman-host`, поэтому дайте каждому хосту своё. |
 | `DOCKER_API_VERSION` | Нет | Версия Docker API, на которой агент работает с сокетом Podman. По умолчанию пустая: агент согласует её с сокетом. Задавайте её, только чтобы закрепить версию (см. [Устранение неполадок](#устранение-неполадок)). |
+| от `ONEUPTIME_LOG_OPERATOR_1` до `ONEUPTIME_LOG_OPERATOR_5` | Нет | Собственные операторы коллектора, каждый в виде JSON, для формата логов, который агент не читает. См. [Чтение собственного формата логов](#чтение-собственного-формата-логов). |
 
 Чтобы изменить значение, удалите агент и снова выполните его команду (Podman CLI) или отредактируйте `docker-compose.yml` и выполните `podman compose up -d` (Podman Compose).
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | Метрики контейнеров | CPU (использование, процент, троттлинг), память (использование, лимит, процент), сетевой и блочный ввод-вывод, время работы, перезапуски и число процессов по каждому контейнеру каждые 30 секунд. |
 | Логи контейнеров | stdout и stderr каждого контейнера из файла `ctr.log`, который пишет драйвер логов `k8s-file`. |
 
-Метрики и логи каждого контейнера хранятся под сервисом, названным по имени контейнера. Каждая строка лога получает важность по уровню, который в ней указан, например `[ERROR]`, `level=warn` или `{"level":"info"}`; строка без уровня получает важность своего потока: stderr — `ERROR`, stdout — `INFO`. Строки, начинающиеся с пробела или закрывающей скобки, присоединяются к предыдущей строке, поэтому трассировка стека приходит одной записью. Собственные логи агента не отправляются.
+Метрики и логи каждого контейнера хранятся под сервисом, названным по имени контейнера. Каждая строка лога получает важность по уровню, который в ней указан, например `[ERROR]`, `level=warn` или `{"level":"info"}`, а трассировка исключения считается `ERROR`. Строка без уровня получает `INFO` в stdout и не получает важности в stderr, куда программы пишут диагностику всех уровней. Строки, начинающиеся с пробела или закрывающей скобки, присоединяются к предыдущей строке, поэтому трассировка стека приходит одной записью. Собственные логи агента не отправляются.
 
 [Мониторинг Podman](/docs/monitor/podman-monitor#собираемые-метрики) перечисляет все метрики и объясняет их значение.
 
@@ -201,6 +202,33 @@ log_size_max = 104857600
 
 Затем пересоздайте контейнеры. Контейнер сохраняет драйвер логов, с которым был создан, поэтому перезапуска недостаточно.
 
+## Чтение собственного формата логов
+
+Агент читает уровни в форматах, которые пишет большинство программ. Для формата, который он не читает, например внутреннего, задайте до пяти собственных операторов коллектора, каждый в виде JSON, в переменных от `ONEUPTIME_LOG_OPERATOR_1` до `ONEUPTIME_LOG_OPERATOR_5`. Они выполняются для каждой строки лога контейнера после того, как агент прочитал её контейнер и поток, и до того, как он прочитает уровень строки. Чтобы задать уровень строки, запишите его в `attributes.severity_text` словом, которое агент читает, например `ERROR`, `warn` или `critical`, и передайте строку в `severity-router`, первый шаг агента. Результат оператора, который сам задаёт важность, например `severity_parser`, перезаписывается: агент читает уровень каждой строки после ваших операторов.
+
+Для строк вида `<<E>> payment failed`, где буква — это уровень:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+Коллектор не запускается с оператором, который не может собрать, поэтому проверьте операторы до того, как агент их выполнит:
+
+- `install.sh`, запущенный с заданными переменными, проверяет их командой `validate` самого коллектора, прежде чем трогать ваш текущий агент. Если коллектор их отвергает, скрипт останавливается с сообщением коллектора, а ваш агент продолжает работать.
+- С Podman Compose поместите их в `.env` рядом с `docker-compose.yml`, каждое значение в одинарных кавычках, и выполните `podman compose up -d`. Сервис `oneuptime-podman-agent-config-check` сначала выполняет ту же проверку. Когда `podman compose` запускает Docker Compose, агент запускается, только если она пройдена; podman-compose запускает агент независимо от результата проверки, поэтому читайте вывод проверки командой `podman compose logs oneuptime-podman-agent-config-check`.
+- С Podman CLI выполните проверку сами, с остальными переменными агента, а затем запустите агент с теми же флагами `-e`:
+
+```bash
+podman run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e PODMAN_HOST_NAME="my-podman-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Агент Kubernetes](/docs/telemetry/kubernetes-agent#чтение-собственного-формата-логов) объясняет операторы из примера, которые принимает и агент Kubernetes.
+
 ## Обновление агента
 
 Когда агент старше вашего OneUptime, рядом с **Версия агента** на странице хоста **Обзор** появляется предупреждающий значок. Нажмите на него, чтобы увидеть эти команды.
@@ -242,7 +270,7 @@ podman compose down
 
 ## ИИ-агент
 
-Команды и файл Compose выше, [`install.sh`](https://oneuptime.com/install/podman-agent) агента Podman и его [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) запускают **ИИ-агент Podman**: второй контейнер, `oneuptime-podman-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды только для чтения, запрашиваемые OneUptime AI при расследовании инцидента или оповещения на этом хосте, — через совместимый с Docker API Podman, с помощью CLI `docker`: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного контейнера. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` и `PODMAN_HOST_NAME`, что и коллектор, поэтому обслуживает ровно этот хост и появляется на странице хоста **ИИ-агент** в OneUptime.
+Команды и файл Compose выше, [`install.sh`](https://oneuptime.com/install/podman-agent) агента Podman и его [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) запускают **ИИ-агент Podman**: второй контейнер, `oneuptime-podman-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды только для чтения, запрашиваемые OneUptime AI при расследовании инцидента или оповещения на этом хосте, — через совместимый с Docker API Podman, с помощью CLI `docker`: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного контейнера. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` и `PODMAN_HOST_NAME`, что и коллектор, поэтому обслуживает ровно этот хост и появляется на странице хоста **ИИ-агент** в OneUptime.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения на этом хосте, а страница **Обзор** хоста показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - Он работает только для чтения, если вы не запустите его с `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (например, `web-*,api-*`) ограничивает, какие контейнеры может затрагивать исправление. Запустите его также с `ONEUPTIME_AI_FIXES`, чтобы задать, как выполняются исправления, — `ask-for-approval` (каждое одобряет человек), `automatic` или `bypass-approval`, — а страница ИИ-агента покажет это только для чтения ([Что может делать ИИ, задаётся агентом](/docs/ai/infrastructure-ai-agents#что-может-делать-ии-задаёт-агент)).
@@ -280,7 +308,7 @@ curl -s -o /dev/null -D - --unix-socket /run/podman/podman.sock http://localhost
 :::details Хост отображается как отключённый
 1. Проверьте, что агент работает: `podman ps --filter name=oneuptime-podman-agent`
 2. Поищите ошибки в его логах: `podman logs oneuptime-podman-agent 2>&1 | grep -i error`
-3. Проверьте `ONEUPTIME_URL` и `ONEUPTIME_SERVICE_TOKEN`: ключ должен быть действительным ключом приёма, который не отключён.
+3. Проверьте `ONEUPTIME_URL` и `ONEUPTIME_INGESTION_KEY`: ключ должен быть действительным ключом приёма, который не отключён.
 4. Проверьте, что хост может достучаться до вашего URL OneUptime по сети.
 :::
 

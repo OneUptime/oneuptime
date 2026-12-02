@@ -253,7 +253,7 @@ describe("IncomingCallMissedCallNotificationService", () => {
       expect(recipients()).toEqual([ALICE.toString(), BOB.toString()]);
     });
 
-    test("the project owners, when the policy has no owners", async () => {
+    test("the Project Owners, when the policy has no owners", async () => {
       findOwners.mockResolvedValue([]);
 
       await notify();
@@ -262,7 +262,7 @@ describe("IncomingCallMissedCallNotificationService", () => {
       expect(recipients()).toEqual([PROJECT_OWNER.toString()]);
     });
 
-    test("an owner is told they own the policy; a project owner is told why they got it instead", async () => {
+    test("an owner is told they own the policy; a Project Owner is told why they got it instead", async () => {
       await notify();
       expect(sentTo(ALICE).emailEnvelope.vars["isOwner"]).toBe("true");
 
@@ -354,7 +354,11 @@ describe("IncomingCallMissedCallNotificationService", () => {
         "Missed call",
       );
       expect(sent.pushNotificationMessage.clickAction).toBe(CALL_LOG_LINK);
-      expect(sent.whatsAppMessage.body).toBe(sent.smsMessage.message);
+      /*
+       * No WhatsApp message: none is approved for a missed call, and the
+       * plain body it used to be handed reached nobody (#9715).
+       */
+      expect(sent.whatsAppMessage).toBeUndefined();
     });
   });
 

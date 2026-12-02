@@ -6,6 +6,9 @@ import {
   jest,
   test,
 } from "@jest/globals";
+// The spy type of the jest imported above.
+import type { SpyInstance } from "jest-mock";
+import { readSessionReplayFrustrationSignalsConfig } from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
@@ -28,6 +31,18 @@ import {
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayIdentity from "Common/Server/Utils/SessionReplay/SessionReplayIdentity";
 import SessionReplayWireEncoding from "Common/Utils/Rum/SessionReplayWireEncoding";
+import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
+import { compileScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
+import ScrubRuleValueCounter from "Common/Server/Utils/Telemetry/ScrubRuleValueCounter";
+import LogScrubAction from "Common/Types/Log/LogScrubAction";
+import LogScrubField from "Common/Types/Log/LogScrubField";
+import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
+import SessionReplayScrubService, {
+  CompiledScrubRule,
+} from "../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
+import SessionReplayFormFields, {
+  SessionReplayFormFieldNames,
+} from "../../FeatureSet/Telemetry/Utils/SessionReplayFormFields";
 import zlib from "zlib";
 
 jest.mock("Common/Server/Utils/Logger", () => {
@@ -104,6 +119,7 @@ const zaddMock: ReturnType<typeof jest.fn> = jest.fn();
 const expireMock: ReturnType<typeof jest.fn> = jest.fn();
 const saddMock: ReturnType<typeof jest.fn> = jest.fn();
 const decrbyMock: ReturnType<typeof jest.fn> = jest.fn();
+const pipelineExecMock: ReturnType<typeof jest.fn> = jest.fn();
 const redisStrings: Map<string, string> = new Map<string, string>();
 let redisConnected: boolean = true;
 
@@ -138,12 +154,45 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
             redisStrings.set(key, value);
             return Promise.resolve("OK");
           },
+          pipeline: (): unknown => {
+            const ops: Array<() => [Error | null, unknown]> = [];
+            const pipe: Record<string, unknown> = {
+              set: (key: string, value: string): unknown => {
+                ops.push((): [Error | null, unknown] => {
+                  redisStrings.set(key, value);
+                  return [null, "OK"];
+                });
+                return pipe;
+              },
+              exec: (): Promise<Array<[Error | null, unknown]>> => {
+                pipelineExecMock();
+                return Promise.resolve(
+                  ops.map((op: () => [Error | null, unknown]) => {
+                    return op();
+                  }),
+                );
+              },
+            };
+            return pipe;
+          },
         };
       },
       isConnected: (): boolean => {
         return redisConnected;
       },
     },
+  };
+});
+
+/*
+ * The per-minute count of sessions that hit each of the application's own
+ * signals (issue #6518) is SessionReplaySignalMetrics' own suite; here it
+ * is only what the ingest hands it, and when.
+ */
+jest.mock("../../FeatureSet/Telemetry/Utils/SessionReplaySignalMetrics", () => {
+  return {
+    __esModule: true,
+    default: { countChunk: jest.fn() },
   };
 });
 
@@ -252,11 +301,27 @@ jest.mock("Common/Server/Utils/Telemetry/TelemetryFanInWriter", () => {
 jest.mock(
   "../../FeatureSet/Telemetry/Services/SessionReplayScrubService",
   () => {
+    /*
+     * A session's tags go through the real engine (#11458): what the
+     * project's rules leave of them is what the header row says.
+     */
+    type ActualScrubService = {
+      default: {
+        scrubTags: (data: unknown) => Record<string, string>;
+      };
+    };
+    const actual: ActualScrubService = jest.requireActual(
+      "../../FeatureSet/Telemetry/Services/SessionReplayScrubService",
+    ) as ActualScrubService;
+
     return {
       __esModule: true,
       default: {
         loadRules: jest.fn(),
         scrubEvents: jest.fn(),
+        scrubTags: jest.fn((data: unknown) => {
+          return actual.default.scrubTags(data);
+        }),
       },
     };
   },
@@ -321,8 +386,8 @@ import SessionReplayHealthCounters from "Common/Server/Utils/SessionReplay/Sessi
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
 import logger from "Common/Server/Utils/Logger";
 import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
-import SessionReplayScrubService from "../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
 import SessionReplayChunkStore from "../../FeatureSet/Telemetry/Utils/SessionReplayChunkStore";
+import SessionReplaySignalMetrics from "../../FeatureSet/Telemetry/Utils/SessionReplaySignalMetrics";
 import SessionReplayRateLimiter, {
   SessionReplayLimitOutcome,
 } from "../../FeatureSet/Telemetry/Utils/SessionReplayRateLimiter";
@@ -393,6 +458,11 @@ function buildPolicy(
     lcpBudgetMs: 0,
     longTaskBudgetMs: 0,
     slowRequestBudgetMs: 0,
+    frustrationSignals: readSessionReplayFrustrationSignalsConfig(null),
+    isProductAnalyticsEnabled: false,
+    productAnalyticsUserPropertyKeys: [],
+    pageRules: { recordOnly: [], neverRecord: [] },
+    readableEventPropertyKeys: [],
     configEpoch: 1234,
     ...overrides,
   };
@@ -1085,16 +1155,18 @@ describe("SessionReplayIngestService.gateChunkRequest", () => {
    * Audit finding workers-lifecycle-7: the finalizer cannot see a byte
    * budget in chunk rows, so the gate leaves it a hint per session.
    */
-  test("a budget refusal leaves a seal hint the finalizer can read", async () => {
+  test("a budget refusal leaves a seal hint the finalizer can read in a single pipelined round trip", async () => {
+    pipelineExecMock.mockClear();
     consumeByteBudgetMock.mockResolvedValue({
       outcome: SessionReplayLimitOutcome.BudgetExhausted,
     } as never);
 
     await SessionReplayIngestService.gateChunkRequest({
       ...baseGateInput,
-      sessionIds: ["a".repeat(32), "c".repeat(32)],
+      sessionIds: ["a".repeat(32), "c".repeat(32), "a".repeat(32)],
     });
 
+    expect(pipelineExecMock).toHaveBeenCalledTimes(1);
     expect(
       redisStrings.get(
         `replay:seal:${PROJECT_ID.toString()}:${"a".repeat(32)}`,
@@ -2499,6 +2571,136 @@ describe("SessionReplayIngestService.processFromQueue", () => {
       expect(stored).not.toContain("550e8400");
       expect(chunk["url"]).toBe("https://shop.example.com/account");
     });
+
+    /*
+     * #7878. A hash router keeps its route in the fragment, and the
+     * recorder keeps it. The server's re-scrub dropped the fragment
+     * whole, so both routes below were stored as ".../" - one route, one
+     * page per session, one page on User Flows.
+     */
+    test("a hash router's routes are stored, in order", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              url: "https://shop.example.com/#/orders/42",
+              routes: [
+                "https://shop.example.com/#/orders",
+                "https://shop.example.com/#/orders/42",
+              ],
+              meta: {
+                entryUrl: "https://shop.example.com/#/orders",
+                browserName: "Chrome",
+                browserVersion: "141",
+                osName: "macOS",
+                deviceType: "desktop",
+                viewportWidth: 1440,
+                viewportHeight: 900,
+              },
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+
+      expect(chunk["routes"]).toEqual([
+        "https://shop.example.com/#/orders",
+        "https://shop.example.com/#/orders/42",
+      ]);
+      expect(chunk["url"]).toBe("https://shop.example.com/#/orders/42");
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["routes"]).toEqual([
+        "https://shop.example.com/#/orders",
+        "https://shop.example.com/#/orders/42",
+      ]);
+      expect(header["entryUrl"]).toBe("https://shop.example.com/#/orders");
+      expect(header["exitUrl"]).toBe("https://shop.example.com/#/orders/42");
+    });
+
+    /*
+     * #7877. The browser can write one page several ways: lower-case hex,
+     * an accent decomposed. Whatever a recorder sends, an older one too, a
+     * page is stored in one spelling, so it is one route; what can name
+     * another page ("/a%2Fb" beside "/a/b") stays apart.
+     */
+    test("a page's spellings are stored as one", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              url: "https://shop.example.com/a/b",
+              routes: [
+                "https://shop.example.com/caf%c3%a9",
+                "https://shop.example.com/cafe%CC%81",
+                "https://shop.example.com/a%2fb",
+                "https://shop.example.com/a/b",
+              ],
+              meta: {
+                entryUrl: "https://shop.example.com/caf%c3%a9",
+                browserName: "Chrome",
+                browserVersion: "141",
+                osName: "macOS",
+                deviceType: "desktop",
+                viewportWidth: 1440,
+                viewportHeight: 900,
+              },
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+
+      expect(chunk["routes"]).toEqual([
+        "https://shop.example.com/caf%C3%A9",
+        "https://shop.example.com/a%2Fb",
+        "https://shop.example.com/a/b",
+      ]);
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["entryUrl"]).toBe("https://shop.example.com/caf%C3%A9");
+    });
+
+    /*
+     * What an older or hand-made client sends is scrubbed the same way: a
+     * route's query and ids go, and every other fragment is dropped.
+     */
+    test("a route's query and every other fragment are still dropped server side", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              url: "https://shop.example.com/callback#access_token=s3cr3t-a",
+              routes: [
+                "https://shop.example.com/#/reset?token=s3cr3t-b",
+                "https://shop.example.com/#!/users/550e8400-e29b-41d4-a716-446655440000",
+                "https://shop.example.com/pricing#faq",
+              ],
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+      const stored: string = JSON.stringify([chunk["url"], chunk["routes"]]);
+
+      expect(stored).not.toContain("s3cr3t");
+      expect(stored).not.toContain("token");
+      expect(stored).not.toContain("550e8400");
+      expect(chunk["routes"]).toEqual([
+        "https://shop.example.com/#/reset",
+        "https://shop.example.com/#!/users/[redacted]",
+        "https://shop.example.com/pricing",
+        "https://shop.example.com/callback",
+      ]);
+    });
   });
 
   /*
@@ -2508,6 +2710,163 @@ describe("SessionReplayIngestService.processFromQueue", () => {
    * wire, and entryUrl / exitUrl / routes sit in the wider metadata ACL and
    * render in the session list.
    */
+  /*
+   * #8384: the React Native recorder names every screen
+   * "app://<app id>/<route>" (toAppUrl), and the ingest scrubs each address
+   * again. The scrubber built its result from URL.origin, which is "null"
+   * for a scheme with no origin, so every mobile page was stored as
+   * "null/<route>": the app's id lost, and every page "/null/..." on User
+   * Flows.
+   */
+  /*
+   * A web page's own app version (issue #6625): the browser recorder sends
+   * it with the session's metadata, and the header keeps it in its own
+   * column, which Product Analytics' session summaries read for the
+   * Sessions page's breakdown by version.
+   */
+  describe("a web session's app version", () => {
+    const WEB_META: SessionReplayChunkEnvelope["meta"] = {
+      entryUrl: "https://shop.example.com/",
+      browserName: "Chrome",
+      browserVersion: "141",
+      osName: "macOS",
+      deviceType: "desktop",
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    };
+
+    test("is kept on the header", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              meta: { ...WEB_META, appVersion: "2.3.1" },
+            },
+          ]),
+        ),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["appVersion"]).toBe("2.3.1");
+      // The browser's own version stays the browser's.
+      expect(header["browserVersion"]).toBe("141");
+    });
+
+    test("is empty on the header of a page that set none", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0, meta: WEB_META }])),
+      );
+
+      expect(getSubmittedRows("RumSessionV1")[0]!["appVersion"]).toBe("");
+    });
+  });
+
+  describe("a React Native recording's addresses", () => {
+    const MOBILE_META: SessionReplayChunkEnvelope["meta"] = {
+      entryUrl: "app://com.example.shop/Home",
+      browserName: "ShopApp",
+      browserVersion: "3.2.1",
+      osName: "iOS 17.2",
+      deviceType: "ios",
+      viewportWidth: 390,
+      viewportHeight: 844,
+    };
+
+    test("keep the app's scheme and id on the chunk and the header", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              recorderKind: "rn-view-tree",
+              url: "app://com.example.shop/Checkout/42",
+              routes: [
+                "app://com.example.shop/Home",
+                "app://com.example.shop/Cart",
+                "app://com.example.shop/Checkout/42",
+              ],
+              meta: MOBILE_META,
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(chunk["url"]).toBe("app://com.example.shop/Checkout/42");
+      expect(chunk["routes"]).toEqual([
+        "app://com.example.shop/Home",
+        "app://com.example.shop/Cart",
+        "app://com.example.shop/Checkout/42",
+      ]);
+      expect(header["entryUrl"]).toBe("app://com.example.shop/Home");
+      expect(header["exitUrl"]).toBe("app://com.example.shop/Checkout/42");
+      expect(header["routes"]).toEqual([
+        "app://com.example.shop/Home",
+        "app://com.example.shop/Cart",
+        "app://com.example.shop/Checkout/42",
+      ]);
+
+      const stored: string = JSON.stringify([
+        chunk["url"],
+        chunk["routes"],
+        header["entryUrl"],
+        header["exitUrl"],
+        header["routes"],
+      ]);
+
+      expect(stored).not.toContain("null/");
+    });
+
+    test("still scrub a mobile route the recorder did not", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              recorderKind: "rn-view-tree",
+              url: "app://user:secret@com.example.shop/Profile/someone@example.com?token=abc",
+              routes: [
+                "app://com.example.shop/Reset/3f1a9c7e-5b2d-4801-96a3-c9e7b1d5028f",
+                "app://com.example.shop/Session/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+              ],
+              meta: {
+                ...MOBILE_META,
+                entryUrl:
+                  "app://com.example.shop/Invite/someone%2540example.com",
+              },
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["entryUrl"]).toBe(
+        "app://com.example.shop/Invite/[redacted]",
+      );
+      expect(header["exitUrl"]).toBe(
+        "app://com.example.shop/Profile/[redacted]",
+      );
+      expect(chunk["routes"]).toEqual([
+        "app://com.example.shop/Reset/[redacted]",
+        "app://com.example.shop/Session/[redacted]",
+        "app://com.example.shop/Profile/[redacted]",
+      ]);
+
+      const stored: string = JSON.stringify([chunk, header]);
+
+      expect(stored).not.toContain("someone");
+      expect(stored).not.toContain("secret");
+      expect(stored).not.toContain("3f1a9c7e");
+      expect(stored).not.toContain("eyJhbGci");
+    });
+  });
+
   describe("server-side URL scrubbing on the session header", () => {
     test("a hand-crafted envelope carrying a reset-password token is scrubbed", async () => {
       await SessionReplayIngestService.processFromQueue(
@@ -2864,6 +3223,204 @@ describe("SessionReplayIngestService.processFromQueue - engagement, tags, traits
     expect(rows[1]!["customEventCount"]).toBe(0);
   });
 
+  /*
+   * Issue #6443: the application's own signals, counted by name on the
+   * envelope. The chunk row stores the chunk's totals and names; the
+   * provisional header carries them across chunks like the built-in
+   * counters, so a session captured because one of its own frustration
+   * signals fired is in the Frustration tab before it is finalized.
+   */
+  describe("signals of the application's own", () => {
+    const WITH_SIGNALS: Partial<SessionReplayChunkEnvelope> = {
+      chunkIndex: 0,
+      signals: {
+        ...buildEnvelope().signals,
+        customSignals: [
+          { name: "Payment failed", count: 2, frustrationCount: 2 },
+          { name: "Help opened", count: 1, frustrationCount: 0 },
+        ],
+      },
+    };
+
+    /*
+     * Issue #6518: once the rows are durable, each chunk that names
+     * signals is handed to the per-minute count of the sessions that hit
+     * them, with the application's ids for the names.
+     */
+    test("hands a written chunk's signals to the session count, with the policy's ids", async () => {
+      const countChunk: jest.Mock =
+        SessionReplaySignalMetrics.countChunk as unknown as jest.Mock;
+
+      getPolicyMock.mockResolvedValue(
+        buildPolicy({
+          customSignalIds: { "payment failed": "signal-payment" },
+        }) as never,
+      );
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([WITH_SIGNALS, { chunkIndex: 1 }])),
+      );
+
+      expect(countChunk).toHaveBeenCalledTimes(1);
+      expect(countChunk).toHaveBeenCalledWith({
+        projectId: PROJECT_ID.toString(),
+        rumApplicationId: RUM_APPLICATION_ID.toString(),
+        sessionId: "a".repeat(32),
+        customSignals: [
+          { name: "Payment failed", count: 2, frustrationCount: 2 },
+          { name: "Help opened", count: 1, frustrationCount: 0 },
+        ],
+        customSignalIds: { "payment failed": "signal-payment" },
+        receivedAtUnixMs: 1_800_000_020_000,
+      });
+    });
+
+    test("counts nothing for a chunk whose rows did not land, so a retried job counts once", async () => {
+      const countChunk: jest.Mock =
+        SessionReplaySignalMetrics.countChunk as unknown as jest.Mock;
+
+      /* Pre-observed, as the ack-after-flush tests do: still a rejection. */
+      const flushed: Promise<void> = Promise.reject(
+        new Error("ClickHouse is down"),
+      );
+
+      flushed.catch((): void => {
+        /* Pre-observed only. */
+      });
+
+      submitMock.mockResolvedValue({ flushed: flushed } as never);
+
+      await expect(
+        SessionReplayIngestService.processFromQueue(
+          buildJobData(buildBody([WITH_SIGNALS])),
+        ),
+      ).rejects.toThrow();
+
+      expect(countChunk).not.toHaveBeenCalled();
+    });
+
+    test("counts nothing for chunks that name no signal", async () => {
+      const countChunk: jest.Mock =
+        SessionReplaySignalMetrics.countChunk as unknown as jest.Mock;
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0 }, { chunkIndex: 1 }])),
+      );
+
+      expect(countChunk).not.toHaveBeenCalled();
+    });
+
+    test("the chunk row carries the chunk's totals and sorted names, none from an older recorder", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([WITH_SIGNALS, { chunkIndex: 1 }])),
+      );
+
+      const rows: Array<JSONObject> = getSubmittedRows("RumSessionChunkV1");
+
+      expect(rows[0]!["customSignalCount"]).toBe(3);
+      expect(rows[0]!["customSignalFrustrationCount"]).toBe(2);
+      expect(rows[0]!["customSignalNames"]).toEqual([
+        "Help opened",
+        "Payment failed",
+      ]);
+      expect(rows[1]!["customSignalCount"]).toBe(0);
+      expect(rows[1]!["customSignalFrustrationCount"]).toBe(0);
+      expect(rows[1]!["customSignalNames"]).toEqual([]);
+    });
+
+    test("the provisional header keeps them through a later clean chunk, and a retry does not double them", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([WITH_SIGNALS])),
+      );
+      submitMock.mockClear();
+
+      /* A clean final chunk, then chunk 0 again as a retry delivers it. */
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 2, isFinal: true }])),
+      );
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([WITH_SIGNALS])),
+      );
+
+      const headers: Array<JSONObject> = getSubmittedRows("RumSessionV1");
+
+      /* The final chunk's version, and the retry's if it wrote one. */
+      expect(headers.length).toBeGreaterThanOrEqual(1);
+
+      for (const header of headers) {
+        /* Merged with max, like the built-in counters: never summed here. */
+        expect(header["customSignalCount"]).toBe(3);
+        expect(header["customSignalFrustrationCount"]).toBe(2);
+        expect(header["customSignalNames"]).toEqual([
+          "Help opened",
+          "Payment failed",
+        ]);
+      }
+    });
+
+    test("a final chunk's own signals join the names the header already had", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([WITH_SIGNALS])),
+      );
+      submitMock.mockClear();
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 1,
+              isFinal: true,
+              signals: {
+                ...buildEnvelope().signals,
+                customSignals: [
+                  { name: "Checkout error", count: 1, frustrationCount: 1 },
+                ],
+              },
+            },
+          ]),
+        ),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["customSignalCount"]).toBe(3);
+      expect(header["customSignalFrustrationCount"]).toBe(2);
+      expect(header["customSignalNames"]).toEqual([
+        "Checkout error",
+        "Help opened",
+        "Payment failed",
+      ]);
+    });
+
+    test("a carry written before custom signals existed reads as none", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0 }])),
+      );
+
+      /* Strip the new fields from the stored carry, as an older build wrote it. */
+      for (const [key, value] of Array.from(redisStrings.entries())) {
+        if (!value.includes("customSignalNames")) {
+          continue;
+        }
+        const carry: JSONObject = JSON.parse(value) as JSONObject;
+        delete carry["customSignalCount"];
+        delete carry["customSignalFrustrationCount"];
+        delete carry["customSignalNames"];
+        redisStrings.set(key, JSON.stringify(carry));
+      }
+      submitMock.mockClear();
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 1, isFinal: true }])),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["customSignalCount"]).toBe(0);
+      expect(header["customSignalNames"]).toEqual([]);
+    });
+  });
+
   test("the header's engagement aggregates are zero - the finalizer owns them", async () => {
     await SessionReplayIngestService.processFromQueue(
       buildJobData(buildBody([{ chunkIndex: 0 }])),
@@ -2902,6 +3459,152 @@ describe("SessionReplayIngestService.processFromQueue - engagement, tags, traits
     expect(getSubmittedRows("RumSessionV1")[0]!["tags"]).toEqual({
       build: "abc",
       tier: "1",
+    });
+  });
+
+  /*
+   * A session's tags (#11458): the recorder never masks them, and everyone
+   * who can list sessions reads them, so the project's rules - those for
+   * every service and app, as loadRules hands them - run over them before
+   * they reach the session's carry, Redis or a header row, as over a log's
+   * attributes. That is what makes Scrub It's rule for a tag reach it.
+   */
+  describe("a session's tags go through the project's rules (#11458)", () => {
+    const TAGGED_EMAIL: string = "noor.haddad@acmecorp.io";
+
+    function compiled(rule: Partial<LogScrubRule>): CompiledScrubRule {
+      const saved: LogScrubRule = new LogScrubRule();
+
+      saved._id = ObjectID.generate().toString();
+      saved.projectId = PROJECT_ID;
+      saved.name = "Data Security: Email address in log attributes";
+      saved.scrubAction = LogScrubAction.Mask;
+      saved.fieldsToScrub = LogScrubField.Attributes;
+      Object.assign(saved, rule);
+
+      return compileScrubRule(saved)!;
+    }
+
+    async function tagSession(
+      tags: Record<string, string>,
+      appVersion: string = "2026.11.28",
+    ): Promise<Record<string, string>> {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              meta: { ...buildEnvelope().meta!, tags, appVersion },
+            },
+          ]),
+        ),
+      );
+
+      return getSubmittedRows("RumSessionV1")[0]!["tags"] as Record<
+        string,
+        string
+      >;
+    }
+
+    test("an email a rule of every service masks never reaches the header row, the carry or Redis", async () => {
+      loadRulesMock.mockResolvedValue([
+        compiled({ patternType: LogScrubPatternType.Email }),
+      ] as never);
+
+      const tags: Record<string, string> = await tagSession({
+        customer: TAGGED_EMAIL,
+        build: "2026.11.28",
+      });
+
+      expect(Object.keys(tags)).toEqual(["customer", "build"]);
+      expect(tags["build"]).toBe("2026.11.28");
+      expect(tags["customer"]).not.toBe(TAGGED_EMAIL);
+      expect(tags["customer"]).not.toContain("noor.haddad");
+      expect(JSON.stringify(Array.from(redisStrings.values()))).not.toContain(
+        TAGGED_EMAIL,
+      );
+    });
+
+    test("with no rule, the tags are stored as the page sent them", async () => {
+      loadRulesMock.mockResolvedValue([] as never);
+
+      expect(await tagSession({ customer: TAGGED_EMAIL })).toEqual({
+        customer: TAGGED_EMAIL,
+      });
+    });
+
+    test("a rule that reads only bodies leaves the tags, as it leaves a log's attributes", async () => {
+      loadRulesMock.mockResolvedValue([
+        compiled({
+          patternType: LogScrubPatternType.Email,
+          fieldsToScrub: LogScrubField.Body,
+        }),
+      ] as never);
+
+      expect(await tagSession({ customer: TAGGED_EMAIL })).toEqual({
+        customer: TAGGED_EMAIL,
+      });
+    });
+
+    test("a Named Attributes rule hides the whole tag it names, and no other", async () => {
+      loadRulesMock.mockResolvedValue([
+        compiled({
+          patternType: LogScrubPatternType.NamedKeys,
+          scrubAction: LogScrubAction.Redact,
+          attributeKeys: ["customer_name"],
+        }),
+      ] as never);
+
+      const tags: Record<string, string> = await tagSession({
+        customer_name: "Noor Haddad",
+        plan: "Noor's plan",
+      });
+
+      expect(tags["customer_name"]).not.toContain("Noor");
+      expect(tags["plan"]).toBe("Noor's plan");
+    });
+
+    test("a Sensitive Attribute Keys rule hides a tag under a key that looks secret", async () => {
+      loadRulesMock.mockResolvedValue([
+        compiled({
+          patternType: LogScrubPatternType.SensitiveKeys,
+          scrubAction: LogScrubAction.Redact,
+        }),
+      ] as never);
+
+      const tags: Record<string, string> = await tagSession({
+        api_token: "tok_live_9f8e7d6c5b4a",
+        build: "2026.11.28",
+      });
+
+      expect(tags["api_token"]).not.toContain("tok_live");
+      expect(tags["build"]).toBe("2026.11.28");
+    });
+
+    test("each value a rule changes in a tag is counted under the application and the session's app version", async () => {
+      const add: SpyInstance<typeof ScrubRuleValueCounter.add> = jest
+        .spyOn(ScrubRuleValueCounter, "add")
+        .mockImplementation((): void => {});
+      const rule: CompiledScrubRule = compiled({
+        patternType: LogScrubPatternType.Email,
+      });
+
+      loadRulesMock.mockResolvedValue([rule] as never);
+
+      await tagSession(
+        { customer: TAGGED_EMAIL, contact: "rafa.ortiz@acmecorp.io" },
+        "4.2.0",
+      );
+
+      expect(add).toHaveBeenCalledWith({
+        projectId: PROJECT_ID.toString().toLowerCase(),
+        signal: "log",
+        serviceId: RUM_APPLICATION_ID.toString().toLowerCase(),
+        serviceVersion: "4.2.0",
+        counts: [[rule.rule._id!.toString().toLowerCase(), 2]],
+      });
+
+      add.mockRestore();
     });
   });
 
@@ -5080,5 +5783,109 @@ describe("SessionReplayIngestService.processFromQueue - a signed-in session stay
     ]);
 
     expect(degraded[0]!["identifiedUserLabel"]).toBe("");
+  });
+});
+
+/*
+ * #11563: a session's form fields, read once a job and handed to the scrub
+ * of each of its chunks, so an input event of a field another chunk
+ * serialized is read under that field's names (Utils/SessionReplayFormFields,
+ * whose own suite holds what is remembered, where and how much).
+ */
+describe("SessionReplayIngestService.processFromQueue: a session's form fields across its chunks (#11563)", () => {
+  function phoneRule(): CompiledScrubRule {
+    const rule: LogScrubRule = new LogScrubRule();
+
+    rule.projectId = PROJECT_ID;
+    rule.patternType = LogScrubPatternType.PhoneNumber;
+    rule.scrubAction = LogScrubAction.Redact;
+    rule.fieldsToScrub = LogScrubField.Both;
+
+    return compileScrubRule(rule) as CompiledScrubRule;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    redisStrings.clear();
+    redisConnected = true;
+    SessionReplayFormFields.forgetInProcess();
+    recordRefusalMock.mockResolvedValue(undefined as never);
+    recordDropMock.mockResolvedValue(undefined as never);
+    markChunkReceivedMock.mockResolvedValue(undefined as never);
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+    scrubEventsMock.mockResolvedValue({
+      isComplete: true,
+      nodesVisited: 3,
+      stringsScrubbed: 0,
+      skippedOversizedStrings: 0,
+      skippedStructuralStrings: 0,
+      truncatedAtDepth: false,
+    } as never);
+    submitMock.mockResolvedValue({ flushed: Promise.resolve() } as never);
+    (isSessionErased as jest.Mock).mockResolvedValue(false as never);
+  });
+
+  test("each chunk of a session is scrubbed with the session's one set of fields", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }, { chunkIndex: 1 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+
+    const first: unknown = scrubEventsMock.mock.calls[0]![2];
+    const second: unknown = scrubEventsMock.mock.calls[1]![2];
+
+    expect(first).toBeInstanceOf(SessionReplayFormFieldNames);
+    expect(second).toBe(first);
+  });
+
+  test("two sessions in one job are each scrubbed with their own", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(
+        buildBody([
+          { chunkIndex: 0 },
+          { sessionId: "c".repeat(32), chunkIndex: 0 },
+        ]),
+      ),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeInstanceOf(
+      SessionReplayFormFieldNames,
+    );
+    expect(scrubEventsMock.mock.calls[1]![2]).not.toBe(
+      scrubEventsMock.mock.calls[0]![2],
+    );
+  });
+
+  test("a project with no rule reads no fields: nothing reads them", async () => {
+    loadRulesMock.mockResolvedValue([] as never);
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }, { chunkIndex: 1 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(2);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeUndefined();
+    expect(scrubEventsMock.mock.calls[1]![2]).toBeUndefined();
+  });
+
+  test("a Valkey that cannot read the fields costs the chunk nothing: it is scrubbed and written", async () => {
+    loadRulesMock.mockResolvedValue([phoneRule()] as never);
+    redisConnected = false;
+
+    await SessionReplayIngestService.processFromQueue(
+      buildJobData(buildBody([{ chunkIndex: 0 }])),
+    );
+
+    expect(scrubEventsMock).toHaveBeenCalledTimes(1);
+    expect(scrubEventsMock.mock.calls[0]![2]).toBeInstanceOf(
+      SessionReplayFormFieldNames,
+    );
+    expect(getSubmittedRows("RumSessionChunkV1")).toHaveLength(1);
   });
 });

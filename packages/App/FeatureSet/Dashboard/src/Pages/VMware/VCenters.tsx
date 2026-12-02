@@ -31,7 +31,7 @@ import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveAc
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -59,6 +59,8 @@ import {
   getVMwareConnectFormFields,
 } from "../../Components/VMware/VMwareConnectionFormFields";
 import { isProbeCollected } from "../../Components/VMware/VMwareProbeCollectionView";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 
 const VMwareVCenters: FunctionComponent<
   PageComponentProps
@@ -140,7 +142,7 @@ const VMwareVCenters: FunctionComponent<
   }, []);
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -154,6 +156,14 @@ const VMwareVCenters: FunctionComponent<
 
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.VMware}
+          refreshToken={firstRecordWatch.refreshToken}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<VMwareVCenter>
         modelType={VMwareVCenter}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
@@ -263,7 +273,7 @@ const VMwareVCenters: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },

@@ -407,6 +407,8 @@ const VideoCallConnectionFormModal: FunctionComponent<ComponentProps> = (
     placeholder: translator.translateTemplate("{{provider}} for incidents", {
       provider: definition.title,
     }),
+    // Around the provider's name, so worded here (#7682).
+    isPlaceholderTranslated: true,
     validation: { minLength: 2 },
   });
 
@@ -557,12 +559,12 @@ const VideoCallConnectionFormModal: FunctionComponent<ComponentProps> = (
               name: props.connection?.name || definition.title,
             })
           : definition.provider === VideoCallProvider.CustomLink
-            ? translator.translateText("Add a meeting link") ||
-              "Add a meeting link"
+            ? (translator.translateText("Add a meeting link") as string)
             : translator.translateTemplate("Connect {{provider}}", {
                 provider: definition.title,
               })
       }
+      isTitleTranslated={true}
       description={definition.description}
       name={
         isEditing

@@ -1,9 +1,8 @@
 import ProjectReferencesService from "./ProjectReferencesService";
 import SecurityCaseFeedService from "./SecurityCaseFeedService";
-import UserService from "./UserService";
+import FeedPersonName from "../Utils/Feed/FeedPersonName";
 import Model from "../../Models/DatabaseModels/SecurityCaseTask";
 import { SecurityCaseFeedEventType } from "../../Models/DatabaseModels/SecurityCaseFeed";
-import User from "../../Models/DatabaseModels/User";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
@@ -11,6 +10,7 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger from "../Utils/Logger";
 import SecurityCaseNotifications from "../Utils/SecurityCase/SecurityCaseNotifications";
+import SecurityCaseStepChecks from "../Utils/SecurityCase/StepChecks/SecurityCaseStepChecks";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { Gray500, Green500 } from "../../Types/BrandColors";
 import ColumnLength from "../../Types/Database/ColumnLength";
@@ -19,6 +19,7 @@ import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import PositiveNumber from "../../Types/PositiveNumber";
 import {
   taskAddedMarkdown,
   taskAssignedMarkdown,
@@ -39,9 +40,16 @@ import {
  * happened to each task - added, done, opened again, handed to somebody,
  * deleted - and the person a task is handed to is told
  * (SecurityCaseNotifications), unless they handed it to themselves.
+ *
+ * A task made from a step of the case's Response Plan is a person saying the
+ * step is done: ticked off, or opened again, the case's steps are checked at
+ * once (SecurityCaseStepChecks), so OneUptime's evidence follows the tick.
  */
 
 const ASSIGNEE_KEYS: Array<string> = ["assignedToUserId", "assignedToUser"];
+
+// The case a task is of, under both of its names (RelationIdUtil).
+const SECURITY_CASE_KEYS: Array<string> = ["securityCaseId", "securityCase"];
 
 // A task's columns its hooks look at, as they were before a change.
 interface TaskBeforeChange {
@@ -51,6 +59,8 @@ interface TaskBeforeChange {
   title: string;
   isDone: boolean;
   assignedToUserId: string | undefined;
+  // The Response Plan step it was made from, when it was.
+  responseStepKey: string | undefined;
 }
 
 // A task's title as it is kept: trimmed, never empty, at most 500 characters.
@@ -68,6 +78,26 @@ export function normalizeTaskTitle(value: unknown): string {
   }
 
   return title;
+}
+
+/*
+ * A response plan step's key as it is kept: trimmed, at most 100
+ * characters; none for anything else.
+ */
+export function normalizeResponseStepKey(value: unknown): string | undefined {
+  const key: string = typeof value === "string" ? value.trim() : "";
+
+  if (!key) {
+    return undefined;
+  }
+
+  if (key.length > ColumnLength.ShortText) {
+    throw new BadDataException(
+      `A response plan step's key can be at most ${ColumnLength.ShortText.toString()} characters.`,
+    );
+  }
+
+  return key;
 }
 
 /*
@@ -111,6 +141,45 @@ export class Service extends ProjectReferencesService<Model> {
     createBy.data.title = normalizeTaskTitle(createBy.data.title);
     readAssignee(data);
 
+    const stepKey: string | undefined = normalizeResponseStepKey(
+      createBy.data.responseStepKey,
+    );
+
+    if (stepKey) {
+      createBy.data.responseStepKey = stepKey;
+
+      /*
+       * The case under either of its names - the two must agree - kept in
+       * the ID column for the saved row: the case asked about is the case
+       * the task is written to.
+       */
+      const securityCaseId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
+        data,
+        SECURITY_CASE_KEYS,
+        "Security Case",
+      );
+
+      // One task a step: a step ticked off twice at once is done once.
+      if (securityCaseId) {
+        const existing: PositiveNumber = await this.countBy({
+          query: {
+            securityCaseId: securityCaseId,
+            responseStepKey: stepKey,
+          },
+          props: { isRoot: true },
+        });
+
+        if (existing.toNumber() > 0) {
+          throw new BadDataException(
+            "This step of the response plan is a task on this case already. Tick it off on the case's Tasks page.",
+          );
+        }
+      }
+    } else {
+      // A blank one is no step.
+      delete data["responseStepKey"];
+    }
+
     return { createBy, carryForward: null };
   }
 
@@ -141,17 +210,28 @@ export class Service extends ProjectReferencesService<Model> {
         });
       }
 
+      /*
+       * A task added already done - a step of the case's response plan,
+       * ticked off where it is suggested - reads on the timeline as what
+       * happened: it was done.
+       */
       await SecurityCaseFeedService.createSecurityCaseFeedItem({
         projectId: createdItem.projectId,
         securityCaseId: createdItem.securityCaseId,
-        feedInfoInMarkdown: taskAddedMarkdown({
-          title: createdItem.title || "",
-          assigneeName: createdItem.assignedToUserId
-            ? await this.getUserName(createdItem.assignedToUserId)
-            : undefined,
-        }).toString(),
+        feedInfoInMarkdown: (createdItem.isDone
+          ? taskDoneMarkdown({ title: createdItem.title || "" })
+          : taskAddedMarkdown({
+              title: createdItem.title || "",
+              assigneeName: createdItem.assignedToUserId
+                ? await this.getUserName(
+                    createdItem.assignedToUserId,
+                    createdItem.projectId,
+                  )
+                : undefined,
+            })
+        ).toString(),
         eventType: SecurityCaseFeedEventType.Task,
-        displayColor: Gray500,
+        displayColor: createdItem.isDone ? Green500 : Gray500,
         userId: createdItem.createdByUserId || actorUserId,
       });
 
@@ -162,6 +242,14 @@ export class Service extends ProjectReferencesService<Model> {
           taskId: createdItem.id,
           userId: createdItem.assignedToUserId,
           actorUserId,
+        });
+      }
+
+      // A step ticked off where it is suggested: OneUptime looks at it now.
+      if (createdItem.responseStepKey) {
+        await SecurityCaseStepChecks.requestCheck({
+          projectId: createdItem.projectId,
+          securityCaseId: createdItem.securityCaseId,
         });
       }
     } catch (error) {
@@ -206,6 +294,7 @@ export class Service extends ProjectReferencesService<Model> {
         title: true,
         isDone: true,
         assignedToUserId: true,
+        responseStepKey: true,
       },
     );
 
@@ -223,6 +312,7 @@ export class Service extends ProjectReferencesService<Model> {
         title: row.title || "",
         isDone: row.isDone === true,
         assignedToUserId: idText(row.assignedToUserId),
+        responseStepKey: row.responseStepKey || undefined,
       });
     }
 
@@ -314,6 +404,14 @@ export class Service extends ProjectReferencesService<Model> {
           displayColor: isDone ? Green500 : Gray500,
           userId: actorUserId,
         });
+
+        // A step ticked off, or opened again: OneUptime looks at it now.
+        if (old.responseStepKey) {
+          await SecurityCaseStepChecks.requestCheck({
+            projectId,
+            securityCaseId,
+          });
+        }
       }
     }
 
@@ -327,7 +425,7 @@ export class Service extends ProjectReferencesService<Model> {
           feedInfoInMarkdown: taskAssignedMarkdown({
             title,
             assigneeName: assigneeId
-              ? await this.getUserName(new ObjectID(assigneeId))
+              ? await this.getUserName(new ObjectID(assigneeId), projectId)
               : undefined,
           }).toString(),
           eventType: SecurityCaseFeedEventType.Task,
@@ -407,19 +505,24 @@ export class Service extends ProjectReferencesService<Model> {
     return onDelete;
   }
 
-  private async getUserName(userId: ObjectID): Promise<string> {
-    const user: User | null = await UserService.findOneById({
-      id: userId,
-      select: {
-        name: true,
-        email: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    return user?.name?.toString() || user?.email?.toString() || "a user";
+  /*
+   * Whom a task is handed to, as the case's timeline says it: named through
+   * FeedPersonName (#10681), as every feed entry names people. Someone only
+   * invited by the name typed with their invitation, else "someone who
+   * hasn't joined the project yet", never by their account's own name
+   * (#9823); a member by their name, else the part of their address before
+   * the "@". Never an address. "a user" for somebody who is gone.
+   */
+  private async getUserName(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<string> {
+    return (
+      (await FeedPersonName.getText({
+        userId: userId,
+        projectId: projectId,
+      })) || "a user"
+    );
   }
 }
 

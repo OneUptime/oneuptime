@@ -382,21 +382,15 @@ export default class MetricInsightFix {
         props: data.props,
       });
 
-    const askable: Array<LocatableRepository> = [];
-
-    for (const repository of readable) {
-      if (
-        await CodeTaskAccess.canAskInRepository({
-          props: data.props,
-          projectId: data.projectId,
-          repositoryId: new ObjectID(repository.id),
-        })
-      ) {
-        askable.push(repository);
-      }
-    }
-
-    return askable;
+    // Every one of them, however many (#10764): one read a batch.
+    return await CodeTaskAccess.keepAskableRepositories<LocatableRepository>({
+      props: data.props,
+      projectId: data.projectId,
+      repositories: readable,
+      getId: (repository: LocatableRepository): string => {
+        return repository.id;
+      },
+    });
   }
 
   private static toRepository(
@@ -441,11 +435,12 @@ export default class MetricInsightFix {
       });
 
     if (activeTaskId) {
-      return {
-        ...NO_TELEMETRY_AI_FIX_SUGGESTION,
-        offer: SuggestionOffer.InProgress,
+      // Read as its task's own page reads it, for the person.
+      return await TelemetryAiFix.getInProgressSuggestion({
+        projectId: data.projectId,
         taskId: activeTaskId,
-      };
+        reader: data.props,
+      });
     }
 
     const askable: Array<LocatableRepository> =

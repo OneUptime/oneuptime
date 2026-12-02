@@ -32,7 +32,7 @@ Jede Minute zählt OneUptime die Logs, die zu den Filtern des Monitors passen un
 :::steps
 ### Einen neuen Monitor beginnen
 
-Gehen Sie zu **Monitore** und klicken Sie auf **Monitor erstellen**. Oder suchen Sie im Log-Explorer nach den Logs, über die Sie informiert werden wollen, und klicken Sie in seiner Werkzeugleiste auf **Monitor erstellen** (die Glocke): Der neue Monitor überwacht von Anfang an die Suche, die Schweregrade, die Dienste und die Attribute des Explorers.
+Gehen Sie zu **Monitore** und klicken Sie auf **Monitor erstellen**. Oder suchen Sie im Log-Explorer nach den Logs, über die Sie informiert werden wollen, und klicken Sie in seiner Werkzeugleiste auf **Monitor erstellen** (die Glocke): Der neue Monitor überwacht von Anfang an die Suche, die Schweregrade, die Dienste und die Attribute des Explorers. Der Tab **Protokolle** eines Dienstes hat dieselbe Schaltfläche, und sein Monitor überwacht diesen Dienst.
 
 ### Logs wählen
 
@@ -72,7 +72,7 @@ Klicken Sie auf **Monitor erstellen**. Der Monitor öffnet sich auf seiner Seite
 | **Zeitfenster** (in **Wann alarmieren**) | Logs der letzten 5 Sekunden bis zu den letzten 24 Stunden. | **Letzte 5 Minuten** |
 | **Gruppieren nach Attributen** | Kein Filter: zählt jede Kombination der Werte dieser Attribute getrennt. | Leer: eine Anzahl |
 | **Behoben durch Attribute** | Kein Filter: das Log, das eine Gruppe behebt. Erscheint, sobald **Gruppieren nach Attributen** ein Attribut hat; siehe [Durch ein Log behoben](#durch-ein-log-behoben). | Leer: eine Gruppe wird behoben, wenn ihre Logs aufhören |
-| **Nach Telemetrie-Dienst filtern** (unter **Weitere Felder**) | Logs von einem der gewählten Dienste. | Leer: jeder Dienst |
+| **Nach Dienst filtern** (unter **Weitere Felder**) | Logs von einem der gewählten Dienste. | Leer: jeder Dienst |
 | **Nach Infrastruktur-Entität filtern** (unter **Weitere Felder**) | Logs von einem der gewählten Hosts, Pods, Container und anderen Entitäten. | Leer: jede Entität |
 | **Nach Attributen filtern** (unter **Weitere Felder**) | Logs, deren Attribute jede Bedingung erfüllen. Jede Bedingung hat ihren eigenen Operator, etwa „gleich“ oder „enthält“. | Leer: keine Bedingung |
 
@@ -92,6 +92,8 @@ Jedes Log wird mit einem von sieben Schweregraden gespeichert. Bei OpenTelemetry
 | **Fatal** | 21–24 |
 | **Nicht angegeben** | Alles andere |
 
+Ein Log ohne Schweregradnummer erhält seinen Schweregrad aus seinem Schweregradtext, unabhängig von Groß- und Kleinschreibung: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` und `FATAL`, ihre nummerierten Stufen wie `WARN2` und Schreibweisen wie `warning`, `notice`, `critical` und `emerg`. Jeder andere Text lässt den Schweregrad unbestimmt.
+
 ## Wie er ausgewertet wird
 
 - **Jede Minute.** Ein Logs-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
@@ -104,7 +106,7 @@ Jede Statusänderung wird mit ihrem Grund in der **Status-Zeitachse** des Monito
 
 ## Kriterien
 
-Die Kriterien eines Logs-Monitors haben einen **Filtertyp**: **Log Count**, die Anzahl der Logs, die im Fenster gepasst haben. **Wann alarmieren** richtet ein Kriterium ein, dessen **Bedingung** **Mehr als**, **Mindestens**, **Weniger als**, **Höchstens**, **Genau**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig** oder **Ungewöhnlich hoch oder niedrig** lautet. Für mehrere Kriterien oder eines mit mehr als einem Filter klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Filterbedingung** und, bei einer Schwellenwertbedingung, einen **Wert**.
+Die Kriterien eines Logs-Monitors haben einen **Filtertyp**: **Protokollanzahl**, die Anzahl der Logs, die im Fenster gepasst haben. **Wann alarmieren** richtet ein Kriterium ein, dessen **Bedingung** **Mehr als**, **Mindestens**, **Weniger als**, **Höchstens**, **Genau**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig** oder **Ungewöhnlich hoch oder niedrig** lautet. Für mehrere Kriterien oder eines mit mehr als einem Filter klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Filterbedingung** und, bei einer Schwellenwertbedingung, einen **Wert**.
 
 | Filterbedingung | Passt, wenn die Anzahl der Logs … |
 | --- | --- |
@@ -113,9 +115,9 @@ Die Kriterien eines Logs-Monitors haben einen **Filtertyp**: **Log Count**, die 
 | **Kleiner als** | unter dem Wert liegt |
 | **Kleiner als oder gleich** | den Wert erreicht oder darunter liegt |
 | **Gleich** | genau dem Wert entspricht |
-| **Anomalously High** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
-| **Anomalously Low** | unter diesem Bereich liegt |
-| **Anomalous** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
+| **Anomal hoch** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
+| **Anomal niedrig** | unter diesem Bereich liegt |
+| **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 
 Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline umfasst nur die Dienste und Schweregrade des Monitors: Seine Text- und Attributfilter gehören nicht dazu. Minuten ohne Logs zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Logs enthielten, und nur mit mindestens 20, 10 oder 5 Logs bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Zeilen eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
 
@@ -131,8 +133,8 @@ Ein über die API oder Terraform ohne Kriterien angelegter Logs-Monitor beginnt 
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … is online | **Log Count** **Größer als** `0` | Setzt den Monitor auf online |
+| Check if … is offline | **Protokollanzahl** **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Check if … is online | **Protokollanzahl** **Größer als** `0` | Setzt den Monitor auf online |
 
 ## Ein Beispiel: eine Fehlerspitze
 
@@ -140,7 +142,7 @@ Sie wollen einen Vorfall, wenn der Checkout-Dienst in fünf Minuten mehr als 50 
 
 - **Protokollschweregrad**: **Fehler**
 - **Zeitfenster**: **Letzte 5 Minuten**
-- **Nach Telemetrie-Dienst filtern**: `checkout`
+- **Nach Dienst filtern**: `checkout`
 - **Wann alarmieren**: **Mehr als** `50`
 - **Was passiert**: **Vorfall melden**
 
@@ -232,19 +234,19 @@ Der Wert jedes Group-By-Attributs ist eine [Vorlagenvariable](/docs/monitor/inci
 
 ### Die Auswertung der Kriterien unterscheidet sich
 
-- **Jedes Kriterium wird ausgewertet**, wie bei einem gruppierten Metriken-Monitor, sodass verschiedene Gruppen zugleich verschiedene Kriterien erfüllen können. Eine Gruppe, die zwei Kriterien erfüllt, erhält trotzdem nur eine Warnung, vom ersten; ordnen Sie die Kriterien also mit dem schwerwiegendsten zuerst.
+- **Jedes Kriterium wird ausgewertet**, wie bei einem gruppierten Metriken-Monitor, sodass verschiedene Gruppen zugleich verschiedene Kriterien erfüllen können. Jedes Kriterium liest die Anzahl der Logs der Gruppe, daher sind zwei Kriterien, die eine Gruppe erfüllt, Stufen derselben Prüfung: Die Gruppe erhält trotzdem nur eine Warnung, vom ersten; ordnen Sie die Kriterien also mit dem schwerwiegendsten zuerst.
 - **Eine Gruppe existiert nur, wenn sie im Zeitfenster etwas protokolliert hat.** Kriterien mit **Gleich 0** und **Kleiner als** lösen daher nur für Gruppen aus, die mindestens einmal protokolliert haben; um zu warnen, wenn gar keine Logs mehr eintreffen, verwenden Sie einen Monitor ohne Group By.
-- **Anomalieerkennung** (**Anomalously High**, **Anomalously Low**, **Anomalous**) wird nicht pro Gruppe ausgewertet – ihre Baseline umfasst den ganzen Monitor –, daher passen diese Filter bei einem gruppierten Monitor nie.
-- Der Status des Monitors folgt dem ersten Kriterium, das irgendeine Gruppe erfüllt. Erfüllt keine Gruppe ein Kriterium, kehrt der Monitor zu seinem Standardstatus zurück.
+- **Anomalieerkennung** (**Anomal hoch**, **Anomal niedrig**, **Anomal**) wird nicht pro Gruppe ausgewertet – ihre Baseline umfasst den ganzen Monitor –, daher passen diese Filter bei einem gruppierten Monitor nie.
+- Der Status des Monitors folgt dem ersten Kriterium, das irgendeine Gruppe erfüllt, unter denen, die den Status ändern: Eines, das nur warnt, setzt keinen. Ein Kriterium, das den Monitor nur auf seinen Standardstatus zurückbringt und keine Warnung und keinen Vorfall eröffnet, wartet auf die Gruppen, die ein Kriterium erfüllt haben, das einen anderen Status setzt, bis jede von ihnen es erfüllt oder im Zeitfenster nichts protokolliert. Erfüllt keine Gruppe ein Kriterium, das den Status ändert, und wird auf keine gewartet, kehrt der Monitor zu seinem Standardstatus zurück.
 
 ## Fehlerbehebung
 
 :::details Der Monitor ist offline, aber mein Dienst schreibt Logs
-Die Anzahl war 0, die Filter passen also auf keines der Logs, die der Dienst sendet. Öffnen Sie die Seite **Kriterien** des Monitors (unter **Konfiguration**) und klicken Sie auf **Überwachungskriterien bearbeiten**: **Passende Logs** zeigt, worauf die Filter gerade passen, und das Diagramm in **Wann alarmieren** zählt sie in jedem Fenster. Die üblichen Ursachen sind ein Schweregrad, der nach dem vom Logger ausgegebenen Text statt nach seiner Schweregradnummer gewählt wurde (siehe [Log-Schweregrad](#log-schweregrad)), ein Dienst- oder Attributfilter, der nicht passt, und ein Zeitfenster, das kürzer ist als die Pause zwischen den Logs des Dienstes.
+Die Anzahl war 0, die Filter passen also auf keines der Logs, die der Dienst sendet. Öffnen Sie die Seite **Kriterien** des Monitors (unter **Konfiguration**) und klicken Sie auf **Kriterien bearbeiten**: **Passende Logs** zeigt, worauf die Filter gerade passen, und das Diagramm in **Wann alarmieren** zählt sie in jedem Fenster. Die üblichen Ursachen sind ein Schweregrad, der nach dem vom Logger ausgegebenen Text statt nach seiner Schweregradnummer gewählt wurde (siehe [Log-Schweregrad](#log-schweregrad)), ein Dienst- oder Attributfilter, der nicht passt, und ein Zeitfenster, das kürzer ist als die Pause zwischen den Logs des Dienstes.
 :::
 
 :::details Es gab eine Spitze, aber nichts hat gewarnt
-Die Kriterien werden von oben nach unten geprüft, und der erste Treffer entscheidet. Ein breites Kriterium über dem erwarteten, etwa **Log Count** **Größer als** `0`, passt zuerst und stoppt den Rest. Stellen Sie das schwerwiegendste Kriterium nach oben.
+Die Kriterien werden von oben nach unten geprüft, und der erste Treffer entscheidet. Ein breites Kriterium über dem erwarteten, etwa **Protokollanzahl** **Größer als** `0`, passt zuerst und stoppt den Rest. Stellen Sie das schwerwiegendste Kriterium nach oben.
 :::
 
 :::details Ein Anomaliekriterium löst nie aus

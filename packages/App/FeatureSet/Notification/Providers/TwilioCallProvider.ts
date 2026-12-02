@@ -11,8 +11,24 @@ import {
 } from "Common/Types/Call/CallProvider";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import BadDataException from "Common/Types/Exception/BadDataException";
-import Twilio, { validateRequest } from "twilio";
+import Twilio from "twilio";
+import TwilioHttpClient from "../Utils/TwilioHttpClient";
 import logger from "Common/Server/Utils/Logger";
+import {
+  describeTwilioWebhookUrl,
+  getTwilioWebhookUrls,
+  isSignedWithAuthToken,
+} from "Common/Server/Utils/TwilioWebhookSignature";
+import { toTwimlText } from "Common/Utils/Call/CallSpeech";
+import { SpokenCallVoice } from "Common/Types/Call/CallVoice";
+import { getIncomingCallGreetingSpeech } from "Common/Types/IncomingCall/IncomingCallGreetingLanguage";
+import VoiceResponse from "twilio/lib/twiml/VoiceResponse";
+
+/*
+ * The voice an incoming call policy's greetings were always said in: Twilio's
+ * legacy Basic "alice", which a config that chose no voice keeps.
+ */
+export const INCOMING_CALL_DEFAULT_VOICE: string = "alice";
 
 export default class TwilioCallProvider implements ICallProvider {
   private client: Twilio.Twilio;
@@ -20,7 +36,20 @@ export default class TwilioCallProvider implements ICallProvider {
 
   public constructor(config: TwilioConfig) {
     this.config = config;
-    this.client = new Twilio.Twilio(config.accountSid, config.authToken);
+    // Through the outbound proxy, as every request of the server (#10721), pooled per credential pair.
+    this.client = TwilioHttpClient.getOrCreateClient({
+      accountSid: config.accountSid,
+      authToken: config.authToken,
+      isMocked:
+        typeof (Twilio as unknown as { mock?: unknown }).mock === "object" ||
+        typeof (Twilio.Twilio as unknown as { mock?: unknown }).mock ===
+          "object",
+      createClient: (): Twilio.Twilio => {
+        return new Twilio.Twilio(config.accountSid, config.authToken, {
+          httpClient: TwilioHttpClient.create(),
+        });
+      },
+    });
   }
 
   public async searchAvailableNumbers(
@@ -173,10 +202,59 @@ export default class TwilioCallProvider implements ICallProvider {
     });
   }
 
-  public generateGreetingResponse(message: string): string {
+  /*
+   * How an incoming call policy's greetings speak: in the voice chosen for
+   * the config the number belongs to (Types/Call/CallVoice, #10948), with
+   * the language it speaks - or, with none chosen, in "alice", as they
+   * always were. Greetings a policy says are in another language
+   * (#11549) speak with that language's voice of the kind the config's is,
+   * in its language (IncomingCallGreetingLanguage); with no voice chosen,
+   * or none of the language, as before. A greeting is the policy owner's
+   * own words, said as written: no SSML.
+   */
+  public getGreetingSayAttributes(
+    greetingLanguage?: string | null,
+  ): VoiceResponse.SayAttributes {
+    const voice: SpokenCallVoice | null = getIncomingCallGreetingSpeech({
+      accountVoice: this.config.callVoice,
+      greetingLanguage: greetingLanguage,
+    }).voice;
+
+    if (!voice) {
+      return {
+        voice: INCOMING_CALL_DEFAULT_VOICE as NonNullable<
+          VoiceResponse.SayAttributes["voice"]
+        >,
+      };
+    }
+
+    // As every <Say> of a call names a voice (Common's CallTwimlSpeech).
+    return {
+      voice: voice.value as NonNullable<VoiceResponse.SayAttributes["voice"]>,
+      language: voice.language as NonNullable<
+        VoiceResponse.SayAttributes["language"]
+      >,
+    };
+  }
+
+  // The language a policy's greetings are spoken in: theirs with a voice of it, else English.
+  public getGreetingLanguage(greetingLanguage?: string | null): string {
+    return getIncomingCallGreetingSpeech({
+      accountVoice: this.config.callVoice,
+      greetingLanguage: greetingLanguage,
+    }).language;
+  }
+
+  public generateGreetingResponse(
+    message: string,
+    greetingLanguage?: string | null,
+  ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
-    response.say({ voice: "alice" }, message);
+    response.say(
+      this.getGreetingSayAttributes(greetingLanguage),
+      toTwimlText(message),
+    );
     return response.toString();
   }
 
@@ -193,11 +271,17 @@ export default class TwilioCallProvider implements ICallProvider {
     return response.toString();
   }
 
-  public generateHangupResponse(message?: string): string {
+  public generateHangupResponse(
+    message?: string,
+    greetingLanguage?: string | null,
+  ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
     if (message) {
-      response.say({ voice: "alice" }, message);
+      response.say(
+        this.getGreetingSayAttributes(greetingLanguage),
+        toTwimlText(message),
+      );
     }
     response.hangup();
     return response.toString();
@@ -206,10 +290,14 @@ export default class TwilioCallProvider implements ICallProvider {
   public generateEscalationResponse(
     message: string,
     nextDialOptions: DialOptions,
+    greetingLanguage?: string | null,
   ): string {
     const response: Twilio.twiml.VoiceResponse =
       new Twilio.twiml.VoiceResponse();
-    response.say({ voice: "alice" }, message);
+    response.say(
+      this.getGreetingSayAttributes(greetingLanguage),
+      toTwimlText(message),
+    );
     const dial: ReturnType<Twilio.twiml.VoiceResponse["dial"]> = response.dial({
       action: nextDialOptions.statusCallbackUrl,
       method: "POST",
@@ -268,82 +356,37 @@ export default class TwilioCallProvider implements ICallProvider {
     };
   }
 
+  /*
+   * Whether this account signed the request, at the public URL Twilio was
+   * given - as the request names it, through the ingress's /notification
+   * rewrite and the scheme and host a proxy forwarded, or as this server
+   * gives it to Twilio from HOST and HTTP_PROTOCOL (TwilioWebhookSignature).
+   * A request it did not sign is logged with the URLs it was checked at,
+   * their query values left out, and never the signature.
+   */
   public validateWebhookSignature(
     request: WebhookRequest,
     signature: string,
   ): boolean {
-    const authToken: string = this.config.authToken;
+    const isValid: boolean = isSignedWithAuthToken({
+      request: request,
+      authToken: this.config.authToken,
+      signature: signature,
+    });
 
-    /*
-     * Build the full URL that Twilio used to generate the signature
-     * When behind a proxy, use X-Forwarded-Proto and X-Forwarded-Host headers
-     * These headers are set by reverse proxies (nginx, load balancers, etc.)
-     */
-    const forwardedProto: string | undefined = request.get(
-      "x-forwarded-proto",
-    ) as string | undefined;
-    const forwardedHost: string | undefined = request.get(
-      "x-forwarded-host",
-    ) as string | undefined;
-
-    // Use forwarded headers if available, otherwise fall back to request properties
-    const protocol: string = forwardedProto || request.protocol || "https";
-    const host: string = forwardedHost || request.get("host") || "";
-
-    /*
-     * Nginx rewrites /notification to /api/notification internally
-     * But Twilio signed with the original external URL path (/notification/...)
-     * So we need to remove the /api prefix for signature validation
-     */
-    let originalUrl: string = request.originalUrl;
-    if (originalUrl.startsWith("/api/notification")) {
-      originalUrl = originalUrl.replace("/api/notification", "/notification");
-    }
-
-    const url: string = `${protocol}://${host}${originalUrl}`;
-
-    const params: Record<string, string> = {};
-    const body: Record<string, unknown> = request.body as Record<
-      string,
-      unknown
-    >;
-    for (const key of Object.keys(body)) {
-      params[key] = String(body[key]);
-    }
-
-    const isValid: boolean = validateRequest(authToken, signature, url, params);
-
-    // Debug logging for signature validation
     if (!isValid) {
-      logger.debug("Twilio Webhook Signature Validation Debug:", {
-        service: "notification",
-      });
-      logger.debug(`  URL used for validation: ${url}`, {
-        service: "notification",
-      });
-      logger.debug(`  Signature received: ${signature}`, {
-        service: "notification",
-      });
-      logger.debug(`  Protocol: ${protocol}`, { service: "notification" });
-      logger.debug(`  Host: ${host}`, { service: "notification" });
-      logger.debug(`  Original URL (from request): ${request.originalUrl}`, {
-        service: "notification",
-      });
-      logger.debug(`  Corrected URL path: ${originalUrl}`, {
-        service: "notification",
-      });
-      logger.debug(`  X-Forwarded-Proto: ${forwardedProto}`, {
-        service: "notification",
-      });
-      logger.debug(`  X-Forwarded-Host: ${forwardedHost}`, {
-        service: "notification",
-      });
-      logger.debug(`  Request protocol: ${request.protocol}`, {
-        service: "notification",
-      });
-      logger.debug(`  Request host header: ${request.get("host")}`, {
-        service: "notification",
-      });
+      logger.debug(
+        `Twilio webhook signature not valid for ${
+          getTwilioWebhookUrls(request)
+            .map((url: string): string => {
+              return describeTwilioWebhookUrl(url);
+            })
+            .join(" or ") || "a request naming no host"
+        }${signature ? "" : ": the request carries no X-Twilio-Signature"}`,
+        {
+          service: "notification",
+        },
+      );
     }
 
     return isValid;

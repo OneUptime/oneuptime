@@ -22,6 +22,9 @@ import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import DataCategory from "../../Types/DataSecurity/DataCategory";
 import DataSensitivity from "../../Types/DataSecurity/DataSensitivity";
 import DataConfidence from "../../Types/DataSecurity/DataConfidence";
+import { DataStoreFindingVerdict } from "../../Types/DataSecurity/DataStoreFindingVerdict";
+import { FindingSampleRecord } from "../../Types/DataSecurity/FindingSampleRecord";
+import { JSONObject } from "../../Types/JSON";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
@@ -40,6 +43,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * A row can be OneUptime AI's suggestion for a field no detector placed
  * (isAiSuggested, with its reason): it is Low confidence and matched no
  * value, so it counts only once a person confirms it.
+ *
+ * A finding that waits for a person carries OneUptime AI's verdict on it
+ * (aiVerdict, #10372) - Confirm, Not sensitive or Cannot tell - with the
+ * team's earlier decisions on findings like it that the verdict cites.
+ * People decide: OneUptime AI never marks a finding not sensitive, and
+ * confirms one on its own only where an AI rule says so (isConfirmedByAi).
  */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -111,6 +120,17 @@ const peopleEditableColumnAccess: {
   update: updatePermissions,
 };
 
+// OneUptime's own bookkeeping, read through no route.
+const hiddenColumnAccess: {
+  create: Array<Permission>;
+  read: Array<Permission>;
+  update: Array<Permission>;
+} = {
+  create: [],
+  read: [],
+  update: [],
+};
+
 const restrictedColumnAccess: {
   create: Array<Permission>;
   read: Array<Permission>;
@@ -125,9 +145,15 @@ const restrictedColumnAccess: {
 @EnableMCP()
 /*
  * A person's verdict on a finding is kept; OneUptime's own writes would bury
- * the log.
+ * the log. The verdict is part of its store's history: it rolls up to the
+ * store, and shows on the store's Audit Logs page.
  */
-@EnableAuditLog({ create: false, update: true, delete: true })
+@EnableAuditLog({
+  create: false,
+  update: true,
+  delete: true,
+  rootResource: { resourceType: "Data Store", column: "dataStoreId" },
+})
 @TableBillingAccessControl({
   create: PlanType.Free,
   read: PlanType.Free,
@@ -480,6 +506,26 @@ export default class DataStoreFinding extends BaseModel {
   })
   public maskedSamples?: Array<string> = undefined;
 
+  /*
+   * A telemetry finding's only: which records of the sample held it
+   * (FindingSampleRecord), so its records are read again exactly. Read like
+   * the masked samples: they point at real records.
+   */
+  @ColumnAccessControl(restrictedColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Sample Records",
+    description:
+      "Telemetry only: up to ten records the last scan found it in, by when each was written and its trace, span or session. Never a value.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public sampleRecords?: Array<FindingSampleRecord> = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     type: TableColumnType.Boolean,
@@ -535,6 +581,53 @@ export default class DataStoreFinding extends BaseModel {
     default: false,
   })
   public isFoundByName?: boolean = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: true,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Found By Model",
+    description:
+      "Found in free text by the names-and-addresses model that runs inside the scanner, not by a pattern.",
+    defaultValue: false,
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isFoundByModel?: boolean = undefined;
+
+  /*
+   * Whether some of its values were found only with what is around them
+   * (#11502): beside a word that names their type - a US ZIP code beside
+   * "zip", a lone coordinate beside "lat" - or under a location whose name
+   * names it, a whole value of its type's shape there among them. A Custom
+   * Regex rule Scrub It made from the type's detectors that need no
+   * context reads neither, so Data Security's coverage counts one only for
+   * a finding that is not (TelemetryScrubCoverage). Kept once seen: a later
+   * scan's sample may hold none of those values while the place still
+   * sends them. Null for a finding written before it was kept - not
+   * known, and read as found so where its type can be.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Found By Context",
+    description:
+      "Some of its values were found only by the words beside them or the location's name, not by their shape alone. Empty for a finding written before this was kept.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isFoundByContext?: boolean | null = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -641,6 +734,177 @@ export default class DataStoreFinding extends BaseModel {
   })
   public aiReason?: string = undefined;
 
+  /*
+   * OneUptime AI's verdict on a finding that waits for a person (#10372):
+   * Confirm, Not sensitive or Cannot tell, from the finding's facts and the
+   * team's earlier decisions on findings like it
+   * (Types/DataSecurity/DataStoreFindingVerdict). A proposal, never a
+   * decision: OneUptime AI never marks a finding Not Sensitive, and
+   * confirms one only where an AI rule says so.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(DataStoreFindingVerdict),
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "OneUptime AI's Verdict",
+    description:
+      "OneUptime AI's verdict on a finding that waits for a person: Confirm, NotSensitive or CannotTell. A person decides.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public aiVerdict?: DataStoreFindingVerdict = undefined;
+
+  /*
+   * The verdict's reason, the reason a person could give for Not
+   * Sensitive, and the earlier decisions it cites - each the finding, its
+   * store, its location and the person's reason - in the project's
+   * language (DataStoreFindingVerdictRecord).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Why OneUptime AI Gave Its Verdict",
+    description:
+      "OneUptime AI's reason for its verdict, a reason a person could give, and the earlier decisions on findings like it that it cites.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public aiVerdictAnalysis?: JSONObject = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "OneUptime AI's Verdict At",
+    description: "When OneUptime AI last gave its verdict on the finding.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiVerdictAt?: Date = undefined;
+
+  /*
+   * What the verdict was written from, hashed: a scan that changed nothing
+   * of it makes no model call. OneUptime's own, read through no route.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    computed: true,
+    title: "OneUptime AI's Verdict Input Hash",
+    description:
+      "A hash of what OneUptime AI's verdict was written from, so an unchanged finding is not judged again.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public aiVerdictInputHash?: string = undefined;
+
+  /*
+   * What OneUptime AI was told when it last wrote a scrub rule for this
+   * place, hashed (#10752): its data type, where it sits, the names of the
+   * attributes beside it and the shapes of its values
+   * (ScrubRuleWriter.getScrubRuleWriterInputHash). An evaluation of the
+   * issue that tells it the same reuses the answer below and makes no model
+   * call. OneUptime's own, read through no route.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    computed: true,
+    title: "OneUptime AI's Scrub Rule Input Hash",
+    description:
+      "A hash of what OneUptime AI was told when it last wrote a scrub rule for this place, so a place told the same is not asked again.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public aiScrubRuleInputHash?: string = undefined;
+
+  /*
+   * What OneUptime AI wrote for this place from that input (#10752): its
+   * rules - a pattern, or the place's attribute to hide whole - or none,
+   * which is an answer too. Proven again on the newest records before it
+   * is offered, as a fresh answer is. OneUptime's own, read through no
+   * route.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "OneUptime AI's Scrub Rules",
+    description:
+      "The scrub rules OneUptime AI last wrote for this place, a pattern or the attribute to hide whole, or none when it could write none.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public aiScrubRules?: JSONObject = undefined;
+
+  /*
+   * OneUptime AI confirmed the finding on its own, where an AI rule sets
+   * Judge to Without asking (#10372). Its own confirmations are never
+   * precedent for its verdicts. A person's decision clears it.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: true,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Confirmed by OneUptime AI",
+    description:
+      "OneUptime AI confirmed the finding without asking, as one of the project's AI rules allows. Undo it from Data Security > AI.",
+    defaultValue: false,
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isConfirmedByAi?: boolean = undefined;
+
+  /*
+   * When the finding was last confirmed or marked not sensitive: newer
+   * decisions are cited first as precedent (#10372).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Decided At",
+    description: "When the finding was last confirmed or marked not sensitive.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public decidedAt?: Date = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     manyToOneRelationColumn: "lastScanId",
@@ -710,4 +974,27 @@ export default class DataStoreFinding extends BaseModel {
     nullable: true,
   })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * For telemetry: when a code fix stopped this finding, as production
+   * proved it (#10368) - the service's new version writes no more of the
+   * data. What was stored before is old data waiting for its retention,
+   * so it no longer keeps its issue open. A scan that finds it again is
+   * the leak coming back, and the issue opens again, naming the version.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Fixed At",
+    description:
+      "For telemetry: when a code fix was verified to have stopped this finding in production. It no longer counts toward its issue unless a scan finds it again.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public fixedAt?: Date = undefined;
 }

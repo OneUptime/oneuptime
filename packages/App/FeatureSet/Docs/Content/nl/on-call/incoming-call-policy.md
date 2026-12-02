@@ -38,21 +38,22 @@ flowchart TB
 :::steps
 ### Voeg uw Twilio-account toe
 
-Ga naar **Projectinstellingen** > **Meldingen** > **Meldingsinstellingen** en open **Meer instellingen**. Klik in de kaart **Twilio-configuratie** op **Twilio-configuratie maken** en vul het formulier in:
+Ga naar **Projectinstellingen** > **Meldingen** > **Meldingskanalen** en open **Meer instellingen**. Klik in de kaart **Twilio-configuratie** op **Twilio-configuratie maken** en vul het formulier in:
 
 - **Naam** en **Beschrijving**: waar het account voor is, zoals "Supportlijn".
+- **Dit account gebruiken voor**: **Oproepen en sms**, of **Alleen oproepen** als de nummers van het account geen sms kunnen versturen. Inkomende oproepen werken met allebei.
 - **Twilio-account-SID**: uit de Twilio Console. Hij begint met `AC`.
 - **Twilio-authenticatietoken**: uit de Twilio Console.
-- **Twilio primair telefoonnummer**: een nummer van dat account, voor de sms'jes en gesprekken die het verstuurt. Onder **Meer velden**, optioneel: nummers voor ontvangers in andere landen, en nummers voor sms als de nummers van het account alleen kunnen bellen (zie [Aparte nummers voor oproepen en sms](/docs/self-hosted/twilio-integration#aparte-nummers-voor-oproepen-en-sms)).
-- **Instellen als projectstandaard**: aan voor de eerste Twilio-configuratie van het project, zodat ook de sms'jes en gesprekken naar de leden van het project via dit account gaan. Zet het uit als dit account alleen voor inkomende oproepen is.
+- **Twilio primair telefoonnummer**: een nummer van dat account, voor de oproepen die het doet, en voor zijn sms'jes als het die verstuurt. Onder **Meer velden**, optioneel: nummers voor ontvangers in andere landen, en nummers voor sms als de nummers van het account alleen kunnen bellen (zie [Aparte nummers voor oproepen en sms](/docs/self-hosted/twilio-integration#aparte-nummers-voor-oproepen-en-sms)).
+- **Instellen als projectstandaard**: aan voor de eerste Twilio-configuratie van het project, zodat ook de oproepen naar de leden van het project via dit account gaan, en hun sms'jes als het voor **Oproepen en sms** wordt gebruikt. Zet het uit als dit account alleen voor inkomende oproepen is.
 
 ### Maak het beleid aan
 
-Ga naar **Bereikbaarheidsdienst** > **Beleid inkomende gesprekken** en klik op **Beleid inkomend gesprek aanmaken**. Geef het een **Naam**, zoals "Supportlijn"; een **Beschrijving** en **Labels** zijn optioneel, onder **Meer velden**. Het nieuwe beleid opent op zijn **Overzicht**.
+Ga naar **Bereikbaarheid** > **Beleid inkomende gesprekken** en klik op **Beleid inkomend gesprek aanmaken**. Geef het een **Naam**, zoals "Supportlijn"; een **Beschrijving** en **Labels** zijn optioneel, onder **Meer velden**. Het nieuwe beleid opent op zijn **Overzicht**.
 
 ### Kies het Twilio-account
 
-Het **Overzicht** van het beleid toont een kaart **Instellen** met drie genummerde stappen. Klik in de eerste op **Selecteren**, kies het account onder **Twilio-configuratie** en klik op **Opslaan**.
+Het **Overzicht** van het beleid toont een kaart **Instellen** met drie genummerde stappen. Klik in de eerste op **Selecteren**, kies het account onder **Twilio-configuratie** en klik op **Opslaan**. De lijst biedt alleen configuraties aan die worden gebruikt voor **Oproepen en sms** of **Alleen oproepen**. Een beleid waarvan de configuratie later op **Alleen sms** wordt gezet, houdt die, en de kaart zegt wat u moet wijzigen.
 
 ### Voeg een telefoonnummer toe
 
@@ -143,7 +144,7 @@ Een nummer dat zijn gesprekken al ergens anders heen stuurt, meldt "Currently ha
 
 OneUptime stelt de voice-webhook van het nummer in op `https://<your host>/notification/incoming-call/voice`, opgebouwd uit `HOST` en `HTTP_PROTOCOL` op een zelfgehoste installatie. Om een beleid naar een ander Twilio-account te verhuizen, geeft u eerst de nummers ervan vrij: het account kan alleen wijzigen zolang het beleid er geen heeft.
 
-Om een nummer vrij te geven, klikt u op **Vrijgeven** ernaast en bevestigt u met **Nummer vrijgeven**.
+Om een nummer vrij te geven, klikt u op **Nummer vrijgeven** ernaast en bevestigt u met **Nummer vrijgeven**.
 
 > [!CAUTION]
 > Een nummer vrijgeven geeft het terug aan Twilio, ook een nummer dat u met **Bestaand telefoonnummer gebruiken** hebt meegenomen, en u krijgt het misschien niet terug. Een beleid verwijderen, of de Twilio-configuratie die het gebruikt, geeft de nummers ervan ook vrij.
@@ -153,14 +154,14 @@ Om een nummer vrij te geven, klikt u op **Vrijgeven** ernaast en bevestigt u met
 Een regel laat een persoon overgaan op het nummer dat die persoon in dit project voor inkomende oproepen heeft geverifieerd, en slaat iedereen over die er geen heeft. Iedereen voegt zijn eigen nummer toe:
 
 :::steps
-1. Open **Gebruikersinstellingen** > **Beleid inkomend gesprek** > **Inkomende telefoonnummers**. **Beleid inkomend gesprek** is een sectie van het zijmenu die ingeklapt begint.
+1. Open **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**. **Oproepen en gesprekken** is een sectie van het zijmenu die ingeklapt begint.
 2. Klik in de kaart **Telefoonnummers voor inkomende oproeproutering** op **Telefoonnummer voor inkomende oproeproutering toevoegen** en vul het nummer in met de landcode, zoals `+15551234567`.
-3. Vul de 6-cijferige code die OneUptime per SMS naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Send a new code** stuurt een nieuwe.
+3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe.
 :::
 
 Iedereen kan één geverifieerd nummer per project hebben. Om het te wijzigen, verwijdert u eerst het oude nummer. Deze nummers staan los van de telefoonnummers onder **Meldingsmethoden**, die oproepen voor bereikbaarheidsdiensten gebruiken. Zie [Meldingsmethoden](/docs/notifications/notification-methods).
 
-Nummers voor inkomende oproepen worden per sms geverifieerd, dus **SMS** moet eerst aan staan voor het project. Een projecteigenaar, een **Factureringsbeheerder** of iemand met **Manage Billing** zet het aan in de kaart **Meldingskanalen** op **Projectinstellingen > Meldingen > Meldingsinstellingen**.
+Nummers voor inkomende oproepen worden per sms geverifieerd, dus **SMS** moet eerst aan staan voor het project. Een Projecteigenaar, een **Factureringsbeheerder** of iemand met **Manage Billing** zet het aan in de kaart **Meldingskanalen** op **Projectinstellingen > Meldingen > Meldingskanalen**.
 
 ## Spraakberichten en beleidsinstellingen
 
@@ -168,21 +169,28 @@ Open het beleid en kies **Instellingen** onder **Geavanceerd** in het zijmenu er
 
 - **Gesprekken aannemen**: **Gesprekken naar de nummers van dit beleid aannemen** wordt opgeslagen zodra u de schakelaar omzet. Staat die uit, dan horen bellers dat de lijn niet beschikbaar is en wordt niemand gebeld; de nummers, regels en belogboeken blijven bewaard. Uitzetten vraagt eerst om bevestiging, met **Geen gesprekken meer aannemen**. Zolang het uit staat, zegt het **Overzicht** van het beleid dat, met **Weer gesprekken aannemen** om het weer aan te zetten.
 - **Herhaalbeleid**: wat er gebeurt als niemand opneemt na de laatste regel. **Bewerken** vraagt **Als niemand opneemt na de laatste regel**: **Gesprek beëindigen**, of **Opnieuw laten overgaan vanaf de eerste regel** en **Hoe vaak nog?**.
-- **Spraakberichten**: wat bellers horen. **Berichten bewerken** wijzigt ze.
+- **Spraakberichten**: wat bellers horen, en de taal waarin ze zijn geschreven. **Berichten bewerken** wijzigt ze.
 
 | Instelling | Wat het doet | Bij een nieuw beleid |
 | --- | --- | --- |
 | **Begroetingsbericht** | Wordt voorgelezen wanneer iemand belt, voordat iemand wordt gebeld. | "Please wait while we connect you to the on-call engineer." |
 | **Bericht bij geen antwoord** | Wordt voorgelezen wanneer elke regel is overgegaan en niemand heeft opgenomen, voordat het gesprek eindigt. | "No one is available. Please try again later." |
 | **Bericht bij niemand beschikbaar** | Wordt voorgelezen wanneer niemand gebeld kan worden, bijvoorbeeld als niemand dienst heeft. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Taal** | De taal waarin de berichten zijn geschreven, en waarin bellers ze horen. Onder **Meer velden** in **Berichten bewerken**. | Engels |
 | **Gesprekken naar de nummers van dit beleid aannemen** | Staat het uit, dan hoort elke beller "Sorry, this service is currently disabled." en eindigt het gesprek. | Aan |
 | **Als niemand opneemt na de laatste regel** | **Gesprek beëindigen**, of **Opnieuw laten overgaan vanaf de eerste regel**. | **Gesprek beëindigen** |
 
-Twilio leest de berichten voor met een tekst-naar-spraakstem, dus schrijf ze zoals u wilt dat ze klinken. Een leeg gelaten bericht wordt voorgelezen in de eigen woorden van OneUptime, die de kaart op zijn plaats toont.
+Twilio leest de berichten voor met een tekst-naar-spraakstem, dus schrijf ze zoals u wilt dat ze klinken. Een leeg gelaten bericht wordt voorgelezen in de eigen woorden van OneUptime, die de kaart op zijn plaats toont. Die woorden, en een bericht dat u niet hebt gewijzigd sinds het beleid is gemaakt, zijn gemarkeerd als **Standaard**.
+
+### Berichten in uw taal
+
+Schrijf de berichten in de taal van uw team en kies die onder **Taal**: bellers horen ze met een stem van die taal, een vrouwenstem als de Twilio-configuratie van het beleid met een vrouwenstem spreekt en een mannenstem als ze met een mannenstem spreekt. Ook de eigen woorden van OneUptime in het gesprek worden in die taal gezegd: een leeg gelaten bericht, "We verbinden u met de volgende beschikbare engineer." voordat de volgende persoon wordt gebeld, en de zin van een beleid dat geen gesprekken aanneemt. Onder de taal noemt de kaart de stem die hem spreekt, zoals **Voorgelezen door Vicki · Amazon Polly.**
+
+Een Twilio-configuratie die de standaardstem van haar account houdt, spreekt alleen Engels, dus haar gesprekken zijn in het Engels, welke taal ook is gekozen, en de kaart zegt dat. Kies er een stem voor in **Stem voor oproepen**: zie [De stem waarmee oproepen spreken](/docs/self-hosted/twilio-integration#de-stem-waarmee-oproepen-spreken). Elke taal waarin een gesprek kan worden uitgesproken, wordt aangeboden; Perzisch niet, omdat geen enkele stem het spreekt. Een beleid waarvan de taal Engels is, wat elk beleid is totdat u een andere kiest, klinkt zoals het altijd heeft geklonken.
 
 ## Belogboeken
 
-Elk gesprek staat op de pagina **Belogboeken** van het beleid, onder **Logboeken** in het zijmenu ervan: de **Beller**, het **Gebeld nummer**, de **Status** ervan, wie het aannam (**Beantwoord door**), de **Duur**, en wanneer het begon (**Gestart op**). Klik op **Tijdlijn bekijken** bij een gesprek om de **Oproeptijdlijn** ervan te zien: elke persoon die is gebeld, op welk nummer, en hoe elke poging eindigde.
+Elk gesprek staat op de pagina **Belogboeken** van het beleid, onder **Basis** in het zijmenu ervan: de **Beller**, het **Gebeld nummer**, de **Status** ervan, wie het aannam (**Beantwoord door**), de **Duur**, en wanneer het begon (**Gestart op**). Klik op **Tijdlijn bekijken** bij een gesprek om de **Oproeptijdlijn** ervan te zien: elke persoon die is gebeld, op welk nummer, en hoe elke poging eindigde.
 
 | Status | Wat er gebeurde |
 | --- | --- |
@@ -198,7 +206,7 @@ Een gesprek is gemist wanneer het eindigt zonder iemand te bereiken: de status e
 
 ### Wie een melding krijgt
 
-Wanneer een gesprek is gemist, stelt OneUptime de eigenaren van het beleid op de hoogte: de gebruikers en de leden van de teams die op de pagina **Eigenaren** van het beleid zijn toegevoegd. Heeft het beleid geen eigenaren, dan krijgen in plaats daarvan de eigenaren van het project een melding.
+Wanneer een gesprek is gemist, stelt OneUptime de eigenaren van het beleid op de hoogte: de gebruikers en de leden van de teams die op de pagina **Eigenaren** van het beleid zijn toegevoegd. Heeft het beleid geen eigenaren, dan krijgen in plaats daarvan de Projecteigenaren een melding.
 
 De melding zegt wie er belde, welk nummer werd gekozen, waarom niemand opnam, en wie er is gebeld en hoe elke poging eindigde. Ze linkt naar het gesprek in het belogboek.
 
@@ -208,15 +216,15 @@ Eigenaren krijgen standaard een e-mail. Iedereen kan andere kanalen kiezen (sms,
 
 Logboeken van inkomende oproepen zijn beschikbaar als workflowtriggers:
 
-- **On Create Incoming Call Log** wordt uitgevoerd wanneer een gesprek binnenkomt.
-- **On Update Incoming Call Log** wordt uitgevoerd terwijl het gesprek verloopt. De update die **Ended At** invult, is het einde van het gesprek.
+- **Bij aanmaken: Incoming Call Logboek** wordt uitgevoerd wanneer een gesprek binnenkomt.
+- **Bij bijwerken: Incoming Call Logboek** wordt uitgevoerd terwijl het gesprek verloopt. De update die **Ended At** invult, is het einde van het gesprek.
 
 Om alleen op gemiste oproepen te reageren, bijvoorbeeld om ze in Slack of Microsoft Teams te plaatsen of een ticket te openen:
 
 :::steps
-1. Voeg de trigger **On Update Incoming Call Log** toe. Stel **Fields to watch** in op **Ended At**, en selecteer de velden die u wilt gebruiken, zoals **Status**, **Caller Phone Number** en **Routing Phone Number**.
-2. Voeg een stap **If / Else** toe. Controleer de **Status** van de trigger, met de vergelijking **is niet gelijk aan** en `Completed`.
-3. Verbind uw stappen met de poort **Yes**.
+1. Voeg de trigger **Bij bijwerken: Incoming Call Logboek** toe. Stel **Velden om te volgen** in op **Ended At**, en selecteer de velden die u wilt gebruiken, zoals **Status**, **Caller Phone Number** en **Routing Phone Number**.
+2. Voeg een stap **Als / Anders** toe. Controleer de **Status** van de trigger, met de vergelijking **is niet gelijk aan** en `Completed`.
+3. Verbind uw stappen met de poort **Ja**.
 :::
 
 Een workflow kan belogboeken lezen met **Find One** en **Find Many**, maar kan ze niet aanmaken of wijzigen.
@@ -228,7 +236,7 @@ De telefoonnummers van een beleid volgen dezelfde rollen als het beleid zelf:
 - **Nummers opzoeken** - in Twilio zoeken naar een nummer om te reserveren, of de nummers tonen die uw Twilio-account al heeft - vereist de machtiging om beleid voor inkomende oproepen te lezen en om configuraties voor gesprekken en sms te lezen, omdat het uw Twilio-account via zo'n configuratie leest. **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Kijker**, **Instellingenbeheerder**, **Instellingenlid** en **Instellingenkijker** hebben beide. In een aangepaste rol zijn dat **Read Incoming Call Policy** en **Read Call and SMS**.
 - **Een nummer reserveren, een bestaand nummer gebruiken en een nummer vrijgeven** vereisen de machtiging om beleid voor inkomende oproepen te bewerken: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Instellingenbeheerder** en **Instellingenlid**, of **Edit Incoming Call Policy** in een aangepaste rol. Ze wijzigen de nummers van een beleid dat u mag bewerken: met een rol die tot bepaalde labels is beperkt, het beleid met die labels.
 
-Een blokkade van een team zonder labels op een van deze machtigingen neemt die weg. Voor alle anderen blijven **Telefoonnummer toevoegen** en **Vrijgeven** op de pagina staan, vergrendeld, en hun tooltip zegt wat ervoor nodig is. De API weigert hun verzoek met een zin die zegt wat ervoor nodig is: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." of "Adding or releasing a phone number needs permission to edit incoming call policies." Een nummer reserveren wordt in rekening gebracht op uw eigen Twilio-account, niet op uw OneUptime-saldo, dus daar is geen factureringsmachtiging voor nodig.
+Een blokkade van een team zonder labels op een van deze machtigingen neemt die weg. Voor alle anderen blijven **Telefoonnummer toevoegen** en **Nummer vrijgeven** op de pagina staan, vergrendeld, en hun tooltip zegt wat ervoor nodig is. De API weigert hun verzoek met een zin die zegt wat ervoor nodig is: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." of "Adding or releasing a phone number needs permission to edit incoming call policies." Een nummer reserveren wordt in rekening gebracht op uw eigen Twilio-account, niet op uw OneUptime-saldo, dus daar is geen factureringsmachtiging voor nodig.
 
 ## Beleid maken met de API of Terraform
 
@@ -240,6 +248,8 @@ Een blokkade van een team zonder labels op een van deze machtigingen neemt die w
 | Belogboeken, alleen lezen | `/api/incoming-call-log` |
 
 Een regel die via de API zonder `escalateAfterSeconds` wordt gemaakt, gaat 20 seconden over, en dat geldt ook voor een regel die Terraform zonder `escalate_after_seconds` maakt.
+
+De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` en `noOneAvailableMessage`, en hun taal is het veld `greetingLanguage`: `de`, `ja`, `zh-TW` of een andere taal waarin een gesprek kan worden uitgesproken, of leeg voor Engels. Een taal waarin geen gesprek kan worden uitgesproken, wordt geweigerd.
 
 ### Instellingen van een escalatieregel
 
@@ -259,7 +269,7 @@ Een regel die via de API zonder `escalateAfterSeconds` wordt gemaakt, gaat 20 se
 :::
 
 :::details Het gesprek wordt aangenomen, maar niemand wordt gebeld
-Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Beleid inkomend gesprek** > **Inkomende telefoonnummers**, in dit project. Regels bellen alleen leden van het project.
+Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**, in dit project. Regels bellen alleen leden van het project.
 :::
 
 :::details Gesprekken eindigen in de voicemail
@@ -275,7 +285,7 @@ Het account kan alleen wijzigen zolang het beleid geen telefoonnummers heeft: de
 :::
 
 :::details De code voor het nummer van een engineer komt niet aan
-SMS moet aan staan voor het project. Op OneUptime Cloud betaalt een project zonder eigen standaard-Twilio-configuratie de sms'jes uit zijn saldo, dat boven 1 USD moet liggen. Codes kunnen een minuut onderweg zijn; klik op **Send a new code** om een nieuwe te sturen, en **Projectinstellingen** > **Meldingen** > **Meldingslogboeken** toont wat ermee is gebeurd.
+SMS moet aan staan voor het project. Op OneUptime Cloud betaalt een project zonder eigen standaard-Twilio-configuratie de sms'jes uit zijn saldo, dat boven 1 USD moet liggen. Codes kunnen een minuut onderweg zijn; klik op **Nieuwe code sturen** om een nieuwe te sturen, en **Projectinstellingen** > **Meldingen** > **Meldingslogboeken** toont wat ermee is gebeurd. Wie die logboeken mag lezen, krijgt in het venster **Meldingslogboeken openen**, dat het sms-tabblad ervan opent.
 :::
 
 ## Volgende stappen

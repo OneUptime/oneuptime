@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useRef,
 } from "react";
+import TableSkeleton from "../Skeleton/TableSkeleton";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Card, { CardHeaderLayout } from "../Card/Card";
@@ -14,19 +15,20 @@ import IconProp from "../../../Types/Icon/IconProp";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../Utils/API/API";
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import Image from "../Image/Image";
 import Icon from "../Icon/Icon";
 import ConfirmModal from "../Modal/ConfirmModal";
 import Modal from "../Modal/Modal";
 import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
-import {
+import Button, {
   BUTTON_DISABLED_CURSOR_CLASS_NAME,
+  ButtonSize,
   ButtonStyleType,
 } from "../Button/Button";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import ArchivedTag from "../ArchivedTag/ArchivedTag";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
 import Tooltip from "../Tooltip/Tooltip";
 import { PermissionGateResult } from "../../Utils/PermissionGate";
 
@@ -73,24 +75,36 @@ export interface ComponentProps {
   error?: string;
   onAssignMember: (userId: ObjectID, roleId: ObjectID) => Promise<void>;
   onUnassignMember: (memberId: ObjectID) => Promise<void>;
+  /*
+   * Hands a role from the person who holds it to someone else: one change
+   * on the server, never a removal and then an addition (#10191), so the
+   * role is never left without anyone. Rejects with the server's reason,
+   * which the Reassign dialog says.
+   */
+  onReassignMember: (
+    member: AssignedMember,
+    newUserId: ObjectID,
+  ) => Promise<void>;
   onRefresh?: () => Promise<void>;
   emptyStateMessage?: string;
   className?: string;
   // Handed to the Card; "stacked" suits a narrow column.
   headerLayout?: CardHeaderLayout | undefined;
   /*
-   * Whether the reader may give a role and take one off: PermissionGate's
-   * answer for the record's member table - a create to give one, a delete
-   * to take one off (Reassign does both). Refused with a reason, the
-   * buttons that would do it are drawn locked, saying why ("You do not
-   * have permission to change this incident's roles.", then the
-   * permissions that would allow it), as a record's header draws its
-   * locked state buttons; refused before the permissions are read, they
-   * are left out, as the header's Assign is. Left out, every button is
-   * offered and the server decides.
+   * Whether the reader may give a role, take one off and hand one on:
+   * PermissionGate's answer for the record's member table - a create to
+   * give one, a delete to take one off, and an update of the row's person
+   * to hand one on (Reassign). Refused with a reason, the buttons that
+   * would do it are drawn locked, saying why ("You do not have permission
+   * to change this incident's roles.", then the permissions that would
+   * allow it), as a record's header draws its locked state buttons;
+   * refused before the permissions are read, they are left out, as the
+   * header's Assign is. Left out, every button is offered and the server
+   * decides.
    */
   assignGate?: PermissionGateResult | undefined;
   unassignGate?: PermissionGateResult | undefined;
+  reassignGate?: PermissionGateResult | undefined;
 }
 
 /*
@@ -110,8 +124,7 @@ export interface MemberRoleButtonState {
 }
 
 /*
- * The state of a button that needs every one of `gates` - Reassign needs to
- * take the role off one person and give it to another. The first refusal
+ * The state of a button that needs every one of `gates`. The first refusal
  * with a reason says why; any refusal without one leaves the button out.
  */
 export const getMemberRoleButtonState: (
@@ -172,7 +185,8 @@ const LockedRoleButton: FunctionComponent<{
   children: ReactElement;
 }): ReactElement => {
   return (
-    <Tooltip text={props.reason}>
+    // The permission check words its reason in the reader's language.
+    <Tooltip text={props.reason} isTextTranslated={true}>
       <span
         className={`inline-flex flex-shrink-0 ${BUTTON_DISABLED_CURSOR_CLASS_NAME}${
           props.className ? ` ${props.className}` : ""
@@ -226,11 +240,22 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
   );
   const [selectedUserOption, setSelectedUserOption] =
     useState<DropdownOption | null>(null);
+  // What the card's own pickers failed to do: said at the top of the card.
   const [localError, setLocalError] = useState<string>("");
   const [reassignState, setReassignState] = useState<ReassignState | null>(
     null,
   );
+  // The person picked in the Reassign dialog: its own, apart from Assign's.
+  const [reassignPick, setReassignPick] = useState<DropdownOption | null>(null);
   const [isReassigning, setIsReassigning] = useState<boolean>(false);
+  /*
+   * What a dialog failed to do is said in that dialog, which stays open:
+   * never in the card behind it, where a refusal of Reassign read as raw
+   * text over the page's background and stayed there once the dialog was
+   * closed (#10191).
+   */
+  const [reassignError, setReassignError] = useState<string>("");
+  const [removeError, setRemoveError] = useState<string>("");
 
   /*
    * A picker that has just opened takes the cursor once it is drawn: the
@@ -283,15 +308,16 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
       [props.onAssignMember],
     );
 
+  // Remove's confirmation: its refusal is said in it, and it stays open.
   const handleUnassign: (member: AssignedMember) => Promise<void> = useCallback(
     async (member: AssignedMember): Promise<void> => {
       try {
         setIsUnassigning(member.memberId);
-        setLocalError("");
+        setRemoveError("");
         await props.onUnassignMember(member.memberId);
         setShowConfirmDelete(null);
       } catch (err) {
-        setLocalError(API.getFriendlyMessage(err));
+        setRemoveError(API.getFriendlyMessage(err));
       } finally {
         setIsUnassigning(null);
       }
@@ -299,32 +325,60 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
     [props.onUnassignMember],
   );
 
+  const openRemoveConfirmation: (member: AssignedMember) => void = (
+    member: AssignedMember,
+  ): void => {
+    setRemoveError("");
+    setShowConfirmDelete(member);
+  };
+
+  const closeRemoveConfirmation: () => void = (): void => {
+    setRemoveError("");
+    setShowConfirmDelete(null);
+  };
+
+  const openReassignDialog: (
+    member: AssignedMember,
+    role: MemberRole,
+  ) => void = (member: AssignedMember, role: MemberRole): void => {
+    setReassignPick(null);
+    setReassignError("");
+    setReassignState({ member, role });
+  };
+
+  const closeReassignDialog: () => void = (): void => {
+    setReassignState(null);
+    setReassignPick(null);
+    setReassignError("");
+  };
+
+  /*
+   * Reassign: one request that hands the role on (onReassignMember). It
+   * used to take the role off its holder and then give it to the person
+   * picked, two requests that needed two permissions - and a refusal of the
+   * first was said behind the dialog, as raw text over the page (#10191).
+   */
   const handleReassign: (
     currentMember: AssignedMember,
     newUserId: ObjectID,
-    roleId: ObjectID,
   ) => Promise<void> = useCallback(
     async (
       currentMember: AssignedMember,
       newUserId: ObjectID,
-      roleId: ObjectID,
     ): Promise<void> => {
       try {
         setIsReassigning(true);
-        setLocalError("");
-        // First unassign the current member
-        await props.onUnassignMember(currentMember.memberId);
-        // Then assign the new user
-        await props.onAssignMember(newUserId, roleId);
+        setReassignError("");
+        await props.onReassignMember(currentMember, newUserId);
         setReassignState(null);
-        setSelectedUserOption(null);
+        setReassignPick(null);
       } catch (err) {
-        setLocalError(API.getFriendlyMessage(err));
+        setReassignError(API.getFriendlyMessage(err));
       } finally {
         setIsReassigning(false);
       }
     },
-    [props.onUnassignMember, props.onAssignMember],
+    [props.onReassignMember],
   );
 
   // Get members for a specific role
@@ -363,7 +417,10 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
       [props.availableUsers, getMembersForRole],
     );
 
-  // Giving a role, taking one off, and Reassign's both.
+  /*
+   * Giving a role, taking one off, and handing one on - Reassign's own
+   * gate: it is one change of the row, so it never asks the other two.
+   */
   const assignButtonState: MemberRoleButtonState = getMemberRoleButtonState([
     props.assignGate,
   ]);
@@ -371,8 +428,7 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
     props.unassignGate,
   ]);
   const reassignButtonState: MemberRoleButtonState = getMemberRoleButtonState([
-    props.unassignGate,
-    props.assignGate,
+    props.reassignGate,
   ]);
 
   const cardTitle: string = props.title || "Team Members";
@@ -387,7 +443,7 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
         className={props.className}
         headerLayout={props.headerLayout}
       >
-        <ComponentLoader />
+        <TableSkeleton rows={3} />
       </Card>
     );
   }
@@ -448,20 +504,29 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
               </span>
             </div>
           )}
+          {/*
+           * The name and the email read the way they are written
+           * (IsolatedLine): on an Arabic or Persian page an English email
+           * too long for the card was cut where the page's lines end, at
+           * its start ("...e-commerce.example"). It ends in "..." at its
+           * own end now, and a short one starts beside the avatar.
+           */}
           <div className="min-w-0 flex-1">
-            <p
+            <IsolatedLine
+              as="p"
+              text={memberLabel}
               className="text-sm font-medium text-gray-900 truncate"
               title={memberLabel}
-            >
-              {memberLabel}
-            </p>
+              dataTestId="member-role-member-name"
+            />
             {member.userName && member.userEmail && (
-              <p
+              <IsolatedLine
+                as="p"
+                text={member.userEmail}
                 className="text-xs text-gray-500 truncate"
                 title={member.userEmail}
-              >
-                {member.userEmail}
-              </p>
+                dataTestId="member-role-member-email"
+              />
             )}
           </div>
         </div>
@@ -495,7 +560,7 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
             <button
               type="button"
               onClick={() => {
-                setReassignState({ member, role });
+                openReassignDialog(member, role);
               }}
               className="ml-9 inline-flex flex-shrink-0 items-center gap-1 px-2 py-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-md transition-colors"
               title={translator.translateText("Reassign")}
@@ -533,7 +598,7 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
           <button
             type="button"
             onClick={() => {
-              setShowConfirmDelete(member);
+              openRemoveConfirmation(member);
             }}
             disabled={isUnassigning?.toString() === member.memberId.toString()}
             className={`ml-auto inline-flex flex-shrink-0 items-center p-1.5 text-gray-400 rounded-md transition-colors ${getHandDrawnButtonStateClassName(
@@ -658,9 +723,17 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="min-w-0 break-words text-sm font-semibold text-gray-900">
-                              {role.name}
-                            </span>
+                            {/*
+                             * A role's name is the project's own: read the
+                             * way it is written, its wrapped lines from its
+                             * own start.
+                             */}
+                            <IsolatedLine
+                              as="span"
+                              text={role.name}
+                              className="min-w-0 break-words text-sm font-semibold text-gray-900"
+                              dataTestId="member-role-name"
+                            />
                             {role.isPrimaryRole && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
                                 {translator.translateText("Primary")}
@@ -794,8 +867,10 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
                                 value={selectedUserOption || undefined}
                               />
                             </div>
-                            <button
-                              type="button"
+                            <Button
+                              title="Save"
+                              buttonStyle={ButtonStyleType.PRIMARY}
+                              buttonSize={ButtonSize.Small}
                               onClick={() => {
                                 if (selectedUserOption) {
                                   handleAssign(
@@ -806,24 +881,9 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
                                   );
                                 }
                               }}
-                              disabled={!selectedUserOption || isAssigning}
-                              className={`inline-flex items-center px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 border border-transparent rounded-md transition-colors ${getHandDrawnButtonStateClassName(
-                                {
-                                  isLocked: !selectedUserOption,
-                                  isBusy: isAssigning,
-                                  hoverClassName: "hover:bg-indigo-700",
-                                },
-                              )}`}
-                            >
-                              {isAssigning ? (
-                                <Icon
-                                  icon={IconProp.Refresh}
-                                  className="w-3.5 h-3.5 animate-spin"
-                                />
-                              ) : (
-                                translator.translateText("Save")
-                              )}
-                            </button>
+                              disabled={!selectedUserOption}
+                              isLoading={isAssigning}
+                            />
                             <button
                               type="button"
                               onClick={() => {
@@ -842,7 +902,7 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
                     {/* Members List */}
                     <div className="px-4 py-2 bg-white">
                       {members.length === 0 ? (
-                        <p className="text-sm text-gray-400 italic py-2">
+                        <p className="text-sm text-gray-500 italic py-2">
                           {translator.translateText("Not assigned")}
                         </p>
                       ) : (
@@ -880,32 +940,42 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
           onSubmit={() => {
             handleUnassign(showConfirmDelete);
           }}
-          onClose={() => {
-            setShowConfirmDelete(null);
-          }}
+          isLoading={Boolean(isUnassigning)}
+          isCloseDisabled={Boolean(isUnassigning)}
+          error={removeError || undefined}
+          errorWhatFailed={translator.translateText(
+            "The person was not removed from the role.",
+          )}
+          onClose={closeRemoveConfirmation}
         />
       )}
 
-      {/* Reassign Modal */}
+      {/*
+       * Reassign: the person picked takes the role over in one change. A
+       * refusal is said here, in the dialog, which stays open on the same
+       * pick (#10191).
+       */}
       {reassignState && (
         <Modal
           title="Reassign Role"
-          submitButtonText={isReassigning ? "Reassigning..." : "Reassign"}
+          submitButtonText="Reassign"
           submitButtonStyleType={ButtonStyleType.PRIMARY}
           onSubmit={() => {
-            if (selectedUserOption) {
+            if (reassignPick) {
               handleReassign(
                 reassignState.member,
-                new ObjectID(selectedUserOption.value.toString()),
-                reassignState.role.id,
+                new ObjectID(reassignPick.value.toString()),
               );
             }
           }}
-          disableSubmitButton={!selectedUserOption || isReassigning}
-          onClose={() => {
-            setReassignState(null);
-            setSelectedUserOption(null);
-          }}
+          isLoading={isReassigning}
+          disableSubmitButton={!reassignPick || isReassigning}
+          isCloseDisabled={isReassigning}
+          error={reassignError || undefined}
+          errorWhatFailed={translator.translateText(
+            "The role was not reassigned.",
+          )}
+          onClose={closeReassignDialog}
         >
           <p className="text-gray-500 text-sm mb-4">
             {translator.translateTemplate(
@@ -920,6 +990,8 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
             )}
           </p>
           <Dropdown
+            // Named by the role it hands on, as the card's own picker is.
+            ariaLabel={reassignState.role.name}
             options={props.availableUsers
               .filter((user: AvailableUser) => {
                 // Exclude the current member from the list
@@ -936,6 +1008,9 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
               })}
             placeholder="Select new user..."
             onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
+              // A new pick asks again: what the last one was refused goes.
+              setReassignError("");
+
               if (value && !Array.isArray(value)) {
                 const option: DropdownOption | undefined = props.availableUsers
                   .map((user: AvailableUser): DropdownOption => {
@@ -948,12 +1023,12 @@ const MemberRoleAssignment: FunctionComponent<ComponentProps> = (
                   .find((opt: DropdownOption) => {
                     return opt.value.toString() === value.toString();
                   });
-                setSelectedUserOption(option || null);
+                setReassignPick(option || null);
               } else {
-                setSelectedUserOption(null);
+                setReassignPick(null);
               }
             }}
-            value={selectedUserOption || undefined}
+            value={reassignPick || undefined}
           />
         </Modal>
       )}

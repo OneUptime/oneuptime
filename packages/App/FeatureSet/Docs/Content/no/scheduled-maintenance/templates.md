@@ -15,7 +15,7 @@ En mal er et utgangspunkt. En hendelse som er opprettet fra den, er en kopi med 
 
 ```mermaid title="To måter en mal blir til en hendelse på"
 flowchart TB
-    template["En mal i<br/>Hendelsesmaler"] --> byhand["Opprett fra mal<br/>fyller ut skjemaet"]
+    template["En mal i<br/>Vedlikeholdsmaler"] --> byhand["Opprett fra mal<br/>fyller ut skjemaet"]
     template --> schedule["Gjentakende hendelse på<br/>sjekkes hvert minutt"]
     byhand --> event["En ny hendelse<br/>i Planlagt"]
     schedule --> event
@@ -31,35 +31,35 @@ flowchart TB
 :::steps
 ### Åpne malene
 
-Gå til **Planlagt vedlikehold → Innstillinger → Hendelsesmaler**. **Innstillinger** starter sammenslått i sidemenyen: utvid den først. Klikk på **Opprett Planlagt Vedlikehold Mal**.
+Gå til **Planlagt vedlikehold → Innstillinger → Vedlikeholdsmaler**. **Innstillinger** starter sammenslått i sidemenyen: utvid den først. Klikk på **Opprett Mal for planlagt vedlikehold**.
 
 ### Gi malen et navn
 
-Under **Malinformasjon** gir du den et **Malnavn** og en **Malbeskrivelse**, slik at teamet ditt vet når den skal brukes. Begge er påkrevd.
+Under **Malinformasjon** gir du den et **Malnavn** og eventuelt en **Malbeskrivelse**, slik at teamet ditt vet når den skal brukes.
 
 ### Beskriv hendelsen
 
-Under **Hendelse** fyller du ut **Tittel** og **Beskrivelse** som hver hendelse fra den starter med. **Eiere** og **Etiketter** venter under **Flere felt**.
+Under **Detaljer om vedlikehold** fyller du ut **Tittel** og **Beskrivelse** som hver hendelse fra den starter med. **Eiere** og **Etiketter** venter under **Flere felt**.
 
 ### Velg hva den berører
 
-Under **Berørte ressurser** velger du **Monitorer**, **Endre overvåkingsstatus til** for dem, eventuelle **Andre berørte ressurser**, statussidene under **Vis hendelse på disse statussidene** og **Varsler til abonnenter**.
+Under **Berørte ressurser** velger du **Monitorer**, **Endre monitorstatus til** for dem, eventuelle **Andre berørte ressurser**, statussidene under **Vis hendelse på disse statussidene** og **Varslinger til abonnenter**.
 
 ### Bestem om den gjentas
 
-Under **Gjentakende** lar du **Gjentakende hendelse** være av for en mal du bruker manuelt, eller slår den på og fyller ut tidsplanen. Klikk på **Neste** for å se gjennom oversikten, og opprett deretter malen.
+Under **Gjentakende** lar du **Gjentakende hendelse** være av for en mal du bruker manuelt, eller slår den på, velger hvor ofte den gjentas og dens **Tidssone**, og angir tidspunktene for den første hendelsen under **Første hendelse**. Klikk på **Neste** for å se gjennom oversikten, og opprett deretter malen.
 :::
 
-En mal spør om **Endre overvåkingsstatus til** selv når den ikke nevner noen monitorer: statusen gjelder også monitorene du legger til når du planlegger en hendelse fra den. Under **Andre berørte ressurser** tar en mal verter, Kubernetes-klynger, Docker-verter, Podman-verter og tjenester.
+En mal spør om **Endre monitorstatus til** selv når den ikke nevner noen monitorer: statusen gjelder også monitorene du legger til når du planlegger en hendelse fra den. Under **Andre berørte ressurser** tar en mal de samme ressursene som en vedlikeholdshendelse: verter, klynger, databaser, skyressurser, nettverkssteder, tjenester med mer.
 
 ## Hva en mal fyller ut
 
 | Del av hendelsen                                  | Opprett fra mal                      | En gjentakende hendelse         |
 | ------------------------------------------------- | ------------------------------------ | ------------------------------- |
 | **Tittel** og **Beskrivelse**                     | Utfylt, og du kan endre dem          | Kopiert                         |
-| **Monitorer** og **Endre overvåkingsstatus til**  | Utfylt                               | Kopiert                         |
+| **Monitorer** og **Endre monitorstatus til**  | Utfylt                               | Kopiert                         |
 | **Andre berørte ressurser**                       | Utfylt                               | Kopiert                         |
-| Statussidene og **Varsler til abonnenter**        | Utfylt                               | Kopiert                         |
+| Statussidene og **Varslinger til abonnenter**        | Utfylt                               | Kopiert                         |
 | **Eiere** og **Etiketter**                        | Utfylt                               | Kopiert                         |
 | **Begynner den** og **Slutter den**               | Neste hele time, i én time           | Beregnet ut fra tidsplanen      |
 
@@ -68,7 +68,7 @@ En mal spør om **Endre overvåkingsstatus til** selv når den ikke nevner noen 
 :::steps
 ### Velg malen
 
-På **Planlagt vedlikehold → Alle hendelser** klikker du på **Opprett fra mal** og velger en mal under **Velg mal for planlagt vedlikehold**.
+På **Planlagt vedlikehold → Alle vedlikeholdshendelser** klikker du på **Opprett fra mal** og velger en mal under **Velg mal for planlagt vedlikehold**.
 
 ### Sjekk skjemaet
 
@@ -76,22 +76,25 @@ Klikk på **Opprett fra mal**. Skjemaet åpnes med svarene fra malen allerede ut
 
 ### Opprett hendelsen
 
-Gå gjennom trinnene med **Neste**, og klikk deretter på **Opprett planlagt vedlikeholdshendelse** i gjennomgangen.
+Gå gjennom trinnene med **Neste**, og klikk deretter på **Opprett vedlikeholdshendelse** i gjennomgangen.
 :::
 
-Når prosjektet ikke har noen mal ennå, sier **Opprett fra mal** det og lenker til **Hendelsesmaler**.
+Når prosjektet ikke har noen mal ennå, sier **Opprett fra mal** det og lenker til **Vedlikeholdsmaler**.
 
 ## Gjentakende hendelser
 
-En gjentakende mal oppretter hendelsen etter en tidsplan. Du angir når den første hendelsen opprettes, når den starter og når den slutter; hver senere hendelse holder de samme avstandene, ett intervall senere.
+En gjentakende mal oppretter hendelsen etter en tidsplan. Du angir hvor ofte den gjentas, hvilken tidssone den holder seg til, og når den første hendelsen opprettes, når den starter og når den slutter; hver senere hendelse er den første flyttet hele intervaller frem i kalenderen til den tidssonen, på de samme klokkeslettene.
 
 | Felt                                                   | Hva det betyr                                                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | **Gjentakende hendelse**                               | Slår på tidsplanen.                                                                                 |
+| **Hvor ofte vil du at denne hendelsen skal gjenta seg?** | Et tall og en enhet: timer, dager, uker, måneder eller år.                                        |
+| **Tidssone**                             | Tidssonen hendelsene holder klokkeslettet sitt i. En ny mal starter med din.                        |
 | **Første hendelse planlagt til**                       | Når OneUptime oppretter den første hendelsen, og dermed når abonnentene får vite at den er planlagt. |
 | **Første hendelse starter**                            | Når den første hendelsen starter.                                                                   |
 | **Første hendelse slutter**                            | Når den første hendelsen slutter.                                                                   |
-| **Hvor ofte vil du at denne hendelsen skal gjenta seg?** | Et tall og en enhet: timer, dager, uker, måneder eller år.                                        |
+
+De tre første står i trinnet **Gjentakende**. Tidspunktene for den første hendelsen står i trinnet **Første hendelse**, som vises når **Gjentakende hendelse** er slått på.
 
 For eksempel et ukentlig vindu der den første hendelsen opprettes en mandag for lørdagen etter:
 
@@ -100,16 +103,26 @@ For eksempel et ukentlig vindu der den første hendelsen opprettes en mandag for
 | Den første   | `2030-06-03 09:00` | `2030-06-08 02:00` | `2030-06-08 04:00` |
 | Den andre    | `2030-06-10 09:00` | `2030-06-15 02:00` | `2030-06-15 04:00` |
 
+Hver hendelse holder klokkeslettene til den første hendelsen i malens tidssone, også når klokken stilles om for sommertid: et vindu fra 02:00 til 04:00 i Berlin er der fra 02:00 til 04:00 både om sommeren og om vinteren. Noen dager blir slik:
+
+- **En dag måneden ikke har.** En månedlig hendelse den 29., 30. eller 31. faller på den siste dagen i en kortere måned, for eksempel 30. april eller 28. februar, og igjen på sin egen dag i månedene som har den. En årlig hendelse 29. februar faller på 28. februar i andre år.
+- **Natten klokken stilles frem.** Et tidspunkt som ikke finnes den natten, for eksempel 02:30 når 02:00 hopper til 03:00, flyttes frem med hoppet, til 03:30. En hendelse der starten dermed flyttes forbi slutten, beholder lengden til den første hendelsen.
+- **Natten klokken stilles tilbake.** Et tidspunkt som inntreffer to ganger den natten, for eksempel 01:30 i New York, er det første av de to.
+- **Med noen timers mellomrom.** Timer telles etter hvert som de går, så en mal som gjentas med noen timers mellomrom, flytter seg en time på klokken når den stilles om.
+- **En tidssone uten sommertid.** En tidssone som ikke lenger stiller klokken, for eksempel British Columbias (America/Vancouver) siden november 2026, holder samme forskyvning, så ingenting flytter seg.
+
+En mal som ble opprettet før maler hadde en tidssone, viser **UTC**, tidssonen hendelsene ble beregnet i frem til da. Velg tidssonen tidspunktene var ment i, så holder hver hendelse fra neste hendelse klokkeslettet til den første hendelsen der.
+
 Sett **Første hendelse planlagt til** så langt før starten som du vil at kundene dine skal høre om arbeidet. Alle tre tidspunktene må ligge i fremtiden når du oppretter malen, hendelsen må opprettes før den starter og slutter, og den må starte før den slutter; skjemaet sier hvilken regel et tidspunkt bryter.
 
-En jobb sjekker de gjentakende malene hvert minutt. Når det neste tidspunktet til en mal kommer, flytter den tidspunktet ett intervall frem og oppretter hendelsen. Mallisten viser det tidspunktet i kolonnen **Gjentakende hendelse**, og **Nei** for en mal som ikke gjentas. En hendelse som er opprettet fra tidsplanen, er som alle andre: reglene kjører, eierne legges til, og abonnentene får vite at den er planlagt.
+En jobb sjekker de gjentakende malene hvert minutt. Når det neste tidspunktet til en mal kommer, oppretter den hendelsen og flytter tidspunktet frem til tidsplanens neste hendelse. Mallisten viser det tidspunktet i kolonnen **Gjentakende hendelse**, og **Nei** for en mal som ikke gjentas. En hendelse som er opprettet fra tidsplanen, er som alle andre: reglene kjører, eierne legges til, og abonnentene får vite at den er planlagt.
 
 ## Endre eller stopp en mal
 
 Åpne en mal fra listen for å se siden dens:
 
-- **Maldetaljer for planlagt vedlikehold** viser hva nye hendelser starter med. **Rediger** går gjennom **Malinformasjon**, **Hendelse**, **Statussider** og **Gjentakende**.
-- **Berørte ressurser** rommer **Monitorer**, deres **Endre overvåkingsstatus til** og **Andre berørte ressurser**, med sin egen **Rediger**.
+- **Maldetaljer for planlagt vedlikehold** viser hva nye hendelser starter med. **Rediger** går gjennom **Malinformasjon**, **Detaljer om vedlikehold**, **Statussider** og **Gjentakende**, og deretter **Første hendelse** for en mal som gjentas.
+- **Berørte ressurser** rommer **Monitorer**, deres **Endre monitorstatus til** og **Andre berørte ressurser**, med sin egen **Rediger**.
 - **Eiere** viser personene og teamene som eier hver hendelse som planlegges fra den.
 
 Endringer gjelder hendelsene som opprettes etter at du har lagret dem; hendelser som allerede er opprettet, beholder sine egne verdier. For å stoppe en tidsplan slår du av **Gjentakende hendelse** under **Rediger**, eller sletter malen. En mal som er slått av, beholder tidsplanen sin: slår du den på igjen, fortsetter den ved tidsplanens neste tidspunkt og hopper over tidspunktene den var av. Sletter du en mal, blir hendelsene den har opprettet, værende.
@@ -124,8 +137,12 @@ Alle tre første tidspunktene må ligge etter nå når du oppretter den. Flytt d
 Sjekk at **Gjentakende hendelse** fortsatt er på, og se på tidspunktet i kolonnen **Gjentakende hendelse** i listen: hendelsen opprettes da, ikke ved starten. Jobben kjører hvert minutt, så gi den et minutt.
 :::
 
+:::details Hendelser fra en gjentakende mal kommer en time for tidlig eller for sent etter at klokken er stilt om
+Åpne malen og sjekk **Tidssone**: hendelsene holder klokkeslettet til den første hendelsen i den tidssonen. En mal som ble opprettet før maler hadde en tidssone, viser **UTC**: velg tidssonen tidspunktene var ment i. Hendelser som allerede er opprettet, beholder tidspunktene sine.
+:::
+
 :::details En hendelse fra en mal mangler en ressurs jeg valgte
-En mal tar verter, Kubernetes-klynger, Docker-verter, Podman-verter og tjenester under **Andre berørte ressurser**. Legg til andre typer ressurser på selve hendelsen, med **Rediger** på kortet **Berørte ressurser**.
+Under **Andre berørte ressurser** tar en mal de samme ressurstypene som en vedlikeholdshendelse. Du kan også justere dem på selve hendelsen med **Rediger** på kortet **Berørte ressurser**.
 :::
 
 ## Neste steg

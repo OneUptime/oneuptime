@@ -19,6 +19,7 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
+import { DataCircuitBreakerReason } from "../../Types/DataObservability/DataCircuitBreaker";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
@@ -172,6 +173,11 @@ export default class DataPipeline extends BaseModel {
   @TableColumn({
     type: TableColumnType.LongText,
     required: true,
+    /*
+     * Readable through a relation, as a data store's name is: a data alert
+     * names the pipeline it came from (DataAlertLineage).
+     */
+    canReadOnRelationQuery: true,
     title: "Name",
     description:
       "The job's OpenLineage name, such as orders_daily.load_orders.",
@@ -232,6 +238,16 @@ export default class DataPipeline extends BaseModel {
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
+    /*
+     * Read through a relation, as the job's name is: a table's Lineage says
+     * how the latest run of the pipeline behind each edge went, and when it
+     * started (#10238's guard found the read refused). Every model that
+     * reads a pipeline through a relation is read by its own readers, but
+     * the two owner tables, whose Read Data Pipeline Owner permissions see
+     * the run's state and time beside its name. Its error, free text a run
+     * writes, is not: the Lineage reads it from the pipeline itself.
+     */
+    canReadOnRelationQuery: true,
     title: "Last Run State",
     description: "How the latest run stands: Running, Complete, Fail or Abort.",
   })
@@ -247,6 +263,8 @@ export default class DataPipeline extends BaseModel {
     type: TableColumnType.Date,
     required: false,
     computed: true,
+    // Read through a relation, beside how the run stands (lastRunState).
+    canReadOnRelationQuery: true,
     title: "Last Run Started At",
     description: "When the latest run started.",
   })
@@ -370,6 +388,109 @@ export default class DataPipeline extends BaseModel {
   })
   public expectedRunIntervalInSeconds?: number = undefined;
 
+  /*
+   * Written as its runs arrive (getDataPipelineLateAt), so the pipelines
+   * late now are counted by it on the server, with no row read (#6552).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Late At",
+    description:
+      "When the pipeline is late if no run has started by then: its expected interval after its last start, plus a quarter of it and at least fifteen minutes. Empty until it has a schedule to judge by.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lateAt?: Date = undefined;
+
+  /*
+   * THE PIPELINE'S CIRCUIT BREAKER (#6548): a step of the pipeline asks
+   * whether the tables it reads are healthy before it runs
+   * (DataCircuitBreaker). A failing check always stops it; a late table
+   * stops it only when this says so - off by default, as a late table may
+   * only mean a quiet day.
+   */
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: false,
+    title: "Circuit Breaker Stops on Late Tables",
+    description:
+      "Whether the pipeline's circuit breaker also stops a run when a table it reads is late. A failing check always stops it.",
+    defaultValue: false,
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public circuitBreakerStopsOnLateTables?: boolean = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Circuit Breaker Checked At",
+    description:
+      "When the pipeline's circuit breaker was last asked whether it may run.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public circuitBreakerCheckedAt?: Date = undefined;
+
+  /*
+   * Set while the pipeline's circuit breaker has stopped it: cleared when
+   * the breaker next says go, or when a run starts after the stop.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Circuit Breaker Stopped At",
+    description:
+      "When the pipeline's circuit breaker stopped a run because a table it reads failed a check or was late. Empty once it says go again, or a run starts after it.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public circuitBreakerStoppedAt?: Date = undefined;
+
+  /*
+   * Why the breaker stopped the pipeline: each failing check and late
+   * table, by name (DataCircuitBreakerReason). Never read through the
+   * pipeline's own API: it names tables, and a reader of the pipeline may
+   * not read every table it reads, so it is read through Data
+   * Observability's route, narrowed to the tables its reader may read.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Circuit Breaker Reasons",
+    description:
+      "Why the pipeline's circuit breaker last stopped it: each failing check and late table it found.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public circuitBreakerReasons?: Array<DataCircuitBreakerReason> = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     type: TableColumnType.JSON,
@@ -448,50 +569,4 @@ export default class DataPipeline extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -107,13 +107,13 @@ On **Connection**, the form asks only for what that provider uses, with its own 
 - **Base URL**: the endpoint, required for Azure OpenAI, Ollama and OpenAI Compatible; for the others, only to go through a proxy or a gateway
 - **Model Name**: the model to use, such as `gpt-5.1`, `claude-sonnet-5-5` or `llama3.1`. Left empty, OneUptime uses the provider's default model; an OpenAI-compatible server has none, so OneUptime asks it which models it serves and uses the first one it lists
 - **Name**: the provider's name until you type your own, such as "Production OpenAI" or "Local Ollama"
-- **More fields**, folded under the fields above: a **Description**, **Set as Default**, which is on for a new provider because AI features only use the project's default provider, and **Additional Parameters**, an optional JSON object of extra parameters sent to the provider with every request (for example `{"temperature": 0.2}`)
+- **More fields**, folded under the fields above: a **Description**, **Set as Default**, which is on for a new provider because AI features only use the project's default provider, **Additional Parameters**, an optional JSON object of extra parameters sent to the provider with every request (for example `{"temperature": 0.2}`), and **Response Timeout (Seconds)**, how long OneUptime waits for the provider to answer one request, from 10 to 3,600 seconds. Left empty, it is 120 seconds (300 for Ollama); raise it for a slow or self-hosted model
 
-**Who can see a provider.** A project's LLM providers are read only by its members who may read the project's settings: **Project Owner**, **Project Admin**, **Project Member**, **Viewer**, **Settings Admin**, **Settings Member**, **Settings Viewer** and **Read LLM**. A provider's **API Key** and **Additional Parameters** are read by the project's owners and admins alone, because the parameters are sent to the provider with every request and can carry a token or a header just like the key. The other members see whether any parameters are saved, not what they are. Members who may edit a provider can still replace its API Key or its parameters without reading them: in the edit form those fields start empty, and leaving one blank keeps what is stored. To remove the parameters, save `{}`. Only project owners and admins can change a provider's **Base URL**, because its API Key and Additional Parameters are sent to that address; the other members who may edit a provider can change everything else. Everyone who can read a provider can read its **Base URL**, so never put a key, a token or a password in it: use the **API Key**. The **Global LLM Providers** list on the same page - the shared providers a project falls back to - shows their name, description and price to anyone signed in, and nothing else about them.
+**Who can see a provider.** A project's LLM providers are read only by its members who may read the project's settings: **Project Owner**, **Project Admin**, **Project Member**, **Viewer**, **Settings Admin**, **Settings Member**, **Settings Viewer** and **Read LLM**. A provider's **API Key** and **Additional Parameters** are read by Project Owners and Project Admins alone, because the parameters are sent to the provider with every request and can carry a token or a header just like the key. The other members see whether any parameters are saved, not what they are. Members who may edit a provider can still replace its API Key or its parameters without reading them: in the edit form those fields start empty, and leaving one blank keeps what is stored. To remove the parameters, save `{}`. Only Project Owners and Project Admins can change a provider's **Base URL**, because its API Key and Additional Parameters are sent to that address; the other members who may edit a provider can change everything else. Everyone who can read a provider can read its **Base URL**, so never put a key, a token or a password in it: use the **API Key**. The **Global LLM Providers** list on the same page - the shared providers a project falls back to - shows their name, description and price to anyone signed in, and nothing else about them.
 
 ### Test it
 
-**Testing a provider.** **Test**, on the provider's page or in its row's menu, sends the provider a short prompt with its **API Key**, **Model Name**, **Base URL** and **Additional Parameters**, and says whether it answered and called a tool, which OneUptime's AI features need. A failed test says what to check first, then what the provider answered. Whoever may change a provider can test it: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin**, **Settings Member** and **Edit LLM**. Everyone else who can see the provider finds **Test** locked. A Global LLM Provider is tested by a server administrator, in the Admin Dashboard under **Settings → Global LLM Providers**.
+**Testing a provider.** **Test**, on the provider's page or in its row's menu, sends the provider a short prompt with its **API Key**, **Model Name**, **Base URL** and **Additional Parameters**, and says whether it answered and called a tool, which OneUptime's AI features need. A failed test says what to check first, then what the provider answered. Whoever may change a provider can test it: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin**, **Settings Member** and **Edit LLM**. Everyone else who can see the provider finds **Test** locked. A Global LLM Provider is tested by a server administrator, in the Admin Dashboard under **Settings → Global LLM Providers**. OneUptime reads at most 16 MB of a provider's answer, in a test and in every AI feature. A larger answer is not read: the request fails, and the test says so.
 :::
 
 ## Provider-Specific Configuration
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > After saving, use the provider's **Test** to check the connection, the model name and the Base URL.
 
+**Reasoning models.** A reasoning model, such as DeepSeek-R1, QwQ or a Qwen3 thinking model, thinks before it answers. OneUptime leaves the thinking out of every answer, summary, postmortem and title, whether your server sends it apart (vLLM or SGLang started with a `--reasoning-parser`, DeepSeek's API, Ollama) or leaves it in the text: in `<think>` tags, or before a `</think>` that closes the block the model's chat template opened. The thinking is never shown or kept as the answer. AI Logs keep the answer alone, and the thinking's tokens still count in the call's tokens and cost. A model your provider serves only streamed, such as QwQ on Alibaba Cloud Model Studio, needs `{"stream": true}` in **Additional Parameters**: OneUptime reads the streamed answer whole.
+
 ### Self-Hosted vLLM on Kubernetes (Helm)
 
 If you self-host OneUptime with the Helm chart, you can run [vLLM](https://docs.vllm.ai), an OpenAI-compatible inference server, inside your cluster and serve local models on your own GPUs. No data leaves your infrastructure.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 With billing on, or with `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` in the Helm values), a project's own provider cannot reach this in-cluster address, which resolves to a private cluster IP. Create the provider in the Admin Dashboard under **Settings → Global LLM Providers** instead, with the same fields: a Global LLM Provider can reach that address.
 
-See the [Helm chart's vLLM guide](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) for GPU scheduling, gated models and tuning options.
+See the [Helm chart's vLLM guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) for GPU scheduling, gated models and tuning options.
 
 ## Good practice
 
 - **Name providers clearly**, such as "Production OpenAI" or "Development Ollama", so a teammate knows which is which.
-- **Keep keys in the API Key field.** API keys are encrypted at rest, and only project owners and admins read them.
+- **Keep keys in the API Key field.** API keys are encrypted at rest, and only Project Owners and Project Admins read them.
 - **Test after every change**, with the provider's **Test**.
-- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Logs**.
+- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Activity**. On OneUptime Cloud, AI Logs are kept for 30 days and then deleted; self-hosted installations keep them indefinitely.
 
 ## Troubleshooting
 
@@ -300,6 +302,10 @@ Check the model name's spelling. For Ollama, pull the model first with `ollama p
 :::details The context window is too small
 - **"…the request is larger than the model's context window"**: the request did not fit in the model's context window, usually because an AI investigation has collected a lot of evidence. Raise `num_ctx` in the provider's **Additional Parameters**, or `OLLAMA_CONTEXT_LENGTH` on the Ollama server; see [Ollama (Self-Hosted)](#ollama-self-hosted)
 - **"no user query found in messages"**: the same problem, as Qwen reports it. OneUptime always sends the question; Ollama dropped it to make the rest of the request fit
+:::
+
+:::details The model stopped without an answer
+**"The model stopped without an answer: its reply was only its reasoning."** A reasoning model stopped after its thinking, before it wrote an answer or called a tool, so there was no answer to show. Try again, or choose another model for the provider.
 :::
 
 Still stuck? Look for your error in [OneUptime's GitHub issues](https://github.com/OneUptime/oneuptime/issues), or contact support if your plan includes it.

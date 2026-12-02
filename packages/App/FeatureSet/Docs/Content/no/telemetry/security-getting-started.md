@@ -11,7 +11,7 @@ OneUptime finner trusler i data du allerede har - loggene dine, sikkerhetsverkt�
 
 ## Før du begynner
 
-Det kreves rollen Project Owner, Project Admin eller Security Admin for å sette opp sikkerhet. Rollene Security Member og Security Viewer leser det som blir funnet; se [Roller](/docs/permissions/reference#roller).
+Det kreves rollen Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator for å sette opp sikkerhet. Rollene Sikkerhetsmedlem og Sikkerhetsleser leser det som blir funnet; se [Roller](/docs/permissions/reference#roller).
 
 ## Sett det opp
 
@@ -50,6 +50,8 @@ flowchart LR
 
 Øverst på **Oversikt**, under det som trenger noen, viser hver del tallene sine: kildene og hendelsene deres de siste 24 timene, reglene som er slått på, de åpne sakene og playbookene som svarer. En del som ikke er satt opp, sier det og åpner siden der du setter den opp.
 
+Under dem nevner **Oversikt** hver anbefalt regel prosjektet ditt ikke har ennå, med hva den fanger opp, og **Slå på**, som legger den til slik regelbiblioteket gjør. En regel som blir anbefalt senere, vises der også. I et prosjekt der alle de andre anbefalte reglene var slått på, slo oppgraderingen på **Sensitive file served**, og **Oversikt** sier det i en måned, med **Slå av**.
+
 ## Finn sikkerhetshendelser i loggene dine
 
 Kortet **Loggene dine**, øverst på **Tilkoblinger**, trenger ingen installasjon. Med **Finn sikkerhetshendelser i loggene dine** slått på leser OneUptime prosjektets nye logger hvert minutt og gjør linjene det kjenner igjen til sikkerhetshendelser:
@@ -62,6 +64,7 @@ Kortet **Loggene dine**, øverst på **Tilkoblinger**, trenger ingen installasjo
 | AWS CloudTrail | Pålogginger til konsollen, endringer i AWS-kontoene dine og kall som AWS avviste |
 | Google Cloud-revisjonslogger | Endringer i Google Cloud-prosjektene dine, kall som Google avviste, og pålogginger i Google Workspace som deles med Google Cloud |
 | Azure-aktivitetslogger og Entra ID-logger | Endringer i Azure-abonnementene dine, varsler fra Defender for Cloud, og pålogginger og katalogendringer i Microsoft Entra ID |
+| Azure Key Vault-, Storage- og SQL-logger | Leste og endrede hemmeligheter i Key Vault, lagringsforespørsler som er avvist, er anonyme eller endrer data med en SAS, og pålogginger, avvisninger og tillatelsesendringer i Azure SQL |
 | OpenStack-revisjonsspor | Mislykkede pålogginger, rolletildelinger og endringer i Keystone, hva revisjonsfilteret så av hvert API, sikkerhetsgrupper som er åpnet mot hele verden og images som er gjort offentlige |
 | CEF | Trusler, blokkerte tilkoblinger og pålogginger fra brannmurer, IDS, WAF-er og andre sikkerhetsprodukter som sender Common Event Format |
 | LEEF | Det samme fra produkter som sender Log Event Extended Format, slik mange gjør for IBM QRadar |
@@ -69,9 +72,11 @@ Kortet **Loggene dine**, øverst på **Tilkoblinger**, trenger ingen installasjo
 | Fortinet FortiGate | IPS- og antivirusfunn, avvist trafikk, VPN- og administratorpålogginger og konfigurasjonsendringer fra FortiGates egen syslog |
 | Cisco ASA | Avviste tilkoblinger, funn fra trusseloppdagelse og IPS, VPN- og administratorpålogginger og kommandoer fra Cisco ASA og Firepower Threat Defense |
 | Kubernetes-revisjonslogger | Endringer i klyngen, skall åpnet i pods, leste hemmeligheter og avviste forespørsler |
-| Webangrep | Forespørsler i en webservers tilgangslogg som prøver SQL-injeksjon, path traversal eller Log4Shell |
+| Webangrep | Forespørsler i en webservers tilgangslogg som prøver SQL-injeksjon, path traversal eller Log4Shell, forespørsler om sensitive filer, for eksempel `/.env` eller `/.git/config`, som nettstedet ditt avviste eller ikke har, og en fil med hemmeligheter som nettstedet ditt leverte |
 
 Loggene dine forblir som de er. Bare linjene som betyr noe for sikkerheten, blir hendelser: aldri hver side en webserver har levert, eller hver lesing av et API.
+
+En fil med hemmeligheter som nettstedet ditt leverte, for eksempel `/.env`, er en lekkasje, og regelbibliotekets regel **Sensitive file served** åpner en sak med alvorlighetsgraden Kritisk om den. En enkeltsideapps egen side for en sti den ikke har, er aldri en lekkasje. Se [En sensitiv fil nettstedet ditt leverte](/docs/telemetry/security-events#en-sensitiv-fil-nettstedet-ditt-leverte).
 
 En trussel som et sikkerhetsprodukt skriver i loggene dine, for eksempel et CEF- eller LEEF-funn eller et IPS-funn fra en FortiGate, åpner en sak slik et tilkoblet produkts varsel gjør. **Åpne saker fra** på **Loggene dine** angir fra hvilken alvorlighetsgrad: **Høy og høyere** med mindre du velger en annen, eller **Aldri**.
 
@@ -84,7 +89,7 @@ Jobber teamet ditt allerede i et SIEM, sender OneUptime funnene sine dit også. 
 ## Feilsøking
 
 :::details Turn on recommended er nedtonet
-Rollen din kan ikke legge til deteksjonsregler, playbooks eller loggkilden. Spør en Project Owner, en Project Admin eller en Security Admin, eller be dem gi deg rollen Security Admin.
+Rollen din kan ikke legge til deteksjonsregler, playbooks eller loggkilden. Spør en Prosjekteier, en Prosjektadministrator eller en Sikkerhetsadministrator, eller be dem gi deg rollen Sikkerhetsadministrator.
 :::
 
 :::details Turn on recommended kunne ikke slå på alt

@@ -249,6 +249,76 @@ describe("CloudFleetSummary", () => {
   });
 
   /*
+   * #9751: "2 environments disconnected" linked nowhere, and All
+   * Environments could not be filtered to them. The line now opens the
+   * list with its Status chip on Disconnected; the tile's number, every
+   * environment, stays no link.
+   */
+  test("the disconnected line opens All Environments on those, and only it", async () => {
+    mockCountResponse = fleet({
+      total: 5,
+      connected: 3,
+      byProvider: { aws: 5 },
+      liveInstances: 2,
+      apps: 2,
+      runningApps: 2,
+    });
+
+    render(<CloudFleetSummary />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cloud-fleet-summary")).toBeInTheDocument();
+    });
+
+    const links: Array<HTMLElement> = screen
+      .getAllByTestId("cloud-fleet-summary-tile-sublabel")
+      .filter((line: HTMLElement): boolean => {
+        return line.tagName === "A";
+      });
+
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveTextContent("2 environments disconnected");
+    expect(links[0]).toHaveAttribute(
+      "title",
+      "Show which environments are disconnected",
+    );
+
+    const href: string = links[0]!.getAttribute("href") || "";
+
+    expect(href).toContain("/app-platforms/environments");
+    expect(decodeURIComponent(href)).toContain(
+      '"environmentStatus":["disconnected"]',
+    );
+  });
+
+  test("with none gone quiet, no line opens anything", async () => {
+    mockCountResponse = fleet({
+      total: 4,
+      connected: 3,
+      waiting: 1,
+      byProvider: { aws: 4 },
+      liveInstances: 2,
+    });
+
+    render(<CloudFleetSummary />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cloud-fleet-summary")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText("1 environment waiting for first data"),
+    ).toBeInTheDocument();
+    expect(
+      screen
+        .getAllByTestId("cloud-fleet-summary-tile-sublabel")
+        .filter((line: HTMLElement): boolean => {
+          return line.tagName === "A";
+        }),
+    ).toHaveLength(0);
+  });
+
+  /*
    * An environment that has never sent anything is new, not broken: grey
    * and "Waiting" on its platform's card, so the strip does not count it
    * disconnected either. It said "2 environments disconnected" over a card
@@ -565,8 +635,8 @@ describe("CloudFleetSummary in the reader's language", () => {
     expect(sublabels).toEqual([
       "2 melden nicht",
       "2 Umgebungen getrennt",
-      "in den letzten 24 Stunden",
-      "in den letzten 15 Min. gesehen",
+      "in den letzten 24\u00A0Stunden",
+      "in den letzten 15\u00A0Min. gesehen",
     ]);
   });
 
@@ -665,7 +735,12 @@ describe("CloudFleetSummary in the reader's language", () => {
       });
 
     expect(sublabels[0]).toContain("۱");
-    expect(sublabels[1]).toBe("۲ AWS · ۲ Azure · ۲ Google Cloud");
+    /*
+     * The providers are set apart with a bullet, not a middle dot: Persian
+     * writes its zero as a dot, and "AWS · ۲" read as "AWS ۰ ۲"
+     * (InlineSeparator).
+     */
+    expect(sublabels[1]).toBe("۲ AWS \u{2022} ۲ Azure \u{2022} ۲ Google Cloud");
     expect(sublabels[2]).toContain("۲۴");
     expect(sublabels[3]).toContain("۱۵");
     // No Latin digit is left in any of them.

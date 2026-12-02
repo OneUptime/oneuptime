@@ -32,7 +32,7 @@ Ogni minuto, OneUptime conta gli span che corrispondono ai filtri del monitor e 
 :::steps
 ### Iniziare un nuovo monitor
 
-Andate in **Monitor** e fate clic su **Crea monitor**. Oppure, nell'esploratore delle tracce, filtrate gli span di cui volete essere informati e fate clic su **Crea monitor** (la campanella) nella sua barra degli strumenti: il nuovo monitor parte osservando i servizi, gli stati, il nome dello span e gli attributi dell'esploratore.
+Andate in **Monitor** e fate clic su **Crea monitor**. Oppure, nell'esploratore delle tracce, filtrate gli span di cui volete essere informati e fate clic su **Crea monitor** (la campanella) nella sua barra degli strumenti: il nuovo monitor parte osservando i servizi, gli stati, il nome dello span e gli attributi dell'esploratore. La scheda **Tracce** di un servizio ha lo stesso pulsante, e il suo monitor osserva quel servizio.
 
 ### Scegliere Traces
 
@@ -48,7 +48,7 @@ In **Span da osservare**, impostate **Stato dello span** e **Il nome dello span 
 
 ### Restringere il campo (facoltativo)
 
-Aprite **Altri campi** per filtrare per servizio di telemetria, entità dell'infrastruttura o attributo.
+Aprite **Altri campi** per filtrare per servizio di telemetria, entità dell'infrastruttura o attributo, per contare solo gli span che sono durati almeno un certo tempo, oppure per generare un avviso per ogni valore di un attributo con **Raggruppa per attributi**.
 
 ### Dire quando avvisare
 
@@ -73,11 +73,13 @@ Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica*
 | **Stato dello span** | Span con uno qualsiasi degli stati scelti: **Non impostato**, **Ok** o **Errore**. | Vuoto: tutti gli stati |
 | **Il nome dello span contiene** | Span il cui nome contiene questo testo, senza distinzione tra maiuscole e minuscole. | Vuoto: tutti gli span |
 | **Finestra temporale** (in **Quando avvisare**) | Span iniziati negli ultimi 5 secondi fino alle ultime 24 ore. | **Ultimi 5 minuti** |
-| **Filtra per servizio di telemetria** (in **Altri campi**) | Span di uno qualsiasi dei servizi scelti. | Vuoto: tutti i servizi |
+| **Filtra per servizio** (in **Altri campi**) | Span di uno qualsiasi dei servizi scelti. | Vuoto: tutti i servizi |
 | **Filtra per entità dell'infrastruttura** (in **Altri campi**) | Span di uno qualsiasi degli host, pod, container e altre entità scelti. | Vuoto: tutte le entità |
 | **Filtra per attributi** (in **Altri campi**) | Span i cui attributi soddisfano ogni condizione. Ogni condizione ha il proprio operatore, come «uguale a» o «contiene». | Vuoto: nessuna condizione |
+| **Dura almeno (ms)** (in **Altri campi**) | Span che sono durati almeno questo tempo, in millisecondi, ad esempio 5000 per un avvio a freddo di cinque secondi. | Vuoto: qualsiasi durata |
+| **Raggruppa per attributi** (in **Altri campi**) | Non è un filtro: un conteggio, e un avviso o un incidente, per ogni combinazione dei valori di questi attributi. Vedete [Un avviso per gruppo](#un-avviso-per-gruppo). | Vuoto: tutti gli span corrispondenti contano insieme |
 
-Tutti i filtri che impostate devono corrispondere perché uno span venga contato.
+Tutti i filtri che impostate devono corrispondere perché uno span venga contato. Gli span all'origine di un avviso o di un incidente aperto dal monitor sono elencati con gli stessi filtri, compreso **Dura almeno (ms)** come filtro **Durata**, quindi sono proprio gli span che ha contato.
 
 ### Codici di Stato degli Span
 
@@ -99,9 +101,17 @@ Se si desidera che le richieste riuscite vengano mostrate come OK, aggiungere un
 
 Ogni cambio di stato, con il suo motivo, viene registrato nella **Cronologia di stato** del monitor.
 
+## Un avviso per gruppo
+
+Con **Raggruppa per attributi** impostato, il monitor conta gli span corrispondenti per ogni combinazione dei valori degli attributi, e ogni gruppo genera il proprio avviso o incidente e lo risolve per conto suo. La raccomandazione **Device Stopped Reporting** di un'app mobile raggruppa per `resource.app.installation.id`, un gruppo per ogni installazione dell'app.
+
+Un dispositivo che smette di inviare span non lascia nella finestra alcuno span con cui formare un gruppo. Perciò un monitor raggruppato la cui regola può corrispondere anche senza alcuno span, come **Meno di** `1`, conta come 0 anche ogni gruppo che ha inviato span nella settimana precedente la finestra e nessuno in essa. Un gruppo silenzioso da più di quella settimana esce dal conteggio, e il suo avviso si risolve.
+
+Quando nessuno dei gruppi invia uno span, è l'intera app a essere rimasta in silenzio, non un dispositivo: nessun gruppo avvisa, e gli avvisi aperti restano aperti finché non arrivano span. Un monitor non raggruppato, come **App Stopped Reporting**, avvisa in questo caso. In un controllo vengono valutati al massimo 100 gruppi, prima quelli silenziosi.
+
 ## Criteri
 
-I criteri di un monitor tracce hanno un solo **Tipo di filtro**: **Span Count**, il numero di span che hanno corrisposto nella finestra. **Quando avvisare** imposta un criterio, la cui **Condizione** è **Più di**, **Almeno**, **Meno di**, **Al massimo**, **Esattamente**, **Insolitamente alto**, **Insolitamente basso** o **Insolitamente alto o basso**. Per più criteri, o per uno con più di un filtro, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Condizione del filtro** e, per una condizione di soglia, un **Valore**.
+I criteri di un monitor tracce hanno un solo **Tipo di filtro**: **Numero di span**, il numero di span che hanno corrisposto nella finestra. **Quando avvisare** imposta un criterio, la cui **Condizione** è **Più di**, **Almeno**, **Meno di**, **Al massimo**, **Esattamente**, **Insolitamente alto**, **Insolitamente basso** o **Insolitamente alto o basso**. Per più criteri, o per uno con più di un filtro, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Condizione del filtro** e, per una condizione di soglia, un **Valore**.
 
 | Condizione del filtro | Corrisponde quando il conteggio degli span è… |
 | --- | --- |
@@ -110,9 +120,9 @@ I criteri di un monitor tracce hanno un solo **Tipo di filtro**: **Span Count**,
 | **Minore di** | sotto il valore |
 | **Minore o uguale a** | pari al valore o inferiore |
 | **Uguale a** | esattamente il valore |
-| **Anomalously High** | sopra l'intervallo atteso per quest'ora della settimana |
-| **Anomalously Low** | sotto quell'intervallo |
-| **Anomalous** | fuori da quell'intervallo, in un senso o nell'altro |
+| **Anomalmente alto** | sopra l'intervallo atteso per quest'ora della settimana |
+| **Anomalmente basso** | sotto quell'intervallo |
+| **Anomalo** | fuori da quell'intervallo, in un senso o nell'altro |
 
 Le condizioni di anomalia non hanno un **Valore**. Scegliete una **Sensibilità** (Basso, Medio, quella predefinita, oppure Alto) e, nei criteri personalizzati, una **Finestra di riferimento** di 14 (quella predefinita), 28, 60 o 90 giorni. OneUptime trasforma il conteggio in un tasso al minuto e lo confronta con finestre della stessa durata attorno alla stessa ora delle settimane precedenti, fin dove arriva la **Finestra di riferimento**; ciò che accade adesso non fa mai parte di questo confronto. Il riferimento copre solo i servizi e gli stati degli span del monitor: i suoi filtri sul nome dello span e sugli attributi non ne fanno parte. Contano anche i minuti senza span, quindi un servizio spesso silenzioso non risulta insolitamente basso per il solo fatto di tacere. Una finestra risulta insolitamente alta solo rispetto alle finestre che contenevano span, e solo con almeno 20, 10 o 5 span con sensibilità Basso, Medio o Alto, così né la solita raffica di un job né i primi span di un servizio silenzioso lo fanno scattare. Finché i servizi del monitor non hanno due settimane di storico, il criterio sta ancora imparando e non scatta.
 
@@ -127,8 +137,8 @@ Un monitor tracce creato tramite l'API o Terraform senza criteri parte con quest
 
 | Criterio | Filtro | Effetto |
 | --- | --- | --- |
-| Check if … is offline | **Span Count** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
-| Check if … is online | **Span Count** **Maggiore di** `0` | Mette il monitor online |
+| Check if … is offline | **Numero di span** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
+| Check if … is online | **Numero di span** **Maggiore di** `0` | Mette il monitor online |
 
 ## Esempio pratico: richieste di checkout non riuscite
 
@@ -154,7 +164,7 @@ Con 30 richieste non riuscite, la regola corrisponde e viene dichiarato l'incide
 ## Risoluzione dei problemi
 
 :::details Il monitor non conta alcuno span per il mio endpoint
-**Il nome dello span contiene** viene confrontato con il nome dello span, e la strumentazione spesso nomina gli span del server in base alla rotta (`POST /api/checkout`) o solo al metodo (`GET`). Cercate il nome esatto nell'esploratore delle tracce. Poi aprite la pagina **Criteri** del monitor (sotto **Configurazione**) e fate clic su **Edit Monitoring Criteria**: **Span corrispondenti** mostra a cosa corrispondono i filtri in questo momento.
+**Il nome dello span contiene** viene confrontato con il nome dello span, e la strumentazione spesso nomina gli span del server in base alla rotta (`POST /api/checkout`) o solo al metodo (`GET`). Cercate il nome esatto nell'esploratore delle tracce. Poi aprite la pagina **Criteri** del monitor (sotto **Configurazione**) e fate clic su **Modifica criteri**: **Span corrispondenti** mostra a cosa corrispondono i filtri in questo momento.
 :::
 
 :::details Le richieste riuscite non vengono contate quando filtro su Ok

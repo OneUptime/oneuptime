@@ -5,6 +5,7 @@ En formular er åben for alle, der har dens link, og hver indsendelse kan tilkal
 :::cards
 - [Del linket](#del-linket): Kopiér det, åbn det, og nulstil det, når det spreder sig for langt.
 - [Et link til hver skabelon](#et-link-til-hver-skabelon): Ét bogmærke pr. tilfælde, én formular bag dem alle.
+- [Kun personer, der logger ind](#kun-personer-der-logger-ind): Invitér de personer, der må åbne formularen, eller lad jeres identitetsudbyder logge dem ind med single sign-on.
 - [Brugerdefinerede domæner](#brugerdefinerede-domæner): Vis formularen på dit eget domæne, med et gratis certifikat.
 - [Hvad der beskytter en formular](#hvad-der-beskytter-en-formular): Hvert tjek, en anmodning passerer, i rækkefølge.
 - [Fejlfinding](#fejlfinding): Hvad hver besked på formularens side betyder, og hvad du skal gøre.
@@ -16,6 +17,7 @@ En formular er åben for alle, der har dens link, og hver indsendelse kan tilkal
 | --- | --- |
 | **Status** | **Modtager indsendelser** — om formularens link virker. |
 | **Delingslink** | Hver adresse, formularen svarer på, hver med **Kopiér link**, og **Nulstil link**. |
+| **Hvem der kan åbne denne formular** | **Kun personer, der logger ind** — om kun de personer, du vælger, kan åbne formularen, når de logger ind. |
 | **Efter indsendelse** | Den **Takkebesked**, folk ser, når de har indsendt, under nummeret på det, formularen oprettede. |
 | **Yderligere indstillinger** | **IP-tilladelsesliste**, sammenklappet, indtil du åbner den. |
 
@@ -28,6 +30,8 @@ Kortet **Delingslink** viser hver adresse, formularen svarer på: først dens [b
 - **Nulstil link** giver formularen et nyt link, efter at du har bekræftet. Det gamle link holder op med at virke med det samme og viser beskeden om, at formularen ikke er tilgængelig, så alle, du delte det med, skal have det nye. Brug det, når et link har spredt sig længere, end det burde. Formularens brugerdefinerede domæner indeholder ingen nøgle og bliver ved med at virke.
 
 Alle med linket kan åbne formularen og indsende den, uden en OneUptime-konto og uden at logge ind. At være logget ind ændrer intet: OneUptime ved kun, hvem der indsendte, ud fra det navn og den e-mail, der er indtastet i formularen. Så behandl linket som et telefonnummer til dit vagthold. Del det, hvor de folk, der skal bruge det, finder det — en intranetside, en support-runbook, en fastgjort chatbesked — og ikke på et offentligt websted, medmindre du vil have indsendelser fra hvem som helst.
+
+For at lade kun de personer, du vælger, åbne og indsende formularen skal du slå **Kun personer, der logger ind** til — se [Kun personer, der logger ind](#kun-personer-der-logger-ind).
 
 Linket indeholder en tilfældig nøgle for sig selv, ikke formularens ID. På en selvhostet installation serveres det fra din egen OneUptime-vært og virker kun på den adresse, `HTTP_PROTOCOL` og `HOST` konfigurerer: åbnet under et andet navn for serveren, eller på dens IP-adresse, afvises formularens anmodninger som kommende fra et andet websted.
 
@@ -49,33 +53,46 @@ Efter en indsendelse siger siden "Tak — dit svar er sendt." og giver nummeret 
 
 Et billede i formularens beskrivelse eller takkebesked vises for alle, der åbner linket, så længe formularen står på **Modtager indsendelser**. Slå formularen fra, eller tag billedet ud, så er billedet privat igen, medmindre noget andet, alle ser, stadig indeholder det.
 
+## Kun personer, der logger ind
+
+Slå **Kun personer, der logger ind** til under **Hvem der kan åbne denne formular** på formularens side **Del** for at lade kun de personer, du vælger, åbne og indsende formularen. Når du slår det til, bliver du bedt om at bekræfte. Derefter møder hver besøgende først en login-side, på formularens link og på hvert brugerdefineret domæne. Den viser formularens navn og intet andet: hverken dens spørgsmål, dens skabeloner eller dens logo, eller hvem der må logge ind. Efter login viser formularen, hvem der er logget ind, med **Log ud** ved siden af.
+
+Åbn **Private brugere** i formularens sidemenu for at tilføje de personer, der må logge ind, via e-mail. Hver får en invitation på e-mail, hvis link lader dem vælge en adgangskode. Linket virker i 24 timer, og **Glemt adgangskode?** på login-siden sender et nyt. Tabellen viser, hvem der er **Tilmeldt**, hvis invitation er **Invitation sendt**, og hvornår hver især var **Sidst logget ind**. At fjerne nogen, eller en ny adgangskode, logger dem ud overalt ved deres næste anmodning.
+
+Åbn **Single sign-on** for at lade jeres identitetsudbyder logge personer ind, med SAML eller OpenID Connect. Hver udbyder viser de værdier, du skal indsætte i jeres identitetsudbyder. Alle, jeres identitetsudbyder lukker ind, bliver en privat bruger første gang, de logger ind. At slå en udbyder fra, eller slette den, logger alle ud, som den har logget ind. **Kræv SSO for at logge ind** slår login med adgangskode fra: alle logger så ind med single sign-on, og alle, der er logget ind med en adgangskode, logges ud ved deres næste anmodning.
+
+Et login varer, indtil det ikke har været brugt i 30 dage. Dets cookies sendes kun med formularens egne anmodninger, så intet andet websted kan åbne eller indsende formularen med dem eller logge nogen ud. Loginforsøg er begrænset for hver adresse og hver konto, og login-siden og siden til glemt adgangskode svarer det samme, uanset om en adresse må logge ind eller ej.
+
+En indsendelse nævner kun det navn og den e-mail, der er skrevet i formularen, som på enhver anden formular, ikke den private bruger, der sendte den. Et billede i formularens beskrivelse eller takkebesked forbliver offentligt på sin adresse, som ikke kan gættes, så længe formularen modtager indsendelser, som på en statusside, der beder sine besøgende om at logge ind: sådan indlæser de private brugeres browsere det.
+
+På OneUptime Cloud kræver single sign-on **Scale**-planen, og det gør **Kræv SSO for at logge ind** også. Gennem API'et er private brugere og single sign-on-udbydere selvstændige poster: `/form-private-user`, `/form-sso` og `/form-oidc`, hver med tilladelser opkaldt efter sig.
+
 ## Brugerdefinerede domæner
 
 Som udgangspunkt vises en formular på sit link, på OneUptimes egen adresse. For at vise den på et domæne, du selv ejer, som `report.acme.com`, skal du åbne formularens side **Brugerdefinerede domæner**, lige efter **Del** i dens sidemenu. Den virker som en [statussides brugerdefinerede domæner](/docs/status-pages/branding-and-domains#brugerdefinerede-domæner).
 
 At lægge formularen på dit eget domæne tager tre trin, og kun de to første er dine:
 
-1. **Tilføj domænet**: et underdomæne og et af dine bekræftede domæner.
-2. **Tilføj dets CNAME-post** hos din DNS-udbyder. Dialogen **DNS-opsætning** åbner med posten, så snart du tilføjer domænet.
+1. **Tilføj domænet**: skriv den adresse, folk skal åbne, såsom `report.acme.com`.
+2. **Tilføj dets DNS-poster** hos din DNS-udbyder. Dialogen **DNS-opsætning** viser dem: en CNAME-post for adressen og, første gang projektet bruger et domæne, en TXT-post, der viser, at projektet ejer det.
 3. **Det gratis SSL-certifikat udstedes automatisk**, så snart posten er fundet. Der er ingen knap at trykke på.
 
 Når domænet er live, viser kortet **Delingslink** det over formularens link. Begge åbner den samme formular.
 
 ### Tilføj et domæne
 
-Klik på **Opret Formulardomæne**. Dialogen er én side:
+Klik på **Tilføj brugerdefineret domæne**. Dialogen beder om én ting:
 
-- **Underdomæne**: kun etiketten, med pladsholderen `report (leave blank for root)`. Skriv bare `report`, ikke hele værtsnavnet. Lad feltet stå tomt, eller skriv `@`, for at bruge roddomænet.
-- **Domæne**: et af de domæner, der er bekræftet under **Projektindstillinger** > **Avanceret** > **Domæner**, hvor du med en TXT-post beviser, at du ejer et domæne. Linket **Tilføj et domæne** ved siden af feltet åbner den side i en ny fane.
-- **Flere felter**: foldet sammen. Åbn det kun for at bruge dit eget certifikat: slå **Upload brugerdefineret certifikat** til, og indsæt **Certifikat** og dets **Privat certifikatnøgle**.
+- **Domæne**: hele den adresse, folk skal åbne, med pladsholderen `report.example.com`. Et indsat link virker også: kun dets værtsnavn beholdes. For at bruge roden af et domæne skriver du selve domænet.
+- **Flere felter**: foldet sammen. Åbn det kun for at bruge dit eget certifikat: slå **Upload brugerdefineret certifikat** til, og indsæt **Certifikat** og dets **Privat certifikatnøgle**. Nøglen gemmes krypteret og vises aldrig igen. Et certifikat og en nøgle, der ikke hører sammen, afvises, med årsagen under det felt, der er forkert.
 
-Klik på **Opret Formulardomæne** igen for at tilføje det. Dialogen lukker, og det nye domænes **DNS-opsætning** åbner. Et domænes navn og dets formular ligger fast, når det er tilføjet, så **Rediger** ændrer kun dets certifikat: for at ændre et af dem skal du tilføje det nye domæne og slette det gamle.
+Klik på **Fortsæt**. Hvis projektet har bekræftet det domæne, adressen ligger på, under **Projektindstillinger** > **Avanceret** > **Domæner**, tilføjes domænet, og dets **DNS-opsætning** åbner. Hvis ikke, tilføjer OneUptime det domæne til projektet, og **DNS-opsætning** åbner også med dets TXT-post, så du bekræfter det lige dér. Et domænes navn og dets formular ligger fast, når det er tilføjet, så **Rediger** ændrer kun dets certifikat: for at ændre et af dem skal du tilføje det nye domæne og slette det gamle. På et domæne, der serverer dit eget certifikat, er **Privat certifikatnøgle** tom i dialogen **Rediger**: lad den stå tom for at beholde den gemte nøgle, hvilket er alt, hvad et certifikat fornyet med samme nøgle har brug for, eller indsæt en ny nøgle. På et domæne med det gratis certifikat beder **Upload brugerdefineret certifikat** om nøglen, når du slår det til.
 
 Et domæne viser én statusside, ét dashboard eller én formular, så et navn, som en af dem allerede har, i et hvilket som helst projekt, afvises: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS-opsætning og Tjek nu
 
-Dialogen **DNS-opsætning** viser posten, du skal tilføje hos din DNS-udbyder, hvert felt med en kopiknap: **Type** `CNAME`, **Navn** det fulde domæne, du tilføjede, og **Værdi** din installations CNAME-post. For et roddomæne tillader mange DNS-udbydere ikke en CNAME-post: brug i stedet din udbyders ALIAS-, ANAME- eller CNAME-flattening-post med samme værdi.
+Dialogen **DNS-opsætning** viser hver post, du skal tilføje hos din DNS-udbyder, hvert felt med en kopiknap: **Type** `CNAME`, **Navn** det fulde domæne, du tilføjede, og **Værdi** din installations CNAME-post, efter domænets TXT-post, så længe projektet ikke har bekræftet det. Under hver post siger **Tjek nu**, hvad OneUptime slog op, og hvad der kom tilbage. For et roddomæne tillader mange DNS-udbydere ikke en CNAME-post: brug i stedet din udbyders ALIAS-, ANAME- eller CNAME-flattening-post med samme værdi.
 
 OneUptime tjekker hvert ubekræftet domæne hvert 15. minut, og når det finder posten, bestiller det domænets gratis Let's Encrypt-certifikat i samme tjek. Klik på **Tjek nu** for at tjekke med det samme. Indtil et domæne er live, har dets række en handling **DNS-opsætning**, der åbner den samme dialog, hvor **Tjek nu** også bestiller et certifikat igen, som slog fejl eller er udløbet, højst én gang pr. domæne hvert 15. minut. Fornyelsen sker automatisk, i god tid før certifikatet udløber.
 
@@ -99,7 +116,7 @@ Serveren skal svare på port 80, hvor Let's Encrypt tjekker hvert domæne. En in
 
 ### Hvem der kan administrere domæner
 
-Projektets ejere og administratorer, og alle med **Edit Form**, kan tilføje en formulars domæner, tjekke dem, genudstede deres certifikater og slette dem. Det kan tilladelserne kun til en formulars domæner også, som **Edit Form Domain**: [Formularer – overblik](/docs/forms/index#tilladelser) oplister dem. Alle, der kan læse en formular, ser dens domæner, deres **Status** og posten i **DNS-opsætning**; for dem er **Tjek nu** og **Reissue SSL** låst og siger, hvilken tilladelse der skal til. En API-nøgle virker på samme måde på `/form-domain`: `verify-cname`, `order-ssl` og `reissue-ssl` kræver **Edit Form Domain** eller **Edit Form**.
+Projektejere og Projektadministratorer, og alle med **Edit Form**, kan tilføje en formulars domæner, tjekke dem, genudstede deres certifikater og slette dem. Det kan tilladelserne kun til en formulars domæner også, som **Edit Form Domain**: [Formularer – overblik](/docs/forms/index#tilladelser) oplister dem. Alle, der kan læse en formular, ser dens domæner, deres **Status** og posten i **DNS-opsætning**; for dem er **Tjek nu** og **Reissue SSL** låst og siger, hvilken tilladelse der skal til. En API-nøgle virker på samme måde på `/form-domain`: `verify-cname`, `order-ssl` og `reissue-ssl` kræver **Edit Form Domain** eller **Edit Form**.
 
 ## Hvad der beskytter en formular
 
@@ -120,13 +137,14 @@ Hver anmodning passerer disse tjek, i denne rækkefølge:
 2. Den skal være inden for hastighedsgrænserne.
 3. Formularen skal findes, stå på **Modtager indsendelser** og høre til et projekt på en plan, der omfatter formularer.
 4. Den skal komme fra en adresse på **IP-tilladelsesliste**, når formularen har en.
-5. En indsendelse skal bestå captchaen, når instansen har captcha slået til.
-6. Hvert svar skal være inden for størrelsesgrænserne og passe til sit spørgsmål — se [Byg en formular](/docs/forms/building#størrelsesgrænser).
-7. Det, svarene og indstillingerne danner, skal kunne oprettes: en hændelse skal have en alvorlighed, en begivenhed en slutning efter sin start.
-8. En indsendelse skal passe inden for formularens timekvote — se [Hastighedsgrænser](#hastighedsgrænser).
-9. Dens filer skal passe inden for formularens timekvote for filer, lige før de gemmes.
+5. Den skal komme fra en af formularens private brugere, logget ind, når formularen er sat til **Kun personer, der logger ind** — se [Kun personer, der logger ind](#kun-personer-der-logger-ind).
+6. En indsendelse skal bestå captchaen, når instansen har captcha slået til.
+7. Hvert svar skal være inden for størrelsesgrænserne og passe til sit spørgsmål — se [Byg en formular](/docs/forms/building#størrelsesgrænser).
+8. Det, svarene og indstillingerne danner, skal kunne oprettes: en hændelse eller en advarsel skal have en alvorlighed, en begivenhed en slutning efter sin start.
+9. En indsendelse skal passe inden for formularens timekvote — se [Hastighedsgrænser](#hastighedsgrænser).
+10. Dens filer skal passe inden for formularens timekvote for filer, lige før de gemmes.
 
-En formulars logo og favicon er en del af formularen: de sendes inde i det svar, der åbner den, i base64, først når den har bestået de første fire tjek, og aldrig fra en adresse for sig selv. Ingen kan hente dem uden formularen, og ingen fil kan hentes via sit id gennem en formular; selve filerne forbliver private. En formular viser kun billeder, der er uploadet i dens eget projekt: en fil fra et andet projekt afvises, når formularen gemmes, og sendes aldrig til dens side.
+En formulars logo og favicon er en del af formularen: de sendes inde i det svar, der åbner den, i base64, først når den har bestået de første fem tjek, og aldrig fra en adresse for sig selv. Ingen kan hente dem uden formularen, og ingen fil kan hentes via sit id gennem en formular; selve filerne forbliver private. En formular viser kun billeder, der er uploadet i dens eget projekt: en fil fra et andet projekt afvises, når formularen gemmes, og sendes aldrig til dens side.
 
 ### IP-tilladelsesliste
 
@@ -188,6 +206,12 @@ Hver variabel læser også sit gamle navn, med `INCIDENT_FORM_` foran i stedet f
 
 Når din OneUptime-instans har hCaptcha slået til, viser formularen en captcha, og en indsendelse, der ikke har bestået den, afvises. Der er ingen indstilling pr. formular. En selvhostet installation slår captcha til med `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` og `CAPTCHA_SECRET_KEY` — de samme indstillinger, der beskytter tilmelding. Uden den bærer hastighedsgrænserne og IP-tilladelseslisten belastningen.
 
+### Malwarescanning
+
+En selvhostet installation kan få ClamAV til at scanne hver fil, folk sender, for malware, før den gemmes: en formulars filer og de filer, folk uploader, mens de er logget ind eller med en API-nøgle. Sæt `CLAMAV_HOST` (og `CLAMAV_PORT`, `3310` som standard) til en ClamAV-dæmon. Med Docker Compose starter `COMPOSE_PROFILES=clamav` og `CLAMAV_HOST=clamav` i `config.env` den ClamAV, der følger med OneUptime; med Helm slår du `clamav.enabled` til. En fil, som ClamAV markerer, afvises med navnet på filen, og intet fra indsendelsen gemmes. Så længe ClamAV ikke svarer, afvises hver fil med "Filer kan ikke tjekkes for virus lige nu, så de blev ikke modtaget. Prøv igen om et par minutter." (503), så ingen fil gemmes uden at være tjekket. Uden `CLAMAV_HOST` scannes filer ikke, som før.
+
+Den ClamAV, der følger med OneUptime, henter sine signaturer fra `database.clamav.net`, når den starter, og holder dem opdateret: en forbindelse ud af dit netværk. På et netværk uden internetadgang peger du `CLAMAV_HOST` (`clamav.host` i Helm-chartet) på en ClamAV-dæmon, du selv kører og holder opdateret fra et spejl inde i netværket: se [Air-gapped installation](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Fejlfinding
 
 :::details Linket siger, at formularen ikke er tilgængelig
@@ -220,6 +244,10 @@ Når din OneUptime-instans har hCaptcha slået til, viser formularen en captcha,
 Formularen spørger ikke om en alvorlighed, dens indstillinger nævner ingen — eller den nævnte blev slettet — og dens hændelsesskabelon angiver heller ingen. Vælg en alvorlighed på formularens side **Ved indsendelse**. Se [Ingen alvorlighed, ingen hændelse](/docs/forms/on-submit#sådan-bliver-en-indsendelse-til-en-hændelse).
 :::
 
+:::details Denne formular kan ikke oprette en advarsel, fordi den ikke har nogen alvorlighed
+Advarselsformularen spørger ikke om en alvorlighed, og dens indstillinger nævner ingen — eller den nævnte blev slettet. Vælg en alvorlighed på formularens side **Ved indsendelse**. Se [Sådan bliver en indsendelse til en advarsel](/docs/forms/on-submit#sådan-bliver-en-indsendelse-til-en-advarsel).
+:::
+
 :::details En indsendelse afvises
 Beskeden siger, hvad der er galt: et påkrævet svar mangler eller er kun mellemrum, et svar er for langt eller passer ikke til sit spørgsmål, e-mailadressen er ikke én almindelig adresse, eller et vedligeholdelsesvindue slutter, før det starter. "Captcha-verifikationen mislykkedes. Prøv igen." betyder, at captchaen ikke blev bestået eller er udløbet: løs den igen. På en selvhostet installation, hvor hver indsendelse fejler captchaen, skal du tjekke, at `CAPTCHA_SITE_KEY` og `CAPTCHA_SECRET_KEY` begge er angivet.
 :::
@@ -233,11 +261,11 @@ En skabelons svar bruges kun, så længe det stadig passer til sit spørgsmål: 
 :::
 
 :::details Hændelsen eller begivenheden er ikke på statussiden
-Det er med vilje: hændelser fra en formular oprettes skjulte, og vedligeholdelsesbegivenheder forbliver skjulte, medmindre formularens indstillinger under **Offentliggørelse** siger andet. Se [Hvad en indsendelse opretter](/docs/forms/on-submit).
+Det er med vilje: hændelser fra en formular oprettes skjulte, og vedligeholdelseshændelser forbliver skjulte, medmindre formularens indstillinger under **Offentliggørelse** siger andet. Se [Hvad en indsendelse opretter](/docs/forms/on-submit).
 :::
 
 :::details Ingen blev tilkaldt
-En formulars hændelse kører de vagtpolitikker, dens indstillinger og dens skabelon nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse. Uden nogen af dem tilkaldes ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser — på en etiket, formularen altid tilføjer, for eksempel.
+En formulars hændelse kører de vagtpolitikker, dens indstillinger og dens skabelon nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse; en formulars advarsel de politikker, dens indstillinger nævner, og hvad dine vagtregler for advarsler tilføjer. Uden nogen af dem tilkaldes ingen. En advarsel, der starter i en senere tilstand, som **Bekræftet**, tilkalder med vilje ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser eller advarsler — på en etiket, formularen altid tilføjer, for eksempel.
 :::
 
 ## Næste trin
@@ -246,4 +274,5 @@ En formulars hændelse kører de vagtpolitikker, dens indstillinger og dens skab
 - [Formularer – overblik](/docs/forms/index): Hvad formularer er til, rettigheder og API'en.
 - [Byg en formular](/docs/forms/building): Spørgsmålene, skjulte spørgsmål og skabeloner.
 - [Hvad en indsendelse opretter](/docs/forms/on-submit): Den hændelse eller begivenhed, hver indsendelse opretter.
+- [Opfølgning på en indsendelse](/docs/forms/follow-ups): Den, der sender, følger sin anmodning, skriver til dit team og tilføjer andre.
 :::

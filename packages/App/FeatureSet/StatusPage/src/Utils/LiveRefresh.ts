@@ -1,3 +1,8 @@
+import {
+  formatRelativeAmount,
+  RelativeDateUnit,
+} from "Common/Types/DateLanguage";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 /*
  * When the status page refreshes itself, and how it says how old what you are
  * looking at is.
@@ -17,7 +22,7 @@ export interface RelativeTimeParts {
    * expects: format(-5, "minute") is "5 minutes ago".
    */
   value: number;
-  unit: Intl.RelativeTimeFormatUnit;
+  unit: RelativeDateUnit;
 }
 
 export default class StatusPageLiveRefreshUtil {
@@ -29,10 +34,48 @@ export default class StatusPageLiveRefreshUtil {
   public static readonly RefreshIntervalInSeconds: number = 60;
 
   /*
+   * Random 0-15s jitter added to each visitor's refresh cycle so a surge of
+   * visitors arriving at the start of an outage does not keep hitting the
+   * backend in synchronized 60-second waves.
+   */
+  public static readonly MaxRefreshJitterInSeconds: number = 15;
+
+  /*
    * Under this, say "now" rather than counting seconds. A readout that ticks
    * 1, 2, 3 next to a status is a distraction, not information.
    */
   public static readonly JustNowThresholdInSeconds: number = 10;
+
+  public static getJitteredRefreshDelayInMs(data?: {
+    baseIntervalInSeconds?: number | undefined;
+    maxJitterInSeconds?: number | undefined;
+    random?: (() => number) | undefined;
+  }): number {
+    const baseSeconds: number =
+      data?.baseIntervalInSeconds !== undefined &&
+      Number.isFinite(data.baseIntervalInSeconds) &&
+      data.baseIntervalInSeconds > 0
+        ? data.baseIntervalInSeconds
+        : this.RefreshIntervalInSeconds;
+    const maxJitterSeconds: number =
+      data?.maxJitterInSeconds !== undefined &&
+      Number.isFinite(data.maxJitterInSeconds) &&
+      data.maxJitterInSeconds >= 0
+        ? data.maxJitterInSeconds
+        : this.MaxRefreshJitterInSeconds;
+    const randomFn: () => number = data?.random ?? Math.random;
+    const clampedRandom: number = Math.min(1, Math.max(0, randomFn()));
+
+    return Math.round((baseSeconds + clampedRandom * maxJitterSeconds) * 1000);
+  }
+
+  public static getJitteredRefreshIntervalInSeconds(data?: {
+    baseIntervalInSeconds?: number | undefined;
+    maxJitterInSeconds?: number | undefined;
+    random?: (() => number) | undefined;
+  }): number {
+    return Math.floor(this.getJitteredRefreshDelayInMs(data) / 1000);
+  }
 
   public static getSecondsSince(data: { from: Date; now: Date }): number {
     const milliseconds: number = data.now.getTime() - data.from.getTime();
@@ -82,7 +125,9 @@ export default class StatusPageLiveRefreshUtil {
    * hand written "{{total}} minutes ago" key does not (Russian alone needs
    * three forms). A runtime without it - or a locale tag it rejects - falls
    * back to English rather than throwing on a page whose whole job is to be
-   * up when other things are not.
+   * up when other things are not. The number is held to its unit ("vor
+   * 12\u00A0Sekunden", "12\u00A0seconds ago", #8456), as DateLanguage
+   * writes every relative time.
    */
   public static formatRelativeTime(data: {
     secondsAgo: number;
@@ -90,16 +135,15 @@ export default class StatusPageLiveRefreshUtil {
   }): string {
     const parts: RelativeTimeParts = this.getRelativeTimeParts(data.secondsAgo);
 
-    try {
-      const formatter: Intl.RelativeTimeFormat = new Intl.RelativeTimeFormat(
-        data.locale || "en",
-        { numeric: "auto" },
-      );
-
-      return formatter.format(parts.value, parts.unit);
-    } catch {
-      return this.formatRelativeTimeInEnglish(parts);
-    }
+    return (
+      formatRelativeAmount({
+        count: Math.abs(parts.value),
+        unit: parts.unit,
+        isFuture: parts.value > 0,
+        locale: data.locale || "en",
+        numeric: "auto",
+      }) || this.formatRelativeTimeInEnglish(parts)
+    );
   }
 
   private static formatRelativeTimeInEnglish(parts: RelativeTimeParts): string {
@@ -111,7 +155,7 @@ export default class StatusPageLiveRefreshUtil {
 
     const unit: string = magnitude === 1 ? parts.unit : `${parts.unit}s`;
 
-    return `${magnitude} ${unit} ago`;
+    return `${magnitude}${NO_BREAK_SPACE}${unit} ago`;
   }
 
   /*

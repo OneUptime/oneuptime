@@ -4,6 +4,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import { DashboardPageContext } from "./PageContext";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   context: DashboardPageContext;
@@ -68,8 +69,19 @@ const PageContextChip: FunctionComponent<ComponentProps> = (
         {chipLabel}
         {context.entityTitle ? (
           <>
-            {" · "}
+            <InlineSeparator />
             <bdi>{context.entityTitle}</bdi>
+          </>
+        ) : context.pageTitle ? (
+          /*
+           * Which page of the area it is (#7062): "Project Settings · API
+           * Keys", the page's own name in the reader's language.
+           */
+          <>
+            <InlineSeparator />
+            <span data-testid="ai-chat-context-page">
+              {translator.translateText(context.pageTitle)}
+            </span>
           </>
         ) : (
           <></>

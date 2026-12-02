@@ -14,6 +14,12 @@ import React, {
 
 export interface ComponentProps {
   value?: Dictionary<string>;
+  /*
+   * A value drawn by its holder, in place of the value as written: a
+   * Kubernetes request's "250m" beside what it means (KubernetesContainersTab).
+   * Asked only for a value that is not empty.
+   */
+  renderValue?: ((key: string, value: string) => ReactElement) | undefined;
 }
 
 interface Item {
@@ -49,7 +55,7 @@ const DictionaryOfStringsViewer: FunctionComponent<ComponentProps> = (
 
   if (data.length === 0) {
     return (
-      <div className="text-gray-400 text-sm py-2">
+      <div className="text-gray-500 text-sm py-2">
         {translator.translateText("No items to display.")}
       </div>
     );
@@ -92,6 +98,10 @@ const DictionaryOfStringsViewer: FunctionComponent<ComponentProps> = (
           key: "value",
           disableSort: true,
           getElement: (item: Item): ReactElement => {
+            if (item.value && props.renderValue) {
+              return props.renderValue(item.key, item.value);
+            }
+
             return (
               /*
                * A key and its value as they were written: "region" and
@@ -101,7 +111,7 @@ const DictionaryOfStringsViewer: FunctionComponent<ComponentProps> = (
                 {item.value ? (
                   <IsolatedText text={item.value} />
                 ) : (
-                  <span className="text-gray-400 italic">
+                  <span className="text-gray-500 italic">
                     {translator.translateText("empty")}
                   </span>
                 )}

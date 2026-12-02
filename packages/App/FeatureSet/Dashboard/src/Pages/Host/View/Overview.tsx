@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
@@ -14,9 +15,11 @@ import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
 import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -25,6 +28,7 @@ import { getHostConnectionGuide } from "../../../Components/ResourceConnection/R
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { OpenStackPlacementOfHost } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
+import { HostCloudMachineCard } from "../../../Components/Cloud/CloudHostLinkCards";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
@@ -37,6 +41,7 @@ import HostFilesystemsTable, {
   HostMount,
 } from "../../../Components/Host/HostFilesystemsTable";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -48,6 +53,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -61,6 +67,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -80,10 +87,19 @@ import {
 import {
   ResourceHealth,
   getResourceConnectionLabel,
-  getResourceHealthLabel,
 } from "../../../Components/TelemetryResource/ResourceHeroStatus";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import { withSentenceDigits } from "../../../Components/ResourcePart/SentenceDigits";
+import ResourceHealthPill, {
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
+import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
+import {
+  figureInSentence,
+  withSentenceDigits,
+} from "../../../Components/ResourcePart/SentenceDigits";
 import ResourcePartAlertsCard from "../../../Components/ResourcePart/ResourcePartAlertsCard";
 import RecommendationFilterUtil, {
   RECOMMENDATION_SELECTION_QUERY_PARAM,
@@ -104,17 +120,21 @@ import {
 } from "Common/Types/Host/HostHealth";
 import {
   HOST_ATTENTION_CURRENT,
+  getHostFailedUnitNames,
   getHostOwnAttentionItems,
 } from "../Utils/HostAttention";
+import { SystemdUnitJournalLine } from "../Utils/SystemdUnitFailure";
+import { useHostFailedUnitsJournal } from "../Utils/UseHostFailedUnitsJournal";
 import {
   HOST_CPU_BUSY_PERCENT,
   HOST_LOAD_QUEUING_PERCENT,
+  formatHostBytes,
+  formatHostUptime,
   getHostUptimeSeconds,
   isHostStarting,
 } from "../Utils/HostFacts";
 import { encodeUnitNameForUrl } from "../Utils/SystemdUnits";
 import { getHostCollectorConfigLabel } from "../../../Components/HostCollector/HostCollectorStatus";
-import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -141,7 +161,21 @@ import React, {
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator, composedValue } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  composedValue,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
+
+// What a Degraded or Unhealthy host's pill opens (ResourceHealthPill).
+export const HOST_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this host is Degraded"),
+  unhealthyTitle: translationKey("Why this host is Unhealthy"),
+};
 
 // Every alert OneUptime recommends for a host, as its Recommendations lists.
 const HOST_ALERT_TEMPLATE_IDS: Array<string> = getAllHostAlertTemplates().map(
@@ -167,48 +201,41 @@ interface OverviewStats {
 // One mount point the host reports (HostFilesystemsTable).
 type MountInfo = HostMount;
 
+/*
+ * A tile's figure in the reader's digits, decimal sign and percent sign
+ * ("۹۷٫۵٪" in Persian, "97,5 %" in German), as the sentences under the
+ * tiles write theirs; English reads exactly as toFixed wrote it (#7106).
+ */
 const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 };
 
 const formatNumber: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return value.toFixed(2);
+  return formatReaderFigure(value, { decimals: 2 });
 };
 
 const formatInt: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return Math.round(value).toString();
+  return formatReaderFigure(Math.round(value), { decimals: 0 });
 };
 
-const formatMemoryBytes: (bytes: number | null | undefined) => string = (
-  bytes: number | null | undefined,
-): string => {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
-  }
-  const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v: number = bytes;
-  let i: number = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
-};
+// Sizes as every host page writes them: "64 GiB", plain bytes whole (HostFacts).
+const formatMemoryBytes: (bytes: number | null | undefined) => string =
+  formatHostBytes;
 
 /*
  * Tile values use a short recent-window mean regardless of how wide
@@ -328,7 +355,6 @@ const HostOverview: FunctionComponent<
           lastSeenAt: true,
           dockerHostId: true,
           kubernetesClusterId: true,
-          containerRuntime: true,
           cpuCores: true,
           totalMemoryBytes: true,
           processCount: true,
@@ -852,6 +878,8 @@ const HostOverview: FunctionComponent<
           type: info.type,
           totalBytes: total,
           usedBytes: used,
+          freeBytes: free,
+          reservedBytes: reserved,
           utilizationPercent: (used / (used + free)) * 100,
         });
       }
@@ -1135,6 +1163,15 @@ const HostOverview: FunctionComponent<
           windowEnd: endDate,
           now: OneUptimeDate.getCurrentDate(),
           receivingGaps: receivingGapsInWindow,
+          /*
+           * The zone AnalyticsModelAPI.aggregate put on the heartbeat
+           * request - the reader's, for day buckets and longer - so its
+           * days are walked on the calendar the server cut them on.
+           */
+          timezone: AggregationIntervalUtil.getReaderTimezone({
+            startDate: startDate,
+            endDate: endDate,
+          }),
         });
       setReceivingGaps(receivingGapsInWindow);
       setAvailabilitySeries(
@@ -1225,12 +1262,77 @@ const HostOverview: FunctionComponent<
     }
   };
 
+  /*
+   * Why the host's failed systemd units failed, as systemd said it (#10129):
+   * one bounded read of what systemd wrote of them, when the page opens with
+   * failed units, when they change and on Refresh - not on a tick of the
+   * auto-refresh (useHostFailedUnitsJournal). Until it lands, or when it
+   * cannot be read, their rows say Failed.
+   */
+  const [unitJournalRefresh, setUnitJournalRefresh] = useState<number>(0);
+  const unitJournal: ReadonlyArray<SystemdUnitJournalLine> | null =
+    useHostFailedUnitsJournal({
+      hostIdentifier: host?.hostIdentifier,
+      unitNames:
+        host && isHostReporting(host) ? getHostFailedUnitNames(host) : [],
+      refreshToken: unitJournalRefresh,
+    });
+
   const onManualRefresh: () => void = (): void => {
     fetchStatsRef.current().catch((err: Error) => {
       setStatsError(API.getFriendlyMessage(err));
     });
     setDetailsRefresher((prev: boolean) => {
       return !prev;
+    });
+    setUnitJournalRefresh((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  /*
+   * What on the host needs someone (HostHealth), for its Needs attention
+   * card and for what its Degraded or Unhealthy pill opens: one list, so the
+   * two never disagree - each failed unit saying why it failed once its
+   * journal is read, the pill's dialog with systemd's result, exit status
+   * and lines too (isDetailed). A host that is not reporting has none - what
+   * it last reported is no longer the truth.
+   */
+  const getAttentionItems: (
+    row: Host,
+    isDetailed?: boolean,
+  ) => Array<ResourceAttentionItem> = (
+    row: Host,
+    isDetailed?: boolean,
+  ): Array<ResourceAttentionItem> => {
+    if (!isHostReporting(row)) {
+      return [];
+    }
+    return getHostOwnAttentionItems({
+      host: row,
+      now: new Date(),
+      unitJournal: unitJournal,
+      isDetailed: isDetailed,
+      collectorName: getHostCollectorConfigLabel(
+        {
+          configName: row.collectorConfig?.name,
+          osType: row.osType,
+        },
+        translator,
+      ),
+      collectorRoute: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
+        { modelId: modelId },
+      ),
+      getUnitRoute: (unitName: string): Route => {
+        return RouteUtil.populateRouteParams(
+          RouteMap[PageMap.HOST_VIEW_SYSTEMD_UNIT_VIEW] as Route,
+          {
+            modelId: modelId,
+            subModelId: encodeUnitNameForUrl(unitName),
+          },
+        );
+      },
     });
   };
 
@@ -1268,9 +1370,10 @@ const HostOverview: FunctionComponent<
     }> = [];
 
     if (host.osType) {
+      // "Android" with its mark for an Android device; "Linux", "macOS", "Windows" for the rest (#9804).
       specChips.push({
-        icon: IconProp.Cog,
-        label: String(host.osType),
+        icon: HostOperatingSystem.getIcon(host.osType) || IconProp.Cog,
+        label: HostOperatingSystem.getLabel(host.osType) || String(host.osType),
       });
     }
     if (host.osVersion) {
@@ -1306,15 +1409,10 @@ const HostOverview: FunctionComponent<
         label: formatMemoryBytes(Number(host.totalMemoryBytes)),
       });
     }
-    if (host.containerRuntime) {
-      specChips.push({
-        icon: IconProp.ServerStack,
-        label: String(host.containerRuntime),
-      });
-    }
     /*
      * How long it has been up, from when its collector says it started
-     * (system.uptime), in the reader's words: "Up 12d 4h".
+     * (system.uptime), in the reader's words: "Up 12d 4h", "Up 41d" - never
+     * days with seconds (formatHostUptime).
      */
     const uptimeSeconds: number | null = getHostUptimeSeconds({
       row: host,
@@ -1327,10 +1425,7 @@ const HostOverview: FunctionComponent<
           "Up {{duration}}",
           {
             duration: composedValue((sentence: Translator): string => {
-              return formatDurationCompactInLanguage(
-                uptimeSeconds,
-                sentence.language,
-              );
+              return formatHostUptime(uptimeSeconds, sentence.language);
             }),
           },
           { setsValuesApart: true },
@@ -1387,25 +1482,6 @@ const HostOverview: FunctionComponent<
     const showHealth: boolean = assessment.isReporting
       ? assessment.hasFreshReadings || assessment.severity !== null
       : Boolean(host.lastSeenAt);
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: health,
-      isConnected: assessment.isReporting,
-    });
-    const healthBadgeClass: string = !assessment.isReporting
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : health === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : health === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !assessment.isReporting
-      ? "bg-gray-400"
-      : health === "Healthy"
-        ? "bg-emerald-500"
-        : health === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
 
     return (
       <div className="relative mb-6 rounded-xl border border-gray-200 bg-white shadow-sm">
@@ -1469,16 +1545,19 @@ const HostOverview: FunctionComponent<
                     </span>
                     {showHealth ? (
                       <span className="inline-flex items-center gap-1">
-                        <span
-                          data-testid="host-hero-health"
-                          data-health={assessment.state}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                          />
-                          {healthLabel}
-                        </span>
+                        {/*
+                         * Health Unknown in grey while the host is not
+                         * reporting; Degraded or Unhealthy opens why - its
+                         * Needs attention rows (ResourceHealthPill).
+                         */}
+                        <ResourceHealthPill
+                          health={health}
+                          isConnected={assessment.isReporting}
+                          items={getAttentionItems(host, true)}
+                          testId="host-hero-health"
+                          words={HOST_HEALTH_WORDS}
+                          showKind={true}
+                        />
                         <InfoTooltip
                           label="Host Health"
                           text={HOST_METRIC_DESCRIPTIONS.hostHealth}
@@ -1502,7 +1581,7 @@ const HostOverview: FunctionComponent<
                       {hostIdentifier}
                     </div>
                   )}
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -1522,23 +1601,18 @@ const HostOverview: FunctionComponent<
                     chip: { icon: IconProp; label: string },
                     idx: number,
                   ): ReactElement => {
+                    /*
+                     * Each chip reads the way it is written: "64 GiB" stays
+                     * "64 GiB" on a Persian page (the Pill's LineDirection).
+                     */
                     return (
-                      <span
+                      <Pill
                         key={`spec-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        {/*
-                         * Each chip reads the way it is written: "64 GiB"
-                         * stays "64 GiB" on a Persian page.
-                         */}
-                        <span className="font-medium">
-                          <bdi>{chip.label}</bdi>
-                        </span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
                 )}
@@ -1554,7 +1628,11 @@ const HostOverview: FunctionComponent<
     if (isInitialLoading) {
       return (
         <div className="mb-6">
-          <PageLoader isVisible={true} />
+          <StatTilesSkeleton
+            kind="golden"
+            count={3}
+            gridClassName="grid grid-cols-1 gap-4 sm:grid-cols-3"
+          />
         </div>
       );
     }
@@ -1852,11 +1930,13 @@ const HostOverview: FunctionComponent<
       return (
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between mb-3">
-            <div className="flex min-w-0 items-center gap-1">
-              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-                {translator.translateText(params.title)}
-              </span>
-              <InfoTooltip label={params.title} text={params.description} />
+            <div className="flex min-w-0">
+              <WordsWithInfoTooltip
+                className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+                text={translator.translateText(params.title) || params.title}
+                label={params.title}
+                description={params.description}
+              />
             </div>
             <div
               className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -1888,21 +1968,26 @@ const HostOverview: FunctionComponent<
         min: 0,
         max: 100,
         formatter: (value: number): string => {
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
         precision: YAxisPrecision.NoDecimals,
       },
     };
 
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <div className="flex min-w-0 items-center gap-1">
-              <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-                {translator.translateText(params.title)}
-              </span>
-              <InfoTooltip label={params.title} text={params.description} />
+            <div className="flex min-w-0">
+              <WordsWithInfoTooltip
+                className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+                text={translator.translateText(params.title) || params.title}
+                label={params.title}
+                description={params.description}
+              />
             </div>
             {params.headerExtra ?? null}
           </div>
@@ -1912,18 +1997,25 @@ const HostOverview: FunctionComponent<
             <Icon icon={params.icon} className={`h-3.5 w-3.5 ${colors.text}`} />
           </div>
         </div>
-        <LineChartElement
-          data={withTranslatedSeriesNames(params.data, translator)}
-          xAxis={xAxis}
-          yAxis={yAxis}
-          curve={params.curve ?? ChartCurve.MONOTONE}
-          sync={true}
-          syncid={`host-overview-${modelId.toString()}`}
-          heightInPx={180}
-          showLegend={params.showLegend ?? false}
-          referenceRegions={params.referenceRegions}
-          connectNulls={params.connectNulls}
-        />
+        {/*
+         * At the foot of its card: a row of cards grows to its tallest - a
+         * legend on two lines, in German or on a phone - and the plots and
+         * time axes still line up under the hover line they share (#7125).
+         */}
+        <div className="mt-auto">
+          <LineChartElement
+            data={withTranslatedSeriesNames(params.data, translator)}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            curve={params.curve ?? ChartCurve.MONOTONE}
+            sync={true}
+            syncid={`host-overview-${modelId.toString()}`}
+            heightInPx={180}
+            showLegend={params.showLegend ?? false}
+            referenceRegions={params.referenceRegions}
+            connectNulls={params.connectNulls}
+          />
+        </div>
       </div>
     );
   };
@@ -1946,8 +2038,11 @@ const HostOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1973,7 +2068,10 @@ const HostOverview: FunctionComponent<
           if (value <= 0) {
             return tx("Down");
           }
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
       },
     };
@@ -1989,19 +2087,21 @@ const HostOverview: FunctionComponent<
       availabilityPct === null ? (
         <Fragment />
       ) : (
-        <span
-          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-            availabilityPct >= 99
-              ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-              : availabilityPct >= 90
-                ? "bg-amber-50 text-amber-700 ring-amber-200"
-                : "bg-red-50 text-red-700 ring-red-200"
-          }`}
-        >
-          {translator.translateTemplate("{{percent}}% uptime", {
-            percent: availabilityPct.toFixed(availabilityPct >= 99.95 ? 1 : 2),
+        <Pill
+          text={translator.translateTemplate("{{percent}}% uptime", {
+            percent: figureInSentence(availabilityPct, {
+              decimals: availabilityPct >= 99.95 ? 1 : 2,
+            }),
           })}
-        </span>
+          isUserContent={true}
+          tone={
+            availabilityPct >= 99
+              ? PillTone.Success
+              : availabilityPct >= 90
+                ? PillTone.Warning
+                : PillTone.Danger
+          }
+        />
       );
 
     /*
@@ -2118,9 +2218,17 @@ const HostOverview: FunctionComponent<
   const renderOsTypeChip: (item: Host) => ReactElement = (
     item: Host,
   ): ReactElement => {
+    const osIcon: IconProp | undefined = HostOperatingSystem.getIcon(
+      item.osType,
+    );
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 text-slate-700 text-sm font-medium ring-1 ring-inset ring-slate-200 capitalize">
-        {String(item.osType)}
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 text-slate-700 text-sm font-medium ring-1 ring-inset ring-slate-200">
+        {osIcon ? (
+          <Icon icon={osIcon} className="me-1 h-3.5 w-3.5 text-slate-500" />
+        ) : (
+          <></>
+        )}
+        {HostOperatingSystem.getLabel(item.osType) || String(item.osType)}
       </span>
     );
   };
@@ -2187,30 +2295,7 @@ const HostOverview: FunctionComponent<
       {host && isHostReporting(host) ? (
         <NeedsAttentionCard
           testId="host-needs-attention"
-          items={getHostOwnAttentionItems({
-            host: host,
-            now: new Date(),
-            collectorName: getHostCollectorConfigLabel(
-              {
-                configName: host.collectorConfig?.name,
-                osType: host.osType,
-              },
-              translator,
-            ),
-            collectorRoute: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
-              { modelId: modelId },
-            ),
-            getUnitRoute: (unitName: string): Route => {
-              return RouteUtil.populateRouteParams(
-                RouteMap[PageMap.HOST_VIEW_SYSTEMD_UNIT_VIEW] as Route,
-                {
-                  modelId: modelId,
-                  subModelId: encodeUnitNameForUrl(unitName),
-                },
-              );
-            },
-          })}
+          items={getAttentionItems(host)}
           current={HOST_ATTENTION_CURRENT}
         />
       ) : (
@@ -2239,6 +2324,11 @@ const HostOverview: FunctionComponent<
        * may read it (Components/SecurityConnections).
        */}
       <OpenStackPlacementOfHost hostId={modelId} />
+      {/*
+       * The cloud VM this host is, when its cloud connection lists it
+       * (#11013): what it costs and how its size fits are on its page.
+       */}
+      <HostCloudMachineCard hostId={modelId} />
       <ResourceSecurityCard
         kind={SecurityConnectionKind.Host}
         modelId={modelId}
@@ -2378,19 +2468,15 @@ const HostOverview: FunctionComponent<
               title: "Total Memory",
               fieldType: FieldType.Element,
               getElement: (item: Host): ReactElement => {
+                /*
+                 * A size set apart, as the hero's chip and the Filesystems
+                 * table write theirs: "۶۴ GiB" on a Persian page, never
+                 * "GiB ۶۴".
+                 */
                 return (
-                  <span>
-                    {formatMemoryBytes(Number(item.totalMemoryBytes))}
-                  </span>
+                  <bdi>{formatMemoryBytes(Number(item.totalMemoryBytes))}</bdi>
                 );
               },
-            },
-            {
-              field: {
-                containerRuntime: true,
-              },
-              title: "Container Runtime",
-              fieldType: FieldType.Text,
             },
             /*
              * When it last started, from the uptime its collector reports:
@@ -2410,7 +2496,18 @@ const HostOverview: FunctionComponent<
               },
               title: "Process Count (cached)",
               description: HOST_METRIC_DESCRIPTIONS.processCountCached,
-              fieldType: FieldType.Number,
+              fieldType: FieldType.Element,
+              // In the reader's digits, as the Processes tile's "۲۱۴" (#7106).
+              getElement: (item: Host): ReactElement => {
+                return item.processCount === undefined ||
+                  item.processCount === null ? (
+                  <EmptyValue />
+                ) : (
+                  <span>
+                    {translator.formatNumber(Number(item.processCount))}
+                  </span>
+                );
+              },
             },
             {
               field: {
@@ -2424,11 +2521,16 @@ const HostOverview: FunctionComponent<
                  * guide pins opens how to upgrade it: the config saved again
                  * from the setup guide (it holds the ingestion key), then the
                  * new release, for the install methods this host's OS can
-                 * have.
+                 * have. Android devices run the OneUptime Android agent, which
+                 * is released alongside OneUptime itself.
                  */
                 return (
                   <AgentVersion
-                    kind={AgentKind.HostCollector}
+                    kind={
+                      HostOperatingSystem.isAndroid(item.osType)
+                        ? AgentKind.AndroidAgent
+                        : AgentKind.HostCollector
+                    }
                     version={item.agentVersion}
                     setupGuideRoute={RouteUtil.populateRouteParams(
                       RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,

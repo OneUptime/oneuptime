@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de começar
 
-- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários e administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
+- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários do projeto e Administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
 - **Uma chave de API do UptimeRobot.** A Read-only API key basta: a importação nunca grava no UptimeRobot. A Main API key também funciona, mas uma chave de um único monitor lê só esse monitor.
 - **Uma forma de pagamento, no OneUptime Cloud.** Monitores que fazem verificações são cobrados conforme o uso, mesmo no plano Free, então adicione uma em **Configurações do projeto** > **Cobrança e faturas** > **Cobrança** antes de importar. Sem ela, esses monitores aparecem como não trazidos.
 
@@ -57,7 +57,7 @@ O relatório conta o que foi criado e não trazido, e lista cada item com um lin
 | Monitors | Monitores | Cada monitor vira um monitor do mesmo tipo, com o mesmo endereço, intervalo e tempo limite, e os mesmos códigos de status que contam como disponível. |
 | Public status pages | Páginas de status | Cada página mostra os mesmos monitores: os que ela nomeia, os que têm suas tags ou todos, com disponibilidade e barras de histórico como ela mostrava. Uma página com senha é trazida como privada. |
 
-- **Monitores HTTP(S) e de palavra-chave** viram monitores de site, ou monitores de API quando enviam outro método, cabeçalhos ou um corpo JSON. Um monitor de palavra-chave cai quando a palavra-chave aparece ou falta, como no UptimeRobot, e a compara exatamente, incluindo maiúsculas.
+- **Monitores HTTP(S) e de palavra-chave** viram monitores de site, ou monitores de API quando enviam outro método, cabeçalhos ou um corpo. Um monitor de palavra-chave cai quando a palavra-chave aparece ou falta, como no UptimeRobot, e a compara exatamente, incluindo maiúsculas.
 - **Monitores de ping e de porta** viram monitores de ping e de porta.
 - **Monitores de heartbeat** viram monitores de requisições recebidas, que caem quando nenhuma requisição chega durante o intervalo e o período de tolerância. Cada um tem um novo endereço no OneUptime.
 - **Monitores DNS e de API** viram monitores DNS e de API.
@@ -82,7 +82,7 @@ Uma importação cria no máximo 2.000 registros: no máximo 1.000 monitores e 5
 
 No OneUptime Cloud, monitores que fazem verificações precisam de uma forma de pagamento, e o que não cabe no seu plano aparece como não trazido, com o que precisa.
 
-Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários e administradores do projeto veem o progresso e o relatório de cada importação.
+Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários do projeto e Administradores do projeto veem o progresso e o relatório de cada importação.
 
 ## Conclua a troca
 
@@ -94,7 +94,7 @@ Abra cada um em **Monitores** e confira os primeiros resultados. Um monitor de h
 Adicione proprietários aos seus monitores, ou uma política de plantão em **Plantão** > **Políticas de plantão** aos incidentes que eles abrem, para que as pessoas certas saibam quando algo cair.
 
 ### Aponte o endereço da sua página de status para o OneUptime
-Em **Páginas de status**, abra a página, adicione seu domínio em **Domínios personalizados** e depois altere o registro DNS dele. Assim, seus visitantes e assinantes chegam à nova página.
+Em **Páginas de status**, abra a página, adicione seu domínio em **Domínios personalizados** e depois altere o registro DNS dele. Assim, seus visitantes e assinantes chegam à nova página. Até lá, o relatório mostra onde cada página que você trouxe está no ar no OneUptime, com **Copiar link**.
 
 ### Desative as verificações no UptimeRobot
 Quando o OneUptime verificar as mesmas coisas, pause as verificações no UptimeRobot para ninguém ser avisado duas vezes.

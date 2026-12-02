@@ -1,6 +1,24 @@
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { SettingsAction, getSettingsAction } from "../InvestigationNotStarted";
+import {
+  getRemediationFixActGate,
+  getRemediationFixWhoMayAct,
+} from "../../AutoRemediation/RemediationFixActGate";
+import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import ResourceAttentionPill from "../../ResourcePart/ResourceAttentionPill";
+import {
+  AI_INSIGHTS_COMMANDS_NEVER_RAN,
+  AI_INSIGHTS_FAILED_COMMANDS_DESCRIPTION,
+  AI_INSIGHTS_FAILED_COMMANDS_EMPTY,
+  AI_INSIGHTS_FAILED_COMMANDS_HINT,
+  AI_INSIGHTS_FAILED_COMMANDS_LABEL,
+  AI_INSIGHTS_FAILED_COMMANDS_TITLE,
+  AI_INSIGHTS_FAILED_COMMANDS_TRUNCATED,
+  getFailedCommandItems,
+  getFailedCommands,
+} from "./AiActivityFailedCommands";
 import {
   AI_INSIGHTS_FINDING_LABEL,
   AI_INSIGHTS_FIX_APPROVAL_PLACES_TITLE,
@@ -14,6 +32,7 @@ import {
   AiInsightWordingContext,
   AiInsightsFixApprovalPlace,
   AiInsightsFixSegment,
+  countsInReaderDigits,
   describeCoverage,
   describeFindingsTrust,
   describeFixVerification,
@@ -29,6 +48,7 @@ import {
   describeResourceHotspot,
   describeSubjectShort,
   describeTimeOfDay,
+  describeTrendDate,
   describeTrendDay,
   describeTrendWeeks,
   getActivityHealthNotes,
@@ -43,6 +63,7 @@ import {
 } from "./AiActivityInsightsData";
 import {
   AiActivityCoverage,
+  AiActivityFailedCommand,
   AiActivityFinding,
   AiActivityFixOutcomes,
   AiActivityHotspot,
@@ -75,8 +96,14 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useMemo,
+} from "react";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * An AI Insights page's body (AiActivityInsightsPage loads it): what is
@@ -108,6 +135,17 @@ import PermissionGate from "Common/UI/Utils/PermissionGate";
  * link one of its parts to its own page.
  */
 
+/*
+ * A part of the scope's own page, or null for one without. `namedWith` is
+ * what the same problem or insight names beside it: a container's page is
+ * its pod's, so a container named with one pod links to that pod's
+ * (#9732).
+ */
+export type AiActivityObjectRoute = (
+  object: AiActivityObject,
+  namedWith?: ReadonlyArray<AiActivityObject>,
+) => Route | null;
+
 export interface ComponentProps {
   insights: AiActivityInsights;
   // The scope in sentences: "cluster", "Docker host".
@@ -126,7 +164,7 @@ export interface ComponentProps {
    */
   settingsRoute?: Route | undefined;
   // A part of the scope's own page, when it has one (a cluster's node).
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
 }
 
 // Where an insight may send the reader.
@@ -136,7 +174,7 @@ export interface AiInsightsRoutes {
   settingsRoute?: Route | undefined;
   // The incidents' or alerts' own page: whose AI settings a skip points at.
   subjectKind?: "incident" | "alert" | undefined;
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
 }
 
 export function getSubjectRoute(subject: AiActivitySubject): Route {
@@ -394,10 +432,17 @@ function InvestigationWords(props: {
           <dt className="text-xs font-medium text-gray-500">
             {translator.translateText(AI_INSIGHTS_FINDING_LABEL)}
           </dt>
+          {/*
+            The investigation's own words read their own way (bdi): an
+            English finding on a Persian page kept its full stop at its end,
+            not at the start of its line.
+          */}
           <dd className="mt-0.5 break-words text-sm text-gray-800">
-            {props.finding.text}
+            <bdi data-testid="ai-insights-finding-text">
+              {props.finding.text}
+            </bdi>
             {props.finding.source === "report" ? (
-              <span className="ml-1 text-xs text-gray-400">
+              <span className="ml-1 text-xs text-gray-500">
                 {translator.translateText(AI_INSIGHTS_FROM_REPORT_NOTE)}
               </span>
             ) : (
@@ -414,7 +459,7 @@ function InvestigationWords(props: {
             {translator.translateText(AI_INSIGHTS_NEXT_STEP_LABEL)}
           </dt>
           <dd className="mt-0.5 break-words text-sm text-gray-800">
-            {props.nextStep}
+            <bdi data-testid="ai-insights-next-step-text">{props.nextStep}</bdi>
           </dd>
         </div>
       ) : (
@@ -428,13 +473,19 @@ function InvestigationWords(props: {
 function ObjectChip(props: {
   object: AiActivityObject;
   count?: number | undefined;
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
+  // What the same problem or insight names beside it.
+  namedWith?: ReadonlyArray<AiActivityObject> | undefined;
 }): ReactElement {
+  const translator: Translator = useTranslator();
   const route: Route | null = props.getObjectRoute
-    ? props.getObjectRoute(props.object)
+    ? props.getObjectRoute(props.object, props.namedWith)
     : null;
+  // How many times it came up, in the reader's digits.
   const text: string = `${describeObject(props.object)}${
-    props.count && props.count > 1 ? ` ×${props.count}` : ""
+    props.count && props.count > 1
+      ? ` ×${translator.formatNumber(props.count)}`
+      : ""
   }`;
 
   return route ? (
@@ -466,7 +517,7 @@ function MonitorChips(props: {
             to={getMonitorRoute(monitor.id)}
             className={LINKED_CHIP_CLASS_NAME}
           >
-            <span className="truncate">{monitor.name}</span>
+            <bdi className="truncate">{monitor.name}</bdi>
           </Link>
         );
       })}
@@ -502,7 +553,7 @@ function Evidence(props: {
             <Fragment key={subject.id}>
               {index > 0 ? (
                 <span aria-hidden="true" className="text-gray-300">
-                  &middot;
+                  <InlineSeparator markOnly />
                 </span>
               ) : (
                 <></>
@@ -626,6 +677,7 @@ function InsightItem(props: {
                   key={`${object.name}-${object.value}`}
                   object={object}
                   getObjectRoute={props.routes.getObjectRoute}
+                  namedWith={objects}
                 />
               );
             })}
@@ -753,7 +805,7 @@ function InsightsCard(props: {
 function ProblemRow(props: {
   problem: AiActivityProblem;
   context: AiInsightWordingContext;
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
 }): ReactElement {
   const problem: AiActivityProblem = props.problem;
   const fixes: string | null = describeProblemFixes(problem);
@@ -787,7 +839,8 @@ function ProblemRow(props: {
           to={getSubjectRoute(problem.latestSubject)}
           className="min-w-0 break-words text-sm font-semibold text-gray-900 hover:text-indigo-700 hover:underline"
         >
-          {getProblemTitle(problem)}
+          {/* A title as the system wrote it reads its own way. */}
+          <bdi>{getProblemTitle(problem)}</bdi>
         </Link>
         {badge ? <Badge badge={badge} /> : <></>}
       </div>
@@ -811,6 +864,7 @@ function ProblemRow(props: {
                   object={object}
                   count={object.count}
                   getObjectRoute={props.getObjectRoute}
+                  namedWith={problem.objects}
                 />
               );
             },
@@ -899,7 +953,7 @@ function ProblemsCard(props: {
   insights: AiActivityInsights;
   problems: Array<AiActivityProblem>;
   context: AiInsightWordingContext;
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
 }): ReactElement {
   const translator: Translator = useTranslator();
   const isTheRest: boolean =
@@ -947,7 +1001,7 @@ function ProblemsCard(props: {
 function HotspotsCard(props: {
   insights: AiActivityInsights;
   noun: string;
-  getObjectRoute?: ((object: AiActivityObject) => Route | null) | undefined;
+  getObjectRoute?: AiActivityObjectRoute | undefined;
 }): ReactElement {
   const translator: Translator = useTranslator();
 
@@ -1018,7 +1072,7 @@ function ResourceHotspotsCard(props: {
                     to={props.getRoute(hotspot.id)}
                     className="min-w-0 break-words text-sm font-medium text-gray-900 hover:text-indigo-700 hover:underline"
                   >
-                    {hotspot.name}
+                    <bdi>{hotspot.name}</bdi>
                   </Link>
                   <span className="text-xs text-gray-500">
                     {describeResourceHotspot(hotspot, props.subjectKind)}
@@ -1152,7 +1206,7 @@ function PreventiveInsightsCard(props: {
                     to={getPreventiveInsightRoute(insight.id)}
                     className="break-words text-sm text-gray-900 hover:text-indigo-700 hover:underline"
                   >
-                    {insight.title}
+                    <bdi>{insight.title}</bdi>
                   </Link>
                 </div>
                 <span className="text-xs text-gray-500">
@@ -1169,9 +1223,13 @@ function PreventiveInsightsCard(props: {
 
 function Stat(props: {
   label: string;
-  // A count, or text that stands in for one ("12 of 40", "—").
-  value: number | string;
-  detail?: string | undefined;
+  /*
+   * A count, or text that stands in for one ("12 of 40"). A count the
+   * reader may not see is no value: the figure's quiet dash (#8264).
+   */
+  value?: number | string | undefined;
+  // What it is made of, in words - or a pill that opens it ("3 failed").
+  detail?: string | ReactElement | undefined;
   testId: string;
 }): ReactElement {
   const translator: Translator = useTranslator();
@@ -1184,7 +1242,7 @@ function Stat(props: {
       <dd className="mt-0.5 text-lg font-semibold text-gray-900">
         {typeof props.value === "number"
           ? translator.formatNumber(props.value)
-          : props.value}
+          : getFigure(props.value)}
       </dd>
       {props.detail ? (
         <dd className="text-xs text-gray-500">{props.detail}</dd>
@@ -1192,6 +1250,87 @@ function Stat(props: {
         <></>
       )}
     </div>
+  );
+}
+
+/*
+ * How the commands went (#9749): how many failed - a pill that opens which,
+ * and why - then how many no agent picked up in time. Nothing when every
+ * command ran.
+ */
+function CommandOutcomes(props: {
+  insights: AiActivityInsights;
+  routes: AiInsightsRoutes;
+}): ReactElement | null {
+  const translator: Translator = useTranslator();
+  const totals: AiActivityInsights["totals"] = props.insights.totals;
+  const failed: {
+    commands: Array<AiActivityFailedCommand>;
+    isTruncated: boolean;
+  } = getFailedCommands(props.insights);
+  // The dialog's rows: the same list while the page holds the same insights.
+  const items: Array<ResourceAttentionItem> = useMemo(() => {
+    return getFailedCommandItems({
+      insights: props.insights,
+      translator,
+      routes: { getSubjectRoute, logsRoute: props.routes.logsRoute },
+    });
+  }, [props.insights, translator, props.routes.logsRoute]);
+
+  if (totals.failedCommands <= 0 && totals.timedOutCommands <= 0) {
+    return null;
+  }
+
+  const failedLabel: string = translator.translatePlural(
+    AI_INSIGHTS_FAILED_COMMANDS_LABEL,
+    totals.failedCommands,
+  );
+
+  return (
+    <span
+      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+      data-testid="ai-insights-command-outcomes"
+    >
+      {totals.failedCommands > 0 && failed.commands.length > 0 ? (
+        <ResourceAttentionPill
+          label={failedLabel}
+          tone="danger"
+          testId="ai-insights-failed-commands"
+          hint={AI_INSIGHTS_FAILED_COMMANDS_HINT}
+          dialog={{
+            title: translator.translatePlural(
+              AI_INSIGHTS_FAILED_COMMANDS_TITLE,
+              totals.failedCommands,
+            ),
+            description: AI_INSIGHTS_FAILED_COMMANDS_DESCRIPTION,
+            items,
+            isTruncated: failed.isTruncated,
+            // The newest of them, as the list is ordered - not the most urgent.
+            truncatedMessage: AI_INSIGHTS_FAILED_COMMANDS_TRUNCATED,
+            emptyMessage: AI_INSIGHTS_FAILED_COMMANDS_EMPTY,
+            // Every row is a command: no kind chip on each.
+            showKind: false,
+          }}
+        />
+      ) : totals.failedCommands > 0 ? (
+        // A server that did not list them: the count, with nothing to open.
+        <span data-testid="ai-insights-failed-commands-count">
+          {failedLabel}
+        </span>
+      ) : (
+        <></>
+      )}
+      {totals.timedOutCommands > 0 ? (
+        <span data-testid="ai-insights-commands-never-ran">
+          {translator.translatePlural(
+            AI_INSIGHTS_COMMANDS_NEVER_RAN,
+            totals.timedOutCommands,
+          )}
+        </span>
+      ) : (
+        <></>
+      )}
+    </span>
   );
 }
 
@@ -1254,9 +1393,18 @@ function Trend(props: {
           );
         })}
       </div>
-      <div className="mt-1 flex justify-between text-xs text-gray-400">
-        <span>{props.trend[0]!.date}</span>
-        <span>{props.trend[props.trend.length - 1]!.date}</span>
+      {/*
+        The chart's first and last day, as the reader's calendar writes
+        them: a Persian page read "2026-10-07".
+      */}
+      <div
+        className="mt-1 flex justify-between text-xs text-gray-500"
+        data-testid="ai-insights-trend-ends"
+      >
+        <span>{describeTrendDate(props.trend[0]!.date)}</span>
+        <span>
+          {describeTrendDate(props.trend[props.trend.length - 1]!.date)}
+        </span>
       </div>
       <p
         className="mt-1 text-xs text-gray-500"
@@ -1503,7 +1651,10 @@ function ActivityCard(props: {
                 totals.failedInvestigations > 0
                   ? translator.translateTemplate(
                       "{{count}} failed or timed out",
-                      { count: totals.failedInvestigations },
+                      countsInReaderDigits(
+                        { count: totals.failedInvestigations },
+                        translator,
+                      ),
                     )
                   : undefined
               }
@@ -1516,10 +1667,16 @@ function ActivityCard(props: {
                     ? "Incidents investigated"
                     : "Alerts investigated"
                 }
-                value={translator.translateTemplate("{{count}} of {{total}}", {
-                  count: coverage.investigatedSubjects,
-                  total: coverage.subjects,
-                })}
+                value={translator.translateTemplate(
+                  "{{count}} of {{total}}",
+                  countsInReaderDigits(
+                    {
+                      count: coverage.investigatedSubjects,
+                      total: coverage.subjects,
+                    },
+                    translator,
+                  ),
+                )}
                 detail={translator.translateText("Created in the last 30 days")}
                 testId="ai-insights-stat-coverage"
               />
@@ -1529,7 +1686,6 @@ function ActivityCard(props: {
             {insights.fixesHidden ? (
               <Stat
                 label="Fixes"
-                value="—"
                 detail={translator.translateText("Not shown to your role")}
                 testId="ai-insights-stat-fixes"
               />
@@ -1539,9 +1695,13 @@ function ActivityCard(props: {
                 value={totals.fixes}
                 detail={
                   insights.fixOutcomes.verified > 0
-                    ? translator.translateTemplate("{{count}} verified", {
-                        count: insights.fixOutcomes.verified,
-                      })
+                    ? translator.translateTemplate(
+                        "{{count}} verified",
+                        countsInReaderDigits(
+                          { count: insights.fixOutcomes.verified },
+                          translator,
+                        ),
+                      )
                     : undefined
                 }
                 testId="ai-insights-stat-fixes"
@@ -1551,15 +1711,9 @@ function ActivityCard(props: {
               label="Commands"
               value={totals.commands}
               detail={
-                totals.failedCommands + totals.timedOutCommands > 0
-                  ? translator.translateTemplate(
-                      "{{failed}} failed, {{timedOut}} never ran",
-                      {
-                        failed: totals.failedCommands,
-                        timedOut: totals.timedOutCommands,
-                      },
-                    )
-                  : undefined
+                totals.failedCommands + totals.timedOutCommands > 0 ? (
+                  <CommandOutcomes insights={insights} routes={props.routes} />
+                ) : undefined
               }
               testId="ai-insights-stat-commands"
             />
@@ -1720,6 +1874,15 @@ const AiActivityInsightsView: FunctionComponent<ComponentProps> = (
     subjectKind,
     noun: props.noun,
     generatedAt: props.insights.generatedAt || undefined,
+    /*
+     * Whom the fixes that wait are waiting for: someone the server would
+     * refuse reads they wait for approval, never theirs - as the AI card's
+     * Remediation step says it (RemediationFixActGate). Until the
+     * permission snapshot lands, theirs.
+     */
+    mayApproveFixes: !getRemediationFixWhoMayAct(
+      getRemediationFixActGate("approveOrDismiss"),
+    ),
   };
 
   const routes: AiInsightsRoutes = {

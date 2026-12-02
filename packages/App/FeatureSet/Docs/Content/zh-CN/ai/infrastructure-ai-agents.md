@@ -1,19 +1,19 @@
 # 基础设施 AI 代理
 
-OneUptime AI 在调查事件或警报时，能看到的不只是您的遥测数据。安装在您某个资源旁边的小型代理——Docker 或 Podman 主机、Docker Swarm 集群、Proxmox 集群、VMware vCenter、Ceph 集群、数据库服务器或 Linux 主机——会运行 OneUptime AI 请求的只读命令，例如 `docker logs --tail 200 web`、`pvesh get /cluster/status`、`ceph health detail`、`db long-queries --min-seconds 30` 或 `journalctl -u nginx -n 200 --no-pager`，并把输出发回，因此根本原因分析会引用资源本身给出的信息。如果您允许，同一个代理还会应用修复——重启容器、启动虚拟机、把 OSD 重新标记为 in——每项修复都由命令策略划入某个级别，并且除非您另作选择，都要先由人批准。在资源页面上打开的询问 AI，也会在您提出请求时运行同样的只读命令（请参阅[询问 AI](/docs/ai/ask-ai)）。
+OneUptime AI 在调查事件或警报时，能看到的不只是您的遥测数据。安装在您某个资源旁边的小型代理——Docker 或 Podman 主机、Docker Swarm 集群、Proxmox 集群、VMware vCenter、Ceph 集群、XCP-ng 资源池、数据库服务器或 Linux 主机——会运行 OneUptime AI 请求的只读命令，例如 `docker logs --tail 200 web`、`pvesh get /cluster/status`、`ceph health detail`、`db long-queries --min-seconds 30` 或 `journalctl -u nginx -n 200 --no-pager`，并把输出发回，因此根本原因分析会引用资源本身给出的信息。如果您允许，同一个代理还会应用修复——重启容器、启动虚拟机、把 OSD 重新标记为 in——每项修复都由命令策略划入某个级别，并且除非您另作选择，都要先由人批准。在资源页面上打开的询问 AI，也会在您提出请求时运行同样的只读命令（请参阅[询问 AI](/docs/ai/ask-ai)）。
 
 AWS 账户、Azure 订阅或 Google Cloud 项目无需代理即可接受调查：OneUptime 会通过连接它时所用的只读连接实时读取它。只有它的修复才需要代理，即云 AI 代理，它运行在该账户自身之中，只需在账户页面上运行一条命令即可完成设置（参见 [在云账户中](#在云账户中)）。
 
 这些代理就是 **资源 AI 代理**。每个资源的仪表板页面都有一个 **人工智能** 部分，包含三个页面：
 
 - **洞察** ——OneUptime AI 在过去 30 天里对该资源的了解：反复出现的问题及其原因（附带 AI 的发现和建议的步骤）、导致其中大部分问题的资源部分、没有起作用或正在等待批准的修复、AI 自行修复的内容，以及在任何人被呼叫之前发现的风险，并以脚注说明 AI 自己在那里做了什么。它的工作方式与集群的页面相同，参见 [AI 在集群上了解到的情况](/docs/ai/ai-sre#ai-在集群上了解到的情况)。
-- **日志** ——OneUptime AI 在该资源上做过的所有事情，按从新到旧排列：每次调查及其事件或警报和摘要、它提出或运行的每项修复，以及它通过代理发送的每条命令。（此页面以前叫作“洞察”。）
+- **日志** ——OneUptime AI 在该资源上做过的所有事情，按从新到旧排列：每次调查及其事件或警报和摘要、它提出或运行的每项修复，以及它通过代理发送的每条命令。（此页面以前叫作“洞察”。）它列出你可以读取的命令：OneUptime AI 为他人的 AI 聊天、或为你无法读取的私密事件或警报运行的命令不会列出，页面会说明有多少条。
 - **AI 代理** ——代理是否已连接、AI 可以在该资源上做什么（调查，以及修复的运行方式）、需要关注的任何事项及其解决步骤，以及代理状态旁边 **⋯** 菜单中的 **测试连接** 和 **重置代理**。
 
 资源的 **概览** 末尾有一张 **AI 代理** 卡片，汇总 AI 代理页面的内容：代理是否已连接、调查是否开启、修复如何运行（**关闭**、**请求批准**、**自动** 或 **跳过批准**）以及需要关注的事项，并附有指向 AI 代理页面的链接，可在那里更改这些设置。
 
 :::cards
-- [支持的资源](#支持的资源): 十一种资源，一个镜像。
+- [支持的资源](#支持的资源): 十三种资源，一个镜像。
 - [安装 AI 代理](#安装-ai-代理): 在您已经运行的采集器旁边、在 Linux 主机上，或通过一条命令在云账户中。
 - [修复的工作方式](#修复的工作方式): 什么可以自行运行，什么需要等待人，什么永远不会运行。
 - [安全模型](#安全模型): 每条命令都有三重检查，且不会从 OneUptime 获得任何凭据。
@@ -44,7 +44,7 @@ Kubernetes 集群有自己的代理，即 Kubernetes AI 代理，由 Kubernetes 
 
 不同之处：
 
-- **所有资源共用一个镜像。** `oneuptime/resource-ai-agent` 服务全部十一种资源，`ONEUPTIME_AI_AGENT_RESOURCE_TYPE` 指明代理服务的是哪一种。它作为资源采集器旁边的又一个容器运行，或运行在它所服务的云账户中，而不是来自 Helm chart。
+- **所有资源共用一个镜像。** `oneuptime/resource-ai-agent` 服务全部十三种资源，`ONEUPTIME_AI_AGENT_RESOURCE_TYPE` 指明代理服务的是哪一种。它作为资源采集器旁边的又一个容器运行，或运行在它所服务的云账户中，而不是来自 Helm chart。
 - **写入权限是一个环境变量。** 只有代理上设置了 `ONEUPTIME_AI_ALLOW_WRITES=true`，它才能应用修复，而 `ONEUPTIME_AI_WRITE_TARGETS` 限制修复可以触及哪些容器、服务、虚拟机、OSD、会话或单元。在集群上，这由 chart 的 RBAC 和 `aiAgent.remediation.namespaces` 负责。
 
 与 Kubernetes AI 代理一样，资源 AI 代理不是 Runner。它从不出现在 运行手册 → Runbook 代理 下，也从不被用作运行手册的 Bash 或 SSH 主机。
@@ -65,6 +65,7 @@ Kubernetes 集群有自己的代理，即 Kubernetes AI 代理，由 Kubernetes 
 | Azure 订阅 | `azure` | 云 AI 代理 | `AZURE_SUBSCRIPTION_ID`（由其设置命令设置） | `cloud`——固定目录中的一项操作，从不执行 `az` 命令 | Azure Resource Manager，以其 Container App 的托管标识访问 |
 | Google Cloud 项目 | `gcp`（或 `google-cloud`） | 云 AI 代理 | `GOOGLE_CLOUD_PROJECT`（为空时使用它所运行的项目） | `cloud`——固定目录中的一项操作，从不执行 `gcloud` 命令 | Google Cloud API，以它自己的服务账号访问 |
 | OpenStack 云 | `openstack` | OpenStack AI 代理 | `OPENSTACK_CLOUD_NAME` | `openstack` 命令（代理中没有 `openstack` 二进制文件）。在您选择启用[修复](#openstack-云上的修复)之前，它只读取 | 云的 API，使用 `clouds.yaml` 中的应用凭据 |
+| XCP-ng 资源池 | `xcp-ng`（或 `xcpng`、`xen-orchestra`） | XCP-ng AI 代理 | `XCP_NG_POOL_ID`（为空时：其读取令牌能看到的唯一资源池） | `xo-cli` REST 命令（代理中没有 `xo-cli` 二进制文件）。在您允许[修复](#xcp-ng-资源池上的修复)之前，它只读取 | Xen Orchestra 的 REST API，使用只读 Xen Orchestra 用户的令牌 |
 
 数据库服务器：数据库 AI 代理提供针对 PostgreSQL、MySQL（以及 MariaDB 和 Percona Server）、Redis（以及 Valkey、KeyDB 和 Dragonfly）和 MongoDB 的诊断。对于任何其他引擎，它不运行任何内容，并在数据库的 AI 代理页面上说明这一点。
 
@@ -84,10 +85,11 @@ AI 代理页面上代理状态旁边 **⋯** 菜单中的 **测试连接** 会�
 | Azure 订阅 | `cloud whoami` |
 | Google Cloud 项目 | `cloud whoami` |
 | OpenStack 云 | `openstack endpoint list`、`openstack compute service list` |
+| XCP-ng 资源池 | `xo-cli rest get pools fields=name_label,master,HA_enabled`、`xo-cli rest get hosts fields=name_label,power_state,enabled` |
 
 在 Docker Swarm 的工作节点上，`docker node ls` 会失败：Docker Swarm AI 代理必须在管理节点上运行。在工作节点上启动的代理在其节点成为管理节点之前不会注册到集群，而 Docker Swarm 安装程序会在不是管理节点的节点上省略它。
 
-在云账户上，`cloud whoami` 会显示云 AI 代理所操作的账户和它登录所用的身份、它是否可以更改任何内容、它可以进行的更改，以及它要求的标签（如果有）。
+在云账户上，`cloud whoami` 会显示云 AI 代理所操作的账户和它登录所用的身份、它是否可以更改任何内容、它可以进行的更改，以及它要求的标签（如果有）。在 Azure 和 Google Cloud 上，它还会说明其更改以哪个身份运行，以及代理能否以该身份登录。如果代理可以读取，但无法以其更改所用的标识登录，测试会以警告提示读取正常但更改会失败，并说明需要修复什么。
 
 ## 安装 AI 代理
 
@@ -95,7 +97,7 @@ AI 代理页面上代理状态旁边 **⋯** 菜单中的 **测试连接** 会�
 
 ### 在采集器旁边
 
-对于 Docker、Podman、Docker Swarm、Proxmox、VMware、Ceph、OpenStack 和数据库服务器，代理运行在您已用于该资源的采集器旁边，并共享其 `.env`：它已经有 `ONEUPTIME_URL`、摄取密钥和资源名称。每个采集器的 `docker-compose.yml` 都把代理作为又一个服务一并提供，其 `install.sh` 会启动它。
+对于 Docker、Podman、Docker Swarm、Proxmox、VMware、Ceph、OpenStack、XCP-ng 和数据库服务器，代理运行在您已用于该资源的采集器旁边，并共享其 `.env`：它已经有 `ONEUPTIME_URL`、摄取密钥和资源名称。每个采集器的 `docker-compose.yml` 都把代理作为又一个服务一并提供，其 `install.sh` 会启动它。
 
 | 资源 | 采集器 | AI 代理服务（及容器） | 设置位置 |
 | -------------------- | ----------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------- |
@@ -107,8 +109,9 @@ AI 代理页面上代理状态旁边 **⋯** 菜单中的 **测试连接** 会�
 | Ceph 集群 | [Ceph 代理](/docs/telemetry/ceph#ai-代理) | `oneuptime-ceph-ai-agent` | `agents/CephAgent/docker-compose.yml`，代理专用的 Ceph 客户端位于 `./ceph` |
 | 数据库服务器 | [数据库代理](/docs/telemetry/databases#ai-代理) | `oneuptime-database-ai-agent` | `agents/DatabaseAgent/docker-compose.yml` |
 | OpenStack 云 | [OpenStack 代理](/docs/telemetry/openstack#ai-代理) | `oneuptime-openstack-ai-agent` | `agents/OpenStackAgent/docker-compose.yml`，凭据位于 `clouds.yaml` |
+| XCP-ng 资源池 | [XCP-ng 代理](/docs/telemetry/xcp-ng#ai-代理) | `oneuptime-xcp-ng-ai-agent` | `agents/XcpNgAgent/docker-compose.yml`，位于 `xcp-ng-ai-agent` profile 下；当您给 `install.sh` 提供只读的 Xen Orchestra 令牌时，它会启用该 profile |
 
-在 AI 代理出现之前安装的采集器还不会运行它。重新运行其 `install.sh`：现在它也会启动 AI 代理（Proxmox、VMware、Ceph、OpenStack、数据库和 Docker Swarm 的安装程序会下载当前的 `docker-compose.yml`，其中包含 AI 代理服务）。如果您自己管理这些文件，请把采集器 `docker-compose.yml` 中的该服务添加到您自己的文件中，然后运行 `docker compose up -d`。资源的 AI 代理页面会显示该资源对应的确切服务，并已填好其名称。
+在 AI 代理出现之前安装的采集器还不会运行它。重新运行其 `install.sh`：现在它也会启动 AI 代理（Proxmox、VMware、Ceph、OpenStack、XCP-ng、数据库和 Docker Swarm 的安装程序会下载当前的 `docker-compose.yml`，其中包含 AI 代理服务；XCP-ng 的安装程序会在拿到只读的 Xen Orchestra 令牌后启动它）。如果您自己管理这些文件，请把采集器 `docker-compose.yml` 中的该服务添加到您自己的文件中，然后运行 `docker compose up -d`。资源的 AI 代理页面会显示该资源对应的确切服务，并已填好其名称。
 
 不使用安装程序时，Docker AI 代理只需一条 `docker run`：
 
@@ -120,7 +123,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -154,24 +157,36 @@ AWS 账户、Azure 订阅或 Google Cloud 项目旁边没有可供代理依附�
 | 云 | 在何处运行 | 命令创建的内容 |
 | -------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | AWS 账户 | AWS CloudShell | 一个 CloudFormation 堆栈 `oneuptime-ai-agent`，它运行一个 ECS Fargate 任务。其任务角色只能代入写入角色 `OneUptimeAiAgentWrite`，该角色持有已开启更改的权限。它连接时使用的密钥保存在 Secrets Manager 中，只有 ECS 会读取。 |
-| Azure 订阅 | Azure Cloud Shell | 资源组 `oneuptime-ai-agent` 中的一个 Container App `oneuptime-ai-agent`。其托管标识在订阅上持有一个自定义角色，具有已开启更改的权限。它连接时使用的密钥保存为 Container Apps 机密。 |
-| Google Cloud 项目 | Google Cloud Shell | 一台运行 Container-Optimized OS 的 `e2-micro` 类型 Compute Engine 虚拟机 `oneuptime-ai-agent`，位于没有任何防火墙规则的专用网络中，因此任何东西都无法连接到它。它以服务账号 `oneuptime-ai-agent` 的身份运行，该服务账号在项目上持有一个自定义角色，具有已开启更改的权限。它连接时使用的密钥保存在 Secret Manager 中，只有该服务账号可以读取。虚拟机每次启动时读取该密钥，从不将其保存在磁盘或元数据中。在 **更多字段** 的 **代理的运行位置** 中，可以改为选择始终分配 CPU 的 Cloud Run 服务，适用于不允许任何虚拟机拥有外部 IP 地址的项目。 |
+| Azure 订阅 | Azure Cloud Shell | 资源组 `oneuptime-ai-agent` 中的一个 Container App `oneuptime-ai-agent`，其自身的托管标识只能读取。每项更改都以另一个用户分配的托管标识 `oneuptime-ai-agent-write` 运行；它在订阅上持有一个自定义角色，具有已开启更改的权限，并且只附加到代理的 Container App 上：代理为每项更改请求它的令牌。它连接时使用的密钥保存为 Container Apps 机密。在 **更多字段** 的 **代理的运行位置** 中，可以改为选择一台小型虚拟机，适用于无法使用 Container Apps 的订阅：运行 Ubuntu 的 `oneuptime-ai-agent`，规格为 `Standard_B1s`，位于安全组不允许任何入站流量的专用网络中。它自己的标识只读取，写入标识只附加到它，它每次启动时从只有该标识能读取的专用 Key Vault 中读取密钥。 |
+| Google Cloud 项目 | Google Cloud Shell | 一台运行 Container-Optimized OS 的 `e2-micro` 类型 Compute Engine 虚拟机 `oneuptime-ai-agent`，位于没有任何防火墙规则的专用网络中，因此任何东西都无法连接到它。它以服务账号 `oneuptime-ai-agent` 的身份运行，该服务账号只能读取。每项更改都以第二个服务账号 `oneuptime-ai-agent-write` 的身份运行，该账号在项目上持有一个自定义角色，具有已开启更改的权限；代理只为这一项更改请求它的令牌，有效期 15 分钟。它连接时使用的密钥保存在 Secret Manager 中，只有代理自己的服务账号可以读取，再次运行该命令会销毁密钥的旧版本。虚拟机每次启动时读取该密钥，从不将其保存在磁盘或元数据中。在 **更多字段** 的 **代理的运行位置** 中，可以改为选择始终分配 CPU 的 Cloud Run 服务，适用于不允许任何虚拟机拥有外部 IP 地址的项目。 |
+
+要在其他地方运行代理，请使用 **更多字段** 中列出的变量部署其镜像，并给它与命令相同的东西：
+
+- **AWS：** 一个只能代入写入角色 `OneUptimeAiAgentWrite` 的角色，写入角色信任该角色并拥有已开启更改的权限。
+- **Azure：** 一个只读的专属托管标识，以及附加到其运行位置的写入标识 `oneuptime-ai-agent-write`。
+- **Google Cloud：** 一个只读的服务账号，以及它对写入服务账号 `oneuptime-ai-agent-write` 的 Service Account Token Creator（`roles/iam.serviceAccountTokenCreator`）角色。
 
 该命令只在为其编写的账户中有效：在 AWS 上，如果 Shell 登录的是另一个账户，它不会创建任何内容；Azure 和 Google Cloud 的命令则会在每次调用时指明其订阅或项目。它会设置 `ONEUPTIME_AI_INVESTIGATION=true`、根据您的回答设置 `ONEUPTIME_AI_FIXES`、设置 `ONEUPTIME_AI_ALLOW_WRITES=true`，并将 `ONEUPTIME_AI_CLOUD_ACCOUNT_ID` 设为为其编写命令的账户。代理按其云所报告的所在账户注册，从不向 OneUptime 添加账户：如果在与其命令不同的账户中启动，它会被拒绝，为其编写命令的账户会在其页面上说明原因；如果在项目的任何连接都不读取的账户中启动，它同样会被拒绝，其日志会说明这一点。
 
-要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**日志** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
+该命令包含一个仅为此账户的代理创建的密钥，位于 `ONEUPTIME_AI_AGENT_KEY` 中，而不是项目的遥测摄取密钥：它只连接该代理，不连接其他任何东西，也不发送遥测数据。在代理用它连接之前，它在一天内有效，之后请再次打开 **让 AI 修复问题** 获取新密钥；代理一旦用它连接，之前的密钥即失效。只有可以重置代理并编辑该账户的人才能获得密钥。在这些密钥之前设置的代理会继续使用摄取密钥连接，直到再次运行其设置命令；此后，摄取密钥将无法再连接它。账户的 **动态** 会显示代理何时使用新密钥连接以及由谁创建，并记录被 OneUptime 拒绝的代理及其自称的运行位置。在这些密钥之前设置的代理改用自己的密钥时，该条目还会列出它之前用来连接的摄取密钥：该密钥仍会为整个项目发送遥测数据，如果它是专为此代理创建的，请将其删除。
+
+**AWS Organization 的所有账户。** 对于读取 AWS Organization 的连接所找到的 AWS 账户，**让 AI 修复问题** 还会询问 **哪些账户？** 选择 **组织的所有账户** 会生成一条在组织管理账户的 AWS CloudShell 中运行的命令。CloudFormation StackSet `oneuptime-ai-agent` 会在每个成员账户中设置同样的代理，角色相同，因此最小权限也相同；由于成员账户可能没有默认 VPC，代理运行在一个不允许任何流量进入的专属小型网络中。StackSets 从不部署到管理账户，因此管理账户会获得自己的堆栈 `oneuptime-ai-agent`。每个代理仍使用自己账户的密钥连接：对话框会为你可以编辑的每个账户创建密钥，并列出被排除的账户；每个成员账户的堆栈都将自己的密钥作为参数保存，在密钥所属账户以外的账户中运行的代理会被拒绝。所有代理都运行在 US East (N. Virginia)，即 `us-east-1`（在 AWS GovCloud 和中国则为 CloudShell 自身所在区域），因此从任何区域再次运行该命令都会更新同一个 StackSet。对话框会列出每个账户及其代理的状态：**已连接**、**离线** 或 **正在等待**，`aws cloudformation list-stack-instances` 可显示每个成员账户的堆栈。之后加入组织的账户还没有密钥：在 OneUptime 读取到它之后再次运行该命令即可。要移除这些代理，请先用 `aws cloudformation delete-stack-instances --no-retain-stacks` 删除 StackSet 的堆栈，再删除 StackSet 和管理账户的堆栈。
+
+要更改任何内容，请再次运行该命令：再次打开 **让 AI 修复问题**，或在账户的 **AI 代理** 页面上选择 **更改**，然后运行它写出的命令。角色始终只持有已开启的更改。云账户的 **人工智能** 部分有两个页面：**活动** 和 **AI 代理**；代理的费用见 [连接云账户](/docs/telemetry/cloud-accounts#让-ai-修复问题)。在 **活动** 下，账户的 **动态** 会记录代理的连接或重置，以及对 OneUptime AI 在其中可以做什么的每一次更改，并记下更改者。
 
 ### 连接到 OneUptime
 
-代理使用 **与采集器上报的相同标识** 进行注册——`DOCKER_HOST_NAME`、`PROXMOX_CLUSTER_NAME`、`CEPH_CLUSTER_NAME`、`OPENSTACK_CLOUD_NAME`……（可用 `ONEUPTIME_AI_AGENT_RESOURCE_NAME` 覆盖）——因此它服务的正是采集器遥测数据所创建的资源。如果 OneUptime 中还没有该名称的资源，注册会创建它，所以与采集器不同的名称会让您得到第二个空资源，而不是一个错误。数据库在设置了 `DATABASE_SERVER_ID` 时按它注册，否则按其引擎、地址和端口注册；不是本项目数据库的 `DATABASE_SERVER_ID` 会被拒绝。
+代理使用 **与采集器上报的相同标识** 进行注册——`DOCKER_HOST_NAME`、`PROXMOX_CLUSTER_NAME`、`CEPH_CLUSTER_NAME`、`OPENSTACK_CLOUD_NAME`……（可用 `ONEUPTIME_AI_AGENT_RESOURCE_NAME` 覆盖）——因此它服务的正是采集器遥测数据所创建的资源。如果 OneUptime 中还没有该名称的资源，注册会创建它，所以与采集器不同的名称会让您得到第二个空资源，而不是一个错误。数据库在设置了 `DATABASE_SERVER_ID` 时按它注册，否则按其引擎、地址和端口注册；不是本项目数据库的 `DATABASE_SERVER_ID` 会被拒绝。XCP-ng 资源池按其 XAPI UUID `XCP_NG_POOL_ID`（即其遥测数据携带的标识）注册；该值为空时，则按其读取令牌能看到的唯一资源池注册。不是 UUID 的标识会被拒绝，能看到多个资源池的令牌需要设置 `XCP_NG_POOL_ID`。
 
 如果采集器仍在使用默认名称（`docker-host`、`podman-host`、`docker-swarm`、`proxmox-cluster`、`vmware-vcenter`、`ceph`、`openstack`），那么使用该默认值安装的每个资源都会上报到 OneUptime 中的同一个资源，发给它的命令可能会到达其中任何一个。代理会在日志中对此发出警告；请在采集器和代理上为每个资源设置唯一的名称。
 
-它使用项目的遥测摄取密钥进行身份验证——`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值，采集器已经设置了它们——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），每 3 秒请求一次工作，并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
+它使用 `ONEUPTIME_AI_AGENT_KEY`、`ONEUPTIME_INGESTION_KEY`、`ONEUPTIME_API_KEY`、`ONEUPTIME_TELEMETRY_INGESTION_KEY` 和 `ONEUPTIME_SERVICE_TOKEN` 中第一个已设置的值进行身份验证——对云 AI 代理来说是其设置命令设置的专属密钥，否则是采集器已经设置的项目遥测摄取密钥——并获得自己的密钥。它的所有调用都是发往 `<ONEUPTIME_URL>/resource-ai-agent-ingest/…` 的 HTTPS `POST`：它在启动时注册一次，每 30 秒发送一次心跳（在最后一次心跳后的 5 分钟内都算在线），每 3 秒请求一次工作，并在停止时注销。当第一个代理在线时，具有相同标识的第二个代理会被拒绝：正常停止的容器会注销，因此替代它的代理会立即被接纳，而在崩溃或被 kill 之后，从第一次被拒绝起，旧代理只要 40 秒内没有发送任何请求，替代者就会接替它。如果 10 分钟后仍被拒绝，说明另一个正在运行的代理在使用相同的标识：代理会记录一条说明此情况的错误，并改为每 5 分钟才请求一次，直到您为每个资源设置各自的名称或停止另一个代理。一个项目最多容纳 250 个资源 AI 代理，每小时最多注册 30 个新代理。达到 250 个后，7 天内没有消息的代理会被删除，为新代理腾出位置（资源会保留其 AI 设置，这样的代理回来后只需重新注册）。
 
 **调查** 对每个资源从一开始就是开启的，因此代理一连接，OneUptime AI 就会借助它进行调查。除此之外，AI 可以在资源上做什么由代理自己的设置决定（参见 [AI 可以做什么，由代理设置](#ai-可以做什么由代理设置)）。两个设置都没有指定的代理会使用其默认值：它为自己的资源开启 **调查**，如果允许写入（`ONEUPTIME_AI_ALLOW_WRITES=true`），则将 **修复** 设为 **请求批准**，否则设为 **关闭**。这些默认值只适用于没有人在 AI 代理页面上选择过 AI 设置的资源：有人在那里保存的设置会保持不变，直到代理的配置指定它们，所以有人关闭了 **调查** 开关的资源会保持关闭。早于这些设置的代理不会上报其中任何一个，而是像以前一样由 AI 代理页面设置。
 
 AI 代理页面同一个 **⋯** 菜单中的 **重置代理** 会在您确认后让 OneUptime 忘记代理的密钥；持有该密钥的任何对象都会被拒之门外，真正的代理会在几分钟内重新注册。代理需要与其镜像版本相同或更新的 OneUptime 服务器。
+
+云 AI 代理不会自行重新注册：**⋯** 菜单中的 **重置代理** 也会撤销其设置命令中包含的密钥，因此在您再次运行该命令之前，它会保持断开。账户的 **AI 代理** 页面上的 **更改** 会显示该命令，并附带新的密钥。
 
 ### AI 可以做什么，由代理设置
 
@@ -194,7 +209,7 @@ ONEUPTIME_AI_ALLOW_WRITES=true
 
 ## 调查可以运行什么
 
-调查只会运行 **Read** 命令：它们只查看资源，不做任何更改。OneUptime AI 会看到与事件或警报关联（通过其监视器和遥测，每个信号最多 10 个）、AI 代理已连接（云账户不需要代理）且 **调查** 开关已开启的资源，并运行调查所需的任意数量的命令（每次调查最多 200 条，以防失控循环），每条命令都像其他证据一样被引用。每条命令都是带参数的一个程序——从不通过 shell，因此管道、重定向、`;`、`&&`、`$(…)` 和 `sudo` 都会被拒绝，并附带说明原因的消息。一条命令默认有 30 秒，最多 2 分钟，其输出在代理上限制为 1024 KB。这些输出在交给 OneUptime AI 之前不会被截断：较长的输出会逐页显示——先显示前 40,000 个字符，其余的按需显示。如果代理没有领取某条命令，OneUptime AI 会在本次调查的剩余时间内停止向该资源发送命令。
+调查只会运行 **Read** 命令：它们只查看资源，不做任何更改。OneUptime AI 会看到与事件或警报关联（通过其监视器和遥测，每个信号最多 10 个）、AI 代理已连接（云账户不需要代理）且 **调查** 开关已开启的资源，并运行调查所需的任意数量的命令，每条命令都像其他证据一样被引用。每条命令都是带参数的一个程序——从不通过 shell，因此管道、重定向、`;`、`&&`、`$(…)` 和 `sudo` 都会被拒绝，并附带说明原因的消息。一条命令默认有 30 秒，最多 2 分钟，其输出在代理上限制为 1024 KB。这些输出在交给 OneUptime AI 之前不会被截断：较长的输出会逐页显示——先显示前 40,000 个字符，其余的按需显示。如果代理没有领取某条命令，OneUptime AI 会在本次调查的剩余时间内停止向该资源发送命令。
 
 每种资源可以读取的内容如下。这与 AI 自己获得的列表相同；不在列表上的一切都会被拒绝。
 
@@ -255,6 +270,20 @@ Podman 主机通过 Podman 的 Docker 兼容 API 运行相同的 `docker` CLI �
 
 之后它会沿着一个请求追查。`server event list` 会打印每个操作的请求 ID，而 `search_logs` 把该 ID 作为属性（`openstack.request_root_id`）来读取每个服务写下的与之相关的内容。报告会引用它运行的每条命令及其输出，就像对 `kubectl` 所做的那样。日志需要[服务日志](/docs/telemetry/openstack#服务日志)配置，变更需要[生命周期事件](/docs/telemetry/openstack#生命周期事件)：没有它们，这些读取会返回空结果。
 
+### XCP-ng 资源池
+
+代理中没有 `xo-cli` 二进制文件，也没有 shell。命令按 xo-cli 的 REST 语法（xo-cli 0.32）书写：`rest get`、Xen Orchestra REST API 的一个路径，然后是形如 `name=value` 的选项。代理会把它转换成恰好一个 `GET`，发往 `/rest/v0`（Xen Orchestra 6.9 或更高版本），使用的是持有内置 **Read only** 角色副本的 Xen Orchestra 用户的令牌。在运行任何内容之前，以及此后每 5 分钟，它都会向 Xen Orchestra 询问该令牌属于谁、该用户可以做什么：管理员的令牌，或其角色允许任何更改的用户的令牌，什么都不会运行。资源池对象的列表会被筛选到此资源池，另一个资源池的对象永远不会被打印。`fields=` 选择属性，`filter=` 用 Xen Orchestra 自己的筛选语法缩小列表，`limit=` 限制其数量。
+
+- 资源池及其主机：`xo-cli rest get pools`、`xo-cli rest get pools/b7569d99-30f8-178a-7d94-801de3e29b5b`、`xo-cli rest get hosts fields=name_label,power_state,enabled,version`、`xo-cli rest get hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/missing_patches` 和 `xo-cli rest get hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/stats granularity=minutes`。
+- 虚拟机：`xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted`、`xo-cli rest get vms/613f541c-4bed-fc77-7ca8-2db6b68f079c`、`xo-cli rest get vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/stats granularity=seconds`、`xo-cli rest get vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/vdis`，以及其快照（`xo-cli rest get vm-snapshots`）和模板。
+- 存储：`xo-cli rest get srs fields=name_label,SR_type,physical_usage,size`、`xo-cli rest get pbds fields=attached,host,SR filter=!attached?`（列出存储库中未能接入的 PBD）、`xo-cli rest get vdis` 和 `xo-cli rest get vbds`。
+- 出了什么问题：`xo-cli rest get alarms`、`xo-cli rest get messages fields=name,body,time limit=50`、`xo-cli rest get tasks filter=status:failure`，以及对象自己的告警、消息和任务（`xo-cli rest get vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/alarms`）。
+- 备份：`xo-cli rest get backup-jobs`、`xo-cli rest get backup-logs filter=status:failure limit=20`、`xo-cli rest get restore-logs` 和 `xo-cli rest get schedules`。
+- 网络：`xo-cli rest get networks`、`xo-cli rest get pifs` 和 `xo-cli rest get vifs`。
+- 从不允许：Xen Orchestra 的用户、组、角色和权限，它的服务器、插件、代理服务器、远程存储和备份存储库，下载（虚拟机的导出、主机的日志），查询字符串，或对保存机密或自由格式数据的属性使用的 `filter`（`other_config`、`xenStoreData`、`device_config`，以及任何名称像密码、令牌或密钥的属性），这样筛选就永远无法一次一个答案地读出机密；以及 xo-cli 自己的选项（`--url`、`--allowUnauthorized`、…）。
+
+答案以缩进的 JSON 返回，每次返回完整的条目。虚拟机的 cloud-init 数据、PBD 的 `device_config` 密码、URL 中备份远程存储的密码、预共享密钥和裸露的 Xen Orchestra 令牌，在输出到达模型或日志之前都会被遮盖。
+
 ### Ceph 集群
 
 - 集群：`ceph status`（或 `ceph -s`）、`ceph health detail`、`ceph df detail`、`ceph versions`、`ceph progress`、`ceph quorum_status`、`ceph log last 100`。
@@ -304,6 +333,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 
 在您开启之前，修复一直是关闭的，开启需要代理上的两项设置：将 `ONEUPTIME_AI_FIXES` 设为 `off` 以外的模式（参见 [AI 可以做什么，由代理设置](#ai-可以做什么由代理设置)），以及 `ONEUPTIME_AI_ALLOW_WRITES=true`（参见 [代理上的写入权限](#代理上的写入权限)）。只有其中一项不会改变任何东西。早于 `ONEUPTIME_AI_FIXES` 的代理会改为从资源的 AI 代理页面获取 **修复**。修复还需要为项目启用 AI（项目设置 → 人工智能 → AI Features 下的 **启用 AI**），除非有人关闭了它，否则它是启用的。关闭它会立即停止 OneUptime AI 发送的每一条命令，包括已批准计划的下一条命令和回滚；只有代理状态旁边 **⋯** 菜单中的 **测试连接** 仍会运行。新内容是否会被修复，取决于两个项目开关：**自动修复新事件** （在 **事件 → 人工智能 → 设置** 上）和 **自动修复新警报** （在 **警报 → 人工智能 → 设置** 上）默认关闭，在其中一个开启之前，不会修复该类别的任何新内容。**修复** 一行位于 **AI 代理** 页面，会显示两者的状态，并为每个关闭的开关提供链接。
 
+当 **启用 AI** 被关闭时已持有命令的代理，会在下一次心跳时被告知停止：尚未开始的命令不会开始，云 AI 代理也永远不会发送尚未发送的更改。
+
 ### 修复模式
 
 修复具有与 Kubernetes 集群上相同的四种模式——`ONEUPTIME_AI_FIXES` 将它们写作 `off`、`ask-for-approval`、`automatic` 和 `bypass-approval`：
@@ -311,11 +342,11 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 - **关闭** ——AI 只进行调查。
 - **请求批准** ——在根本原因分析之后，OneUptime AI 会用读取命令进行诊断，并制定能解决该原因的最小计划，例如 `docker restart web`。计划会连同其理由、预期效果和回滚方案显示在事件或警报上；有人一键批准后，OneUptime 会严格运行这些命令。
 - **自动** ——安全的更改（**SafeWrite**）会自行运行；风险较高的更改（**RiskyWrite**）会被提出以供批准，除非资源的命令允许列表写明了它的确切形式。
-- **跳过批准** ——策略允许的每项更改，包括风险较高的更改，都会自行运行。始终需要人的更改仍会等待人。
+- **跳过批准** ——策略允许的每项更改，包括风险较高的更改，都会自行运行。始终需要人的更改仍会等待人。如果项目要求风险较高的修复由两人批准，风险较高的更改会改为提交给他们批准。
 
 修复运行后，OneUptime 会观察事件或警报的监视器。如果它们没有恢复，计划的回滚就会运行，OneUptime AI 会参考失败的尝试再制定一个计划——每个事件或警报最多两轮。在 **自动** 模式下，第二轮会请求批准；在 **跳过批准** 模式下，它同样会自行运行。无人值守的修复设有每个资源每小时三次的熔断：超过这个次数，或者在 OneUptime AI 的另一轮无人值守修复仍在更改或验证同一资源时，本轮会提出其计划以供批准，而不是直接运行。
 
-一个事件或警报只会获得一条 AI 修复通道。当它关联到已开启修复的 Kubernetes 集群时，运行的是该集群的修复轮次，而不是任何资源的轮次。否则，第一个已开启修复且代理就绪的关联资源会获得该轮次，顺序为：Docker 主机、Podman 主机、Docker Swarm 集群、Proxmox 集群、VMware vCenter、Ceph 集群、数据库服务器、主机、AWS 账户、Azure 订阅、Google Cloud 项目、OpenStack 云。该轮次只会更改这一个资源。
+一个事件或警报只会获得一条 AI 修复通道。当它关联到已开启修复的 Kubernetes 集群时，运行的是该集群的修复轮次，而不是任何资源的轮次。否则，第一个已开启修复且代理就绪的关联资源会获得该轮次，顺序为：Docker 主机、Podman 主机、Docker Swarm 集群、Proxmox 集群、VMware vCenter、Ceph 集群、数据库服务器、主机、AWS 账户、Azure 订阅、Google Cloud 项目、OpenStack 云、XCP-ng 资源池。该轮次只会更改这一个资源。
 
 ### 安全、风险较高和从不允许
 
@@ -327,6 +358,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 | **Denied** | 其他一切——尤其是任何会运行代码、删除数据、读取凭据或策略不认识的内容 | 从不运行，即使有人批准也不运行 |
 
 有些风险较高的更改在包括跳过批准在内的每种模式下都 **始终需要人**，任何允许列表条目都改变不了这一点——它们在下面的表格中有相应标注。
+
+项目还可以要求由两人批准包含风险较高变更的修复；这时，即使有允许列表或跳过批准，风险较高的更改也不会自行运行：请参阅 [风险较高的修复由两人批准](/docs/ai/ai-sre#风险较高的修复由两人批准)。
 
 ### Docker 和 Podman 主机上的修复
 
@@ -396,6 +429,19 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 
 与其他资源不同，这里的修复默认关闭，直到您两次选择开启：仅设置 `ONEUPTIME_AI_ALLOW_WRITES=true` 会让 **AI 可以执行的操作** 保持关闭，并且在有了用于更改的凭据之前，它什么也做不了。[OpenStack 代理指南](/docs/telemetry/openstack#用于更改的凭据)说明了如何针对云的每种部署方式，创建权限最小的该凭据。
 
+### XCP-ng 资源池上的修复
+
+一项修复就是 `rest post` 加上一个对象的一个操作，例如 `vms/<uuid>/actions/start`：对 Xen Orchestra REST API 的一次 `POST`，使用第二个令牌 `ONEUPTIME_AI_XO_WRITE_TOKEN`（属于其角色允许这些修复的用户），且不使用其他任何东西。用读取令牌代替它会被拒绝。在更改之前，代理会用读取令牌读取该对象：另一个资源池的对象会被拒绝，已经完成的更改（启动一台正在运行的虚拟机）不会再做一次，而对象状态不允许的更改会说明应改为运行什么。随后它会在命令的时间限制内跟进 Xen Orchestra 的任务直到结束，并再次读取该对象，因此修复的输出以更改后的状态结尾。
+
+|                     | 命令 |
+| ------------------- | -------- |
+| **安全**            | `xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/start`（用 `hostId=<uuid>` 在指定主机上启动它）、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/resume`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/unpause`、`xo-cli rest post pbds/4d3c2b1a-9f8e-4d7c-8b6a-5f4e3d2c1b0a/actions/plug`、`xo-cli rest post schedules/cf7249f8-d20b-494f-97f4-b1f32f94e780/actions/run`——一台虚拟机、一个 PBD 或一个备份计划 |
+| **风险较高**        | `xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_reboot`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/hard_reboot`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_shutdown`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/hard_shutdown`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/suspend`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/pause`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/snapshot name_label=before-fix`、`xo-cli rest post hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/actions/enable` |
+| **始终需要人**      | `xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/migrate hostId=a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b`（迁移到同一资源池的另一台主机，存储保持不变）、`xo-cli rest post hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/actions/restart_toolstack` |
+| **从不允许**        | `xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/revert_snapshot`、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clone`、`xo-cli rest post hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/actions/disable`、`xo-cli rest post hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/actions/evacuate`、`xo-cli rest post hosts/a1b2c3d4-0000-4e5f-8a9b-0c1d2e3f4a5b/actions/clean_shutdown`、`xo-cli rest post pbds/4d3c2b1a-9f8e-4d7c-8b6a-5f4e3d2c1b0a/actions/unplug`、`xo-cli rest delete vms/613f541c-4bed-fc77-7ca8-2db6b68f079c`、`xo-cli rest patch vms/613f541c-4bed-fc77-7ca8-2db6b68f079c`、`xo-cli rest get users`、`xo-cli vm.stop id=613f541c-4bed-fc77-7ca8-2db6b68f079c`，以及此处未列出的所有操作，包括资源池或存储库的操作 |
+
+启动可以用关机撤销，挂起可以用恢复撤销，暂停可以用取消暂停撤销，修复的回滚就使用这些。快照会一直保留，直到有人删除它；迁移、接入 PBD、启用主机和重启工具栈都没有代理可以运行的撤销操作。写入令牌的 Xen Orchestra 角色是不可逾越的上限：[XCP-ng 代理的 README](https://github.com/OneUptime/oneuptime/tree/main/agents/XcpNgAgent#fixes) 列出了每项修复所需的权限。
+
 ### 数据库服务器上的修复
 
 下面的 `12345` 是 `db sessions` 打印出的会话 ID：PostgreSQL 的 pid、MySQL 的 processlist ID、Redis 的客户端 ID 或 MongoDB 的 opid。代理会先查找该会话，并且从不触碰自己的连接、服务器或复制线程，也不触碰不存在的会话。
@@ -424,16 +470,20 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 
 | 更改 | AWS | Azure | Google Cloud |
 | -------------------- | --------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------- |
-| `restart-service` | 安全：ECS 服务 | 风险较高：App Service 或 Function App、Container App | — |
-| `start-instance` | 安全：EC2 实例、RDS 实例 | 安全：虚拟机 | 安全：Compute Engine 虚拟机 |
-| `scale-out` | 安全：ECS 服务、Auto Scaling 组 | 安全：App Service 计划、虚拟机规模集 | 安全：Cloud Run 服务、托管实例组 |
-| `scale-in` | 风险较高：ECS 服务、Auto Scaling 组 | 风险较高：App Service 计划、虚拟机规模集 | 风险较高：Cloud Run 服务、托管实例组 |
+| `restart-service` | 安全：ECS 服务；风险较高：App Runner 服务、Elastic Beanstalk 环境 | 风险较高：App Service 或 Function App、Container App、容器组 | — |
+| `start-instance` | 安全：EC2 实例、RDS 实例 | 安全：虚拟机、容器组 | 安全：Compute Engine 虚拟机 |
+| `scale-out` | 安全：ECS 服务、Auto Scaling 组 | 安全：App Service 计划、虚拟机规模集 | 安全：Cloud Run 服务、托管实例组、App Engine 服务 |
+| `scale-in` | 风险较高：ECS 服务、Auto Scaling 组 | 风险较高：App Service 计划、虚拟机规模集 | 风险较高：Cloud Run 服务、托管实例组、App Engine 服务 |
 | `reboot-instance` | 风险较高：EC2 实例、RDS 实例 | 风险较高：虚拟机、PostgreSQL 灵活服务器、MySQL 灵活服务器 | 风险较高：Compute Engine 虚拟机、Cloud SQL 实例 |
-| `roll-back-service` | 风险较高：ECS 服务、Lambda 别名 | 风险较高：App Service 或 Function App、Container App | 风险较高：Cloud Run 服务 |
+| `roll-back-service` | 风险较高：ECS 服务、Lambda 别名 | 风险较高：App Service 或 Function App、Container App | 风险较高：Cloud Run 服务、App Engine 服务 |
 | `set-concurrency` | 风险较高：Lambda 函数 | — | 风险较高：Cloud Run 服务 |
 | `fail-over-database` | 始终需要人：Aurora 集群、RDS 实例 | 始终需要人：SQL 故障转移组 | 始终需要人：Cloud SQL 实例 |
-| `stop-instance` | 始终需要人：EC2 实例 | 始终需要人：虚拟机 | 始终需要人：Compute Engine 虚拟机 |
+| `stop-instance` | 始终需要人：EC2 实例 | 始终需要人：虚拟机、容器组 | 始终需要人：Compute Engine 虚拟机 |
 | `redrive-queue` | 始终需要人：SQS 队列 | — | — |
+
+**持久的修复。** 对于代码声明的更改，例如扩缩容、并发或回滚，步骤下方的 **向代码打开拉取请求** 可以让修复持久生效。OneUptime 会根据资源的标签和仓库中的文件，在连接到 Code 的仓库中查找代码，在打开任何内容之前先询问使用哪个仓库，然后在那里启动一个任务，在代码中做同样的更改，可以与实时更改并行，也可以代替它。之后，步骤会显示拉取请求的状态并附上链接；事件或警报的动态，以及它的 Slack 和 Microsoft Teams 频道，会说明是谁提出的请求，并在拉取请求打开后附上链接。
+
+在打开任何内容之前，对话框会说明有权访问该存储库的每个人都能看到拉取请求，包括更改及其描述。对于私密事件或警报，**向代码打开拉取请求** 需要与批准该修复相同的权限，且须通过拥有该记录的团队获得；对其他任何人，它会被锁定并说明原因。它启动的任务只会被要求进行该更改，不会读取记录的任何内容。
 
 `scale-out` 不会超出组的最大值，在平台未设置最大值时最多将数量翻倍；`scale-in` 从不会低于最小值，也不会降到零。`roll-back-service` 会回到之前运行的版本，或回到 `--to` 指定的版本；在 App Service 上，它会把部署槽位（`--slot`）交换回来。完整写出来，一项更改是这样的：`cloud scale-out arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 4`。
 
@@ -453,13 +503,14 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 - 在目标位置使用 `*` 的条目——`docker stop *` 会预先批准停止 **所有** 容器——会在保存前要求您确认。
 - Proxmox 路径是一个词，因此不能包含 `*`：请为每个客户机写一个条目，例如 `pvesh create /nodes/pve1/qemu/100/status/shutdown`。
 - 在 OpenStack 云上，撤离（evacuation）的条目在保存时会被拒绝：它始终需要人批准，因此不会预先批准任何内容。
+- XCP-ng 路径也是一个词：请为每台虚拟机写一个条目，例如 `xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_reboot`。迁移或重启工具栈的条目在保存时会被拒绝，因为两者始终需要人批准。
 - 允许列表中的任何内容都不能凌驾于始终需要人的更改或策略拒绝的命令之上。
 
-每种资源的一个有效条目：`docker stop web`（Docker 和 Podman）、`docker service update --image nginx:1.27 web`（Docker Swarm）、`pvesh create /nodes/pve1/qemu/100/status/shutdown`（Proxmox）、`govc vm.power -off web-01`（VMware）、`ceph osd out 3`（Ceph）、`db terminate-session 12345`（数据库）、`systemctl stop nginx`（主机）、`cloud scale-in arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 2`（AWS）、`cloud restart-service /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod/providers/Microsoft.Web/sites/web`（Azure）、`cloud reboot-instance //compute.googleapis.com/projects/my-project/zones/us-central1-a/instances/web-1`（Google Cloud）、`openstack server reboot --hard 358ee736-ba74-40ba-a354-7ead413c5df6`（OpenStack 云）。
+每种资源的一个有效条目：`docker stop web`（Docker 和 Podman）、`docker service update --image nginx:1.27 web`（Docker Swarm）、`pvesh create /nodes/pve1/qemu/100/status/shutdown`（Proxmox）、`govc vm.power -off web-01`（VMware）、`ceph osd out 3`（Ceph）、`db terminate-session 12345`（数据库）、`systemctl stop nginx`（主机）、`cloud scale-in arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 2`（AWS）、`cloud restart-service /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/prod/providers/Microsoft.Web/sites/web`（Azure）、`cloud reboot-instance //compute.googleapis.com/projects/my-project/zones/us-central1-a/instances/web-1`（Google Cloud）、`openstack server reboot --hard 358ee736-ba74-40ba-a354-7ead413c5df6`（OpenStack 云）、`xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_reboot`（XCP-ng 资源池）。
 
 ### 谁可以更改它
 
-当代理设置调查和修复时，无论您是谁，都要在代理运行的地方更改它们，下面的内容只适用于命令允许列表。对于早于这些设置、把它们交给 AI 代理页面的代理：开启修复——从 **关闭** 的任何改变，包括改为 **请求批准**——以及放宽修复——切换到 **自动** 或 **跳过批准**，或添加允许列表条目——需要 Project Owner、Project Admin 或 **Edit AI Rule** 权限，也就是可以创建无需询问直接修复的 AI 规则的那些人。**重置代理** 也需要同样的人。收紧——**关闭**、自主程度更低的模式、删除允许列表条目——以及 **调查** 开关对任何可以编辑该资源的人开放，**测试连接** 以及批准 OneUptime AI 为该资源提出的修复也一样。所有这些都需要编辑该资源本身的权限：限制于某些标签、或限制于您或您的团队拥有的资源的权限，只能作用于这些资源，而带标签的阻止条目会取消对带有这些标签的资源的操作。
+当代理设置调查和修复时，无论您是谁，都要在代理运行的地方更改它们，下面的内容只适用于命令允许列表。对于早于这些设置、把它们交给 AI 代理页面的代理：开启修复——从 **关闭** 的任何改变，包括改为 **请求批准**——以及放宽修复——切换到 **自动** 或 **跳过批准**，或添加允许列表条目——需要项目所有者、项目管理员或 **Edit AI Rule** 权限，也就是可以创建无需询问直接修复的 AI 规则的那些人。**重置代理** 也需要同样的人。收紧——**关闭**、自主程度更低的模式、删除允许列表条目——以及 **调查** 开关对任何可以编辑该资源的人开放，**测试连接** 以及批准 OneUptime AI 为该资源提出的修复也一样。所有这些都需要编辑该资源本身的权限：限制于某些标签、或限制于您或您的团队拥有的资源的权限，只能作用于这些资源，而带标签的阻止条目会取消对带有这些标签的资源的操作。
 
 ## 代理上的写入权限
 
@@ -490,6 +541,7 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 | 主机 | 完整的单元名称（`nginx.service`）、表示进程的 `pid:<pid>`、表示日志清理的 `journal` | `nginx.service,app-*` |
 | 云账户 | 资源的 ID：ARN、小写的 Azure 资源 ID，或 Google Cloud 完整资源名称 | `arn:aws:ecs:*:123456789012:service/prod/*` |
 | OpenStack 云 | 更改所指明对象的 `instance:<id>`、`host:<name>` 和 `agent:<id>`，以及迁移目的地的 `destination:<name>`。条目是 `project:<id>`、`host:<name>` 或 `instance:<id>`，且仅限这些：其他任何内容都会让代理保持只读。代理会在更改实例之前，读取该实例所在的项目和主机 |
+| XCP-ng 资源池 | 更改所指明的那一个对象的 `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>` 和 `schedule/<uuid>`；单独的 UUID 可匹配其中任意一种 | `vm/613f541c-*,host/*` |
 
 ### 代理自行保护的内容
 
@@ -501,7 +553,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 - **主机：** 每个 OneUptime 单元（`oneuptime-*`，包括主机 AI 代理自己的单元）、OpenTelemetry 采集器（`otelcol-contrib.service`、`otelcol.service`）、代理运行所在的 Docker 引擎（`docker.service`、`docker.socket`、`containerd.service`），以及代理自己的进程和其上层进程。
 - **Proxmox：** 代理无法判断自己运行在哪个客户机中。如果它运行在同一集群的虚拟机或容器中，请把该 VMID 加入 `ONEUPTIME_AI_PROTECTED_TARGETS`；对 VMware 上代理所在的虚拟机也这样做。
 - **OpenStack 云：** 代理无法判断自己运行在哪个实例中。如果它运行在同一个云上，请把该实例以 `instance:<id>` 的形式加入 `ONEUPTIME_AI_PROTECTED_TARGETS`。在云上，这个列表由您决定，它优先于其他所有设置，包括人的批准。
-- **云账户：** 其设置命令创建的一切：在 AWS 上是 `oneuptime-ai-agent` 堆栈、其 ECS 集群和服务，以及角色 `OneUptimeAiAgentTask` 和 `OneUptimeAiAgentWrite`；在 Azure 上是 `oneuptime-ai-agent` 资源组；在 Google Cloud 上是 `oneuptime-ai-agent` 虚拟机或 Cloud Run 服务及其服务账号。
+- **XCP-ng 资源池：** 代理无法判断自己运行在哪台虚拟机中，也无法判断 Xen Orchestra 运行在哪台虚拟机中。如果其中任何一台运行在此资源池上，请把它的 UUID 加入 `ONEUPTIME_AI_PROTECTED_TARGETS`，形式为 `vm/<uuid>` 或单独的 UUID。
+- **云账户：** 其设置命令创建的一切：在 AWS 上是 `oneuptime-ai-agent` 堆栈（在组织的成员账户中，是组织的 StackSet 创建的 `StackSet-oneuptime-ai-agent-*` 堆栈）、其 ECS 集群和服务，以及角色 `OneUptimeAiAgentTask` 和 `OneUptimeAiAgentWrite`；在 Azure 上是 `oneuptime-ai-agent` 资源组，以及其中的写入标识 `oneuptime-ai-agent-write`；在 Google Cloud 上是 `oneuptime-ai-agent` 虚拟机或 Cloud Run 服务及其服务账号 `oneuptime-ai-agent` 和 `oneuptime-ai-agent-write`。
 
 ## 凭据与最小权限
 
@@ -510,15 +563,16 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 | 资源 | 代理使用的内容 | 用于调查 | 用于修复 |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker、Podman、Docker Swarm | 挂载到容器中的引擎套接字（`DOCKER_HOST` 可覆盖其位置） | 不存在只读套接字：请不要设置 `ONEUPTIME_AI_ALLOW_WRITES` | 用 `ONEUPTIME_AI_WRITE_TARGETS` 指定 AI 可以更改的容器或服务 |
-| Proxmox 集群 | `PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`（采集器的令牌），或设置时使用 `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`；`PVE_HOST`、`PVE_PORT`、`PVE_VERIFY_SSL`、`PVE_CA_FILE` | 采集器的 `PVEAuditor` 令牌 | 代理专用的令牌，在 `/vms` 上（最好是在某个池或单独的 VMID 上）具有 `VM.PowerMgmt`（例如 `PVEVMUser` 角色）；只有允许 AI 重启节点服务时，才在节点上授予 `Sys.Modify` |
+| Proxmox 集群 | `PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`（采集器的令牌），或设置时使用 `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`；`PVE_HOST`、`PVE_NODES`、`PVE_PORT`、`PVE_VERIFY_SSL`、`PVE_CA_FILE` | 采集器的 `PVEAuditor` 令牌 | 代理专用的令牌，在 `/vms` 上（最好是在某个池或单独的 VMID 上）具有 `VM.PowerMgmt`（例如 `PVEVMUser` 角色）；只有允许 AI 重启节点服务时，才在节点上授予 `Sys.Modify` |
 | VMware vCenter | `VCENTER_USERNAME` / `VCENTER_PASSWORD`（采集器的用户），或设置时使用 `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`；`VCENTER_ENDPOINT`、`VCENTER_INSECURE_SKIP_VERIFY`、`VCENTER_CA_FILE`、`GOVC_DATACENTER` | 采集器的 **Read-Only** 用户 | 代理专用的用户，具有 `VirtualMachine.Interact.PowerOn`、`PowerOff`、`Reset` 和 `Suspend`，且只授予在 AI 可以修复的文件夹上；只有需要那些修复时，才授予 `Host.Config.Maintenance` 和迁移权限 |
 | Ceph 集群 | 其专用客户端 `client.oneuptime-ai` 的密钥环和一个最小的 `ceph.conf`，挂载在 `/etc/ceph`（`CEPH_CLIENT_ID`、`CEPH_CONF`、`CEPH_KEYRING`） | `mon 'allow r' mgr 'allow r' osd 'allow r'`——从不使用管理员密钥环 | 读取 caps 加上恰好对应所需修复的 `allow command` 条目（Ceph 代理的 README 中列出了它们） |
 | 数据库服务器 | `DATABASE_USERNAME` / `DATABASE_PASSWORD`（采集器的登录名），或设置时使用 `ONEUPTIME_AI_DATABASE_USERNAME` / `ONEUPTIME_AI_DATABASE_PASSWORD`；`DATABASE_ENDPOINT` 和 TLS 设置 | 采集器的监控登录名（在 PostgreSQL 上为 `pg_monitor`） | 代理专用、可以向其他会话发送信号的登录名：`pg_signal_backend`（PostgreSQL）、`CONNECTION_ADMIN`（MySQL 8）、`+client\|kill`（Redis ACL）、`killop` 操作（MongoDB） |
 | 主机 | 无：它在主机的命名空间中以 root 身份特权运行 | 不要设置 `ONEUPTIME_AI_ALLOW_WRITES` | 用 `ONEUPTIME_AI_WRITE_TARGETS` 指定 AI 可以更改的单元 |
-| 云账户 | 其运行所在位置的身份：在 AWS 上是其 ECS 任务的角色，该角色只能代入 `ONEUPTIME_AI_AWS_WRITE_ROLE_ARN` 中的写入角色；在 Azure 上是其 Container App 的托管标识；在 Google Cloud 上是其虚拟机或 Cloud Run 服务运行时使用的服务账号 | 无：OneUptime 通过账户的只读连接读取账户 | 其设置命令写出的角色：已开启更改的权限及其所需的读取权限，仅此而已。在 AWS 上，每项更改都会代入 `OneUptimeAiAgentWrite`，并附带只针对该资源上这一项更改的会话策略 |
+| 云账户 | 其运行所在位置的身份：在 AWS 上是其 ECS 任务的角色，该角色只能代入 `ONEUPTIME_AI_AWS_WRITE_ROLE_ARN` 中的写入角色；在 Azure 上是其 Container App 自身的托管标识，只能读取，以及附加到同一 Container App 的 `ONEUPTIME_AI_AZURE_WRITE_IDENTITY` 中的写入标识；在 Google Cloud 上是其虚拟机或 Cloud Run 服务运行时使用的服务账号，该服务账号只能读取，以及请求 `ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT` 中写入服务账号的令牌 | 无：OneUptime 通过账户的只读连接读取账户 | 其设置命令写出的角色：已开启更改的权限及其所需的读取权限，仅此而已。在 AWS 上，每项更改都会代入 `OneUptimeAiAgentWrite`，并附带只针对该资源上这一项更改的会话策略；在 Google Cloud 上，每项更改都以 `oneuptime-ai-agent-write` 的身份运行，使用仅用于该项更改、有效期 15 分钟的令牌；在 Azure 上，每项更改都以 `oneuptime-ai-agent-write` 的身份运行，代理只为该项更改以它的身份登录。Azure 不会给托管标识比其角色范围更窄或有效期更短的令牌，而通过 Privileged Identity Management 进行的限时访问需要 Microsoft Entra ID P2，因此进行更改的常设权限放在代理只用于更改的身份上，绝不放在它用于读取的身份上 |
 | OpenStack 云 | 用于更改：`ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID` 和 `_SECRET`，一个专属的应用凭据：[指南](/docs/telemetry/openstack#用于更改的凭据)说明了如何创建。用于读取：采集器的导出器所读取的 `clouds.yaml` 中的应用凭据（`OS_CLIENT_CONFIG_FILE`、`OPENSTACK_EXPORTER_CLOUDS`，或用 `ONEUPTIME_AI_OPENSTACK_CLOUD` 指定另一个条目），或在设置时使用 `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID` / `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_SECRET` 并配合 `OPENSTACK_AUTH_URL`；`ONEUPTIME_AI_OPENSTACK_REGION`、`ONEUPTIME_AI_OPENSTACK_INTERFACE`、`ONEUPTIME_AI_OPENSTACK_CA_FILE` |
+| XCP-ng 资源池 | `ONEUPTIME_AI_XO_READ_TOKEN`（一个 Xen Orchestra 令牌，用于每次读取）和 `ONEUPTIME_AI_XO_WRITE_TOKEN`（另一个用户的令牌，用于更改）；来自采集器的 `XO_SCHEME`、`XO_ADDRESS` 和 `XO_TLS_SERVER_NAME`，以及采集器的 `xo-ca.pem`。从不使用采集器的 OpenMetrics 密钥 | 一个只持有内置 **Read only** 角色副本的用户，绝不是管理员：代理在运行任何内容之前都会检查 | 一个持有 **VMs power state manager** 角色副本、并添加了其他修复所用权限（`vm:snapshot`、`host:enable`、`pbd:plug`、`schedule:run`、…）的用户，作用于 AI 可以修复的资源池 |
 
-各采集器的 README 中有确切的命令：用于 Proxmox 修复令牌的 `pveum` 命令（[ProxmoxAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/ProxmoxAgent)）、vSphere 修复角色（[VMwareAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/VMwareAgent)）、Ceph 的读取和修复 caps（[CephAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/CephAgent)），以及各引擎的数据库授权（[DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent)）。云 AI 代理的角色由其设置命令写出：关闭某项更改并再次运行该命令，其权限就会从角色中移除。
+各采集器的 README 中有确切的命令：用于 Proxmox 修复令牌的 `pveum` 命令（[ProxmoxAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/ProxmoxAgent)）、vSphere 修复角色（[VMwareAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/VMwareAgent)）、Ceph 的读取和修复 caps（[CephAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/CephAgent)）、各引擎的数据库授权（[DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent)），以及读取令牌和修复令牌所需的 Xen Orchestra 角色和权限（[XcpNgAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/XcpNgAgent)）。云 AI 代理的角色由其设置命令写出：关闭某项更改并再次运行该命令，其权限就会从角色中移除。
 
 ## 安全模型
 
@@ -535,8 +589,8 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 - 一个程序，以参数列表的形式运行，从不通过 shell：管道、重定向、`;`、`&&` 和 `$(…)` 在任何内容运行之前就会被拒绝，`sudo` 也一样。
 - 为这一条命令构建的环境：代理自己的任何东西——无论是其摄取密钥还是代理服务器设置——都不会传给程序，并且 `docker`、`govc` 和 `ceph` 会为这一条命令获得 `/tmp` 下一个私有的空主目录。`docker` CLI 会获得一个空的私有 `DOCKER_CONFIG`，因此任何上下文或凭据助手都无法改变它的指向；`govc` 通过环境获得凭据，从不通过命令行；`ceph` 获得代理自己的 `--conf`、`--keyring` 和 `--id`，命令不能选择其他值。
 - 时间限制（最多 2 分钟），超时后程序会被终止；输出上限为 50 KB。
-- 输出中的机密——`docker inspect` 中的环境变量值、Proxmox cloud-init 密码、OpenStack 的 `user_data`，以及日志和命令行中的密钥、令牌和密码——会在输出离开代理之前在代理上遮盖，并在存储或展示给模型之前由 OneUptime 再次遮盖。
-- 容器以只读根文件系统运行。Proxmox、VMware、Ceph 和数据库 AI 代理以 UID 1000 运行，不具备任何 capability。OpenStack AI 代理以 `clouds.yaml` 的所有者（`OPENSTACK_EXPORTER_USER`）身份运行，同样不具备任何 capability。
+- 输出中的机密——`docker inspect` 中的环境变量值、Proxmox cloud-init 密码、OpenStack 的 `user_data`、XCP-ng 虚拟机的 cloud-init 数据，以及日志和命令行中的密钥、令牌和密码——会在输出离开代理之前在代理上遮盖，并在存储或展示给模型之前由 OneUptime 再次遮盖。
+- 容器以只读根文件系统运行。Proxmox、VMware、Ceph、XCP-ng 和数据库 AI 代理以 UID 1000 运行，不具备任何 capability。OpenStack AI 代理以 `clouds.yaml` 的所有者（`OPENSTACK_EXPORTER_USER`）身份运行，同样不具备任何 capability。
 - 云 AI 代理根本不启动任何程序：`cloud` 指定其目录中的一项操作，代理会以其运行所在位置的凭据，把它作为对应的那一个 API 调用来执行。读取在 OneUptime 上通过账户的只读连接运行。
 
 ### Docker 套接字和主机 AI 代理等同于主机上的 root
@@ -563,9 +617,9 @@ docker logs --tail 100 oneuptime-docker-ai-agent
 docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 ```
 
-请使用您资源的容器名称：`oneuptime-docker-ai-agent`、`oneuptime-podman-ai-agent`（用 `podman` 代替 `docker`）、`oneuptime-docker-swarm-ai-agent`、`oneuptime-openstack-ai-agent`、`oneuptime-proxmox-ai-agent`、`oneuptime-vmware-ai-agent`、`oneuptime-ceph-ai-agent`、`oneuptime-host-ai-agent`。数据库代理的服务没有固定的容器名称，因此请在 `/opt/oneuptime-database-agent` 中使用 `docker compose logs --tail=100 oneuptime-database-ai-agent` 和 `docker compose exec oneuptime-database-ai-agent wget -qO- http://127.0.0.1:3877/status`。主机 AI 代理使用主机的网络，因此 `curl -s http://127.0.0.1:3877/status` 可以直接在主机上运行。
+请使用您资源的容器名称：`oneuptime-docker-ai-agent`、`oneuptime-podman-ai-agent`（用 `podman` 代替 `docker`）、`oneuptime-docker-swarm-ai-agent`、`oneuptime-openstack-ai-agent`、`oneuptime-proxmox-ai-agent`、`oneuptime-vmware-ai-agent`、`oneuptime-ceph-ai-agent`、`oneuptime-xcp-ng-ai-agent`、`oneuptime-host-ai-agent`。数据库代理的服务没有固定的容器名称，因此请在 `/opt/oneuptime-database-agent` 中使用 `docker compose logs --tail=100 oneuptime-database-ai-agent` 和 `docker compose exec oneuptime-database-ai-agent wget -qO- http://127.0.0.1:3877/status`。主机 AI 代理使用主机的网络，因此 `curl -s http://127.0.0.1:3877/status` 可以直接在主机上运行。
 
-云 AI 代理运行在其云中，没有可以 `exec` 进入的容器：请在云平台的 Shell 中用 `aws logs tail /oneuptime/oneuptime-ai-agent --since 30m`、`az containerapp logs show --name oneuptime-ai-agent --resource-group oneuptime-ai-agent --tail 100` 或 `gcloud logging read 'resource.type="gce_instance" AND jsonPayload.container.name="/oneuptime-ai-agent"' --freshness 30m --limit 100 --format "value(jsonPayload.data)"`（在 Cloud Run 上为 `gcloud run services logs read oneuptime-ai-agent --region "$(gcloud run services list --filter "metadata.name=oneuptime-ai-agent" --format "value(region)" | head -1)" --limit 100`） 读取其日志，并在账户的 **AI 代理** 页面上查看其状态，该页面也会显示同样的命令。
+云 AI 代理运行在其云中，没有可以 `exec` 进入的容器：请在云平台的 Shell 中用 `aws logs tail /oneuptime/oneuptime-ai-agent --since 30m`、`az containerapp logs show --name oneuptime-ai-agent --resource-group oneuptime-ai-agent --tail 100`（在专用虚拟机上为 `az vm run-command invoke --name oneuptime-ai-agent --resource-group oneuptime-ai-agent --command-id RunShellScript --scripts "docker logs --tail 100 oneuptime-ai-agent" --query "value[0].message" --output tsv`） 或 `gcloud logging read 'resource.type="gce_instance" AND jsonPayload.container.name="/oneuptime-ai-agent"' --freshness 30m --limit 100 --format "value(jsonPayload.data)"`（在 Cloud Run 上为 `gcloud run services logs read oneuptime-ai-agent --region "$(gcloud run services list --filter "metadata.name=oneuptime-ai-agent" --format "value(region)" | head -1)" --limit 100`） 读取其日志，并在账户的 **AI 代理** 页面上查看其状态，该页面也会显示同样的命令。
 
 缺少某项设置不会让代理崩溃：它会保持运行且状态健康，在日志和 `/status` 中说明缺少什么，并且不做其他任何事，因此容器永远不会循环重启。
 
@@ -576,6 +630,8 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | `ONEUPTIME_AI_AGENT_RESOURCE_TYPE is not set`（或其他必需设置） | 在代理与采集器共享的 `.env` 中设置它，然后运行 `docker compose up -d`。 |
 | `This OneUptime server does not have the resource AI agent API` | 升级 OneUptime，或运行与您的服务器匹配的代理镜像版本。代理每 5 分钟会再检查一次。 |
 | `OneUptime refused the agent's API key` | 使用项目中未固定的遥测摄取密钥。 |
+| `OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY)` | 云 AI 代理的密钥已被更新的密钥取代、被（账户 **AI 代理** 页面 **⋯** 菜单中的）**重置代理** 撤销，或在创建后一天内未被使用：请从该页面上的 **更改** 再次运行其设置命令。 |
+| `OneUptime refused the project's telemetry ingestion key for this Cloud AI agent` | 在其密钥之前设置的代理仍在使用摄取密钥连接：请再次运行其设置命令，并停止旧代理。 |
 | `OneUptime refused the registration: …` | 阅读这一行的其余部分：未知的资源类型、为空或过长的标识、另一个项目的 `DATABASE_SERVER_ID`，或项目的代理数量上限。云 AI 代理在项目的任何连接都不读取的账户中，或在与其命令不同的账户中，也会被拒绝。 |
 | `Waiting for this …'s previous AI agent to go offline` | 旧容器没有注销（崩溃或被 kill），因此旧代理 40 秒内没有发送任何请求后，新代理就会接替它。如果持续更久：说明另一个代理正在使用这个标识。 |
 | 提示名称是采集器默认值的警告 | 在采集器和代理上为资源设置唯一的名称。 |
@@ -589,15 +645,18 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | `pipes and redirects are not supported; run one command` | 这是预期行为：命令从不通过 shell 运行。该拒绝会告诉 OneUptime AI 一次运行一条命令。 |
 | `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。 |
 | Proxmox、vCenter、Ceph 或数据库报出缺少某项权限、角色或 cap 的错误 | 凭据是不可逾越的上限：授予消息中指出的内容（参见 [凭据与最小权限](#凭据与最小权限)），或把该更改留给人处理。 |
+| XCP-ng 资源池的代理什么都不运行，因为其读取令牌属于 Xen Orchestra 管理员（`belongs to a Xen Orchestra administrator`），或属于其角色允许更改的用户 | 只给该令牌的用户一个内置 **Read only** 角色的副本。修复使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，即另一个用户的令牌。 |
+| XCP-ng 资源池的代理无法连接 Xen Orchestra，因为证书没有写明地址（`the certificate names no address`） | Xen Orchestra 使用它为自己生成的证书，无论是否固定，任何 TLS 客户端都无法校验：请为它配置写明其地址的证书（[Xen Orchestra 的证书](/docs/telemetry/xcp-ng#xen-orchestra-的证书)），然后再次运行 XCP-ng 代理的 `install.sh`。 |
 | `The Cloud AI agent could not check its cloud: …` | 它的角色、托管标识或服务账号已不存在或缺少某项权限，或者它无法访问其云的 API：请从账户页面再次运行设置命令。 |
+| `The agent could not ask … to sign in as the write …` | 在 Azure 上，写入标识 `oneuptime-ai-agent-write` 没有附加到代理运行的位置，或已不存在；在 Google Cloud 上，代理自身的服务账号还不能请求 `oneuptime-ai-agent-write` 的令牌（新的授权可能需要几分钟才会生效），或该账号已不存在。请在账户的 **AI 代理** 页面上通过 **更改** 再次运行设置命令。 |
 | `cloud … is not one of the changes this agent may make` | 在 **让 AI 修复问题** 的 **更多字段** 下开启该更改，然后再次运行命令：这也会为代理的角色授予该更改的权限。 |
 | `the agent only changes resources that carry the …` | 为资源加上 `oneuptime-ai=allow` 标签（在 Google Cloud 上为 label），或重新设置代理但不使用该标签。 |
 
-[Proxmox](https://github.com/OneUptime/oneuptime/tree/master/agents/ProxmoxAgent)、[VMware](https://github.com/OneUptime/oneuptime/tree/master/agents/VMwareAgent)、[Ceph](https://github.com/OneUptime/oneuptime/tree/master/agents/CephAgent) 和 [数据库](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent) 代理的 README，以及 [主机 AI 代理](https://github.com/OneUptime/oneuptime/tree/master/agents/HostAIAgent) 的 README，都有针对其自身连接错误的故障排除表。
+[Proxmox](https://github.com/OneUptime/oneuptime/tree/main/agents/ProxmoxAgent)、[VMware](https://github.com/OneUptime/oneuptime/tree/main/agents/VMwareAgent)、[Ceph](https://github.com/OneUptime/oneuptime/tree/main/agents/CephAgent)、[XCP-ng](https://github.com/OneUptime/oneuptime/tree/main/agents/XcpNgAgent) 和 [数据库](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent) 代理的 README，以及 [主机 AI 代理](https://github.com/OneUptime/oneuptime/tree/main/agents/HostAIAgent) 的 README，都有针对其自身连接错误的故障排除表。
 
 ## 不涵盖的内容
 
-Kubernetes 集群使用 Kubernetes AI 代理。一个云 AI 代理服务一个 AWS 账户、Azure 订阅或 Google Cloud 项目，并且没有面向整个 AWS Organization 的代理：读取组织或租户的连接，需要在 AI 应修复的每个账户、订阅或项目中各有一个代理。对以代码声明的资源的修复始终只是一个提议：OneUptime AI 不会针对该代码打开拉取请求。IoT 设备群和网络设备没有 AI 代理：对它们执行操作需要设备凭据，而 OneUptime AI 只通过您运行的 Runner 使用这些凭据。
+Kubernetes 集群使用 Kubernetes AI 代理。一个云 AI 代理服务一个 AWS 账户、Azure 订阅或 Google Cloud 项目。AWS Organization 只需一条命令即可在其每个账户中各设置一个代理（参见[在云账户中](#在云账户中)），但读取 Azure 租户或 Google Cloud 组织的连接，需要在 AI 应修复的每个订阅或项目中各设置一个代理。针对声明资源的代码的拉取请求，只有在有人提出请求时才会打开，且只在连接到 Code 的仓库中、只针对代码声明的更改：重启不会留下任何下次 apply 需要撤销的内容。IoT 设备群和网络设备没有 AI 代理：对它们执行操作需要设备凭据，而 OneUptime AI 只通过您运行的 Runner 使用这些凭据。
 
 ## 后续步骤
 

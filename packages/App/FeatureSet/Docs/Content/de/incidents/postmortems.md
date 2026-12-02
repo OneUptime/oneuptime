@@ -8,6 +8,7 @@ Ein Postmortem ist die Aufarbeitung nach einem Vorfall: was passiert ist, warum,
 - [Es auf Ihrer Statusseite veröffentlichen](#es-auf-ihrer-statusseite-veröffentlichen): Es Kunden zeigen und Abonnenten einmal informieren.
 - [Verfolgen, wo jedes Postmortem steht](#verfolgen-wo-jedes-postmortem-steht): Nicht gestartet, Entwurf, Abgeschlossen oder ein eigener Status.
 - [Alle Postmortems sehen](#alle-postmortems-sehen): Nach Eigentümer, Schweregrad und Status filtern, um die noch ausstehenden zu finden.
+- [Maßnahmen verfolgen](#maßnahmen-verfolgen): Was das Team tun wird, wer jeweils zuständig ist und was daraus geworden ist.
 - [Postmortems von Episoden](#postmortems-von-episoden): Eine Aufarbeitung für eine Gruppe von Vorfällen.
 :::
 
@@ -53,7 +54,7 @@ Klicken Sie auf **Änderungen speichern**. Die Karte zeigt die Notiz und die Anh
 
 Jede Änderung der Notiz wird im Feed des Vorfalls festgehalten und im Slack- oder Microsoft Teams-Kanal des Vorfalls gepostet, wenn er einen hat. Solange das Postmortem nicht veröffentlicht ist, erfährt kein Abonnent der Statusseite davon.
 
-Ein Postmortem schreiben können die Rollen Project Owner, Project Admin, Project Member, Incident Admin oder Incident Member oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident. Wer den Vorfall lesen kann, kann auch sein Postmortem lesen.
+Ein Postmortem schreiben können die Rollen Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident. Wer den Vorfall lesen kann, kann auch sein Postmortem lesen.
 
 ## Mit einer Vorlage oder einem KI-Entwurf beginnen
 
@@ -71,7 +72,7 @@ Klicken Sie auf **Mit KI generieren**. Der Dialog **Postmortem mit KI generieren
 
 Klicken Sie unten im Dialog auf **Mit KI generieren**. OneUptime AI liest den Vorfall (seine Beschreibung, Ursache und Behebung, seine Status-Zeitachse, seine öffentlichen und privaten Notizen, die Nachrichten in seinem Slack- oder Microsoft Teams-Kanal und was in [seinen Anrufen](/docs/workspace-connections/video-calls#anruf-transkripte) gesagt wurde) und schreibt das Postmortem in Ihrer Gliederung. Danach öffnet sich der Editor damit.
 
-Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Project Owner oder Project Admin oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Andere Rollen können das Postmortem schreiben, aber nicht generieren.
+Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Andere Rollen können das Postmortem schreiben, aber nicht generieren.
 
 ### OneUptime AI den Entwurf schreiben lassen, wenn ein Vorfall behoben wird
 
@@ -91,7 +92,7 @@ Ohne Regel erhält jeder gelöste Vorfall einen Entwurf in der Standardgliederun
 - Ihr **LLM-Anbieter** unter **Weitere Felder** ist der Anbieter, mit dem OneUptime AI den Entwurf schreibt und seine Vorlage wählt. Ist keiner ausgewählt, ist es der Standardanbieter des Projekts, sonst der globale. Der Beitrag des Entwurfs im Feed nennt den Anbieter, den eine Regel gewählt hat, oder den, der stattdessen genutzt wurde, und warum. Siehe [Welchen LLM-Anbieter eine Regel nutzt](/docs/ai/ai-sre#welchen-llm-anbieter-eine-regel-nutzt).
 - Es entscheidet die erste aktivierte Regel, die auf den Vorfall passt, von oben in der Liste gezählt: Ziehen Sie eine Regel, um ihre Position zu ändern. Ein Vorfall, auf den keine Regel passt, erhält keinen Entwurf, und solange sich die Regeln nicht lesen lassen, erhält ihn kein Vorfall.
 - **Postmortem entwerfen, wenn ein Vorfall gelöst wird** bleibt der einzige Schalter, der Entwürfe ausschaltet. Regeln entscheiden nur über die Entwürfe, die OneUptime AI von sich aus schreibt: **Mit KI generieren** bietet jede Gliederung an, was auch immer sie sagen.
-- Regeln anlegen, bearbeiten und umsortieren erfordert die Rolle Project Owner oder Project Admin. In OneUptime Cloud erfordern Vorlagen den Growth-Plan: Darunter entscheiden Regeln weiterhin, welche Vorfälle einen Entwurf erhalten, und jeder Entwurf folgt der Standardgliederung.
+- Regeln anlegen, bearbeiten und umsortieren erfordert die Rolle Projektinhaber oder Projektadministrator. In OneUptime Cloud erfordern Vorlagen den Growth-Plan: Darunter entscheiden Regeln weiterhin, welche Vorfälle einen Entwurf erhalten, und jeder Entwurf folgt der Standardgliederung.
 
 ## Es auf Ihrer Statusseite veröffentlichen
 
@@ -157,7 +158,7 @@ Hat Ihr Prozess einen eigenen Schritt, etwa eine Prüfung, legen Sie einen Statu
 
 Die Position eines Status bestimmt, als was er zählt, angezeigt unter **Zählt als**: über **Entwurf** als **Nicht gestartet**, ab **Entwurf** abwärts als **Läuft gerade**, ab **Abgeschlossen** abwärts als **Fertig**, und dann steht er nicht mehr aus. **In Prüfung**, dazwischen, steht noch aus; **Nicht erforderlich**, unter **Abgeschlossen**, nicht.
 
-**Nicht gestartet**, **Entwurf** und **Abgeschlossen** sind vordefiniert, weil OneUptime Postmortems in sie verschiebt: Sie können sie umbenennen und umfärben, aber nicht löschen oder archivieren, und sie behalten ihre Reihenfolge. Archivieren Sie einen Status, den Sie nicht mehr nutzen, über das Menü **⋯** seiner Zeile: Niemand kann ein Postmortem mehr dorthin verschieben, die Postmortems darin bleiben, bis jemand sie verschiebt, und die Liste filtert weiterhin danach. **Archivierte Postmortem-Status**, eingeklappt unter der Tabelle, listet sie auf, mit **Aus Archiv entfernen**, um einen zurückzuholen. Status anzulegen, zu bearbeiten und zu löschen erfordert die Rolle Project Owner, Project Admin oder Incident Admin oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Status.
+**Nicht gestartet**, **Entwurf** und **Abgeschlossen** sind vordefiniert, weil OneUptime Postmortems in sie verschiebt: Sie können sie umbenennen und umfärben, aber nicht löschen oder archivieren, und sie behalten ihre Reihenfolge. Archivieren Sie einen Status, den Sie nicht mehr nutzen, über das Menü **⋯** seiner Zeile: Niemand kann ein Postmortem mehr dorthin verschieben, die Postmortems darin bleiben, bis jemand sie verschiebt, und die Liste filtert weiterhin danach. **Archivierte Postmortem-Status**, eingeklappt unter der Tabelle, listet sie auf, mit **Aus dem Archiv holen**, um einen zurückzuholen. Status anzulegen, zu bearbeiten und zu löschen erfordert die Rolle Projektinhaber, Projektadministrator oder Vorfall-Administrator oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Status.
 
 ## Alle Postmortems sehen
 
@@ -169,13 +170,56 @@ Filtern Sie die Liste mit den Chips darüber: **Eigentümer**, eine Person oder 
 
 Um viele auf einmal zu ändern, wählen Sie sie aus und öffnen Sie **Massenaktionen**: **Postmortem-Status ändern** verschiebt sie alle in einen Status, etwa **Nicht erforderlich** für Vorfälle, die keines brauchen, und **Eigentümer hinzufügen** und **Eigentümer entfernen** ändern, wem sie gehören.
 
+## Maßnahmen verfolgen
+
+Die Maßnahmen eines Postmortems sind das, was Ihr Team tun wird, damit der Vorfall nicht wieder passiert. Jede ist ein eigener Eintrag am Vorfall, mit einem Eigentümer, einem Fälligkeitsdatum und einem Status, sodass keine davon eine Zeile in der Notiz bleibt, der niemand nachgeht. Die Karte **Maßnahmen** steht unter der Karte **Postmortem** auf der Seite **Postmortem** des Vorfalls.
+
+- Um eine Maßnahme hinzuzufügen, geben Sie sie in die Zeile unter der Liste ein und klicken Sie auf **Maßnahme hinzufügen**.
+- Um einer Maßnahme einen Eigentümer zu geben, wählen Sie in ihrem Menü **⋯** die Option **Mir zuweisen** oder **Jemand anderem zuweisen**.
+- Um einer Maßnahme ein Fälligkeitsdatum zu geben, wählen Sie in ihrem Menü **⋯** die Option **Maßnahme bearbeiten** und legen Sie ihr **Fälligkeitsdatum** fest. Eine offene Maßnahme, deren Fälligkeitsdatum verstrichen ist, zeigt in Rot an, dass sie überfällig ist.
+- Um eine Maßnahme zu schließen, haken Sie sie ab, sobald sie erledigt ist. **Als „Wird nicht erledigt“ markieren** in ihrem Menü **⋯** schließt sie, wenn das Team beschließt, sie nicht umzusetzen, und **Wieder öffnen** öffnet sie erneut. Jede zeigt, wer sie wann geschlossen hat.
+
+Die Karte zeigt, wie viele erledigt sind, ohne die als **Wird nicht erledigt** markierten mitzuzählen. Das Hinzufügen, Schließen und Übergeben einer Maßnahme wird im Feed des Vorfalls festgehalten.
+
+### Die Maßnahmen aus Ihrer Notiz verfolgen
+
+Der Entwurf von OneUptime AI und jede Postmortem-Vorlage enden mit einem Abschnitt für Maßnahmen: einer Checkliste oder einer Tabelle mit den Spalten `Owner` und `Due Date`. Hat die Notiz einen solchen Abschnitt, nennt die Karte die Punkte, die am Vorfall noch nicht verfolgt werden, mit einer Schaltfläche, die sie alle übernimmt. Jeder Punkt wird zu einer Maßnahme:
+
+- ein abgehaktes Kästchen wird als erledigt übernommen;
+- ein Fälligkeitsdatum, das die Notiz als Datum schreibt, etwa 2026-11-20, wird zu ihrem Fälligkeitsdatum, in Ihrer Zeitzone;
+- ein Punkt, der seinem Titel nach schon verfolgt wird, bleibt außen vor, sodass erneutes Übernehmen nichts hinzufügt.
+
+Die Überschrift des Abschnitts kann `Action Items`, `Follow-ups`, `Next Steps` oder `How We Prevent It` lauten, oder dieselben Wörter in einer anderen Sprache des Dashboards.
+
+### Eine Maßnahme in einen Pull Request, einen Test oder einen Monitor verwandeln
+
+Jede offene Maßnahme kann über ihr Menü **⋯** zu dem werden, was sie verlangt:
+
+| Aktion | Was passiert |
+| --- | --- |
+| **Pull Request mit KI öffnen** | OneUptime AI nimmt die Änderung in einem Repository Ihrer Wahl vor und öffnet einen Pull Request zur Prüfung. Der Vorfall und sein Postmortem gehen mit der Anfrage mit. |
+| **Test mit KI schreiben** | OneUptime AI schreibt einen Test, der den Vorfall erkannt hätte, im eigenen Test-Framework des Repositorys, und öffnet damit einen Pull Request. |
+| **Monitor erstellen** | **Monitor erstellen** öffnet sich mit dem Namen der Maßnahme. Sobald der Monitor erstellt ist, verweist die Maßnahme auf ihn und ist erledigt. |
+
+Die Maßnahme zeigt dann, was aus ihr geworden ist: den Stand ihrer Aufgabe, etwa **Aufgabe läuft** oder **Pull Request offen**, verlinkt mit der Aufgabe in [Code](/docs/ai/ai-agent), und ihren Pull Request; oder den Monitor. Wird der Pull Request gemergt, ist die Maßnahme von selbst erledigt, und der Feed des Vorfalls vermerkt das.
+
+Die beiden KI-Aktionen erfordern, dass KI für das Projekt eingeschaltet ist, und ein Repository, in dem OneUptime AI arbeiten kann. Ist keines verbunden, bietet das Menü stattdessen **Repository verbinden** an. Eine Anfrage erfordert dasselbe wie eine Anfrage in Code, dazu die Berechtigung, die Maßnahme zu bearbeiten.
+
+Bei einem privaten Vorfall lesen die Aufgabe und ihren Pull Request nur die, die den Vorfall lesen dürfen. Die Anfrage nennt den Vorfall nur mit seiner Nummer und bittet OneUptime AI, ihn aus dem Pull Request herauszuhalten, den jeder mit Zugriff auf das Repository liest.
+
+### Alle Maßnahmen sehen
+
+**Vorfälle → Maßnahmen** listet die Maßnahmen aller Postmortems im ganzen Projekt auf, die am frühesten fälligen zuerst, jeweils mit Vorfall, Eigentümer, Fälligkeitsdatum und Status. Filtern Sie die Liste nach **Status**, **Eigentümer** und **Fälligkeitsdatum**; **Anzeigen** in einer Zeile öffnet die Seite **Postmortem** des Vorfalls.
+
+Maßnahmen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Sie hinzuzufügen, zu ändern und zu löschen erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Maßnahmen. Die Maßnahmen eines privaten Vorfalls sind wie der Vorfall selbst nur für seine Eigentümer-Benutzer, die Mitglieder seiner Eigentümer-Teams, Projektadministratoren und Projektinhaber sichtbar.
+
 ## Postmortems von Episoden
 
 Eine Vorfallepisode hat ebenfalls eine Seite **Postmortem**, unter **Untersuchung**: eine Aufarbeitung für jeden Vorfall der Episode. Klicken Sie auf **Postmortem bearbeiten**, um sie zu schreiben. **Vorlage anwenden** und **Mit KI generieren** funktionieren wie bei einem Vorfall, und die KI liest die Episode und ihre zugehörigen Vorfälle.
 
-Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Project Owner oder Project Admin oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
+Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
 
-Warnungen und geplante Wartungsereignisse haben kein Postmortem.
+Warnungen und Wartungsereignisse haben kein Postmortem.
 
 ## Über die API
 
@@ -191,6 +235,8 @@ Ein Postmortem ist eine Gruppe von Feldern am Vorfall, gelesen und geschrieben �
 
 `showPostmortemOnStatusPage` als `true` über eine geschriebene `postmortemNote` zu schreiben, veröffentlicht das Postmortem, wie es der Dialog tut. Das verschiebt das Postmortem außerdem nach **Abgeschlossen**, sofern derselbe Schreibvorgang nicht `postmortemStatusId` setzt.
 
+Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-action-item`: jede mit `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` und `status` (`Open`, `Done` oder `WontDo`). Workflows können starten, wenn eine erstellt, geändert oder gelöscht wird.
+
 ## Fehlerbehebung
 
 :::details Vorlage anwenden fehlt auf der Karte
@@ -198,7 +244,7 @@ Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht le
 :::
 
 :::details Mit KI generieren meldet, dass KI aus ist oder Ihnen die Berechtigung fehlt
-Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Project Owner oder Project Admin oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident, auch für jemanden, der das Postmortem bearbeiten kann.
+Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident, auch für jemanden, der das Postmortem bearbeiten kann.
 :::
 
 :::details Das Postmortem steht nicht auf der Statusseite

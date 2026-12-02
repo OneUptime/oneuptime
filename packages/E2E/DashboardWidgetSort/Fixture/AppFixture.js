@@ -11,12 +11,22 @@
  * for the tab (sessionStorage), so Save Changes followed by a reload opens
  * what was saved. Steered by the query string, read before the app starts:
  *
- *   - lang=de       the Dashboard's German words
+ *   - lang=de       the Dashboard's German words; lang=fa its Persian, read
+ *                   right to left
  *   - theme=dark    (read by server.js) the dark theme
  *   - board=narrow  the second dashboard: a narrow metric table and the
  *                   security events list (Boards.js buildNarrowConfig)
  *   - titles=long   the first incident's title a long sentence, as an
  *                   incident's often is (Boards.js incidents)
+ *   - view=honeycomb  the monitor list drawn as a honeycomb (#6966)
+ *   - board=preview the third dashboard: a monitor list as a table and as a
+ *                   honeycomb, and a Text widget with a Markdown link, for
+ *                   a widget's Live Preview (Boards.js buildPreviewConfig)
+ *
+ * The side menu's other pages (Overview, Settings...) and the breadcrumbs'
+ * addresses open a stand-in that says only where it is (fixture-elsewhere),
+ * so leaving the board - and its question while it has unsaved changes
+ * (#7173) - is the product's.
  *
  * Everything the page asks for is recorded on window.__dashboardWidgetSortFixture:
  * every list read with its sort, phase and limit (lists), every trace table
@@ -53,8 +63,10 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import UserUtil from "Common/UI/Utils/User";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import {
   DASHBOARD_ID,
   METRIC_TYPES,
@@ -62,6 +74,7 @@ import {
   REQUESTS_BY_SERVICE,
   buildConfig,
   buildNarrowConfig,
+  buildPreviewConfig,
   describePhase,
   incidents,
   monitors,
@@ -75,12 +88,24 @@ const USER_ID = "40000000-0000-4000-8000-0000000000e4";
 const SERVER_KEY = "dashboard-widget-sort-fixture-server";
 
 const params = new URLSearchParams(window.location.search);
-const language = params.get("lang") === "de" ? "de" : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 // ?board=narrow: the second dashboard (Boards.js buildNarrowConfig).
 const isNarrowBoard = params.get("board") === "narrow";
+// ?board=preview: the third dashboard (Boards.js buildPreviewConfig).
+const isPreviewBoard = params.get("board") === "preview";
 // ?titles=long: an incident's title a long sentence (Boards.js incidents).
 const hasLongTitles = params.get("titles") === "long";
-const BOARD_KEY = isNarrowBoard ? `${SERVER_KEY}-narrow` : SERVER_KEY;
+// ?view=honeycomb: the monitor list drawn as a honeycomb (Boards.js buildConfig).
+const isHoneycomb = params.get("view") === "honeycomb";
+const BOARD_KEY = isNarrowBoard
+  ? `${SERVER_KEY}-narrow`
+  : isPreviewBoard
+    ? `${SERVER_KEY}-preview`
+    : isHoneycomb
+      ? `${SERVER_KEY}-honeycomb`
+      : SERVER_KEY;
 
 // The fixture's clock: rows are minutes and hours before it.
 const NOW = Date.now();
@@ -112,7 +137,11 @@ function storedConfig() {
     // Nothing kept: the dashboard as created.
   }
 
-  return isNarrowBoard ? buildNarrowConfig() : buildConfig();
+  if (isPreviewBoard) {
+    return buildPreviewConfig();
+  }
+
+  return isNarrowBoard ? buildNarrowConfig() : buildConfig({ isHoneycomb });
 }
 
 function storeConfig(config) {
@@ -398,13 +427,30 @@ API.get = async (options) => {
 
 // ---- the Dashboard's words --------------------------------------------------
 
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -412,6 +458,8 @@ await i18next.use(initReactI18next).init({
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
 document.documentElement.lang = language;
+// Persian reads right to left, as the Dashboard sets it (Common/UI/Utils/PageLanguage).
+document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 
 // ---- the page ------------------------------------------------------------------
 
@@ -442,18 +490,53 @@ function Page() {
 }
 
 /*
+ * Where the side menu and the breadcrumbs lead besides the board: a page
+ * that says only which address it is at - one of the dashboard's other
+ * pages inside the view layout, or a page of its own (the dashboards list).
+ * Leaving a board that has unsaved changes asks first (#7173).
+ */
+function ElsewherePage() {
+  const location = useLocation();
+
+  return (
+    <p data-testid="fixture-elsewhere" className="p-6 text-sm text-gray-700">
+      {location.pathname}
+    </p>
+  );
+}
+
+function ElsewhereShell() {
+  Navigation.setNavigateHook(useNavigate());
+  Navigation.setLocation(useLocation());
+  Navigation.setParams(useParams());
+
+  return (
+    <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-8">
+      <ElsewherePage />
+    </main>
+  );
+}
+
+/*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
- * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
+ * at once, not in a React transition (Tests/Ops/E2EFixtureRouters). The
+ * toasts' region beside the router, as there: Save Changes in the leave
+ * question says "Changes saved" where the reader arrives (#7402).
  */
 createRoot(document.getElementById("root")).render(
-  <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/dashboards/:id"
-        element={<LayoutShell />}
-      >
-        <PageRoute index element={<Page />} />
-      </PageRoute>
-    </Routes>
-  </BrowserRouter>,
+  <>
+    <BrowserRouter useTransitions={false}>
+      <Routes>
+        <PageRoute
+          path="/dashboard/:projectId/dashboards/:id"
+          element={<LayoutShell />}
+        >
+          <PageRoute index element={<Page />} />
+          <PageRoute path="*" element={<ElsewherePage />} />
+        </PageRoute>
+        <PageRoute path="*" element={<ElsewhereShell />} />
+      </Routes>
+    </BrowserRouter>
+    <ToastRegion />
+  </>,
 );

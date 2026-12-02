@@ -7,8 +7,9 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import StateChangeCauseModal, {
+  useWordStateChangeCause,
+} from "../../../Components/StateTimeline/StateChangeCause";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
@@ -20,7 +21,11 @@ import StatusTimelineViewSwitch, {
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import SimpleLogViewer from "Common/UI/Components/SimpleLogViewer/SimpleLogViewer";
+import TrimmedLogNote from "Common/UI/Components/SimpleLogViewer/TrimmedLogNote";
+import StoredCheckEvidence from "Common/Utils/Monitor/StoredCheckEvidence";
 import {
   getStateTimelineDurationColumn,
   getStateTimelineEndsAtColumn,
@@ -112,9 +117,16 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
     });
   const [showViewLogsModal, setShowViewLogsModal] = useState<boolean>(false);
   const [logs, setLogs] = useState<string>("");
+  // The check the row kept was cut to its size limit (StoredCheckEvidence).
+  const [isLogTrimmed, setIsLogTrimmed] = useState<boolean>(false);
 
-  const [showRootCause, setShowRootCause] = useState<boolean>(false);
-  const [rootCause, setRootCause] = useState<string>("");
+  // The change View Cause shows: its root cause and the check it kept.
+  const [shownCause, setShownCause] = useState<{
+    rootCause: string;
+    changeLog: unknown;
+  } | null>(null);
+  const wordCause: (data: { cause: string; log: unknown }) => string =
+    useWordStateChangeCause();
 
   const onBeforeCreate: (
     item: AlertStateTimeline,
@@ -173,6 +185,8 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
         onFetchSuccess={stateRowDelete.onFetchSuccess}
         causeColumn="rootCause"
         noCauseText={NO_ROOT_CAUSE_TEXT}
+        // In the reader's language, as the table's View Cause (#9752).
+        wordCause={wordCause}
         logColumn="stateChangeLog"
         logsDescription={LOGS_DESCRIPTION}
         logViewerTitle="Alert State Log"
@@ -221,13 +235,12 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
               item: AlertStateTimeline,
               onCompleteAction: VoidFunction,
             ) => {
-              setRootCause(
-                item["rootCause"]
+              setShownCause({
+                rootCause: item["rootCause"]
                   ? item["rootCause"].toString()
-                  : translator.translateText(NO_ROOT_CAUSE_TEXT) ||
-                      NO_ROOT_CAUSE_TEXT,
-              );
-              setShowRootCause(true);
+                  : "",
+                changeLog: item["stateChangeLog"],
+              });
 
               onCompleteAction();
             },
@@ -244,6 +257,9 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
                 item["stateChangeLog"]
                   ? JSON.stringify(item["stateChangeLog"], null, 2)
                   : translator.translateText(NO_LOGS_TEXT) || NO_LOGS_TEXT,
+              );
+              setIsLogTrimmed(
+                StoredCheckEvidence.isTrimmed(item["stateChangeLog"]),
               );
               setShowViewLogsModal(true);
 
@@ -317,6 +333,10 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
                 <Pill
                   color={item["alertState"]["color"] as Color}
                   text={item["alertState"]["name"] as string}
+                  isUserContent={isRecordNameAsWritten(
+                    StateListType.AlertState,
+                    item["alertState"]["name"] as string,
+                  )}
                 />
               );
             },
@@ -344,6 +364,7 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
           submitButtonText={"Close"}
           submitButtonStyleType={ButtonStyleType.NORMAL}
         >
+          <TrimmedLogNote isTrimmed={isLogTrimmed} />
           <SimpleLogViewer title="Alert State Log" height="500px">
             {logs}
           </SimpleLogViewer>
@@ -352,20 +373,14 @@ const AlertViewStateTimeline: FunctionComponent<PageComponentProps> = (
         <></>
       )}
 
-      {showRootCause ? (
-        <ConfirmModal
-          title={"Root Cause"}
-          description={
-            <div>
-              <MarkdownViewer text={rootCause} />
-            </div>
-          }
-          isLoading={false}
-          onSubmit={() => {
-            setShowRootCause(false);
+      {shownCause ? (
+        <StateChangeCauseModal
+          rootCause={shownCause.rootCause}
+          changeLog={shownCause.changeLog}
+          noCauseText={NO_ROOT_CAUSE_TEXT}
+          onClose={() => {
+            setShownCause(null);
           }}
-          submitButtonText={"Close"}
-          submitButtonType={ButtonStyleType.NORMAL}
         />
       ) : (
         <></>

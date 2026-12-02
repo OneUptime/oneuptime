@@ -36,6 +36,7 @@ import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/Datab
 import EmailTemplateType from "../../../../Types/Email/EmailTemplateType";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
+import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationSettingEventType from "../../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission from "../../../../Types/Permission";
@@ -633,14 +634,22 @@ describe("who is told that a case reached their priority", () => {
     expect(feedItems[0]!["feedInfoInMarkdown"]).toBe(
       "🔔 Notified 2 people of this new **Critical** case.",
     );
+    // Each by name alone: the feed is read through the API (#10681).
     expect(feedItems[0]!["moreInformationInMarkdown"]).toBe(
-      "- Owner (owner@example.com)\n- Analyst (analyst@example.com)",
+      "- Owner\n- Analyst",
     );
 
     expect(channelPosts).toHaveLength(1);
     expect(
       (channelPosts[0]!["notificationFor"] as JSONObject)["securityCaseId"],
     ).toEqual(CASE_ID);
+    /*
+     * Posted as the notice it is, so a rule that chose its notices posts it
+     * only when it ticked New and raised cases (#7936).
+     */
+    expect(
+      (channelPosts[0]!["workspaceNotification"] as JSONObject)["updateKinds"],
+    ).toEqual([NotificationRuleUpdateKind.PriorityReached]);
     expect(String(channelPosts[0]!["feedInfoInMarkdown"])).toContain(
       "🛡️ **New Critical security case**",
     );
@@ -891,8 +900,11 @@ describe("who is told that a case is assigned", () => {
     });
 
     expect(sent).toEqual([]);
-    // The channels hear of it all the same.
+    // The channels hear of it all the same, as an assignment (#7936).
     expect(channelPosts).toHaveLength(1);
+    expect(
+      (channelPosts[0]!["workspaceNotification"] as JSONObject)["updateKinds"],
+    ).toEqual([NotificationRuleUpdateKind.Assigned]);
   });
 });
 
@@ -958,6 +970,12 @@ describe("who is asked to approve a playbook step", () => {
     expect(feedItems[0]!["feedInfoInMarkdown"]).toBe(
       "🔔 Asked 2 people to approve step 2 (Contain the host in CrowdStrike) of playbook **Contain compromised host**.",
     );
+
+    // Posted as an approval asked for (#7936).
+    expect(channelPosts).toHaveLength(1);
+    expect(
+      (channelPosts[0]!["workspaceNotification"] as JSONObject)["updateKinds"],
+    ).toEqual([NotificationRuleUpdateKind.ApprovalRequested]);
   });
 
   test("the approver is told which hosts the step would contain, and not the ones it leaves alone", async () => {
@@ -1314,6 +1332,10 @@ describe("what the messages say", () => {
     expect(describeStep(4, undefined)).toBe("step 4");
     expect(describeRunTrigger(SecurityPlaybookTrigger.DetectionAdded)).toBe(
       "Automatically, for a new detection",
+    );
+    // An automatic response policy's run is not one somebody started by hand.
+    expect(describeRunTrigger(SecurityPlaybookTrigger.AutomaticResponse)).toBe(
+      "Automatically, by an automatic response policy",
     );
     expect(describeRunTrigger(SecurityPlaybookTrigger.Manual)).toBe("By hand");
   });

@@ -1,21 +1,22 @@
 # Cosa crea un invio
 
-Ogni invio tramite un modulo crea un record nel tuo progetto: un **incidente** o un **evento di manutenzione programmata**. La pagina **All'invio** di un modulo mostra quale, e come viene compilato ogni campo del nuovo record — da una risposta, da un valore predefinito, da un'impostazione che si applica sempre, o dal modello di incidente. **Modifica impostazioni** cambia i valori predefiniti e ciò che si applica sempre.
+Ogni invio tramite un modulo crea un record nel tuo progetto: un **incidente**, un **avviso** o un **evento di manutenzione**. La pagina **All'invio** di un modulo mostra quale, e come viene compilato ogni campo del nuovo record — da una risposta, da un valore predefinito, da un'impostazione che si applica sempre, o dal modello di incidente. **Modifica impostazioni** cambia i valori predefiniti e ciò che si applica sempre.
 
 :::cards
 - [Come un invio diventa un incidente](#come-un-invio-diventa-un-incidente): Ogni campo del nuovo incidente, e da dove viene il suo valore.
-- [Come un invio diventa un evento di manutenzione programmata](#come-un-invio-diventa-un-evento-di-manutenzione-programmata): Lo stesso, per una richiesta di manutenzione.
+- [Come un invio diventa un avviso](#come-un-invio-diventa-un-avviso): Lo stesso, per un avvertimento o qualcosa da controllare.
+- [Come un invio diventa un evento di manutenzione](#come-un-invio-diventa-un-evento-di-manutenzione): Lo stesso, per una richiesta di manutenzione.
 - [Le impostazioni All'invio](#le-impostazioni-allinvio): Valori predefiniti, ciò che viene sempre allegato, proprietari e pubblicazione.
 - [La nota privata](#la-nota-privata): Chi l'ha inviato, e le risposte che nessun campo contiene.
 :::
 
 ## Cosa succede all'invio
 
-```mermaid title="Da un invio a un incidente o a un evento di manutenzione"
+```mermaid title="Da un invio a un incidente, a un avviso o a un evento di manutenzione"
 flowchart TB
     submit["Invia"] --> checks["Protezioni e<br/>controllo delle risposte"]
     checks --> fields["Ogni campo: la risposta,<br/>altrimenti le impostazioni All'invio,<br/>altrimenti il modello di incidente"]
-    fields --> record["L'incidente o<br/>l'evento di manutenzione"]
+    fields --> record["L'incidente, l'avviso o<br/>l'evento di manutenzione"]
     record --> note["Una nota privata: chi l'ha inviato,<br/>e le altre risposte"]
     record --> runs["Vengono eseguite regole, policy<br/>di reperibilità e flussi di lavoro"]
 ```
@@ -27,13 +28,14 @@ Un invio che non supera un controllo non crea nulla. Vedi [Cosa protegge un modu
 La scheda **Cosa crea ogni invio** contiene la scelta che hai fatto quando hai creato il modulo:
 
 - **Incidente** — ogni invio dichiara un incidente, così il tuo team di reperibilità viene avvisato subito. Usalo per le segnalazioni di problemi.
+- **Avviso** — ogni invio crea un avviso, così i suoi proprietari vengono informati senza dichiarare un incidente. Usalo per gli avvertimenti e le cose da controllare.
 - **Manutenzione programmata** — ogni invio programma un evento di manutenzione. Usalo per le richieste di modifica e di manutenzione.
 
-Scegliere l'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
+Ogni opzione viene offerta solo a chi può creare quel tipo di elemento: vedi [Autorizzazioni](/docs/forms/index#autorizzazioni). Scegliere un'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
 
-- Il titolo, la descrizione, i monitor e le etichette restano collegati: entrambi i tipi di record li hanno.
-- Ogni altra domanda collegata — una gravità, una scelta di pagina di stato, un campo personalizzato del tipo precedente — diventa una domanda propria del modulo, con lo stesso testo, la cui risposta viene elencata nella nota privata.
-- Le impostazioni All'invio ripartono da zero, perché le impostazioni di un incidente e quelle di un evento sono diverse.
+- Il titolo, la descrizione e le etichette restano collegati: ogni tipo di record li ha. Tra un incidente e un evento di manutenzione restano collegati anche i monitor. Un avviso ha le sue gravità e un solo monitor, quindi una domanda sulla gravità o sui monitor non mantiene il suo collegamento passando a un avviso o da un avviso.
+- Ogni altra domanda collegata — una gravità, una scelta di monitor o di pagina di stato, un campo personalizzato del tipo precedente — diventa una domanda propria del modulo, con lo stesso testo, la cui risposta viene elencata nella nota privata.
+- Le impostazioni All'invio ripartono da zero, perché ogni tipo di record ha le sue impostazioni.
 - Un modulo che ora crea eventi di manutenzione chiede quando la manutenzione inizia e finisce.
 
 Le domande vengono salvate subito, insieme alla modifica. Controllale nella pagina **Costruisci**.
@@ -50,7 +52,7 @@ La scheda elenca ogni campo del nuovo incidente e da dove viene il suo valore:
 | **Monitor** | I monitor scelti dal mittente, insieme a quelli che le impostazioni allegano sempre. Senza né gli uni né gli altri, quelli del modello di incidente. |
 | **Etichette** | Le etichette scelte dal mittente, insieme a quelle che le impostazioni aggiungono sempre. Senza né le une né le altre, quelle del modello di incidente. |
 | **Inizio dell'impatto** | La risposta a **Inizio dell'impatto**, quando il modulo la chiede. |
-| **Incidente Modello** | L'impostazione **Incidente Modello** del modulo. Compila tutto ciò che le risposte e le impostazioni lasciano non impostato. |
+| **Modello di incidente** | L'impostazione **Modello di incidente** del modulo. Compila tutto ciò che le risposte e le impostazioni lasciano non impostato. |
 | **Policy di reperibilità** | Le policy indicate dalle impostazioni, eseguite per ogni incidente che il modulo dichiara. Senza alcuna, quelle del modello di incidente. |
 | **Proprietari** | Le persone e i team indicati dalle impostazioni, insieme ai proprietari del modello. Vengono avvisati di ogni incidente. |
 | **Campi personalizzati** | La risposta di ogni domanda di campo personalizzato — a meno che il campo copi il suo valore da un campo personalizzato del monitor e i monitor dell'incidente ne abbiano uno; il modello compila il resto. |
@@ -62,7 +64,7 @@ La scheda elenca ogni campo del nuovo incidente e da dove viene il suo valore:
 
 ### Il modello di incidente
 
-Scegli un **Incidente Modello** nelle impostazioni e ogni incidente che il modulo dichiara viene dichiarato a partire da esso, nel modo in cui il server applica un modello ovunque — vedi [Come viene applicato un modello](/docs/incidents/settings#come-viene-applicato-un-modello). Le risposte e le impostazioni del modulo vengono prima, e il modello compila tutto il resto: lo stato iniziale, la descrizione, la gravità, le risorse interessate, le policy di reperibilità, i proprietari, le etichette, i valori dei campi personalizzati e un cambio di stato del monitor.
+Scegli un **Modello di incidente** nelle impostazioni e ogni incidente che il modulo dichiara viene dichiarato a partire da esso, nel modo in cui il server applica un modello ovunque — vedi [Come viene applicato un modello](/docs/incidents/settings#come-viene-applicato-un-modello). Le risposte e le impostazioni del modulo vengono prima, e il modello compila tutto il resto: lo stato iniziale, la descrizione, la gravità, le risorse interessate, le policy di reperibilità, i proprietari, le etichette, i valori dei campi personalizzati e un cambio di stato del monitor.
 
 > [!WARNING]
 > **Attenzione ai monitor.** Dichiarare un incidente su un monitor tramite un modulo influisce sul monitor esattamente come dichiararlo a mano: il monitoraggio attivo del monitor si mette in pausa finché l'incidente non viene risolto, e il **Cambia lo stato del monitor in** di un modello cambia subito lo stato del monitor — su ogni pagina di stato che elenca il monitor, anche mentre l'incidente stesso è nascosto. Con un modulo, chiunque abbia il link può farlo. Allega monitor tramite un modulo solo quando ogni invio deve metterli in pausa.
@@ -73,10 +75,10 @@ Un incidente dichiarato tramite un modulo è un incidente normale, con alcune im
 
 - **Nascosto dalle pagine di stato.** **Visibile sulla pagina di stato** è disattivato, e così **Notifica gli iscritti alla pagina di stato**. Finché un responder non lo pubblica, nulla dell'incidente raggiunge una pagina di stato o un iscritto — a parte il cambio di stato del monitor di un modello, descritto sopra.
 - **Dichiarato da nessuno.** Il mittente non è un utente di OneUptime, quindi nessun utente risulta come chi ha dichiarato l'incidente.
-- **I suoi proprietari vengono avvisati.** I proprietari indicati dalle impostazioni e dal modello vengono aggiunti non appena esistono i canali Slack e Microsoft Teams dell'incidente, e ricevono la notifica — la notifica **Incidente creato** dell'incidente aspetta che siano i suoi proprietari, così arriva a loro invece che ai proprietari del progetto.
+- **I suoi proprietari vengono avvisati.** I proprietari indicati dalle impostazioni e dal modello vengono aggiunti prima che siano creati i canali Slack e Microsoft Teams dell'incidente, così le tue regole di notifica li vedono, e ricevono la notifica — la notifica **Incidente creato** dell'incidente aspetta che siano i suoi proprietari, così arriva a loro invece che ai Proprietari del progetto.
 - **Una nota privata registra l'invio** — vedi [La nota privata](#la-nota-privata).
 
-Tutto ciò che viene eseguito per un nuovo incidente viene eseguito anche per questi: le regole di privacy, di proprietari, di etichette, di reperibilità e di runbook, le policy di reperibilità e i flussi di lavoro **On Create Incident**. Le regole di reperibilità corrispondono agli incidenti di un modulo come a qualsiasi altro — anche sul loro titolo e sulla loro descrizione, scritti dal mittente.
+Tutto ciò che viene eseguito per un nuovo incidente viene eseguito anche per questi: le regole di privacy, di proprietari, di etichette, di reperibilità e di runbook, le policy di reperibilità e i flussi di lavoro **Alla creazione: Incidente**. Le regole di reperibilità corrispondono agli incidenti di un modulo come a qualsiasi altro — anche sul loro titolo e sulla loro descrizione, scritti dal mittente.
 
 :::steps
 #### Leggi cosa ha scritto il mittente
@@ -92,7 +94,37 @@ Attiva **Visibile sulla pagina di stato** dalla pagina **Impostazioni** dell'inc
 Poiché l'incidente è stato dichiarato con **Notifica gli iscritti alla pagina di stato** disattivato, pubblicarlo non invia la notifica «incidente creato». Per avvisare gli iscritti, pubblica una nota pubblica con **Notifica gli iscritti alla pagina di stato** spuntato — vedi [Pubblicare una nota pubblica](/docs/incidents/notes-owners-and-feed#pubblicare-una-nota-pubblica).
 :::
 
-## Come un invio diventa un evento di manutenzione programmata
+## Come un invio diventa un avviso
+
+| Campo | Viene da |
+| --- | --- |
+| **Titolo** | La risposta alla domanda **Titolo**. Quando il modulo non la chiede, o resta vuota: il **Titolo predefinito**, altrimenti il nome del modulo. |
+| **Descrizione** | La risposta alla domanda **Descrizione**. |
+| **Gravità** | La scelta del mittente, quando il modulo la chiede. Altrimenti l'impostazione **Gravità** del modulo. |
+| **Monitor** | Il monitor scelto dal mittente, quando il modulo lo chiede. Altrimenti l'impostazione **Monitor** del modulo. Un avviso riguarda un solo monitor. |
+| **Etichette** | Le etichette scelte dal mittente, insieme a quelle che le impostazioni aggiungono sempre. |
+| **Inizio dell'impatto** | La risposta a **Inizio dell'impatto**, quando il modulo la chiede. |
+| **Stato iniziale** | L'impostazione **Stato iniziale** del modulo, altrimenti lo stato iniziale abituale, in cui parte ogni nuovo avviso. Uno stato successivo, come **Riconosciuto**, non chiama nessuno. |
+| **Policy di reperibilità** | Le policy indicate dalle impostazioni, eseguite per ogni avviso che il modulo crea. |
+| **Proprietari** | Le persone e i team indicati dalle impostazioni. Sono proprietari di ogni avviso che il modulo crea, e ne vengono informati. |
+| **Campi personalizzati** | La risposta di ogni domanda di campo personalizzato — a meno che il campo copi il suo valore da un campo personalizzato del monitor e il monitor dell'avviso ne abbia uno. |
+| **Altre risposte** | Elencate in una nota privata sull'avviso, con chi l'ha inviato. |
+
+> [!IMPORTANT]
+> **Senza gravità, niente avviso.** Un avviso ha bisogno di una gravità. Quando il modulo non ne chiede una e le sue impostazioni non ne indicano nessuna — o quella indicata è stata eliminata —, la riga **Gravità** ti avvisa, e ogni invio viene rifiutato con "Questo modulo non può creare un avviso perché non ha una gravità. Avvisa il team che lo ha condiviso." Scegli una gravità in **Modifica impostazioni**.
+
+### Com'è l'avviso
+
+Un avviso creato tramite un modulo è un avviso normale, creato allo stesso modo di uno creato a mano con **Crea avviso**:
+
+- **I suoi proprietari vengono informati, una volta.** I proprietari indicati dalle impostazioni vengono aggiunti prima che siano creati i canali Slack e Microsoft Teams dell'avviso, così le tue regole di notifica li vedono, e la notifica **Avviso creato** dell'avviso aspetta che siano i suoi proprietari, così arriva a loro invece che ai Proprietari del progetto — ed è l'unico messaggio che ne ricevono.
+- **Parte da dove dici tu.** Nello stato iniziale abituale, a meno che l'impostazione **Stato iniziale** non ne indichi uno successivo. Un avviso che parte riconosciuto o risolto non chiama nessuno: un modulo per segnalazioni che richiedono solo un'occhiata può impostarlo così.
+- **Creato da nessuno, e non privato.** Il mittente non è un utente di OneUptime, quindi nessun utente risulta come chi l'ha creato. Una regola di privacy può comunque renderlo privato.
+- **Una nota privata registra l'invio** — vedi [La nota privata](#la-nota-privata).
+
+Tutto ciò che viene eseguito per un nuovo avviso viene eseguito anche per questi: le regole di privacy, di proprietari, di etichette, di reperibilità, di raggruppamento, di runbook e degli incidenti, le policy di reperibilità e i flussi di lavoro **Alla creazione: Avviso**. Una regola degli incidenti per gli avvisi che vi corrisponde ne dichiara un incidente, come da qualsiasi avviso. Gli avvisi non compaiono mai sulle pagine di stato.
+
+## Come un invio diventa un evento di manutenzione
 
 | Campo | Viene da |
 | --- | --- |
@@ -116,14 +148,14 @@ Un invio è la richiesta di qualcuno, e una richiesta viene esaminata prima di e
 
 **Modifica impostazioni** apre le impostazioni a passaggi: **Avanti** va avanti, e **Salva modifiche** è nell'ultimo passaggio. Ogni passaggio è già compilato, quindi l'elenco dei passaggi accanto al modulo apre uno qualsiasi di essi, compreso l'ultimo: cambia un'impostazione nel suo passaggio, poi apri l'ultimo passaggio e salva.
 
-| Passaggio | Modulo di incidente | Modulo di manutenzione |
-| --- | --- | --- |
-| **Valori predefiniti** | **Titolo predefinito**, **Gravità**, **Incidente Modello** | **Titolo predefinito** |
-| **Associa sempre** | **Monitor**, **Etichette**, **Policy di reperibilità** | **Monitor**, **Pagine di stato**, **Etichette** |
-| **Proprietari** | **Proprietari** | **Proprietari** |
-| **Pubblicazione** | — | **Mostra nelle pagine di stato**, **Notifica agli iscritti** |
+| Passaggio | Modulo di incidente | Modulo di avviso | Modulo di manutenzione |
+| --- | --- | --- | --- |
+| **Valori predefiniti** | **Titolo predefinito**, **Gravità**, **Modello di incidente** | **Titolo predefinito**, **Gravità**, **Stato iniziale**, **Monitor** | **Titolo predefinito** |
+| **Associa sempre** | **Monitor**, **Etichette**, **Policy di reperibilità** | **Etichette**, **Policy di reperibilità** | **Monitor**, **Pagine di stato**, **Etichette** |
+| **Proprietari** | **Proprietari** | **Proprietari** | **Proprietari** |
+| **Pubblicazione** | — | — | **Mostra nelle pagine di stato**, **Notifica agli iscritti** |
 
-**Proprietari** è un unico selettore per persone e team: **Aggiungi proprietario** apre un unico elenco di ricerca di entrambi, e ogni scelta appare come un chip che puoi rimuovere. Tutto ciò che le impostazioni indicano deve appartenere al progetto del modulo, e i proprietari devono esserne membri. Un record eliminato dopo essere stato scelto viene saltato quando viene creato un invio, e il resto si applica comunque.
+**Proprietari** è un unico selettore per persone e team: **Aggiungi proprietario** apre un unico elenco di ricerca di entrambi, e ogni scelta appare come un chip che puoi rimuovere. Tutto ciò che le impostazioni indicano deve appartenere al progetto del modulo, e i proprietari devono esserne membri. Un record eliminato dopo essere stato scelto viene saltato quando viene creato un invio, e il resto si applica comunque. In un modulo di avvisi, **Modifica impostazioni** è bloccato per chi non può creare avvisi.
 
 ## La nota privata
 
@@ -169,5 +201,6 @@ Una domanda di file tiene nel browser i file che sceglie chi compila e li invia 
 - [Creare un modulo](/docs/forms/building): Le domande che alimentano questi campi, le domande nascoste e i modelli.
 - [Impostazioni e automazione degli incidenti](/docs/incidents/settings): Modelli degli incidenti e campi personalizzati.
 - [Note, proprietari e feed degli incidenti](/docs/incidents/notes-owners-and-feed): Note private, note pubbliche e proprietari.
+- [Seguire un invio](/docs/forms/follow-ups): Chi invia segue la propria richiesta, scrive al tuo team e aggiunge altre persone.
 - [Condivisione e sicurezza](/docs/forms/sharing-and-security): Chi può inviare, e con quale frequenza.
 :::

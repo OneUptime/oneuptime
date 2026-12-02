@@ -40,6 +40,17 @@ jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   };
 });
 
+/*
+ * Where each run's record stands, answered one record at a time by the
+ * per-record reads this suite mocks, as the worker read them before it read
+ * a page's records together (Fixtures/OnCallRecordStatesPerRecord).
+ */
+jest.mock("Common/Server/Utils/OnCall/OnCallRecordStates", () => {
+  return jest
+    .requireActual("../Fixtures/OnCallRecordStatesPerRecord")
+    .onCallRecordStatesReadPerRecord();
+});
+
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
@@ -56,7 +67,7 @@ jest.mock("Common/Server/Services/OnCallDutyPolicyExecutionLogService", () => {
   return {
     __esModule: true,
     default: {
-      findAllBy: jest.fn(),
+      findBy: jest.fn(),
       updateOneById: jest.fn(),
       claimEscalationAdvance: jest.fn(),
       endDirectPageIfItsPagesAreOver: jest.fn(),
@@ -71,6 +82,8 @@ jest.mock(
       __esModule: true,
       default: {
         findOneBy: jest.fn(),
+        // The policy's levels a run moves on through (OnCallRunLevel).
+        findBy: jest.fn(),
         startRuleExecution: jest.fn(),
         startDirectPage: jest.fn(),
       },
@@ -133,7 +146,7 @@ const JOB_NAME: string =
   "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions";
 
 interface ExecutionLogServiceMock {
-  findAllBy: jest.Mock;
+  findBy: jest.Mock;
   updateOneById: jest.Mock;
   claimEscalationAdvance: jest.Mock;
   endDirectPageIfItsPagesAreOver: jest.Mock;
@@ -141,6 +154,7 @@ interface ExecutionLogServiceMock {
 
 interface RuleServiceMock {
   findOneBy: jest.Mock;
+  findBy: jest.Mock;
   startRuleExecution: jest.Mock;
   startDirectPage: jest.Mock;
 }
@@ -180,11 +194,28 @@ function directPage(about: "incident" | "alert"): OnCallDutyPolicyExecutionLog {
   return log;
 }
 
+// The two levels of the policy a policy's run here runs.
+const FIRST_RULE_ID: ObjectID = ObjectID.generate();
+const SECOND_RULE_ID: ObjectID = ObjectID.generate();
+
+function levels(): Array<OnCallDutyPolicyEscalationRule> {
+  return [FIRST_RULE_ID, SECOND_RULE_ID].map(
+    (id: ObjectID, index: number): OnCallDutyPolicyEscalationRule => {
+      const rule: OnCallDutyPolicyEscalationRule =
+        new OnCallDutyPolicyEscalationRule();
+      rule.id = id;
+      rule.order = index + 1;
+      return rule;
+    },
+  );
+}
+
 // A policy's run on its first rule, whose wait is over.
 function policyRun(): OnCallDutyPolicyExecutionLog {
   const log: OnCallDutyPolicyExecutionLog = directPage("incident");
   log.onCallDutyPolicyId = ObjectID.generate();
   log.lastExecutedEscalationRuleOrder = 1;
+  log.lastExecutedEscalationRuleId = FIRST_RULE_ID;
 
   const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
   policy.repeatPolicyIfNoOneAcknowledgesNoOfTimes = 0;
@@ -212,6 +243,9 @@ beforeEach(() => {
   incidentService.isIncidentAcknowledged.mockResolvedValue(false);
   alertService.isAlertAcknowledged.mockResolvedValue(false);
   ruleService.findOneBy.mockResolvedValue(null);
+  ruleService.findBy.mockImplementation(async () => {
+    return levels();
+  });
 });
 
 describe("a direct page that nobody has answered", () => {
@@ -219,7 +253,7 @@ describe("a direct page that nobody has answered", () => {
     "about an %s: it is handed to the service that ends it, with when its paging started",
     async (about: "incident" | "alert") => {
       const log: OnCallDutyPolicyExecutionLog = directPage(about);
-      executionLogService.findAllBy.mockResolvedValue([log]);
+      executionLogService.findBy.mockResolvedValue([log]);
 
       await tick();
 
@@ -236,18 +270,19 @@ describe("a direct page that nobody has answered", () => {
   );
 
   test("no escalation rule is looked for, claimed or started: it has no policy to match one on", async () => {
-    executionLogService.findAllBy.mockResolvedValue([directPage("incident")]);
+    executionLogService.findBy.mockResolvedValue([directPage("incident")]);
 
     await tick();
 
     expect(ruleService.findOneBy).not.toHaveBeenCalled();
+    expect(ruleService.findBy).not.toHaveBeenCalled();
     expect(ruleService.startRuleExecution).not.toHaveBeenCalled();
     expect(ruleService.startDirectPage).not.toHaveBeenCalled();
     expect(executionLogService.claimEscalationAdvance).not.toHaveBeenCalled();
   });
 
   test("the job itself writes nothing to the run: whether it is over is the service's to say", async () => {
-    executionLogService.findAllBy.mockResolvedValue([directPage("incident")]);
+    executionLogService.findBy.mockResolvedValue([directPage("incident")]);
 
     await tick();
 
@@ -258,7 +293,7 @@ describe("a direct page that nobody has answered", () => {
     const log: OnCallDutyPolicyExecutionLog = directPage("incident");
     delete (log as { lastEscalationRuleExecutedAt?: Date })
       .lastEscalationRuleExecutedAt;
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -271,12 +306,12 @@ describe("a direct page that nobody has answered", () => {
   });
 
   test("the run is read with its policy id, which is what tells a direct page apart", async () => {
-    executionLogService.findAllBy.mockResolvedValue([]);
+    executionLogService.findBy.mockResolvedValue([]);
 
     await tick();
 
     const select: Record<string, unknown> = (
-      executionLogService.findAllBy.mock.calls[0]![0] as {
+      executionLogService.findBy.mock.calls[0]![0] as {
         select: Record<string, unknown>;
       }
     ).select;
@@ -290,7 +325,7 @@ describe("a direct page that nobody has answered", () => {
     const failing: OnCallDutyPolicyExecutionLog = directPage("incident");
     const other: OnCallDutyPolicyExecutionLog = directPage("alert");
 
-    executionLogService.findAllBy.mockResolvedValue([failing, other]);
+    executionLogService.findBy.mockResolvedValue([failing, other]);
     executionLogService.endDirectPageIfItsPagesAreOver.mockImplementation(
       async (data: { executionLogId: ObjectID }): Promise<boolean> => {
         if (data.executionLogId.toString() === failing.id!.toString()) {
@@ -312,7 +347,7 @@ describe("a direct page that nobody has answered", () => {
 describe("a direct page whose record somebody is on", () => {
   test("an acknowledged incident ends it, in the words a policy's run is given", async () => {
     const log: OnCallDutyPolicyExecutionLog = directPage("incident");
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
     incidentService.isIncidentAcknowledged.mockResolvedValue(true);
 
     await tick();
@@ -337,7 +372,7 @@ describe("a direct page whose record somebody is on", () => {
 
   test("an acknowledged alert ends it", async () => {
     const log: OnCallDutyPolicyExecutionLog = directPage("alert");
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
     alertService.isAlertAcknowledged.mockResolvedValue(true);
 
     await tick();
@@ -362,7 +397,7 @@ describe("a direct page whose record somebody is on", () => {
 describe("a policy's run on the same tick is still a policy's", () => {
   test("it is never handed to the direct page's ending", async () => {
     const run: OnCallDutyPolicyExecutionLog = policyRun();
-    executionLogService.findAllBy.mockResolvedValue([run]);
+    executionLogService.findBy.mockResolvedValue([run]);
 
     await tick();
 
@@ -373,38 +408,34 @@ describe("a policy's run on the same tick is still a policy's", () => {
 
   test("its next escalation rule is looked up under its own policy, and started", async () => {
     const run: OnCallDutyPolicyExecutionLog = policyRun();
-    const nextRule: OnCallDutyPolicyEscalationRule =
-      new OnCallDutyPolicyEscalationRule();
-    nextRule.id = ObjectID.generate();
 
-    executionLogService.findAllBy.mockResolvedValue([run]);
-    ruleService.findOneBy.mockResolvedValue(nextRule);
+    executionLogService.findBy.mockResolvedValue([run]);
 
     await tick();
 
     expect(executionLogService.claimEscalationAdvance).toHaveBeenCalledTimes(1);
-    expect(ruleService.findOneBy).toHaveBeenCalledTimes(1);
+    // The policy's levels, read under its own policy (OnCallRunLevel).
+    expect(ruleService.findBy).toHaveBeenCalledTimes(1);
 
     const query: Record<string, unknown> = (
-      ruleService.findOneBy.mock.calls[0]![0] as {
+      ruleService.findBy.mock.calls[0]![0] as {
         query: Record<string, unknown>;
       }
     ).query;
 
     expect(query["onCallDutyPolicyId"]).toBe(run.onCallDutyPolicyId);
     expect(query["projectId"]).toBe(run.projectId);
-    expect(query["order"]).toBe(2);
     expect(ruleService.startRuleExecution).toHaveBeenCalledTimes(1);
     expect(
       (ruleService.startRuleExecution.mock.calls[0]![0] as ObjectID).toString(),
-    ).toBe(nextRule.id!.toString());
+    ).toBe(SECOND_RULE_ID.toString());
   });
 
   test("a direct page and a policy's run on one tick each go their own way", async () => {
     const page: OnCallDutyPolicyExecutionLog = directPage("alert");
     const run: OnCallDutyPolicyExecutionLog = policyRun();
 
-    executionLogService.findAllBy.mockResolvedValue([page, run]);
+    executionLogService.findBy.mockResolvedValue([page, run]);
 
     await tick();
 
@@ -419,10 +450,10 @@ describe("a policy's run on the same tick is still a policy's", () => {
     ).toBe(page.id!.toString());
 
     // Only the policy's run looked for a rule, and under its own policy.
-    expect(ruleService.findOneBy).toHaveBeenCalledTimes(1);
+    expect(ruleService.findBy).toHaveBeenCalledTimes(1);
     expect(
       (
-        ruleService.findOneBy.mock.calls[0]![0] as {
+        ruleService.findBy.mock.calls[0]![0] as {
           query: Record<string, unknown>;
         }
       ).query["onCallDutyPolicyId"],

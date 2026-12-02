@@ -24,13 +24,13 @@ flowchart TB
 
 - **Uma pilha em cada região.** O comando implanta uma pilha do CloudFormation em cada região de onde você transmite. O fluxo de métricas e os filtros de assinatura de logs dela passam tudo para dois fluxos do Firehose, e o Firehose entrega ao OneUptime por HTTPS.
 - **A chave de fluxo diz de quem é.** O Firehose envia a chave de fluxo da conexão em cada entrega. A chave identifica a conexão, e portanto o projeto: nada em uma entrega decide onde ela é gravada. O OneUptime guarda só o SHA-256 da chave.
-- **As leituras deixam as métricas transmitidas para o fluxo.** Enquanto um fluxo entrega um namespace de uma região, as leituras da conexão deixam de gravar as métricas desse namespace, então nenhum ponto de dados é contado duas vezes. As leituras continuam encontrando recursos, a integridade e as mudanças deles, e retomam um namespace depois de 15 minutos sem entregas.
+- **As leituras deixam as métricas transmitidas para o fluxo.** Enquanto um fluxo entrega um namespace de uma região, as leituras da conexão deixam de ler e gravar cada métrica principal dele que a pilha do fluxo inclui, então o CloudWatch deixa de cobrar a leitura do que o fluxo envia e nenhum ponto de dados é contado duas vezes. A integridade de um recurso e os blocos no topo da página dele também são avaliados a partir do fluxo: cada valor é calculado com a estatística da leitura sobre cinco minutos do fluxo, então é o valor que uma leitura obteria. Quando o fluxo de uma região passa 10 minutos sem entregar nada, as leituras voltam a ler essas métricas no CloudWatch, e a última leitura da conexão informa isso. Elas continuam gravando as métricas principais que um fluxo deixa para elas, como o tamanho diário de um bucket do S3 e as que uma pilha criada antes delas não inclui. As leituras continuam encontrando recursos, a integridade e as mudanças deles, e retomam um namespace depois de 15 minutos sem entregas.
 - **Nada se perde enquanto o OneUptime não pode aceitar.** O Firehose reenvia um lote recusado por até uma hora e depois o guarda por 30 dias no bucket do S3 da pilha.
 
 ## Antes de começar
 
 - **Uma conta da AWS conectada.** Conecte-a primeiro em **Nuvem → Conectar**: veja [Conectar uma conta de nuvem](/docs/telemetry/cloud-accounts).
-- **Um proprietário ou administrador do projeto.** Só eles podem criar uma chave de fluxo e parar a transmissão.
+- **Um Proprietário do projeto ou um Administrador do projeto.** Só eles podem criar uma chave de fluxo e parar a transmissão.
 - **AWS CloudShell nessa conta**, conectado como alguém que possa criar pilhas do CloudFormation e funções do IAM.
 - **Um endereço HTTPS, em um OneUptime auto-hospedado.** O Firehose só entrega a endereços `https://` na porta 443, com um certificado em que a AWS confie, e o endereço precisa estar acessível a partir da AWS.
 
@@ -46,6 +46,8 @@ Vá em **Nuvem → Conectar** e, na linha da conta da AWS, escolha **Transmitir 
 **Métricas** transmite cada métrica-chave de cada recurso, uma vez por minuto: as métricas que o OneUptime exibe em gráficos e usa para avaliar cada recurso. **Métricas e logs** adiciona o CloudWatch Logs, e **Registros** transmite só o CloudWatch Logs.
 
 Para os logs, informe os **Grupos de logs** um por linha, pelo nome na **Região** ao lado ou pelo ARN na região deles, ou escolha **Todos os grupos de logs da conta, inclusive os novos**. Um comando assina no máximo 50 grupos de logs pelo nome, em no máximo 10 regiões.
+
+A AWS permite uma única assinatura de logs para toda a conta por região e dois filtros de assinatura por grupo de logs. Antes de implantar qualquer coisa, o comando verifica as duas coisas: se outra ferramenta, como um SIEM, já ocupa a assinatura de toda a conta de uma região, ou se um grupo de logs que você informou não existe ou já tem dois filtros de assinatura, ele diz qual e não configura nada.
 
 ### Criar uma chave de fluxo
 
@@ -66,6 +68,7 @@ A caixa pergunta a cada poucos segundos o que chegou. O Firehose entrega poucos 
 | --- | --- |
 | **Todas as métricas, não só as principais** | Transmite todas as métricas que o CloudWatch tem para a conta, inclusive as suas. A AWS cobra cada atualização de métrica que um fluxo envia, então pode custar muitas vezes mais |
 | **Regiões** | De onde transmitir: de início, as regiões em que a conexão encontrou recursos. Se ficar vazio, o comando transmite da própria região do AWS CloudShell. No máximo 30 |
+| **Todas as contas da organização** | Para uma conexão que lê uma AWS Organization: o comando, executado na conta de gerenciamento, também cria as mesmas pilhas em cada conta-membro por meio de um StackSet, e nas contas que entrarem depois. Todos os grupos de logs ou nenhum: grupos nomeados são de uma única conta |
 | **Configurar de outra forma** | Os endpoints de métricas e de logs e a chave, para configurar os fluxos com o Terraform ou o console |
 
 **Baixar o modelo** salva o modelo que o comando implanta, para implantá-lo do seu jeito.
@@ -77,6 +80,7 @@ A caixa pergunta a cada poucos segundos o que chegou. O Firehose entrega poucos 
 | Métricas | Nos recursos de nuvem que medem, com os nomes e atributos que as leituras da conexão dão a elas |
 | Logs | No explorador de registros, sob o serviço de telemetria da conexão, com a conta, a região e o grupo de logs como atributos |
 | Logs de um grupo de logs que a AWS nomeia com o nome de um recurso | Também nesse recurso: a página dele na Nuvem ganha uma aba **Registros** |
+| Logs de um serviço do App Runner, de um ambiente do Elastic Beanstalk ou de uma tarefa ou um cluster do ECS | Também no ambiente dele em Plataformas de aplicativos: a aba **Registros** |
 
 Um grupo de logs é arquivado sob um recurso quando a AWS lhe deu o nome de um:
 
@@ -93,8 +97,11 @@ Um grupo de logs é arquivado sob um recurso quando a AWS lhe deu o nome de um:
 | `/aws/apprunner/<service>/<service-id>/<log>` | `AWS::AppRunner::Service` |
 | `/aws/elasticbeanstalk/<environment>/<log>` | `AWS::ElasticBeanstalk::Environment` |
 | `/aws/ecs/containerinsights/<cluster>/performance` | `AWS::ECS::Cluster` |
+| `/aws/vendedlogs/states/<state-machine>-Logs` | `AWS::StepFunctions::StateMachine` |
 
-Cada log leva o ID do recurso como `cloud.resource_id`, e os logs de uma função Lambda levam também `faas.name`, por isso aparecem também na função em Serverless. Um grupo de logs com outro nome é transmitido mesmo assim, sob a conta e a região dele. A gravidade de um log é a que a mensagem dele informa, do jeito que o Lambda a escreve.
+Cada log leva o ID do recurso como `cloud.resource_id`, e os logs de uma função Lambda levam também `faas.name`, por isso aparecem também na função em Serverless. Um grupo de logs com outro nome é transmitido mesmo assim, sob a conta e a região dele. A gravidade de um log é a que a mensagem dele informa, do jeito que o Lambda, o PostgreSQL ou o MySQL a escreve.
+
+Os logs de um serviço do App Runner, de um ambiente do Elastic Beanstalk e de um cluster do ECS também levam `cloud.platform`, assim como os de uma tarefa do ECS, do grupo de logs que o console do ECS chama de `/ecs/<task-definition-family>`, com `aws.ecs.task.family`. Com a conta e a região, isso os coloca no ambiente deles em Plataformas de aplicativos, que aparece com eles se nenhum app tiver enviado dados para ele ainda. Eles não criam nenhum app: um app recebe o nome da própria telemetria, como explica [Ambientes de nuvem](/docs/telemetry/cloud-environments).
 
 ## O que a pilha cria
 
@@ -127,9 +134,13 @@ for REGION in us-east-1 eu-west-1; do
   aws cloudformation delete-stack --region "$REGION" --stack-name OneUptimeStream-6f1c3a2e
 done
 ```
+
+Para uma conexão que lê uma AWS Organization, execute o comando da caixa de diálogo na conta de gerenciamento: quando a organização era transmitida, ele também exclui as pilhas de cada conta-membro e o StackSet.
 :::
 
 Para mudar o que uma pilha transmite, abra de novo **Transmitir métricas e logs**, escolha **Criar uma nova chave** e execute o novo comando. A chave que ela substitui continua funcionando por 24 horas, então nenhuma entrega é recusada enquanto as pilhas são atualizadas. No máximo 3 chaves substituídas funcionam ao mesmo tempo.
+
+Quando a linha da conta disser **Atualizar a transmissão**, as pilhas dela foram criadas antes de o OneUptime transmitir cada métrica principal e, até serem atualizadas, a conexão lê no CloudWatch as métricas principais que elas não incluem, então nenhuma fica faltando. Escolha essa opção: a caixa mostra um comando que atualiza cada pilha no próprio local, sem uma nova chave. Ele lê de volta no CloudFormation o próprio modelo da pilha, dá ao fluxo de métricas dela os filtros de métricas principais de hoje e ao fluxo do Firehose de métricas os atributos comuns do modelo, e a implanta com a chave que ela já tem, então a pilha mantém os grupos de logs dela. Ele precisa do `jq`, que o AWS CloudShell tem. Para uma conexão que lê uma AWS Organization, execute-o na conta de gerenciamento: ele atualiza o StackSet e, com isso, as pilhas de cada conta-membro também. A AWS reinicia um fluxo de métricas cujos filtros mudam, e envia só os pontos de dados que vêm depois.
 
 ## Configurar de outra forma
 
@@ -143,8 +154,9 @@ Dê a cada fluxo do Firehose um destino de endpoint HTTP com estes valores, e ao
 | Codificação de conteúdo | `GZIP` |
 | Buffer | 1 MiB ou 60 segundos |
 | Duração das novas tentativas | 3600 segundos, com um bucket do S3 para o que não pôde ser entregue |
+| Atributos comuns | No fluxo do Firehose de métricas, `oneuptime-stream-template` definido como `3` e `oneuptime-stream-metrics` definido como `key`, ou `all` para um fluxo de todas as métricas. Só quando os filtros do fluxo de métricas forem os do modelo, que você pode copiar de **Baixar o modelo** |
 
-Em um OneUptime auto-hospedado, troque `https://oneuptime.com` pelo endereço HTTPS do seu OneUptime. O endpoint de métricas também aceita um fluxo de métricas no formato JSON.
+Em um OneUptime auto-hospedado, troque `https://oneuptime.com` pelo endereço HTTPS do seu OneUptime. O endpoint de métricas também aceita um fluxo de métricas no formato JSON. Sem os atributos comuns, o OneUptime considera que um fluxo de métricas configurado assim inclui só as métricas principais com que os fluxos começaram, e lê as outras no CloudWatch. Com eles, deixa para o fluxo cada métrica principal que o modelo inclui, como faz com uma pilha que o comando criou.
 
 O OneUptime responde a cada entrega como o Firehose espera:
 
@@ -166,6 +178,10 @@ Verifique se o comando terminou em cada região sem erros: `aws cloudformation d
 
 :::details A conexão diz Fluxo recusado
 A caixa e a dica da linha dizem por quê. Uma chave errada significa que as pilhas rodam com uma chave que não funciona mais: crie uma nova chave e execute o comando de novo. O Firehose continua enviando o que guarda, e isso é aceito assim que a chave estiver certa.
+:::
+
+:::details O comando diz `Nothing was set up`
+As linhas acima dizem por quê, cada uma com a sua região ou o seu grupo de logs. Se outra ferramenta ocupa a assinatura de logs de toda a conta de uma região, informe em vez disso os grupos de logs a transmitir, ou remova a política dessa ferramenta. Se um grupo de logs já tem dois filtros de assinatura, remova um deles ou deixe o grupo de fora. Se o grupo de logs não existe, verifique o nome e a região dele, ou informe o ARN dele. Depois, execute o comando de novo.
 :::
 
 :::details Os logs de uma função Lambda não aparecem na página dela

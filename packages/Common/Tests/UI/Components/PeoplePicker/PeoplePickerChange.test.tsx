@@ -1,5 +1,6 @@
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -66,6 +67,7 @@ import { DropdownChange } from "../../../../UI/Components/Dropdown/DropdownChang
 import BasicForm from "../../../../UI/Components/Forms/BasicForm";
 import FormValues from "../../../../UI/Components/Forms/Types/FormValues";
 import getOwnersFormField from "../../../../UI/Components/PeoplePicker/OwnersFormField";
+import { loadPeoplePicker } from "../../../../UI/Components/PeoplePicker/LazyPeoplePicker";
 import PeoplePicker from "../../../../UI/Components/PeoplePicker/PeoplePicker";
 import {
   getPeoplePickerNamedOptions,
@@ -280,6 +282,15 @@ describe("a people picker's change, by name", () => {
   });
 });
 
+/*
+ * A form draws its people picker from a file of its own, loaded by the first
+ * form that has one (LazyPeoplePicker). Loaded once here, as on a page where
+ * a form with one has been drawn before, so the picker is there with the form.
+ */
+beforeAll(async () => {
+  await loadPeoplePicker();
+});
+
 describe("a people picker field's onChange", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -328,21 +339,25 @@ describe("a people picker field's onChange", () => {
 
     // The value is what the field writes: each kind to its own form value.
     expect(value).toEqual({ ownerUsers: [ADA], ownerTeams: [PLATFORM] });
+    // Each pick named as written, as a person's or a team's name reads.
     expect(change).toEqual({
       selectedOptions: [
         {
           label: "Ada Lovelace",
           value: getPeoplePickerOptionKey(PeoplePickerKind.User, ADA),
+          isUserContent: true,
         },
         {
           label: "Platform",
           value: getPeoplePickerOptionKey(PeoplePickerKind.Team, PLATFORM),
+          isUserContent: true,
         },
       ],
       previousOptions: [
         {
           label: "Ada Lovelace",
           value: getPeoplePickerOptionKey(PeoplePickerKind.User, ADA),
+          isUserContent: true,
         },
       ],
     });
@@ -405,8 +420,8 @@ describe("the change's plain helpers", () => {
       }),
     ).toEqual({
       selectedOptions: [
-        { label: "Ada Lovelace", value: `user:${ADA}` },
-        { label: "Ada Lovelace", value: `team:${ADA}` },
+        { label: "Ada Lovelace", value: `user:${ADA}`, isUserContent: true },
+        { label: "Ada Lovelace", value: `team:${ADA}`, isUserContent: true },
       ],
       previousOptions: [],
     });

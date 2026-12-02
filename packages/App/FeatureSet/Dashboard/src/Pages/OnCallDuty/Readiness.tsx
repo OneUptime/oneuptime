@@ -1,4 +1,5 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "../../Components/OnCallPolicy/OnCallLabelClasses";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
 import CoverageMatrix, {
   CoverageModel,
   buildCoverageModel,
@@ -23,7 +24,17 @@ import {
 import StatTile, {
   StatTileGrid,
 } from "../../Components/OnCallPolicy/Readiness/StatTile";
+import {
+  canApplyDefaultLadder,
+  loadProjectDefaultLadder,
+  useApplyDefaultLadderBulkAction,
+} from "../../Components/OnCallPolicy/Readiness/ApplyDefaultLadder";
+import { APPLY_DEFAULT_LADDER_COPY } from "../../Components/OnCallPolicy/Readiness/ApplyDefaultLadderWords";
+import { PagingLadderDefaultStep } from "Common/Types/NotificationRule/PagingLadderDefault";
+import { hasNotificationSetupToFinish } from "Common/Types/OnCallDutyPolicy/NotificationSetupToFinish";
 import UserElement from "../../Components/User/User";
+import SendTestPageModal from "../../Components/OnCallTestPage/SendTestPageModal";
+import { canSendTestPageToMember } from "../../Components/OnCallTestPage/OnCallTestPageAccess";
 import PageComponentProps from "../PageComponentProps";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -40,7 +51,10 @@ import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import { BulkActionOnClickProps } from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
+import {
+  BulkActionButtonSchema,
+  BulkActionOnClickProps,
+} from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import { getTableHeaderButtons } from "Common/UI/Components/Table/TableHeaderControls";
 import { getRefreshButton } from "Common/UI/Components/Card/CardButtons/Refresh";
@@ -49,6 +63,9 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Filter from "Common/UI/Components/Filters/Types/Filter";
 import FilterData from "Common/UI/Components/Filters/Types/FilterData";
 import Icon from "Common/UI/Components/Icon/Icon";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ActionButtonSchema from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import Table, { BulkActionProps } from "Common/UI/Components/Table/Table";
@@ -72,6 +89,8 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * On-Call > Readiness.
@@ -395,7 +414,7 @@ const describeSetupReminderReport: (report: SetupReminderReport) => string = (
     return translateTemplate("No reminders were sent.");
   }
 
-  return `${parts.join(", ")}.`;
+  return `${joinList(parts)}.`;
 };
 
 /*
@@ -479,30 +498,24 @@ export interface StatusChipProps {
 const StatusChip: FunctionComponent<StatusChipProps> = (
   props: StatusChipProps,
 ): ReactElement => {
-  const translator: Translator = useTranslator();
   if (props.status === READINESS_STATUS_NOT_REACHABLE) {
     return (
-      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-200">
-        <Icon icon={IconProp.Alert} className="h-3 w-3 text-red-500" />
-        {translator.translateText(props.label)}
-      </span>
+      <Pill text={props.label} tone={PillTone.Danger} icon={IconProp.Alert} />
     );
   }
 
   if (props.status === READINESS_STATUS_PARTIALLY_READY) {
     return (
-      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
-        <Icon icon={IconProp.Alert} className="h-3 w-3 text-amber-500" />
-        {translator.translateText(props.label)}
-      </span>
+      <Pill text={props.label} tone={PillTone.Warning} icon={IconProp.Alert} />
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
-      <Icon icon={IconProp.CheckCircle} className="h-3 w-3 text-emerald-500" />
-      {translator.translateText(props.label)}
-    </span>
+    <Pill
+      text={props.label}
+      tone={PillTone.Success}
+      icon={IconProp.CheckCircle}
+    />
   );
 };
 
@@ -563,7 +576,12 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
                   icon={CHANNEL_ICONS[channel] || IconProp.Bell}
                   className="h-3 w-3 text-gray-400"
                 />
-                {translator.translateText(channel)}
+                {/*
+                 * The method's name in the reader's language, "Phone call"
+                 * for "Call" (#11418): the bare "Call" is a function call in
+                 * Chinese and "Push" a payment in Arabic.
+                 */}
+                {NotificationMethodUtil.getMethodName(translator, channel)}
               </span>
               <span className="text-gray-500">
                 {method
@@ -799,12 +817,15 @@ const buildResponderRow: (readiness: UserReadinessWire) => ResponderRow = (
  * of. The server agrees - it answers SkippedNothingMissing for them rather than
  * mailing a claim they could disprove in ten seconds - so locking the checkbox
  * here is not a second rule, it is the same rule made visible before the click
- * instead of explained after it.
+ * instead of explained after it: hasNotificationSetupToFinish, which the
+ * reminder and the bell read too (#7040). Unless their project asks people on
+ * call for a phone method and they have none (#7449): that is something to
+ * set up, and the server reminds them of it.
  */
 const isRemindable: (row: ResponderRow) => boolean = (
   row: ResponderRow,
 ): boolean => {
-  return row.status !== READINESS_STATUS_READY;
+  return hasNotificationSetupToFinish(row.readiness);
 };
 
 const NOT_REMINDABLE_REASON: string = translationKey(
@@ -967,6 +988,8 @@ const OnCallReadinessPage: FunctionComponent<
   const [itemsOnPage, setItemsOnPage] = useState<number>(DEFAULT_ITEMS_ON_PAGE);
 
   const [coverageRow, setCoverageRow] = useState<ResponderRow | null>(null);
+  // The responder a test page is being sent to (OnCallTestPage).
+  const [testPageRow, setTestPageRow] = useState<ResponderRow | null>(null);
 
   /*
    * Selection is kept as ids rather than as rows, so it survives a refresh that
@@ -977,6 +1000,14 @@ const OnCallReadinessPage: FunctionComponent<
    * silently drop off the list an admin is building.
    */
   const [selectedUserIds, setSelectedUserIds] = useState<Array<string>>([]);
+  /*
+   * The project's default ladder (#7450): with one, somebody who may change
+   * anybody's rules can apply it to the responders they tick - Ready ones
+   * too. A default that cannot be read is none: nothing is offered.
+   */
+  const [defaultLadder, setDefaultLadder] = useState<
+    Array<PagingLadderDefaultStep>
+  >([]);
   const [reminderFailure, setReminderFailure] =
     useState<SetupReminderFailure | null>(null);
   const [reminderReport, setReminderReport] =
@@ -1073,6 +1104,15 @@ const OnCallReadinessPage: FunctionComponent<
     fetchReadiness().catch(() => {
       // fetchReadiness already routes every failure into the error state.
     });
+
+    loadProjectDefaultLadder()
+      .then((steps: Array<PagingLadderDefaultStep>) => {
+        setDefaultLadder(steps);
+      })
+      .catch(() => {
+        // No default to apply: the page reads as it always did.
+        setDefaultLadder([]);
+      });
   }, []);
 
   /*
@@ -1113,17 +1153,40 @@ const OnCallReadinessPage: FunctionComponent<
    */
   const teamOptions: Array<DropdownOption> =
     useMemo((): Array<DropdownOption> => {
-      const namesById: Map<string, string> = new Map<string, string>();
+      const teamsById: Map<string, ReadinessTeamWire> = new Map<
+        string,
+        ReadinessTeamWire
+      >();
 
       for (const row of allRows) {
         for (const team of row.readiness.teams) {
-          namesById.set(team._id, team.name);
+          teamsById.set(team._id, team);
         }
       }
 
-      return Array.from(namesById.entries())
-        .map(([id, name]: [string, string]): DropdownOption => {
-          return { value: id, label: name };
+      return Array.from(teamsById.values())
+        .map((team: ReadinessTeamWire): DropdownOption => {
+          const createdAt: Date | undefined = team.createdAt
+            ? new Date(team.createdAt)
+            : undefined;
+
+          // A team's name, drawn as written (DropdownOption.isUserContent).
+          return {
+            value: team._id,
+            label: team.name,
+            isUserContent: true,
+            /*
+             * Two teams of one name told apart (#10314): by when each was
+             * made, the most the page is sent of a team.
+             */
+            sharedName: {
+              kind: SharedNameKind.Team,
+              createdAt:
+                createdAt && !isNaN(createdAt.getTime())
+                  ? createdAt
+                  : undefined,
+            },
+          };
         })
         .sort((a: DropdownOption, b: DropdownOption): number => {
           return a.label.localeCompare(b.label);
@@ -1293,13 +1356,26 @@ const OnCallReadinessPage: FunctionComponent<
    * reference changes; a fresh array on every render would put that effect into
    * a loop with itself.
    */
+  /*
+   * Who may be ticked: a responder to remind - or, for somebody who may
+   * apply the project's default ladder, anybody (#7450).
+   */
+  const isDefaultLadderOffered: boolean =
+    defaultLadder.length > 0 && canApplyDefaultLadder();
+
+  const isSelectable: (row: ResponderRow) => boolean = (
+    row: ResponderRow,
+  ): boolean => {
+    return isDefaultLadderOffered || isRemindable(row);
+  };
+
   const selectedRows: Array<ResponderRow> = useMemo((): Array<ResponderRow> => {
     const selectedIds: Set<string> = new Set<string>(selectedUserIds);
 
     return allRows.filter((row: ResponderRow): boolean => {
-      return selectedIds.has(row._id) && isRemindable(row);
+      return selectedIds.has(row._id) && isSelectable(row);
     });
-  }, [allRows, selectedUserIds]);
+  }, [allRows, selectedUserIds, isDefaultLadderOffered]);
 
   /*
    * Send, then tell the truth about what happened.
@@ -1359,12 +1435,42 @@ const OnCallReadinessPage: FunctionComponent<
     }
   };
 
+  /*
+   * Apply the project's default ladder to the responders ticked (#7450):
+   * offered only with a default, to somebody who may change anybody's
+   * rules. After it, the list is read again, as Refresh reads it.
+   */
+  const applyDefaultLadderAction: BulkActionButtonSchema<ResponderRow> | null =
+    useApplyDefaultLadderBulkAction<ResponderRow>({
+      translator: translator,
+      defaultSteps: isDefaultLadderOffered ? defaultLadder : [],
+      getUserId: (row: ResponderRow): string => {
+        return row._id;
+      },
+      getName: (row: ResponderRow): string => {
+        return row.responder;
+      },
+      onFinished: () => {
+        setSelectedUserIds([]);
+        fetchReadiness(true).catch(() => {
+          // fetchReadiness already routes every failure into the error state.
+        });
+      },
+    });
+
   const bulkActions: BulkActionProps<ResponderRow> = {
     buttons: [
       {
         title: "Send setup reminder",
         icon: IconProp.SendMessage,
         buttonStyleType: ButtonStyleType.NORMAL,
+        /*
+         * Only responders with something to set up are reminded: with the
+         * default ladder to apply, a Ready one can be ticked too.
+         */
+        isVisible: (rows: Array<ResponderRow>): boolean => {
+          return rows.some(isRemindable);
+        },
         /*
          * The confirmation names every recipient, and it is not decoration.
          * Selection survives a filter change and a page change, so the rows an
@@ -1374,12 +1480,15 @@ const OnCallReadinessPage: FunctionComponent<
          * number.
          */
         confirmTitle: (rows: Array<ResponderRow>): string => {
-          return `Send a setup reminder to ${rows.length} ${
-            rows.length === 1 ? "responder" : "responders"
+          const remindable: Array<ResponderRow> = rows.filter(isRemindable);
+
+          return `Send a setup reminder to ${remindable.length} ${
+            remindable.length === 1 ? "responder" : "responders"
           }?`;
         },
         confirmMessage: (rows: Array<ResponderRow>): string => {
           const names: string = rows
+            .filter(isRemindable)
             .map((row: ResponderRow): string => {
               return row.readiness.userEmail
                 ? `${row.responder} (${row.readiness.userEmail})`
@@ -1392,9 +1501,10 @@ const OnCallReadinessPage: FunctionComponent<
         onClick: async (
           onClickProps: BulkActionOnClickProps<ResponderRow>,
         ): Promise<void> => {
-          await sendSetupReminders(onClickProps.items);
+          await sendSetupReminders(onClickProps.items.filter(isRemindable));
         },
       },
+      ...(applyDefaultLadderAction ? [applyDefaultLadderAction] : []),
     ],
   };
 
@@ -1500,10 +1610,29 @@ const OnCallReadinessPage: FunctionComponent<
       key: "status",
       type: FieldType.Element,
       getElement: (row: ResponderRow): ReactElement => {
-        return <StatusChip status={row.status} label={row.statusLabel} />;
+        /*
+         * The project asks people on call for a phone method and they have
+         * none (#7449): beside their status, which it does not change.
+         */
+        return row.readiness.isMissingPhoneMethod ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <StatusChip status={row.status} label={row.statusLabel} />
+            <span data-testid="readiness-no-phone-method">
+              <Pill
+                text={APPLY_DEFAULT_LADDER_COPY.noPhone}
+                tone={PillTone.Warning}
+                icon={IconProp.DevicePhoneMobile}
+              />
+            </span>
+          </span>
+        ) : (
+          <StatusChip status={row.status} label={row.statusLabel} />
+        );
       },
       getExportValue: (row: ResponderRow): string => {
-        return row.statusLabel;
+        return row.readiness.isMissingPhoneMethod
+          ? `${row.statusLabel}, No phone method`
+          : row.statusLabel;
       },
     },
     {
@@ -1646,6 +1775,27 @@ const OnCallReadinessPage: FunctionComponent<
         onCompleteAction();
       },
     },
+    /*
+     * Beside "Send setup reminder": prove a responder can be reached, with
+     * a test page through their own rules (OnCallTestPage). Offered to the
+     * people the server lets send one - who may send a setup reminder.
+     */
+    ...(canSendTestPageToMember()
+      ? [
+          {
+            title: "Send test page",
+            icon: IconProp.Beaker,
+            buttonStyleType: ButtonStyleType.NORMAL,
+            onClick: (
+              row: ResponderRow,
+              onCompleteAction: () => void,
+            ): void => {
+              setTestPageRow(row);
+              onCompleteAction();
+            },
+          },
+        ]
+      : []),
   ];
 
   /*
@@ -1720,7 +1870,11 @@ const OnCallReadinessPage: FunctionComponent<
       <div>
         {selectedRows.length === 0 && (
           <div className="mb-4 text-xs text-gray-500">
-            {translator.translateText(READINESS_TICK_HINT)}
+            {translator.translateText(
+              isDefaultLadderOffered
+                ? APPLY_DEFAULT_LADDER_COPY.tickHint
+                : READINESS_TICK_HINT,
+            )}
           </div>
         )}
 
@@ -1745,7 +1899,7 @@ const OnCallReadinessPage: FunctionComponent<
               <span className="font-medium">
                 {translator.translateText("No reminders were sent.")}&nbsp;
               </span>
-              {reminderFailure.message}
+              <ErrorInSentence message={reminderFailure.message} />
             </div>
           ) : (
             <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -1755,7 +1909,7 @@ const OnCallReadinessPage: FunctionComponent<
                 )}
                 &nbsp;
               </span>
-              {reminderFailure.message}
+              <ErrorInSentence message={reminderFailure.message} />
               <p className="mt-1.5">
                 {translator.translateText(
                   "Some of them may already have gone out. Check with the responders before sending again - a reminder sent in the last 24 hours is skipped rather than repeated, so a retry will not mail anybody twice.",
@@ -1829,7 +1983,7 @@ const OnCallReadinessPage: FunctionComponent<
           bulkItemToString={(row: ResponderRow): string => {
             return row.responder;
           }}
-          isItemSelectable={isRemindable}
+          isItemSelectable={isSelectable}
           itemNotSelectableReason={(): string => {
             return translator.translateTemplate(NOT_REMINDABLE_REASON);
           }}
@@ -1856,7 +2010,7 @@ const OnCallReadinessPage: FunctionComponent<
            */
           onBulkSelectItemsOnCurrentPage={() => {
             const idsOnPage: Array<string> = rowsOnPage
-              .filter(isRemindable)
+              .filter(isSelectable)
               .map((row: ResponderRow): string => {
                 return row._id;
               });
@@ -1874,7 +2028,7 @@ const OnCallReadinessPage: FunctionComponent<
              */
             setSelectedUserIds(
               sortedRows
-                .filter(isRemindable)
+                .filter(isSelectable)
                 .map((row: ResponderRow): string => {
                   return row._id;
                 }),
@@ -1885,7 +2039,7 @@ const OnCallReadinessPage: FunctionComponent<
           onBulkClearAllItems={() => {
             setSelectedUserIds([]);
           }}
-          bulkSelectionTotalCount={sortedRows.filter(isRemindable).length}
+          bulkSelectionTotalCount={sortedRows.filter(isSelectable).length}
         />
       </div>
     );
@@ -1979,11 +2133,26 @@ const OnCallReadinessPage: FunctionComponent<
        * is severities down by rule types across and is wider than a table cell,
        * and opening one in place used to push every row below it off the screen.
        */}
+      {testPageRow ? (
+        <SendTestPageModal
+          target={{
+            kind: "member",
+            userId: testPageRow._id,
+            userName: testPageRow.responder,
+          }}
+          onClose={() => {
+            setTestPageRow(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
       {coverageRow && (
         <Modal
           title={translator.translateTemplate("Coverage for {{responder}}", {
             responder: coverageRow.responder,
           })}
+          isTitleTranslated={true}
           description="Which severities this responder has a notification rule for, and how a page would reach them."
           modalWidth={ModalWidth.Large}
           closeButtonText="Close"
@@ -2025,9 +2194,7 @@ const OnCallReadinessPage: FunctionComponent<
                             {method.maskedIdentifier}
                           </span>
                           {method.isVerified ? (
-                            <span className="inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                              {translator.translateText("Verified")}
-                            </span>
+                            <Pill text="Verified" tone={PillTone.Success} />
                           ) : method.methodType ===
                             READINESS_METHOD_TYPE_PUSH ? (
                             /*
@@ -2035,15 +2202,12 @@ const OnCallReadinessPage: FunctionComponent<
                              * said it was gone: the words the person's own
                              * device list uses for it.
                              */
-                            <span className="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
-                              {translator.translateText(
-                                "Not receiving notifications",
-                              )}
-                            </span>
+                            <Pill
+                              text="Not receiving notifications"
+                              tone={PillTone.Warning}
+                            />
                           ) : (
-                            <span className="inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
-                              {translator.translateText("Unverified")}
-                            </span>
+                            <Pill text="Unverified" tone={PillTone.Warning} />
                           )}
                         </li>
                       );

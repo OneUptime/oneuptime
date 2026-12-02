@@ -11,6 +11,7 @@ import NetworkDeviceService from "./NetworkDeviceService";
 import MonitorService from "./MonitorService";
 import MonitorTemplateService from "./MonitorTemplateService";
 import BadDataException from "../../Types/Exception/BadDataException";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "../../Types/JSON";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import ObjectID from "../../Types/ObjectID";
@@ -35,7 +36,9 @@ import {
 import { normalizeDiscoveredHosts } from "../../Utils/NetworkDiscovery/DiscoveredHostUtil";
 import {
   DISCOVERY_SCAN_IMPORTABLE_STATUSES,
+  DISCOVERY_SCAN_STARTED_MESSAGE,
   DiscoveryScanStatus,
+  isDiscoveryScanWaitingForFirstReport,
 } from "../../Utils/NetworkDiscovery/DiscoveryScanStatus";
 import {
   RunImportedDeviceRow,
@@ -61,6 +64,17 @@ import {
 import { NetworkDeviceMonitoringMethodUtil } from "../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import { isDiscoveryImportPollingInterval } from "../../Types/NetworkDevice/DiscoveryImport";
 import NetworkDeviceMonitorTemplateUtil from "../../Utils/Monitor/NetworkDeviceMonitorTemplateUtil";
+import DeviceMonitorTemplateUtil, {
+  DEVICE_MONITOR_TEMPLATE_TYPES,
+  isDeviceTargetMonitorType,
+} from "../../Utils/Monitor/DeviceMonitorTemplateUtil";
+import {
+  DeviceMonitorFacts,
+  findDuplicateDeviceMonitor,
+  getTemplatesOfDeviceMonitor,
+  toDeviceMonitorCandidate,
+} from "../../Utils/Monitor/DeviceMonitorDuplicates";
+import DeviceMonitorDuplicateCheck from "../Utils/NetworkDevice/DeviceMonitorDuplicateCheck";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import QueryHelper from "../Types/Database/QueryHelper";
 import Query from "../Types/Database/Query";
@@ -69,8 +83,40 @@ import NetworkDeviceHydrationUtil from "../Utils/Monitor/NetworkDeviceHydrationU
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
 import RuleRecordScope from "../Utils/Rules/RuleRecordScope";
+import { RuleRunWriteProps } from "../Utils/Rules/RuleRun/RuleApplication";
+import NetworkDeviceNamingRuleEngineService, {
+  ImportNaming,
+  ImportNamingSession,
+  nameDeviceByRule,
+} from "./NetworkDeviceNamingRuleEngineService";
 import Label from "../../Models/DatabaseModels/Label";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
+import {
+  WhenReachUnknown,
+  toIdKey,
+} from "../../Utils/NetworkDevice/DeviceAddressScope";
+
+/*
+ * Where the running map of devices files a scan's host: by the probe the
+ * scan looked from, then the address. Two sites can each have a 10.0.0.5
+ * (issue #9677), so a device one probe's scan met at an address says nothing
+ * of the host another probe's scan finds there in the same sweep; two scans
+ * of one probe share what they meet, which keeps overlapping scans and
+ * duplicate rows idempotent.
+ */
+export function getExistingDeviceKey(
+  scan: Pick<NetworkDeviceDiscoveryScan, "probeId">,
+  ipAddress: string,
+): string {
+  return `${toIdKey(scan.probeId)}|${ipAddress}`;
+}
+
+// What a re-check after a failed create finds at the host's address.
+interface RegisteredMeanwhile {
+  device: NetworkDevice | null;
+  // Devices there that the scan's probe cannot tell apart.
+  isAmbiguous: boolean;
+}
 
 /*
  * The engine behind network device auto-import rules (issue #3378): reads a
@@ -100,6 +146,15 @@ import { RuleEvaluation } from "../Utils/PatternWorkScope";
  * interval, and both paths reuse hosts whose address is already registered.
  * Existing devices are still reconciled for a selected template monitor,
  * while provenance keys prevent the same monitor from being created twice.
+ *
+ * Who the devices and monitors are by (issue #6323). Both paths write as
+ * root - who may run a rule is asked at its route - but Run Now names who
+ * ran it, and every device and monitor it creates is written on their behalf
+ * (RuleRunWriteProps): the audit log records them as that person's, kept
+ * whether or not the project stores system events, and each record's
+ * creator is them. What the automatic path imports names nobody and stays
+ * OneUptime's own, a system event. HookFreeWritesAreRecorded.test.ts holds
+ * every write Run Now reaches to this.
  */
 
 /*
@@ -274,9 +329,8 @@ export const RUN_IMPORTED_DEVICE_LOOKUP_CHUNK_SIZE: number = 500;
  * over the same results can both pass the check and both insert. The worker
  * holds this lock for its whole sweep; a real (non-dry) manual run takes
  * the SAME lock, so manual-vs-sweep and manual-vs-manual can never
- * interleave — which also means the scan jsonb write-back has exactly one
- * engine writer at a time. Defined here, imported by the worker, so the two
- * can never drift onto different locks.
+ * interleave. Defined here, imported by the worker, so the two can never
+ * drift onto different locks.
  */
 export const AUTO_IMPORT_SWEEP_LOCK_KEY: string =
   "NetworkDeviceDiscovery:ProcessAutoImportRules";
@@ -296,8 +350,14 @@ export type ExistingHostnamesByProjectId = Map<
 >;
 
 export interface ExistingMonitorProvisioningState {
+  /*
+   * (device, template) pairs that have the template's monitor: from the
+   * project's snapshot of monitors made for a device, and from what this run
+   * made. The fast path that settles an established fleet without reading
+   * each device's monitors; a pair not here is asked of the device's own
+   * monitors (DeviceMonitorDuplicateCheck) before anything is made.
+   */
   autoProvisionedKeys: Set<string>;
-  manuallyMonitoredDeviceIds: Set<string>;
   attemptedProvisioningKeys: Set<string>;
   /*
    * Monitor template ids this run has already proved it cannot resolve —
@@ -321,6 +381,14 @@ export interface ExistingMonitorProvisioningState {
   hasProvisionedAnyMonitor: boolean;
   // Set once this run gives up on provisioning monitors at all.
   isProvisioningHalted: boolean;
+  /*
+   * The Ping, IP, Port, NTP, Website, API and SSL Certificate monitors this
+   * run made - or, in a dry run, would have made - per device id. A second
+   * such template a host's rules pick is asked against these as well as the
+   * database, so a dry run predicts the duplicate its real run would skip
+   * (issues #9510, #9546).
+   */
+  runAddressMonitorsByDeviceId: Map<string, Array<DeviceMonitorFacts>>;
 }
 
 export type ExistingMonitorsByProjectId = Map<
@@ -366,8 +434,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * NULL" always means "the results now on the row have not been processed".
    * If new results land while this pass is reading the old ones, the CAS
    * misses, the marker stays NULL, and the next tick processes the new upload
-   * — the stamp can never retire results it did not see, and the jsonb
-   * write-back can never clobber a newer host list. A truncated pass that
+   * — the stamp can never retire results it did not see. The hosts
+   * themselves are never written back (issue #9906). A truncated pass that
    * created something stamps nothing on purpose: the NULL marker is what
    * makes the next tick resume. (A truncated pass where every create FAILED stamps anyway — see
    * the zero-progress note at the stamp below.)
@@ -400,6 +468,11 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           respondedHostCount: true,
           autoImportProcessedAt: true,
           /*
+           * The claim marker, which says the hosts on the row are still the
+           * run before's (isDiscoveryScanWaitingForFirstReport).
+           */
+          statusMessage: true,
+          /*
            * When this run was claimed — the line improveDiscoveredDeviceNames
            * draws between devices this run imported by address and devices
            * that were already there.
@@ -412,8 +485,9 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         props: {
           isRoot: true,
           /*
-           * Keep the stored payload for stampScan; the engine checks live
-           * inventory itself before evaluating these hosts.
+           * The hosts as stored: the engine checks live inventory itself
+           * before evaluating them, so the read's registration lookup
+           * would only be asked twice.
            */
           ignoreHooks: true,
         },
@@ -426,6 +500,28 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
      * that window.
      */
     if (!scan || !scan.projectId || scan.autoImportProcessedAt) {
+      return null;
+    }
+
+    /*
+     * A run its probe has claimed and not reported on yet: the hosts on the
+     * row are the run BEFORE's (isDiscoveryScanWaitingForFirstReport) - the
+     * claim keeps them, the run's first report replaces them - and that run
+     * may have failed, or ended days ago. Its completedAt was cleared when
+     * the scan was queued again, so read as this run's they would pass for
+     * fresh: a scan run again a fortnight after its last run failed
+     * (issue #10334) would have its failed run's hosts imported without
+     * anyone deciding to, and their details credited to a reading taken
+     * now. So nothing is imported, renamed or recorded from them.
+     *
+     * Stamped rather than left for the next tick, so the sweep does not
+     * read a multi-megabyte host list every minute for as long as the probe
+     * stays silent - and only while the row still carries the claim marker:
+     * the run's first report replaces the marker as it clears this stamp,
+     * so a stamp racing that report misses rather than retiring its hosts.
+     */
+    if (isDiscoveryScanWaitingForFirstReport(scan)) {
+      await this.stampScan({ scan: scan, isWaitingForFirstReport: true });
       return null;
     }
 
@@ -494,7 +590,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
 
     if (!hasImportRules) {
       // Nothing can import; retire these results so they never accumulate.
-      await this.stampScan({ scan: scan, createdIpAddresses: [] });
+      await this.stampScan({ scan: scan });
       return null;
     }
 
@@ -503,7 +599,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         `Auto-import: scan ${scan.id?.toString()} completed more than ${MAX_RESULT_AGE_IN_HOURS} hours ago; stamping it processed without importing. Use the rule's Run Now to import old results deliberately.`,
         { projectId: projectId.toString() } as LogAttributes,
       );
-      await this.stampScan({ scan: scan, createdIpAddresses: [] });
+      await this.stampScan({ scan: scan });
       return null;
     }
 
@@ -553,7 +649,11 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
 
     data.attemptBudgetsByProjectId?.set(projectBudgetKey, attempts);
 
-    const createdIpAddresses: Array<string> = await this.importHostsFromScan({
+    /*
+     * Names nobody: what the sweep imports from a new result is OneUptime's
+     * own, a system event, as a rule applied to a new record is.
+     */
+    await this.importHostsFromScan({
       scan: scan,
       rules: rules,
       existingDevices: existingDevices,
@@ -597,7 +697,6 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
 
     await this.stampScan({
       scan: scan,
-      createdIpAddresses: createdIpAddresses,
       leaveMarkerUnstamped: shouldResume,
     });
 
@@ -730,6 +829,10 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * Markers are deliberately not stamped here. They belong to the automatic
    * path's bookkeeping, and a manual run of one rule has not done what the
    * full rule set would.
+   *
+   * The devices and monitors a real run creates are written on the behalf of
+   * whoever ran it (`props`, from the route), so the audit log credits them,
+   * not System. A dry run writes nothing at all.
    */
   @CaptureSpan()
   public async applyRuleToCompletedScans(data: {
@@ -737,6 +840,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     projectId: ObjectID;
     isDryRun: boolean;
     expectedMonitorTemplateId?: ObjectID | null;
+    // Who ran it: their props, from the route.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<AutoImportRuleRunResult> {
     const rule: NetworkDeviceAutoImportRule | null =
       await NetworkDeviceAutoImportRuleService.findOneBy({
@@ -830,6 +935,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         rule: rule,
         projectId: data.projectId,
         isDryRun: data.isDryRun,
+        props: data.props,
       });
     } finally {
       if (mutex) {
@@ -848,6 +954,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     rule: NetworkDeviceAutoImportRule;
     projectId: ObjectID;
     isDryRun: boolean;
+    // Who ran it - see applyRuleToCompletedScans.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<AutoImportRuleRunResult> {
     const exclusionRules: Array<NetworkDeviceAutoImportRule> = (
       await this.loadEnabledRules(data.projectId)
@@ -946,6 +1054,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
             // The version token stampScan's compare-and-set uses; see there.
             scannedHostCount: true,
             respondedHostCount: true,
+            // The claim marker: see the skip below.
+            statusMessage: true,
             discoveredDevices: true,
             /*
              * The same builder select as the automatic path, so a dry run
@@ -955,7 +1065,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
              */
             ...AUTO_IMPORT_SCAN_BUILDER_SELECT,
           },
-          // Preserve the raw scan rows for the compare-and-set write-back.
+          // The hosts as stored: the run checks live inventory itself.
           props: { isRoot: true, ignoreHooks: true },
         });
 
@@ -964,7 +1074,24 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         continue;
       }
 
-      const createdIpAddresses: Array<string> = await this.importHostsFromScan({
+      /*
+       * Claimed for a new run and not reported on yet: its hosts are the
+       * run before's, which Review Results will not import either
+       * (DiscoveryImportRunner) - that run may have failed, and a failed
+       * run's hosts are not imported from here. The run's first report
+       * puts this run's hosts on the row.
+       */
+      if (isDiscoveryScanWaitingForFirstReport(scan)) {
+        continue;
+      }
+
+      /*
+       * Nothing is written back to the scan (issue #9906): Review Results
+       * reads each host's registration from the inventory, so a host this
+       * run imported reads as Already added from then on, and the marker is
+       * the automatic path's to stamp, not a manual run of one rule's.
+       */
+      await this.importHostsFromScan({
         scan: scan,
         rules: rules,
         existingDevices: existingDevices,
@@ -973,22 +1100,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         result: result,
         attempts: attempts,
         isDryRun: data.isDryRun,
+        props: data.props,
       });
-
-      if (createdIpAddresses.length > 0) {
-        /*
-         * Same CAS write-back as the automatic path, so the Review dialog
-         * does not re-offer (pre-checked!) hosts this run just imported. A
-         * miss only means fresher results arrived, which recomputed the
-         * flags anyway. No concurrent engine writer can clobber this: the
-         * write happens only on real runs, which hold the sweep lock.
-         */
-        await this.stampScan({
-          scan: scan,
-          createdIpAddresses: createdIpAddresses,
-          leaveMarkerUnstamped: true,
-        });
-      }
 
       /*
        * The caps are shared across the whole run, dry or real. Stop OPENING
@@ -1092,13 +1205,13 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
   private emptyExistingMonitorProvisioningState(): ExistingMonitorProvisioningState {
     return {
       autoProvisionedKeys: new Set(),
-      manuallyMonitoredDeviceIds: new Set(),
       attemptedProvisioningKeys: new Set(),
       unresolvableTemplateIds: new Set(),
       consecutiveCreateFailures: 0,
       lastCreateFailureReason: "",
       hasProvisionedAnyMonitor: false,
       isProvisioningHalted: false,
+      runAddressMonitorsByDeviceId: new Map(),
     };
   }
 
@@ -1111,6 +1224,123 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * rows are a handful of scalar columns, so completeness is one query in
    * any realistic project.
    */
+  /*
+   * The devices a run of `rule` reaches (issue #11451): those at the
+   * addresses of the hosts the rule imports - its conditions met, no enabled
+   * exclusion rule vetoing - in the project's scans a run reads, each found
+   * as the scan's probe sees its address, exactly as a run finds a host's
+   * device (primeExistingDevices). Their monitors from the rule's template
+   * are the ones the rule would give a second monitor beside, were it
+   * pointed at another template without moving them. Writes nothing. Ids
+   * lower-cased. One evaluation of the project's rules over every host of
+   * its scans, so its questions of their patterns share one allowance
+   * (@RuleEvaluation), as a run's do.
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async findDeviceIdsTheRuleReaches(data: {
+    projectId: ObjectID;
+    rule: AutoImportRuleCandidate;
+  }): Promise<Set<string>> {
+    const deviceIds: Set<string> = new Set<string>();
+
+    if (data.rule.isExclusion) {
+      return deviceIds;
+    }
+
+    const exclusionRules: Array<NetworkDeviceAutoImportRule> = (
+      await this.loadEnabledRules(data.projectId)
+    ).filter((candidate: NetworkDeviceAutoImportRule): boolean => {
+      return Boolean(candidate.isExclusion);
+    });
+
+    const rules: Array<AutoImportRuleCandidate> = [
+      data.rule,
+      ...exclusionRules,
+    ];
+
+    // The scans a run reads, newest first (applyRuleToCompletedScans).
+    const scanStubs: Array<NetworkDeviceDiscoveryScan> =
+      await NetworkDeviceDiscoveryScanService.findBy({
+        query: {
+          projectId: data.projectId,
+          status: QueryHelper.any(DISCOVERY_SCAN_IMPORTABLE_STATUSES),
+        },
+        select: {
+          _id: true,
+        },
+        sort: {
+          completedAt: SortOrder.Descending,
+        },
+        limit: MAX_SCANS_PER_AUTO_IMPORT_RULE_RUN,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+    for (const scanStub of scanStubs) {
+      const scan: NetworkDeviceDiscoveryScan | null =
+        await NetworkDeviceDiscoveryScanService.findOneBy({
+          query: {
+            _id: scanStub.id!,
+            projectId: data.projectId,
+            status: QueryHelper.any(DISCOVERY_SCAN_IMPORTABLE_STATUSES),
+          },
+          select: {
+            _id: true,
+            projectId: true,
+            probeId: true,
+            status: true,
+            statusMessage: true,
+            discoveredDevices: true,
+          },
+          props: { isRoot: true, ignoreHooks: true },
+        });
+
+      if (!scan || isDiscoveryScanWaitingForFirstReport(scan)) {
+        continue;
+      }
+
+      const hostnames: Array<string> = normalizeDiscoveredHosts(
+        (scan.discoveredDevices as Array<DiscoveredNetworkDevice>) || [],
+      )
+        .filter((host: DiscoveredNetworkDevice): boolean => {
+          const evaluation: AutoImportHostEvaluation =
+            AutoImportRuleMatcher.evaluateHost(rules, host);
+
+          return (
+            evaluation.shouldImport &&
+            evaluation.matchedRules.includes(data.rule)
+          );
+        })
+        .map((host: DiscoveredNetworkDevice): string => {
+          return host.ipAddress || "";
+        })
+        .filter((hostname: string): boolean => {
+          return Boolean(hostname);
+        });
+
+      if (hostnames.length === 0) {
+        continue;
+      }
+
+      const found: Map<string, NetworkDevice> = await this.loadExistingDevices({
+        projectId: data.projectId,
+        scan: scan,
+        hostnames: hostnames,
+        // A device the scan's probe cannot tell apart is no host's.
+        ambiguousInto: new Set<string>(),
+      });
+
+      for (const device of found.values()) {
+        if (device.id) {
+          deviceIds.add(device.id.toString().toLowerCase());
+        }
+      }
+    }
+
+    return deviceIds;
+  }
+
   private async loadEnabledRules(
     projectId: ObjectID,
   ): Promise<Array<NetworkDeviceAutoImportRule>> {
@@ -1550,6 +1780,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           dnsName: true,
           discoveredName: true,
           discoveredNameSource: true,
+          ruleAssignedName: true,
           createdAt: true,
         },
       });
@@ -1613,6 +1844,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           dnsName: device.dnsName,
           discoveredName: device.discoveredName,
           discoveredNameSource: device.discoveredNameSource,
+          ruleAssignedName: device.ruleAssignedName,
           createdAt: device.createdAt,
         });
       }
@@ -1771,28 +2003,35 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * registered is looked up again if a later scan in the same sweep carries it
    * — one indexed lookup, and recording absence would go stale the moment this
    * run creates the device.
+   *
+   * Found as the scan's probe sees each address, and filed under that probe
+   * (getExistingDeviceKey): two sites can each have a 10.0.0.5 (issue
+   * #9677), and another site's device there is not this scan's host. Returns
+   * the addresses whose devices the probe cannot tell apart: a device is
+   * there, so none is created, but none is this host's either.
    */
   private async primeExistingDevices(data: {
     projectId: ObjectID;
+    scan: Pick<NetworkDeviceDiscoveryScan, "probeId">;
     hostnames: Array<string>;
     into: Map<string, NetworkDevice>;
-  }): Promise<void> {
-    const found: Map<string, NetworkDevice> = await this.loadExistingDevices(
-      data.projectId,
-      data.hostnames,
-    );
+  }): Promise<Set<string>> {
+    const ambiguous: Set<string> = new Set<string>();
+
+    const found: Map<string, NetworkDevice> = await this.loadExistingDevices({
+      projectId: data.projectId,
+      scan: data.scan,
+      hostnames: data.hostnames,
+      ambiguousInto: ambiguous,
+    });
 
     for (const [hostname, device] of found) {
-      data.into.set(hostname, device);
+      data.into.set(getExistingDeviceKey(data.scan, hostname), device);
     }
+
+    return ambiguous;
   }
 
-  /*
-   * Every device address in the project — the same paged walk the probe
-   * ingest endpoint does to stamp isAlreadyRegistered, for the same reason:
-   * a truncated answer produces duplicate devices, which is worse than a
-   * slow answer. Sorted for stable paging.
-   */
   /*
    * The devices already at these addresses, keyed by hostname.
    *
@@ -1807,20 +2046,42 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    *
    * Asking about the addresses the scans actually carry is both correct and
    * an indexed lookup. See NetworkDeviceService.getDevicesByHostnames.
+   *
+   * Each address is the device the scan's probe sees there (issue #9677):
+   * the device it polls, else the one in a site it looks into, never another
+   * site's at the same address. Where the probe's site cannot be known, the
+   * one device at the address is the host's, as before, so a rule never
+   * adds a box twice; devices it cannot tell apart go to `ambiguousInto`.
    */
-  private async loadExistingDevices(
-    projectId: ObjectID,
-    hostnames: Array<string>,
-  ): Promise<Map<string, NetworkDevice>> {
+  private async loadExistingDevices(data: {
+    projectId: ObjectID;
+    scan: Pick<NetworkDeviceDiscoveryScan, "probeId">;
+    hostnames: Array<string>;
+    ambiguousInto: Set<string>;
+  }): Promise<Map<string, NetworkDevice>> {
     return NetworkDeviceService.getDevicesByHostnames({
-      projectId: projectId,
-      hostnames: hostnames,
+      projectId: data.projectId,
+      hostnames: data.hostnames,
+      seenFrom: {
+        probeIds: data.scan.probeId ? [data.scan.probeId] : [],
+        whenReachUnknown: WhenReachUnknown.OnlyDeviceAnywhere,
+      },
+      ambiguousHostnames: data.ambiguousInto,
       select: {
         _id: true,
         projectId: true,
         name: true,
         hostname: true,
         monitoringMethod: true,
+        /*
+         * What a Ping, IP, Port, NTP, Website, API or SSL Certificate
+         * template's monitor needs of a device that already exists (issues
+         * #9510, #9546): the probe that polls it, which the monitor runs on,
+         * and the monitor bound to it, which a second monitor checking the
+         * same thing would duplicate (DeviceMonitorDuplicateCheck).
+         */
+        probeId: true,
+        monitorId: true,
       },
       props: {
         isRoot: true,
@@ -1855,10 +2116,12 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
 
   /*
    * Queryable provenance is the concurrency/idempotency key for monitors
-   * created by this engine. Existing manually-created Network Device
-   * monitors are parsed once and suppress automatic duplicates: an operator
-   * who already chose how to monitor a device must not receive a second,
-   * potentially billable monitor merely because an import rule was edited.
+   * created by this engine: the (device, template) pairs the project's
+   * Network Device monitors were made for, read once per sweep so an
+   * established fleet is settled without a read per device. A device the
+   * snapshot does not settle is asked about its own monitors before any
+   * create (DeviceMonitorDuplicateCheck), so a monitor a person made, from
+   * this template or none, is judged by the shared rule.
    */
   private async loadExistingMonitors(
     projectId: ObjectID,
@@ -1877,6 +2140,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           monitorType: true,
           monitorSteps: true,
           monitorTemplateId: true,
+          createdFromMonitorTemplateId: true,
           autoProvisionedNetworkDeviceId: true,
         },
         sort: {
@@ -1900,11 +2164,15 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
   }
 
   /*
-   * Classify one stored monitor from both its queryable provenance and its
-   * actual step binding. Provenance is trusted only while the monitor still
-   * watches the device it was provisioned for. An orphaned template link or
-   * any legacy drift is treated as an operator-managed monitor on its actual
-   * device(s), which is the conservative no-duplicate behavior.
+   * Record one stored monitor's (device, template) pairs from its queryable
+   * provenance: the template it is linked to, and the one it was created
+   * from when a person has linked it to another since or unlinked it - it is
+   * that template's monitor too, and the rule never makes it again (issues
+   * #11260, #11266, getTemplatesOfDeviceMonitor). Provenance is trusted
+   * only while the monitor still watches the device it was provisioned for:
+   * a drifted row settles nothing here, and the device's own monitors are
+   * read before anything is made for it (DeviceMonitorDuplicateCheck), where
+   * the unique (device, template) index keeps the rest.
    */
   private recordExistingMonitor(
     state: ExistingMonitorProvisioningState,
@@ -1917,65 +2185,24 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       monitor.autoProvisionedNetworkDeviceId?.toString() || "";
 
     if (
-      provenanceDeviceId &&
-      monitor.monitorTemplateId &&
-      referencedDeviceIds.size === 1 &&
-      referencedDeviceIds.has(provenanceDeviceId)
+      !provenanceDeviceId ||
+      referencedDeviceIds.size !== 1 ||
+      !referencedDeviceIds.has(provenanceDeviceId)
     ) {
-      state.autoProvisionedKeys.add(
-        NetworkDeviceAutoImportRuleEngineServiceClass.monitorProvisioningKey(
-          provenanceDeviceId,
-          monitor.monitorTemplateId,
-        ),
-      );
       return;
     }
 
-    for (const networkDeviceId of referencedDeviceIds) {
-      state.manuallyMonitoredDeviceIds.add(networkDeviceId);
-    }
-  }
-
-  /*
-   * Close the practical manual-create race left by the project-wide snapshot:
-   * immediately before provisioning a device, search the JSON step payload
-   * for its UUID and classify exact bindings. The automatic (device,template)
-   * partial unique index remains the final concurrent-auto backstop; this
-   * narrow read prevents a monitor a human just created from being ignored by
-   * a long-running sweep.
-   */
-  private async refreshExistingMonitorsForDevice(data: {
-    projectId: ObjectID;
-    networkDeviceId: ObjectID;
-    state: ExistingMonitorProvisioningState;
-  }): Promise<void> {
-    for (let skip: number = 0; ; skip += LIMIT_MAX) {
-      const monitors: Array<Monitor> = await MonitorService.findBy({
-        query: {
-          projectId: data.projectId,
-          monitorType: MonitorType.NetworkDevice,
-          monitorSteps: QueryHelper.search(data.networkDeviceId.toString()),
-        },
-        select: {
-          _id: true,
-          monitorType: true,
-          monitorSteps: true,
-          monitorTemplateId: true,
-          autoProvisionedNetworkDeviceId: true,
-        },
-        sort: { createdAt: SortOrder.Ascending },
-        limit: LIMIT_MAX,
-        skip: skip,
-        props: { isRoot: true },
-      });
-
-      for (const monitor of monitors) {
-        this.recordExistingMonitor(data.state, monitor);
-      }
-
-      if (monitors.length < LIMIT_MAX) {
-        break;
-      }
+    for (const templateId of getTemplatesOfDeviceMonitor({
+      monitorTemplateId: monitor.monitorTemplateId?.toString(),
+      createdFromMonitorTemplateId:
+        monitor.createdFromMonitorTemplateId?.toString(),
+    })) {
+      state.autoProvisionedKeys.add(
+        NetworkDeviceAutoImportRuleEngineServiceClass.monitorProvisioningKey(
+          provenanceDeviceId,
+          templateId,
+        ),
+      );
     }
   }
 
@@ -2002,12 +2229,21 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     }
 
     for (let skip: number = 0; ; skip += LIMIT_MAX) {
+      /*
+       * Every kind a device's monitor can be made from (issues #9510,
+       * #9546): a Network Device template's monitor reads the device's
+       * polls, a Ping, IP, Port or NTP template's checks its address, and a
+       * Website, API or SSL Certificate template's checks a URL on it - the
+       * same kinds Review Results offers (DEVICE_MONITOR_TEMPLATE_TYPES). A
+       * rule left pointing at any other kind loads nothing, and its run says
+       * why.
+       */
       const templates: Array<MonitorTemplate> =
         await MonitorTemplateService.findBy({
           query: {
             _id: QueryHelper.any(ids),
             projectId: data.projectId,
-            monitorType: MonitorType.NetworkDevice,
+            monitorType: QueryHelper.any([...DEVICE_MONITOR_TEMPLATE_TYPES]),
           },
           select: {
             _id: true,
@@ -2060,10 +2296,9 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
   /*
    * The core loop: evaluate every discovered host of one scan against the
    * rule set, create what should import, reconcile selected template monitors,
-   * and account for every host in the shared result. Returns the addresses
-   * actually created (for the jsonb write-back). Mutates `existingDevices` as
-   * it creates, which is what makes duplicate rows, overlapping scans in one
-   * sweep, and repeat runs idempotent.
+   * and account for every host in the shared result. Mutates
+   * `existingDevices` as it creates, which is what makes duplicate rows,
+   * overlapping scans in one sweep, and repeat runs idempotent.
    */
   @RuleEvaluation()
   private async importHostsFromScan(data: {
@@ -2075,12 +2310,14 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     result: AutoImportRuleRunResult;
     attempts: ImportAttemptBudget;
     isDryRun: boolean;
-  }): Promise<Array<string>> {
+    // Who ran the rule (Run Now); none for the automatic path.
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<void> {
     const scan: NetworkDeviceDiscoveryScan = data.scan;
     const result: AutoImportRuleRunResult = data.result;
 
     if (!scan.projectId) {
-      return [];
+      return;
     }
 
     /*
@@ -2096,15 +2333,45 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
      * Ask the database about THESE addresses, once, before the loop — rather
      * than having loaded every device in the project up front.
      */
-    await this.primeExistingDevices({
+    const ambiguousAddresses: Set<string> = await this.primeExistingDevices({
       projectId: scan.projectId,
+      scan: scan,
       hostnames: hosts.map((host: DiscoveredNetworkDevice): string => {
         return host.ipAddress || "";
       }),
       into: data.existingDevices,
     });
 
-    const createdIpAddresses: Array<string> = [];
+    /*
+     * The project's naming rules (issue #6619), read the first time this
+     * pass creates a device: an auto-imported device is named by them as one
+     * imported from Review Results is. Undefined until then; null when the
+     * project has none, or they could not be read - its devices are then
+     * created under their discovered names, as before.
+     */
+    let naming: ImportNamingSession | null | undefined = undefined;
+
+    const getNaming: () => Promise<ImportNamingSession | null> =
+      async (): Promise<ImportNamingSession | null> => {
+        if (naming !== undefined) {
+          return naming;
+        }
+
+        try {
+          naming =
+            await NetworkDeviceNamingRuleEngineService.startImportSession(
+              scan.projectId!,
+            );
+        } catch (error) {
+          logger.error(
+            `Auto-import: could not read the naming rules, so devices are created under their discovered names: ${error}`,
+            { projectId: scan.projectId?.toString() } as LogAttributes,
+          );
+          naming = null;
+        }
+
+        return naming;
+      };
 
     /*
      * What this pass counted as still-to-do, deduplicated.
@@ -2205,17 +2472,25 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       })();
 
       let networkDevice: NetworkDevice | undefined = data.existingDevices.get(
-        host.ipAddress,
+        getExistingDeviceKey(scan, host.ipAddress),
       );
-      let deviceWasCreated: boolean = false;
 
       /*
-       * Current inventory is authoritative. The stored isAlreadyRegistered
-       * flag can outlive a deleted device and must not veto re-importing it.
-       * The map also includes devices created during this run, keeping
-       * duplicate rows and overlapping scans idempotent.
+       * Devices at the address that the scan's probe cannot tell apart
+       * (issue #9677): the host is a device, so none is created - but which
+       * one it is cannot be known, so none is given the rule's monitors.
        */
-      if (networkDevice) {
+      const isAmbiguous: boolean =
+        !networkDevice && ambiguousAddresses.has(host.ipAddress);
+
+      /*
+       * Current inventory is authoritative: an isAlreadyRegistered stored
+       * by an older server can outlive a deleted device and must not veto
+       * re-importing it (none is stored since issue #9906). The map also
+       * includes devices created during this run, keeping duplicate rows
+       * and overlapping scans idempotent.
+       */
+      if (networkDevice || isAmbiguous) {
         result.hostsSkippedAlreadyRegistered++;
       }
 
@@ -2223,6 +2498,10 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         if (!result.matchedIpAddressSample.includes(host.ipAddress)) {
           result.matchedIpAddressSample.push(host.ipAddress);
         }
+      }
+
+      if (isAmbiguous) {
+        continue;
       }
 
       if (!networkDevice) {
@@ -2269,7 +2548,10 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
               : {}),
           });
           networkDevice.id = ObjectID.generate();
-          data.existingDevices.set(host.ipAddress, networkDevice);
+          data.existingDevices.set(
+            getExistingDeviceKey(scan, host.ipAddress),
+            networkDevice,
+          );
         } else {
           const createResult: {
             device: NetworkDevice | null;
@@ -2281,6 +2563,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
             existingDevices: data.existingDevices,
             result: result,
             attempts: data.attempts,
+            props: data.props,
+            naming: await getNaming(),
             ...(oidTemplateIdForHost
               ? { oidTemplateId: oidTemplateIdForHost }
               : {}),
@@ -2290,16 +2574,11 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           });
 
           networkDevice = createResult.device || undefined;
-          deviceWasCreated = createResult.wasCreated;
 
           if (!networkDevice) {
             continue;
           }
         }
-      }
-
-      if (deviceWasCreated) {
-        createdIpAddresses.push(host.ipAddress);
       }
 
       if (templateIds.length === 0) {
@@ -2309,6 +2588,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       const monitorsLeftPending: Array<string> =
         await this.ensureMonitorsForDevice({
           projectId: scan.projectId,
+          scan: scan,
           host: host,
           networkDevice: networkDevice,
           templateIds: templateIds,
@@ -2317,6 +2597,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           result: result,
           attempts: data.attempts,
           isDryRun: data.isDryRun,
+          props: data.props,
         });
 
       /*
@@ -2342,8 +2623,6 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         }
       }
     }
-
-    return createdIpAddresses;
   }
 
   /*
@@ -2355,8 +2634,359 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * run report itself truncated; the ids (rather than a bare count) are what
    * let the caller count one device's leftover work once, however many
    * duplicate rows the scan lists that host under.
+   *
+   * Two kinds of template, settled two ways (issue #9510). A Network Device
+   * template's monitor reads the device's polls, and is reconciled as it
+   * always was (ensureNetworkDeviceMonitorsForDevice). A target template's
+   * monitor - Ping, IP, Port, NTP, or since issue #9546 Website, API or SSL
+   * Certificate - checks the device from a probe, at its address, and is
+   * made unless the device already has one it would duplicate - from
+   * another template, bound to the device, tied to it, or made by an import
+   * - under the device's lock (ensureAddressMonitorsForDevice). A template
+   * this run could not load is the first kind's to report, as before.
    */
   private async ensureMonitorsForDevice(data: {
+    projectId: ObjectID;
+    scan: NetworkDeviceDiscoveryScan;
+    host: DiscoveredNetworkDevice;
+    networkDevice: NetworkDevice;
+    templateIds: Array<string>;
+    monitorTemplates: Map<string, MonitorTemplate>;
+    existingMonitors: ExistingMonitorProvisioningState;
+    result: AutoImportRuleRunResult;
+    attempts: ImportAttemptBudget;
+    isDryRun: boolean;
+    // Who ran the rule (Run Now); none for the automatic path.
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<Array<string>> {
+    const addressTemplateIds: Array<string> = data.templateIds.filter(
+      (templateId: string): boolean => {
+        return isDeviceTargetMonitorType(
+          data.monitorTemplates.get(templateId)?.monitorType,
+        );
+      },
+    );
+    const pollTemplateIds: Array<string> = data.templateIds.filter(
+      (templateId: string): boolean => {
+        return !addressTemplateIds.includes(templateId);
+      },
+    );
+
+    const pending: Array<string> = [];
+
+    if (pollTemplateIds.length > 0) {
+      pending.push(
+        ...(await this.ensureNetworkDeviceMonitorsForDevice({
+          ...data,
+          templateIds: pollTemplateIds,
+          props: data.props,
+        })),
+      );
+    }
+
+    if (addressTemplateIds.length > 0) {
+      pending.push(
+        ...(await this.ensureAddressMonitorsForDevice({
+          ...data,
+          templateIds: addressTemplateIds,
+          props: data.props,
+        })),
+      );
+    }
+
+    return pending;
+  }
+
+  /*
+   * A target template's monitor for one device (issues #9510, #9546): the
+   * template's criteria, interval, probe agreement, labels and custom field
+   * defaults, every step checking the device's own address - or, for a
+   * Website, API or SSL Certificate template, the step's URL with the
+   * device's address as its host (DeviceMonitorTemplateUtil) - run by the
+   * probe that polls the device or else the scan's - the one that just
+   * found it.
+   *
+   * Never a second of its kind (issue #9509): a device that already has a
+   * monitor this one would duplicate - from the same template, or of the
+   * same kind checking the same thing, whether another template, an import
+   * or a person made it, or it is the monitor bound to the device - is
+   * counted as already monitored. The check and the create run under the
+   * device's lock, which every path that gives a device a monitor holds
+   * (DeviceMonitorDuplicateCheck), so an import of the same host in the same
+   * second cannot add a twin. A dry run asks the same question of the
+   * database and of what it would have made, and writes nothing.
+   *
+   * Same budget, halting and per-run bookkeeping as the Network Device
+   * monitors: one attempt per (device, template) per run.
+   */
+  private async ensureAddressMonitorsForDevice(data: {
+    projectId: ObjectID;
+    scan: NetworkDeviceDiscoveryScan;
+    host: DiscoveredNetworkDevice;
+    networkDevice: NetworkDevice;
+    templateIds: Array<string>;
+    monitorTemplates: Map<string, MonitorTemplate>;
+    existingMonitors: ExistingMonitorProvisioningState;
+    result: AutoImportRuleRunResult;
+    attempts: ImportAttemptBudget;
+    isDryRun: boolean;
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<Array<string>> {
+    if (!data.networkDevice.id) {
+      data.result.monitorsFailed += data.templateIds.length;
+      logger.error(
+        `Auto-import: cannot provision monitor(s) for ${data.host.ipAddress} because the Network Device has no id.`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      return [];
+    }
+
+    const networkDeviceId: ObjectID = data.networkDevice.id;
+
+    for (let index: number = 0; index < data.templateIds.length; index++) {
+      const templateId: string = data.templateIds[index]!;
+      const key: string =
+        NetworkDeviceAutoImportRuleEngineServiceClass.monitorProvisioningKey(
+          networkDeviceId,
+          templateId,
+        );
+
+      if (data.existingMonitors.autoProvisionedKeys.has(key)) {
+        data.result.monitorsSkippedAlreadyExisting++;
+        continue;
+      }
+
+      if (data.existingMonitors.attemptedProvisioningKeys.has(key)) {
+        continue;
+      }
+
+      if (data.existingMonitors.isProvisioningHalted) {
+        data.existingMonitors.attemptedProvisioningKeys.add(key);
+        data.result.monitorsFailed++;
+        data.result.monitorProvisioningHalted = true;
+        continue;
+      }
+
+      if (data.attempts.monitorCount >= MAX_MONITORS_PER_AUTO_IMPORT_RUN) {
+        return data.templateIds.slice(index);
+      }
+
+      const template: MonitorTemplate = data.monitorTemplates.get(templateId)!;
+
+      if (
+        await this.hasAddressMonitorDuplicate({
+          projectId: data.projectId,
+          networkDevice: data.networkDevice,
+          template: template,
+          state: data.existingMonitors,
+        })
+      ) {
+        /*
+         * Settled for this run: the device is monitored already, and no
+         * other host row or scan of the same device needs to ask again.
+         */
+        data.existingMonitors.attemptedProvisioningKeys.add(key);
+        data.result.monitorsSkippedAlreadyExisting++;
+        continue;
+      }
+
+      data.attempts.monitorCount++;
+      data.existingMonitors.attemptedProvisioningKeys.add(key);
+
+      if (data.isDryRun) {
+        data.result.monitorsWouldCreate++;
+        data.existingMonitors.autoProvisionedKeys.add(key);
+        this.recordRunAddressMonitor({
+          state: data.existingMonitors,
+          networkDeviceId: networkDeviceId,
+          template: template,
+        });
+        continue;
+      }
+
+      try {
+        const monitor: Monitor = DeviceMonitorTemplateUtil.buildMonitor({
+          template: template,
+          networkDevice: data.networkDevice,
+        });
+
+        const settled: { isCreated: boolean } =
+          await DeviceMonitorDuplicateCheck.underDeviceLock(
+            {
+              deviceId: networkDeviceId,
+              monitorType: template.monitorType,
+            },
+            async (): Promise<{ isCreated: boolean }> => {
+              const meanwhile: DeviceMonitorFacts | null =
+                await DeviceMonitorDuplicateCheck.findDuplicate({
+                  projectId: data.projectId,
+                  device: data.networkDevice,
+                  template: template,
+                });
+
+              if (meanwhile) {
+                return { isCreated: false };
+              }
+
+              await this.createAddressMonitor({
+                projectId: data.projectId,
+                scan: data.scan,
+                networkDevice: data.networkDevice,
+                monitor: monitor,
+                props: data.props,
+              });
+
+              return { isCreated: true };
+            },
+          );
+
+        if (!settled.isCreated) {
+          data.result.monitorsSkippedAlreadyExisting++;
+          continue;
+        }
+
+        data.existingMonitors.autoProvisionedKeys.add(key);
+        this.recordRunAddressMonitor({
+          state: data.existingMonitors,
+          networkDeviceId: networkDeviceId,
+          template: template,
+        });
+        data.result.monitorsCreated++;
+        this.recordMonitorCreateSuccess(data.existingMonitors);
+      } catch (error) {
+        /*
+         * Lost a race - the unique (device, template) pair, or another path
+         * held the device until it had made its own monitor - reads as
+         * already monitored, and proves the create pipeline works.
+         */
+        let createdMeanwhile: DeviceMonitorFacts | null = null;
+
+        try {
+          createdMeanwhile = await DeviceMonitorDuplicateCheck.findDuplicate({
+            projectId: data.projectId,
+            device: data.networkDevice,
+            template: template,
+          });
+        } catch {
+          // The failure below is the one to report.
+        }
+
+        if (createdMeanwhile) {
+          data.result.monitorsSkippedAlreadyExisting++;
+          this.recordMonitorCreateSuccess(data.existingMonitors);
+          continue;
+        }
+
+        data.result.monitorsFailed++;
+        this.recordFailureReason(data.result.monitorFailureReasons, error);
+        logger.error(
+          `Auto-import: could not create monitor from template ${templateId} for Network Device ${networkDeviceId.toString()} (${data.host.ipAddress}): ${error}`,
+          { projectId: data.projectId.toString() } as LogAttributes,
+        );
+        this.recordMonitorCreateFailure({
+          state: data.existingMonitors,
+          result: data.result,
+          projectId: data.projectId,
+          error: error,
+        });
+      }
+    }
+
+    return [];
+  }
+
+  /*
+   * One target monitor (Ping, IP, Port, NTP, Website, API or SSL
+   * Certificate), written in the device's project on
+   * the behalf of whoever ran the rule - as a Network Device template's
+   * monitor is - and run by the probe that polls the device, else the
+   * scan's (DeviceMonitorDuplicateCheck.getAddressMonitorProbes).
+   */
+  private async createAddressMonitor(data: {
+    projectId: ObjectID;
+    scan: NetworkDeviceDiscoveryScan;
+    networkDevice: NetworkDevice;
+    monitor: Monitor;
+    // Who ran the rule (Run Now); none for the automatic path.
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<void> {
+    await MonitorService.create({
+      data: data.monitor,
+      miscDataProps: DeviceMonitorDuplicateCheck.getAddressMonitorProbes({
+        device: data.networkDevice,
+        scan: data.scan,
+      }),
+      props: RuleRunWriteProps.getInProject(data.props, data.projectId),
+    });
+  }
+
+  /*
+   * Whether the device already has a monitor the template's would duplicate
+   * (DeviceMonitorDuplicates): one in the database - made for the device,
+   * or bound to it - or one this run made or, dry, would have made.
+   */
+  private async hasAddressMonitorDuplicate(data: {
+    projectId: ObjectID;
+    networkDevice: NetworkDevice;
+    template: MonitorTemplate;
+    state: ExistingMonitorProvisioningState;
+  }): Promise<boolean> {
+    const fromThisRun: Array<DeviceMonitorFacts> =
+      data.state.runAddressMonitorsByDeviceId.get(
+        data.networkDevice.id!.toString(),
+      ) || [];
+
+    const inDatabase: Array<DeviceMonitorFacts> =
+      await DeviceMonitorDuplicateCheck.readDeviceMonitors({
+        projectId: data.projectId,
+        device: data.networkDevice,
+      });
+
+    return Boolean(
+      findDuplicateDeviceMonitor({
+        candidate: toDeviceMonitorCandidate({
+          monitorType: data.template.monitorType,
+          monitorTemplateId: data.template.id,
+          monitorSteps: data.template.monitorSteps,
+        }),
+        monitors: [...inDatabase, ...fromThisRun],
+      }),
+    );
+  }
+
+  // A target monitor this run made, or would have made, for a device.
+  private recordRunAddressMonitor(data: {
+    state: ExistingMonitorProvisioningState;
+    networkDeviceId: ObjectID;
+    template: MonitorTemplate;
+  }): void {
+    const deviceKey: string = data.networkDeviceId.toString();
+    const candidate: ReturnType<typeof toDeviceMonitorCandidate> =
+      toDeviceMonitorCandidate({
+        monitorType: data.template.monitorType,
+        monitorTemplateId: data.template.id,
+        monitorSteps: data.template.monitorSteps,
+      });
+
+    const monitors: Array<DeviceMonitorFacts> =
+      data.state.runAddressMonitorsByDeviceId.get(deviceKey) || [];
+
+    monitors.push({
+      id: "",
+      name: "",
+      monitorType: candidate.monitorType,
+      monitorTemplateId: candidate.monitorTemplateId,
+      checkKeys: candidate.checkKeys,
+    });
+
+    data.state.runAddressMonitorsByDeviceId.set(deviceKey, monitors);
+  }
+
+  /*
+   * The Network Device templates' half of ensureMonitorsForDevice: what it
+   * always did, for monitors that read the device's polls.
+   */
+  private async ensureNetworkDeviceMonitorsForDevice(data: {
     projectId: ObjectID;
     host: DiscoveredNetworkDevice;
     networkDevice: NetworkDevice;
@@ -2366,6 +2996,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     result: AutoImportRuleRunResult;
     attempts: ImportAttemptBudget;
     isDryRun: boolean;
+    // Who ran the rule (Run Now); none for the automatic path.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<Array<string>> {
     /*
      * A Network Device monitor is fed by the device's polls, and nothing
@@ -2396,7 +3028,6 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     }
 
     const networkDeviceId: ObjectID = data.networkDevice.id;
-    const networkDeviceIdString: string = networkDeviceId.toString();
     const pendingTemplateIds: Array<string> = [];
 
     /*
@@ -2425,21 +3056,6 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     }
 
     if (pendingTemplateIds.length === 0) {
-      return [];
-    }
-
-    /*
-     * The project-wide snapshot already knows this device is monitored by
-     * hand, and that answer outranks any failure below: a device nobody was
-     * going to provision cannot be a monitor this run failed to create. Read
-     * from memory, so it stays ahead of the systemic verdicts.
-     */
-    if (
-      data.existingMonitors.manuallyMonitoredDeviceIds.has(
-        networkDeviceIdString,
-      )
-    ) {
-      data.result.monitorsSkippedAlreadyExisting += pendingTemplateIds.length;
       return [];
     }
 
@@ -2487,8 +3103,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     }
 
     /*
-     * Do not run the unindexed JSON race-check after this run's monitor-work
-     * budget is already exhausted. The device remains unreconciled and the
+     * Do not read the device's monitors after this run's monitor-work budget
+     * is already exhausted. The device remains unreconciled and the
      * truncated marker protocol brings it back on the next bounded pass —
      * counted, so the operator is told how many devices are still waiting
      * rather than left to infer it from a total that stopped early.
@@ -2497,23 +3113,38 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       return resolvableTemplateIds;
     }
 
-    if (!data.isDryRun) {
-      await this.refreshExistingMonitorsForDevice({
-        projectId: data.projectId,
-        networkDeviceId: networkDeviceId,
-        state: data.existingMonitors,
-      });
-    }
+    /*
+     * WHETHER THE DEVICE HAS THIS TEMPLATE'S MONITOR ALREADY (issue #10990),
+     * asked of the device's own monitors, as every other path asks it
+     * (DeviceMonitorDuplicateCheck): the ones made for it, tied to it,
+     * watching it in their steps, and the one bound to it. Read once for the
+     * device, as it is now - a monitor a person made a moment ago is seen -
+     * and on a dry run too, so the dry run predicts the skips its real run
+     * makes.
+     *
+     * This used to be "does ANY Network Device monitor watch the device that
+     * an import did not make" - and if one did, every template was skipped:
+     * a device with a hand-made monitor for one OID, or with the monitor of a
+     * template since deleted (deleting a template unlinks its monitors), was
+     * never given the rule's template's monitor, and the run counted it as
+     * already monitored. The shared rule (DeviceMonitorDuplicates) says what
+     * a duplicate is: for a Network Device template, a monitor from the same
+     * template. Two Network Device monitors from two templates are two alert
+     * sets, as an alert policy gives a device one per policy that covers it.
+     */
+    const isAnyTemplateLoaded: boolean = resolvableTemplateIds.some(
+      (templateId: string): boolean => {
+        return data.monitorTemplates.has(templateId);
+      },
+    );
 
-    if (
-      data.existingMonitors.manuallyMonitoredDeviceIds.has(
-        networkDeviceIdString,
-      )
-    ) {
-      data.result.monitorsSkippedAlreadyExisting +=
-        resolvableTemplateIds.length;
-      return [];
-    }
+    // A template that did not load is settled below; nothing to ask for it.
+    const deviceMonitors: Array<DeviceMonitorFacts> = isAnyTemplateLoaded
+      ? await DeviceMonitorDuplicateCheck.readDeviceMonitors({
+          projectId: data.projectId,
+          device: data.networkDevice,
+        })
+      : [];
 
     for (let index: number = 0; index < resolvableTemplateIds.length; index++) {
       const templateId: string = resolvableTemplateIds[index]!;
@@ -2535,8 +3166,32 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         continue;
       }
 
-      /* The race-check may have found this key after the initial snapshot. */
+      /* Made by this run already, for another row of the same device. */
       if (data.existingMonitors.autoProvisionedKeys.has(key)) {
+        data.result.monitorsSkippedAlreadyExisting++;
+        continue;
+      }
+
+      const knownTemplate: MonitorTemplate | undefined =
+        data.monitorTemplates.get(templateId);
+
+      /*
+       * The device has this template's monitor already, however it came to
+       * have it (see deviceMonitors above): settled for this run, and no
+       * budget spent on it.
+       */
+      if (
+        knownTemplate &&
+        findDuplicateDeviceMonitor({
+          candidate: toDeviceMonitorCandidate({
+            monitorType: knownTemplate.monitorType,
+            monitorTemplateId: knownTemplate.id,
+            monitorSteps: knownTemplate.monitorSteps,
+          }),
+          monitors: deviceMonitors,
+        })
+      ) {
+        data.existingMonitors.attemptedProvisioningKeys.add(key);
         data.result.monitorsSkippedAlreadyExisting++;
         continue;
       }
@@ -2573,11 +3228,11 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         this.recordFailureReason(
           data.result.monitorFailureReasons,
           new Error(
-            "This rule's Monitor Template could not be loaded. It may have been deleted, moved to another project, or changed to a monitor type other than Network Device. Edit the rule and select a Network Device Monitor Template.",
+            "This rule's Monitor Template could not be loaded. It may have been deleted, moved to another project, or changed to a kind of monitor that cannot check a device. Edit the rule and pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate template.",
           ),
         );
         logger.error(
-          `Auto-import: Network Device monitor template ${templateId} is missing, deleted, or not valid for project ${data.projectId.toString()}. No monitors will be provisioned from it for the rest of this run.`,
+          `Auto-import: monitor template ${templateId} is missing, deleted, or not a template that can check a device in project ${data.projectId.toString()}. No monitors will be provisioned from it for the rest of this run.`,
           { projectId: data.projectId.toString() } as LogAttributes,
         );
         continue;
@@ -2595,12 +3250,14 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           networkDevice: data.networkDevice,
         });
 
+        /*
+         * In the device's project: MonitorService creates a monitor only in
+         * the project on the request. On the behalf of whoever ran the rule,
+         * so the monitor is theirs in the audit log and they are its creator.
+         */
         await MonitorService.create({
           data: monitor,
-          props: {
-            isRoot: true,
-            tenantId: data.projectId,
-          },
+          props: RuleRunWriteProps.getInProject(data.props, data.projectId),
         });
 
         data.existingMonitors.autoProvisionedKeys.add(key);
@@ -2740,13 +3397,25 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     existingDevices: Map<string, NetworkDevice>;
     result: AutoImportRuleRunResult;
     attempts: ImportAttemptBudget;
+    // Who ran the rule (Run Now); none for the automatic path.
+    props?: DatabaseCommonInteractionProps | undefined;
+    // The project's naming rules for this pass, when it has any (issue #6619).
+    naming?: ImportNamingSession | null | undefined;
   }): Promise<{ device: NetworkDevice | null; wasCreated: boolean }> {
     data.attempts.deviceCount++;
 
-    const attemptCreate: (name?: string) => Promise<NetworkDevice> = async (
+    const ruleNaming: ImportNaming | null = data.naming
+      ? data.naming.nameScanHost(data.host, data.scan)
+      : null;
+
+    const attemptCreate: (
       name?: string,
+      byRule?: ImportNaming,
+    ) => Promise<NetworkDevice> = async (
+      name?: string,
+      byRule?: ImportNaming,
     ): Promise<NetworkDevice> => {
-      const device: NetworkDevice = buildNetworkDeviceFromDiscoveredHost({
+      const built: NetworkDevice = buildNetworkDeviceFromDiscoveredHost({
         projectId: data.projectId,
         host: data.host,
         scan: data.scan,
@@ -2763,43 +3432,88 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           ? { pollingIntervalInMinutes: data.pollingIntervalInMinutes }
           : {}),
       });
+      const device: NetworkDevice = byRule
+        ? nameDeviceByRule({
+            device: built,
+            naming: byRule,
+            address: data.host.ipAddress,
+            isDiscoveredDevice: false,
+          })
+        : built;
 
+      // On the behalf of whoever ran the rule: theirs in the audit log.
       const created: NetworkDevice = await NetworkDeviceService.create({
         data: device,
-        props: {
-          isRoot: true,
-        },
+        props: RuleRunWriteProps.get(data.props),
       });
+
+      // Held, so a later host's rule name never takes it.
+      data.naming?.hold((created || device).name);
 
       return created || device;
     };
 
     let createdDevice: NetworkDevice;
 
+    /*
+     * Named by the naming rules first, when they name the host. A create
+     * under the rule's name that fails is tried under the discovered name,
+     * then its address-suffixed fallback, exactly as an import without
+     * naming rules - unless the address was registered meanwhile.
+     */
+    if (ruleNaming?.name) {
+      try {
+        createdDevice = await attemptCreate(ruleNaming.name, ruleNaming);
+        data.result.devicesCreated++;
+        data.existingDevices.set(
+          getExistingDeviceKey(data.scan, data.host.ipAddress),
+          createdDevice,
+        );
+
+        return { device: createdDevice, wasCreated: true };
+      } catch (ruleNameError) {
+        const registered: RegisteredMeanwhile =
+          await this.findRegisteredMeanwhile(data);
+
+        if (registered.device) {
+          data.result.hostsSkippedAlreadyRegistered++;
+          data.existingDevices.set(
+            getExistingDeviceKey(data.scan, data.host.ipAddress),
+            registered.device,
+          );
+          return { device: registered.device, wasCreated: false };
+        }
+
+        if (registered.isAmbiguous) {
+          data.result.hostsSkippedAlreadyRegistered++;
+          return { device: null, wasCreated: false };
+        }
+
+        logger.debug(
+          `Auto-import: ${data.host.ipAddress} could not be created under its naming rule's name "${ruleNaming.name}", so it is created under its discovered name: ${ruleNameError}`,
+        );
+      }
+    }
+
     try {
       createdDevice = await attemptCreate();
     } catch (firstError) {
-      const registeredMeanwhile: NetworkDevice | null =
-        await NetworkDeviceService.findOneBy({
-          query: {
-            projectId: data.projectId,
-            hostname: data.host.ipAddress,
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            name: true,
-            hostname: true,
-            monitoringMethod: true,
-          },
-          props: { isRoot: true },
-        });
+      const registeredMeanwhile: RegisteredMeanwhile =
+        await this.findRegisteredMeanwhile(data);
 
-      if (registeredMeanwhile) {
+      if (registeredMeanwhile.device) {
         // Skipped is a sub-bucket of matched, same as the other run results.
         data.result.hostsSkippedAlreadyRegistered++;
-        data.existingDevices.set(data.host.ipAddress, registeredMeanwhile);
-        return { device: registeredMeanwhile, wasCreated: false };
+        data.existingDevices.set(
+          getExistingDeviceKey(data.scan, data.host.ipAddress),
+          registeredMeanwhile.device,
+        );
+        return { device: registeredMeanwhile.device, wasCreated: false };
+      }
+
+      if (registeredMeanwhile.isAmbiguous) {
+        data.result.hostsSkippedAlreadyRegistered++;
+        return { device: null, wasCreated: false };
       }
 
       try {
@@ -2826,74 +3540,79 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     }
 
     data.result.devicesCreated++;
-    data.existingDevices.set(data.host.ipAddress, createdDevice);
+    data.existingDevices.set(
+      getExistingDeviceKey(data.scan, data.host.ipAddress),
+      createdDevice,
+    );
 
     return { device: createdDevice, wasCreated: true };
   }
 
   /*
-   * The one write this engine makes to the scan row: retire the consumed
-   * hosts in the stored jsonb (so the Review dialog stops offering them) and
-   * stamp the processed marker — in a single hook-free compare-and-set on the
-   * run state that was read, for the reasons on processCompletedScan. The
-   * claim endpoint's hook-free contract is why this must never go through
-   * updateOneById: the scan service deliberately has no update-success hooks
-   * to piggyback on, and this write must not fire the full pipeline on every
-   * worker tick.
+   * After a create failed: whether the host's address was registered
+   * meanwhile - another import, a rule or a person got there first - or the
+   * name was the problem. Asked as the scan's probe sees the address (issue
+   * #9677): two branches' routers can share a name and a 10.0.0.5, and the
+   * other branch's is no reason to leave this one out.
+   */
+  private async findRegisteredMeanwhile(data: {
+    projectId: ObjectID;
+    scan: NetworkDeviceDiscoveryScan;
+    host: DiscoveredNetworkDevice;
+  }): Promise<RegisteredMeanwhile> {
+    const ambiguous: Set<string> = new Set<string>();
+
+    const found: Map<string, NetworkDevice> = await this.loadExistingDevices({
+      projectId: data.projectId,
+      scan: data.scan,
+      hostnames: [data.host.ipAddress],
+      ambiguousInto: ambiguous,
+    });
+
+    return {
+      device: found.get(data.host.ipAddress) || null,
+      isAmbiguous: ambiguous.has(data.host.ipAddress),
+    };
+  }
+
+  /*
+   * The one write this engine makes to the scan row: stamp the processed
+   * marker, in a single hook-free compare-and-set on the run state that was
+   * read, for the reasons on processCompletedScan. The claim endpoint's
+   * hook-free contract is why this must never go through updateOneById: the
+   * scan service deliberately has no update-success hooks to piggyback on,
+   * and this write must not fire the full pipeline on every worker tick.
+   *
+   * The stored hosts are left exactly as the probe reported them (issue
+   * #9906). This used to flip isAlreadyRegistered on the rows it imported,
+   * so the Review dialog would stop offering them; every read now works out
+   * which hosts are devices from the inventory itself, per site, so the flip
+   * only left a copy of the answer in the column that went stale the moment
+   * a device was deleted (DiscoveredHostRegistration).
    *
    * The CAS defends against exactly one concurrent writer — the ingest
    * endpoint, which rewrites completedAt with a final upload and the host
-   * counters with a partial one. It cannot defend against another ENGINE
-   * write (which changes none of those columns), and does not need to: every
-   * path that reaches this method holds the sweep lock (the worker for its
-   * whole sweep, Run Now for a real run; dry runs never write), so the
-   * full-array replace below always has the row's only engine writer. Weaken that invariant and this
-   * becomes last-writer-wins on the isAlreadyRegistered flips.
+   * counters with a partial one.
    */
   private async stampScan(data: {
     scan: NetworkDeviceDiscoveryScan;
-    createdIpAddresses: Array<string>;
     leaveMarkerUnstamped?: boolean;
+    /*
+     * The scan is waiting for its run's first report (processCompletedScan):
+     * stamp only while it still carries the claim marker, which that report
+     * replaces in the same breath as it clears this stamp - so a report
+     * racing the stamp always wins, even one whose counts match the run
+     * before's, as a re-run of the same range's can.
+     */
+    isWaitingForFirstReport?: boolean;
   }): Promise<void> {
-    const payload: JSONObject = {};
-
-    if (!data.leaveMarkerUnstamped) {
-      payload["autoImportProcessedAt"] = OneUptimeDate.getCurrentDate();
-    }
-
-    if (data.createdIpAddresses.length > 0) {
-      const createdSet: Set<string> = new Set<string>(data.createdIpAddresses);
-
-      /*
-       * Mapped over the RAW stored rows, not the normalised copies: the
-       * write-back must preserve whatever shape the probe sent, only
-       * flipping isAlreadyRegistered on rows whose (trimmed) address was
-       * imported. Junk rows pass through untouched.
-       */
-      const restamped: Array<unknown> = (
-        (data.scan.discoveredDevices as Array<unknown>) || []
-      ).map((row: unknown): unknown => {
-        if (!row || typeof row !== "object") {
-          return row;
-        }
-
-        const hostRow: DiscoveredNetworkDevice = row as DiscoveredNetworkDevice;
-
-        const ipAddress: string = String(hostRow.ipAddress ?? "").trim();
-
-        if (!ipAddress || !createdSet.has(ipAddress)) {
-          return row;
-        }
-
-        return { ...hostRow, isAlreadyRegistered: true };
-      });
-
-      payload["discoveredDevices"] = restamped as unknown as Array<JSONObject>;
-    }
-
-    if (Object.keys(payload).length === 0) {
+    if (data.leaveMarkerUnstamped) {
       return;
     }
+
+    const payload: JSONObject = {
+      autoImportProcessedAt: OneUptimeDate.getCurrentDate(),
+    };
 
     await NetworkDeviceDiscoveryScanService.updateColumnsByIdWithoutHooks({
       id: data.scan.id!,
@@ -2924,6 +3643,9 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
          */
         scannedHostCount: data.scan.scannedHostCount ?? null,
         respondedHostCount: data.scan.respondedHostCount ?? null,
+        ...(data.isWaitingForFirstReport
+          ? { statusMessage: DISCOVERY_SCAN_STARTED_MESSAGE }
+          : {}),
       } as unknown as QueryDeepPartialEntity<NetworkDeviceDiscoveryScan>,
     });
   }

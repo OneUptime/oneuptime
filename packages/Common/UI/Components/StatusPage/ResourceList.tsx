@@ -6,6 +6,8 @@ import CheckboxElement from "../Checkbox/Checkbox";
 import Icon from "../Icon/Icon";
 import MoreMenu from "../MoreMenu/MoreMenu";
 import MoreMenuItem from "../MoreMenu/MoreMenuItem";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
+import { RESOURCE_BARE_NAME_CLASS_NAME } from "./ResourceNameClassNames";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
@@ -129,6 +131,25 @@ const POSITION_COLUMN_CLASS_NAME: string =
   "max-sm:hidden w-6 flex-shrink-0 text-right text-xs tabular-nums sm:block";
 const MONITOR_COLUMN_CLASS_NAME: string = "min-w-0 flex-[2_1_0%]";
 /*
+ * The monitor's (or monitor group's) name, on one line that ends in "...".
+ * The record's link draws its name alone inside a flex span, and
+ * text-overflow does not reach the anonymous item a flex container makes
+ * of its text - so a long name was clipped mid-letter with no ellipsis.
+ * Laying that span out as a block puts the name back in an inline
+ * formatting context, where truncation means what it says
+ * (RESOURCE_BARE_NAME_CLASS_NAME). The Dashboard draws that bare name on a
+ * line of its own that reads the way it is written (StatusPageResourceName),
+ * so on an Arabic or Persian page an English name ends in "..." at its own
+ * end, not at its start.
+ *
+ * Only that bare flex span: with monitor groups on, each name is drawn
+ * beside its kind's icon, in a row whose name is a line of its own that
+ * cuts itself short (the Dashboard's RecordLinkName). Laid out as a block
+ * too, that row put its icon on a line of its own above the name, and
+ * every row of the list was two lines tall.
+ */
+export const RESOURCE_ROW_NAME_CLASS_NAME: string = `truncate text-sm font-medium text-gray-900 ${RESOURCE_BARE_NAME_CLASS_NAME}`;
+/*
  * Its own line on a phone, indented to sit under the monitor it renames rather
  * than out beneath the grip; beside the monitor from sm up.
  *
@@ -241,6 +262,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
             ariaLabel={translator.translateTemplate("Edit {{name}}", {
               name: name,
             })}
+            isAriaLabelTranslated={true}
             dataTestId="status-page-resource-row-edit"
             disabled={isBusy}
             className="text-gray-400 hover:bg-gray-200 hover:text-gray-700"
@@ -316,6 +338,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
           ariaLabel={translator.translateTemplate("Select {{name}}", {
             name: name,
           })}
+          isAriaLabelTranslated={true}
           hoverText={translator.translateTemplate("Select {{name}}", {
             name: name,
           })}
@@ -363,15 +386,10 @@ const ResourceList: FunctionComponent<ComponentProps> = (
 
         <div className={MONITOR_COLUMN_CLASS_NAME}>
           <div
-            /*
-             * The monitor element draws its name inside a flex span (it may
-             * carry an icon), and text-overflow does not reach the anonymous
-             * item a flex container makes of its text - so a long name was
-             * clipped mid-letter with no ellipsis. Laying that span out as a
-             * block puts the name back in an inline formatting context, where
-             * truncation means what it says.
-             */
-            className="truncate text-sm font-medium text-gray-900 [&_span]:block [&_span]:truncate"
+            className={RESOURCE_ROW_NAME_CLASS_NAME}
+            title={StatusPageResourceExplorerUtil.getKnownResourceName(
+              statusPageResource,
+            )}
             data-testid="status-page-resource-row-name"
           >
             {props.getResourceElement(statusPageResource)}
@@ -385,16 +403,33 @@ const ResourceList: FunctionComponent<ComponentProps> = (
          */}
         <div className={PUBLISHED_NAME_COLUMN_CLASS_NAME}>
           {displayName && displayName !== monitorName ? (
-            <p
+            /*
+             * The name reads the way most of its letters do (IsolatedLine):
+             * cut short on an Arabic page, an English name keeps its start
+             * in view and ends in "..." at its own end, and a short one
+             * still starts where the page's lines do, as the column's
+             * "Same as the monitor name" does.
+             */
+            <IsolatedLine
+              as="p"
+              text={displayName}
               className="truncate text-sm text-gray-500"
               title={displayName}
-              data-testid="status-page-resource-row-display-name"
-            >
-              {displayName}
-            </p>
+              dataTestId="status-page-resource-row-display-name"
+            />
           ) : (
-            <p className="truncate text-sm text-gray-400">
-              {translator.translateText("Same as the monitor name")}
+            <p
+              className="truncate text-sm text-gray-500"
+              data-testid="status-page-resource-row-same-name"
+            >
+              {/*
+               * A row that shows a monitor group repeats the group's name,
+               * not a monitor's (issue #6540). A row that still names both
+               * shows its monitor, as getResourceName does.
+               */}
+              {!statusPageResource.monitor && statusPageResource.monitorGroup
+                ? translator.translateText("Same as the monitor group name")
+                : translator.translateText("Same as the monitor name")}
             </p>
           )}
         </div>
@@ -725,7 +760,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
 
       {hiddenCount > 0 ? (
         <div
-          className="rounded-b-xl border-t border-gray-100 bg-gray-50 px-4 py-2.5 text-center [&_button]:md:ml-0"
+          className="rounded-b-xl border-t border-gray-100 bg-gray-50 px-4 py-2.5 text-center"
           data-testid="status-page-resource-list-show-more"
         >
           <Button
@@ -741,6 +776,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
                 total: translator.formatNumber(hiddenCount),
               },
             )}
+            isTitleTranslated={true}
             icon={IconProp.ChevronDown}
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.NORMAL}

@@ -1,3 +1,29 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import {
+  AutoImportRuleMonitorsToMove,
+  getAutoImportRuleMonitorsToMove,
+  startMonitorTemplateChange,
+} from "../../../Components/Monitor/TemplateChange/MonitorTemplateChangeApi";
+import { RuleMoveChoice } from "../../../Components/Monitor/TemplateChange/MonitorTemplateChangeModel";
+import MonitorTemplateChangesNotice from "../../../Components/Monitor/TemplateChange/MonitorTemplateChangesNotice";
+import {
+  isPointedAtAnotherTemplate,
+  readRelationId,
+  readTemplateIdOfRecord,
+  readTemplateNameAndType,
+} from "../../../Components/Monitor/TemplateChange/TemplateRepoint";
+import useMonitorTemplateMoveConfirmation, {
+  MonitorTemplateMoveConfirmation,
+} from "../../../Components/Monitor/TemplateChange/useMonitorTemplateMoveConfirmation";
+import {
+  MonitorTemplateChangeKind,
+  MonitorTemplateChangeView,
+} from "Common/Types/Monitor/MonitorTemplateChange";
+import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteConsequences";
+import FormSubmitCancelled from "Common/UI/Components/Forms/Types/FormSubmitCancelled";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import API from "Common/UI/Utils/API/API";
+import Toast from "Common/UI/Utils/Toast";
 import PageComponentProps from "../../PageComponentProps";
 import RunAutoImportRuleModal from "../../../Components/NetworkAutomation/RunAutoImportRuleModal";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -7,7 +33,10 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  DropdownOption,
+  DropdownOptionGroup,
+} from "Common/UI/Components/Dropdown/Dropdown";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Column from "Common/UI/Components/ModelTable/Column";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -20,74 +49,83 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import NetworkDeviceAutoImportRule from "Common/Models/DatabaseModels/NetworkDeviceAutoImportRule";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import NetworkDeviceOidTemplate from "Common/Models/DatabaseModels/NetworkDeviceOidTemplate";
-import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import Route from "Common/Types/API/Route";
+import { DEVICE_MONITOR_TEMPLATE_TYPES } from "Common/Utils/Monitor/DeviceMonitorTemplateUtil";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useRef,
   useState,
 } from "react";
-import { Blue, Green, Red } from "Common/Types/BrandColors";
+import { Blue, Red } from "Common/Types/BrandColors";
 import {
+  AUTO_IMPORT_MONITOR_TEMPLATE_SELECT,
+  NO_DEVICE_MONITOR_TEMPLATE_YET,
   canSelectAutoImportMonitorTemplate,
+  getAutoImportMonitorTemplateOptions,
   getReadableMonitorTemplateColumn,
   updateMonitorIncompatibleBehavior,
 } from "./AutoImportRuleFormUtil";
 import { getPollingIntervalOptions } from "../../../Components/NetworkDevice/DiscoveryImport/PollingIntervalLabels";
+import { LISTED_TEMPLATE_KINDS_RULE } from "../../../Components/NetworkDevice/DiscoveryImport/DiscoveryImportTemplateCopy";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 
 const networkDeviceAutoImportDocumentation: string = `
-### How Auto Import Rules Work
+An auto import rule turns what a discovery scan finds into network devices for you: every host it matches is imported as the scan reports it, with no **Review Results** and **Import** by hand. Site, owner and label rules then apply to the new devices as usual.
 
-Auto Import Rules turn discovery scan results into Network Devices automatically — matching hosts are imported as a scan reports them, with no manual "Review Results → Import" step. Site assignment, owner, and label rules then apply to the imported devices automatically.
+## When Rules Run
 
-An import rule can also select a **Network Device Monitor Template**. That opt-in completes the alerting pipeline: OneUptime creates an active monitor for each matching device, copies the template's criteria, minimum probe agreement, custom fields and monitor labels, and then applies the normal Monitor Label and Owner Rules. Existing rules with no template remain inventory-only. It is the same choice **Review Results** offers when you import by hand, and makes the same monitors.
+Rules need no schedule: they run on scan results, which OneUptime checks for every minute. A rule runs:
 
-**Check every** sets how often the scan's probe polls each device the rule imports: it pings every device, and walks the ones that answered SNMP. Leave it empty for the default, every 5 minutes.
+- **As a scan reports hosts.** Each result a probe uploads is matched within about a minute, including the partial results of a long sweep. A scan with **Repeat this scan** on imports newly found hosts on every rescan.
+- **When you create or change a rule.** The project's recent scan results are offered to it again, so a rule you write today applies to hosts found today.
+- **When you select Run Now.**
 
-### When Rules Run
+Results older than 24 hours are not imported by themselves: only **Run Now** imports them. A host whose address already has a network device is not imported again, so repeating a scan or a rule never makes a duplicate device - but a rule with a **Monitor Template** still gives that device the template's monitor when it has none like it.
 
-Rules have no schedule of their own because they do not need one — they run off scan results, and OneUptime checks for results to import every minute. A rule runs:
+## Match Criteria
 
-- **As a scan reports hosts.** Every result a probe uploads is evaluated against the project's rules within about a minute, including the partial results a long sweep uploads while it is still running. A discovery scan with **Repeat this scan** turned on therefore imports newly discovered hosts on every rescan, with nobody pressing anything.
-- **When you create or change a rule.** Saving a rule re-offers the project's recent scan results to it, so a rule you write today applies to hosts discovered today — you do not have to run the scan again to see what the rule does.
-- **When you press Run Now**, described below.
+A rule imports a discovered host that matches its conditions. A rule needs at least one condition: with none it would match nothing, so it is refused when you save it.
 
-Results older than 24 hours are not imported automatically: an hours-old host list is the wrong thing to act on by surprise, so old results stay Run Now's job.
+## What the Conditions Compare
 
-Every host is checked against the project's inventory by IP address before anything is created. A host whose address already has a Network Device is skipped — repeating a scan, running a rule twice, and editing a rule all reconcile rather than duplicate.
+- **IP Address**: the host's address. **Is in** takes a CIDR (\`192.168.1.0/24\`) or an octet range (\`10.16-22.0-255.51-66\`), as a scan target does.
+- **System Name**, **System Description**: the host's SNMP sysName and sysDescr. A pattern is a case-insensitive regular expression or a \`*\` wildcard.
+- **System Object ID**: the vendor's registered enterprise OID. Its pattern is an OID prefix (\`1.3.6.1.4.1.9\`) or a \`*\` wildcard with literal dots: \`1.3.6.1.4.1.9.*\` is any Cisco device, and never enterprise 94. Only hosts from probes that report sysObjectID can match it.
 
-### Match Criteria
+Only hosts that answered SNMP are imported, unless you turn on **Include Ping-Only Hosts**. Beware: a wrong SNMP credential makes every host on a subnet look ping-only.
 
-A rule imports a discovered host when it matches the rule's conditions. At least one condition is required — a rule with no conditions matches nothing, and is rejected when you save it.
+## Monitors for Imported Devices
 
-### What the Conditions Compare
+Pick a **Monitor Template** to give each imported device a monitor too, made from the template's criteria, interval, probe agreement, custom field defaults and labels, with your monitor label and owner rules applied. It is the same choice **Review Results** offers. Without a template, a rule only adds devices to the inventory.
 
-- **IP Address** — the discovered host's address. **Is in** takes a CIDR (\`192.168.1.0/24\`) or an octet range (\`10.16-22.0-255.51-66\`), the same notations a scan target takes.
-- **System Name**, **System Description** — the host's SNMP sysName and sysDescr. A pattern is a case-insensitive regular expression or a \`*\` wildcard.
-- **System Object ID** — the host's sysObjectID, the vendor's registered enterprise OID. Not the free-text syntax above: an OID is a dotted numeric arc, so its pattern is an OID prefix (\`1.3.6.1.4.1.9\`) or a \`*\` wildcard with literal dots (\`1.3.6.1.4.1.9.*\` is "any Cisco device" and can never match enterprise 94). Only hosts found by probes that report sysObjectID can match this condition.
+- The template is a **Network Device** template, whose monitor reads what each device's polls find, a **Ping**, **IP**, **Port** or **NTP** template, whose monitor checks each device's own address, or a web template - **Website**, **API** or **SSL Certificate** - whose monitor checks a URL on each device. Both of the last two kinds check from the probe that polls the device. Templates of other kinds cannot check a device and are not listed. **Manage templates** opens your templates in a new tab.
+- A web template's URL is kept as you wrote it, its scheme, port, path and query, with each device's address in place of its host: \`https://device:8443/status\` checks \`https://10.0.0.5:8443/status\` on the device at 10.0.0.5. Write any host as a placeholder, but not a variable. An SSL Certificate monitor counts a certificate as valid only when it names the address it is reached at.
+- Each monitor is active, and may count towards your plan. The template must be this project's.
+- A host that only answers ping gets a monitor too: a Network Device template's reachability check fires, and its SNMP checks wait until the device has credentials.
+- A monitor is named after the device (its sysName, or its address). A template's **Default Monitor Name** is added after it (\`UN0660WANRTR01 - Unit Router\`), which tells two templates apart on one device.
+- A device never gets a second monitor of the same kind. A device that already has a monitor from the template, or a monitor of the template's kind that checks the same thing - a Ping or IP monitor, a Port or NTP monitor on the same port, a Website or API monitor of the same scheme, port, path and query, an SSL Certificate monitor on the same port - from another template, bound to it, or made by hand and tied to it, is counted as already monitored. A monitor of another kind is still added: a Ping monitor beside a Network Device one.
+- Running a rule again adds a missing monitor, even for a device an earlier scan added or someone added by hand. A monitor the device already has is never changed, and only one like the template's counts as the template's: a Network Device monitor made by hand, or from another template, does not stop a rule giving the device its template's monitor. Rules that pick the same template make one monitor; different Network Device templates make one each.
+- Pointing a rule at another template of the same kind offers to move its devices' monitors there first. Each keeps its name, history, labels, owners and incidents, and the rule uses the new template once they are moved, so no device gets a second monitor. Saved without moving them, each device keeps its old monitor and gets the new template's beside it.
 
-By default only hosts that answered SNMP are imported. Enable **Include Ping-Only Hosts** to also import hosts that only answered ping — but beware: a wrong SNMP credential makes every host on a subnet report as ping-only.
+SNMP health OIDs, interface walking and endpoint collection stay settings of the device itself.
 
-### Monitor Provisioning
+## Exclusion Rules
 
-Selecting a monitor template creates active monitors and may affect plan usage or billing. The template must belong to this project and have the **Network Device** monitor type. Hosts that answer ping only get a monitor too: their probe pings them, so the template's reachability check fires for them, while its SNMP checks wait until the device has credentials.
+An exclusion rule turns the match around: a host it matches is never imported, even when another rule matches it. Use one to keep printers, phones and other hosts you do not want out of a broad rule. It cannot be run itself: it only vetoes the others.
 
-The monitor template is the alerting layer: it supplies evaluation criteria and monitor settings. SNMP Health OIDs, interface walking, and endpoint collection remain polling settings on the Network Device itself; auto-imported devices continue to use the existing vendor-health-template seeding behavior for those fields.
+## Dry Run and Run Now
 
-Provisioned monitors are named after the DEVICE, not the template: the discovered host's SNMP sysName, falling back to its address. A template that fills in **Default Monitor Name** appends it as a suffix (\`UN0660WANRTR01 - Unit Router\`), which is what tells two templates apart on one device; leave that field blank and each monitor carries the device name alone.
+- **Run Now** applies a rule to every scan in the project, including results older than 24 hours, and adds the template's monitor to devices that already exist.
+- **Dry Run** works out the same, writes nothing, and shows what would be imported and which monitors made, even for a disabled rule.
 
-Provisioning is reconciled and safe to repeat: a missing template monitor is added even when the Network Device was registered by an earlier scan, while an existing automatic or manually configured Network Device monitor is left alone. If several matching rules select the same template, OneUptime creates one monitor. If they deliberately select different templates, it creates one monitor per distinct template.
-
-Changing a rule's template does not delete or rewrite monitors created from its old template. This avoids destructive surprises; delete the old automatic monitor and let the intended rule recreate it, or replace it with a manual monitor if you are migrating templates.
-
-### Exclusion Rules
-
-An exclusion rule inverts the match: hosts it matches are **never** auto-imported, even when another rule matches them. Use one to carve printers, phones, or other unwanted hosts out of a broader import rule. An exclusion rule cannot be run directly — it vetoes other rules instead of importing anything.
-
-### Dry Run and Run Now
-
-Rules run by themselves (see **When Rules Run** above); these two buttons are for doing it deliberately. **Run Now** applies a rule to every scan already in the project — including results older than the 24-hour horizon automatic imports stop at, and including backfilling a selected template monitor for an already-registered matching device. **Dry Run** performs the same reconciliation but writes nothing — it answers what would be imported and which monitors would be created before you trust the rule. It also works on a **disabled** rule. Device and monitor creation are idempotent, so running a rule more than once is safe.
+Running a rule more than once is safe: nothing is made twice.
 `;
 
 const NetworkDeviceAutoImportRulesPage: FunctionComponent<
@@ -112,9 +150,175 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
     new NetworkDeviceOidTemplate(),
   );
 
-  const fetchNetworkDeviceMonitorTemplates: () => Promise<
-    Array<DropdownOption>
-  > = async (): Promise<Array<DropdownOption>> => {
+  const translator: Translator = useTranslator();
+
+  /*
+   * Pointing a rule at another template can move its devices' monitors there
+   * first (#11451): the form asks as it saves (moveConfirmation). Moved
+   * first, the rule's other changes save now and its template stays as it
+   * was; the move then runs on the server and points the rule at the new
+   * template once every monitor is on it - so the rule never gives a device
+   * a second monitor while they move. The page shows the move running.
+   */
+  const moveConfirmation: MonitorTemplateMoveConfirmation =
+    useMonitorTemplateMoveConfirmation();
+  // The template each rule the Edit form opened on is on, by rule id.
+  const templateOfRule: React.MutableRefObject<Map<string, string>> = useRef<
+    Map<string, string>
+  >(new Map<string, string>());
+  // The move the save asked for, started once the save is done.
+  const moveAfterSave: React.MutableRefObject<{
+    ruleId: string;
+    templateId: string;
+    oldTemplateName: string;
+  } | null> = useRef<{
+    ruleId: string;
+    templateId: string;
+    oldTemplateName: string;
+  } | null>(null);
+  const [changesToggle, setChangesToggle] = useState<string>("");
+  const [openChangeId, setOpenChangeId] = useState<string | undefined>(
+    undefined,
+  );
+  const [tableRefreshToggle, setTableRefreshToggle] = useState<string>("");
+
+  /*
+   * Before a save points a rule at another template: whether its devices
+   * have monitors from the one it uses, and if so, what to do with them. A
+   * template of another kind moves nothing - its monitor is another kind of
+   * monitor, which no device has twice. "Cancel" calls the save back.
+   */
+  const askAboutMonitors: (
+    rule: NetworkDeviceAutoImportRule,
+  ) => Promise<NetworkDeviceAutoImportRule> = async (
+    rule: NetworkDeviceAutoImportRule,
+  ): Promise<NetworkDeviceAutoImportRule> => {
+    // What an earlier save that did not go through asked for is not this one's.
+    moveAfterSave.current = null;
+
+    const ruleId: string | null = readRelationId(rule._id || rule.id);
+    const writtenTemplateId: string | null = readTemplateIdOfRecord(rule);
+    const storedTemplateId: string | undefined = ruleId
+      ? templateOfRule.current.get(ruleId)
+      : undefined;
+
+    if (
+      !ruleId ||
+      !isPointedAtAnotherTemplate({
+        storedTemplateId: storedTemplateId,
+        writtenTemplateId: writtenTemplateId,
+      })
+    ) {
+      return rule;
+    }
+
+    let toMove: AutoImportRuleMonitorsToMove;
+
+    try {
+      toMove = await getAutoImportRuleMonitorsToMove(ruleId);
+    } catch {
+      // Nothing can be told: the rule is saved as it was asked.
+      return rule;
+    }
+
+    if (toMove.count === 0 || toMove.isMoveRunning) {
+      return rule;
+    }
+
+    const written: { name: string; monitorType: string | undefined } =
+      await readTemplateNameAndType(writtenTemplateId!);
+
+    if (
+      toMove.monitorType &&
+      written.monitorType &&
+      toMove.monitorType !== written.monitorType
+    ) {
+      return rule;
+    }
+
+    const oldTemplateName: string =
+      toMove.monitorTemplateName ||
+      (translator.translateText("its template") as string);
+
+    const choice: RuleMoveChoice | null = await moveConfirmation.askRuleMove({
+      templateName:
+        written.name || (translator.translateText("the template") as string),
+      oldTemplateName: oldTemplateName,
+      count: toMove.count,
+    });
+
+    if (choice === null) {
+      throw new FormSubmitCancelled();
+    }
+
+    if (choice === RuleMoveChoice.Leave) {
+      return rule;
+    }
+
+    // The rule keeps the template it uses until its monitors are moved.
+    moveAfterSave.current = {
+      ruleId: ruleId,
+      templateId: writtenTemplateId!,
+      oldTemplateName: oldTemplateName,
+    };
+    delete rule.monitorTemplate;
+    rule.monitorTemplateId = new ObjectID(storedTemplateId!);
+
+    return rule;
+  };
+
+  // Once the save is done: the move it asked for, started, its dialog opened.
+  const startMoveAfterSave: () => Promise<void> = async (): Promise<void> => {
+    const move: {
+      ruleId: string;
+      templateId: string;
+      oldTemplateName: string;
+    } | null = moveAfterSave.current;
+    moveAfterSave.current = null;
+
+    if (!move) {
+      return;
+    }
+
+    try {
+      const started: MonitorTemplateChangeView =
+        await startMonitorTemplateChange({
+          monitorTemplateId: move.templateId,
+          settings: {
+            kind: MonitorTemplateChangeKind.Link,
+            applyTemplateSettings: true,
+            clearTemplateSettings: false,
+            deleteTemplateWhenDone: false,
+          },
+          autoImportRuleId: move.ruleId,
+        });
+
+      setOpenChangeId(started.id);
+    } catch (err) {
+      Toast.error(
+        joinSentences([
+          translator.translateTemplate(
+            "The rule was saved, but its monitors did not move, so it still uses {{templateName}}.",
+            { templateName: move.oldTemplateName },
+          ),
+          API.getFriendlyMessage(err),
+        ]),
+      );
+    }
+
+    setChangesToggle(ObjectID.generate().toString());
+  };
+
+  /*
+   * Every template a device's monitor can be made from (issue #9510): a
+   * Network Device one, whose monitor reads each device's polls, or a Ping,
+   * IP, Port or NTP one, whose monitor checks each device's address - the
+   * kinds Review Results offers. Read each time the Monitor step opens, so a
+   * template made in the tab Manage templates opens is there on coming back.
+   */
+  const fetchDeviceMonitorTemplates: () => Promise<
+    Array<DropdownOption | DropdownOptionGroup>
+  > = async (): Promise<Array<DropdownOption | DropdownOptionGroup>> => {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
     if (!projectId) {
@@ -126,22 +330,17 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
         modelType: MonitorTemplate,
         query: {
           projectId: projectId,
-          monitorType: MonitorType.NetworkDevice,
+          monitorType: new Includes([...DEVICE_MONITOR_TEMPLATE_TYPES]),
         },
-        select: {
-          _id: true,
-          templateName: true,
-        },
+        select: AUTO_IMPORT_MONITOR_TEMPLATE_SELECT,
         sort: { templateName: SortOrder.Ascending },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
       });
 
-    return result.data.map((template: MonitorTemplate): DropdownOption => {
-      return {
-        value: template.id?.toString() || "",
-        label: template.templateName || "Unnamed Network Device template",
-      };
+    return getAutoImportMonitorTemplateOptions({
+      templates: result.data,
+      translator: translator,
     });
   };
 
@@ -174,6 +373,8 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
         return {
           value: template.id?.toString() || "",
           label: template.name || "Unnamed OID Collection Template",
+          // Its own name as written; the word for none in the reader's words.
+          isUserContent: Boolean(template.name),
         };
       },
     );
@@ -215,6 +416,19 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
 
   return (
     <Fragment>
+      {moveConfirmation.confirmation}
+      <div className="mb-5 empty:mb-0">
+        <MonitorTemplateChangesNotice
+          filter={(view: MonitorTemplateChangeView): boolean => {
+            return Boolean(view.autoImportRuleId);
+          }}
+          refreshToggle={changesToggle}
+          openChangeId={openChangeId}
+          onChanged={(): void => {
+            setTableRefreshToggle(ObjectID.generate().toString());
+          }}
+        />
+      </div>
       <ModelTable<NetworkDeviceAutoImportRule>
         modelType={NetworkDeviceAutoImportRule}
         // Enable or Disable in each row's ⋯ menu: the one that changes the row.
@@ -229,6 +443,36 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
         isEditable={true}
         isCreateable={true}
         createEditModalWidth={ModalWidth.Large}
+        refreshToggle={tableRefreshToggle}
+        onEditFormItemFetched={async (
+          item: NetworkDeviceAutoImportRule,
+        ): Promise<NetworkDeviceAutoImportRule> => {
+          const ruleId: string | null = readRelationId(item._id || item.id);
+
+          if (ruleId) {
+            templateOfRule.current.set(
+              ruleId,
+              readTemplateIdOfRecord(item) || "",
+            );
+          }
+
+          return item;
+        }}
+        onBeforeUpdate={async (
+          item: NetworkDeviceAutoImportRule,
+        ): Promise<NetworkDeviceAutoImportRule> => {
+          return await askAboutMonitors(item);
+        }}
+        onCreateSuccess={async (
+          item: NetworkDeviceAutoImportRule,
+          modalType?: ModalType,
+        ): Promise<NetworkDeviceAutoImportRule> => {
+          if (modalType === ModalType.Edit) {
+            await startMoveAfterSave();
+          }
+
+          return item;
+        }}
         cardProps={{
           title: "Network Device Auto Import Rules",
           description:
@@ -300,22 +544,23 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
             title: "Status",
             type: FieldType.Boolean,
             getElement: (item: NetworkDeviceAutoImportRule): ReactElement => {
-              return item.isEnabled ? (
-                <Pill color={Green} text="Enabled" />
-              ) : (
-                <Pill color={Red} text="Disabled" />
-              );
+              return <EnabledPill isEnabled={item.isEnabled} />;
             },
           },
           {
             field: { isExclusion: true },
             title: "Rule Type",
             type: FieldType.Boolean,
+            /*
+             * The rule's kind, named as a kind: "Import" alone is the
+             * Import button's key, which many languages word as a verb
+             * (Hindi आयात करें, "do import"; German Importieren).
+             */
             getElement: (item: NetworkDeviceAutoImportRule): ReactElement => {
               return item.isExclusion ? (
-                <Pill color={Red} text="Exclusion" />
+                <Pill color={Red} text="Exclusion rule" />
               ) : (
-                <Pill color={Blue} text="Import" />
+                <Pill color={Blue} text="Import rule" />
               );
             },
           },
@@ -501,15 +746,14 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
             ? [
                 {
                   field: { monitorTemplate: true },
-                  title: "Network Device Monitor Template",
+                  /*
+                   * "Monitor Template", as the rules table's column says:
+                   * it is no longer a Network Device template only (issue
+                   * #9510).
+                   */
+                  title: "Monitor Template",
                   stepId: "monitor",
                   sectionTitle: "Optional Alerting",
-                  sectionDescription:
-                    "Leave it empty to import devices without monitors. A template gives each device a monitor, which may be billed.",
-                  fieldType: FormFieldSchemaType.Dropdown,
-                  fetchDropdownOptions: fetchNetworkDeviceMonitorTemplates,
-                  required: false,
-                  placeholder: "Import device only (no monitor)",
                   /*
                    * The custom fields half names where they are SET, because
                    * that is what issue #3548 could not find: the values were
@@ -517,8 +761,23 @@ const NetworkDeviceAutoImportRulesPage: FunctionComponent<
                    * device's monitor, and the template had nowhere to enter
                    * them until the Custom Field Defaults card existed.
                    */
-                  description:
-                    "Each monitor copies this template's criteria, interval, labels and custom field defaults.",
+                  sectionDescription:
+                    "Leave it empty to import devices only. Each monitor copies the template's criteria, interval, labels and custom field defaults, and may be billed.",
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  fetchDropdownOptions: fetchDeviceMonitorTemplates,
+                  required: false,
+                  placeholder: "Import device only (no monitor)",
+                  // Which templates are listed, worded as Review Results words it.
+                  description: LISTED_TEMPLATE_KINDS_RULE,
+                  // How to make one, in a new tab so the form is kept.
+                  sideLink: {
+                    text: "Manage templates",
+                    url: RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.MONITORS_SETTINGS_TEMPLATES] as Route,
+                    ),
+                    openLinkInNewTab: true,
+                  },
+                  noOptionsText: NO_DEVICE_MONITOR_TEMPLATE_YET,
                   showIf: canSelectAutoImportMonitorTemplate,
                 },
               ]

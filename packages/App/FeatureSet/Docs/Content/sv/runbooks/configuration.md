@@ -58,6 +58,7 @@ Det finns inte längre någon miljöflagga `RUNBOOK_BASH_ENABLED`. Om de här st
 | Output per steg | **50 KB**. Längre output klipps av med en markör. | Varje automatiserat steg |
 | Körningstidsgräns | **30 sekunder** som standard | JavaScript-, Bash-, SSH- och kubectl-steg |
 | Tidsgräns för begäran | **30 sekunder** som standard | HTTP request-steg |
+| Svar per begäran | **10 MB**. Ett större svar läses inte och får steget att misslyckas. | HTTP request-steg |
 | Tidsgräns för övertagande | **2 minuter** som standard: hur länge Workern väntar på att den valda Runnern tar jobbet innan det misslyckas | JavaScript-, Bash-, SSH- och kubectl-steg |
 | Intervall för tidsgränser | **1 sekund till 1 timme** | Varje tidsgräns |
 | Väntan på en person | Ingen gräns | Manual-steg och godkännanden |
@@ -86,7 +87,7 @@ Hur roller och detaljerade behörigheter samverkar beskrivs under [Användare, t
 
 ## Kö och worker
 
-Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör upp till 25 körningar samtidigt; antalet är fast i koden och anges inte med en miljövariabel.
+Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
 
 När ett manuellt steg bockas av via API:et köas körningen igen för att fortsätta från nästa steg. Den väntar som `Scheduled` tills en Worker tar den igen, och en köad körning misslyckas aldrig för att den väntar.
 

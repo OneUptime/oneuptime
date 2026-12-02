@@ -1,52 +1,135 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import ObjectID from "Common/Types/ObjectID";
-import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import WebhookStatus from "Common/Types/WebhookStatus";
 import { JSONObject } from "Common/Types/JSON";
-import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import WebhookLogService from "Common/Server/Services/WebhookLogService";
+import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import WebhookLog from "Common/Models/DatabaseModels/WebhookLog";
-import API from "Common/Utils/API";
+import WebhookAddressMask from "Common/Utils/WebhookAddressMask";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import URL from "Common/Types/API/URL";
-import SSRFProtection from "Common/Server/Utils/SSRFProtection";
+import SafeWebhookRequest, {
+  WEBHOOK_MAX_RESPONSE_BYTES,
+  WebhookTarget,
+} from "Common/Server/Utils/SafeWebhookRequest";
+import { WebhookTargetValidationOptions } from "Common/Server/Utils/SSRFProtection";
+import { TargetTlsOptions } from "Common/Server/Utils/OutboundProxyAgents";
+import { getCaCertificatePemProblem } from "Common/Server/Utils/Runbook/HttpStepCaCertificate";
+import {
+  CaCertificatePemProblem,
+  HTTP_STEP_CA_CERTIFICATE_PROBLEM_MESSAGES,
+  HttpStepCertificateSettings,
+  getHttpStepCertificateFailureMessage,
+  getHttpStepCertificateSettings,
+} from "Common/Types/Runbook/HttpStepCertificates";
+import { WebhookCertificates } from "Common/Types/Webhook/WebhookMessage";
+import { getRequestErrorCode } from "Common/Utils/RequestErrorCode";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDispatch,
+  NotificationProviderConfig,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import crypto from "crypto";
 
-const WEBHOOK_REQUEST_TIMEOUT_MS: number = 10_000;
+export const WEBHOOK_REQUEST_TIMEOUT_MS: number = 10_000;
 const MAX_LOGGED_BODY_LENGTH: number = 2_000;
 const MAX_REQUEST_BODY_LENGTH: number = 200_000;
+
+/*
+ * Project webhook URLs are configured by members of the project, so a
+ * self-hosted instance may allow them to reach internal services (issue
+ * #3424). Off unless the operator configured it.
+ */
+export const WEBHOOK_TARGET_VALIDATION: WebhookTargetValidationOptions = {
+  allowPrivateNetworkTargets: true,
+};
 
 export interface WebhookSendInput {
   url: string;
   eventType: string;
   payload: JSONObject;
   secret?: string | undefined;
+  /*
+   * How the receiver's certificate is checked, for a step that has the
+   * settings (a playbook's Send Webhook, #10440): for this request alone.
+   * Absent, it is checked as every request checks one.
+   */
+  certificates?: WebhookCertificates | undefined;
+}
+
+/*
+ * The request's TLS options for a step's certificate settings: none, no
+ * check at all, or its CA certificate alone, the host name and the dates
+ * still checked.
+ */
+function getTlsOptions(
+  settings: HttpStepCertificateSettings | null,
+): TargetTlsOptions | undefined {
+  if (!settings) {
+    return undefined;
+  }
+
+  if (settings.skipsCertificateChecks) {
+    return { rejectUnauthorized: false };
+  }
+
+  return settings.caCertificate ? { ca: settings.caCertificate } : undefined;
+}
+
+export interface WebhookSendOptions {
+  projectId?: ObjectID | undefined;
+  userOnCallLogTimelineId?: ObjectID | undefined;
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+  monitorId?: ObjectID | undefined;
+  scheduledMaintenanceId?: ObjectID | undefined;
+  statusPageId?: ObjectID | undefined;
+  statusPageAnnouncementId?: ObjectID | undefined;
+  userId?: ObjectID | undefined;
+  onCallPolicyId?: ObjectID | undefined;
+  onCallPolicyEscalationRuleId?: ObjectID | undefined;
+  onCallScheduleId?: ObjectID | undefined;
+  teamId?: ObjectID | undefined;
 }
 
 export default class WebhookService {
+  @CaptureSpan()
   public static async sendWebhook(
     message: WebhookSendInput,
-    options: {
-      projectId?: ObjectID | undefined;
-      userOnCallLogTimelineId?: ObjectID | undefined;
-      incidentId?: ObjectID | undefined;
-      alertId?: ObjectID | undefined;
-      monitorId?: ObjectID | undefined;
-      scheduledMaintenanceId?: ObjectID | undefined;
-      statusPageId?: ObjectID | undefined;
-      statusPageAnnouncementId?: ObjectID | undefined;
-      userId?: ObjectID | undefined;
-      onCallPolicyId?: ObjectID | undefined;
-      onCallPolicyEscalationRuleId?: ObjectID | undefined;
-      onCallScheduleId?: ObjectID | undefined;
-      teamId?: ObjectID | undefined;
-    } = {},
+    options: WebhookSendOptions = {},
+  ): Promise<void> {
+    // How it went, for the platform's operator (NotificationDeliveryMetrics).
+    await NotificationDeliveryMetrics.measureDispatch(
+      {
+        channel: NotificationDeliveryChannel.Webhook,
+        provider: NotificationDeliveryProvider.Webhook,
+        // The endpoint is the person's or the project's own.
+        providerConfig: NotificationProviderConfig.Project,
+        isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+      },
+      (dispatch: NotificationDispatch): Promise<void> => {
+        return this.postWebhook(message, options, dispatch);
+      },
+    );
+  }
+
+  private static async postWebhook(
+    message: WebhookSendInput,
+    options: WebhookSendOptions,
+    dispatch: NotificationDispatch,
   ): Promise<void> {
     let sendError: Error | null = null;
     const webhookLog: WebhookLog = new WebhookLog();
-    webhookLog.webhookUrl = message.url;
+    /*
+     * The address by its scheme and host alone: the rest is the webhook's
+     * credential - a Slack, Teams or Discord webhook's secret is in its path -
+     * and the log is read by everyone who reads the project's notification
+     * logs (WebhookAddressMask).
+     */
+    webhookLog.webhookUrl = WebhookAddressMask.mask(message.url);
 
     if (options.projectId) {
       webhookLog.projectId = options.projectId;
@@ -86,6 +169,23 @@ export default class WebhookService {
       webhookLog.onCallDutyPolicyScheduleId = options.onCallScheduleId;
     }
 
+    /*
+     * A step's certificate settings, read as a Runbook HTTP step reads its
+     * own (Types/Runbook/HttpStepCertificates): null for a webhook that has
+     * none, whose certificate is checked as every request's.
+     */
+    const certificates: HttpStepCertificateSettings | null =
+      message.certificates
+        ? getHttpStepCertificateSettings({
+            allowSelfSignedCertificates:
+              message.certificates.allowSelfSignedCertificates === true,
+            ...(message.certificates.caCertificate
+              ? { caCertificate: message.certificates.caCertificate }
+              : {}),
+          })
+        : null;
+    let receiverHost: string = "";
+
     try {
       if (!message.url) {
         throw new BadDataException("Webhook URL is required");
@@ -96,13 +196,32 @@ export default class WebhookService {
       }
 
       /*
-       * Project webhook URLs are configured by members of the project, so a
-       * self-hosted instance may allow them to reach internal services
-       * (issue #3424). Off unless the operator configured it.
+       * The post below dials an address this check approved and no other
+       * (SafeWebhookRequest), so the name cannot resolve somewhere else in
+       * between, and no redirect is followed.
        */
-      await SSRFProtection.validateWebhookTargetIsSafe(message.url, {
-        allowPrivateNetworkTargets: true,
-      });
+      const target: WebhookTarget = await SafeWebhookRequest.resolveTarget(
+        message.url,
+        WEBHOOK_TARGET_VALIDATION,
+      );
+
+      receiverHost = target.url.hostname;
+
+      /*
+       * A CA certificate that is not one is refused before anything is sent:
+       * Node takes text that is not a certificate without a word. A save
+       * checks it already; this is for a step stored before that check.
+       */
+      if (certificates?.caCertificate) {
+        const problem: CaCertificatePemProblem | null =
+          getCaCertificatePemProblem(certificates.caCertificate);
+
+        if (problem) {
+          throw new BadDataException(
+            HTTP_STEP_CA_CERTIFICATE_PROBLEM_MESSAGES[problem],
+          );
+        }
+      }
 
       const bodyString: string = JSON.stringify(message.payload || {});
 
@@ -128,17 +247,15 @@ export default class WebhookService {
         headers["X-OneUptime-Signature"] = `sha256=${signature}`;
       }
 
-      const targetUrl: URL = URL.fromString(message.url);
-
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: targetUrl,
+        await SafeWebhookRequest.send<JSONObject>(target, {
           data: message.payload || {},
           headers,
-          options: {
-            timeout: WEBHOOK_REQUEST_TIMEOUT_MS,
-            doNotFollowRedirects: true,
-          },
+          timeout: WEBHOOK_REQUEST_TIMEOUT_MS,
+          // The status, and the first 2,000 characters for the log, are all that is read.
+          maxContentLength: WEBHOOK_MAX_RESPONSE_BYTES,
+          // This request's alone: never the proxy's connection, nor another's.
+          tls: getTlsOptions(certificates),
         });
 
       const statusCode: number =
@@ -168,6 +285,13 @@ export default class WebhookService {
         webhookLog.status = WebhookStatus.Error;
         webhookLog.statusMessage = `Webhook endpoint returned non-success status ${statusCode}.`;
       }
+
+      // The endpoint's answer, which is not thrown when it refused.
+      if (webhookLog.status === WebhookStatus.Success) {
+        dispatch.markSucceeded();
+      } else {
+        dispatch.markFailed();
+      }
     } catch (error: unknown) {
       /*
        * Everything reachable from this try is the tenant's endpoint: a URL they
@@ -178,13 +302,37 @@ export default class WebhookService {
       logger.error("Failed to send webhook.", EXTERNAL_FAULT);
       logger.error(error, EXTERNAL_FAULT);
       webhookLog.status = WebhookStatus.Error;
-      const errorMessage: string =
-        error instanceof Error && error.message
+
+      /*
+       * For a step that has the certificate settings, a certificate it
+       * refused says why and which of them would let it through, the safer
+       * first, as a Runbook HTTP step's does.
+       */
+      const certificateMessage: string | null =
+        certificates && receiverHost
+          ? getHttpStepCertificateFailureMessage({
+              code: getRequestErrorCode(error),
+              host: receiverHost,
+              settings: certificates,
+            })
+          : null;
+
+      const errorMessage: string = certificateMessage
+        ? certificateMessage
+        : error instanceof Error && error.message
           ? error.message
           : `${error as string}`;
-      webhookLog.statusMessage = errorMessage;
+      // Kept, with the address it may quote masked as the log's address is.
+      webhookLog.statusMessage = WebhookAddressMask.maskIn(
+        errorMessage,
+        message.url,
+      );
 
-      sendError = error instanceof Error ? error : new Error(errorMessage);
+      sendError = certificateMessage
+        ? new BadDataException(certificateMessage)
+        : error instanceof Error
+          ? error
+          : new Error(errorMessage);
     }
 
     if (options.projectId) {
@@ -196,19 +344,20 @@ export default class WebhookService {
       });
     }
 
+    /*
+     * Written only while the page's timeline entry still says Sending
+     * (OnCallNotificationStatus): the person may have acknowledged the page,
+     * or escalated it, meanwhile - from another of its messages.
+     */
     if (options.userOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: options.userOnCallLogTimelineId,
-        data: {
-          status:
-            webhookLog.status === WebhookStatus.Success
-              ? UserNotificationStatus.Sent
-              : UserNotificationStatus.Error,
-          statusMessage: webhookLog.statusMessage,
-        },
-        props: {
-          isRoot: true,
-        },
+      const isSent: boolean = webhookLog.status === WebhookStatus.Success;
+
+      await recordSendResult({
+        userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+        isSent: isSent,
+        statusMessage:
+          webhookLog.statusMessage ||
+          (isSent ? "Webhook delivered." : "Failed to send webhook."),
       });
     }
 

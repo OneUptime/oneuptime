@@ -81,6 +81,10 @@ export function getDataObservabilityBreadcrumbs(
       ["Project", "Data Observability", "Tables", "View Table", "Settings"],
     ),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS,
+      ["Project", "Data Observability", "Tables", "View Table", "Audit Logs"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.DATA_OBSERVABILITY_TABLE_VIEW_DELETE,
       ["Project", "Data Observability", "Tables", "View Table", "Delete"],
     ),
@@ -109,6 +113,26 @@ export function getDataObservabilityBreadcrumbs(
         "Recommendations",
       ],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS,
+      [
+        "Project",
+        "Data Observability",
+        "Databases",
+        "View Database",
+        "Settings",
+      ],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS,
+      [
+        "Project",
+        "Data Observability",
+        "Databases",
+        "View Database",
+        "Audit Logs",
+      ],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATA_OBSERVABILITY_PIPELINES, [
       "Project",
       "Data Observability",
@@ -130,6 +154,10 @@ export function getDataObservabilityBreadcrumbs(
     ...BuildBreadcrumbLinksByTitles(
       PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULE_VIEW,
       ["Project", "Data Observability", "Owner Rules", "View Rule"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW,
+      ["Project", "Data Observability", "Owner Rules", "View Pipeline Rule"],
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.DATA_OBSERVABILITY_SETTINGS_LABEL_RULES,
@@ -159,6 +187,11 @@ export function getDataObservabilityBreadcrumbs(
       "Data Observability",
       "Warehouse Spend",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_OBSERVABILITY_LINEAGE_MAP, [
+      "Project",
+      "Data Observability",
+      "Lineage Map",
+    ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW,
       ["Project", "Data Observability", "Data Products", "Data Product"],
@@ -171,6 +204,16 @@ export function getDataObservabilityBreadcrumbs(
         "Data Products",
         "Data Product",
         "Settings",
+      ],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS,
+      [
+        "Project",
+        "Data Observability",
+        "Data Products",
+        "Data Product",
+        "Audit Logs",
       ],
     ),
     ...BuildBreadcrumbLinksByTitles(
@@ -199,6 +242,29 @@ export function getDataObservabilityBreadcrumbs(
         "Recommendations",
       ],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS,
+      ["Project", "Data Observability", "Pipelines", "Pipeline", "Audit Logs"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS,
+      ["Project", "Data Observability", "Pipelines", "Pipeline", "Owners"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER,
+      [
+        "Project",
+        "Data Observability",
+        "Pipelines",
+        "Pipeline",
+        "Circuit Breaker",
+      ],
+    ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_OBSERVABILITY_ISSUES, [
+      "Project",
+      "Data Observability",
+      "Issues",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATA_OBSERVABILITY_CHECKS, [
       "Project",
       "Data Observability",

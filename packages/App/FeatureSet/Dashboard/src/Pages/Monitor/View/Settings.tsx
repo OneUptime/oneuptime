@@ -1,6 +1,9 @@
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import IncomingEmailAddressSettings from "../../../Components/Monitor/IncomingEmailMonitor/IncomingEmailAddressSettings";
 import MonitoringCard from "../../../Components/Monitor/MonitoringCard";
+import KeepMonitoringDuringIncidentsCard from "../../../Components/Monitor/KeepMonitoringDuringIncidentsCard";
+import ResponseContentCard from "../../../Components/Monitor/ResponseContentCard";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageComponentProps from "../../PageComponentProps";
@@ -8,7 +11,6 @@ import Route from "Common/Types/API/Route";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import DuplicateModel from "Common/UI/Components/DuplicateModel/DuplicateModel";
 import ExportModelCard from "Common/UI/Components/ImportExport/ExportModelCard";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -22,6 +24,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
 import { MONITOR_ARCHIVE_COPY } from "../../../Components/Archive/ResourceArchiveCopy";
+import { UsedByImpactForRecord } from "../../../Components/UsedBy/UsedByImpact";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import React, {
   Fragment,
   FunctionComponent,
@@ -30,13 +34,20 @@ import React, {
 } from "react";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import useAsyncEffect from "use-async-effect";
-import { getReadableMonitorSecretKeySelect } from "../../../Utils/MonitorSecretKeySelect";
+import {
+  canSeeMonitorCredential,
+  getReadableMonitorSecretKeySelect,
+  MONITOR_SECRET_KEY_HIDDEN,
+} from "../../../Utils/MonitorSecretKeySelect";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 const MonitorCriteria: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+  const translator: Translator = useTranslator();
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -55,6 +66,11 @@ const MonitorCriteria: FunctionComponent<
         id: modelId,
         select: {
           monitorType: true,
+          /*
+           * Its labels' ids, which tell a key the reader may not see on this
+           * monitor from one it does not have (canSeeMonitorCredential).
+           */
+          labels: { _id: true },
           ...getReadableMonitorSecretKeySelect(),
         },
         requestOptions: {},
@@ -88,7 +104,7 @@ const MonitorCriteria: FunctionComponent<
     }
 
     if (!monitor?.monitorType || isLoading) {
-      return <ComponentLoader />;
+      return <PageSkeleton />;
     }
 
     return (
@@ -102,6 +118,29 @@ const MonitorCriteria: FunctionComponent<
         {monitor?.monitorType !== MonitorType.Manual && (
           <MonitoringCard monitorId={modelId} />
         )}
+
+        {/*
+         * Whether an incident someone declares pauses those checks: right
+         * under the switch that turns them off (issue #11141).
+         */}
+        <div className="mt-5 empty:hidden">
+          <KeepMonitoringDuringIncidentsCard
+            monitorId={modelId}
+            monitorType={monitor.monitorType}
+          />
+        </div>
+
+        {/*
+         * What this monitor's incidents and alerts keep of the check that
+         * opened them: Website, API and Incoming Request monitors only, whose
+         * checks carry a body.
+         */}
+        <div className="mt-5 empty:hidden">
+          <ResponseContentCard
+            monitorId={modelId}
+            monitorType={monitor.monitorType}
+          />
+        </div>
 
         {/*
          * How many probes must agree before the status changes is on the
@@ -118,21 +157,27 @@ const MonitorCriteria: FunctionComponent<
               fieldName={"incomingRequestSecretKey"}
               title={"Reset Incoming Request Secret Key"}
               description={
-                <span>
-                  <TranslatedSentence
-                    template="The key in this monitor's URL is {{key}}. Reset it if the URL leaks: the old URL stops working, so update every sender."
-                    slots={{
-                      key: (
-                        <InlineCode
-                          text={
-                            monitor.incomingRequestSecretKey?.toString() ||
-                            "No key generated"
-                          }
-                        />
-                      ),
-                    }}
-                  />
-                </span>
+                canSeeMonitorCredential(monitor, "incomingRequestSecretKey") ? (
+                  <span>
+                    <TranslatedSentence
+                      template="The key in this monitor's URL is {{key}}. Reset it if the URL leaks: the old URL stops working, so update every sender."
+                      slots={{
+                        key: (
+                          <InlineCode
+                            text={
+                              monitor.incomingRequestSecretKey?.toString() ||
+                              "No key generated"
+                            }
+                          />
+                        ),
+                      }}
+                    />
+                  </span>
+                ) : (
+                  <span>
+                    {translator.translateText(MONITOR_SECRET_KEY_HIDDEN)}
+                  </span>
+                )
               }
               modelId={modelId}
             />
@@ -166,21 +211,27 @@ const MonitorCriteria: FunctionComponent<
               fieldName={"serverMonitorSecretKey"}
               title={"Reset Server Monitor Secret Key"}
               description={
-                <span>
-                  <TranslatedSentence
-                    template="The agent on your server signs in with {{key}}. After a reset it stops reporting until you give it the new key."
-                    slots={{
-                      key: (
-                        <InlineCode
-                          text={
-                            monitor.serverMonitorSecretKey?.toString() ||
-                            "No key generated"
-                          }
-                        />
-                      ),
-                    }}
-                  />
-                </span>
+                canSeeMonitorCredential(monitor, "serverMonitorSecretKey") ? (
+                  <span>
+                    <TranslatedSentence
+                      template="The agent on your server signs in with {{key}}. After a reset it stops reporting until you give it the new key."
+                      slots={{
+                        key: (
+                          <InlineCode
+                            text={
+                              monitor.serverMonitorSecretKey?.toString() ||
+                              "No key generated"
+                            }
+                          />
+                        ),
+                      }}
+                    />
+                  </span>
+                ) : (
+                  <span>
+                    {translator.translateText(MONITOR_SECRET_KEY_HIDDEN)}
+                  </span>
+                )
               }
               modelId={modelId}
             />
@@ -200,6 +251,8 @@ const MonitorCriteria: FunctionComponent<
               monitoringInterval: true,
               labels: true,
               customFields: true,
+              // A copy keeps what its incidents keep of a check.
+              keepResponseContent: true,
             }}
             navigateToOnSuccess={RouteUtil.populateRouteParams(
               RouteMap[PageMap.MONITORS] as Route,
@@ -258,6 +311,12 @@ const MonitorCriteria: FunctionComponent<
             archiveConfirmMessage={MONITOR_ARCHIVE_COPY.archiveConfirmMessage}
             unarchiveConfirmMessage={
               MONITOR_ARCHIVE_COPY.unarchiveConfirmMessage
+            }
+            archiveConfirmationContent={
+              <UsedByImpactForRecord
+                recordKind={UsedByRecordKind.Monitor}
+                recordId={modelId}
+              />
             }
           />
         </div>

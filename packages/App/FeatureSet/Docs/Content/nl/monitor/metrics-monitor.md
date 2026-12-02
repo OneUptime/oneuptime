@@ -41,7 +41,7 @@ Klik onder **Monitortype** op **Meer monitortypen** en kies **Metrieken** onder 
 
 ### De metriekquery's toevoegen
 
-Kies in **Te bewaken metriek** een **Metriek** en hoe u die aggregeert met **Aggregate by**. Open **Filters & grouping** om op attributen te filteren of om te groeperen met **Groeperen op**. Klik op **Metriek toevoegen** voor nog een query, of op **Formule toevoegen** om ze te combineren. De grafiek onder de query's toont de afgelopen uren, met de waarde van de regel als rode lijn, zodat u de waarden ziet die de regel gaat controleren.
+Kies in **Te bewaken metriek** een **Metriek** en hoe u die aggregeert met **Aggregeren op**. Open **Filters en groepering** om op attributen te filteren of om te groeperen met **Groeperen op**. Klik op **Metriek toevoegen** voor nog een query, of op **Formule toevoegen** om ze te combineren. De grafiek onder de query's toont de afgelopen uren, met de waarde van de regel als rode lijn, zodat u de waarden ziet die de regel gaat controleren.
 
 ### Zeggen wanneer er gewaarschuwd wordt
 
@@ -63,9 +63,9 @@ Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zij
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
 | **Metriek** | De metriek die wordt opgevraagd. | Verplicht |
-| **Aggregate by** | Hoe de waarden in elk tijdsinterval tot één datapunt worden gecombineerd: Gem., Som, Min, Max, Aantal, of een percentiel (P50, P75, P90, P95 of P99). | Gem. |
-| **Filter by attributes** (onder **Filters & grouping**) | Alleen reeksen waarvan de attributen aan deze voorwaarden voldoen. | Geen filter |
-| **Groeperen op** (onder **Filters & grouping**) | Eén reeks per unieke waarde van deze attributen (zie [Waarschuwingen per reeks](#waarschuwingen-per-reeks-group-by)). | Eén reeks |
+| **Aggregeren op** | Hoe de waarden in elk tijdsinterval tot één datapunt worden gecombineerd: Gem., Som, Min, Max, Aantal, of een percentiel (P50, P75, P90, P95 of P99). | Gem. |
+| **Filteren op attributen** (onder **Filters en groepering**) | Alleen reeksen waarvan de attributen aan deze voorwaarden voldoen. | Geen filter |
+| **Groeperen op** (onder **Filters en groepering**) | Eén reeks per unieke waarde van deze attributen (zie [Waarschuwingen per reeks](#waarschuwingen-per-reeks-group-by)). | Eén reeks |
 
 Elke query en formule krijgt een variabele (`a`, `b`, `c` enzovoort), in de volgorde waarin u ze toevoegt.
 
@@ -97,7 +97,7 @@ Hoe langer het venster, hoe breder elk tijdsinterval, dus één datapunt staat v
 ## Hoe hij wordt geëvalueerd
 
 - **Elke minuut.** Een metrics-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
-- **Eerst de query's, dan de formules.** Elke query levert één datapunt per tijdsinterval van het tijdsbereik op, volgens zijn **Aggregate by**. Formules worden voor elk interval berekend uit de datapunten van de query's.
+- **Eerst de query's, dan de formules.** Elke query levert één datapunt per tijdsinterval van het tijdsbereik op, volgens zijn **Aggregeren op**. Formules worden voor elk interval berekend uit de datapunten van de query's. Een query die telt wat er gebeurde, de som of het aantal van een teller of een histogram, telt 0 in een interval waarin hij geen datapunt heeft, zodra dat interval een minuut voorbij is, zodat een foutaandeel 0% is waar niets mislukte. Een meter, een gemiddelde of een percentiel zonder datapunt is onbekend, en de formule laat dat interval weg.
 - **Dan de maat van de regel.** De regel brengt de datapunten van zijn metriek terug tot wat hij met zijn waarde vergelijkt, zoals **Gemeten als** zegt:
 
 | Gemeten als | In de eigen criteria | De voorwaarde wordt getoetst aan… |
@@ -111,12 +111,13 @@ Hoe langer het venster, hoe breder elk tijdsinterval, dus één datapunt staat v
 
 - **Criteria van boven naar beneden.** Bij een monitor zonder Group By beslist het eerste criterium dat overeenkomt, dus zet het ernstigste bovenaan. Een gegroepeerde monitor controleert elk criterium voor elke reeks (zie [De evaluatie van criteria verschilt](#de-evaluatie-van-criteria-verschilt)).
 - **Geen gegevens is niet nul.** Wanneer de query in het tijdsbereik geen datapunten oplevert, doet de regel wat **Als er geen gegevens zijn** zegt, onder **Meer velden** in **Wanneer waarschuwen**: **Niets** (de standaard: de regel komt niet overeen), **Als nul tellen** of **Waarschuwen, alsof ze overeenkwam**.
+- **Een reeks die eindigt, geldt als geen gegevens.** Als de Prometheus-receiver van een collector een reeks niet meer kan lezen, omdat de scrape mislukte of de reeks verdwenen is, stuurt hij een staleness-markering: een datapunt zonder waarde. Daar eindigt de reeks. Een markering is nooit een waarde van 0: een interval met alleen markeringen heeft geen datapunt, en een markering naast echte waarden verandert geen van die waarden. Een mislukte scrape laat dus nooit een regel afgaan die onder een drempel waarschuwt, en een regel die bij stilte waarschuwt, gaat af zodra het tijdsbereik niets anders dan markeringen meer bevat.
 - **Elke waarde heeft het hele tijdsbereik nodig.** Een reeks voldoet pas aan een regel gemeten als **Elke waarde (het hele venster)** als haar datapunten het tijdsbereik dekken, van het begin tot nu, zonder een gat van meer dan één ontbrekend datapunt. Gegevens die te laat blijven binnenkomen (die van CloudWatch, of van een collector waarvan de klok achterloopt) tellen zo ver als ze reiken, en de waarschuwing of het incident laat zien hoe laat ze binnenkomen. Een host, container of deployment die net gegevens begint te sturen, of die een tijd stil was, wacht tot er gegevens voor een heel tijdsbereik zijn, en het evaluatielogboek laat zien hoe ver het is: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Een reeks waarvan de waarschuwing of het incident al open is, wordt alleen op haar datapunten beoordeeld, zodat een kort gat in haar gegevens het niet oplost. Stuurt de metriek minder vaak gegevens dan het tijdsbereik lang is, dan telt één los datapunt voor het hele bereik zodra het een paar minuten oud is; wilt u beoordelen hoe lang een waarde aanhoudt, maak het tijdsbereik dan minstens twee meldintervallen lang.
 - **De onderbreking van OneUptime zelf is geen stilte.** Zolang het tijdsbereik tijd bevat waarin OneUptime zelf geen gegevens ontving (het startte opnieuw, werd geüpgraded of werkte een achterstand weg), wacht de controle: de status verandert niet, en er wordt geen incident of waarschuwing geopend of opgelost, wat **Als er geen gegevens zijn** ook zegt. Zie [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Criteria
 
-Deze monitoren evalueren altijd de **Metric Value**: de geaggregeerde waarde van de ingestelde metriekquery of formule. **Wanneer waarschuwen** stelt één criterium in uit **Gemeten als**, **Tijdvenster**, **Voorwaarde** en **Waarde**. Heeft de metriek een eenheid, kies dan de eenheid van de waarde ernaast. De **Voorwaarde** is **Boven**, **Op of boven**, **Onder**, **Op of onder**, **Precies**, **Ongewoon hoog**, **Ongewoon laag**, **Ongewoon hoog of laag**, **Verwacht boven** of **Verwacht onder**. Voor meerdere criteria, zoals ernstbanden, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Metriek**, een **Aggregatie**, een **Voorwaarde** en een **Drempel**.
+Deze monitoren evalueren altijd de **Metriekwaarde**: de geaggregeerde waarde van de ingestelde metriekquery of formule. **Wanneer waarschuwen** stelt één criterium in uit **Gemeten als**, **Tijdvenster**, **Voorwaarde** en **Waarde**. Heeft de metriek een eenheid, kies dan de eenheid van de waarde ernaast. De **Voorwaarde** is **Boven**, **Op of boven**, **Onder**, **Op of onder**, **Precies**, **Alles behalve**, **Ongewoon hoog**, **Ongewoon laag**, **Ongewoon hoog of laag**, **Verwacht boven** of **Verwacht onder**. Voor meerdere criteria, zoals ernstbanden, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Metriek**, een **Aggregatie**, een **Voorwaarde** en een **Drempel**.
 
 | Voorwaarde | Komt overeen wanneer de waarde… |
 | --- | --- |
@@ -125,9 +126,10 @@ Deze monitoren evalueren altijd de **Metric Value**: de geaggregeerde waarde van
 | **Kleiner dan** | onder de drempel ligt |
 | **Kleiner dan of gelijk aan** | gelijk is aan de drempel of lager |
 | **Gelijk aan** | precies de drempel is |
-| **Anomalously High** | boven het verwachte bereik voor dit uur van de week ligt |
-| **Anomalously Low** | onder dat bereik ligt |
-| **Anomalous** | buiten dat bereik ligt, in welke richting ook |
+| **Niet gelijk aan** | iets anders dan de drempel is |
+| **Afwijkend hoog** | boven het verwachte bereik voor dit uur van de week ligt |
+| **Afwijkend laag** | onder dat bereik ligt |
+| **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 | **Verwacht boven** | op weg is boven de drempel uit: de trend ligt er aan het eind van **Termijn** boven |
 | **Verwacht onder** | op weg is onder de drempel, aan het eind van **Termijn** |
 | **Geen gegevens** | ontbreekt: de query stuurde niets in het venster |
@@ -148,7 +150,7 @@ Een som of een telling telt alleen als laag op een volledig datapunt met nog een
 
 Een metrics-monitor die in Monitor maken is aangemaakt, begint met één regel op zijn eerste query: **Het gemiddelde** over **Laatste 5 minuten**, **Boven** de **Waarde** die u invult, en **Een waarschuwing maken**.
 
-Een nieuwe metrics-monitor die via de API of Terraform zonder criteria is aangemaakt, begint met twee criteria op zijn eerste query, allebei met de aggregatie **Any Value**:
+Een nieuwe metrics-monitor die via de API of Terraform zonder criteria is aangemaakt, begint met twee criteria op zijn eerste query, allebei met de aggregatie **Willekeurige waarde**:
 
 | Criterium | Voorwaarde | Effect |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ Een nieuwe metrics-monitor die via de API of Terraform zonder criteria is aangem
 
 ## Uitgewerkt voorbeeld: een groeiende wachtrij
 
-U wilt een incident wanneer de checkout-wachtrij diep blijft. Query `a` is de gauge `checkout.queue.depth`, met **Aggregate by** Max, en het **Tijdvenster** is **Laatste 5 minuten**. Eén evaluatie ziet deze vijf datapunten van één minuut:
+U wilt een incident wanneer de checkout-wachtrij diep blijft. Query `a` is de gauge `checkout.queue.depth`, met **Aggregeren op** Max, en het **Tijdvenster** is **Laatste 5 minuten**. Eén evaluatie ziet deze vijf datapunten van één minuut:
 
 | Minuut | 10:01 | 10:02 | 10:03 | 10:04 | 10:05 |
 | --- | --- | --- | --- | --- | --- |
@@ -193,10 +195,24 @@ Zonder Group By is dezelfde monitor één scalair: de query voegt alle hosts sam
 
 Elke waarschuwing per groep volgt haar eigen groep. Wanneer host A weer onder de drempel zakt, wordt diens waarschuwing vanzelf opgelost, en de waarschuwing van host B blijft open tot host B herstelt. Het herstel van de ene groep sluit nooit de waarschuwing van een andere.
 
+### Elke reeks in het overzicht
+
+Het **Overzicht** van de monitor toont in **Reeksen** elke reeks die de laatste controle las: de labels van de reeks, zoals de waarschuwingen ze noemen, de laatste waarde, de criteria waaraan de reeks voldoet en het open incident of de open waarschuwing. Een reeks die de status van de monitor vasthoudt, toont **Houdt de status vast**. Een monitor met veel reeksen toont er 50, eerst de reeksen die de status vasthouden of aan een criterium voldoen, en zegt hoeveel het er zijn.
+
+### Wat elke waarschuwing bewaart
+
+Elke waarschuwing of elk incident dat voor één groep wordt geopend, bewaart de controle die het opende alleen voor die groep: de reeks, de punten en de samenvatting van de evaluatie. Geen bewaarde controle is groter dan 256 KB, en de logboeken van een controle die moest worden ingekort om te passen, zeggen dat.
+
+Waarschuwingen en incidenten die hiervoor werden geopend, bewaarden elke groep van de evaluatie, tot tientallen megabytes per stuk, op het record en opnieuw bij elk van zijn statuswijzigingen. Na de upgrade kort een taak die elk uur draait ze beetje bij beetje in, waarbij de eigen groep van elk record blijft, tot er geen meer over zijn.
+
+> [!NOTE]
+> Bij een zelfgehoste installatie hergebruikt PostgreSQL de ruimte die de ingekorte controles achterlaten, maar geeft die niet terug aan de schijf. Om de database te verkleinen zodra ze ingekort zijn, voert u in een onderhoudsvenster `VACUUM FULL` uit op de grootste tabellen, omdat dat elke tabel vergrendelt terwijl het die herschrijft, of gebruikt u `pg_repack`, dat dat niet doet.
+
 ### De evaluatie van criteria verschilt
 
-- **Gegroepeerde monitoren evalueren elk criterium.** Ernstniveaus kunnen daardoor tegelijk bij verschillende groepen afgaan: met "Critical: groter dan 95" boven "Warning: groter dan 80" opent een host op 96% een kritieke waarschuwing terwijl een host op 85% bij dezelfde controle een gewone waarschuwing opent. Een host die beide niveaus overschrijdt, krijgt nog steeds precies één waarschuwing, van het eerste criterium dat overeenkomt, dus **zet de criteria op volgorde van ernstigst naar minst ernstig**.
+- **Gegroepeerde monitoren evalueren elk criterium.** Ernstniveaus kunnen daardoor tegelijk bij verschillende groepen afgaan: met "Critical: groter dan 95" boven "Warning: groter dan 80" opent een host op 96% een kritieke waarschuwing terwijl een host op 85% bij dezelfde controle een gewone waarschuwing opent. Een host die beide niveaus overschrijdt, krijgt nog steeds precies één waarschuwing, van het eerste criterium dat overeenkomt, dus **zet de criteria op volgorde van ernstigst naar minst ernstig**. Niveaus zijn criteria op dezelfde metriek die alleen in hun drempels verschillen. Criteria op verschillende metrieken openen elk hun eigen waarschuwing: een host die bij één controle zowel zijn CPU-drempel als zijn geheugendrempel overschrijdt, krijgt twee waarschuwingen.
 - **Niet-gegroepeerde monitoren stoppen bij het eerste criterium dat overeenkomt.** Alleen dat ene criterium gaat af, nog een reden om het waarschuwingscriterium boven het gezonde te zetten: een breed gezond criterium bovenaan komt bij bijna elke controle overeen en zorgt dat het waarschuwingscriterium eronder nooit wordt geëvalueerd.
+- **De status van een gegroepeerde monitor komt terug met de reeksen die hem veranderden.** De monitor heeft één status, bepaald door het eerste criterium dat overeenkomt onder de criteria die de status wijzigen: een criterium dat alleen waarschuwt, zet er geen. Een criterium dat hem alleen terugbrengt naar zijn **Standaard monitorstatus** en geen waarschuwing of incident opent, wacht op de reeksen die voldeden aan een criterium dat een andere status zet, en komt overeen zodra elk van hen eraan voldoet: een host die nooit in de buurt van de drempel kwam, brengt de monitor niet terug. Tot dan behoudt de monitor zijn status, ook als geen criterium dat de status wijzigt overeenkomt, zodat een gezond criterium net onder de drempel voorkomt dat een reeks die eromheen schommelt de status steeds laat omslaan. De waarschuwing van elke reeks wordt nog steeds apart opgelost.
 
 | Host | Schijf gebruikt | Critical (> 95) | Warning (> 80) | Gegeven waarschuwing |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Groepeer op een attribuut dat echt iets afzonderlijks aanduidt waarvoor u iemand
 Groepeer geen metriek die al één scalair voor het hele systeem is (een leidersvlag voor het hele cluster, een achterstand van de scheduler, of de CPU van één host in een monitor voor één host). Zulke metrieken groeperen levert precies één reeks op en verandert niets behalve de titels van de waarschuwingen.
 
 De waarden van het groeperingsattribuut zijn ook beschikbaar als [templatevariabelen](/docs/monitor/incident-alert-templating) in de titel, de beschrijving en de herstelnotities van de waarschuwing of het incident: groeperen op `host.name` laat de titel `Disk almost full on {{host.name}}` luiden.
+
+## Waarschuwen bij een PromQL-expressie
+
+Een stap kan een PromQL-expressie bewaken in plaats van metriekquery's: de querytaal van Prometheus, over de metrieken van uw project, zoals op de pagina [PromQL](/docs/telemetry/promql). Elke reeks die de expressie teruggeeft, wordt op zichzelf beoordeeld, zoals die van een gegroepeerde query: ze opent haar eigen waarschuwing of incident, dat wordt opgelost als die reeks herstelt of niet meer wordt teruggegeven.
+
+:::steps
+### Overschakelen naar PromQL
+
+Klik in **Te bewaken metriek** op **PromQL**. **Querybouwer** brengt u terug naar de metriekquery's.
+
+### De expressie schrijven
+
+Typ haar, bijvoorbeeld `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, of begin bij **Een metriekenaam toevoegen**. De grafiek eronder tekent elke reeks over het tijdvenster en zegt wat er mis is met een expressie die niet draait.
+
+### De regel instellen
+
+Kies in **Wanneer waarschuwen** bij **Gemeten als** hoe elke reeks wordt gemeten, en daarna een **Tijdvenster**, een **Voorwaarde** en een **Waarde**, zoals bij metriekquery's. De expressie wordt elke minuut van het venster geëvalueerd, dus **Elke waarde (het hele venster)** over **Laatste 5 minuten** vraagt dat een reeks vijf minuten lang overschrijdt, zoals `for: 5m` in een alertregel van Prometheus.
+:::
+
+- **Een vergelijking in de expressie** houdt alleen de reeksen over waarvoor ze klopt: `rate(errors_total[5m]) > 0.1` geeft de reeksen boven 0.1 terug, en geen andere. Klik op **Verplaatsen naar Wanneer waarschuwen** om er de vergelijking van de regel van te maken: de grafiek toont dan elke reeks, en de regel beoordeelt ze elk.
+- **Hooguit 100 reeksen per controle.** Geeft de expressie er meer terug, dan beoordeelt een controle er 100: eerst de reeksen met een open waarschuwing of incident, daarna de andere in de volgorde van hun labels. De rest wordt bij die controle niet beoordeeld, dus voor hen gaat niets open of dicht, en de editor meldt dat de expressie er te veel teruggeeft. Aggregeer haar met `sum by (...)` of voeg labelmatchers toe.
+- **De limieten van elke PromQL-query gelden**, over de metrieken van de services die de monitor noemt, of van het hele project als hij er geen noemt.
+- **Zijn grafieken tekenen de expressie.** De kaart boven aan de pagina **Overzicht** van de monitor tekent elke reeks die de expressie teruggeeft, en een incident of waarschuwing die hij opent, tekent de ene reeks die het opende, met de waarde van het criterium als lijn en de kant die alarmeert gearceerd. Ze lezen de expressie zoals u haar mag lezen, met dezelfde limieten als de pagina [PromQL](/docs/telemetry/promql).
+- **Zijn statuswijzigingen verwijzen naar de logs en traces van de reeks.** **Oorzaak bekijken** in de **Statustijdlijn** van de monitor en de melding van de wijziging eindigen met links naar de logs en de traces van de reeks die de status zette. De links filteren op de attributen waar de labels van de reeks uit voortkomen, zoals logs en spans ze bewaren: `resource_host_name` is `resource.host.name`, en `job` is de naam van haar service. Een label dat niet uit precies één attribuut voortkomt, valt weg: een label dat de expressie maakte, zoals `label_replace` doet, een label dat alleen metrieken hebben, zoals `le` en `quantile`, en een label dat uit twee attributen met verschillende namen voortkwam. Elke link zegt waarop hij filtert en wat hij weglaat.
+- **De anomalievoorwaarden worden niet aangeboden**: een expressie heeft geen eigen geschiedenis om zich mee te vergelijken. De voorspellingsvoorwaarden wel.
 
 ## Problemen oplossen
 

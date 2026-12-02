@@ -65,7 +65,7 @@ Uno stato che aggiungete è un passaggio che il vostro team attraversa e che i t
 :::steps
 ### Aprire l'elenco degli stati
 
-Andate in **Avvisi → Impostazioni → Stato avviso**. La scheda **Avviso Stati** elenca i vostri stati nel loro ordine. Ogni riga mostra il suo colore e il suo nome, come **Conta come** un avviso che vi si trova, e la sua descrizione.
+Andate in **Avvisi → Impostazioni → Stato avviso**. La scheda **Stati avviso** elenca i vostri stati nel loro ordine. Ogni riga mostra il suo colore e il suo nome, come **Conta come** un avviso che vi si trova, e la sua descrizione.
 
 ### Creare lo stato
 
@@ -85,7 +85,7 @@ Portate un avviso in uno stato vostro dal menu **⋯** nell'intestazione dell'av
 
 ## L'ordine è obbligatorio
 
-Ogni cambio di stato di un avviso viene confrontato con l'elenco, chiunque lo faccia: la dashboard, Slack, Microsoft Teams, l'API, Terraform, un workflow o OneUptime stesso.
+Ogni cambio di stato di un avviso viene confrontato con l'elenco, chiunque lo faccia: la dashboard, Slack, Microsoft Teams, l'API, Terraform, un flusso di lavoro o OneUptime stesso.
 
 - **I passi indietro vengono rifiutati**, con un messaggio che nomina entrambi gli stati: «Alert cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of alert states.»
 - **Passare allo stato in cui si trova già viene rifiutato**: «Alert state cannot be same as previous state.»
@@ -106,18 +106,18 @@ Gli incidenti partono con tre gravità e gli avvisi con due. Quando il modello d
 
 ## Modificare le gravità
 
-Andate in **Avvisi → Impostazioni → Gravità avviso**. La scheda **Avviso Gravità** le elenca dalla più grave; trascinate una riga per cambiarne il grado. **Crea: Gravità avviso** ne aggiunge una in fondo all'elenco, la meno grave, con gli stessi **Nome**, **Descrizione** e **Colore** di uno stato.
+Andate in **Avvisi → Impostazioni → Gravità avviso**. La scheda **Gravità degli avvisi** le elenca dalla più grave; trascinate una riga per cambiarne il grado. **Crea: Gravità avviso** ne aggiunge una in fondo all'elenco, la meno grave, con gli stessi **Nome**, **Descrizione** e **Colore** di uno stato.
 
 Il grado decide quale gravità prevale dove OneUptime le confronta: la gravità di un episodio sale fino a quella dell'avviso più grave che vi entra. Le gravità non hanno flag né blocco di eliminazione: qualsiasi gravità può essere eliminata, comprese le due predefinite.
 
-Una gravità da sola non chiama nessuno. Per chiamare in base alla gravità, aggiungete una regola di reperibilità le cui **Avviso Gravità** vi corrispondano: vedere [Regole e impostazioni degli avvisi](/docs/alerts/settings). Cambiare la gravità di un avviso scrive una voce nel suo feed e ricalcola la sua regola di promemoria.
+Una gravità da sola non chiama nessuno. Per chiamare in base alla gravità, aggiungete una regola di reperibilità le cui **Gravità degli avvisi** vi corrispondano: vedere [Regole e impostazioni degli avvisi](/docs/alerts/settings). Cambiare la gravità di un avviso scrive una voce nel suo feed e ricalcola la sua regola di promemoria.
 
 ## Archiviare uno stato o una gravità
 
 Archivia uno stato o una gravità che il tuo team non deve più usare, invece di eliminarlo. L'archiviazione non modifica alcun avviso. Eliminare uno stato toglie le sue righe dalla cronologia di ogni avviso, e una gravità non può essere eliminata finché ci sono avvisi che la hanno.
 
 - **Archivia** si trova nel menu **⋯** della riga. Chiede prima conferma ed elenca le regole, le misurazioni, i criteri dei monitor e i flussi di lavoro configurati per usare il valore: continuano a usarlo finché non li modifichi.
-- **Le regole di reperibilità di ciascuno restano.** Per una gravità, la finestra di dialogo dice anche quante persone hanno regole di reperibilità per essa. Quelle regole restano come sono, quindi gli avvisi che ce l'hanno continuano a contattare quelle persone. Nella pagina **Regole di reperibilità** di ciascuno, la gravità archiviata compare per ultima, contrassegnata come **Archiviato**: le sue regole si possono modificare o rimuovere, ma non se ne possono aggiungere di nuove.
+- **Le regole di reperibilità di ciascuno restano.** Per una gravità, la finestra di dialogo dice anche quante persone hanno regole di reperibilità per essa. Quelle regole restano come sono, quindi gli avvisi che ce l'hanno continuano a contattare quelle persone. Nella pagina **Come contattarmi** di ciascuno, la gravità archiviata compare per ultima, contrassegnata come **Archiviato**: le sue regole si possono modificare o rimuovere, ma non se ne possono aggiungere di nuove.
 - **Nessuno può più sceglierlo.** **Cambia stato**, l'intestazione dell'avviso, Slack, Microsoft Teams, le regole e i criteri dei monitor lo escludono. L'API, Terraform e MCP lo rifiutano, indicando il valore e dove annullarne l'archiviazione.
 - **Gli avvisi lo mantengono.** Un avviso che lo ha lo mantiene a ogni modifica successiva, la sua cronologia degli stati lo mostra ancora e puoi ancora filtrare in base a esso.
 - **I valori archiviati sono elencati a parte**, nella sezione compressa **Stati avviso archiviati** o **Gravità avviso archiviate** sotto la tabella, con chi ha archiviato ciascuno e quando. **Annulla archiviazione** ne ripristina uno com'era.
@@ -129,9 +129,9 @@ Archivia uno stato o una gravità che il tuo team non deve più usare, invece di
 
 | Modo                             | Dove                                                                                      | Che cosa chiede                                                                                                                      |
 | -------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Pulsanti dell'intestazione**   | L'intestazione dell'avviso: **Riconosci**, **Risolvi** e **Cambia stato in** nel suo menu **⋯** | Una breve conferma, **Riconosci avviso**, **Risolvi avviso** o **Segna l'avviso come {{state}}**, con una nota facoltativa sotto **Aggiungi una nota privata**. |
-| **State timeline**               | **Cronologia stato** nel menu laterale dell'avviso                                        | Una riga che aggiungete a mano, con **Stato dell'avviso** e **Inizia il**.                                                            |
-| **Riga dell'elenco** | Il menu **⋯** sulla riga di un avviso nell'elenco degli avvisi: **Riconosci**, **Risolvi** e **Cambia stato** | La conferma dell'intestazione, con il nome dell'avviso. Un avviso che un'altra modifica ha già spostato resta com'è, e la finestra dice perché. |
+| **Pulsanti dell'intestazione**   | L'intestazione dell'avviso: **Riconosci**, **Risolvi** e **Cambia stato in** nel suo menu **⋯** | Una breve conferma, **Riconosci avviso**, **Risolvi avviso** o **Segna l'avviso come {{state}}**, con una nota facoltativa sotto **Aggiungi una nota privata**. Una risoluzione comprime anche una causa principale facoltativa sotto **Aggiungi la causa principale**. |
+| **Cronologia di stato**               | **Cronologia stato** nel menu laterale dell'avviso                                        | Una riga che aggiungete a mano, con **Stato dell'avviso** e **Inizia il**.                                                            |
+| **Riga dell'elenco** | Il menu **⋯** sulla riga di un avviso nell'elenco degli avvisi: **Riconosci**, **Risolvi** e **Cambia stato** | La conferma dell'intestazione, con il nome dell'avviso. Un avviso che un'altra modifica ha già spostato resta com'è, e la finestra dice perché. Non chiede la causa principale. |
 | **Modifica in blocco**           | **Riconosci**, **Risolvi** o **Cambia stato** su una selezione nell'elenco degli avvisi                                | Lo stato, e una nota privata aggiunta a ogni avviso. Gli avvisi già in quello stato o oltre vengono saltati.                         |
 | **Automaticamente**              | Un monitor, un episodio, un incidente collegato o il vostro codice                       | **Risoluzione automatica dell'avviso** nei criteri di un monitor, il cambio di stato di un episodio, gli interruttori degli incidenti su [Avvisi collegati](/docs/incidents/linked-alerts), o una riga creata su `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ Un avviso è risolto quando passa al vostro stato risolto, o a qualsiasi stato s
 - **Il suo monitor può sollevare un nuovo avviso.** Un criterio mantiene un solo avviso aperto alla volta; una volta risolto quello, la corrispondenza successiva ne apre un altro.
 
 Passare da **Risolto** a uno stato successivo, ad esempio «Chiuso», non cambia nulla di tutto questo: l'avviso era già risolto.
+
+## Scrivere la causa principale mentre si risolve
+
+Quando l'intestazione dell'avviso lo risolve, con **Risolvi** o con **Cambia stato in** uno stato risolto, la conferma comprime una **Causa principale** facoltativa sotto **Aggiungi la causa principale**: perché è successo. Ciò che scrivi lì diventa la causa principale dell'avviso, come se l'avessi scritto nella sua pagina **Causa principale**, e l'indagine di OneUptime AI sull'avviso viene valutata rispetto a esso (vedi [Come se la cava OneUptime AI](/docs/ai/ai-sre#come-se-la-cava-oneuptime-ai)). Se lo lasci vuoto, l'avviso viene risolto come prima e mantiene la causa principale che ha.
+
+Scriverla richiede il permesso di modificare l'avviso, oltre a quello di cambiarne lo stato: a chi non ce l'ha **Aggiungi la causa principale** non viene offerto, e un cambio di stato che invia con una causa principale viene rifiutato per intero, così l'avviso mantiene il suo stato. Tramite l'API, inviala con la riga che crei in `/api/alert-state-timeline`, come `writtenRootCause` in `miscDataProps`.
 
 ## La cronologia degli stati
 

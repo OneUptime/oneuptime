@@ -9,6 +9,7 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "./RestrictionTimes";
+import WeeklyWindowDays, { WindowOnClock } from "./WeeklyWindowDays";
 
 export interface LayerProps {
   users: Array<UserModel>;
@@ -452,7 +453,7 @@ export default class LayerUtil {
         isFirstPeriod &&
         !periodProducedCoverage &&
         data.restrictionTimes &&
-        data.restrictionTimes.restictionType !== RestrictionType.None
+        data.restrictionTimes.restrictionType !== RestrictionType.None
       ) {
         const fullSpanTrim: Array<StartAndEndTime> =
           this.trimStartAndEndTimesBasedOnRestrictionTimes({
@@ -740,7 +741,7 @@ export default class LayerUtil {
      */
     if (
       data.restrictionTimes &&
-      data.restrictionTimes.restictionType === RestrictionType.None &&
+      data.restrictionTimes.restrictionType === RestrictionType.None &&
       data.users.length > 0
     ) {
       const firstBoundary: Date =
@@ -1005,7 +1006,7 @@ export default class LayerUtil {
   }): Array<StartAndEndTime> {
     const restrictionTimes: RestrictionTimes = data.restrictionTimes;
 
-    if (restrictionTimes.restictionType === RestrictionType.None) {
+    if (restrictionTimes.restrictionType === RestrictionType.None) {
       return [
         {
           startTime: data.eventStartTime,
@@ -1015,7 +1016,7 @@ export default class LayerUtil {
     }
 
     if (
-      restrictionTimes.restictionType === RestrictionType.Daily &&
+      restrictionTimes.restrictionType === RestrictionType.Daily &&
       restrictionTimes.dayRestrictionTimes
     ) {
       /*
@@ -1050,7 +1051,7 @@ export default class LayerUtil {
       });
     }
 
-    if (restrictionTimes.restictionType === RestrictionType.Weekly) {
+    if (restrictionTimes.restrictionType === RestrictionType.Weekly) {
       return this.getEventsByWeeklyRestriction(data);
     }
 
@@ -1165,24 +1166,36 @@ export default class LayerUtil {
     const startAndEndTimesOfWeeklyRestrictions: Array<StartAndEndTime> = [];
 
     for (const weeklyRestriction of weeklyRestrictionTimes) {
-      // move all of these to the week of the event start time
-
-      let startTime: Date = weeklyRestriction.startTime;
-      let endTime: Date = weeklyRestriction.endTime;
-
-      // move start and end times to the week of the event start time
-
-      startTime = OneUptimeDate.moveDateToTheDayOfWeek(
-        startTime,
-        eventStartTime,
-        OneUptimeDate.getDayOfWeek(startTime, this.timezone),
+      /*
+       * Where the window is on the schedule's clock, read by the one reader
+       * of a weekly window (WeeklyWindowDays.readWindowOnClock, #11522) that
+       * working hours read an on-call rule's and a monitor criteria's
+       * windows by too: each end on the day its time falls on, which every
+       * write holds to the day it names. A window whose times are no dates
+       * and times is on call at no time.
+       */
+      const onClock: WindowOnClock | null = WeeklyWindowDays.readWindowOnClock(
+        weeklyRestriction,
         this.timezone,
       );
 
-      endTime = OneUptimeDate.moveDateToTheDayOfWeek(
-        endTime,
+      if (!onClock) {
+        continue;
+      }
+
+      // move start and end times to the week of the event start time
+
+      const startTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
+        onClock.start.moment,
         eventStartTime,
-        OneUptimeDate.getDayOfWeek(endTime, this.timezone),
+        onClock.start.day,
+        this.timezone,
+      );
+
+      const endTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
+        onClock.end.moment,
+        eventStartTime,
+        onClock.end.day,
         this.timezone,
       );
 

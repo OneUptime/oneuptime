@@ -45,6 +45,9 @@ export const buildQueryConfigsFromSerializedQueries: BuildQueryConfigsFunction =
               metricQuery.variable || Text.getLetterFromAByNumber(index),
             title: metricQuery.alias?.title || "",
             description: metricQuery.alias?.description || "",
+            ...(metricQuery.alias?.isMetricTypeDescription
+              ? { isMetricTypeDescription: true }
+              : {}),
             legend: metricQuery.alias?.legend || "",
             legendUnit: metricQuery.alias?.legendUnit || "",
           },
@@ -54,6 +57,10 @@ export const buildQueryConfigsFromSerializedQueries: BuildQueryConfigsFunction =
               attributes: metricQuery.attributes || {},
               aggegationType:
                 metricQuery.aggregationType || MetricsAggregationType.Avg,
+              // For the services the link's query reads for (issue #6266).
+              ...(metricQuery.serviceIds && metricQuery.serviceIds.length > 0
+                ? { telemetryServiceIds: [...metricQuery.serviceIds] }
+                : {}),
             },
             ...(metricQuery.groupByAttributeKeys &&
             metricQuery.groupByAttributeKeys.length > 0

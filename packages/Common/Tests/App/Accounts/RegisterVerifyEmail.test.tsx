@@ -88,22 +88,19 @@ jest.mock("../../../UI/Config", () => {
 const EMAIL: string = "ada@example.com";
 const TYPO_EMAIL: string = "ada@exmaple.com";
 const NAME: string = "Ada Lovelace";
-const COMPANY: string = "Analytical Engines";
-const PHONE: string = "+14155552671";
 const PASSWORD: string = "lantern river meadow";
 const RESEND_TOKEN: string =
   "v1.eyJ2IjoxLCJ1IjoiMzMzMyJ9.c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWduYXR1cmUtc2ln";
 
-// Straight out of en.json.
-const TITLE: string = "Verify your email to finish signing up";
-const SPAM_HINT: string =
-  "Can't find it? Check your spam or junk folder. The link expires in 24 hours.";
+// Straight out of en.json: the same screen for every address (#9816).
+const TITLE: string = "Check your email to finish signing up";
+const SPAM_HINT: string = "Can't find it? Check your spam or junk folder.";
 const SIGN_IN_FALLBACK_HINT: string =
-  "Can't find it? Check your spam folder. The link expires in 24 hours, and signing in with your email and password sends you a new one.";
+  "Can't find it? Check your spam or junk folder, or sign up again and we'll send it again.";
 const SENT: string =
-  "We've sent a new verification link. It can take a minute or two to arrive.";
+  "We've sent the email again. It can take a minute or two to arrive.";
 const SENT_TO: (email: string) => string = (email: string): string => {
-  return `We've sent a verification link to ${email}.`;
+  return `We've sent an email to ${email}.`;
 };
 
 type CountdownFunction = (time: string) => string;
@@ -209,10 +206,7 @@ const fillForm: FillFormFunction = async (email?: string): Promise<void> => {
     await typeEmail(email);
   }
   await setField("name", NAME);
-  await setField("companyName", COMPANY);
-  await setField("companyPhoneNumber", PHONE);
   await setField("password", PASSWORD);
-  await setField("confirmPassword", PASSWORD);
 };
 
 type SubmitFunction = () => Promise<void>;
@@ -398,7 +392,7 @@ describe("Hosted signup that needs email verification", () => {
         "resend-verification-email",
       );
       expect(resend).toBeDisabled();
-      expect(resend).toHaveAccessibleName("Resend verification email");
+      expect(resend).toHaveAccessibleName("Send Email Again");
       expect(
         screen.getByTestId("resend-verification-email-countdown"),
       ).toHaveTextContent(countdown("1:00"));
@@ -600,12 +594,10 @@ describe("Hosted signup that needs email verification", () => {
       expect(email).toBeEnabled();
       expect(email).not.toHaveAttribute("readonly");
       expect(screen.getByTestId("name")).toHaveValue(NAME);
-      expect(screen.getByTestId("companyName")).toHaveValue(COMPANY);
-      expect(screen.getByTestId("companyPhoneNumber")).toHaveValue(PHONE);
 
       // Never the secrets.
       expect(screen.getByTestId("password")).toHaveValue("");
-      expect(screen.getByTestId("confirmPassword")).toHaveValue("");
+      expect(screen.queryByTestId("confirmPassword")).toBeNull();
 
       // The resend countdown went with the screen.
       expect(
@@ -629,7 +621,6 @@ describe("Hosted signup that needs email verification", () => {
 
       await typeEmail(EMAIL);
       await setField("password", PASSWORD);
-      await setField("confirmPassword", PASSWORD);
       await submit();
 
       expect(submittedEmails()).toEqual([TYPO_EMAIL, EMAIL]);
@@ -637,7 +628,6 @@ describe("Hosted signup that needs email verification", () => {
       const secondRequest: User = jest.mocked(ModelAPI.createOrUpdate).mock
         .calls[1]![0].model as User;
       expect(secondRequest.name?.toString()).toBe(NAME);
-      expect(secondRequest.companyName?.toString()).toBe(COMPANY);
       expect(secondRequest.password?.toString()).toBe(PASSWORD);
 
       expect(screen.getByTestId("verify-email-address")).toHaveTextContent(
@@ -674,7 +664,6 @@ describe("Hosted signup that needs email verification", () => {
 
       expect(screen.getByTestId("email")).toHaveValue(EMAIL);
       await setField("password", PASSWORD);
-      await setField("confirmPassword", PASSWORD);
       await submit();
 
       expect(submittedEmails()).toEqual([EMAIL, EMAIL]);
@@ -708,7 +697,6 @@ describe("Hosted signup that needs email verification", () => {
 
       await typeEmail(EMAIL);
       await setField("password", PASSWORD);
-      await setField("confirmPassword", PASSWORD);
       await submit();
 
       expect(
@@ -745,7 +733,6 @@ describe("Hosted signup that needs email verification", () => {
 
       await typeEmail(EMAIL);
       await setField("password", PASSWORD);
-      await setField("confirmPassword", PASSWORD);
       await submit();
 
       expect(screen.getByTestId("verify-email-address")).toHaveTextContent(

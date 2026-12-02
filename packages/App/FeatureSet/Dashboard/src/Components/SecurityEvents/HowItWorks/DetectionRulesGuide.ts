@@ -7,17 +7,20 @@ import {
   DETECTION_FINDING_CLASS_NAME,
   DETECTION_FINDING_CLASS_UID,
   DETECTION_GROUP_VALUE_ATTRIBUTE,
+  DETECTION_LATE_EVENT_WINDOW_IN_MINUTES,
   DETECTION_MATCH_COUNT_ATTRIBUTE,
   DETECTION_MATCH_COUNT_THRESHOLD_MAX,
   DETECTION_MATCH_COUNT_THRESHOLD_MIN,
   DETECTION_MAX_GROUPS_PER_EVALUATION,
   DETECTION_MAX_LOOKBACK_IN_MINUTES,
   DETECTION_CORRELATION_TYPE_ATTRIBUTE,
+  DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
   DETECTION_RULE_ID_ATTRIBUTE,
   DETECTION_RULE_NAME_ATTRIBUTE,
   DETECTION_SIGMA_ID_ATTRIBUTE,
   DETECTION_SUMMARY_ATTRIBUTE,
 } from "Common/Types/SecurityEvent/DetectionFindingConstants";
+import { SECURITY_EVENT_LATE_ARRIVAL_NOTICE_DAYS } from "Common/Types/SecurityEvent/SecurityEventLateArrival";
 import {
   SIGMA_CORRELATION_MAX_GROUP_BY_FIELDS,
   SIGMA_CORRELATION_MAX_TEMPORAL_RULES,
@@ -38,6 +41,7 @@ import {
   fillGuideTemplate,
   markdownTable,
 } from "./SecurityEventsGuide";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * What a customer needs to know to trust a detection rule: when it runs,
@@ -57,6 +61,10 @@ const DETECTION_EVALUATION_DELAY_IN_MINUTES: number =
 const DETECTIONS_PRODUCT_NAME: string = "OneUptime Detections";
 
 const LOOKBACK_IN_HOURS: number = DETECTION_MAX_LOOKBACK_IN_MINUTES / 60;
+
+// How long after it happened an event may arrive and still be checked by a rule's runs.
+const LATE_EVENT_WINDOW_IN_HOURS: number =
+  DETECTION_LATE_EVENT_WINDOW_IN_MINUTES / 60;
 
 const SIGMA_LEVELS_IN_ORDER: Array<SigmaLevel> = [
   SigmaLevel.Informational,
@@ -493,7 +501,7 @@ This rule matches failed authentication events from any IP outside \`10.x.x.x\`.
 | **Last Match** | The last run in which at least one group fired. |
 | **Last Evaluated** | When the rule last ran. *Never* means it has not run yet; an enabled rule runs within a minute. |
 
-When a run fails or leaves a note, **View Error** in the rule's row shows its **Last Error** in full, e.g. a query that timed out. It clears on the next successful run. **Interval (Minutes)** and **Last Error** start hidden: turn them on under the table's **Columns**. A real-time rule's interval reads **Real time**.
+When a run fails or leaves a note, **View Error** in the rule's row shows its **Last Error** in full, e.g. a query that timed out. It clears on the next successful run. **Interval (Minutes)** and **Last Error** start hidden: turn them on under the table's **Columns**. A real-time rule's interval reads **Real time**, after the interval it counts in for a rule that counts.
 
 Disabled rules are not evaluated. Use the **Create Monitor** row action to watch a rule's findings over time — see **Alerts & Findings**.
 `;
@@ -588,16 +596,22 @@ OneUptime checks every minute for enabled rules that are due. A rule is due once
 
 #### Rules that run in real time
 
-A rule that fires on one event - a **Match Count Threshold** of 1, no **Distinct Count Field**, no \`re\` modifier, not a correlation - can run in real time instead: turn on **Run in Real Time** under **More fields** on the **On Match** step. Every event OneUptime receives, from every source, is then checked against the rule as it arrives, and a match opens its case, alert and finding within seconds. Its **Status** says **Real time**, and it runs on no interval. Turned on, it first reads what arrived since its last run; turned off, it goes back to its interval. A project runs at most ${DETECTION_REAL_TIME_RULES_MAX} rules in real time.
+Any rule but one with a \`re\` modifier can run in real time instead: turn on **Run in Real Time** under **More fields** on the **On Match** step. Every event OneUptime receives, from every source, is then checked against the rule as it arrives:
+
+- **A rule that fires on one event** - a **Match Count Threshold** of 1 and no **Distinct Count Field** - opens its case, alert and finding within seconds of each match, and runs on no interval.
+- **A rule that counts, and a correlation,** count in the windows their schedule reads: back to back, as long as the **Evaluation Interval**, and starting on the clock (at :00, :05, :10 for 5 minutes). A group fires the moment its window reaches the count - however late the event that makes it arrives - and at most once a window, so a burst that goes on fires again in the next one, as on the schedule. A correlation's own timespan still rolls across windows.
+
+Its **Status** says **Real time**. Turned on, it first reads what arrived since its last run; with **Run in Real Time** turned off, it goes back to its interval. A real-time rule disabled and enabled again first reads the time it was off, up to the last ${LOOKBACK_IN_HOURS}${NO_BREAK_SPACE}hours, as a scheduled rule does. A project runs at most ${DETECTION_REAL_TIME_RULES_MAX} rules in real time.
 
 #### Which events each run sees
 
-Each run searches the events whose **event time** falls between where the previous run stopped and **${DETECTION_EVALUATION_DELAY_IN_MINUTES} minutes ago**, then moves its starting point forward. The ${DETECTION_EVALUATION_DELAY_IN_MINUTES} minutes leave time for events still on their way - a log line read a minute after it was written, a batch a source sends late - so they are counted in the run that covers their time instead of being missed:
+Each run searches the events that **arrived** between where the previous run stopped and **${DETECTION_EVALUATION_DELAY_IN_MINUTES}${NO_BREAK_SPACE}minutes ago**, whenever they happened, then moves its starting point forward. The ${DETECTION_EVALUATION_DELAY_IN_MINUTES}${NO_BREAK_SPACE}minutes leave time for events still being written, so every event is checked once:
 
-- **Windows are back to back, not rolling.** With a 10-minute interval, events at 09:58 and 10:01 can land in different runs and are counted separately. Leave some headroom when you choose a threshold.
+- **A rule that counts counts by when events happened.** Its windows are as long as its **Evaluation Interval**, back to back on the clock: with a 10-minute interval, events at 09:58 and 10:01 fall in different windows and are counted separately. Leave some headroom when you choose a threshold.
 - **The first run** looks back one interval.
-- **After a gap** — a worker outage, or a rule re-enabled after being disabled — the next run covers the whole gap, up to the last ${LOOKBACK_IN_HOURS} hours. For that one run, a "5 in 10 minutes" rule behaves like "5 since the last run".
-- **Late events are not re-checked.** The window uses the time each event says it happened, not when it arrived. An event that reaches OneUptime more than ${DETECTION_EVALUATION_DELAY_IN_MINUTES} minutes after that time, once a run has covered it, is stored and searchable, but that rule will not evaluate it.
+- **After a gap** — a worker outage, or a rule re-enabled after being disabled — the next run checks everything that arrived during it, up to the last ${LOOKBACK_IN_HOURS}${NO_BREAK_SPACE}hours.
+- **A run that fails** is tried again at the rule's next interval, or within ${DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES}${NO_BREAK_SPACE}minutes when the interval is longer, and the run that works checks everything that arrived since the last one that did, however long ago. A run stopped after it acted on its matches is done again without adding them to their case twice.
+- **Late events are checked too.** A log line read a minute after it was written, a span read when its request ended, a batch a shipper held back: each is checked by the first run after it arrives, and counted in the window it happened in. A group fires when its window reaches the count - however late the event that makes it arrives - and at most once a window. An event that reaches OneUptime more than ${LATE_EVENT_WINDOW_IN_HOURS}${NO_BREAK_SPACE}hours after it happened is stored and searchable, but no run checks it, so a backfill of history does not open alerts about the past: when any arrived that late in the last ${SECURITY_EVENT_LATE_ARRIVAL_NOTICE_DAYS}${NO_BREAK_SPACE}days, a notice above the rules says how many, from which sources and when they happened, and opens **Run on Past Events** over that time.
 
 #### Group By Field
 
@@ -780,7 +794,7 @@ The form shows the parser's reason. The usual causes:
 - Fields that are not typed columns or common spellings are read from the event's attributes, spelled exactly as they appear there — \`threat.matched\`, not \`attributes.threat.matched\`.
 - \`logsource\` does not filter anything; a rule that relies on it matches more than you expect, not less.
 - With a threshold above 1, that many matches must land in **one** window. Try a longer interval or a lower threshold.
-- Events that arrive with a timestamp from before the rule's last run are never evaluated by it.
+- An event that arrived more than ${LATE_EVENT_WINDOW_IN_HOURS}${NO_BREAK_SPACE}hours after it happened is never checked by the rule's runs; the notice above the rules says when any did.
 - An exception skips them: **View Exceptions** in the rule's row lists what it skips.
 - **Run on Past Events** in the rule's row shows what it would have found over the last day, week or month.
 

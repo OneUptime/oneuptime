@@ -118,8 +118,12 @@ describe("JSON on every command", () => {
         ["context", "use"],
         ["whoami"],
         ["version"],
+        ["doctor"],
+        ["logs"],
+        ["completion"],
         ["deploy"],
         ["dbt", "upload"],
+        ["dsym", "upload"],
       ]) {
         const run: CliRun = await runCli([...command, "--help"]);
 
@@ -140,16 +144,20 @@ describe("JSON on every command", () => {
       mockExecuteApiRequest.mockResolvedValue({});
 
       const terminal: CliRun = await runCli(
-        ["incident", "delete", INCIDENT_ID],
+        ["incident", "delete", INCIDENT_ID, "--force"],
         { isTTY: true },
       );
-      const pipe: CliRun = await runCli(["incident", "delete", INCIDENT_ID], {
-        isTTY: false,
-      });
+      const pipe: CliRun = await runCli(
+        ["incident", "delete", INCIDENT_ID, "--force"],
+        {
+          isTTY: false,
+        },
+      );
       const json: CliRun = await runCli([
         "incident",
         "delete",
         INCIDENT_ID,
+        "--force",
         "--json",
       ]);
 
@@ -182,6 +190,11 @@ describe("JSON on every command", () => {
         name: "production",
         apiUrl: TEST_URL,
         isCurrent: true,
+        verified: true,
+        project: {
+          _id: INCIDENT_ID,
+          name: "",
+        },
       });
 
       await runCli([

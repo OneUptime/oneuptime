@@ -9,7 +9,7 @@ import ts from "typescript";
  * A SIGN-IN RULE THAT CANNOT BE READ IS NEVER TAKEN FOR AN ANSWER.
  *
  * Whether a person must have signed in with SSO to open a project is read
- * from three rules: the project's Require SSO for Login
+ * from three rules: the project's Require SSO to Sign In
  * (ProjectService.getRequireSsoForLogin), the provider the project pins
  * (ProjectService.getRequireSsoWithSsoProviderId), and the server's Require
  * SSO for Login (GlobalConfigService.getRequireSsoForLogin). A read of one
@@ -59,8 +59,11 @@ const READERS: Record<string, Array<string>> = {
     "getUserTenantAccessPermissionWithTenantId: ProjectService.getRequireSsoWithSsoProviderId",
     // A request across the person's projects.
     "getUserTenantAccessPermissionForMultiTenant: GlobalConfigService.getRequireSsoForLogin",
-    "getUserTenantAccessPermissionForMultiTenant: ProjectService.getRequireSsoForLogin",
-    "getUserTenantAccessPermissionForMultiTenant: ProjectService.getRequireSsoWithSsoProviderId",
+    // Each project of it, and each project the Dashboard's project list names (#11653).
+    "getProjectSsoSignIn: ProjectService.getRequireSsoForLogin",
+    "getProjectSsoSignIn: ProjectService.getRequireSsoWithSsoProviderId",
+    // The projects the Dashboard's project list tells only their names (#11653).
+    "getProjectsAwaitingSsoSignIn: GlobalConfigService.getRequireSsoForLogin",
   ],
   // An MCP client's grant, at the consent screen and on every use.
   "packages/Common/Server/Utils/Mcp/McpOAuthSso.ts": [

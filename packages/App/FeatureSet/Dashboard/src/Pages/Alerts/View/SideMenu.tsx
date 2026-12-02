@@ -104,6 +104,20 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Link}
         />
+        {/*
+         * Notes only the team sees, beside the rest of the investigation. It was
+         * a section of its own, "Notes" (#9216).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Private Notes",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ALERT_VIEW_INTERNAL_NOTE] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Lock}
+        />
       </SideMenuSection>
 
       <SideMenuSection title="Team">
@@ -146,26 +160,13 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
-            title: "AI Logs",
+            title: "AI Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ALERT_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },
             ),
           }}
           icon={IconProp.Bolt}
-        />
-      </SideMenuSection>
-
-      <SideMenuSection title="Notes">
-        <SideMenuItem
-          link={{
-            title: "Private Notes",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.ALERT_VIEW_INTERNAL_NOTE] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Lock}
         />
       </SideMenuSection>
 

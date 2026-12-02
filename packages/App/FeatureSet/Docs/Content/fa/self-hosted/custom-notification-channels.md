@@ -79,6 +79,7 @@ flowchart TB
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -98,6 +99,7 @@ flowchart TB
 | `recordType`، `record` | فراخوان دربارهٔ چیست: یک `incident`، `alert`، `incidentEpisode` یا `alertEpisode` |
 | `onCallPolicy`، `escalationRule` | سیاست و سطحی که فرد را فراخواند |
 | `isPageAgain` | `true` وقتی رکورد مدتی پیش تأیید شده و هنوز برطرف نشده است |
+| `isObserverPage` | وقتی فرد به‌عنوان ناظر فراخوانده می‌شود `true` است: در جریان قرار می‌گیرد در حالی که دیگران پاسخ می‌دهند. تأیید فراخوانش فقط نشان می‌دهد که آن را دیده است |
 | `actions` | پیوندهایی که سرویس شما برای [اقدام روی فراخوان](#اقدام-روی-یک-فراخوان) فرا می‌خواند |
 
 فراخوانی که برای چند نفر است، برای هر نفر یک درخواست است، هر کدام با پیوندهای خودِ همان فرد، تا OneUptime بداند چه کسی پاسخ داد. عنوان، پیام و توضیح روی هم حداکثر 16,384 نویسه‌اند؛ توضیح بلندتر بریده می‌شود و با «… (truncated — see OneUptime for the full text)» پایان می‌یابد.
@@ -170,6 +172,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 ## تحویل و تلاش دوباره
 
-یک درخواست وقتی تحویل‌شده به شمار می‌آید که سرویس شما ظرف 10 ثانیه با وضعیت 2xx پاسخ دهد. درخواستی که به آن پاسخ نداد، یا با 408، 429 یا وضعیت 5xx پاسخ داد، پس از 1 ثانیه و سپس پس از 4 ثانیهٔ دیگر دوباره فرستاده می‌شود: روی هم سه تلاش. با هر وضعیت 4xx دیگری دوباره فرستاده نمی‌شود.
+یک درخواست وقتی تحویل‌شده به شمار می‌آید که سرویس شما ظرف 10 ثانیه با وضعیت 2xx پاسخ دهد. درخواستی که به آن پاسخ نداد، یا با 408، 429 یا وضعیت 5xx پاسخ داد، پس از 1 ثانیه و سپس پس از 4 ثانیهٔ دیگر دوباره فرستاده می‌شود: روی هم سه تلاش. با هر وضعیت 4xx دیگری دوباره فرستاده نمی‌شود. اینکه هر پیام چگونه پیش رفت، در [متریک‌های تحویل اعلان](/docs/self-hosted/notification-delivery-metrics) با شناسه و نام کانال شمرده می‌شود.
 
 نتیجهٔ هر تلاش در گزارش آنکال فرد ثبت می‌شود، با نام کانال و وضعیتی که سرویس شما پاسخ داد، و هرگز با URL. فراخوانی که تحویل نشود، سیاست آنکال را متوقف نمی‌کند: اگر کسی تأیید نکند، طبق معمول تشدید می‌شود. اگر سرویس شما تنها راه رسیدن به افراد است، یک قاعدهٔ ایمیل یا پیامک را پایین‌تر در قواعدتان نگه دارید.
 

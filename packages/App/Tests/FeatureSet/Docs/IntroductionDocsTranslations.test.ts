@@ -39,6 +39,8 @@ import {
   prose,
   tableShape,
 } from "./DocsTranslationChecks";
+import { exploreCardLines, exploreSections } from "./GettingStartedPage";
+import { lineShape, pathWithArrows } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -59,14 +61,15 @@ import path from "path";
  *     also fills "Create {{itemName}}" and "Edit {{itemName}}"). Menu paths
  *     ("A → B → C") are drawn segment by segment.
  *   - The user menu (Profile, and the theme row's Theme, Light, Dark and
- *     System, are flat keys; Admin Settings and Log out are the Dashboard's
+ *     System, are flat keys; Admin Settings and Sign Out are the Dashboard's
  *     userProfile.* keys) and the sign-in page (the Accounts app's own
  *     locale) are read from where those screens read them
  *     (USER_MENU_LABELS, SIGN_IN_LABELS).
  *   - Bold words that are Dashboard labels only by coincidence - a concept
  *     introduced in prose, a list item's lead - are PROSE, with why.
- *   - Getting Started's section headings are the docs' own sidebar section
- *     titles (Docs/Locales navSections), in sidebar order.
+ *   - Getting Started's folded sections under Explore the docs are the
+ *     docs' own sidebar section titles (Docs/Locales navSections), in
+ *     sidebar order.
  */
 
 const LANGUAGES: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
@@ -128,6 +131,10 @@ const PROSE: Record<string, Array<string>> = {
      * line.
      */
     "account",
+    // "A **service** is an application or microservice you run" (What you watch).
+    "service",
+    // "An **API key** is the other kind" (What you install, and the keys).
+    "API key",
   ],
   /*
    * "**Language**: the dashboard starts in your browser's language" - a list
@@ -142,8 +149,9 @@ const PROSE: Record<string, Array<string>> = {
  * userProfile.* keys (Components/Header/UserProfile.tsx), not flat labels.
  */
 const USER_MENU_LABELS: Record<string, string> = {
-  "Admin Settings": "adminSettings",
-  "Log out": "logOut",
+  "My Notifications & On-Call": "userSettings",
+  "Admin Dashboard": "adminDashboard",
+  "Sign Out": "signOut",
 };
 
 /*
@@ -154,6 +162,10 @@ const SIGN_IN_LABELS: Record<string, Array<string>> = {
   "Sign in with a passkey": ["login", "passkey", "signIn"],
   "Forgot password?": ["login", "forgotPassword"],
   "Lost access to your authenticator?": ["login", "twoFactor", "lostAccess"],
+  // The second step a sign-in asks someone to set up (#9764).
+  "Verify and Sign In": ["login", "twoFactorEnrolment", "submitButton"],
+  "Register Security Key": ["login", "twoFactorEnrolment", "securityKeyButton"],
+  "Choose another way": ["login", "twoFactorEnrolment", "chooseAnotherWay"],
 };
 
 const ACCOUNTS_LOCALES_DIR: string = path.resolve(
@@ -227,28 +239,6 @@ function menuPaths(markdown: string): Array<Array<string>> {
         return isActionLabel(segment);
       });
     });
-}
-
-// The headings of a page under the "## " heading at an index, up to the next.
-function subheadingsOf(
-  scanned: ScannedPage,
-  sectionIndex: number,
-): Array<DocsHeading> {
-  const sections: Array<DocsHeading> = scanned.headings.filter(
-    (heading: DocsHeading): boolean => {
-      return heading.level === 2;
-    },
-  );
-  const start: DocsHeading = sections[sectionIndex] as DocsHeading;
-  const end: DocsHeading | undefined = sections[sectionIndex + 1];
-
-  return scanned.headings.filter((heading: DocsHeading): boolean => {
-    return (
-      heading.level === 3 &&
-      heading.line > start.line &&
-      (end === undefined || heading.line < end.line)
-    );
-  });
 }
 
 // The index of the English "## " heading with this text.
@@ -327,7 +317,7 @@ const ESSENTIALS: ReadonlyArray<{ key: string; english: string }> = [
   { key: "monitorsTitle", english: "Monitors" },
   { key: "incidentsTitle", english: "Incidents" },
   { key: "alertsTitle", english: "Alerts" },
-  { key: "onCallDutyTitle", english: "On-Call Duty" },
+  { key: "onCallDutyTitle", english: "On-Call" },
   { key: "statusPagesTitle", english: "Status Pages" },
   { key: "scheduledMaintenanceTitle", english: "Scheduled Maintenance" },
   { key: "slosTitle", english: "SLOs" },
@@ -336,7 +326,7 @@ const ESSENTIALS: ReadonlyArray<{ key: string; english: string }> = [
 // The pages and the actions Home's Search section names, by their English titles.
 const SEARCH_PAGES: ReadonlyArray<string> = [
   "API Keys",
-  "Danger Zone",
+  "Delete Project",
   "On-Call Schedules",
   "Incident Severity",
   "Notification Methods",
@@ -354,8 +344,8 @@ const SEARCH_ACTIONS: ReadonlyArray<string> = [
  * what a reader types (SearchDocs checks each finds its page first).
  */
 const SEARCH_SETTINGS: ReadonlyArray<[string, string]> = [
-  ["Require SSO for Login", "SSO"],
-  ["Notification Channels", "Notification Settings"],
+  ["Require SSO to Sign In", "SSO"],
+  ["Custom SMTP Configs", "Notification Channels"],
 ];
 
 /*
@@ -371,7 +361,7 @@ const SEARCH_WORDS: ReadonlyArray<string> = [
   "escalation",
   "rota",
   "2fa",
-  "delete project",
+  "remove project",
   "incident custom fields",
   "incidnet",
 ];
@@ -404,6 +394,145 @@ function sectionAt(markdown: string, sectionIndex: number): string {
   return lines.slice(start, end).join("\n");
 }
 
+/*
+ * The Quickstart's three sections that walk a guided setup (#7332), by
+ * their English headings. A translation holds them line for line: on each
+ * line, the same Dashboard labels as that language draws them, the same
+ * code, the same screenshot and the same links.
+ */
+const QUICKSTART_GUIDED_SECTIONS: ReadonlyArray<string> = [
+  "Monitor your website",
+  "Get paged when it goes down",
+  "Publish a status page",
+];
+
+// Every bold span of a line, as often as it appears.
+const BOLD_SPAN: RegExp = /\*\*([^*\n]+?)\*\*/g;
+const CODE_SPAN: RegExp = /`([^`\n]+)`/g;
+const SCREEN_ADDRESS: RegExp = /\]\((screen:[a-z0-9-]+)\)/g;
+// A link's target, without its anchor: anchors are localized.
+const LINK_TARGET: RegExp = /\]\((\/docs\/[^)#\s]+)(?:#[^)\s]*)?\)/g;
+
+function matchesOf(line: string, pattern: RegExp): Array<string> {
+  return Array.from(line.matchAll(pattern)).map(
+    (match: RegExpMatchArray): string => {
+      return (match[1] as string).trim();
+    },
+  );
+}
+
+// A bold span as this language's Dashboard draws it: a label, or a menu path.
+function drawnSpan(language: string, english: string): string {
+  if (!english.includes(PATH_SEPARATOR)) {
+    return drawnActionLabel(language, english);
+  }
+
+  return pathWithArrows(
+    english.split(PATH_SEPARATOR).map((segment: string): string => {
+      return drawnActionLabel(language, segment.trim());
+    }),
+    language,
+  );
+}
+
+// What a line names, in a form two languages can be compared by.
+interface QuickstartLineFacts {
+  line: number;
+  bold: Array<string>;
+  code: Array<string>;
+  screens: Array<string>;
+  links: Array<string>;
+}
+
+function quickstartLineFacts(
+  language: string,
+  lines: Array<string>,
+  toDrawn: (span: string) => string,
+): Array<QuickstartLineFacts> {
+  return lines.map((text: string, index: number): QuickstartLineFacts => {
+    return {
+      line: index,
+      bold: matchesOf(text, BOLD_SPAN).map(toDrawn).sort(),
+      code: matchesOf(text, CODE_SPAN).sort(),
+      screens: matchesOf(text, SCREEN_ADDRESS),
+      links: matchesOf(text, LINK_TARGET).map((target: string): string => {
+        return parseDocsLink(target)?.page || `${language}:${target}`;
+      }),
+    };
+  });
+}
+
+/*
+ * The lines under the heading a page has where the English Home page has
+ * this one, up to the next heading: the headings of a translation sit at the
+ * English ones' places (each page's "headings, tables and list items").
+ */
+function homeSectionLike(markdown: string, englishHeading: string): string {
+  const englishHeadings: Array<DocsHeading> = scanMarkdown(
+    englishPage(HOME),
+  ).headings;
+  const index: number = englishHeadings.findIndex(
+    (heading: DocsHeading): boolean => {
+      return heading.text === englishHeading;
+    },
+  );
+
+  expect({ heading: englishHeading, found: index >= 0 }).toEqual({
+    heading: englishHeading,
+    found: true,
+  });
+
+  const headings: Array<DocsHeading> = scanMarkdown(markdown).headings;
+  const start: DocsHeading = headings[index] as DocsHeading;
+  const end: DocsHeading | undefined = headings[index + 1];
+
+  return markdown
+    .split("\n")
+    .slice(start.line - 1, end ? end.line - 1 : undefined)
+    .join("\n");
+}
+
+// The welcome checklist table's body rows: one per step.
+function welcomeChecklistRows(markdown: string): Array<string> {
+  return homeSectionLike(markdown, "The welcome checklist")
+    .split("\n")
+    .filter((line: string): boolean => {
+      return line.startsWith("| **");
+    });
+}
+
+// A table row's cells, trimmed.
+function rowCells(row: string): Array<string> {
+  return row
+    .slice(1, -1)
+    .split("|")
+    .map((cell: string): string => {
+      return cell.trim();
+    });
+}
+
+function drawnLabels(language: string, labels: Array<string>): Array<string> {
+  return labels.map((label: string): string => {
+    return drawnActionLabel(language, label);
+  });
+}
+
+// The headline section's line that names a bold label.
+function headlineLineWith(markdown: string, label: string): string {
+  const lines: Array<string> = homeSectionLike(markdown, "The headline")
+    .split("\n")
+    .filter((line: string): boolean => {
+      return line.includes(`**${label}**`);
+    });
+
+  expect({ label: label, lines: lines.length }).toEqual({
+    label: label,
+    lines: 1,
+  });
+
+  return lines[0] as string;
+}
+
 describe("the lists this test keeps", () => {
   it("name only bold Dashboard labels the English page has", () => {
     for (const page of Object.keys(PROSE)) {
@@ -421,7 +550,7 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("name user menu and sign-in labels the English Your Account page bolds, and nothing the Dashboard has as a flat label", () => {
+  it("name user menu and sign-in labels the English Your Account page bolds, and a flat label only where it bolds it once", () => {
     const labels: Array<string> = boldLabels(englishPage(YOUR_ACCOUNT));
 
     for (const label of [
@@ -432,10 +561,47 @@ describe("the lists this test keeps", () => {
         label: label,
         bold: true,
       });
-      expect({ label: label, flat: isActionLabel(label) }).toEqual({
+    }
+
+    /*
+     * A sign-in label may also be a flat label - the sign-in page's Register
+     * Security Key is the Dashboard's button too, worded otherwise in some
+     * languages (#9764) - when the page bolds it once, where it names the
+     * sign-in page. The page's Dashboard labels are checked without the
+     * sign-in labels, so a second, Dashboard use would go unchecked.
+     */
+    for (const label of Object.keys(SIGN_IN_LABELS)) {
+      if (!isActionLabel(label)) {
+        continue;
+      }
+
+      expect({
         label: label,
-        flat: false,
-      });
+        bolded: englishPage(YOUR_ACCOUNT).split(`**${label}**`).length - 1,
+      }).toEqual({ label: label, bolded: 1 });
+    }
+
+    /*
+     * A user menu item may also be a flat label - "Sign Out" is the audit
+     * log's action too (#9212) - when both say the same in every language:
+     * it is one name, so the page cannot quote the wrong one.
+     */
+    for (const [label, key] of Object.entries(USER_MENU_LABELS)) {
+      if (!isActionLabel(label)) {
+        continue;
+      }
+
+      for (const language of LANGUAGES) {
+        expect({
+          label: label,
+          language: language,
+          flat: dashboardLocale(language)[label],
+        }).toEqual({
+          label: label,
+          language: language,
+          flat: userMenuLabel(language, key),
+        });
+      }
     }
 
     for (const [label, key] of Object.entries(USER_MENU_LABELS)) {
@@ -471,6 +637,25 @@ describe("the English pages", () => {
     expect(englishPage(entry.page).split("\n")[0]).toBe(`# ${entry.navTitle}`);
   });
 
+  it("bold only Dashboard labels, or paths of them, in the Quickstart's guided setup sections", () => {
+    for (const heading of QUICKSTART_GUIDED_SECTIONS) {
+      const section: string = sectionAt(
+        englishPage(QUICKSTART),
+        englishSectionIndex(QUICKSTART, heading),
+      );
+
+      for (const span of matchesOf(section, BOLD_SPAN)) {
+        expect({
+          heading,
+          span,
+          drawn: span.split(PATH_SEPARATOR).every((segment: string) => {
+            return isActionLabel(segment.trim());
+          }),
+        }).toEqual({ heading, span, drawn: true });
+      }
+    }
+  });
+
   it.each(PAGES)(
     "$page ends on a Next steps section of cards",
     (entry: TranslatedPage) => {
@@ -502,13 +687,17 @@ describe("the English pages", () => {
     },
   );
 
+  /*
+   * Since #6822 the page chooses a path first, and folds the full index:
+   * each sidebar section is a `:::details` named as the sidebar names it,
+   * its cards inside (GettingStartedPage.ts).
+   */
   it("Getting Started explores the docs section by section, in sidebar order, after Get Started", () => {
-    const scanned: ScannedPage = scanMarkdown(englishPage(GETTING_STARTED));
-    const explore: Array<string> = subheadingsOf(
-      scanned,
+    const explore: Array<string> = exploreSections(
+      englishPage(GETTING_STARTED),
       englishSectionIndex(GETTING_STARTED, "Explore the docs"),
-    ).map((heading: DocsHeading): string => {
-      return heading.text;
+    ).map((section: { title: string }): string => {
+      return section.title;
     });
 
     expect(explore).toEqual(
@@ -520,41 +709,38 @@ describe("the English pages", () => {
 
   it("Getting Started's cards under each section open only that section's pages", () => {
     const markdown: string = englishPage(GETTING_STARTED);
-    const lines: Array<string> = markdown.split("\n");
-    let section: string | null = null;
     let checked: number = 0;
 
-    for (const line of lines) {
-      if (line.startsWith("## ")) {
-        section = null;
+    for (const section of DocsNavSections.filter((title: string) => {
+      return title !== "Get Started";
+    })) {
+      for (const line of exploreCardLines(
+        markdown,
+        englishSectionIndex(GETTING_STARTED, "Explore the docs"),
+        section,
+      )) {
+        if (!CARD_LINE.test(line)) {
+          continue;
+        }
+
+        const page: string = (cardTargets([line])[0] as string).replace(
+          /^\/docs\//,
+          "",
+        );
+        const group: NavGroup | undefined = DocsNav.find(
+          (candidate: NavGroup): boolean => {
+            return candidate.links.some((link: NavLink): boolean => {
+              return link.url === `/docs/${page}`;
+            });
+          },
+        );
+
+        expect({ line: line, section: group?.section }).toEqual({
+          line: line,
+          section: section,
+        });
+        checked++;
       }
-
-      if (line.startsWith("### ") && DocsNavSections.includes(line.slice(4))) {
-        section = line.slice(4);
-        continue;
-      }
-
-      if (!section || !CARD_LINE.test(line)) {
-        continue;
-      }
-
-      const page: string = (cardTargets([line])[0] as string).replace(
-        /^\/docs\//,
-        "",
-      );
-      const group: NavGroup | undefined = DocsNav.find(
-        (candidate: NavGroup): boolean => {
-          return candidate.links.some((link: NavLink): boolean => {
-            return link.url === `/docs/${page}`;
-          });
-        },
-      );
-
-      expect({ line: line, section: group?.section }).toEqual({
-        line: line,
-        section: section,
-      });
-      checked++;
     }
 
     expect(checked).toBeGreaterThan(20);
@@ -632,9 +818,16 @@ describe.each(LANGUAGES)("%s", (language: string) => {
     it("names every Dashboard label the English page names, as this language's Dashboard draws it", () => {
       const translated: string = readPage(language, entry.page);
       const proseWords: Array<string> = PROSE[entry.page] || [];
+      // The sign-in page's labels, checked as it draws them (Your Account).
+      const signInWords: Array<string> =
+        entry.page === YOUR_ACCOUNT ? Object.keys(SIGN_IN_LABELS) : [];
       const missing: Array<string> = boldLabels(english)
         .filter((label: string): boolean => {
-          return isActionLabel(label) && !proseWords.includes(label);
+          return (
+            isActionLabel(label) &&
+            !proseWords.includes(label) &&
+            !signInWords.includes(label)
+          );
         })
         .filter((label: string): boolean => {
           return !translated.includes(
@@ -652,11 +845,12 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = menuPaths(english)
         .map((segments: Array<string>): string => {
-          return segments
-            .map((segment: string): string => {
+          return pathWithArrows(
+            segments.map((segment: string): string => {
               return drawnActionLabel(language, segment);
-            })
-            .join(PATH_SEPARATOR);
+            }),
+            language,
+          );
         })
         .filter((localized: string): boolean => {
           return !translated.includes(`**${localized}**`);
@@ -668,14 +862,11 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
   describe("Getting Started", () => {
     it("explores the docs under this language's sidebar section titles, in order", () => {
-      const scanned: ScannedPage = scanMarkdown(
+      const explore: Array<string> = exploreSections(
         readPage(language, GETTING_STARTED),
-      );
-      const explore: Array<string> = subheadingsOf(
-        scanned,
         englishSectionIndex(GETTING_STARTED, "Explore the docs"),
-      ).map((heading: DocsHeading): string => {
-        return heading.text;
+      ).map((section: { title: string }): string => {
+        return section.title;
       });
 
       expect(explore).toEqual(
@@ -765,6 +956,52 @@ describe.each(LANGUAGES)("%s", (language: string) => {
           english: english,
           drawn: drawn,
           ok: translated.includes(`**${drawn}**`),
+        });
+      }
+    });
+  });
+
+  describe("Quickstart", () => {
+    const translated: string = readPage(language, QUICKSTART);
+
+    it("lays every line beside the English one", () => {
+      expect(lineShape(translated)).toEqual(lineShape(englishPage(QUICKSTART)));
+    });
+
+    it("walks the three guided setups line for line, each Dashboard label as this language's Dashboard draws it", () => {
+      for (const heading of QUICKSTART_GUIDED_SECTIONS) {
+        const index: number = englishSectionIndex(QUICKSTART, heading);
+        const englishLines: Array<string> = sectionAt(
+          englishPage(QUICKSTART),
+          index,
+        ).split("\n");
+        const translatedLines: Array<string> = sectionAt(
+          translated,
+          index,
+        ).split("\n");
+
+        expect({ heading, lines: translatedLines.length }).toEqual({
+          heading,
+          lines: englishLines.length,
+        });
+        expect({
+          heading,
+          facts: quickstartLineFacts(
+            language,
+            translatedLines,
+            (span: string): string => {
+              return span;
+            },
+          ),
+        }).toEqual({
+          heading,
+          facts: quickstartLineFacts(
+            language,
+            englishLines,
+            (span: string): string => {
+              return drawnSpan(language, span);
+            },
+          ),
         });
       }
     });
@@ -871,6 +1108,100 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       );
     });
 
+    /*
+     * Help's row and the dialog it opens are titled keyboardShortcuts.title.
+     * Until #7235, eleven languages drew it in English and their pages
+     * quoted the English; a page that quotes it once in its own words and
+     * once in English would still pass the check of every label above.
+     */
+    it("quotes Help's Keyboard shortcuts row wherever the English page does, as this language's Help and dialog title it", () => {
+      const quoted: number =
+        englishPage(HOME).split("**Keyboard shortcuts**").length - 1;
+      const title: string = drawnNavbarText(
+        language,
+        ["keyboardShortcuts", "title"],
+        "Keyboard shortcuts",
+      );
+
+      // The Help paragraph, and the shortcuts section's own line.
+      expect(quoted).toBe(2);
+      expect({
+        language: language,
+        quoted: translated.split(`**${title}**`).length - 1,
+      }).toEqual({ language: language, quoted: quoted });
+    });
+
+    /*
+     * The section that row leads to is named as the row and the dialog are:
+     * a reader who chose "鍵盤快速鍵" in Help finds a section of that name, not
+     * "鍵盤快捷鍵" (Traditional Chinese, until the UI review of #7235).
+     */
+    it("names its Keyboard shortcuts section as this language's dialog is titled", () => {
+      const headingLine: string = sectionAt(
+        translated,
+        englishSectionIndex(HOME, "Keyboard shortcuts"),
+      ).split("\n")[0] as string;
+
+      expect(headingLine.startsWith("## ")).toBe(true);
+
+      const heading: string = headingLine.slice("## ".length).trim();
+
+      expect({ language: language, heading: heading }).toEqual({
+        language: language,
+        heading: drawnNavbarText(
+          language,
+          ["keyboardShortcuts", "title"],
+          "Keyboard shortcuts",
+        ),
+      });
+    });
+
+    it("names the page each welcome checklist step opens, in the English order, as this language's Dashboard draws it", () => {
+      const englishRows: Array<string> = welcomeChecklistRows(
+        englishPage(HOME),
+      );
+      const translatedRows: Array<string> = welcomeChecklistRows(translated);
+
+      // Seven steps, four of them opening a guided setup (IntroductionDocsFacts).
+      expect(englishRows).toHaveLength(7);
+      expect(translatedRows).toHaveLength(englishRows.length);
+
+      englishRows.forEach((englishRow: string, index: number): void => {
+        const [englishStep, , englishOpens] = rowCells(englishRow);
+        const [translatedStep, , translatedOpens] = rowCells(
+          translatedRows[index] as string,
+        );
+
+        expect({
+          row: index,
+          step: boldSpans(translatedStep as string),
+          opens: boldSpans(translatedOpens as string),
+        }).toEqual({
+          row: index,
+          step: drawnLabels(language, boldSpans(englishStep as string)),
+          opens: drawnLabels(language, boldSpans(englishOpens as string)),
+        });
+      });
+    });
+
+    it("names the guided setup the headline's Create your first monitor opens, as this language's Dashboard draws it", () => {
+      const button: string = "Create your first monitor";
+      const englishLine: string = headlineLineWith(englishPage(HOME), button);
+      const translatedLine: string = headlineLineWith(
+        translated,
+        drawnActionLabel(language, button),
+      );
+
+      // The button, then the setup's title (IntroductionDocsFacts).
+      expect(boldSpans(englishLine)).toEqual([
+        button,
+        "Know when my website or API is down",
+      ]);
+      expect(boldSpans(translatedLine)).toEqual(
+        drawnLabels(language, boldSpans(englishLine)),
+      );
+    });
+
     it("names its Search examples as this language's dashboard draws them, and keeps the English words Search knows", () => {
       const search: string = sectionAt(
         translated,
@@ -922,30 +1253,78 @@ describe("the helpers, on these pages' shapes", () => {
     expect(boldLabels(markdown)).toEqual(["Enable AI"]);
   });
 
-  it("read the sub-sections of one section only", () => {
-    const scanned: ScannedPage = scanMarkdown(
-      [
-        "# Page",
-        "## First",
-        "### A",
-        "### B",
-        "## Second",
-        "### C",
-        "## Third",
-      ].join("\n"),
-    );
+  it("read what a Quickstart line names: every bold span, code, screenshots and the pages it links", () => {
+    const line: string =
+      "![Alt](screen:paging-reach-you) Click **Continue**, type `get paged`, **Continue** again, and follow [Paging](/docs/guides/paging#install-the-app).";
 
     expect(
-      subheadingsOf(scanned, 0).map((heading: DocsHeading): string => {
-        return heading.text;
+      quickstartLineFacts("de", [line, ""], (span: string): string => {
+        return drawnSpan("de", span);
       }),
-    ).toEqual(["A", "B"]);
-    expect(
-      subheadingsOf(scanned, 1).map((heading: DocsHeading): string => {
-        return heading.text;
-      }),
-    ).toEqual(["C"]);
-    expect(subheadingsOf(scanned, 2)).toEqual([]);
+    ).toEqual([
+      {
+        line: 0,
+        bold: ["Weiter", "Weiter"],
+        code: ["get paged"],
+        screens: ["screen:paging-reach-you"],
+        links: ["guides/paging"],
+      },
+      { line: 1, bold: [], code: [], screens: [], links: [] },
+    ]);
+  });
+
+  it("draw a menu path step by step, its arrows turned where the language reads from the right", () => {
+    const path: string =
+      "Project Settings → Notifications → Notification Channels";
+
+    expect(drawnSpan("de", path)).toBe(
+      "Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle",
+    );
+    expect(drawnSpan("fa", path)).toBe(
+      pathWithArrows(
+        [
+          drawnActionLabel("fa", "Project Settings"),
+          drawnActionLabel("fa", "Notifications"),
+          drawnActionLabel("fa", "Notification Channels"),
+        ],
+        "fa",
+      ),
+    );
+    expect(drawnSpan("fa", path)).toContain("←");
+  });
+
+  it("read the folded sections of one section only, each with its cards", () => {
+    const markdown: string = [
+      "# Page",
+      "## First",
+      ":::details A",
+      ":::cards",
+      "- [One](/docs/monitor/create-monitor): One.",
+      ":::",
+      ":::",
+      ":::details B",
+      ":::cards",
+      "- [Two](/docs/incidents/index): Two.",
+      "- [Three](/docs/alerts/index): Three.",
+      ":::",
+      ":::",
+      "## Second",
+      ":::details C",
+      "Only words.",
+      ":::",
+      "## Third",
+    ].join("\n");
+
+    expect(exploreSections(markdown, 0)).toEqual([
+      { title: "A", targets: ["/docs/monitor/create-monitor"] },
+      { title: "B", targets: ["/docs/incidents/index", "/docs/alerts/index"] },
+    ]);
+    expect(exploreSections(markdown, 1)).toEqual([{ title: "C", targets: [] }]);
+    expect(exploreSections(markdown, 2)).toEqual([]);
+    expect(exploreCardLines(markdown, 0, "B")).toEqual([
+      "- [Two](/docs/incidents/index): Two.",
+      "- [Three](/docs/alerts/index): Three.",
+    ]);
   });
 
   it("find the nav groups a page reaches, from its links", () => {

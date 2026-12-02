@@ -34,11 +34,16 @@ import {
 } from "../SecurityConnections/SecurityConnectionsCopy";
 import { getSecurityEventEntities } from "../SecurityConnections/SecurityConnectionsModel";
 import { SecurityEntity } from "Common/Types/SecurityCase/SecurityEntity";
+import { SecurityLogOwner } from "Common/Types/SecurityCase/SecurityConnection";
 import {
   SecurityLogResource,
-  readSecurityLogResource,
+  readSecurityEventLogOwners,
+  readSecurityEventLogResources,
 } from "Common/Utils/SecurityCase/SecurityConnectionMatch";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  translatableTerm,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import SecurityEventWhatHappenedNext from "./SecurityEventWhatHappenedNext";
 import SecurityEventSourceSection from "./SecurityEventSourceSection";
@@ -46,6 +51,13 @@ import useSecurityEventRequestStory, {
   SecurityEventRequestStory,
 } from "./useSecurityEventRequestStory";
 import { DETAILS_TITLE } from "./SecurityEventRequestCopy";
+import {
+  FILTER_BY_HIDDEN_ADDRESS,
+  FILTER_BY_HIDDEN_TARGET_ADDRESS,
+} from "./HiddenClientAddressCopy";
+import { FILTER_BY_HIDDEN_USER } from "./HiddenUserCopy";
+import { readFieldValue } from "./HiddenClientAddressText";
+import { ScrubbedAddressRole } from "Common/Utils/SecurityEvent/ScrubbedAddress";
 
 export const SECURITY_EVENT_DETAIL_PANEL_TEST_ID: string =
   "security-event-detail-panel";
@@ -131,9 +143,15 @@ const AttributeColumnButton: FunctionComponent<{
   isShown: boolean;
   onClick: () => void;
 }): ReactElement => {
+  const translator: Translator = useTranslator();
+  // The key as the source wrote it, in a sentence in the reader's language.
   const label: string = props.isShown
-    ? `Stop showing ${props.attributeKey} on event rows`
-    : `Show ${props.attributeKey} on event rows`;
+    ? translator.translateTemplate("Stop showing {{key}} on event rows", {
+        key: props.attributeKey,
+      })
+    : translator.translateTemplate("Show {{key}} on event rows", {
+        key: props.attributeKey,
+      });
 
   return (
     <button
@@ -166,6 +184,9 @@ const FieldRow: FunctionComponent<{
   filterLabel?: string | undefined;
   actions?: ReactElement | undefined;
 }): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  // The label is shown as given: a caller translates a field's name, never a source key.
   return (
     <div className="group grid grid-cols-3 gap-3 px-3 py-2 text-sm">
       <dt className="break-words font-medium text-gray-500">{props.label}</dt>
@@ -175,7 +196,12 @@ const FieldRow: FunctionComponent<{
         </span>
         {props.onFilter && (
           <FilterByButton
-            label={props.filterLabel || `Filter by ${props.label}`}
+            label={
+              props.filterLabel ||
+              translator.translateTemplate("Filter by {{field}}", {
+                field: props.label,
+              })
+            }
             onClick={props.onFilter}
           />
         )}
@@ -245,11 +271,23 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
     );
   }, [event]);
 
+  /*
+   * The record its log line was sent under, and the network device the line
+   * came from (issue #5769): a firewall's own event is connected to the
+   * firewall, with its open incidents and alerts.
+   */
   const logResources: Array<SecurityLogResource> = useMemo(() => {
-    const resource: SecurityLogResource | null =
-      readSecurityLogResource(attributes);
+    return readSecurityEventLogResources(attributes);
+  }, [attributes]);
 
-    return resource ? [resource] : [];
+  /*
+   * The cloud resource its stream stamped the line with, and the serverless
+   * function the line or span was of (#10033): an event read from an RDS
+   * database's streamed logs is connected to the database, one from a
+   * Lambda's logs to the function, whatever service the line was filed under.
+   */
+  const logOwners: Array<SecurityLogOwner> = useMemo(() => {
+    return readSecurityEventLogOwners(attributes);
   }, [attributes]);
 
   const observables: Array<string> = useMemo(() => {
@@ -308,16 +346,16 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
       <dl className="divide-y divide-gray-100 rounded-md border border-gray-200">
         {time && (
           <FieldRow
-            label="Time"
+            label={translator.translateText("Time") || "Time"}
             value={OneUptimeDate.getDateAsLocalFormattedString(time)}
           />
         )}
         <FieldRow
-          label="Severity"
+          label={translator.translateText("Severity") || "Severity"}
           value={
             <SecurityEventSeverityPill severityName={event.severityName} />
           }
-          filterLabel="Filter by Severity"
+          filterLabel={translator.translateText("Filter by Severity")}
           onFilter={
             props.onFilterBy && event.severityName
               ? () => {
@@ -330,13 +368,28 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
           return (
             <FieldRow
               key={field.label}
-              label={field.label}
-              value={field.value}
-              filterLabel={`Filter by ${field.label}`}
+              label={translator.translateText(field.label) || field.label}
+              value={readFieldValue(field, translator)}
+              filterLabel={
+                field.hiddenAddress
+                  ? translator.translateText(
+                      field.hiddenAddressRole === ScrubbedAddressRole.Target
+                        ? FILTER_BY_HIDDEN_TARGET_ADDRESS
+                        : FILTER_BY_HIDDEN_ADDRESS,
+                    )
+                  : field.isHiddenUser
+                    ? translator.translateText(FILTER_BY_HIDDEN_USER)
+                    : translator.translateTemplate("Filter by {{field}}", {
+                        field: translatableTerm(field.label),
+                      })
+              }
               onFilter={
                 props.onFilterBy && field.facetKey
                   ? () => {
-                      props.onFilterBy?.(field.facetKey!, field.value);
+                      props.onFilterBy?.(
+                        field.facetKey!,
+                        field.facetValue ?? field.value,
+                      );
                     }
                   : undefined
               }
@@ -347,11 +400,13 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
 
       <div>
         <h3 className="mb-2 text-sm font-semibold text-gray-900">
-          Observables
+          {translator.translateText("Observables")}
         </h3>
         {observables.length === 0 ? (
           <p className="text-sm text-gray-500">
-            No observables extracted from this event.
+            {translator.translateText(
+              "No observables extracted from this event.",
+            )}
           </p>
         ) : (
           <div className="flex flex-wrap gap-1.5">
@@ -361,7 +416,10 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
                   key={`${observable}-${index}`}
                   type="button"
                   data-testid={`security-event-panel-observable-chip-${index}`}
-                  title={`Correlate "${observable}"`}
+                  title={translator.translateTemplate(
+                    'Correlate "{{observable}}"',
+                    { observable },
+                  )}
                   className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:bg-indigo-100"
                   onClick={() => {
                     correlateObservable(observable);
@@ -381,7 +439,7 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
     <div className="p-4">
       {attributeKeys.length === 0 ? (
         <p className="text-sm text-gray-500">
-          No attributes recorded for this event.
+          {translator.translateText("No attributes recorded for this event.")}
         </p>
       ) : (
         <dl className="divide-y divide-gray-100 rounded-md border border-gray-200">
@@ -393,7 +451,10 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
                 key={key}
                 label={key}
                 value={value}
-                filterLabel={`Filter by ${key}`}
+                filterLabel={translator.translateTemplate(
+                  "Filter by {{field}}",
+                  { field: key },
+                )}
                 onFilter={
                   props.onFilterBy && value.length > 0
                     ? () => {
@@ -435,8 +496,8 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
           aria-pressed={isJsonWrapped}
           title={
             isJsonWrapped
-              ? "Stop wrapping long lines"
-              : "Wrap long lines to fit the panel"
+              ? translator.translateText("Stop wrapping long lines")
+              : translator.translateText("Wrap long lines to fit the panel")
           }
           className={`inline-flex items-center rounded-md border px-2 py-1 text-xs transition-colors ${
             isJsonWrapped
@@ -447,7 +508,7 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
             setIsJsonWrapped(!isJsonWrapped);
           }}
         >
-          Wrap lines
+          {translator.translateText("Wrap lines")}
         </button>
         <CopyTextButton
           textToBeCopied={jsonText}
@@ -477,12 +538,12 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
   const tabs: Array<TelemetryDetailPanelTab> = [
     {
       id: SECURITY_EVENT_DETAIL_OVERVIEW_TAB_ID,
-      label: "Overview",
+      label: translator.translateText("Overview") || "Overview",
       content: overview,
     },
     {
       id: SECURITY_EVENT_DETAIL_ATTRIBUTES_TAB_ID,
-      label: "Attributes",
+      label: translator.translateText("Attributes") || "Attributes",
       content: attributesTab,
       badge: attributeKeys.length,
     },
@@ -497,6 +558,7 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
                 entities: connectedEntities,
                 ...(time ? { time } : {}),
                 logResources,
+                logOwners,
               }}
               requestKey={`event:${event.eventUid || ""}:${
                 time ? time.toISOString() : ""
@@ -525,7 +587,12 @@ const SecurityEventDetailPanel: FunctionComponent<ComponentProps> = (
     <div data-testid={SECURITY_EVENT_DETAIL_PANEL_TEST_ID}>
       <TelemetryDetailPanel
         isOpen={true}
-        title={event.message || event.className || "Security Event"}
+        title={
+          event.message ||
+          event.className ||
+          translator.translateText("Security Event") ||
+          "Security Event"
+        }
         subtitle={
           time ? OneUptimeDate.getDateAsLocalFormattedString(time) : undefined
         }

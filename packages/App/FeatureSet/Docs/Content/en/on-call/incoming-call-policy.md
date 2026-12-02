@@ -38,21 +38,22 @@ flowchart TB
 :::steps
 ### Add your Twilio account
 
-Go to **Project Settings** > **Notifications** > **Notification Settings**, and open **More settings**. In the **Twilio Config** card, click **Create Twilio Config** and fill in the form:
+Go to **Project Settings** > **Notifications** > **Notification Channels**, and open **More settings**. In the **Twilio Config** card, click **Create Twilio Config** and fill in the form:
 
 - **Name** and **Description**: what the account is for, such as "Support hotline".
+- **Use This Account For**: **Calls and SMS**, or **Calls only** when the account's numbers cannot send SMS. Incoming calls work with either.
 - **Twilio Account SID**: from the Twilio Console. It starts with `AC`.
 - **Twilio Auth Token**: from the Twilio Console.
-- **Twilio Primary Phone Number**: a number of that account, for the SMS and calls it sends. Under **More fields**, optional: numbers for recipients in other countries, and numbers for SMS when the account's numbers can only make calls (see [Separate numbers for calls and SMS](/docs/self-hosted/twilio-integration#separate-numbers-for-calls-and-sms)).
-- **Set as Project Default**: on for the project's first Twilio config, so the SMS and calls to the project's members go through this account too. Turn it off if this account is only for incoming calls.
+- **Twilio Primary Phone Number**: a number of that account, for the calls it makes, and for its SMS when it sends them. Under **More fields**, optional: numbers for recipients in other countries, and numbers for SMS when the account's numbers can only make calls (see [Separate numbers for calls and SMS](/docs/self-hosted/twilio-integration#separate-numbers-for-calls-and-sms)).
+- **Set as Project Default**: on for the project's first Twilio config, so the calls to the project's members go through this account too, and their SMS when it is used for **Calls and SMS**. Turn it off if this account is only for incoming calls.
 
 ### Create the policy
 
-Go to **On-Call Duty** > **Incoming Call Policies** and click **Create Incoming Call Policy**. Give it a **Name**, such as "Support Hotline"; a **Description** and **Labels** are optional, under **More fields**. The new policy opens on its **Overview**.
+Go to **On-Call** > **Incoming Call Policies** and click **Create Incoming Call Policy**. Give it a **Name**, such as "Support Hotline"; a **Description** and **Labels** are optional, under **More fields**. The new policy opens on its **Overview**.
 
 ### Choose the Twilio account
 
-The policy's **Overview** shows a **Setup** card with three numbered steps. In the first one, click **Select**, pick the account under **Twilio Configuration** and click **Save**.
+The policy's **Overview** shows a **Setup** card with three numbered steps. In the first one, click **Select**, pick the account under **Twilio Configuration** and click **Save**. The list offers only the configurations used for **Calls and SMS** or **Calls only**. A policy whose configuration is later set to **SMS only** keeps it, and its card says what to change.
 
 ### Add a phone number
 
@@ -143,7 +144,7 @@ A number that already sends its calls somewhere says "Currently has a webhook co
 
 OneUptime sets the number's voice webhook to `https://<your host>/notification/incoming-call/voice`, built from `HOST` and `HTTP_PROTOCOL` on a self-hosted install. To move a policy to another Twilio account, release its numbers first: the account can change only while the policy has none.
 
-To release a number, click **Release** next to it and confirm with **Release Number**.
+To release a number, click **Release Number** next to it and confirm with **Release Number**.
 
 > [!CAUTION]
 > Releasing a number gives it back to Twilio, even a number you brought with **Use Existing Phone Number**, and you may not get it again. Deleting a policy, or the Twilio configuration it uses, releases its numbers too.
@@ -153,14 +154,14 @@ To release a number, click **Release** next to it and confirm with **Release Num
 A rule rings a person on the number they verified for incoming calls in this project, and skips anyone who has none. Each person adds their own:
 
 :::steps
-1. Open **User Settings** > **Incoming Call Policy** > **Incoming Phone Numbers**. **Incoming Call Policy** is a section of the side menu that starts folded.
+1. Open **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**. **Paging & Calls** is a section of the side menu that starts folded.
 2. In the **Phone Numbers for Incoming Call Routing** card, click **Add Phone Number for Incoming Call Routing** and enter the number with its country code, such as `+15551234567`.
-3. Enter the 6-digit code OneUptime sends to it by SMS under **Verification Code**, and click **Verify**. **Send a new code** sends another one.
+3. Enter the 6-digit code OneUptime sends to it by SMS, in the language you read OneUptime in, under **Verification Code**, and click **Verify**. **Send a new code** sends another one.
 :::
 
 Each person can have one verified number per project. To change it, delete the old number first. These numbers are separate from the phone numbers under **Notification Methods**, which on-call pages use. See [Notification Methods](/docs/notifications/notification-methods).
 
-Incoming call numbers are verified by SMS, so **SMS** has to be on for the project first. A project owner, a **Billing Admin** or someone with **Manage Billing** turns it on in the **Notification Channels** card on **Project Settings > Notifications > Notification Settings**.
+Incoming call numbers are verified by SMS, so **SMS** has to be on for the project first. A Project Owner, a **Billing Admin** or someone with **Manage Billing** turns it on in the **Notification Channels** card on **Project Settings > Notifications > Notification Channels**.
 
 ## Voice messages and policy settings
 
@@ -168,21 +169,28 @@ Open the policy and choose **Settings** under **Advanced** in its side menu. It 
 
 - **Answer Calls**: **Answer calls to this policy's numbers** saves as soon as you flip it. Off, callers hear that the line is not available and nobody is rung; its numbers, rules and call logs are kept. Turning it off asks first, with **Stop answering calls**. While it is off, the policy's **Overview** says so, with **Start answering calls** to turn it back on.
 - **Repeat Policy**: what happens when nobody answers after the last rule. **Edit** asks **If nobody answers after the last rule**: **End the call**, or **Ring again from the first rule** and **How many more times?**.
-- **Voice Messages**: what callers hear. **Edit Messages** changes them.
+- **Voice Messages**: what callers hear, and the language they are written in. **Edit Messages** changes them.
 
 | Setting | What it does | For a new policy |
 | --- | --- | --- |
 | **Greeting Message** | Read out when someone calls, before anyone is rung. | "Please wait while we connect you to the on-call engineer." |
 | **No Answer Message** | Read out when every rule rang and nobody answered, before the call ends. | "No one is available. Please try again later." |
 | **No One Available Message** | Read out when nobody can be rung, such as when nobody is on call. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Language** | The language the messages are written in, which callers hear them in. Under **More fields** in **Edit Messages**. | English |
 | **Answer calls to this policy's numbers** | Off, every caller hears "Sorry, this service is currently disabled." and the call ends. | On |
 | **If nobody answers after the last rule** | **End the call**, or **Ring again from the first rule**. | **End the call** |
 
-Twilio reads the messages out with a text-to-speech voice, so write them as you want them to sound. A message left empty is read out in OneUptime's own words, which the card shows in its place.
+Twilio reads the messages out with a text-to-speech voice, so write them as you want them to sound. A message left empty is read out in OneUptime's own words, which the card shows in its place. Those words, and a message you have not changed since the policy was created, are marked **Default**.
+
+### Messages in your language
+
+Write the messages in your team's language and choose it under **Language**: callers hear them in a voice of that language, a woman's if the policy's Twilio config speaks with a woman's voice and a man's if it speaks with a man's. OneUptime's own words in the call are said in it too: a message left empty, "Connecting you to the next available engineer." before the next person is rung, and the line of a policy that does not answer calls. Under the language, the card names the voice that speaks it, such as **Spoken by Vicki · Amazon Polly.**
+
+A Twilio config that keeps its account's default voice speaks English only, so its calls are in English whatever the language, and the card says so. Choose a voice for it in **Call Voice**: see [The voice calls speak with](/docs/self-hosted/twilio-integration#the-voice-calls-speak-with). Every language a call can be spoken in is offered; Persian is not, because no voice speaks it. A policy whose language is English, which every policy is until you choose another, sounds as it always has.
 
 ## Call logs
 
-Every call is listed on the policy's **Call Logs** page, under **Logs** in its side menu: the **Caller**, the **Number Called**, its **Status**, who answered it (**Answered By**), the **Duration**, and when it **Started At**. Click **View Timeline** on a call to see its **Call Timeline**: every person who was rung, on which number, and how each attempt ended.
+Every call is listed on the policy's **Call Logs** page, under **Basic** in its side menu: the **Caller**, the **Number Called**, its **Status**, who answered it (**Answered By**), the **Duration**, and when it **Started At**. Click **View Timeline** on a call to see its **Call Timeline**: every person who was rung, on which number, and how each attempt ended.
 
 | Status | What happened |
 | --- | --- |
@@ -198,7 +206,7 @@ A call is missed when it ends without reaching anyone: its status is **No Answer
 
 ### Who is notified
 
-When a call is missed, OneUptime notifies the policy's owners: the users and the members of the teams added on the policy's **Owners** page. If the policy has no owners, the project owners are notified instead.
+When a call is missed, OneUptime notifies the policy's owners: the users and the members of the teams added on the policy's **Owners** page. If the policy has no owners, the Project Owners are notified instead.
 
 The notification says who called, which number they dialled, why nobody answered, and who was rung and how each attempt ended. It links to the call in the call log.
 
@@ -228,7 +236,7 @@ A policy's phone numbers follow the same roles as the policy itself:
 - **Looking numbers up** - searching Twilio for a number to reserve, or listing the numbers your Twilio account already has - needs permission to read incoming call policies and to read call and SMS configs, because it reads your Twilio account through one. **Project Owner**, **Project Admin**, **Project Member**, **Viewer**, **Settings Admin**, **Settings Member** and **Settings Viewer** have both. In a custom role, that is **Read Incoming Call Policy** and **Read Call and SMS**.
 - **Reserving a number, using an existing one, and releasing one** need permission to edit incoming call policies: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin** and **Settings Member**, or **Edit Incoming Call Policy** in a custom role. They change the numbers of a policy you may edit: with a role limited to some labels, the policies carrying those labels.
 
-A team's block with no labels on one of these permissions takes it away. For anyone else, **Add Phone Number** and **Release** stay on the page, locked, and their tooltip says what they take. The API refuses their request with a sentence saying what it takes: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." or "Adding or releasing a phone number needs permission to edit incoming call policies." Reserving a number charges your own Twilio account, not your OneUptime balance, so it needs no billing permission.
+A team's block with no labels on one of these permissions takes it away. For anyone else, **Add Phone Number** and **Release Number** stay on the page, locked, and their tooltip says what they take. The API refuses their request with a sentence saying what it takes: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." or "Adding or releasing a phone number needs permission to edit incoming call policies." Reserving a number charges your own Twilio account, not your OneUptime balance, so it needs no billing permission.
 
 ## Creating policies with the API or Terraform
 
@@ -240,6 +248,8 @@ A team's block with no labels on one of these permissions takes it away. For any
 | Call logs, read only | `/api/incoming-call-log` |
 
 A rule created through the API without `escalateAfterSeconds` rings for 20 seconds, and so does one Terraform creates without `escalate_after_seconds`.
+
+A policy's messages are its `greetingMessage`, `noAnswerMessage` and `noOneAvailableMessage`, and their language is its `greetingLanguage`: `de`, `ja`, `zh-TW` or another language a call can be spoken in, or empty for English. A language no call can be spoken in is refused.
 
 ### Escalation rule settings
 
@@ -259,7 +269,7 @@ A rule created through the API without `escalateAfterSeconds` rings for 20 secon
 :::
 
 :::details The call is answered, but nobody is rung
-The call log says **Failed**. Check that the policy's **Answer Calls** is on, under **Settings**, that each rule's on-call schedule has somebody on call right now, and that the people the rules ring have a verified number under **User Settings** > **Incoming Call Policy** > **Incoming Phone Numbers**, in this project. Rules ring members of the project only.
+The call log says **Failed**. Check that the policy's **Answer Calls** is on, under **Settings**, that each rule's on-call schedule has somebody on call right now, and that the people the rules ring have a verified number under **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**, in this project. Rules ring members of the project only.
 :::
 
 :::details Calls end up in voicemail
@@ -275,7 +285,7 @@ The account can change only while the policy has no phone numbers: the page says
 :::
 
 :::details The code for an engineer's number does not arrive
-SMS must be on for the project. On OneUptime Cloud, a project without its own default Twilio config pays for the SMS from its balance, which must be above 1 USD. Codes can take a minute to arrive; click **Send a new code** to send another, and **Project Settings** > **Notifications** > **Notification Logs** shows what happened to it.
+SMS must be on for the project. On OneUptime Cloud, a project without its own default Twilio config pays for the SMS from its balance, which must be above 1 USD. Codes can take a minute to arrive; click **Send a new code** to send another, and **Project Settings** > **Notifications** > **Notification Logs** shows what happened to it. Whoever may read those logs gets **Open Notification Logs** in the dialog, which opens their SMS tab.
 :::
 
 ## Next steps

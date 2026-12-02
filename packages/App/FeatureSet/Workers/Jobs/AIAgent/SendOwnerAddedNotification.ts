@@ -1,5 +1,7 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import Select from "Common/Server/Types/Database/Select";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import Dictionary from "Common/Types/Dictionary";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
@@ -11,170 +13,121 @@ import PushNotificationMessage from "Common/Types/PushNotification/PushNotificat
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import AIAgentOwnerTeamService from "Common/Server/Services/AIAgentOwnerTeamService";
 import AIAgentOwnerUserService from "Common/Server/Services/AIAgentOwnerUserService";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import { createWhatsAppMessageFromTemplate } from "Common/Server/Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "Common/Types/WhatsApp/WhatsAppMessage";
-import AIAgentOwnerTeam from "Common/Models/DatabaseModels/AIAgentOwnerTeam";
-import AIAgentOwnerUser from "Common/Models/DatabaseModels/AIAgentOwnerUser";
-import User from "Common/Models/DatabaseModels/User";
 import AIAgent from "Common/Models/DatabaseModels/AIAgent";
 import AIAgentService from "Common/Server/Services/AIAgentService";
+import OwnerNotificationDeliveries, {
+  OwnerNotificationDelivery,
+} from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
+import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
+import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+
+// What the aiAgent the owners were added to is read with.
+const AI_AGENT_SELECT: Select<AIAgent> = {
+  _id: true,
+  name: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+};
 
 RunCron(
   "AIAgentOwner:SendOwnerAddedEmail",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
-    const aiAgentOwnerTeams: Array<AIAgentOwnerTeam> =
-      await AIAgentOwnerTeamService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          aiAgentId: true,
-          teamId: true,
-        },
-      });
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    /*
+     * The owners a run that stopped part way left untold - a worker killed
+     * between the take and the last owner (#8509) - told first, exactly
+     * them, from the AI agent as it is now (OwnerNotificationDeliveries).
+     */
+    await OwnerNotificationDeliveries.resume({
+      kinds: [OwnerNotificationKind.AIAgentOwnerAdded],
+      notify: async (delivery: OwnerNotificationDelivery): Promise<void> => {
+        const aiAgent: AIAgent | null = await readAIAgent(
+          delivery.notification.resourceId,
+        );
 
-    const aiAgentOwnersMap: Dictionary<Array<User>> = {};
+        if (!aiAgent) {
+          await delivery.giveUp("the AI agent is gone");
+          return;
+        }
 
-    for (const aiAgentOwnerTeam of aiAgentOwnerTeams) {
-      const aiAgentId: ObjectID = aiAgentOwnerTeam.aiAgentId!;
-      const teamId: ObjectID = aiAgentOwnerTeam.teamId!;
-
-      const users: Array<User> = await TeamMemberService.getUsersInTeams([
-        teamId,
-      ]);
-
-      if (aiAgentOwnersMap[aiAgentId.toString()] === undefined) {
-        aiAgentOwnersMap[aiAgentId.toString()] = [];
-      }
-
-      for (const user of users) {
-        (aiAgentOwnersMap[aiAgentId.toString()] as Array<User>).push(user);
-      }
-
-      // mark this as notified.
-      await AIAgentOwnerTeamService.updateOneById({
-        id: aiAgentOwnerTeam.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    const aiAgentOwnerUsers: Array<AIAgentOwnerUser> =
-      await AIAgentOwnerUserService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          aiAgentId: true,
-          userId: true,
-          user: {
-            email: true,
-            name: true,
-          },
-        },
-      });
-
-    for (const aiAgentOwnerUser of aiAgentOwnerUsers) {
-      const aiAgentId: ObjectID = aiAgentOwnerUser.aiAgentId!;
-      const user: User = aiAgentOwnerUser.user!;
-
-      if (aiAgentOwnersMap[aiAgentId.toString()] === undefined) {
-        aiAgentOwnersMap[aiAgentId.toString()] = [];
-      }
-
-      (aiAgentOwnersMap[aiAgentId.toString()] as Array<User>).push(user);
-
-      // mark this as notified.
-      await AIAgentOwnerUserService.updateOneById({
-        id: aiAgentOwnerUser.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    // send email to all of these users.
-
-    for (const aiAgentId in aiAgentOwnersMap) {
-      if (!aiAgentOwnersMap[aiAgentId]) {
-        continue;
-      }
-
-      if ((aiAgentOwnersMap[aiAgentId] as Array<User>).length === 0) {
-        continue;
-      }
-
-      const ownerUsers: Array<User> = aiAgentOwnersMap[
-        aiAgentId
-      ] as Array<User>;
-
-      // get AI agent details
-      const aiAgent: AIAgent | null = await AIAgentService.findOneById({
-        id: new ObjectID(aiAgentId),
-        props: {
-          isRoot: true,
-        },
-
-        select: {
-          _id: true,
-          name: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-        },
-      });
-
-      if (!aiAgent) {
-        continue;
-      }
-
-      /*
-       * A team row expands to every member row, pending invitations included,
-       * and a pending invitee has no notification settings yet (the defaults
-       * are added on accept). Tell only the accepted members of the project -
-       * the same people findOwners reports as owners.
-       */
-      const users: Array<User> =
-        await TeamMemberService.filterUsersToProjectMembers({
-          projectId: aiAgent.projectId!,
-          users: ownerUsers,
+        await notifyOwnersAdded({
+          aiAgent: aiAgent,
+          deliveries: [delivery],
         });
+      },
+    });
 
-      if (users.length === 0) {
-        continue;
-      }
+    /*
+     * Every record's new owner rows, a page at a time, oldest first: its
+     * team rows and user rows told of together, each person once, each row
+     * taken by one run alone; the run stops between records at its deadline
+     * and the next carries on (OwnersAdded, issue #8862).
+     */
+    await tellOwnersAdded<AIAgent>({
+      jobName: "AIAgentOwner:SendOwnerAddedEmail",
+      kind: OwnerNotificationKind.AIAgentOwnerAdded,
+      recordIdColumn: "aiAgentId",
+      teamService: AIAgentOwnerTeamService,
+      userService: AIAgentOwnerUserService,
+      recordService: AIAgentService,
+      recordSelect: AI_AGENT_SELECT,
+      deadline: deadline,
+      tell: async (
+        record: AIAgent,
+        deliveries: Array<OwnerNotificationDelivery>,
+      ): Promise<void> => {
+        await notifyOwnersAdded({
+          aiAgent: record,
+          deliveries: deliveries,
+        });
+      },
+    });
+  },
+);
 
-      const vars: Dictionary<string> = {
-        aiAgentName: aiAgent.name!,
-        aiAgentDescription: aiAgent.description || "No description provided",
-        projectName: aiAgent.project!.name!,
-        viewAIAgentLink: (
-          await AIAgentService.getLinkInDashboard(aiAgent.projectId!)
-        ).toString(),
-      };
+async function readAIAgent(aiAgentId: ObjectID): Promise<AIAgent | null> {
+  return await AIAgentService.findOneById({
+    id: aiAgentId,
+    props: {
+      isRoot: true,
+    },
+    select: AI_AGENT_SELECT,
+  });
+}
 
-      for (const user of users) {
+/*
+ * Tells each delivery's owners that they were added as owners of the
+ * AI agent, each once (OwnerNotificationDelivery.tell).
+ */
+async function notifyOwnersAdded(data: {
+  aiAgent: AIAgent;
+  deliveries: Array<OwnerNotificationDelivery>;
+}): Promise<void> {
+  const aiAgent: AIAgent = data.aiAgent;
+
+  if (ownersToTell(data.deliveries).length === 0) {
+    return;
+  }
+
+  const vars: Dictionary<string> = {
+    aiAgentName: aiAgent.name!,
+    aiAgentDescription: aiAgent.description || "No description provided",
+    projectName: aiAgent.project!.name!,
+    viewAIAgentLink: (
+      await AIAgentService.getLinkInDashboard(aiAgent.projectId!)
+    ).toString(),
+  };
+
+  for (const delivery of data.deliveries) {
+    for (const user of delivery.owners) {
+      await delivery.tell(user, async (): Promise<void> => {
         const emailMessage: EmailEnvelope = {
           templateType: EmailTemplateType.AIAgentOwnerAdded,
           vars: vars,
@@ -229,7 +182,7 @@ RunCron(
           whatsAppMessage,
           eventType,
         });
-      }
+      });
     }
-  },
-);
+  }
+}

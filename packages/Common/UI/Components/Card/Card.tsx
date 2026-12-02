@@ -1,3 +1,9 @@
+import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
+import DefinedTerm from "../Glossary/LazyDefinedTerm";
+import readAsWritten from "../IsolatedText/ReadAsWritten";
+import { withProductText } from "../../Utils/ProductText";
+import useTranslator from "../../Utils/UseTranslator";
+import { Translator } from "../../Utils/TranslateTemplate";
 import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import ShortcutKey from "../ShortcutKey/ShortcutKey";
 import { CardGridCellContext, useIsCardGridCell } from "./CardGridCell";
@@ -8,8 +14,8 @@ import {
 } from "./CardMenuExtras";
 import {
   useCardPlaceFromTitle,
+  useIsCardFormSection,
   useIsCardSection,
-  useIsCardSectionOnPhones,
 } from "./CardSurface";
 import IconProp from "../../../Types/Icon/IconProp";
 import {
@@ -93,6 +99,15 @@ export interface CardButtonSchema {
 export type CardHeaderLayout = "default" | "stacked" | "toolbar";
 
 /*
+ * How the card is framed:
+ * - "card" (default): a bordered white card box with rounded corners and shadow.
+ * - "section": a lightweight hairline-divided section with no heavy outer box,
+ *   letting settings pages group related sections cleanly without stacking
+ *   heavy bordered cards.
+ */
+export type CardVariant = "card" | "section";
+
+/*
  * Every layout, for the tests that hold each of them to the rule above: a
  * Record, so a layout added to the type cannot be left out of the list.
  */
@@ -115,6 +130,7 @@ export interface ComponentProps {
   bodyClassName?: string | undefined;
   rightElement?: ReactElement | undefined;
   headerLayout?: CardHeaderLayout | undefined;
+  variant?: CardVariant | undefined;
   /*
    * The card is as tall as the box it is in, and its body takes the height
    * the header leaves - for cards that share a grid row, so the row ends on
@@ -149,6 +165,14 @@ export interface ComponentProps {
    * The title as written, in English, as `title` is.
    */
   titleText?: string | undefined;
+  /*
+   * The Glossary term the title names ("On-Call Policies", "Escalation
+   * Rules"): the title's words are drawn as a defined term
+   * (Glossary/DefinedTerm), and hovering, focusing or tapping them shows
+   * what the word means. For the card where a page first uses a word people
+   * trip on. A table's card takes it in its cardProps.
+   */
+  titleGlossaryTerm?: GlossaryTerm | undefined;
 }
 
 /*
@@ -247,16 +271,10 @@ export const CARD_HEADER_TOOLBAR_FILL_CLASS_NAME: string =
   "max-md:has-[[data-toolbar-fill]]:w-full [[data-actions-under-title=true]_&]:has-[[data-toolbar-fill]]:w-full";
 
 /*
- * Each action's own box. Button carries a left margin meant for a dialog's
- * footer (md:ml-3 on a normal button, ml-1 on an outline one), which made
- * the gaps between a card's buttons uneven - 18px between two normal
- * buttons, 10px before the ⋯. The row's gap spaces them, so that margin is
- * cleared on the action itself (a <button>, or the one element a button
- * sits in: a disabled button's tooltip span, the ⋯ menu's wrapper) and never
- * on the buttons inside a control, such as a picker or a dialog it opens.
+ * Each action's own box. The row's gap spaces them: a Button carries no
+ * margin of its own (BOXED_BUTTON_CLASS_NAME), and none is taken back here.
  */
-export const CARD_HEADER_ACTION_CLASS_NAME: string =
-  "flex items-center [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0";
+export const CARD_HEADER_ACTION_CLASS_NAME: string = "flex items-center";
 
 /*
  * The first line of the stacked and toolbar headers: the title and the
@@ -466,34 +484,35 @@ export const CARD_FRAME_CLASS_NAME: string =
  */
 export const CARD_SECTION_CLASS_NAME: string = "border-t border-gray-200";
 
+/*
+ * Standalone lightweight section variant (variant="section"): hairline top
+ * divider between sibling sections without a heavy outer card box or shadow.
+ */
+export const CARD_STANDALONE_SECTION_CLASS_NAME: string =
+  "border-t border-gray-200 first:border-t-0";
+
+export const CARD_STANDALONE_SECTION_PADDING_CLASS_NAME: string = "py-6";
+
 export const CARD_PADDING_CLASS_NAME: string = "py-6 px-5 md:px-6";
 
 // A card with no header of its own (isHeaderHidden): nothing above its body.
 export const CARD_HEADERLESS_PADDING_CLASS_NAME: string = "pb-6 px-5 md:px-6";
 
 /*
- * A card drawn in CardSectionsOnPhones: on a phone one section of the card
- * or dialog it is in, and from sm up the card above, class for class.
+ * A card drawn in CardFormSections: one section of the form it is in, at
+ * every width.
  *
- * On a phone it has no frame but a rule above it, no side padding (the card
- * or dialog around it pads it) and no gap under it: what holds the cards
- * spaces them (MonitorStep's space-y-6), so the rule sits 24px under what
- * is above it, and the card's title 24px under the rule. Its ground is
- * white at every width, as the card it is in is: a light colour given from
- * sm up only (sm:bg-white) would have no dark theme - Theme.css remaps
- * bg-white itself.
+ * It has no frame but a rule above it, as a section of CardSections has; no
+ * side padding, as the card or dialog around it pads it; and no gap under
+ * it: what holds the cards spaces them (MonitorStep's space-y-6), so the
+ * rule sits 24px under what is above it, and the card's title - or, with
+ * no header, its body - 24px under the rule. Its ground is the card's or
+ * the dialog's it is in.
  */
-export const CARD_SECTION_ON_PHONES_FRAME_CLASS_NAME: string =
-  "bg-white border-t border-gray-200 overflow-visible sm:border sm:rounded-xl sm:shadow-sm";
+export const CARD_FORM_SECTION_FRAME_CLASS_NAME: string =
+  "border-t border-gray-200";
 
-export const CARD_SECTION_ON_PHONES_PADDING_CLASS_NAME: string =
-  "pt-6 sm:pb-6 sm:px-5 md:px-6";
-
-export const CARD_SECTION_ON_PHONES_HEADERLESS_PADDING_CLASS_NAME: string =
-  "sm:pb-6 sm:px-5 md:px-6";
-
-// The gap a card leaves under itself (mb-5), from sm up only.
-export const CARD_SECTION_ON_PHONES_GAP_CLASS_NAME: string = "sm:mb-5";
+export const CARD_FORM_SECTION_PADDING_CLASS_NAME: string = "pt-6";
 
 /*
  * What fillHeight adds, exported so the tests read the same strings: the
@@ -557,26 +576,21 @@ export const CARD_TITLE_CLASS_NAME: string =
 export const CARD_SECTION_TITLE_CLASS_NAME: string =
   "text-base font-semibold leading-6 text-gray-900 text-balance break-words";
 
-/*
- * A section's title on a phone, a card's from sm up (CardSectionsOnPhones).
- * sm:text-lg brings its own line height (28px), which would win over
- * leading-6 from sm up: sm:leading-6 keeps the card's 24px.
- */
-export const CARD_SECTION_ON_PHONES_TITLE_CLASS_NAME: string = `${CARD_SECTION_TITLE_CLASS_NAME} sm:text-lg sm:leading-6`;
-
 const Card: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateValue } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const isSection: boolean = useIsCardSection();
+  const isSectionVariant: boolean = !isSection && props.variant === "section";
   const isGridCell: boolean = useIsCardGridCell();
   /*
-   * In CardSectionsOnPhones: a section of the card or dialog it is in on a
-   * phone, a card from sm up - unless it fills a box (fillHeight, a
-   * CardGrid cell), where it keeps the frame of the cards beside it.
+   * In CardFormSections: a section of the form it is drawn in - unless it
+   * fills a box (fillHeight, a CardGrid cell), where it keeps the frame of
+   * the cards beside it.
    */
-  const isSectionOnPhones: boolean =
-    useIsCardSectionOnPhones() && !(props.fillHeight ?? isGridCell);
+  const isFormSection: boolean =
+    useIsCardFormSection() && !(props.fillHeight ?? isGridCell);
   /*
    * The options what the card holds adds to its ⋯ (CardMenuExtras): a
    * table's Reset column widths. A section of a card is part of the card it
@@ -658,20 +672,42 @@ const Card: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const titleClassName: string =
+    isSection || isSectionVariant || isFormSection
+      ? CARD_SECTION_TITLE_CLASS_NAME
+      : CARD_TITLE_CLASS_NAME;
+
+  /*
+   * The heading names the card by the words inside it, and a defined term's
+   * definition is drawn on the page's body (DefinedTerm), never in it:
+   * drawn in it, the definition - a dialog named by its word - named the
+   * heading a second time while it showed ("Criteria Criteria", #7594).
+   * That holds for a word Card draws (titleGlossaryTerm) and for one an
+   * element title draws (a table's, beside its plan's badge). It has no id:
+   * every card's heading had the same one, repeated on any page with two
+   * cards, and nothing pointed at it.
+   */
   const titleElement: ReactElement | false | "" | undefined =
     translatedTitle && (
       <h2
         data-testid="card-details-heading"
-        id="card-details-heading"
+        /*
+         * A title in words is the product's own (Utils/ProductText); one
+         * that is an element may carry a record's name, and stays masked.
+         */
         className={
-          isSection
-            ? CARD_SECTION_TITLE_CLASS_NAME
-            : isSectionOnPhones
-              ? CARD_SECTION_ON_PHONES_TITLE_CLASS_NAME
-              : CARD_TITLE_CLASS_NAME
+          typeof translatedTitle === "string"
+            ? withProductText(titleClassName)
+            : titleClassName
         }
       >
-        {translatedTitle}
+        {props.titleGlossaryTerm && typeof translatedTitle === "string" ? (
+          <DefinedTerm term={props.titleGlossaryTerm}>
+            {translatedTitle}
+          </DefinedTerm>
+        ) : (
+          translatedTitle
+        )}
       </h2>
     );
 
@@ -843,9 +879,13 @@ const Card: FunctionComponent<ComponentProps> = (
     translatedDescription && (
       <DescriptionTag
         data-testid="card-description"
-        className={descriptionClassName}
+        className={
+          typeof translatedDescription === "string"
+            ? withProductText(descriptionClassName)
+            : descriptionClassName
+        }
       >
-        {translatedDescription}
+        {readAsWritten(translatedDescription, translator.language)}
       </DescriptionTag>
     );
 
@@ -962,7 +1002,8 @@ const Card: FunctionComponent<ComponentProps> = (
    * says otherwise. Without either every class below is exactly what it
    * was, so no other card changes.
    */
-  const fillsHeight: boolean = (props.fillHeight ?? isGridCell) && !isSection;
+  const fillsHeight: boolean =
+    (props.fillHeight ?? isGridCell) && !isSection && !isSectionVariant;
   /*
    * The card of a CardGrid cell also lines its body up with the cards
    * beside it (CARD_IN_ROW_CLASS_NAME); a card that fills a box of any
@@ -974,13 +1015,15 @@ const Card: FunctionComponent<ComponentProps> = (
     ? props.bodyClassName || ""
     : props.bodyClassName ||
       (isInRow ? CARD_IN_ROW_BODY_OFFSET_CLASS_NAME : "mt-4");
-  const paddingClassName: string = isHeaderHidden
-    ? isSectionOnPhones
-      ? CARD_SECTION_ON_PHONES_HEADERLESS_PADDING_CLASS_NAME
-      : CARD_HEADERLESS_PADDING_CLASS_NAME
-    : isSectionOnPhones
-      ? CARD_SECTION_ON_PHONES_PADDING_CLASS_NAME
-      : CARD_PADDING_CLASS_NAME;
+  const paddingClassName: string = isFormSection
+    ? CARD_FORM_SECTION_PADDING_CLASS_NAME
+    : isSectionVariant
+      ? isHeaderHidden
+        ? "pb-6"
+        : CARD_STANDALONE_SECTION_PADDING_CLASS_NAME
+      : isHeaderHidden
+        ? CARD_HEADERLESS_PADDING_CLASS_NAME
+        : CARD_PADDING_CLASS_NAME;
 
   const getFilledClassName: (
     own: string,
@@ -1030,14 +1073,19 @@ const Card: FunctionComponent<ComponentProps> = (
     </div>
   );
 
-  if (isSection) {
+  if (isSection || isSectionVariant) {
     return (
       <div
         id={placeId}
         style={getCardAnchorStyle(placeId, true)}
         data-testid="card"
         data-card-surface="section"
-        className={`${CARD_SECTION_CLASS_NAME} ${props.className || ""}`}
+        data-card-variant={isSectionVariant ? "section" : undefined}
+        className={`${
+          isSectionVariant
+            ? CARD_STANDALONE_SECTION_CLASS_NAME
+            : CARD_SECTION_CLASS_NAME
+        } ${props.className || ""}`}
       >
         {content}
       </div>
@@ -1059,9 +1107,9 @@ const Card: FunctionComponent<ComponentProps> = (
     ? [props.className, CARD_IN_ROW_CLASS_NAME].filter(Boolean).join(" ")
     : fillsHeight
       ? [props.className, CARD_FILL_HEIGHT_CLASS_NAME].filter(Boolean).join(" ")
-      : `${
-          isSectionOnPhones ? CARD_SECTION_ON_PHONES_GAP_CLASS_NAME : "mb-5"
-        } ${props.className || ""}`;
+      : isFormSection
+        ? props.className || ""
+        : `mb-5 ${props.className || ""}`;
 
   return (
     <React.Fragment>
@@ -1069,15 +1117,15 @@ const Card: FunctionComponent<ComponentProps> = (
         id={props.id}
         style={getCardAnchorStyle(props.id, false)}
         data-testid="card"
-        data-card-surface={isSectionOnPhones ? "section-on-phones" : undefined}
+        data-card-surface={isFormSection ? "form-section" : undefined}
         data-fill-height={fillsHeight ? "true" : undefined}
         data-in-row={isInRow ? "true" : undefined}
         className={frameBoxClassName}
       >
         <div
           className={getFilledClassName(
-            isSectionOnPhones
-              ? CARD_SECTION_ON_PHONES_FRAME_CLASS_NAME
+            isFormSection
+              ? CARD_FORM_SECTION_FRAME_CLASS_NAME
               : CARD_FRAME_CLASS_NAME,
             CARD_IN_ROW_FRAME_CLASS_NAME,
             CARD_FILL_HEIGHT_FRAME_CLASS_NAME,

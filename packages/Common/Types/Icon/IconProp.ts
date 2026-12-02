@@ -152,6 +152,7 @@ enum IconProp {
   Discord = "Discord",
   Mattermost = "Mattermost",
   Terraform = "Terraform",
+  Crossplane = "Crossplane",
   Brain = "Brain",
   FlowDiagram = "FlowDiagram",
   GitHub = "GitHub",
@@ -248,6 +249,8 @@ enum IconProp {
   MagnifyingGlassPlus = "MagnifyingGlassPlus",
   Map = "Map",
   MapPin = "MapPin",
+  // A drawing pin: something kept in reach, such as a product pinned to the nav bar.
+  Pin = "Pin",
   Megaphone = "Megaphone",
   Microphone = "Microphone",
   Moon = "Moon",
@@ -338,15 +341,23 @@ enum IconProp {
   UserIcon = "UserIcon",
   XCircle = "XCircle",
   Kubernetes = "Kubernetes",
+  // Android's mark: the OS of a host the Android agent reports.
+  Android = "Android",
   Docker = "Docker",
   DockerSwarm = "DockerSwarm",
   Podman = "Podman",
   Proxmox = "Proxmox",
   VMware = "VMware",
+  // XCP-ng: Xen Orchestra over a pool of hosts (vendor-neutral, no brand mark).
+  XcpNg = "XcpNg",
   IoT = "IoT",
   Ceph = "Ceph",
   StorageArray = "StorageArray",
   Gauge = "Gauge",
+  // An arrow going in through a door: signing in (the audit log's Sign In).
+  SignIn = "SignIn",
+  // An arrow coming out through a door: signing out.
+  SignOut = "SignOut",
 }
 
 export default IconProp;

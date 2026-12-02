@@ -428,7 +428,7 @@ describe("Declare Incident in the alert header", () => {
      */
     expect(countOf(dense(ALERT_OVERVIEW_PAGE), "secondaryActions=")).toBe(1);
     expect(dense(ALERT_OVERVIEW_PAGE)).toContain(
-      "secondaryActions={[...passOn.actions,...(joinVideoCallAction?[joinVideoCallAction]:[]),...getOpenInChatActions(channelLinks),]}",
+      "secondaryActions={[...passOn.actions,...heroPostUpdate.actions,...(joinVideoCallAction?[joinVideoCallAction]:[]),...getOpenInChatActions(channelLinks),]}",
     );
   });
 
@@ -629,10 +629,10 @@ describe("the create-incident page asking to acknowledge the alerts", () => {
     ).toBe(1);
     expect(countOf(code, "INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY")).toBe(2);
     expect(code).toContain(
-      "importIncidentFromAlerts,{AlertForIncidentPrefill,AlertsToAcknowledge,AlertStateForAcknowledgement,",
+      "importIncidentFromAlerts,{AlertForIncidentPrefill,AlertOwnerIds,AlertsToAcknowledge,AlertStateForAcknowledgement,",
     );
     expect(code).toContain(
-      'INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY,INCIDENT_ALERT_IDS_TO_LINK_KEY,INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM,MAX_ALERTS_PER_INCIDENT_LINK_ACTION,}from"Common/Types/Incident/IncidentAlertLink";',
+      'INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY,INCIDENT_ALERT_IDS_TO_LINK_KEY,INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM,MAX_ALERTS_PER_INCIDENT_LINK_ACTION,}from"Common/Types/Incident/IncidentAlertLink";',
     );
   });
 
@@ -657,10 +657,10 @@ describe("the create-incident page asking to acknowledge the alerts", () => {
     const code: string = dense(CREATE_PAGE);
 
     expect(code).toContain(
-      '{isAcknowledgeOffered&&alertsToAcknowledge&&(<divclassName="mt-3"data-testid="incident-create-acknowledge-alerts"><CheckboxElementdataTestId="incident-create-acknowledge-alerts-checkbox"title={getAcknowledgeAlertsTitle(alertsToAcknowledge,alertsToLink.length,)}description={getAcknowledgeAlertsDescription(alertsToAcknowledge,acknowledgeGate.disabledReason,)}value={willAcknowledgeAlerts}disabled={!acknowledgeGate.isAllowed}hoverText={acknowledgeGate.disabledReason}onChange={(value:boolean)=>{setShouldAcknowledgeAlerts(value);}}/></div>)}',
+      '{isAcknowledgeOffered&&alertsToAcknowledge&&(<divclassName="mt-3"data-testid="incident-create-acknowledge-alerts"><CheckboxElementdataTestId="incident-create-acknowledge-alerts-checkbox"title={getAcknowledgeAlertsTitle(alertsToAcknowledge,alertsToLink.length,translator,)}description={getAcknowledgeAlertsDescription(alertsToAcknowledge,acknowledgeGate.disabledReason,translator,)}value={willAcknowledgeAlerts}disabled={!acknowledgeGate.isAllowed}hoverText={acknowledgeGate.disabledReason}onChange={(value:boolean)=>{setShouldAcknowledgeAlerts(value);}}/></div>)}',
     );
     expect(code).toContain(
-      '{alertsToAcknowledge&&!willAcknowledgeAlerts&&(<pclassName="mt-2"data-testid="incident-create-alerts-keep-escalating">{getAlertsKeepEscalatingNote(alertsToAcknowledge,alertsToLink.length,)}</p>)}',
+      '{alertsToAcknowledge&&!willAcknowledgeAlerts&&(<pclassName="mt-2"data-testid="incident-create-alerts-keep-escalating">{getAlertsKeepEscalatingNote(alertsToAcknowledge,alertsToLink.length,translator,)}</p>)}',
     );
   });
 
@@ -673,7 +673,7 @@ describe("the create-incident page asking to acknowledge the alerts", () => {
     const gate: string = bodyOf(code, "exportconstgetAcknowledgeAlertsGate:");
 
     expect(code).toContain(
-      'constACKNOWLEDGE_GATE_OPTIONS:PermissionGateOptions={verb:"acknowledge",singularName:"alert",};',
+      'constACKNOWLEDGE_GATE_OPTIONS:PermissionGateOptions={verb:"acknowledge",singularName:"alert",sentence:translationKey("Youdonothavepermissiontoacknowledgethisalert.",),};',
     );
 
     expect(gate).toBe(
@@ -688,7 +688,7 @@ describe("the create-incident page asking to acknowledge the alerts", () => {
     const loader: string = bodyOf(code, "constfetchInitialValuesFromAlerts:");
 
     const reads: string =
-      "awaitPromise.all([fetchAlertsToLink(parsedAlertIds.alertIds),fetchAlertSeverities(),fetchIncidentSeverities(),fetchAlertStates(),fetchIncidentsLinkedToAlerts(parsedAlertIds.alertIds),]);";
+      "awaitPromise.all([fetchAlertsToLink(parsedAlertIds.alertIds),fetchAlertSeverities(),fetchIncidentSeverities(),fetchAlertStates(),fetchIncidentsLinkedToAlerts(parsedAlertIds.alertIds),fetchAlertOwners(parsedAlertIds.alertIds),]);";
 
     expect(loader).toContain(reads);
 
@@ -876,15 +876,27 @@ describe("the server acknowledging the alerts an incident is declared from", () 
     );
     /*
      * Carried forward beside where the incident starts (StartingStage),
-     * which every create hands its success hook, and the alert incident rule
-     * that declared it, if one did (read off the validated alert ids).
+     * which every create hands its success hook, the alert incident rule
+     * that declared it, if one did (read off the validated alert ids), and
+     * when its feed starts, which the entry naming the alerts is filed just
+     * before (#10911).
      */
     const carryForwardAt: number = onBeforeCreate.indexOf(
-      "constcarryForward:IncidentCreateCarryForward={startingStage:startingStage,alertIdsToLink:validatedAlertIds,acknowledgedAlertStateId:alertsToAcknowledge?.acknowledgedAlertStateId||null,alertIdsToAcknowledge:alertsToAcknowledge?.alertIdsToAcknowledge||[],declaredByAlertIncidentRuleName:this.getDeclaringAlertIncidentRuleName({createBy:createBy,alertIdsToLink:validatedAlertIds,}),};",
+      "constcarryForward:IncidentCreateCarryForward={startingStage:startingStage,alertIdsToLink:validatedAlertIds,acknowledgedAlertStateId:alertsToAcknowledge?.acknowledgedAlertStateId||null,alertIdsToAcknowledge:alertsToAcknowledge?.alertIdsToAcknowledge||[],declaredByAlertIncidentRuleName:this.getDeclaringAlertIncidentRuleName({createBy:createBy,alertIdsToLink:validatedAlertIds,}),carryOverAlertOwners:carryOverAlertOwners,feedStartsAt:feedStartsAt,};",
     );
+    /*
+     * The incident number is taken by the service's one numbering method
+     * (44cb9e973c4, #7653), which takes the project's incident counter and
+     * nothing else; the hook takes it once.
+     */
     const counterAt: number = onBeforeCreate.indexOf(
-      "awaitProjectService.incrementAndGetIncidentCounter(projectId);",
+      "awaitthis.takeNextIncidentNumber(projectId);",
     );
+
+    expect(denseCommon(INCIDENT_SERVICE)).toContain(
+      "publicasynctakeNextIncidentNumber(projectId:ObjectID,):Promise<{counter:number;prefix:string|undefined}>{returnawaitProjectService.incrementAndGetIncidentCounter(projectId);}",
+    );
+    expect(countOf(onBeforeCreate, "takeNextIncidentNumber(")).toBe(1);
 
     expect(alertIdsAt).toBeGreaterThan(-1);
     expect(acknowledgeAt).toBeGreaterThan(alertIdsAt);
@@ -900,13 +912,13 @@ describe("the server acknowledging the alerts an incident is declared from", () 
    * The alerts to acknowledge travel next to - never instead of - the alerts
    * to link: every validated alert is linked, only the checked subset is
    * acknowledged. The name of the alert incident rule that declared the
-   * incident, if one did, travels after them.
+   * incident, if one did, travels after them, and when its feed starts last.
    */
   test("carries the checked alerts to acknowledge forward beside the alerts to link", () => {
     const code: string = denseCommon(INCIDENT_SERVICE);
 
     expect(code).toContain(
-      "typeIncidentCreateCarryForward=|(StartingStageCarryForward&{alertIdsToLink:Array<ObjectID>;acknowledgedAlertStateId:ObjectID|null;alertIdsToAcknowledge:Array<ObjectID>;declaredByAlertIncidentRuleName:string|null;})|null;",
+      "typeIncidentCreateCarryForward=|(StartingStageCarryForward&{alertIdsToLink:Array<ObjectID>;acknowledgedAlertStateId:ObjectID|null;alertIdsToAcknowledge:Array<ObjectID>;declaredByAlertIncidentRuleName:string|null;carryOverAlertOwners:boolean;feedStartsAt:Date;})|null;",
     );
     expect(code).toContain(
       'importIncidentAlertService,{AcknowledgeDeclaredAlertsResult,AlertsToAcknowledgeOnDeclare,LinkAlertsToIncidentResult,}from"./IncidentAlertService";',
@@ -997,6 +1009,13 @@ describe("the server acknowledging the alerts an incident is declared from", () 
     );
   });
 
+  /*
+   * Started once, beside the hook's other steps - an incident declared
+   * already acknowledged or resolved waits for it before its first state,
+   * which it carries over to the alerts - and waited for before the hook
+   * returns: the page the declarer lands on lists the alerts it was
+   * declared from.
+   */
   test("the linking itself is still awaited by onCreateSuccess", () => {
     const onCreateSuccess: string = methodBody(
       denseCommon(INCIDENT_SERVICE),
@@ -1004,8 +1023,14 @@ describe("the server acknowledging the alerts an incident is declared from", () 
     );
 
     expect(onCreateSuccess).toContain(
-      "awaitthis.linkAlertsDeclaredWithIncident(onCreate,createdItem,privacyRulesApplied,);",
+      "constalertsLinked:Promise<void>=this.linkAlertsDeclaredWithIncident(onCreate,createdItem,privacyRulesApplied,);",
     );
+    expect(
+      countOf(onCreateSuccess, "this.linkAlertsDeclaredWithIncident("),
+    ).toBe(1);
+    expect(
+      onCreateSuccess.endsWith("awaitalertsLinked;returncreatedItem;"),
+    ).toBe(true);
   });
 
   test("checks the caller may change the state of the alerts it will acknowledge, unless root, before handing them back with the state", () => {

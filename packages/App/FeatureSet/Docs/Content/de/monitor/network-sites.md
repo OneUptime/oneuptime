@@ -42,6 +42,10 @@ Standorte bilden einen Baum. Jeder Standort hat einen **Standorttyp** und option
 
 Typ, Name, Beschreibung, übergeordneter Standort und Lage eines Standorts werden an einer Stelle bearbeitet: in der Karte **Standorteinstellungen** auf der **Einstellungen**-Seite des Standorts. Die Übersicht des Standorts zeigt sie mit einem Link **In den Einstellungen bearbeiten**, und die Liste **Standorte** fügt Standorte hinzu, bearbeitet sie aber nicht.
 
+Standorte, die nichts enthalten, gehen in einem Schritt: **Leere Standorte löschen** im Menü über der Liste **Standorte** listet jeden Standort ohne Geräte (auch archivierte), ohne Standorte darunter und ohne Endpunkt, Link, Regel oder Wartungsereignis, das ihn nutzt. Es nennt die ersten zehn und löscht nach Ihrer Bestätigung genau die aufgelisteten Standorte: Ein Standort, der inzwischen ein Gerät bekommt, bleibt erhalten. Es steht allen zu, die Standorte löschen dürfen.
+
+Die Karte **Hierarchie** oben auf der Seite **Standorte** zeichnet den Baum. Sie bleibt eingeklappt, bis Sie auf **Hierarchie anzeigen** klicken, und bleibt beim nächsten Mal angezeigt, wenn Sie sie angezeigt lassen. Sie listet zuerst die Standorte der obersten Ebene, jeweils fünfzig, und die untergeordneten Standorte eines Standorts, sobald Sie ihn öffnen. **Standorte nach Namen durchsuchen** findet einen Standort überall im Baum und öffnet die Standorte darüber, und **Standorte ohne Geräte ausblenden** lässt jeden Standort weg, in dem und unter dem kein Gerät ist.
+
 Jedes Gerät gehört zu einem Standort. Der Teilbaum eines Standorts ist der Standort selbst plus jeder Standort darunter, und aus den Geräten des Teilbaums ergibt sich seine Integrität, eine Region ohne eigene Geräte hat also trotzdem einen Status, weil die Einheiten unter ihr einen haben.
 
 > [!NOTE]
@@ -54,7 +58,7 @@ Jedes Gerät gehört zu einem Standort. Der Teilbaum eines Standorts ist der Sta
 Gehen Sie zu **Netzwerk → Standorte** und klicken Sie auf **Standort hinzufügen**.
 
 ### Sagen, was der Standort ist
-Wählen Sie im Schritt **Standortdetails** den **Standorttyp** (was für ein Ort das ist: eine Region, eine Filiale, ein Rechenzentrum) und geben Sie einen **Name** ein. Die Beschreibung, die Straßenadresse sowie Breiten- und Längengrad, die den Standort auf der Karte festlegen, sind unter **Weitere Felder** eingeklappt: Füllen Sie sie jetzt oder später aus.
+Wählen Sie im Schritt **Standortdetails** den **Standorttyp** (was für ein Ort das ist: eine Region, eine Filiale, ein Rechenzentrum) und geben Sie einen **Name** ein. Der **Standortcode**, die Beschreibung, die Straßenadresse sowie Breiten- und Längengrad, die den Standort auf der Karte festlegen, sind unter **Weitere Felder** eingeklappt: Füllen Sie sie jetzt oder später aus. Ein Standortcode ist ein kurzer Code wie eine Filial- oder Betriebsnummer (`1216`); [Benennungsregeln](/docs/monitor/network-device-monitor#geräte-nach-ihrer-namenskonvention-benennen) setzen ihn mit `{site.code}` in Gerätenamen ein.
 
 ### Ihn in den Baum einordnen
 Wählen Sie im Schritt **Hierarchie** den **Übergeordneter Standort**, wenn der Standort unter einem anderen liegt. Lassen Sie ihn leer, um den Standort auf der obersten Ebene zu halten.
@@ -79,6 +83,19 @@ Store 0660,Unit,Leeds,"1 High Street, Leeds",53.7997,-1.5492
 - `name` und `siteType` sind Pflicht. `siteType` muss einer der Standorttypen des Projekts sein.
 - `parentName` nennt den übergeordneten Standort, der in derselben Datei stehen kann: Zeilen ohne übergeordneten Standort oder mit einem, der bereits existiert, kommen zuerst, dann ihre untergeordneten. Lassen Sie es für einen Standort der obersten Ebene leer.
 - Eine Zeile, deren übergeordneter Standort nicht gefunden wird, wird übersprungen, und die Ergebnisse führen sie auf. **Importvorschau** zeigt, was die Datei anlegen wird, bevor etwas geschrieben wird.
+
+## Viele Standorte auf einmal ändern
+
+Ein Import einer Meraki-Organisation legt für jedes ihrer Netzwerke einen Standort an, alle auf der obersten Ebene. Sie öffnen nicht jeden einzeln: Wählen Sie sie in der Liste **Standorte** aus, indem Sie Zeilen ankreuzen oder alle Standorte wählen, die zu den Filtern passen, und öffnen Sie **Massenaktionen**.
+
+| Aktion | Was sie tut |
+| --- | --- |
+| **Übergeordneten Standort festlegen** / **Übergeordneten Standort entfernen** | Verschiebt jeden ausgewählten Standort mit allen Standorten darunter unter den Standort, den Sie wählen, wo er zur Integrität dieses Standorts zählt. **Übergeordneten Standort entfernen** verschiebt sie auf die oberste Ebene. Ein Standort braucht einen Typ, um unter einem anderen zu liegen, und ein Standort aus einem Meraki-Import hat keinen: Haben einige der ausgewählten Standorte keinen Typ, fragt der Dialog nach dem Typ, den sie erhalten, und die anderen behalten ihren. |
+| **Standardsonde festlegen** / **Standardsonde entfernen** | Legt die [Standardsonde](#überwachungsstandards) jedes ausgewählten Standorts fest, für die Geräte, die ihm später hinzugefügt werden. Die Geräte, die bereits dort sind, behalten ihre Sonden. |
+| **Beschriftungen hinzufügen** / **Beschriftungen entfernen** | Beschriftungen gruppieren Standorte, damit Sie sie gemeinsam filtern und auswählen können. Sie entscheiden nicht, wer einen Standort sehen kann. |
+| **Eigentümer hinzufügen** / **Eigentümer entfernen** | Den Eigentümern eines Standorts gehört die Warnung, die er auslöst, wenn er fehlerhaft ist. Die eigene Seite **Eigentümer** eines Standorts listet sie auf. |
+
+Jede Aktion ist ein Dialog und ein Speichern für die ganze Auswahl, und jeder Standort durchläuft dieselben Prüfungen wie eine Bearbeitung auf seiner eigenen Einstellungen-Seite. Wenn eine Aktion fertig ist, listet sie, wie viele Standorte sich geändert haben, welche fehlgeschlagen sind und warum (ein Standort kann weder unter sich selbst noch unter einen Standort darunter, noch unter einen Standort eines Typs, der nur Geräte enthält), und welche sie nicht geändert hat und warum: ein Standort, der schon unter diesem übergeordneten Standort liegt, oder der als übergeordnet gewählte Standort.
 
 ## Die Karte
 
@@ -141,6 +158,7 @@ Hier sind sich beide Richtlinien einig, und es zählt mehr, als es klingt:
 - Geräte, die noch nie etwas gemeldet haben, stimmen nie ab. Ein Gerät, das auf seine erste Abfrage wartet, ist kein Beleg für einen Ausfall, es fällt also aus beiden Seiten des Anteils heraus, und eine Region, die zur Hälfte eingebunden ist, wird nach der Hälfte bewertet, die geantwortet hat.
 - Ein sondenabgefragtes Gerät, die normale Art, stimmt mit dem Ergebnis seiner letzten Abfrage ab: erreichbar per Ping oder SNMP, nicht danach, wie lange sein letzter Erfolg her ist. Ein Gerät, das auf Ping antwortet, während sein SNMP-Walk fehlschlägt, ist erreichbar und stimmt so ab; der Standort sagt, dass er erreichbar ist, und die Zeile des Geräts sagt **SNMP schlägt fehl**, damit jemand die Anmeldedaten in Ordnung bringt.
 - Ein monitorgestütztes Gerät, eines, das auf seiner Einstellungen-Seite auf die Überschreibung mit gebundenem Monitor umgestellt ist, stimmt mit dem Status des daran gebundenen Monitors ab, weil nichts es abfragt. Ohne gebundenen Monitor hat es nie etwas gemeldet und stimmt also gar nicht ab.
+- Ein monitorgestütztes Gerät, dessen Monitor nicht geprüft wird, weil seine Überwachung ausgeschaltet oder er archiviert ist, stimmt ebenfalls nicht ab: Der Status dieses Monitors ist nur das, was seine letzte Prüfung gesehen hat. Das Gerät steht auf **Ausstehend**, mit **Überwachung aus** oder **Monitor archiviert** daneben, bis die Überwachung des Monitors wieder eingeschaltet oder er aus dem Archiv geholt wird.
 
 Ein Netzwerkgerät-Monitor auf einem sondenabgefragten Gerät ändert nicht, wie das Gerät abstimmt. Ein Monitor mit dem Kriterium „Schnittstelle ausgefallen, also Offline“ würde Offline auf einen Switch stempeln, der jeden Ping beantwortet, und ein dunkler Port würde einen ganzen Standort rot färben, während jede Gerätezeile darunter Up zeigt: Der Standort würde der Liste widersprechen, die er zusammenfasst. Für ein abgefragtes Gerät ist die Abfrage die Quelle seiner Integrität; der Monitor ist dafür da, Vorfälle auszulösen.
 
@@ -171,7 +189,7 @@ Ein Standort ganz ohne Zeilen in der Zeitachse zeigt `—` statt 100%: Ein Stand
 
 ### Tägliche Verfügbarkeit
 
-Neben dem 30-Tage-Wert zeigt die Übersicht jedes Standorts **Uptime (24h)**, und seine Seite **Status-Zeitachse** zeigt die letzten 24 Stunden, 7, 30 und 90 Tage sowie einen Balken pro Tag für die letzten 30.
+Neben dem 30-Tage-Wert zeigt die Übersicht jedes Standorts **Verfügbarkeit (24 Std.)**, und seine Seite **Status-Zeitachse** zeigt die letzten 24 Stunden, 7, 30 und 90 Tage sowie einen Balken pro Tag für die letzten 30.
 
 Ein 30-Tage-Durchschnitt kann keinen schlechten Tag zeigen. Ein voller Ausfalltag in einem 30-Tage-Fenster kostet 3.3 Punkte, ein Standort, der einen ganzen Dienstag dunkel war, meldet für den Monat also immer noch 96.7%, eine Zahl, die wie Rundung aussieht. Die täglichen Balken legen dieselben Daten dorthin, wo ein schlechter Tag ein schlechter Balken ist.
 
@@ -185,7 +203,7 @@ Ein Durchschnitt über die untergeordneten gewichtet eine Filiale mit zwei Gerä
 
 ## Geplante Wartung für Netzwerkstandorte
 
-Hängen Sie Standorte an ein geplantes Wartungsereignis unter **Andere betroffene Ressourcen**, im Schritt **Betroffene Ressourcen** des Ereignisses, wie Sie es mit einem Host tun würden. Die eigene Seite **Geplante Wartung** eines Standorts listet die daran gehängten Ereignisse, und ihr **Geplantes Wartungsereignis erstellen** öffnet das Formular mit dem schon gewählten Standort.
+Hängen Sie Standorte an ein Wartungsereignis unter **Andere betroffene Ressourcen**, im Schritt **Betroffene Ressourcen** des Ereignisses, wie Sie es mit einem Host tun würden. Die eigene Seite **Geplante Wartung** eines Standorts listet die daran gehängten Ereignisse, und ihr **Wartungsereignis erstellen** öffnet das Formular mit dem schon gewählten Standort.
 
 Ein Fenster an einem übergeordneten Standort deckt alles darunter ab: Ein Fenster an einer Region deckt jeden Markt und jede Einheit darin ab, auch Standorte, die nach der Planung des Fensters angelegt wurden, ein regionaler Providerwechsel muss also keine vierhundert Filialen aufzählen.
 
@@ -210,9 +228,11 @@ Einen Monitor an dasselbe Ereignis zu hängen, tut weiterhin, was es immer tut: 
 
 ## Warnungen für einen Standort
 
-Die Karte **Alarmierung** auf der **Einstellungen**-Seite eines Standorts hat **Bei fehlerhaftem Zustand warnen**: Eine Warnung öffnet sich, wenn die Zusammenfassung des Standorts in einen nicht betriebsbereiten Status wechselt, und löst sich selbst auf, wenn sich der Standort erholt. **Warnungsschweregrad** legt ihren Schweregrad fest; leer gelassen ist es der schwerste des Projekts.
+Die Karte **Alarmierung** auf der **Einstellungen**-Seite eines Standorts hat **Bei fehlerhaftem Zustand warnen**: Eine Warnung öffnet sich, wenn die Zusammenfassung des Standorts in einen nicht betriebsbereiten Status wechselt, und löst sich selbst auf, wenn sich der Standort erholt. **Warnungsschweregrad** legt ihren Schweregrad fest; leer gelassen ist es der schwerste des Projekts. Den Eigentümern des Standorts auf seiner Seite **Eigentümer** gehört die Warnung.
 
 Sie warnt nur bei der Änderung: Wenn Sie sie für einen Standort einschalten, der schon fehlerhaft ist, wird die nächste Änderung scharfgeschaltet, statt über die Vergangenheit zu warnen. Degraded ist nicht betriebsbereit, ein Standort mit der Anteilsrichtlinie warnt also, sobald eines seiner berichtenden Geräte ausgefallen ist, genau wie ein Standort mit der Richtlinie des schlechtesten Status; die Warnung bleibt offen, ohne eine zweite, während der Standort zwischen Degraded und Offline wechselt, und ihr Titel nennt den Status, den der Standort zuerst erreicht hat.
+
+Wenn an einem Standort nichts mehr einen Status meldet, weil bei den Monitoren hinter seinen Geräten die Überwachung ausgeschaltet ist, sie archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung.
 
 ## Fehlerbehebung
 
@@ -225,7 +245,11 @@ Für den Standort lief nie eine Zusammenfassung, er hat also keine Zeilen in der
 :::
 
 :::details Ein Gerät zählt nicht für seinen Standort
-Archivierte Geräte und Geräte, die noch nichts gemeldet haben, stimmen nie ab. Ein monitorgestütztes Gerät ohne gebundenen Monitor hat ebenfalls nie etwas gemeldet. Prüfen Sie den Status des Geräts: Ein Gerät mit **Ausstehend** stimmt nach seiner ersten Abfrage ab.
+Archivierte Geräte und Geräte, die noch nichts gemeldet haben, stimmen nie ab. Ein monitorgestütztes Gerät ohne gebundenen Monitor hat ebenfalls nie etwas gemeldet. Prüfen Sie den Status des Geräts: Ein Gerät mit **Ausstehend** stimmt nach seiner ersten Abfrage ab. Eines mit **Überwachung aus** oder **Monitor archiviert** daneben stimmt wieder ab, sobald die Überwachung seines Monitors wieder eingeschaltet oder er aus dem Archiv geholt ist.
+:::
+
+:::details Ein Standort hat keinen Status mehr
+Nichts an dem Standort meldet einen Status: Bei den Monitoren hinter seinen Geräten ist die Überwachung ausgeschaltet, sie sind archiviert oder wurden gelöscht, daher wurde der letzte Status des Standorts entfernt und seine Warnung aufgelöst. Schalten Sie die Überwachung dieser Monitore wieder ein oder holen Sie sie aus dem Archiv, dann ergibt sich der Status des Standorts wieder aus seinen Geräten.
 :::
 
 :::details Die Warnung eines Standorts hat nicht ausgelöst

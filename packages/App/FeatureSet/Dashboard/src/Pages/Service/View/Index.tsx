@@ -1,4 +1,14 @@
+import UsedByCard from "../../../Components/UsedBy/UsedByCard";
+import AppLink from "../../../Components/AppLink/AppLink";
+import OverviewCustomFields from "../../../Components/CustomFields/OverviewCustomFields";
+import ServiceRuntimeCard from "../../../Components/Service/ServiceRuntimeCard";
+import ServiceKnowledgeCard from "../../../Components/ServiceAiMemory/ServiceKnowledgeCard";
+import ServiceAiNotesTable from "../../../Components/ServiceAiMemory/ServiceAiNotesTable";
+import useAiOffered from "../../../Utils/UseAiOffered";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import PageComponentProps from "../../PageComponentProps";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import ObjectID from "Common/Types/ObjectID";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -6,8 +16,10 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Service from "Common/Models/DatabaseModels/Service";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import TechStack from "Common/Types/Service/TechStack";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import Link from "Common/UI/Components/Link/Link";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
@@ -38,6 +50,11 @@ import ResourceOverview, {
   ResourceOverviewTile,
 } from "../../../Components/TelemetryResource/ResourceOverview";
 import ChartCard from "../../../Components/TelemetryResource/ChartCard";
+import {
+  getCountedSpansRoute,
+  getFailedSpansRoute,
+} from "../../../Components/TelemetryResource/FailedSpansRoute";
+import { TraceSpanType } from "Common/Types/Telemetry/TraceSpanType";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import OneUptimeDate from "Common/Types/Date";
@@ -45,7 +62,7 @@ import {
   fetchLogAndExceptionSignals,
   fetchSpanMetrics,
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatPercent,
   LogAndExceptionSignals,
   SpanMetrics,
@@ -60,13 +77,15 @@ import {
   ServiceLanguage,
 } from "../../../Components/TelemetryResource/serviceGoldenMetrics";
 import { SERVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ServiceMetricDescriptions";
+import {
+  ServiceTelemetryStatus,
+  ServiceTelemetryStatusDescription,
+  describeServiceTelemetryStatus,
+} from "Common/Types/Service/ServiceTelemetryStatus";
 
 const DEFAULT_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
 };
-
-// A service is "connected" if telemetry arrived in the last 30 minutes.
-const CONNECTED_WINDOW_MS: number = 30 * 60 * 1000;
 
 const meanOf: (series: Array<TimePoint>) => number | null = (
   series: Array<TimePoint>,
@@ -81,7 +100,10 @@ const meanOf: (series: Array<TimePoint>) => number | null = (
 };
 
 const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
+  // OneUptime AI's memory of the service shows while the project uses AI.
+  const isAiOffered: boolean = useAiOffered();
 
   const [service, setService] = useState<Service | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -126,7 +148,17 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         id: modelId,
         select: {
           name: true,
+          telemetryServiceName: true,
           description: true,
+          serviceTier: true,
+          lifecycle: true,
+          repositoryUrl: true,
+          runbookUrl: true,
+          defaultOnCallDutyPolicyId: true,
+          defaultOnCallDutyPolicy: {
+            _id: true,
+            name: true,
+          },
           techStack: true,
           labels: {
             name: true,
@@ -284,7 +316,7 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -307,15 +339,25 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     ? SERVICE_LANGUAGE_DISPLAY_NAMES[language]
     : undefined;
 
-  const lastSeen: Date | undefined = r.lastSeenAt
-    ? new Date(r.lastSeenAt as unknown as string)
-    : undefined;
-  const status: string =
-    lastSeen && Date.now() - lastSeen.getTime() < CONNECTED_WINDOW_MS
-      ? "connected"
-      : "disconnected";
+  /*
+   * Receiving data, No recent data or Waiting for data, from when its
+   * telemetry last arrived - never "Disconnected": a service nobody has
+   * called for half an hour is often only idle, and OneUptime cannot tell
+   * idle from stopped (ServiceTelemetryStatus, issue #6270).
+   */
+  const status: ServiceTelemetryStatusDescription =
+    describeServiceTelemetryStatus({
+      lastSeenAt: r.lastSeenAt,
+      now: OneUptimeDate.getCurrentDate(),
+    });
 
   const chips: Array<ResourceOverviewChip> = [];
+  if (r.serviceTier) {
+    chips.push({ icon: IconProp.Flag, label: String(r.serviceTier) });
+  }
+  if (r.lifecycle) {
+    chips.push({ icon: IconProp.Refresh, label: String(r.lifecycle) });
+  }
   if (languageDisplay) {
     chips.push({ icon: IconProp.Code, label: languageDisplay });
   }
@@ -348,28 +390,41 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const tiles: Array<ResourceOverviewTile> = [
     {
       title: "Requests",
-      value: m ? formatCompact(m.total) : "—",
+      value: m ? formatCompact(m.total, translator) : undefined,
       icon: IconProp.Workflow,
       iconColor: "sky",
       loading: metricsLoading,
       sublabel: "spans, selected range",
-      to: populate(PageMap.SERVICE_VIEW_TRACES),
+      // Every span it counts, over the range it counts them in.
+      to: getCountedSpansRoute({
+        tracesRoute: populate(PageMap.SERVICE_VIEW_TRACES),
+        timeRange: timeRange,
+        spanType: TraceSpanType.All,
+      }),
       description: SERVICE_METRIC_DESCRIPTIONS.requests,
     },
     {
       title: "Error rate",
-      value: m ? formatPercent(m.errorRatePercent) : "—",
+      value: m ? formatPercent(m.errorRatePercent, translator) : undefined,
       icon: IconProp.Alert,
       iconColor: "rose",
       loading: metricsLoading,
       sublabel: "of spans errored",
       percent: m?.errorRatePercent,
       thresholds: { warn: 1, danger: 5 },
+      // The spans it counts: every span of the service that failed.
+      to: getFailedSpansRoute({
+        tracesRoute: populate(PageMap.SERVICE_VIEW_TRACES),
+        timeRange: timeRange,
+        spanType: TraceSpanType.All,
+      }),
       description: SERVICE_METRIC_DESCRIPTIONS.errorRate,
     },
     {
       title: "Latency (p95)",
-      value: m ? formatDurationMs(m.p95DurationMs) : "—",
+      value: m
+        ? formatDurationMsInLanguage(m.p95DurationMs, translator)
+        : undefined,
       icon: IconProp.Clock,
       iconColor: "amber",
       loading: metricsLoading,
@@ -394,7 +449,7 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       : meanOf(firstRuntime.series);
     tiles.push({
       title: firstRuntime.def.title,
-      value: formatRuntimeValue(tileValue, firstRuntime.def.unit),
+      value: formatRuntimeValue(tileValue, firstRuntime.def.unit, translator),
       icon: firstRuntime.def.icon,
       iconColor: firstRuntime.def.iconColor,
       loading: metricsLoading,
@@ -457,7 +512,7 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         windowEnd={chartWindow?.end ?? null}
         syncId={syncId}
         yFormatter={(n: number): string => {
-          return formatDurationMs(n);
+          return formatDurationMsInLanguage(n, translator);
         }}
         loading={spanChartsLoading}
         description={SERVICE_METRIC_DESCRIPTIONS.latencyP95Chart}
@@ -525,7 +580,7 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             syncId={syncId}
             yMax={chart.def.unit === "percent" ? 100 : "auto"}
             yFormatter={(n: number): string => {
-              return formatRuntimeValue(n, chart.def.unit);
+              return formatRuntimeValue(n, chart.def.unit, translator);
             }}
             loading={metricsLoading && chart.series.length === 0}
             description={chart.def.description}
@@ -544,7 +599,67 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * without a cloud detector shows no four empty cloud rows.
    */
   const techStack: Array<TechStack> = r.techStack || [];
+  const defaultPolicyId: string | undefined =
+    r.defaultOnCallDutyPolicy?._id?.toString() ||
+    r.defaultOnCallDutyPolicyId?.toString();
   const detailRows: Array<ResourceOverviewDetailRow> = [
+    {
+      label: "Service Name (service.name)",
+      value: r.telemetryServiceName,
+    },
+    {
+      label: "Service Tier",
+      value: r.serviceTier,
+      mono: false,
+    },
+    {
+      label: "Lifecycle",
+      value: r.lifecycle,
+      mono: false,
+    },
+    {
+      label: "Default On-Call Policy",
+      value: r.defaultOnCallDutyPolicy?.name,
+      mono: false,
+      element:
+        defaultPolicyId && r.defaultOnCallDutyPolicy?.name ? (
+          <AppLink
+            to={RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_POLICY_VIEW] as Route,
+              { modelId: new ObjectID(defaultPolicyId) },
+            )}
+            className="text-indigo-600 hover:text-indigo-800 hover:underline"
+          >
+            {r.defaultOnCallDutyPolicy.name}
+          </AppLink>
+        ) : undefined,
+    },
+    {
+      label: "Repository URL",
+      value: r.repositoryUrl?.toString(),
+      element: r.repositoryUrl ? (
+        <Link
+          to={r.repositoryUrl}
+          openInNewTab={true}
+          className="break-all text-indigo-600 hover:text-indigo-800 hover:underline"
+        >
+          {r.repositoryUrl.toString()}
+        </Link>
+      ) : undefined,
+    },
+    {
+      label: "Primary Runbook URL",
+      value: r.runbookUrl?.toString(),
+      element: r.runbookUrl ? (
+        <Link
+          to={r.runbookUrl}
+          openInNewTab={true}
+          className="break-all text-indigo-600 hover:text-indigo-800 hover:underline"
+        >
+          {r.runbookUrl.toString()}
+        </Link>
+      ) : undefined,
+    },
     {
       /*
        * The tech stack set in Settings, else the language detected from
@@ -584,10 +699,19 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <ResourceOverview
         icon={IconProp.SquareStack}
         title={(r.name as string) || "Service"}
-        identifier={(r.name as string) || ""}
+        identifier={
+          (r.telemetryServiceName as string) || (r.name as string) || ""
+        }
         identifierLabel="service.name"
-        status={status}
-        lastSeenAt={lastSeen}
+        status={
+          status.status === ServiceTelemetryStatus.ReceivingData
+            ? "active"
+            : "inactive"
+        }
+        statusLabel={status.label}
+        statusTone={status.tone}
+        statusDescription={status.description}
+        lastSeenAt={status.lastDataAt || undefined}
         description={r.description as string}
         chips={chips}
         tiles={tiles}
@@ -614,6 +738,7 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         detailRows={detailRows}
         detailsDescription={RESOURCE_OVERVIEW_DETAILS_DESCRIPTION}
         recordId={modelId.toString()}
+        recordModelType={Service}
         labels={r.labels}
         settingsRoute={populate(PageMap.SERVICE_VIEW_SETTINGS)}
       />
@@ -637,10 +762,42 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           )}
         />
         {/*
+         * What OneUptime AI learned about the service from its resolved
+         * incidents and alerts, read with the viewer's own permissions,
+         * and what the team told it (#7672): while the project uses AI.
+         * Read once a visit, not on every auto-refresh: it changes as
+         * incidents and alerts are resolved, not by the minute.
+         */}
+        {isAiOffered ? (
+          <>
+            <ServiceKnowledgeCard serviceId={modelId} />
+            <ServiceAiNotesTable serviceId={modelId} />
+          </>
+        ) : (
+          <></>
+        )}
+        {/*
          * What Security Events found about it this week, for whoever
          * may read it (Components/SecurityConnections).
          */}
+        {/*
+         * "Used by" (#6813): the monitors watching this service, and the
+         * SLOs that measure them.
+         */}
+        <UsedByCard recordKind={UsedByRecordKind.Service} recordId={modelId} />
+        <ServiceRuntimeCard
+          serviceId={modelId}
+          serviceName={(r.name as string) || ""}
+          telemetryServiceName={r.telemetryServiceName}
+          serviceNamespace={r.serviceNamespace}
+        />
         <OpenStackPlacementOfService serviceId={modelId} />
+        <OverviewCustomFields
+          modelId={modelId}
+          modelType={Service}
+          customFieldType={ServiceCustomField}
+          resourceName="Service"
+        />
         <ResourceSecurityCard
           kind={SecurityConnectionKind.Service}
           modelId={modelId}

@@ -6,19 +6,21 @@ Hem är den första sidan du ser i ett projekt. Den visar med en blick om något
 - [Vad Hem visar](#vad-hem-visar): Om något är fel, vad som behöver dig, vad projektet innehåller och varje produkt.
 - [Hitta rätt](#hitta-rätt): Menyn Produkter och fälten högst upp på varje sida.
 - [Sök](#sök-efter-en-sida-en-inställning-eller-en-åtgärd): Hitta vilken sida, inställning eller åtgärd som helst genom att skriva namnet.
-- [Kortkommandon](#kortkommandon): Gå till Hem, Övervakare eller Incidenter med två tangenter.
+- [Kortkommandon](#kortkommandon): Gå till Hem, Monitorer eller Incidenter med två tangenter.
 :::
 
 ## Vad Hem visar
 
-Öppna **Hem** i fältet högst upp, eller tryck `g` och sedan `h` var du än är. Hem är översikten över ditt projekt. Uppifrån och ned visar den:
+Öppna **Hem** i fältet högst upp, eller tryck `g` och sedan `h` var du än är. Hem är översikten över ditt projekt, en enda sida utan sidomeny. Uppifrån och ned visar den:
 
 1. En sökruta, med **Deklarera incident** och **Skapa** bredvid.
 2. En rad som säger om något är fel, ovanför fem siffror som räknar det som behöver uppmärksamhet.
-3. **Välkommen till OneUptime 👋**, en checklista för ett nytt projekt, tills den är klar.
+3. **Välkommen till OneUptime 👋**, en checklista för ett nytt projekt, tills den är klar, och sedan **Mer att konfigurera** så länge något återstår.
 4. **Kräver uppmärksamhet**, varje problem som är öppet just nu, med namn.
 5. **Ditt projekt**, vad projektet består av, och **Kommande underhåll** när något underhåll är schemalagt.
 6. **Utforska OneUptime**, varje produkt, en kategori i taget.
+
+Så länge ett nytt projekts checklista **Välkommen till OneUptime 👋** visas är den hela Hem: det första du ser är vad du ska göra först. En öppen incident, eller något annat som behöver någon, visas ändå ovanför den. Dölj checklistan, eller gör klart den, så kommer resten av Hem tillbaka.
 
 ### Sök och skapa
 
@@ -36,51 +38,78 @@ Raden högst upp nämner det mest brådskande som är öppet, i en färg som pas
 | Monitorer körs och inget är öppet | **Alla system fungerar** |
 | Projektet har inga monitorer ännu | **Inget övervakas ännu** |
 
-Bredvid den visar Hem när projektet senast lästes in, och **Uppdatera** läser in det igen. När du kommer tillbaka till en flik med Hem efter en minut eller mer uppdateras den av sig själv.
+Bredvid den visar Hem när projektet senast lästes in, och **Uppdatera** läser in det igen. Hem följer också det den räknar när det ändras: när en incident, ett larm, en monitor, en underhållshändelse eller ett SLO skapas, ändras eller tas bort kommer raden, siffrorna, **Kräver uppmärksamhet** och **Kommande underhåll** i kapp inom några sekunder, utan omladdning. När du kommer tillbaka till en flik med Hem efter en minut eller mer uppdateras den av sig själv.
 
-Så länge inget övervakas ännu slutar raden med knappen **Skapa din första övervakare**, som öppnar formuläret som skapar en monitor. Bara den som får skapa monitorer ser den.
+Så länge inget övervakas ännu slutar raden med knappen **Skapa din första monitor**, som öppnar den guidade installationen **Veta när min webbplats eller mitt API ligger nere**, om inte checklistan under redan erbjuder det steget. Bara den som får skapa monitorer ser den.
 
 ### De fem siffrorna
 
-Varje siffra räknar något, säger om det behöver dig och öppnar listan bakom den.
+Varje siffra räknar något, säger om det behöver dig och öppnar listan bakom den, i den produkt som listan hör till.
 
-| Siffra | Vad den räknar | När siffran är noll |
-| --- | --- | --- |
-| **Aktiva incidenter** | Incidenter som inte är lösta | **Allt är i sin ordning** |
-| **Aktiva larm** | Larm som inte är lösta | **Allt är i sin ordning** |
-| **Icke-operativa monitorer** | Monitorer vars status inte är en fungerande status. Arkiverade monitorer räknas inte. | **Alla fungerar** |
-| **Pågående underhåll** | Schemalagda underhåll som pågår | **Inget pågår** |
-| **SLO:er i riskzonen** | Påslagna SLO:er som är i riskzonen eller har förbrukat sin felbudget | **Budgetarna är friska** |
+| Siffra | Vad den räknar | När siffran är noll | Öppnar |
+| --- | --- | --- | --- |
+| **Aktiva incidenter** | Incidenter som inte är lösta | **Allt är i sin ordning** | **Incidenter → Aktiva incidenter** |
+| **Aktiva larm** | Larm som inte är lösta | **Allt är i sin ordning** | **Larm → Aktiva larm** |
+| **Icke-operativa monitorer** | Monitorer vars status inte är en fungerande status. Arkiverade monitorer, och monitorer med avstängd övervakning, räknas inte. | **Alla fungerar** | **Monitorer → Ej operativ** |
+| **Pågående underhåll** | Underhållshändelser som pågår | **Inget pågår** | **Schemalagt underhåll → Pågående underhållshändelser** |
+| **SLO:er i riskzonen** | Påslagna SLO:er som är i riskzonen eller har förbrukat sin felbudget | **Budgetarna är friska** | **SLOs** |
 
-En siffra över noll visar **Kräver uppmärksamhet**, eller **Pågår** och **Budgeten förbrukas** för underhåll och SLO:er. Ett projekt utan monitorer ser **Inga monitorer ännu**, och ett utan SLO:er ser **Inga SLO:er ännu**: ett tomt projekt är inte detsamma som ett friskt. De två siffrorna öppnar då listorna **Monitorer** och **SLOs**, där du skapar en.
+En siffra över noll visar **Kräver uppmärksamhet**, eller **Pågår** och **Budgeten förbrukas** för underhåll och SLO:er. Så länge en SLO är i riskzonen öppnar **SLO:er i riskzonen** listan **SLOs**, filtrerad på just dem. Ett projekt utan monitorer ser **Inga monitorer ännu**, och ett utan SLO:er ser **Inga SLO:er ännu**: ett tomt projekt är inte detsamma som ett friskt. De två siffrorna öppnar då listorna **Monitorer** och **SLOs**, där du skapar en.
 
 ### Välkomstchecklistan
 
-Checklistan leder dig genom de fyra saker som ett projekt behöver innan det är användbart. Varje steg öppnar sidan där du gör det, och bockar av sig självt när projektet har det som steget ber om.
+Första gången en Projektägare eller Projektadministratör öppnar Hem i ett nytt projekt hälsar kortet på dem med förnamn och frågar **Vad vill du göra först?** Välj ett eller flera mål, till exempel **Veta när min webbplats eller mitt API ligger nere**, och klicka på **Fortsätt**: checklistan innehåller då de steg som målen behöver. Medan du väljer säger den hur många steg det blir och ungefär hur lång tid de tar. **Jag tittar bara runt** tar dig i stället direkt till resten av Hem och lämnar en rad kvar så att du kan visa checklistan igen. För att svara igen senare klickar du på **Ändra** i checklistan. Ett projekt som redan använder monitorer, telemetri eller jour får inte frågan.
+
+Varje steg bockar av sig självt när saken fungerar, inte när en post finns, och alla som konfigurerar projektet ser samma lista, på alla enheter:
 
 | Steg | Klart när | Öppnar |
 | --- | --- | --- |
-| **Skapa din första övervakare** | Projektet har en monitor. | Formuläret **Skapa monitor**, eller listan **Monitorer** för den som inte får skapa monitorer. |
-| **Publicera en statussida** | Projektet har en statussida. | **Statussidor** |
-| **Bjud in ditt team** | Någon förutom du finns i projektet, eller är inbjuden till det. | **Användare** |
-| **Konfigurera en jourpolicy** | Projektet har en jourpolicy. | **Jourtjänst** |
+| **Importera från ditt nuvarande verktyg** | En import från ett annat verktyg är slutförd. | **Importera från ett annat verktyg** |
+| **Skapa din första monitor** | Den första kontrollen kommer in. | Den guidade installationen **Veta när min webbplats eller mitt API ligger nere**, eller listan **Monitorer** för den som inte får skapa monitorer. |
+| **Anslut en server eller ett kluster** | De första mätvärdena kommer in. | Den guidade installationen **Anslut dina servrar, Kubernetes eller moln** |
+| **Skicka dina första loggar, mätvärden eller spår** | Projektets första loggar, mätvärden, spår, undantag eller profiler kommer in. | Den guidade installationen **Skicka loggar, mätvärden och spår och få sedan larm** |
+| **Konfigurera en jourpolicy** | Ett testlarm kvitteras, ett larm når någon, eller en jourregel eller en monitor kör en policy som kan nå någon. | Den guidade installationen **Larma rätt person när något går sönder** |
+| **Publicera en statussida** | En statussida visar en monitor. | Den guidade installationen **Publicera en statussida**, eller listan **Statussidor** för den som inte får skapa statussidor. |
+| **Bjud in ditt team** | Någon accepterar din inbjudan. | **Användare** |
 
-Under stegen visar **Så fungerar OneUptime** de fyra kärnprodukterna i den ordning ett problem går igenom dem: **Monitorer**, **Incidenter och larm**, **Jourtjänst** och **Statussidor**. Klicka på en för att öppna den.
+Steget du ska ta först är markerat med **Nästa steg**. På OneUptime Clouds Free-plan, som har en person, säger **Bjud in ditt team** att den behöver Growth-planen, och öppnar **Fakturering**. På en egen server som ännu inte är konfigurerad ser dess administratörer i stället serverns eget kort ovanför checklistan, med **Slutför konfigurationen**, som öppnar administratörsdashboarden.
 
-```mermaid title="När välkomstchecklistan försvinner"
+Varje steg säger ungefär hur lång tid det tar, checklistan ungefär hur lång tid som är kvar, och nästa steg har en egen knapp **Starta**.
+
+Ett steg vars post finns men ännu inte fungerar säger under sig varför, med orden från **Inställningarnas hälsa**: en statussida som inte visar någon monitor, en monitor som ingenting kontrollerar, en jourpolicy som ingenting kör eller som inte når någon, en inbjudan som ingen har accepterat. Steget öppnar då sidan som åtgärdar det, och när det är nästa steg säger dess knapp åtgärden, till exempel **Lägg till monitorer**.
+
+När **Konfigurera en jourpolicy** är avbockat, och så länge bara e-post kan larma dig, ligger **Bli larmad via SMS eller telefonsamtal** kvar under det: länken öppnar den guidade installationen **Larma rätt person när något går sönder**, där du lägger till din telefon eller mobilappen. Bara den som får skapa jourpolicyer ser den.
+
+En guidad installation gör hela jobbet på en sida, ett steg i taget, och slutar med vad den har konfigurerat och vad du gör härnäst. Sök på dess namn för att öppna den igen senare.
+
+Bredvid sina steg listar en guidad installation vad den sätter upp, avbockat allt eftersom, och säger ungefär hur lång tid den tar.
+
+Under stegen öppnar en rad **Så fungerar OneUptime**: allt OneUptime gör, och hur det hänger ihop.
+
+```mermaid title="När välkomstchecklistan visas"
 flowchart TB
-    open["Hem öppnas"] --> dismissed{"Stängd i den här<br/>webbläsaren?"}
-    dismissed -->|"Nej"| done{"Alla fyra steg<br/>klara?"}
-    dismissed -->|"Ja"| hidden["Ingen checklista"]
-    done -->|"Ja"| hidden
-    done -->|"Nej"| shown["Checklistan med<br/>återstående steg"]
+    open["Hem öppnas"] --> answered{"Mål valda<br/>eller hoppade över?"}
+    answered -->|"Nej"| question["Vad vill du<br/>göra först?"]
+    answered -->|"Ja"| hidden{"Dold<br/>av dig?"}
+    hidden -->|"Ja"| line["En rad för att<br/>visa den igen"]
+    hidden -->|"Nej"| done{"Alla steg<br/>klara?"}
+    done -->|"Ja"| gone["Mer att konfigurera,<br/>så länge något återstår"]
+    done -->|"Nej"| shown["Checklistan med<br/>de steg som återstår"]
 ```
 
-Checklistan försvinner när alla fyra steg är klara. Klicka på **Dölj** för att dölja den tidigare. Det sparas i den här webbläsaren för det här projektet; allt som stegen öppnar finns kvar i menyn **Produkter**.
+Checklistan försvinner för alla när varje steg är klart. För att dölja den tidigare klickar du på **Dölj**: den döljs då bara för dig, på alla enheter, och en rad blir kvar med **Visa den** och **Så fungerar OneUptime**. Den som har bjudits in till projektet som medlem ser inte checklistan. **Så fungerar OneUptime** finns kvar ett klick bort, i alla projekt: öppna det från **Hjälp** eller med knappen bredvid **Utforska OneUptime**.
+
+När checklistan är klar tar **Mer att konfigurera** dess plats under rubriken, som ett kort bland de andra: de grundläggande steg som dina mål inte tog med, till exempel en statussida och ditt team, vart och ett tills det fungerar, med **Bli larmad via SMS eller telefonsamtal** först så länge bara e-post kan larma dig. Dess **Dölj** döljer den för dig, utan att någon rad blir kvar.
+
+**Så fungerar OneUptime** öppnar med **Så hänger det ihop**: de fyra steg ett problem går igenom, **Upptäck**, **Reagera**, **Kommunicera** och **Förbättra**, vart och ett med de produkter som gör det. Sedan kommer kategorierna i menyn **Produkter**, var och en med sina produkter och vad varje produkt är till för: välj en, eller gå vidare med piltangenterna eller **Nästa**. Klicka på en produkt för att öppna den. Produkter som ditt projekt döljer är utelämnade.
 
 ### Kräver uppmärksamhet
 
-**Kräver uppmärksamhet** listar med namn det som siffrorna räknar: de öppna incidenterna, de öppna larmen, monitorerna som inte fungerar, SLO:erna i riskzonen och underhållet som pågår, det mest brådskande först. Varje rad visar sin allvarlighetsgrad eller status, säger när en incident eller larm började och när ett underhåll slutar, och öppnar posten. Varje typ visar upp till fem, med **Visa alla** för resten. När inget är öppet står det **Inget kräver din uppmärksamhet**.
+**Kräver uppmärksamhet** listar med namn det som siffrorna räknar: de öppna incidenterna, de öppna larmen, monitorerna som inte fungerar, SLO:erna i riskzonen och underhållet som pågår, det mest brådskande först. Varje rad visar sin allvarlighetsgrad eller status, säger när en incident eller larm började och när ett underhåll slutar, och öppnar posten. Varje typ visar upp till fem, med **Visa alla** för resten, som öppnar samma lista som dess siffra. När inget är öppet står det **Inget kräver din uppmärksamhet**.
+
+### Inställningarnas hälsa
+
+När något i projektets inställningar skulle hindra att folk får veta, slutar **Kräver uppmärksamhet** med **Inställning**: hur många saker som behöver en titt. Den öppnar **Inställningarnas hälsa**, som börjar med en rad i färgen för det allvarligaste fyndet: hur många problem som skulle hindra att folk får veta, hur många saker som är värda att åtgärda, eller **Inget att åtgärda**. Under den listar sidan vad som är felinställt, det allvarligaste först, under **Larm kommer inte fram**, **Värt att åtgärda** och **Förslag**: en monitor som inte larmar någon, en jourpolicy som ingenting kör, en person som inte kan larmas, sms avstängt, ett jourschema utan någon i jour, en statussida som inte visar någon monitor, en anpassad domän vars SSL-certifikat inte kunde utfärdas, en intagningsnyckel som inga data har kommit in med. Varje fynd säger i en mening vad som är fel, med namnen på era monitorer, policyer och personer i fetstil, de monitorer eller policyer som fyndet rör efter **Påverkar**, och direkt under det knappen som öppnar åtgärden. Två går att åtgärda direkt där, när en dialog har sagt exakt vad som ändras: **Slå på SMS** (eller telefonsamtal, WhatsApp eller Telegram) för den som får slå på det, och **Skapa jourregel**, som larmar den jourpolicy du väljer för en monitor som inte larmade någon. En monitors fynd är de avbrott som dess kort **När den går ner** nämner, och en jourpolicy som ingenting kör, eller en anpassad domän som inte öppnar sin statussida, säger det också högst upp på policyns eller statussidans egen sida. Varje ägare som e-postmeddelandet om skapandet enligt kortet aldrig når är också ett fynd som är värt att åtgärda, med samma sida för att rätta till det. Ett fynd som ert team medvetet låter vara kan döljas med en motivering, för alla, och återställas från **Avfärdad**. Sök hittar sidan som **Inställningarnas hälsa**, och Fråga AI svarar på ”är mina inställningar okej?” utifrån den.
 
 ### Ditt projekt
 
@@ -90,30 +119,19 @@ Checklistan försvinner när alla fyra steg är klara. Klicka på **Dölj** för
 
 ### Utforska OneUptime
 
-**Utforska OneUptime** visar produkterna i menyn **Produkter**, en kategori i taget, med början i det grundläggande. Varje produkt säger vad den är till för, och öppnas när du klickar på den.
-
-### Hems sidomeny
-
-Hem har ingen egen sidomeny: sidan visar redan allt som menyn skulle visa. Listorna den öppnar delar på en sidomeny, som visar varje lista med sitt antal och leder tillbaka till Hem från **Översikt**:
-
-| Avsnitt | Sidor |
-| --- | --- |
-| **Hem** | **Översikt** |
-| **Incidenter** | **Aktiva incidenter** och **Aktiva episoder** |
-| **Larm** | **Aktiva larm** och **Aktiva episoder** |
-| **Monitorer** | **Ej operativ** |
-| **Schemalagda händelser** | **Pågående** |
-
-En episod samlar relaterade incidenter eller larm, så att du hanterar dem som en. Se [Grundbegrepp](/docs/introduction/core-concepts#incidenter-och-larm).
+**Utforska OneUptime** visar produkterna i menyn **Produkter**, en kategori i taget, med början i det grundläggande. Varje produkt säger vad den är till för, och öppnas när du klickar på den. Produkterna som ditt projekt döljer finns under den sista fliken, **Fler produkter**, med en notis om att de fortfarande fungerar.
 
 ## Hitta rätt
 
-Allt i OneUptime finns under **Produkter** i toppfältet. Menyn visar sina grupper som raderna i en enda lista och öppnas alltid med den första av dem, det grundläggande, utfälld: Övervakare, Incidenter, Larm, Jourtjänst, Statussidor, Schemalagt underhåll och SLOs. Varje annan grupp (Observerbarhet, Säkerhet, AI, Kod, Resurser, Infrastruktur, Moln, Instrumentpaneler och automatisering och Inställningar) är hopfälld till en rad i samma lista. Varje rad nämner gruppens produkter och säger hur många de är. Klicka på en rad för att fälla ut eller fälla ihop den, eller gå till den med piltangenterna och tryck på **Enter**.
+Allt i OneUptime finns under **Produkter** i toppfältet. Menyn visar sina grupper som raderna i en enda lista och öppnas alltid med den första av dem, det grundläggande, utfälld: Monitorer, Incidenter, Larm, Jour, Statussidor, Schemalagt underhåll och SLOs. Varje annan grupp (Observerbarhet, Säkerhet, AI och kod, Resurser, Infrastruktur, Moln, Instrumentpaneler och automatisering och Inställningar) är hopfälld till en rad i samma lista. Varje rad nämner gruppens produkter och säger hur många de är. Klicka på en rad för att fälla ut eller fälla ihop den, eller gå till den med piltangenterna och tryck på **Enter**.
 
 - **Sökningen hittar allt.** Skriv i menyns sökruta för att hitta vilken produkt som helst efter namn, efter vad den gör eller efter ett välbekant ord som `k8s` eller `RUM`. Sökningen letar också i de hopfällda grupperna.
 - **Du börjar där du är.** Gruppen för sidan du är på fälls ut av sig själv, och produkterna du nyligen har öppnat står överst.
 - **Dina val ligger kvar.** Menyn kommer ihåg i din webbläsare vilka av de andra grupperna du har fällt ut eller ihop. Det grundläggande är utfällt igen varje gång du öppnar menyn, även om du fällde ihop det.
 - **På en telefon** visar menyknappen produkterna på samma sätt: det grundläggande utfällt överst och varje annan grupp som en rad som öppnas med ett tryck.
+- **Produkter som projektet inte använder.** En Projektägare eller Projektadministratör kan dölja dem under **Projektinställningar → Grundläggande → Produkter**. En dold produkt flyttas till **Fler produkter**, menyns sista rad: Sök hittar den fortfarande, dess sidor fungerar och dess data fortsätter att komma in. När en av dem börjar ta emot data säger Hem det till dem som kan visa den igen.
+- **Fäst.** Behåll en produkt i det övre fältet, bredvid **Hem** och **Produkter**: tryck på nålen på dess kort i menyn, eller på **Fäst** bredvid dess sidrubrik. Du kan fästa fem, och de följer med dig till alla webbläsare. På en telefon kommer dina fästa produkter först i menyn.
+- **Vad som används.** I varje grupp utom det grundläggande och inställningarna kommer produkterna som ditt projekt använder först, och en som du inte har konfigurerat ännu säger **Inte konfigurerad**. I OneUptime Cloud nämner en produkt som din plan inte omfattar den plan som omfattar den.
 
 ### Fälten högst upp
 
@@ -125,29 +143,37 @@ Två fält löper över toppen av varje sida.
 | Uppe till höger | **Sök** och **Fråga AI**, aviseringsklockan med det som behöver dig nu (aktiva incidenter och larm, jourpolicyerna du har jour i, väntande inbjudningar), **Hjälp**, och din bild, som öppnar menyn för ditt [konto](/docs/introduction/your-account). |
 | Under dem | **Hem** och **Produkter** till vänster, **Användarinställningar** till höger: hur OneUptime når dig i det här projektet. |
 
-**Hjälp** öppnar den här dokumentationen (**Dokumentation**) och listan **Keyboard shortcuts**, och erbjuder support via e-post och på Slack. På en smal skärm, som en telefon, utelämnas **Sök**, **Fråga AI** och **Hjälp** för att spara plats; klockan och din bild finns kvar.
+**Hjälp** börjar med det som hjälper dig att lära dig: **Snabbstart**, **Så fungerar OneUptime**, **Ordlista** och den här dokumentationen (**Dokumentation**). Under dem finns listan **Kortkommandon** och support via e-post och på Slack. På en surfplatta eller i ett smalt fönster utelämnas **Fråga AI** för att spara plats: den finns bland åtgärderna i **Sök**. På en telefon flyttar **Sök** och **Hjälp** högst upp i menyknappens lista, **Hjälp** direkt under **Sök**; klockan och din bild finns kvar.
+
+Ett ord med en prickad linje under, som **Sonder** i formuläret för en ny monitor, berättar vad det betyder när du pekar på det, tabbar till det eller trycker på det. Dess **Läs mer** öppnar ordet i [Ordlista](/docs/introduction/glossary).
 
 ### Sidor och listor
 
 Ovanför varje sidas rubrik visar ett spår som *Projekt › Docker › Inställningar › Ägarregler* var sidan ligger. Varje steg före det sista öppnar sin sida.
 
-- **Listor håller sig själva aktuella.** När en incident eller ett larm skapas, kvitteras eller löses någonstans visar listorna över incidenter, larm och episoder det inom några sekunder, utan omladdning. Medan du är mitt i något på en lista, till exempel med rader markerade eller en dialogruta öppen, väntar den och kommer i kapp när du är klar.
+- **Listor håller sig själva aktuella.** När en incident, ett larm, en monitor eller en underhållshändelse skapas, ändras eller tas bort någonstans visar listorna över incidenter, larm, episoder, monitorer och underhållshändelser det inom några sekunder, utan omladdning, och det gör även antalen bredvid dem i sidomenyerna. Klockans antal, och listorna **Aktiva incidenter**, **Aktiva larm**, **Aktiva incidentepisoder** och **Aktiva larmepisoder**, följer alla projekt du är med i, inte bara det som är öppet. Medan du är mitt i något på en lista, till exempel med rader markerade eller en dialogruta öppen, väntar den och kommer i kapp när du är klar.
 - **På en telefon fälls filterchippen ihop** bakom **Filter**, så att listan börjar högre upp. Chippen du har satt syns fortfarande, med **Rensa alla**. Tryck på **Filter** för att se alla chipp, och igen för att fälla ihop dem.
-- **En incidents sidor börjar med dess nummer.** Rubriken, dess steg i spåret och webbläsarfliken visar `INC-42 Checkout is down`, och det gör även dialogrutorna som nämner den, så att incidenter med samma titel går att skilja åt. Larm, schemalagda underhållshändelser och episoder gör likadant.
+- **Kolumner**, i menyn **⋯** på en lista, väljer vilka kolumner listan visar och i vilken ordning, och sparar dem åt dig i den här webbläsaren. En Projektägare eller en Projektadministratör kan också kryssa i **Visa de här kolumnerna för alla i det här projektet** där: alla som inte har valt egna kolumner för listan ser de här, och **Återställ till projektets standard** sätter tillbaka dina egna till dem.
+- **Kompakta rader**, i samma meny, gör raderna i alla listor lägre, så att en lång lista visar ungefär en femtedel fler av dem. Valet sparas i den här webbläsaren.
+- **På en telefon, eller i ett kort som är för smalt för sina rader, visas en lista som kort, ett per rad.** Bandet ovanför säger vilken ordning de står i, till exempel **Sorterat efter Namn**: tryck på det för att välja kolumnen det sorteras efter, och **Stigande** eller **Fallande**.
+- **En incidents sidor börjar med dess nummer.** Rubriken, dess steg i spåret och webbläsarfliken visar `INC-42 Checkout is down`, och det gör även dialogrutorna som nämner den, så att incidenter med samma titel går att skilja åt. Larm, underhållshändelser och episoder gör likadant.
 
 ## Sök efter en sida, en inställning eller en åtgärd
 
 Tryck på **Cmd+K** (Mac) eller **Ctrl+K** (Windows och Linux), eller klicka på sökikonen i toppfältet, och börja skriva. Sökningen hittar:
 
-- **Varje sida i menyerna**, under namnet som menyn ger den: API-nycklar, Farozon, Jourscheman, Incidentallvar, dina egna Aviseringsmetoder. Varje resultat säger var det finns, till exempel *Projektinställningar › Avancerad*, så att sidor med samma namn (Anpassade fält under Incidenter, Larm och Monitorer) är lätta att skilja åt.
-- **Inställningarna på en sida**, under namnet som deras kort eller reglage visar: *Kräv SSO för inloggning* hittar SSO, och *Aviseringskanaler* hittar Aviseringsinställningar. Skriv namnet på engelska eller på ditt eget språk.
-- **Åtgärder**, efter vad du vill göra: Deklarera incident, Skapa monitor eller Delete Project, som öppnar Farozon. En åtgärd som ändrar något erbjuds bara den som får utföra den.
+- **Varje sida i menyerna**, under namnet som menyn ger den: API-nycklar, Ta bort projekt, Jourscheman, Incidentallvar, dina egna Aviseringsmetoder. Varje resultat säger var det finns, till exempel *Projektinställningar › Avancerad*, så att sidor med samma namn (Anpassade fält under Incidenter, Larm och Monitorer) är lätta att skilja åt.
+- **Inställningarna på en sida**, under namnet som deras kort eller reglage visar: *Kräv SSO för inloggning* hittar SSO, och *Anpassade SMTP-konfigurationer* hittar Aviseringskanaler. Skriv namnet på engelska eller på ditt eget språk.
+- **Åtgärder**, efter vad du vill göra: Deklarera incident, Skapa monitor eller Delete Project, som öppnar Farozon. Skapa statussida, Skapa jourpolicy, Skapa jourschema, Skapa instrumentpanel, Skapa arbetsflöde och Bjud in användare öppnar formuläret på sin lista. En åtgärd som ändrar något erbjuds bara den som får utföra den.
 - **Dina monitorer, incidenter, larm, statussidor och jourpolicyer**, efter namn, och incidenter och larm även efter nummer, som `INC-42`. Varje resultat för en incident eller ett larm börjar med dess nummer, så att två med samma titel går att skilja åt.
+- **Personerna i ditt projekt**, efter namn eller e-post, under Användare: var och en öppnar personens sida. Du hittar de personer som sidan Användare visar dig.
+- **En posts egna sidor**: på en statussida öppnar *sso* dess sida Enkel inloggning. Överallt annars lägger du till postens namn eller dess typ: *status page sso*, eller *acme subscribers* för prenumeranterna på en statussida som heter Acme. Bara poster du kan se erbjuds, och en sida som har bytt namn hittas fortfarande under sitt gamla namn, till exempel *advanced settings*.
+- **Dokumentationen**, i en grupp *Dokumentation* under allt annat: de sidor och avsnitt vars ord stämmer med det du skriver, på ditt språk, även med ett stavfel. Var och en öppnas i en ny flik, så att du behåller din plats.
 
 Sökningen läser det du skriver som du menar det:
 
 - Versaler, accenter, mellanslag och bindestreck spelar ingen roll: *on-call*, *on call* och *oncall* hittar samma sidor, och orden kan stå i valfri ordning.
-- Den känner till andra ord för många sidor, på engelska: *pager* eller *escalation* för Jourpolicyer, *rota* för Jourscheman, *2fa* för tvåfaktorsautentisering, *delete project* för Farozon.
+- Den känner till andra ord för många sidor, på engelska: *pager* eller *escalation* för Jourpolicyer, *rota* för Jourscheman, *2fa* för tvåfaktorsautentisering, *remove project* för Ta bort projekt.
 - Lägg till produktens namn för att smalna av en sökning: *incident custom fields* hittar sidan Anpassade fält under Incidenter.
 - Ett litet stavfel, som *incidnet*, hittar ändå det du menade när inget matchar exakt.
 
@@ -155,7 +181,7 @@ Med en tom sökruta visar sökningen sidorna du nyligen har öppnat, åtgärdern
 
 ## Kortkommandon
 
-Tryck på `?` var som helst i instrumentpanelen för att se alla kortkommandon, eller öppna **Hjälp** och välj **Keyboard shortcuts**. På en Mac är `Mod` Command-tangenten; på Windows och Linux är det Ctrl.
+Tryck på `?` var som helst i instrumentpanelen för att se alla kortkommandon, eller öppna **Hjälp** och välj **Kortkommandon**. På en Mac är `Mod` Command-tangenten; på Windows och Linux är det Ctrl.
 
 | Tangenter | Vad de gör |
 | --- | --- |
@@ -172,10 +198,10 @@ Tryck på `g` och sedan en bokstav för att gå direkt till en produkt. Tryck p�
 | Tangenter | Går till |
 | --- | --- |
 | `g` sedan `h` | Hem |
-| `g` sedan `m` | Övervakare |
+| `g` sedan `m` | Monitorer |
 | `g` sedan `i` | Incidenter |
 | `g` sedan `a` | Larm |
-| `g` sedan `o` | Jourtjänst |
+| `g` sedan `o` | Jour |
 | `g` sedan `s` | Statussidor |
 | `g` sedan `e` | Schemalagt underhåll |
 | `g` sedan `d` | Instrumentpaneler |

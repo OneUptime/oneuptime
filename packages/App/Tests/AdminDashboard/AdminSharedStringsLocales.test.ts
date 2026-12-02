@@ -5,6 +5,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { ADMIN_DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * THE ADMIN DASHBOARD SAYS THE SHARED STRINGS IN THE READER'S LANGUAGE.
@@ -14,7 +15,7 @@ import path from "path";
  * and each looks its strings up by their English text in the app's own
  * locale. The Admin locales lacked many of them - the row dialogs' Error and
  * "Something went wrong. Please try again.", the row menu's More actions
- * and "More actions for", the create button's "Add {{itemName}}", the
+ * and "More actions for {{name}}", the create button's "Add {{itemName}}", the
  * filters, the pagination - so every Admin list read them in English in
  * every language. Each is an entry of all 17 Admin locales now, before the
  * markdownCallouts block as those files keep their flat entries, worded as
@@ -54,24 +55,7 @@ const DASHBOARD_LOCALES: string = path.join(
   "Dashboard/src/Locales",
 );
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...ADMIN_DASHBOARD_LANGUAGES];
 
 // The shared components an Admin list, row, dialog and form are drawn with.
 const SHARED_COMPONENTS: ReadonlyArray<string> = [
@@ -109,7 +93,7 @@ const SHARED_COMPONENTS: ReadonlyArray<string> = [
 const ROW_STRINGS: ReadonlyArray<string> = [
   "Error",
   "More actions",
-  "More actions for",
+  "More actions for {{name}}",
   "Something went wrong. Please try again.",
 ];
 
@@ -261,7 +245,7 @@ describe("the Admin Dashboard's shared strings", () => {
   test("the page's own shared strings are among them: the ⋯ menu, the side menu, a record's ID", () => {
     for (const text of [
       "More options",
-      "Main navigation",
+      "Pages in this section",
       "Skip to main content",
       "Click to copy",
       "Copy to clipboard",

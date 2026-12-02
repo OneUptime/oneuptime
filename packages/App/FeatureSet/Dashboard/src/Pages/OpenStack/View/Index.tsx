@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
 import AiResourceType from "Common/Types/ResourceAiAgent/AiResourceType";
@@ -19,15 +20,22 @@ import {
 } from "Common/Types/OpenStack/OpenStackOverview";
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import Card from "Common/UI/Components/Card/Card";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
@@ -69,19 +77,24 @@ import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionC
 import {
   ResourceAttentionItem,
   ResourceHealth,
+  getResourceAttentionTone,
 } from "../../../Components/ResourcePart/ResourceAttention";
+import { ComponentProps as ResourceAttentionPillProps } from "../../../Components/ResourcePart/ResourceAttentionPill";
+import { ResourceAttentionDialogRead } from "../../../Components/ResourcePart/ResourceAttentionDialog";
 import ResourcePartReadError from "../../../Components/ResourcePart/ResourcePartReadError";
 import { getConfiguredOneUptimeUrl } from "../../../Components/SetupGuide/ConfiguredOneUptimeUrl";
-import { formatBytes } from "../../../Components/TelemetryResource/telemetryFormat";
-import {
-  getResourceConnectionLabel,
-  getResourceHealthLabel,
-} from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import { getResourceConnectionLabel } from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import ResourceHealthPill, {
+  RESOURCE_HEALTH_HINT,
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
   getOpenStackAttentionItems,
   getOpenStackHealth,
+  getOpenStackLostHypervisorItems,
+  getOpenStackWorkersDownItems,
 } from "../Utils/OpenStackHealth";
 import {
   OpenStackAttentionAnswer,
@@ -94,6 +107,7 @@ import {
   fetchOpenStackBlastRadius,
   fetchOpenStackRows,
 } from "../Utils/OpenStackPartData";
+import { formatOpenStackBytes } from "../Utils/OpenStackFigures";
 import { getOpenStackRegionRoute } from "../Utils/OpenStackRegion";
 import {
   OpenStackInventorySummary,
@@ -167,6 +181,80 @@ const NOT_CURRENT: string = translationKey("Nothing current");
 const CANNOT_READ: string = translationKey("This credential can't read these");
 // Not "not reported": the cloud may be reporting fine while OneUptime could not answer.
 const READ_FAILED: string = translationKey("Couldn't read this");
+
+/*
+ * What the Control plane and Hypervisors tiles open (#9594): the workers
+ * that are down and the hypervisors Nova lost, each with why.
+ */
+export const OPENSTACK_WORKERS_HINT: string = translationKey(
+  "Show which workers and why",
+);
+export const OPENSTACK_WORKERS_DOWN_TITLE: PluralTemplate = {
+  one: "{{count}} worker down",
+  other: "{{count}} workers down",
+};
+export const OPENSTACK_NO_WORKER_DOWN: string = translationKey(
+  "Every worker is up now.",
+);
+export const OPENSTACK_HYPERVISORS_HINT: string = translationKey(
+  "Show which hypervisors and why",
+);
+export const OPENSTACK_HYPERVISORS_LOST_TITLE: PluralTemplate = {
+  one: "{{count}} hypervisor lost",
+  other: "{{count}} hypervisors lost",
+};
+export const OPENSTACK_NO_HYPERVISOR_LOST: string = translationKey(
+  "No hypervisor is lost now.",
+);
+
+/*
+ * A tile's pill for the parts its count is about, or none while there is
+ * nothing to list. It says "Show why": the line above it already says how
+ * many, and the dialog's title says it again. A count can hold more than
+ * the read brought (a cloud of thousands of hosts brings few of its
+ * workers, `isPartial`): the list then says it shows only the first.
+ */
+export function getOpenStackTilePill(data: {
+  testId: string;
+  items: Array<ResourceAttentionItem>;
+  // What the tile counts: the dialog's title says it.
+  count: number;
+  isPartial: boolean;
+  hint: string;
+  title: PluralTemplate;
+  description: string;
+  emptyMessage: string;
+  translator: Translator;
+  // True when the list holds more than one kind of part.
+  showKind?: boolean | undefined;
+}): ResourceAttentionPillProps | undefined {
+  if (data.items.length === 0) {
+    return undefined;
+  }
+  const items: Array<ResourceAttentionItem> = data.items;
+  return {
+    testId: data.testId,
+    label:
+      data.translator.translateText(RESOURCE_HEALTH_HINT) ||
+      RESOURCE_HEALTH_HINT,
+    tone: getResourceAttentionTone(items),
+    hint: data.hint,
+    dialog: {
+      title: data.translator.translatePlural(data.title, data.count),
+      description: data.description,
+      // A count the read holds only some of says so under its list.
+      ...(data.isPartial
+        ? {
+            load: (): Promise<ResourceAttentionDialogRead> => {
+              return Promise.resolve({ items: items, isTruncated: true });
+            },
+          }
+        : { items: items }),
+      emptyMessage: data.emptyMessage,
+      showKind: data.showKind === true,
+    },
+  };
+}
 
 /*
  * What a page of the kinds Needs attention caps a read of holds, for the line under it. A
@@ -456,31 +544,14 @@ function getCountChips(
 
 function formatPercent(percent: number | null, translator: Translator): string {
   return percent === null
-    ? "—"
+    ? EMPTY_VALUE_MARK
     : `${translator.formatNumber(Math.round(percent))}%`;
 }
 
-const HEALTH_CLASS_NAMES: Record<
-  ResourceHealth,
-  { pill: string; dot: string }
-> = {
-  Healthy: {
-    pill: "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    dot: "bg-emerald-500",
-  },
-  Degraded: {
-    pill: "bg-amber-50 text-amber-700 ring-amber-200",
-    dot: "bg-amber-500",
-  },
-  Unhealthy: {
-    pill: "bg-red-50 text-red-700 ring-red-200",
-    dot: "bg-red-500",
-  },
-};
-
-const UNKNOWN_HEALTH_CLASS_NAMES: { pill: string; dot: string } = {
-  pill: "bg-gray-50 text-gray-600 ring-gray-200",
-  dot: "bg-gray-400",
+// What a Degraded or Unhealthy cloud's pill opens (ResourceHealthPill).
+export const OPENSTACK_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this cloud is Degraded"),
+  unhealthyTitle: translationKey("Why this cloud is Unhealthy"),
 };
 
 const OpenStackCloudOverview: FunctionComponent<
@@ -822,7 +893,7 @@ const OpenStackCloudOverview: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -914,9 +985,11 @@ const OpenStackCloudOverview: FunctionComponent<
         })
       : read;
   };
-  const rows: Array<OpenStackResource> = asCredentialReadsThem(
+  // Every row the read brought, as this credential reads them: each region reads its own.
+  const rowsAsRead: Array<OpenStackResource> = asCredentialReadsThem(
     attention?.rows || [],
-  ).filter(inScope);
+  );
+  const rows: Array<OpenStackResource> = rowsAsRead.filter(inScope);
   const apisInScope: Array<OpenStackResource> =
     asCredentialReadsThem(apis).filter(inScope);
   const hypervisors: Array<OpenStackResource> = rows.filter(
@@ -936,17 +1009,29 @@ const OpenStackCloudOverview: FunctionComponent<
     return !region || !group.regionName || group.regionName === region;
   });
 
-  const items: Array<ResourceAttentionItem> = getOpenStackAttentionItems({
-    rows: rows,
-    now: now,
-    routeFor: routes.routeFor,
-    nameFor: getOpenStackAttentionName,
-    blastRadiusFor: (
-      row: OpenStackResource,
-    ): { instanceCount: number; projectCount: number } | undefined => {
-      return radii[row.externalId || ""];
-    },
-  });
+  /*
+   * What needs attention among some rows, as the Overview lists it: by name, each a step
+   * from its page, a lost host with what it takes with it.
+   */
+  const attentionItemsOf: (
+    scopeRows: Array<OpenStackResource>,
+  ) => Array<ResourceAttentionItem> = (
+    scopeRows: Array<OpenStackResource>,
+  ): Array<ResourceAttentionItem> => {
+    return getOpenStackAttentionItems({
+      rows: scopeRows,
+      now: now,
+      routeFor: routes.routeFor,
+      nameFor: getOpenStackAttentionName,
+      blastRadiusFor: (
+        row: OpenStackResource,
+      ): { instanceCount: number; projectCount: number } | undefined => {
+        return radii[row.externalId || ""];
+      },
+    });
+  };
+
+  const items: Array<ResourceAttentionItem> = attentionItemsOf(rows);
 
   const accessGaps: Array<OpenStackAccessGap> =
     isConnected && attention
@@ -969,9 +1054,6 @@ const OpenStackCloudOverview: FunctionComponent<
     isConnected &&
     attention !== null &&
     (health !== "Healthy" || accessGaps.length === 0);
-  const healthClassNames: { pill: string; dot: string } = isHealthKnown
-    ? HEALTH_CLASS_NAMES[health]
-    : UNKNOWN_HEALTH_CLASS_NAMES;
 
   const groups: Array<OpenStackServiceGroup> = getOpenStackServiceGroups({
     apis: apisInScope,
@@ -980,22 +1062,27 @@ const OpenStackCloudOverview: FunctionComponent<
     now: now,
   });
 
+  /*
+   * Each region's health, and what makes it so: the Regions card's pill opens that list
+   * (#9728). The same rows as reading the region, as this credential reads them, so its
+   * pill says what that page would: a service closed to the credential is not a region
+   * down, there or here.
+   */
   const healthByRegion: Record<string, ResourceHealth> = {};
+  const attentionByRegion: Record<string, Array<ResourceAttentionItem>> = {};
   if (isConnected && attention) {
     for (const one of regionSummaries) {
-      // The same rows as reading this region, so its pill says what that page would.
-      const regionRows: Array<OpenStackResource> = attention.rows.filter(
-        (row: OpenStackResource): boolean => {
+      const regionItems: Array<ResourceAttentionItem> = attentionItemsOf(
+        rowsAsRead.filter((row: OpenStackResource): boolean => {
           return isOpenStackRowInRegion({
             row: row,
             regionName: one.regionName,
             now: now,
           });
-        },
+        }),
       );
-      healthByRegion[one.regionName] = getOpenStackHealth(
-        getOpenStackAttentionItems({ rows: regionRows, now: now }),
-      );
+      attentionByRegion[one.regionName] = regionItems;
+      healthByRegion[one.regionName] = getOpenStackHealth(regionItems);
     }
   }
 
@@ -1013,6 +1100,54 @@ const OpenStackCloudOverview: FunctionComponent<
   const hypervisorCounts: OpenStackHypervisorCounts =
     getOpenStackHypervisorCounts(hypervisors, leftOut);
   const isCurrent: boolean = isConnected && attention !== null;
+
+  /*
+   * Which workers are down and which hypervisors Nova lost, and why
+   * (#9594): while the read is current, as the tiles' numbers are.
+   */
+  const canSayWhich: boolean = isCurrent && !attentionError;
+  const workersDownPill: ResourceAttentionPillProps | undefined =
+    canSayWhich && workerCounts.down > 0
+      ? getOpenStackTilePill({
+          testId: "openstack-tile-workers-down",
+          items: getOpenStackWorkersDownItems({
+            items: items,
+            workers: workers,
+          }),
+          count: workerCounts.down,
+          isPartial: workerCounts.down > getOpenStackWorkerCounts(workers).down,
+          hint: OPENSTACK_WORKERS_HINT,
+          title: OPENSTACK_WORKERS_DOWN_TITLE,
+          description: OPENSTACK_METRIC_DESCRIPTIONS.controlPlane,
+          emptyMessage: OPENSTACK_NO_WORKER_DOWN,
+          translator: translator,
+        })
+      : undefined;
+  const hypervisorsLostPill: ResourceAttentionPillProps | undefined =
+    canSayWhich && hypervisorCounts.lost > 0
+      ? getOpenStackTilePill({
+          testId: "openstack-tile-hypervisors-lost",
+          items: getOpenStackLostHypervisorItems({
+            items: items,
+            rows: rows,
+            hypervisors: hypervisors,
+            now: now,
+            routeFor: routes.routeFor,
+          }),
+          // A host's nova-compute beside a hypervisor named on its own.
+          showKind: true,
+          count: hypervisorCounts.lost,
+          isPartial:
+            hypervisorCounts.lost >
+            getOpenStackHypervisorCounts(hypervisors).lost,
+          hint: OPENSTACK_HYPERVISORS_HINT,
+          title: OPENSTACK_HYPERVISORS_LOST_TITLE,
+          description: OPENSTACK_METRIC_DESCRIPTIONS.hypervisors,
+          emptyMessage: OPENSTACK_NO_HYPERVISOR_LOST,
+          translator: translator,
+        })
+      : undefined;
+
   const hasAccessGap: (key: string) => boolean = (key: string): boolean => {
     return accessGaps.some((gap: OpenStackAccessGap): boolean => {
       return gap.key === key;
@@ -1090,14 +1225,28 @@ const OpenStackCloudOverview: FunctionComponent<
             )
           : translator.translateText("up") || "up";
 
+  /*
+   * Drawn in the page's direction with each value set apart: a Persian tile
+   * reads "۴۸۰ GiB از ۱٫۰ TiB" from the right, each size with its number
+   * before its unit (issue #7191).
+   */
   const amountSublabel: (used: string, total: string) => string = (
     used: string,
     total: string,
   ): string => {
-    return translator.translateTemplate("{{used}} of {{total}}", {
-      used: used,
-      total: total,
-    });
+    return translator.translateTemplate(
+      "{{used}} of {{total}}",
+      {
+        used: used,
+        total: total,
+      },
+      { setsValuesApart: true },
+    );
+  };
+
+  // A size in the reader's digits: "۶٫۰ TiB".
+  const formatSize: (bytes: number) => string = (bytes: number): string => {
+    return formatOpenStackBytes(bytes, { language: translator.language });
   };
 
   /*
@@ -1149,25 +1298,16 @@ const OpenStackCloudOverview: FunctionComponent<
           <div>
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1">
-                <span
-                  data-testid="openstack-overview-connection"
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                    isConnected
-                      ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                      : "bg-amber-50 text-amber-700 ring-amber-200"
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-1.5 w-1.5 rounded-full ${
-                      isConnected ? "bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                  {getResourceConnectionLabel({
+                <Pill
+                  text={getResourceConnectionLabel({
                     translator: translator,
                     isConnected: isConnected,
                     status: status,
                   })}
-                </span>
+                  isUserContent={true}
+                  tone={isConnected ? PillTone.Success : PillTone.Warning}
+                  dataTestId="openstack-overview-connection"
+                />
                 <InfoTooltip
                   label="Data status"
                   text={OPENSTACK_METRIC_DESCRIPTIONS.dataStatus}
@@ -1179,20 +1319,18 @@ const OpenStackCloudOverview: FunctionComponent<
                */}
               {!isConnected || attention || attentionError ? (
                 <span className="inline-flex items-center gap-1">
-                  <span
-                    data-testid="openstack-overview-health"
-                    data-health={isHealthKnown ? health : "Unknown"}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthClassNames.pill}`}
-                  >
-                    <span
-                      className={`inline-block h-1.5 w-1.5 rounded-full ${healthClassNames.dot}`}
-                    />
-                    {getResourceHealthLabel({
-                      translator: translator,
-                      health: health,
-                      isConnected: isHealthKnown,
-                    })}
-                  </span>
+                  {/*
+                   * Health Unknown in grey until it can be known; Degraded
+                   * or Unhealthy opens why - what needs attention below
+                   * (ResourceHealthPill).
+                   */}
+                  <ResourceHealthPill
+                    health={health}
+                    isConnected={isHealthKnown}
+                    items={items}
+                    testId="openstack-overview-health"
+                    words={OPENSTACK_HEALTH_WORDS}
+                  />
                   <InfoTooltip
                     label="Health"
                     text={OPENSTACK_METRIC_DESCRIPTIONS.health}
@@ -1284,6 +1422,15 @@ const OpenStackCloudOverview: FunctionComponent<
                 })}
               </div>
             )}
+            {/*
+             * The cloud's line: its ID, who connected it and who last
+             * changed it (#10461).
+             */}
+            <RecordActivityLine
+              modelType={OpenStackCloud}
+              recordId={modelId}
+              className="mt-4 border-t border-gray-100 pt-3"
+            />
           </div>
         </Card>
       </div>
@@ -1375,7 +1522,7 @@ const OpenStackCloudOverview: FunctionComponent<
           value={
             isCurrent && apisInScope.length > 0
               ? `${translator.formatNumber(apisUp)}/${translator.formatNumber(apisInScope.length)}`
-              : "—"
+              : undefined
           }
           sublabel={
             !isConnected
@@ -1393,6 +1540,7 @@ const OpenStackCloudOverview: FunctionComponent<
           }
           tone={controlPlaneTone}
           description={OPENSTACK_METRIC_DESCRIPTIONS.controlPlane}
+          attention={workersDownPill}
         />
         <GoldenMetricTile
           title="Hypervisors"
@@ -1401,7 +1549,7 @@ const OpenStackCloudOverview: FunctionComponent<
           value={
             isCurrent && hypervisorCounts.total > 0
               ? `${translator.formatNumber(hypervisorCounts.up)}/${translator.formatNumber(hypervisorCounts.total)}`
-              : "—"
+              : undefined
           }
           sublabel={
             !isConnected
@@ -1421,12 +1569,15 @@ const OpenStackCloudOverview: FunctionComponent<
           }
           tone={hypervisorCounts.lost > 0 ? "danger" : "positive"}
           description={OPENSTACK_METRIC_DESCRIPTIONS.hypervisors}
+          attention={hypervisorsLostPill}
         />
         <GoldenMetricTile
           title="vCPUs allocated"
           icon={IconProp.ChartBar}
           iconColor="blue"
-          value={isConnected ? formatPercent(vcpuPercent, translator) : "—"}
+          value={
+            isConnected ? formatPercent(vcpuPercent, translator) : undefined
+          }
           sublabel={
             !isConnected
               ? nothingCurrent
@@ -1453,7 +1604,9 @@ const OpenStackCloudOverview: FunctionComponent<
           title="Memory allocated"
           icon={IconProp.SquareStack}
           iconColor="violet"
-          value={isConnected ? formatPercent(memoryPercent, translator) : "—"}
+          value={
+            isConnected ? formatPercent(memoryPercent, translator) : undefined
+          }
           sublabel={
             !isConnected
               ? nothingCurrent
@@ -1464,8 +1617,8 @@ const OpenStackCloudOverview: FunctionComponent<
                   : memoryPercent === null || !summary
                     ? NOT_REPORTED
                     : amountSublabel(
-                        formatBytes(summary.memoryAllocatedBytes),
-                        formatBytes(summary.memoryCapacityBytes),
+                        formatSize(summary.memoryAllocatedBytes),
+                        formatSize(summary.memoryCapacityBytes),
                       )
           }
           percent={isConnected ? memoryPercent : null}
@@ -1476,7 +1629,9 @@ const OpenStackCloudOverview: FunctionComponent<
           title="Storage used"
           icon={IconProp.Database}
           iconColor="amber"
-          value={isConnected ? formatPercent(storagePercent, translator) : "—"}
+          value={
+            isConnected ? formatPercent(storagePercent, translator) : undefined
+          }
           sublabel={
             !isConnected
               ? nothingCurrent
@@ -1490,17 +1645,18 @@ const OpenStackCloudOverview: FunctionComponent<
                       ? translator.translateTemplate(
                           "{{used}} of {{total}} · fullest pool {{percent}}",
                           {
-                            used: formatBytes(summary.storageUsedBytes),
-                            total: formatBytes(summary.storageCapacityBytes),
+                            used: formatSize(summary.storageUsedBytes),
+                            total: formatSize(summary.storageCapacityBytes),
                             percent: formatPercent(
                               fullestPoolPercent,
                               translator,
                             ),
                           },
+                          { setsValuesApart: true },
                         )
                       : amountSublabel(
-                          formatBytes(summary.storageUsedBytes),
-                          formatBytes(summary.storageCapacityBytes),
+                          formatSize(summary.storageUsedBytes),
+                          formatSize(summary.storageCapacityBytes),
                         )
           }
           percent={isConnected ? storagePercent : null}
@@ -1517,6 +1673,7 @@ const OpenStackCloudOverview: FunctionComponent<
         <OpenStackRegionsCard
           regions={regionSummaries}
           healthByRegion={healthByRegion}
+          attentionByRegion={attentionByRegion}
           selectedRegion={region}
           getRegionRoute={(regionName: string): Route => {
             return getOpenStackRegionRoute(cloudRoute, regionName);

@@ -34,12 +34,19 @@ import {
   countLiveInstancesByApp,
   getCloudAppGroupLabel,
 } from "../../Pages/AppPlatforms/Utils/CloudApps";
+import { hasCloudAppSentTraces } from "../../Pages/AppPlatforms/Utils/CloudAppTelemetrySetup";
 import {
   CLOUD_APP_SIGNAL_WINDOW_MINUTES,
   CloudAppSignalResult,
   fetchCloudAppInstances,
   fetchCloudAppSignals,
 } from "../../Pages/AppPlatforms/Utils/CloudAppReads";
+import {
+  CloudAppPlatformSignalResult,
+  CloudAppPlatformSignals,
+  fetchCloudAppPlatformSignals,
+  showsCloudAppPlatformSignals,
+} from "../../Pages/AppPlatforms/Utils/CloudAppPlatformSignals";
 import { CloudResourceScopeSource } from "../../Pages/AppPlatforms/Utils/CloudResourceTelemetryScope";
 import {
   CloudAppRevisionCell,
@@ -47,6 +54,12 @@ import {
   CloudAppStateCell,
 } from "./CloudAppCells";
 import CloudAppFacts, { CloudAppFact } from "./CloudAppFacts";
+import { getAppsCloudAccountFacet } from "./AppPlatformsAccountFacet";
+import useResourceOwners, {
+  UseResourceOwnersResult,
+} from "../ResourceOwners/useResourceOwners";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 
 /*
  * A list of App Platforms apps: every app on every platform (All Apps), or
@@ -58,7 +71,15 @@ import CloudAppFacts, { CloudAppFact } from "./CloudAppFacts";
  *
  * The rows are CloudApp's; the instances and the numbers are read beside
  * them for the rows on the page (fetchCloudAppInstances, and one grouped
- * read per environment for the numbers: fetchCloudAppSignals).
+ * read per environment for the numbers: fetchCloudAppSignals). An App
+ * Service app that sends no traces shows its site's numbers from Azure
+ * Monitor instead, marked as Azure Monitor's (#10406): the site the server
+ * keeps on the app, read as the reader may, in three reads for the page
+ * (fetchCloudAppPlatformSignals).
+ *
+ * All Apps has a Cloud Account chip above the rows: an app is in the
+ * account its environment is in (AppPlatformsAccountFacet). Cloud's
+ * Overview links here with it set to the accounts Cloud reads.
  */
 
 export const APPS_TABLE_TITLE: string = translationKey("Apps");
@@ -73,13 +94,18 @@ export const NO_APPS_MESSAGE: string = translationKey(
 );
 
 const SIGNAL_WINDOW_NOTE: string = translationKey(
-  "Each app's error rate, requests and p95 latency in the last hour, from the spans where requests enter it.",
+  "Each app's error rate, requests and p95 latency in the last hour, from the spans where requests enter it. An App Service app that sends no traces shows its site's numbers from Azure Monitor instead, and says so.",
 );
 
+// The clouds' product names, as written in every language (DropdownOption.isUserContent).
 const PLATFORM_FILTER_OPTIONS: Array<DropdownOption> =
   MANAGED_CLOUD_PLATFORMS.map(
     (descriptor: ManagedCloudPlatformDescriptor): DropdownOption => {
-      return { label: descriptor.productName, value: descriptor.platform };
+      return {
+        label: descriptor.productName,
+        value: descriptor.platform,
+        isUserContent: true,
+      };
     },
   );
 
@@ -116,6 +142,12 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
     new Map<string, number>(),
   );
   const [instancesLoaded, setInstancesLoaded] = useState<boolean>(false);
+  // App Service apps that send no traces: their sites' numbers (#10406).
+  const [platformSignals, setPlatformSignals] = useState<
+    Map<string, CloudAppPlatformSignals>
+  >(new Map<string, CloudAppPlatformSignals>());
+  const [isLoadingPlatformSignals, setIsLoadingPlatformSignals] =
+    useState<boolean>(false);
   // Only the latest page's reads land: an older one is dropped.
   const fetchCount: React.MutableRefObject<number> = useRef<number>(0);
 
@@ -136,7 +168,21 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
       );
     }, [environmentId, props.environment, props.environments]);
 
-  const query: Query<CloudApp> = useMemo((): Query<CloudApp> => {
+  /*
+   * All Apps' chips: the account an app's environment is in. An
+   * environment's own Apps tab has one environment, and no chip.
+   */
+  const accountChips: UseResourceOwnersResult<CloudApp> =
+    useResourceOwners<CloudApp>({
+      persistKey: environmentId ? undefined : props.id,
+      showOwnerFacet: false,
+      extraFacets:
+        environmentId || !props.environments
+          ? []
+          : [getAppsCloudAccountFacet(props.environments)],
+    });
+
+  const baseQuery: Query<CloudApp> = useMemo((): Query<CloudApp> => {
     if (environmentId) {
       return { cloudResourceId: new ObjectID(environmentId) };
     }
@@ -152,6 +198,11 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
     } as Query<CloudApp>;
   }, [environmentId, props.environments]);
 
+  // The list's own environments, narrowed by the chip when it is set.
+  const query: Query<CloudApp> = environmentId
+    ? baseQuery
+    : accountChips.mergeFiltersIntoQuery(baseQuery);
+
   const onRowsFetched: (apps: Array<CloudApp>) => void = (
     apps: Array<CloudApp>,
   ): void => {
@@ -165,6 +216,22 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
 
     setIsLoadingSignals(true);
     setInstancesLoaded(false);
+    setIsLoadingPlatformSignals(true);
+
+    fetchCloudAppPlatformSignals({ apps })
+      .then((result: CloudAppPlatformSignalResult): void => {
+        if (thisFetch !== fetchCount.current) {
+          return;
+        }
+        setPlatformSignals(result.signals);
+        setIsLoadingPlatformSignals(false);
+      })
+      .catch((): void => {
+        if (thisFetch !== fetchCount.current) {
+          return;
+        }
+        setIsLoadingPlatformSignals(false);
+      });
 
     fetchCloudAppSignals({ apps, environments })
       .then((result: CloudAppSignalResult): void => {
@@ -203,7 +270,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     setSignals(new Map<string, CloudAppSignals>());
     setLiveInstances(new Map<string, number>());
-  }, [query]);
+    setPlatformSignals(new Map<string, CloudAppPlatformSignals>());
+  }, [baseQuery]);
 
   const getAppRoute: (app: CloudApp) => Route = (app: CloudApp): Route => {
     return RouteUtil.populateRouteParams(
@@ -285,6 +353,14 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
       sortBy="name"
       sortOrder={SortOrder.Ascending}
       noItemsMessage={NO_APPS_MESSAGE}
+      {...(environmentId
+        ? {}
+        : {
+            topContent: accountChips.filterBar,
+            emptyState: accountChips.emptyState,
+            currentFacetState: accountChips.facetSaveState,
+            onFacetStateRestored: accountChips.restoreFacetState,
+          })}
       onFetchSuccess={(data: Array<CloudApp>): void => {
         onRowsFetched(data);
       }}
@@ -295,6 +371,11 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
         telemetryAttributes: true,
         currentRevisionSince: true,
         lastSeenAt: true,
+        // An app that sends no traces reads "No traces", not "No requests".
+        tracesLastReceivedAt: true,
+        // ...or, on App Service, its site's numbers (#10406).
+        providerResourceId: true,
+        platformCloudResourceId: true,
       }}
       searchableFields={["name", "serviceName"]}
       cardProps={{
@@ -337,6 +418,8 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
            */
           wrapContent: true,
           wrapMaxWidthClassName: "max-w-xs",
+          // A mark beside the name: the name reads its own way, the cell the page's.
+          getLineText: drawsItsOwnLines,
           getElement: (app: CloudApp): ReactElement => {
             const where: Array<CloudAppFact> = getWhere(app);
 
@@ -358,7 +441,13 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
                     to={getAppRoute(app)}
                     className="break-words text-sm font-medium text-gray-900 hover:underline"
                   >
-                    {app.name || "—"}
+                    <IsolatedText
+                      text={
+                        app.name ||
+                        translator.translateText("Unnamed") ||
+                        "Unnamed"
+                      }
+                    />
                   </AppLink>
                   {/*
                    * Each part is kept whole where it fits - a region such as
@@ -423,6 +512,11 @@ const CloudAppsTable: FunctionComponent<ComponentProps> = (
               <CloudAppSignalsSummaryCell
                 signals={signalsOf(app)}
                 isLoading={isLoadingSignals}
+                hasTraces={hasCloudAppSentTraces(app)}
+                platformSignals={platformSignals.get(idOf(app._id))}
+                isLoadingPlatformSignals={
+                  isLoadingPlatformSignals && showsCloudAppPlatformSignals(app)
+                }
               />
             );
           },

@@ -253,7 +253,7 @@ OneUptimes [inställningar för åtkomst till privata nätverk](/docs/self-hoste
 
 ### Utgående åtkomst och IP-begränsningar
 
-Tillåt DNS-uppslag och utgående HTTPS från OneUptime-appen. Använd `graph.microsoft.com`, `login.microsoftonline.com`, Bot Frameworks autentiserings- och kanalslutpunkter och den URL för anslutningstjänsten som anges för en konversation. Reservanslutningen i det kommersiella molnet är `https://smba.trafficmanager.net/teams/`; konversationers tjänst-URL:er kan vara andra. Följ [Microsofts brandväggsvägledning](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) och granska blockerad trafik under testning; det här är inte en fullständig lista över värdnamn. I ett [moln för amerikanska myndigheter](#moln-för-amerikanska-myndigheter) är det här molnets egna värdar.
+Tillåt DNS-uppslag och utgående HTTPS från OneUptime-appen. Använd `graph.microsoft.com`, `login.microsoftonline.com`, Bot Frameworks autentiserings- och kanalslutpunkter och den URL för anslutningstjänsten som anges för en konversation. Reservanslutningen i det kommersiella molnet är `https://smba.trafficmanager.net/teams/`; konversationers tjänst-URL:er kan vara andra. Följ [Microsofts brandväggsvägledning](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) och granska blockerad trafik under testning; det här är inte en fullständig lista över värdnamn. I ett [moln för amerikanska myndigheter](#moln-för-amerikanska-myndigheter) är det här molnets egna värdar. Bakom en utgående proxy når boten alla dessa genom den, utom värdarna i `NO_PROXY`, precis som resten av servern: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
 
 Microsoft stöder inte fasta IP-tillåtelselistor för inkommande Bot Framework-trafik, eftersom dess källadresser ändras. IP-intervallen för media från Teams-klienter beskriver inte var botwebhookar kommer ifrån. Håll Bot Framework-autentiseringen aktiverad i stället för att behandla en käll-IP som bevis på identitet.
 
@@ -361,7 +361,7 @@ Bevilja **TeamsAppInstallation.ReadForTeam.All** (steg 2) så att OneUptime tala
 
 Installation sker per team. Att lägga till OneUptime i ett team gör ingenting för andra team, och det gör inte heller att ansluta integrationen: det ger *läsåtkomst* till Graph i hela klientorganisationen, och därför kan kanalväljaren visa dig kanaler från team där boten inte kan publicera. Slutför **steg 9** i varje team där du vill ha aviseringar.
 
-### "Testregel" fungerar men riktiga aviseringar kommer aldrig fram
+### "Testa regel" fungerar men riktiga aviseringar kommer aldrig fram
 
 Kontrollera vilka mål regeln faktiskt har aktiverade. En regel testar bara det den är inställd för: med **Skapa en kanal för varje incident** aktiverat skapar testet en kanal och publicerar i den, vilket bevisar att boten kan publicera *i det team där den kanalen skapades*, och ingenting om något annat team. **Projektinställningar > Aviseringar > Aviseringsloggar** registrerar varje testutskick, inklusive Microsofts exakta fel när ett misslyckas.
 

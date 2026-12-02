@@ -15,6 +15,7 @@ import OnCallDutyExecutionLogs from "../Pages/OnCallDuty/OnCallDutyExecutionLogs
 
 import OnCallDutyUserOverrides from "../Pages/OnCallDuty/UserOverrides";
 import OnCallDutyReadiness from "../Pages/OnCallDuty/Readiness";
+import OnCallDutyGuidedSetup from "../Pages/OnCallDuty/GuidedSetup";
 import OnCallDutyCalendarFeeds from "../Pages/OnCallDuty/CalendarFeeds";
 import OnCallDutyScheduleTimeline from "../Pages/OnCallDuty/ScheduleTimeline";
 
@@ -38,6 +39,7 @@ import OnCallDutySchedules from "../Pages/OnCallDuty/OnCallDutySchedules";
 import OnCallDutyScheduleView from "../Pages/OnCallDuty/OnCallDutySchedule/Index";
 import OnCallDutyScheduleViewDelete from "../Pages/OnCallDuty/OnCallDutySchedule/Delete";
 import OnCallDutyScheduleViewLayers from "../Pages/OnCallDuty/OnCallDutySchedule/Layers";
+import OnCallDutyScheduleViewOverrides from "../Pages/OnCallDuty/OnCallDutySchedule/Overrides";
 
 import OnCallDutyScheduleViewNotificationLogs from "../Pages/OnCallDuty/OnCallDutySchedule/NotificationLogs";
 import OnCallDutyScheduleViewOwners from "../Pages/OnCallDuty/OnCallDutySchedule/Owners";
@@ -472,6 +474,20 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
         })}
       </PageRoute>
 
+      {/*
+       * Guided setup: page the right person, and escalate (#6805). Its own
+       * page, outside the side menu's layout, as Monitors' guided setup is.
+       */}
+      <PageRoute
+        path={OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_GUIDED_SETUP] || ""}
+        element={
+          <OnCallDutyGuidedSetup
+            {...props}
+            pageRoute={RouteMap[PageMap.ON_CALL_DUTY_GUIDED_SETUP] as Route}
+          />
+        }
+      />
+
       <PageRoute
         path={OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_POLICY_VIEW] || ""}
         element={<OnCallDutyPolicyViewLayout {...props} />}
@@ -680,6 +696,20 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES,
+          )}
+          element={
+            <OnCallDutyScheduleViewOverrides
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES] as Route
               }
             />
           }

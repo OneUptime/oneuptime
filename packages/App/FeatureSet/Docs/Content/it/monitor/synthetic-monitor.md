@@ -48,7 +48,7 @@ I browser sono Chromium e Firefox.
 :::steps
 ### Iniziare un nuovo monitor
 
-Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Synthetic Monitor** sotto **Monitoraggio sintetico**, oppure digitate `playwright` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
+Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Monitor sintetico** sotto **Monitoraggio sintetico**, oppure digitate `playwright` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
 
 ### Aggiungere lo script
 
@@ -128,7 +128,7 @@ I dati restituiti dallo script vengono serializzati in JSON prima di essere salv
 
 ### Avvisi sui dati restituiti
 
-Ciò che lo script restituisce come `data` è il **Result Value** del monitor, che un criterio può confrontare. Quando `data` è un oggetto o un array, compilate **Percorso del campo (facoltativo)** nel filtro Result Value per confrontare uno dei suoi campi: per esempio `status`, `timings.loadTime` o `errors[0].message`. Il filtro viene controllato sui dati di ogni browser e dimensione dello schermo su cui gira il monitor, e corrisponde quando corrisponde uno qualsiasi di essi. Consultate [Avvisi sui dati restituiti](/docs/monitor/custom-code-monitor#avvisi-sui-dati-restituiti) per come funzionano percorsi e condizioni.
+Ciò che lo script restituisce come `data` è il **Valore del risultato** del monitor, che un criterio può confrontare. Quando `data` è un oggetto o un array, compilate **Percorso del campo (facoltativo)** nel filtro Valore del risultato per confrontare uno dei suoi campi: per esempio `status`, `timings.loadTime` o `errors[0].message`. Il filtro viene controllato sui dati di ogni browser e dimensione dello schermo su cui gira il monitor, e corrisponde quando corrisponde uno qualsiasi di essi. Consultate [Avvisi sui dati restituiti](/docs/monitor/custom-code-monitor#avvisi-sui-dati-restituiti) per come funzionano percorsi e condizioni.
 
 ## Screenshot
 
@@ -156,8 +156,15 @@ return {
 
 Un'esecuzione conserva fino a 20 screenshot, ciascuno fino a 10 MB e 50 MB in totale. Uno screenshot può anche comparire nell'incidente o nell'avviso aperto da un'esecuzione fallita (nella sua pagina e nelle email che lo riguardano) se lo inserite nella descrizione di incidente o di avviso del monitor. Consultate [Mostrare uno screenshot](/docs/monitor/incident-alert-templating#mostrare-uno-screenshot).
 
+Quando un'esecuzione esaurisce il tempo, la sonda acquisisce anche uno screenshot di ogni pagina che lo script ha ancora aperta, così potete vedere dove si è fermato. Lo screenshot della prima pagina si chiama `timed-out-page`, e quelli delle altre `timed-out-page-2`, `timed-out-page-3` e così via, nell'ordine in cui le pagine sono state aperte. Il riepilogo del monitor li mostra come «Pagina quando lo script è andato in timeout» e «Pagina 2 quando lo script è andato in timeout», e la descrizione di un incidente o di un avviso può mostrarli come qualsiasi altro screenshot. Contano nei limiti sopra, dopo gli screenshot dello script stesso.
+
+Gli screenshot di un controllo restano nei log del monitor stesso, non nei log di un incidente o di un avviso né nei cambi di stato di un monitor: questi conservano il resto del controllo, e ogni esecuzione i cui screenshot sono stati omessi lo indica (`areScreenshotsOmitted`). Gli screenshot già salvati lì vengono cancellati dopo l'aggiornamento da un job che gira ogni ora, un po' alla volta, finché non ne resta nessuno.
+
+> [!NOTE]
+> In un'installazione self-hosted, PostgreSQL riutilizza lo spazio lasciato dagli screenshot cancellati, ma non lo restituisce al disco. Per ridurre il database una volta cancellati, eseguite `VACUUM FULL` sulle tabelle più grandi in una finestra di manutenzione, perché blocca ogni tabella mentre la riscrive, oppure usate `pg_repack`, che non la blocca.
+
 :::details Restituire gli screenshot (metodo precedente)
-Per compatibilità con il passato, potete anche restituire gli screenshot dallo script come parte del valore di ritorno. Gli screenshot restituiti così vengono conservati **solo** quando lo script termina normalmente: vanno persi se lo script genera un errore. Preferite il canale laterale descritto sopra quando volete prove dei fallimenti.
+Per compatibilità con il passato, potete anche restituire gli screenshot dallo script come parte del valore di ritorno. Gli screenshot restituiti così vengono conservati **solo** quando lo script termina normalmente: vanno persi se lo script genera un errore o esaurisce il tempo. Preferite il canale laterale descritto sopra quando volete prove dei fallimenti.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Per creare un segreto e scegliere quali monitor possono usarlo, consultate [Segreti del monitor](/docs/monitor/monitor-secrets).
+
+Un segreto di tipo codice monouso contiene la chiave di configurazione dell'autenticazione a due fattori di un sito invece di un valore. Il suo `{{monitorSecrets.NAME}}` è il codice del momento in cui lo script si avvia, e `await oneuptime.getTotpCode("NAME")` genera un codice nuovo quando lo script lo chiede, il che è adatto a un accesso che arriva alla richiesta del codice dopo qualche pagina. Consultate [Accedere con un codice monouso](/docs/monitor/monitor-secrets#accedere-con-un-codice-monouso).
 
 ## Metriche personalizzate
 
@@ -232,10 +241,10 @@ Un'esecuzione può catturare al massimo 100 metriche, solo con valori numerici, 
 | Tipo di filtro | Cosa controlla |
 | --- | --- |
 | **Errore** | L'errore generato da un'esecuzione, se presente. |
-| **Result Value** | I `data` restituiti da un'esecuzione. |
+| **Valore del risultato** | I `data` restituiti da un'esecuzione. |
 | **Tempo di esecuzione (in ms)** | Quanto è durata un'esecuzione. |
 | **Tipo di browser** | Il browser usato da un'esecuzione: **Uguale a** o **Diverso da**. |
-| **Screen Size** | La dimensione dello schermo usata da un'esecuzione: **Uguale a** o **Diverso da**. |
+| **Dimensione dello schermo** | La dimensione dello schermo usata da un'esecuzione: **Uguale a** o **Diverso da**. |
 
 Ogni filtro viene controllato su ogni esecuzione, e corrisponde quando corrisponde anche una sola esecuzione. I filtri vengono controllati separatamente, non esecuzione per esecuzione: **Errore** Non è vuoto insieme a **Tipo di browser** Uguale a `Firefox` corrisponde quando un'esecuzione qualsiasi è fallita e una delle esecuzioni ha usato Firefox, non solo quando è fallita l'esecuzione Firefox. Per tenere d'occhio un browser da solo, dategli un monitor tutto suo.
 
@@ -253,6 +262,7 @@ Nei modelli di incidente e di avviso, ogni esecuzione si trova in `{{syntheticRe
 | `crypto` | Un'implementazione per worker del browser di hash SHA-256, HMAC-SHA-256, `randomBytes`, `randomInt` e `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` ed `error`. I messaggi vengono conservati con ogni esecuzione. |
 | `oneuptime.captureMetric` | Cattura una metrica personalizzata. Consultate [Metriche personalizzate](#metriche-personalizzate). |
+| `oneuptime.getTotpCode` | Genera il codice attuale di un segreto di tipo codice monouso: `await oneuptime.getTotpCode("NAME")`. Consultate [Usare i segreti del monitor](#usare-i-segreti-del-monitor). |
 | `http` | Una facciata di compatibilità con buffer, solo lato client, che supporta `request`, `get` e `Agent`. |
 | `https` | L'equivalente HTTPS della facciata `http` solo lato client. |
 | `Buffer`, `setTimeout`, `setInterval` | E le loro funzioni `clear`. |
@@ -284,7 +294,7 @@ I listener di eventi non possono attraversare il confine di isolamento. Usate `p
 :::
 
 :::details L'esecuzione va in timeout
-Attendete elementi precisi con `page.waitForSelector(...)` e un `timeout` più breve del limite dello script stesso, così l'esecuzione fallisce sul passaggio lento con un errore chiaro.
+**Mostra altri dettagli** nel riepilogo del monitor mostra «Pagina quando lo script è andato in timeout»: la pagina su cui si trovava lo script quando il suo tempo è scaduto. Perché l'esecuzione fallisca proprio sul passaggio lento, con un errore chiaro, attendete elementi precisi con `page.waitForSelector(...)` e un `timeout` più breve del limite dello script stesso.
 :::
 
 :::details Una sonda self-hosted dice di non trovare l'eseguibile del browser

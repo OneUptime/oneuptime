@@ -195,10 +195,10 @@ describe("the Profiler's AI section", () => {
     expect(describeTelemetryAiRuleTiming(null)).toBe("Right away");
     expect(describeTelemetryAiRuleTiming(0)).toBe("Right away");
     expect(describeTelemetryAiRuleTiming(1)).toBe(
-      "If still found after 1 minute",
+      "If still found after 1\u00A0minute",
     );
     expect(describeTelemetryAiRuleTiming(60)).toBe(
-      "If still found after 60 minutes",
+      "If still found after 60\u00A0minutes",
     );
     expect(copy.timing[InvestigationRuleTiming.AfterWait].title).toBe(
       "Only if still found after a wait",
@@ -336,9 +336,9 @@ describe("the logs' words", () => {
     );
   });
 
-  test("a failed read names the page as its lane does: Activity in Logs, the AI logs elsewhere", () => {
+  test("a failed read names the page as its lane does: AI activity across lanes", () => {
     expect(TELEMETRY_AI_LOGS_COULD_NOT_LOAD).toBe(
-      "Could not load the AI logs: {{error}}",
+      "Could not load the AI activity: {{error}}",
     );
     expect(TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Log].logsCouldNotLoad).toBe(
       "Could not load the AI activity: {{error}}",

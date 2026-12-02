@@ -12,7 +12,7 @@ OneUptime 會拒絕向解析到私有、回送或連結本機範圍的主機傳�
 | --- | --- | --- |
 | 工作流程、專案 Webhook、待命使用者 Webhook | **API 伺服器**的環境 | 拒絕私有位址 |
 | 資料來源、LLM 供應商、SMTP 伺服器、OIDC 探索及其他連線 | **API 伺服器**的環境 | 允許私有位址 |
-| API、Website、External Status Page 和 Custom JavaScript Code **監測器** | **探測器**本身的環境 | 拒絕私有位址 |
+| API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 **監測器** | **探測器**本身的環境 | 拒絕私有位址 |
 
 ```mermaid title="三個開關，各自負責一類連線"
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"預設關閉"| Private
 ```
 
-Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態、Synthetic 和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的 HTTP 傳輸，也就是 API、Website、External Status Page 和 Custom JavaScript Code 監測器。
+Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態、Synthetic 和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的 HTTP 傳輸，也就是 API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 監測器。
 
 :::cards
 - [Webhook 和工作流程](#webhook-和工作流程): 允許 Webhook 向你的網路內傳送請求。
@@ -50,7 +50,7 @@ Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資
 
 雲端中繼資料端點 `169.254.169.254` 被放在禁止層級是有原因的。在雲端虛擬機器上，它會把執行個體的 IAM 憑證交給任何能從這台機器發出 HTTP 請求的東西，因此任何全面性的設定都永遠不會開放它。
 
-在內部攜帶 IPv4 目標的 IPv6 寫法（IPv4 對應（`::ffff:10.0.0.5`）、NAT64、6to4、Teredo）會依照實際到達的 IPv4 位址分類，因此無法借助這些寫法繞過私有層級的放行，把禁止的位址偷渡進來。
+在內部攜帶 IPv4 目標的 IPv6 寫法（IPv4 對應（`::ffff:10.0.0.5`）、IPv4 相容（`::10.0.0.5`）、NAT64、6to4、Teredo）無論怎麼書寫，都會依照實際到達的 IPv4 位址分類，因此無法借助這些寫法繞過私有層級的放行，把禁止的位址偷渡進來。
 
 ## Webhook 和工作流程
 
@@ -61,8 +61,9 @@ Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資
 - 工作流程 **Custom JavaScript** 元件發出的 HTTP 請求
 - 專案 Webhook 通知（事件、警示、監測器、待命、排定維護、狀態頁面事件）
 - 待命**使用者 Webhook**
+- 你的團隊從儀表板、用 API 金鑰或由工作流程新增的狀態頁面 Webhook 訂閱者
 
-**不**受此管控、將來也不會受此管控的是 **狀態頁面訂閱者 Webhook**。任何造訪公開狀態頁面的人都能註冊一個，因此放寬這個目標會讓網際網路上的任何人都能讓你的伺服器向你的私有網路傳送 POST 請求。這一點無法設定。
+**不**受此管控、將來也不會受此管控的是 **在狀態頁面上自行註冊的 Webhook 訂閱者**。任何造訪公開狀態頁面的人都能註冊一個，因此放寬這個目標會讓網際網路上的任何人都能讓你的伺服器向你的私有網路傳送 POST 請求。即使你團隊中有人編輯過其中一個，它們的 Webhook 也只能連到公開位址。這一點無法設定。
 
 不是 Webhook 的對外連線（外部資料來源、LLM 供應商、SMTP 伺服器（專案的 SMTP 設定和工作流程 **Email** 元件）、SMTP OAuth 權杖端點、OIDC 探索和 Runbook HTTP 步驟）由 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` 另外管理，在自行託管安裝中已經允許私有範圍。請參閱[其他對外連線](#其他對外連線)。
 
@@ -141,9 +142,11 @@ outboundConnections:
 
 開啟後，被拒絕的主機名稱在回報時不會說明它解析到什麼，例如 _"LLM provider host ollama.internal could not be reached."_ 這樣的訊息。完全無法解析的名稱也會得到相同的訊息，因此專案成員無法利用這些欄位查出有哪些內部名稱存在。以 IP 形式輸入的位址仍會連同原因一起列出，例如 _"LLM provider host 10.0.4.12 is not allowed: private network address."_ 這樣的訊息。設定 `LOG_LEVEL=DEBUG` 後，應用程式會記錄每個被拒絕的名稱所解析到的位址。
 
+在對外代理伺服器之後，透過 HTTP 進行的連線會像 Webhook 一樣經過代理伺服器：透過 HTTP 讀取的資料來源和安全性事件連線、威脅情報來源、LLM 供應商、OAuth 權杖 URL、OIDC 單一登入、外部行事曆、MCP 伺服器、備份、自訂網域驗證、Runbook HTTP 步驟以及 Grafana OnCall 匯入，都會使用 `HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY` 中設定的代理伺服器，無論它是以位址還是以主機名稱指定。使用者名稱或密碼中含有 URL 保留的字元（例如 `@`、`:` 或 `%`）時，要以百分比編碼書寫，例如密碼 `p@ss` 寫成 `http://user:p%40ss@proxy.internal:3128`，OneUptime 會以解碼後的值登入。OneUptime 仍會先檢查位址，也從不跟隨重新導向，但解析名稱並建立連線的是代理伺服器，因此請在代理伺服器本身拒絕鏈路本機目的地，尤其是 `169.254.169.254`。伺服器本身發給其合作服務的請求也會經過代理伺服器：透過 Amazon SES、Mailgun、Postmark、Resend、SendGrid 和 Microsoft Graph 寄送的電子郵件，透過 Twilio 傳送的簡訊和通話，傳到行動應用程式和瀏覽器的推播通知，使用 Google 和 Microsoft 登入，Zoom、Google Meet 和 Microsoft Teams 會議，Google SecOps，雲端市集，以及用於伺服器本身 AWS 角色的 AWS STS。Microsoft Teams 機器人也會經過代理伺服器：取得用來驗證 Teams 每則訊息的金鑰時、從 Microsoft 取得權杖時，以及傳送回覆時。代理伺服器拒絕請求時，錯誤會說明這一點，並附上代理伺服器的回應（未接受使用者名稱和密碼時為 `407`），但從不指出代理伺服器本身。`NO_PROXY` 中的主機會被直接連線；對於 OneUptime 會檢查位址的連線，會連到它檢查過的位址：請把你的內部主機列在那裡，可以寫名稱、`.corp.example` 這樣的尾碼，或 `10.0.0.0/8` 這樣的位址範圍。Twilio 自己的用戶端只讀取 `HTTP_PROXY`：只設定了它時，簡訊和通話仍會經過它，伺服器會記錄一次日誌，說明其他 HTTPS 請求是直接送出的。EC2 執行個體中繼資料服務以及 ECS 和 EKS Pod Identity 的憑證端點會提供伺服器本身的 AWS 憑證，它們只回應這台機器，因此一律直接存取。資料庫和 SMTP 連線以及 Git 伺服器一律直接連線，不經過代理伺服器。
+
 ## 探測器和監測器
 
-受影響的監測器類型有四種：**API**、**網站**、**External Status Page** 和 **Custom JavaScript Code**。在預設的探測器上，它們可以存取公開的 HTTP(S) 目標，但會拒絕私有位址空間。API、Website 和 External Status Page 監測器會為每個連線驗證並固定 DNS 結果，並重新驗證每一次重新導向；Custom JavaScript Code 則在其沙箱橋接中套用相同的位址政策。
+受影響的監測器類型有四種：**API**、**網站**、**外部狀態頁面** 和 **自訂 JavaScript 程式碼**。在預設的探測器上，它們可以存取公開的 HTTP(S) 目標，但會拒絕私有位址空間。API、Website 和 外部狀態頁面 監測器會為每個連線驗證並固定 DNS 結果，並重新驗證每一次重新導向；自訂 JavaScript 程式碼 則在其沙箱橋接中套用相同的位址政策。
 
 這個開關由 **探測器處理程序從它自己的環境中** 讀取，而不是從 API 伺服器的環境中讀取，而且每個探測器都會讀取它：Docker Compose 隨附的探測器、Helm chart 部署的探測器，以及你自行執行的任何[自訂探測器](/docs/probe/custom-probe)。誰部署探測器，誰就控制它的環境，也是知道該探測器能看到哪個網路的一方：自訂探測器通常是另一台機器，往往由另一個人執行，而且它從不讀取 API 伺服器的設定。
 
@@ -182,11 +185,12 @@ probes:
 再次執行工作流程或監測器。如果仍被拒絕，錯誤訊息會指出是哪道關卡關閉了：
 
 - _"...points to a private network address and is not allowed. Self-hosted instances can allow this by setting `ALLOW_PRIVATE_NETWORK_WEBHOOKS`..."_ — 缺少 API 伺服器設定。
+- _"...is not allowed. This subscriber signed up on the status page, so its webhook must be on the public internet."_ 或者，狀態頁面本身顯示的 _"...is not allowed. Use a webhook URL on the public internet."_ — 該 Webhook 屬於在狀態頁面上自行註冊的訂閱者，沒有任何設定能涵蓋它。請改由你的團隊從儀表板、用 API 金鑰或透過工作流程把它新增為 Webhook 訂閱者。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — 執行該監測器的是私有（自訂）探測器，且它的開關是關閉的。請注意，這項設定是在探測器上，而不是在 API 伺服器上。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 執行該監測器的是隨附（全域）探測器，且它的開關是關閉的。如果執行個體上的每個專案都可以存取那個網路，請依上文所述為該探測器開啟開關；否則，請在監測器上選擇一個私有探測器。
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 執行該監測器的是環境中有 `BILLING_ENABLED=true` 的全域探測器。在那裡，自動註冊的全域探測器無論開關如何設定都只存取公開網路；請在目標網路內部署一個私有探測器，並在監測器上選擇它。
-- _"Monitor target host ... could not be reached."_ — 目標為**主機名稱**的 API、Website 或 External Status Page 監測器，在名稱解析到被拒絕的位址時和 DNS 失敗時都會回報這則訊息，這樣監測器就無法被用來探查有哪些內部名稱存在。隨之顯示的錯誤詳細資料在兩種情況下都會提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不會說明屬於哪種情況。如果該名稱指向私有位址，請在探測器的啟動日誌中查看其私有網路政策；如果它是關閉的，解決方法與上面的訊息相同。設定 `LOG_LEVEL=DEBUG` 後，探測器還會記錄每個被拒絕名稱的確切原因。
-- _"Request URL could not be reached."_ — **Custom JavaScript Code** 監測器也遵循相同的規則：請求**主機名稱**的指令碼，在名稱解析到被拒絕的位址時和 DNS 失敗時都會收到這則訊息。設定 `LOG_LEVEL=DEBUG` 後，探測器會記錄確切原因。
+- _"Monitor target host ... could not be reached."_ — 目標為**主機名稱**的 API、Website 或 外部狀態頁面 監測器，在名稱解析到被拒絕的位址時和 DNS 失敗時都會回報這則訊息，這樣監測器就無法被用來探查有哪些內部名稱存在。隨之顯示的錯誤詳細資料在兩種情況下都會提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不會說明屬於哪種情況。如果該名稱指向私有位址，請在探測器的啟動日誌中查看其私有網路政策；如果它是關閉的，解決方法與上面的訊息相同。設定 `LOG_LEVEL=DEBUG` 後，探測器還會記錄每個被拒絕名稱的確切原因。
+- _"Request URL could not be reached."_ — **自訂 JavaScript 程式碼** 監測器也遵循相同的規則：請求**主機名稱**的指令碼，在名稱解析到被拒絕的位址時和 DNS 失敗時都會收到這則訊息。設定 `LOG_LEVEL=DEBUG` 後，探測器會記錄確切原因。
 - _"Webhook URL could not be reached."_ 或者，來自工作流程的 _"Request URL could not be reached."_ — 執行個體以 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`（或 `BILLING_ENABLED=true`）執行，因此被拒絕的**主機名稱**不會得到解釋：它要麼解析到被拒絕的位址，要麼根本沒有解析成功。設定 `LOG_LEVEL=DEBUG` 後，app 或 worker 會記錄是哪一種情況以及位址。
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 目標位於禁止層級。對於 Webhook，如果確實需要，請在 `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` 中寫明確切的主機或 CIDR。對於監測器，沒有任何例外。
 - _"...hostname could not be resolved via DNS."_ — 容器無法解析該名稱。請檢查它是否與目標共用網路。
@@ -196,9 +200,11 @@ probes:
 開放這項存取會實實在在地改變你的 OneUptime 執行個體能被用來存取的範圍，因此值得審慎對待：
 
 - **優先使用允許清單，而不是全面性的布林開關。** 寫明 `mattermost.internal` 的授權範圍，遠小於開放所有 RFC-1918 位址。
-- **任何能建立工作流程，或建立 API、Website、External Status Page、Custom JavaScript Code 監測器的人，都能存取你允許的一切。** 請據此看待這些專案的成員資格。
+- **任何能建立工作流程，或建立 API、Website、External Status Page、Custom JavaScript Code 監測器，或新增狀態頁面訂閱者的人，都能存取你允許的一切。** 請據此看待這些專案的成員資格。
 - **回應本文會被傳回。** 工作流程 API 元件會把狀態、標頭和本文傳回到工作流程日誌中，因此被允許的主機不僅可寫入，也可讀取。
 - **Webhook 請求從不跟隨重新導向。** 因此被允許的公開主機無法在第二個躍點把伺服器轉向內部主機。
+- **OneUptime 只連線到它檢查過的位址。** Webhook 的主機名稱只在檢查其 URL 時解析一次，請求會送往該次解析所核准的位址，因此片刻之後給出不同答案的名稱（DNS 重新綁定）永遠拿不到連線。TLS 仍依 URL 中的名稱驗證憑證。
+- **經由對外代理伺服器時，由代理伺服器建立連線。** 如果 API 伺服器透過 `HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY` 中設定的代理伺服器傳送（`NO_PROXY` 中的主機除外），Webhook 會照舊經過它：OneUptime 仍會先檢查位址，也從不跟隨重新導向，但解析名稱並建立連線的是代理伺服器。請在代理伺服器本身拒絕私人與鏈路本機目的地，尤其是 `169.254.169.254`。
 - **盡可能以探測器劃定範圍，而不是整個執行個體。** 部署在單一網路內的探測器，比開放 API 伺服器的對外流量授權範圍更窄。
 
 ## 後續步驟

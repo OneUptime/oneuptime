@@ -78,13 +78,14 @@ function resolveMonitorModule(moduleKey: string): string {
 }
 
 /*
- * The walk covers the overview's own modules and the trace preview it
- * embeds. Shared components outside those (Slo, EventView, Common UI) are
- * tested where they live.
+ * The walk covers the overview's own modules, the trace preview it embeds
+ * and a metric monitor's metrics card. Shared components outside those
+ * (Slo, EventView, Metrics, Common UI) are tested where they live.
  */
 function isOverviewModule(moduleKey: string): boolean {
   return (
     moduleKey.startsWith("Overview/") ||
+    moduleKey.startsWith("MetricMonitor/") ||
     moduleKey === "TraceMonitor/TraceMonitorPreview"
   );
 }
@@ -271,6 +272,8 @@ describe("Monitor overview page", () => {
         "useMonitorOpenWork",
         "useMonitorOverviewData",
         "useMonitorOwners",
+        // Why a status that is not operational holds (#9592).
+        "useMonitorStatusCause",
         "useMonitorUptimeSummary",
         "useOutletContext",
         "useRef",
@@ -345,9 +348,10 @@ describe("Monitor overview page", () => {
     );
   });
 
-  test("main column: setup, uptime history, response time, summary, telemetry preview, activity", () => {
+  test("main column: setup, metric charts, uptime history, response time, summary, telemetry preview, activity", () => {
     expectInOrder(MAIN_COLUMN_CODE, [
       "<MonitorSetupCard",
+      "<MonitorMetricsCard",
       "<MonitorUptimeHistoryCard",
       "<MonitorResponseTimeCard",
       "<Summary",
@@ -358,6 +362,9 @@ describe("Monitor overview page", () => {
     // Each is shown exactly when the presentation model says so.
     expect(MAIN_COLUMN_CODE).toContain(
       "{sections.setup !== null ? ( <MonitorSetupCard",
+    );
+    expect(MAIN_COLUMN_CODE).toContain(
+      "{sections.showMetricCharts ? ( <MonitorMetricsCard",
     );
     expect(MAIN_COLUMN_CODE).toContain(
       "{sections.showUptime ? ( <MonitorUptimeHistoryCard",
@@ -376,11 +383,12 @@ describe("Monitor overview page", () => {
     expect(MAIN_COLUMN_CODE).not.toMatch(/\? \( <MonitorActivityCard/);
   });
 
-  test("side column: open work, status changes, the family card, details, custom fields", () => {
+  test("side column: open work, who is told, status changes, the family card, details, custom fields", () => {
     expect(SIDE_COLUMN_START).toBeGreaterThan(MAIN_COLUMN_START);
 
     expectInOrder(SIDE_COLUMN_CODE, [
       "<MonitorOpenWorkCard",
+      "<MonitorWhoIsToldCard",
       "<MonitorStatusChangesCard",
       "<MonitorProbesCard",
       "<MonitorConnectionCard",
@@ -403,7 +411,15 @@ describe("Monitor overview page", () => {
 
   test("the custom fields card is last, stacked, and names the monitor's own models", () => {
     expect(SIDE_COLUMN_CODE).toContain(
-      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </div> </div> </Fragment>',
+      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </CardSections> </FoldedSection> </div> </div> </div> </Fragment>',
+    );
+
+    // Side column is consolidated into 4 focused top-level cards.
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-status-checks-card"',
+    );
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-details-connections-card"',
     );
 
     /*
@@ -438,10 +454,13 @@ describe("Monitor overview data flow", () => {
         "Overview/MonitorStatusDot",
         "Overview/MonitorTelemetryPreview",
         "Overview/MonitorUptimeHistoryCard",
+        "Overview/MonitorWhoIsToldCard",
         "Overview/useMonitorOpenWork",
         "Overview/useMonitorOverviewData",
         "Overview/useMonitorOwners",
         "Overview/useMonitorUptimeSummary",
+        "MetricMonitor/MonitorMetricsCard",
+        "MetricMonitor/useMonitorStatusChanges",
         "TraceMonitor/TraceMonitorPreview",
       ]),
     );
@@ -496,7 +515,19 @@ describe("Monitor overview data flow", () => {
       }
     }
 
-    expect(readers).toEqual(["Overview/useMonitorOverviewData"]);
+    /*
+     * The status cause (#9592) reads one status event, never the Monitor
+     * row: its root cause, once per status change.
+     */
+    expect(readers).toEqual([
+      "Overview/useMonitorOverviewData",
+      "Overview/useMonitorStatusCause",
+    ]);
+
+    const causeCode: string = getModuleCode("Overview/useMonitorStatusCause");
+
+    expect(causeCode).toContain("modelType: MonitorStatusTimeline,");
+    expect(causeCode).not.toContain("modelType: Monitor,");
 
     /*
      * getReadableMonitorSecretKeySelect() reads the permission snapshot when
@@ -537,7 +568,17 @@ describe("Monitor overview data flow", () => {
           moduleKey,
           capped: !call.includes("LIMIT_PER_PROJECT"),
         }).toEqual({ moduleKey, capped: true });
-        expect(call).toContain("limit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,");
+
+        /*
+         * The newest few rows, or - for a metric monitor's charts - the
+         * changes inside the charted window, at most fifty of them.
+         */
+        if (moduleKey === "MetricMonitor/useMonitorStatusChanges") {
+          expect(call).toContain("startsAt: window,");
+          expect(call).toContain("limit: MONITOR_STATUS_CHANGES_FETCH_LIMIT,");
+        } else {
+          expect(call).toContain("limit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,");
+        }
       }
     }
 
@@ -573,6 +614,9 @@ describe("Monitor overview data flow", () => {
     );
     expect(getModuleCode("Overview/MonitorOverviewSelect")).toContain(
       "export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 5;",
+    );
+    expect(getModuleCode("MetricMonitor/useMonitorStatusChanges")).toContain(
+      "export const MONITOR_STATUS_CHANGES_FETCH_LIMIT: number = 50;",
     );
   });
 
@@ -708,6 +752,7 @@ describe("Monitor overview data flow", () => {
 describe("Monitor overview side cards", () => {
   const SIDE_CARDS: Array<string> = [
     "Overview/MonitorOpenWorkCard",
+    "Overview/MonitorWhoIsToldCard",
     "Overview/MonitorStatusChangesCard",
     "Overview/MonitorProbesCard",
     "Overview/MonitorConnectionCard",
@@ -775,8 +820,27 @@ describe("Monitor overview side cards", () => {
 
     expect(editable).toEqual(["name", "description"]);
     // The labels too, folded under Advanced, on one page with no steps.
-    expect(formFields).toContain("getLabelsFormField<Monitor>()");
+    expect(formFields).toContain(
+      "getLabelsFormField<Monitor>({ collapsibleSection: moreFields }),",
+    );
     expect(code).not.toContain("formSteps");
+    /*
+     * And, for a monitor a person made that checks a host, the network
+     * device it checks (issue #9545): the shared field, asked only when the
+     * monitor is of a kind that checks a host and no import made it for a
+     * device, and only of a reader who may read devices.
+     */
+    expect(formFields).toContain("...deviceFormFields,");
+    expect(code).toContain(
+      "const canTieToDevice: boolean = canReadDevice && !props.isMadeForDevice && isDeviceTargetMonitorType(props.monitorType);",
+    );
+    expect(code).toContain(
+      "const deviceFormFields: Fields<Monitor> = canTieToDevice ? [ getMonitorNetworkDeviceFormField({",
+    );
+    // Folded beside the labels, under the one header.
+    expect(code).toContain(
+      'placeholder: "Not tied to a device", collapsibleSection: moreFields,',
+    );
   });
 });
 

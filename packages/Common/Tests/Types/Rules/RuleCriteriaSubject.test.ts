@@ -39,9 +39,12 @@ const MODELS_WITH_A_SUBJECT: Array<string> = REGISTERED_MODELS.filter(
   },
 );
 
-// What a rule model's name ends with after the kind of record it is about.
+/*
+ * What a rule model's name ends with after the kind of record it is about:
+ * a naming rule (#6619) names network devices, as a label rule labels them.
+ */
 const RULE_KIND_SUFFIX: RegExp =
-  /(?:Label|Owner|OnCall|Grouping|Privacy|Reminder|Sla)Rule$/;
+  /(?:Label|Owner|OnCall|Grouping|Privacy|Reminder|Sla|Naming)Rule$/;
 
 const PLURAL_NAME: RegExp = /pluralName:\s*"([^"]+)"/;
 
@@ -52,8 +55,8 @@ const PLURAL_NAME: RegExp = /pluralName:\s*"([^"]+)"/;
 const SHORTER_NAMES: Record<string, string> = {
   // "Data Assets": Data Observability says tables.
   DataAsset: "tables",
-  // "DockerSwarm Clusters": the product writes the name in two words.
-  DockerSwarmCluster: "docker swarm clusters",
+  // "Data Pipelines": Data Observability says pipelines, as its menu does.
+  DataPipeline: "pipelines",
   // "On-Call Duty Policies": the Dashboard says on-call policies.
   OnCallDutyPolicy: "on-call policies",
   // "On-Call Duty Policy Schedules": the Dashboard says on-call schedules.
@@ -183,7 +186,19 @@ describe("RULE_CRITERIA_SUBJECT_BY_MODEL", () => {
 
     expect(RULE_CRITERIA_SUBJECTS_NAMED_BY_A_PAGE).toEqual([
       RuleCriteriaSubject.CloudEnvironments,
+      // Data Security → AI's AI rules, about its issues (#10364).
+      RuleCriteriaSubject.DataSecurityIssues,
+      // Cloud's AI rules for savings, about the savings OneUptime could make (#11010).
+      RuleCriteriaSubject.CloudSavings,
     ]);
+    // An AI rule names its records by its table: Data Security's passes its own.
+    expect(getRuleCriteriaSubjectForModel("AutoRemediationRule")).toBeNull();
+    expect(
+      resolveRuleCriteriaSubject({
+        modelName: "AutoRemediationRule",
+        subject: RuleCriteriaSubject.DataSecurityIssues,
+      }),
+    ).toBe(RuleCriteriaSubject.DataSecurityIssues);
     // The cloud rules' own records are Cloud's, the model's word.
     expect(getRuleCriteriaSubjectForModel("CloudResourceOwnerRule")).toBe(
       RuleCriteriaSubject.CloudResources,

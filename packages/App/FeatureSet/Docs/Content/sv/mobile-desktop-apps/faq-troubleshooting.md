@@ -34,19 +34,19 @@ Ja. Varje telefon eller surfplatta är en egen push-enhet, med egna jourregler o
 :::details Vad kan jag göra i appen?
 - **Home**: vad som behöver uppmärksamhet i projektet: aktiva incidenter och larm, öppna säkerhetsärenden om din roll låter dig se dem, monitorer med problem och grupperade händelser.
 - **Monitors**: alla monitorer, filtrerade efter hälsa, med sina detaljer.
-- **Inbox**: incidenter och larm, och episoderna som grupperar dem. Öppna en för att använda **Acknowledge**, **Resolve** eller **Add Note**. Låter din roll dig se projektets säkerhetsärenden visar **Security** de öppna: öppna ett för att använda **Approve** eller **Reject** på ett playbook-steg som väntar på godkännande, ta ärendet med **Assign to me** eller använda **Close case**.
+- **Inbox**: incidenter och larm, och episoderna som grupperar dem. Öppna en för att använda **Acknowledge**, **Resolve** eller **Add Note**. Låter din roll dig se projektets säkerhetsärenden visar **Security** de öppna: öppna ett för att använda **Approve** eller **Reject** på ett playbook-steg som väntar på godkännande, ta ärendet med **Assign to me** eller använda **Close case**. Ett steg som väntar på godkännande visar vad det kommer att göra och bevisen bakom det, och **Undo** frigör det en playbook har begränsat.
 - **On-Call**: om du har jour och till när, vem mer som har det, larmen som skickats till dig, och **Cover for me**, som lämnar över dina larm till en kollega en stund.
-- **Settings**: dina projekt och enkel inloggning, utseendet, kritiska larm och larmljudet, **Biometrics Login**, ditt jourkalenderflöde och **Log Out**.
+- **Settings**: dina projekt och enkel inloggning, utseendet, kritiska larm och larmljudet, **Biometric Unlock**, ditt jourkalenderflöde och **Sign Out**.
 
 Allt annat finns i instrumentpanelen.
 :::
 
 :::details Kan jag bekräfta ett larm från aviseringen?
-Nej. Tryck på aviseringen: appen öppnar incidenten, larmet, episoden eller säkerhetsärendet den gäller, i rätt projekt, och där bekräftar du. Är appen låst eller du utloggad öppnar det larmet så snart du är inne.
+Ja. Tryck länge på aviseringen på en iPhone, eller fäll ut den på Android: ett jourlarm erbjuder **Acknowledge** och **Escalate**, ett larm som bara håller dig informerad erbjuder **I've seen it**, och ett testlarm erbjuder **Acknowledge test page**. Varje åtgärd öppnar appen på posten så snart telefonen är upplåst och gör det postens egen knapp gör; innan den eskalerar frågar den först. Trycker du på själva aviseringen öppnar appen incidenten, larmet, episoden eller säkerhetsärendet den gäller, i rätt projekt. Är appen låst eller du utloggad öppnar det larmet så snart du är inne.
 :::
 
 :::details Är min inloggning säker på telefonen?
-Appen pratar med ditt OneUptime bara över HTTPS. Din inloggning sparas i appens egen lagring på telefonen, och **Log Out** raderar den och loggar också ut sessionen på servern. Slå på **Biometrics Login** så att appen frågar efter ditt ansikte, ditt fingeravtryck eller din lösenkod varje gång den startar.
+Appen pratar med ditt OneUptime bara över HTTPS. Din inloggning sparas i appens egen lagring på telefonen, och **Sign Out** raderar den och loggar också ut sessionen på servern. Slå på **Biometric Unlock** så att appen frågar efter ditt ansikte, ditt fingeravtryck eller din lösenkod varje gång den startar.
 :::
 
 :::details Fungerar appen offline?
@@ -109,15 +109,15 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 :::
 
 :::details ”No SSO configuration found for the email”
-Inget av de projekt som e-postadressen är medlem i har konfigurerat enkel inloggning, eller så har e-postadressen inget konto på det här OneUptime. Kontrollera e-postadressen, eller logga in med ditt lösenord. Leverantörer som din administratör har konfigurerat för hela installationen visas före e-postfältet.
+Inget projekt på det här OneUptime erbjuder ännu enkel inloggning för den e-postadressens domän: en Projektägare eller Projektadministratör lägger till domänen i projektets SSO-leverantör, oavsett vem e-postadressen tillhör. Kontrollera e-postadressen, eller logga in med ditt lösenord. Leverantörer som din administratör har konfigurerat för hela installationen visas före e-postfältet.
 :::
 
 :::details En säkerhetsnyckel är din enda andra faktor
 Appen kan inte använda en säkerhetsnyckel. Logga in med en av dina reservkoder, eller lägg till en autentiseringsapp på ditt konto i instrumentpanelen: se [Slå på tvåfaktorsautentisering](/docs/introduction/your-account#slå-på-tvåfaktorsautentisering).
 :::
 
-:::details Inloggning med passkey misslyckas
-Passkeys kräver att adressen till ditt OneUptime börjar med `https://`, och en passkey som du har lagt till för det här OneUptime: se [Lägg till en passkey](/docs/introduction/your-account#lägg-till-en-passnyckel). Tryck på **Change Server** på inloggningsskärmen för att använda en annan server.
+:::details Inloggning med passnyckel misslyckas
+Passnycklar kräver att adressen till ditt OneUptime börjar med `https://`, och en passnyckel som du har lagt till för det här OneUptime: se [Lägg till en passnyckel](/docs/introduction/your-account#lägg-till-en-passnyckel). Tryck på **Change Server** på inloggningsskärmen för att använda en annan server.
 :::
 
 ### Aviseringar
@@ -126,7 +126,7 @@ Passkeys kräver att adressen till ditt OneUptime börjar med `https://`, och en
 - Kontrollera att telefonen tillåter aviseringar från OneUptime On-Call, och att Stör ej eller ett Fokus inte håller tillbaka dem.
 - Kontrollera under **Användarinställningar → Aviseringsmetoder**, på fliken **Push-aviseringar**, att telefonen finns i listan, och skicka en **Testavisering** till den.
 - Är den markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad: se [När en telefon måste registreras igen](#när-en-telefon-måste-registreras-igen).
-- Kontrollera dina jourregler under **Användarinställningar → Jourregler**: de avgör vilka larm som når vilken metod.
+- Kontrollera dina jourregler under **Användarinställningar → Så når man mig**: de avgör vilka larm som når vilken metod.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).
 :::
 
@@ -135,7 +135,7 @@ Ställ in appens batterianvändning på **Obegränsad** i Androids inställninga
 :::
 
 :::details Kritiska larm ringer inte igenom tyst läge
-Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas på den telefonen. Kontrollera sedan under **Användarinställningar → Jourregler** att jourregeln som skickade larmet är satt till **Kritiskt larm**, inte **Normal**. Varje telefon har sitt eget reglage.
+Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas på den telefonen. Kontrollera sedan under **Användarinställningar → Så når man mig** att jourregeln som skickade larmet är satt till **Kritiskt larm**, inte **Normal**. Varje telefon har sitt eget reglage.
 :::
 
 ### Skrivbordsapp

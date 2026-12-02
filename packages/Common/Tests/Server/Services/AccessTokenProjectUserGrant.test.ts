@@ -2,6 +2,7 @@ import Label from "../../../Models/DatabaseModels/Label";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
 import ObjectID from "../../../Types/ObjectID";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Permission, {
   UserPermission,
   UserTenantAccessPermission,
@@ -123,6 +124,7 @@ const permissionNames: PermissionNamesFunction = (
 
 describe("AccessTokenService.refreshUserTenantAccessPermission", () => {
   beforeEach(() => {
+    UserPermissionUtil.clearL1Cache();
     mockSetJSON.mockReset();
     mockGetJSONObject.mockReset();
     mockDeleteKey.mockReset();

@@ -1,4 +1,8 @@
 import Icon from "../Icon/Icon";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
+import { translationKey, Translator } from "../../Utils/TranslateTemplate";
+import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
+import useTranslator from "../../Utils/UseTranslator";
 import KeyboardShortcut, {
   KeyboardShortcutSize,
 } from "../KeyboardShortcut/KeyboardShortcut";
@@ -8,17 +12,27 @@ import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
 import IconProp from "../../../Types/Icon/IconProp";
 import URL from "../../../Types/API/URL";
-import type { MoreMenuItem } from "./NavBar";
+import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import NavBarCategoryToggle, {
   CATEGORY_LIST_COLUMNS,
   NavBarCategoryToggleLayout,
 } from "./NavBarCategoryToggle";
 import {
   CategoryFolds,
+  categoryHasHubs,
+  DEFAULT_HIDDEN_PRODUCTS_TITLE,
+  doesItemMatchSearch,
+  getCategoryHeading,
+  getHubDescription,
+  getHubTitle,
+  getItemDescription,
+  getItemTitle,
+  getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
-  UNCATEGORIZED_TITLE,
+  MenuHub,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
 import {
@@ -113,17 +127,72 @@ export interface ComponentProps {
         link: URL;
       }
     | undefined;
+  /*
+   * The footer's title and description are in the reader's words already:
+   * drawn as given, never looked up again (#7790). So is each text below
+   * whose flag says so; left unset, each is English and looked up here.
+   */
+  isFooterTranslated?: boolean | undefined;
   searchPlaceholder?: string | undefined;
+  /*
+   * The search box's accessible name: what the box is ("Search products"),
+   * without the placeholder's trailing "…", which is a prompt to type and
+   * which a screen reader reads out as "dot dot dot" or not at all. Without
+   * one the box is named by its placeholder (the Admin Dashboard's "Search
+   * admin…"), and without that "Search products" (#7486). Handed over in
+   * English: the box looks it up once.
+   */
+  searchLabel?: string | undefined;
+  // In the reader's words already: said as given (#7682).
+  isSearchPlaceholderTranslated?: boolean | undefined;
   noResultsText?: string | undefined;
+  isNoResultsTextTranslated?: boolean | undefined;
+  /*
+   * Optional action drawn under the empty state when a search query returns
+   * zero matching products (e.g. hand off the query to the command palette,
+   * #11668). Handed the trimmed query and the function that closes the menu.
+   */
+  noResultsAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
   /*
    * Defaults to visible for direct/legacy consumers. Dashboard hides it when
    * its command palette owns Cmd/Ctrl+K instead of this products menu.
    */
   showCommandKShortcutHint?: boolean | undefined;
   keyboardHint?: string | undefined;
+  isKeyboardHintTranslated?: boolean | undefined;
   recentLabel?: string | undefined;
+  isRecentLabelTranslated?: boolean | undefined;
+  /*
+   * The products the project hides (#6814): one more row at the foot of the
+   * list, hiddenTitle ("More products"), folded like the other categories.
+   * Search finds them, under that row's name; the Recently visited row
+   * leaves them out.
+   */
+  hiddenItems?: Array<MoreMenuItem> | undefined;
+  hiddenTitle?: string | undefined;
+  /*
+   * Drawn under the hidden products once their row is open, while idle,
+   * handed the function that closes the menu.
+   */
+  hiddenFooter?: ((closeMenu: () => void) => ReactElement) | undefined;
+  /*
+   * The products this person pinned (by key), and the pin on each card that
+   * pins or unpins it. Without onTogglePin, cards have no pin.
+   */
+  pinnedItems?: Array<MoreMenuItem> | undefined;
+  onTogglePin?: ((item: MoreMenuItem) => void) | undefined;
+  // Whether another product can be pinned; a card's pin is locked when not.
+  canPinMore?: boolean | undefined;
   onClose: () => void;
 }
+
+// The data-testid of a product card's pin.
+export const PRODUCT_PIN_BUTTON_TEST_ID: string = "navbar-menu-pin";
+
+// The data-testid of the box that draws the pin, or keeps it out of sight.
+export const PRODUCT_PIN_SLOT_TEST_ID: string = "navbar-menu-pin-slot";
 
 /*
  * One stop of the keyboard cursor, in the order the rows are on screen: a
@@ -145,8 +214,15 @@ interface CategoryEntry {
 
 type MenuEntry = ItemEntry | CategoryEntry;
 
+interface MenuHubEntries {
+  hub: MoreMenuHub;
+  entries: Array<ItemEntry>;
+}
+
 interface MenuGroup {
   key: string;
+  // The row of the products the project hides (#6814).
+  isHiddenRow: boolean;
   // Its place among the groups on screen, for the ids of its heading and body.
   index: number;
   title: string;
@@ -158,6 +234,10 @@ interface MenuGroup {
   items: Array<MoreMenuItem>;
   // The product cards on screen.
   shownEntries: Array<ItemEntry>;
+  // Cohesive hub cards for idle categories whose products carry hub metadata.
+  shownHubs: Array<MenuHubEntries>;
+  // Any unhubbed entries rendered after shownHubs when a category mixes both.
+  unhubbedEntries: Array<ItemEntry>;
 }
 
 interface RawGroup {
@@ -222,8 +302,29 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     string | undefined
   >(undefined);
 
+  const translator: Translator = useTranslator();
+  const hiddenTitle: string =
+    props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE;
+  const hasHiddenRow: boolean = Boolean(
+    props.hiddenItems && props.hiddenItems.length > 0,
+  );
+  const menuItems: Array<MoreMenuItem> = useMemo(() => {
+    return getMenuItemsWithHidden({
+      items: props.items,
+      hiddenItems: props.hiddenItems,
+      hiddenTitle: hiddenTitle,
+    });
+  }, [props.items, props.hiddenItems, hiddenTitle]);
+  const pinnedKeys: Array<string> = (props.pinnedItems || [])
+    .map((item: MoreMenuItem): string => {
+      return item.key || "";
+    })
+    .filter((key: string): boolean => {
+      return key.length > 0;
+    });
+
   const folds: CategoryFolds = useCategoryFolds(
-    props.items,
+    menuItems,
     props.categoriesOpenByDefault,
   );
 
@@ -233,28 +334,39 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
    * the rest of the nav uses, so a caller that has not been wired up to i18n
    * still renders localised text instead of English.
    */
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
 
-  const recentLabel: string = tx(props.recentLabel || "Recent");
+  // A caller's text in the reader's words already is drawn as given.
+  const recentLabel: string =
+    props.recentLabel && props.isRecentLabelTranslated
+      ? props.recentLabel
+      : tx(props.recentLabel || "Recent");
+  // The search box's words: a caller's in the reader's words drawn as given.
+  const searchWords: (fallback: string) => string = (
+    fallback: string,
+  ): string => {
+    return props.searchPlaceholder && props.isSearchPlaceholderTranslated
+      ? props.searchPlaceholder
+      : tx(props.searchPlaceholder || fallback);
+  };
   const isSearching: boolean = query.trim().length > 0;
 
-  // Keep familiar acronyms searchable even when the displayed title is translated.
+  /*
+   * A product is found by its words as drawn, in the reader's language, and
+   * by its English and its keywords, so familiar acronyms still find it
+   * (NavBarMenuCatalog's doesItemMatchSearch).
+   */
   const filteredItems: MoreMenuItem[] = useMemo(() => {
-    const normalizedQuery: string = query.trim().toLowerCase();
-    if (!normalizedQuery) {
-      return props.items;
+    if (!query.trim()) {
+      return menuItems;
     }
-    return props.items.filter((item: MoreMenuItem) => {
-      return [item.title, item.description, ...(item.keywords || [])].some(
-        (value: string) => {
-          return value.toLowerCase().includes(normalizedQuery);
-        },
-      );
+    return menuItems.filter((item: MoreMenuItem) => {
+      return doesItemMatchSearch(item, query, tx);
     });
-  }, [props.items, query]);
+  }, [menuItems, query, language]);
 
   /*
    * The "Recent" row: the remembered products of this menu, without the
@@ -319,23 +431,68 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         entries.push(toggle);
       }
 
+      const isHiddenRow: boolean =
+        hasHiddenRow && !group.isRecent && group.title === hiddenTitle;
       const shownEntries: Array<ItemEntry> = [];
+      const shownHubs: Array<MenuHubEntries> = [];
+      const unhubbedEntries: Array<ItemEntry> = [];
 
       if (isOpen) {
-        group.items.forEach((item: MoreMenuItem) => {
-          const entry: ItemEntry = {
-            kind: "item",
-            key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
-            flatIndex: entries.length,
-            item,
-          };
-          entries.push(entry);
-          shownEntries.push(entry);
-        });
+        const useHubs: boolean =
+          !isSearching &&
+          !group.isRecent &&
+          !isHiddenRow &&
+          categoryHasHubs(group.items);
+
+        if (useHubs) {
+          const groupedHubs: Array<MenuHub> = groupItemsByHub(group.items);
+          for (const grouped of groupedHubs) {
+            const hubEntries: Array<ItemEntry> = [];
+            for (const item of grouped.items) {
+              const entry: ItemEntry = {
+                kind: "item",
+                key: `item:${group.title}:${item.route.toString()}`,
+                flatIndex: entries.length,
+                item,
+              };
+              entries.push(entry);
+              shownEntries.push(entry);
+              hubEntries.push(entry);
+            }
+            shownHubs.push({ hub: grouped.hub, entries: hubEntries });
+          }
+
+          for (const item of group.items) {
+            if (item.hub) {
+              continue;
+            }
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `item:${group.title}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+            unhubbedEntries.push(entry);
+          }
+        } else {
+          group.items.forEach((item: MoreMenuItem) => {
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+          });
+        }
       }
 
       return {
         key: group.isRecent ? "recent" : `category:${group.title}`,
+        isHiddenRow,
         index,
         title: group.title,
         isRecent: group.isRecent,
@@ -343,6 +500,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         isOpen,
         items: group.items,
         shownEntries,
+        shownHubs,
+        unhubbedEntries,
       };
     },
   );
@@ -411,9 +570,22 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   const activeEntry: MenuEntry | undefined = entries[activeIndex];
 
-  // Play the open animation and focus the search box on mount.
+  // Play the open transition after the first paint, with a hidden-tab fallback.
   useEffect(() => {
-    setIsShown(true);
+    const open: () => void = (): void => {
+      setIsShown(true);
+    };
+
+    const frame: number = requestAnimationFrame(open);
+    const fallbackTimer: ReturnType<typeof setTimeout> = setTimeout(open, 80);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
@@ -582,6 +754,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       props.onClose();
       return;
     }
@@ -615,21 +788,34 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // A product's card.
-  const renderProduct: (entry: ItemEntry) => ReactElement = (
+  // A product's card (compact inside a hub card, full-size otherwise).
+  const renderProduct: (
     entry: ItemEntry,
+    isCompact?: boolean,
+  ) => ReactElement = (
+    entry: ItemEntry,
+    isCompact: boolean = false,
   ): ReactElement => {
     const item: MoreMenuItem = entry.item;
+    // Its words in the reader's language, looked up once (#8075).
+    const title: string = getItemTitle(item, tx);
+    const description: string = getItemDescription(item, tx);
     const flatIndex: number = entry.flatIndex;
     const isActive: boolean = flatIndex === activeIndex;
     const isCurrent: boolean = flatIndex === currentFlatIndex;
     const colors: IconColorClasses =
       ICON_COLOR_CLASSES[item.iconColor || "indigo"] ||
       ICON_COLOR_CLASSES["indigo"]!;
+    const canPin: boolean = Boolean(props.onTogglePin && item.key);
+    const isPinned: boolean = Boolean(
+      item.key && pinnedKeys.includes(item.key),
+    );
+    const isPinLocked: boolean = !isPinned && props.canPinMore === false;
     return (
       <div
         key={entry.key}
         id={entryElementId(entry)}
+        className="group/card relative"
         role="option"
         aria-selected={isActive}
         /*
@@ -643,43 +829,140 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         onMouseMove={() => {
           setActiveKey(entry.key);
         }}
+        onFocus={() => {
+          setActiveKey(entry.key);
+        }}
       >
         <Link
           to={item.route}
           onClick={() => {
             selectItem(item);
           }}
-          className={`group flex h-full items-start gap-3 rounded-xl border p-3 text-left transition-colors duration-150 ${
+          className={`group flex h-full items-start rounded-xl border text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            isCompact ? "gap-2.5 p-2" : "gap-3 p-3"
+          } ${canPin ? "pe-9" : ""} ${
             isActive
               ? "border-indigo-300 bg-indigo-50 shadow-sm"
               : isCurrent
                 ? "border-indigo-100 bg-indigo-50/40"
-                : "border-transparent"
+                : isCompact
+                  ? "border-transparent bg-white/80 hover:border-gray-200 hover:bg-white"
+                  : "border-transparent"
           }`}
         >
           <div
-            className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring}`}
+            className={`flex flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring} ${
+              isCompact ? "h-8 w-8" : "h-10 w-10"
+            }`}
           >
             <Icon
               icon={item.icon}
-              className={`h-5 w-5 transition-transform duration-150 group-hover:scale-110 ${colors.text}`}
+              className={`transition-transform duration-150 group-hover:scale-110 ${colors.text} ${
+                isCompact ? "h-4 w-4" : "h-5 w-5"
+              }`}
             />
           </div>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
-              <span className="truncate">{highlightMatch(item.title)}</span>
+              <span className="truncate">{highlightMatch(title)}</span>
               {isCurrent && (
                 <span
                   aria-hidden="true"
                   className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-indigo-500"
                 />
               )}
+              {item.neededPlan ? (
+                /*
+                 * Said before the click (#6814): a product the project's
+                 * plan cannot use names the plan that can.
+                 */
+                <span
+                  data-testid="navbar-menu-plan"
+                  className="flex-shrink-0 rounded-full bg-yellow-50 px-1.5 text-xs font-medium leading-4 text-yellow-800 ring-1 ring-inset ring-yellow-200"
+                >
+                  {translator.translateTemplate("{{planName}} Plan", {
+                    planName: item.neededPlan,
+                  })}
+                </span>
+              ) : item.isNotSetUp ? (
+                <span
+                  data-testid="navbar-menu-not-set-up"
+                  className="flex-shrink-0 text-xs font-normal text-gray-500"
+                >
+                  {tx("Not set up")}
+                </span>
+              ) : null}
             </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 line-clamp-2">
-              {highlightMatch(item.description)}
+            <p
+              className={`mt-0.5 text-xs leading-relaxed text-gray-500 ${
+                isCompact ? "line-clamp-2" : "line-clamp-3"
+              }`}
+            >
+              {highlightMatch(description)}
             </p>
           </div>
         </Link>
+        {canPin && (
+          /*
+           * Beside the card's link, never inside it: the pin keeps the
+           * product in the bar, beside Home and Products. Reachable by both
+           * pointer and keyboard (Tab + Enter/Space), while a pointer press
+           * still keeps keyboard focus in the search box. Drawn when pinned,
+           * hovered, active, or focused; with five pinned, a sixth is locked,
+           * in the shared locked look (ButtonStates).
+           */
+          <span
+            data-testid={PRODUCT_PIN_SLOT_TEST_ID}
+            className={`absolute end-2 top-2 transition-opacity duration-150 ${
+              isPinned || isActive
+                ? "opacity-100"
+                : "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-within:opacity-100"
+            }`}
+          >
+            <button
+              type="button"
+              data-testid={PRODUCT_PIN_BUTTON_TEST_ID}
+              aria-pressed={isPinned}
+              aria-label={translator.translateTemplate(
+                isPinned ? "Unpin {{product}}" : "Pin {{product}}",
+                { product: title },
+              )}
+              title={
+                isPinLocked
+                  ? translator.translatePlural(
+                      {
+                        one: "You can pin up to {{count}} product. Unpin one first.",
+                        other:
+                          "You can pin up to {{count}} products. Unpin one first.",
+                      },
+                      MAX_PINNED_PRODUCTS,
+                    )
+                  : translator.translateTemplate(
+                      isPinned ? "Unpin {{product}}" : "Pin {{product}}",
+                      { product: title },
+                    )
+              }
+              disabled={isPinLocked}
+              onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault();
+              }}
+              onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+                event.stopPropagation();
+                props.onTogglePin?.(item);
+              }}
+              className={`block rounded-md p-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                isPinned ? "text-indigo-600" : "text-gray-400"
+              } ${getHandDrawnButtonStateClassName({
+                isLocked: isPinLocked,
+                hoverClassName: isPinned
+                  ? "hover:bg-gray-100"
+                  : "hover:bg-gray-100 hover:text-gray-700",
+              })}`}
+            >
+              <Icon icon={IconProp.Pin} className="h-4 w-4" />
+            </button>
+          </span>
+        )}
       </div>
     );
   };
@@ -694,10 +977,13 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   ): ReactElement => {
     const headingId: string = `navbar-menu-heading-${group.index}`;
     const bodyId: string = `navbar-menu-group-${group.index}`;
-    const title: string =
-      group.title === UNCATEGORIZED_TITLE && !group.isRecent
-        ? tx(UNCATEGORIZED_TITLE)
-        : group.title;
+    /*
+     * The Recent row's heading is the menu's own, worded above; a
+     * category's is its items' words, looked up once (#8075).
+     */
+    const title: string = group.isRecent
+      ? group.title
+      : getCategoryHeading(group, tx);
     const toggle: CategoryEntry | undefined = group.toggle;
 
     return (
@@ -721,7 +1007,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
             layout={NavBarCategoryToggleLayout.Columns}
             title={title}
             itemTitles={group.items.map((item: MoreMenuItem): string => {
-              return item.title;
+              return getItemTitle(item, tx);
             })}
             isOpen={group.isOpen}
             onToggle={() => {
@@ -764,16 +1050,96 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
             </h3>
           </div>
         )}
-        {group.shownEntries.length > 0 && (
-          <div
-            id={bodyId}
-            className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
-              toggle ? "col-span-full px-2 pb-2" : ""
-            }`}
-          >
-            {group.shownEntries.map(renderProduct)}
-          </div>
-        )}
+        {group.shownEntries.length > 0 &&
+          (group.shownHubs.length > 0 ? (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-3 ${
+                group.shownHubs.length > 1 ? "sm:grid-cols-2" : ""
+              } ${toggle ? "col-span-full px-3 pb-3 pt-1 ou-animate-panel-in" : ""}`}
+            >
+              {group.shownHubs.map((hubGroup: MenuHubEntries): ReactElement => {
+                const hubTitle: string = getHubTitle(hubGroup.hub, tx);
+                const hubDescription: string | undefined = getHubDescription(
+                  hubGroup.hub,
+                  tx,
+                );
+                const hubColors: IconColorClasses =
+                  ICON_COLOR_CLASSES[hubGroup.hub.iconColor || "blue"] ||
+                  ICON_COLOR_CLASSES["blue"]!;
+                const isSingleHub: boolean = group.shownHubs.length === 1;
+
+                return (
+                  <div
+                    key={hubGroup.hub.id}
+                    data-testid="navbar-menu-hub-card"
+                    data-hub-id={hubGroup.hub.id}
+                    className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3"
+                  >
+                    <div className="mb-2 flex items-start gap-2.5 px-1">
+                      {hubGroup.hub.icon && (
+                        <div
+                          className={`mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md ${hubColors.bg} ring-1 ${hubColors.ring}`}
+                        >
+                          <Icon
+                            icon={hubGroup.hub.icon}
+                            className={`h-3.5 w-3.5 ${hubColors.text}`}
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-gray-900">
+                          {hubTitle}
+                        </p>
+                        {hubDescription && (
+                          <p className="text-xs text-gray-500">
+                            {hubDescription}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div
+                      className={
+                        isSingleHub
+                          ? "grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+                          : "grid grid-cols-1 gap-1"
+                      }
+                    >
+                      {hubGroup.entries.map((entry: ItemEntry) => {
+                        return renderProduct(entry, true);
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {group.unhubbedEntries.length > 0 && (
+                <div className="col-span-full grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {group.unhubbedEntries.map((entry: ItemEntry) => {
+                    return renderProduct(entry, false);
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
+                toggle ? "col-span-full px-2 pb-2 ou-animate-panel-in" : ""
+              }`}
+            >
+              {group.shownEntries.map((entry: ItemEntry) => {
+                return renderProduct(entry, false);
+              })}
+              {group.isHiddenRow && !isSearching && props.hiddenFooter && (
+                <div
+                  data-testid="navbar-menu-hidden-footer"
+                  className="col-span-full px-1 pb-1 text-xs text-gray-500"
+                >
+                  {props.hiddenFooter(props.onClose)}
+                </div>
+              )}
+            </div>
+          ))}
       </div>
     );
   };
@@ -784,10 +1150,17 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
       role="dialog"
       aria-modal="true"
       aria-label={tx("Products menu")}
+      onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          props.onClose();
+        }
+      }}
     >
       {/* Backdrop */}
       <div
-        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-200 ${
+        data-testid="navbar-menu-backdrop"
+        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-150 ease-out motion-reduce:transition-none ${
           isShown ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -798,11 +1171,17 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         onClick={props.onClose}
       >
         <div className="flex min-h-full items-start justify-center p-4 sm:p-6">
+          {/*
+           * Once settled the panel carries no transform at all — a lingering
+           * scale or translate would make it a containing block for
+           * position:fixed descendants (the Modal invariant).
+           */}
           <div
-            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition-all duration-200 ease-out ${
+            data-testid="navbar-menu-panel"
+            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition duration-150 ease-out motion-reduce:transition-none ${
               isShown
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-2 scale-[0.98] opacity-0"
+                ? "opacity-100"
+                : "translate-y-1.5 scale-[0.985] opacity-0"
             }`}
             style={{ maxHeight: "80vh" }}
             onClick={(event: React.MouseEvent<HTMLDivElement>) => {
@@ -825,7 +1204,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 aria-activedescendant={
                   activeEntry ? entryElementId(activeEntry) : undefined
                 }
-                aria-label={tx(props.searchPlaceholder || "Search products")}
+                aria-label={
+                  props.searchLabel
+                    ? tx(props.searchLabel)
+                    : searchWords(translationKey("Search products"))
+                }
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -835,7 +1218,7 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                   updateQuery(event.target.value);
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder={tx(props.searchPlaceholder || "Search…")}
+                placeholder={searchWords(translationKey("Search…"))}
                 className="flex-1 border-0 bg-transparent p-0 text-base text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-0"
               />
               {query ? (
@@ -876,12 +1259,22 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                     />
                   </div>
                   <p className="text-sm font-medium text-gray-900">
-                    {tx(props.noResultsText || "No results found.")}
+                    {props.noResultsText && props.isNoResultsTextTranslated
+                      ? props.noResultsText
+                      : tx(props.noResultsText || "No results found.")}
                   </p>
                   {query && (
                     <p className="mt-1 text-xs text-gray-500">
                       &ldquo;{query}&rdquo;
                     </p>
+                  )}
+                  {query.trim() && props.noResultsAction && (
+                    <div
+                      data-testid="navbar-menu-no-results-action"
+                      className="mt-4"
+                    >
+                      {props.noResultsAction(query.trim(), props.onClose)}
+                    </div>
                   )}
                 </div>
               ) : (
@@ -923,20 +1316,30 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                   <div className="min-w-0 text-left">
                     {/* A div, not a p: Icon draws a div, which a p cannot hold. */}
                     <div className="flex items-center gap-1 text-sm font-medium text-gray-900">
-                      <span className="truncate">{tx(props.footer.title)}</span>
+                      <span className="truncate">
+                        {props.isFooterTranslated
+                          ? props.footer.title
+                          : tx(props.footer.title)}
+                      </span>
                       <Icon
                         icon={IconProp.ExternalLink}
                         className="h-3 w-3 flex-shrink-0 text-gray-400 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
                       />
                     </div>
                     <p className="truncate text-xs text-gray-500">
-                      {tx(props.footer.description)}
+                      {props.isFooterTranslated
+                        ? props.footer.description
+                        : tx(props.footer.description)}
                     </p>
                   </div>
                 </Link>
                 {props.keyboardHint && (
                   <div
-                    aria-label={tx(props.keyboardHint)}
+                    aria-label={
+                      props.isKeyboardHintTranslated
+                        ? props.keyboardHint
+                        : tx(props.keyboardHint)
+                    }
                     className="max-md:hidden flex-shrink-0 items-center gap-2 text-xs text-gray-400 md:flex"
                   >
                     <KeyboardShortcut

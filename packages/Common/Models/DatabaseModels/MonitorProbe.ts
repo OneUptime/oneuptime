@@ -13,6 +13,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import Dictionary from "../../Types/Dictionary";
@@ -27,9 +28,24 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
 @EnableDocumentation()
 @CanAccessIfCanReadOn("monitor")
 @TenantColumn("projectId")
+/*
+ * Every probe claim moves `nextPingAt`, which is indexed, so no claim is a
+ * HOT update: each one writes an entry into every index on this table. So
+ * no index here repeats the leading columns of another. These composites
+ * also serve every read by `monitorId` or `probeId` alone, and the ON
+ * DELETE CASCADE of a monitor or a probe; the bare `monitorId` and
+ * `probeId` indexes went for that reason (OneUptime issue #7921).
+ *
+ * The scheduler's hot path, the probe claim
+ * (MonitorProbeService.claimMonitorProbesForProbing), reads a probe's due
+ * rows from ("probeId", "isEnabled", "nextPingAt", "lastPingAt") in its
+ * order: oldest due first, and of rows due at the same moment the one
+ * handed out longest ago first (OneUptime issue #11386). Both columns are
+ * written by every claim already, so the wider key costs no write.
+ */
 @Index(["monitorId", "probeId"]) // Composite index for efficient monitor-probe relationship queries
 @Index(["monitorId", "projectId"]) // Alternative index for monitor queries within project
-@Index(["probeId", "isEnabled", "nextPingAt"]) // Scheduler hot path: pick due probes per probeId
+@Index(["probeId", "isEnabled", "nextPingAt", "lastPingAt"]) // Scheduler hot path: a probe's due rows, in the order the claim hands them out
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -161,7 +177,14 @@ export default class MonitorProbe extends BaseModel {
       Permission.MonitorViewer,
       Permission.ReadMonitorProbe,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ],
   })
   @TableColumn({
     manyToOneRelationColumn: "probeId",
@@ -201,9 +224,19 @@ export default class MonitorProbe extends BaseModel {
       Permission.MonitorViewer,
       Permission.ReadMonitorProbe,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ],
   })
-  @Index()
+  /*
+   * No bare @Index() here on purpose: ("probeId", "isEnabled", "nextPingAt",
+   * "lastPingAt") declared on the class leads with this column.
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -277,7 +310,10 @@ export default class MonitorProbe extends BaseModel {
     ],
     update: [],
   })
-  @Index()
+  /*
+   * No bare @Index() here on purpose: ("monitorId", "probeId") and
+   * ("monitorId", "projectId") declared on the class lead with this column.
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -319,6 +355,7 @@ export default class MonitorProbe extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
     description: "When the probe last checked the monitor. Set by OneUptime.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Date,
@@ -353,6 +390,7 @@ export default class MonitorProbe extends BaseModel {
     example: "2024-01-15T10:35:00.000Z",
     description:
       "When the probe checks the monitor next. Set by OneUptime: right away for a new one, then on the monitor's interval.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Date,
@@ -433,72 +471,6 @@ export default class MonitorProbe extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadMonitorProbe,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "4e5f6a7b-8c9d-0e1f-2a3b-4c5d6e7f8a9b",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadMonitorProbe,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "4e5f6a7b-8c9d-0e1f-2a3b-4c5d6e7f8a9b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

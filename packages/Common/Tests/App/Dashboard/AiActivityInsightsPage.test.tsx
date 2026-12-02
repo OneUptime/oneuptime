@@ -67,6 +67,7 @@ import HostAiInsights from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/
 import PodmanHostAiInsights from "../../../../App/FeatureSet/Dashboard/src/Pages/Podman/View/AI/Insights";
 import ProxmoxClusterAiInsights from "../../../../App/FeatureSet/Dashboard/src/Pages/Proxmox/View/AI/Insights";
 import VMwareVCenterAiInsights from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/AI/Insights";
+import XcpNgPoolAiInsights from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/View/AI/Insights";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
@@ -123,6 +124,8 @@ import {
   toBody,
 } from "./AiActivityInsightsFixtures";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+// A text matcher folds the page's no-break spaces (#8770): compare its words.
+import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 
 jest.mock("react-i18next", () => {
   return {
@@ -186,6 +189,7 @@ const THIN_PAGES: Partial<
   [AiResourceType.VMwareVCenter]: VMwareVCenterAiInsights,
   [AiResourceType.CephCluster]: CephClusterAiInsights,
   [AiResourceType.OpenStackCloud]: OpenStackCloudAiInsights,
+  [AiResourceType.XcpNgPool]: XcpNgPoolAiInsights,
   [AiResourceType.DatabaseServer]: DatabaseServerAiInsights,
   [AiResourceType.Host]: HostAiInsights,
 };
@@ -955,6 +959,32 @@ describe("the cluster's AI Insights page", () => {
       ).not.toBeInTheDocument();
     });
 
+    /*
+     * A container is named within its pod: a problem that names both opens
+     * that pod's container, where its metrics and logs are its own (#9732).
+     */
+    test("a problem that names a container with its pod links the container to that pod's", async () => {
+      const insights: AiActivityInsights = makeInsights({ insights: [] });
+      insights.problems[0]!.objects.push({
+        name: "Container",
+        value: "app",
+        key: "k8s.container.name",
+        count: 3,
+      });
+      serve(ok(toBody(insights)));
+      openClusterInsightsPage();
+
+      expect(await findText("Problems")).toBeInTheDocument();
+      const recurring: HTMLElement = screen.getAllByTestId(
+        "ai-insights-problem",
+      )[0]!;
+      expect(
+        linksIn(within(recurring).getByTestId("ai-insights-problem-objects")),
+      ).toContain(
+        `Container: app ×3 → /dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/containers/app?pod=web-7d9f-2xk&namespace=checkout`,
+      );
+    });
+
     test("a problem listed with its badge, time of day, next step, fixes and verdicts, when nothing above tells it", async () => {
       serve(ok(toBody(makeInsights({ insights: [] }))));
       openClusterInsightsPage();
@@ -1186,9 +1216,14 @@ describe("the cluster's AI Insights page", () => {
         "Investigations81 failed or timed out",
       );
       expect(stat("fixes")).toHaveTextContent("Fixes41 verified");
-      expect(stat("commands")).toHaveTextContent(
-        "Commands372 failed, 1 never ran",
-      );
+      expect(stat("commands")).toHaveTextContent(/^Commands37/);
+      // How many failed opens which (#9749); the ones never run say so.
+      expect(
+        within(stat("commands")).getByTestId("ai-insights-failed-commands"),
+      ).toHaveTextContent("2 failed");
+      expect(
+        within(stat("commands")).getByTestId("ai-insights-commands-never-ran"),
+      ).toHaveTextContent("1 never ran");
       // A cluster has no coverage of its own.
       expect(
         within(summary).queryByTestId("ai-insights-stat-coverage"),
@@ -1243,11 +1278,15 @@ describe("the cluster's AI Insights page", () => {
       expect(days[29]).toHaveAttribute("data-investigations", "2");
       expect(days[29]).toHaveAttribute(
         "title",
-        "2026-09-30: 2 investigations, 1 failed, 1 fixes",
+        "30 Sep: 2 investigations, 1 failed, 1 fixes",
       );
+      // Its first and last day, as the reader's calendar writes them.
+      expect(
+        within(trend).getByTestId("ai-insights-trend-ends"),
+      ).toHaveTextContent("01 Sep30 Sep");
       expect(
         within(trend).getByRole("img", {
-          name: "5 investigations in the last 7 days (2 the 7 days before).",
+          name: "5 investigations in the last 7\u00A0days (2 the 7\u00A0days before).",
         }),
       ).toBeInTheDocument();
       expect(
@@ -1855,6 +1894,93 @@ describe("a part of the cluster, on its own page", () => {
         key: "k8s.node.name",
       }),
     ).toBeNull();
+    expect(
+      getKubernetesObjectRoute(
+        "<cluster>",
+        { name: "Container", value: "app", key: "k8s.container.name" },
+        [{ name: "Pod", value: "web-1", key: "k8s.pod.name" }],
+      ),
+    ).toBeNull();
+  });
+
+  /*
+   * A container is named within its pod - every pod of a Deployment runs an
+   * `app` - so a link by its name alone opened the list of every pod that
+   * runs one, even when the insight named the pod too (#9732).
+   */
+  test("a container named with its pod opens that pod's container, its namespace too", () => {
+    const route: string = getKubernetesObjectRoute(
+      CLUSTER_ID,
+      { name: "Container", value: "app", key: "k8s.container.name" },
+      [
+        { name: "Container", value: "app", key: "k8s.container.name" },
+        { name: "Pod", value: "checkout-7d9f8b6c5-x2k4q", key: "k8s.pod.name" },
+        { name: "Namespace", value: "shop", key: "k8s.namespace.name" },
+        { name: "Node", value: "node-3", key: "k8s.node.name" },
+      ],
+    )!.toString();
+    expect(route).toBe(
+      `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/containers/app?pod=checkout-7d9f8b6c5-x2k4q&namespace=shop`,
+    );
+  });
+
+  test("a container named with its pod in no namespace opens that pod's container all the same", () => {
+    expect(
+      getKubernetesObjectRoute(
+        CLUSTER_ID,
+        { name: "Container", value: "app", key: "k8s.container.name" },
+        [{ name: "Pod", value: "web-1", key: "k8s.pod.name" }],
+      )!.toString(),
+    ).toBe(
+      `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/containers/app?pod=web-1`,
+    );
+  });
+
+  test("named with several pods, or a pod no object can be named, a container opens the pods that run it, to pick from", () => {
+    for (const namedWith of [
+      [
+        { name: "Pod", value: "web-1", key: "k8s.pod.name" },
+        { name: "Pod", value: "web-2", key: "k8s.pod.name" },
+      ],
+      [{ name: "Pod", value: "<web-1>", key: "k8s.pod.name" }],
+      [],
+    ]) {
+      expect(
+        getKubernetesObjectRoute(
+          CLUSTER_ID,
+          { name: "Container", value: "app", key: "k8s.container.name" },
+          namedWith,
+        )!.toString(),
+      ).toBe(
+        `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/containers/app`,
+      );
+    }
+  });
+
+  test("two namespaces named with one pod: the pod's container, its namespace left to the page", () => {
+    expect(
+      getKubernetesObjectRoute(
+        CLUSTER_ID,
+        { name: "Container", value: "app", key: "k8s.container.name" },
+        [
+          { name: "Pod", value: "web-1", key: "k8s.pod.name" },
+          { name: "Namespace", value: "shop", key: "k8s.namespace.name" },
+          { name: "Namespace", value: "payments", key: "k8s.namespace.name" },
+        ],
+      )!.toString(),
+    ).toBe(
+      `/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/containers/app?pod=web-1`,
+    );
+  });
+
+  test("a pod or a node opens its page as before, whatever else is named", () => {
+    expect(
+      getKubernetesObjectRoute(
+        CLUSTER_ID,
+        { name: "Pod", value: "web-1", key: "k8s.pod.name" },
+        [{ name: "Namespace", value: "shop", key: "k8s.namespace.name" }],
+      )!.toString(),
+    ).toBe(`/dashboard/${PROJECT_ID}/kubernetes/${CLUSTER_ID}/pods/web-1`);
   });
 
   test.each(["constructor", "__proto__", "toString", "hasOwnProperty"])(
@@ -1905,7 +2031,9 @@ describe("every resource with a resource AI agent", () => {
       expect(postsTo(K8S_INSIGHTS_ROUTE)).toHaveLength(0);
 
       expect(
-        screen.getByText(getAiInsightsPageSubtitle(descriptor.noun)),
+        screen.getByText(
+          withPlainSpaces(getAiInsightsPageSubtitle(descriptor.noun)),
+        ),
       ).toBeInTheDocument();
       expect(
         screen.getByText(
@@ -1970,7 +2098,9 @@ describe("every resource with a resource AI agent", () => {
 
       const empty: HTMLElement = await findTestId("ai-insights-empty");
       expect(
-        within(empty).getByText(getAiInsightsEmptyDescription(descriptor.noun)),
+        within(empty).getByText(
+          withPlainSpaces(getAiInsightsEmptyDescription(descriptor.noun)),
+        ),
       ).toBeInTheDocument();
       expect(
         document.getElementById(`${descriptor.commandsTableId}-insights-empty`),
@@ -2165,10 +2295,10 @@ describe("the page, given any scope", () => {
     openHarness();
 
     expect(
-      await findText(getAiInsightsEmptyDescription("widget")),
+      await findText(withPlainSpaces(getAiInsightsEmptyDescription("widget"))),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(getAiInsightsPageSubtitle("widget")),
+      screen.getByText(withPlainSpaces(getAiInsightsPageSubtitle("widget"))),
     ).toBeInTheDocument();
     expect(hrefOf(screen.getByText("Open AI Logs"))).toBe(LOGS.toString());
     expect(hrefOf(screen.getByTestId("ai-insights-logs-link"))).toBe(

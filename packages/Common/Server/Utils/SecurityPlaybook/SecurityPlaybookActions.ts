@@ -14,6 +14,7 @@ import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import { WorkflowRoute } from "../../../ServiceRoute";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Protocol from "../../../Types/API/Protocol";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
@@ -55,6 +56,7 @@ import {
   SendWebhookConfig,
   SetCasePriorityConfig,
   SetCaseStatusConfig,
+  readBlockAddressConfig,
   readTaskLines,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookStep";
 import { SecurityPlaybookTarget } from "../../../Types/SecurityPlaybook/SecurityPlaybookStepResult";
@@ -89,8 +91,11 @@ import SecurityCaseFeedService from "../../Services/SecurityCaseFeedService";
 import SecurityCaseNoteService from "../../Services/SecurityCaseNoteService";
 import SecurityCaseTaskService from "../../Services/SecurityCaseTaskService";
 import SecurityCaseService, {
+  SECURITY_CASE_AI_ACTOR_KEY,
   SECURITY_CASE_PLAYBOOK_NAME_KEY,
 } from "../../Services/SecurityCaseService";
+import ProductBrandingText from "../ProductBrandingText";
+import { SecurityBlockSource } from "../../../Types/SecurityBlocklist/SecurityBlock";
 import SecurityEventConnectionService from "../../Services/SecurityEventConnectionService";
 import SecurityEventService, {
   ObservableActivity,
@@ -100,8 +105,9 @@ import TeamMemberService from "../../Services/TeamMemberService";
 import TeamService from "../../Services/TeamService";
 import ThreatIntelIndicatorService, {
   ActiveIndicator,
+  getBestIndicatorByMatchedValue,
+  getIndicatorMatchedValue,
 } from "../../Services/ThreatIntelIndicatorService";
-import UserService from "../../Services/UserService";
 import WebhookService from "../../Services/WebhookService";
 import WorkflowService from "../../Services/WorkflowService";
 import Markdown, { MarkdownContentType } from "../../Types/Markdown";
@@ -113,11 +119,16 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import Includes from "../../../Types/BaseDatabase/Includes";
 import WorkspaceUtil from "../Workspace/Workspace";
 import { WorkspaceSendMessageResponse } from "../Workspace/WorkspaceBase";
+import SecurityPlaybookAddressBlocks from "./SecurityPlaybookAddressBlocks";
 import SecurityPlaybookContainment from "./SecurityPlaybookContainment";
 import SecurityPlaybookDataStoreOwners from "./SecurityPlaybookDataStoreOwners";
 import SecurityPlaybookDataStoreResponse from "./SecurityPlaybookDataStoreResponse";
+import SecurityPlaybookNotEmailed, {
+  NotEmailed,
+} from "./SecurityPlaybookNotEmailed";
 import SecurityPlaybookResponseSteps from "./SecurityPlaybookResponseSteps";
 import logger from "../Logger";
+import FeedPersonName, { FEED_NOBODY_NAMED } from "../Feed/FeedPersonName";
 import { loadSecurityConnections } from "../SecurityEvent/Connections/ConnectionsLoader";
 import type { SecurityConnectedRecord } from "../SecurityEvent/Connections/SecurityConnectedRecords";
 import { AiAffectedResourceRef } from "../../../Types/AI/AiAffectedResources";
@@ -141,6 +152,22 @@ export interface PlaybookStepContext {
    * approver left them. Picked here when the run has none yet.
    */
   targets?: Array<SecurityPlaybookTarget> | undefined;
+  /*
+   * A person's one-step run from a case, not a playbook's (#10342): a
+   * block it makes is the person's (triggeredByUserId), as one from the
+   * Blocklist page is.
+   */
+  isOneStepRun?: boolean | undefined;
+  /*
+   * An automatic response policy's one-step run (#10350): a block it makes
+   * is the policy's (playbookName is the policy's name).
+   */
+  automaticResponsePolicyId?: ObjectID | undefined;
+  /*
+   * A step OneUptime AI ran while working the case (#10352): a change of the
+   * case reads as OneUptime AI's, and a block it makes is OneUptime AI's.
+   */
+  isOneUptimeAi?: boolean | undefined;
 }
 
 export interface PlaybookStepOutcome {
@@ -285,6 +312,7 @@ export default class SecurityPlaybookActions {
       case SecurityPlaybookActionType.EndOktaSessions:
       case SecurityPlaybookActionType.ContainCrowdStrikeHost:
       case SecurityPlaybookActionType.IsolateDefenderDevice:
+      case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
       case SecurityPlaybookActionType.DisableEntraIdUser:
       case SecurityPlaybookActionType.SignOutEntraIdUser:
       case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -292,9 +320,14 @@ export default class SecurityPlaybookActions {
       case SecurityPlaybookActionType.UnsuspendOktaUser:
       case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
       case SecurityPlaybookActionType.ReleaseDefenderDevice:
+      case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
       case SecurityPlaybookActionType.EnableEntraIdUser:
       case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser:
         return await this.contain(context);
+      // An address, on the project's blocklist (#10342).
+      case SecurityPlaybookActionType.BlockAddress:
+      case SecurityPlaybookActionType.LiftAddressBlock:
+        return await this.blockOrLiftAddress(context);
     }
 
     return failed(
@@ -311,9 +344,11 @@ export default class SecurityPlaybookActions {
     await SecurityCaseService.updateOneById({
       id: context.securityCase.id!,
       data: data,
-      miscDataProps: {
-        [SECURITY_CASE_PLAYBOOK_NAME_KEY]: context.playbookName,
-      },
+      miscDataProps: context.isOneUptimeAi
+        ? { [SECURITY_CASE_AI_ACTOR_KEY]: true }
+        : {
+            [SECURITY_CASE_PLAYBOOK_NAME_KEY]: context.playbookName,
+          },
       props: ROOT,
     });
   }
@@ -571,8 +606,26 @@ export default class SecurityPlaybookActions {
     const added: MarkdownText = mdText`Added ${String(toAdd.length)} task${toAdd.length === 1 ? "" : "s"}`;
 
     if (assignee) {
+      /*
+       * The step's line on the case's timeline names them as every feed
+       * entry names people (FeedPersonName, #10681). A step can hand tasks
+       * to someone only invited - the people pickers offer them - who is
+       * named by the name typed with their invitation, else "someone who
+       * hasn't joined the project yet", never by their account's own name
+       * (#9823, #9934); a member by their name, else the part of their
+       * address before the "@". Never an address. They were read already,
+       * name and address, so only whether they are invited is read.
+       */
+      const names: Map<string, string> = await FeedPersonName.readNames({
+        users: [assignee],
+        projectId: context.projectId,
+      });
+      const assigneeName: string | undefined = assignee.id
+        ? names.get(assignee.id.toString().toLowerCase())
+        : undefined;
+
       return succeeded(
-        mdText`${added} for **${assignee.name?.toString() || assignee.email?.toString() || ""}**.`,
+        mdText`${added} for **${assigneeName || FEED_NOBODY_NAMED}**.`,
         { hasWrittenOwnFeed: true },
       );
     }
@@ -617,20 +670,10 @@ export default class SecurityPlaybookActions {
       );
     }
 
-    // The most confident indicator for each value.
-    const best: Map<string, ActiveIndicator> = new Map();
-
-    for (const indicator of indicators) {
-      const known: ActiveIndicator | undefined = best.get(
-        indicator.indicatorValue,
-      );
-
-      if (!known || indicator.confidence > known.confidence) {
-        best.set(indicator.indicatorValue, indicator);
-      }
-    }
-
-    const matches: Array<ActiveIndicator> = Array.from(best.values());
+    // The most confident indicator for each value: an address's, or a range's that holds it.
+    const matches: Array<ActiveIndicator> = Array.from(
+      getBestIndicatorByMatchedValue(indicators).values(),
+    );
 
     let priorityNote: MarkdownText = FeedMarkdown.empty();
 
@@ -659,7 +702,7 @@ export default class SecurityPlaybookActions {
     return succeeded(
       mdText`${String(matches.length)} entit${matches.length === 1 ? "y is" : "ies are"} known-bad in threat intel: ${FeedMarkdown.join(
         matches.slice(0, 10).map((match: ActiveIndicator): MarkdownText => {
-          return FeedMarkdown.code(match.indicatorValue);
+          return FeedMarkdown.code(getIndicatorMatchedValue(match));
         }),
       )}.${priorityNote}`,
       {
@@ -668,7 +711,14 @@ export default class SecurityPlaybookActions {
         feedEventType: SecurityCaseFeedEventType.ThreatIntel,
         detailsInMarkdown: FeedMarkdown.bulletList(
           matches.map((match: ActiveIndicator): MarkdownText => {
-            return mdText`${FeedMarkdown.code(match.indicatorValue)}: ${match.indicatorName || match.indicatorType || "indicator"}, feed **${match.feedName}**, confidence ${String(match.confidence)}`;
+            const matchedValue: string = getIndicatorMatchedValue(match);
+
+            // An address a range holds says which range it is in.
+            return mdText`${FeedMarkdown.code(matchedValue)}${
+              matchedValue === match.indicatorValue
+                ? FeedMarkdown.empty()
+                : mdText` (in ${FeedMarkdown.code(match.indicatorValue)})`
+            }: ${match.indicatorName || match.indicatorType || "indicator"}, feed **${match.feedName}**, confidence ${String(match.confidence)}`;
           }),
         ),
       },
@@ -783,7 +833,7 @@ export default class SecurityPlaybookActions {
     );
     const subject: string = `[${values.number}] ${values.title}`;
 
-    const notSent: Array<string> = [];
+    const notEmailed: Array<NotEmailed> = [];
 
     for (const user of people.values()) {
       try {
@@ -805,9 +855,15 @@ export default class SecurityPlaybookActions {
           },
         );
       } catch (error) {
-        notSent.push(`${user.email?.toString()}: ${errorMessage(error)}`);
+        notEmailed.push({ user: user, reason: errorMessage(error) });
       }
     }
+
+    // Who could not be emailed, by name: the step's list, and its error.
+    const notSent: Array<string> = await SecurityPlaybookNotEmailed.describe({
+      projectId: context.projectId,
+      notEmailed: notEmailed,
+    });
 
     const sent: number = people.size - notSent.length;
 
@@ -872,13 +928,20 @@ export default class SecurityPlaybookActions {
     const product: string =
       workspaceType === WorkspaceType.Slack ? "Slack" : "Microsoft Teams";
     const errors: Array<string> = [];
+    let notSentReason: string | undefined = undefined;
     let threads: number = 0;
 
     for (const response of responses) {
       threads += (response.threads || []).length;
+      notSentReason = notSentReason || response.notSentReason || undefined;
 
       for (const error of response.errors || []) {
-        errors.push(`${error.channel}: ${error.error}`);
+        errors.push(
+          SecurityPlaybookActions.describeChannelError({
+            channelName: error.channel?.name || config.channelName,
+            error: error.error,
+          }),
+        );
       }
     }
 
@@ -886,7 +949,8 @@ export default class SecurityPlaybookActions {
       return failed(
         errors.length > 0
           ? errors.join(" ")
-          : `Nothing was posted: the project is not connected to ${product}, or the channel #${config.channelName} was not found.`,
+          : notSentReason ||
+              `Nothing was posted: the project is not connected to ${product}, or the channel #${config.channelName} was not found.`,
       );
     }
 
@@ -894,6 +958,29 @@ export default class SecurityPlaybookActions {
       mdText`Posted the case to ${product} channel **#${config.channelName}**.`,
       { feedEventType: SecurityCaseFeedEventType.Notification },
     );
+  }
+
+  /*
+   * Why the step did not post in a channel, as the step's error says it:
+   * the workspace's own words, which name the channel when it could not
+   * be found (WorkspaceChannelNotFound), or else the channel and then
+   * them. The channel was written as "[object Object]" before.
+   */
+  public static describeChannelError(data: {
+    channelName: string;
+    error: string;
+  }): string {
+    const channelName: string = (data.channelName || "")
+      .trim()
+      .replace(/^#+/, "");
+    const error: string =
+      (data.error || "").trim() || "The message was not posted.";
+
+    if (!channelName || error.includes(channelName)) {
+      return error;
+    }
+
+    return `#${channelName}: ${error}`;
   }
 
   // ---------- Escalate ----------
@@ -993,7 +1080,10 @@ export default class SecurityPlaybookActions {
         projectId: context.projectId,
         securityCase: context.securityCase,
         incidentSeverityId: severities[0]!.id!,
-        playbookName: context.playbookName,
+        playbookName: context.isOneUptimeAi ? undefined : context.playbookName,
+        aiName: context.isOneUptimeAi
+          ? `${ProductBrandingText.getProductName()} AI`
+          : undefined,
       });
 
     return succeeded(mdText`Declared incident **${result.incidentNumber}**.`, {
@@ -1044,6 +1134,8 @@ export default class SecurityPlaybookActions {
     securityCase: SecurityCase;
     incidentSeverityId: ObjectID;
     playbookName?: string | undefined;
+    // OneUptime AI declares it, working the case (#10352): its name.
+    aiName?: string | undefined;
     userId?: ObjectID | undefined;
     /*
      * The person declaring it from the case's page. The incident is created
@@ -1154,6 +1246,7 @@ export default class SecurityPlaybookActions {
         incidentNumber,
         incidentUrl: incidentUrl.toString(),
         playbookName: data.playbookName,
+        aiName: data.aiName,
       }).toString(),
       eventType: SecurityCaseFeedEventType.IncidentDeclared,
       userId: data.userId,
@@ -1184,17 +1277,43 @@ export default class SecurityPlaybookActions {
     );
     const payload: JSONObject = await this.getCasePayload(context);
 
-    // WebhookService refuses private and internal addresses and signs the body.
+    /*
+     * WebhookService refuses private and internal addresses and signs the
+     * body. The receiver's certificate is checked as the step says: as every
+     * request checks one, by the step's CA certificate alone, or not at all
+     * (#10440) - for this request alone.
+     */
     const response: unknown = await WebhookService.sendWebhook(
       {
         url: config.url,
         eventType: "security.case.playbook",
         payload,
+        certificates: {
+          allowSelfSignedCertificates:
+            config.allowSelfSignedCertificates === true,
+          ...(config.caCertificate
+            ? { caCertificate: config.caCertificate }
+            : {}),
+        },
       },
       {
         projectId: context.projectId,
       },
     );
+
+    if (response instanceof HTTPErrorResponse) {
+      /*
+       * What the sender found, when it says: a certificate it refused says
+       * which of the step's settings would let it through.
+       */
+      const reason: string = (response.message || "").trim();
+
+      return failed(
+        reason && reason !== "Server Error."
+          ? `The webhook could not be sent to ${config.url}: ${reason}`
+          : `The webhook could not be sent to ${config.url}.`,
+      );
+    }
 
     if (
       response &&
@@ -1341,6 +1460,64 @@ export default class SecurityPlaybookActions {
     });
   }
 
+  /*
+   * Block the address, or lift its block (#10342), on the step's targets:
+   * the case's public addresses by the target rule, as the approver left
+   * them, held to the protected list as it is right now. The blocklist
+   * checks each again - protected, own, already blocked - as it writes it.
+   */
+  private static async blockOrLiftAddress(
+    context: PlaybookStepContext,
+  ): Promise<PlaybookStepOutcome> {
+    const targets: Array<SecurityPlaybookTarget> = context.targets
+      ? SecurityPlaybookTargets.protect({
+          targets: context.targets,
+          rules: await SecurityProtectedEntityService.getRules({
+            projectId: context.projectId,
+            entityType: SecurityEntityType.IpAddress,
+          }),
+        })
+      : await SecurityPlaybookTargets.selectTargets({
+          projectId: context.projectId,
+          securityCase: context.securityCase,
+          entityType: SecurityEntityType.IpAddress,
+        });
+
+    if (context.step.action === SecurityPlaybookActionType.LiftAddressBlock) {
+      return await SecurityPlaybookAddressBlocks.lift({
+        projectId: context.projectId,
+        targets,
+        reason: context.isOneUptimeAi
+          ? `Lifted by ${ProductBrandingText.getProductName()} AI, closing the case.`
+          : `Lifted by playbook ${context.playbookName}.`,
+      });
+    }
+
+    return await SecurityPlaybookAddressBlocks.block({
+      projectId: context.projectId,
+      runId: context.runId,
+      securityCaseId: context.securityCase.id!,
+      reason: context.securityCase.title || undefined,
+      config: readBlockAddressConfig(context.step.config),
+      targets,
+      personId:
+        context.isOneStepRun && context.triggeredByUserId
+          ? context.triggeredByUserId
+          : undefined,
+      automaticResponse:
+        context.isOneStepRun && context.automaticResponsePolicyId
+          ? {
+              policyId: context.automaticResponsePolicyId,
+              policyName: context.playbookName,
+            }
+          : undefined,
+      // OneUptime AI's own block, working the case (#10352).
+      ...(context.isOneUptimeAi
+        ? { source: SecurityBlockSource.OneUptimeAi }
+        : {}),
+    });
+  }
+
   // ---------- Shared ----------
 
   /*
@@ -1396,13 +1573,22 @@ export default class SecurityPlaybookActions {
     let assignee: string = "Unassigned";
 
     if (securityCase.assignedToUserId) {
-      const user: User | null = await UserService.findOneById({
-        id: securityCase.assignedToUserId,
-        select: { name: true, email: true },
-        props: ROOT,
-      });
-
-      assignee = user?.name?.toString() || user?.email?.toString() || assignee;
+      /*
+       * {{case.assignee}} goes into notes, emails, channel posts, the alert
+       * a page opens and runbooks, as does the summary a message without a
+       * template of its own sends: the person is named as every feed entry
+       * and channel line names people (FeedPersonName, #10681). Someone the
+       * case is assigned to who has only been invited by the name typed
+       * with their invitation, else "someone who hasn't joined the project
+       * yet", never by their account's own name (#9934); a member by their
+       * name, else the part of their address before the "@". Never an
+       * address.
+       */
+      assignee =
+        (await FeedPersonName.getText({
+          userId: securityCase.assignedToUserId,
+          projectId: context.projectId,
+        })) || assignee;
     } else if (securityCase.assignedToTeamId) {
       const team: Team | null = await TeamService.findOneById({
         id: securityCase.assignedToTeamId,

@@ -23,7 +23,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 
 ## 前提条件
 
-- OneUptime で Project Owner、Project Admin、または Security Admin のロール。Security Member と Security Viewer は接続とその実行履歴を見ることはできますが、変更はできません。
+- OneUptime でプロジェクト所有者、プロジェクト管理者、またはセキュリティ管理者のロール。セキュリティメンバーとセキュリティ閲覧者は接続とその実行履歴を見ることはできますが、変更はできません。
 - ドメイン全体の委任を許可するための Google Workspace の特権管理者と、サービスアカウントが代わりに動作する、Reports 権限を持つ管理者。特権管理者はこの権限を持っています。
 - サービスアカウントを作成し、Admin SDK API をオンにできる Google Cloud プロジェクト。
 - ドライブのアクティビティには、Business Standard、Business Plus、Enterprise、Education など、ドライブの監査ログがあるエディション。
@@ -45,10 +45,11 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 1. [Google 管理コンソール](https://admin.google.com) で特権管理者として **Security → Access and data control → API controls → Manage domain-wide delegation** を開き、**Add new** を選びます。
 2. **Client ID** にサービスアカウントの **Unique ID** を、**OAuth scope** に `https://www.googleapis.com/auth/admin.reports.audit.readonly` を入力します。**Authorize** を選びます。Google での反映には数分かかることがあります。
 3. プレイブックでユーザーの停止、停止の解除、サインアウトを行うには ( [封じ込め](/docs/telemetry/security-cases#封じ込め) を参照)、同じクライアントのスコープに `https://www.googleapis.com/auth/admin.directory.user` と `https://www.googleapis.com/auth/admin.directory.user.security` をカンマ区切りで追加します。その場合、接続が代理で動作する管理者は、それらのユーザーを管理する管理者である必要があります。
+4. 攻撃がグループに追加したアカウントがそのグループから外されたことを [セキュリティケース](/docs/telemetry/security-cases#oneuptime-によるステップのチェック) がチェックできるようにするには、同じ方法で `https://www.googleapis.com/auth/admin.directory.group.member.readonly` を追加します。このスコープはグループのメンバーだけを読み取り、ほかには何も読み取りません。グループを読み取れる管理者が必要です。これがない場合、ケースはそうした変更をひとつずつ挙げてあなたが確認し、追加するスコープを示します。変更できる人には、**セキュリティイベント → 接続** にあるこの接続のフォームへのリンクも示します。**接続をテスト** は、ケースで必要になる前に、このスコープがあるかどうかを **Read groups for security cases** で示します。
 
 ### OneUptime で接続を追加する
 
-**製品 → セキュリティイベント → 接続**（`/dashboard/{projectId}/security-events/connections`）を開き、**接続を追加** をクリックし、**アイデンティティ** の下の **Google Workspace** を選んで **次へ** をクリックします。**Administrator email** を入力して **次へ** をクリックし、鍵ファイルの内容を **サービスアカウント JSON** に貼り付けます。**ポーリング** ステップで **ドライブのアクティビティ** をオンにすると、ドライブも読み取ります。
+**製品 → セキュリティイベント → 接続**（`/dashboard/{projectId}/security-events/connections`）を開き、**接続を追加** をクリックし、**アイデンティティ** の下の **Google Workspace** を選んで **次へ** をクリックします。**管理者のメールアドレス** を入力して **次へ** をクリックし、鍵ファイルの内容を **サービスアカウント JSON** に貼り付けます。**ポーリング** ステップで **ドライブのアクティビティ** をオンにすると、ドライブも読み取ります。
 
 ### 保存する前にテストする
 
@@ -57,7 +58,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 
 | 設定 | 入力する内容 |
 | --- | --- |
-| **Administrator email** | サービスアカウントが代わりに動作する管理者のアドレス（例: `admin@example.com`）。Reports 権限が必要です。 |
+| **管理者のメールアドレス** | サービスアカウントが代わりに動作する管理者のアドレス（例: `admin@example.com`）。Reports 権限が必要です。 |
 | **ドライブのアクティビティ** | 任意。既定ではオフ。オンにすると、各ポーリングでドライブの共有とダウンロードも読み取ります。 |
 | **サービスアカウント JSON** | `client_email` と `private_key` を含む鍵ファイル全体。暗号化され、API から返されることはなく、二度と表示されません。接続の **認証情報を更新** で置き換えます。 |
 
@@ -103,7 +104,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 接続の **診断** をクリックすると、最近の実行を確認し、手動で操作できます。これらを開始できるのは接続を変更できるユーザーで、履歴は接続を見られるユーザーなら誰でも読めます。
 
 - **今すぐ実行** は、接続が **有効** でなくても、通常のカーソルでただちにポーリングを開始します。
-- **Preview audit events** は最大 7 日間の時間範囲を読み取り、何もインポートしません。
+- **監査イベントをプレビュー** は最大 7 日間の時間範囲を読み取り、何もインポートしません。
 - **この時間範囲をインポート** は、確認後、カーソルを動かさずに最大 7 日間の範囲をインポートします。インポート済みのアクティビティはスキップされます。Google は監査ログを 6 か月間保持します。
 - 実行の **診断情報をコピー** は、サポート向けにその実行のレポートをコピーします。認証情報は含まれません。
 
@@ -117,6 +118,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 | **Authenticate with Google** | Google がサービスアカウントに管理者として動作することを許可すること。つまり、ドメイン全体の委任が設定されていること。 |
 | **Read the audit logs** | 過去 24 時間のサインインと管理のログを読み取れること。 |
 | **Read Drive activity** | オプションがオンの場合のみ。ドライブのログを読み取れること。 |
+| **Read groups for security cases** | Google がサービスアカウントに `https://www.googleapis.com/auth/admin.directory.group.member.readonly` で管理者としてグループのメンバーを読み取ることを許可すること。セキュリティケースはこれでグループの変更をチェックします。このスコープがない場合は警告となり、追加するスコープを示します。ポーリングはこのスコープがなくても動作するためです。 |
 | **Activities available to import** | 過去 24 時間のサインインと管理のアクティビティの件数。それぞれ最大 1,000 件までなので、`1000+` はそれ以上を意味します。まったくない場合は警告です。 |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime 側の状態。プロセスが Worker キューのジョブを取得していること、ポーリングジョブが毎分実行されていること、セキュリティイベントのストアが応答すること。 |
 | **スケジュールされたポーリング** | 保存済みの接続について、ポーリングがオンであること、worker を待って止まっている実行がないこと、ポーリングが予定どおり実行されていること。 |
@@ -129,7 +131,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 
 :::details 最終エラーに `token request failed` と表示される
 - `unauthorized_client`: サービスアカウントにこのスコープのドメイン全体の委任がありません。**Manage domain-wide delegation** で、その **Unique ID** を `https://www.googleapis.com/auth/admin.reports.audit.readonly` とともに追加します。
-- `Invalid email or User ID` を伴う `invalid_grant`: **Administrator email** がこの Google Workspace のユーザーではありません。
+- `Invalid email or User ID` を伴う `invalid_grant`: **管理者のメールアドレス** がこの Google Workspace のユーザーではありません。
 - `Invalid JWT Signature` を伴う `invalid_grant`: 鍵が削除または無効化されています。新しい鍵を作成し、**認証情報を更新** で保存します。
 :::
 

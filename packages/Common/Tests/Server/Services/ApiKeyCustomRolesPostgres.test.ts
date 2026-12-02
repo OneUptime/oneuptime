@@ -18,7 +18,6 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import TeamCustomRoleService from "../../../Server/Services/TeamCustomRoleService";
 import TeamPermissionService from "../../../Server/Services/TeamPermissionService";
 import APIKeyAccessPermission from "../../../Server/Utils/APIKey/AccessPermission";
-import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
@@ -123,6 +122,8 @@ const TABLES: Array<string> = [
   "TeamPermissionLabel",
   "Monitor",
   "MonitorLabel",
+  // A role's delete first reads the workflows that run as it (#9767).
+  "Workflow",
 ];
 
 // Copies a migrated foreign key's definition so it names the schema's clone.
@@ -730,10 +731,11 @@ describePostgres(
           apiKeyId,
         );
 
-      // The defaults every key carries, whatever it was given.
+      // The defaults every key carries, whatever it was given: Project API Key among them (#11653).
       const defaults: Array<Permission> =
-        UserPermissionUtil.getDefaultUserTenantAccessPermission(
+        APIKeyAccessPermission.withApiKeyDefaults(
           projectId,
+          [],
         ).permissions.map((row: UserPermission): Permission => {
           return row.permission;
         });
@@ -1263,7 +1265,7 @@ describePostgres(
     });
 
     describe("a key's copies are the role's", () => {
-      test("a copy is not changed or removed on its own, even by a project admin; the role names itself in the refusal", async () => {
+      test("a copy is not changed or removed on its own, even by a Project Admin; the role names itself in the refusal", async () => {
         const role: ObjectID = await createRole("Deploy Reporter");
         await addToRole(role, Permission.IncidentMember);
         await giveRoleToKey(roleKey, role);

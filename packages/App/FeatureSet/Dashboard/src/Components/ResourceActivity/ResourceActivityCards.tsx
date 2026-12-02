@@ -1,4 +1,5 @@
 import IncidentStateUtil from "../../Utils/IncidentState";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import AlertStateUtil from "../../Utils/AlertState";
 import ScheduledMaintenanceStateUtil from "../../Utils/ScheduledMaintenanceState";
 import Route from "Common/Types/API/Route";
@@ -24,14 +25,18 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import EmptyFigure, {
+  getFigure,
+} from "Common/UI/Components/EmptyFigure/EmptyFigure";
 
 /*
  * Each of the Incident, Alert, and ScheduledMaintenance models exposes
  * the same set of resource-relation fields (`hosts`, `kubernetesClusters`,
  * `dockerHosts`, `podmanHosts`, `dockerSwarmClusters`, `proxmoxClusters`,
- * `vmwareVCenters`, `cephClusters`, `storageArrays`, `databaseServers`,
- * `services`). The host/k8s/docker/podman/swarm/proxmox/vmware/ceph/storage
- * array/database/service overview pages filter their
+ * `vmwareVCenters`, `xcpNgPools`, `cephClusters`, `storageArrays`,
+ * `databaseServers`, `services`). The host/k8s/docker/podman/swarm/proxmox/
+ * vmware/xcp-ng/ceph/storage array/database/service overview pages filter
+ * their
  * activity tables by populating one of these keys with an `Includes`
  * over the current resource id — this component does the same for the
  * count cards so the numbers match what the filtered pages show.
@@ -51,6 +56,7 @@ export type ResourceQueryKey =
   | "proxmoxClusters"
   | "openStackClouds"
   | "vmwareVCenters"
+  | "xcpNgPools"
   | "cephClusters"
   | "storageArrays"
   | "databaseServers"
@@ -217,9 +223,13 @@ const ResourceActivityCards: FunctionComponent<ComponentProps> = (
     count: number | null,
   ): string => {
     if (count === null) {
-      return "—";
+      return EMPTY_VALUE_MARK;
     }
-    return count.toString();
+    /*
+     * In the reader's digits, as every other figure on a resource's
+     * Overview: a Persian page read "0" under Persian headings (#7106).
+     */
+    return translator.formatNumber(count);
   };
 
   const showsMaintenance: boolean = Boolean(props.scheduledMaintenanceRoute);
@@ -322,13 +332,16 @@ const ResourceActivityCards: FunctionComponent<ComponentProps> = (
               </div>
               <div
                 className={`text-2xl font-semibold leading-none ${card.countText}`}
+                data-testid="resource-activity-count"
               >
-                {card.isLoading ? (
-                  <span className="text-gray-300">…</span>
-                ) : card.hasError ? (
-                  <span className="text-gray-400">—</span>
-                ) : (
-                  formatCount(card.count)
+                {getFigure(
+                  card.isLoading ? (
+                    <span className="text-gray-300">…</span>
+                  ) : card.hasError ? (
+                    <EmptyFigure />
+                  ) : (
+                    formatCount(card.count)
+                  ),
                 )}
               </div>
               <div className="mt-1 text-xs text-gray-500">

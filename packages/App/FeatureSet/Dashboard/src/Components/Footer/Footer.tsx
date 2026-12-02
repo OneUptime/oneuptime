@@ -19,10 +19,16 @@ import {
   getProductName,
   isProductRenamed,
 } from "Common/UI/Utils/ProductBranding";
+import {
+  HelpPageLink,
+  getHelpPageLink,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../LanguageSwitcher/LanguageSwitcher";
 import { getDashboardPlugins } from "../../Enterprise/Plugins";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 interface VersionInfo {
   version?: string;
@@ -67,7 +73,10 @@ const DashboardFooter: () => JSX.Element = () => {
       });
     } catch (err) {
       setVersionInfo({
-        error: `${t("footer.versionUnavailable")}: ${(err as Error).message}`,
+        // One sentence, with the language's own colon before the reason.
+        error: t("footer.versionUnavailableWithError", {
+          error: (err as Error).message,
+        }),
       });
     }
 
@@ -108,20 +117,35 @@ const DashboardFooter: () => JSX.Element = () => {
     },
   ];
 
+  /*
+   * Help and Support: OneUptime's support page by default, the server's own
+   * help page where its admins set one, or nothing where they hid it (Admin
+   * Dashboard > Settings > Help and Support, #10864). A renamed installation
+   * leaves OneUptime's out, as it always did, and shows its own.
+   */
+  const helpPage: HelpPageLink | null = getHelpPageLink(useHelpAndSupport(), {
+    isProductRenamed: isRenamed,
+  });
+
+  const helpLinks: Array<FooterLink> = helpPage
+    ? [
+        {
+          title: (
+            <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
+              <Icon icon={IconProp.Help} className="h-3.5 w-3.5" />
+              {t("footer.helpSupport")}
+            </span>
+          ),
+          to: URL.fromStringLenient(helpPage.url),
+          openInNewTab: true,
+        },
+      ]
+    : [];
+
   const oneUptimeLinks: Array<FooterLink> = [
     {
       title: (
-        <span className="inline-flex items-center gap-1.5 text-gray-400 hover:text-gray-500">
-          <Icon icon={IconProp.Help} className="h-3.5 w-3.5" />
-          {t("footer.helpSupport")}
-        </span>
-      ),
-      to: URL.fromString("https://oneuptime.com/support"),
-      openInNewTab: true,
-    },
-    {
-      title: (
-        <span className="inline-flex items-center gap-1.5 text-gray-400 hover:text-gray-500">
+        <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
           <Icon icon={IconProp.ShieldCheck} className="h-3.5 w-3.5" />
           {t("footer.legal")}
         </span>
@@ -139,10 +163,11 @@ const DashboardFooter: () => JSX.Element = () => {
         links={[
           ...(isRenamed ? [] : editionLinks),
           ...updateLinks,
+          ...helpLinks,
           ...(isRenamed ? [] : oneUptimeLinks),
           {
             title: (
-              <span className="inline-flex items-center gap-1.5 text-gray-400 hover:text-gray-500">
+              <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
                 <Icon icon={IconProp.Info} className="h-3.5 w-3.5" />
                 {t("footer.version")}
               </span>
@@ -161,6 +186,7 @@ const DashboardFooter: () => JSX.Element = () => {
       {showAboutModal ? (
         <ConfirmModal
           title={t("footer.versionModalTitle")}
+          isTitleTranslated={true}
           description={
             versionInfo.error ? (
               <div className="text-sm text-red-600">{versionInfo.error}</div>
@@ -171,7 +197,7 @@ const DashboardFooter: () => JSX.Element = () => {
                     {t("footer.versionLabel")}
                   </span>
                   <span className="font-mono text-sm text-gray-900">
-                    {versionInfo.version || "—"}
+                    {versionInfo.version || <EmptyValue />}
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-4 py-3">
@@ -179,7 +205,7 @@ const DashboardFooter: () => JSX.Element = () => {
                     {t("footer.commitLabel")}
                   </span>
                   <span className="font-mono text-sm text-gray-900">
-                    {versionInfo.commit || "—"}
+                    {versionInfo.commit || <EmptyValue />}
                   </span>
                 </div>
               </div>

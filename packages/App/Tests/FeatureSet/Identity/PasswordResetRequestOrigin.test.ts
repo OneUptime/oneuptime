@@ -82,6 +82,21 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
   ).ssoNotRequired();
 });
 
+/*
+ * Single sign-on manages nobody's sign-in here: setting up a second step at
+ * sign-in, claiming an invited account with a password and a password reset
+ * link each ask SsoManagedSignIn first, which reads the server's rule and,
+ * since #9763, every project the person is in. Driven for real in
+ * SignInMatrixSsoAndTwoFactor.test.ts and ForgotPasswordSsoManaged.test.ts.
+ */
+jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
+  return (
+    jest.requireActual(
+      "./SsoManagedSignInStandIn",
+    ) as typeof import("./SsoManagedSignInStandIn")
+  ).ssoManagesNobody();
+});
+
 // No counter store: the reset email goes out uncounted, as it did before.
 jest.mock("Common/Server/Infrastructure/Redis", () => {
   return {
@@ -459,13 +474,14 @@ describe("POST /forgot-password", () => {
     expect(resetEmail().vars["requestedAt"]).toContain("UTC");
   });
 
-  it("an address with no account is sent nothing, as before", async () => {
+  it("an address with no account is sent nothing, and answered as one with an account is (#9260)", async () => {
     account = null;
 
     await forgotPassword({ "x-forwarded-for": "203.0.113.7" });
 
     expect(sentMails()).toHaveLength(0);
-    expect(sendErrorResponse).toHaveBeenCalledTimes(1);
+    expect(sendErrorResponse).not.toHaveBeenCalled();
+    expect(sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
   });
 });
 

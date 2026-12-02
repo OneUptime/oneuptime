@@ -39,6 +39,21 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  AIActionSentence,
+  AIActionTableCell,
+  aiActionSentence,
+  aiActionTerm,
+  describeAIActionSentence,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_RECORD_TABLE_CELLS,
+  AI_READ_RECORD_TABLE_TERMS,
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, timelineEntriesValue } from "./ReadTableWords";
 
 /*
  * Merged activity timelines for incidents and alerts. Each tool stitches the
@@ -132,6 +147,71 @@ const timelineWidgetColumns: Array<AIChatWidgetColumn> = [
   { key: "entry", title: translationKey("Entry") },
 ];
 
+/*
+ * A timeline's cells that are OneUptime's words (issue #7977): each entry's
+ * kind, and a state change's entry - "State changed to Resolved" - in the
+ * reader's language, the state as the project named it and a root cause
+ * as written. A note's own text is data. The rows the model reads keep the
+ * kinds' codes ("state-change").
+ */
+const TIMELINE_ENTRY_KIND_TERMS: Record<string, string> = {
+  "state-change": AI_READ_RECORD_TABLE_TERMS.stateChange,
+  "internal-note": AI_READ_RECORD_TABLE_TERMS.internalNote,
+  "public-note": AI_READ_RECORD_TABLE_TERMS.publicNote,
+  feed: AI_READ_RECORD_TABLE_TERMS.feed,
+};
+
+// A state change's entry, by the row it is the entry of.
+const stateChangeEntryWords: WeakMap<JSONObject, AIActionSentence> =
+  new WeakMap<JSONObject, AIActionSentence>();
+
+// A state change's row, its entry its words in English.
+export function getStateChangeRow(data: {
+  at: Date | undefined;
+  author: string | undefined;
+  stateName: string | undefined;
+  rootCause: string | undefined;
+}): JSONObject {
+  const state: string = data.stateName || "(unknown)";
+  const words: AIActionSentence = data.rootCause
+    ? aiActionSentence(AI_READ_RECORD_TABLE_CELLS.stateChangedToWithRootCause, {
+        state,
+        rootCause: data.rootCause,
+      })
+    : aiActionSentence(AI_READ_RECORD_TABLE_CELLS.stateChangedTo, { state });
+  const row: JSONObject = {
+    at: data.at,
+    type: "state-change",
+    author: data.author,
+    entry: describeAIActionSentence(words),
+  };
+
+  stateChangeEntryWords.set(row, words);
+
+  return row;
+}
+
+export function getTimelineTableCells(
+  rows: Array<JSONObject>,
+): Array<Record<string, AIActionTableCell>> {
+  return rows.map((row: JSONObject): Record<string, AIActionTableCell> => {
+    const kind: string | undefined =
+      typeof row["type"] === "string" &&
+      Object.prototype.hasOwnProperty.call(
+        TIMELINE_ENTRY_KIND_TERMS,
+        row["type"],
+      )
+        ? TIMELINE_ENTRY_KIND_TERMS[row["type"]]
+        : undefined;
+    const entry: AIActionSentence | undefined = stateChangeEntryWords.get(row);
+
+    return {
+      ...(kind ? { type: aiActionTerm(kind) } : {}),
+      ...(entry ? { entry } : {}),
+    };
+  });
+}
+
 export const GetIncidentTimelineTool: ObservabilityTool = {
   name: "get_incident_timeline",
   description:
@@ -168,7 +248,8 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
         dataForLlm:
           "Error: incidentId is required. Pass the incident's ID (from query_incidents or search_incidents).",
         rowCount: 0,
-        citationLabel: "Incident timeline (no incident id)",
+        // In the reader's language (issue #8311).
+        ...citationSentence(AI_TOOL_CITATIONS.incidentTimelineNoId),
         redactionCount: 0,
         isTruncated: false,
       };
@@ -199,7 +280,7 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
       return {
         dataForLlm: `Incident ${incidentId.toString()} was not found in this project.`,
         rowCount: 0,
-        citationLabel: "Incident timeline (not found)",
+        ...citationSentence(AI_TOOL_CITATIONS.incidentTimelineNotFound),
         redactionCount: 0,
         isTruncated: false,
       };
@@ -265,6 +346,8 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
         query: {
           incidentId: incidentId,
           projectId: ctx.projectId,
+          // Published notes: one waiting for approval was told to nobody.
+          isPublished: true,
         },
         select: {
           _id: true,
@@ -321,16 +404,12 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
 
     const merged: Array<JSONObject> = [
       ...stateTimeline.map((item: IncidentStateTimeline): JSONObject => {
-        let entry: string = `State changed to ${item.incidentState?.name || "(unknown)"}`;
-        if (item.rootCause) {
-          entry = `${entry}. Root cause: ${item.rootCause}`;
-        }
-        return {
+        return getStateChangeRow({
           at: item.startsAt || item.createdAt,
-          type: "state-change",
           author: formatAuthor(item.createdByUser),
-          entry: entry,
-        };
+          stateName: item.incidentState?.name,
+          rootCause: item.rootCause,
+        });
       }),
       ...internalNotes.map((item: IncidentInternalNote): JSONObject => {
         return {
@@ -376,7 +455,11 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
     return {
       dataForLlm: dataForLlm,
       rowCount: serialized.rowCount,
-      citationLabel: `Incident ${incidentLabel} timeline (${formatTimelineEntryCount(serialized.rowCount)})`,
+      // In the reader's language (issues #7977, #7980).
+      ...citationSentence(AI_READ_CITATIONS.incidentTimeline, {
+        incident: incidentLabel,
+        entries: timelineEntriesValue(serialized.rowCount),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentId.toString() },
@@ -386,8 +469,15 @@ export const GetIncidentTimelineTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Incident ${incidentLabel} timeline`,
-              description: incident.title,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.incidentTimeline,
+                  { incident: incidentLabel },
+                ),
+                cells: getTimelineTableCells(rows),
+              },
+              // The incident's own title, as written.
+              description: incident.title || undefined,
               columns: timelineWidgetColumns,
               rows: rows,
               link: {
@@ -432,7 +522,7 @@ export const GetAlertTimelineTool: ObservabilityTool = {
         dataForLlm:
           "Error: alertId is required. Pass the alert's ID (from query_alerts).",
         rowCount: 0,
-        citationLabel: "Alert timeline (no alert id)",
+        ...citationSentence(AI_TOOL_CITATIONS.alertTimelineNoId),
         redactionCount: 0,
         isTruncated: false,
       };
@@ -458,7 +548,7 @@ export const GetAlertTimelineTool: ObservabilityTool = {
       return {
         dataForLlm: `Alert ${alertId.toString()} was not found in this project.`,
         rowCount: 0,
-        citationLabel: "Alert timeline (not found)",
+        ...citationSentence(AI_TOOL_CITATIONS.alertTimelineNotFound),
         redactionCount: 0,
         isTruncated: false,
       };
@@ -551,16 +641,12 @@ export const GetAlertTimelineTool: ObservabilityTool = {
 
     const merged: Array<JSONObject> = [
       ...stateTimeline.map((item: AlertStateTimeline): JSONObject => {
-        let entry: string = `State changed to ${item.alertState?.name || "(unknown)"}`;
-        if (item.rootCause) {
-          entry = `${entry}. Root cause: ${item.rootCause}`;
-        }
-        return {
+        return getStateChangeRow({
           at: item.startsAt || item.createdAt,
-          type: "state-change",
           author: formatAuthor(item.createdByUser),
-          entry: entry,
-        };
+          stateName: item.alertState?.name,
+          rootCause: item.rootCause,
+        });
       }),
       ...internalNotes.map((item: AlertInternalNote): JSONObject => {
         return {
@@ -598,7 +684,11 @@ export const GetAlertTimelineTool: ObservabilityTool = {
     return {
       dataForLlm: dataForLlm,
       rowCount: serialized.rowCount,
-      citationLabel: `Alert ${alertLabel} timeline (${formatTimelineEntryCount(serialized.rowCount)})`,
+      // In the reader's language (issues #7977, #7980).
+      ...citationSentence(AI_READ_CITATIONS.alertTimeline, {
+        alert: alertLabel,
+        entries: timelineEntriesValue(serialized.rowCount),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.AlertView,
         params: { alertId: alertId.toString() },
@@ -608,8 +698,15 @@ export const GetAlertTimelineTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Alert ${alertLabel} timeline`,
-              description: alert.title,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.alertTimeline,
+                  { alert: alertLabel },
+                ),
+                cells: getTimelineTableCells(rows),
+              },
+              // The alert's own title, as written.
+              description: alert.title || undefined,
               columns: timelineWidgetColumns,
               rows: rows,
               link: {

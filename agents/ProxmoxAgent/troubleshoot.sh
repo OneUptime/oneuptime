@@ -47,6 +47,9 @@ CURL_IMAGE="curlimages/curl:latest"
 USE_COLOR=1
 AGENT_CONTAINER="oneuptime-proxmox-agent"
 EXPORTER_CONTAINER="oneuptime-pve-exporter"
+# Picks the node the collector reads the cluster from (agent 0.161.2 and later).
+FAILOVER_CONTAINER="oneuptime-pve-api-failover"
+FAILOVER_TARGET_FILE="/run/oneuptime/pve-api/target.json"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -134,6 +137,21 @@ dotenv_get() {
   printf '%s' "$value"
 }
 
+# service_container <compose service> <.env variable> <default name>: the
+# container that service of this directory runs as, whatever it is named: the
+# one Compose says, else the name .env gives it (install.sh writes one for
+# each), else the default.
+service_container() {
+  local name="" cid="" found=""
+  name=$(dotenv_get "$2" "$ENV_FILE")
+  cid=$(cd "$DIR" 2>/dev/null && docker compose ps -a -q "$1" 2>/dev/null | head -1)
+  if [ -n "$cid" ]; then
+    found=$(docker inspect -f '{{.Name}}' "$cid" 2>/dev/null | sed 's#^/##')
+    [ -n "$found" ] && name="$found"
+  fi
+  printf '%s' "${name:-$3}"
+}
+
 # Read an env var as the running container actually sees it (compose defaults
 # included). Falls back to the .env file when the container isn't running.
 agent_env() {
@@ -195,6 +213,13 @@ pass "Docker daemon reachable"
 
 if [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ]; then
   pass "Install dir '$DIR' exists (compose install)"
+  # A second agent on this machine has container names of its own
+  # (README.md, "Monitoring several clusters"): the ones install.sh writes to .env, which
+  # docker-compose.yml reads. Each is the one Compose says this directory
+  # runs, else .env's, else the default.
+  AGENT_CONTAINER=$(service_container oneuptime-proxmox-agent PROXMOX_AGENT_CONTAINER_NAME "$AGENT_CONTAINER")
+  EXPORTER_CONTAINER=$(service_container pve-exporter PROXMOX_PVE_EXPORTER_CONTAINER_NAME "$EXPORTER_CONTAINER")
+  FAILOVER_CONTAINER=$(service_container pve-api-failover PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME "$FAILOVER_CONTAINER")
 else
   warn "No compose install at '$DIR' — re-run with -d <dir> if you installed elsewhere."
 fi
@@ -233,6 +258,21 @@ else
   info "No bundled exporter container — assuming an external pve-exporter (PVE_EXPORTER_URL)."
 fi
 
+# The node failover container: it checks PVE_HOST, then each node of
+# PVE_NODES, and tells the collector which node to read the cluster from.
+FAILOVER_RUNNING=0
+FO_STATE=$(docker inspect -f '{{.State.Status}}' "$FAILOVER_CONTAINER" 2>/dev/null)
+if [ -z "$FO_STATE" ]; then
+  warn "No '$FAILOVER_CONTAINER' container — an agent from before 0.161.2 reads the cluster from PVE_HOST alone, and goes blind when that node goes down."
+  add_finding "Upgrade the agent so it reads the cluster from another node of PVE_NODES when PVE_HOST's goes down: re-run install.sh (or download docker-compose.yml and otel-collector-config.yaml again and run docker compose up -d)."
+elif [ "$FO_STATE" = "running" ]; then
+  pass "Node failover '$FAILOVER_CONTAINER' is running"
+  FAILOVER_RUNNING=1
+else
+  fail "Node failover '$FAILOVER_CONTAINER' is NOT running (state: $FO_STATE)"
+  add_finding "The failover container is down, so the collector keeps the last node it was told to read the cluster from (none after a restart). Check: docker logs $FAILOVER_CONTAINER"
+fi
+
 # ----------------------------------------------------------------------------
 section "2. pve-exporter reachability"
 # ----------------------------------------------------------------------------
@@ -254,9 +294,29 @@ else
       add_finding "PVE_EXPORTER_URL must be reachable from a container: use the host's LAN IP or DNS name (or host.docker.internal on Docker Desktop), never localhost." ;;
   esac
 
+  # The node the collector reads the cluster from: the failover container's
+  # choice (PVE_HOST while its API answers), or PVE_HOST on an older agent.
+  CLUSTER_TARGET="$PVE_HOST"
+  if [ "$FAILOVER_RUNNING" = 1 ]; then
+    CHOSEN=$(docker exec "$FAILOVER_CONTAINER" cat "$FAILOVER_TARGET_FILE" 2>/dev/null \
+      | sed -n 's/.*"targets":\["\([^"]*\)"\].*/\1/p' | head -1)
+    if [ -z "$CHOSEN" ]; then
+      fail "The failover container has not chosen a node — the collector has no node to read the cluster from."
+      detail "$(docker logs --tail 2 "$FAILOVER_CONTAINER" 2>&1 | tr '\n' ' ' | head -c 300)"
+      add_finding "No node to read the cluster from yet. Check PVE_HOST and PVE_NODES in $ENV_FILE, and why the failover container chose none: docker logs $FAILOVER_CONTAINER"
+    elif [ "$CHOSEN" = "$PVE_HOST" ]; then
+      pass "The collector reads the cluster from PVE_HOST ($PVE_HOST)."
+    else
+      warn "The collector reads the cluster from $CHOSEN: PVE_HOST ($PVE_HOST) does not answer, or is not part of the quorate cluster."
+      detail "$(docker logs --tail 1 "$FAILOVER_CONTAINER" 2>&1 | head -c 300)"
+      add_finding "PVE_HOST ($PVE_HOST) does not answer the agent, so it reads the cluster from $CHOSEN instead and monitoring goes on. Check that node, or set PVE_HOST in $ENV_FILE to a node that is up and run docker compose up -d."
+      CLUSTER_TARGET="$CHOSEN"
+    fi
+  fi
+
   # Scrape exactly what the collector scrapes, from the collector's netns:
-  # the cluster collectors once, at PVE_HOST.
-  SCRAPE_URL="http://${PVE_EXPORTER_URL}/pve?target=${PVE_HOST}&cluster=1&node=0"
+  # the cluster collectors once, at the node it reads the cluster from.
+  SCRAPE_URL="http://${PVE_EXPORTER_URL}/pve?target=${CLUSTER_TARGET}&cluster=1&node=0"
   if [ "$AGENT_RUNNING" = 1 ]; then
     SCRAPE_OUT=$(docker run --rm --network "container:$AGENT_CONTAINER" "$CURL_IMAGE" -sS -m 30 "$SCRAPE_URL" 2>&1)
   else
@@ -359,18 +419,21 @@ fi
 # ----------------------------------------------------------------------------
 section "4. Ingestion token (shape)"
 # ----------------------------------------------------------------------------
-TOKEN=$(agent_env ONEUPTIME_TELEMETRY_INGESTION_KEY)
+TOKEN=$(agent_env ONEUPTIME_INGESTION_KEY)
+if [ -z "$TOKEN" ]; then
+  TOKEN=$(agent_env ONEUPTIME_TELEMETRY_INGESTION_KEY)
+fi
 TOKEN_SHAPE_OK=0; TOKEN_HAS_WS=0
 UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 if [ -z "$TOKEN" ]; then
-  fail "ONEUPTIME_TELEMETRY_INGESTION_KEY is not set."
-  add_finding "Set ONEUPTIME_TELEMETRY_INGESTION_KEY in $ENV_FILE (Project Settings → Telemetry Ingestion Keys) and restart the agent."
+  fail "ONEUPTIME_INGESTION_KEY is not set."
+  add_finding "Set ONEUPTIME_INGESTION_KEY in $ENV_FILE (Project Settings → Telemetry Ingestion Keys) and restart the agent."
 else
   TRIMMED=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
   MASK="${TRIMMED:0:8}…${TRIMMED: -4}"
   if [ "$TOKEN" != "$TRIMMED" ]; then
     fail "Token contains whitespace — the collector sends it literally, so OneUptime can't match it."
-    add_finding "ONEUPTIME_TELEMETRY_INGESTION_KEY has stray whitespace in $ENV_FILE. Re-paste it cleanly and restart the agent."
+    add_finding "ONEUPTIME_INGESTION_KEY has stray whitespace in $ENV_FILE. Re-paste it cleanly and restart the agent."
     TOKEN_HAS_WS=1
   fi
   TOKEN="$TRIMMED"
@@ -455,7 +518,7 @@ egress_fail_finding() {
 }
 
 token_invalid_finding() {
-  add_finding "DEFINITIVE: OneUptime does not accept this ingestion key (unknown, revoked, disabled, expired, or a browser key). Every export is refused (401/422) and dropped, and the collector only logs 'Exporting failed', which is why the agent looks healthy while nothing ingests. FIX: create or copy a live server Telemetry Ingestion Key in OneUptime, update ONEUPTIME_TELEMETRY_INGESTION_KEY in $ENV_FILE, then: cd $DIR && docker compose up -d"
+  add_finding "DEFINITIVE: OneUptime does not accept this ingestion key (unknown, revoked, disabled, expired, or a browser key). Every export is refused (401/422) and dropped, and the collector only logs 'Exporting failed', which is why the agent looks healthy while nothing ingests. FIX: create or copy a live server Telemetry Ingestion Key in OneUptime, update ONEUPTIME_INGESTION_KEY in $ENV_FILE, then: cd $DIR && docker compose up -d"
 }
 
 # Fallback token oracle for servers without /otlp/v1/validate, which answer

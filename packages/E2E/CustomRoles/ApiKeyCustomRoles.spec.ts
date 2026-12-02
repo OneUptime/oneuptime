@@ -12,6 +12,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Custom roles on API keys, in a browser, against the offline fixture
@@ -101,13 +102,6 @@ interface FixtureLog {
   updates: Array<RecordedWrite>;
   deletes: Array<RecordedDelete>;
   listRequests: Array<RecordedList>;
-}
-
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 /*
@@ -287,12 +281,6 @@ async function submitDialog(page: Page): Promise<void> {
   await dialog(page).getByTestId("modal-footer-submit-button").click();
 }
 
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box!;
-}
-
 // The cards Add Custom Role offers, by role id, in order.
 async function offeredRoleIds(page: Page): Promise<Array<string>> {
   return (
@@ -346,9 +334,12 @@ test.describe("an API key's page", () => {
 
     // Below what the key was given directly.
     const permissions: Locator = card(page, "Permissions");
-    expect((await boxOf(roles)).y).toBeGreaterThan(
-      (await boxOf(permissions)).y,
-    );
+    const [rolesBox, permissionsBox] = (await boxesInOneFrame([
+      roles,
+      permissions,
+    ])) as [FrameBox, FrameBox];
+
+    expect(rolesBox.y).toBeGreaterThan(permissionsBox.y);
 
     // The key's own permission only: never the copies its roles keep.
     await expect(permissions.locator("tbody tr")).toHaveCount(1);
@@ -361,7 +352,10 @@ test.describe("an API key's page", () => {
     const ownReads: Array<RecordedList> = (
       await fixtureLog(page)
     ).listRequests.filter((request: RecordedList): boolean => {
-      return request.tableName === "ApiKeyPermission";
+      // ApiKeyProductAccess reads all product-level rows (with query.permission) to show effective access.
+      return (
+        request.tableName === "ApiKeyPermission" && !request.query["permission"]
+      );
     });
     expect(ownReads.length).toBeGreaterThan(0);
     for (const request of ownReads) {
@@ -600,9 +594,12 @@ test.describe("a role's page", () => {
     );
 
     // Below the teams given it.
-    expect((await boxOf(page.getByTestId("custom-role-teams"))).y).toBeLessThan(
-      (await boxOf(keys)).y,
-    );
+    const [teamsBox, keysBox] = (await boxesInOneFrame([
+      page.getByTestId("custom-role-teams"),
+      keys,
+    ])) as [FrameBox, FrameBox];
+
+    expect(teamsBox.y).toBeLessThan(keysBox.y);
 
     await screenshot(page, "role-page-api-keys");
 
@@ -833,7 +830,20 @@ test.describe("Create API Key", () => {
     await lead.click();
     await submitDialog(page);
 
-    // The key first, then the role given to it; then its page opens.
+    /*
+     * The key first, then the role given to it; then the key is shown once
+     * (it is stored as its hash, #8902), and Done, the dialog's only way
+     * out, opens its page.
+     */
+    const shownOnce: Locator = dialog(page).filter({
+      has: page.getByTestId("api-key-shown-once"),
+    });
+    await expect(shownOnce.getByTestId("api-key-shown-once-value")).toHaveText(
+      /\S/,
+    );
+    await expect(page).toHaveURL(/\/settings\/api-keys$/);
+    await shownOnce.getByRole("button", { name: "Done" }).click();
+    await expect(shownOnce).toHaveCount(0);
     await expectPath(page, KEY_PAGE_PATH);
     const keys: Array<Record<string, unknown>> = await createsOf(
       page,
@@ -877,8 +887,10 @@ test.describe("on a phone and in dark mode", () => {
     await expectNoSidewaysScroll(page);
 
     // The name breaks inside the card, not past its edge.
-    const cardBox: Box = await boxOf(roles);
-    const nameBox: Box = await boxOf(name);
+    const [cardBox, nameBox] = (await boxesInOneFrame([roles, name])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
       cardBox.x + cardBox.width,
     );

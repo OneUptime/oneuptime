@@ -15,15 +15,15 @@ Instrumentpaneler följer ditt projekts [behörigheter](/docs/permissions/index)
 
 | För att | Krävs |
 | --- | --- |
-| Läsa instrumentpaneler | `ReadDashboard`, eller en projektroll: Project Owner, Project Admin, Project Member, Viewer eller en Settings-roll |
-| Skapa instrumentpaneler | `CreateDashboard`, Project Owner eller Project Admin |
-| Ändra en instrumentpanel: dess widgetar, variabler, delning och varumärke, och arkivera den | `EditDashboard`, Project Owner eller Project Admin |
-| Ta bort en instrumentpanel | `DeleteDashboard`, Project Owner eller Project Admin |
-| Lägga till och ta bort ägare | Behörigheterna för instrumentpanelsägare, Project Owner, Project Admin eller Project Member |
-| Lägga till och ändra anpassade domäner | Behörigheterna för instrumentpanelsdomäner, Project Owner, Project Admin, Project Member, Settings Admin eller Settings Member |
-| Skapa ägarregler och etikettregler | Behörigheterna för regler, Project Owner eller Project Admin |
+| Läsa instrumentpaneler | `ReadDashboard`, eller en projektroll: Projektägare, Projektadministratör, Projektmedlem, Tittare eller en Settings-roll |
+| Skapa instrumentpaneler | `CreateDashboard`, Projektägare eller Projektadministratör |
+| Ändra en instrumentpanel: dess widgetar, variabler, delning och varumärke, och arkivera den | `EditDashboard`, Projektägare eller Projektadministratör |
+| Ta bort en instrumentpanel | `DeleteDashboard`, Projektägare eller Projektadministratör |
+| Lägga till och ta bort ägare | Behörigheterna för instrumentpanelsägare, Projektägare, Projektadministratör eller Projektmedlem |
+| Lägga till och ändra anpassade domäner | Behörigheterna för instrumentpanelsdomäner, Projektägare, Projektadministratör, Projektmedlem, Inställningsadministratör eller Inställningsmedlem |
+| Skapa ägarregler och etikettregler | Behörigheterna för regler, Projektägare eller Projektadministratör |
 
-En Project Member läser alltså alla instrumentpaneler, men behöver `CreateDashboard` och `EditDashboard` för att bygga dem. Läsning, redigering och borttagning kan var och en begränsas till de instrumentpaneler som ett team äger, eller till instrumentpaneler med vissa etiketter: se [Omfattning: hur långt en tillåten behörighet når](/docs/permissions/index#omfattning-hur-långt-en-tillåten-behörighet-når).
+En Projektmedlem läser alltså alla instrumentpaneler, men behöver `CreateDashboard` och `EditDashboard` för att bygga dem. Läsning, redigering och borttagning kan var och en begränsas till de instrumentpaneler som ett team äger, eller till instrumentpaneler med vissa etiketter: se [Omfattning: hur långt en tillåten behörighet når](/docs/permissions/index#omfattning-hur-långt-en-tillåten-behörighet-når).
 
 Tilldela dem på ett teams sida **Behörigheter**: öppna **Produkter → Team** och välj teamet.
 
@@ -60,6 +60,7 @@ Vem som kan se en instrumentpanel utanför projektet är ett enda val på dess s
 1. **Bara personer i det här projektet** (standard): instrumentpanelen har ingen offentlig länk; dess offentliga adress visar en sida med "hittades inte".
 2. **Alla med länken**: alla som har den offentliga länken kan se den, utan att logga in.
 3. **Alla med länken och ett lösenord**: besökare anger ett lösenord innan instrumentpanelen visas.
+4. **Bara personer som loggar in**: bara de privata användare du bjuder in, och de personer som er enkla inloggning släpper in, ser den när de har loggat in.
 
 Under **Fler inställningar** på samma sida avvisar **IP-tillåtelselista** (planen Scale) förfrågningar till den offentliga länken från alla IP-adresser som inte finns med. Den mest låsta offentliga uppsättningen är **Alla med länken och ett lösenord** med en IP-tillåtelselista: användbart för partnerportaler där du vill ha båda lagren.
 
@@ -96,7 +97,7 @@ Arkivering är det omkastbara alternativet till borttagning: ta till det först 
 
 ## Ta bort en instrumentpanel
 
-Öppna instrumentpanelens sida **Ta bort**. Borttagning kan inte ångras: instrumentpanelen, dess widgetar och variabler och alla anpassade domäner som är kopplade till den tas bort. Din telemetri påverkas inte.
+Öppna instrumentpanelens sida **Ta bort instrumentpanel**. Borttagning kan inte ångras: instrumentpanelen, dess widgetar och variabler och alla anpassade domäner som är kopplade till den tas bort. Din telemetri påverkas inte.
 
 Om instrumentpanelen är offentlig på en anpassad domän slutar adressen att svara så snart du tar bort den. För att fortsätta leverera adressen lägger du till domänen på en annan instrumentpanel efter att du har tagit bort den här: en domän tillhör en instrumentpanel åt gången.
 

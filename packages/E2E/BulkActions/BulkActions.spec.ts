@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs";
 import path from "path";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The bulk actions the table audit built on the shared bulk switch
@@ -25,7 +26,7 @@ import path from "path";
 const PROJECT: string = "/dashboard/10000000-0000-4000-8000-000000000001";
 const WORKFLOWS: string = `${PROJECT}/workflows`;
 const MONITORS: string = `${PROJECT}/monitors?page=monitors`;
-const SUBSCRIBERS: string = `${PROJECT}/status-pages/30000000-0000-4000-8000-000000000001/email-subscribers?page=subscribers`;
+const SUBSCRIBERS: string = `${PROJECT}/status-pages/30000000-0000-4000-8000-000000000001/subscribers?page=subscribers`;
 
 const SCREENSHOTS: string = path.resolve(
   __dirname,
@@ -62,7 +63,7 @@ const WORKFLOW_DISABLED: string =
 const WORKFLOW_ENABLED: string =
   "An enabled workflow runs every time its trigger fires.";
 const MONITOR_DISABLED: string =
-  "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again.";
+  "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.";
 const SUBSCRIBERS_UNSUBSCRIBED: string =
   "Unsubscribed subscribers get no more updates from this status page. They stay in the list, and each can be subscribed again from its Edit form.";
 
@@ -756,4 +757,18 @@ test.describe("in German", () => {
     ).toContainText(german["Already disabled."]!);
     await screenshot(page, "workflows-disable-result-german");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Japanese and Persian whole, parsed on every page load of every
+ * test. English is in the bundle now, and each other language a chunk of its
+ * own, loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js),
+ * built as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? WORKFLOWS : `${WORKFLOWS}?lang=${language}`;
+  },
 });

@@ -46,15 +46,15 @@ flowchart TB
 
 ## Voordat u begint
 
-- Logboeken die in OneUptime binnenkomen, via [OpenTelemetry](/docs/telemetry/open-telemetry), [syslog](/docs/telemetry/syslog), [Fluentd](/docs/telemetry/fluentd) of een probe.
-- Toestemming om pipelines te wijzigen. Projecteigenaren en beheerders hebben die; alle anderen hebben de machtigingen **Create Log Pipeline** en **Create Log Pipeline Processor** nodig.
+- Logboeken die in OneUptime binnenkomen, via [OpenTelemetry](/docs/telemetry/open-telemetry), [syslog](/docs/telemetry/syslog), [Fluentd](/docs/telemetry/fluentd) of een sonde.
+- Toestemming om pipelines te wijzigen. Projecteigenaren en Projectbeheerders hebben die; alle anderen hebben de machtigingen **Create Log Pipeline** en **Create Log Pipeline Processor** nodig.
 
 ## Een pipeline maken
 
 :::steps
 ### De pipeline aanmaken
 
-Ga naar **Logboeken → Instellingen → Pipelines** en klik op **Logboek Pipeline aanmaken**. Geef hem een **Naam**, zoals *Firewall-logboeken parsen*, en maak hem aan. De pagina van de pipeline opent.
+Ga naar **Logboeken → Instellingen → Pipelines** en klik op **Logpipeline aanmaken**. Geef hem een **Naam**, zoals *Firewall-logboeken parsen*, en maak hem aan. De pagina van de pipeline opent.
 
 ### Kiezen op welke logboeken hij van toepassing is
 
@@ -110,7 +110,7 @@ De twee scheidingstekens moeten verschillen, mogen elkaar niet bevatten en mogen
 
 ### Voorbeeld: Sophos XGS-firewall
 
-OneUptime leest syslog van Sophos en FortiGate zelf als `sophos.*`- en `fortigate.*`-attributen (zie [Netwerkgebeurtenissen](/docs/monitor/network-events)); dit voorbeeld bouwt hetzelfde met de hand, zoals u dat zou doen voor een formaat dat OneUptime niet kent. Wanneer een Sophos XGS-firewall syslog naar een [probe](/docs/monitor/network-device-monitor) stuurt, wordt elk bericht opgeslagen als logboek van het netwerkapparaat, met het syslog-bericht als tekst. Zo parset u het:
+OneUptime leest syslog van Sophos en FortiGate zelf als `sophos.*`- en `fortigate.*`-attributen (zie [Netwerkgebeurtenissen](/docs/monitor/network-events)); dit voorbeeld bouwt hetzelfde met de hand, zoals u dat zou doen voor een formaat dat OneUptime niet kent. Wanneer een Sophos XGS-firewall syslog naar een [sonde](/docs/monitor/network-device-monitor) stuurt, wordt elk bericht opgeslagen als logboek van het netwerkapparaat, met het syslog-bericht als tekst. Zo parset u het:
 
 :::steps
 #### Een pipeline voor de firewall maken
@@ -201,7 +201,7 @@ Verplaatst de waarde van het ene attribuut (**Bronsleutel**) naar een ander (**D
 
 ## Categorieverwerker
 
-Evalueert een lijst regels op volgorde en slaat de naam van de eerste regel waarvan het filter overeenkomt op in een doelattribuut, zodat u in één keer alle "Payment Error"-logboeken vindt. Stel **Doelattribuut** in (standaard `category`) en voeg dan **Categorieregels** toe: een **Category name** en de voorwaarden onder **When logs match**. De eerste overeenkomende regel wint; een logboek dat op geen enkele overeenkomt, blijft ongewijzigd. Op de logboeken van een netwerkapparaat maakt een regel met de naam van een gebeurtenis (`ups.on_battery`) onder het doelattribuut `event.name` van het logboek een [netwerkgebeurtenis](/docs/monitor/network-events#je-eigen-gebeurtenissen).
+Evalueert een lijst regels op volgorde en slaat de naam van de eerste regel waarvan het filter overeenkomt op in een doelattribuut, zodat u in één keer alle "Payment Error"-logboeken vindt. Stel **Doelattribuut** in (standaard `category`) en voeg dan **Categorieregels** toe: een **Categorienaam** en de voorwaarden onder **When logs match**. De eerste overeenkomende regel wint; een logboek dat op geen enkele overeenkomt, blijft ongewijzigd. Op de logboeken van een netwerkapparaat maakt een regel met de naam van een gebeurtenis (`ups.on_battery`) onder het doelattribuut `event.name` van het logboek een [netwerkgebeurtenis](/docs/monitor/network-events#je-eigen-gebeurtenissen).
 
 ## Volgende stappen
 

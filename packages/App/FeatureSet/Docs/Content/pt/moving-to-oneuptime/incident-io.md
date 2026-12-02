@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de começar
 
-- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários e administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
+- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários do projeto e Administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
 - **Uma chave de API do incident.io que só pode ver dados.** A importação nunca grava no incident.io, então a chave não precisa de permissão para criar, editar ou gerenciar nada.
 
 ## Importe sua conta do incident.io
@@ -54,9 +54,9 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | No incident.io | No OneUptime | Como |
 | --- | --- | --- |
 | Usuários | Membros do projeto | Associados pelo endereço de e-mail. Quem ainda não está no projeto é convidado para a equipe que você escolher. Usuários desativados não são trazidos. |
-| Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. |
-| Agendamentos | Agendamentos de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma duração de turno e o mesmo horário de trabalho, no fuso horário do agendamento. É trazida a versão da rotação em vigor agora. |
-| Caminhos de escalonamento | Políticas de plantão | Cada nível vira uma regra de escalonamento que aciona os mesmos agendamentos, usuários e equipes, após a mesma espera. Uma repetição vira as repetições da política, e de uma ramificação é trazido o primeiro caminho. |
+| Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. Se duas equipes têm o mesmo nome, o segundo item vem com um número, por exemplo `Platform 2`, e o relatório diz o nome com que foi criado. |
+| Agendamentos | Agendamentos de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma duração de turno e o mesmo horário de trabalho, no fuso horário do agendamento. É trazida a versão da rotação em vigor agora. Se dois agendamentos têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
+| Caminhos de escalonamento | Políticas de plantão | Cada nível vira uma regra de escalonamento que aciona os mesmos agendamentos, usuários e equipes, após a mesma espera. Uma repetição vira as repetições da política, e de uma ramificação é trazido o primeiro caminho. Se dois caminhos de escalonamento têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
 | Serviços do catálogo | Serviços | As entradas dos seus tipos de catálogo da categoria de serviço, criadas no catálogo de serviços. Entradas arquivadas ficam de fora. |
 | Severidades | Severidades de incidente | Criadas na ordem do incident.io, a mais grave primeiro. Uma severidade cujo nome o projeto já tem é usada como está. |
 | Status | Estados de incidente | Um status de triagem corresponde ao estado em que o OneUptime começa os incidentes, e um status fechado ao estado em que eles são resolvidos. Os status ativos e pausados são criados entre Confirmado e Resolvido. |
@@ -79,7 +79,7 @@ Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 eq
 
 No OneUptime Cloud, registros que o seu plano não inclui aparecem como não trazidos, com o plano de que precisam.
 
-Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários e administradores do projeto veem o progresso e o relatório de cada importação.
+Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários do projeto e Administradores do projeto veem o progresso e o relatório de cada importação.
 
 ## Conclua a troca
 
@@ -89,6 +89,9 @@ Abra cada agendamento em **Plantão** > **Agendamentos de plantão** e confira q
 
 ### Garanta que todos possam ser acionados
 As pessoas convidadas aceitam o convite e depois adicionam um número de telefone, um endereço de e-mail ou o aplicativo móvel para serem acionadas. **Plantão** > **Prontidão** mostra quem ainda não pode ser alcançado.
+
+### Enviar uma chamada de teste
+No relatório, selecione **Testar esta política** para acionar uma vez uma política que você trouxe, sem um incidente: cada mensagem diz TESTE. Se houver várias políticas, escolha uma primeiro.
 
 ### Continue seus números de incidente
 Se a sua equipe se refere aos incidentes pelo número, faça os do OneUptime começarem depois do seu último no incident.io: em **Incidentes** > **Configurações** > **Numeração**, defina **Próximo número de incidente** no cartão **Próximo número** como o número seguinte. Assim um número nunca indica dois incidentes diferentes.

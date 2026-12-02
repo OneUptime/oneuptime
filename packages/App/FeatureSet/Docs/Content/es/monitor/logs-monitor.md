@@ -32,7 +32,7 @@ Cada minuto, OneUptime cuenta los registros que coinciden con los filtros del mo
 :::steps
 ### Empezar un monitor nuevo
 
-Ve a **Monitores** y haz clic en **Crear monitor**. O, en el explorador de registros, busca los registros de los que quieres enterarte y haz clic en **Crear monitor** (la campana) en su barra de herramientas: el nuevo monitor empieza vigilando la búsqueda, las gravedades, los servicios y los atributos del explorador.
+Ve a **Monitores** y haz clic en **Crear monitor**. O, en el explorador de registros, busca los registros de los que quieres enterarte y haz clic en **Crear monitor** (la campana) en su barra de herramientas: el nuevo monitor empieza vigilando la búsqueda, las gravedades, los servicios y los atributos del explorador. La pestaña **Registros** de un servicio tiene el mismo botón, y su monitor vigila ese servicio.
 
 ### Elegir Logs
 
@@ -72,7 +72,7 @@ Haz clic en **Crear monitor**. El monitor se abre en su página **Vista general*
 | **Ventana de tiempo** (en **Cuándo alertar**) | Registros de los últimos 5 segundos hasta las últimas 24 horas. | **Últimos 5 minutos** |
 | **Agrupar por atributos** | No es un filtro: cuenta por separado cada combinación de valores de estos atributos. | Vacío: un solo recuento |
 | **Resuelto por atributos** | No es un filtro: el registro que resuelve un grupo. Aparece en cuanto **Agrupar por atributos** tiene un atributo; consulta [Resuelto por un registro](#resuelto-por-un-registro). | Vacío: un grupo se resuelve cuando sus registros cesan |
-| **Filtrar por servicio de telemetría** (en **Más campos**) | Registros de cualquiera de los servicios elegidos. | Vacío: todos los servicios |
+| **Filtrar por servicio** (en **Más campos**) | Registros de cualquiera de los servicios elegidos. | Vacío: todos los servicios |
 | **Filtrar por entidad de infraestructura** (en **Más campos**) | Registros de cualquiera de los hosts, pods, contenedores y otras entidades elegidos. | Vacío: todas las entidades |
 | **Filtrar por atributos** (en **Más campos**) | Registros cuyos atributos cumplen todas las condiciones. Cada condición tiene su propio operador, como «es igual a» o «contiene». | Vacío: ninguna condición |
 
@@ -92,6 +92,8 @@ Cada registro se guarda con una de siete gravedades. En los registros de OpenTel
 | **Fatal** | 21–24 |
 | **Sin especificar** | Cualquier otro |
 
+Un registro sin número de gravedad toma su gravedad de su texto de gravedad, en mayúsculas o minúsculas: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` y `FATAL`, sus pasos numerados como `WARN2` y grafías como `warning`, `notice`, `critical` y `emerg`. Cualquier otro texto deja la gravedad sin especificar.
+
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de registros no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
@@ -104,7 +106,7 @@ Cada cambio de estado, con su motivo, queda registrado en la **Cronología de es
 
 ## Criterios
 
-Los criterios de un monitor de registros tienen un único **Tipo de filtro**: **Log Count**, el número de registros que coincidieron en la ventana. **Cuándo alertar** configura un criterio, cuya **Condición** es **Más de**, **Al menos**, **Menos de**, **Como mucho**, **Exactamente**, **Inusualmente alto**, **Inusualmente bajo** o **Inusualmente alto o bajo**. Para varios criterios, o uno con más de un filtro, haz clic en **Editar como criterios propios** en **Más campos** de **Qué pasa**: cada criterio tiene allí una **Condición de filtro** y, para una condición de umbral, un **Valor**.
+Los criterios de un monitor de registros tienen un único **Tipo de filtro**: **Recuento de registros**, el número de registros que coincidieron en la ventana. **Cuándo alertar** configura un criterio, cuya **Condición** es **Más de**, **Al menos**, **Menos de**, **Como mucho**, **Exactamente**, **Inusualmente alto**, **Inusualmente bajo** o **Inusualmente alto o bajo**. Para varios criterios, o uno con más de un filtro, haz clic en **Editar como criterios propios** en **Más campos** de **Qué pasa**: cada criterio tiene allí una **Condición de filtro** y, para una condición de umbral, un **Valor**.
 
 | Condición de filtro | Coincide cuando el recuento de registros está… |
 | --- | --- |
@@ -113,9 +115,9 @@ Los criterios de un monitor de registros tienen un único **Tipo de filtro**: **
 | **Menor que** | por debajo del valor |
 | **Menor o igual que** | en el valor o por debajo |
 | **Igual a** | exactamente en el valor |
-| **Anomalously High** | por encima del rango esperado para esta hora de la semana |
-| **Anomalously Low** | por debajo de ese rango |
-| **Anomalous** | fuera de ese rango, en cualquier sentido |
+| **Anómalamente alto** | por encima del rango esperado para esta hora de la semana |
+| **Anómalamente bajo** | por debajo de ese rango |
+| **Anómalo** | fuera de ese rango, en cualquier sentido |
 
 Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia solo abarca los servicios y las gravedades del monitor: sus filtros de texto y de atributos no forman parte de ella. Los minutos sin logs también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron logs, y solo con al menos 20, 10 o 5 logs con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni las primeras líneas de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
 
@@ -131,8 +133,8 @@ Un monitor de registros creado mediante la API o Terraform sin criterios empieza
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … is online | **Log Count** **Mayor que** `0` | Pone el monitor en línea |
+| Check if … is offline | **Recuento de registros** **Igual a** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Check if … is online | **Recuento de registros** **Mayor que** `0` | Pone el monitor en línea |
 
 ## Ejemplo práctico: un pico de errores
 
@@ -140,7 +142,7 @@ Quieres un incidente cuando el servicio de checkout registra más de 50 errores 
 
 - **Gravedad del registro**: **Error**
 - **Ventana de tiempo**: **Últimos 5 minutos**
-- **Filtrar por servicio de telemetría**: `checkout`
+- **Filtrar por servicio**: `checkout`
 - **Cuándo alertar**: **Más de** `50`
 - **Qué pasa**: **Declarar un incidente**
 
@@ -232,19 +234,19 @@ El valor de cada atributo de Group By es una [variable de plantilla](/docs/monit
 
 ### La evaluación de los criterios es distinta
 
-- **Se evalúan todos los criterios**, como en un monitor de métricas agrupado, así que distintos grupos pueden cumplir distintos criterios a la vez. Un grupo que cumple dos criterios sigue recibiendo una sola alerta, la del primero, así que ordena los criterios del más grave al menos grave.
+- **Se evalúan todos los criterios**, como en un monitor de métricas agrupado, así que distintos grupos pueden cumplir distintos criterios a la vez. Todos los criterios leen el número de registros del grupo, así que dos que cumpla un mismo grupo son niveles de una misma comprobación: el grupo sigue recibiendo una sola alerta, la del primero, así que ordena los criterios del más grave al menos grave.
 - **Un grupo solo existe si registró algo en la ventana de tiempo.** Por eso los criterios **Igual a 0** y **Menor que** solo se disparan en grupos que registraron al menos una vez; para alertar cuando los registros dejan de llegar del todo, usa un monitor sin Group By.
-- **La detección de anomalías** (**Anomalously High**, **Anomalously Low**, **Anomalous**) no se evalúa por grupo (su referencia abarca todo el monitor), así que esos filtros nunca coinciden en un monitor agrupado.
-- El estado del monitor sigue al primer criterio que cumple algún grupo. Cuando ningún grupo cumple ningún criterio, el monitor vuelve a su estado predeterminado.
+- **La detección de anomalías** (**Anómalamente alto**, **Anómalamente bajo**, **Anómalo**) no se evalúa por grupo (su referencia abarca todo el monitor), así que esos filtros nunca coinciden en un monitor agrupado.
+- El estado del monitor sigue al primer criterio que cumple algún grupo de entre los que cambian el estado: uno que solo alerta no fija ninguno. Un criterio que solo devuelve el monitor a su estado predeterminado, sin abrir ninguna alerta ni incidente, espera a los grupos que cumplieron un criterio que fija otro estado, hasta que cada uno de ellos lo cumple o no registra nada en la ventana de tiempo. Cuando ningún grupo cumple un criterio que cambie el estado y no se espera a ninguno, el monitor vuelve a su estado predeterminado.
 
 ## Solución de problemas
 
 :::details El monitor está fuera de línea, pero mi servicio escribe registros
-El recuento fue 0, así que los filtros no coinciden con ninguno de los registros que envía el servicio. Abre la página **Criterios** del monitor (en **Configuración**) y haz clic en **Editar criterios de monitoreo**: **Registros coincidentes** muestra con qué coinciden los filtros ahora mismo, y el gráfico de **Cuándo alertar** los cuenta en cada ventana. Las causas habituales son una gravedad elegida por el texto que imprime el logger en lugar de por su número de gravedad (consulta [Gravedad de los registros](#gravedad-de-los-registros)), un filtro de servicio o de atributo que no coincide, y una ventana de tiempo más corta que el intervalo entre los registros del servicio.
+El recuento fue 0, así que los filtros no coinciden con ninguno de los registros que envía el servicio. Abre la página **Criterios** del monitor (en **Configuración**) y haz clic en **Editar criterios**: **Registros coincidentes** muestra con qué coinciden los filtros ahora mismo, y el gráfico de **Cuándo alertar** los cuenta en cada ventana. Las causas habituales son una gravedad elegida por el texto que imprime el logger en lugar de por su número de gravedad (consulta [Gravedad de los registros](#gravedad-de-los-registros)), un filtro de servicio o de atributo que no coincide, y una ventana de tiempo más corta que el intervalo entre los registros del servicio.
 :::
 
 :::details Hubo un pico, pero nada alertó
-Los criterios se comprueban de arriba abajo y decide la primera coincidencia. Un criterio amplio por encima del que esperabas, como **Log Count** **Mayor que** `0`, coincide primero y detiene el resto. Pon arriba el criterio más grave.
+Los criterios se comprueban de arriba abajo y decide la primera coincidencia. Un criterio amplio por encima del que esperabas, como **Recuento de registros** **Mayor que** `0`, coincide primero y detiene el resto. Pon arriba el criterio más grave.
 :::
 
 :::details Un criterio de anomalía nunca se dispara

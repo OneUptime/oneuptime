@@ -1,5 +1,6 @@
 import { QueryBuilder } from "typeorm";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import { escapeRegExp } from "../../../Utils/RegExpEscape";
 import TypeOrmPatchVersion from "./TypeOrmPatchVersion";
 
@@ -62,7 +63,7 @@ export interface QueryBuilderClass {
 const MAX_PATTERNS: number = 2000;
 
 const dictionaries: WeakMap<EntityMetadata, Dictionary> = new WeakMap();
-const patterns: Map<string, RegExp> = new Map();
+const patterns: OldestKeyMap<string, RegExp> = new OldestKeyMap();
 
 const ALIAS_PREFIX_PATTERN_START: string = "([ =(]|^.{0})";
 const PROPERTY_PATTERN: string = "([^ =(),]+)";
@@ -125,7 +126,10 @@ export default class QueryPropertyNames {
 
     if (!pattern) {
       if (patterns.size >= MAX_PATTERNS) {
-        patterns.clear();
+        const oldestKey: string | undefined = patterns.oldestKey();
+        if (oldestKey !== undefined) {
+          patterns.delete(oldestKey);
+        }
       }
 
       pattern = new RegExp(
@@ -147,6 +151,7 @@ export default class QueryPropertyNames {
     statement: string,
   ): string {
     const replacements: Record<string, Dictionary> = {};
+    const escapedPrefixes: Record<string, string> = {};
 
     for (const alias of queryBuilder.expressionMap.aliases) {
       if (!alias.hasMetadata) {
@@ -165,6 +170,10 @@ export default class QueryPropertyNames {
       replacements[prefix] = existing
         ? { ...existing, ...dictionary }
         : dictionary;
+
+      if (prefix && !(prefix in escapedPrefixes)) {
+        escapedPrefixes[prefix] = queryBuilder.escape(alias.name);
+      }
     }
 
     const prefixKeys: Array<string> = Object.keys(replacements);
@@ -179,28 +188,39 @@ export default class QueryPropertyNames {
       })
       .join("|");
 
+    const pattern: RegExp = QueryPropertyNames.patternOf(prefixes);
+
+    if (prefixes) {
+      return statement.replace(
+        pattern,
+        (match: string, p1: string, p2: string, p3: string): string => {
+          const column: string | undefined = replacements[p2]?.[p3];
+
+          if (column) {
+            return `${p1}${escapedPrefixes[p2]}.${queryBuilder.escape(column)}`;
+          }
+
+          return match;
+        },
+      );
+    }
+
+    const bareDictionary: Dictionary | undefined = replacements[""];
+
+    if (!bareDictionary) {
+      return statement;
+    }
+
     return statement.replace(
-      QueryPropertyNames.patternOf(prefixes),
-      (...matches: Array<string>): string => {
-        if (prefixes) {
-          const prefix: string = matches[2]!;
-          const property: string = matches[3]!;
-          const column: string | undefined = replacements[prefix]?.[property];
+      pattern,
+      (match: string, p1: string, p2: string): string => {
+        const column: string | undefined = bareDictionary[p2];
 
-          if (column) {
-            return `${matches[1]}${queryBuilder.escape(
-              prefix.substring(0, prefix.length - 1),
-            )}.${queryBuilder.escape(column)}`;
-          }
-        } else {
-          const column: string | undefined = replacements[""]?.[matches[2]!];
-
-          if (column) {
-            return `${matches[1]}${queryBuilder.escape(column)}`;
-          }
+        if (column) {
+          return `${p1}${queryBuilder.escape(column)}`;
         }
 
-        return matches[0]!;
+        return match;
       },
     );
   }

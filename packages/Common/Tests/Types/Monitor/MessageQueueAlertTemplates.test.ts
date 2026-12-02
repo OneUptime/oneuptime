@@ -1171,22 +1171,46 @@ describe("MessageQueueAlertTemplates — every template reads a catalog gauge, n
 
     /*
      * Every signal the catalog uses is either thresholdable or one of the
-     * three deliberately left out — a new signal fails here and has to be
+     * six deliberately left out — a new signal fails here and has to be
      * decided.
      */
+    const leftOut: Array<string> = [
+      "published",
+      "consumed",
+      "consumers",
+      "scheduled",
+      "size",
+      "latency",
+    ];
     for (const descriptor of MESSAGE_QUEUE_METRICS) {
-      expect([
-        ...MESSAGE_QUEUE_THRESHOLDABLE_SIGNALS,
-        "published",
-        "consumed",
-        "consumers",
-      ]).toContain(descriptor.signal);
+      expect([...MESSAGE_QUEUE_THRESHOLDABLE_SIGNALS, ...leftOut]).toContain(
+        descriptor.signal,
+      );
     }
 
     for (const template of ALL_TEMPLATES) {
-      expect(["published", "consumed", "consumers"]).not.toContain(
-        template.signal,
-      );
+      expect(leftOut).not.toContain(template.signal);
+    }
+
+    /*
+     * Scheduled messages, a queue's size and the broker's send latency get
+     * no template, but each is a gauge, so its chart still offers "Create
+     * monitor" with a threshold the reader picks.
+     */
+    for (const metricName of [
+      "azure_scheduledmessages_average",
+      "azure_size_average",
+      "azure_serversendlatency_average",
+    ]) {
+      const descriptors: ReadonlyArray<MessageQueueMetricDescriptor> =
+        getMessageQueueMetricDescriptorsByName(metricName);
+      expect(descriptors.length).toBeGreaterThan(0);
+      for (const descriptor of descriptors) {
+        expect(
+          getMessageQueueAlertTemplateForMetric(descriptor),
+        ).toBeUndefined();
+        expect(isMessageQueueMetricMonitorable(descriptor)).toBe(true);
+      }
     }
 
     for (const metricName of [
@@ -4554,7 +4578,9 @@ describe("MessageQueueAlertTemplates — the metric engine's folds (CloudWatch S
     const distribution: string =
       "isNotNull(count) AND isNotNull(coalesce(sum, value))";
     const total: string = `sum(multiIf(${distribution}, toFloat64(coalesce(sum, value)), isNotNull(value), toFloat64(value), 0))`;
-    const observations: string = `sum(multiIf(${distribution}, toFloat64(count), isNotNull(value), 1, 0))`;
+    const totalled: string = `sum(multiIf(${distribution}, toFloat64(count), isNotNull(value), 1, 0))`;
+    const observations: string =
+      "sum(multiIf(isNotNull(count), toFloat64(count), isNotNull(value), 1, 0))";
     const mean: string = "toFloat64(coalesce(sum, value)) / toFloat64(count)";
 
     /*
@@ -4564,7 +4590,7 @@ describe("MessageQueueAlertTemplates — the metric engine's folds (CloudWatch S
     expect(engineExpression(MetricsAggregationType.Sum)).toBe(total);
     expect(engineExpression(MetricsAggregationType.Count)).toBe(observations);
     expect(engineExpression(MetricsAggregationType.Avg)).toBe(
-      `if(${observations} = 0, 0, ${total} / ${observations})`,
+      `if(${totalled} = 0, 0, ${total} / ${totalled})`,
     );
     expect(engineExpression(MetricsAggregationType.Min)).toBe(
       `min(multiIf(isNotNull(min), toFloat64(min), ${distribution} AND count > 0, ${mean}, isNotNull(value), toFloat64(value), NULL))`,
@@ -4648,7 +4674,7 @@ describe("MessageQueueAlertTemplates — the metric engine's folds (CloudWatch S
     );
 
     expect(rootCause).not.toBeNull();
-    expect(rootCause).toContain("7 messages");
+    expect(rootCause).toContain("7\u00A0messages");
   });
 
   test.each(CLOUDWATCH_COUNT_CASES)(

@@ -1,11 +1,11 @@
 # 공용 API
 
-모든 상태 페이지는 읽기 전용 JSON 엔드포인트 몇 개에 응답합니다. 개요, 요약, 가동률, 인시던트, 에피소드, 예정된 유지 보수 이벤트, 공지입니다. 상태 페이지 자체가 불러오는 엔드포인트이므로 방문자가 보는 것과 똑같은 내용을 반환하며, 공개 페이지라면 API 키가 필요 없습니다. 자체 앱, 챗봇, 벽걸이 화면에 상태를 보여 줄 때 쓰세요.
+모든 상태 페이지는 읽기 전용 JSON 엔드포인트 몇 개에 응답합니다. 개요, 요약, 가동률, 인시던트, 에피소드, 유지 관리 이벤트, 공지입니다. 상태 페이지 자체가 불러오는 엔드포인트이므로 방문자가 보는 것과 똑같은 내용을 반환하며, 공개 페이지라면 API 키가 필요 없습니다. 자체 앱, 챗봇, 벽걸이 화면에 상태를 보여 줄 때 쓰세요.
 
 :::cards
 - [엔드포인트](#엔드포인트): 페이지가 보여 주는 항목마다 엔드포인트 하나.
 - [개요 읽기](#개요-읽기): 요청 한 번으로 페이지 전체를 가져옵니다(curl, Node.js, Python).
-- [요약 읽기](#요약-읽기): 각 리소스의 상태와 유지 보수 중인 항목을 가져옵니다.
+- [요약 읽기](#요약-읽기): 각 리소스의 상태와 유지 관리 중인 항목을 가져옵니다.
 - [기간별 가동률](#기간별-가동률): 리소스와 그룹별 가동률(최대 90일).
 - [오류](#오류): 각 상태 코드의 의미.
 :::
@@ -50,29 +50,33 @@ flowchart TB
 
 | 엔드포인트 | 메서드 | 반환하는 것 |
 | -------- | ------- | ------- |
-| `/overview/{statusPageIdOrDomain}` | `GET`, `POST` | 개요에 표시되는 모든 것: 전체 상태, 리소스와 그룹, 진행 중인 인시던트와 에피소드, 예정된 유지 보수, 게시 중인 공지, 가동률 막대의 바탕 데이터. |
-| `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지를 간추린 것입니다. 전체 상태, 각 리소스의 상태와 진행 중인 유지 보수의 영향 여부, 활성 인시던트, 진행 중이거나 예정된 유지 보수. |
+| `/overview/{statusPageIdOrDomain}` | `GET`, `POST` | 개요에 표시되는 모든 것: 전체 상태, 리소스와 그룹, 진행 중인 인시던트와 에피소드, 예정된 유지 관리, 게시 중인 공지, 가동률 막대의 바탕 데이터. |
+| `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지를 간추린 것입니다. 전체 상태, 각 리소스의 상태와 진행 중인 유지 관리의 영향 여부, 활성 인시던트, 진행 중이거나 예정된 유지 관리. |
 | `/uptime/{statusPageId}` | `POST` | 기간별, 리소스별, 그룹별 가동률 백분율. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 인시던트와 그 공개 메모, 상태 변경. |
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 인시던트 하나. |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | 페이지가 목록에 올리는 인시던트 에피소드. |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 에피소드 하나. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 예정된 유지 보수 이벤트와 그 공개 메모, 상태 변경. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 예정된 유지 보수 이벤트 하나. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 유지 관리 이벤트와 그 공개 메모, 상태 변경. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 유지 관리 이벤트 하나. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 공지. |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 공지 하나. |
 
 엔드포인트는 **상태 페이지에 표시되는 내용** 카드에 있는 페이지 자체의 설정을 따릅니다([페이지에 무엇을 표시할지 고르기](/docs/status-pages/index#페이지에-무엇을-표시할지-고르기) 참고).
 
 - 꺼 둔 목록은 해당 엔드포인트를 거부합니다. 예를 들어 `Incidents are not enabled on this status page.`가 반환됩니다.
-- 각 목록은 **최근 …일 표시** 설정(기본값 14)만큼 거슬러 올라갑니다. 인시던트 목록에는 아직 해결되지 않은 모든 인시던트도 포함되고, 예정된 유지 보수 목록에는 앞으로 있을 이벤트와 진행 중인 이벤트가 모두 포함됩니다.
+- 각 목록은 **최근 …일 표시** 설정(기본값 14)만큼 거슬러 올라갑니다. 인시던트 목록에는 아직 해결되지 않은 모든 인시던트도 포함되고, 예정된 유지 관리 목록에는 앞으로 있을 이벤트와 진행 중인 이벤트가 모두 포함됩니다.
 - ID로 요청하면 인시던트, 에피소드, 이벤트, 공지는 오래된 것이라도 반환되므로, 오래된 항목에 대한 링크도 계속 작동합니다. 페이지가 아예 보여 주지 않는 항목(예: 페이지에 없는 모니터의 인시던트)은 빈 목록으로, 에피소드는 `404`로 돌아옵니다.
 
 **페이지가 반환하는 인시던트.** 인시던트 엔드포인트는 페이지 모니터의 인시던트에서 다른 상태 페이지로 한정된 것을 빼고, 페이지가 자신에게 한정된 인시던트만 보여 주도록 설정되어 있다면 이 페이지로 한정되지 않은 인시던트도 모두 뺀 것을 반환합니다([대상별 상태 페이지](/docs/status-pages/one-status-page-per-audience) 참고). 인시던트가 어떤 페이지로 한정되어 있는지는 응답에 절대 포함되지 않습니다.
 
+**페이지가 인시던트를 배치하는 방식.** 개요와 인시던트 및 에피소드 목록은 페이지의 모드를 `incidentListMode`에 담습니다. 값은 `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 중 하나이며, 둘 다 표시하지 않는 페이지의 개요에서는 `None`입니다. 페이지가 인시던트와 에피소드를 모두 표시하는 동안에는 `episodes`와 `activeEpisodes`의 각 에피소드에 `incidents`가 붙습니다. 그 에피소드의 인시던트 중 페이지가 보여 주는 것이 최신순으로 담기며, 각각 `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState`, `monitors`가 붙습니다. 이때 ID로 읽은 인시던트에는 `partOfEpisodes`가 붙습니다. 그 인시던트가 속한 각 에피소드이며, 각각 `_id`와 `title`을 가집니다. 에피소드별로 묶는 경우, 즉 **인시던트를 에피소드별로 묶어 표시**가 켜져 있으면 페이지는 에피소드를 카드 하나로 그리고 그 인시던트를 인시던트 카드에서 빼며, 그런 인시던트가 하나도 없는 에피소드는 목록에서 빠집니다. `incidents`와 `activeIncidents`에는 여전히 페이지가 보여 주는 모든 인시던트가 담기므로, 에피소드를 무시하는 클라이언트도 놓치는 인시던트가 없습니다. 인시던트나 에피소드가 `monitors`를 나타내는 곳에서는 어디서든 페이지 자체의 모니터만 담깁니다.
+
 ## 개요 읽기
 
 개요는 페이지 전체를 위한 요청 하나입니다. 상태 페이지가 그리는 것과 같은 데이터이며, 길어야 15초 전 데이터입니다.
+
+가동률 막대의 날짜는 시간대를 지정하지 않으면 UTC 기준 날짜입니다. `GET`에 `?timezone=Asia/Shanghai`를 붙이거나 `POST`의 본문으로 `{"timezone": "Asia/Shanghai"}`를 보내면, 상태 페이지가 방문자마다 요청하는 것처럼 `uptimeDailyAggregate`와 `monitorGroupUptimeDailyAggregate`가 그 시간대의 날짜로 나뉩니다. 서버가 모르는 시간대는 UTC가 되며, 둘 다 어느 시간대로 나뉘었는지를 `timezone`에 표시합니다.
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-전체 상태는 페이지에 있는 모니터와 모니터 그룹의 현재 상태 중 가장 나쁜 것, 즉 우선순위가 가장 높은 것입니다. 모니터 상태는 다음과 같습니다.
+전체 상태는 페이지에 있는 모니터와 모니터 그룹의 현재 상태 중 가장 나쁜 것, 즉 우선순위가 가장 높은 것입니다. 페이지가 **모니터링되지 않음**으로 표시하는 리소스(`notMonitoredResourceIds` 에 나열됨)는 제외됩니다. 모니터 상태는 다음과 같습니다.
 
 ```json
 {
@@ -127,23 +131,27 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 
 | 키 | 담긴 내용 |
 | --- | ------------- |
-| `overallStatus` | 페이지의 전체 상태. 위와 같은 모니터 상태이며, 페이지에 아무것도 없으면 프로젝트에서 우선순위가 가장 낮은 상태. |
+| `overallStatus` | 페이지의 전체 상태. 위와 같은 모니터 상태이며, 페이지에 아무것도 없으면 프로젝트에서 우선순위가 가장 낮은 상태. 리소스가 모두 **모니터링되지 않음**인 페이지는 `null`. |
 | `statusPage` | 페이지의 공개 설정: 제목, 설명, 브랜딩, 표시하는 내용. |
 | `statusPageResources` | 각 리소스: 표시 이름, 설명, 그룹, 모니터 또는 모니터 그룹, 표시 옵션. |
 | `resourceGroups` | 그룹. 중첩된 그룹에는 `parentStatusPageGroupId`가 있습니다. |
 | `monitorStatuses` | 프로젝트의 모든 모니터 상태. 우선순위가 낮은 것부터 높은 것 순. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | 페이지에 있는 각 모니터 그룹의 현재 상태와 그 안의 모니터. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. |
+| `notMonitoredResourceIds` | 페이지가 **모니터링되지 않음**으로 표시하는 리소스의 ID. 모니터링이 꺼진 모니터나, 모든 모니터에서 모니터링이 꺼진 모니터 그룹입니다. `notMonitoredYetResourceIds` 의 리소스도 여기에 포함됩니다. 어떤 상태도 결정하지 않으며, 그런 그룹은 `monitorGroupCurrentStatuses` 에 항목이 없습니다. |
+| `notMonitoredYetResourceIds` | 페이지가 **아직 모니터링되지 않음**으로 표시하는 리소스의 ID. 아직 아무것도 확인하지 않아 모든 모니터가 시작하는 정상 상태에 그대로 있는 모니터나, 어떤 모니터도 아직 확인되지 않은 모니터 그룹입니다. |
+| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | 페이지가 보여 주는 해결되지 않은 인시던트, 그 공개 메모와 상태 변경, 프로젝트의 인시던트 상태. |
 | `timelineIncidents` | 가동률 막대 기간 안의 인시던트(해결된 것 포함). 막대의 툴팁에 쓰입니다. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | 인시던트 에피소드에 대한 같은 데이터. |
-| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | 앞으로 있거나 진행 중인 예정된 유지 보수 이벤트와 그 공개 메모, 상태 변경. |
-| `timelineScheduledMaintenanceEvents` | 가동률 막대 기간 안의, 이미 시작된 예정된 유지 보수 이벤트(진행 중이거나 지난 것). 막대의 툴팁과 각 날짜의 대화 상자에 쓰입니다. 페이지가 보여 주고 페이지의 모니터 중 하나를 포함하는 이벤트만이며, 각각 페이지의 모니터만 붙습니다. |
+| `timelineEpisodes` | 에피소드는 표시하지만 인시던트는 표시하지 않는 페이지에서, 가동률 막대의 툴팁과 각 날짜의 대화 상자가 대신 나열하는 것. 막대 기간 안의 인시던트가 속한 각 에피소드이며, 그 인시던트 중 페이지가 단독으로도 보여 줄 인시던트마다 `declaredAt`과 페이지의 `monitors`만 붙습니다. 다른 페이지에서는 모두 비어 있습니다. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | 인시던트 에피소드에 대한 같은 데이터. 각 에피소드에는 `monitors`(표시되는 인시던트가 있는 페이지의 모니터)가 붙고, 페이지가 인시던트도 표시하는 동안에는 `incidents`도 붙습니다. |
+| `incidentListMode` | 페이지가 인시던트와 에피소드를 배치하는 방식: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 또는 `None`. |
+| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | 앞으로 있거나 진행 중인 유지 관리 이벤트와 그 공개 메모, 상태 변경. |
+| `timelineScheduledMaintenanceEvents` | 가동률 막대 기간 안의, 이미 시작된 유지 관리 이벤트(진행 중이거나 지난 것). 막대의 툴팁과 각 날짜의 대화 상자에 쓰입니다. 페이지가 보여 주고 페이지의 모니터 중 하나를 포함하는 이벤트만이며, 각각 페이지의 모니터만 붙습니다. |
 | `activeAnnouncements` | 지금 표시 중인 공지: 시작되었고 아직 끝나지 않은 것. |
 
 ## 요약 읽기
 
-요약은 모니터링 도구가 페이지에 묻는 것만 남긴 개요입니다. 각 리소스의 상태와, 진행 중인 예정된 유지 보수 이벤트가 그 리소스에 영향을 주는지를 담습니다. 페이지가 보여 주는 기록이 아무리 많아도 작게 유지되며, 다른 OneUptime의 [외부 상태 페이지 모니터](/docs/monitor/external-status-page-monitor#oneuptime-상태-페이지)가 읽는 것도 이 요약입니다. 개요와 같은 캐시에서, 같은 접근 규칙을 거친 뒤 반환됩니다.
+요약은 모니터링 도구가 페이지에 묻는 것만 남긴 개요입니다. 각 리소스의 상태와, 진행 중인 유지 관리 이벤트가 그 리소스에 영향을 주는지를 담습니다. 페이지가 보여 주는 기록이 아무리 많아도 작게 유지되며, 다른 OneUptime의 [외부 상태 페이지 모니터](/docs/monitor/external-status-page-monitor#oneuptime-상태-페이지)가 읽는 것도 이 요약입니다. 개요와 같은 캐시에서, 같은 접근 규칙을 거친 뒤 반환됩니다.
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 
 | 키 | 요약에 담긴 내용 |
 | --- | -------------- |
-| `overallStatus` | 배너가 보여 주는 대로의 페이지 전체 상태: `name`, `color`, `isOperational`. |
-| `resources` | 페이지가 보여 주는 각 리소스(페이지 순서): 페이지에서의 `name`, 상위 그룹을 포함한 `groupName`, `currentStatus`, `isUnderMaintenance`. |
-| `activeIncidents` | 페이지가 보여 주는 해결되지 않은 인시던트. 각각 영향을 주는 리소스의 `affectedResourceIds` 가 붙습니다. |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | 진행 중인 예정된 유지 보수 이벤트와 앞으로 있을 이벤트. 각각 `affectedResourceIds` 가 붙습니다. |
+| `overallStatus` | 배너가 보여 주는 대로의 페이지 전체 상태: `name`, `color`, `isOperational`. 페이지의 모든 리소스가 **모니터링되지 않음**이면 `null`. |
+| `resources` | 페이지가 보여 주는 각 리소스(페이지 순서): 페이지에서의 `name`, 상위 그룹을 포함한 `groupName`, `currentStatus`, `isMonitored`, `isUnderMaintenance`. |
+| `activeIncidents` | 페이지가 보여 주는 해결되지 않은 인시던트. 각각 영향을 주는 리소스의 `affectedResourceIds` 가 붙습니다. 에피소드는 표시하지만 인시던트는 표시하지 않는 페이지에서는 진행 중인 에피소드이며, 개요는 이를 진행 중인 인시던트로 나열합니다. |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | 진행 중인 유지 관리 이벤트와 앞으로 있을 이벤트. 각각 `affectedResourceIds` 가 붙습니다. |
 
-페이지가 리소스의 `currentStatus` 를 보여 주지 않으면 그 값은 `null` 입니다. `isUnderMaintenance` 는 진행 중인 이벤트가 리소스의 모니터나 그 모니터 그룹의 모니터를 지정하는 동안, 그 모니터들의 상태와 관계없이 `true` 입니다.
+페이지가 리소스의 `currentStatus` 를 보여 주지 않으면 그 값은 `null` 이며, `isMonitored` 가 `false` 일 때도 마찬가지입니다. 이때는 모니터의 모니터링이 꺼져 있거나 모니터 그룹의 모든 모니터에서 모니터링이 꺼져 있어 아무것도 리소스를 확인하지 않으므로, 페이지는 리소스를 **모니터링되지 않음**으로 표시합니다. 아직 아무것도 리소스를 확인하지 않은 경우도 마찬가지이며, 이때 페이지는 리소스를 **아직 모니터링되지 않음**으로 표시합니다. `isUnderMaintenance` 는 진행 중인 이벤트가 리소스의 모니터나 그 모니터 그룹의 모니터를 지정하는 동안, 그 모니터들의 상태와 관계없이 `true` 입니다.
 
 ## 기간별 가동률
 
@@ -276,7 +285,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ for group in uptime["groupUptimes"]:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,10 +337,11 @@ for group in uptime["groupUptimes"]:
 | `groupUptimes` | 그룹마다 항목 하나. 그룹의 `uptimePercent`와 `currentStatus`는 중첩된 그룹을 포함해 그 아래의 모든 리소스를 대상으로 하며, 그룹의 `statusPageResourceUptimes`는 그룹 바로 아래의 리소스만 나열합니다. 트리는 `parentStatusPageGroupId`로 다시 만듭니다. |
 | `uptimePercent` | 리소스나 그룹 자체의 정밀도로 반올림한 값. 리소스나 그룹이 가동률 백분율을 표시하지 않으면 `null`. |
 | `currentStatus` | 리소스나 그룹이 현재 상태를 표시하지 않으면 `null`. |
+| `isMonitored` | 페이지가 리소스를 **모니터링되지 않음**으로 표시할 때, 그룹은 그 아래의 모든 리소스가 그럴 때 `false`. 이때 `currentStatus` 는 `null`. |
 
 모니터 상태가 페이지의 **다운타임으로 계산** 상태 중 하나인 시간은 다운타임으로 계산됩니다.
 
-## 인시던트, 에피소드, 유지 보수, 공지
+## 인시던트, 에피소드, 유지 관리, 공지
 
 목록 엔드포인트는 `POST`뿐 아니라 `GET`에도 응답합니다. 단일 항목 엔드포인트와 에피소드 엔드포인트는 `POST`에 응답합니다.
 
@@ -338,7 +351,7 @@ for group in uptime["groupUptimes"]:
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | 엔드포인트 | 응답의 키 |
 | -------- | -------------------- |
-| 인시던트 | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| 에피소드 | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| 예정된 유지 보수 이벤트 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
+| 인시던트 | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| 에피소드 | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| 유지 관리 이벤트 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
 | 공지 | `announcements`, `statusPageResources`, `monitorsInGroup` |
 
 단일 항목 요청은 같은 키로 응답하며, 그 안에 해당 레코드 하나가 들어 있습니다.
@@ -398,9 +411,9 @@ for incident in incidents:
 
 ## 상태 페이지를 읽는 다른 방법
 
-- **RSS.** 모든 상태 페이지는 인시던트, 공지, 예정된 유지 보수 이벤트의 피드인 `/rss`를 제공하며, 각 항목에는 페이지와 같은 날짜가 붙습니다. [임베드 배지와 RSS 피드](/docs/status-pages/index#임베드-배지와-rss-피드)를 참고하세요.
+- **RSS.** 모든 상태 페이지는 인시던트와 에피소드, 공지, 유지 관리 이벤트의 피드인 `/rss`를 제공하며, 각 항목에는 페이지와 같은 날짜가 붙고, 인시던트는 페이지와 같은 방식으로 배치됩니다. [임베드 배지와 RSS 피드](/docs/status-pages/index#임베드-배지와-rss-피드)를 참고하세요.
 - **llms.txt.** 모든 상태 페이지는 `/rss`와 함께 `/llms.txt`도 제공하며, 이 파일은 AI 에이전트에게 RSS 피드와 개요 JSON의 위치를 알려 줍니다.
-- **MCP.** AI 에이전트는 OneUptime의 MCP 서버(`https://oneuptime.com/mcp`)를 통해 API 키 없이 페이지를 읽을 수 있으며, 페이지 ID나 도메인을 `statusPageIdOrDomain`으로 넘깁니다. 기본으로 켜져 있으며, 페이지 사이드 메뉴의 **AI → MCP**에 있는 **MCP 서버 활성화**로 끌 수 있습니다. [MCP 서버](/docs/ai/mcp-server)를 참고하세요.
+- **MCP.** AI 에이전트는 OneUptime의 MCP 서버(`https://oneuptime.com/mcp`)를 통해 API 키 없이 페이지를 읽을 수 있으며, 페이지 ID나 도메인을 `statusPageIdOrDomain`으로 넘깁니다. 기본으로 켜져 있으며, 페이지 사이드 메뉴의 **고급 → 공유 및 보고서**(**MCP** 탭)에 있는 **MCP 서버 활성화**로 끌 수 있습니다. [MCP 서버](/docs/ai/mcp-server)를 참고하세요.
 - **REST API.** 상태 페이지, 리소스, 구독자, 공지를 만들거나 바꾸려면 API 키와 함께 [OneUptime API](/docs/api-reference/api-reference)를 사용하세요.
 
 ## 다음 단계

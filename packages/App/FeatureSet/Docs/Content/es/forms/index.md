@@ -1,6 +1,6 @@
 # Visión general de los formularios
 
-Un formulario es una página que cualquiera con su enlace puede rellenar, sin una cuenta de OneUptime. Cada envío crea algo en tu proyecto: un **incidente**, para avisos de problemas, o un **evento de mantenimiento programado**, para solicitudes de cambio y de mantenimiento. Construyes las preguntas del formulario en un editor de arrastrar y soltar, decides cómo las respuestas se convierten en el registro y compartes el enlace con las personas que deben usarlo.
+Un formulario es una página que cualquiera con su enlace puede rellenar, sin una cuenta de OneUptime. Cada envío crea algo en tu proyecto: un **incidente**, para avisos de problemas, una **alerta**, para advertencias y cosas que revisar, o un **evento de mantenimiento**, para solicitudes de cambio y de mantenimiento. Construyes las preguntas del formulario en un editor de arrastrar y soltar, decides cómo las respuestas se convierten en el registro y compartes el enlace con las personas que deben usarlo.
 
 Usa un formulario cuando quienes detectan un problema, o necesitan un cambio, no son quienes gestionan tus incidentes y mantenimientos: agentes de soporte, compañeros de otro departamento, el responsable de una tienda, el equipo de operaciones de un cliente. Abren el enlace, responden a tus preguntas y pulsan **Enviar**. Tu equipo recibe un incidente o un evento normal, con las respuestas en sus campos y una nota privada que registra quién lo envió.
 
@@ -8,21 +8,25 @@ Usa un formulario cuando quienes detectan un problema, o necesitan un cambio, no
 - [Crear tu primer formulario](#crear-tu-primer-formulario): De un formulario en blanco a un enlace que puedes compartir.
 - [Crear un formulario](/docs/forms/building): Preguntas, tipos de respuesta, preguntas ocultas, plantillas y marca.
 - [Lo que crea un envío](/docs/forms/on-submit): Cómo las respuestas y los ajustes se convierten en un incidente o un evento de mantenimiento.
+- [Seguimiento de un envío](/docs/forms/follow-ups): Quienes envían siguen su solicitud, escriben a tu equipo y añaden a otras personas.
 - [Compartir y seguridad](/docs/forms/sharing-and-security): El enlace, la lista de IP permitidas, los límites de frecuencia y la solución de problemas.
 :::
 
 ## Cómo funciona un formulario
 
-```mermaid title="De un formulario rellenado a un incidente o un evento de mantenimiento"
+```mermaid title="De un formulario rellenado a un incidente, una alerta o un evento de mantenimiento"
 flowchart TB
     submitter["Alguien con el enlace,<br/>sin cuenta"] --> page["La página del formulario"]
     page -->|Enviar| checks["Protecciones y<br/>comprobación de respuestas"]
     checks --> submission["Envío, guardado<br/>con el formulario"]
     submission --> target{"Cada envío crea"}
-    target -->|Incidente| incident["Incidente, oculto<br/>en las páginas de estado"]
-    target -->|Mantenimiento programado| event["Evento de mantenimiento,<br/>oculto salvo que se indique"]
+    target -->|Incidente| incident["Incidente, oculto<br/>en las páginas<br/>de estado"]
+    target -->|Alerta| alert["Alerta, para<br/>que la revisen<br/>sus propietarios"]
+    target -->|Mantenimiento programado| event["Evento de<br/>mantenimiento, oculto<br/>salvo que se indique"]
     incident --> response["Se ejecutan las políticas<br/>de guardia y las reglas"]
-    incident --> note["Nota privada: quién lo envió,<br/>otras respuestas"]
+    alert --> response
+    incident --> note["Nota privada:<br/>quién lo envió,<br/>otras respuestas"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ Al crear un formulario eliges qué **Cada envío crea**. Puedes cambiarlo despu�
 | Cada envío crea | Úsalo para | Qué ocurre |
 | --- | --- | --- |
 | **Incidente** | Avisos de problemas | Se declara un incidente al momento, así que tus políticas de guardia y tus reglas se ejecutan y se avisa a las personas de guardia. No aparece en las páginas de estado hasta que alguien que responde lo publica. |
+| **Alerta** | Advertencias y cosas que revisar | Se crea una alerta, así que se avisa a sus propietarios y se ejecutan sus políticas de guardia y sus reglas, sin declarar un incidente. Una que empieza en un estado posterior, como **Reconocido**, no avisa a nadie. |
 | **Mantenimiento programado** | Solicitudes de cambio y de mantenimiento | Se programa un evento de mantenimiento para la ventana que pide quien envía. Salvo que el formulario diga lo contrario, no aparece en sus páginas de estado ni avisa a ningún suscriptor. |
 
-Los formularios empiezan con estos dos, y llegarán más tipos de registro.
+Configurar un formulario requiere además permiso para crear lo que cada envío crea: consulta [Permisos](#permisos).
 
 ## Antes de empezar
 
 - **Un plan que incluya formularios.** En OneUptime Cloud, los formularios necesitan el plan **Growth** o superior. Consulta [Plan](#plan).
-- **Permiso para crear formularios.** **Create Form** corresponde a los propietarios y administradores del proyecto, y a los roles a los que se lo des. Consulta [Permisos](#permisos).
+- **Permiso para crear formularios.** **Create Form** corresponde a los Propietarios del proyecto y Administradores del proyecto, y a los roles a los que se lo des. Consulta [Permisos](#permisos).
 - **Para un formulario de incidentes, una severidad.** Cada incidente necesita una: de una pregunta, de los ajustes del formulario o de su plantilla de incidente. Sin ella, se rechaza cada envío. Consulta [Lo que crea un envío](/docs/forms/on-submit#cómo-un-envío-se-convierte-en-un-incidente).
+- **Para un formulario de alertas, una severidad.** Cada alerta también necesita una: de una pregunta o de los ajustes del formulario. Consulta [Cómo un envío se convierte en una alerta](/docs/forms/on-submit#cómo-un-envío-se-convierte-en-una-alerta).
 
 ## Crear tu primer formulario
 
@@ -93,10 +99,13 @@ En **Compartir**, copia el enlace y envíalo a las personas que deben usar el fo
 | **Construir** | El nombre y la descripción del formulario, su **Marca** (logotipo y favicon, plegados) y el editor: sus preguntas, la paleta de preguntas y **Vista previa**. |
 | **Plantillas** | Conjuntos de respuestas con nombre desde los que se puede empezar el formulario, cómo hace las preguntas cada uno, el que se abre por defecto y el enlace propio de cada uno. |
 | **Al enviar** | Qué crea cada envío y cómo se rellena cada uno de sus campos. **Editar configuración** cambia los valores predeterminados y lo que se aplica siempre. |
-| **Compartir** | **Acepta envíos**, el **Enlace para compartir**, el mensaje que se muestra tras enviar y, en **Más ajustes**, la **Lista de IP permitidas**. |
-| **Dominios personalizados** | Los dominios propios del formulario, como `report.acme.com`, con sus registros DNS y sus certificados. Consulta [Dominios personalizados](/docs/forms/sharing-and-security#dominios-personalizados). |
 | **Envíos** | Cada envío hecho con el formulario, el más reciente primero, con sus respuestas y lo que creó. |
+| **Compartir** | **Acepta envíos**, el **Enlace para compartir**, **Quién puede abrir este formulario**, el mensaje que se muestra tras enviar y, en **Más ajustes**, la **Lista de IP permitidas**. |
+| **Dominios personalizados** | Los dominios propios del formulario, como `report.acme.com`, con sus registros DNS y sus certificados. Consulta [Dominios personalizados](/docs/forms/sharing-and-security#dominios-personalizados). |
+| **Usuarios privados** | Las personas que pueden iniciar sesión para abrir el formulario, cuando solo quienes inician sesión pueden abrirlo. Consulta [Solo quienes inician sesión](/docs/forms/sharing-and-security#solo-quienes-inician-sesión). |
+| **Inicio de sesión único** | Los proveedores de identidad SAML y OpenID Connect que inician la sesión de las personas en el formulario, y **Requerir SSO para iniciar sesión**. |
 | **Duplicar formulario** | En **Avanzado**: una copia del formulario, con nombre puesto por ti, con sus preguntas, plantillas, ajustes de Al enviar, marca, mensaje de agradecimiento y lista de IP permitidas, y un enlace propio. La copia empieza desactivada y se abre en su editor. |
+| **Registros de auditoría** | En **Avanzado**: cada cambio hecho en el formulario, sus dominios personalizados y sus envíos, quién lo hizo y cuándo. |
 | **Eliminar formulario** | La eliminación del formulario, en **Avanzado**. Sus envíos se eliminan con él; los incidentes y eventos que creó, no. |
 
 La sección **Desarrolladores** del menú del formulario contiene sus páginas de Terraform, API y asistente de IA, como cualquier otro recurso.
@@ -126,22 +135,24 @@ Los envíos los escribe el formulario, nunca una persona, y no se pueden editar.
 
 ## Permisos
 
-Los formularios permiten que personas ajenas a tu equipo creen incidentes y eventos de mantenimiento en tu proyecto, así que los gestionan los propietarios y administradores del proyecto, y los roles a los que des los permisos **Form**. Están en el grupo **Form** de la [Referencia de permisos](/docs/permissions/reference):
+Los formularios permiten que personas ajenas a tu equipo creen incidentes y eventos de mantenimiento en tu proyecto, así que los gestionan los Propietarios del proyecto y Administradores del proyecto, y los roles a los que des los permisos **Form**. Están en el grupo **Form** de la [Referencia de permisos](/docs/permissions/reference):
 
 | Permiso | Qué permite | Quién lo tiene por defecto |
 | --- | --- | --- |
-| **Create Form** | Crear formularios y duplicarlos. | Project Owner, Project Admin |
-| **Edit Form** | Cambiar un formulario: sus preguntas, su marca, sus plantillas, sus ajustes de Al enviar, **Acepta envíos**, su enlace y su **Lista de IP permitidas**. | Project Owner, Project Admin |
-| **Delete Form** | Eliminar un formulario, y con él sus envíos. | Project Owner, Project Admin |
-| **Read Form** | Ver los formularios, sus preguntas, sus ajustes y sus enlaces. | Los anteriores, más Project Member, Viewer y los roles de incidentes y de mantenimiento programado |
-| **Read Form Submission** | Ver los envíos y sus respuestas. | Project Owner, Project Admin |
-| **Delete Form Submission** | Eliminar envíos. | Project Owner, Project Admin |
-| **Create Form Domain** | Añadir un [dominio personalizado](/docs/forms/sharing-and-security#dominios-personalizados) a un formulario. | Project Owner, Project Admin y **Edit Form** |
-| **Edit Form Domain** | Comprobar los dominios personalizados de un formulario, y pedir, volver a emitir o cambiar sus certificados. | Project Owner, Project Admin y **Edit Form** |
-| **Delete Form Domain** | Quitar los dominios personalizados de un formulario. | Project Owner, Project Admin y **Edit Form** |
+| **Create Form** | Crear formularios y duplicarlos. | Propietario del proyecto, Administrador del proyecto |
+| **Edit Form** | Cambiar un formulario: sus preguntas, su marca, sus plantillas, sus ajustes de Al enviar, **Acepta envíos**, su enlace y su **Lista de IP permitidas**. | Propietario del proyecto, Administrador del proyecto |
+| **Delete Form** | Eliminar un formulario, y con él sus envíos. | Propietario del proyecto, Administrador del proyecto |
+| **Read Form** | Ver los formularios, sus preguntas, sus ajustes y sus enlaces. | Los anteriores, más Miembro del proyecto, Visor y los roles de incidentes y de mantenimiento programado |
+| **Read Form Submission** | Ver los envíos y sus respuestas. | Propietario del proyecto, Administrador del proyecto |
+| **Delete Form Submission** | Eliminar envíos. | Propietario del proyecto, Administrador del proyecto |
+| **Create Form Domain** | Añadir un [dominio personalizado](/docs/forms/sharing-and-security#dominios-personalizados) a un formulario. | Propietario del proyecto, Administrador del proyecto y **Edit Form** |
+| **Edit Form Domain** | Comprobar los dominios personalizados de un formulario, y pedir, volver a emitir o cambiar sus certificados. | Propietario del proyecto, Administrador del proyecto y **Edit Form** |
+| **Delete Form Domain** | Quitar los dominios personalizados de un formulario. | Propietario del proyecto, Administrador del proyecto y **Edit Form** |
 | **Read Form Domain** | Ver los dominios personalizados de un formulario, sus registros DNS y en qué punto está cada uno camino de HTTPS. | Cualquiera con **Read Form** |
 
-Los envíos contienen lo que escribieron desconocidos (nombres, direcciones de correo y respuestas que quizá nunca lleguen al registro), así que solo los ven los propietarios y administradores del proyecto, salvo que concedas **Read Form Submission**. Quien puede leer un formulario puede ver y compartir su enlace. Enviar un formulario no necesita ningún permiso. Para ver cómo se combinan los roles y los permisos granulares, consulta [Usuarios, equipos y permisos](/docs/permissions/index).
+**Configurar un formulario requiere permiso para crear lo que crea.** Cualquiera con el enlace de un formulario puede crear registros en tu proyecto, avisar a sus responsables y localizar a quien esté de guardia, así que crear un formulario, cambiar lo que crea y modificar sus preguntas, sus plantillas o sus ajustes de **Al enviar** requieren además permiso para crear ese tipo de registro: Propietario del proyecto, Administrador del proyecto o Miembro del proyecto, además de Administrador de incidentes, Miembro de incidentes o **Create Incident** para incidentes, Administrador de alertas, Miembro de alertas o **Create Alert** para alertas, y Administrador de mantenimiento programado, Miembro de mantenimiento programado o **Create Scheduled Maintenance** para eventos de mantenimiento. Su nombre, su enlace, **Acepta envíos**, su marca y su **Lista de IP permitidas** solo requieren los permisos de **Form**. Sin permiso para crear un destino, ese destino no se ofrece al crear un formulario — y sin permiso para crear ninguno de ellos, **Crear formulario** aparece bloqueado — y en su página **Al enviar** aparece bloqueado con una descripción emergente que nombra el permiso; una solicitud que lo intente de todos modos se rechaza con "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." o "Only people who may create maintenance events can set up a form that creates them."
+
+Los envíos contienen lo que escribieron desconocidos (nombres, direcciones de correo y respuestas que quizá nunca lleguen al registro), así que solo los ven los Propietarios del proyecto y Administradores del proyecto, salvo que concedas **Read Form Submission**. Quien puede leer un formulario puede ver y compartir su enlace. Enviar un formulario no necesita ningún permiso. Para ver cómo se combinan los roles y los permisos granulares, consulta [Usuarios, equipos y permisos](/docs/permissions/index).
 
 ## Plan
 
@@ -153,7 +164,7 @@ Los formularios son un recurso normal de la API en `/api/form`, y sus envíos en
 
 ### Preguntas y ajustes
 
-Las preguntas de un formulario son su columna `fields`, una lista JSON en el orden en que el formulario las hace, y sus ajustes de Al enviar son sus `targetSettings`:
+El `targetType` de un formulario es lo que crea cada envío: `Incident`, `Alert` o `ScheduledMaintenance`. Sus preguntas son su columna `fields`, una lista JSON en el orden en que el formulario las hace, y sus ajustes de Al enviar son sus `targetSettings` — para un formulario de alertas, `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` y `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Cada pregunta tiene su propio `id` (letras, dígitos, `-` y `_`), una `source`, 
 | `source` | Qué pregunta |
 | --- | --- |
 | `Question` | Una pregunta propia del formulario, que se responde según su `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` o `MultipleFiles`. Un desplegable enumera sus `dropdownOptions`, una por línea. |
-| `TargetField` | Un campo de lo que crea el formulario, nombrado por `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` e `impactStartedAt` para un incidente; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` y `labels` para un evento de mantenimiento. Un campo que se responde eligiendo enumera los registros que ofrece en `allowedOptionIds`. |
-| `TargetCustomField` | Uno de los campos personalizados del incidente o del evento, nombrado por `customFieldId`. |
+| `TargetField` | Un campo de lo que crea el formulario, nombrado por `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` e `impactStartedAt` para un incidente; `title`, `description`, `alertSeverityId`, `monitor`, `labels` e `impactStartedAt` para una alerta; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` y `labels` para un evento de mantenimiento. Un campo que se responde eligiendo enumera los registros que ofrece en `allowedOptionIds`. |
+| `TargetCustomField` | Uno de los campos personalizados del incidente, de la alerta o del evento, nombrado por `customFieldId`. |
 | `Submitter` | El `Name` o el `Email` de quien envía, nombrado por `submitterField`. |
 
 Una pregunta con `isHidden` en `true` no se muestra en la página pública, nunca es obligatoria y solo se responde desde la plantilla que nombra un envío, salvo que esa plantilla la haga. `isRequired` e `isHidden` son el valor predeterminado del formulario; cada plantilla puede hacer una pregunta a su manera.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ La respuesta a una pregunta de archivos son los archivos tal como se guardaron, 
 
 ### Workflows
 
-Los formularios tienen los componentes de workflow generados: **On Create Form**, **On Update Form**, etc. Para actuar sobre lo que creó un formulario, usa **On Create Incident** u **On Create Scheduled Maintenance Event**.
+Los formularios tienen los componentes de workflow generados: **Al crear Formulario**, **Al actualizar Formulario**, etc. Para actuar sobre lo que creó un formulario, usa **Al crear Incidente**, **Al crear Alerta** o **Al crear Evento de mantenimiento**.
 
 ### Los endpoints propios de la página pública
 
 La página pública habla con dos rutas que no necesitan clave de API: `GET /api/form/public/<shareKey>`, que devuelve el nombre, la descripción y las preguntas del formulario (y su logotipo, el texto alternativo del logotipo y su favicon, las imágenes en base64, cuando los tiene, y sus plantillas, con sus respuestas a las preguntas que hace la página), y `POST /api/form/public/<shareKey>/submit`, que lo envía, nombrando en `templateId` la plantilla desde la que empezó quien envía. Son los endpoints propios de la página, no una API sobre la que construir: cada llamada pasa por las protecciones del formulario (consulta [Compartir y seguridad](/docs/forms/sharing-and-security)) y cambian con la página. Para crear incidentes desde tu propio código, usa `POST /api/incident` con una clave de API: consulta [Declarar un incidente](/docs/incidents/declaring-incidents). En un [dominio personalizado](/docs/forms/sharing-and-security#dominios-personalizados) de un formulario, la página usa en su lugar `GET /api/form/custom-domain` y `POST /api/form/custom-domain/submit` en ese dominio, que no llevan clave: el dominio indica el formulario.
+
+En un formulario que solo quienes inician sesión pueden abrir, estas rutas responden `401` a cualquiera que no haya iniciado sesión como uno de sus usuarios privados. La página lee primero `GET /api/form/public/<shareKey>/sign-in-state`, o `GET /api/form/custom-domain/sign-in-state` en un dominio personalizado, que solo dice si el formulario pide a sus visitantes iniciar sesión y, cuando lo hace, su ID, su nombre y quién ha iniciado sesión.
 
 ## Dónde están tus formularios de incidentes
 
@@ -278,6 +291,7 @@ Las páginas antiguas del panel redirigen a las nuevas.
 :::cards
 - [Crear un formulario](/docs/forms/building): Preguntas, tipos de respuesta, campos vinculados, campos personalizados y la vista previa.
 - [Lo que crea un envío](/docs/forms/on-submit): Cómo las respuestas y los ajustes de Al enviar se convierten en un incidente o un evento de mantenimiento.
+- [Seguimiento de un envío](/docs/forms/follow-ups): Quienes envían siguen su solicitud, escriben a tu equipo y añaden a otras personas.
 - [Compartir y seguridad](/docs/forms/sharing-and-security): El enlace, la lista de IP permitidas, los límites de frecuencia, el captcha y la solución de problemas.
 - [Declarar un incidente](/docs/incidents/declaring-incidents): Las otras formas de declarar incidentes.
 :::

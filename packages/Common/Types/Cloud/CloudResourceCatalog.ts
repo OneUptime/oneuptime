@@ -1,5 +1,5 @@
 import { CloudProvider } from "./CloudPlatform";
-import { translationKey } from "../Translator";
+import { Translator, translationKey } from "../Translator";
 
 /*
  * The IaaS and PaaS resource types OneUptime recognises in the metrics a
@@ -260,6 +260,12 @@ export const AZURE_RESOURCE_TYPES: ReadonlyArray<CloudResourceTypeDescriptor> =
     ),
     // App hosting and containers
     azure("Microsoft.Web/sites", "App Service or Function App", PAAS, C.Web),
+    /*
+     * A site's deployment slot other than production (#6793): Azure Monitor
+     * measures each as a resource of its own, and an App Platforms app of
+     * a slot reads its slot's numbers, never the site's.
+     */
+    azure("Microsoft.Web/sites/slots", "Deployment Slot", PAAS, C.Web),
     azure("Microsoft.Web/serverfarms", "App Service Plan", PAAS, C.Web),
     azure("Microsoft.Web/staticSites", "Static Web App", PAAS, C.Web),
     azure("Microsoft.App/containerApps", "Container App", PAAS, C.Containers),
@@ -552,6 +558,8 @@ export const AWS_RESOURCE_TYPES: ReadonlyArray<CloudResourceTypeDescriptor> = [
   aws("AWS::MemoryDB::Cluster", "MemoryDB Cluster", PAAS, C.Database),
   aws("AWS::Redshift::Cluster", "Redshift Cluster", PAAS, C.Analytics),
   aws("AWS::OpenSearchService::Domain", "OpenSearch Domain", PAAS, C.Analytics),
+  aws("AWS::Glue::Job", "Glue Job", PAAS, C.Analytics),
+  aws("AWS::Athena::WorkGroup", "Athena Workgroup", PAAS, C.Analytics),
   // Messaging and streaming
   aws("AWS::SQS::Queue", "SQS Queue", PAAS, C.Messaging),
   aws("AWS::SNS::Topic", "SNS Topic", PAAS, C.Messaging),
@@ -605,6 +613,14 @@ export interface AwsCloudWatchResourceRule {
   identityDimensions: ReadonlyArray<string>;
   // The rule does not apply to a datapoint carrying any of these.
   excludedDimensions?: ReadonlyArray<string>;
+  /*
+   * The rule applies only to a datapoint whose these dimensions hold
+   * exactly these values, whatever their case: a web ACL's own total is
+   * its series whose Rule is ALL - its other series are one rule's, or a
+   * label's. The resource's metric filter names them too, so its charts
+   * read its total alone.
+   */
+  requiredDimensionValues?: Readonly<Record<string, string>>;
   /*
    * The resource's name, from its identity dimensions. Default: the first
    * identity dimension's value.
@@ -825,11 +841,17 @@ export const AWS_CLOUDWATCH_RESOURCE_RULES: ReadonlyArray<AwsCloudWatchResourceR
       },
     },
     {
-      // A Web ACL's ARN carries an id no metric reports.
+      /*
+       * A web ACL's own total is published with Rule ALL; its other series
+       * are each one rule's (Rule), a rule group's (RuleGroup) or a
+       * label's (Label, without Rule). Its ARN carries an id no metric
+       * reports.
+       */
       namespace: "AWS/WAFV2",
       type: "AWS::WAFv2::WebACL",
       identityDimensions: ["WebACL"],
-      excludedDimensions: ["Rule", "RuleGroup"],
+      requiredDimensionValues: { Rule: "ALL" },
+      excludedDimensions: ["RuleGroup"],
     },
     {
       namespace: "AWS/S3",
@@ -921,6 +943,23 @@ export const AWS_CLOUDWATCH_RESOURCE_RULES: ReadonlyArray<AwsCloudWatchResourceR
       namespace: "AWS/ElasticBeanstalk",
       type: "AWS::ElasticBeanstalk::Environment",
       identityDimensions: ["EnvironmentName"],
+      getArn: (context: AwsArnContext): string | null => {
+        /*
+         * The ARN carries the environment's application, which its metrics
+         * never report: only the inventory, which reads it, names it.
+         */
+        const application: string = dimension(
+          context.dimensions,
+          "ApplicationName",
+        );
+        return application
+          ? arn(
+              context,
+              "elasticbeanstalk",
+              `environment/${application}/${dimension(context.dimensions, "EnvironmentName")}`,
+            )
+          : null;
+      },
     },
     {
       namespace: "AWS/Lambda",
@@ -1172,6 +1211,37 @@ export const AWS_CLOUDWATCH_RESOURCE_RULES: ReadonlyArray<AwsCloudWatchResourceR
           context,
           "events",
           bus && bus !== "default" ? `rule/${bus}/${rule}` : `rule/${rule}`,
+        );
+      },
+    },
+    {
+      /*
+       * A Glue job's own metrics are its series whose JobRunId is ALL; each
+       * run's series, with its run id there instead, is no job's: summed
+       * with the job's, a run would count twice.
+       */
+      namespace: "Glue",
+      type: "AWS::Glue::Job",
+      identityDimensions: ["JobName"],
+      requiredDimensionValues: { JobRunId: "ALL" },
+      getArn: (context: AwsArnContext): string => {
+        return arn(
+          context,
+          "glue",
+          `job/${dimension(context.dimensions, "JobName")}`,
+        );
+      },
+    },
+    {
+      // A workgroup's queries, of each state and type, and its own bytes scanned.
+      namespace: "AWS/Athena",
+      type: "AWS::Athena::WorkGroup",
+      identityDimensions: ["WorkGroup"],
+      getArn: (context: AwsArnContext): string => {
+        return arn(
+          context,
+          "athena",
+          `workgroup/${dimension(context.dimensions, "WorkGroup")}`,
         );
       },
     },
@@ -1844,19 +1914,144 @@ export const GCP_MONITORED_RESOURCE_RULES: ReadonlyArray<GcpMonitoredResourceRul
  * ---- Listed only ---------------------------------------------------------
  *
  * Types a cloud connection's inventory lists (CloudInventory) that publish
- * no metrics of their own - the networks other resources run in, which an
- * account's topology draws them inside. No metric rule finds them, so they
- * are kept apart from the lists above, which every rule is held to.
+ * no metrics of their own - the networks and subnets other resources run
+ * in, which an account's topology draws them inside, and the firewall rules
+ * and security groups that guard them. No metric rule finds them, so they are kept apart from
+ * the lists above, which every rule is held to.
  */
 export const INVENTORY_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudResourceTypeDescriptor> =
   [
     descriptorOf(CloudProvider.AWS, "AWS::EC2::VPC", "VPC", IAAS, C.Networking),
+    descriptorOf(
+      CloudProvider.AWS,
+      "AWS::EC2::Subnet",
+      "VPC Subnet",
+      IAAS,
+      C.Networking,
+    ),
+    descriptorOf(
+      CloudProvider.AWS,
+      "AWS::EC2::SecurityGroup",
+      "Security Group",
+      IAAS,
+      C.Networking,
+    ),
+    /*
+     * An Elastic IP: a static public address the account's traffic comes
+     * from, which the blocklist never blocks (#10504).
+     */
+    descriptorOf(
+      CloudProvider.AWS,
+      "AWS::EC2::EIP",
+      "Elastic IP",
+      IAAS,
+      C.Networking,
+    ),
+    /*
+     * An EKS cluster: its Kubernetes metrics are the Kubernetes product's,
+     * as a GKE cluster's are, so the cluster is listed only (#9375).
+     */
+    descriptorOf(
+      CloudProvider.AWS,
+      "AWS::EKS::Cluster",
+      "EKS Cluster",
+      PAAS,
+      C.Containers,
+    ),
+    // Azure lists a subnet inside its virtual network (#9375).
+    descriptorOf(
+      CloudProvider.Azure,
+      "Microsoft.Network/virtualNetworks/subnets",
+      "Virtual Network Subnet",
+      IAAS,
+      C.Networking,
+    ),
+    descriptorOf(
+      CloudProvider.Azure,
+      "Microsoft.Network/networkSecurityGroups",
+      "Network Security Group",
+      IAAS,
+      C.Networking,
+    ),
+    /*
+     * The WAF policies a project's blocklist can be enforced in (#10348):
+     * their metrics are their Application Gateway's and Front Door's.
+     */
+    descriptorOf(
+      CloudProvider.Azure,
+      "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
+      "Application Gateway WAF Policy",
+      PAAS,
+      C.Security,
+    ),
+    descriptorOf(
+      CloudProvider.Azure,
+      "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies",
+      "Front Door WAF Policy",
+      PAAS,
+      C.Security,
+    ),
     descriptorOf(
       CloudProvider.GCP,
       "compute.googleapis.com/Network",
       "VPC Network",
       IAAS,
       C.Networking,
+    ),
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/Subnetwork",
+      "VPC Subnet",
+      IAAS,
+      C.Networking,
+    ),
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/Firewall",
+      "VPC Firewall Rule",
+      IAAS,
+      C.Networking,
+    ),
+    // The security policies a project's blocklist can be enforced in (#10349).
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/SecurityPolicy",
+      "Cloud Armor Security Policy",
+      PAAS,
+      C.Security,
+    ),
+    // A load balancer's pieces that publish no metrics of their own.
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/ForwardingRule",
+      "Forwarding Rule",
+      IAAS,
+      C.Networking,
+    ),
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/BackendService",
+      "Backend Service",
+      IAAS,
+      C.Networking,
+    ),
+    // A URL map whose load balancer's metrics OneUptime does not read yet.
+    descriptorOf(
+      CloudProvider.GCP,
+      "compute.googleapis.com/UrlMap",
+      "URL Map",
+      IAAS,
+      C.Networking,
+    ) /*
+     * A GKE cluster: its Kubernetes metrics are the Kubernetes product's
+     * (no k8s_ rule above), so the cluster is listed only.
+     */,
+    descriptorOf(
+      CloudProvider.GCP,
+      "container.googleapis.com/Cluster",
+      "GKE Cluster",
+      PAAS,
+      C.Containers,
     ),
   ];
 
@@ -1949,7 +2144,7 @@ export function getCloudResourceTypeLabel(
  * naming: no list, filter, topology or rule counts them. Each label is a
  * common noun, so it is a key of the Dashboard's locale files and reads in
  * the reader's language; the catalog's own labels above are the clouds'
- * product names, drawn as written.
+ * product names, drawn as written (getCloudResourceTypeText).
  */
 export interface CloudNamedOnlyResourceType {
   provider: CloudProvider;
@@ -1967,13 +2162,11 @@ function namedOnly(
 
 export const NAMED_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudNamedOnlyResourceType> =
   [
-    // AWS: what an instance, a load balancer or a function runs in and behind.
-    namedOnly(CloudProvider.AWS, "AWS::EC2::Subnet", translationKey("Subnet")),
-    namedOnly(
-      CloudProvider.AWS,
-      "AWS::EC2::SecurityGroup",
-      translationKey("Security Group"),
-    ),
+    /*
+     * AWS: what an instance, a load balancer or a function is attached to
+     * and runs as. Its subnets and security groups are listed
+     * (INVENTORY_ONLY_RESOURCE_TYPES).
+     */
     namedOnly(
       CloudProvider.AWS,
       "AWS::EC2::NetworkInterface",
@@ -1994,11 +2187,7 @@ export const NAMED_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudNamedOnlyResourceType
       "AWS::EC2::VPCEndpoint",
       translationKey("VPC Endpoint"),
     ),
-    namedOnly(
-      CloudProvider.AWS,
-      "AWS::EC2::EIP",
-      translationKey("Elastic IP Address"),
-    ),
+    // An Elastic IP is listed since #10504 (INVENTORY_ONLY_RESOURCE_TYPES): a resource, no longer only named.
     namedOnly(
       CloudProvider.AWS,
       "AWS::EC2::LaunchTemplate",
@@ -2040,17 +2229,11 @@ export const NAMED_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudNamedOnlyResourceType
       "AWS::SecretsManager::Secret",
       translationKey("Secret"),
     ),
-    // Azure: what a virtual machine or an app runs in and behind.
-    namedOnly(
-      CloudProvider.Azure,
-      "Microsoft.Network/virtualNetworks/subnets",
-      translationKey("Subnet"),
-    ),
-    namedOnly(
-      CloudProvider.Azure,
-      "Microsoft.Network/networkSecurityGroups",
-      translationKey("Network Security Group"),
-    ),
+    /*
+     * Azure: what a virtual machine or an app runs behind and as. Its
+     * subnets and network security groups are listed
+     * (INVENTORY_ONLY_RESOURCE_TYPES).
+     */
     namedOnly(
       CloudProvider.Azure,
       "Microsoft.Network/applicationSecurityGroups",
@@ -2081,17 +2264,10 @@ export const NAMED_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudNamedOnlyResourceType
       "Microsoft.Compute/snapshots",
       translationKey("Disk Snapshot"),
     ),
-    // Google Cloud: what an instance runs in, and what guards and runs it.
-    namedOnly(
-      CloudProvider.GCP,
-      "compute.googleapis.com/Subnetwork",
-      translationKey("Subnet"),
-    ),
-    namedOnly(
-      CloudProvider.GCP,
-      "compute.googleapis.com/Firewall",
-      translationKey("Firewall Rule"),
-    ),
+    /*
+     * Google Cloud: what an instance is reached at and runs as. Its subnets
+     * and firewall rules are listed (INVENTORY_ONLY_RESOURCE_TYPES).
+     */
     namedOnly(
       CloudProvider.GCP,
       "compute.googleapis.com/Address",
@@ -2106,6 +2282,22 @@ export const NAMED_ONLY_RESOURCE_TYPES: ReadonlyArray<CloudNamedOnlyResourceType
       CloudProvider.GCP,
       "compute.googleapis.com/InstanceGroup",
       translationKey("Instance Group"),
+    ),
+    // What a load balancer's backend services and addresses send to.
+    namedOnly(
+      CloudProvider.GCP,
+      "compute.googleapis.com/NetworkEndpointGroup",
+      translationKey("Network Endpoint Group"),
+    ),
+    namedOnly(
+      CloudProvider.GCP,
+      "compute.googleapis.com/BackendBucket",
+      translationKey("Backend Bucket"),
+    ),
+    namedOnly(
+      CloudProvider.GCP,
+      "compute.googleapis.com/TargetPool",
+      translationKey("Target Pool"),
     ),
     namedOnly(
       CloudProvider.GCP,
@@ -2338,9 +2530,11 @@ export function getReadableCloudResourceType(
 }
 
 /*
- * What a page calls a resource of this type: the catalog's label, a named
- * only type's (Subnet, Security Group), else the type in words
- * (getReadableCloudResourceType). For a page only: what is stored - a
+ * What a page calls a resource of this type, in English: the catalog's
+ * label, a named only type's (Subnet, Security Group), else the type in
+ * words (getReadableCloudResourceType). A list of resources, which never
+ * holds a named only type, draws it as it comes; where one can be named, a
+ * page draws getCloudResourceTypeText. For a page only: what is stored - a
  * resource's name, a rule, the AI's facts - keeps getCloudResourceTypeLabel,
  * whose fallback is the type as the cloud spells it.
  */
@@ -2366,6 +2560,47 @@ export function getCloudResourceTypeDisplayName(
   }
 
   return getReadableCloudResourceType(type);
+}
+
+// The words the catalog lists its types under: the clouds' product names.
+const LISTED_TYPE_LABELS: ReadonlySet<string> = new Set(
+  CLOUD_RESOURCE_TYPES.map(
+    (descriptor: CloudResourceTypeDescriptor): string => {
+      return descriptor.label;
+    },
+  ),
+);
+
+/*
+ * A resource type's name as a page draws it, by one rule on every page
+ * (#7659). The catalog's labels are the clouds' product names - "Virtual
+ * Machine", "EC2 Instance", "Cloud Run Service" - drawn as written in every
+ * language: as the docs' tables list them, as a resource's name carries
+ * them ("web-01 (Virtual Machine)"), and as the lists, the Type filters and
+ * their chips, the topology and a resource's own page draw them. So is a
+ * type in words ("Transit Gateway (EC2)"). Only a named only type's label
+ * is a common noun, drawn in the reader's language ("Subred") - unless a
+ * listed type is called the same ("Instance Group", "Network Interface",
+ * "KMS Key"): those words are a product's name, and one resource reads the
+ * same whether OneUptime holds it or only a link to it.
+ */
+export function getCloudResourceTypeText(
+  provider: string | null | undefined,
+  type: string | null | undefined,
+  translator: Pick<Translator, "translateText">,
+): string {
+  const name: string = getCloudResourceTypeDisplayName(provider, type);
+
+  if (
+    !provider ||
+    !type ||
+    LISTED_TYPE_LABELS.has(name) ||
+    !NAMED_ONLY_LABELS.has(typeLookupKey(provider, type))
+  ) {
+    return name;
+  }
+
+  return translator.translateText(name) || name;
 }
 
 /*

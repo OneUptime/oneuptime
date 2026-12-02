@@ -110,23 +110,19 @@ const mockRoutes: Array<MockRoute> = [];
 
 type RegisterRouteFunction = (
   method: string,
-) => (
-  uri: string,
-  middleware: RouterFunction,
-  handlerFunction: RouterFunction,
-) => void;
+) => (uri: string, ...functions: Array<RouterFunction>) => void;
 
 const registerRoute: RegisterRouteFunction = (method: string) => {
-  return (
-    uri: string,
-    middleware: RouterFunction,
-    handlerFunction: RouterFunction,
-  ): void => {
+  /*
+   * The user middleware first and the handler last; between them, only a
+   * refusal while a product is switched off on the server (#7479, #9489).
+   */
+  return (uri: string, ...functions: Array<RouterFunction>): void => {
     mockRoutes.push({
       method: method.toUpperCase(),
       uri,
-      middleware,
-      handlerFunction,
+      middleware: functions[0]!,
+      handlerFunction: functions[functions.length - 1]!,
     });
   };
 };
@@ -911,7 +907,7 @@ describe("KubernetesClusterAiAccessAPI", () => {
       ranBothCommands(await callRoute(TEST_ROUTE));
     });
 
-    test("a project admin blocked from editing this cluster's label is refused too", async () => {
+    test("a Project Admin blocked from editing this cluster's label is refused too", async () => {
       clusterFind.mockResolvedValue(
         clusterRow(PROJECT_ID, [label(PROD_LABEL_ID, "prod")]),
       );

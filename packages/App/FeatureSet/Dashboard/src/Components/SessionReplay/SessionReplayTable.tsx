@@ -9,6 +9,8 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { APP_API_URL } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
@@ -24,6 +26,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import SessionReplayTriggerReason from "Common/Types/Rum/SessionReplayTriggerReason";
+import { readStoredAddress } from "Common/Utils/Rum/UserFlow";
 import {
   readDtoBoolean,
   readDtoNumber,
@@ -56,10 +59,20 @@ import {
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  formatInline,
+  formatList,
   translatableTerm,
+  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { joinWithArrowsOn } from "Common/Types/DirectionArrow";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
+import Permission from "Common/Types/Permission";
+import { getSessionReplayPermissionTitle } from "./SessionReplayPermissionTitle";
 import Columns from "Common/UI/Components/Table/Types/Columns";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -81,6 +94,7 @@ import SessionReplaySearchBar from "./SessionReplaySearchBar";
 import SessionReplayEmptyState, {
   describeSessionReplayListError,
   SessionReplayListErrorCopy,
+  SessionReplayListFailure,
 } from "./SessionReplayEmptyState";
 import {
   buildSessionReplayFilterChips,
@@ -131,6 +145,7 @@ import SessionReplayIdentityNudge, {
   hasAnyVisitorId,
   shouldShowIdentityNudge,
 } from "./SessionReplayIdentityNudge";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 export {
   buildSessionReplayListFilters,
   EMPTY_ADVANCED_FILTERS,
@@ -214,6 +229,14 @@ export interface SessionReplaySummary {
    * by hand elsewhere need not name it.
    */
   hasRecordingEnded?: boolean | undefined;
+  /*
+   * The application's own signals (issue #6443): every hit, the hits that
+   * counted as frustration, and the sorted names hit. Undefined from an
+   * older server; 0, 0 and [] for a session recorded before them.
+   */
+  customSignalCount?: number | undefined;
+  customSignalFrustrationCount?: number | undefined;
+  customSignalNames?: Array<string> | undefined;
 }
 
 export interface SessionReplayListFilter {
@@ -459,6 +482,14 @@ export function parseSessionReplaySummary(
      * then keeps meaning "recording", the only thing that server can say.
      */
     hasRecordingEnded: readDtoBoolean(record, "hasRecordingEnded"),
+    customSignalCount: readDtoOptionalNumber(record, "customSignalCount"),
+    customSignalFrustrationCount: readDtoOptionalNumber(
+      record,
+      "customSignalFrustrationCount",
+    ),
+    customSignalNames: Array.isArray(record["customSignalNames"])
+      ? readDtoStringArray(record, "customSignalNames")
+      : undefined,
   };
 }
 
@@ -549,9 +580,57 @@ export interface SessionReplaySignalBadge {
   severity: SessionReplayPlayabilitySeverity;
   /* undefined = not measured on this row: no badge, never "0". */
   getCount: (row: SessionReplaySummary) => number | undefined;
-  getText: (count: number) => string;
+  /*
+   * The badge's words for a count, in the language of the translator handed
+   * in; English, word for word, without one.
+   */
+  getText: (count: number, translator?: Translator) => string;
+  /*
+   * The text when the row knows more than a count - the names of the
+   * application's own signals. getText stays the fallback.
+   */
+  getRowText?:
+    | ((
+        row: SessionReplaySummary,
+        count: number,
+        translator?: Translator,
+      ) => string)
+    | undefined;
+  /* The severity when it depends on the row; severity stays the fallback. */
+  getRowSeverity?:
+    | ((row: SessionReplaySummary) => SessionReplayPlayabilitySeverity)
+    | undefined;
+  /*
+   * The text in two parts, each drawn on one line: a name, which ends in
+   * "..." where the room ends, and how many more ("+2"), always whole.
+   * Their words joined are getRowText's.
+   */
+  getRowParts?:
+    | ((
+        row: SessionReplaySummary,
+        count: number,
+        translator?: Translator,
+      ) => SessionReplayBadgeParts)
+    | undefined;
+  /*
+   * What the badge says on hover when its own text can be cut short: every
+   * name, where the badge shows the first and "+2", or ends one in "...".
+   */
+  getRowHoverText?:
+    | ((row: SessionReplaySummary) => string | undefined)
+    | undefined;
+  /*
+   * Whether getRowText's words are a name someone typed, drawn as they are
+   * and never looked up in the reader's language.
+   */
+  isRowTextUserContent?: ((row: SessionReplaySummary) => boolean) | undefined;
   /* The rail tab the badge links into. */
   rail: string;
+  /*
+   * The link's hover when no names are on it: which rail it opens. English,
+   * a key the link looks up in the reader's language.
+   */
+  railTitle: string;
 }
 
 /*
@@ -562,11 +641,90 @@ export interface SessionReplaySignalBadge {
  */
 export const SESSION_REPLAY_FRUSTRATION_COUNTERS: ReadonlyArray<
   keyof SessionReplaySummary
-> = ["rageClickCount", "deadClickCount", "errorClickCount", "refreshRageCount"];
+> = [
+  "rageClickCount",
+  "deadClickCount",
+  "errorClickCount",
+  "refreshRageCount",
+  "customSignalFrustrationCount",
+];
 
-function plural(count: number, singular: string, pluralWord?: string): string {
-  return count === 1 ? singular : pluralWord ?? `${singular}s`;
+export interface SessionReplayBadgeParts {
+  text: string;
+  suffix: string | undefined;
 }
+
+/*
+ * English, word for word, for a caller that hands in no translator: the
+ * node tests, and anything that reads a badge's words outside the list.
+ */
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE, {
+  drawsOnPage: true,
+});
+
+// A fixed line in the translator's language.
+function translateLine(text: string, translator: Translator): string {
+  return translator.translateText(text) || text;
+}
+
+/*
+ * The badge of the application's own signals: the name when one fired,
+ * the first name and how many more when several did, so a row says
+ * "Payment failed" rather than "2 signals". Amber when any of them counted
+ * as frustration, grey when they were all markers. The name and "+2" are
+ * drawn as two badges, each on one line (getSessionReplayCells).
+ */
+export function getCustomSignalBadgeParts(
+  row: SessionReplaySummary,
+  count: number,
+  translator: Translator = ENGLISH,
+): SessionReplayBadgeParts {
+  const names: Array<string> = getCustomSignalNames(row);
+
+  if (names.length === 0) {
+    return {
+      text: translator.translatePlural(
+        { one: "{{count}} signal", other: "{{count}} signals" },
+        count,
+      ),
+      suffix: undefined,
+    };
+  }
+
+  return {
+    text: names[0]!,
+    suffix: names.length > 1 ? `+${names.length - 1}` : undefined,
+  };
+}
+
+export function getCustomSignalBadgeText(
+  row: SessionReplaySummary,
+  count: number,
+  translator: Translator = ENGLISH,
+): string {
+  const parts: SessionReplayBadgeParts = getCustomSignalBadgeParts(
+    row,
+    count,
+    translator,
+  );
+
+  return parts.suffix ? `${parts.text} ${parts.suffix}` : parts.text;
+}
+
+// The names of the signals a row hit, without blank ones.
+function getCustomSignalNames(row: SessionReplaySummary): Array<string> {
+  return (row.customSignalNames ?? []).filter((name: string): boolean => {
+    return name.trim().length > 0;
+  });
+}
+
+/*
+ * The widest an own signal's name is drawn, where the list has the room:
+ * "Support chat opened" whole. A longer name ends in "...", so one long
+ * name cannot take the room of the columns beside it.
+ */
+export const SESSION_REPLAY_ONE_LINE_BADGE_MAX_WIDTH_CLASS_NAME: string =
+  "max-w-[10rem]";
 
 export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
   {
@@ -575,10 +733,14 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number => {
       return row.errorCount;
     },
-    getText: (count: number): string => {
-      return `${count} ${plural(count, "error")}`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} error", other: "{{count}} errors" },
+        count,
+      );
     },
     rail: "errors",
+    railTitle: translationKey("Open the errors rail of this session"),
   },
   {
     key: "rage",
@@ -586,10 +748,14 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number => {
       return row.rageClickCount;
     },
-    getText: (count: number): string => {
-      return `${count} rage`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} rage", other: "{{count}} rage" },
+        count,
+      );
     },
     rail: "interactions",
+    railTitle: translationKey("Open the interactions rail of this session"),
   },
   {
     key: "dead",
@@ -597,10 +763,14 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number => {
       return row.deadClickCount;
     },
-    getText: (count: number): string => {
-      return `${count} dead`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} dead", other: "{{count}} dead" },
+        count,
+      );
     },
     rail: "interactions",
+    railTitle: translationKey("Open the interactions rail of this session"),
   },
   {
     key: "error-clicks",
@@ -608,10 +778,14 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number => {
       return row.errorClickCount;
     },
-    getText: (count: number): string => {
-      return `${count} error ${plural(count, "click")}`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} error click", other: "{{count}} error clicks" },
+        count,
+      );
     },
     rail: "interactions",
+    railTitle: translationKey("Open the interactions rail of this session"),
   },
   {
     key: "refresh",
@@ -619,10 +793,60 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number => {
       return row.refreshRageCount;
     },
-    getText: (count: number): string => {
-      return `${count} refresh rage`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} refresh rage", other: "{{count}} refresh rage" },
+        count,
+      );
     },
     rail: "interactions",
+    railTitle: translationKey("Open the interactions rail of this session"),
+  },
+  {
+    key: "custom-signals",
+    severity: "neutral",
+    getCount: (row: SessionReplaySummary): number | undefined => {
+      /*
+       * Every hit, frustrating or not. The larger of the two, so a row
+       * whose frustration count arrived without the total still shows.
+       */
+      if (
+        row.customSignalCount === undefined &&
+        row.customSignalFrustrationCount === undefined
+      ) {
+        return undefined;
+      }
+
+      return Math.max(
+        row.customSignalCount ?? 0,
+        row.customSignalFrustrationCount ?? 0,
+      );
+    },
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} signal", other: "{{count}} signals" },
+        count,
+      );
+    },
+    getRowText: getCustomSignalBadgeText,
+    getRowParts: getCustomSignalBadgeParts,
+    isRowTextUserContent: (row: SessionReplaySummary): boolean => {
+      return getCustomSignalNames(row).length > 0;
+    },
+    getRowHoverText: (row: SessionReplaySummary): string | undefined => {
+      const names: Array<string> = getCustomSignalNames(row);
+
+      return names.length > 0 ? names.join(", ") : undefined;
+    },
+    getRowSeverity: (
+      row: SessionReplaySummary,
+    ): SessionReplayPlayabilitySeverity => {
+      return (row.customSignalFrustrationCount ?? 0) > 0
+        ? "warning"
+        : "neutral";
+    },
+    rail: "interactions",
+    railTitle: translationKey("Open the interactions rail of this session"),
   },
   {
     key: "traces",
@@ -630,10 +854,14 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number | undefined => {
       return row.traceCount;
     },
-    getText: (count: number): string => {
-      return `${count} ${plural(count, "trace")}`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        { one: "{{count}} trace", other: "{{count}} traces" },
+        count,
+      );
     },
     rail: "traces",
+    railTitle: translationKey("Open the traces rail of this session"),
   },
   {
     key: "exception-groups",
@@ -641,10 +869,17 @@ export const SESSION_REPLAY_SIGNAL_BADGES: Array<SessionReplaySignalBadge> = [
     getCount: (row: SessionReplaySummary): number | undefined => {
       return row.exceptionGroupCount;
     },
-    getText: (count: number): string => {
-      return `${count} exception ${plural(count, "group")}`;
+    getText: (count: number, translator: Translator = ENGLISH): string => {
+      return translator.translatePlural(
+        {
+          one: "{{count}} exception group",
+          other: "{{count}} exception groups",
+        },
+        count,
+      );
     },
     rail: "errors",
+    railTitle: translationKey("Open the errors rail of this session"),
   },
 ];
 
@@ -659,18 +894,24 @@ const SEVERITY_TO_BADGE: Record<
   neutral: StatusBadgeType.Neutral,
 };
 
-/* "/checkout/payment" from a stored URL; the raw string when it is not one. */
+/*
+ * "/checkout/payment" from a stored URL; the raw string when it is not one,
+ * and a React Native screen stored as "null/<route>" before #8384 its route
+ * (readStoredAddress).
+ */
 export function pathOf(url: string): string {
   if (!url) {
     return "";
   }
 
+  const stored: string = readStoredAddress(url);
+
   try {
-    const parsed: globalThis.URL = new globalThis.URL(url);
+    const parsed: globalThis.URL = new globalThis.URL(stored);
 
     return `${parsed.pathname}${parsed.search}` || "/";
   } catch {
-    return url;
+    return stored;
   }
 }
 
@@ -793,6 +1034,8 @@ interface SessionReplayRowProps {
    * table applies it in place of any other identity filter.
    */
   onFilterByUser: (filter: Partial<SessionReplayAdvancedFilters>) => void;
+  // The reader's: every word the row draws is looked up with it.
+  translator: Translator;
 }
 
 function routeForSession(
@@ -816,7 +1059,7 @@ function routeForSession(
 function getSessionReplayCells(
   props: SessionReplayRowProps,
 ): Array<ReactElement> {
-  const { row } = props;
+  const { row, translator } = props;
   const route: Route | null = routeForSession(
     props.rumApplicationId,
     row.sessionId,
@@ -869,15 +1112,72 @@ function getSessionReplayCells(
           return [];
         }
 
-        const text: string = badge.getText(count);
+        const text: string = badge.getRowText
+          ? badge.getRowText(row, count, translator)
+          : badge.getText(count, translator);
+        const severity: SessionReplayPlayabilitySeverity = badge.getRowSeverity
+          ? badge.getRowSeverity(row)
+          : badge.severity;
         const badgeRoute: Route | null = buildReplayMomentRoute({
           rumApplicationId: props.rumApplicationId,
           sessionId: row.sessionId,
           rail: badge.rail,
         });
-        const element: ReactElement = (
-          <StatusBadge text={text} type={SEVERITY_TO_BADGE[badge.severity]} />
+        const parts: SessionReplayBadgeParts | null = badge.getRowParts
+          ? badge.getRowParts(row, count, translator)
+          : null;
+        const isUserContent: boolean =
+          badge.isRowTextUserContent?.(row) ?? false;
+        /*
+         * A name on one line, and how many more beside it - or under it,
+         * where the column has no room for both: "Payment failed" stays
+         * whole in the Signals column at 1280px, where "Payment failed +1"
+         * in one badge ran onto a second line, "+1" alone on it. The name's
+         * box asks the table for no room of its own - a grid of one
+         * minmax(0, 1fr) column is 0px wide at its narrowest - so a long
+         * name ends in "..." in the column the list fits a laptop with,
+         * rather than push Recording under the sticky Watch column; with
+         * room to spare it is drawn whole, up to its widest.
+         */
+        const element: ReactElement = parts ? (
+          <>
+            <span
+              className={`grid min-w-0 grid-cols-1 justify-items-start ${SESSION_REPLAY_ONE_LINE_BADGE_MAX_WIDTH_CLASS_NAME}`}
+            >
+              <StatusBadge
+                text={parts.text}
+                isOneLine={true}
+                type={SEVERITY_TO_BADGE[severity]}
+                isUserContent={isUserContent}
+              />
+            </span>
+            {parts.suffix ? (
+              <>
+                {/* A space for the words read aloud; the gap draws it. */}{" "}
+                <span
+                  className="inline-flex"
+                  data-testid="session-row-more-own-signals"
+                >
+                  <StatusBadge
+                    text={parts.suffix}
+                    type={SEVERITY_TO_BADGE[severity]}
+                  />
+                </span>
+              </>
+            ) : (
+              <></>
+            )}
+          </>
+        ) : (
+          <StatusBadge
+            text={text}
+            type={SEVERITY_TO_BADGE[severity]}
+            isUserContent={isUserContent}
+          />
         );
+        const boxClassName: string = parts
+          ? "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          : "inline-flex";
 
         return [
           {
@@ -886,13 +1186,13 @@ function getSessionReplayCells(
               <Link
                 key={badge.key}
                 to={badgeRoute}
-                className="inline-flex"
-                title={`Open the ${badge.rail} rail of this session`}
+                className={boxClassName}
+                title={badge.getRowHoverText?.(row) ?? badge.railTitle}
               >
                 {element}
               </Link>
             ) : (
-              <span key={badge.key} className="inline-flex">
+              <span key={badge.key} className={boxClassName}>
                 {element}
               </span>
             ),
@@ -903,7 +1203,8 @@ function getSessionReplayCells(
 
   if (row.triggerReason === SessionReplayTriggerReason.Performance) {
     signalEntries.push({
-      text: "Slow",
+      // For the "+N" fold's list; the badge looks "Slow" up itself.
+      text: translateLine("Slow", translator),
       element: (
         <span key="slow" className="inline-flex">
           <StatusBadge text="Slow" type={StatusBadgeType.Warning} />
@@ -934,14 +1235,16 @@ function getSessionReplayCells(
       <span
         key="more"
         className="inline-flex"
-        title={foldedSignals.join(", ")}
+        title={formatList(foldedSignals, translator)}
         data-testid="session-row-more-signals"
       >
         <StatusBadge
           text={`+${foldedSignals.length}`}
           type={StatusBadgeType.Neutral}
         />
-        <span className="sr-only">: {foldedSignals.join(", ")}</span>
+        <span className="sr-only">
+          : {formatList(foldedSignals, translator)}
+        </span>
       </span>,
     );
   }
@@ -953,20 +1256,30 @@ function getSessionReplayCells(
   const activityParts: Array<string> = [];
 
   if (row.pageCount > 0) {
-    activityParts.push(`${row.pageCount} ${plural(row.pageCount, "page")}`);
+    activityParts.push(
+      translator.translatePlural(
+        { one: "{{count}} page", other: "{{count}} pages" },
+        row.pageCount,
+      ),
+    );
   }
 
   if (row.clickCount !== undefined && row.clickCount > 0) {
-    activityParts.push(`${row.clickCount} ${plural(row.clickCount, "click")}`);
+    activityParts.push(
+      translator.translatePlural(
+        { one: "{{count}} click", other: "{{count}} clicks" },
+        row.clickCount,
+      ),
+    );
   }
 
   // "3 pages · 9 clicks", or why there is nothing to count yet.
   const activityText: string =
     activityParts.length > 0
-      ? activityParts.join(" · ")
+      ? formatInline(activityParts, translator)
       : row.isFinalized
-        ? "no pages counted"
-        : "counting";
+        ? translateLine("no pages counted", translator)
+        : translateLine("counting", translator);
 
   /*
    * Who this session belongs to, ranked the one way every cell ranks it
@@ -975,12 +1288,15 @@ function getSessionReplayCells(
    * row can select this person's other sessions - which is the question a
    * support engineer opens this list to answer.
    */
-  const user: SessionUserDescription = describeSessionUser({
-    identifiedUserLabel: row.identifiedUserLabel,
-    isIdentityVisible: row.isIdentityVisible !== false,
-    identifiedUserKey: row.identifiedUserKey,
-    visitorId: row.visitorId,
-  });
+  const user: SessionUserDescription = describeSessionUser(
+    {
+      identifiedUserLabel: row.identifiedUserLabel,
+      isIdentityVisible: row.isIdentityVisible !== false,
+      identifiedUserKey: row.identifiedUserKey,
+      visitorId: row.visitorId,
+    },
+    translator,
+  );
 
   const userNameClassName: string =
     user.kind === "identified"
@@ -1016,15 +1332,18 @@ function getSessionReplayCells(
       {userName}
     </button>
   ) : (
-    <Tooltip text={user.title}>
+    <Tooltip text={user.title} isTextTranslated={true}>
       <span
         className="block min-w-0 max-w-full truncate"
         tabIndex={0}
-        aria-label={
-          user.kind === "hidden"
-            ? "User hidden: your role cannot read end-user identity"
-            : `${user.text}: ${user.title}`
-        }
+        /*
+         * The cell's words, then its hover: for a hidden user the request
+         * that names the grant (#7320), as the tooltip says it.
+         */
+        aria-label={translator.translateTemplate("{{label}}: {{description}}", {
+          label: user.text,
+          description: user.title,
+        })}
       >
         {userName}
       </span>
@@ -1062,15 +1381,20 @@ function getSessionReplayCells(
     entryPath,
     routePaths,
   );
-  // The whole journey, entry page first, for the trail's title.
-  const journeyTitle: string = (
-    routePaths[0] === entryPath ? routePaths : [entryPath, ...routePaths]
-  )
-    .filter((path: string): boolean => {
+  /*
+   * The whole journey, entry page first, for the trail's title: each page
+   * set apart, the arrows pointing the way the page reads.
+   */
+  const journeyTitle: string = joinWithArrowsOn(
+    (routePaths[0] === entryPath
+      ? routePaths
+      : [entryPath, ...routePaths]
+    ).filter((path: string): boolean => {
       return path.length > 0;
-    })
-    .join(" → ");
-  const sessionIdText: string = row.sessionId.slice(0, 8) || "—";
+    }),
+    translator.language,
+  );
+  const sessionIdText: string = row.sessionId.slice(0, 8) || EMPTY_VALUE_MARK;
 
   return [
     <div key="0" className="grid grid-cols-1">
@@ -1085,7 +1409,7 @@ function getSessionReplayCells(
               <span
                 className="h-2 w-2 flex-none animate-pulse rounded-full bg-red-500"
                 role="img"
-                aria-label="Recording now"
+                aria-label={translateLine("Recording now", translator)}
                 data-testid="session-row-live"
               />
             )}
@@ -1095,11 +1419,11 @@ function getSessionReplayCells(
               className="truncate text-sm font-semibold text-gray-900 group-hover:text-indigo-700"
               title={row.entryUrl || undefined}
             >
-              {entryPath || "Unknown page"}
+              {entryPath || translateLine("Unknown page", translator)}
             </Link>
           ) : (
             <span className="truncate text-sm font-semibold text-gray-900">
-              {entryPath || "Unknown page"}
+              {entryPath || translateLine("Unknown page", translator)}
             </span>
           )}
         </div>
@@ -1119,16 +1443,17 @@ function getSessionReplayCells(
                 return (
                   <Fragment key={`${path}-${index}`}>
                     <span aria-hidden="true" className="text-gray-400">
-                      {index > 0 ? " → " : "→ "}
+                      {index > 0 ? " " : ""}
+                      <DirectionArrow />{" "}
                     </span>
-                    <span className="font-medium text-gray-600">{path}</span>
+                    <bdi className="font-medium text-gray-600">{path}</bdi>
                   </Fragment>
                 );
               })}
             </span>
             {trail.hiddenCount > 0 && (
               <span
-                className="ml-1 flex-none text-gray-400"
+                className="ml-1 flex-none text-gray-500"
                 data-testid="session-row-routes-more"
               >
                 +{trail.hiddenCount}
@@ -1164,14 +1489,14 @@ function getSessionReplayCells(
           >
             {hasStart && (
               <span aria-hidden="true" className="text-gray-400">
-                ·
+                <InlineSeparator markOnly />
               </span>
             )}
             <span
-              className="font-mono text-[11px] text-gray-500"
+              className="font-mono text-xs text-gray-500"
               title={row.sessionId}
             >
-              {sessionIdText}
+              {getValueOrQuietDash(sessionIdText, { isSmall: true })}
             </span>
           </span>
         </div>
@@ -1193,8 +1518,8 @@ function getSessionReplayCells(
             />
             <span className="truncate">
               {deviceParts.length > 0
-                ? deviceParts.join(" · ")
-                : "Unknown device"}
+                ? formatInline(deviceParts, translator)
+                : translateLine("Unknown device", translator)}
             </span>
           </div>
         </div>
@@ -1202,7 +1527,7 @@ function getSessionReplayCells(
     </div>,
     <div key="2" className="grid grid-cols-1">
       <div className="font-mono text-sm font-medium tabular-nums text-gray-900">
-        {formatSessionDuration(row.durationMs)}
+        {getValueOrQuietDash(formatSessionDuration(row.durationMs, translator))}
       </div>
       <div
         className={`mt-0.5 text-xs text-gray-500 ${SESSION_REPLAY_CELL_LINE_CLASS_NAME}`}
@@ -1220,7 +1545,13 @@ function getSessionReplayCells(
           {activePercent !== null && (
             <div
               className="h-1 w-12 flex-none overflow-hidden rounded-full bg-gray-100"
-              title={`active ${activePercent}% · idle ${100 - activePercent}%`}
+              title={translator.translateTemplate(
+                "active {{active}}% · idle {{idle}}%",
+                {
+                  active: translator.formatNumber(activePercent),
+                  idle: translator.formatNumber(100 - activePercent),
+                },
+              )}
               data-testid="session-row-activity-bar"
             >
               <div
@@ -1241,17 +1572,29 @@ function getSessionReplayCells(
       )}
     </div>,
     <div key="3">
+      {/*
+       * The badges sit side by side while the column has room, and under
+       * one another where it has none - three to the column at a laptop's
+       * 1280px. Under one another they are 4px apart, as a table row's
+       * labels are (Labels' TABLE_LABELS_CLASS_NAME): three Pills 6px apart
+       * made the row 105px, past the three short lines and a badge a row
+       * of this list is held to.
+       */}
       {badges.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">{badges}</div>
+        <div className="flex flex-wrap gap-x-1.5 gap-y-1">{badges}</div>
       ) : row.isFinalized ? (
-        <span className="text-sm text-gray-500">Clean</span>
+        <span className="text-sm text-gray-500">
+          {translateLine("Clean", translator)}
+        </span>
       ) : (
         /*
          * "Clean" is a claim, and it is only true once the finalizer has
          * counted every chunk. Before that the header carries chunk 0's
          * signals only.
          */
-        <span className="text-sm text-gray-400">Not counted yet</span>
+        <span className="text-sm text-gray-500">
+          {translateLine("Not counted yet", translator)}
+        </span>
       )}
     </div>,
     <div key="4" className="grid grid-cols-1">
@@ -1260,7 +1603,13 @@ function getSessionReplayCells(
           <span
             className="inline-flex"
             tabIndex={0}
-            aria-label={`${playability.text}: ${playability.tooltip}`}
+            aria-label={translator.translateTemplate(
+              "{{label}}: {{description}}",
+              {
+                label: translateLine(playability.text, translator),
+                description: translateLine(playability.tooltip, translator),
+              },
+            )}
             data-testid="session-row-playability"
             data-kind={playability.kind}
           >
@@ -1290,7 +1639,10 @@ function getSessionReplayCells(
       })}
       <div
         className={`mt-0.5 text-xs text-gray-500 ${SESSION_REPLAY_CELL_LINE_CLASS_NAME}`}
-        title={`Why this session was uploaded: ${triggerLabel}`}
+        title={translator.translateTemplate(
+          "Why this session was uploaded: {{trigger}}",
+          { trigger: triggerLabel },
+        )}
         data-testid="session-row-trigger"
       >
         {triggerLabel}
@@ -1299,8 +1651,13 @@ function getSessionReplayCells(
         <div
           className={`mt-0.5 text-xs text-amber-700 ${SESSION_REPLAY_CELL_LINE_CLASS_NAME}`}
         >
-          {row.fidelityNotices.length} fidelity{" "}
-          {plural(row.fidelityNotices.length, "notice")}
+          {translator.translatePlural(
+            {
+              one: "{{count}} fidelity notice",
+              other: "{{count}} fidelity notices",
+            },
+            row.fidelityNotices.length,
+          )}
         </div>
       )}
     </div>,
@@ -1316,18 +1673,33 @@ function getSessionReplayCells(
           <Link
             to={route}
             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 transition-colors hover:bg-indigo-600 hover:text-white hover:ring-indigo-600"
-            title={`Watch session ${row.sessionId.slice(0, 8)}`}
+            title={translator.translateTemplate("Watch session {{id}}", {
+              id: row.sessionId.slice(0, 8),
+            })}
+            isTitleTranslated={true}
           >
             <Icon icon={IconProp.Play} className="h-3.5 w-3.5" />
-            <span data-testid="session-row-watch">Watch</span>
+            <span data-testid="session-row-watch">
+              {translateLine("Watch", translator)}
+            </span>
           </Link>
         ) : (
           <Link
             to={route}
             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-gray-500 shadow-sm ring-1 ring-inset ring-gray-300 transition-colors hover:bg-gray-50 hover:text-gray-800"
-            title={`${playability.text}: open the session's signals without footage`}
+            title={translator.translateTemplate(
+              "{{status}}: open the session's signals without footage",
+              {
+                status: composedValue((sentence: Translator): string => {
+                  return translateLine(playability.text, sentence);
+                }),
+              },
+            )}
+            isTitleTranslated={true}
           >
-            <span data-testid="session-row-signals-only">Signals only</span>
+            <span data-testid="session-row-signals-only">
+              {translateLine("Signals only", translator)}
+            </span>
           </Link>
         ))}
     </div>,
@@ -1369,7 +1741,7 @@ export function getSessionReplayFirstErrorRoute(
 function getSessionReplayRowProps(
   props: SessionReplayRowProps,
 ): React.HTMLAttributes<HTMLElement> {
-  const { row } = props;
+  const { row, translator } = props;
   const route: Route | null = routeForSession(
     props.rumApplicationId,
     row.sessionId,
@@ -1423,7 +1795,15 @@ function getSessionReplayRowProps(
       : "",
     tabIndex: route ? 0 : undefined,
     "aria-label": route
-      ? `Open session ${row.sessionId.slice(0, 8)} from ${pathOf(row.entryUrl) || "an unknown page"}`
+      ? pathOf(row.entryUrl)
+        ? translator.translateTemplate("Open session {{id}} from {{page}}", {
+            id: row.sessionId.slice(0, 8),
+            page: pathOf(row.entryUrl),
+          })
+        : translator.translateTemplate(
+            "Open session {{id}} from an unknown page",
+            { id: row.sessionId.slice(0, 8) },
+          )
       : undefined,
     onClick: openRow,
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>): void => {
@@ -1622,7 +2002,12 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
   const [rows, setRows] = useState<Array<SessionReplaySummary>>([]);
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [error, setError] = useState<SessionReplayListErrorCopy | null>(null);
+  /*
+   * What failed, as the server said it; worded where it is drawn
+   * (describeSessionReplayListError), so the words follow the reader's
+   * language.
+   */
+  const [error, setError] = useState<SessionReplayListFailure | null>(null);
   const [signal, setSignal] = useState<string>(initialState.signal);
   /*
    * Applied filters drive the fetch. The search box and the modal both
@@ -1868,12 +2253,11 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
         setHasMore(result.nextCursor !== null);
       } catch (err) {
         if (generation === loadGenerationRef.current && !isSilent) {
-          setError(
-            describeSessionReplayListError(
-              API.getFriendlyMessage(err),
+          setError({
+            message: API.getFriendlyMessage(err),
+            statusCode:
               err instanceof HTTPErrorResponse ? err.statusCode : undefined,
-            ),
-          );
+          });
         }
       } finally {
         if (inFlightGenerationRef.current === generation) {
@@ -2182,9 +2566,13 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
               triggerReason: SessionReplayTriggerReason.Performance,
             }
           : advancedFilters,
-        { hideIdentity: isIdentityFilterIgnored, hideSearch: true },
+        {
+          hideIdentity: isIdentityFilterIgnored,
+          hideSearch: true,
+          translator: translator,
+        },
       );
-    }, [advancedFilters, isIdentityFilterIgnored, signal]);
+    }, [advancedFilters, isIdentityFilterIgnored, signal, translator]);
 
   const removeChip: (field: keyof SessionReplayAdvancedFilters) => void =
     useCallback(
@@ -2260,6 +2648,7 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
             nowUnixMs,
             onOpen: openSession,
             onFilterByUser: filterByUser,
+            translator: translator,
           }),
           firstErrorRoute: getSessionReplayFirstErrorRoute({
             row,
@@ -2282,6 +2671,7 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
       openSession,
       filterByUser,
       timeRange,
+      translator.language,
     ]);
 
   const rowActions: Array<ActionButtonSchema<SessionReplayTableRow>> =
@@ -2291,6 +2681,13 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
 
   const showIdentityNudge: boolean =
     !error && shouldShowIdentityNudge(rows, isLoading, advancedFilters);
+  const errorCopy: SessionReplayListErrorCopy | null = error
+    ? describeSessionReplayListError(
+        error.message,
+        error.statusCode,
+        translator,
+      )
+    : null;
   const appliedBoxChips: Array<SessionReplayFilterChip> = chips.filter(
     (chip: SessionReplayFilterChip): boolean => {
       return SESSION_REPLAY_APPLIED_BOX_FIELDS.includes(chip.field);
@@ -2444,7 +2841,16 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
                 type={AlertType.WARNING}
                 dataTestId="identity-filter-ignored"
                 strongTitle="User filter ignored"
-                title={`Your role cannot read end-user identity, so the server dropped the user filter "${advancedFilters.identifiedUserRef.trim()}" and this list is NOT narrowed to that user. Ask a project admin for the session replay identity permission, or filter by URL, tag or device instead.`}
+                title={translator.translateTemplate(
+                  'Your role cannot read end-user identity, so the server dropped the user filter "{{user}}" and this list is NOT narrowed to that user. Ask a Project Admin for the "{{permission}}" permission, or filter by URL, tag or device instead.',
+                  {
+                    user: advancedFilters.identifiedUserRef.trim(),
+                    // End-user identity is read with the watch permission.
+                    permission: getSessionReplayPermissionTitle(
+                      Permission.ReadRumSessionReplayPayload,
+                    ),
+                  },
+                )}
               />
             )}
 
@@ -2505,22 +2911,23 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
             />
           )}
 
-          {error ? (
+          {errorCopy ? (
             <div
               role="alert"
               data-testid="list-error"
-              data-kind={error.kind}
+              data-kind={errorCopy.kind}
               className="rounded-xl border border-red-200 bg-red-50 p-4"
             >
               <p className="text-sm font-semibold text-red-800">
-                {error.title}
+                {errorCopy.title}
               </p>
-              <p className="mt-1 text-sm text-red-700">{error.detail}</p>
+              <p className="mt-1 text-sm text-red-700">{errorCopy.detail}</p>
               {/*
-               * Button's own left margin (md:ml-3, a dialog footer's) put
-               * Retry 12px right of the words above it.
+               * Retry starts level with the words above it: Button's own
+               * left margin (md:ml-3, a dialog footer's) used to put it
+               * 12px right of them.
                */}
-              <div className="mt-3 flex flex-wrap gap-2 [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+              <div className="mt-3 flex flex-wrap gap-2">
                 <Button
                   title="Retry"
                   icon={IconProp.Refresh}
@@ -2528,7 +2935,7 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
                   dataTestId="list-error-retry"
                   onClick={reload}
                 />
-                {error.kind === "narrow-range" && (
+                {errorCopy.kind === "narrow-range" && (
                   <Button
                     title="Clear the search text"
                     buttonStyle={ButtonStyleType.SECONDARY_LINK}
@@ -2564,6 +2971,7 @@ const SessionReplayTable: FunctionComponent<SessionReplayTableProps> = (
                     nowUnixMs,
                     onOpen: openSession,
                     onFilterByUser: filterByUser,
+                    translator: translator,
                   });
                 }}
                 isLoading={isLoading}

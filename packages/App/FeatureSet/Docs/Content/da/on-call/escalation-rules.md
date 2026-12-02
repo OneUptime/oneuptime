@@ -2,6 +2,9 @@
 
 En vagtpolitik tilkalder folk i niveauer. Hver eskaleringsregel er ét niveau: hvem der tilkaldes, og hvor længe der ventes på, at nogen kvitterer, før næste niveau tilkaldes. En politiks regler står i rækkefølge på dens side **Eskaleringsregler**.
 
+> [!TIP]
+> Ny her? Følg guiden først: [Bliv tilkaldt via opkald, SMS eller push](/docs/guides/paging).
+
 ```mermaid title="En vagtpolitik tilkalder niveau for niveau, indtil nogen kvitterer"
 flowchart TB
     trigger["Hændelse eller advarsel"] --> level1["Level 1 tilkalder"]
@@ -29,10 +32,10 @@ flowchart TB
 Når du opretter en vagtpolitik på siden **Vagtpolitikker**, beder formularen om dens **Navn** og **Hvem tilkaldes først?**. Spørgsmålet bruger samme vælger som **Underret**: vagtplaner, teams og personer, så mange du har brug for. Dem, du vælger, bliver politikkens første eskaleringsregel, **Level 1**, som venter **30 minutter** på en kvittering, før næste niveau tilkaldes.
 
 :::steps
-1. Gå til **Vagtordning** > **Vagtpolitikker**, og klik på **Opret Vagtpolitik**.
+1. Gå til **Vagt** > **Vagtpolitikker**, og klik på **Opret vagtpolitik**.
 2. Indtast et **Navn**.
 3. Klik under **Hvem tilkaldes først?** på **Tilføj modtager**, og vælg de vagtplaner, teams og personer, der skal tilkaldes først.
-4. Klik på **Opret Vagtpolitik**. Den nye politik åbner derefter på sin side **Eskaleringsregler**, hvor du kan tilføje flere niveauer.
+4. Klik på **Opret vagtpolitik**. Den nye politik åbner derefter på sin side **Eskaleringsregler**, hvor du kan tilføje flere niveauer.
 :::
 
 **Hvem tilkaldes først?** er valgfrit. Lader du det stå tomt, starter politikken uden eskaleringsregler: den tilkalder ingen, før du tilføjer en, og dens oversigt siger det. Beskrivelsen og etiketterne ligger under **Flere felter**. Spørgsmålet stilles kun til dem, der må tilføje eskaleringsregler.
@@ -42,7 +45,7 @@ Når du opretter en vagtpolitik på siden **Vagtpolitikker**, beder formularen o
 :::steps
 ### Åbn politikkens eskaleringsregler
 
-Åbn vagtpolitikken, vælg **Eskaleringsregler** i dens sidemenu, og klik på **Tilføj eskaleringsregel**. Dialogen er én kort side.
+Åbn vagtpolitikken, vælg **Eskaleringsregler** i dens sidemenu, og klik på **Tilføj eskaleringsregel**. Dialogen er én kort side. Den siger, hvilket niveau i politikken reglen tilføjer.
 
 ### Vælg, hvem der skal underrettes
 
@@ -58,6 +61,10 @@ Klik under **Underret** på **Tilføj modtager**, søg, og vælg så mange vagtp
 ### Angiv, hvor længe der ventes
 
 **Eskalér efter (i minutter)** er, hvor længe der ventes på en kvittering, før næste niveau tilkaldes. Den starter på **30 minutter**; ret den til det, der passer til niveauet.
+
+![Dialogen »Tilføj eskaleringsregel« på en politik med ét niveau, med »Tilkaldes efter (i minutter)« fremhævet](screen:escalation-rule-paged-after)
+
+En regel, der tilføjes efter den første, spørger i stedet **Tilkaldes efter (i minutter)**: hvor længe niveauet før den venter på en kvittering, før dette niveau tilkaldes. Den starter på det niveaus ventetid og gemmes som den; det nye niveau venter selv 30 minutter, indtil du tilføjer et efter det. Den, der må tilføje regler, men ikke ændre dem, får **Eskalér efter (i minutter)**, og dialogen siger, hvornår det nye niveau tilkaldes.
 
 ### Giv reglen et navn, hvis du vil
 
@@ -89,7 +96,7 @@ Oversigten øverst på siden **Eskaleringsregler** viser hele stigen: hvornår h
 
 ### Sådan nås hver person
 
-Hver person, et niveau tilkalder, nås sådan, som personens egne vagtregler siger: **Brugerindstillinger** > **Vagtregler**, med en fane for hændelser, hændelsesepisoder, advarsler og advarselsepisoder og et kort pr. alvorlighed, der viser, hvilken notifikationsmetode der prøves og efter hvor lang tid. En projektadministrator kan se og ændre et medlems regler under **Brugere** > medlemmet > **Vagtregler**. Se [Personlige vagtregler](/docs/notifications/on-call-rules).
+Hver person, et niveau tilkalder, nås sådan, som personens egne vagtregler siger: **Brugerindstillinger** > **Sådan når man mig**, med en fane for hændelser, hændelsesepisoder, advarsler og advarselsepisoder og et kort pr. alvorlighed, der viser, hvilken notifikationsmetode der prøves og efter hvor lang tid. En Projektadministrator kan se og ændre et medlems regler under **Brugere** > medlemmet > **Sådan når man mig**. Se [Sådan når man mig](/docs/notifications/on-call-rules).
 
 ```mermaid title="Hvem et niveau tilkalder, og hvordan hver person nås"
 flowchart TB
@@ -162,16 +169,18 @@ Et tilkald, der ikke sendes, siger hvorfor i personens **Vagtlogs** (Brugerindst
 - projektets saldo kunne ikke betale for det, og hvem der kan tilføje saldo;
 - kanalen er slået fra i projektet, og hvem der kan slå den til.
 
-Projektets ejere får én e-mail om det, indtil saldoen er fyldt op, eller kanalen er slået til igen.
+Projektejerne får én e-mail om det, indtil saldoen er fyldt op, eller kanalen er slået til igen.
 
-På OneUptime Cloud betales hver SMS, hvert opkald, hver WhatsApp- og Telegram-besked af projektets saldo på **Projektindstillinger > Notifikationer > Notifikationsindstillinger**: den præcise pris trækkes fra saldoen, når udbyderen tager imod beskeden, uanset hvor mange beskeder der går ud på én gang.
+Et tilkald, der ikke kunne nå OneUptimes notifikationstjeneste, siger `Could not reach the Notification service to send this (ECONNREFUSED).`, med netværksfejlens kode i parentesen. Et tilkald, hvis afsendelse aldrig blev færdig, for eksempel fordi en server genstartede under afsendelsen, siger `Sending did not finish within 15 minutes, so this notification may not have been sent.` Bliver afsendelsen alligevel færdig, erstatter resultatet den besked.
+
+På OneUptime Cloud betales hver SMS, hvert opkald, hver WhatsApp- og Telegram-besked af projektets saldo på **Projektindstillinger > Notifikationer > Notifikationskanaler**: den præcise pris trækkes fra saldoen, når udbyderen tager imod beskeden, uanset hvor mange beskeder der går ud på én gang.
 
 - Er **Automatisk genopfyldning** slået til dér, lægger den besked, der finder saldoen under tærsklen, først det beløb til, som automatisk genopfyldning er sat til, og trækker det på projektets kort; beskeder, der finder saldoen lav i samme øjeblik, trækker på kortet én gang.
-- Mislykkes trækket (der er ingen betalingsmetode, eller kortet blev afvist), prøver automatisk genopfyldning kortet igen en time senere, og **Notifikationsindstillinger** siger det øverst indtil da. At tilføje saldo manuelt eller gemme automatisk genopfyldning igen prøver med det samme.
+- Mislykkes trækket (der er ingen betalingsmetode, eller kortet blev afvist), prøver automatisk genopfyldning kortet igen en time senere, og **Notifikationskanaler** siger det øverst indtil da. At tilføje saldo manuelt eller gemme automatisk genopfyldning igen prøver med det samme.
 - Tilkald bliver ved med at gå ud på den resterende saldo, mens automatisk genopfyldning ikke kan trække på kortet.
 
 > [!IMPORTANT]
-> SMS, telefonopkald, WhatsApp og Telegram er slået fra i et nyt projekt: på OneUptime Cloud betales hver besked af projektets saldo, og en selvhostet installation skal først have en Twilio-konto, en SMS- og opkaldsgateway eller en Telegram-bot sat op. Så længe en kanal er slået fra, kan ingen i projektet tilføje en metode på den. Kun en projektejer, en **Faktureringsadministrator** eller en person med tilladelsen **Manage Billing** kan slå en til, i kortet **Notifikationskanaler** på **Projektindstillinger > Notifikationer > Notifikationsindstillinger** — en projektadministrator kan ikke. Alle andre får præcis at vide, hvem der kan, overalt hvor en kanal er slået fra: over deres egen liste over metoder på den, på deres opsætningstjekliste og i den besked, de får, når noget har brug for den.
+> SMS, telefonopkald, WhatsApp og Telegram er slået fra i et nyt projekt: på OneUptime Cloud betales hver besked af projektets saldo, og en selvhostet installation skal først have en Twilio-konto, en SMS- og opkaldsgateway eller en Telegram-bot sat op. Så længe en kanal er slået fra, kan ingen i projektet tilføje en metode på den. Kun en Projektejer, en **Faktureringsadministrator** eller en person med tilladelsen **Manage Billing** kan slå en til, i kortet **Notifikationskanaler** på **Projektindstillinger > Notifikationer > Notifikationskanaler** — en Projektadministrator kan ikke. Alle andre får præcis at vide, hvem der kan, overalt hvor en kanal er slået fra: over deres egen liste over metoder på den, på deres opsætningstjekliste og i den besked, de får, når noget har brug for den.
 
 ## Eskalér til den næste person i rotationen
 
@@ -185,7 +194,7 @@ Et niveau kan tilkalde den næste person i en vagtplans rotation: personen efter
 
 :::steps
 1. Sørg for, at politikkens første niveau, **Level 1**, underretter vagtplanen.
-2. Klik på **Tilføj eskaleringsregel**, derefter på **Tilføj modtager**, og vælg den samme vagtplan under **Næste i rotationen**. Angiv **Eskalér efter (i minutter)**, og klik på **Opret regel**.
+2. Klik på **Tilføj eskaleringsregel**, derefter på **Tilføj modtager**, og vælg den samme vagtplan under **Næste i rotationen**. Angiv **Tilkaldes efter (i minutter)**, og klik på **Opret regel**.
 3. Tilføj ét niveau mere for det team eller den chef, der skal have besked bagefter.
 :::
 
@@ -238,7 +247,7 @@ Hvad der sker bagefter, afhænger af, hvem der ellers bliver tilkaldt:
 
 At eskalere et tilkald kvitterer ikke for det: hændelsen eller advarslen venter stadig på, at nogen kvitterer, og den, der eskalerede det, kan stadig selv kvittere. Denne kørsel tilkalder ikke vedkommende om det igen: et senere niveau eller en gentagelse, der nævner vedkommende, springer vedkommende over. Når alle, den tilkaldte, har eskaleret det, og der ikke er nogen tilbage at tilkalde, stopper tilkaldet, og hændelsens feed siger det.
 
-Et tilkald, som et workflow sender direkte til personer, har ingen niveauer: eskalerer du det, bliver du ikke tilkaldt mere, og når alle, det tilkaldte, har eskaleret det, stopper tilkaldet.
+Et tilkald, som en arbejdsgang sender direkte til personer, har ingen niveauer: eskalerer du det, bliver du ikke tilkaldt mere, og når alle, det tilkaldte, har eskaleret det, stopper tilkaldet.
 
 Hver gang et tilkald eskaleres, bliver det registreret. Kørslens **Tidslinje for udførelsen** markerer personens linje **Eskaleret**, hændelsens feed siger "Alex Kim escalated the page from on-call policy Payments at Level 1 of 3.", kørslens besked i Slack og Microsoft Teams siger, at vedkommende eskalerede det, og vedkommendes **Vagtlogs** viser tilkaldet som **Eskaleret**. Et niveau, der blev sprunget over for et senere, er markeret **Sprunget over** i **Tidslinje for udførelsen**, og feedet siger "On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it."
 
@@ -258,6 +267,7 @@ Eskaleringsregler er ressourcen `/api/on-call-duty-policy-escalation-rule`; de p
 - `escalateAfterInMinutes` har ingen standardværdi uden for dashboardet. En regel, der oprettes uden den, venter ikke: næste niveau tilkaldes, så snart dette har kørt. Angiv den eksplicit — 30 er det, dashboardet foreslår.
 - En regel, der oprettes med `onCallSchedules`, `teams` eller `users` (lister med id'er) i sine `miscDataProps`, får de modtagere; det er sådan, dashboardets vælger **Underret** sender dem. En regel, der oprettes uden dem, tilkalder ingen, før du tilføjer modtagere via ressourcerne ovenfor.
 - En regel, der oprettes med `nextInRotationSchedules` (en liste med vagtplan-id'er) i sine `miscDataProps`, tilkalder den næste person i rotationen for hver af de vagtplaner. På ressourcen `-schedule` gør en række med `pageNextInRotation` sat til `true` det samme; værdien sættes, når rækken oprettes.
+- En regel tilkalder hver person, hvert team og hver vagtplan én gang, og en vagtplan én gang for hver måde, den tilkalder den på. At tilføje en modtager, som reglen allerede tilkalder, via ressourcerne ovenfor eller Terraform, afvises med en fejl, der nævner modtageren og reglen, og intet ændres. Et id, der står to gange i en liste i `miscDataProps`, tilføjes én gang.
 - Regler, der er opkaldt efter deres niveau, omdøbes, når du flytter eller sletter regler i dashboardet. At ændre `order` via API'et eller Terraform ændrer kun rækkefølgen.
 - At oprette en vagtpolitik på `/api/on-call-duty-policy` med `onCallSchedules`, `teams` eller `users` (lister med id'er) i dens `miscDataProps` giver den dens første eskaleringsregel, ligesom dashboardet gør: **Level 1**, som tilkalder dem, med en `escalateAfterInMinutes` på 30. Hvert id skal høre til projektet, og kalderen skal have lov til at oprette eskaleringsregler, ellers oprettes politikken ikke. En politik, der oprettes uden dem, har ingen regler, som før; Terraforms ressource for politikker sender dem ikke.
 

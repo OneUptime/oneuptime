@@ -423,7 +423,7 @@ export default class MarketplacePurchaseClaim {
         return "This project was bought from a OneUptime reseller, which bills it.";
       case MarketplacePurchaseProjectRefusal.NotBillingManager:
       default:
-        return "Only the project's owners, or people who manage its billing, can change how it is billed.";
+        return "Only the Project Owners, or people who manage its billing, can change how it is billed.";
     }
   }
 
@@ -449,7 +449,7 @@ export default class MarketplacePurchaseClaim {
       SubscriptionStatus.Active;
 
     if (data.plan.getTrialPeriod() > 0) {
-      project.trialEndsAt = OneUptimeDate.addRemoveDays(
+      project.trialEndsAt = OneUptimeDate.addRemoveDurationInDays(
         OneUptimeDate.getCurrentDate(),
         data.plan.getTrialPeriod(),
       );

@@ -1,6 +1,16 @@
+import {
+  DATA_ASSET_KIND_OPTIONS,
+  getDataAssetKindText,
+} from "./DataAssetKindWords";
 import { formatRowCount, formatSize } from "./DataObservabilityFormat";
+import {
+  getTableFreshnessFacet,
+  STORE_TABLES_LIST_ID,
+  TABLES_LIST_ID,
+} from "./DataObservabilityListRoutes";
 import FreshnessPill from "./FreshnessPill";
 import OwnersCell from "../ResourceOwners/OwnersCell";
+import { ResourceFacet } from "../ResourceOwners/ResourceFacet";
 import useResourceOwners from "../ResourceOwners/useResourceOwners";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -9,18 +19,18 @@ import DataAssetOwnerTeam from "Common/Models/DatabaseModels/DataAssetOwnerTeam"
 import DataAssetOwnerUser from "Common/Models/DatabaseModels/DataAssetOwnerUser";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import DataAssetKind, {
-  DATA_ASSET_KINDS,
-} from "Common/Types/DataObservability/DataAssetKind";
+import DataAssetKind from "Common/Types/DataObservability/DataAssetKind";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   // The dropped tables, kept with their history; or the tables still there.
@@ -28,12 +38,6 @@ export interface ComponentProps {
   // One database's tables only, on that database's own page.
   dataStoreId?: ObjectID | undefined;
 }
-
-const KIND_OPTIONS: Array<DropdownOption> = DATA_ASSET_KINDS.map(
-  (kind: DataAssetKind): DropdownOption => {
-    return { value: kind, label: kind };
-  },
-);
 
 /*
  * The catalog: every table and view of the connected databases, with the
@@ -48,8 +52,16 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
   const listKey: string = props.isDropped
     ? "data-observability-dropped"
     : props.dataStoreId
-      ? "data-observability-store-tables"
-      : "data-observability-tables";
+      ? STORE_TABLES_LIST_ID
+      : TABLES_LIST_ID;
+  /*
+   * Late or fresh now, asked of when each table is late (lateAt) on the
+   * server (#6550): the chip the Late Tables counts open the list with. A
+   * dropped table is collected no more, so it is neither.
+   */
+  const extraFacets: Array<ResourceFacet> = useMemo(() => {
+    return props.isDropped ? [] : [getTableFreshnessFacet()];
+  }, [props.isDropped]);
   const {
     onResourcesFetched,
     getOwnersForResource,
@@ -65,6 +77,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
     ownerTeamModelType: DataAssetOwnerTeam,
     resourceIdField: "dataAssetId",
     showLabelsFacet: true,
+    extraFacets,
   });
 
   return (
@@ -138,7 +151,8 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
           field: { assetKind: true },
           title: "Kind",
           type: FieldType.Dropdown,
-          filterDropdownOptions: KIND_OPTIONS,
+          // In the words the line under each table's name draws it in.
+          filterDropdownOptions: DATA_ASSET_KIND_OPTIONS,
         },
         {
           field: { lastChangedAt: true },
@@ -149,7 +163,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
       columns={[
         {
           field: { assetKey: true },
-          title: "Table",
+          title: "Table (database object)",
           type: FieldType.Element,
           wrapContent: true,
           getExportValue: (asset: DataAsset): string => {
@@ -164,7 +178,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
                 <span className="block truncate text-xs text-gray-500">
                   {asset.dataStoreName}
                   {asset.assetKind && asset.assetKind !== DataAssetKind.Table
-                    ? ` · ${translator.translateText(asset.assetKind) || asset.assetKind}`
+                    ? ` · ${getDataAssetKindText(translator, asset.assetKind)}`
                     : ""}
                 </span>
               </div>
@@ -183,7 +197,9 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
           getElement: (asset: DataAsset): ReactElement => {
             return (
               <span className="whitespace-nowrap text-sm text-gray-700">
-                {formatRowCount(translator, asset.rowCount)}
+                {getValueOrQuietDash(
+                  formatRowCount(translator, asset.rowCount),
+                )}
               </span>
             );
           },
@@ -200,7 +216,7 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
           getElement: (asset: DataAsset): ReactElement => {
             return (
               <span className="whitespace-nowrap text-sm text-gray-700">
-                {formatSize(asset.sizeInBytes)}
+                {getValueOrQuietDash(formatSize(asset.sizeInBytes))}
               </span>
             );
           },
@@ -217,20 +233,26 @@ const DataAssetTable: FunctionComponent<ComponentProps> = (
           getElement: (asset: DataAsset): ReactElement => {
             return (
               <span className="whitespace-nowrap text-sm text-gray-700">
-                {asset.lastChangedAt
-                  ? OneUptimeDate.fromNow(
-                      OneUptimeDate.fromString(asset.lastChangedAt),
-                    )
-                  : "-"}
+                {asset.lastChangedAt ? (
+                  OneUptimeDate.fromNow(
+                    OneUptimeDate.fromString(asset.lastChangedAt),
+                  )
+                ) : (
+                  <TableEmptyValue />
+                )}
               </span>
             );
           },
         },
         {
-          field: { assetKind: true },
+          /*
+           * Sorted by when each table is late (lateAt): the most overdue
+           * first, then the next to go late, and last the views and tables
+           * whose rhythm is not known yet (#6550).
+           */
+          field: { lateAt: true },
           title: "Freshness",
           type: FieldType.Element,
-          disableSort: true,
           getElement: (asset: DataAsset): ReactElement => {
             return (
               <FreshnessPill

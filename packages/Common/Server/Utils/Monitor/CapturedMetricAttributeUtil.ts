@@ -52,7 +52,10 @@ import { AllResourceIdentityLabelKeys } from "./SeriesResourceLabels";
  *     (`{{host.name}}` in an alert template walks `host` then `name`), so a
  *     segment of `__proto__` / `constructor` / `prototype` aims that walk at
  *     `Object.prototype`. `MonitorTemplateUtil` refuses to walk them, and this
- *     keeps them out of the store in the first place.
+ *     keeps them out of the store in the first place. Kept on purpose
+ *     (issue #8487): a template could never read such an attribute, the
+ *     script's author picks the name and can pick another, and the
+ *     refusal is reported to them in the monitor's warning.
  *
  * Values are coerced rather than filtered. The sandbox hands over whatever
  * JSON the script passed, and the ClickHouse column is Map(String, String), so
@@ -81,7 +84,8 @@ export const MaxCapturedMetricAttributeValueLength: number = 1000;
  * The monitor's own identity, stamped by `buildMonitorMetricAttributes` and by
  * the custom-metric block itself. A script that could overwrite these would be
  * able to file its datapoints under a different monitor, or hide them from the
- * Custom Metrics tab.
+ * Custom Metrics tab - or, by the step every row names (#10906), under
+ * another step of its monitor.
  */
 const MonitorIdentityAttributeKeys: ReadonlyArray<string> = [
   "monitorId",
@@ -89,6 +93,12 @@ const MonitorIdentityAttributeKeys: ReadonlyArray<string> = [
   "monitorName",
   "probeName",
   "probeId",
+  /*
+   * MONITOR_STEP_ID_ATTRIBUTE, the step every row is stamped with, spelled
+   * out for the docs' facts test to read (CapturedMetricAttributeUtil.test
+   * holds the two to one name).
+   */
+  "monitorStepId",
   "isCustomMetric",
 ];
 
@@ -202,7 +212,12 @@ export default class CapturedMetricAttributeUtil {
         continue;
       }
 
-      if (sanitized[key] !== undefined) {
+      /*
+       * Own keys only: `sanitized` is a plain object, so a plain read of a
+       * key named toString, valueOf or hasOwnProperty found the method every
+       * object inherits, and the attribute was skipped without a word.
+       */
+      if (Object.prototype.hasOwnProperty.call(sanitized, key)) {
         continue;
       }
 

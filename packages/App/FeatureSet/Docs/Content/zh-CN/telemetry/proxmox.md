@@ -48,7 +48,7 @@ flowchart TB
 
 ### 在哪里运行代理
 
-代理通过网络查询 Proxmox VE API，因此它不必运行在集群节点上，也不应该这样做：请在能够挺过节点故障的机器上运行它（独立硬件上的小型监控虚拟机、管理主机），或者让 `PVE_HOST` 指向虚拟 IP 或轮询 DNS 名称，而不是某一个节点的地址。如果代理的 API 目标正是刚刚宕掉的节点，你的监控也会随之失效。`PVE_NODES` 则不同：它按每个节点自己的地址列出所有节点，绝不使用虚拟 IP（见 [代理采集的内容](#代理采集的内容)）。唯一的例外是可选的 journald 日志管道，它必须运行在 Proxmox VE 节点上（见 [发送 Proxmox 服务日志](#可选发送-proxmox-服务日志)）。
+代理通过网络查询 Proxmox VE API，因此它不必运行在集群节点上，也不应该这样做：请在能够挺过节点故障的机器上运行它（独立硬件上的小型监控虚拟机、管理主机，或由 Proxmox HA 在另一个节点上重启的虚拟机）。它从 `PVE_HOST` 读取集群，在该节点宕机时则从 `PVE_NODES` 中的下一个节点读取，因此不需要虚拟 IP（见 [节点宕机时](#节点宕机时)）。`PVE_NODES` 按每个节点自己的地址列出所有节点，绝不使用虚拟 IP（见 [代理采集的内容](#代理采集的内容)）。唯一的例外是可选的 journald 日志管道，它必须运行在 Proxmox VE 节点上（见 [发送 Proxmox 服务日志](#可选发送-proxmox-服务日志)）。
 
 ## 安装代理
 
@@ -105,13 +105,17 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES` 用方括号按每个节点自己的地址列出所有节点，`COMPOSE_PROFILES=pve-exporter` 还会启动内置的导出器。启动代理：
@@ -134,7 +138,7 @@ docker compose ps
 docker logs -f oneuptime-proxmox-agent
 ```
 
-`docker compose ps` 会列出 Collector（`oneuptime-proxmox-agent`）、内置导出器（`oneuptime-pve-exporter`，除非你使用自己的导出器）和 AI 代理（`oneuptime-proxmox-ai-agent`）。Collector 启动后，其日志中应出现这一行：
+`docker compose ps` 会列出 Collector（`oneuptime-proxmox-agent`）、节点故障转移（`oneuptime-pve-api-failover`）、内置导出器（`oneuptime-pve-exporter`，除非你使用自己的导出器）和 AI 代理（`oneuptime-proxmox-ai-agent`）。Collector 启动后，其日志中应出现这一行：
 
 ```text
 Everything is ready. Begin running and processing data.
@@ -152,19 +156,23 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `PROXMOX_CLUSTER_NAME` | 是 | 集群在 OneUptime 中的名称，作为 `proxmox.cluster.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个集群。默认为 `proxmox-cluster`。 |
-| `PVE_HOST` | 是 | 导出器从中读取集群、AI 代理查询的 Proxmox VE API 主机：任意节点，或在节点之间切换的虚拟 IP，例如 `192.168.1.10`。 |
-| `PVE_NODES` | 集群中需要 | 每个节点自己的 API 地址，用逗号分隔并放在方括号中，例如 `[192.168.1.10,192.168.1.11,192.168.1.12]`。导出器只读取它所询问的那个节点的开机自启、复制和订阅信息，因此会依次询问每个节点。默认只有 `PVE_HOST`，对单个节点来说已经足够。 |
+| `PVE_HOST` | 是 | 导出器从其 Proxmox VE API 读取集群、AI 代理所查询的节点，例如 `192.168.1.10`。当它的 API 没有响应时，两者都会使用 `PVE_NODES` 中下一个有响应的节点。 |
+| `PVE_NODES` | 集群中需要 | 每个节点自己的 API 地址，用逗号分隔并放在方括号中，例如 `[192.168.1.10,192.168.1.11,192.168.1.12]`。导出器只读取它所询问的那个节点的开机自启、复制和订阅信息，因此会依次询问每个节点；当 `PVE_HOST` 宕机时，代理会从其中的下一个节点读取集群。默认只有 `PVE_HOST`，对单个节点来说已经足够。 |
 | `PVE_EXPORTER_URL` | 否 | prometheus-pve-exporter 的地址（`host:port`，不带协议）。默认为内置导出器 `pve-exporter:9221`。 |
 | `PVE_API_TOKEN_ID` | 内置导出器或 AI 代理 | 完整的 Proxmox API 令牌 ID，例如 `monitoring@pam!oneuptime`。除非 AI 代理有自己的令牌（`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`），否则它会用这个令牌读取 API。 |
 | `PVE_API_TOKEN_SECRET` | 内置导出器或 AI 代理 | Proxmox API 令牌密钥。 |
 | `PVE_VERIFY_SSL` | 否 | 验证 Proxmox API 的 TLS 证书（导出器和 AI 代理）。默认为 `false`，因为 Proxmox 自带的是自签名证书。 |
 | `COMPOSE_PROFILES` | 否 | 设置为 `pve-exporter` 可启动内置的导出器容器。 |
+| `PROXMOX_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名称。默认为 `oneuptime-proxmox-agent`。同一台机器上第二个集群的代理需要自己的容器名称：参见 [监控多个集群](#监控多个集群)。除非你自行设置，否则安装脚本会按新代理的文件夹为其容器命名，并在你再次运行脚本时保留这些名称。 |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | 否 | API 故障转移 sidecar 的容器名称。默认为 `oneuptime-pve-api-failover`，第二个代理则默认使用与其 Collector 名称并列的名称，例如 `oneuptime-pve-api-failover-cluster2`。 |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | 否 | 内置导出器的容器名称。默认为 `oneuptime-pve-exporter`，第二个代理则默认使用与其 Collector 名称并列的名称，例如 `oneuptime-pve-exporter-cluster2`。 |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理的容器名称。默认为 `oneuptime-proxmox-ai-agent`，第二个代理则默认使用与其 Collector 名称并列的名称，例如 `oneuptime-proxmox-ai-agent-cluster2`。 |
 
 ## 代理采集的内容
 
-Collector 每 30 秒抓取一次导出器：其集群收集器在 `PVE_HOST` 上抓取一次，其节点收集器对 `PVE_NODES` 中的每个节点各抓取一次。任意节点都会为整个集群响应集群收集器，其中包括默认开启的 `backup-info`。节点收集器（用于开机自启的 `config` 和 `replication`）只读取导出器所询问的节点，因此 `PVE_NODES` 中缺少的节点既不会发送其客户机的开机自启标志（**Guest Down** 需要它），也不会发送其复制任务。每个序列都带有一个标识资源的 `id` 标签：`node/<name>`、`qemu/<vmid>`、`lxc/<vmid>` 或 `storage/<node>/<storage>`。
+Collector 每 30 秒抓取一次导出器：其集群收集器在 `PVE_HOST`（或在 `PVE_HOST` 宕机期间它读取集群所用的节点）上抓取一次，其节点收集器对 `PVE_NODES` 中的每个节点各抓取一次。任意节点都会为整个集群响应集群收集器，其中包括默认开启的 `backup-info`。节点收集器（用于开机自启的 `config` 和 `replication`）只读取导出器所询问的节点，因此 `PVE_NODES` 中缺少的节点既不会发送其客户机的开机自启标志（**Guest Down** 需要它），也不会发送其复制任务。每个序列都带有一个标识资源的 `id` 标签：`node/<name>`、`qemu/<vmid>`、`lxc/<vmid>` 或 `storage/<node>/<storage>`。
 
 | 类别 | 指标 |
 | --- | --- |
@@ -186,6 +194,12 @@ Collector 每 30 秒抓取一次导出器：其集群收集器在 `PVE_HOST` 上
 | `pve.id` | `id` 中第一个 `/` 之后的所有内容（`pve1`、`100`、`pve1/local`） | `100` |
 
 原始的 `id` 标签保持不变。
+
+## 节点宕机时
+
+代理通过一个节点的 API 读取整个集群：只要 `PVE_HOST` 有响应，用的就是它的 API。它的 `oneuptime-pve-api-failover` 容器每 15 秒检查一次该节点；当该节点的 API 停止响应时，Collector 会从 `PVE_NODES` 中下一个有响应的节点读取集群，直到 `PVE_HOST` 再次响应。如果 `.env` 中有 API 令牌，它还会跳过虽有响应、却与集群中具备仲裁的部分断开的节点，因为从这样的节点看，其他所有节点都会被报告为宕机。[AI 代理](#ai-代理) 的每次调用也会这样做。因此，当某个节点发生故障时，会为它触发 **Node Offline**，而集群的其余部分会继续报告，无需设置任何虚拟 IP。`docker logs oneuptime-pve-api-failover` 会说明集群是从哪个节点读取的，以及原因。
+
+它无法覆盖的是运行代理的那台机器：如果那台机器宕机，整个集群都会沉默，并触发 **Cluster Stopped Reporting**。请在集群之外运行代理，或在由 Proxmox HA 在另一个节点上重启的虚拟机中运行它（`ha-manager add vm:<vmid>`，放在共享存储上），并且每个集群只运行一个代理：每个代理都会读取整个集群，因此第二个代理会把每个资源报告两次。
 
 ## 发送 Proxmox VE 的通知
 
@@ -248,7 +262,7 @@ journal 是按主机划分的，因此远程代理无法读取它。这是唯一
 标准的 `otel/opentelemetry-collector-contrib` 镜像是以 `FROM scratch` 构建的：它没有 journald 接收器所运行的 `journalctl`，而且以一个无法读取 journal 的用户运行。请构建下面这个包装镜像，并把 `docker-compose.yml` 中的 `image:` 指向它：
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -330,6 +344,18 @@ Proxmox VE 9.0 及更高版本自带一个 OpenTelemetry 指标服务器，可�
 
 备份结果、被隔离的节点和失败的复制仍然可以到达 OneUptime：[发送 Proxmox VE 的通知](#发送-proxmox-ve-的通知)，它同样适用于原生推送。
 
+## 监控多个集群
+
+一个代理读取一个集群。要从同一台机器监控多个集群，请把每个代理安装到各自的文件夹中，并使用各自的 `.env` 和各自的容器名称，因为两个容器不能同名：
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+脚本会按文件夹为代理的容器命名：`oneuptime-proxmox-agent-cluster2`、`oneuptime-pve-api-failover-cluster2`、`oneuptime-pve-exporter-cluster2` 和 `oneuptime-proxmox-ai-agent-cluster2`。若要自行选择名称，请在运行脚本时设置 `PROXMOX_AGENT_CONTAINER_NAME` 以及上表中的其他变量。它会把名称保存在该代理的 `.env` 中，所以再次运行脚本来升级代理时会保留这些名称；而若代理的 `container_name` 曾由你在 `docker-compose.yml` 中编辑过，它也会保留那个名称。请为每个文件夹取一个独有的名称：Docker Compose 只按文件夹为项目命名，因此如果某个文件夹与别处已在运行代理的文件夹同名，脚本会拒绝它。使用 Docker Compose 时，请改为在每个代理的 `.env` 中设置这些名称。
+
+systemd 单元假定代理位于 `/opt/oneuptime-proxmox-agent`：若使用其他文件夹，请以另一个名称保存它，例如 `oneuptime-proxmox-agent-cluster2.service`，并修改它的 `WorkingDirectory`。用 `-d` 把文件夹传给诊断脚本。
+
 ## 作为 systemd 服务运行
 
 要让代理随机器启动，并在失败时重新启动，请安装它的 systemd 单元。它假定代理位于 `/opt/oneuptime-proxmox-agent`，即安装脚本放置它的位置：
@@ -344,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 代理会把其文件所固定的 Collector 版本报告为它的 **代理版本**。当它比此 OneUptime 发布所固定的版本旧时，集群 **概览** 上它的旁边会出现警告标志。选择该标志即可看到这些命令。在其文件开始报告版本之前安装的代理，在以这种方式升级之前不会显示版本。
 
-Collector 镜像固定在 `docker-compose.yml` 中，其配置是旁边的一个文件，因此仅拉取镜像并不能让代理升级。请再次运行 `install.sh`：它会复用你现有 `.env` 中的每个值（不会再询问任何内容），刷新 `docker-compose.yml` 和 `otel-collector-config.yaml`（你编辑过的文件会保留为 `<file>.bak.<timestamp>`），拉取镜像并重新创建代理，使 Collector 读取新的配置。早于 `PVE_NODES` 的 `.env` 仍然只读取 `PVE_HOST`，脚本会列出需要添加的节点。
+Collector 镜像固定在 `docker-compose.yml` 中，其配置是旁边的一个文件，因此仅拉取镜像并不能让代理升级。请再次运行 `install.sh`：它会复用你现有 `.env` 中的每个值（不会再询问任何内容），刷新 `docker-compose.yml` 和 `otel-collector-config.yaml`（你编辑过的文件会保留为 `<file>.bak.<timestamp>`），拉取镜像并重新创建代理，使 Collector 读取新的配置。早于 `PVE_NODES` 的 `.env` 仍然只读取 `PVE_HOST`，脚本会列出需要添加的节点。安装在 `/opt/oneuptime-proxmox-agent` 之外的代理需要指定它的文件夹，即 `INSTALL_DIR=<folder> bash install.sh`，并会保留它的容器名称。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh
@@ -402,6 +428,10 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-p
 
 :::details 导出器返回 401 或 595 错误
 API 令牌错误或缺少权限。请检查令牌 ID 的格式（`user@realm!tokenname`）、密钥，以及令牌及其用户在路径 `/` 上是否都具有 **PVEAuditor** 角色。导出器自己的日志会显示 API 的响应：`docker logs oneuptime-pve-exporter`。
+:::
+
+:::details 集群显示“无法读取 API”
+代理正在运行，但已有 15 分钟或更久未从 Proxmox VE API 读取集群，因此集群显示 **无法读取 API** 而不是 **已连接**：它读取的节点宕机且 `PVE_NODES` 中没有其他节点响应，API 令牌已被吊销或失去了 **PVEAuditor** 角色，或者代理所在的机器无法访问任何节点的端口 `8006`。它的页面会保留最后一次读取的内容。上面的诊断脚本会逐一检查这些原因，`docker logs oneuptime-pve-api-failover` 会说明代理从哪个节点读取，以及为什么跳过了其他节点。
 :::
 
 :::details 只有节点指标，没有客户机指标

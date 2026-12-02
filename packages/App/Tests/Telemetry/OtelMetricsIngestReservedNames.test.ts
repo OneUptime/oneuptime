@@ -21,6 +21,18 @@ import ObjectID from "Common/Types/ObjectID";
 import SessionReplayBudgetMetricType from "Common/Types/Rum/SessionReplayBudgetMetricType";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import SessionReplayBudgetMetricTypeUtil from "Common/Utils/SessionReplay/SessionReplayBudgetMetricType";
+import TelemetryIngestionBudgetMetricType from "Common/Types/Telemetry/TelemetryIngestionBudgetMetricType";
+import TelemetryIngestionBudgetMetricTypeUtil from "Common/Utils/Telemetry/TelemetryIngestionBudgetMetricType";
+import TelemetryUsageMetricType from "Common/Types/Telemetry/TelemetryUsageMetricType";
+import TelemetryUsageMetricTypeUtil from "Common/Utils/Telemetry/TelemetryUsageMetricType";
+import {
+  KUBERNETES_COST_METRICS,
+  KubernetesCostMetric,
+} from "Common/Types/Kubernetes/KubernetesCostMetrics";
+import {
+  VMWARE_SWAP_RATE_METRICS,
+  VMwareSwapRateMetric,
+} from "Common/Types/VMware/VMwareSwapRates";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -417,5 +429,237 @@ describe("nothing wider than the session replay prefix is reserved", () => {
 
     expect(rowNames()).toEqual(["oneuptime.rum.application.load"]);
     expect(catalogNames()).toEqual(["oneuptime.rum.application.load"]);
+  });
+});
+
+/*
+ * The telemetry ingestion budget series (issue #5917) are reserved the same
+ * way: they open budget incidents and are left out of usage and billing by
+ * name, so a sender must never be able to write one, on arrival or by a
+ * rename rule.
+ */
+describe("OTLP metric ingest refuses the telemetry ingestion budget names", () => {
+  test.each(TelemetryIngestionBudgetMetricTypeUtil.getAll())(
+    "%s writes no row and no catalog entry",
+    async (name: string) => {
+      await ingest([
+        resource([gaugeMetric(name), gaugeMetric("http.server.duration")]),
+      ]);
+
+      expect(rowNames()).toEqual(["http.server.duration"]);
+      expect(catalogNames()).toEqual(["http.server.duration"]);
+    },
+  );
+
+  test("refuses the whole prefix, in any letter case", async () => {
+    await ingest([
+      resource([
+        gaugeMetric("oneuptime.telemetry.budget.future.series"),
+        gaugeMetric("OneUptime.Telemetry.Budget.Used.Percent"),
+        gaugeMetric("process.cpu.time"),
+      ]),
+    ]);
+
+    expect(rowNames()).toEqual(["process.cpu.time"]);
+  });
+
+  test("a RenameMetric rule into the prefix drops the row", async () => {
+    loadRules.mockResolvedValue(
+      renameRule({
+        from: "process.cpu.time",
+        to: TelemetryIngestionBudgetMetricType.UsedPercent,
+      }),
+    );
+
+    await ingest([resource([gaugeMetric("process.cpu.time")])]);
+
+    expect(rowNames()).toEqual([]);
+  });
+
+  test.each([
+    "oneuptime.telemetry.budget",
+    "oneuptime.telemetry.budgets.used",
+    "custom.oneuptime.telemetry.budget.used.bytes",
+    "telemetry.budget.used.bytes",
+  ])("keeps the near miss %s", async (name: string) => {
+    await ingest([resource([gaugeMetric(name)])]);
+
+    expect(rowNames()).toEqual([name]);
+  });
+});
+
+/*
+ * The Kubernetes cost metrics (#9548) are reserved the same way: the cost
+ * ingest works them out from a cluster's allocation rows and billing leaves
+ * them out by name, so a sender must never be able to write one - a forged
+ * point would also move every cost chart and cost alert of the cluster.
+ */
+describe("OTLP metric ingest refuses the Kubernetes cost names", () => {
+  test.each([...KUBERNETES_COST_METRICS])(
+    "%s writes no row and no catalog entry",
+    async (name: string) => {
+      await ingest([
+        resource([gaugeMetric(name), gaugeMetric("k8s.pod.cpu.utilization")]),
+      ]);
+
+      expect(rowNames()).toEqual(["k8s.pod.cpu.utilization"]);
+      expect(catalogNames()).toEqual(["k8s.pod.cpu.utilization"]);
+    },
+  );
+
+  test("refuses the whole prefix, in any letter case", async () => {
+    await ingest([
+      resource([
+        gaugeMetric("oneuptime.kubernetes.cost.future.series"),
+        gaugeMetric("OneUptime.Kubernetes.Cost.Workload"),
+        gaugeMetric("node_total_hourly_cost"),
+      ]),
+    ]);
+
+    expect(rowNames()).toEqual(["node_total_hourly_cost"]);
+  });
+
+  test("a RenameMetric rule into the prefix drops the row", async () => {
+    loadRules.mockResolvedValue(
+      renameRule({
+        from: "node_total_hourly_cost",
+        to: KubernetesCostMetric.Total,
+      }),
+    );
+
+    await ingest([resource([gaugeMetric("node_total_hourly_cost")])]);
+
+    expect(rowNames()).toEqual([]);
+  });
+
+  test.each([
+    // The cost engine's own metrics, which the agent's collector scrapes.
+    "node_total_hourly_cost",
+    "pv_hourly_cost",
+    // The prefix ends in a dot: near misses are ordinary names.
+    "oneuptime.kubernetes.cost",
+    "oneuptime.kubernetes.costs.total",
+    "custom.oneuptime.kubernetes.cost.total",
+    "kubernetes.cost.total",
+  ])("keeps %s", async (name: string) => {
+    await ingest([resource([gaugeMetric(name)])]);
+
+    expect(rowNames()).toEqual([name]);
+  });
+});
+
+/*
+ * The VMware swap rates (#11468) are reserved the same way: the VMware
+ * flush writes them from what a vCenter sent - vSphere's own rates where a
+ * probe reads them, else worked out - and billing leaves them out by name,
+ * so a sender must never be able to write one: a forged point would page
+ * someone through VM Memory Swapping.
+ */
+describe("OTLP metric ingest refuses the VMware swap rate names", () => {
+  test.each([...VMWARE_SWAP_RATE_METRICS])(
+    "%s writes no row and no catalog entry",
+    async (name: string) => {
+      await ingest([
+        resource([gaugeMetric(name), gaugeMetric("vcenter.vm.memory.swapped")]),
+      ]);
+
+      expect(rowNames()).toEqual(["vcenter.vm.memory.swapped"]);
+      expect(catalogNames()).toEqual(["vcenter.vm.memory.swapped"]);
+    },
+  );
+
+  test("refuses the whole prefix, in any letter case", async () => {
+    await ingest([
+      resource([
+        gaugeMetric("oneuptime.vmware.host.memory.swap_out.rate"),
+        gaugeMetric("OneUptime.VMware.VM.Memory.Swap_Out.Rate"),
+        gaugeMetric("vcenter.vm.memory.swap_out.rate"),
+      ]),
+    ]);
+
+    // The probe's own vSphere rate is a vcenter.* metric, and is kept.
+    expect(rowNames()).toEqual(["vcenter.vm.memory.swap_out.rate"]);
+  });
+
+  test("a RenameMetric rule into the prefix drops the row", async () => {
+    loadRules.mockResolvedValue(
+      renameRule({
+        from: "vcenter.vm.memory.swapped",
+        to: VMwareSwapRateMetric.VirtualMachineSwapOut,
+      }),
+    );
+
+    await ingest([resource([gaugeMetric("vcenter.vm.memory.swapped")])]);
+
+    expect(rowNames()).toEqual([]);
+  });
+
+  test.each([
+    "vcenter.vm.memory.swapped",
+    "vcenter.host.memory.swap_in.rate",
+    // The prefix ends in a dot: near misses are ordinary names.
+    "oneuptime.vmware",
+    "oneuptime.vmwares.vm.memory.swap_out.rate",
+    "custom.oneuptime.vmware.vm.memory.swap_out.rate",
+  ])("keeps %s", async (name: string) => {
+    await ingest([resource([gaugeMetric(name)])]);
+
+    expect(rowNames()).toEqual([name]);
+  });
+});
+
+/*
+ * The telemetry usage series (issue #6355) are reserved the same way: each
+ * point is a resource's own usage, read by whoever reads that resource, and
+ * left out of usage and billing by name, so a sender must never be able to
+ * write one, on arrival or by a rename rule.
+ */
+describe("OTLP metric ingest refuses the telemetry usage names", () => {
+  test.each(TelemetryUsageMetricTypeUtil.getAll())(
+    "%s writes no row and no catalog entry",
+    async (name: string) => {
+      await ingest([
+        resource([gaugeMetric(name), gaugeMetric("http.server.duration")]),
+      ]);
+
+      expect(rowNames()).toEqual(["http.server.duration"]);
+      expect(catalogNames()).toEqual(["http.server.duration"]);
+    },
+  );
+
+  test("refuses the whole prefix, in any letter case", async () => {
+    await ingest([
+      resource([
+        gaugeMetric("oneuptime.telemetry.usage.future.series"),
+        gaugeMetric("OneUptime.Telemetry.Usage.Bytes"),
+        gaugeMetric("process.cpu.time"),
+      ]),
+    ]);
+
+    expect(rowNames()).toEqual(["process.cpu.time"]);
+  });
+
+  test("a RenameMetric rule into the prefix drops the row", async () => {
+    loadRules.mockResolvedValue(
+      renameRule({
+        from: "process.cpu.time",
+        to: TelemetryUsageMetricType.UsageBytes,
+      }),
+    );
+
+    await ingest([resource([gaugeMetric("process.cpu.time")])]);
+
+    expect(rowNames()).toEqual([]);
+  });
+
+  test.each([
+    "oneuptime.telemetry.usage",
+    "oneuptime.telemetry.usages.bytes",
+    "custom.oneuptime.telemetry.usage.bytes",
+    "telemetry.usage.bytes",
+  ])("keeps the near miss %s", async (name: string) => {
+    await ingest([resource([gaugeMetric(name)])]);
+
+    expect(rowNames()).toEqual([name]);
   });
 });

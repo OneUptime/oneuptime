@@ -24,7 +24,7 @@ flowchart TB
 - 會遵循覆寫。有人幫你代班時，活動會轉給對方（加上 `(covering for <Name>)` ），並在你的行事曆應用程式中維持為同一個活動，因此會就地更新而不是重複出現。部分覆寫會把班次拆成首尾相接的幾個活動。
 - 預設包含過去兩天和未來 90 天。你可以擴大到過去 60 天和未來 180 天；超過 5,000 個活動的訂閱源會被縮短，並在行事曆描述中說明。
 - 活動標記為空閒（ `TRANSP:TRANSPARENT` ），因此訂閱源永遠不會占用你的空閒狀態；也沒有任何內容標記為私人，因此共用的團隊行事曆會向所有能看到它的人顯示標題。
-- 時間以 UTC 傳送，由你的行事曆應用程式轉換；描述中會寫出排程時區和你的時區下的時鐘時間。在你的 **個人資料** （儀表板右上角的大頭貼）中將你自己的時區設為 **時區** ，排程的時區則在其 **層** 頁面的 **排程時區** 卡片中設定。沒有時區的排程會依伺服器時區展開，與呼叫一致，活動中會說明這一點。
+- 時間以 UTC 傳送，由你的行事曆應用程式轉換；描述中會寫出排程時區和你的時區下的時鐘時間。在你的 **使用者設定檔** （儀表板右上角的大頭貼）中將你自己的時區設為 **時區** ，排程的時區則在其 **層** 頁面的 **排程時區** 卡片中設定。沒有時區的排程會依伺服器時區展開，與呼叫一致，活動中會說明這一點。
 
 固定指派——在上報策略規則中直接指定的使用者或團隊——沒有開始和結束時間，不會出現在任何訂閱源中。在 OneUptime Cloud 上，訂閱源與待命排程使用相同的方案（Growth）；低於該方案的專案會得到一個空的行事曆，而不是錯誤。
 
@@ -32,7 +32,7 @@ flowchart TB
 
 | 連結 | 誰建立 | 包含什麼 | 位置 |
 | --- | --- | --- | --- |
-| **個人訂閱源** | 每個使用者，每個專案一個 | 你在該專案所有排程中的班次，以及你幫別人代的班次（選填） | **使用者設定** > **行事曆** > **行事曆訂閱** |
+| **個人訂閱源** | 每個使用者，每個專案一個 | 你在該專案所有排程中的班次，以及你幫別人代的班次（選填） | **使用者設定** > **個人資料與行事曆** > **行事曆訂閱** |
 | **排程訂閱源** | 能編輯該排程的人；能讀取的人可以複製連結 | 一個排程中所有人的班次，可選擇包含涵蓋空檔活動 | 排程頁面上的 **訂閱此排班** 卡片 |
 | **專案訂閱源** | 能編輯待命排程的人；能讀取的人可以複製連結 | 專案中所有排程裡所有人的班次，可選擇包含涵蓋空檔活動 | **待命** > **行事曆訂閱** |
 
@@ -54,7 +54,7 @@ https://<your host>/api/on-call-calendar/project/<token>/project.ics
 :::steps
 ### 開啟你的行事曆訂閱
 
-在你想查看其班次的專案中開啟 **使用者設定** > **行事曆** > **行事曆訂閱** 。 **行事曆** 是側邊選單中的一個區段，一開始為收合狀態。
+在你想查看其班次的專案中開啟 **使用者設定** > **個人資料與行事曆** > **行事曆訂閱** 。 **個人資料與行事曆** 是側邊選單中的一個區段，一開始為收合狀態。
 
 ### 產生連結
 
@@ -184,7 +184,7 @@ OneUptime 本身提供的是最新資料：對層、輪替、覆寫或策略關�
 行事曆應用程式不會傳遞訂閱源中的鬧鐘——Google 會捨棄，Apple 預設會移除，Outlook 會將其簡化——因此 OneUptime 會傳送自己的提醒。
 
 :::steps
-1. 開啟 **使用者設定** > **行事曆** > **行事曆訂閱** 。
+1. 開啟 **使用者設定** > **個人資料與行事曆** > **行事曆訂閱** 。
 2. 在 **班次前提醒我** 卡片上選擇提前時間： **1 週** 、 **1 天** 、 **1 小時** 、 **15 分鐘** ，或用 **自訂** 設定 15 分鐘到 14 天之間的值。可以同時選擇多個。
 3. 在 **使用者設定** > **通知設定** （待命分頁）的 **我的值班班次開始前** 下選擇提醒的送達方式。電子郵件和推播預設開啟。
 :::
@@ -246,7 +246,7 @@ OneUptime 本身提供的是最新資料：對層、輪替、覆寫或策略關�
 OneUptime 內建的 Nginx 不會把訂閱源請求寫入記錄：
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 
 ## 自行託管的設定
 
-不需要開啟任何東西：訂閱源在每個安裝上都能使用。四個環境變數控制它們，在 Docker Compose 中設定在 `config.env` 裡，在 Helm 中設定在 values 的 `onCallCalendarFeed` 下（請參閱 chart 的 [設定參考](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) ）：
+不需要開啟任何東西：訂閱源在每個安裝上都能使用。四個環境變數控制它們，在 Docker Compose 中設定在 `config.env` 裡，在 Helm 中設定在 values 的 `onCallCalendarFeed` 下（請參閱 chart 的 [設定參考](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) ）：
 
 | 變數 | Helm 值 | 預設值 | 效果 |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 另外還需注意：
 
 - **`HOST` 和 `HTTP_PROTOCOL`** 用於建構連結。如果 `HOST` 為空或為 `localhost` ，或 `HTTP_PROTOCOL` 為 `http` ，訂閱源頁面會顯示警告，連結在外部無法使用。如果 `HOST` 是私人位址—— `10.x` 、 `172.16–31.x` 、 `192.168.x` 、不含點的名稱（如容器名稱），或 `.internal` 、 `.local` 、 `.lan` 等網域下的名稱——頁面會提示 Google 日曆和網頁版 Outlook 無法存取該連結；同一網路中電腦上的應用程式仍可存取。
-- **`TRUSTED_PROXY_HOPS`** 決定依位址限制速率時計算的是哪個位址。預設值 `1` 適用於標準的 Docker Compose 和 Helm 部署；你自己的每個會附加 `X-Forwarded-For` 的代理伺服器（CDN、WAF 或負載平衡器）都要加一，否則所有行事曆用戶端看起來都是同一個位址，共用一份額度。請參閱 chart 文件中的 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 。
+- **`TRUSTED_PROXY_HOPS`** 決定依位址限制速率時計算的是哪個位址。預設值 `1` 適用於標準的 Docker Compose 和 Helm 部署；你自己的每個會附加 `X-Forwarded-For` 的代理伺服器（CDN、WAF 或負載平衡器）都要加一，否則所有行事曆用戶端看起來都是同一個位址，共用一份額度。請參閱 chart 文件中的 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 。
 - **Redis** 支撐快取和速率限制器。兩者都能平穩降級：沒有 Redis 時訂閱源仍能產生，只是比較慢，速率限制器則會放行請求。
 - 在 Helm chart 的分離模式（ `worker.enabled: true` ）下，訂閱源在 API 層產生，因此請依整點時大量行事曆用戶端集中擷取的情況規劃該層的規模。
 - 上面所示的 Nginx 存取記錄豁免是隨附的 `packages/Nginx/default.conf.template` 的一部分；自訂範本時請保留它。
@@ -327,7 +327,7 @@ curl -I "https://<your host>/api/on-call-calendar/user/<token>/shifts.ics"
 :::
 
 :::details 時間不對
-檔案中的所有時間都是 UTC；行事曆應用程式會轉換為它自己的時區。如果班次看起來偏移了固定的時間，請檢查排程的時區（其 **層** 頁面上的 **排程時區** ）和你自己的時區（你的 **個人資料** 中的 **時區** ）。沒有時區的排程會依伺服器時區展開，活動中會說明這一點。
+檔案中的所有時間都是 UTC；行事曆應用程式會轉換為它自己的時區。如果班次看起來偏移了固定的時間，請檢查排程的時區（其 **層** 頁面上的 **排程時區** ）和你自己的時區（你的 **使用者設定檔** 中的 **時區** ）。沒有時區的排程會依伺服器時區展開，活動中會說明這一點。
 :::
 
 :::details 訂閱源顯示已被縮短

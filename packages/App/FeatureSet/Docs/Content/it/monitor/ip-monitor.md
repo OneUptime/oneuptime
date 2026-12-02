@@ -23,7 +23,7 @@ flowchart TB
     trace --> criteria
 ```
 
-Quando un controllo fallisce, la sonda traccia anche il percorso verso l'indirizzo, e allega quanto trovato al risultato come **Network Path at Time of Failure**, così potete vedere dove il percorso si è interrotto.
+Quando un controllo fallisce, la sonda traccia anche il percorso verso l'indirizzo, e allega quanto trovato al risultato come **Percorso di rete al momento dell'errore**, così potete vedere dove il percorso si è interrotto.
 
 Quale usare:
 
@@ -39,7 +39,7 @@ Una sonda che ha perso la propria connessione di rete non riporta alcun risultat
 
 ## Prima di iniziare
 
-- **Un ruolo che può creare monitor**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, oppure un ruolo personalizzato con il permesso Create Monitor.
+- **Un ruolo che può creare monitor**: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore dei monitor o Membro dei monitor, oppure un ruolo personalizzato con il permesso Create Monitor.
 - **Una sonda che raggiunga l'indirizzo**, con ICMP consentito lungo il percorso. Le sonde predefinite del vostro progetto vengono scelte per ogni nuovo monitor. Se un firewall lo protegge, consentite le richieste di eco ICMP dagli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses). Un indirizzo privato ha bisogno di una [sonda personalizzata](/docs/probe/custom-probe) su quella rete, e un indirizzo IPv6 di una sonda con connettività IPv6.
 
 ## Creare un monitor IP
@@ -49,21 +49,21 @@ Una sonda che ha perso la propria connessione di rete non riporta alcun risultat
 
 Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **IP** sotto **Monitoraggio di base**.
 
-### Dargli un nome
-
-Inserite un **Nome**, come `Office gateway`, poi fate clic su **Avanti**.
-
 ### Inserire l'indirizzo
 
 In **Indirizzo IP**, inserite l'indirizzo IPv4 o IPv6 da controllare, come `192.168.1.1` o `2001:db8::1`. Un nome host non viene accettato: il campo mostra un errore. Per pingare un host per nome, usate un [monitor ping](/docs/monitor/ping-monitor).
 
+### Dargli un nome
+
+Il **Nome** si compila con ciò che avete inserito, ad esempio `192.168.1.1`. Tenetelo o inseritene uno vostro, come `Office gateway`, poi fate clic su **Avanti**.
+
 ### Testarlo
 
-Fate clic su **Testa il monitor**, scegliete una sonda in **Seleziona sonda** e fate clic su **Esegui test**. **Risultato del test del monitor** mostra i tempi di andata e ritorno e la perdita di pacchetti rilevati dalla sonda.
+Fate clic su **Testa il monitor**: il test parte da una sonda che controlla il monitor. Se volete, sceglietene un'altra in **Seleziona sonda**, poi fate clic su **Esegui test**. **Risultato del test del monitor** mostra i tempi di andata e ritorno e la perdita di pacchetti rilevati dalla sonda. Dice anche quale criterio soddisfa la risposta e cosa ne seguirebbe: lo stato, l'incidente o l'avviso, e chi viene avvisato.
 
 ### Rivedere i criteri
 
-**Criteri del monitor** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando l'indirizzo non risponde, online quando risponde. Modificateli se serve, poi fate clic su **Avanti**.
+**Criteri** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando l'indirizzo non risponde, online quando risponde. Modificateli se serve, poi fate clic su **Avanti**.
 
 ### Scegliere le sonde e creare
 
@@ -86,11 +86,11 @@ I criteri decidono quando l'indirizzo conta come online, degradato o offline, e 
 
 | Filtro | Condizioni | Cosa controlla |
 | --- | --- | --- |
-| **Is Online** | **Vero**, **Falso** | Se almeno una richiesta di eco ha ricevuto risposta. |
+| **Online** | **Vero**, **Falso** | Se almeno una richiesta di eco ha ricevuto risposta. |
 | **Tempo di risposta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Il tempo medio di andata e ritorno delle risposte. |
-| **Packet Loss (in %)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La quota delle cinque richieste di eco rimaste senza risposta. |
+| **Perdita di pacchetti (in %)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La quota delle cinque richieste di eco rimaste senza risposta. |
 | **Jitter (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La deviazione standard dei tempi di andata e ritorno tra i pacchetti inviati in un controllo. |
-| **Is Request Timeout** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. |
+| **Timeout della richiesta** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. |
 
 Con due o più filtri, **Condizione di corrispondenza** decide se devono corrispondere **Tutti** o basta **Qualsiasi** filtro. Le **Azioni** di un criterio decidono cosa fa: cambiare lo stato del monitor, creare un avviso, dichiarare un incidente, o più di queste cose.
 
@@ -98,24 +98,26 @@ Con due o più filtri, **Condizione di corrispondenza** decide se devono corrisp
 
 Un nuovo monitor IP parte con due criteri:
 
-- **Offline** — l'indirizzo non risponde a nessuna delle richieste di eco, o non è affatto raggiungibile, dopo tutti i nuovi tentativi. Il monitor viene segnato **Offline** e viene creato un incidente chiamato «_monitor name_ is offline». L'incidente si risolve da solo quando l'indirizzo risponde di nuovo.
+- **Offline** — l'indirizzo non risponde a nessuna delle richieste di eco, o non è affatto raggiungibile, dopo tutti i nuovi tentativi. Il monitor viene segnato **Offline** e viene creato un incidente chiamato «_nome del monitor_ è offline». L'incidente si risolve da solo quando l'indirizzo risponde di nuovo.
 - **Online** — l'indirizzo risponde. Il monitor viene segnato **Operativo**.
 
 I criteri vengono controllati dall'alto verso il basso, e il primo che corrisponde decide cosa succede. Quando nessuno corrisponde, il monitor mostra il suo stato predefinito: **Operativo**, a meno che non ne scegliate un altro sotto **Altri campi**, sotto i criteri.
 
 ### Valutare su un periodo di tempo
 
-**Valuta questo criterio su un periodo di tempo** è una casella sotto un filtro, offerta per **Is Online**, **Tempo di risposta (in ms)**, **Packet Loss (in %)**, **Jitter (in ms)** e **Is Request Timeout**. Attivatela per valutare una finestra di controlli passati invece dell'ultimo: scegliete un'aggregazione in **Valuta** e una finestra, da 2 a 60 minuti, in **Per gli ultimi (in minuti)**.
+**Valuta questo criterio su un periodo di tempo** è una casella sotto un filtro, offerta per **Online**, **Tempo di risposta (in ms)**, **Perdita di pacchetti (in %)**, **Jitter (in ms)** e **Timeout della richiesta**. Attivatela per valutare una finestra di controlli passati invece dell'ultimo: scegliete un'aggregazione in **Valuta** e una finestra, da 2 minuti a 24 ore, in **Nell'ultimo periodo di**.
 
 | Aggregazione | Corrisponde quando |
 | --- | --- |
-| **Media**, **Somma**, **Maximum Value**, **Minimum Value** | Quel valore, sulla finestra, soddisfa la condizione. Solo filtri numerici. |
-| **All Values** | Ogni controllo nella finestra soddisfa la condizione. |
-| **Any Value** | Almeno un controllo nella finestra soddisfa la condizione. |
+| **Media**, **Somma**, **Valore massimo**, **Valore minimo**, **Percentile** | Quel valore, sulla finestra, soddisfa la condizione, come il tempo di risposta p95. Solo filtri numerici. |
+| **Tutti i valori** | Ogni controllo nella finestra soddisfa la condizione. |
+| **Qualsiasi valore** | Almeno un controllo nella finestra soddisfa la condizione. |
+| **Conteggio**, **Percentuale**, **Cambi di stato** | Quanti controlli hanno soddisfatto la condizione, la loro quota o quante volte sono passati dal soddisfarla al non soddisfarla viene confrontato con il numero impostato sotto. |
+| **Controllo precedente** | Questo controllo, confrontato con il controllo precedente della sonda come impostato in **Variazione rispetto al controllo precedente**: un tempo di risposta superiore di oltre il 50%, per esempio. Un filtro vero o falso corrisponde al controllo che ha iniziato a soddisfare la condizione. |
 
-**All Values** corrisponde solo quando la finestra è davvero coperta da dati. Un monitor appena creato, o uno i cui controlli hanno smesso di essere registrati, non ha abbastanza storico per dire qualcosa sugli ultimi N minuti, quindi il criterio attende invece di corrispondere sull'unica lettura che ha. **Any Value** è l'impostazione per «avvisami appena un singolo controllo supera la soglia» e scatta comunque subito.
+L'opzione **Tutti i valori** corrisponde solo quando la finestra è davvero coperta da dati. Un monitor appena creato, o uno i cui controlli hanno smesso di essere registrati, non ha abbastanza storico per dire qualcosa sugli ultimi N minuti, quindi il criterio attende invece di corrispondere sull'unica lettura che ha. **Qualsiasi valore** è l'impostazione per «avvisami appena un singolo controllo supera la soglia» e scatta comunque subito.
 
-**Is Request Timeout** non è un numero che OneUptime registra, quindi registra se il filtro ha corrisposto a ogni controllo, e valuta la finestra da quella registrazione con **All Values** o **Any Value**.
+**Timeout della richiesta** non è un numero che OneUptime registra, quindi registra se il filtro ha corrisposto a ogni controllo, e valuta la finestra da quella registrazione con **Tutti i valori** o **Qualsiasi valore**. Può anche contarla con **Conteggio**, **Percentuale** o **Cambi di stato**. Con **Controllo precedente**, il filtro corrisponde al controllo in cui ha iniziato a corrispondere.
 
 Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che contenga più controlli: un monitor controllato ogni 5 minuti ha un solo controllo in qualsiasi finestra di 5 minuti.
 
@@ -131,15 +133,15 @@ Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che con
 
 | Obiettivo | Filtro | Condizione | Valore |
 | --- | --- | --- | --- |
-| Offline quando l'indirizzo non è raggiungibile | **Is Online** | **Falso** | — |
+| Offline quando l'indirizzo non è raggiungibile | **Online** | **Falso** | — |
 | Avvisare quando la latenza è alta | **Tempo di risposta (in ms)** | **Maggiore di** | `100` |
-| Segnare l'indirizzo degradato su un collegamento con perdite | **Packet Loss (in %)** | **Maggiore di** | `20` |
+| Segnare l'indirizzo degradato su un collegamento con perdite | **Perdita di pacchetti (in %)** | **Maggiore di** | `20` |
 | Avvisare in caso di connessione instabile | **Jitter (in ms)** | **Maggiore di** | `30` |
 
 ## Risoluzione dei problemi
 
 :::details L'indirizzo è attivo, ma il monitor lo dà offline
-L'indirizzo, o un firewall davanti a esso, non risponde alle richieste di eco ICMP della sonda. Consentite le richieste di eco ICMP dalle sonde, oppure sorvegliate invece un servizio su quell'indirizzo con un [monitor porta](/docs/monitor/port-monitor). **Network Path at Time of Failure**, sul controllo fallito, mostra fin dove è arrivato il percorso.
+L'indirizzo, o un firewall davanti a esso, non risponde alle richieste di eco ICMP della sonda. Consentite le richieste di eco ICMP dalle sonde, oppure sorvegliate invece un servizio su quell'indirizzo con un [monitor porta](/docs/monitor/port-monitor). **Percorso di rete al momento dell'errore**, sul controllo fallito, mostra fin dove è arrivato il percorso.
 :::
 
 :::details Un indirizzo IPv6 fallisce sempre

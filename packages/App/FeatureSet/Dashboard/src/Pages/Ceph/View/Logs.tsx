@@ -12,7 +12,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import DashboardLogsViewer from "../../../Components/Logs/LogsViewer";
@@ -80,7 +80,7 @@ const CephClusterLogs: FunctionComponent<
   }, [cluster?.name]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -102,6 +102,7 @@ const CephClusterLogs: FunctionComponent<
        * label: "Cluster" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`ceph-cluster-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.CephCluster,

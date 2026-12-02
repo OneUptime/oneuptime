@@ -1,5 +1,21 @@
 import { Client } from "pg";
 import {
+  MYSQL_COLUMNS_SQL,
+  MYSQL_COUNTERS_SQL,
+  MYSQL_MAX_CONNECTIONS_SQL,
+  MYSQL_TABLES_SQL,
+  MYSQL_THREADS_RUNNING_SQL,
+  MYSQL_UPTIME_SQL,
+  MYSQL_VIEW_LINEAGE_SQL,
+  POSTGRES_BUSY_SQL,
+  POSTGRES_COLUMNS_SQL,
+  POSTGRES_RECOVERY_SQL,
+  POSTGRES_STATS_RESET_SQL,
+  POSTGRES_VIEW_LINEAGE_SQL,
+  getPostgresTablesSql,
+  getPostgresViewLineageSql,
+} from "../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentStatements";
+import {
   Connection as MySqlConnection,
   ConnectionOptions as MySqlConnectionOptions,
   createConnection as createMySqlConnection,
@@ -44,6 +60,32 @@ import AthenaApi, {
   describeScanLimit,
   readAthenaConnection,
 } from "./AthenaApi";
+import { asSentence } from "../DataSource/HttpFailure";
+import DataverseApi, {
+  DATAVERSE_CORE_TABLES,
+  DataverseRequestError,
+  DataverseSkippedTables,
+  DataverseTable,
+  DataverseTablesRead,
+  DataverseThrottledError,
+  inlineDataverseSqlParameters,
+  isCountedDataverseTable,
+  isServerSideDataverseError,
+  isTableLevelDataverseError,
+  readDataverseConnection,
+  selectDataverseTables,
+} from "./DataverseApi";
+import SkippedTableMemory, { fingerprintOf } from "./SkippedTableMemory";
+import DataCheckRestarts, {
+  DataCheckRun,
+  describeCheckFailure,
+  MAX_RESTARTED_AFTER_LENGTH,
+} from "./DataCheckRestart";
+import {
+  SkippedTable,
+  SkippedTableRead,
+  SkippedTables,
+} from "../../../Types/DataObservability/SkippedTables";
 import { MongoCheckStatement, readMongoCheckStatement } from "./MongoDbChecks";
 import { isMongoSystemDatabase, readMongoUri } from "./MongoUri";
 import { MAX_SEGMENTS_PER_CHECK } from "../../../Types/DataObservability/DataCheckType";
@@ -75,6 +117,7 @@ import {
   readTeamOfTag,
   SPEND_WINDOW_IN_HOURS,
 } from "../../../Types/DataObservability/DataWarehouseSpend";
+import { readSqlTables } from "./Bi/BiTables";
 
 /*
  * EVERY TABLE OF A DATABASE, FROM ITS CATALOG, WITHOUT READING A ROW.
@@ -245,6 +288,20 @@ export interface CollectedTable {
    * then means "not read this time", and the last known time stands.
    */
   isChangeTimeFromData?: boolean | undefined;
+  /*
+   * True when this collection left the table's columns unread by design
+   * (Dataverse reads them once an hour): columns is null, and the columns
+   * last read stand, compared again at the next read.
+   */
+  columnsNotRead?: boolean | undefined;
+  /*
+   * A Dataverse table's entity set: the name its Web API, and Power BI's
+   * OData connectors, call it by (accounts for account), kept with the
+   * table so a report that names it is matched to it (#9696). Unset for
+   * every other engine, and from a probe older than it, which keeps the
+   * name the table had.
+   */
+  entitySetName?: string | undefined;
 }
 
 // Where the database itself shows one table feeding another.
@@ -300,6 +357,12 @@ export interface TableHealthSnapshot {
    * hour; unset when it was not read this time.
    */
   spend?: Array<CollectedJobSpend> | undefined;
+  /*
+   * The tables the database refused, skipped until their next try (#9541):
+   * null when none is; unset when the collection keeps none (an engine
+   * other than Dataverse, an older probe), so the store keeps what it had.
+   */
+  skippedTables?: SkippedTables | null | undefined;
 }
 
 export interface TableHealthCollectOptions {
@@ -319,6 +382,11 @@ export interface TableHealthCollectOptions {
    * collection), reads no lineage.
    */
   queryHistoryLookbackInSeconds?: number | undefined;
+  /*
+   * The tables the database refused at earlier collections (#9541), which
+   * this one skips until their next try. Only Dataverse keeps them.
+   */
+  skippedTables?: SkippedTables | null | undefined;
 }
 
 export const DEFAULT_COLLECT_OPTIONS: TableHealthCollectOptions = {
@@ -338,6 +406,11 @@ interface RawTable {
   readCount: number | null;
   secondsSinceRead: number | null;
   columnsAreInferred?: boolean | undefined;
+  // The engine's change time is its data's (Dataverse's modifiedon): see CollectedTable.
+  isChangeTimeFromData?: boolean | undefined;
+  columnsNotRead?: boolean | undefined;
+  // A Dataverse table's entity set name: see CollectedTable.
+  entitySetName?: string | undefined;
 }
 
 interface RawColumn {
@@ -353,6 +426,14 @@ interface CatalogRead {
   secondsSinceStatsReset: number | null;
   // Tables ("schema.table" keys) whose columns could not be read this time: unknown, not dropped.
   columnsUnknown?: Array<string> | undefined;
+  /*
+   * True when the engine could not list every table this time (Dataverse's
+   * table list failed and its tables were read in groups): a table missing
+   * from the read is unread, never dropped.
+   */
+  isTableListPartial?: boolean | undefined;
+  // The tables the database refused, skipped until their next try (SkippedTables); unset for an engine that keeps none.
+  skippedTables?: SkippedTables | null | undefined;
 }
 
 interface LineageRead {
@@ -565,26 +646,12 @@ async function readViewLineage(
 }
 
 /*
- * A view's tables, PostgreSQL's and Redshift's alike: its rewrite rule
- * depends on each table and view it selects from (pg_depend). A Redshift
- * late-binding view (WITH NO SCHEMA BINDING) records none.
+ * A view's tables, PostgreSQL's and Redshift's alike: the one statement the
+ * workers, the probes and a Database Agent read them with
+ * (Utils/DataObservability/DatabaseAgent/DatabaseAgentStatements).
  */
 function pgViewLineageSql(schemaFilter: string): string {
-  return `SELECT DISTINCT sn.nspname AS upstream_schema, sc.relname AS upstream_table,
-      vn.nspname AS downstream_schema, vc.relname AS downstream_table
-    FROM pg_catalog.pg_depend d
-    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid
-    JOIN pg_catalog.pg_class vc ON vc.oid = r.ev_class
-    JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
-    JOIN pg_catalog.pg_class sc ON sc.oid = d.refobjid
-    JOIN pg_catalog.pg_namespace sn ON sn.oid = sc.relnamespace
-    WHERE vc.relkind IN ('v', 'm')
-      AND sc.relkind IN ('r', 'p', 'v', 'm', 'f')
-      AND sc.oid <> vc.oid
-      AND vn.nspname ${schemaFilter}
-      AND vn.nspname NOT LIKE 'pg\\_%'
-    ORDER BY 3, 4, 1, 2
-    LIMIT $1`;
+  return getPostgresViewLineageSql(schemaFilter);
 }
 
 // The engine's kind code for a relation, as a data asset kind.
@@ -685,71 +752,14 @@ class PostgresCatalog implements CatalogSession {
 
   // Half of its connections working at once is a server a check should leave alone.
   public async isBusy(): Promise<boolean> {
-    const [row] = await this.rows(
-      `SELECT COUNT(*) FILTER (WHERE state = 'active' AND pid <> pg_catalog.pg_backend_pid()) AS active,
-        pg_catalog.current_setting('max_connections')::int AS max_connections
-       FROM pg_catalog.pg_stat_activity`,
-      [],
-    );
+    const [row] = await this.rows(POSTGRES_BUSY_SQL, []);
 
     return isBusyAtShare(row?.["active"], row?.["max_connections"]);
   }
 
-  private static readonly RELATION_FILTER: string = `c.relkind IN ('r', 'v', 'm', 'p', 'f')
-      AND NOT c.relispartition
-      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-      AND n.nspname NOT LIKE 'pg\\_toast%'
-      AND n.nspname NOT LIKE 'pg\\_temp\\_%'`;
-
+  // The catalog's statements: the ones a Database Agent reads with too (DatabaseAgentStatements).
   private tablesSql(withSizes: boolean): string {
-    const size: string = withSizes
-      ? `CASE
-          WHEN c.relkind = 'p' THEN (
-            SELECT SUM(pg_catalog.pg_total_relation_size(i.inhrelid))
-            FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)
-          WHEN c.relkind IN ('r', 'm') THEN pg_catalog.pg_total_relation_size(c.oid)
-          ELSE NULL
-        END::bigint`
-      : "NULL::bigint";
-
-    return `SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS relkind,
-        CASE
-          WHEN c.relkind = 'p' THEN (
-            SELECT SUM(GREATEST(COALESCE(cs.n_live_tup, child.reltuples), 0))
-            FROM pg_catalog.pg_inherits i
-            JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid
-            LEFT JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = child.oid
-            WHERE i.inhparent = c.oid)
-          WHEN c.relkind IN ('r', 'm') THEN GREATEST(COALESCE(s.n_live_tup, c.reltuples), 0)
-          ELSE NULL
-        END::bigint AS estimated_rows,
-        ${size} AS size_bytes,
-        CASE
-          WHEN c.relkind = 'p' THEN (
-            SELECT SUM(COALESCE(cs.n_tup_ins, 0) + COALESCE(cs.n_tup_upd, 0) + COALESCE(cs.n_tup_del, 0))
-            FROM pg_catalog.pg_inherits i
-            JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = i.inhrelid
-            WHERE i.inhparent = c.oid)
-          WHEN c.relkind IN ('r', 'm') AND s.relid IS NOT NULL
-            THEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0)
-          ELSE NULL
-        END::bigint AS write_count,
-        CASE
-          WHEN c.relkind = 'p' THEN (
-            SELECT SUM(COALESCE(cs.seq_scan, 0) + COALESCE(cs.idx_scan, 0))
-            FROM pg_catalog.pg_inherits i
-            JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = i.inhrelid
-            WHERE i.inhparent = c.oid)
-          WHEN c.relkind IN ('r', 'm') AND s.relid IS NOT NULL
-            THEN COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0)
-          ELSE NULL
-        END::bigint AS read_count
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid
-      WHERE ${PostgresCatalog.RELATION_FILTER}
-      ORDER BY n.nspname, c.relname
-      LIMIT $1`;
+    return getPostgresTablesSql(withSizes);
   }
 
   public async readLineage(
@@ -761,10 +771,9 @@ class PostgresCatalog implements CatalogSession {
 
     return await readViewLineage(
       async (): Promise<Array<Record<string, unknown>>> => {
-        return await this.rows(
-          pgViewLineageSql("NOT IN ('pg_catalog', 'information_schema')"),
-          [MAX_LINEAGE_EDGES_PER_COLLECTION],
-        );
+        return await this.rows(POSTGRES_VIEW_LINEAGE_SQL, [
+          MAX_LINEAGE_EDGES_PER_COLLECTION,
+        ]);
       },
     );
   }
@@ -783,10 +792,7 @@ class PostgresCatalog implements CatalogSession {
       tableRows = await this.rows(this.tablesSql(false), [options.maxTables]);
     }
 
-    const [recovery] = await this.rows(
-      "SELECT pg_catalog.pg_is_in_recovery() AS in_recovery",
-      [],
-    );
+    const [recovery] = await this.rows(POSTGRES_RECOVERY_SQL, []);
     const isReplica: boolean = recovery?.["in_recovery"] === true;
 
     if (isReplica) {
@@ -823,11 +829,7 @@ class PostgresCatalog implements CatalogSession {
        * The counters count since the database's statistics were reset; a
        * restart before PostgreSQL 15 lost them too, so the later of the two.
        */
-      const [epoch] = await this.rows(
-        `SELECT EXTRACT(EPOCH FROM (now() - GREATEST(COALESCE(d.stats_reset, pg_catalog.pg_postmaster_start_time()), pg_catalog.pg_postmaster_start_time())))::bigint AS seconds
-          FROM pg_catalog.pg_stat_database d WHERE d.datname = pg_catalog.current_database()`,
-        [],
-      );
+      const [epoch] = await this.rows(POSTGRES_STATS_RESET_SQL, []);
       secondsSinceStatsReset = readCount(epoch?.["seconds"]);
     } catch (error) {
       warnings.push(
@@ -836,16 +838,7 @@ class PostgresCatalog implements CatalogSession {
     }
 
     const columnRows: Array<Record<string, unknown>> = await this.rows(
-      `SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS column_name,
-          pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
-          NOT a.attnotnull AS is_nullable, a.attnum AS ordinal_position
-        FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE a.attnum > 0 AND NOT a.attisdropped
-          AND ${PostgresCatalog.RELATION_FILTER}
-        ORDER BY n.nspname, c.relname, a.attnum
-        LIMIT $1`,
+      POSTGRES_COLUMNS_SQL,
       [options.maxColumns],
     );
 
@@ -977,20 +970,14 @@ class MySqlCatalog implements CatalogSession {
 
   // Half of its connections working at once is a server a check should leave alone.
   public async isBusy(): Promise<boolean> {
-    const [running] = await this.run(
-      "SHOW GLOBAL STATUS LIKE 'Threads_running'",
-    );
-    const [limit] = await this.run(
-      "SELECT @@max_connections AS max_connections",
-    );
+    const [running] = await this.run(MYSQL_THREADS_RUNNING_SQL);
+    const [limit] = await this.run(MYSQL_MAX_CONNECTIONS_SQL);
 
     return isBusyAtShare(
       running?.["Value"] ?? running?.["value"],
       limit?.["max_connections"],
     );
   }
-
-  private static readonly SCHEMA_FILTER: string = `NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')`;
 
   // Each view's tables (MySQL 8.0.13 and later; MariaDB keeps none).
   public async readLineage(
@@ -1002,16 +989,9 @@ class MySqlCatalog implements CatalogSession {
 
     return await readViewLineage(
       async (): Promise<Array<Record<string, unknown>>> => {
-        return await this.inReadOnlyTransaction(
-          `SELECT VIEW_SCHEMA AS downstream_schema, VIEW_NAME AS downstream_table,
-            TABLE_SCHEMA AS upstream_schema, TABLE_NAME AS upstream_table
-          FROM information_schema.VIEW_TABLE_USAGE
-          WHERE VIEW_SCHEMA ${MySqlCatalog.SCHEMA_FILTER}
-            AND (DATABASE() IS NULL OR VIEW_SCHEMA = DATABASE())
-          ORDER BY VIEW_SCHEMA, VIEW_NAME, TABLE_SCHEMA, TABLE_NAME
-          LIMIT ?`,
-          [MAX_LINEAGE_EDGES_PER_COLLECTION],
-        );
+        return await this.inReadOnlyTransaction(MYSQL_VIEW_LINEAGE_SQL, [
+          MAX_LINEAGE_EDGES_PER_COLLECTION,
+        ]);
       },
       (message: string): boolean => {
         return message.toUpperCase().includes("VIEW_TABLE_USAGE");
@@ -1023,18 +1003,7 @@ class MySqlCatalog implements CatalogSession {
     const warnings: Array<string> = [];
 
     const tableRows: Array<Record<string, unknown>> =
-      await this.inReadOnlyTransaction(
-        `SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, TABLE_TYPE AS table_type,
-          TABLE_ROWS AS estimated_rows,
-          CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) ELSE NULL END AS size_bytes,
-          CASE WHEN UPDATE_TIME IS NULL THEN NULL ELSE TIMESTAMPDIFF(SECOND, UPDATE_TIME, NOW()) END AS seconds_since_change
-        FROM information_schema.TABLES
-        WHERE TABLE_SCHEMA ${MySqlCatalog.SCHEMA_FILTER}
-          AND (DATABASE() IS NULL OR TABLE_SCHEMA = DATABASE())
-        ORDER BY TABLE_SCHEMA, TABLE_NAME
-        LIMIT ?`,
-        [options.maxTables],
-      );
+      await this.inReadOnlyTransaction(MYSQL_TABLES_SQL, [options.maxTables]);
 
     const writeCounts: Map<string, number> = new Map();
     const readCounts: Map<string, number> = new Map();
@@ -1042,16 +1011,7 @@ class MySqlCatalog implements CatalogSession {
 
     try {
       const counterRows: Array<Record<string, unknown>> =
-        await this.inReadOnlyTransaction(
-          `SELECT OBJECT_SCHEMA AS table_schema, OBJECT_NAME AS table_name,
-            COUNT_INSERT + COUNT_UPDATE + COUNT_DELETE AS write_count,
-            COUNT_READ AS read_count
-          FROM performance_schema.table_io_waits_summary_by_table
-          WHERE OBJECT_TYPE = 'TABLE'
-            AND OBJECT_SCHEMA ${MySqlCatalog.SCHEMA_FILTER}
-            AND (DATABASE() IS NULL OR OBJECT_SCHEMA = DATABASE())`,
-          [],
-        );
+        await this.inReadOnlyTransaction(MYSQL_COUNTERS_SQL, []);
 
       for (const row of counterRows) {
         const key: string = keyOf(
@@ -1071,10 +1031,7 @@ class MySqlCatalog implements CatalogSession {
       }
 
       // performance_schema counts since the server started.
-      const [uptime] = await this.inReadOnlyTransaction(
-        `SELECT VARIABLE_VALUE AS seconds FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'`,
-        [],
-      );
+      const [uptime] = await this.inReadOnlyTransaction(MYSQL_UPTIME_SQL, []);
       secondsSinceStatsReset = readCount(uptime?.["seconds"]);
     } catch (error) {
       warnings.push(
@@ -1114,16 +1071,7 @@ class MySqlCatalog implements CatalogSession {
     }
 
     const columnRows: Array<Record<string, unknown>> =
-      await this.inReadOnlyTransaction(
-        `SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, COLUMN_NAME AS column_name,
-          COLUMN_TYPE AS data_type, IS_NULLABLE AS is_nullable, ORDINAL_POSITION AS ordinal_position
-        FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA ${MySqlCatalog.SCHEMA_FILTER}
-          AND (DATABASE() IS NULL OR TABLE_SCHEMA = DATABASE())
-        ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
-        LIMIT ?`,
-        [options.maxColumns],
-      );
+      await this.inReadOnlyTransaction(MYSQL_COLUMNS_SQL, [options.maxColumns]);
 
     return {
       tables,
@@ -1841,6 +1789,7 @@ class SnowflakeCatalog implements CatalogSession {
     // A connection that cannot list its database's schemas cannot collect.
     await session.api.query({
       statement: `SHOW SCHEMAS IN DATABASE ${snowflakeIdentifier(connection.database)} LIMIT 1`,
+      operation: "checking the connection (SHOW SCHEMAS)",
     });
 
     return session;
@@ -1854,6 +1803,7 @@ class SnowflakeCatalog implements CatalogSession {
       statement: sql,
       bindings: params,
       useWarehouse: true,
+      operation: "running a check",
     });
   }
 
@@ -1885,6 +1835,7 @@ class SnowflakeCatalog implements CatalogSession {
         statement: SNOWFLAKE_VIEW_LINEAGE_QUERY,
         bindings: [this.database],
         useWarehouse: true,
+        operation: "reading view lineage (OBJECT_DEPENDENCIES)",
       });
 
       for (const row of rows) {
@@ -1915,6 +1866,7 @@ class SnowflakeCatalog implements CatalogSession {
         statement: buildSnowflakeQueryLineageQuery(window),
         bindings: [this.database],
         useWarehouse: true,
+        operation: "reading query lineage (ACCESS_HISTORY)",
       })) {
         const upstream: ReturnType<typeof readSnowflakeObjectParts> =
           readSnowflakeObjectParts(row["upstream_object"], this.database);
@@ -1952,6 +1904,7 @@ class SnowflakeCatalog implements CatalogSession {
           statement: buildSnowflakeColumnLineageQuery(window),
           bindings: [this.database],
           useWarehouse: true,
+          operation: "reading column lineage (ACCESS_HISTORY)",
         })) {
           const edge: CollectedLineageEdge | undefined = queryEdges.get(
             `${row["upstream_object"]}\u0000${row["downstream_object"]}`.toUpperCase(),
@@ -1996,6 +1949,7 @@ class SnowflakeCatalog implements CatalogSession {
 
     for (const row of await this.api.query({
       statement: `SHOW TABLES IN DATABASE ${database} LIMIT ${limit}`,
+      operation: "listing the tables (SHOW TABLES)",
     })) {
       const kind: DataAssetKind | null = readSnowflakeTableKind(row);
       const schema: string = readText(
@@ -2024,6 +1978,7 @@ class SnowflakeCatalog implements CatalogSession {
     try {
       for (const row of await this.api.query({
         statement: `SHOW VIEWS IN DATABASE ${database} LIMIT ${limit}`,
+        operation: "listing the views (SHOW VIEWS)",
       })) {
         const schema: string = readText(
           row["schema_name"],
@@ -2075,6 +2030,7 @@ class SnowflakeCatalog implements CatalogSession {
 
         for (const row of await this.api.query({
           statement: `SHOW COLUMNS IN SCHEMA ${database}.${snowflakeIdentifier(schema)}`,
+          operation: `reading the columns of ${schema.slice(0, 60)} (SHOW COLUMNS)`,
         })) {
           const table: string = readText(
             row["table_name"],
@@ -2146,6 +2102,7 @@ class SnowflakeCatalog implements CatalogSession {
         statement: buildSnowflakeSpendQuery(true),
         bindings: [this.database],
         useWarehouse: true,
+        operation: "reading credits per job (QUERY_ATTRIBUTION_HISTORY)",
       });
     } catch (attributionError) {
       try {
@@ -2153,6 +2110,7 @@ class SnowflakeCatalog implements CatalogSession {
           statement: buildSnowflakeSpendQuery(false),
           bindings: [this.database],
           useWarehouse: true,
+          operation: "reading warehouse spend (QUERY_HISTORY)",
         });
         warnings.push(
           `Credits per job were left out (QUERY_ATTRIBUTION_HISTORY could not be read): ${describeError(attributionError).slice(0, 200)}`,
@@ -2177,6 +2135,7 @@ class SnowflakeCatalog implements CatalogSession {
         statement: SNOWFLAKE_WRITTEN_TABLES_QUERY,
         bindings: [this.database],
         useWarehouse: true,
+        operation: "reading the tables jobs wrote (ACCESS_HISTORY)",
       })) {
         const table: { schema: string; table: string } | null =
           readSnowflakeObjectName(row["object_name"], this.database);
@@ -2520,6 +2479,82 @@ export function readBigQueryKind(type: unknown): DataAssetKind | null {
 }
 
 /*
+ * A BigQuery dataset's views over their tables, from INFORMATION_SCHEMA.VIEWS:
+ * each FROM / JOIN target in view_definition, with cross-dataset and
+ * cross-project references preserved in upstreamDatabase so CollectedLineage
+ * matches them against whichever store watches that dataset.
+ */
+export function readBigQueryViewLineage(
+  rows: Array<Record<string, unknown>>,
+  connection: Pick<BigQueryConnection, "projectId" | "dataset">,
+): Array<CollectedLineageEdge> {
+  const edges: Array<CollectedLineageEdge> = [];
+  const seen: Set<string> = new Set();
+
+  for (const row of rows) {
+    const viewName: string = readText(
+      row["table_name"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const definition: string = String(row["view_definition"] ?? "");
+
+    if (!viewName || !definition) {
+      continue;
+    }
+
+    for (const ref of readSqlTables(definition)) {
+      const upstreamProject: string = ref.database || connection.projectId;
+      const upstreamDataset: string = ref.schema || connection.dataset;
+      const upstreamTable: string = ref.table;
+      const isSelf: boolean =
+        upstreamProject.toLowerCase() === connection.projectId.toLowerCase() &&
+        upstreamDataset.toLowerCase() === connection.dataset.toLowerCase() &&
+        upstreamTable.toLowerCase() === viewName.toLowerCase();
+
+      if (isSelf) {
+        continue;
+      }
+
+      const key: string = [
+        upstreamProject,
+        upstreamDataset,
+        upstreamTable,
+        connection.dataset,
+        viewName,
+      ]
+        .join("\u0000")
+        .toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+
+      const isSameDataset: boolean =
+        upstreamProject.toLowerCase() === connection.projectId.toLowerCase() &&
+        upstreamDataset.toLowerCase() === connection.dataset.toLowerCase();
+      const edge: CollectedLineageEdge | null = readLineageRow(
+        {
+          upstream_database: isSameDataset ? null : upstreamProject,
+          upstream_schema: upstreamDataset,
+          upstream_table: upstreamTable,
+          downstream_schema: connection.dataset,
+          downstream_table: viewName,
+        },
+        DataAssetLineageSource.ViewDefinition,
+      );
+
+      if (edge) {
+        edges.push(edge);
+      }
+    }
+  }
+
+  return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+}
+
+/*
  * Google BigQuery, a dataset at a time (BigQueryApi): __TABLES__ gives each
  * table and view with its rows, bytes and last change; the dataset's
  * INFORMATION_SCHEMA.COLUMNS its columns. A data check runs as a query job
@@ -2530,6 +2565,7 @@ class BigQueryCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "bigquery";
   private readonly api: BigQueryApi;
   private readonly connection: BigQueryConnection;
+  private hasViews: boolean | null = null;
 
   private constructor(api: BigQueryApi, connection: BigQueryConnection) {
     this.api = api;
@@ -2553,6 +2589,7 @@ class BigQueryCatalog implements CatalogSession {
         statement: sql,
         params,
         maximumBytesBilled: limits?.maxBytesScanned,
+        operation: "running a check",
       });
     } catch (error) {
       if (
@@ -2571,40 +2608,75 @@ class BigQueryCatalog implements CatalogSession {
   }
 
   /*
-   * A query job that read one table and wrote another of this dataset, from
-   * the jobs view of the dataset's project and location (its referenced
-   * and destination tables): a scheduled query, a dbt model, a MERGE. Jobs
-   * run in another project are in that project's view, not this one's.
-   * The view is partitioned by creation time, so only the hours read are
-   * billed (BigQuery's 10 MB minimum, mostly); the service account needs
-   * BigQuery Resource Viewer (bigquery.jobs.listAll) to see every user's.
+   * Views over their tables (INFORMATION_SCHEMA.VIEWS), and query jobs that
+   * read one table and wrote another of this dataset (INFORMATION_SCHEMA.JOBS):
+   * a scheduled query, a dbt model, a MERGE. Jobs run in another project are
+   * in that project's view, not this one's. The jobs view is partitioned by
+   * creation time, so only the hours read are billed (BigQuery's 10 MB
+   * minimum, mostly); the service account needs BigQuery Resource Viewer
+   * (bigquery.jobs.listAll) to see every user's.
    */
   public async readLineage(
     options: TableHealthCollectOptions,
   ): Promise<LineageRead> {
+    const lookback: number = readLookback(options);
+    const edges: Array<CollectedLineageEdge> = [];
+    const warnings: Array<string> = [];
+    let isViewLineageComplete: boolean = false;
+
+    if (this.hasViews === false) {
+      isViewLineageComplete = true;
+    } else {
+      try {
+        const viewRows: Array<Record<string, unknown>> = await this.api.query({
+          statement: `SELECT table_name, view_definition
+            FROM ${this.datasetReference()}.INFORMATION_SCHEMA.VIEWS
+            ORDER BY table_name
+            LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
+          operation: "reading view lineage (INFORMATION_SCHEMA.VIEWS)",
+        });
+
+        edges.push(...readBigQueryViewLineage(viewRows, this.connection));
+        isViewLineageComplete =
+          viewRows.length < MAX_LINEAGE_EDGES_PER_COLLECTION;
+      } catch (error) {
+        warnings.push(
+          `The lineage of views was left out (INFORMATION_SCHEMA.VIEWS could not be read): ${describeError(error).slice(0, 200)}`,
+        );
+      }
+    }
+
     const query: { statement: string; params: Array<string> } | null =
-      buildBigQueryLineageQuery(this.connection, readLookback(options));
+      lookback > 0
+        ? buildBigQueryLineageQuery(this.connection, lookback)
+        : null;
 
     if (!query) {
-      return NO_LINEAGE;
+      return {
+        edges: edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+        isViewLineageComplete,
+        warnings,
+      };
     }
 
     try {
-      const rows: Array<Record<string, unknown>> = await this.api.query(query);
+      const rows: Array<Record<string, unknown>> = await this.api.query({
+        ...query,
+        operation: "reading lineage (INFORMATION_SCHEMA.JOBS)",
+      });
 
-      return {
-        edges: readLineageRows(rows, DataAssetLineageSource.QueryHistory),
-        isViewLineageComplete: false,
-        warnings: [],
-      };
+      edges.push(...readLineageRows(rows, DataAssetLineageSource.QueryHistory));
     } catch (error) {
-      return {
-        ...NO_LINEAGE,
-        warnings: [
-          `Lineage from query history was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): ${describeError(error).slice(0, 200)}`,
-        ],
-      };
+      warnings.push(
+        `Lineage from query history was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): ${describeError(error).slice(0, 200)}`,
+      );
     }
+
+    return {
+      edges: edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+      isViewLineageComplete,
+      warnings,
+    };
   }
 
   public async read(options: TableHealthCollectOptions): Promise<CatalogRead> {
@@ -2618,6 +2690,7 @@ class BigQueryCatalog implements CatalogSession {
         FROM ${this.datasetReference()}.__TABLES__
         ORDER BY table_id
         LIMIT ${options.maxTables}`,
+      operation: "listing the tables (__TABLES__)",
     })) {
       const kind: DataAssetKind | null = readBigQueryKind(row["type"]);
       const name: string = readText(row["table_id"], MAX_IDENTIFIER_LENGTH);
@@ -2643,6 +2716,10 @@ class BigQueryCatalog implements CatalogSession {
       });
     }
 
+    this.hasViews = tables.some((table: RawTable): boolean => {
+      return table.kind === DataAssetKind.View;
+    });
+
     let columns: Array<RawColumn> = [];
 
     try {
@@ -2652,6 +2729,7 @@ class BigQueryCatalog implements CatalogSession {
             FROM ${this.datasetReference()}.INFORMATION_SCHEMA.COLUMNS
             ORDER BY table_name, ordinal_position
             LIMIT ${options.maxColumns}`,
+          operation: "reading the columns (INFORMATION_SCHEMA.COLUMNS)",
         })
       )
         .map((row: Record<string, unknown>): RawColumn | null => {
@@ -2692,7 +2770,10 @@ class BigQueryCatalog implements CatalogSession {
     }
 
     try {
-      const rows: Array<Record<string, unknown>> = await this.api.query(query);
+      const rows: Array<Record<string, unknown>> = await this.api.query({
+        ...query,
+        operation: "reading warehouse spend (INFORMATION_SCHEMA.JOBS)",
+      });
 
       return {
         jobs: rows
@@ -2907,6 +2988,71 @@ export function readClickHouseInsertLineage(
   return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
 }
 
+// Regular ClickHouse views (engine = 'View'): their upstream tables from CREATE VIEW ... AS SELECT ...
+export function readClickHouseViewLineage(
+  rows: Array<Record<string, unknown>>,
+): Array<CollectedLineageEdge> {
+  const edges: Array<CollectedLineageEdge> = [];
+  const seen: Set<string> = new Set();
+
+  for (const row of rows) {
+    const database: string = readText(
+      row["database"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const viewName: string = readText(
+      row["name"],
+      MAX_IDENTIFIER_LENGTH,
+    ).trim();
+    const definition: string = String(row["definition"] ?? "");
+
+    if (!database || !viewName || !definition) {
+      continue;
+    }
+
+    const asMatch: RegExpMatchArray | null =
+      definition.match(/\bAS\s+([\s\S]+)$/i);
+    const sql: string = asMatch ? asMatch[1]! : definition;
+
+    for (const ref of readSqlTables(sql)) {
+      const upstreamSchema: string = ref.schema || database;
+      const upstreamTable: string = ref.table;
+      const isSameDb: boolean =
+        upstreamSchema.toLowerCase() === database.toLowerCase();
+
+      if (isSameDb && upstreamTable.toLowerCase() === viewName.toLowerCase()) {
+        continue;
+      }
+
+      const key: string =
+        `${upstreamSchema}\u0000${upstreamTable}\u0000${database}\u0000${viewName}`.toLowerCase();
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+
+      const edge: CollectedLineageEdge | null = readLineageRow(
+        {
+          upstream_database: isSameDb ? null : upstreamSchema,
+          upstream_schema: upstreamSchema,
+          upstream_table: upstreamTable,
+          downstream_schema: database,
+          downstream_table: viewName,
+        },
+        DataAssetLineageSource.ViewDefinition,
+      );
+
+      if (edge) {
+        edges.push(edge);
+      }
+    }
+  }
+
+  return edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+}
+
 /*
  * ClickHouse, over its HTTP interface (ClickHouseHttpApi): system.tables
  * gives every table and view with its rows and bytes; system.parts each
@@ -2914,14 +3060,15 @@ export function readClickHouseInsertLineage(
  * keeps them), so their sum is the table's write counter; system.part_log,
  * where the server keeps it, the time of each insert; system.columns the
  * columns. The query log, once an hour, says which tables were read, and
- * which INSERT ... SELECT read one table to write another; a materialized
- * view's source tables and its TO table are lineage from its definition.
+ * which INSERT ... SELECT read one table to write another; a view's or
+ * materialized view's source tables and TO table are lineage from its definition.
  * Names are quoted with backticks and values bound as query parameters.
  */
 class ClickHouseCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "clickhouse";
   private readonly api: ClickHouseHttpApi;
   private readonly database: string | null;
+  private hasRegularViews: boolean = false;
 
   private constructor(api: ClickHouseHttpApi, database: string | null) {
     this.api = api;
@@ -2939,7 +3086,10 @@ class ClickHouseCatalog implements CatalogSession {
     );
 
     // A login that cannot read the server's catalog cannot collect.
-    await session.api.query({ statement: "SELECT 1 AS reachable" });
+    await session.api.query({
+      statement: "SELECT 1 AS reachable",
+      operation: "checking the connection",
+    });
 
     return session;
   }
@@ -2948,7 +3098,11 @@ class ClickHouseCatalog implements CatalogSession {
     sql: string,
     params: Array<string>,
   ): Promise<Array<Record<string, unknown>>> {
-    return await this.api.query({ statement: sql, params });
+    return await this.api.query({
+      statement: sql,
+      params,
+      operation: "running a check",
+    });
   }
 
   // The databases read: the connection's one, or every one but the server's own.
@@ -2996,11 +3150,13 @@ class ClickHouseCatalog implements CatalogSession {
       rows = await this.api.query({
         statement: tablesSql(true),
         params: filter.params,
+        operation: "listing the tables (system.tables, system.parts)",
       });
     } catch (error) {
       rows = await this.api.query({
         statement: tablesSql(false),
         params: filter.params,
+        operation: "listing the tables (system.tables)",
       });
       warnings.push(
         `Inserts are seen by a table's rows alone (system.parts could not be read): ${describeError(error).slice(0, 200)}`,
@@ -3021,6 +3177,7 @@ class ClickHouseCatalog implements CatalogSession {
           WHERE event_date >= yesterday() AND event_type = 'NewPart' AND ${partLogFilter.sql}
           GROUP BY database, table`,
         params: partLogFilter.params,
+        operation: "reading insert times (system.part_log)",
       })) {
         const seconds: number | null = readCount(row["seconds_since_change"]);
 
@@ -3094,6 +3251,7 @@ class ClickHouseCatalog implements CatalogSession {
             ORDER BY database, table, position
             LIMIT ${options.maxColumns}`,
           params: columnFilter.params,
+          operation: "reading the columns (system.columns)",
         })
       )
         .map((row: Record<string, unknown>): RawColumn | null => {
@@ -3107,6 +3265,10 @@ class ClickHouseCatalog implements CatalogSession {
         `Columns were left out (system.columns could not be read): ${describeError(error).slice(0, 200)}`,
       );
     }
+
+    this.hasRegularViews = tables.some((table: RawTable): boolean => {
+      return table.kind === DataAssetKind.View;
+    });
 
     return { tables, columns, warnings, secondsSinceStatsReset: null };
   }
@@ -3137,6 +3299,7 @@ class ClickHouseCatalog implements CatalogSession {
             AND type = 'QueryFinish' AND query_kind = 'Select' AND user != currentUser()
           GROUP BY full_name
           LIMIT ${MAX_TABLES_PER_COLLECTION * 2}`,
+        operation: "reading when tables were read (system.query_log)",
       })) {
         const name: string = String(row["full_name"] ?? "");
         const dot: number = name.indexOf(".");
@@ -3176,6 +3339,7 @@ class ClickHouseCatalog implements CatalogSession {
             WHERE ${filter.sql} AND length(dependencies_table) > 0
             LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
           params: filter.params,
+          operation: "reading view lineage (system.tables)",
         })) {
           const databases: Array<unknown> = Array.isArray(
             row["dependencies_database"],
@@ -3204,6 +3368,7 @@ class ClickHouseCatalog implements CatalogSession {
             WHERE ${filter.sql} AND engine = 'MaterializedView'
             LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
           params: filter.params,
+          operation: "reading materialized view lineage (system.tables)",
         })) {
           const target: { schema: string; table: string } | null =
             readMaterializedViewTarget(
@@ -3224,6 +3389,34 @@ class ClickHouseCatalog implements CatalogSession {
         return edges;
       },
     );
+
+    if (this.hasRegularViews) {
+      try {
+        const filter: { sql: string; params: Array<string> } =
+          this.databaseFilter("database");
+        const regularViewRows: Array<Record<string, unknown>> =
+          await this.api.query({
+            statement: `SELECT database, name, substring(create_table_query, 1, 4000) AS definition
+              FROM system.tables
+              WHERE ${filter.sql} AND engine = 'View'
+              LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
+            params: filter.params,
+            operation: "reading view definitions (system.tables)",
+          });
+
+        views.edges.push(...readClickHouseViewLineage(regularViewRows));
+        views.edges = views.edges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION);
+        views.isViewLineageComplete =
+          views.isViewLineageComplete &&
+          regularViewRows.length < MAX_LINEAGE_EDGES_PER_COLLECTION;
+      } catch (error) {
+        views.isViewLineageComplete = false;
+        views.warnings.push(
+          `The lineage of regular views was left out: ${describeError(error).slice(0, 200)}`,
+        );
+      }
+    }
+
     const lookback: number = readLookback(options);
 
     if (lookback <= 0) {
@@ -3242,6 +3435,7 @@ class ClickHouseCatalog implements CatalogSession {
           GROUP BY normalized_query_hash
           ORDER BY seconds_since_seen
           LIMIT ${MAX_LINEAGE_EDGES_PER_COLLECTION}`,
+        operation: "reading insert lineage (system.query_log)",
       });
 
       return {
@@ -3557,7 +3751,11 @@ class DatabricksCatalog implements CatalogSession {
     sql: string,
     params: Array<string>,
   ): Promise<Array<Record<string, unknown>>> {
-    return await this.api.query({ statement: sql, params });
+    return await this.api.query({
+      statement: sql,
+      params,
+      operation: "running a check",
+    });
   }
 
   public async read(options: TableHealthCollectOptions): Promise<CatalogRead> {
@@ -3650,6 +3848,7 @@ class DatabricksCatalog implements CatalogSession {
             await this.api.query({
               statement: buildDatabricksLineageQuery(lookback),
               namedParams: { catalog: this.api.catalog },
+              operation: "reading lineage (system.access.table_lineage)",
             }),
             this.api.catalog,
           );
@@ -3703,6 +3902,107 @@ export function readGlueKind(tableType: unknown): DataAssetKind {
   return String(tableType ?? "").toUpperCase() === "VIRTUAL_VIEW"
     ? DataAssetKind.View
     : DataAssetKind.Table;
+}
+
+const PRESTO_VIEW_PATTERN: RegExp = /\/\*\s*Presto\s+View:\s*([^*]+?)\s*\*\//i;
+
+/*
+ * The tables an Athena / Glue VIRTUAL_VIEW reads, from its ViewOriginalText
+ * (Presto/Trino base64-encoded JSON view definition, or plain SQL) or
+ * ViewExpandedText: zero extra API calls and zero Athena query cost.
+ */
+export function readGlueViewSources(
+  info: JSONObject,
+  defaultDatabase: string,
+): Array<{ schema: string; table: string }> {
+  if (readGlueKind(info["TableType"]) !== DataAssetKind.View) {
+    return [];
+  }
+
+  const viewName: string = readText(info["Name"], MAX_IDENTIFIER_LENGTH).trim();
+  const viewDatabase: string =
+    readText(info["DatabaseName"], MAX_IDENTIFIER_LENGTH).trim() ||
+    defaultDatabase;
+  const originalText: string =
+    typeof info["ViewOriginalText"] === "string"
+      ? info["ViewOriginalText"].trim()
+      : "";
+  const expandedText: string =
+    typeof info["ViewExpandedText"] === "string"
+      ? info["ViewExpandedText"].trim()
+      : "";
+
+  let sql: string = "";
+  let defaultSchema: string = viewDatabase;
+
+  const prestoMatch: RegExpMatchArray | null =
+    originalText.match(PRESTO_VIEW_PATTERN);
+
+  if (prestoMatch && prestoMatch[1]) {
+    try {
+      const decoded: string = Buffer.from(
+        prestoMatch[1].replace(/\s+/g, ""),
+        "base64",
+      ).toString("utf8");
+      const parsed: unknown = JSON.parse(decoded);
+
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record: Record<string, unknown> = parsed as Record<
+          string,
+          unknown
+        >;
+
+        if (typeof record["originalSql"] === "string") {
+          sql = record["originalSql"];
+        }
+
+        if (typeof record["schema"] === "string" && record["schema"].trim()) {
+          defaultSchema = record["schema"].trim();
+        }
+      }
+    } catch {
+      // Unparseable Presto view payload: fall back to expanded SQL when present.
+    }
+  }
+
+  if (!sql) {
+    sql = prestoMatch ? expandedText : originalText || expandedText;
+  }
+
+  if (!sql) {
+    return [];
+  }
+
+  const sources: Array<{ schema: string; table: string }> = [];
+  const seen: Set<string> = new Set();
+
+  for (const ref of readSqlTables(sql)) {
+    const schema: string = (ref.schema || defaultSchema).slice(
+      0,
+      MAX_IDENTIFIER_LENGTH,
+    );
+    const table: string = ref.table.slice(0, MAX_IDENTIFIER_LENGTH);
+
+    if (
+      !schema ||
+      !table ||
+      (schema.toLowerCase() === viewDatabase.toLowerCase() &&
+        table.toLowerCase() === viewName.toLowerCase())
+    ) {
+      continue;
+    }
+
+    const key: string = `${schema}\u0000${table}`.toLowerCase();
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    sources.push({ schema, table });
+  }
+
+  return sources;
 }
 
 /*
@@ -3803,6 +4103,8 @@ export function readGlueTable(
 class AthenaCatalog implements CatalogSession {
   public readonly engine: DatabaseEngine = "athena";
   private readonly api: AthenaApi;
+  private viewEdges: Array<CollectedLineageEdge> = [];
+  private isCatalogComplete: boolean = false;
 
   private constructor(api: AthenaApi) {
     this.api = api;
@@ -3827,6 +4129,7 @@ class AthenaCatalog implements CatalogSession {
       statement: sql,
       params,
       maxBytesScanned: limits?.maxBytesScanned,
+      operation: "running a check",
     });
   }
 
@@ -3834,8 +4137,12 @@ class AthenaCatalog implements CatalogSession {
     const now: Date = new Date();
     const tables: Array<RawTable> = [];
     const columns: Array<RawColumn> = [];
+    const viewEdges: Array<CollectedLineageEdge> = [];
+    const infos: Array<JSONObject> = await this.api.listTables(
+      options.maxTables,
+    );
 
-    for (const info of await this.api.listTables(options.maxTables)) {
+    for (const info of infos) {
       const read: ReturnType<typeof readGlueTable> = readGlueTable(info, now);
 
       if (!read) {
@@ -3849,9 +4156,40 @@ class AthenaCatalog implements CatalogSession {
           columns.push(column);
         }
       }
+
+      for (const source of readGlueViewSources(info, this.api.database)) {
+        const isCrossDatabase: boolean =
+          source.schema.toLowerCase() !== read.table.schema.toLowerCase();
+        const edge: CollectedLineageEdge | null = readLineageRow(
+          {
+            upstream_database: isCrossDatabase ? source.schema : null,
+            upstream_schema: source.schema,
+            upstream_table: source.table,
+            downstream_schema: read.table.schema,
+            downstream_table: read.table.name,
+          },
+          DataAssetLineageSource.ViewDefinition,
+        );
+
+        if (edge) {
+          viewEdges.push(edge);
+        }
+      }
     }
 
+    this.viewEdges = viewEdges;
+    this.isCatalogComplete = infos.length < options.maxTables;
+
     return { tables, columns, warnings: [], secondsSinceStatsReset: null };
+  }
+
+  // Read with the Glue catalog: every VIRTUAL_VIEW's upstream tables, at no Athena query cost.
+  public async readLineage(): Promise<LineageRead> {
+    return {
+      edges: this.viewEdges.slice(0, MAX_LINEAGE_EDGES_PER_COLLECTION),
+      isViewLineageComplete: this.isCatalogComplete,
+      warnings: [],
+    };
   }
 
   public async close(): Promise<void> {
@@ -4809,6 +5147,908 @@ class MongoCatalog implements CatalogSession {
   }
 }
 
+// The schema Dataverse's SQL endpoint puts every table in.
+export const DATAVERSE_SCHEMA: string = "dbo";
+// How many tables' newest changes one Dataverse collection reads at once.
+const DATAVERSE_PARALLEL_READS: number = 4;
+// The longest a check runs on Dataverse's SQL endpoint, which ends a query itself after five minutes.
+export const DATAVERSE_SQL_TIMEOUT_IN_MS: number = 120_000;
+// What a driver says when no server answered on a port: the other port may answer.
+const NETWORK_ERROR_CODES: ReadonlyArray<string> = [
+  "ESOCKET",
+  "ETIMEOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+];
+
+/*
+ * An attribute's type, as a column's: its AttributeTypeName without "Type"
+ * (StringType is string, LookupType lookup), else its AttributeType.
+ */
+export function readDataverseColumnType(attribute: JSONObject): string {
+  const typeName: unknown = attribute["AttributeTypeName"];
+  const named: string = readText(
+    typeName && typeof typeName === "object"
+      ? (typeName as JSONObject)["Value"]
+      : "",
+    MAX_COLUMN_TYPE_LENGTH,
+  ).trim();
+  const type: string = named
+    ? named.replace(/Type$/, "")
+    : readText(attribute["AttributeType"], MAX_COLUMN_TYPE_LENGTH).trim();
+
+  return (type || "unknown").toLowerCase();
+}
+
+/*
+ * A Dataverse table's columns, by its attribute definitions: every column
+ * that can be read, in the order of its column number. A column derived
+ * from another (a lookup's name, kept with the lookup) is left out: it
+ * comes and goes with the column it is of. A column is NOT NULL only when
+ * Dataverse itself requires it (SystemRequired): one a form requires can
+ * still be empty.
+ */
+export function readDataverseColumns(
+  table: string,
+  attributes: Array<JSONObject>,
+): Array<RawColumn> {
+  const columns: Array<RawColumn> = [];
+
+  attributes.forEach((attribute: JSONObject, index: number) => {
+    const name: string = readText(
+      attribute["LogicalName"],
+      MAX_COLUMN_NAME_LENGTH,
+    )
+      .trim()
+      .toLowerCase();
+    const attributeOf: unknown = attribute["AttributeOf"];
+
+    if (
+      !name ||
+      attribute["IsValidForRead"] === false ||
+      (typeof attributeOf === "string" && attributeOf.trim().length > 0)
+    ) {
+      return;
+    }
+
+    const requiredLevel: unknown = attribute["RequiredLevel"];
+    const required: string = readText(
+      requiredLevel && typeof requiredLevel === "object"
+        ? (requiredLevel as JSONObject)["Value"]
+        : requiredLevel,
+      40,
+    );
+    const columnNumber: number = Number(attribute["ColumnNumber"]);
+
+    columns.push({
+      schema: DATAVERSE_SCHEMA,
+      table,
+      column: {
+        name,
+        dataType: readDataverseColumnType(attribute),
+        isNullable: required !== "SystemRequired",
+        position:
+          Number.isInteger(columnNumber) && columnNumber > 0
+            ? columnNumber
+            : index + 1,
+      },
+    });
+  });
+
+  return columns;
+}
+
+// Why Dataverse's SQL endpoint could not be used, saying what to turn on, short enough to be kept whole.
+export function describeDataverseSqlError(error: unknown): string {
+  const code: string = String((error as { code?: unknown })?.code ?? "");
+  const message: string = asSentence(describeError(error).slice(0, 80));
+
+  if (code === "ELOGIN") {
+    return `Dataverse's SQL endpoint refused the app: ${message} Checks run on the TDS endpoint: turn it on, and where user level access control is on, give the app's role the Allow user to access TDS endpoint privilege.`;
+  }
+
+  return `Dataverse's SQL endpoint could not be reached: ${message} Checks run on the TDS endpoint, on port 1433 or 5558; table health does not need it.`;
+}
+
+function isNetworkError(error: unknown): boolean {
+  return NETWORK_ERROR_CODES.includes(
+    String((error as { code?: unknown })?.code ?? ""),
+  );
+}
+
+// How many tables a warning about tables left out names before "...".
+const MAX_TABLES_NAMED_IN_WARNING: number = 5;
+// The most of Dataverse's answer a warning keeps, so the whole warning fits.
+const MAX_DATAVERSE_REASON_LENGTH: number = 240;
+// After this many tables in a row get no answer at all, the rest are left to the next collection.
+const MAX_DATAVERSE_OUTAGES_IN_A_ROW: number = 3;
+
+// What Dataverse answered when a read failed, for a warning that names the tables itself.
+function dataverseReasonOf(error: unknown): string {
+  return (
+    error instanceof DataverseRequestError ? error.reason : describeError(error)
+  ).slice(0, MAX_DATAVERSE_REASON_LENGTH);
+}
+
+function countDataverseTables(count: number): string {
+  return count === 1 ? "1 table" : `${count} tables`;
+}
+
+// The tables a warning names: the first few, then "...".
+function nameDataverseTables(names: Array<string>): string {
+  return `${names.slice(0, MAX_TABLES_NAMED_IN_WARNING).join(", ")}${names.length > MAX_TABLES_NAMED_IN_WARNING ? ", ..." : ""}`;
+}
+
+/*
+ * One warning for the tables a read left out: how many, which, and the
+ * first answer Dataverse gave about them. Null when it left none out.
+ */
+export function describeSkippedDataverseTables(
+  what: string,
+  skipped: Array<DataverseSkippedTables>,
+): string | null {
+  const names: Array<string> = skipped.flatMap(
+    (entry: DataverseSkippedTables): Array<string> => {
+      return entry.logicalNames;
+    },
+  );
+
+  if (names.length === 0) {
+    return null;
+  }
+
+  return `${what} of ${countDataverseTables(names.length)} could not be read (${nameDataverseTables(names)}): ${skipped[0]!.reason.slice(0, MAX_DATAVERSE_REASON_LENGTH)}`;
+}
+
+/*
+ * One warning for the tables a collection skipped without asking, because
+ * Dataverse refused them before and their next try has not come (#9541):
+ * how many, which, and how to ask again at once. Null when none was.
+ */
+export function describeWaitingDataverseTables(
+  waiting: Array<SkippedTable>,
+): string | null {
+  const names: Array<string> = Array.from(
+    new Set(
+      waiting.map((entry: SkippedTable): string => {
+        return entry.table;
+      }),
+    ),
+  );
+
+  if (names.length === 0) {
+    return null;
+  }
+
+  return names.length === 1
+    ? `1 table Dataverse refused before is skipped until its next try (${nameDataverseTables(names)}). Collect Now asks it again at once.`
+    : `${names.length} tables Dataverse refused before are skipped until their next try (${nameDataverseTables(names)}). Collect Now asks them again at once.`;
+}
+
+/*
+ * The refusals of a read worth remembering: a table asked alone that
+ * Dataverse answered about (never a group whose read failed as a whole,
+ * nor tables left out unasked), and only when the same read answered for
+ * another table in the collection, so the read itself works.
+ */
+function rememberRefusals(data: {
+  memory: SkippedTableMemory;
+  read: SkippedTableRead;
+  skipped: Array<DataverseSkippedTables>;
+  hasAnswered: boolean;
+}): void {
+  if (!data.hasAnswered) {
+    return;
+  }
+
+  for (const entry of data.skipped) {
+    if (entry.logicalNames.length === 1) {
+      data.memory.refused(entry.logicalNames[0]!, data.read, entry.reason);
+    }
+  }
+}
+
+// The tables a collection reads definitions of: its definitions, whether they are all of them, and the tables Dataverse could not describe.
+interface DataverseDefinitionList {
+  definitions: Array<JSONObject>;
+  isPartial: boolean;
+  unread: Set<string>;
+}
+
+/*
+ * Microsoft Dataverse, an environment at a time (DataverseApi). Every
+ * collection reads the tables' definitions, rows and newest changes from
+ * the Web API, and the columns once an hour - when the query history of
+ * the other engines is read, and at a store's first collection. Each read
+ * is a request against the app's limits, so an excluded table is left out
+ * before anything of it is read, and a 429 Dataverse asks the collection
+ * to wait out for longer than it waits leaves the rest of the reads to the
+ * next collection. A table's change time is its newest modifiedon, its
+ * data's own time: a table not read this time keeps the last one.
+ *
+ * Only a table list that cannot be read at all, or an app Dataverse
+ * refuses, fails a collection. When Dataverse fails the list, its tables
+ * are read in smaller requests (listDefinitions); a table whose rows,
+ * newest row or columns Dataverse fails is left out of that read alone.
+ * The collection's warnings say which tables were left out and why, in
+ * Dataverse's own words.
+ *
+ * A data check runs on the TDS endpoint, opened only when one is due, as
+ * read-only SQL in SQL Server's dialect, its values written in.
+ */
+class DataverseCatalog implements CatalogSession {
+  public readonly engine: DatabaseEngine = "dataverse";
+  private readonly api: DataverseApi;
+  private pool: mssql.ConnectionPool | null = null;
+  private isThrottled: boolean = false;
+
+  private constructor(api: DataverseApi) {
+    this.api = api;
+  }
+
+  public static async open(
+    connectionString: string,
+  ): Promise<DataverseCatalog> {
+    return new DataverseCatalog(
+      new DataverseApi({
+        connection: readDataverseConnection(connectionString),
+      }),
+    );
+  }
+
+  // Leaves the reads after a 429 to the next collection, and says so once; false for anything else, null among it.
+  private noteThrottled(error: unknown, warnings: Array<string>): boolean {
+    if (!(error instanceof DataverseThrottledError)) {
+      return false;
+    }
+
+    if (!this.isThrottled) {
+      this.isThrottled = true;
+      warnings.push(
+        `${error.message} What was not read this time is read at the next collection.`,
+      );
+    }
+
+    return true;
+  }
+
+  /*
+   * Every table's definition, from the one list Dataverse gives. When it
+   * fails that list (a 5xx or a timeout, after its tries), the core tables
+   * and the tables the connection names are read twenty at a time - one at
+   * a time where a group fails - and the custom tables on their own, so a
+   * table Dataverse cannot describe leaves out only itself. Such a list is
+   * partial: a table missing from it is not taken for dropped. When it
+   * holds no table at all, the list's own failure fails the collection.
+   */
+  private async listDefinitions(
+    warnings: Array<string>,
+  ): Promise<DataverseDefinitionList> {
+    try {
+      return {
+        definitions: await this.api.listTables(),
+        isPartial: false,
+        unread: new Set(),
+      };
+    } catch (error) {
+      if (!isServerSideDataverseError(error)) {
+        throw error;
+      }
+
+      const wanted: Array<string> = [
+        ...DATAVERSE_CORE_TABLES,
+        ...this.api.namedTables,
+      ];
+      const named: DataverseTablesRead<Array<JSONObject>> =
+        await this.api.readTableDefinitions(wanted);
+      const definitions: Array<JSONObject> = [...named.result];
+      const unread: Set<string> = new Set();
+      let customError: unknown = null;
+
+      for (const entry of named.skipped) {
+        for (const name of entry.logicalNames) {
+          unread.add(name);
+        }
+      }
+
+      if (named.throttle) {
+        this.noteThrottled(named.throttle, warnings);
+
+        // A table not asked about before the throttle is unread, not missing.
+        const found: Set<string> = new Set(
+          definitions.map((definition: JSONObject): string => {
+            return String(definition["LogicalName"] || "").toLowerCase();
+          }),
+        );
+
+        for (const name of wanted) {
+          if (!found.has(name)) {
+            unread.add(name);
+          }
+        }
+      } else {
+        try {
+          definitions.push(...(await this.api.listCustomTables()));
+        } catch (listError) {
+          if (!this.noteThrottled(listError, warnings)) {
+            customError = listError;
+          }
+        }
+      }
+
+      if (definitions.length === 0) {
+        throw error;
+      }
+
+      warnings.push(
+        `Listing every table failed, so tables were read in smaller requests and none is marked dropped: ${dataverseReasonOf(error)}`,
+      );
+
+      const skippedWarning: string | null = describeSkippedDataverseTables(
+        "The definitions",
+        named.skipped,
+      );
+
+      if (skippedWarning) {
+        warnings.push(skippedWarning);
+      }
+
+      if (customError) {
+        warnings.push(
+          `The environment's own custom tables could not be listed: ${dataverseReasonOf(customError)}`,
+        );
+      }
+
+      return { definitions, isPartial: true, unread };
+    }
+  }
+
+  /*
+   * The environment's fingerprint, as the skipped tables remember it: its
+   * host, the app reading it, the tables the connection names, and every
+   * table the list holds. Another fingerprint starts every skipped table
+   * over (#9541).
+   */
+  private fingerprintOf(definitions: Array<JSONObject>): string {
+    return fingerprintOf([
+      this.api.host,
+      this.api.clientId,
+      ...[...this.api.namedTables].sort(),
+      ...definitions
+        .map((definition: JSONObject): string => {
+          return `${String(definition["LogicalName"] || "").toLowerCase()}:${String(definition["EntitySetName"] || "")}`;
+        })
+        .sort(),
+    ]);
+  }
+
+  /*
+   * Each table's rows. The tables Dataverse refused before are left out of
+   * the groups, so a healthy group is never split for them again: one whose
+   * next try has come is counted on its own, one whose has not is skipped.
+   */
+  private async readRows(
+    watched: Array<DataverseTable>,
+    warnings: Array<string>,
+    memory: SkippedTableMemory,
+  ): Promise<Map<string, number>> {
+    const read: SkippedTableRead = SkippedTableRead.RowCount;
+    const counted: Array<string> = watched
+      .filter(isCountedDataverseTable)
+      .map((table: DataverseTable): string => {
+        return table.logicalName;
+      });
+
+    memory.keepOnly(read, counted);
+
+    if (counted.length === 0 || this.isThrottled) {
+      return new Map();
+    }
+
+    const counts: Map<string, number> = new Map();
+    const skipped: Array<DataverseSkippedTables> = [];
+    // Tables refused before whose count answered this time.
+    const answered: Array<string> = [];
+
+    try {
+      const grouped: DataverseTablesRead<Map<string, number>> =
+        await this.api.countRows(
+          counted.filter((name: string): boolean => {
+            return !memory.isRemembered(name, read);
+          }),
+        );
+
+      grouped.result.forEach((count: number, name: string) => {
+        counts.set(name, count);
+      });
+      skipped.push(...grouped.skipped);
+      this.noteThrottled(grouped.throttle, warnings);
+
+      for (const name of counted.filter((table: string): boolean => {
+        return memory.isDue(table, read);
+      })) {
+        if (this.isThrottled) {
+          break;
+        }
+
+        const alone: DataverseTablesRead<Map<string, number>> =
+          await this.api.countRows([name]);
+
+        alone.result.forEach((count: number, table: string) => {
+          counts.set(table, count);
+        });
+        skipped.push(...alone.skipped);
+
+        if (this.noteThrottled(alone.throttle, warnings)) {
+          break;
+        }
+
+        if (alone.skipped.length === 0) {
+          answered.push(name);
+        }
+      }
+    } catch (error) {
+      if (!this.noteThrottled(error, warnings)) {
+        warnings.push(`Row counts were left out: ${dataverseReasonOf(error)}`);
+      }
+
+      return counts;
+    }
+
+    for (const name of answered) {
+      memory.answered(name, read);
+    }
+
+    rememberRefusals({
+      memory,
+      read,
+      skipped,
+      hasAnswered: counts.size > 0 || answered.length > 0,
+    });
+
+    const warning: string | null = describeSkippedDataverseTables(
+      "The row counts",
+      skipped,
+    );
+
+    if (warning) {
+      warnings.push(warning);
+    }
+
+    return counts;
+  }
+
+  // How long ago each table last changed, a few tables at once; null for an empty table.
+  private async readChanges(
+    watched: Array<DataverseTable>,
+    now: Date,
+    warnings: Array<string>,
+    memory: SkippedTableMemory,
+  ): Promise<Map<string, number | null>> {
+    const read: SkippedTableRead = SkippedTableRead.LastChange;
+
+    memory.keepOnly(
+      read,
+      watched.map((table: DataverseTable): string => {
+        return table.logicalName;
+      }),
+    );
+
+    // A table Dataverse refused before, whose next try has not come, is not asked.
+    const asked: Array<DataverseTable> = watched.filter(
+      (table: DataverseTable): boolean => {
+        return !memory.isWaiting(table.logicalName, read);
+      },
+    );
+    const ages: Map<string, number | null> = new Map();
+    const failed: Array<string> = [];
+    // The tables Dataverse answered about with a refusal of their own, and its words.
+    const refused: Array<DataverseSkippedTables> = [];
+    let firstError: string = "";
+    let next: number = 0;
+    // Tables in a row Dataverse could not be asked about at all: no answer of its own, as when a network is down.
+    let outagesInARow: number = 0;
+
+    const readNext: () => Promise<void> = async (): Promise<void> => {
+      while (
+        !this.isThrottled &&
+        outagesInARow < MAX_DATAVERSE_OUTAGES_IN_A_ROW &&
+        next < asked.length
+      ) {
+        const table: DataverseTable = asked[next]!;
+
+        next++;
+
+        try {
+          const changedAt: Date | null = await this.api.readNewestChange(
+            table.entitySetName,
+          );
+
+          outagesInARow = 0;
+          memory.answered(table.logicalName, read);
+          ages.set(
+            table.logicalName,
+            changedAt
+              ? Math.max(
+                  0,
+                  Math.floor((now.getTime() - changedAt.getTime()) / 1000),
+                )
+              : null,
+          );
+        } catch (error) {
+          if (this.noteThrottled(error, warnings)) {
+            return;
+          }
+
+          // A table Dataverse fails is left out alone; one that timed out may be only slow.
+          failed.push(table.logicalName);
+          firstError = firstError || dataverseReasonOf(error);
+
+          if (isTableLevelDataverseError(error)) {
+            outagesInARow = 0;
+            refused.push({
+              logicalNames: [table.logicalName],
+              reason: dataverseReasonOf(error),
+            });
+          } else {
+            outagesInARow++;
+          }
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from(
+        { length: Math.min(DATAVERSE_PARALLEL_READS, asked.length) },
+        (): Promise<void> => {
+          return readNext();
+        },
+      ),
+    );
+
+    rememberRefusals({
+      memory,
+      read,
+      skipped: refused,
+      hasAnswered: ages.size > 0,
+    });
+
+    if (failed.length > 0) {
+      const unasked: number = this.isThrottled ? 0 : asked.length - next;
+
+      warnings.push(
+        `When ${countDataverseTables(failed.length)} last changed could not be read (${nameDataverseTables(failed)}): ${asSentence(firstError)}${unasked > 0 ? ` ${unasked === 1 ? "1 more table was" : `${unasked} more tables were`} not asked this time.` : ""}`,
+      );
+    }
+
+    return ages;
+  }
+
+  /*
+   * The tables' columns, and which tables Dataverse returned the columns
+   * of; null when none were read. A table it did not return is unread,
+   * never a table with no columns. The tables Dataverse refused before are
+   * left out of the groups: one whose next try has come is read on its
+   * own, one whose has not keeps the columns last read.
+   */
+  private async readColumns(
+    watched: Array<DataverseTable>,
+    maxColumns: number,
+    warnings: Array<string>,
+    memory: SkippedTableMemory,
+  ): Promise<{ columns: Array<RawColumn>; tables: Set<string> } | null> {
+    const read: SkippedTableRead = SkippedTableRead.Columns;
+    const names: Array<string> = watched.map(
+      (table: DataverseTable): string => {
+        return table.logicalName;
+      },
+    );
+
+    memory.keepOnly(read, names);
+
+    if (this.isThrottled || watched.length === 0) {
+      return null;
+    }
+
+    const definitions: Map<string, Array<JSONObject>> = new Map();
+    const skipped: Array<DataverseSkippedTables> = [];
+    const answered: Array<string> = [];
+
+    try {
+      const grouped: DataverseTablesRead<Map<string, Array<JSONObject>>> =
+        await this.api.listColumns(
+          names.filter((name: string): boolean => {
+            return !memory.isRemembered(name, read);
+          }),
+        );
+
+      grouped.result.forEach((attributes: Array<JSONObject>, name: string) => {
+        definitions.set(name, attributes);
+      });
+      skipped.push(...grouped.skipped);
+      this.noteThrottled(grouped.throttle, warnings);
+
+      for (const name of names.filter((table: string): boolean => {
+        return memory.isDue(table, read);
+      })) {
+        if (this.isThrottled) {
+          break;
+        }
+
+        const alone: DataverseTablesRead<Map<string, Array<JSONObject>>> =
+          await this.api.listColumns([name]);
+
+        alone.result.forEach((attributes: Array<JSONObject>, table: string) => {
+          definitions.set(table, attributes);
+        });
+        skipped.push(...alone.skipped);
+
+        if (this.noteThrottled(alone.throttle, warnings)) {
+          break;
+        }
+
+        if (alone.skipped.length === 0) {
+          answered.push(name);
+        }
+      }
+    } catch (error) {
+      if (!this.noteThrottled(error, warnings)) {
+        warnings.push(
+          `Columns were not read this time: ${dataverseReasonOf(error)}`,
+        );
+      }
+
+      return null;
+    }
+
+    for (const name of answered) {
+      memory.answered(name, read);
+    }
+
+    rememberRefusals({
+      memory,
+      read,
+      skipped,
+      hasAnswered: definitions.size > 0,
+    });
+
+    const warning: string | null = describeSkippedDataverseTables(
+      "The columns",
+      skipped,
+    );
+
+    if (warning) {
+      warnings.push(warning);
+    }
+
+    const columns: Array<RawColumn> = [];
+    const tables: Set<string> = new Set();
+
+    for (const table of watched) {
+      const attributes: Array<JSONObject> | undefined = definitions.get(
+        table.logicalName,
+      );
+
+      if (!attributes) {
+        continue;
+      }
+
+      tables.add(table.logicalName);
+
+      for (const column of readDataverseColumns(
+        table.logicalName,
+        attributes,
+      )) {
+        if (columns.length < maxColumns) {
+          columns.push(column);
+        }
+      }
+    }
+
+    return { columns, tables };
+  }
+
+  public async read(options: TableHealthCollectOptions): Promise<CatalogRead> {
+    const now: Date = new Date();
+    const warnings: Array<string> = [];
+    const excluded: Set<string> = readExclusions(options.exclusions);
+    const listed: DataverseDefinitionList =
+      await this.listDefinitions(warnings);
+    // What Dataverse refused at earlier collections; a list read in smaller requests changes nothing of it.
+    const memory: SkippedTableMemory = new SkippedTableMemory({
+      previous: options.skippedTables,
+      fingerprint: listed.isPartial
+        ? null
+        : this.fingerprintOf(listed.definitions),
+      now,
+    });
+    const selection: ReturnType<typeof selectDataverseTables> =
+      selectDataverseTables(listed.definitions, this.api.namedTables);
+    // A named table Dataverse could not describe this time is unread, not missing.
+    const unknownNames: Array<string> = selection.unknownNames.filter(
+      (name: string): boolean => {
+        return !listed.unread.has(name);
+      },
+    );
+
+    if (unknownNames.length > 0) {
+      warnings.push(
+        `The connection names tables this environment does not have, or that cannot be watched: ${unknownNames.slice(0, 20).join(", ")}${unknownNames.length > 20 ? ", ..." : ""}.`,
+      );
+    }
+
+    const watched: Array<DataverseTable> = selection.tables
+      .filter((table: DataverseTable): boolean => {
+        return !isExcluded(DATAVERSE_SCHEMA, table.logicalName, excluded);
+      })
+      .slice(0, options.maxTables);
+    const isColumnRead: boolean = readLookback(options) > 0;
+    // The tables skipped without being asked this time, said once below.
+    const waiting: Array<SkippedTable> = this.waitingOf(
+      memory,
+      watched,
+      isColumnRead,
+    );
+    const rows: Map<string, number> = await this.readRows(
+      watched,
+      warnings,
+      memory,
+    );
+    const changes: Map<string, number | null> = this.isThrottled
+      ? new Map()
+      : await this.readChanges(watched, now, warnings, memory);
+    const columnRead: {
+      columns: Array<RawColumn>;
+      tables: Set<string>;
+    } | null = isColumnRead
+      ? await this.readColumns(watched, options.maxColumns, warnings, memory)
+      : null;
+    const waitingWarning: string | null =
+      describeWaitingDataverseTables(waiting);
+
+    if (waitingWarning) {
+      warnings.push(waitingWarning);
+    }
+
+    const columnsUnknown: Array<string> = [];
+    const tables: Array<RawTable> = watched.map(
+      (table: DataverseTable): RawTable => {
+        const isColumnsRead: boolean = Boolean(
+          columnRead?.tables.has(table.logicalName),
+        );
+
+        if (!isColumnsRead) {
+          columnsUnknown.push(keyOf(DATAVERSE_SCHEMA, table.logicalName));
+        }
+
+        return {
+          schema: DATAVERSE_SCHEMA,
+          name: table.logicalName,
+          kind: DataAssetKind.Table,
+          estimatedRows: rows.has(table.logicalName)
+            ? rows.get(table.logicalName)!
+            : null,
+          sizeInBytes: null,
+          writeCount: null,
+          secondsSinceChange: changes.get(table.logicalName) ?? null,
+          readCount: null,
+          secondsSinceRead: null,
+          isChangeTimeFromData: true,
+          ...(isColumnsRead ? {} : { columnsNotRead: true }),
+          // What Power BI's OData connectors name it by (#9696): the definition every collection reads says it.
+          entitySetName: table.entitySetName,
+        };
+      },
+    );
+
+    return {
+      tables,
+      columns: columnRead?.columns || [],
+      warnings,
+      secondsSinceStatsReset: null,
+      columnsUnknown,
+      isTableListPartial: listed.isPartial,
+      skippedTables: memory.toSkippedTables(),
+    };
+  }
+
+  /*
+   * The tables this collection skips without asking: refused before, their
+   * next try not come, among the tables watched and the reads it makes -
+   * the columns only when it reads them.
+   */
+  private waitingOf(
+    memory: SkippedTableMemory,
+    watched: Array<DataverseTable>,
+    isColumnRead: boolean,
+  ): Array<SkippedTable> {
+    const names: Set<string> = new Set(
+      watched.map((table: DataverseTable): string => {
+        return table.logicalName;
+      }),
+    );
+
+    return memory.waiting().filter((entry: SkippedTable): boolean => {
+      return (
+        names.has(entry.table) &&
+        (entry.read !== SkippedTableRead.Columns || isColumnRead)
+      );
+    });
+  }
+
+  // The TDS endpoint, signed in with the app's token: port 1433, else 5558 where no server answered.
+  private async openSql(): Promise<mssql.ConnectionPool> {
+    if (this.pool) {
+      return this.pool;
+    }
+
+    const token: string = await this.api.getAccessToken();
+    let lastError: unknown = null;
+
+    for (const port of this.api.sqlPorts) {
+      const pool: mssql.ConnectionPool = new mssql.ConnectionPool({
+        server: this.api.host,
+        port,
+        authentication: {
+          type: "azure-active-directory-access-token",
+          options: { token },
+        },
+        connectionTimeout: CONNECT_TIMEOUT_IN_MS,
+        requestTimeout: DATAVERSE_SQL_TIMEOUT_IN_MS,
+        pool: { max: 1, min: 0, idleTimeoutMillis: 1_000 },
+        options: {
+          encrypt: true,
+          trustServerCertificate: false,
+          appName: APPLICATION_NAME,
+        },
+      });
+
+      try {
+        await pool.connect();
+        this.pool = pool;
+
+        return pool;
+      } catch (error) {
+        lastError = error;
+
+        try {
+          await pool.close();
+        } catch {
+          // It never opened.
+        }
+
+        // A server that answered and refused the app refuses it on the other port too.
+        if (!isNetworkError(error)) {
+          break;
+        }
+      }
+    }
+
+    throw new Error(describeDataverseSqlError(lastError));
+  }
+
+  public async readAggregate(
+    sql: string,
+    params: Array<string>,
+  ): Promise<Array<Record<string, unknown>>> {
+    const pool: mssql.ConnectionPool = await this.openSql();
+    const result: mssql.IResult<Record<string, unknown>> = await pool
+      .request()
+      .query(inlineDataverseSqlParameters(sql, params));
+
+    return result.recordset ? Array.from(result.recordset) : [];
+  }
+
+  public async close(): Promise<void> {
+    if (this.pool) {
+      const pool: mssql.ConnectionPool = this.pool;
+
+      this.pool = null;
+      await pool.close();
+    }
+  }
+}
+
 async function openCatalog(
   connection: DatabaseConnection,
 ): Promise<CatalogSession> {
@@ -4835,6 +6075,8 @@ async function openCatalog(
       return await OracleCatalog.open(connection.connectionString);
     case "mongodb":
       return await MongoCatalog.open(connection.connectionString);
+    case "dataverse":
+      return await DataverseCatalog.open(connection.connectionString);
     default:
       throw new Error(
         `Data Observability cannot collect ${String(connection.engine)} databases yet.`,
@@ -4949,9 +6191,14 @@ export function assembleSnapshot(data: {
     engine: data.engine,
     collectedAt: data.collectedAt.toISOString(),
     tables,
-    isComplete: data.read.tables.length < data.options.maxTables,
+    isComplete:
+      data.read.tables.length < data.options.maxTables &&
+      data.read.isTableListPartial !== true,
     warnings: warnings.slice(0, MAX_COLLECTION_WARNINGS),
     secondsSinceStatsReset: data.read.secondsSinceStatsReset,
+    ...(data.read.skippedTables !== undefined
+      ? { skippedTables: data.read.skippedTables }
+      : {}),
   };
 
   if (data.lineage) {
@@ -5099,31 +6346,38 @@ export async function readCheckValues(
   );
   const catalog: CatalogSession = await openCatalog(connection);
   const results: Array<DataCheckRunResult> = [];
+  // A check the warehouse failed for a moment is started again once (#9679).
+  const restarts: DataCheckRestarts = new DataCheckRestarts();
 
   try {
     for (const check of checks) {
       try {
+        const run: DataCheckRun<Array<Record<string, unknown>>> =
+          await restarts.run((): Promise<Array<Record<string, unknown>>> => {
+            return catalog.readAggregate(check.sql, check.params, check.limits);
+          });
+
         results.push({
           checkId: check.checkId,
           values: readCheckRows({
             type: check.type,
             isSegmented: check.isSegmented,
-            rows: await catalog.readAggregate(
-              check.sql,
-              check.params,
-              check.limits,
-            ),
+            rows: run.value,
           }),
           error: null,
+          ...restartedAfterOf(run, secrets),
         });
       } catch (error) {
         results.push({
           checkId: check.checkId,
           values: [],
-          error: sanitizeErrorMessage(error, secrets).slice(
-            0,
-            MAX_CHECK_ERROR_LENGTH,
-          ),
+          error: describeCheckFailure({
+            error,
+            sanitize: (failure: unknown): string => {
+              return sanitizeErrorMessage(failure, secrets);
+            },
+            maxLength: MAX_CHECK_ERROR_LENGTH,
+          }),
         });
       }
     }
@@ -5132,6 +6386,21 @@ export async function readCheckValues(
   }
 
   return results;
+}
+
+// Why a check that ran at its second try failed its first (#9679), never holding a secret.
+function restartedAfterOf(
+  run: DataCheckRun<unknown>,
+  secrets: Array<string>,
+): Pick<DataCheckRunResult, "restartedAfter"> {
+  return run.restartedAfter
+    ? {
+        restartedAfter: sanitizeErrorMessage(
+          new Error(run.restartedAfter),
+          secrets,
+        ).slice(0, MAX_RESTARTED_AFTER_LENGTH),
+      }
+    : {};
 }
 
 export async function collectTableHealth(
@@ -5188,33 +6457,44 @@ export async function collectTableHealth(
       (await isCatalogBusy(catalog));
     const waitWarnings: Array<string> = waits ? [BUSY_DATABASE_WARNING] : [];
 
+    // A check the warehouse failed for a moment is started again once (#9679).
+    const restarts: DataCheckRestarts = new DataCheckRestarts();
+
     // Each check on its own: one that cannot run never stops the others.
     for (const check of waits ? [] : options.checks || []) {
       try {
+        const run: DataCheckRun<Array<Record<string, unknown>>> =
+          await restarts.run((): Promise<Array<Record<string, unknown>>> => {
+            return catalog!.readAggregate(
+              check.sql,
+              check.params,
+              check.limits,
+            );
+          });
         const values: Array<DataCheckSegmentValue> = readCheckRows({
           type: check.type,
           isSegmented: check.isSegmented,
-          rows: await catalog.readAggregate(
-            check.sql,
-            check.params,
-            check.limits,
-          ),
+          rows: run.value,
         });
 
         checkResults.push({
           checkId: check.checkId,
           values,
           error: null,
+          ...restartedAfterOf(run, secrets),
           ...(await readFailingRowsOf(catalog, check, values)),
         });
       } catch (error) {
         checkResults.push({
           checkId: check.checkId,
           values: [],
-          error: sanitizeErrorMessage(error, secrets).slice(
-            0,
-            MAX_CHECK_ERROR_LENGTH,
-          ),
+          error: describeCheckFailure({
+            error,
+            sanitize: (failure: unknown): string => {
+              return sanitizeErrorMessage(failure, secrets);
+            },
+            maxLength: MAX_CHECK_ERROR_LENGTH,
+          }),
         });
       }
     }

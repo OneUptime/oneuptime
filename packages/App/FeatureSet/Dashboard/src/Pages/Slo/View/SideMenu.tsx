@@ -27,17 +27,26 @@ import React, {
   useState,
 } from "react";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
+import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import { getDeveloperSideMenuSection } from "../../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../../Components/DeveloperDocs/DeveloperDocsPages";
 
 export interface ComponentProps {
   modelId: ObjectID;
+  /*
+   * What the SLO measures, once the layout has read it. Monitors and Monitor
+   * Rules only apply to Monitor Uptime SLOs and are shown once sliType is
+   * known to be MonitorUptime — never flashed while sliType is loading for
+   * Request or Metric SLOs (#11676).
+   */
+  sliType?: SliType | null | undefined;
 }
 
 const SloViewSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+  const showMonitorPages: boolean = props.sliType === SliType.MonitorUptime;
 
   /*
    * The Alerts and Incidents badges count what is still OPEN, which takes the
@@ -115,6 +124,25 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Info}
         />
+        {/*
+         * The monitors the SLO measures, next to its overview. They had a
+         * Configuration section of their own, for this one entry (#9216). An
+         * SLO that measures requests has no monitors.
+         */}
+        {showMonitorPages ? (
+          <SideMenuItem
+            link={{
+              title: "Monitors",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.SLO_VIEW_MONITORS] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.AltGlobe}
+          />
+        ) : (
+          <></>
+        )}
         <SideMenuItem
           link={{
             title: "Metrics",
@@ -124,6 +152,20 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Graph}
+        />
+        {/*
+         * How the SLO did each calendar month, for the review or the report
+         * someone is asked for: read as often as Metrics, so it sits beside it.
+         */}
+        <SideMenuItem
+          link={{
+            title: "Monthly Report",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SLO_VIEW_MONTHLY_REPORT] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Calendar}
         />
       </SideMenuSection>
 
@@ -175,39 +217,30 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
       </SideMenuSection>
 
       {/*
-       * What the SLO measures, apart from the rules that run on it: its
-       * monitors under Configuration, and its two kinds of rule under Rules
-       * (Monitor Rules attach every monitor that matches; Burn Rate Rules
-       * raise alerts and declare incidents when the budget burns too fast),
-       * as a status page keeps its Monitor Rules under Rules. Both are set
-       * up rather than visited, so like Management they fold down to their
-       * titles until opened, and each opens by itself on its own pages
+       * What runs on the SLO, under Rules (Monitor Rules attach every
+       * monitor that matches; Burn Rate Rules raise alerts and declare
+       * incidents when the budget burns too fast; the Error Budget Policy
+       * says what the team does as the budget runs down), as a status page
+       * keeps its Monitor Rules beside its resources. They are set up rather
+       * than visited, so like Management they fold down to their title until
+       * opened, and open by themselves on their own pages
        * (SideMenuSectionState.ts).
        */}
-      <SideMenuSection title="Configuration">
-        <SideMenuItem
-          link={{
-            title: "Monitors",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SLO_VIEW_MONITORS] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.AltGlobe}
-        />
-      </SideMenuSection>
-
       <SideMenuSection title="Rules">
-        <SideMenuItem
-          link={{
-            title: "Monitor Rules",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SLO_VIEW_MONITOR_RULES] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Filter}
-        />
+        {showMonitorPages ? (
+          <SideMenuItem
+            link={{
+              title: "Monitor Rules",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.SLO_VIEW_MONITOR_RULES] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.Filter}
+          />
+        ) : (
+          <></>
+        )}
         <SideMenuItem
           link={{
             title: "Burn Rate Rules",
@@ -218,6 +251,16 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Fire}
         />
+        <SideMenuItem
+          link={{
+            title: "Error Budget Policy",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SLO_VIEW_ERROR_BUDGET_POLICY] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Scale}
+        />
       </SideMenuSection>
 
       {getDeveloperSideMenuSection({
@@ -226,7 +269,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
         modelId: props.modelId,
       })}
 
-      <SideMenuSection title="Management">
+      <SideMenuSection title="Advanced">
         <SideMenuItem
           link={{
             title: "Owners",

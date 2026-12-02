@@ -59,11 +59,11 @@ Open **Projectinstellingen → Geavanceerd → API-sleutels** en klik op **API-s
 
 ### Hem alleen geven wat hij nodig heeft
 
-Een alleen-lezen-export heeft één machtiging nodig, **Read Telemetry Service**: de inventaris deelt de telemetriemachtigingen in plaats van eigen machtigingen te hebben. Klik op de pagina van de sleutel op **Machtiging toevoegen** en kies hem. Om waarden terug te schrijven, voeg je ook **Edit Telemetry Service** toe.
+Een alleen-lezen-export heeft één machtiging nodig, **Read Inventory Item**: de inventaris deelt de telemetriemachtigingen in plaats van eigen machtigingen te hebben. Klik op de pagina van de sleutel op **Machtiging toevoegen** en kies hem. Om waarden terug te schrijven, voeg je ook **Edit Inventory Item** toe.
 
 ### De sleutel kopiëren
 
-Kopieer de **API-sleutel** van de pagina van de sleutel en maak hem beschikbaar voor je taak:
+Gebruik de sleutel die OneUptime je één keer toonde, toen je hem aanmaakte, en maak hem beschikbaar voor je taak:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-De `descriptiveAttributes` van elk netwerkapparaat bevatten zijn hostnaam, IP-adres, serienummer, MAC-adres, merk, model, firmware, besturingssysteem, rol, site en locatie: zie [Assetattributen van netwerkapparaten](#assetattributen-van-netwerkapparaten) hieronder. Wat de poller verder weet, zoals interfaces en buren, staat op het Network Device-record zelf: volg `resourceId` naar `/api/network-device/:id/get-item`, of haal `/api/network-device/get-list` direct op.
+De `descriptiveAttributes` van elk netwerkapparaat bevatten zijn hostnaam, IP-adres, serienummer, MAC-adres, merk, model, firmware, besturingssysteem, rol, site en locatie: zie [Assetattributen van netwerkapparaten](#assetattributen-van-netwerkapparaten) hieronder. Wat de poller verder weet, zoals interfaces en buren, staat op het Netwerkapparaat-record zelf: volg `resourceId` naar `/api/network-device/:id/get-item`, of haal `/api/network-device/get-list` direct op.
 
 ### Als CSV
 
@@ -139,7 +139,7 @@ Hosts en netwerkapparaten worden met dezelfde gegevens beschreven, opgeslagen on
 | Gegeven | Sleutel | Bij een host | Bij een netwerkapparaat |
 | --- | --- | --- | --- |
 | Hostnaam | `host.name` | De naam van de host. Dat is de identiteit van de host, dus staat in `identifyingAttributes` | De eigen naam van het apparaat: zijn SNMP-`sysName`, anders de NetBIOS- of DNS-naam die de ontdekking vond. Nooit zijn IP-adres |
-| IP-adres | `host.ip` | Elk adres dat de collector meldt | Het adres dat OneUptime pollt, als het een IP-adres is, anders het adres waarnaar zijn probe die DNS-naam heeft omgezet |
+| IP-adres | `host.ip` | Elk adres dat de collector meldt | Het adres dat OneUptime pollt, als het een IP-adres is, anders het adres waarnaar zijn sonde die DNS-naam heeft omgezet |
 | MAC-adres | `host.mac` | Gedetecteerd | Op het apparaat ingevoerd, geleerd uit de ARP-tabel van een doorlopen router, of gelezen van de eigen poorten van het apparaat |
 | Serienummer | `host.serial_number` | Gestempeld | ENTITY-MIB, anders de eigen MIB van de leverancier |
 | Fabrikant | `device.manufacturer` | Gestempeld | ENTITY-MIB, anders wat `sysDescr` of `sysObjectID` noemt |
@@ -171,6 +171,7 @@ De [hosttabel](#assetattributen-van-hosts) en de [netwerkapparatentabel](#asseta
 | Naam van het besturingssysteem | `os.name` | Alleen van SDK's die het melden: anders noemt `os.description` het besturingssysteem |
 | Apparaattype | `device.type` | Optioneel: stempel het op dezelfde manier (`Hypervisor`, `Workstation`) |
 | Locatie | `device.location` | Optioneel: stempel het op dezelfde manier (`Frankfurt DC, Rack B4`) |
+| Beveiligingspatchniveau | `android.os.security_patch` | Op een Android-apparaat: van de Android-agent of zijn MDM |
 
 Alles wat met Ja is gemarkeerd, komt uit de processor `resourcedetection` van de collector en staat al in de configuratie die OneUptime voor je genereert.
 
@@ -184,12 +185,12 @@ Attributen worden aangevuld en nooit leeggemaakt: een attribuut dat niet meer wo
 
 ## Assetattributen van netwerkapparaten
 
-Een netwerkapparaat (`entityType: network.device`) wordt gespiegeld uit zijn Network Device-record, en zijn `descriptiveAttributes` gebruiken dezelfde sleutels die een host voor dezelfde gegevens gebruikt, dus één CMDB-kolom bevat het serienummer, of de rij nu een server of een switch is:
+Een netwerkapparaat (`entityType: network.device`) wordt gespiegeld uit zijn Netwerkapparaat-record, en zijn `descriptiveAttributes` gebruiken dezelfde sleutels die een host voor dezelfde gegevens gebruikt, dus één CMDB-kolom bevat het serienummer, of de rij nu een server of een switch is:
 
 | Veld | Sleutel | Waar het vandaan komt |
 | --- | --- | --- |
 | Hostnaam | `host.name` | De eigen naam van het apparaat: zijn SNMP-`sysName`, anders de NetBIOS- of reverse-DNS-naam die de ontdekking vond. Weggelaten als alleen zijn IP-adres het benoemt |
-| IP-adres | `host.ip` | Het adres dat OneUptime pollt, als het een IP-adres is. Voor een apparaat dat op een DNS-naam wordt gepold, het adres waarnaar zijn probe die naam het laatst heeft omgezet |
+| IP-adres | `host.ip` | Het adres dat OneUptime pollt, als het een IP-adres is. Voor een apparaat dat op een DNS-naam wordt gepold, het adres waarnaar zijn sonde die naam het laatst heeft omgezet |
 | DNS-naam | `net.device.dns_name` | De reverse-DNS-naam die bij de ontdekking is gevonden, of de DNS-naam die OneUptime pollt |
 | MAC-adres | `host.mac` | Op het apparaat ingevoerd, of geleerd uit de ARP-tabel van een doorlopen router. Anders het MAC-adres van de eerste Ethernet-poort van het apparaat, zoals zijn SNMP-walk of een discovery-scan het leest |
 | Merk | `device.manufacturer` | ENTITY-MIB `entPhysicalMfgName`, anders de fabrikant die `sysDescr` noemt, anders de leverancier van de `sysObjectID` |
@@ -212,7 +213,7 @@ Een waarde die op het apparaat is opgeslagen, ingetypt of via de API ingesteld, 
 
 De hostnaam is nooit het IP-adres. Een apparaat dat alleen zijn adres benoemt, heeft `host.ip` en geen `host.name`. Zodra zijn SNMP-walk een systeemnaam meldt, volgt `host.name` bij de volgende ronde.
 
-Deze waarden worden elke vijftien minuten uit het Network Device-record gekopieerd, en ze **vervangen** de vorige waarden in plaats van ze aan te vullen, dus een waarde die op het apparaat is gewist (een verwijderd MAC-adres, bijvoorbeeld) verdwijnt ook uit het inventarisitem.
+Deze waarden worden elke vijftien minuten uit het Netwerkapparaat-record gekopieerd, en ze **vervangen** de vorige waarden in plaats van ze aan te vullen, dus een waarde die op het apparaat is gewist (een verwijderd MAC-adres, bijvoorbeeld) verdwijnt ook uit het inventarisitem.
 
 Er is geen versie voor een *beschikbare upgrade*: SNMP heeft daar geen standaardobject voor, dus OneUptime legt de versie vast die op het apparaat draait.
 
@@ -226,15 +227,15 @@ Datums in `customFields` zijn ISO-8601-tekenreeksen in UTC, en de CSV-export sch
 
 Er is geen wijzigingsfeed. Vraag het lijstendpoint op met het interval dat je uitkomt, en vergelijk op `entityKey`. `lastSeenAt` vertelt wanneer een item voor het laatst is waargenomen, wat meestal de goedkoopste manier is om te zien wat sinds je vorige ronde stil is geworden.
 
-Om een netwerkapparaat nu opnieuw te lezen, zonder op zijn volgende poll en de volgende kopie te wachten, klik je op **Vernieuwen** op de kaart **Assetgegevens** van zijn item, of stuur je `POST /api/network-device/{id}/refresh` met een sleutel die **Edit Network Device** heeft. Zijn probe pollt het binnen een minuut, zijn Meraki-koppeling leest de organisatie opnieuw, en zijn item wordt gekopieerd zodra de nieuwe leesbeurt binnen is.
+Om een netwerkapparaat nu opnieuw te lezen, zonder op zijn volgende poll en de volgende kopie te wachten, klik je op **Vernieuwen** op de kaart **Assetgegevens** van zijn item, of stuur je `POST /api/network-device/{id}/refresh` met een sleutel die **Edit Network Device** heeft. Zijn sonde pollt het binnen een minuut, zijn Meraki-koppeling leest de organisatie opnieuw, en zijn item wordt gekopieerd zodra de nieuwe leesbeurt binnen is.
 
 Een item dat tussen twee rondes verdwijnt, is ofwel verlopen (een ontdekt item dat langer stil bleef dan zijn venster), ofwel is het eigen record verwijderd. Een gespiegeld item dat waarden van aangepaste velden draagt, wordt gearchiveerd in plaats van verwijderd wanneer zijn record verdwijnt, dus vraag op met `"isArchived": true` om te zien wat buiten gebruik is gesteld zonder de bijbehorende assetgegevens kwijt te raken.
 
 ## Terugschrijven
 
-Dezelfde endpoints accepteren schrijfacties, dus een synchronisatie kan waarden in `customFields` zetten: bijvoorbeeld de assettag die je CMDB al beheert, gestempeld op het bijbehorende OneUptime-item. De sleutel heeft daarvoor **Edit Telemetry Service** nodig.
+Dezelfde endpoints accepteren schrijfacties, dus een synchronisatie kan waarden in `customFields` zetten: bijvoorbeeld de assettag die je CMDB al beheert, gestempeld op het bijbehorende OneUptime-item. De sleutel heeft daarvoor **Edit Inventory Item** nodig.
 
-Je kunt ook items toevoegen voor dingen die OneUptime niet kan zien, met `POST /api/inventory-item`, een `entityType` van `external.service`, `external.database` of `appliance`, en een `displayName`. OneUptime bepaalt de identiteitssleutel voor je, en die items verlopen nooit. De sleutel heeft daarvoor **Create Telemetry Service** nodig.
+Je kunt ook items toevoegen voor dingen die OneUptime niet kan zien, met `POST /api/inventory-item`, een `entityType` van `external.service`, `external.database` of `appliance`, en een `displayName`. OneUptime bepaalt de identiteitssleutel voor je, en die items verlopen nooit. De sleutel heeft daarvoor **Create Inventory Item** nodig.
 
 ## Problemen oplossen
 
@@ -243,7 +244,7 @@ In OneUptime Cloud werken API-sleutels alleen zolang het project op het abonneme
 :::
 
 :::details Elk verzoek antwoordt 422 You do not have permissions
-De sleutel heeft geen machtiging die de inventaris leest. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: voeg op zijn pagina **Read Telemetry Service** toe, zoals in [Voordat je begint](#voordat-je-begint).
+De sleutel heeft geen machtiging die de inventaris leest. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: voeg op zijn pagina **Read Inventory Item** toe, zoals in [Voordat je begint](#voordat-je-begint).
 :::
 
 :::details De lijst komt terug zonder de kolommen die ik nodig heb

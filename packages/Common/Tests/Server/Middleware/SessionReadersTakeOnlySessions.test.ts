@@ -49,6 +49,7 @@ import SsoProviderType from "../../../Types/SSO/SsoProviderType";
 import UserType from "../../../Types/UserType";
 import { getJestSpyOn } from "../../Spy";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
 
 /*
  * EVERY PLACE THAT READS A SESSION TAKES ONLY A SESSION.
@@ -186,6 +187,45 @@ const NOT_SESSIONS: Array<NotASession> = [
         refreshToken: ObjectID.generate().toString(),
         refreshTokenExpiresAt: OneUptimeDate.getSomeDaysAfter(30),
       });
+    },
+  },
+  /*
+   * Which session a browser holds, for its sign-out only (issue #8638):
+   * thirty days, beside the refresh token. It names the session and its
+   * person, and is no session.
+   */
+  {
+    name: "a browser's sign-out cookie",
+    token: (): string => {
+      return JSONWebToken.signSessionSignOutToken({
+        userId: USER_ID,
+        sessionId: ObjectID.generate(),
+        expiresInSeconds: THIRTY_DAYS_IN_SECONDS,
+      });
+    },
+  },
+  // Which session a browser holds on a status page, for that page's sign-out only (issue #8671).
+  {
+    name: "a status page's sign-out cookie",
+    token: (): string => {
+      return JSONWebToken.signStatusPageSessionSignOutToken({
+        statusPageId: ObjectID.generate(),
+        userId: USER_ID,
+        sessionId: ObjectID.generate(),
+        expiresInSeconds: THIRTY_DAYS_IN_SECONDS,
+      });
+    },
+  },
+  {
+    name: "a master admin's session claims, saying it is a browser's sign-out cookie",
+    token: (): string => {
+      return JSONWebToken.signJsonPayload(
+        {
+          ...earlierReleaseAccessTokenClaims(),
+          [PURPOSE_CLAIM]: JsonWebTokenPurpose.UserSessionSignOut,
+        },
+        15 * 60,
+      );
     },
   },
   {
@@ -350,6 +390,7 @@ beforeEach(() => {
   isUserBlocked = getJestSpyOn(UserService, "isUserBlocked").mockResolvedValue(
     false,
   );
+  treatEverySessionAsLive();
   // The person is a master admin still, so a session that says so is one.
   getJestSpyOn(UserService, "isUserMasterAdmin").mockResolvedValue(true);
   getJestSpyOn(UserService, "updateLastActive").mockResolvedValue(undefined);

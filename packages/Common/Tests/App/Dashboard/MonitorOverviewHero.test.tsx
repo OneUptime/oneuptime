@@ -26,6 +26,7 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
 import Color from "../../../Types/Color";
+import { PillTone } from "../../../UI/Components/Pill/PillTone";
 import {
   MODEL_SWITCH_SAVED_EVENT,
   ModelSwitchSaved,
@@ -34,7 +35,16 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
-import { TURN_MONITORING_ON_BUTTON_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitoringSwitchCopy";
+import {
+  TURN_MONITORING_ON_BUTTON_TEST_ID,
+  TURN_MONITORING_ON_ERROR_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitoringSwitchCopy";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import {
+  getUnexplainedServerErrorMessage,
+  SERVER_DOWN_MESSAGE,
+  UnexplainedErrorWords,
+} from "../../../Types/Exception/UnexplainedError";
 import MonitorOverviewHero, {
   ComponentProps,
   getMonitorOverviewIcon,
@@ -265,13 +275,22 @@ const routeFor: (pageMap: PageMap) => string = (pageMap: PageMap): string => {
   }).toString();
 };
 
-const BADGE_TONE_CLASS: Record<string, string> = {
-  good: "text-emerald-800",
-  warning: "text-amber-800",
-  danger: "text-red-800",
-  info: "text-blue-800",
-  neutral: "text-gray-700",
-};
+/*
+ * The pill a badge is drawn in, whose data-tone says what it means: a test
+ * reads that tone, never the classes the Pill paints it with, which broke
+ * these tests when status badges became Pills (#9255).
+ */
+function badgePillOf(text: string): HTMLElement {
+  const pill: HTMLElement | null = within(
+    screen.getByTestId("monitor-overview-badge"),
+  )
+    .getByText(text, { exact: true })
+    .closest("[data-testid=pill]");
+
+  expect(pill).not.toBeNull();
+
+  return pill as HTMLElement;
+}
 
 let columnGate: PermissionGateResult = { isAllowed: true };
 let statusEventGate: PermissionGateResult = { isAllowed: true };
@@ -337,7 +356,7 @@ interface RunStateCase {
   overrides: Partial<MonitorOverviewPresentationInput>;
   runState: MonitorOverviewRunState;
   badge: string;
-  badgeTone: string;
+  badgeTone: PillTone;
   secondary: Array<string>;
   headline: string;
   hasExplanation: boolean;
@@ -359,7 +378,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: {},
     runState: MonitorOverviewRunState.Manual,
     badge: "Operational",
-    badgeTone: "good",
+    badgeTone: PillTone.Success,
     secondary: ["Manual"],
     headline: "Operational for 3 days, 4 hours",
     hasExplanation: true,
@@ -371,7 +390,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: { currentStatus: undefined, statusSince: undefined },
     runState: MonitorOverviewRunState.Manual,
     badge: "Unknown status",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Neutral,
     secondary: ["Manual"],
     headline: "No status recorded yet",
     hasExplanation: true,
@@ -390,8 +409,8 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.Paused,
     badge: "Disabled",
-    badgeTone: "neutral",
-    secondary: ["Probes Not Enabled"],
+    badgeTone: PillTone.Paused,
+    secondary: ["No Probe Enabled"],
     headline: "Monitoring is turned off",
     hasExplanation: true,
     lastKnown: "Last recorded status: Operational",
@@ -410,7 +429,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.Paused,
     badge: "Paused",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Paused,
     secondary: [],
     headline: "Monitoring is paused by an incident",
     hasExplanation: true,
@@ -429,7 +448,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.Paused,
     badge: "Paused",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Paused,
     secondary: [],
     headline: "Monitoring is paused for scheduled maintenance",
     hasExplanation: true,
@@ -446,12 +465,13 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
       }),
     },
     runState: MonitorOverviewRunState.NotChecking,
-    badge: "Probes Not Enabled",
-    badgeTone: "danger",
+    badge: "No Probe Enabled",
+    badgeTone: PillTone.Danger,
     secondary: [],
     headline: "Every probe is turned off for this monitor",
     hasExplanation: true,
-    lastKnown: "Last recorded status: Operational",
+    // No probe has ever returned a result: no status was recorded (#7464).
+    lastKnown: undefined,
     cta: { text: "Manage probes", page: PageMap.MONITOR_VIEW_PROBES },
   },
   {
@@ -465,12 +485,12 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
       }),
     },
     runState: MonitorOverviewRunState.NotChecking,
-    badge: "Probes Not Enabled",
-    badgeTone: "danger",
+    badge: "No Probe Enabled",
+    badgeTone: PillTone.Danger,
     secondary: [],
     headline: "No probes are attached to this monitor",
     hasExplanation: true,
-    lastKnown: "Last recorded status: Operational",
+    lastKnown: undefined,
     cta: { text: "Add a probe", page: PageMap.MONITOR_VIEW_PROBES },
   },
   {
@@ -481,8 +501,8 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
       probeFlags: { isNoProbeEnabled: true, isAllProbesDisconnected: false },
     },
     runState: MonitorOverviewRunState.NotChecking,
-    badge: "Probes Not Enabled",
-    badgeTone: "danger",
+    badge: "No Probe Enabled",
+    badgeTone: PillTone.Danger,
     secondary: [],
     headline: "Nothing is checking this monitor",
     hasExplanation: true,
@@ -497,7 +517,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.NotChecking,
     badge: "Probes Disconnected",
-    badgeTone: "danger",
+    badgeTone: PillTone.Danger,
     secondary: [],
     headline: "Every probe checking this monitor is disconnected",
     hasExplanation: true,
@@ -510,7 +530,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: { monitorSteps: stepsOf() },
     runState: MonitorOverviewRunState.NotConfigured,
     badge: "Not set up",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Neutral,
     secondary: [],
     headline: "This monitor has no criteria yet",
     hasExplanation: true,
@@ -522,7 +542,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: { monitorSteps: stepsOf({}) },
     runState: MonitorOverviewRunState.NotConfigured,
     badge: "Not set up",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Neutral,
     secondary: [],
     headline: "No network device is selected",
     hasExplanation: true,
@@ -537,11 +557,15 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.AwaitingFirstData,
     badge: "Waiting for data",
-    badgeTone: "info",
+    badgeTone: PillTone.Info,
     secondary: [],
     headline: "Waiting for the first check",
     hasExplanation: true,
-    lastKnown: "Last recorded status: Operational",
+    /*
+     * Nothing has been checked: Operational is only the status the monitor
+     * was created in, and "recorded" read as a check that came back (#7464).
+     */
+    lastKnown: undefined,
   },
   {
     name: "5 heartbeat waiting for its first request",
@@ -551,11 +575,11 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.AwaitingFirstData,
     badge: "Waiting for data",
-    badgeTone: "info",
+    badgeTone: PillTone.Info,
     secondary: [],
     headline: "Waiting for the first heartbeat",
     hasExplanation: true,
-    lastKnown: "Last recorded status: Operational",
+    lastKnown: undefined,
     cta: {
       text: "Setup instructions",
       page: PageMap.MONITOR_VIEW_DOCUMENTATION,
@@ -567,11 +591,11 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: { agent: { lastReportAt: undefined } },
     runState: MonitorOverviewRunState.AwaitingFirstData,
     badge: "Waiting for data",
-    badgeTone: "info",
+    badgeTone: PillTone.Info,
     secondary: [],
     headline: "Waiting for the agent to report",
     hasExplanation: true,
-    lastKnown: "Last recorded status: Operational",
+    lastKnown: undefined,
     cta: {
       text: "Setup instructions",
       page: PageMap.MONITOR_VIEW_DOCUMENTATION,
@@ -588,7 +612,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     },
     runState: MonitorOverviewRunState.Overdue,
     badge: "Operational",
-    badgeTone: "good",
+    badgeTone: PillTone.Success,
     secondary: ["Checks overdue"],
     headline: "Operational for 3 days, 4 hours",
     hasExplanation: true,
@@ -605,13 +629,13 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     /*
      * Nothing was ever measured, so the stored status is only the default
      * the monitor was created with: it is neither the badge nor the
-     * headline, just the last recorded status.
+     * headline, and no status was recorded (#7464).
      */
     badge: "No results yet",
-    badgeTone: "warning",
+    badgeTone: PillTone.Warning,
     secondary: ["Checks overdue"],
     headline: "No check has completed yet",
-    lastKnown: "Last recorded status: Operational",
+    lastKnown: undefined,
     hasExplanation: true,
     cta: { text: "Check probes", page: PageMap.MONITOR_VIEW_PROBES },
   },
@@ -621,7 +645,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: {},
     runState: MonitorOverviewRunState.Running,
     badge: "Operational",
-    badgeTone: "good",
+    badgeTone: PillTone.Success,
     secondary: [],
     headline: "Operational for 3 days, 4 hours",
     hasExplanation: false,
@@ -632,7 +656,7 @@ const RUN_STATE_CASES: Array<RunStateCase> = [
     overrides: { currentStatus: undefined, statusSince: undefined },
     runState: MonitorOverviewRunState.Running,
     badge: "Unknown status",
-    badgeTone: "neutral",
+    badgeTone: PillTone.Neutral,
     secondary: [],
     headline: "No status recorded yet",
     hasExplanation: false,
@@ -654,10 +678,10 @@ describe("MonitorOverviewHero run states", () => {
       presentation: presentation,
     });
 
-    const badge: HTMLElement = within(
-      screen.getByTestId("monitor-overview-badge"),
-    ).getByText(testCase.badge, { exact: true });
-    expect(badge).toHaveClass(BADGE_TONE_CLASS[testCase.badgeTone]!);
+    expect(badgePillOf(testCase.badge)).toHaveAttribute(
+      "data-tone",
+      testCase.badgeTone,
+    );
 
     expect(
       screen
@@ -673,9 +697,10 @@ describe("MonitorOverviewHero run states", () => {
 
     if (testCase.hasExplanation) {
       expect(presentation.explanation).toBeTruthy();
+      // The page's text, its spaces folded as the matcher folds the element's.
       expect(
         screen.getByTestId("monitor-overview-explanation"),
-      ).toHaveTextContent(presentation.explanation!);
+      ).toHaveTextContent(presentation.explanation!.replace(/\u00A0/g, " "));
     } else {
       expect(screen.queryByTestId("monitor-overview-explanation")).toBeNull();
     }
@@ -886,7 +911,7 @@ describe("MonitorOverviewHero layout", () => {
     expect(pulse).toHaveTextContent("Last checked: unavailable");
     expect(pulse).not.toHaveTextContent("Not checked yet");
     expect(within(pulse).getByText("Last checked: unavailable")).toHaveClass(
-      "text-gray-400",
+      "text-gray-500",
     );
   });
 
@@ -918,14 +943,14 @@ describe("MonitorOverviewHero layout", () => {
     expect(overdue).toHaveClass("text-amber-700");
   });
 
-  test('"Probes Not Enabled" is on the page when no probe is enabled', () => {
+  test('"No Probe Enabled" is on the page when no probe is enabled', () => {
     renderHero({
       presentation: presentationFor(MonitorType.API, {
         probeFlags: { isNoProbeEnabled: true, isAllProbesDisconnected: false },
       }),
     });
 
-    expect(screen.getByText("Probes Not Enabled")).toBeInTheDocument();
+    expect(screen.getByText("No Probe Enabled")).toBeInTheDocument();
   });
 
   test("the facts are a labelled definition list, in order, owners last", () => {
@@ -998,7 +1023,7 @@ describe("MonitorOverviewHero layout", () => {
       within(
         screen.getByTestId("monitor-overview-fact-latest-result"),
       ).getByRole("definition"),
-    ).toHaveClass("text-gray-400");
+    ).toHaveClass("text-gray-500");
   });
 
   test("the device fact links to the device the step names", () => {
@@ -1016,7 +1041,33 @@ describe("MonitorOverviewHero layout", () => {
     );
   });
 
-  test("a heartbeat's last check is a relative time, not text", () => {
+  test("a heartbeat's last check is a relative time, not text, once the sweeps are late", () => {
+    renderHero({
+      monitorType: MonitorType.IncomingRequest,
+      presentation: presentationFor(MonitorType.IncomingRequest, {
+        heartbeat: {
+          lastReceivedAt: secondsAgo(120),
+          lastCheckedAt: secondsAgo(20 * 60),
+          requestMethod: "POST",
+        },
+      }),
+    });
+
+    const fact: HTMLElement = screen.getByTestId(
+      "monitor-overview-fact-heartbeat-check",
+    );
+    expect(fact.querySelector("time")).toHaveAttribute(
+      "dateTime",
+      secondsAgo(20 * 60).toISOString(),
+    );
+  });
+
+  /*
+   * The sweep stamps its check only every five minutes (#8123): while the
+   * stamp is as recent as a running sweep leaves it, the fact says the
+   * schedule, not a stamp minutes old.
+   */
+  test("a heartbeat checked on its schedule says how often, not a stamp", () => {
     renderHero({
       monitorType: MonitorType.IncomingRequest,
       presentation: presentationFor(MonitorType.IncomingRequest),
@@ -1025,10 +1076,9 @@ describe("MonitorOverviewHero layout", () => {
     const fact: HTMLElement = screen.getByTestId(
       "monitor-overview-fact-heartbeat-check",
     );
-    expect(fact.querySelector("time")).toHaveAttribute(
-      "dateTime",
-      secondsAgo(30).toISOString(),
-    );
+    expect(fact).toHaveTextContent("Missing-request check");
+    expect(fact).toHaveTextContent("Every 30 seconds");
+    expect(fact.querySelector("time")).toBeNull();
   });
 
   describe("owners", () => {
@@ -1159,7 +1209,7 @@ describe("MonitorOverviewHero layout", () => {
       );
       expect(owners).toHaveTextContent("Unavailable");
       expect(within(owners).getByText("Unavailable")).toHaveClass(
-        "text-gray-400",
+        "text-gray-500",
       );
       expect(within(owners).queryByRole("link")).toBeNull();
       expect(owners).not.toHaveTextContent("No owners");
@@ -1570,6 +1620,63 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
     ).toBeEnabled();
   });
 
+  /*
+   * #7537: the hero drew the hook's error as it came, so a gateway's 502
+   * read SERVER_DOWN_MESSAGE in English on every page, and a server
+   * failure's reference had no copy button.
+   */
+  test("a gateway's 502 says the server did not answer and to try again in a few minutes, never SERVER_DOWN_MESSAGE", async () => {
+    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
+      throw new HTTPErrorResponse(502, "<html>Bad Gateway</html>" as never, {});
+    });
+
+    renderDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Turn monitoring on" }));
+    await flush();
+
+    const error: HTMLElement = screen.getByTestId(
+      TURN_MONITORING_ON_ERROR_TEST_ID,
+    );
+
+    expect(within(error).getByTestId("error-in-sentence")).toHaveTextContent(
+      `${UnexplainedErrorWords.serverDownWhy} ${UnexplainedErrorWords.serverDownNext}`,
+    );
+    expect(error.textContent).not.toContain(SERVER_DOWN_MESSAGE);
+    expect(error.textContent).not.toContain("<html>");
+  });
+
+  test("a server failure's reference is code, with a Copy button", async () => {
+    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
+      throw new HTTPErrorResponse(
+        500,
+        {
+          error: getUnexplainedServerErrorMessage("1f0c9a2b"),
+          reference: "1f0c9a2b",
+        },
+        {},
+      );
+    });
+
+    renderDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Turn monitoring on" }));
+    await flush();
+
+    const error: HTMLElement = screen.getByTestId(
+      TURN_MONITORING_ON_ERROR_TEST_ID,
+    );
+    const reference: HTMLElement = within(error).getByTestId("error-reference");
+
+    expect(within(reference).getByText("1f0c9a2b").tagName).toBe("CODE");
+    expect(
+      within(reference).getByRole("button", { name: "Copy" }),
+    ).toBeInTheDocument();
+    expect(error.textContent).not.toContain(
+      getUnexplainedServerErrorMessage("1f0c9a2b"),
+    );
+  });
+
   test("someone who may not change it sees it locked, with why", () => {
     columnGate = {
       isAllowed: false,
@@ -1588,18 +1695,14 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
     expect(updateByIdMock).not.toHaveBeenCalled();
   });
 
-  test("it starts where the text above it does: Button's dialog margin is cleared", () => {
+  test("it starts where the text above it does: the button has no margin of its own", () => {
     /*
-     * Button carries md:ml-3 for a dialog's footer, which set this one 12px
-     * in from the headline from md up. The wrapper clears it on the button,
-     * or on the span a locked button's tooltip wraps it in.
+     * Button once carried md:ml-3 for a dialog's footer, which set this one
+     * 12px in from the headline from md up. It carries no margin now
+     * (#9128), so neither the button nor the span a locked button's tooltip
+     * wraps it in is pushed in.
      */
-    const MARGIN_CLEARING: Array<string> = [
-      "[&>button]:ml-0",
-      "[&>button]:md:ml-0",
-      "[&>*>button]:ml-0",
-      "[&>*>button]:md:ml-0",
-    ];
+    const OWN_MARGIN: RegExp = /(^|\s)(?:[a-z]+:)?!?m[ls]-/u;
 
     renderDisabled();
 
@@ -1610,7 +1713,8 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
       TURN_MONITORING_ON_BUTTON_TEST_ID,
     );
 
-    expect(wrapper).toHaveClass("mt-4", ...MARGIN_CLEARING);
+    expect(wrapper).toHaveClass("mt-4");
+    expect(button.className).not.toMatch(OWN_MARGIN);
     expect(button.parentElement).toBe(wrapper);
     cleanup();
 
@@ -1629,8 +1733,9 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
       TURN_MONITORING_ON_BUTTON_TEST_ID,
     );
 
-    expect(lockedWrapper).toHaveClass(...MARGIN_CLEARING);
-    // One element between them: the span the [&>*>button] rule reaches.
+    expect(lockedButton.className).not.toMatch(OWN_MARGIN);
+    expect(lockedButton.parentElement!.className).not.toMatch(OWN_MARGIN);
+    // One element between them: the span of the tooltip.
     expect(lockedButton.parentElement?.parentElement).toBe(lockedWrapper);
   });
 

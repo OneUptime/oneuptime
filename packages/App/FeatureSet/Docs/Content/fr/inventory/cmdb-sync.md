@@ -59,11 +59,11 @@ Ouvrez **Paramètres du projet → Avancé → Clés API** et cliquez sur **Cré
 
 ### Ne lui donner que le nécessaire
 
-Un export en lecture seule n'a besoin que d'une autorisation, **Read Telemetry Service** : l'inventaire partage les autorisations de télémétrie au lieu d'avoir les siennes. Sur la page de la clé, cliquez sur **Ajouter une permission** et choisissez-la. Pour réécrire des valeurs, ajoutez aussi **Edit Telemetry Service**.
+Un export en lecture seule n'a besoin que d'une autorisation, **Read Inventory Item** : l'inventaire partage les autorisations de télémétrie au lieu d'avoir les siennes. Sur la page de la clé, cliquez sur **Ajouter une permission** et choisissez-la. Pour réécrire des valeurs, ajoutez aussi **Edit Inventory Item**.
 
 ### Copier la clé
 
-Copiez la **Clé API** depuis la page de la clé, et mettez-la à disposition de votre tâche :
+Utilisez la clé que OneUptime vous a affichée une seule fois, à sa création, et mettez-la à disposition de votre tâche :
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-Les `descriptiveAttributes` de chaque équipement réseau portent son nom d'hôte, son adresse IP, son numéro de série, son adresse MAC, sa marque, son modèle, son firmware, son système d'exploitation, son rôle, son site et son emplacement : voir [Attributs d'actif des équipements réseau](#attributs-dactif-des-équipements-réseau) plus bas. Ce que la sonde sait d'autre, comme les interfaces et les voisins, se trouve sur l'enregistrement Network Device lui-même : suivez `resourceId` vers `/api/network-device/:id/get-item`, ou récupérez directement `/api/network-device/get-list`.
+Les `descriptiveAttributes` de chaque équipement réseau portent son nom d'hôte, son adresse IP, son numéro de série, son adresse MAC, sa marque, son modèle, son firmware, son système d'exploitation, son rôle, son site et son emplacement : voir [Attributs d'actif des équipements réseau](#attributs-dactif-des-équipements-réseau) plus bas. Ce que la sonde sait d'autre, comme les interfaces et les voisins, se trouve sur l'enregistrement Équipement réseau lui-même : suivez `resourceId` vers `/api/network-device/:id/get-item`, ou récupérez directement `/api/network-device/get-list`.
 
 ### En CSV
 
@@ -171,6 +171,7 @@ Le [tableau des hôtes](#attributs-dactif-des-hôtes) et le [tableau des équipe
 | Nom du système d'exploitation | `os.name` | Seulement depuis les SDK qui le déclarent : sinon `os.description` nomme le système |
 | Type d'appareil | `device.type` | Facultatif : apposez-le de la même façon (`Hypervisor`, `Workstation`) |
 | Emplacement | `device.location` | Facultatif : apposez-le de la même façon (`Frankfurt DC, Rack B4`) |
+| Niveau du correctif de sécurité | `android.os.security_patch` | Sur un appareil Android : fourni par l'Agent Android ou par son gestionnaire d'appareils |
 
 Tout ce qui est marqué Oui vient du processeur `resourcedetection` du collecteur, et figure déjà dans la configuration que OneUptime génère pour vous.
 
@@ -184,7 +185,7 @@ Les attributs s'ajoutent sans jamais être vidés : un attribut qui n'est plus d
 
 ## Attributs d'actif des équipements réseau
 
-Un équipement réseau (`entityType: network.device`) est répliqué depuis son enregistrement Network Device, et ses `descriptiveAttributes` utilisent les mêmes clés qu'un hôte pour les mêmes faits, si bien qu'une colonne de la CMDB contient le numéro de série que la ligne soit un serveur ou un commutateur :
+Un équipement réseau (`entityType: network.device`) est répliqué depuis son enregistrement Équipement réseau, et ses `descriptiveAttributes` utilisent les mêmes clés qu'un hôte pour les mêmes faits, si bien qu'une colonne de la CMDB contient le numéro de série que la ligne soit un serveur ou un commutateur :
 
 | Champ | Clé | D'où il vient |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ Une valeur enregistrée sur l'équipement, saisie ou définie par l'API, n'est j
 
 Le nom d'hôte n'est jamais l'adresse IP. Un équipement que seule son adresse nomme a `host.ip` et pas de `host.name`. Dès que son parcours SNMP déclare un nom de système, `host.name` suit au passage suivant.
 
-Ces valeurs sont copiées depuis l'enregistrement Network Device toutes les quinze minutes, et elles **remplacent** les valeurs précédentes au lieu de s'y ajouter, si bien qu'une valeur effacée sur l'équipement (une adresse MAC retirée, par exemple) quitte aussi l'élément d'inventaire.
+Ces valeurs sont copiées depuis l'enregistrement Équipement réseau toutes les quinze minutes, et elles **remplacent** les valeurs précédentes au lieu de s'y ajouter, si bien qu'une valeur effacée sur l'équipement (une adresse MAC retirée, par exemple) quitte aussi l'élément d'inventaire.
 
 Il n'y a pas de version de *mise à niveau disponible* : SNMP n'a pas d'objet standard pour cela, donc OneUptime enregistre la version que l'équipement exécute.
 
@@ -232,9 +233,9 @@ Un élément qui disparaît entre deux exécutions a soit expiré (un élément 
 
 ## Réécrire
 
-Les mêmes points de terminaison acceptent les écritures, si bien qu'une synchronisation peut pousser des valeurs dans `customFields` : par exemple l'étiquette d'actif que votre CMDB gère déjà, apposée sur l'élément OneUptime correspondant. La clé a besoin pour cela de **Edit Telemetry Service**.
+Les mêmes points de terminaison acceptent les écritures, si bien qu'une synchronisation peut pousser des valeurs dans `customFields` : par exemple l'étiquette d'actif que votre CMDB gère déjà, apposée sur l'élément OneUptime correspondant. La clé a besoin pour cela de **Edit Inventory Item**.
 
-Vous pouvez aussi ajouter des éléments pour des choses que OneUptime ne peut pas voir, avec `POST /api/inventory-item`, un `entityType` parmi `external.service`, `external.database` ou `appliance`, et un `displayName`. OneUptime calcule la clé d'identité pour vous, et ces éléments n'expirent jamais. La clé a besoin de **Create Telemetry Service** pour cela.
+Vous pouvez aussi ajouter des éléments pour des choses que OneUptime ne peut pas voir, avec `POST /api/inventory-item`, un `entityType` parmi `external.service`, `external.database` ou `appliance`, et un `displayName`. OneUptime calcule la clé d'identité pour vous, et ces éléments n'expirent jamais. La clé a besoin de **Create Inventory Item** pour cela.
 
 ## Dépannage
 
@@ -243,7 +244,7 @@ Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet est su
 :::
 
 :::details Chaque requête répond 422 You do not have permissions
-La clé n'a aucune autorisation qui lit l'inventaire. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ajoutez **Read Telemetry Service** sur sa page, comme dans [Avant de commencer](#avant-de-commencer).
+La clé n'a aucune autorisation qui lit l'inventaire. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ajoutez **Read Inventory Item** sur sa page, comme dans [Avant de commencer](#avant-de-commencer).
 :::
 
 :::details La liste revient sans les colonnes dont j'ai besoin

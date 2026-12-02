@@ -85,7 +85,7 @@ Terraform で管理したいモニター、ステータスページ、その他�
 
 これらのページにシークレットが表示されることはありません。構成にシークレットが必要な場合 (たとえばモニターの `Authorization` ヘッダー)、`sensitive` を付けた Terraform 変数から読み取ります。不要なシークレットは省かれ、Terraform は OneUptime にある値をそのまま残します。
 
-同じセクションには、リソース用の `curl` コマンドが載った **API** ページ、同じリクエストを `oneuptime` コマンドで示す **CLI** ページ、そして Claude、GitHub Copilot、Cursor を [MCP サーバー](/docs/ai/mcp-server) につなぐ **AI アシスタント** ページもあります。
+同じセクションには、リソースを [Crossplane プロバイダー](/docs/crossplane/index) のマニフェストとして示す **Crossplane** ページ、リソース用の `curl` コマンドが載った **API** ページ、同じリクエストを `oneuptime` コマンドで示す **CLI** ページ、そして Claude、GitHub Copilot、Cursor を [MCP サーバー](/docs/ai/mcp-server) につなぐ **AI アシスタント** ページもあります。
 
 ## 管理できるもの
 
@@ -104,7 +104,7 @@ Terraform で管理したいモニター、ステータスページ、その他�
 | `oneuptime_on_call_policy`, `oneuptime_escalation_rule` | オンコールポリシーと、それが順に呼び出すルール |
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | インシデントと、その重大度と状態 |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | アラートと、その重大度と状態 |
-| `oneuptime_scheduled_maintenance_event` | 予定メンテナンスの時間帯 |
+| `oneuptime_scheduled_maintenance_event` | 定期メンテナンスの時間帯 |
 | `oneuptime_probe` | 自分のネットワークからチェックする独自のプローブ |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) には、すべてのリソースとその属性がすべて載っています。

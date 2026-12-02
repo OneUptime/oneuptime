@@ -5,7 +5,7 @@ import {
   TELEMETRY_PRICE_IN_USD_PER_GB,
   TELEMETRY_PRICE_RETENTION_IN_DAYS,
 } from "../../../../Types/Billing/PayAsYouGoPricing";
-import AllMeteredPlans, {
+import {
   LogDataIngestMeteredPlan,
   MeteredPlanUtil,
   MetricsDataIngestMeteredPlan,
@@ -121,11 +121,12 @@ describe("The minimum billable telemetry retention", () => {
   });
 
   it("every telemetry plan but session replay is floored, so a plan added later is not left out", () => {
-    const telemetryPlans: Array<TelemetryMeteredPlan> = AllMeteredPlans.filter(
-      (plan: ServerMeteredPlan): plan is TelemetryMeteredPlan => {
-        return plan instanceof TelemetryMeteredPlan;
-      },
-    );
+    const telemetryPlans: Array<TelemetryMeteredPlan> =
+      MeteredPlanUtil.getAllMeteredPlans().filter(
+        (plan: ServerMeteredPlan): plan is TelemetryMeteredPlan => {
+          return plan instanceof TelemetryMeteredPlan;
+        },
+      );
 
     expect(telemetryPlans).toHaveLength(FLOORED_PLANS.length + 1);
 

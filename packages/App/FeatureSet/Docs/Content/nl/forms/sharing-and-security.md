@@ -5,6 +5,7 @@ Een formulier staat open voor iedereen met de link, en elke inzending kan je ber
 :::cards
 - [De link delen](#de-link-delen): Kopieer hem, open hem, en stel hem opnieuw in als hij te ver is verspreid.
 - [Een link voor elk sjabloon](#een-link-voor-elk-sjabloon): Eén bladwijzer per geval, één formulier achter allemaal.
+- [Alleen mensen die inloggen](#alleen-mensen-die-inloggen): Nodig de mensen uit die het formulier mogen openen, of laat je single sign-on ze aanmelden.
 - [Aangepaste domeinen](#aangepaste-domeinen): Bied het formulier aan op je eigen domein, met een gratis certificaat.
 - [Wat een formulier beschermt](#wat-een-formulier-beschermt): Elke controle die een verzoek doorloopt, op volgorde.
 - [Problemen oplossen](#problemen-oplossen): Wat elk bericht op de pagina van het formulier betekent, en wat je moet doen.
@@ -16,6 +17,7 @@ Een formulier staat open voor iedereen met de link, en elke inzending kan je ber
 | --- | --- |
 | **Status** | **Accepteert inzendingen** — of de link van het formulier werkt. |
 | **Deellink** | Elk adres waarop het formulier antwoordt, elk met **Link kopiëren**, en **Link opnieuw instellen**. |
+| **Wie dit formulier kan openen** | **Alleen mensen die inloggen** — of alleen de mensen die je kiest het formulier kunnen openen, zodra ze inloggen. |
 | **Na verzenden** | Het **Bedankbericht** dat mensen zien zodra ze verzenden, onder het nummer van wat het formulier aanmaakte. |
 | **Meer instellingen** | De **IP-toelatingslijst**, ingeklapt tot u die opent. |
 
@@ -28,6 +30,8 @@ De kaart **Deellink** toont elk adres waarop het formulier antwoordt: eerst de [
 - **Link opnieuw instellen** geeft het formulier een nieuwe link, nadat je bevestigt. De oude link werkt meteen niet meer en toont het bericht dat het formulier niet beschikbaar is, dus iedereen met wie je hem deelde, heeft de nieuwe nodig. Gebruik het als een link verder is verspreid dan zou moeten. De aangepaste domeinen van het formulier bevatten geen sleutel, en blijven werken.
 
 Iedereen met de link kan het formulier openen en verzenden, zonder OneUptime-account en zonder aan te melden. Aangemeld zijn verandert niets: OneUptime weet alleen wie inzond aan de naam en het e-mailadres die in het formulier zijn getypt. Behandel de link dus als een telefoonnummer van je bereikbaarheidsdienst. Deel hem waar de mensen die hem moeten gebruiken hem vinden — een intranetpagina, een supportrunbook, een vastgezet chatbericht — en niet op een openbare website, tenzij je inzendingen van iedereen wilt.
+
+Om alleen de mensen die je kiest het formulier te laten openen en verzenden, zet je **Alleen mensen die inloggen** aan — zie [Alleen mensen die inloggen](#alleen-mensen-die-inloggen).
 
 De link bevat een eigen willekeurige sleutel, niet de ID van het formulier. Op een zelf gehoste installatie wordt hij geserveerd vanaf je eigen OneUptime-host, en werkt hij alleen op het adres dat `HTTP_PROTOCOL` en `HOST` instellen: geopend via een andere naam van de server, of via het IP-adres, worden de verzoeken van het formulier geweigerd als afkomstig van een andere website.
 
@@ -49,33 +53,46 @@ Na een inzending zegt de pagina "Bedankt — je antwoord is verzonden." en geeft
 
 Een afbeelding in de beschrijving of het bedankbericht van het formulier wordt getoond aan iedereen die de link opent zolang het formulier op **Accepteert inzendingen** staat. Zet het formulier uit, of haal de afbeelding weg, en de afbeelding is weer privé, tenzij iets anders dat iedereen ziet haar nog bevat.
 
+## Alleen mensen die inloggen
+
+Zet **Alleen mensen die inloggen** aan, onder **Wie dit formulier kan openen** op de pagina **Delen** van het formulier, zodat alleen de mensen die je kiest het formulier openen en verzenden. Bij het aanzetten word je om bevestiging gevraagd. Vanaf dan komt elke bezoeker eerst op een aanmeldpagina, via de link van het formulier en op elk aangepast domein. Die toont de naam van het formulier en verder niets: niet de vragen, de sjablonen of het logo, en niet wie mag inloggen. Na het inloggen toont het formulier wie er is ingelogd, met **Afmelden** ernaast.
+
+Open **Privégebruikers** in het zijmenu van het formulier om de mensen die mogen inloggen per e-mail toe te voegen. Elk krijgt een uitnodiging per e-mail waarvan de link hen een wachtwoord laat kiezen. De link werkt 24 uur, en **Wachtwoord vergeten?** op de aanmeldpagina stuurt een nieuwe. De tabel toont wie **Aangemeld** is, wiens uitnodiging **Uitnodiging verzonden** is en wanneer elk **Laatst ingelogd** was. Iemand verwijderen, of een nieuw wachtwoord, logt diegene bij het volgende verzoek overal uit.
+
+Open **Single Sign-On** om je identiteitsprovider mensen te laten aanmelden, met SAML of OpenID Connect. Elke provider toont de waarden die je in je identiteitsprovider plakt. Wie je identiteitsprovider binnenlaat, wordt bij de eerste aanmelding een privégebruiker. Een provider uitzetten, of verwijderen, logt iedereen uit die hij heeft aangemeld. **SSO vereisen om aan te melden** zet inloggen met een wachtwoord uit: iedereen meldt zich dan aan met single sign-on, en wie met een wachtwoord is ingelogd, wordt bij het volgende verzoek uitgelogd.
+
+Een aanmelding blijft geldig tot ze 30 dagen niet is gebruikt. De cookies worden alleen met de eigen verzoeken van het formulier meegestuurd, zodat geen andere site het formulier ermee kan openen of verzenden, of iemand kan uitloggen. Inlogpogingen zijn beperkt per adres en per account, en de aanmeldpagina en de pagina voor een vergeten wachtwoord antwoorden hetzelfde, of een adres nu mag inloggen of niet.
+
+Een inzending noemt alleen de naam en het e-mailadres die in het formulier zijn ingevuld, zoals bij elk ander formulier, niet de privégebruiker die haar verstuurde. Een afbeelding in de beschrijving of het bedankbericht van het formulier blijft openbaar op haar onraadbare adres zolang het formulier inzendingen accepteert, zoals op een statuspagina die haar bezoekers vraagt in te loggen: zo laden de browsers van de privégebruikers haar.
+
+Op OneUptime Cloud vereisen single sign-on en **SSO vereisen om aan te melden** het **Scale**-abonnement. Via de API zijn privégebruikers en single sign-on-providers eigen records: `/form-private-user`, `/form-sso` en `/form-oidc`, elk met machtigingen die naar hem zijn genoemd.
+
 ## Aangepaste domeinen
 
 Standaard wordt een formulier aangeboden op zijn link, op het eigen adres van OneUptime. Om het op een eigen domein aan te bieden, zoals `report.acme.com`, open je de pagina **Aangepaste domeinen** van het formulier, direct na **Delen** in het zijmenu. Die werkt zoals de [aangepaste domeinen van een statuspagina](/docs/status-pages/branding-and-domains#aangepaste-domeinen).
 
 Het formulier op je eigen domein zetten kost drie stappen, en alleen de eerste twee zijn voor jou:
 
-1. **Het domein toevoegen**: een subdomein en een van je geverifieerde domeinen.
-2. **Het CNAME-record ervan toevoegen** bij je DNS-provider. Het dialoogvenster **DNS-instelling** opent met het record zodra je het domein toevoegt.
+1. **Het domein toevoegen**: typ het adres dat mensen gaan openen, zoals `report.acme.com`.
+2. **De DNS-records ervan toevoegen** bij je DNS-provider. Het dialoogvenster **DNS-instelling** toont ze: een CNAME-record voor het adres en, de eerste keer dat het project een domein gebruikt, een TXT-record dat laat zien dat het domein van het project is.
 3. **Het gratis SSL-certificaat wordt automatisch uitgegeven** zodra het record is gevonden. Er is geen knop om op te drukken.
 
 Zodra het domein live is, toont de kaart **Deellink** het boven de link van het formulier. Beide openen hetzelfde formulier.
 
 ### Een domein toevoegen
 
-Klik op **Formulierdomein aanmaken**. Het dialoogvenster is één pagina:
+Klik op **Aangepast domein toevoegen**. Het dialoogvenster vraagt om één ding:
 
-- **Subdomein**: alleen het label, met de voorbeeldtekst `report (leave blank for root)`. Vul alleen `report` in, niet de hele hostnaam. Laat het leeg of vul `@` in om het hoofddomein te gebruiken.
-- **Domein**: een van de domeinen die zijn geverifieerd onder **Projectinstellingen** > **Geavanceerd** > **Domeinen**, waar je met een TXT-record bewijst dat een domein van jou is. De link **Domein toevoegen** naast het veld opent die pagina in een nieuw tabblad.
-- **Meer velden**: ingeklapt. Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak het **Certificaat** en de **Privésleutel van certificaat** ervan.
+- **Domein**: het volledige adres dat mensen gaan openen, met de voorbeeldtekst `report.example.com`. Een geplakte link werkt ook: alleen de hostnaam ervan wordt bewaard. Om het hoofddomein te gebruiken, typ je gewoon het domein zelf.
+- **Meer velden**: ingeklapt. Open het alleen om een eigen certificaat te gebruiken: zet **Aangepast certificaat uploaden** aan en plak het **Certificaat** en de **Privésleutel van certificaat** ervan. De sleutel wordt versleuteld opgeslagen en nooit meer getoond. Een certificaat en een sleutel die niet bij elkaar horen, worden geweigerd, met de reden onder het veld dat niet klopt.
 
-Klik nogmaals op **Formulierdomein aanmaken** om het toe te voegen. Het dialoogvenster sluit en de **DNS-instelling** van het nieuwe domein opent. De naam van een domein en zijn formulier liggen vast zodra het is toegevoegd, dus **Bewerken** wijzigt alleen het certificaat: om een van beide te wijzigen, voeg je het nieuwe domein toe en verwijder je het oude.
+Klik op **Doorgaan**. Als het project het domein waarop het adres staat heeft geverifieerd, onder **Projectinstellingen** > **Geavanceerd** > **Domeinen**, wordt het domein toegevoegd en opent de **DNS-instelling** ervan. Zo niet, dan voegt OneUptime dat domein toe aan het project en opent de **DNS-instelling** ook met het TXT-record ervan, zodat je het meteen daar verifieert. De naam van een domein en zijn formulier liggen vast zodra het is toegevoegd, dus **Bewerken** wijzigt alleen het certificaat: om een van beide te wijzigen, voeg je het nieuwe domein toe en verwijder je het oude. Bij een domein dat je eigen certificaat aanbiedt, is **Privésleutel van certificaat** leeg in het venster **Bewerken**: laat het leeg om de opgeslagen sleutel te behouden, wat genoeg is voor een certificaat dat met dezelfde sleutel is verlengd, of plak een nieuwe sleutel. Bij een domein met het gratis certificaat vraagt het aanzetten van **Aangepast certificaat uploaden** om de sleutel.
 
 Een domein toont één statuspagina, één dashboard of één formulier, dus een naam die een van die al heeft, in welk project ook, wordt geweigerd: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS-instelling en Nu controleren
 
-Het dialoogvenster **DNS-instelling** toont het record dat je bij je DNS-provider toevoegt, elk veld met een kopieerknop: **Type** `CNAME`, **Naam** het volledige domein dat je hebt toegevoegd, en **Waarde** het CNAME-record van je installatie. Voor een hoofddomein staan veel DNS-providers geen CNAME-record toe: gebruik dan het ALIAS-, ANAME- of CNAME-flattening-record van je provider, met dezelfde waarde.
+Het dialoogvenster **DNS-instelling** toont elk record dat je bij je DNS-provider toevoegt, elk veld met een kopieerknop: **Type** `CNAME`, **Naam** het volledige domein dat je hebt toegevoegd, en **Waarde** het CNAME-record van je installatie, na het TXT-record van het domein zolang het project dat niet heeft geverifieerd. Onder elk record zegt **Nu controleren** wat OneUptime heeft opgezocht en wat er terugkwam. Voor een hoofddomein staan veel DNS-providers geen CNAME-record toe: gebruik dan het ALIAS-, ANAME- of CNAME-flattening-record van je provider, met dezelfde waarde.
 
 OneUptime controleert elk niet-geverifieerd domein elke 15 minuten, en als het het record vindt, bestelt het in dezelfde controle het gratis Let's Encrypt-certificaat van het domein. Klik op **Nu controleren** om meteen te controleren. Zolang een domein niet live is, heeft de rij een actie **DNS-instelling** die hetzelfde dialoogvenster opent, waar **Nu controleren** ook een mislukt of verlopen certificaat opnieuw bestelt, hooguit één keer per domein per 15 minuten. Vernieuwen gaat automatisch, ruim voordat het certificaat verloopt.
 
@@ -99,7 +116,7 @@ De server moet antwoorden op poort 80, waar Let's Encrypt elk domein controleert
 
 ### Wie domeinen kan beheren
 
-Eigenaars en beheerders van het project, en iedereen met **Edit Form**, kunnen de domeinen van een formulier toevoegen, controleren, hun certificaten opnieuw laten uitgeven en ze verwijderen. Dat kunnen ook de rechten voor alleen de domeinen van een formulier, zoals **Edit Form Domain**: het [Formulieren – overzicht](/docs/forms/index#machtigingen) somt ze op. Iedereen die een formulier kan lezen, ziet zijn domeinen, hun **Status** en het record in **DNS-instelling**; voor hen zijn **Nu controleren** en **Reissue SSL** vergrendeld en zeggen ze welk recht nodig is. Een API-sleutel werkt net zo op `/form-domain`: `verify-cname`, `order-ssl` en `reissue-ssl` hebben **Edit Form Domain** of **Edit Form** nodig.
+Projecteigenaren en Projectbeheerders, en iedereen met **Edit Form**, kunnen de domeinen van een formulier toevoegen, controleren, hun certificaten opnieuw laten uitgeven en ze verwijderen. Dat kunnen ook de rechten voor alleen de domeinen van een formulier, zoals **Edit Form Domain**: het [Formulieren – overzicht](/docs/forms/index#machtigingen) somt ze op. Iedereen die een formulier kan lezen, ziet zijn domeinen, hun **Status** en het record in **DNS-instelling**; voor hen zijn **Nu controleren** en **Reissue SSL** vergrendeld en zeggen ze welk recht nodig is. Een API-sleutel werkt net zo op `/form-domain`: `verify-cname`, `order-ssl` en `reissue-ssl` hebben **Edit Form Domain** of **Edit Form** nodig.
 
 ## Wat een formulier beschermt
 
@@ -120,13 +137,14 @@ Elk verzoek doorloopt deze controles, in deze volgorde:
 2. Het moet binnen de snelheidslimieten blijven.
 3. Het formulier moet bestaan, op **Accepteert inzendingen** staan en horen bij een project met een abonnement dat formulieren omvat.
 4. Het moet van een adres op de **IP-toelatingslijst** komen, als het formulier er een heeft.
-5. Een inzending moet de captcha doorstaan, als de instantie captcha heeft aanstaan.
-6. Elk antwoord moet binnen de groottelimieten blijven en bij zijn vraag passen — zie [Een formulier bouwen](/docs/forms/building#groottelimieten).
-7. Wat de antwoorden en de instellingen opleveren, moet kunnen worden aangemaakt: een incident heeft een ernstniveau nodig, een gebeurtenis een einde na het begin.
-8. Een inzending moet binnen het uurtegoed van het formulier passen — zie [Snelheidslimieten](#snelheidslimieten).
-9. De bestanden moeten binnen het uurtegoed voor bestanden van het formulier passen, vlak voordat ze worden opgeslagen.
+5. Het moet van een van de privégebruikers van het formulier komen, ingelogd, als het formulier op **Alleen mensen die inloggen** staat — zie [Alleen mensen die inloggen](#alleen-mensen-die-inloggen).
+6. Een inzending moet de captcha doorstaan, als de instantie captcha heeft aanstaan.
+7. Elk antwoord moet binnen de groottelimieten blijven en bij zijn vraag passen — zie [Een formulier bouwen](/docs/forms/building#groottelimieten).
+8. Wat de antwoorden en de instellingen opleveren, moet kunnen worden aangemaakt: een incident of een waarschuwing heeft een ernstniveau nodig, een gebeurtenis een einde na het begin.
+9. Een inzending moet binnen het uurtegoed van het formulier passen — zie [Snelheidslimieten](#snelheidslimieten).
+10. De bestanden moeten binnen het uurtegoed voor bestanden van het formulier passen, vlak voordat ze worden opgeslagen.
 
-Het logo en het favicon van een formulier horen bij het formulier: ze worden meegestuurd in het antwoord dat het opent, in base64, pas nadat het de eerste vier controles heeft doorstaan, en nooit vanaf een eigen adres. Niemand kan ze zonder het formulier ophalen, en geen enkel bestand kan via een formulier op zijn ID worden opgehaald; de bestanden zelf blijven privé. Een formulier toont alleen afbeeldingen die in zijn eigen project zijn geüpload: een bestand uit een ander project wordt geweigerd als het formulier wordt opgeslagen, en wordt nooit naar de pagina ervan gestuurd.
+Het logo en het favicon van een formulier horen bij het formulier: ze worden meegestuurd in het antwoord dat het opent, in base64, pas nadat het de eerste vijf controles heeft doorstaan, en nooit vanaf een eigen adres. Niemand kan ze zonder het formulier ophalen, en geen enkel bestand kan via een formulier op zijn ID worden opgehaald; de bestanden zelf blijven privé. Een formulier toont alleen afbeeldingen die in zijn eigen project zijn geüpload: een bestand uit een ander project wordt geweigerd als het formulier wordt opgeslagen, en wordt nooit naar de pagina ervan gestuurd.
 
 ### IP-toelatingslijst
 
@@ -188,6 +206,12 @@ Elke variabele leest ook haar oude naam, met `INCIDENT_FORM_` ervoor in plaats v
 
 Als je OneUptime-instantie hCaptcha aan heeft staan, toont het formulier een captcha, en een inzending die hem niet heeft doorstaan, wordt geweigerd. Er is geen instelling per formulier. Een zelf gehoste installatie zet captcha aan met `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` en `CAPTCHA_SECRET_KEY` — dezelfde instellingen die het registreren beschermen. Zonder captcha dragen de snelheidslimieten en de IP-toelatingslijst de last.
 
+### Malwarescan
+
+Een zelf gehoste installatie kan elk bestand dat mensen sturen met ClamAV op malware laten scannen voordat het wordt opgeslagen: de bestanden van een formulier, en de bestanden die mensen ingelogd of met een API-sleutel uploaden. Stel `CLAMAV_HOST` (en `CLAMAV_PORT`, standaard `3310`) in op een ClamAV-daemon. Met Docker Compose starten `COMPOSE_PROFILES=clamav` en `CLAMAV_HOST=clamav` in `config.env` de ClamAV die bij OneUptime hoort; met Helm zet u `clamav.enabled` aan. Een bestand dat ClamAV markeert, wordt geweigerd met de naam erbij, en van de inzending wordt niets opgeslagen. Zolang ClamAV niet antwoordt, wordt elk bestand geweigerd met "Bestanden kunnen op dit moment niet op virussen worden gecontroleerd, dus ze zijn niet aangenomen. Probeer het over een paar minuten opnieuw." (503), zodat geen bestand ongecontroleerd wordt opgeslagen. Zonder `CLAMAV_HOST` worden bestanden niet gescand, zoals voorheen.
+
+De ClamAV die bij OneUptime hoort, downloadt zijn handtekeningen bij het starten van `database.clamav.net` en houdt ze actueel: een verbinding die uit het netwerk naar buiten gaat. Stel op een netwerk zonder internettoegang `CLAMAV_HOST` (`clamav.host` in de Helm-chart) in op een eigen ClamAV-daemon, die actueel blijft via een mirror binnen dat netwerk: zie [Air-gapped installatie](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Problemen oplossen
 
 :::details De link zegt dat het formulier niet beschikbaar is
@@ -220,6 +244,10 @@ Open de pagina **Aangepaste domeinen** van het formulier en lees de kolom **Stat
 Het formulier vraagt niet naar een ernstniveau, de instellingen noemen er geen — of het genoemde is verwijderd — en het incidentsjabloon stelt er ook geen in. Kies een ernstniveau op de pagina **Bij verzenden** van het formulier. Zie [Geen ernstniveau, geen incident](/docs/forms/on-submit#hoe-een-inzending-een-incident-wordt).
 :::
 
+:::details Dit formulier kan geen waarschuwing aanmaken omdat het geen ernstniveau heeft
+Het waarschuwingsformulier vraagt niet naar een ernstniveau, en de instellingen noemen er geen — of het genoemde is verwijderd. Kies een ernstniveau op de pagina **Bij verzenden** van het formulier. Zie [Hoe een inzending een waarschuwing wordt](/docs/forms/on-submit#hoe-een-inzending-een-waarschuwing-wordt).
+:::
+
 :::details Een inzending wordt geweigerd
 Het bericht zegt wat er mis is: een verplicht antwoord ontbreekt of bestaat alleen uit spaties, een antwoord is te lang of past niet bij zijn vraag, het e-mailadres is niet één gewoon adres, of een onderhoudsvenster eindigt voordat het begint. "Captcha-verificatie mislukt. Probeer het opnieuw." betekent dat de captcha niet is doorstaan, of is verlopen: los hem opnieuw op. Controleer op een zelf gehoste installatie waar elke inzending op de captcha stukloopt, of `CAPTCHA_SITE_KEY` en `CAPTCHA_SECRET_KEY` allebei zijn ingesteld.
 :::
@@ -237,7 +265,7 @@ Dat is zo bedoeld: incidenten uit een formulier worden verborgen gemeld, en onde
 :::
 
 :::details Niemand werd opgeroepen
-Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen en het sjabloon noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident. Zonder een van die wordt niemand opgeroepen. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
+Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen en het sjabloon noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident; de waarschuwing van een formulier voert het beleid uit dat de instellingen noemen, en wat je bereikbaarheidsregels voor waarschuwingen toevoegen. Zonder een van die wordt niemand opgeroepen. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept bewust niemand op. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten of waarschuwingen past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
 :::
 
 ## Volgende stappen
@@ -246,4 +274,5 @@ Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instel
 - [Formulieren – overzicht](/docs/forms/index): Waar formulieren voor zijn, rechten en de API.
 - [Een formulier bouwen](/docs/forms/building): De vragen, verborgen vragen en sjablonen.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Het incident of de gebeurtenis die elke inzending aanmaakt.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 :::

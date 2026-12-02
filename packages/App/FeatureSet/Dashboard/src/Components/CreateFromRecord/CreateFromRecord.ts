@@ -54,6 +54,7 @@ export enum CreateFromRecordKind {
   ProxmoxCluster = "ProxmoxCluster",
   OpenStackCloud = "OpenStackCloud",
   VMwareVCenter = "VMwareVCenter",
+  XcpNgPool = "XcpNgPool",
   CephCluster = "CephCluster",
   StorageArray = "StorageArray",
   DockerSwarmCluster = "DockerSwarmCluster",
@@ -343,6 +344,29 @@ export const CREATE_FROM_RECORD_KINDS: ReadonlyArray<CreateFromRecordKindDefinit
       },
     },
     {
+      kind: CreateFromRecordKind.XcpNgPool,
+      queryParam: "xcpNgPoolId",
+      listTitle: "XCP-ng",
+      listPage: PageMap.XCP_NG_POOLS,
+      viewTitle: "View Pool",
+      viewPage: PageMap.XCP_NG_POOL_VIEW,
+      field: namedRecords("xcpNgPools"),
+      tabs: {
+        [CreatedRecordKind.Incident]: {
+          page: PageMap.XCP_NG_POOL_VIEW_INCIDENTS,
+          title: INCIDENTS_TAB_TITLE,
+        },
+        [CreatedRecordKind.Alert]: {
+          page: PageMap.XCP_NG_POOL_VIEW_ALERTS,
+          title: ALERTS_TAB_TITLE,
+        },
+        [CreatedRecordKind.ScheduledMaintenance]: {
+          page: PageMap.XCP_NG_POOL_VIEW_SCHEDULED_MAINTENANCE,
+          title: SCHEDULED_MAINTENANCE_TAB_TITLE,
+        },
+      },
+    },
+    {
       kind: CreateFromRecordKind.CephCluster,
       queryParam: "cephClusterId",
       listTitle: "Ceph",
@@ -458,8 +482,9 @@ export const CREATE_FROM_RECORD_KINDS: ReadonlyArray<CreateFromRecordKindDefinit
       },
     },
     /*
-     * Only incidents and alerts are attached to a cloud resource: a
-     * maintenance window silences monitors, not cloud resources.
+     * A cloud resource's incidents, alerts and maintenance events: an event
+     * that holds it silences the monitors that read its metrics while it
+     * is in progress (MonitorMaintenanceSuppression).
      */
     {
       kind: CreateFromRecordKind.CloudResource,
@@ -478,6 +503,10 @@ export const CREATE_FROM_RECORD_KINDS: ReadonlyArray<CreateFromRecordKindDefinit
         [CreatedRecordKind.Alert]: {
           page: PageMap.CLOUD_RESOURCE_VIEW_ALERTS,
           title: ALERTS_TAB_TITLE,
+        },
+        [CreatedRecordKind.ScheduledMaintenance]: {
+          page: PageMap.CLOUD_RESOURCE_VIEW_SCHEDULED_MAINTENANCE,
+          title: SCHEDULED_MAINTENANCE_TAB_TITLE,
         },
       },
     },
@@ -585,7 +614,7 @@ export const CREATE_PAGES: Readonly<
   [CreatedRecordKind.ScheduledMaintenance]: {
     created: CreatedRecordKind.ScheduledMaintenance,
     page: PageMap.SCHEDULED_MAINTENANCE_EVENT_CREATE,
-    title: "New Scheduled Maintenance Event",
+    title: "New Maintenance Event",
   },
   [CreatedRecordKind.Announcement]: {
     created: CreatedRecordKind.Announcement,

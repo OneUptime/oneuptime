@@ -167,6 +167,16 @@ auto_envsubst() {
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
     fi
 
+    # Opt-in edge proxy_cache micro-cache for public status-page GET routes.
+    if [ "${NGINX_STATUS_PAGE_PROXY_CACHE}" != "true" ]; then
+      sed -i '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' "$tmpfile"
+    fi
+
+    # Opt-in edge rate limiting for public status-page/dashboard traffic.
+    if [ "${NGINX_EDGE_RATE_LIMIT}" != "true" ]; then
+      sed -i '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' "$tmpfile"
+    fi
+
     echo "$ME: Running envsubst on $template to $output_path"
     envsubst "$defined_envs" < "$tmpfile" > "$output_path"
     rm -f "$tmpfile"
@@ -183,26 +193,105 @@ auto_envsubst() {
 # requests people sent to HOST: they fell to the status-page default_server,
 # which does not route /identity, and signing up or in answered
 # "Page not found - /identity/signup".
-# Everything up to the first ":", the rule run.sh's PRIMARY_DOMAIN and the
-# app's own host check use.
-export HOST_WITHOUT_PORT="${HOST%%:*}"
+#
+# The port follows the one ":" of a name or an IPv4 address. An IPv6 address
+# with a port is written in brackets ("[2001:db8::1]:8080"), and nginx keeps
+# them when it reads such a Host: the server is named "[2001:db8::1]". Cut at
+# its first ":" it was named "[2001", which no request names (#7889). An IPv6
+# address without brackets has no port: all its colons are its own. The rule
+# of run.sh's PRIMARY_DOMAIN, and of the app's (HostAddressUtil.stripPort in
+# Common).
+#
+# Such a HOST never works (#8022): a browser names the address in brackets,
+# which this server name never matches, and nginx answers 400 to a Host
+# without them. npm start and the Helm chart refuse it before anything starts;
+# a HOST that came another way (Compose run by hand, a deployment of one's
+# own) is said here, in the ingress's log, and nginx starts as it did.
+case "${HOST}" in
+  \[*\]*) export HOST_WITHOUT_PORT="${HOST%%]*}]" ;;
+  *:*:*)
+    export HOST_WITHOUT_PORT="${HOST}"
+    echo "$ME: WARNING: HOST is ${HOST}, an IPv6 address without brackets, so no browser can open OneUptime at it. Set HOST=[${HOST}], with any port after the brackets, such as [2001:db8::1]:8080."
+    ;;
+  *) export HOST_WITHOUT_PORT="${HOST%:*}" ;;
+esac
+
+# HOST's place in the primary server's name, after localhost and ingress
+# (`server_name localhost ingress ${HOST_SERVER_NAME};` in the template):
+# HOST without its port, or nothing when that is localhost or ingress, which
+# the name lists already.
+#
+# A server name listed twice for one address and port draws a warning from
+# nginx, once for each: under the default HOST=localhost the name read
+# "localhost ingress localhost", and every start logged
+# 'conflicting server name "localhost" on 0.0.0.0:7849, ignored' for 7849
+# and 7850, IPv4 and IPv6: four warnings in every install's log, where a real
+# problem was easy to miss (#8023). nginx ignored the second "localhost", so
+# leaving it out changes nothing nginx routes. nginx reads server names in
+# lower case, so "LOCALHOST" is "localhost" too.
+HOST_WITHOUT_PORT_LOWER=$(printf '%s' "${HOST_WITHOUT_PORT}" | tr '[:upper:]' '[:lower:]')
+case "${HOST_WITHOUT_PORT_LOWER}" in
+  localhost | ingress) export HOST_SERVER_NAME="" ;;
+  *) export HOST_SERVER_NAME="${HOST_WITHOUT_PORT}" ;;
+esac
 
 # Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
-# named upstream{} pools (kept in the template above); the pool pins the backend
-# to an address resolved once at load, which is only safe when that address is
-# stable for the life of the process — true for a Kubernetes Service ClusterIP,
-# not for a docker-compose container that can change IP. open-source nginx
-# cannot combine an upstream{} keepalive pool with runtime DNS re-resolution, so
-# when disabled we fall back to the resolver + per-request $backend_app variable
-# already baked into the template. These target vars are single-line and safe
-# for envsubst; the pool block itself is toggled by the sed removal above.
+# named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
+# `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
+# stale container/pod IP. Set NGINX_UPSTREAM_RESOLVE=false to omit `resolve` if
+# a deployment runs behind a static IP without DNS. When keepalive is disabled,
+# we fall back to the resolver + per-request $backend_app variable already baked
+# into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
+  if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
+    export NGINX_UPSTREAM_SERVER_PARAMS=""
+  else
+    export NGINX_UPSTREAM_SERVER_PARAMS="resolve"
+  fi
 else
   export BACKEND_APP_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
+  export NGINX_UPSTREAM_SERVER_PARAMS=""
+fi
+
+# HTTP/2 for HOST: NGINX_HTTP2, the primary server's `http2` directive.
+#
+# With PROVISION_SSL the primary serves HOST over HTTPS on 7850, and offers
+# HTTP/2 there through ALPN. OTLP over gRPC to HOST needs it, as gRPC runs
+# over HTTP/2 only; browsers and OTLP over HTTP work over HTTP/1.1 as well.
+# Nothing else speaks HTTP/2: the status-page servers leave it off, and on
+# 7849 their default server decides for every plaintext connection.
+#
+# NGINX_HTTP2=off turns it off for HOST, and changes nothing else. It is for
+# an install that sends no OTLP over gRPC to HOST, when nginx fixes a
+# vulnerability in HTTP/2 and OneUptime cannot be upgraded yet (nginx 1.30.7
+# fixed two, CVE-2026-123007 and CVE-2026-123633: #9709, #9846). Upgrading is
+# the fix. Set in config.env or the Helm chart's nginx.http2, it lasts
+# through restarts and upgrades, where editing the rendered config did not.
+#
+# on, true, yes and 1 (in any case), or nothing, keep HTTP/2 on, as it always
+# was; off, false, no and 0 turn it off. Anything else keeps it on, and says
+# so here: the ingress has to start, and gRPC ingest must not stop on a typo.
+# The script says when it is off, so the ingress's log shows the setting took.
+nginx_http2_setting=$(printf '%s' "${NGINX_HTTP2}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+case "${nginx_http2_setting}" in
+  "" | on | true | yes | 1) export NGINX_HTTP2="on" ;;
+  off | false | no | 0) export NGINX_HTTP2="off" ;;
+  *)
+    echo "$ME: WARNING: NGINX_HTTP2 is \"${NGINX_HTTP2}\", which is neither on nor off, so HTTP/2 stays on. Set NGINX_HTTP2=off to turn it off."
+    export NGINX_HTTP2="on"
+    ;;
+esac
+
+if [ "${NGINX_HTTP2}" = "off" ]; then
+  if [ -n "${PROVISION_SSL_LISTEN_DIRECTIVE}" ]; then
+    echo "$ME: HTTP/2 is off for ${HOST_WITHOUT_PORT} (NGINX_HTTP2=off): OTLP over gRPC to it stops, and OTLP over HTTP and browsers keep working over HTTP/1.1."
+  else
+    echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
+  fi
 fi
 
 auto_envsubst

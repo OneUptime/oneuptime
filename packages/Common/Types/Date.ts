@@ -9,26 +9,56 @@ import TimezoneAlias from "./TimezoneAlias";
 import { refusedValue } from "../Utils/RefusedValue";
 import {
   DateTextShape,
+  DayNameContext,
   DurationTextPart,
+  ReaderDateTimeFormat,
   formatDateText,
   formatDecimal,
   formatDurationText,
   formatRelativeDate,
-  getDateDisplayLanguage,
-  getDateLocale,
   getDateTimeFormat,
+  getHourOption,
+  getZoneAbbreviation,
   isEnglishDateLanguage,
+  rememberEnglishOf,
+  writeClockInLocale,
   writeDigitsInLocale,
   writeInDateDisplayLanguage,
+  writeStandAloneDayName,
 } from "./DateLanguage";
+import { NO_BREAK_SPACE, withDurationWordsHeld } from "./NoBreakSpaces";
+import { Translator } from "./Translator";
+import {
+  ClockFormat,
+  UserWithClock,
+  getUserChosenClock,
+  isTwelveHourClock,
+  toClockFormat,
+} from "./UserClock";
+import {
+  CompactDuration,
+  CompactDurationUnit,
+  formatCompactDuration,
+  formatDurationInUnit,
+  formatMilliseconds,
+} from "../Utils/Milliseconds";
 
 export const Moment: typeof moment = moment;
 
 /*
  * The custom shapes (getDateAsCustomFormattedStringInTimezone) a date's words
  * are written in the reader's language for, as Intl asks for them. A shape
- * with no words in it ("YYYY", "HH:mm:ss.SSS") reads the same in every
- * language; one that is not listed is written by moment, in English.
+ * with no words in it still takes the reader's digits: "HH:mm" here
+ * ("۲۲:۲۷" on a Persian page), and READER_DIGIT_CUSTOM_DATE_FORMATS, whose
+ * shapes keep moment's marks. A shape in neither list is moment's, in
+ * English and in Latin digits ("YYYY-MM-DD", which callers compare rather
+ * than show), so a shape a page shows belongs in one of them.
+ *
+ * English's "hh" keeps a 12-hour time's zero ("05:01 PM"), as moment writes
+ * it; no other language writes one there ("오후 5:01", "5:01 م"), so the
+ * reader's language takes the hour without it (getHourOption, issue #7279).
+ * Nothing OneUptime writes asks for "hh" any more (#7652): a 12-hour time
+ * is "h:mm A", "5:01 PM", in every language.
  */
 const LOCALIZED_CUSTOM_DATE_FORMATS: Readonly<
   Record<string, Intl.DateTimeFormatOptions>
@@ -42,10 +72,27 @@ const LOCALIZED_CUSTOM_DATE_FORMATS: Readonly<
   "MMMM YYYY": { month: "long", year: "numeric" },
   "MMMM D, YYYY": { month: "long", day: "numeric", year: "numeric" },
   "h:mm A": { hour: "numeric", minute: "2-digit", hour12: true },
-  "hh:mm A": { hour: "2-digit", minute: "2-digit", hour12: true },
+  "hh:mm A": { hour: getHourOption(true), minute: "2-digit", hour12: true },
   // A 24-hour time of day, in the reader's digits: "۲۲:۲۷" on a Persian page.
   "HH:mm": { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
 };
+
+/*
+ * The custom shapes with no words in them that are written as moment writes
+ * them, with the reader's digits and the mark their language writes
+ * between a time's parts (inReaderClock, DateLanguage's writeClockInLocale):
+ * Persian's own digits and the Latin ones of every other language, Arabic
+ * too; a point between the parts in Danish, as CLDR and Danish write a
+ * time, and a colon in every other language (#7914). The milliseconds keep
+ * moment's point where the parts take a colon, so the shape is the same in
+ * every such language - Intl would put a comma before them in German
+ * ("11:55:59,120") - and take the decimal comma in Danish
+ * ("11.55.59,120"), where a point is the time's own mark.
+ */
+const READER_DIGIT_CUSTOM_DATE_FORMATS: ReadonlyArray<string> = [
+  // An exception breadcrumb's Clock time: "۱۱:۵۵:۵۹.۱۲۰" on a Persian page.
+  "HH:mm:ss.SSS",
+];
 
 // A whole number of nanoseconds, as fromUnixNano reads one exactly.
 const UNIX_NANO_INTEGER_PATTERN: RegExp = /^[+-]?\d+$/;
@@ -88,6 +135,39 @@ const DURATION_DECIMAL_POINT: RegExp = /(\d)\.(\d)/g;
 // Every digit, to find the separator a language writes between them.
 const DIGITS: RegExp = /\d/g;
 
+/*
+ * A span's duration as getHumanizedDurationFromNanoseconds reads it, before
+ * it is written: one spaced unit ("1.72 s", "960 ms"), or the compact parts
+ * of a longer one ("2h 5m", "1m 5.5s"), with its sign. English and the
+ * reader's language are both written from it, so the two always say the
+ * same length.
+ */
+type HumanizedDurationReading =
+  | { kind: "unknown" }
+  | { kind: "zero" }
+  | {
+      kind: "nanosecond" | "microsecond" | "millisecond" | "second";
+      isNegative: boolean;
+      value: number;
+    }
+  | {
+      kind: "compact";
+      isNegative: boolean;
+      parts: Array<{ unit: CompactDurationUnit; value: number }>;
+    };
+
+// The compact parts' units, largest first, and their seconds and English letter.
+const HUMANIZED_DURATION_UNITS: ReadonlyArray<{
+  unit: CompactDurationUnit;
+  seconds: number;
+  english: string;
+}> = [
+  { unit: "days", seconds: 86400, english: "d" },
+  { unit: "hours", seconds: 3600, english: "h" },
+  { unit: "minutes", seconds: 60, english: "m" },
+  { unit: "seconds", seconds: 1, english: "s" },
+];
+
 // secondsToFormattedFriendlyTimeString's English unit words: one, many.
 const FRIENDLY_TIME_ENGLISH_UNITS: Readonly<
   Partial<Record<DurationTextPart["unit"], [string, string]>>
@@ -99,6 +179,19 @@ const FRIENDLY_TIME_ENGLISH_UNITS: Readonly<
   minute: ["min", "mins"],
   second: ["sec", "secs"],
 };
+
+/*
+ * A date written in the Arabic script - Arabic or Persian, whose comma is
+ * turned ("،"). Read from the text rather than from the reader's language,
+ * so a date a locale still writes in English keeps English's comma.
+ */
+const ARABIC_SCRIPT_DATE_REGEX: RegExp = /\p{Script=Arabic}/u;
+
+// What goes between a date and its time: "Sep 14, 06:01 PM".
+export const DATE_TIME_SEPARATOR: string = ", ";
+
+// The same in a date written in the Arabic script: "14 سبتمبر، 06:01 م".
+export const ARABIC_DATE_TIME_SEPARATOR: string = "، ";
 
 /*
  * BigInt(1000000), made the first time fromUnixNano reads an integer string
@@ -130,6 +223,27 @@ const clickhouseDateTimeMemoTexts: Array<string> = new Array<string>(
  */
 export type CalendarUnit = "hour" | "day" | "week" | "month" | "year";
 
+// How secondsToFormattedFriendlyTimeString writes a duration.
+export interface FriendlyTimeOptions {
+  /*
+   * At most this many units, the largest first: 2 keeps "29 days 23 hours"
+   * of "29 days 23 hours 52 mins 12 secs". Cut before the duration is
+   * written, so every language keeps each number with its unit - "29 日23
+   * 時間" in Japanese, which writes no space between a unit and the next
+   * number and so cannot be cut by its words. Left out, every unit that is
+   * not zero.
+   */
+  maxUnits?: number | undefined;
+  /*
+   * A duration of nothing reads "0 secs" ("0 秒", "0 Sek.") instead of
+   * nothing at all: right where a blank would read as "unknown".
+   */
+  writesZero?: boolean | undefined;
+}
+
+// What a duration of nothing reads in English, with writesZero.
+export const ZERO_FRIENDLY_TIME_TEXT: string = `0${NO_BREAK_SPACE}secs`;
+
 export default class OneUptimeDate {
   // get date time from unix timestamp
 
@@ -140,25 +254,59 @@ export default class OneUptimeDate {
    */
   private static userTimezone: Timezone | null = null;
 
+  /*
+   * The 12- or 24-hour clock the signed-in user chose in User Settings
+   * (Types/UserClock), pushed in by the Dashboard and the Admin Dashboard
+   * (UserUtil.initializeUserClock). Null for Automatic, on the server, and
+   * on the pages people read with no account (status pages, public
+   * dashboards): there the browser's clock is read instead
+   * (getUserPrefers12HourFormat), and a writer that keeps a clock of its
+   * own keeps it (getChosen12HourFormatOr).
+   */
+  private static userClock: ClockFormat | null = null;
+
   private static padDatePart(value: number): string {
     return value.toString().padStart(2, "0");
   }
 
   /*
-   * A time moment wrote ("09:05", "14:30:12") in the digits the reader's
-   * language writes: Persian's own on a Persian page, as every date Intl
-   * writes there (DateLanguage's getDateLocale), so a page never mixes
-   * "۲۶ اکتبر" with "21:16". Unchanged in every language that writes Latin
-   * digits, and remembered with its English as every localized date is.
+   * The comma between a date and its time, as the date is written: "، " in
+   * the Arabic script ("14 سبتمبر، 06:01 م" in Arabic, "۱۴ سپتامبر، ۰۶:۰۱"
+   * in Persian), ", " in every other ("Sep 14, 06:01 PM", "14. Sept.,
+   * 06:01"). A caller that writes a date and a time apart, each from a
+   * fixed pattern, joins them with this - joined with English's comma, an
+   * Arabic tile read "14 سبتمبر, 06:01 م". The helpers that write both at
+   * once (Intl) already join them as each language does.
    */
-  private static inReaderDigits(write: () => string): string {
+  public static getDateTimeSeparator(datePart: string): string {
+    return ARABIC_SCRIPT_DATE_REGEX.test(datePart)
+      ? ARABIC_DATE_TIME_SEPARATOR
+      : DATE_TIME_SEPARATOR;
+  }
+
+  // A date and its time, joined as the date is written (getDateTimeSeparator).
+  public static joinDateAndTime(datePart: string, timePart: string): string {
+    return `${datePart}${this.getDateTimeSeparator(datePart)}${timePart}`;
+  }
+
+  /*
+   * A clock moment wrote ("09:05", "14:30:12", "11:55:59.120") in the
+   * digits the reader's language writes - Persian's own on a Persian page,
+   * as every date Intl writes there, so a page never mixes "۲۶ اکتبر" with
+   * "21:16" - and with the mark their language writes between a time's
+   * parts: "09.05" in Danish, as Intl writes the times beside it
+   * (DateLanguage's writeClockInLocale, #7914). Unchanged in every language
+   * that writes Latin digits and a colon, and remembered with its English
+   * as every localized date is.
+   */
+  private static inReaderClock(write: () => string): string {
     return writeInDateDisplayLanguage(
       write,
       (_language: string, locale: string): string | null => {
         const text: string = write();
-        const written: string = writeDigitsInLocale(text, locale);
+        const written: string = writeClockInLocale(text, locale);
 
-        // Latin digits: the English as it is, with nothing to remember.
+        // The colon and Latin digits: the English as it is.
         return written === text ? null : written;
       },
     );
@@ -189,40 +337,99 @@ export default class OneUptimeDate {
     return `${datePart}T${baseTime}.${milliseconds}Z`;
   }
 
-  private static getLocalShortMonthName(date: Date): string {
-    /*
-     * The browser's Intl can be older than the zone name: an engine with
-     * tzdata before 2022b throws a RangeError for "Europe/Kyiv", which is
-     * what getCurrentTimezone reports for a browser that says "Europe/Kiev".
-     * Try the zone's legacy spellings next, which such an engine knows, and
-     * finally moment, which carries its own zone data.
-     */
-    const timezone: Timezone = this.getCurrentTimezone();
-    const language: string = getDateDisplayLanguage();
+  /*
+   * A ClickHouse DateTime or DateTime64 as it writes one -
+   * "2026-11-17 10:04:00" or "2026-11-17 10:04:00.123456789", always UTC,
+   * the shape isUtcDateTimeString checks - read straight into a Date: the
+   * fraction past milliseconds dropped, as normalizeUtcDateTimeString drops
+   * it. Null for anything moment would read differently from its digits - a
+   * month, day, hour, minute or second out of range (hour 24, a leap
+   * second), a year before 1000 - which fromString then hands to moment as
+   * before.
+   *
+   * Every row an aggregate read returns has its bucket read through here: a
+   * grouped monitor's four reads over 16,000 series are 160,000 of them each
+   * evaluation, and moment's parse of each took 1.1 of its seconds (#10108).
+   */
+  private static fromClickhouseDateTimeString(value: string): Date | null {
+    const digitAt: (index: number) => number = (index: number): number => {
+      return value.charCodeAt(index) - 48;
+    };
 
-    /*
-     * In the reader's language once a frontend set one ("Okt."); until then
-     * in the browser's own, as it always was.
-     */
-    const locale: string = isEnglishDateLanguage(language)
-      ? "default"
-      : getDateLocale(language);
+    const year: number =
+      digitAt(0) * 1000 + digitAt(1) * 100 + digitAt(2) * 10 + digitAt(3);
+    const month: number = digitAt(5) * 10 + digitAt(6);
+    const day: number = digitAt(8) * 10 + digitAt(9);
+    const hour: number = digitAt(11) * 10 + digitAt(12);
+    const minute: number = digitAt(14) * 10 + digitAt(15);
+    const second: number = digitAt(17) * 10 + digitAt(18);
 
-    for (const name of [
-      timezone,
-      ...TimezoneAlias.getLegacyNamesOf(timezone),
-    ]) {
-      try {
-        return date.toLocaleString(locale, {
-          month: "short",
-          timeZone: name.toString(),
-        });
-      } catch {
-        // Unknown to this engine's Intl; try the next spelling.
+    if (
+      year < 1000 ||
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > OneUptimeDate.getDaysInUtcMonth(year, month) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59
+    ) {
+      return null;
+    }
+
+    // Milliseconds: the fraction's first three digits, as many as there are.
+    let milliseconds: number = 0;
+
+    if (value.length > 20) {
+      for (let index: number = 20; index < 23; index++) {
+        milliseconds =
+          milliseconds * 10 + (index < value.length ? digitAt(index) : 0);
       }
     }
 
-    return this.inCurrentTimezone(date).format("MMM");
+    return new Date(
+      Date.UTC(year, month - 1, day, hour, minute, second, milliseconds),
+    );
+  }
+
+  // How many days a month (1 to 12) of a year has, by the Gregorian calendar.
+  private static getDaysInUtcMonth(year: number, month: number): number {
+    if (month === 2) {
+      const isLeapYear: boolean =
+        (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+      return isLeapYear ? 29 : 28;
+    }
+
+    return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+  }
+
+  /*
+   * The month `date` falls in on the reader's calendar, short: "Oct" in
+   * English, as moment writes every other English date; "Okt." in German
+   * and every other language, as Intl writes it from the wall clock moment
+   * works out (DateLanguage's getDateTimeFormat, #10038).
+   *
+   * English was the browser's own language: an English page read in a
+   * German browser put "02 Okt." under a chart beside every table's "Oct
+   * 2", and an en-GB one "Sept" beside a tooltip's "Sep".
+   */
+  private static getLocalShortMonthName(date: Date): string {
+    const english: () => string = (): string => {
+      return this.inCurrentTimezone(date).format("MMM");
+    };
+
+    return writeInDateDisplayLanguage(
+      english,
+      (_language: string, locale: string): string | null => {
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+          locale,
+          timezones: this.getCurrentTimezoneNames(),
+          options: { month: "short" },
+        });
+
+        return format ? format.format(date) : null;
+      },
+    );
   }
 
   /*
@@ -275,15 +482,16 @@ export default class OneUptimeDate {
       (): string => {
         let formattedString: string = "";
 
+        // Each number held to its word: "2 hours 5 minutes" (#8669).
         if (hours > 0) {
-          formattedString += hours + " hours ";
+          formattedString += `${hours}${NO_BREAK_SPACE}hours `;
         }
 
         if (mins > 0) {
-          formattedString += mins + " minutes";
+          formattedString += `${mins}${NO_BREAK_SPACE}minutes`;
         }
 
-        return formattedString.trim() || "0 minutes";
+        return formattedString.trim() || `0${NO_BREAK_SPACE}minutes`;
       },
       (_language: string, locale: string): string | null => {
         // "2 Stunden 5 Minuten", "0 Minuten".
@@ -418,13 +626,15 @@ export default class OneUptimeDate {
    * The wall clock `date` reads at in the current timezone - "14:30", or
    * "2:30 PM" when the caller asks for a 12-hour clock.
    *
-   * `use12HourFormat` is opt-in rather than defaulted to
-   * `getUserPrefers12HourFormat()`: the chart x-axes in
-   * UI/Components/Charts/Utils/XAxis.ts label ticks with this and are laid out
-   * for the fixed width of a 24-hour reading, so they must keep the clock they
-   * were built against. Surfaces that show a person a timestamp - histogram
-   * ticks and tooltips, span rows - pass
-   * `use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat()` explicitly.
+   * Left out, the clock is the one the reader chose in User Settings, else
+   * a 24-hour one (getChosen12HourFormatOr): the chart x-axes in
+   * UI/Components/Charts/Utils/XAxis.ts label ticks with this, and their
+   * compact "14:30" is what every axis wrote before a reader could choose,
+   * so a reader on Automatic keeps it, and one who chose 12-hour reads "2:30
+   * PM" there too (#10304). Surfaces that show a person a timestamp -
+   * histogram ticks and tooltips, span rows - pass
+   * `use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat()`, the
+   * reader's clock even on Automatic.
    */
   public static getLocalTimeString(
     date: Date | string,
@@ -434,34 +644,88 @@ export default class OneUptimeDate {
       use12HourFormat?: boolean | undefined;
     },
   ): string {
-    date = this.fromString(date);
+    return this.writeTimeOfDay({
+      date: this.fromString(date),
+      timezone: this.getCurrentTimezone(),
+      includeMinutes: options?.includeMinutes ?? true,
+      includeSeconds: options?.includeSeconds ?? false,
+      use12HourFormat:
+        options?.use12HourFormat ?? this.getChosen12HourFormatOr(false),
+    });
+  }
 
-    const includeMinutes: boolean = options?.includeMinutes ?? true;
-    const includeSeconds: boolean = options?.includeSeconds ?? false;
-    const use12HourFormat: boolean = options?.use12HourFormat ?? false;
-
+  /*
+   * The wall clock `date` reads at in `timezone`, in the reader's language:
+   * the one writer of a time of day alone.
+   *
+   * A 24-hour time is moment's, in the reader's digits and with their
+   * language's mark between its parts: "14:30", "14.30" in Danish,
+   * "۱۴:۳۰" in Persian (inReaderClock, #7914). A 12-hour clock's half of
+   * the day is in the reader's words, as Intl writes it: "2:30 م",
+   * "午後2:30", "۲:۳۰ ب.ظ.". Written by moment it was English's "PM" on
+   * every page - the one English word in an Arabic monitor's "Refreshed
+   * at" and under a histogram's bars.
+   */
+  private static writeTimeOfDay(data: {
+    date: Date;
+    timezone: Timezone | string;
+    includeMinutes: boolean;
+    includeSeconds: boolean;
+    use12HourFormat: boolean;
+  }): string {
     // "HH" and "h" are the zero-padded 24-hour and the bare 12-hour readings.
-    let timeFormat: string = use12HourFormat ? "h" : "HH";
+    let timeFormat: string = data.use12HourFormat ? "h" : "HH";
 
-    if (includeMinutes) {
+    if (data.includeMinutes) {
       timeFormat += ":mm";
 
-      if (includeSeconds) {
+      if (data.includeSeconds) {
         timeFormat += ":ss";
       }
     }
 
-    if (use12HourFormat) {
+    if (data.use12HourFormat) {
       timeFormat += " A";
     }
 
-    const instant: Date = date;
+    const instant: Date = data.date;
+    const english: () => string = (): string => {
+      return moment(instant).tz(data.timezone.toString()).format(timeFormat);
+    };
 
-    return this.inReaderDigits((): string => {
-      return this.inCurrentTimezone(instant).format(timeFormat);
-    });
+    if (!data.use12HourFormat) {
+      return this.inReaderClock(english);
+    }
+
+    return writeInDateDisplayLanguage(
+      english,
+      (_language: string, locale: string): string | null => {
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+          locale,
+          timezones: this.getTimezoneNames(data.timezone),
+          options: {
+            hour: "numeric",
+            ...(data.includeMinutes ? { minute: "2-digit" } : {}),
+            ...(data.includeMinutes && data.includeSeconds
+              ? { second: "2-digit" }
+              : {}),
+            hour12: true,
+          },
+        });
+
+        return format ? format.format(instant) : null;
+      },
+    );
   }
 
+  /*
+   * A day and its month, as a chart's axis names a day: "02 Mar" in English.
+   *
+   * In another language, as that language writes them (Intl): "2. Okt.",
+   * "2 oct.", "10月2日", "۲ اکتبر" - the day without English's leading zero,
+   * which no other language writes, and which a Persian page drew as a
+   * dot before the day ("۰۲"), Persian's zero being a dot.
+   */
   public static getDateAsLocalDayMonthString(date: Date | string): string {
     const instant: Date = this.fromString(date);
 
@@ -475,41 +739,146 @@ export default class OneUptimeDate {
         return `${day} ${month}`;
       },
       (language: string, locale: string): string | null => {
-        // "02. Okt.", "02 oct.", "10月02日".
+        // "2. Okt.", "2 oct.", "10月2日", "۲ اکتبر".
         return this.getLocalizedDateText({
           date: instant,
           language,
           locale,
-          shape: { onlyShowDate: true, hideYear: true, twoDigitDay: true },
+          shape: { onlyShowDate: true, hideYear: true },
         });
       },
     );
   }
 
-  public static getDateAsLocalDayMonthHourString(date: Date | string): string {
+  /*
+   * A day with its month and its year, as a chart's axis names a day when
+   * its window holds a year or more: "02 Mar 2026" in English. In such a
+   * window "12 Nov" is two days, a year apart (XAxisUtil).
+   *
+   * In another language, as that language writes a short date with its year
+   * (Intl): "2. März 2026", "2 mars 2026", "2026年3月2日", "۲ مارس ۲۰۲۶".
+   */
+  public static getDateAsLocalDayMonthYearString(date: Date | string): string {
     const instant: Date = this.fromString(date);
 
-    // The minutes it adds itself in the reader's digits too.
-    return this.inReaderDigits((): string => {
-      return `${this.getDateAsLocalDayMonthString(instant)}, ${this.getLocalTimeString(instant, { includeMinutes: false })}:00`;
-    });
+    return writeInDateDisplayLanguage(
+      (): string => {
+        const local: moment.Moment = this.inCurrentTimezone(instant);
+        const day: string = this.padDatePart(local.date());
+        const month: string = this.getLocalShortMonthName(instant);
+
+        return `${day} ${month} ${local.year()}`;
+      },
+      (language: string, locale: string): string | null => {
+        // "2. März 2026", "2 mars 2026", "2026年3月2日", "۲ مارس ۲۰۲۶".
+        return this.getLocalizedDateText({
+          date: instant,
+          language,
+          locale,
+          shape: { onlyShowDate: true },
+        });
+      },
+    );
+  }
+
+  /*
+   * The hour a chart's bucket starts at, with its day: "02 Mar, 14:00" in
+   * English.
+   *
+   * In another language the day and the time are written, and joined, as
+   * that language writes a date with its time (Intl): "2. März, 14:00",
+   * "2 mars, 14:00", "3月2日 14:00", "۲ مارس، ۱۴:۰۰". Joined by hand, every
+   * language got English's Latin comma - "۰۲ مارس, ۱۴:۰۰" on a Persian
+   * axis, where Persian writes its own comma ("،"), and "3月02日, 14:00"
+   * where Japanese and Chinese write none - and the day's leading zero.
+   *
+   * On the clock the reader chose, else a 24-hour one, as every chart axis
+   * (getLocalTimeString): "02 Mar, 2:00 PM" for a reader who chose 12-hour.
+   */
+  public static getDateAsLocalDayMonthHourString(date: Date | string): string {
+    const instant: Date = this.fromString(date);
+    const use12HourFormat: boolean = this.getChosen12HourFormatOr(false);
+    /*
+     * Express the hour's start at UTC with the same calendar day and wall-clock
+     * hour so its minutes are always ":00". Calling `.startOf("hour")` in the
+     * reader's zone snaps a half-hour spring-forward boundary whose ":00" wall
+     * time does not exist (such as Lord Howe Island's 02:00 -> 02:30) forward
+     * to ":30".
+     */
+    const local: moment.Moment = this.inCurrentTimezone(instant);
+    const wallHourUtc: Date = new Date(
+      Date.UTC(local.year(), local.month(), local.date(), local.hour(), 0, 0),
+    );
+
+    return writeInDateDisplayLanguage(
+      (): string => {
+        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.writeTimeOfDay(
+          {
+            date: wallHourUtc,
+            timezone: Timezone.UTC,
+            includeMinutes: true,
+            includeSeconds: false,
+            use12HourFormat,
+          },
+        )}`;
+      },
+      (language: string, locale: string): string | null => {
+        return this.getLocalizedDateText({
+          date: wallHourUtc,
+          language,
+          locale,
+          timezones: [Timezone.UTC],
+          shape: { hideYear: true, use12HourFormat },
+        });
+      },
+    );
   }
 
   /**
    * "02 Mar, 14:30" — a day-qualified wall clock, for chart axes whose
    * buckets are finer than an hour but whose window is long enough that a
    * bare "14:30" would name more than one instant.
+   *
+   * In another language, the day and the time as that language writes and
+   * joins them (Intl, see getDateAsLocalDayMonthHourString): "2. März,
+   * 14:30", "3月2日 14:30", "۲ مارس، ۱۴:۳۰".
+   *
+   * The clock the caller asks for (a time shown to a person, on their
+   * clock: "02 Mar, 2:30 PM"); left out, an axis's - the one the reader
+   * chose, else a 24-hour one (see getLocalTimeString).
    */
   public static getDateAsLocalDayMonthTimeString(
     date: Date | string,
-    options?: { includeSeconds?: boolean | undefined },
+    options?: {
+      includeSeconds?: boolean | undefined;
+      use12HourFormat?: boolean | undefined;
+    },
   ): string {
-    date = this.fromString(date);
+    const instant: Date = this.fromString(date);
+    const includeSeconds: boolean = options?.includeSeconds ?? false;
+    const use12HourFormat: boolean =
+      options?.use12HourFormat ?? this.getChosen12HourFormatOr(false);
 
-    return `${this.getDateAsLocalDayMonthString(date)}, ${this.getLocalTimeString(
-      date,
-      { includeSeconds: options?.includeSeconds ?? false },
-    )}`;
+    return writeInDateDisplayLanguage(
+      (): string => {
+        return `${this.getDateAsLocalDayMonthString(instant)}, ${this.getLocalTimeString(
+          instant,
+          { includeSeconds, use12HourFormat },
+        )}`;
+      },
+      (language: string, locale: string): string | null => {
+        return this.getLocalizedDateText({
+          date: instant,
+          language,
+          locale,
+          shape: {
+            hideYear: true,
+            use12HourFormat,
+            showSeconds: includeSeconds,
+          },
+        });
+      },
+    );
   }
 
   /**
@@ -543,18 +912,23 @@ export default class OneUptimeDate {
    * configured timezone (falling back to the one the browser reports), and the
    * 12- vs 24-hour choice follows the operating system's clock preference
    * unless a caller overrides it.
+   *
+   * With `showYear`, the year too: "Mar 1, 2025, 14:30" - for a window whose
+   * ends are not both in this year (isWindowInTheCurrentYear).
    */
   public static getDateAsLocalShortDateTimeString(
     date: Date | string,
     options?: {
       use12HourFormat?: boolean | undefined;
       includeSeconds?: boolean | undefined;
+      showYear?: boolean | undefined;
     },
   ): string {
     date = this.fromString(date);
 
     const use12HourFormat: boolean =
       options?.use12HourFormat ?? this.getUserPrefers12HourFormat();
+    const showYear: boolean = Boolean(options?.showYear);
 
     let timeFormat: string = use12HourFormat ? "h:mm" : "HH:mm";
 
@@ -567,19 +941,25 @@ export default class OneUptimeDate {
     }
 
     const instant: Date = date;
+    const dateFormat: string = showYear ? "MMM D, YYYY" : "MMM D";
 
     return writeInDateDisplayLanguage(
       (): string => {
-        return this.inCurrentTimezone(instant).format(`MMM D, ${timeFormat}`);
+        return this.inCurrentTimezone(instant).format(
+          `${dateFormat}, ${timeFormat}`,
+        );
       },
       (language: string, locale: string): string | null => {
-        // "1. März, 14:30", "1 mars, 14:30", "3月1日 14:30".
+        /*
+         * "1. März, 14:30", "1 mars, 14:30", "3月1日 14:30"; with the year,
+         * "1. März 2025, 14:30", "1 mars 2025, 14:30", "2025年3月1日 14:30".
+         */
         return this.getLocalizedDateText({
           date: instant,
           language,
           locale,
           shape: {
-            hideYear: true,
+            hideYear: !showYear,
             use12HourFormat,
             showSeconds: Boolean(options?.includeSeconds),
           },
@@ -657,10 +1037,36 @@ export default class OneUptimeDate {
       },
       (_language: string, locale: string): string | null => {
         // "Okt. 2026", "oct. 2026", "2026年10月".
-        const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
           locale,
           timezones: this.getCurrentTimezoneNames(),
           options: { month: "short", year: "numeric" },
+        });
+
+        return format ? format.format(instant) : null;
+      },
+    );
+  }
+
+  /*
+   * A moment's year on the reader's calendar (the configured timezone), as
+   * the reader's language writes a year alone: "2026"; "۲۰۲۶" in Persian;
+   * "2026年" in Japanese and Chinese; "2026년" in Korean. A yearly chart
+   * axis names its ticks with it, as its month ticks are named with
+   * getDateAsLocalMonthYearString ("2026年10月").
+   */
+  public static getDateAsLocalYearString(date: Date | string): string {
+    const instant: Date = this.fromString(date);
+
+    return writeInDateDisplayLanguage(
+      (): string => {
+        return this.inCurrentTimezone(instant).year().toString();
+      },
+      (_language: string, locale: string): string | null => {
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+          locale,
+          timezones: this.getCurrentTimezoneNames(),
+          options: { year: "numeric" },
         });
 
         return format ? format.format(instant) : null;
@@ -727,6 +1133,11 @@ export default class OneUptimeDate {
    * instant AS SEEN IN `timezone`. With no timezone, falls back to the
    * process/browser local wall-clock. Used to show on-call restriction hours in
    * the schedule's timezone rather than the viewer's browser zone (audit F10).
+   *
+   * In the reader's language as every other time of day is
+   * (writeTimeOfDay): a 12-hour time read "5:00 PM" in English on a German
+   * or Arabic page, and a 24-hour one "17:00" on a Danish page whose other
+   * times read "17.00".
    */
   public static getHourAndMinuteInTimezoneString(
     date: Date | string,
@@ -736,14 +1147,155 @@ export default class OneUptimeDate {
     if (!timezone) {
       return this.getLocalHourAndMinuteFromDate(date);
     }
-    const use12HourFormat: boolean = this.getUserPrefers12HourFormat();
-    const instant: Date = date;
 
-    return this.inReaderDigits((): string => {
-      return moment
-        .tz(instant, timezone)
-        .format(use12HourFormat ? "h:mm A" : "HH:mm");
+    return this.getTimeStringInTimezone(date, { timezone });
+  }
+
+  /*
+   * The wall clock `date` reads at in `timezone` - a schedule's, a
+   * rotation's - in the reader's language and on the clock asked for (the
+   * reader's when left out): "17:00", "5:00 PM", "17.00" in Danish,
+   * "오후 5:00" in Korean.
+   */
+  public static getTimeStringInTimezone(
+    date: Date | string,
+    options: {
+      timezone: string;
+      use12HourFormat?: boolean | undefined;
+      includeSeconds?: boolean | undefined;
+    },
+  ): string {
+    return this.writeTimeOfDay({
+      date: this.fromString(date),
+      timezone: options.timezone,
+      includeMinutes: true,
+      includeSeconds: Boolean(options.includeSeconds),
+      use12HourFormat:
+        options.use12HourFormat ?? this.getUserPrefers12HourFormat(),
     });
+  }
+
+  /*
+   * A clock of the day - working hours' "09:00", a schedule's "9:00 AM" -
+   * that is no instant, in the reader's language and on the clock asked
+   * for (the reader's when left out): "09:00", "9:00 AM", "09.00" in
+   * Danish, "오전 9:00" in Korean, "۰۹:۰۰" in Persian. Hand-written, it was
+   * English's "9:00 AM" and a colon on every page.
+   */
+  public static getClockTimeString(
+    hour: number,
+    minute: number,
+    options?: { use12HourFormat?: boolean | undefined },
+  ): string {
+    return this.writeTimeOfDay({
+      date: new Date(Date.UTC(2024, 0, 1, hour, minute)),
+      timezone: "UTC",
+      includeMinutes: true,
+      includeSeconds: false,
+      use12HourFormat:
+        options?.use12HourFormat ?? this.getUserPrefers12HourFormat(),
+    });
+  }
+
+  /*
+   * THE DAY OF THE WEEK `date` FALLS ON, BY ITS NAME (#7660).
+   *
+   * In `timezone` (the reader's when left out) and in the reader's
+   * language: "Monday", "Mon", "M" in English, as moment writes them; Intl's
+   * words in any other language, cased as that language writes a day's
+   * name standing alone or in a menu (DateLanguage's
+   * writeStandAloneDayName): "Lun" over a Spanish column, "man." over a
+   * Danish one. A narrow name keeps Intl's case: CLDR's capitals are for
+   * every width but the narrow one.
+   */
+  public static getDayOfWeekName(
+    date: Date | string,
+    options: {
+      width: "long" | "short" | "narrow";
+      context: DayNameContext;
+      timezone?: string | undefined;
+    },
+  ): string {
+    const instant: Date = this.fromString(date);
+    const timezone: string = (
+      options.timezone || this.getCurrentTimezone()
+    ).toString();
+    const zoned: () => moment.Moment = (): moment.Moment => {
+      return moment(instant).tz(timezone);
+    };
+
+    return writeInDateDisplayLanguage(
+      (): string => {
+        if (options.width === "narrow") {
+          return zoned().format("dd").charAt(0);
+        }
+
+        return zoned().format(options.width === "long" ? "dddd" : "ddd");
+      },
+      (language: string, locale: string): string | null => {
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+          locale,
+          timezones: this.getTimezoneNames(timezone),
+          options: { weekday: options.width },
+        });
+
+        if (!format) {
+          return null;
+        }
+
+        const name: string = format.format(instant);
+
+        return options.width === "narrow"
+          ? name
+          : writeStandAloneDayName({
+              name: name,
+              language: language,
+              context: options.context,
+            });
+      },
+    );
+  }
+
+  /*
+   * A run of days in `timezone`, as a calendar's title names it: "September
+   * 14 – 20, 2026", "Sep 28 – Oct 4, 2026", "Dec 28, 2026 – Jan 3, 2027"
+   * in English, as moment writes them; in another language as Intl writes
+   * a range of days, what the two share said once: "14.–20. Sept. 2026",
+   * "2026年9月14日～20日". Each end is the day it falls on in the zone.
+   */
+  public static getDayRangeInTimezoneString(data: {
+    start: Date | string;
+    end: Date | string;
+    timezone: string;
+  }): string {
+    const start: Date = this.fromString(data.start);
+    const end: Date = this.fromString(data.end);
+
+    return writeInDateDisplayLanguage(
+      (): string => {
+        const first: moment.Moment = moment(start).tz(data.timezone);
+        const last: moment.Moment = moment(end).tz(data.timezone);
+
+        if (first.year() !== last.year()) {
+          return `${first.format("MMM D, YYYY")} – ${last.format("MMM D, YYYY")}`;
+        }
+
+        if (first.month() !== last.month()) {
+          return `${first.format("MMM D")} – ${last.format("MMM D, YYYY")}`;
+        }
+
+        return `${first.format("MMMM D")} – ${last.format("D, YYYY")}`;
+      },
+      (_language: string, locale: string): string | null => {
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+          locale,
+          timezones: this.getTimezoneNames(data.timezone),
+          options: { year: "numeric", month: "short", day: "numeric" },
+        });
+
+        return format ? format.formatRange(start, end) : null;
+      },
+    );
   }
 
   /**
@@ -879,6 +1431,30 @@ export default class OneUptimeDate {
     return yearOf(a) === yearOf(b);
   }
 
+  /**
+   * Whether both ends of a window fall in the current year, on the reader's
+   * calendar (the configured timezone, New Year included): a label of the
+   * window can then leave the year out, as the time range button does
+   * ("Mar 1, 14:30 – Mar 2, 09:00"). Otherwise it cannot: a custom range of
+   * exactly a year read "Nov 12, 9:49 AM – Nov 12, 9:49 AM", as if it were
+   * no time at all, and a range in an earlier year did not say which (issue
+   * #7124).
+   *
+   * "The current year" is the one `now` is in: now, unless a caller says.
+   */
+  public static isWindowInTheCurrentYear(data: {
+    start: Date | string;
+    end: Date | string;
+    now?: Date | undefined;
+  }): boolean {
+    const now: Date = data.now || this.getCurrentDate();
+
+    return (
+      this.isSameYearInTimezone(data.start, now) &&
+      this.isSameYearInTimezone(data.end, now)
+    );
+  }
+
   /*
    * Format an instant with an explicit moment format string, resolved in an
    * IANA timezone. The formatted-string helpers above each bake in a layout;
@@ -903,13 +1479,15 @@ export default class OneUptimeDate {
       LOCALIZED_CUSTOM_DATE_FORMATS[data.format];
 
     if (!options) {
-      return english();
+      return READER_DIGIT_CUSTOM_DATE_FORMATS.includes(data.format)
+        ? this.inReaderClock(english)
+        : english();
     }
 
     return writeInDateDisplayLanguage(
       english,
       (_language: string, locale: string): string | null => {
-        const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+        const format: ReaderDateTimeFormat | null = getDateTimeFormat({
           locale,
           timezones: data.timezone
             ? this.getTimezoneNames(data.timezone)
@@ -1083,12 +1661,16 @@ export default class OneUptimeDate {
   /*
    * "5 hours ago", "in 3 days" - in the reader's language when a frontend set
    * one ("vor 5 Stunden"), rounded as moment rounds it. Counted from now, or
-   * from the moment a view reads its own clock at (one its tests pin).
+   * from the moment a view reads its own clock at (one its tests pin). The
+   * number is held to its unit in every language: moment's English through
+   * withDurationWordsHeld (#8669), Intl's through DateLanguage (#8456).
    */
   public static fromNow(date: Date, now?: Date | undefined): string {
     return writeInDateDisplayLanguage(
       (): string => {
-        return now ? moment(date).from(now) : moment(date).fromNow();
+        return withDurationWordsHeld(
+          now ? moment(date).from(now) : moment(date).fromNow(),
+        );
       },
       (_language: string, locale: string): string | null => {
         return formatRelativeDate({
@@ -1108,25 +1690,30 @@ export default class OneUptimeDate {
     return this.secondsToFormattedFriendlyTimeString(seconds);
   }
 
-  public static toTimeString(
-    date: Date | string,
-    use12HourFormat?: boolean,
-  ): string {
-    if (typeof date === "string") {
-      date = this.fromString(date);
-    }
-
-    const format: "hh:mm A" | "HH:mm" =
-      use12HourFormat || this.getUserPrefers12HourFormat()
-        ? "hh:mm A"
-        : "HH:mm";
-    return moment(date).format(format);
-  }
-
   public static isSame(date1: Date, date2: Date): boolean {
     date1 = this.fromString(date1);
     date2 = this.fromString(date2);
     return moment(date1).isSame(date2);
+  }
+
+  /*
+   * Whole days of 24 hours from `startDate` to `endDate`, rounded toward
+   * zero as moment's diff rounds: a length of time, the same in every zone
+   * - an event's age, the days until a certificate expires. The calendar
+   * day counts below (getDaysBetweenTwoDates, getNumberOfDaysBetweenDates)
+   * read the runtime's own calendar, so on a server whose zone changes its
+   * clocks 7 x 24 hours across the change counted 6 days (issue #8473).
+   */
+  public static getWholeDaysOfTimeBetween(
+    startDate: Date | string,
+    endDate: Date | string,
+  ): number {
+    const ms: number =
+      this.fromString(endDate).getTime() - this.fromString(startDate).getTime();
+    const days: number = Math.trunc(ms / (24 * 60 * 60 * 1000));
+
+    // Never -0: a moment and itself are 0 days apart.
+    return days === 0 ? 0 : days;
   }
 
   public static getDaysBetweenTwoDates(startDate: Date, endDate: Date): number {
@@ -1538,10 +2125,31 @@ export default class OneUptimeDate {
 
   /**
    * Render an instant as the value of an `<input type="datetime-local">` — a
-   * bare wall-clock with no offset — read in the current timezone.
+   * bare wall-clock with no offset — read in the current timezone, to the
+   * second ("2026-11-13T11:15:52").
+   *
+   * A field people schedule with shows toDateTimeLocalMinuteString instead:
+   * a value with seconds makes the browser's picker show and ask for them
+   * too. Only a field that compares with event timestamps (a telemetry time
+   * range) keeps the seconds, by opting in (Input's showSecondsForDateTime).
    */
   public static toDateTimeLocalString(date: Date): string {
     return this.inCurrentTimezone(date).format("YYYY-MM-DDTHH:mm:ss");
+  }
+
+  /**
+   * The value an `<input type="datetime-local">` shows a person who picks a
+   * time to schedule or record something: the wall clock in the current
+   * timezone, to the minute ("2026-11-13T11:15"). Without seconds in its
+   * value, the browser's picker shows hours and minutes and no seconds
+   * column, and what is picked comes back to the minute.
+   *
+   * The seconds of an instant stored with them are not shown, and not lost:
+   * a field left as it was keeps the value it was given (Input changes its
+   * value only when the person changes the field).
+   */
+  public static toDateTimeLocalMinuteString(date: Date): string {
+    return this.inCurrentTimezone(date).format("YYYY-MM-DDTHH:mm");
   }
 
   /**
@@ -1660,6 +2268,19 @@ export default class OneUptimeDate {
     return moment(date).add(days, "days").toDate();
   }
 
+  /*
+   * `days` days as a length of time: days x 24 hours, the same in every
+   * zone. For a range such as "the last 7 days" of a read, which is a span
+   * of time rather than calendar days somewhere. addRemoveDays without a
+   * zone steps the server's calendar, so on a server outside UTC a week
+   * that crosses a clock change comes out an hour short or long (issue
+   * #7623).
+   */
+  public static addRemoveDurationInDays(date: Date, days: number): Date {
+    date = this.fromString(date);
+    return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
+  }
+
   public static addRemoveHours(date: Date, hours: number): Date {
     date = this.fromString(date);
     return moment(date).add(hours, "hours").toDate();
@@ -1737,50 +2358,57 @@ export default class OneUptimeDate {
       .toDate();
   }
 
-  public static getSomeDaysAgo(days: PositiveNumber | number): Date {
+  /*
+   * THE getSomeDays FAMILY STEPS DAYS AS A LENGTH OF TIME: days x 24 hours,
+   * the same in every zone (addRemoveDurationInDays), as getSomeHoursAgo
+   * steps hours. Its callers ask for spans - a status page's last 90 days
+   * of uptime, a session that lasts 30 days, a link that expires in a day,
+   * rows older than 30 days - and stepped on the runtime's own calendar
+   * (moment's add(n, "days")) each was an hour short or long whenever the
+   * runtime's zone changed its clocks inside the span: on a self-hosted
+   * server outside UTC, and in a browser in the zone of the machine, which
+   * is not even the reader's (issue #8236, after #7623). CI runs in UTC,
+   * where every calendar day is 24 hours, so nothing failed there.
+   *
+   * A walk over calendar days - a strip of a bar a day - is not a span. It
+   * steps in the zone its days are in (addRemoveDays with a zone,
+   * addRemoveCalendarUnits), or on the runtime's own calendar with
+   * getSomeDaysAfterDate, as DayUptimeGraphUtil walks a strip with no zone.
+   */
+  private static toDayCount(days: PositiveNumber | number): number {
     if (!(days instanceof PositiveNumber)) {
       days = new PositiveNumber(days);
     }
-    return this.getCurrentMomentDate()
-      .add(-1 * days.toNumber(), "days")
-      .toDate();
+
+    return Number(days.toNumber());
+  }
+
+  public static getSomeDaysAgo(days: PositiveNumber | number): Date {
+    return this.addRemoveDurationInDays(
+      this.getCurrentMomentDate().toDate(),
+      -this.toDayCount(days),
+    );
   }
 
   public static getSomeDaysAgoFromDate(
     date: Date,
     days: PositiveNumber | number,
   ): Date {
-    date = this.fromString(date);
-    if (!(days instanceof PositiveNumber)) {
-      days = new PositiveNumber(days);
-    }
-    return moment(date)
-      .add(-1 * days.toNumber(), "days")
-      .toDate();
+    return this.addRemoveDurationInDays(date, -this.toDayCount(days));
   }
 
   public static getSomeDaysAfterFromDate(
     date: Date,
     days: PositiveNumber | number,
   ): Date {
-    date = this.fromString(date);
-    if (!(days instanceof PositiveNumber)) {
-      days = new PositiveNumber(days);
-    }
-    return moment(date).add(Number(days.toNumber()), "days").toDate();
+    return this.addRemoveDurationInDays(date, this.toDayCount(days));
   }
 
   public static getSomeDaysBeforeFromDate(
     date: Date,
     days: PositiveNumber | number,
   ): Date {
-    date = this.fromString(date);
-    if (!(days instanceof PositiveNumber)) {
-      days = new PositiveNumber(days);
-    }
-    return moment(date)
-      .add(-1 * Number(days.toNumber()), "days")
-      .toDate();
+    return this.addRemoveDurationInDays(date, -this.toDayCount(days));
   }
 
   public static getSomeSecondsAgo(seconds: PositiveNumber | number): Date {
@@ -1818,16 +2446,12 @@ export default class OneUptimeDate {
     return this.getCurrentMomentDate().add(hours.toNumber(), "hours").toDate();
   }
 
+  // A length of time, as the rest of the family (see getSomeDaysAgo).
   public static getSomeDaysAfter(days: PositiveNumber | number): Date {
-    if (!(days instanceof PositiveNumber)) {
-      days = new PositiveNumber(days);
-    }
-
-    return this.getCurrentMomentDate().add(days.toNumber(), "days").toDate();
-  }
-
-  public static secondsToFormattedTimeString(seconds: number): string {
-    return moment.utc(seconds * 1000).format("HH:mm:ss");
+    return this.addRemoveDurationInDays(
+      this.getCurrentMomentDate().toDate(),
+      this.toDayCount(days),
+    );
   }
 
   public static toUnixTimestamp(date: Date): number {
@@ -1837,10 +2461,36 @@ export default class OneUptimeDate {
   /*
    * "1 year 2 months 3 days 4 hours 5 mins 6 secs", each unit that is not
    * zero, counted on the calendar from the epoch - and in the reader's
-   * language when a frontend set one ("1 J. 2 Mon. 3 Tg.").
+   * language when a frontend set one ("1 J. 2 Mon. 3 Tg."). `options` keeps
+   * only the largest units, and writes a duration of nothing.
    */
-  public static secondsToFormattedFriendlyTimeString(seconds: number): string {
-    const parts: Array<DurationTextPart> = this.getFriendlyTimeParts(seconds);
+  public static secondsToFormattedFriendlyTimeString(
+    seconds: number,
+    options?: FriendlyTimeOptions | undefined,
+  ): string {
+    const maxUnits: number | undefined = options?.maxUnits;
+    const allParts: Array<DurationTextPart> =
+      this.getFriendlyTimeParts(seconds);
+    const parts: Array<DurationTextPart> =
+      maxUnits !== undefined && maxUnits >= 1
+        ? allParts.slice(0, Math.floor(maxUnits))
+        : allParts;
+
+    if (parts.length === 0 && options?.writesZero) {
+      return writeInDateDisplayLanguage(
+        (): string => {
+          return ZERO_FRIENDLY_TIME_TEXT;
+        },
+        (_language: string, locale: string): string | null => {
+          return this.formatLocalizedDuration(
+            [{ count: 0, unit: "second" }],
+            locale,
+            "short",
+            "narrow",
+          );
+        },
+      );
+    }
 
     return writeInDateDisplayLanguage(
       (): string => {
@@ -1850,7 +2500,10 @@ export default class OneUptimeDate {
               part.unit
             ] || [part.unit, part.unit];
 
-            return `${part.count} ${part.count === 1 ? names[0] : names[1]}`;
+            // Each number held to its unit: "1 min 47 secs" (#8669).
+            return `${part.count}${NO_BREAK_SPACE}${
+              part.count === 1 ? names[0] : names[1]
+            }`;
           })
           .join(" ");
       },
@@ -1923,15 +2576,19 @@ export default class OneUptimeDate {
     return duration.asSeconds();
   }
 
+  /*
+   * `days` days on, on the runtime's own calendar: the same wall clock on a
+   * later day, 23 or 25 hours on where its clocks change. Unlike the rest
+   * of the getSomeDays family, which steps lengths of time (getSomeDaysAgo),
+   * this walks calendar days: DayUptimeGraphUtil walks a strip with no zone
+   * a bar a day with it, and 24 hours on from a minute past midnight is the
+   * same day again where the clocks go back.
+   */
   public static getSomeDaysAfterDate(
     date: Date,
     days: PositiveNumber | number,
   ): Date {
-    if (!(days instanceof PositiveNumber)) {
-      days = new PositiveNumber(days);
-    }
-
-    return moment(date).add(days.toNumber(), "days").toDate();
+    return moment(date).add(this.toDayCount(days), "days").toDate();
   }
 
   public static getSomeSecondsAfter(seconds: PositiveNumber | number): Date {
@@ -1991,6 +2648,40 @@ export default class OneUptimeDate {
       return moment.tz(date, timezone).endOf("day").toDate();
     }
     return moment(date).endOf("day").toDate();
+  }
+
+  /*
+   * The start of the minute `date` falls in: its seconds and milliseconds
+   * dropped, as a new Date (the one given is left as it was). The same
+   * instant in every timezone, since every zone's offset today is a whole
+   * number of minutes.
+   *
+   * What "now" is in a field people schedule with: an override, a rotation
+   * or an announcement that starts now starts at the minute the field shows
+   * (11:15, never 11:15:52), which has already begun - never a minute late.
+   */
+  public static getStartOfMinute(date: Date | string): Date {
+    const instant: Date = this.fromString(date);
+    const millisecondsInAMinute: number = 60 * 1000;
+
+    return new Date(
+      Math.floor(instant.getTime() / millisecondsInAMinute) *
+        millisecondsInAMinute,
+    );
+  }
+
+  /*
+   * The last millisecond of the minute `date` falls in: 11:15:59.999 for
+   * anything from 11:15:00.000 on, as getEndOfDay is a day's 23:59:59.999.
+   * With getStartOfMinute, the whole minute a field shows (11:15), so a
+   * filter on "11:15" holds a row stamped 11:15:42 (#7719).
+   */
+  public static getEndOfMinute(date: Date | string): Date {
+    const millisecondsInAMinute: number = 60 * 1000;
+
+    return new Date(
+      this.getStartOfMinute(date).getTime() + millisecondsInAMinute - 1,
+    );
   }
 
   /*
@@ -2165,17 +2856,39 @@ export default class OneUptimeDate {
     return this.getDateAsFormattedString(new Date(), options);
   }
 
+  /*
+   * Set the 12- or 24-hour clock the signed-in user chose in User Settings
+   * (Types/UserClock). Once set, every time the page writes is on it -
+   * whatever the browser's locale says, and on the chart axes and the
+   * long dates that otherwise keep a 24-hour clock (getChosen12HourFormatOr).
+   * Pass null for Automatic: the browser's clock, as before (signed-out
+   * pages, a user who has not chosen). Anything that is not a clock is
+   * Automatic too, so a stale saved value never breaks a page.
+   */
+  public static setUserClock(
+    clock: ClockFormat | string | null | undefined,
+  ): void {
+    this.userClock = toClockFormat(clock);
+  }
+
+  // The clock the signed-in user chose, or null for Automatic.
+  public static getUserClock(): ClockFormat | null {
+    return this.userClock;
+  }
+
   /**
-   * Whether the machine this is running on writes the time of day on a 12-hour
-   * clock, read from the browser's resolved default locale - which browsers
-   * derive from the operating system's language and region, so changing those
-   * changes this. An explicit -u-hc- override on the locale is honoured too.
+   * Whether the reader writes the time of day on a 12-hour clock: the clock
+   * they chose in User Settings (setUserClock), else the one the machine
+   * this is running on writes, read from the browser's resolved default
+   * locale - which browsers derive from the operating system's language and
+   * region, so changing those changes this. An explicit -u-hc- override on
+   * the locale is honoured too.
    *
-   * Note what this cannot see: the standalone "24-Hour Time" switch macOS and
-   * Windows offer separately from the region. Safari and recent Firefox fold
-   * that into the locale they resolve; Chromium does not. A user who wants a
-   * clock that ignores their region would need an explicit preference stored
-   * alongside the timezone in User Settings - there is none today.
+   * Note what the browser cannot say: the standalone "24-Hour Time" switch
+   * macOS and Windows offer separately from the region. Safari and recent
+   * Firefox fold that into the locale they resolve; Chromium does not. So a
+   * user can choose a clock of their own in User Settings, which ignores
+   * their region (#10304).
    *
    * Asked of Intl rather than inferred from a formatted string. The string
    * probe below only recognises the Latin "AM"/"PM", so it misread every
@@ -2184,6 +2897,12 @@ export default class OneUptimeDate {
    * those users a 24-hour clock against their own convention.
    */
   public static getUserPrefers12HourFormat(): boolean {
+    const chosen: boolean | null = isTwelveHourClock(this.userClock);
+
+    if (chosen !== null) {
+      return chosen;
+    }
+
     if (typeof window === "undefined") {
       // Server-side: default to 12-hour format for user-friendly display
       return true;
@@ -2240,6 +2959,40 @@ export default class OneUptimeDate {
     );
   }
 
+  /*
+   * Whether a time OneUptime writes for `reader` - a person it emails,
+   * texts, calls or messages, away from their browser - is on a 12-hour
+   * clock: the one they chose in User Settings (User.clockFormat), else this
+   * side's own (getUserPrefers12HourFormat): 12-hour on the server, as
+   * every message always was, so nothing changes for a person on
+   * Automatic. A writer that kept a clock of its own before a reader could
+   * choose - a shift reminder's 24-hour "Thu 3 Sep 18:00" - hands it as
+   * `otherwise`, and keeps it for a person on Automatic. A writer that knows
+   * its reader hands this its use12HourFormat beside their time zone
+   * (TimesInAPersonsZoneOnTheirClockGuard).
+   */
+  public static getPrefers12HourFormatFor(
+    reader: UserWithClock | null | undefined,
+    otherwise?: boolean | undefined,
+  ): boolean {
+    const chosen: boolean | null = isTwelveHourClock(
+      getUserChosenClock(reader),
+    );
+
+    return chosen ?? otherwise ?? this.getUserPrefers12HourFormat();
+  }
+
+  /*
+   * The clock of a time whose writer keeps one of its own until the reader
+   * chooses: a chart's time axis and the labels that read like it, and a
+   * long date nobody asked the reader's clock for - all of them 24-hour
+   * before a reader could choose (#10304). The reader's chosen clock, else
+   * `otherwise`, so a reader on Automatic reads them as they always did.
+   */
+  public static getChosen12HourFormatOr(otherwise: boolean): boolean {
+    return isTwelveHourClock(this.userClock) ?? otherwise;
+  }
+
   public static getDateAsUserFriendlyFormattedString(
     date: string | Date,
     options?: {
@@ -2266,6 +3019,17 @@ export default class OneUptimeDate {
     );
   }
 
+  /*
+   * A moment in full, with its zone: getDateAsLocalFormattedString's, on a
+   * 24-hour clock unless the caller asks for a 12-hour one.
+   *
+   * It read the runtime's own wall clock and named the zone the reader
+   * picked, as that zone is today: on a page whose reader picked New York
+   * in a London browser, a January incident read "Jan 15 2026, 14:00 EDT"
+   * - London's 14:00, New York's summer name. Now the wall clock and the
+   * name are both the current timezone's at that moment. On the server,
+   * where no reader picked a zone, that is the process's zone, as before.
+   */
   public static getDateAsFormattedString(
     date: string | Date,
     options?: {
@@ -2274,61 +3038,37 @@ export default class OneUptimeDate {
       use12HourFormat?: boolean;
     },
   ): string {
-    date = this.fromString(date);
-
-    let formatstring: string = "MMM DD YYYY, HH:mm";
-
-    if (options?.use12HourFormat) {
-      formatstring = "MMM DD YYYY, hh:mm A";
-    }
-
-    if (options?.showSeconds) {
-      if (options?.use12HourFormat) {
-        formatstring = "MMM DD YYYY, hh:mm:ss A";
-      } else {
-        formatstring = "MMM DD YYYY, HH:mm:ss";
-      }
-    }
-
-    if (options?.onlyShowDate) {
-      formatstring = "MMM DD, YYYY";
-    }
-
-    const instant: Date = date;
-
-    return writeInDateDisplayLanguage(
-      (): string => {
-        return (
-          moment(instant).format(formatstring) +
-          " " +
-          (options?.onlyShowDate ? "" : this.getCurrentTimezoneString())
-        );
-      },
-      (language: string, locale: string): string | null => {
-        // Read in the runtime's own zone, as moment(date) reads it.
-        const text: string | null = this.getLocalizedDateText({
-          date: instant,
-          language,
-          locale,
-          shape: {
-            onlyShowDate: options?.onlyShowDate,
-            showSeconds: options?.showSeconds,
-            use12HourFormat: options?.use12HourFormat,
-            twoDigitDay: true,
-          },
-          timezones: [],
-        });
-
-        if (!text || options?.onlyShowDate) {
-          return text;
-        }
-
-        return `${text} ${this.getZoneInLocale(
-          this.getCurrentTimezoneString(),
-          locale,
-        )}`.trim();
-      },
+    return this.getDateAsLocalFormattedString(
+      date,
+      options?.onlyShowDate,
+      options?.use12HourFormat,
+      options?.showSeconds,
     );
+  }
+
+  /*
+   * The English of a moment in full, as moment writes it: "Nov 5, 2025,
+   * 5:14 AM", "Nov 5, 2025, 05:14", "Nov 5, 2025" - the short form's shape
+   * with its year (getDateAsLocalShortDateTimeString), so English reads
+   * one way everywhere. It read "Nov 05 2025, 05:14 AM": the day's zero,
+   * and a 12-hour time's, which no short date and no other language
+   * writes (#7652). A 24-hour time keeps its zero: "05:14".
+   */
+  private static getEnglishLongDateFormat(data: {
+    onlyShowDate?: boolean | undefined;
+    use12HourFormat?: boolean | undefined;
+    showSeconds?: boolean | undefined;
+  }): string {
+    if (data.onlyShowDate) {
+      return "MMM D, YYYY";
+    }
+
+    const seconds: string = data.showSeconds ? ":ss" : "";
+    const time: string = data.use12HourFormat
+      ? `h:mm${seconds} A`
+      : `HH:mm${seconds}`;
+
+    return `MMM D, YYYY, ${time}`;
   }
 
   public static getDifferenceInMinutes(date: Date, date2: Date): number {
@@ -2416,7 +3156,7 @@ export default class OneUptimeDate {
     let formattedString: string = "";
 
     if (days > 0) {
-      formattedString += days + " days";
+      formattedString += `${days}${NO_BREAK_SPACE}days`;
     }
 
     if (hours > 0) {
@@ -2424,7 +3164,7 @@ export default class OneUptimeDate {
         formattedString += ", ";
       }
 
-      formattedString += hours + " hours";
+      formattedString += `${hours}${NO_BREAK_SPACE}hours`;
     }
 
     if (minutes > 0) {
@@ -2432,7 +3172,7 @@ export default class OneUptimeDate {
         formattedString += ", ";
       }
 
-      formattedString += minutes + " minutes";
+      formattedString += `${minutes}${NO_BREAK_SPACE}minutes`;
     }
 
     if (secs > 0) {
@@ -2440,7 +3180,7 @@ export default class OneUptimeDate {
         formattedString += ", ";
       }
 
-      formattedString += secs + " seconds";
+      formattedString += `${secs}${NO_BREAK_SPACE}seconds`;
     }
 
     return formattedString;
@@ -2486,7 +3226,7 @@ export default class OneUptimeDate {
     let formattedString: string = "";
 
     if (days > 0) {
-      formattedString += days + " days";
+      formattedString += `${days}${NO_BREAK_SPACE}days`;
     }
 
     if (hours > 0) {
@@ -2494,7 +3234,7 @@ export default class OneUptimeDate {
         formattedString += ", ";
       }
 
-      formattedString += hours + " hours";
+      formattedString += `${hours}${NO_BREAK_SPACE}hours`;
     }
 
     if (mins >= 0) {
@@ -2502,22 +3242,51 @@ export default class OneUptimeDate {
         formattedString += ", ";
       }
 
-      formattedString += mins + " minutes";
+      formattedString += `${mins}${NO_BREAK_SPACE}minutes`;
     }
 
     return formattedString;
   }
 
   /*
-   * "1.72 s", "960 ms", "2h 5m". The unit symbols read the same in every
-   * language, as a unit symbol does; the figure is written the reader's
-   * way - "1,72 s" in German.
+   * "1.72 s", "960 ms", "2h 5m".
+   *
+   * Handed the reader's Translator, every language writes it its own way
+   * (#8617): the Dashboard's spaced units ("1,72 Sek.", "۹۶۰ میلی‌ثانیه";
+   * formatMilliseconds and formatDurationInUnit) and its compact keys for a
+   * longer one ("2 Std. 5 Min.", "۲ ساعت ۵ دقیقه"; formatCompactDuration),
+   * each figure the reader's, remembered with its English for a sentence
+   * the language has not worded yet. English reads exactly as it always did.
+   *
+   * Without one - the server, a caller that has no reader - the unit
+   * symbols stay English and only the figure follows the date display
+   * language ("1,72 s" in German).
    */
   public static getHumanizedDurationFromNanoseconds(data: {
     nanoseconds: number;
     maxParts?: number;
+    translator?: Translator | undefined;
   }): string {
     const english: string = this.getEnglishHumanizedDuration(data);
+
+    if (data.translator) {
+      if (isEnglishDateLanguage(data.translator.language)) {
+        return english;
+      }
+
+      const localized: string = this.writeHumanizedDuration(
+        this.readHumanizedDuration(data),
+        data.translator,
+      );
+
+      if (localized !== english) {
+        rememberEnglishOf(localized, (): string => {
+          return english;
+        });
+      }
+
+      return localized;
+    }
 
     return writeInDateDisplayLanguage(
       (): string => {
@@ -2542,56 +3311,118 @@ export default class OneUptimeDate {
     return text.replace(DURATION_DECIMAL_POINT, `$1${separator}$2`);
   }
 
-  // getHumanizedDurationFromNanoseconds's English, as it always read.
+  /*
+   * getHumanizedDurationFromNanoseconds's English, as it always read, each
+   * figure held to its unit by a no-break space ("12 ms", "5 ns"), as the
+   * other languages' are, so a span's narrow cell never ends a line with
+   * "12" and starts the next with "ms" (#8826).
+   */
   private static getEnglishHumanizedDuration(data: {
     nanoseconds: number;
     maxParts?: number;
   }): string {
-    let { nanoseconds } = data;
-    const maxParts: number = data.maxParts ?? 2;
+    const reading: HumanizedDurationReading = this.readHumanizedDuration(data);
 
-    if (!Number.isFinite(nanoseconds)) {
+    if (reading.kind === "unknown") {
       return "-";
     }
 
-    if (nanoseconds === 0) {
-      return "0 ms";
+    if (reading.kind === "zero") {
+      return `0${NO_BREAK_SPACE}ms`;
     }
 
-    const sign: string = nanoseconds < 0 ? "-" : "";
-    nanoseconds = Math.abs(nanoseconds);
+    const sign: string = reading.isNegative ? "-" : "";
+
+    if (reading.kind === "compact") {
+      // "2h 5m", "1m 5.5s": each unit's letter right after its count.
+      return reading.parts
+        .map(
+          (
+            part: { unit: CompactDurationUnit; value: number },
+            index: number,
+          ): string => {
+            const count: string =
+              part.unit === "seconds"
+                ? OneUptimeDate.formatDurationValue(part.value)
+                : part.value.toString();
+            const letter: string =
+              HUMANIZED_DURATION_UNITS.find(
+                (unit: { unit: CompactDurationUnit }): boolean => {
+                  return unit.unit === part.unit;
+                },
+              )?.english || "";
+
+            return `${index === 0 ? sign : ""}${count}${letter}`;
+          },
+        )
+        .join(" ");
+    }
+
+    if (reading.kind === "nanosecond") {
+      return `${sign}${reading.value.toString()}${NO_BREAK_SPACE}ns`;
+    }
+
+    const symbol: string =
+      reading.kind === "microsecond"
+        ? "μs"
+        : reading.kind === "millisecond"
+          ? "ms"
+          : "s";
+
+    return `${sign}${OneUptimeDate.formatDurationValue(reading.value)}${NO_BREAK_SPACE}${symbol}`;
+  }
+
+  /*
+   * How long `nanoseconds` is, as the humanized duration says it: under a
+   * microsecond in nanoseconds, then in microseconds, milliseconds and
+   * seconds, and from a minute up in at most `maxParts` of days, hours,
+   * minutes and seconds - the seconds keeping their fraction ("1m 5.5s").
+   */
+  private static readHumanizedDuration(data: {
+    nanoseconds: number;
+    maxParts?: number;
+  }): HumanizedDurationReading {
+    const maxParts: number = data.maxParts ?? 2;
+
+    if (!Number.isFinite(data.nanoseconds)) {
+      return { kind: "unknown" };
+    }
+
+    if (data.nanoseconds === 0) {
+      return { kind: "zero" };
+    }
+
+    const isNegative: boolean = data.nanoseconds < 0;
+    const nanoseconds: number = Math.abs(data.nanoseconds);
 
     if (nanoseconds < 1000) {
-      return sign + Math.round(nanoseconds).toString() + " ns";
+      return {
+        kind: "nanosecond",
+        isNegative,
+        value: Math.round(nanoseconds),
+      };
     }
 
     const microseconds: number = nanoseconds / 1000;
     if (microseconds < 1000) {
-      return sign + OneUptimeDate.formatDurationValue(microseconds) + " μs";
+      return { kind: "microsecond", isNegative, value: microseconds };
     }
 
     const milliseconds: number = nanoseconds / 1000000;
     if (milliseconds < 1000) {
-      return sign + OneUptimeDate.formatDurationValue(milliseconds) + " ms";
+      return { kind: "millisecond", isNegative, value: milliseconds };
     }
 
     const seconds: number = nanoseconds / 1000000000;
 
     if (seconds < 60) {
-      return sign + OneUptimeDate.formatDurationValue(seconds) + " s";
+      return { kind: "second", isNegative, value: seconds };
     }
 
-    const units: Array<{ label: string; seconds: number }> = [
-      { label: "d", seconds: 86400 },
-      { label: "h", seconds: 3600 },
-      { label: "m", seconds: 60 },
-      { label: "s", seconds: 1 },
-    ];
-
     let remainingSeconds: number = Math.floor(seconds);
-    const parts: string[] = [];
+    const parts: Array<{ unit: CompactDurationUnit; value: number }> = [];
 
-    for (const unit of units) {
+    for (const unit of HUMANIZED_DURATION_UNITS) {
       if (parts.length >= maxParts) {
         break;
       }
@@ -2603,40 +3434,96 @@ export default class OneUptimeDate {
       const value: number = Math.floor(remainingSeconds / unit.seconds);
 
       if (value > 0) {
-        parts.push(`${value}${unit.label}`);
+        parts.push({ unit: unit.unit, value });
         remainingSeconds -= value * unit.seconds;
       }
     }
 
     const fractionalSeconds: number = seconds - Math.floor(seconds);
     const leftoverSeconds: number = remainingSeconds + fractionalSeconds;
+    const last: { unit: CompactDurationUnit; value: number } | undefined =
+      parts[parts.length - 1];
 
     if (leftoverSeconds > 0) {
-      if (parts.length === 0) {
-        parts.push(`${OneUptimeDate.formatDurationValue(leftoverSeconds)}s`);
-      } else if (parts[parts.length - 1]?.endsWith("s")) {
-        const numericValue: number = parseFloat(
-          parts[parts.length - 1]!.slice(0, -1),
-        );
-        const updatedSeconds: number = numericValue + leftoverSeconds;
-        parts[parts.length - 1] =
-          `${OneUptimeDate.formatDurationValue(updatedSeconds)}s`;
+      if (!last) {
+        parts.push({ unit: "seconds", value: leftoverSeconds });
+      } else if (last.unit === "seconds") {
+        last.value += leftoverSeconds;
       } else if (parts.length < maxParts) {
-        parts.push(`${OneUptimeDate.formatDurationValue(leftoverSeconds)}s`);
+        parts.push({ unit: "seconds", value: leftoverSeconds });
       }
     }
 
     if (parts.length === 0) {
-      return sign + OneUptimeDate.formatDurationValue(seconds) + " s";
+      return { kind: "second", isNegative, value: seconds };
     }
 
-    const trimmedParts: string[] = parts.slice(0, maxParts);
+    return { kind: "compact", isNegative, parts: parts.slice(0, maxParts) };
+  }
 
-    if (sign) {
-      trimmedParts[0] = sign + trimmedParts[0];
+  /*
+   * A humanized duration in the reader's language: the Dashboard's spaced
+   * units for one unit, its compact keys for several, each figure the
+   * reader's, with the decimals the English writes (two, trailing zeros
+   * dropped, and none from a hundred up).
+   */
+  private static writeHumanizedDuration(
+    reading: HumanizedDurationReading,
+    translator: Translator,
+  ): string {
+    if (reading.kind === "unknown") {
+      return "-";
     }
 
-    return trimmedParts.join(" ");
+    if (reading.kind === "zero") {
+      return formatMilliseconds(translator, 0);
+    }
+
+    const signed: (value: number) => number = (value: number): number => {
+      return reading.isNegative ? -value : value;
+    };
+
+    if (reading.kind === "compact") {
+      const duration: CompactDuration = {};
+
+      reading.parts.forEach(
+        (
+          part: { unit: CompactDurationUnit; value: number },
+          index: number,
+        ): void => {
+          duration[part.unit] = index === 0 ? signed(part.value) : part.value;
+        },
+      );
+
+      return formatCompactDuration(translator, duration, {
+        decimals: 2,
+        dropTrailingZeros: true,
+      });
+    }
+
+    if (reading.kind === "nanosecond") {
+      return formatDurationInUnit(
+        translator,
+        signed(reading.value),
+        "nanosecond",
+        { decimals: 0 },
+      );
+    }
+
+    const decimals: number = reading.value >= 100 ? 0 : 2;
+
+    if (reading.kind === "millisecond") {
+      return formatMilliseconds(translator, signed(reading.value), {
+        maximumFractionDigits: decimals,
+      });
+    }
+
+    return formatDurationInUnit(
+      translator,
+      signed(reading.value),
+      reading.kind,
+      { decimals, dropTrailingZeros: true },
+    );
   }
 
   private static formatDurationValue(value: number): string {
@@ -2702,15 +3589,10 @@ export default class OneUptimeDate {
 
     date = this.fromString(date);
 
-    let formatstring: string = "MMM DD YYYY, HH:mm";
-
-    if (use12HourFormat) {
-      formatstring = "MMM DD YYYY, hh:mm A";
-    }
-
-    if (onlyShowDate) {
-      formatstring = "MMM DD, YYYY";
-    }
+    const formatstring: string = this.getEnglishLongDateFormat({
+      onlyShowDate,
+      use12HourFormat,
+    });
 
     const timezoneDates: Array<string> = [];
 
@@ -2744,7 +3626,7 @@ export default class OneUptimeDate {
               (onlyShowDate
                 ? ""
                 : this.getZoneAbbrByTimezone(timezone, instant))
-            );
+            ).trim();
           },
           (language: string, locale: string): string | null => {
             const text: string | null = this.getLocalizedDateText({
@@ -2754,7 +3636,6 @@ export default class OneUptimeDate {
               shape: {
                 onlyShowDate,
                 use12HourFormat,
-                twoDigitDay: true,
               },
               timezones: this.getTimezoneNames(timezone),
             });
@@ -2819,27 +3700,40 @@ export default class OneUptimeDate {
     use12HourFormat?: boolean,
     showSeconds?: boolean,
   ): string {
-    date = this.fromString(date);
+    return this.writeLocalLongDate({
+      date: this.fromString(date),
+      onlyShowDate,
+      use12HourFormat,
+      showSeconds,
+      showZone: !onlyShowDate,
+    });
+  }
 
-    let formatstring: string = "MMM DD YYYY, HH:mm";
-
-    if (use12HourFormat) {
-      formatstring = "MMM DD YYYY, hh:mm A";
-    }
-
-    if (showSeconds) {
-      if (use12HourFormat) {
-        formatstring = "MMM DD YYYY, hh:mm:ss A";
-      } else {
-        formatstring = "MMM DD YYYY, HH:mm:ss";
-      }
-    }
-
-    if (onlyShowDate) {
-      formatstring = "MMM DD, YYYY";
-    }
-
-    const instant: Date = date;
+  /*
+   * A moment in full in the current timezone: "Nov 5, 2025, 5:14 AM PST",
+   * "5. Nov. 2025, 05:14 PST", "2025年11月5日 5:14 PST" - the day without a
+   * zero in every language, as English now writes it (#7652) - with the
+   * zone's name at that moment, or without it.
+   *
+   * On the clock the caller asks for; left out, the one the reader chose,
+   * else a 24-hour one, as this has always written a date no caller asked
+   * the reader's clock for (getChosen12HourFormatOr).
+   */
+  private static writeLocalLongDate(data: {
+    date: Date;
+    onlyShowDate?: boolean | undefined;
+    use12HourFormat?: boolean | undefined;
+    showSeconds?: boolean | undefined;
+    showZone: boolean;
+  }): string {
+    const instant: Date = data.date;
+    const use12HourFormat: boolean =
+      data.use12HourFormat ?? this.getChosen12HourFormatOr(false);
+    const formatstring: string = this.getEnglishLongDateFormat({
+      onlyShowDate: data.onlyShowDate,
+      showSeconds: data.showSeconds,
+      use12HourFormat: use12HourFormat,
+    });
 
     /*
      * The abbreviation has to describe THIS date's offset, not today's. Asking
@@ -2847,9 +3741,9 @@ export default class OneUptimeDate {
      * summer — a wall clock paired with the wrong zone names a different
      * instant, which is worse than printing no zone at all.
      */
-    const zoneAbbr: string = onlyShowDate
-      ? ""
-      : this.getZoneAbbrByTimezone(this.getCurrentTimezone(), instant);
+    const zoneAbbr: string = data.showZone
+      ? this.getZoneAbbrByTimezone(this.getCurrentTimezone(), instant)
+      : "";
 
     return writeInDateDisplayLanguage(
       (): string => {
@@ -2858,16 +3752,15 @@ export default class OneUptimeDate {
         return (momentDate.format(formatstring) + " " + zoneAbbr).trim();
       },
       (language: string, locale: string): string | null => {
-        // "06. Okt. 2026, 10:05 BST", "2026年10月06日 10:05 BST".
+        // "6. Okt. 2026, 10:05 BST", "2026年10月6日 10:05 BST".
         const text: string | null = this.getLocalizedDateText({
           date: instant,
           language,
           locale,
           shape: {
-            onlyShowDate,
-            showSeconds,
-            use12HourFormat,
-            twoDigitDay: true,
+            onlyShowDate: data.onlyShowDate,
+            showSeconds: data.showSeconds,
+            use12HourFormat: use12HourFormat,
           },
         });
 
@@ -2876,6 +3769,110 @@ export default class OneUptimeDate {
           : null;
       },
     );
+  }
+
+  /*
+   * A WINDOW'S TWO ENDS, ITS DAY AND ITS ZONE SAID ONCE (#7281, #7721).
+   *
+   * A window was written as its two ends in full, so one within a day said
+   * its date twice, and a filter's chip its zone twice as well: "Nov 13
+   * 2026, 09:00 GMT+08 and Nov 13 2026, 17:30 GMT+08", three lines on a
+   * phone. When both ends fall on one day of the current timezone, in one
+   * zone name, the end is its time alone: "Nov 5, 2025, 5:14 AM" to "6:14
+   * AM". The day is written once, with the start, and the zone - where the
+   * window shows one - once, after the end: "17:30 GMT+08". Across
+   * midnight, or across a change of the clocks within the day ("1:30 AM
+   * PDT" to "1:30 AM PST"), each end is written whole.
+   *
+   * Each end is written as a single moment is - the language's words,
+   * order, digits and clock - so the end's time reads exactly as the
+   * start's does. Intl's own formatRange was no help: it writes its own
+   * shapes ("2025/11/5 5時14分～6時14分" in Japanese) and drops a 24-hour
+   * time's zero in Spanish and Persian.
+   *
+   * `style` "short" is the time range button's shape (no zone, the year
+   * only with showYear); "long" a sentence's (the year and the zone).
+   * `includeSeconds` writes a short window's times to the second: the window
+   * of telemetry a check judged (EvaluationLogList), whose ends fall on any
+   * second of the minute.
+   */
+  public static getLocalDateTimeRangeEnds(data: {
+    start: Date | string;
+    end: Date | string;
+    style: "short" | "long";
+    showYear?: boolean | undefined;
+    use12HourFormat?: boolean | undefined;
+    includeSeconds?: boolean | undefined;
+  }): { start: string; end: string; isWithinOneDay: boolean } {
+    const start: Date = this.fromString(data.start);
+    const end: Date = this.fromString(data.end);
+    const use12HourFormat: boolean =
+      data.use12HourFormat ?? this.getUserPrefers12HourFormat();
+    const isLong: boolean = data.style === "long";
+    const timezone: Timezone = this.getCurrentTimezone();
+
+    const isWithinOneDay: boolean =
+      this.inCurrentTimezone(start).format("YYYY-MM-DD") ===
+        this.inCurrentTimezone(end).format("YYYY-MM-DD") &&
+      (!isLong ||
+        this.getZoneAbbrByTimezone(timezone, start) ===
+          this.getZoneAbbrByTimezone(timezone, end));
+
+    const writeWhole: (date: Date, showZone: boolean) => string = (
+      date: Date,
+      showZone: boolean,
+    ): string => {
+      return isLong
+        ? this.writeLocalLongDate({
+            date: date,
+            use12HourFormat: use12HourFormat,
+            showZone: showZone,
+          })
+        : this.getDateAsLocalShortDateTimeString(date, {
+            use12HourFormat: use12HourFormat,
+            showYear: data.showYear,
+            includeSeconds: Boolean(data.includeSeconds),
+          });
+    };
+
+    if (!isWithinOneDay) {
+      return {
+        start: writeWhole(start, isLong),
+        end: writeWhole(end, isLong),
+        isWithinOneDay: false,
+      };
+    }
+
+    // The end's time, in whichever language it is asked for in.
+    const endTime: () => string = (): string => {
+      return this.getLocalTimeString(end, {
+        use12HourFormat: use12HourFormat,
+        includeSeconds: !isLong && Boolean(data.includeSeconds),
+      });
+    };
+
+    if (!isLong) {
+      return {
+        start: writeWhole(start, false),
+        end: endTime(),
+        isWithinOneDay: true,
+      };
+    }
+
+    const zoneAbbr: string = this.getZoneAbbrByTimezone(timezone, end);
+
+    return {
+      start: writeWhole(start, false),
+      end: writeInDateDisplayLanguage(
+        (): string => {
+          return `${endTime()} ${zoneAbbr}`;
+        },
+        (_language: string, locale: string): string => {
+          return `${endTime()} ${this.getZoneInLocale(zoneAbbr, locale)}`;
+        },
+      ),
+      isWithinOneDay: true,
+    };
   }
 
   public static getDayInSeconds(days?: number | undefined): number {
@@ -2907,16 +3904,13 @@ export default class OneUptimeDate {
     /*
      * Pass the reference date into moment so the abbreviation reflects DST
      * at that date (e.g. EST in winter, EDT in summer) rather than "now".
+     * The one writer of a zone's name: Intl's formatters name theirs with
+     * it too (DateLanguage's getDateTimeFormat, #10038).
      */
-    let zoneAbbr: string = date
-      ? moment(this.fromString(date)).tz(timezone).zoneAbbr()
-      : moment.tz(timezone).zoneAbbr();
-
-    if (zoneAbbr.startsWith("+") || zoneAbbr.startsWith("-")) {
-      zoneAbbr = "GMT" + zoneAbbr;
-    }
-
-    return zoneAbbr;
+    return getZoneAbbreviation(
+      timezone.toString(),
+      date ? this.fromString(date) : new Date(),
+    );
   }
 
   /**
@@ -2972,9 +3966,78 @@ export default class OneUptimeDate {
    * moment caches its guess, and the translation is a map read.
    */
   public static getCurrentTimezone(): Timezone {
-    return (
-      this.userTimezone || TimezoneAlias.getCanonicalTimezone(moment.tz.guess())
+    return this.userTimezone || this.getRuntimeTimezone();
+  }
+
+  /*
+   * The zone the browser (or the process) is in, in its current name:
+   * moment's guess, kept for each guess it gives, so this stays a lookup.
+   *
+   * moment trusts the zone Intl names only when its name is longer than
+   * three letters, so in a browser on UTC - Intl's "UTC" - it guessed from
+   * the offsets instead, and named Africa/Abidjan: zones read "GMT" (and
+   * "GMT+0" in German), a new user's profile was saved with Abidjan, and
+   * an Ask AI chart said "Days are in Africa/Abidjan." of a reader on UTC
+   * (issue #8475). Where Intl names such a zone, the Timezone list names it
+   * and moment's guess keeps its clock (the same offset now and half a year
+   * on), the zone is Intl's.
+   */
+  private static runtimeTimezoneOfGuess: {
+    guess: string;
+    timezone: Timezone;
+  } | null = null;
+
+  private static getRuntimeTimezone(): Timezone {
+    const guess: string = moment.tz.guess();
+
+    if (this.runtimeTimezoneOfGuess?.guess === guess) {
+      return this.runtimeTimezoneOfGuess.timezone;
+    }
+
+    const timezone: Timezone = TimezoneAlias.getCanonicalTimezone(
+      this.getShortIntlTimezoneFor(guess) || guess,
     );
+
+    this.runtimeTimezoneOfGuess = { guess, timezone };
+
+    return timezone;
+  }
+
+  // Intl's name for the runtime's zone, when moment passed it over for `guess`.
+  private static getShortIntlTimezoneFor(guess: string): string | undefined {
+    let intlName: string | undefined = undefined;
+
+    try {
+      intlName = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return undefined;
+    }
+
+    if (
+      !intlName ||
+      intlName === guess ||
+      intlName.length > 3 ||
+      !TimezoneAlias.isListedName(intlName)
+    ) {
+      return undefined;
+    }
+
+    const intlZone: moment.MomentZone | null = moment.tz.zone(intlName);
+    const guessedZone: moment.MomentZone | null = moment.tz.zone(guess);
+
+    if (!intlZone || !guessedZone) {
+      return undefined;
+    }
+
+    const nowMs: number = Date.now();
+
+    for (const ms of [nowMs, nowMs + 182 * 24 * 60 * 60 * 1000]) {
+      if (intlZone.utcOffset(ms) !== guessedZone.utcOffset(ms)) {
+        return undefined;
+      }
+    }
+
+    return intlName;
   }
 
   /**
@@ -3009,9 +4072,10 @@ export default class OneUptimeDate {
       const trimmedDate: string = date.trim();
 
       if (this.isUtcDateTimeString(trimmedDate)) {
-        return moment
-          .utc(this.normalizeUtcDateTimeString(trimmedDate))
-          .toDate();
+        return (
+          this.fromClickhouseDateTimeString(trimmedDate) ||
+          moment.utc(this.normalizeUtcDateTimeString(trimmedDate)).toDate()
+        );
       }
 
       /*

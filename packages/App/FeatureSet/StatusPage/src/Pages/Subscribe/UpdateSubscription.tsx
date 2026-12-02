@@ -1,3 +1,7 @@
+import SubscribeConfirmation, {
+  SubscribeConfirmationTone,
+} from "../../Components/Subscribe/SubscribeConfirmation";
+import IconProp from "Common/Types/Icon/IconProp";
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
@@ -162,7 +166,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
           await SubscriberUtil.getCategoryCheckboxPropsBasedOnResources(
             statusPageId,
             URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-              `/resources/${statusPageId.toString()}`,
+              `/resources${credentialRoute}`,
             ),
             StatusPageModelAPI,
           );
@@ -176,20 +180,29 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
     };
 
   useEffect(() => {
-    if (!props.allowSubscribersToChooseResources) {
+    if (
+      !props.allowSubscribersToChooseResources ||
+      linkState !== LinkState.Valid ||
+      !credentialRoute
+    ) {
       return;
     }
 
     fetchCheckboxOptionsAndCategories().catch((error: Error) => {
       setError(error.message);
     });
-  }, [props.allowSubscribersToChooseResources]);
+  }, [props.allowSubscribersToChooseResources, linkState, credentialRoute]);
 
   if (!statusPageId) {
     throw new BadDataException("Status Page ID is required");
   }
 
-  StatusPageUtil.checkIfUserHasLoggedIn();
+  /*
+   * Token-based preference management works without signing in on private
+   * status pages (matching Unsubscribe.tsx): holding the subscription's own
+   * token authorizes loading and saving this subscription, while MasterPage
+   * keeps the private page's chrome hidden for signed-out visitors.
+   */
 
   const fields: Array<ModelField<StatusPageSubscriber>> = [
     {
@@ -210,6 +223,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       },
       disabled: true,
       placeholder: t("subscribe.email.placeholder"),
+      isPlaceholderTranslated: true,
       showIf: (model: FormValues<StatusPageSubscriber>) => {
         return model && Boolean(model.subscriberEmail);
       },
@@ -227,8 +241,45 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       },
       disabled: true,
       placeholder: t("subscribe.slack.workspaceNamePlaceholder"),
+      isPlaceholderTranslated: true,
       showIf: (model: FormValues<StatusPageSubscriber>) => {
         return model && Boolean(model.slackWorkspaceName);
+      },
+    },
+    {
+      field: {
+        microsoftTeamsWorkspaceName: true,
+      },
+      showEvenIfPermissionDoesNotExist: true,
+      title: t("subscribe.microsoftTeams.workspaceName"),
+      hideColumnDescription: true,
+      fieldType: FormFieldSchemaType.Text,
+      required: (model: FormValues<StatusPageSubscriber>) => {
+        return model && Boolean(model.microsoftTeamsWorkspaceName);
+      },
+      disabled: true,
+      placeholder: t("subscribe.microsoftTeams.workspaceNamePlaceholder"),
+      isPlaceholderTranslated: true,
+      showIf: (model: FormValues<StatusPageSubscriber>) => {
+        return model && Boolean(model.microsoftTeamsWorkspaceName);
+      },
+    },
+    {
+      field: {
+        subscriberWebhook: true,
+      },
+      showEvenIfPermissionDoesNotExist: true,
+      title: t("subscribe.webhook.webhookUrl"),
+      hideColumnDescription: true,
+      fieldType: FormFieldSchemaType.URL,
+      required: (model: FormValues<StatusPageSubscriber>) => {
+        return model && Boolean(model.subscriberWebhook);
+      },
+      disabled: true,
+      placeholder: t("subscribe.webhook.webhookUrlPlaceholder"),
+      isPlaceholderTranslated: true,
+      showIf: (model: FormValues<StatusPageSubscriber>) => {
+        return model && Boolean(model.subscriberWebhook);
       },
     },
     {
@@ -244,6 +295,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
         return model && Boolean(model.subscriberPhone);
       },
       placeholder: t("subscribe.sms.placeholder"),
+      isPlaceholderTranslated: true,
       disabled: true,
       showIf: (model: FormValues<StatusPageSubscriber>) => {
         return model && Boolean(model.subscriberPhone);
@@ -330,6 +382,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       enableSMSSubscribers: props.enableSMSSubscribers,
       enableSlackSubscribers: props.enableSlackSubscribers,
       enableMicrosoftTeamsSubscribers: props.enableMicrosoftTeamsSubscribers,
+      enableWebhookSubscribers: props.enableWebhookSubscribers,
     },
     isPreview: Boolean(StatusPageUtil.isPreviewPage()),
   });
@@ -349,6 +402,7 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
                */}
               <Button
                 title={t("subscribe.update.getNewLink")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.PRIMARY}
                 style={{ marginInlineStart: "0px", width: "100%" }}
                 dataTestId="update-subscription-get-new-link"
@@ -390,10 +444,11 @@ const SubscribePage: FunctionComponent<SubscribePageProps> = (
       <div className="justify-center">
         <div>
           {isSuccess && (
-            <p className="text-center text-gray-400 mb-20 mt-20">
-              {" "}
-              {t("subscribe.update.saved")}{" "}
-            </p>
+            <SubscribeConfirmation
+              message={t("subscribe.update.saved")}
+              icon={IconProp.CheckCircle}
+              tone={SubscribeConfirmationTone.Done}
+            />
           )}
 
           {!isSuccess ? (

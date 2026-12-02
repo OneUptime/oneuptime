@@ -9,20 +9,29 @@ import { getLabelListSort } from "../../Utils/LabelOrder";
 import { getNaturalSortKey } from "../../Utils/NaturalOrder";
 import DatabaseService from "./DatabaseService";
 import ArchivableValueGuard from "../Utils/Database/ArchivableValueGuard";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
+import UniqueNameInProject from "../Utils/Database/UniqueNameInProject";
 import {
   ARCHIVABLE_VALUES,
   ArchivableValueType,
+  isArchivedValue,
 } from "../../Utils/ArchivableValues";
+import {
+  LABEL_NAME_TAKEN_REFUSAL,
+  LABELS_RENAMED_TOGETHER_REFUSAL,
+  getLabelNameTakenRefusal,
+} from "../../Types/Database/UniqueName";
 import ServiceLevelObjectiveMonitorRuleEngineService from "./ServiceLevelObjectiveMonitorRuleEngineService";
 import ServiceLevelObjectiveMonitorRuleService from "./ServiceLevelObjectiveMonitorRuleService";
 import StatusPageMonitorRuleEngineService from "./StatusPageMonitorRuleEngineService";
 import StatusPageMonitorRuleService from "./StatusPageMonitorRuleService";
 import StatusPageMonitorRule from "../../Models/DatabaseModels/StatusPageMonitorRule";
 import BadDataException from "../../Types/Exception/BadDataException";
+import NameTakenException from "../../Types/Exception/NameTakenException";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import ObjectID from "../../Types/ObjectID";
 import { pickColorForName } from "../../Utils/DistinctColor";
-import GlobalCache from "../Infrastructure/GlobalCache";
+import GlobalCache, { CacheStringEntry } from "../Infrastructure/GlobalCache";
 import Model from "../../Models/DatabaseModels/Label";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
@@ -118,12 +127,18 @@ export class Service extends DatabaseService<Model> {
       createBy: createBy,
     });
 
+    /*
+     * A name another label of the project has, read as it reads: whatever
+     * its case and spacing (Types/Database/UniqueName). Asked of every
+     * create, OneUptime's own too: the labels telemetry names are looked up
+     * the same way first (findOrCreateLabelByName).
+     */
     let existingProjectWithSameNameCount: number = 0;
 
     existingProjectWithSameNameCount = (
       await this.countBy({
         query: {
-          name: QueryHelper.findWithSameText(createBy.data.name!),
+          name: QueryHelper.findWithSameName(createBy.data.name!),
           projectId: projectId,
         },
         props: {
@@ -133,12 +148,76 @@ export class Service extends DatabaseService<Model> {
     ).toNumber();
 
     if (existingProjectWithSameNameCount > 0) {
-      throw new BadDataException(
-        "Label with the same name already exists in this project.",
+      /*
+       * With its code beside its words: nothing was written (#9855). The
+       * label in use that has the name goes beside them, by its id, where
+       * the caller may read it (NameTakenBy, #11397); an archived one was
+       * answered above, with where to unarchive it.
+       */
+      throw new NameTakenException(
+        getLabelNameTakenRefusal(createBy.data.name),
+        await NameTakenBy.find({
+          service: this,
+          query: {
+            name: QueryHelper.findWithSameName(createBy.data.name!),
+            projectId: projectId,
+            isArchived: false,
+          },
+          props: createBy.props,
+        }),
       );
     }
 
     return Promise.resolve({ createBy, carryForward: null });
+  }
+
+  /*
+   * A RENAME TAKES A NAME NO OTHER LABEL HAS (#9674). A new label was
+   * refused another label's name, and a renamed one was not, so two labels
+   * read "Production" in every label picker and filter, each with its own
+   * records. Refused once the caller may make the rename, with the
+   * archived label's way back when that is the label named so
+   * (UniqueNameInProject). A label written with its own name again - its
+   * colour changed, its name in another case - is no rename.
+   */
+  @CaptureSpan()
+  protected override async onBeforeUpdateUniqueCheck(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseRenameClash({
+      rules: {
+        service: this,
+        takenRefusal: LABEL_NAME_TAKEN_REFUSAL,
+        renamedTogetherRefusal: LABELS_RENAMED_TOGETHER_REFUSAL,
+        clashSelect: {
+          isArchived: true,
+        },
+        // A label in use is named before an archived one.
+        clashSort: {
+          isArchived: SortOrder.Ascending,
+        },
+        describeClash: (data: {
+          clash: Model;
+          name: string;
+        }): string | null => {
+          return isArchivedValue(data.clash)
+            ? ArchivableValueGuard.getArchivedNamesakeRefusal({
+                definition: ARCHIVABLE_VALUES[ArchivableValueType.Label],
+                name: data.name,
+              })
+            : null;
+        },
+      },
+      updateBy: updateBy,
+    });
+  }
+
+  /*
+   * A rename onto another label's name is refused above, in the label's
+   * own words: the generic check of an update leaves the name out (#10318).
+   */
+  protected override getUniqueColumnsCheckedOnUpdate(): ReadonlyArray<string> {
+    return ["name"];
   }
 
   /*
@@ -362,8 +441,9 @@ export class Service extends DatabaseService<Model> {
       return [];
     }
 
-    const result: Array<ObjectID> = [];
+    const uniqueLabels: Array<{ name: string; cacheKey: string }> = [];
     const seenInBatch: Set<string> = new Set();
+    const projectIdStr: string = data.projectId.toString();
 
     for (const rawName of data.labelNames) {
       const name: string = (rawName || "").trim();
@@ -377,30 +457,56 @@ export class Service extends DatabaseService<Model> {
       }
       seenInBatch.add(dedupeKey);
 
-      const cacheKey: string = `${data.projectId.toString()}:${dedupeKey}`;
-      let idStr: string | null = await GlobalCache.getString(
-        AUTO_LABEL_ID_CACHE_NAMESPACE,
-        cacheKey,
-      );
+      uniqueLabels.push({
+        name,
+        cacheKey: `${projectIdStr}:${dedupeKey}`,
+      });
+    }
+
+    if (uniqueLabels.length === 0) {
+      return [];
+    }
+
+    // Batch-read all cached label IDs in a single MGET round trip.
+    const cachedIds: Array<string | null> = await GlobalCache.getStrings(
+      AUTO_LABEL_ID_CACHE_NAMESPACE,
+      uniqueLabels.map((entry: { name: string; cacheKey: string }): string => {
+        return entry.cacheKey;
+      }),
+    );
+
+    const result: Array<ObjectID> = [];
+    const entriesToCache: Array<CacheStringEntry> = [];
+
+    for (let index: number = 0; index < uniqueLabels.length; index++) {
+      const entry: { name: string; cacheKey: string } = uniqueLabels[index]!;
+      let idStr: string | null = cachedIds[index] ?? null;
 
       if (!idStr) {
         const id: ObjectID | null = await this.findOrCreateLabelByName(
           data.projectId,
-          name,
+          entry.name,
         );
         if (!id) {
           continue;
         }
         idStr = id.toString();
-        await GlobalCache.setString(
-          AUTO_LABEL_ID_CACHE_NAMESPACE,
-          cacheKey,
-          idStr,
-          { expiresInSeconds: AUTO_LABEL_ID_CACHE_TTL_SECONDS },
-        );
+        entriesToCache.push({
+          key: entry.cacheKey,
+          value: idStr,
+        });
       }
 
       result.push(new ObjectID(idStr));
+    }
+
+    // Batch-write all newly resolved label IDs in a single pipelined round trip.
+    if (entriesToCache.length > 0) {
+      await GlobalCache.setStrings(
+        AUTO_LABEL_ID_CACHE_NAMESPACE,
+        entriesToCache,
+        { expiresInSeconds: AUTO_LABEL_ID_CACHE_TTL_SECONDS },
+      );
     }
 
     return result;
@@ -410,10 +516,11 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID,
     name: string,
   ): Promise<ObjectID | null> {
+    // Read as a label's create compares names: whatever its case and spacing.
     const existing: Model | null = await this.findOneBy({
       query: {
         projectId: projectId,
-        name: QueryHelper.findWithSameText(name),
+        name: QueryHelper.findWithSameName(name),
       },
       select: { _id: true },
       props: { isRoot: true },
@@ -448,7 +555,7 @@ export class Service extends DatabaseService<Model> {
       const refetched: Model | null = await this.findOneBy({
         query: {
           projectId: projectId,
-          name: QueryHelper.findWithSameText(name),
+          name: QueryHelper.findWithSameName(name),
         },
         select: { _id: true },
         props: { isRoot: true },

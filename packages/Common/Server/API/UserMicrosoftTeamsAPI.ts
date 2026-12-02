@@ -9,9 +9,11 @@ import {
   NextFunction,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import { getWorkspaceTestSendFailureAnswer } from "../Utils/Workspace/WorkspaceTestSendFailure";
 import BaseAPI from "./BaseAPI";
 import TestSendAccess, { TestSendToSelfCaller } from "./TestSendAccess";
 import BadDataException from "../../Types/Exception/BadDataException";
+import { ChannelVerificationMessages } from "../../Types/UserNotification/ChannelVerificationMessages";
 import UserMicrosoftTeams from "../../Models/DatabaseModels/UserMicrosoftTeams";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import { WorkspacePayloadMarkdown } from "../../Types/Workspace/WorkspaceMessagePayload";
@@ -43,7 +45,7 @@ export default class UserMicrosoftTeamsAPI extends BaseAPI<
             return Response.sendErrorResponse(
               req,
               res,
-              new BadDataException("Invalid item ID"),
+              new BadDataException(ChannelVerificationMessages.noItemToTest),
             );
           }
 
@@ -61,19 +63,16 @@ export default class UserMicrosoftTeamsAPI extends BaseAPI<
               },
             });
 
-          if (!item) {
+          /*
+           * Somebody else's method is answered exactly like one that does
+           * not exist (#7272): the answer never says whether an id is
+           * someone's.
+           */
+          if (!item || item.userId?.toString() !== sender.userId.toString()) {
             return Response.sendErrorResponse(
               req,
               res,
-              new BadDataException("Item not found"),
-            );
-          }
-
-          if (item.userId?.toString() !== sender.userId.toString()) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Invalid user ID"),
+              new BadDataException(ChannelVerificationMessages.notFound),
             );
           }
 
@@ -108,15 +107,18 @@ export default class UserMicrosoftTeamsAPI extends BaseAPI<
               userId: item.userId!,
             });
           } catch (err) {
-            const message: string =
-              err instanceof Error && err.message
-                ? err.message
-                : "Unknown error sending test Microsoft Teams message.";
-
-            return Response.sendJsonObjectResponse(req, res, {
-              ok: false,
-              statusMessage: message,
-            });
+            /*
+             * OneUptime's words first, the tool's own answer beside them
+             * for the dialog's Details (WorkspaceTestSendFailure, #7268).
+             */
+            return Response.sendJsonObjectResponse(
+              req,
+              res,
+              getWorkspaceTestSendFailureAnswer({
+                error: err,
+                workspaceType: WorkspaceType.MicrosoftTeams,
+              }),
+            );
           }
 
           return Response.sendJsonObjectResponse(req, res, {

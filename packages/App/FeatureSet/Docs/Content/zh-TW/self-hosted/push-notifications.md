@@ -102,7 +102,7 @@ vapid:
 | OneUptime → 瀏覽器推播服務 | 瀏覽器推播訂閱中儲存的 HTTPS 端點 | HTTPS / 通常為 TCP 443 | Web Push。 |
 | 行動應用程式或瀏覽器 → OneUptime | 你的 OneUptime 主機名稱 | HTTPS / TCP 443 | 登入、註冊裝置並開啟通知連結。 |
 
-如果你變更了 `PUSH_NOTIFICATION_RELAY_URL`，請允許其目標主機名稱和設定的連接埠。自訂中繼必須實作 OneUptime 的中繼 API。這些預設值以及中繼與直接投遞之間的切換，定義在 [OneUptime 的設定](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) 和 [推播服務](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts) 中。直接送往 Expo 的請求使用 [Expo 傳送指南](https://docs.expo.dev/push-notifications/sending-notifications/) 中記載的端點。OneUptime 在同一位址把 `/send` 換成 `/receipts`，從中繼讀取投遞回執。沒有該路由的中繼仍會投遞推播；但這時，應用程式已被移除的裝置只有在之後送往它的推播被拒絕時才會被發現。
+如果你變更了 `PUSH_NOTIFICATION_RELAY_URL`，請允許其目標主機名稱和設定的連接埠。自訂中繼必須實作 OneUptime 的中繼 API。這些預設值以及中繼與直接投遞之間的切換，定義在 [OneUptime 的設定](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) 和 [推播服務](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) 中。直接送往 Expo 的請求使用 [Expo 傳送指南](https://docs.expo.dev/push-notifications/sending-notifications/) 中記載的端點。OneUptime 在同一位址把 `/send` 換成 `/receipts`，從中繼讀取投遞回執。沒有該路由的中繼仍會投遞推播；但這時，應用程式已被移除的裝置只有在之後送往它的推播被拒絕時才會被發現。
 
 自架的 OneUptime 伺服器只有設定了 `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` 並擁有自己的 `EXPO_ACCESS_TOKEN`，才會為其他伺服器中繼推播；沒有這項設定時，它在該位址回傳 404。只在您其他 OneUptime 伺服器發送時經過的那台伺服器上開啟，並只讓那些伺服器連到該位址。
 
@@ -119,6 +119,10 @@ vapid:
 :::
 
 對於行動推播，OneUptime 也會在每次推播約 15 分鐘後讀取 Expo 的投遞回執：從未到達裝置的推播隨後會在推播記錄中顯示為未投遞；如果是值班呼叫，還會顯示在值班時間軸上。
+
+## 傳送測試推播
+
+主管理員可以從伺服器一側檢查推播：**Admin Dashboard > 設定 > 推播通知** 中的 **傳送測試推播** 只會向該管理員註冊的手機和瀏覽器傳送一則測試推播，不會傳給其他人。無法傳送時，它會說明原因：推播已關閉、沒有註冊任何裝置，或者伺服器沒有用於瀏覽器的 VAPID 金鑰。
 
 ## 為整個伺服器關閉推播
 
@@ -137,7 +141,7 @@ vapid:
 
 預設情況下，推播通知服從手機的設定：靜音的手機保持安靜，勿擾模式會攔下通知。對值班人員來說，凌晨 3 點這樣的預設行為是錯誤的，因此行動應用程式提供了依裝置設定的 **Settings > Notifications > Critical On-Call Alerts**，讓*僅值班呼叫*能夠穿透這兩者發出聲音。
 
-範圍是刻意縮小的。只有值班通知規則產生的呼叫才符合條件。擁有者訂閱、發布備註的提醒、狀態變更更新和監視器通知，無論這項設定如何，都不會被升級。
+範圍是刻意縮小的。只有值班通知規則產生的呼叫才符合條件。擁有者訂閱、發布備註的提醒、狀態變更更新和監測器通知，無論這項設定如何，都不會被升級。
 
 ```mermaid title="值班呼叫何時會穿透靜音模式響起"
 flowchart TB
@@ -159,7 +163,7 @@ flowchart TB
 呼叫要穿透靜音模式，必須同時滿足四個條件。只要缺少任何一個，呼叫仍會投遞——只是靜默投遞。
 
 1. **值班人員在該裝置上開啟了它。** 依裝置儲存在 `UserPush.isCriticalAlertEnabled` 中，預設關閉。同一個人的手機和平板是分別決定的。1.6.0 之後版本的應用程式每次開啟時都會重新回報它；只要手機本身的設定不允許重大警示，就回報為關閉，因此裝置清單顯示的就是手機實際會怎麼做。
-2. **傳送呼叫的待命規則要求這樣做。** 在 **使用者設定 > 待命規則** 中，每條通知手機的規則都設為預設的「重大警示」，或設為遵循手機聲音設定的「一般」——這樣值班人員可以在重大事件時被叫醒，而輕微事件只是靜默通知。依規則儲存在 `UserNotificationRule.pushNotificationLevel` 中。
+2. **傳送呼叫的待命規則要求這樣做。** 在 **使用者設定 > 如何聯絡我** 中，每條通知手機的規則都設為預設的「重大警示」，或設為遵循手機聲音設定的「一般」——這樣值班人員可以在重大事件時被叫醒，而輕微事件只是靜默通知。依規則儲存在 `UserNotificationRule.pushNotificationLevel` 中。
 3. **伺服器把呼叫標記為重大。** 它為 iOS 傳送 APNs 的重大聲音承載以及 `interruptionLevel: critical`，並為 Android 指定一個重大通知頻道：`oncall_critical`，或所選警報聲自己的頻道（見 [選擇警報聲](#選擇警報聲)）。
 4. **作業系統允許它**，這正是兩個平台的不同之處。
 
@@ -204,7 +208,7 @@ Android 會在頻道首次建立時凍結其設定，因此無法透過應用程
 
 ### 重複呼叫直到確認
 
-推播規則可以再次傳送呼叫，直到有人確認。在 **使用者設定 > 待命規則** 中，新增推播規則時設定 **重複直到確認**，或稍後在規則所在的列中變更：每分鐘，或每 2、3、5、10、15 或 30 分鐘。呼叫會依該間隔重新傳送，最多再傳送 10 次，並在事件、警示或片段被確認後立即停止。依規則儲存在 `UserNotificationRule.repeatEveryMinutes` 中，預設值 0 表示只傳送一次呼叫。
+推播規則可以再次傳送呼叫，直到有人確認。在 **使用者設定 > 如何聯絡我** 中，新增推播規則時設定 **重複直到確認**，或稍後在規則所在的列中變更：每分鐘，或每 2、3、5、10、15 或 30 分鐘。呼叫會依該間隔重新傳送，最多再傳送 10 次，並在事件、警示或片段被確認後立即停止。像再次通知這樣在確認之後仍會繼續的呼叫，會一直重複，直到被呼叫的人中有人回應，或者事件、警示或片段被解決：[多個策略同時呼叫時](/docs/on-call/policies#多個策略同時呼叫時) 列出了這些呼叫。依規則儲存在 `UserNotificationRule.repeatEveryMinutes` 中，預設值 0 表示只傳送一次呼叫。
 
 ## 疑難排解
 
@@ -225,7 +229,7 @@ Android 會在頻道首次建立時凍結其設定，因此無法透過應用程
 ### 重大警示沒有穿透靜音模式
 
 - 檢查**那台**裝置上的開關是否已開啟——這項設定依裝置區分，重新安裝或從頭設定的新手機會建立新的裝置註冊（從舊手機備份還原的手機，會在舊手機不再接收通知時接管舊手機的註冊，並保留應用程式原有的設定）
-- 在 **使用者設定 > 待命規則** 中檢查該嚴重程度的待命規則：設為「一般」的推播規則會遵循手機的聲音設定，無論裝置上的開關如何
+- 在 **使用者設定 > 如何聯絡我** 中檢查該嚴重程度的待命規則：設為「一般」的推播規則會遵循手機的聲音設定，無論裝置上的開關如何
 - **iOS**：確認建置帶有 Apple 的重大警示權限（見上文），並且已在 iOS Settings > Notifications > OneUptime On-Call 下允許 Critical Alerts
 - **Android**：確認應用程式在 Settings > Notifications > Do Not Disturb access 下擁有勿擾存取權限
 - **Android**：如果你選擇了警報聲，它自己的通知頻道也必須獲准略過勿擾模式；未獲准時，應用程式的 Alarm sound 畫面會說明
@@ -252,6 +256,10 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 
 如果以上都沒有幫助，請附上 OneUptime 記錄中的錯誤，透過 [hello@oneuptime.com](mailto:hello@oneuptime.com) 聯絡我們。
 
+### Admin Dashboard 顯示推播失敗
+
+當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。它會顯示從何時開始，以及得到了什麼回覆。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常。傳送一則測試推播來確認。
+
 ## 後續步驟
 
 :::cards
@@ -259,4 +267,5 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 - [行動應用程式疑難排解](/docs/mobile-desktop-apps/faq-troubleshooting): 解決手機上的登入和通知問題。
 - [升級規則](/docs/on-call/escalation-rules): 決定呼叫誰，以及何時呼叫。
 - [私有網路存取](/docs/self-hosted/private-network-access): 你的伺服器在你自己的網路中可以連到什麼。
+- [通知傳遞指標](/docs/self-hosted/notification-delivery-metrics): 統計 Apple 和 Google 接收的推播，以及它們拒絕的推播。
 :::

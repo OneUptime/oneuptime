@@ -8,6 +8,24 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  HiddenClientAddress,
+  readHiddenClientAddress,
+  readHiddenTargetAddress,
+} from "Common/Utils/SecurityEvent/ScrubbedAddress";
+import { ScrubbedUserRole } from "Common/Utils/SecurityEvent/ScrubbedUser";
+import HiddenClientAddressText, {
+  HIDDEN_TARGET_ADDRESS_TEST_ID,
+} from "./HiddenClientAddressText";
+import { HIDDEN_BY_A_SCRUB_RULE } from "./HiddenUserCopy";
+import EventUserText from "./EventUserText";
+import {
+  SecurityEventDetailField,
+  buildEventUserField,
+  buildHiddenUserField,
+} from "./SecurityEventDetailFields";
 
 export interface ComponentProps {
   securityEvent: SecurityEvent;
@@ -29,6 +47,7 @@ interface DetailRow {
 const SecurityEventDetail: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const event: SecurityEvent = props.securityEvent;
 
   const formatArray: (values: Array<string> | undefined) => string = (
@@ -65,6 +84,44 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
     },
   );
 
+  const hiddenAddress: HiddenClientAddress | null =
+    readHiddenClientAddress(event);
+  const hiddenTargetAddress: HiddenClientAddress | null =
+    readHiddenTargetAddress(event);
+
+  /*
+   * An event's user of a role: that a scrub rule hid them (#10435), or the
+   * user with what the logs or traces hold in their place (#10909, #10908).
+   */
+  const readUserValue: (
+    role: ScrubbedUserRole,
+  ) => ReactElement | string | undefined = (
+    role: ScrubbedUserRole,
+  ): ReactElement | string | undefined => {
+    if (buildHiddenUserField(event, role)) {
+      return translator.translateText(HIDDEN_BY_A_SCRUB_RULE);
+    }
+
+    const field: SecurityEventDetailField | null = buildEventUserField(
+      event,
+      role,
+    );
+
+    if (!field) {
+      return undefined;
+    }
+
+    return field.hashedUser || field.isErasedUser ? (
+      <EventUserText
+        user={field.value}
+        hashedUser={field.hashedUser}
+        isErasedUser={field.isErasedUser}
+      />
+    ) : (
+      field.value
+    );
+  };
+
   /*
    * Observables are the pivot points of the whole product — every one of
    * them is a valid Correlate query, so render them as chips that start
@@ -79,7 +136,10 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
               key={index}
               type="button"
               data-testid={`security-event-observable-chip-${index}`}
-              title={`Correlate "${observable}"`}
+              title={translator.translateTemplate(
+                'Correlate "{{observable}}"',
+                { observable },
+              )}
               className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:bg-indigo-100"
               onClick={() => {
                 correlateObservable(observable);
@@ -114,9 +174,24 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
     { label: "Rule Name", value: event.ruleName },
     { label: "MITRE Tactics", value: formatArray(event.mitreTactics) },
     { label: "MITRE Techniques", value: formatArray(event.mitreTechniques) },
-    { label: "Principal User", value: event.principalUser },
+    {
+      label: "Principal User",
+      /*
+       * A user a scrub rule hid says so, and one the logs know only by a
+       * token says that too, as the events list's drawer does.
+       */
+      value: readUserValue(ScrubbedUserRole.Principal),
+    },
     { label: "Principal Host", value: event.principalHost },
-    { label: "Principal IP", value: event.principalIp },
+    {
+      label: "Principal IP",
+      // An address a scrub rule hid says so, as the events list's drawer does.
+      value: hiddenAddress ? (
+        <HiddenClientAddressText hidden={hiddenAddress} />
+      ) : (
+        event.principalIp
+      ),
+    },
     { label: "Principal Process", value: event.principalProcess },
     { label: "Process", value: event.processName },
     { label: "Process Path", value: event.processPath },
@@ -124,9 +199,23 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
     { label: "Parent Process", value: event.parentProcessName },
     { label: "Parent Process Path", value: event.parentProcessPath },
     { label: "Parent Command Line", value: event.parentProcessCommandLine },
-    { label: "Target User", value: event.targetUser },
+    {
+      label: "Target User",
+      value: readUserValue(ScrubbedUserRole.Target),
+    },
     { label: "Target Host", value: event.targetHost },
-    { label: "Target IP", value: event.targetIp },
+    {
+      label: "Target IP",
+      // A destination a scrub rule hid says so, as the events list's drawer does (#10419).
+      value: hiddenTargetAddress ? (
+        <HiddenClientAddressText
+          hidden={hiddenTargetAddress}
+          dataTestId={HIDDEN_TARGET_ADDRESS_TEST_ID}
+        />
+      ) : (
+        event.targetIp
+      ),
+    },
     {
       label: "Target Port",
       value: event.targetPort ? event.targetPort.toString() : undefined,
@@ -142,14 +231,19 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
   return (
     <SideOver
       title="Security Event"
-      description={event.message || "Details of the selected security event."}
+      description={
+        event.message ||
+        translator.translateText("Details of the selected security event.") ||
+        ""
+      }
+      isDescriptionTranslated={true}
       onClose={props.onClose}
       size={SideOverSize.Large}
     >
       <div className="space-y-6">
         <div>
           <h3 className="text-sm font-semibold text-gray-900 mb-2">
-            Event Fields
+            {translator.translateText("Event Fields")}
           </h3>
           <dl className="divide-y divide-gray-100 border border-gray-200 rounded-md">
             {rows
@@ -162,7 +256,9 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
                     key={index}
                     className="grid grid-cols-3 gap-3 px-3 py-2 text-sm"
                   >
-                    <dt className="font-medium text-gray-500">{row.label}</dt>
+                    <dt className="font-medium text-gray-500">
+                      {translator.translateText(row.label)}
+                    </dt>
                     <dd className="col-span-2 text-gray-900 break-words">
                       {row.value}
                     </dd>
@@ -174,11 +270,13 @@ const SecurityEventDetail: FunctionComponent<ComponentProps> = (
 
         <div>
           <h3 className="text-sm font-semibold text-gray-900 mb-2">
-            Attributes
+            {translator.translateText("Attributes")}
           </h3>
           {attributeKeys.length === 0 ? (
             <p className="text-sm text-gray-500">
-              No attributes recorded for this event.
+              {translator.translateText(
+                "No attributes recorded for this event.",
+              )}
             </p>
           ) : (
             <dl className="divide-y divide-gray-100 border border-gray-200 rounded-md">

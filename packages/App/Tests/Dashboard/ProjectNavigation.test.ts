@@ -1,11 +1,15 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import ProductKey from "Common/Types/Product/ProductKey";
 import {
   ProjectSelectionNavigationDecision,
+  getProductKeyForSubPath,
   getProjectSelectionNavigationDecision,
+  getProjectToSyncFromUrl,
   isProjectIndependentRoute,
   projectIndependentRoutes,
+  resolveProjectSwitchRoutePath,
 } from "../../FeatureSet/Dashboard/src/Utils/ProjectNavigation";
 
 /*
@@ -94,6 +98,146 @@ describe("getProjectSelectionNavigationDecision", () => {
       expect(decision.shouldNavigate).toBe(false);
       expect(decision.forceNavigate).toBe(false);
     });
+
+    test.each([
+      ["monitors", "monitors"],
+      ["incidents", "incidents"],
+      ["incidents/active-incidents", "incidents/active-incidents"],
+      ["alerts", "alerts"],
+      ["logs", "logs"],
+      ["metrics", "metrics"],
+      ["traces", "traces"],
+      ["kubernetes", "kubernetes"],
+      ["host", "host"],
+      ["status-pages", "status-pages"],
+      ["settings/labels", "settings/labels"],
+      ["settings/api-keys", "settings/api-keys"],
+      ["on-call-duty/schedules", "on-call-duty/schedules"],
+      ["security-events/cases", "security-events/cases"],
+    ])(
+      "preserves product-level route /%s when switching projects",
+      (oldSubPath: string, expectedSubPath: string) => {
+        const decision: ProjectSelectionNavigationDecision =
+          getProjectSelectionNavigationDecision({
+            currentRoute: `/dashboard/${PROJECT_A}/${oldSubPath}`,
+            selectedProjectId: PROJECT_B,
+            previousProjectId: PROJECT_A,
+          });
+
+        expect(decision.shouldNavigate).toBe(true);
+        expect(decision.forceNavigate).toBe(true);
+        expect(decision.routePath).toBe(
+          `/dashboard/${PROJECT_B}/${expectedSubPath}`,
+        );
+      },
+    );
+
+    test("strips query strings and fragments when preserving a product route so project A filter IDs do not leak", () => {
+      const decision: ProjectSelectionNavigationDecision =
+        getProjectSelectionNavigationDecision({
+          currentRoute: `/dashboard/${PROJECT_A}/monitors?monitorStatusId=0193c0de-1111-4aaa-8bbb-000000000001#top`,
+          selectedProjectId: PROJECT_B,
+          previousProjectId: PROJECT_A,
+        });
+
+      expect(decision.shouldNavigate).toBe(true);
+      expect(decision.forceNavigate).toBe(true);
+      expect(decision.routePath).toBe(`/dashboard/${PROJECT_B}/monitors`);
+    });
+
+    test.each([
+      ["monitors/0193c0de-1111-4aaa-8bbb-000000000001/settings", "monitors"],
+      ["incidents/0193c0de-1111-4aaa-8bbb-000000000001", "incidents"],
+      ["kubernetes/6579a7b6c5d4e3f2a1b0c9d9/pods", "kubernetes"],
+      ["host/6579a7b6c5d4e3f2a1b0c9d9/metrics", "host"],
+      [
+        "settings/api-keys/0193c0de-1111-4aaa-8bbb-000000000001",
+        "settings/api-keys",
+      ],
+      [
+        "security-events/cases/0193c0de-1111-4aaa-8bbb-000000000001",
+        "security-events/cases",
+      ],
+      [
+        "rum/0193c0de-1111-4aaa-8bbb-000000000001/product-analytics-users/u-9f86d081884c7d65",
+        "rum",
+      ],
+      ["traces/view/4bf92f3577b34da6a3ce929d0e0e4736", "traces"],
+      ["profiles/view/4bf92f3577b34da6a3ce929d0e0e4736", "profiles"],
+      [
+        "inventory/item/0193c0de-1111-4aaa-8bbb-000000000001/metrics",
+        "inventory",
+      ],
+      [
+        "network-sites/view/0193c0de-1111-4aaa-8bbb-000000000001/devices",
+        "network-sites",
+      ],
+      ["code/tasks/0193c0de-1111-4aaa-8bbb-000000000001/log", "code"],
+      [
+        "incidents/settings/label-rules/episodes/0193c0de-1111-4aaa-8bbb-000000000001",
+        "incidents/settings/label-rules",
+      ],
+    ])(
+      "falls back from record-specific route /%s to its list route /%s",
+      (recordSubPath: string, expectedParentPath: string) => {
+        const decision: ProjectSelectionNavigationDecision =
+          getProjectSelectionNavigationDecision({
+            currentRoute: `/dashboard/${PROJECT_A}/${recordSubPath}`,
+            selectedProjectId: PROJECT_B,
+            previousProjectId: PROJECT_A,
+          });
+
+        expect(decision.shouldNavigate).toBe(true);
+        expect(decision.forceNavigate).toBe(true);
+        expect(decision.routePath).toBe(
+          `/dashboard/${PROJECT_B}/${expectedParentPath}`,
+        );
+      },
+    );
+
+    test("falls back to Home when the current product is hidden or disabled in the target project", () => {
+      const decision: ProjectSelectionNavigationDecision =
+        getProjectSelectionNavigationDecision({
+          currentRoute: `/dashboard/${PROJECT_A}/kubernetes`,
+          selectedProjectId: PROJECT_B,
+          previousProjectId: PROJECT_A,
+          disabledProducts: [ProductKey.Kubernetes],
+        });
+
+      expect(decision.shouldNavigate).toBe(true);
+      expect(decision.forceNavigate).toBe(true);
+      expect(decision.routePath).toBe(`/dashboard/${PROJECT_B}`);
+    });
+
+    test("falls back to Home on Ask AI redirect routes (/ai/chat and /ai/chat/:id)", () => {
+      expect(
+        resolveProjectSwitchRoutePath({
+          currentRoute: `/dashboard/${PROJECT_A}/ai/chat`,
+          previousProjectId: PROJECT_A,
+          selectedProjectId: PROJECT_B,
+        }),
+      ).toBe(`/dashboard/${PROJECT_B}`);
+
+      expect(
+        resolveProjectSwitchRoutePath({
+          currentRoute: `/dashboard/${PROJECT_A}/ai/chat/0193c0de-1111-4aaa-8bbb-000000000001`,
+          previousProjectId: PROJECT_A,
+          selectedProjectId: PROJECT_B,
+        }),
+      ).toBe(`/dashboard/${PROJECT_B}`);
+    });
+
+    test("maps multi-segment and single-segment prefixes to their ProductKey", () => {
+      expect(getProductKeyForSubPath(["ai", "insights"])).toBe(
+        ProductKey.AIInsights,
+      );
+      expect(getProductKeyForSubPath(["ai", "chat"])).toBe(ProductKey.AIChat);
+      expect(getProductKeyForSubPath(["monitor-groups"])).toBe(
+        ProductKey.Monitors,
+      );
+      expect(getProductKeyForSubPath(["host"])).toBe(ProductKey.Hosts);
+      expect(getProductKeyForSubPath(["home"])).toBeNull();
+    });
   });
 
   describe("re-selecting the project that is already selected", () => {
@@ -161,6 +305,24 @@ describe("getProjectSelectionNavigationDecision", () => {
           currentRoute: "/dashboard/user-profile/two-factor-auth",
           selectedProjectId: PROJECT_A,
           previousProjectId: PROJECT_A,
+        });
+
+      expect(decision.shouldNavigate).toBe(false);
+    });
+
+    /*
+     * A status page's preview links its owner to the page's Resources by its
+     * id alone (#9180): the page there finds the status page's project and
+     * carries them on itself, so a boot-time selection must not take them to
+     * the open project's home first.
+     */
+    test("a boot-time selection leaves the user on a status page's Resources opened by its id", () => {
+      const decision: ProjectSelectionNavigationDecision =
+        getProjectSelectionNavigationDecision({
+          currentRoute:
+            "/dashboard/status-pages/0b6b1c9e-5d0a-4c55-9f43-6c1b2a7e8d31/resources",
+          selectedProjectId: PROJECT_A,
+          previousProjectId: null,
         });
 
       expect(decision.shouldNavigate).toBe(false);
@@ -367,5 +529,66 @@ describe("the project-independent route list tracks RouteMap", () => {
     for (const routePath of handoffPaths) {
       expect(isProjectIndependentRoute(routePath)).toBe(false);
     }
+  });
+});
+
+describe("getProjectToSyncFromUrl", () => {
+  const projectA: { _id: string; name: string } = {
+    _id: PROJECT_A,
+    name: "Project A",
+  };
+  const projectB: { _id: string; name: string } = {
+    _id: PROJECT_B,
+    name: "Project B",
+  };
+
+  test("returns the matching project when the URL navigates to a different project", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_B,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBe(projectB);
+  });
+
+  test("returns the matching project on initial load before selectedProject is set", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_B,
+        selectedProjectId: null,
+        projects: [projectA, projectB],
+      }),
+    ).toBe(projectB);
+  });
+
+  test("returns null when the URL already matches the selected project", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: PROJECT_A,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
+  });
+
+  test("returns null on project-independent routes with no URL project id", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: null,
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
+  });
+
+  test("returns null when the URL project id is not in the user's loaded projects", () => {
+    expect(
+      getProjectToSyncFromUrl({
+        urlProjectId: "999999999999999999999999",
+        selectedProjectId: PROJECT_A,
+        projects: [projectA, projectB],
+      }),
+    ).toBeNull();
   });
 });

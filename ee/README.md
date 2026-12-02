@@ -35,9 +35,9 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 | Path | What it is |
 | --- | --- |
 | `Server/Index.ts` | The enterprise server module (the default export), assembled from one module per area, in order: License, Identity, TeamCompliance, AuditLog, LicenseServer, AdminHealth, Workers, WhiteLabel, Marketplace, AuditLogExport, Billing, CloudMarketplace. It implements `EnterpriseServerModule` from `packages/Common/Server/Enterprise/EnterpriseServerModule.ts`. |
-| `Server/Identity/` | SCIM provisioning for projects and status pages. Route paths are byte-identical to the Community Edition paths they replaced, because customer identity providers have them configured. Every route starts with a license gate (`Middleware/LicensedFeatureGate.ts`, SCIM only), so it refuses while SCIM is not active. Single sign-on (SAML, OIDC, global SSO and "Require SSO for login") is not here: it is core, Apache-2.0, in `packages/App/FeatureSet/Identity`, and served in every edition. |
+| `Server/Identity/` | SCIM provisioning for projects and status pages. Route paths are byte-identical to the Community Edition paths they replaced, because customer identity providers have them configured. Every route starts with a license gate (`Middleware/LicensedFeatureGate.ts`, SCIM only), so it refuses while SCIM is not active. Single sign-on (SAML, OIDC, global SSO and "Require SSO to sign in") is not here: it is core, Apache-2.0, in `packages/App/FeatureSet/Identity`, and served in every edition. |
 | `Server/TeamCompliance/` | Team compliance settings and the compliance status route. |
-| `Server/AuditLog/` | The audit-log recorder behind `EnterpriseEdition.getAuditLogRecorder()`. |
+| `Server/AuditLog/` | The audit-log recorder behind `EnterpriseEdition.getAuditLogRecorder()`: the changes core reports, and people's sessions (sign-ins, sign-outs, timeouts and revocations, filed in every project of the person's; `AuditLogSessionEntries.ts` says what each entry holds). Its one job, `Jobs/EndSessionsThatRanOut.ts` (every five minutes), ends the sessions that ran out so their timeouts are recorded within minutes. |
 | `Server/AuditLogExport/` | Audit log export: the exporter (`AuditLogExporter.ts`), run every minute by `Jobs/ExportAuditLogs.ts`, which sends every enabled export (a project's, or the whole instance's) the entries recorded since its cursor; the six destinations in `Destinations/` (Amazon S3 and S3-compatible storage, Google Cloud Storage, Azure Blob Storage, a webhook, syslog); the NDJSON files the file destinations write (`AuditLogExportFiles.ts`); and the routes that test a destination before it is saved (`API/`). The `AuditLogExport` model, its migration, `AuditLogExportService` and the destination catalog (`packages/Common/Types/AuditLog/Export/`) stay in core. |
 | `Server/License/` | The license client: signed-license format (`LicenseToken.ts`), trusted signing keys (`TrustedLicenseKeys.ts`), the license snapshot, activation, refresh, seats and the daily license sync, including the seat arithmetic (`EnterpriseLicenseSeats.ts`) and the license-response mapper (`EnterpriseLicenseSync.ts`). The license of an installation bought on a cloud marketplace is `MarketplaceLicense.ts`. Only the `SeatUsage` type stays in core. |
 | `Server/LicenseServer/` | The license server that oneuptime.com runs. Mounted only when billing is enabled. |
@@ -47,7 +47,7 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 | `Server/Workers/` | Enterprise cron jobs (PostgreSQL and Valkey/Redis health evaluation) and the probes they read: `InstanceHealth/PostgresHealth.ts` and the counter deltas in `InstanceHealth/RedisHealth.ts`. The Redis INFO read stays in core, because the admin health API uses it too. |
 | `Server/CustomNotificationChannels/` | Custom notification channels: the sender core hands every request for a channel to (`CustomChannelSender.ts`, served at `/api/notification/custom-channel/send` by `API/CustomChannelSendAPI.ts`), and the job that adds a channel paging everyone to everybody's on-call rules (`Jobs/AddCustomChannelToEveryonesRules.ts`). The `CustomNotificationChannel` model, its migrations, `CustomNotificationChannelService`, the payload (`packages/Common/Types/CustomNotificationChannel/`), the signed request and its retries (`packages/App/FeatureSet/Notification/Utils/SignedWebhookPost.ts`, shared with the Community Edition's SMS and call gateway), the action links and every place a channel is read stay in core, which asks `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts` before anything reaches a channel. |
 | `Server/Billing/` | OneUptime Cloud's card billing: the Stripe client core's `BillingService` hands every payment-provider call to, and the subscription and metered plan jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
-| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace and Vercel Marketplace: routes, purchases, the hourly usage report and the jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
+| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): routes, purchases, the hourly usage report and the jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
 | `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards (retention by telemetry type on Settings > Telemetry, and the retention cards of every service and resource Settings page) and the form and summary they share. `Dashboard/Identity/` holds the SCIM screens, their license banner and the one read-only incident action (**Reset Bearer Token**); its license-mode hooks are also used by `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/`. `Dashboard/AuditLogExport/` holds Settings > Audit Logs > Export (a project's exports), and its table, form and test are shared with `AdminDashboard/AuditLogExport/`, Settings > Audit Log Export (the instance's exports). `Dashboard/CustomRoles/` holds the custom role screens (Teams > Settings > Roles, a role's page, and the custom roles of a team and of an API key), `Dashboard/IpAllowlists/` the IP allowlist card that status pages, public dashboards and forms share, `Dashboard/StatusPageAccessControls/` a status page's reader session limit and subscriber restrictions, and `Dashboard/StatusPageBranding/` its Powered by OneUptime switch; `Dashboard/EnterpriseSettings/` holds the license notice those four show. Core keeps a shell for each (the Roles pages, `IpAllowlistSettings`, `StatusPageSessionLengthSettings`, `SubscriberRestrictionsSettings`, `StatusPagePoweredBySettings`, `TeamCustomRolesSettings`, `ApiKeyCustomRolesSettings`), which draws the upsell and, while a record still holds the setting, a card with the one move every edition allows: removing it. One area is shared across the frontends by relative import: the license details (`AdminDashboard/License/LicenseDetails.tsx`, also used by the Dashboard). `AdminDashboard/WhiteLabel/` holds Settings > White Label, and `AdminDashboard/CustomChannels/` Settings > Notifications > Custom Channels (its menu entry is drawn through `SettingsNotificationSideMenuItems`, at the end of the folded Notifications section, rather than `SettingsSideMenuItems`, which draws Basic's). |
 | `Scripts/` | Operator scripts, such as `GenerateLicenseSigningKey.ts`. |
 | `Tests/Server`, `Tests/UI` | The two jest projects in `jest.config.js`. |
@@ -176,7 +176,7 @@ load creates an import cycle that crashes the Enterprise bundle.
 
 Single sign-on asks none of these questions. SAML and OIDC sign-in (projects,
 status pages, the whole instance and the mobile flows), the provider listings
-and "Require SSO for login" (project, instance-wide and status page) are core,
+and "Require SSO to sign in" (project, instance-wide and status page) are core,
 so they behave the same in every edition and every license state.
 
 With billing on (OneUptime Cloud) both license questions answer yes whenever
@@ -218,7 +218,7 @@ what `isFeatureAvailableSync` treats as unavailable. Then:
   rules.
 
 Single sign-on is not affected: its routes have no license gate, and "Require
-SSO for login" stays enforced whatever the license state.
+SSO to sign in" stays enforced whatever the license state.
 
 Nothing is deleted or changed. When a license is activated, everything resumes
 without a restart. `isFeatureActive` logs a warning once when features stop
@@ -281,6 +281,12 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
 - Run one project or one file with
   `node node_modules/.bin/jest --selectProjects server Tests/Server/ModuleShape.test.ts`
   (or `--selectProjects ui`). Never use the repository root's jest 30.
+- Every test, in both projects, gets Common's test timeout (60 seconds), set at
+  the top level of `jest.config.js`. With `projects`, jest reads `testTimeout`
+  and its other global options only at the top level, and drops one set inside
+  a project without a word (`Tests/Server/JestConfig.test.ts` fails on it).
+  Give one slow test more time with `test(name, fn, timeoutInMs)`, or a whole
+  run with `--testTimeout`.
 - Core CI jobs run with `ee/` deleted, so core tests must never depend on it.
   Tests for code in `ee/` live in `ee/Tests`.
 - For the same reason a core guard that scans the repository's files never
@@ -289,7 +295,10 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
   `Tests/Server/TestTagStripGuard.test.ts` (`TagStripScan.ts`) and
   `Tests/Server/FrontendRequestsUseRefreshAwareApi.test.ts`
   (`RefreshAwareApiScan.ts`) do, or run the core guard with `ee/` present from
-  a step of `.github/workflows/test.ee.yaml`.
+  a step of `.github/workflows/test.ee.yaml`. Give that step the `if` of the
+  guard steps beside it, so that a red guard never keeps ee's own tests from
+  running (`Tests/Ops/EnterpriseEditionBuild.test.js` fails on a step that
+  would).
 - Tests that touch edition-dependent code must pin both the billing flag and the
   edition state. CI's `config.env` sets `BILLING_ENABLED=true`, and without the
   pin every test exercises the OneUptime Cloud path. The helpers are in
@@ -318,7 +327,7 @@ license and never build an image. Three CI jobs boot a whole stack from
 `docker-compose.yml` with published images instead, and only one of them is the
 self-hosted Enterprise Edition:
 
-| job (`test-release.yaml` on master, `release.yml` on a release) | App tag | billing | what it is |
+| job (`test-release.yaml` on main, `release.yml` on a release) | App tag | billing | what it is |
 | --- | --- | --- | --- |
 | `test-e2e-{test,release}-saas` | `enterprise-<version>` | on | OneUptime Cloud. `EnterpriseEdition` answers "cloud" to every check, so the license decides nothing. |
 | `test-e2e-{test,release}-self-hosted` | `<version>` | off | Community Edition. No `ee/` in the image at all, so every enterprise route (SCIM included) 404s, while the single sign-on routes, which are core, answer as on every other stack. |
@@ -462,7 +471,7 @@ switches all of it off: no route, no job, no Stripe client.
 | Path | What it is |
 | --- | --- |
 | `Server/Billing/` | The Stripe client (`StripeBillingProvider.ts`): customers, subscriptions, plan changes, trials, payment methods, invoices and the invoice webhook. The jobs that keep projects in step with it (`Jobs/`): `PaymentProvider:CheckSubscriptionStatus`, `PaymentProvider:PopulatePlanNameInProject`, `PaymentProvider:UpdateTeamMembersIfNull` (seat counts), `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue` and `MeteredPlan:ReportTelemetryMeteredPlan` (metered usage). `stripe` is ee's runtime dependency (`package.json`). |
-| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace and Vercel Marketplace: each marketplace's client, adapter and inbound handling (`AWS/`, `Azure/`, `GoogleCloud/`, `Vercel/`), the routes (`API/`: landing pages, webhooks, the purchase page's routes, the provider API Vercel calls and sign-in from Vercel), what records, claims, links and unlinks a purchase (`MarketplacePurchases.ts`), the hourly usage report, and the `Marketplace:ReportUsage`, `Marketplace:SyncPurchases` and `Marketplace:VercelBilling` jobs (`Jobs/`). The guides are [RELEASING.md](../packages/Common/Server/Utils/Marketplace/RELEASING.md) and [VERCEL_RELEASING.md](../packages/Common/Server/Utils/Marketplace/VERCEL_RELEASING.md). |
+| `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): each marketplace's client, adapter and inbound handling (`AWS/`, `Azure/`, `GoogleCloud/`, `Vercel/`), the routes (`API/`: landing pages, webhooks, the purchase page's routes, the provider API Vercel calls and sign-in from Vercel), what records, claims, links and unlinks a purchase (`MarketplacePurchases.ts`), the hourly usage report, and the `Marketplace:ReportUsage`, `Marketplace:SyncPurchases` and `Marketplace:VercelBilling` jobs (`Jobs/`). The guides are [RELEASING.md](../packages/Common/Server/Utils/Marketplace/RELEASING.md) and [VERCEL_RELEASING.md](../packages/Common/Server/Utils/Marketplace/VERCEL_RELEASING.md). |
 
 Core never imports them. It asks `EnterpriseEdition`, whose getters answer
 null on the Community Edition, for a module without the member, when the

@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#ask-only-what-you-cannot-work-out
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -144,6 +145,19 @@ const DISCOVERED_RESOURCES: Array<DiscoveredResource> = [
     service: "CloudResourceService.ts",
     // The key (resourceIdentifier) a form used to join these into.
     open: ["cloudPlatform", "cloudAccountId", "cloudRegion"],
+    isAddedByCommand: true,
+  },
+  {
+    /*
+     * An XCP-ng pool registers itself when the XCP-ng Agent, run from the
+     * Add guide's commands, sends its first batch from Xen Orchestra
+     * (#10995): found by its UUID, named as Xen Orchestra names it.
+     */
+    model: "XcpNgPool",
+    listPage: `${DASHBOARD}/Pages/XcpNg/Pools.tsx`,
+    label: "ModelTable: XCP-ng Pools",
+    service: "XcpNgPoolService.ts",
+    open: ["poolIdentifier"],
     isAddedByCommand: true,
   },
 ];

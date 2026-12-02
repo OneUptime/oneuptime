@@ -59,7 +59,7 @@ Le versioni del provider seguono quelle di OneUptime: il provider {{TERRAFORM_PR
 
 ## Lasciala scrivere alla dashboard
 
-Non devi scrivere a mano una risorsa che hai già. Ogni risorsa della dashboard OneUptime (un monitor, una pagina di stato, un workflow, una politica di reperibilità e le altre) ha una sezione **Sviluppatori** nel menu laterale, chiusa finché non la apri. La sua pagina **Terraform** scrive la configurazione al posto tuo, compilata con il tuo progetto.
+Non devi scrivere a mano una risorsa che hai già. Ogni risorsa della dashboard OneUptime (un monitor, una pagina di stato, un flusso di lavoro, una politica di reperibilità e le altre) ha una sezione **Sviluppatori** nel menu laterale, chiusa finché non la apri. La sua pagina **Terraform** scrive la configurazione al posto tuo, compilata con il tuo progetto.
 
 :::steps
 ### Aprire la risorsa
@@ -85,7 +85,7 @@ Le pagine di elenco (per esempio **Incidenti** o **Monitor**) hanno la stessa se
 
 I segreti non vengono mai mostrati su queste pagine. Quando la configurazione ne ha bisogno (per esempio l'intestazione `Authorization` di un monitor), lo legge da una variabile Terraform marcata `sensitive`. I segreti che non le servono restano fuori, e Terraform li lascia come sono in OneUptime.
 
-La stessa sezione ha una pagina **API**, con comandi `curl` per la risorsa, una pagina **CLI**, con le stesse richieste come comandi `oneuptime`, e una pagina **Assistenti IA**, che collega Claude, GitHub Copilot o Cursor al [server MCP](/docs/ai/mcp-server).
+La stessa sezione ha una pagina **Crossplane**, con la risorsa come manifest del [provider Crossplane](/docs/crossplane/index), una pagina **API**, con comandi `curl` per la risorsa, una pagina **CLI**, con le stesse richieste come comandi `oneuptime`, e una pagina **Assistenti IA**, che collega Claude, GitHub Copilot o Cursor al [server MCP](/docs/ai/mcp-server).
 
 ## Cosa puoi gestire
 

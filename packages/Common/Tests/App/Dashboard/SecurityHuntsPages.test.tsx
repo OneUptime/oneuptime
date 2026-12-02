@@ -254,6 +254,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/Hunts/HuntHeader";
 import SecurityCaseApi from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi";
 import SecurityCaseEvidenceCell from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Evidence/SecurityCaseEvidenceCell";
+import { SECURITY_CASE_EVIDENCE_TEST_IDS } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Evidence/SecurityCaseEvidenceCopy";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import SecurityCaseEvidence from "../../../Models/DatabaseModels/SecurityCaseEvidence";
@@ -262,6 +263,7 @@ import SecurityHuntRun from "../../../Models/DatabaseModels/SecurityHuntRun";
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import Route from "../../../Types/API/Route";
+import RecordActorType from "../../../Types/Database/RecordActor";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Email from "../../../Types/Email";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -272,8 +274,12 @@ import SecurityCaseEvidenceKind from "../../../Types/SecurityCase/SecurityCaseEv
 import { buildSecurityCaseEventSnapshot } from "../../../Types/SecurityCase/SecurityCaseEventEvidence";
 import {
   SECURITY_HUNT_RUN_ERRORS,
+  SecurityHuntRunWindow,
   SecurityHuntSchedule,
+  getSecurityHuntRunArrival,
+  getSecurityHuntRunEventTimeRange,
 } from "../../../Types/SecurityEvent/SecurityHunt";
+import { getSecurityEventsArrivalParams } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventsArrivalFilter";
 import TimeRange from "../../../Types/Time/TimeRange";
 import { BulkActionOnClickProps } from "../../../UI/Components/BulkUpdate/BulkUpdateForm";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
@@ -287,6 +293,7 @@ import PermissionGate, { ModelAction } from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import UserUtil from "../../../UI/Utils/User";
 import { visibleText } from "../../Helpers/HtmlText";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const HUNT_ID: string = "3b000000-0000-4000-8000-000000000001";
@@ -674,7 +681,8 @@ describe("Security Events > Hunts", () => {
 
     expect(flat(drawCell("Schedule", notScheduled))).toBe("Not Scheduled");
     cleanup();
-    expect(flat(drawCell("Last Found", notScheduled))).toBe("-");
+    // The quiet dash, read out as "Not set" (d8279c590b1).
+    expect(flat(drawCell("Last Found", notScheduled))).toBe(QUIET_DASH_TEXT);
   });
 
   test("below lg, how often it runs and what it last found fold under the name", async () => {
@@ -760,22 +768,38 @@ describe("a hunt's page", () => {
     expect(screen.getByTestId(HUNTS_TEST_IDS.edit)).toBeInTheDocument();
   });
 
-  test("Show them opens the explorer on the window the last find read", async () => {
+  test("Show them opens the explorer on exactly the events the last find counted", async () => {
     await renderHunt();
 
     const mounts: number = viewerMounts;
+    const lastFind: SecurityHuntRunWindow = {
+      startTime: stored!.lastFoundSinceAt!,
+      endTime: stored!.lastFoundAt!,
+    };
+    const shown: SecurityHuntRunWindow =
+      getSecurityHuntRunEventTimeRange(lastFind);
 
     fireEvent.click(screen.getByTestId(HUNTS_TEST_IDS.showThem));
 
     expect(queryStrings).toHaveLength(1);
+    /*
+     * What arrived in its window (#10488), over the day before it, in which
+     * those events can have happened.
+     */
     expect(queryStrings[0]).toMatchObject({
       search: null,
       filters: null,
       page: null,
       range: TimeRange.CUSTOM,
-      start: stored!.lastFoundSinceAt!.toISOString(),
-      end: stored!.lastFoundAt!.toISOString(),
+      start: shown.startTime.toISOString(),
+      end: shown.endTime.toISOString(),
+      ...getSecurityEventsArrivalParams(getSecurityHuntRunArrival(lastFind)),
     });
+    expect(queryStrings[0]!["arrivedAfter"]).toBe(
+      new Date(
+        Math.floor(stored!.lastFoundSinceAt!.getTime() / 1000) * 1000,
+      ).toISOString(),
+    );
     // The explorer starts afresh on it.
     await waitFor(() => {
       expect(viewerMounts).toBe(mounts + 1);
@@ -832,10 +856,19 @@ describe("a hunt's page", () => {
     });
 
     expect(screen.queryByTestId(HUNTS_TEST_IDS.runHistory)).toBeNull();
+    const pastWindow: SecurityHuntRunWindow = {
+      startTime: pastRun.windowStartAt,
+      endTime: pastRun.windowEndAt,
+    };
+    const pastShown: SecurityHuntRunWindow =
+      getSecurityHuntRunEventTimeRange(pastWindow);
+
+    // That run's arrivals, over the day before them, as its notification opens it.
     expect(queryStrings[queryStrings.length - 1]).toMatchObject({
       range: TimeRange.CUSTOM,
-      start: pastRun.windowStartAt.toISOString(),
-      end: pastRun.windowEndAt.toISOString(),
+      start: pastShown.startTime.toISOString(),
+      end: pastShown.endTime.toISOString(),
+      ...getSecurityEventsArrivalParams(getSecurityHuntRunArrival(pastWindow)),
     });
     await waitFor(() => {
       expect(viewerMounts).toBe(mounts + 1);
@@ -1414,6 +1447,65 @@ describe("a hunt's page", () => {
       await screen.findByText("The server is unavailable."),
     ).toBeInTheDocument();
   });
+
+  /*
+   * Who saved the hunt and who last changed it (#10461): its line, under
+   * what its header says, and above the notice of a changed search, which
+   * stays right over the search bar it was made in.
+   */
+  test("its header says who saved the hunt and who last changed it", async () => {
+    jest.spyOn(PermissionGate, "canReadColumn").mockReturnValue(true);
+    stored = hunt({
+      createdAt: new Date(Date.now() - 48 * HOUR),
+      createdByActorType: RecordActorType.User,
+      createdByUser: person(MAYA, "Maya Chen"),
+      lastModifiedAt: new Date(Date.now() - 2 * HOUR),
+      lastModifiedByActorType: RecordActorType.User,
+      lastModifiedByUser: person(MAYA, "Maya Chen"),
+    });
+
+    await renderHunt();
+
+    const header: HTMLElement = screen.getByTestId(HUNTS_TEST_IDS.header);
+
+    expect(
+      await within(header).findByTestId("detail-created-by"),
+    ).toHaveTextContent("Created by Maya Chen");
+    expect(
+      within(header).getByTestId("detail-last-modified-by"),
+    ).toHaveTextContent("Last modified by Maya Chen");
+    expect(within(header).getAllByTestId("detail-record-line")).toHaveLength(1);
+    // Read by the hunt's own ID, for those columns alone.
+    expect(ModelAPI.getItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelType: SecurityHunt,
+        id: new ObjectID(HUNT_ID),
+        select: expect.objectContaining({
+          createdAt: true,
+          createdByActorType: true,
+          lastModifiedAt: true,
+          lastModifiedByActorType: true,
+        }),
+      }),
+    );
+  });
+
+  test("the hunt's line stays above the notice of a changed search", async () => {
+    await renderHunt();
+
+    fireEvent.click(screen.getByTestId("viewer-change-search"));
+
+    const notice: HTMLElement = await screen.findByTestId(
+      HUNTS_TEST_IDS.changed,
+    );
+    const line: HTMLElement = within(
+      screen.getByTestId(HUNTS_TEST_IDS.header),
+    ).getByTestId("detail-record-line");
+
+    expect(
+      line.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });
 
 describe("the Events toolbar's Hunts list", () => {
@@ -1966,5 +2058,60 @@ describe("a kept event on a case's Evidence page", () => {
     expect(
       flat(within(container).getByTestId(HUNTS_TEST_IDS.eventEvidenceHunt)),
     ).toBe("Found by the hunt Old hunt");
+  });
+
+  /*
+   * #9622: an event kept from "Why This Case Was Opened" names the
+   * detection on the case it was matched by, as it was named when kept.
+   */
+  test("an event kept from what a detection matched names the detection", () => {
+    const item: SecurityCaseEvidence = new SecurityCaseEvidence();
+    item.kind = SecurityCaseEvidenceKind.Event;
+    item.name = "Path traversal attempt";
+    item.eventSnapshot = buildSecurityCaseEventSnapshot({
+      event: { eventUid: "log:abc:0", time: "2026-11-17T19:22:10.000Z" },
+      detection: {
+        id: "66666666-6666-4666-8666-666666666666",
+        name: "Path traversal attempts",
+      },
+    }) as unknown as JSONObject;
+
+    const { container } = render(
+      <MemoryRouter>
+        <SecurityCaseEvidenceCell item={item} />
+      </MemoryRouter>,
+    );
+
+    expect(
+      flat(
+        within(container).getByTestId(
+          SECURITY_CASE_EVIDENCE_TEST_IDS.eventDetection,
+        ),
+      ),
+    ).toBe("Matched by Path traversal attempts.");
+    expect(
+      within(container).queryByTestId(HUNTS_TEST_IDS.eventEvidenceHunt),
+    ).toBeNull();
+  });
+
+  test("an event kept another way names no detection", () => {
+    const item: SecurityCaseEvidence = new SecurityCaseEvidence();
+    item.kind = SecurityCaseEvidenceKind.Event;
+    item.name = "Some event";
+    item.eventSnapshot = buildSecurityCaseEventSnapshot({
+      event: { eventUid: "evt-9", time: "2026-10-28T22:42:00.000Z" },
+    }) as unknown as JSONObject;
+
+    const { container } = render(
+      <MemoryRouter>
+        <SecurityCaseEvidenceCell item={item} />
+      </MemoryRouter>,
+    );
+
+    expect(
+      within(container).queryByTestId(
+        SECURITY_CASE_EVIDENCE_TEST_IDS.eventDetection,
+      ),
+    ).toBeNull();
   });
 });

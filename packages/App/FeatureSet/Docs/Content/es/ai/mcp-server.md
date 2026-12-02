@@ -41,7 +41,7 @@ El servidor no tiene estado: no emite ids de sesión y cada petición es indepen
 - **Mantenimiento programado**: crear y gestionar eventos de mantenimiento.
 - **Telemetría**: consultar logs, métricas, trazas, excepciones, logs de monitores, eventos de seguridad y más, solo lectura.
 
-Hay herramientas de crear, obtener, listar, actualizar, eliminar y contar para 52 tipos de registro, herramientas de listar y contar para 9 tipos de telemetría, y herramientas pensadas para la respuesta a incidentes. Las herramientas de solo lectura llevan `readOnlyHint`, toda herramienta que cambia algo lleva `destructiveHint` y solo las herramientas de páginas de estado públicas llevan `openWorldHint`, así que un cliente puede ejecutar por su cuenta las llamadas de solo lectura y preguntarte antes de cualquier cambio. Una llamada a herramienta fallida vuelve como resultado de la herramienta (`isError: true`) con un `statusCode`, los detalles y una sugerencia, no como un error del protocolo MCP, así que el agente puede leer el fallo y corregirse.
+Hay herramientas de crear, obtener, listar, actualizar, eliminar y contar para 66 tipos de registro, herramientas de listar y contar para 9 tipos de telemetría, y herramientas pensadas para la respuesta a incidentes. Un tipo de registro sin ningún campo que puedas cambiar una vez creado, como el vínculo de un incidente con una alerta, no tiene herramienta de actualizar. Las herramientas de solo lectura llevan `readOnlyHint` y toda herramienta que cambia algo lleva `destructiveHint`, así que un cliente puede ejecutar por su cuenta las llamadas de solo lectura y preguntarte antes de cualquier cambio. `openWorldHint` marca las herramientas que van más allá de tu proyecto: las herramientas de páginas de estado públicas; los cambios que se muestran en una página de estado y se envían a sus suscriptores, como un incidente nuevo, un cambio de su estado o una nota pública; las invitaciones, que se envían por correo electrónico a personas que aún no tienen por qué estar en tu proyecto; y las herramientas que crean o cambian un monitor, un almacén de datos o una herramienta de BI, ya que después OneUptime accede a la dirección que le das. Una llamada a herramienta fallida vuelve como resultado de la herramienta (`isError: true`) con un `statusCode`, los detalles y una sugerencia, no como un error del protocolo MCP, así que el agente puede leer el fallo y corregirse. De forma predeterminada, `tools/list` devuelve el conjunto curado `core` (menos de 60 herramientas) para que los clientes IDE respeten sus límites; añada `?toolsets=core,incidents,monitors,telemetry` o `?toolsets=all` para elegir qué grupos se listan. Los campos de fecha y color aceptan cadenas ISO-8601 simples (`"2026-07-04T00:00:00Z"`) y colores hexadecimales (`"#ff0000"`) además de objetos tipados.
 
 ## Antes de empezar
 
@@ -88,7 +88,7 @@ Añade esto a tu configuración de MCP (consulta [VS Code con GitHub Copilot](#v
 
 Cualquier otro cliente que admita la autorización de MCP funciona igual: dale la dirección y descubre todo lo demás. Consulta [Iniciar sesión (OAuth 2.1)](#iniciar-sesión-oauth-21) para el protocolo.
 
-El panel también tiene estos pasos, con la dirección de tu instancia ya rellenada: **Ajustes del proyecto → IA → Servidor MCP**. Y desde cualquier recurso (un monitor, un incidente, una página de estado, etc.), despliega **Desarrolladores** en su menú lateral y elige **Asistentes de IA**: esa página también sugiere prompts que nombran el recurso y su ID, para que el asistente lo encuentre enseguida. Para un recurso para el que el servidor MCP aún no tiene herramientas, como un flujo de trabajo, la página muestra cómo un asistente que puede ejecutar comandos puede trabajar con él a través de la API REST.
+El panel también tiene estos pasos, con la dirección de tu instancia ya rellenada: **Ajustes del proyecto → IA → Servidor MCP**. Y desde cualquier recurso (un monitor, un incidente, una página de estado, etc.), despliega **Desarrolladores** en su menú lateral y elige **Asistentes de IA**: esa página también sugiere prompts que nombran el recurso y su ID, para que el asistente lo encuentre enseguida. Para un recurso para el que el servidor MCP aún no tiene herramientas, como un grupo de monitores, la página muestra cómo un asistente que puede ejecutar comandos puede trabajar con él a través de la API REST.
 
 ## Iniciar sesión con OneUptime
 
@@ -113,7 +113,7 @@ Lo que puede hacer un cliente conectado:
 
 ### Gestionar los clientes conectados
 
-Cada cliente conectado iniciando sesión aparece en **Ajustes del proyecto → IA → Servidor MCP**, en **Clientes MCP conectados**, con quién lo conectó, qué puede hacer y cuándo se usó por última vez. Ves los clientes que conectaste tú; los propietarios y administradores del proyecto ven los de todos.
+Cada cliente conectado iniciando sesión aparece en **Ajustes del proyecto → IA → Servidor MCP**, en **Clientes MCP conectados**, con quién lo conectó, qué puede hacer y cuándo se usó por última vez. Ves los clientes que conectaste tú; los Propietarios del proyecto y Administradores del proyecto ven los de todos.
 
 Haz clic en **Desconectar** para cerrar la sesión de un cliente. Deja de funcionar al instante.
 
@@ -144,7 +144,7 @@ En **Acceso**, elige **Visor** para un agente que solo lee, o **Administrador de
 
 ### Copia la clave
 
-Haz clic en **Crear Clave de API**: se abre la página de la clave. Copia la clave desde ahí.
+Haz clic en **Crear Clave de API**. OneUptime muestra la clave una sola vez, en el diálogo **Copia tu clave de API**: cópiala antes de pulsar **Hecho**.
 :::
 
 Las claves de API pertenecen a un proyecto: el servidor MCP toma el proyecto de la clave, así que las herramientas de creación nunca necesitan un argumento `projectId`.
@@ -251,9 +251,11 @@ Sin una clave de API ni un inicio de sesión, un cliente puede usar las herramie
 - **`oneuptime_help`**: ayuda y orientación sobre las herramientas MCP de OneUptime
 - **`oneuptime_list_resources`**: los recursos y lo que puedes hacer con cada uno
 - **`oneuptime_describe_resource`**: los campos de un recurso y cómo filtrar, ordenar y seleccionar por ellos
+- **`search_docs`**: buscar en la documentación integrada de OneUptime
+- **`read_docs`**: leer una página de documentación completa en Markdown
 - **`get_public_status_page_overview`**: la vista general de una página de estado pública
 - **`get_public_status_page_incidents`**: los incidentes de una página de estado pública
-- **`get_public_status_page_scheduled_maintenance`**: sus eventos de mantenimiento programado
+- **`get_public_status_page_scheduled_maintenance`**: sus eventos de mantenimiento
 - **`get_public_status_page_announcements`**: sus anuncios
 
 Las herramientas de páginas de estado públicas reciben el ID de una página de estado (un UUID) o su nombre de dominio. Para usar solo estas, conéctate con la dirección y sin credenciales:
@@ -269,7 +271,7 @@ Las herramientas de páginas de estado públicas reciben el ID de una página de
 }
 ```
 
-Los propietarios de una página de estado pueden desactivar el acceso MCP para esa página: en la página de estado, abre **MCP** en la sección **IA** de su menú lateral y desactiva **Habilitar servidor MCP**. El interruptor se guarda en cuanto lo cambias. El acceso MCP está activado por defecto. Mientras está desactivado, las cuatro herramientas `get_public_status_page_*` devuelven un error para esa página de estado; el sitio web de la página de estado, su feed RSS y su API JSON pública no se ven afectados, y las herramientas de páginas de estado que necesitan inicio de sesión (`get_status_page`, `list_status_pages`, etc.) siguen funcionando para el propio proyecto de la página.
+Los propietarios de una página de estado pueden desactivar el acceso MCP para esa página: en la página de estado, abre **Uso compartido e informes** en la sección **Avanzado** de su menú lateral, abre la pestaña **MCP** y desactiva **Habilitar servidor MCP**. El interruptor se guarda en cuanto lo cambias. El acceso MCP está activado por defecto. Mientras está desactivado, las cuatro herramientas `get_public_status_page_*` devuelven un error para esa página de estado; el sitio web de la página de estado, su feed RSS y su API JSON pública no se ven afectados, y las herramientas de páginas de estado que necesitan inicio de sesión (`get_status_page`, `list_status_pages`, etc.) siguen funcionando para el propio proyecto de la página.
 
 ### Iniciar sesión (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Además de las herramientas para cada tipo de registro, el servidor tiene herram
 
 - **`acknowledge_incident`** / **`resolve_incident`**: llevar un incidente al estado Acknowledged o Resolved del proyecto, como hace el botón del panel
 - **`acknowledge_alert`** / **`resolve_alert`**: lo mismo para las alertas
-- **`add_incident_note`**: añadir una nota a un incidente con `visibility: "internal"` (solo el equipo, por defecto) o `visibility: "public"` (publicada en la página de estado). Admite Markdown
+- **`add_incident_note`**: añadir una nota a un incidente con `visibility: "internal"` (solo quien puede ver el incidente, por defecto) o `visibility: "public"` (publicada en la página de estado). Admite Markdown
 - **`add_alert_note`**: añadir una nota interna a una alerta
 
 Un ciclo típico: `list_incidents` → `acknowledge_incident` → investigar con `list_logs` → `add_incident_note` (pública) → `resolve_incident`.
 
 La herramienta **`oneuptime_whoami`** devuelve el proyecto al que pertenecen tus credenciales (su ID y su nombre). Para un cliente que inició sesión, también dice con qué usuario inició sesión y si puede hacer cambios. Es una buena primera llamada para que un agente se oriente, y como las herramientas de creación toman `projectId` de las credenciales, el agente nunca tiene que pasar un ID de proyecto.
 
+La herramienta **`get_setup_health`** comprueba qué está mal configurado o falta en el proyecto (monitores sin política de guardia, métodos de notificación sin verificar, sondas desconectadas, páginas de estado sin monitores) y devuelve la corrección recomendada para cada hallazgo. No modifica nada.
+
 La herramienta **`get_data_table_freshness`** le dice a un agente si una tabla que Data Observability vigila está al día antes de usar sus datos: al día o con retraso según el propio ritmo de la tabla, cuándo cambió por última vez, sus alertas abiertas y cómo fue la última ejecución de cada pipeline que la escribe. Pase `table` como `schema.table`, solo el nombre de la tabla o su ID. No cambia nada.
+
+La herramienta **`get_data_table_lineage`** le dice a un agente a partir de qué se construye una tabla vigilada y qué se construye a partir de ella, antes de que cambie la tabla o se fíe de sus datos: las tablas de origen y de destino que van con retraso, se eliminaron, tienen alertas abiertas o cuyo pipeline falló en su última ejecución, primero las más cercanas, cada una con cuántos pasos la separan, luego las demás, los pipelines que cargan sus orígenes desde fuera y los paneles de BI construidos sobre ella. Llega a tres pasos en cada dirección, o hasta cinco con `depth`. Pase `table` como para `get_data_table_freshness`. No cambia nada.
+
+La herramienta **`oneuptime_move_in_list`** mueve una fila de una lista ordenada, como una severidad de incidente, un estado de incidente o un estado de monitor, al lugar de otra fila, como hace arrastrarla en el panel: las filas intermedias se desplazan un lugar, y responde con cada fila cuyo número cambió. Pase `resource` (como `Incident Severity`), el `id` de la fila y `placeOfId`, el ID de la fila cuyo lugar ocupa. Escribir el número de una fila con su herramienta `update_` coloca solo esa fila, junto a cualquier fila que ya tenga ese número.
+
+## Herramientas para configurar
+
+El servidor también tiene las acciones de configuración de Preguntar a la IA, una llamada cada una: lo que configuras, en lugar de un registro cada vez. Cada una crea los registros que Preguntar a la IA y las configuraciones guiadas crean para las mismas respuestas, con las mismas comprobaciones:
+
+- **`set_up_website_monitoring`**: un monitor de sitio web o de API para una dirección, que abre un incidente cuando la dirección no responde o responde con un error. Es tuyo, y una dirección que un monitor ya comprueba no recibe un segundo
+- **`set_up_service_monitor`**: uno de los monitores que la configuración guiada de telemetría recomienda para un servicio que envía telemetría: para solicitudes fallidas, solicitudes lentas, excepciones no controladas o un aumento de los registros de error. Abre una alerta para tu equipo, y un monitor que el servicio ya tiene no recibe un segundo
+- **`set_up_paging`**: en un proyecto que aún no avisa a nadie, su primera política de guardia, que te avisa a ti y a las personas y equipos que nombres ante cada nuevo incidente y cada nueva alerta
+- **`add_to_on_call_policy`**: miembros y equipos añadidos a una política de guardia que el proyecto ya tiene, en uno de sus niveles o como un nivel nuevo que los avisa cuando nadie reconoce. A quien un nivel ya avisa no se le añade dos veces. A quien está invitado y aún no se ha unido se le añade por la dirección a la que se le invitó, y se le avisa en cuanto se una. Una dirección sin invitación al proyecto no se añade
+- **`invite_people`**: personas invitadas al proyecto por correo electrónico. Cada una recibe un correo de invitación en tu nombre, y una dirección que ya está en el proyecto no se vuelve a invitar. Solo se les avisa en cuanto se unan, y `add_to_on_call_policy` puede añadirlos antes a una política de guardia por su dirección
+- **`set_how_to_reach_me`**: cómo te llegan los avisos, por ejemplo un SMS al instante y una llamada a los cinco minutos. Sustituye tus ajustes de Cómo contactarme y solo usa los métodos que has verificado
+- **`publish_status_page`**: una página de estado pública que muestra los monitores que nombres
+- **`add_monitors_to_status_page`**: monitores añadidos a una página de estado que el proyecto ya tiene
+- **`who_is_told`**: a quién se avisa cuando un monitor cae, y qué impediría que se le contactara. No cambia nada
+
+Actúan como tú, con la sesión iniciada mediante OAuth: una clave de API de proyecto no puede usar las ocho que crean algo. Tu cliente te pregunta antes de cada una, y su respuesta dice qué se creó. Lo que falta, como un permiso, una dirección o espacio en el plan, se dice antes de crear nada.
+
+## Herramientas para Seguridad de datos
+
+El servidor también tiene [las acciones de Seguridad de datos de Preguntar a la IA](/docs/data-security/integrations#preguntar-a-la-ia), una llamada cada una. Cada una hace exactamente el cambio que hace su botón en Seguridad de datos, como tú y con tus permisos, tras las mismas comprobaciones:
+
+- **`query_data_security_proposals`**: lo que OneUptime AI propone y espera a una persona, lo más arriesgado primero. Con `which: "data-types"`, los tipos de datos que encontró y que los escaneos aún no buscan: el nombre, la categoría y la sensibilidad de cada uno, cómo se demostró y los almacenes y campos en los que está, nunca un valor. No cambia nada
+- **`draft_data_security_rule`**: una regla de residencia, de propietario o de etiquetas redactada a partir de una frase, como «los datos personales de la UE deben quedarse en la UE», con los almacenes que cubre hoy. No cambia nada
+- **`scrub_data_security_finding`**: **Depurar** en un hallazgo de la telemetría
+- **`judge_data_security_finding`**: **Confirmar**, o **No sensible** con un motivo, y lo mismo para los hallazgos parecidos
+- **`change_data_security_issue`**: **Reabrir**, **Asignar**, **Aceptar el riesgo** o **No es un problema**
+- **`set_data_store_owners`**: los propietarios de un almacén, añadidos o quitados
+- **`save_data_security_rule`**: una regla que redactó `draft_data_security_rule`
+- **`respond_on_data_store`**: una acción de respuesta a través de la conexión a la nube del almacén, como **Bloquear el acceso público**
+- **`fix_data_security_issue_with_ai`**: **Corregir con IA**, una pull request que alguien revisa y fusiona
+- **`decide_data_security_proposal`**: **Aprobar** o **Descartar** una propuesta
+
+Preguntar a la IA pregunta a una persona antes de algunas de ellas en todos los modos, en una tarjeta que dice qué cambia, qué deja de funcionar y cuánto cuesta: responder en un almacén, **No sensible**, **Aceptar el riesgo**, **No es un problema**, cambiar los propietarios de un almacén, guardar una regla, decidir una propuesta, una depuración que algo lee, y **Confirmar** en un proyecto que avisa a alguien por un problema crítico. Este servidor no puede mostrarte esa tarjeta, así que las rechaza, dice por qué y nombra la página de OneUptime donde haces el cambio. Nada se ejecuta nunca sin ella.
+
+Lo mismo se aplica a las herramientas de creación, actualización y eliminación, tanto para un cliente con la sesión iniciada mediante OAuth como para una clave de API, sean cuales sean sus permisos: una escritura que hace uno de esos cambios se rechaza con las mismas palabras, y la respuesta nombra la misma página. `update_data_security_issue` no cambia `status` a `Accepted` ni a `Not an issue`, `update_data_store_finding` no activa `isSuppressed`, ni `isConfirmed` donde se avisa a alguien por un problema crítico, y `create_residency_rule` no guarda ninguna regla. Tampoco hacen lo que OneUptime AI pregunta a una persona antes de hacer, digan lo que digan sus reglas: un tipo de datos desactivado en `disabledDataTypeIds`, una ubicación excluida de los escaneos de un almacén en `scanExclusions`, o un paso de un playbook de seguridad que contiene una amenaza, o responde en un almacén, sin la aprobación de nadie. Y `update_label` no renombra una etiqueta de OneUptime que dice producción, como `Production` o `env: prod`, con un nombre que no lo dice, ni `delete_label` elimina ninguna: una etiqueta así mantiene los recursos de la nube que la llevan fuera de las programaciones fuera de horario y de las reglas de IA que actúan sin preguntar, y el rechazo nombra **Ajustes del proyecto → Básico → Etiquetas**, donde haces el cambio.
+
+Cualquier otra escritura se hace como antes: un problema reabierto, asignado o resuelto, un hallazgo marcado de nuevo como sensible, una regla renombrada o desactivada, un tipo de datos activado de nuevo, cualquier otra etiqueta renombrada o eliminada. `oneuptime_describe_resource` dice qué escrituras de un recurso se rechazan, y se le indica al agente que no reintente ninguna ni la haga de otra manera.
+
+Las demás actúan como tú, con la sesión iniciada mediante OAuth: una clave de API del proyecto no puede usarlas y solo usa las dos que no cambian nada. En un servidor autoalojado, `MCP_READ_ONLY=true` deja solo las herramientas que no cambian nada, y `MCP_ALLOW_DESTRUCTIVE=false` rechaza quitar los propietarios de un almacén, lo que los elimina.
 
 ## Consultar la telemetría
 
@@ -358,6 +405,8 @@ Consulta siempre la telemetría con un rango de tiempo. Un campo de consulta ace
 Los operadores son `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` e `Includes`. Los valores de ordenación son `"ASC"` o `"DESC"`.
 
 Las herramientas `list_` y `count_` aceptan cualquier campo, lo que mantiene la lista de herramientas lo bastante pequeña para que un cliente la cargue de una vez. Para ver los campos de un recurso, qué significa cada uno y qué operadores acepta, un agente llama a `oneuptime_describe_resource` con el recurso o una de sus herramientas, como `Incident` o `list_incidents`.
+
+Las demás herramientas `list_`, de incidentes, monitores y cualquier otro tipo de registro, ordenan como lo hace la API: un campo recibe una dirección, o `{ "direction": "DESC", "nulls": "LAST" }` para poner al final los registros sin valor en él, y una relación con un registro ordena por un campo del registro que nombra, como en `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` marca cada una de esas relaciones con `sort` y nombra los campos por los que ordena en `sortBy`.
 
 ## Selección de campos y paginación
 
@@ -412,7 +461,7 @@ Estas funcionan sin credenciales, solo con las herramientas de páginas de estad
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ Estas funcionan sin credenciales, solo con las herramientas de páginas de estad
 | Lo que hace el agente | Elegir en **Acceso** |
 | --- | --- |
 | Solo lee | **Visor**, o añade permisos de lectura en la página de la clave |
-| También crea, actualiza y elimina | **Administrador del proyecto**, o añade el rol Project Admin en la página de la clave |
+| También crea, actualiza y elimina | **Administrador del proyecto**, o añade el rol Administrador del proyecto en la página de la clave |
 
 Da a cada clave lo mínimo que necesita, rota las claves con regularidad, usa una clave distinta para cada entorno y vigila en OneUptime lo que hace cada clave.
 
@@ -478,15 +527,18 @@ El servidor MCP no tiene estado: ni emite ni rastrea ids de sesión, así que ca
 | Área | Registros con herramientas de crear, obtener, listar, actualizar, eliminar y contar |
 | --- | --- |
 | Monitorización | Monitor, Monitor Status, Monitor Status Event |
-| Incidentes | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Incidentes | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Alertas | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Páginas de estado | Status Page, Status Page Announcement |
-| Mantenimiento programado | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Equipos y guardias | Team, On-Call Policy |
+| Mantenimiento programado | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Equipos y guardias | Team, On-Call Policy, On-Call Schedule |
 | Etiquetas | Label |
+| Servicios, SLO y hosts | Service, Service Level Objective, Host |
+| Flujos de trabajo y runbooks | Workflow, Runbook |
 | Seguridad | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Seguridad de datos | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Seguridad de datos | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Observabilidad de datos | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Nube | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Área | Telemetría solo con herramientas de listar y contar |
 | --- | --- |
@@ -494,7 +546,7 @@ El servidor MCP no tiene estado: ni emite ni rastrea ids de sesión, así que ca
 | Seguridad | Security Event, Threat Intel Indicator |
 | Cambios y costes | Change Event, Kubernetes Cost Allocation |
 
-Las herramientas se nombran en snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` y `count_incidents`, o `list_logs` y `count_spans` para la telemetría.
+Las herramientas se nombran en snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` y `count_incidents`, o `list_logs` y `count_spans` para la telemetría. `create_incident` y `create_alert` también aceptan `ownerUsers` y `ownerTeams`: los ids de los usuarios y equipos que poseen el registro desde el principio, a quienes se avisa de que se creó.
 
 ## Próximos pasos
 

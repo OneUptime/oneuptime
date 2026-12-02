@@ -3,11 +3,13 @@ import {
   OBJECT_STORE_KINDS,
 } from "../../Types/DataObservability/StoragePaths";
 import Select from "../Types/Database/Select";
+import Query from "../Types/Database/Query";
 import DataAsset from "../../Models/DatabaseModels/DataAsset";
 import DataAssetFeed, {
   DataAssetFeedEventType,
 } from "../../Models/DatabaseModels/DataAssetFeed";
 import DataStore from "../../Models/DatabaseModels/DataStore";
+import DatabaseServer from "../../Models/DatabaseModels/DatabaseServer";
 import Probe from "../../Models/DatabaseModels/Probe";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../Types/BaseDatabase/Includes";
@@ -25,26 +27,66 @@ import {
 } from "../../Types/DataObservability/DataAssetFreshness";
 import { isDataAssetUnused } from "../../Types/DataObservability/DataAssetReads";
 import {
+  DataCheckHealthAnswer,
+  MAX_DATA_ATTENTION_ITEMS,
+} from "../../Types/DataObservability/DataObservabilityAttention";
+import DataObservabilityAttentionReader, {
+  DataObservabilityAttention,
+} from "../Utils/DataObservability/DataObservabilityAttentionReader";
+import DataObservabilityAttentionCount from "../Utils/DataObservability/DataObservabilityAttentionCount";
+import DataObservabilityIssues from "../Utils/DataObservability/DataObservabilityIssues";
+import DataObservabilityReadScope, {
+  DataObservabilityScope,
+  withConditions,
+} from "../Utils/DataObservability/DataObservabilityReadScope";
+import {
   DATA_OBSERVABILITY_API_ROUTES,
+  DataObservabilityAgentState,
+  DataObservabilityAiAppTable,
+  DataObservabilityAttentionCountResponse,
+  DataObservabilityBiConnectionSummary,
+  DataObservabilityCheckHealthResponse,
+  DataObservabilityCollectNowResponse,
   DataObservabilityCollector,
   DataObservabilityConnectStoreResponse,
+  DataObservabilityIssuesRequest,
+  DataObservabilityIssuesResponse,
   DataObservabilityOverview,
   DataObservabilityOverviewAsset,
   DataObservabilityOverviewChange,
+  DataObservabilitySkippedTable,
   DataObservabilityStoragePathStore,
   DataObservabilityStoreSummary,
+  DataPipelineCircuitBreakerState,
+  MAX_CHECK_HEALTH_IDS,
   SCHEMA_CHANGE_WINDOW_IN_DAYS,
 } from "../../Types/DataObservability/DataObservabilityApiTypes";
+import {
+  readSkippedTables,
+  SkippedTable,
+} from "../../Types/DataObservability/SkippedTables";
+import {
+  DATA_CIRCUIT_BREAKER_STOP_STATUS_CODE,
+  DataCircuitBreakerVerdict,
+  readDataCircuitBreakerRequest,
+} from "../../Types/DataObservability/DataCircuitBreaker";
+import StatusCode from "../../Types/API/StatusCode";
+import DataCircuitBreaker from "../Utils/DataObservability/DataCircuitBreaker";
+import Alert from "../../Models/DatabaseModels/Alert";
+import AlertService from "../Services/AlertService";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
+import { isReaderLanguage } from "../../Types/ReaderLanguage";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import DataAssetFeedService from "../Services/DataAssetFeedService";
 import DataAssetService, {
   Service as DataAssetServiceType,
 } from "../Services/DataAssetService";
 import DataStoreService from "../Services/DataStoreService";
+import AuditLogService from "../Services/AuditLogService";
+import ProjectUsageCache from "../Utils/ProjectProducts/ProjectUsageCache";
 import ProbeService from "../Services/ProbeService";
 import QueryHelper from "../Types/Database/QueryHelper";
 import { queueTableHealthCollection } from "../Utils/DataObservability/DataObservabilityJobs";
@@ -73,9 +115,36 @@ import DataCheckService from "../Services/DataCheckService";
 import { isValidProbeConnectionVariable } from "../Utils/DataSecurity/DataSecurityProbeScan";
 import { DATA_OBSERVABILITY_KINDS } from "../Utils/DataObservability/DataObservabilityEngines";
 import DataBiSync from "../Utils/DataObservability/Bi/DataBiSync";
+import DataBiRefreshAlerts from "../Utils/DataObservability/Bi/DataBiRefreshAlerts";
 import DataWarehouseSpendSummary from "../Utils/DataObservability/DataWarehouseSpendSummary";
 import DataTableDashboards from "../Utils/DataObservability/Bi/DataTableDashboards";
 import DataTableSensitivity from "../Utils/DataObservability/DataTableSensitivity";
+import DataTableLineageReader, {
+  DataLineageReadable,
+} from "../Utils/DataObservability/DataTableLineage";
+import DataTableLineageAnswerer, {
+  DataTableLineageAnswer,
+  formatDataTableLineageAnswer,
+} from "../Utils/DataObservability/DataTableLineageAnswer";
+import DataAlertLineageReader from "../Utils/DataObservability/DataAlertLineage";
+import DataLineageMapReader from "../Utils/DataObservability/DataLineageMap";
+import {
+  DataLineageMap,
+  DataLineageMapRequest,
+  MAX_DATA_LINEAGE_MAP_BI_TOOLS,
+  readDataLineageMapRequest,
+} from "../../Types/DataObservability/DataLineageMap";
+import {
+  DataLineageExpandRequest,
+  DataLineageExpansion,
+  readDataLineageExpandRequest,
+} from "../../Types/DataObservability/DataLineageExpansion";
+import {
+  DEFAULT_DATA_PIPELINE_LINEAGE_DEPTH,
+  DataAlertLineageAnswer,
+  DataTableLineage,
+  readDataLineageDepth,
+} from "../../Types/DataObservability/DataTableLineage";
 import TableHealthIngest from "../Utils/DataObservability/TableHealthIngest";
 import DataTableErrors from "../Utils/DataObservability/DataTableErrors";
 import DataAiAppTables from "../Utils/DataObservability/DataAiAppTables";
@@ -93,12 +162,38 @@ import {
 import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import {
+  DATA_OBSERVABILITY_CONNECT_PERMISSIONS,
+  DATA_OBSERVABILITY_OPERATE_PERMISSIONS,
+  DATA_OBSERVABILITY_READ_PERMISSIONS,
+} from "../Utils/DataObservability/DataObservabilityPermissions";
+import DataObservabilityStoreSettings, {
+  DATABASE_NOT_FOUND_MESSAGE,
+  DATA_OBSERVABILITY_FOUND_FROM,
+  getDataObservabilityCollector,
+} from "../Utils/DataObservability/DataObservabilityStoreSettings";
+import DataObservabilityDatabaseAgents, {
+  DatabaseAgentOfServer,
+  getDatabaseAgentEngineOfKind,
+} from "../Utils/DataObservability/DataObservabilityDatabaseAgents";
 
 /*
  * DATA OBSERVABILITY'S OWN ROUTES, BESIDE THE DATA ASSET CRUD ROUTES.
  *
  *  - the Overview's figures and the watched stores with how their last
- *    collection went, for anyone who may read data assets;
+ *    collection went, for anyone who may read data assets - with what
+ *    needs someone now, worst first (DataObservabilityAttentionReader),
+ *    naming only the alerts its reader may see;
+ *  - how many things need someone now, counted from what each record
+ *    keeps (DataObservabilityAttentionCount): the menu's count beside
+ *    Overview, for the same people;
+ *  - a page of what needs someone, filtered by kind, database, owner and
+ *    whether anyone was told (DataObservabilityIssues): the Issues page,
+ *    for the same people;
+ *  - how each of a page of checks stands now - passing, failing or could
+ *    not run - for the same people, by the same alerts;
  *  - Collect Now on a store, for anyone who may edit data assets;
  *  - a data check's alert monitor kept in step with it, and Run Now on a
  *    check, for the same people - the monitor made with their own
@@ -110,47 +205,58 @@ import CommonAPI from "./CommonAPI";
  *  - a check written by OneUptime AI from a rule in a sentence, to review,
  *    for the same people;
  *  - whether a table is fresh, as one answer (DataTableAnswer), for anyone
- *    who may read data assets - what the MCP server's
+ *    who may read data assets and their API keys - what the MCP server's
  *    get_data_table_freshness tool asks;
+ *  - a pipeline's circuit breaker (DataCircuitBreaker, #6548): go, or stop
+ *    with why, for the tables a pipeline reads, asked by a pipeline step
+ *    with an API key before it runs - and how a pipeline's breaker stands,
+ *    for its page - for the same people and their API keys;
+ *  - a table's lineage several steps each way, with how each table on it
+ *    is now (DataTableLineage), for the same people and their API keys -
+ *    what a table's Lineage tab draws - and the same told in words,
+ *    problems first, for a table named as for its freshness
+ *    (DataTableLineageAnswer): what the MCP server's get_data_table_lineage
+ *    tool asks;
+ *  - the project's lineage map (DataLineageMap): every flow it has seen,
+ *    services, tables, pipelines and dashboards - or the flows of one
+ *    database, or of what a search of the whole project names - for the
+ *    same people and their API keys: what the Lineage Map page draws;
  *  - a data product's "data as of" badge, for anyone with its secret, so it
  *    can be embedded where nobody signs in to OneUptime;
  *  - Connect a database, for those who may create data assets.
  *
+ * Every read of tables, checks and pipelines here is narrowed by the
+ * caller's grants as the generic routes narrow them - a role limited to
+ * what its members own, or to some labels, answers about those records only,
+ * its counts counting the rows its lists show (DataObservabilityReadScope,
+ * #6553) - and a route about one table or check answers only for one the
+ * caller may read, or change. The lineage routes read through readers that
+ * narrow every row they read the same way (scopeDataLineageReader, #9526):
+ * a table or pipeline the caller may not read is not drawn, not named on
+ * an arrow and not counted, and a drawing about one is not found.
+ *
  * A data store is Data Security's record, readable by the Security tiers
  * only, so these read stores as OneUptime and hand back only what table
  * health needs - a name, a kind, how the last collection went - never a
- * store's findings or connection string. A store connected from here is
+ * store's findings or connection string; a caller whose reads are narrowed
+ * sees the stores holding a table they may read. A store connected from here is
  * watched for table health and not content-scanned: Data Observability
  * reads the catalog, so that no value leaves the database, and turning content scans
  * on is Data Security's call.
  */
 
-const READ_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.ProjectMember,
-  Permission.Viewer,
-  Permission.TelemetryAdmin,
-  Permission.TelemetryMember,
-  Permission.TelemetryViewer,
-  Permission.ReadDataAsset,
-];
+/*
+ * Who reads, operates and connects Data Observability, with its own levels
+ * (Utils/DataObservability/DataObservabilityPermissions).
+ */
+const READ_PERMISSIONS: Array<Permission> = DATA_OBSERVABILITY_READ_PERMISSIONS;
+const OPERATE_PERMISSIONS: Array<Permission> =
+  DATA_OBSERVABILITY_OPERATE_PERMISSIONS;
+const CONNECT_PERMISSIONS: Array<Permission> =
+  DATA_OBSERVABILITY_CONNECT_PERMISSIONS;
 
-const OPERATE_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.ProjectMember,
-  Permission.TelemetryAdmin,
-  Permission.TelemetryMember,
-  Permission.EditDataAsset,
-];
-
-const CONNECT_PERMISSIONS: Array<Permission> = [
-  Permission.ProjectOwner,
-  Permission.ProjectAdmin,
-  Permission.TelemetryAdmin,
-  Permission.CreateDataAsset,
-];
+const NO_WAY_IN_MESSAGE: string =
+  "Give a connection string, choose a probe that holds one in an environment variable, or choose a Database Agent that reaches the database.";
 
 // The kinds Data Observability collects today.
 export const COLLECTABLE_KINDS: ReadonlyArray<DataStoreKind> = [
@@ -160,6 +266,17 @@ export const COLLECTABLE_KINDS: ReadonlyArray<DataStoreKind> = [
 const MAX_STORES: number = 500;
 const MAX_ASSETS_READ: number = 50_000;
 const OVERVIEW_LIST_LENGTH: number = 10;
+
+// What needs someone now, with what it was worked out from (readAttentionState).
+export interface DataObservabilityAttentionState {
+  scope: DataObservabilityScope;
+  // The tables its reader may read, dropped ones among them.
+  assets: Array<DataAsset>;
+  stores: Array<DataObservabilityStoreSummary>;
+  // Every late table, most overdue first.
+  lateAssets: Array<DataObservabilityOverviewAsset>;
+  attention: DataObservabilityAttention;
+}
 
 const SCHEMA_CHANGE_EVENTS: Array<DataAssetFeedEventType> = [
   DataAssetFeedEventType.ColumnAdded,
@@ -179,9 +296,73 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.overview,
       READ_PERMISSIONS,
-      async (projectId: ObjectID) => {
+      async (
+        projectId: ObjectID,
+        _req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        // The alerts it names are the ones its reader may see.
         return (await DataObservabilityAPI.getOverview(
           projectId,
+          props,
+        )) as unknown as JSONObject;
+      },
+    );
+
+    /*
+     * How many things need someone now: the menu's count beside Overview,
+     * drawn on every Data Observability page - counted, never read row by
+     * row (DataObservabilityAttentionCount).
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.attentionCount,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        _req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const response: DataObservabilityAttentionCountResponse = {
+          count: await DataObservabilityAttentionCount.count({
+            projectId,
+            now: OneUptimeDate.getCurrentDate(),
+            scope: await DataObservabilityReadScope.get(projectId, props),
+          }),
+        };
+
+        return response as unknown as JSONObject;
+      },
+    );
+
+    // A page of what needs someone, worst first, filtered: the Issues page.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.issues,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        return (await DataObservabilityAPI.getIssues(
+          projectId,
+          (req.body || {}) as JSONObject,
+          props,
+        )) as unknown as JSONObject;
+      },
+    );
+
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.checkHealth,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        return (await DataObservabilityAPI.getCheckHealth(
+          projectId,
+          (req.body || {}) as JSONObject,
+          props,
         )) as unknown as JSONObject;
       },
     );
@@ -210,7 +391,11 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.storeWatch(":id"),
       OPERATE_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const store: DataStore = await DataObservabilityAPI.readStore(
           projectId,
           req,
@@ -228,6 +413,19 @@ export default class DataObservabilityAPI extends BaseAPI<
           } as never,
         });
 
+        /*
+         * Written round the hooks, so recorded here: who started or stopped
+         * watching the store's tables. When it is collected next is
+         * OneUptime's own.
+         */
+        await AuditLogService.recordUpdate({
+          model: new DataStore(),
+          before: store,
+          updatedFields: { isTableHealthEnabled: isWatched },
+          itemId: store.id!,
+          props,
+        });
+
         return {};
       },
     );
@@ -235,11 +433,34 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.alertExplanation(":id"),
       READ_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const alertId: ObjectID = DataObservabilityAPI.readId(req);
+
+        /*
+         * Explained only to someone who may read the alert: a private alert
+         * is its owners' and the project's admins', and a grant limited to
+         * labels or to what its members own reads only those alerts.
+         */
+        const alert: Alert | null = await AlertService.findOneBy({
+          query: { _id: alertId, projectId },
+          select: { _id: true },
+          props,
+        });
+
+        if (!alert?.id) {
+          throw new BadDataException("Alert not found.");
+        }
+
         return {
           explanation: (await DataAlertExplanationReader.read({
             projectId,
-            alertId: DataObservabilityAPI.readId(req),
+            alertId,
+            // Of the tables and pipelines they may read alone, as its Lineage card (#9562).
+            reader: props,
           })) as unknown as JSONObject,
         };
       },
@@ -259,6 +480,8 @@ export default class DataObservabilityAPI extends BaseAPI<
           projectId,
           alertId: DataObservabilityAPI.readId(req),
           userId: props.userId || null,
+          // The alert it resolves is theirs in the audit log.
+          props: props,
           ...(typeof body["feedback"] === "string"
             ? { feedback: body["feedback"] }
             : {}),
@@ -274,12 +497,58 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.stores,
       READ_PERMISSIONS,
-      async (projectId: ObjectID) => {
+      async (
+        projectId: ObjectID,
+        _req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         return {
           stores: (await DataObservabilityAPI.getStoreSummaries(
             projectId,
             OneUptimeDate.getCurrentDate(),
+            await DataObservabilityReadScope.get(projectId, props),
           )) as unknown as Array<JSONObject>,
+        };
+      },
+    );
+
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.biConnections,
+      READ_PERMISSIONS,
+      async (projectId: ObjectID) => {
+        const found: Array<DataBiConnection> =
+          await DataBiConnectionService.findBy({
+            query: { projectId },
+            select: {
+              _id: true,
+              name: true,
+              tool: true,
+              dashboardCount: true,
+            },
+            sort: { name: SortOrder.Ascending },
+            limit: MAX_DATA_LINEAGE_MAP_BI_TOOLS,
+            skip: 0,
+            props: { isRoot: true },
+          });
+        const biConnections: Array<DataObservabilityBiConnectionSummary> = found
+          .filter((connection: DataBiConnection): boolean => {
+            return Boolean(connection.id);
+          })
+          .map(
+            (
+              connection: DataBiConnection,
+            ): DataObservabilityBiConnectionSummary => {
+              return {
+                dataBiConnectionId: connection.id!.toString(),
+                name: connection.name || "",
+                tool: connection.tool || null,
+                dashboardCount: connection.dashboardCount || 0,
+              };
+            },
+          );
+
+        return {
+          biConnections: biConnections as unknown as Array<JSONObject>,
         };
       },
     );
@@ -292,23 +561,34 @@ export default class DataObservabilityAPI extends BaseAPI<
           projectId,
           req,
         );
+        const requestedAt: Date = OneUptimeDate.getCurrentDate();
 
         await DataStoreService.updateColumnsByIdWithoutHooks({
           id: store.id!,
           data: {
-            nextTableHealthCollectionAt: OneUptimeDate.getCurrentDate(),
+            nextTableHealthCollectionAt: requestedAt,
+            // Asked for by hand: every table the database refused is asked again at once (#9541).
+            tableHealthSkippedTables: null,
           } as never,
         });
 
-        // A probe's store is picked up at its probe's next poll.
-        if (!store.scanProbeId) {
+        // A probe's or a Database Agent's store is picked up at its next poll.
+        if (
+          getDataObservabilityCollector(store) ===
+          DataObservabilityCollector.OneUptime
+        ) {
           await queueTableHealthCollection({
             projectId,
             dataStoreId: store.id!,
           });
         }
 
-        return {};
+        // The page waits for the store's attemptedAt to pass it: the collection asked for has ended.
+        const response: DataObservabilityCollectNowResponse = {
+          requestedAt: requestedAt.toISOString(),
+        };
+
+        return response as unknown as JSONObject;
       },
     );
 
@@ -341,9 +621,17 @@ export default class DataObservabilityAPI extends BaseAPI<
         req: ExpressRequest,
         props: DatabaseCommonInteractionProps,
       ) => {
+        const checkId: ObjectID = DataObservabilityAPI.readId(req);
+
+        await DataObservabilityAPI.assertCanChangeCheck(
+          projectId,
+          checkId,
+          props,
+        );
+
         return (await DataCheckAlerts.sync({
           projectId,
-          checkId: DataObservabilityAPI.readId(req),
+          checkId,
           props,
         })) as unknown as JSONObject;
       },
@@ -380,12 +668,26 @@ export default class DataObservabilityAPI extends BaseAPI<
           throw new BadDataException("Choose the table the check reads.");
         }
 
+        await DataObservabilityAPI.assertCanReadTable(
+          projectId,
+          new ObjectID(dataAssetId),
+          props,
+        );
+
         return (await DataCheckFromSentence.draft({
           projectId,
           userId: props.userId,
           dataAssetId: new ObjectID(dataAssetId),
           sentence:
             typeof body["sentence"] === "string" ? body["sentence"] : "",
+          /*
+           * The language the person reads OneUptime in (#7220): kept only
+           * when it is a code the Dashboard is read in, so nothing else
+           * sent here ever reaches the prompt. Anything else is English.
+           */
+          language: isReaderLanguage(body["language"])
+            ? (body["language"] as string)
+            : undefined,
         })) as unknown as JSONObject;
       },
     );
@@ -410,17 +712,39 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         const now: Date = OneUptimeDate.getCurrentDate();
         const answers: Array<JSONObject> = [];
-
-        for (const table of await DataTableAnswerer.findTables(
+        const scope: DataObservabilityScope =
+          await DataObservabilityReadScope.get(projectId, props);
+        const readable: DataLineageReadable | null =
+          DataTableLineageReader.getNamedReadable(scope);
+        const tables: Array<DataAsset> = await DataTableAnswerer.findTables(
           projectId,
           reference,
-        )) {
-          // Its alerts as the person who asked may see them (DataTableAnswer).
+        );
+        // Only the tables the person, or key, who asked may read (#6553).
+        const readableIds: Set<string> | null = readable
+          ? await readable.readableTableIds(
+              tables
+                .map((table: DataAsset): string => {
+                  return table.id?.toString() || "";
+                })
+                .filter(Boolean),
+            )
+          : null;
+
+        for (const table of tables.filter((table: DataAsset): boolean => {
+          return !readableIds || readableIds.has(table.id?.toString() || "");
+        })) {
+          /*
+           * Its alerts as the person who asked may see them, and its
+           * writers and dashboards as they may read pipelines and tables
+           * (DataTableAnswer, #9562).
+           */
           const answer: DataTableAnswer | null = await DataTableAnswerer.answer(
             projectId,
             table.id!,
             now,
             props,
+            readable,
           );
 
           if (answer) {
@@ -433,6 +757,74 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return { tables: answers } as unknown as JSONObject;
       },
+      /*
+       * Read-only, so the MCP server's tool answers an agent signed in with
+       * a project API key too: its alerts as the key may see them.
+       */
+      { allowsApiKey: true },
+    );
+
+    /*
+     * The circuit breaker (#6548): should a pipeline run, given the tables
+     * it reads? A pipeline step asks before it runs, with a project API
+     * key, and is told go, or stop with why (DataCircuitBreaker). It
+     * decides from what is known - the tables its caller may read, their
+     * checks as their alerts stand and how fresh they are - so it is a
+     * read, and a request that names a pipeline keeps its answer on the
+     * pipeline as the pipeline's own report, as its runs' events are kept.
+     * While Data Observability is switched off it answers go and keeps
+     * nothing: switching a product off never stops what runs elsewhere.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.circuitBreaker,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        return (await DataCircuitBreaker.check({
+          projectId,
+          request: readDataCircuitBreakerRequest(req.body),
+          props,
+          now: OneUptimeDate.getCurrentDate(),
+        })) as unknown as JSONObject;
+      },
+      {
+        allowsApiKey: true,
+        // A stop is HTTP 412 when the step asks for it, so curl -f fails the step.
+        getStatusCode: (answer: JSONObject, req: ExpressRequest) => {
+          return ((req.body || {}) as JSONObject)["failWithStatusCode"] ===
+            true && answer["verdict"] === DataCircuitBreakerVerdict.Stop
+            ? DATA_CIRCUIT_BREAKER_STOP_STATUS_CODE
+            : null;
+        },
+      },
+    );
+
+    // How a pipeline's circuit breaker stands: its reasons narrowed to the tables its reader may read.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.pipelineCircuitBreaker(":id"),
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const state: DataPipelineCircuitBreakerState | null =
+          await DataCircuitBreaker.readState({
+            projectId,
+            dataPipelineId: DataObservabilityAPI.readId(req),
+            props,
+          });
+
+        if (!state) {
+          throw new BadDataException("Pipeline not found.");
+        }
+
+        return state as unknown as JSONObject;
+      },
+      { allowsApiKey: true },
     );
 
     this.post(
@@ -457,6 +849,22 @@ export default class DataObservabilityAPI extends BaseAPI<
     );
 
     this.post(
+      DATA_OBSERVABILITY_API_ROUTES.biRefreshAlert(":id"),
+      OPERATE_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        return (await DataBiRefreshAlerts.sync({
+          projectId,
+          dataBiConnectionId: DataObservabilityAPI.readId(req),
+          props,
+        })) as unknown as JSONObject;
+      },
+    );
+
+    this.post(
       DATA_OBSERVABILITY_API_ROUTES.spendSummary,
       READ_PERMISSIONS,
       async (projectId: ObjectID) => {
@@ -470,7 +878,11 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.tableDashboards,
       READ_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const body: JSONObject = (req.body || {}) as JSONObject;
         const dataAssetId: string =
           typeof body["dataAssetId"] === "string" ? body["dataAssetId"] : "";
@@ -479,19 +891,33 @@ export default class DataObservabilityAPI extends BaseAPI<
           throw new BadDataException("Name the table by its ID.");
         }
 
+        await DataObservabilityAPI.assertCanReadTable(
+          projectId,
+          new ObjectID(dataAssetId),
+          props,
+        );
+
         return {
           dashboards: await DataTableDashboards.find({
             projectId,
             dataAssetId: new ObjectID(dataAssetId),
+            // Reached only through the tables they may read (#9562).
+            readable: DataTableLineageReader.getNamedReadable(
+              await DataObservabilityReadScope.get(projectId, props),
+            ),
           }),
         } as unknown as JSONObject;
       },
     );
 
     this.post(
-      DATA_OBSERVABILITY_API_ROUTES.tableSensitivity,
+      DATA_OBSERVABILITY_API_ROUTES.tableLineage,
       READ_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const body: JSONObject = (req.body || {}) as JSONObject;
         const dataAssetId: string =
           typeof body["dataAssetId"] === "string" ? body["dataAssetId"] : "";
@@ -499,6 +925,252 @@ export default class DataObservabilityAPI extends BaseAPI<
         if (!ObjectID.isValidUUID(dataAssetId)) {
           throw new BadDataException("Name the table by its ID.");
         }
+
+        // Its tables' open alerts as the person who asked may see them.
+        const lineage: DataTableLineage | null =
+          await DataTableLineageReader.read({
+            projectId,
+            dataAssetId: new ObjectID(dataAssetId),
+            depth: readDataLineageDepth(body["depth"]),
+            now: OneUptimeDate.getCurrentDate(),
+            reader: props,
+            // The columns each arrow carries only when asked: the Lineage tab's column picker.
+            withColumns: body["withColumns"] === true,
+          });
+
+        if (!lineage) {
+          throw new BadDataException("Table not found.");
+        }
+
+        return lineage as unknown as JSONObject;
+      },
+      // Read-only, so a build in CI can ask what a change reaches.
+      { allowsApiKey: true },
+    );
+
+    /*
+     * The project's lineage map: every flow it has seen, newest first, as
+     * many as one map draws - which services write and read which tables,
+     * what each table is built from, the pipelines that load them and the
+     * dashboards built on them - or, asked for, the flows of one database's
+     * tables, or of what a search of the whole project names (#6547). Only
+     * the tables and pipelines the person who asked may read (#9526), and
+     * open alerts as they may see them.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.lineageMap,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const request: DataLineageMapRequest | string =
+          readDataLineageMapRequest(req.body);
+
+        if (typeof request === "string") {
+          throw new BadDataException(request);
+        }
+
+        const map: DataLineageMap = await DataLineageMapReader.read({
+          projectId,
+          now: OneUptimeDate.getCurrentDate(),
+          reader: props,
+          request,
+        });
+
+        return map as unknown as JSONObject;
+      },
+      // Read-only, so a script or an agent can ask what depends on what.
+      { allowsApiKey: true },
+    );
+
+    /*
+     * The next tables a card of a lineage diagram does not draw - a table's
+     * card, or a pipeline's own on its drawing - with the arrows between
+     * them and what is drawn: what pressing a card's count asks, so the
+     * diagram grows where it is. Their open alerts are counted as the
+     * person who asked may see them, as the drawing's own were.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.lineageExpand,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const request: DataLineageExpandRequest | string =
+          readDataLineageExpandRequest(req.body);
+
+        if (typeof request === "string") {
+          throw new BadDataException(request);
+        }
+
+        const expansion: DataLineageExpansion | null =
+          await DataTableLineageReader.expand({
+            projectId,
+            request,
+            now: OneUptimeDate.getCurrentDate(),
+            reader: props,
+          });
+
+        if (!expansion) {
+          throw new BadDataException(
+            request.nodeId.startsWith("pipeline:")
+              ? "Pipeline not found."
+              : "Table not found.",
+          );
+        }
+
+        return expansion as unknown as JSONObject;
+      },
+      { allowsApiKey: true },
+    );
+
+    /*
+     * A table's lineage told in words, problems first - what the MCP
+     * server's get_data_table_lineage asks. The table is named as for its
+     * freshness: schema.table, its name alone, or its ID; a name several
+     * databases share answers with each.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.tableLineageAnswer,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const body: JSONObject = (req.body || {}) as JSONObject;
+        const reference: string =
+          typeof body["table"] === "string" ? body["table"].trim() : "";
+
+        if (!reference) {
+          throw new BadDataException(
+            "Name the table: its schema.table key, its name, or its ID.",
+          );
+        }
+
+        const depth: number = readDataLineageDepth(body["depth"]);
+        const now: Date = OneUptimeDate.getCurrentDate();
+        // Its tables' open alerts as the person, or API key, who asked may see them.
+        const answers: Array<DataTableLineageAnswer> =
+          await DataTableLineageAnswerer.answer({
+            projectId,
+            reference,
+            depth,
+            now,
+            reader: props,
+          });
+
+        return {
+          depth,
+          tables: answers.map((answer: DataTableLineageAnswer): JSONObject => {
+            return {
+              ...(answer as unknown as JSONObject),
+              answer: formatDataTableLineageAnswer(answer, now),
+            };
+          }),
+        } as unknown as JSONObject;
+      },
+      { allowsApiKey: true },
+    );
+
+    // A pipeline's lineage: the tables it reads and writes, a step each way unless asked for more.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.pipelineLineage,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const body: JSONObject = (req.body || {}) as JSONObject;
+        const dataPipelineId: string =
+          typeof body["dataPipelineId"] === "string"
+            ? body["dataPipelineId"]
+            : "";
+
+        if (!ObjectID.isValidUUID(dataPipelineId)) {
+          throw new BadDataException("Name the pipeline by its ID.");
+        }
+
+        // Its tables' open alerts as the person who asked may see them.
+        const lineage: DataTableLineage | null =
+          await DataTableLineageReader.readPipeline({
+            projectId,
+            dataPipelineId: new ObjectID(dataPipelineId),
+            depth: readDataLineageDepth(
+              body["depth"],
+              DEFAULT_DATA_PIPELINE_LINEAGE_DEPTH,
+            ),
+            now: OneUptimeDate.getCurrentDate(),
+            reader: props,
+            // The columns its arrows carry only when asked: its page's column picker (#6854).
+            withColumns: body["withColumns"] === true,
+          });
+
+        if (!lineage) {
+          throw new BadDataException("Pipeline not found.");
+        }
+
+        return lineage as unknown as JSONObject;
+      },
+      { allowsApiKey: true },
+    );
+
+    /*
+     * A data alert's lineage, with the ways to its cause and to the alerts
+     * it caused: every alert as the person who asked may see it, so an
+     * alert, or a cause, they may not see is not found.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.alertLineage(":id"),
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const answer: DataAlertLineageAnswer | null =
+          await DataAlertLineageReader.read({
+            projectId,
+            alertId: DataObservabilityAPI.readId(req),
+            now: OneUptimeDate.getCurrentDate(),
+            reader: props,
+          });
+
+        if (!answer) {
+          throw new BadDataException("Alert not found.");
+        }
+
+        return answer as unknown as JSONObject;
+      },
+      { allowsApiKey: true },
+    );
+
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.tableSensitivity,
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const body: JSONObject = (req.body || {}) as JSONObject;
+        const dataAssetId: string =
+          typeof body["dataAssetId"] === "string" ? body["dataAssetId"] : "";
+
+        if (!ObjectID.isValidUUID(dataAssetId)) {
+          throw new BadDataException("Name the table by its ID.");
+        }
+
+        await DataObservabilityAPI.assertCanReadTable(
+          projectId,
+          new ObjectID(dataAssetId),
+          props,
+        );
 
         return {
           columns: await DataTableSensitivity.read({
@@ -607,10 +1279,14 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.dataProductBadgeReset(":id"),
       OPERATE_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const product: DataProduct | null = await DataProductService.findOneBy({
           query: { _id: DataObservabilityAPI.readId(req), projectId },
-          select: { _id: true },
+          select: { _id: true, projectId: true, name: true, badgeToken: true },
           props: { isRoot: true },
         });
 
@@ -623,6 +1299,20 @@ export default class DataObservabilityAPI extends BaseAPI<
         await DataProductService.updateColumnsByIdWithoutHooks({
           id: product.id,
           data: { badgeToken } as never,
+        });
+
+        /*
+         * Who reset the badge's link, and when: the old link stops showing
+         * the badge. The token is OneUptime's to write and a secret, so the
+         * entry says it changed, never what it is.
+         */
+        await AuditLogService.recordUpdate({
+          model: new DataProduct(),
+          before: product,
+          updatedFields: { badgeToken },
+          itemId: product.id,
+          props,
+          includeColumns: ["badgeToken"],
         });
 
         return { badgeToken };
@@ -684,9 +1374,21 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.checkRunNow(":id"),
       OPERATE_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const checkId: ObjectID = DataObservabilityAPI.readId(req);
+
+        await DataObservabilityAPI.assertCanChangeCheck(
+          projectId,
+          checkId,
+          props,
+        );
+
         const check: DataCheck | null = await DataCheckService.findOneBy({
-          query: { _id: DataObservabilityAPI.readId(req), projectId },
+          query: { _id: checkId, projectId },
           select: { _id: true, dataStoreId: true },
           props: { isRoot: true },
         });
@@ -730,7 +1432,11 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.tableErrors,
       READ_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const body: JSONObject = (req.body || {}) as JSONObject;
         const dataAssetId: string =
           typeof body["dataAssetId"] === "string" ? body["dataAssetId"] : "";
@@ -738,6 +1444,12 @@ export default class DataObservabilityAPI extends BaseAPI<
         if (!ObjectID.isValidUUID(dataAssetId)) {
           throw new BadDataException("Name the table by its ID.");
         }
+
+        await DataObservabilityAPI.assertCanReadTable(
+          projectId,
+          new ObjectID(dataAssetId),
+          props,
+        );
 
         return (await DataTableErrors.read({
           projectId,
@@ -750,11 +1462,38 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.aiAppTables,
       READ_PERMISSIONS,
-      async (projectId: ObjectID) => {
-        return {
-          tables: await DataAiAppTables.readLate(
+      async (
+        projectId: ObjectID,
+        _req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        const tables: Array<DataObservabilityAiAppTable> =
+          await DataAiAppTables.readLate(
             projectId,
             OneUptimeDate.getCurrentDate(),
+          );
+        const scope: DataObservabilityScope =
+          await DataObservabilityReadScope.get(projectId, props);
+        // The late tables the person who asked may read (#6553).
+        const readableIds: Set<string> | null = scope.isWholeProject
+          ? null
+          : await DataObservabilityReadScope.getReadableIds({
+              service: DataAssetService,
+              query: scope.assetQuery,
+              ids: Array.from(
+                new Set(
+                  tables.map((table: DataObservabilityAiAppTable): string => {
+                    return table.dataAssetId;
+                  }),
+                ),
+              ),
+            });
+
+        return {
+          tables: tables.filter(
+            (table: DataObservabilityAiAppTable): boolean => {
+              return !readableIds || readableIds.has(table.dataAssetId);
+            },
           ),
         } as unknown as JSONObject;
       },
@@ -763,7 +1502,11 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.databaseServerStores,
       READ_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const body: JSONObject = (req.body || {}) as JSONObject;
         const databaseServerId: string =
           typeof body["databaseServerId"] === "string"
@@ -796,6 +1539,7 @@ export default class DataObservabilityAPI extends BaseAPI<
             await DataObservabilityAPI.getStoreSummaries(
               projectId,
               OneUptimeDate.getCurrentDate(),
+              await DataObservabilityReadScope.get(projectId, props),
             )
           ).filter((store: DataObservabilityStoreSummary) => {
             return ids.has(store.dataStoreId);
@@ -854,7 +1598,11 @@ export default class DataObservabilityAPI extends BaseAPI<
     this.post(
       DATA_OBSERVABILITY_API_ROUTES.storagePathsSave(":id"),
       CONNECT_PERMISSIONS,
-      async (projectId: ObjectID, req: ExpressRequest) => {
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
         const dataStoreId: ObjectID = DataObservabilityAPI.readId(req);
         const store: DataStore | null = await DataStoreService.findOneBy({
           query: {
@@ -863,7 +1611,14 @@ export default class DataObservabilityAPI extends BaseAPI<
             isArchived: false,
             kind: new Includes([...OBJECT_STORE_KINDS]),
           },
-          select: { _id: true, name: true, kind: true },
+          select: {
+            _id: true,
+            projectId: true,
+            name: true,
+            kind: true,
+            watchedPaths: true,
+            isTableHealthEnabled: true,
+          },
           props: { isRoot: true },
         });
 
@@ -887,6 +1642,25 @@ export default class DataObservabilityAPI extends BaseAPI<
               : {}),
           } as never,
         });
+
+        // Written round the hooks, so recorded here: who set which paths to watch.
+        await AuditLogService.recordUpdate({
+          model: new DataStore(),
+          before: store,
+          updatedFields: {
+            watchedPaths,
+            ...(watchedPaths ? { isTableHealthEnabled: true } : {}),
+          },
+          itemId: store.id,
+          props,
+        });
+
+        /*
+         * A bucket counts for Data Observability only once paths of it are
+         * watched (#7325): the products menu stops, or starts, saying "Not
+         * set up" at once, as it does when a store is added or deleted.
+         */
+        await ProjectUsageCache.forgetProjects([projectId]);
 
         /*
          * With no paths left, nothing collects this bucket again: its tables are
@@ -934,11 +1708,113 @@ export default class DataObservabilityAPI extends BaseAPI<
         )) as unknown as JSONObject;
       },
     );
+
+    /*
+     * A database's settings (#11147): how it is reached, what else uses it,
+     * and what the caller may change - read by anyone who may read Data
+     * Observability, never with a connection string.
+     */
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.storeSettings(":id"),
+      READ_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        return (await DataObservabilityStoreSettings.read({
+          projectId,
+          dataStoreId: DataObservabilityAPI.readStoreId(req),
+          props,
+        })) as unknown as JSONObject;
+      },
+    );
+
+    // Renamed, or reached another way: by those who may connect a database.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.storeUpdate(":id"),
+      CONNECT_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: DataObservabilityAPI.readStoreId(req),
+          body: (req.body || {}) as JSONObject,
+          props,
+        });
+
+        return {};
+      },
+    );
+
+    // Data Observability forgets it; Data Security keeps it.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.storeRemove(":id"),
+      CONNECT_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        await DataObservabilityStoreSettings.remove({
+          projectId,
+          dataStoreId: DataObservabilityAPI.readStoreId(req),
+          props,
+        });
+
+        return {};
+      },
+    );
+
+    // Deleted from OneUptime: through Data Security's own delete while it relies on it.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.storeDelete(":id"),
+      CONNECT_PERMISSIONS,
+      async (
+        projectId: ObjectID,
+        req: ExpressRequest,
+        props: DatabaseCommonInteractionProps,
+      ) => {
+        await DataObservabilityStoreSettings.delete({
+          projectId,
+          dataStoreId: DataObservabilityAPI.readStoreId(req),
+          props,
+        });
+
+        return {};
+      },
+    );
+
+    // The Database Agents a database can be read through (#11148), for those who choose one.
+    this.post(
+      DATA_OBSERVABILITY_API_ROUTES.databaseAgents,
+      READ_PERMISSIONS,
+      async (projectId: ObjectID) => {
+        return {
+          agents: (await DataObservabilityDatabaseAgents.list(
+            projectId,
+          )) as unknown as Array<JSONObject>,
+        };
+      },
+    );
   }
 
+  /*
+   * The databases Data Observability reads, with how their last collection
+   * went. For a caller whose reads are narrowed (#6553), the ones holding a
+   * table they may read. The tables already read for the same request are
+   * passed in, so they are read once.
+   */
   public static async getStoreSummaries(
     projectId: ObjectID,
     now: Date,
+    scope: DataObservabilityScope = DataObservabilityReadScope.wholeProject(
+      projectId,
+    ),
+    readableAssets?: Array<DataAsset> | undefined,
   ): Promise<Array<DataObservabilityStoreSummary>> {
     const select: Select<DataStore> = {
       _id: true,
@@ -950,10 +1826,14 @@ export default class DataObservabilityAPI extends BaseAPI<
       tableHealthStatus: true,
       tableHealthMessage: true,
       tableHealthCollectedAt: true,
+      tableHealthAttemptedAt: true,
       tableHealthAssetCount: true,
+      tableHealthSkippedTables: true,
       connectionString: true,
       cloudConnectionId: true,
       watchedPaths: true,
+      tableHealthDatabaseServerId: true,
+      tableHealthRemovedAt: true,
     };
     const stores: Array<DataStore> = [
       ...(await DataStoreService.findBy({
@@ -961,6 +1841,8 @@ export default class DataObservabilityAPI extends BaseAPI<
           projectId,
           isArchived: false,
           kind: new Includes([...COLLECTABLE_KINDS]),
+          // Removed from Data Observability (#11147): Data Security's alone now.
+          tableHealthRemovedAt: QueryHelper.isNull(),
         },
         select,
         sort: { name: SortOrder.Ascending },
@@ -975,6 +1857,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           isArchived: false,
           kind: new Includes([...OBJECT_STORE_KINDS]),
           watchedPaths: QueryHelper.notNull(),
+          tableHealthRemovedAt: QueryHelper.isNull(),
         },
         select,
         sort: { name: SortOrder.Ascending },
@@ -985,9 +1868,23 @@ export default class DataObservabilityAPI extends BaseAPI<
     ];
 
     const lateByStore: Map<string, number> = new Map();
+    const alertsByStore: Map<string, number> =
+      await DataObservabilityAttentionReader.getAlertMonitorCountByStore(
+        projectId,
+      );
+    const assets: Array<DataAsset> =
+      readableAssets || (await this.readAssets(scope.assetQuery));
+    // The databases a narrowed caller sees: the ones holding a table they may read.
+    const storesWithReadableTables: Set<string> = new Set();
 
-    for (const asset of await this.readAssets(projectId)) {
-      if (asset.isDropped || !asset.dataStoreId) {
+    for (const asset of assets) {
+      if (!asset.dataStoreId) {
+        continue;
+      }
+
+      storesWithReadableTables.add(asset.dataStoreId.toString());
+
+      if (asset.isDropped) {
         continue;
       }
 
@@ -1004,24 +1901,55 @@ export default class DataObservabilityAPI extends BaseAPI<
       }
     }
 
+    // The Database Agents some are read through (#11148): whether each can read now.
+    const agents: Map<string, DatabaseAgentOfServer> =
+      await DataObservabilityDatabaseAgents.readByServer({
+        projectId,
+        serverIds: stores
+          .map((store: DataStore): ObjectID | undefined => {
+            return store.tableHealthDatabaseServerId;
+          })
+          .filter((id: ObjectID | undefined): id is ObjectID => {
+            return Boolean(id);
+          }),
+      });
+
     /*
      * A store with no way in is watched by nobody: it is one of the suggestions
      * (DataSourceSuggestions), not a database waiting for its first collection.
      */
     return stores
       .filter((store: DataStore) => {
-        return Boolean(store.id) && isStoreConnected(store);
+        return (
+          Boolean(store.id) &&
+          isStoreConnected(store) &&
+          (scope.isWholeProject ||
+            storesWithReadableTables.has(store.id!.toString()))
+        );
       })
       .map((store: DataStore): DataObservabilityStoreSummary => {
+        const collector: DataObservabilityCollector =
+          getDataObservabilityCollector(store);
+        const agent: DatabaseAgentOfServer | undefined =
+          store.tableHealthDatabaseServerId
+            ? agents.get(
+                store.tableHealthDatabaseServerId.toString().toLowerCase(),
+              )
+            : undefined;
+
         return {
           dataStoreId: store.id!.toString(),
           name: store.name || "",
           kind: store.kind || "",
           isTableHealthEnabled: store.isTableHealthEnabled !== false,
-          collector: store.scanProbeId
-            ? DataObservabilityCollector.Probe
-            : DataObservabilityCollector.OneUptime,
+          collector,
           probeName: store.scanProbe?.name || null,
+          ...(collector === DataObservabilityCollector.DatabaseAgent
+            ? {
+                databaseServerName: agent?.server.name || null,
+                agentState: agent?.state || DataObservabilityAgentState.NoAgent,
+              }
+            : {}),
           status: store.tableHealthStatus || null,
           message: store.tableHealthMessage || null,
           collectedAt: store.tableHealthCollectedAt
@@ -1029,49 +1957,130 @@ export default class DataObservabilityAPI extends BaseAPI<
                 store.tableHealthCollectedAt,
               ).toISOString()
             : null,
+          attemptedAt: store.tableHealthAttemptedAt
+            ? OneUptimeDate.fromString(
+                store.tableHealthAttemptedAt,
+              ).toISOString()
+            : null,
           assetCount: store.tableHealthAssetCount || 0,
           lateAssetCount: lateByStore.get(store.id!.toString()) || 0,
+          alertMonitorCount: alertsByStore.get(store.id!.toString()) || 0,
+          skippedTables: (
+            readSkippedTables(store.tableHealthSkippedTables, now)?.tables || []
+          ).map((table: SkippedTable): DataObservabilitySkippedTable => {
+            return {
+              table: table.table,
+              read: table.read,
+              reason: table.reason,
+              nextTryAt: table.nextTryAt,
+            };
+          }),
         };
       });
   }
 
-  public static async getOverview(
+  // How each of some checks stands now, for a list of them: the Checks page's Status.
+  public static async getCheckHealth(
     projectId: ObjectID,
-  ): Promise<DataObservabilityOverview> {
-    const now: Date = OneUptimeDate.getCurrentDate();
+    body: JSONObject,
+    reader: DatabaseCommonInteractionProps,
+  ): Promise<DataObservabilityCheckHealthResponse> {
+    const given: unknown = body["dataCheckIds"];
+
+    if (!Array.isArray(given)) {
+      throw new BadDataException("Name the checks: dataCheckIds.");
+    }
+
+    const ids: Array<string> = Array.from(
+      new Set(
+        given.filter((id: unknown): id is string => {
+          return typeof id === "string" && ObjectID.isValidUUID(id);
+        }),
+      ),
+    );
+
+    if (ids.length > MAX_CHECK_HEALTH_IDS) {
+      throw new BadDataException(
+        `Ask for at most ${MAX_CHECK_HEALTH_IDS} checks at a time.`,
+      );
+    }
+
+    if (ids.length === 0) {
+      return { checks: {} };
+    }
+
+    // A check the reader may not read is left out, as a check of another project is (#6553).
+    const scope: DataObservabilityScope = await DataObservabilityReadScope.get(
+      projectId,
+      reader,
+    );
+    const checks: Array<DataCheck> = await DataCheckService.findBy({
+      query: withConditions<DataCheck>(scope.checkQuery, {
+        _id: QueryHelper.any(ids),
+      }),
+      select: {
+        _id: true,
+        checkType: true,
+        isEnabled: true,
+        lastRunAt: true,
+        lastRunStatus: true,
+        monitorId: true,
+      },
+      skip: 0,
+      limit: ids.length,
+      props: { isRoot: true },
+    });
+    const answers: Map<string, DataCheckHealthAnswer> =
+      await DataObservabilityAttentionReader.getCheckHealth({
+        projectId,
+        reader,
+        checks,
+      });
+    const response: DataObservabilityCheckHealthResponse = { checks: {} };
+
+    for (const [id, answer] of answers) {
+      response.checks[id] = answer;
+    }
+
+    return response;
+  }
+
+  /*
+   * What needs someone now, for whoever asked, with what it is worked out
+   * from: the Overview's figures and its Needs Attention, and the Issues
+   * page, read the same way.
+   */
+  public static async readAttentionState(data: {
+    projectId: ObjectID;
+    now: Date;
+    reader: DatabaseCommonInteractionProps;
+  }): Promise<DataObservabilityAttentionState> {
+    const scope: DataObservabilityScope = await DataObservabilityReadScope.get(
+      data.projectId,
+      data.reader,
+    );
+    const assets: Array<DataAsset> = await this.readAssets(scope.assetQuery);
     const stores: Array<DataObservabilityStoreSummary> =
-      await this.getStoreSummaries(projectId, now);
-    const assets: Array<DataAsset> = await this.readAssets(projectId);
+      await this.getStoreSummaries(data.projectId, data.now, scope, assets);
     const lateAssets: Array<DataObservabilityOverviewAsset> = [];
-    let assetCount: number = 0;
-    let droppedAssetCount: number = 0;
-    let unusedAssetCount: number = 0;
-    let unusedSizeInBytes: number = 0;
 
     for (const asset of assets) {
-      if (asset.isDropped) {
-        droppedAssetCount++;
+      if (asset.isDropped || !asset.id) {
         continue;
-      }
-
-      assetCount++;
-
-      if (isDataAssetUnused({ unreadSince: asset.unreadSince, now })) {
-        unusedAssetCount++;
-        unusedSizeInBytes += asset.sizeInBytes || 0;
       }
 
       const result: DataAssetFreshnessResult = getDataAssetFreshness({
         kind: asset.assetKind,
         lastChangedAt: asset.lastChangedAt,
         updateIntervalInSeconds: asset.updateIntervalInSeconds,
-        now,
+        now: data.now,
       });
 
-      if (result.freshness === DataAssetFreshness.Late && asset.id) {
+      if (result.freshness === DataAssetFreshness.Late) {
         lateAssets.push({
           dataAssetId: asset.id.toString(),
           assetKey: asset.assetKey || "",
+          dataStoreId: asset.dataStoreId?.toString() || null,
           dataStoreName: asset.dataStoreName || "",
           lastChangedAt: asset.lastChangedAt
             ? OneUptimeDate.fromString(asset.lastChangedAt).toISOString()
@@ -1091,15 +2100,100 @@ export default class DataObservabilityAPI extends BaseAPI<
       },
     );
 
-    const since: Date = OneUptimeDate.addRemoveDays(
+    const attention: DataObservabilityAttention =
+      await DataObservabilityAttentionReader.read({
+        projectId: data.projectId,
+        now: data.now,
+        reader: data.reader,
+        stores,
+        lateAssets,
+        scope,
+      });
+
+    return { scope, assets, stores, lateAssets, attention };
+  }
+
+  // A page of what needs someone, worst first, filtered: the Issues page.
+  public static async getIssues(
+    projectId: ObjectID,
+    body: JSONObject,
+    reader: DatabaseCommonInteractionProps,
+  ): Promise<DataObservabilityIssuesResponse> {
+    // A filter it cannot read is refused before anything is read.
+    const request: DataObservabilityIssuesRequest =
+      DataObservabilityIssues.readRequest(body);
+    const state: DataObservabilityAttentionState =
+      await this.readAttentionState({
+        projectId,
+        now: OneUptimeDate.getCurrentDate(),
+        reader,
+      });
+
+    return await DataObservabilityIssues.answer({
+      request,
+      items: state.attention.items,
+      storeIdByCheckId: state.attention.storeIdByCheckId,
+      stores: state.stores,
+      reader,
+    });
+  }
+
+  public static async getOverview(
+    projectId: ObjectID,
+    // Whoever asked: the alerts named are the ones they may see. Read as nobody, none private.
+    reader: DatabaseCommonInteractionProps = {},
+  ): Promise<DataObservabilityOverview> {
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const [state, owners]: [
+      DataObservabilityAttentionState,
+      { tableOwnerCount: number; ownerRuleCount: number },
+    ] = await Promise.all([
+      this.readAttentionState({ projectId, now, reader }),
+      DataObservabilityAttentionReader.getOwnerCounts(projectId),
+    ]);
+    const { scope, assets, stores, lateAssets, attention } = state;
+    let assetCount: number = 0;
+    let droppedAssetCount: number = 0;
+    let unusedAssetCount: number = 0;
+    let unusedSizeInBytes: number = 0;
+
+    for (const asset of assets) {
+      if (asset.isDropped) {
+        droppedAssetCount++;
+        continue;
+      }
+
+      assetCount++;
+
+      if (isDataAssetUnused({ unreadSince: asset.unreadSince, now })) {
+        unusedAssetCount++;
+        unusedSizeInBytes += asset.sizeInBytes || 0;
+      }
+    }
+
+    // A length of time, the same on every server (issue #8236).
+    const since: Date = OneUptimeDate.addRemoveDurationInDays(
       now,
       -SCHEMA_CHANGE_WINDOW_IN_DAYS,
     );
+    // A narrowed caller sees the schema changes of the tables they may read (#6553).
+    const feedScope: Query<DataAssetFeed> = scope.isWholeProject
+      ? { projectId }
+      : {
+          projectId,
+          dataAssetId: QueryHelper.any(
+            assets
+              .map((asset: DataAsset): string => {
+                return asset.id?.toString() || "";
+              })
+              .filter(Boolean),
+          ),
+        };
 
     const schemaChangeCount: number = (
       await DataAssetFeedService.countBy({
         query: {
-          projectId,
+          ...feedScope,
           dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
           postedAt: QueryHelper.greaterThanEqualTo(since),
         },
@@ -1109,7 +2203,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
     const recentFeed: Array<DataAssetFeed> = await DataAssetFeedService.findBy({
       query: {
-        projectId,
+        ...feedScope,
         dataAssetFeedEventType: new Includes(SCHEMA_CHANGE_EVENTS),
       },
       select: {
@@ -1143,6 +2237,17 @@ export default class DataObservabilityAPI extends BaseAPI<
         };
       });
 
+    // A database nobody watches needs no alerts: the ones watched do.
+    const watchedStores: Array<DataObservabilityStoreSummary> = stores.filter(
+      (store: DataObservabilityStoreSummary) => {
+        return store.isTableHealthEnabled;
+      },
+    );
+    const storesWithoutAlerts: Array<DataObservabilityStoreSummary> =
+      watchedStores.filter((store: DataObservabilityStoreSummary) => {
+        return store.alertMonitorCount === 0;
+      });
+
     return {
       storeCount: stores.length,
       assetCount,
@@ -1159,7 +2264,54 @@ export default class DataObservabilityAPI extends BaseAPI<
       lateAssets: lateAssets.slice(0, OVERVIEW_LIST_LENGTH),
       recentChanges,
       stores,
+      attention: attention.items.slice(0, MAX_DATA_ATTENTION_ITEMS),
+      attentionCount: attention.items.length,
+      failingCheckCount: attention.failingCheckCount,
+      setup: {
+        storeCount: watchedStores.length,
+        storesWithAlertsCount:
+          watchedStores.length - storesWithoutAlerts.length,
+        firstStoreWithoutAlertsId: storesWithoutAlerts[0]?.dataStoreId || null,
+        checkCount: attention.checkCount,
+        pipelineCount: attention.pipelineCount,
+        tableOwnerCount: owners.tableOwnerCount,
+        ownerRuleCount: owners.ownerRuleCount,
+      },
     };
+  }
+
+  // A route about one table answers only for a table its caller may read (#6553).
+  public static async assertCanReadTable(
+    projectId: ObjectID,
+    dataAssetId: ObjectID,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<void> {
+    if (
+      !(await DataObservabilityReadScope.canReadTable({
+        projectId,
+        dataAssetId,
+        props,
+      }))
+    ) {
+      throw new BadDataException("Table not found.");
+    }
+  }
+
+  // An action on one check is taken only on a check its caller may change (#6553).
+  public static async assertCanChangeCheck(
+    projectId: ObjectID,
+    dataCheckId: ObjectID,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<void> {
+    if (
+      !(await DataObservabilityReadScope.canChangeCheck({
+        projectId,
+        dataCheckId,
+        props,
+      }))
+    ) {
+      throw new BadDataException("Data check not found.");
+    }
   }
 
   public static async connectStore(
@@ -1188,9 +2340,19 @@ export default class DataObservabilityAPI extends BaseAPI<
         : "";
     const probeIdValue: unknown = body["probeId"];
     const probeConnectionVariable: unknown = body["probeConnectionVariable"];
+    const databaseServerIdValue: unknown = body["databaseServerId"];
     let probe: Probe | null = null;
+    let agent: { server: DatabaseServer; databaseName: string } | null = null;
 
-    if (typeof probeIdValue === "string" && probeIdValue) {
+    if (typeof databaseServerIdValue === "string" && databaseServerIdValue) {
+      // A Database Agent that already reaches the database (#11148): no login leaves it.
+      agent = await DataObservabilityStoreSettings.readAgentChoice({
+        projectId,
+        kind: info.kind,
+        databaseServerId: databaseServerIdValue,
+        databaseName: body["databaseName"],
+      });
+    } else if (typeof probeIdValue === "string" && probeIdValue) {
       if (!ObjectID.isValidUUID(probeIdValue)) {
         throw new BadDataException("Probe not found.");
       }
@@ -1212,22 +2374,26 @@ export default class DataObservabilityAPI extends BaseAPI<
           "Name the probe's environment variable that holds the connection string: upper-case letters, digits and underscores, not one of the probe's own settings.",
         );
       }
-    } else if (!connectionString) {
-      throw new BadDataException(
-        "Give a connection string, or choose a probe that holds one in an environment variable.",
-      );
     }
 
     const existingStoreId: unknown = body["dataStoreId"];
+    const isKnownStore: boolean =
+      typeof existingStoreId === "string" && existingStoreId.length > 0;
+
+    // A store the project knows of may keep the connection string Data Security keeps for it.
+    if (!agent && !probe && !connectionString && !isKnownStore) {
+      throw new BadDataException(NO_WAY_IN_MESSAGE);
+    }
 
     // A store the project already knows of takes the connection, rather than a second row.
-    if (typeof existingStoreId === "string" && existingStoreId) {
+    if (isKnownStore) {
       return await DataObservabilityAPI.connectKnownStore({
         projectId,
-        dataStoreId: existingStoreId,
+        dataStoreId: existingStoreId as string,
         connectionString,
         probe,
         probeConnectionVariable: probeConnectionVariable as string | undefined,
+        agent,
       });
     }
 
@@ -1239,15 +2405,20 @@ export default class DataObservabilityAPI extends BaseAPI<
     store.kind = info.kind;
     store.provider = info.provider;
     store.family = info.family;
-    store.discoveredFrom = "Manual";
+    // Data Security lists it as connected from here: Data Observability's to delete while Data Security holds nothing of it.
+    store.discoveredFrom = DATA_OBSERVABILITY_FOUND_FROM;
     store.storeKey = `manual:${ObjectID.generate().toString()}`;
     store.firstSeenAt = now;
     store.lastSeenAt = now;
     store.isTableHealthEnabled = true;
+    store.nextTableHealthCollectionAt = now;
     // Data Observability reads the catalog; content scans are Data Security's to turn on.
     store.isContentScanEnabled = false;
 
-    if (probe?.id) {
+    if (agent) {
+      store.tableHealthDatabaseServerId = agent.server.id!;
+      store.tableHealthDatabaseName = agent.databaseName;
+    } else if (probe?.id) {
       store.scanProbeId = probe.id;
       store.probeConnectionVariable = probeConnectionVariable as string;
     } else {
@@ -1259,7 +2430,8 @@ export default class DataObservabilityAPI extends BaseAPI<
       props: { isRoot: true },
     });
 
-    if (!probe?.id) {
+    // OneUptime's workers read it now; a probe or a Database Agent at its next poll.
+    if (!probe?.id && !agent) {
       await queueTableHealthCollection({
         projectId,
         dataStoreId: created.id!,
@@ -1275,6 +2447,7 @@ export default class DataObservabilityAPI extends BaseAPI<
     connectionString: string;
     probe: Probe | null;
     probeConnectionVariable: string | undefined;
+    agent: { server: DatabaseServer; databaseName: string } | null;
   }): Promise<DataObservabilityConnectStoreResponse> {
     if (!ObjectID.isValidUUID(data.dataStoreId)) {
       throw new BadDataException("Database not found.");
@@ -1287,7 +2460,12 @@ export default class DataObservabilityAPI extends BaseAPI<
         isArchived: false,
         kind: new Includes([...COLLECTABLE_KINDS]),
       },
-      select: { _id: true },
+      select: {
+        _id: true,
+        kind: true,
+        connectionString: true,
+        scanProbeId: true,
+      },
       props: { isRoot: true },
     });
 
@@ -1295,21 +2473,59 @@ export default class DataObservabilityAPI extends BaseAPI<
       throw new BadDataException("Database not found.");
     }
 
+    if (data.agent && !getDatabaseAgentEngineOfKind(known.kind)) {
+      throw new BadDataException(
+        "A Database Agent reads PostgreSQL and MySQL databases for Data Observability. Choose OneUptime or a probe for this one.",
+      );
+    }
+
+    if (
+      !data.agent &&
+      !data.probe?.id &&
+      !data.connectionString &&
+      !known.connectionString
+    ) {
+      throw new BadDataException(NO_WAY_IN_MESSAGE);
+    }
+
+    /*
+     * A store with no way in until now was never sampled by Data Security,
+     * whatever its switch said. Connected from here, it stays so: the login
+     * given here reads the catalog, and no value leaves the database until
+     * Data Security turns its content scans on.
+     */
+    const hadNoWayIn: boolean = !known.connectionString && !known.scanProbeId;
+
     await DataStoreService.updateOneById({
       id: known.id,
       data: {
         isTableHealthEnabled: true,
-        ...(data.probe?.id
+        // Removed from Data Observability once (#11147): connected again, it is back.
+        tableHealthRemovedAt: null,
+        nextTableHealthCollectionAt: OneUptimeDate.getCurrentDate(),
+        ...(hadNoWayIn && !data.agent ? { isContentScanEnabled: false } : {}),
+        ...(data.agent
           ? {
-              scanProbeId: data.probe.id,
-              probeConnectionVariable: data.probeConnectionVariable,
+              tableHealthDatabaseServerId: data.agent.server.id!,
+              tableHealthDatabaseName: data.agent.databaseName,
             }
-          : { connectionString: data.connectionString }),
+          : {
+              tableHealthDatabaseServerId: null,
+              tableHealthDatabaseName: null,
+              ...(data.probe?.id
+                ? {
+                    scanProbeId: data.probe.id,
+                    probeConnectionVariable: data.probeConnectionVariable,
+                  }
+                : data.connectionString
+                  ? { connectionString: data.connectionString }
+                  : {}),
+            }),
       } as never,
       props: { isRoot: true },
     });
 
-    if (!data.probe?.id) {
+    if (!data.probe?.id && !data.agent) {
       await queueTableHealthCollection({
         projectId: data.projectId,
         dataStoreId: known.id,
@@ -1319,11 +2535,12 @@ export default class DataObservabilityAPI extends BaseAPI<
     return { dataStoreId: known.id.toString() };
   }
 
+  // The tables of the project its caller may read: their scope's query (DataObservabilityReadScope).
   private static async readAssets(
-    projectId: ObjectID,
+    assetQuery: Query<DataAsset>,
   ): Promise<Array<DataAsset>> {
     return await DataAssetService.findBy({
-      query: { projectId },
+      query: assetQuery,
       select: {
         _id: true,
         assetKey: true,
@@ -1350,13 +2567,29 @@ export default class DataObservabilityAPI extends BaseAPI<
       req: ExpressRequest,
       props: DatabaseCommonInteractionProps,
     ) => Promise<JSONObject>,
-    // Whether a project API key may call it too: what a build in CI signs in with.
-    options: { allowsApiKey: boolean } = { allowsApiKey: false },
+    /*
+     * Whether a project API key may call it too: what a build in CI signs in
+     * with - and the status an answer goes out with, when it is not 200 (a
+     * circuit breaker's stop, for a step that reads only the status code).
+     */
+    options: {
+      allowsApiKey: boolean;
+      getStatusCode?:
+        | ((answer: JSONObject, req: ExpressRequest) => number | null)
+        | undefined;
+    } = { allowsApiKey: false },
   ): void {
     this.router.post(
       route,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      /*
+       * A change or an action of Data Observability - every route but its reads -
+       * is refused while the server has switched it off (#7479).
+       */
+      ...(permissions === READ_PERMISSIONS
+        ? []
+        : [ServerProductRoutes.refuseWhileOff(ProductKey.DataObservability)]),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const props: DatabaseCommonInteractionProps =
@@ -1373,8 +2606,16 @@ export default class DataObservabilityAPI extends BaseAPI<
           });
 
           const answer: JSONObject = await handler(projectId, req, props);
+          const statusCode: number | null = options.getStatusCode
+            ? options.getStatusCode(answer, req)
+            : null;
 
-          return Response.sendJsonObjectResponse(req, res, answer);
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer,
+            statusCode ? { statusCode: new StatusCode(statusCode) } : undefined,
+          );
         } catch (error) {
           next(error);
         }
@@ -1388,6 +2629,17 @@ export default class DataObservabilityAPI extends BaseAPI<
     const b: Buffer = Buffer.from(given);
 
     return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  // The :id of a database's route; a malformed one is a database not found.
+  private static readStoreId(req: ExpressRequest): ObjectID {
+    const id: string = String(req.params["id"] || "");
+
+    if (!ObjectID.isValidUUID(id)) {
+      throw new BadDataException(DATABASE_NOT_FOUND_MESSAGE);
+    }
+
+    return new ObjectID(id);
   }
 
   private static readId(req: ExpressRequest): ObjectID {
@@ -1415,8 +2667,20 @@ export default class DataObservabilityAPI extends BaseAPI<
         _id: new ObjectID(id),
         projectId,
         kind: new Includes([...COLLECTABLE_KINDS, ...OBJECT_STORE_KINDS]),
+        tableHealthRemovedAt: QueryHelper.isNull(),
       },
-      select: { _id: true, scanProbeId: true },
+      /*
+       * Its name, and whether its tables are watched, for the audit log's
+       * entry when that is what the request changes.
+       */
+      select: {
+        _id: true,
+        projectId: true,
+        name: true,
+        scanProbeId: true,
+        tableHealthDatabaseServerId: true,
+        isTableHealthEnabled: true,
+      },
       props: { isRoot: true },
     });
 

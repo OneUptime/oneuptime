@@ -9,10 +9,11 @@ import {
   getAllVMwareMetricCategories,
   VMwareMetricDefinition,
   VMwareMetricCategory,
+  getVMwareMetricCategoryLabel,
 } from "Common/Types/Monitor/VMwareMetricCatalog";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import MetricPickerDescription from "../MetricPickerDescription";
 
 export interface ComponentProps {
   selectedMetricId?: string | undefined;
@@ -42,11 +43,17 @@ const VMwareMetricPicker: FunctionComponent<ComponentProps> = (
         },
       );
 
+      // The group's heading, a key of the catalog's (#8353).
+      const heading: string = getVMwareMetricCategoryLabel(category);
+
       return {
-        label: category,
+        label: translator.translateText(heading) || heading,
         options: categoryMetrics.map((m: VMwareMetricDefinition) => {
           return {
             label: `${translator.translateText(m.friendlyName)}${m.unit ? ` (${m.unit})` : ""}`,
+            // In the reader's words already: never looked up again.
+            isUserContent: true,
+            isInPageDirection: true,
             value: m.id,
           };
         }),
@@ -64,6 +71,9 @@ const VMwareMetricPicker: FunctionComponent<ComponentProps> = (
   const selectedOption: DropdownOption | undefined = selectedMetric
     ? {
         label: `${translator.translateText(selectedMetric.friendlyName)}${selectedMetric.unit ? ` (${selectedMetric.unit})` : ""}`,
+        // In the reader's words already: never looked up again.
+        isUserContent: true,
+        isInPageDirection: true,
         value: selectedMetric.id,
       }
     : undefined;
@@ -93,23 +103,10 @@ const VMwareMetricPicker: FunctionComponent<ComponentProps> = (
       />
 
       {selectedMetric && (
-        <p className="mt-2 text-xs text-gray-500">
-          <TranslatedSentence
-            template="{{description}} — Metric: {{metric}}"
-            values={{
-              description: translator.translateText(
-                selectedMetric.description,
-              ) as string,
-            }}
-            slots={{
-              metric: (
-                <code className="bg-gray-100 px-1 rounded text-xs">
-                  {selectedMetric.metricName}
-                </code>
-              ),
-            }}
-          />
-        </p>
+        <MetricPickerDescription
+          description={selectedMetric.description}
+          metricName={selectedMetric.metricName}
+        />
       )}
     </div>
   );

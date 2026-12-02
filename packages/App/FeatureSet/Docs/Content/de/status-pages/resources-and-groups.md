@@ -2,6 +2,9 @@
 
 Eine Ressource ist eine Zeile auf Ihrer Statusseite: ein Monitor oder eine Monitor-Gruppe, mit einem Namen, den Ihre Kunden verstehen, ihrem aktuellen Status und, wenn Sie möchten, ihrer Verfügbarkeit und ihrem Verlauf. Gruppen sind Abschnitte, die Ressourcen enthalten, sodass sich eine Seite mit vierzig Monitoren als „API“, „Web-App“ und „Datenpipeline“ liest statt als endlose Liste. Beides bauen Sie auf einem Bildschirm: Öffnen Sie eine Statusseite und wählen Sie **Ressourcen** in ihrem Seitenmenü.
 
+> [!TIP]
+> Neu hier? Folgen Sie zuerst der Anleitung: [Eine Statusseite veröffentlichen](/docs/guides/status-page).
+
 :::cards
 - [Einen Monitor hinzufügen](#einen-monitor-hinzufügen): Einen Monitor auf die Seite bringen, mit dem Namen, den Besucher lesen.
 - [Gruppen](#gruppen): Die Seite in Abschnitte teilen und diese verschachteln.
@@ -30,8 +33,10 @@ flowchart TB
 Eine Ressource entscheidet über mehr als die Farbe ihrer Zeile:
 
 - **Archivierte Monitore werden nicht angezeigt.** Ein archivierter Monitor wird nicht mehr geprüft, sein letzter Status ist also eingefroren; die Seite lässt seine Zeile weg (und lässt ihn aus dem Status einer Monitor-Gruppe heraus), statt diesen eingefrorenen Status so zu zeigen, als wäre er aktuell. Die Zeile bleibt erhalten, sodass sie wieder erscheint, sobald Sie den Monitor aus dem Archiv holen.
+- **Ein Monitor mit ausgeschalteter Überwachung zeigt Nicht überwacht.** Nichts prüft ihn, der Status, den er zuletzt hatte, sagt jetzt also nichts: Seine Zeile zeigt **Nicht überwacht** in Grau und zählt weder für die Gruppe darüber noch für das Banner mit dem Gesamtstatus. Seine Verlaufsbalken behalten seinen Verlauf bis zum Ausschalten seiner Überwachung und lassen die Zeit danach aus: Ein Tag, an dem sie aus war, zeigt **Nicht überwacht** statt keiner Daten, und ein Tag, an dem sie teilweise aus war, sagt, wie lange. Eine Monitor-Gruppe zählt nur ihre Monitore mit eingeschalteter Überwachung und zeigt **Nicht überwacht**, wenn sie für alle ausgeschaltet ist; ihre Balken und ihre Verfügbarkeit lassen bei jedem Monitor die Zeit mit ausgeschalteter Überwachung aus, und ein Tag, an dem sie für alle aus war, zeigt ebenfalls **Nicht überwacht**. Wird nichts auf der Seite überwacht, sagt das Banner das. Balken und Verfügbarkeit lassen ebenso die Zeit heraus, in der ein von Hand gemeldeter Vorfall oder ein Wartungsereignis einen Monitor pausiert hat, ohne ihn in einen Status zu setzen: Sein Status war nur, was seine letzte Prüfung sah, und ein Tag, den eine solche Pause herausgelassen hat, zeigt **Durch einen Vorfall pausiert** oder **Wegen geplanter Wartung pausiert** statt **Nicht überwacht**. Hat der Vorfall oder das Ereignis den Monitor in einen Status gesetzt, zählt die Pause als dieser Status. Siehe [Überwachung, während ein Vorfall offen ist](/docs/incidents/declaring-incidents#überwachung-während-ein-vorfall-offen-ist) und [Was ein Ereignis beeinflusst](/docs/scheduled-maintenance/index#was-ein-ereignis-beeinflusst).
+- **Ein Monitor, den noch nichts geprüft hat, zeigt Noch nicht überwacht.** Jeder Monitor beginnt in einem betriebsbereiten Status, bis seine erste Prüfung zurückkommt, zeigt seine Zeile also **Noch nicht überwacht** in Grau statt dieses Status und zählt weder für die Gruppe darüber noch für das Banner mit dem Gesamtstatus. Eine Monitor-Gruppe lässt ihre Monitore, die noch nichts geprüft hat, aus ihrem Status heraus und zeigt **Noch nicht überwacht**, wenn noch keiner von ihnen geprüft wurde. Seine Verlaufsbalken und seine Verfügbarkeit beginnen ebenfalls mit der ersten Prüfung: Ein Tag davor zeigt keine Daten, keinen Tag in Betrieb, und eine Ressource, die noch nicht geprüft wurde, zeigt einen Gedankenstrich als Verfügbarkeit und bleibt bei der Verfügbarkeit der Gruppe darüber und beim Prozentsatz der Gesamtverfügbarkeit außen vor. Ein Status, den ein Vorfall oder eine Person vor der ersten Prüfung gesetzt hat, wird so gezeigt und in der Verfügbarkeit gezählt, wie er ist. Wurde noch nichts auf der Seite geprüft, sagt das Banner das.
 - **Ressourcen entscheiden, welche Vorfälle die Seite zeigt.** Ein Vorfall erscheint hier, und die Abonnenten der Seite erfahren davon, wenn einer der Monitore des Vorfalls eine Ressource auf der Seite ist, direkt oder über eine Monitor-Gruppe. Stellen Sie denselben Monitor auf mehrere Seiten, erreichen seine Vorfälle alle davon, sofern ein Vorfall nicht auf einige dieser Seiten beschränkt ist. Siehe [Eine Statusseite pro Zielgruppe](/docs/status-pages/one-status-page-per-audience).
-- **Die Zeile einer Monitor-Gruppe steht für jeden Monitor darin, auch für Abonnenten.** Auf einer Seite, auf der Abonnenten Ressourcen wählen können, erfährt jemand, der eine Monitor-Gruppe abonniert, von Vorfällen, geplanten Wartungen und Ankündigungen zu jedem Monitor der Gruppe, als hätte er diesen Monitor gewählt. Siehe [Abonnenten & Ankündigungen](/docs/status-pages/subscribers#abonnenten-ressourcen-und-ereignistypen-wählen-lassen).
+- **Die Zeile einer Monitor-Gruppe steht für jeden Monitor darin, auch für Abonnenten.** Auf einer Seite, auf der Abonnenten Ressourcen wählen können, erfährt jemand, der eine Monitor-Gruppe abonniert, von Vorfällen, Wartungsereignissen und Ankündigungen zu jedem Monitor der Gruppe, als hätte er diesen Monitor gewählt. Siehe [Abonnenten & Ankündigungen](/docs/status-pages/subscribers#abonnenten-ressourcen-und-ereignistypen-wählen-lassen).
 
 ## Der Bildschirm Ressourcen
 
@@ -61,7 +66,7 @@ Der Dialog **Add a monitor to {group}** öffnet sich. Er besteht aus einer Seite
 
 ### Den Monitor wählen
 
-Wählen Sie ihn in **Überwachung** (Platzhalter **Überwachung auswählen**). **Anzeigename**, der Text, den Besucher lesen, wird mit dem Namen des Monitors gefüllt und folgt, wenn Sie einen anderen Monitor wählen, bis Sie einen eigenen Namen eingeben. Er wird getrennt vom Namen des Monitors gespeichert; eine Umbenennung hier ändert also nichts an der Überwachung.
+Wählen Sie ihn in **Monitor** (Platzhalter **Überwachung auswählen**). **Anzeigename**, der Text, den Besucher lesen, wird mit dem Namen des Monitors gefüllt und folgt, wenn Sie einen anderen Monitor wählen, bis Sie einen eigenen Namen eingeben. Er wird getrennt vom Namen des Monitors gespeichert; eine Umbenennung hier ändert also nichts an der Überwachung.
 
 ### Die Anzeigeoptionen festlegen, wenn Sie möchten
 
@@ -75,7 +80,9 @@ Klicken Sie auf **Monitor hinzufügen**. Die Zeile erscheint in der Gruppe und a
 In einer Rastergruppe fragt der Dialog über **Weitere Felder** außerdem nach der Zeile und der Spalte, in die der Monitor kommt; siehe [Listenlayout oder Rasterlayout](#listenlayout-oder-rasterlayout).
 
 > [!TIP]
-> Um mehrere Prüfungen als eine Zeile zu zeigen, fügen Sie eine [Monitor-Gruppe](/docs/monitor/monitor-groups) hinzu. Ist der Schalter **Monitor-Gruppen** eingeschaltet (**Projekteinstellungen** > **Erweitert** > **Feature-Flags**, der speichert, sobald Sie ihn umlegen), steht unter der Auswahlliste ein Link **Fügen Sie stattdessen eine Monitor-Gruppe hinzu.** Klicken Sie darauf, und aus **Überwachung** wird **Monitor-Gruppe** (**Überwachungsgruppe auswählen**); **Fügen Sie stattdessen einen Monitor hinzu.** schaltet zurück.
+> Um mehrere Prüfungen als eine Zeile zu zeigen, fügen Sie eine [Monitor-Gruppe](/docs/monitor/monitor-groups) hinzu. Ist der Schalter **Monitor-Gruppen** eingeschaltet (**Projekteinstellungen** > **Grundlegend** > **Produkte**, der speichert, sobald Sie ihn umlegen), steht unter der Auswahlliste ein Link **Fügen Sie stattdessen eine Monitor-Gruppe hinzu.** Klicken Sie darauf, und aus **Monitor** wird **Monitor-Gruppe** (**Überwachungsgruppe auswählen**); **Fügen Sie stattdessen einen Monitor hinzu.** schaltet zurück.
+
+**Ressource bearbeiten**, der Stift an einer Zeile, öffnet sich auf dem, was die Zeile zeigt: die Zeile einer Monitor-Gruppe auf **Monitor-Gruppe**, mit der Gruppe ausgewählt, und die Zeile eines Monitors auf **Monitor**. Ist der Schalter **Monitor-Gruppen** an, lautet der Link unter der Auswahlliste **Zeigen Sie stattdessen einen Monitor an.** in der Zeile einer Gruppe und **Zeigen Sie stattdessen eine Monitor-Gruppe an.** in der eines Monitors. Er tauscht die Auswahlliste nur in diesem Dialog, und das Speichern richtet die Zeile stattdessen auf das, was Sie gewählt haben. **Anzeigename** folgt der neuen Auswahl, solange er noch der Name dessen ist, was die Zeile zeigte, und bleibt, wie er ist, wenn Sie die Zeile umbenannt haben. In der Liste sagt die Zeile einer Gruppe, deren Anzeigename der eigene Name der Gruppe ist, **Wie der Name der Monitor-Gruppe**.
 
 ### Mehrere auf einmal hinzufügen
 
@@ -83,13 +90,17 @@ In einer Rastergruppe fragt der Dialog über **Weitere Felder** außerdem nach d
 
 Die Mehrfachauswahl hat einen Reiter **Beschriftungen**: Klicken Sie auf eine Beschriftung, und jeder Monitor, der sie trägt, wird auf einmal gewählt.
 
+Monitor-Gruppen fügen Sie genauso hinzu. Ist der Schalter **Monitor-Gruppen** an, hat **Weitere Aktionen** auch **Mehrere Monitor-Gruppen hinzufügen**, das **Mehrere Monitor-Gruppen hinzufügen** öffnet: eine Mehrfachauswahl **Monitor-Gruppen**, dann dieselben eingeklappten **Weitere Felder**. Jede Ressource übernimmt Anzeigenamen und Beschreibung von ihrer Monitor-Gruppe, und **Monitor-Gruppen hinzufügen** fügt sie alle hinzu; eine Monitor-Gruppe, die schon auf der Seite ist, bleibt, wie sie ist, und steht unter **Bereits hinzugefügt**. Der Link unter der Mehrfachauswahl, **Fügen Sie stattdessen Monitor-Gruppen hinzu.** oder **Fügen Sie stattdessen Monitore hinzu.**, wechselt zwischen den beiden Dialogen und behält die Anzeigeoptionen, die Sie eingestellt haben. In einer leeren Gruppe öffnet **Mehrere hinzufügen** mit Monitor-Gruppen, wenn **Monitor hinzufügen** auf sie umgestellt wurde.
+
 ### Zweimal nach Beschriftung hinzuzufügen ist sicher
 
 Eine Statusseite führt einen Monitor nur einmal. Das Hinzufügen ist idempotent: Wählen Sie dieselbe Beschriftung erneut, nachdem Sie ein paar neue Monitore damit versehen haben, kommen nur die neuen hinzu – die Monitore, die schon auf der Seite sind, bleiben genau so, wie sie sind, mit dem Anzeigenamen und den Optionen, die Sie ihnen gegeben haben.
 
-Die Zusammenfassung am Ende des Massenhinzufügens sagt das: Hinzugefügte Monitore stehen unter **Hinzugefügt**, die schon vorhandenen unter **Already Added**. Nichts wird als Fehler gemeldet, und für sie wird nichts geschrieben.
+Die Zusammenfassung am Ende des Massenhinzufügens sagt das: Hinzugefügte Monitore stehen unter **Hinzugefügt**, die schon vorhandenen unter **Bereits hinzugefügt**. Nichts wird als Fehler gemeldet, und für sie wird nichts geschrieben.
 
 Dieselbe Regel gilt überall, wo eine Ressource entsteht. Einen Monitor, der schon auf der Seite ist, über das Formular für einen einzelnen Monitor hinzuzufügen oder eine bestehende Ressource im Bearbeitungsformular auf ihn zu richten, wird mit *„This monitor is already added to this status page“* abgelehnt – auch wenn die bestehende Ressource in einer anderen Gruppe liegt, denn ein Besucher sähe den Monitor trotzdem zweimal. Um einen Monitor in einer anderen Gruppe zu zeigen, löschen Sie seine bestehende Ressource und fügen ihn dort hinzu, wo Sie ihn haben wollen.
+
+Eine Ressource zeigt einen Monitor oder eine Monitor-Gruppe, nie beides und nie keins von beiden. Richten Sie eine Ressource auf das eine, wird das andere geleert, so dass eine Zeile in einer einzigen Änderung von einem Monitor zu einer Monitor-Gruppe wechselt. Über die API wird eine Ressource, die beides nennt, mit *„A status page resource shows a monitor or a monitor group, not both. Send one of them.“* abgelehnt, und eine, die keins von beiden nennt, oder eine Änderung, die ihr keins von beiden ließe, mit *„A status page resource needs a monitor or a monitor group to show“*.
 
 ## Anzeigeoptionen einer Ressource
 
@@ -107,15 +118,17 @@ Der Abschnitt **Weitere Felder** ist im Formular für einen einzelnen Monitor un
 
 ## Verfügbarkeitsprozente und Verlaufsdiagramme
 
-**Verfügbarkeit % anzeigen** und **Statusverlaufsdiagramm anzeigen** lesen beide eine seitenweite Einstellung: wie viele Tage sie abdecken. Das ist **Verfügbarkeitsverlauf** in der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Erweiterte Einstellungen**. Sie akzeptiert 1 bis 90 Tage und steht standardmäßig auf 90. Schalten Sie die Schalter also pro Ressource ein und legen Sie das Fenster einmal für die ganze Seite fest.
+**Verfügbarkeit % anzeigen** und **Statusverlaufsdiagramm anzeigen** lesen beide eine seitenweite Einstellung: wie viele Tage sie abdecken. Das ist **Verfügbarkeitsverlauf** in der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen**. Sie akzeptiert 1 bis 90 Tage und steht standardmäßig auf 90. Schalten Sie die Schalter also pro Ressource ein und legen Sie das Fenster einmal für die ganze Seite fest.
 
 **Die Genauigkeit ist eine Abwägung.** **Verfügbarkeitsgenauigkeit auswählen** bietet `99% (No Decimal)`, `99.9% (One Decimal)`, `99.99% (Two Decimal)` und `99.999% (Three Decimal)`. Mehr Nachkommastellen wirken genau und laden zu Diskussionen über die dritte ein; wenn Sie ein SLA mit drei Neunen veröffentlichen, passen Sie sich daran an und nicht mehr.
 
 Gruppen haben ihre eigenen Kopien dieser Schalter (siehe unten), sodass eine Gruppe einen zusammengefassten Prozentsatz zeigen kann, während die Monitore darin still bleiben, oder umgekehrt.
 
-Die Farben der Balken des Verlaufsdiagramms werden unter **Weitere Einstellungen** auf der Seite **Branding** festgelegt, und welche Monitorstatus als „ausgefallen“ zählen, in **Zählt als Ausfallzeit**, in der Karte **Was Ihre Statusseite zeigt** unter **Erweiterte Einstellungen** – beides erklärt [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
+Die Farben der Balken des Verlaufsdiagramms werden unter **Weitere Einstellungen** auf der Seite **Branding** festgelegt, und welche Monitorstatus als „ausgefallen“ zählen, in **Zählt als Ausfallzeit**, in der Karte **Was Ihre Statusseite zeigt** unter **Einstellungen** – beides erklärt [Statusseiten – Branding & Domains](/docs/status-pages/branding-and-domains).
 
-Jeder Balken ist ein Tag. Zeigen Sie auf einen Balken oder klicken Sie ihn an (auf dem Telefon antippen, mit der Tastatur Enter drücken), um den Tag zu lesen: seine Verfügbarkeit, wie lange jeder Status dauerte, die an diesem Tag gemeldeten Vorfälle und die geplante Wartung, die an ihm lief, jeweils mit einem Link auf ihre eigene Seite. Ein Tag mit geplanter Wartung trägt oben an seinem Balken einen blauen Streifen, und solange ein Ereignis läuft, steht neben dem Namen jeder Ressource seiner Monitore „In Wartung“. Wartung ändert weder die Farbe eines Balkens noch die Verfügbarkeit, die beide aus den Status des Monitors kommen: Damit geplante Arbeit nicht in die Verfügbarkeit eingeht, wählen Sie für das Ereignis bei **Monitor-Status ändern in** einen Status, der nicht zu den Status unter **Zählt als Ausfallzeit** der Seite gehört. Siehe [Was ein Ereignis beeinflusst](/docs/scheduled-maintenance/index#was-ein-ereignis-beeinflusst).
+Jeder Balken ist ein Tag. Zeigen Sie auf einen Balken oder klicken Sie ihn an (auf dem Telefon antippen, mit der Tastatur Enter drücken), um den Tag zu lesen: seine Verfügbarkeit, wie lange jeder Status dauerte, die an diesem Tag gemeldeten Vorfälle und die geplante Wartung, die an ihm lief, jeweils mit einem Link auf ihre eigene Seite. Auf einer Seite, die Episoden, aber keine Vorfälle zeigt, listet der Tag stattdessen die Episode auf, zu der jeder seiner Vorfälle gehört, jede nur einmal, mit einem Link auf die Seite der Episode. Ein Tag mit geplanter Wartung trägt oben an seinem Balken einen blauen Streifen, und solange ein Ereignis läuft, steht neben dem Namen jeder Ressource seiner Monitore „In Wartung“. Wartung ändert weder die Farbe eines Balkens noch die Verfügbarkeit, die beide aus den Status des Monitors kommen. Ein Ereignis mit einem **Monitor-Status ändern in** zählt seine Zeit als diesen Status: Damit geplante Arbeit als verfügbar zählt, geben Sie ihm einen Status, der nicht zu den Status unter **Zählt als Ausfallzeit** der Seite gehört. Ein Ereignis ohne einen solchen lässt seine Zeit aus den Balken und der Verfügbarkeit heraus, so wie Zeit mit ausgeschalteter Überwachung herausgelassen wird: Nichts hat den Monitor geprüft, der Status, in dem er belassen wurde, sagt also nichts über die Arbeit. Ein Tag, den sie füllt, zeigt **Wegen geplanter Wartung pausiert** statt **Nicht überwacht**. Siehe [Was ein Ereignis beeinflusst](/docs/scheduled-maintenance/index#was-ein-ereignis-beeinflusst).
+
+Jeder Balken ist ein Tag in der eigenen Zeitzone des Lesers, derselben, in der die Seite alle anderen Zeiten anzeigt, sodass der letzte Balken sein heutiger Tag ist. Der Balken einer Monitor-Gruppe zeigt, wie lange die Gruppe selbst an diesem Tag in jedem Status war: In jedem Moment hat die Gruppe den schlechtesten Status ihrer Monitore, sodass sich die Status eines Tages zu der Zeit addieren, in der mindestens einer ihrer Monitore geprüft wurde, und nie zu mehr als dem Tag.
 
 ## Gruppen
 
@@ -146,6 +159,7 @@ Die beiden Felder sind **Gruppenname** (`name`) und **Übergeordnete Gruppe** (`
   - **Gruppenbeschreibung** (`description`) – optionales Markdown, unter der Überschrift gezeigt. Ein Bild darin wird jedem Besucher gezeigt.
   - **Auf Statusseite standardmäßig erweitern** (`isExpandedByDefault`) – standardmäßig an: ob der Abschnitt für Besucher geöffnet oder zugeklappt beginnt.
   - **Aktuellen Gruppenstatus anzeigen** (`showCurrentStatus`) – standardmäßig an. Zeigt einen Status neben der Gruppenüberschrift.
+  - **Statusaggregation** (`statusAggregation`) – standardmäßig **Schlechtester Status**: wie die Gruppe die Status ihrer Ressourcen zusammenfasst (**Schlechtester Status**, **Teilausfall**, **Offline-Schwellenwert** oder **Bester Status**), mit **Offline-Schwellenwert (%)** (`offlineThresholdPercent`), sobald **Offline-Schwellenwert** gewählt ist.
   - **Verfügbarkeit % anzeigen** (`showUptimePercent`) – standardmäßig aus, mit **Verfügbarkeitsgenauigkeit auswählen**, sobald es an ist.
 
 Um eine Gruppe zu ändern, verwenden Sie **Gruppe bearbeiten** im Kopf des Bereichs oder **Gruppe bearbeiten** im Zeilenmenü des Navigators: **Statusseitengruppe bearbeiten** öffnet sich, mit einer Schaltfläche **Änderungen speichern**. Der Kopf des Bereichs zeigt Chips für die Einstellungen, die an sind – **Raster**, **Standardmäßig eingeklappt**, **Verfügbarkeit %** –, sodass Sie sehen, wie eine Gruppe eingerichtet ist, ohne das Formular zu öffnen.
@@ -264,6 +278,8 @@ Starten Sie den Import. Eine Tabelle **Importergebnisse** führt jede Zeile als 
 | `rowAxisValues` | Die Zeilenwerte, für eine Rastergruppe. |
 | `columnAxisLabel` | Den Namen der Spaltendimension, für eine Rastergruppe. |
 | `columnAxisValues` | Die Spaltenwerte, für eine Rastergruppe. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` oder `Best Status`. |
+| `offlineThresholdPercent` | Offline-Prozentsatz (1 bis 100), wenn `statusAggregation` gleich `Threshold` ist. |
 
 Der Import legt Gruppen an, keine Ressourcen: Fügen Sie danach Monitore mit **Monitor hinzufügen**, **Mehrere hinzufügen** oder einer Monitor-Regel hinzu.
 
@@ -271,6 +287,10 @@ Der Import legt Gruppen an, keine Ressourcen: Fügen Sie danach Monitore mit **M
 
 :::details „This monitor is already added to this status page“
 Eine Seite führt jeden Monitor nur einmal, auch über Gruppen hinweg. Der Monitor hat schon eine Ressource, vielleicht in einer anderen Gruppe oder von einer Monitor-Regel hinzugefügt. Suchen Sie ihn im Navigator, löschen Sie diese Ressource und fügen Sie den Monitor dort hinzu, wo Sie ihn haben wollen.
+:::
+
+:::details „A status page resource needs a monitor or a monitor group to show“
+Die API, Terraform oder ein Skript hat eine Ressource ohne Monitor und ohne Monitor-Gruppe gesendet, oder eine Änderung, die das leert, was sie zeigt. Senden Sie `monitorId` oder `monitorGroupId`, eines von beiden. Um eine Ressource auf die andere Art zu richten, senden Sie das Neue in derselben Änderung: Das Alte wird geleert. Ressourcen, die vor dieser Regel keins von beiden zeigten, wurden Besuchern nie gezeigt, und ein Upgrade löscht sie.
 :::
 
 :::details Ein hinzugefügter Monitor erscheint nicht auf der Statusseite

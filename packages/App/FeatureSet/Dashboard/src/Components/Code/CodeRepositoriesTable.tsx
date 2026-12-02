@@ -12,6 +12,8 @@ import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Link from "Common/UI/Components/Link/Link";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Table from "Common/UI/Components/Table/Table";
 import { TableEmptyStateProps } from "Common/UI/Components/Table/TableEmptyState";
 import {
@@ -29,6 +31,13 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import IsolatedLine, {
+  getIsolatedLine,
+} from "Common/UI/Components/IsolatedText/IsolatedLine";
+import { ReadingDirection } from "Common/Types/ReadingDirection";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * A list of a project's repositories in Code, drawn as every list in
@@ -48,10 +57,26 @@ import React, {
  * its name is a link too, for the keyboard.
  */
 
+/*
+ * A list the server pages (#10764): the table shows the page it was handed
+ * and asks for another, rather than paging through a list it holds whole.
+ */
+export interface CodeRepositoriesTablePaging {
+  // How many repositories the list holds in all.
+  totalCount: number;
+  pageNumber: number;
+  pageSize: number;
+  onNavigateToPage: (pageNumber: number, pageSize: number) => void;
+}
+
 export interface ComponentProps {
   id: string;
-  // The repositories to list, in order. The table pages through them.
+  /*
+   * The repositories to list, in order. The table pages through them -
+   * unless `paging` says they are one page of a list the server pages.
+   */
   repositories: Array<CodeRepositoryListItem>;
+  paging?: CodeRepositoriesTablePaging | undefined;
   // What the table shows with none to list.
   emptyState?: TableEmptyStateProps | undefined;
   // A repository OneUptime does not reach is drawn quieter: its mark grey.
@@ -171,15 +196,22 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
     .join(",");
 
   useEffect(() => {
-    setPageNumber(1);
+    if (!props.paging) {
+      setPageNumber(1);
+    }
   }, [listKey]);
 
   const page: { items: Array<CodeRepositoryListItem>; pageNumber: number } =
-    getRepositoriesPage({
-      repositories: props.repositories,
-      pageNumber,
-      pageSize,
-    });
+    props.paging
+      ? {
+          items: props.repositories,
+          pageNumber: props.paging.pageNumber,
+        }
+      : getRepositoriesPage({
+          repositories: props.repositories,
+          pageNumber,
+          pageSize,
+        });
 
   const columns: Columns<CodeRepositoryListItem> = [
     {
@@ -194,7 +226,24 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
        * (CODE_REPOSITORY_COLUMN_CLASS_NAME).
        */
       contentClassName: CODE_REPOSITORY_COLUMN_CLASS_NAME,
+      // A mark beside the name: the name reads its own way, the cell the page's.
+      getLineText: drawsItsOwnLines,
       getElement: (repository: CodeRepositoryListItem): ReactElement => {
+        /*
+         * The name, its organization/name and its description each read
+         * their own way (getIsolatedLine, IsolatedLine), so each is cut
+         * short at its own end: an English name on an Arabic page lost its
+         * start, its "..." at the page's end.
+         */
+        const nameLine: {
+          dir: ReadingDirection | undefined;
+          className: string;
+        } = getIsolatedLine({
+          text: repository.name,
+          pageLanguage: translator.language,
+          className:
+            "truncate font-medium text-gray-900 hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2",
+        });
         const fullName: string = getRepositoryFullName(repository);
         const hostNote: string = getRepositoryHostNote(repository);
         const shownFullName: string = [fullName, hostNote]
@@ -227,9 +276,10 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
                 <Link
                   to={getRepositoryRoute(repository.id)}
                   dataTestId="code-repository-name"
-                  className="truncate font-medium text-gray-900 hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+                  dir={nameLine.dir}
+                  className={nameLine.className}
                 >
-                  <>{repository.name}</>
+                  <IsolatedText text={repository.name || ""} />
                 </Link>
                 {/*
                  * The first column is drawn a step heavier (the row's name,
@@ -238,33 +288,32 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
                  * quieter facts, in the regular weight.
                  */}
                 {shownFullName && shownFullName !== repository.name ? (
-                  <span
-                    data-testid="code-repository-full-name"
+                  <IsolatedLine
+                    as="span"
+                    text={shownFullName}
+                    dataTestId="code-repository-full-name"
                     className={`truncate text-xs ${CODE_REPOSITORY_ROW_FACT_CLASS_NAME}`}
-                  >
-                    {shownFullName}
-                  </span>
+                  />
                 ) : (
                   <></>
                 )}
                 {repository.connection?.isTokenRefused ? (
-                  <span
-                    data-testid="code-repository-token-refused"
-                    className="inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20"
-                  >
-                    {translator.translateText("Token refused")}
-                  </span>
+                  <Pill
+                    dataTestId="code-repository-token-refused"
+                    text="Token refused"
+                    tone={PillTone.Warning}
+                  />
                 ) : (
                   <></>
                 )}
               </span>
               {repository.description ? (
-                <span
-                  data-testid="code-repository-row-description"
+                <IsolatedLine
+                  as="span"
+                  text={repository.description}
+                  dataTestId="code-repository-row-description"
                   className={`block max-w-md truncate text-sm ${CODE_REPOSITORY_ROW_FACT_CLASS_NAME}`}
-                >
-                  {repository.description}
-                </span>
+                />
               ) : (
                 <></>
               )}
@@ -310,24 +359,22 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
                 className="mt-1 flex flex-wrap items-center gap-1.5"
               >
                 {words.working ? (
-                  <span
-                    data-testid="code-repository-working"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
-                    {words.working}
-                  </span>
+                  <Pill
+                    dataTestId="code-repository-working"
+                    text={words.working}
+                    isUserContent={true}
+                    tone={PillTone.Info}
+                  />
                 ) : (
                   <></>
                 )}
                 {words.waiting ? (
-                  <span
-                    data-testid="code-repository-waiting"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    {words.waiting}
-                  </span>
+                  <Pill
+                    dataTestId="code-repository-waiting"
+                    text={words.waiting}
+                    isUserContent={true}
+                    tone={PillTone.Warning}
+                  />
                 ) : (
                   <></>
                 )}
@@ -347,7 +394,7 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
       getElement: (repository: CodeRepositoryListItem): ReactElement => {
         if (!repository.stats.lastActivityAt) {
           // The table's quiet dash: nothing has happened in it yet.
-          return <>—</>;
+          return <TableEmptyValue />;
         }
 
         return (
@@ -403,9 +450,19 @@ const CodeRepositoriesTable: FunctionComponent<ComponentProps> = (
       singularLabel="Repository"
       pluralLabel="Repositories"
       currentPageNumber={page.pageNumber}
-      totalItemsCount={props.repositories.length}
-      itemsOnPage={pageSize}
+      totalItemsCount={
+        props.paging ? props.paging.totalCount : props.repositories.length
+      }
+      itemsOnPage={props.paging ? props.paging.pageSize : pageSize}
       onNavigateToPage={(nextPage: number, itemsOnPage: number): void => {
+        if (props.paging) {
+          props.paging.onNavigateToPage(
+            nextPage,
+            itemsOnPage > 0 ? itemsOnPage : props.paging.pageSize,
+          );
+          return;
+        }
+
         setPageNumber(nextPage);
 
         if (itemsOnPage > 0) {

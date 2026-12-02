@@ -1,6 +1,6 @@
 # Workflows Overview
 
-Workflows automate work in OneUptime without code. You place blocks on a canvas, connect them, and the workflow runs on its own whenever its trigger fires: an incident is created, a schedule comes due, another tool calls a URL, or an email arrives. Use them to connect OneUptime to the rest of your stack and to take care of routine follow-up while you work on the problem itself.
+Workflows automate work in OneUptime without code. You place blocks on a canvas, connect them, and the workflow runs on its own whenever its trigger fires: an incident is created, a schedule comes due, another tool calls a URL, or an email arrives. Use them to connect OneUptime to the rest of your stack and to take care of routine follow-up while you work on the problem itself. To choose between a workflow, a runbook, a playbook and an AI rule, see [Which One Do I Use?](/docs/introduction/which-one#workflow-runbook-playbook-or-ai-rule).
 
 :::cards
 - [Authoring a Workflow](/docs/workflows/authoring): Create a workflow, then add, connect and set up its blocks on the canvas.
@@ -48,6 +48,8 @@ You build all of this visually on a canvas. Most workflows need no code at all; 
 
 ## Key terms
 
+The words used across OneUptime are in the [Glossary](/docs/introduction/glossary).
+
 | Term                | What it means                                                                                         |
 | ------------------- | ----------------------------------------------------------------------------------------------------- |
 | **Workflow**        | The whole automation: a name, a canvas of blocks, and a switch to turn it on or off.                  |
@@ -68,7 +70,7 @@ Open **Products** in the top bar and choose **Workflows**, under **Dashboards & 
 
 - **Workflows** — your list of workflows. Create a new one or open an existing one.
 - **Global Variables** — values shared across all your workflows.
-- **Logs → Runs** — execution history across every workflow in your project.
+- **Runs** — execution history across every workflow in your project.
 - **Settings → Label Rules** and **Owner Rules** — label new workflows and assign their owners automatically.
 - **Advanced → Archived** — workflows you archived. They never run and are left out of the list; unarchive them from here. See [Archiving a workflow](/docs/workflows/configuration#archiving-a-workflow).
 - **Developer** — how to manage workflows with Terraform, the API or an AI assistant.
@@ -78,12 +80,12 @@ Open a single workflow and its own menu holds:
 - **Overview** — name, description, labels, and the **Enabled** switch.
 - **Builder** — the canvas where you design the workflow, with the **Enabled** switch at the top.
 - **Workflow Variables** — values scoped to this one workflow.
-- **Logs → Runs** — every run of this workflow, with details.
-- **Owners** — the people and teams responsible for the workflow.
+- **Runs** — every run of this workflow, with details.
 - **Developer** — how to manage this workflow with Terraform, the API or an AI assistant.
 - **Settings** — duplicate, export and archive.
+- **Owners** — the people and teams responsible for the workflow.
 
-**Settings** sits in the menu's **Advanced** section with **Audit Logs** and **Delete Workflow**. **Advanced** and **Developer** start collapsed, in this menu and every other one, so the pages you use every day come first. Click a section's name to show its pages. It opens by itself whenever you are on one of them.
+**Settings** and **Owners** sit in the menu's **Advanced** section with **Audit Logs** and **Delete Workflow**. **Advanced** and **Developer** start collapsed, in this menu and every other one, so the pages you use every day come first. Click a section's name to show its pages. It opens by itself whenever you are on one of them.
 
 ## Build your first workflow
 

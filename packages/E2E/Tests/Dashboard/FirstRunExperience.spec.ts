@@ -7,7 +7,7 @@ import {
   clickCreateUntilMonitorView,
   clickNext,
   createMonitor,
-  fillDestination,
+  fillMonitorAddress,
   selectMonitorLabels,
   selectMonitorTypeCard,
   waitForCriteriaStepReady,
@@ -24,7 +24,9 @@ import URL from "Common/Types/API/URL";
  *    tiles say "No monitors yet" / "No SLOs yet", and the monitors tile opens
  *    the Monitors list, whose empty state carries the Create Monitor button.
  *  - Menus say "Not Operational", never "Inoperational".
- *  - Getting Started's "Invite your team" lands where Invite User is.
+ *  - Home is the question alone, then the steps its goals bring (#8897);
+ *    Getting Started's "Invite your team" lands where Invite User is, and
+ *    hiding the checklist brings the rest of Home back.
  *  - An empty core list shows a real empty state - "No X yet", what the
  *    list is for, and its Create button - in place of the old grey sentence
  *    and "Refresh?" link; a search that matched nothing says so, offers to
@@ -33,8 +35,10 @@ import URL from "Common/Types/API/URL";
  *    saved on every five minutes; an Incoming Request monitor, which has no
  *    interval step, is saved with no interval at all.
  *
- * One project for the whole file, in order: the empty-project checks have to
- * run before the monitors that end the project's emptiness are created.
+ * One project for the whole file, in order: the question is answered first,
+ * the checklist is hidden before Home's numbers are read, and the
+ * empty-project checks run before the monitors that end the project's
+ * emptiness are created.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -79,6 +83,104 @@ test.describe("First run: a brand-new project", () => {
     await page?.close();
   });
 
+  /*
+   * Issue #6803: a new project's owner is asked once what they came to do,
+   * on the server, so the answer holds on every device. While it is asked,
+   * and while the steps its goals bring show, the quickstart is the whole
+   * of Home (#8897): no headline, no numbers, no lists.
+   */
+  test("Home is the question alone, and a goal gives its steps", async () => {
+    test.setTimeout(180000);
+
+    await gotoProjectPage({
+      page,
+      projectId,
+      url: projectUrl(projectId, "/home"),
+      ready: page.getByTestId("welcome-question"),
+    });
+
+    await expect(page.getByTestId("welcome-question")).toContainText(
+      "What do you want to do first?",
+    );
+    // Six goals as cards; "Just looking around" is the way out under them.
+    await expect(
+      page.getByTestId("welcome-question").getByRole("checkbox"),
+    ).toHaveCount(6);
+    await expect(
+      page.getByTestId("welcome-question-just-looking"),
+    ).toBeVisible();
+    await expect(page.getByTestId("home-overview-stats")).toHaveCount(0);
+    await expect(page.getByTestId("home-needs-attention")).toHaveCount(0);
+
+    await page
+      .getByTestId("welcome-goal-on_call")
+      .getByRole("checkbox")
+      .check();
+    await expect(page.getByTestId("welcome-question-plan-steps")).toHaveText(
+      "3 steps to set up",
+    );
+    await page.getByTestId("welcome-question-continue").click();
+
+    for (const step of ["monitor", "on_call", "team"]) {
+      await expect(
+        page.getByTestId(`getting-started-task-${step}`),
+      ).toBeVisible({ timeout: 30000 });
+    }
+    await expect(page.getByTestId("home-overview-stats")).toHaveCount(0);
+
+    // Answered once: it is not asked again.
+    await page.reload();
+    await expect(page.getByTestId("getting-started-task-team")).toBeVisible({
+      timeout: 30000,
+    });
+    await expect(page.getByTestId("welcome-question")).toHaveCount(0);
+  });
+
+  test("Getting Started's 'Invite your team' lands where Invite User is", async () => {
+    test.setTimeout(180000);
+
+    await gotoProjectPage({
+      page,
+      projectId,
+      url: projectUrl(projectId, "/home"),
+      ready: page.getByTestId("getting-started-task-team"),
+    });
+
+    await page.getByTestId("getting-started-task-team").click();
+
+    await expect(page).toHaveURL(exactPath(projectId, "/users"), {
+      timeout: 30000,
+    });
+    await expect(page.getByRole("button", { name: "Invite User" })).toBeVisible(
+      { timeout: 30000 },
+    );
+  });
+
+  /*
+   * Hidden by its owner, the quickstart leaves the rest of Home, with a
+   * line that shows it again (#8897).
+   */
+  test("Hide brings the rest of Home back, with the line that shows the checklist again", async () => {
+    test.setTimeout(180000);
+
+    await gotoProjectPage({
+      page,
+      projectId,
+      url: projectUrl(projectId, "/home"),
+      ready: page.getByTestId("getting-started-dismiss"),
+    });
+
+    await page.getByTestId("getting-started-dismiss").click();
+
+    await expect(page.getByTestId("welcome-checklist-hidden")).toBeVisible({
+      timeout: 30000,
+    });
+    await expect(page.getByTestId("home-overview-stats")).toBeVisible({
+      timeout: 30000,
+    });
+    await expect(page.getByTestId("getting-started")).toHaveCount(0);
+  });
+
   test("Home says what is not set up yet, instead of all clear", async () => {
     test.setTimeout(180000);
 
@@ -109,18 +211,27 @@ test.describe("First run: a brand-new project", () => {
     await expect(tiles).not.toContainText("All operational");
     await expect(tiles).not.toContainText("Budgets healthy");
 
-    // The overview draws no side menu; Home's lists keep it.
-    await expect(page.locator('[aria-label="Main navigation"]')).toHaveCount(0);
+    // Home is one page with no side menu (#6857).
+    await expect(
+      page.locator('[aria-label="Pages in this section"]'),
+    ).toHaveCount(0);
 
+    /*
+     * The address of Home's old copy of the list forwards to the Monitors
+     * product's own list, whose menu names it.
+     */
     await gotoProjectPage({
       page,
       projectId,
       url: projectUrl(projectId, "/home/monitors-inoperational"),
-      ready: page.locator('[aria-label="Main navigation"]').first(),
+      ready: page.locator('[aria-label="Pages in this section"]').first(),
     });
+    await expect(page).toHaveURL(
+      exactPath(projectId, "/monitors/inoperational"),
+    );
 
     const menu: Locator = page
-      .locator('[aria-label="Main navigation"]')
+      .locator('[aria-label="Pages in this section"]')
       .first();
     await expect(menu).toContainText("Not Operational");
     await expect(menu).not.toContainText("Inoperational");
@@ -144,7 +255,12 @@ test.describe("First run: a brand-new project", () => {
       timeout: 30000,
     });
 
-    const create: Locator = page.getByTestId("empty-table-create-button");
+    /*
+     * The list explains Monitors under its empty table, and the
+     * explanation's Create Monitor is the one to press: the table does not
+     * repeat it (ProductOnboarding).
+     */
+    const create: Locator = page.getByTestId("resource-showcase-add-button");
     await expect(create).toHaveText("Create Monitor", { timeout: 30000 });
     await create.click();
     await expect(page).toHaveURL(exactPath(projectId, "/monitors/create"), {
@@ -152,34 +268,14 @@ test.describe("First run: a brand-new project", () => {
     });
   });
 
-  test("Getting Started's 'Invite your team' lands where Invite User is", async () => {
-    test.setTimeout(180000);
-
-    await gotoProjectPage({
-      page,
-      projectId,
-      url: projectUrl(projectId, "/home"),
-      ready: page.getByTestId("getting-started-task-invite-team"),
-    });
-
-    await page.getByTestId("getting-started-task-invite-team").click();
-
-    await expect(page).toHaveURL(exactPath(projectId, "/users"), {
-      timeout: 30000,
-    });
-    await expect(page.getByRole("button", { name: "Invite User" })).toBeVisible(
-      { timeout: 30000 },
-    );
-  });
-
-  test("the empty Monitors list says No monitors yet, with Create Monitor instead of Refresh", async () => {
+  test("the empty Monitors list says No monitors yet, and explains Monitors with Create Monitor under it", async () => {
     test.setTimeout(180000);
 
     await gotoProjectPage({
       page,
       projectId,
       url: projectUrl(projectId, "/monitors"),
-      ready: page.getByTestId("empty-table-create-button"),
+      ready: page.getByTestId("resource-showcase-add-button"),
     });
 
     // The table draws its empty state in a block of its own, under the header.
@@ -192,14 +288,29 @@ test.describe("First run: a brand-new project", () => {
     await expect(
       emptyState.getByTestId("table-empty-state-description"),
     ).toContainText("Monitors check your websites");
-
-    const create: Locator = page.getByTestId("empty-table-create-button");
-    await expect(create).toHaveText("Create Monitor");
-    // The Refresh link read like a failed load; the button takes its place.
+    // The Refresh link read like a failed load; nothing takes its place now.
     await expect(page.getByTestId("refresh-button")).toHaveCount(0);
 
+    /*
+     * Under the empty table, the product explains itself (ProductOnboarding):
+     * its steps and an example, with Create Monitor as the first step. The
+     * table does not repeat the button.
+     */
+    const showcase: Locator = page.getByTestId("product-showcase");
+    await expect(showcase).toBeVisible();
+    await expect(
+      showcase.getByRole("heading", {
+        name: "Know something is down before your users do",
+      }),
+    ).toBeVisible();
+    await expect(showcase.getByText("Create a monitor")).toBeVisible();
+    await expect(page.getByTestId("empty-table-create-button")).toHaveCount(0);
+
+    const create: Locator = page.getByTestId("resource-showcase-add-button");
+    await expect(create).toHaveText("Create Monitor");
+
     const menu: Locator = page
-      .locator('[aria-label="Main navigation"]')
+      .locator('[aria-label="Pages in this section"]')
       .first();
     await expect(menu).toContainText("Not Operational");
     await expect(menu).not.toContainText("Inoperational");
@@ -253,8 +364,12 @@ test.describe("First run: a brand-new project", () => {
       ready: page.locator("#create-monitor-form"),
     });
 
-    // What to monitor comes first on Monitor Info, then the name.
+    /*
+     * The type comes first on What to Monitor, then where it is
+     * (#7463), then the name.
+     */
     await selectMonitorTypeCard({ page, cardValue: "Website" });
+    await fillMonitorAddress({ page, address: "https://example.com" });
     await page
       .locator("#create-monitor-form input[placeholder='Monitor Name']")
       .fill(websiteMonitorName);
@@ -263,7 +378,6 @@ test.describe("First run: a brand-new project", () => {
     await clickNext({ page });
 
     await waitForCriteriaStepReady({ page });
-    await fillDestination({ page, value: "https://example.com" });
     /*
      * Every step after the criteria is optional, but Create Monitor is on
      * the last step only: Next walks on to look at the interval.

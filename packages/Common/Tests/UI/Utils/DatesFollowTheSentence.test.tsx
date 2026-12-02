@@ -50,8 +50,8 @@ import {
  */
 
 const INSTANT: Date = new Date("2026-10-06T09:05:07Z");
-const ENGLISH_DATE: string = "Oct 06 2026, 10:05 BST";
-const GERMAN_DATE: string = "06. Okt. 2026, 10:05 BST";
+const ENGLISH_DATE: string = "Oct 6, 2026, 10:05 BST";
+const GERMAN_DATE: string = "6. Okt. 2026, 10:05 BST";
 
 // German words some sentences and not others.
 const GERMAN: Record<string, string> = {
@@ -108,7 +108,7 @@ describe("a date in a sentence filled with translateTemplate", () => {
       germanTranslator.translateTemplate("Last seen {{when}}", {
         when: OneUptimeDate.fromNow(new Date(Date.now() - 5 * 3600000)),
       }),
-    ).toBe("Last seen 5 hours ago");
+    ).toBe("Last seen 5\u00A0hours ago");
   });
 
   test("a sentence with no words of its own keeps the reader's date", () => {

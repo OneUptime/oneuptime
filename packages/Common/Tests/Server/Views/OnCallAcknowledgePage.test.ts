@@ -163,7 +163,7 @@ describe("the acknowledge page's alert context", () => {
     expect(html).toContain("ALT-42");
   });
 
-  test("still renders the acknowledge button and its link", () => {
+  test("still renders the acknowledge button, and where it posts", () => {
     /*
      * The context is an addition, not a replacement. Whatever else the page
      * shows, the reason the engineer opened it must still be there.
@@ -175,7 +175,7 @@ describe("the acknowledge page's alert context", () => {
 
     expect(html).toContain("Acknowledge Alert");
     expect(html).toContain(
-      'href="https://oneuptime.example.com/api/user-on-call-log-timeline/acknowledge/1"',
+      '<form method="POST" action="https://oneuptime.example.com/api/user-on-call-log-timeline/acknowledge/1"',
     );
   });
 
@@ -445,4 +445,329 @@ describe("every resource type reaches the page intact", () => {
       }
     });
   }
+});
+
+describe("the acknowledge page's View Incident button", () => {
+  /*
+   * https://github.com/OneUptime/oneuptime/issues/6706: the page had no way
+   * to the incident itself. It now has one, under Acknowledge.
+   */
+  const VIEW_LINK: Record<string, unknown> = {
+    viewDetailsText: "View Incident",
+    viewDetailsUrl: "https://oneuptime.example.com/dashboard/1/incidents/2",
+  };
+
+  /*
+   * The <a> - or, for Acknowledge, the <button> of its form - a data-testid
+   * names, as rendered.
+   */
+  const anchor: (html: string, testId: string) => string = (
+    html: string,
+    testId: string,
+  ): string => {
+    const at: number = html.indexOf(`data-testid="${testId}"`);
+
+    if (at < 0) {
+      return "";
+    }
+
+    const anchorStart: number = html.lastIndexOf("<a ", at);
+    const buttonStart: number = html.lastIndexOf("<button ", at);
+    const isButton: boolean = buttonStart > anchorStart;
+    const close: string = isButton ? "</button>" : "</a>";
+
+    return html.slice(
+      isButton ? buttonStart : anchorStart,
+      html.indexOf(close, at) + close.length,
+    );
+  };
+
+  test("links the record, under the Acknowledge button", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      ...ALERT_CONTEXT,
+      ...VIEW_LINK,
+    });
+
+    const link: string = anchor(html, "view-details");
+
+    expect(link).toContain(
+      'href="https://oneuptime.example.com/dashboard/1/incidents/2"',
+    );
+    expect(link).toContain("View Incident");
+    expect(html.indexOf('data-testid="acknowledge"')).toBeGreaterThan(-1);
+    expect(html.indexOf('data-testid="view-details"')).toBeGreaterThan(
+      html.indexOf('data-testid="acknowledge"'),
+    );
+  });
+
+  test("sits above Can't take it? Escalate: the record's own two actions stay together", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      ...VIEW_LINK,
+      passOn: {
+        lead: "Can't take it?",
+        explanation: "This will immediately page Level 2.",
+        buttonText: "Escalate",
+        formUrl: "https://oneuptime.example.com/api/pass-on/1",
+        tokenParam: "token",
+        token: "abc",
+      },
+    });
+
+    expect(html.indexOf('data-testid="view-details"')).toBeLessThan(
+      html.indexOf('data-testid="pass-on"'),
+    );
+  });
+
+  test("is a quiet button: Acknowledge stays the one that stands out", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      ...VIEW_LINK,
+    });
+
+    const view: string = anchor(html, "view-details");
+    const acknowledge: string = anchor(html, "acknowledge");
+
+    expect(acknowledge).toContain("bg-yellow-600");
+    expect(view).not.toContain("bg-yellow-600");
+    expect(view).toContain("bg-white dark:bg-slate-800");
+    expect(view).toContain("border-gray-300 dark:border-slate-600");
+  });
+
+  test("is left out without a link: a notification that points at nothing", () => {
+    for (const variables of [
+      ACKNOWLEDGE_BASE,
+      {
+        ...ACKNOWLEDGE_BASE,
+        viewDetailsText: "View Alert",
+        viewDetailsUrl: "",
+      },
+    ]) {
+      const html: string = render(ACKNOWLEDGE_VIEW, variables);
+
+      expect(html).not.toContain('data-testid="view-details"');
+      // The page still does what it is for.
+      expect(anchor(html, "acknowledge")).toContain("Acknowledge Alert");
+    }
+  });
+
+  test("escapes what it is handed", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      viewDetailsText: "<b>View</b>",
+      viewDetailsUrl: 'https://oneuptime.example.com/x" onclick="alert(1)',
+    });
+
+    expect(html).not.toContain("<b>View</b>");
+    expect(html).toContain("&lt;b&gt;View&lt;/b&gt;");
+    expect(html).not.toContain('onclick="alert(1)"');
+  });
+
+  test("an observer's page has it too, under I've seen it", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      title: "I've seen it - CPU above 90% on prod-web-1",
+      acknowledgeText: "I've seen it",
+      viewDetailsText: "View Alert",
+      viewDetailsUrl: "https://oneuptime.example.com/dashboard/1/alerts/2",
+    });
+
+    expect(anchor(html, "acknowledge")).toContain("I&#39;ve seen it");
+    expect(anchor(html, "view-details")).toContain("View Alert");
+  });
+});
+
+describe("the page once it no longer offers Acknowledge", () => {
+  /*
+   * What the acknowledge page draws once the page is over - a colleague
+   * acknowledged it, the person answered another message, it was resolved
+   * (OnCallAcknowledgePage) - in ViewMessage.ejs: why, under a check, what it
+   * is about, and View Incident. No Acknowledge.
+   */
+  const ANSWERED: Record<string, unknown> = {
+    title: "Already acknowledged - CPU above 90% on prod-web-1",
+    message: "Alert ALT-42 was already acknowledged by Ana Lopez.",
+    statusIcon: "check",
+    viewDetailsText: "View Alert",
+    viewDetailsUrl: "https://oneuptime.example.com/dashboard/1/alerts/2",
+    ...ALERT_CONTEXT,
+  };
+
+  test("says who took it, with what it is about and the button that opens it", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, ANSWERED);
+
+    expect(html).toContain(
+      "Already acknowledged - CPU above 90% on prod-web-1",
+    );
+    expect(html).toContain(
+      "Alert ALT-42 was already acknowledged by Ana Lopez.",
+    );
+    expect(html).toContain("Acme Production");
+    expect(html).toContain('data-testid="view-details"');
+    expect(html).toContain(
+      'href="https://oneuptime.example.com/dashboard/1/alerts/2"',
+    );
+    expect(html).not.toContain("/acknowledge/");
+    expect(html).not.toContain('data-testid="acknowledge"');
+  });
+
+  test("draws a check beside the heading: nothing is asked of the person", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, ANSWERED);
+
+    expect(html).toContain('data-testid="status-check"');
+    expect(html.indexOf('data-testid="status-check"')).toBeLessThan(
+      html.indexOf('id="message-heading"'),
+    );
+  });
+
+  test("the check is green in either theme", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, ANSWERED);
+    const at: number = html.indexOf('data-testid="status-check"');
+    const check: string = html.slice(
+      html.lastIndexOf("<span", at),
+      html.indexOf("</span>", at),
+    );
+
+    expect(check).toContain("bg-green-100 dark:bg-green-400/10");
+    expect(check).toContain("text-green-600 dark:text-green-400");
+    expect(check).toContain('aria-hidden="true"');
+  });
+
+  test("draws no check for a message that did not ask for one", () => {
+    for (const statusIcon of [undefined, "", "warning"]) {
+      const html: string = render(VIEW_MESSAGE_VIEW, {
+        ...ANSWERED,
+        statusIcon: statusIcon,
+      });
+
+      expect([statusIcon, html.includes('data-testid="status-check"')]).toEqual(
+        [statusIcon, false],
+      );
+    }
+  });
+
+  test("a message from before still renders as it did, with its button", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, {
+      title: "Incident escalated - Checkout is down",
+      message: "This immediately paged Level 2.",
+      viewDetailsText: "View Incident",
+      viewDetailsUrl: "https://oneuptime.example.com/dashboard/1/incidents/2",
+    });
+
+    expect(html).not.toContain('data-testid="status-check"');
+    expect(html).toContain("Incident escalated - Checkout is down");
+    expect(html).toContain('data-testid="view-details"');
+  });
+
+  test("leaves the button out without a link to a record", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, {
+      ...ANSWERED,
+      viewDetailsUrl: "",
+    });
+
+    expect(html).not.toContain('data-testid="view-details"');
+    expect(html).toContain(
+      "Alert ALT-42 was already acknowledged by Ana Lopez.",
+    );
+  });
+
+  test("escapes the sentence: a name is whatever its person chose", () => {
+    const html: string = render(VIEW_MESSAGE_VIEW, {
+      ...ANSWERED,
+      message: "Alert ALT-42 was already acknowledged by <script>x</script>.",
+    });
+
+    expect(html).not.toContain("<script>x</script>");
+    expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
+  });
+});
+
+/*
+ * ACKNOWLEDGE IS A FORM, NOT A LINK (#10025). Mail scanners - Outlook Safe
+ * Links and the like - and chat link unfurlers open every link in a
+ * message, and some follow the links on the page it opens: a link that
+ * acknowledged on a GET took a page nobody had seen, and paging stopped.
+ * The button posts, with the page's token in the form, which only the
+ * person's own press sends.
+ */
+describe("the acknowledge page's button", () => {
+  const TOKEN: string =
+    "eyJhbGciOiJIUzI1NiJ9.eyJwdXJwb3NlIjoib24tY2FsbC1wYWdlIn0.sig";
+
+  const formOf: (html: string) => string = (html: string): string => {
+    const start: number = html.indexOf("<form");
+
+    return start < 0 ? "" : html.slice(start, html.indexOf("</form>", start));
+  };
+
+  test("is a form that posts, and no link a scanner could follow acknowledges anything", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      ...ALERT_CONTEXT,
+      pageTokenParam: "pageToken",
+      pageToken: TOKEN,
+    });
+    const form: string = formOf(html);
+
+    expect(form).toContain(
+      '<form method="POST" action="https://oneuptime.example.com/api/user-on-call-log-timeline/acknowledge/1">',
+    );
+    expect(form).toContain('<button type="submit" data-testid="acknowledge"');
+    expect(form).toContain("Acknowledge Alert");
+    expect(html).not.toContain('href="https://oneuptime.example.com/api/');
+  });
+
+  test("sends the page's token, hidden in the form - not in the address", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      pageTokenParam: "pageToken",
+      pageToken: TOKEN,
+    });
+
+    expect(formOf(html)).toContain(
+      `<input type="hidden" name="pageToken" value="${TOKEN}">`,
+    );
+    expect(html).not.toContain(`acknowledge/1?`);
+  });
+
+  test("a link sent before links carried a token sends none", () => {
+    for (const variables of [
+      { ...ACKNOWLEDGE_BASE, pageTokenParam: "pageToken", pageToken: "" },
+      // A page drawn from the locals it always took.
+      ACKNOWLEDGE_BASE,
+    ]) {
+      const form: string = formOf(render(ACKNOWLEDGE_VIEW, variables));
+
+      expect(form).toContain('data-testid="acknowledge"');
+      expect(form).not.toContain('type="hidden"');
+    }
+  });
+
+  test("stays the page's yellow button, one tap away on a phone", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      pageTokenParam: "pageToken",
+      pageToken: TOKEN,
+    });
+    const form: string = formOf(html);
+    const button: string = form.slice(form.indexOf("<button"));
+
+    expect(button).toContain("w-full");
+    expect(button).toContain("bg-yellow-600");
+    expect(button).toContain("text-white");
+  });
+
+  test("escapes the token and the address it is handed", () => {
+    const html: string = render(ACKNOWLEDGE_VIEW, {
+      ...ACKNOWLEDGE_BASE,
+      acknowledgeUrl: 'https://oneuptime.example.com/x" onsubmit="alert(1)',
+      pageTokenParam: "pageToken",
+      pageToken: '"><script>alert(1)</script>',
+    });
+
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).not.toContain('onsubmit="alert(1)"');
+    expect(html).toContain("&lt;script&gt;");
+  });
 });

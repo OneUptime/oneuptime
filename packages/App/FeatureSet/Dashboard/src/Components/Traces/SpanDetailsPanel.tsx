@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Span, {
   SpanEvent,
   SpanEventType,
@@ -23,7 +24,6 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import AttributesJSONView from "Common/UI/Components/AttributesJSON/AttributesJSONView";
 import AttributesViewToggle from "Common/UI/Components/AttributesJSON/AttributesViewToggle";
@@ -618,7 +618,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
 
   const surfaceCardClass: string = "border-gray-200 bg-gray-50";
   const sectionHeaderClass: string =
-    "text-[11px] uppercase tracking-wide text-gray-400";
+    "text-[11px] uppercase tracking-wide text-gray-500";
 
   const overviewRows: Array<{ label: string; value: ReactElement | string }> = [
     { label: entityDisplay.typeLabel, value: serviceName },
@@ -662,7 +662,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                   {span.name || translator.translateText("(unnamed span)")}
                 </h3>
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${status.pillClassName}`}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${status.pillClassName}`}
                   title={translator.translateText(status.description)}
                   data-testid="span-details-status"
                 >
@@ -696,7 +696,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
             )}
             {sessionIdStr && replayRoute === null && (
               <span
-                className="text-[11px] text-gray-400"
+                className="text-xs text-gray-500"
                 data-testid="span-replay-missing"
                 title={translator.translateTemplate(
                   "Session {{sessionId}} carried this span, but no recording of it was uploaded (sampled out, consent withheld, or not yet received).",
@@ -746,7 +746,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                 >
                   <span>{translator.translateText(tab.label)}</span>
                   {tab.count !== null && (
-                    <span className="rounded bg-gray-100 px-1 text-[10px] font-semibold text-gray-500">
+                    <span className="rounded bg-gray-100 px-1 text-xs font-semibold text-gray-500">
                       {tab.count}
                     </span>
                   )}
@@ -760,12 +760,12 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
           <div className="mt-4">
             {logsLoading ? (
               <div className="flex h-24 items-center justify-center">
-                <ComponentLoader />
+                <TableSkeleton rows={3} hasHeader={false} />
               </div>
             ) : relatedLogs.length === 0 && podLogsElement ? (
               podLogsElement
             ) : relatedLogs.length === 0 ? (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-400">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
                 {translator.translateText(
                   "No logs found for this span or its trace.",
                 )}
@@ -773,7 +773,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
             ) : (
               <div className="space-y-2">
                 {logsScope === "trace" && spanIdStr && (
-                  <div className="text-[11px] text-gray-400">
+                  <div className="text-xs text-gray-500">
                     {translator.translateText(
                       "No logs are tagged with this span — showing logs from the whole trace.",
                     )}
@@ -794,7 +794,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                     }-${index}`;
                     const row: ReactElement = (
                       <div className="flex items-start gap-2 rounded-md border border-gray-100 bg-white px-2 py-1.5 font-mono text-[11px] hover:bg-gray-50">
-                        <span className="w-16 flex-none truncate text-gray-400">
+                        <span className="w-16 flex-none truncate text-gray-500">
                           {severity}
                         </span>
                         <span
@@ -804,7 +804,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                           {body}
                         </span>
                         {logTimeDate && (
-                          <span className="flex-none text-gray-400">
+                          <span className="flex-none text-gray-500">
                             {OneUptimeDate.getDateAsUserFriendlyFormattedString(
                               logTimeDate,
                             )}
@@ -839,12 +839,12 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
           <div className="mt-4">
             {exceptionsLoading ? (
               <div className="flex h-24 items-center justify-center">
-                <ComponentLoader />
+                <TableSkeleton rows={3} hasHeader={false} />
               </div>
             ) : exceptionInstances.length === 0 && podExceptionsElement ? (
               podExceptionsElement
             ) : exceptionInstances.length === 0 ? (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-400">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
                 {translator.translateText(
                   "No exceptions were recorded on this span.",
                 )}
@@ -881,6 +881,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                                   openInNewTab={false}
                                   className="block truncate font-mono text-[12px] font-medium text-red-700 hover:underline"
                                   title={message}
+                                  isTitleTranslated={true}
                                 >
                                   {message}
                                 </Link>
@@ -892,7 +893,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                                   {message}
                                 </span>
                               )}
-                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-red-400">
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-red-400">
                                 {exception.exceptionType && (
                                   <span className="font-mono">
                                     {exception.exceptionType}
@@ -911,7 +912,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                               <Link
                                 to={groupRoute}
                                 openInNewTab={true}
-                                className="flex-none text-[11px] font-semibold text-red-600 hover:text-red-700 hover:underline"
+                                className="flex-none text-xs font-semibold text-red-600 hover:text-red-700 hover:underline"
                               >
                                 {translator.translateText(
                                   "View exception group",
@@ -1067,6 +1068,14 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
               attributes={fullSpan?.attributes as JSONObject | undefined}
               events={fullSpan?.events}
               durationLabel={durationLabel}
+              traceId={traceIdStr}
+              spanId={spanIdStr}
+              startTimeUnixNano={
+                fullSpan?.startTimeUnixNano ?? span.startTimeUnixNano
+              }
+              endTimeUnixNano={
+                fullSpan?.endTimeUnixNano ?? span.endTimeUnixNano
+              }
             />
 
             {/* Attributes */}
@@ -1077,7 +1086,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                 >
                   {translator.translateText("Attributes")}
                   {attributeEntries.length > 0 && (
-                    <span className="rounded-full bg-gray-100 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal tabular-nums text-gray-500">
+                    <span className="rounded-full bg-gray-100 px-1.5 py-px text-xs font-medium normal-case tracking-normal tabular-nums text-gray-500">
                       {attributeEntries.length}
                     </span>
                   )}
@@ -1100,11 +1109,11 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
               </header>
 
               {detailLoading && attributeEntries.length === 0 ? (
-                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-400">
+                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
                   {translator.translateText("Loading attributes…")}
                 </div>
               ) : attributeEntries.length === 0 ? (
-                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-400">
+                <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-6 text-center text-xs text-gray-500">
                   {translator.translateText("No attributes on this span.")}
                 </div>
               ) : attributesView === "json" ? (
@@ -1135,7 +1144,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                               title={entry.value}
                             >
                               {entry.value || (
-                                <span className="italic text-gray-400">
+                                <span className="italic text-gray-500">
                                   {translator.translateText("empty")}
                                 </span>
                               )}

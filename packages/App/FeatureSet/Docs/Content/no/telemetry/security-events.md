@@ -1,6 +1,6 @@
 # Sikkerhetshendelser (SIEM)
 
-OneUptime lagrer sikkerhetshendelser ved siden av loggene, trasene og metrikkene dine, og gir alle samme form, [OCSF](https://schema.ocsf.io/) (Open Cybersecurity Schema Framework), uansett hvilket format de kom i. Send hendelser fra hvilken som helst kilde, søk i dem, og finn de viktige med Sigma-deteksjonsregler, trusseletterretning og monitorer. Det de finner, blir [saker](/docs/telemetry/security-cases) som skal behandles, og playbooks reagerer på dem.
+OneUptime lagrer sikkerhetshendelser ved siden av loggene, trasene og målingene dine, og gir alle samme form, [OCSF](https://schema.ocsf.io/) (Open Cybersecurity Schema Framework), uansett hvilket format de kom i. Send hendelser fra hvilken som helst kilde, søk i dem, og finn de viktige med Sigma-deteksjonsregler, trusseletterretning og monitorer. Det de finner, blir [saker](/docs/telemetry/security-cases) som skal behandles, og playbooks reagerer på dem.
 
 :::cards
 - [Send hendelser](#send-sikkerhetshendelser): En HTTPS-POST, en Fluent Bit-utgang eller en tilkobling til et sikkerhetsprodukt.
@@ -51,10 +51,13 @@ flowchart TB
 | **Playbooks** | Playbooks | Steg som kjører på saker, av seg selv eller manuelt |
 | **Godkjenninger** | Playbooks | Playbook-stegene som venter på at noen godkjenner eller avviser dem |
 | **Playbook-kjøringer** | Playbooks | Hva hver playbook gjorde, steg for steg |
-| **Beskyttede entiteter** | Playbooks | Brukerne og vertene som ingen playbook demmer inn |
+| **Automatisk respons** | Playbooks | Policyene som utfordrer eller blokkerer en angripende adresse idet deteksjonen skjer, hver med prøveperiode og sikkerhetsrammer |
+| **Blokkeringsliste** | Playbooks | Adressene prosjektet ditt blokkerer, til når, og hvor hver blokkering håndheves |
+| **Blokkeringslistefeeder** | Playbooks | De hemmelige URL-ene brannmurene og proxyene dine leser blokkeringslisten fra, og hentingene deres |
+| **Beskyttede entiteter** | Playbooks | Brukerne, vertene og adressene som ingen playbook demmer inn og ingen blokkering rører |
 | **Innstillinger** | KI | Om OneUptime AI vurderer hver nye sak |
 | **Tilkoblinger** | Connections | Loggene dine, sikkerhetsproduktene OneUptime henter fra, og SIEM-ene det sender til |
-| **Oppsettveiledning** | Connections | Kodesnutter for å sende hendelser, fylt ut med ingestion-nøkkelen din |
+| **Oppsettveiledning** | Connections | Kodesnutter for å sende hendelser, fylt ut med inntaksnøkkelen din |
 | **Saksprioriteter** | Innstillinger | Hvor mye en sak haster: prosjektets egne prioriteter, den som haster mest først |
 | **Responsmål** | Innstillinger | Hvor raskt en sak med hver prioritet må tas og begrenses |
 | **Saksstatuser** | Innstillinger | Trinnene en sak går gjennom, og hva en sak i hvert trinn teller som |
@@ -62,25 +65,26 @@ flowchart TB
 | **Notatmaler** | Innstillinger | Ferdig tekst til notatene teamet ditt skriver på sakene sine |
 | **Nummerering** | Innstillinger | Teksten foran saksnumrene, og nummeret den neste saken får |
 | **Risikovurdering** | Innstillinger | Om risikoen for en entitet åpner en sak, ved hvilken risiko, og hvor mye hver entitet betyr |
+| **Sletteforespørsler** | Innstillinger | Personer som er slettet på forespørsel, og hva hver sletting endret |
 
-**Deteksjoner**, **KI**, **Tilkoblinger** og **Innstillinger**, som settes opp én gang, er slått sammen til du åpner dem. Ny med sikkerhet? [Kom i gang med sikkerhet](/docs/telemetry/security-getting-started) setter det opp med to klikk.
+**Deteksjoner**, **Playbooks**, **KI**, **Tilkoblinger** og **Innstillinger**, som settes opp én gang, er slått sammen til du åpner dem. Ny med sikkerhet? [Kom i gang med sikkerhet](/docs/telemetry/security-getting-started) setter det opp med to klikk.
 
 ## Før du begynner
 
-Sikkerhetsdata kan bare leses av rollene Project Owner og Project Admin og av de tre Security-rollene; andre roller ser ingenting i Security Events. Se [Roller](/docs/permissions/reference#roller).
+Sikkerhetsdata kan bare leses av rollene Prosjekteier og Prosjektadministrator og av de tre Security-rollene; andre roller ser ingenting i Sikkerhetshendelser. Se [Roller](/docs/permissions/reference#roller).
 
 | Rolle | Hva den kan gjøre |
 | --- | --- |
-| Security Admin | Alt: hendelser, saker, playbooks, deteksjonsregler, threat intel-feeder og tilkoblinger |
-| Security Member | Lese hendelser og threat intel, behandle saker, kjøre playbooks og godkjenne stegene deres, og opprette, endre og slette deteksjonsregler og feeder. Den kan ikke sette opp playbooks eller tilkoblinger, eller slette sikkerhetsdata. |
-| Security Viewer | Lese hendelser, saker, playbooks, regler, feeder, indikatorer og tilkoblinger |
+| Sikkerhetsadministrator | Alt: hendelser, saker, playbooks, deteksjonsregler, threat intel-feeder og tilkoblinger |
+| Sikkerhetsmedlem | Lese hendelser og threat intel, behandle saker, kjøre playbooks og godkjenne stegene deres, blokkere adresser, og opprette, endre og slette deteksjonsregler og feeder. Den kan ikke sette opp playbooks eller tilkoblinger, eller slette sikkerhetsdata. |
+| Sikkerhetsleser | Lese hendelser, saker, playbooks, blokkeringslisten, regler, feeder, indikatorer og tilkoblinger |
 
 ## Send sikkerhetshendelser
 
 :::steps
-### Opprett en ingestion-nøkkel
+### Opprett en inntaksnøkkel
 
-Åpne **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**, og klikk på **Opprett ingestion-nøkkel**. Sikkerhetshendelser bruker de samme nøklene som resten av telemetrien din.
+Åpne **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**, og klikk på **Opprett inntaksnøkkel**. Sikkerhetshendelser bruker de samme nøklene som resten av telemetrien din.
 
 ### Send hendelsene dine
 
@@ -125,11 +129,14 @@ Endepunktet svarer `200` så snart hendelsene står i kø. En hendelse sendt ute
 | `ocsf` | OCSF-hendelses-JSON (`class_uid`, `severity_id` og så videre) | Ingen |
 | `udm` | UDM-hendelser fra Google SecOps (Chronicle) (`metadata.event_type` og så videre) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Deteksjoner og varsler fra Google SecOps: SOAR-webhooks og deteksjonsstrømmen | `secops-alert`, `detection` |
+| `crowdsec` | Varsler fra CrowdSec, slik `http`-varslingspluginen sender dem (se [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | JSON-webhook- og syslog-nyttelaster fra NeuVector (SUSE Security): kjøretidstrusler, hendelser, brudd, CVE-skannerapporter og samsvarsfunn (se [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | All annen JSON, lest ut fra vanlige feltnavn | Ingen |
 
 Angi formatet med `?format=`, med hodet `x-oneuptime-security-event-format` eller med et felt `"format"` på øverste nivå. Utelater du det, bestemmes formatet for hver hendelse for seg, så én webhook kan blande deteksjoner med rå hendelser.
 
 - Body kan være én hendelse, en matrise av hendelser eller `{ "events": [...] }`.
+- En batch kan være gzip-komprimert og sendes med `Content-Encoding: gzip`: den leses som den samme batchen ukomprimert. I Fluent Bit komprimerer `http`-utgangen med `compress gzip`, i Vector `http`-sinken med `compression = "gzip"`, og i Logstash `http`-utgangen med `http_compression => true`. Bare JSON leses komprimert: en komprimert body av en hvilken som helst annen type avvises med `400`.
 - Hodet `x-oneuptime-service-name` angir telemetritjenesten hendelsene hører til. Uten det hører de til tjenesten som er oppkalt etter produktet eller leverandøren til den første hendelsen, eller til `Security Events`.
 - Ingenting forkastes fordi det ikke lot seg tilordne: hvert felt fra kilden havner i hendelsens attributter.
 
@@ -171,6 +178,7 @@ For å sende sikkerhetslogger du allerede samler inn, for eksempel auditd, syslo
     tls              On
     URI              /security-events/v1/ingest
     Format           json
+    compress         gzip
     Json_date_key    timestamp
     Json_date_format iso8601
     Header           x-oneuptime-token YOUR_INGESTION_TOKEN
@@ -182,7 +190,7 @@ Siden **Oppsettveiledning**, under **Tilkoblinger**, har disse kodesnuttene med 
 
 ### Finn sikkerhetshendelser i loggene dine
 
-Kortet **Loggene dine**, øverst på **Tilkoblinger**, gjør loggene du allerede sender til OneUptime, til en kilde. Med **Finn sikkerhetshendelser i loggene dine** slått på leses prosjektets nye logger hvert minutt, og hver SSH- eller Windows-pålogging, sudo-kommando, revisjonsoppføring fra en sky, CEF- eller LEEF-oppføring fra et sikkerhetsprodukt, oppføring fra en Palo Alto Networks-, FortiGate- eller Cisco ASA-brannmur, Kubernetes-revisjonsoppføring og hvert webangrep i dem lagres som en sikkerhetshendelse. Se [Kom i gang med sikkerhet](/docs/telemetry/security-getting-started#finn-sikkerhetshendelser-i-loggene-dine) for hva hver type dekker.
+Kortet **Loggene dine**, øverst på **Tilkoblinger**, gjør loggene du allerede sender til OneUptime, til en kilde. Med **Finn sikkerhetshendelser i loggene dine** slått på leses prosjektets nye logger hvert minutt, og hver SSH- eller Windows-pålogging, sudo-kommando, revisjonsoppføring fra en sky, CEF- eller LEEF-oppføring fra et sikkerhetsprodukt, oppføring fra en Palo Alto Networks-, FortiGate- eller Cisco ASA-brannmur, Kubernetes-revisjonsoppføring, hvert webangrep og hver forespørsel om en sensitiv fil i dem lagres som en sikkerhetshendelse. Se [Kom i gang med sikkerhet](/docs/telemetry/security-getting-started#finn-sikkerhetshendelser-i-loggene-dine) for hva hver type dekker.
 
 Hver type når OneUptime som vanlige logger:
 
@@ -191,19 +199,32 @@ Hver type når OneUptime som vanlige logger:
 | SSH-pålogginger, sudo | Journalen eller auth-loggen til en Linux-maskin, med [OpenTelemetry Collector](/docs/telemetry/host-otel-collector) |
 | Windows-hendelser | Collectorens `windowseventlog`-receiver på maskinen, eller en videresender som skriver hver hendelse som JSON, for eksempel NXLog eller Winlogbeat. En [vert](/docs/telemetry/hosts) som er lagt til i OneUptime, leser også Sysmon, Microsoft Defender og PowerShell der den har dem |
 | AWS CloudTrail | Et trail levert til CloudWatch Logs, lest av collectorens `awscloudwatch`-receiver, eller, for en konto som er koblet til under **Sky**, [Skyrevisjonslogger](#les-revisjonsloggene-til-skykontoene-dine) |
-| Google Cloud-revisjonslogger | En logg-sink til Pub/Sub, lest av collectorens `googlecloudpubsub`-receiver med `encoding: raw_text`, eller, for et prosjekt som er koblet til under **Sky**, [Skyrevisjonslogger](#les-revisjonsloggene-til-skykontoene-dine) |
-| Azure-aktivitetslogger og Entra ID-logger | En diagnostikkinnstilling som strømmer til en Event Hub, lest av collectorens `azureeventhub`-receiver med `format: raw`, eller, for aktivitetsloggen til et abonnement som er koblet til under **Sky**, [Skyrevisjonslogger](#les-revisjonsloggene-til-skykontoene-dine) |
+| Google Cloud-revisjonslogger | En logg-sink til Pub/Sub, lest av collectorens `googlecloudpubsub`-receiver med `encoding: raw_text`, eller, for et prosjekt som er koblet til under **Sky**, prosjektets [strøm](/docs/telemetry/cloud-streaming-google-cloud) eller [Skyrevisjonslogger](#les-revisjonsloggene-til-skykontoene-dine) |
+| Azure-aktivitetslogger og Entra ID-logger | En diagnostikkinnstilling som strømmer til en Event Hub, lest av collectorens `azureeventhub`-receiver med `format: raw`, eller til hendelseshuben i [strømmen](/docs/telemetry/cloud-streaming-azure) til et tilkoblet abonnement, eller, for aktivitetsloggen til et abonnement som er koblet til under **Sky**, [Skyrevisjonslogger](#les-revisjonsloggene-til-skykontoene-dine) |
+| Azure Key Vault-, Storage- og SQL-logger | Diagnoseinnstillingen til en ressurs, som strømmer til en Event Hub, lest av collectorens `azureeventhub`-receiver med `format: raw`, eller diagnoseinnstillingene i [strømmen](/docs/telemetry/cloud-streaming-azure) til et tilkoblet abonnement, med logger. Se [Azure-ressursenes egne revisjonslogger](#azure-ressursenes-egne-revisjonslogger) |
 | OpenStack-revisjonsspor | Notifikasjonene og revisjonsfilteret til en sky, sendt til loggene med `driver = log` og lest av agentens [loggprofil](/docs/telemetry/openstack#hvem-gjorde-hva) |
 | CEF, LEEF | Produktets syslog, videresendt av [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Brannmurens egen syslog, videresendt av [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes-revisjonslogger | Revisjonsloggfilen til API-serveren, lest av collectorens `filelog`-receiver |
 | Webangrep | Tilgangsloggen til en webserver, lest av collectorens `filelog`-receiver |
 
-På **Loggene dine** viser hver type når den sist ble funnet, og **Sjekk en logglinje** viser hva en linje du limer inn, blir til, før noen kommer.
+På **Loggene dine** viser hver type når den sist ble funnet, og **Sjekk en logglinje** viser hva en linje du limer inn, blir til, før noen kommer. OneUptime leser linjen slik skanningene leser loggene dine, med de [klarerte proxyene](#klarerte-proxyer) dine og innstillingene for tilgangsloggene dine, så den oppgir klienten den lagrede hendelsen vil oppgi, og lagrer ingenting.
 
 En trussel som et sikkerhetsprodukt skriver i loggene dine, for eksempel et CEF- eller LEEF-funn eller en trussel fra Palo Alto Networks, FortiGate eller Cisco ASA, åpner en [sak](/docs/telemetry/security-cases) slik et tilkoblet produkts varsel gjør, og øker risikoen for brukeren, verten eller adressen den nevner. **Åpne saker fra** på **Loggene dine** angir fra hvilken alvorlighetsgrad: **Høy og høyere** med mindre du velger en annen, eller **Aldri**. Produktets pålogginger og blokkerte tilkoblinger forblir hendelser som reglene dine kan lese.
 
-En oppføring som når OneUptime på to måter, lagres én gang: en Microsoft Entra ID-pålogging som tilkoblingen leser, og som Azure også eksporterer til loggene dine, eller en CloudTrail-oppføring i loggene dine og i revisjonsloggen til en tilkoblet AWS-konto.
+En oppføring som når OneUptime på to måter, lagres én gang: en Microsoft Entra ID-pålogging som tilkoblingen leser, og som Azure også eksporterer til loggene dine, en CloudTrail-oppføring i loggene dine og i revisjonsloggen til en tilkoblet AWS-konto, eller en revisjonsoppføring som strømmen til en skykonto sender, og som **Skyrevisjonslogger** også leser.
+
+#### Azure-ressursenes egne revisjonslogger
+
+Et Key Vault, en lagringskonto og en Azure SQL-database fører hver sin egen revisjonslogg, som registrerer hver forespørsel. Bare det et sikkerhetsteam ser på, blir en sikkerhetshendelse:
+
+| Ressurs | Hva som blir en sikkerhetshendelse |
+| --- | --- |
+| Key Vault (`AuditEvent`) | En forespørsel hvelvet avviste; en hemmelighet som ble utlevert; en hemmelighet, en nøkkel, et sertifikat eller selve hvelvet som ble slettet, permanent fjernet eller sikkerhetskopiert; en endret tilgangspolicy; og en endring i det hvelvet inneholder. Ikke 401-svaret som hver Azure SDK-klient får ved sitt første kall, gjort uten token for å finne leieren: Key Vault logger det under operasjonen `Authentication` |
+| Lagringskonto (`StorageRead`, `StorageWrite`, `StorageDelete`) | En forespørsel som ble avvist fordi en rettighet manglet; en som ble besvart helt uten legitimasjon, unntatt sidene til et statisk nettsted og en CORS-preflight; en endret tilgangsliste for en container, en filressurs, en kø eller en tabell, eller en av dem slettet i sin helhet; og en skriving eller sletting som en signatur for delt tilgang (SAS) signerte. Ikke en lesing som lyktes, heller ikke en med SAS |
+| Azure SQL (`SQLSecurityAuditEvents`) | En mislykket pålogging; en pålogging på en ny tilkobling, ikke gjenbruk av en tilkobling fra en tilkoblingspool; en tillatelse som ble gitt, nektet eller tilbakekalt, et rollemedlem eller et passord som ble endret, en etterligning, og en påloggingskonto, en bruker eller en rolle som ble opprettet, endret eller fjernet; og en handling der tillatelseskontrollen mislyktes. Ikke en batch, hoveddelen av en revisjon |
+
+En lagringskontos vellykkede lesinger er det meste av det den logger: en SAS er måten de fleste apper gir filer til nettlesere på. De blir værende i Logger, hele, på kontoens fane **Logger**: søk der etter `"type":"SAS"` for å se hva en signatur for delt tilgang leste. Hver hendelse nevner ressursen sin ved ID-en, og hendelsen til en lagringstjeneste nevner også kontoen, så den vises på siden **Sikkerhetshendelser** til den ressursen, og en oppføring som kommer to ganger, lagres én gang.
 
 ### Les revisjonsloggene til skykontoene dine
 
@@ -218,6 +239,17 @@ En AWS-konto, et Google Cloud-prosjekt eller et Azure-abonnement som er [koblet 
 - Hver oppføring leses slik **Loggene dine** leser den fra en pipeline, så regelbibliotekets CloudTrail-, Google Cloud- og Azure-regler treffer den.
 - En hendelse får tidspunktet da den lagres, med oppføringens egen tid i `oneuptime.cloud.record_time`: En revisjonslogg når OneUptime minutter for sent, og en regel leser hendelser etter tiden deres.
 - Kontoens egen lesing gir ikke mer: datahendelser, Data Access-logger og loggene til Microsoft Entra ID trenger fortsatt **Loggene dine** eller en [tilkobling](/docs/integrations/microsoft-entra-id).
+- Hver hendelse nevner skyressursene posten gjelder, ved deres egne ID-er - en ARN, en Azure-ressurs-ID, et ressursnavn fra Google Cloud - så den vises på siden **Sikkerhetshendelser** til hver av dem, og på siden til en serverløs funksjon så snart telemetrien dens setter `cloud.account.id` og `cloud.region`.
+
+### OneUptimes egne sonder i nettverksflyten din
+
+Slå på **Nettverksflyt** under **OneUptime-dataene dine** på **Tilkoblinger**, så leses flytene nettverksenhetene dine eksporterer, etter portskanninger, nettverkssveip, trafikk med kjente ondsinnede adresser og store overføringer ut. En sondes eget arbeid ligner der på en skanning: å spørre 40 enheter over SNMP treffer port 161 på 40 verter hvert femte minutt. Derfor legges trafikk fra en av OneUptimes egne sonder som er nøyaktig det sonden er satt til å gjøre, til side:
+
+- nettverksenhetene den spør, pinget og spurt over SNMP på porten deres;
+- området til hver av oppdagelsene dens, mens skanningen pågår;
+- vertene og portene monitorene dens sjekker.
+
+Den lagres som en informativ hendelse, `oneuptime-probe-traffic`, som navngir sonden, og ingen regel leser den. **Nettverksflyt** viser hvor mange som ble lagt til side det siste døgnet, med **Se dem**. Alt annet fra en sondes adresse telles som alles trafikk, og et sveip eller en skanning utover sondens arbeid rapporteres med sondens navn. En sonde gjenkjennes på adressen den melder seg fra, og på adressene til sine egne nettverksgrensesnitt, som den lister opp hver gang den melder seg. En egendefinert sonde uten vertens nettverk, som en Kubernetes-pod eller en container på et Docker-bridgenettverk, gjenkjennes også på vertens adresser, som `PROBE_HOST_IP_ADDRESSES` gir den: til den har dem, forlater avspørringene dens maskinen fra en adresse den ikke gjenkjennes på, og rapporteres som sveip. Se [Hva en sonde sender når den sender livstegn](/docs/probe/custom-probe#hva-en-sonde-sender-når-den-sender-livstegn).
 
 ### Koble til et sikkerhetsprodukt
 
@@ -235,10 +267,14 @@ En AWS-konto, et Google Cloud-prosjekt eller et Azure-abonnement som er [koblet 
 | Okta System Log | Hendelser for pålogging, MFA, kontoer og policyer | [Okta System Log](/docs/integrations/okta) |
 | Microsoft Entra ID | Pålogginger, katalogendringer og risikoregistreringer, om du vil mislykkede bakgrunns- og apppålogginger, og fra Microsoft 365-revisjonsloggen videresending av e-post, deling og phishingdommer | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) |
 | Google Workspace | Pålogginger, Googles egne funn, administratorendringer og apptilgang, og deling i Disk | [Google Workspace](/docs/integrations/google-workspace) |
+| Cloudflare | Det brannmuren blokkerte, utfordret og logget ved kanten, som HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
+| CrowdSec | Varslene som varslingspluginen sender, som Detection Findings, og utestenging av adressene du blokkerer | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Kjøretidsvarsler for containere og CVE-skannerapporter sendt via JSON-webhook, samt containerkarantene fra playbooks | [NeuVector](/docs/integrations/neuvector) |
 
-- Produktets egne varsler på eller over **Open Cases From** (**Høy og høyere** med mindre du velger et annet nivå, eller **Aldri**) åpner [saker](/docs/telemetry/security-cases), gruppert etter brukeren, verten eller adressen de gjelder.
+- Produktets egne varsler på eller over **Åpne saker fra** (**Høy og høyere** med mindre du velger et annet nivå, eller **Aldri**) åpner [saker](/docs/telemetry/security-cases), gruppert etter brukeren, verten eller adressen de gjelder.
 - En tilkobling leser poster etter tidspunktet produktet opprettet dem, ikke etter tidspunktet for aktiviteten de beskriver. En SIEM-regel som kjører hver time, oppretter deteksjoner lenge etter hendelsene den traff, og de importeres likevel.
 - Den første hentingen ser 24 timer tilbake, så en ny tilkobling viser nylige poster med en gang.
+- Det hentes aldri fra en CrowdSec-tilkobling: CrowdSec sender hvert varsel så snart det utløses, gjennom varslingen som tilkoblingens **Send varsler** gir.
 - **Test tilkoblingen**, i tilkoblingens rad, sjekker tilgangen til produktet og at OneUptimes egne workers kjører, og importerer ingenting. **Kjør nå** henter med en gang.
 
 ## Hva en hendelse inneholder
@@ -257,6 +293,123 @@ Hver hendelse lagres med typede felt og kildens nyttelast:
 | Attributter | Hele kildens nyttelast, flatet ut til nøkler med punktum |
 
 Hendelser som ble lagret før OneUptime 14.0.84, lar prosessfeltene stå tomme og nevner bare prosessen sin som `principalProcess`, prosessen som handlet. De fylles ikke ut i etterkant: de beholder det de ble lagret med, til oppbevaringen deres går ut.
+
+### Hvilken adresse en hendelse nevner
+
+En hendelse nevner adressen en forespørsel kom fra, bare når avsenderen av forespørselen ikke selv kunne ha skrevet den. Den adressen er verifisert, og den blir hendelsens **Kilde-IP**: Deteksjonsregler teller den, trusseletterretning matcher den, og en saks **Responsplan** tilbyr å blokkere den. Enhver annen adresse en forespørsel nevner, er bare oppgitt: Hendelsen beholder den som **Oppgitt IP**, og ingenting teller eller blokkerer den.
+
+- Tilkoblingens egen adresse er verifisert: `network.peer.address` i et serverspenn, eller det første feltet i en linje i tilgangsloggen til en webserver. Ingen kan skrive den inn i en forespørsel.
+- Bak en proxy du stoler på, er tilkoblingens adresse proxyens, og klienten er adressen proxyen videresendte i `X-Forwarded-For`. Hver proxy legger til adressen den tok imot tilkoblingen fra, så OneUptime leser headeren fra høyre og tar den første adressen som ikke er en proxy du stoler på. Det en avsender skriver i headeren, havner til venstre for den og forblir en påstand.
+- En adresse en forespørsel nevner om seg selv, er oppgitt: `client.address`, som instrumenteringen fyller ut fra venstre side av headeren, resten av `X-Forwarded-For` og `Forwarded`.
+
+En oppgitt adresse blokkeres aldri fra en sak: Hvem som helst kan sende `X-Forwarded-For: 192.0.2.44`, og en blokkering ville stenge ute den som enn har 192.0.2.44. En hendelse med bare en oppgitt adresse har en **Responsplan** som ber deg finne den ekte adressen i loggene til lastbalansereren eller brannmuren din.
+
+En hendelse der en proxy du stoler på, videresendte klienten, viser hvilke proxyer den kom gjennom, som **Videresendt av**: i den rekkefølgen `X-Forwarded-For` lister dem opp, med tilkoblingens egen adresse sist. De ligger i `oneuptime.request.forwarded_by`, og **Sjekk en logglinje** forteller hvorfor hver av dem er klarert.
+
+Registrer to ting på serverspennene til appen din, så adressene er verifisert: tilkoblingens egen adresse, `network.peer.address`, som HTTP-instrumenteringene i OpenTelemetry setter, og bak en proxy headeren `X-Forwarded-For`, som de registrerer som `http.request.header.x-forwarded-for` når du oppgir den i `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST`. En JSON-tilgangslogg leses på samme måte: Klientfeltet, for eksempel `remote_addr`, er tilkoblingens adresse, og feltet `http_x_forwarded_for` er headeren.
+
+#### Klarerte proxyer
+
+Sikkerhetshendelser tror en proxy på hvem klienten var, når adressen dens er:
+
+| Klarert | Hvorfor |
+| --- | --- |
+| Oppført under **Klarerte proxyer** | Du har oppført den |
+| I de publiserte områdene til en kant du har koblet til, for eksempel [Cloudflare](/docs/integrations/cloudflare) | Så lenge tilkoblingen finnes |
+| En av dine egne applikasjonslastbalanserere: de offentlige adressene dens, de egne private adressene til en AWS-lastbalanserer, delnettet til en Azure Application Gateway, eller et proxy-only-delnett i Google Cloud som bare applikasjonslastbalansererne dine kobler til fra | Med mindre du slår av **Lastbalansererne dine** |
+| En av Googles front-ends, bak din Google Cloud Application Load Balancer | Sammen med lastbalansererne dine, med mindre en TCP- eller SSL-proxylastbalanserer du har, også kobler til fra dem |
+| Privat, loopback eller link-local, for eksempel `10.0.0.5` | Så lenge **Private adresser** er slått på |
+
+Adressene en av lastbalansererne dine som jobber på TCP-nivå, kobler til fra, blir aldri klarert, selv om de er oppført: se [Proxyer som jobber på TCP-nivå](#proxyer-som-jobber-på-tcp-nivå).
+
+**Sikkerhetshendelser → Tilkoblinger → Flere innstillinger** inneholder **Klarerte proxyer**, listen du skriver, og **Klarert automatisk**, som viser resten og hvorfor. Før opp en proxy under **Klarerte proxyer**, én adresse eller ett område på hver linje, når ingenting annet stoler på den: et CDN du ikke har koblet til, en lastbalanserer som når appen din over internett, en omvendt proxy som nginx på en server med offentlig adresse foran appen din, eller, så lenge **Private adresser** er slått av, en HTTP-proxy i nettverket ditt, for eksempel ingressen din. Inntil du gjør det, tilskrives hvert angrep gjennom den selve proxyen. Et område som er bredere enn en proxys, for eksempel `0.0.0.0/0`, avvises: Det ville klarert alle adresser, så hvem som helst kunne velge adressen et angrep tilskrives. En Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator redigerer listen, og hver endring står i [revisjonsloggen](/docs/configuration/audit-logs) til prosjektet.
+
+Dine egne applikasjonslastbalanserere er de som de [tilkoblede skykontoene](/docs/telemetry/cloud-accounts) dine viser: AWS Application Load Balancers, AWS Classic Load Balancers der hver lytter er HTTP eller HTTPS, Google Cloud Application Load Balancers og Azure Application Gateways. Hver av dem legger klienten den videresender, til i `X-Forwarded-For`, og hver av dem er klarert ut fra adressene den når appen din fra, så et angrep gjennom den aldri tilskrives lastbalansereren:
+
+- De offentlige adressene dens. En lastbalanserer i Google Cloud legger til sin egen adresse etter klientens, og en Application Gateway når en offentlig backend fra sin egen adresse.
+- De egne private adressene til en AWS-lastbalanserer, som den når appen din fra: nettverksgrensesnittene dens i delnettene dens. Ingenting annet i disse delnettene er klarert. OneUptime leser dem med `ec2:DescribeNetworkInterfaces`; hvis **Klarert automatisk** sier at de private adressene til en lastbalanserer ikke kunne leses, kjører du oppsettkommandoen for AWS-tilkoblingen din på nytt. De nye adressene til en lastbalanserer er klarert etter neste lesing av skykontoen dens.
+- Delnettet til en Azure Application Gateway, som ikke kan inneholde annet enn application gateways, så lenge hver gateway i det videresender HTTP. En gateway med en TCP- eller TLS-lytter sender videre det en klient skrev, så verken delnettet eller den offentlige adressen dens er klarert.
+
+**Lastbalansererne dine** på **Klarert automatisk** viser dem, og en Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator kan slå det av.
+
+Bak en global ekstern Application Load Balancer i Google Cloud, eller en klassisk en, kommer appens tilkoblinger fra Googles front-ends, ikke fra lastbalansererens egen adresse. Så lenge et tilkoblet Google Cloud-prosjekt har en, stoler Sikkerhetshendelser derfor også på områdene til front-endene: `35.191.0.0/16`, `130.211.0.0/22` og `2600:2d00:1:1::/64`, slik Googles [brannmurregler for lastbalansering](https://cloud.google.com/load-balancing/docs/firewall-rules) lister dem opp. **Lastbalansererne dine** viser dem på den siste linjen i listen, sammen med lastbalansererne som tar dem med, og bryteren slår også dem av. Ingen utenfor Google kobler til fra disse områdene, og å stole på dem lar aldri noen oppgi en klient: En forespørsel gjennom noen andres lastbalanserer avslutter `X-Forwarded-For` med adressen til den lastbalansereren, som ikke er din, så hendelsen oppgir den. Men Googles TCP- og SSL-proxylastbalanserere kobler til fra de samme områdene og sender en forespørsel videre slik klienten sendte den, så så lenge en av dine finnes, eller ikke alle lastbalansererne kunne listes opp, er områdene ikke klarert, og linjen forteller hvorfor. Hvis en slik lastbalanserer ligger i et Google Cloud-prosjekt du ikke har koblet til, kobler du det til, eller slår av **Lastbalansererne dine**. Eldre versjoner av denne dokumentasjonen sa at du skulle føre opp `35.191.0.0/16` og `130.211.0.0/22` under **Klarerte proxyer**: Så lenge en TCP- eller SSL-proxylastbalanserer du har, kobler til fra dem, blir de ikke klarert selv om de er oppført, og **Klarerte proxyer** advarer om hvert av områdene dine som inneholder dem. Du kan ta dem ut av listen: **Lastbalansererne dine** klarerer dem når det er trygt.
+
+Ingenting annet av ditt er klarert automatisk: ikke vertene, Kubernetes-nodene, sondene eller de virtuelle maskinene dine, en NAT-gateway eller en Network-, Gateway- eller Azure-lastbalanserer. De videresender ingen, eller de sender en forespørsel videre slik den kom, så det som kjører på dem, kunne oppgi hvilken som helst klient: en forespørsel en monitor sender med egne headere, en pod, en bærbar PC bak gatewayen. Hvis en av dem er proxyen din, legger du den til i **Klarerte proxyer**. En Kubernetes-ingress er klarert som den lastbalansereren den er: En GKE-ingress er en Google Cloud Application Load Balancer, en AKS-ingress for Application Gateway en Application Gateway, og en EKS-ingress av klassen `alb` en AWS Application Load Balancer. En ingress-kontroller i klyngen din videresender fra en privat adresse, som er klarert så lenge **Private adresser** er slått på; så lenge det er slått av, fører du opp adressene dens.
+
+En endring i noen av disse trer i kraft innen ett minutt, og en ny lastbalanserer blir klarert innen fem.
+
+#### Proxyer som jobber på TCP-nivå
+
+En proxy som jobber på TCP-nivå, legger ikke til noe i `X-Forwarded-For`: Den sender videre headeren klienten skrev, og appen din ser tilkoblingen komme fra proxyen. Var den klarert, kunne en klient velge hvilken adresse et angrep tilskrives, og få en annens adresse blokkert. Eksempler er en AWS Network Load Balancer uten bevaring av klient-IP, Google Clouds proxy Network Load Balancere, HAProxy i `mode tcp`, `stream`-modulen til nginx og en Kubernetes-Service med `externalTrafficPolicy: Cluster`, som gir ingressen din hver tilkobling fra adressen til en node.
+
+OneUptime finner dem de [tilkoblede skykontoene](/docs/telemetry/cloud-accounts) dine lister opp, og klarerer aldri adressene de kobler til fra, selv når **Klarerte proxyer** fører dem opp:
+
+- En regional eller tverregional proxy Network Load Balancer i Google Cloud: proxy-only-delnettet for regionen og VPC-nettverket dens, som alle lastbalansererne der deler, med IPv4-området sitt og, når delnettet er dual-stack, IPv6-området sitt. Så lenge bare applikasjonslastbalansererne dine bruker et proxy-only-delnett, kan ingenting annet være i det, og det er klarert som deres.
+- En global ekstern eller klassisk proxy Network Load Balancer i Google Cloud: Googles front-ends.
+- En AWS Network Load Balancer som ikke bevarer klientens egen adresse, fra sine egne adresser, én i hvert av delnettene dens, så alt annet av ditt i disse delnettene som er en proxy, fortsatt er klarert: en med en målgruppe av instanser eller IP-adresser over TCP eller TLS der bevaring av klient-IP er slått av (IP-mål har den slått av med mindre du slår den på); en dual-stack-lastbalanserer, som gir en IPv6-klient til IPv4-mål fra sin egen adresse; eller en der OneUptime ikke kunne lese målgruppene. Så lenge de egne adressene dens ikke kan leses, er ingen av delnettene dens klarert.
+- En AWS Classic Load Balancer med en TCP- eller SSL-lytter, fra delnettene den ligger i.
+- En Azure Application Gateway med en TCP- eller TLS-lytter: delnettet og den offentlige adressen dens.
+
+**Klarert automatisk** lister dem opp under **Ikke klarert, selv om de er lagt til**, hver med grunnen. Bak en av dem holder du klientens egen adresse på tilkoblingen: Slå på bevaring av klient-IP, eller sett en Application Load Balancer foran. AWS-lastbalanserere leses sammen med inventaret til skykontoen din, så en endring vises etter neste lesing.
+
+For en proxy OneUptime ikke kan se, slår du av **Private adresser** på **Klarert automatisk**. Slått av er en privat adresse bare klarert når den er oppført under **Klarerte proxyer** eller tilhører en av lastbalansererne dine, så før først opp HTTP-proxyene i nettverket ditt: Inntil du gjør det, tilskrives hvert angrep gjennom en av dem selve proxyen. Et nytt prosjekt starter med **Private adresser** slått av. Et prosjekt fra før det fortsetter å klarere private adresser som før: **Klarert automatisk** sier hva det risikerer, og det gjør **Oversikt** i Sikkerhetshendelser også, én gang, til dem som kan endre det, til det er slått av eller noen skjuler varselet. En Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator slår det om, og hver endring står i revisjonsloggen til prosjektet.
+
+Uansett hva du velger, blokkeres en adresse aldri automatisk når den kom gjennom en privat adresse som verken er oppført eller tilhører en av lastbalansererne dine: [automatisk respons](/docs/telemetry/security-automatic-response) overlater den til en person, og trinnet **Blokker adresse** i en playbook venter på godkjenning, også et der godkjenningen er slått av, og nevner proxyen den kom gjennom. **Responsplan** i en sak sier det ved siden av blokkeringen av adressen: hvilken proxy den kom gjennom, hvorfor OneUptime ikke klarerer den proxyen, og hvordan du fører den opp. En person som blokkerer den derfra, avgjør det selv. Står en privat HTTP-proxy du har foran, fører du den opp under **Klarerte proxyer**, og automatisk respons handler på det den videresender.
+
+#### Tilgangslogger som slutter med X-Forwarded-For
+
+Bak en lastbalanserer logger mange webservere den videresendte adressen sist, slik nginx' eget format `main` gjør:
+
+```nginx
+log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                '$status $body_bytes_sent "$http_referer" '
+                '"$http_user_agent" "$http_x_forwarded_for"';
+```
+
+En linje sier aldri hva feltene er, så det siste feltet leses som `X-Forwarded-For` først når du slår på **Logger slutter med X-Forwarded-For** på **Tilgangslogger** under **Flere innstillinger**, og da bare:
+
+- når linjens første felt er en proxy du stoler på: En linje fra en klient som nådde webserveren din direkte, tilhører den klienten;
+- i formatet combined, med nøyaktig ett felt i anførselstegn etter user agent og ingenting etter det;
+- når det feltet er `-` eller en liste over adresser der den siste ikke har port.
+
+La den være av når formatet ditt slutter med en annen header som inneholder en adresse, for eksempel `X-Real-IP`, eller når webserveren din skriver headere uten å escape anførselstegnene deres, slik `morgan` for Express gjør: En forespørsels egen user agent kunne da legge til et felt. En JSON-tilgangslogg trenger ingen bryter, siden feltene har navn.
+
+#### Ditt eget loggformat
+
+Hvis webserverne dine setter `X-Forwarded-For` et annet sted enn sist, oppgir du formatet deres: **Loggformat** på **Tilgangslogger** under **Flere innstillinger**. Lim inn `log_format` for nginx slik `nginx.conf` skriver det, eller start fra et kjent format, `main` for nginx eller `upstreaminfo` for ingress-nginx. For eksempel et format som etter headeren logger hvor lang tid hver forespørsel tok:
+
+```nginx
+log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
+                 '$status $body_bytes_sent "$http_referer" '
+                 '"$http_user_agent" "$http_x_forwarded_for" $request_time';
+```
+
+Hver linje i formatet ditt leses felt for felt: adressen som koblet til, fra `$remote_addr`, og `X-Forwarded-For` fra `$http_x_forwarded_for`, uansett hvor formatet plasserer den. Den leses som enhver `X-Forwarded-For`: bare når `$remote_addr` er en proxy du stoler på, og fra høyre. Ingen andre felt tas noen gang for noen av dem, og en linje som ikke er i formatet ditt, leses som før, der **Logger slutter med X-Forwarded-For** avgjør det siste feltet.
+
+- nginx escaper anførselstegnene en klient sender, som `\x22`, så hvert anførselstegn i en linje hører til formatet ditt. En linje med flere anførselstegn enn formatet ditt, slik en server som ikke escaper dem, skriver (`escape=none`, `morgan` for Express), er ingen linje i formatet ditt, og ingenting i den leses som en slik.
+- **Loggformat** avviser et format der `X-Forwarded-For` eller `$remote_addr` ikke kan skilles fra feltene ved siden av, for eksempel en header uten anførselstegn mellom to felt en klient skriver, og ber deg sette den i anførselstegn, som `"$http_x_forwarded_for"`.
+- `upstreaminfo` for ingress-nginx logger ingen `X-Forwarded-For`, så klienten i hver linje er `$remote_addr`. Står en Application Load Balancer eller en annen HTTP-proxy foran den, legger du til `"$http_x_forwarded_for"` i `log-format-upstream` for å lese klienten den videresendte. Bak en Network Load Balancer, som sender videre headeren klienten skrev, skal du la være.
+- Når nginx selv setter `$remote_addr` ut fra `X-Forwarded-For`, med realip-modulen eller `use-forwarded-headers` for ingress-nginx, tror den på alle som `set_real_ip_from` eller `proxy-real-ip-cidr` oppgir, og standarden for ingress-nginx oppgir alle. Logg adressen som faktisk koblet til, `$realip_remote_addr`, ved siden av `$http_x_forwarded_for`: Sikkerhetshendelser leser da `$realip_remote_addr` som tilkoblingen, `$remote_addr` bare som en påstand, og avgjør med de klarerte proxyene dine.
+
+En Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator oppgir det, og hver endring står i revisjonsloggen til prosjektet.
+
+### Skjult av en rensingsregel
+
+En IP-adresseregel som sletter eller maskerer loggene eller trasene dine, skjuler adressen et angrep kom fra før Sikkerhetshendelser leser dem. Hendelsen lagres likevel, uten adresse, og overalt der den ville navngitt adressen, sier den at en scrub-regel skjulte den:
+
+- **Kilde-IP** i hendelsens panel navngir regelen som skjulte adressen når den kan, som en lenke til **Scrub-regler** for loggene eller trasene. Filteret ved siden av viser hver hendelse der en scrub-regel skjulte adressen.
+- **Mål-IP** sier det samme når en regel skjulte hvor en tilkobling gikk: en brannmurs destinasjon, eller hvor data ble sendt. Filteret ved siden av viser hver hendelse der en scrub-regel skjulte måladressen.
+- **Hva som skjedde videre** sier at forespørselen kom fra en adresse som en scrub-regel skjulte, og **Kampanjer** samler slike forespørsler i én egen rad.
+- En sak der alle hendelsene mistet adressen sin, sier det i **Responsplan**: I stedet for å blokkere adressen ber den deg finne den i loggene til lastbalansereren eller brannmuren din og blokkere den der, med **Åpne scrub-regler**.
+- **Oversikt** navngir regelen som skjuler adressene Sikkerhetshendelser leser, også med **Åpne scrub-regler**.
+
+En regel som hasher, lagrer adressen for Sikkerhetshendelser, så hendelsen navngir den, med mindre tokenet er eldre enn 30 dager eller ble laget før tokener hadde en nøkkel: se [Rens sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#rens-sensitive-data). Søk etter `@oneuptime.request.client_address_hidden:scrub-rule` for å finne disse hendelsene. Det regelen la igjen i stedet for adressen, som `[REDACTED]`, står i `oneuptime.request.client_address_scrubbed`. Søk etter `@oneuptime.target_address_hidden:scrub-rule` for en destinasjon.
+
+En deteksjonsregel som teller per adresse, bør telle per `principalIp` eller `targetIp`, som navngir adressen bak tokenet fra en regel som hasher, slik regelbibliotekets regler gjør. Et formats eget adressefelt, for eksempel `openstack.audit.initiator_address` eller `asa.src_ip`, inneholder bare en adresse som sto i loggen, så det forblir tomt overalt der en scrub-regel skjulte en.
+
+En regel som sletter eller maskerer en bruker, skjuler den på samme måte: Der hendelsen ville navngitt brukeren, sier **Kildebruker** eller **Målbruker** at en scrub-regel skjulte den. Der Sikkerhetshendelser leser en bruker, lagrer en regel som hasher, brukeren for den: en forespørsels `enduser.id` eller `user.id`, et AI-kalls bruker og en bruker som en logglinje navngir, som principal i en revisjonslogg fra skyen. Så hendelsen navngir brukeren bak tokenet, en sak om brukeren navngir kontoen, og en playbook kan handle på den som på enhver annen bruker. Det regelen la igjen, står i `oneuptime.principal_user_hashed_as` eller `oneuptime.target_user_hashed_as`, så du kan finne brukeren i loggene og trasene dine, som bare inneholder tokenet. Et token som ingen bruker er lagret for, som et som ble laget før tokener hadde en nøkkel, forblir hendelsens bruker: Regler teller det som én konto, og ingen playbook handler på det. En sak der alle hendelsene fikk brukeren sin skjult, sier det i **Responsplan**: I stedet for å suspendere kontoen ber den deg finne den i loggene til identitetsleverandøren din eller appen din, med **Åpne scrub-regler**.
+
+Hendelsens panel sier det under brukeren den nevner i **Kildebruker** og **Målbruker**: «Hashet i loggene dine som …», eller «Hashet i sporene dine som …» for en bruker lest fra sporene dine, der … er tokenet. Tokenet er en lenke som søker etter det i loggene eller sporene dine, fra en dag før hendelsen til en dag etter, i feltet brukeren ble lest fra: brødteksten til en logglinje eller et av attributtene dens, eller et attributt i et span, som `user.id` eller et AI-kalls bruker. Det feltet står i `oneuptime.principal_user_hashed_field` eller `oneuptime.target_user_hashed_field`. En bruker som er slettet på forespørsel, viser i stedet **Slettet på forespørsel**, og hendelsen viser tokenet deres: se [Slett en person](#slett-en-person).
 
 ## Utforsk sikkerhetshendelser
 
@@ -283,15 +436,35 @@ Et felt er enten et kort navn (`severity`, `class`, `category`, `activity`, `sta
 
 ### Fasetter
 
-Sidepanelet teller vinduets hendelser etter **Kilde**, **Alvorlighetsgrad**, **Request Outcome**, **Hendelsesklasse**, **Kategori**, **Aktivitet**, **Status**, **Leverandør**, **Produkt**, **Deteksjonsregel**, **Kildebruker**, **Kildevert**, **Prosess** og **Overordnet prosess**. Klikk på en verdi for å beholde bare hendelsene med den, eller på minustegnet ved siden av for å utelate dem. Klikk igjen for å angre. Diagrammet og hver telling beskriver nøyaktig hendelsene i listen.
+Sidepanelet teller vinduets hendelser etter **Kilde**, **Alvorlighetsgrad**, **Resultat av forespørsel**, **Hendelsesklasse**, **Kategori**, **Aktivitet**, **Status**, **Leverandør**, **Produkt**, **Deteksjonsregel**, **Kildebruker**, **Kildevert**, **Prosess** og **Overordnet prosess**. Klikk på en verdi for å beholde bare hendelsene med den, eller på minustegnet ved siden av for å utelate dem. Klikk igjen for å angre. Diagrammet og hver telling beskriver nøyaktig hendelsene i listen.
 
 ### Hva som skjedde etterpå
 
 En hendelse lest fra en logglinje som ble skrevet inne i en sporet forespørsel, følges inn i den forespørselen. Panelet viser hvor langt forespørselen kom (**Avvist**, **Nådde appen**, **Feilet** eller **Nådde databasen**), hvem som sendte den, og lenker til sporingen, unntaket, øktavspillingen og selve logglinjen. En logglinje, en sporing og et unntak som er del av et angrep, sier det også på sine egne sider.
 
+### En sensitiv fil nettstedet ditt leverte
+
+En forespørsel om en fil med hemmeligheter, for eksempel `/.env`, `/.git/config`, `/.aws/credentials` eller en kopi av `wp-config.php`, er en lekkasje når nettstedet ditt besvarte den med selve filen: Den som spurte, har nå passordene, nøklene og tokenene i den. En enkeltsideapp besvarer hver sti den ikke har, med sin egen side og status 200, så status 200 alene sier aldri det. OneUptime leser hva svaret inneholdt:
+
+- En type som ikke er en nettside, for eksempel `text/plain` eller `application/octet-stream`: selve filen.
+- En nettside, eller JSON for en fil som ikke er JSON: nettstedets egen side.
+- Ingenting i svaret: ingenting ble tatt.
+- En størrelse og ingen type, slik tilgangsloggen til en webserver registrerer svaret: selve filen når ingen annen sti fikk den størrelsen og nettstedet ditt svarer 404 for stiene det ikke har, og nettstedets egen side når samme størrelse besvarte to forskjellige stier. En forespørsel uten noe ved siden av, for eksempel en skanners enslige `/.env`, vurderes etter hva nettstedet ditt svarte det siste døgnet. Når ingenting avgjør det, blir forespørselen ikke en hendelse.
+
+En levert fil får alvorlighetsgraden Kritisk, og regelbibliotekets regel **Sensitive file served** åpner en sak om den, med trinn for å ta ned filen og rotere det den inneholder. Hver av disse forespørslene teller også med i **Scanning for sensitive files**, også dem fra en enkeltsideapp. En administrasjonsside som nettstedet ditt leverer, for eksempel den i WordPress, er aldri en av dem, og en `wp-config.php` som WordPress kjørte, er nettstedets egen side. Cloudflares brannmurhendelser sier ikke hva opprinnelsen din sendte, så en forespørsel Cloudflare slapp gjennom, teller bare med i skanningen. Panelet til en hendelse viser hva nettstedet ditt sendte, under **Hva som skjedde videre**. Et prosjekt som slo på de anbefalte reglene før **Sensitive file served** var en av dem, og som kjører alle de andre, fikk den ved oppgraderingen, og **Oversikt** sier det.
+
 ### Campaigns
 
-**Kampanjer** viser hver adresse som sendte angrepsforespørsler som én rad, med angrepstypene, verktøyene og forespørslene den sendte, og hvor mange som kom gjennom. Adressene med forespørsler som nådde appen din, kommer først.
+**Kampanjer** viser hver adresse som sendte angrepsforespørsler som én rad, med angrepstypene, verktøyene og forespørslene den sendte, og hvor mange som kom gjennom. Adressene med forespørsler som nådde appen din, kommer først. En rad som blokkeringslisten din allerede holder, sier til når den er blokkert eller utfordret, og nevner området eller nettverket som holder den.
+
+For å blokkere flere angripere samtidig velger du radene deres og trykker på **Blokker adresser**. Én dialog viser hver adresse den blokkerer og hver adresse den utelater, med grunnen: allerede blokkert, en av dine egne eller en beskyttet, en som en pålogget bruker har brukt de siste 30 dagene, eller en som OneUptime ikke kunne kontrollere. Den blokkerer i 24 timer med mindre du velger en annen varighet, eller utfordrer med **Utfordre i stedet**, og hver blokkering havner på [blokkeringslisten](/docs/telemetry/security-cases#blokkeringsliste) din som din.
+
+**Grupper etter nettverk** samler adressene fra ett nettverk på én rad: etter ASN-en der hendelsene fra [Cloudflare](/docs/integrations/cloudflare)-tilkoblingen din oppgir en, og ellers etter /24 for IPv4 eller /48 for IPv6. Raden til en ASN viser områdene adressene sendte fra. **Utfordre dette nettverket** sier hva det vil gjøre, hvor og hvor lenge, før det gjør det: 24 timer med mindre du velger en annen varighet, og neste trinn på stigen for et nettverk som er utfordret før. Cloudflare holder et område i utfordringslisten sin, og en ASN som en IP Access Rule, som alle planer har. **Vis forespørsler** på raden til et nettverk åpner det nettverket sendte, i **Hendelser**: for en ASN etter ASN-en som Cloudflare-hendelsene oppgir, og for et område som et søk etter adressene, for eksempel `ip:203.0.113.*`, som du kan endre.
+
+- Et nettverk som inneholder en adresse en pålogget bruker har brukt de siste 30 dagene, eller en av dine egne, blir aldri utfordret, og dialogen nevner hvem eller hva.
+- Et område som er bredere enn et /24 (et /48 for IPv6), og en hel ASN, krever en Sikkerhetsadministrator, en Prosjektadministrator eller en Prosjekteier. Raden til en ASN tilbyr også hvert av områdene, som alle som kan blokkere, kan utfordre.
+- Når OneUptime ikke kan se hvem som bruker et nettverk, fordi det er en hel ASN eller fordi en scrub-regel skjuler klientadresser, kan bare en Sikkerhetsadministrator, en Prosjektadministrator eller en Prosjekteier utfordre det, etter å ha krysset av for at de vet det.
+- Ingenting blir blokkert eller utfordret så lenge Sikkerhetshendelser er slått av på serveren.
 
 ### Korreler
 
@@ -305,7 +478,7 @@ En hunt er et søk i sikkerhetshendelsene dine, lagret med et navn: teksten i s�
 
 Søk og filtrer under **Hendelser** til listen viser det du leter etter, åpne så **Hunts** på verktøylinjen og velg **Lagre som hunt**. Gi den et navn, velg om den kjører etter en tidsplan, og siden dens åpnes. **Hendelser → Hunts** viser prosjektets hunts, hver med søket sitt, hvor ofte den kjører, hvem den varsler og hva den siste kjøringen fant; **Opprett Hunt** tar der søket slik du ville skrevet det under **Hendelser**. Et prosjekt kan ha opptil 200 hunts. Et søk kan lese en [overvåkingsliste](#overvåkingslister), slik `user:%vip_users%` gjør, og en hunt som leser en liste prosjektet ikke har, avvises når du lagrer den.
 
-Siden til en hunt er søket dens, åpnet i hendelsesutforskeren. Endre søket eller filtrene der, så tilbyr overskriften til hunten **Lagre endringer** og **Forkast endringer**. **Rediger** endrer navnet, søket, hvor langt tilbake den ser, tidsplanen og hvem den varsler, og **Slett hunt** ligger i menyen dens. Fra Security Member og oppover kan man lagre, endre og slette hunts, og en Security Viewer kan åpne dem.
+Siden til en hunt er søket dens, åpnet i hendelsesutforskeren. Endre søket eller filtrene der, så tilbyr overskriften til hunten **Lagre endringer** og **Forkast endringer**. **Rediger** endrer navnet, søket, hvor langt tilbake den ser, tidsplanen og hvem den varsler, og **Slett hunt** ligger i menyen dens. Fra Sikkerhetsmedlem og oppover kan man lagre, endre og slette hunts, og en Sikkerhetsleser kan åpne dem.
 
 En hunt som er lagret med filtre fra sidepanelet under Hendelser, viser dem i **Rediger** under **Filtre**, slik Hendelser tegner dem, hvert med en x for å fjerne det. Legg til filtre på siden til hunten, fra sidepanelet.
 
@@ -324,7 +497,7 @@ En hunt som er lagret med filtre fra sidepanelet under Hendelser, viser dem i **
 
 En planlagt hunt varsler personene og teamene du velger under **Varsle**: minst én og høyst 50 til sammen. Hver kjøring:
 
-- leser hendelsene med et tidspunkt etter kjøringen før, frem til for to minutter siden, så hver hendelse søkes gjennom én gang. Den første kjøringen leser fra da tidsplanen ble satt eller søket sist ble endret, og etter et avbrudd henter en kjøring inn høyst én dag mer enn intervallet sitt.
+- leser hendelsene som kom inn etter kjøringen før, frem til for to minutter siden, uansett når de skjedde, så hver hendelse søkes gjennom én gang, også en som kommer sent. Den første kjøringen leser fra da tidsplanen ble satt eller søket sist ble endret, og etter et avbrudd henter en kjøring inn høyst én dag mer enn intervallet sitt. En hendelse som kommer mer enn en dag etter at den skjedde, lagres og kan søkes i, men ingen kjøring teller den.
 - teller hendelsene søket finner der, nøyaktig slik **Hendelser** ville listet dem, og leser bare det personen den kjører som, kan lese.
 - varsler, når den finner hendelser, personene hunten nevner, og medlemmene av teamene den nevner, som kan lese hunts og sikkerhetshendelser.
 
@@ -334,13 +507,13 @@ En planlagt hunt kjører som personen som sist satte tidsplanen, endret søket e
 
 ### Kjøringshistorikk
 
-Hver planlagte kjøring tas vare på i 90 dager. **Kjøringshistorikk**, på slutten av linjen som sier hva kjøringene til en hunt fant, viser dem med den nyeste først: når hver kjørte og hvilke hendelser den søkte i, deretter hvor mange den fant, med **Vis dem** for å åpne de hendelsene på siden til hunten; at den ikke fant noe; eller hvorfor den ikke kunne kjøre. Den som kan åpne en hunt, kan lese kjøringene dens.
+Hver planlagte kjøring tas vare på i 90 dager. **Kjøringshistorikk**, på slutten av linjen som sier hva kjøringene til en hunt fant, viser dem med den nyeste først: når hver kjørte og når hendelsene den søkte i kom inn, deretter hvor mange den fant, med **Vis dem** for å åpne nettopp de hendelsene på siden til hunten; at den ikke fant noe; eller hvorfor den ikke kunne kjøre. Den som kan åpne en hunt, kan lese kjøringene dens.
 
 ### Hvem som varsles
 
-Varselet **En hunt fant sikkerhetshendelser** nevner hunten og søket, hvor mange hendelser kjøringen fant og vinduet den leste, og lenker til siden til hunten på de hendelsene; ingen av hendelsenes egne ord står i det. Alle får det på e-post og push, og velger kanalene under **Brukerinnstillinger → Varselinnstillinger**. Som andre rutinemessige e-poster kan det holdes tilbake i en [e-postsamling](/docs/emails/notification-rollup).
+Varslingen **En hunt fant sikkerhetshendelser** nevner hunten og søket, hvor mange hendelser kjøringen fant og når de kom inn, i tidssonen din og i tidsformatet du valgte i [profilen din](/docs/introduction/your-account#rediger-opplysningene-dine), og lenker til siden til hunten på nettopp de hendelsene: filteret **Kommet inn** over dagen før dem, som du kan fjerne for å se alt annet fra den tiden; ingen av hendelsenes egne ord står i det. Alle får det på e-post og push, og velger kanalene under **Brukerinnstillinger → Varslingsinnstillinger**. Som andre rutinemessige e-poster kan det holdes tilbake i en [e-postsamling](/docs/emails/notification-rollup).
 
-For å legge ut det hunts finner i Slack, Microsoft Teams eller Mattermost, legger du til en regel i **Regler for hunts** under **Produkter → Sikkerhetshendelser → Arbeidsområde → Slack** (eller **Microsoft Teams** eller **Mattermost**), under reglene som legger ut [sikkerhetssaker](/docs/telemetry/security-cases#legg-ut-i-slack-microsoft-teams-og-mattermost-kanaler). En regel navngir kanalene det skal legges ut i (og i Microsoft Teams chattene) og, om du vil, hvilke hunts den gjelder for, etter **Navn på hunt**: et navn som er teksten din, inneholder den, begynner eller slutter med den. Hver gang en planlagt kjøring finner hendelser, legger den ut hunten, søket, hvor mange hendelser og når, med en lenke til dem, og ingen av en hendelses egne ord. En huntregel settes opp av en rolle som kan sette opp sikkerhets-playbooks, som Project Owner, Project Admin eller Security Admin.
+For å legge ut det hunts finner i Slack, Microsoft Teams eller Mattermost, legger du til en regel i **Regler for hunts** under **Produkter → Sikkerhetshendelser → Arbeidsområde → Slack** (eller **Microsoft Teams** eller **Mattermost**), under reglene som legger ut [sikkerhetssaker](/docs/telemetry/security-cases#legg-ut-i-slack-microsoft-teams-og-mattermost-kanaler). En regel navngir kanalene det skal legges ut i (og i Microsoft Teams chattene) og, om du vil, hvilke hunts den gjelder for, etter **Navn på hunt**: et navn som er teksten din, inneholder den, begynner eller slutter med den. Hver gang en planlagt kjøring finner hendelser, legger den ut hunten, søket, hvor mange hendelser og når, med en lenke til dem, og ingen av en hendelses egne ord. En huntregel settes opp av en rolle som kan sette opp sikkerhets-playbooks, som Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator.
 
 ### Oppbevar hendelser på en sak
 
@@ -371,7 +544,7 @@ flowchart TB
 3. **Navn** fylles inn fra regelens `title`: skriv over det for å kalle regelen noe annet. En ny regel kjører; **Aktivert** står i redigeringsskjemaet.
 4. La **Åpne en sak ved treff** stå på under **Ved treff** for å samle treffene i saker, etter verdien regelen grupperer etter.
 5. Velg under **Varsler og hendelser** hva et treff ellers skal utløse: **Opprett et varsel** (standard), **Erklær en hendelse**, **Begge** eller **Ingen av dem**, med valgfri **Varselsalvor** eller **Hendelsesalvor**.
-6. **Flere felt** har **Beskrivelse**, **Skriv Detection Finding ved treff** (på), **Kjør i sanntid** (av) og hvordan treff telles; se [Evalueringsinnstillinger](#evalueringsinnstillinger).
+6. **Flere felt** har **Beskrivelse**, **Skriv Detection Finding ved treff** (på), **Kjør i sanntid** (av), hvordan treff telles, og **Responstrinn**: hva som skal gjøres når regelen åpner en sak, hvert steg under den delen av sakens Responsplan du velger, høyst 10. Dra et trinn i grepet, eller bruk **Flytt opp** og **Flytt ned**: sakens plan viser trinnene i hver del i den rekkefølgen du gir dem. Se [Evalueringsinnstillinger](#evalueringsinnstillinger).
 :::
 
 En første regel, som treffer mislykkede pålogginger fra utenfor `10.x.x.x`:
@@ -466,13 +639,13 @@ detection:
 
 | Felt | Hva det gjør |
 | --- | --- |
-| **Evalueringsintervall (minutter)** | Hvor ofte regelen kjører: hele minutter, 1 til 1440. Skjemaet for en ny regel starter på 5. |
+| **Evalueringsintervall (minutter)** | Hvor ofte regelen kjører: hele minutter, 1 til 1440. Skjemaet for en ny regel starter på 5. I sanntid lengden på vinduene en tellende regel leser. |
 | **Kjør i sanntid** | Av på en ny regel. Når den er på, sjekker regelen hver hendelse når den kommer inn, i stedet for hvert intervall; se [Sanntidsregler](#sanntidsregler). |
 | **Grupperingsfelt** | Valgfritt. Treff som deler dette feltets verdi, for eksempel `principalHost`, telles, varsles og dedupliseres samlet: ett varsel per vert i stedet for hundrevis. |
 | **Felt for unik telling** | Valgfritt. Tell de ulike verdiene i dette feltet i stedet for hendelsene som treffer. Tomme verdier telles ikke. |
-| **Terskel for antall treff** | En gruppe slår bare til når tellingen når dette tallet innenfor én kjøring: 1 til 1000000, og 1 slår til på hvert treff. |
+| **Terskel for antall treff** | En gruppe slår bare til når tellingen når dette tallet innenfor ett vindu av regelens intervall: 1 til 1000000, og 1 slår til på hvert treff. |
 
-Group By og Distinct Count tar de samme feltnavnene som regelen. Med dem sier terskelen «så mange, fra den samme tingen, i én kjøring», uten en monitor på toppen:
+Group By og Distinct Count tar de samme feltnavnene som regelen. Med dem sier terskelen «så mange, fra den samme tingen, i ett vindu», uten en monitor på toppen:
 
 | Mål | Group By Field | Distinct Count Field | Terskel |
 | --- | --- | --- | --- |
@@ -482,23 +655,28 @@ Group By og Distinct Count tar de samme feltnavnene som regelen. Med dem sier te
 | Password spraying: én IP som feiler mot 5 ulike kontoer | `principalIp` | `principalUser` | 5 |
 | Portskanning: én IP som når 20 ulike porter | `principalIp` | `targetPort` | 20 |
 
+En regel med et **Grupperingsfelt** som trenger mer enn én hendelse i en gruppe, gjennom en terskel over 1 eller et **Felt for unik telling**, utelater hendelsene som ikke har noen verdi for feltet: Talt med ville de alle lagt seg sammen som én verdi, hver mislykkede pålogging uten adresse som én IP-adresse. En regel som utløses av hver hendelse, fortsetter å utløses for dem. **Deteksjonsregler** viser under navnet på en regel hvor mange av det siste døgnets samsvarende hendelser den ikke kunne telle, og linjen åpner hvorfor: hvor mange som ikke hadde noen verdi, og hvor mange av dem en scrub-regel skjulte, med **Åpne scrub-regler**. En regel som ikke kunne telle noe av det den samsvarte med, kan ikke utløses, og **Status** sier **Krever oppmerksomhet**. **Kjør på tidligere hendelser** sier det samme for perioden den leser.
+
 ### Når en regel kjører
 
-OneUptime sjekker hvert minutt etter aktiverte regler der intervallet har gått siden forrige kjøring. Hver kjøring leser hendelsene der hendelsestidspunktet ligger mellom forrige kjøring og for to minutter siden, og går deretter videre. De to minuttene gir rom for hendelser som fortsatt er på vei, for eksempel en logglinje som leses et minutt etter at den ble skrevet:
+OneUptime sjekker hvert minutt etter aktiverte regler der intervallet har gått siden forrige kjøring. Hver kjøring leser hendelsene som kom frem til OneUptime mellom forrige kjøring og for to minutter siden, uansett når de skjedde, og går deretter videre. De to minuttene gir rom for hendelser som fortsatt skrives:
 
-- Vinduene ligger etter hverandre og glir ikke. Med et intervall på 10 minutter kan feil kl. 09:58 og 10:01 havne i ulike kjøringer og telles hver for seg, så legg inn margin når du velger en terskel.
+- En tellende regel og en korrelasjon teller i vinduer like lange som intervallet, etter hverandre etter klokken: med et intervall på 10 minutter havner feil kl. 09:58 og 10:01 i ulike vinduer og telles hver for seg, så legg inn margin når du velger en terskel.
 - Etter et opphold, for eksempel et worker-avbrudd eller en regel som er slått på igjen, dekker neste kjøring hele oppholdet, opptil de siste 24 timene.
-- En hendelse som kommer mer enn to minutter for sent, etter at en kjøring har dekket tidspunktet, lagres og er søkbar, men den regelen leser den aldri.
+- En kjøring som mislykkes, for eksempel en som tar for lang tid, lar regelen bli der den var: **Status** sier **Kjøring mislyktes**, og den prøves igjen ved neste intervall, eller innen en time hvis intervallet er lengre. Kjøringen som lykkes, leser alt som har kommet inn siden den siste som lyktes, uansett hvor lenge siden, én dag om gangen. En kjøring som ble stoppet etter at den handlet på treffene sine, gjøres på nytt uten å legge dem til saken to ganger.
+- En hendelse som kommer for sent, leses likevel én gang av neste kjøring og telles i vinduet den skjedde i: en gruppe slår til når vinduet når tellingen, og høyst én gang per vindu. En hendelse som kommer mer enn et døgn etter at den skjedde, lagres og er søkbar, men regelens kjøringer leser den ikke; **Kjør på tidligere hendelser** gjør det. Det er med vilje, slik at innlasting av historikk ikke åpner varsler om fortiden: når noen har kommet så sent de siste 7 dagene, sier en melding over reglene hvor mange, fra hvilke kilder og når de skjedde, og åpner **Kjør på tidligere hendelser** over den tiden.
 - Hver gruppe som når terskelen, blir et Detection Finding, opptil 10 000 per kjøring. Varsler, hendelser og saker åpnes for de 100 med høyest telling; resten deler én sak om regelen, og regelens **Siste feil** sier hvor mange grupper som traff.
 
 ### Sanntidsregler
 
-En regel som utløses av én hendelse, kan kjøre i sanntid i stedet for etter intervallet sitt: slå på **Kjør i sanntid** under **Flere felt** i steget **Ved treff**. Hver hendelse OneUptime mottar, fra enhver kilde, sjekkes da mot regelen når den kommer inn, og et treff åpner saken, varselet og funnet sitt i løpet av sekunder.
+Enhver regel unntatt en med modifikatoren `re` kan kjøre i sanntid i stedet for etter intervallet sitt: slå på **Kjør i sanntid** under **Flere felt** i steget **Ved treff**. Hver hendelse OneUptime mottar, fra enhver kilde, sjekkes da mot regelen når den kommer inn:
 
-- Det passer for en regel med en **Terskel for antall treff** på 1, uten **Felt for unik telling** og uten modifikatoren `re`. En korrelasjon teller hendelser sammen og kjører derfor etter intervallet sitt. Skjemaet forteller hva som må endres når en regel ikke passer.
+- En regel som utløses av én hendelse, med en **Terskel for antall treff** på 1 og uten **Felt for unik telling**, åpner saken, varselet og funnet sitt i løpet av sekunder ved hvert treff, og har ikke noe intervall.
+- En tellende regel og en korrelasjon teller i vinduene tidsplanen deres leser: etter hverandre etter klokken, hvert like langt som **Evalueringsintervall (minutter)**. En gruppe slår til i det øyeblikket vinduet når tellingen, også når hendelsen som gjør det kommer for sent, og høyst én gang per vindu, så et utbrudd som fortsetter slår til igjen i det neste. `timespan` for en korrelasjon ruller fortsatt over vinduene.
 - Et prosjekt kjører høyst 50 regler i sanntid, siden hver hendelse sjekkes mot hver av dem.
-- I **Deteksjonsregler** viser **Status** for en sanntidsregel **Sanntid**, og det gjør intervallkolonnen også. En sjekk som mislykkes, vises under **Siste feil**, slik som for en kjøring.
+- I **Deteksjonsregler** viser **Status** for en sanntidsregel **Sanntid**, og det gjør intervallkolonnen også, etter intervallet for en tellende regel. En sjekk som mislykkes, vises under **Siste feil**, slik som for en kjøring.
 - Når den slås på, leser regelen først det som har kommet inn siden forrige kjøring, så ingenting faller mellom tidsplanen og sanntid. Når den slås av, går den tilbake til intervallet sitt, fra to minutter før.
+- Deaktivert og aktivert igjen leser en sanntidsregel først tiden den var av, opptil de siste 24 timene, slik en planlagt regel gjør.
 - Unntak og overvåkingslister gjelder for den som for enhver regel, og **Kjør på tidligere hendelser** leser den som enhver annen.
 
 ### Alvorlighetsgrad
@@ -540,6 +718,7 @@ Et unntak er noe en regel hopper over fordi du venter det, som en sårbarhetsska
 | **Et tidsvindu** | Alle hendelser fra **Begynner den** til **Slutter den**, høyst 30 dager fra hverandre |
 
 - Verdier treffer uansett store og små bokstaver, og `*` står for en hvilken som helst rekke tegn: `svc-*` hopper over alle tjenestekontoer, og `*.lab.example.com` alle verter i et domene. En IP-adresse kan være et område, som `10.20.0.0/16`. En verdi som bare er `*`, avvises: slå av en regel for å stoppe den.
+- Hendelser fra OneUptimes egen revisjonslogg navngir en prosjekt-API-nøkkel i `principalUser` som `api-key:` etterfulgt av dens ID, så to nøkler med samme navn er to aktører, og ingen playbook tilbyr en nøkkel som en bruker som kan suspenderes. Nøkkelens navn står fortsatt i hendelsens melding og i `audit.api_key_name`. Et unntak for en nøkkels navn, som bruker eller som verdi av `principalUser`, hopper fortsatt over alle nøkler med det navnet, og et unntak for `api-key:` etterfulgt av nøkkelens ID hopper bare over den nøkkelen.
 - Hvert unntak sier hvorfor i sin **Årsak**, som alle som leser listen, ser, og tar vare på hvem som la det til og når. En entitet eller en verdi kan ha en dato i **Utløper**, og etter den ser regelen den igjen; et tidsvindu slutter av seg selv.
 - **Status** sier hvor hvert unntak står: **Aktiv**, **Kommende** for et vindu som ikke har begynt, **Utløpt** eller **Avsluttet**. Under en regels navn i **Deteksjonsregler** teller en linje de aktive unntakene, og **Vis unntak** i regelens rad åpner listen filtrert på regelen.
 - Hendelser som hoppes over, holdes utenfor før regelen teller noe, så de teller aldri mot dens **Terskel for antall treff** og åpner ingen sak, varsel, hendelse eller funn. Unntak gjelder for hver kjøring av regelen, korrelasjoner inkludert, og for **Kjør på tidligere hendelser**, men aldri for et testangrep, som sjekker at hendelser kommer gjennom.
@@ -569,10 +748,10 @@ level: high
 - **Eksporter verdier** laster ned verdiene i en liste som en CSV-fil med kolonnene `value`, `note` og `expires`, som **Importer verdier** leser inn igjen. En fil der den første linjen nevner disse kolonnene, gir hver verdi sitt notat og når den utløper: en dato som `2026-12-31`, eller en dato og et klokkeslett i UTC.
 - En liste kan i stedet leses fra en fil på en https-adresse, på nytt **Hver time**, **Hver 6. time** eller **Hver dag**: Velg **En fil på en adresse** under **Flere felt** når du oppretter den. Hver lesing gjør listen til det filen inneholder, lest slik en import leser den. En mislykket lesing endrer ingen verdier, og siden til listen sier hvorfor, og **Les nå** leser den med en gang.
 - I stedet for å holde verdier kan en liste med IP-adresser, filhasher, domener eller URL-er følge en feed med trusselsinformasjon: Verdiene er da de aktive indikatorene i feeden av listens type, holdt oppdatert etter hvert som feeden leses.
-- `expand` brukes alene, siden verdiene i listen avgjør hvordan de treffer. Et felt med flere verdier, som `observables`, treffer når en av dem står på listen. **Leses av** nevner reglene, Security Events-monitorene og hunts som leser hver liste, og under YAML-en til en regel nevner skjemaet listene regelen leser.
+- `expand` brukes alene, siden verdiene i listen avgjør hvordan de treffer. Et felt med flere verdier, som `observables`, treffer når en av dem står på listen. **Leses av** nevner reglene, Sikkerhetshendelser-monitorene og hunts som leser hver liste, og under YAML-en til en regel nevner skjemaet listene regelen leser.
 - En regel nevner en liste uansett store og små bokstaver. En regel, en monitor eller en hunt som nevner en liste prosjektet ikke har, avvises når du lagrer den, og en liste som en av dem leser, kan ikke gis nytt navn eller slettes før ingenting leser den.
 - En endring i en liste når alle regler som leser den, ved regelens neste kjøring. Korrelasjonsregler og **Kjør på tidligere hendelser** leser også lister.
-- En Security Events-monitor leser lister i sin **Filtrer etter overvåkingslister**, og et søk under **Hendelser** eller i en hunt leser en som `user:%vip_users%`. Et minus foran, som i `-ip:%admin_addresses%`, beholder hendelsene der feltet ikke står på listen.
+- En Sikkerhetshendelser-monitor leser lister i sin **Filtrer etter overvåkingslister**, og et søk under **Hendelser** eller i en hunt leser en som `user:%vip_users%`. Et minus foran, som i `-ip:%admin_addresses%`, beholder hendelsene der feltet ikke står på listen.
 - En liste har høyst 5 000 verdier, av dem høyst 100 med `*` og 100 områder, og et prosjekt har høyst 200 lister: Følg en feed med trusselsinformasjon for en lengre liste. Den som kan opprette, redigere eller slette deteksjonsregler, kan gjøre det samme med lister, og den som kan redigere deteksjonsregler, legger til, endrer og fjerner verdiene deres. Alle Security-roller kan lese dem, og hver endring lagres i prosjektets revisjonslogg.
 
 ### Kjør på tidligere hendelser
@@ -587,9 +766,9 @@ level: high
 
 ## Monitorer for sikkerhetshendelser
 
-En monitor for sikkerhetshendelser teller hendelsene som treffer filtrene, over et glidende vindu, og kjører de vanlige monitorkriteriene på tellingen: den endrer monitorens status, åpner varsler eller hendelser (incidents), og varsler vakthavende. Opprett en under **Overvåkere → Opprett monitor**, med **Sikkerhetshendelser** som type; den vises der sammen med de andre monitorene dine.
+En monitor for sikkerhetshendelser teller hendelsene som treffer filtrene, over et glidende vindu, og kjører de vanlige monitorkriteriene på tellingen: den endrer monitorens status, åpner varsler eller hendelser (incidents), og varsler vakthavende. Opprett en under **Monitorer → Opprett monitor**, med **Sikkerhetshendelser** som type; den vises der sammen med de andre monitorene dine.
 
-Skjemaet viser **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** og **Hendelsesklasse**. **Filtrer etter telemetritjeneste**, **Filtrer etter attributter** og **Filtrer etter overvåkingslister** venter under **Flere felt**, der overskriften viser hvilke en monitor bruker. **Filtrer etter overvåkingslister** beholder hendelsene der feltet står eller ikke står på en av [overvåkingslistene](#overvåkingslister) dine. Kriteriene sjekker **Security Event Count**.
+Skjemaet viser **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** og **Hendelsesklasse**. **Filtrer etter tjeneste**, **Filtrer etter attributter** og **Filtrer etter overvåkingslister** venter under **Flere felt**, der overskriften viser hvilke en monitor bruker. **Filtrer etter overvåkingslister** beholder hendelsene der feltet står eller ikke står på en av [overvåkingslistene](#overvåkingslister) dine. Kriteriene sjekker **Antall sikkerhetshendelser**.
 
 | | Deteksjonsregel | Monitor for sikkerhetshendelser |
 | --- | --- | --- |
@@ -619,6 +798,43 @@ Handlingen **Opprett monitor** i raden til en regel åpner en ny monitor som all
 
 Sikkerhetshendelser faktureres per GB som tas inn, som resten av telemetrien din, og oppbevares i telemetriens oppbevaringstid: prosjektets **Standard oppbevaring (dager)**, under **Prosjektinnstillinger → Telemetri og APM → Dataoppbevaring**, eller en oppbevaringstid som er angitt på telemetritjenesten de hører til. Når oppbevaringstiden for en hendelse er ute, slettes den.
 
+Alt i Sikkerhetshendelser som leser tidligere hendelser, leser bare hendelsene som fortsatt oppbevares, og sier når det ville trengt flere:
+
+- En **Først sett**-regel med et tidsrom som er lengre enn hendelsene oppbevares, avgjør ut fra de oppbevarte dagene om en verdi er ny: med et tidsrom på 30 dager og 15 dagers oppbevaring sier varslene og sakene dens `First awsRegion in 15 days`, og en verdi som sist ble sett for 20 dager siden, regnes som ny. Raden dens viser **Krever oppmerksomhet**, og **Vis feil** sier hva som må endres. Regelskjemaet og detaljene til en regel i regelbiblioteket sier det før den lagres eller legges til. En telling eller en sekvens med et vindu som er lengre enn hendelsene oppbevares, teller bare dem.
+- **Kjør på tidligere hendelser** over en periode som begynner før de oppbevarte hendelsene, sier at sikkerhetshendelser oppbevares i 15 dager, så den så 15 dager tilbake, og det den ikke fant, gjelder bare de dagene. En hendelse som skjedde tidligere, men kom for sent, er fortsatt oppbevart og leses fortsatt. En **Først sett**-regel sier hvor mye av de 30 dagene før perioden den kunne se.
+- En hunt med et **Tidsintervall** som er lengre enn hendelsene oppbevares, finner ingenting eldre, og skjemaet dens sier det.
+
+**Prosjektinnstillinger → Telemetri og APM → Dataoppbevaring** viser de aktiverte reglene som ser lenger tilbake enn **Standard oppbevaring (dager)**. For å dekke dem, oppbevar hendelser lenger, med **Endre oppbevaring** under en regel, eller forkort tidsrommet til en regel til det som oppbevares. OneUptime oppbevarer 15 dager med mindre du endrer det, fordi oppbevaringen bestemmer hva telemetrien din koster og hvor lenge personopplysninger i hendelser, som adresser og brukernavn, oppbevares. En ny oppbevaring gjelder for hendelser som kommer inn fra da av, så reglene ser lenger tilbake etter hvert som de hendelsene blir eldre.
+
+## Slett en person
+
+Når noen ber deg slette dataene deres, for eksempel etter GDPR artikkel 17, sletter du dem i **Sikkerhetshendelser → Innstillinger → Sletteforespørsler**. Velg **Slett person**, og skriv inn bruker-ID-en eller e-postadressen slik loggene dine inneholdt den før Hash-skrubbregelen din skjulte den, eller tokenet en hendelse viser i stedet. En e-postadresse slettes også med små bokstaver. Legg inn din egen referanse under **Referanse**, for eksempel saksnummeret til forespørselen, aldri personens navn.
+
+Hva forespørselen gjør:
+
+- Innen et minutt slutter Sikkerhetshendelser å nevne personen. Brukerhvelvet avviser tokenene deres fra da av, så ingen hendelse, sak eller playbook nevner dem igjen, heller ikke når en senere hendelse har det samme tokenet: den hendelsen beholder tokenet som sin bruker, som for ethvert token uten en lagret bruker. Å lagre et token som kommer tilbake, ville nevne personen igjen, og det er nettopp det de har bedt deg slutte med.
+- Innen noen få minutter sletter den hvelvets oppføringer om dem og setter tokenet tilbake på deres plass i hendelsene som nevnte dem via hvelvet: **Kildebruker**, **Målbruker**, observablene og attributtene. Det samme gjør den i Detection Findings som en deteksjonsregel eller en threat intel-feed skrev om dem, i meldingen, observablene og attributtene deres, og den merker hvert av disse funnene med `oneuptime.finding_user_erased`. Den fjerner dem fra titler, entiteter og lagrede hendelser i saker og deteksjoner, og fra entitetsrisiko, også der en korrelasjon setter dem sammen med en annen verdi, for eksempel `alice@example.com / 203.0.113.7`.
+- Fingeravtrykkene i det som nevnte dem, endres også. En deteksjonsregel eller en threat intel-feed lager et fingeravtrykk av verdien den grupperer etter, for eksempel en bruker, med en nøkkel som tilhører prosjektet ditt, så ingen kan regne ut et fingeravtrykk fra en gjetning. Personens fingeravtrykk, i hendelses-ID-en til et Detection Finding, i deteksjoner og i varslene og insidentene en deteksjon åpnet, blir tokenets: fingeravtrykket en regel lager neste gang den treffer dem, så et åpent varsel fortsetter å samle disse treffene. Det gjelder også en korrelasjon som ikke skriver noen Detection Findings og ikke åpner noen saker: slettingen leser verdiene dens fra titlene på varslene og insidentene den åpnet, og fra risikoen til de andre entitetene i gruppen dens, og beholder bare verdiene som fingeravtrykkene bekrefter.
+- Når en threat intel-feed lister e-postadressen deres, peker ingenting av det OneUptime skrev om treffet, lenger på feedens indikator. I det Detection Finding feeden skrev, i hendelsene feeden traff, i deteksjonen og saken og i varselet eller insidenten treffet åpnet, blir indikatorens ID til `[INDICATOR:…]`, et fingeravtrykk av tokenet, og indikatorens navn og confidence fjernes: `(email-addr, confidence 80)` blir til `(email-addr)`. I en liten feed der de få adressene har hver sin confidence, kunne confidence alene peke tilbake på én adresse, og det kunne et intervall av den også, så ingen beholdes. Av samme grunn får det Detection Finding og deteksjonen alvorlighetsgraden et treff på en indikator uten confidence har, **Middels**, uansett hva indikatorens confidence gjorde den til. Feeden og indikatorens type blir værende. Hendelsene mister også adressen feeden traff, `threat.indicator_value`, som får tokenet.
+- Det den confidence avgjorde, beregnes på nytt som om indikatoren ikke hadde noen, der ingen har satt det for hånd. En sak treffet åpnet, får den mest presserende prioriteten deteksjonene dens gir nå, prioriteten folk ble varslet om den med, er aldri mer presserende enn den, og responsmålene dens som ennå ikke er nådd eller passert, flyttes slik en endring av prioriteten flytter dem. Et varsel eller en insident treffet åpnet, får alvorlighetsgraden et treff uten confidence får, linjen som kunngjorde det, nevner den, og påminnelsene og en insidents SLA-frister følger med. Ingen blir varslet eller informert på nytt: ingen vaktpolicy kjører, og ingenting blir publisert. En linje på sakens tidslinje eller i varselets eller insidentens feed sier at verdien ble beregnet på nytt for en sletting, aldri hva den var. En sak som en person åpnet, eller som en person, en playbook eller OneUptime AI endret prioriteten til, beholder prioriteten, og et varsel eller en insident der alvorlighetsgraden ble endret, eller ikke er den confidence ga, beholder alvorlighetsgraden.
+- En playbook-kjøring eller en handling fra OneUptime AI som venter på godkjenning for å handle på dem, trekkes tilbake og sier hvorfor.
+
+Hver forespørsel viser statusen sin, **I kø**, **Sletter**, **Slettet** eller **Mislyktes**, og hva den endret: de slettede hvelvoppføringene, hendelsene og sakene som ikke lenger nevner dem, og de tilbaketrukne forslagene. Mens den viser **Sletter**, sier en linje under den hvor langt den har kommet: å fjerne personen fra saker og hendelser, å vente på at de endringene blir tatt i bruk, å lese Detection Findings (hvilken runde, og frem til hvilket funns tidspunkt), når sluttkontrollen starter, og selve sluttkontrollen. Slettingen starter to minutter etter at forespørselen er sendt inn, når ingen OneUptime-server lenger nevner personen, og en forespørsel viser **Slettet** først når hver endring er tatt i bruk og en siste lesing av prosjektets Detection Findings ikke finner mer å endre. Den lesingen venter til ingen deteksjon som leste personens navn, fortsatt kan være i gang, så en forespørsel viser vanligvis **Slettet** omtrent 15 minutter etter at den er sendt inn. Et prosjekt med flere Detection Findings enn én kjøring kan lese, leses over flere kjøringer, som hver fortsetter der den forrige stoppet. En forespørsel som mislykkes, prøves på nytt; etter fem forsøk viser den **Mislyktes** med årsaken, og prosjektets eiere får en e-post. Sikkerhetshendelser nekter fortsatt å nevne personen, og å sende inn forespørselen på nytt prøver igjen.
+
+Hva den lar være:
+
+- Det folk har skrevet: notater, avslutningsnotater, oppgaver, bevis, egendefinerte felt og det OneUptime AI har skrevet om en sak.
+- Hendelser som nevnte personen fordi loggene dine, eller et produkt du har koblet til, inneholdt dem i klartekst, og loggene og sporene dine selv, som bare inneholder tokenet.
+- Allerede sendte varslinger, titler og beskrivelser av insidenter og varsler som en deteksjon åpnet (bortsett fra indikator-ID-en og confidence til en threat intel-feed), en saks aktivitet, eksporter, sikkerhetskopier og revisjonsloggen.
+- Prioriteten til en sak eller alvorlighetsgraden til et varsel eller en insident som ble satt for hånd, som ovenfor. Og alvorlighetsgraden til en episode som varselet eller insidenten ble med i: alvorlighetsgraden til en episode stiger bare med medlemmenes, og forblir som den er.
+- En threat intel-feeds egne indikatorer. Feeden fortsetter å liste adressen, og indikatorene dens forblir slik feeden har dem. Hvilken feed som traff, indikatorens type og når blir også værende, så en feed som lister én enkelt e-postadresse, eller hver av de få adressene sine på et annet tidspunkt, fortsatt kan peke på personen.
+- Risikoen en korrelasjon tilskrev de andre entitetene i gruppen sin, når korrelasjonen også grupperer etter en verdi som ikke bærer noen risiko, for eksempel en prosess, og ikke åpner noe varsel, noen insident eller noen sak. Ingenting som er igjen, sier hva den verdien var, så fingeravtrykket til gruppen forblir som det var.
+- På en selvhostet OneUptime der `ENCRYPTION_SECRET` er endret, tokener laget før endringen: slett hvert av dem via tokenet en hendelse viser.
+
+Forespørselen lagrer hvem som sendte den inn og når, referansen din og personens tokener, som hvelvet fortsetter å avvise dem med. Bruker-ID-en eller e-postadressen, og navnene slettingen finner personen under, lagres kryptert, der ingen side, eksport eller API kan lese dem, og slettes når slettingen er ferdig; ClickHouse får bare tokenene. Forespørsler kan ikke redigeres eller slettes: de er din dokumentasjon på slettingen.
+
+Prosjekteiere, Prosjektadministratorer, Sikkerhetsadministratorer og alle med Create Security Erasure Request, for eksempel personvernombudet ditt, kan sende inn en forespørsel, fra siden eller via API-ets `/security-user-erasure-request`. Alle sikkerhetsroller kan lese dem.
+
 ## Feilsøking
 
 :::details Hendelsene vises ikke
@@ -626,11 +842,15 @@ Sjekk nøkkelen i `x-oneuptime-token` og stien, `/security-events/v1/ingest`. Sj
 :::
 
 :::details En regel treffer aldri
-Sjekk **Status**: med **Deaktivert** kjører ikke regelen, og med **Kjøring mislyktes** viser **Vis feil** i raden hvorfor. Åpne en hendelse du forventet at skulle treffe, og sammenlign den med regelen, felt for felt: en vanlig verdi må være lik hele feltet, så bruk `contains` eller `*` for en del av et felt. Et attributt navngis slik det er i hendelsen (`threat.matched`, ikke `attributes.threat.matched`). Med en terskel over 1 må treffene falle innenfor én kjøring.
+Sjekk **Status**: med **Deaktivert** kjører ikke regelen, og med **Kjøring mislyktes** viser **Vis feil** i raden hvorfor. Åpne en hendelse du forventet at skulle treffe, og sammenlign den med regelen, felt for felt: en vanlig verdi må være lik hele feltet, så bruk `contains` eller `*` for en del av et felt. Et attributt navngis slik det er i hendelsen (`threat.matched`, ikke `attributes.threat.matched`). Med en terskel over 1 må treffene falle innenfor én kjøring, eller innenfor ett vindu for en regel i sanntid.
 :::
 
 :::details Kjør i sanntid kan ikke slås på
-Regelen teller treff, teller unike verdier, leser et regulært uttrykk eller er en korrelasjon, og skjemaet forteller hvilket: sett **Terskel for antall treff** til 1, tøm **Felt for unik telling**, eller bruk `contains`, `startswith` eller `endswith` i stedet for `re`. Et prosjekt kjører høyst 50 regler i sanntid: slå det av på en annen regel først.
+Regelen leser et regulært uttrykk, selv eller i en regel som korrelasjonen dens leser, og skjemaet forteller det: bruk `contains`, `startswith` eller `endswith` i stedet for `re`. Et prosjekt kjører høyst 50 regler i sanntid: slå det av på en annen regel først.
+:::
+
+:::details En tellende sanntidsregel slo bare til én gang ved et langt utbrudd
+Den slår til i det øyeblikket en gruppe når tellingen sin i et vindu, og høyst én gang per vindu: hendelsene etter det i samme vindu gir ingen ny deteksjon. Fortsetter utbruddet, slår det neste vinduet til igjen. Etter tidsplanen sin ville den også ha slått til én gang for det vinduet, minutter senere.
 :::
 
 :::details En regel traff, men ingen varsler ble åpnet

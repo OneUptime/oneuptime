@@ -9,11 +9,9 @@ import {
   TEXT_FACET_OPERATORS,
   isValuelessOperator,
 } from "./FilterChipDropdownTypes";
-import {
-  FILTER_CHIP_OPERATOR_SELECT_CLASSES,
-  FILTER_CHIP_POPOVER_CLASSES,
-} from "./FilterChipStyles";
+import { FILTER_CHIP_POPOVER_CLASSES } from "./FilterChipStyles";
 import FilterChipButton from "./FilterChipButton";
+import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
 import useChipPopoverShift from "./useChipPopoverShift";
 import {
   translatableTerm,
@@ -21,6 +19,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The facet bar's chip for a value the user types.
@@ -60,7 +59,12 @@ export interface ComponentProps {
   supportedOperators?: Array<FilterOperator> | undefined;
   /** Icon shown on the chip while it has no value. */
   emptyIcon?: IconProp | undefined;
+  /*
+   * In English, which Input looks up - or, said so, in the reader's words
+   * already: a custom field's "Enter {{name}}" (#7682).
+   */
   placeholder?: string | undefined;
+  isPlaceholderTranslated?: boolean | undefined;
 }
 
 type ReadCommittedValueFunction = (values: Array<string>) => string;
@@ -209,7 +213,9 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
               <span className="text-indigo-500/80">
                 {translator.translateText(props.label)}
               </span>
-              <span className="mx-1 text-indigo-300">·</span>
+              <span className="mx-1 text-indigo-300">
+                <InlineSeparator markOnly />
+              </span>
               <span className="font-semibold">{summary}</span>
             </span>
           </>
@@ -239,29 +245,12 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
           role="dialog"
         >
           {supportedOperators.length > 1 && (
-            <div className="flex items-center gap-1.5 border-b border-gray-100 px-2 py-1.5 text-xs text-gray-500">
-              <span className="shrink-0">
-                {translator.translateTerm(props.label, { inSentence: true })}
-              </span>
-              <select
-                value={operator}
-                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                  changeOperator(e.target.value as FilterOperator);
-                }}
-                className={FILTER_CHIP_OPERATOR_SELECT_CLASSES}
-                aria-label={translator.translateTemplate("{{label}} operator", {
-                  label: translatableTerm(props.label),
-                })}
-              >
-                {supportedOperators.map((op: FilterOperator) => {
-                  return (
-                    <option key={op} value={op}>
-                      {translator.translateText(FILTER_OPERATOR_LABELS[op])}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            <FilterChipOperatorPicker
+              label={props.label}
+              operator={operator}
+              operators={supportedOperators}
+              onChange={changeOperator}
+            />
           )}
 
           {valueless ? (
@@ -299,6 +288,12 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
                       label: translatableTerm(props.label),
                     })
                   }
+                  // A sentence around the label is worded here; a given one as said.
+                  isPlaceholderTranslated={
+                    props.placeholder
+                      ? Boolean(props.isPlaceholderTranslated)
+                      : true
+                  }
                   outerDivClassName="relative rounded-md w-full"
                   onChange={(changed: string) => {
                     setDraft(changed);
@@ -306,7 +301,7 @@ const FilterChipValueInput: FunctionComponent<ComponentProps> = (
                 />
               </div>
               <div className="mt-2 flex items-center justify-between">
-                <p className="px-0.5 text-xs text-gray-400">
+                <p className="px-0.5 text-xs text-gray-500">
                   {translator.translateText("Press Enter to apply.")}
                 </p>
                 <button

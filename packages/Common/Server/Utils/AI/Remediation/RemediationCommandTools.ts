@@ -1,4 +1,8 @@
 import ObjectID from "../../../../Types/ObjectID";
+import Project from "../../../../Models/DatabaseModels/Project";
+import ProjectService from "../../../Services/ProjectService";
+import { isRiskierChangeNow } from "../../AutoRemediation/RemediationApprovalsNeeded";
+import { getLastingCloudChange } from "../../../../Utils/AiRemediation/DeclaredCodeChange";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
 import RunbookStepType from "../../../../Types/Runbook/RunbookStepType";
@@ -156,6 +160,10 @@ import GitOpsInspector, {
 import { AiRemediationRevertWatch } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import { describeGitOpsOwner } from "../../../../Utils/AiRemediation/GitOpsOwnership";
 
+import { AI_TOOLKIT_CITATIONS } from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countFigure } from "../Toolbox/ReadTableWords";
+import { AIActionSentenceValue } from "../../../../Types/AI/AIActionWords";
+import { describeResourceWords } from "../ResourceAccess/ResourceAccessContext";
 /*
  * The run-scoped command toolkit for a RemediationExecution AI run.
  *
@@ -652,7 +660,7 @@ export default class RemediationCommandToolkit {
         name: ROLL_BACK_CHANGE_TOOL_NAME,
         description: `Roll back a Kubernetes rollout OneUptime recorded, by its changeId from the Recent changes section. OneUptime builds the exact kubectl rollout undo from the Deployment, namespace and cluster the change names - you do not write it - and refuses when the change names no Deployment on a cluster this round may change, or when the Deployment changed again after it (an undo would then undo the later change). ${
           this.options.mode === "FullAuto"
-            ? "It then runs like a change you execute with execute_remediation_command: the same policy, mode, breaker and command budget apply."
+            ? "It then runs like a change you execute with execute_remediation_command: the same policy, mode, breaker and limit on commands apply."
             : "It is recorded as the FIRST step of the plan for one-click human approval; propose_remediation_commands adds the rest of your plan after it (do not repeat the rollback there)."
         } Use it when the evidence says that change caused the signal.`,
         inputSchema: {
@@ -745,7 +753,10 @@ export default class RemediationCommandToolkit {
       result: {
         dataForLlm: `Proposed the rollback ${parsed.command.command}.`,
         rowCount: 1,
-        citationLabel: `Proposed rolling back ${target.namespace}/${target.deploymentName}`,
+        // In the reader's language (#8511).
+        ...citationSentence(AI_TOOLKIT_CITATIONS.proposedRollback, {
+          deployment: `${target.namespace}/${target.deploymentName}`,
+        }),
         redactionCount: 0,
         isTruncated: false,
       },
@@ -893,7 +904,7 @@ export default class RemediationCommandToolkit {
         result: {
           dataForLlm: "(no command targets available)",
           rowCount: 0,
-          citationLabel: "Available command targets",
+          ...citationSentence(AI_TOOLKIT_CITATIONS.commandTargets),
           redactionCount: 0,
           isTruncated: false,
         },
@@ -908,7 +919,7 @@ export default class RemediationCommandToolkit {
         result: {
           dataForLlm: "(no command targets available)",
           rowCount: 0,
-          citationLabel: "Available command targets",
+          ...citationSentence(AI_TOOLKIT_CITATIONS.commandTargets),
           redactionCount: 0,
           isTruncated: false,
         },
@@ -924,7 +935,7 @@ export default class RemediationCommandToolkit {
       result: {
         dataForLlm: serialized.text,
         rowCount: rows.length,
-        citationLabel: "Available command targets",
+        ...citationSentence(AI_TOOLKIT_CITATIONS.commandTargets),
         redactionCount: serialized.redactionCount,
         isTruncated: serialized.isTruncated,
       },
@@ -1604,7 +1615,7 @@ export default class RemediationCommandToolkit {
   private async executeCommand(args: JSONObject): Promise<ToolCallOutcome> {
     if (this.getSentCommandCount() >= MAX_AUTO_EXECUTED_COMMANDS_PER_RUN) {
       return this.failure(
-        `The per-remediation command budget (${MAX_AUTO_EXECUTED_COMMANDS_PER_RUN}) is spent. Summarize what you did and what remains for a human.`,
+        `This remediation has sent ${MAX_AUTO_EXECUTED_COMMANDS_PER_RUN} commands that change things, the most one remediation may send. Summarize what you did and what remains for a human.`,
       );
     }
 
@@ -1742,8 +1753,19 @@ export default class RemediationCommandToolkit {
        * changes the code too).
        */
       if (command.managedAsCode) {
+        /*
+         * A change the code declares can also be made in the code: the
+         * person asks for that pull request from the fix's card
+         * (DeclaredCodeChanges), never the model.
+         */
+        const codeNote: string = getLastingCloudChange({
+          resourceType: command.resourceType,
+          command: command.command,
+        })
+          ? " From the fix's card a person can also ask for a pull request to that code with the same change, so the next apply keeps it: say so in your summary."
+          : "";
         const refusal: FullAutoRefusal = {
-          text: `The resource this changes belongs to ${command.managedAsCode}, and OneUptime AI only proposes changes to resources declared as code: the next apply would put the old value back. It was NOT executed. ${this.describeWhereRefusedChangesGo()}`,
+          text: `The resource this changes belongs to ${command.managedAsCode}, and OneUptime AI only proposes changes to resources declared as code: the next apply would put the old value back. It was NOT executed.${codeNote} ${this.describeWhereRefusedChangesGo()}`,
           approvalReason: `the resource belongs to ${command.managedAsCode}`,
         };
 
@@ -1755,10 +1777,16 @@ export default class RemediationCommandToolkit {
     /*
      * FullAuto gate: the full policy. Anything that is not AutoApproved is
      * refused here; the model is told why so it can pick an allowlisted
-     * alternative or leave the action to its final recommendations.
+     * alternative or leave the action to its final recommendations. Where
+     * the project asks two people to approve a riskier fix, a riskier
+     * change never runs without asking - Bypass approval and the allowlist
+     * included: it is proposed, for two approvals. The rule is read now,
+     * before each change, so one turned on mid-run holds the next change.
      */
     const gateFailure: FullAutoRefusal | null =
-      this.getFullAutoRefusal(command) || this.getGitOpsRefusal(command);
+      this.getFullAutoRefusal(command, {
+        isTwoApprovalsRuleOn: await this.readTwoApprovalsRule(),
+      }) || this.getGitOpsRefusal(command);
     if (gateFailure) {
       this.recordNeedingApproval(command, gateFailure);
       return this.failure(
@@ -2141,6 +2169,8 @@ export default class RemediationCommandToolkit {
             RemediationCommandToolkit.applyCloudUndo({
               command,
               resource: target,
+              // Made unattended: no riskier undo where two people approve one.
+              isTwoApprovalsRuleOn: await this.readTwoApprovalsRule(),
             });
           }
         }
@@ -2292,31 +2322,63 @@ export default class RemediationCommandToolkit {
       result: {
         dataForLlm: outcomeText,
         rowCount: 1,
-        citationLabel:
-          command.stepType === RunbookStepType.Kubectl
-            ? kubectlResultUnknown
-              ? `Sent to cluster "${command.kubernetesClusterNameSnapshot}", result unknown: ${this.summarizeCommand(command.command)}`
-              : `Executed on cluster "${command.kubernetesClusterNameSnapshot}": ${this.summarizeCommand(command.command)}`
-            : command.stepType === RunbookStepType.ResourceCommand
-              ? resourceResultUnknown
-                ? `Sent to ${this.describeCommandResource(command)}, result unknown: ${this.summarizeCommand(command.command)}`
-                : `Executed on ${this.describeCommandResource(command)}: ${this.summarizeCommand(command.command)}`
-              : `Executed on Runner "${command.runnerNameSnapshot}": ${this.summarizeCommand(command.command)}`,
+        // In the reader's language (#8511): where it ran, the command as data.
+        ...(command.stepType === RunbookStepType.Kubectl
+          ? citationSentence(
+              kubectlResultUnknown
+                ? AI_TOOLKIT_CITATIONS.sentToCluster
+                : AI_TOOLKIT_CITATIONS.executedOnCluster,
+              {
+                cluster: String(command.kubernetesClusterNameSnapshot),
+                command: this.summarizeCommand(command.command),
+              },
+            )
+          : command.stepType === RunbookStepType.ResourceCommand
+            ? citationSentence(
+                resourceResultUnknown
+                  ? AI_TOOLKIT_CITATIONS.sentToResource
+                  : AI_TOOLKIT_CITATIONS.executedOnResource,
+                {
+                  resource: this.describeCommandResourceWords(command),
+                  command: this.summarizeCommand(command.command),
+                },
+              )
+            : citationSentence(AI_TOOLKIT_CITATIONS.executedOnRunner, {
+                runner: String(command.runnerNameSnapshot),
+                command: this.summarizeCommand(command.command),
+              })),
         redactionCount,
         isTruncated,
       },
     };
   }
 
-  // 'Docker host "web-1"' for a ResourceCommand step, from its snapshot.
-  private describeCommandResource(command: AiRemediationCommand): string {
-    const info: AiResourceTypeInfo | null = isAiResourceType(
-      command.resourceType,
-    )
-      ? AI_RESOURCE_TYPE_INFO[command.resourceType]
-      : null;
+  /*
+   * 'Docker host "web-1"', 'host "db"' for a ResourceCommand step, from its
+   * snapshot: always said mid-sentence ("Executed on host "db": ..."), so its
+   * kind is a sentence's noun, as a kubectl step's 'cluster "prod"' is
+   * (#8133).
+   */
+  // The same, as words (#8511): the kind in the reader's language.
+  private describeCommandResourceWords(
+    command: AiRemediationCommand,
+  ): AIActionSentenceValue {
+    return describeResourceWords({
+      noun: isAiResourceType(command.resourceType)
+        ? describeResourceNoun(command.resourceType)
+        : "resource",
+      name: String(
+        command.resourceNameSnapshot || command.resourceId || "(unknown)",
+      ),
+    });
+  }
 
-    return `${info ? info.displayName : "resource"} "${
+  private describeCommandResource(command: AiRemediationCommand): string {
+    const noun: string = isAiResourceType(command.resourceType)
+      ? describeResourceNoun(command.resourceType)
+      : "resource";
+
+    return `${noun} "${
       command.resourceNameSnapshot || command.resourceId || "(unknown)"
     }"`;
   }
@@ -2521,8 +2583,74 @@ export default class RemediationCommandToolkit {
    * cluster's allowlist; a rollback must itself be auto-approvable because
    * it runs unattended. A kubectl refusal that a human's click would lift
    * carries an approvalReason — see recordNeedingApproval.
+   *
+   * Where the project asks two people to approve a riskier fix
+   * (rule.isTwoApprovalsRuleOn), a kubectl or resource change the policy
+   * tiers riskier never runs unattended, whatever the cluster's or
+   * resource's mode and allowlist would allow: it is proposed, and two
+   * people approve it. Its rollback runs unattended too, so a riskier
+   * rollback does not qualify either. Asked only of a change that would
+   * otherwise run: one the policy refuses outright stays refused.
    */
   private getFullAutoRefusal(
+    command: AiRemediationCommand,
+    rule: { isTwoApprovalsRuleOn: boolean },
+  ): FullAutoRefusal | null {
+    const refusal: FullAutoRefusal | null =
+      this.getPolicyFullAutoRefusal(command);
+
+    if (refusal || !rule.isTwoApprovalsRuleOn) {
+      return refusal;
+    }
+
+    return this.getTwoApprovalsRefusal(command);
+  }
+
+  /*
+   * Why a change that would run unattended is held where the project asks
+   * two people to approve a riskier fix: the change is riskier (stored, or
+   * as the policy tiers it now) - a human's click lifts that, so it carries
+   * an approvalReason and is proposed - or its rollback is, which a safe
+   * rollback (or none) lifts. Null when neither is riskier.
+   */
+  private getTwoApprovalsRefusal(
+    command: AiRemediationCommand,
+  ): FullAutoRefusal | null {
+    if (
+      command.stepType !== RunbookStepType.Kubectl &&
+      command.stepType !== RunbookStepType.ResourceCommand
+    ) {
+      return null;
+    }
+
+    if (isRiskierChangeNow(command)) {
+      return {
+        text: `This is a riskier change, and this project asks two people to approve one, so it never runs unattended - Bypass approval and the allowlist included. The command was NOT executed. ${this.describeWhereRefusedChangesGo()} Do NOT hunt for a worse safe substitute; use a safe change only when it is genuinely the right fix.`,
+        approvalReason:
+          "it is a riskier change, and this project asks two people to approve one",
+      };
+    }
+
+    if (
+      command.rollbackCommand &&
+      isRiskierChangeNow({
+        ...command,
+        command: command.rollbackCommand,
+        // The stored tiers are the change's own: the rollback is tiered as it reads.
+        kubectlTier: undefined,
+        resourceCommandTier: undefined,
+      })
+    ) {
+      return {
+        text: "The rollbackCommand is a riskier change, and this project asks two people to approve one, so it cannot run unattended. Nothing was executed. Provide a safe rollback on ONE named object, or omit it.",
+      };
+    }
+
+    return null;
+  }
+
+  // The FullAuto gate of the policies, the cluster's and resource's mode and allowlist.
+  private getPolicyFullAutoRefusal(
     command: AiRemediationCommand,
   ): FullAutoRefusal | null {
     if (command.stepType === RunbookStepType.Kubectl) {
@@ -2696,6 +2824,29 @@ export default class RemediationCommandToolkit {
   }
 
   // Where a kubectl change this round may not run on its own ends up.
+  /*
+   * Whether the project asks two people to approve a riskier fix
+   * (Project.requireTwoApprovalsForRiskierFixes), read as OneUptime right
+   * before an unattended change. A read that fails holds the change for
+   * approval: nothing riskier runs unattended on a rule nobody could read.
+   */
+  private async readTwoApprovalsRule(): Promise<boolean> {
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: this.options.projectId,
+        select: { _id: true, requireTwoApprovalsForRiskierFixes: true },
+        props: { isRoot: true },
+      });
+
+      return project?.requireTwoApprovalsForRiskierFixes !== false;
+    } catch (error) {
+      logger.error(
+        `RemediationCommandToolkit: could not read whether project ${this.options.projectId.toString()} asks two people to approve a riskier fix; holding riskier changes for approval: ${error}`,
+      );
+      return true;
+    }
+  }
+
   private describeWhereRefusedChangesGo(): string {
     return this.options.proposesRefusedCommands
       ? "It is recorded for a human: if you run no other change in this round, OneUptime AI proposes it for one-click approval when the round ends. Also put it in your final recommendations."
@@ -2750,10 +2901,16 @@ export default class RemediationCommandToolkit {
    * agent's write scope). An undo that does not qualify, or a change with
    * nothing to undo, leaves no rollbackCommand: the plan then does not roll
    * it back on its own, and the step's output says how to undo it.
+   *
+   * A change made unattended where the project asks two people to approve a
+   * riskier fix (isTwoApprovalsRuleOn) gets no riskier undo either: the undo
+   * would run unattended too. The undo of a change people approved is part
+   * of what they approved.
    */
   public static applyCloudUndo(data: {
     command: AiRemediationCommand;
     resource: ResourceAiAccessStatus;
+    isTwoApprovalsRuleOn?: boolean | undefined;
   }): void {
     const { command, resource } = data;
 
@@ -2785,7 +2942,8 @@ export default class RemediationCommandToolkit {
       (policy.tier === ResourceCommandTier.SafeWrite ||
         (policy.tier === ResourceCommandTier.RiskyWrite &&
           resource.aiRemediationMode ===
-            ResourceAiRemediationMode.BypassApproval)) &&
+            ResourceAiRemediationMode.BypassApproval &&
+          data.isTwoApprovalsRuleOn !== true)) &&
       policy.requiresHuman !== true &&
       RemediationCommandToolkit.getResourceWriteScopeRefusal({
         resource,
@@ -3936,7 +4094,9 @@ export default class RemediationCommandToolkit {
       result: {
         dataForLlm: `Proposed ${commands.length} command(s) for approval.`,
         rowCount: commands.length,
-        citationLabel: `Proposed a ${commands.length}-command remediation plan`,
+        ...citationSentence(AI_TOOLKIT_CITATIONS.proposedPlan, {
+          count: countFigure(commands.length),
+        }),
         redactionCount: 0,
         isTruncated: false,
       },
@@ -4339,7 +4499,7 @@ export default class RemediationCommandToolkit {
 
     if (policy.tier === ResourceCommandTier.Denied) {
       return {
-        errorText: `Denied by the ${info.displayName} command policy: ${policy.reason}. This command can never run, even with human approval — take a different approach.`,
+        errorText: `Denied by the ${describeResourceNoun(resource.resourceType)} command policy: ${policy.reason}. This command can never run, even with human approval — take a different approach.`,
       };
     }
 
@@ -4365,7 +4525,7 @@ export default class RemediationCommandToolkit {
 
       if (rollbackPolicy.tier === ResourceCommandTier.Denied) {
         return {
-          errorText: `The rollbackCommand is denied by the ${info.displayName} command policy: ${rollbackPolicy.reason}. Provide a safe rollback or omit it.`,
+          errorText: `The rollbackCommand is denied by the ${describeResourceNoun(resource.resourceType)} command policy: ${rollbackPolicy.reason}. Provide a safe rollback or omit it.`,
         };
       }
 

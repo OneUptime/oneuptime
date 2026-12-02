@@ -1,11 +1,13 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import Route from "Common/Types/API/Route";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import ResourceTable, {
   InfrastructureResource,
   ResourceColumn,
+  ResourceStorageUsageColumns,
 } from "../Infrastructure/ResourceTable";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../MetricDescriptions/VMwareMetricDescriptions";
 import {
@@ -14,12 +16,45 @@ import {
   formatPercent,
 } from "../../Pages/VMware/Utils/VMwareResourceUtils";
 import {
-  VMWARE_USAGE_BAR_THRESHOLDS,
   VMwareListContext,
   getVMwareCpuReadyTone,
+  getVMwareUsageBarThresholds,
   toVMwareListResources,
 } from "./VMwareResourceColumns";
 import { isVMwareRootResourcePool } from "../../Pages/VMware/Utils/VMwarePartFacts";
+import { useVMwareListContextWithRules } from "../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import { getVMwareVmStorageUsage } from "../../Pages/VMware/Utils/VMwareHealth";
+
+const VM_STORAGE_NOT_REPORTED: string = translationKey("Not reported");
+
+/*
+ * A VM's storage, after its CPU and Memory (#9646): the datastore space its
+ * files take of all that is provisioned for it, as a bar that sorts, and
+ * what its disks may still grow into. Calm at any level - a thick disk
+ * takes all of its space from the start (VMWARE_VM_STORAGE_USAGE_THRESHOLDS).
+ */
+export const VMWARE_VM_STORAGE_COLUMNS: ResourceStorageUsageColumns = {
+  usedDescription: VMWARE_METRIC_DESCRIPTIONS.vmDisk,
+  usedTitle: "Storage",
+  isAfterResourceMetrics: true,
+  isFreeOnlyWhenReported: true,
+};
+
+// A VM's row with its storage, from what the inventory row carried.
+export function withVMwareVmStorage(
+  resource: InfrastructureResource,
+): InfrastructureResource {
+  return {
+    ...resource,
+    storageUsage: {
+      usage: getVMwareVmStorageUsage({
+        usedBytes: resource.additionalAttributes["diskBytes"],
+        provisionedBytes: resource.additionalAttributes["maxDiskBytes"],
+      }),
+      noUsageText: VM_STORAGE_NOT_REPORTED,
+    },
+  };
+}
 
 /*
  * The ESXi hosts and the virtual machines of a vCenter as a table - on its
@@ -58,12 +93,15 @@ export const VMwareHostsTable: FunctionComponent<HostsTableProps> = (
   props: HostsTableProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const context: VMwareListContext = useVMwareListContextWithRules(
+    props.context,
+  );
   // A host in no cluster, in the reader's words (a cell draws its value as given).
   const standalone: string =
     translator.translateText("Standalone") || "Standalone";
   const resources: Array<InfrastructureResource> = toVMwareListResources(
     props.rows,
-    props.context,
+    context,
   );
 
   const columns: Array<ResourceColumn> = [];
@@ -112,10 +150,7 @@ export const VMwareHostsTable: FunctionComponent<HostsTableProps> = (
         cpu: VMWARE_METRIC_DESCRIPTIONS.hostListCpu,
         memory: VMWARE_METRIC_DESCRIPTIONS.hostListMemory,
       }}
-      metricThresholds={{
-        cpu: VMWARE_USAGE_BAR_THRESHOLDS,
-        memory: VMWARE_USAGE_BAR_THRESHOLDS,
-      }}
+      metricThresholds={getVMwareUsageBarThresholds(context.rules)}
       columns={columns}
       getViewRoute={(resource: InfrastructureResource): Route => {
         return (
@@ -144,10 +179,13 @@ export interface VirtualMachinesTableProps {
 export const VMwareVirtualMachinesTable: FunctionComponent<
   VirtualMachinesTableProps
 > = (props: VirtualMachinesTableProps): ReactElement => {
-  const resources: Array<InfrastructureResource> = toVMwareListResources(
-    props.rows,
+  const context: VMwareListContext = useVMwareListContextWithRules(
     props.context,
   );
+  const resources: Array<InfrastructureResource> = toVMwareListResources(
+    props.rows,
+    context,
+  ).map(withVMwareVmStorage);
 
   const columns: Array<ResourceColumn> = [];
   if (props.scope === "vcenter") {
@@ -156,7 +194,7 @@ export const VMwareVirtualMachinesTable: FunctionComponent<
       key: "clusterName",
       foldInto: "name",
       getValue: (resource: InfrastructureResource): string => {
-        return resource.additionalAttributes["clusterName"] || "-";
+        return resource.additionalAttributes["clusterName"] || EMPTY_VALUE_MARK;
       },
     });
   }
@@ -182,7 +220,9 @@ export const VMwareVirtualMachinesTable: FunctionComponent<
         ) {
           return poolName;
         }
-        return resource.additionalAttributes["virtualAppName"] || "-";
+        return (
+          resource.additionalAttributes["virtualAppName"] || EMPTY_VALUE_MARK
+        );
       },
     },
     {
@@ -197,9 +237,11 @@ export const VMwareVirtualMachinesTable: FunctionComponent<
       getValue: (resource: InfrastructureResource): string => {
         const raw: string =
           resource.additionalAttributes["cpuReadinessPercent"] || "";
-        return raw ? formatPercent(Number(raw)) : "-";
+        return raw ? formatPercent(Number(raw)) : EMPTY_VALUE_MARK;
       },
-      getTone: getVMwareCpuReadyTone,
+      getTone: (resource: InfrastructureResource) => {
+        return getVMwareCpuReadyTone(resource, context.rules);
+      },
     },
   );
 
@@ -235,10 +277,8 @@ export const VMwareVirtualMachinesTable: FunctionComponent<
         cpu: VMWARE_METRIC_DESCRIPTIONS.vmListCpu,
         memory: VMWARE_METRIC_DESCRIPTIONS.vmListMemory,
       }}
-      metricThresholds={{
-        cpu: VMWARE_USAGE_BAR_THRESHOLDS,
-        memory: VMWARE_USAGE_BAR_THRESHOLDS,
-      }}
+      metricThresholds={getVMwareUsageBarThresholds(context.rules)}
+      storageUsageColumns={VMWARE_VM_STORAGE_COLUMNS}
       columns={columns}
       getViewRoute={(resource: InfrastructureResource): Route => {
         return (

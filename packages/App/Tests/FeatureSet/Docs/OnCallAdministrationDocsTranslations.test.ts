@@ -31,6 +31,7 @@ import {
   drawnActionLabel,
   drawnDashboardLabel,
   isActionLabel,
+  writtenActionLabel,
 } from "./DocsDashboardLabels";
 import {
   PATH_SEPARATOR,
@@ -86,9 +87,9 @@ import { describe, expect, it } from "@jest/globals";
  * segment (drawnPath: one bold span joined by " → "; in Persian a bold span
  * per segment joined by " > ", with no "→" left in the prose). Where a
  * language's Dashboard still draws a label in English, the page writes it in
- * English too. The words a page keeps as written - "Level 1", the execution
- * statuses the Dashboard shows in English, the workflow step's name, and
- * role and permission names - stay in English (KEPT_AS_WRITTEN). A new bold
+ * English too. The words a page keeps as written - "Level 1", the workflow
+ * step's name, and permission names - stay in English (KEPT_AS_WRITTEN); a
+ * run's status is a label like any other, drawn as its pill draws it. A new bold
  * word on these English pages fails "know every bold word" until it is a
  * label or listed.
  *
@@ -205,7 +206,7 @@ function englishBoldDrawings(
 ): Array<[string, string]> {
   return [
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      return [`**${label}**`, `**${writtenActionLabel(language, label)}**`];
     }),
     ...dashboardPaths(page).map((segments: Array<string>): [string, string] => {
       return [drawnPath("en", segments), drawnPath(language, segments)];
@@ -635,6 +636,14 @@ describe("the English pages", () => {
       expect(englishPage(entry.page)).not.toMatch(RELATIVE_MARKDOWN_LINK);
 
       for (const link of scanMarkdown(englishPage(entry.page)).links) {
+        /*
+         * A picture of the Dashboard (![...](screen:<shot>)) is no link: the
+         * docs draw that shot in its place (DocsScreenList holds them).
+         */
+        if (link.isImage && link.target.startsWith("screen:")) {
+          continue;
+        }
+
         expect({
           link: link.target,
           absolute:
@@ -983,25 +992,29 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
 describe("the helpers, on these pages' shapes", () => {
   it("draw the Dashboard's paths from its own keys", () => {
-    expect(
-      drawnPath("en", ["On-Call Duty", "Advanced", "User Overrides"]),
-    ).toBe("**On-Call Duty → Advanced → User Overrides**");
-    expect(
-      drawnPath("de", ["On-Call Duty", "Advanced", "User Overrides"]),
-    ).toBe("**Bereitschaftsdienst → Erweitert → Benutzerüberschreibungen**");
+    expect(drawnPath("en", ["On-Call", "Schedules", "User Overrides"])).toBe(
+      "**On-Call → Schedules → User Overrides**",
+    );
+    expect(drawnPath("de", ["On-Call", "Schedules", "User Overrides"])).toBe(
+      "**Bereitschaft → Zeitpläne → Benutzerüberschreibungen**",
+    );
     // Persian bolds each segment, joined by " > ".
-    expect(drawnPath("fa", ["On-Call Duty", "Readiness"])).toContain(" > ");
+    expect(drawnPath("fa", ["On-Call", "Readiness"])).toContain(" > ");
   });
 
   it("tell the Dashboard's labels from the words a page keeps", () => {
     // A role's name is drawn, as the role pickers draw it.
     expect(dashboardLabels(ON_CALL_POLICIES)).toContain("Project Admin");
-    // A status the Dashboard shows in English is kept.
+    // The workflow step's name is kept.
     expect(dashboardLabels(ON_CALL_POLICIES)).not.toContain(
+      "Page an On-Call Policy",
+    );
+    // A run's status is drawn, as its pill draws it: every one is a key.
+    expect(dashboardLabels(ON_CALL_POLICIES)).toContain("Scheduled");
+    expect(dashboardLabels(ON_CALL_POLICIES)).toContain("Execution Completed");
+    expect(drawnActionLabel("de", "Execution Completed")).not.toBe(
       "Execution Completed",
     );
-    // A status its locales hold is drawn.
-    expect(dashboardLabels(ON_CALL_POLICIES)).toContain("Scheduled");
     // An add button is drawn from "Add {{itemName}}".
     expect(dashboardLabels(USER_OVERRIDES)).toContain("Add User Override");
     expect(drawnActionLabel("de", "Add User Override")).not.toBe(
@@ -1013,7 +1026,7 @@ describe("the helpers, on these pages' shapes", () => {
           return segments.join(PATH_SEPARATOR);
         },
       ),
-    ).toContain("On-Call Duty → Reports → User On Call Time");
+    ).toContain("On-Call → Reports → User On-Call Time");
   });
 
   it("read the numbers a row states, in any digits, code left out", () => {

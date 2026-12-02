@@ -7,6 +7,7 @@ En værts-monitor overvåger én maskine – dens CPU, hukommelse, diske, belast
 - [Skabeloner](#færdige-advarselsskabeloner): Ti færdige advarsler for en tavs eller genstartet vært, CPU, hukommelse, swap, disk, inodes, belastning, processer og mislykkede systemd-units.
 - [Metrikker](#indsamlede-metrikker): De værtsmetrikker, du kan advare på, og deres enheder.
 - [Vært eller Server / VM?](#værts-monitor-eller-server-vm-monitor): Hvilken af de to maskinmonitorer du skal bruge.
+- [Flere diske](#værter-med-flere-diske): Én monitor til alle diske, én hændelse pr. disk.
 :::
 
 ## Sådan virker det
@@ -69,11 +70,11 @@ En ny monitor starter med **Host Stopped Reporting** under **Hvad der skal advar
 
 - **Skift** – vælg en anden [skabelon](#færdige-advarselsskabeloner). Den angiver metrikken, aggregeringen, tidsintervallet og tærsklerne og erstatter kriterierne nedenfor med sine egne. Du kan stadig ændre **Tidsinterval**.
 - **Custom Metric** (under **Flere felter**) – vælg én metrik i **Host Metric**, og angiv derefter **Aggregering** og **Tidsinterval**.
-- **Avanceret** (under **Flere felter**) – byg selv forespørgsler og formler under **Vælg målinger**, f.eks. et filter på `state` eller en gruppering efter `mountpoint`.
+- **Avanceret** (under **Flere felter**) – byg selv forespørgsler og formler under **Vælg metrikker**, f.eks. et filter på `state` eller en gruppering efter `mountpoint`.
 
 ### Kontrollér kriterierne
 
-Åbn hvert kriterium under **Monitorkriterier**, og kontrollér dets **Metrik**, **Aggregering**, **Betingelse** og **Tærskel**. En skabelon udfylder dem. Med **Custom Metric** eller **Avanceret** starter monitoren med [standardkriterierne](#standardkriterier), som kun bemærker, at metrikken ikke sender data, så angiv din egen tærskel.
+Åbn hvert kriterium under **Kriterier**, og kontrollér dets **Metrik**, **Aggregering**, **Betingelse** og **Tærskel**. En skabelon udfylder dem. Med **Custom Metric** eller **Avanceret** starter monitoren med [standardkriterierne](#standardkriterier), som kun bemærker, at metrikken ikke sender data, så angiv din egen tærskel.
 
 ### Opret monitoren
 
@@ -89,9 +90,9 @@ Klik på **Opret monitor**. OneUptime åbner monitorens side og evaluerer den hv
 | --- | --- | --- |
 | **Vært** | Alle | Påkrævet. Afgrænser hver forespørgsel til værtens `resource.host.name`. |
 | **Host Metric** | Custom Metric | Én metrik fra [kataloget](#indsamlede-metrikker), grupperet som CPU, hukommelse, disk, netværk, belastning og processer. |
-| **Aggregering** | Custom Metric | Hvordan målinger kombineres: **Gennemsnit**, **Maksimum**, **Minimum**, **Sum** eller **Antal**. Starter ved metrikkens sædvanlige aggregering. |
+| **Aggregering** | Custom Metric | Hvordan metrikker kombineres: **Gennemsnit**, **Maksimum**, **Minimum**, **Sum** eller **Antal**. Starter ved metrikkens sædvanlige aggregering. |
 | **Tidsinterval** | Alle | Det glidende vindue, forespørgslen læser, fra **Past 1 Minute** til **Past 365 Days**. En ny monitor starter ved **Past 1 Minute**; skabeloner angiver deres eget. |
-| **Vælg målinger** | Avanceret | Forespørgselsbyggeren: **Metrik**, **Aggregate by**, **Filter by attributes**, **Gruppér efter** samt **Tilføj metrik** og **Tilføj formel** til at kombinere forespørgsler. |
+| **Vælg metrikker** | Avanceret | Forespørgselsbyggeren: **Metrik**, **Aggreger efter**, **Filtrer efter attributter**, **Gruppér efter** samt **Tilføj metrik** og **Tilføj formel** til at kombinere forespørgsler. |
 
 ## Færdige advarselsskabeloner
 
@@ -124,6 +125,22 @@ Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue
 - **Belastningsgennemsnit** er en rå længde af kørselskøen, ikke divideret med antallet af kerner: 4 er mætning på en vært med 2 kerner og rutine på en med 32, så hæv den på store værter.
 - **Antal processer** sammenligner den største enkelte procestilstand (`running`, `sleeping`, …), ikke værtens samlede antal, så det vil ikke svare til en procesliste. Scraperen for processer rapporterer på Linux, macOS og BSD, men ikke på Windows.
 - **Systemd Unit Failed** åbner én advarsel pr. systemd-tjeneste i tilstanden `failed`, fra collectorens receiver `systemd`, som OneUptimes standardkonfiguration læser på Linux-værter med systemd. Den løser sig selv, når unitten kører igen, eller når `systemctl reset-failed` rydder den.
+
+## Android-enheder
+
+En vært, hvis OS er Android, f.eks. en kiosk eller en kasseterminal, der kører [Android-agenten](/docs/telemetry/android-agent), tilbydes sine egne skabeloner, der læser det, agenten sender, sammen med Host Stopped Reporting, Host Restarted og High Memory Utilization. Den tilbydes ikke skabelonerne for det, en enhed aldrig sender, såsom swap, inodes, belastning eller systemd-units.
+
+| Skabelon | Alvorlighed | Overvåger | Udløses, når | Genopretter, når |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Advarsel | `android.battery.plugged`, Max, seneste 10 minutter | Enheden kører på sit batteri i hele vinduet | Den er tilsluttet strøm igen |
+| Low Battery | Advarsel | `hw.battery.charge`, Min, som procent, seneste 5 minutter | Under 20 % | Ved eller over 20 % |
+| Device Overheating | Advarsel | `android.thermal.status`, Max, seneste 5 minutter | 3 (alvorlig) eller værre | Under 3 |
+| Restart Loop | Kritisk | `android.boot.recent_count`, Max, seneste time | En værdi er 3 eller mere | Alle værdier er under 3 |
+| Storage Nearly Full | Kritisk | `system.filesystem.utilization`, Max pr. `mountpoint`, som procent, seneste 5 minutter | Over 90 % | Ved eller under 90 % |
+| Security Patch Out of Date | Advarsel | `android.os.security_patch.age`, antallet af dage siden enhedens sikkerhedspatchniveau, Min, seneste time | Over 90 dage gammelt i hele vinduet | En aflæsning på 90 dage eller færre, når enheden er opdateret |
+| High CPU Utilization | Advarsel | `system.cpu.utilization` for tilstanden `idle`, optaget som 1 minus idle, som procent, seneste 5 minutter | Over 80 % | Ved eller under 80 % |
+
+High CPU Utilization tilbydes, når enheden rapporterer CPU-forbrug, hvilket på Android 8 og nyere kræver, at agenten er dens enhedsejer. En Android-enheds advarsel starter med adb-kommandoer, der skal køres først, såsom `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` eller `adb shell getprop ro.build.version.security_patch`, i stedet for en servers shell-kommandoer.
 
 ## Indsamlede metrikker
 
@@ -182,8 +199,8 @@ Et kriterium sammenligner en af monitorens forespørgsler eller formler med en t
 | Felt | Hvad det gør |
 | --- | --- |
 | **Metrik** | Den forespørgsel eller formel, der kontrolleres, efter dens variabelnavn. |
-| **Aggregering** | Hvordan værdierne i vinduet bliver til ét svar: **Gennemsnit**, **Sum**, **Maximum Value**, **Minimum Value**, **All Values** (hver værdi skal matche, i hele vinduet) eller **Any Value** (én er nok). |
-| **Betingelse** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** eller **Lig med** – eller en anomalibetingelse: **Anomalously High**, **Anomalously Low** eller **Anomalous**. **Har ingen data** passer, når forespørgslen intet sendte i vinduet, og **Har data**, når den sendte noget. **Forventes at stige over** og **Forventes at falde under** matcher, når metrikkens tendens i vinduet er forbi tærsklen ved udgangen af **Tidshorisont**. |
+| **Aggregering** | Hvordan værdierne i vinduet bliver til ét svar: **Gennemsnit**, **Sum**, **Maksimumværdi**, **Minimumværdi**, **Alle værdier** (hver værdi skal matche, i hele vinduet) eller **Vilkårlig værdi** (én er nok). |
+| **Betingelse** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med**, **Lig med** eller **Ikke lig med** – eller en anomalibetingelse: **Unormalt høj**, **Unormalt lav** eller **Unormal**. **Har ingen data** passer, når forespørgslen intet sendte i vinduet, og **Har data**, når den sendte noget. **Forventes at stige over** og **Forventes at falde under** matcher, når metrikkens tendens i vinduet er forbi tærsklen ved udgangen af **Tidshorisont**. |
 | **Tærskel** | Den værdi, der sammenlignes med. En liste over enheder står ved siden af, når metrikken har en enhed. Vises ikke for anomalibetingelser. |
 | **Følsomhed** | Kun anomalibetingelser. **Lav** (4σ), **Mellem** (3σ, standard) eller **Høj** (2σ). |
 | **Baseline-vindue** | Kun anomalibetingelser. 14 dage (standard), 28, 60 eller 90 dages historik. |
@@ -199,11 +216,32 @@ En monitor, som du ikke bygger ud fra en skabelon, starter med to kriterier:
 
 | Rækkefølge | Kriterium | Matcher, når | Så |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | Den første forespørgsel har ingen data i hele vinduet | Markerer monitoren som **Offline** og erklærer hændelsen "_monitor name_ is offline", som løser sig selv, når monitoren kommer sig. |
-| 2 | Check if _monitor name_ is online | Den første forespørgsel har data | Markerer monitoren som **I drift**. |
+| 1 | Tjek, om _monitornavn_ er offline | Den første forespørgsel har ingen data i hele vinduet | Markerer monitoren som **Offline** og erklærer hændelsen "_monitornavn_ er offline", som løser sig selv, når monitoren kommer sig. |
+| 2 | Tjek, om _monitornavn_ er online | Den første forespørgsel har data | Markerer monitoren som **I drift**. |
 
 > [!IMPORTANT]
 > En værdi på `0` er data, så en metrik, der ofte er nul, som genstarter eller fejl, gør ikke monitoren offline. For at få en advarsel om en værdi skal du starte fra en skabelon eller tilføje et kriterium med en tærskel. Når der slet ikke kommer data, og intet kriterium passer, beholder monitoren sin status, og åbne hændelser forbliver åbne: stilhed er ikke en bedring. Tid, hvor OneUptime selv ikke modtog data, tæller aldrig som manglende data: en kontrol, hvis vindue indeholder den, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
+
+## Værter med flere diske
+
+Én værts-monitor dækker alle de diske, værten rapporterer. Skabelonerne High Filesystem Usage og Running Out of Inodes grupperer deres forespørgsel efter `mountpoint` og `device`, så monitoren kontrollerer hver disk for sig og åbner én hændelse pr. disk: en anden disk, der er ved at blive fyldt op, skjules ikke bag den første disks åbne hændelse.
+
+| Hvor | Hvad det viser for hver disk |
+| --- | --- |
+| Monitorens side **Metrikker** | Én linje pr. disk, navngivet efter dens `mountpoint` og `device`. |
+| Monitorens side **Oversigt** | **Serier** viser hver disk, det seneste tjek læste: dens seneste værdi, de kriterier, den opfylder, og dens åbne hændelse eller advarsel. |
+| **Overvågningslogs** | Kolonnen **Observeret** tæller de serier, hver kontrol læste: én pr. disk. |
+| **Hændelser** og **Advarsler** | Én pr. disk, der nævner diskens montering og enhed. |
+| Værtens tabel **Filsystemer** | Alle diske, collectoren rapporterer, uanset hvad dine monitorer overvåger. |
+
+Hvert kriterium kontrolleres for hver disk:
+
+- Mens en disks hændelse er åben, åbner det kriterium, der åbnede den, ingen anden for den disk. En anden disk, der opfylder det, åbner sin egen.
+- En disk, der opfylder to kriterier på samme metrik, f.eks. et over 98 % og et over 90 %, får én hændelse, fra det første af dem på listen. Sæt det strengeste først. Kriterier på forskellige metrikker åbner hver deres egen hændelse for disken.
+- En disks hændelse løses, når den disk ikke længere opfylder det kriterium, der åbnede den, uanset hvad de andre diske gør.
+- Monitoren har én status. Et kriterium, der ændrer den til en anden status, f.eks. **Offline**, sætter den, så snart én disk opfylder det. Det kriterium, der bringer monitoren tilbage til dens **Standardstatus for monitor**, venter på de diske, der opfyldte et sådant kriterium, og matcher, når hver af dem opfylder det, uanset hvad de andre diske gør. En disk, der falder fra 96 % til 89 %, holder derfor monitoren **Offline**, indtil den er på eller under 81 %, genopretningsmarginen på 10 %, selv om dens hændelse løses, så snart den ikke længere er over 90 %. **Serier** viser den disk som **Holder status**. En disk, der ikke længere rapporteres, holder ikke længere status.
+
+For kun at overvåge nogle af diskene skal du åbne **Avanceret** og i **Filtrer efter attributter** tilføje et filter på `mountpoint` til forespørgslen under **Vælg metrikker**: **er en af** de diske, der skal overvåges, eller **er ingen af** de diske, der skal udelades. Behold **Gruppér efter**, og skriv hver disk, som tabellen **Filsystemer** viser den, f.eks. `C:` eller `/var`. For helt at stoppe indsamlingen af en disk, så den også forsvinder fra værtens sider, skal du angive `include_mount_points` eller `exclude_mount_points` i collectorens scraper `filesystem` ([Værtsmetrikker](/docs/telemetry/host-otel-collector#værtsmetrikker)).
 
 ## Fejlfinding
 
@@ -221,6 +259,10 @@ Monitoren afgrænser hver forespørgsel med `resource.host.name` lig med den væ
 
 :::details High Filesystem Usage udløses for en montering, der altid er fuld
 Skrivebeskyttede pseudofilsystemer, som snap-loop-monteringer af typen `squashfs` under `/snap` eller `devfs` på macOS, er 100 % fulde med vilje og kommer sig aldrig. De konfigurationer, OneUptime kører og udleverer, udelader dem med `exclude_fs_types`; en konfiguration, du selv skriver, eller en Collector-konfiguration, der blev lavet før de gjorde det, skal have det samme: kopiér det fra [Værtsmetrikker](/docs/telemetry/host-otel-collector#værtsmetrikker). Udelad en anden montering, der altid er fuld, såsom en monteret `.dmg`, med `exclude_mount_points`.
+:::
+
+:::details High Filesystem Usage viser én serie på en vært med flere diske
+Forespørgslen har ingen **Gruppér efter**. Hver kontrol læser så kun den mest fyldte disk, og én hændelse gælder for alle diske: monitorens side **Metrikker** tegner én linje, navngivet efter forespørgslen, og kolonnen **Observeret** i **Overvågningslogs** tæller datapunkter i stedet for serier. Klik på **Rediger kriterier** på monitorens side **Kriterier**, åbn **Avanceret** under **Flere felter**, og sæt **Gruppér efter** for forespørgslen under **Vælg metrikker** til `mountpoint` og `device`. Vælger du skabelonen igen under **Hvad der skal advares om**, sættes det også, men så erstattes dine kriterier med skabelonens. Ved den næste kontrol åbner hver disk over tærsklen sin egen hændelse, og den, der var åben for hele monitoren, løses, hvis dens kriterium løser hændelser automatisk.
 :::
 
 ## Næste trin

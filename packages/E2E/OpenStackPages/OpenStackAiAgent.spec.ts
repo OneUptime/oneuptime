@@ -68,7 +68,7 @@ test.describe("the side menu", () => {
 
     const menu: ReturnType<Page["getByRole"]> = page.getByRole("navigation");
 
-    for (const title of ["Insights", "Logs", "AI agent"]) {
+    for (const title of ["Insights", "Activity", "AI agent"]) {
       await expect(
         menu.getByRole("link", { name: title, exact: true }).first(),
       ).toBeVisible();
@@ -250,9 +250,42 @@ test.describe("AI > Insights and AI > Logs", () => {
     for (const path of ["ai/insights", "ai/logs"]) {
       await page.goto(`${CLOUD_PATH}/${path}?${CONNECTED}`);
       await expect(page.locator("body")).not.toContainText(
-        /cannot read|Something went wrong/,
+        /cannot read|Something went wrong|This page stopped working/,
       );
       await expectNoSidewaysScroll(page);
     }
+  });
+
+  /*
+   * #6025: a role that may read the cloud but not Runner jobs - the
+   * OpenStack read role - is told so in the commands card as every list it
+   * may not read tells it: the lock, "You don't have access to this list"
+   * and the one permission to ask for. It used to be a sentence that named
+   * the model's own rows ("Runner jobs") and eight roles and permissions.
+   */
+  test("a role that may not read the commands sees the lists' lock, naming the one permission to ask for", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto(`${CLOUD_PATH}/ai/logs?${CONNECTED}&role=read`);
+
+    const lock: ReturnType<Page["getByTestId"]> = page.getByTestId(
+      "resource-command-jobs-permission-note",
+    );
+
+    await expect(lock).toHaveAttribute("data-empty-state-kind", "no-access");
+    await expect(
+      page.getByTestId("resource-command-jobs-permission-note-title"),
+    ).toHaveText("You don't have access to this list");
+    // The role named as the role picker draws it (#8520).
+    await expect(
+      page.getByTestId("resource-command-jobs-permission-note-description"),
+    ).toHaveText(
+      "You need this permission: Read Runbook Execution. Ask a Project Admin for access.",
+    );
+    await expect(lock).not.toContainText(/Runner job|Runbook Viewer/);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "ai-logs-commands-no-access");
   });
 });

@@ -14,14 +14,18 @@ Zoek in de tabel hieronder de melding op die Terraform toonde, of wat je zag geb
 | Melding of symptoom | Wat te doen |
 | --- | --- |
 | `Missing API Key` | Geef de provider zijn sleutel: zie [`Missing API Key` of `Invalid API Key`](#missing-api-key-of-invalid-api-key) |
-| `Invalid API Key` | Kopieer de sleutel opnieuw, of maak een nieuwe aan: zie [`Missing API Key` of `Invalid API Key`](#missing-api-key-of-invalid-api-key) |
+| `Invalid API Key` | Controleer de sleutel, of stel hem opnieuw in voor een nieuwe: zie [`Missing API Key` of `Invalid API Key`](#missing-api-key-of-invalid-api-key) |
 | `ProjectId required` | Gebruik een API-sleutel van het project, geen mastersleutel: zie [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | Geef de sleutel de machtiging die de melding noemt: zie [De sleutel mist een machtiging](#de-sleutel-mist-een-machtiging) |
+| `You do not have permission to create monitors` | Geef de sleutel de machtiging die de melding noemt: zie [De sleutel mist een machtiging](#de-sleutel-mist-een-machtiging) |
 | `API keys need the Growth plan` | Zet het project terug op het Growth-abonnement: zie [Betaling vereist](#betaling-vereist) |
 | `402` voor één resource of één instelling | Upgrade het abonnement, of laat de instelling op de standaardwaarde: zie [Betaling vereist](#betaling-vereist) |
 | `This project has been blocked` | Vraag een hoofdbeheerder om het project te deblokkeren: zie [Een geblokkeerd project](#een-geblokkeerd-project) |
 | `references records that are not in this project` | Gebruik het ID van een record van je eigen project: zie [ID's van een ander project](#ids-van-een-ander-project) |
 | `Not Found` of `Ambiguous Match` van een data source | Corrigeer de argumenten van de zoekopdracht: zie [Zoekopdrachten die niets of meerdere vinden](#zoekopdrachten-die-niets-of-meerdere-vinden) |
+| `and the project requires unique names` | Geef het een naam die geen ander record van die soort heeft, hernoem eerst het andere, of importeer het record dat hem heeft: zie [Namen die een ander record al heeft](#namen-die-een-ander-record-al-heeft) |
+| `There is already a team called` (een label, een bereikbaarheidsbeleid, een bereikbaarheidsschema) | Geef het een naam die geen ander record van die soort heeft, of hernoem eerst het andere: zie [Namen die een ander record al heeft](#namen-die-een-ander-record-al-heeft) |
+| `with the same name already exists` | Geef het een naam die geen ander record van die soort heeft, of importeer het record dat hem heeft: zie [Namen die een ander record al heeft](#namen-die-een-ander-record-al-heeft) |
+| `already exists` voor een domein of een hostnaam | Geef het een waarde die geen ander record heeft, of importeer het record dat hem heeft: zie [Domeinen en identificaties die een ander record al heeft](#domeinen-en-identificaties-die-een-ander-record-al-heeft) |
 | `Cannot import non-existent remote object` | Controleer het ID en de machtigingen van de sleutel: zie [Resources importeren](/docs/terraform/importing-resources#probleemoplossing) |
 | `Provider produced inconsistent result after apply` | Upgrade de provider: zie [Inconsistent resultaat na apply](#inconsistent-resultaat-na-apply) |
 | Een plan maakt een resource aan die je niet hebt toegevoegd | De sleutel kan hem niet meer lezen, en OneUptime antwoordde `404`: geef de sleutel zijn leestoegang terug, en importeer de resource daarna met `terraform import`: zie [Een resource verlaat de state, en de volgende apply maakt hem opnieuw aan](#een-resource-verlaat-de-state-en-de-volgende-apply-maakt-hem-opnieuw-aan) |
@@ -33,6 +37,7 @@ Zoek in de tabel hieronder de melding op die Terraform toonde, of wat je zag geb
 | `Not an ID` | Verwijs naar het record in plaats van het te noemen: zie [Een naam waar een ID hoort](#een-naam-waar-een-id-hoort) |
 | JSON uit het dashboard in een `.tf`-bestand | Schrijf het als HCL: zie [JSON uit het dashboard](#json-uit-het-dashboard) |
 | `no available releases match the given constraints` | Gebruik een versiebereik, niet één exacte versie: zie [Een versie die nooit is gepubliceerd](#een-versie-die-nooit-is-gepubliceerd) |
+| `checksum list has unexpected SHA-256 hash` | Gebruik een andere versie van de provider: zie [Een versie waarvan de checksums niet kloppen](#een-versie-waarvan-de-checksums-niet-kloppen) |
 | `x509: certificate signed by unknown authority` | Vertrouw je certificaatautoriteit: zie [Certificaten](#certificaten) |
 | `invalid character '<' looking for beginning of value` | Laat `oneuptime_url` naar je OneUptime zelf wijzen: zie [Een webpagina in plaats van de API](#een-webpagina-in-plaats-van-de-api) |
 | `connection refused` of `Client.Timeout exceeded` | Controleer het adres, het netwerk en een eventuele proxy: zie [Verbindingen die mislukken](#verbindingen-die-mislukken) |
@@ -60,7 +65,7 @@ De provider noemt wat hij aan het doen was: `Unable to create monitor` en `Unabl
 
 `Missing API Key` stopt de provider voordat hij een verzoek doet: noch `api_key` in het provider-blok, noch de omgevingsvariabele `ONEUPTIME_API_KEY` is ingesteld. Exporteer de variabele in de shell waarin je Terraform uitvoert, of geef de sleutel mee in een variabele die als `sensitive` is gemarkeerd.
 
-`Invalid API Key` is het antwoord van OneUptime op een sleutel die het niet kent: een verkeerd getypte, verlopen of verwijderde sleutel, of een sleutel van een andere OneUptime dan die waar `oneuptime_url` naar wijst. Kopieer de sleutel opnieuw van zijn pagina onder **Projectinstellingen → Geavanceerd → API-sleutels**, of maak een nieuwe aan.
+`Invalid API Key` is het antwoord van OneUptime op een sleutel die het niet kent: een verkeerd getypte, verlopen of verwijderde sleutel, of een sleutel van een andere OneUptime dan die waar `oneuptime_url` naar wijst. Vergelijk hem met hoe de sleutel eindigt op zijn pagina onder **Projectinstellingen → Geavanceerd → API-sleutels**, of stel hem daar opnieuw in voor een nieuwe.
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ De provider heeft een API-sleutel nodig van het project dat hij beheert: daar ko
 
 ### De sleutel mist een machtiging
 
-`You do not have permissions to create Monitor` en soortgelijke meldingen komen met status `422`: de sleutel mag dat niet doen met dat soort record. Ze noemen de machtigingen die het zouden toestaan. Open de pagina van de sleutel onder **Projectinstellingen → Geavanceerd → API-sleutels** en geef hem er een van, of **Projectbeheerder**. Een import heeft alleen de machtiging om te lezen nodig.
+`You do not have permission to create monitors` en soortgelijke meldingen komen met status `422`: de sleutel mag dat niet doen met dat soort record. Ze noemen de machtigingen die het zouden toestaan. Open de pagina van de sleutel onder **Projectinstellingen → Geavanceerd → API-sleutels** en geef hem er een van, of **Projectbeheerder**. Een import heeft alleen de machtiging om te lezen nodig.
 
 ### Betaling vereist
 
@@ -103,6 +108,26 @@ Meestal betekent het dat een ID is gekopieerd uit de configuratie of state van e
 
 Een data source vindt precies één record, of stopt het plan. `Not Found` zegt dat geen enkel record het `id` heeft, of dat geen enkel record overeenkomt met de argumenten die je hebt ingesteld; `Ambiguous Match` zegt dat er meerdere overeenkomen. Corrigeer de argumenten, stel er meer in om de zoekopdracht tot één te beperken, of zoek het record op via `id`. [Lezen wat al bestaat](/docs/terraform/complete-guide#lezen-wat-al-bestaat) geeft de regels.
 
+### Namen die een ander record al heeft
+
+Teams, labels, bereikbaarheidsbeleid en bereikbaarheidsschema's hebben in een project elk een eigen naam, ongeacht hoofdletters en spaties, en dat geldt ook voor veel andere soorten, zoals ernstniveaus van incidenten, monitorstatussen en statuspagina's. Aanmaken of hernoemen naar een naam die een ander record van dezelfde soort al heeft, krijgt `400` als antwoord, zoals `There is already an on-call policy called Primary in this project. Pick another name.` of `Incident Severity with the same name already exists.` Records die al eerder een naam deelden, houden die, en de lijsten van teams, labels, bereikbaarheidsbeleid en bereikbaarheidsschema's in het dashboard markeren ze.
+
+Een project dat unieke namen vereist, zoals een nieuw project doet, onder **Projectinstellingen → Basis → Project → Unieke namen**, houdt monitoren, sjablonen, API-sleutels en de meeste andere soorten die u een naam geeft aan dezelfde regel: `Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` Records die een naam deelden voordat het project dat vereiste, houden die tot ze worden hernoemd: die kaart toont ze, en hun eigen lijsten markeren ze.
+
+Terraform voert de wijzigingen van één apply naast elkaar uit, dus aanmaken of hernoemen naar een naam die een andere resource in dezelfde apply opgeeft, door een hernoeming of een verwijdering, kan worden geweigerd zolang die andere de naam nog heeft. De provider vraagt het dan tot 30 seconden lang opnieuw, dus een keten van hernoemingen, zoals A naar B terwijl B naar C gaat, lukt in één apply, en dat geldt ook voor een resource die de naam overneemt van een resource die de apply verwijdert. Een ruil, A naar B en B naar A, of elke keten van hernoemingen die eindigt waar hij begon, lukt nooit, en een naam die een record buiten de configuratie heeft evenmin, zoals een ernstniveau dat OneUptime met het project heeft aangemaakt: na 30 seconden mislukt de apply met `The name was still taken after asking again for 30 seconds.` Geef de resource een naam die niemand heeft, of importeer het record dat de naam heeft met `terraform import`. Als uw API-sleutel dat record mag lezen, noemt de fout het en geeft die de regel om uit te voeren, zoals `terraform import oneuptime_monitor.<name> <id>`: in de resource die de apply aan het aanmaken was, of in een eigen resource als de apply er een aan het hernoemen was. Hernoem bij een ruil er één naar een naam die niemand heeft, pas toe, en voer dan de rest van de wijziging uit.
+
+Een gearchiveerd record houdt zijn naam, en niets wat een apply met de records in dienst doet, maakt die vrij. Aanmaken of hernoemen naar die naam mislukt meteen, en de melding zegt waar je het record uit het archief haalt: haal het uit het archief, of kies een andere naam.
+
+Met een oudere provider of een oudere OneUptime laat de eerste weigering de apply al mislukken: pas opnieuw toe, of voeg een `depends_on` toe van de resource die de naam overneemt naar de resource die hem opgeeft.
+
+### Domeinen en identificaties die een ander record al heeft
+
+Het domein van een statuspagina, een dashboard of een formulier, een projectdomein en de identificatie van een host of een Kubernetes-cluster horen ook bij één record elk, in welke hoofdletters ook. Aanmaken of wijzigen naar een waarde die een ander record al heeft, krijgt `400` als antwoord, zoals `Status Page Domain with the same fullDomain already exists.`
+
+De provider vraagt het ook hier tot 30 seconden lang opnieuw, dus een domein van de ene resource naar de andere verplaatsen in één apply, die de ene verwijdert en de andere ernaast aanmaakt, lukt in één apply. Een ruil van twee waarden lukt nooit, en een waarde die een record buiten de configuratie heeft evenmin: na 30 seconden mislukt de apply met `The value was still taken after asking again for 30 seconds.` Geef de resource een waarde die niemand heeft, of importeer het record dat de waarde heeft met `terraform import`. Geef bij een ruil een van beide een tijdelijke waarde, pas toe, en voer dan de rest van de wijziging uit.
+
+Een waarde die alleen een gearchiveerd record heeft, zoals de hostnaam van een gearchiveerde host, mislukt meteen, en de melding zegt wat je moet doen: haal dat record uit het archief, of kies een andere waarde.
+
 ## Plannen die niet tot rust komen
 
 ### Inconsistent resultaat na apply
@@ -131,9 +156,13 @@ Dat gebeurt wanneer de sleutel die een resource beheert, hem niet meer kan lezen
 
 ### Een prioriteit of volgorde die verschuift
 
-Monitorstatussen, statussen en ernstniveaus van incidenten en waarschuwingen, en de andere lijsten die je in het dashboard op volgorde zet, bevatten elk nummer één keer. Een nummer dat niemand anders heeft, blijft zoals het geschreven is. Een nummer dat een ander al heeft, wordt overgenomen, en de items die in de weg staan, schuiven één plaats op, zoals slepen in het dashboard doet. Twee items die met hetzelfde nummer zijn geconfigureerd, wisselen dus bij elke apply van plaats.
+Elke lijst die je in het dashboard op volgorde zet, houdt het nummer dat elke resource krijgt: monitorstatussen (`priority`), statussen en ernstniveaus van incidenten en waarschuwingen, aangepaste velden, logpijplijnen en dropfilters (`sort_order`), groepen en resources van statuspagina's, escalatieregels, lagen van roosters en de rest. Een nummer instellen plaatst die resource en verplaatst geen andere, dus een configuratie die een hele lijst nummert, zoals `order = index(local.severities, each.key) + 1` over een `for_each` van `local.severities`, wordt precies zo toegepast als ze geschreven is, in welke volgorde de schrijfacties van de provider ook aankomen, en het volgende plan is leeg.
 
-Geef elk een eigen nummer met ruimte ertussen, zoals `101`, `102` en `103`, en orden de items die Terraform beheert opnieuw in Terraform, niet door ze in het dashboard te slepen.
+- Geef elke resource een eigen nummer: twee met hetzelfde nummer houden het allebei, naast elkaar, in een volgorde die je niet kiest.
+- Een resource die zonder nummer wordt aangemaakt, komt aan het eind van zijn lijst. Een nieuwe status van een incident of waarschuwing komt in plaats daarvan net boven de opgeloste status, en een nieuwe monitorstatus net boven de offline-status.
+- Een resource verwijderen laat een gat in de nummers achter, wat niets verandert: een lijst gaat uit van zijn nummers, niet van tellen.
+- Een resource slepen in het OneUptime-dashboard nummert zijn hele lijst opnieuw vanaf boven, en het volgende plan toont dat als wijzigingen. Zet de resources die Terraform beheert in Terraform op volgorde.
+- De ingebouwde statussen houden hun volgorde: een wijziging die er twee op hetzelfde nummer of uit hun volgorde zou zetten, wordt geweigerd, met de reden. Als een apply ingebouwde statussen voorbij elkaars oude nummers verplaatst, kan een van zijn schrijfacties als eerste aankomen en op die weigering stuiten; voer de apply opnieuw uit en hij wordt afgerond.
 
 ### Alleen-lezen attributen
 
@@ -158,7 +187,7 @@ moved {
 
 ### Monitoren van vóór stap-ID's
 
-De ID's binnen de stappen van een monitor - van elke stap, elk criterium, en elk incident- en waarschuwingssjabloon - worden door de server gegeven. Oudere OneUptime-versies gaven alleen criteria een ID, en bij elke schrijfactie een nieuwe reeks, dus een monitor die via de API werd geschreven, zoals elke monitor die de provider aanmaakte, werd opgeslagen met een stap zonder ID. Zijn probes controleerden hem nog steeds en zijn status veranderde nog steeds, maar de pagina van de monitor kon zijn controles niet vinden, zijn incidenten konden zichzelf niet oplossen, en elke `terraform apply` die `monitor_steps` wijzigde, maakte open incidenten los van hun criteria.
+De ID's binnen de stappen van een monitor - van elke stap, elk criterium, en elk incident- en waarschuwingssjabloon - worden door de server gegeven. Oudere OneUptime-versies gaven alleen criteria een ID, en bij elke schrijfactie een nieuwe reeks, dus een monitor die via de API werd geschreven, zoals elke monitor die de provider aanmaakte, werd opgeslagen met een stap zonder ID. Zijn sondes controleerden hem nog steeds en zijn status veranderde nog steeds, maar de pagina van de monitor kon zijn controles niet vinden, zijn incidenten konden zichzelf niet oplossen, en elke `terraform apply` die `monitor_steps` wijzigde, maakte open incidenten los van hun criteria.
 
 De huidige OneUptime geeft elk ervan een ID bij het aanmaken, houdt ze bij elke apply, en vult de ontbrekende ID's van bestaande monitoren aan wanneer hij wordt geüpgraded. Er verandert niets in je configuratie: er zijn nog steeds geen ID's om te schrijven. Een incident dat het oude gedrag open liet, sluit bij het volgende herstel van de monitor, zolang het criterium dat het opende er nog is; een incident waarvan een eerdere apply het criterium heeft vervangen, moet één keer met de hand worden opgelost.
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 Begrens het bereik op een zelf gehoste OneUptime op de versie van je OneUptime, zoals [Zelf gehoste installatie](/docs/terraform/self-hosted#de-providerversie-kiezen) laat zien. [Registergebruik](/docs/terraform/registry#hoe-versies-worden-genummerd) legt uit hoe versies worden genummerd.
+
+### Een versie waarvan de checksums niet kloppen
+
+`checksum list has unexpected SHA-256 hash` betekent dat de bestanden die de release voor die versie levert niet de bestanden zijn die het register las toen de versie werd gepubliceerd. Het register bewaart de checksums die het toen las, en `init` controleert elke download daartegen. De bestanden van 14.3.0, 16.0.0, 17.0.0, 17.1.0 en 17.2.0, en van enkele oudere versies van 11.x tot 14.0.x, zijn een tweede keer gebouwd en geüpload nadat de registers ze hadden gelezen, dus `init` weigert die versies op elk platform, onder Terraform en OpenTofu gelijk. Een lockbestand komt daar niet langs: `init` vergelijkt de checksum van het register met die van de release voordat het het lockbestand leest.
+
+Gebruik een andere versie: 17.3.0 of nieuwer, of 15.0.0. Een bereik dat een nieuwere versie toestaat, neemt die met `terraform init -upgrade`. Wordt zo'n versie opnieuw gepubliceerd, dan als de volgende patchversie, zoals 17.2.1 voor 17.2.0, met dezelfde provider erin, en een bereik dat die patch toestaat, neemt hem mee.
+
+Om een versie te controleren voordat je haar gebruikt, zie [De checksums van een versie controleren](/docs/terraform/registry#de-checksums-van-een-versie-controleren).
 
 ## Verbinden met een zelf gehoste OneUptime
 

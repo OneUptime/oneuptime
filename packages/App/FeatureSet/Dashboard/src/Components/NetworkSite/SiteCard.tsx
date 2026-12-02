@@ -1,4 +1,5 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { SiteChildView, SiteStatusInfo } from "./SiteHierarchyTypes";
 import {
   HealthTone,
@@ -12,6 +13,12 @@ import {
 } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import Color from "Common/Types/Color";
 
 /*
  * Shared card body for one network site: name, site-type label, health
@@ -116,6 +123,15 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
   const translator: Translator = useTranslator();
   const site: SiteChildView = props.site;
   const status: SiteStatusInfo | undefined = site.currentMonitorStatus;
+  /*
+   * The status by its list (Common/Utils/DefaultRecordNames): the default
+   * "Offline" in the reader's words, one the project named itself as written.
+   */
+  const statusText: string = translateRecordName(
+    translator,
+    StateListType.MonitorStatus,
+    status?.name,
+  );
 
   const totalUnits: number = Math.max(site.unitStats.totalUnits, 0);
   const operationalUnits: number = Math.min(
@@ -177,46 +193,41 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
           {site.name}
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2">
-          <span
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600"
-            title={
-              status
-                ? status.name
-                : translator.translateText("Nothing reporting yet")
-            }
-          >
-            {status ? (
-              <span
-                className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
-                style={{ backgroundColor: status.color || NO_STATUS_COLOR }}
-              />
-            ) : (
-              /*
-               * Hollow ring, not a filled dot: "no data" is a different
-               * shape, not merely a grayer color.
-               */
-              <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full border border-gray-400" />
-            )}
-            <span className="truncate">
-              {status ? status.name : translator.translateText("Not reporting")}
-            </span>
-          </span>
+          {status ? (
+            <Pill
+              text={statusText}
+              isUserContent={true}
+              color={new Color(status.color || NO_STATUS_COLOR)}
+              tooltip={statusText}
+              isTooltipUserContent={true}
+              className="min-w-0"
+            />
+          ) : (
+            /*
+             * Hollow ring, not a filled dot: "no data" is a different
+             * shape, not merely a grayer color.
+             */
+            <Pill
+              text="Not reporting"
+              tone={PillTone.Paused}
+              tooltip="Nothing reporting yet"
+              className="min-w-0"
+            />
+          )}
           {/*
            * Planned work is not suppressed in the status chip — the site
            * still reads Offline, because it IS — so this badge is the only
            * thing that tells a viewer the outage was on the calendar.
            */}
           {site.isUnderMaintenance && (
-            <span
-              className="flex-shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase leading-4 tracking-wider text-amber-700"
-              title={translator.translateText(
-                "A scheduled maintenance window covers this site right now. It is excluded from the uptime percentage.",
-              )}
-            >
-              {translator.translateText("Maintenance")}
-            </span>
+            <Pill
+              text="Maintenance"
+              tone={PillTone.Warning}
+              tooltip="A scheduled maintenance window covers this site right now. It is excluded from the uptime percentage."
+              className="flex-shrink-0"
+            />
           )}
-          <span className="flex-shrink-0 text-[10px] font-semibold uppercase leading-4 tracking-wider text-gray-400">
+          <span className="flex-shrink-0 text-xs font-semibold uppercase leading-4 tracking-wider text-gray-500">
             {site.siteType}
           </span>
         </div>
@@ -228,7 +239,7 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
          * deliberately quiet card, not as one missing its bottom half.
          */
         <div className="flex flex-1 items-center">
-          <p className="text-[11px] leading-4 text-gray-400">
+          <p className="text-xs leading-4 text-gray-500">
             {translator.translateText(
               "Nothing reporting yet: no devices or sites in it.",
             )}
@@ -245,7 +256,7 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
                   >
                     {leadValue}
                   </div>
-                  <div className="truncate text-[11px] leading-4 text-gray-500">
+                  <div className="truncate text-xs leading-4 text-gray-500">
                     {leadCaption}
                   </div>
                 </React.Fragment>
@@ -261,9 +272,9 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
             </div>
             <div className="flex-shrink-0 text-right">
               <div className="text-sm font-semibold leading-6 tabular-nums text-gray-900">
-                {formatUptimePercent(site.uptimePercent)}
+                {getValueOrQuietDash(formatUptimePercent(site.uptimePercent))}
               </div>
-              <div className="text-[10px] leading-4 text-gray-400">
+              <div className="text-xs leading-4 text-gray-500">
                 {translator.translateText("30d uptime")}
               </div>
               {/*
@@ -275,7 +286,7 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
                */}
               {site.dailyUptimePercent !== null && (
                 <div
-                  className="text-[10px] leading-4 tabular-nums text-gray-500"
+                  className="text-xs leading-4 tabular-nums text-gray-500"
                   title={translator.translateText(
                     "Uptime over the last 24 hours",
                   )}
@@ -320,14 +331,14 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
           )}
 
           {hasCounts ? (
-            <div className="truncate text-[11px] leading-4 text-gray-400">
+            <div className="truncate text-xs leading-4 text-gray-500">
               {site.childSiteCount > 0 ? (
                 <span>
                   {translator.translatePlural(
                     { one: "{{count}} site", other: "{{count}} sites" },
                     site.childSiteCount,
                   )}{" "}
-                  &middot;{" "}
+                  <InlineSeparator markOnly />{" "}
                 </span>
               ) : (
                 <></>

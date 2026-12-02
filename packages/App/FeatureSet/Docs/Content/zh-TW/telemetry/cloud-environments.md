@@ -4,6 +4,8 @@
 
 環境列在 應用程式平台 中，這是一個獨立的產品：**應用程式平台 → 概覽** 依平台將環境分組，並把已停止回報的環境排在最前面，**應用程式平台 → 所有應用程式** 列出環境中執行的每個應用程式，**應用程式平台 → 所有環境** 列出所有環境。雲端帳戶中的資源，例如虛擬機器、儲存貯體和受管理的資料庫，位於 雲端 中：請參閱 [雲端資源](/docs/telemetry/cloud-resources)。
 
+要查看某個雲端帳戶的環境或應用程式，請用 **雲端帳戶** 篩選標籤篩選 **所有環境** 或 **所有應用程式**：它依雲端列出環境所在的每個帳戶，只保留你選擇的帳戶，或其餘所有帳戶。在 **雲端 → 概覽** 上，**應用程式平台** 卡片會統計你已連線的雲端帳戶中的環境與應用程式，每個計數都會開啟對應的清單，並已將篩選標籤設為這些帳戶。清除該標籤即可查看完整清單。
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Fargate 或 EC2 上的任務，以及每個任務的 CPU 與記憶體。
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): 服務與作業，也會以無伺服器函式的形式列出。
@@ -32,6 +34,7 @@ flowchart TB
 - **環境負責彙整。** 平台、帳戶與區域都相同的工作負載會進入同一個環境。各個服務仍在 **服務** 中保有各自的列。
 - **每個執行中的任務都是一個執行個體。** 環境的 **執行個體** 分頁會列出執行中的任務、執行個體或複本，並在平台能提供時顯示即時的 CPU 與記憶體。
 - **每個服務都是一個應用程式。** ECS 服務、Cloud Run 服務或 Container App 都是其環境的一個應用程式，OneUptime 會記錄它執行的修訂版本：請參閱 [應用程式與部署](#應用程式與部署)。
+- **串流的 CloudWatch Logs 也算在內。** [串流其 CloudWatch Logs](/docs/telemetry/cloud-streaming) 的 AWS 帳戶，會把其 App Runner 服務、Elastic Beanstalk 環境以及 ECS 任務和叢集的日誌放到各自環境的 **日誌** 分頁中；如果還沒有應用程式向該環境回報過，環境會隨這些日誌一起出現。它們不會建立應用程式：應用程式由其自身的遙測命名。
 
 ## 開始之前
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | 資源偵測器 | `faas.instance` | [其他雲端平台](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | 資源偵測器 | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | 手動設定 | `host.name` | [其他雲端平台](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | 資源偵測器 | `host.id` | [其他雲端平台](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | 資源偵測器 | `azure.app_service.instance.id` | [其他雲端平台](/docs/telemetry/cloud-other-platforms) |
 
 - **資源偵測器：** SDK 或 Collector 的 `resourcedetection` 處理器中的 OpenTelemetry 資源偵測器會替你設定 `cloud.*` 屬性。
 - **手動設定：** 沒有偵測器，所以你要把屬性寫進 `OTEL_RESOURCE_ATTRIBUTES`。平台頁面會列出確切的那一行。
-- **Azure 偵測器知道的比較少。** Container Apps 偵測器既不知道區域也不知道訂用帳戶，App Service 偵測器則不知道訂用帳戶：缺少的部分需要你自己設定。
+- **Azure 偵測器知道的比較少。** Container Apps 偵測器既不知道區域也不知道訂用帳戶，Node.js 與 .NET 的 App Service 偵測器則不知道訂用帳戶（Collector 的偵測器知道）：缺少的部分需要你自己設定。
 - **帶點號的 Azure 寫法也能用。** Node.js 與 .NET 的 Azure 偵測器寫入的是 `azure.container_apps` 與 `azure.app_service`。OneUptime 收到後會把它們改寫為上面帶底線的值。
 
 ## OneUptime 如何識別環境
@@ -85,10 +88,11 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 2. `aws.ecs.task.arn`（縮短為任務 ID）
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 平台自己的識別會刻意排在最前面。sidecar Collector 與應用程式的 SDK 都看得到它，而且它在重新啟動後保持不變。SDK 通常會為每個程序產生新的 `service.instance.id`（Node.js SDK 預設就是如此），因此如果先用它當作金鑰，一個 ECS 任務就會被拆成兩列。只有在平台沒有設定自己的識別時，才會使用 `service.instance.id`。[支援的平台](#支援的平台) 中的 **執行個體識別** 欄列出每個平台上典型設定所使用的屬性。
 
@@ -98,7 +102,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 ## 應用程式與部署
 
-環境執行的每個服務都是該環境的一個應用程式，名稱與平台主控台中的名稱相同。**應用程式平台 → 所有應用程式** 列出每個應用程式及其正在執行的修訂版本，以及過去一小時的請求、錯誤率與 p95 延遲；環境的 **應用程式** 分頁列出該環境自己的應用程式。
+環境執行的每個服務都是該環境的一個應用程式，名稱與平台主控台中的名稱相同。**應用程式平台 → 所有應用程式** 列出每個應用程式及其正在執行的修訂版本，以及過去一小時的請求、錯誤率與 p95 延遲；環境的 **應用程式** 分頁列出該環境自己的應用程式。不傳送追蹤的 App Service 應用程式會在那裡改為顯示 Azure Monitor 提供的其網站資料：Azure 統計的請求、以 5xx 狀態回應的比例與平均回應時間。Container Apps、Cloud Run、App Engine 或 App Runner 上的應用程式也是如此，顯示其雲端測得的資料；ECS 應用程式的請求只來自它的追蹤。
 
 | 平台 | 應用程式 | 區分依據 | 修訂版本 |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 - **兩者都是變更。** 每一次都會成為應用程式與環境圖表上的一條虛線、環境 **動態** 中的一列，以及 OneUptime AI 調查該環境的事件時會讀取的一筆 [變更事件](/docs/telemetry/change-events)。**應用程式平台 → 概覽** 上的 **近期部署** 列出最新的幾次。
 - **每個應用程式每小時最多記錄 12 個新修訂版本。** 否則，隨每次建置變化的 `service.version` 會變成每分鐘一次部署。
 
-應用程式的頁面有顯示其請求、錯誤、延遲、執行個體與目前執行之修訂版本的 **概覽**、顯示每個修訂版本數據的 **修訂版本** 分頁，以及篩選到該應用程式的 **執行個體**、**日誌** 與 **追蹤** 分頁。**設定警示** 會開啟 **服務** 中該應用程式所屬服務的建議監視器。
+應用程式的頁面有顯示其請求、錯誤、延遲、執行個體與目前執行之修訂版本的 **概覽**、顯示每個修訂版本數據的 **修訂版本** 分頁、篩選到該應用程式的 **執行個體**、**日誌** 與 **追蹤** 分頁，以及列出 OneUptime 為其建議之監測器的 **建議** 分頁：作業失敗、錯誤激增、流量中斷與請求緩慢，從應用程式自身的 span 及其 `http.server.request.duration` 讀取，每個都連結到應用程式的環境。**設定警示** 會開啟該分頁；對於名稱太長、無法用來篩選其遙測資料的應用程式，它會改為開啟 **服務** 中該應用程式所屬服務的建議監測器。
+
+應用程式從未傳送過的數字不會顯示為 0。沒有傳送過追蹤的應用程式，其請求、錯誤率與延遲圖格顯示 **未收到追蹤**；正在執行、但遙測資料沒有指出任何執行個體的應用程式，其 **執行個體** 圖格顯示 **未回報**。在應用程式傳送追蹤、日誌、執行個體與版本之前，它的 **概覽** 頂端會顯示 **設定檢查**：每種遙測資料一列，標明 **已接收**、**未收到** 或 **需要設定**，以及需要加入什麼。
 
 30 天內沒有傳送任何資料的應用程式會連同其修訂版本一起被移除；30 天內沒有任何執行個體回報的修訂版本也會被移除，除非應用程式仍在執行它。在自行託管的 OneUptime 上，可以用 `CLOUD_APP_RETENTION_DAYS` 設定這個 30。
 

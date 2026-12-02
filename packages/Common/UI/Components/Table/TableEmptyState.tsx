@@ -1,11 +1,8 @@
 import Button, { ButtonStyleType } from "../Button/Button";
+import ErrorMessageText from "../ErrorMessage/ErrorMessageText";
 import Icon from "../Icon/Icon";
-import IsolatedText from "../IsolatedText/IsolatedText";
 import IconProp from "../../../Types/Icon/IconProp";
-import { getLineDirection } from "../../Utils/LineDirection";
-import { Translator } from "../../Utils/TranslateTemplate";
-import useTranslateValue, { TranslatableValue } from "../../Utils/Translation";
-import useTranslator from "../../Utils/UseTranslator";
+import useTranslateValue from "../../Utils/Translation";
 import { toHeadline } from "./EmptyTableMessage";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -82,6 +79,13 @@ export interface ComponentProps {
    * for a table that fills a page.
    */
   isCompact?: boolean | undefined;
+  /*
+   * All a card's body holds: the card pads it already, so it takes room
+   * above and below only and lines up with the card's title, as whatever
+   * else a card holds does (Docs/ux/README.md). A table's or a list's state
+   * keeps room of its own at its sides from sm up.
+   */
+  isCardBody?: boolean | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -129,33 +133,19 @@ export const TABLE_EMPTY_STATE_KIND_STYLES: Record<
 
 export const TABLE_EMPTY_STATE_TEST_ID: string = "table-empty-state";
 
+/*
+ * An action's button on a phone: the column's width, as its box is. A
+ * Button has no width of its own (#9128), so the empty state gives it this
+ * one; a locked one's wrapper, which carries its reason, takes it from the
+ * button. From sm up it is as wide as its words.
+ */
+export const TABLE_EMPTY_STATE_ACTION_BUTTON_CLASS_NAME: string =
+  "max-sm:w-full";
+
 const TableEmptyState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateValue, translateString } = useTranslateValue();
-  // The page's language: the way its lines read.
-  const translator: Translator = useTranslator();
-
-  /*
-   * The sentence under the title, in the reader's language - or, for a
-   * failed load, the server's answer as the server wrote it ("Something
-   * went wrong on the server. Please try again."). On a page that reads the
-   * other way from it (an English answer on a Persian page) it is set apart
-   * in an isolate of its own, as ErrorMessage sets it, so it keeps its full
-   * stop at its end: drawn as it was, it read ".Something went wrong on the
-   * server. Please try again". Words in the page's own way are drawn as
-   * they always were.
-   */
-  const translatedDescription: TranslatableValue = props.description
-    ? translateValue(props.description)
-    : undefined;
-  const description: TranslatableValue =
-    typeof translatedDescription === "string" &&
-    getLineDirection(translatedDescription, translator.language) ? (
-      <IsolatedText text={translatedDescription} />
-    ) : (
-      translatedDescription
-    );
 
   /*
    * A title given as a sentence ("No services match the current filters.")
@@ -175,9 +165,9 @@ const TableEmptyState: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className={`flex flex-col items-center text-center sm:px-6 ${
-        props.isCompact ? "py-8" : "py-12"
-      }`}
+      className={`flex flex-col items-center text-center ${
+        props.isCardBody ? "" : "sm:px-6 "
+      }${props.isCompact ? "py-8" : "py-12"}`}
       data-testid={testId}
       data-empty-state-kind={props.kind}
     >
@@ -213,13 +203,22 @@ const TableEmptyState: FunctionComponent<ComponentProps> = (
        * text-balance: the centred sentence breaks into lines of about the
        * same length, rather than leaving a word or two ("case.") alone
        * under the rest.
+       *
+       * The sentence is drawn as every error's words are (ErrorMessageText):
+       * in the reader's language, and words that read the other way from
+       * the page - a failed load's English answer on a Persian page - set
+       * apart in an isolate of their own, so they keep their full stop at
+       * their end. A failed load nobody explained says why and what to do
+       * next, with the reference to give when the server failed (#6836);
+       * the title above already says what failed, and Try again is the
+       * action below.
        */}
       {props.description ? (
         <div
           className="mt-1.5 max-w-lg text-balance text-sm leading-6 text-gray-500"
           data-testid={`${testId}-description`}
         >
-          {description}
+          <ErrorMessageText message={props.description} hideWhatFailed={true} />
         </div>
       ) : (
         <></>
@@ -239,11 +238,11 @@ const TableEmptyState: FunctionComponent<ComponentProps> = (
       {hasActions ? (
         /*
          * A column on a phone, where each button takes the full width and
-         * is easy to tap; a row from sm up. The buttons' own left margin is
-         * for a header row - here the gap spaces them.
+         * is easy to tap (TABLE_EMPTY_STATE_ACTION_BUTTON_CLASS_NAME); a row
+         * from sm up, spaced by the gap.
          */
         <div
-          className="mt-6 flex w-full flex-col items-center justify-center gap-3 sm:w-auto sm:flex-row sm:flex-wrap [&_button]:md:ml-0"
+          className="mt-6 flex w-full flex-col items-center justify-center gap-3 sm:w-auto sm:flex-row sm:flex-wrap"
           data-testid={`${testId}-actions`}
         >
           {actions.map((action: TableEmptyStateAction, index: number) => {
@@ -277,7 +276,11 @@ const TableEmptyState: FunctionComponent<ComponentProps> = (
                    * does not read as the way forward the note under it says
                    * it is not.
                    */
-                  className={`${isLink ? "text-sm font-medium" : ""}${
+                  className={`${
+                    isLink
+                      ? "text-sm font-medium"
+                      : TABLE_EMPTY_STATE_ACTION_BUTTON_CLASS_NAME
+                  }${
                     action.isLoading ? " cursor-wait [&_svg]:animate-spin" : ""
                   }`}
                   disabled={action.disabled}

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import { formatUptimePercent } from "../../../Components/NetworkSite/SiteMapViewModel";
 import { Gray500 } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -26,11 +27,13 @@ import StatusTimelineViewSwitch, {
 import TimeRange from "Common/Types/Time/TimeRange";
 import { JSONObject } from "Common/Types/JSON";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import {
   getStateTimelineDurationColumn,
   getStateTimelineEndsAtColumn,
 } from "Common/UI/Components/StateTimeline/StateTimelineColumns";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -43,6 +46,7 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const UPTIME_WINDOWS_IN_DAYS: Array<number> = [1, 7, 30, 90];
 
@@ -252,7 +256,7 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
                         : "text-gray-900"
                     }`}
                   >
-                    {formatUptimePercent(uptime)}
+                    {getFigure(formatUptimePercent(uptime))}
                   </div>
                 }
               />
@@ -266,11 +270,12 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
            * The paragraph below says why the strip exists; the (i) is the
            * legend — what each colour, and the hollow outline, means.
            */}
-          <div className="mb-1 flex items-center gap-1 text-base font-medium text-gray-900">
-            <span>{DAILY_UPTIME_TITLE}</span>
-            <InfoTooltip
+          <div className="mb-1 flex text-base font-medium text-gray-900">
+            <WordsWithInfoTooltip
+              className="min-w-0"
+              text={DAILY_UPTIME_TITLE}
               label={DAILY_UPTIME_TITLE}
-              text={NETWORK_SITE_METRIC_DESCRIPTIONS.dailyUptime}
+              description={NETWORK_SITE_METRIC_DESCRIPTIONS.dailyUptime}
             />
           </div>
           <p className="mb-4 text-sm text-gray-500">
@@ -327,7 +332,8 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
               field: {
                 startsAt: true,
               },
-              title: "From",
+              // When a status began, never a message's sender (#8201).
+              title: "From (range start)",
               type: FieldType.Date,
             },
           ]}
@@ -346,11 +352,15 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
               type: FieldType.Entity,
               getElement: (item: NetworkSiteStatusTimeline): ReactElement => {
                 if (!item.monitorStatus?.name) {
-                  return <span className="text-sm text-gray-400">—</span>;
+                  return <TableEmptyValue />;
                 }
                 return (
                   <Pill
                     text={item.monitorStatus.name}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.MonitorStatus,
+                      item.monitorStatus.name,
+                    )}
                     color={item.monitorStatus.color || Gray500}
                     size={PillSize.Small}
                   />
@@ -361,7 +371,7 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
               field: {
                 startsAt: true,
               },
-              title: "From",
+              title: "From (range start)",
               type: FieldType.DateTime,
             },
             /*

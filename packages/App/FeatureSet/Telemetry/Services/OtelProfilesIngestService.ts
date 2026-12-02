@@ -1,10 +1,12 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import {
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
 } from "Common/Server/Services/OpenTelemetryIngestService";
 import { ResourceEntityRef } from "Common/Server/Utils/Telemetry/TelemetryEntity";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import OtelPayloadDecoder from "../Utils/OtelPayloadDecoder";
 import OneUptimeDate, { ExactUnixNano } from "Common/Types/Date";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
@@ -20,6 +22,7 @@ import ObjectID from "Common/Types/ObjectID";
 import TelemetryUtil, {
   AttributeType,
 } from "Common/Server/Utils/Telemetry/Telemetry";
+import { assignOwnValues } from "Common/Utils/LookupTable";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import logger, {
   getLogAttributesFromRequest,
@@ -47,6 +50,9 @@ import TelemetryFanInWriter, {
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import crypto from "crypto";
+import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
+import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import { countOtlpProfiles } from "Common/Utils/Telemetry/OtlpRecordCount";
 
 type ParsedUnixNano = {
   /*
@@ -260,15 +266,15 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
 
       if (!resourceProfiles || !Array.isArray(resourceProfiles)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceProfiles. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceProfiles (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceProfiles format".
          */
         logger.warn(
-          "No resourceProfiles to ingest (empty or lost body); skipping batch.",
+          "No resourceProfiles to ingest (empty body); skipping batch.",
         );
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
@@ -290,13 +296,26 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       const serviceDictionary: Dictionary<TelemetryServiceMetadata> = {};
       let totalProfilesProcessed: number = 0;
 
-      let resourceProfileCounter: number = 0;
+      /*
+       * The event loop is handed back by the time the work took, not every
+       * so many resources, scopes, profiles or samples: a profile's work
+       * grows with its samples and the stack, location and function tables
+       * each sample's stack is read from, so a count held the loop for as
+       * long as that many of the largest took. One budget for the batch,
+       * asked before each resource, scope, profile and sample
+       * (Common/Server/Utils/EventLoop.ts, #8925).
+       */
+      const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
+
+      // Whose telemetry the batch is: null for most projects (#6355, #6386).
+      const attribution: TelemetryIngestAttribution | null =
+        (req as TelemetryRequest).telemetryIngestAttribution || null;
+
       for (const resourceProfile of resourceProfiles) {
         try {
-          if (resourceProfileCounter % 25 === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
-          resourceProfileCounter++;
 
           const resourceAttributes_raw: JSONArray =
             ((resourceProfile["resource"] as JSONObject)?.[
@@ -318,54 +337,62 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
             );
 
           /*
-           * Auto-discover host / docker host / k8s cluster from
-           * resource attributes. The eBPF profiler is a host-level
-           * agent, so most batches without an explicit service.name
-           * carry a host signal and need to land on the Host row
-           * rather than synthesising a phantom `host/<name>` Service.
+           * Auto-discover host / docker host / k8s cluster / serverless /
+           * cloud / RUM from resource attributes. Run all six independent
+           * discoveries concurrently first, then resolve Host with the
+           * discovered container/cluster IDs (2 waves instead of 7 serial
+           * round-trips).
            */
-          const kubernetesClusterId: ObjectID | null =
-            await this.autoDiscoverKubernetesCluster({
-              projectId: (req as TelemetryRequest).projectId,
+          const reqProjectId: ObjectID = (req as TelemetryRequest).projectId;
+          const [
+            kubernetesClusterId,
+            dockerHostId,
+            podmanHostId,
+            serverlessFunctionId,
+            cloudResourceId,
+            rumApplicationId,
+          ]: [
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+          ] = await Promise.all([
+            this.autoDiscoverKubernetesCluster({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const dockerHostId: ObjectID | null =
-            await this.autoDiscoverDockerHost({
-              projectId: (req as TelemetryRequest).projectId,
+            }),
+            this.autoDiscoverDockerHost({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const podmanHostId: ObjectID | null =
-            await this.autoDiscoverPodmanHost({
-              projectId: (req as TelemetryRequest).projectId,
+            }),
+            this.autoDiscoverPodmanHost({
+              projectId: reqProjectId,
               attributes: resourceAttributes_raw,
-            });
+            }),
+            this.autoDiscoverServerless({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+            }),
+            this.autoDiscoverCloudResource({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+              signal: CloudAppTelemetrySignal.Profiles,
+            }),
+            this.autoDiscoverRum({
+              projectId: reqProjectId,
+              attributes: resourceAttributes_raw,
+            }),
+          ]);
 
           const hostId: ObjectID | null = await this.autoDiscoverHost({
-            projectId: (req as TelemetryRequest).projectId,
+            projectId: reqProjectId,
             attributes: resourceAttributes_raw,
             hasInfraSignal: false,
             dockerHostId,
             podmanHostId,
             kubernetesClusterId,
-          });
-
-          const serverlessFunctionId: ObjectID | null =
-            await this.autoDiscoverServerless({
-              projectId: (req as TelemetryRequest).projectId,
-              attributes: resourceAttributes_raw,
-            });
-
-          const cloudResourceId: ObjectID | null =
-            await this.autoDiscoverCloudResource({
-              projectId: (req as TelemetryRequest).projectId,
-              attributes: resourceAttributes_raw,
-            });
-
-          const rumApplicationId: ObjectID | null = await this.autoDiscoverRum({
-            projectId: (req as TelemetryRequest).projectId,
-            attributes: resourceAttributes_raw,
           });
 
           const resolvedServiceMetadata: TelemetryServiceMetadata =
@@ -385,6 +412,23 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
           const serviceName: string = resolvedServiceMetadata.serviceName;
 
           serviceDictionary[serviceName] = resolvedServiceMetadata;
+
+          /*
+           * Whose telemetry this resource is (TelemetryIngestAttribution,
+           * #6355, #6386): its share of the batch's usage, and its team's or
+           * label's budget. A used-up budget drops its records here.
+           */
+          if (
+            attribution &&
+            !(await attribution.admitResource({
+              primaryEntityId: resolvedServiceMetadata.primaryEntityId!,
+              primaryEntityType: resolvedServiceMetadata.primaryEntityType,
+              name: serviceName,
+              records: countOtlpProfiles(resourceProfile),
+            }))
+          ) {
+            continue;
+          }
 
           const stampHostName: string | null =
             OtelIngestBaseService.getStringAttribute(
@@ -447,13 +491,11 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
             continue;
           }
 
-          let scopeProfileCounter: number = 0;
           for (const scopeProfile of scopeProfiles) {
             try {
-              if (scopeProfileCounter % 50 === 0) {
-                await EventLoop.yieldToEventLoop();
+              if (eventLoopBudget.isSpent()) {
+                await eventLoopBudget.handBack();
               }
-              scopeProfileCounter++;
 
               const profileContainers: JSONArray = scopeProfile[
                 "profiles"
@@ -464,13 +506,11 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                 continue;
               }
 
-              let profileCounter: number = 0;
               for (const profileItem of profileContainers) {
                 try {
-                  if (profileCounter % 100 === 0) {
-                    await EventLoop.yieldToEventLoop();
+                  if (eventLoopBudget.isSpent()) {
+                    await eventLoopBudget.handBack();
                   }
-                  profileCounter++;
 
                   const projectId: ObjectID = (req as TelemetryRequest)
                     .projectId;
@@ -514,15 +554,17 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                     Math.trunc(endTime.unixNano - startTime.unixNano),
                   );
 
+                  // A profile attribute named __proto__ is kept as a key.
                   const containerAttributes: Dictionary<
                     AttributeType | Array<AttributeType>
-                  > = {
-                    ...resourceAttributes,
-                    ...TelemetryUtil.getAttributes({
+                  > = assignOwnValues<AttributeType | Array<AttributeType>>(
+                    {},
+                    resourceAttributes,
+                    TelemetryUtil.getAttributes({
                       items: frame.attributes,
                       prefixKeysWithString: "",
                     }),
-                  };
+                  );
 
                   if (
                     scopeProfile["scope"] &&
@@ -611,32 +653,92 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                   let firstSampleTraceId: string = "";
                   let firstSampleSpanId: string = "";
 
-                  let sampleCounter: number = 0;
+                  /*
+                   * Memoize resolved stack frames and their SHA-256 hash per
+                   * profile: CPU and memory profiles routinely emit thousands
+                   * of samples referencing the same few dozen unique stacks,
+                   * so caching avoids redundant location/function table walks
+                   * and repeated SHA-256 hashing.
+                   */
+                  type CachedResolvedStack = {
+                    frames: Array<string>;
+                    frameTypes: Array<string>;
+                    stacktraceHash: string;
+                  };
+                  const stackIndexCache: Map<number, CachedResolvedStack> =
+                    new Map();
+                  const legacyStackRangeCache: Map<
+                    string,
+                    CachedResolvedStack
+                  > = new Map();
+
                   for (const sample of samples) {
                     try {
-                      if (sampleCounter % 200 === 0) {
-                        await EventLoop.yieldToEventLoop();
+                      if (eventLoopBudget.isSpent()) {
+                        await eventLoopBudget.handBack();
                       }
-                      sampleCounter++;
 
                       const sampleObj: JSONObject = sample as JSONObject;
+
+                      const rawStackIndex: number | undefined = sampleObj[
+                        "stackIndex"
+                      ] as number | undefined;
+                      const hasValidStackIndex: boolean =
+                        rawStackIndex !== undefined &&
+                        rawStackIndex >= 0 &&
+                        rawStackIndex < stackTable.length;
+
+                      let cachedStack: CachedResolvedStack | undefined =
+                        undefined;
+                      let legacyRangeKey: string | undefined = undefined;
+
+                      if (hasValidStackIndex) {
+                        cachedStack = stackIndexCache.get(rawStackIndex!);
+                      } else {
+                        const startIdx: number =
+                          (sampleObj["locationsStartIndex"] as number) || 0;
+                        const rangeLen: number =
+                          (sampleObj["locationsLength"] as number) || 0;
+                        legacyRangeKey = `${startIdx}:${rangeLen}`;
+                        cachedStack = legacyStackRangeCache.get(legacyRangeKey);
+                      }
+
+                      if (!cachedStack) {
+                        const resolved: {
+                          frames: Array<string>;
+                          frameTypes: Array<string>;
+                        } = this.resolveStackFrames({
+                          sample: sampleObj,
+                          stackTable: stackTable,
+                          locationTable: locationTable,
+                          functionTable: functionTable,
+                          stringTable: stringTable,
+                          attributeTable: attributeTable,
+                        });
+                        const hash: string = crypto
+                          .createHash("sha256")
+                          .update(resolved.frames.join("|"))
+                          .digest("hex");
+                        cachedStack = {
+                          frames: resolved.frames,
+                          frameTypes: resolved.frameTypes,
+                          stacktraceHash: hash,
+                        };
+                        if (hasValidStackIndex) {
+                          stackIndexCache.set(rawStackIndex!, cachedStack);
+                        } else if (legacyRangeKey !== undefined) {
+                          legacyStackRangeCache.set(
+                            legacyRangeKey,
+                            cachedStack,
+                          );
+                        }
+                      }
 
                       const resolvedStack: {
                         frames: Array<string>;
                         frameTypes: Array<string>;
-                      } = this.resolveStackFrames({
-                        sample: sampleObj,
-                        stackTable: stackTable,
-                        locationTable: locationTable,
-                        functionTable: functionTable,
-                        stringTable: stringTable,
-                        attributeTable: attributeTable,
-                      });
-
-                      const stacktraceHash: string = crypto
-                        .createHash("sha256")
-                        .update(resolvedStack.frames.join("|"))
-                        .digest("hex");
+                      } = cachedStack;
+                      const stacktraceHash: string = cachedStack.stacktraceHash;
 
                       /*
                        * Resolve trace/span correlation from link table.
@@ -918,6 +1020,9 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
         }
       }
 
+      // The batch's attribution, counted in one round trip (#6355, #6386).
+      await attribution?.settle();
+
       await this.submitProfilesBuffer(dbProfiles, pendingAcks, true);
       await this.submitSamplesBuffer(dbSamples, pendingAcks, true);
 
@@ -933,6 +1038,17 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       if (totalProfilesProcessed === 0) {
         logger.warn("No valid profiles were processed from the request");
         return;
+      }
+
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalProfilesProcessed, {
+          "telemetry.signal": "profiles",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalProfilesProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
       }
 
       logger.debug(
@@ -1221,7 +1337,7 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       projectConfig: data.serviceMetadata.projectRetentionConfig,
       projectRetentionInDays: data.serviceMetadata.projectRetentionInDays,
     });
-    const retentionDate: Date = OneUptimeDate.addRemoveDays(
+    const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
       ingestionDate,
       retentionDays,
     );
@@ -1279,7 +1395,7 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       projectConfig: data.serviceMetadata.projectRetentionConfig,
       projectRetentionInDays: data.serviceMetadata.projectRetentionInDays,
     });
-    const retentionDate: Date = OneUptimeDate.addRemoveDays(
+    const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
       ingestionDate,
       retentionDays,
     );

@@ -3,7 +3,7 @@ import { View, ScrollView, RefreshControl, Share, Alert } from "react-native";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
 import ScreenIntro from "../components/ScreenIntro";
@@ -20,7 +20,7 @@ import {
   isRouteMissingError,
 } from "../api/onCallCalendar";
 import { getServerUrl } from "../storage/serverUrl";
-import { getFriendlyErrorMessage } from "../utils/error";
+import { alertError } from "../utils/errorAlert";
 import {
   buildFeedLinks,
   toGoogleAddUrl,
@@ -213,7 +213,7 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
         return;
       }
 
-      Alert.alert("Could not fetch the link", getFriendlyErrorMessage(err));
+      alertError("Could not fetch the link", err);
     } finally {
       setSharingScheduleId(null);
     }

@@ -49,7 +49,7 @@ I **Undantag att bevaka** anger du **Meddelandet innehåller**, **Undantagstyper
 
 ### Begränsa dem (valfritt)
 
-Öppna **Fler fält** för att filtrera efter telemetritjänst eller infrastrukturentitet, eller för att även räkna lösta och arkiverade undantag.
+Öppna **Fler fält** för att filtrera efter telemetritjänst eller infrastrukturentitet, för att bara räkna ohanterade undantag eller utelämna vissa typer, eller för att även räkna lösta och arkiverade undantag.
 
 ### Säg när det ska larmas
 
@@ -72,8 +72,10 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | **Undantagstyper** | Undantag av någon av dessa typer, separerade med kommatecken, som `TypeError, NullReferenceException`. Typnamnet måste matcha exakt. | Tomt: alla typer |
 | **Miljöer** | Undantag från någon av dessa miljöer, separerade med kommatecken (se [Miljöer](#miljöer)). | Tomt: alla miljöer |
 | **Tidsfönster** (i **När det ska larmas**) | Undantag från de senaste 5 sekunderna upp till de senaste 24 timmarna. | **Senaste 5 minuterna** |
-| **Filtrera efter telemetritjänst** (under **Fler fält**) | Undantag från någon av de valda tjänsterna. | Tomt: alla tjänster |
+| **Filtrera efter tjänst** (under **Fler fält**) | Undantag från någon av de valda tjänsterna. | Tomt: alla tjänster |
 | **Filtrera efter infrastrukturenhet** (under **Fler fält**) | Undantag från någon av de valda värdarna, poddarna, containrarna och andra entiteterna. | Tomt: alla entiteter |
+| **Endast ohanterade undantag** (under **Fler fält**) | Bara de undantag som inget fångade, till exempel en krasch: de som undantagsutforskaren markerar som **Ohanterad**. Ett undantag som inte anger om det fångades räknas som hanterat. | Av |
+| **Utelämna undantagstyper** (under **Fler fält**) | Inte undantagen av dessa typer, separerade med kommatecken, som `ANR, Hang`. Typnamnet måste matcha exakt. En typ som anges här utelämnas även när **Undantagstyper** också anger den. | Tomt: ingen typ utelämnas |
 | **Inkludera lösta undantag** (under **Fler fält**) | Räkna även undantag som är markerade som lösta. | Av |
 | **Inkludera arkiverade undantag** (under **Fler fält**) | Räkna även arkiverade undantag. | Av |
 
@@ -103,6 +105,17 @@ När du skapar monitorn via API:et anger du `environments` på stegets `exceptio
 }
 ```
 
+Via API:et är **Endast ohanterade undantag** `unhandledOnly` och **Utelämna undantagstyper** `excludedExceptionTypes`, en lista med typnamn. En mobilapps rekommendation **App Crashes** sätter båda, så att den räknar appens krascher och inte när appen fryser:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Så utvärderas den
 
 - **Varje minut.** En undantagsmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
@@ -116,7 +129,7 @@ Varje statusändring registreras med sin orsak på monitorns **Statustidslinje**
 
 ## Kriterier
 
-En undantagsmonitors kriterier har fyra sorters **Filtertyp**: **Exception Count**, antalet undantag som matchade i fönstret, samt **New Exceptions**, **Regressed Exceptions** och **Exception Increase (in %)**, som beskrivs nedan. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och ett **Värde**.
+En undantagsmonitors kriterier har åtta sorters **Filtertyp**: **Antal undantag**, antalet undantag som matchade i fönstret, samt **Nya undantag**, **Undantag med regression**, **Ökning av undantag (i %)**, **Sessioner med undantag (i %)**, **Sessioner**, **Installationer med undantag (i %)** och **Installationer**, som beskrivs nedan. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och ett **Värde**.
 
 | Filtervillkor | Matchar när antalet undantag är… |
 | --- | --- |
@@ -126,11 +139,11 @@ En undantagsmonitors kriterier har fyra sorters **Filtertyp**: **Exception Count
 | **Mindre än eller lika med** | lika med värdet eller lägre |
 | **Lika med** | exakt värdet |
 | **Inte lika med** | allt utom värdet |
-| **Anomalously High** | över det förväntade intervallet för den här timmen i veckan |
-| **Anomalously Low** | under det intervallet |
-| **Anomalous** | utanför det intervallet, åt vilket håll som helst |
+| **Onormalt hög** | över det förväntade intervallet för den här timmen i veckan |
+| **Onormalt låg** | under det intervallet |
+| **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 
-Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. Bara **Exception Count** har dem: se [Toppar jämfört med det normala](#toppar-jämfört-med-det-normala).
+Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. Bara **Antal undantag** har dem: se [Toppar jämfört med det normala](#toppar-jämfört-med-det-normala).
 
 En undantagsmonitor som skapats i Skapa monitor börjar med regeln för det du valde under **Vad ska den här övervakningen berätta om?**:
 
@@ -146,8 +159,8 @@ En undantagsmonitor som skapats via API:et eller Terraform utan kriterier börja
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Större än** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … has no exceptions | **Exception Count** **Lika med** `0` | Markerar monitorn som online |
+| Check if … has exceptions | **Antal undantag** **Större än** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Check if … has no exceptions | **Antal undantag** **Lika med** `0` | Markerar monitorn som online |
 
 ## Nya, återkomna och stigande undantag
 
@@ -155,11 +168,35 @@ Utöver hur många undantag som inträffade kan en undantagsmonitor larma om det
 
 | Filtertyp | Vad den räknar i fönstret |
 | --- | --- |
-| **New Exceptions** | Matchande undantag som ses för första gången och varken är lösta eller arkiverade. |
-| **Regressed Exceptions** | Matchande undantag som du har löst, som kom tillbaka och fortfarande är öppna. |
-| **Exception Increase (in %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. |
+| **Nya undantag** | Matchande undantag som ses för första gången och varken är lösta eller arkiverade. |
+| **Undantag med regression** | Matchande undantag som du har löst, som kom tillbaka och fortfarande är öppna. |
+| **Ökning av undantag (i %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. |
 
 Nya och återkomna undantag filtreras på tjänst, undantagstyp, miljö och meddelande, och även på infrastrukturentitet: ett undantag räknas när en av dess förekomster i fönstret kom från en av de valda entiteterna.
+
+## En andel av sessionerna
+
+En app på tusentals telefoner har alltid några krascher, så det teamet vill få veta är när andelen ökar. För en app vars spans har `session.id`, till exempel en mobilapp, kan en undantagsmonitor larma om andelen sessioner där ett undantag inträffade. Båda filtertyperna läses bara när ett kriterium kontrollerar dem.
+
+| Filtertyp | Vad den läser i fönstret |
+| --- | --- |
+| **Sessioner med undantag (i %)** | Andelen av fönstrets sessioner där ett matchande undantag inträffade. Utan sessioner i fönstret finns ingen andel, och inget kriterium på den matchar. |
+| **Sessioner** | Fönstrets sessioner: de distinkta `session.id` i spans från monitorns tjänster. Kombinera den med andelen, så att en andel av några få sessioner inte larmar. |
+
+Med **Endast ohanterade undantag** påslaget och typerna `ANR` och `Hang` utelämnade är andelen en mobilapps kraschfrekvens. En mobilapps rekommendation **App Crash Rate** larmar när mer än 1,09 % av en timmes sessioner kraschar, den nivå som Android vitals kallar dåligt beteende, så snart timmen har minst 250 sessioner. **App ANR Rate** räknar bara `ANR` och `Hang`, över 0,47 %. För att skriva en sådan regel själv väljer du **En andel av sessionerna** under **Larma vid** i **När det ska larmas**.
+
+## En andel av installationerna
+
+Över ett dygn är den nivå som Android vitals bedömer och Play Console visar andelen av en apps installationer som kraschade: någon vars app kraschar fem gånger är en installation som kraschade. För en mobilapp vars telemetri anger sin installation kan en undantagsmonitor larma om den andelen, bredvid eller i stället för andelen sessioner.
+
+| Filtertyp | Vad den läser i fönstret |
+| --- | --- |
+| **Installationer med undantag (i %)** | Andelen av fönstrets installationer där ett matchande undantag inträffade. Utan installationer i fönstret finns ingen andel, och inget kriterium på den matchar. |
+| **Installationer** | Fönstrets installationer: de distinkta installationer som spans från monitorns tjänster anger. Kombinera den med andelen, så att en andel av några få installationer inte larmar. |
+
+En installation är det som appens resurs anger: det `app.installation.id` som OpenTelemetry Android 1.1 och senare sätter, annars en iOS-apps `device.id`, dess leverantörs-id. En Android-installation upphör när appen avinstalleras, så en ominstallation är en ny installation. En iOS-installation varar så länge någon av leverantörens appar finns kvar på enheten, så att installera om den enda ger en ny installation, men att installera om en av två gör det inte. En installation hör till fönstret när dess app skickade en span i det. En krasch räknas ändå när dess installation inte skickade någon, som en iOS-krasch som MetricKit rapporterar en dag senare, och andelen blir aldrig över 100 %.
+
+**Daily Crash Rate** larmar när mer än 1,09 % av minst 250 installationer kraschar under ett dygn, och **Daily ANR Rate** när mer än 0,47 % av dem får en ANR eller ett häng. För att skriva en sådan regel själv väljer du **En andel av installationerna** under **Larma vid** i **När det ska larmas**.
 
 ## Toppar jämfört med det normala
 
@@ -188,12 +225,12 @@ Du vill ha en incident varje gång API:et kastar ett undantag i produktion, och 
 | `TimeoutError` × 2 | ingen | Aktivt | Nej: ingen miljö |
 | `NullReferenceException` × 4 | `production` | Löst efter att de inträffade | Nej: löst |
 
-**Exception Count** är 3, så **Fler än** `0` matchar: monitorn går offline och en incident deklareras. När fem minuter har gått utan något aktivt produktionsundantag slutar regeln matcha, monitorn går tillbaka till sin standardstatus och incidenten löser sig själv.
+**Antal undantag** är 3, så **Fler än** `0` matchar: monitorn går offline och en incident deklareras. När fem minuter har gått utan något aktivt produktionsundantag slutar regeln matcha, monitorn går tillbaka till sin standardstatus och incidenten löser sig själv.
 
 ## Felsökning
 
 :::details Undantag visas i utforskaren, men monitorn räknar 0
-Jämför värdet i **Miljöer** med utforskarens filter `env:`: jämförelsen är exakt och skiljer på versaler och gemener, och undantag utan miljö utelämnas när filtret är angivet. Kontrollera sedan om de undantagen är lösta eller arkiverade. Öppna monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Edit Monitoring Criteria**: **Matchande undantag** visar vad filtren matchar.
+Jämför värdet i **Miljöer** med utforskarens filter `env:`: jämförelsen är exakt och skiljer på versaler och gemener, och undantag utan miljö utelämnas när filtret är angivet. Kontrollera sedan om de undantagen är lösta eller arkiverade. Öppna monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Redigera kriterier**: **Matchande undantag** visar vad filtren matchar.
 :::
 
 :::details Incidenten löstes när jag löste undantaget

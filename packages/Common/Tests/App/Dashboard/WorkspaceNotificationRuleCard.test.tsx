@@ -15,9 +15,10 @@ import React from "react";
  *
  *   Rule Name        Acknowledged incidents
  *   Rule Description (only when the rule has one)
- *   Which incidents  Incident State  Contains Any  (Acknowledged)
+ *   Which incidents  Incident State  is any of  (Acknowledged)
  *   Then             - Creates a channel like #ack-inc-42 for each incident.
  *                    - Invites on-call responders as they are paged, ...
+ *   Updates          (only when the rule leaves some updates out)
  *   Video Call       (only when the rule starts one)
  *
  * The rules list is a ModelTable shown as a list of cards, each card a row
@@ -96,14 +97,21 @@ import {
   getNotificationRuleCardColumns,
   NOTIFICATION_RULE_CARD_COLUMN_IDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleViewElement/NotificationRuleViewElement";
-import { NOTIFICATION_RULE_CONDITIONS_TITLES } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleCopy";
+import {
+  MattermostRuleTeams,
+  NOTIFICATION_RULE_CONDITIONS_TITLES,
+  SlackRuleWorkspaces,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleCopy";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import VideoCallConnection from "../../../Models/DatabaseModels/VideoCallConnection";
-import { MicrosoftTeamsTeam } from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import {
+  MicrosoftTeamsTeam,
+  SlackOrganizationWorkspace,
+} from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import { JSONObject } from "../../../Types/JSON";
@@ -184,6 +192,9 @@ function columnsFor(data: {
   onCallSchedules?: Array<OnCallDutyPolicySchedule> | undefined;
   microsoftTeamsTeams?: Array<MicrosoftTeamsTeam> | undefined;
   canStartVideoCall?: boolean | undefined;
+  slackWorkspaces?: Array<SlackOrganizationWorkspace> | undefined;
+  slackOrganization?: SlackRuleWorkspaces | undefined;
+  mattermostConnection?: MattermostRuleTeams | undefined;
 }): Columns<WorkspaceNotificationRule> {
   return getNotificationRuleCardColumns({
     eventType: data.eventType || NotificationRuleEventType.Incident,
@@ -202,6 +213,10 @@ function columnsFor(data: {
     onCallSchedules: data.onCallSchedules || [],
     microsoftTeamsTeams: data.microsoftTeamsTeams || [],
     microsoftTeamsChats: [],
+    slackWorkspaces: data.slackWorkspaces,
+    slackOrganization: data.slackOrganization,
+    mattermostTeams: data.mattermostConnection?.teams,
+    mattermostConnection: data.mattermostConnection,
     videoCallConnections: [zoom()],
     numberPrefixes: PREFIXES,
     exampleRecordName: undefined,
@@ -357,7 +372,7 @@ describe("a rule's card, row by row", () => {
       within(card!).queryByTestId("notification-rule-conditions-sentence"),
     ).not.toBeInTheDocument();
     expect(within(card!).getByText("Incident State")).toBeVisible();
-    expect(within(card!).getByText("Contains Any")).toBeVisible();
+    expect(within(card!).getByText("is any of")).toBeVisible();
     expect(within(card!).getByText("Acknowledged")).toBeVisible();
     expect(thenSentences(card!)).toEqual([
       "Creates a channel like #ack-inc-42 for each incident.",
@@ -587,6 +602,124 @@ describe("a rule's card, row by row", () => {
     ]);
     expect(card!.textContent).not.toContain("MicrosoftTeams");
   });
+
+  /*
+   * #6749: Slack installed for a whole Enterprise organization, and the
+   * workspace a rule picks no longer has OneUptime. The rule posts nowhere
+   * else instead; its card says so, under what it does - the rules beside
+   * it, in a workspace OneUptime is added to, say nothing.
+   */
+  test("a Slack organization's rule that picks a workspace OneUptime was removed from: its Then says so, by name", async () => {
+    const cards: Array<HTMLElement> = await renderCards(
+      [
+        {
+          id: "1a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "West incidents",
+          rule: ruleJson({ teamToCreateChannelIn: "T0WEST" }),
+        },
+        {
+          id: "2a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "East incidents",
+          rule: ruleJson({ teamToCreateChannelIn: "T0EAST" }),
+        },
+      ],
+      {
+        slackWorkspaces: [{ id: "T0EAST", name: "Acme East" }],
+        slackOrganization: {
+          workspaces: [{ id: "T0EAST", name: "Acme East" }],
+          removedWorkspaces: [{ id: "T0WEST", name: "Acme West" }],
+          organizationName: "Acme Corp",
+        },
+      },
+    );
+
+    const notesOf: (card: HTMLElement) => Array<string> = (
+      card: HTMLElement,
+    ): Array<string> => {
+      return within(card)
+        .queryAllByTestId("notification-rule-slack-workspace-not-added")
+        .map((note: HTMLElement): string => {
+          return note.textContent || "";
+        });
+    };
+
+    expect(cards.map(notesOf)).toEqual([
+      [
+        "OneUptime is no longer added to the Acme West workspace of Acme Corp. Add it again in Slack's organization settings, or pick another workspace on the rule.",
+      ],
+      [],
+    ]);
+    // Under what the rule does, which is as before.
+    expect(thenSentences(cards[0]!)[0]).toBe(
+      "Creates a channel like #inc-42 for each incident.",
+    );
+  });
+});
+
+describe("a Mattermost rule's card (#6775)", () => {
+  /*
+   * The team a rule names, the project's bot was taken out of. The rule
+   * posts in no other team instead; its card says so, under what it does -
+   * the rule beside it, in a team the bot is in, says nothing.
+   */
+  test("a rule naming a team the bot was taken out of: its Then says so, by the team's name", async () => {
+    const ENGINEERING_ID: string = "e".repeat(26);
+    const SUPPORT_ID: string = "s".repeat(26);
+
+    const cards: Array<HTMLElement> = await renderCards(
+      [
+        {
+          id: "3a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "Support incidents",
+          rule: ruleJson({ teamToCreateChannelIn: SUPPORT_ID }),
+        },
+        {
+          id: "4a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "Engineering incidents",
+          rule: ruleJson({ teamToCreateChannelIn: ENGINEERING_ID }),
+        },
+      ],
+      {
+        workspaceType: WorkspaceType.Mattermost,
+        mattermostConnection: {
+          teams: [
+            {
+              id: ENGINEERING_ID,
+              name: "engineering",
+              displayName: "Engineering",
+            },
+          ],
+          removedTeams: [
+            { id: SUPPORT_ID, name: "support", displayName: "Support" },
+          ],
+          defaultTeamId: ENGINEERING_ID,
+          isBotInDefaultTeam: true,
+          areTeamsListed: true,
+        },
+      },
+    );
+
+    const notesOf: (card: HTMLElement) => Array<string> = (
+      card: HTMLElement,
+    ): Array<string> => {
+      return within(card)
+        .queryAllByTestId("notification-rule-mattermost-team-not-joined")
+        .map((note: HTMLElement): string => {
+          return note.textContent || "";
+        });
+    };
+
+    expect(cards.map(notesOf)).toEqual([
+      [
+        "OneUptime's bot is no longer a member of the Support team. Add the bot back to the team in Mattermost, or pick another team on the rule.",
+      ],
+      [],
+    ]);
+    // Under what the rule does, which is as before.
+    expect(thenSentences(cards[0]!)[0]).toBe(
+      "Creates a channel like inc-42 for each incident.",
+    );
+  });
 });
 
 describe("a rule's video call", () => {
@@ -635,8 +768,426 @@ describe("a rule's video call", () => {
   });
 });
 
+/*
+ * Which updates the rule posts (#7581): a row only on the card of a rule
+ * that leaves some out, saying the answer it picked and what it posts - or,
+ * for a rule that ticked its own boxes, what it posts alone. Every rule
+ * saved before the Updates step, and every new rule left on Every update,
+ * posts every update as before, and its card is as it was.
+ */
+describe("a rule's updates", () => {
+  const KEY_ONLY: string = "4a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e";
+
+  // The Updates row of a card: its answer, then the updates it posts.
+  function updatesRow(card: HTMLElement): {
+    title: string | null;
+    updates: string | null;
+  } {
+    const summary: HTMLElement = within(card).getByTestId(
+      "notification-rule-updates-summary",
+    );
+
+    return {
+      title:
+        within(summary).queryByTestId("notification-rule-updates-summary-title")
+          ?.textContent || null,
+      updates:
+        within(summary).queryByTestId("notification-rule-updates-summary-list")
+          ?.textContent || null,
+    };
+  }
+
+  test("has a row only on the card of a rule that leaves some updates out", async () => {
+    const cards: Array<HTMLElement> = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Executive alerts",
+        rule: ruleJson({
+          updatesToPost: [
+            "ResolvedAndReopened",
+            "SeverityChanges",
+            "PublicNotes",
+            "Postmortem",
+          ],
+        }),
+      },
+      {
+        id: "5a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+        name: "Saved before the Updates step",
+        rule: ruleJson({}),
+      },
+      {
+        id: "6a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+        name: "Saved with no list",
+        rule: ruleJson({ updatesToPost: null }),
+      },
+    ]);
+
+    expect(rowNames(cards[0]!)).toEqual([
+      "Rule Name",
+      "Which incidents",
+      "Then",
+      "Updates",
+    ]);
+    expect(updatesRow(cards[0]!)).toEqual({
+      title: "Key updates only",
+      updates:
+        "Resolved and reopened · Severity changes · Public notes · Postmortem",
+    });
+
+    for (const card of cards.slice(1)) {
+      expect(rowNames(card)).toEqual(["Rule Name", "Which incidents", "Then"]);
+      expect(
+        within(card).queryByTestId("notification-rule-updates-summary"),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  test("the key updates in any order are still Key updates only", async () => {
+    const [card] = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Executive alerts",
+        rule: ruleJson({
+          updatesToPost: [
+            "Postmortem",
+            "PublicNotes",
+            "SeverityChanges",
+            "ResolvedAndReopened",
+          ],
+        }),
+      },
+    ]);
+
+    // In the order of the step's boxes, not the order saved.
+    expect(updatesRow(card!)).toEqual({
+      title: "Key updates only",
+      updates:
+        "Resolved and reopened · Severity changes · Public notes · Postmortem",
+    });
+  });
+
+  test("a rule that ticked its own boxes is said by the updates it posts, with no answer over them", async () => {
+    const [card] = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Paging only",
+        rule: ruleJson({ updatesToPost: ["Paging", "PrivateNotes"] }),
+      },
+    ]);
+
+    // "Updates: Private notes · Paging", not "Updates: Chosen updates".
+    expect(updatesRow(card!)).toEqual({
+      title: null,
+      updates: "Private notes · Paging",
+    });
+  });
+
+  test("a rule with every box cleared says when it still posts", async () => {
+    const [card] = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Declared only",
+        rule: ruleJson({ updatesToPost: [] }),
+      },
+    ]);
+
+    expect(rowNames(card!)).toContain("Updates");
+    expect(updatesRow(card!)).toEqual({
+      title: "Only when an incident is declared or a video call starts",
+      updates: null,
+    });
+  });
+
+  /*
+   * A narrow card breaks the list between two updates, never inside one
+   * ("Changes to the / severity") or before a mark: each update is an item
+   * of its own, kept whole on a line, with the mark after it. The marks are
+   * drawn, not read out: a screen reader hears a list of three.
+   */
+  test("each update is an item kept whole on a line, with the mark after it", async () => {
+    const [card] = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Three updates",
+        rule: ruleJson({
+          updatesToPost: ["SeverityChanges", "Paging", "ResolvedAndReopened"],
+        }),
+      },
+    ]);
+
+    const list: HTMLElement = within(card!).getByTestId(
+      "notification-rule-updates-summary-list",
+    );
+
+    expect(list).toHaveAttribute("role", "list");
+
+    const items: Array<HTMLElement> = within(list).getAllByRole("listitem");
+
+    expect(
+      items.map((item: HTMLElement): string => {
+        return item.textContent || "";
+      }),
+    ).toEqual(["Resolved and reopened ·", "Severity changes ·", "Paging"]);
+
+    for (const item of items) {
+      expect(item).toHaveClass("inline-block");
+    }
+
+    expect(
+      items.map((item: HTMLElement): string | null => {
+        return item.querySelector('[aria-hidden="true"]')?.textContent || null;
+      }),
+    ).toEqual([" ·", " ·", null]);
+  });
+
+  test("sits between Then and Video Call", async () => {
+    const [card] = await renderCards([
+      {
+        id: KEY_ONLY,
+        name: "Quiet, with a call",
+        rule: ruleJson({
+          updatesToPost: ["ResolvedAndReopened"],
+          shouldStartVideoCall: true,
+          videoCallSource: ZOOM_ID,
+        }),
+      },
+    ]);
+
+    expect(rowNames(card!)).toEqual([
+      "Rule Name",
+      "Which incidents",
+      "Then",
+      "Updates",
+      "Video Call",
+    ]);
+    expect(updatesRow(card!)).toEqual({
+      title: null,
+      updates: "Resolved and reopened",
+    });
+  });
+
+  test.each([
+    [
+      NotificationRuleEventType.Alert,
+      ["ResolvedAndReopened", "SeverityChanges"],
+      "Key updates only",
+    ],
+    [
+      NotificationRuleEventType.IncidentEpisode,
+      ["ResolvedAndReopened", "PublicNotes"],
+      "Key updates only",
+    ],
+    [
+      NotificationRuleEventType.AlertEpisode,
+      ["ResolvedAndReopened"],
+      "Key updates only",
+    ],
+    [
+      NotificationRuleEventType.ScheduledMaintenance,
+      ["StateChanges", "PublicNotes"],
+      "Key updates only",
+    ],
+    [NotificationRuleEventType.ScheduledMaintenance, ["PrivateNotes"], null],
+    [
+      NotificationRuleEventType.Incident,
+      [],
+      "Only when an incident is declared or a video call starts",
+    ],
+    [
+      NotificationRuleEventType.Alert,
+      [],
+      "Only when an alert is created or a video call starts",
+    ],
+    [
+      NotificationRuleEventType.IncidentEpisode,
+      [],
+      "Only when an incident episode is created",
+    ],
+    [
+      NotificationRuleEventType.AlertEpisode,
+      [],
+      "Only when an alert episode is created",
+    ],
+    [
+      NotificationRuleEventType.ScheduledMaintenance,
+      [],
+      "Only when a maintenance event is created",
+    ],
+    // An on-call policy rule's updates are who is on call (#7549).
+    [
+      NotificationRuleEventType.OnCallDutyPolicy,
+      ["OnCallNow", "NobodyOnCall"],
+      "Key updates only",
+    ],
+    [NotificationRuleEventType.OnCallDutyPolicy, ["OnCallNext"], null],
+    [
+      NotificationRuleEventType.OnCallDutyPolicy,
+      [],
+      "Only when an on-call policy is created",
+    ],
+    /*
+     * A security case rule's notices (#7936): with none, it posts nothing.
+     * Its key updates take in the cases OneUptime AI hands to people
+     * (#10352), so the three without them are a pick of their own.
+     */
+    [
+      NotificationRuleEventType.SecurityCase,
+      ["PriorityReached", "ApprovalRequested", "ResponseTargets", "AI"],
+      "Key updates only",
+    ],
+    [
+      NotificationRuleEventType.SecurityCase,
+      ["PriorityReached", "ApprovalRequested", "ResponseTargets"],
+      null,
+    ],
+    [NotificationRuleEventType.SecurityCase, ["ApprovalRequested"], null],
+    [NotificationRuleEventType.SecurityCase, [], "Posts nothing"],
+  ])(
+    "a %s rule's card says what it picked, %j",
+    async (
+      eventType: NotificationRuleEventType,
+      updatesToPost: Array<string>,
+      title: string | null,
+    ) => {
+      const [card] = await renderCards(
+        [
+          {
+            id: KEY_ONLY,
+            name: "Quiet",
+            rule: ruleJson({ updatesToPost: updatesToPost }),
+          },
+        ],
+        { eventType: eventType, canStartVideoCall: false },
+      );
+
+      expect(rowNames(card!)).toContain("Updates");
+      expect(updatesRow(card!).title).toBe(title);
+    },
+  );
+
+  test("an on-call policy rule's card names who is on call, in the order of its boxes (#7549)", async () => {
+    const [card] = await renderCards(
+      [
+        {
+          id: KEY_ONLY,
+          name: "Payments on-call",
+          rule: ruleJson({
+            updatesToPost: ["NobodyOnCall", "OnCallNow"],
+          }),
+        },
+      ],
+      {
+        eventType: NotificationRuleEventType.OnCallDutyPolicy,
+        canStartVideoCall: false,
+      },
+    );
+
+    expect(updatesRow(card!)).toEqual({
+      title: "Key updates only",
+      updates: "Who is on call now · Nobody on call",
+    });
+  });
+
+  /*
+   * A new on-call policy rule starts on Key updates only, so its card says
+   * so - and a rule saved before on-call rules chose, which still posts
+   * every update, says that beside it: the channel the customer found too
+   * noisy is the one with that rule, and its card is where they look.
+   */
+  test("every on-call policy rule's card says which updates it posts: one saved before on-call rules chose says Every update (#7549)", async () => {
+    const cards: Array<HTMLElement> = await renderCards(
+      [
+        {
+          id: KEY_ONLY,
+          name: "Saved before on-call rules chose",
+          rule: ruleJson({}),
+        },
+        {
+          id: "7a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "Saved with no list",
+          rule: ruleJson({ updatesToPost: null }),
+        },
+        {
+          id: "8a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "Created with the Updates step",
+          rule: ruleJson({ updatesToPost: ["OnCallNow", "NobodyOnCall"] }),
+        },
+      ],
+      {
+        eventType: NotificationRuleEventType.OnCallDutyPolicy,
+        canStartVideoCall: false,
+      },
+    );
+
+    for (const card of cards) {
+      const names: Array<string> = rowNames(card);
+
+      expect(names[names.length - 1]).toBe("Updates");
+    }
+
+    expect(updatesRow(cards[0]!)).toEqual({
+      title: "Every update",
+      updates: null,
+    });
+    expect(updatesRow(cards[1]!)).toEqual({
+      title: "Every update",
+      updates: null,
+    });
+    expect(updatesRow(cards[2]!)).toEqual({
+      title: "Key updates only",
+      updates: "Who is on call now · Nobody on call",
+    });
+  });
+
+  test("a security case rule's card names the notices it posts, in the order of its boxes (#7936)", async () => {
+    const cards: Array<HTMLElement> = await renderCards(
+      [
+        {
+          id: KEY_ONLY,
+          name: "Approvals",
+          rule: ruleJson({
+            updatesToPost: ["ResponseTargets", "ApprovalRequested"],
+          }),
+        },
+        {
+          id: "9a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+          name: "Saved before security case rules chose",
+          rule: ruleJson({}),
+        },
+      ],
+      {
+        eventType: NotificationRuleEventType.SecurityCase,
+        canStartVideoCall: false,
+      },
+    );
+
+    expect(updatesRow(cards[0]!)).toEqual({
+      title: null,
+      updates: "Approvals needed · Response targets",
+    });
+    // It posts every notice, as it always did: no row, as no rule's that posts every update.
+    expect(rowNames(cards[1]!)).not.toContain("Updates");
+  });
+
+  test.each([
+    NotificationRuleEventType.Monitor,
+    NotificationRuleEventType.SecurityHunt,
+    NotificationRuleEventType.ServiceLevelObjective,
+  ])(
+    "is not a row at all on a %s rule's card: those post every update",
+    (eventType: NotificationRuleEventType) => {
+      const ids: Array<string> = getColumnIds<WorkspaceNotificationRule>(
+        columnsFor({ eventType: eventType, canStartVideoCall: false }),
+      );
+
+      expect(ids).not.toContain(NOTIFICATION_RULE_CARD_COLUMN_IDS.updates);
+    },
+  );
+});
+
 describe("the card's rows in Customize Columns", () => {
-  test("every row has a name, and the three that read the rule have ids of their own", () => {
+  test("every row has a name, and the four that read the rule have ids of their own", () => {
     const columns: Columns<WorkspaceNotificationRule> = columnsFor({});
 
     for (const column of columns) {
@@ -651,6 +1202,7 @@ describe("the card's rows in Customize Columns", () => {
       "description",
       NOTIFICATION_RULE_CARD_COLUMN_IDS.when,
       NOTIFICATION_RULE_CARD_COLUMN_IDS.then,
+      NOTIFICATION_RULE_CARD_COLUMN_IDS.updates,
       NOTIFICATION_RULE_CARD_COLUMN_IDS.videoCall,
     ]);
   });

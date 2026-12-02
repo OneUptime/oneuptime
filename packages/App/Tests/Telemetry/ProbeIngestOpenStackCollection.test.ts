@@ -1,3 +1,4 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import OpenStackCloudConnectionTestService from "Common/Server/Services/OpenStackCloudConnectionTestService";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
@@ -137,6 +138,8 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
     __esModule: true,
     default: {
       isAuthorizedServiceMiddleware: jest.fn(),
+      isAuthorizedFromHeadersMiddleware: jest.fn(),
+      isAuthorizedFromReportOpening: jest.fn(),
     },
   };
 });
@@ -163,9 +166,12 @@ import OpenStackCollectionRouter, {
   OpenStackProbeWorkStore,
   createOpenStackCollectionRouter,
   getCollectionClaimLimit,
-  parseInflatedJsonBody,
   readRunningOpenStackCloudIds,
 } from "../../FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection";
+import {
+  parseCollectionBody,
+  readCollectionBody,
+} from "../../FeatureSet/Telemetry/Middleware/ProbeCollectionRequest";
 
 const clouds: {
   claimForCollection: jest.Mock;
@@ -426,9 +432,16 @@ describe("wiring", () => {
     },
   );
 
-  test("a compressed collection report is read as JSON before the probe is authenticated from it", () => {
+  /*
+   * #10222, #10260: the key is checked before the report is read - from the headers before
+   * a byte is read, or, for an older probe, from the start of its report before the rest
+   * is read (readCollectionBody) - and the report is parsed only after.
+   */
+  test("a collection's key is checked before its report is read", () => {
     expect(router.routes.get(COLLECTION_URI)?.middlewares).toEqual([
-      parseInflatedJsonBody,
+      ProbeAuthorization.isAuthorizedFromHeadersMiddleware,
+      readCollectionBody,
+      parseCollectionBody,
       ProbeAuthorization.isAuthorizedServiceMiddleware,
     ]);
   });
@@ -438,7 +451,7 @@ describe("wiring", () => {
     async (uri: string) => {
       await call(uri, makeRequest({ probeId: null }));
 
-      expect(refusal()).toBe("Probe not found");
+      expect(refusal()).toBe(ProbeConnectionRefusals.unknownProbe);
     },
   );
 
@@ -1047,8 +1060,8 @@ describe("a report as it arrives", () => {
     const req: { body: unknown } = { body: body };
     const next: NextSpy = jest.fn();
 
-    parseInflatedJsonBody(
-      req as unknown as Parameters<typeof parseInflatedJsonBody>[0],
+    parseCollectionBody(
+      req as unknown as Parameters<typeof parseCollectionBody>[0],
       mockResponse,
       next as unknown as NextFunction,
     );

@@ -15,6 +15,7 @@ import { FunctionComponent, ReactElement } from "react";
 import Link from "../../Types/Link";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
+import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SideMenuItem from "../../UI/Components/SideMenu/SideMenuItem";
 import { isTitleCollapsedByDefault } from "../../UI/Components/SideMenu/SideMenuSectionState";
 import {
@@ -59,6 +60,49 @@ const RULES_PAGES_UNDER_RULES: ReadonlyArray<string> = [
 ];
 
 const RULES_SECTION_TITLE: string = "Rules";
+
+/*
+ * Rules pages whose title does not say Rules, each in the one menu that
+ * lists it. An SLO's Error Budget Policy is its tiers, each a rule for when
+ * the budget left falls below its threshold - what the team does, whether
+ * deployments freeze, and the alert or incident it raises - set up beside
+ * the Burn Rate Rules that watch the same budget.
+ */
+const RULES_PAGES_NOT_TITLED_RULES: ReadonlyArray<{
+  menu: string;
+  page: string;
+}> = [
+  {
+    menu: "Dashboard/src/Pages/Slo/View/SideMenu.tsx",
+    page: "Error Budget Policy",
+  },
+  /*
+   * A product's rules' Audit Logs: who changed the rules above it, what and
+   * when - most rules have no page of their own to show their history
+   * (Alerts' since #10290, every product's with rules since #10462).
+   */
+  ...[
+    "Dashboard/src/Components/Network/NetworkSideMenu.tsx",
+    "Dashboard/src/Pages/Alerts/SideMenu.tsx",
+    "Dashboard/src/Pages/Incidents/SideMenu.tsx",
+    "Dashboard/src/Pages/Monitor/SideMenu.tsx",
+    "Dashboard/src/Pages/ScheduledMaintenanceEvents/SideMenu.tsx",
+    "Dashboard/src/Pages/StatusPages/SideMenu.tsx",
+  ].map((menu: string): { menu: string; page: string } => {
+    return { menu: menu, page: "Audit Logs" };
+  }),
+];
+
+function isRulesPage(menu: string, page: string): boolean {
+  return (
+    page.endsWith(" Rules") ||
+    RULES_PAGES_NOT_TITLED_RULES.some(
+      (entry: { menu: string; page: string }): boolean => {
+        return entry.menu === menu && entry.page === page;
+      },
+    )
+  );
+}
 
 jest.mock("react-i18next", () => {
   return {
@@ -213,6 +257,7 @@ const MODEL_ID: ObjectID = new ObjectID("0193c0de-4444-4aaa-8bbb-0000000000e1");
 const MENU_PROPS: Record<string, unknown> = {
   modelId: MODEL_ID,
   monitorType: MonitorType.Website,
+  sliType: SliType.MonitorUptime,
 };
 
 // Where a menu is first drawn to read its links: inside a project.
@@ -396,13 +441,32 @@ describe("rules pages sit in a Rules section", () => {
       const rules: SectionReading | undefined = rulesSectionOf(reading);
 
       for (const link of rules?.links || []) {
-        if (!link.title.endsWith(" Rules")) {
+        if (!isRulesPage(reading.menu, link.title)) {
           strays.push({ menu: reading.menu, page: link.title });
         }
       }
     }
 
     expect(strays).toEqual([]);
+  });
+
+  test("a rules page not titled Rules sits in its menu's Rules section", async () => {
+    const readings: Array<MenuReading> = await allMenuReadings();
+
+    for (const entry of RULES_PAGES_NOT_TITLED_RULES) {
+      const reading: MenuReading | undefined = readings.find(
+        (candidate: MenuReading): boolean => {
+          return candidate.menu === entry.menu;
+        },
+      );
+
+      expect([
+        entry.page,
+        rulesSectionOf(reading!)?.links.map((link: MenuLink): string => {
+          return link.title;
+        }),
+      ]).toEqual([entry.page, expect.arrayContaining([entry.page])]);
+    }
   });
 });
 

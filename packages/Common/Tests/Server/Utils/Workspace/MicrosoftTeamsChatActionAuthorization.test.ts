@@ -347,7 +347,7 @@ describe("Microsoft Teams monitor enable / disable", (): void => {
         turnContext: turnContext,
       }),
     ).rejects.toThrow(
-      "You do not have permission to enable this monitor: your access in this project does not include this monitor. Ask a project admin for access to it.",
+      "You do not have permission to enable this monitor: your access in this project does not include this monitor. Ask a Project Admin for access to it.",
     );
 
     expect(turnContext.sendActivity).not.toHaveBeenCalled();
@@ -438,7 +438,8 @@ describe("Microsoft Teams scheduled maintenance", (): void => {
     });
     expect(turnContext.sendActivity).toHaveBeenCalledWith(
       expect.stringContaining(
-        "You do not have permission to mark this scheduled maintenance event as ongoing.",
+        // A maintenance event, as the model has named it since #6817.
+        "You do not have permission to mark this maintenance event as ongoing.",
       ),
     );
   });
@@ -466,9 +467,7 @@ describe("Microsoft Teams scheduled maintenance", (): void => {
 
     expect(addNoteSpy).not.toHaveBeenCalled();
     expect(turnContext.sendActivity).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "add a private note to this scheduled maintenance event",
-      ),
+      expect.stringContaining("add a private note to this maintenance event"),
     );
   });
 
@@ -497,7 +496,7 @@ describe("Microsoft Teams scheduled maintenance", (): void => {
     expect(createSpy).not.toHaveBeenCalled();
     expect(turnContext.sendActivity).toHaveBeenCalledWith(
       expect.stringContaining(
-        "You do not have permission to create a scheduled maintenance event.",
+        "You do not have permission to create a maintenance event.",
       ),
     );
   });
@@ -536,7 +535,7 @@ describe("Microsoft Teams monitor and on-call policy views", (): void => {
         turnContext: turnContext,
       }),
     ).rejects.toThrow(
-      "You do not have permission to see this monitor: your access in this project does not include this monitor. Ask a project admin for access to it.",
+      "You do not have permission to see this monitor: your access in this project does not include this monitor. Ask a Project Admin for access to it.",
     );
 
     expect(findSpy.mock.calls[0]![0].props).toBe(props);
@@ -570,7 +569,7 @@ describe("Microsoft Teams monitor and on-call policy views", (): void => {
         databaseProps: props,
       }),
     ).rejects.toThrow(
-      "You do not have permission to see this on-call policy: your access in this project does not include this on-call policy. Ask a project admin for access to it.",
+      "You do not have permission to see this on-call policy: your access in this project does not include this on-call policy. Ask a Project Admin for access to it.",
     );
 
     expect(findSpy.mock.calls[0]![0].props).toBe(props);
@@ -640,7 +639,7 @@ describe("Microsoft Teams monitor and on-call policy views", (): void => {
         databaseProps: props,
       }),
     ).rejects.toThrow(
-      "You do not have permission to execute this on-call policy for this incident: your access in this project does not include this on-call policy. Ask a project admin for access to it.",
+      "You do not have permission to execute this on-call policy for this incident: your access in this project does not include this on-call policy. Ask a Project Admin for access to it.",
     );
 
     expect(findSpy.mock.calls[0]![0].props).toBe(props);
@@ -678,7 +677,7 @@ describe("Microsoft Teams monitor and on-call policy views", (): void => {
         databaseProps: props,
       }),
     ).rejects.toThrow(
-      "You do not have permission to execute this on-call policy for this incident: your access in this project does not include this incident. Ask a project admin for access to it.",
+      "You do not have permission to execute this on-call policy for this incident: your access in this project does not include this incident. Ask a Project Admin for access to it.",
     );
 
     expect(incidentLookup.mock.calls[0]![0].props).toBe(props);

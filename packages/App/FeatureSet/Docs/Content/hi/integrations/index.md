@@ -16,7 +16,7 @@ OneUptime उन टूल के साथ काम करता है जि
 ```mermaid title="इनबाउंड और आउटबाउंड"
 flowchart TB
     tool["अलर्टिंग या<br/>सुरक्षा टूल"] -->|"इनबाउंड"| record["घटना या अलर्ट,<br/>ऑन-कॉल को पेज"]
-    record -->|"आउटबाउंड"| workflow["वर्कफ़्लो, जैसे<br/>On Create Incident"]
+    record -->|"आउटबाउंड"| workflow["वर्कफ़्लो, जैसे<br/>घटना बनने पर"]
     workflow -->|"API कॉल<br/>या संदेश"| other["टिकट, पेजिंग<br/>या चैट टूल"]
     other -.->|"वापसी वेबहुक"| record
 ```
@@ -29,7 +29,7 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 | --- | --- | --- |
 | बिल्ट-इन कनेक्शन | ऐसे टूल जिनसे OneUptime खुद जुड़ता है। आप एक फ़ॉर्म भरते हैं, और बनाने को कुछ नहीं होता। | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [सुरक्षा इवेंट](/docs/telemetry/security-events) कनेक्शन |
 | वर्कफ़्लो टेम्पलेट | टिकटिंग टूल, जो दोनों ओर से तालमेल में रहते हैं, मॉनिटरिंग की समस्याएं, सुरक्षा घटना रिपोर्ट और चैट संदेश। आप एक टेम्पलेट चुनते हैं और कुछ सेटिंग भरते हैं। | [Jira](/docs/integrations/jira), [Microsoft Dynamics 365](/docs/integrations/microsoft-dynamics-365), [Huntress](/docs/integrations/huntress), [Zabbix](/docs/integrations/zabbix), [Datadog](/docs/integrations/datadog), [New Relic](/docs/integrations/new-relic) |
-| Incoming Request मॉनिटर | वेबहुक भेजने वाले अलर्टिंग टूल। हर अलर्ट पर एक घटना मिलती है, जो ऑन-कॉल को पेज होती है और अलर्ट ठीक होने पर सुलझ जाती है, बिना किसी वर्कफ़्लो के। | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
+| आने वाले अनुरोध मॉनिटर | वेबहुक भेजने वाले अलर्टिंग टूल। हर अलर्ट पर एक घटना मिलती है, जो ऑन-कॉल को पेज होती है और अलर्ट ठीक होने पर सुलझ जाती है, बिना किसी वर्कफ़्लो के। | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
 | आपका बनाया वर्कफ़्लो | वेबहुक या REST API वाला कोई भी टूल, और आपका अपना कोई भी लॉजिक। | [PagerDuty](/docs/integrations/pagerduty), [Opsgenie](/docs/integrations/opsgenie), [ServiceNow](/docs/integrations/servicenow) |
 
 तालिका में ऊपर से शुरू करें: तरीका जितना ऊपर है, उसमें संभालने को उतना ही कम है।
@@ -61,6 +61,9 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 | [Okta System Log](/docs/integrations/okta) | इनबाउंड | Okta साइन-इन, खाते के बदलाव और खतरे के डिटेक्शन को सुरक्षा इवेंट में लाता है। |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | इनबाउंड | Microsoft Entra ID साइन-इन और डायरेक्टरी बदलाव, और Microsoft 365 ऑडिट लॉग को सुरक्षा इवेंट में लाता है। |
 | [Google Workspace](/docs/integrations/google-workspace) | इनबाउंड | Google Workspace साइन-इन, एडमिन बदलाव और Google के अपने डिटेक्शन को सुरक्षा इवेंट में लाता है। |
+| [Cloudflare](/docs/integrations/cloudflare) | इनबाउंड | Cloudflare के फ़ायरवॉल ने जो ब्लॉक किया, चुनौती दी और लॉग किया, उसे आपके ऐप तक पहुँचे अनुरोधों के बगल में सुरक्षा इवेंट में लाता है। |
+| [CrowdSec](/docs/integrations/crowdsec) | इनबाउंड | CrowdSec के अलर्ट को सुरक्षा इवेंट में लाता है, और आपके ब्लॉक किए गए पतों को CrowdSec में बैन करता है। |
+| [NeuVector](/docs/integrations/neuvector) | इनबाउंड | NeuVector के कंटेनर रनटाइम अलर्ट और CVE स्कैन रिपोर्ट को सुरक्षा इवेंट में लाता है, और प्लेबुक से प्रभावित कंटेनरों को क्वारंटीन करता है। |
 
 ### टिकटिंग और IT सर्विस मैनेजमेंट
 
@@ -97,14 +100,14 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 
 | टूल | दिशा | क्या करता है |
 | --- | --- | --- |
-| [Vercel](/docs/integrations/vercel) | इनबाउंड | Vercel Marketplace से OneUptime जोड़ें: आपके Vercel प्रोजेक्ट के लिए ट्रेस, लॉग, अपटाइम मॉनिटर और एक स्टेटस पेज। |
+| [Vercel](/docs/integrations/vercel) | इनबाउंड | Vercel Marketplace से OneUptime जोड़ें: आपके Vercel प्रोजेक्ट के लिए ट्रेस, लॉग, अपटाइम मॉनिटर और एक स्थिति पृष्ठ। |
 
 ## किसी दूसरे टूल से आना
 
-किसी दूसरे ऑन-कॉल, अपटाइम या स्टेटस पेज टूल को छोड़ने के लिए, दोनों को जोड़ने के बजाय अपनी टीम को यहां ले आएं। **प्रोजेक्ट सेटिंग्स → उन्नत → किसी दूसरे टूल से इंपोर्ट करें** एक API कुंजी से आपका खाता पढ़ता है, जो मिला वह दिखाता है, और जिन पर आप टिक करते हैं उन्हें बनाता है। हर टूल की एक गाइड है:
+किसी दूसरे ऑन-कॉल, अपटाइम या स्थिति पृष्ठ टूल को छोड़ने के लिए, दोनों को जोड़ने के बजाय अपनी टीम को यहां ले आएं। **प्रोजेक्ट सेटिंग्स → उन्नत → किसी दूसरे टूल से आयात करें** एक API कुंजी से आपका खाता पढ़ता है, जो मिला वह दिखाता है, और जिन पर आप टिक करते हैं उन्हें बनाता है। हर टूल की एक गाइड है:
 
 - ऑन-कॉल और घटना टूल: [Opsgenie](/docs/moving-to-oneuptime/opsgenie), [PagerDuty](/docs/moving-to-oneuptime/pagerduty), [incident.io](/docs/moving-to-oneuptime/incident-io), [Splunk On-Call](/docs/moving-to-oneuptime/splunk-on-call) और [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall)।
-- अपटाइम और स्टेटस पेज टूल: [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot), [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage), [Better Stack](/docs/moving-to-oneuptime/better-stack), [Pingdom](/docs/moving-to-oneuptime/pingdom), [StatusCake](/docs/moving-to-oneuptime/statuscake) और [Uptime Kuma](/docs/moving-to-oneuptime/uptime-kuma)।
+- अपटाइम और स्थिति पृष्ठ टूल: [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot), [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage), [Better Stack](/docs/moving-to-oneuptime/better-stack), [Pingdom](/docs/moving-to-oneuptime/pingdom), [StatusCake](/docs/moving-to-oneuptime/statuscake) और [Uptime Kuma](/docs/moving-to-oneuptime/uptime-kuma)।
 
 ## अपना इंटिग्रेशन बनाएं
 
@@ -112,14 +115,14 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 
 ### इनबाउंड: कोई दूसरा टूल OneUptime में डेटा भेजता है
 
-अलर्टिंग टूल के लिए [Incoming Request मॉनिटर](/docs/monitor/incoming-request-monitor#किसी-दूसरे-सिस्टम-से-अलर्ट-प्राप्त-करना) से शुरू करें: यह हर अलर्ट पर एक घटना खोलता है और ठीक होने पर उसे सुलझाता है, बनाने को कुछ नहीं। जब आपको अपना लॉजिक चाहिए, तब वर्कफ़्लो बनाएं:
+अलर्टिंग टूल के लिए [आने वाले अनुरोध मॉनिटर](/docs/monitor/incoming-request-monitor#किसी-दूसरे-सिस्टम-से-अलर्ट-प्राप्त-करना) से शुरू करें: यह हर अलर्ट पर एक घटना खोलता है और ठीक होने पर उसे सुलझाता है, बनाने को कुछ नहीं। जब आपको अपना लॉजिक चाहिए, तब वर्कफ़्लो बनाएं:
 
 :::steps
 1. **वर्कफ़्लो** खोलें, **वर्कफ़्लो बनाएं** पर क्लिक करें, फिर **शुरू से बनाएं** पर। वर्कफ़्लो को नाम दें और **वर्कफ़्लो बनाएं** पर क्लिक करें।
-2. डैश वाले **चुनें कि यह वर्कफ़्लो किससे शुरू हो** ब्लॉक पर क्लिक करें और **Webhook** चुनें। ट्रिगर पर क्लिक करें, फिर **URL कॉपी करें** पर।
+2. डैश वाले **चुनें कि यह वर्कफ़्लो किससे शुरू हो** ब्लॉक पर क्लिक करें और **वेबहुक** चुनें। ट्रिगर पर क्लिक करें, फिर **URL कॉपी करें** पर।
 3. दूसरे टूल में, उसका वेबहुक उस URL पर `Content-Type: application/json` के साथ `POST` के रूप में भेजें।
-4. उस पर काम करने वाले ब्लॉक जोड़ें। वे `{{local.components.webhook-1.returnValues.request-body.status}}` जैसे रेफ़रेंस से अनुरोध पढ़ते हैं: किसी फ़ील्ड को जांचने के लिए **If / Else** ब्लॉक, फिर घटना घोषित करने के लिए **Create One Incident**।
-5. **बिल्डर** के ऊपर **सक्षम** चालू करें, दूसरे टूल से एक टेस्ट भेजें, और जो आया उसे देखने के लिए **लॉग → रन** खोलें।
+4. उस पर काम करने वाले ब्लॉक जोड़ें। वे `{{local.components.webhook-1.returnValues.request-body.status}}` जैसे रेफ़रेंस से अनुरोध पढ़ते हैं: किसी फ़ील्ड को जांचने के लिए **अगर / वरना** ब्लॉक, फिर घटना घोषित करने के लिए **एक घटना बनाएँ**।
+5. **बिल्डर** के ऊपर **सक्षम** चालू करें, दूसरे टूल से एक टेस्ट भेजें, और जो आया उसे देखने के लिए **रन** खोलें।
 :::
 
 URL ही एकमात्र क्रेडेंशियल है, इसलिए उसे पासवर्ड की तरह रखें। [Webhook](/docs/workflows/triggers#webhook) देखें।
@@ -128,9 +131,9 @@ URL ही एकमात्र क्रेडेंशियल है, इ�
 
 :::steps
 1. टूल की API कुंजी को एक सीक्रेट ग्लोबल वेरिएबल के रूप में सहेजें, जैसा [नीचे](#क्रेडेंशियल-सुरक्षित-रखें) दिखाया गया है।
-2. एक वर्कफ़्लो बनाएं, डैश वाले ब्लॉक पर क्लिक करें और कोई इवेंट ट्रिगर चुनें, जैसे **On Create Incident**। ट्रिगर पर क्लिक करें: उसके **Fields to pass on** में पहले से **शीर्षक** है, इसलिए **फ़ील्ड जोड़ें** पर क्लिक करें और भेजने वाले बाकी फ़ील्ड चुनें, जैसे **विवरण**।
-3. **घटक जोड़ें** पर क्लिक करें और एक **API Post (JSON)** ब्लॉक जोड़ें। ट्रिगर के **Success** बिंदु को उससे जोड़ें।
-4. उसका **URL** भरें, `Authorization` हेडर के साथ उसके **Request Headers** भरें, और घटना के फ़ील्ड के साथ उसकी **Request Body** भरें, जैसे `{{local.components.incident-on-create-1.returnValues.model.title}}`।
+2. एक वर्कफ़्लो बनाएं, डैश वाले ब्लॉक पर क्लिक करें और कोई इवेंट ट्रिगर चुनें, जैसे **घटना बनने पर**। ट्रिगर पर क्लिक करें: उसके **आगे भेजने वाले फ़ील्ड** में पहले से **शीर्षक** है, इसलिए **फ़ील्ड जोड़ें** पर क्लिक करें और भेजने वाले बाकी फ़ील्ड चुनें, जैसे **विवरण**।
+3. **घटक जोड़ें** पर क्लिक करें और एक **API कॉल POST (JSON)** ब्लॉक जोड़ें। ट्रिगर के **सफलता** बिंदु को उससे जोड़ें।
+4. उसका **URL** भरें, `Authorization` हेडर के साथ उसके **अनुरोध हेडर** भरें, और घटना के फ़ील्ड के साथ उसकी **अनुरोध बॉडी** भरें, जैसे `{{local.components.incident-on-create-1.returnValues.model.title}}`।
 5. **वर्कफ़्लो चलाएं** पर क्लिक करें, **घटना** के नीचे कोई घटना चुनें, और चलाएं। टेस्ट रन सचमुच अनुरोध भेजता है। फिर **सक्षम** चालू करें।
 :::
 

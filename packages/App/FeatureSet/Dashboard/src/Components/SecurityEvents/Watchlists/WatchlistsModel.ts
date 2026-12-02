@@ -16,7 +16,7 @@ import {
   NO_VALUES_YET,
   READER_KIND_HUNT,
   READER_KIND_MONITOR,
-  READ_BY_MORE,
+  READ_BY_NAMES_AND_MORE,
   READ_BY_NO_RULE,
   SOURCE_FEED_DESCRIPTION,
   SOURCE_FEED_TITLE,
@@ -58,6 +58,7 @@ import {
 } from "Common/Types/SecurityEvent/SecurityWatchlistFilter";
 import { NAME_BREAKS_FROM_LENGTH } from "Common/Utils/NameBreaks";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * What the Watchlists pages say about a list, worked out without React: the
@@ -358,19 +359,20 @@ export function describeWatchlistReaders(
     return translator.translateText(READ_BY_NO_RULE) || READ_BY_NO_RULE;
   }
 
-  const names: string = readers.shown
-    .map((reader: ShownWatchlistReader): string => {
+  const names: string = joinList(
+    readers.shown.map((reader: ShownWatchlistReader): string => {
       return describeWatchlistReader(translator, reader);
-    })
-    .join(", ");
+    }),
+  );
 
   if (readers.more === 0) {
     return names;
   }
 
-  return `${names} ${translator.translatePlural(READ_BY_MORE, readers.more, {
+  return translator.translatePlural(READ_BY_NAMES_AND_MORE, readers.more, {
+    names: names,
     count: translator.formatNumber(readers.more),
-  })}`;
+  });
 }
 
 // What reads the list with this name, from the readers of every list.

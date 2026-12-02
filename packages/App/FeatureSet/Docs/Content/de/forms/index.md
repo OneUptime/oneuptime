@@ -1,6 +1,6 @@
 # Formulare – Übersicht
 
-Ein Formular ist eine Seite, die jeder mit ihrem Link ausfüllen kann, ohne OneUptime-Konto. Jede Einreichung legt etwas in Ihrem Projekt an: einen **Vorfall** für Problemmeldungen oder ein **Ereignis geplanter Wartung** für Änderungs- und Wartungsanfragen. Sie bauen die Fragen des Formulars in einem Drag-and-Drop-Editor, legen fest, wie aus den Antworten der Datensatz wird, und teilen den Link mit den Personen, die es nutzen sollen.
+Ein Formular ist eine Seite, die jeder mit ihrem Link ausfüllen kann, ohne OneUptime-Konto. Jede Einreichung legt etwas in Ihrem Projekt an: einen **Vorfall** für Problemmeldungen, eine **Warnung** für Warnhinweise und Dinge, die jemand prüfen sollte, oder ein **Wartungsereignis** für Änderungs- und Wartungsanfragen. Sie bauen die Fragen des Formulars in einem Drag-and-Drop-Editor, legen fest, wie aus den Antworten der Datensatz wird, und teilen den Link mit den Personen, die es nutzen sollen.
 
 Verwenden Sie ein Formular, wenn die Menschen, die ein Problem bemerken – oder eine Änderung brauchen –, nicht die sind, die Ihre Vorfälle und Wartungen bearbeiten: Support-Mitarbeiter, Kollegen aus einer anderen Abteilung, eine Filialleitung, das Betriebsteam eines Kunden. Sie öffnen den Link, beantworten Ihre Fragen und klicken auf **Senden**. Ihr Team erhält einen gewöhnlichen Vorfall oder ein gewöhnliches Ereignis, mit den Antworten in seinen Feldern und einer privaten Notiz, die festhält, wer es geschickt hat.
 
@@ -8,21 +8,25 @@ Verwenden Sie ein Formular, wenn die Menschen, die ein Problem bemerken – oder
 - [Ihr erstes Formular anlegen](#ihr-erstes-formular-anlegen): Von einem leeren Formular zu einem Link, den Sie teilen können.
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, ausgeblendete Fragen, Vorlagen und Branding.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen und Fehlerbehebung.
 :::
 
 ## So funktioniert ein Formular
 
-```mermaid title="Vom ausgefüllten Formular zum Vorfall oder Wartungsereignis"
+```mermaid title="Vom ausgefüllten Formular zum Vorfall, zur Warnung oder zum Wartungsereignis"
 flowchart TB
     submitter["Jemand mit dem Link,<br/>ohne Konto"] --> page["Die Seite des Formulars"]
     page -->|Senden| checks["Schutzmaßnahmen und<br/>Prüfung der Antworten"]
     checks --> submission["Einreichung, beim<br/>Formular aufbewahrt"]
     submission --> target{"Jede Einreichung erstellt"}
-    target -->|Vorfall| incident["Vorfall, auf Statusseiten<br/>ausgeblendet"]
-    target -->|Geplante Wartung| event["Wartungsereignis, ausgeblendet,<br/>sofern nicht anders eingestellt"]
+    target -->|Vorfall| incident["Vorfall, auf<br/>Statusseiten<br/>ausgeblendet"]
+    target -->|Warnung| alert["Warnung, zur<br/>Prüfung durch<br/>ihre Eigentümer"]
+    target -->|Geplante Wartung| event["Wartungsereignis,<br/>ausgeblendet, sofern<br/>nicht anders eingestellt"]
     incident --> response["Bereitschaftsrichtlinien<br/>und Regeln laufen"]
-    incident --> note["Private Notiz: wer es geschickt hat,<br/>weitere Antworten"]
+    alert --> response
+    incident --> note["Private Notiz: wer<br/>es geschickt hat,<br/>weitere Antworten"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ Wenn Sie ein Formular anlegen, wählen Sie, was **Jede Einreichung erstellt**. S
 | Jede Einreichung erstellt | Wofür | Was passiert |
 | --- | --- | --- |
 | **Vorfall** | Problemmeldungen | Ein Vorfall wird sofort gemeldet, sodass Ihre Bereitschaftsrichtlinien und Regeln laufen und die Personen in Bereitschaft informiert werden. Er bleibt von Statusseiten fern, bis ein Bearbeiter ihn veröffentlicht. |
+| **Warnung** | Warnhinweise und Dinge, die jemand prüfen sollte | Eine Warnung wird erstellt, sodass ihre Eigentümer informiert werden und ihre Bereitschaftsrichtlinien und Regeln laufen, ohne dass ein Vorfall gemeldet wird. Eine, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert niemanden. |
 | **Geplante Wartung** | Änderungs- und Wartungsanfragen | Ein Wartungsereignis wird für das Zeitfenster geplant, das die einreichende Person angibt. Sofern das Formular nichts anderes sagt, bleibt es von seinen Statusseiten fern und benachrichtigt keine Abonnenten. |
 
-Formulare beginnen mit diesen beiden, weitere Arten von Datensätzen folgen.
+Ein Formular einzurichten erfordert zusätzlich die Berechtigung, das zu erstellen, was jede Einreichung erstellt: siehe [Berechtigungen](#berechtigungen).
 
 ## Bevor Sie beginnen
 
 - **Ein Tarif, der Formulare enthält.** In OneUptime Cloud brauchen Formulare den Tarif **Growth** oder höher. Siehe [Tarif](#tarif).
-- **Die Berechtigung, Formulare anzulegen.** **Create Form** haben Projektinhaber und -administratoren sowie die Rollen, denen Sie es geben. Siehe [Berechtigungen](#berechtigungen).
+- **Die Berechtigung, Formulare anzulegen.** **Create Form** haben Projektinhaber und Projektadministratoren sowie die Rollen, denen Sie es geben. Siehe [Berechtigungen](#berechtigungen).
 - **Für ein Vorfallsformular einen Schweregrad.** Jeder Vorfall braucht einen: aus einer Frage, aus den Einstellungen des Formulars oder aus seiner Vorfallsvorlage. Ohne ihn wird jede Einreichung abgelehnt. Siehe [Was eine Einreichung erstellt](/docs/forms/on-submit#wie-aus-einer-einreichung-ein-vorfall-wird).
+- **Für ein Warnungsformular einen Schweregrad.** Auch jede Warnung braucht einen: aus einer Frage oder aus den Einstellungen des Formulars. Siehe [Wie aus einer Einreichung eine Warnung wird](/docs/forms/on-submit#wie-aus-einer-einreichung-eine-warnung-wird).
 
 ## Ihr erstes Formular anlegen
 
@@ -93,10 +99,13 @@ Kopieren Sie unter **Teilen** den Link und senden Sie ihn an die Personen, die d
 | **Erstellen** | Name und Beschreibung des Formulars, sein **Branding** – Logo und Favicon, eingeklappt – und den Editor: seine Fragen, die Fragenpalette und **Vorschau**. |
 | **Vorlagen** | Benannte Sätze von Antworten, mit denen man das Formular beginnen kann, wie jede die Fragen stellt, die, mit der es sich öffnet, und der eigene Link jeder Vorlage. |
 | **Beim Absenden** | Was jede Einreichung anlegt und wie jedes ihrer Felder ausgefüllt wird. **Einstellungen bearbeiten** ändert die Standardwerte und das, was immer gilt. |
-| **Teilen** | **Nimmt Einreichungen an**, der **Link zum Teilen**, die Meldung nach dem Absenden und, unter **Weitere Einstellungen**, die **IP-Zulassungsliste**. |
-| **Benutzerdefinierte Domains** | Die eigenen Domains des Formulars, etwa `report.acme.com`, mit ihren DNS-Einträgen und Zertifikaten. Siehe [Eigene Domains](/docs/forms/sharing-and-security#eigene-domains). |
 | **Einreichungen** | Jede Einreichung über das Formular, die neueste zuerst, mit ihren Antworten und dem, was sie angelegt hat. |
+| **Teilen** | **Nimmt Einreichungen an**, der **Link zum Teilen**, **Wer dieses Formular öffnen kann**, die Meldung nach dem Absenden und, unter **Weitere Einstellungen**, die **IP-Zulassungsliste**. |
+| **Benutzerdefinierte Domains** | Die eigenen Domains des Formulars, etwa `report.acme.com`, mit ihren DNS-Einträgen und Zertifikaten. Siehe [Eigene Domains](/docs/forms/sharing-and-security#eigene-domains). |
+| **Private Benutzer** | Die Personen, die sich anmelden dürfen, um das Formular zu öffnen, wenn nur angemeldete Personen es öffnen können. Siehe [Nur angemeldete Personen](/docs/forms/sharing-and-security#nur-angemeldete-personen). |
+| **Single Sign-On** | Die SAML- und OpenID-Connect-Identitätsanbieter, die Personen beim Formular anmelden, und **SSO für die Anmeldung erzwingen**. |
 | **Formular duplizieren** | Unter **Erweitert**: eine Kopie des Formulars, für Sie benannt, mit seinen Fragen, Vorlagen, Einstellungen unter Beim Absenden, Branding, Dankesmeldung und IP-Zulassungsliste und einem eigenen Link. Die Kopie ist zunächst ausgeschaltet und öffnet sich in ihrem Editor. |
+| **Audit-Protokolle** | Unter **Erweitert**: jede Änderung am Formular, an seinen benutzerdefinierten Domains und seinen Einreichungen, wer sie vorgenommen hat und wann. |
 | **Formular löschen** | Das Löschen des Formulars, unter **Erweitert**. Seine Einreichungen werden mit ihm gelöscht; die Vorfälle und Ereignisse, die es angelegt hat, nicht. |
 
 Der Abschnitt **Entwickler** im Menü des Formulars enthält seine Seiten für Terraform, die API und KI-Assistenten, wie bei jeder anderen Ressource.
@@ -126,22 +135,24 @@ Einreichungen schreibt das Formular, nie eine Person, und sie lassen sich nicht 
 
 ## Berechtigungen
 
-Formulare erlauben Menschen außerhalb Ihres Teams, Vorfälle und Wartungsereignisse in Ihrem Projekt anzulegen, daher verwalten sie Projektinhaber und -administratoren sowie die Rollen, denen Sie die Berechtigungen **Form** geben. Sie stehen in der Gruppe **Form** der [Berechtigungsreferenz](/docs/permissions/reference):
+Formulare erlauben Menschen außerhalb Ihres Teams, Vorfälle und Wartungsereignisse in Ihrem Projekt anzulegen, daher verwalten sie Projektinhaber und Projektadministratoren sowie die Rollen, denen Sie die Berechtigungen **Form** geben. Sie stehen in der Gruppe **Form** der [Berechtigungsreferenz](/docs/permissions/reference):
 
 | Berechtigung | Was sie erlaubt | Wer sie standardmäßig hat |
 | --- | --- | --- |
-| **Create Form** | Formulare anlegen und duplizieren. | Project Owner, Project Admin |
-| **Edit Form** | Ein Formular ändern: seine Fragen, sein Branding, seine Vorlagen, seine Einstellungen unter Beim Absenden, **Nimmt Einreichungen an**, seinen Link und die **IP-Zulassungsliste**. | Project Owner, Project Admin |
-| **Delete Form** | Ein Formular löschen und mit ihm seine Einreichungen. | Project Owner, Project Admin |
-| **Read Form** | Formulare, ihre Fragen, ihre Einstellungen und ihre Links sehen. | Die oben genannten sowie Project Member, Viewer und die Rollen für Vorfälle und geplante Wartung |
-| **Read Form Submission** | Die Einreichungen und ihre Antworten sehen. | Project Owner, Project Admin |
-| **Delete Form Submission** | Einreichungen löschen. | Project Owner, Project Admin |
-| **Create Form Domain** | Einem Formular eine [eigene Domain](/docs/forms/sharing-and-security#eigene-domains) hinzufügen. | Project Owner, Project Admin und **Edit Form** |
-| **Edit Form Domain** | Die eigenen Domains eines Formulars prüfen und ihre Zertifikate bestellen, neu ausstellen oder wechseln. | Project Owner, Project Admin und **Edit Form** |
-| **Delete Form Domain** | Die eigenen Domains eines Formulars entfernen. | Project Owner, Project Admin und **Edit Form** |
+| **Create Form** | Formulare anlegen und duplizieren. | Projektinhaber, Projektadministrator |
+| **Edit Form** | Ein Formular ändern: seine Fragen, sein Branding, seine Vorlagen, seine Einstellungen unter Beim Absenden, **Nimmt Einreichungen an**, seinen Link und die **IP-Zulassungsliste**. | Projektinhaber, Projektadministrator |
+| **Delete Form** | Ein Formular löschen und mit ihm seine Einreichungen. | Projektinhaber, Projektadministrator |
+| **Read Form** | Formulare, ihre Fragen, ihre Einstellungen und ihre Links sehen. | Die oben genannten sowie Projektmitglied, Betrachter und die Rollen für Vorfälle und geplante Wartung |
+| **Read Form Submission** | Die Einreichungen und ihre Antworten sehen. | Projektinhaber, Projektadministrator |
+| **Delete Form Submission** | Einreichungen löschen. | Projektinhaber, Projektadministrator |
+| **Create Form Domain** | Einem Formular eine [eigene Domain](/docs/forms/sharing-and-security#eigene-domains) hinzufügen. | Projektinhaber, Projektadministrator und **Edit Form** |
+| **Edit Form Domain** | Die eigenen Domains eines Formulars prüfen und ihre Zertifikate bestellen, neu ausstellen oder wechseln. | Projektinhaber, Projektadministrator und **Edit Form** |
+| **Delete Form Domain** | Die eigenen Domains eines Formulars entfernen. | Projektinhaber, Projektadministrator und **Edit Form** |
 | **Read Form Domain** | Die eigenen Domains eines Formulars sehen, ihre DNS-Einträge und wie weit jede auf dem Weg zu HTTPS ist. | Alle mit **Read Form** |
 
-Einreichungen enthalten, was Fremde eingetippt haben – Namen, E-Mail-Adressen und Antworten, die vielleicht nie im Datensatz landen –, daher sehen sie nur Projektinhaber und -administratoren, es sei denn, Sie gewähren **Read Form Submission**. Wer ein Formular lesen kann, kann seinen Link sehen und teilen. Ein Formular abzusenden braucht überhaupt keine Berechtigung. Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
+**Das Einrichten eines Formulars erfordert die Berechtigung, das zu erstellen, was es erstellt.** Jeder mit dem Link eines Formulars kann Einträge in Ihrem Projekt erstellen, deren Eigentümer benachrichtigen und die Bereitschaft alarmieren. Daher erfordern das Anlegen eines Formulars, das Umstellen auf ein anderes Ziel und das Ändern der Fragen, Vorlagen oder Einstellungen unter **Beim Absenden** jeweils auch die Berechtigung, diese Art von Eintrag zu erstellen: Projektinhaber, Projektadministrator oder Projektmitglied, sowie Vorfall-Administrator, Vorfall-Mitglied oder **Create Incident** für Vorfälle, Warnungs-Administrator, Warnungs-Mitglied oder **Create Alert** für Warnungen und Wartungs-Administrator, Wartungs-Mitglied oder **Create Scheduled Maintenance** für Wartungsereignisse. Sein Name, sein Link, **Nimmt Einreichungen an**, das Branding und die **IP-Zulassungsliste** erfordern allein die Berechtigungen **Form**. Ohne Berechtigung zum Erstellen eines Ziels wird es beim Anlegen eines Formulars nicht angeboten — und ohne Berechtigung für irgendeines davon ist **Formular erstellen** gesperrt — und auf der Seite **Beim Absenden** des Formulars ist es mit einem Tooltip gesperrt, der die Berechtigung nennt; eine Anfrage, die es trotzdem versucht, wird mit "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." oder "Only people who may create maintenance events can set up a form that creates them." abgelehnt.
+
+Einreichungen enthalten, was Fremde eingetippt haben – Namen, E-Mail-Adressen und Antworten, die vielleicht nie im Datensatz landen –, daher sehen sie nur Projektinhaber und Projektadministratoren, es sei denn, Sie gewähren **Read Form Submission**. Wer ein Formular lesen kann, kann seinen Link sehen und teilen. Ein Formular abzusenden braucht überhaupt keine Berechtigung. Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
 
 ## Tarif
 
@@ -153,7 +164,7 @@ Formulare sind eine gewöhnliche API-Ressource unter `/api/form` und ihre Einrei
 
 ### Fragen und Einstellungen
 
-Die Fragen eines Formulars sind seine Spalte `fields`, eine JSON-Liste in der Reihenfolge, in der das Formular sie stellt, und seine Einstellungen unter Beim Absenden sind `targetSettings`:
+Der `targetType` eines Formulars ist, was jede Einreichung erstellt: `Incident`, `Alert` oder `ScheduledMaintenance`. Seine Fragen sind seine Spalte `fields`, eine JSON-Liste in der Reihenfolge, in der das Formular sie stellt, und seine Einstellungen unter Beim Absenden sind `targetSettings` — für ein Warnungsformular `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` und `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Jede Frage hat eine eigene `id` – Buchstaben, Ziffern, `-` und `_` –, eine `
 | `source` | Was sie fragt |
 | --- | --- |
 | `Question` | Eine eigene Frage des Formulars, beantwortet gemäß `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` oder `MultipleFiles`. Eine Auswahlliste listet ihre `dropdownOptions`, eine pro Zeile. |
-| `TargetField` | Ein Feld dessen, was das Formular anlegt, benannt durch `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` und `impactStartedAt` für einen Vorfall; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` und `labels` für ein Wartungsereignis. Ein Feld, das durch Auswahl beantwortet wird, listet die angebotenen Datensätze in `allowedOptionIds`. |
-| `TargetCustomField` | Eines der benutzerdefinierten Felder des Vorfalls oder Ereignisses, benannt durch `customFieldId`. |
+| `TargetField` | Ein Feld dessen, was das Formular anlegt, benannt durch `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` und `impactStartedAt` für einen Vorfall; `title`, `description`, `alertSeverityId`, `monitor`, `labels` und `impactStartedAt` für eine Warnung; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` und `labels` für ein Wartungsereignis. Ein Feld, das durch Auswahl beantwortet wird, listet die angebotenen Datensätze in `allowedOptionIds`. |
+| `TargetCustomField` | Eines der benutzerdefinierten Felder des Vorfalls, der Warnung oder des Ereignisses, benannt durch `customFieldId`. |
 | `Submitter` | `Name` oder `Email` der einreichenden Person, benannt durch `submitterField`. |
 
 Eine Frage mit `isHidden` auf `true` wird auf der öffentlichen Seite nicht gezeigt, ist nie erforderlich und wird nur aus der Vorlage beantwortet, die eine Einreichung nennt – es sei denn, diese Vorlage stellt sie. `isRequired` und `isHidden` sind der Standard des Formulars; jede Vorlage kann eine Frage auf ihre eigene Weise stellen.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ Die Antwort auf eine Dateifrage sind die Dateien, wie sie gespeichert wurden, je
 
 ### Workflows
 
-Formulare haben die erzeugten Workflow-Komponenten – **On Create Form**, **On Update Form** und so weiter. Um auf das zu reagieren, was ein Formular angelegt hat, verwenden Sie **On Create Incident** oder **On Create Scheduled Maintenance Event**.
+Formulare haben die erzeugten Workflow-Komponenten – **Bei Erstellung: Formular**, **Bei Aktualisierung: Formular** und so weiter. Um auf das zu reagieren, was ein Formular angelegt hat, verwenden Sie **Bei Erstellung: Vorfall**, **Bei Erstellung: Warnung** oder **Bei Erstellung: Wartungsereignis**.
 
 ### Die eigenen Endpunkte der öffentlichen Seite
 
 Die öffentliche Seite spricht mit zwei Routen, die keinen API-Schlüssel brauchen: `GET /api/form/public/<shareKey>`, die Name, Beschreibung und Fragen des Formulars zurückgibt – und, wenn vorhanden, sein Logo, den Alternativtext des Logos und sein Favicon, die Bilder base64-kodiert, sowie seine Vorlagen mit ihren Antworten auf die Fragen, die die Seite stellt –, und `POST /api/form/public/<shareKey>/submit`, die es absendet und in `templateId` die Vorlage nennt, mit der die einreichende Person begonnen hat. Es sind die eigenen Endpunkte der Seite, keine API, auf der man aufbauen sollte: Jeder Aufruf durchläuft die Schutzmaßnahmen des Formulars – siehe [Teilen & Sicherheit](/docs/forms/sharing-and-security) –, und sie ändern sich mit der Seite. Um Vorfälle aus Ihrem eigenen Code anzulegen, verwenden Sie `POST /api/incident` mit einem API-Schlüssel – siehe [Einen Vorfall melden](/docs/incidents/declaring-incidents). Auf einer [eigenen Domain](/docs/forms/sharing-and-security#eigene-domains) eines Formulars verwendet die Seite stattdessen `GET /api/form/custom-domain` und `POST /api/form/custom-domain/submit` auf dieser Domain, die keinen Schlüssel nennen: Die Domain bestimmt das Formular.
+
+Bei einem Formular, das nur angemeldete Personen öffnen können, antworten diese Routen jedem mit `401`, der nicht als einer seiner privaten Benutzer angemeldet ist. Die Seite liest zuerst `GET /api/form/public/<shareKey>/sign-in-state`, auf einer eigenen Domain `GET /api/form/custom-domain/sign-in-state`, was nur sagt, ob das Formular seine Besucher zur Anmeldung auffordert, und wenn ja, seine ID, seinen Namen und wer angemeldet ist.
 
 ## Wo Ihre Vorfallsformulare geblieben sind
 
@@ -278,6 +291,7 @@ Die alten Dashboard-Seiten leiten auf die neuen weiter.
 :::cards
 - [Ein Formular erstellen](/docs/forms/building): Fragen, Antworttypen, verknüpfte Felder, benutzerdefinierte Felder und die Vorschau.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Wie aus den Antworten und den Einstellungen unter Beim Absenden ein Vorfall oder ein Wartungsereignis wird.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 - [Teilen & Sicherheit](/docs/forms/sharing-and-security): Der Link, die IP-Zulassungsliste, Ratenbegrenzungen, Captcha und Fehlerbehebung.
 - [Einen Vorfall melden](/docs/incidents/declaring-incidents): Die anderen Wege, Vorfälle zu melden.
 :::

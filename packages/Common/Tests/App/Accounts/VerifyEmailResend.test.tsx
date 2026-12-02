@@ -62,7 +62,7 @@ const CONTINUE_TO_SIGN_IN: string = "Continue to sign in";
 const LINK_INVALID_TITLE: string = "This verification link is no longer valid";
 const REQUEST_NEW_LINK: string =
   "If your link has expired or stopped working, we can email you a new one.";
-const ERROR_TITLE: string = "Sorry, something went wrong!";
+const ERROR_TITLE: string = "Your email was not verified.";
 const TRY_AGAIN: string = "Try again";
 // Its own sentence, not "Return to sign in? Sign in." (fu-platform's review).
 const RETURN_TO_SIGN_IN: string = "Already verified your email?";
@@ -77,9 +77,9 @@ const INVALID_REQUEST: string =
 
 // What /verify-email says about a link it turns down.
 const LINK_EXPIRED: string =
-  "Link expired. Please try to log in and we will resend you another link which you should be able to verify email with.";
+  "Link expired. Please sign in and we will send you a new link to verify your email.";
 const LINK_INVALID: string =
-  "Invalid link. Please try to log in and we will resend you another link which you should be able to verify email with.";
+  "Invalid link. Please sign in and we will send you a new link to verify your email.";
 
 /*
  * Console noise that has nothing to do with this page, and is ignored for
@@ -330,6 +330,33 @@ describe("Verify email page", () => {
       expect(resendPosts).toHaveLength(0);
     });
 
+    test("a link that confirmed a new address says the address changed (#9821)", async () => {
+      verifyAnswers = [
+        async (): Promise<ModelAPIHttpResponse<EmailVerificationToken>> => {
+          const answer: ModelAPIHttpResponse<EmailVerificationToken> =
+            new ModelAPIHttpResponse<EmailVerificationToken>(200, {}, {});
+          // ModelAPI hands the route's `_miscData` over as miscData.
+          answer.miscData = { emailChanged: true };
+          return answer;
+        },
+      ];
+
+      await renderPage();
+
+      const success: HTMLElement = screen.getByTestId("verify-email-success");
+      expect(heading()).toHaveTextContent(
+        "Your email address has been changed.",
+      );
+      expect(success).toHaveTextContent(
+        "Sign in to OneUptime with your new email address from now on.",
+      );
+      expect(success).not.toHaveTextContent(SUCCESS_TITLE);
+      expect(
+        screen.getByRole("link", { name: CONTINUE_TO_SIGN_IN }),
+      ).toHaveAttribute("href", "/accounts/login");
+      expect(SensitiveUrlToken.clear).toHaveBeenCalledTimes(1);
+    });
+
     test("lays the card out left-to-right in English", async () => {
       await renderPage();
 
@@ -517,9 +544,29 @@ describe("Verify email page", () => {
 
   describe("a server that did not answer properly", () => {
     test.each([
-      ["a 500", refuse(500, "Server Error"), "Server Error"],
-      ["a 503", refuse(503, "Service Unavailable"), "Service Unavailable"],
-      ["a network error", networkFailure, "Network Error"],
+      /*
+       * Each says what happened and what to do next (#6836), never the
+       * server's bare "Server Error" or the browser's "Network Error".
+       */
+      [
+        "a 500",
+        refuse(500, "Server Error"),
+        "The server ran into a problem it could not explain. Try again in a moment.",
+      ],
+      /*
+       * A 503 that says nothing is a gateway's: no app answered behind it,
+       * so the server did not answer (#7536).
+       */
+      [
+        "a 503",
+        refuse(503, "Service Unavailable"),
+        "The OneUptime server did not answer. It may be starting or restarting. Try again in a few minutes.",
+      ],
+      [
+        "a network error",
+        networkFailure,
+        "OneUptime could not be reached. Check your internet connection, then try again.",
+      ],
     ])(
       "%s says so and offers to try the same link again",
       async (_label: string, answer: VerifyAnswer, message: string) => {
@@ -550,8 +597,9 @@ describe("Verify email page", () => {
 
       await renderPage();
 
+      // Says why and what to do next (#6836, ErrorExplanation).
       expect(errorBlock()).toHaveTextContent(
-        "Error connecting to server. Please try again in few minutes.",
+        "The OneUptime server did not answer. It may be starting or restarting. Try again in a few minutes.",
       );
       expect(screen.getByTestId("verify-email-try-again")).toBeInTheDocument();
     });

@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import CertificateRevocationStatus from "Common/Types/Monitor/SSLMonitor/CertificateRevocationStatus";
 import SslMonitorResponse from "Common/Types/Monitor/SSLMonitor/SslMonitorResponse";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
@@ -10,6 +11,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
 
 export interface ComponentProps {
@@ -47,6 +49,28 @@ export function sslStatusLabel(sslResponse: SslMonitorResponse): string {
     : translateTemplate("Signed by a CA");
 }
 
+/*
+ * Whether the certificate's issuer has revoked it, as the probe found out
+ * from the issuer's signed OCSP response or CRL. Null when no check ran -
+ * the certificate failed validation for another reason, the probe has the
+ * check turned off, or it is older than the check - so nothing is shown.
+ */
+export function revocationStatusLabel(
+  sslResponse: SslMonitorResponse,
+): string | null {
+  switch (sslResponse.revocationStatus) {
+    case CertificateRevocationStatus.NotRevoked:
+      return translateTemplate("Not Revoked");
+    case CertificateRevocationStatus.Revoked:
+      return translateTemplate("Revoked");
+    // No signed answer could be had; like a browser, not taken as revoked.
+    case CertificateRevocationStatus.Unknown:
+      return translateTemplate("Could Not Be Checked");
+    default:
+      return null;
+  }
+}
+
 interface CertificateSummaryProps extends ComponentProps {
   sslResponse: SslMonitorResponse;
 }
@@ -62,7 +86,33 @@ interface CertificateDetail {
   title: string;
   value: string;
   isWide: boolean;
+  /*
+   * The probe's own message (the TLS library's, an issuer's server's), in
+   * English: drawn in a line of its own direction (ProbeMessageLine).
+   */
+  isProbeMessage: boolean;
 }
+
+/*
+ * Why the check failed, when that is not the certificate's problem shown
+ * above it: the connection was refused or timed out (the probe's timeout
+ * sentence, read in the reader's language), or no certificate came back.
+ * A certificate that failed validation stores its problem as the failure
+ * cause too, and that is said once, as the Certificate Problem.
+ */
+export const getSslCheckError: (data: {
+  failureCause: string | undefined;
+  certificateValidationError: string | undefined;
+}) => string = (data: {
+  failureCause: string | undefined;
+  certificateValidationError: string | undefined;
+}): string => {
+  const failureCause: string = textOf(data.failureCause);
+
+  return failureCause === textOf(data.certificateValidationError)
+    ? ""
+    : failureCause;
+};
 
 // Drawn by SSLCertificateMonitorView once there is a certificate to show.
 const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
@@ -78,7 +128,12 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
     props.probeMonitorResponse.totalAttempts ?? probeAttempts.length;
   const hadRetries: boolean = totalAttempts > 1;
 
-  // Only what the certificate says (Show More Details).
+  const revocationStatus: string | null = revocationStatusLabel(sslResponse);
+
+  /*
+   * What the certificate says, and how its revocation was checked (Show
+   * More Details).
+   */
   const certificateDetails: Array<CertificateDetail> = [
     { title: translationKey("Common Name"), value: sslResponse.commonName },
     { title: translationKey("Organization"), value: sslResponse.organization },
@@ -110,12 +165,28 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
       value: sslResponse.fingerprint256,
       isWide: true,
     },
+    // Where the issuer's answer came from: "Stapled OCSP", "OCSP" or "CRL".
+    {
+      title: translationKey("Revocation Checked With"),
+      value: sslResponse.revocationCheckMethod,
+    },
+    // Why no signed answer could be had, as the probe says it.
+    {
+      title: translationKey("Revocation Check Problem"),
+      value:
+        sslResponse.revocationStatus === CertificateRevocationStatus.Unknown
+          ? sslResponse.revocationCheckError
+          : undefined,
+      isWide: true,
+      isProbeMessage: true,
+    },
   ]
     .filter(
       (detail: {
         title: string;
         value: string | undefined;
         isWide?: boolean;
+        isProbeMessage?: boolean;
       }): boolean => {
         return textOf(detail.value) !== "";
       },
@@ -125,26 +196,32 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
         title: string;
         value: string | undefined;
         isWide?: boolean;
+        isProbeMessage?: boolean;
       }): CertificateDetail => {
         return {
           title: detail.title,
           value: textOf(detail.value),
           isWide: Boolean(detail.isWide),
+          isProbeMessage: Boolean(detail.isProbeMessage),
         };
       },
     );
+
+  const checkError: string = getSslCheckError({
+    failureCause: props.probeMonitorResponse.failureCause?.toString(),
+    certificateValidationError: sslResponse.certificateValidationError,
+  });
 
   return (
     <SummaryView dataTestId="ssl-certificate-monitor-summary">
       <SummaryFacts>
         <SummaryFact
           isWide={true}
+          readsLeftToRight={true}
           title="URL"
-          value={
-            props.probeMonitorResponse.monitorDestination?.toString() || "-"
-          }
+          value={props.probeMonitorResponse.monitorDestination?.toString()}
         />
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         {/*
          * Reports the VALIDATION verdict, not just how the certificate was
          * signed. "Signed by a CA" was shown for any certificate that was
@@ -152,6 +229,16 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
          * as reassuring - see issue #3225.
          */}
         <SummaryFact title="SSL Status" value={sslStatusLabel(sslResponse)} />
+        {/*
+         * Whether the issuer has revoked the certificate - what a browser
+         * asks and the TLS library alone never does. Shown only when the
+         * probe checked.
+         */}
+        {revocationStatus ? (
+          <SummaryFact title="Revocation Status" value={revocationStatus} />
+        ) : (
+          <></>
+        )}
         <SummaryFact
           title="Issued At"
           value={
@@ -159,7 +246,7 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   sslResponse.createdAt,
                 )
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
@@ -169,7 +256,7 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   sslResponse.expiresAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {/*
@@ -181,7 +268,24 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
           <SummaryFact
             isWide={true}
             title="Certificate Problem"
-            value={sslResponse.certificateValidationError}
+            value={
+              <ProbeMessageLine
+                message={sslResponse.certificateValidationError}
+              />
+            }
+          />
+        ) : (
+          <></>
+        )}
+        {/*
+         * A check that never reached a certificate - refused, timed out -
+         * says why, as every other check's summary does.
+         */}
+        {checkError ? (
+          <SummaryFact
+            isWide={true}
+            title="Error"
+            value={<ProbeMessageLine message={checkError} />}
           />
         ) : (
           <></>
@@ -210,7 +314,13 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
                 key={detail.title}
                 isWide={detail.isWide}
                 title={detail.title}
-                value={detail.value}
+                value={
+                  detail.isProbeMessage ? (
+                    <ProbeMessageLine message={detail.value} />
+                  ) : (
+                    detail.value
+                  )
+                }
               />
             );
           })}

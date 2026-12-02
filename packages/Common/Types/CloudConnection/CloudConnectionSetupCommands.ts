@@ -1,11 +1,43 @@
 import Crypto from "../../Utils/Crypto";
 import { CloudProvider } from "../Cloud/CloudPlatform";
+import BadDataException from "../Exception/BadDataException";
+import { JSONObject } from "../JSON";
 import {
   CloudConnectionAuthMethod,
   CloudConnectionDataSecurityLevel,
   CloudConnectionDataSecurityResponse,
+  CloudConnectionSecurityCaseChecks,
+  CloudConnectionWafBlocklist,
+  DATA_SECURITY_FIELD_KEY,
+  DATA_SECURITY_RESPONSE_FIELD_KEY,
+  READ_SCOPE_FIELD_KEY,
+  SAVINGS_ACTIONS_FIELD_KEY,
+  SECURITY_CASE_CHECKS_FIELD_KEY,
+  WAF_BLOCKLIST_FIELD_KEY,
+  doesCloudConnectionWafBlocklistAddRule,
+  getCloudConnectionDataSecurityLevel,
+  getCloudConnectionSavingsActions,
+  getCloudConnectionWafBlocklist,
   isCloudConnectionDataSecurityResponseOn,
+  isCloudConnectionSavingsActionsOn,
+  isCloudConnectionSecurityCaseChecksOn,
+  isCloudConnectionWafBlocklistOn,
 } from "./CloudConnectionCatalog";
+import { CloudSavingsActionsAccess } from "../Cloud/CloudSavingsAction";
+import {
+  AWS_SAVINGS_ACTIONS_GROUP_NAME,
+  AWS_SAVINGS_ACTIONS_POLICY_NAME,
+  GCP_SAVINGS_ACTIONS_ROLE_ID,
+  getAwsSavingsActionsPolicy,
+  getAwsSavingsActionsPolicyDocument,
+  getAzureSavingsActionsRoleLines,
+  getGcpSavingsActionsRoleLines,
+} from "./CloudSavingsActionsAccess";
+import { getAzureWafBlocklistRoleLines } from "./AzureWafBlocklist";
+import {
+  GCP_CLOUD_ARMOR_BLOCKLIST_ROLE_ID,
+  getGcpCloudArmorBlocklistRoleLines,
+} from "./CloudArmorBlocklist";
 
 /*
  * THE ONE COMMAND EACH CLOUD'S SETUP STEP SHOWS.
@@ -45,14 +77,21 @@ import {
  * Data Security's access is opt-in, per connection (the dataSecurity
  * setting, CloudConnectionDataSecurityLevel), and added by the same command
  * only when it is asked for - with it off, every command is exactly the
- * one described above. See "DATA SECURITY'S OPT-IN ACCESS" below. So is
- * the one write a command ever grants, on a setting of its own
- * (dataSecurityResponse): closing a data store's exposure. See "DATA
- * SECURITY RESPONSE" below.
+ * one described above. See "DATA SECURITY'S OPT-IN ACCESS" below. So are
+ * the writes a command grants, each on a setting of its own: closing a
+ * data store's exposure (dataSecurityResponse, "DATA SECURITY RESPONSE"
+ * below), and keeping the blocklist's IP sets and rule in AWS WAF
+ * (wafBlocklist, "THE BLOCKLIST IN AWS WAF" below), and acting on the
+ * savings an owner approves (savingsActions, CloudSavingsActionsAccess).
+ * And so is what a security case reads of the IAM users an attack changed
+ * (securityCaseChecks, "SECURITY CASE CHECKS" below).
  *
- * The dashboard shows these, the docs page shows the same ones
- * (CloudConnectDocsFacts holds them equal), and the server checks that a
- * role to assume carries this project's external id.
+ * The dashboard shows these, written from the settings its form holds
+ * (getCloudConnectionCommandSettings, read as the server reads them), so
+ * the command a person runs grants what they picked: no more, no less. The
+ * docs page shows the same ones (CloudConnectDocsFacts holds them equal),
+ * and the server checks that a role to assume carries this project's
+ * external id.
  */
 
 // What every resource OneUptime creates in a customer's cloud is called.
@@ -116,18 +155,39 @@ export const AWS_READ_ONLY_ACTION_GROUPS: Array<AwsReadOnlyActionGroup> = [
       "ec2:DescribeInstances",
       "ec2:DescribeVolumes",
       "ec2:DescribeVpcs",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeSecurityGroups",
       "ec2:DescribeNatGateways",
+      /*
+       * The account's Elastic IPs (#10504), and through them the public
+       * addresses of its NAT gateways: the addresses its own traffic leaves
+       * from, which the blocklist never blocks.
+       */
+      "ec2:DescribeAddresses",
+      /*
+       * The network interfaces Elastic Load Balancing reaches targets from
+       * (#11492, #11495): an Application Load Balancer's private addresses,
+       * which Security Events trusts as its own, and a Network Load
+       * Balancer's, which it never trusts while it passes on what a client
+       * wrote. Read filtered to the load balancers' own; a role set up
+       * before reads everything else as it did.
+       */
+      "ec2:DescribeNetworkInterfaces",
       "autoscaling:DescribeAutoScalingGroups",
-      "elasticloadbalancing:DescribeLoadBalancers",
-      "elasticloadbalancing:DescribeLoadBalancerAttributes",
-      "elasticloadbalancing:DescribeTargetGroups",
-      "elasticloadbalancing:DescribeTargetGroupAttributes",
-      "elasticloadbalancing:DescribeTargetHealth",
-      "elasticloadbalancing:DescribeTags",
+      /*
+       * Every Describe of Elastic Load Balancing: its load balancers, their
+       * attributes, listeners and tags, its target groups and their health.
+       * Each reads how a load balancer is set up, and none reads a
+       * certificate's key. One entry rather than six keeps the policy under
+       * the 2,048 characters IAM allows an access key's user.
+       */
+      "elasticloadbalancing:Describe*",
       "ecs:ListClusters",
       "ecs:DescribeClusters",
       "ecs:ListServices",
       "ecs:DescribeServices",
+      "eks:ListClusters",
+      "eks:DescribeCluster",
       "lambda:ListFunctions",
       "rds:DescribeDBInstances",
       "rds:DescribeDBClusters",
@@ -149,6 +209,22 @@ export const AWS_READ_ONLY_ACTION_GROUPS: Array<AwsReadOnlyActionGroup> = [
       "es:DescribeDomains",
       "apprunner:ListServices",
       "apprunner:DescribeService",
+      // Elastic Beanstalk's own list, which names each environment's ARN.
+      "elasticbeanstalk:DescribeEnvironments",
+      /*
+       * The services' own lists of the types read since #9567, so each is
+       * on the account's page before it reports a metric (#9692): a web
+       * ACL's (and its metric name, which only GetWebACL says), a
+       * firewall's, an accelerator's, a user pool's, a GraphQL API's and an
+       * endpoint's. A role made before reads everything else as it did.
+       */
+      "wafv2:ListWebACLs",
+      "wafv2:GetWebACL",
+      "network-firewall:ListFirewalls",
+      "globalaccelerator:ListAccelerators",
+      "cognito-idp:ListUserPools",
+      "appsync:ListGraphqlApis",
+      "sagemaker:ListEndpoints",
       "apigateway:GET",
     ],
   },
@@ -156,22 +232,49 @@ export const AWS_READ_ONLY_ACTION_GROUPS: Array<AwsReadOnlyActionGroup> = [
     purpose: "Read what changed: the account's management events",
     actions: ["cloudtrail:LookupEvents"],
   },
+  /*
+   * DescribeEvents and DescribeEventDetails, as one entry: every action it
+   * also grants (DescribeEventTypes, DescribeEventAggregates and the
+   * organization's own, which answer only a management account with
+   * organizational view on) reads AWS Health's events and nothing else.
+   * One entry rather than two kept the access key's user under its 2,048
+   * characters when ec2:DescribeAddresses joined the policy (#10504).
+   */
   {
     purpose: "Read AWS's own health events for the account",
-    actions: ["health:DescribeEvents", "health:DescribeEventDetails"],
+    actions: ["health:DescribeEvent*"],
   },
   /*
    * What the account costs and how to spend less: Cost Explorer's daily
-   * costs ($0.01 a request, a few requests twice a day) and Cost
-   * Optimization Hub's recommendations (free).
+   * costs, billed, amortized and net ($0.01 a request, a few requests
+   * twice a day) - each resource's too, for a connection that turns Costs
+   * per resource on - how much of them its Savings Plans and Reserved
+   * Instances cover and how much of those is used, and each plan and
+   * reservation with its own use (#11011: a few requests a day); the
+   * Savings Plans bought, queued ones included (free); and Cost
+   * Optimization Hub's recommendations with what each commitment it
+   * suggests would buy (free).
+   *
+   * Each Cost Explorer family is granted by its prefix - GetCostAndUsage*,
+   * GetSavingsPlans*, GetReservation* - all of them reads: the access
+   * key's user holds its inline policy to IAM's 2,048 characters, and the
+   * names written out one by one no longer fit beside the rest.
    */
   {
     purpose: "Read what the account costs, from Cost Explorer",
-    actions: ["ce:GetCostAndUsage"],
+    actions: [
+      "ce:GetCostAndUsage*",
+      "ce:GetSavingsPlans*",
+      "ce:GetReservation*",
+      "savingsplans:DescribeSavingsPlans",
+    ],
   },
   {
     purpose: "Read the ways to spend less, from Cost Optimization Hub",
-    actions: ["cost-optimization-hub:ListRecommendations"],
+    actions: [
+      "cost-optimization-hub:ListRecommendations",
+      "cost-optimization-hub:GetRecommendation",
+    ],
   },
   {
     purpose:
@@ -211,16 +314,72 @@ export const AWS_READ_ONLY_ACTIONS: Array<string> =
   );
 
 /*
+ * Whether an action is one of those granted, the way IAM reads a policy:
+ * case aside, and with a `*` in a granted action standing for any run of
+ * characters ("elasticloadbalancing:Describe*" grants
+ * "elasticloadbalancing:DescribeTargetHealth").
+ */
+export function isAwsActionGranted(
+  action: string,
+  granted: ReadonlyArray<string> = AWS_READ_ONLY_ACTIONS,
+): boolean {
+  const wanted: string = action.trim().toLowerCase();
+
+  return granted.some((entry: string): boolean => {
+    const pattern: string = entry.trim().toLowerCase();
+
+    if (!pattern.includes("*")) {
+      return pattern === wanted;
+    }
+
+    const parts: Array<string> = pattern.split("*");
+    let position: number = 0;
+
+    for (let index: number = 0; index < parts.length; index++) {
+      const part: string = parts[index]!;
+
+      if (index === 0) {
+        if (!wanted.startsWith(part)) {
+          return false;
+        }
+
+        position = part.length;
+        continue;
+      }
+
+      if (index === parts.length - 1) {
+        return wanted.length - part.length >= position && wanted.endsWith(part);
+      }
+
+      const found: number = wanted.indexOf(part, position);
+
+      if (found < 0) {
+        return false;
+      }
+
+      position = found + part.length;
+    }
+
+    return true;
+  });
+}
+
+/*
  * Actions allowed only on some resources. API Gateway's reads are one
  * action for every path, so it is allowed on the APIs' own definitions
  * only - never on /apikeys, which can return a key's value.
+ *
+ * One pattern a kind of API: /restapis* is /restapis and every path under
+ * it, as /restapis and /restapis/* were, since no other path of API
+ * Gateway's starts with /restapis (nor with /apis). The access key's user
+ * holds this policy inline, where IAM allows 2,048 characters in all:
+ * with Cost Explorer's commitment reads and Elastic Beanstalk's list, the
+ * four patterns took it to 2,070.
  */
 export const AWS_SCOPED_READ_RESOURCES: Record<string, Array<string>> = {
   "apigateway:GET": [
-    "arn:aws:apigateway:*::/restapis",
-    "arn:aws:apigateway:*::/restapis/*",
-    "arn:aws:apigateway:*::/apis",
-    "arn:aws:apigateway:*::/apis/*",
+    "arn:aws:apigateway:*::/restapis*",
+    "arn:aws:apigateway:*::/apis*",
   ],
 };
 
@@ -254,11 +413,49 @@ export const GCP_READ_ONLY_ROLES: Array<string> = [
  * Compute Viewer, for the machine type and idle resource recommendations.
  */
 export const AZURE_COST_ROLE: string = "Cost Management Reader";
+
+/*
+ * What lists a tenant's reservations and savings plans (#11011): each is a
+ * tenant resource that takes no role from a subscription, so the app is
+ * given its reader role at the tenant's provider scope. Only a Global
+ * Administrator with elevated access may grant one there, so the command
+ * tries and, when refused, says how to grant it later - the rest of the
+ * connection works without it, and Cloud > Spend > Commitments says what is
+ * missing.
+ */
+export const AZURE_COMMITMENT_READER_ROLES: ReadonlyArray<{
+  role: string;
+  scope: string;
+}> = [
+  { role: "Reservations Reader", scope: "/providers/Microsoft.Capacity" },
+  {
+    role: "Savings plan Reader",
+    scope: "/providers/Microsoft.BillingBenefits",
+  },
+];
+
+export function getAzureCommitmentRoleLines(): Array<string> {
+  return AZURE_COMMITMENT_READER_ROLES.map(
+    (entry: { role: string; scope: string }): string => {
+      return `az role assignment create --assignee "$APP" --role "${entry.role}" --scope "${entry.scope}" > /dev/null 2>&1 || echo "${entry.role} was not granted: a Global Administrator with elevated access can run this line again to list reservations and savings plans." >&2`;
+    },
+  );
+}
 export const GCP_COST_QUERY_ROLE: string = "roles/bigquery.jobUser";
 export const GCP_RECOMMENDER_ROLE: string = "roles/recommender.computeViewer";
 export const GCP_COST_ROLES: Array<string> = [
   GCP_COST_QUERY_ROLE,
   GCP_RECOMMENDER_ROLE,
+];
+
+/*
+ * The Google Cloud APIs the blocklist calls in Cloud Armor (#10349):
+ * security policies are Compute Engine's, address groups Network
+ * Security's.
+ */
+export const GCP_CLOUD_ARMOR_BLOCKLIST_SERVICES: Array<string> = [
+  "compute.googleapis.com",
+  "networksecurity.googleapis.com",
 ];
 
 // The Google Cloud APIs a connection calls, turned on by the command.
@@ -597,6 +794,22 @@ function getAzureResponseRoleLines(): Array<string> {
 
 const EXTERNAL_ID_PREFIX: string = "oneuptime-";
 
+// The hexadecimal digits of an external id, after its prefix.
+export const AWS_EXTERNAL_ID_DIGITS: number = 32;
+
+/*
+ * An external id as every project's is written: "oneuptime-" and 32
+ * lowercase hexadecimal digits. The project's own digits are its hash
+ * (getAwsExternalIdForProject); the role check's are random
+ * (AwsSts.probeRoleExternalId), so a trust policy that lets in any id of
+ * this shape ("oneuptime-*") lets the check in too.
+ */
+export function formatAwsExternalId(digits: string): string {
+  return `${EXTERNAL_ID_PREFIX}${digits
+    .toLowerCase()
+    .slice(0, AWS_EXTERNAL_ID_DIGITS)}`;
+}
+
 /*
  * The external id an AWS role trusts OneUptime with, for one project.
  *
@@ -607,11 +820,32 @@ const EXTERNAL_ID_PREFIX: string = "oneuptime-";
  * always read with its own project's external id, so a role ARN copied
  * from another project fails to assume - its trust policy names a
  * different id. It is not a secret.
+ *
+ * Only AWS enforces it, and only for a role whose trust policy has the
+ * condition (getAwsExternalIdCondition): OneUptime refuses a role without
+ * it before reading anything through it (#10405).
  */
 export function getAwsExternalIdForProject(projectId: string): string {
-  return `${EXTERNAL_ID_PREFIX}${Crypto.getSha256Hash(
-    `cloud-connection-aws-external-id:${projectId.trim().toLowerCase()}`,
-  ).slice(0, 32)}`;
+  return formatAwsExternalId(
+    Crypto.getSha256Hash(
+      `cloud-connection-aws-external-id:${projectId.trim().toLowerCase()}`,
+    ),
+  );
+}
+
+// The condition of a role's trust policy that holds OneUptime to one project's external id.
+export function getAwsExternalIdCondition(externalId: string): {
+  StringEquals: { "sts:ExternalId": string };
+} {
+  return { StringEquals: { "sts:ExternalId": externalId } };
+}
+
+/*
+ * The condition as the trust policy the setup command writes has it,
+ * `"Condition":{...}`: what a role made by hand is told to add.
+ */
+export function getAwsExternalIdConditionText(externalId: string): string {
+  return `"Condition":${JSON.stringify(getAwsExternalIdCondition(externalId))}`;
 }
 
 /*
@@ -620,11 +854,289 @@ export function getAwsExternalIdForProject(projectId: string): string {
  * the project that ran the command last.
  */
 export function getAwsRoleNameForExternalId(externalId: string): string {
-  const suffix: string = externalId.startsWith(EXTERNAL_ID_PREFIX)
+  return `${CLOUD_CONNECTION_READ_ONLY_NAME}-${getAwsExternalIdSuffix(externalId)}`;
+}
+
+/*
+ * What tells one project's resources in an AWS account from another's: the
+ * first eight hexadecimal digits of its external id, as its role's name
+ * carries them ("OneUptimeReadOnly-1a2b3c4d") and its AWS WAF IP sets'
+ * names do ("oneuptime-1a2b3c4d-block-ipv4").
+ */
+export function getAwsExternalIdSuffix(externalId: string): string {
+  return externalId.startsWith(EXTERNAL_ID_PREFIX)
     ? externalId.slice(EXTERNAL_ID_PREFIX.length, EXTERNAL_ID_PREFIX.length + 8)
     : externalId.slice(0, 8);
+}
 
-  return `${CLOUD_CONNECTION_READ_ONLY_NAME}-${suffix}`;
+/*
+ * THE BLOCKLIST IN AWS WAF (#10344): what a connection whose "Block
+ * addresses in AWS WAF" is on may do, on a setting of its own
+ * (wafBlocklist) - the project's blocklist kept in IP sets of OneUptime's
+ * own, and those sets blocked by a rule in the web ACLs picked on the
+ * Blocklist page (Types/CloudConnection/AwsWafBlocklist says what each is
+ * called and how its rule reads).
+ *
+ *   Both choices: a fourth inline policy, OneUptimeWafBlocklist, that lists
+ *     the account's IP sets (wafv2:ListIPSets, which names no resource),
+ *     reads, creates, updates and deletes the project's own IP sets - those
+ *     named oneuptime-<the project's suffix>-, never another project's or
+ *     the customer's - and reads the requests a web ACL's rules sampled
+ *     (wafv2:GetSampledRequests), the evidence a case's block step shows.
+ *   "rule" adds wafv2:UpdateWebACL, which writes a web ACL whole: on the
+ *     web ACLs, and on every IP set, regex pattern set, rule group and
+ *     managed rule set one may reference, since AWS checks the call against
+ *     each resource the web ACL names, the customer's own included.
+ *     OneUptime changes nothing in a web ACL but its own two rules.
+ *   "code" leaves it out: the team adds the rule to the web ACL it keeps in
+ *     Terraform or CloudFormation, and OneUptime reads it back
+ *     (wafv2:GetWebACL, in the read-only policy already).
+ *
+ * The access key's user takes the policy through a group of the project's
+ * own, OneUptimeWafBlocklist-<suffix>: its inline policies are full, and
+ * the user is shared by every project connected with a key.
+ *
+ * "off" adds nothing, so it leaves what an earlier command granted until it
+ * is removed (aws iam delete-role-policy --policy-name
+ * OneUptimeWafBlocklist).
+ */
+export const AWS_WAF_BLOCKLIST_POLICY_NAME: string = "OneUptimeWafBlocklist";
+
+// The project's own group the access key's user takes the policy through.
+export function getAwsWafBlocklistGroupName(externalId: string): string {
+  return `${AWS_WAF_BLOCKLIST_POLICY_NAME}-${getAwsExternalIdSuffix(externalId)}`;
+}
+
+/*
+ * The start of the name of every IP set the project keeps in AWS WAF:
+ * "oneuptime-1a2b3c4d". AWS WAF names allow letters, digits, "_" and "-".
+ */
+export function getAwsWafIpSetNamePrefix(externalId: string): string {
+  return `oneuptime-${getAwsExternalIdSuffix(externalId)}`;
+}
+
+// Listing a scope's IP sets, which AWS checks against no resource.
+export const AWS_WAF_BLOCKLIST_LIST_ACTIONS: Array<string> = [
+  "wafv2:ListIPSets",
+];
+
+// What OneUptime does with its own IP sets.
+export const AWS_WAF_BLOCKLIST_IP_SET_ACTIONS: Array<string> = [
+  "wafv2:GetIPSet",
+  "wafv2:CreateIPSet",
+  "wafv2:UpdateIPSet",
+  "wafv2:DeleteIPSet",
+];
+
+// The requests a web ACL's rules sampled: the evidence a block holds.
+export const AWS_WAF_BLOCKLIST_EVIDENCE_ACTIONS: Array<string> = [
+  "wafv2:GetSampledRequests",
+];
+
+// Only when OneUptime adds its rule itself.
+export const AWS_WAF_BLOCKLIST_RULE_ACTIONS: Array<string> = [
+  "wafv2:UpdateWebACL",
+];
+
+// Every action the blocklist's AWS WAF writes may call, by choice.
+export function getAwsWafBlocklistActions(
+  choice: CloudConnectionWafBlocklist | undefined,
+): Array<string> {
+  if (!isCloudConnectionWafBlocklistOn(choice)) {
+    return [];
+  }
+
+  return [
+    ...AWS_WAF_BLOCKLIST_LIST_ACTIONS,
+    ...AWS_WAF_BLOCKLIST_IP_SET_ACTIONS,
+    ...AWS_WAF_BLOCKLIST_EVIDENCE_ACTIONS,
+    ...(doesCloudConnectionWafBlocklistAddRule(choice)
+      ? AWS_WAF_BLOCKLIST_RULE_ACTIONS
+      : []),
+  ];
+}
+
+// The project's own IP sets, in every Region and scope ("regional", "global").
+export function getAwsWafIpSetResource(externalId: string): string {
+  return `arn:aws:wafv2:*:*:*/ipset/${getAwsWafIpSetNamePrefix(externalId)}-*/*`;
+}
+
+// Any web ACL, for its sampled requests and - "rule" - its update.
+export const AWS_WAF_WEB_ACL_RESOURCE: string =
+  "arn:aws:wafv2:*:*:*/webacl/*/*";
+
+/*
+ * What wafv2:UpdateWebACL is checked against: the web ACL, and everything
+ * a web ACL may reference.
+ */
+export const AWS_WAF_WEB_ACL_UPDATE_RESOURCES: Array<string> = [
+  AWS_WAF_WEB_ACL_RESOURCE,
+  "arn:aws:wafv2:*:*:*/ipset/*/*",
+  "arn:aws:wafv2:*:*:*/regexpatternset/*/*",
+  "arn:aws:wafv2:*:*:*/rulegroup/*/*",
+  "arn:aws:wafv2:*:*:*/managedruleset/*/*",
+];
+
+/*
+ * The blocklist's policy for a choice, or null when it is off: a statement
+ * for each kind of resource, so each action is allowed on what it needs
+ * and no more.
+ */
+export function getAwsWafBlocklistPolicy(
+  choice: CloudConnectionWafBlocklist | undefined,
+  externalId: string,
+): { Version: string; Statement: Array<AwsPolicyStatement> } | null {
+  if (!isCloudConnectionWafBlocklistOn(choice)) {
+    return null;
+  }
+
+  return {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: [...AWS_WAF_BLOCKLIST_LIST_ACTIONS],
+        Resource: "*",
+      },
+      {
+        Effect: "Allow",
+        Action: [...AWS_WAF_BLOCKLIST_IP_SET_ACTIONS],
+        Resource: getAwsWafIpSetResource(externalId),
+      },
+      {
+        Effect: "Allow",
+        Action: [...AWS_WAF_BLOCKLIST_EVIDENCE_ACTIONS],
+        Resource: AWS_WAF_WEB_ACL_RESOURCE,
+      },
+      ...(doesCloudConnectionWafBlocklistAddRule(choice)
+        ? [
+            {
+              Effect: "Allow",
+              Action: [...AWS_WAF_BLOCKLIST_RULE_ACTIONS],
+              Resource: [...AWS_WAF_WEB_ACL_UPDATE_RESOURCES],
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
+// The blocklist's policy as the commands write it; "" when it is off.
+export function getAwsWafBlocklistPolicyDocument(
+  choice: CloudConnectionWafBlocklist | undefined,
+  externalId: string,
+): string {
+  const policy: ReturnType<typeof getAwsWafBlocklistPolicy> =
+    getAwsWafBlocklistPolicy(choice, externalId);
+
+  return policy ? JSON.stringify(policy) : "";
+}
+
+/*
+ * SECURITY CASE CHECKS (#10900, #11038, #11377): what a connection whose
+ * "Security case checks" is on may read, on a setting of its own
+ * (securityCaseChecks)
+ * - exactly the reads the Fix step "Undo what changed on the account" makes
+ * of an IAM user or role its case's CloudTrail events name, each a change
+ * an attack can make (AttackAccountChanges):
+ *
+ *   iam:GetUser                    the user is still there (CreateUser)
+ *   iam:ListAccessKeys             the key is still there and active
+ *                                  (CreateAccessKey): its id and status,
+ *                                  never its secret
+ *   iam:GetLoginProfile            the user still has a console password
+ *                                  (CreateLoginProfile): that one is set,
+ *                                  never the password
+ *   iam:ListAttachedUserPolicies   a managed policy is still attached
+ *                                  (AttachUserPolicy)
+ *   iam:ListUserPolicies           an inline policy is still there, by its
+ *                                  name (PutUserPolicy)
+ *   iam:GetUserPolicy              its document is still the one the attack
+ *                                  wrote (#11377): a policy put back as it
+ *                                  was is the attack's undone
+ *   iam:ListGroupsForUser          the user is still in the group
+ *                                  (AddUserToGroup)
+ *   iam:ListMFADevices             the MFA device is still the user's
+ *                                  (EnableMFADevice)
+ *   iam:GetRole                    the role is still there (CreateRole),
+ *                                  and whom its trust policy trusts now
+ *                                  (UpdateAssumeRolePolicy)
+ *   iam:ListAttachedRolePolicies   a managed policy is still attached to
+ *                                  the role (AttachRolePolicy)
+ *   iam:ListRolePolicies           the role's inline policy is still
+ *                                  there, by its name (PutRolePolicy)
+ *   iam:GetRolePolicy              and its document is still the attack's
+ *                                  (#11377)
+ *
+ * A fifth inline policy, OneUptimeSecurityCaseChecks, on every resource:
+ * each action acts on an IAM user or role and nothing else, so "*" grants
+ * no more than every user's and role's ARN would, in every partition.
+ * Nothing reads a secret, a managed policy's versions, a group's settings,
+ * or anything IAM writes, and OneUptime never deletes or edits a user or a
+ * role: the undoing is a person's. An inline policy's document says what
+ * it grants, and only the policy an attack wrote is read. The access key's
+ * user, whose inline policies are full, takes it through a group of the
+ * same name, as it takes Data Security's.
+ *
+ * A connection set up before the role reads were added grants only the
+ * user's, and one set up before the documents' reads (#11377) grants
+ * neither document: its command, run again, grants them, and until it is
+ * the step says to run it (CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN).
+ *
+ * "off" adds nothing, so it leaves what an earlier command granted until
+ * it is removed (aws iam delete-role-policy --policy-name
+ * OneUptimeSecurityCaseChecks).
+ */
+export const AWS_SECURITY_CASE_CHECKS_POLICY_NAME: string =
+  "OneUptimeSecurityCaseChecks";
+
+// The group the access key's user takes the policy through.
+export const AWS_SECURITY_CASE_CHECKS_GROUP_NAME: string =
+  AWS_SECURITY_CASE_CHECKS_POLICY_NAME;
+
+export const AWS_SECURITY_CASE_CHECKS_ACTIONS: ReadonlyArray<string> = [
+  "iam:GetUser",
+  "iam:ListAccessKeys",
+  "iam:GetLoginProfile",
+  "iam:ListAttachedUserPolicies",
+  "iam:ListUserPolicies",
+  "iam:GetUserPolicy",
+  "iam:ListGroupsForUser",
+  "iam:ListMFADevices",
+  "iam:GetRole",
+  "iam:ListAttachedRolePolicies",
+  "iam:ListRolePolicies",
+  "iam:GetRolePolicy",
+];
+
+// The policy, or null when Security case checks are off.
+export function getAwsSecurityCaseChecksPolicy(
+  choice: CloudConnectionSecurityCaseChecks | undefined,
+): { Version: string; Statement: Array<AwsPolicyStatement> } | null {
+  if (!isCloudConnectionSecurityCaseChecksOn(choice)) {
+    return null;
+  }
+
+  return {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: [...AWS_SECURITY_CASE_CHECKS_ACTIONS],
+        Resource: "*",
+      },
+    ],
+  };
+}
+
+// The policy as the commands write it; "" when it is off.
+export function getAwsSecurityCaseChecksPolicyDocument(
+  choice: CloudConnectionSecurityCaseChecks | undefined,
+): string {
+  const policy: ReturnType<typeof getAwsSecurityCaseChecksPolicy> =
+    getAwsSecurityCaseChecksPolicy(choice);
+
+  return policy ? JSON.stringify(policy) : "";
 }
 
 /*
@@ -705,7 +1217,7 @@ export function getAwsTrustPolicyDocument(data: {
         Effect: "Allow",
         Principal: { AWS: data.trustedPrincipalArn },
         Action: "sts:AssumeRole",
-        Condition: { StringEquals: { "sts:ExternalId": data.externalId } },
+        Condition: getAwsExternalIdCondition(data.externalId),
       },
     ],
   });
@@ -726,6 +1238,12 @@ export function getAwsRoleSetupCommand(data: {
   dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
   // The response policy, a third; none unless "block".
   dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+  // The blocklist's AWS WAF policy, a fourth; none unless on.
+  wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+  // Security case checks' IAM reads, a fifth; none unless on.
+  securityCaseChecks?: CloudConnectionSecurityCaseChecks | undefined;
+  // Savings actions' policy, a sixth; none unless on.
+  savingsActions?: CloudSavingsActionsAccess | undefined;
 }): string {
   const role: string = getAwsRoleNameForExternalId(data.externalId);
   const trust: string = getAwsTrustPolicyDocument(data);
@@ -745,6 +1263,21 @@ export function getAwsRoleSetupCommand(data: {
           `aws iam put-role-policy --role-name "$ROLE" --policy-name ${AWS_DATA_SECURITY_RESPONSE_POLICY_NAME} --policy-document '${getAwsDataSecurityResponsePolicyDocument(data.dataSecurityResponse)}'`,
         ]
       : []),
+    ...(isCloudConnectionWafBlocklistOn(data.wafBlocklist)
+      ? [
+          `aws iam put-role-policy --role-name "$ROLE" --policy-name ${AWS_WAF_BLOCKLIST_POLICY_NAME} --policy-document '${getAwsWafBlocklistPolicyDocument(data.wafBlocklist, data.externalId)}'`,
+        ]
+      : []),
+    ...(isCloudConnectionSecurityCaseChecksOn(data.securityCaseChecks)
+      ? [
+          `aws iam put-role-policy --role-name "$ROLE" --policy-name ${AWS_SECURITY_CASE_CHECKS_POLICY_NAME} --policy-document '${getAwsSecurityCaseChecksPolicyDocument(data.securityCaseChecks)}'`,
+        ]
+      : []),
+    ...(isCloudConnectionSavingsActionsOn(data.savingsActions)
+      ? [
+          `aws iam put-role-policy --role-name "$ROLE" --policy-name ${AWS_SAVINGS_ACTIONS_POLICY_NAME} --policy-document '${getAwsSavingsActionsPolicyDocument(data.savingsActions)}'`,
+        ]
+      : []),
     `aws iam get-role --role-name "$ROLE" --query Role.Arn --output text`,
   ].join("\n");
 }
@@ -761,24 +1294,74 @@ export function getAwsReadOnlyRoleTemplate(data: {
   dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
   // The response policy, a third; none unless "block".
   dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+  // The blocklist's AWS WAF policy, a fourth; none unless on.
+  wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+  // Security case checks' IAM reads, a fifth; none unless on.
+  securityCaseChecks?: CloudConnectionSecurityCaseChecks | undefined;
+  // Savings actions' policy, a sixth; none unless on.
+  savingsActions?: CloudSavingsActionsAccess | undefined;
 }): string {
+  const savings: ReturnType<typeof getAwsSavingsActionsPolicy> =
+    getAwsSavingsActionsPolicy(data.savingsActions);
   const dataSecurity: ReturnType<typeof getAwsDataSecurityPolicy> =
     getAwsDataSecurityPolicy(data.dataSecurity);
   const response: ReturnType<typeof getAwsDataSecurityResponsePolicy> =
     getAwsDataSecurityResponsePolicy(data.dataSecurityResponse);
-  const reads: string =
+  const waf: ReturnType<typeof getAwsWafBlocklistPolicy> =
+    getAwsWafBlocklistPolicy(data.wafBlocklist, data.externalId);
+  const caseChecks: ReturnType<typeof getAwsSecurityCaseChecksPolicy> =
+    getAwsSecurityCaseChecksPolicy(data.securityCaseChecks);
+  const dataStores: string =
     data.dataSecurity === "content"
-      ? ", and its data stores' configuration and samples of their content"
+      ? "its data stores' configuration and samples of their content"
       : dataSecurity
-        ? ", and its data stores' configuration"
+        ? "its data stores' configuration"
         : "";
-  const writes: string = response
-    ? "; it may also block a data store's public access and sharing"
+  // Which of each, never a key's secret or a password.
+  const iamUsers: string = caseChecks
+    ? "which keys, console passwords, policies, groups and MFA devices its IAM users have, and which policies its IAM roles have and whom they trust"
     : "";
+  const reads: string = [dataStores, iamUsers]
+    .filter((what: string): boolean => {
+      return Boolean(what);
+    })
+    .map((what: string): string => {
+      return `, and ${what}`;
+    })
+    .join("");
+  /*
+   * A role that may write does not "only read": it may close a data
+   * store's exposures and fix its settings, as Data security response's
+   * choice says - its versioning, ownership and point-in-time recovery as
+   * well as its public access and sharing - and keep the blocklist's IP
+   * sets in AWS WAF, and its rule in web ACLs when it adds it itself.
+   */
+  const mayAlso: Array<string> = [
+    ...(response
+      ? ["close a data store's exposures and fix its settings"]
+      : []),
+    ...(waf
+      ? [
+          doesCloudConnectionWafBlocklistAddRule(data.wafBlocklist)
+            ? "keep OneUptime's IP sets in AWS WAF and its rule in web ACLs"
+            : "keep OneUptime's IP sets in AWS WAF",
+        ]
+      : []),
+    ...(savings
+      ? [
+          data.savingsActions === CloudSavingsActionsAccess.Resize
+            ? "act on the savings an owner approves, resizing included"
+            : "act on the savings an owner approves",
+        ]
+      : []),
+  ];
+  const verb: string = mayAlso.length > 0 ? "reads" : "can only read";
+  const writes: string =
+    mayAlso.length > 0 ? `; it may also ${mayAlso.join(", and ")}` : "";
 
   return JSON.stringify({
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: `OneUptime: a role that can only read this account's metrics, resources, changes and health events${reads}${writes}.`,
+    Description: `OneUptime: a role that ${verb} this account's metrics, resources, changes and health events${reads}${writes}.`,
     Resources: {
       OneUptimeReadOnlyRole: {
         Type: "AWS::IAM::Role",
@@ -803,6 +1386,30 @@ export function getAwsReadOnlyRoleTemplate(data: {
                   {
                     PolicyName: AWS_DATA_SECURITY_RESPONSE_POLICY_NAME,
                     PolicyDocument: response,
+                  },
+                ]
+              : []),
+            ...(waf
+              ? [
+                  {
+                    PolicyName: AWS_WAF_BLOCKLIST_POLICY_NAME,
+                    PolicyDocument: waf,
+                  },
+                ]
+              : []),
+            ...(caseChecks
+              ? [
+                  {
+                    PolicyName: AWS_SECURITY_CASE_CHECKS_POLICY_NAME,
+                    PolicyDocument: caseChecks,
+                  },
+                ]
+              : []),
+            ...(savings
+              ? [
+                  {
+                    PolicyName: AWS_SAVINGS_ACTIONS_POLICY_NAME,
+                    PolicyDocument: savings,
                   },
                 ]
               : []),
@@ -833,6 +1440,12 @@ export function getAwsOrganizationSetupCommand(data: {
   dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
   // The response policy in every account's role; none unless "block".
   dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+  // The blocklist's AWS WAF policy in every account's role; none unless on.
+  wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+  // Security case checks' IAM reads in every account's role; none unless on.
+  securityCaseChecks?: CloudConnectionSecurityCaseChecks | undefined;
+  // Savings actions' policy in every account's role; none unless on.
+  savingsActions?: CloudSavingsActionsAccess | undefined;
 }): string {
   const stackSet: string = getAwsOrganizationStackSetName(data.externalId);
 
@@ -861,6 +1474,14 @@ export function getAwsAccessKeySetupCommand(
   options: {
     dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
     dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+    // The blocklist's AWS WAF policy, in the project's own group; none unless on.
+    wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+    // The project's external id, which names its IP sets: needed once the blocklist is on.
+    externalId?: string | undefined;
+    // Security case checks' IAM reads, in a group of their own; none unless on.
+    securityCaseChecks?: CloudConnectionSecurityCaseChecks | undefined;
+    // Savings actions' policy, in a group of its own; none unless on.
+    savingsActions?: CloudSavingsActionsAccess | undefined;
   } = {},
 ): string {
   const user: string = CLOUD_CONNECTION_READ_ONLY_NAME;
@@ -869,6 +1490,21 @@ export function getAwsAccessKeySetupCommand(
   const responds: boolean = isCloudConnectionDataSecurityResponseOn(
     options.dataSecurityResponse,
   );
+  const blocks: boolean = isCloudConnectionWafBlocklistOn(options.wafBlocklist);
+  const checksCases: boolean = isCloudConnectionSecurityCaseChecksOn(
+    options.securityCaseChecks,
+  );
+  const caseChecksGroup: string = AWS_SECURITY_CASE_CHECKS_GROUP_NAME;
+
+  if (blocks && !options.externalId) {
+    throw new BadDataException(
+      "The blocklist's AWS WAF policy names the project's IP sets, so the command needs the project's external id.",
+    );
+  }
+
+  const wafGroup: string = blocks
+    ? getAwsWafBlocklistGroupName(options.externalId!)
+    : "";
 
   return [
     `aws iam create-user --user-name ${user} > /dev/null 2>&1 || true`,
@@ -889,6 +1525,27 @@ export function getAwsAccessKeySetupCommand(
     ...(reads || responds
       ? [`aws iam add-user-to-group --user-name ${user} --group-name ${group}`]
       : []),
+    ...(blocks
+      ? [
+          `aws iam create-group --group-name ${wafGroup} > /dev/null 2>&1 || true`,
+          `aws iam put-group-policy --group-name ${wafGroup} --policy-name ${AWS_WAF_BLOCKLIST_POLICY_NAME} --policy-document '${getAwsWafBlocklistPolicyDocument(options.wafBlocklist, options.externalId!)}'`,
+          `aws iam add-user-to-group --user-name ${user} --group-name ${wafGroup}`,
+        ]
+      : []),
+    ...(checksCases
+      ? [
+          `aws iam create-group --group-name ${caseChecksGroup} > /dev/null 2>&1 || true`,
+          `aws iam put-group-policy --group-name ${caseChecksGroup} --policy-name ${AWS_SECURITY_CASE_CHECKS_POLICY_NAME} --policy-document '${getAwsSecurityCaseChecksPolicyDocument(options.securityCaseChecks)}'`,
+          `aws iam add-user-to-group --user-name ${user} --group-name ${caseChecksGroup}`,
+        ]
+      : []),
+    ...(isCloudConnectionSavingsActionsOn(options.savingsActions)
+      ? [
+          `aws iam create-group --group-name ${AWS_SAVINGS_ACTIONS_GROUP_NAME} > /dev/null 2>&1 || true`,
+          `aws iam put-group-policy --group-name ${AWS_SAVINGS_ACTIONS_GROUP_NAME} --policy-name ${AWS_SAVINGS_ACTIONS_POLICY_NAME} --policy-document '${getAwsSavingsActionsPolicyDocument(options.savingsActions)}'`,
+          `aws iam add-user-to-group --user-name ${user} --group-name ${AWS_SAVINGS_ACTIONS_GROUP_NAME}`,
+        ]
+      : []),
     `aws iam create-access-key --user-name ${user}`,
   ].join("\n");
 }
@@ -904,6 +1561,18 @@ export function getAzureSetupCommand(
   dataSecurity: CloudConnectionDataSecurityLevel = "off",
   // "block" adds the response's custom role, made for and assigned on the same scope.
   dataSecurityResponse: CloudConnectionDataSecurityResponse = "off",
+  /*
+   * On adds the blocklist's custom role (#10348), OneUptime WAF Blocklist:
+   * read and write on both kinds of WAF policy, made for and assigned on
+   * the same scope. The Add WAF dialog gives the lines that assign it on
+   * one policy alone, for a connection set up without it.
+   */
+  wafBlocklist: CloudConnectionWafBlocklist = "off",
+  /*
+   * On adds Savings actions' custom role (#11010), OneUptime Savings
+   * Actions, made for and assigned on the same scope.
+   */
+  savingsActions: CloudSavingsActionsAccess = CloudSavingsActionsAccess.Off,
 ): string {
   const scopeLine: string =
     scope === CloudConnectionSetupScope.Organization
@@ -923,6 +1592,12 @@ export function getAzureSetupCommand(
     ...(isCloudConnectionDataSecurityResponseOn(dataSecurityResponse)
       ? getAzureResponseRoleLines()
       : []),
+    ...(isCloudConnectionWafBlocklistOn(wafBlocklist)
+      ? getAzureWafBlocklistRoleLines()
+      : []),
+    ...getAzureSavingsActionsRoleLines(savingsActions),
+    // Last of the roles: the two only a Global Administrator may grant, which may be refused.
+    ...getAzureCommitmentRoleLines(),
     `END=$(az ad app credential list --id "$APP" --query "max([].endDateTime)" --output tsv)`,
     `echo "$OUT" | jq --arg end "$END" '. + {endDateTime: $end}'`,
   ].join("\n");
@@ -939,6 +1614,18 @@ export function getGcpSetupCommand(
   dataSecurity: CloudConnectionDataSecurityLevel = "off",
   // "block" adds the response's custom role, made where the command binds roles.
   dataSecurityResponse: CloudConnectionDataSecurityResponse = "off",
+  /*
+   * On adds the blocklist's custom role (#10349),
+   * oneuptimeCloudArmorBlocklist, made and bound where the command binds
+   * roles, and turns on the Compute and Network Security APIs it calls.
+   */
+  wafBlocklist: CloudConnectionWafBlocklist = "off",
+  /*
+   * On adds Savings actions' custom role (#11010), oneuptimeSavingsActions,
+   * made and bound where the command binds roles, and turns on the
+   * Compute Engine API it calls.
+   */
+  savingsActions: CloudSavingsActionsAccess = CloudSavingsActionsAccess.Off,
 ): string {
   const member: string = `${GCP_SERVICE_ACCOUNT_ID}@$PROJECT_ID.iam.gserviceaccount.com`;
   const organization: boolean =
@@ -966,6 +1653,24 @@ export function getGcpSetupCommand(
       ]
     : [];
 
+  const blocks: boolean = isCloudConnectionWafBlocklistOn(wafBlocklist);
+  /*
+   * The APIs it calls on a line of their own, before its role: a choice
+   * only adds lines to the command it changes.
+   */
+  const wafLines: Array<string> = blocks
+    ? [
+        `gcloud services enable ${GCP_CLOUD_ARMOR_BLOCKLIST_SERVICES.join(" ")}`,
+        ...getGcpCloudArmorBlocklistRoleLines({
+          roleHome,
+          roleName: organization
+            ? `organizations/$ORG_ID/roles/${GCP_CLOUD_ARMOR_BLOCKLIST_ROLE_ID}`
+            : `projects/$PROJECT_ID/roles/${GCP_CLOUD_ARMOR_BLOCKLIST_ROLE_ID}`,
+          bind,
+        }),
+      ]
+    : [];
+
   return [
     "PROJECT_ID=$(gcloud config get-value project)",
     ...(scope === CloudConnectionSetupScope.Organization
@@ -984,6 +1689,15 @@ export function getGcpSetupCommand(
     ...GCP_COST_ROLES.map(bind),
     ...(content ? GCP_DATA_SECURITY_CONTENT_ROLES.map(bind) : []),
     ...responseLines,
+    ...wafLines,
+    ...getGcpSavingsActionsRoleLines({
+      access: savingsActions,
+      roleHome,
+      roleName: organization
+        ? `organizations/$ORG_ID/roles/${GCP_SAVINGS_ACTIONS_ROLE_ID}`
+        : `projects/$PROJECT_ID/roles/${GCP_SAVINGS_ACTIONS_ROLE_ID}`,
+      bind,
+    }),
     `gcloud iam service-accounts keys create oneuptime-key.json --iam-account "${member}"`,
     "cat oneuptime-key.json && rm oneuptime-key.json",
   ].join("\n");
@@ -999,13 +1713,20 @@ export interface CloudConnectionCommandContext {
   dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
   // Whether playbooks may close an exposure (dataSecurityResponse). Off when absent.
   dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+  // AWS: whether the blocklist may block addresses in AWS WAF (wafBlocklist). Off when absent.
+  wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+  // AWS: whether security cases may read IAM users back (securityCaseChecks). Off when absent.
+  securityCaseChecks?: CloudConnectionSecurityCaseChecks | undefined;
+  // Whether OneUptime may act on savings (savingsActions). Off when absent.
+  savingsActions?: CloudSavingsActionsAccess | undefined;
 }
 
 /*
  * The command for a cloud and sign-in method, or undefined when it cannot
  * be written yet (an AWS role before this OneUptime's AWS identity is
- * known). An AWS organization is read through roles only: an access key's
- * user cannot sign in to the member accounts' roles.
+ * known, or the blocklist's AWS WAF policy before the project's external
+ * id that names its IP sets is). An AWS organization is read through roles
+ * only: an access key's user cannot sign in to the member accounts' roles.
  */
 export function getCloudConnectionSetupCommand(
   provider: CloudProvider,
@@ -1018,6 +1739,14 @@ export function getCloudConnectionSetupCommand(
     context.dataSecurity || "off";
   const dataSecurityResponse: CloudConnectionDataSecurityResponse =
     context.dataSecurityResponse || "off";
+  const wafBlocklist: CloudConnectionWafBlocklist =
+    getCloudConnectionWafBlocklist(context.wafBlocklist);
+  const securityCaseChecks: CloudConnectionSecurityCaseChecks =
+    isCloudConnectionSecurityCaseChecksOn(context.securityCaseChecks)
+      ? "on"
+      : "off";
+  const savingsActions: CloudSavingsActionsAccess =
+    getCloudConnectionSavingsActions(context.savingsActions);
 
   if (provider === CloudProvider.AWS) {
     if (method === CloudConnectionAuthMethod.AwsRole) {
@@ -1030,11 +1759,17 @@ export function getCloudConnectionSetupCommand(
         externalId: string;
         dataSecurity: CloudConnectionDataSecurityLevel;
         dataSecurityResponse: CloudConnectionDataSecurityResponse;
+        wafBlocklist: CloudConnectionWafBlocklist;
+        securityCaseChecks: CloudConnectionSecurityCaseChecks;
+        savingsActions: CloudSavingsActionsAccess;
       } = {
         trustedPrincipalArn: context.trustedPrincipalArn,
         externalId: context.externalId,
         dataSecurity,
         dataSecurityResponse,
+        wafBlocklist,
+        securityCaseChecks,
+        savingsActions,
       };
 
       return scope === CloudConnectionSetupScope.Organization
@@ -1042,14 +1777,168 @@ export function getCloudConnectionSetupCommand(
         : getAwsRoleSetupCommand(role);
     }
 
-    return getAwsAccessKeySetupCommand({ dataSecurity, dataSecurityResponse });
+    if (isCloudConnectionWafBlocklistOn(wafBlocklist) && !context.externalId) {
+      return undefined;
+    }
+
+    return getAwsAccessKeySetupCommand({
+      dataSecurity,
+      dataSecurityResponse,
+      wafBlocklist,
+      externalId: context.externalId,
+      securityCaseChecks,
+      savingsActions,
+    });
   }
 
   if (provider === CloudProvider.Azure) {
-    return getAzureSetupCommand(scope, dataSecurity, dataSecurityResponse);
+    return getAzureSetupCommand(
+      scope,
+      dataSecurity,
+      dataSecurityResponse,
+      wafBlocklist,
+      savingsActions,
+    );
   }
 
-  return getGcpSetupCommand(scope, dataSecurity, dataSecurityResponse);
+  return getGcpSetupCommand(
+    scope,
+    dataSecurity,
+    dataSecurityResponse,
+    wafBlocklist,
+    savingsActions,
+  );
+}
+
+/*
+ * THE SETTINGS A COMMAND IS WRITTEN FROM, as a connection keeps them.
+ *
+ * A connection's command grants what its settings say OneUptime will use
+ * through it: the account or its organization (readScope), what Data
+ * Security may read (dataSecurity), whether it may close an exposure
+ * (dataSecurityResponse) and, for AWS, whether the blocklist may block
+ * addresses in AWS WAF (wafBlocklist) and whether security cases may read
+ * IAM users back (securityCaseChecks), and whether OneUptime may act on
+ * savings (savingsActions) - the catalog's fields marked
+ * changesSetupCommand. They are read here the way the server reads them
+ * (the connectors' readCloudSetting for the scope, DataSecurityRunner's
+ * level, DataSecurityResponse's opt-in, the AWS WAF destinations' choice),
+ * so the command a form shows for the settings it is about to save grants
+ * exactly what the server will use: no more, no less. Anything else reads
+ * as off, and as the one account.
+ */
+export interface CloudConnectionCommandSettings {
+  scope: CloudConnectionSetupScope;
+  dataSecurity: CloudConnectionDataSecurityLevel;
+  dataSecurityResponse: CloudConnectionDataSecurityResponse;
+  wafBlocklist: CloudConnectionWafBlocklist;
+  securityCaseChecks: CloudConnectionSecurityCaseChecks;
+  savingsActions: CloudSavingsActionsAccess;
+}
+
+export function getCloudConnectionCommandSettings(
+  config: JSONObject | undefined | null,
+): CloudConnectionCommandSettings {
+  const settings: JSONObject = config || {};
+  const scope: unknown = settings[READ_SCOPE_FIELD_KEY];
+
+  return {
+    scope:
+      typeof scope === "string" &&
+      scope.trim() === CloudConnectionSetupScope.Organization
+        ? CloudConnectionSetupScope.Organization
+        : CloudConnectionSetupScope.Account,
+    dataSecurity: getCloudConnectionDataSecurityLevel(
+      settings[DATA_SECURITY_FIELD_KEY],
+    ),
+    dataSecurityResponse: isCloudConnectionDataSecurityResponseOn(
+      settings[DATA_SECURITY_RESPONSE_FIELD_KEY],
+    )
+      ? "block"
+      : "off",
+    wafBlocklist: getCloudConnectionWafBlocklist(
+      settings[WAF_BLOCKLIST_FIELD_KEY],
+    ),
+    securityCaseChecks: isCloudConnectionSecurityCaseChecksOn(
+      settings[SECURITY_CASE_CHECKS_FIELD_KEY],
+    )
+      ? "on"
+      : "off",
+    savingsActions: getCloudConnectionSavingsActions(
+      settings[SAVINGS_ACTIONS_FIELD_KEY],
+    ),
+  };
+}
+
+/*
+ * WHAT A COMMAND GRANTS BEYOND READING HOW THINGS ARE SET UP.
+ *
+ * Each cloud's explanation, under its command, and each method's hint,
+ * above it, say the access can only read, and never data or secrets. That
+ * holds for every command but one that takes either of these:
+ *   - content samples: Data Security reads samples of what the data
+ *     stores hold (s3:GetObject, Storage Blob Data Reader, Storage Object
+ *     Viewer and BigQuery Data Viewer);
+ *   - Data security response: Data Security may change a data store's
+ *     settings;
+ *   - the blocklist's IP sets in AWS WAF: OneUptime may write its own IP
+ *     sets in the account, and read the requests web ACLs sampled;
+ *   - the blocklist's rule: OneUptime may add its rule to the web ACLs
+ *     picked, which writes those web ACLs;
+ *   - Azure WAF and Cloud Armor (#10348, #10349): OneUptime may keep its own
+ *     rules in the policies picked, which writes those policies;
+ *   - Savings actions (#11010): OneUptime may stop, start and clean up what
+ *     a saving names once an owner approves it, and resize it when that is
+ *     picked too.
+ * A command that takes one is shown with words of its own instead, and a
+ * line for each of these (CloudSetupCommand), so nothing beside a command
+ * says it grants less than it does. In the order the lines are drawn.
+ */
+export enum CloudConnectionAccessExtra {
+  ContentSamples = "content-samples",
+  DataSecurityResponse = "data-security-response",
+  WafIpSets = "waf-ip-sets",
+  WafRule = "waf-rule",
+  WafPolicyRules = "waf-policy-rules",
+  SavingsActions = "savings-actions",
+  SavingsResize = "savings-resize",
+}
+
+export function getCloudConnectionAccessExtras(settings: {
+  dataSecurity?: CloudConnectionDataSecurityLevel | undefined;
+  dataSecurityResponse?: CloudConnectionDataSecurityResponse | undefined;
+  wafBlocklist?: CloudConnectionWafBlocklist | undefined;
+  // The cloud whose command it is: AWS when absent, as the setting was AWS's alone.
+  provider?: CloudProvider | undefined;
+  savingsActions?: CloudSavingsActionsAccess | undefined;
+}): Array<CloudConnectionAccessExtra> {
+  const isAws: boolean =
+    !settings.provider || settings.provider === CloudProvider.AWS;
+
+  return [
+    ...(settings.dataSecurity === "content"
+      ? [CloudConnectionAccessExtra.ContentSamples]
+      : []),
+    ...(isCloudConnectionDataSecurityResponseOn(settings.dataSecurityResponse)
+      ? [CloudConnectionAccessExtra.DataSecurityResponse]
+      : []),
+    ...(isAws && isCloudConnectionWafBlocklistOn(settings.wafBlocklist)
+      ? [CloudConnectionAccessExtra.WafIpSets]
+      : []),
+    ...(isAws && doesCloudConnectionWafBlocklistAddRule(settings.wafBlocklist)
+      ? [CloudConnectionAccessExtra.WafRule]
+      : []),
+    ...(!isAws && isCloudConnectionWafBlocklistOn(settings.wafBlocklist)
+      ? [CloudConnectionAccessExtra.WafPolicyRules]
+      : []),
+    ...(isCloudConnectionSavingsActionsOn(settings.savingsActions)
+      ? [CloudConnectionAccessExtra.SavingsActions]
+      : []),
+    ...(getCloudConnectionSavingsActions(settings.savingsActions) ===
+    CloudSavingsActionsAccess.Resize
+      ? [CloudConnectionAccessExtra.SavingsResize]
+      : []),
+  ];
 }
 
 /*

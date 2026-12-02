@@ -280,7 +280,7 @@ async function openEditor(name: string): Promise<HTMLElement> {
   const dialog: HTMLElement = await startEditing(name);
 
   await waitFor(() => {
-    expect(within(dialog).queryByTestId("component-loader")).toBeNull();
+    expect(within(dialog).queryByTestId("detail-skeleton")).toBeNull();
     expect(
       within(dialog).queryAllByRole("combobox").length +
         within(dialog).queryAllByRole("alert").length,
@@ -826,7 +826,14 @@ describe("editing a template's Custom Fields on Create", () => {
 
     await save();
 
-    await screen.findByText("Try again.");
+    /*
+     * "Try again." alone says nothing about what happened, so since #6836
+     * the modal says the server could not explain the problem, and what to
+     * do next.
+     */
+    await screen.findByText(
+      "The server ran into a problem it could not explain. Try again in a moment.",
+    );
 
     await save();
 
@@ -1044,7 +1051,7 @@ describe("editing from what is stored now, not what the page loaded", () => {
       "Edit Custom Fields on Create",
     );
 
-    expect(within(dialog).getByTestId("component-loader")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("detail-skeleton")).toBeInTheDocument();
     expect(within(dialog).queryByRole("combobox")).toBeNull();
     expect(screen.getByTestId("modal-footer-submit-button")).toBeDisabled();
 

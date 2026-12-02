@@ -15,7 +15,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
@@ -109,7 +109,7 @@ const KubernetesClusterHPAs: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -134,23 +134,27 @@ const KubernetesClusterHPAs: FunctionComponent<
           title: "Min Replicas",
           key: "minReplicas",
           description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaMinReplicas,
+          isCount: true,
         },
         {
           title: "Max Replicas",
           key: "maxReplicas",
           description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaMaxReplicas,
+          isCount: true,
         },
         {
           title: "Current",
           key: "currentReplicas",
           description:
             KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaCurrentReplicas,
+          isCount: true,
         },
         {
           title: "Desired",
           key: "desiredReplicas",
           description:
             KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaDesiredReplicas,
+          isCount: true,
         },
       ]}
       getViewRoute={(resource: KubernetesResource): Route => {

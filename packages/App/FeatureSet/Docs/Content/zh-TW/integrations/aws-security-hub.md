@@ -23,7 +23,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 
 ## 開始之前
 
-- 在 OneUptime 中擁有 Project Owner、Project Admin 或 Security Admin 角色。Security Member 和 Security Viewer 可以檢視連線及其執行歷史，但不能更改它們。
+- 在 OneUptime 中擁有專案擁有者、專案管理員或安全性管理員角色。安全性成員和安全性檢視者可以檢視連線及其執行歷史，但不能更改它們。
 - 一個在你要連線的地區中啟用了 Security Hub 的 AWS 帳戶。Security Hub 是地區性的：一個連線讀取的是一個帳戶在一個地區中持有的發現結果。
 - 要透過一個連線讀取每個帳戶和每個地區的發現結果，需要使用 Security Hub 的委派管理員帳戶，在其主地區中並開啟[跨地區聚合](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html)。**Security Hub → Settings → Regions** 會顯示主地區。
 - 從 OneUptime 應用程式和工作程序到 `securityhub.<region>.amazonaws.com`（中國地區為 `securityhub.<region>.amazonaws.com.cn`）的傳出 HTTPS，以及這些主機上準確的時鐘：AWS 會拒絕簽名時間偏差超過 5 分鐘的請求。
@@ -72,9 +72,9 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 | **地區** | 地區代碼，例如 `us-east-1`、`eu-central-1` 或 `us-gov-west-1`：讀取其他帳戶的發現結果時，填寫管理員帳戶的主地區。 |
 | **存取金鑰 ID** | 金鑰的 ID：16 到 128 個字母或數字，通常是以 `AKIA` 開頭的 20 個字元，臨時認證資訊則以 `ASIA` 開頭。 |
 | **秘密存取金鑰** | 金鑰的秘密部分。它會被加密，API 從不傳回它，也不會再次顯示。要替換它，請在連線上使用 **更新憑證**。 |
-| **Session token** | 僅用於需要它的臨時認證資訊：沒有它時 `ASIA` 金鑰會被拒絕，有它時 `AKIA` 金鑰會被拒絕。 |
+| **工作階段權杖** | 僅用於需要它的臨時認證資訊：沒有它時 `ASIA` 金鑰會被拒絕，有它時 `AKIA` 金鑰會被拒絕。 |
 
-來自 `aws sts assume-role` 或 `aws sts get-session-token` 的臨時認證資訊會過期，對於代入的角色最多 12 小時，之後輪詢會停止，直到你用 **更新憑證** 貼上新的認證資訊。使用這個範圍很窄的政策的長期金鑰，按你自己的排程輪換，就能讓輪詢無人值守地持續進行。要從臨時認證資訊切換到長期金鑰，請在 **更新憑證** 中輸入新金鑰，並開啟 **Remove the stored Session token**。
+來自 `aws sts assume-role` 或 `aws sts get-session-token` 的臨時認證資訊會過期，對於代入的角色最多 12 小時，之後輪詢會停止，直到你用 **更新憑證** 貼上新的認證資訊。使用這個範圍很窄的政策的長期金鑰，按你自己的排程輪換，就能讓輪詢無人值守地持續進行。要從臨時認證資訊切換到長期金鑰，請在 **更新憑證** 中輸入新金鑰，並開啟 **移除已儲存的工作階段權杖**。
 
 **輪詢** 步驟還有選用的 **描述**、**輪詢間隔（分鐘）**（`1` 到 `1440` 之間的整數，初始為 `5`），以及初始為開啟的 **已啟用**。
 
@@ -114,7 +114,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 - **建立時間就是游標。** 發現結果按 `CreatedAt` 列出，從不按 `FirstObservedAt` 列出。GuardDuty 在觀察到足夠的活動後才建立發現結果，控制檢查則在 Security Hub 首次檢查資源時建立，可能是活動開始後幾小時甚至幾天。基於觀察時間的游標會把它們跳過。
 - **第一次輪詢會回溯 24 小時**，所以新連線會立刻顯示最近的發現結果。
 - **之後的每次輪詢都從儲存的游標之前 30 分鐘開始。** `CreatedAt` 由發現問題的服務設定，而發現結果到達 Security Hub 的時間更晚：GuardDuty 在五分鐘內傳送新的發現結果，透過 EventBridge 傳遞失敗時最多會重試 24 小時。重疊部分會在下一次輪詢中讀取這類發現結果。在其 `CreatedAt` 之後超過 30 分鐘才到達的發現結果可能會落在游標後面：匯入它的時間範圍即可找回。
-- **一次輪詢最多讀取游標之後 24 小時。** 游標落後的連線會透過一連串 24 小時的時間窗追趕，此時它的 **健康狀況** 顯示為 **Catching up**。
+- **一次輪詢最多讀取游標之後 24 小時。** 游標落後的連線會透過一連串 24 小時的時間窗追趕，此時它的 **健康狀況** 顯示為 **正在趕上進度**。
 - **重複項按發現結果的 `Id` 去除重複**，範圍是整個專案，所以重疊部分、重試的時間窗和匯入都不會把同一個發現結果儲存兩次。
 
 ### 當一個時間窗包含的內容超過一次輪詢能讀取的量時
@@ -131,7 +131,7 @@ Stopped after 20 findings requests (the per-run request limit) before the window
 
 1. **縮小。** 下一次輪詢從同一個起點讀取長度減半的時間窗，並不斷減半，直到某個時間窗能被完整讀取，最短為一分鐘。執行的警告會說明這一點：`This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **恢復。** 一個時間窗被完整讀取後，下一個時間窗的長度會再次加倍，最長為 24 小時。
-3. **越過單獨的一分鐘。** 如果連一分鐘內的內容都超過一次輪詢能讀取的量，輪詢會越過這一分鐘，讓更新的發現結果繼續到達，之後輪詢的重疊部分也不會再回到這一分鐘。這次執行仍為 **部分**，**最近的錯誤** 顯示 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` 用 **Import this time range** 匯入這一分鐘，就能找回一次執行能讀取的內容。
+3. **越過單獨的一分鐘。** 如果連一分鐘內的內容都超過一次輪詢能讀取的量，輪詢會越過這一分鐘，讓更新的發現結果繼續到達，之後輪詢的重疊部分也不會再回到這一分鐘。這次執行仍為 **部分**，**最近的錯誤** 顯示 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` 用 **匯入此時間範圍** 匯入這一分鐘，就能找回一次執行能讀取的內容。
 
 因 AWS 的錯誤而徹底失敗的執行，會保留游標和時間窗長度，下一次輪詢會再次讀取同一個時間窗。唯一的例外是請求逾時：游標保持不變，但下一個時間窗的長度減半，因為重到無法及時得到回應的時間窗每次嘗試都會逾時。更改 **輪詢間隔（分鐘）** 不會改變這些：它決定的是輪詢多久開始一次，而不是時間窗從哪裡開始。
 
@@ -140,9 +140,9 @@ Stopped after 20 findings requests (the per-run request limit) before the window
 在連線上點選 **診斷**，可以檢視它最近的執行，並手動操作它。能更改該連線的人都可以啟動這些操作；能檢視它的人都可以閱讀歷史記錄。
 
 - **立即執行** 會立即開始一次輪詢，使用通常的游標，即使連線未處於 **已啟用** 狀態也可以。
-- **Preview findings** 讀取最長 7 天的時間範圍，不匯入任何內容。
-- **Import this time range** 在你確認後匯入最長 7 天的範圍，不會移動游標。已匯入的發現結果會被跳過。
-- 執行上的 **Copy diagnostics** 會複製它的報告以便提供給支援人員。報告從不包含認證資訊。
+- **預覽發現** 讀取最長 7 天的時間範圍，不匯入任何內容。
+- **匯入此時間範圍** 在你確認後匯入最長 7 天的範圍，不會移動游標。已匯入的發現結果會被跳過。
+- 執行上的 **複製診斷資訊** 會複製它的報告以便提供給支援人員。報告從不包含認證資訊。
 
 ## 測試連線
 
@@ -155,7 +155,7 @@ Stopped after 20 findings requests (the per-run request limit) before the window
 | **Read findings** | Security Hub 回應了該請求：該身分可以呼叫 `securityhub:GetFindings`，並且該地區中已啟用 Security Hub。 |
 | **Findings available to import** | 過去 24 小時和過去 7 天內建立了多少個發現結果，各統計一頁（100 個），所以 `100+` 表示更多。7 天內一個都沒有是警告，而不是失敗。 |
 | **Background workers**、**Poll scheduler**、**Security event storage** | OneUptime 自身的一側：有程序在處理 Worker 佇列的作業，輪詢作業每分鐘執行一次，安全性事件儲存能夠回應。 |
-| **Scheduled polling** | 針對已儲存的連線：輪詢已開啟，沒有執行卡在等待工作程序的狀態，並且輪詢按時執行。 |
+| **排定的輪詢** | 針對已儲存的連線：輪詢已開啟，沒有執行卡在等待工作程序的狀態，並且輪詢按時執行。 |
 
 測試中的每個請求都有 20 秒的期限。測試從不匯入任何內容，也不移動游標，每個失敗的檢查都會說明需要更改什麼。
 
@@ -169,7 +169,7 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 - `AccessDeniedException`，或 `is not authorized to perform`：金鑰是正確的，但它的身分不能呼叫 `securityhub:GetFindings`。請附加 [設定連線](#設定連線) 中的政策。權限邊界或服務控制政策也可能拒絕它。
 - `InvalidAccessException`，或 `is not subscribed to AWS Security Hub`：在 **地區** 指定的地區中，此帳戶沒有啟用 Security Hub，或者此帳戶不是那裡的管理員。
 - `InvalidSignatureException` 或 `SignatureDoesNotMatch`，或 `The request signature we calculated does not match`：**秘密存取金鑰** 不屬於 **存取金鑰 ID**。請建立一個新的存取金鑰，並用 **更新憑證** 儲存。
-- `UnrecognizedClientException` 或 `InvalidClientTokenId`，或 `The security token included in the request is invalid`：AWS 不認識這個 **存取金鑰 ID**。它輸錯了、已刪除、已停用或來自另一個分割槽，或者是缺少 **Session token** 的臨時金鑰。
+- `UnrecognizedClientException` 或 `InvalidClientTokenId`，或 `The security token included in the request is invalid`：AWS 不認識這個 **存取金鑰 ID**。它輸錯了、已刪除、已停用或來自另一個分割槽，或者是缺少 **工作階段權杖** 的臨時金鑰。
 - `ExpiredTokenException`，或 `The security token included in the request is expired`：臨時認證資訊已過期。請簽發新的認證資訊，或者改用長期金鑰。
 - `RequestTimeTooSkewed` 或 `RequestExpired`，或 `Signature expired`：OneUptime 主機的時鐘偏差超過 5 分鐘。請修復應用程式和工作程序主機上的 NTP。
 - 完全沒有代碼：AWS 沒有說明是金鑰還是政策拒絕了它。請先檢查金鑰，再檢查政策。
@@ -193,7 +193,7 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 
 :::details 執行為 Partial
 - `Stopped after 20 findings requests`：時間窗中的發現結果超過了一次執行能讀取的 2,000 個。不會遺失任何內容：下一次輪詢會從讀取的最後一個發現結果之後開始。一次又一次輪詢都保持 **部分** 的連線正在追趕積壓的內容，它的 **最近輪詢** 和 **最近匯入的事件** 會不斷前進。如果它始終追不上，說明該帳戶在每個輪詢間隔內建立的發現結果超過 2,000 個：請縮短 **輪詢間隔（分鐘）**。
-- `More records were created in the one minute from ... than one poll can read`：輪詢越過了這一分鐘。請在 **診斷** 中用 **Import this time range** 匯入它。一次匯入讀取的量與一次輪詢相同。
+- `More records were created in the one minute from ... than one poll can read`：輪詢越過了這一分鐘。請在 **診斷** 中用 **匯入此時間範圍** 匯入它。一次匯入讀取的量與一次輪詢相同。
 :::
 
 :::details 測試通過，但沒有匯入任何內容
@@ -201,7 +201,7 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 :::
 
 :::details Security Hub 控制台中的某個發現結果始終沒有到達
-比較它的 `CreatedAt` 和 `ProcessedAt`（Security Hub 收到它的時間）。在其 `CreatedAt` 之後超過 30 分鐘才到達的發現結果可能會落在游標後面：請用 **Import this time range** 匯入它的 `CreatedAt`。
+比較它的 `CreatedAt` 和 `ProcessedAt`（Security Hub 收到它的時間）。在其 `CreatedAt` 之後超過 30 分鐘才到達的發現結果可能會落在游標後面：請用 **匯入此時間範圍** 匯入它的 `CreatedAt`。
 :::
 
 ## 你會得到什麼

@@ -5,7 +5,7 @@ Un moniteur Kubernetes alerte sur les métriques que l'agent Kubernetes de OneUp
 :::cards
 - [Installer l'agent](/docs/monitor/kubernetes-agent): Une seule commande Helm fait entrer le cluster dans OneUptime.
 - [Créer le moniteur](#créer-un-moniteur-kubernetes): Choisir le cluster, puis un modèle, une métrique ou une requête.
-- [Modèles d'alerte](#modèles-dalerte-prêts-à-lemploi): Vingt et une alertes prêtes à l'emploi, d'un cluster devenu silencieux à etcd.
+- [Modèles d'alerte](#modèles-dalerte-prêts-à-lemploi): Vingt-six alertes prêtes à l'emploi, d'un cluster devenu silencieux à etcd.
 - [Critères](#critères-de-surveillance): Seuils statiques et détection d'anomalies.
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - L'agent Kubernetes de OneUptime en cours d'exécution dans le cluster. Voir [Agent Kubernetes (installation Helm)](/docs/monitor/kubernetes-agent) ; le cluster apparaît sous **Kubernetes** quelques minutes après l'installation.
 - Pour les modèles du plan de contrôle (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**) : la collecte du plan de contrôle par l'agent, `controlPlane.enabled`, qui lit l'API server d'emblée ; etcd et le scheduler ont aussi besoin que leurs points de terminaison soient indiqués (voir [Activer la surveillance du plan de contrôle](/docs/telemetry/kubernetes-agent#activer-la-surveillance-du-plan-de-contrôle)). Les clusters managés (EKS, GKE, AKS) n'exposent pas ces points de terminaison, si bien que ces moniteurs n'y reçoivent jamais de données.
+- Pour les modèles de coûts (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**) : la surveillance des coûts de l'agent, activée par défaut sauf avec les presets `gke-autopilot` et `eks-fargate` (voir [Observabilité des coûts Kubernetes](/docs/telemetry/kubernetes-cost)).
 
 ## Créer un moniteur Kubernetes
 
@@ -85,21 +86,22 @@ L'onglet **Custom Metric** propose ces métriques, regroupées par type de resso
 
 | Catégorie | Métriques |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| Nœud | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| Conteneur | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| Charge de travail | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| Plan de contrôle | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Pod | Consommation CPU du pod, Utilisation mémoire du pod, Phase du pod (code), Utilisation du système de fichiers du pod, Capacité du volume, Espace libre du volume, Utilisation de la limite mémoire du pod, Utilisation de la limite CPU du pod, E/S réseau du pod (cumulées, deux sens) |
+| Nœud | Consommation CPU du nœud, CPU allouable du nœud, Utilisation de la mémoire du nœud, Working set mémoire du nœud, Utilisation du système de fichiers du nœud, Mémoire allouable du nœud, Condition Ready du nœud, Condition MemoryPressure du nœud, Condition DiskPressure du nœud, Condition PIDPressure du nœud, Système de fichiers disponible du nœud, Capacité du système de fichiers du nœud |
+| Conteneur | Redémarrages du conteneur, Redémarrages du conteneur (hausse), Limite CPU du conteneur, Demande CPU du conteneur, Limite mémoire du conteneur, Demande mémoire du conteneur, Conteneur prêt, Système de fichiers disponible du conteneur, Capacité du système de fichiers du conteneur |
+| Charge de travail | Réplicas disponibles du Deployment, Réplicas souhaités du Deployment, Nœuds souhaités du DaemonSet, Nœuds mal planifiés du DaemonSet, Nœuds prêts du DaemonSet, Réplicas souhaités du StatefulSet, Réplicas prêts du StatefulSet, Pods en échec du Job, Pods en échec du Job (hausse), Pods réussis du Job |
+| HPA | Réplicas actuels du HPA, Réplicas souhaités du HPA, Réplicas maximum du HPA, Réplicas minimum du HPA |
+| Plan de contrôle | etcd a un leader, Requêtes en cours du serveur d'API, Pods en attente du planificateur |
+| Coût | Coût du cluster, Coût inactif, Coût de la charge de travail, Efficacité des coûts de la charge de travail |
 
 > [!NOTE]
-> **Pod CPU Usage** et **Node CPU Usage** sont exprimés en cœurs, pas en pourcentage : `0.18` correspond à 0,18 cœur. **Pod Phase (Code)** est un code (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – agrégez-le avec Maximum ou Minimum, jamais avec Somme. Les métriques du plan de contrôle n'arrivent que si la collecte du plan de contrôle par l'agent est activée. **Node Ready Condition** vaut 1 pour Ready, 0 pour NotReady et -1 pour Unknown, ce que signale un nœud tombé : alertez en dessous de 1. **Container Restarts** est le compteur cumulé des redémarrages du conteneur ; **Container Restarts (Increase)** est ce que l'agent envoie avec chaque échantillon : les redémarrages depuis son échantillon précédent du conteneur, si bien que leur somme sur une fenêtre donne les redémarrages qu'elle contient. Elle porte ce que porte **Container Restarts**, noms des charges de travail du pod du conteneur compris, mais pas l'identifiant du conteneur, qui change à chaque redémarrage. **Job Failed Pods** est le compteur cumulé des pods en échec d'un Job ; **Job Failed Pods (Increase)** est ce que l'agent envoie avec chaque échantillon : les pods du Job en échec depuis son échantillon précédent du Job, si bien que leur somme sur une fenêtre donne les échecs qu'elle contient. Elle porte ce que porte **Job Failed Pods** : le nom et l'espace de noms du Job.
+> **Consommation CPU du pod** et **Consommation CPU du nœud** sont exprimés en cœurs, pas en pourcentage : `0.18` correspond à 0,18 cœur. **Phase du pod (code)** est un code (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – agrégez-le avec Maximum ou Minimum, jamais avec Somme. Les métriques du plan de contrôle n'arrivent que si la collecte du plan de contrôle par l'agent est activée. **Condition Ready du nœud** vaut 1 pour Ready, 0 pour NotReady et -1 pour Unknown, ce que signale un nœud tombé : alertez en dessous de 1. **Redémarrages du conteneur** est le compteur cumulé des redémarrages du conteneur ; **Redémarrages du conteneur (hausse)** est ce que l'agent envoie avec chaque échantillon : les redémarrages depuis son échantillon précédent du conteneur, si bien que leur somme sur une fenêtre donne les redémarrages qu'elle contient. Elle porte ce que porte **Redémarrages du conteneur**, noms des charges de travail du pod du conteneur compris, mais pas l'identifiant du conteneur, qui change à chaque redémarrage. **Pods en échec du Job** est le compteur cumulé des pods en échec d'un Job ; **Pods en échec du Job (hausse)** est ce que l'agent envoie avec chaque échantillon : les pods du Job en échec depuis son échantillon précédent du Job, si bien que leur somme sur une fenêtre donne les échecs qu'elle contient. Elle porte ce que porte **Pods en échec du Job** : le nom et l'espace de noms du Job.
 
 ## Critères de surveillance
 
 ### Ce qui est évalué
 
-Ces moniteurs évaluent toujours la **Metric Value** – la valeur de la requête de métrique ou de la formule configurée. Le formulaire de critère n'a pas de sélecteur de type de filtre ; il affiche **Métrique**, **Agrégation**, **Condition** et **Seuil**.
+Ces moniteurs évaluent toujours la **Valeur de la métrique** – la valeur de la requête de métrique ou de la formule configurée. Le formulaire de critère n'a pas de sélecteur de type de filtre ; il affiche **Métrique**, **Agrégation**, **Condition** et **Seuil**.
 
 ### Types d'agrégation
 
@@ -107,22 +109,22 @@ Ces moniteurs évaluent toujours la **Metric Value** – la valeur de la requêt
 | --- | --- |
 | Moyenne | Valeur moyenne sur la fenêtre de temps |
 | Somme | Somme de toutes les valeurs |
-| Maximum Value | Valeur la plus élevée de la fenêtre de temps |
-| Minimum Value | Valeur la plus basse de la fenêtre de temps |
-| All Values | Toutes les valeurs doivent correspondre au critère et couvrir toute la fenêtre de temps |
-| Any Value | Au moins une valeur doit correspondre |
+| Valeur maximale | Valeur la plus élevée de la fenêtre de temps |
+| Valeur minimale | Valeur la plus basse de la fenêtre de temps |
+| Toutes les valeurs | Toutes les valeurs doivent correspondre au critère et couvrir toute la fenêtre de temps |
+| Au moins une valeur | Au moins une valeur doit correspondre |
 
 ### Conditions
 
-Les seuils statiques sont comparés au **Seuil** que vous saisissez : **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** et **Égal à**. **Aucune donnée** est vraie quand la requête n'a rien renvoyé dans la fenêtre, **Données reçues** quand elle a renvoyé quelque chose.
+Les seuils statiques sont comparés au **Seuil** que vous saisissez : **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à**, **Égal à** et **Différent de**. **Aucune donnée** est vraie quand la requête n'a rien renvoyé dans la fenêtre, **Données reçues** quand elle a renvoyé quelque chose.
 
 La détection d'anomalies par rapport à une référence n'a pas besoin de seuil. Choisissez l'une de ces conditions, et le formulaire affiche **Sensibilité** et **Fenêtre de référence** à la place :
 
 | Condition | Correspond quand la valeur |
 | --- | --- |
-| **Anomalously High** | Monte au-dessus de la plage attendue |
-| **Anomalously Low** | Descend sous la plage attendue |
-| **Anomalous** | Sort de la plage attendue dans un sens ou dans l'autre |
+| **Anormalement élevé** | Monte au-dessus de la plage attendue |
+| **Anormalement bas** | Descend sous la plage attendue |
+| **Anormal** | Sort de la plage attendue dans un sens ou dans l'autre |
 
 Chaque mesure est comparée à une référence de la même heure de la semaine, construite à partir de la **Fenêtre de référence** (14 jours par défaut ; 28, 60 ou 90 jours). **Sensibilité** fixe la largeur de la plage attendue : **Faible (4σ — écarts flagrants uniquement)**, **Moyen (3σ — recommandé)**, la valeur par défaut, ou **Élevé (2σ — plus bruyant, services très stables)**. Les conditions d'anomalie restent dans un état « Learning » et ne produisent aucune alerte tant que cette heure de la semaine n'a pas deux semaines d'historique. Ce moniteur filtre ses requêtes par attributs, donc chaque requête, et chaque série d'une requête regroupée, est comparée à son propre historique, aussi loin que vos métriques sont conservées. Si c'est moins de deux semaines, une somme, un décompte ou une requête sur un histogramme reste dans cet état pour de bon, et tout le reste est comparé à toutes les séries de la métrique. Un centile d'un histogramme reste toujours dans cet état.
 
@@ -147,7 +149,9 @@ La liste de **Sur quoi alerter** présente ces modèles, regroupés par catégor
 | etcd No Leader | Plan de contrôle | etcd n'a pas de leader élu | Critique |
 | API Server Request Saturation | Plan de contrôle | Le serveur d'API maintient 200 requêtes en cours ou plus pendant toute la fenêtre | Critique |
 | Scheduler Backlog | Planification | La file des pods en attente du scheduler n'est pas vide pendant 5 minutes | Avertissement |
-| High Node Disk Usage | Stockage | Le système de fichiers d'un nœud est plein à plus de 90 % | Avertissement |
+| High Node Disk Usage | Stockage | Le système de fichiers d'un nœud est plein à plus de 85 % | Avertissement |
+| Node Image Disk Almost Full | Stockage | Le disque où un nœud conserve ses images de conteneurs est plein à plus de 85 % | Avertissement |
+| PVC Almost Full | Stockage | Une revendication de volume persistant est pleine à plus de 90 % | Avertissement |
 | DaemonSet Pods Not Ready | Charge de travail | Un DaemonSet a des nœuds sans aucun de ses pods prêt pendant 15 minutes | Avertissement |
 | DaemonSet Misscheduled Nodes | Charge de travail | Un DaemonSet exécute des pods sur des nœuds qui ne correspondent plus à son sélecteur de nœuds, à son affinité ou à ses tolérances | Avertissement |
 | High Node CPU Request Commitment | Nœud | La somme des requêtes CPU des conteneurs d'un nœud dépasse 90 % de son CPU allouable | Avertissement |
@@ -155,10 +159,17 @@ La liste de **Sur quoi alerter** présente ces modèles, regroupés par catégor
 | HPA Saturated at Max Replicas | Charge de travail | Un HPA mis à l'échelle au-dessus de ses `minReplicas` tourne à 90 % ou plus de ses `maxReplicas` | Critique |
 | Pod Memory Saturating Container Limit | Charge de travail | Un pod utilise plus de 90 % de la limite de mémoire de ses conteneurs | Critique |
 | Pod CPU Saturating Container Limit | Charge de travail | Un pod utilise plus de 90 % de la limite de CPU de ses conteneurs | Avertissement |
+| Cluster Daily Cost Over Budget | Coût | Le coût du cluster sur la dernière journée dépasse 100, un budget à ajuster au vôtre | Avertissement |
+| Namespace Daily Cost Over Budget | Coût | Le coût d'un espace de noms sur la dernière journée dépasse 20, un budget à ajuster au vôtre | Avertissement |
+| High Idle Spend | Coût | Plus de 40 % du coût du cluster sur la dernière journée a servi à payer de la capacité inutilisée | Avertissement |
 
 Les modèles fondés sur des métriques par objet évaluent chaque nœud, pod, deployment, job, DaemonSet ou HPA séparément, si bien qu'un cluster avec plusieurs pods défaillants reçoit un incident par pod plutôt qu'un seul pour tout le cluster.
 
+Les modèles de coûts lisent les métriques que OneUptime écrit à partir des lignes de coûts horaires de l'agent, un point par heure : ils additionnent donc la dernière journée, et leurs budgets sont exprimés dans la devise du cluster, USD par défaut.
+
 **High Node CPU Request Commitment** et **High Node Memory Request Commitment** ne comptent que les requêtes (requests) des pods qui ne sont pas terminés, comme le fait le planificateur. Le cluster continue de signaler les requêtes d'un pod Succeeded ou Failed, comme celui d'un Job terminé, jusqu'à la suppression du pod : elles ne sont pas comptées.
+
+**Node Image Disk Almost Full** lit le disque sur lequel, selon le kubelet, chaque conteneur en cours d'exécution écrit ses propres fichiers, car l'agent ne remonte pas lui-même le disque d'images d'un nœud. Dans les configurations habituelles, c'est le disque d'images, mais pas sur tous les nœuds : là où un nœud conserve ses images sur son système de fichiers racine, comme la plupart, c'est le système de fichiers racine, si bien que le modèle se déclenche en même temps que **High Node Disk Usage** ; avec le système de fichiers d'images scindé du kubelet (`KubeletSeparateDiskGC`), c'est le disque où écrivent les conteneurs et non celui des images ; et un nœud sans conteneur en cours d'exécution ne remonte rien. Les recommandations d'un cluster le proposent dès qu'un nœud conserve ses images sur un disque à part, ce que la liste des nœuds montre alors dans la colonne **Disque d'images** ; la liste de **Sur quoi alerter** le présente pour tout cluster. Par défaut, le kubelet supprime les images inutilisées dès qu'un disque qui contient les images est plein à 85 % et évince des pods quand il en reste moins de 15 % de libre : ce modèle et **High Node Disk Usage** se déclenchent donc à 85 % et remettent le moniteur en ligne à 80 %, le niveau auquel le nettoyage des images ramène le disque. Sur un nœud dont les images ont leur propre disque, le kubelet évince des pods selon son système de fichiers racine à partir de 90 %, si bien que **High Node Disk Usage** s'y déclenche avant que l'éviction ne commence.
 
 **Cluster Stopped Reporting** se déclenche quand rien n'arrive de l'agent du cluster pendant dix minutes : l'agent a été désinstallé ou plante en boucle, sa clé d'API a été révoquée, il a perdu sa connexion à OneUptime, ou le serveur d'API du cluster ne lui répond plus. Il se résout dès que les données reviennent. Quand les données cessent d'arriver, les autres modèles n'ont plus rien à comparer et gardent leur dernier état ; c'est donc lui qui vous prévient.
 
@@ -191,7 +202,7 @@ Les clusters s'enregistrent eux-mêmes à partir des données de l'agent, sous l
 :::
 
 :::details Un seuil de CPU ne se déclenche jamais
-**Pod CPU Usage** et **Node CPU Usage** sont exprimés en cœurs, pas en pourcentage, donc un seuil de `80` signifie 80 cœurs. Définissez le seuil en cœurs, ou partez de **High Node CPU Utilization** ou de **Pod CPU Saturating Container Limit**, qui comparent un pourcentage.
+**Consommation CPU du pod** et **Consommation CPU du nœud** sont exprimés en cœurs, pas en pourcentage, donc un seuil de `80` signifie 80 cœurs. Définissez le seuil en cœurs, ou partez de **High Node CPU Utilization** ou de **Pod CPU Saturating Container Limit**, qui comparent un pourcentage.
 :::
 
 :::details CrashLoopBackOff Detection ne s'est pas déclenché pour un redémarrage

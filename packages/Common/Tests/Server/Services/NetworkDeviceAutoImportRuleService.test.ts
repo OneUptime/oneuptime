@@ -38,6 +38,10 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
+import URL from "../../../Types/API/URL";
+import IP from "../../../Types/IP/IP";
+import Port from "../../../Types/Port";
+import { DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL } from "../../../Utils/Monitor/DeviceMonitorTemplateUtil";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import { afterEach, describe, expect, it } from "@jest/globals";
@@ -88,21 +92,27 @@ const MONITOR_TEMPLATE_COLUMNS: Array<string> = [
  * on the column, which PermissionCatalogueCoverage flags as a cross-model
  * mis-key. Provisioning the monitors the template describes happens at run time
  * as a root operation, not under the rule editor's monitor permissions.
+ *
+ * The rule is a record of the Network product, so a team given Network at
+ * Admin writes it as Project Admin does (#10289).
  */
 const TEMPLATE_CREATE_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
   Permission.CreateNetworkDeviceAutoImportRule,
+  Permission.NetworkAdmin,
 ];
 const TEMPLATE_UPDATE_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
   Permission.EditNetworkDeviceAutoImportRule,
+  Permission.NetworkAdmin,
 ];
 /*
  * Which template a rule applies is read with the rule itself, like every
  * other column of it: whoever may read the rule sees its template. The
- * template's own fields stay with the template's permissions.
+ * template's own fields stay with the template's permissions. Network's
+ * levels read it as the roles they follow do (#10289).
  */
 const RULE_READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
@@ -110,6 +120,9 @@ const RULE_READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectMember,
   Permission.Viewer,
   Permission.ReadNetworkDeviceAutoImportRule,
+  Permission.NetworkAdmin,
+  Permission.NetworkMember,
+  Permission.NetworkViewer,
 ];
 
 function makeCreateBy(
@@ -159,6 +172,34 @@ function mockMonitorTemplate(
   return jest
     .spyOn(MonitorTemplateService, "findOneById")
     .mockResolvedValue(monitorTemplate);
+}
+
+// A Ping, IP, Port or NTP template's steps: one per port (undefined: none).
+function addressSteps(
+  monitorType: MonitorType,
+  ports: Array<number | undefined>,
+): MonitorSteps {
+  const statusId: ObjectID = ObjectID.generate();
+  const monitorSteps: MonitorSteps = new MonitorSteps();
+  monitorSteps.data = {
+    monitorStepsInstanceArray: ports.map(
+      (port: number | undefined): MonitorStep => {
+        const step: MonitorStep = MonitorStep.getDefaultMonitorStep({
+          monitorName: "Kiosk",
+          monitorType: monitorType,
+          onlineMonitorStatusId: statusId,
+          offlineMonitorStatusId: statusId,
+          defaultIncidentSeverityId: statusId,
+          defaultAlertSeverityId: statusId,
+        });
+        step.setMonitorDestination(IP.fromString("192.0.2.10"));
+        step.setPort(port ? new Port(port) : undefined);
+        return step;
+      },
+    ),
+    defaultMonitorStatusId: statusId,
+  };
+  return monitorSteps;
 }
 
 /*
@@ -396,16 +437,161 @@ describe("NetworkDeviceAutoImportRuleService.onBeforeCreate monitor template val
     ).rejects.toThrow(BadDataException);
   });
 
-  it("rejects a template for any other monitor type", async () => {
-    mockMonitorTemplate({ monitorType: MonitorType.Ping });
+  /*
+   * ISSUE #9510. A rule offered only Network Device templates, so a
+   * customer's Ping template - labels, interval and criteria set up - could
+   * not be picked ("No options available"). Every kind a device's monitor
+   * can be made from is accepted now, as Review Results accepts them.
+   */
+  it.each([
+    [MonitorType.Ping, undefined],
+    [MonitorType.IP, undefined],
+    [MonitorType.Port, 22],
+    [MonitorType.NTP, undefined],
+  ] as Array<[MonitorType, number | undefined]>)(
+    "accepts a %s template that checks something",
+    async (monitorType: MonitorType, port: number | undefined) => {
+      mockMonitorTemplate({
+        monitorType: monitorType,
+        monitorSteps: addressSteps(monitorType, port ? [port] : [undefined]),
+      });
+
+      await expect(
+        (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+          makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+        ),
+      ).resolves.toBeDefined();
+    },
+  );
+
+  /*
+   * A web template (issue #9546): each device's monitor checks the
+   * template's URL with the device's address as its host.
+   */
+  it.each([
+    [MonitorType.Website, "https://printer:8443/hp/device/"],
+    [MonitorType.API, "https://ups/api/status?token={{monitorSecrets.Ups}}"],
+    [MonitorType.SSLCertificate, "https://camera/"],
+  ] as Array<[MonitorType, string]>)(
+    "accepts a %s template whose URL has a host each device's address can take",
+    async (monitorType: MonitorType, url: string) => {
+      const steps: MonitorSteps = addressSteps(monitorType, [undefined]);
+      steps.data!.monitorStepsInstanceArray[0]!.setMonitorDestination(
+        URL.fromString(url),
+      );
+      mockMonitorTemplate({ monitorType: monitorType, monitorSteps: steps });
+
+      await expect(
+        (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+          makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+        ),
+      ).resolves.toBeDefined();
+    },
+  );
+
+  it.each([
+    [
+      "https://{{monitorSecrets.host}}/status",
+      "names its host with a variable, which is read when the check runs",
+    ],
+    ["ws://printer/socket", "must start with http:// or https://"],
+  ] as Array<[string, string]>)(
+    "rejects a Website template whose URL is %s, saying what to change",
+    async (url: string, refusal: string) => {
+      const steps: MonitorSteps = addressSteps(MonitorType.Website, [
+        undefined,
+      ]);
+      steps.data!.monitorStepsInstanceArray[0]!.setMonitorDestination(
+        URL.fromStringLenient(url),
+      );
+      mockMonitorTemplate({
+        monitorType: MonitorType.Website,
+        monitorSteps: steps,
+      });
+
+      await expect(
+        (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+          makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+        ),
+      ).rejects.toThrow(refusal);
+    },
+  );
+
+  it("rejects a Website template with a step that checks an address, not a URL", async () => {
+    mockMonitorTemplate({
+      monitorType: MonitorType.Website,
+      monitorSteps: addressSteps(MonitorType.Website, [undefined]),
+    });
 
     await expect(
       (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
         makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
       ),
     ).rejects.toThrow(
-      "Monitor template must be a Network Device monitor template.",
+      "Every step of a Website, API or SSL Certificate template must check a URL.",
     );
+  });
+
+  it.each([
+    MonitorType.Manual,
+    MonitorType.IncomingRequest,
+    MonitorType.IncomingEmail,
+    MonitorType.DNS,
+    MonitorType.Logs,
+    MonitorType.Server,
+  ])(
+    "rejects a %s template, which cannot check a device, saying which kinds can",
+    async (monitorType: MonitorType) => {
+      mockMonitorTemplate({ monitorType: monitorType });
+
+      await expect(
+        (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+          makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+        ),
+      ).rejects.toThrow(DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL);
+    },
+  );
+
+  it("rejects a Ping template with no steps: its monitors would check nothing", async () => {
+    const empty: MonitorSteps = new MonitorSteps();
+    empty.data = { monitorStepsInstanceArray: [] } as never;
+    mockMonitorTemplate({ monitorType: MonitorType.Ping, monitorSteps: empty });
+
+    await expect(
+      (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+        makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+      ),
+    ).rejects.toThrow(
+      "This monitor template has no steps, so a monitor made from it would check nothing.",
+    );
+  });
+
+  it("rejects a Port template with a step that names no port", async () => {
+    mockMonitorTemplate({
+      monitorType: MonitorType.Port,
+      monitorSteps: addressSteps(MonitorType.Port, [22, undefined]),
+    });
+
+    await expect(
+      (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+        makeCreateBy({ monitorTemplateId: TEMPLATE_ID }),
+      ),
+    ).rejects.toThrow(
+      "Every step of a Port monitor template must name the port it checks.",
+    );
+  });
+
+  it("still refuses a Ping template an exclusion rule names: it imports nothing to monitor", async () => {
+    mockMonitorTemplate({
+      monitorType: MonitorType.Ping,
+      monitorSteps: addressSteps(MonitorType.Ping, [undefined]),
+    });
+
+    await expect(
+      (NetworkDeviceAutoImportRuleService as any).onBeforeCreate(
+        makeCreateBy({ monitorTemplateId: TEMPLATE_ID, isExclusion: true }),
+      ),
+    ).rejects.toThrow("Exclusion rules cannot select a monitor template.");
   });
 
   it("rejects a Network Device template without usable monitor steps", async () => {
@@ -821,6 +1007,28 @@ describe("NetworkDeviceAutoImportRuleService.onBeforeUpdate monitor template val
   it("accepts selecting a valid template by ID", async () => {
     mockExistingRule();
     mockMonitorTemplate();
+
+    await expect(
+      (NetworkDeviceAutoImportRuleService as any).onBeforeUpdate(
+        makeUpdateBy({ monitorTemplateId: TEMPLATE_ID }),
+      ),
+    ).resolves.toBeDefined();
+  });
+
+  it("checks a Ping template picked on an edit too", async () => {
+    mockExistingRule();
+    mockMonitorTemplate({ monitorType: MonitorType.DNS });
+
+    await expect(
+      (NetworkDeviceAutoImportRuleService as any).onBeforeUpdate(
+        makeUpdateBy({ monitorTemplateId: TEMPLATE_ID }),
+      ),
+    ).rejects.toThrow(DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL);
+
+    mockMonitorTemplate({
+      monitorType: MonitorType.Ping,
+      monitorSteps: addressSteps(MonitorType.Ping, [undefined]),
+    });
 
     await expect(
       (NetworkDeviceAutoImportRuleService as any).onBeforeUpdate(

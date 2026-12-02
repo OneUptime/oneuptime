@@ -11,14 +11,16 @@ Inicio es la primera página que ves en un proyecto. Te dice de un vistazo si al
 
 ## Qué muestra Inicio
 
-Abre **Inicio** en la barra superior, o pulsa `g` y luego `h` desde cualquier sitio. Inicio es la vista general de tu proyecto. De arriba abajo, muestra:
+Abre **Inicio** en la barra superior, o pulsa `g` y luego `h` desde cualquier sitio. Inicio es la vista general de tu proyecto, una sola página sin menú lateral. De arriba abajo, muestra:
 
 1. Un cuadro de búsqueda, con **Declarar incidente** y **Crear** al lado.
 2. Una línea que dice si algo va mal, sobre cinco números que cuentan lo que necesita atención.
-3. **Te damos la bienvenida a OneUptime 👋**, una lista para un proyecto nuevo, hasta que esté completa.
+3. **Te damos la bienvenida a OneUptime 👋**, una lista para un proyecto nuevo, hasta que esté completa, y luego **Más por configurar** mientras quede algo.
 4. **Requiere atención**, cada problema abierto ahora mismo, por su nombre.
 5. **Tu proyecto**, de qué se compone el proyecto, y **Próximos mantenimientos** cuando hay alguno programado.
 6. **Explora OneUptime**, todos los productos, una categoría cada vez.
+
+Mientras se muestra la lista **Te damos la bienvenida a OneUptime 👋** de un proyecto nuevo, ocupa todo Inicio: lo primero que ves es qué hacer primero. Un incidente abierto, o cualquier otra cosa que necesite a alguien, sigue apareciendo encima. Oculta la lista, o termínala, y vuelve el resto de Inicio.
 
 ### Buscar y crear
 
@@ -36,51 +38,78 @@ La línea superior nombra lo más urgente que hay abierto, en un color acorde:
 | Hay monitores funcionando y no hay nada abierto | **Todos los sistemas están operativos** |
 | El proyecto aún no tiene monitores | **Aún no se monitoriza nada** |
 
-Al lado, Inicio indica cuándo cargó el proyecto por última vez, y **Actualizar** lo vuelve a cargar. Cuando vuelves a una pestaña de Inicio después de un minuto o más, se actualiza sola.
+Al lado, Inicio indica cuándo cargó el proyecto por última vez, y **Actualizar** lo vuelve a cargar. Inicio también sigue lo que cuenta a medida que cambia: cuando se crea, cambia o elimina un incidente, una alerta, un monitor, un evento de mantenimiento o un SLO, la línea, los números, **Requiere atención** y **Próximos mantenimientos** se ponen al día en segundos, sin recargar. Cuando vuelves a una pestaña de Inicio después de un minuto o más, se actualiza sola.
 
-Mientras todavía no se monitoriza nada, la línea termina con el botón **Crea tu primer monitor**, que abre el formulario para crear uno. Solo lo ven las personas que pueden crear monitores.
+Mientras todavía no se monitoriza nada, la línea termina con el botón **Crea tu primer monitor**, que abre la configuración guiada **Saber cuándo cae mi sitio web o mi API**, salvo que la lista de debajo ya ofrezca ese paso. Solo lo ven las personas que pueden crear monitores.
 
 ### Los cinco números
 
-Cada número cuenta algo, dice si eso te necesita y abre la lista que hay detrás.
+Cada número cuenta algo, dice si eso te necesita y abre la lista que hay detrás, en el producto al que pertenece.
 
-| Número | Qué cuenta | Cuando el número es cero |
-| --- | --- | --- |
-| **Incidentes activos** | Incidentes que no están resueltos | **Todo en orden** |
-| **Alertas activas** | Alertas que no están resueltas | **Todo en orden** |
-| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados no cuentan. | **Todos operativos** |
-| **Mantenimiento en curso** | Eventos de mantenimiento programado en curso | **Ninguno en curso** |
-| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **Presupuestos en buen estado** |
+| Número | Qué cuenta | Cuando el número es cero | Abre |
+| --- | --- | --- | --- |
+| **Incidentes activos** | Incidentes que no están resueltos | **Todo en orden** | **Incidentes → Incidentes activos** |
+| **Alertas activas** | Alertas que no están resueltas | **Todo en orden** | **Alertas → Alertas activas** |
+| **Monitores no operativos** | Monitores cuyo estado no es uno operativo. Los monitores archivados, y los que tienen el monitoreo desactivado, no cuentan. | **Todos operativos** | **Monitores → No operativo** |
+| **Mantenimiento en curso** | Eventos de mantenimiento en curso | **Ninguno en curso** | **Mantenimiento programado → Eventos de mantenimiento en curso** |
+| **SLO en riesgo** | SLO activados que están en riesgo o han agotado su presupuesto de error | **Presupuestos en buen estado** | **SLO** |
 
-Un número mayor que cero muestra **Requiere atención**, o **En curso** y **Presupuesto agotándose** para el mantenimiento y los SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
+Un número mayor que cero muestra **Requiere atención**, o **En curso** y **Presupuesto agotándose** para el mantenimiento y los SLO. Mientras algún SLO esté en riesgo, **SLO en riesgo** abre la lista **SLO** filtrada a esos SLO. Un proyecto sin monitores ve **Aún no hay monitores**, y uno sin SLO ve **Aún no hay SLO**: un proyecto vacío no es lo mismo que uno sano. Esos dos abren entonces las listas **Monitores** y **SLO**, donde creas uno.
 
 ### La lista de bienvenida
 
-La lista te guía por las cuatro cosas que un proyecto necesita antes de ser útil. Cada paso abre la página donde lo haces, y se marca solo cuando el proyecto tiene lo que pide.
+La primera vez que un Propietario del proyecto o un Administrador del proyecto abre Inicio en un proyecto nuevo, la tarjeta lo saluda por su nombre y pregunta **¿Qué quieres hacer primero?** Elige uno o más objetivos, como **Saber cuándo cae mi sitio web o mi API**, y haz clic en **Continuar**: la lista contendrá los pasos que necesitan esos objetivos. Mientras eliges, indica cuántos pasos son y cuánto tardan aproximadamente. **Solo estoy mirando** te lleva directamente al resto de Inicio y deja una línea para volver a mostrar la lista. Para responder de nuevo más tarde, haz clic en **Cambiar** en la lista. A un proyecto que ya usa monitores, telemetría o guardias no se le pregunta.
+
+Cada paso se marca solo cuando la cosa funciona, no cuando existe un registro, y todas las personas que configuran el proyecto ven la misma lista, en cada dispositivo:
 
 | Paso | Completado cuando | Abre |
 | --- | --- | --- |
-| **Crea tu primer monitor** | El proyecto tiene un monitor. | El formulario **Crear monitor**, o la lista **Monitores** para quien no puede crear monitores. |
-| **Publica una página de estado** | El proyecto tiene una página de estado. | **Páginas de estado** |
-| **Invita a tu equipo** | Alguien además de ti está en el proyecto, o invitado a él. | **Usuarios** |
-| **Configura una política de guardia** | El proyecto tiene una política de guardia. | **Guardia** |
+| **Importa desde tu herramienta actual** | Termina una importación desde otra herramienta. | **Importar desde otra herramienta** |
+| **Crea tu primer monitor** | Llega su primera comprobación. | La configuración guiada **Saber cuándo cae mi sitio web o mi API**, o la lista **Monitores** para quien no puede crear monitores. |
+| **Conecta un servidor o un clúster** | Llegan sus primeras métricas. | La configuración guiada **Conecta tus servidores, Kubernetes o nube** |
+| **Envía tus primeros logs, métricas o trazas** | Llegan los primeros logs, métricas, trazas, excepciones o perfiles del proyecto. | La configuración guiada **Envía registros, métricas y trazas, y recibe alertas** |
+| **Configura una política de guardia** | Se confirma un aviso de prueba, un aviso llega a alguien, o una regla de guardia o un monitor ejecuta una política que puede llegar a alguien. | La configuración guiada **Avisar a la persona adecuada cuando algo falle** |
+| **Publica una página de estado** | Una página de estado muestra un monitor. | La configuración guiada **Publica una página de estado**, o la lista **Páginas de estado** para quien no puede crear páginas de estado. |
+| **Invita a tu equipo** | Alguien acepta tu invitación. | **Usuarios** |
 
-Bajo los pasos, **Cómo funciona OneUptime** muestra los cuatro productos principales en el orden en que un problema pasa por ellos: **Monitores**, **Incidentes y alertas**, **Guardia** y **Páginas de estado**. Haz clic en uno para abrirlo.
+El paso que toca primero está marcado con **Siguiente paso**. En el plan Free de OneUptime Cloud, que incluye una persona, **Invita a tu equipo** indica que necesita el plan Growth y abre **Facturación**. En un servidor autoalojado que aún no está configurado, sus administradores ven en su lugar la tarjeta del propio servidor encima de la lista, con **Terminar la configuración**, que abre el panel de administración.
 
-```mermaid title="Cuándo desaparece la lista de bienvenida"
+Cada paso indica cuánto tarda aproximadamente, la lista indica cuánto tiempo queda, y el siguiente paso tiene su propio botón **Iniciar**.
+
+Un paso cuyo registro existe pero todavía no funciona dice por qué debajo, con las palabras de **Salud de la configuración**: una página de estado que no muestra ningún monitor, un monitor que nada comprueba, una política de guardia que nada ejecuta o que no llega a nadie, una invitación que nadie ha aceptado. El paso abre entonces la página que lo corrige y, cuando es el siguiente, su botón nombra la corrección, como **Añadir monitores**.
+
+Una vez marcado **Configura una política de guardia**, y mientras solo el correo pueda avisarte, **Recibir avisos por SMS o llamada telefónica** sigue debajo: abre la configuración guiada **Avisar a la persona adecuada cuando algo falle**, para añadir tu teléfono o la app móvil. Solo lo ven las personas que pueden crear políticas de guardia.
+
+Una configuración guiada hace todo el trabajo en una sola página, paso a paso, y termina con lo que configuró y qué hacer después. Para volver a abrirla más tarde, busca su nombre.
+
+Junto a sus pasos, una configuración guiada enumera lo que configura, marcado a medida que avanzas, e indica cuánto tarda aproximadamente.
+
+Bajo los pasos, una línea abre **Cómo funciona OneUptime**: todo lo que hace OneUptime y cómo encaja todo.
+
+```mermaid title="Cuándo aparece la lista de bienvenida"
 flowchart TB
-    open["Se abre Inicio"] --> dismissed{"¿Descartada en<br/>este navegador?"}
-    dismissed -->|"No"| done{"¿Los cuatro pasos<br/>completados?"}
-    dismissed -->|"Sí"| hidden["Sin lista"]
-    done -->|"Sí"| hidden
+    open["Se abre Inicio"] --> answered{"¿Objetivos elegidos<br/>u omitidos?"}
+    answered -->|"No"| question["¿Qué quieres<br/>hacer primero?"]
+    answered -->|"Sí"| hidden{"¿La ocultaste<br/>tú?"}
+    hidden -->|"Sí"| line["Una línea para<br/>volver a mostrarla"]
+    hidden -->|"No"| done{"¿Todos los pasos<br/>hechos?"}
+    done -->|"Sí"| gone["Más por configurar,<br/>mientras quede algo"]
     done -->|"No"| shown["La lista, con<br/>los pasos pendientes"]
 ```
 
-La lista desaparece cuando los cuatro pasos están completados. Para ocultarla antes, haz clic en **Descartar**. El descarte se recuerda en este navegador, para este proyecto; todo lo que abren los pasos sigue en el menú **Productos**.
+La lista desaparece para todos cuando todos los pasos están hechos. Para ocultarla antes, haz clic en **Ocultar**: se oculta solo para ti, en cada dispositivo, y queda una línea con **Mostrarlo** y **Cómo funciona OneUptime**. Las personas invitadas al proyecto como miembros no ven la lista. **Cómo funciona OneUptime** sigue a un clic, en cualquier proyecto: ábrelo desde **Ayuda** o con el botón junto a **Explora OneUptime**.
+
+Cuando la lista está completa, **Más por configurar** ocupa su lugar bajo el titular, como una tarjeta más: los pasos esenciales que tus objetivos no trajeron, como una página de estado y tu equipo, cada uno hasta que funcione, con **Recibir avisos por SMS o llamada telefónica** primero mientras solo el correo pueda avisarte. Su **Ocultar** la oculta para ti, sin dejar ninguna línea.
+
+**Cómo funciona OneUptime** se abre en **Cómo encaja todo**: los cuatro pasos por los que pasa un problema, **Detectar**, **Responder**, **Comunicar** y **Mejorar**, cada uno con los productos que lo hacen. Después vienen las categorías del menú **Productos**, cada una con sus productos y para qué sirve cada uno: elige una, o pasa a la siguiente con las flechas del teclado o **Siguiente**. Haz clic en un producto para abrirlo. Los productos que tu proyecto oculta no aparecen.
 
 ### Requiere atención
 
-**Requiere atención** lista, por su nombre, lo que cuentan los números: los incidentes abiertos, las alertas abiertas, los monitores no operativos, los SLO en riesgo y los mantenimientos en curso, primero lo más urgente. Cada fila muestra su gravedad o su estado, dice cuándo empezó un incidente o una alerta y cuándo termina un mantenimiento, y abre el elemento. De cada tipo se muestran hasta cinco, con **Ver todo** para el resto. Cuando no hay nada abierto, dice **Nada requiere tu atención**.
+**Requiere atención** lista, por su nombre, lo que cuentan los números: los incidentes abiertos, las alertas abiertas, los monitores no operativos, los SLO en riesgo y los mantenimientos en curso, primero lo más urgente. Cada fila muestra su gravedad o su estado, dice cuándo empezó un incidente o una alerta y cuándo termina un mantenimiento, y abre el elemento. De cada tipo se muestran hasta cinco, con **Ver todo** para el resto, que abre la misma lista que su número. Cuando no hay nada abierto, dice **Nada requiere tu atención**.
+
+### Salud de la configuración
+
+Cuando algo en la configuración del proyecto impediría avisar a las personas, **Requiere atención** termina con **Configuración**: cuántas cosas conviene revisar. Abre **Salud de la configuración**, que empieza con una línea del color del hallazgo más grave: cuántos problemas impedirían avisar a las personas, cuántas cosas conviene corregir, o **Nada que corregir**. Debajo, la página lista lo que está mal configurado, lo más grave primero, bajo **Los avisos no llegarán**, **Conviene corregir** y **Sugerencias**: un monitor que no avisa a nadie, una política de guardia que nada ejecuta, una persona a la que no se puede avisar, los SMS desactivados, una programación de guardia sin nadie de guardia, una página de estado que no muestra ningún monitor, un dominio personalizado cuyo certificado SSL no se ha podido emitir, una clave de ingesta con la que no ha llegado ningún dato. Cada hallazgo dice en una frase qué está mal, con los nombres de tus monitores, políticas y personas en negrita, los monitores o políticas a los que afecta tras **Afecta a**, y justo debajo el botón que abre su corrección. Dos se corrigen ahí mismo, después de que un diálogo diga exactamente qué cambiará: **Activar SMS** (o las llamadas telefónicas, WhatsApp o Telegram), para quien pueda activarlo, y **Crear regla de guardia**, que activa la política de guardia que elijas para un monitor que no avisaba a nadie. Los hallazgos de un monitor son los cortes que nombra su tarjeta **Cuando falla**, y una política de guardia que nada ejecuta, o un dominio personalizado que no abre su página de estado, también lo dice arriba de la página de la política o de la página de estado. Cada propietario al que, según la tarjeta, nunca llega el correo de creación también es un hallazgo que conviene corregir, con la misma página para arreglarlo. Un hallazgo que tu equipo deja así a propósito se puede descartar con un motivo, para todos, y restaurar desde **Descartado**. La búsqueda encuentra la página como **Salud de la configuración**, y Preguntar a la IA responde a "¿está bien mi configuración?" a partir de ella.
 
 ### Tu proyecto
 
@@ -90,30 +119,19 @@ La lista desaparece cuando los cuatro pasos están completados. Para ocultarla a
 
 ### Explora OneUptime
 
-**Explora OneUptime** muestra los productos del menú **Productos** una categoría cada vez, empezando por los esenciales. Cada producto dice para qué sirve y se abre al hacer clic en él.
-
-### El menú lateral de Inicio
-
-Inicio no tiene menú lateral: ya muestra todo lo que mostraría el menú. Las listas que abre comparten uno, que muestra cada lista con su contador y vuelve a Inicio desde **Vista general**:
-
-| Sección | Páginas |
-| --- | --- |
-| **Inicio** | **Vista general** |
-| **Incidentes** | **Incidentes activos** y **Episodios activos** |
-| **Alertas** | **Alertas activas** y **Episodios activos** |
-| **Monitores** | **No operativo** |
-| **Eventos programados** | **En curso** |
-
-Un episodio agrupa incidentes o alertas relacionados para que los trabajes como uno solo. Consulta [Conceptos básicos](/docs/introduction/core-concepts#incidentes-y-alertas).
+**Explora OneUptime** muestra los productos del menú **Productos** una categoría cada vez, empezando por los esenciales. Cada producto dice para qué sirve y se abre al hacer clic en él. Los productos que tu proyecto oculta están en su última pestaña, **Más productos**, con una nota que dice que siguen funcionando.
 
 ## Orientarse
 
-Todo en OneUptime está bajo **Productos** en la barra superior. El menú presenta sus grupos como las filas de una sola lista, y siempre se abre con el primero de ellos, los esenciales, desplegado: Monitores, Incidentes, Alertas, Guardia, Páginas de estado, Mantenimiento programado y SLO. Cada uno de los demás grupos (Observabilidad, Seguridad, IA, Código, Recursos, Infraestructura, Nube, Paneles y automatización y Ajustes) está plegado en una fila de la misma lista. Cada fila nombra los productos del grupo y dice cuántos son. Haz clic en una fila para desplegarla o plegarla, o llega a ella con las flechas y pulsa **Intro**.
+Todo en OneUptime está bajo **Productos** en la barra superior. El menú presenta sus grupos como las filas de una sola lista, y siempre se abre con el primero de ellos, los esenciales, desplegado: Monitores, Incidentes, Alertas, Guardia, Páginas de estado, Mantenimiento programado y SLO. Cada uno de los demás grupos (Observabilidad, Seguridad, IA y código, Recursos, Infraestructura, Nube, Paneles y automatización y Ajustes) está plegado en una fila de la misma lista. Cada fila nombra los productos del grupo y dice cuántos son. Haz clic en una fila para desplegarla o plegarla, o llega a ella con las flechas y pulsa **Intro**.
 
 - **La búsqueda lo encuentra todo.** Escribe en el cuadro de búsqueda del menú para encontrar cualquier producto por su nombre, por lo que hace o por una palabra conocida como `k8s` o `RUM`. La búsqueda mira también dentro de los grupos plegados.
 - **Empiezas donde estás.** El grupo de la página en la que estás se despliega solo, y los productos que abriste hace poco aparecen arriba.
 - **Tus elecciones se mantienen.** El menú recuerda, en tu navegador, qué otros grupos desplegaste o plegaste. Los esenciales vuelven a estar desplegados cada vez que abres el menú, aunque los hayas plegado.
 - **En un teléfono**, el botón del menú lista los productos de la misma manera: los esenciales desplegados arriba, y cada uno de los demás grupos como una fila que se abre con un toque.
+- **Productos que el proyecto no usa.** Un Propietario del proyecto o un Administrador del proyecto puede ocultarlos en **Ajustes del proyecto → Básico → Productos**. Un producto oculto pasa a **Más productos**, la última fila del menú: la búsqueda lo sigue encontrando, sus páginas siguen funcionando y sus datos siguen llegando. Cuando uno empieza a recibir datos, Inicio se lo dice a quienes pueden volver a mostrarlo.
+- **Fijar.** Mantén un producto en la barra superior, junto a **Inicio** y **Productos**: pulsa la chincheta de su tarjeta en el menú, o **Fijar** junto al título de su página. Puedes fijar cinco, y te acompañan en cada navegador. En un teléfono, tus productos fijados aparecen primero en el menú.
+- **Lo que se usa.** En cada grupo salvo los esenciales y Ajustes, los productos que usa tu proyecto aparecen primero, y uno que aún no has configurado dice **Sin configurar**. En OneUptime Cloud, un producto que tu plan no incluye nombra el plan que lo incluye.
 
 ### Las barras superiores
 
@@ -125,29 +143,37 @@ Dos barras recorren la parte superior de cada página.
 | Arriba a la derecha | **Buscar** y **Preguntar a la IA**, la campana de notificaciones con lo que te necesita ahora (incidentes y alertas activos, las políticas de guardia en las que estás de turno, invitaciones pendientes), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
 | Debajo | **Inicio** y **Productos** a la izquierda, **Ajustes de usuario** a la derecha: cómo te localiza OneUptime en este proyecto. |
 
-**Ayuda** abre esta documentación (**Documentación**) y la lista **Atajos de teclado**, y ofrece soporte por correo y en Slack. En una pantalla estrecha, como la de un teléfono, **Buscar**, **Preguntar a la IA** y **Ayuda** se quitan para ganar espacio; la campana y tu foto se quedan.
+**Ayuda** empieza por lo que te ayuda a aprender: **Inicio rápido**, **Cómo funciona OneUptime**, **Glosario** y esta documentación (**Documentación**). Debajo están la lista **Atajos de teclado** y el soporte por correo y en Slack. En una tableta o en una ventana estrecha, **Preguntar a la IA** se quita para ganar espacio: está entre las acciones de **Buscar**. En un teléfono, **Buscar** y **Ayuda** pasan arriba del todo en la lista del botón de menú, **Ayuda** justo debajo de **Buscar**; la campana y tu foto se quedan.
+
+Una palabra con una línea de puntos debajo, como **Sondas** en el formulario de un monitor nuevo, dice qué significa cuando la señalas, llegas a ella con Tab o la tocas. Su **Leer más** abre la palabra en el [Glosario](/docs/introduction/glossary).
 
 ### Páginas y listas
 
 Sobre el título de cada página, una ruta como *Proyecto › Docker › Ajustes › Reglas del propietario* dice dónde está la página. Cada paso antes del último abre su página.
 
-- **Las listas se mantienen al día solas.** Cuando se crea, se reconoce o se resuelve un incidente o una alerta en cualquier lugar, las listas de incidentes, alertas y episodios lo muestran en segundos, sin recargar. Mientras estás a mitad de algo en una lista, como filas marcadas o un diálogo abierto, la lista espera y se pone al día cuando terminas.
+- **Las listas se mantienen al día solas.** Cuando se crea, cambia o elimina un incidente, una alerta, un monitor o un evento de mantenimiento en cualquier lugar, las listas de incidentes, alertas, episodios, monitores y eventos de mantenimiento lo muestran en segundos, sin recargar, y lo mismo hacen los recuentos que tienen al lado en los menús laterales. Los recuentos de la campana, y las listas **Incidentes activos**, **Alertas activas**, **Episodios de incidente activos** y **Episodios de alerta activos**, siguen todos los proyectos a los que perteneces, no solo el que está abierto. Mientras estás a mitad de algo en una lista, como filas marcadas o un diálogo abierto, la lista espera y se pone al día cuando terminas.
 - **En un teléfono, los chips de filtro se pliegan** tras **Filtro**, para que la lista empiece más arriba. Los chips que fijaste siguen a la vista, con **Borrar todo**. Pulsa **Filtro** para ver todos los chips, y otra vez para plegarlos.
-- **Las páginas de un incidente empiezan por su número.** Su encabezado, su paso en la ruta y la pestaña del navegador dicen `INC-42 Checkout is down`, y también los diálogos que lo nombran, así que los incidentes con el mismo título se distinguen. Las alertas, los eventos de mantenimiento programado y los episodios hacen lo mismo.
+- La opción **Columnas** del menú **⋯** de una lista elige qué columnas muestra la lista y en qué orden, y las guarda para ti en este navegador. Un Propietario del proyecto o un Administrador del proyecto también puede marcar ahí **Mostrar estas columnas a todos en este proyecto**: quien no haya elegido sus propias columnas para esa lista las ve, y **Restablecer los valores predeterminados del proyecto** devuelve las tuyas a ellas.
+- La opción **Filas compactas**, en el mismo menú, dibuja más bajas las filas de todas las listas, así que una lista larga muestra alrededor de una quinta parte más. La elección se guarda en este navegador.
+- **En un teléfono, o en una tarjeta demasiado estrecha para sus filas, una lista se muestra como tarjetas, una por fila.** La banda sobre ellas dice en qué orden están, como **Ordenado por Nombre**: púlsala para elegir la columna por la que se ordenan, y **Ascendente** o **Descendente**.
+- **Las páginas de un incidente empiezan por su número.** Su encabezado, su paso en la ruta y la pestaña del navegador dicen `INC-42 Checkout is down`, y también los diálogos que lo nombran, así que los incidentes con el mismo título se distinguen. Las alertas, los eventos de mantenimiento y los episodios hacen lo mismo.
 
 ## Buscar una página, un ajuste o una acción
 
 Pulsa **Cmd+K** (Mac) o **Ctrl+K** (Windows y Linux), o haz clic en el icono de búsqueda de la barra superior, y empieza a escribir. La búsqueda encuentra:
 
-- **Cada página de los menús**, por el nombre que le da el menú: Claves de API, Zona de peligro, Programaciones de guardia, Gravedad del incidente, tus propios Métodos de notificación. Cada resultado dice dónde está, por ejemplo *Ajustes del proyecto › Avanzado*, de modo que las páginas con el mismo nombre (Campos personalizados en Incidentes, Alertas y Monitores) se distinguen fácilmente.
-- **Los ajustes de una página**, por el nombre que muestra su tarjeta o su interruptor: *Requerir SSO para iniciar sesión* encuentra SSO, y *Canales de notificación* encuentra Ajustes de notificaciones. Escribe el nombre en inglés o en tu idioma.
-- **Acciones**, por lo que quieres hacer: Declarar incidente, Crear monitor o Eliminar proyecto, que abre la Zona de peligro. Una acción que cambia algo solo se ofrece a quien tiene permiso para hacerla.
+- **Cada página de los menús**, por el nombre que le da el menú: Claves de API, Eliminar proyecto, Programaciones de guardia, Gravedad del incidente, tus propios Métodos de notificación. Cada resultado dice dónde está, por ejemplo *Ajustes del proyecto › Avanzado*, de modo que las páginas con el mismo nombre (Campos personalizados en Incidentes, Alertas y Monitores) se distinguen fácilmente.
+- **Los ajustes de una página**, por el nombre que muestra su tarjeta o su interruptor: *Requerir SSO para iniciar sesión* encuentra SSO, y *Configuraciones de SMTP personalizado* encuentra Canales de notificación. Escribe el nombre en inglés o en tu idioma.
+- **Acciones**, por lo que quieres hacer: Declarar incidente, Crear monitor o Eliminar proyecto, que abre la Zona de peligro. Crear página de estado, Crear política de guardia, Crear programación de guardia, Crear panel, Crear flujo de trabajo e Invitar usuario abren el formulario en su lista. Una acción que cambia algo solo se ofrece a quien tiene permiso para hacerla.
 - **Tus monitores, incidentes, alertas, páginas de estado y políticas de guardia**, por su nombre, y los incidentes y las alertas también por su número, como `INC-42`. Cada resultado de un incidente o una alerta empieza por su número, así que dos con el mismo título se distinguen.
+- **Las personas de tu proyecto**, por nombre o correo electrónico, bajo Usuarios: cada una abre la página de esa persona. Encuentras a las personas que te muestra la página Usuarios.
+- **Las páginas propias de un registro**: en una página de estado, *sso* abre su página Inicio de sesión único. En cualquier otro lugar, añade el nombre del registro o su tipo: *status page sso*, o *acme subscribers* para los suscriptores de una página de estado llamada Acme. Solo se ofrecen los registros que puedes ver, y una página que cambió de nombre se sigue encontrando por el antiguo, como *advanced settings*.
+- **La documentación**, en un grupo *Documentación* debajo de todo lo demás: las páginas y secciones cuyas palabras coinciden con lo que escribes, en tu idioma, aunque haya una errata. Cada una se abre en una pestaña nueva, para que no pierdas tu sitio.
 
 La búsqueda lee lo que escribes como lo quieres decir:
 
 - Las mayúsculas, los acentos, los espacios y los guiones no importan: *on-call*, *on call* y *oncall* encuentran las mismas páginas, y las palabras pueden ir en cualquier orden.
-- Conoce otras palabras para muchas páginas, en inglés: *pager* o *escalation* para Políticas de guardia, *rota* para Programaciones de guardia, *2fa* para la autenticación de dos factores, *delete project* para la Zona de peligro.
+- Conoce otras palabras para muchas páginas, en inglés: *pager* o *escalation* para Políticas de guardia, *rota* para Programaciones de guardia, *2fa* para la autenticación de dos factores, *remove project* para Eliminar proyecto.
 - Añade el nombre del producto para acotar una búsqueda: *incident custom fields* encuentra la página Campos personalizados de Incidentes.
 - Una pequeña errata, como *incidnet*, sigue encontrando lo que querías cuando nada coincide tal cual.
 

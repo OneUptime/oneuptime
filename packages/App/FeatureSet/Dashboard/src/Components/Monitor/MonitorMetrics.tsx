@@ -19,7 +19,7 @@ import MonitorType, {
 import API from "Common/UI/Utils/API/API";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ProbeUtil from "../../Utils/Probe";
@@ -28,6 +28,7 @@ import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import SqlDatabaseType from "Common/Types/Monitor/SqlDatabaseType";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { buildMonitorMetricQueryConfig } from "./MonitorMetricQueryConfig";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
@@ -57,6 +58,13 @@ const MonitorMetricsElement: FunctionComponent<ComponentProps> = (
   const [databaseType, setDatabaseType] = useState<SqlDatabaseType | undefined>(
     undefined,
   );
+  /*
+   * The monitor's steps: on a monitor with several, each step's checks are a
+   * line of their own (#10906).
+   */
+  const [monitorSteps, setMonitorSteps] = useState<MonitorSteps | undefined>(
+    undefined,
+  );
   const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>({
     range: TimeRange.PAST_ONE_HOUR,
   });
@@ -77,6 +85,7 @@ const MonitorMetricsElement: FunctionComponent<ComponentProps> = (
       const monitorType: MonitorType = item?.monitorType || MonitorType.Manual;
 
       setMonitorType(monitorType);
+      setMonitorSteps(item?.monitorSteps || undefined);
 
       if (monitorType === MonitorType.Database) {
         const steps: Array<MonitorStep> =
@@ -130,11 +139,22 @@ const MonitorMetricsElement: FunctionComponent<ComponentProps> = (
             monitorType: monitorType,
             metric: monitorMetricType,
             probes: probes,
+            /*
+             * Each chart's title, description and legend, and a series
+             * named by its metric, in the reader's language: looked up
+             * once, there.
+             */
+            translator: translator,
+            monitorSteps: monitorSteps,
           });
         },
       );
     },
-    [props.monitorId, monitorType, probes],
+    /*
+     * The translator is built afresh each render: its language is what
+     * changes what it says, and new configs make every chart fetch again.
+     */
+    [props.monitorId, monitorType, probes, monitorSteps, translator.language],
   );
 
   const categories: Array<MonitorMetricCategory> = useMemo(() => {
@@ -159,7 +179,7 @@ const MonitorMetricsElement: FunctionComponent<ComponentProps> = (
     }, [categories, buildQueryConfigs]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="chart" />;
   }
 
   if (error) {
@@ -188,10 +208,12 @@ const MonitorMetricsElement: FunctionComponent<ComponentProps> = (
             <EmbeddedMetricCard
               key={category.title}
               /*
-               * The card draws its title as given (a chart's own title is a
-               * name someone typed), so a group's title is translated here.
+               * A group's title and the words under it go over in English:
+               * the card looks its title up and Card its description, once
+               * each. Looked up here as well, a translation that is itself
+               * an English key read as another word (#7790).
                */
-              title={translator.translateTemplate(category.title)}
+              title={category.title}
               description={category.description}
               queryConfigs={categoryQueryConfigs[index] || []}
               timeRange={timeRange}

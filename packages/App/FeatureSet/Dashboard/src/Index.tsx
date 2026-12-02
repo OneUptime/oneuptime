@@ -1,11 +1,23 @@
 import App from "./App";
+import getRecordHistoryRoute from "./Components/AuditLogs/RecordHistoryRoute";
+import { DASHBOARD_RECORD_PAGES } from "./Components/UniqueNames/RecordPages";
+import RecordPageContext from "Common/UI/Components/RecordPage/RecordPageContext";
 import { sendPushConfigurationToRegisteredServiceWorker } from "./Components/NotificationMethods/BrowserPushRegistration";
 import { i18nReady } from "./Utils/i18n";
 import reportSignUpFromSignIn from "./Utils/ReportSignUpFromSignIn";
 import "Common/UI/Styles/Theme.css";
+/*
+ * A monitor's steps and criteria, read back from JSON on every page here,
+ * from the first: they join JSON reading as their module loads, and a page
+ * that never reads a monitor - a sign-in page, a status page - leaves them
+ * out (Common/Types/Monitor/MonitorJsonTypes).
+ */
+import "Common/Types/Monitor/MonitorJsonTypes";
 import Telemetry from "Common/UI/Utils/Telemetry/Telemetry";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import ErrorBoundary from "Common/UI/Components/ErrorBoundary";
+import RecordHistoryContext from "Common/UI/Components/Detail/RecordHistoryContext";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import NewVersionNavigation from "Common/UI/Components/NewVersion/NewVersionNavigation";
 import NewVersionNotice from "Common/UI/Components/NewVersion/NewVersionNotice";
 import NewVersion, {
@@ -35,9 +47,16 @@ ForeignDomMutationGuard.install();
 /*
  * When the person last clicked, typed or scrolled, in any tab: every renewal
  * of the session says how long ago that was, and the server's idle timeout
- * is counted from it (Common/UI/Utils/UserActivity).
+ * is counted from it (Common/UI/Utils/UserActivity). While they use the
+ * page, the session is renewed often enough that the server always knows
+ * they are here, so it can record an idle timeout soon after it ran out
+ * without ever signing out someone still working (issue #8188).
  */
-UserActivity.install();
+UserActivity.install({
+  reportActivity: (): void => {
+    void API.reportActivityWhileInUse();
+  },
+});
 
 ThemeUtil.initialize();
 
@@ -47,6 +66,12 @@ ThemeUtil.initialize();
  * first render so no date is ever painted in the wrong zone.
  */
 UserUtil.initializeUserTimezone();
+
+/*
+ * Write every time on the 12- or 24-hour clock the user chose in User
+ * Settings, not the browser's (#10304), from the first render.
+ */
+UserUtil.initializeUserClock();
 
 /*
  * Let a private markdown image that failed because the access token lapsed
@@ -153,9 +178,23 @@ i18nReady
          */}
         <BrowserRouter useTransitions={false}>
           <NewVersionNavigation />
-          <App />
+          {/*
+           * Where each record's history is, for the line its details end
+           * with ("History", #10290).
+           */}
+          <RecordHistoryContext.Provider value={getRecordHistoryRoute}>
+            {/*
+             * Where each record is opened, for a form that warns its name
+             * is another record's and the names a project holds twice
+             * (#10761).
+             */}
+            <RecordPageContext.Provider value={DASHBOARD_RECORD_PAGES}>
+              <App />
+            </RecordPageContext.Provider>
+          </RecordHistoryContext.Provider>
         </BrowserRouter>
         <NewVersionNotice />
+        <ToastRegion />
       </ErrorBoundary>,
     );
   });

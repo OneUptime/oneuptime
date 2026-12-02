@@ -3,6 +3,7 @@ import {
   ManagedCloudPlatformDescriptor,
   getManagedCloudPlatformDescriptor,
 } from "../../../Types/Cloud/CloudPlatform";
+import { isCloudConnectionDeliveredResource } from "../../../Types/Cloud/CloudConnectionTelemetry";
 import { isTrackableVersion } from "./ChangeDetection/TelemetryChangeSignals";
 import { shortenEcsClusterArn } from "../../../Utils/Telemetry/CloudInstanceIdentity";
 
@@ -33,6 +34,18 @@ export { shortenEcsClusterArn };
  * which the docs pages are held to. The first attribute present wins, so a
  * resource with no detector still has an app - its service.name.
  *
+ * What a cloud connection delivers itself names no app
+ * (isCloudConnectionDeliveredResource): its service.name is the
+ * connection's telemetry service, and the rest names an AWS resource the
+ * way CloudWatch does - an App Runner service, an Elastic Beanstalk
+ * environment, an ECS task definition family without the cluster that
+ * keeps two apps of one family apart - never an app the way its own
+ * telemetry names it. An app made from it would be one named after the
+ * connection, or a second row beside the app its own telemetry makes. So
+ * a stream's App Runner, Beanstalk and ECS logs are their environment's
+ * (OtelIngestBaseService still discovers it from their platform, account
+ * and Region), and each resource's own page in Cloud has them too.
+ *
  * Pure, apart from hashing the key: the ingest path (OtelIngestBaseService)
  * and the tests call it with a getter over the resource's attributes.
  */
@@ -61,6 +74,21 @@ export const UNKNOWN_SERVICE_NAME_PREFIX: string = "unknown_service";
 
 export const ECS_CLUSTER_ARN_ATTRIBUTE: string = "aws.ecs.cluster.arn";
 
+/*
+ * The provider's own id for what the resource runs as, in the OpenTelemetry
+ * semantic conventions: the Node.js and .NET Azure App Service detectors
+ * set it to the site's resource id
+ * (/subscriptions/.../providers/Microsoft.Web/sites/<site>). It links the
+ * app to the Cloud Resource Azure Monitor reports it as.
+ */
+export const CLOUD_RESOURCE_ID_ATTRIBUTE: string = "cloud.resource_id";
+
+/*
+ * The longest cloud.resource_id kept. Resource ids, ARNs and full resource
+ * names all fit; a longer one is not an id, and is not kept.
+ */
+export const CLOUD_APP_PROVIDER_RESOURCE_ID_MAX_LENGTH: number = 1024;
+
 export interface CloudAppIdentity {
   // "checkout": the app as its platform names it.
   name: string;
@@ -87,6 +115,11 @@ export interface CloudAppIdentity {
   serviceVersion: string | null;
   // "registry/checkout:1.4.2": the image the resource was started from.
   image: string | null;
+  /*
+   * The provider's id for the app (cloud.resource_id), when the resource
+   * reports one: an App Service app's resource id.
+   */
+  providerResourceId: string | null;
 }
 
 function clean(value: string | null | undefined): string {
@@ -159,9 +192,23 @@ function readImage(getAttribute: CloudAppAttributeGetter): string | null {
   return image.slice(0, CLOUD_APP_IMAGE_MAX_LENGTH);
 }
 
+// cloud.resource_id as sent, trimmed; null when absent or too long to be one.
+function readProviderResourceId(
+  getAttribute: CloudAppAttributeGetter,
+): string | null {
+  const value: string = clean(getAttribute(CLOUD_RESOURCE_ID_ATTRIBUTE));
+
+  if (!value || value.length > CLOUD_APP_PROVIDER_RESOURCE_ID_MAX_LENGTH) {
+    return null;
+  }
+
+  return value;
+}
+
 /*
  * The app (and revision) a resource on `platform` belongs to, or null when
- * the platform is not a managed one or the resource names no app.
+ * the platform is not a managed one, the resource names no app, or a cloud
+ * connection delivered it (see the top of this file).
  */
 export function resolveCloudAppIdentity(data: {
   platform: string;
@@ -170,7 +217,7 @@ export function resolveCloudAppIdentity(data: {
   const descriptor: ManagedCloudPlatformDescriptor | null =
     getManagedCloudPlatformDescriptor(data.platform);
 
-  if (!descriptor) {
+  if (!descriptor || isCloudConnectionDeliveredResource(data.getAttribute)) {
     return null;
   }
 
@@ -250,5 +297,6 @@ export function resolveCloudAppIdentity(data: {
     revisionAttribute: revisioned ? revisioned[0] : null,
     serviceVersion: isTrackableRevision(serviceVersion) ? serviceVersion : null,
     image: readImage(data.getAttribute),
+    providerResourceId: readProviderResourceId(data.getAttribute),
   };
 }

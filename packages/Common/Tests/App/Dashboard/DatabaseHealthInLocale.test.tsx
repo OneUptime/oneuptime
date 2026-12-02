@@ -36,6 +36,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useTranslator from "../../../UI/Utils/UseTranslator";
 import { Translator } from "../../../UI/Utils/TranslateTemplate";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 /*
  * A DATABASE'S HEALTH IN THE READER'S LANGUAGE - from the Dashboard's
@@ -70,13 +71,28 @@ function worded(locale: Record<string, string>, key: string): string {
   return value as string;
 }
 
-// A sentence of the locale with its values in place.
+const LANGUAGE_OF: Map<Record<string, string>, string> = new Map<
+  Record<string, string>,
+  string
+>([
+  [DE, "de"],
+  [FA, "fa"],
+]);
+
+/*
+ * A sentence of the locale with its values in place, as the page draws it:
+ * each number with its unit (NoBreakSpaces).
+ */
 function sentence(
   locale: Record<string, string>,
   key: string,
   values: Record<string, string>,
 ): string {
-  let text: string = worded(locale, key);
+  let text: string = withNoBreakSpaces(
+    worded(locale, key),
+    key,
+    LANGUAGE_OF.get(locale),
+  );
   for (const [name, value] of Object.entries(values)) {
     text = text.split(`{{${name}}}`).join(value);
   }
@@ -202,7 +218,7 @@ describe("in German", () => {
       ),
     ).toContain(
       sentence(DE, "Connections at {{percent}} of max_connections", {
-        percent: "96%",
+        percent: "96\u00A0%",
       }),
     );
   });
@@ -225,7 +241,9 @@ describe("in German", () => {
       withoutIsolateMarks(
         screen.getByTestId("resource-status-reason").textContent || "",
       ),
-    ).toBe(sentence(DE, "Last reported {{time}}", { time: "vor 3 Stunden" }));
+    ).toBe(
+      sentence(DE, "Last reported {{time}}", { time: "vor 3\u00A0Stunden" }),
+    );
   });
 
   test("the hero's health pill", () => {
@@ -283,7 +301,7 @@ describe("in German", () => {
     expect(rows[0]).toContain(worded(DE, "Connections"));
     expect(rows[0]).toContain(
       sentence(DE, "Connections at {{percent}} of max_connections", {
-        percent: "96%",
+        percent: "96\u00A0%",
       }),
     );
     expect(rows[1]).toContain(worded(DE, "Replication"));
@@ -308,7 +326,7 @@ describe("in German", () => {
     expect(rows[0]).toContain(worded(DE, "Availability"));
     expect(rows[0]).toContain(
       sentence(DE, "Transaction IDs at {{percent}} of wraparound", {
-        percent: "74%",
+        percent: "74\u00A0%",
       }),
     );
     expect(rows[1]).toContain(worded(DE, "Performance"));
@@ -393,7 +411,7 @@ describe("in Persian", () => {
     expect(text).toContain("orders-db");
     expect(text).toContain(
       sentence(FA, "Connections at {{percent}} of max_connections", {
-        percent: "96%",
+        percent: "۹۶٪",
       }),
     );
     expect(text).toContain(

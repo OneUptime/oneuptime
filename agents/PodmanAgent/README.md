@@ -20,7 +20,7 @@ podman run -d \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="your-service-token" \
+  -e ONEUPTIME_INGESTION_KEY="your-ingestion-key" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -56,7 +56,7 @@ Create a `.env` file next to it:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-service-token
+ONEUPTIME_INGESTION_KEY=your-ingestion-key
 PODMAN_HOST_NAME=my-podman-host
 ```
 
@@ -71,9 +71,10 @@ podman compose up -d
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_SERVICE_TOKEN` | Yes | Telemetry ingestion service token (Settings → API Keys) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Telemetry ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_). Legacy alias `ONEUPTIME_SERVICE_TOKEN` is also accepted. |
 | `PODMAN_HOST_NAME` | No | Friendly name for this host (default: `podman-host`) |
 | `DOCKER_API_VERSION` | No | Docker API version the agent speaks to the socket. Empty by default: the agent negotiates it with the socket. Set it only to pin one |
+| `ONEUPTIME_LOG_OPERATOR_1` to `ONEUPTIME_LOG_OPERATOR_5` | No | Collector (stanza) operators of your own, one each as JSON, for a log format the agent does not read; see Log formats of your own below. Unset: none. |
 
 ## Image Tags
 
@@ -102,7 +103,23 @@ These metrics come from the `docker_stats` receiver, which works against Podman'
 
 ## Collected Logs
 
-Container logs are automatically collected from `/var/lib/containers/storage/overlay-containers/*/userdata/ctr.log` (the k8s-file log driver's location) and enriched with container metadata (container id, image, runtime, host name) plus a derived severity. The severity is read from a level keyword in the line itself (`app.INFO:`, `{"level":"warn"}`, `[ERROR]`, `level=error`); only lines with no recognisable level fall back to the stream, where stderr becomes `ERROR` and stdout becomes `INFO`. The keyword is only believed where a level actually sits — in the line's leading preamble, or as the value of a level field (`level`, `lvl`, `severity`, `levelname`, `log.level`) anywhere in the line — so an ordinary message that merely mentions "error" or "panic" in passing is not classified by it and keeps the stream default. Logs are shipped in the native OpenTelemetry log record format, so `severityText`, `severityNumber`, `body`, `attributes`, `traceId`, and `spanId` are all populated.
+Container logs are automatically collected from `/var/lib/containers/storage/overlay-containers/*/userdata/ctr.log` (the k8s-file log driver's location) and enriched with container metadata (container id, image, runtime, host name) plus a derived severity. The severity is the level the line names: a level word (`app.INFO:`, `{"level":"warn"}`, `[ERROR]`, `level=error`, `2026-11-23T18:58:14.670Z [INFO]`, PostgreSQL's `LOG:`), klog's `I`/`W`/`E`/`F` prefix, or pino's numeric `"level":30`; an exception's traceback or panic counts as `ERROR`, and a Python or Node warning category as `WARN`. A level word is only believed where a level actually sits — in the line's leading preamble, or as the value of a level field (`level`, `lvl`, `severity`, `levelname`, `log.level`, `@level`) anywhere in the line — so an ordinary message that merely mentions "error" or "panic" in passing is not classified by it. A line that names no level is `INFO` on stdout, and has no severity on stderr (it shows as Unspecified): programs write every level of their diagnostics to stderr, so the stream says nothing about a line's level. Logs are shipped in the native OpenTelemetry log record format, so `severityText`, `severityNumber`, `body`, `attributes`, `traceId`, and `spanId` are all populated.
+
+### Log formats of your own
+
+For a log format the agent does not read, give it up to five collector (stanza) operators of your own, each as JSON in `ONEUPTIME_LOG_OPERATOR_1` to `ONEUPTIME_LOG_OPERATOR_5`. They run on every container log line after the agent has read its container and stream, and before it reads the line's level. To set a level, write it to `attributes.severity_text` as a word the agent reads (`ERROR`, `warn`, `critical`, ...), and hand the line on to `severity-router`: the agent reads that first, through the one severity parser, so the word means what it means everywhere else in OneUptime. An operator that sets the severity itself (a `severity_parser`) is overwritten, as the agent reads every line's level after yours. An unset variable is a `noop`.
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+The collector does not start on an operator it cannot build, so each way of running the agent checks them with the collector's own `validate` first:
+
+- `install.sh`, run with them set, validates the agent's config with them in the agent's image before it touches the agent you have, and stops with the collector's message if it refuses them.
+- Podman Compose: put them in `.env`, single-quoted. The Compose file's `oneuptime-podman-agent-config-check` service runs the same check first. When `podman compose` runs Docker Compose, the agent starts only if it passes; podman-compose (1.6.0, the latest) starts the agent whatever the check says, so read `podman compose logs oneuptime-podman-agent-config-check`.
+- `podman run`: run the check yourself with the agent's variables, `podman run --rm -e ONEUPTIME_LOG_OPERATOR_1 ... oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml`, before you start the agent with them.
+
+`Tests/Ops/agent-log-severity-behaviour.sh` runs the documented example through this agent's real collector, and the docs' "Reading a log format of your own" explains it.
 
 ### Log Driver Requirement
 
@@ -154,7 +171,7 @@ Then recreate (not just restart) the affected containers — the log driver is b
 
 ## AI agent
 
-`install.sh` and `docker-compose.yml` also run the **OneUptime AI agent** for this host: a second container, `oneuptime-podman-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for, through Podman's Docker-compatible socket, while it investigates an incident or alert here. It shares the collector's settings (`ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN`, `PODMAN_HOST_NAME`), so it serves exactly the host the collector reports, and it appears on the host's **AI → AI agent** page in OneUptime.
+`install.sh` and `docker-compose.yml` also run the **OneUptime AI agent** for this host: a second container, `oneuptime-podman-ai-agent` (image `oneuptime/resource-ai-agent`), that runs the `docker` commands OneUptime AI asks for, through Podman's Docker-compatible socket, while it investigates an incident or alert here. It shares the collector's settings (`ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `PODMAN_HOST_NAME`), so it serves exactly the host the collector reports, and it appears on the host's **AI → AI agent** page in OneUptime.
 
 - **Read-only by default.** It runs commands such as `docker ps`, `docker logs --tail 200 NAME`, `docker inspect` and `docker stats --no-stream`, never `exec`, `run`, `rm`, `prune` or docker's global flags (`-H`, `--context`). Environment values in `docker inspect` output are masked before anything leaves the host.
 - **Fixes are opt-in.** Set `ONEUPTIME_AI_ALLOW_WRITES=true` (in `.env`, or re-run `install.sh` with it) to let it restart, start, stop, pause, kill or change the limits of a named container. `ONEUPTIME_AI_FIXES` beside it says whether each fix needs approval (`ask-for-approval`, `automatic` or `bypass-approval`), and the host's AI agent page in OneUptime shows it, read-only. `ONEUPTIME_AI_WRITE_TARGETS` (comma-separated globs such as `web-*,api-*`) limits which containers; `ONEUPTIME_AI_PROTECTED_TARGETS` adds containers it must never change. It never changes itself or the collector.
@@ -171,7 +188,7 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \
-  -e ONEUPTIME_SERVICE_TOKEN="your-service-token" \
+  -e ONEUPTIME_INGESTION_KEY="your-ingestion-key" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/resource-ai-agent:release

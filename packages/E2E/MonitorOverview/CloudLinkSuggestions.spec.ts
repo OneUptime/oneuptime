@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * CLOUD RESOURCES A MONITOR SEEMS TO CHECK, ON ITS LINKED RESOURCES CARD.
@@ -114,6 +115,16 @@ async function openWebsite(page: Page, query: string = ""): Promise<Locator> {
     timeout: 60000,
   });
 
+  // Linked Resources lives inside the collapsible Details & Connections card (#11673).
+  const detailsFold: Locator = page
+    .getByTestId("monitor-overview-details-connections-card")
+    .getByTestId("folded-section");
+  await expect(detailsFold).toBeVisible({ timeout: 30000 });
+  if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+    await detailsFold.getByTestId("folded-section-header").click();
+    await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+  }
+
   const card: Locator = linkedResourcesCard(page);
   await expect(card).toBeVisible({ timeout: 30000 });
   return card;
@@ -169,11 +180,11 @@ test.describe("cloud resources the monitor seems to check", () => {
 
     // Under what it is linked to - here, nothing yet - in the same card.
     await expect(card).toContainText("Not linked to anything yet.");
-    const empty: Box = await boxOf(
+    const [empty, sectionBox, cardBox] = (await boxesInOneFrame([
       card.getByText("Not linked to anything yet."),
-    );
-    const sectionBox: Box = await boxOf(section);
-    const cardBox: Box = await boxOf(card);
+      section,
+      card,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(sectionBox.y).toBeGreaterThan(empty.y);
     expect(sectionBox.x).toBeGreaterThanOrEqual(cardBox.x);
     expect(sectionBox.x + sectionBox.width).toBeLessThanOrEqual(
@@ -223,10 +234,10 @@ test.describe("cloud resources the monitor seems to check", () => {
         sectionBox.x + sectionBox.width + 0.5,
       );
       // Its button starts where its words do: no dialog footer's margin.
-      const button: Box = await boxOf(offer.getByRole("button"));
-      const words: Box = await boxOf(
+      const [button, words] = (await boxesInOneFrame([
+        offer.getByRole("button"),
         offer.getByTestId("monitor-cloud-link-suggestion-reason"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(Math.abs(button.x - words.x)).toBeLessThanOrEqual(1);
     }
 

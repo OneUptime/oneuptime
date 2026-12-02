@@ -4,6 +4,8 @@ import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { FrameBox, boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 
 /*
  * A Docker and a Podman host's pages, in a browser, against the offline
@@ -64,13 +66,6 @@ interface Recorded {
   unhandled: Array<Record<string, unknown>>;
 }
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 const pageErrors: Map<Page, Array<string>> = new Map();
 const outsideRequests: Map<Page, Array<string>> = new Map();
 
@@ -129,12 +124,6 @@ async function screenshot(page: Page, name: string): Promise<void> {
 
 function withQuery(pagePath: string, query: string): string {
   return query ? `${pagePath}?${query}` : pagePath;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box: Box | null = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box!;
 }
 
 // Whether an element's text is cut: wider than the box it is drawn in.
@@ -361,8 +350,12 @@ test.describe("a host in trouble: the Overview says what needs attention", () =>
       ISOLATE_MARKS,
       "",
     );
+    // Its fifteen is held to دقیقه (minutes), as the translator holds it (#8770).
     expect(text).toContain(
-      PERSIAN["{{count}} restarts in 15 minutes"]!.replace("{{count}}", "۶"),
+      PERSIAN["{{count}} restarts in 15 minutes"]!.replace(
+        "{{count}}",
+        "۶",
+      ).replace("۱۵ دقیقه", withUnit("۱۵", "دقیقه")),
     );
 
     await expectNoSidewaysScroll(page);
@@ -772,8 +765,24 @@ test("the hero's name keeps its room beside the controls at 1280", async ({
 }) => {
   await page.setViewportSize(LAPTOP);
   await openOverview(page, DOCKER_PATH);
-  const identity: Box = await boxOf(page.getByTestId("resource-hero-identity"));
-  const controls: Box = await boxOf(page.getByTestId("resource-hero-controls"));
+  const [identity, controls] = (await boxesInOneFrame([
+    page.getByTestId("resource-hero-identity"),
+    page.getByTestId("resource-hero-controls"),
+  ])) as [FrameBox, FrameBox];
   expect(identity.width).toBeGreaterThan(0);
   expect(controls.width).toBeGreaterThan(0);
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? DOCKER_PATH : `${DOCKER_PATH}?lang=${language}`;
+  },
 });

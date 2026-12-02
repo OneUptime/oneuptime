@@ -210,6 +210,9 @@ let numberPrefixesAnswer: JSONObject | "refuse" = {
   "Scheduled Maintenance": "SM-",
 };
 
+// What GET /mattermost/connected-teams answers; unanswered when undefined.
+let mattermostTeamsAnswer: JSONObject | undefined = undefined;
+
 const apiGets: Array<string> = [];
 
 beforeEach(() => {
@@ -243,6 +246,13 @@ beforeEach(() => {
 
     if (route.endsWith("/microsoft-teams/chats")) {
       return new HTTPResponse<JSONObject>(200, { chats: [] }, {});
+    }
+
+    if (
+      route.endsWith("/mattermost/connected-teams") &&
+      mattermostTeamsAnswer
+    ) {
+      return new HTTPResponse<JSONObject>(200, mattermostTeamsAnswer, {});
     }
 
     return new HTTPErrorResponse(500, { message: "Not answered" }, {});
@@ -389,8 +399,22 @@ async function toDestination(user: UserEvent): Promise<void> {
   await settle();
 }
 
-// On from the Destination step, which checks the destination on the way.
+/*
+ * On from the Destination step, which checks the destination on the way,
+ * to the Updates step: which updates the rule posts (#7581).
+ */
+async function toUpdates(user: UserEvent): Promise<void> {
+  await next(user);
+  await waitForStep("Updates");
+  await within(dialog()).findByRole("radiogroup", {
+    name: "Which updates to post",
+  });
+  await settle();
+}
+
+// On through the Updates step, as it is, to the Video Call step.
 async function toVideoCall(user: UserEvent): Promise<void> {
+  await toUpdates(user);
   await next(user);
   await waitForStep("Video Call");
   await within(dialog()).findByRole("switch", {
@@ -417,13 +441,14 @@ describe("Create a Slack notification rule for incidents", () => {
     cleanup();
   });
 
-  test("walks Basic, Conditions, Destination, then Video Call", async () => {
+  test("walks Basic, Conditions, Destination, Updates, then Video Call", async () => {
     await renderForm(NotificationRuleEventType.Incident);
 
     expect(stepTitles()).toEqual([
       "Basic",
       "Conditions",
       "Destination",
+      "Updates",
       "Video Call",
     ]);
     expect(activeStep()).toBe("Basic");
@@ -1060,6 +1085,517 @@ describe("Create a Slack notification rule for incidents", () => {
  * The rules list around the form: what a rule of each kind is called, and
  * what the list says when there is none.
  */
+/*
+ * #7581: A RULE CHOOSES WHICH UPDATES IT POSTS.
+ *
+ * The customer's #executive-alerts should hear that an incident was
+ * declared and resolved, not every note, owner and page. The Updates step,
+ * after Destination, asks which updates the rule posts there: Every update
+ * (where a new rule starts, as every rule before it posted), Key updates
+ * only (one click), or Choose updates, a box per update.
+ */
+describe("Choose which updates a rule posts (#7581)", () => {
+  const INCIDENT_KEY_UPDATES: Array<string> = [
+    "ResolvedAndReopened",
+    "SeverityChanges",
+    "PublicNotes",
+    "Postmortem",
+  ];
+
+  beforeEach(() => {
+    createOrUpdateMock.mockReset().mockResolvedValue({ data: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  // To the Updates step, posting to #leadership.
+  async function toUpdatesPostingTo(user: UserEvent): Promise<void> {
+    await toDestination(user);
+    await user.click(switchNamed(/^Post to existing channels/));
+    fireEvent.change(
+      await within(dialog()).findByPlaceholderText("#incidents, #ops"),
+      { target: { value: "#leadership" } },
+    );
+    await settle();
+    await toUpdates(user);
+  }
+
+  function answer(name: string): HTMLElement {
+    return within(dialog()).getByRole("radio", { name: name });
+  }
+
+  function updateBoxes(): Array<HTMLElement> {
+    return within(
+      within(dialog()).getByRole("group", { name: "Choose updates" }),
+    ).getAllByRole("checkbox");
+  }
+
+  function boxNames(): Array<string> {
+    return updateBoxes().map((box: HTMLElement): string => {
+      return (
+        dialog().querySelector(`label[for="${box.id}"]`)?.textContent || ""
+      );
+    });
+  }
+
+  async function createdRule(): Promise<JSONObject> {
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    return createCall().model.notificationRule as unknown as JSONObject;
+  }
+
+  test("asks after Destination which updates to post, on Every update to begin with", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+
+    const heading: HTMLElement = within(dialog()).getByRole("heading", {
+      name: "Which updates to post",
+    });
+
+    expect(heading.tagName).toBe("H3");
+    expect(
+      within(dialog()).getByText(
+        "The rule always posts when an incident is declared. Pick the updates it posts after that.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(
+        within(dialog()).getByRole("radiogroup", {
+          name: "Which updates to post",
+        }),
+      )
+        .getAllByRole("radio")
+        .map((radio: HTMLElement): string => {
+          return (
+            dialog().querySelector(`label[for="${radio.id}"]`)?.textContent ||
+            ""
+          );
+        }),
+    ).toEqual(["Every update", "Key updates only", "Choose updates"]);
+    expect(answer("Every update")).toBeChecked();
+    expect(answer("Every update")).toHaveAccessibleDescription(
+      "State changes, notes, owners, paging, edits and everything else.",
+    );
+    expect(answer("Key updates only")).toHaveAccessibleDescription(
+      "Resolved and reopened, severity changes, public notes and the postmortem.",
+    );
+    // No boxes until Choose updates is picked.
+    expect(
+      within(dialog()).queryByRole("group", { name: "Choose updates" }),
+    ).not.toBeInTheDocument();
+    // Not the last step: an incident rule can still start a video call.
+    expect(
+      within(dialog()).queryByRole("button", { name: SUBMIT_LABEL }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a rule left on Every update is saved without a list, as every rule before it", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    const rule: JSONObject = await createdRule();
+
+    expect(Object.keys(rule)).not.toContain("updatesToPost");
+    expect(rule["existingChannelNames"]).toBe("#leadership");
+    // The step's own key is form-only: never sent.
+    expect(createCall().miscDataProps).toEqual({});
+  });
+
+  test("REGRESSION: Key updates only is one click, and the rule is saved with the incident's key updates", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Key updates only"));
+    await settle();
+
+    expect(answer("Key updates only")).toBeChecked();
+    expect(answer("Every update")).not.toBeChecked();
+
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    const rule: JSONObject = await createdRule();
+
+    expect(rule["updatesToPost"]).toEqual(INCIDENT_KEY_UPDATES);
+    // The other steps' choices are kept alongside it.
+    expect(rule["shouldPostToExistingChannel"]).toBe(true);
+    expect(rule["existingChannelNames"]).toBe("#leadership");
+    expect(rule["filterCondition"]).toBe(FilterCondition.All);
+  });
+
+  test("Choose updates shows a box per update, ticked as the rule posts so far, and saves what is left ticked", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Choose updates"));
+    await settle();
+
+    expect(boxNames()).toEqual([
+      "Resolved and reopened",
+      "Other state changes",
+      "Severity changes",
+      "Public notes",
+      "Private notes",
+      "Owners and roles",
+      "Paging",
+      "Postmortem",
+      "AI analysis and fixes",
+      "Other edits",
+      // Boxes of their own, out of Other edits and Everything else (#7937, #7938).
+      "Custom field changes",
+      "Reminders",
+      "Everything else",
+    ]);
+    // From Every update: every box ticked, so nothing changed yet.
+    for (const updateBox of updateBoxes()) {
+      expect(updateBox).toBeChecked();
+    }
+
+    await user.click(box(/^Private notes/));
+    await user.click(box(/^Paging/));
+    await user.click(box(/^Owners and roles/));
+    await settle();
+
+    expect(box(/^Private notes/)).not.toBeChecked();
+    // Still Choose updates, though the boxes changed.
+    expect(answer("Choose updates")).toBeChecked();
+
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    expect((await createdRule())["updatesToPost"]).toEqual([
+      "ResolvedAndReopened",
+      "StateChanges",
+      "SeverityChanges",
+      "PublicNotes",
+      "Postmortem",
+      "AI",
+      "Edits",
+      "CustomFields",
+      "Reminders",
+      "Other",
+    ]);
+  });
+
+  test("from Key updates only, Choose updates starts with the key updates ticked", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Key updates only"));
+    await settle();
+    await user.click(answer("Choose updates"));
+    await settle();
+
+    expect(
+      updateBoxes()
+        .filter((updateBox: HTMLElement): boolean => {
+          return (updateBox as HTMLInputElement).checked;
+        })
+        .map((updateBox: HTMLElement): string => {
+          return (
+            dialog().querySelector(`label[for="${updateBox.id}"]`)
+              ?.textContent || ""
+          );
+        }),
+    ).toEqual([
+      "Resolved and reopened",
+      "Severity changes",
+      "Public notes",
+      "Postmortem",
+    ]);
+
+    // Ticking one more makes it the rule's own choice.
+    await user.click(box(/^Paging/));
+    await settle();
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    expect((await createdRule())["updatesToPost"]).toEqual([
+      "ResolvedAndReopened",
+      "SeverityChanges",
+      "PublicNotes",
+      "Paging",
+      "Postmortem",
+    ]);
+  });
+
+  test("with every box cleared, it says what the rule still posts, and saves an empty list", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Key updates only"));
+    await settle();
+    await user.click(answer("Choose updates"));
+    await settle();
+
+    expect(
+      within(dialog()).queryByTestId(
+        "notification-rule-updates-nothing-chosen",
+      ),
+    ).not.toBeInTheDocument();
+
+    for (const name of [
+      /^Resolved and reopened/,
+      /^Severity changes/,
+      /^Public notes/,
+      /^Postmortem/,
+    ]) {
+      await user.click(box(name));
+    }
+    await settle();
+
+    expect(
+      within(dialog()).getByTestId("notification-rule-updates-nothing-chosen"),
+    ).toHaveTextContent(
+      "With none ticked, the rule posts only when an incident is declared or a video call starts.",
+    );
+
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    expect((await createdRule())["updatesToPost"]).toEqual([]);
+  });
+
+  test("back to Every update after a choice saves no list again", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Key updates only"));
+    await settle();
+    await user.click(answer("Every update"));
+    await settle();
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    expect(Object.keys(await createdRule())).not.toContain("updatesToPost");
+  });
+
+  test.each([
+    [
+      NotificationRuleEventType.Alert,
+      ["Basic", "Conditions", "Destination", "Updates", "Video Call"],
+    ],
+    [
+      NotificationRuleEventType.IncidentEpisode,
+      ["Basic", "Conditions", "Destination", "Updates"],
+    ],
+    [
+      NotificationRuleEventType.AlertEpisode,
+      ["Basic", "Conditions", "Destination", "Updates"],
+    ],
+    [
+      NotificationRuleEventType.ScheduledMaintenance,
+      ["Basic", "Conditions", "Destination", "Updates"],
+    ],
+    [NotificationRuleEventType.Monitor, ["Basic", "Conditions", "Destination"]],
+    // An on-call policy rule chooses its updates too (#7549).
+    [
+      NotificationRuleEventType.OnCallDutyPolicy,
+      ["Basic", "Conditions", "Destination", "Updates"],
+    ],
+  ])(
+    "a %s rule walks %j",
+    async (eventType: NotificationRuleEventType, steps: Array<string>) => {
+      await renderForm(eventType);
+
+      expect(stepTitles()).toEqual(steps);
+    },
+  );
+
+  test.each([
+    [
+      NotificationRuleEventType.Alert,
+      "The rule always posts when an alert is created. Pick the updates it posts after that.",
+      ["ResolvedAndReopened", "SeverityChanges"],
+    ],
+    [
+      NotificationRuleEventType.IncidentEpisode,
+      "The rule always posts when an incident episode is created. Pick the updates it posts after that.",
+      ["ResolvedAndReopened", "PublicNotes"],
+    ],
+    [
+      NotificationRuleEventType.AlertEpisode,
+      "The rule always posts when an alert episode is created. Pick the updates it posts after that.",
+      ["ResolvedAndReopened"],
+    ],
+    [
+      NotificationRuleEventType.ScheduledMaintenance,
+      "The rule always posts when a maintenance event is created. Pick the updates it posts after that.",
+      ["StateChanges", "PublicNotes"],
+    ],
+  ])(
+    "a %s rule's step speaks of its records, and Key updates only saves its own key updates",
+    async (
+      eventType: NotificationRuleEventType,
+      description: string,
+      keyUpdates: Array<string>,
+    ) => {
+      const user: UserEvent = await renderForm(eventType);
+
+      await toUpdatesPostingTo(user);
+
+      expect(within(dialog()).getByText(description)).toBeVisible();
+
+      await user.click(answer("Key updates only"));
+      await settle();
+
+      if (eventType === NotificationRuleEventType.Alert) {
+        await next(user);
+        await waitForStep("Video Call");
+        await settle();
+      }
+
+      // An episode or maintenance rule is created from its Updates step.
+      await submit(user);
+
+      expect((await createdRule())["updatesToPost"]).toEqual(keyUpdates);
+    },
+  );
+
+  /*
+   * An on-call policy rule's updates are who is on call (#7549). A new one
+   * starts on its key updates - who is on call now, and when nobody is -
+   * where every other new rule starts on every update: the customer's
+   * channel heard every handoff, override and change to the policy.
+   */
+  test("REGRESSION: a new on-call policy rule opens on Key updates only, and is saved with who is on call now and nobody on call", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.OnCallDutyPolicy,
+    );
+
+    await toUpdatesPostingTo(user);
+
+    expect(
+      within(dialog()).getByText(
+        "The rule always posts when an on-call policy is created. Pick the updates it posts after that.",
+      ),
+    ).toBeVisible();
+    expect(answer("Key updates only")).toBeChecked();
+    expect(answer("Every update")).not.toBeChecked();
+    expect(answer("Key updates only")).toHaveAccessibleDescription(
+      "Who is on call now, and when nobody is.",
+    );
+    expect(answer("Every update")).toHaveAccessibleDescription(
+      "Who is on call now and next, nobody on call, overrides, and changes to the policy and its owners.",
+    );
+
+    // The last step: an on-call policy rule starts no video call.
+    await submit(user);
+
+    const rule: JSONObject = await createdRule();
+
+    expect(rule["updatesToPost"]).toEqual(["OnCallNow", "NobodyOnCall"]);
+    expect(rule["existingChannelNames"]).toBe("#leadership");
+  });
+
+  test("an on-call policy rule's boxes are who is on call now and next, nobody on call, user overrides, changes to the policy and owners", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.OnCallDutyPolicy,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Choose updates"));
+    await settle();
+
+    expect(boxNames()).toEqual([
+      "Who is on call now",
+      "Who is on call next",
+      "Nobody on call",
+      "User overrides",
+      "Changes to the policy",
+      "Owners",
+    ]);
+    // Ticked as the new rule posts: its key updates.
+    expect(
+      updateBoxes().map((box: HTMLElement): boolean => {
+        return (box as HTMLInputElement).checked;
+      }),
+    ).toEqual([true, false, true, false, false, false]);
+
+    await user.click(
+      within(dialog()).getByRole("checkbox", { name: "Who is on call next" }),
+    );
+    await settle();
+    await submit(user);
+
+    expect((await createdRule())["updatesToPost"]).toEqual([
+      "OnCallNow",
+      "OnCallNext",
+      "NobodyOnCall",
+    ]);
+  });
+
+  /*
+   * Left out, the server starts a new on-call rule on the key updates, as
+   * the form does (#7971): Every update is saved as null, which asks for
+   * every update and which the server keeps.
+   */
+  test("an on-call policy rule put on Every update is saved with null, so the server keeps every update", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.OnCallDutyPolicy,
+    );
+
+    await toUpdatesPostingTo(user);
+    await user.click(answer("Every update"));
+    await settle();
+    await submit(user);
+
+    const created: JSONObject = await createdRule();
+
+    expect(Object.keys(created)).toContain("updatesToPost");
+    expect(created["updatesToPost"]).toBeNull();
+  });
+
+  test("every other new rule still opens on Every update", async () => {
+    for (const eventType of [
+      NotificationRuleEventType.Alert,
+      NotificationRuleEventType.ScheduledMaintenance,
+    ]) {
+      const user: UserEvent = await renderForm(eventType);
+
+      await toUpdatesPostingTo(user);
+
+      expect(answer("Every update")).toBeChecked();
+
+      cleanup();
+    }
+  });
+});
+
 describe("the rules list", () => {
   afterEach(() => {
     cleanup();
@@ -1118,7 +1654,11 @@ describe("the rules list", () => {
       "Rule Description",
       "Which incidents",
       "Then",
+      // On the card of a rule that leaves some updates out.
+      "Updates",
       "Video Call",
+      // On the card of a rule teams own (RuleOwningTeams' showInListIf).
+      "Owning Teams",
     ]);
   });
 });
@@ -1343,7 +1883,7 @@ describe("Name the channel a rule creates", () => {
 
     expect(
       within(dialog()).getByText(
-        "Each new channel is named after its scheduled maintenance event. Anything you write here replaces the event's number prefix.",
+        "Each new channel is named after its maintenance event. Anything you write here replaces the event's number prefix.",
       ),
     ).toBeVisible();
     expect(preview()).toBe("#sm-42");
@@ -1352,7 +1892,7 @@ describe("Name the channel a rule creates", () => {
 
     // maint- takes the place of SM-: maint-42, as such rules always named it.
     expect(preview()).toBe("#maint-42");
-    expect(previewNotes()).toBe("For scheduled maintenance event SM-42.");
+    expect(previewNotes()).toBe("For maintenance event SM-42.");
   });
 
   test("creates the rule without a prefix: no channel name is required any more", async () => {
@@ -1508,7 +2048,7 @@ describe("Name the channel a rule creates", () => {
     [
       NotificationRuleEventType.ScheduledMaintenance,
       "#sm-42",
-      "For scheduled maintenance event SM-42.",
+      "For maintenance event SM-42.",
     ],
     [NotificationRuleEventType.Monitor, "#website", "For the monitor Website."],
   ])(
@@ -1565,6 +2105,90 @@ describe("Name the channel a rule creates", () => {
  * to create, nobody to invite and no name to preview, and a new rule starts
  * posting to the channels it is to name.
  */
+/*
+ * #6775: a Mattermost project's rules page asks which teams its bot is in,
+ * and which it was taken out of (GET /mattermost/connected-teams), and
+ * hands them to each rule's card: a rule naming a team the bot left says so.
+ */
+describe("a Mattermost project's rules", () => {
+  const ENGINEERING_ID: string = "e".repeat(26);
+  const SUPPORT_ID: string = "s".repeat(26);
+
+  afterEach(() => {
+    mattermostTeamsAnswer = undefined;
+    cleanup();
+  });
+
+  test("a rule naming a team the bot was taken out of says so on its card, by the team's name", async () => {
+    mattermostTeamsAnswer = {
+      teams: [
+        {
+          id: ENGINEERING_ID,
+          name: "engineering",
+          displayName: "Engineering",
+          isDefault: true,
+        },
+      ],
+      defaultTeamId: ENGINEERING_ID,
+      isBotInDefaultTeam: true,
+      botUsername: "oneuptime",
+      removedTeams: [
+        { id: SUPPORT_ID, name: "support", displayName: "Support" },
+      ],
+      areTeamsListed: true,
+    };
+
+    await renderForm(
+      NotificationRuleEventType.Incident,
+      WorkspaceType.Mattermost,
+    );
+
+    expect(
+      apiGets.filter((route: string): boolean => {
+        return route.endsWith("/mattermost/connected-teams");
+      }),
+    ).toHaveLength(1);
+
+    const then: { getElement?: unknown } | undefined = (
+      tableProps.last?.columns || []
+    ).find((column: { title: string }): boolean => {
+      return column.title === "Then";
+    }) as { getElement?: unknown } | undefined;
+
+    const rule: WorkspaceNotificationRule = new WorkspaceNotificationRule();
+    rule.notificationRule = {
+      _type: "IncidentNotificationRule",
+      filterCondition: FilterCondition.All,
+      filters: [],
+      shouldCreateNewChannel: true,
+      teamToCreateChannelIn: SUPPORT_ID,
+      shouldPostToExistingChannel: false,
+      existingChannelNames: "",
+      inviteTeamsToNewChannel: [],
+      inviteUsersToNewChannel: [],
+      shouldInviteOwnersToNewChannel: false,
+      archiveChannelAutomatically: false,
+      shouldAutomaticallyInviteOnCallUsersToNewChannel: false,
+    } as never;
+
+    const card: { container: HTMLElement } = render(
+      <div>
+        {(
+          then!.getElement as (item: WorkspaceNotificationRule) => ReactElement
+        )(rule)}
+      </div>,
+    );
+
+    expect(
+      within(card.container).getByTestId(
+        "notification-rule-mattermost-team-not-joined",
+      ).textContent,
+    ).toBe(
+      "OneUptime's bot is no longer a member of the Support team. Add the bot back to the team in Mattermost, or pick another team on the rule.",
+    );
+  });
+});
+
 describe("Create a notification rule for security cases", () => {
   const SECURITY_CASE_FIELDS: Array<string> = [
     "Security Case Priority",
@@ -1583,11 +2207,19 @@ describe("Create a notification rule for security cases", () => {
     cleanup();
   });
 
-  // Nothing the rule creates or starts: no Video Call step.
-  test("walks Basic, Conditions, then Destination, the last step", async () => {
+  /*
+   * Nothing the rule creates or starts: no Video Call step. Which notices it
+   * posts is a step of its own (#7936).
+   */
+  test("walks Basic, Conditions, Destination, then Updates, the last step", async () => {
     await renderForm(NotificationRuleEventType.SecurityCase);
 
-    expect(stepTitles()).toEqual(["Basic", "Conditions", "Destination"]);
+    expect(stepTitles()).toEqual([
+      "Basic",
+      "Conditions",
+      "Destination",
+      "Updates",
+    ]);
   });
 
   test("asks which security cases, with the six fields of a case to match", async () => {
@@ -1610,11 +2242,11 @@ describe("Create a notification rule for security cases", () => {
 
     expect(
       within(dialog()).getByText(
-        "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, or has a playbook step waiting for approval.",
+        "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, has a playbook step waiting for approval, or is about to miss a response target.",
       ),
     ).toBeVisible();
 
-    // The Filter Type of the condition it opened with: the case's fields only.
+    // The field of the condition it opened with: the case's fields only.
     await settle();
     await user.click((await within(dialog()).findAllByRole("combobox"))[0]!);
 
@@ -1670,7 +2302,10 @@ describe("Create a notification rule for security cases", () => {
     };
 
     await pick(0, "Security Case Labels");
-    await pick(1, "Contains Any");
+    // A field starts on its first way of comparing, said as a sentence says it.
+    expect(
+      within(dialog()).getByTestId("notification-rule-condition-0"),
+    ).toHaveTextContent("has any of");
     await user.click((await within(dialog()).findAllByRole("combobox"))[2]!);
 
     expect(await screen.findByText("Ransomware")).toBeVisible();
@@ -1722,7 +2357,7 @@ describe("Create a notification rule for security cases", () => {
     ).toHaveTextContent("Name the channels this rule posts in.");
 
     // The channels are asked for, not assumed.
-    await submit(user);
+    await next(user);
 
     expect(
       await within(dialog()).findByText(
@@ -1738,6 +2373,13 @@ describe("Create a notification rule for security cases", () => {
     await settle();
 
     expect(summary()).toEqual(["Posts updates in #security and #soc."]);
+
+    // Then which notices it posts (#7936): every one, as rules always did.
+    await toUpdates(user);
+
+    expect(
+      within(dialog()).getByRole("radio", { name: "Every update" }),
+    ).toBeChecked();
 
     await submit(user);
 
@@ -1794,7 +2436,7 @@ describe("Create a notification rule for security cases", () => {
       "Pick where this rule posts: existing channels, chats, or both.",
     );
 
-    await submit(user);
+    await next(user);
 
     expect(
       await within(dialog()).findByText(
@@ -1802,5 +2444,76 @@ describe("Create a notification rule for security cases", () => {
       ),
     ).toBeVisible();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A channel meant for approvals got every assignment too (#7936): the
+   * Updates step picks the notices, and Key updates only leaves the
+   * assignments out.
+   */
+  test("its Updates step picks the notices it posts, and saves them", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.SecurityCase,
+    );
+
+    await toDestination(user);
+    fireEvent.change(
+      within(dialog()).getByPlaceholderText("#incidents, #ops"),
+      { target: { value: "#security-approvals" } },
+    );
+    await settle();
+    await toUpdates(user);
+
+    await user.click(
+      within(dialog()).getByRole("radio", { name: "Choose updates" }),
+    );
+    await settle();
+
+    const boxes: Array<HTMLElement> = within(
+      within(dialog()).getByRole("group", { name: "Choose updates" }),
+    ).getAllByRole("checkbox");
+
+    expect(
+      boxes.map((updateBox: HTMLElement): string => {
+        return (
+          document.querySelector(`label[for="${updateBox.id}"]`)?.textContent ||
+          ""
+        );
+      }),
+    ).toEqual([
+      "New and raised cases",
+      "Assignments",
+      "Approvals needed",
+      "Response targets",
+      // OneUptime AI handing a case it worked to people (#10352).
+      "Handed to people by OneUptime AI",
+    ]);
+
+    // Only the approvals.
+    for (const name of [
+      "New and raised cases",
+      "Assignments",
+      "Response targets",
+      "Handed to people by OneUptime AI",
+    ]) {
+      await user.click(
+        within(dialog()).getByRole("checkbox", {
+          name: new RegExp(`^${name}`),
+        }),
+      );
+    }
+    await settle();
+
+    await submit(user);
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    const rule: JSONObject = createCall().model
+      .notificationRule as unknown as JSONObject;
+
+    expect(rule["updatesToPost"]).toEqual(["ApprovalRequested"]);
+    expect(rule["existingChannelNames"]).toBe("#security-approvals");
   });
 });

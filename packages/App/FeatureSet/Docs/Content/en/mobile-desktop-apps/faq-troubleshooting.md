@@ -28,25 +28,25 @@ Yes. The app registers the phone in every project you belong to, so each project
 :::
 
 :::details Can I sign in on more than one phone?
-Yes. Each phone or tablet is a push device of its own, with its own on-call rules and its own critical alerts setting.
+Yes. Each phone or tablet is a push device of its own, with its own steps in How to Reach Me and its own critical alerts setting.
 :::
 
 :::details What can I do in the app?
 - **Home**: what needs attention in the project: active incidents and alerts, open security cases if your role lets you see them, monitors with issues, and grouped events.
 - **Monitors**: every monitor, filtered by health, with its details.
-- **Inbox**: incidents and alerts, and the episodes that group them. Open one to **Acknowledge**, **Resolve** or **Add Note**. If your role lets you see the project's security cases, **Security** lists the open ones: open one to **Approve** or **Reject** a playbook step waiting for approval, take it on with **Assign to me**, or **Close case**.
+- **Inbox**: incidents and alerts, and the episodes that group them. Open one to **Acknowledge**, **Resolve** or **Add Note**. If your role lets you see the project's security cases, **Security** lists the open ones: open one to **Approve** or **Reject** a playbook step waiting for approval, take it on with **Assign to me**, or **Close case**. A step waiting for approval shows what it will do and the evidence behind it, and **Undo** releases what a playbook contained.
 - **On-Call**: whether you are on call and until when, who else is, the pages sent to you, and **Cover for me**, which hands your pages to a teammate for a while.
-- **Settings**: your projects and single sign-on, appearance, critical alerts and the alarm sound, **Biometrics Login**, your on-call calendar feed, and **Log Out**.
+- **Settings**: your projects and single sign-on, appearance, critical alerts and the alarm sound, **Biometric Unlock**, your on-call calendar feed, and **Sign Out**.
 
 Everything else is in the dashboard.
 :::
 
 :::details Can I acknowledge a page from the notification?
-No. Tap the notification: the app opens the incident, alert, episode or security case it is about, in the right project, and you acknowledge it there. If the app is locked or you are signed out, it opens the page once you are in.
+Yes. Long press the notification on an iPhone, or expand it on Android: an on-call page offers **Acknowledge** and **Escalate**, a page that only keeps you informed offers **I've seen it**, and a test page offers **Acknowledge test page**. Each opens the app on the record once the phone is unlocked and does what the record's own button does, asking first before it escalates. Tapping the notification itself opens the incident, alert, episode or security case it is about, in the right project. If the app is locked or you are signed out, it opens the page once you are in.
 :::
 
 :::details Is my sign-in safe on the phone?
-The app talks to your OneUptime over HTTPS only. Your sign-in is kept in the app's own storage on the phone, and **Log Out** deletes it and signs the session out on the server. Turn on **Biometrics Login** to have the app ask for your face, fingerprint or passcode each time it starts.
+The app talks to your OneUptime over HTTPS only. Your sign-in is kept in the app's own storage on the phone, and **Sign Out** deletes it and signs the session out on the server. Turn on **Biometric Unlock** to have the app ask for your face, fingerprint or passcode each time it starts.
 :::
 
 :::details Does the app work offline?
@@ -109,7 +109,7 @@ The app could not reach `https://<your-oneuptime>/api/status`. Check the address
 :::
 
 :::details "No SSO configuration found for the email"
-None of the projects that email belongs to has single sign-on set up, or the email has no account on this OneUptime. Check the email, or sign in with your password. Providers your administrator set up for the whole installation are listed before the email field.
+No project on this OneUptime offers single sign-on for that email's domain yet: a Project Owner or Project Admin adds the domain to their project's SSO provider, whoever the email belongs to. Check the email, or sign in with your password. Providers your administrator set up for the whole installation are listed before the email field.
 :::
 
 :::details A security key is your only second factor
@@ -126,7 +126,7 @@ Passkeys need your OneUptime's address to start with `https://`, and a passkey y
 - Check that the phone allows notifications from OneUptime On-Call, and that Do Not Disturb or a Focus is not holding them back.
 - In **User Settings → Notification Methods**, on the **Push Notifications** tab, check that the phone is listed, and send it a **Test Notification**.
 - If it is marked **Not receiving notifications**, open the app while signed in: see [When a phone has to register again](#when-a-phone-has-to-register-again).
-- Check your on-call rules under **User Settings → On-Call Rules**: they decide which pages reach which method.
+- Check **User Settings → How to Reach Me**: it decides which pages reach which method.
 - On a self-hosted OneUptime, check that the server can reach its push relay: see [Push Notifications](/docs/self-hosted/push-notifications#network-access).
 :::
 
@@ -135,7 +135,7 @@ Set the app's battery use to **Unrestricted** in Android's settings for OneUptim
 :::
 
 :::details Critical alerts do not ring through silent mode
-Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing on that phone. Then check that the on-call rule that sent the page is set to **Critical alert**, not **Standard**, under **User Settings → On-Call Rules**. Each phone has its own switch.
+Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing on that phone. Then check that the on-call rule that sent the page is set to **Critical alert**, not **Standard**, under **User Settings → How to Reach Me**. Each phone has its own switch.
 :::
 
 ### Desktop app

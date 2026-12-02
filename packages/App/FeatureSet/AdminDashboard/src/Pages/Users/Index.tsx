@@ -1,6 +1,5 @@
 import AdminModelAPI from "../../Utils/ModelAPI";
 import SecurityAdvisoryNotice from "../../Components/SecurityAdvisories/SecurityAdvisoryNotice";
-import ServerSetupChecklist from "../../Components/ServerSetup/ServerSetupChecklist";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { bulkAddUsersToProject } from "../../Components/User/BulkAddUsersToProject";
@@ -11,6 +10,15 @@ import {
 import BulkAddUsersToProjectModal, {
   BulkAddUsersToProjectSelection,
 } from "../../Components/User/BulkAddUsersToProjectModal";
+import BulkImportUserProfilesModal from "../../Components/User/BulkImportUserProfilesModal";
+import { USER_LANGUAGE_OPTIONS } from "../../Components/User/UserLanguageOptions";
+import SetPasswordLinkModal, {
+  PASSWORD_FOLD_SUMMARY_EMAIL,
+  PASSWORD_FOLD_SUMMARY_PASSWORD,
+  PASSWORD_HELP_NO_EMAIL,
+  SetPasswordEmailResult,
+  sendSetPasswordEmail,
+} from "../../Components/User/SetPasswordLink";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
@@ -32,16 +40,29 @@ import { getRecordDisplayName } from "Common/UI/Utils/ModelDisplayName";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import HashedString from "Common/Types/HashedString";
+import Toast from "Common/UI/Utils/Toast";
+import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
 import Page from "Common/UI/Components/Page/Page";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
+import TimezoneUtil from "Common/UI/Utils/Timezone";
 import { APP_API_URL } from "Common/UI/Config";
 import User from "Common/Models/DatabaseModels/User";
+import { Translator, translationKey } from "Common/Types/Translator";
+import { getNewPasswordField } from "Common/UI/Components/PasswordRequirements/NewPasswordFields";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useId,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -64,8 +85,92 @@ const setTwoFactorAuthRequiredRoute: (userId: ObjectID) => URL = (
   );
 };
 
+/*
+ * Whether the Create User form holds a password: BasicForm hands it on as a
+ * HashedString, and an empty field as nothing or "".
+ */
+const hasPassword: (value: unknown) => boolean = (value: unknown): boolean => {
+  const password: unknown =
+    value instanceof HashedString ? value.toString() : value;
+
+  return typeof password === "string" && password.length > 0;
+};
+
+// A user just created whose email with a link to set a password was not sent.
+interface UnsentSetPasswordEmail {
+  userId: ObjectID;
+  name: string;
+  email: string;
+  error: string;
+}
+
 const Users: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
+  const passwordRequirementsId: string = useId();
+
+  /*
+   * Create User asks for a name and an email (#9139). Unless the master
+   * admin sets a password under More fields, the new user is emailed a link
+   * to set their own, and the page says so. On a server known not to send
+   * email the password is in view with help that says why, and leaving it
+   * empty ends in a link to send them by hand (SetPasswordLinkModal).
+   */
+  const canSendEmail: boolean | null = useServerCanSendEmail();
+  const passwordSection: FormFieldCollapsibleSection<User> =
+    getAdvancedFormSection<User>({
+      getSummary: (values: FormValues<User>): Array<string> => {
+        return [
+          hasPassword((values as JSONObject)["password"])
+            ? PASSWORD_FOLD_SUMMARY_PASSWORD
+            : PASSWORD_FOLD_SUMMARY_EMAIL,
+        ];
+      },
+    });
+  // Whether the form just submitted held a password: read before it is sent.
+  const createdWithPassword: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+  const [unsentSetPasswordEmail, setUnsentSetPasswordEmail] =
+    useState<UnsentSetPasswordEmail | null>(null);
+
+  type OnUserCreatedFunction = (user: User) => Promise<void>;
+
+  const onUserCreated: OnUserCreatedFunction = async (
+    user: User,
+  ): Promise<void> => {
+    const name: string = user.name?.toString() || "";
+    const email: string = user.email?.toString() || "";
+
+    if (createdWithPassword.current) {
+      Toast.success(
+        t("pages.users.createdWithPassword", { name: name || email }),
+      );
+      return;
+    }
+
+    if (!user.id) {
+      return;
+    }
+
+    const result: SetPasswordEmailResult = await sendSetPasswordEmail(user.id);
+
+    if (result.isSent) {
+      Toast.success(
+        t("pages.users.createdAndEmailed", {
+          name: name || email,
+          email: result.email || email,
+        }),
+      );
+      return;
+    }
+
+    setUnsentSetPasswordEmail({
+      userId: user.id,
+      name: name,
+      email: email,
+      error: result.error,
+    });
+  };
 
   /*
    * Adding to a project needs two things the bulk bar cannot ask for on its
@@ -77,13 +182,17 @@ const Users: FunctionComponent = (): ReactElement => {
    */
   const [addToProjectProps, setAddToProjectProps] =
     useState<BulkActionOnClickProps<User> | null>(null);
+  const [showImportCsvModal, setShowImportCsvModal] = useState<boolean>(false);
+  const [refreshToggle, setRefreshToggle] = useState<string>("");
 
   const getBulkSetBlockedAction: (
     isBlocked: boolean,
   ) => BulkActionButtonSchema<User> = (
     isBlocked: boolean,
   ): BulkActionButtonSchema<User> => {
-    const actionLabel: string = isBlocked ? "Block" : "Unblock";
+    const actionLabel: string = isBlocked
+      ? translationKey("Block")
+      : translationKey("Unblock");
 
     return {
       title: actionLabel,
@@ -264,10 +373,20 @@ const Users: FunctionComponent = (): ReactElement => {
         buttonStyleType: ButtonStyleType.DANGER,
         confirmButtonStyleType: ButtonStyleType.DANGER,
         confirmTitle: (items: Array<User>): string => {
-          return `Delete ${items.length} User(s)`;
+          return t("pages.users.bulkDeleteTitle", {
+            userCount: items.length,
+          });
         },
+        /*
+         * What a delete does, as the server does it: a user still in a
+         * project is not deleted (UserService.onBeforeDelete) - it said the
+         * users would be removed from every project - and the master admin
+         * confirms it's them first (#10330).
+         */
         confirmMessage: (items: Array<User>): string => {
-          return `Are you sure you want to permanently delete ${items.length} user(s)? This will remove the user(s) from every project and cannot be undone.`;
+          return t("pages.users.bulkDeleteDescription", {
+            userCount: items.length,
+          });
         },
         /*
          * Which users, by email - what this dashboard knows a user by, and
@@ -312,31 +431,34 @@ const Users: FunctionComponent = (): ReactElement => {
   return (
     <Page
       title={t("pages.users.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.users"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.USERS] as Route),
         },
       ]}
     >
       <Fragment>
         {/*
-         * The Admin Dashboard's first page: a self-hosted server whose
-         * version a published security advisory affects says so here before
-         * anything else, and one that still lacks email, HTTPS or a choice
-         * about sign-ups says so next.
+         * A self-hosted server whose version a published security advisory
+         * affects says so here before anything else. What a new server
+         * still needs has a page of its own (Server setup), where /admin
+         * lands while a required check is open.
          */}
         <SecurityAdvisoryNotice />
-        <ServerSetupChecklist />
         <ModelTable<User>
           modelType={User}
           modelAPI={AdminModelAPI}
           userPreferencesKey="admin-users-table"
           id="users-table"
+          refreshToggle={refreshToggle}
           isDeleteable={false}
           isEditable={false}
           showViewIdButton={true}
@@ -345,9 +467,19 @@ const Users: FunctionComponent = (): ReactElement => {
           isViewable={true}
           cardProps={{
             title: t("pages.users.cardTitle"),
-            description: t("pages.users.cardDescription"),
+            description: t("pages.users.listDescription"),
+            buttons: [
+              {
+                title: "Import CSV",
+                buttonStyle: ButtonStyleType.NORMAL,
+                icon: IconProp.Upload,
+                onClick: (): void => {
+                  setShowImportCsvModal(true);
+                },
+              },
+            ],
           }}
-          noItemsMessage={t("pages.users.noItems")}
+          noItemsMessage={t("pages.users.emptyMessage")}
           searchableFields={["name", "email"]}
           bulkActions={{
             buttons: [
@@ -359,7 +491,42 @@ const Users: FunctionComponent = (): ReactElement => {
               getBulkDeleteAction(),
             ],
           }}
+          /*
+           * The create says what it did itself: who was emailed a link, or
+           * that the password set is theirs to pass on (onUserCreated).
+           */
+          hideChangeToasts={true}
+          onBeforeCreate={(
+            item: User,
+            _miscDataProps: JSONObject,
+            formValues: JSONObject,
+          ): Promise<User> => {
+            createdWithPassword.current = hasPassword(
+              formValues["password"] ?? item.password,
+            );
+
+            return Promise.resolve(item);
+          }}
+          onCreateSuccess={async (
+            item: User,
+            modalType?: ModalType,
+          ): Promise<User> => {
+            if (modalType !== ModalType.Edit) {
+              await onUserCreated(item);
+            }
+
+            return item;
+          }}
           formFields={[
+            {
+              field: {
+                name: true,
+              },
+              title: "Full Name",
+              fieldType: FormFieldSchemaType.Text,
+              required: true,
+              placeholder: "John Smith",
+            },
             {
               field: {
                 email: true,
@@ -370,24 +537,63 @@ const Users: FunctionComponent = (): ReactElement => {
               placeholder: "email@company.com",
               disableSpellCheck: true,
             },
+            /*
+             * The one password rule, with its checklist, as every form that
+             * sets a password asks it (#9123) - but no longer asked: the new
+             * user is emailed a link to set their own (#9139). A master
+             * admin who wants to set one opens More fields. No
+             * confirmation: Set Password can change a mistyped one.
+             */
+            getNewPasswordField<User>({
+              translator: translator,
+              requirementsId: passwordRequirementsId,
+              passwordTitle: translator.translateText("Password")!,
+              // Somebody else's password: no password manager saves it as the admin's.
+              isOwnPassword: false,
+              isOptional: true,
+              passwordField:
+                canSendEmail === false
+                  ? { description: PASSWORD_HELP_NO_EMAIL }
+                  : { collapsibleSection: passwordSection },
+            }),
             {
               field: {
-                password: true,
+                companyPhoneNumber: true,
               },
-              title: "Password",
-              fieldType: FormFieldSchemaType.Password,
-              required: true,
-              placeholder: "Password",
-              disableSpellCheck: true,
+              title: "Phone Number",
+              fieldType: FormFieldSchemaType.Phone,
+              required: false,
+              placeholder: "+14155550100",
+              readsLeftToRight: true,
+              description:
+                "Contact phone number on this user's profile. Admin-entered numbers are labeled unverified.",
+              collapsibleSection: passwordSection,
             },
             {
               field: {
-                name: true,
+                timezone: true,
               },
-              title: "Full Name",
-              fieldType: FormFieldSchemaType.Text,
-              required: true,
-              placeholder: "John Smith",
+              title: "Timezone",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: TimezoneUtil.getTimezoneDropdownOptions(),
+              required: false,
+              placeholder: "Select Timezone",
+              description:
+                "Timezone used for dates and times in notifications sent to this user.",
+              collapsibleSection: passwordSection,
+            },
+            {
+              field: {
+                language: true,
+              },
+              title: "Language",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: USER_LANGUAGE_OPTIONS,
+              required: false,
+              placeholder: "Not set (English)",
+              description:
+                "Preferred language for the Dashboard and notifications.",
+              collapsibleSection: passwordSection,
             },
           ]}
           showRefreshButton={true}
@@ -413,6 +619,13 @@ const Users: FunctionComponent = (): ReactElement => {
               },
               title: "Email",
               type: FieldType.Email,
+            },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone",
+              type: FieldType.Phone,
             },
             {
               field: {
@@ -446,6 +659,14 @@ const Users: FunctionComponent = (): ReactElement => {
             },
             {
               field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone",
+              type: FieldType.Phone,
+              hideOnMobile: true,
+            },
+            {
+              field: {
                 isEmailVerified: true,
               },
               title: "Email Verified",
@@ -462,6 +683,18 @@ const Users: FunctionComponent = (): ReactElement => {
             },
           ]}
         />
+
+        {unsentSetPasswordEmail && (
+          <SetPasswordLinkModal
+            userId={unsentSetPasswordEmail.userId}
+            name={unsentSetPasswordEmail.name}
+            email={unsentSetPasswordEmail.email}
+            error={unsentSetPasswordEmail.error}
+            onClose={() => {
+              setUnsentSetPasswordEmail(null);
+            }}
+          />
+        )}
 
         {addToProjectProps && (
           <BulkAddUsersToProjectModal
@@ -489,6 +722,16 @@ const Users: FunctionComponent = (): ReactElement => {
                   // Intentionally empty - see above.
                 },
               );
+            }}
+          />
+        )}
+        {showImportCsvModal && (
+          <BulkImportUserProfilesModal
+            onClose={() => {
+              setShowImportCsvModal(false);
+            }}
+            onSuccess={() => {
+              setRefreshToggle(String(Date.now()));
             }}
           />
         )}

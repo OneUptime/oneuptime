@@ -31,12 +31,12 @@ import {
   getGoldenChartQueries,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Index";
 import {
-  FLASHARRAY_INSIGHTS_SECTIONS,
-  FLASHBLADE_INSIGHTS_SECTIONS,
   InsightsSection,
   getInsightsQueries,
   getInsightsSections,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Insights";
+import { FLASHARRAY_INSIGHTS_SECTIONS } from "../../../Types/StorageArray/Platforms/PureStorage/FlashArray/FlashArrayPlatform";
+import { FLASHBLADE_INSIGHTS_SECTIONS } from "../../../Types/StorageArray/Platforms/PureStorage/FlashBlade/FlashBladePlatform";
 import {
   INVENTORY_MENU_ITEMS,
   InventoryMenuItem,
@@ -214,13 +214,13 @@ describe("the status a pill shows agrees with ingest's health verdict", () => {
 
 describe("values are written the way storage admins read them", () => {
   test("bytes in binary units", () => {
-    expect(StorageArrayResourceUtils.formatBytes(512)).toBe("512 B");
-    expect(StorageArrayResourceUtils.formatBytes(1536)).toBe("1.5 KiB");
+    expect(StorageArrayResourceUtils.formatBytes(512)).toBe("512\u00A0B");
+    expect(StorageArrayResourceUtils.formatBytes(1536)).toBe("1.5\u00A0KiB");
     expect(StorageArrayResourceUtils.formatBytes(5 * 1024 ** 4)).toBe(
-      "5.0 TiB",
+      "5.0\u00A0TiB",
     );
     expect(StorageArrayResourceUtils.formatBytes(200 * 1024 ** 3)).toBe(
-      "200 GiB",
+      "200\u00A0GiB",
     );
     expect(StorageArrayResourceUtils.formatBytes(null)).toBe("—");
     expect(StorageArrayResourceUtils.formatBytes(Number.NaN)).toBe("—");
@@ -228,15 +228,21 @@ describe("values are written the way storage admins read them", () => {
 
   test("bandwidth per second", () => {
     expect(StorageArrayResourceUtils.formatBytesPerSec(10 * 1024 ** 2)).toBe(
-      "10.0 MiB/s",
+      "10.0\u00A0MiB/s",
     );
     expect(StorageArrayResourceUtils.formatBytesPerSec(undefined)).toBe("—");
   });
 
   test("latency in microseconds below a millisecond, milliseconds above", () => {
-    expect(StorageArrayResourceUtils.formatLatencyUsec(245.4)).toBe("245 µs");
-    expect(StorageArrayResourceUtils.formatLatencyUsec(1250)).toBe("1.25 ms");
-    expect(StorageArrayResourceUtils.formatLatencyUsec(250000)).toBe("250 ms");
+    expect(StorageArrayResourceUtils.formatLatencyUsec(245.4)).toBe(
+      "245\u00A0µs",
+    );
+    expect(StorageArrayResourceUtils.formatLatencyUsec(1250)).toBe(
+      "1.25\u00A0ms",
+    );
+    expect(StorageArrayResourceUtils.formatLatencyUsec(250000)).toBe(
+      "250\u00A0ms",
+    );
     expect(StorageArrayResourceUtils.formatLatencyUsec(null)).toBe("—");
   });
 
@@ -275,7 +281,9 @@ describe("values are written the way storage admins read them", () => {
   });
 
   test("temperature and percent", () => {
-    expect(StorageArrayResourceUtils.formatTemperature(41.6)).toBe("42 °C");
+    expect(StorageArrayResourceUtils.formatTemperature(41.6)).toBe(
+      "42\u00A0°C",
+    );
     expect(StorageArrayResourceUtils.formatPercent(83.456)).toBe("83.5%");
   });
 });
@@ -508,6 +516,15 @@ describe("charts are built from the metric catalog", () => {
         ids.add(match[1]!);
       }
     }
+    // The Resource Usage page's sections are each platform's data (#11000).
+    for (const section of [
+      ...FLASHARRAY_INSIGHTS_SECTIONS,
+      ...FLASHBLADE_INSIGHTS_SECTIONS,
+    ]) {
+      for (const id of section.metricIds) {
+        ids.add(id);
+      }
+    }
 
     expect(ids.size).toBeGreaterThan(20);
     for (const id of ids) {
@@ -569,7 +586,7 @@ describe("charts are built from the metric catalog", () => {
       getGoldenChartQueries({ storageSystem: undefined, arrayName: "a" }),
     ).toEqual([]);
     expect(
-      getGoldenChartQueries({ storageSystem: "netapp.ontap", arrayName: "a" }),
+      getGoldenChartQueries({ storageSystem: "hitachi.vsp", arrayName: "a" }),
     ).toEqual([]);
   });
 
@@ -580,9 +597,22 @@ describe("charts are built from the metric catalog", () => {
     expect(getAlertMetricNames(StorageSystem.PureStorageFlashBlade)).toEqual([
       "purefb_alerts_open",
     ]);
+    expect(getAlertMetricNames(StorageSystem.DellPowerMax)).toEqual([
+      "powermax_alert_open",
+    ]);
+    expect(getAlertMetricNames(StorageSystem.Hpe3par)).toEqual([
+      "hpewsapi_alert_open",
+    ]);
+    expect(getAlertMetricNames(StorageSystem.HpeNimble)).toEqual([
+      "hpenimble_alarm_open",
+    ]);
+    // An array whose platform is not known yet: every platform's (#11004).
     expect(getAlertMetricNames(undefined)).toEqual([
       "purefa_alerts_open",
       "purefb_alerts_open",
+      "powermax_alert_open",
+      "hpewsapi_alert_open",
+      "hpenimble_alarm_open",
     ]);
   });
 });
@@ -689,7 +719,7 @@ describe("the array side menu", () => {
   test("an array without a known platform lists no inventory page", () => {
     expect(pagesFor(undefined)).toEqual([]);
     expect(pagesFor("")).toEqual([]);
-    expect(pagesFor("netapp.ontap")).toEqual([]);
+    expect(pagesFor("hitachi.vsp")).toEqual([]);
   });
 
   test("every inventory page appears once", () => {

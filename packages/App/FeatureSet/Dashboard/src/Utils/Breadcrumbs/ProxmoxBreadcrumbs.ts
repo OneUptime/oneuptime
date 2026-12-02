@@ -79,7 +79,7 @@ export function getProxmoxBreadcrumbs(path: string): Array<Link> | undefined {
       "Proxmox",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PROXMOX_CLUSTER_VIEW_AI_AGENT, [
       "Project",
@@ -169,6 +169,12 @@ export function getProxmoxBreadcrumbs(path: string): Array<Link> | undefined {
       "Proxmox",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.PROXMOX_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Proxmox",
+      "Settings",
+      "Rule Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PROXMOX_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

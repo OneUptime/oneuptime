@@ -7,6 +7,7 @@ A Host monitor watches one machine — its CPU, memory, disks, load and processe
 - [Templates](#pre-built-alert-templates): Ten ready-made alerts for a silent or restarted host, CPU, memory, swap, disk, inodes, load, processes and failed systemd units.
 - [Metrics](#collected-metrics): The host metrics you can alert on, and their units.
 - [Host or Server / VM?](#host-monitor-or-server-vm-monitor): Which of the two machine monitors to use.
+- [Several disks](#hosts-with-several-disks): One monitor for every disk, one incident per disk.
 :::
 
 ## How it works
@@ -73,7 +74,7 @@ A new monitor starts on **Host Stopped Reporting**, under **What to alert on**. 
 
 ### Check the criteria
 
-Open each criteria under **Monitor Criteria** and check its **Metric**, **Aggregation**, **Condition** and **Threshold**. A template fills these in. With **Custom Metric** or **Advanced**, the monitor starts with the [default criteria](#default-criteria), which only notice the metric sending no data, so set your own threshold.
+Open each criteria under **Criteria** and check its **Metric**, **Aggregation**, **Condition** and **Threshold**. A template fills these in. With **Custom Metric** or **Advanced**, the monitor starts with the [default criteria](#default-criteria), which only notice the metric sending no data, so set your own threshold.
 
 ### Create the monitor
 
@@ -125,6 +126,22 @@ A criteria fires only when the condition holds for every minute of its window, a
 - **Process count** compares the largest single process state (`running`, `sleeping`, …), not the host's total, so it will not match a process listing. The processes scraper reports on Linux, macOS and BSD, not on Windows.
 - **Systemd Unit Failed** opens one alert per systemd service in the `failed` state, from the collector's `systemd` receiver, which OneUptime's default config reads on Linux hosts with systemd. It resolves when the unit runs again, or once `systemctl reset-failed` clears it.
 
+## Android devices
+
+A host whose OS is Android, such as a kiosk or a POS terminal that runs the [Android agent](/docs/telemetry/android-agent), is offered templates of its own, which read what the agent sends, with Host Stopped Reporting, Host Restarted and High Memory Utilization. It is not offered the templates over what a device never sends, such as swap, inodes, load or systemd units.
+
+| Template | Severity | Watches | Fires when | Recovers when |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Warning | `android.battery.plugged`, Max, past 10 minutes | The device runs on its battery for the whole window | It is on power again |
+| Low Battery | Warning | `hw.battery.charge`, Min, as a percentage, past 5 minutes | Below 20% | At or above 20% |
+| Device Overheating | Warning | `android.thermal.status`, Max, past 5 minutes | 3 (severe) or worse | Below 3 |
+| Restart Loop | Critical | `android.boot.recent_count`, Max, past hour | Any value is 3 or more | Every value is below 3 |
+| Storage Nearly Full | Critical | `system.filesystem.utilization`, Max per `mountpoint`, as a percentage, past 5 minutes | Above 90% | At or below 90% |
+| Security Patch Out of Date | Warning | `android.os.security_patch.age`, the days since the device's security patch level, Min, past hour | More than 90 days old for the whole window | A reading of 90 days or fewer, once the device is updated |
+| High CPU Utilization | Warning | `system.cpu.utilization` for the `idle` state, busy as 1 minus idle, as a percentage, past 5 minutes | Above 80% | At or below 80% |
+
+High CPU Utilization is offered once the device reports CPU use, which on Android 8 and later takes the agent being its device owner. An Android device's alert starts with adb commands to run first, such as `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` or `adb shell getprop ro.build.version.security_patch`, rather than a server's shell commands.
+
 ## Collected Metrics
 
 The **Host Metric** list offers these metrics. Each carries `resource.host.name`, which is how the monitor scopes its queries to one host. Picked there, CPU counts the `user` state, memory and filesystem usage the `used` state, and filesystems and processes give one series per mount and status.
@@ -175,7 +192,7 @@ The **Host Metric** list offers these metrics. Each carries `resource.host.name`
 
 The query builder in **Advanced** lists every metric the host sends, not only these.
 
-## Monitoring criteria
+## Criteria
 
 A criteria compares one of the monitor's queries or formulas with a threshold. A Host monitor's criteria have no **Filter Type**: every rule checks the metric value, with these fields.
 
@@ -183,7 +200,7 @@ A criteria compares one of the monitor's queries or formulas with a threshold. A
 | --- | --- |
 | **Metric** | The query or formula to check, by its variable name. |
 | **Aggregation** | How the values in the window become one answer: **Average**, **Sum**, **Maximum Value**, **Minimum Value**, **All Values** (every value must match, over the whole window) or **Any Value** (one is enough). |
-| **Condition** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** or **Equal To** — or an anomaly condition: **Anomalously High**, **Anomalously Low** or **Anomalous**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything. **Forecast To Rise Above** and **Forecast To Fall Below** match when the metric's trend over the window will be past the threshold by the end of **Within**. |
+| **Condition** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To**, **Equal To** or **Not Equal To** — or an anomaly condition: **Anomalously High**, **Anomalously Low** or **Anomalous**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything. **Forecast To Rise Above** and **Forecast To Fall Below** match when the metric's trend over the window will be past the threshold by the end of **Within**. |
 | **Threshold** | The value to compare with. A unit list sits beside it when the metric has a unit. Not shown for anomaly conditions. |
 | **Sensitivity** | Anomaly conditions only. **Low** (4σ), **Medium** (3σ, the default) or **High** (2σ). |
 | **Baseline Window** | Anomaly conditions only. 14 days (the default), 28, 60 or 90 days of history. |
@@ -205,6 +222,27 @@ A monitor you do not build from a template starts with two criteria:
 > [!IMPORTANT]
 > A value of `0` is data, so a metric that is often zero, such as restarts or errors, does not make the monitor offline. To alert on a value, start from a template or add a criteria with a threshold. When no data arrives at all and no criteria matches, the monitor keeps its status and open incidents stay open: silence is not recovery. Time OneUptime itself was not receiving is never no data: a check whose window holds it waits instead, as [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving) explains.
 
+## Hosts with several disks
+
+One Host monitor covers every disk the host reports. The High Filesystem Usage and Running Out of Inodes templates group their query by `mountpoint` and `device`, so the monitor checks each disk on its own and opens one incident per disk: a second disk filling up is not hidden behind the first one's open incident.
+
+| Where | What it shows for each disk |
+| --- | --- |
+| The monitor's **Metrics** | One line per disk, named after its `mountpoint` and `device`. |
+| The monitor's **Overview** | **Series** lists each disk the last check read: its latest value, the criteria it meets and its open incident or alert. |
+| **Monitoring Logs** | **Observed** counts the series each check read: one per disk. |
+| **Incidents** and **Alerts** | One per disk, naming the disk's mount and device. |
+| The host's **Filesystems** | Every disk the collector reports, whatever your monitors watch. |
+
+Each criteria is checked for each disk:
+
+- While a disk's incident is open, the criteria that opened it opens no other for that disk. Another disk that meets it opens its own.
+- A disk that meets two criteria on the same metric, such as one above 98% and one above 90%, gets one incident, from the first of them in the list. Put the stricter one first. Criteria on different metrics each open their own for the disk.
+- A disk's incident resolves when that disk stops meeting the criteria that opened it, whatever the other disks do.
+- The monitor has one status. A criteria that changes it to another status, such as **Offline**, sets it as soon as one disk meets it. The criteria that brings the monitor back to its **Default Monitor Status** waits for the disks that met such a criteria, and matches once each of them meets it, whatever the other disks do. So a disk that drops from 96% to 89% keeps the monitor **Offline** until it is at or below 81%, the 10% recovery margin, even though its incident resolves once it is no longer above 90%. **Series** shows that disk as **Keeps the status**. A disk that is no longer reported stops keeping the status.
+
+To watch only some disks, open **Advanced** and add a **Filter by attributes** on `mountpoint` to the query under **Select Metrics**: **is any of** the disks to watch, or **is none of** the disks to leave out. Keep the **Group by**, and write each disk as **Filesystems** shows it, such as `C:` or `/var`. To stop collecting a disk at all, so it also leaves the host's pages, set `include_mount_points` or `exclude_mount_points` on the collector's `filesystem` scraper ([Host metrics](/docs/telemetry/host-otel-collector#host-metrics)).
+
 ## Troubleshooting
 
 :::details The host is not in the Host list
@@ -221,6 +259,10 @@ The monitor scopes every query with `resource.host.name` equal to the host you p
 
 :::details High Filesystem Usage fires for a mount that is always full
 Read-only pseudo-filesystems, such as snap `squashfs` loop mounts under `/snap` or macOS `devfs`, are 100% full by design and never recover. The configs OneUptime runs and hands out leave them out with `exclude_fs_types`; a config of your own, or a Collector Config made before they did, needs the same: copy it from [Host metrics](/docs/telemetry/host-otel-collector#host-metrics). Leave out another always-full mount, such as a mounted `.dmg`, with `exclude_mount_points`.
+:::
+
+:::details High Filesystem Usage shows one series on a host with several disks
+The query has no **Group by**. Each check then reads the fullest disk only, and one incident speaks for every disk: the monitor's **Metrics** draws one line named after the query, and **Observed** in **Monitoring Logs** counts data points instead of series. On the monitor's **Criteria**, click **Edit Criteria**, open **Advanced** under **More fields**, and set **Group by** on the query under **Select Metrics** to `mountpoint` and `device`. Picking the template again under **What to alert on** sets it too, but replaces your criteria with the template's. At the next check, each disk above the threshold opens its own incident, and the one open for the whole monitor resolves if its criteria auto-resolves incidents.
 :::
 
 ## Next steps

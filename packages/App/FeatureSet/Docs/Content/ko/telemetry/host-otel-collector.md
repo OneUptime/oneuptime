@@ -1,6 +1,6 @@
 # 호스트 OpenTelemetry 수집기
 
-OpenTelemetry Collector를 Linux, macOS, Windows 머신에서 실행해 머신의 메트릭, 프로세스, 로그, 서비스 상태를 OneUptime으로 보냅니다. 머신은 **제품 → 인프라 → 호스트** 아래에 자체 페이지와 함께 나타나며, 설치할 OneUptime 에이전트는 없습니다. Collector는 업스트림 `otelcol-contrib` 릴리스입니다. [호스트 모니터](/docs/monitor/host-monitor)는 Collector가 보낸 데이터를 기준으로 알림을 보냅니다.
+OpenTelemetry Collector를 Linux, macOS, Windows 머신에서 실행해 머신의 메트릭, 프로세스, 로그, 서비스 상태를 OneUptime으로 보냅니다. 머신은 **제품 → 인프라 → 호스트** 아래에 자체 페이지와 함께 나타나며, 설치할 OneUptime 에이전트는 없습니다. Collector는 업스트림 `otelcol-contrib` 릴리스입니다. [호스트 모니터](/docs/monitor/host-monitor)는 Collector가 보낸 데이터를 기준으로 경고를 보냅니다.
 
 > [!TIP]
 > 컬렉터 설치와 구성을 OneUptime에 맡길 수도 있습니다. [호스트](/docs/telemetry/hosts)에서는 명령 하나로 머신을 추가하고 구성을 최신 상태로 유지합니다. 이 페이지는 머신에서 직접 관리하는 `config.yaml`로 컬렉터를 실행하는 방법을 다룹니다.
@@ -37,6 +37,7 @@ flowchart TB
 | **Systemd 유닛** (Linux) | `systemd` 리시버. |
 | **서비스** (Windows) | `windows_service` 리시버. |
 | 인벤토리 항목 | `resourcedetection` 프로세서와 [직접 붙이는 속성](#인벤토리-속성-ip-mac-일련번호-제조사-모델-펌웨어). |
+| 클라우드 VM으로서의 정체 | `resourcedetection/cloud` 프로세서: EC2 인스턴스, Compute Engine VM 또는 Azure VM에서 어떤 클라우드, 계정, 리전, 인스턴스인지 알려 줍니다. [클라우드 VM에서](#클라우드-vm에서)를 참고하세요. |
 | **에이전트 버전** | `resource` 프로세서의 `oneuptime.agent.version`. |
 
 `host.name`을 포함한 배치에 `hostmetrics` 또는 `process` 메트릭이나 `os.type` 속성도 함께 있으면 호스트가 등록됩니다. `resourcedetection` 프로세서가 이 모두를 설정하므로 모든 구성에서 이 프로세서를 맨 앞에 둡니다. `host.id`나 `host.arch`만으로는 호스트가 등록되지 않으며, Kubernetes ID(`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`)를 포함한 텔레메트리는 대신 해당 클러스터 아래에 기록됩니다. Kubernetes 노드는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)로 모니터링하세요.
@@ -46,7 +47,7 @@ flowchart TB
 - 수집 키. **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**에서 만들고 값을 복사합니다. Collector는 이 값을 `x-oneuptime-token` 헤더로 보냅니다.
 - 머신의 관리자 권한: Linux와 macOS에서는 `sudo`, Windows에서는 관리자 권한 PowerShell 프롬프트.
 - 머신에서 OneUptime URL로 나가는 HTTPS.
-- Collector의 contrib 배포판인 `otelcol-contrib`. 핵심 `otelcol` 빌드에는 이 구성들이 사용하는 리시버와 프로세서가 없습니다. `systemd` 리시버(Linux)는 v0.143.0부터, `windows_service` 리시버(Windows)는 v0.155.0부터 작동하며, 아래 명령은 OneUptime이 고정한 릴리스인 v0.161.0을 설치합니다.
+- Collector의 contrib 배포판인 `otelcol-contrib`. 핵심 `otelcol` 빌드에는 이 구성들이 사용하는 리시버와 프로세서가 없습니다. `systemd` 리시버(Linux)는 v0.143.0부터, `windows_service` 리시버(Windows)는 v0.155.0부터 작동하며, 아래 명령은 OneUptime이 고정한 릴리스인 v0.165.0을 설치합니다.
 
 ## Collector 설치
 
@@ -99,10 +100,69 @@ receivers:
           process.memory.utilization:
             enabled: true
 
-  # The systemd journal: every unit's logs, info and above.
+  # The systemd journal: every unit's logs, info and above. Each line is sent
+  # as its message, at its level, with the unit it is about and - for a unit
+  # that failed - systemd's own result and exit status, which the Systemd
+  # Units page reads why it failed from. The rest of an entry (its command
+  # line, user and group ids, cursor) stays on this host.
   journald:
-    directory: /var/log/journal
     priority: info
+    # A line holding a control character arrives as text, not as numbers.
+    convert_message_bytes: true
+    operators:
+      # What systemd itself says about a unit comes from PID 1, naming it in UNIT.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT != nil'
+        from: body.UNIT
+        to: attributes["systemd.unit.name"]
+      - type: move
+        if: 'attributes["systemd.unit.name"] == nil and body._SYSTEMD_UNIT != nil'
+        from: body._SYSTEMD_UNIT
+        to: attributes["systemd.unit.name"]
+      # Why a unit failed, in systemd's words: its result and how its process ended.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT_RESULT != nil'
+        from: body.UNIT_RESULT
+        to: attributes["systemd.unit.result"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_CODE != nil'
+        from: body.EXIT_CODE
+        to: attributes["systemd.unit.exit_code"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_STATUS != nil'
+        from: body.EXIT_STATUS
+        to: attributes["systemd.unit.exit_status"]
+      - type: move
+        if: 'body.SYSLOG_IDENTIFIER != nil'
+        from: body.SYSLOG_IDENTIFIER
+        to: attributes["syslog.identifier"]
+      - type: move
+        if: 'body._PID != nil'
+        from: body._PID
+        to: attributes["process.pid"]
+      # The journal's priority as the line's severity: syslog's levels.
+      - type: severity_parser
+        if: 'body.PRIORITY != nil'
+        parse_from: body.PRIORITY
+        preset: none
+        overwrite_text: true
+        mapping:
+          fatal: "0"
+          error3: "1"
+          error2: "2"
+          error: "3"
+          warn: "4"
+          info2: "5"
+          info: "6"
+          debug: "7"
+      # Nothing else of the entry leaves the host: the message is the line.
+      - type: retain
+        fields:
+          - body.MESSAGE
+      - type: move
+        from: body.MESSAGE
+        to: body
+        on_error: send_quiet
 
   # Powers the Systemd Units tab (otelcol-contrib v0.143.0+).
   systemd:
@@ -136,11 +196,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -154,11 +231,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -234,11 +311,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -252,11 +346,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -342,11 +436,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -360,19 +471,19 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-각 구성은 대시보드가 **제품 → 인프라 → 호스트 → 문서**에 작성하는 구성에 로그 파이프라인을 추가한 것입니다. 프로세서는 `resourcedetection`, `resource`, `batch`이고 익스포터는 `otlphttp/oneuptime`입니다. `service.name`을 설정하지 않으므로 호스트의 텔레메트리는 호스트 자체에 속하며 `host/<hostname>`으로 기록됩니다. 대신 그 이름의 텔레메트리 서비스 아래에 기록하려는 경우에만 `resource` 프로세서에 `service.name`을 추가하세요.
+각 구성은 대시보드가 **제품 → 인프라 → 호스트 → 문서**에 작성하는 구성에 로그 파이프라인을 추가한 것입니다. 프로세서는 `resourcedetection`, `resourcedetection/cloud`, `resource`, `batch`이고 익스포터는 `otlphttp/oneuptime`입니다. `service.name`을 설정하지 않으므로 호스트의 텔레메트리는 호스트 자체에 속하며 `host/<hostname>`으로 기록됩니다. 대신 그 이름의 텔레메트리 서비스 아래에 기록하려는 경우에만 `resource` 프로세서에 `service.name`을 추가하세요.
 
 ### Collector 설치 및 시작
 
@@ -381,7 +492,7 @@ service:
 Debian 또는 Ubuntu:
 
 ```bash
-VERSION=0.161.0                      # the release OneUptime pins
+VERSION=0.165.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -392,7 +503,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 RHEL, CentOS, Fedora 또는 Amazon Linux:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -413,7 +524,7 @@ sudo systemctl status otelcol-contrib
 패키지된 유닛은 권한 없는 `otelcol-contrib` 사용자로 Collector를 실행합니다. `systemd-journal` 그룹은 저널을 읽을 수 있게 해 주며, `/var/log`의 파일(Debian과 Ubuntu에서는 `adm` 그룹이 읽을 수 있음)을 추적하려면 그 그룹도 추가하세요. `process` 스크레이퍼가 다른 사용자의 프로세스를 보려면 `CAP_SYS_PTRACE` 기능을 부여하세요.
 @tab macOS
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -458,7 +569,7 @@ Homebrew가 아니라 이 tarball을 사용하세요. Homebrew 포뮬러는 핵�
 관리자 권한 PowerShell 프롬프트에서 `config.yaml`이 있는 폴더로 이동해 이 블록 전체를 한 번에 실행하세요. 각 줄은 위의 변수에 의존합니다.
 
 ```powershell
-$VERSION = "0.161.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -513,7 +624,7 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 
 ### 호스트 메트릭
 
-`hostmetrics`는 모든 OS에서 작동합니다. `collection_interval`마다 커널에서 CPU, 메모리, 디스크, 파일 시스템, 네트워크, 부하, 페이징, 프로세스를 읽습니다. `*.utilization` 메트릭과 `system.cpu.logical.count`는 리시버에서 기본적으로 꺼져 있지만 호스트의 차트와 Host 알림 템플릿이 이를 읽으므로, 위 구성처럼 켜 두세요. `process` 스크레이퍼는 **프로세스** 페이지를 채우며, 가장 큰 시계열 발생원이기도 합니다([전송량 줄이기](#수집하는-데이터양-줄이기) 참조).
+`hostmetrics`는 모든 OS에서 작동합니다. `collection_interval`마다 커널에서 CPU, 메모리, 디스크, 파일 시스템, 네트워크, 부하, 페이징, 프로세스를 읽습니다. `*.utilization` 메트릭과 `system.cpu.logical.count`는 리시버에서 기본적으로 꺼져 있지만 호스트의 차트와 Host 경고 템플릿이 이를 읽으므로, 위 구성처럼 켜 두세요. `process` 스크레이퍼는 **프로세스** 페이지를 채우며, 가장 큰 시계열 발생원이기도 합니다([전송량 줄이기](#수집하는-데이터양-줄이기) 참조).
 
 Linux에서 Collector는 `/proc`와 `/sys`를 읽습니다. 컨테이너 안의 Collector는 호스트의 것을 마운트하고 `HOST_PROC`와 `HOST_SYS`를 설정해야 하며([Docker 컨테이너에서](#docker-컨테이너에서) 참조), 네이티브 설치에는 아무것도 필요하지 않습니다.
 
@@ -543,18 +654,20 @@ systemd 호스트에서는 `/var/log/syslog`와 `/var/log/messages`가 저널에
 
 ### systemd 저널
 
-systemd 호스트에서 `journald` 리시버는 모든 유닛의 로그를 구조화된 필드와 함께 한곳에서 읽습니다. 위의 Linux 구성은 `info` 이상을 모두 읽습니다. 일부 유닛으로 좁히려면:
+systemd 호스트에서 `journald` 리시버는 모든 유닛의 로그를 한곳에서 읽습니다. 위의 Linux 구성은 `info` 이상을 모두 읽고, 그 `operators`는 각 항목을 메시지로, syslog 레벨로, 해당 유닛 아래에 분류해 보냅니다(`systemd.unit.name`). 실패한 유닛에는 systemd 자체의 결과와 프로세스가 끝난 방식을 더하며(`systemd.unit.result`, `systemd.unit.exit_code`, `systemd.unit.exit_status`), 호스트의 **Systemd 유닛** 페이지는 이를 읽어 유닛이 실패한 이유를 알려 줍니다. 항목의 그 밖의 내용은 머신을 떠나지 않습니다. 명령줄, 사용자, 커서도 보내지 않습니다.
+
+리시버를 바꿀 때도 operators는 그대로 두세요. operators가 없으면 각 줄이 저널 항목 전체로 JSON 그대로, 유닛 없이 도착하고, 실패한 유닛의 페이지는 실패한 이유를 알려 줄 수 없습니다. 일부 유닛만 읽으려면 `units` 아래에 나열하세요:
 
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       # Drop this list to ingest everything; restrict it to limit volume.
       - ssh.service
       - cron.service
       - nginx.service
     priority: info
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 리시버는 모든 systemd 호스트에 있는 `journalctl`을 실행하며, Collector 사용자는 `systemd-journal` 그룹에 속해야 합니다.
@@ -587,7 +700,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 이 리시버는 `otelcol-contrib` v0.142.0에 처음 포함되었고, 실행할 만한 첫 릴리스는 v0.143.0입니다. 그보다 오래된 버전에서는 `systemd`를 추가하면 시작 시 `'receivers' unknown type: "systemd"`로 실패합니다. v0.142.0만은 CPU 메트릭 이름이 `systemd.unit.cpu.time`이고 모든 유닛에서 cgroup 통계를 찾기 때문에, `.service`가 아닌 유닛마다 스크레이프 오류를 기록합니다.
@@ -597,7 +710,7 @@ service:
 이 리시버는 systemd가 권한 없이 허용하는, `systemctl list-units`가 하는 것과 같은 읽기 전용 호출로 시스템 D-Bus를 통해 유닛 상태를 읽습니다. 따라서 root가 아닌 `otelcol-contrib` 사용자로 실행되는 패키지 서비스에는 추가 권한이 필요하지 않습니다. 다만 버스는 필요합니다. 컨테이너 안의 Collector에는 호스트의 것을 마운트하지 않는 한 `/run/dbus/system_bus_socket`이 없으므로 네이티브 설치를 사용하세요. 이 리시버는 알파 단계이며 Linux 전용입니다.
 
 > [!WARNING]
-> 상태 집합은 스크레이프마다 유닛당 데이터 포인트 8개가 들고, 기본으로 켜져 있는 `systemd.service.cpu.time`이 두 개(`user`와 `system`)를 더합니다. 스크레이프마다 유닛당 데이터 포인트 10개입니다. 300개 유닛을 30초마다 추적하는 호스트는 이 리시버만으로 분당 약 6,000개의 데이터 포인트를 보내며, CPU 메트릭을 끄면 약 4,800개입니다. 플릿 전체에서 켜기 전에 `units:`를 알림을 보내는 서비스로 좁히거나 `collection_interval`을 늘리세요.
+> 상태 집합은 스크레이프마다 유닛당 데이터 포인트 8개가 들고, 기본으로 켜져 있는 `systemd.service.cpu.time`이 두 개(`user`와 `system`)를 더합니다. 스크레이프마다 유닛당 데이터 포인트 10개입니다. 300개 유닛을 30초마다 추적하는 호스트는 이 리시버만으로 분당 약 6,000개의 데이터 포인트를 보내며, CPU 메트릭을 끄면 약 4,800개입니다. 플릿 전체에서 켜기 전에 `units:`를 경고를 보내는 서비스로 좁히거나 `collection_interval`을 늘리세요.
 
 ### Apple Unified Log
 
@@ -689,7 +802,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 레이블은 대소문자를 구분하지 않고 일치시키므로 기존 `Production` 레이블은 중복되지 않고 재사용되며, OneUptime에서 추가한 레이블은 Collector가 절대 제거하지 않습니다.
@@ -736,7 +849,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
 이 줄을 기존 줄 위에 붙여 넣지 말고, 이미 있는 프로세서 목록에 `resource/oneuptime-hardware`를 추가하세요. `resource`를 빼면 호스트의 **에이전트 버전**이 사라집니다. 어느 쪽이든 `resourcedetection`은 맨 앞에 두세요. 이 프로세서가 배치를 호스트에 연결합니다.
@@ -852,7 +965,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.161.0 \
+  otel/opentelemetry-collector-contrib:0.165.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -863,7 +976,7 @@ docker run -d \
 패키지를 쓸 수 없는 경우 정적 바이너리를 풀고 전용 systemd 유닛을 만드세요:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -928,11 +1041,11 @@ Kubernetes 노드는 OneUptime에서 호스트가 아닙니다. 텔레메트리�
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       - ssh.service
       - nginx.service
     priority: warning # info and debug are dropped before export
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 - 양이 많은 `Security` 이벤트 채널을 `query:`로 감사하는 이벤트 ID로 좁히거나([Windows 이벤트 로그](#windows-이벤트-로그)처럼), 채널을 빼세요.
@@ -981,11 +1094,11 @@ receivers:
           match_type: strict
 ```
 
-이렇게 하면 리시버가 기본 메트릭으로 줄어듭니다. 호스트의 차트와 Host 알림 템플릿을 사용한다면 위 구성의 `metrics:` 블록을 `cpu`, `memory`, `filesystem`, `process` 아래에 다시 넣으세요.
+이렇게 하면 리시버가 기본 메트릭으로 줄어듭니다. 호스트의 차트와 Host 경고 템플릿을 사용한다면 위 구성의 `metrics:` 블록을 `cpu`, `memory`, `filesystem`, `process` 아래에 다시 넣으세요.
 
 ### systemd 유닛 좁히기
 
-`systemd` 리시버는 스크레이프마다 유닛별·상태별로 데이터 포인트를 하나씩, 즉 유닛당 8개를 보내고, 기본으로 켜져 있는 `systemd.service.cpu.time`에 대해 2개를 더 보내므로, 양은 `units:`와 일치하는 유닛 수로 정해집니다. 기본값 `["*.service"]`에는 상태가 절대 바뀌지 않는 수십 개의 일회성 유닛이 포함됩니다. 알림을 보내는 유닛을 나열하고, 차트로 보지 않는다면 CPU 메트릭을 끄세요:
+`systemd` 리시버는 스크레이프마다 유닛별·상태별로 데이터 포인트를 하나씩, 즉 유닛당 8개를 보내고, 기본으로 켜져 있는 `systemd.service.cpu.time`에 대해 2개를 더 보내므로, 양은 `units:`와 일치하는 유닛 수로 정해집니다. 기본값 `["*.service"]`에는 상태가 절대 바뀌지 않는 수십 개의 일회성 유닛이 포함됩니다. 경고를 보내는 유닛을 나열하고, 차트로 보지 않는다면 CPU 메트릭을 끄세요:
 
 ```yaml
 receivers:
@@ -1082,11 +1195,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resource, batch]
+      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resource, batch]
+      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1153,11 +1266,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -1171,14 +1301,23 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
 필요할 때 좁은 `filelog` 또는 `journald` 리시버와 함께 `logs` 파이프라인을 다시 추가하세요.
 
 > [!CAUTION]
-> 무엇을 줄이는지 주의하세요. 로그 모니터는 로그가 도착해야 하므로, 심각도나 채널을 걸러 내면 그것을 감시하는 모니터가 조용해지고, Host 알림 템플릿에는 `*.utilization` 메트릭이 필요합니다. 대응에 쓰지 않는 데이터를 줄이고 모니터가 감시하는 데이터는 줄이지 말며, 다음 수단을 쓰기 전에 하루나 이틀 뒤 **프로젝트 설정 → 결제 및 청구서 → 사용 기록**에서 감소를 확인하세요(사용량은 하루 단위로 집계됩니다).
+> 무엇을 줄이는지 주의하세요. 로그 모니터는 로그가 도착해야 하므로, 심각도나 채널을 걸러 내면 그것을 감시하는 모니터가 조용해지고, Host 경고 템플릿에는 `*.utilization` 메트릭이 필요합니다. 대응에 쓰지 않는 데이터를 줄이고 모니터가 감시하는 데이터는 줄이지 말며, 다음 수단을 쓰기 전에 하루나 이틀 뒤 **프로젝트 설정 → 텔레메트리 및 APM → 사용량**에서 감소를 확인하세요(사용량은 하루 단위로 집계됩니다).
+
+## 클라우드 VM에서
+
+`resourcedetection/cloud` 프로세서는 VM 자체의 메타데이터 서비스에 어떤 클라우드, 계정, 리전, 인스턴스인지 묻고 `cloud.provider`, `cloud.account.id`, `cloud.region`, 그리고 클라우드 자체 인스턴스 ID로 설정한 `host.id`를 붙입니다. 그러면 OneUptime은 호스트를 [클라우드 연결](/docs/telemetry/cloud-accounts)이 나열하는 VM에 연결해 서로의 페이지를 링크하고, 호스트가 읽는 메모리로 VM의 크기를 판단합니다: [OneUptime 자체 측정값으로 하는 크기 적정화](/docs/telemetry/cloud-costs#oneuptime-자체-측정값으로-하는-크기-적정화)를 참고하세요.
+
+- **호스트는 이름을 유지합니다.** 각 클라우드 감지기의 `host.name`은 꺼져 있어 `host.name`은 `system` 감지기가 붙인 그대로 남고, 호스트는 자기 페이지를 유지합니다.
+- **클라우드 밖에서는 아무것도 하지 않습니다.** 클라우드에 있지 않은 머신에서는 어떤 감지기도 메타데이터 서비스를 찾지 못하고 아무것도 붙이지 않습니다.
+- **자격 증명을 읽지 않습니다.** 자격 증명이 필요 없는 메타데이터 서비스만 읽으며, VM의 태그나 레이블은 읽지 않습니다.
+- **컨테이너에서는 닿지 않을 수 있습니다.** EC2 인스턴스의 Docker 컨테이너에서 실행되는 컬렉터는 인스턴스가 두 번째 네트워크 홉을 허용할 때(`HttpPutResponseHopLimit`가 2)만 메타데이터 서비스에 닿습니다.
 
 ## 자체 호스팅 OneUptime과 프록시
 
@@ -1200,7 +1339,7 @@ exporters:
 
 ## AI 에이전트
 
-Collector는 호스트가 보고하는 것을 보내고, **호스트 AI 에이전트**는 OneUptime AI가 그 호스트의 인시던트나 알림을 조사하는 동안 호스트 자체에 물어볼 수 있게 합니다. 읽기 전용 명령(`systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn`)을 실행하고, 허용한 경우에만 지정한 systemd 유닛 재시작 같은 수정을 적용합니다. 자체 설치 프로그램이 있는 Linux 컨테이너(이미지 `oneuptime/resource-ai-agent:release`)이며, Docker(rootless Docker가 아닌 시스템 엔진)와 Docker Compose 플러그인이 필요합니다:
+Collector는 호스트가 보고하는 것을 보내고, **호스트 AI 에이전트**는 OneUptime AI가 그 호스트의 인시던트나 경고를 조사하는 동안 호스트 자체에 물어볼 수 있게 합니다. 읽기 전용 명령(`systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn`)을 실행하고, 허용한 경우에만 지정한 systemd 유닛 재시작 같은 수정을 적용합니다. 자체 설치 프로그램이 있는 Linux 컨테이너(이미지 `oneuptime/resource-ai-agent:release`)이며, Docker(rootless Docker가 아닌 시스템 엔진)와 Docker Compose 플러그인이 필요합니다:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1209,7 +1348,7 @@ sudo bash install.sh
 
 각 OneUptime은 자기 릴리스의 이 설치 프로그램을 제공합니다. 자체 호스팅 OneUptime에서는 `https://oneuptime.com` 대신 사용자의 URL에서 내려받으세요. 먼저 `install.sh`로 저장되므로, 실행하기 전에 읽어 볼 수 있습니다.
 
-- **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 호스트의 인시던트와 알림을 조사하며, 호스트의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 제거하세요.
+- **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 호스트의 인시던트와 경고를 조사하며, 호스트의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 제거하세요.
 - `HOST_NAME`으로 등록됩니다. 비워 두면 호스트 자체의 호스트 이름을 사용하며, 다른 이름을 설정하지 않는 한 이 Collector가 `host.name`으로 보고하는 것도 그 이름입니다. 두 값이 일치해야 에이전트가 이 Collector가 만든 호스트를 담당합니다. OneUptime에서 호스트의 **AI 에이전트** 페이지에 나타납니다.
 - `nsenter`로 호스트의 네임스페이스에 들어가 호스트 자체의 프로그램을 실행하므로, `pid: host`와 함께 root 권한의 privileged 모드로 실행됩니다. 즉 호스트의 root입니다. 한계는 에이전트의 명령 정책입니다. `ONEUPTIME_AI_ALLOW_WRITES=true`를 설정하지 않는 한 읽기 전용 명령만 실행하며, 셸, `sudo`, 목록에 없는 프로그램은 절대 실행하지 않고, 자기 자신, 이 Collector의 유닛, `ONEUPTIME_AI_PROTECTED_TARGETS`에 있는 것은 절대 건드리지 않습니다.
 - `ONEUPTIME_AI_ALLOW_WRITES=true`일 때 `ONEUPTIME_AI_WRITE_TARGETS`(`nginx.service,app-*` 같은 전체 유닛 이름)가 수정이 건드릴 수 있는 유닛을 제한합니다. `ONEUPTIME_AI_FIXES`는 수정 실행 방식, 즉 `ask-for-approval`(사람이 하나씩 승인), `automatic`, `bypass-approval` 중 하나를 정하며, AI 에이전트 페이지에는 읽기 전용으로 표시됩니다. 설치 프로그램은 두 값을 환경에서 에이전트의 `.env`에 기록합니다([에이전트가 설정하는 AI가 할 수 있는 작업](/docs/ai/infrastructure-ai-agents#ai가-할-수-있는-일-에이전트가-설정)).
@@ -1252,7 +1391,7 @@ sudo bash install.sh
 - 유닛마다 스크레이프 오류가 나거나 알 수 없는 메트릭 때문에 Collector가 시작을 거부하면 버전 차이입니다. v0.142.0은 모든 유닛에서 cgroup 통계를 읽고 CPU 메트릭을 `systemd.unit.cpu.time`이라고 부르며, v0.143.0 이상은 서비스만 읽고 `systemd.service.cpu.time`이라고 부릅니다. v0.143.0 이상을 실행하고, `metrics:` 재정의에서는 사용 중인 빌드의 키 이름을 사용하세요.
 :::
 
-:::details CPU 및 메모리 차트나 Host 알림 템플릿에 데이터가 없음
+:::details CPU 및 메모리 차트나 Host 경고 템플릿에 데이터가 없음
 이 차트와 템플릿은 `system.cpu.utilization`, `system.memory.utilization`, `system.filesystem.utilization`을 읽는데, `hostmetrics`는 켜지 않으면 이들을 꺼 둡니다. 위 구성의 `cpu`, `memory`, `filesystem` 아래 `metrics:` 블록을 자신의 구성에 복사하고 Collector를 다시 시작하세요.
 :::
 
@@ -1263,8 +1402,8 @@ sudo bash install.sh
 ## 다음 단계
 
 :::cards
-- [호스트 모니터](/docs/monitor/host-monitor): CPU, 메모리, 디스크, 프로세스에 대해 알림을 보냅니다.
-- [로그 모니터](/docs/monitor/logs-monitor): 5분 기간 안의 로그온 실패 같은 로그 패턴에 대해 알림을 보냅니다.
+- [호스트 모니터](/docs/monitor/host-monitor): CPU, 메모리, 디스크, 프로세스에 대해 경고를 보냅니다.
+- [로그 모니터](/docs/monitor/logs-monitor): 5분 기간 안의 로그온 실패 같은 로그 패턴에 대해 경고를 보냅니다.
 - [CMDB로 내보내기](/docs/inventory/cmdb-sync): 인벤토리 속성을 CMDB로 보냅니다.
 - [서버 / VM 모니터](/docs/monitor/server-monitor): 서버의 도달 가능성을 외부에서도 확인합니다.
 :::

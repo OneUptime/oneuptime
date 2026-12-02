@@ -1,3 +1,5 @@
+import { SECURITY_REQUEST_ATTRIBUTES } from "../SecurityEvent/SecurityEventRequestOutcome";
+
 /*
  * SECURITY EVENTS BOOKMARKED ONTO A CASE.
  *
@@ -56,10 +58,28 @@ export const SECURITY_CASE_EVENT_SNAPSHOT_COLUMNS: ReadonlyArray<string> = [
   "mitreTactics",
   "mitreTechniques",
   "attributes",
+  /*
+   * The request the event happened in: its trace, span and session, and how
+   * far it got. Kept so a kept event still opens its trace (#9556).
+   */
+  "traceId",
+  "spanId",
+  "sessionId",
+  "requestOutcome",
 ];
 
 // The hunt that found a kept event, as it was named when the event was kept.
 export interface SecurityCaseEventHunt {
+  id: string;
+  name: string;
+}
+
+/*
+ * The detection on the case a kept event was matched by - kept from the
+ * case's "Why This Case Was Opened" (#9622) - as it was named when the
+ * event was kept.
+ */
+export interface SecurityCaseEventDetection {
   id: string;
   name: string;
 }
@@ -93,7 +113,18 @@ export interface SecurityCaseEventSnapshot {
   mitreTactics: Array<string>;
   mitreTechniques: Array<string>;
   attributes: { [key: string]: string };
+  /*
+   * The request the event happened in, "" where the event names none (or it
+   * was kept before these were): its trace, span and session, and how far
+   * it got (SecurityEventRequestOutcome).
+   */
+  traceId: string;
+  spanId: string;
+  sessionId: string;
+  requestOutcome: string;
   hunt: SecurityCaseEventHunt | null;
+  // The detection it was matched by, when it was kept from what one matched.
+  detection?: SecurityCaseEventDetection | null | undefined;
 }
 
 // An event a request names to keep: its id and when it happened.
@@ -202,6 +233,18 @@ function readList(value: unknown): Array<string> {
   return list;
 }
 
+/*
+ * The attributes a snapshot keeps before any other, however many the event
+ * has: how its address was known (#11389) - what a detection's kept events
+ * are read for before an automatic response blocks it.
+ */
+const SNAPSHOT_FIRST_ATTRIBUTES: ReadonlyArray<string> = [
+  SECURITY_REQUEST_ATTRIBUTES.clientAddressTrust,
+  SECURITY_REQUEST_ATTRIBUTES.forwardedBy,
+  SECURITY_REQUEST_ATTRIBUTES.claimedClientAddress,
+  SECURITY_REQUEST_ATTRIBUTES.claimedClientAddressFrom,
+];
+
 function readAttributes(value: unknown): { [key: string]: string } {
   const attributes: { [key: string]: string } = {};
 
@@ -209,9 +252,17 @@ function readAttributes(value: unknown): { [key: string]: string } {
     return attributes;
   }
 
-  const keys: Array<string> = Object.keys(
-    value as Record<string, unknown>,
-  ).sort();
+  const allKeys: Array<string> = Object.keys(value as Record<string, unknown>);
+  const keys: Array<string> = [
+    ...SNAPSHOT_FIRST_ATTRIBUTES.filter((key: string): boolean => {
+      return allKeys.includes(key);
+    }),
+    ...allKeys
+      .filter((key: string): boolean => {
+        return !SNAPSHOT_FIRST_ATTRIBUTES.includes(key);
+      })
+      .sort(),
+  ];
 
   for (const key of keys) {
     if (
@@ -270,16 +321,33 @@ function readHunt(value: unknown): SecurityCaseEventHunt | null {
   return id && name ? { id, name } : null;
 }
 
+// A detection's name is its rule's, or its title: as long as either may be.
+function readDetection(value: unknown): SecurityCaseEventDetection | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const id: string = readText((value as { id?: unknown }).id, 100);
+  const name: string = readText((value as { name?: unknown }).name, 500);
+
+  return id && name ? { id, name } : null;
+}
+
 /*
  * An event, as a snapshot: every column of
  * SECURITY_CASE_EVENT_SNAPSHOT_COLUMNS read from the row OneUptime read
- * (each kept to its limit), and the hunt that found it.
+ * (each kept to its limit), the hunt that found it, and the detection it
+ * was matched by.
  */
 export function buildSecurityCaseEventSnapshot(data: {
   event: { [column: string]: unknown };
   hunt?: SecurityCaseEventHunt | null | undefined;
+  detection?: SecurityCaseEventDetection | null | undefined;
 }): SecurityCaseEventSnapshot {
   const row: { [column: string]: unknown } = data.event;
+  const detection: SecurityCaseEventDetection | null = data.detection
+    ? readDetection(data.detection)
+    : null;
   const text: (column: string) => string = (column: string): string => {
     return readText(row[column], SECURITY_CASE_EVENT_SNAPSHOT_TEXT_MAX_LENGTH);
   };
@@ -310,7 +378,13 @@ export function buildSecurityCaseEventSnapshot(data: {
     mitreTactics: readList(row["mitreTactics"]),
     mitreTechniques: readList(row["mitreTechniques"]),
     attributes: readAttributes(row["attributes"]),
+    traceId: readText(row["traceId"], 100),
+    spanId: readText(row["spanId"], 100),
+    sessionId: readText(row["sessionId"], 200),
+    requestOutcome: readText(row["requestOutcome"], 100),
     hunt: data.hunt ? readHunt(data.hunt) : null,
+    // Only when it names one, so a snapshot of before reads as it did.
+    ...(detection ? { detection } : {}),
   };
 }
 
@@ -336,6 +410,7 @@ export function readSecurityCaseEventSnapshot(
       primaryEntityId: record["sourceId"],
     },
     hunt: readHunt(record["hunt"]),
+    detection: readDetection(record["detection"]),
   });
 
   return snapshot.eventUid || snapshot.time ? snapshot : null;

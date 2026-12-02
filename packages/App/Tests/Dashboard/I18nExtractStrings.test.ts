@@ -188,6 +188,24 @@ describe("translation calls", () => {
       textsOf(scan(`const a = t("{{count}}"); const b = tx("—");`)),
     ).toEqual([]);
   });
+
+  /*
+   * #11556: a template that joins its values with marks is a key, which a
+   * language words with its own marks ("{{label}}، {{maintenance}}").
+   * Values and spaces only have nothing to word.
+   */
+  test("a translation key that joins its values with marks is a key", () => {
+    expect(
+      textsOf(
+        scan(`
+          const a = translationKey("{{label}}, {{maintenance}}");
+          const b = translator.translateTemplate("{{label}}: {{value}}", values);
+          const c = t("{{first}} {{second}}");
+          const d = { title: "{{title}} ({{unit}})" };
+        `),
+      ),
+    ).toEqual(["{{label}}, {{maintenance}}", "{{label}}: {{value}}"]);
+  });
 });
 
 describe("nested keys read with t()", () => {
@@ -803,6 +821,57 @@ describe("a root that marks its keys", () => {
     expect(result.hardcoded).toEqual([]);
   });
 
+  /*
+   * The monitor engine stores what an evaluation found as a sentence the
+   * Dashboard words in each reader's language (issue #6542): its template
+   * is a key, read from the server file as a translation call, while the
+   * file's other English - its logs, its stored text - is never a key.
+   */
+  test("takes the template of a sentence the monitor engine stores", () => {
+    const result: SourceScanResult = scan(
+      `
+      const found = translatableSentence("Response Status Code was {{code}}.", {
+        code: String(responseCode),
+      });
+      const online = translatableSentence(
+        isOnline
+          ? "Monitor reported online status at {{time}}."
+          : "Monitor reported offline status at {{time}}.",
+        { time: evaluationTime(at) },
+      );
+      const readings = translatablePluralSentence(
+        {
+          one: translationKey("{{count}} reading"),
+          other: translationKey("{{count}} readings"),
+        },
+        count,
+      );
+      const asGiven = translatableSentence(input.resolvedMessage);
+      logger.debug("Probe agreement not met. Skipping status change.");
+      const stored: string = "Monitor status updated";
+    `,
+      "packages/Common/Server/Utils/Monitor/Example.ts",
+      "keys",
+    );
+
+    expect(
+      result.strings.map(
+        (entry: ExtractedString): [string, string, string | undefined] => {
+          return [entry.text, entry.kind, entry.pluralOne];
+        },
+      ),
+    ).toEqual([
+      ["Response Status Code was {{code}}.", "call", undefined],
+      ["Monitor reported online status at {{time}}.", "call", undefined],
+      ["Monitor reported offline status at {{time}}.", "call", undefined],
+      ["{{count}} readings", "plural", "{{count}} reading"],
+      // Each marked form is a key of its own too, as in every keys root.
+      ["{{count}} reading", "call", undefined],
+      ["{{count}} readings", "call", undefined],
+    ]);
+    expect(result.hardcoded).toEqual([]);
+  });
+
   test("the same file read as a ui root takes every name too", () => {
     expect(
       textsOf(
@@ -913,6 +982,65 @@ describe("a root that marks its keys", () => {
         return root.directory === file;
       })?.kind,
     ).toBe("keys");
+  });
+
+  test("the guided setups' status page records give the locales the name a page starts with, and nothing else (#7247)", () => {
+    const file: string =
+      "packages/Common/Utils/GuidedSetup/StatusPageRecords.ts";
+    const result: SourceScanResult = scanSourceRoots(
+      [{ directory: file, kind: "keys" }],
+      path.join(__dirname, "..", "..", "..", ".."),
+    );
+
+    // The guided setup and Ask AI both name a page with it, in the reader's language.
+    expect(textsOf(result)).toEqual(["{{project}} Status"]);
+    expect(result.hardcoded).toEqual([]);
+    expect(
+      SOURCE_ROOTS.find((root: { directory: string }): boolean => {
+        return root.directory === file;
+      })?.kind,
+    ).toBe("keys");
+  });
+
+  test("the first on-call policy's records give the locales its name and its two rules' words, and nothing else (#7995)", () => {
+    const root: string = path.join(__dirname, "..", "..", "..", "..");
+    const policyFile: string =
+      "packages/Common/Utils/GuidedSetup/OnCallPolicyRecords.ts";
+    const rulesFile: string =
+      "packages/Common/Types/OnCallDutyPolicy/EveryNewEventRules.ts";
+
+    const policy: SourceScanResult = scanSourceRoots(
+      [{ directory: policyFile, kind: "keys" }],
+      root,
+    );
+    const rules: SourceScanResult = scanSourceRoots(
+      [{ directory: rulesFile, kind: "keys" }],
+      root,
+    );
+
+    // The policy's name, and nothing of its misc data's keys or modes.
+    expect(textsOf(policy)).toEqual(["Default on-call policy"]);
+    expect(textsOf(rules).sort()).toEqual(
+      [
+        "Page {{policy}} for every alert",
+        "Page {{policy}} for every incident",
+        "Pages this on-call policy for every new alert. Added when the policy was created.",
+        "Pages this on-call policy for every new incident. Added when the policy was created.",
+        "the new on-call policy",
+      ].sort(),
+    );
+
+    for (const [file, result] of [
+      [policyFile, policy],
+      [rulesFile, rules],
+    ] as Array<[string, SourceScanResult]>) {
+      expect(result.hardcoded).toEqual([]);
+      expect(
+        SOURCE_ROOTS.find((candidate: { directory: string }): boolean => {
+          return candidate.directory === file;
+        })?.kind,
+      ).toBe("keys");
+    }
   });
 
   test("HostHealth gives the locales its words, each count as a plural, and nothing else", () => {
@@ -1042,6 +1170,216 @@ describe("a root that marks its keys", () => {
     ).toBe("keys");
   });
 
+  /*
+   * Issue #7530: why a data check or a reconciliation was not written,
+   * added or set up. The server refuses in these English sentences, and
+   * Write a Check from a Sentence, Suggested Checks and the Reconciliations
+   * page say them in the reader's language, so each is a key of en.json.
+   * The names the code reads them by (noRule, tableNotFound) and the name
+   * of the value one carries (reason) are never words a reader sees.
+   */
+  test("DataCheckRefusals gives the locales every refusal, and none of the names the code reads them by", () => {
+    const file: string =
+      "packages/Common/Types/DataObservability/DataCheckRefusals.ts";
+    const repository: string = path.join(__dirname, "..", "..", "..", "..");
+    const result: SourceScanResult = scanSourceRoots(
+      [{ directory: file, kind: "keys" }],
+      repository,
+    );
+    const refusals: Array<string> = [
+      // Write a Check from a Sentence.
+      "Say the rule the check should hold to.",
+      "The table was not found.",
+      "Data Observability does not run checks on this table's database.",
+      "The AI's answer was not a check. Say the rule another way, or write the check yourself.",
+      "The AI's query does not name its number value. Say the rule another way, or write the check yourself.",
+      "The AI's pipeline does not name its number value. Say the rule another way, or write the check yourself.",
+      "The rule could not be made a check: {{reason}}",
+      "OneUptime AI could not write a check OneUptime can run for that rule ({{reason}}) Say it another way, or write the check yourself.",
+      // A Custom SQL check's query.
+      "Custom SQL needs a query.",
+      "Custom SQL is too long.",
+      "Custom SQL must be a single query.",
+      "Custom SQL must start with SELECT or WITH.",
+      "Custom SQL may only read.",
+      "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.",
+      // A MongoDB custom check's pipeline.
+      "A custom check needs an aggregation pipeline.",
+      "The aggregation pipeline is too long.",
+      'A MongoDB custom check is an aggregation pipeline as JSON: [{ "$match": ... }, { "$count": "value" }].',
+      "The aggregation pipeline may only read: no $out, $merge, $function, $accumulator or $where.",
+      // A reconciliation's checks and monitor.
+      "Reconciliation not found.",
+      "The reconciliation's source needs a table.",
+      "The reconciliation's target needs a table.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+    ];
+
+    expect([...textsOf(result)].sort()).toEqual([...refusals].sort());
+    for (const unmarked of [
+      "noRule",
+      "tableNotFound",
+      "engineNotChecked",
+      "answerNotACheck",
+      "noQuery",
+      "noPipeline",
+      "notFound",
+      "missingStatuses",
+      "reason",
+    ]) {
+      expect(textsOf(result)).not.toContain(unmarked);
+    }
+    expect(result.hardcoded).toEqual([]);
+    expect(
+      SOURCE_ROOTS.find((root: { directory: string }): boolean => {
+        return root.directory === file;
+      })?.kind,
+    ).toBe("keys");
+
+    // Each is in en.json, so every language has a key to word it by.
+    const english: Record<string, string> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          repository,
+          "packages/App/FeatureSet/Dashboard/src/Locales/en.json",
+        ),
+        "utf8",
+      ),
+    ) as Record<string, string>;
+
+    expect(
+      refusals.filter((refusal: string): boolean => {
+        return english[refusal] !== refusal;
+      }),
+    ).toEqual([]);
+  });
+
+  /*
+   * Issue #6191: a RUM application's pill says what is true - Receiving
+   * data, No recent traffic, Waiting for data - and its tooltip what that
+   * means, in the reader's language. The stored values the status is read
+   * from ("connected", "disconnected") are never words a reader sees.
+   */
+  test("RumApplicationStatus gives the locales its three statuses and what each means, and none of its stored values", () => {
+    const file: string = "packages/Common/Types/Rum/RumApplicationStatus.ts";
+    const result: SourceScanResult = scanSourceRoots(
+      [{ directory: file, kind: "keys" }],
+      path.join(__dirname, "..", "..", "..", ".."),
+    );
+
+    expect([...textsOf(result)].sort()).toEqual(
+      [
+        "Receiving data",
+        "No recent traffic",
+        "Waiting for data",
+        "Data has arrived from this application in the last 15 minutes.",
+        "Nothing has arrived in the last 15 minutes. An application sends data only while people use it, so this is normal when nobody is, for example overnight. If people are using it right now, its Overview lists what to check.",
+        "Nothing has arrived from this application yet. Add the OpenTelemetry SDK or the Session Replay snippet to your app; its Documentation tab shows how.",
+      ].sort(),
+    );
+    for (const unmarked of [
+      "connected",
+      "disconnected",
+      "active",
+      "Disconnected",
+      "receiving-data",
+      "no-recent-traffic",
+      "waiting-for-data",
+      "positive",
+      "neutral",
+    ]) {
+      expect(textsOf(result)).not.toContain(unmarked);
+    }
+    expect(result.hardcoded).toEqual([]);
+    expect(
+      SOURCE_ROOTS.find((root: { directory: string }): boolean => {
+        return root.directory === file;
+      })?.kind,
+    ).toBe("keys");
+  });
+
+  /*
+   * Issues #6269 and #6270: a serverless function's pill and a service's
+   * say what is true - Receiving data, No recent invocations or No recent
+   * data, Waiting for data - and their tooltips what that means, in the
+   * reader's language. The values they are read from ("connected",
+   * "disconnected") and the statuses' own names are never words a reader
+   * sees.
+   */
+  test("ServerlessFunctionStatus gives the locales its three statuses and what each means, and none of its stored values", () => {
+    const file: string =
+      "packages/Common/Types/Serverless/ServerlessFunctionStatus.ts";
+    const result: SourceScanResult = scanSourceRoots(
+      [{ directory: file, kind: "keys" }],
+      path.join(__dirname, "..", "..", "..", ".."),
+    );
+
+    expect([...textsOf(result)].sort()).toEqual(
+      [
+        "Receiving data",
+        "No recent invocations",
+        "Waiting for data",
+        "Data has arrived from this function in the last 15 minutes.",
+        "Nothing has arrived in the last 15 minutes. A function sends data only while it runs, so this is normal when nothing has invoked it, for example between scheduled runs. If it should be running, its Overview lists what to check.",
+        "Nothing has arrived from this function yet. Add the OpenTelemetry SDK to it and invoke it once; its Documentation tab shows how.",
+      ].sort(),
+    );
+    for (const unmarked of [
+      "connected",
+      "disconnected",
+      "active",
+      "Disconnected",
+      "receiving-data",
+      "no-recent-invocations",
+      "waiting-for-data",
+      "positive",
+      "neutral",
+    ]) {
+      expect(textsOf(result)).not.toContain(unmarked);
+    }
+    expect(result.hardcoded).toEqual([]);
+    expect(
+      SOURCE_ROOTS.find((root: { directory: string }): boolean => {
+        return root.directory === file;
+      })?.kind,
+    ).toBe("keys");
+  });
+
+  test("ServiceTelemetryStatus gives the locales its three statuses and what each means, and none of its names", () => {
+    const file: string =
+      "packages/Common/Types/Service/ServiceTelemetryStatus.ts";
+    const result: SourceScanResult = scanSourceRoots(
+      [{ directory: file, kind: "keys" }],
+      path.join(__dirname, "..", "..", "..", ".."),
+    );
+
+    expect([...textsOf(result)].sort()).toEqual(
+      [
+        "Receiving data",
+        "No recent data",
+        "Waiting for data",
+        "Data has arrived from this service in the last 30 minutes.",
+        "Nothing has arrived in the last 30 minutes. A service that sends data only while it handles requests is quiet when nobody calls it. If it should be busy, check that it is running and still sends its telemetry to OneUptime with this service.name.",
+        "Nothing has arrived from this service yet. Send its OpenTelemetry data with service.name set to exactly this service's name.",
+      ].sort(),
+    );
+    for (const unmarked of [
+      "receiving-data",
+      "no-recent-data",
+      "waiting-for-data",
+      "positive",
+      "neutral",
+    ]) {
+      expect(textsOf(result)).not.toContain(unmarked);
+    }
+    expect(result.hardcoded).toEqual([]);
+    expect(
+      SOURCE_ROOTS.find((root: { directory: string }): boolean => {
+        return root.directory === file;
+      })?.kind,
+    ).toBe("keys");
+  });
+
   test("TraceSpanType gives the locales its sentences and none of its names", () => {
     const file: string = "packages/Common/Types/Telemetry/TraceSpanType.ts";
     const result: SourceScanResult = scanSourceRoots(
@@ -1103,6 +1441,16 @@ describe("isTranslatableText", () => {
     expect(isTranslatableText("# Heading\n\nText", "call")).toBe(true);
     expect(isTranslatableText("{{count}}", "call")).toBe(false);
     expect(isTranslatableText("42", "plural")).toBe(false);
+  });
+
+  test("an explicit translation key with no letters is trusted when it joins its values with marks", () => {
+    expect(isTranslatableText("{{label}}, {{maintenance}}", "call")).toBe(true);
+    expect(isTranslatableText("{{percent}}%", "call")).toBe(true);
+    expect(isTranslatableText("{{count}} {{noun}}", "call")).toBe(false);
+    expect(isTranslatableText("{{count}} 2", "call")).toBe(false);
+    expect(isTranslatableText("{{label}}, {{maintenance}}", "prop")).toBe(
+      false,
+    );
   });
 });
 
@@ -1315,19 +1663,67 @@ describe("scanning a source tree", () => {
 });
 
 describe("the real source roots", () => {
-  test("cover the Dashboard, the shared UI, the data models, the vCenter collection errors, the security case and playbook catalogs, the AI and cloud connections' catalogs, the shared monitor helpers, the monitor type cards, the cron schedule words and its common schedules, the placeholders of a playbook's message, what is wrong with a detection rule exception, what is wrong with a watchlist or one of its values, what is wrong with a hunt or why its run could not be made, the Hunt Library's starters, what each of the traces explorer's span types is, why Add or Delete is locked on the Global User Overrides page, what a dashboard template's chart says while it draws its fallback query, how a change OneUptime AI proposes went before, a cloud change in plain words, a Kubernetes object's status by the cluster's rules, a database's status by its engine's alert lines, a cloud resource's status by its key metrics and the kinds of saving the clouds recommend, what an AI action's approval card says and the kinds of resource it names, how an AI remediation round reads, and the curated metrics' names", () => {
+  test("cover the Dashboard, the audit log screens, Team Compliance, the SCIM pages, the retention overrides, the Enterprise settings' license notice and the compliance rule catalog, what each notification log's status means, what the Twilio error codes an SMS log shows mean, what each of Data Security's AI features sends, OneUptime AI's analysis of an issue, the issues one mistake made, OneUptime AI's verdict on a finding, why a team or a label may not take a name, how a picker tells records that share a name apart, what escalating a page did, the shared UI, the data models, the vCenter collection errors, the security case and playbook catalogs, the AI and cloud connections' catalogs, what acting on a cloud saving says and an AI rule for savings does, a managed device's status, the shared monitor helpers, a duration in milliseconds, every dashboard widget's settings, the monitor type cards, what a day-by-day uptime strip says, a new monitor's default criteria words, the name a guided setup's status page starts with, a monitor template's sync fields, the cron schedule words and its common schedules, what an import from Grafana or Datadog says of a file, what each Setup health finding says, why an email was not sent when the server has no email set up, what a project is told of its Amazon SES role, why Send Test Email did not send, the placeholders of a playbook's message, a case's Response Plan and what its checks say, what is wrong with a detection rule exception, what is wrong with a watchlist or one of its values, what is wrong with a hunt or why its run could not be made, the Hunt Library's starters, a security connector's Data to import choices, why a block is refused and what protects an address, what each of the traces explorer's span types is, what Give Feedback can be about, what Ask AI's answers rated down drew on that is no product, an audit log entry's action, its session's events and why a sign-in failed, why Confirm It's You refused a confirmation, a workflow run's status, a naming rule's placeholders and what is wrong with its pattern or lookup table, why a discovery scan's Run Again was refused, why Add or Delete is locked on the Global User Overrides page, what a user override overlaps, why an edit of one is refused and why its dialogs offer only your teams' people, why an escalation rule pages a responder once, what a dashboard template's chart says while it draws its fallback query, how a change OneUptime AI proposes went before, a cloud change in plain words, a Kubernetes object's status by the cluster's rules, when a claim's or a node's disk needs someone, the controls a cluster's Compliance page scores, kube-bench's on its nodes and the NSA/CISA guide's, and why the agent's own workloads need what they fail, a database's status by its engine's alert lines, what a custom domain's DNS check found, what the server still needs before a custom domain works and why an uploaded certificate was not saved, what an error nobody explained says to do and where to look, why a project's plan, trial or balance was not changed, why a data check or a reconciliation was not written, added or set up, why a RUM application's session recordings are missing, the dashboard SLO widgets' labels and lines, the SLO pages' banner and what they say of a request filter they cannot read or a metric they cannot count, what each managed app platform is, a cloud resource's status by its key metrics, the sections its metrics read in, why one of its key metrics did not report, why one of its other metrics cannot be added and the kinds of saving the clouds recommend, a resource's right-sizing from OneUptime's own readings, what an AI action's approval card says and the kinds of resource it names, what Ask AI's Data Security actions say on their cards, how an AI remediation round reads, the curated metrics' names, what each monitor metric is, what a monitor's evaluation says and the checks it names, a SAN switch's Fibre Channel counters and port types, and the checks a table's columns call for", () => {
     expect(
       SOURCE_ROOTS.map((root: { directory: string; kind: string }) => {
         return `${root.kind} ${root.directory}`;
       }),
     ).toEqual([
       "ui packages/App/FeatureSet/Dashboard/src",
+      // The audit log's Enterprise screens, which keep their words in the Dashboard's locales.
+      "ui ee/Dashboard/AuditLogs",
+      // Team Compliance, the SCIM pages, the retention overrides and the license notice (#8296, #8461).
+      "ui ee/Dashboard/TeamCompliance",
+      "ui ee/Dashboard/Identity",
+      "ui ee/Dashboard/TelemetryRetention",
+      "ui ee/Dashboard/EnterpriseSettings",
+      // The compliance rules' catalog: only the words it marks, not the server's English.
+      "keys packages/Common/Types/Team/ComplianceRule.ts",
+      // What every notification log's status means: its word and its sentences (#11138, #11416).
+      "keys packages/Common/Types/Notification/NotificationLogStatus.ts",
+      // What the Twilio error codes an SMS log most often shows mean, under each code (#11417).
+      "keys packages/Common/Types/CallAndSMS/TwilioErrorCode.ts",
+      // What each OneUptime AI feature of Data Security sends, never sends and keeps (#10365).
+      "keys packages/Common/Types/DataSecurity/DataSecurityAiFeatures.ts",
+      // OneUptime AI's analysis of an issue: its verdicts and the questions it answers (#10369).
+      "keys packages/Common/Types/DataSecurity/DataSecurityIssueAnalysis.ts",
+      // The issues one mistake made: a group's headline and the words its cause is said with (#10370).
+      "keys packages/Common/Types/DataSecurity/DataSecurityIssueGroup.ts",
+      // OneUptime AI's verdict on a finding that waits for a person, and the signs of a wrong match (#10372).
+      "keys packages/Common/Types/DataSecurity/DataStoreFindingVerdict.ts",
+      "keys packages/Common/Types/DataSecurity/RecordOfProcessing.ts",
+      "keys packages/Common/Types/DataSecurity/ComplianceFacts.ts",
+      "keys packages/Common/Types/DataSecurity/ImpactAssessment.ts",
+      "keys packages/Common/Types/DataSecurity/AuditEvidence.ts",
+      "keys packages/Common/Types/DataSecurity/BreachLaws.ts",
+      "keys packages/Common/Types/DataSecurity/ExposureAssessment.ts",
+      // Why a pull request a person links to a Data Security issue is refused (#10831).
+      "keys packages/Common/Types/DataSecurity/DataSecurityIssuePullRequestLink.ts",
+      "keys packages/Common/Types/DataSecurity/ScanWarnings.ts",
+      // What OneUptime checks on a kind of store, and what it cannot, and why (#11140).
+      "keys packages/Common/Utils/DataSecurity/DataStoreCoverage.ts",
+      // What the compliance page says is wrong with a rule, and why a member fails one (#8632).
+      "keys packages/Common/Types/Team/TeamComplianceFindings.ts",
+      // Why a team or a label may not take a name: another one of the project has it (#9674).
+      "keys packages/Common/Types/Database/UniqueName.ts",
+      // What a picker says of records that share a name: a twin's pill and its day (#10064, #10314).
+      "keys packages/Common/Types/Database/SharedNameMarks.ts",
+      // What escalating a page did, as the Escalate dialog and the page's call say it (#11066).
+      "keys packages/Common/Types/OnCallDutyPolicy/OnCallPassOnWords.ts",
+      // The rest of the Enterprise screens (#8634).
+      "ui ee/Dashboard/CustomRoles",
+      "ui ee/Dashboard/AuditLogExport",
+      "ui ee/Dashboard/IpAllowlists",
+      "ui ee/Dashboard/License",
+      "ui ee/Dashboard/StatusPageAccessControls",
+      "ui ee/Dashboard/StatusPageBranding",
       "ui packages/Common/UI",
       "models packages/Common/Models/DatabaseModels",
       "models packages/Common/Models/AnalyticsModels",
       // What a failed vCenter collection means and what fixes it.
       "ui packages/Common/Types/VMware",
       "ui packages/Common/Types/OpenStack",
+      "ui packages/Common/Types/XcpNg",
       // What a case's verdicts mean and what each playbook action does.
       "ui packages/Common/Types/SecurityCase",
       "ui packages/Common/Types/SecurityPlaybook",
@@ -1335,16 +1731,59 @@ describe("the real source roots", () => {
       "ui packages/Common/Types/LlmObservability",
       // Each cloud's title, its sign in methods, its shell and its fields.
       "ui packages/Common/Types/CloudConnection",
+      // Acting on savings: each change, its undo, status and bill; an AI rule for savings.
+      "keys packages/Common/Types/Cloud/CloudSavingsAction.ts",
+      "keys packages/Common/Types/Cloud/CloudResourceEnvironment.ts",
+      "keys packages/Common/Types/Cloud/CloudSavingsAi.ts",
+      "keys packages/Common/Types/Cloud/CloudCostReport.ts",
+      "keys packages/Common/Types/Cloud/CloudCostReportWords.ts",
+      // A managed device's status, as Inventory > Managed Devices draws it - not the server's.
+      "keys packages/Common/Types/DeviceManagement/ManagedDeviceStatus.ts",
       // The monitor pages' shared helpers: hero, uptime, metric groups.
       "ui packages/Common/Utils/Monitor",
+      // The Incident, Alert and SLO Metrics charts' titles, legends and words.
+      "keys packages/Common/Utils/Incident/IncidentMetricType.ts",
+      "keys packages/Common/Utils/Alerts/AlertMetricType.ts",
+      "keys packages/Common/Utils/Slo/SloMetricType.ts",
+      // What is wrong with a one-time code monitor secret's setup key (#9703).
+      "keys packages/Common/Utils/Totp/TotpSecret.ts",
+      // What the server stores as each monitor series' description.
+      "keys packages/Common/Server/Utils/Monitor/MonitorMetricUtil.ts",
+      // A duration in milliseconds: the views' and the overview hero's "{{value}} ms".
+      "ui packages/Common/Utils/Milliseconds.ts",
+      // Every widget's settings: the Incident List's filters (#8164), a Chart's type (#8479).
+      "ui packages/Common/Utils/Dashboard/Components",
       // Create Monitor's type cards: each type's title and what it alerts on.
       "ui packages/Common/Types/Monitor/MonitorType.ts",
+      // What a day-by-day uptime strip says, in the reader's language on the Dashboard's strips (#11433).
+      "keys packages/Common/Types/Monitor/UptimeHistoryLabels.ts",
+      // A new monitor's default criteria: names, descriptions, what they open.
+      "keys packages/Common/Types/Monitor/MonitorCriteriaInstance.ts",
+      // The name a guided setup's status page starts with (#7247).
+      "keys packages/Common/Utils/GuidedSetup/StatusPageRecords.ts",
+      // The first on-call policy's name, and its two rules' words (#7995).
+      "keys packages/Common/Utils/GuidedSetup/OnCallPolicyRecords.ts",
+      "keys packages/Common/Types/OnCallDutyPolicy/EveryNewEventRules.ts",
+      // A template's sync fields: each one's name, and what it keeps together.
+      "keys packages/Common/Types/Monitor/MonitorTemplateSyncField.ts",
       // A cron schedule in words.
       "ui packages/Common/Utils/CronScheduleText.ts",
+      // What an import from Grafana or Datadog says of each panel, variable and rule (#7697).
+      "keys packages/Common/Utils/ObservabilityImport",
+      // What each Setup health finding says.
+      "ui packages/Common/Types/SetupHealth/SetupHealth.ts",
+      "ui packages/Common/Types/ServerSending/ServerSendingWords.ts",
+      // What a project is told of its Amazon SES IAM role (#7378).
+      "keys packages/Common/Types/Email/AmazonSesRoleWords.ts",
+      // Why Send Test Email did not send, above the mail server's own answer (#7268).
+      "keys packages/Common/Types/Email/SmtpTestFailure.ts",
       // The common schedules a workflow's Schedule trigger offers.
       "ui packages/Common/Utils/CronTab.ts",
+      "keys packages/Common/Utils/MomentPhrases.ts",
       // What each placeholder of a playbook's note or message stands for.
       "ui packages/Common/Utils/SecurityCase/SecurityCaseMarkdown.ts",
+      // A case's Response Plan, shared with the server: its steps' words and what its checks say.
+      "ui packages/Common/Utils/SecurityCase/ResponsePlan",
       // What is wrong with a detection rule exception, field by field.
       "ui packages/Common/Types/SecurityEvent/DetectionRuleException.ts",
       // What is wrong with a watchlist or one of its values.
@@ -1354,10 +1793,48 @@ describe("the real source roots", () => {
       // What is wrong with a hunt, and why its scheduled run could not be made.
       "ui packages/Common/Types/SecurityEvent/SecurityHunt.ts",
       "ui packages/Common/Types/SecurityEvent/SecurityHuntLibrary.ts",
+      // A connector's Data to import choices - its marked labels, not its fields.
+      "keys packages/Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog.ts",
+      // Why a block is refused, that an address is blocked already, and what protects one (#10338).
+      "keys packages/Common/Types/SecurityBlocklist",
+      // The ready automatic response policies and what is wrong with a project's own (#10350) - not their rules.
+      "keys packages/Common/Types/SecurityAutomaticResponse",
       // What each span type is - its marked sentences, not its choices' names.
       "keys packages/Common/Types/Telemetry/TraceSpanType.ts",
+      // What Give Feedback can be about (#8893) - not the rules for asking people.
+      "keys packages/Common/Types/ProductFeedback/ProductFeedback.ts",
+      // What Ask AI's answers rated down drew on that is no product (#7365) - not the tools' names.
+      "keys packages/Common/Types/AI/AskAiRatings.ts",
+      // An audit log entry's action and a workflow run's status - not their stored values.
+      "keys packages/Common/Types/AuditLog/AuditLogActionLabel.ts",
+      // A session's events in an audit log entry ("Signed in with") - not the stored values.
+      "keys packages/Common/Types/AuditLog/AuditLogSessionEvent.ts",
+      // Why a sign-in failed, and the attempt an entry is about - not the stored reasons.
+      "keys packages/Common/Types/AuditLog/AuditLogSignInFailure.ts",
+      // What the server answers a confirmation of Confirm It's You with, said under its field (#10155).
+      "keys packages/Common/Types/Accounts/Reauthentication.ts",
+      "keys packages/Common/Types/Workflow/WorkflowStatus.ts",
+      // The workflow builder's step catalogue (#8359).
+      "keys packages/Common/Types/Workflow/Components",
+      "keys packages/Common/Types/Workflow/Components.ts",
+      "keys packages/Common/Types/Workflow/AffectedResourcesSetting.ts",
+      // Create One Incident's template and owners, and Create One Alert's (#8642).
+      "keys packages/Common/Types/Workflow/CreateFromTemplate.ts",
+      "keys packages/Common/Types/Workflow/OwnersOnCreateSetting.ts",
+      // A naming rule's placeholders and what is wrong with a pattern or table.
+      "keys packages/Common/Utils/NetworkDevice/Naming/NamePattern.ts",
+      "keys packages/Common/Utils/NetworkDevice/Naming/NamingLookup.ts",
+      // Why a discovery scan's Run Again was refused: running already, its probe away (#10334).
+      "keys packages/Common/Utils/NetworkDiscovery/DiscoveryScanRun.ts",
       // Why Add or Delete is locked on the Global User Overrides page.
       "keys packages/Common/Types/OnCallDutyPolicy/GlobalUserOverrideAccess.ts",
+      // What a user override overlaps, and why an edit of one is refused.
+      "keys packages/Common/Types/OnCallDutyPolicy/UserOverrideOverlap.ts",
+      "keys packages/Common/Types/OnCallDutyPolicy/UserOverrideEdit.ts",
+      // Why an override naming someone outside your teams is refused, and why the pickers offer only their people (#9733).
+      "keys packages/Common/Types/OnCallDutyPolicy/UserOverrideTeamAccess.ts",
+      // Why an escalation rule that pages a responder already does not add them again (#10412).
+      "keys packages/Common/Types/OnCallDutyPolicy/EscalationRuleResponderOnce.ts",
       // Why a template's chart draws its fallback query, and where the fix is.
       "keys packages/Common/Types/Dashboard/DashboardTemplateFallbackHints.ts",
       // How a change OneUptime AI proposes went before, where it ran.
@@ -1366,24 +1843,92 @@ describe("the real source roots", () => {
       "ui packages/Common/Utils/AiRemediation/CloudChangeWords.ts",
       // A Kubernetes object's status and reasons - not Kubernetes' own words.
       "keys packages/Common/Types/Kubernetes/KubernetesHealth.ts",
+      // When a claim's or a node's disk needs someone, and why - the sizes as values (#9643, #9645).
+      "keys packages/Common/Types/Kubernetes/KubernetesStorageHealth.ts",
+      // The Pod Security Standards' and CIS Benchmark's controls a cluster's Compliance page scores (#9627).
+      "keys packages/Common/Types/Kubernetes/Compliance/KubernetesComplianceCatalog.ts",
+      // The CIS benchmarks' node and control plane controls kube-bench reads on the nodes - not their flags, paths or commands (#9873).
+      "keys packages/Common/Types/Kubernetes/Compliance/KubernetesNodeBenchmarkCatalog.ts",
+      // The NSA/CISA Kubernetes Hardening Guide's controls, and why its other recommendations are not scored (#9875).
+      "keys packages/Common/Types/Kubernetes/Compliance/NsaCisaHardening.ts",
+      // Why the OneUptime agent's own workloads need what the controls fail, and the value that removes each (#9929).
+      "keys packages/Common/Types/Kubernetes/Compliance/KubernetesAgentWorkloads.ts",
       // A host's status and reasons - not its mount points or unit names.
       "keys packages/Common/Types/Host/HostHealth.ts",
       // A database's status and reasons - not its alert templates' ids.
       "keys packages/Common/Types/DatabaseServer/DatabaseHealth.ts",
+      // A custom domain's DNS check, and what a server needs before one works.
+      "keys packages/Common/Types/CustomDomain/DnsRecordCheckWords.ts",
+      "keys packages/Common/Types/CustomDomain/CustomDomainServerReadiness.ts",
+      // Why an uploaded certificate and key were not saved - not the PEM itself.
+      "keys packages/Common/Types/CustomDomain/UploadedCertificateRefusals.ts",
+      // An error nobody explained: what happened, what to do, where to look.
+      "keys packages/Common/Types/Exception/UnexplainedError.ts",
+      "keys packages/Common/Types/UserNotification/ChannelVerificationMessages.ts",
+      "keys packages/Common/Server/Utils/Errors.ts",
+      "keys packages/Common/Types/Billing/PlanRequiredRefusal.ts",
+      // Why a project's plan, trial or balance was not changed (#11059).
+      "keys packages/Common/Types/Billing/ProjectBillingRefusals.ts",
+      "keys packages/Common/Types/Database/UniqueValueTaken.ts",
+      // Why a data check or a reconciliation was not written, added or set up.
+      "keys packages/Common/Types/DataObservability/DataCheckRefusals.ts",
+      // A RUM application's status and what each means - not its stored values.
+      "keys packages/Common/Types/Rum/RumApplicationStatus.ts",
+      "keys packages/Common/Utils/SessionReplay/SessionReplayHealth.ts",
+      // A dashboard's SLO widgets' labels and lines - not the worker's metric names.
+      "keys packages/Common/Utils/Slo/SloWidgetFormat.ts",
+      "keys packages/Common/Utils/Slo/SloListWidgetFormat.ts",
+      // The banner at the top of an SLO's pages: each notice's words (#8446).
+      "keys packages/Common/Utils/Slo/SloHealth.ts",
+      // What the SLO forms say of a request filter they cannot read (#8444).
+      "keys packages/Common/Utils/Slo/SloRequestFilter.ts",
+      // What the SLO forms say of a Metric SLO's metric they cannot count (#8445).
+      "keys packages/Common/Utils/Slo/SloMetricSli.ts",
+      // A serverless function's and a service's status - not their stored values.
+      "keys packages/Common/Types/Serverless/ServerlessFunctionStatus.ts",
+      "keys packages/Common/Types/Service/ServiceTelemetryStatus.ts",
       // Where a database or a queue was found, and what kind of cloud resource one is.
       "keys packages/Common/Types/DatabaseServer/DatabaseServerDiscoverySource.ts",
       "keys packages/Common/Models/DatabaseModels/MessageQueue.ts",
       "keys packages/Common/Types/Cloud/CloudResourceCatalog.ts",
+      // What each managed app platform is, under its name in the environment guide's picker.
+      "keys packages/Common/Types/Cloud/CloudPlatform.ts",
       // A cloud resource's status by its key metrics, and the kinds of saving the clouds recommend.
       "keys packages/Common/Types/Cloud/CloudResourceHealth.ts",
+      // The sections a cloud resource's metrics read in - Availability, Traffic and the rest.
+      "keys packages/Common/Types/Cloud/CloudKeyMetricGroup.ts",
+      // Why a cloud resource did not report one of its key metrics, and what fixes it.
+      "keys packages/Common/Types/Cloud/CloudKeyMetricCondition.ts",
+      "keys packages/Common/Types/Cloud/CloudUnreportedKeyMetrics.ts",
+      // Why one of the other metrics a cloud resource publishes cannot be added.
+      "keys packages/Common/Types/Cloud/CloudPublishedMetrics.ts",
       "keys packages/Common/Types/Cloud/CloudCost.ts",
+      // What each cloud calls its commitments, on the Commitments card.
+      "keys packages/Common/Types/Cloud/CloudCommitments.ts",
+      // Billed, amortized and net: what each is called and counts (#11007).
+      "keys packages/Common/Types/Cloud/CloudCostBasis.ts",
+      // What a budget counts and its period, and how a forecast is made (#11008).
+      "keys packages/Common/Types/Cloud/CloudBudget.ts",
+      "keys packages/Common/Types/Cloud/CloudCostForecast.ts",
+      // A commitment's state, scope and payment option (#11011).
+      "keys packages/Common/Types/Cloud/CloudCommitmentInventory.ts",
+      // A resource's right-sizing from OneUptime's own readings: its verdict and why.
+      "keys packages/Common/Types/Cloud/CloudRightSizing.ts",
       // A cloud change's title in the reader's language - only its frame.
       "keys packages/Common/Utils/Telemetry/CloudChangeTitle.ts",
+      // A health event's description: OneUptime's sentences, never the provider's words.
+      "keys packages/Common/Utils/Telemetry/CloudHealthDescription.ts",
       // The column titles of OneUptime AI's tables - not its prompts.
       "keys packages/Common/Server/Utils/AI/Toolbox",
       // What an AI action's approval card says, and the kinds of resource it names.
       "keys packages/Common/Types/AI/AIActionWords.ts",
+      // What Ask AI's Data Security actions say on their cards.
+      "keys packages/Common/Types/AI/AIDataSecurityActionWords.ts",
+      // What Ask AI's tables and Sources chips say beside their data.
+      "keys packages/Common/Types/AI/AIReadTableWords.ts",
       "keys packages/Common/Types/AI/AiAffectedResources.ts",
+      // Why OneUptime AI did not start a run someone asked for, by its code.
+      "keys packages/Common/Types/AI/AiRunRefusal.ts",
       // How an AI remediation round reads on the Remediation step.
       "keys packages/Common/Types/AutoRemediation/RemediationRoundName.ts",
       /*
@@ -1394,16 +1939,63 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/DatabaseServer/DatabaseServerMetricCatalog.ts",
       "keys packages/Common/Types/MessageQueue/MessageQueueMetricCatalog.ts",
       "keys packages/Common/Types/Monitor/StorageArrayMetricCatalog.ts",
+      // Each storage platform's words: its catalog, kinds and pages (#11000).
+      "keys packages/Common/Types/StorageArray/Platforms",
       "keys packages/Common/Types/Monitor/ProxmoxMetricCatalog.ts",
       "keys packages/Common/Types/Monitor/OpenStackMetricCatalog.ts",
       "keys packages/Common/Types/Monitor/CephMetricCatalog.ts",
+      // What each monitor metric is, under every metric picker (#8014).
+      "keys packages/Common/Types/Monitor/DatabaseMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/DockerMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/DockerSwarmMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/HostMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/IotMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/KubernetesMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/PodmanMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/VMwareMetricCatalog.ts",
+      "keys packages/Common/Types/Monitor/XcpNgMetricCatalog.ts",
+      // What a monitor's evaluation says, worded for each reader (#6542).
+      "keys packages/Common/Types/Monitor/CriteriaFilterTerms.ts",
+      // A SAN switch's Fibre Channel counters and port types (#11014, #11015).
+      "keys packages/Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel.ts",
+      "keys packages/Common/Server/Utils/Monitor/Criteria/CompareCriteria.ts",
+      "keys packages/Common/Server/Utils/Monitor/Criteria/APIRequestCriteria.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaExpectationBuilder.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaMessageBuilder.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaObservationBuilder.ts",
+      "keys packages/Common/Server/Utils/Monitor/EvaluationEventText.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorResource.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorIncident.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorAlert.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorNotEvaluated.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
+      "keys packages/Common/Server/Utils/Monitor/MonitorDependencySuppression.ts",
+      "keys packages/Common/Server/Utils/Monitor/LogGroupCriteriaFanOut.ts",
+      // The checks a table's columns call for, worded for each reader (#7221).
+      "keys packages/Common/Types/DataObservability/DataCheckSuggestions.ts",
+      // Why a data alert most likely happened, worded for each reader (#8343).
+      "keys packages/Common/Types/DataObservability/DataAlertCauseTitles.ts",
     ]);
   });
 
   test("name directories and files that exist", () => {
     const repositoryRoot: string = path.join(__dirname, "..", "..", "..", "..");
+    /*
+     * The App Test job deletes ee/ before it runs, so the Enterprise
+     * screens' roots exist only where ee/ is checked out. There, in the
+     * Enterprise Edition Test workflow, EnterpriseScreensWordsExtracted
+     * holds every one of them to a directory of ee/Dashboard, and this
+     * holds them too.
+     */
+    const isEnterprisePresent: boolean = fs.existsSync(
+      path.join(repositoryRoot, "ee"),
+    );
 
     for (const root of SOURCE_ROOTS) {
+      if (root.directory.startsWith("ee/") && !isEnterprisePresent) {
+        continue;
+      }
+
       expect(fs.existsSync(path.join(repositoryRoot, root.directory))).toBe(
         true,
       );
@@ -1415,13 +2007,16 @@ describe("the real source roots", () => {
    * its new name: the license server's enterprise-only column titles would
    * reach every locale file, which a test in ee/ refuses, and so would the
    * instance's backups (#5241), which only the Enterprise Admin Dashboard
-   * shows, in words of its own (ee/AdminDashboard/Backups).
+   * shows, in words of its own (ee/AdminDashboard/Backups), and what people
+   * told the server (#6832), which only the Admin Dashboard's Feedback page
+   * shows, in words of its own.
    */
-  test("skip only the license server's own table and the instance's backups, by paths that exist", () => {
+  test("skip only the license server's own table, the instance's backups and what people told the server, by paths that exist", () => {
     expect([...SKIPPED_SOURCE_FILES]).toEqual([
       "packages/Common/Models/DatabaseModels/EnterpriseLicense.ts",
       "packages/Common/Models/DatabaseModels/BackupSetting.ts",
       "packages/Common/Models/DatabaseModels/BackupRun.ts",
+      "packages/Common/Models/DatabaseModels/ProductFeedback.ts",
     ]);
 
     for (const file of SKIPPED_SOURCE_FILES) {

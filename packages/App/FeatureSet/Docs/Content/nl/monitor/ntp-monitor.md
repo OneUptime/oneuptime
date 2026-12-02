@@ -29,11 +29,11 @@ Uit de vier tijdstempels berekent de sonde de **klokafwijking**, ((T2 − T1) + 
 > [!NOTE]
 > De afwijking wordt gemeten ten opzichte van de eigen klok van de sonde. De sondes van OneUptime Cloud houden hun klokken gesynchroniseerd. Houd op een [aangepaste sonde](/docs/probe/custom-probe) ook de klok van de host gesynchroniseerd, met chrony of systemd-timesyncd, anders kan een afwijkingswaarschuwing over de sonde gaan in plaats van over de server.
 
-Een server die antwoordt, wordt niet opnieuw gevraagd, ook niet als hij antwoordt zonder betrouwbare tijd. Stilte, een geweigerde poort en een mislukte DNS-lookup worden opnieuw geprobeerd met een nieuw verzoek. Als de server helemaal niet antwoordt, traceert de sonde ook de route ernaartoe en voegt wat hij vond toe als **Network Path at Time of Failure**. Een sonde die zijn eigen netwerkverbinding kwijt is, meldt geen resultaat, dus die kan je server niet als offline markeren.
+Een server die antwoordt, wordt niet opnieuw gevraagd, ook niet als hij antwoordt zonder betrouwbare tijd. Stilte, een geweigerde poort en een mislukte DNS-lookup worden opnieuw geprobeerd met een nieuw verzoek. Als de server helemaal niet antwoordt, traceert de sonde ook de route ernaartoe en voegt wat hij vond toe als **Netwerkpad op het moment van de storing**. Een sonde die zijn eigen netwerkverbinding kwijt is, meldt geen resultaat, dus die kan je server niet als offline markeren.
 
 ## Voordat je begint
 
-- **Een rol die monitors kan maken**: Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitors kan maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die UDP-poort 123 op de server kan bereiken.** Elke sonde kan een publieke tijdserver controleren. Gebruik voor een server in een privénetwerk een [aangepaste sonde](/docs/probe/custom-probe) binnen dat netwerk. Een firewall voor de server moet UDP doorlaten, niet alleen TCP, vanaf de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) of vanaf je aangepaste sonde.
 
 ## Een NTP-monitor maken
@@ -43,21 +43,21 @@ Een server die antwoordt, wordt niet opnieuw gevraagd, ook niet als hij antwoord
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Typ onder **Monitortype** `ntp` in het zoekvak en kies **NTP**. Hij staat ook onder **Meer monitortypen**, in de groep Netwerk.
 
-### Een naam geven
-
-Voer een **Naam** in, zoals `GPS-tijdserver`, en klik op **Volgende**.
-
 ### De server invoeren
 
-Voer bij **NTP-server** de hostnaam of het IP-adres van de server in, zoals `time.example.com` of `192.168.1.10`. Het verzoek gaat naar poort 123. Open **Meer velden** en vul **Poort** in om een andere poort te gebruiken.
+Voer bij **NTP-server** de hostnaam of het IP-adres van de server in, zoals `time.example.com` of `192.168.1.10`. Het verzoek gaat naar poort 123.
+
+### Een naam geven
+
+De **Naam** wordt ingevuld met wat u invulde, zoals `time.example.com`. Houd die of vul uw eigen naam in, zoals `GPS-tijdserver`, en klik dan op **Volgende**.
 
 ### Testen
 
-Klik op **Monitor testen**, kies een sonde onder **Selecteer sonde** en klik op **Test uitvoeren**. **Testresultaat van monitor** laat zien of de server antwoordde, of hij gesynchroniseerd is, wat zijn stratum is en hoe ver zijn klok afwijkt.
+Open **Meer velden** onder **Monitordoel** en vul **Poort** in om een andere poort te gebruiken. Klik op **Monitor testen**: de test begint op een sonde die de monitor controleert. Kies desgewenst een andere onder **Selecteer sonde** en klik dan op **Test uitvoeren**. **Testresultaat van monitor** laat zien of de server antwoordde, of hij gesynchroniseerd is, wat zijn stratum is en hoe ver zijn klok afwijkt. Het zegt ook aan welk criterium het antwoord voldoet en wat er zou volgen: de status, het incident of de waarschuwing, en wie bericht krijgt.
 
 ### De criteria nakijken
 
-**Monitorcriteria** begint met de [standaardcriteria](#standaardcriteria): offline als de server geen betrouwbare tijd levert, online als hij dat wel doet. Pas ze aan als dat nodig is en klik op **Volgende**.
+**Criteria** begint met de [standaardcriteria](#standaardcriteria): offline als de server geen betrouwbare tijd levert, online als hij dat wel doet. Pas ze aan als dat nodig is en klik op **Volgende**.
 
 ### Sondes kiezen en maken
 
@@ -112,14 +112,14 @@ Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of ze **Alle** moete
 
 Een nieuwe NTP-monitor begint met twee criteria:
 
-- **Offline** — de server antwoordt niet, is niet gesynchroniseerd, of zijn klok ligt `1000` ms of meer van die van de sonde af. De monitor wordt als **Offline** gemarkeerd en er wordt een incident gemaakt met de naam "_monitornaam_ is not serving good time". Het lost zichzelf op zodra de server weer betrouwbare tijd levert.
+- **Offline** — de server antwoordt niet, is niet gesynchroniseerd, of zijn klok ligt `1000` ms of meer van die van de sonde af. De monitor wordt als **Offline** gemarkeerd en er wordt een incident gemaakt met de naam "_monitornaam_ levert niet de juiste tijd". Het lost zichzelf op zodra de server weer betrouwbare tijd levert.
 - **Online** — de server antwoordt, is gesynchroniseerd en zijn klok ligt binnen `1000` ms van die van de sonde. De monitor wordt als **Operationeel** gemarkeerd.
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt, bepaalt wat er gebeurt. Een server die met de verkeerde tijd antwoordt, wordt bewust als uitgevallen behandeld: elke client die hem volgt, zou die tijd ook overnemen.
 
 ### Over een periode evalueren
 
-**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder elk NTP-filter. Zet het aan om een venster van eerdere controles te beoordelen in plaats van de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 tot 60 minuten, onder **Voor de laatste (in minuten)**. Alleen controles die de server beantwoordde, hebben een stratum, een afwijking en een rootspreiding, dus een venster van stilte heeft geen gegevens voor die filters, en **Als geen gegevens** bepaalt wat er gebeurt.
+**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder elk NTP-filter. Zet het aan om een venster van eerdere controles te beoordelen in plaats van de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**. Alleen controles die de server beantwoordde, hebben een stratum, een afwijking en een rootspreiding, dus een venster van stilte heeft geen gegevens voor die filters, en **Als geen gegevens** bepaalt wat er gebeurt.
 
 ### Voorbeeldcriteria
 
@@ -133,7 +133,7 @@ Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenk
 ## Probleemoplossing
 
 :::details De server draait, maar de monitor zegt dat hij niet antwoordde
-Het verzoek of het antwoord ging onderweg verloren. Een firewall die TCP toestaat maar UDP niet, een ntpd-regel `restrict` of chrony-regel `allow` die het adres van de sonde uitsluit, of een server die alleen op een interne interface luistert, zien er allemaal zo uit. **Network Path at Time of Failure** laat zien hoe ver de route kwam. Laat de sonde door, of controleer de server vanaf een [aangepaste sonde](/docs/probe/custom-probe) binnen het netwerk.
+Het verzoek of het antwoord ging onderweg verloren. Een firewall die TCP toestaat maar UDP niet, een ntpd-regel `restrict` of chrony-regel `allow` die het adres van de sonde uitsluit, of een server die alleen op een interne interface luistert, zien er allemaal zo uit. **Netwerkpad op het moment van de storing** laat zien hoe ver de route kwam. Laat de sonde door, of controleer de server vanaf een [aangepaste sonde](/docs/probe/custom-probe) binnen het netwerk.
 :::
 
 :::details De monitor zegt dat de server het verzoek weigerde
@@ -157,6 +157,6 @@ De sonde staat ver van de server, of het pad is in de ene richting trager dan in
 :::cards
 - [Ping-monitor](/docs/monitor/ping-monitor): Controleren of de host zelf bereikbaar is.
 - [Poort-monitor](/docs/monitor/port-monitor): De TCP-diensten op dezelfde host controleren.
-- [Aangepaste probes](/docs/probe/custom-probe): Tijdservers in je eigen netwerk controleren.
+- [Aangepaste sondes](/docs/probe/custom-probe): Tijdservers in je eigen netwerk controleren.
 - [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating): Het stratum en de afwijking in de titel van een incident zetten.
 :::

@@ -423,7 +423,7 @@ const CONTAINER_COLUMN_INDEX: Record<string, number> = {
   Image: 2,
   CPU: 3,
   Memory: 4,
-  "Restarts (15 min)": 5,
+  "Restarts (15\u00A0min)": 5,
   "Last Started": 6,
 };
 
@@ -459,11 +459,23 @@ const METRIC_COLUMN_CASES: Array<MetricColumnCase> = [
     title: "Memory",
     busiestFirst: {
       names: ["batch-9", "api", "web", "batch-10", "cache"],
-      cells: ["80.0%900 MB", "37.5%1.5 GB", "12.0%", "2.3%50.0 MB", "—300 MB"],
+      cells: [
+        "80.0%900\u00A0MB",
+        "37.5%1.5\u00A0GB",
+        "12.0%",
+        "2.3%50.0\u00A0MB",
+        "—300\u00A0MB",
+      ],
     },
     quietestFirst: {
       names: ["batch-10", "web", "api", "batch-9", "cache"],
-      cells: ["2.3%50.0 MB", "12.0%", "37.5%1.5 GB", "80.0%900 MB", "—300 MB"],
+      cells: [
+        "2.3%50.0\u00A0MB",
+        "12.0%",
+        "37.5%1.5\u00A0GB",
+        "80.0%900\u00A0MB",
+        "—300\u00A0MB",
+      ],
     },
   },
 ];
@@ -497,7 +509,7 @@ describe.each(CONTAINER_LISTS)(
         Image: "none",
         CPU: "none",
         Memory: "none",
-        "Restarts (15 min)": "none",
+        "Restarts (15\u00A0min)": "none",
         "Last Started": "none",
       });
     });
@@ -615,8 +627,8 @@ describe.each(CONTAINER_LISTS)(
         "cache",
       ]);
       expect(visibleCells("Status")).toEqual([
-        "Restart loop5 restarts in 15 minutes",
-        "Running2 restarts in 15 minutes",
+        "Restart loop5 restarts in 15\u00A0minutes",
+        "Running2 restarts in 15\u00A0minutes",
         "Running",
         "Running",
         "Running",
@@ -628,9 +640,11 @@ describe.each(CONTAINER_LISTS)(
       serveRestarts({ web: 2, "batch-9": 5 });
       await renderPage(list.Page);
 
-      await clickHeader(list.tableId, "Restarts (15 min)");
+      await clickHeader(list.tableId, "Restarts (15\u00A0min)");
 
-      expect(ariaSortOf(list.tableId, "Restarts (15 min)")).toBe("descending");
+      expect(ariaSortOf(list.tableId, "Restarts (15\u00A0min)")).toBe(
+        "descending",
+      );
       expect(visibleNames()).toEqual([
         "batch-9",
         "web",
@@ -638,7 +652,7 @@ describe.each(CONTAINER_LISTS)(
         "batch-10",
         "cache",
       ]);
-      expect(visibleCells("Restarts (15 min)")).toEqual([
+      expect(visibleCells("Restarts (15\u00A0min)")).toEqual([
         "5",
         "2",
         "0",
@@ -651,7 +665,7 @@ describe.each(CONTAINER_LISTS)(
       serveContainers(FIVE_CONTAINERS);
       await renderPage(list.Page);
 
-      expect(visibleCells("Restarts (15 min)")).toEqual([
+      expect(visibleCells("Restarts (15\u00A0min)")).toEqual([
         "—",
         "—",
         "—",
@@ -677,9 +691,9 @@ describe.each(CONTAINER_LISTS)(
         "batch-10",
       ]);
       expect(visibleCells("Last Started")).toEqual([
-        "2 minutes ago",
-        "3 hours ago",
-        "2 days ago",
+        "2\u00A0minutes ago",
+        "3\u00A0hours ago",
+        "2\u00A0days ago",
         "—",
         "—",
       ]);
@@ -761,11 +775,11 @@ describe.each(CONTAINER_LISTS)(
         "batch-9",
       ]);
       expect(visibleCells("Memory")).toEqual([
-        "95.0%2.0 GB",
-        "37.5%1.5 GB",
+        "95.0%2.0\u00A0GB",
+        "37.5%1.5\u00A0GB",
         "12.0%",
-        "2.3%50.0 MB",
-        "1.0%10.0 MB",
+        "2.3%50.0\u00A0MB",
+        "1.0%10.0\u00A0MB",
       ]);
     });
   },

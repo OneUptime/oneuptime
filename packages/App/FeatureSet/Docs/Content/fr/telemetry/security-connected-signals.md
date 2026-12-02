@@ -33,6 +33,7 @@ OneUptime recherche chaque valeur parmi les enregistrements du projet, dit à qu
 - **Connecté**, un onglet de chaque événement de sécurité : ouvrez un événement sous **Produits → Événements de sécurité → Événements**. Il liste ce que l'événement nomme, dans l'heure qui l'entoure.
 - La page d'une entité, sous **Produits → Événements de sécurité → Risque des entités** : là où OneUptime connaît l'utilisateur, l'hôte ou l'adresse, autour de son dernier événement de sécurité.
 - Une carte **Sécurité** sur la page de chaque hôte, hôte Docker, hôte Podman, cluster Kubernetes, cloud OpenStack, équipement réseau, ressource cloud, fonction serverless, service, moniteur, membre et élément d'inventaire : les dossiers de sécurité ouverts qui le nomment, combien d'événements de sécurité et de détections l'ont nommé au cours des 7 derniers jours, le plus grave d'entre eux, et son risque. **Ouvrir dans Événements de sécurité** l'y ouvre. La carte d'un moniteur porte sur les hôtes et les adresses qu'il vérifie.
+- **Événements de sécurité** dans le menu d'un hôte, d'un hôte Docker ou Podman, d'un cluster Kubernetes, d'un cloud OpenStack, d'un équipement réseau, d'une ressource cloud, d'une fonction serverless ou d'un service, à côté de ses journaux : les événements de sécurité qui le concernent sur une page à part, lus dans ses propres journaux ou qui le nomment, et la page qu'ouvre sa carte **Sécurité**. Les journaux propres à un hôte Docker ou Podman sont ceux de ses conteneurs, et les événements d'un service sont ceux lus dans ses journaux et ses traces. Les événements propres à un cluster viennent de son journal d'audit - un shell ouvert dans un pod, un secret lu, un rôle modifié - que l'agent Kubernetes de OneUptime envoie avec `auditLogs.enabled`, ou que vous connectez depuis EKS, GKE ou AKS, et ceux d'un cloud OpenStack, de sa piste d'audit. Ceux d'une ressource cloud viennent du journal d'audit de son cloud, qui la nomme par son propre identifiant - CloudTrail, le journal d'activité Azure, les journaux d'audit de Google Cloud, lus avec **Journaux d'audit cloud** ou dans vos journaux -, et des journaux qu'envoie le flux de son compte ; une ressource que OneUptime ne connaît que par un nom que lui donnent ses métriques, sans journaux ni nom ou adresse qui lui soient propres, n'a ni l'entrée ni de carte **Sécurité** : aucun événement ne peut la nommer. Ceux d'une fonction serverless viennent de ses journaux et de ses traces, quel que soit le service sous lequel ils sont classés, et du journal d'audit de son cloud dès que sa télémétrie définit `cloud.account.id` et `cloud.region` ; les enregistrements d'audit d'une fonction Azure arrivent plutôt sur la page de son application de fonction. L'entrée est présente dans un projet qui utilise Événements de sécurité, pour quiconque peut lire les événements de sécurité.
 - Une carte **Sécurité** sur la page d'un incident, quand un dossier de sécurité a déclaré l'incident (**Déclaré depuis**) ou que des dossiers ouverts nomment un hôte ou un cluster qu'il touche (**Dossiers ouverts nommant ce qu'il touche**).
 
 ## Comment une valeur est rapprochée
@@ -46,11 +47,12 @@ Chaque utilisateur, hôte et adresse qu'un dossier ou un événement nomme est r
 | Une forme courte ou complète du nom d'un enregistrement, comme `web-1` et `web-1.acme.internal` | Cet enregistrement | Possible |
 | Une adresse IP publique qu'un seul hôte ou équipement réseau détient, ou sur laquelle une seule ressource cloud répond | Cet enregistrement | Exacte |
 | Une adresse IP privée, ou une que plusieurs enregistrements détiennent | Chaque enregistrement qui la détient | Possible |
-| L'ID propre d'une ressource cloud : un ARN AWS, un ID de ressource Azure ou un nom de ressource Google Cloud | Cette ressource cloud | Exacte |
+| L'ID propre d'une ressource cloud : un ARN AWS ou un nom de ressource Google Cloud tel qu'il est écrit, ou un ID de ressource Azure, quelle que soit sa casse | Cette ressource cloud | Exacte |
 | Un hôte, une adresse IP publique ou l'hôte d'une URL qu'un moniteur vérifie | Ce moniteur | Exacte |
 | Une adresse IP privée qu'un moniteur vérifie | Ce moniteur | Possible |
 | L'adresse e-mail d'un membre | Ce membre | Exacte |
 | L'enregistrement sous lequel une ligne de journal a été envoyée, pour les événements lus dans vos journaux | Cet hôte, ce cluster, ce cloud OpenStack, cette ressource cloud, cette fonction serverless ou ce service | Exacte |
+| La ressource cloud ou la fonction serverless dont vient une ligne de journal, par son `cloud.resource_id` ou son `faas.name`, pour les événements lus dans vos journaux | Cette ressource cloud ou cette fonction serverless | Exacte |
 | Un simple nom d'utilisateur, une empreinte de fichier ou un processus | Rien : aucun enregistrement n'est indexé par eux | - |
 
 - Une correspondance possible affiche **Correspondance possible** à côté de son nom, et dit pourquoi. Elle n'est jamais comptée sur la page de l'enregistrement, et un incident que le dossier déclare n'y est jamais lié.
@@ -87,7 +89,7 @@ Sous les enregistrements, Signaux connectés cherche dans vos journaux et traces
 
 ## Qui voit quoi
 
-- Signaux connectés et la carte **Sécurité** d'un enregistrement demandent un rôle qui peut lire les événements de sécurité : Security Admin, Security Member, Security Viewer, Project Owner ou Project Admin. Les autres ne voient de données de sécurité sur aucune page. Voir [Rôles](/docs/permissions/reference#rôles).
+- Signaux connectés et la carte **Sécurité** d'un enregistrement demandent un rôle qui peut lire les événements de sécurité : Administrateur de la sécurité, Membre de la sécurité, Lecteur de la sécurité, Propriétaire du projet ou Administrateur du projet. Les autres ne voient de données de sécurité sur aucune page. Voir [Rôles](/docs/permissions/reference#rôles).
 - La carte **Sécurité** d'un incident demande un rôle qui peut lire les dossiers de sécurité.
 - Chaque enregistrement est lu avec votre propre rôle, et ce qu'il porte aussi : un rôle qui ne peut pas lire les plannings d'astreinte ne voit pas ceux d'un membre. Un type d'enregistrement que votre rôle ne peut pas lire est omis, et la page le dit ; un qui n'a pas pu être lu à l'instant le dit aussi, avec **Réessayer**.
 - La page d'un enregistrement n'affiche sa carte **Sécurité** que dans un projet qui utilise Événements de sécurité : un qui a reçu un événement de sécurité au cours des 7 derniers jours.
@@ -123,7 +125,7 @@ La carte est affichée pour un moniteur qui vérifie un hôte, une adresse ou un
 :::
 
 :::details La page dit que votre rôle ne peut pas voir un type d'enregistrement
-Chaque enregistrement est lu avec votre propre rôle. Demandez à un Project Owner ou à un Project Admin un rôle qui peut lire ce type d'enregistrement.
+Chaque enregistrement est lu avec votre propre rôle. Demandez à un Propriétaire du projet ou à un Administrateur du projet un rôle qui peut lire ce type d'enregistrement.
 :::
 
 ## Étapes suivantes

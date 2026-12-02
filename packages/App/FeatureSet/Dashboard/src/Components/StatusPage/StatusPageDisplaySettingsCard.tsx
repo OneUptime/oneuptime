@@ -1,8 +1,8 @@
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -44,7 +44,7 @@ import StatusPageSwitchRow from "./StatusPageSwitchRow";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
 
 /*
- * "What your status page shows", on Advanced -> Advanced Settings: one row
+ * "What your status page shows", on Advanced -> Settings: one row
  * per thing the page can show (incidents, episodes, announcements,
  * scheduled maintenance, its uptime, the "Powered by OneUptime" line), each
  * with its switch, how far back it goes and its labels switch - and for the
@@ -329,6 +329,30 @@ const StatusPageDisplaySettingsCard: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * Whether a section's switch is on right now, as it was last pressed or
+   * as the page holds it. A section without a switch is always shown.
+   */
+  const isSectionShown: (
+    stored: StoredValues,
+    sectionId: DisplaySectionId,
+  ) => boolean = (
+    stored: StoredValues,
+    sectionId: DisplaySectionId,
+  ): boolean => {
+    const section: DisplaySectionDefinition | undefined = DISPLAY_SECTIONS.find(
+      (candidate: DisplaySectionDefinition): boolean => {
+        return candidate.id === sectionId;
+      },
+    );
+
+    if (!section?.show) {
+      return true;
+    }
+
+    return shownSections[section.id] ?? isSwitchOn(stored, section.show);
+  };
+
   const renderSection: (
     stored: StoredValues,
     section: DisplaySectionDefinition,
@@ -338,14 +362,24 @@ const StatusPageDisplaySettingsCard: FunctionComponent<ComponentProps> = (
   ): ReactElement => {
     const show: DisplaySwitchDefinition | undefined = section.show;
 
-    // A section without a switch is always shown.
-    const isShown: boolean = show
-      ? shownSections[section.id] ?? isSwitchOn(stored, show)
-      : true;
+    const isShown: boolean = isSectionShown(stored, section.id);
 
+    /*
+     * An option that only matters while its list is shown is offered only
+     * then - and one that needs other lists shown too (grouping incidents
+     * by episode needs the incidents' too) only while they are.
+     */
     const options: Array<DisplayOptionDefinition> = section.options.filter(
       (option: DisplayOptionDefinition): boolean => {
-        return isShown || !option.isOnlyWhileShown;
+        if (!isShown && option.isOnlyWhileShown) {
+          return false;
+        }
+
+        return (option.isOnlyWhileShownWith || []).every(
+          (sectionId: DisplaySectionId): boolean => {
+            return isSectionShown(stored, sectionId);
+          },
+        );
       },
     );
 
@@ -419,7 +453,7 @@ const StatusPageDisplaySettingsCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={4} />;
     }
 
     if (error || !values) {

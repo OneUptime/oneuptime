@@ -1,12 +1,13 @@
 import { describe, expect, test } from "@jest/globals";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertCustomField from "../../../Models/DatabaseModels/AlertCustomField";
 import Incident from "../../../Models/DatabaseModels/Incident";
+import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
-import Workflow from "../../../Models/DatabaseModels/Workflow";
 import {
   AssistantPromptContext,
   describeResourceForPrompt,
@@ -16,6 +17,7 @@ import {
   getMcpServerUrl,
   getMcpToolNames,
   hasMcpTools,
+  hasUpdatableFields,
   McpClientSetup,
   sanitizeMcpToolName,
 } from "../../../Utils/DeveloperDocs/AiAssistantExamples";
@@ -56,9 +58,23 @@ describe("tool names", () => {
     );
   });
 
+  test("a model with no field to change once it is made has no update tool", () => {
+    // An incident's link to an alert: every field is set when it is made.
+    expect(hasUpdatableFields(IncidentAlert)).toBe(false);
+    expect(getMcpToolNames(IncidentAlert)).toEqual({
+      create: "create_incident_alert",
+      get: "get_incident_alert",
+      list: "list_incident_alerts",
+      delete: "delete_incident_alert",
+      count: "count_incident_alerts",
+    });
+
+    expect(hasUpdatableFields(Monitor)).toBe(true);
+  });
+
   test("a model the MCP server does not cover has none", () => {
-    expect(hasMcpTools(Workflow)).toBe(false);
-    expect(getMcpToolNames(Workflow)).toBeNull();
+    expect(hasMcpTools(AlertCustomField)).toBe(false);
+    expect(getMcpToolNames(AlertCustomField)).toBeNull();
   });
 });
 
@@ -198,18 +214,18 @@ describe("prompts", () => {
 
   test("without MCP tools, prompts send a coding assistant to the API, and ask for Terraform", () => {
     const prompts: Array<string> = getAssistantPrompts({
-      modelType: Workflow,
-      singularName: "Workflow",
-      pluralName: "Workflows",
-      displayName: "Send weekly report",
+      modelType: AlertCustomField,
+      singularName: "Alert Custom Field",
+      pluralName: "Alert Custom Fields",
+      displayName: "Customer Tier",
       id: ID,
-      apiReferenceUrl: "https://oneuptime.com/reference/workflow",
+      apiReferenceUrl: "https://oneuptime.com/reference/alert-custom-field",
     });
 
     expect(prompts).toEqual([
-      `Show me the workflow "Send weekly report" (ID ${ID}) and explain what it does. Use the OneUptime REST API (reference: https://oneuptime.com/reference/workflow) with the API key in the ONEUPTIME_API_KEY environment variable.`,
-      `Update the description of the workflow "Send weekly report" (ID ${ID}) so it explains what it is for. Use the OneUptime REST API (reference: https://oneuptime.com/reference/workflow) with the API key in the ONEUPTIME_API_KEY environment variable.`,
-      `Write Terraform for the workflow "Send weekly report" (ID ${ID}) with the oneuptime/oneuptime provider (resource oneuptime_workflow), with an import block so Terraform adopts the existing one.`,
+      `Show me the alert custom field "Customer Tier" (ID ${ID}) and explain what it does. Use the OneUptime REST API (reference: https://oneuptime.com/reference/alert-custom-field) with the API key in the ONEUPTIME_API_KEY environment variable.`,
+      `Update the description of the alert custom field "Customer Tier" (ID ${ID}) so it explains what it is for. Use the OneUptime REST API (reference: https://oneuptime.com/reference/alert-custom-field) with the API key in the ONEUPTIME_API_KEY environment variable.`,
+      `Write Terraform for the alert custom field "Customer Tier" (ID ${ID}) with the oneuptime/oneuptime provider (resource oneuptime_alert_custom_field), with an import block so Terraform adopts the existing one.`,
     ]);
   });
 
@@ -222,7 +238,9 @@ describe("prompts", () => {
         "https://oneuptime.com/reference/service-level-objective",
     });
 
-    expect(prompts[1]).toMatch(/^Create an SLO called "Example SLO"/);
+    expect(prompts[1]).toMatch(
+      /^Create an SLO in OneUptime called "Example SLO"/,
+    );
     expect(prompts.join("\n")).not.toMatch(/\ba SLO\b/);
   });
 
@@ -230,10 +248,10 @@ describe("prompts", () => {
     for (const prompt of [
       ...getAssistantPrompts(context({ id: ID })),
       ...getAssistantPrompts({
-        modelType: Workflow,
-        singularName: "Workflow",
-        pluralName: "Workflows",
-        apiReferenceUrl: "https://oneuptime.com/reference/workflow",
+        modelType: AlertCustomField,
+        singularName: "Alert Custom Field",
+        pluralName: "Alert Custom Fields",
+        apiReferenceUrl: "https://oneuptime.com/reference/alert-custom-field",
       }),
     ]) {
       expect(prompt).not.toMatch(/your-api-key|ApiKey:/);

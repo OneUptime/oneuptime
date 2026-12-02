@@ -1,3 +1,4 @@
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import React, {
   FunctionComponent,
@@ -15,6 +16,10 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import {
+  TABLE_CELL_INNER_PADDING_LEFT_CLASS_NAME,
+  TABLE_CELL_INNER_PADDING_RIGHT_CLASS_NAME,
+} from "Common/UI/Components/Table/TableLayout";
 import IconProp from "Common/Types/Icon/IconProp";
 import Link from "Common/UI/Components/Link/Link";
 import Route from "Common/Types/API/Route";
@@ -23,6 +28,14 @@ import EntityType from "Common/Types/Telemetry/EntityType";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import Navigation from "Common/UI/Utils/Navigation";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import {
+  Translator,
+  formatInline,
+  translatableTerm,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import { getInventoryTypeIcon } from "../Inventory/InventoryTypeCatalog";
@@ -50,13 +63,18 @@ import {
   collectionNameTerms,
   compareNames,
   describeInfrastructureNode,
+  getInfrastructureNodeName,
   getInfrastructurePath,
   infrastructureSearchTerms,
   isContainerNode,
   searchInfrastructure,
   summarizeCounts,
 } from "./InfrastructureTopologyModel";
-import { formatLastSeen, isEntityActive } from "./TopologyActivity";
+import {
+  formatLastSeenInLanguage,
+  isEntityActive,
+  isLastSeenKnown,
+} from "./TopologyActivity";
 import {
   EntityDetailTarget,
   InfrastructureCollection,
@@ -66,9 +84,10 @@ import {
   TopologyTruncation,
 } from "./TopologyData";
 import { metaForEntityType } from "./TopologyMeta";
-import { nounForType } from "./ServiceMapViewModel";
 import { ResourceTopologyLink } from "../ResourceTopology/ResourceTopologyLinks";
 import useResourceTopologyLink from "../ResourceTopology/UseResourceTopologyLink";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Infrastructure: "what runs where", walked top-down.
@@ -160,6 +179,49 @@ interface ExplorerSummary {
 const BUTTON: string =
   "rounded-lg px-3 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2";
 
+/*
+ * The lists' cells, spaced as every table the product draws (Common's
+ * TableLayout): 12px at each side of a value, 24px between two columns.
+ * The row's name starts 16px in from the box's edge, as it did, and the
+ * chevron ends 12px from the other.
+ *
+ * At 16px a side (32px between columns) the Russian resources list was
+ * 622px in its 608px pane at 1280, and the pane scrolled 14px to reach
+ * each row's chevron (#7103). Every column was as narrow as it can be
+ * drawn: the name at its 10rem floor, and the others at their header's
+ * longest word - "Содержит", "Запущенные", "появление" - since a header
+ * already wraps between its words, and at a value under it ("83 дня
+ * назад") that stays whole. Only the room between them could give: 28px,
+ * which the Russian list fits in with 14px to spare, while no header and
+ * no value is cut or wraps where it did not.
+ */
+export const INFRASTRUCTURE_TABLE_NAME_CELL_PADDING_CLASS_NAME: string = `pl-4 ${TABLE_CELL_INNER_PADDING_RIGHT_CLASS_NAME}`;
+export const INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME: string = `${TABLE_CELL_INNER_PADDING_LEFT_CLASS_NAME} ${TABLE_CELL_INNER_PADDING_RIGHT_CLASS_NAME}`;
+export const INFRASTRUCTURE_TABLE_OPEN_CELL_PADDING_CLASS_NAME: string = "px-3";
+
+/*
+ * The tree beside the list from 1280px up, and over it below that. Beside
+ * a 1024px window's side menu the tree left the list a 352px pane (428px
+ * at 1100), where every language's list scrolled sideways by 150 to 270px,
+ * its Last seen and each row's chevron out of sight. Over the list, the
+ * list has the card's whole width (644px at 1024), as it already had below
+ * 1024.
+ */
+export const INFRASTRUCTURE_PANES_CLASS_NAME: string =
+  "flex flex-col xl:flex-row";
+export const INFRASTRUCTURE_TREE_PANE_CLASS_NAME: string =
+  "border-b border-gray-200 bg-gray-50/70 p-3 xl:w-72 xl:flex-shrink-0 xl:border-b-0 xl:border-r";
+
+/*
+ * The tree's own scroll. Beside the list it may be as tall as the list
+ * (60vh); over it, it is held to 18rem - some nine rows - so a large estate's
+ * tree does not push the list, which is what the page is for, a screen
+ * further down (at 1024 by 768 a 60vh tree was 460px over it). It scrolls
+ * to the open row either way.
+ */
+export const INFRASTRUCTURE_TREE_LIST_CLASS_NAME: string =
+  "relative max-h-72 overflow-y-auto xl:max-h-[60vh]";
+
 function iconForNode(node: InfrastructureNode): IconProp {
   if (node.kind === "category") {
     return IconProp.Folder;
@@ -244,6 +306,22 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
   const t: (value: string) => string = (value: string): string => {
     return translateString(value) || value;
   };
+  /*
+   * A node's name as drawn: a category's and an unnamed resource's in the
+   * reader's words, any other as it was reported (#8260).
+   */
+  const nameOf: (node: InfrastructureNode) => string = (
+    node: InfrastructureNode,
+  ): string => {
+    return getInfrastructureNodeName(node, t);
+  };
+  /*
+   * Every text with a name or a number in it is one sentence of its own
+   * (#7105): a language puts the name where its grammar does ("{{name}}
+   * を開く"), and a translator words the whole sentence, never "Open" and
+   * "in" on their own.
+   */
+  const translator: Translator = useTranslator();
 
   /*
    * The resources' and each collection's columns as wide as a person makes
@@ -863,6 +941,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
     }
     const containers: Array<string> = summary.containerChildren.get(id) || [];
     const expanded: boolean = isExpanded(node);
+    const treeName: string = nameOf(node);
     const selected: boolean = effectiveScopeId === id;
     /*
      * A level with thousands of containers lists the first ones and offers
@@ -884,7 +963,15 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
           {containers.length > 0 ? (
             <button
               type="button"
-              aria-label={`${t(expanded ? "Collapse" : "Expand")} ${node.kind === "category" ? t(node.name) : node.name}`}
+              aria-label={
+                expanded
+                  ? translator.translateTemplate("Collapse {{name}}", {
+                      name: treeName,
+                    })
+                  : translator.translateTemplate("Expand {{name}}", {
+                      name: treeName,
+                    })
+              }
               aria-expanded={expanded}
               className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-gray-400 hover:text-gray-700"
               onClick={() => {
@@ -913,7 +1000,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
             onClick={() => {
               openScope(id);
             }}
-            title={node.name}
+            title={treeName}
           >
             <span
               style={{ color: colorForNode(node) }}
@@ -922,7 +1009,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
               <Icon icon={iconForNode(node)} className="h-4 w-4" />
             </span>
             <span className="min-w-0 flex-1 truncate font-medium">
-              {node.kind === "category" ? t(node.name) : node.name}
+              {treeName}
             </span>
             <span className="flex-shrink-0 rounded bg-white/70 px-1.5 text-xs text-gray-500">
               {(node.kind === "resource"
@@ -930,7 +1017,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 : node.kind === "group"
                   ? node.childIds.length
                   : node.resourceCount
-              ).toLocaleString()}
+              ).toLocaleString(getReaderNumberLocale())}
             </span>
           </button>
         </div>
@@ -945,14 +1032,22 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                   type="button"
                   className="my-1 rounded px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
                   style={{ marginInlineStart: 4 + (depth + 1) * 14 + 28 }}
-                  aria-label={`${t("Show all")} ${containers.length.toLocaleString()} ${t("in")} ${node.kind === "category" ? t(node.name) : node.name}`}
+                  aria-label={translator.translateTemplate(
+                    "Show all {{count}} in {{name}}",
+                    {
+                      count: translator.formatNumber(containers.length),
+                      name: treeName,
+                    },
+                  )}
                   onClick={() => {
                     setTreeShowAll((previous: Set<string>) => {
                       return new Set<string>([...previous, id]);
                     });
                   }}
                 >
-                  {t("Show all")} {containers.length.toLocaleString()}
+                  {translator.translateTemplate("Show all {{count}}", {
+                    count: translator.formatNumber(containers.length),
+                  })}
                 </button>
               </li>
             )}
@@ -962,23 +1057,67 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * A resource's Last seen: whether it is active, and under it how long
+   * ago it last reported - "Aktiv" over "vor 65 Tagen". Each on a line of
+   * its own, and each line whole: as one line ("Active · 65 days ago") the
+   * column was as wide as its longest language's sentence, and at 1280
+   * pixels German's ran past the table's right edge (#6693). A resource
+   * with no time to tell (a manual one) is its status alone.
+   */
+  const renderLastSeen: (
+    isActive: boolean,
+    lastSeenAt: Date | undefined,
+  ) => ReactElement = (
+    isActive: boolean,
+    lastSeenAt: Date | undefined,
+  ): ReactElement => {
+    return (
+      <div data-testid="infrastructure-last-seen" className="text-xs leading-5">
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            className={`h-2 w-2 flex-shrink-0 rounded-full ${isActive ? "bg-emerald-500" : "bg-gray-300"}`}
+            aria-hidden={true}
+          />
+          <span
+            data-testid="infrastructure-last-seen-status"
+            className={isActive ? "text-gray-700" : "text-gray-500"}
+          >
+            {t(isActive ? "Active" : "Inactive")}
+          </span>
+        </div>
+        {isLastSeenKnown(lastSeenAt) && (
+          <div
+            data-testid="infrastructure-last-seen-age"
+            className={`whitespace-nowrap ps-3.5 ${isActive ? "text-gray-500" : "text-gray-500"}`}
+          >
+            {formatLastSeenInLanguage(lastSeenAt)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderServiceChips: (node: InfrastructureNode) => ReactElement = (
     node: InfrastructureNode,
   ): ReactElement => {
     if (node.serviceKeys.length === 0) {
-      return <span className="text-xs text-gray-400">—</span>;
+      return <TableEmptyValue isSmall={true} />;
     }
     return (
       <span className="flex flex-wrap gap-1">
         {node.serviceKeys.slice(0, 3).map((key: string): ReactElement => {
-          const name: string =
-            model.serviceByKey.get(key)?.displayName || "service";
+          // Named as the model sorts it: by its key where it has no name.
+          const name: string = model.serviceByKey.get(key)?.displayName || key;
           return props.onOpenServiceMap ? (
             <button
               key={key}
               type="button"
               className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
-              aria-label={`${t("Show")} ${name} ${t("on the service map")}`}
+              aria-label={translator.translateTemplate(
+                "Show {{name}} on the service map",
+                { name: name },
+              )}
               onClick={(event: React.MouseEvent) => {
                 event.stopPropagation();
                 props.onOpenServiceMap?.(key);
@@ -997,7 +1136,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
         })}
         {node.serviceKeys.length > 3 && (
           <span className="px-1 text-xs text-gray-500">
-            +{node.serviceKeys.length - 3}
+            +{translator.formatNumber(node.serviceKeys.length - 3)}
           </span>
         )}
       </span>
@@ -1018,16 +1157,31 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
     const typeLabel: string = metaForEntityType(
       node.entityType || undefined,
     ).label;
+    /*
+     * A group's kind is a sentence of the locale around the type's word
+     * ("Pod-Replikate"): `${typeLabel} replicas` was a key built at run
+     * time, which no locale holds, so every language read it in English.
+     */
+    const kindText: string =
+      node.kind === "group"
+        ? translator.translateTemplate("{{type}} replicas", {
+            type: translatableTerm(typeLabel),
+          })
+        : node.kind === "collection"
+          ? t("Collection")
+          : t(typeLabel);
     return (
       <tr
         key={id}
         data-testid="infrastructure-row"
-        className={`cursor-pointer hover:bg-gray-50 ${node.isActive ? "" : "text-gray-400"}`}
+        className={`cursor-pointer hover:bg-gray-50 ${node.isActive ? "" : "text-gray-500"}`}
         onClick={() => {
           openNode(id);
         }}
       >
-        <td className="px-4 py-3">
+        <td
+          className={`${INFRASTRUCTURE_TABLE_NAME_CELL_PADDING_CLASS_NAME} py-3`}
+        >
           <div className="flex items-center gap-3">
             <span
               className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg"
@@ -1042,49 +1196,64 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
             <span className="min-w-0">
               <button
                 type="button"
-                className="block min-w-[10rem] max-w-md break-words text-left text-sm font-medium text-gray-900 hover:text-indigo-600"
-                aria-label={`${t(container ? "Open" : "View details for")} ${node.name}`}
+                className="block min-w-[10rem] max-w-md break-words rounded text-left text-sm font-medium text-gray-900 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                aria-label={
+                  container
+                    ? translator.translateTemplate("Open {{name}}", {
+                        name: nameOf(node),
+                      })
+                    : translator.translateTemplate(
+                        "View details for {{name}}",
+                        { name: nameOf(node) },
+                      )
+                }
                 onClick={(event: React.MouseEvent) => {
                   event.stopPropagation();
                   openNode(id);
                 }}
               >
-                {node.name}
+                {nameOf(node)}
               </button>
               <span className="mt-0.5 block text-xs text-gray-500">
-                {node.kind === "group"
-                  ? t(`${typeLabel} replicas`)
-                  : node.kind === "collection"
-                    ? t("Collection")
-                    : t(typeLabel)}
                 {searching && parent && parent.kind !== "category"
-                  ? ` · ${t("in")} ${parent.name}`
-                  : ""}
+                  ? formatInline(
+                      [
+                        kindText,
+                        translator.translateTemplate("in {{name}}", {
+                          name: nameOf(parent),
+                        }),
+                      ],
+                      translator,
+                    )
+                  : kindText}
               </span>
             </span>
           </div>
         </td>
-        <td className="whitespace-nowrap px-4 py-3 text-xs text-gray-600">
-          {container
-            ? node.kind === "group" || node.kind === "collection"
-              ? describeInfrastructureNode(node)
-              : summarizeCounts(node.countsByType) || "—"
-            : "—"}
+        <td
+          className={`whitespace-nowrap ${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-3 text-xs text-gray-600`}
+        >
+          {container ? (
+            node.kind === "group" || node.kind === "collection" ? (
+              describeInfrastructureNode(node, translator)
+            ) : (
+              summarizeCounts(node.countsByType, undefined, translator) || (
+                <TableEmptyValue isSmall={true} />
+              )
+            )
+          ) : (
+            <TableEmptyValue isSmall={true} />
+          )}
         </td>
-        <td className="px-4 py-3">{renderServiceChips(node)}</td>
-        <td className="whitespace-nowrap px-4 py-3 text-xs">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 rounded-full ${node.isActive ? "bg-emerald-500" : "bg-gray-300"}`}
-              aria-hidden={true}
-            />
-            <span className={node.isActive ? "text-gray-600" : "text-gray-400"}>
-              {t(node.isActive ? "Active" : "Inactive")} ·{" "}
-              {formatLastSeen(node.lastSeenAt || undefined)}
-            </span>
-          </span>
+        <td className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-3`}>
+          {renderServiceChips(node)}
         </td>
-        <td className="px-3 py-3 text-right text-gray-400">
+        <td className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-3`}>
+          {renderLastSeen(node.isActive, node.lastSeenAt || undefined)}
+        </td>
+        <td
+          className={`${INFRASTRUCTURE_TABLE_OPEN_CELL_PADDING_CLASS_NAME} py-3 text-right text-gray-400`}
+        >
           <Icon icon={IconProp.ChevronRight} className="ml-auto h-4 w-4" />
         </td>
       </tr>
@@ -1170,7 +1339,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
               <tr>
                 <ResizableHeaderCell
                   scope="col"
-                  className="px-4 py-2.5 font-medium"
+                  className={`${INFRASTRUCTURE_TABLE_NAME_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                   resize={explorerColumns.getResize(
                     "name",
                     t("Name"),
@@ -1181,7 +1350,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 </ResizableHeaderCell>
                 <ResizableHeaderCell
                   scope="col"
-                  className="px-4 py-2.5 font-medium"
+                  className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                   resize={explorerColumns.getResize(
                     "contains",
                     t("Contains"),
@@ -1192,7 +1361,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 </ResizableHeaderCell>
                 <ResizableHeaderCell
                   scope="col"
-                  className="px-4 py-2.5 font-medium"
+                  className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                   resize={explorerColumns.getResize(
                     "servicesRunning",
                     t("Services running"),
@@ -1203,7 +1372,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 </ResizableHeaderCell>
                 <ResizableHeaderCell
                   scope="col"
-                  className="px-4 py-2.5 font-medium"
+                  className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                   resize={explorerColumns.getResize(
                     "lastSeen",
                     t("Last seen"),
@@ -1212,7 +1381,10 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 >
                   <span>{t("Last seen")}</span>
                 </ResizableHeaderCell>
-                <th scope="col" className="px-3 py-2.5">
+                <th
+                  scope="col"
+                  className={`${INFRASTRUCTURE_TABLE_OPEN_CELL_PADDING_CLASS_NAME} py-2.5`}
+                >
                   <span className="sr-only">{t("Open")}</span>
                 </th>
               </tr>
@@ -1226,7 +1398,13 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
         </div>
         {pageCount > 1 &&
           renderPager({
-            label: `${t("Page")} ${(currentPage + 1).toLocaleString()} / ${pageCount.toLocaleString()}`,
+            label: translator.translateTemplate(
+              "Page {{current}} of {{total}}",
+              {
+                current: translator.formatNumber(currentPage + 1),
+                total: translator.formatNumber(pageCount),
+              },
+            ),
             canGoBack: currentPage > 0,
             canGoForward: currentPage + 1 < pageCount,
             onBack: () => {
@@ -1280,19 +1458,38 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
       collectionPageState && collectionPageState.key === collectionPageKey
         ? collectionPageState
         : null;
-    const noun: (count: number) => string = (count: number): string => {
-      return nounForType(collection.entityType || "", count);
-    };
+    /*
+     * The terms a name must hold, each a chip of its own and read as it
+     * was typed: no quotation marks or plus sign of English's between
+     * them, and a language puts them where its sentence does ("{{terms}}
+     * を含む名前").
+     */
     const filterNote: ReactElement | null =
       collectionFilter.length > 0 ? (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
-          <span>
-            {t("Names containing")}{" "}
-            {collectionFilter
-              .map((term: string): string => {
-                return `“${term}”`;
-              })
-              .join(" + ")}
+          <span data-testid="infrastructure-collection-filter-note">
+            <TranslatedSentence
+              template="Names containing {{terms}}"
+              slots={{
+                terms: (
+                  <span className="inline-flex flex-wrap gap-1 align-middle">
+                    {collectionFilter.map(
+                      (term: string, index: number): ReactElement => {
+                        return (
+                          <bdi
+                            key={`${index}-${term}`}
+                            data-testid="infrastructure-collection-filter-term"
+                            className="rounded bg-gray-100 px-1.5 py-0.5 font-medium text-gray-700"
+                          >
+                            {term}
+                          </bdi>
+                        );
+                      },
+                    )}
+                  </span>
+                ),
+              }}
+            />
           </span>
           <button
             type="button"
@@ -1301,7 +1498,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
               setCollectionFilter([]);
             }}
           >
-            {t("Show all")} {noun(2)}
+            {t("Show all")}
           </button>
         </div>
       ) : null;
@@ -1322,7 +1519,9 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
             aria-busy="true"
             className="rounded-xl border border-gray-200 px-6 py-10 text-center text-sm text-gray-500"
           >
-            {t("Loading")} {collection.name}…
+            {translator.translateTemplate("Loading {{name}}…", {
+              name: collection.name,
+            })}
           </div>
         </div>
       );
@@ -1361,7 +1560,19 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
       pageIndex + 1,
     );
     const pager: ReactElement = renderPager({
-      label: `${t("Page")} ${(pageIndex + 1).toLocaleString()} ${t("of")} ${pageCount.toLocaleString()} · ${page.total.toLocaleString()} ${noun(page.total)}`,
+      label: formatInline(
+        [
+          translator.translateTemplate("Page {{current}} of {{total}}", {
+            current: translator.formatNumber(pageIndex + 1),
+            total: translator.formatNumber(pageCount),
+          }),
+          translator.translatePlural(
+            { one: "{{count}} resource", other: "{{count}} resources" },
+            page.total,
+          ),
+        ],
+        translator,
+      ),
       canGoBack: pageIndex > 0,
       canGoForward: Boolean(page.nextCursor),
       onBack: () => {
@@ -1437,7 +1648,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                   <tr>
                     <ResizableHeaderCell
                       scope="col"
-                      className="px-4 py-2.5 font-medium"
+                      className={`${INFRASTRUCTURE_TABLE_NAME_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                       resize={collectionColumns.getResize(
                         "name",
                         t("Name"),
@@ -1448,7 +1659,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                     </ResizableHeaderCell>
                     <ResizableHeaderCell
                       scope="col"
-                      className="px-4 py-2.5 font-medium"
+                      className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-2.5 font-medium`}
                       resize={collectionColumns.getResize(
                         "lastSeen",
                         t("Last seen"),
@@ -1457,7 +1668,10 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                     >
                       <span>{t("Last seen")}</span>
                     </ResizableHeaderCell>
-                    <th scope="col" className="px-3 py-2.5">
+                    <th
+                      scope="col"
+                      className={`${INFRASTRUCTURE_TABLE_OPEN_CELL_PADDING_CLASS_NAME} py-2.5`}
+                    >
                       <span className="sr-only">{t("Open")}</span>
                     </th>
                   </tr>
@@ -1480,14 +1694,19 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                       <tr
                         key={item.entityKey}
                         data-testid="infrastructure-collection-row"
-                        className={`cursor-pointer hover:bg-gray-50 ${active ? "" : "text-gray-400"}`}
+                        className={`cursor-pointer hover:bg-gray-50 ${active ? "" : "text-gray-500"}`}
                         onClick={open}
                       >
-                        <td className="px-4 py-3">
+                        <td
+                          className={`${INFRASTRUCTURE_TABLE_NAME_CELL_PADDING_CLASS_NAME} py-3`}
+                        >
                           <button
                             type="button"
-                            className="block min-w-[10rem] max-w-md break-words text-left text-sm font-medium text-gray-900 hover:text-indigo-600"
-                            aria-label={`${t("View details for")} ${name}`}
+                            className="block min-w-[10rem] max-w-md break-words rounded text-left text-sm font-medium text-gray-900 hover:text-indigo-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                            aria-label={translator.translateTemplate(
+                              "View details for {{name}}",
+                              { name: name },
+                            )}
                             onClick={(event: React.MouseEvent) => {
                               event.stopPropagation();
                               open();
@@ -1496,23 +1715,14 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                             {name}
                           </button>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-xs">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span
-                              className={`h-2 w-2 rounded-full ${active ? "bg-emerald-500" : "bg-gray-300"}`}
-                              aria-hidden={true}
-                            />
-                            <span
-                              className={
-                                active ? "text-gray-600" : "text-gray-400"
-                              }
-                            >
-                              {t(active ? "Active" : "Inactive")} ·{" "}
-                              {formatLastSeen(item.lastSeenAt)}
-                            </span>
-                          </span>
+                        <td
+                          className={`${INFRASTRUCTURE_TABLE_CELL_PADDING_CLASS_NAME} py-3`}
+                        >
+                          {renderLastSeen(active, item.lastSeenAt)}
                         </td>
-                        <td className="px-3 py-3 text-right text-gray-400">
+                        <td
+                          className={`${INFRASTRUCTURE_TABLE_OPEN_CELL_PADDING_CLASS_NAME} py-3 text-right text-gray-400`}
+                        >
                           <Icon
                             icon={IconProp.ChevronRight}
                             className="ml-auto h-4 w-4"
@@ -1543,7 +1753,10 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
       return (
         <div className="mb-4 space-y-2">
           {collectionMatches.map((match: CollectionMatch): ReactElement => {
-            const label: string = `${match.count.toLocaleString()} ${t("matching")} ${nounForType(match.node.entityType || "", match.count)}`;
+            const label: string = translator.translatePlural(
+              { one: "{{count}} match", other: "{{count}} matches" },
+              match.count,
+            );
             return (
               <button
                 key={match.node.id}
@@ -1569,7 +1782,9 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                     {label}
                   </span>
                   <span className="block text-xs text-gray-500">
-                    {t("in")} {match.node.name}
+                    {translator.translateTemplate("in {{name}}", {
+                      name: match.node.name,
+                    })}
                   </span>
                 </span>
                 <Icon
@@ -1623,8 +1838,12 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                   {t(category.name)}
                 </h3>
-                <span className="text-xs text-gray-400">
-                  {summarizeCounts(category.countsByType)}
+                <span className="text-xs text-gray-500">
+                  {summarizeCounts(
+                    category.countsByType,
+                    undefined,
+                    translator,
+                  )}
                 </span>
               </div>
               {renderTable(rootId, category.childIds)}
@@ -1666,29 +1885,29 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           {
-            label: "Resources",
+            label: translationKey("Resources"),
             count: resourcesShown,
-            hint: "Reporting in this time range",
+            hint: translationKey("Reporting in this time range"),
             icon: IconProp.Cube,
           },
           {
-            label: "Workloads",
+            label: translationKey("Workloads"),
             count: summary.workloadCount,
-            hint: "Deployments and groups of replicas",
+            hint: translationKey("Deployments and groups of replicas"),
             icon: IconProp.Squares,
           },
           {
-            label: "Services placed",
+            label: translationKey("Services placed"),
             count: summary.servicesPlaced,
-            hint: "Services with a known location",
+            hint: translationKey("Services with a known location"),
             icon: IconProp.SquareStack,
           },
           {
-            label: "Inactive not shown",
+            label: translationKey("Inactive not shown"),
             count: inactiveHidden,
             hint: props.includeInactive
-              ? "Inactive resources are included"
-              : "Silent in this time range",
+              ? translationKey("Inactive resources are included")
+              : translationKey("Silent in this time range"),
             icon: IconProp.Clock,
           },
         ].map(
@@ -1710,7 +1929,7 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                   <Icon icon={stat.icon} className="h-4 w-4 text-indigo-400" />
                 </div>
                 <p className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">
-                  {stat.count.toLocaleString()}
+                  {stat.count.toLocaleString(getReaderNumberLocale())}
                 </p>
                 <p className="mt-0.5 truncate text-xs text-gray-500">
                   {t(stat.hint)}
@@ -1739,8 +1958,16 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
             className="flex self-start rounded-lg bg-gray-100 p-1"
           >
             {[
-              { id: "list", label: "List", icon: IconProp.TableCells },
-              { id: "map", label: "Map", icon: IconProp.FlowDiagram },
+              {
+                id: "list",
+                label: translationKey("List"),
+                icon: IconProp.TableCells,
+              },
+              {
+                id: "map",
+                label: translationKey("Map"),
+                icon: IconProp.FlowDiagram,
+              },
             ].map(
               (option: {
                 id: string;
@@ -1780,17 +2007,24 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
               {t("Nothing reported in this time range")}
             </h3>
             <p className="mt-2 text-sm text-gray-500">
-              {inactiveHidden.toLocaleString()}{" "}
-              {t(
-                "resources are known but have been silent. Pick a longer time range or show inactive resources.",
+              {translator.translatePlural(
+                {
+                  one: "{{count}} resource is known but has been silent. Pick a longer time range or show inactive resources.",
+                  other:
+                    "{{count}} resources are known but have been silent. Pick a longer time range or show inactive resources.",
+                },
+                inactiveHidden,
               )}
             </p>
           </div>
         ) : (
-          <div className="flex flex-col lg:flex-row">
+          <div
+            className={INFRASTRUCTURE_PANES_CLASS_NAME}
+            data-testid="infrastructure-panes"
+          >
             <aside
               aria-label={t("Infrastructure tree")}
-              className="border-b border-gray-200 bg-gray-50/70 p-3 lg:w-72 lg:flex-shrink-0 lg:border-b-0 lg:border-r"
+              className={INFRASTRUCTURE_TREE_PANE_CLASS_NAME}
             >
               <button
                 type="button"
@@ -1804,12 +2038,12 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                 <Icon icon={IconProp.Layers} className="h-4 w-4" />
                 <span className="flex-1">{t("All infrastructure")}</span>
                 <span className="text-xs font-normal text-gray-500">
-                  {model.resourceCount.toLocaleString()}
+                  {model.resourceCount.toLocaleString(getReaderNumberLocale())}
                 </span>
               </button>
               <ul
                 ref={treeListRef}
-                className="relative max-h-[60vh] overflow-y-auto"
+                className={INFRASTRUCTURE_TREE_LIST_CLASS_NAME}
               >
                 {model.rootIds.map((rootId: string): ReactElement | null => {
                   return renderTree(rootId, 0);
@@ -1844,12 +2078,12 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                           node.id === effectiveScopeId ? "location" : undefined
                         }
                         className="max-w-xs truncate rounded text-gray-600 hover:text-indigo-600 focus:ring-2 focus:ring-indigo-500"
-                        title={node.name}
+                        title={nameOf(node)}
                         onClick={() => {
                           openScope(node.id);
                         }}
                       >
-                        {node.kind === "category" ? t(node.name) : node.name}
+                        {nameOf(node)}
                       </button>
                     </React.Fragment>
                   );
@@ -1879,17 +2113,45 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                       {searching
                         ? t("Search results")
                         : scope
-                          ? scope.kind === "category"
-                            ? t(scope.name)
-                            : scope.name
+                          ? nameOf(scope)
                           : t("All infrastructure")}
                     </h3>
                     <p role="status" className="mt-0.5 text-xs text-gray-500">
                       {searching
-                        ? `${(results.length + collectionMatchCount).toLocaleString()} ${t(results.length + collectionMatchCount === 1 ? "match" : "matches")}`
+                        ? translator.translatePlural(
+                            {
+                              one: "{{count}} match",
+                              other: "{{count}} matches",
+                            },
+                            results.length + collectionMatchCount,
+                          )
                         : scope
-                          ? `${scope.kind === "resource" ? `${t(metaForEntityType(scope.entityType || undefined).label)} · ` : ""}${summarizeCounts(scope.countsByType, 4) || t("Empty")}`
-                          : `${model.resourceCount.toLocaleString()} ${t("resources")}`}
+                          ? formatInline(
+                              [
+                                ...(scope.kind === "resource"
+                                  ? [
+                                      t(
+                                        metaForEntityType(
+                                          scope.entityType || undefined,
+                                        ).label,
+                                      ),
+                                    ]
+                                  : []),
+                                summarizeCounts(
+                                  scope.countsByType,
+                                  4,
+                                  translator,
+                                ) || t("Empty"),
+                              ],
+                              translator,
+                            )
+                          : translator.translatePlural(
+                              {
+                                one: "{{count}} resource",
+                                other: "{{count}} resources",
+                              },
+                              model.resourceCount,
+                            )}
                     </p>
                     {!searching && scope && scope.serviceKeys.length > 0 && (
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
@@ -1965,15 +2227,14 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
                   <h3 className="mt-3 text-sm font-semibold text-gray-900">
                     {t("No resources match your search")}
                   </h3>
-                  <button
-                    type="button"
-                    className={`${BUTTON} mt-4 bg-indigo-600 text-white hover:bg-indigo-700`}
+                  <Button
+                    title="Clear search"
+                    buttonStyle={ButtonStyleType.PRIMARY}
+                    className="mt-4"
                     onClick={() => {
                       setSearch("");
                     }}
-                  >
-                    {t("Clear search")}
-                  </button>
+                  />
                 </div>
               ) : searching ? (
                 results.length > 0 ? (
@@ -2068,7 +2329,13 @@ const InfrastructureExplorer: FunctionComponent<ComponentProps> = (
               : undefined
           }
           focusButtonLabel={
-            detailNode ? "Show where it is" : "Show on the service map"
+            /*
+             * The panel looks the label up when it draws it; registered
+             * here, so every language has it to look up.
+             */
+            detailNode
+              ? translationKey("Show where it is")
+              : translationKey("Show on the service map")
           }
           onSelectEntity={(target: EntityDetailTarget) => {
             setDetailTarget(target);

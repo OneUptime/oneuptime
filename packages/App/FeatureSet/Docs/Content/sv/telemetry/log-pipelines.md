@@ -46,15 +46,15 @@ flowchart TB
 
 ## Innan du börjar
 
-- Loggar som kommer in i OneUptime, via [OpenTelemetry](/docs/telemetry/open-telemetry), [syslog](/docs/telemetry/syslog), [Fluentd](/docs/telemetry/fluentd) eller en probe.
-- Behörighet att ändra pipelines. Projektägare och administratörer har den; alla andra behöver behörigheterna **Create Log Pipeline** och **Create Log Pipeline Processor**.
+- Loggar som kommer in i OneUptime, via [OpenTelemetry](/docs/telemetry/open-telemetry), [syslog](/docs/telemetry/syslog), [Fluentd](/docs/telemetry/fluentd) eller en sond.
+- Behörighet att ändra pipelines. Projektägare och Projektadministratörer har den; alla andra behöver behörigheterna **Create Log Pipeline** och **Create Log Pipeline Processor**.
 
 ## Skapa en pipeline
 
 :::steps
 ### Skapa pipelinen
 
-Gå till **Loggar → Inställningar → Pipelines** och klicka på **Skapa Logg Pipeline**. Ge den ett **Namn**, till exempel *Tolka brandväggsloggar*, och skapa den. Pipelinens sida öppnas.
+Gå till **Loggar → Inställningar → Pipelines** och klicka på **Skapa Loggpipeline**. Ge den ett **Namn**, till exempel *Tolka brandväggsloggar*, och skapa den. Pipelinens sida öppnas.
 
 ### Välj vilka loggar den gäller
 
@@ -110,7 +110,7 @@ De två avgränsarna måste vara olika, får inte innehålla varandra och får i
 
 ### Exempel: Sophos XGS-brandvägg
 
-OneUptime läser själv syslog från Sophos och FortiGate som `sophos.*`- och `fortigate.*`-attribut (se [Nätverkshändelser](/docs/monitor/network-events)); det här exemplet bygger samma sak för hand, så som du skulle göra för ett format som det inte känner till. När en Sophos XGS-brandvägg skickar syslog till en [probe](/docs/monitor/network-device-monitor) lagras varje meddelande som en logg för nätverksenheten, med syslog-meddelandet som kropp. Så här tolkar du det:
+OneUptime läser själv syslog från Sophos och FortiGate som `sophos.*`- och `fortigate.*`-attribut (se [Nätverkshändelser](/docs/monitor/network-events)); det här exemplet bygger samma sak för hand, så som du skulle göra för ett format som det inte känner till. När en Sophos XGS-brandvägg skickar syslog till en [sond](/docs/monitor/network-device-monitor) lagras varje meddelande som en logg för nätverksenheten, med syslog-meddelandet som kropp. Så här tolkar du det:
 
 :::steps
 #### Skapa en pipeline för brandväggen
@@ -150,7 +150,7 @@ log_id=158825619025 log_type="SD-WAN" log_component="SLA" profile_name="Branch-I
 
 ger `sophos.gw_name = WAN2`, `sophos.latency = 11`, `sophos.packet_loss = 0`, `sophos.gw_status = up` och `sophos.sla_status = SLA met`. Äldre SFOS-versioner loggar ett äldre format (`device="SFW" date=2017-01-31 time=18:02:03 timezone="IST" ... connectionname="Tunnel A"`); det tolkas på samma sätt, med tunnelnamnet i `connectionname` i stället för `con_name`.
 
-Hur du gör de SLA-raderna till mått för latens, jitter och paketförlust per gateway ser du i exemplet under [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules).
+Hur du gör de SLA-raderna till mätvärden för latens, jitter och paketförlust per gateway ser du i exemplet under [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules).
 
 ### Exempel: Fortinet FortiGate
 
@@ -201,7 +201,7 @@ Flyttar värdet från ett attribut (**Källnyckel**) till ett annat (**Målnycke
 
 ## Kategoriprocessor
 
-Utvärderar en lista med regler i ordning och lagrar namnet på den första regel vars filter matchar i ett målattribut, så att du kan hitta alla "Payment Error"-loggar på en gång. Sätt **Målattribut** (`category` som standard) och lägg sedan till **Kategoriregler**: ett **Category name** och villkoren under **When logs match**. Den första regeln som matchar vinner; en logg som inte matchar någon lämnas oförändrad. På en nätverksenhets loggar gör en regel som är namngiven som en händelse (`ups.on_battery`) under målattributet `event.name` loggen till en [nätverkshändelse](/docs/monitor/network-events#dina-egna-händelser).
+Utvärderar en lista med regler i ordning och lagrar namnet på den första regel vars filter matchar i ett målattribut, så att du kan hitta alla "Payment Error"-loggar på en gång. Sätt **Målattribut** (`category` som standard) och lägg sedan till **Kategoriregler**: ett **Kategorinamn** och villkoren under **When logs match**. Den första regeln som matchar vinner; en logg som inte matchar någon lämnas oförändrad. På en nätverksenhets loggar gör en regel som är namngiven som en händelse (`ups.on_battery`) under målattributet `event.name` loggen till en [nätverkshändelse](/docs/monitor/network-events#dina-egna-händelser).
 
 ## Nästa steg
 

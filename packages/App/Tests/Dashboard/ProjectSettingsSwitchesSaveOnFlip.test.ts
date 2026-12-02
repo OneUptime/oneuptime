@@ -13,6 +13,7 @@ import Permission from "Common/Types/Permission";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * Project Settings' one-switch settings save the moment they are flipped.
@@ -28,8 +29,10 @@ import path from "path";
  *     grants, before it lets support in; taking the access away saves at
  *     once;
  *   - "Monitor Groups" saves either way, and the dashboard's menus follow
- *     it without a reload (Utils/SelectedProjectSwitches, wired in App.tsx);
- *   - "Require SSO for Login" asks, with a red button, before it locks out
+ *     it without a reload (Utils/SelectedProjectSwitches, wired in App.tsx).
+ *     It is a row of Settings > Products now, under Monitors
+ *     (MonitorGroupsSwitchRow, #7324), and Feature Flags is gone;
+ *   - "Require SSO to Sign In" asks, with a red button, before it locks out
  *     everyone not signed in with SSO; turning it off saves at once.
  *
  * This holds the pages to that, so a page written later cannot quietly
@@ -50,24 +53,7 @@ const DASHBOARD_SRC: string = path.join(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Source with comments dropped and whitespace collapsed.
 function readSource(file: string): string {
@@ -129,14 +115,29 @@ describe("the Settings pages draw switches, not Edit dialogs", () => {
     expect(page).not.toContain('name="Enable Customer Support Access"');
   });
 
-  test("Settings > Feature Flags: the Monitor Groups switch, and no reload", () => {
-    const page: string = readDashboard("Pages/Settings/FeatureFlags.tsx");
+  test("Settings > Products: the Monitor Groups switch under Monitors, and no reload (#7324)", () => {
+    const page: string = readDashboard("Pages/Settings/Products.tsx");
+    const settings: string = readDashboard(
+      "Components/ProjectProducts/ProductsSettings.tsx",
+    );
 
     expect(page).toContain(
-      "<MonitorGroupsSwitchCard projectId={ProjectUtil.getCurrentProjectId()!} />",
+      "<ProductsSettings currentProject={props.currentProject} />",
     );
-    expect(page).not.toContain("CardModelDetail");
-    expect(page).not.toContain("Navigation.reload");
+    expect(settings).toContain(
+      "product === ProductKey.Monitors && props.currentProject && !answer.offOnServer[product]",
+    );
+    expect(settings).toContain(
+      "<MonitorGroupsSwitchRow project={props.currentProject} iconColor={item.iconColor} />",
+    );
+    expect(settings).not.toContain("Navigation.reload");
+
+    // Feature Flags held nothing else: the page is gone.
+    expect(
+      fs.existsSync(
+        path.join(DASHBOARD_SRC, "Pages/Settings/FeatureFlags.tsx"),
+      ),
+    ).toBe(false);
   });
 
   test("Settings > SSO: the Require SSO switch, after the link that tests SSO", () => {
@@ -149,8 +150,8 @@ describe("the Settings pages draw switches, not Edit dialogs", () => {
     expect(page).toContain(
       "<RequireSsoForLoginCard projectId={ProjectUtil.getCurrentProjectId()!} isTestLinkShown={hasProviderToTest} />",
     );
-    expect(page.indexOf("<ProjectSignInTestCard")).toBeGreaterThan(0);
-    expect(page.indexOf("<ProjectSignInTestCard")).toBeLessThan(
+    expect(page.indexOf("<ProjectSsoSignInLinkCard")).toBeGreaterThan(0);
+    expect(page.indexOf("<ProjectSsoSignInLinkCard")).toBeLessThan(
       page.indexOf("<RequireSsoForLoginCard"),
     );
     expect(page).not.toContain("CardModelDetail");
@@ -178,10 +179,13 @@ describe("the Settings pages draw switches, not Edit dialogs", () => {
     );
 
     /*
-     * Read once: only whether the project requires SSO, by the server's own
-     * rule for "off" - and the card starts from what was read.
+     * Read once: whether the project requires SSO, by the server's own rule
+     * for "off", and the Manage Sign-In with SSO switch under it (#9763) -
+     * and the card starts from what was read.
      */
-    expect(leftover).toContain("select: { requireSsoForLogin: true, }");
+    expect(leftover).toContain(
+      "select: { requireSsoForLogin: true, manageSignInWithSso: true, }",
+    );
     expect(leftover).toContain(
       'isPlanGatedColumnOff( project.getTableColumnMetadata("requireSsoForLogin"), project.requireSsoForLogin, )',
     );
@@ -208,10 +212,6 @@ describe("the switch cards", () => {
       [
         "Components/Project/CustomerSupportAccessCard.tsx",
         "CUSTOMER_SUPPORT_ACCESS_SWITCH_COLUMN",
-      ],
-      [
-        "Components/MonitorGroup/MonitorGroupsSwitchCard.tsx",
-        "MONITOR_GROUPS_SWITCH_COLUMN",
       ],
       [
         "Components/Project/RequireSsoForLoginCard.tsx",
@@ -260,13 +260,24 @@ describe("the switch cards", () => {
     expect(card).toContain("submitButtonType: ButtonStyleType.DANGER");
   });
 
-  test("Monitor Groups never asks", () => {
-    const card: string = readDashboard(
-      "Components/MonitorGroup/MonitorGroupsSwitchCard.tsx",
+  test("Monitor Groups never asks, and writes its Project column as the products' rows look", () => {
+    const row: string = readDashboard(
+      "Components/MonitorGroup/MonitorGroupsSwitchRow.tsx",
     );
 
-    expect(card).not.toContain("getConfirmation");
-    expect(card).toContain("note={MonitorGroupsSwitchCopy.note}");
+    expect(row).not.toContain("getConfirmation");
+    expect(row).not.toContain("ConfirmModal");
+    expect(row).toContain("<ProductSwitchRow");
+    expect(row).toContain(
+      "data: { [MONITOR_GROUPS_SWITCH_COLUMN]: value } as JSONObject,",
+    );
+    expect(row).toContain(
+      "PermissionGate.checkColumnUpdate( useMemo((): Project => { return new Project(); }, []), MONITOR_GROUPS_SWITCH_COLUMN, );",
+    );
+    expect(row).toContain(
+      "translator.translateText(MonitorGroupsSwitchCopy.note)",
+    );
+    expect(row).toContain("announceModelSwitchSaved({");
   });
 
   test("each switch starts where the column's default puts a new project: off", () => {
@@ -313,7 +324,7 @@ describe("the menus follow Monitor Groups without a reload", () => {
       'import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";',
     );
     expect(app).toContain(
-      "useSelectedProjectSwitches({ selectedProject: selectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
+      "useSelectedProjectSwitches({ selectedProject: effectiveSelectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
     );
     expect(app).toContain("ProjectUtil.setCurrentProject(updated);");
     expect(app).toContain(
@@ -364,7 +375,7 @@ describe("what the switches say", () => {
     );
     expect(MonitorGroupsSwitchCopy.switchTitle).toBe("Monitor Groups");
     expect(RequireSsoForLoginSwitchCopy.switchTitle).toBe(
-      "Require SSO for Login",
+      "Require SSO to Sign In",
     );
 
     for (const title of [
@@ -424,7 +435,7 @@ describe("the old wording is gone from the dashboard", () => {
 
   /*
    * The status page's own "Force SSO for Login" card was the last to carry
-   * the old sentence; it is a "Require SSO for Login" switch now
+   * the old sentence; it is a "Require SSO to Sign In" switch now
    * (Components/StatusPage/StatusPageRequireSsoCard), so no page has it.
    */
   test("the doubled word in the old SSO help is gone from every page", () => {
@@ -453,7 +464,6 @@ describe("translations", () => {
     CustomerSupportAccessSwitchCopy.allowConfirmTitle,
     CustomerSupportAccessSwitchCopy.allowConfirmDescription,
     CustomerSupportAccessSwitchCopy.allowConfirmButton,
-    MonitorGroupsSwitchCopy.cardDescription,
     MonitorGroupsSwitchCopy.switchOnDescription,
     MonitorGroupsSwitchCopy.switchOffDescription,
     MonitorGroupsSwitchCopy.note,
@@ -465,7 +475,6 @@ describe("translations", () => {
     // Older keys the switches use, now translated everywhere.
     RequireSsoForLoginSwitchCopy.switchTitle,
     RequireSsoForLoginSwitchCopy.requireConfirmButton,
-    MonitorGroupsSwitchCopy.cardTitle,
     MonitorGroupsSwitchCopy.switchTitle,
     RequireSsoForLoginSwitchCopy.cardTitle,
   ];

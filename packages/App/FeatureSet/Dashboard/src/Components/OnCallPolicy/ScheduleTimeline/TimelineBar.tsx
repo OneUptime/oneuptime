@@ -15,6 +15,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * The three kinds of block a timeline row draws: a shift (who is on call),
@@ -77,6 +78,7 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
   });
   const duration: string = ScheduleTimelineLayout.formatDuration(
     shift.end.getTime() - shift.start.getTime(),
+    translator,
   );
 
   const label: string = shift.override
@@ -86,21 +88,22 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
   // Too narrow for text: no padding either, or a sliver renders 16px wide.
   const hasText: boolean = fits(props.widthPx, BAR_TEXT_MIN_WIDTH_PX);
 
-  const ariaLabel: string = [
-    translator.translateTemplate("{{name}} on call for {{schedule}}", {
-      name: shift.userName,
-      schedule: props.scheduleName,
-    }),
-    interval,
-    shift.override
-      ? translator.translateTemplate("covering for {{name}}", {
-          name: shift.override.originalUserName,
-        })
-      : "",
-    isActive ? translator.translateTemplate("on call now") : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
+  // Its phrases joined as their words are written: "، " in Persian.
+  const ariaLabel: string = joinList(
+    [
+      translator.translateTemplate("{{name}} on call for {{schedule}}", {
+        name: shift.userName,
+        schedule: props.scheduleName,
+      }),
+      interval,
+      shift.override
+        ? translator.translateTemplate("covering for {{name}}", {
+            name: shift.override.originalUserName,
+          })
+        : "",
+      isActive ? translator.translateTemplate("on call now") : "",
+    ].filter(Boolean),
+  );
 
   let opacity: number = 1;
 
@@ -159,7 +162,7 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
           />
         </div>
       )}
-      <div className="mt-2 border-t border-gray-100 pt-1.5 text-[11px] text-gray-400">
+      <div className="mt-2 border-t border-gray-100 pt-1.5 text-xs text-gray-500">
         {isHighlighted
           ? translator.translateText("Click to clear the highlight.")
           : translator.translateTemplate(
@@ -251,6 +254,7 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
   });
   const duration: string = ScheduleTimelineLayout.formatDuration(
     gap.end.getTime() - gap.start.getTime(),
+    translator,
   );
 
   const tooltip: ReactElement = (
@@ -288,7 +292,7 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
         }}
       >
         {fits(props.widthPx, GAP_TEXT_MIN_WIDTH_PX) && (
-          <span className="truncate text-[11px] font-semibold text-amber-800">
+          <span className="truncate text-xs font-semibold text-amber-800">
             {translator.translateText("No one on call")}
           </span>
         )}
@@ -391,7 +395,7 @@ export const OverriddenSegment: FunctionComponent<OverriddenSegmentProps> = (
             substitute: shift.userName,
           },
         )}
-        className={`absolute top-[46px] flex h-[18px] items-center gap-1 overflow-hidden rounded text-[11px] text-gray-500 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-indigo-500 ${
+        className={`absolute top-[46px] flex h-[18px] items-center gap-1 overflow-hidden rounded text-xs text-gray-500 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-indigo-500 ${
           fits(props.widthPx, BAR_TEXT_MIN_WIDTH_PX) ? "px-1.5" : "px-0"
         }`}
         style={{
@@ -411,7 +415,7 @@ export const OverriddenSegment: FunctionComponent<OverriddenSegmentProps> = (
             <span className="line-through decoration-gray-400">
               {shift.override.originalUserName}
             </span>{" "}
-            <span className="text-gray-400">
+            <span className="text-gray-500">
               {translator.translateText(
                 shift.override.isSkip ? "(away)" : "(overridden)",
               )}

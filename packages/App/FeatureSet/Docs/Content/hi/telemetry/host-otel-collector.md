@@ -1,6 +1,6 @@
 # होस्ट OpenTelemetry कलेक्टर
 
-किसी Linux, macOS या Windows मशीन पर OpenTelemetry Collector चलाएँ ताकि उसके मेट्रिक्स, प्रक्रियाएँ, लॉग और सेवाओं की स्थिति OneUptime को भेजी जा सके। मशीन **उत्पाद → बुनियादी ढांचा → होस्ट्स** के अंतर्गत अपने पेजों के साथ दिखती है, और कोई OneUptime एजेंट इंस्टॉल नहीं करना पड़ता: कलेक्टर upstream की `otelcol-contrib` रिलीज़ ही है। [होस्ट मॉनिटर](/docs/monitor/host-monitor) उसके भेजे डेटा पर अलर्ट करते हैं।
+किसी Linux, macOS या Windows मशीन पर OpenTelemetry Collector चलाएँ ताकि उसके मेट्रिक्स, प्रक्रियाएँ, लॉग और सेवाओं की स्थिति OneUptime को भेजी जा सके। मशीन **उत्पाद → बुनियादी ढांचा → होस्ट** के अंतर्गत अपने पेजों के साथ दिखती है, और कोई OneUptime एजेंट इंस्टॉल नहीं करना पड़ता: कलेक्टर upstream की `otelcol-contrib` रिलीज़ ही है। [होस्ट मॉनिटर](/docs/monitor/host-monitor) उसके भेजे डेटा पर अलर्ट करते हैं।
 
 > [!TIP]
 > कलेक्टर को इंस्टॉल और कॉन्फ़िगर करने का काम OneUptime पर छोड़ें: [होस्ट](/docs/telemetry/hosts) एक कमांड से मशीन जोड़ता है और उसका कॉन्फ़िग अप टू डेट रखता है। यह पेज उस कलेक्टर को चलाने के लिए है जिसकी `config.yaml` आप ख़ुद मशीन पर रखते हैं।
@@ -37,6 +37,7 @@ flowchart TB
 | **Systemd यूनिट** (Linux) | `systemd` रिसीवर। |
 | **सेवाएं** (Windows) | `windows_service` रिसीवर। |
 | इन्वेंटरी आइटम | `resourcedetection` प्रोसेसर, साथ में [आपके लगाए एट्रिब्यूट](#इन्वेंटरी-एट्रिब्यूट-ip-mac-सीरियल-नंबर-निर्माता-मॉडल-फ़र्मवेयर)। |
+| वह क्लाउड VM जो यह है | `resourcedetection/cloud` प्रोसेसर: EC2 इंस्टेंस, Compute Engine VM या Azure VM पर, यह कौन सा क्लाउड, खाता, क्षेत्र और इंस्टेंस है। देखें [क्लाउड VM पर](#क्लाउड-vm-पर)। |
 | **एजेंट संस्करण** | `resource` प्रोसेसर में `oneuptime.agent.version`। |
 
 कोई होस्ट तब रजिस्टर होता है जब `host.name` वाले किसी बैच में `hostmetrics` या `process` मेट्रिक्स, या `os.type` एट्रिब्यूट भी हो। `resourcedetection` प्रोसेसर ये सब सेट करता है, इसीलिए हर कॉन्फ़िगरेशन उसे सबसे पहले रखता है। सिर्फ़ `host.id` या `host.arch` से कोई होस्ट रजिस्टर नहीं होता, और Kubernetes पहचान वाली टेलीमेट्री (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) इसके बजाय अपने क्लस्टर के अंतर्गत दर्ज होती है: Kubernetes नोड की निगरानी [Kubernetes एजेंट](/docs/telemetry/kubernetes-agent) से करें।
@@ -46,7 +47,7 @@ flowchart TB
 - एक इंजेशन कुंजी। **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** के अंतर्गत एक बनाएँ और उसका मान कॉपी करें। कलेक्टर इसे `x-oneuptime-token` हेडर में भेजता है।
 - मशीन पर एडमिन अधिकार: Linux और macOS पर `sudo`, Windows पर एलिवेटेड PowerShell प्रॉम्प्ट।
 - मशीन से आपके OneUptime URL तक आउटबाउंड HTTPS।
-- कलेक्टर का contrib डिस्ट्रीब्यूशन, `otelcol-contrib`। कोर `otelcol` बिल्ड में वे रिसीवर और प्रोसेसर नहीं हैं जिनका ये कॉन्फ़िगरेशन उपयोग करते हैं। `systemd` रिसीवर (Linux) v0.143.0 से और `windows_service` रिसीवर (Windows) v0.155.0 से काम करता है; नीचे दिए कमांड v0.161.0 इंस्टॉल करते हैं, वह रिलीज़ जिसे OneUptime पिन करता है।
+- कलेक्टर का contrib डिस्ट्रीब्यूशन, `otelcol-contrib`। कोर `otelcol` बिल्ड में वे रिसीवर और प्रोसेसर नहीं हैं जिनका ये कॉन्फ़िगरेशन उपयोग करते हैं। `systemd` रिसीवर (Linux) v0.143.0 से और `windows_service` रिसीवर (Windows) v0.155.0 से काम करता है; नीचे दिए कमांड v0.165.0 इंस्टॉल करते हैं, वह रिलीज़ जिसे OneUptime पिन करता है।
 
 ## कलेक्टर इंस्टॉल करें
 
@@ -99,10 +100,69 @@ receivers:
           process.memory.utilization:
             enabled: true
 
-  # The systemd journal: every unit's logs, info and above.
+  # The systemd journal: every unit's logs, info and above. Each line is sent
+  # as its message, at its level, with the unit it is about and - for a unit
+  # that failed - systemd's own result and exit status, which the Systemd
+  # Units page reads why it failed from. The rest of an entry (its command
+  # line, user and group ids, cursor) stays on this host.
   journald:
-    directory: /var/log/journal
     priority: info
+    # A line holding a control character arrives as text, not as numbers.
+    convert_message_bytes: true
+    operators:
+      # What systemd itself says about a unit comes from PID 1, naming it in UNIT.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT != nil'
+        from: body.UNIT
+        to: attributes["systemd.unit.name"]
+      - type: move
+        if: 'attributes["systemd.unit.name"] == nil and body._SYSTEMD_UNIT != nil'
+        from: body._SYSTEMD_UNIT
+        to: attributes["systemd.unit.name"]
+      # Why a unit failed, in systemd's words: its result and how its process ended.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT_RESULT != nil'
+        from: body.UNIT_RESULT
+        to: attributes["systemd.unit.result"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_CODE != nil'
+        from: body.EXIT_CODE
+        to: attributes["systemd.unit.exit_code"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_STATUS != nil'
+        from: body.EXIT_STATUS
+        to: attributes["systemd.unit.exit_status"]
+      - type: move
+        if: 'body.SYSLOG_IDENTIFIER != nil'
+        from: body.SYSLOG_IDENTIFIER
+        to: attributes["syslog.identifier"]
+      - type: move
+        if: 'body._PID != nil'
+        from: body._PID
+        to: attributes["process.pid"]
+      # The journal's priority as the line's severity: syslog's levels.
+      - type: severity_parser
+        if: 'body.PRIORITY != nil'
+        parse_from: body.PRIORITY
+        preset: none
+        overwrite_text: true
+        mapping:
+          fatal: "0"
+          error3: "1"
+          error2: "2"
+          error: "3"
+          warn: "4"
+          info2: "5"
+          info: "6"
+          debug: "7"
+      # Nothing else of the entry leaves the host: the message is the line.
+      - type: retain
+        fields:
+          - body.MESSAGE
+      - type: move
+        from: body.MESSAGE
+        to: body
+        on_error: send_quiet
 
   # Powers the Systemd Units tab (otelcol-contrib v0.143.0+).
   systemd:
@@ -136,11 +196,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -154,11 +231,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -234,11 +311,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -252,11 +346,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -342,11 +436,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -360,19 +471,19 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट्स → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `resourcedetection`, `resource` और `batch` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
+हर कॉन्फ़िगरेशन वही है जो डैशबोर्ड **उत्पाद → बुनियादी ढांचा → होस्ट → दस्तावेज़ीकरण** के अंतर्गत लिखता है, बस एक लॉग पाइपलाइन जोड़ी गई है: इसके प्रोसेसर `resourcedetection`, `resourcedetection/cloud`, `resource` और `batch` हैं, और इसका एक्सपोर्टर `otlphttp/oneuptime` है। यह कोई `service.name` सेट नहीं करता, इसलिए होस्ट की टेलीमेट्री होस्ट की ही होती है और `host/<hostname>` के रूप में दर्ज होती है। `resource` प्रोसेसर में `service.name` तभी जोड़ें जब आप चाहते हों कि यह उस नाम की किसी टेलीमेट्री सेवा के अंतर्गत दर्ज हो।
 
 ### कलेक्टर इंस्टॉल करें और शुरू करें
 
@@ -381,7 +492,7 @@ service:
 Debian या Ubuntu पर:
 
 ```bash
-VERSION=0.161.0                      # the release OneUptime pins
+VERSION=0.165.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -392,7 +503,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 RHEL, CentOS, Fedora या Amazon Linux पर:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -413,7 +524,7 @@ sudo systemctl status otelcol-contrib
 पैकेज वाली यूनिट कलेक्टर को बिना विशेषाधिकार वाले `otelcol-contrib` उपयोगकर्ता के रूप में चलाती है। `systemd-journal` समूह उसे जर्नल पढ़ने देता है; `/var/log` की फ़ाइलें फ़ॉलो करने के लिए (जिन्हें Debian और Ubuntu पर `adm` समूह पढ़ सकता है) वह समूह भी जोड़ें। `process` स्क्रैपर को दूसरे उपयोगकर्ताओं की प्रक्रियाएँ दिखें, इसके लिए उसे `CAP_SYS_PTRACE` क्षमता दें।
 @tab macOS
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -458,7 +569,7 @@ sudo launchctl list | grep otelcol-contrib
 एलिवेटेड PowerShell प्रॉम्प्ट से, उस फ़ोल्डर में जिसमें `config.yaml` है, यह पूरा ब्लॉक एक साथ चलाएँ: हर लाइन अपने ऊपर के वेरिएबल पर निर्भर है।
 
 ```powershell
-$VERSION = "0.161.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -487,7 +598,7 @@ sc.exe query "otelcol-contrib"
 
 ### जाँचें कि होस्ट दिखता है
 
-**उत्पाद → बुनियादी ढांचा → होस्ट्स → सभी होस्ट** खोलें। पहले मेट्रिक्स आते ही, आम तौर पर 30 सेकंड के भीतर, होस्ट अपने होस्टनाम के अंतर्गत दिखता है, और उसके **अवलोकन**, **मेट्रिक्स**, **प्रक्रियाएँ** और **लॉग** पेज भर जाते हैं। अगर ऐसा न हो, तो कलेक्टर के अपने लॉग पढ़ें:
+**उत्पाद → बुनियादी ढांचा → होस्ट → सभी होस्ट** खोलें। पहले मेट्रिक्स आते ही, आम तौर पर 30 सेकंड के भीतर, होस्ट अपने होस्टनाम के अंतर्गत दिखता है, और उसके **अवलोकन**, **मेट्रिक्स**, **प्रक्रियाएँ** और **लॉग** पेज भर जाते हैं। अगर ऐसा न हो, तो कलेक्टर के अपने लॉग पढ़ें:
 
 :::tabs
 @tab Linux
@@ -543,18 +654,20 @@ systemd होस्ट पर `/var/log/syslog` और `/var/log/messages` व�
 
 ### systemd जर्नल
 
-systemd होस्ट पर `journald` रिसीवर हर यूनिट के लॉग उनके संरचित फ़ील्ड के साथ एक ही जगह पढ़ता है। ऊपर का Linux कॉन्फ़िगरेशन इन सबको `info` और उससे ऊपर के स्तर पर पढ़ता है; इसे कुछ यूनिट तक सीमित करें:
+systemd होस्ट पर `journald` रिसीवर हर यूनिट के लॉग एक ही जगह पढ़ता है। ऊपर का Linux कॉन्फ़िगरेशन इन सबको `info` और उससे ऊपर के स्तर पर पढ़ता है, और इसके `operators` हर एंट्री को उसके संदेश के रूप में, उसके syslog स्तर पर, उस यूनिट के तहत भेजते हैं जिसके बारे में वह है (`systemd.unit.name`)। विफल हुई यूनिट के लिए वे systemd का अपना परिणाम और उसकी प्रोसेस कैसे खत्म हुई, यह जोड़ते हैं (`systemd.unit.result`, `systemd.unit.exit_code`, `systemd.unit.exit_status`), और इन्हीं से होस्ट का **Systemd यूनिट** पेज बताता है कि वह क्यों विफल हुई। एंट्री का और कुछ भी मशीन से बाहर नहीं जाता: न कमांड लाइन, न उपयोगकर्ता, न कर्सर।
+
+रिसीवर बदलते समय operators बनाए रखें: इनके बिना हर लाइन पूरी जर्नल एंट्री के रूप में JSON में, बिना किसी यूनिट के आती है, और विफल यूनिट का पेज नहीं बता पाता कि वह क्यों विफल हुई। केवल कुछ यूनिट पढ़ने के लिए उन्हें `units` के तहत सूचीबद्ध करें:
 
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       # Drop this list to ingest everything; restrict it to limit volume.
       - ssh.service
       - cron.service
       - nginx.service
     priority: info
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 रिसीवर `journalctl` चलाता है, जो हर systemd होस्ट पर होता है, और कलेक्टर का उपयोगकर्ता `systemd-journal` समूह में होना चाहिए।
@@ -587,7 +700,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 यह रिसीवर पहली बार `otelcol-contrib` v0.142.0 में आया, और v0.143.0 पहली रिलीज़ है जिसे चलाना सार्थक है। इससे पुरानी किसी भी रिलीज़ पर `systemd` जोड़ने से स्टार्टअप `'receivers' unknown type: "systemd"` के साथ विफल हो जाता है; अकेले v0.142.0 अपने CPU मेट्रिक को `systemd.unit.cpu.time` नाम देता है और हर यूनिट पर cgroup आँकड़े खोजता है, जिससे हर उस यूनिट के लिए स्क्रैप त्रुटि लॉग होती है जो `.service` नहीं है।
@@ -689,7 +802,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 लेबल केस-असंवेदी रूप से मिलाए जाते हैं, इसलिए मौजूदा `Production` लेबल दोबारा उपयोग होता है, उसकी नकल नहीं बनती, और OneUptime में जोड़े गए लेबल कलेक्टर कभी नहीं हटाता।
@@ -736,7 +849,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
 `resource/oneuptime-hardware` को अपनी मौजूदा प्रोसेसर सूची में जोड़ें, इस लाइन को उसके ऊपर पेस्ट न करें: `resource` हटाते ही होस्ट अपना **एजेंट संस्करण** खो देता है। हर हाल में `resourcedetection` को पहले रखें: यही बैच को होस्ट से जोड़ता है।
@@ -852,7 +965,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.161.0 \
+  otel/opentelemetry-collector-contrib:0.165.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -863,7 +976,7 @@ docker run -d \
 जहाँ पैकेज विकल्प नहीं हैं, वहाँ स्टैटिक बाइनरी खोलें और उसे अपनी एक systemd यूनिट दें:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -928,11 +1041,11 @@ Kubernetes नोड OneUptime में होस्ट नहीं हैं:
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       - ssh.service
       - nginx.service
     priority: warning # info and debug are dropped before export
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 - ज़्यादा वॉल्यूम वाले `Security` इवेंट चैनल को `query:` से उन इवेंट ID तक सीमित करें जिनका आप ऑडिट करते हैं ([Windows इवेंट लॉग](#windows-इवेंट-लॉग) की तरह), या चैनल हटा दें।
@@ -1082,11 +1195,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resource, batch]
+      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resource, batch]
+      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1153,11 +1266,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -1171,14 +1301,23 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
 जब ज़रूरत हो, एक संकरे `filelog` या `journald` रिसीवर के साथ `logs` पाइपलाइन वापस जोड़ें।
 
 > [!CAUTION]
-> ध्यान दें कि आप क्या काट रहे हैं। लॉग मॉनिटर को अपने लॉग आने चाहिए, इसलिए किसी गंभीरता या चैनल को फ़िल्टर करने से उसे देखने वाले मॉनिटर चुप हो जाते हैं, और Host अलर्ट टेम्पलेट को `*.utilization` मेट्रिक्स चाहिए। वह डेटा घटाएँ जिस पर आप कार्रवाई नहीं करते, वह नहीं जिसे कोई मॉनिटर देखता है, और अगला लीवर खींचने से पहले एक-दो दिन बाद **प्रोजेक्ट सेटिंग्स → बिलिंग और चालान → उपयोग इतिहास** के अंतर्गत गिरावट जाँचें (उपयोग प्रति दिन गिना जाता है)।
+> ध्यान दें कि आप क्या काट रहे हैं। लॉग मॉनिटर को अपने लॉग आने चाहिए, इसलिए किसी गंभीरता या चैनल को फ़िल्टर करने से उसे देखने वाले मॉनिटर चुप हो जाते हैं, और Host अलर्ट टेम्पलेट को `*.utilization` मेट्रिक्स चाहिए। वह डेटा घटाएँ जिस पर आप कार्रवाई नहीं करते, वह नहीं जिसे कोई मॉनिटर देखता है, और अगला लीवर खींचने से पहले एक-दो दिन बाद **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → उपयोग** के अंतर्गत गिरावट जाँचें (उपयोग प्रति दिन गिना जाता है)।
+
+## क्लाउड VM पर
+
+`resourcedetection/cloud` प्रोसेसर VM की अपनी मेटाडेटा सेवा से पूछता है कि यह कौन सा क्लाउड, खाता, क्षेत्र और इंस्टेंस है, और `cloud.provider`, `cloud.account.id`, `cloud.region` और `host.id` लगाता है, जो क्लाउड की अपनी इंस्टेंस ID पर सेट होता है। फिर OneUptime होस्ट को उस VM से जोड़ता है जिसे उसका [क्लाउड कनेक्शन](/docs/telemetry/cloud-accounts) दिखाता है, ताकि हर पेज दूसरे से लिंक हो, और VM का साइज़ होस्ट की पढ़ी मेमोरी से तय करता है: देखें [OneUptime की अपनी रीडिंग से साइज़ का सही चुनाव](/docs/telemetry/cloud-costs#oneuptime-की-अपनी-रीडिंग-से-साइज़-का-सही-चुनाव)।
+
+- **होस्ट अपना नाम रखता है।** हर क्लाउड डिटेक्टर का `host.name` बंद है, इसलिए `host.name` वही रहता है जो `system` डिटेक्टर लगाता है, और होस्ट अपना पेज रखता है।
+- **क्लाउड के बाहर यह कुछ नहीं करता।** जो मशीन किसी क्लाउड पर नहीं है, उस पर हर डिटेक्टर को कोई मेटाडेटा सेवा नहीं मिलती और वह कुछ नहीं लगाता।
+- **यह कोई क्रेडेंशियल नहीं पढ़ता।** यह केवल मेटाडेटा सेवा पढ़ता है, जिसे किसी क्रेडेंशियल की ज़रूरत नहीं, और VM के कोई टैग या लेबल नहीं पढ़ता।
+- **हो सकता है कोई कंटेनर इस तक न पहुँचे।** EC2 इंस्टेंस पर Docker कंटेनर में चलने वाला कलेक्टर मेटाडेटा सेवा तक तभी पहुँचता है जब इंस्टेंस दूसरे नेटवर्क हॉप की अनुमति देता है (उसका `HttpPutResponseHopLimit` 2 है)।
 
 ## सेल्फ़-होस्टेड OneUptime और प्रॉक्सी
 

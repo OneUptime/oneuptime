@@ -38,7 +38,7 @@ De sandbox is geen Node.js: er is geen `require`, geen `process`, geen `fetch` e
 :::steps
 ### Een nieuwe monitor beginnen
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **Custom JavaScript Code** onder **Synthetische bewaking**, of typ `script` in het zoekvak. Voer een **Naam** in en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **Aangepaste JavaScript-code** onder **Synthetische bewaking**, of typ `script` in het zoekvak. Voer een **Naam** in en klik op **Volgende**.
 
 ### Het script toevoegen
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 Een geheime waarde met een aanhalingsteken erin breekt de tekenreeks eromheen. Een verwijzing die de monitor niet mag gebruiken, blijft in het script staan zoals ze geschreven is. Hoe u een geheim aanmaakt en kiest welke monitoren het mogen gebruiken, leest u in [Monitor-geheimen](/docs/monitor/monitor-secrets).
 
+Een geheim voor eenmalige codes bevat de configuratiesleutel voor tweefactorauthenticatie van een site in plaats van een waarde. Zijn `{{monitorSecrets.NAME}}` is de code van het moment waarop het script start, en `await oneuptime.getTotpCode("NAME")` maakt een nieuwe code wanneer het script erom vraagt. Zie [Aanmelden met een eenmalige code](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code).
+
 ## Aangepaste metrieken
 
 Met de functie `oneuptime.captureMetric()` legt u vanuit uw script aangepaste metrieken vast. Deze metrieken worden in OneUptime opgeslagen en kunnen met de metriekverkenner in dashboards in grafieken worden gezet.
@@ -165,9 +167,9 @@ Eenmaal vastgelegd, verschijnen deze metrieken in de metriekverkenner onder name
 
 Sommige attribuutnamen zijn van OneUptime zelf, en een script kan ze niet schrijven. Zet uw script er een, dan wordt het attribuut verworpen (de metriek zelf wordt wel vastgelegd) en wordt er een waarschuwing met de naam van de sleutel in de serverlogs van OneUptime geschreven. Het zijn:
 
-- De identiteit van de monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- De identiteit van de monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Alles in de naamruimten `oneuptime.` of `resource.`: die dragen de identificatoren die OneUptime bij het innemen toevoegt.
-- Attributen voor de identiteit van resources: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` en `docker.swarm.cluster.name`.
+- Attributen voor de identiteit van resources: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` en `docker.swarm.cluster.name`.
 
 Deze namen zijn niet zomaar labels: OneUptime leest ze terug als de bewering bij welke resource een datapunt hoort. Een metriek met `service.name: payments-api` zou op het tabblad Metrieken van die service verschijnen, en als u later een metriekmonitor gegroepeerd op `service.name` zou bouwen, zouden de waarschuwingen ervan aan die service gekoppeld worden, de eigenaren van die service oproepen en tijdens een onderhoudsvenster op die service zwijgen. Gebruik in plaats daarvan de eigen labels van de monitor om een monitor aan een service of host te koppelen.
 
@@ -178,16 +180,16 @@ De criteria van een Custom Code-monitor kunnen controleren:
 | Filtertype | Wat het controleert | Filtervoorwaarden |
 | --- | --- | --- |
 | **Fout** | De fout die het script gooide, als die er is. | Bevat, Bevat niet, Gelijk aan, Niet gelijk aan, Is leeg, Is niet leeg |
-| **Result Value** | De `data` die het script teruggaf. Als getal vergeleken als het er een is. | Dezelfde, plus Groter dan, Kleiner dan, Groter dan of gelijk aan, Kleiner dan of gelijk aan, Waar en Onwaar |
+| **Resultaatwaarde** | De `data` die het script teruggaf. Als getal vergeleken als het er een is. | Dezelfde, plus Groter dan, Kleiner dan, Groter dan of gelijk aan, Kleiner dan of gelijk aan, Waar en Onwaar |
 | **Uitvoeringstijd (in ms)** | Hoe lang het script liep. | Numerieke vergelijkingen |
 
 De standaardcriteria markeren de monitor als online als **Fout** leeg is, en als offline (met een incident dat zichzelf oplost zodra het script weer slaagt) als dat niet zo is. In incident- en waarschuwingssjablonen is de uitvoering beschikbaar als `{{result}}`, `{{scriptError}}`, `{{logMessages}}` en `{{executionTimeInMs}}`: zie [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating).
 
 ### Waarschuwen op de teruggegeven gegevens
 
-Wat het script als `data` teruggeeft, is de **Result Value** van de monitor, en een criterium kan die vergelijken: bijvoorbeeld _Result Value is Gelijk aan `UP`_.
+Wat het script als `data` teruggeeft, is de **Resultaatwaarde** van de monitor, en een criterium kan die vergelijken: bijvoorbeeld _Resultaatwaarde is Gelijk aan `UP`_.
 
-Is `data` een object of een array, vul dan **Veldpad (optioneel)** in op het Result Value-filter om één veld ervan te vergelijken in plaats van de hele waarde. Gebruik punten voor geneste velden en `[n]` voor array-elementen:
+Is `data` een object of een array, vul dan **Veldpad (optioneel)** in op het Resultaatwaarde-filter om één veld ervan te vergelijken in plaats van de hele waarde. Gebruik punten voor geneste velden en `[n]` voor array-elementen:
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Voeg één filter toe per veld dat u wilt controleren; elk filter kan een eigen 
 | `http`, `https` | Alleen hun klasse `Agent`, om aan `axios` mee te geven, bijvoorbeeld `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Er is geen `request` en geen `get`. |
 | `console.log` | Logt gegevens voor debugging. Alleen `console.log` bestaat; `console.error` en de andere niet. |
 | `oneuptime.captureMetric` | Legt een aangepaste metriek vast. Zie [Aangepaste metrieken](#aangepaste-metrieken). |
+| `oneuptime.getTotpCode` | Maakt de huidige code van een geheim voor eenmalige codes: `await oneuptime.getTotpCode("NAME")`. Zie [Monitorgeheimen gebruiken](#monitorgeheimen-gebruiken). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Wachten binnen het script. Een vertraging loopt nooit voorbij de time-out van het script. |
 
 ## Om rekening mee te houden

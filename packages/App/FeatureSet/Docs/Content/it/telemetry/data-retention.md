@@ -38,10 +38,12 @@ Nel dettaglio, OneUptime legge queste impostazioni in quest'ordine, e decide la 
 - **Le impostazioni da 1 a 5 sono sostituzioni della conservazione.** Fanno parte dell'[Edizione Enterprise](/docs/self-hosted/enterprise), e del piano Scale su OneUptime Cloud. Senza di esse, ogni record viene conservato secondo il predefinito del progetto.
 - **Una modifica si applica alla nuova telemetria.** Un record mantiene la data che gli è stata assegnata: una conservazione più breve non lo elimina prima, e una più lunga non lo conserva più a lungo. I nuovi record seguono una modifica entro circa cinque minuti.
 - **Le eccezioni seguono ciò in cui sono state trovate.** Un'eccezione viene conservata quanto lo span o il log da cui proviene. Le Session Replay hanno una conservazione propria: vedete [Altri dati con una conservazione propria](#altri-dati-con-una-conservazione-propria).
+- **Gli eventi di sicurezza vengono conservati allo stesso modo.** Le regole di rilevamento, Esegui su eventi passati e le cacce leggono solo fin dove gli eventi di sicurezza vengono conservati, e lo dicono dove servirebbe di più: vedi [Eventi di sicurezza](/docs/telemetry/security-events).
+- **Conservazione massima a livello di server.** Su un'installazione self-hosted, l'amministratore dell'istanza può impostare **Conservazione massima telemetria (giorni)** e **Conservazione predefinita telemetria (giorni)** nell'Admin Dashboard (con eccezioni facoltative per progetto). I nuovi record non superano mai il massimo effettivo, mentre le impostazioni salvate restano invariate.
 
 ## Prima di iniziare
 
-- **Un ruolo che modifica il progetto.** Project Owner o Project Admin cambiano la conservazione del progetto. La conservazione di un servizio o di una risorsa richiede il ruolo che ne modifica le altre impostazioni.
+- **Un ruolo che modifica il progetto.** Proprietario del progetto o Amministratore del progetto cambiano la conservazione del progetto. La conservazione di un servizio o di una risorsa richiede il ruolo che ne modifica le altre impostazioni.
 - **Per le sostituzioni, l'Edizione Enterprise o il piano Scale.** Un'installazione self-hosted ha bisogno di una licenza Enterprise, e un progetto OneUptime Cloud del piano Scale o superiore. La conservazione predefinita del progetto c'è in ogni edizione e piano.
 
 ## Cambiare la conservazione del progetto
@@ -53,7 +55,7 @@ Andate in **Impostazioni del progetto → Telemetria e APM → Conservazione dei
 
 ### Impostare il numero di giorni
 
-Fate clic su **Edit Retention Settings**, inserite il numero di giorni, almeno 1, e fate clic su **Salva modifiche**.
+Fate clic su **Modifica impostazioni di conservazione**, inserite il numero di giorni, almeno 1, e fate clic su **Salva modifiche**.
 :::
 
 Il nuovo numero si applica a ogni record che arriva da quel momento e che non ha una sostituzione propria.
@@ -64,14 +66,14 @@ Le sostituzioni conservano più a lungo ciò che vi serve e meno a lungo il rest
 
 ### Per l'intero progetto
 
-Sotto il predefinito, chiusa in **Altre impostazioni**, la scheda **Conservazione per tipo di telemetria** imposta i giorni per ogni tipo di telemetria. Fate clic su **Edit Overrides**, compilate i campi che vi servono e lasciate vuoti gli altri:
+Sotto il predefinito, chiusa in **Altre impostazioni**, la scheda **Conservazione per tipo di telemetria** imposta i giorni per ogni tipo di telemetria. Fate clic su **Modifica sostituzioni**, compilate i campi che vi servono e lasciate vuoti gli altri:
 
 | Tipo | Campi |
 | --- | --- |
-| Log | **Logs default (days)**, e un campo per ogni gravità dei log |
-| Tracce | **Traces default (days)**, e un campo per ogni stato degli span: Errore, Ok e Non impostato |
-| Metriche | **Metrics default (days)** |
-| Profili | **Profiles default (days)** |
+| Log | **Predefinito dei log (giorni)**, e un campo per ogni gravità dei log |
+| Tracce | **Predefinito delle tracce (giorni)**, e un campo per ogni stato degli span: Errore, Ok e Non impostato |
+| Metriche | **Predefinito delle metriche (giorni)** |
+| Profili | **Predefinito dei profili (giorni)** |
 
 Un campo lasciato vuoto ricade sull'impostazione successiva nell'ordine sopra, quindi una gravità senza giorni propri conserva i suoi log secondo il predefinito dei log.
 
@@ -79,7 +81,7 @@ Un campo lasciato vuoto ricade sull'impostazione successiva nell'ordine sopra, q
 
 Aprite la pagina **Impostazioni** del servizio o della risorsa, poi **Altre impostazioni**. La sua scheda **Conservazione dei dati di telemetria** contiene **Conserva i dati di telemetria per (giorni)**, un solo numero per tutto ciò che invia, e la sua scheda **Conservazione per tipo di telemetria** ha gli stessi campi di quella del progetto. Lasciate un campo vuoto per usare le impostazioni del progetto.
 
-Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, Proxmox e Ceph, storage array, vCenter, database, funzioni serverless, ambienti cloud, applicazioni RUM e flotte IoT hanno tutti queste schede. Vedete il [Catalogo servizi](/docs/telemetry/services#modificare-un-servizio) per la pagina **Impostazioni** di un servizio.
+Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, Proxmox e Ceph, storage array, vCenter, database, funzioni serverless, ambienti cloud, applicazioni RUM e flotte IoT hanno tutti queste schede. Vedete [Servizi](/docs/telemetry/services#modificare-un-servizio) per la pagina **Impostazioni** di un servizio.
 
 ### Quando il piano o la licenza non include più le sostituzioni
 
@@ -93,10 +95,12 @@ Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, P
 | Session Replay | 7 giorni, salvo modifiche | La policy di registrazione dell'applicazione RUM: vedete [Gestire le applicazioni](/docs/rum/applications#conservazione-della-riproduzione-delle-sessioni). |
 | Log dei monitor, una riga per controllo | 1 giorno, salvo modifiche | Su un'installazione self-hosted, **Conservazione dei log del monitor (giorni)** nell'Admin Dashboard |
 | Metriche dei monitor, e le metriche che registrano gli SLO | 30 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione delle metriche del monitor (giorni)** nell'Admin Dashboard |
+| [Utilizzo della telemetria](/docs/telemetry/usage), un conteggio per risorsa, segnale e giorno | 120 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione dell'utilizzo della telemetria (giorni)** nell'Admin Dashboard |
+| Incidenti e avvisi risolti, con le loro cronologie, note e file | Finché il progetto non sceglie una durata | **Incidenti → Impostazioni → Conservazione dei dati** e **Avvisi → Impostazioni → Conservazione dei dati**: vedete [Conservazione dei dati](/docs/incidents/settings#conservazione-dei-dati). Su un'installazione self-hosted, **Conserva al massimo** nell'Admin Dashboard sottopone tutti i progetti a un limite |
 
 ## Quanto costa la conservazione
 
-- **Su OneUptime Cloud**, la telemetria si paga per GB acquisito, e il prezzo per GB include 15 giorni di conservazione. Una conservazione più lunga costa proporzionalmente di più: 30 giorni costano il doppio per GB rispetto a 15. Una conservazione più breve costa proporzionalmente di meno, ma una conservazione inferiore a 7 giorni si paga come 7 giorni. **Impostazioni del progetto → Fatturazione e fatture → Cronologia utilizzo** mostra, giorno per giorno, quanto ha inviato ogni servizio e per quanto tempo viene conservato.
+- **Su OneUptime Cloud**, la telemetria si paga per GB acquisito, e il prezzo per GB include 15 giorni di conservazione. Una conservazione più lunga costa proporzionalmente di più: 30 giorni costano il doppio per GB rispetto a 15. Una conservazione più breve costa proporzionalmente di meno, ma una conservazione inferiore a 7 giorni si paga come 7 giorni. **Impostazioni del progetto → Telemetria e APM → Utilizzo** mostra, giorno per giorno, quanto ha inviato ogni servizio e per quanto tempo viene conservato.
 - **In self-hosting**, la telemetria vive in ClickHouse, e la conservazione moltiplica il suo disco. Vedete [Dimensionamento](/docs/installation/sizing#la-conservazione-e-il-suo-effetto-sullo-storage).
 
 La telemetria che non vi serve non costa nulla se non viene mai salvata: i [Filtri di scarto e regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules) la scartano all'arrivo.
@@ -120,6 +124,6 @@ I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena sc
 :::cards
 - [Chiavi di acquisizione](/docs/telemetry/ingestion-keys): Inviate telemetria al vostro progetto.
 - [Filtri di scarto e regole di mascheramento](/docs/telemetry/drop-filters-and-scrub-rules): Conservate solo la telemetria che vi serve.
-- [Catalogo servizi](/docs/telemetry/services): Impostate la conservazione propria di un servizio.
+- [Servizi](/docs/telemetry/services): Impostate la conservazione propria di un servizio.
 - [Edizione Enterprise](/docs/self-hosted/enterprise): Che cosa portano le sostituzioni della conservazione.
 :::

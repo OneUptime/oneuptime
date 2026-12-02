@@ -4,6 +4,7 @@ import ShortcutKey from "../ShortcutKey/ShortcutKey";
 import ButtonType from "./ButtonTypes";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
+import { withProductText } from "../../Utils/ProductText";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -28,23 +29,27 @@ import {
  */
 export const FOCUS_KEEPING_PRESS_MS: number = 2000;
 
+/*
+ * Each style has one job (Docs/ux/README.md#one-control-for-one-job). The
+ * filled indigo-100 SECONDARY, the filled green SUCCESS and the filled and
+ * outlined yellow WARNING and WARNING_OUTLINE are gone: a page used SUCCESS
+ * once (a playbook run's Approve, now PRIMARY) and nothing used the rest,
+ * so they were four more looks for jobs the main styles already do (#9195).
+ * ICON_LIGHT (ICON in a lighter grey) and HOVER_SUCCESS_OUTLINE (the plain
+ * button tinted green under the pointer) went the same way: no page used
+ * them (#9296). ICON and HOVER_PRIMARY_OUTLINE do their jobs.
+ */
 export enum ButtonStyleType {
   PRIMARY,
-  SECONDARY,
   OUTLINE,
   NORMAL,
   DANGER,
   DANGER_OUTLINE,
-  SUCCESS,
   SUCCESS_OUTLINE,
-  WARNING,
-  WARNING_OUTLINE,
-  ICON_LIGHT,
   LINK,
   SECONDARY_LINK,
   ICON,
   HOVER_DANGER_OUTLINE,
-  HOVER_SUCCESS_OUTLINE,
   HOVER_PRIMARY_OUTLINE,
 }
 
@@ -78,24 +83,74 @@ export const SECONDARY_LINK_TEXT_CLASS_NAME: string = "text-sm text-gray-600";
 export const SECONDARY_LINK_HOVER_CLASS_NAME: string = "hover:text-gray-900";
 
 /*
- * OUTLINE: the plain bordered button. NORMAL's border, fill, text, shadow,
- * hover and focus ring, sized to its label at every width - NORMAL is as
- * wide as a phone's screen and keeps a dialog footer's margin (md:ml-3),
- * which a button in a row of controls, a card or a notice does not want.
- * It used to be two class names no stylesheet defines (a Bootstrap
- * secondary outline button's, and a pale hover wash's) on a block-level
- * flex box: some 200 buttons across the product - a network
- * device's Ping and Traceroute among them - had no border, no hover and no
- * focus ring, and read as stray words. The HOVER_* outline styles are the
- * same button whose hover tints it with what it does.
+ * The frame every button with a box is drawn in, whatever its colour:
+ * the same border width, corners, words, weight, shadow, alignment and
+ * focus ring, at every width, so two buttons side by side are the same
+ * height (their padding is the size's: ButtonSize). A button carries no
+ * margin and no width of its own: the gap between buttons and a phone's
+ * full-width row come from the box that holds them - a dialog's footer
+ * (ModalFooter), a card header's actions, a form's footer, or a row with
+ * `gap-3` (#9128).
+ *
+ * The filled buttons and the red, green and yellow outlined ones used to
+ * take the whole width of their row below md, in larger words, and step
+ * 12px in from md up (`w-full md:w-auto md:ml-3`), while OUTLINE, which
+ * looked the same as NORMAL, did neither: whether a button filled a phone's
+ * row or sat 12px in depended on which of two alike styles a page picked.
+ * 118 places took the margin back with `ml-0`, and boxes pulled their
+ * buttons left with `md:-ml-3`; on a 390px phone the Test SMS and calls
+ * card put Send test SMS and Make test call on a line each (#9100).
  */
-export const OUTLINE_BUTTON_CLASS_NAME: string =
-  "inline-flex justify-center rounded-md border border-gray-300 bg-white text-base font-medium text-gray-700 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 md:text-sm";
+export const BOXED_BUTTON_CLASS_NAME: string =
+  "inline-flex items-center justify-center rounded-md border text-sm font-medium shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";
+
+export type BoxedButtonStyleType =
+  | ButtonStyleType.PRIMARY
+  | ButtonStyleType.OUTLINE
+  | ButtonStyleType.NORMAL
+  | ButtonStyleType.DANGER
+  | ButtonStyleType.DANGER_OUTLINE
+  | ButtonStyleType.SUCCESS_OUTLINE
+  | ButtonStyleType.HOVER_DANGER_OUTLINE
+  | ButtonStyleType.HOVER_PRIMARY_OUTLINE;
+
+// The plain button's colours: NORMAL, OUTLINE and the HOVER_* outlines.
+const PLAIN_BUTTON_LOOK_CLASS_NAME: string =
+  "border-gray-300 bg-white text-gray-700 focus-visible:ring-indigo-500";
+
+// What fills each boxed style's frame: border, fill, words and focus ring.
+export const BOXED_BUTTON_LOOK_CLASS_NAMES: Record<
+  BoxedButtonStyleType,
+  string
+> = {
+  [ButtonStyleType.PRIMARY]:
+    "border-transparent bg-indigo-600 text-white focus-visible:ring-indigo-500",
+  [ButtonStyleType.OUTLINE]: PLAIN_BUTTON_LOOK_CLASS_NAME,
+  [ButtonStyleType.NORMAL]: PLAIN_BUTTON_LOOK_CLASS_NAME,
+  [ButtonStyleType.DANGER]:
+    "border-transparent bg-red-600 text-white focus-visible:ring-red-500",
+  [ButtonStyleType.DANGER_OUTLINE]:
+    "border-red-700 bg-white text-red-700 focus-visible:ring-red-500",
+  [ButtonStyleType.SUCCESS_OUTLINE]:
+    "border-green-700 bg-white text-green-700 focus-visible:ring-green-500",
+  [ButtonStyleType.HOVER_DANGER_OUTLINE]: PLAIN_BUTTON_LOOK_CLASS_NAME,
+  [ButtonStyleType.HOVER_PRIMARY_OUTLINE]: PLAIN_BUTTON_LOOK_CLASS_NAME,
+};
+
+/*
+ * OUTLINE: the plain bordered button - and NORMAL, which draws exactly the
+ * same button. The two differ only in what they tell a table: NORMAL is an
+ * action the person came for, which a table row or header keeps in view
+ * while OUTLINE's fold into its More menu first (SplitActionButtons,
+ * TableHeaderControls). The HOVER_* outline styles are the same button
+ * whose hover tints it with what it does.
+ */
+export const OUTLINE_BUTTON_CLASS_NAME: string = `${BOXED_BUTTON_CLASS_NAME} ${PLAIN_BUTTON_LOOK_CLASS_NAME}`;
 
 export type OutlineButtonStyleType =
   | ButtonStyleType.OUTLINE
+  | ButtonStyleType.NORMAL
   | ButtonStyleType.HOVER_DANGER_OUTLINE
-  | ButtonStyleType.HOVER_SUCCESS_OUTLINE
   | ButtonStyleType.HOVER_PRIMARY_OUTLINE;
 
 export const isOutlineButtonStyle: (
@@ -105,9 +160,20 @@ export const isOutlineButtonStyle: (
 ): style is OutlineButtonStyleType => {
   return (
     style === ButtonStyleType.OUTLINE ||
+    style === ButtonStyleType.NORMAL ||
     style === ButtonStyleType.HOVER_DANGER_OUTLINE ||
-    style === ButtonStyleType.HOVER_SUCCESS_OUTLINE ||
     style === ButtonStyleType.HOVER_PRIMARY_OUTLINE
+  );
+};
+
+export const isBoxedButtonStyle: (
+  style: ButtonStyleType,
+) => style is BoxedButtonStyleType = (
+  style: ButtonStyleType,
+): style is BoxedButtonStyleType => {
+  return Object.prototype.hasOwnProperty.call(
+    BOXED_BUTTON_LOOK_CLASS_NAMES,
+    style,
   );
 };
 
@@ -116,18 +182,67 @@ export const OUTLINE_BUTTON_HOVER_CLASS_NAMES: Record<
   string
 > = {
   [ButtonStyleType.OUTLINE]: "hover:bg-gray-50",
+  [ButtonStyleType.NORMAL]: "hover:bg-gray-50",
   [ButtonStyleType.HOVER_DANGER_OUTLINE]: "hover:bg-red-50 hover:text-red-700",
-  [ButtonStyleType.HOVER_SUCCESS_OUTLINE]:
-    "hover:bg-green-50 hover:text-green-700",
   [ButtonStyleType.HOVER_PRIMARY_OUTLINE]:
     "hover:bg-indigo-50 hover:text-indigo-700",
 };
 
+// Each boxed style's hover, left off while it is locked or busy.
+export const BOXED_BUTTON_HOVER_CLASS_NAMES: Record<
+  BoxedButtonStyleType,
+  string
+> = {
+  ...OUTLINE_BUTTON_HOVER_CLASS_NAMES,
+  [ButtonStyleType.PRIMARY]: "hover:bg-indigo-700",
+  [ButtonStyleType.DANGER]: "hover:bg-red-700",
+  [ButtonStyleType.DANGER_OUTLINE]: "hover:bg-red-50",
+  [ButtonStyleType.SUCCESS_OUTLINE]: "hover:bg-green-50",
+};
+
 /*
- * An outline button with an icon and no words - a phone's menu toggle, a
- * row's trash can - is a square around its icon: the padding of the size's
- * height on every side. With a label's sideways padding it was a wide box
- * whose icon sat off its middle.
+ * The styles that fill their box with a colour, white words on it: a key
+ * hint inside one is a pale chip on the fill, inside any other a grey one.
+ */
+export const FILLED_BUTTON_STYLES: ReadonlyArray<ButtonStyleType> = [
+  ButtonStyleType.PRIMARY,
+  ButtonStyleType.DANGER,
+];
+
+/*
+ * The key a button answers to, in a chip after its words (shortcutHint):
+ * on a filled button a pale chip on its fill, on a plain one a grey one.
+ * Never on a phone, which has no keyboard to tell about.
+ */
+export const BUTTON_KEY_HINT_CLASS_NAMES: {
+  filled: string;
+  plain: string;
+} = {
+  filled:
+    "ms-2 rounded bg-white/15 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-4 text-indigo-50 max-sm:hidden",
+  plain:
+    "ms-2 rounded border border-gray-200 px-1.5 font-sans text-[11px] font-medium leading-4 text-gray-500 max-sm:hidden",
+};
+
+/*
+ * A button whose words go on a phone (isTitleHiddenOnPhone): below sm they
+ * are read out but not drawn, and the button is a square round its icon,
+ * as a button with no words is at every width.
+ */
+export const BUTTON_TITLE_HIDDEN_ON_PHONE_CLASS_NAME: string = "max-sm:sr-only";
+export const BUTTON_ICON_GAP_HIDDEN_ON_PHONE_CLASS_NAME: string = "max-sm:me-0";
+export const BUTTON_SQUARE_ON_PHONE_CLASS_NAMES: Record<ButtonSize, string> = {
+  [ButtonSize.Normal]: "max-sm:p-2",
+  [ButtonSize.Small]: "max-sm:p-1",
+  [ButtonSize.Large]: "max-sm:p-2",
+  [ButtonSize.ExtraSmall]: "max-sm:p-0",
+};
+
+/*
+ * A boxed button with an icon and no words - a phone's menu toggle, a
+ * row's trash can, a composer's Send - is a square around its icon: the
+ * padding of the size's height on every side. With a label's sideways
+ * padding it was a wide box whose icon sat off its middle.
  */
 export const ICON_ONLY_OUTLINE_BUTTON_SIZE_CLASS_NAMES: Record<
   ButtonSize,
@@ -141,8 +256,24 @@ export const ICON_ONLY_OUTLINE_BUTTON_SIZE_CLASS_NAMES: Record<
 /* Defining the props that the component will take. */
 
 export interface ComponentProps {
+  // In English, looked up here - unless isTitleTranslated says otherwise.
   title?: undefined | string;
+  /*
+   * The title is in the reader's words already: a sentence the page builds
+   * around a count or a name ("Show 20 more of 45"), or a front end's own
+   * keyed text. Drawn as given, never looked up again (#8633). Left unset,
+   * it is English, looked up here.
+   */
+  isTitleTranslated?: boolean | undefined;
   onClick?: undefined | (() => void);
+  /*
+   * Called as the pointer goes down, before the press: a button inside an
+   * open list (a label picker's Apply) calls preventDefault here so the
+   * search field it sits under keeps the focus, and the list stays open.
+   */
+  onMouseDown?:
+    | undefined
+    | ((event: React.MouseEvent<HTMLButtonElement>) => void);
   disabled?: undefined | boolean;
   id?: undefined | string;
   shortcutKey?: undefined | ShortcutKey;
@@ -157,6 +288,12 @@ export interface ComponentProps {
   className?: string | undefined;
   tooltip?: string | undefined;
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   ariaExpanded?: boolean | undefined;
   ariaHaspopup?:
     | "menu"
@@ -168,11 +305,31 @@ export interface ComponentProps {
     | "false"
     | undefined;
   ariaControls?: string | undefined;
+  /*
+   * The keys that press it, said in a chip after its words ("⌘ Enter"):
+   * only said, never listened for - the page owns the shortcut, as a note
+   * composer's form does. shortcutKey both says and listens for one key.
+   * Hidden on a phone.
+   */
+  shortcutHint?: string | undefined;
+  /*
+   * On a phone the words are read out but not drawn, and the button is a
+   * square round its icon: a composer's Send beside its pickers keeps them
+   * on one line. Needs an icon.
+   */
+  isTitleHiddenOnPhone?: boolean | undefined;
+  /*
+   * What state the button is in, for a test or a stylesheet to read
+   * (data-state): a player's Play is "playing" or "paused".
+   */
+  dataState?: string | undefined;
 }
 
 const Button: FunctionComponent<ComponentProps> = ({
   title,
+  isTitleTranslated,
   onClick,
+  onMouseDown,
   disabled,
   id,
   shortcutKey,
@@ -187,12 +344,19 @@ const Button: FunctionComponent<ComponentProps> = ({
   className,
   tooltip,
   ariaLabel,
+  isAriaLabelTranslated,
   ariaExpanded,
   ariaHaspopup,
   ariaControls,
+  shortcutHint,
+  isTitleHiddenOnPhone,
+  dataState,
 }: ComponentProps): ReactElement => {
   const { translateString } = useTranslateValue();
-  const translatedTitle: string | undefined = translateString(title);
+  // Looked up once: English here, a title in the reader's words as given.
+  const translatedTitle: string | undefined = isTitleTranslated
+    ? title
+    : translateString(title);
   const translatedTooltip: string | undefined = translateString(tooltip);
   useEffect(() => {
     if (!shortcutKey) {
@@ -310,9 +474,7 @@ const Button: FunctionComponent<ComponentProps> = ({
    * action should have. The browser still draws it for anyone moving through
    * the page with the keyboard, which is who it is for.
    */
-  let buttonStyleCssClass: string = `inline-flex w-full justify-center rounded-md border border-gray-300 bg-white text-base font-medium text-gray-700 shadow-sm ${
-    isInert ? "" : "hover:bg-gray-50"
-  } focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 md:mt-0 md:ml-3 md:w-auto md:text-sm`;
+  let buttonStyleCssClass: string = "";
 
   // Words after the icon: the title, which an ICON button never draws.
   const hasWords: boolean =
@@ -330,15 +492,32 @@ const Button: FunctionComponent<ComponentProps> = ({
     : `w-5 h-5 animate-spin`;
   let iconClassName: string = `w-5 h-5`;
 
-  if (
-    buttonStyle !== ButtonStyleType.ICON &&
-    buttonStyle !== ButtonStyleType.ICON_LIGHT
-  ) {
+  if (buttonStyle !== ButtonStyleType.ICON) {
     if (hasWords) {
       iconClassName += ` me-1`;
+
+      if (isTitleHiddenOnPhone) {
+        iconClassName += ` ${BUTTON_ICON_GAP_HIDDEN_ON_PHONE_CLASS_NAME}`;
+      }
     }
   } else {
     iconClassName += ` m-1`;
+  }
+
+  /*
+   * Every boxed style is the one frame with its own colours
+   * (BOXED_BUTTON_CLASS_NAME): no width and no margin of its own.
+   */
+  if (isBoxedButtonStyle(buttonStyle)) {
+    buttonStyleCssClass = `${BOXED_BUTTON_CLASS_NAME} ${BOXED_BUTTON_LOOK_CLASS_NAMES[buttonStyle]}`;
+
+    if (!isInert) {
+      buttonStyleCssClass += ` ${BOXED_BUTTON_HOVER_CLASS_NAMES[buttonStyle]}`;
+    }
+  }
+
+  if (buttonStyle === ButtonStyleType.PRIMARY) {
+    loadingIconClassName += ` text-indigo-100`;
   }
 
   /*
@@ -372,76 +551,10 @@ const Button: FunctionComponent<ComponentProps> = ({
     }
   }
 
-  /*
-   * A Delete that cannot be pressed yet - its dialog is still checking what
-   * it would change - looks it (BUTTON_DISABLED_CLASS_NAME).
-   */
-  if (buttonStyle === ButtonStyleType.DANGER) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-transparent bg-red-600 ${
-      isInert ? "" : "hover:bg-red-700"
-    } text-base font-medium text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.DANGER_OUTLINE) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-red-700 bg-white text-base font-medium text-red-700 shadow-sm ${
-      isInert ? "" : "hover:bg-red-50"
-    } focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 md:mt-0 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.PRIMARY) {
-    loadingIconClassName += ` text-indigo-100`;
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-transparent bg-indigo-600 ${
-      isInert ? "" : "hover:bg-indigo-700"
-    } text-base font-medium text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.SECONDARY) {
-    loadingIconClassName += ` text-indigo-500`;
-    buttonStyleCssClass = `inline-flex rounded-md border border-transparent bg-indigo-100 ${
-      isInert ? "" : "hover:bg-indigo-200"
-    } text-sm font-medium text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`;
-  }
-
-  if (buttonStyle === ButtonStyleType.ICON_LIGHT) {
-    buttonStyleCssClass = `rounded-md bg-white text-gray-400 ${
-      isInert ? "" : "hover:text-gray-500"
-    }  focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`;
-  }
-
   if (buttonStyle === ButtonStyleType.ICON) {
     buttonStyleCssClass = `rounded-md bg-transparent text-gray-600 ${
       isInert ? "" : "hover:text-gray-900"
     }  focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`;
-  }
-
-  if (isOutlineButtonStyle(buttonStyle)) {
-    buttonStyleCssClass = isInert
-      ? OUTLINE_BUTTON_CLASS_NAME
-      : `${OUTLINE_BUTTON_CLASS_NAME} ${OUTLINE_BUTTON_HOVER_CLASS_NAMES[buttonStyle]}`;
-  }
-
-  if (buttonStyle === ButtonStyleType.SUCCESS) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-transparent bg-green-600 text-base font-medium text-white shadow-sm ${
-      isInert ? "" : "hover:bg-green-700"
-    }  focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.SUCCESS_OUTLINE) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-green-700 bg-white text-base font-medium text-green-700 shadow-sm ${
-      isInert ? "" : "hover:bg-green-50"
-    }  focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 md:mt-0 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.WARNING) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-transparent bg-yellow-600 text-base font-medium text-white shadow-sm  ${
-      isInert ? "" : "hover:bg-yellow-700"
-    }  focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500 focus-visible:ring-offset-2 md:ml-3 md:w-auto md:text-sm`;
-  }
-
-  if (buttonStyle === ButtonStyleType.WARNING_OUTLINE) {
-    buttonStyleCssClass = `inline-flex w-full justify-center rounded-md border border-yellow-700 bg-white text-base font-medium text-yellow-700 shadow-sm ${
-      isInert ? "" : "hover:bg-yellow-50"
-    }   focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500 focus-visible:ring-offset-2 md:mt-0 md:ml-3 md:w-auto md:text-sm`;
   }
 
   // Locked: faded as a whole, whatever the style. Busy is not locked.
@@ -449,28 +562,44 @@ const Button: FunctionComponent<ComponentProps> = ({
     buttonStyleCssClass += ` ${BUTTON_DISABLED_CLASS_NAME}`;
   }
 
-  // Center the icon against both desktop and taller mobile label lines.
-  buttonStyleCssClass += ` items-center`;
+  // Center the icon on the words' line (the boxed frame already does).
+  if (!isBoxedButtonStyle(buttonStyle)) {
+    buttonStyleCssClass += ` items-center`;
+  }
 
   /*
    * The one shared point every variant funnels through: hover/focus colour
    * changes ease in instead of snapping, at the same 150ms the other
-   * primitives use.
+   * primitives use. Enabled boxed buttons also carry a subtle active press
+   * cue (ou-pressable in Theme.css, zero transform at rest).
    */
   buttonStyleCssClass += ` transition-colors duration-150 ease-out`;
 
-  // An outline button that is only its icon is a square round it.
-  const isIconOnlyOutline: boolean =
-    isOutlineButtonStyle(buttonStyle) &&
+  if (isBoxedButtonStyle(buttonStyle) && !isInert) {
+    buttonStyleCssClass += ` ou-pressable`;
+  }
+
+  // A boxed button that is only its icon is a square round it.
+  const isIconOnlyBox: boolean =
+    isBoxedButtonStyle(buttonStyle) &&
     !hasWords &&
     !shortcutKey &&
     Boolean(icon || isLoading);
 
   buttonStyleCssClass +=
     ` ` +
-    (isIconOnlyOutline
+    (isIconOnlyBox
       ? ICON_ONLY_OUTLINE_BUTTON_SIZE_CLASS_NAMES[buttonSize]
       : buttonSize);
+
+  // Its words go on a phone: a square round its icon there.
+  const isTitleShownOnlyFromSm: boolean = Boolean(
+    isTitleHiddenOnPhone && hasWords && (icon || isLoading),
+  );
+
+  if (isTitleShownOnlyFromSm && isBoxedButtonStyle(buttonStyle)) {
+    buttonStyleCssClass += ` ${BUTTON_SQUARE_ON_PHONE_CLASS_NAMES[buttonSize]}`;
+  }
 
   /*
    * A disabled <button> swallows the pointer without dispatching anything, so
@@ -502,10 +631,8 @@ const Button: FunctionComponent<ComponentProps> = ({
    * row's trash can), is named by its title or else its tooltip.
    */
   const computedAriaLabel: string | undefined =
-    translateString(ariaLabel) ||
-    (buttonStyle === ButtonStyleType.ICON ||
-    buttonStyle === ButtonStyleType.ICON_LIGHT ||
-    !hasWords
+    (isAriaLabelTranslated ? ariaLabel : translateString(ariaLabel)) ||
+    (buttonStyle === ButtonStyleType.ICON || !hasWords
       ? translatedTitle || translatedTooltip
       : undefined);
 
@@ -515,6 +642,7 @@ const Button: FunctionComponent<ComponentProps> = ({
         ref={buttonRef}
         style={style}
         id={id}
+        onMouseDown={onMouseDown}
         onClick={() => {
           // A press from where the focus is: it is kept if the press makes it busy.
           focusedPressAtRef.current =
@@ -525,9 +653,14 @@ const Button: FunctionComponent<ComponentProps> = ({
           }
         }}
         data-testid={dataTestId}
+        data-state={dataState}
         type={type}
         disabled={isInert}
-        className={buttonStyleCssClass}
+        /*
+         * A button's label is the product's own words, readable in a
+         * recording of the Dashboard's setup pages (Utils/ProductText).
+         */
+        className={withProductText(buttonStyleCssClass)}
         aria-label={computedAriaLabel}
         aria-disabled={isInert}
         aria-expanded={ariaExpanded}
@@ -546,13 +679,33 @@ const Button: FunctionComponent<ComponentProps> = ({
           />
         )}
 
-        {translatedTitle && buttonStyle !== ButtonStyleType.ICON
-          ? translatedTitle
-          : ``}
+        {translatedTitle && buttonStyle !== ButtonStyleType.ICON ? (
+          isTitleShownOnlyFromSm ? (
+            <span className={BUTTON_TITLE_HIDDEN_ON_PHONE_CLASS_NAME}>
+              {translatedTitle}
+            </span>
+          ) : (
+            translatedTitle
+          )
+        ) : (
+          ``
+        )}
+
+        {shortcutHint && (
+          <kbd
+            className={
+              FILLED_BUTTON_STYLES.includes(buttonStyle)
+                ? BUTTON_KEY_HINT_CLASS_NAMES.filled
+                : BUTTON_KEY_HINT_CLASS_NAMES.plain
+            }
+          >
+            {shortcutHint}
+          </kbd>
+        )}
 
         {shortcutKey && (
           <div className="ms-2">
-            <kbd className="inline-flex items-center rounded border border-gray-200 px-2 font-sans text-sm font-medium text-gray-400">
+            <kbd className="inline-flex items-center rounded border border-gray-200 px-2 font-sans text-sm font-medium text-gray-500">
               {shortcutKey}
             </kbd>
           </div>
@@ -579,7 +732,11 @@ const Button: FunctionComponent<ComponentProps> = ({
          * locked button does nothing else. A busy one (isLoading) is not
          * locked: it is about to answer, so its tooltip stays hover only.
          */
-        <Tooltip text={translatedTooltip} isShownOnPress={isLocked}>
+        <Tooltip
+          text={translatedTooltip}
+          isTextTranslated={true}
+          isShownOnPress={isLocked}
+        >
           <span
             ref={wrapperRef}
             /*
@@ -603,7 +760,11 @@ const Button: FunctionComponent<ComponentProps> = ({
       );
     }
 
-    return <Tooltip text={translatedTooltip}>{getButton()}</Tooltip>;
+    return (
+      <Tooltip text={translatedTooltip} isTextTranslated={true}>
+        {getButton()}
+      </Tooltip>
+    );
   }
   return getButton();
 };

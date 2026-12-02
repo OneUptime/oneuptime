@@ -9,7 +9,12 @@ export function getMetricsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.METRICS_INSIGHTS, [
       "Project",
       "Metrics",
-      "Insights",
+      "Insights (explorer analytics)",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.METRICS_PROMQL, [
+      "Project",
+      "Metrics",
+      "PromQL",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.METRIC_VIEW, [
       "Project",
@@ -51,7 +56,7 @@ export function getMetricsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Metrics",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.METRICS_AI_SETTINGS, [
       "Project",

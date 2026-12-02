@@ -29,6 +29,7 @@ import {
 import { pluralizeSiteType } from "./SiteMapViewModel";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The search box of every drill-down over the site hierarchy: the Network
@@ -93,6 +94,7 @@ export interface ComponentProps {
    * keeps names of its own.
    */
   dataTestId?: string | undefined;
+  // In English: looked up where it is drawn, once (#7682).
   placeholder?: string | undefined;
   /*
    * Whether the box prints its own "Showing 3 of 40 at this level" line. A
@@ -342,7 +344,11 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
         <Input
           isSearchOrFilter={true}
           dataTestId={testId}
-          placeholder={placeholder}
+          /*
+           * In English: Input looks its placeholder up, once (#7682). It
+           * draws its name as given, so that one is the translation.
+           */
+          placeholder={props.placeholder || DEFAULT_PLACEHOLDER}
           ariaLabel={placeholder}
           role="combobox"
           ariaAutoComplete="list"
@@ -463,7 +469,7 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
             event.preventDefault();
           }}
         >
-          <p className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+          <p className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-gray-500">
             {translator.translateText("Anywhere in your network")}
           </p>
 
@@ -472,7 +478,7 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
               className="px-3 py-2 text-xs text-red-600"
               data-testid={`${testId}-error`}
             >
-              {error}
+              <ErrorInSentence message={error} showWhereToLook={true} />
             </p>
           ) : (
             <></>
@@ -552,12 +558,12 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
                           {result.name}
                         </span>
                       </span>
-                      <span className="flex-shrink-0 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                      <span className="flex-shrink-0 text-xs font-semibold uppercase tracking-wider text-gray-500">
                         {result.siteType}
                       </span>
                     </div>
                     {result.path ? (
-                      <div className="mt-0.5 truncate pl-3 text-[11px] leading-4 text-gray-500">
+                      <div className="mt-0.5 truncate pl-3 text-xs leading-4 text-gray-500">
                         {result.path}
                       </div>
                     ) : (
@@ -571,7 +577,7 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
 
           {isTruncated ? (
             <p
-              className="border-t border-gray-100 px-3 py-2 text-[11px] text-gray-500"
+              className="border-t border-gray-100 px-3 py-2 text-xs text-gray-500"
               data-testid={`${testId}-truncated`}
             >
               {translator.translateText(

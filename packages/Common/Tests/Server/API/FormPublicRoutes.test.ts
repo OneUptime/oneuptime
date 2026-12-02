@@ -86,6 +86,7 @@ import http from "http";
 import jwt from "jsonwebtoken";
 import { AddressInfo } from "net";
 import timers from "timers";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
 
 /*
  * A handler's refusal travels as next(err), and Express leaves a router
@@ -620,6 +621,7 @@ describe("the public form routes over HTTP", () => {
      * middleware. Nothing here reads the database.
      */
     jest.spyOn(UserService, "isUserBlocked").mockResolvedValue(false);
+    treatEverySessionAsLive();
     jest.spyOn(UserService, "updateLastActive").mockResolvedValue(undefined);
     jest
       .spyOn(AccessTokenService, "getUserGlobalAccessPermission")
@@ -1572,11 +1574,19 @@ describe("the public form routes over HTTP", () => {
 
       expect(created.data.createdByUserId).toBeUndefined();
       expect(created.props).toEqual({ isRoot: true });
-      expect(
-        Object.keys(
-          getPublicForm.mock.calls[0]![0] as Record<string, unknown>,
-        ).sort(),
-      ).toEqual(["clientIp", "shareKey"]);
+      /*
+       * The link's key, the trusted address, and a reader of the form's own
+       * sign-in cookie (#10249) - nothing of the OneUptime session.
+       */
+      const asked: Record<string, unknown> = getPublicForm.mock
+        .calls[0]![0] as Record<string, unknown>;
+
+      expect(Object.keys(asked).sort()).toEqual([
+        "clientIp",
+        "formSession",
+        "shareKey",
+      ]);
+      expect(typeof asked["formSession"]).toBe("function");
     });
 
     /*

@@ -1,7 +1,11 @@
+import { DELETED_BY_USER_ID_COLUMN } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187480000-DropDeletedByUserColumns";
+import { RecordActorUtil } from "../../../../Types/Database/RecordActor";
 import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { AddCloudConnection1805400000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1805400000000-AddCloudConnection";
 import { AddCloudResourceCloudConnectionIndexAndKey1805450000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1805450000000-AddCloudResourceCloudConnectionIndexAndKey";
 import { AddCloudConnectionStreams1808992600000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1808992600000-AddCloudConnectionStreams";
+import { AddCloudConnectionStreamState1808995100000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1808995100000-AddCloudConnectionStreamState";
+import { AddCloudConnectionAddedMetrics1809185310000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809185310000-AddCloudConnectionAddedMetrics";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import CloudResource from "../../../../Models/DatabaseModels/CloudResource";
@@ -27,8 +31,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  * all the time.
  *
  * Later migrations add columns to "CloudConnection" (the streams' key,
- * when it was made and what they delivered): together with the table they
- * must give exactly the columns the model declares.
+ * when it was made and what they delivered, where an Azure stream's event
+ * hubs were read to, and the metrics people add to what it reads):
+ * together with the table they must give exactly the columns the model
+ * declares.
  */
 
 const TABLE_MIGRATION: string = "AddCloudConnection1805400000000";
@@ -49,6 +55,9 @@ const MIGRATIONS: Array<MigrationClass> = [
 // Every later migration that adds a column to "CloudConnection", oldest first.
 const COLUMN_MIGRATIONS: Array<MigrationClass> = [
   AddCloudConnectionStreams1808992600000,
+  AddCloudConnectionStreamState1808995100000,
+  // The metrics people add, beyond each resource type's key metrics (#9563).
+  AddCloudConnectionAddedMetrics1809185310000,
 ];
 
 const MIGRATIONS_FOLDER: string = path.join(
@@ -120,7 +129,9 @@ function storedColumnsOf(
   return Object.keys(columns).filter((key: string): boolean => {
     return (
       columns[key]!.type !== TableColumnType.Entity &&
-      columns[key]!.type !== TableColumnType.EntityArray
+      columns[key]!.type !== TableColumnType.EntityArray &&
+      // Added to every table later (AddRecordCreatedByAndLastModifiedColumns, #10290).
+      !RecordActorUtil.isColumn(key)
     );
   });
 }
@@ -224,7 +235,11 @@ describe("the cloud connection migrations", () => {
 
     expect(createTable).toContain('CREATE TABLE "CloudConnection"');
     expect([...columnsOf(createTable), ...added].sort()).toEqual(
-      storedColumnsOf(getTableColumns(new CloudConnection())).sort(),
+      [
+        ...storedColumnsOf(getTableColumns(new CloudConnection())),
+        // Dropped from every table later (DropDeletedByUserColumns, #10469).
+        DELETED_BY_USER_ID_COLUMN,
+      ].sort(),
     );
     // A new connection is read as soon as it is saved.
     expect(createTable).toContain('"isEnabled" boolean NOT NULL DEFAULT true');

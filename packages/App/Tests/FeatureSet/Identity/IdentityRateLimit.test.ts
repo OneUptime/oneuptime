@@ -24,6 +24,10 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import {
+  REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+  REFRESH_TOKEN_UNAVAILABLE_MESSAGE,
+} from "Common/Server/Middleware/IdentityRateLimit";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 const mockRouter: MockIdentityRouter = createMockIdentityRouter();
@@ -157,6 +161,21 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
       "./SsoNotRequiredStandIn",
     ) as typeof import("./SsoNotRequiredStandIn")
   ).ssoNotRequired();
+});
+
+/*
+ * Single sign-on manages nobody's sign-in here: setting up a second step at
+ * sign-in, claiming an invited account with a password and a password reset
+ * link each ask SsoManagedSignIn first, which reads the server's rule and,
+ * since #9763, every project the person is in. Driven for real in
+ * SignInMatrixSsoAndTwoFactor.test.ts and ForgotPasswordSsoManaged.test.ts.
+ */
+jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
+  return (
+    jest.requireActual(
+      "./SsoManagedSignInStandIn",
+    ) as typeof import("./SsoManagedSignInStandIn")
+  ).ssoManagesNobody();
 });
 
 jest.mock("Common/Server/Infrastructure/Redis", () => {
@@ -368,6 +387,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 const sendErrorResponse: jest.Mock = jest.fn();
 const sendEntityResponse: jest.Mock = jest.fn();
+const sendJsonObjectResponse: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Utils/Response", () => {
   return {
@@ -380,7 +400,10 @@ jest.mock("Common/Server/Utils/Response", () => {
       sendEntityResponse: (...args: Array<unknown>): unknown => {
         return sendEntityResponse(...args);
       },
-      sendJsonObjectResponse: jest.fn(),
+      sendJsonObjectResponse: (...args: Array<unknown>): unknown => {
+        return sendJsonObjectResponse(...args);
+      },
+      setNoCacheHeaders: jest.fn(),
     },
   };
 });
@@ -428,6 +451,9 @@ type AttemptOptions = {
    */
   emailShape?: "string" | "object";
   code?: string;
+
+  // The whole body, for a route that takes another one than the sign-ins.
+  body?: Record<string, unknown>;
   headers?: Record<string, string | Array<string>>;
   socketAddress?: string;
 };
@@ -463,7 +489,7 @@ const attempt: AttemptFunction = async (
       : { _type: "Email", value: emailValue };
 
   const req: ExpressRequest = buildRequest(
-    {
+    options.body || {
       data: {
         email: emailField,
         password: { _type: "HashedString", value: PASSWORD },
@@ -596,6 +622,17 @@ beforeEach(() => {
     .mockResolvedValue(null as never);
 
   jest.spyOn(UserService, "updateOneById").mockResolvedValue(1 as never);
+
+  /*
+   * A sign-in for an address with no account spends a scrypt derivation,
+   * so its refusal takes as long as a wrong password's (#9745,
+   * SignInSaysNothingOfAccounts). These suites count requests, hundreds of
+   * them for addresses nobody has, not the time each takes: the derivation
+   * is skipped here, or each such request would cost tens of milliseconds.
+   */
+  jest
+    .spyOn(PasswordHash, "spendVerificationTime")
+    .mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -612,6 +649,10 @@ describe("the credential routes have a limiter in front of the handler", () => {
     ["/verify-totp-auth"],
     ["/verify-webauthn-auth"],
     ["/verify-totp-enrolment"],
+
+    // A security key in place of an app, to finish that setup (#9764).
+    ["/security-key-enrolment-options"],
+    ["/verify-security-key-enrolment"],
     ["/verify-backup-code"],
 
     /*
@@ -628,6 +669,22 @@ describe("the credential routes have a limiter in front of the handler", () => {
      * looks its token up. Limited on a bucket of its own (MagicLink).
      */
     ["/login-with-magic-link"],
+
+    /*
+     * Nor this one -- its credential is an invited address's registration
+     * token, a server-minted random UUID -- but anonymous, and every request
+     * looks its token up. Limited on a bucket of its own (SignUpInvitation);
+     * see "POST /sign-up-invitation" below.
+     */
+    ["/sign-up-invitation"],
+
+    /*
+     * The same bucket's: the project's SSO page an invitation opens for
+     * someone who has signed up sends its single-use link here (#10178).
+     * Its signature is checked before anything is read, but every ask that
+     * passes looks its token up.
+     */
+    ["/invitation-sso-sign-in"],
   ])("%s runs middleware before its handler", (uri: string) => {
     expect(mockRouter.matchAll("post", uri).length).toBeGreaterThan(1);
   });
@@ -653,11 +710,10 @@ describe("the credential routes have a limiter in front of the handler", () => {
    * The routes listed below take no password and no second factor. They are
    * not unlimited in any dangerous sense -- /signup, /forgot-password and
    * /send-magic-link sit behind the captcha and count the mail they send
-   * per caller and per address (PublicMessageRateLimit), /verify-email,
-   * /reset-password and /refresh-token carry a server-minted single-use
-   * token, and /logout revokes rather than grants -- but none of them is a
-   * guessing oracle against a stored credential, which is what
-   * IdentityRateLimit exists to bound.
+   * per caller and per address (PublicMessageRateLimit), /verify-email and
+   * /reset-password carry a server-minted single-use token, and /logout
+   * revokes rather than grants -- while /refresh-token now carries its own
+   * IdentityRateLimitBucket.RefreshToken limiter.
    */
   const ROUTES_THAT_ACCEPT_NO_CREDENTIAL: Array<string> = [
     "/signup",
@@ -665,7 +721,6 @@ describe("the credential routes have a limiter in front of the handler", () => {
     "/send-magic-link",
     "/verify-email",
     "/reset-password",
-    "/refresh-token",
     "/logout",
   ];
 
@@ -708,6 +763,77 @@ describe("the credential routes have a limiter in front of the handler", () => {
     expect(postRoutes.length).toBeGreaterThanOrEqual(
       ROUTES_THAT_ACCEPT_NO_CREDENTIAL.length + 6,
     );
+  });
+});
+
+/*
+ * The sign-up page an invitation opens asks POST /sign-up-invitation, with
+ * the invited address and its registration token at the top of the body.
+ * Nothing is guessed there -- the token is a server-minted random UUID --
+ * but every ask looks its token up, so the limiter in front of it bounds
+ * work, on a bucket of its own (SIGN_UP_INVITATION_BUCKET).
+ */
+describe("POST /sign-up-invitation", () => {
+  // The shipped budget, restated so a change to it has to be deliberate.
+  const SIGN_UP_INVITATION_LIMIT: number = 150;
+
+  // Not a UUID, so the handler answers none before it reads anything.
+  const ask: (from?: string) => Promise<AttemptResult> = (
+    from: string = REAL_CLIENT_IP,
+  ): Promise<AttemptResult> => {
+    return attempt({
+      uri: "/sign-up-invitation",
+      body: { email: "invited@example.com", token: "not-a-token" },
+      headers: { "x-forwarded-for": from },
+      socketAddress: from,
+    });
+  };
+
+  it("lets one address ask a hundred and fifty times a quarter hour, then refuses it before the handler", async () => {
+    for (let index: number = 0; index < SIGN_UP_INVITATION_LIMIT; index++) {
+      expect((await ask()).reachedHandler).toBe(true);
+    }
+
+    // Each answered by the handler: none, for a token that is not one.
+    expect(sendJsonObjectResponse).toHaveBeenCalledTimes(
+      SIGN_UP_INVITATION_LIMIT,
+    );
+
+    const refused: AttemptResult = await ask();
+
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+    expect(Number(refused.retryAfter)).toBeGreaterThan(0);
+    expect(sendJsonObjectResponse).toHaveBeenCalledTimes(
+      SIGN_UP_INVITATION_LIMIT,
+    );
+
+    // Another address has an allowance of its own.
+    expect((await ask("198.51.100.77")).reachedHandler).toBe(true);
+  });
+
+  /*
+   * An office invited together opens its links behind one address while the
+   * rest of it signs in: the asks are counted apart, and spending them
+   * leaves that address's sign-ins as they were.
+   */
+  it("counts its asks under keys of its own, apart from the sign-ins of the same address", async () => {
+    await ask();
+
+    const keys: Array<string> = Array.from(redisClient.counters.keys());
+
+    expect(keys).toHaveLength(2);
+
+    for (const key of keys) {
+      expect(key.startsWith("identity:rl:sign-up-invitation:")).toBe(true);
+    }
+
+    for (let index: number = 0; index < SIGN_UP_INVITATION_LIMIT; index++) {
+      await ask();
+    }
+
+    expect((await ask()).reachedHandler).toBe(false);
+    expect((await attempt({ uri: "/login" })).reachedHandler).toBe(true);
   });
 });
 
@@ -972,6 +1098,48 @@ describe("the ways a caller might try to buy a fresh bucket", () => {
     expect(refused.reachedHandler).toBe(false);
     expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
   });
+
+  /*
+   * The security key's way through the same setup (#9764): both requests
+   * carry the password again, so both are password oracles, and an
+   * attacker refused at the other second steps must not find a fresh
+   * budget here.
+   */
+  it.each([
+    ["/security-key-enrolment-options"],
+    ["/verify-security-key-enrolment"],
+  ])("%s shares the second-step budget", async (uri: string) => {
+    for (let i: number = 0; i < PER_ACCOUNT_LIMIT; i++) {
+      await attempt({ uri: "/verify-totp-auth" });
+    }
+
+    const refused: AttemptResult = await attempt({ uri: uri });
+
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+  });
+
+  it.each([
+    ["/security-key-enrolment-options"],
+    ["/verify-security-key-enrolment"],
+  ])(
+    "%s bounds password guessing aimed at it directly, before the handler reads anything",
+    async (uri: string) => {
+      for (let i: number = 0; i < PER_ACCOUNT_LIMIT; i++) {
+        const allowed: AttemptResult = await attempt({ uri: uri });
+
+        expect(allowed.reachedHandler).toBe(true);
+      }
+
+      findOneBy.mockClear();
+
+      const refused: AttemptResult = await attempt({ uri: uri });
+
+      expect(refused.reachedHandler).toBe(false);
+      expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+      expect(findOneBy).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /*
@@ -1332,5 +1500,45 @@ describe("a request that does not name an account", () => {
 
     expect(refused.reachedHandler).toBe(false);
     expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+  });
+});
+
+describe("POST /refresh-token", () => {
+  const REFRESH_TOKEN_LIMIT: number = 300;
+
+  const refresh: (from?: string) => Promise<AttemptResult> = (
+    from: string = REAL_CLIENT_IP,
+  ): Promise<AttemptResult> => {
+    return attempt({
+      uri: "/refresh-token",
+      body: {},
+      headers: { "x-forwarded-for": from },
+    });
+  };
+
+  it("allows up to the per-IP refresh budget and refuses excess requests with 429 before the handler", async () => {
+    for (let i: number = 0; i < REFRESH_TOKEN_LIMIT; i++) {
+      const allowed: AttemptResult = await refresh();
+      expect(allowed.reachedHandler).toBe(true);
+    }
+
+    const refused: AttemptResult = await refresh();
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.TooManyRequestsException);
+    expect(refused.errorMessage).toBe(REFRESH_TOKEN_RATE_LIMITED_MESSAGE);
+    expect(Number(refused.retryAfter)).toBeGreaterThan(0);
+
+    // Exhausting /refresh-token does not consume /login's allowance.
+    const loginAttempt: AttemptResult = await attempt({ uri: "/login" });
+    expect(loginAttempt.reachedHandler).toBe(true);
+  });
+
+  it("fails closed with 503 when Redis is unavailable", async () => {
+    isRedisConnected = false;
+
+    const refused: AttemptResult = await refresh();
+    expect(refused.reachedHandler).toBe(false);
+    expect(refused.errorCode).toBe(ExceptionCode.ServiceUnavailableException);
+    expect(refused.errorMessage).toBe(REFRESH_TOKEN_UNAVAILABLE_MESSAGE);
   });
 });

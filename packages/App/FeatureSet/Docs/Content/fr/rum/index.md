@@ -36,20 +36,20 @@ Ouvrez **Produits → Ressources → Surveillance des utilisateurs réels**. **T
 - **Paramètres** : **Règles de propriétaire**, **Règles d'étiquettes** et l'interrupteur **Relecture de session** de tout le projet.
 - **Avancé** : **Archivé**, les applications que vous avez archivées.
 
-Le menu latéral d'une application regroupe ses pages ainsi ; **Paramètres**, **Développeurs** et **Avancé** sont repliés au départ :
+Le menu latéral d'une application regroupe ses pages ainsi ; **Développeurs** et **Avancé** sont repliés au départ :
 
 | Section | Pages |
 | --- | --- |
 | **Basique** | **Vue d'ensemble**, **Recommandations**, **Documentation** |
 | **Observabilité** | **Métriques**, **Journaux**, **Traces**, **Clients** |
-| **Relecture de session** | **Relecture de session**, **Parcours utilisateur**, **Utilisateurs des relectures**, **Santé**, **Politique de relecture**, **Journal d'accès aux relectures**, **Documentation** |
-| **Paramètres** | **Paramètres** |
-| **Développeurs** | **Terraform**, **API**, **CLI**, **Assistants IA** |
-| **Avancé** | **Supprimer l'application** |
+| **Analyse produit** | **Utilisateurs**, **Sessions**, **Événements**, **Entonnoirs**, **Rétention des utilisateurs**, **Parcours utilisateur**, **Paramètres d'analyse** |
+| **Relecture de session** | **Relecture de session**, **Utilisateurs des relectures**, **Santé**, **Politique de relecture**, **Signaux de frustration**, **Journal d'accès aux relectures**, **Documentation** |
+| **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistants IA** |
+| **Avancé** | **Paramètres**, **Journaux d'audit**, **Supprimer l'application** |
 
 ## Comment OneUptime reconnaît le RUM
 
-La plupart des questions du type « mon application n'apparaît pas » se terminent ici. OneUptime décide, pour chaque lot de télémétrie à son arrivée, à partir de ses **attributs de ressource** :
+La plupart des questions du type « mon application n'apparaît pas » se terminent ici. Tout ce qu'envoie une clé **Navigateur** est du RUM navigateur, et tout ce qu'envoie une clé **Mobile** est du RUM mobile, quoi que dise sa ressource. Avec toute autre clé, OneUptime décide, pour chaque lot de télémétrie à son arrivée, à partir de ses **attributs de ressource** :
 
 1. Un lot dont la ressource porte `browser.platform`, `browser.language` ou un `browser.brands` non vide est du RUM **navigateur**.
 2. Sinon, un lot avec `device.id` ou `device.model.identifier` est du RUM **mobile**.
@@ -71,29 +71,30 @@ Les SDK backend ne définissent jamais `browser.*`, `device.id` ni `device.model
 OneUptime retrouve l'application par son `service.name`, sans tenir compte de la casse, et la crée si le projet n'en a pas. Un nouveau `service.name` démarre une nouvelle application : gardez-le donc stable et distinguez les environnements par une étiquette plutôt que par un nouveau nom. [Gérer les applications](/docs/rum/applications) couvre les noms, les étiquettes, les propriétaires et la rétention.
 
 > [!IMPORTANT]
-> Le SDK OpenTelemetry pour navigateur n'ajoute aucun attribut `browser.*` tant que vous n'ajoutez pas le détecteur de ressources du navigateur ou ne les définissez pas vous-même. Avec seulement `service.name`, la télémétrie devient un service backend, pas une application RUM. [Configuration navigateur](/docs/rum/browser-setup) montre les deux façons de faire.
+> Le SDK OpenTelemetry pour navigateur n'ajoute aucun attribut `browser.*` tant que vous n'ajoutez pas le détecteur de ressources du navigateur ou ne les définissez pas vous-même. Envoyée avec une clé Navigateur, la télémétrie reste une application RUM, mais sa page **Clients** ne liste aucune plateforme ; avec toute autre clé et seulement `service.name`, elle devient un service backend, pas une application RUM. [Configuration navigateur](/docs/rum/browser-setup) montre les deux façons de faire.
 
 ## Ce que vous obtenez
 
 | Où | Ce qui s'affiche |
 | --- | --- |
-| **Vue d'ensemble** | Des tuiles pour **Chargements de page**, **Temps de chargement de la page (p95)**, **Événements**, **Taux d'erreur**, **Durée des événements (p95)**, **Exceptions**, **Clients** et **Sessions recorded**, et des graphiques de tendance sur la période choisie. |
-| **Core Web Vitals** | Une carte de la vue d'ensemble avec LCP, INP, CLS, FCP et TTFB, chacun évalué selon les seuils de Google, et l'INP de chaque route d'une application monopage. Voir [Core Web Vitals](/docs/rum/web-vitals) et [Applications monopages](/docs/rum/web-vitals#applications-monopages). |
+| **Vue d'ensemble** | Les tuiles d'une application web pour **Chargements de page**, **Temps de chargement de la page (p95)**, **Événements**, **Taux d'erreur**, **Durée des événements (p95)**, **Exceptions**, **Clients** et **Sessions enregistrées**, ou celles d'une application mobile pour **Sessions**, **Sessions sans plantage** avec ses installations sans plantage, **Plantages**, **ANR**, **Démarrages de l'application**, **Démarrage à froid (p95)**, **Images figées** et **Taux d'erreur**, et des graphiques de tendance sur la période choisie. |
+| **Core Web Vitals** | Une carte de la vue d'ensemble d'une application web avec LCP, INP, CLS, FCP et TTFB, chacun évalué selon les seuils de Google, et l'INP de chaque route d'une application monopage. Voir [Core Web Vitals](/docs/rum/web-vitals) et [Applications monopages](/docs/rum/web-vitals#applications-monopages). |
 | **Métriques**, **Journaux**, **Traces** | Les explorateurs de télémétrie, limités à cette application. |
 | **Clients** | Les plateformes de navigateur et les modèles d'appareil sur lesquels l'application a été utilisée : une courte liste par plateforme, jamais une ligne par utilisateur. |
+| **Analyse produit** | Utilisateurs actifs, nouveaux, récurrents et inactifs et sessions par appareil, navigateur, pays et page, comptés à partir des sessions enregistrées, et les événements que votre app envoie, en tendances, entonnoirs et rétention : voir [Analyse produit](/docs/rum/product-analytics). |
 | **Relecture de session** | Des enregistrements de vraies sessions, à côté de leurs erreurs, traces et journaux : voir [Relecture de session](/docs/telemetry/session-replay). |
-| **Recommandations** | Des moniteurs prêts à l'emploi pour l'application : Core Web Vitals dégradés, requêtes en échec, exceptions du navigateur et, dès qu'elle enregistre, budgets de relecture de session. |
+| **Recommandations** | Des moniteurs prêts à l'emploi adaptés à l'application : Core Web Vitals dégradés et exceptions du navigateur pour une application web ; plantages, ANR, démarrages à froid lents, images figées et application qui cesse d'envoyer des données pour une application mobile ; requêtes en échec pour les deux ; et, dès qu'elle enregistre, budgets de relecture de session. |
 
-Les chiffres viennent des spans que votre instrumentation envoie. **Chargements de page** compte le span `documentLoad` que l'instrumentation de chargement de page enregistre à chaque chargement complet : un changement de route dans une application monopage n'est donc pas un chargement de page.
+Les chiffres viennent des spans que votre instrumentation envoie. **Chargements de page** compte le span `documentLoad` que l'instrumentation de chargement de page enregistre à chaque chargement complet : un changement de route dans une application monopage n'est donc pas un chargement de page. Les tuiles d'une application mobile comptent ce qu'[OpenTelemetry Android](/docs/rum/android-setup) envoie de lui-même : ses sessions, ses plantages, ses ANR, ses démarrages et ses images lentes et figées.
 
-Une application affiche **Connecté** tant que la télémétrie arrive, et **Déconnecté** après 15 minutes sans télémétrie. Le temps pendant lequel OneUptime lui-même était arrêté ou rattrapait sa file d'ingestion ne compte pas dans ces 15 minutes.
+Une application affiche **Reçoit des données** tant que la télémétrie arrive, et **Aucun trafic récent** après 15 minutes sans télémétrie, ce qui est normal tant que personne n'utilise l'application. Une application ajoutée à la main affiche **En attente de données** jusqu'à l'arrivée de ses premières données. Le temps pendant lequel OneUptime lui-même était arrêté ou rattrapait sa file d'ingestion ne compte pas dans ces 15 minutes.
 
 ## Bien démarrer
 
 :::steps
 ### Créer une clé d'ingestion
 
-Ouvrez **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** et cliquez sur **Créer une clé d'ingestion**. Une application web a besoin d'une clé **Navigateur**, qui ne fonctionne que depuis les origines que vous listez. Une application mobile a besoin d'une clé **Serveur**, car un SDK mobile n'envoie pas d'en-tête `Origin`.
+Ouvrez **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** et cliquez sur **Créer une clé d'ingestion**. Une application web a besoin d'une clé **Navigateur**, qui ne fonctionne que depuis les origines que vous listez. Une application mobile a besoin d'une clé **Mobile**, épinglée au `service.name` de l'application : elle est livrée dans l'application, elle ne peut donc envoyer que les traces, les journaux, les métriques et les relectures de session de cette application.
 
 ### Instrumenter votre application
 

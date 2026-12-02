@@ -13,27 +13,45 @@ import CodeFixTaskType, {
 import CodeFixTaskContext, {
   getCodeTaskRequest,
   getGitHubTaskContext,
+  getInfrastructureFixTaskContext,
+  getTelemetryLeakFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
   InvestigationCodeFixTaskContext,
 } from "../../Types/AI/CodeFixTaskContext";
 import { CodeTaskChanges, CodeTaskOutcome } from "../../Types/AI/CodeTask";
+import LlmType from "../../Types/LLM/LlmType";
+import CarriedRecords, {
+  CarriedRecordIds,
+} from "../../Types/AI/CarriedRecords";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
+import CreateLimit from "../Types/Database/CreateLimit";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnFind } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
 import ProjectService from "./ProjectService";
 import Model from "../../Models/DatabaseModels/AIRun";
 import { applyAIRunPrivacyFilter } from "../Utils/AI/AIRunPrivacyFilter";
+import {
+  AI_RUN_ABOUT_KEYS,
+  AI_RUN_DATA_SECURITY_KEYS,
+} from "../Utils/AI/AIRunOutputReadFilter";
+import GlobalRunnerRepositoryTokens from "../Utils/Runner/GlobalRunnerRepositoryTokens";
 import CodeFixClaimQuery, {
   CodeFixClaimQueryFacts,
   CodeFixClaimStatement,
 } from "../Utils/AI/CodeFix/CodeFixClaimQuery";
+import CodeFixOnItsWay from "../Utils/AI/CodeFix/CodeFixOnItsWay";
 import { CodeWorker } from "../../Types/Runner/CodeRepositoryRunner";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
+import { AIRunSubject, getProductsOfAIRun } from "../../Types/AI/AIRunProducts";
+import ProductSwitchedOffException from "../../Types/Exception/ProductSwitchedOffException";
+import ProductKey from "../../Types/Product/ProductKey";
+import { ServerProductOffReason } from "../../Types/Product/ServerProducts";
 import { UpdateQueryBuilder, UpdateResult } from "typeorm";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 
@@ -49,11 +67,16 @@ export interface AIRunTransitionSet {
   handedBackCount?: number | undefined;
   startedAt?: Date | undefined;
   lastHeartbeatAt?: Date | undefined;
+  // When a run sent back to the queue is due (AIRunRetryPolicy).
+  retryAt?: Date | undefined;
   completedAt?: Date | undefined;
   errorMessage?: string | undefined;
   llmCallCount?: number | undefined;
   toolCallCount?: number | undefined;
   totalTokens?: number | undefined;
+  // The model that wrote a completed run's answer, and its provider's type.
+  modelName?: string | undefined;
+  llmProviderType?: LlmType | undefined;
   codeFixRecommendation?: AIRunCodeFixRecommendation | undefined;
   // The claiming agent's id as a string (ObjectID.toString()) — see above.
   aiAgentId?: string | undefined;
@@ -73,6 +96,14 @@ export interface AIRunTransitionSet {
   taskOutcome?: CodeTaskOutcome | undefined;
   codeChanges?: CodeTaskChanges | undefined;
   needsUserInput?: boolean | undefined;
+  /*
+   * A code task's turn tried again by itself (CodeFixAutoRetry): how many
+   * times it was, when the next attempt may start (null once a worker has
+   * it) and what the attempt before failed with.
+   */
+  autoRetryCount?: number | undefined;
+  nextAttemptAt?: Date | null | undefined;
+  retryReason?: string | undefined;
 }
 
 export class Service extends DatabaseService<Model> {
@@ -99,10 +130,24 @@ export class Service extends DatabaseService<Model> {
     expectedLastHeartbeatAt?: Date | undefined;
     set: AIRunTransitionSet;
   }): Promise<number> {
+    /*
+     * Held to what each column takes, as every raw write path must
+     * (truncateStringColumnsToMaxLength): this UPDATE skips the checks a
+     * service write makes. errorMessage is varchar(500), and its callers
+     * pass on what others said - a Runner's report of a git failure
+     * (update-task-status), an LLM provider's error - which is often
+     * longer. Unclamped, Postgres refused the whole UPDATE, the run was
+     * never closed, and it sat Running until the stale-run sweeper failed
+     * it without saying why (issue #6144).
+     */
+    const set: AIRunTransitionSet = this.truncateStringColumnsToMaxLength({
+      ...data.set,
+    } as Record<string, unknown>) as unknown as AIRunTransitionSet;
+
     const queryBuilder: UpdateQueryBuilder<Model> = this.getRepository()
       .createQueryBuilder()
       .update(Model)
-      .set(data.set as QueryDeepPartialEntity<Model>)
+      .set(set as QueryDeepPartialEntity<Model>)
       .where('"_id" = :id', { id: data.aiRunId.toString() })
       .andWhere('"status" = :fromStatus', { fromStatus: data.fromStatus })
       .andWhere('"deletedAt" IS NULL');
@@ -127,10 +172,11 @@ export class Service extends DatabaseService<Model> {
   /*
    * Count one production telemetry tool call of a code-fix run, when the run
    * may still make one: a single conditional UPDATE that adds one to the
-   * run's toolCallCount while it is below `maxToolCalls`, the run is a
-   * Running code-fix run and it is claimed by `aiAgentId`. True when the
-   * call was counted - false when the run is at its cap or moved on - so two
-   * calls at the same moment cannot both take the last one.
+   * run's toolCallCount while the run is a Running code-fix run claimed by
+   * `aiAgentId` - and, when the project set a limit of tool calls per run,
+   * while the count is below it. True when the call was counted - false
+   * when the run is at that limit or moved on - so two calls at the same
+   * moment cannot both take the last one.
    *
    * For a code-fix run toolCallCount counts the tool calls the SERVER
    * executed for it (CodeAgentTelemetry); its file and command tools run on
@@ -140,9 +186,13 @@ export class Service extends DatabaseService<Model> {
   public async reserveCodeAgentToolCall(data: {
     aiRunId: ObjectID;
     aiAgentId: ObjectID;
-    maxToolCalls: number;
+    /*
+     * The project's limit of tool calls per run, or null for none (the
+     * default, issue #6440): the call is then counted, never refused.
+     */
+    maxToolCalls: number | null;
   }): Promise<boolean> {
-    const result: UpdateResult = await this.getRepository()
+    let update: UpdateQueryBuilder<Model> = this.getRepository()
       .createQueryBuilder()
       .update(Model)
       .set({
@@ -155,10 +205,15 @@ export class Service extends DatabaseService<Model> {
       .andWhere('"status" = :status', { status: AIRunStatus.Running })
       .andWhere('"aiAgentId" = :aiAgentId', {
         aiAgentId: data.aiAgentId.toString(),
-      })
-      .andWhere('COALESCE("toolCallCount", 0) < :maxToolCalls', {
+      });
+
+    if (data.maxToolCalls !== null) {
+      update = update.andWhere('COALESCE("toolCallCount", 0) < :maxToolCalls', {
         maxToolCalls: data.maxToolCalls,
-      })
+      });
+    }
+
+    const result: UpdateResult = await update
       .andWhere('"deletedAt" IS NULL')
       .execute();
 
@@ -279,7 +334,24 @@ export class Service extends DatabaseService<Model> {
      * for a Runner that can do it instead of failing in one that cannot.
      */
     supportedTaskTypes?: Array<CodeFixTaskType> | null | undefined;
+    /*
+     * Whether the claiming Runner pushes with a token OneUptime makes for
+     * its run, and has OneUptime open its pull requests
+     * (RunnerCodeFixCapability.ServerOpensPullRequests): only such a
+     * global Runner takes a GitLab repository's runs where global Runners
+     * never hold a connection's own token (CodeFixClaimQuery).
+     */
+    pushesWithRunTokens?: boolean | undefined;
   }): Promise<Model | null> {
+    /*
+     * No code fix is handed to an AI agent while the server has Code
+     * switched off (#9489): a fix queued before it was switched off waits,
+     * and is handed out once Code is on again.
+     */
+    if (await ServerProducts.getOffReasonOfServerWork(ProductKey.Code)) {
+      return null;
+    }
+
     const maxClaimAttempts: number = 5;
 
     // A null recipe is FixException (rows created before recipes existed).
@@ -298,6 +370,7 @@ export class Service extends DatabaseService<Model> {
           worker: data.worker,
           projectId: data.projectId,
           claimableTaskTypes,
+          pushesWithRunTokens: data.pushesWithRunTokens,
         });
 
       if (!candidateId) {
@@ -342,6 +415,8 @@ export class Service extends DatabaseService<Model> {
           lastHeartbeatAt: OneUptimeDate.getCurrentDate(),
           attemptCount: (run.attemptCount || 0) + 1,
           aiAgentId: data.aiAgentId.toString(),
+          // A turn tried again by itself waits for nothing once it is taken.
+          nextAttemptAt: null,
         },
       });
 
@@ -422,6 +497,40 @@ export class Service extends DatabaseService<Model> {
           ? null
           : "Queued GitHub run has no complete GitHub conversation in its task context.";
       } else if (
+        run.codeFixTaskType === CodeFixTaskType.FixInfrastructureCode
+      ) {
+        /*
+         * The fix of a group of Data Security issues' cause (#10370): its
+         * request and the stores it fixes, and the repository a person
+         * confirmed for it - without either, nothing to do or nowhere to.
+         */
+        if (
+          !getInfrastructureFixTaskContext(run.taskContext?.infrastructureFix)
+        ) {
+          missingContextMessage =
+            "Queued infrastructure fix has no request in its task context.";
+        } else if (!run.codeRepositoryId) {
+          missingContextMessage =
+            "The repository this infrastructure fix was asked in is no longer connected to the project.";
+        }
+      } else if (
+        run.codeFixTaskType === CodeFixTaskType.FixSensitiveDataInTelemetry
+      ) {
+        /*
+         * A service's telemetry leaks, fixed in its code (#10367): its
+         * request and its leaks, and the repository they are written in -
+         * without either, nothing to do or nowhere to.
+         */
+        if (
+          !getTelemetryLeakFixTaskContext(run.taskContext?.telemetryLeakFix)
+        ) {
+          missingContextMessage =
+            "Queued telemetry fix has no request in its task context.";
+        } else if (!run.codeRepositoryId) {
+          missingContextMessage =
+            "The repository this telemetry fix was asked in is no longer connected to the project.";
+        }
+      } else if (
         run.codeFixTaskType === CodeFixTaskType.ImproveLogging ||
         run.codeFixTaskType === CodeFixTaskType.ImproveTracing
       ) {
@@ -455,6 +564,24 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * The claim's facts with this install's rule for global Runners and the
+   * repositories whose token is their connection's own: on OneUptime Cloud
+   * a global Runner takes none of their runs - a GitLab repository's only
+   * while GitLab makes it a token for each run, and only a Runner that
+   * pushes with one takes them (GlobalRunnerRepositoryTokens). The claim and
+   * the queue count read it the same way.
+   */
+  public static withRepositoryTokenRule(
+    facts: CodeFixClaimQueryFacts,
+  ): CodeFixClaimQueryFacts {
+    return {
+      ...facts,
+      keepsConnectionRepositoriesOff:
+        GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners(),
+    };
+  }
+
+  /*
    * The id of the oldest queued code-fix run this worker may take now, or
    * null (CodeFixClaimQuery: the repository's Runner choice, read through
    * the run's repository as it is now).
@@ -464,7 +591,9 @@ export class Service extends DatabaseService<Model> {
     facts: CodeFixClaimQueryFacts,
   ): Promise<string | null> {
     const statement: CodeFixClaimStatement =
-      CodeFixClaimQuery.getNextRunStatement(facts);
+      CodeFixClaimQuery.getNextRunStatement(
+        Service.withRepositoryTokenRule(facts),
+      );
 
     const rows: Array<{ _id?: unknown }> =
       (await this.getRepository().manager.query(
@@ -486,8 +615,15 @@ export class Service extends DatabaseService<Model> {
   public async countClaimableCodeFixRuns(
     facts: CodeFixClaimQueryFacts,
   ): Promise<number> {
+    // None while Code is switched off: none would be handed out (see the claim).
+    if (await ServerProducts.getOffReasonOfServerWork(ProductKey.Code)) {
+      return 0;
+    }
+
     const statement: CodeFixClaimStatement =
-      CodeFixClaimQuery.getCountStatement(facts);
+      CodeFixClaimQuery.getCountStatement(
+        Service.withRepositoryTokenRule(facts),
+      );
 
     const rows: Array<{ count?: unknown }> =
       (await this.getRepository().manager.query(
@@ -508,7 +644,9 @@ export class Service extends DatabaseService<Model> {
    * run side by side, not just whichever was created last.
    *
    * codeFixTaskType is normalized on the returned models: legacy null rows
-   * come back as FixException.
+   * come back as FixException. A run may be a later turn of its Code task -
+   * a fix asked again from Code (Try again) carries the exception and the
+   * recipe too - and names its task in codeTaskId.
    */
   @CaptureSpan()
   public async getLatestCodeFixRunPerTaskType(data: {
@@ -534,6 +672,7 @@ export class Service extends DatabaseService<Model> {
             errorMessage: true,
             createdAt: true,
             codeFixTaskType: true,
+            codeTaskId: true,
           },
           sort: {
             createdAt: SortOrder.Descending,
@@ -623,6 +762,40 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * ONEUPTIME AI STARTS NOTHING ON A PRODUCT SWITCHED OFF ON THE SERVER
+   * (#9489).
+   *
+   * Every run - an investigation, a fix, a code fix, a conversation - is
+   * created here, as the server, whoever asked for it: a person's route, a
+   * create hook, a job, a GitHub event. A run that works on a product the
+   * server has switched off (Types/AI/AIRunProducts: its incident's or
+   * alert's, Code for a code fix, AI Chat for a conversation, Runbooks for a
+   * runbook pick) is refused before anything is written, with what happened
+   * and who can switch it on: a switched-off product's data does not change,
+   * not even by OneUptime AI. A route says so first, and the investigation
+   * queue quietly starts nothing; this holds whoever comes here.
+   */
+  public async getOffProductOfRun(run: AIRunSubject): Promise<{
+    product: ProductKey;
+    reason: ServerProductOffReason;
+  } | null> {
+    return await ServerProducts.getFirstOffOfServerWork(
+      getProductsOfAIRun(run),
+    );
+  }
+
+  public async assertProductsAreOn(run: AIRunSubject): Promise<void> {
+    const off: {
+      product: ProductKey;
+      reason: ServerProductOffReason;
+    } | null = await this.getOffProductOfRun(run);
+
+    if (off) {
+      throw new ProductSwitchedOffException(off);
+    }
+  }
+
+  /*
    * Stamp CodeFix runs with the project's next task number, so every AI task
    * has the short human-citable handle "#42" that incidents and alerts have.
    *
@@ -646,6 +819,11 @@ export class Service extends DatabaseService<Model> {
     const projectId: ObjectID | undefined =
       createBy.data.projectId || createBy.props.tenantId || undefined;
 
+    // Not on a product switched off on the server (see the helper).
+    await this.assertProductsAreOn(createBy.data);
+
+    await this.carryWhatTheTurnCarries(createBy.data);
+
     if (
       createBy.data.runType === AIRunType.CodeFix &&
       projectId &&
@@ -664,11 +842,133 @@ export class Service extends DatabaseService<Model> {
     return { createBy, carryForward: null };
   }
 
+  /*
+   * One fix at a time of the same problem (CodeFixOnItsWay, #9882): a fix's
+   * run - a task's first turn, or a fix asked again - is written only while
+   * no fix of the exception, incident, alert, insight, trace or service it
+   * is a fix of is queued or running, a reply in Code included. Decided
+   * with the INSERT, in its transaction, under the project's lock, so two
+   * fixes asked at once cannot both be written; every path that creates a
+   * fix asks the same rule first, in its own words. Asked of every create,
+   * one that skips its hooks too. A reply, a request, a chat or an
+   * investigation is a fix of nothing: null.
+   */
+  protected override async getCreateLimit(
+    createBy: CreateBy<Model>,
+  ): Promise<CreateLimit | null> {
+    return CodeFixOnItsWay.getCreateLimit(createBy.data);
+  }
+
+  /*
+   * WHAT A TURN CARRIES, AND ITS TASK WITH IT (#9186).
+   *
+   * A turn of a Code task carries the incidents and alerts its request names
+   * as context, beside any its caller said it carries (a postmortem action
+   * item's incident): written on the run as it is created, so no moment has
+   * it without them. A task carries what every one of its turns carries - a
+   * task is one conversation, and every turn shows what was added to it -
+   * so a reply's are added to its task first: the task, its other turns and
+   * its pull request are then read only by those who may read them
+   * (AIRunOutputReadFilter). Added, never replaced, in one statement, so two
+   * replies at once lose nothing; an id the task carries already is not
+   * added again.
+   */
+  private async carryWhatTheTurnCarries(run: Model): Promise<void> {
+    const carried: CarriedRecordIds = CarriedRecords.merge(
+      CarriedRecords.ofRow(run),
+      CarriedRecords.ofTaskContext(run.taskContext),
+    );
+
+    CarriedRecords.writeTo(run, carried);
+
+    if (!run.codeTaskId || CarriedRecords.isNone(carried)) {
+      return;
+    }
+
+    const task: Model | null = await this.findOneById({
+      id: run.codeTaskId,
+      select: {
+        _id: true,
+        carriedIncidentIds: true,
+        carriedAlertIds: true,
+      },
+      props: { isRoot: true },
+    });
+
+    if (!task) {
+      // A reply to no task is refused by its caller; it carries its own.
+      return;
+    }
+
+    await this.addCarriedRecords({
+      runId: run.codeTaskId,
+      records: CarriedRecords.without(carried, CarriedRecords.ofRow(task)),
+    });
+  }
+
+  /*
+   * Adds records to what a run carries (#9186): appended to its lists in one
+   * UPDATE, so a write beside it loses nothing. A record listed twice is
+   * read as once.
+   */
+  @CaptureSpan()
+  public async addCarriedRecords(data: {
+    runId: ObjectID;
+    records: CarriedRecordIds;
+  }): Promise<void> {
+    if (CarriedRecords.isNone(data.records)) {
+      return;
+    }
+
+    const set: Record<string, () => string> = {};
+    const parameters: Record<string, string> = {};
+
+    if (data.records.incidentIds.length > 0) {
+      set["carriedIncidentIds"] = (): string => {
+        return `COALESCE("carriedIncidentIds", CAST('[]' AS jsonb)) || CAST(:carriedIncidentIds AS jsonb)`;
+      };
+      parameters["carriedIncidentIds"] = JSON.stringify(
+        data.records.incidentIds,
+      );
+    }
+
+    if (data.records.alertIds.length > 0) {
+      set["carriedAlertIds"] = (): string => {
+        return `COALESCE("carriedAlertIds", CAST('[]' AS jsonb)) || CAST(:carriedAlertIds AS jsonb)`;
+      };
+      parameters["carriedAlertIds"] = JSON.stringify(data.records.alertIds);
+    }
+
+    await this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set(set as QueryDeepPartialEntity<Model>)
+      .where('"_id" = :id', { id: data.runId.toString() })
+      .setParameters(parameters)
+      .execute();
+  }
+
   protected override async onBeforeFind(
     findBy: FindBy<Model>,
   ): Promise<OnFind<Model>> {
     findBy.query = applyAIRunPrivacyFilter(findBy.query, findBy.props);
     return { findBy, carryForward: null };
+  }
+
+  /*
+   * The read hook keeps a chat or investigation run to who started it: a
+   * condition on the run's type that reads its user (AIRunPrivacyFilter);
+   * and a run about a private incident or alert - by its own keys, its fix,
+   * or the task it is a turn of - to those who see that record
+   * (AIRunOutputReadFilter.applyToRunRow, #9165). See DatabaseService.
+   */
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return [
+      "runType",
+      "userId",
+      ...AI_RUN_ABOUT_KEYS,
+      ...AI_RUN_DATA_SECURITY_KEYS,
+    ];
   }
 
   /*

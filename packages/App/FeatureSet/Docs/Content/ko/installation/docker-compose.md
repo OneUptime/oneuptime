@@ -51,7 +51,7 @@ flowchart TB
 | `probe-1` | `oneuptime/probe` | 모니터의 검사를 실행하는 글로벌 프로브. 호스트의 네트워크를 사용합니다. |
 | `global-runner` | `oneuptime/runner` | 모든 프로젝트의 런북 JavaScript 단계와 OneUptime AI의 코드 수정을 실행하는, 함께 제공되는 글로벌 Runner. |
 | `postgres` | `postgres:15` | 구성과 상태: 모니터, 인시던트, 사용자. `postgres` 볼륨에 저장됩니다. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7` | 텔레메트리: 로그, 메트릭, 트레이스, 예외. `clickhouse` 볼륨에 저장됩니다. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 텔레메트리: 로그, 메트릭, 트레이스, 예외. `clickhouse` 볼륨에 저장됩니다. |
 | `valkey` | `valkey/valkey:9.1-alpine` | 캐시와 큐. 디스크에는 아무것도 보관하지 않습니다. |
 
 > [!NOTE]
@@ -97,6 +97,19 @@ flowchart TB
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### 독립 실행 빠른 시작 (클론 없음, Node.js 없음)
+
+Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 내려받아 바로 실행하세요.
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. 사용자 지정 `HOST`, HTTPS, 포트 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
+
+### 전체 저장소 설치
+
 :::steps
 ### release 브랜치 클론
 
@@ -117,7 +130,7 @@ cp config.example.env config.env
 
 ### 호스트 이름 설정
 
-`config.env`를 열고 `HOST`를 사람들이 OneUptime에 접근할 때 쓸 도메인 이름이나 IP 주소로 설정합니다. `http://`는 붙이지 않습니다. `localhost`는 자신의 컴퓨터에서 OneUptime을 시험해 볼 때만 그대로 두세요.
+`config.env`를 열고 `HOST`를 사람들이 OneUptime에 접근할 때 쓸 도메인 이름이나 IP 주소로 설정합니다. `http://`는 붙이지 않습니다. `localhost`는 자신의 컴퓨터에서 OneUptime을 시험해 볼 때만 그대로 두세요. IPv6 주소는 웹 주소처럼 대괄호로 묶고, 포트가 있으면 그 뒤에 붙입니다: `HOST=[2001:db8::1]:8080`.
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -144,6 +157,8 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 `http://` 뒤에 `HOST`를 붙인 주소(예: `http://localhost`)를 열고 가입합니다. 새 인스턴스의 첫 계정은 마스터 관리자가 되며, `/admin`에서 Admin Dashboard를 열 수 있습니다.
 
 페이지에 접근할 수 있는 사람은 누구나 여러분 다음에 가입할 수 있습니다. 이를 막으려면 Admin Dashboard를 열고 **설정 > 인증**으로 가서 **가입 허용**을 끄세요. 프로젝트에 초대한 사람은 여전히 계정을 만들 수 있습니다.
+
+그다음 `/admin/setup`에서 서버 설정을 마칩니다. 여기서 이메일, SMS, 전화를 설정하고 테스트합니다: [서버 설정 마치기](/docs/installation/self-hosting-guide#서버-설정-마치기)를 참고하세요.
 :::
 
 ### 임의의 비밀 값 생성
@@ -203,9 +218,10 @@ HTTPS를 추가하는 두 가지 방법 중 하나를 고르기 전까지 OneUpt
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다.
+`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 `npm start`가 자동으로 생성하며, `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
 
 #### 새 설정으로 다시 시작
 
@@ -251,7 +267,9 @@ TRUSTED_PROXY_HOPS=2
 npm start
 ```
 
-`npm start`는 새 포트 `localhost:8080`에서 OneUptime을 확인하고 마지막에 다음을 출력합니다: **OneUptime is up!**
+`npm start`는 ingress가 이제 수신하는 `127.0.0.1:8080`에서 OneUptime을 확인하고 마지막에 다음을 출력합니다: **OneUptime is up!**
+
+이제 ingress에는 이 서버만 닿습니다. ingress는 호스트 이름으로 요청을 라우팅합니다. 애플리케이션 전체에 도달하는 것은 `HOST`와 `localhost`뿐이고, 주소 `127.0.0.1`을 포함한 다른 이름은 상태 페이지 도메인으로 처리됩니다. 그래서 프록시는 브라우저가 요청한 이름인 `HOST`를 그대로 전달하고, 프로브는 `http://localhost:8080`을 호출하며, `npm start`를 마무리하는 검사는 `npm run doctor`와 마찬가지로 호스트 이름 `localhost:8080`으로 `127.0.0.1:8080`에 연결합니다.
 
 #### 프록시 구성
 
@@ -303,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -377,7 +395,7 @@ Docker Compose는 서버 한 대에서 각 서비스를 하나씩 실행하므�
 | **방문자 주소** | Admin Dashboard의 **OneUptime 상태** 페이지가 여러 사람이 한 주소에서 로그인한다고 알리지 않습니다. [방문자 주소](#방문자-주소)를 참고하세요. |
 | **백업** | PostgreSQL을 매일 백업하고 사본을 서버 밖으로 옮깁니다. [백업과 복원](#백업과-복원)을 참고하세요. |
 | **이메일** | OneUptime이 초대와 알림을 보낼 수 있도록 Admin Dashboard의 **설정 > 알림 > 이메일**에 메일 서버가 설정되어 있습니다. [SMTP](/docs/emails/smtp)를 참고하세요. |
-| **디스크** | 여유 공간을 지켜봅니다. ClickHouse는 보관하는 텔레메트리에 따라 커집니다([사이징 및 용량 계획](/docs/installation/sizing) 참고). 각 컨테이너의 로그는 최대 1000 MB로 제한됩니다. |
+| **디스크** | 여유 공간을 지켜봅니다. ClickHouse는 보관하는 텔레메트리에 따라 커집니다([사이징 및 용량 계획](/docs/installation/sizing) 참고). 각 컨테이너의 로그는 최대 50 MB(회전 파일 3개)로 제한됩니다. |
 | **업데이트** | OneUptime을 적어도 일주일에 한 번 업데이트합니다. 릴리스는 자주 나옵니다. [OneUptime 업데이트](#oneuptime-업데이트)를 참고하세요. |
 | **고가용성** | 필요하다면 Kubernetes의 [Helm 차트](https://artifacthub.io/packages/helm/oneuptime/oneuptime)로 옮기세요. |
 
@@ -401,7 +419,7 @@ PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러
 :::steps
 ### 백업 스크립트에 데이터베이스 비밀번호 알려 주기
 
-`config.env`에서 `DATABASE_BACKUP_PASSWORD`를 `DATABASE_PASSWORD`의 값으로 설정합니다. 스크립트는 `config.env`를 일반 텍스트로 읽으므로, 함께 제공되는 `${DATABASE_PASSWORD}`는 절대 채워지지 않습니다.
+`config.env`에서 `DATABASE_BACKUP_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 자동으로 재사용합니다(외부 PostgreSQL을 쓰는 경우 전용 비밀번호를 설정하세요).
 
 ### 백업 실행
 
@@ -409,7 +427,9 @@ PostgreSQL에는 모니터, 인시던트, 상태 페이지, 사용자 등 여러
 npm run backup
 ```
 
-sudo 비밀번호를 묻고 `Backups/db-<day of the month>.backup`을 기록하므로, 매일의 백업이 한 달 전의 백업을 대체합니다. 적어도 하루에 한 번 실행하세요.
+`sudo` 없이 Docker를 직접 실행해 `Backups/db-<day of the month>.backup`을 기록하므로, 매일의 백업이 한 달 전의 백업을 대체합니다. 적어도 하루에 한 번 실행하고, `config.env`(특히 `ENCRYPTION_SECRET`)는 별도로 백업하세요.
+
+실행할 때마다 결과가 OneUptime에 전달되므로, Admin Dashboard의 서버 설정에 마지막 백업이 언제 끝났는지 표시되고, 백업이 실패했거나 마지막 백업이 일주일보다 오래되었으면 그렇게 표시됩니다. 덤프가 실패한 실행은 그렇게 알리고 오류로 끝나므로 cron 작업도 알 수 있습니다.
 
 ### 백업을 서버 밖으로 복사
 
@@ -435,12 +455,97 @@ services:
 `10.0.0.5` 자리에는 서버 자신의 사설 주소를 넣고, 공인 주소는 절대 쓰지 마세요. 그리고 먼저 PostgreSQL에 고유한 비밀번호를 주세요([데이터베이스 비밀번호 바꾸기](#데이터베이스-비밀번호-바꾸기) 참고). 그런 다음 `npm start`를 실행하면 PostgreSQL이 그 주소의 포트 5401에서도 응답합니다.
 :::
 
-ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관하며, 이를 백업하는 스크립트는 없습니다. 그 텔레메트리를 남겨야 한다면 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) 같은 ClickHouse 도구로 볼륨을 백업하거나, OneUptime을 멈춘 상태에서 복사하세요.
+ClickHouse는 텔레메트리를 Docker 볼륨 `oneuptime_clickhouse`에 보관합니다. PostgreSQL과 함께 ClickHouse를 백업하려면:
 
-PostgreSQL을 복원하려면 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정합니다. `DATABASE_RESTORE_PASSWORD`는 백업할 때처럼 `DATABASE_PASSWORD`의 값으로, `DATABASE_RESTORE_FILENAME`은 복원할 백업(예: `db-31.backup`)으로 설정합니다. 그런 다음 `bash restore.sh`를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
+- **소규모 인스턴스**: `--with-clickhouse` 옵션을 전달하여(`npm run backup -- --with-clickhouse` 또는 `config.env`에 `BACKUP_CLICKHOUSE=true` 설정) 각 ClickHouse 테이블을 `Backups/clickhouse-<day>/`로 내보냅니다.
+- **대용량 텔레메트리(네이티브 `BACKUP DATABASE`)**: `config.env`의 `CLICKHOUSE_BACKUP_DESTINATION`을 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 또는 `Disk('backups', 'clickhouse-{DAY}')` 같은 ClickHouse 백업 대상으로 설정하고 `npm run backup -- --clickhouse-native-backup`을 실행합니다(또는 `CLICKHOUSE_NATIVE_BACKUP=true` 설정). ClickHouse가 stdout으로 행을 스트리밍하지 않고 객체 스토리지나 백업 디스크에 직접 기록하며 `{DAY}`와 `{TIMESTAMP}` 자리 표시자는 자동으로 치환됩니다.
+
+PostgreSQL을 복원하려면 PostgreSQL을 실행 상태로 두고 `config.env`에서 `DATABASE_RESTORE_*` 값을 설정한 뒤(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다) `DATABASE_RESTORE_FILENAME`을 복원할 백업(예: `db-31.backup`)으로 설정하세요. 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행합니다. 복원 대상 데이터베이스는 이미 있어야 하며, 실행 중인 설치라면 이미 있습니다.
 
 > [!CAUTION]
 > `restore.sh`는 백업에 있는 각 객체를 대상 데이터베이스에서 삭제한 뒤 다시 만듭니다. 시작하기 전에 확인을 요청하니, 표시되는 데이터베이스 이름을 확인하세요.
+
+## 필요한 것만 실행하기
+
+많은 서버가 웹사이트를 감시하고 상태 페이지를 게시하는 것처럼 한 가지 일을 위해 OneUptime을 실행합니다. 마스터 관리자는 아무도 쓰지 않는 제품을 서버의 모든 프로젝트에서 한 번에 끌 수 있습니다. Admin Dashboard의 **설정 > 제품**에서 끕니다.
+
+- **프리셋**은 클릭 한 번으로 모든 스위치를 설정합니다. **모니터링 및 상태 페이지**는 모니터, 인시던트, 온콜, 상태 페이지, 예정된 유지 관리를 남기고, **인시던트 대응**은 경고, SLOs, 워크플로, 런북을 더하며, **전체**는 모든 제품을 남깁니다. **제품을 하나씩 선택**에서는 제품 하나를 켜거나 끕니다. 사용자, 팀, 프로젝트 설정은 항상 켜져 있습니다.
+- 꺼진 제품은 모든 프로젝트의 **제품** 메뉴, 홈, 검색에서 사라지며, **프로젝트 설정 > 제품**에는 꺼진 것으로 표시됩니다. 그 제품의 페이지로 가는 링크는 이 서버에서 제품이 꺼져 있다는 것과 누가 켤 수 있는지를 알려 줍니다.
+- API, 워크플로, Slack·Microsoft Teams·Mattermost 앱은 그 제품의 레코드를 만들거나 바꾸거나 삭제하는 것을 거부하며, AI에게 질문은 그 제품을 제외합니다. 켜져 있는 제품이 다른 제품의 레코드를 보여 주기 때문에 읽기는 계속 작동합니다. 예를 들어 인시던트는 자신의 모니터를 표시합니다.
+- OneUptime AI는 해당 제품에 대해 어떤 작업도 시작하지 않습니다. 조사, 포스트모템 초안, 수정, 코드 수정, 인사이트 모두 시작하지 않습니다. 런북이 꺼져 있는 동안에도 런북은 자체 일정, 웹훅, 규칙으로는 실행되지만, 그 밖의 어떤 것도 런북을 시작하지 않습니다. 사람, 자동 복구, OneUptime AI, 보안 플레이북 모두 마찬가지입니다.
+- 아무것도 삭제되지 않으며, 이미 실행 중인 것은 계속 실행됩니다. 모니터는 계속 검사하고, 게시된 상태 페이지는 계속 열려 있으며, 수집도 멈추지 않는 한 텔레메트리는 계속 들어옵니다. 다시 켠 제품은 원래 상태 그대로 돌아옵니다.
+
+제품을 코드로 설정하려면 `config.env`의 `SERVER_PRODUCTS`(Helm: `products.onThisServer`)를 `everything`, `monitoring-and-status-pages`, `incident-response` 또는 켜 둘 제품의 키(예: `monitors,incidents,on-call,status-pages`)로 설정합니다. 이 값은 시작값입니다. 관리자가 **설정 > 제품**을 저장하면 저장한 내용이 적용됩니다.
+
+### 모니터링 및 상태 페이지 프로필
+
+웹사이트와 API만 감시하고 상태 페이지를 게시하는 서버라면 `config.env`에 다음 값을 설정한 다음 `npm start`를 실행하세요.
+
+```bash
+SERVER_PRODUCTS=monitoring-and-status-pages
+DISABLE_TELEMETRY_INGESTION=true
+GLOBAL_RUNNER_REPLICAS=0
+MQTT_INGEST_ENABLED=false
+```
+
+| 설정 | 하는 일 |
+| --- | --- |
+| `SERVER_PRODUCTS=monitoring-and-status-pages` | 모든 프로젝트에서 모니터, 인시던트, 온콜, 상태 페이지, 예정된 유지 관리를 제공합니다. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime은 받은 로그, 메트릭, 트레이스, 프로필을 하나도 보관하지 않습니다. 로그, 메트릭, 트레이스, 성능 프로파일, 예외는 꺼진 것으로 표시됩니다. |
+| `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 서비스가 시작되지 않습니다. 이 서비스는 런북과 OneUptime AI의 코드 수정만 사용합니다. |
+| `MQTT_INGEST_ENABLED=false` | IoT 기기가 데이터를 보내는 MQTT 리스너가 꺼집니다. |
+
+여섯 개의 서비스는 계속 실행됩니다: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse`, `valkey`. ClickHouse는 남습니다. 모니터가 결과와 로그를 여기에 보관하기 때문입니다. Kubernetes에서는 Helm values에 `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true`, `globalRunner.enabled: false`를 설정합니다.
+
+**필요한 것.** 릴리스 15.0.0을 Docker Compose로 실행하고, 4코어 서버처럼 각 서비스를 같은 CPU 코어 4개로 제한해 측정했습니다. 메모리는 `docker stats`가 보고하는 값으로, 30초 간격으로 다섯 번 잰 값의 평균입니다.
+
+| 서비스 | 유휴 상태 | 모니터 100개 |
+| --- | --- | --- |
+| `ingress` | 304 MiB | 302 MiB |
+| `app` | 782 MiB | 849 MiB |
+| `probe-1` | 286 MiB | 231 MiB |
+| `postgres` | 228 MiB | 269 MiB |
+| `clickhouse` | 661 MiB | 818 MiB |
+| `valkey` | 13 MiB | 17 MiB |
+| 합계 | 2,274 MiB | 2,486 MiB |
+
+유휴 상태는 OneUptime이 준비되고 10분 뒤, 모니터가 없는 상태입니다. 모니터 100개는 매분 확인하는 Website 모니터 100개와 이를 보여 주는 공개 상태 페이지를 추가하고 30분 뒤입니다. OneUptime이 시작되는 동안에는 1~2분 정도 서비스가 더 많이 사용하며, 합쳐서 최대 3,584 MiB였습니다. 유휴 상태에서는 어떤 서비스도 CPU 코어의 10분의 1 넘게 쓰지 않았습니다.
+
+그 30분 뒤 PostgreSQL 데이터는 163 MiB, ClickHouse 데이터는 452 MiB였고, 대부분이 ClickHouse 자체 로그였습니다. 모니터 확인 결과는 2 MiB 미만이었습니다.
+
+따라서 이 프로필은 CPU 코어 4개와 메모리 6 GB 서버에서 실행되며, 시스템과 Docker, 업데이트를 위한 여유도 남습니다. `ingress`의 nginx는 코어마다 worker를 하나씩 시작하므로 코어가 더 많은 서버에서는 더 많이 사용합니다. 32코어에서는 약 510 MiB였습니다.
+
+프로브 하나는 기본 설정으로 한 번에 최대 50개의 모니터를 확인합니다. worker 5개(`GLOBAL_PROBE_1_MONITORING_WORKERS`)가 각각 10개씩(`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) 확인합니다. 자리가 나는 대로 더 요청하므로 1분에 50개로 제한되지 않습니다. 매분 확인하는 웹사이트, API, 포트 모니터 252개로 측정한 결과, 모두를 매분 확인했습니다. 릴리스 15.0.0의 프로브는 1분에 한 번만 요청했기 때문에 1분에 최대 50개만 확인했습니다. 그래서 위의 측정에서는 모니터 100개를 매분 확인하도록 `config.env`에 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`을 설정했습니다. 지연되는 프로브는 관리자 대시보드의 OneUptime 상태에 표시됩니다. `config.env`에서 두 설정 중 하나를 높이면 한 번에 더 많이 확인합니다.
+
+## 저사양 RAM 및 확장 프로필
+
+기본 파일을 수정하지 않고 자원이 제한된 호스트나 멀티코어 서버에 맞게 OneUptime 규모를 조정할 수 있도록 `docker-compose.yml`과 함께 두 개의 Compose 오버레이 파일이 제공됩니다.
+
+### 저사양 RAM 오버레이 (4–8 GB 서버)
+
+`docker-compose.low-ram.yml`을 함께 적용하면 컨테이너 메모리를 제한하고 PostgreSQL(`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), Valkey(`VALKEY_MAX_MEMORY=256mb`), ClickHouse 마크 캐시(`64 MiB` / `32 MiB`)를 조정하며 텔레메트리 수집을 끄고 `global-runner`를 건너뜁니다.
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### 확장 오버레이 및 선택 프로필 (16+ GB 서버)
+
+`docker-compose.scale.yml`을 함께 적용하면 PostgreSQL, ClickHouse, Valkey 메모리 한도를 높이고 필요에 따라 Docker Compose 프로필로 전용 `worker`, `telemetry-writer`, `pgbouncer` 계층을 분리할 수 있습니다.
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| 프로필 | 추가되는 구성 | 일치하는 `config.env` 설정 |
+| --- | --- | --- |
+| `worker` | 전용 BullMQ 큐 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
+| `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
+| `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
+
+또한 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 및 `VALKEY_MAX_MEMORY`를 통해 `config.env`에서 데이터 저장소 한도를 직접 세밀하게 조정할 수 있습니다.
 
 ## OneUptime 업데이트
 
@@ -477,7 +582,27 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 > [!CAUTION]
 > `--volumes`는 모든 모니터, 인시던트, 사용자, 텔레메트리를 영구히 삭제합니다. 그중 무엇이든 필요할 수 있다면 먼저 백업하세요.
 
+## 설치 확인하기
+
+무언가 동작하지 않으면 `oneuptime` 폴더에서 doctor를 실행하세요.
+
+```bash
+npm run doctor
+```
+
+잘못된 점을 심각한 것부터 나열하고 각 줄에 정확한 해결 방법을 보여 주며, 마지막에 **Everything looks right.** 또는 고칠 항목의 수를 표시합니다. 모든 컨테이너를 확인하고 실행 중이 아닌 컨테이너의 마지막 로그 줄을 보여 주며, `config.env`, `HOST`가 이 서버에 닿는지, 앞단의 프록시가 호스트 이름과 `X-Forwarded-Proto`를 그대로 전달하는지, `PROVISION_SSL`이 켜져 있을 때의 인증서, 남은 디스크 공간도 확인합니다. 또한 OneUptime이 스스로 보는 상태도 묻습니다. PostgreSQL, ClickHouse, Valkey, 마이그레이션, 대기열, 버전, 그리고 이메일과 프로브 같은 서버 설정 단계입니다. • 표시된 줄은 알아 두면 좋은 정보일 뿐 문제가 아니며 개수에도 들어가지 않습니다. 이 서버에서 꺼져 있는 제품과 그것을 어디서 정했는지입니다. OneUptime이 모르는 이름이 `SERVER_PRODUCTS`에 있으면 살펴볼 항목으로 ! 표시가 붙습니다. `npm start`도 같은 확인으로 끝나며 확인이 필요한 것만 알려 줍니다.
+
+각 서비스의 최근 오류도 서비스 이름과 함께 보려면 다음을 실행하세요.
+
+```bash
+npm run doctor -- --logs
+```
+
+✗ 표시된 항목을 고쳐야 하면 종료 코드 `1`로 끝나므로 스크립트에서도 실행할 수 있습니다. Admin Dashboard는 OneUptime이 스스로 보는 상태를 **OneUptime 상태** 맨 위에 보여 주고, Kubernetes에서는 `HelmChart/Public/diagnose.sh`가 출력하고, 이어서 사람들이 여는 주소와 그 인증서도 확인합니다.
+
 ## 문제 해결
+
+먼저 `npm run doctor`를 실행하세요. 아래 문제 대부분을 해결 방법과 함께 알려 줍니다.
 
 :::details npm start가 OneUptime을 시작하기 전에 멈춤
 `npm start`는 먼저 서버를 확인하고, OneUptime이 동작하지 못하게 할 문제가 있으면 멈춥니다. Docker나 Compose 플러그인이 없거나, Docker가 실행 중이 아니거나 사용자가 쓸 수 없거나, 다른 프로그램이 포트를 쓰고 있거나, `HOST`가 어떤 브라우저도 열 수 없는 주소인 경우입니다. ✗로 표시된 줄마다 무엇을 바꿔야 하는지 나와 있습니다. 고친 다음 `npm start`를 다시 실행하세요. 검사가 서버를 잘못 판단한다면 검사 없이 시작하세요.
@@ -507,7 +632,7 @@ npm run ps
 npm run logs
 ```
 
-모든 컨테이너가 실행되면 `npm run status-check`로 검사를 다시 실행합니다. 이 검사는 `ONEUPTIME_HTTP_PORT`가 정한 포트에서 ingress를 확인합니다.
+모든 컨테이너가 실행되면 `npm run status-check`로 검사를 다시 실행합니다. 이 검사는 `ONEUPTIME_HTTP_PORT`가 ingress를 공개한 주소와 포트(예: `127.0.0.1:8080`)에서, 서버의 브라우저처럼 호스트 이름 `localhost`로 ingress를 확인합니다. `PROVISION_SSL=true`이면 `STATUS_PAGE_HTTPS_PORT`가 ingress를 공개한 곳에서 `HOST`도 HTTPS로 확인합니다.
 :::
 
 :::details 브라우저에 "이 주소에는 OneUptime이 설정되어 있지 않습니다"가 표시됨
@@ -540,14 +665,14 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 :::
 
 :::details ingress 포트를 옮긴 뒤 함께 제공되는 프로브가 연결 끊김으로 표시됨
-Admin Dashboard는 **설정 > 모니터링 > 글로벌 프로브**에서 프로브를 보여 줍니다. 프로브는 `GLOBAL_PROBE_1_ONEUPTIME_URL`로 OneUptime에 접근하며, 기본값은 `http://localhost`(포트 80)입니다. 이 값이 `localhost`를 가리키는 동안에는 `npm start`가 ingress의 포트로 옮겨 줍니다. 다른 주소로 설정했거나 Docker CLI로 OneUptime을 시작했다면, 이 값을 ingress의 새 포트(예: `http://localhost:8080`)로 설정한 뒤 OneUptime을 다시 시작하세요.
+Admin Dashboard는 **설정 > 모든 프로젝트와 공유 > 글로벌 프로브**에서 프로브를 보여 줍니다. 프로브는 `GLOBAL_PROBE_1_ONEUPTIME_URL`로 OneUptime에 접근하며, 기본값은 `http://localhost`(포트 80)입니다. 이 값이 `localhost`를 가리키는 동안에는 `npm start`가 ingress의 포트로 옮겨 줍니다. 다른 주소로 설정했거나 Docker CLI로 OneUptime을 시작했다면, 이 값을 ingress의 새 포트(예: `http://localhost:8080`)로 설정한 뒤 OneUptime을 다시 시작하세요.
 :::
 
 ## 다음 단계
 
 :::cards
+- [서버 설정 마치기](/docs/installation/self-hosting-guide#서버-설정-마치기): 이메일, 그다음 SMS와 전화, 각각 테스트와 함께.
+- [빠른 시작](/docs/introduction/quickstart): 첫 모니터, 첫 온콜 정책, 첫 상태 페이지.
 - [OneUptime 업그레이드](/docs/installation/upgrading): 메이저 버전마다 필요한 작업입니다.
-- [사이징 및 용량 계획](/docs/installation/sizing): 텔레메트리에 필요한 메모리와 디스크를 계획합니다.
 - [자체 호스팅 아키텍처](/docs/self-hosted/architecture): 구성 요소가 어떻게 맞물리는지 설명합니다.
-- [엔터프라이즈 에디션](/docs/self-hosted/enterprise): Enterprise 이미지가 더하는 것과 그 라이선스입니다.
 :::

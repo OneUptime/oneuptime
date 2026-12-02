@@ -14,18 +14,36 @@ import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintena
 import ScheduledMaintenanceOwnerUserService from "Common/Server/Services/ScheduledMaintenanceOwnerUserService";
 import ScheduledMaintenanceOwnerTeam from "Common/Models/DatabaseModels/ScheduledMaintenanceOwnerTeam";
 import logger from "Common/Server/Utils/Logger";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "Common/Server/Utils/Notification/CreatedNotificationHold";
+import CreateBy from "Common/Server/Types/Database/CreateBy";
 import OwnerRuleAssignment from "Common/Server/Utils/Rules/OwnerRuleAssignment";
-import Recurring from "Common/Types/Events/Recurring";
+import MaintenanceTemplateSchedule, {
+  MaintenanceTemplateDueEvent,
+  MaintenanceTemplateEventTimes,
+} from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseService from "Common/Server/Services/DatabaseService";
+import CephClusterService from "Common/Server/Services/CephClusterService";
+import CloudResourceService from "Common/Server/Services/CloudResourceService";
+import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
 import DockerHostService from "Common/Server/Services/DockerHostService";
+import DockerSwarmClusterService from "Common/Server/Services/DockerSwarmClusterService";
 import HostService from "Common/Server/Services/HostService";
+import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import KubernetesClusterService from "Common/Server/Services/KubernetesClusterService";
 import LabelService from "Common/Server/Services/LabelService";
 import MonitorService from "Common/Server/Services/MonitorService";
+import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
+import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
+import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
 import ServiceService from "Common/Server/Services/ServiceService";
 import StatusPageService from "Common/Server/Services/StatusPageService";
+import StorageArrayService from "Common/Server/Services/StorageArrayService";
+import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
+import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
 import ProjectScopedReferenceValidator from "Common/Server/Utils/Database/ProjectScopedReferenceValidator";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -124,6 +142,17 @@ RunCron(
           kubernetesClusters: true,
           dockerHosts: true,
           podmanHosts: true,
+          proxmoxClusters: true,
+          openStackClouds: true,
+          vmwareVCenters: true,
+          xcpNgPools: true,
+          cephClusters: true,
+          storageArrays: true,
+          dockerSwarmClusters: true,
+          iotFleets: true,
+          databaseServers: true,
+          cloudResources: true,
+          networkSites: true,
           services: true,
           statusPages: true,
           scheduleNextEventAt: true,
@@ -135,6 +164,8 @@ RunCron(
           labels: true,
           isRecurringEvent: true,
           recurringInterval: true,
+          // The clock the schedule is read on (MaintenanceTemplateSchedule).
+          timezone: true,
           sendSubscriberNotificationsOnBeforeTheEvent: true,
         },
       });
@@ -147,18 +178,32 @@ RunCron(
           `ScheduledMaintenance:ScheduleRecurringEvents: Updating event: ${recurringTemplate.id}`,
         );
 
-        if (recurringTemplate.recurringInterval === undefined) {
+        /*
+         * The event whose time has come, and when the template creates its
+         * next one: every event is the template's first one moved on whole
+         * intervals of the template's own clock - its creation, its start
+         * and its end alike - so a 02:00 window stays at 02:00 there when
+         * the clocks change, and a monthly one on the 1st stays on the 1st.
+         * Until #10037 the next time was the last one plus fixed
+         * milliseconds, and each event started and ended fixed minutes
+         * after it was created.
+         */
+        const dueEvent: MaintenanceTemplateDueEvent | undefined =
+          MaintenanceTemplateSchedule.getDueEvent({
+            columns: recurringTemplate,
+            dueAt: recurringTemplate.scheduleNextEventAt!,
+            now: OneUptimeDate.getCurrentDate(),
+          });
+
+        if (!dueEvent) {
+          logger.error(
+            `ScheduledMaintenance:ScheduleRecurringEvents: Template ${recurringTemplate.id?.toString()} recurs without a complete schedule (its first event's times and a recurring interval). No event is created from it.`,
+          );
           continue;
         }
 
         // update the next scheduled time for this event.
-        const recurringInterval: Recurring =
-          recurringTemplate.recurringInterval!;
-        const nextScheduledTime: Date =
-          ScheduledMaintenanceTemplateService.getNextEventTime({
-            dateAndTime: recurringTemplate.scheduleNextEventAt!,
-            recurringInterval,
-          });
+        const nextScheduledTime: Date = dueEvent.nextEventAt;
 
         await ScheduledMaintenanceTemplateService.updateOneById({
           id: recurringTemplate.id!,
@@ -169,6 +214,17 @@ RunCron(
             isRoot: true,
           },
         });
+
+        /*
+         * A time a template saved before it had a time zone still held,
+         * whose own event on the calendar is still to come: that event is
+         * created at its time instead.
+         */
+        if (!dueEvent.event) {
+          continue;
+        }
+
+        const eventTimes: MaintenanceTemplateEventTimes = dueEvent.event;
 
         // get owner users for this template.
         const ownerUsers: Array<ScheduledMaintenanceTemplateOwnerUser> =
@@ -243,6 +299,83 @@ RunCron(
             modelName: "Podman host",
             service: PodmanHostService,
           }))!;
+        scheduledMaintenanceEvent.proxmoxClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.proxmoxClusters,
+            modelName: "Proxmox cluster",
+            service: ProxmoxClusterService,
+          }))!;
+        scheduledMaintenanceEvent.openStackClouds =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.openStackClouds,
+            modelName: "OpenStack cloud",
+            service: OpenStackCloudService,
+          }))!;
+        scheduledMaintenanceEvent.vmwareVCenters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.vmwareVCenters,
+            modelName: "VMware vCenter",
+            service: VMwareVCenterService,
+          }))!;
+        scheduledMaintenanceEvent.xcpNgPools = (await getRecordsUsableInProject(
+          {
+            template: recurringTemplate,
+            records: recurringTemplate.xcpNgPools,
+            modelName: "XCP-ng pool",
+            service: XcpNgPoolService,
+          },
+        ))!;
+        scheduledMaintenanceEvent.cephClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.cephClusters,
+            modelName: "Ceph cluster",
+            service: CephClusterService,
+          }))!;
+        scheduledMaintenanceEvent.storageArrays =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.storageArrays,
+            modelName: "storage array",
+            service: StorageArrayService,
+          }))!;
+        scheduledMaintenanceEvent.dockerSwarmClusters =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.dockerSwarmClusters,
+            modelName: "Docker Swarm cluster",
+            service: DockerSwarmClusterService,
+          }))!;
+        scheduledMaintenanceEvent.iotFleets = (await getRecordsUsableInProject({
+          template: recurringTemplate,
+          records: recurringTemplate.iotFleets,
+          modelName: "IoT fleet",
+          service: IoTFleetService,
+        }))!;
+        scheduledMaintenanceEvent.databaseServers =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.databaseServers,
+            modelName: "database",
+            service: DatabaseServerService,
+          }))!;
+        scheduledMaintenanceEvent.cloudResources =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.cloudResources,
+            modelName: "cloud resource",
+            service: CloudResourceService,
+          }))!;
+        scheduledMaintenanceEvent.networkSites =
+          (await getRecordsUsableInProject({
+            template: recurringTemplate,
+            records: recurringTemplate.networkSites,
+            modelName: "network site",
+            service: NetworkSiteService,
+          }))!;
         scheduledMaintenanceEvent.services = (await getRecordsUsableInProject({
           template: recurringTemplate,
           records: recurringTemplate.services,
@@ -267,80 +400,83 @@ RunCron(
         scheduledMaintenanceEvent.sendSubscriberNotificationsOnBeforeTheEvent =
           recurringTemplate.sendSubscriberNotificationsOnBeforeTheEvent!;
 
-        const eventscheduledTime: Date = recurringTemplate.scheduleNextEventAt!;
-
-        const firstScheduledTime: Date =
-          recurringTemplate.firstEventScheduledAt!;
-        const firstStartTime: Date = recurringTemplate.firstEventStartsAt!;
-        const firstEndTime: Date = recurringTemplate.firstEventEndsAt!;
-
-        const minutesBetwenScheduledAndStartTime: number =
-          OneUptimeDate.getMinutesBetweenTwoDates(
-            firstScheduledTime,
-            firstStartTime,
-          );
-        const minutesBetweenScheduledAndEndTime: number =
-          OneUptimeDate.getMinutesBetweenTwoDates(
-            firstScheduledTime,
-            firstEndTime,
-          );
-
         // set the scheduled time for this event.
-        scheduledMaintenanceEvent.createdAt = eventscheduledTime!;
-        scheduledMaintenanceEvent.startsAt = OneUptimeDate.addRemoveMinutes(
-          eventscheduledTime,
-          minutesBetwenScheduledAndStartTime,
-        );
-        scheduledMaintenanceEvent.endsAt = OneUptimeDate.addRemoveMinutes(
-          eventscheduledTime,
-          minutesBetweenScheduledAndEndTime,
-        );
+        scheduledMaintenanceEvent.createdAt = eventTimes.scheduledAt;
+        scheduledMaintenanceEvent.startsAt = eventTimes.startsAt;
+        scheduledMaintenanceEvent.endsAt = eventTimes.endsAt;
 
         // now create this event.
 
-        scheduledMaintenanceEvent = await ScheduledMaintenanceService.create({
+        const createBy: CreateBy<ScheduledMaintenance> = {
           data: scheduledMaintenanceEvent,
           props: {
             isRoot: true,
           },
-        });
+        };
 
-        // now add owners and teams to this event.
+        /*
+         * The template's owners are added once the event exists, right
+         * after its create returns: its notification rules wait a moment
+         * for them before they are matched, so a rule that asks who owns a
+         * maintenance event posts its "Scheduled Maintenance Created", and
+         * their own lines follow it (WorkspaceRuleOwnersOnCreate). Told
+         * once they are in - also when the create or an owner fails.
+         */
+        const isAddingOwnersAfter: boolean =
+          ownerUsers.length > 0 || ownerTeams.length > 0;
 
-        for (const ownerUser of ownerUsers) {
-          const scheduledMaintenanceOwnerUser: ScheduledMaintenanceOwnerUser =
-            new ScheduledMaintenanceOwnerUser();
-          scheduledMaintenanceOwnerUser.scheduledMaintenanceId =
-            scheduledMaintenanceEvent.id!;
-          scheduledMaintenanceOwnerUser.projectId =
-            scheduledMaintenanceEvent.projectId!;
-          scheduledMaintenanceOwnerUser.userId = ownerUser.userId!;
-          await OwnerRuleAssignment.createOwner({
-            ownerService: ScheduledMaintenanceOwnerUserService,
-            owner: scheduledMaintenanceOwnerUser,
-            props: {
-              isRoot: true,
-            },
-          });
+        if (isAddingOwnersAfter) {
+          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
         }
 
-        // now do the same for owner teams.
+        try {
+          scheduledMaintenanceEvent =
+            await ScheduledMaintenanceService.create(createBy);
 
-        for (const ownerTeam of ownerTeams) {
-          const scheduledMaintenanceOwnerTeam: ScheduledMaintenanceOwnerTeam =
-            new ScheduledMaintenanceOwnerTeam();
-          scheduledMaintenanceOwnerTeam.scheduledMaintenanceId =
-            scheduledMaintenanceEvent.id!;
-          scheduledMaintenanceOwnerTeam.projectId =
-            scheduledMaintenanceEvent.projectId!;
-          scheduledMaintenanceOwnerTeam.teamId = ownerTeam.teamId!;
-          await OwnerRuleAssignment.createOwner({
-            ownerService: ScheduledMaintenanceOwnerTeamService,
-            owner: scheduledMaintenanceOwnerTeam,
-            props: {
-              isRoot: true,
-            },
-          });
+          // now add owners and teams to this event.
+
+          for (const ownerUser of ownerUsers) {
+            const scheduledMaintenanceOwnerUser: ScheduledMaintenanceOwnerUser =
+              new ScheduledMaintenanceOwnerUser();
+            scheduledMaintenanceOwnerUser.scheduledMaintenanceId =
+              scheduledMaintenanceEvent.id!;
+            scheduledMaintenanceOwnerUser.projectId =
+              scheduledMaintenanceEvent.projectId!;
+            scheduledMaintenanceOwnerUser.userId = ownerUser.userId!;
+            await OwnerRuleAssignment.createOwner({
+              ownerService: ScheduledMaintenanceOwnerUserService,
+              owner: scheduledMaintenanceOwnerUser,
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+
+          // now do the same for owner teams.
+
+          for (const ownerTeam of ownerTeams) {
+            const scheduledMaintenanceOwnerTeam: ScheduledMaintenanceOwnerTeam =
+              new ScheduledMaintenanceOwnerTeam();
+            scheduledMaintenanceOwnerTeam.scheduledMaintenanceId =
+              scheduledMaintenanceEvent.id!;
+            scheduledMaintenanceOwnerTeam.projectId =
+              scheduledMaintenanceEvent.projectId!;
+            scheduledMaintenanceOwnerTeam.teamId = ownerTeam.teamId!;
+            await OwnerRuleAssignment.createOwner({
+              ownerService: ScheduledMaintenanceOwnerTeamService,
+              owner: scheduledMaintenanceOwnerTeam,
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+        } finally {
+          if (isAddingOwnersAfter) {
+            await CreatedNotificationHold.ownersAreIn(
+              createBy,
+              OwnersAddedBy.Caller,
+            );
+          }
         }
 
         logger.debug(

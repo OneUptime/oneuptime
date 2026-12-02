@@ -13,6 +13,7 @@ import { ListPaneProvider, PaneStateScope } from "../navigation/paneState";
 import {
   makeMonitor,
   makeNamedEntityWithColor,
+  makeNeverCheckedMonitor,
 } from "../__tests__/testSupport";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
@@ -89,6 +90,29 @@ jest.mock("../hooks/useAllProjectMonitors", () => {
   return {
     useAllProjectMonitors: () => {
       return mockMonitors.current;
+    },
+  };
+});
+
+/*
+ * The filter sheet's values are read through React Query, which these
+ * suites do not provide: the list is under test here, and the filters have
+ * a suite of their own (MonitorsScreenFilters.test.tsx).
+ */
+jest.mock("../hooks/useFilterOptions", () => {
+  const empty: { options: Array<never>; isLoading: boolean; isError: boolean } =
+    { options: [], isLoading: false, isError: false };
+  return {
+    useFilterOptions: () => {
+      return {
+        people: empty,
+        teams: empty,
+        states: empty,
+        severities: empty,
+        labels: empty,
+        monitors: empty,
+        monitorTypes: empty,
+      };
     },
   };
 });
@@ -584,7 +608,7 @@ describe("When the fleet has loaded", () => {
     await waitFor(() => {
       expect(
         screen.getByRole("button", {
-          name: "Monitor new.example.com. Status: unknown.",
+          name: "Monitor new.example.com. Status: Unknown.",
         }),
       ).toBeTruthy();
     });
@@ -695,17 +719,44 @@ describe("The summary at the top", () => {
     });
   });
 
-  test("a disabled non-operational monitor contributes to both matching Home counters", async () => {
+  test("a disabled monitor whose last status was offline is counted as disabled, not as an issue", async () => {
     /*
-     * The last thing an offline monitor did before someone disabled it was to
-     * be offline, so it satisfies both descriptions. The Home counters and
-     * their destination filters must describe these same overlapping sets.
+     * The last thing an offline monitor did before someone turned its
+     * monitoring off was to be offline - and that is all its status says:
+     * nothing checks it any more. It used to count under both, and Home's
+     * Monitor issues counted it too, so a phone said something was down that
+     * the web did not (issue #6475). Now it is Disabled only, here and in
+     * Home's counts, which ask the server for these same sets
+     * (utils/monitorHealth): the counters and the filters they open still
+     * describe the same monitors.
      */
     mockMonitors.current = stateWith({
       items: [
         wrap(
           makeMonitor({
             ...offlineMonitor("monitor-1", "cache.example.com"),
+            disableActiveMonitoring: true,
+          }),
+        ),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    await waitFor(() => {
+      expect(countsBesideLabel("Has issues")).toEqual(["0"]);
+      expect(countsBesideLabel("Disabled")).toEqual(["1"]);
+      expect(countsBesideLabel("Healthy")).toEqual(["0"]);
+    });
+  });
+
+  test("an offline monitor that is checked is still an issue beside a disabled one", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(offlineMonitor("monitor-1", "db.example.com")),
+        wrap(
+          makeMonitor({
+            ...offlineMonitor("monitor-2", "cache.example.com"),
             disableActiveMonitoring: true,
           }),
         ),
@@ -1234,7 +1285,13 @@ describe("Semantic monitor health", () => {
     expect(screen.getByText("No matching monitors")).toBeTruthy();
   });
 
-  test("the Home issue filter includes disabled non-operational monitors and excludes disabled healthy ones", async () => {
+  test("the Home issue filter leaves out every disabled monitor, whatever its last status, and says so", async () => {
+    /*
+     * Reversed on purpose (issue #6475): a disabled monitor whose last status
+     * was Offline used to be listed here, and counted in Home's Monitor
+     * issues. Nothing checks it, so it is no issue anyone can act on; it is
+     * listed under Disabled, and the note says where it went.
+     */
     mockRoute.params = { initialFilter: "issues" };
     mockMonitors.current = stateWith({
       items: [
@@ -1250,29 +1307,40 @@ describe("Semantic monitor health", () => {
             disableActiveMonitoring: true,
           }),
         ),
+        wrap(offlineMonitor("enabled-down", "Failing queue")),
         wrap(healthyMonitor("enabled-up", "Serving API")),
       ],
     });
     await render(<MonitorsScreen />);
     expect(countsBesideLabel("Has issues")).toEqual(["1"]);
-    expect(screen.getByText("Paused database")).toBeTruthy();
+    expect(screen.getByText("Failing queue")).toBeTruthy();
+    expect(screen.queryByText("Paused database")).toBeNull();
     expect(screen.queryByText("Paused API")).toBeNull();
     expect(screen.queryByText("Serving API")).toBeNull();
+    expect(screen.queryByText("Disabled monitors")).toBeNull();
+    expect(screen.getByTestId("monitor-issues-note")).toBeTruthy();
     expect(
       screen.getByText(
-        "Includes disabled monitors whose last reported status was non-operational.",
+        "Monitors with monitoring turned off are listed under Disabled.",
       ),
     ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "Includes disabled monitors whose last reported status was non-operational.",
+      ),
+    ).toBeNull();
     await fireEvent.press(screen.getByRole("button", { name: "Healthy" }));
     expect(screen.getByText("Serving API")).toBeTruthy();
     expect(screen.queryByText("Paused API")).toBeNull();
     expect(screen.queryByText("Paused database")).toBeNull();
+    expect(screen.queryByTestId("monitor-issues-note")).toBeNull();
     await fireEvent.press(
       screen.getByRole("button", { name: "Disabled only" }),
     );
     expect(screen.getByText("Paused database")).toBeTruthy();
     expect(screen.getByText("Paused API")).toBeTruthy();
     expect(screen.queryByText("Serving API")).toBeNull();
+    expect(screen.queryByText("Failing queue")).toBeNull();
   });
 });
 
@@ -1380,6 +1448,258 @@ describe("The fleet summary tiles", () => {
   });
 });
 
+describe("A monitor nothing has checked yet (#8961)", () => {
+  /*
+   * Every monitor is created in the operational status, so a monitor no
+   * probe, heartbeat, email, agent or evaluation had reached yet was filed
+   * under Healthy, counted by the Healthy tile and listed by the Healthy
+   * filter - and for good, where no probe ever connects. The web says
+   * Waiting for data of it, and its Operational filter leaves it out
+   * (#8971). So does this screen: it is Not checked, with the web's words
+   * on its row, and so is an operational monitor no probe checks.
+   */
+  function measuredHealthy(id: string, name: string): MonitorItem {
+    return {
+      ...healthyMonitor(id, name),
+      firstMeasuredAt: "2026-11-01T00:00:00.000Z",
+    };
+  }
+
+  function neverChecked(
+    id: string,
+    name: string,
+    overrides: Partial<MonitorItem> = {},
+  ): MonitorItem {
+    return makeNeverCheckedMonitor({ _id: id, name, ...overrides });
+  }
+
+  test("is listed under Not checked, not Healthy, and its row says Waiting for data", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(measuredHealthy("checked", "api.example.com")),
+        wrap(neverChecked("new", "new-api.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(listedMonitors()).toEqual([
+      "Monitor new-api.example.com. Status: Waiting for data.",
+      "Monitor api.example.com. Status: Operational.",
+    ]);
+    expect(screen.getByTestId("monitor-section-notChecked")).toBeTruthy();
+    // The tile and the Healthy header count the checked monitor only.
+    expect(countsBesideLabel("Healthy")).toEqual(["1", "1"]);
+    expect(countsBesideLabel("Not checked")).toEqual(["1"]);
+    expect(countsBesideLabel("Has issues")).toEqual(["0"]);
+  });
+
+  test("the Healthy tile counts only the monitors a check found operational", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(measuredHealthy("checked-1", "api.example.com")),
+        wrap(measuredHealthy("checked-2", "web.example.com")),
+        wrap(neverChecked("new-1", "new-1.example.com")),
+        wrap(neverChecked("new-2", "new-2.example.com")),
+        wrap(neverChecked("new-3", "new-3.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(countsBesideLabel("Healthy")).toEqual(["2", "2"]);
+    expect(countsBesideLabel("Not checked")).toEqual(["3"]);
+  });
+
+  test("the Healthy filter leaves it out, and says where it went", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(measuredHealthy("checked", "api.example.com")),
+        wrap(neverChecked("new", "new-api.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+    await fireEvent.press(screen.getByRole("button", { name: "Healthy" }));
+
+    expect(screen.getByText("api.example.com")).toBeTruthy();
+    expect(screen.queryByText("new-api.example.com")).toBeNull();
+    expect(screen.getByTestId("monitor-healthy-note")).toBeTruthy();
+    expect(
+      screen.getByText("Monitors that are not checked are listed under All."),
+    ).toBeTruthy();
+
+    await fireEvent.press(screen.getByRole("button", { name: "All monitors" }));
+
+    expect(screen.getByText("new-api.example.com")).toBeTruthy();
+    expect(screen.queryByTestId("monitor-healthy-note")).toBeNull();
+  });
+
+  test("with every monitor checked, the Healthy filter carries no note: nothing was left out", async () => {
+    mockMonitors.current = stateWith({
+      items: [wrap(measuredHealthy("checked", "api.example.com"))],
+    });
+
+    await render(<MonitorsScreen />);
+    await fireEvent.press(screen.getByRole("button", { name: "Healthy" }));
+
+    expect(screen.getByText("api.example.com")).toBeTruthy();
+    expect(screen.queryByTestId("monitor-healthy-note")).toBeNull();
+  });
+
+  test("Home's Monitor issues shortcut never lists it: no check said it is down either", async () => {
+    mockRoute.params = { initialFilter: "issues" };
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(offlineMonitor("down", "db.example.com")),
+        wrap(neverChecked("new", "new-api.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(screen.getByText("db.example.com")).toBeTruthy();
+    expect(screen.queryByText("new-api.example.com")).toBeNull();
+    expect(countsBesideLabel("Has issues")).toEqual(["1"]);
+  });
+
+  test("its first result overdue, its row says No results yet", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(
+          makeNeverCheckedMonitor(
+            { _id: "late", name: "late.example.com" },
+            { createdAgoMs: 2 * 60 * 60 * 1000 },
+          ),
+        ),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(listedMonitors()).toEqual([
+      "Monitor late.example.com. Status: No results yet.",
+    ]);
+    expect(countsBesideLabel("Not checked")).toEqual(["1"]);
+  });
+
+  test("an operational monitor no probe checks is Not checked too; one whose last status was Offline stays an issue", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap({
+          ...measuredHealthy("no-probes", "edge.example.com"),
+          isAllProbesDisconnectedFromThisMonitor: true,
+        }),
+        wrap({
+          ...offlineMonitor("down-no-probes", "db.example.com"),
+          isNoProbeEnabledOnThisMonitor: true,
+        }),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(listedMonitors()).toEqual([
+      "Monitor db.example.com. Status: No Probe Enabled.",
+      "Monitor edge.example.com. Status: Probes Disconnected.",
+    ]);
+    expect(countsBesideLabel("Issues")).toEqual(["1"]);
+    expect(countsBesideLabel("Not checked")).toEqual(["1"]);
+    expect(countsBesideLabel("Healthy")).toEqual(["0"]);
+  });
+
+  test("read from a server older than firstMeasuredAt, a monitor is Healthy by its status, as before", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(
+          neverChecked("old-server", "api.example.com", {
+            firstMeasuredAt: undefined,
+          }),
+        ),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(listedMonitors()).toEqual([
+      "Monitor api.example.com. Status: Operational.",
+    ]);
+    expect(countsBesideLabel("Healthy")).toEqual(["1", "1"]);
+    expect(screen.queryByTestId("monitor-section-notChecked")).toBeNull();
+  });
+
+  test("Not checked sits after the trouble and before the switched-off and the fine", async () => {
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(measuredHealthy("checked", "api.example.com")),
+        wrap(
+          makeMonitor({
+            _id: "disabled",
+            name: "cache.example.com",
+            disableActiveMonitoring: true,
+          }),
+        ),
+        wrap(neverChecked("new", "new-api.example.com")),
+        wrap(offlineMonitor("down", "db.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    const sectionTitles: string[] = [
+      "Issues",
+      "Not checked",
+      "Disabled monitors",
+      "Healthy",
+    ];
+    const headers: string[] = screen
+      .getAllByRole("header")
+      .map((header: RenderedElement): string => {
+        return String(header.props["children"]);
+      })
+      .filter((title: string) => {
+        return sectionTitles.includes(title);
+      });
+
+    expect(headers).toEqual(sectionTitles);
+  });
+
+  test("its header keeps a full-strength title and an info-toned count", async () => {
+    mockMonitors.current = stateWith({
+      items: [wrap(neverChecked("new", "new-api.example.com"))],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(
+      flatStyle(screen.getByRole("header", { name: "Not checked" })).color,
+    ).toBe(lightColors.textPrimary);
+
+    const pill: RenderedElement = screen.getByTestId(
+      "monitor-section-notChecked-count",
+    );
+    expect(pill).toHaveStyle({
+      backgroundColor: lightColors.statusInfoBg,
+      borderRadius: radius.pill,
+    });
+    expect(flatStyle(within(pill).getByText("1")).color).toBe(
+      lightColors.statusInfo,
+    );
+  });
+
+  test("a dark device tones the header from the dark palette", async () => {
+    mockMonitors.current = stateWith({
+      items: [wrap(neverChecked("new", "new-api.example.com"))],
+    });
+
+    await renderInTheme("dark");
+
+    expect(screen.getByTestId("monitor-section-notChecked-count")).toHaveStyle({
+      backgroundColor: darkColors.statusInfoBg,
+    });
+  });
+});
+
 describe("Section headers", () => {
   beforeEach(() => {
     mockMonitors.current = stateWith({ items: oneOfEach() });
@@ -1458,6 +1778,74 @@ describe("Helper notes under the controls", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Has issues" }));
     expect(screen.getByTestId("monitor-issues-note")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "All monitors" }));
+    expect(screen.queryByTestId("monitor-issues-note")).toBeNull();
+  });
+
+  test("the issues note says where a disabled monitor went, in one sentence", async () => {
+    mockRoute.params = { initialFilter: "issues" };
+    mockMonitors.current = stateWith({ items: mixedFleet() });
+
+    await render(<MonitorsScreen />);
+
+    expect(
+      within(screen.getByTestId("monitor-issues-note")).getByText(
+        "Monitors with monitoring turned off are listed under Disabled.",
+      ),
+    ).toBeTruthy();
+    // It names the filter the Disabled monitors are under, as drawn.
+    expect(screen.getByRole("button", { name: "Disabled only" })).toBeTruthy();
+    expect(
+      within(screen.getByRole("button", { name: "Disabled only" })).getByText(
+        "Disabled",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("with no disabled monitor, the issues filter carries no note: nothing was left out", async () => {
+    mockRoute.params = { initialFilter: "issues" };
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(healthyMonitor("healthy-1", "api.example.com")),
+        wrap(offlineMonitor("offline-1", "db.example.com")),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(countsBesideLabel("Has issues")).toEqual(["1"]);
+    expect(countsBesideLabel("Disabled")).toEqual(["0"]);
+    expect(screen.getByText("db.example.com")).toBeTruthy();
+    expect(screen.queryByTestId("monitor-issues-note")).toBeNull();
+    expect(
+      screen.queryByText(
+        "Monitors with monitoring turned off are listed under Disabled.",
+      ),
+    ).toBeNull();
+  });
+
+  test("a disabled monitor whose last status was Offline, alone, leaves no issue and the note says where it is", async () => {
+    mockRoute.params = { initialFilter: "issues" };
+    mockMonitors.current = stateWith({
+      items: [
+        wrap(
+          makeMonitor({
+            ...offlineMonitor("paused-down", "Paused database"),
+            disableActiveMonitoring: true,
+          }),
+        ),
+      ],
+    });
+
+    await render(<MonitorsScreen />);
+
+    expect(countsBesideLabel("Has issues")).toEqual(["0"]);
+    expect(countsBesideLabel("Disabled")).toEqual(["1"]);
+    expect(screen.queryByText("Paused database")).toBeNull();
+    expect(screen.getByTestId("monitor-issues-note")).toBeTruthy();
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Disabled only" }),
+    );
+    expect(screen.getByText("Paused database")).toBeTruthy();
     expect(screen.queryByTestId("monitor-issues-note")).toBeNull();
   });
 

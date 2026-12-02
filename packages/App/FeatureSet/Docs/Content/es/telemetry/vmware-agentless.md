@@ -29,8 +29,9 @@ Cada pocos minutos la sonda inicia sesión en vCenter con la cuenta que guardó,
 | A qué necesita llegar | A vCenter por TCP 443, desde la sonda | A vCenter por TCP 443, desde el agente |
 | vCenter más grande | Unos 48 MiB de métricas por recopilación | Sin límite |
 | Syslog de ESXi y el agente de IA | No incluidos | Incluidos |
+| Si una VM tiene swapping en curso | Las tasas de swap propias de vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculado a partir de cómo cambia su memoria en swap entre dos informes |
 
-Ambos envían los mismos datos. Puede cambiar un vCenter de uno a otro en cualquier momento desde su página **Ajustes**.
+Ambos envían los mismos datos, y una sonda añade las tasas de swap propias de vSphere, que el collector del agente no puede leer: consulte [La memoria en swap no es swapping en curso](/docs/telemetry/vmware#la-memoria-en-swap-no-es-swapping-en-curso). Puede cambiar un vCenter de uno a otro en cualquier momento desde su página **Ajustes**.
 
 ## Antes de empezar
 
@@ -61,6 +62,8 @@ El nombre predeterminado es el nombre de host de vCenter. Haga clic en **Conecta
 
 La **Vista general** del vCenter muestra una tarjeta **Recopilación de datos**. Indica **Comprobando** hasta la primera recopilación, que empieza en menos de un minuto, después **Recopilando**, y el inventario se completa.
 
+Si ninguna sonda se ocupa del vCenter durante 20 minutos, porque está sin conexión o es demasiado antigua, la tarjeta dice **Sin recopilar** y lo indica, sea cual sea lo que encontró la última recopilación. Cuando ninguna sonda puede recopilar el vCenter, dice **Sin recopilar** al momento, con el motivo y lo que hay que cambiar: no hay ninguna contraseña guardada, falta la dirección o el nombre de usuario de vCenter, no hay ninguna sonda configurada para recopilarlo, su sonda no puede recopilarlo (una sonda compartida en OneUptime Cloud, o la de otro proyecto), o su sonda está desconectada. **Próxima recopilación** es la hora a la que una sonda lo recopila la próxima vez, **Previsto ahora** mientras espera a una, **Atrasado** cuando ninguna se ha ocupado de él en 20 minutos, y **Sin programar** mientras ninguna sonda puede recopilarlo. Un vCenter archivado se sigue recopilando.
+
 ## Certificados
 
 La sonda nunca omite la verificación de certificados. Cada conexión completa un protocolo de enlace TLS completo, y después:
@@ -82,8 +85,8 @@ Una contraseña guardada solo se envía a la dirección, a través de la sonda y
 
 Abra la página **Ajustes** del vCenter. Su tarjeta **Recopilación de datos** ofrece **Recopilar con una sonda** para un vCenter que envía el agente, y **Usar el agente de VMware** para uno que recopila una sonda. Al cambiar al agente se olvida la contraseña guardada.
 
-> [!WARNING]
-> Detenga el agente de VMware en cuanto la primera recopilación de la sonda tenga éxito. Mientras ambos se ejecuten, cada métrica llegará dos veces.
+> [!TIP]
+> Detenga el agente de VMware en cuanto la primera recopilación de la sonda tenga éxito. A partir de entonces, OneUptime omite las métricas que el agente sigue enviando para el vCenter, así que ninguna llega dos veces, y el feed del vCenter lo indica una vez al día mientras sigan llegando.
 
 ## Referencia
 

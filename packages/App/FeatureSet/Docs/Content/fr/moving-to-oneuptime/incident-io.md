@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Une clé API incident.io qui ne peut que consulter les données.** L'import n'écrit jamais dans incident.io : la clé n'a donc besoin d'aucun droit de création, de modification ou de gestion.
 
 ## Importer votre compte incident.io
@@ -54,9 +54,9 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Dans incident.io | Dans OneUptime | Comment |
 | --- | --- | --- |
 | Utilisateurs | Membres du projet | Rapprochés par adresse e-mail. Toute personne qui n'est pas encore dans le projet est invitée dans l'équipe que vous choisissez. Les utilisateurs désactivés ne sont pas importés. |
-| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. |
-| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même durée de tour et les mêmes heures de travail, dans le fuseau horaire du planning. C'est la version de la rotation en vigueur aujourd'hui qui est importée. |
-| Chemins d'escalade | Politiques d'astreinte | Chaque niveau devient une règle d'escalade qui alerte les mêmes plannings, utilisateurs et équipes, après la même attente. Une répétition devient les répétitions de la politique, et d'une branche, c'est le premier chemin qui est importé. |
+| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. Si deux équipes portent le même nom, le second élément est importé avec un numéro, par exemple `Platform 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même durée de tour et les mêmes heures de travail, dans le fuseau horaire du planning. C'est la version de la rotation en vigueur aujourd'hui qui est importée. Si deux plannings portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Chemins d'escalade | Politiques d'astreinte | Chaque niveau devient une règle d'escalade qui alerte les mêmes plannings, utilisateurs et équipes, après la même attente. Une répétition devient les répétitions de la politique, et d'une branche, c'est le premier chemin qui est importé. Si deux chemins d'escalade portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
 | Services du catalogue | Services | Les entrées de vos types de catalogue de la catégorie service, créées dans le catalogue de services. Les entrées archivées sont laissées de côté. |
 | Gravités | Gravités d'incident | Créées dans leur ordre incident.io, la plus grave en premier. Une gravité dont le projet a déjà le nom est utilisée telle quelle. |
 | Statuts | États d'incident | Un statut de triage correspond à l'état dans lequel OneUptime démarre les incidents, et un statut fermé à l'état dans lequel les incidents sont résolus. Les statuts actifs et en pause sont créés entre Pris en compte et Résolu. |
@@ -68,7 +68,7 @@ Une rotation où plusieurs personnes sont d'astreinte en même temps devient un 
 ## Ce qui n'est pas importé
 
 - **Les incidents, les alertes et leur historique.** OneUptime démarre avec votre configuration, pas avec vos incidents passés.
-- **Les workflows, pages de statut, routes d'alerte et intégrations.** Dirigez plutôt vos moniteurs et sources d'alertes vers OneUptime, comme indiqué dans [Terminer la migration](#terminer-la-migration).
+- **Les flux de travail, pages de statut, routes d'alerte et intégrations.** Dirigez plutôt vos moniteurs et sources d'alertes vers OneUptime, comme indiqué dans [Terminer la migration](#terminer-la-migration).
 - **Les champs personnalisés dont les options viennent du catalogue,** et les statuts sans état dans OneUptime : declined, merged, canceled et learning.
 - **Les remplacements de planning, et les modifications d'une rotation prévues plus tard.** L'aperçu nomme chaque modification prévue, pour que vous la fassiez dans OneUptime le moment venu.
 - **Les étapes d'escalade sans équivalent exact dans OneUptime.** Une étape qui publie dans un canal Slack ou Microsoft Teams est laissée de côté, car ce sont les règles de notification de l'espace de travail qui s'en chargent dans OneUptime, tout comme une étape qui passe la main à un autre chemin d'escalade. Une étape qui alerte la personne d'astreinte suivante est importée sous la forme la plus proche dont dispose OneUptime, et l'aperçu indique ce qui change.
@@ -79,7 +79,7 @@ Un import crée au plus 2 000 enregistrements : au plus 500 personnes, 200 équi
 
 Sur OneUptime Cloud, les enregistrements que votre offre n'inclut pas sont affichés comme non importés, avec l'offre nécessaire.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -89,6 +89,9 @@ Ouvrez chaque planning sous **Astreinte** > **Plannings d'astreinte** et vérifi
 
 ### S'assurer que chacun peut être alerté
 Les personnes invitées acceptent leur invitation, puis ajoutent un numéro de téléphone, une adresse e-mail ou l'application mobile sur lesquels être alertées. **Astreinte** > **Disponibilité** montre qui ne peut pas encore être joint.
+
+### Envoyer un appel de test
+Dans le rapport, sélectionnez **Tester cette politique** pour alerter une fois une politique importée, sans incident : chaque message indique TEST. S'il y a plusieurs politiques, choisissez-en d'abord une.
 
 ### Poursuivre vos numéros d'incident
 Si votre équipe désigne les incidents par leur numéro, faites commencer ceux de OneUptime après votre dernier dans incident.io : sous **Incidents** > **Paramètres** > **Numérotation**, réglez **Prochain numéro d'incident** sur la carte **Prochain numéro** au numéro qui le suit. Un numéro ne désigne alors jamais deux incidents différents.

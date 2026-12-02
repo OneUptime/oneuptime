@@ -43,14 +43,20 @@ import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
  *      tables' reads, so a nested select is how the credential escapes without
  *      anything appearing to have been widened at all.
  *
- *   3. A sort key - `sort: { webhookUrl: "ASC" }`. DatabaseService adds sorted
- *      columns to the select AFTER the permission layer has run, so the gate is
- *      simply not in the path; isOwnerOnlyColumnOnModel() lets that code refuse
- *      to add a marked column.
+ *   3. A sort key - `sort: { webhookUrl: "ASC" }`, or one through a relation.
+ *      The order says what the column holds, so the permission layer refuses
+ *      a sort by a marked column unless the query is pinned to the caller
+ *      (SortValidator.checkSortPermission, #8839). DatabaseService also adds
+ *      sorted columns to the select AFTER the permission layer has run;
+ *      isOwnerOnlyColumnOnModel() lets that code refuse to add a marked
+ *      column.
  *
  *   4. A WHERE predicate - `query: { webhookUrl: "https://..." }`. Equality on a
  *      secret is a value oracle: enough queries and the value is read out one
- *      guess at a time, with nothing ever selected. checkQueryPermission().
+ *      guess at a time, with nothing ever selected. checkQueryPermission(),
+ *      and - for a filter that names its columns inside itself, a search
+ *      across fields, a group of filters, a filter by linked records -
+ *      checkColumnsFilteredWithin().
  *
  * FAIL CLOSED. No caller identity, no ownership column on the model, a query
  * shape this code does not recognise, or an ownership predicate that names
@@ -147,7 +153,11 @@ export default class OwnerOnlyColumnPermission {
    * guessing it are the same disclosure given enough attempts, so a WHERE on a
    * marked column is held to the identical standard as a select on it. Nested
    * relation filters are walked too, because `{ userWebhook: { webhookUrl: x } }`
-   * probes exactly the same value from one level out.
+   * probes exactly the same value from one level out - and so, at every
+   * depth, does `{ userOnCallLogTimeline: { userWebhook: { webhookUrl: x } } }`
+   * on a project's SMS log (#10176). Whatever the depth, the read's own query
+   * is the one that decides, as for a select through a relation: only it says
+   * whose rows the joins drag in.
    */
   @CaptureSpan()
   public static checkQueryPermission<TBaseModel extends BaseModel>(
@@ -176,42 +186,84 @@ export default class OwnerOnlyColumnPermission {
         continue;
       }
 
-      const value: unknown = (query as Record<string, unknown>)[columnName];
+      OwnerOnlyColumnPermission.checkRelationFilter({
+        modelType: modelType,
+        query: query as Query<BaseModel>,
+        model: model,
+        relationColumnName: columnName,
+        filter: (query as Record<string, unknown>)[columnName],
+        props: props,
+      });
+    }
+  }
 
-      if (!OwnerOnlyColumnPermission.isPlainObject(value)) {
-        continue;
-      }
+  /*
+   * A filter through one relation of `model` - and every relation filter
+   * nested in it, a level deeper each time - held to route 4: a marked column
+   * of the related record is a predicate only for a read whose own query
+   * (`modelType`, `query`) is pinned to the caller. A list of filters is
+   * walked filter by filter.
+   */
+  private static checkRelationFilter(data: {
+    modelType: DatabaseBaseModelType;
+    query: Query<BaseModel>;
+    model: BaseModel;
+    relationColumnName: string;
+    filter: unknown;
+    props: DatabaseCommonInteractionProps;
+  }): void {
+    const filters: Array<unknown> = Array.isArray(data.filter)
+      ? data.filter
+      : [data.filter];
 
-      const tableColumnMetadata: TableColumnMetadata =
-        model.getTableColumnMetadata(columnName);
+    const relationFilters: Array<Record<string, unknown>> = filters.filter(
+      (filter: unknown): filter is Record<string, unknown> => {
+        return OwnerOnlyColumnPermission.isPlainObject(filter);
+      },
+    );
 
-      if (
-        !tableColumnMetadata ||
-        !tableColumnMetadata.modelType ||
-        (tableColumnMetadata.type !== TableColumnType.Entity &&
-          tableColumnMetadata.type !== TableColumnType.EntityArray)
-      ) {
-        continue;
-      }
+    if (relationFilters.length === 0) {
+      return;
+    }
 
-      const relatedModel: BaseModel = new tableColumnMetadata.modelType();
+    const tableColumnMetadata: TableColumnMetadata | undefined =
+      data.model.getTableColumnMetadata(data.relationColumnName);
 
-      for (const relatedColumnName in value as Record<string, unknown>) {
-        if (!isOwnerOnlyColumn(relatedModel, relatedColumnName)) {
+    if (
+      !tableColumnMetadata ||
+      !tableColumnMetadata.modelType ||
+      (tableColumnMetadata.type !== TableColumnType.Entity &&
+        tableColumnMetadata.type !== TableColumnType.EntityArray)
+    ) {
+      return;
+    }
+
+    const relatedModel: BaseModel = new tableColumnMetadata.modelType();
+
+    for (const relationFilter of relationFilters) {
+      for (const relatedColumnName in relationFilter) {
+        if (isOwnerOnlyColumn(relatedModel, relatedColumnName)) {
+          if (
+            !OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+              data.modelType,
+              data.query,
+              data.props,
+            )
+          ) {
+            throw new NotAuthorizedException(
+              `You do not have permissions to query on ${relatedColumnName} of ${relatedModel.singularName} through ${data.relationColumnName} on ${data.model.singularName}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.`,
+            );
+          }
+
           continue;
         }
 
-        if (
-          !OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
-            modelType,
-            query,
-            props,
-          )
-        ) {
-          throw new NotAuthorizedException(
-            `You do not have permissions to query on ${relatedColumnName} of ${relatedModel.singularName} through ${columnName} on ${model.singularName}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.`,
-          );
-        }
+        OwnerOnlyColumnPermission.checkRelationFilter({
+          ...data,
+          model: relatedModel,
+          relationColumnName: relatedColumnName,
+          filter: relationFilter[relatedColumnName],
+        });
       }
     }
   }
@@ -230,6 +282,48 @@ export default class OwnerOnlyColumnPermission {
     columnName: string,
   ): boolean {
     return isOwnerOnlyColumn(new modelType(), columnName);
+  }
+
+  /*
+   * The columns a filter of the query names inside itself, held to what a
+   * filter on the column itself is held to (checkQueryPermission): a marked
+   * column is a predicate only for a read whose own query is pinned to the
+   * caller. QueryPermission asks it of every such filter, since the walk
+   * above reads the query's own keys and never sees inside one:
+   *
+   *   - each group of a FilterGroups (#11211);
+   *   - the fields a MultiSearch reads, whose matches confirm or deny a
+   *     guess at somebody's phone as `{ phone: "+1555..." }` does (#11381);
+   *   - the relations a LinkedTo names (#11381): ids and lists of linked
+   *     records, of which no marked column is one today.
+   *
+   * An order names its columns inside itself too, and is held to the same
+   * rule (SortValidator.checkSortPermission, route 3).
+   */
+  public static checkColumnsFilteredWithin<TBaseModel extends BaseModel>(data: {
+    modelType: DatabaseBaseModelType;
+    query: Query<TBaseModel>;
+    columns: Array<string>;
+    props: DatabaseCommonInteractionProps;
+  }): void {
+    if (OwnerOnlyColumnPermission.isPrivilegedInternalRead(data.props)) {
+      return;
+    }
+
+    const model: BaseModel = new data.modelType();
+
+    for (const columnName of data.columns) {
+      if (
+        isOwnerOnlyColumn(model, columnName) &&
+        !OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+          data.modelType,
+          data.query,
+          data.props,
+        )
+      ) {
+        throw OwnerOnlyColumnPermission.refusal(model, columnName);
+      }
+    }
   }
 
   public static getOwnerOnlyColumnsOnModel(

@@ -23,10 +23,21 @@ Test" workflow provides both:
   fails, because a parity check must not pass by skipping. The workflow
   installs the release binary at the `GOMPLATE_VERSION` that
   `Scripts/Install/configure.sh` pins.
-- **helm.** `KubernetesAgentOpenShiftAdmission.test.js` renders the
-  `kubernetes-agent` chart. Without helm on PATH its renders are skipped with
-  the reason logged, except when `CI` is set: then they fail. GitHub's runners
-  have helm.
+- **helm.** `KubernetesAgentOpenShiftAdmission.test.js` and
+  `KubernetesAgentClusterName.test.js` render the `kubernetes-agent` chart,
+  and `HelmEnvValuesQuoted.test.js` the `oneuptime` chart. Without helm on
+  PATH their renders are skipped with the reason logged, except when `CI` is
+  set: then they fail. GitHub's runners have helm.
+- **git, jq and bash.** `TerraformProviderPublishedRelease.test.js` runs
+  `Scripts/TerraformProvider/publish-terraform-provider.sh` end to end, as the
+  release does, against a bare git repository on disk (git's
+  `url.<base>.insteadOf` puts the provider's GitHub URLs on it), a stand-in
+  `gh` that keeps GitHub's releases in a JSON file and runs jq for `--jq`, as
+  gh does, stand-ins for GoReleaser, go, gpg and npm, and a stand-in of
+  OneUptime's GitHub API on 127.0.0.1 for the release notes
+  (`Utils/ProviderPublishWorld.js`). It reaches no network and takes ~20
+  seconds. `TerraformProviderReleaseNotes.test.js` reads pages from git
+  repositories it makes.
 - **git.** `HomeBlogClone.test.js` runs `packages/Home/Scripts/CloneBlog.sh`,
   the Home image's blog clone, with the real git against git's own
   `http-backend` on 127.0.0.1 - a server that stalls a pack part-way, never
@@ -55,14 +66,49 @@ Test" workflow provides both:
   `AppImageRuntime.test.js`, which starts `oneuptime/app:<tag>` from
   `docker-compose.yml` with its PostgreSQL, ClickHouse and Valkey (a project of
   its own, removed with its volumes) and has it serve its frontends, the docs,
-  the API reference, an install script and an API flow. The Build workflow's
-  App job tags the Community image it built `oneuptime/app:ci-runtime` and runs
-  it so, and the suite checks that it does.
+  the API reference, an install script and an API flow, and asks the running
+  App over its inspector what it loaded: only JavaScript, no ts-node and no
+  TypeScript (`Utils/LoadedModules.js`). The Build workflow's App job tags the
+  Community image it built `oneuptime/app:ci-runtime` and runs it so, and the
+  suite checks that it does.
 - **docker, and the Runner image.** `RUN_RUNNER_IMAGE_RUNTIME_TESTS=1` with
   `RUNNER_IMAGE=<tag>` turns on `RunnerImageRuntime.test.js`, which starts
-  the built Runner image against a stand-in OneUptime server and has it run a
-  JavaScript and a Bash step. The Build workflow's Runner job builds the image
-  as `oneuptime-runner:ci` and runs it so, and the suite checks that it does.
+  the built Runner image against a stand-in OneUptime server, has it run a
+  JavaScript and a Bash step, and asks it what it loaded, as the App suite
+  does. The Build workflow's Runner job builds the image as
+  `oneuptime-runner:ci` and runs it so, and the suite checks that it does.
+  On a machine where others run Docker too, `OPS_RUNTIME_NAME_PREFIX` starts
+  the names of what both suites create (default `oneuptime-ops` for the App's
+  project, `oneuptime` for the Runner's container).
+- **docker, for the Node.js images' heap.** `NodeImageHeapLimit.test.js` runs
+  every service's start script up to node under sh, bash and (where it is
+  installed) BusyBox, against cgroup files it writes for each case. With
+  `RUN_NODE_HEAP_CONTAINER_TESTS=1` it also runs the rule in
+  `node:26-alpine3.24` containers with real `--memory` limits, in the host's
+  cgroup namespace and with a cgroup v1 tree mounted; the workflow sets it on
+  the jest step, and the suite checks that it does. `NODE_HEAP_IMAGES` (image
+  references, space-separated) adds each built image's own start script, run
+  with the image's shell and node, with and without a limit.
+- **docker, openssl, the nginx image and node:26-alpine3.24, for npm start's
+  status check.** `RUN_STATUS_CHECK_INGRESS_TESTS=1` turns on
+  `StatusCheckIngress.test.js`, which renders the ingress template with its
+  own `envsubst-on-templates.sh` under the nginx image the ingress image is
+  built `FROM`, in front of a stand-in App, publishes it on `127.0.0.1`,
+  `[::1]`, an address of the machine's own and a port alone, and runs
+  `Tests/Scripts/status-check.sh` with the real curl against each (#10024):
+  it must pass on every one, the check as it was before
+  (`Fixtures/StatusCheckBefore10024`) must fail on one address, the
+  doctor's after-start run must ask the same ingress under `localhost`, and
+  a bundled probe's 2 MB report must reach the App at the address
+  `FollowIngressPort` gives it. A second ingress renders it with
+  `PROVISION_SSL=true` and a certificate for `HOST` made with openssl, its
+  HTTPS published each of those ways (#10169): the check must ask for
+  `HOST` over HTTPS there and pass, and fail, saying why, where nothing
+  listens, where `STATUS_PAGE_HTTPS_PORT` names the plain-HTTP port, and at
+  the first ingress's HTTPS, which serves none for `HOST`. Where Docker
+  cannot publish on `[::1]`, it runs without that address and says so. The
+  workflow sets the variable on the jest step, and the suite checks that it
+  does. It removes the three containers and the network it creates.
 - **packages/Common's and packages/Nginx's packages.**
   `PruneUnreachablePackages.test.js` walks the real certificate sidecar's
   imports, as the ingress image's build does, only where both are installed
@@ -193,6 +239,21 @@ to is up. A check that names neither leaves `FATAL: role "root" does not exist`
 in the log every ten seconds. Every other probe of a PostgreSQL this repository
 starts is held to naming its role too.
 
+### `ComposeMigrationsRunOnce.test.js`
+
+One process applies a Docker Compose install's schema migrations: the App.
+`PostgresAppInstance.connect()` applies the pending ones unless
+`RUN_DATABASE_MIGRATIONS_ON_BOOT` is `"false"`, and the ingress's Node sidecar
+(`packages/Nginx`) connects to PostgreSQL too, so on a first boot the two
+migrated the same database at once, with deadlocks and "already exists"
+failures only the retries got past (#8417). The suite holds the packages whose
+entry connects to PostgreSQL to the App and the ingress. With docker's compose
+plugin on PATH (no daemon needed; with `RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`
+it fails rather than skips without one), it renders the stacks of `npm start`,
+`npm run dev` and CI's e2e jobs: the App applies the migrations, and the
+ingress turns them off and waits for them (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS`
+not `0`), as the Helm chart's runtime pods wait for its migrate Job.
+
 ### `ComposeDatastorePasswordRuntime.test.js`
 
 The ClickHouse and Valkey `docker-compose.yml` runs, for real
@@ -240,6 +301,26 @@ one network every service off the host network joins, no service changed.
 The guide's `127.0.0.1:` port form publishes the ingress on the loopback
 address only.
 
+### `ComposeIngressPorts.test.js`
+
+An empty or unset `ONEUPTIME_HTTP_PORT` or `STATUS_PAGE_HTTPS_PORT` is
+published on its default port, 80 or 443 (`${ONEUPTIME_HTTP_PORT:-80}`), the
+port npm start's status check, the doctor, backup.sh's report and the bundled
+probes look for the ingress on (#10170): before the default, Docker published
+it on a port it picked. The defaults are config.example.env's, and Compose
+warns of nothing for a config.env without the settings. With docker's compose
+plugin on PATH, every form Preflight stops on (an address with no port after
+it, port 0) is held to what Compose renders, a port left to Docker, and every
+other form to a port of its own.
+
+### `MergeEnvTemplateNames.test.js`
+
+`npm run update`'s merge reads a setting's name as `WithConfig.sh` hands it to
+Compose: `HOST = x`, `  HOST=x` and `export HOST=x` are HOST, so the
+template's `HOST=localhost` is no longer appended after them, where it won.
+Run through the real loader, Compose gets the install's own value before and
+after the merge, and the merge and readSettings agree on every line.
+
 ### `ReadmeQuickStart.test.js`
 
 The README's Docker Compose quick start, in English and the 16 translations,
@@ -265,109 +346,173 @@ side with a left-to-right mark; and no README carries an emoji. App's
 
 ### `ContainerAgentLogSeverity.test.js`
 
-Container runtimes record no severity on a log line, so `DockerAgent`,
-`PodmanAgent` and `DockerSwarmAgent` derive one in their baked-in collector
-config. That used to be the stream alone (`stderr -> ERROR, stdout -> INFO`),
-which brands the entire output of any service that logs structured lines to
-stderr — PSR-3/Monolog and Go zap/logrus both do by default — as ERROR. The
-config now reads a level keyword out of the body first and keeps the stream
-mapping as the fallback.
+Container runtimes record no severity on a log line, only the stream it was
+written to, so `DockerAgent`, `PodmanAgent`, `DockerSwarmAgent` and the
+Kubernetes agent's DaemonSet derive one in their collector config. They carry
+one chain of stanza operators: a router that hands each line to the **first**
+reader that knows where its format keeps the level, then a severity parser.
 
-**A keyword counts only where a level actually sits.** The first version of the
-read was an unanchored scan that took the leftmost level word anywhere in the
-recombined body, and it cost more than it looked: `{"status":"ok","error":null}`
-on stdout became Error, `Recovered from panic, continuing` became Fatal, and —
-because `=` was a trailing delimiter but not a leading one — logfmt's
-`level=error` was invisible while a level word later in the same message was
-not, turning a genuine error into Information. The scan is now field-aware, and
-matches exactly two shapes:
+1. **`parse-klog-severity`** — klog and glog put the level in the first letter,
+   glued to the date: `I1123 19:09:25.286486 1 solver.go:104] …`.
+2. **`add-exception-severity`** — what a runtime prints for an exception names
+   no level but is an error: `Traceback (most recent call last):`,
+   `Exception in thread …`, `Caused by: …`, `Unhandled exception.`,
+   `thread 'main' panicked at …`, a line that starts with an exception's class.
+3. **`add-warning-severity`** — Python's warnings module and Node's process
+   warnings name a category: `/app/x.py:3: DeprecationWarning: …`.
+4. **`parse-numeric-severity`** — pino and bunyan write the level as a number
+   among the top-level fields: `{"level":30,…}`.
+5. **The formats that keep the level in a place of their own** (issue
+   #11226), each read there and nowhere else, so a word that is a level only
+   in its own format (`System`, `Fine`, a `#`) is read in no other line:
+   MongoDB's `"s"` (`parse-mongodb-severity`), CloudNativePG's wrapped
+   PostgreSQL record, whose `error_severity` wins over the wrapper's `level`
+   (`parse-cnpg-severity`), Serilog's compact JSON `@l`
+   (`parse-clef-severity`, and `add-clef-information` for the Information it
+   writes no `@l` for), Redis's and Valkey's symbol, NestJS's ConsoleLogger,
+   logrus with colours, MySQL 8's `[System]`, java.util.logging's `FINEST` to
+   `CONFIG`, Sidekiq 7, PHP's error log and Gitea's `[I]`.
+6. **`parse-severity-from-body`** — a level word, believed only where a level
+   sits: in the line's **preamble** (punctuation, digits, word tokens that end
+   on a structural delimiter, colour codes, and a time at the very start, read
+   with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC` or `GMT`,
+   ctime's day and month, zerolog's `3:04PM`), or as the value of a **level
+   field** (`level`, `lvl`, `severity`, `levelname`, `level_name`,
+   `log.level`, hclog's `@level`, Serilog's `@l`, …). Prose is not preamble:
+   `Connection error, retrying` stops at `Connection `. The preamble branch is
+   anchored, so it beats a level field further along the line.
+7. **`parse-slog-severity`** — Go's log/slog between its four names,
+   `level=ERROR+4`, at its level plus 9 as OpenTelemetry's slog bridge numbers
+   it; after the general read, so a line that one reads keeps that level.
+8. **`add-fallback-severity`** — a line nothing read, on stdout: INFO.
 
-1. **Line preamble.** The keyword is on the first line of the record and
-   everything before it is preamble: punctuation, digits, and word tokens that
-   end on a structural delimiter. `[ERROR] …`, `app.INFO: …`,
-   `2026-08-31 07:25:04 INFO …`, `… - myapp - INFO - …`, `level=error …`. Prose
-   is not preamble — `Connection error, retrying` stops dead at `Connection `,
-   because a bare word followed by a space is not a preamble token. The
-   repetition is lazy, so the FIRST keyword in preamble position wins rather
-   than the last.
-2. **Level field.** The keyword is the value of a level-ish key anywhere in the
-   line — `level` / `lvl` / `severity` / `severity_text` / `levelname` /
-   `log.level` / `log_level` — quoted or not, separated by `:` or `=`. That is
-   zap and logrus JSON, and logfmt whose level is not the first field.
+A line nothing read on **stderr** has no severity at all (the router's default,
+`severity-unspecified`). stderr carries every level of a program's diagnostics
+(klog, zap's production config, logrus, hclog, Python's logging and PostgreSQL
+write everything there), so it says nothing about a line's level. It used to be
+ERROR, which is issue #10972: hclog behind a time ending in `Z`, hclog's JSON
+`@level`, klog's letter and PostgreSQL's `LOG` were all unread, so those
+programs' INFO and WARN lines were stored as Errors and
+`filters.logs.minSeverity: ERROR` kept them — while the same misses on stdout
+stored Spring Boot 3's, pino's, .NET's and Traefik's errors as Information, and
+the filter dropped them.
 
-The preamble branch is anchored, so when it matches it is the leftmost match and
-beats a level field further along the same line. Both branches take end of body
-as a trailing delimiter, which is what settles the old Docker/Podman divergence:
-Docker's json-file driver keeps the trailing newline in the `log` field and
-Podman's CRI format does not, so a line ending on its level used to be read
-differently by the two agents.
+The chain is YAML duplicated in four configs, and nothing compiles it; `otelcol
+validate` only proves each operator is well-formed. So the suite holds it to:
 
-The chain is five stanza operators of YAML, duplicated across three agent images
-**and** the Kubernetes agent's DaemonSet ConfigMap
-(`HelmChart/Public/kubernetes-agent/templates/configmap-daemonset.yaml`).
-Nothing compiles it. `otelcol validate` only proves each operator is
-individually well-formed, so the two failure modes that matter are both silent
-and both leave the agent worse than the stream-only behaviour it replaced:
+- **Structure.** Every operator, in order; the router's routes in their order,
+  with `severity-unspecified` as the default and the stdout route as the only
+  one that reads the stream; every reader converging on the severity parser,
+  the cleanup and then the noop. No operator computes a level from the stream.
+- **Escaping.** A route's regex lives inside an expr-lang string literal
+  (`\\s`), its parser's in a bare YAML scalar (`\s`). The suite decodes the
+  route's the way expr-lang does — strictly, since `\s` in a Go string literal
+  is a config the collector refuses — and asserts the two are identical.
+- **Coverage.** Every text a parser can capture (the body reader's keywords,
+  klog's four letters, pino's six numbers) and every level an `add` writes
+  resolves to a real OTel severity number, and survives OneUptime's ingest as a
+  real `LogSeverity`: stanza's built-in preset knows trace/debug/info/warn/
+  warning/error/err/fatal and nothing else, and an unmapped text leaves the
+  record **Unspecified** rather than erroring.
+- **Behaviour.** The corpus in `Utils/LogSeverityCorpus.js` — 311 log lines:
+  162 captured from the programs themselves (Vault, the collector,
+  kube-state-metrics, PostgreSQL, Prometheus, nginx, Python, Node, Logback,
+  java.util.logging, and for #11226 and #11228 MongoDB, Redis, NestJS, logrus,
+  slog, zerolog, MySQL 8.4, Sidekiq 7 and 8, PHP, Gitea, Serilog and
+  CloudNativePG in a kind cluster), the rest in their documented layouts, this
+  suite's corpus from before #10972 among them — goes through each
+  config's own operators the way stanza runs them (`classify` in
+  `Utils/StanzaSeverity.js`), and each line must be read by the reader the
+  corpus names and stored at its level. Prose that merely mentions a level word
+  must reach the stream's answer instead.
+- **Regression.** Each case's `before` is checked against the chain as it
+  shipped in 17.0.0, so each case that changed is a demonstrated regression,
+  and the unanchored keyword scan's old mistakes (escalation of prose,
+  inversion of logfmt, the PSR-3 levels above CRITICAL) stay fixed.
+- **Cost.** The Kubernetes API-mode tailer runs the same patterns through
+  JavaScript's backtracking engine, where a pattern linear in RE2 can be
+  quadratic or exponential. Every reader must stay cheap on thirty-odd
+  pathological shapes at a size where a quadratic one takes seconds.
+- **Lockstep.** The four configs carry one identical chain.
+- **Expansion.** No pattern holds a `$` followed by a name: collector 0.96.0,
+  which `--reuse-values` keeps, still expands a bare `$NAME` as an
+  environment variable, so MongoDB's `\$date` read nothing there. A literal
+  dollar is `[$]`.
 
-- **The router's regex and the parser's regex drift apart.** They are the same
-  pattern written with two different amounts of escaping — the router's lives
-  inside an expr-lang string literal (`\\s`), the parser's is a bare YAML
-  scalar (`\s`). The suite decodes the router's the way expr-lang does and
-  asserts the two are identical. The decode is deliberately strict about unknown
-  escapes, because `\s` in a Go string literal is not "backslash-s", it is a
-  config the collector refuses to start on.
-- **A keyword the regex captures has no severity mapping.** stanza's built-in
-  `default` preset knows trace/debug/info/warn/warning/error/err/fatal and
-  nothing else — `notice`, `crit`, `critical`, `panic`, `alert`, `emerg` and
-  `emergency` are supplied by the config's own `mapping:` block. A keyword
-  without one does not error and does not drop the record: `severity_parser`
-  leaves it **Unspecified**. So the suite walks every alternative in the regex
-  and asserts each resolves to a real OTel severity number, and then that each
-  survives OneUptime's ingest (`OtelLogsIngestService.getSeverityText`, which
-  re-derives severityText from severityNumber) as a real `LogSeverity` rather
-  than Unspecified. It also asserts the list covers all eight PSR-3 levels,
-  which is the hole `ALERT` and `EMERGENCY` used to sit in.
+`agent-log-severity-behaviour.sh` runs the same corpus through the real
+collector, on each agent and on the chart at the collector it pins and at
+`0.96.0`, with and without `filters.logs.minSeverity=ERROR`, and once more
+with the documented `logs.extraOperators` example set (through the chart, and
+through the container agents' `ONEUPTIME_LOG_OPERATOR_<n>` variables): the
+in-house lines it reads (`Utils/ExtraLogOperatorExamples.js`) must leave at
+the levels it names, beside the whole corpus as it leaves without it.
 
-On top of that it pins the operator graph (nothing unreachable, `log.iostream`
-populated before the fallback reads it, both branches converging on the severity
-parser and then the cleanup), runs the real regex over a corpus of Monolog, zap,
-logfmt, nginx, logback, Python, .NET and klog lines, and holds the three agents
-and the Kubernetes ConfigMap to one identical chain.
+### `AgentLogOperators.test.js`
 
-The expectations are not guesses: each config was run through the real
-`otelcol-contrib` 0.161.0 — the version the images are built `FROM` — over a
-fixture log file, and the severity this suite predicts is the severity the
-collector emitted. The pattern is additionally cross-checked against Go's
-`regexp` package, which is the same RE2 implementation stanza's `regex_parser`
-and expr-lang's `matches` both use.
+Log operators of your own (issue #11225), for a log format the agents do not
+read. The container agents take five, `ONEUPTIME_LOG_OPERATOR_1` to `_5`, each
+one collector operator as JSON: in each config, five slots in order, after the
+line is put back together and its stream read and right before the severity
+router, each a `noop` when unset and quoted so YAML keeps the fallback whole;
+in each Compose file, the five named without a value (an empty one would stop
+the collector), and a config check, the collector's own `validate` over the
+same config and settings, which the agent waits on. For the Kubernetes agent's
+`logs.extraOperators`, the chart's check (`kubernetes-agent.validateExtraLogOperators`)
+is held to the agent's own config: the ids it keeps are the pod log
+receiver's, the types of the agent's operators without an id are the ones it
+knows, its types are the schema's enum, the types newer than `0.96.0` are
+the ones it refuses there, the operators render right after the pod's uid
+is moved and before the severity router, the check runs in a template
+nothing else includes, and the example in `values.yaml` is the one the
+chart's suite renders. In the JavaScript model of each chain
+(`Utils/StanzaSeverity.js`), the example's in-house lines are read by no
+reader of the agent's own, and with the example's operators run first each
+leaves at the level it names.
 
-The block **`regression: what the unanchored keyword scan got wrong`** is the
-old characterization block turned the right way up. Every line in it is one the
-unanchored scan got wrong, now asserted in the direction it is supposed to go:
+The chart's helm-unittest suite, `tests/extra-log-operators_test.yaml`, holds
+what the chart renders and every refusal by its whole message, the schema's
+too (`HelmUnittestAssertions.test.js` holds every chart suite to that).
+`validate-collector-configs.sh` holds those verdicts to the collector's own.
 
-- **Escalation.** A benign stdout line that mentions a level word in prose was
-  `Information` and became `Error`, or `Fatal`. Thirty level-free stdout lines
-  (eleven of which were reclassified) are asserted to reach the fallback.
-- **Inversion.** A genuine stderr error whose message contained an earlier level
-  word was `Error` and became `Information` — a real error hidden, the worse of
-  the two.
-- **logfmt.** `level=error` is now read, wherever in the line it sits.
-- **PSR-3 `ALERT` and `EMERGENCY`** are in the keyword list and in the mapping.
+### `LogSeverityOneTable.test.js`
 
-Two more properties are pinned because they are easy to break while widening the
-pattern: only the first line of a recombined body can supply a preamble level,
-and the pattern must stay cheap on pathological input — the Kubernetes API-mode
-tailer runs the same source through JavaScript's backtracking engine rather than
-RE2, where a pattern that is linear in RE2 can still be exponential.
+A level word is turned into a stored severity in more than one place, and the
+same word must land on the same severity in all of them (issue #11228: the
+agents stored `critical` as an Error and `alert` and `panic` as Fatal, while
+OneUptime's ingest did the opposite). The table is `LOG_SEVERITY_NUMBER_BY_TEXT`
+in `packages/Common/Types/Log/LogSeverity.ts`, loaded as the module it is
+(`loadCommonModule` in `Utils/AgentLogSeverityConfigs.js`), and the suite
+holds every copy to it, number for number:
+
+- the four configs' `severity-parser`: every alias of its mapping block, and
+  every text its readers lift;
+- the API-mode tailer's `severityTextToNumber`, which must also number exactly
+  the texts the DaemonSet's readers lift;
+- syslog's eight severities by number, through their RFC 5424 keywords:
+  OneUptime's syslog ingest (`SyslogSeverity.ts`) and the host collector's
+  journald priority mapping;
+- CloudWatch Logs' first-word and RDS database reads.
+
+A text that is no word a sender writes in a level field, only a mark in one
+format's own position (klog's letter, pino's number, PostgreSQL's `LOG` in
+capitals), is a reader token, listed with the number it names; the chain may
+map nothing else the table does not know. Vendor vocabularies whose meaning
+the vendor defines (Datadog's statuses, Google Cloud Logging's severities) are
+read as the vendor says and are not held here. A last block keeps the copies
+as they were before #11228 and shows the words they disagreed on.
 
 ### `validate-collector-configs.sh`
 
 Not part of `npm test`, because it needs docker and helm. It runs
-`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.161.0`
+`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.165.0`
 image over the Docker, Podman, Docker Swarm and VMware agent configs, over the
 Storage Array Agent's three configs (as shipped, and again with their
 commented-out syslog receivers and `logs` pipeline uncommented — and it checks
-that an empty `STORAGE_ARRAY_NAME` stops the collector), over the Database
+that an empty `STORAGE_ARRAY_NAME` stops the collector), over the XCP-ng
+Agent's config (as `install.sh` writes its settings for https, a lab's http,
+an IPv6 Xen Orchestra and a certificate checked against another name, and with
+a secret and a name YAML would read as a list and a map; it checks that no
+component is named by a deprecated alias), over the Database
 Agent's per-receiver configs (as shipped, and again with every optional metric
 their comments list switched on), and over both collector ConfigMaps rendered
 out of the `kubernetes-agent` chart, on its default values and on its OpenShift
@@ -376,7 +521,13 @@ presets. It validates the default two once more on
 `helm upgrade --reuse-values` keeps a release's old `image.tag`, so the chart's
 configs have to start there too (0.96.0's `k8sobjects` receiver asks an API
 server for its resources while it is built, so the Deployment config goes
-without it on that run).
+without it on that run). It also starts the collector on each Kubernetes agent
+config rendered for the pinned image, until it says it is ready or gives up on
+a receiver that needs a cluster, and fails if it logged `alias is deprecated`
+for any component: the chart names every renamed component by its new type
+there (`kubernetes-agent.componentType`, #9930), since a release that drops an
+alias refuses the config, and `validate` builds the components without logging
+the warning.
 
 That is not a YAML check. `validate` constructs every component and builds the
 stanza operator graph for real, which compiles the RE2 regexes and the expr-lang
@@ -384,6 +535,21 @@ expressions — the Go-side class of error the jest suite structurally cannot se
 a malformed regex, an `output`/`default` naming an operator that does not exist,
 or an expr string one backslash short. It runs on every PR from the
 "Ops Config Test" workflow.
+
+For the Kubernetes agent's `logs.extraOperators` (issue #11225) it also runs
+`Utils/extra-log-operators-agreement.js`: a table of operators, each with the
+chart's verdict (it renders them, or refuses them with a message that
+matches) and the collector's `validate` verdict on the same operators in a
+receiver of their own, written down, so that the chart refuses at install
+time what would stop the collector, and refuses on its own only what it says
+why (a level the agent would overwrite, a router that would drop lines). It
+validates the agent's config with operators of every type the chart takes in
+it, on the pinned collector and, with the types it has, on `0.96.0`; shows,
+by renaming one of them in that config, that an id the chart keeps (one of
+the agent's, or `move`, the name the collector gives the agent's first move)
+is a duplicate the collector refuses and that `move1` is not; and checks
+the messages of what `values.schema.json` refuses, which helm-unittest cannot
+read.
 
 ```sh
 cd Tests/Ops && npm run validate-collector-configs
@@ -545,6 +711,109 @@ per node in `PVE_NODES` (`cluster=0&node=1`) — names a listed node the
 exporter cannot read, warns when the cluster has more nodes than the list,
 falls back to `PVE_HOST` alone as `docker-compose.yml` does, and reports a
 list without its square brackets as the error that stops the collector.
+
+### `XcpNgAgentConfigs.test.js`
+
+The XCP-ng Agent (`agents/XcpNgAgent`) is config-only: a stock collector
+scraping Xen Orchestra's OpenMetrics plugin, which serves every pool that Xen
+Orchestra manages from one endpoint. OneUptime registers each pool from what
+the config sends, so its shape is pinned, against the names the ingest reads
+(`packages/Common/Types/XcpNg/XcpNgTelemetry.ts`, loaded as the module it is)
+and the recorded scrape (`Fixtures/XcpNg/XenOrchestraScrape.js`):
+
+- one job, `https://<XO>/openmetrics/metrics` every 60 seconds with a timeout
+  that leaves room for a slow pool, the plugin's secret as a Bearer token,
+  Xen Orchestra's timestamps kept, and its certificate checked against
+  `/etc/oneuptime/xo-ca.pem` (the file `docker-compose.yml` mounts, in the long
+  form that never creates it) - `insecure_skip_verify` appears nowhere;
+- only `xcp_*` leaves the collector; exactly the eight rate series Xen
+  Orchestra types `counter` become gauges, which are every counter it serves
+  and the ingest's `XCP_NG_RATE_TYPED_AS_COUNTER_SERIES`;
+- `groupbyattrs` on `pool_id` / `pool_name`, then the `resource` processor moves
+  them to `xcp_ng.pool.id` / `xcp_ng.pool.name`, stamps `oneuptime.agent.version`
+  (the compose pin) and deletes `service.name` / `service.instance.id`, and a
+  transform stamps `xen_orchestra.name`; what is left without a pool - in the
+  recorded scrape the IPMI host power alone - is dropped; the batch never
+  splits a scrape; the exporter is `otlp_http`, the type collector 0.165.0
+  knows it by;
+- no value a person types is a `${env:...}` on its own, which collector
+  0.165.0 reads as YAML (measured: an IPv6 address or a secret like `a: b`
+  stopped the config loading, a secret like `TRUE` or `+12` reached Xen
+  Orchestra as another value, a name like `XO: lab` arrived as a map): the
+  address sits behind `xo=` and is relabeled out, the secret is followed by a
+  space HTTP drops, and the name is set inside an OTTL string;
+- `install.sh` keeps every variable the compose file reads plus `XO_URL`,
+  `XO_TLS_FINGERPRINT` and `XO_CA_FILE`, quotes them for Compose and escapes the
+  secret for the collector, shares its `.env` helpers with the VMware and
+  Database installers, never turns certificate checking off, never echoes the
+  secret, and starts the agent once with `--force-recreate`;
+  `troubleshoot.sh` hands the secret and the key to a digest-pinned curl image
+  on stdin and checks the chain in the order data travels it;
+- OneUptime serves every file of the agent but its README at
+  `/install/xcp-ng-agent`.
+
+### `XcpNgAgentScripts.test.js`
+
+Runs the XCP-ng Agent's `install.sh` and `troubleshoot.sh` for real against a
+stand-in Xen Orchestra (`Utils/FakeXenOrchestra.js`: HTTPS behind a
+certificate the suite makes, the plugin's routes, its secret check and 401
+bodies, the recorded scrape), with the real `curl` and `openssl`; only
+`docker` and the agent files' download are stubbed, and `xo.example.test`
+resolves to this machine. It pins:
+
+- `XO_URL` into `XO_SCHEME` and `XO_ADDRESS`: ports, IPv6 in brackets, upper
+  case, no scheme, and the refusals (a path, a user, a bare IPv6 address, a
+  port that is not one);
+- the certificate trusted exactly one way - this machine's CA bundle when it
+  trusts it, `XO_CA_FILE` checked against Xen Orchestra, or Xen Orchestra's own
+  certificate pinned by `XO_TLS_FINGERPRINT` in any spelling - else its
+  fingerprint shown, and pinned only when someone at a terminal confirms it
+  (run under `script(1)`; CI must have it). A fingerprint that does not match,
+  a CA that did not issue it, Xen Orchestra's own self-signed certificate (no
+  subjectAltName) and a name the certificate does not list each stop the
+  install before anything is written, started, or sent the secret; an address
+  the certificate does not list takes the name it does (`XO_TLS_SERVER_NAME`);
+- the secret checked with Xen Orchestra (the plugin's two 401 reasons, its
+  proxy error when the plugin is off, a Xen Orchestra with no pools), never on
+  a command line or in the output, written to a mode-600 `.env` quoted for
+  Compose and with every `$` doubled for the collector, and Compose started
+  from `.env` alone; `http://` works, with its warning;
+- a re-run is the upgrade: nothing asked, the pin checked again (a changed
+  certificate stops it and leaves the agent as it was), an edited config kept
+  as `<file>.bak.<timestamp>`, and a Xen Orchestra that does not answer keeps
+  the certificate already trusted;
+- the doctor names the first step that fails: Xen Orchestra unreachable, its
+  plugin off, a certificate that is not the pinned one (both fingerprints),
+  one that names no host, a CA that no longer issues it, a refused secret, no
+  pools, a missing `xo-ca.pem`, `localhost` - and reads the collector's own log
+  lines for each - and a secret with `$` reaches Xen Orchestra as typed.
+
+### `xcp-ng-agent-scrape-behaviour.sh` and `XcpNgAgentScrapeFixtures.test.js`
+
+Runs the XCP-ng Agent's collector from `agents/XcpNgAgent/docker-compose.yml`,
+exactly as it ships but scraping every 5 seconds, against the stand-in Xen
+Orchestra in a container (the recorded scrape over HTTPS, losing the unnamed
+pool from its third scrape), its own `otlp_http` exporter sending to a
+stand-in OneUptime that logs the path and token and hands each export to an
+OTLP sink (a second collector of the same image with a file exporter). Its
+node half (`Utils/XcpNgAgentScrapeBehaviour.js`) matches each exported
+resource to the scrape it came from and checks, sample for sample, that every
+served `xcp_*` sample of a pool arrives with its value and time and nothing
+else does: one resource per pool with its identity, the eight rate series as
+gauges with the values served (also those that went down), no resource
+without a pool, and one staleness marker - for the lost pool's
+`xcp_pool_connected`. Then a wrong secret, a certificate that is not the pinned
+one and Xen Orchestra's own self-signed certificate must each send nothing,
+with the collector saying why. It needs docker, node and openssl, and runs in
+the Ops workflow.
+
+Its export of the first two scrapes is kept as
+`packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg/AgentOtlpScrape{1,2}.json`
+(the README there says how they are normalized), which the ingest's tests read:
+every run is held to them, and `--write-fixtures` writes them again after a
+deliberate change. `XcpNgAgentScrapeFixtures.test.js` needs no Docker: it holds
+the committed files to the recorded scrape, the helper to how it matches a
+resource to its scrape, and the script to how it runs.
 
 ### `OpenStackAgentInstallers.test.js`
 
@@ -721,7 +990,15 @@ started — and with the socket off it stops before starting anything, with the
 the daemon's name (`docker info --format '{{.Name}}'`, the hostname
 `docker node ls` shows) into `.env` as `DOCKER_SWARM_NODE_NAME`, keeps one given
 when running it, and keeps only a hostname's characters (the name goes into an
-OTTL string).
+OTTL string). Log operators of your own (`ONEUPTIME_LOG_OPERATOR_1` to `_5`,
+issue #11225): with none set nothing is checked or passed, and an empty one is
+not passed; a set one is run through the collector's `validate` in the agent's
+image, with the agent's settings, before the agent is touched, and then reaches
+the collector alone; one the collector refuses stops the script with its
+message, and the agent is neither removed nor started again. The Swarm
+installer writes them into `.env` single-quoted, checks the new `.env` with the
+Compose file's config check before it replaces the old one, keeps one `.env`
+has when run again without it, and refuses one holding a single quote.
 
 ### `ContainerAgentConfigs.test.js`
 
@@ -746,8 +1023,8 @@ copies in.
 
 ### `AgentTroubleshootTokenCheck.test.js`
 
-Runs the ingestion-key check of the Ceph, Proxmox, OpenStack, VMware, Storage Array and
-Docker Swarm agents' `troubleshoot.sh` (with `docker` stubbed) and of the Kubernetes agent
+Runs the ingestion-key check of the Ceph, Proxmox, OpenStack, VMware, Storage Array,
+XCP-ng and Docker Swarm agents' `troubleshoot.sh` (with `docker` stubbed) and of the Kubernetes agent
 chart's (with `kubectl`, and the local `curl` and `sleep`, stubbed) against
 each answer a OneUptime server can give (GH#3978). Ingest refuses a bad key
 with 401 (missing, unknown, expired) or 422 (disabled, or a browser key from a
@@ -764,7 +1041,7 @@ The Docker Swarm check has no `/fluentd` fallback, so there an old server that
 does not refuse the key stays inconclusive.
 
 With the collector down there is no container environment to read, and the
-Ceph, Proxmox, OpenStack, VMware and Storage Array checks fall back to the `.env` their
+Ceph, Proxmox, OpenStack, VMware, Storage Array and XCP-ng checks fall back to the `.env` their
 `install.sh` writes quoted for Docker Compose: the suite pins that they read
 it as Compose does, so the probe asks the URL and sends the key without the
 quotes.
@@ -995,6 +1272,29 @@ body wraps the Event under `object`; the rule used to read the watch's own
 helm; the "Ops Config Test" workflow runs it after
 `agent-metric-filter-behaviour.sh`.
 
+### `agent-log-severity-behaviour.sh`
+
+The level a pod or container log line leaves the agents with, in the real
+collector (issue #10972). It writes the corpus of `Utils/LogSeverityCorpus.js`
+(and its prose, on both streams) to disk as each runtime does — a Kubernetes
+node's `/var/log/pods` in containerd's CRI lines, Docker's json-file logs,
+Podman's k8s-file logs — one container per case, and runs each config's
+`filelog` receiver exactly as it ships (read from the start of the files) in
+the collector it runs on: the Kubernetes agent's DaemonSet as the chart renders
+it, on the collector the chart pins and on `0.96.0` (which `--reuse-values`
+keeps), each also with `filters.logs.minSeverity=ERROR`; and the Docker, Docker
+Swarm and Podman agents' configs on the collector their images are built
+`FROM`. Every case must leave once, at the corpus's level, with no severity
+text where it has no severity and without the scratch `severity_text`
+attribute; with the filter, everything below ERROR must be dropped and every
+line with no severity kept; and the collector may log no error from the chain
+(a route that admits what its parser cannot parse logs one per record).
+`CONFIG_ROOT` runs it against another checkout's configs, which is how a config
+from before a fix is shown misreading the corpus. `Utils/LogSeverityBehaviour.js`
+does the work, and `ContainerAgentLogSeverity.test.js` checks that its files
+land where each config reads them. It needs docker and helm; the "Ops Config
+Test" workflow runs it after `agent-event-severity-behaviour.sh`.
+
 ### `agent-restarts-increase-behaviour.sh`
 
 What the Kubernetes agent sends for container restarts, in the collector the
@@ -1084,6 +1384,68 @@ the previous sample, renamed or converted the count itself, turned another sum
 into deltas, carries other workload attributes than the count, or splits a
 Job's series. It also holds the workflow to running the script.
 
+### `agent-volume-series-behaviour.sh`
+
+Which volume series the Kubernetes agent's node collector sends, in the
+collector the chart ships and in 0.96.0, which an upgrade with
+`--reuse-values` keeps. It renders the chart, lifts the node collector's
+`filter/volume-series` (the first processor of its `metrics` pipeline after
+`memory_limiter`) out of its ConfigMap as rendered, and posts it one scrape of
+the `kubelet_stats` volume group: the five `k8s.volume.*` series of every kind
+of volume a pod mounts, as the receiver names and types it, beside the node's,
+a pod's and a container's own filesystem series. Every volume goes in four
+times (#10055): as the receiver names it (`k8s.volume.name`, `k8s.volume.type`),
+by semantic conventions' `k8s.pod.volume.name` and `k8s.pod.volume.type` on the
+receiver's series and on their own `k8s.pod.volume.*` up-down counters, and
+under both names at once. configMap, secret and
+downwardAPI volumes must be dropped, and a volume typed `projected` whatever it
+is called (issue #9842: no collector types one yet, and
+opentelemetry-collector-contrib#52198 asks for it); with no type, the service
+account token Kubernetes mounts (`kube-api-access-<suffix>`) and the EKS,
+Azure Workload Identity, Istio and Linkerd tokens must be dropped by name. A
+claim's volume whatever it is called, a generic ephemeral volume typed
+`ephemeral` or not, its claim named or not, an emptyDir, a hostPath, a volume
+with no type and no token's whole name, and the node's, pod's and container's
+series must come out once each, their resources as they went in, under every
+name, and the collector must log nothing about the filter (a condition that
+fails to evaluate keeps its volume). It needs docker and helm; the "Ops Config
+Test" workflow runs it after `agent-job-failures-increase-behaviour.sh`.
+`Utils/KubernetesAgentVolumeSeriesBehaviour.js` builds its config and payload
+and checks what comes out.
+
+### `KubernetesAgentVolumeSeries.test.js`
+
+Holds `agent-volume-series-behaviour.sh` to the chart's conditions: it reads
+the two conditions `filter/volume-series` has in the template, one for each
+name a volume goes by (`k8s.volume.*`, then `k8s.pod.volume.*`), and holds
+each to its shape (a named volume with no claim, of a type it drops, or that no
+name types, with a token's name), the same types and token names for both.
+Every type they drop and every token they name is a volume the script sends,
+the projected token typed too, beside every volume OneUptime reads; each volume
+the script expects kept is one the conditions keep, under every name, and each
+it expects dropped one they drop. Its check passes the export the conditions
+predict and fails one that dropped a claim's volume or the node's series, sent
+a typed projected volume (the export of a filter without the `projected` type,
+which sends every pod's token again), sent the small volumes semantic
+conventions name (a filter that reads the receiver's names alone), sent a
+series twice or changed its resource, or is empty. It also holds the config
+the script runs to the filter alone, first after the memory limiter in the
+render, on the receiver as the image names it, and the workflow to running the
+script.
+
+### `CollectorComponentTypes.test.js`
+
+The types the Kubernetes agent's renamed collector components go by on each
+collector (`Utils/CollectorComponentTypes.js`, #9930): `kubelet_stats`,
+`host_metrics`, `file_log`, `k8s_attributes`, `k8s_objects`,
+`resource_detection`, `cumulative_to_delta` and `otlp_http` from the first
+release with each, the old types before. It holds the table to the chart's own
+(`kubernetes-agent.renamedComponentTypes`), checks both sides of every rename,
+and fails a template that names one of them anywhere but through
+`kubernetes-agent.componentType`, or uses a variable for one it does not
+declare. The behaviour scripts above name components through it, so each
+checks the render it runs against the collector that render is for.
+
 ### `DatabaseAgentQueryEventBodyRuntime.test.js`
 
 The runtime counterpart of the query-event check above. It runs each query-event
@@ -1139,7 +1501,12 @@ run, only after a merge), so the suite pins the machinery itself:
   anything (core is the Community Edition by construction); `compile-ee` and
   `test.ee.yaml` install what ee needs and compile/test it, and `test.ee.yaml`
   also runs App's two Enterprise boundary guards with `ee/` present (their
-  ee-direction checks skip without it); the Build workflow
+  ee-direction checks skip without it). Its `test` job is played step by
+  step through its real `if`s (`Utils/WorkflowExpression.js`), one failure
+  at a time: a red guard leaves every other guard and ee's own tests running
+  and still fails the job, a failed `test-setup.sh` leaves the guards
+  running, and a failed install skips only the steps that need it (#6572);
+  every `steps.<id>` an `if` reads is an earlier step's id. The Build workflow
   builds both App targets and checks each with
   `Scripts/GHA/check_app_image_edition.sh`; the release jobs that enable
   billing (the SaaS e2e jobs) run the `enterprise-` tags, the self-hosted e2e
@@ -1190,6 +1557,144 @@ pod template out of the render, and holds it to what OpenShift's SCCs say:
 It needs `helm`: without it the renders are skipped with the reason logged,
 except when `CI` is set, when they fail. GitHub's runners have it.
 
+### `HelmEnvValuesQuoted.test.js`
+
+An env value a chart template writes unquoted (`value: {{ $.Values.x }}`) is
+read by YAML's rules for a plain scalar, and the charts' settings are often
+credentials and free text: `: ` fails the render, ` #` starts a comment that
+silently drops the rest of the value, a leading `*`, `&` or `!` is an alias,
+anchor or tag, and `123456`, `yes` or `0x1F` become a number or a boolean
+Kubernetes refuses. #7163 found it in the telemetry exporter's headers. This
+holds both charts to writing every such value as a quoted string:
+
+- the source: in every template under `HelmChart/`, an env value written as
+  one template action goes through the `oneuptime.envValue` helper or ends its
+  pipeline in `quote` (or `squote`, which the charts keep for numbers and
+  switches). A value built from several pieces may splice in only a Service's
+  address pieces (`global.clusterDomain` and the `ports` settings); any other
+  setting inside literal quotes or joined to other text is refused, as the
+  agent's cluster name was in `"kubernetes-agent-{{ .Values.clusterName }}"`
+  (#7336), and is built with `printf ... | quote` instead. The helper also
+  leaves the whitespace around a value out, as YAML always did, so a secret
+  read from a file with its final newline stays the secret the pods had;
+- the render: the `oneuptime` chart with every workload on, in the built-in and
+  the external database layouts, with each credential and free-text setting
+  it hands its pods set to a value full of YAML syntax and to number, boolean
+  and null lookalikes; every env entry that carries one holds it exactly,
+  the built-in databases' own StatefulSets included, and the exporter's
+  headers reach every workload that sends OneUptime's own telemetry (a
+  workload added or dropped fails it);
+- the copies: every copy of a setting the chart keeps beside the pods' env
+  holds what the pods use (#7337). With each key read from a file (whitespace
+  and a final newline around it), on install and on upgrade
+  (`helm template --is-upgrade`), the release Secret stores the cluster,
+  encryption, probe-registration and probe keys as the pods get them; KEDA's
+  TriggerAuthentication presents the cluster key the app compares, in all
+  four layouts (inline, inline beside a Secret of the user's, the user's
+  Secret, generated); the global Runner and the server get one key; vLLM's
+  Secret stores the API key and token the pods read; and the user and
+  database the built-in ClickHouse and Postgres, CloudNativePG's Cluster and
+  the Altinity installation create are the ones the app connects as and to.
+
+The render needs `helm`, as the OpenShift admission check above does.
+
+### `HelmUnittestAssertions.test.js`
+
+helm-unittest drops what it does not read, without a word: 0.5.1, which the
+harness pinned until #11403, had no `failedTemplate` `errorPattern`, and 72
+tests passed whatever their messages said. 1.2.1, pinned now, decodes an
+assertion with mapstructure, which ignores a key its validator has no field
+for (`errorPatern:`, `vaule:`), and reads `not`, `documentIndex` and
+`template` only as a boolean, an integer and a string. `--strict` holds a
+suite's and a test's own keys, but neither an assertion's nor a test's
+`capabilities`. So this holds every suite file under `HelmChart/` to what
+1.2.1 reads:
+
+- each assertion has one type that version knows, only the keys its validator
+  reads, and the keys it needs to compare anything (an `equal` with no
+  `value`, a `hasDocuments` with no `count`);
+- each test has asserts, a `matchRegex` pattern does not match any text, and a
+  suite and a test carry only the keys they have;
+- a refusal (`failedTemplate`) is held to its whole `errorMessage`: not
+  `errorPattern`, an unanchored regex that passes for any message holding it;
+  not a bare `failedTemplate: {}`, which passes for any failure; and not
+  negated;
+- each is written so `HelmChart/Tests/suites/assertions-can-fail.sh` can plant
+  a wrong message in it, which that suite then requires to fail;
+- and each is read by that suite's probe reader,
+  `HelmChart/Tests/lib/probe-negated-assertions.awk`, as js-yaml reads it: its
+  type, `not`, `template` and `documentSelector`, which tests share an asserts
+  list, and which assertions get a probe. On 1.2.1 a negated assertion
+  (`notExists`, `notContains`, `not: true` and the rest) passes on a template
+  that renders no document, having checked nothing (#11511); the suite puts a
+  probe before each one that fails there. An assertion written another way (a
+  flow-style list or item, a template in a block scalar) would get no probe,
+  or one in the wrong place. The reader's type tables are held to this suite's
+  own.
+
+Its tables are read from helm-unittest's source at one version, and it fails
+when the harness pins another until they are read again. Planted mistakes, one
+of each kind, show it reporting them. It needs no `helm`, and runs the reader
+with `awk`.
+
+### `BashCommandStringsReadNoRcFiles.test.js`
+
+A bash that runs a command string (`bash -c`) and is not interactive still
+reads `/etc/bash.bashrc` and `~/.bashrc` when it thinks sshd started it: its
+stdin a socket, as Node's piped stdin is, and no `SHLVL` in its environment, as
+a test that gives a child its own environment leaves it. Ubuntu's
+`/etc/bash.bashrc` then fails under `-u`, so the README's uninstall without
+Docker printed "PS1: unbound variable" on a development machine and passed in
+CI (#11299). Every bash an Ops test starts to run a command string passes
+`--norc` first (bash refuses it after a one-letter option); this reads each
+such spawn with TypeScript's parser and fails one without it. It also shows the
+mechanism where it runs: a `~/.bashrc` of its own is read by a plain `bash -c`
+with a socket stdin, and not with `--norc`.
+
+### `ShellChecksRefuseEmptyNeedles.test.js`
+
+`grep -qF -- ""` succeeds on any text, so a shell check that looks for a needle
+passed an empty one whatever the log held (#11526). The agent rigs' checks -
+the OpenStack install rig's `says` and `never_says`, the Proxmox failover
+rig's `failover_says` and `failover_matches`, the collector validation's
+`validate_refused` and `schema_refuses`, the NetApp rig's `log_has`,
+`prom_has` and `prom_lacks`, the XCP-ng rig's `fake_says` and
+`collector_says` - need a cloud, Docker or a stand-in stack, so each is taken
+out of its script as written and run with the rig around it stood in for: an
+empty needle fails, and a needle the text holds or lacks is scored as before.
+The Proxmox checks also read the log whole before searching it, which a match
+early in a log past a pipe's 64 KiB needs under `pipefail`.
+`Scripts/GHA/Tests/assertions_test.sh` does the same for the release scripts'
+shared assertions.
+
+### `KubernetesAgentClusterName.test.js`
+
+OneUptime folds `k8s.cluster.name` into the identity of every Kubernetes
+entity it derives, so a component of the `kubernetes-agent` chart that
+reports another name reports another cluster. #7336 found both collectors'
+`service.name` and the eBPF DaemonSet's `OTEL_RESOURCE_ATTRIBUTES` splicing
+`clusterName` inside literal double quotes (a `"` broke the render or the
+collector config, a `\` started an escape), and six lines reading the setting
+untrimmed while the collectors read it trimmed. This holds:
+
+- the source: no template reads `.Values.clusterName` outside the
+  `kubernetes-agent.clusterName` helper, which trims it and refuses a missing
+  one;
+- the render, with every component on (eBPF, cost, profiling, audit logs) and
+  with the API log tailer, for names full of YAML's and OBI's syntax (`"`,
+  `\`, `,`, `=`, `: `, ` #`, whitespace around it, digits): every collector
+  config parses, and its resource processor, `service.name` and audit log
+  reader carry the trimmed name; every env entry that names the cluster holds
+  it; and `OTEL_RESOURCE_ATTRIBUTES`, read back the way OBI reads it (split at
+  every `,`, cut at the first `=`, spaces trimmed, nothing decoded), says
+  `k8s.cluster.name` is that name. A name with a comma cannot be written there
+  in any form OBI reads back, so the variable is left out and the cluster
+  collector, which inserts the name on every OTLP pipeline, names the eBPF
+  spans.
+
+The chart's helm-unittest suite `tests/cluster-name-whole_test.yaml` holds the
+same lines name by name.
+
 ### `KubernetesAiAgentRelease.test.js`
 
 The kubernetes-agent chart installs the Kubernetes AI agent
@@ -1208,7 +1713,7 @@ The suite pins all of that, that the chart's default image, the server's
 the same, that build.yml builds the image on every pull request (and that each
 of its image jobs warms the base images of exactly the Dockerfiles it builds,
 after rendering them and before building them), and that test-release.yaml
-builds both architectures on every push to master with the `test` tags. Every
+builds both architectures on every push to main with the `test` tags. Every
 job of any workflow that builds from `Scripts/Dev/docker-compose.dev.yml` is
 held to the same warm-up rule, with the Dockerfiles it builds read from the
 compose file, what its services `depends_on` included. A build is read from a
@@ -1269,6 +1774,24 @@ exactly as it was, with no staging directory behind. With
 all four vulnerable packages) and uses the result for a real install, and runs
 the script inside `node:26-alpine3.24` through the real `.dockerignore`.
 
+### `ImagesRunJavaScript.test.js`
+
+Every server image (the App in both editions, Home, the ingress sidecar, the
+Probe, the Runner and the test server) runs the JavaScript its build compiled
+(`packages/Common/Server/Utils/TsNode/Precompile.js`), and no process of it
+loads TypeScript or ts-node. From the files that make each image: its start
+script (and the App's migrate script) execs node on the entry's `.js`, with
+`PrecompiledSourceMaps.js` first; nothing its production build runs or sets
+starts ts-node or sets a `TS_NODE_` variable; its build compiles the package
+and Common after the type-check, where its `/usr/src` comes from; the images
+that prune (App, Runner, ingress) prune ts-node and TypeScript and fail when
+either is still there (the check runs here on trees with and without them);
+ts-node is a development package of every server; the Enterprise image
+compiles `ee/` with the App's tsconfig; the Iron Bank images, the Helm chart,
+docker-compose and the release workflows' edition check start them that way.
+It also runs `Utils/LoadedModules.js`'s inspector check, which the App's and
+the Runner's runtime suites run inside their images, on local processes.
+
 ### `ContainerImageHardening.test.js`
 
 What keeps the images free of the rest of what scanners reported, for every
@@ -1287,10 +1810,13 @@ What keeps the images free of the rest of what scanners reported, for every
 - the Kubernetes AI agent ships only node, tini, the CA store and one kubectl
   binary, copied in from a stage that checked it against a pinned sha256 (the
   download tool never ships), and runs the compiled agent as `node`;
-- the resource AI agent is one stage that installs only the CA store, tini
-  and, from Alpine's own packages, the programs its executors run (docker-cli,
-  govc, ceph19-common, util-linux-misc), and runs the compiled agent as `node`
-  by default;
+- the resource AI agent installs only the CA store, tini and, from Alpine's
+  own packages, two of the programs its executors run (ceph19-common,
+  util-linux-misc); the docker CLI and govc come from Docker's and VMware's
+  own releases, each copied in from a stage that checked it against a pinned
+  sha256 (Alpine's builds had high vulnerabilities: #9830, #10383), with the
+  docker CLI at or past the first release built with a fixed Go; it runs the
+  compiled agent as `node` by default;
 - E2E installs itself with `--ignore-scripts` (its `preinstall` would install
   a second, unpinned set of browsers and WebKit's libraries), only while no
   dependency has an install script, and installs exactly the engines its
@@ -1394,7 +1920,7 @@ job then succeeds and cancels nothing. So the suite pins both sides:
 - its matrix is exactly the names of the workflows that run on `pull_request`,
   and those names are unique;
 - for a `pull_request` event, each of those workflows' groups evaluates to the
-  canceller's group for it, a push to master lands in a different group (a
+  canceller's group for it, a push to main lands in a different group (a
   merge's own push runs are never cancelled), and none of them runs on
   `closed`.
 
@@ -1402,10 +1928,52 @@ A new or renamed pull request workflow fails it until the matrix lists it.
 Groups are evaluated by a small reader that understands context paths and `||`
 and throws on anything else.
 
+### `PullRequestChecksNotOnPush.test.js`
+
+A workflow that checks every pull request does not run again on every push to
+main. A pull request's checks run on its merge with main, so the push of the
+merge commit tested what had just been tested, and those runs never finished:
+main takes a merge every few minutes, the organization runs at most 20 jobs at
+once, and each push's run was cancelled by the next merge's or by
+`Scripts/Release/PrioritizeReleaseRuns.sh`. None of the last 100 push runs of
+Compile, App Test or Common Test since 2026-11-09 finished, and on 2026-11-16
+the cancelled push runs took about a fifth of every runner-minute spent
+(1,304 of 6,416), on runners pull requests and the release's gate were queued
+for. The suite holds every workflow whose `pull_request` trigger has no `paths`
+or `paths-ignore` to having no `push` trigger, and to running on main on a
+daily `schedule` and on `workflow_dispatch` (`build.yml` is left out, with its
+reason: `test-release.yaml` builds the same images on every push to main). A
+workflow that checks only the pull requests touching certain paths may run on
+pushes touching them, and must filter those pushes by path too.
+
+### `JobsAfterToleratedFailures.test.js`
+
+No job is skipped by a failure another job runs past. Actions reads an `if`
+that calls no status function as `success() && if`, and a job's success() is
+false once any job before it failed, a job it needs or one before those. So
+when a job runs past a failure (`!cancelled()` or `always()`, without asking
+for that need's success), each job after it with a plain `if` is skipped by
+that failure even when every job it needs succeeded. release.yml's
+`finalize-github-release` publishes without the Android agent's APK, an app
+or the SBOM scan, and `android-agent-build` fails while the APK's signing key
+is not set: 17.1.0 and 17.2.0 published neither the MCP Registry entry, the
+coding agent plugin, the infrastructure agent's apt, yum, Homebrew and winget
+packages nor the Android agent on Google Play.
+
+The suite reads every workflow and, for each job that may fail, works out the
+jobs its failure keeps from running the way Actions does, then fails on each
+one with a plain `if` all of whose needs ran. It holds the six jobs after
+`finalize-github-release` to `afterEveryNeedSucceeded` (each need's result by
+name after `!cancelled()`, for `release`, in `Utils/ReleaseWorkflow.js`), and
+evaluates their conditions with success() read over every job before them:
+each runs whichever optional job failed, and none runs when a job it needs did
+not succeed, the run was cancelled or the branch is not `release`. A planted
+publisher with a plain `if` shows the check is real.
+
 ### `ReleaseE2ePipeline.test.js`
 
 How the release workflows run the e2e suite. test-release.yaml runs on every
-push to master, and a run that has started now finishes (the next push waits
+push to main, and a run that has started now finishes (the next push waits
 as the one pending run), so the suite pins what that makes load-bearing: one
 concurrency group without `cancel-in-progress`; a timeout on every job; every
 checkout at the triggering commit, never `ref: ${{ github.ref }}` (a branch
@@ -1447,14 +2015,14 @@ release.yml now passes its run id as the `release_run_id` input, which the
 group reads first. The suite checks that the call passes only inputs the
 workflow declares (GitHub refuses to start a run that passes any other), and
 works the group out, with `Utils/WorkflowExpression.js`, for two release runs
-(different groups), two pushes to master and two pushes to one pull request
+(different groups), two pushes to main and two pushes to one pull request
 (one group each, so the newest still supersedes).
 
 terraform-provider-e2e.yml also runs every night: HashiCorp asks the providers
 it lists as Partner for tests that run nightly as a GitHub Action. The suite
 checks that it is scheduled once a day, every day, and that a nightly run's
 group, read from `github.event.schedule` (which GitHub sets on scheduled runs
-only), is not the one master's pushes share, so a merge that lands during the
+only), is not the one main's pushes share, so a merge that lands during the
 nightly run neither cancels it nor is cancelled by it.
 
 The same workflow runs the provider's acceptance tests, written with
@@ -1540,7 +2108,7 @@ The suite runs the script against a fake GitHub (nothing here reaches the
 network) and pins the range: from the newest published release older than this
 one, as numbers, drafts and prereleases left out, to the commit the run built.
 Then the changes: every pull request once, every commit pushed straight to
-master (GitHub answers those with the release gate, which is no answer), and
+main (GitHub answers those with the release gate, which is no answer), and
 neither the gate nor the version bump. Then the sorting of real titles, in both
 forms the repository writes them, with a label over a title and what mends the
 repository under Maintenance; a title staying text, so that `/install/<agent>`
@@ -1600,33 +2168,68 @@ the suite last, either way; and a job limit that holds every step's.
 ### `DashboardOfflineUiBudget.test.js`
 
 Every Dashboard Offline UI group fits its run step with room for a slow runner.
-A runner has taken 1.45 times the minutes of another, suite for suite, and the
-run step stops at 35 minutes, so a group is planned at 22 minutes on a runner
-of median speed. Planned by hand from each group's comment, the groups drifted:
-on 2026-11-02's six finished App Test runs group 14's suites took 30.5 minutes
-at median speed (32.3 on its slowest run), group 13's 26.1, and four more
-groups' between 23.4 and 25. `DashboardOfflineUiMinutes.json` holds each
-suite's minutes - each half's, `<suite> <i>/<n>`, for a suite run in halves -
-the median over the runs it
-names, and the suite holds every suite a group runs to having its minutes there
-(and nothing there that no group runs), every group's suites to summing to at
-most 22, naming a group past it with its sum, its suites and the groups with
-the most room, and the run step's limit to 22 x 1.45. A new suite's minutes
-come from a local run (CI=1, its bundle built, nothing else running) until App
-Test's runs measure it. Re-measure from finished runs (each group job's log,
-from one `▶ npm run` to the next) when the groups are moved again.
+The run step runs a group's suites two at a time (`RunUiSuites.test.js`): the
+slowest first, each lane starting the next suite as soon as it is free, never
+beside one that shares its port, fixture server or output directory. A runner
+has taken 1.45 times the minutes of another, suite for suite, and the run step
+stops at 35 minutes, so a group is planned at 22 minutes on a runner of median
+speed. `DashboardOfflineUiMinutes.json` holds each suite's minutes beside
+another suite - each part's, `<suite> <i>/<n>`, for a suite run in parts -
+measured from App Test's runs as its `about` says (a suite takes about 1.26
+times its minutes alone beside another). The suite holds every suite a group
+runs to having its minutes there (and nothing there that no group runs); every
+group's suites, started as the script starts them (its own `slowestFirst` and
+`nextToStart`, with what each config holds read by its `resourcesBySuite`), to
+ending within 22, naming a group past it with its minutes, its suites and the
+groups with the most room; and the run step's limit to 22 x 1.45. A suite that
+ends a group alone runs faster than its minutes there, so a group ends a little
+before its planned minutes, never after. A new suite's minutes come from a
+local run (CI=1, its bundle built, nothing else running), times 1.26, until App
+Test's runs measure it. Planned by hand from each group's comment, the groups
+had drifted: on 2026-11-02's six finished App Test runs group 14's suites took
+30.5 minutes at median speed (32.3 on its slowest run). Until 2026-11-17 the
+suite held a group's sum of one-at-a-time minutes to 22, over 22 groups; held
+to what two lanes take, the same suites fit in twelve.
+
+### `RunUiSuites.test.js`
+
+`packages/E2E/Scripts/RunUiSuites.js` runs a Dashboard Offline UI group's
+suites two at a time (`UI_SUITE_LANES`), since one suite kept about one and a
+half of the runner's four CPUs busy and left the rest of a group's runner idle
+for twenty minutes. Two suites never run at once when they share a port, a
+fixture server or an output directory, each read from the suite's Playwright
+config (bundled with esbuild, as Playwright reads it); a config it cannot read
+runs alone. The slowest suites start first, by `DashboardOfflineUiMinutes.json`.
+The suite holds how the script reads a config, a URL's port, a suite's minutes'
+key and which suite starts next; runs the script against stub suites (a fake
+`playwright` that records when each ran) to hold that two run at once, two
+sharing a port never do, an unreadable config runs alone, every suite runs when
+one fails, an unknown name fails before anything runs, and each suite's lines
+reach the log (after its name), its own log file and the step summary; reads
+every suite App Test's groups run, none of which may run alone for want of a
+readable config; and holds App Test to running each group through the script,
+two at a time, after installing Common (whose esbuild reads the configs), with
+`output/playwright/ui-suite-logs` uploaded.
 
 ### `DashboardOfflineUiShards.test.js`
 
-App Test runs Event Overview and the Workflow Builder suite in halves, one per
-Dashboard Offline UI group: a group's matrix sets `<suite>_shard` ("1/2",
-"2/2"), the job's env hands it to the suite's config as a variable of its own
-(`EVENT_OVERVIEW_SHARD`, `WORKFLOW_BUILDER_SHARD`), and the config passes it to
-Playwright's `shard`. The suite holds every half to running once, in a group
-that runs that suite and sets its key, with one count of halves; the env to
+App Test runs Event Overview and the OpenStack pages in thirds, and the
+Workflow Builder suite, Model Tables, Monitor Overview and Security Operations
+in halves, one part per Dashboard Offline UI group: a group's matrix sets
+`<suite>_shard` ("1/2", "2/2", or "1/3" to "3/3"), the job's env hands it to the
+suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
+`WORKFLOW_BUILDER_SHARD`, `MODEL_TABLES_SHARD`, `MONITOR_OVERVIEW_SHARD`,
+`OPENSTACK_PAGES_SHARD`, `SECURITY_OPERATIONS_SHARD`), and the config passes it
+to Playwright's `shard`. The suite holds every part to running once, in a group
+that runs that suite and sets its key, with one count of parts; the env to
 naming the config's own variable, empty where a group sets none (the whole
-suite, as before); and each config to sharding by that variable with
-Playwright's own shard, never lists of its own.
+suite, as before); and each config to sharding by that variable. It reads each
+part's config as Playwright does, in a process of its own with the group's
+value (a config reads the environment when it is loaded), and holds it to the
+whole suite's config but for Playwright's `shard` and `fullyParallel`: a config
+never picks a part's tests by lists of its own, so the parts add up to the
+suite. Security Operations' `testIgnore`, the specs its two sibling suites
+run, is the same in every part.
 
 ### `E2EFixtureRouters.test.js`
 
@@ -1663,9 +2266,35 @@ after the other come from two moments, and while the page moves (a panel
 sliding in, a dialog growing in, a table fitting its columns a frame after it
 paints) a gap or an alignment between them is off by however far things moved.
 `packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` reads every box in one
-evaluate. The suite fails any spec under packages/E2E with two or more
-statements in a row that each await one locator's `boundingBox()`; a box read
-alone, or after an action, is left alone.
+evaluate. The suite fails any spec under packages/E2E that reads two or more
+boxes apart: statements in a row that each await one box, one statement that
+awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
+A box is a locator's `boundingBox()`, or a call of a spec's own function that
+returns the box it reads (a `boxOf` that fails on a null box, #10880); a
+function that returns something else of a box, such as its top, is not one. A
+box read alone, or after an action, is left alone.
+
+### `E2EConfigsPinTheirZone.test.js`
+
+A browser that Playwright isn't told a zone for reads dates in the zone of the
+machine running it, so a spec that pins "09:30 AM UTC" passes on a runner and
+fails on a laptop in another zone. Each `packages/E2E/playwright*.config.ts`
+sets `timezoneId` in its top-level `use` to a zone that exists, written out as
+a string: Europe/London where a suite reads GMT, UTC elsewhere. A project that
+sets its own must name a zone that exists too. The configs whose suites open no
+browser through `use` are listed with why: Sharding opens none, and Lighthouse
+launches its own (#8724).
+
+### `E2ENoBreakSpacesFromHelper.test.js`
+
+The product holds a number to its unit with a no-break space (U+00A0): "182
+ms". A spec that writes that space by hand (as the character, its escape, or
+`String.fromCharCode(0xa0)`) reads like one with a plain space, and specs with
+a plain space went red without anyone seeing why. Specs under packages/E2E write
+it through `SuiteHelpers/NoBreakSpaces.ts` (`withUnit(182, "ms")`,
+`NO_BREAK_SPACE`). The suite fails a spec that writes it by hand, except inside
+a function the page runs (the callback of `evaluate`, `evaluateAll`,
+`waitForFunction` and the like), which cannot import a module (#8725).
 
 ### `CompileWorkflow.test.js`
 
@@ -1708,7 +2337,7 @@ they import, with Common's own compiler options (the generator's
 `tsconfig.json` extends `packages/Common/tsconfig.json`). No workflow ran it,
 and it failed with about 10,700 errors before anyone looked. The suite pins
 that `.github/workflows/terraform-provider-generation.yml` runs it in one step,
-on every pull request and every push to master, after installing Common,
+on every pull request and on main nightly, after installing Common,
 `Scripts` and the generator in the same job (what its imports resolve from),
 before the provider is generated, with nothing that lets it fail quietly, and
 with the generator's unit tests still running when it fails.
@@ -1766,7 +2395,7 @@ at any depth, `"<rootDir>/build/"` for one directory of the package.
 ### `OssScannerImage.test.js`
 
 `.oss-scanner/` is OneUptime's enrolment in Anthropic's OSS Scanner, which
-builds `.oss-scanner/Dockerfile` from master and studies the image with no
+builds `.oss-scanner/Dockerfile` from main and studies the image with no
 network (`.oss-scanner/README.md`). Nothing else runs those files, so the
 suite holds them to the repository:
 
@@ -1926,16 +2555,20 @@ by `build-msi.sh` with wixl) is what Intune, Configuration Manager and Group
 Policy deploy, and they upgrade by installing the newer MSI over the older
 one. It had a fixed ProductCode, so Windows refused every newer version with
 error 1638. The suite holds the installer to what upgrading relies on: the
-UpgradeCode, component Guid and directory installed agents have; a new
-ProductCode each build; a per-machine install; a major upgrade that also
-replaces a build of the same version and refuses a downgrade; the agent's
+UpgradeCode, component Guid and directory installed agents have; a ProductCode
+of each build's own, which `build-msi.sh` makes from the package it built, so
+the same commit is the same MSI and any other build has other codes (#11504,
+`InfrastructureAgentReproducibleBuild.test.js` builds them); a per-machine
+install; a major upgrade that also replaces a build of the same version and
+refuses a downgrade; the agent's
 service (the one `main.go` registers) stopped by every install and uninstall,
 started after an install or upgrade and deleted by an uninstall that is not an
 upgrade's, from deferred actions that run as the local system and whose
 failures are ignored; every custom action placed by sequence number, since
 wixl does not place one After or Before a standard action; `build-msi.sh`
-building both MSIs from that one file (amd64 as an x64 package, arm64 as x86:
-wixl builds no ARM64 package); and the "Infrastructure Agent MSI Test"
+building both MSIs from that one file, each as an x64 package (wixl builds no
+ARM64 package, and as an x86 one the arm64 program landed in the 32-bit
+Program Files); and the "Infrastructure Agent MSI Test"
 workflow running on every change to the agent, on Windows x64 and Windows on
 Arm, where `windows/test-msi-upgrade.ps1` installs, upgrades over the running
 agent, downgrades and uninstalls two versions for real.
@@ -2062,9 +2695,14 @@ script. `KubernetesAiAgentRelease.test.js` keeps its own
 copies of these helpers as written; new image release tests use this module.
 
 `Utils/WorkflowExpression.js` evaluates a workflow's `${{ }}` expressions for
-one run, for the suites that work out a concurrency group: context paths and
-`||` only (a missing path reads as null, as on GitHub). It throws on anything
-else rather than misread it.
+one run. `evaluateExpressions` writes out a string, for the suites that work
+out a concurrency group: context paths and `||` only. `stepRuns` says whether
+a step's `if` lets it run, and `playJob` plays a whole job's steps through
+theirs, given which steps fail: the status functions (with the `success() &&`
+an `if` that calls none of them gets), `!`, `&&`, `||`, `==`, `!=`,
+parentheses, literals and context paths such as `steps.<id>.outcome`. A
+missing path reads as null, as on GitHub. It throws on anything else rather
+than misread it; `WorkflowExpression.test.js` holds it to GitHub's rules.
 
 `Utils/ContainerAgentCpuBehaviour.js` is the node half of
 `container-agent-cpu-utilization-behaviour.sh`: it writes the collector configs

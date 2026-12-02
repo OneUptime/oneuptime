@@ -31,13 +31,13 @@ Der Explorer hat fünf Tabs:
 | **Betrachter** | Protokolle suchen, filtern und lesen. Er öffnet mit der letzten Stunde, neueste zuerst, 100 Protokolle pro Seite. |
 | **Einblicke** | Was Ihre Dienste in einem Zeitraum protokolliert haben und was schiefging. |
 | **KI** | Die Fehlerprotokolle, die fehlende Protokollierung und die übermäßigen Protokolle, die OneUptime in Ihren Protokollen findet, und was OneUptime AI dagegen getan hat. Siehe [Fehlerprotokolle, fehlende und übermäßige Protokolle mit KI finden und beheben](#fehlerprotokolle-fehlende-und-übermäßige-protokolle-mit-ki-finden-und-beheben). |
-| **Einrichtungsanleitung** | Wie Sie Protokolle mit OpenTelemetry, Fluent Bit oder Fluentd senden, mit einem Ihrer [Aufnahmeschlüssel](/docs/telemetry/ingestion-keys). |
+| **Einrichtungsanleitung** | Wie Sie Protokolle mit OpenTelemetry, Fluent Bit oder Fluentd senden, mit einem Ihrer [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys). |
 | **Einstellungen** | Was mit Protokollen beim Eintreffen geschieht: **Pipelines**, **Drop-Filter**, **Scrub-Regeln** und **Aufzeichnungsregeln**. |
 
 ## Bevor Sie beginnen
 
-- **Eintreffende Protokolle.** Senden Sie sie mit [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) oder [Syslog](/docs/telemetry/syslog). Der Tab **Einrichtungsanleitung** zeigt die Konfiguration für Ihre Sprache oder Ihren Collector.
-- **Eine Rolle, die Telemetrie lesen darf.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member oder Telemetry Viewer, oder eine eigene Rolle mit der Berechtigung Read Telemetry Service Log. Ihr Bereich entscheidet, wessen Protokolle Sie sehen: siehe [Telemetrie](/docs/permissions/index#telemetrie).
+- **Eintreffende Protokolle.** Senden Sie sie mit [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) oder [Syslog](/docs/telemetry/syslog). Der Tab **Einrichtungsanleitung** zeigt die Konfiguration für Ihre Sprache oder Ihren Collector. Bis die ersten Daten eintreffen, bietet diese Seite **Geführte Einrichtung** an, das Sie von Ihren ersten Protokollen, Metriken und Traces bis zu Warnungen dazu führt, neben **Ihre ersten Protokolle senden**, der Einrichtungsanleitung allein. Um Endpunkt und Schlüssel zu prüfen, bevor Sie eine App einrichten, öffnen Sie im ersten Schritt der Anleitung **Ein Testprotokoll senden**: Es sendet ein Protokoll vom Dienst `oneuptime-test`, den Sie danach löschen können.
+- **Eine Rolle, die Telemetrie lesen darf.** Projektinhaber, Projektadministrator, Projektmitglied, Betrachter, Telemetrie-Administrator, Telemetrie-Mitglied oder Telemetrie-Betrachter, oder eine eigene Rolle mit der Berechtigung Read Logs. Ihr Bereich entscheidet, wessen Protokolle Sie sehen: siehe [Telemetrie](/docs/permissions/index#telemetrie).
 
 ## Eine Protokollzeile finden
 
@@ -63,7 +63,7 @@ Klicken Sie auf einen Wert in der Seitenleiste **Filter**, um ihn als Chip hinzu
 Klicken Sie auf eine Zeile. Ihre Details öffnen sich neben der Liste.
 :::
 
-Ihre Suche, Ihre Chips und der Zeitraum stehen in der Adresse der Seite, sodass ein Neuladen, ein Lesezeichen oder ein geteilter Link dieselben Protokolle öffnet.
+Ihre Suche, Ihre Chips und der Zeitraum stehen in der Adresse der Seite, sodass ein Neuladen, ein Lesezeichen oder ein geteilter Link dieselben Protokolle öffnet. Ein Link auf eine einzelne Protokollzeile, etwa **Protokollzeile anzeigen** bei einem Sicherheitsereignis, öffnet diese Zeile über der Liste, gelesen mit Ihren eigenen Berechtigungen. **Link kopieren** in den Details einer Zeile kopiert einen solchen Link, mit der Liste, aus der Sie ihn kopiert haben, darunter und über denselben Zeitraum. Auch jede Zeile der Liste hat **Link kopieren**, neben ihrer Nachricht: So kopieren Sie den Link einer Zeile, ohne sie zu öffnen.
 
 ## Ein Protokoll lesen
 
@@ -112,7 +112,9 @@ Gespeicherte Ansichten gehören zum Projekt, alle darin sehen also dieselben Ans
 
 ## Ihre Protokolle in Diagrammen darstellen
 
-Schalten Sie die Liste auf **Analysen** um, um Protokolle zu zählen statt sie zu lesen. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle; zählen Sie jedes Protokoll oder die eindeutigen Werte eines Felds; und gruppieren Sie nach Schweregrad, Dienst, Trace, Span oder einem beliebigen Attribut, dann nach einem zweiten Feld. Eine Top-Liste oder eine Tabelle zeigt die obersten 5, 10, 25 oder 50 Gruppen.
+Schalten Sie die Liste auf **Analysen** um, um Protokolle in Diagrammen darzustellen statt sie zu lesen. Wählen Sie eine Zeitreihe, eine Top-Liste oder eine Tabelle und was sie misst: jedes Protokoll gezählt, die eindeutigen Werte eines Felds oder die Summe, den Durchschnitt, den Median, P90, P95, P99, das Minimum oder das Maximum eines numerischen Attributs, etwa das P95 von `duration_ms`. Gruppieren Sie nach Schweregrad, Dienst, Trace, Span oder einem beliebigen Attribut, dann nach einem zweiten Feld. Eine Top-Liste oder eine Tabelle zeigt die obersten 5, 10, 25 oder 50 Gruppen.
+
+Ein numerisches Attribut wird nur gelesen, wo sein Wert eine Zahl ist: eine ganze Zahl oder eine Dezimalzahl, mit oder ohne Vorzeichen, in wissenschaftlicher Schreibweise oder nicht, etwa `42`, `-7`, `3.14` oder `1e3`. Ein Protokoll ohne das Attribut oder mit etwas anderem darin, etwa `12ms` oder `n/a`, wird ausgelassen, statt als 0 gelesen zu werden. Ein Perzentil wird aus bis zu 8.192 Werten pro Punkt ermittelt, sodass ein Punkt mit mehr Protokollen eine nahe Schätzung statt des exakten Werts hat.
 
 Klicken Sie auf **Liste**, um zu den Zeilen selbst zurückzukehren.
 
@@ -141,7 +143,7 @@ OneUptime legt drei Arten von Befunden an:
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
-| **Fehlerprotokoll** | Ein Dienst hat in der Stunde eine Meldung 20-mal oder öfter mit Error oder Fatal protokolliert, eine Meldung mit eigenen Wörtern und ohne Ausnahme. Eine Meldung, die mit einer Ausnahme oder mit einem Stacktrace darin protokolliert wird, wird stattdessen in der [Ausnahmenverfolgung](/docs/telemetry/exceptions) erfasst. | Behebt, warum der Fehler protokolliert wird, oder protokolliert ihn mit dem Schweregrad, den er verdient. |
+| **Fehlerprotokoll** | Ein Dienst hat in der Stunde eine Meldung 20-mal oder öfter mit Error oder Fatal protokolliert, eine Meldung mit eigenen Wörtern und ohne Ausnahme. Eine Meldung, die mit einer Ausnahme oder mit einem Stacktrace darin protokolliert wird, wird stattdessen in der [Ausnahmen](/docs/telemetry/exceptions) erfasst. | Behebt, warum der Fehler protokolliert wird, oder protokolliert ihn mit dem Schweregrad, den er verdient. |
 | **Fehlende Protokollierung** | Mindestens 20 Spans eines Vorgangs sind in der Stunde fehlgeschlagen, 5 % oder mehr davon, während mindestens 100 Protokolle des Dienstes eine Trace-ID tragen, und keine der 20 jüngsten fehlgeschlagenen Anfragen des Vorgangs hat eine Protokollzeile geschrieben. Oder ein Dienst hat in der Stunde 500 oder mehr Protokolle und 100 oder mehr Spans gesendet, und weniger als 1 % seiner Protokolle tragen eine Trace-ID. | Protokolliert den Fehlschlag dort, wo er passiert, oder sorgt dafür, dass die Protokolle des Dienstes die Trace-ID tragen. |
 | **Übermäßiges Protokoll** | Eine Meldung, die unterhalb von Error protokolliert wird, macht in der Stunde 25 % oder mehr der Zeilen eines Dienstes aus, etwa 10.000 Zeilen oder mehr. | Protokolliert die Zeile seltener: mit Debug, einmal pro Stapel oder gar nicht. |
 
@@ -170,7 +172,7 @@ Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server
 ### Sehen, was es getan hat
 
 - **Protokolle → KI → Einblicke** listet, was OneUptime gefunden hat, jeden Befund mit seinen Belegen und **In Protokollen öffnen**, das die betroffenen Zeilen aus der Stunde, in der er gefunden wurde, im **Betrachter** öffnet. Ein Fehlschlag, der keine Protokollzeile schreibt, hat keine Zeilen zum Öffnen: **In Traces öffnen** öffnet stattdessen seine fehlgeschlagenen Spans. Bei einem Fehlerprotokoll richtet **Monitor erstellen** einen Protokoll-Monitor ein, der die Zeilen der Meldung zählt.
-- **Protokolle → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand. Eine abgeschlossene Untersuchung sagt auch, was OneUptime AI gefunden hat, etwa eine Fehlerursache außerhalb des Codes, weshalb dieses Fehlerprotokoll von selbst keinen Pull Request bekam.
+- **Protokolle → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand. Eine abgeschlossene Untersuchung sagt auch, was OneUptime AI gefunden hat, etwa eine Fehlerursache außerhalb des Codes, weshalb dieses Fehlerprotokoll von selbst keinen Pull Request bekam. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
 - In Code sagt die Aufgabe, dass OneUptime sie gestartet hat, mit einem Link zu ihrem Befund, und der Pull Request sagt, warum er geöffnet wurde.
 
 ## Was mit Protokollen beim Eintreffen geschieht
@@ -192,6 +194,7 @@ Drücken Sie im Betrachter `?`, um sie zu sehen.
 | --- | --- |
 | `j` / `k` | Zum nächsten oder vorherigen Protokoll wechseln. |
 | Enter | Das ausgewählte Protokoll öffnen oder schließen. |
+| `l` | Einen Link auf das ausgewählte Protokoll kopieren. |
 | Esc | Das Detailfenster schließen. |
 | `/` | Zum Suchfeld springen. |
 | ⌘ + Enter oder Strg + Enter | Die Suche anwenden. |

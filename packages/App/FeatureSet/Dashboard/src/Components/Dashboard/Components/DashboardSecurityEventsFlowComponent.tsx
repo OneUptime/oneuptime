@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   ResponsiveContainer,
   Sankey,
@@ -22,24 +23,28 @@ import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DashboardResourceList from "../Utils/DashboardResourceList";
 import API from "Common/UI/Utils/API/API";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
+import { WIDGET_NO_EVENTS_BUT_REFUSED } from "../../SecurityEvents/RefusedTelemetry/RefusedTelemetryCopy";
+import { readIsPeriodRefused } from "../../SecurityEvents/RefusedTelemetry/useProjectRefusedTelemetry";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Query from "Common/Types/BaseDatabase/Query";
 import JSONFunctions from "Common/Types/JSONFunctions";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import {
   SecurityEventFlowRecord,
   SecurityEventsFlowData,
+  SecurityEventsFlowNode,
   buildSecurityEventsFlow,
   getSecurityEventSeverityColor,
+  getSecurityEventsFlowInLanguage,
   resolveSecurityEventsFlowMaxEvents,
 } from "./SecurityEventsWidgetData";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/Types/Translator";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardSecurityEventsFlowComponent;
@@ -64,8 +69,14 @@ const renderSankeyNode: RenderSankeyNodeFunction = (
   const { x, y, width, height, payload } = nodeProps;
 
   const isSeverityLayer: boolean = payload.depth === SEVERITY_LAYER_DEPTH;
+  /*
+   * A severity's colour comes from OCSF's stored word; its label is the
+   * reader's word for it (getSecurityEventsFlowInLanguage).
+   */
   const fill: string = isSeverityLayer
-    ? getSecurityEventSeverityColor(payload.name)
+    ? getSecurityEventSeverityColor(
+        (payload as SecurityEventsFlowNode).severityName || payload.name,
+      )
     : NEUTRAL_NODE_COLOR;
 
   const labelOnLeft: boolean = isSeverityLayer;
@@ -104,6 +115,7 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
   >([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefusedInRange, setIsRefusedInRange] = useState<boolean>(false);
   const requestSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
 
   const fetchData: () => Promise<void> =
@@ -174,6 +186,23 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
           return;
         }
 
+        /*
+         * Nothing found over a time range in which an ingestion budget or
+         * rate refused some of the logs or traces Security Events reads is
+         * not "no security events" (#10431): the line says so.
+         */
+        const isRefused: boolean =
+          listResult.data.length === 0 &&
+          (await readIsPeriodRefused({
+            from: startAndEndDate.startValue,
+            to: startAndEndDate.endValue,
+          }));
+
+        if (isStale()) {
+          return;
+        }
+
+        setIsRefusedInRange(isRefused);
         setFlowRecords(
           listResult.data.map(
             (securityEvent: SecurityEvent): SecurityEventFlowRecord => {
@@ -211,9 +240,16 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
     void fetchData();
   }, [fetchData, props.refreshTick]);
 
+  /*
+   * The severity layer in the reader's words, as the Security Events page
+   * draws a severity (#8295): its labels and the chart's tooltip.
+   */
   const flowData: SecurityEventsFlowData = useMemo(() => {
-    return buildSecurityEventsFlow(flowRecords);
-  }, [flowRecords]);
+    return getSecurityEventsFlowInLanguage(
+      buildSecurityEventsFlow(flowRecords),
+      translator,
+    );
+  }, [flowRecords, translator.language]);
 
   return (
     <div className="flex h-full w-full flex-col">
@@ -226,7 +262,7 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
       <div className="min-h-0 flex-1">
         {isLoading && flowRecords.length === 0 && (
           <div className="flex h-full items-center justify-center">
-            <ComponentLoader />
+            <ChartSkeleton hasLegend={false} fillsHeight={true} />
           </div>
         )}
         {!isLoading &&
@@ -241,15 +277,25 @@ const DashboardSecurityEventsFlowComponentElement: FunctionComponent<
               message={error}
             />
           ) : (
-            <ErrorMessage message={error} />
+            <DashboardWidgetError
+              icon={IconProp.ShieldExclamation}
+              error={error}
+            />
           ))}
-        {!isLoading && !error && flowData.links.length === 0 && (
-          <div className="flex h-full items-center justify-center text-xs text-gray-400">
-            {translator.translateText(
-              "No security events for the selected time range and filters",
-            )}
-          </div>
-        )}
+        {!isLoading &&
+          !error &&
+          flowData.links.length === 0 &&
+          (isRefusedInRange ? (
+            <DashboardWidgetEmpty
+              icon={IconProp.ShieldExclamation}
+              message={WIDGET_NO_EVENTS_BUT_REFUSED}
+            />
+          ) : (
+            <DashboardWidgetEmpty
+              icon={IconProp.ShieldExclamation}
+              message="No security events for the selected time range and filters"
+            />
+          ))}
         {!error && flowData.links.length > 0 && (
           <ResponsiveContainer width="100%" height="100%">
             <Sankey

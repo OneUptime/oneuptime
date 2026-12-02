@@ -1,5 +1,6 @@
 import AlignItem from "../../../Types/AlignItem";
 import FieldType from "../../Types/FieldType";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import GenericObject from "../../../../Types/GenericObject";
 import { ReactElement } from "react";
 
@@ -16,6 +17,15 @@ export default interface Column<T extends GenericObject> {
    */
   headerTooltip?: string | undefined;
   disableSort?: boolean | undefined;
+  /*
+   * The way the list runs when this column's header is first clicked, or
+   * the column is picked in the cards' Sort menu: descending for a
+   * severity, a state or a status, which puts the worst on top (ModelTable's
+   * ColumnSort). Unset, a first click turns the list's current direction
+   * round, and a pick keeps it. A second click on the sorted column always
+   * turns it round.
+   */
+  firstSortOrder?: SortOrder | undefined;
   tooltipText?: ((item: T) => string) | undefined;
   type: FieldType;
   colSpan?: number | undefined;
@@ -134,4 +144,19 @@ export default interface Column<T extends GenericObject> {
   getElement?:
     | ((item: T, onBeforeFetchData?: T | undefined) => ReactElement)
     | undefined;
+  /*
+   * The words an element column draws on its line - a monitor's name drawn
+   * as a link - so the cell reads their way when that is not the page's
+   * (TableRow's LineDirection): an English name on an Arabic page is cut
+   * short at its own end, not at its start.
+   *
+   * Left out, a column on a record's `name` or `title` reads that field's
+   * value (ColumnLineText), and any other element column keeps the page's
+   * way, since what an element draws is its own. Set it when the element
+   * shows other words than the field (a computed or translated name), and
+   * to drawsItsOwnLines when it lays out its own lines - a mark or a badge
+   * beside the name, the page's words under it - which one way for the
+   * whole cell would turn round.
+   */
+  getLineText?: ((item: T) => string | undefined) | undefined;
 }

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -7,9 +8,11 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Navigation from "Common/UI/Utils/Navigation";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import React, {
   FunctionComponent,
   ReactElement,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -17,13 +20,14 @@ import React, {
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Card from "Common/UI/Components/Card/Card";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { getCloudProviderLabel } from "Common/Types/Cloud/CloudPlatform";
 import {
   CLOUD_RESOURCE_CATEGORY_LABELS,
   CLOUD_SERVICE_MODEL_LABELS,
   CLOUD_SERVICE_MODEL_WORDS,
+  CloudResourceCategory,
   CloudResourceTypeDescriptor,
   getCloudResourceTypeDescriptor,
   getCloudResourceTypeDisplayName,
@@ -36,8 +40,20 @@ import ResourceOverview, {
 } from "../../../Components/TelemetryResource/ResourceOverview";
 import MetricsViewer from "../../../Components/Metrics/MetricsViewer";
 import {
+  GetMetricRowGroup,
+  GetMetricRowGroupGaps,
+  MetricRowGroupGap,
+} from "../../../Components/Metrics/Utils/MetricRowScope";
+import CloudUnreportedKeyMetricsList from "../../../Components/Cloud/ResourceMetrics/CloudUnreportedKeyMetricsList";
+import CloudResourceMetricCollectionLine from "../../../Components/Cloud/ResourceMetrics/CloudResourceMetricCollectionLine";
+import {
+  CloudMonitoredResourceRowAggregation,
   getCloudMonitoredResourceAttributeDisplayKeys,
   getCloudMonitoredResourceAttributeFilters,
+  getCloudMonitoredResourceRowAggregation,
+  getCloudMonitoredResourceRowGroup,
+  getCloudMonitoredResourceRowGroupGaps,
+  getCloudResourceAddedStoredNames,
 } from "../Utils/CloudMonitoredResourceScope";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -50,9 +66,12 @@ import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnec
 import {
   CloudHealthAssessment,
   CloudHealthState,
+  CloudResourceStorage,
   assessCloudResourceHealth,
+  getCloudResourceStorage,
   readCloudResourceReadings,
 } from "Common/Types/Cloud/CloudResourceHealth";
+import ResourceStorageCard from "../../../Components/ResourcePart/ResourceStorageCard";
 import {
   CloudHeadlineTile,
   getCloudHeadlineTiles,
@@ -62,8 +81,12 @@ import {
   getCloudResourceOwnAttentionItems,
 } from "../../../Components/Cloud/CloudResourceAttention";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import CloudResourceCostCard from "../../../Components/Cloud/CloudResourceCostCard";
+import CloudResourceSpendCards from "../../../Components/Cloud/CloudResourceSpendCards";
+import { CloudVmHostCard } from "../../../Components/Cloud/CloudHostLinkCards";
+import { isCloudHostVmType } from "Common/Types/Cloud/CloudHostLink";
+import { getCloudRightSizingProfile } from "Common/Types/Cloud/CloudRightSizing";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { canCloudResourceHaveSecurityEvents } from "Common/Utils/SecurityEvent/LogParsers/CloudAuditResources";
 
 /*
  * The Overview of a Cloud Resource - one a cloud connection lists from its
@@ -81,7 +104,9 @@ import ProjectUtil from "Common/UI/Utils/Project";
  * people read first (CloudHeadlineTiles), all from what the last read kept
  * on the resource. A type with no headline numbers has no tiles: the
  * Metrics card lists everything it reports. What it costs, and how it
- * could cost less, follows its numbers, before its Details.
+ * could cost less - its cloud's recommender's word, or OneUptime's own
+ * right-sizing from its CPU and memory - follows its numbers, before its
+ * Details.
  */
 
 /*
@@ -139,41 +164,55 @@ const CloudMonitoredResourceOverview: FunctionComponent<
     setIsLoading(true);
     setError("");
     try {
+      /*
+       * Its connection's additions and settings are read through the
+       * resource for who may read the connection itself (#10310): every
+       * reader of the project's cloud resources, but a team kept from its
+       * connections, which reads the resource without them.
+       */
       const item: CloudResource | null = await ModelAPI.getItem({
         modelType: CloudResource,
         id: modelId,
-        select: {
-          _id: true,
-          name: true,
-          description: true,
-          cloudResourceKind: true,
-          cloudResourceType: true,
-          providerResourceId: true,
-          cloudProvider: true,
-          cloudRegion: true,
-          cloudAccountId: true,
-          cloudResourceGroup: true,
-          telemetryAttributes: true,
-          cloudTags: true,
-          cloudProperties: true,
-          cloudRelationships: true,
-          cloudEndpoints: true,
-          inventoriedAt: true,
-          otelCollectorStatus: true,
-          cloudReadings: true,
-          cloudReadingsAt: true,
-          healthSeverity: true,
-          lastSeenAt: true,
-          createdAt: true,
-          cloudConnectionId: true,
-          cloudConnection: {
+        select: PermissionGate.getSelectReadableThroughRelations(
+          CloudResource,
+          {
+            _id: true,
             name: true,
+            description: true,
+            cloudResourceKind: true,
+            cloudResourceType: true,
+            providerResourceId: true,
+            cloudProvider: true,
+            cloudRegion: true,
+            cloudAccountId: true,
+            cloudResourceGroup: true,
+            telemetryAttributes: true,
+            cloudTags: true,
+            cloudProperties: true,
+            cloudRelationships: true,
+            cloudEndpoints: true,
+            inventoriedAt: true,
+            otelCollectorStatus: true,
+            cloudReadings: true,
+            cloudReadingsAt: true,
+            healthSeverity: true,
+            lastSeenAt: true,
+            createdAt: true,
+            cloudConnectionId: true,
+            cloudConnection: {
+              name: true,
+              // What it reads for this resource besides its key metrics.
+              addedMetrics: true,
+              // How often: a seldom metric is missing only past its delay.
+              provider: true,
+              config: true,
+            },
+            labels: {
+              name: true,
+              color: true,
+            },
           },
-          labels: {
-            name: true,
-            color: true,
-          },
-        },
+        ),
       });
 
       if (!item) {
@@ -206,8 +245,56 @@ const CloudMonitoredResourceOverview: FunctionComponent<
     return { cloudResourceId: modelId.toString() };
   }, [modelId.toString()]);
 
+  // A namespace's rows add up its queues' series, as its Metrics tab's do.
+  const rowAggregation: CloudMonitoredResourceRowAggregation | undefined =
+    useMemo(() => {
+      return getCloudMonitoredResourceRowAggregation(cloudResource);
+    }, [cloudResource?.cloudProvider, cloudResource?.cloudResourceType]);
+
+  // What someone added for it, by the names they are stored under.
+  const addedStoredNames: Array<string> = useMemo(() => {
+    return getCloudResourceAddedStoredNames(cloudResource);
+  }, [cloudResource]);
+  const addedNamesKey: string = addedStoredNames.join("\n");
+
+  /*
+   * Its key metrics in sections - Availability, Traffic, Errors, Latency
+   * and the rest, most telling first - then what someone added for it,
+   * and its other metrics after them.
+   */
+  const getRowGroup: GetMetricRowGroup | undefined = useMemo(() => {
+    return getCloudMonitoredResourceRowGroup(cloudResource, addedStoredNames);
+  }, [
+    cloudResource?.cloudProvider,
+    cloudResource?.cloudResourceType,
+    addedNamesKey,
+  ]);
+
+  // The key metrics each section did not get in the range, and why (#9569).
+  const getRowGroupGaps: GetMetricRowGroupGaps | undefined = useMemo(() => {
+    return getCloudMonitoredResourceRowGroupGaps(cloudResource);
+  }, [
+    cloudResource?.cloudProvider,
+    cloudResource?.cloudResourceType,
+    cloudResource?.telemetryAttributes,
+    cloudResource?.cloudConnection?.config,
+  ]);
+
+  const renderRowGroupGap: (gap: MetricRowGroupGap) => ReactElement =
+    useCallback(
+      (gap: MetricRowGroupGap): ReactElement => {
+        return (
+          <CloudUnreportedKeyMetricsList
+            cloudResourceId={modelId}
+            keys={gap.keys}
+          />
+        );
+      },
+      [modelId.toString()],
+    );
+
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -237,7 +324,15 @@ const CloudMonitoredResourceOverview: FunctionComponent<
       title: tile.title,
       value: tile.value,
       sublabel: tile.sublabel,
+      // "Not reported", where the last read brought no value: never a figure.
+      valueNote: tile.valueNote,
+      description: tile.description,
+      // Where to get what is missing: "Install the Ops Agent".
+      link: tile.link,
       percent: tile.percent,
+      // An availability's bar is at its best full, not at its worst.
+      higherIsBetter: tile.higherIsBetter,
+      thresholds: tile.thresholds,
       icon: tile.icon,
       iconColor: tile.iconColor,
     };
@@ -245,6 +340,39 @@ const CloudMonitoredResourceOverview: FunctionComponent<
   const hasNoMetrics: boolean =
     isInventoryOnlyCloudResourceType(provider, type) &&
     Object.keys(attributeFilters).length === 0;
+  /*
+   * How full it is, where its cloud says how big it is (#9648): a
+   * database's allocated storage against what is free, a disk's size.
+   */
+  const storage: CloudResourceStorage | null = getCloudResourceStorage({
+    type: type,
+    properties: r.cloudProperties,
+    readings: readCloudResourceReadings(r.cloudReadings),
+  });
+  const storageCard: ReactElement | null = storage ? (
+    <ResourceStorageCard
+      testId="cloud-resource-storage"
+      description={
+        storage.usage || type === "AWS::RDS::DBInstance"
+          ? "How much of its allocated storage the database uses, from its latest reading."
+          : "The disk's size, as its cloud reports it."
+      }
+      usage={storage.usage}
+      capacityBytes={storage.capacityBytes}
+      noUsageText={storage.noUsageText}
+      measuredAt={
+        r.cloudReadingsAt ? new Date(r.cloudReadingsAt as Date) : undefined
+      }
+    />
+  ) : null;
+  const spendCards: ReactElement | null =
+    ProjectUtil.getCurrentProjectId() &&
+    (r.providerResourceId || getCloudRightSizingProfile(provider, type)) ? (
+      <CloudResourceSpendCards
+        projectId={ProjectUtil.getCurrentProjectId()!}
+        resource={r}
+      />
+    ) : null;
 
   const chips: Array<ResourceOverviewChip> = [];
   if (provider) {
@@ -363,6 +491,21 @@ const CloudMonitoredResourceOverview: FunctionComponent<
 
   return (
     <>
+      {descriptor?.category === CloudResourceCategory.Database ? (
+        <DatabasePerspectiveBar
+          className="mb-4"
+          source={{
+            active: "cloud",
+            cloudResourceId: modelId,
+            name: (r.name as string) || "",
+            cloudResourceType: r.cloudResourceType,
+            providerResourceId: r.providerResourceId,
+            cloudEndpoints: r.cloudEndpoints,
+          }}
+        />
+      ) : (
+        <></>
+      )}
       <ResourceOverview
         icon={IconProp.Cloud}
         title={(r.name as string) || typeLabel || "Cloud Resource"}
@@ -397,17 +540,17 @@ const CloudMonitoredResourceOverview: FunctionComponent<
         tiles={headlineTiles}
         /*
          * What it costs and how it could cost less, when its cloud says,
-         * under its numbers and before its Details: nothing is drawn for a
-         * resource with neither.
+         * and how its size fits what it uses, from OneUptime's own readings
+         * of a type OneUptime can size - side by side, under its numbers
+         * and before its Details: nothing is drawn for a resource with
+         * neither.
          */
         charts={
-          ProjectUtil.getCurrentProjectId() && r.providerResourceId ? (
-            <CloudResourceCostCard
-              projectId={ProjectUtil.getCurrentProjectId()!}
-              resourceRecordId={modelId}
-              provider={provider}
-              providerResourceId={r.providerResourceId}
-            />
+          storageCard || spendCards ? (
+            <>
+              {storageCard ? <div className="mb-6">{storageCard}</div> : null}
+              {spendCards}
+            </>
           ) : undefined
         }
         detailRows={detailRows}
@@ -415,6 +558,7 @@ const CloudMonitoredResourceOverview: FunctionComponent<
           "What its cloud says it is, where it is, and how OneUptime reads it.",
         )}
         recordId={modelId.toString()}
+        recordModelType={CloudResource}
         settingsRoute={populate(PageMap.CLOUD_RESOURCE_VIEW_SETTINGS)}
         labels={r.labels}
       />
@@ -428,13 +572,35 @@ const CloudMonitoredResourceOverview: FunctionComponent<
         />
         {/*
          * What Security Events found about it this week, for whoever may
-         * read it (Components/SecurityConnections).
+         * read it (Components/SecurityConnections) - for a resource an
+         * event can reach, as its menu's Security Events is (#9779). One
+         * known only by a stand-in, with no logs and no name or address of
+         * its own, would always say nothing named it.
          */}
-        <ResourceSecurityCard
-          kind={SecurityConnectionKind.CloudResource}
-          modelId={modelId}
-        />
+        {canCloudResourceHaveSecurityEvents({
+          provider: r.cloudProvider,
+          type: r.cloudResourceType,
+          providerResourceId: r.providerResourceId,
+          cloudEndpoints: r.cloudEndpoints,
+        }) ? (
+          <ResourceSecurityCard
+            kind={SecurityConnectionKind.CloudResource}
+            modelId={modelId}
+          />
+        ) : (
+          <></>
+        )}
       </div>
+
+      {/*
+       * The host this VM is, when OneUptime's host collector runs on it
+       * (#11013): its processes, logs and memory are on the host's page.
+       */}
+      {isCloudHostVmType(provider, type) ? (
+        <CloudVmHostCard cloudResourceId={modelId} />
+      ) : (
+        <></>
+      )}
 
       <CloudResourceInventoryCards resource={r} />
 
@@ -450,11 +616,25 @@ const CloudMonitoredResourceOverview: FunctionComponent<
             title="Metrics"
             description="Everything the provider reports about this resource. Open a metric to chart it, then choose Create monitor from this view to alert on it."
           >
+            {/*
+             * When its connection last read them, and what it could not
+             * (#10291) - also where none is recorded yet.
+             */}
+            {r.cloudConnectionId ? (
+              <CloudResourceMetricCollectionLine cloudResourceId={modelId} />
+            ) : (
+              <></>
+            )}
             {Object.keys(attributeFilters).length > 0 ? (
               <MetricsViewer
                 attributeFilters={attributeFilters}
                 attributeFilterDisplayKeys={attributeFilterDisplayKeys}
                 eventScope={eventScope}
+                getRowAggregation={rowAggregation?.getRowAggregation}
+                getRowGroup={getRowGroup}
+                getRowGroupGaps={getRowGroupGaps}
+                renderRowGroupGap={renderRowGroupGap}
+                defaultRowValueCaption={rowAggregation?.defaultRowValueCaption}
                 disableUrlSync={true}
               />
             ) : (

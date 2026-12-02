@@ -1,9 +1,22 @@
 import VMwareResourceModel from "Common/Models/DatabaseModels/VMwareResource";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import {
+  KIBIBYTE,
+  MEBIBYTE,
+  VMwareHealthRules,
+} from "Common/Types/VMware/VMwareHealthRules";
+import {
+  VMWARE_HEALTH_RULE_SCOPE_RULES,
+  VMwareHealthRuleBook,
+  isVMwareHealthRuleBook,
+  readVMwareHealthRuleOverrideValue,
+} from "Common/Types/VMware/VMwareHealthRuleOverrides";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import OneUptimeDate from "Common/Types/Date";
 import URL from "Common/Types/API/URL";
@@ -76,12 +89,25 @@ export function kindPluralLabel(kind: string | undefined | null): string {
   }
 }
 
-export function formatBytes(bytes: number | null | undefined): string {
+/*
+ * A size in binary units ("36.2 GiB") and a share ("85.4%"), with the
+ * decimals toFixed wrote: in the reader's digits, decimal sign and percent
+ * sign where a page draws them ("36,2 GiB", "۸۵٫۴٪"; #9646), and in English
+ * for a chart's value axis, which the metric chart writes in the reader's
+ * digits itself (writeFigureInLanguage).
+ */
+function writeBytes(
+  bytes: number | null | undefined,
+  language: string | undefined,
+): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
+    return `${formatReaderFigure(Math.round(bytes), {
+      decimals: 0,
+      language: language,
+    })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -90,32 +116,57 @@ export function formatBytes(bytes: number | null | undefined): string {
     value /= 1024;
     idx++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+    language: language,
+  })}\u00A0${units[idx]}`;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  return writeBytes(bytes, undefined);
 }
 
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
 /*
  * CPU usage / capacity / limits come off the vcenter receiver in MHz.
  * Render GHz once the value is large enough to read comfortably.
  */
-export function formatMhz(value: number | null | undefined): string {
+function writeMhz(
+  value: number | null | undefined,
+  language: string | undefined,
+): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (Math.abs(value) >= 1000) {
-    return `${(value / 1000).toFixed(value >= 100000 ? 0 : 2)} GHz`;
+    return `${formatReaderFigure(value / 1000, {
+      decimals: value >= 100000 ? 0 : 2,
+      language: language,
+    })}\u00A0GHz`;
   }
-  return `${Math.round(value)} MHz`;
+  return `${formatReaderFigure(Math.round(value), {
+    decimals: 0,
+    language: language,
+  })}\u00A0MHz`;
 }
 
+export function formatMhz(value: number | null | undefined): string {
+  return writeMhz(value, undefined);
+}
+
+// English, for a chart's axis: the chart writes them in the reader's digits.
 export function formatBytesForChart(value: number): string {
-  return formatBytes(value);
+  return writeBytes(value, "en");
+}
+
+export function formatMhzForChart(value: number): string {
+  return writeMhz(value, "en");
 }
 
 /*
@@ -202,6 +253,9 @@ export function displayStatusForResource(row: VMwareResourceModel): string {
 }
 
 const INVENTORY_SELECT: Record<string, boolean> = {
+  // Which vCenter's rules judge the part, and its last readings (#11469).
+  vmwareVCenterId: true,
+  healthReadings: true,
   kind: true,
   externalId: true,
   name: true,
@@ -228,6 +282,9 @@ const INVENTORY_SELECT: Record<string, boolean> = {
   cpuReadinessPercent: true,
   memoryBalloonedBytes: true,
   memorySwappedBytes: true,
+  memorySwapOutBytesPerSecond: true,
+  memorySwapInBytesPerSecond: true,
+  memorySwapRateSource: true,
   hostCount: true,
   effectiveHostCount: true,
   poweredOnHostCount: true,
@@ -313,12 +370,105 @@ export async function fetchVMwareInventoryRows(options: {
  */
 export const VMWARE_ATTENTION_READ_LIMIT: number = 500;
 
+// The project's rule book, or rules already resolved (VMwareHealth's input).
+type VMwareHealthRulesInput = VMwareHealthRules | VMwareHealthRuleBook;
+
+/*
+ * The rules a read of a vCenter's VMs must catch every VM of: the
+ * project's, with each threshold as low as any override in the vCenter has
+ * it (#11469) - a VM with stricter rules of its own, its host's or its
+ * cluster's is read too, and each VM's own rules then judge what came back.
+ * A rule is off only where it is off everywhere.
+ */
+export function getVMwareStrictestVirtualMachineRules(
+  rules: VMwareHealthRulesInput,
+  vmwareVCenterId?: ObjectID | string | null | undefined,
+): VMwareHealthRules {
+  if (!isVMwareHealthRuleBook(rules)) {
+    return rules;
+  }
+  const strictest: VMwareHealthRules = { ...rules.project };
+  const vcenterId: string = vmwareVCenterId ? vmwareVCenterId.toString() : "";
+  for (const override of rules.overrides) {
+    if (vcenterId && override.vmwareVCenterId !== vcenterId) {
+      continue;
+    }
+    for (const key of VMWARE_HEALTH_RULE_SCOPE_RULES[override.scope]) {
+      const read: { isSet: boolean; value: number | null } =
+        readVMwareHealthRuleOverrideValue(key, override.rules?.[key]);
+      if (!read.isSet || read.value === null) {
+        continue;
+      }
+      const current: number | null = strictest[key];
+      strictest[key] =
+        current === null ? read.value : Math.min(current, read.value);
+    }
+  }
+  return strictest;
+}
+
+/*
+ * What to read for each of VMwareHealth's rules for a VM that is on: its
+ * swapped memory (any, which covers swapping out and what is left from
+ * earlier), swapping out now (vSphere's rate can move with nothing left
+ * swapped), reading swapped memory back (a VM that has read all of it back
+ * holds none), ballooning and CPU ready past their thresholds - each at
+ * the strictest threshold any of the VMs read is judged by. A rule turned
+ * off reads nothing.
+ */
+export function getVMwareAttentionConditions(
+  input: VMwareHealthRulesInput,
+  vmwareVCenterId?: ObjectID | string | null | undefined,
+): Array<Record<string, unknown>> {
+  const rules: VMwareHealthRules = getVMwareStrictestVirtualMachineRules(
+    input,
+    vmwareVCenterId,
+  );
+  const conditions: Array<Record<string, unknown>> = [];
+  if (
+    rules.vmSwapOutCriticalKibPerSecond !== null ||
+    rules.vmSwappedWarningMebibytes !== null
+  ) {
+    conditions.push({ memorySwappedBytes: new GreaterThan<number>(0) });
+  }
+  if (rules.vmSwapOutCriticalKibPerSecond !== null) {
+    conditions.push({
+      memorySwapOutBytesPerSecond: new GreaterThan<number>(
+        rules.vmSwapOutCriticalKibPerSecond * KIBIBYTE,
+      ),
+    });
+  }
+  if (rules.vmSwapInWarningKibPerSecond !== null) {
+    conditions.push({
+      memorySwapInBytesPerSecond: new GreaterThan<number>(
+        rules.vmSwapInWarningKibPerSecond * KIBIBYTE,
+      ),
+    });
+  }
+  if (rules.vmBalloonedWarningMebibytes !== null) {
+    conditions.push({
+      memoryBalloonedBytes: new GreaterThan<number>(
+        rules.vmBalloonedWarningMebibytes * MEBIBYTE,
+      ),
+    });
+  }
+  if (rules.vmCpuReadyWarningPercent !== null) {
+    conditions.push({
+      cpuReadinessPercent: new GreaterThan<number>(
+        rules.vmCpuReadyWarningPercent,
+      ),
+    });
+  }
+  return conditions;
+}
+
 /*
  * The virtual machines that may need attention (VMwareHealth's rules for a
  * VM): powered on, with a reading of the last 15 minutes, and swapped,
- * ballooned or waiting for a CPU. One read per condition, each by the
- * vCenter's own rows, so a vCenter of thousands of VMs is never read whole
- * for the few that need a look; the rules then judge what came back.
+ * reading swapped memory back, ballooned or waiting for a CPU. One read per
+ * condition, each by the vCenter's own rows, so a vCenter of thousands of
+ * VMs is never read whole for the few that need a look; the rules then
+ * judge what came back.
  */
 export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
   vmwareVCenterId: ObjectID;
@@ -327,7 +477,8 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
   hostName?: string | undefined;
   clusterName?: string | undefined;
   datacenterName?: string | undefined;
-  cpuReadyWarningPercent: number;
+  // The project's rule book, or rules already resolved.
+  rules: VMwareHealthRulesInput;
 }): Promise<Array<VMwareResourceModel>> {
   const base: Record<string, unknown> = {
     vmwareVCenterId: options.vmwareVCenterId,
@@ -347,15 +498,8 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
     base["datacenterName"] = options.datacenterName;
   }
 
-  const conditions: Array<Record<string, unknown>> = [
-    { memorySwappedBytes: new GreaterThan<number>(0) },
-    { memoryBalloonedBytes: new GreaterThan<number>(0) },
-    {
-      cpuReadinessPercent: new GreaterThan<number>(
-        options.cpuReadyWarningPercent,
-      ),
-    },
-  ];
+  const conditions: Array<Record<string, unknown>> =
+    getVMwareAttentionConditions(options.rules, options.vmwareVCenterId);
 
   const results: Array<ListResult<VMwareResourceModel>> = await Promise.all(
     conditions.map(
@@ -524,6 +668,10 @@ export function toInfrastructureResource(
     externalId: row.externalId || "",
     kind: row.kind || "",
   };
+  // Whose rules judge the row (#11469).
+  if (row.vmwareVCenterId) {
+    additionalAttributes["vmwareVCenterId"] = row.vmwareVCenterId.toString();
+  }
   if (row.datacenterName) {
     additionalAttributes["datacenterName"] = row.datacenterName;
   }
@@ -604,6 +752,22 @@ export function toInfrastructureResource(
   }
   if (row.memorySwappedBytes !== null && row.memorySwappedBytes !== undefined) {
     additionalAttributes["memorySwappedBytes"] = String(row.memorySwappedBytes);
+  }
+  if (
+    row.memorySwapOutBytesPerSecond !== null &&
+    row.memorySwapOutBytesPerSecond !== undefined
+  ) {
+    additionalAttributes["memorySwapOutBytesPerSecond"] = String(
+      row.memorySwapOutBytesPerSecond,
+    );
+  }
+  if (
+    row.memorySwapInBytesPerSecond !== null &&
+    row.memorySwapInBytesPerSecond !== undefined
+  ) {
+    additionalAttributes["memorySwapInBytesPerSecond"] = String(
+      row.memorySwapInBytesPerSecond,
+    );
   }
   const countColumns: Array<[keyof VMwareResourceModel & string, string]> = [
     ["hostCount", "hostCount"],

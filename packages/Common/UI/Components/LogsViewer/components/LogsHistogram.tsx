@@ -1,4 +1,5 @@
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import ChartSkeleton from "../../Skeleton/ChartSkeleton";
 import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import {
@@ -17,13 +18,22 @@ import {
   SeverityColor,
 } from "./severityColors";
 import HistogramTooltip from "./HistogramTooltip";
-import ComponentLoader from "../../ComponentLoader/ComponentLoader";
-import OneUptimeDate from "../../../../Types/Date";
+import Timezone from "../../../../Types/Timezone";
+import { formatHistogramTick } from "../../Charts/Utils/HistogramDayBars";
 import useHistogramRangeSelection, {
   HistogramRangeSelectionState,
 } from "../../Charts/Utils/useHistogramRangeSelection";
 import TelemetryLoadErrorMessage from "../../TelemetryViewer/components/TelemetryLoadErrorMessage";
 import { TelemetryLoadError } from "../../../Utils/Telemetry/TelemetryLoadError";
+import { formatChartCount } from "../../Charts/Utils/ChartCount";
+import {
+  getChartRowValues,
+  getYAxisWidthForValuesInPx,
+} from "../../Charts/Utils/YAxisWidth";
+
+// The chart's header (its title and hints) and its severity legend.
+export const LOGS_HISTOGRAM_HEADER_TEST_ID: string = "logs-histogram-header";
+export const LOGS_HISTOGRAM_LEGEND_TEST_ID: string = "logs-histogram-legend";
 
 export interface LogsHistogramProps {
   buckets: Array<HistogramBucket>;
@@ -41,6 +51,12 @@ export interface LogsHistogramProps {
    * it a selection can only run from one bar's start to another's.
    */
   bucketIntervalMs?: number | undefined;
+  /*
+   * The zone the bars were cut in when each is a day of it (the answer's
+   * bucketTimezone, #7923): a day bar is labelled by its date and a click
+   * on it zooms to that zone's next midnight.
+   */
+  bucketTimezone?: Timezone | undefined;
   /*
    * Why the chart's read did not come back. The card stays, with the reason
    * where the bars go and a way to try again, instead of vanishing as if the
@@ -73,30 +89,6 @@ function pivotBuckets(buckets: Array<HistogramBucket>): Array<PivotedRow> {
   return Array.from(map.values());
 }
 
-function formatTickTime(time: string): string {
-  const date: Date = OneUptimeDate.fromString(time);
-
-  if (isNaN(date.getTime())) {
-    return time;
-  }
-
-  return OneUptimeDate.getLocalTimeString(date, {
-    use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
-  });
-}
-
-function formatYAxisTick(value: number): string {
-  if (value >= 1000000) {
-    return `${(value / 1000000).toFixed(1)}M`;
-  }
-
-  if (value >= 1000) {
-    return `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K`;
-  }
-
-  return value.toString();
-}
-
 const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
   props: LogsHistogramProps,
 ): ReactElement => {
@@ -105,6 +97,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
     onTimeRangeSelect: props.onTimeRangeSelect,
     onZoomOut: props.onZoomOut,
     bucketIntervalMs: props.bucketIntervalMs,
+    bucketTimezone: props.bucketTimezone,
   });
 
   /*
@@ -133,6 +126,44 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
   }, [props.buckets]);
 
   /*
+   * One function while the bars' width stays: the axis keeps its bars, as a
+   * press waiting to become a click needs (#7923). A day bar names its day,
+   * a shorter one its time.
+   */
+  const formatXAxisTick: (time: string) => string = useMemo(() => {
+    return (time: string): string => {
+      return formatHistogramTick(time, {
+        bucketIntervalMs: props.bucketIntervalMs,
+      });
+    };
+  }, [props.bucketIntervalMs]);
+
+  /*
+   * The value axis writes a count as the tooltip beside it does, in the
+   * reader's digits ("1,5K", "۱٫۵K"), and is as wide as its widest tick -
+   * the stacked bars' tallest total - never narrower than its 48 px
+   * (#8349).
+   */
+  // One function while the language stays: the axis keeps its bars.
+  const formatYAxisTick: (value: number) => string = useMemo(() => {
+    return (value: number): string => {
+      return formatChartCount(value, translator.language);
+    };
+  }, [translator.language]);
+
+  const yAxisWidth: number = useMemo(() => {
+    return getYAxisWidthForValuesInPx({
+      values: getChartRowValues(pivotedData, activeSeverities, {
+        isStacked: true,
+      }),
+      formatter: (value: number): string => {
+        return formatChartCount(value, translator.language);
+      },
+      minWidthInPx: 48,
+    });
+  }, [pivotedData, activeSeverities, translator.language]);
+
+  /*
    * The loader and the empty box below stand where the bars were, and take
    * the double-click as the bars do: right after a zoom, while its window
    * loads or when it holds nothing, is exactly when a reader double-clicks
@@ -148,7 +179,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
         className="flex h-32 select-none items-center justify-center rounded-lg border border-gray-200 bg-white"
         {...selection.placeholderProps}
       >
-        <ComponentLoader />
+        <ChartSkeleton heightInPx={128} hasLegend={false} />
       </div>
     );
   }
@@ -167,7 +198,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
             {translator.translateText("Log Volume")}
           </span>
           {props.onZoomOut && (
-            <span className="text-[10px] text-gray-300">
+            <span className="text-xs text-gray-500">
               {translator.translateText("Double-click to reset")}
             </span>
           )}
@@ -197,14 +228,22 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white">
-      {/* Header with legend */}
-      <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2">
-        <div className="flex items-center gap-2">
+      {/*
+       * Header with legend. Both wrap: a phone with every severity in the
+       * window - a database's log has Fatal, Error, Warning, Info and
+       * Unspecified lines - drew the legend past the card and the page
+       * scrolled sideways.
+       */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-gray-100 px-4 py-2"
+        data-testid={LOGS_HISTOGRAM_HEADER_TEST_ID}
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="text-xs font-medium text-gray-500">
             {translator.translateText("Log Volume")}
           </span>
           {props.onTimeRangeSelect && pivotedData.length > 0 && (
-            <span className="text-[10px] text-gray-300">
+            <span className="text-xs text-gray-500">
               {translator.translateText(
                 selection.canClickToZoom
                   ? "Click or drag to zoom"
@@ -213,12 +252,15 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
             </span>
           )}
           {props.onZoomOut && (
-            <span className="text-[10px] text-gray-300">
+            <span className="text-xs text-gray-500">
               {translator.translateText("Double-click to reset")}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3">
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1"
+          data-testid={LOGS_HISTOGRAM_LEGEND_TEST_ID}
+        >
           {activeSeverities.map((severity: string) => {
             const color: SeverityColor = getSeverityColor(severity);
             return (
@@ -227,7 +269,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
                   className="inline-block h-2.5 w-2.5 rounded-sm"
                   style={{ backgroundColor: color.fill }}
                 />
-                <span className="text-[11px] text-gray-500">{color.label}</span>
+                <span className="text-xs text-gray-500">{color.label}</span>
               </div>
             );
           })}
@@ -236,11 +278,11 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
 
       {pivotedData.length === 0 && (
         <div
-          className="flex h-[120px] select-none items-center justify-center text-xs text-gray-400"
+          className="flex h-[120px] select-none items-center justify-center text-xs text-gray-500"
           {...selection.placeholderProps}
         >
           {props.isLoading ? (
-            <ComponentLoader />
+            <ChartSkeleton heightInPx={128} hasLegend={false} />
           ) : (
             translator.translateText("No logs in the selected range")
           )}
@@ -271,7 +313,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
             >
               <XAxis
                 dataKey="time"
-                tickFormatter={formatTickTime}
+                tickFormatter={formatXAxisTick}
                 tick={{
                   fontSize: 10,
                   fill: "var(--ou-chart-tick, #9ca3af)",
@@ -289,7 +331,7 @@ const LogsHistogram: FunctionComponent<LogsHistogramProps> = (
                 }}
                 axisLine={false}
                 tickLine={false}
-                width={48}
+                width={yAxisWidth}
                 allowDecimals={false}
                 tickFormatter={formatYAxisTick}
               />

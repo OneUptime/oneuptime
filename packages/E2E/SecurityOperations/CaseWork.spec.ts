@@ -8,6 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 
 /*
@@ -44,6 +45,18 @@ const OPEN_CASES_PATH: string = `${PRODUCT}/cases`;
 const OKTA_EXPORT_SHA256: string =
   "9f2c1a7e4b8d3f60c5e1a2b7d9083e4f6a1c5b2d8e7f9a0b3c4d5e6f7a8b9c0d";
 
+/*
+ * The line under the Okta export's name, as read from the page: its file,
+ * and its size held to its unit by a no-break space (#8717).
+ */
+const OKTA_EXPORT_META: string = `okta-system-log-2026-10-14.json · ${withUnit("470.8", "KB")}`;
+
+// Who added each piece of evidence and when, a number held to its unit (#8456).
+const ADDED_LINES: Array<string> = [
+  "Added by Diego Alvarez an hour ago",
+  `Added by Maya Chen ${withUnit(3, "hours")} ago`,
+];
+
 const SCREENSHOTS: string = path.resolve(
   __dirname,
   "../../../output/playwright/security-operations-ui",
@@ -61,6 +74,7 @@ interface FixtureState {
     data: Record<string, unknown>;
   }>;
   deletes: Array<{ modelName: string; id: string }>;
+  apiRequests: Array<{ method: string; url: string; body: unknown }>;
   unhandled: Array<unknown>;
 }
 
@@ -70,7 +84,9 @@ interface OpenOptions {
   theme?: "dark" | undefined;
   role?: "viewer";
   targets?: "on";
-  lang?: "de" | "fa";
+  lang?: "de" | "fa" | undefined;
+  // A test destination enforces the project's blocklist (#10342).
+  blocklist?: "test";
 }
 
 test.use({ deviceScaleFactor: 2, actionTimeout: 15000 });
@@ -152,6 +168,9 @@ async function open(
   }
   if (options.lang) {
     url.searchParams.set("lang", options.lang);
+  }
+  if (options.blocklist) {
+    url.searchParams.set("blocklist", options.blocklist);
   }
   await page.goto(`${url.pathname}${url.search}`);
   // The first load parses a large bundle.
@@ -760,7 +779,7 @@ test.describe("a case's evidence", () => {
     });
     expect(metas).toEqual([
       "https://acme-commerce.okta.example/admin/users?filter=sprayed",
-      "okta-system-log-2026-10-14.json · 470.8 KB",
+      OKTA_EXPORT_META,
     ]);
     await expect(page.getByTestId("security-case-evidence-sha256")).toHaveText(
       "9f2c1a7e…9c0d",
@@ -773,10 +792,7 @@ test.describe("a case's evidence", () => {
      * Who added each and when, a line under it - the table's one column,
      * so no name is cut short and the rows never scroll sideways.
      */
-    expect(await addedLines(page)).toEqual([
-      "Added by Diego Alvarez an hour ago",
-      "Added by Maya Chen 3 hours ago",
-    ]);
+    expect(await addedLines(page)).toEqual(ADDED_LINES);
     // The table's header names one column: Evidence.
     const header: Locator = page
       .locator("#security-case-evidence-table-body")
@@ -876,7 +892,7 @@ test.describe("a case's evidence", () => {
     });
     expect(metas).toEqual([
       "https://acme-commerce.okta.example/admin/users?filter=sprayed",
-      "okta-system-log-2026-10-14.json · 470.8 KB",
+      OKTA_EXPORT_META,
     ]);
   });
 
@@ -951,10 +967,9 @@ test.describe("a case's evidence", () => {
       });
 
       // Each piece of evidence says who added it and when, at every width.
-      expect(await addedLines(page), `added lines at ${width}`).toEqual([
-        "Added by Diego Alvarez an hour ago",
-        "Added by Maya Chen 3 hours ago",
-      ]);
+      expect(await addedLines(page), `added lines at ${width}`).toEqual(
+        ADDED_LINES,
+      );
 
       /*
        * From md up a table: beside the side menu its card is 620 to 760px
@@ -1069,9 +1084,12 @@ test.describe("a case with nothing on it yet", () => {
     const noTasks: Locator = page.getByTestId("security-case-tasks-empty");
     await expect(noTasks).toBeVisible({ timeout: 30000 });
     await expect(noTasks).toContainText("No tasks yet");
-    // As every empty list with a locked Create says it.
+    /*
+     * As every empty list with a locked Create says it, the role named as
+     * the role picker draws it (#8520).
+     */
     await expect(page.getByTestId("security-case-tasks-empty-note")).toHaveText(
-      "You don't have permission to create these. Ask a project admin for access.",
+      "You don't have permission to create these. Ask a Project Admin for access.",
     );
     await expect(page.getByTestId("security-case-task-add-input")).toHaveCount(
       0,
@@ -1400,9 +1418,8 @@ test.describe("response targets", () => {
     // A time is never split across two lines: "48" here, "min" under it.
     for (const time of await lines.all()) {
       const text: string = (await time.textContent()) || "";
-      const noBreak: string = String.fromCharCode(0xa0);
       expect(text).not.toContain("48 min");
-      expect(text.includes(`48${noBreak}min`) || !text.includes("48")).toBe(
+      expect(text.includes(withUnit(48, "min")) || !text.includes("48")).toBe(
         true,
       );
     }
@@ -1423,6 +1440,316 @@ test.describe("response targets", () => {
       page.getByText("Password spray against Okta from 203.0.113.47"),
     ).toBeVisible({ timeout: 30000 });
     await expect(lines).toHaveCount(0);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Why the case was opened, and what to do about it (#9556, #9557)
+ * ---------------------------------------------------------------------------
+ */
+
+function whyCard(page: Page): Locator {
+  return page.getByTestId("security-case-why-opened");
+}
+
+function responsePlan(page: Page): Locator {
+  return page.getByTestId("security-case-response-plan");
+}
+
+function planStep(page: Page, key: string): Locator {
+  return responsePlan(page).locator(
+    `[data-testid="security-case-response-step"][data-step-key="${key}"]`,
+  );
+}
+
+const BLOCK_STEP: string =
+  "Block 203.0.113.47 at your firewall, WAF or load balancer.";
+
+test.describe("why the case was opened, and what to do about it", () => {
+  test("the spray case's Overview names the rule that opened it, what it matched, each event whole a click away, and where to look next", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, SPRAY_CASE_PATH);
+    const why: Locator = whyCard(page);
+
+    await expect(
+      why.getByTestId("security-case-why-opened-detection-title").first(),
+    ).toHaveText("Brute force from one IP address", { timeout: 30000 });
+    const matched: Locator = why.getByTestId(
+      "security-case-why-opened-matched",
+    );
+    await expect(matched).toContainText("412 events naming 203.0.113.47");
+    await expect(matched).toContainText("Fired 31 times");
+
+    // What matched: the first five, the rest a click away, how many in all.
+    const events: Locator = why.getByTestId("security-case-why-opened-event");
+    await expect(events).toHaveCount(5);
+    await expect(events.first()).toContainText(
+      "user.session.start FAILURE: INVALID_CREDENTIALS for j.wilson@acme-commerce.example from 203.0.113.47",
+    );
+    const showAll: Locator = why.getByTestId(
+      "security-case-why-opened-show-all",
+    );
+    await expect(showAll).toHaveAttribute("aria-expanded", "false");
+    await showAll.click();
+    await expect(events).toHaveCount(25);
+    await expect(showAll).toHaveAttribute("aria-expanded", "true");
+    await expect(why).toContainText("These are the first 25 of 412.");
+
+    // An event opens whole, in the Events explorer's panel, saying what matched it.
+    await events
+      .first()
+      .getByTestId("security-case-why-opened-event-text")
+      .click();
+    await expect(
+      page.getByText("Matched by", { exact: false }).filter({ visible: true }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // The case's other detections, each folded to a line.
+    const others: Locator = why.getByTestId("security-case-why-opened-others");
+    await expect(others).toContainText(
+      "Known-bad address 203.0.113.47 (Tor exit node)",
+    );
+    await expect(others).toContainText("Password spraying");
+
+    // Where to look next.
+    const lookNext: Locator = why.getByTestId(
+      "security-case-why-opened-look-next",
+    );
+    for (const text of [
+      "Everything about 203.0.113.47",
+      "Events naming 203.0.113.47",
+      "Log lines naming 203.0.113.47",
+      "The case's story",
+      "Connected signals",
+    ]) {
+      await expect(lookNext.getByText(text, { exact: true })).toBeVisible();
+    }
+
+    // One read of what the case's detections matched, by the case's id.
+    expect(
+      (await fixture(page)).apiRequests
+        .filter((request: { url: string }): boolean => {
+          return request.url.endsWith("/security-case-context/matches");
+        })
+        .map((request: { body: unknown }): unknown => {
+          return request.body;
+        }),
+    ).toEqual([{ caseId: caseIdOf(142) }]);
+  });
+
+  test("the Response Plan goes in the order a response goes; a step ticked off is a done task keyed by its step; a playbook run held for an approval is not done", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, SPRAY_CASE_PATH);
+    const plan: Locator = responsePlan(page);
+    const phases: Locator = plan.getByTestId("security-case-response-phase");
+
+    await expect(phases).toHaveCount(4, { timeout: 30000 });
+    expect(
+      await phases.evaluateAll((sections: Array<Element>): Array<string> => {
+        return sections.map((section: Element): string => {
+          return section.getAttribute("data-phase") || "";
+        });
+      }),
+    ).toEqual(["Confirm", "Contain", "Fix", "Close"]);
+
+    /*
+     * Nothing enforces the project's blocklist: the step says what would let
+     * OneUptime block the address, never that it is done outside OneUptime.
+     */
+    const block: Locator = planStep(page, "contain:block-ip:203.0.113.47");
+    await expect(block).toContainText(BLOCK_STEP);
+    await expect(
+      block.getByTestId("security-case-response-step-block-help"),
+    ).toContainText(
+      "Block it from here: connect Cloudflare, AWS WAF or your firewall.",
+    );
+    await expect(
+      block.getByTestId("security-case-response-step-by-hand"),
+    ).toHaveCount(0);
+
+    // The accounts wait on the held run of Contain Compromised Okta Users.
+    const account: Locator = planStep(
+      page,
+      "contain:user:k.morgan@acme-commerce.example",
+    );
+    await expect(account).toContainText(
+      "Its run is waiting for approval on the case's Playbooks page.",
+    );
+    await expect(account).toHaveAttribute("data-done", "false");
+    await expect(
+      account.getByTestId("security-case-response-step-action"),
+    ).toHaveCount(0);
+
+    // Ticked off: a task on the case, done by the reader, keyed by the step.
+    await block.getByTestId("security-case-response-step-done").click();
+    await expect(block).toHaveAttribute("data-done", "true");
+    await expect(
+      block.getByTestId("security-case-response-step-done-line"),
+    ).toContainText("Done by Maya Chen");
+    expect(
+      (await fixture(page)).creates.filter(
+        (create: { modelName: string }): boolean => {
+          return create.modelName === "SecurityCaseTask";
+        },
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          title: BLOCK_STEP,
+          responseStepKey: "contain:block-ip:203.0.113.47",
+          isDone: true,
+          securityCaseId: objectId(caseIdOf(142)),
+        }),
+      }),
+    ]);
+
+    // It is on the case's Tasks page, done.
+    await menuEntry(page, "Tasks").click();
+    await expect(taskRow(page, BLOCK_STEP)).toHaveAttribute(
+      "data-done",
+      "true",
+      { timeout: 30000 },
+    );
+  });
+
+  test("with a destination enforcing the blocklist, Block for 24 Hours blocks the address there and the step is done; Lift lifts it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, SPRAY_CASE_PATH, { blocklist: "test" });
+    const block: Locator = planStep(page, "contain:block-ip:203.0.113.47");
+
+    // The step names where the block would hold, with its one click.
+    await expect(block).toContainText(
+      "Block 203.0.113.47 at Test destination.",
+      { timeout: 30000 },
+    );
+    await expect(block).toHaveAttribute("data-done", "false");
+    await block.getByTestId("security-case-response-step-block").click();
+
+    // Through the playbook engine's one-step run, for a day.
+    await expect
+      .poll(async (): Promise<Array<unknown>> => {
+        return (await fixture(page)).apiRequests
+          .filter((request: { url: string }): boolean => {
+            return request.url.endsWith("/security-playbook-run/block-address");
+          })
+          .map((request: { body: unknown }): unknown => {
+            return request.body;
+          });
+      })
+      .toEqual([
+        {
+          securityCaseId: caseIdOf(142),
+          value: "203.0.113.47",
+          blockAction: "Block",
+          duration: "OneDay",
+        },
+      ]);
+
+    // Held at the destination: where, by whom, until when - and done.
+    const line: Locator = block.getByTestId(
+      "security-case-response-step-block-line",
+    );
+    await expect(line).toContainText("Blocked at Test destination");
+    await expect(line).toContainText("by Maya Chen");
+    await expect(line).toHaveAttribute("data-enforced", "true");
+    await expect(block).toHaveAttribute("data-done", "true");
+    await expect(
+      block.getByTestId("security-case-response-step-block"),
+    ).toHaveCount(0);
+
+    // Lift lifts it as the Blocklist does, and Block for 24 Hours is back.
+    await line.getByTestId("security-case-response-step-lift").click();
+    await expect(block).toHaveAttribute("data-done", "false");
+    await expect(
+      block.getByTestId("security-case-response-step-block"),
+    ).toBeVisible();
+    expect(
+      (await fixture(page)).updates.filter(
+        (update: { modelName: string }): boolean => {
+          return update.modelName === "SecurityBlock";
+        },
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        data: {
+          state: "Lifted",
+          liftReason: "Lifted from the case's Response Plan.",
+        },
+      }),
+    ]);
+  });
+
+  test("both cards fit at 1280, 1024, 768 and 390, in both themes, and read in German and right to left in Persian", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    test.setTimeout(240000);
+
+    const views: Array<{
+      width: number;
+      theme?: "dark" | undefined;
+      lang?: "de" | "fa" | undefined;
+      words?: { why: string; plan: string } | undefined;
+    }> = [
+      { width: 1280 },
+      { width: 1024 },
+      { width: 768 },
+      { width: 390 },
+      { width: 1280, theme: "dark" },
+      { width: 390, theme: "dark" },
+      {
+        width: 1280,
+        lang: "de",
+        words: {
+          why: "Warum dieser Fall eröffnet wurde",
+          plan: "Reaktionsplan",
+        },
+      },
+      {
+        width: 390,
+        lang: "fa",
+        words: { why: "چرا این پرونده باز شد", plan: "برنامهٔ پاسخ" },
+      },
+    ];
+
+    for (const view of views) {
+      const name: string = `case-why-and-plan-${view.width}${
+        view.theme ? `-${view.theme}` : ""
+      }${view.lang ? `-${view.lang}` : ""}`;
+
+      await open(page, SPRAY_CASE_PATH, {
+        width: view.width,
+        height: view.width === 390 ? 844 : 1000,
+        theme: view.theme,
+        lang: view.lang,
+      });
+      await expect(
+        whyCard(page).getByTestId("security-case-why-opened-event"),
+      ).toHaveCount(5, { timeout: 30000 });
+      await expect(
+        responsePlan(page).getByTestId("security-case-response-step").first(),
+      ).toBeVisible();
+
+      if (view.words) {
+        await expect(whyCard(page)).toContainText(view.words.why);
+        await expect(responsePlan(page)).toContainText(view.words.plan);
+      }
+
+      await expectNoSidewaysScroll(page, { tolerance: 1, message: name });
+      await screenshot(page, name);
+    }
   });
 });
 

@@ -12,16 +12,23 @@ import { IncomingCallStatusMessage } from "Common/Types/IncomingCall/MissedIncom
 import { getIncomingCallRingSeconds } from "Common/Types/IncomingCall/IncomingCallRingTime";
 import { getIncomingCallPolicyRepeatsAllowed } from "Common/Types/IncomingCall/IncomingCallPolicyRepeat";
 import {
+  IncomingCallRuleDialled,
+  getIncomingCallRulesToTry,
+} from "Common/Types/IncomingCall/IncomingCallEscalationOrder";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import {
   DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+  INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   INCOMING_CALL_POLICY_OFF_MESSAGE,
+  getIncomingCallMessageWords,
 } from "Common/Types/IncomingCall/IncomingCallMessages";
+import { getCallTranslator } from "Common/Server/Utils/ServerTranslation";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import IncomingCallPolicyService from "Common/Server/Services/IncomingCallPolicyService";
 import IncomingCallPolicyEscalationRuleService from "Common/Server/Services/IncomingCallPolicyEscalationRuleService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IncomingCallLogService from "Common/Server/Services/IncomingCallLogService";
 import IncomingCallLogItemService from "Common/Server/Services/IncomingCallLogItemService";
@@ -30,7 +37,9 @@ import OnCallDutyPolicyScheduleService, {
   CurrentOnCallInSchedule,
 } from "Common/Server/Services/OnCallDutyPolicyScheduleService";
 import UserService from "Common/Server/Services/UserService";
+import UserCallService from "Common/Server/Services/UserCallService";
 import UserIncomingCallNumberService from "Common/Server/Services/UserIncomingCallNumberService";
+import UserCall from "Common/Models/DatabaseModels/UserCall";
 import UserIncomingCallNumber from "Common/Models/DatabaseModels/UserIncomingCallNumber";
 import ProjectMembership from "Common/Server/Utils/TeamMember/ProjectMembership";
 import Express, {
@@ -98,6 +107,7 @@ router.post(
         greetingMessage: true;
         noAnswerMessage: true;
         noOneAvailableMessage: true;
+        greetingLanguage: true;
         repeatPolicyIfNoOneAnswers: true;
         repeatPolicyIfNoOneAnswersTimes: true;
         routingPhoneNumber: true;
@@ -109,6 +119,7 @@ router.post(
         greetingMessage: true,
         noAnswerMessage: true,
         noOneAvailableMessage: true,
+        greetingLanguage: true,
         repeatPolicyIfNoOneAnswers: true,
         repeatPolicyIfNoOneAnswersTimes: true,
         routingPhoneNumber: true,
@@ -290,7 +301,13 @@ router.post(
         });
 
         const twiml: string = provider.generateHangupResponse(
-          INCOMING_CALL_POLICY_OFF_MESSAGE,
+          getSpokenMessage({
+            provider: provider,
+            policy: policy,
+            message: undefined,
+            defaultMessage: INCOMING_CALL_POLICY_OFF_MESSAGE,
+          }),
+          policy.greetingLanguage,
         );
         res.type("text/xml");
         return res.send(twiml);
@@ -307,7 +324,7 @@ router.post(
       } | null = await getNextRuleWithAvailableUser(
         new ObjectID(policyId),
         policy.projectId!,
-        0,
+        null,
       );
 
       if (!firstResolved) {
@@ -318,8 +335,13 @@ router.post(
         });
 
         const twiml: string = provider.generateHangupResponse(
-          policy.noOneAvailableMessage ||
-            DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+          getSpokenMessage({
+            provider: provider,
+            policy: policy,
+            message: policy.noOneAvailableMessage,
+            defaultMessage: DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+          }),
+          policy.greetingLanguage,
         );
         res.type("text/xml");
         return res.send(twiml);
@@ -330,9 +352,10 @@ router.post(
 
       /*
        * Persist the order of the rule we're actually dialing (gap-safe; may be
-       * greater than 1 if earlier rules had no available user).
+       * greater than 1 if earlier rules had no available user, or any number
+       * a rule was given through the API).
        */
-      if (firstRule.order && firstRule.order !== 1) {
+      if (typeof firstRule.order === "number" && firstRule.order !== 1) {
         await IncomingCallLogService.updateOneById({
           id: createdCallLog.id!,
           data: {
@@ -365,9 +388,13 @@ router.post(
           },
         });
 
-      // Generate TwiML response
-      const greetingMessage: string =
-        policy.greetingMessage || DEFAULT_INCOMING_CALL_GREETING_MESSAGE;
+      // Generate TwiML response, in the language the policy's greetings are spoken in.
+      const greetingMessage: string = getSpokenMessage({
+        provider: provider,
+        policy: policy,
+        message: policy.greetingMessage,
+        defaultMessage: DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
+      });
 
       // Construct status callback URL
       const statusCallbackUrl: string = `${HttpProtocol}${Host}/notification/incoming-call/dial-status/${createdCallLog.id?.toString()}/${createdCallLogItem.id?.toString()}`;
@@ -380,6 +407,7 @@ router.post(
         callLog.routingPhoneNumber?.toString() || callData.calledPhoneNumber,
         getIncomingCallRingSeconds(firstRule.escalateAfterSeconds),
         statusCallbackUrl,
+        policy.greetingLanguage,
       );
 
       res.type("text/xml");
@@ -439,6 +467,7 @@ router.post(
             projectCallSMSConfigId: true,
             noAnswerMessage: true,
             noOneAvailableMessage: true,
+            greetingLanguage: true,
             repeatPolicyIfNoOneAnswers: true,
             repeatPolicyIfNoOneAnswersTimes: true,
             routingPhoneNumber: true,
@@ -534,6 +563,7 @@ router.post(
             _id: true,
             incomingCallLogId: true,
             userId: true,
+            incomingCallPolicyEscalationRuleId: true,
           },
           props: {
             isRoot: true,
@@ -649,8 +679,10 @@ router.post(
 
       /*
        * Call was not answered. Advance to the next escalation rule that has an
-       * available user. Skips rules whose user is momentarily unavailable and
-       * is gap-safe (does not assume contiguous order values).
+       * available user: the first after the rule just dialled, in the
+       * policy's order - a rule that shares its number is not skipped, and a
+       * gap changes nothing (IncomingCallEscalationOrder). Skips rules whose
+       * user is momentarily unavailable.
        */
       const nextResolved: {
         rule: IncomingCallPolicyEscalationRule;
@@ -658,7 +690,10 @@ router.post(
       } | null = await getNextRuleWithAvailableUser(
         callLog.incomingCallPolicyId!,
         policy.projectId!,
-        callLog.currentEscalationRuleOrder || 0,
+        {
+          ruleId: callLogItem.incomingCallPolicyEscalationRuleId || null,
+          ruleOrder: callLog.currentEscalationRuleOrder ?? null,
+        },
       );
 
       if (nextResolved) {
@@ -701,7 +736,7 @@ router.post(
         } | null = await getNextRuleWithAvailableUser(
           callLog.incomingCallPolicyId!,
           policy.projectId!,
-          0,
+          null,
         );
 
         if (repeatResolved) {
@@ -736,7 +771,13 @@ router.post(
       });
 
       const twiml: string = provider.generateHangupResponse(
-        policy.noAnswerMessage || DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+        getSpokenMessage({
+          provider: provider,
+          policy: policy,
+          message: policy.noAnswerMessage,
+          defaultMessage: DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+        }),
+        policy.greetingLanguage,
       );
       res.type("text/xml");
       return res.send(twiml);
@@ -863,8 +904,42 @@ async function getUserToCall(
       },
     });
 
-  if (!verifiedIncomingCallNumber || !verifiedIncomingCallNumber.phone) {
-    // No verified incoming call number for this user in this project
+  let routingNumber: Phone | undefined = verifiedIncomingCallNumber?.phone;
+
+  if (!routingNumber) {
+    /*
+     * Fall back to an already-verified Call notification phone number for this
+     * user in this project so responders do not have to verify the exact same
+     * phone number a second time via SMS (issue #11675). The same project
+     * membership check applies.
+     */
+    const verifiedCallNumber: UserCall | null = await UserCallService.findOneBy(
+      {
+        query: {
+          userId: ProjectMembership.userIdWhileMember({
+            userId: userId,
+            projectId: projectId,
+          }),
+          projectId: projectId,
+          isVerified: true,
+        },
+        select: {
+          phone: true,
+        },
+        sort: {
+          createdAt: SortOrder.Ascending,
+        },
+        props: {
+          isRoot: true,
+        },
+      },
+    );
+
+    routingNumber = verifiedCallNumber?.phone;
+  }
+
+  if (!routingNumber) {
+    // No verified incoming call or call notification number for this user in this project
     return null;
   }
 
@@ -883,68 +958,91 @@ async function getUserToCall(
 
   return {
     userId: userId,
-    phoneNumber: verifiedIncomingCallNumber.phone,
+    phoneNumber: routingNumber,
     name: user?.name?.toString(),
     email: user?.email?.toString(),
   };
 }
 
 /*
- * Finds the next escalation rule (strictly after `afterOrder`, ascending) that
- * currently has an available user to call. Rules whose user cannot be resolved
- * right now (empty schedule, or user without a verified incoming-call number)
- * are skipped rather than dead-ending the call. Gap-safe: does not assume
- * `order` values are contiguous.
+ * Finds the next escalation rule that currently has an available user to
+ * call: the first after the rule `dialled` names in the policy's order (by
+ * number, the older of two rules at one number first, as the policy's page
+ * lists them), or the first of the policy for a call that dials none yet
+ * (IncomingCallEscalationOrder). Rules whose user cannot be resolved right
+ * now (empty schedule, or user without a verified incoming-call number) are
+ * skipped rather than dead-ending the call. Never assumes the numbers are
+ * contiguous, unique, or above 0.
  */
 async function getNextRuleWithAvailableUser(
   incomingCallPolicyId: ObjectID,
   projectId: ObjectID,
-  afterOrder: number,
+  dialled: IncomingCallRuleDialled | null,
 ): Promise<{
   rule: IncomingCallPolicyEscalationRule;
   user: UserToCall;
 } | null> {
-  let currentAfterOrder: number = afterOrder;
+  const rules: Array<IncomingCallPolicyEscalationRule> =
+    await IncomingCallPolicyEscalationRuleService.findBy({
+      query: {
+        incomingCallPolicyId: incomingCallPolicyId,
+      },
+      select: {
+        _id: true,
+        name: true,
+        order: true,
+        escalateAfterSeconds: true,
+        onCallDutyPolicyScheduleId: true,
+        userId: true,
+        createdAt: true,
+      },
+      sort: {
+        order: SortOrder.Ascending,
+        createdAt: SortOrder.Ascending,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
 
-  /*
-   * Each iteration strictly increases currentAfterOrder, so this terminates
-   * once there are no more rules with a higher order.
-   */
-  for (;;) {
-    const rule: IncomingCallPolicyEscalationRule | null =
-      await IncomingCallPolicyEscalationRuleService.findOneBy({
-        query: {
-          incomingCallPolicyId: incomingCallPolicyId,
-          order: QueryHelper.greaterThan(currentAfterOrder),
-        },
-        select: {
-          _id: true,
-          name: true,
-          order: true,
-          escalateAfterSeconds: true,
-          onCallDutyPolicyScheduleId: true,
-          userId: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-    if (!rule) {
-      return null;
-    }
-
+  for (const rule of getIncomingCallRulesToTry({
+    rules: rules,
+    dialled: dialled,
+  })) {
     const user: UserToCall | null = await getUserToCall(rule, projectId);
+
     if (user) {
       return { rule: rule, user: user };
     }
 
     // This rule has no available user right now; skip to the next one.
-    currentAfterOrder = rule.order!;
   }
+
+  return null;
+}
+
+/*
+ * What a caller hears for one of a policy's messages (#11549): the team's
+ * own words as written, OneUptime's - an emptied message's, or one kept as a
+ * new policy is stored with - in the language the provider speaks the
+ * policy's greetings in: theirs, with a voice of it, else English, word for
+ * word as every call said it (IncomingCallMessages).
+ */
+function getSpokenMessage(data: {
+  provider: ICallProvider;
+  policy: IncomingCallPolicy;
+  message: string | null | undefined;
+  defaultMessage: string;
+}): string {
+  return getIncomingCallMessageWords({
+    message: data.message,
+    defaultMessage: data.defaultMessage,
+    translator: getCallTranslator(
+      data.provider.getGreetingLanguage(data.policy.greetingLanguage),
+    ),
+  });
 }
 
 // Helper function to generate greeting and dial TwiML
@@ -955,14 +1053,19 @@ function generateGreetingAndDialTwiml(
   fromPhoneNumber: string,
   timeoutSeconds: number,
   statusCallbackUrl: string,
+  greetingLanguage: string | null | undefined,
 ): string {
   // Use the escalation response which says a message then dials
-  return provider.generateEscalationResponse(greetingMessage, {
-    toPhoneNumber,
-    fromPhoneNumber,
-    timeoutSeconds,
-    statusCallbackUrl,
-  });
+  return provider.generateEscalationResponse(
+    greetingMessage,
+    {
+      toPhoneNumber,
+      fromPhoneNumber,
+      timeoutSeconds,
+      statusCallbackUrl,
+    },
+    greetingLanguage,
+  );
 }
 
 // Helper function to dial the next user
@@ -1000,18 +1103,27 @@ async function dialNextUser(
   // Construct status callback URL
   const statusCallbackUrl: string = `${HttpProtocol}${Host}/notification/incoming-call/dial-status/${callLog.id?.toString()}/${createdCallLogItem.id?.toString()}`;
 
-  // Generate dial TwiML with escalation message
-  const escalationMessage: string = `Connecting you to the next available engineer.`;
-
-  const twiml: string = provider.generateEscalationResponse(escalationMessage, {
-    toPhoneNumber: userToCall.phoneNumber.toString(),
-    fromPhoneNumber:
-      callLog.routingPhoneNumber?.toString() ||
-      policy.routingPhoneNumber?.toString() ||
-      "",
-    timeoutSeconds: getIncomingCallRingSeconds(rule.escalateAfterSeconds),
-    statusCallbackUrl,
+  // Generate dial TwiML with escalation message, in the greetings' language.
+  const escalationMessage: string = getSpokenMessage({
+    provider: provider,
+    policy: policy,
+    message: undefined,
+    defaultMessage: INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   });
+
+  const twiml: string = provider.generateEscalationResponse(
+    escalationMessage,
+    {
+      toPhoneNumber: userToCall.phoneNumber.toString(),
+      fromPhoneNumber:
+        callLog.routingPhoneNumber?.toString() ||
+        policy.routingPhoneNumber?.toString() ||
+        "",
+      timeoutSeconds: getIncomingCallRingSeconds(rule.escalateAfterSeconds),
+      statusCallbackUrl,
+    },
+    policy.greetingLanguage,
+  );
 
   res.type("text/xml");
   return res.send(twiml);

@@ -13,6 +13,10 @@ import {
   NextFunction,
 } from "../Utils/Express";
 import Response from "../Utils/Response";
+import DashboardReadCache, {
+  CachedDashboardImage,
+} from "../Utils/Dashboard/DashboardReadCache";
+import File from "../../Models/DatabaseModels/File";
 import BaseAPI from "./BaseAPI";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
@@ -26,6 +30,7 @@ import {
   isDashboardMasterPasswordRequired,
 } from "../../Types/Dashboard/DashboardAccess";
 import {
+  PUBLIC_DASHBOARD_ACCESS_SELECT,
   PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
   PUBLIC_DASHBOARD_DEFAULT_TITLE,
   PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE,
@@ -41,10 +46,12 @@ import {
   parseDashboardTheme,
 } from "../../Types/Dashboard/DashboardTheme";
 import PublicDashboardViewConfig from "../Utils/Dashboard/PublicDashboardViewConfig";
-import StoredDashboardViewConfig from "../../Utils/Dashboard/StoredDashboardViewConfig";
+import PublicDashboardMetricServices from "../Utils/Dashboard/PublicDashboardMetricServices";
 import TelemetryAttributeService from "../Services/TelemetryAttributeService";
+import PublicDashboardResourceScopes from "../Utils/Dashboard/PublicDashboardResourceScopes";
+import { DashboardResourceScope } from "../../Types/Dashboard/DashboardResourceScope";
 import TelemetryType from "../../Types/Telemetry/TelemetryType";
-import { JSONObject } from "../../Types/JSON";
+import { JSONArray, JSONObject } from "../../Types/JSON";
 import AggregateBy from "../Types/AnalyticsDatabase/AggregateBy";
 import AggregatedResult from "../../Types/BaseDatabase/AggregatedResult";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -54,8 +61,12 @@ import MetricType from "../../Models/DatabaseModels/MetricType";
 import MetricService from "../Services/MetricService";
 import MetricTypeService from "../Services/MetricTypeService";
 import PositiveNumber from "../../Types/PositiveNumber";
-import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import AnalyticsDataModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import BaseModel, {
+  DatabaseBaseModelType,
+} from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import AnalyticsDataModel, {
+  AnalyticsBaseModelType,
+} from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Incident from "../../Models/DatabaseModels/Incident";
 import Alert from "../../Models/DatabaseModels/Alert";
 import Monitor from "../../Models/DatabaseModels/Monitor";
@@ -67,6 +78,7 @@ import PodmanHost from "../../Models/DatabaseModels/PodmanHost";
 import PodmanResource from "../../Models/DatabaseModels/PodmanResource";
 import ProxmoxResource from "../../Models/DatabaseModels/ProxmoxResource";
 import VMwareResource from "../../Models/DatabaseModels/VMwareResource";
+import XcpNgResource from "../../Models/DatabaseModels/XcpNgResource";
 import CephResource from "../../Models/DatabaseModels/CephResource";
 import StorageArrayResource from "../../Models/DatabaseModels/StorageArrayResource";
 import DockerSwarmResource from "../../Models/DatabaseModels/DockerSwarmResource";
@@ -89,6 +101,7 @@ import PodmanHostService from "../Services/PodmanHostService";
 import PodmanResourceService from "../Services/PodmanResourceService";
 import ProxmoxResourceService from "../Services/ProxmoxResourceService";
 import VMwareResourceService from "../Services/VMwareResourceService";
+import XcpNgResourceService from "../Services/XcpNgResourceService";
 import CephResourceService from "../Services/CephResourceService";
 import StorageArrayResourceService from "../Services/StorageArrayResourceService";
 import DockerSwarmResourceService from "../Services/DockerSwarmResourceService";
@@ -97,7 +110,10 @@ import ServiceLevelObjectiveService from "../Services/ServiceLevelObjectiveServi
 import SpanService from "../Services/SpanService";
 import LogService from "../Services/LogService";
 import SloHistoryService from "../Services/SloHistoryService";
-import DashboardComponentType from "../../Types/Dashboard/DashboardComponentType";
+import DashboardComponentType, {
+  isMetricComponentType,
+} from "../../Types/Dashboard/DashboardComponentType";
+import DashboardBaseComponent from "../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../Types/Dashboard/DashboardVariable";
@@ -125,6 +141,30 @@ import {
   readDashboardWidgetListInSteps,
 } from "../../Utils/Dashboard/DashboardWidgetSorts";
 import FileOwnership from "../Utils/File/FileOwnership";
+import CommonAPI from "./CommonAPI";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import ImportQueryConversion, {
+  ImportQueryConversionRequest,
+  ImportQueryConversionResult,
+  readImportQueryConversionRequest,
+} from "../Utils/AI/ObservabilityImport/ImportQueryConversion";
+import PublicDashboardPromQLPolicy, {
+  PublicDashboardPromQLPlan,
+} from "../Utils/Dashboard/PublicDashboardPromQLPolicy";
+import {
+  ProjectMetricsQueryAnswer,
+  runPromQLOverProjectMetrics,
+} from "../Utils/PromQL/PromQLDataSourceQuery";
+import { PUBLIC_DASHBOARD_PROMQL_QUERY_PATH } from "../../Types/Dashboard/PublicDashboardPromQL";
+
+/*
+ * Where Import from Grafana or Datadog asks OneUptime AI to convert one
+ * query of the dashboard it previews (issue #7697).
+ */
+export const DASHBOARD_IMPORT_CONVERT_QUERY_PATH: string =
+  "/import/convert-query-with-ai";
 
 /*
  * How a public dashboard's logos and favicon are read: their bytes and type,
@@ -151,9 +191,10 @@ const SERVED_IMAGE_SELECT: {
  *   resource at all, and the query is pinned to the kinds those widgets
  *   render. Adding a widget to a public dashboard is therefore the owner's
  *   explicit — and only — opt-in to exposing this data.
- * Query, select, sort and pagination policy are rebuilt from the exact stored
- * widget by PublicDashboardResourceListPolicy. Client copies of those fields
- * are never authoritative on this unauthenticated route.
+ * Query, select, sort and pagination policy are rebuilt from the exact widget,
+ * as the public page draws it, by PublicDashboardResourceListPolicy. Client
+ * copies of those fields are never authoritative on this unauthenticated
+ * route.
  */
 interface PublicDashboardResourceConfig {
   modelType: { new (): BaseModel | AnalyticsDataModel };
@@ -317,6 +358,14 @@ const PUBLIC_DASHBOARD_RESOURCES: Record<
       [DashboardComponentType.VMwareVirtualMachineList]: "VirtualMachine",
     },
   },
+  "xcp-ng-resource": {
+    modelType: XcpNgResource,
+    service: XcpNgResourceService,
+    widgets: {
+      [DashboardComponentType.XcpNgHostList]: "Host",
+      [DashboardComponentType.XcpNgVmList]: "VM",
+    },
+  },
   "ceph-resource": {
     modelType: CephResource,
     service: CephResourceService,
@@ -372,6 +421,27 @@ const PUBLIC_DASHBOARD_RESOURCES: Record<
     },
   },
 };
+
+/*
+ * What a public dashboard's page reads metrics with (issue #6297), read
+ * from the config it draws (PublicDashboardViewConfig.getDrawnConfig), so
+ * the public metric routes allow exactly what the page can ask for.
+ */
+interface PublicDashboardMetricSources {
+  /*
+   * The settings (`arguments`) of every widget the page draws that charts
+   * metrics - a chart, value, gauge or table - in whatever shape it is
+   * stored, as the page reads them: where every query those widgets make
+   * comes from. No other widget asks the metric routes for anything.
+   */
+  metricWidgetSettings: Array<JSONObject>;
+  /*
+   * The variables the page's toolbar draws: a Telemetry Attribute
+   * variable's pick is a filter on its key, in every query those widgets
+   * make.
+   */
+  variables: Array<DashboardVariable>;
+}
 
 type GetPublicDashboardIdOrThrowFunction = (
   dashboardId: string | undefined,
@@ -443,12 +513,309 @@ const resolveDashboardIdOrThrow: ResolveDashboardIdOrThrowFunction = async (
   return getPublicDashboardIdOrThrow(dashboardIdOrDomain);
 };
 
+type DashboardImageRelation = "faviconFile" | "logoFile" | "darkThemeLogoFile";
+
+const DASHBOARD_IMAGE_MAX_AGE_SECONDS: number = 300;
+
 export default class DashboardAPI extends BaseAPI<
   Dashboard,
   DashboardServiceType
 > {
+  /*
+   * Direct in-process SEO lookup for the combined App container's Frontend
+   * server (eliminating HTTP self-loopback to /api/dashboard/seo/:id) and
+   * shared with the HTTP GET /seo/:dashboardIdOrDomain route.
+   */
+  public static async getSeoByIdOrDomain(
+    dashboardIdOrDomain: string,
+  ): Promise<
+    | { status: "ok"; data: JSONObject; isOpenToEveryone: boolean }
+    | { status: "not_found" }
+  > {
+    let dashboardId: ObjectID;
+
+    try {
+      dashboardId = await resolveDashboardIdOrThrow(dashboardIdOrDomain);
+    } catch (err) {
+      if (err instanceof NotFoundException) {
+        return { status: "not_found" };
+      }
+      throw err;
+    }
+
+    const access: PublicDashboardAccessResult =
+      await DashboardService.getPublicAccessForEveryone({
+        dashboardId,
+      });
+
+    if (access.access === PublicDashboardAccess.NotFound) {
+      return { status: "not_found" };
+    }
+
+    if (access.access === PublicDashboardAccess.Forbidden) {
+      return {
+        status: "ok",
+        isOpenToEveryone: false,
+        data: {
+          _id: dashboardId.toString(),
+          title: PUBLIC_DASHBOARD_DEFAULT_TITLE,
+          description: PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
+        },
+      };
+    }
+
+    const isOpenToEveryone: boolean =
+      access.access === PublicDashboardAccess.Granted;
+
+    const seo: JSONObject | null = await DashboardReadCache.getOrReadSeo({
+      dashboardId,
+      variant: isOpenToEveryone ? "open" : "locked",
+      read: async (): Promise<JSONObject | null> => {
+        const dashboard: Dashboard | null = await DashboardService.findOneById({
+          id: dashboardId,
+          select: isOpenToEveryone
+            ? {
+                _id: true,
+                name: true,
+                pageTitle: true,
+                description: true,
+                pageDescription: true,
+                theme: true,
+              }
+            : {
+                _id: true,
+                name: true,
+                pageTitle: true,
+                theme: true,
+              },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (!dashboard) {
+          return null;
+        }
+
+        return {
+          _id: dashboard._id?.toString() || "",
+          title:
+            dashboard.pageTitle ||
+            dashboard.name ||
+            PUBLIC_DASHBOARD_DEFAULT_TITLE,
+          description:
+            (isOpenToEveryone
+              ? dashboard.pageDescription || dashboard.description
+              : "") || PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
+          /*
+           * Light, Dark or System, for the theme the page's HTML is sent
+           * with, so a dark dashboard - and its password prompt - is dark
+           * before the first paint. Read here the way the app reads it,
+           * so the two servers that render the page never decide what an
+           * empty column means. An IP allowlist's refusal above names
+           * none: Access Denied shows nothing of the dashboard, and
+           * follows the visitor.
+           */
+          [DASHBOARD_THEME_COLUMN]: parseDashboardTheme(dashboard.theme),
+        };
+      },
+    });
+
+    if (!seo) {
+      return { status: "not_found" };
+    }
+
+    return {
+      status: "ok",
+      isOpenToEveryone,
+      data: seo,
+    };
+  }
+
+  private static async readCachedDashboardViewConfig(
+    dashboardId: ObjectID,
+  ): Promise<Dashboard | null> {
+    return await DashboardReadCache.getOrReadViewConfig({
+      dashboardId,
+      read: async (): Promise<Dashboard | null> => {
+        return await DashboardService.findOneById({
+          id: dashboardId,
+          select: {
+            _id: true,
+            projectId: true,
+            dashboardViewConfig: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+  }
+
+  private static async readDashboardImage(
+    dashboardId: ObjectID,
+    relation: DashboardImageRelation,
+  ): Promise<{
+    bytes: Buffer;
+    fileType: string | undefined;
+    name: string | undefined;
+  } | null> {
+    const dashboard: Dashboard | null = await DashboardService.findOneById({
+      id: dashboardId,
+      select: {
+        _id: true,
+        projectId: true,
+        [relation]: SERVED_IMAGE_SELECT,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!dashboard) {
+      return null;
+    }
+
+    const owned: File | undefined = FileOwnership.keepProjectFile(
+      dashboard[relation],
+      dashboard.projectId,
+    );
+
+    if (!owned || !owned.file) {
+      return null;
+    }
+
+    let bytes: Buffer | null = null;
+    const rawFile: unknown = owned.file;
+
+    if (Buffer.isBuffer(rawFile)) {
+      bytes = rawFile;
+    } else if (
+      rawFile &&
+      typeof rawFile === "object" &&
+      (rawFile as { value?: { data?: unknown } }).value &&
+      Array.isArray((rawFile as { value: { data: unknown } }).value.data)
+    ) {
+      bytes = Buffer.from(
+        (rawFile as { value: { data: Array<number> } }).value.data,
+      );
+    } else if (typeof rawFile === "string") {
+      bytes = Buffer.from(rawFile, "base64");
+    }
+
+    if (!bytes || bytes.length === 0) {
+      return null;
+    }
+
+    return {
+      bytes,
+      fileType: owned.fileType?.toString(),
+      name: owned.name?.toString(),
+    };
+  }
+
+  private static async serveDashboardImage(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    relation: DashboardImageRelation;
+  }): Promise<void> {
+    const dashboardId: ObjectID = await resolveDashboardIdOrThrow(
+      data.req.params["dashboardIdOrDomain"] as string,
+    );
+
+    const accessResult: {
+      hasReadAccess: boolean;
+      isOpenToEveryone?: boolean | undefined;
+      error?: NotAuthenticatedException | ForbiddenException;
+    } = await DashboardService.hasReadAccess({
+      dashboardId,
+      req: data.req,
+    });
+
+    if (!accessResult.hasReadAccess) {
+      throw (
+        accessResult.error ||
+        new BadDataException("Access denied to this dashboard.")
+      );
+    }
+
+    const image: CachedDashboardImage | null =
+      await DashboardReadCache.getOrReadImage({
+        dashboardId,
+        relation: data.relation,
+        read: () => {
+          return DashboardAPI.readDashboardImage(dashboardId, data.relation);
+        },
+      });
+
+    if (!image) {
+      throw new NotFoundException("Dashboard image not found.");
+    }
+
+    const cacheControl: string = `${
+      accessResult.isOpenToEveryone ? "public" : "private"
+    }, max-age=${DASHBOARD_IMAGE_MAX_AGE_SECONDS}`;
+
+    Response.sendCachedFileResponse(data.req, data.res, image, cacheControl);
+  }
   public constructor() {
     super(Dashboard, DashboardService);
+
+    /*
+     * POST /dashboard/import/convert-query-with-ai
+     *
+     * One query of a dashboard being imported from Grafana or Datadog that
+     * no rule converted, converted by OneUptime AI when the person asks
+     * (ImportQueryConversion): the PromQL, checked as the preview checks a
+     * query, for the person to read and use. Nothing is created here; the
+     * dashboard is created through its own create, afterwards.
+     *
+     * Asking takes the permission to create dashboards - it is the import's
+     * create - and AI on for the project. Only the query and the variables'
+     * names are sent, all from the person's own file.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${DASHBOARD_IMPORT_CONVERT_QUERY_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Dashboards),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanCreateTable({
+            modelType: Dashboard,
+            props,
+            errorMessage:
+              "Converting a query with OneUptime AI takes a role that can create dashboards.",
+          });
+
+          const request: ImportQueryConversionRequest =
+            readImportQueryConversionRequest(req.body);
+
+          const result: ImportQueryConversionResult =
+            await ImportQueryConversion.convert({
+              projectId,
+              userId: props.userId,
+              language: request.language,
+              query: request.query,
+              variableNames: request.variableNames,
+              isForMonitor: false,
+            });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            promQL: result.promQL,
+            explanation: result.explanation,
+          });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
 
     /*
      * Rate limiting for the anonymous public dashboard surface. Nginx exposes
@@ -468,6 +835,18 @@ export default class DashboardAPI extends BaseAPI<
       next: NextFunction,
     ) => Promise<void> = PublicDashboardRateLimit.getMiddleware(
       PublicDashboardRateLimitBucket.Read,
+    );
+
+    /*
+     * /promql-query evaluates a PromQL query per request: a budget of its
+     * own, per dashboard and visitor (issue #10226).
+     */
+    const publicDashboardPromQLRateLimit: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+    ) => Promise<void> = PublicDashboardRateLimit.getMiddleware(
+      PublicDashboardRateLimitBucket.PromQL,
     );
 
     /*
@@ -494,6 +873,8 @@ export default class DashboardAPI extends BaseAPI<
      *                            theme
      *   ... and a password       the title and the theme (its password
      *                            prompt shows them)
+     *   only people who sign in  the title and the theme (its sign-in page
+     *                            shows them)
      *   an IP allowlist          the generic title and description: a
      *                            visitor outside the list sees nothing of the
      *                            dashboard, but the link still answers, so
@@ -512,83 +893,61 @@ export default class DashboardAPI extends BaseAPI<
       UserMiddleware.getPublicRouteUserMiddleware,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
-          const dashboardId: ObjectID = await resolveDashboardIdOrThrow(
+          const result:
+            | { status: "ok"; data: JSONObject; isOpenToEveryone: boolean }
+            | { status: "not_found" } = await DashboardAPI.getSeoByIdOrDomain(
             req.params["dashboardIdOrDomain"] as string,
           );
 
-          const access: PublicDashboardAccessResult =
-            await DashboardService.getPublicAccessForEveryone({
-              dashboardId,
-            });
-
-          if (access.access === PublicDashboardAccess.NotFound) {
+          if (result.status === "not_found") {
             throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
           }
 
-          if (access.access === PublicDashboardAccess.Forbidden) {
-            return Response.sendJsonObjectResponse(req, res, {
-              _id: dashboardId.toString(),
-              title: PUBLIC_DASHBOARD_DEFAULT_TITLE,
-              description: PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
-            });
-          }
-
-          const isOpenToEveryone: boolean =
-            access.access === PublicDashboardAccess.Granted;
-
-          const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: isOpenToEveryone
-                ? {
-                    _id: true,
-                    name: true,
-                    pageTitle: true,
-                    description: true,
-                    pageDescription: true,
-                    theme: true,
-                  }
-                : {
-                    _id: true,
-                    name: true,
-                    pageTitle: true,
-                    theme: true,
-                  },
-              props: {
-                isRoot: true,
-              },
-            });
-
-          if (!dashboard) {
-            throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
-          }
-
-          return Response.sendJsonObjectResponse(req, res, {
-            _id: dashboard._id?.toString() || "",
-            title:
-              dashboard.pageTitle ||
-              dashboard.name ||
-              PUBLIC_DASHBOARD_DEFAULT_TITLE,
-            description:
-              (isOpenToEveryone
-                ? dashboard.pageDescription || dashboard.description
-                : "") || PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION,
-            /*
-             * Light, Dark or System, for the theme the page's HTML is sent
-             * with, so a dark dashboard - and its password prompt - is dark
-             * before the first paint. Read here the way the app reads it,
-             * so the two servers that render the page never decide what an
-             * empty column means. An IP allowlist's refusal above names
-             * none: Access Denied shows nothing of the dashboard, and
-             * follows the visitor.
-             */
-            [DASHBOARD_THEME_COLUMN]: parseDashboardTheme(dashboard.theme),
-          });
+          return Response.sendJsonObjectResponse(req, res, result.data);
         } catch (err) {
           next(err);
         }
       },
     );
+
+    /*
+     * Dedicated ETag-cached binary image routes for public dashboards
+     * (favicon, logo, dark-theme logo). Protected by the same public rate
+     * limiter, read-access check, and project-ownership guard as the other
+     * public dashboard routes so browsers/CDNs can cache images by ETag
+     * instead of re-fetching base64 blobs on every load.
+     */
+    const registerDashboardImageRoute: (
+      segment: string,
+      relation: DashboardImageRelation,
+    ) => void = (segment: string, relation: DashboardImageRelation): void => {
+      this.router.get(
+        `${new this.entityType()
+          .getCrudApiPath()
+          ?.toString()}/${segment}/:dashboardIdOrDomain`,
+        publicDashboardRateLimit,
+        UserMiddleware.getPublicRouteUserMiddleware,
+        async (
+          req: ExpressRequest,
+          res: ExpressResponse,
+          next: NextFunction,
+        ) => {
+          try {
+            await DashboardAPI.serveDashboardImage({
+              req,
+              res,
+              relation,
+            });
+          } catch (err) {
+            next(err);
+          }
+        },
+      );
+    };
+
+    registerDashboardImageRoute("favicon", "faviconFile");
+    registerDashboardImageRoute("logo", "logoFile");
+    registerDashboardImageRoute("dark-theme-logo", "darkThemeLogoFile");
 
     /*
      * Shared handler for the public overview endpoint. Registered for both
@@ -627,49 +986,75 @@ export default class DashboardAPI extends BaseAPI<
           );
         }
 
-        const dashboard: Dashboard | null = await DashboardService.findOneById({
-          id: dashboardId,
-          select: {
-            _id: true,
-            name: true,
-            description: true,
-            pageTitle: true,
-            pageDescription: true,
-            dashboardViewConfig: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        const overview: JSONObject | null =
+          await DashboardReadCache.getOrReadOverview({
+            dashboardId,
+            read: async (): Promise<JSONObject | null> => {
+              const dashboard: Dashboard | null =
+                await DashboardService.findOneById({
+                  id: dashboardId,
+                  select: {
+                    _id: true,
+                    name: true,
+                    description: true,
+                    pageTitle: true,
+                    pageDescription: true,
+                    dashboardViewConfig: true,
+                  },
+                  props: {
+                    isRoot: true,
+                  },
+                });
 
-        if (!dashboard) {
+              if (!dashboard) {
+                return null;
+              }
+
+              /*
+               * Everything below is derived from columns the public /metadata and
+               * /view-config endpoints already serve to anonymous viewers — the
+               * overview only reshapes them into a single GET-able document, and
+               * applies the same external-Data-Source strip /view-config does.
+               */
+              const publicViewConfig: DashboardViewConfig | null =
+                PublicDashboardViewConfig.sanitize(
+                  dashboard.dashboardViewConfig,
+                );
+
+              /*
+               * The widgets are summarised as the public page draws them, in
+               * every shape they can be stored in (issue #6297), and the metrics
+               * listed are exactly those the public metric routes serve.
+               */
+              const drawnViewConfig: DashboardViewConfig =
+                DashboardAPI.getDrawnViewConfig(dashboard);
+
+              return {
+                _id: dashboard._id?.toString() || "",
+                name: dashboard.name || "Dashboard",
+                description: dashboard.description || "",
+                pageTitle: dashboard.pageTitle || "",
+                pageDescription: dashboard.pageDescription || "",
+                components:
+                  DashboardAPI.buildPublicComponentSummaries(drawnViewConfig),
+                metricsUsed: Array.from(
+                  DashboardAPI.collectDashboardMetricNames(
+                    DashboardAPI.getPublicMetricSources(drawnViewConfig)
+                      .metricWidgetSettings,
+                  ),
+                ).sort(),
+                dashboardViewConfig: publicViewConfig
+                  ? JSONFunctions.serialize(publicViewConfig as any)
+                  : null,
+              };
+            },
+          });
+
+        if (!overview) {
           throw new NotFoundException("Dashboard not found");
         }
 
-        /*
-         * Everything below is derived from columns the public /metadata and
-         * /view-config endpoints already serve to anonymous viewers — the
-         * overview only reshapes them into a single GET-able document, and
-         * applies the same external-Data-Source strip /view-config does.
-         */
-        const publicViewConfig: DashboardViewConfig | null =
-          PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig);
-
-        return Response.sendJsonObjectResponse(req, res, {
-          _id: dashboard._id?.toString() || "",
-          name: dashboard.name || "Dashboard",
-          description: dashboard.description || "",
-          pageTitle: dashboard.pageTitle || "",
-          pageDescription: dashboard.pageDescription || "",
-          components:
-            DashboardAPI.buildPublicComponentSummaries(publicViewConfig),
-          metricsUsed: Array.from(
-            DashboardAPI.collectDashboardMetricNames(publicViewConfig),
-          ).sort(),
-          dashboardViewConfig: publicViewConfig
-            ? JSONFunctions.serialize(publicViewConfig as any)
-            : null,
-        });
+        return Response.sendJsonObjectResponse(req, res, overview);
       } catch (err) {
         next(err);
       }
@@ -749,6 +1134,8 @@ export default class DashboardAPI extends BaseAPI<
      *   Granted           the whole answer
      *   PasswordRequired  only what the password prompt shows: the name, the
      *                     page title, the favicon and the theme
+     *   SignInRequired    only what the sign-in page shows: the same - and
+     *                     nothing of who may sign in (#10250)
      *   Forbidden         403, the IP allowlist's refusal
      *   NotFound          404 "Dashboard not found", word for word what an id
      *                     no dashboard has gets: a dashboard shared only with
@@ -816,6 +1203,19 @@ export default class DashboardAPI extends BaseAPI<
             throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
           }
 
+          /*
+           * Who is signed in, once a private user is (#10250): their
+           * address, from their own row, for the page's Sign Out - and
+           * nothing for anybody else.
+           */
+          const signedInAs: string | null =
+            isUnlocked && access.isSignInRequired
+              ? await DashboardService.getSignedInPrivateUserEmail({
+                  dashboardId,
+                  req,
+                })
+              : null;
+
           return Response.sendJsonObjectResponse(req, res, {
             _id: dashboard._id?.toString() || "",
             name: dashboard.name || "Dashboard",
@@ -827,6 +1227,12 @@ export default class DashboardAPI extends BaseAPI<
              * once this visitor has entered it.
              */
             enableMasterPassword: access.isMasterPasswordRequired,
+            /*
+             * Whether it asks its visitors to sign in instead, by the same
+             * rule - still true once this visitor has - and who has.
+             */
+            requireSignIn: access.isSignInRequired,
+            signedInAs: signedInAs,
             pageTitle: dashboard.pageTitle || "",
             // Its images only when they are files of its own project.
             faviconFile: DashboardAPI.getFileAsBase64JSONObject(
@@ -1031,17 +1437,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1053,13 +1449,15 @@ export default class DashboardAPI extends BaseAPI<
            * a variable's VALUE into a widget filter — never its key — so the
            * stored view config is an exact allowlist. A dashboard with no
            * telemetry-attribute variables has nothing to look up and is
-           * refused outright.
+           * refused outright. The variables are the ones the public page's
+           * toolbar draws, in every shape they can be stored in (issue
+           * #6297).
            */
           const requestedAttributeKey: string = attributeKey.trim();
 
           const allowedAttributeKeys: Set<string> =
             DashboardAPI.collectDashboardVariableAttributeKeys(
-              DashboardAPI.getStoredViewConfig(dashboard),
+              DashboardAPI.getDrawnViewConfig(dashboard).variables,
             );
 
           if (!allowedAttributeKeys.has(requestedAttributeKey)) {
@@ -1068,11 +1466,24 @@ export default class DashboardAPI extends BaseAPI<
             );
           }
 
+          /*
+           * A variable that picks among one kind of resource lists that
+           * kind's values only - the kind the stored variable names, never
+           * one the request makes up (issue #11258).
+           */
+          const resourceScope: DashboardResourceScope | undefined =
+            PublicDashboardResourceScopes.getAttributeValueScope({
+              variables: DashboardAPI.getDrawnViewConfig(dashboard).variables,
+              attributeKey: requestedAttributeKey,
+              requestedScope: req.body ? req.body["resourceScope"] : undefined,
+            });
+
           const values: Array<string> =
             await TelemetryAttributeService.fetchAttributeValues({
               projectId: dashboard.projectId,
               telemetryType,
               attributeKey: requestedAttributeKey,
+              ...(resourceScope ? { resourceScope } : {}),
             });
 
           return Response.sendJsonObjectResponse(req, res, {
@@ -1123,17 +1534,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1142,11 +1543,14 @@ export default class DashboardAPI extends BaseAPI<
           /*
            * Only expose metric types the dashboard actually charts, so a
            * public viewer cannot enumerate the owning project's full metric
-           * catalog.
+           * catalog: the metrics of the widgets the public page draws, as
+           * metrics-aggregate allows them (issue #6297).
            */
           const allowedMetricNames: Set<string> =
             DashboardAPI.collectDashboardMetricNames(
-              DashboardAPI.getStoredViewConfig(dashboard),
+              DashboardAPI.getPublicMetricSources(
+                DashboardAPI.getDrawnViewConfig(dashboard),
+              ).metricWidgetSettings,
             );
 
           if (allowedMetricNames.size === 0) {
@@ -1155,14 +1559,22 @@ export default class DashboardAPI extends BaseAPI<
             });
           }
 
+          /*
+           * Read by their names (#10691): the project's first 10,000 by name
+           * never had a drawn metric that sorts past them, and the public
+           * page charted it with no unit and no kind of counter.
+           */
           const metricTypes: Array<MetricType> = await MetricTypeService.findBy(
             {
               query: {
                 projectId: dashboard.projectId,
+                name: new Includes(Array.from(allowedMetricNames)),
               },
               select: {
                 name: true,
                 unit: true,
+                isMonotonic: true,
+                aggregationTemporality: true,
               },
               skip: 0,
               limit: LIMIT_PER_PROJECT,
@@ -1183,10 +1595,7 @@ export default class DashboardAPI extends BaseAPI<
                 );
               })
               .map((metricType: MetricType) => {
-                return {
-                  name: metricType.name || "",
-                  unit: metricType.unit || "",
-                };
+                return DashboardAPI.toPublicMetricType(metricType);
               }),
           });
         } catch (err) {
@@ -1237,17 +1646,7 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
@@ -1267,6 +1666,20 @@ export default class DashboardAPI extends BaseAPI<
           };
 
           /*
+           * Every allowlist below is read from the same place: the widgets
+           * the public page draws that chart metrics, and the variables its
+           * toolbar draws, each as the page reads it - in every shape the
+           * config can be stored in (issue #6297). So a request is allowed
+           * exactly what one of those widgets can ask for, and a widget the
+           * page does not draw - a Data Source widget, a type this version
+           * does not draw, text that says no widget - unlocks nothing.
+           */
+          const metricSources: PublicDashboardMetricSources =
+            DashboardAPI.getPublicMetricSources(
+              DashboardAPI.getDrawnViewConfig(dashboard),
+            );
+
+          /*
            * Restrict aggregation to the metric names this dashboard actually
            * charts. Without this, a public viewer who knows the dashboard ID
            * could aggregate any metric in the owning project. Variable
@@ -1275,7 +1688,7 @@ export default class DashboardAPI extends BaseAPI<
            */
           const allowedMetricNames: Set<string> =
             DashboardAPI.collectDashboardMetricNames(
-              DashboardAPI.getStoredViewConfig(dashboard),
+              metricSources.metricWidgetSettings,
             );
 
           /*
@@ -1318,7 +1731,7 @@ export default class DashboardAPI extends BaseAPI<
            */
           const allowedGroupByAttributeKeys: Set<string> =
             DashboardAPI.collectDashboardGroupByAttributeKeys(
-              DashboardAPI.getStoredViewConfig(dashboard),
+              metricSources.metricWidgetSettings,
             );
           const requestedGroupByAttributeKeys: unknown =
             aggregateBy.groupByAttributeKeys;
@@ -1352,7 +1765,7 @@ export default class DashboardAPI extends BaseAPI<
 
           const allowedGroupByColumns: Set<string> =
             DashboardAPI.collectDashboardGroupByColumns(
-              DashboardAPI.getStoredViewConfig(dashboard),
+              metricSources.metricWidgetSettings,
             );
           const requestedGroupBy: unknown = aggregateBy.groupBy;
 
@@ -1412,40 +1825,59 @@ export default class DashboardAPI extends BaseAPI<
            * Security: the client does not get to choose what is filtered on a
            * public, unauthenticated endpoint. Rebuild the query from the
            * fields the dashboard's own widgets legitimately send — the
-           * allowlisted metric name, the time window, and attribute filters
-           * on keys those widgets already filter by — and pin the project.
-           * Everything else the client sent is dropped rather than merged: a
-           * foreign projectId, a filter on an arbitrary attribute key used as
-           * a blind ILIKE oracle, a key smuggled in on the prototype
+           * allowlisted metric name, the time window, attribute filters on
+           * keys those widgets already filter by, and the services the
+           * saved query is read for — and pin the project. Everything else
+           * the client sent is dropped rather than merged: a foreign
+           * projectId, a filter on an arbitrary attribute key used as a
+           * blind ILIKE oracle, a key smuggled in on the prototype
            * (GHSA-w332-x78m-vf3v).
            */
           const allowedFilterAttributeKeys: Set<string> =
-            DashboardAPI.collectDashboardFilterAttributeKeys(
-              DashboardAPI.getStoredViewConfig(dashboard),
-            );
+            DashboardAPI.collectDashboardFilterAttributeKeys(metricSources);
 
-          const sanitizedAttributes: Record<string, unknown> = {};
           const requestedAttributes: unknown = requestedQuery["attributes"];
 
-          if (
-            requestedAttributes &&
-            typeof requestedAttributes === "object" &&
-            !Array.isArray(requestedAttributes)
-          ) {
-            for (const requestedAttributeKey of Object.keys(
-              requestedAttributes as Record<string, unknown>,
-            )) {
-              if (!allowedFilterAttributeKeys.has(requestedAttributeKey)) {
-                throw new BadDataException(
-                  "This attribute is not part of this dashboard.",
-                );
-              }
+          /*
+           * The kind of resource a stored variable picks among is kept to
+           * here as on the signed-in board: its filters are added when the
+           * request leaves them out, and a key only the kind names is taken
+           * only as the kind writes it (PublicDashboardResourceScopes,
+           * issue #11258).
+           */
+          const sanitizedAttributes: Record<string, unknown> =
+            PublicDashboardResourceScopes.getMetricQueryAttributes({
+              requestedAttributes:
+                requestedAttributes &&
+                typeof requestedAttributes === "object" &&
+                !Array.isArray(requestedAttributes)
+                  ? { ...(requestedAttributes as Record<string, unknown>) }
+                  : {},
+              allowedFilterAttributeKeys,
+              variables: metricSources.variables,
+            });
 
-              sanitizedAttributes[requestedAttributeKey] = (
-                requestedAttributes as Record<string, unknown>
-              )[requestedAttributeKey];
-            }
-          }
+          /*
+           * The services the query is read for come from the saved
+           * dashboard, never from the request (issue #6280). A chart saved
+           * with a service filter charts those services only; a public
+           * request names which saved query of this metric it is - its
+           * services as `primaryEntityId: Includes(ids)`, or none for a
+           * query saved for every service - and is read for that query's
+           * services as saved. Services no query of this metric is saved
+           * with, some or more of them, every service when each of its
+           * queries is limited to some, and any other filter on the column
+           * are refused (PublicDashboardMetricServices). The services are
+           * read from the very settings the metric names are.
+           */
+          const serviceQuery: { primaryEntityId?: Includes } =
+            PublicDashboardMetricServices.getServiceQuery({
+              savedServices: PublicDashboardMetricServices.getSavedServices(
+                metricSources.metricWidgetSettings,
+              ),
+              metricName: requestedMetricName,
+              requestedServiceFilter: requestedQuery["primaryEntityId"],
+            });
 
           aggregateBy.query = {
             name: requestedMetricName,
@@ -1455,15 +1887,38 @@ export default class DashboardAPI extends BaseAPI<
             ...(Object.keys(sanitizedAttributes).length > 0
               ? { attributes: sanitizedAttributes }
               : {}),
+            ...serviceQuery,
             projectId: dashboard.projectId,
           } as unknown as typeof aggregateBy.query;
 
-          const aggregateResult: AggregatedResult =
-            await MetricService.aggregateBy(aggregateBy);
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "metrics-aggregate",
+              keyPayload: {
+                query: aggregateBy.query,
+                aggregationType: aggregateBy.aggregationType,
+                aggregateColumnName: aggregateBy.aggregateColumnName,
+                aggregationTimestampColumnName:
+                  aggregateBy.aggregationTimestampColumnName,
+                aggregationInterval: aggregateBy.aggregationInterval,
+                startTimestamp: aggregateBy.startTimestamp,
+                endTimestamp: aggregateBy.endTimestamp,
+                groupBy: aggregateBy.groupBy,
+                sort: aggregateBy.sort,
+                limit: aggregateBy.limit,
+                skip: aggregateBy.skip,
+                timezone: aggregateBy.timezone,
+              },
+              read: async (): Promise<JSONObject> => {
+                const aggregateResult: AggregatedResult =
+                  await MetricService.aggregateBy(aggregateBy);
 
-          const responseBody: JSONObject = {
-            ...(aggregateResult as unknown as JSONObject),
-          };
+                return {
+                  ...(aggregateResult as unknown as JSONObject),
+                };
+              },
+            });
 
           return Response.sendJsonObjectResponse(req, res, responseBody);
         } catch (err) {
@@ -1554,39 +2009,36 @@ export default class DashboardAPI extends BaseAPI<
           }
 
           const dashboard: Dashboard | null =
-            await DashboardService.findOneById({
-              id: dashboardId,
-              select: {
-                _id: true,
-                projectId: true,
-                dashboardViewConfig: true,
-              },
-              props: {
-                isRoot: true,
-              },
-            });
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
           if (!dashboard || !dashboard.projectId) {
             throw new NotFoundException("Dashboard not found");
           }
 
-          const widget: JSONObject = DashboardAPI.selectPublicResourceWidget({
-            dashboardViewConfig: DashboardAPI.getStoredViewConfig(dashboard),
-            config: PUBLIC_DASHBOARD_SLO_RESOURCE,
-            requestedComponentId: req.body["componentId"],
-          });
+          /*
+           * The widget and the variables as the public page draws them, as
+           * the resource-list route reads them (issue #6315).
+           */
+          const drawnViewConfig: DashboardViewConfig =
+            DashboardAPI.getDrawnViewConfig(dashboard);
+
+          const widget: DashboardBaseComponent =
+            DashboardAPI.selectPublicResourceWidget({
+              drawnViewConfig: drawnViewConfig,
+              config: PUBLIC_DASHBOARD_SLO_RESOURCE,
+              requestedComponentId: req.body["componentId"],
+            });
 
           /*
-           * The viewer's toolbar selections, validated against the
-           * dashboard's STORED variables exactly as the resource-list route
-           * validates them. A pinned SLO chart never reads them; a chart that
-           * follows an SLO variable reads only the variable it is bound to.
+           * The viewer's toolbar selections, validated against the variables
+           * the page draws exactly as the resource-list route validates them.
+           * A pinned SLO chart never reads them; a chart that follows an SLO
+           * variable reads only the variable it is bound to.
            */
           const variables: Array<DashboardVariable> =
             PublicDashboardResourceListPolicy.resolveDashboardVariableSelections(
               {
-                dashboardViewConfig:
-                  DashboardAPI.getStoredViewConfig(dashboard),
+                variables: drawnViewConfig.variables,
                 requestedVariables: req.body["variables"],
               },
             );
@@ -1606,55 +2058,192 @@ export default class DashboardAPI extends BaseAPI<
               target: policy.target,
             });
 
-          const aggregateResult: AggregatedResult =
-            await SloHistoryService.aggregateBy({
-              /*
-               * Narrow the assertion to `query` alone. Everything else in
-               * this literal is typed against SloHistory — the column names
-               * below are `keyof SloHistory` — so asserting the whole object
-               * would turn off exactly the check that catches a typo or a
-               * renamed column at compile time instead of at runtime.
-               */
-              query: {
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "slo-history-aggregate",
+              keyPayload: {
                 projectId: dashboard.projectId,
                 sloId: serviceLevelObjectiveId,
                 metricName: policy.metricName,
-                bucketStart: new InBetween<Date>(
-                  policy.startDate,
-                  policy.endDate,
-                ),
-              } as unknown as AggregateBy<SloHistory>["query"],
-              /*
-               * All three SLO series are instantaneous gauges, so averaging
-               * the raw buckets that fall inside one chart point is the only
-               * roll-up that means anything — same as the authenticated
-               * widget and the SLO detail page.
-               */
-              aggregationType: AggregationType.Avg,
-              aggregateColumnName: "value",
-              aggregationTimestampColumnName: "bucketStart",
-              aggregationInterval: policy.aggregationInterval,
-              startTimestamp: policy.startDate,
-              endTimestamp: policy.endDate,
-              // Oldest -> newest so the line renders left to right.
-              sort: {
-                bucketStart: SortOrder.Ascending,
+                startDate: policy.startDate,
+                endDate: policy.endDate,
+                aggregationInterval: policy.aggregationInterval,
+                timezone: policy.timezone,
+                limit: policy.limit,
               },
-              limit: policy.limit,
-              skip: 0,
-              /*
-               * Run as root: authorization is already enforced by
-               * hasReadAccess above and the project scope is pinned in the
-               * query.
-               */
-              props: {
-                isRoot: true,
+              read: async (): Promise<JSONObject> => {
+                const aggregateResult: AggregatedResult =
+                  await SloHistoryService.aggregateBy({
+                    /*
+                     * Narrow the assertion to `query` alone. Everything else in
+                     * this literal is typed against SloHistory — the column names
+                     * below are `keyof SloHistory` — so asserting the whole object
+                     * would turn off exactly the check that catches a typo or a
+                     * renamed column at compile time instead of at runtime.
+                     */
+                    query: {
+                      projectId: dashboard.projectId,
+                      sloId: serviceLevelObjectiveId,
+                      metricName: policy.metricName,
+                      bucketStart: new InBetween<Date>(
+                        policy.startDate,
+                        policy.endDate,
+                      ),
+                    } as unknown as AggregateBy<SloHistory>["query"],
+                    /*
+                     * All three SLO series are instantaneous gauges, so averaging
+                     * the raw buckets that fall inside one chart point is the only
+                     * roll-up that means anything — same as the authenticated
+                     * widget and the SLO detail page.
+                     */
+                    aggregationType: AggregationType.Avg,
+                    aggregateColumnName: "value",
+                    aggregationTimestampColumnName: "bucketStart",
+                    aggregationInterval: policy.aggregationInterval,
+                    timezone: policy.timezone,
+                    startTimestamp: policy.startDate,
+                    endTimestamp: policy.endDate,
+                    // Oldest -> newest so the line renders left to right.
+                    sort: {
+                      bucketStart: SortOrder.Ascending,
+                    },
+                    limit: policy.limit,
+                    skip: 0,
+                    /*
+                     * Run as root: authorization is already enforced by
+                     * hasReadAccess above and the project scope is pinned in the
+                     * query.
+                     */
+                    props: {
+                      isRoot: true,
+                    },
+                  });
+
+                return {
+                  ...(aggregateResult as unknown as JSONObject),
+                };
               },
             });
 
-          return Response.sendJsonObjectResponse(req, res, {
-            ...(aggregateResult as unknown as JSONObject),
+          return Response.sendJsonObjectResponse(req, res, responseBody);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Public PromQL for the dashboard's Data Source widgets that read only
+     * this project's metrics (issue #10226): a Chart, a Value, a Gauge or a
+     * Table, drawn for a visitor nobody signed in.
+     *
+     * Nothing the caller sends is a query. The query is one stored in this
+     * dashboard's widgets, named by the widget's id and its place among the
+     * widget's queries; its variables are the dashboard's own, each pick
+     * held to what its definition allows; the step and the result kind come
+     * from the window and the widget; and the answer holds only what the
+     * widget draws (PublicDashboardPromQLPolicy). It reads this dashboard's
+     * project only, through the PromQL engine held to the authenticated
+     * route's limits, and keeps a rate of its own per dashboard and visitor.
+     * Access is the link's, decided before anything is read
+     * (DashboardService.hasReadAccess, which asks decidePublicAccess).
+     */
+    this.router.post(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}${PUBLIC_DASHBOARD_PROMQL_QUERY_PATH}/:dashboardId`,
+      publicDashboardPromQLRateLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const dashboardId: ObjectID = getPublicDashboardIdOrThrow(
+            req.params["dashboardId"],
+          );
+
+          const accessResult: {
+            hasReadAccess: boolean;
+            error?: NotAuthenticatedException | ForbiddenException;
+          } = await DashboardService.hasReadAccess({
+            dashboardId,
+            req,
           });
+
+          if (!accessResult.hasReadAccess) {
+            throw (
+              accessResult.error ||
+              new BadDataException("Access denied to this dashboard.")
+            );
+          }
+
+          const dashboard: Dashboard | null =
+            await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
+
+          if (!dashboard || !dashboard.projectId) {
+            throw new NotFoundException(PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE);
+          }
+
+          /*
+           * The widgets and the variables as the public page draws them:
+           * the widget's stored queries, in the order the page names them,
+           * and the toolbar's variables.
+           */
+          const plan: PublicDashboardPromQLPlan =
+            PublicDashboardPromQLPolicy.plan({
+              widgets: PublicDashboardViewConfig.getDrawnDataSourceWidgets(
+                dashboard.dashboardViewConfig,
+              ),
+              variables: DashboardAPI.getDrawnViewConfig(dashboard).variables,
+              body: req.body,
+            });
+
+          const requestedSort: unknown = req.body
+            ? req.body[DASHBOARD_WIDGET_SORT_REQUEST_FIELD]
+            : undefined;
+
+          /*
+           * This dashboard's project, every service its query matches - as
+           * a metric chart saved without services reads them - by the
+           * engine and the limits of the authenticated route.
+           */
+          const responseBody: JSONObject =
+            await DashboardReadCache.getOrQuery<JSONObject>({
+              dashboardId,
+              endpoint: "promql-query",
+              keyPayload: {
+                projectId: dashboard.projectId,
+                query: plan.queryText,
+                resultKind: plan.resultKind,
+                startDate: plan.startDate,
+                endDate: plan.endDate,
+                requestedSort,
+              },
+              read: async (): Promise<JSONObject> => {
+                const answer: ProjectMetricsQueryAnswer =
+                  await runPromQLOverProjectMetrics({
+                    projectId: dashboard.projectId!,
+                    serviceFilter: {},
+                    query: plan.queryText,
+                    resultKind: plan.resultKind,
+                    startDate: plan.startDate,
+                    endDate: plan.endDate,
+                  });
+
+                const shaped: ProjectMetricsQueryAnswer =
+                  PublicDashboardPromQLPolicy.shapeAnswer({
+                    plan,
+                    answer,
+                    requestedSort,
+                  });
+
+                return {
+                  resultKind: shaped.resultKind,
+                  result: shaped.result as unknown as JSONObject,
+                };
+              },
+            });
+
+          return Response.sendJsonObjectResponse(req, res, responseBody);
         } catch (err) {
           next(err);
         }
@@ -1683,14 +2272,13 @@ export default class DashboardAPI extends BaseAPI<
             await DashboardService.findOneById({
               id: dashboardId,
               select: {
-                _id: true,
-                projectId: true,
-                enableMasterPassword: true,
-                masterPassword: true,
+                /*
+                 * Everything the link's decision reads - whether it asks its
+                 * visitors to sign in too (#10250), so a dashboard that does
+                 * is never read as one the password opens.
+                 */
+                ...PUBLIC_DASHBOARD_ACCESS_SELECT,
                 masterPasswordSalt: true,
-                isPublicDashboard: true,
-                isArchived: true,
-                ipWhitelist: true,
               },
               props: {
                 isRoot: true,
@@ -1719,11 +2307,15 @@ export default class DashboardAPI extends BaseAPI<
             throw access.error;
           }
 
-          // Who can view it, by the rule the Sharing page shows and writes.
+          /*
+           * Who can view it, by the rule the Sharing page shows and writes: a
+           * dashboard that asks its visitors to sign in takes no password.
+           */
           const accessState: DashboardAccessState = {
             isPublicDashboard: dashboard.isPublicDashboard,
             enableMasterPassword: dashboard.enableMasterPassword,
             hasMasterPassword: Boolean(dashboard.masterPassword),
+            requireSignIn: dashboard.requireSignIn,
           };
 
           if (
@@ -1763,181 +2355,156 @@ export default class DashboardAPI extends BaseAPI<
 
   /*
    * Build a compact machine-readable summary of the widgets on a dashboard
-   * for the public overview endpoint. Derived entirely from the stored
-   * dashboardViewConfig (already served to public viewers by /view-config) —
-   * this only lifts out the human-meaningful fields (widget type, title,
-   * text, metric names). The config comes straight from a JSON column, so
-   * every field is read defensively.
+   * for the public overview endpoint. Derived entirely from the config the
+   * public page draws (PublicDashboardViewConfig.getDrawnConfig, from what
+   * /view-config already serves to public viewers) — this only lifts out
+   * the human-meaningful fields (widget type, title, text, metric names).
+   * Every widget is summarised as the page draws it, whatever shape it was
+   * stored in, and a widget's metric names are the ones the public metric
+   * routes serve for it: none for a widget that charts no metrics.
    */
   private static buildPublicComponentSummaries(
-    dashboardViewConfig: unknown,
+    drawnViewConfig: DashboardViewConfig,
   ): Array<JSONObject> {
-    const summaries: Array<JSONObject> = [];
+    return drawnViewConfig.components.map(
+      (component: DashboardBaseComponent): JSONObject => {
+        const argumentsObject: Record<string, unknown> =
+          PublicDashboardViewConfig.isSettingsObject(component.arguments)
+            ? component.arguments
+            : {};
 
-    const components: unknown =
-      dashboardViewConfig && typeof dashboardViewConfig === "object"
-        ? (dashboardViewConfig as Record<string, unknown>)["components"]
-        : undefined;
+        const getStringArgument: (key: string) => string | null = (
+          key: string,
+        ): string | null => {
+          const value: unknown = argumentsObject[key];
+          return typeof value === "string" && value.trim().length > 0
+            ? value
+            : null;
+        };
 
-    if (!Array.isArray(components)) {
-      return summaries;
-    }
-
-    for (const component of components) {
-      if (!component || typeof component !== "object") {
-        continue;
-      }
-
-      const componentObject: Record<string, unknown> = component as Record<
-        string,
-        unknown
-      >;
-
-      const argumentsObject: Record<string, unknown> =
-        componentObject["arguments"] &&
-        typeof componentObject["arguments"] === "object"
-          ? (componentObject["arguments"] as Record<string, unknown>)
-          : {};
-
-      const getStringArgument: (key: string) => string | null = (
-        key: string,
-      ): string | null => {
-        const value: unknown = argumentsObject[key];
-        return typeof value === "string" && value.trim().length > 0
-          ? value
-          : null;
-      };
-
-      summaries.push({
-        componentType:
-          typeof componentObject["componentType"] === "string"
-            ? componentObject["componentType"]
-            : "",
-        /*
-         * Widgets do not agree on where the author's heading lives — each
-         * one's settings form names its own argument (`chartTitle`,
-         * `gaugeTitle`, `tableTitle`, the SLO widget's `widgetTitle`, plain
-         * `title` elsewhere). Read every key that is actually a heading
-         * today, so a summary is not blank for a widget that plainly has a
-         * title on the page. A widget type added later with yet another key
-         * needs adding here too.
-         */
-        title:
-          getStringArgument("chartTitle") ||
-          getStringArgument("gaugeTitle") ||
-          getStringArgument("tableTitle") ||
-          getStringArgument("widgetTitle") ||
-          getStringArgument("title"),
-        description: getStringArgument("chartDescription"),
-        text: getStringArgument("text"),
-        metricNames: Array.from(
-          DashboardAPI.collectDashboardMetricNames(component),
-        ).sort(),
-      });
-    }
-
-    return summaries;
+        return {
+          componentType:
+            typeof component.componentType === "string"
+              ? component.componentType
+              : "",
+          /*
+           * Widgets do not agree on where the author's heading lives — each
+           * one's settings form names its own argument (`chartTitle`,
+           * `gaugeTitle`, `tableTitle`, the SLO widget's `widgetTitle`,
+           * plain `title` elsewhere). Read every key that is actually a
+           * heading today, so a summary is not blank for a widget that
+           * plainly has a title on the page. A widget type added later with
+           * yet another key needs adding here too.
+           */
+          title:
+            getStringArgument("chartTitle") ||
+            getStringArgument("gaugeTitle") ||
+            getStringArgument("tableTitle") ||
+            getStringArgument("widgetTitle") ||
+            getStringArgument("title"),
+          description: getStringArgument("chartDescription"),
+          text: getStringArgument("text"),
+          metricNames: isMetricComponentType(component.componentType)
+            ? Array.from(
+                DashboardAPI.collectDashboardMetricNames(argumentsObject),
+              ).sort()
+            : [],
+        };
+      },
+    );
   }
 
   /*
-   * Walk a stored dashboard view config and collect every metric name it
-   * references (chart/value/gauge/table widgets all carry their metric in a
-   * `metricName` field somewhere under their query config). Used to build an
-   * allowlist for the public metric endpoints so an anonymous viewer can only
-   * read the metrics this dashboard was built to show.
+   * A metric type as the public dashboard reads it: its name and unit, and
+   * its counter semantics - so its formulas read a count with no point in a
+   * step as 0 where the dashboard's own page does (MetricZeroFill). Null
+   * where the catalog does not know them.
+   */
+  public static toPublicMetricType(metricType: MetricType): JSONObject {
+    return {
+      name: metricType.name || "",
+      unit: metricType.unit || "",
+      isMonotonic:
+        typeof metricType.isMonotonic === "boolean"
+          ? metricType.isMonotonic
+          : null,
+      aggregationTemporality: metricType.aggregationTemporality || null,
+    };
+  }
+
+  /*
+   * Collect every metric name in the settings of the widgets a public
+   * dashboard's page draws that chart metrics (chart/value/gauge/table
+   * widgets all carry their metric in a `metricName` field somewhere under
+   * their query config). Used to build an allowlist for the public metric
+   * endpoints so an anonymous viewer can only read the metrics this
+   * dashboard was built to show. The services each is read for are
+   * collected from the same settings through the same walk
+   * (PublicDashboardMetricServices.getSavedServices).
    */
   private static collectDashboardMetricNames(
-    dashboardViewConfig: unknown,
+    metricWidgetSettings: unknown,
   ): Set<string> {
     const metricNames: Set<string> = new Set<string>();
 
-    const walk: (node: unknown) => void = (node: unknown): void => {
-      if (!node || typeof node !== "object") {
-        return;
-      }
+    PublicDashboardViewConfig.forEachSettingsObject(
+      metricWidgetSettings,
+      (settings: Record<string, unknown>): void => {
+        const metricName: unknown = settings["metricName"];
 
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          walk(item);
+        if (typeof metricName === "string" && metricName.trim().length > 0) {
+          metricNames.add(metricName);
         }
-        return;
-      }
-
-      const obj: Record<string, unknown> = node as Record<string, unknown>;
-
-      const metricName: unknown = obj["metricName"];
-      if (typeof metricName === "string" && metricName.trim().length > 0) {
-        metricNames.add(metricName);
-      }
-
-      for (const key of Object.keys(obj)) {
-        walk(obj[key]);
-      }
-    };
-
-    walk(dashboardViewConfig);
+      },
+    );
 
     return metricNames;
   }
 
   /*
-   * Walk a stored dashboard view config and collect every OpenTelemetry
-   * attribute key its variables bind to (a `Telemetry Attribute` variable
-   * carries the key its dropdown lists values for). Used as the allowlist
-   * for the public attribute-values endpoint, so an anonymous viewer can
-   * only read the values behind this dashboard's own variable pickers and
-   * not every attribute in the owning project.
+   * Collect every OpenTelemetry attribute key the dashboard's variables
+   * bind to (a `Telemetry Attribute` variable carries the key its dropdown
+   * lists values for) - the variables its public page's toolbar draws, as
+   * it reads them (PublicDashboardViewConfig.getDrawnConfig: a list written
+   * as JSON text, a key written as a number). Used as the allowlist for the
+   * public attribute-values endpoint, so an anonymous viewer can only read
+   * the values behind this dashboard's own variable pickers and not every
+   * attribute in the owning project - and as part of the metric filter
+   * allowlist, since a pick is a filter on its key.
    */
   private static collectDashboardVariableAttributeKeys(
-    dashboardViewConfig: unknown,
+    variables: Array<DashboardVariable> | undefined,
   ): Set<string> {
     const attributeKeys: Set<string> = new Set<string>();
 
-    const walk: (node: unknown) => void = (node: unknown): void => {
-      if (!node || typeof node !== "object") {
-        return;
+    for (const variable of variables || []) {
+      if (
+        !PublicDashboardViewConfig.isSettingsObject(variable) ||
+        variable["type"] !== DashboardVariableType.TelemetryAttribute
+      ) {
+        continue;
       }
 
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          walk(item);
-        }
-        return;
+      const attributeKey: unknown = variable["attributeKey"];
+
+      if (typeof attributeKey === "string" && attributeKey.trim().length > 0) {
+        attributeKeys.add(attributeKey.trim());
       }
-
-      const obj: Record<string, unknown> = node as Record<string, unknown>;
-
-      if (obj["type"] === DashboardVariableType.TelemetryAttribute) {
-        const attributeKey: unknown = obj["attributeKey"];
-
-        if (
-          typeof attributeKey === "string" &&
-          attributeKey.trim().length > 0
-        ) {
-          attributeKeys.add(attributeKey.trim());
-        }
-      }
-
-      for (const key of Object.keys(obj)) {
-        walk(obj[key]);
-      }
-    };
-
-    walk(dashboardViewConfig);
+    }
 
     return attributeKeys;
   }
 
   /*
-   * Walk a stored dashboard view config and collect every OpenTelemetry
-   * attribute key its metric widgets group by — `groupByAttributeKeys`
-   * (chart / value / gauge / legacy table queries) and `groupByAttributes`
-   * (the table widget's richer per-key form). Used as the allowlist for the
-   * public metric-aggregate endpoint, whose grouped results echo each
-   * group's key values back to the caller.
+   * Collect every OpenTelemetry attribute key the metric widgets a public
+   * dashboard's page draws group by — `groupByAttributeKeys` (chart / value
+   * / gauge / legacy table queries) and `groupByAttributes` (the table
+   * widget's richer per-key form). Used as the allowlist for the public
+   * metric-aggregate endpoint, whose grouped results echo each group's key
+   * values back to the caller.
    */
   private static collectDashboardGroupByAttributeKeys(
-    dashboardViewConfig: unknown,
+    metricWidgetSettings: unknown,
   ): Set<string> {
     const attributeKeys: Set<string> = new Set<string>();
 
@@ -1947,42 +2514,28 @@ export default class DashboardAPI extends BaseAPI<
       }
     };
 
-    const walk: (node: unknown) => void = (node: unknown): void => {
-      if (!node || typeof node !== "object") {
-        return;
-      }
+    PublicDashboardViewConfig.forEachSettingsObject(
+      metricWidgetSettings,
+      (settings: Record<string, unknown>): void => {
+        const groupByAttributeKeys: unknown = settings["groupByAttributeKeys"];
 
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          walk(item);
-        }
-        return;
-      }
-
-      const obj: Record<string, unknown> = node as Record<string, unknown>;
-
-      const groupByAttributeKeys: unknown = obj["groupByAttributeKeys"];
-      if (Array.isArray(groupByAttributeKeys)) {
-        for (const key of groupByAttributeKeys) {
-          addKey(key);
-        }
-      }
-
-      const groupByAttributes: unknown = obj["groupByAttributes"];
-      if (Array.isArray(groupByAttributes)) {
-        for (const groupByAttribute of groupByAttributes) {
-          if (groupByAttribute && typeof groupByAttribute === "object") {
-            addKey((groupByAttribute as Record<string, unknown>)["key"]);
+        if (Array.isArray(groupByAttributeKeys)) {
+          for (const key of groupByAttributeKeys) {
+            addKey(key);
           }
         }
-      }
 
-      for (const key of Object.keys(obj)) {
-        walk(obj[key]);
-      }
-    };
+        const groupByAttributes: unknown = settings["groupByAttributes"];
 
-    walk(dashboardViewConfig);
+        if (Array.isArray(groupByAttributes)) {
+          for (const groupByAttribute of groupByAttributes) {
+            if (PublicDashboardViewConfig.isSettingsObject(groupByAttribute)) {
+              addKey(groupByAttribute["key"]);
+            }
+          }
+        }
+      },
+    );
 
     return attributeKeys;
   }
@@ -2002,185 +2555,144 @@ export default class DashboardAPI extends BaseAPI<
    *   and DashboardVariableInterpolation injects it at render time. An
    *   allowlist built from stored filters alone would refuse every real
    *   templated dashboard the moment its variable is used.
+   *
+   * Both as the public page draws them (getPublicMetricSources).
    */
   private static collectDashboardFilterAttributeKeys(
-    dashboardViewConfig: unknown,
+    metricSources: PublicDashboardMetricSources,
   ): Set<string> {
     const attributeKeys: Set<string> =
-      DashboardAPI.collectDashboardVariableAttributeKeys(dashboardViewConfig);
+      DashboardAPI.collectDashboardVariableAttributeKeys(
+        metricSources.variables,
+      );
 
     const addKeysOf: (value: unknown) => void = (value: unknown): void => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) {
+      if (!PublicDashboardViewConfig.isSettingsObject(value)) {
         return;
       }
 
-      for (const key of Object.keys(value as Record<string, unknown>)) {
+      for (const key of PublicDashboardViewConfig.getSettingsKeys(value)) {
         if (key.length > 0) {
           attributeKeys.add(key);
         }
       }
     };
 
-    const walk: (node: unknown) => void = (node: unknown): void => {
-      if (!node || typeof node !== "object") {
-        return;
-      }
+    PublicDashboardViewConfig.forEachSettingsObject(
+      metricSources.metricWidgetSettings,
+      (settings: Record<string, unknown>): void => {
+        const filterData: unknown = settings["filterData"];
 
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          walk(item);
+        if (PublicDashboardViewConfig.isSettingsObject(filterData)) {
+          addKeysOf(filterData["attributes"]);
         }
-        return;
-      }
 
-      const obj: Record<string, unknown> = node as Record<string, unknown>;
-
-      const filterData: unknown = obj["filterData"];
-      if (filterData && typeof filterData === "object") {
-        addKeysOf((filterData as Record<string, unknown>)["attributes"]);
-      }
-
-      addKeysOf(obj["attributeFilters"]);
-
-      for (const key of Object.keys(obj)) {
-        walk(obj[key]);
-      }
-    };
-
-    walk(dashboardViewConfig);
+        addKeysOf(settings["attributeFilters"]);
+      },
+    );
 
     return attributeKeys;
   }
 
   /*
-   * Walk a stored dashboard view config and collect every model column its
-   * widgets group by. Used as the allowlist for the public metric-aggregate
+   * Collect every model column the metric widgets a public dashboard's page
+   * draws group by. Used as the allowlist for the public metric-aggregate
    * endpoint: grouping echoes the grouped column back in every result row,
    * so `groupBy: { attributes: true }` would hand an anonymous viewer the
    * entire attribute map of an allowlisted metric.
    */
   private static collectDashboardGroupByColumns(
-    dashboardViewConfig: unknown,
+    metricWidgetSettings: unknown,
   ): Set<string> {
     const groupByColumns: Set<string> = new Set<string>();
 
-    const walk: (node: unknown) => void = (node: unknown): void => {
-      if (!node || typeof node !== "object") {
-        return;
-      }
+    PublicDashboardViewConfig.forEachSettingsObject(
+      metricWidgetSettings,
+      (settings: Record<string, unknown>): void => {
+        const groupBy: unknown = settings["groupBy"];
 
-      if (Array.isArray(node)) {
-        for (const item of node) {
-          walk(item);
+        if (!PublicDashboardViewConfig.isSettingsObject(groupBy)) {
+          return;
         }
-        return;
-      }
 
-      const obj: Record<string, unknown> = node as Record<string, unknown>;
-
-      const groupBy: unknown = obj["groupBy"];
-      if (groupBy && typeof groupBy === "object" && !Array.isArray(groupBy)) {
-        for (const column of Object.keys(groupBy as Record<string, unknown>)) {
-          if ((groupBy as Record<string, unknown>)[column]) {
+        for (const column of PublicDashboardViewConfig.getSettingsKeys(
+          groupBy,
+        )) {
+          if (groupBy[column]) {
             groupByColumns.add(column);
           }
         }
-      }
-
-      for (const key of Object.keys(obj)) {
-        walk(obj[key]);
-      }
-    };
-
-    walk(dashboardViewConfig);
+      },
+    );
 
     return groupByColumns;
   }
 
   /*
-   * A dashboard's stored config as every public route reads it: the object
-   * its widgets are on, wherever it was stored. A config written as the API
-   * reference's `{_type: "DashboardViewConfig", value: {...}}` envelope or
-   * as JSON text has them one level down; the dashboard draws them, so the
-   * routes that serve their data must find them too (issue #4571).
+   * The config a public dashboard's page draws (issue #6297): what
+   * /view-config serves, read as the page reads it, with every widget found
+   * in every shape it can be stored in - as JSON text, in the
+   * DashboardComponent envelope (its value an object or text), in a widget
+   * list written as text, with its arguments written as text - and
+   * deserialized, every variable read as its toolbar reads it. Every public
+   * route that serves what the page draws reads this - the metric routes,
+   * /attribute-values and /overview, and the routes that serve one list or
+   * SLO widget (issue #6315) - so they answer exactly what the page can ask:
+   * a widget it draws in any shape, and nothing it does not draw.
    */
-  private static getStoredViewConfig(dashboard: Dashboard): JSONObject {
-    return StoredDashboardViewConfig.unwrap(dashboard.dashboardViewConfig);
+  private static getDrawnViewConfig(dashboard: Dashboard): DashboardViewConfig {
+    return PublicDashboardViewConfig.getDrawnConfig(
+      dashboard.dashboardViewConfig,
+    );
   }
 
   /*
-   * Read only the real, top-level dashboard components. Recursively scanning
-   * arbitrary widget arguments would let a nested object carrying a
-   * `componentType` masquerade as a widget and become an authorization input.
+   * What the public page reads metrics with, from the config it draws: the
+   * settings of each widget it draws that charts metrics, and the variables
+   * its toolbar draws. Every public metric allowlist - metric names,
+   * grouping keys and columns, filter keys, saved services - reads these,
+   * and only these, so they move in step.
+   */
+  private static getPublicMetricSources(
+    drawnViewConfig: DashboardViewConfig,
+  ): PublicDashboardMetricSources {
+    return {
+      metricWidgetSettings:
+        PublicDashboardViewConfig.getMetricWidgetSettings(drawnViewConfig),
+      variables: drawnViewConfig.variables || [],
+    };
+  }
+
+  /*
+   * Select the exact widget whose policy will be executed, from the config
+   * the public page draws (getDrawnViewConfig): the widget of a type this
+   * resource serves that the page draws under the id it asks with. Only the
+   * page's own widget list is read - recursively scanning widget arguments
+   * would let a nested object carrying a `componentType` masquerade as a
+   * widget and become an authorization input.
    *
-   * The list is the one the public page draws - what /view-config serves
-   * (PublicDashboardViewConfig.sanitize) - with each widget under the id the
-   * page draws it under (StoredDashboardViewConfig.withComponentIds). A
-   * widget stored without an id, or with one an earlier widget already has,
-   * is then found by the id the page asks with, and two widgets that share
-   * a stored id are no longer both answered from the first one's settings.
-   */
-  private static collectDashboardWidgets(
-    dashboardViewConfig: unknown,
-  ): Array<JSONObject> {
-    const servedConfig: DashboardViewConfig | null =
-      PublicDashboardViewConfig.sanitize(
-        dashboardViewConfig as DashboardViewConfig | null | undefined,
-      );
-
-    if (!servedConfig) {
-      return [];
-    }
-
-    return StoredDashboardViewConfig.withComponentIds(
-      servedConfig.components,
-    ).filter((component: unknown): component is JSONObject => {
-      return StoredDashboardViewConfig.isWidgetEntry(component);
-    });
-  }
-
-  private static readDashboardWidgetComponentId(
-    widget: JSONObject,
-  ): string | null {
-    const componentId: unknown = widget["componentId"];
-
-    if (componentId instanceof ObjectID) {
-      return componentId.toString();
-    }
-
-    if (typeof componentId === "string" && componentId.length > 0) {
-      return componentId;
-    }
-
-    if (
-      componentId &&
-      typeof componentId === "object" &&
-      !Array.isArray(componentId)
-    ) {
-      const value: unknown = (componentId as Record<string, unknown>)["value"];
-
-      if (typeof value === "string" && value.length > 0) {
-        return value;
-      }
-    }
-
-    return null;
-  }
-
-  /*
-   * Select the exact stored widget whose policy will be executed. A legacy
-   * caller may omit componentId only when there is exactly one matching
-   * widget, so two differently-filtered widgets are never conflated.
+   * Every widget is found in every shape it can be stored in, under the id
+   * the page draws it under - one derived for a widget stored without an id,
+   * or with one an earlier widget already has - and comes as the page draws
+   * it: deserialized, with an `arguments` object. Those are its stored
+   * settings whether they were stored as an object or as JSON text, and none
+   * - its defaults, as the page draws it, signed in and public alike - for a
+   * widget saved without any, or with text that says none (issues #4571,
+   * #6297, #6315). A Data Source widget is not in that list at all, and a
+   * type is matched exactly, so a type the page does not draw is not served.
+   *
+   * A legacy caller may omit componentId only when there is exactly one
+   * matching widget, so two differently-filtered widgets are never conflated.
    */
   private static selectPublicResourceWidget(data: {
-    dashboardViewConfig: unknown;
+    drawnViewConfig: DashboardViewConfig;
     config: PublicDashboardResourceConfig;
     requestedComponentId: unknown;
-  }): JSONObject {
-    const matchingWidgets: Array<JSONObject> =
-      DashboardAPI.collectDashboardWidgets(data.dashboardViewConfig).filter(
-        (widget: JSONObject): boolean => {
-          const componentType: unknown = widget["componentType"];
+  }): DashboardBaseComponent {
+    const matchingWidgets: Array<DashboardBaseComponent> =
+      data.drawnViewConfig.components.filter(
+        (widget: DashboardBaseComponent): boolean => {
+          const componentType: unknown = widget.componentType;
 
           return (
             typeof componentType === "string" &&
@@ -2203,7 +2715,7 @@ export default class DashboardAPI extends BaseAPI<
       data.requestedComponentId === null
     ) {
       if (matchingWidgets.length === 1) {
-        return matchingWidgets[0] as JSONObject;
+        return matchingWidgets[0] as DashboardBaseComponent;
       }
 
       throw new BadDataException(
@@ -2217,14 +2729,10 @@ export default class DashboardAPI extends BaseAPI<
 
     ObjectID.validateUUID(data.requestedComponentId);
 
-    const selectedWidget: JSONObject | undefined = matchingWidgets.find(
-      (widget: JSONObject): boolean => {
-        return (
-          DashboardAPI.readDashboardWidgetComponentId(widget) ===
-          data.requestedComponentId
-        );
-      },
-    );
+    const selectedWidget: DashboardBaseComponent | undefined =
+      matchingWidgets.find((widget: DashboardBaseComponent): boolean => {
+        return widget.componentId.toString() === data.requestedComponentId;
+      });
 
     if (!selectedWidget) {
       throw new BadDataException(
@@ -2317,27 +2825,27 @@ export default class DashboardAPI extends BaseAPI<
       );
     }
 
-    const dashboard: Dashboard | null = await DashboardService.findOneById({
-      id: dashboardId,
-      select: {
-        _id: true,
-        projectId: true,
-        dashboardViewConfig: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
+    const dashboard: Dashboard | null =
+      await DashboardAPI.readCachedDashboardViewConfig(dashboardId);
 
     if (!dashboard || !dashboard.projectId) {
       throw new NotFoundException("Dashboard not found");
     }
 
-    const widget: JSONObject = DashboardAPI.selectPublicResourceWidget({
-      dashboardViewConfig: DashboardAPI.getStoredViewConfig(dashboard),
-      config,
-      requestedComponentId: req.body ? req.body["componentId"] : undefined,
-    });
+    /*
+     * The widget and the variables as the public page draws them: the widget
+     * lists with the settings, and the variables apply with the meaning, it
+     * is drawn with, in whatever shape they were stored (issue #6315).
+     */
+    const drawnViewConfig: DashboardViewConfig =
+      DashboardAPI.getDrawnViewConfig(dashboard);
+
+    const widget: DashboardBaseComponent =
+      DashboardAPI.selectPublicResourceWidget({
+        drawnViewConfig: drawnViewConfig,
+        config,
+        requestedComponentId: req.body ? req.body["componentId"] : undefined,
+      });
 
     const requestedQuery: JSONObject =
       req.body && req.body["query"]
@@ -2348,8 +2856,8 @@ export default class DashboardAPI extends BaseAPI<
 
     const policy: PublicDashboardResourceListPolicyResult =
       PublicDashboardResourceListPolicy.build({
-        widget,
-        dashboardViewConfig: DashboardAPI.getStoredViewConfig(dashboard),
+        widget: widget as unknown as JSONObject,
+        variables: drawnViewConfig.variables,
         requestedVariables: req.body ? req.body["variables"] : undefined,
         requestedQuery,
         /*
@@ -2423,30 +2931,74 @@ export default class DashboardAPI extends BaseAPI<
      */
     const steps: Array<DashboardWidgetListReadStep> = policy.sortChoice
       ? getDashboardWidgetListReadSteps({
-          componentType: widget["componentType"],
+          componentType: widget.componentType,
           choice: policy.sortChoice,
           query,
         })
       : [{ query, sort: policy.sort }];
 
+    const sampleModel: BaseModel | AnalyticsDataModel = new config.modelType();
+    const isDatabaseModel: boolean = sampleModel instanceof BaseModel;
+
     const list: Array<BaseModel | AnalyticsDataModel> =
-      await readDashboardWidgetListInSteps<BaseModel | AnalyticsDataModel>({
-        steps,
-        limit: policy.limit,
-        read: (
-          step: DashboardWidgetListReadStep,
-          limit: number,
-        ): Promise<Array<BaseModel | AnalyticsDataModel>> => {
-          return config.service.findBy({
-            query: { ...step.query, projectId: dashboard.projectId },
-            select: policy.select,
-            sort: step.sort,
-            limit: limit,
-            skip: 0,
-            props: {
-              isRoot: true,
+      await DashboardReadCache.getOrQuery<
+        Array<BaseModel | AnalyticsDataModel>
+      >({
+        dashboardId,
+        endpoint: `resource-list:${requestedResourceType}`,
+        keyPayload: {
+          projectId: dashboard.projectId,
+          steps,
+          select: policy.select,
+          limit: policy.limit,
+        },
+        read: (): Promise<Array<BaseModel | AnalyticsDataModel>> => {
+          return readDashboardWidgetListInSteps<BaseModel | AnalyticsDataModel>(
+            {
+              steps,
+              limit: policy.limit,
+              read: (
+                step: DashboardWidgetListReadStep,
+                limit: number,
+              ): Promise<Array<BaseModel | AnalyticsDataModel>> => {
+                return config.service.findBy({
+                  query: { ...step.query, projectId: dashboard.projectId },
+                  select: policy.select,
+                  sort: step.sort,
+                  limit: limit,
+                  skip: 0,
+                  props: {
+                    isRoot: true,
+                  },
+                });
+              },
             },
-          });
+          );
+        },
+        toRedis: (items: Array<BaseModel | AnalyticsDataModel>): JSONArray => {
+          return isDatabaseModel
+            ? BaseModel.toJSONArray(
+                items as Array<BaseModel>,
+                config.modelType as DatabaseBaseModelType,
+              )
+            : AnalyticsDataModel.toJSONArray(
+                items as Array<AnalyticsDataModel>,
+                config.modelType as AnalyticsBaseModelType,
+              );
+        },
+        fromRedis: (raw: unknown): Array<BaseModel | AnalyticsDataModel> => {
+          if (!Array.isArray(raw)) {
+            throw new BadDataException("Invalid cached resource list.");
+          }
+          return isDatabaseModel
+            ? (BaseModel.fromJSONArray(
+                raw as JSONArray,
+                config.modelType as DatabaseBaseModelType,
+              ) as Array<BaseModel>)
+            : (AnalyticsDataModel.fromJSONArray(
+                raw as JSONArray,
+                config.modelType as AnalyticsBaseModelType,
+              ) as Array<AnalyticsDataModel>);
         },
       });
 

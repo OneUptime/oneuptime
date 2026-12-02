@@ -1,4 +1,6 @@
 import CriteriaFilters from "./CriteriaFilters";
+import CriteriaRecoveryAndActiveHours from "./CriteriaRecoveryAndActiveHours";
+import IncidentOrAlertNote from "./IncidentOrAlertNote";
 import {
   CRITERIA_ACTION_FORM_CLASS_NAME,
   CRITERIA_SECTION_CLASS_NAME,
@@ -28,6 +30,8 @@ import Dropdown, {
 } from "Common/UI/Components/Dropdown/Dropdown";
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Radio from "Common/UI/Components/Radio/Radio";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
@@ -37,7 +41,10 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import CollapsibleSection from "Common/UI/Components/CollapsibleSection/CollapsibleSection";
+import CollapsibleSection, {
+  COLLAPSIBLE_SECTION_BORDERED_FLUSH_ON_PHONES_FRAME_CLASS_NAME,
+} from "Common/UI/Components/CollapsibleSection/CollapsibleSection";
+import CriteriaFilterUtil from "../../../Utils/Form/Monitor/CriteriaFilter";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -61,13 +68,18 @@ import Link from "Common/UI/Components/Link/Link";
 import URL from "Common/Types/API/URL";
 import { DOCS_URL } from "Common/UI/Config";
 import { OPEN_FOR_EVERY_EMAIL_DOCS_PATH } from "Common/Types/Monitor/IncomingEmailMonitor/OpenForEveryEmail";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import {
+  getGroupingRecovery,
+  GroupingRecovery,
+  withAlertsResolvingOnTheirOwn,
+  withIncidentsResolvingOnTheirOwn,
+} from "../../../Utils/Form/Monitor/GroupingRecovery";
 
 export interface ComponentProps {
   monitorStatusDropdownOptions: Array<DropdownOption>;
   incidentSeverityDropdownOptions: Array<DropdownOption>;
   alertSeverityDropdownOptions: Array<DropdownOption>;
-  onCallPolicyDropdownOptions: Array<DropdownOption>;
-  labelDropdownOptions: Array<DropdownOption>;
   userDropdownOptions: Array<DropdownOption>;
   incidentRoleOptions?: Array<IncidentRoleOption> | undefined;
   monitorType: MonitorType;
@@ -92,6 +104,12 @@ export interface ComponentProps {
   value?: undefined | MonitorCriteriaInstance;
   onChange?: undefined | ((value: MonitorCriteriaInstance) => void);
   onDelete?: undefined | (() => void);
+  /*
+   * The first criteria of the list: it marks "incidents" and "alerts" as
+   * defined terms where the choice between them is made; the rest say the
+   * same line unmarked, as a page marks a word once.
+   */
+  isFirstCriteria?: boolean | undefined;
 }
 
 const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
@@ -299,6 +317,50 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
   };
 
   /*
+   * What a recovery the payload reports resolves, and what it leaves open
+   * because its incident or alert does not resolve on its own (#10550).
+   */
+  const groupingRecovery: GroupingRecovery = getGroupingRecovery(
+    monitorCriteriaInstance.data,
+  );
+
+  /*
+   * The incident and alert forms below read their rows once, when they are
+   * drawn. Turning a row's Auto Resolve on from here draws them again, so
+   * they show it.
+   */
+  const [incidentsFormVersion, setIncidentsFormVersion] = useState<number>(0);
+  const [alertsFormVersion, setAlertsFormVersion] = useState<number>(0);
+
+  const turnOnAutoResolve: (kind: "incident" | "alert") => void = (
+    kind: "incident" | "alert",
+  ): void => {
+    if (kind === "incident") {
+      monitorCriteriaInstance.setIncidents(
+        withIncidentsResolvingOnTheirOwn(
+          monitorCriteriaInstance.data?.incidents || [],
+        ),
+      );
+      setIncidentsFormVersion((version: number) => {
+        return version + 1;
+      });
+    } else {
+      monitorCriteriaInstance.setAlerts(
+        withAlertsResolvingOnTheirOwn(
+          monitorCriteriaInstance.data?.alerts || [],
+        ),
+      );
+      setAlertsFormVersion((version: number) => {
+        return version + 1;
+      });
+    }
+
+    if (props.onChange) {
+      props.onChange(MonitorCriteriaInstance.clone(monitorCriteriaInstance));
+    }
+  };
+
+  /*
    * What the folded Filters section says: how many filters, and how they
    * combine once there are two - as the criteria's own folded header says.
    */
@@ -348,12 +410,13 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
       );
     }
     return actions.length > 0
-      ? actions.join(", ")
+      ? joinList(actions)
       : translator.translateText("No actions") || "No actions";
   };
 
-  const hasActions: boolean =
-    showMonitorStatusChangeControl || showAlertControl || showIncidentControl;
+  const isMetricOnly: boolean = CriteriaFilterUtil.isMetricOnlyMonitorType(
+    props.monitorType,
+  );
 
   const isEnabled: boolean = monitorCriteriaInstance?.data?.isEnabled !== false;
 
@@ -406,8 +469,7 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
               className="mt-1 text-xs text-gray-500"
               data-testid="monitor-criteria-name-follows-filters"
             >
-              {props.monitorType === MonitorType.Kubernetes ||
-              props.monitorType === MonitorType.Metrics
+              {isMetricOnly
                 ? translator.translateText(
                     "Named after the alert rules below. It follows them until you type a name of your own.",
                   )
@@ -419,357 +481,216 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
         </div>
       </div>
 
-      {/* Filters Section - Collapsible */}
-      <CollapsibleSection
-        title={
-          props.monitorType === MonitorType.Kubernetes ||
-          props.monitorType === MonitorType.Metrics
-            ? "Alert Rules"
-            : "Filters"
-        }
-        description={
-          props.monitorType === MonitorType.Kubernetes ||
-          props.monitorType === MonitorType.Metrics
-            ? "Define when this alert should trigger based on metric values."
-            : "Add criteria for different monitor properties."
-        }
-        badge={filterSummary}
-        variant="bordered"
-        defaultCollapsed={false}
-        isFlushOnPhones={true}
-        className={CRITERIA_SECTION_CLASS_NAME}
+      {/*
+       * Step 1: Condition (Filters / Alert Rules) — always open inside an
+       * expanded criteria so users don't fight nested accordions, while
+       * preserving flush full-width bands on phones.
+       */}
+      <section
+        data-testid="monitor-criteria-condition-section"
+        data-criteria-section-title={isMetricOnly ? "Alert Rules" : "Filters"}
+        className={`${COLLAPSIBLE_SECTION_BORDERED_FLUSH_ON_PHONES_FRAME_CLASS_NAME} ${CRITERIA_SECTION_CLASS_NAME}`}
       >
-        <div>
-          <NetworkDeviceCriteriaCatalogueContext.Provider
-            value={networkDeviceCatalogue}
-          >
-            <CriteriaFilters
-              monitorStep={props.monitorStep}
-              monitorType={props.monitorType}
-              value={monitorCriteriaInstance?.data?.filters || []}
-              filterCondition={
-                monitorCriteriaInstance?.data?.filterCondition ||
-                FilterCondition.All
-              }
-              onChange={(value: Array<CriteriaFilter>) => {
-                changeFilters({
-                  filters: value,
-                });
-              }}
-            />
-          </NetworkDeviceCriteriaCatalogueContext.Provider>
-
-          {/*
-           * All or Any, once there are two filters to combine
-           * (isFilterConditionNeeded): with one, a criteria is met when that
-           * filter is, whichever is picked. Below the filters, so it
-           * appears without moving the filter just added. Hidden, the
-           * criteria keeps the condition it holds - All for a new one - and
-           * is saved with it.
-           */}
-          {isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (
-            <div
-              className="mt-4"
-              data-testid="monitor-criteria-filter-condition"
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-4 py-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-semibold text-indigo-600"
             >
-              <FieldLabelElement
-                id={filterConditionLabelId}
-                title="Match Condition"
-                description={
-                  props.monitorType === MonitorType.Kubernetes ||
-                  props.monitorType === MonitorType.Metrics
-                    ? "Should all rules match, or just any one of them?"
-                    : "Should all filters match, or just any one of them?"
-                }
-                required={true}
-              />
-              <Radio
-                ariaLabelledby={filterConditionLabelId}
-                value={
+              1
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText(
+                    isMetricOnly ? "Alert Rules" : "Filters",
+                  )}
+                </span>
+                {filterSummary && (
+                  <Pill
+                    text={filterSummary}
+                    isUserContent={true}
+                    tone={PillTone.Neutral}
+                    size={PillSize.Small}
+                    isDotHidden={true}
+                  />
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-gray-500">
+                {translator.translateText(
+                  isMetricOnly
+                    ? "Define when this alert should trigger based on metric values."
+                    : "Add criteria for different monitor properties.",
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div className="p-3 sm:p-4">
+            <NetworkDeviceCriteriaCatalogueContext.Provider
+              value={networkDeviceCatalogue}
+            >
+              <CriteriaFilters
+                monitorStep={props.monitorStep}
+                monitorType={props.monitorType}
+                value={monitorCriteriaInstance?.data?.filters || []}
+                filterCondition={
                   monitorCriteriaInstance?.data?.filterCondition ||
                   FilterCondition.All
                 }
-                options={filterConditionOptions}
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
+                onChange={(value: Array<CriteriaFilter>) => {
                   changeFilters({
-                    filterCondition: value as FilterCondition,
+                    filters: value,
                   });
                 }}
               />
-            </div>
-          )}
-        </div>
-      </CollapsibleSection>
+            </NetworkDeviceCriteriaCatalogueContext.Provider>
 
-      {/* Actions Section - Collapsible */}
-      <CollapsibleSection
-        title="Actions"
-        description="Configure what happens when filters match."
-        badge={getActionsSummary()}
-        variant="bordered"
-        defaultCollapsed={!hasActions}
-        isFlushOnPhones={true}
-        className={CRITERIA_SECTION_CLASS_NAME}
-      >
-        <div>
-          <div className="mt-2">
-            <Toggle
-              value={Boolean(showMonitorStatusChangeControl)}
-              title="When filters match, change monitor status."
-              onChange={(value: boolean) => {
-                setShowMonitorStatusChangeControl(value);
-                monitorCriteriaInstance.setChangeMonitorStatus(value);
-
-                if (!value) {
-                  monitorCriteriaInstance.setMonitorStatusId(undefined);
-                }
-
-                if (props.onChange) {
-                  props.onChange(
-                    MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                  );
-                }
-              }}
-            />
-          </div>
-
-          {showMonitorStatusChangeControl && (
-            <div
-              className={CRITERIA_ACTION_FORM_CLASS_NAME}
-              data-testid="monitor-criteria-status-form"
-            >
-              {/*
-               * No "(Optional)": the switch above asks for a status change,
-               * and this is the status it changes to.
-               */}
-              <FieldLabelElement
-                title="Change monitor status to"
-                description="What would you like the monitor status to be when the criteria have been met?"
-                hideOptionalLabel={true}
-              />
-              <Dropdown
-                value={props.monitorStatusDropdownOptions.find(
-                  (i: DropdownOption) => {
-                    return (
-                      i.value ===
-                        monitorCriteriaInstance?.data?.monitorStatusId?.id ||
-                      undefined
-                    );
-                  },
-                )}
-                options={props.monitorStatusDropdownOptions}
-                /*
-                 * The switch above asks for a status change: a status is
-                 * always picked, so there is no clear button to empty it.
-                 */
-                isClearable={false}
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  monitorCriteriaInstance.setMonitorStatusId(
-                    value ? new ObjectID(value.toString()) : undefined,
-                  );
-                  if (props.onChange) {
-                    props.onChange(
-                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                    );
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          <div className="mt-4">
-            <Toggle
-              value={showAlertControl}
-              title="When filters match, create an alert."
-              tooltip="When you create an alert, it is used to notify the team but is not shown on the status page."
-              onChange={(value: boolean) => {
-                setShowAlertControl(value);
-                monitorCriteriaInstance.setCreateAlerts(value);
-
-                /*
-                 * Seed the blank row on the way ON only. Unguarded, switching
-                 * OFF an action that had no rows yet *added* one - a row the
-                 * user then could not see, because the sub-form below renders
-                 * only while the switch is on.
-                 */
-                if (
-                  value &&
-                  (!monitorCriteriaInstance.data?.alerts ||
-                    monitorCriteriaInstance.data?.alerts?.length === 0)
-                ) {
-                  monitorCriteriaInstance.setAlerts([
-                    {
-                      title: "",
-                      description: "",
-                      alertSeverityId: undefined,
-                      id: ObjectID.generate().toString(),
-                    },
-                  ]);
-                }
-
-                if (props.onChange) {
-                  props.onChange(
-                    MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                  );
-                }
-              }}
-            />
-          </div>
-
-          {showAlertControl && (
-            <div
-              className={CRITERIA_ACTION_FORM_CLASS_NAME}
-              data-testid="monitor-criteria-alert-form"
-            >
-              <FieldLabelElement
-                title="Create Alert"
-                hideOptionalLabel={true}
-              />
-
-              <MonitorCriteriaAlertsForm
-                initialValue={monitorCriteriaInstance?.data?.alerts || []}
-                alertSeverityDropdownOptions={
-                  props.alertSeverityDropdownOptions
-                }
-                onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-                labelDropdownOptions={props.labelDropdownOptions}
-                monitorType={props.monitorType}
-                seriesAttributeKeys={seriesAttributeKeys}
-                onChange={(value: Array<CriteriaAlert>) => {
-                  monitorCriteriaInstance.setAlerts(value);
-                  if (props.onChange) {
-                    props.onChange(
-                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                    );
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          <div className="mt-4">
-            <Toggle
-              value={showIncidentControl}
-              title="When filters match, declare an incident."
-              tooltip="When you declare an incident, it is used to notify the team and is shown on the status page as well."
-              onChange={(value: boolean) => {
-                setShowIncidentControl(value);
-                monitorCriteriaInstance.setCreateIncidents(value);
-
-                // Seed on the way ON only - see the alert switch above.
-                if (
-                  value &&
-                  (!monitorCriteriaInstance.data?.incidents ||
-                    monitorCriteriaInstance.data?.incidents?.length === 0)
-                ) {
-                  monitorCriteriaInstance.setIncidents([
-                    {
-                      title: "",
-                      description: "",
-                      incidentSeverityId: undefined,
-                      id: ObjectID.generate().toString(),
-                    },
-                  ]);
-                }
-
-                if (props.onChange) {
-                  props.onChange(
-                    MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                  );
-                }
-              }}
-            />
-          </div>
-
-          {showIncidentControl && (
-            <div
-              className={CRITERIA_ACTION_FORM_CLASS_NAME}
-              data-testid="monitor-criteria-incident-form"
-            >
-              <FieldLabelElement
-                title="Create Incident"
-                hideOptionalLabel={true}
-              />
-
-              <MonitorCriteriaIncidentsForm
-                initialValue={monitorCriteriaInstance?.data?.incidents || []}
-                incidentSeverityDropdownOptions={
-                  props.incidentSeverityDropdownOptions
-                }
-                onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-                labelDropdownOptions={props.labelDropdownOptions}
-                userDropdownOptions={props.userDropdownOptions}
-                incidentRoleOptions={props.incidentRoleOptions}
-                monitorType={props.monitorType}
-                seriesAttributeKeys={seriesAttributeKeys}
-                onChange={(value: Array<CriteriaIncident>) => {
-                  monitorCriteriaInstance.setIncidents(value);
-                  if (props.onChange) {
-                    props.onChange(
-                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
-                    );
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          {/*
-           * An Incoming Email monitor can open an incident (and alert) for
-           * every email instead of one at a time - for people who raise
-           * incidents by emailing the address. Only once the criteria opens
-           * something; the switch keeps its value while both are off.
-           *
-           * Below the actions, set apart by a rule: it is not an action of
-           * its own, it says how often the alert and incident above open.
-           * Its label and help name what the criteria opens.
-           */}
-          {props.monitorType === MonitorType.IncomingEmail &&
-            (showIncidentControl || showAlertControl) && (
+            {/*
+             * All or Any, once there are two filters to combine
+             * (isFilterConditionNeeded): with one, a criteria is met when that
+             * filter is, whichever is picked. Below the filters, so it
+             * appears without moving the filter just added. Hidden, the
+             * criteria keeps the condition it holds - All for a new one - and
+             * is saved with it.
+             */}
+            {isFilterConditionNeeded(
+              monitorCriteriaInstance?.data?.filters,
+            ) && (
               <div
-                className="mt-6 border-t border-gray-100 pt-4"
-                data-testid="monitor-criteria-open-for-every-email"
+                className="mt-4"
+                data-testid="monitor-criteria-filter-condition"
               >
-                <Toggle
-                  value={isOpenForEveryEmail}
-                  dataTestId="monitor-criteria-open-for-every-email-toggle"
-                  title={
-                    showIncidentControl && showAlertControl
-                      ? "Open a new incident and alert for every email"
-                      : showIncidentControl
-                        ? "Open a new incident for every email"
-                        : "Open a new alert for every email"
-                  }
+                <FieldLabelElement
+                  id={filterConditionLabelId}
+                  title="Match Condition"
                   description={
-                    <>
-                      {translator.translateText(
-                        showIncidentControl && showAlertControl
-                          ? "Each matching email opens its own incident and alert. Replies are added as notes until they are resolved."
-                          : showIncidentControl
-                            ? "Each matching email opens its own incident. Replies are added to it as notes until it is resolved."
-                            : "Each matching email opens its own alert. Replies are added to it as notes until it is resolved.",
-                      )}{" "}
-                      {/* Styled as the incident form's docs link above it. */}
-                      <Link
-                        className="underline text-blue-600 hover:text-blue-800"
-                        openInNewTab={true}
-                        to={URL.fromString(
-                          DOCS_URL.toString() + OPEN_FOR_EVERY_EMAIL_DOCS_PATH,
-                        )}
-                      >
-                        {translator.translateText("How it works")}
-                      </Link>
-                    </>
+                    isMetricOnly
+                      ? "Should all rules match, or just any one of them?"
+                      : "Should all filters match, or just any one of them?"
                   }
-                  onChange={(value: boolean) => {
-                    monitorCriteriaInstance.setOpenForEveryEmail(
-                      value ? true : undefined,
-                    );
+                  required={true}
+                />
+                <Radio
+                  ariaLabelledby={filterConditionLabelId}
+                  value={
+                    monitorCriteriaInstance?.data?.filterCondition ||
+                    FilterCondition.All
+                  }
+                  options={filterConditionOptions}
+                  onChange={(
+                    value: DropdownValue | Array<DropdownValue> | null,
+                  ) => {
+                    changeFilters({
+                      filterCondition: value as FilterCondition,
+                    });
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
+      {/*
+       * Step 2: Actions (Status & Alert/Incident) — open directly beneath
+       * Condition in a flat 2-part flow; secondary options fold once under
+       * Settings below.
+       */}
+      <section
+        data-testid="monitor-criteria-actions-section"
+        data-criteria-section-title="Actions"
+        className={`${COLLAPSIBLE_SECTION_BORDERED_FLUSH_ON_PHONES_FRAME_CLASS_NAME} ${CRITERIA_SECTION_CLASS_NAME}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-4 py-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-semibold text-indigo-600"
+            >
+              2
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText("Actions")}
+                </span>
+                <Pill
+                  text={getActionsSummary()}
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  size={PillSize.Small}
+                  isDotHidden={true}
+                />
+              </div>
+              <p className="mt-0.5 text-xs text-gray-500">
+                {translator.translateText(
+                  "Configure what happens when filters match.",
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div className="p-3 sm:p-4">
+            <div className="mt-2">
+              <Toggle
+                value={Boolean(showMonitorStatusChangeControl)}
+                title="When filters match, change monitor status."
+                onChange={(value: boolean) => {
+                  setShowMonitorStatusChangeControl(value);
+                  monitorCriteriaInstance.setChangeMonitorStatus(value);
+
+                  if (!value) {
+                    monitorCriteriaInstance.setMonitorStatusId(undefined);
+                  }
+
+                  if (props.onChange) {
+                    props.onChange(
+                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
+                    );
+                  }
+                }}
+              />
+            </div>
+
+            {showMonitorStatusChangeControl && (
+              <div
+                className={CRITERIA_ACTION_FORM_CLASS_NAME}
+                data-testid="monitor-criteria-status-form"
+              >
+                {/*
+                 * No "(Optional)": the switch above asks for a status change,
+                 * and this is the status it changes to.
+                 */}
+                <FieldLabelElement
+                  title="Change monitor status to"
+                  description="What would you like the monitor status to be when the criteria have been met?"
+                  hideOptionalLabel={true}
+                />
+                <Dropdown
+                  value={props.monitorStatusDropdownOptions.find(
+                    (i: DropdownOption) => {
+                      return (
+                        i.value ===
+                          monitorCriteriaInstance?.data?.monitorStatusId?.id ||
+                        undefined
+                      );
+                    },
+                  )}
+                  options={props.monitorStatusDropdownOptions}
+                  /*
+                   * The switch above asks for a status change: a status is
+                   * always picked, so there is no clear button to empty it.
+                   */
+                  isClearable={false}
+                  onChange={(
+                    value: DropdownValue | Array<DropdownValue> | null,
+                  ) => {
+                    monitorCriteriaInstance.setMonitorStatusId(
+                      value ? new ObjectID(value.toString()) : undefined,
+                    );
                     if (props.onChange) {
                       props.onChange(
                         MonitorCriteriaInstance.clone(monitorCriteriaInstance),
@@ -779,8 +700,218 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
                 />
               </div>
             )}
+
+            {/*
+             * The difference between the two choices below, in a line beside
+             * them, with the words defined on the first criteria.
+             */}
+            <IncidentOrAlertNote
+              marksTerms={props.isFirstCriteria}
+              className="mt-4 text-sm leading-5 text-gray-500"
+            />
+
+            <div className="mt-4">
+              <Toggle
+                value={showAlertControl}
+                title="When filters match, create an alert."
+                tooltip="When you create an alert, it is used to notify the team but is not shown on the status page."
+                onChange={(value: boolean) => {
+                  setShowAlertControl(value);
+                  monitorCriteriaInstance.setCreateAlerts(value);
+
+                  /*
+                   * Seed the blank row on the way ON only. Unguarded, switching
+                   * OFF an action that had no rows yet *added* one - a row the
+                   * user then could not see, because the sub-form below renders
+                   * only while the switch is on.
+                   */
+                  if (
+                    value &&
+                    (!monitorCriteriaInstance.data?.alerts ||
+                      monitorCriteriaInstance.data?.alerts?.length === 0)
+                  ) {
+                    monitorCriteriaInstance.setAlerts([
+                      {
+                        title: "",
+                        description: "",
+                        alertSeverityId: undefined,
+                        id: ObjectID.generate().toString(),
+                      },
+                    ]);
+                  }
+
+                  if (props.onChange) {
+                    props.onChange(
+                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
+                    );
+                  }
+                }}
+              />
+            </div>
+
+            {showAlertControl && (
+              <div
+                className={CRITERIA_ACTION_FORM_CLASS_NAME}
+                data-testid="monitor-criteria-alert-form"
+              >
+                <FieldLabelElement
+                  title="Create Alert"
+                  hideOptionalLabel={true}
+                />
+
+                <MonitorCriteriaAlertsForm
+                  key={alertsFormVersion}
+                  initialValue={monitorCriteriaInstance?.data?.alerts || []}
+                  alertSeverityDropdownOptions={
+                    props.alertSeverityDropdownOptions
+                  }
+                  monitorType={props.monitorType}
+                  seriesAttributeKeys={seriesAttributeKeys}
+                  onChange={(value: Array<CriteriaAlert>) => {
+                    monitorCriteriaInstance.setAlerts(value);
+                    if (props.onChange) {
+                      props.onChange(
+                        MonitorCriteriaInstance.clone(monitorCriteriaInstance),
+                      );
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="mt-4">
+              <Toggle
+                value={showIncidentControl}
+                title="When filters match, declare an incident."
+                tooltip="When you declare an incident, it is used to notify the team and is shown on the status page as well."
+                onChange={(value: boolean) => {
+                  setShowIncidentControl(value);
+                  monitorCriteriaInstance.setCreateIncidents(value);
+
+                  // Seed on the way ON only - see the alert switch above.
+                  if (
+                    value &&
+                    (!monitorCriteriaInstance.data?.incidents ||
+                      monitorCriteriaInstance.data?.incidents?.length === 0)
+                  ) {
+                    monitorCriteriaInstance.setIncidents([
+                      {
+                        title: "",
+                        description: "",
+                        incidentSeverityId: undefined,
+                        id: ObjectID.generate().toString(),
+                      },
+                    ]);
+                  }
+
+                  if (props.onChange) {
+                    props.onChange(
+                      MonitorCriteriaInstance.clone(monitorCriteriaInstance),
+                    );
+                  }
+                }}
+              />
+            </div>
+
+            {showIncidentControl && (
+              <div
+                className={CRITERIA_ACTION_FORM_CLASS_NAME}
+                data-testid="monitor-criteria-incident-form"
+              >
+                <FieldLabelElement
+                  title="Create Incident"
+                  hideOptionalLabel={true}
+                />
+
+                <MonitorCriteriaIncidentsForm
+                  key={incidentsFormVersion}
+                  initialValue={monitorCriteriaInstance?.data?.incidents || []}
+                  incidentSeverityDropdownOptions={
+                    props.incidentSeverityDropdownOptions
+                  }
+                  userDropdownOptions={props.userDropdownOptions}
+                  incidentRoleOptions={props.incidentRoleOptions}
+                  monitorType={props.monitorType}
+                  seriesAttributeKeys={seriesAttributeKeys}
+                  onChange={(value: Array<CriteriaIncident>) => {
+                    monitorCriteriaInstance.setIncidents(value);
+                    if (props.onChange) {
+                      props.onChange(
+                        MonitorCriteriaInstance.clone(monitorCriteriaInstance),
+                      );
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {/*
+             * An Incoming Email monitor can open an incident (and alert) for
+             * every email instead of one at a time - for people who raise
+             * incidents by emailing the address. Only once the criteria opens
+             * something; the switch keeps its value while both are off.
+             *
+             * Below the actions, set apart by a rule: it is not an action of
+             * its own, it says how often the alert and incident above open.
+             * Its label and help name what the criteria opens.
+             */}
+            {props.monitorType === MonitorType.IncomingEmail &&
+              (showIncidentControl || showAlertControl) && (
+                <div
+                  className="mt-6 border-t border-gray-100 pt-4"
+                  data-testid="monitor-criteria-open-for-every-email"
+                >
+                  <Toggle
+                    value={isOpenForEveryEmail}
+                    dataTestId="monitor-criteria-open-for-every-email-toggle"
+                    title={
+                      showIncidentControl && showAlertControl
+                        ? "Open a new incident and alert for every email"
+                        : showIncidentControl
+                          ? "Open a new incident for every email"
+                          : "Open a new alert for every email"
+                    }
+                    description={
+                      <>
+                        {translator.translateText(
+                          showIncidentControl && showAlertControl
+                            ? "Each matching email opens its own incident and alert. Replies are added as notes until they are resolved."
+                            : showIncidentControl
+                              ? "Each matching email opens its own incident. Replies are added to it as notes until it is resolved."
+                              : "Each matching email opens its own alert. Replies are added to it as notes until it is resolved.",
+                        )}{" "}
+                        {/* Styled as the incident form's docs link above it. */}
+                        <Link
+                          className="underline text-blue-600 hover:text-blue-800"
+                          openInNewTab={true}
+                          to={URL.fromString(
+                            DOCS_URL.toString() +
+                              OPEN_FOR_EVERY_EMAIL_DOCS_PATH,
+                          )}
+                        >
+                          {translator.translateText("How it works")}
+                        </Link>
+                      </>
+                    }
+                    onChange={(value: boolean) => {
+                      monitorCriteriaInstance.setOpenForEveryEmail(
+                        value ? true : undefined,
+                      );
+
+                      if (props.onChange) {
+                        props.onChange(
+                          MonitorCriteriaInstance.clone(
+                            monitorCriteriaInstance,
+                          ),
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              )}
+          </div>
         </div>
-      </CollapsibleSection>
+      </section>
 
       {/*
        * Settings — the enable switch, the optional description and, for
@@ -794,7 +925,13 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
           (isEnabled ? "Enabled" : "Disabled")
         }
         variant="bordered"
-        defaultCollapsed={!showIncidentGrouping}
+        defaultCollapsed={
+          !showIncidentGrouping &&
+          !MonitorCriteriaInstance.hasRecoveryCondition(
+            monitorCriteriaInstance?.data,
+          ) &&
+          !MonitorCriteriaInstance.hasActiveHours(monitorCriteriaInstance?.data)
+        }
         isFlushOnPhones={true}
         className={CRITERIA_SECTION_CLASS_NAME}
       >
@@ -839,6 +976,21 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
               }}
             />
           </div>
+
+          {/*
+           * When it recovers, and when it is judged at all (#10355): two
+           * switches, off until someone needs them.
+           */}
+          {props.monitorStep && (
+            <CriteriaRecoveryAndActiveHours
+              criteriaInstance={monitorCriteriaInstance}
+              monitorType={props.monitorType}
+              monitorStep={props.monitorStep}
+              onChange={(value: MonitorCriteriaInstance) => {
+                props.onChange?.(value);
+              }}
+            />
+          )}
 
           {props.monitorType === MonitorType.IncomingRequest && (
             <div className="mt-6 border-t border-gray-100 pt-4">
@@ -982,26 +1134,87 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
                         </div>
                       </div>
                     </div>
-                    {incidentGrouping?.resolvedWhenJSONPath &&
-                      incidentGrouping?.resolvedWhenValue && (
-                        <p className="ml-7 mt-2 text-xs text-gray-500">
-                          <TranslatedSentence
-                            template="Resolves an incident when {{field}} equals {{value}}."
-                            slots={{
-                              field: (
-                                <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-700">
-                                  {incidentGrouping.resolvedWhenJSONPath}
-                                </code>
-                              ),
-                              value: (
-                                <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-700">
-                                  {incidentGrouping.resolvedWhenValue}
-                                </code>
-                              ),
-                            }}
-                          />
-                        </p>
-                      )}
+                    {/*
+                     * What a recovery resolves - only what is set to resolve
+                     * on its own - and, with the switch that would resolve
+                     * it, what it leaves open (#10550).
+                     */}
+                    {groupingRecovery.isNamed && incidentGrouping && (
+                      <div
+                        className="ml-7 mt-2 space-y-2"
+                        data-testid="monitor-criteria-grouping-recovery"
+                      >
+                        {(groupingRecovery.resolvesIncidents ||
+                          groupingRecovery.resolvesAlerts) && (
+                          <p className="text-xs text-gray-500">
+                            <TranslatedSentence
+                              template={
+                                groupingRecovery.resolvesIncidents &&
+                                groupingRecovery.resolvesAlerts
+                                  ? "Resolves an incident and an alert when {{field}} equals {{value}}."
+                                  : groupingRecovery.resolvesAlerts
+                                    ? "Resolves an alert when {{field}} equals {{value}}."
+                                    : "Resolves an incident when {{field}} equals {{value}}."
+                              }
+                              slots={{
+                                field: (
+                                  <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-700">
+                                    {incidentGrouping.resolvedWhenJSONPath}
+                                  </code>
+                                ),
+                                value: (
+                                  <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-gray-700">
+                                    {incidentGrouping.resolvedWhenValue}
+                                  </code>
+                                ),
+                              }}
+                            />
+                          </p>
+                        )}
+
+                        {groupingRecovery.leavesIncidentsOpen && (
+                          <div
+                            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900"
+                            data-testid="monitor-criteria-grouping-incidents-left-open"
+                          >
+                            <span className="min-w-0 flex-1">
+                              {translator.translateText(
+                                "A recovery leaves this criteria's incidents open until Auto Resolve Incident is on.",
+                              )}
+                            </span>
+                            <Button
+                              title="Turn On Auto Resolve Incident"
+                              buttonStyle={ButtonStyleType.NORMAL}
+                              buttonSize={ButtonSize.Small}
+                              onClick={() => {
+                                turnOnAutoResolve("incident");
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        {groupingRecovery.leavesAlertsOpen && (
+                          <div
+                            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900"
+                            data-testid="monitor-criteria-grouping-alerts-left-open"
+                          >
+                            <span className="min-w-0 flex-1">
+                              {translator.translateText(
+                                "A recovery leaves this criteria's alerts open until Auto Resolve Alert is on.",
+                              )}
+                            </span>
+                            <Button
+                              title="Turn On Auto Resolve Alert"
+                              buttonStyle={ButtonStyleType.NORMAL}
+                              buttonSize={ButtonSize.Small}
+                              onClick={() => {
+                                turnOnAutoResolve("alert");
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Safety cap — kept compact and out of the way */}
@@ -1046,8 +1259,8 @@ const MonitorCriteriaInstanceElement: FunctionComponent<ComponentProps> = (
         </div>
       </CollapsibleSection>
 
-      {/* Delete Criteria Button: md:-ml-3 takes back its own md:ml-3. */}
-      <div className="mt-4 md:-ml-3">
+      {/* Delete Criteria Button */}
+      <div className="mt-4">
         <Button
           onClick={() => {
             if (props.onDelete) {

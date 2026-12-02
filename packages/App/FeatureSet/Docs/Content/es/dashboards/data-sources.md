@@ -24,7 +24,7 @@ flowchart TB
 ## Antes de empezar
 
 - **Un plan que la incluya.** En OneUptime Cloud, crear y cambiar fuentes de datos requiere el plan **Growth**. Eliminar una funciona en todos los planes.
-- **Un permiso para añadirlas.** Los propietarios y administradores del proyecto pueden añadir fuentes de datos; los demás necesitan `CreateDataSource`, con `EditDataSource` y `DeleteDataSource` para cambiarlas y eliminarlas. Todos los que pueden leer las fuentes de datos del proyecto, miembros y observadores incluidos, ven los datos de sus widgets.
+- **Un permiso para añadirlas.** Los Propietarios del proyecto y Administradores del proyecto pueden añadir fuentes de datos; los demás necesitan `CreateDataSource`, con `EditDataSource` y `DeleteDataSource` para cambiarlas y eliminarlas. Todos los que pueden leer las fuentes de datos del proyecto, miembros y observadores incluidos, ven los datos de sus widgets.
 - **Una cuenta de solo lectura.** Los paneles solo leen. Conecta las bases de datos con una cuenta que solo pueda leer, y las fuentes HTTP con un token que solo pueda consultar.
 - **Un camino de entrada.** El servidor de API de OneUptime se conecta a tu sistema, así que debe poder alcanzarlo: consulta [Seguridad](#seguridad) para ver las direcciones que se rechazan.
 
@@ -75,9 +75,10 @@ Para cambiar una fuente de datos más tarde, ábrela desde la lista. **Editar** 
 
 Edita un panel, haz clic en **Añadir widget** y elige un widget del grupo Fuentes de datos externas: un **Gráfico**, un **Valor**, un **Indicador** o una **Tabla**. En sus ajustes:
 
+- **Métricas de este proyecto (PromQL)** es la primera **Fuente de datos**, y con la que empieza un widget nuevo: PromQL sobre las métricas que tu proyecto envía a OneUptime, leídas para los servicios que puedes leer, como en la página [PromQL](/docs/telemetry/promql). No necesita una fuente de datos propia, así que funciona en todos los planes.
 - Elige la **Fuente de datos** y escribe la **Consulta**. El editor indica el lenguaje de consulta y muestra un ejemplo para el tipo.
 - En un gráfico, **Añadir consulta** superpone más consultas en los mismos ejes, y **Leyenda (opcional)** nombra cada serie a partir de sus etiquetas: `{{instance}} — errors` escribe delante la etiqueta `instance` de la serie.
-- En un valor o un indicador, **Reduce** convierte los puntos en un solo número: el último valor (el predeterminado), el primero, la media, la suma, el mínimo o el máximo. **Unidad** añade un sufijo, y escala las unidades conocidas: `Bytes` se lee como 1.5 MB, y `ms` como 2.4 s.
+- En un valor o un indicador, **Reducir** convierte los puntos en un solo número: el último valor (el predeterminado), el primero, la media, la suma, el mínimo o el máximo. **Unidad** añade un sufijo, y escala las unidades conocidas: `Bytes` se lee como 1.5 MB, y `ms` como 2.4 s.
 - En una tabla, cualquier consulta de solo lectura funciona, y sus filas se muestran tal como llegan.
 
 ## Escribir una consulta
@@ -142,7 +143,7 @@ Las macros SQL se escriben en UTC, así que ejecuta las sesiones de tu base de d
 
 ### Variables del panel
 
-Escribe `{{name}}` en cualquier parte de una consulta, y el widget pone ahí el valor de la variable antes de enviar la consulta. Los distintos valores de una variable de selección múltiple se unen con `|`, que es lo que necesita un selector de expresión regular de PromQL o LogQL: `job=~"{{job}}"`. Una variable sin nada elegido deja el marcador tal como está escrito, así que el error lo nombra. [Variables y filtros del panel](/docs/dashboards/variables) explica cómo añadir una.
+Escribe `{{name}}` en cualquier parte de una consulta, y el widget pone ahí el valor de la variable antes de enviar la consulta. Una consulta sobre las métricas de este proyecto o sobre un Prometheus se completa como la completa la fuente de datos Prometheus de Grafana: en `job=~"{{job}}"`, los distintos valores de una variable de selección múltiple coinciden con cualquiera de ellos, cada uno tal como está escrito, y una variable sin nada elegido coincide con todos los valores. En cualquier otra consulta, los distintos valores se unen con `|`, que es lo que necesita un selector de expresión regular de LogQL, y una variable sin nada elegido deja el marcador tal como está escrito, así que el error lo nombra. [Variables y filtros del panel](/docs/dashboards/variables) explica cómo añadir una.
 
 ## Límites
 
@@ -164,7 +165,7 @@ Las consultas de rango de Prometheus y Loki piden unos 250 puntos a lo largo del
 - **SQL sigue siendo de solo lectura.** Una consulta debe ser una sola sentencia que empiece por `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` o `DESC`. Las palabras que escriben o cambian una sesión, como `INSERT`, `UPDATE`, `DELETE`, `DROP`, `INTO` o `SET`, se rechazan en cualquier lugar fuera de las cadenas y los nombres entre comillas, así que pon entre comillas una columna que se llame como una de ellas. Escribe una comilla dentro de una cadena como dos comillas (`''`): una barra invertida delante de una comilla se rechaza. Las sesiones de PostgreSQL, MySQL y ClickHouse también son de solo lectura. SQL Server no tiene sesiones de solo lectura, así que conéctalo con un inicio de sesión de solo lectura.
 - **Las credenciales son de solo escritura.** **Contraseña**, **Token de API** y **Encabezados HTTP personalizados** se cifran en reposo, y la API nunca los devuelve, ni siquiera a ti.
 - **Las direcciones se comprueban.** Las direcciones de loopback, de enlace local (donde viven los metadatos de la nube) y las demás direcciones reservadas se rechazan en todas partes. Las direcciones privadas se rechazan en OneUptime Cloud, y se permiten en una instalación autoalojada salvo que `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` sea `true`: consulta [Acceso a red privada](/docs/self-hosted/private-network-access).
-- **Los paneles públicos nunca las ejecutan.** Los widgets de Fuentes de datos externas se quedan fuera de un [panel público](/docs/dashboards/sharing), con consultas y todo.
+- **Los paneles públicos solo ejecutan lo que guardaste.** Un widget sobre **Métricas de este proyecto (PromQL)** muestra sus datos en un [panel público](/docs/dashboards/sharing), nunca sus consultas: OneUptime ejecuta las consultas guardadas en el widget, nunca una que envíe un visitante, sobre todos los servicios del proyecto y dentro de los límites de arriba. Una variable con una lista de valores solo las rellena con uno de esos valores; una cuyos valores se escriben o se leen de la telemetría solo las rellena dentro de un selector de etiqueta, como `job="{{job}}"`, y en cualquier otro sitio mantiene su valor guardado. Los widgets sobre una fuente de datos externa se quedan fuera de un panel público, con consultas y todo.
 
 ## Solución de problemas
 

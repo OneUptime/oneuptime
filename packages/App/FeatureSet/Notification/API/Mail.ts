@@ -1,7 +1,12 @@
 import MailService from "../Services/MailService";
 import Dictionary from "Common/Types/Dictionary";
 import Email from "Common/Types/Email";
+import { readEmailAttachments } from "Common/Types/Email/EmailAttachment";
 import EmailMessage from "Common/Types/Email/EmailMessage";
+import {
+  readEmailAddress,
+  readEmailAddresses,
+} from "Common/Types/Email/EmailRecipients";
 import EmailServer from "Common/Types/Email/EmailServer";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { JSONObject } from "Common/Types/JSON";
@@ -36,6 +41,25 @@ router.post(
           typeof body["language"] === "string"
             ? (body["language"] as string)
             : undefined,
+        /*
+         * The subject the project's email log keeps instead of the one sent
+         * (EmailEnvelope.projectLogSubject, #9897); the one sent when none.
+         */
+        projectLogSubject:
+          typeof body["projectLogSubject"] === "string"
+            ? (body["projectLogSubject"] as string)
+            : undefined,
+        /*
+         * Who is copied, and where a reply goes (Give Feedback, #8893):
+         * only addresses that are one mailbox each (EmailRecipients).
+         */
+        ccEmails: readEmailAddresses(body["ccEmails"]),
+        replyToEmail: readEmailAddress(body["replyToEmail"]),
+        /*
+         * The files sent with it (a cost report's CSV, #11009): only small
+         * text files of the kinds OneUptime writes (EmailAttachment).
+         */
+        attachments: readEmailAttachments(body["attachments"]),
       };
 
       let mailServer: EmailServer | undefined = undefined;

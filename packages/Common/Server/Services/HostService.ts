@@ -52,6 +52,7 @@ import Select from "../Types/Database/Select";
 import Sort from "../Types/Database/Sort";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { HostCollectorConfigStatus } from "../../Types/HostCollector/HostCollector";
+import HostOperatingSystem from "../../Utils/Host/HostOperatingSystem";
 import {
   HOST_DISK_NEAR_FULL_PERCENT,
   HOST_INODES_NEAR_FULL_PERCENT,
@@ -563,6 +564,8 @@ export class Service extends ProjectReferencesService<Model> {
     hostId: ObjectID,
     extra?: {
       osType?: string | undefined;
+      // os.name: "Android" makes the host's OS type android (HostOperatingSystem).
+      osName?: string | undefined;
       osVersion?: string | undefined;
       hostId?: string | undefined;
       hostArch?: string | undefined;
@@ -571,9 +574,6 @@ export class Service extends ProjectReferencesService<Model> {
       cpuCores?: number | undefined;
       totalMemoryBytes?: number | undefined;
       processCount?: number | undefined;
-      containerRuntime?: string | undefined;
-      dockerHostId?: ObjectID | undefined;
-      kubernetesClusterId?: ObjectID | undefined;
       agentVersion?: string | undefined;
       deploymentEnvironment?: string | undefined;
       runtimeName?: string | undefined;
@@ -608,8 +608,16 @@ export class Service extends ProjectReferencesService<Model> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const metadata: any = {};
 
-    if (extra?.osType) {
-      metadata.osType = extra.osType;
+    /*
+     * An Android device sends os.type=linux, the kernel's name, and
+     * os.name=Android: the host's OS is Android (#9804).
+     */
+    const osType: string | undefined = HostOperatingSystem.getOsType({
+      osType: extra?.osType,
+      osName: extra?.osName,
+    });
+    if (osType) {
+      metadata.osType = osType;
     }
     if (extra?.osVersion) {
       metadata.osVersion = extra.osVersion;
@@ -635,15 +643,12 @@ export class Service extends ProjectReferencesService<Model> {
     if (extra?.processCount !== undefined) {
       metadata.processCount = extra.processCount;
     }
-    if (extra?.containerRuntime) {
-      metadata.containerRuntime = extra.containerRuntime;
-    }
-    if (extra?.dockerHostId) {
-      metadata.dockerHostId = extra.dockerHostId;
-    }
-    if (extra?.kubernetesClusterId) {
-      metadata.kubernetesClusterId = extra.kubernetesClusterId;
-    }
+    /*
+     * No container runtime, Docker host or Kubernetes cluster: a Host is a
+     * machine's own telemetry, and the ingest refuses every resource that
+     * names one (Common/Utils/Telemetry/HostResource, issue #11257). Docker
+     * and Podman hosts and Kubernetes nodes have their own rows.
+     */
     if (extra?.agentVersion) {
       metadata.agentVersion = extra.agentVersion;
     }
@@ -707,6 +712,7 @@ export class Service extends ProjectReferencesService<Model> {
 
   private fingerprintExtras(extra?: {
     osType?: string | undefined;
+    osName?: string | undefined;
     osVersion?: string | undefined;
     hostId?: string | undefined;
     hostArch?: string | undefined;
@@ -715,9 +721,6 @@ export class Service extends ProjectReferencesService<Model> {
     cpuCores?: number | undefined;
     totalMemoryBytes?: number | undefined;
     processCount?: number | undefined;
-    containerRuntime?: string | undefined;
-    dockerHostId?: ObjectID | undefined;
-    kubernetesClusterId?: ObjectID | undefined;
     agentVersion?: string | undefined;
     deploymentEnvironment?: string | undefined;
     runtimeName?: string | undefined;
@@ -729,6 +732,7 @@ export class Service extends ProjectReferencesService<Model> {
   }): string {
     const normalized: Record<string, string | number | null> = {
       osType: extra?.osType ?? null,
+      osName: extra?.osName ?? null,
       osVersion: extra?.osVersion ?? null,
       hostId: extra?.hostId ?? null,
       hostArch: extra?.hostArch ?? null,
@@ -746,9 +750,6 @@ export class Service extends ProjectReferencesService<Model> {
        * host's readings (CPU, memory, disk, load, uptime, failed units) are
        * left out for the same reason.
        */
-      containerRuntime: extra?.containerRuntime ?? null,
-      dockerHostId: extra?.dockerHostId?.toString() ?? null,
-      kubernetesClusterId: extra?.kubernetesClusterId?.toString() ?? null,
       agentVersion: extra?.agentVersion ?? null,
       deploymentEnvironment: extra?.deploymentEnvironment ?? null,
       runtimeName: extra?.runtimeName ?? null,
@@ -1140,6 +1141,15 @@ export class Service extends ProjectReferencesService<Model> {
       updateBy,
       matchColumn: HOST_MATCH_COLUMN,
     });
+  }
+
+  /*
+   * The column telemetry is matched on is held to one resource each by
+   * checkMatchColumn above, in its own words: the generic check of an
+   * update leaves it out (#10318).
+   */
+  protected override getUniqueColumnsCheckedOnUpdate(): ReadonlyArray<string> {
+    return [HOST_MATCH_COLUMN.column];
   }
 
   /*

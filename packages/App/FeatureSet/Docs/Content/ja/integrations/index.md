@@ -16,7 +16,7 @@ OneUptime は、チームがすでに使っているツールと連携します�
 ```mermaid title="インバウンドとアウトバウンド"
 flowchart TB
     tool["アラートまたは<br/>セキュリティツール"] -->|"インバウンド"| record["インシデントまたは<br/>アラート、<br/>オンコール呼び出し"]
-    record -->|"アウトバウンド"| workflow["ワークフロー、例:<br/>On Create Incident"]
+    record -->|"アウトバウンド"| workflow["ワークフロー、例:<br/>インシデントの作成時"]
     workflow -->|"API 呼び出し<br/>またはメッセージ"| other["チケット、呼び出し、<br/>チャットのツール"]
     other -.->|"Webhook で戻す"| record
 ```
@@ -61,6 +61,9 @@ Jira や Dynamics 365 のような双方向のインテグレーションは、�
 | [Okta System Log](/docs/integrations/okta) | インバウンド | Okta のサインイン、アカウントの変更、脅威の検出をセキュリティイベントに取り込みます。 |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | インバウンド | Microsoft Entra ID のサインインとディレクトリの変更、Microsoft 365 監査ログをセキュリティイベントに取り込みます。 |
 | [Google Workspace](/docs/integrations/google-workspace) | インバウンド | Google Workspace のサインイン、管理者による変更、Google 自身の検出をセキュリティイベントに取り込みます。 |
+| [Cloudflare](/docs/integrations/cloudflare) | インバウンド | Cloudflare のファイアウォールがブロック、チャレンジ、ログ記録したものを、アプリに到達したものと並べてセキュリティイベントに取り込みます。 |
+| [CrowdSec](/docs/integrations/crowdsec) | インバウンド | CrowdSec のアラートをセキュリティイベントに取り込み、ブロックしたアドレスを CrowdSec で BAN します。 |
+| [NeuVector](/docs/integrations/neuvector) | インバウンド | NeuVector のコンテナランタイムアラートと CVE スキャンレポートをセキュリティイベントに取り込み、プレイブックから侵害されたコンテナを隔離します。 |
 
 ### チケットと IT サービス管理
 
@@ -118,8 +121,8 @@ Jira や Dynamics 365 のような双方向のインテグレーションは、�
 1. **ワークフロー** を開き、**ワークフローを作成** をクリックしてから **ゼロから作成** をクリックします。ワークフローに名前を付け、**ワークフローを作成** をクリックします。
 2. 点線の **このワークフローを開始するものを選択** ブロックをクリックし、**Webhook** を選びます。トリガーをクリックしてから **URL をコピー** をクリックします。
 3. 相手のツールで、その Webhook を `Content-Type: application/json` 付きの `POST` としてその URL に送信します。
-4. それに応じて動作するブロックを追加します。ブロックは `{{local.components.webhook-1.returnValues.request-body.status}}` のような参照でリクエストを読み取ります。フィールドを確認する **If / Else** ブロックの後に、インシデントを宣言する **Create One Incident** を置きます。
-5. **ビルダー** の上部で **有効** をオンにし、相手のツールからテストを送信して、**ログ → 実行履歴** を開いて届いた内容を確認します。
+4. それに応じて動作するブロックを追加します。ブロックは `{{local.components.webhook-1.returnValues.request-body.status}}` のような参照でリクエストを読み取ります。フィールドを確認する **条件分岐** ブロックの後に、インシデントを宣言する **インシデントを作成（1 件）** を置きます。
+5. **ビルダー** の上部で **有効** をオンにし、相手のツールからテストを送信して、**実行履歴** を開いて届いた内容を確認します。
 :::
 
 URL が唯一の認証情報なので、パスワードと同じように扱ってください。[Webhook](/docs/workflows/triggers#webhook) を参照してください。
@@ -128,9 +131,9 @@ URL が唯一の認証情報なので、パスワードと同じように扱っ�
 
 :::steps
 1. ツールの API キーを、[下記](#認証情報を安全に保つ) のとおりシークレットのグローバル変数として保存します。
-2. ワークフローを作成し、点線のブロックをクリックして、**On Create Incident** などのイベントトリガーを選びます。トリガーをクリックします。その **Fields to pass on** は **タイトル** から始まるので、**フィールドを追加** をクリックし、**説明** など送信するほかのフィールドを選びます。
-3. **コンポーネントを追加** をクリックし、**API Post (JSON)** ブロックを追加します。トリガーの **Success** の点をそのブロックに接続します。
-4. **URL** を入力し、**Request Headers** に `Authorization` ヘッダーを、**Request Body** に `{{local.components.incident-on-create-1.returnValues.model.title}}` などのインシデントのフィールドを入力します。
+2. ワークフローを作成し、点線のブロックをクリックして、**インシデントの作成時** などのイベントトリガーを選びます。トリガーをクリックします。その **引き渡すフィールド** は **タイトル** から始まるので、**フィールドを追加** をクリックし、**説明** など送信するほかのフィールドを選びます。
+3. **コンポーネントを追加** をクリックし、**API 呼び出し POST (JSON)** ブロックを追加します。トリガーの **成功** の点をそのブロックに接続します。
+4. **URL** を入力し、**リクエストヘッダー** に `Authorization` ヘッダーを、**リクエストボディ** に `{{local.components.incident-on-create-1.returnValues.model.title}}` などのインシデントのフィールドを入力します。
 5. **ワークフローを実行** をクリックし、**インシデント** でインシデントを選んで実行します。テスト実行でも実際にリクエストが送信されます。その後、**有効** をオンにします。
 :::
 

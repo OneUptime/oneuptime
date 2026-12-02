@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "Common/Types/Database/RequiredUniqueNames";
 import PingMonitorSeedIds from "./PingMonitorSeedIds";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
@@ -13,7 +14,11 @@ import {
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  translateTemplate,
+} from "Common/UI/Utils/TranslateTemplate";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 /*
  * "Create a Ping monitor for this device and bind it" — the one client-side
@@ -172,6 +177,8 @@ export async function provisionPingMonitorForDevice(
     deviceName: data.deviceName,
     seedIds: seedIds,
     origin: data.origin,
+    // Its criteria's words in the language of the person provisioning it.
+    translator: getGlobalTranslator(),
   });
 
   const response: HTTPResponse<
@@ -179,7 +186,14 @@ export async function provisionPingMonitorForDevice(
   > = await ModelAPI.create<Monitor>({
     model: monitor,
     modelType: Monitor,
-    miscDataProps: probeMiscDataProps(data.probeIds),
+    /*
+     * "Ping <device>": numbered, not refused, where the project requires
+     * unique names and another monitor has it.
+     */
+    miscDataProps: {
+      ...probeMiscDataProps(data.probeIds),
+      ...getNumbersTakenNameData(),
+    },
   });
 
   /*
@@ -208,7 +222,7 @@ export async function provisionPingMonitorForDevice(
     throw new BadDataException(
       translateTemplate(
         "The Ping monitor was created but could not be bound to this device, so it was removed again: {{error}}",
-        { error: API.getFriendlyMessage(err) },
+        { error: errorInSentence(API.getFriendlyMessage(err)) },
       ),
     );
   }

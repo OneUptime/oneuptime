@@ -34,6 +34,7 @@ import {
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import Entities from "../../../Models/DatabaseModels/Index";
 import KubernetesAiAgent from "../../../Models/DatabaseModels/KubernetesAiAgent";
 import ResourceAiAgent from "../../../Models/DatabaseModels/ResourceAiAgent";
@@ -423,6 +424,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     /*
@@ -1213,7 +1216,7 @@ describePostgres(
         );
       });
 
-      test("a project admin blocked from editing Production clusters is refused there too", async () => {
+      test("a Project Admin blocked from editing Production clusters is refused there too", async () => {
         await setTeamPermissions(memberTeamId, [
           { permission: Permission.ProjectAdmin },
           {
@@ -1408,7 +1411,7 @@ describePostgres(
         expect(kubectlRuns).toEqual([]);
       });
 
-      test("project owners and admins test every cluster", async () => {
+      test("Project Owners and Project Admins test every cluster", async () => {
         for (const permission of [
           Permission.ProjectOwner,
           Permission.ProjectAdmin,

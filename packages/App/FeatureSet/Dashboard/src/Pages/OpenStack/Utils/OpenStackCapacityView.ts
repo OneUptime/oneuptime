@@ -22,7 +22,8 @@ import { OpenStackForecast } from "Common/Types/OpenStack/OpenStackForecast";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import TableColumnsToCsv from "Common/UI/Utils/TableColumnsToCsv";
-import { formatBytes } from "../../../Components/TelemetryResource/telemetryFormat";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { formatOpenStackBytes } from "./OpenStackFigures";
 
 /*
  * WHAT THE CAPACITY PAGE SAYS OF A SNAPSHOT.
@@ -42,6 +43,31 @@ export const OPENSTACK_CAPACITY_RESOURCE_TITLES: Readonly<
   [OPENSTACK_CAPACITY_RESOURCE_STORAGE_BYTES]: translationKey("Storage"),
 };
 
+/*
+ * The zones table's column over what is allocated of each main class, one
+ * key each: "vCPUs allocated" was the class's name and the word
+ * "allocated" looked up apart, in English's order in every language
+ * (#8290). The page's other tiles and charts already say these.
+ */
+export const OPENSTACK_CAPACITY_ALLOCATED_TITLES: Readonly<
+  Record<string, string>
+> = {
+  [OPENSTACK_RESOURCE_VCPU]: translationKey("vCPUs allocated"),
+  [OPENSTACK_RESOURCE_PCPU]: translationKey("Pinned CPUs allocated"),
+  [OPENSTACK_RESOURCE_MEMORY_MB]: translationKey("Memory allocated"),
+  [OPENSTACK_RESOURCE_DISK_GB]: translationKey("Local disk allocated"),
+};
+
+// What the zones table heads a main class's column with: its key, or its name for a class it has none for.
+export function getOpenStackCapacityAllocatedTitle(
+  resourceClass: string,
+): string {
+  return (
+    OPENSTACK_CAPACITY_ALLOCATED_TITLES[resourceClass] ||
+    getOpenStackCapacityResourceTitle(resourceClass)
+  );
+}
+
 // A class Placement knows and this page doesn't, such as a bare metal node's, reads as its name.
 export function getOpenStackCapacityResourceTitle(
   resourceClass: string,
@@ -49,20 +75,23 @@ export function getOpenStackCapacityResourceTitle(
   return OPENSTACK_CAPACITY_RESOURCE_TITLES[resourceClass] || resourceClass;
 }
 
-// An amount of a class, in what a person calls it. Placement counts memory in MB and disk in GB.
+/*
+ * An amount of a class, in what a person calls it, in the reader's digits ("۶٫۰ TiB", issue
+ * #7191). Placement counts memory in MB and disk in GB.
+ */
 export function formatOpenStackCapacityAmount(
   resourceClass: string,
   amount: number,
 ): string {
   switch (resourceClass) {
     case OPENSTACK_RESOURCE_MEMORY_MB:
-      return formatBytes(amount * 1024 * 1024);
+      return formatOpenStackBytes(amount * 1024 * 1024);
     case OPENSTACK_RESOURCE_DISK_GB:
-      return formatBytes(amount * 1024 * 1024 * 1024);
+      return formatOpenStackBytes(amount * 1024 * 1024 * 1024);
     case OPENSTACK_CAPACITY_RESOURCE_STORAGE_BYTES:
-      return formatBytes(amount);
+      return formatOpenStackBytes(amount);
     default:
-      return Math.round(amount).toLocaleString();
+      return Math.round(amount).toLocaleString(getReaderNumberLocale());
   }
 }
 

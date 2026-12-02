@@ -8,7 +8,7 @@ The agent is config-only: a stock `otel/opentelemetry-collector-contrib` contain
 
 - Docker Engine 20.10+ with the Docker Compose v2 plugin, on any machine that can reach your Proxmox VE API (port 8006)
 - A Proxmox VE API token with the **PVEAuditor** role (read-only) — create one under *Datacenter → Permissions → API Tokens*
-- A **OneUptime Telemetry Ingestion Key** — create one from *Project Settings → Telemetry Ingestion Keys*
+- A **OneUptime ingestion key** — create one from *Project Settings → Telemetry & APM → Ingestion Keys*
 
 ### Creating the Proxmox API token
 
@@ -34,7 +34,7 @@ The role goes on the user as well as the token because a privilege-separated tok
 
 ### Where to run the agent
 
-The agent queries the PVE API over the network, so it does not have to live on a cluster node — and ideally it should not: run it on a machine that survives a node failure (a small monitoring VM on separate hardware, a management host), or point `PVE_HOST` at a VIP / round-robin DNS name instead of a single node's address. If the agent's API target is the node that just died, your monitoring dies with it. `PVE_NODES` is the exception: it lists each node at its own address, never a VIP (see [Every node, not just one](#every-node-not-just-one)). (The one exception is the optional journald logs pipeline, which must run on a PVE node — see [Shipping Proxmox service logs](#shipping-proxmox-service-logs-optional).)
+The agent queries the PVE API over the network, so it does not have to live on a cluster node — and ideally it should not: run it on a machine that survives a node failure (a small monitoring VM on separate hardware, a management host, or a VM that Proxmox HA restarts on another node). It reads the cluster from `PVE_HOST` and, when that node goes down, from the next node in `PVE_NODES`, so it needs no VIP (see [When a node goes down](#when-a-node-goes-down)). `PVE_NODES` lists each node at its own address, never a VIP (see [Every node, not just one](#every-node-not-just-one)). (The one exception is the optional journald logs pipeline, which must run on a PVE node — see [Shipping Proxmox service logs](#shipping-proxmox-service-logs-optional).)
 
 ## Quick Start — Install Script
 
@@ -60,7 +60,7 @@ Then create a `.env` file next to them:
 
 ```bash
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -90,10 +90,10 @@ PVE_EXPORTER_URL=your-exporter-host:9221
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key (*Project Settings → Telemetry Ingestion Keys*) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (*Project Settings → Telemetry & APM → Ingestion Keys*) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `PROXMOX_CLUSTER_NAME` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the `proxmox.cluster.name` resource attribute. Keep it stable — changing it registers a new cluster (default: `proxmox-cluster`) |
-| `PVE_HOST` | Yes | Proxmox VE API host (any node of the cluster, or a VIP that fails over between them) the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10` |
-| `PVE_NODES` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. `[192.168.1.10,192.168.1.11,192.168.1.12]`: the exporter reads start-on-boot, replication and the subscription from each node in turn. Defaults to `PVE_HOST` alone, which is enough for a single node (see [Every node, not just one](#every-node-not-just-one)) |
+| `PVE_HOST` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. `192.168.1.10`. While its API does not answer, both use the next node in `PVE_NODES` that does (see [When a node goes down](#when-a-node-goes-down)) |
+| `PVE_NODES` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. `[192.168.1.10,192.168.1.11,192.168.1.12]`: the exporter reads start-on-boot, replication and the subscription from each node in turn, and the agent reads the cluster from the next of them when `PVE_HOST` goes down. Defaults to `PVE_HOST` alone, which is enough for a single node (see [Every node, not just one](#every-node-not-just-one)) |
 | `PVE_PORT` | No | Proxmox VE API port the AI agent uses when `PVE_HOST` names none (default: `8006`) |
 | `PVE_EXPORTER_URL` | No | Address (`host:port`, no scheme) of prometheus-pve-exporter. Defaults to the bundled exporter (`pve-exporter:9221`) |
 | `PVE_API_TOKEN_ID` | Bundled exporter and AI agent | Full Proxmox API token id, e.g. `oneuptime@pve!exporter` (PVEAuditor, read-only) |
@@ -105,6 +105,10 @@ PVE_EXPORTER_URL=your-exporter-host:9221
 | `ONEUPTIME_AI_WRITE_TARGETS` | No | Comma-separated globs of the guests (VMIDs, e.g. `101,2*`) and node services (`pve1/pveproxy`, `*/pveproxy`) fixes may touch (default: all) |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | No | Comma-separated globs of guests and node services OneUptime AI must never change — at least the VMID of the VM the agent runs in, if it runs on this cluster |
 | `COMPOSE_PROFILES` | No | Set to `pve-exporter` to start the bundled exporter container |
+| `PROXMOX_AGENT_CONTAINER_NAME` | No | The collector's container name (default: `oneuptime-proxmox-agent`). A second cluster's agent on the same machine needs names of its own ([Monitoring several clusters](#monitoring-several-clusters)): `install.sh` names a new agent's containers after its directory unless you set them, and keeps them on every re-run |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | The API failover sidecar's container name (default: `oneuptime-pve-api-failover`; beside the collector's for a second agent, e.g. `oneuptime-pve-api-failover-cluster2`) |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | The bundled exporter's container name (default: `oneuptime-pve-exporter`; beside the collector's for a second agent, e.g. `oneuptime-pve-exporter-cluster2`) |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name (default: `oneuptime-proxmox-ai-agent`; beside the collector's for a second agent, e.g. `oneuptime-proxmox-ai-agent-cluster2`) |
 
 ## OneUptime AI agent
 
@@ -123,6 +127,8 @@ There is no `pvesh` binary in it. OneUptime AI writes commands in `pvesh` gramma
 | Migrate a guest; start, restart or reload `corosync` or `pve-cluster` | Always a person's decision |
 
 A fix names its node and guest (`/nodes/pve1/qemu/101/...`, never `localhost`). The agent follows the task a fix starts until it stops, so a guest that fails to start is reported as a failure, with the task's log. Allowlist entries on the AI agent page spell each command out in full, e.g. `pvesh create /nodes/pve1/qemu/101/status/reboot`: `*` stands for one whole word only, so write one entry per guest.
+
+**Who or what stopped a guest** — the exporter says a guest is stopped, never why. Every 5 minutes the AI agent also reads the task log of each stopped guest (`GET /nodes/{node}/tasks?vmid=...`, at most 100 guests a round, four at a time) and sends its last start, stop, shutdown, hibernation or restore to OneUptime as the `pve_guest_last_power_task` metric. A guest that should be running then says so on the cluster's Overview: "Stopped by alice@pve 2 hours ago", "Stopped through HA by bob@pve" for a stop HA ran on someone's request, "Last start failed" with Proxmox's own error, or that no Proxmox task stopped it — it was shut down from inside, or it crashed. It reads with the collector's PVEAuditor token when one is set, since `Sys.Audit` sees every user's tasks (a token of the AI agent's own sees only its own tasks without it), and it never writes. To read more or less often, add `ONEUPTIME_PROXMOX_GUEST_TASKS_INTERVAL_SECONDS` (in seconds, 60 at least; `0` turns it off) to the `oneuptime-proxmox-ai-agent` service's `environment:` in `docker-compose.yml`.
 
 ### The API token is the hard limit
 
@@ -162,7 +168,7 @@ Like the exporter, the AI agent does not verify the API's certificate by default
 
 ## Collected Metrics
 
-The agent scrapes the exporter's `/pve` endpoint every 30 seconds: the cluster collectors once, at `PVE_HOST`, and the node collectors once per node in `PVE_NODES`. Every series carries an `id` label that identifies the resource — `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>`, or `storage/<node>/<storage>`:
+The agent scrapes the exporter's `/pve` endpoint every 30 seconds: the cluster collectors once, at `PVE_HOST` (or the node it reads the cluster from while `PVE_HOST` is down — see [When a node goes down](#when-a-node-goes-down)), and the node collectors once per node in `PVE_NODES`. Every series carries an `id` label that identifies the resource — `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>`, or `storage/<node>/<storage>`:
 
 - **Availability**: `pve_up`, `pve_uptime_seconds`
 - **Node**: `pve_node_info`, `pve_cpu_usage_ratio`, `pve_cpu_usage_limit`, `pve_memory_usage_bytes`, `pve_memory_size_bytes`
@@ -194,6 +200,18 @@ OneUptime monitor criteria and attribute filters match on equality, not prefix, 
 
 The original `id` label is kept untouched — group-by pages and breakdowns still use it.
 
+## When a node goes down
+
+The agent reads the whole cluster through one node's API: `PVE_HOST`'s while it answers. Proxmox VE has no virtual IP of its own to put in front of the nodes, so the agent fails over by itself:
+
+- **The collector.** Every 15 seconds the `oneuptime-pve-api-failover` container (a small `curl` loop in `docker-compose.yml`) asks `PVE_HOST`'s API, then each node of `PVE_NODES` in turn, and writes the first that answers to a file the collector's cluster scrape takes its target from (`file_sd_configs` in `otel-collector-config.yaml`). When `PVE_HOST` answers again, the cluster is read from it again. The scrape's identity does not change, so nothing about the series does.
+- **Quorum.** With the API token in `.env` it asks `/cluster/status` and passes over a node that answers but is cut off from the quorate part of the cluster — that node's view would report every other node down. Without a token (your own exporter) it can only ask `/version` whether a node answers. When no node is quorate it reads the cluster from the first node that answers at all, and when none answers it keeps its last choice.
+- **The AI agent.** It gets `PVE_NODES` too: when `PVE_HOST`'s API cannot be reached (refused, unresolvable, or no TLS handshake within 5 seconds) a call goes to the next node, and the node that answered is tried first from then on. A call that may have reached a node — a timeout or a dropped connection after it was sent — is never repeated on another, so a fix never runs twice.
+
+So when a node fails, **Node Offline** fires for that node and the rest of the cluster keeps reporting. `docker logs oneuptime-pve-api-failover` says which node the cluster is read from, and why; `troubleshoot.sh` says it too.
+
+What it cannot cover is the machine the agent runs on: if that goes down, the whole cluster goes quiet and **Cluster Stopped Reporting** fires. So run the agent off the cluster, or in a VM that Proxmox HA restarts on another node (`ha-manager add vm:<vmid>`, on shared storage, with its VMID in `ONEUPTIME_AI_PROTECTED_TARGETS`). Run one agent per cluster: each agent reads the whole cluster, so a second one reports every resource twice (and only one AI agent can register for a cluster).
+
 ## Shipping Proxmox service logs (optional)
 
 By default the agent ships **metrics only** — the Logs tab of the Proxmox dashboard stays empty until you enable a log receiver. The PVE control plane logs to the systemd journal under eight units: `pveproxy`, `pvedaemon`, `pve-firewall`, `pve-ha-crm`, `pve-ha-lrm`, `pvescheduler`, `pvestatd`, and `qmeventd`. The shipped config contains a commented-out `journald` receiver targeting exactly those units, wired to a commented `logs` pipeline that stamps `proxmox.cluster.name` so the logs land on your cluster.
@@ -212,7 +230,7 @@ To enable it:
 4. **Swap the collector image.** The stock `otel/opentelemetry-collector-contrib` image is built `FROM scratch`: it contains no `journalctl` binary (which the journald receiver shells out to) and runs as a non-root user that cannot read the journal. Build a thin wrapper and point `image:` in `docker-compose.yml` at it:
 
    ```dockerfile
-   FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+   FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
    FROM debian:stable-slim
    RUN apt-get update \
        && apt-get install -y --no-install-recommends systemd \
@@ -278,6 +296,18 @@ processors:
 
 The cluster shows up tagged `team:platform` and `env:production`. Labels are matched case-insensitively, so an existing manually-created `Production` label is reused rather than duplicated; labels added manually in the OneUptime UI are never removed by the agent.
 
+## Monitoring several clusters
+
+One agent reads one cluster. To monitor several from the same machine, install each into its own directory, with its own `.env` and container names of its own — two containers cannot share a name:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+`install.sh` names the agent's containers after the directory (`oneuptime-proxmox-agent-cluster2`, `oneuptime-pve-api-failover-cluster2`, `oneuptime-pve-exporter-cluster2` and `oneuptime-proxmox-ai-agent-cluster2`); set `PROXMOX_AGENT_CONTAINER_NAME` and the other `*_CONTAINER_NAME` variables when you run it to choose them yourself. It keeps them in that agent's `.env`, so a re-run (the upgrade) keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name. Give each directory a name of its own: Compose names a project after its directory alone, so `install.sh` refuses a directory named like one that already runs an agent elsewhere, before it changes anything. With Docker Compose, set the names in each agent's `.env` instead.
+
+The systemd unit assumes `/opt/oneuptime-proxmox-agent`: copy it under another name for another directory and change its `WorkingDirectory`. Pass the directory to the doctor script with `-d`.
+
 ## Run as a systemd Service
 
 To survive reboots without relying on Docker's restart policy alone, install the provided unit:
@@ -340,6 +370,10 @@ bash troubleshoot.sh                 # add -d <dir> if you installed outside /op
 
 The API token is wrong or lacks permissions. Re-check the token id format (`user@realm!tokenname`), the secret, and that the **PVEAuditor** role is granted on path `/` to the token and to its user.
 
+### The cluster shows "Can't read API"
+
+The agent is running, but it has not read the cluster from the Proxmox VE API for 15 minutes or more: the node it reads is down and no other node in `PVE_NODES` answers, the API token was revoked or lost the **PVEAuditor** role, or the agent's machine cannot reach port `8006` on any node. The cluster's pages keep what it last read. `troubleshoot.sh` checks each of these, and `docker logs oneuptime-pve-api-failover` says which node the agent reads and why it passed over the others.
+
 ### Only node metrics, no guest metrics
 
 Guest series (`qemu/*`, `lxc/*` ids) come from the cluster collector. The shipped config enables it (`cluster=1` scrape parameter) — if you customized the config, restore the `cluster: ["1"]` param.
@@ -379,6 +413,9 @@ docker logs -f oneuptime-proxmox-agent
 # View exporter logs (bundled exporter)
 docker logs -f oneuptime-pve-exporter
 
+# Which node the cluster is read from, and why
+docker logs -f oneuptime-pve-api-failover
+
 # View AI agent logs
 docker logs -f oneuptime-proxmox-ai-agent
 
@@ -388,3 +425,7 @@ docker run --rm --network container:oneuptime-pve-exporter curlimages/curl -s "h
 # ... and one node's start-on-boot and replication data
 docker run --rm --network container:oneuptime-pve-exporter curlimages/curl -s "http://localhost:9221/pve?target=<NODE>&cluster=0&node=1" | head
 ```
+
+## Remote Configuration (OpAMP) Roadmap
+
+Today, **Hosts** in OneUptime already receive centralized collector configuration over [OpAMP](https://oneuptime.com/docs/telemetry/hosts). The Proxmox Agent currently reads its local `otel-collector-config.yaml` and `.env` (using `ONEUPTIME_INGESTION_KEY`, with `ONEUPTIME_TELEMETRY_INGESTION_KEY` accepted as a legacy alias). Planned OpAMP support will let OneUptime push non-secret collector configuration updates remotely while keeping Proxmox API credentials local to the agent host and preserving full backwards compatibility with Docker Compose installs.

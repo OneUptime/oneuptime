@@ -8,9 +8,6 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Columns from "Common/UI/Components/ModelTable/Columns";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { Green, Red } from "Common/Types/BrandColors";
-import CallStatus from "Common/Types/Call/CallStatus";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Filter from "Common/UI/Components/ModelFilter/Filter";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -21,6 +18,13 @@ import BaseModel from "Common/Types/Workflow/Components/BaseModel";
 import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
 import { JSONObject } from "Common/Types/JSON";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import {
+  getNotificationLogStatusFilterOptions,
+  NotificationLogKind,
+  NOTIFICATION_LOGS_DOCUMENTATION,
+} from "./NotificationLogStatus";
 
 export interface CallLogsTableProps {
   query?: Query<BaseModel>;
@@ -39,14 +43,12 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
       field: { toNumber: true },
       title: "To",
       type: FieldType.Phone,
-      noValueMessage: "-",
     },
     {
       field: { fromNumber: true },
       title: "From",
       type: FieldType.Phone,
       hideOnMobile: true,
-      noValueMessage: "-",
     },
     {
       field: {
@@ -59,10 +61,9 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
       title: "User",
       type: FieldType.Text,
       hideOnMobile: true,
-      noValueMessage: "-",
       getElement: (item: CallLog): ReactElement => {
         if (!item["user"]) {
-          return <p>-</p>;
+          return <TableEmptyValue />;
         }
 
         return <UserElement user={item["user"] as User} />;
@@ -73,24 +74,35 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
       field: { status: true },
       title: "Status",
       type: FieldType.Text,
+      /*
+       * What the status means: Calling while it rings, then how it ended -
+       * Success when it was answered, yellow when nobody picked up (a missed
+       * call, a busy line, voicemail), red when it could not be made
+       * (#11138, #6586, #6594).
+       */
       getElement: (item: CallLog): ReactElement => {
-        if (item["status"]) {
-          return (
-            <Pill
-              isMinimal={false}
-              color={item["status"] === CallStatus.Success ? Green : Red}
-              text={item["status"] as string}
-            />
-          );
-        }
-        return <></>;
+        return (
+          <NotificationLogStatusPill
+            kind={NotificationLogKind.Call}
+            status={item.status}
+            statusMessage={item.statusMessage}
+          />
+        );
       },
     },
   ];
 
   const defaultFilters: Array<Filter<CallLog>> = [
     { field: { createdAt: true }, title: "Sent at", type: FieldType.Date },
-    { field: { status: true }, title: "Status", type: FieldType.Dropdown },
+    {
+      field: { status: true },
+      title: "Status",
+      type: FieldType.Dropdown,
+      // Every status a call can have, in the order it moves through them.
+      filterDropdownOptions: getNotificationLogStatusFilterOptions(
+        NotificationLogKind.Call,
+      ),
+    },
   ];
 
   return (
@@ -152,6 +164,7 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
             : "No call logs."
         }
         showRefreshButton={true}
+        documentationLink={NOTIFICATION_LOGS_DOCUMENTATION}
         columns={defaultColumns}
         filters={defaultFilters}
         actionButtons={[

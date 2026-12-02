@@ -1,5 +1,6 @@
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
+import { getKeptLookbackInSeconds } from "../../../../Types/SecurityEvent/SecurityEventRetention";
 import {
   SigmaCorrelation,
   SigmaCorrelationStep,
@@ -15,9 +16,13 @@ import {
   describeSigmaTimespan,
   minimumCountFor,
 } from "../../../../Utils/SecurityEvent/Sigma/SigmaRuleSetParser";
-import { DetectionMatchGroup } from "../../../Services/SecurityEventService";
+import {
+  DetectionArrivalRead,
+  DetectionMatchGroup,
+} from "../../../Services/SecurityEventService";
 import { Statement } from "../../AnalyticsDatabase/Statement";
 import CorrelationQueries, {
+  CORRELATION_GROUP_VALUE_SEPARATOR,
   CORRELATION_TEMPORAL_CANDIDATE_LIMIT,
   CorrelationCountRow,
   CorrelationNewValueRow,
@@ -45,6 +50,19 @@ import CorrelationQueries, {
  *     step came before this run still counts when its last step is in it.
  *   - new_value: this run's window, against the timespan of history before
  *     it.
+ *
+ * Given what the project keeps (`kept`, #10432), every read is of the
+ * events still kept, and a new value is new against the history that is:
+ * a First seen rule whose timespan is longer than the retention says the
+ * span it could see ("First awsRegion in 15 days"), never one whose older
+ * events were deleted.
+ *
+ * In real time (`arrival`) a run is the window of the rule's interval one
+ * write's events fall in, read as it stood when the write came in, and a
+ * group is reported only when the write is what made it match
+ * (CorrelationQueries): a burst once, as the event that makes the count
+ * arrives; a sequence once, as its last step does; a new value as it is
+ * first seen.
  */
 
 export interface CorrelationMatchResult {
@@ -63,6 +81,19 @@ export interface CorrelationRuleMatchInput {
   endTime: Date;
   maxGroups: number;
   restrictTo?: Statement | undefined;
+  // In real time: the window as one write found it.
+  arrival?: DetectionArrivalRead | undefined;
+  /*
+   * How long the project keeps security events, and the moment the run
+   * reads at: only events kept then are read, and a new value's history
+   * reaches back no further than they do.
+   */
+  kept?: CorrelationKeptEvents | undefined;
+}
+
+export interface CorrelationKeptEvents {
+  retentionInDays: number;
+  at: Date;
 }
 
 // "3 minutes", "45 seconds", "less than a second": how far apart two times are.
@@ -93,7 +124,61 @@ function groupValueOf(values: Array<string>): string {
     .filter((value: string): boolean => {
       return value.length > 0;
     })
-    .join(" / ");
+    .join(CORRELATION_GROUP_VALUE_SEPARATOR);
+}
+
+/*
+ * Where a sequence's run starts reading: its timespan before the run's
+ * window, and an event_count step's own timespan before that, which it
+ * looks back to count.
+ */
+function getTemporalReadFrom(data: {
+  correlation: SigmaCorrelation;
+  steps: Array<SigmaCorrelationStep>;
+  startTime: Date;
+}): Date {
+  let longestStepSpanInSeconds: number = 0;
+
+  for (const step of data.steps) {
+    if (step.count) {
+      longestStepSpanInSeconds = Math.max(
+        longestStepSpanInSeconds,
+        step.count.correlation.timespanInSeconds,
+      );
+    }
+  }
+
+  return OneUptimeDate.addRemoveSeconds(
+    data.startTime,
+    -(data.correlation.timespanInSeconds + longestStepSpanInSeconds),
+  );
+}
+
+/*
+ * Where the events a correlation's run matched start (#9795), for keeping
+ * them: a count's rolling window, from the step a timespan before the run;
+ * a sequence's, from its timespan (and an event_count step's) before the
+ * run; a new value's, the run's own window - what came before it is the
+ * history its values are new against, not what it matched.
+ */
+export function getCorrelationMatchedEventsStart(data: {
+  correlation: SigmaCorrelation;
+  steps: Array<SigmaCorrelationStep>;
+  startTime: Date;
+}): Date {
+  switch (data.correlation.type) {
+    case SigmaCorrelationType.EventCount:
+    case SigmaCorrelationType.ValueCount:
+      return getCorrelationRollingWindow({
+        timespanInSeconds: data.correlation.timespanInSeconds,
+        startTime: data.startTime,
+      }).readFrom;
+    case SigmaCorrelationType.Temporal:
+    case SigmaCorrelationType.TemporalOrdered:
+      return getTemporalReadFrom(data);
+    default:
+      return data.startTime;
+  }
 }
 
 function groupFieldsOf(
@@ -161,6 +246,8 @@ export default class CorrelationRuleMatcher {
       startTime: input.startTime,
       endTime: input.endTime,
       restrictTo: input.restrictTo,
+      arrival: input.arrival,
+      keptAt: input.kept?.at,
     };
 
     const rows: Array<CorrelationCountRow> =
@@ -206,21 +293,7 @@ export default class CorrelationRuleMatcher {
     const timespanMs: number = input.correlation.timespanInSeconds * 1000;
 
     // An event_count step looks back its own timespan before it happens.
-    let longestStepSpanInSeconds: number = 0;
-
-    for (const step of input.steps) {
-      if (step.count) {
-        longestStepSpanInSeconds = Math.max(
-          longestStepSpanInSeconds,
-          step.count.correlation.timespanInSeconds,
-        );
-      }
-    }
-
-    const readFrom: Date = OneUptimeDate.addRemoveSeconds(
-      input.startTime,
-      -(input.correlation.timespanInSeconds + longestStepSpanInSeconds),
-    );
+    const readFrom: Date = getTemporalReadFrom(input);
 
     const stepMinimums: Array<number> = input.steps.map(
       (step: SigmaCorrelationStep): number => {
@@ -249,6 +322,8 @@ export default class CorrelationRuleMatcher {
           startTime: input.startTime,
           endTime: input.endTime,
           restrictTo: input.restrictTo,
+          arrival: input.arrival,
+          keptAt: input.kept?.at,
         },
         correlation: input.correlation,
         steps: input.steps,
@@ -260,11 +335,15 @@ export default class CorrelationRuleMatcher {
     const notBefore: number = input.startTime.getTime();
     const groups: Array<DetectionMatchGroup> = [];
 
-    for (const row of rows) {
-      // When each step happened: every event of a rule step, the count reached for a counting step.
-      const happened: Array<Array<number>> = input.steps.map(
+    // When each step happened: every event of a rule step, the count reached for a counting step.
+    const happenedAt: (
+      stepTimes: Array<Array<number>>,
+    ) => Array<Array<number>> = (
+      stepTimes: Array<Array<number>>,
+    ): Array<Array<number>> => {
+      return input.steps.map(
         (step: SigmaCorrelationStep, index: number): Array<number> => {
-          const times: Array<number> = row.stepTimes[index] || [];
+          const times: Array<number> = stepTimes[index] || [];
 
           return step.count
             ? countStepTimes(
@@ -275,12 +354,35 @@ export default class CorrelationRuleMatcher {
             : times;
         },
       );
+    };
 
-      const match: CorrelationMatch | null = ordered
+    const findMatch: (
+      happened: Array<Array<number>>,
+    ) => CorrelationMatch | null = (
+      happened: Array<Array<number>>,
+    ): CorrelationMatch | null => {
+      return ordered
         ? findOrderedChain(happened, timespanMs, notBefore)
         : findTogetherWindow(happened, timespanMs, minimumSteps, notBefore);
+    };
+
+    for (const row of rows) {
+      const match: CorrelationMatch | null = findMatch(
+        happenedAt(row.stepTimes),
+      );
 
       if (!match) {
+        continue;
+      }
+
+      /*
+       * In real time, a sequence the run had found already, with what came
+       * in before the write, was reported by the write that completed it.
+       */
+      if (
+        input.arrival &&
+        findMatch(happenedAt(row.stepTimesBefore || [])) !== null
+      ) {
         continue;
       }
 
@@ -334,6 +436,8 @@ export default class CorrelationRuleMatcher {
           startTime: input.startTime,
           endTime: input.endTime,
           restrictTo: input.restrictTo,
+          arrival: input.arrival,
+          keptAt: input.kept?.at,
         },
         historyFrom,
         correlation: input.correlation,
@@ -342,8 +446,17 @@ export default class CorrelationRuleMatcher {
       });
 
     const fields: string = input.correlation.condition.fields.join(" / ");
+    /*
+     * The history a value was new against: the timespan, or what the
+     * project keeps when that is shorter - never more than was read.
+     */
     const span: string = describeSigmaTimespan(
-      input.correlation.timespanInSeconds,
+      input.kept
+        ? getKeptLookbackInSeconds({
+            lookbackInSeconds: input.correlation.timespanInSeconds,
+            retentionInDays: input.kept.retentionInDays,
+          })
+        : input.correlation.timespanInSeconds,
     );
 
     return {

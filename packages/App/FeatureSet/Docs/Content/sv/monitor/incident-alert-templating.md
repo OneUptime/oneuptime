@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### Öppna monitorns kriterier
 
-Gå till **Monitorer**, öppna monitorn och klicka på **Kriterier** i dess sidomeny. Klicka på **Redigera Övervakningskriterier**.
+Gå till **Monitorer**, öppna monitorn och klicka på **Kriterier** i dess sidomeny. Klicka på **Redigera kriterier**.
 
 ### Slå på incidenten eller larmet
 
@@ -196,7 +196,7 @@ Dessa beskriver serien som en grupperad monitor öppnade incidenten för: en pod
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | När förfrågan togs emot, som en ISO 8601-tidsstämpel. | `string` |
 
-När kriteriet har **Group incidents and alerts by a payload field** påslaget är grupperingsnyckeln också en variabel, uppkallad efter det **sista segmentet** av grupperingssökvägen: gruppering efter `requestBody.alerts[*].labels.alertname` ger `{{alertname}}`, och gruppering efter `requestBody.alerts[*].fingerprint` ger `{{fingerprint}}`. Hela `requestBody` finns fortfarande bredvid.
+När kriteriet har **Gruppera incidenter och larm efter ett fält i nyttolasten** påslaget är grupperingsnyckeln också en variabel, uppkallad efter det **sista segmentet** av grupperingssökvägen: gruppering efter `requestBody.alerts[*].labels.alertname` ger `{{alertname}}`, och gruppering efter `requestBody.alerts[*].fingerprint` ger `{{fingerprint}}`. Hela `requestBody` finns fortfarande bredvid.
 
 > [!NOTE]
 > `[*]` fungerar bara i fälten för grupperingssökvägen. I en mall läser den ingenting, så platshållaren blir kvar som den skrevs. `{{requestBody.alerts[0].annotations.summary}}` läser alltid det första larmet i payloaden, inte den som incidenten öppnades för: använd grupperingsvariabeln och payloadens gemensamma fält, som `commonLabels` och `commonAnnotations`. Se [Övervakning av inkommande förfrågningar](/docs/monitor/incoming-request-monitor).
@@ -226,10 +226,10 @@ I en titel kapas var och en till en rad på högst 150 tecken. Beskrivningar och
 
 | Variabel | Vad den innehåller | Typ |
 | --- | --- | --- |
-| `isOnline` | Om tidsservern svarade på probens förfrågan. | `boolean` |
+| `isOnline` | Om tidsservern svarade på sondens förfrågan. | `boolean` |
 | `isSynchronized` | Om den svarade med stratum 1 till 15, utan leap-larmet och med riktiga tidsstämplar. | `boolean` |
 | `stratum` | Det stratum servern rapporterade: 1 för en primär server, 16 när den inte är synkroniserad, 0 för en kiss-o'-death. | `number` |
-| `clockOffsetInMs` | Hur långt serverns klocka är från probens, i millisekunder. Positivt betyder att servern ligger före. | `number` |
+| `clockOffsetInMs` | Hur långt serverns klocka är från sondens, i millisekunder. Positivt betyder att servern ligger före. | `number` |
 | `referenceId` | Vad servern synkroniserar mot: en källa som `GPS` på stratum 1, eller adressen till servern ovanför den. | `string` |
 | `leapIndicator` | 0 till 2 när allt är i ordning, 3 när servern säger att klockan inte är synkroniserad. | `number` |
 | `kissCode` | Med stratum 0 den kod på fyra bokstäver som servern skickade i stället för tiden, som `RATE`. | `string` |
@@ -416,6 +416,11 @@ För att visa skärmbilden från varje misslyckad körning lägger du bilden i e
 | `trapOid` | Trapens OID. Bara när en SNMP-trap utlöste kontrollen. | `string` |
 | `trapSourceIp` | Adressen som trapen kom från. Bara när en SNMP-trap utlöste kontrollen. | `string` |
 | `trapVarbinds` | Trapens varbinds, var och en som `{oid, value}`. Bara när en SNMP-trap utlöste kontrollen. | `Array<Object>` |
+| `trapInterface` | Gränssnittet som trapen gäller: namnet som trapen bär, annars det som enhetens senaste walk registrerade för dess index. Bara när en SNMP-trap utlöste kontrollen. | `string` |
+| `trapAlarmCounter` | Vid en RMON-larmtrap (ett MDS-port-monitor-larm) räknaren som passerade sitt tröskelvärde. Tom för varje annan trap. | `string` |
+| `trapAlarmDirection` | Vid en RMON-larmtrap `rising` eller `falling`. Tom för varje annan trap. | `string` |
+| `trapAlarmValue` | Vid en RMON-larmtrap räknarens värde när den passerade sitt tröskelvärde. Tom för varje annan trap. | `string` |
+| `trapAlarmThreshold` | Vid en RMON-larmtrap tröskelvärdet som räknaren passerade. Tom för varje annan trap. | `string` |
 
 En nätverksenhet pingas vid varje avsökning och gås bara igenom via SNMP när den har inloggningsuppgifter, så **`isOnline` är den enda variabeln ovan som en enhet med bara ping fyller i**: alla andra kommer från SNMP-genomgången och blir kvar som de skrevs utan den. Börja med `{{isOnline}}` och enhetens namn i mallar som kan användas för enheter utan inloggningsuppgifter. Se [Nätverksenhets-övervakning](/docs/monitor/network-device-monitor#vad-en-avsökning-faktiskt-gör) för vad varje typ av avsökning samlar in.
 
@@ -423,7 +428,7 @@ En nätverksenhet pingas vid varje avsökning och gås bara igenom via SNMP när
 
 | Variabel | Vad den innehåller | Typ |
 | --- | --- | --- |
-| `isOnline` | Om proben kunde ansluta och köra basfrågan. Saknade mätvärden gör den aldrig falsk. | `boolean` |
+| `isOnline` | Om sonden kunde ansluta och köra basfrågan. Saknade mätvärden gör den aldrig falsk. | `boolean` |
 | `responseTimeInMs` | Tiden det tog att ansluta och köra basfrågan, i millisekunder. | `number` |
 | `failureCause` | Varför kontrollen misslyckades, när den gjorde det. | `string` |
 | `connectionError` | Anslutningsfelet, utan inloggningsuppgifter eller anslutningssträngen. | `string` |
@@ -452,17 +457,17 @@ Serienamnen i `metrics` innehåller punkter, som `oneuptime.monitor.database.con
 
 ### Mätvärdes- och infrastrukturmonitorer
 
-Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, Ceph-, Storage Array- och IoT Device-monitorer har en egen variabel:
+Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, XCP-ng-, Ceph-, Lagringsarray- och IoT-enhet-monitorer har en egen variabel:
 
 | Variabel | Vad den innehåller | Typ |
 | --- | --- | --- |
 | `metricName` | Namnet på mätvärdet som monitorns första fråga läser, som `container.cpu.time`. | `string` |
 
-Grupperade har de också värdet för varje attribut i **Gruppera efter**, och `seriesLabels`: se [Värden från en grupperad monitor](#värden-från-en-grupperad-monitor). Mallarna för IoT Device-monitorn grupperar efter enhet, så en monitor som skapats från en av dem har också `{{device.id}}`.
+Grupperade har de också värdet för varje attribut i **Gruppera efter**, och `seriesLabels`: se [Värden från en grupperad monitor](#värden-från-en-grupperad-monitor). Mallarna för IoT-enhet-monitorn grupperar efter enhet, så en monitor som skapats från en av dem har också `{{device.id}}`.
 
 ### Andra monitortyper
 
-Logs-, Traces-, Exceptions-, Security Events-, AI / LLM- och SQL Query-monitorer har inga egna variabler. Använd [variablerna som alla monitorer har](#variabler-som-alla-monitorer-har), och på en grupperad Logs-monitor [gruppvärdena](#värden-från-en-grupperad-monitor).
+Logs-, Traces-, Exceptions-, Säkerhetshändelser-, AI / LLM- och SQL-fråga-monitorer har inga egna variabler. Använd [variablerna som alla monitorer har](#variabler-som-alla-monitorer-har), och på en grupperad Logs-monitor [gruppvärdena](#värden-från-en-grupperad-monitor).
 
 ## Exempel
 

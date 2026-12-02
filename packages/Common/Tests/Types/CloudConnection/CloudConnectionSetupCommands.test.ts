@@ -5,8 +5,10 @@ import {
   AWS_LOG_READ_ACTION_GROUP,
   AWS_ORGANIZATION_ACTION_GROUP,
   AWS_READ_ONLY_ACTIONS,
+  isAwsActionGranted,
   AWS_READ_ONLY_ACTION_GROUPS,
   AWS_SCOPED_READ_RESOURCES,
+  AZURE_COMMITMENT_READER_ROLES,
   AZURE_COST_ROLE,
   AZURE_READ_ONLY_ROLE,
   CLOUD_CONNECTION_READ_ONLY_NAME,
@@ -35,7 +37,10 @@ import {
   getCloudConnectionSetupCommand,
   getGcpSetupCommand,
 } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import escapeRegExp from "../../../Utils/RegExpEscape";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * The one command each cloud's setup step shows creates access that can
@@ -197,26 +202,101 @@ describe("AWS", () => {
     ]);
   });
 
-  test("no action is one no reader calls: of billing, only the daily costs and the ways to spend less; no health entities", () => {
+  test("no action is one no reader calls: of billing, only Cost Explorer's reads, the Savings Plans bought, and the ways to spend less; no health entities", () => {
     /*
-     * The costs lane reads Cost Explorer's daily costs and Cost
-     * Optimization Hub's recommendations, and nothing else of billing:
-     * no budgets, no invoices, no payment details (aws-portal).
+     * The costs lane reads Cost Explorer's daily costs, billed, amortized
+     * and net (each resource's too, for a connection with Costs per
+     * resource on), the savings lane how much of them the Savings Plans
+     * and Reserved Instances cover and how much of those is used, each
+     * plan and reservation with its own use, the Savings Plans bought, and
+     * Cost Optimization Hub's recommendations with what each commitment
+     * would buy - and nothing else of billing: no budgets, no invoices, no
+     * payment details (aws-portal), nothing that buys or returns a plan.
      */
-    expect(
-      AWS_READ_ONLY_ACTIONS.filter((action: string): boolean => {
+    const billing: Array<string> = AWS_READ_ONLY_ACTIONS.filter(
+      (action: string): boolean => {
         return (
           action.startsWith("ce:") ||
           action.startsWith("cost-optimization-hub:") ||
+          action.startsWith("savingsplans:") ||
           action.startsWith("aws-portal:") ||
           action.startsWith("budgets:") ||
           action.startsWith("billing:")
         );
-      }),
-    ).toEqual([
-      "ce:GetCostAndUsage",
+      },
+    );
+
+    expect(billing).toEqual([
+      "ce:GetCostAndUsage*",
+      "ce:GetSavingsPlans*",
+      "ce:GetReservation*",
+      "savingsplans:DescribeSavingsPlans",
       "cost-optimization-hub:ListRecommendations",
+      "cost-optimization-hub:GetRecommendation",
     ]);
+
+    // Cost Explorer's families are its reads, and none of its writes.
+    for (const write of [
+      "ce:CreateAnomalyMonitor",
+      "ce:UpdateCostAllocationTagsStatus",
+      "ce:StartSavingsPlansPurchaseRecommendationGeneration",
+      "ce:DeleteAnomalySubscription",
+      "savingsplans:CreateSavingsPlan",
+      "savingsplans:ReturnSavingsPlan",
+      "savingsplans:DeleteQueuedSavingsPlan",
+    ]) {
+      expect({ write, granted: isAwsActionGranted(write) }).toEqual({
+        write,
+        granted: false,
+      });
+    }
+
+    const readers: string = [
+      "Aws/AwsCosts.ts",
+      "Aws/AwsResourceCosts.ts",
+      "Aws/AwsCommitments.ts",
+      "Aws/AwsCommitmentInventory.ts",
+    ]
+      .map((file: string): string => {
+        return fs.readFileSync(
+          path.join(__dirname, "../../../Server/Utils/CloudConnection", file),
+          "utf8",
+        );
+      })
+      .join("\n");
+    const sent: Array<string> = Array.from(
+      readers.matchAll(/"AWSInsightsIndexService\.([A-Za-z]+)"/g),
+    ).map((match: RegExpMatchArray): string => {
+      return `ce:${match[1]!}`;
+    });
+
+    // Every Cost Explorer call a reader sends is granted...
+    expect(sent.length).toBeGreaterThanOrEqual(8);
+    for (const action of sent) {
+      expect({ action, granted: isAwsActionGranted(action) }).toEqual({
+        action,
+        granted: true,
+      });
+    }
+
+    // ...and every family granted is one a reader calls.
+    for (const family of billing.filter((entry: string): boolean => {
+      return entry.startsWith("ce:");
+    })) {
+      expect({
+        family,
+        called: sent.some((action: string): boolean => {
+          return isAwsActionGranted(action, [family]);
+        }),
+      }).toEqual({ family, called: true });
+    }
+
+    // The Savings Plans API's one read, and Cost Optimization Hub's two.
+    expect(readers).toContain('path: "/DescribeSavingsPlans"');
+    expect(readers).toContain(
+      '"CostOptimizationHubService.ListRecommendations"',
+    );
+    expect(readers).toContain('"CostOptimizationHubService.GetRecommendation"');
     expect(
       AWS_READ_ONLY_ACTION_GROUPS.map((group: { purpose: string }): string => {
         return group.purpose;
@@ -228,11 +308,16 @@ describe("AWS", () => {
       ]),
     );
 
-    expect(AWS_READ_ONLY_ACTIONS).not.toContain(
-      "health:DescribeAffectedEntities",
-    );
-    expect(AWS_READ_ONLY_ACTIONS).toContain("health:DescribeEvents");
-    expect(AWS_READ_ONLY_ACTIONS).toContain("health:DescribeEventDetails");
+    /*
+     * The health events and their details, as one entry (#10504): it
+     * grants AWS Health's event reads, and not which of the account's
+     * resources an event affected.
+     */
+    expect(AWS_READ_ONLY_ACTIONS).toContain("health:DescribeEvent*");
+    expect(isAwsActionGranted("health:DescribeEvents")).toBe(true);
+    expect(isAwsActionGranted("health:DescribeEventDetails")).toBe(true);
+    expect(isAwsActionGranted("health:DescribeAffectedEntities")).toBe(false);
+    expect(isAwsActionGranted("health:DescribeEntityAggregates")).toBe(false);
   });
 
   test("an account's own role may not list an organization's accounts", () => {
@@ -289,8 +374,126 @@ describe("AWS", () => {
 
     for (const resource of AWS_SCOPED_READ_RESOURCES["apigateway:GET"]!) {
       expect(resource).not.toContain("apikeys");
-      expect(resource).toMatch(/::\/(restapis|apis)(\/\*)?$/);
+      expect(resource).toMatch(/::\/(restapis|apis)\*$/);
     }
+  });
+
+  /*
+   * What the API Gateway patterns cover, as IAM reads a resource pattern:
+   * * is any run of characters, slashes too, and ? any one character.
+   */
+  function isCoveredByApiGatewayRead(apiPath: string): boolean {
+    const arn: string = `arn:aws:apigateway:us-east-1::${apiPath}`;
+
+    return AWS_SCOPED_READ_RESOURCES["apigateway:GET"]!.some(
+      (pattern: string): boolean => {
+        const expression: string = pattern
+          .split("")
+          .map((character: string): string => {
+            if (character === "*") {
+              return ".*";
+            }
+
+            if (character === "?") {
+              return ".";
+            }
+
+            return escapeRegExp(character);
+          })
+          .join("");
+
+        return new RegExp(`^${expression}$`).test(arn);
+      },
+    );
+  }
+
+  test("API Gateway's read covers every path of an API's definition, and no key, usage plan or account path", () => {
+    for (const apiPath of [
+      "/restapis",
+      "/restapis/a1b2c3d4e5",
+      "/restapis/a1b2c3d4e5/stages/prod",
+      "/restapis/a1b2c3d4e5/resources/abc123/methods/GET",
+      "/apis",
+      "/apis/a1b2c3d4e5",
+      "/apis/a1b2c3d4e5/routes/r1",
+    ]) {
+      expect(isCoveredByApiGatewayRead(apiPath)).toBe(true);
+    }
+
+    for (const apiPath of [
+      "/apikeys",
+      "/apikeys/k1",
+      "/usageplans",
+      "/usageplans/u1/keys",
+      "/clientcertificates",
+      "/domainnames",
+      "/account",
+      "/vpclinks",
+      "/tags/arn",
+    ]) {
+      expect(isCoveredByApiGatewayRead(apiPath)).toBe(false);
+    }
+  });
+
+  test("an action is granted as IAM reads the policy: case aside, a star for any run of characters", () => {
+    for (const action of [
+      "elasticloadbalancing:DescribeTargetHealth",
+      "elasticloadbalancing:DescribeListeners",
+      "ElasticLoadBalancing:describeloadbalancers",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeSecurityGroups",
+    ]) {
+      expect({ action, granted: isAwsActionGranted(action) }).toEqual({
+        action,
+        granted: true,
+      });
+    }
+
+    for (const action of [
+      "elasticloadbalancing:DeleteLoadBalancer",
+      "elasticloadbalancing:ModifyListener",
+      "ec2:DescribeInstanceAttribute",
+      "ec2:Describe",
+      "s3:GetObject",
+    ]) {
+      expect({ action, granted: isAwsActionGranted(action) }).toEqual({
+        action,
+        granted: false,
+      });
+    }
+
+    expect(isAwsActionGranted("a:xbyc", ["a:x*y*c"])).toBe(true);
+    expect(isAwsActionGranted("a:xyc", ["a:x*y*c"])).toBe(true);
+    expect(isAwsActionGranted("a:xc", ["a:x*y*c"])).toBe(false);
+    expect(isAwsActionGranted("a:xyz", ["a:*z"])).toBe(true);
+    expect(isAwsActionGranted("a:z", ["a:z*z"])).toBe(false);
+  });
+
+  test("the only wildcards are Elastic Load Balancing's Describe, AWS Health's events and Cost Explorer's three read families", () => {
+    /*
+     * Each reads and nothing else: how load balancers are set up, AWS's
+     * events for the account, and Cost Explorer's costs, Savings Plans
+     * and reservations - one entry a family, so the access key's user's
+     * policy fits IAM's 2,048 characters.
+     */
+    expect(
+      AWS_READ_ONLY_ACTIONS.filter((action: string): boolean => {
+        return action.includes("*");
+      }),
+    ).toEqual([
+      "elasticloadbalancing:Describe*",
+      "health:DescribeEvent*",
+      "ce:GetCostAndUsage*",
+      "ce:GetSavingsPlans*",
+      "ce:GetReservation*",
+    ]);
+  });
+
+  test("the account's Elastic IPs are read, for the addresses its traffic leaves from (#10504)", () => {
+    expect(AWS_READ_ONLY_ACTIONS).toContain("ec2:DescribeAddresses");
+    expect(AWS_READ_ONLY_ACTIONS).toContain("ec2:DescribeNatGateways");
+    // Reading an address's reverse DNS record is not needed.
+    expect(isAwsActionGranted("ec2:DescribeAddressesAttribute")).toBe(false);
   });
 
   test("the policy fits an IAM inline policy's 10,240 characters with room to spare", () => {
@@ -534,14 +737,35 @@ describe("Azure", () => {
       'APP=$(echo "$OUT" | jq -r .appId)',
       // What the subscription costs, read-only, on the same scope.
       'az role assignment create --assignee "$APP" --role "Cost Management Reader" --scope "$SCOPE" > /dev/null',
+      /*
+       * The tenant's reservations and savings plans (#11011), read-only,
+       * where Azure lists them: only a Global Administrator with elevated
+       * access may grant these, so a refusal says so and the command goes on.
+       */
+      'az role assignment create --assignee "$APP" --role "Reservations Reader" --scope "/providers/Microsoft.Capacity" > /dev/null 2>&1 || echo "Reservations Reader was not granted: a Global Administrator with elevated access can run this line again to list reservations and savings plans." >&2',
+      'az role assignment create --assignee "$APP" --role "Savings plan Reader" --scope "/providers/Microsoft.BillingBenefits" > /dev/null 2>&1 || echo "Savings plan Reader was not granted: a Global Administrator with elevated access can run this line again to list reservations and savings plans." >&2',
       'END=$(az ad app credential list --id "$APP" --query "max([].endDateTime)" --output tsv)',
       `echo "$OUT" | jq --arg end "$END" '. + {endDateTime: $end}'`,
     ]);
     expect(AZURE_READ_ONLY_ROLE).toBe("Monitoring Reader");
     expect(AZURE_COST_ROLE).toBe("Cost Management Reader");
-    // Of billing, the reader of costs only: never a contributor.
-    expect(getAzureSetupCommand()).not.toContain("Cost Management Contributor");
-    expect(getAzureSetupCommand()).not.toContain("Billing");
+    // Of billing, the readers of costs and commitments only: never a contributor.
+    expect(getAzureSetupCommand()).not.toContain("Contributor");
+    expect(getAzureSetupCommand()).not.toContain('Administrator" --scope');
+    expect(
+      AZURE_COMMITMENT_READER_ROLES.every(
+        (entry: { role: string }): boolean => {
+          return entry.role.endsWith(" Reader");
+        },
+      ),
+    ).toBe(true);
+    // No billing account's role: the savings plans' provider scope is the only billing word.
+    expect(
+      getAzureSetupCommand().replace(
+        /\/providers\/Microsoft\.BillingBenefits/g,
+        "",
+      ),
+    ).not.toContain("Billing");
   });
 
   test("for every subscription, the same on the tenant's root management group", () => {

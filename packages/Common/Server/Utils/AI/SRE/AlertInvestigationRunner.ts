@@ -27,6 +27,9 @@ import {
 } from "../../../Services/AIService";
 import AIInvestigationEngine from "./AIInvestigationEngine";
 import AIMemory from "./AIMemory";
+import ReadAudienceReader from "../../ReadAudience/ReadAudienceReader";
+import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
+import InvestigationAccessForAudience from "./InvestigationAccessForAudience";
 import AIInvestigationQueue from "./InvestigationQueue";
 import AIConfidenceSignal, { ConfidenceSignal } from "./ConfidenceSignal";
 import FixFromIncidentTaskTrigger from "./FixFromIncidentTaskTrigger";
@@ -351,7 +354,20 @@ export default class AIAlertInvestigationRunner {
     const contextNotes: Array<AIRunEventResultSummary> = [];
     // When the alert started: where a check for its logs begins.
     let subjectStartedAt: Date | undefined = undefined;
+    /*
+     * Who reads the report: everyone who may see the alert. The starting
+     * context and every tool read only what all of them may read (#9576).
+     * Worked out first: a run that cannot tell who its readers are does not
+     * read for them as OneUptime - it is retried, as a context that cannot
+     * be read is.
+     */
+    let readAudience: ReadAudience;
     try {
+      readAudience = await ReadAudienceReader.forSubject({
+        projectId,
+        alertId,
+      });
+
       const contextData: AlertContextData =
         await AlertAIContextBuilder.buildAlertContext({
           alertId,
@@ -361,15 +377,18 @@ export default class AIAlertInvestigationRunner {
 
       /*
        * Recurrence memory, as an incident's investigation has it: the
-       * project's resolved alerts of the same monitor (its series first) or
-       * labels, with what caused them and the fix OneUptime AI made when it
-       * was verified, so a recurrence names the fix that worked last time.
+       * project's resolved alerts of the same monitor (its series first),
+       * labels or services, or whose words say the same thing happened, with
+       * what caused them and the fix OneUptime AI made when it was verified,
+       * so a recurrence names the fix that worked last time - and what it has
+       * learned about the alert's services (AIMemory, ServiceKnowledge).
        * Never a private alert. Enrichment only: it answers "" on any error.
        */
       const priorCasesContext: string =
         await AIMemory.getPriorSimilarAlertsContext({
           projectId,
           currentAlertId: alertId,
+          readAudience,
         });
 
       contextSummary =
@@ -387,6 +406,7 @@ export default class AIAlertInvestigationRunner {
         linked = await LinkedInfrastructureContext.readForAlert({
           projectId,
           alertId,
+          readAudience,
         });
         const linkedNote: AIRunEventResultSummary | null =
           LinkedInfrastructureContext.buildActivityNote(linked);
@@ -413,6 +433,7 @@ export default class AIAlertInvestigationRunner {
           await InvestigationImpactContext.readForAlert({
             projectId,
             alertId,
+            readAudience,
           }),
         );
       } catch (error) {
@@ -434,6 +455,7 @@ export default class AIAlertInvestigationRunner {
             subjectKind: "alert",
             subjectId: alertId,
             linked,
+            readAudience,
           });
         const changesNote: AIRunEventResultSummary | null =
           RecentChangesContext.buildActivityNote(recentChanges);
@@ -456,11 +478,14 @@ export default class AIAlertInvestigationRunner {
        * is exactly what it did before clusters could be reached at all.
        */
       try {
-        clusterStatuses =
-          await KubernetesClusterAiAccessService.getStatusesForSubject({
-            projectId,
-            alertId,
-          });
+        clusterStatuses = await InvestigationAccessForAudience.keepClusters({
+          statuses:
+            await KubernetesClusterAiAccessService.getStatusesForSubject({
+              projectId,
+              alertId,
+            }),
+          readAudience,
+        });
       } catch (error) {
         logger.error(
           `AI: could not resolve cluster access for alert ${alertId.toString()}; investigating with OneUptime data only: ${error}`,
@@ -478,9 +503,12 @@ export default class AIAlertInvestigationRunner {
        */
       try {
         const statuses: Array<ResourceAiAccessStatus> =
-          await ResourceAiAccessService.getStatusesForSubject({
-            projectId,
-            alertId,
+          await InvestigationAccessForAudience.keepResources({
+            statuses: await ResourceAiAccessService.getStatusesForSubject({
+              projectId,
+              alertId,
+            }),
+            readAudience,
           });
         const section: string =
           ResourceAccessContext.buildContextSection(statuses);
@@ -506,6 +534,7 @@ export default class AIAlertInvestigationRunner {
             : [],
           focusText: `${contextData.alert.title || ""}\n${contextData.alert.rootCause || ""}`,
           seriesLabels: contextData.alert.seriesLabels,
+          readAudience,
         });
       } catch (error) {
         logger.error(
@@ -524,6 +553,7 @@ export default class AIAlertInvestigationRunner {
           projectId,
           alertId,
           now: OneUptimeDate.getCurrentDate(),
+          readAudience,
         });
       } catch (error) {
         logger.error(
@@ -541,6 +571,7 @@ export default class AIAlertInvestigationRunner {
       const outcome: "requeued" | "finalized" | "noop" =
         await AIInvestigationQueue.failOrRequeue({
           aiRunId,
+          projectId,
           attemptCount,
           errorMessage: `Failed to build alert context: ${
             error instanceof Error ? error.message : String(error)
@@ -558,16 +589,19 @@ export default class AIAlertInvestigationRunner {
     }
 
     /*
-     * How far the run may go, stated once: no time limit unless the project
-     * configured one. When it did, the engine enforces it between tool
-     * calls and the command toolkits plan every command's wait to end
-     * before it, so a command issued late in the run cannot outlive it (the
-     * loop cannot interrupt a tool once it is running).
+     * How far the run may go, stated once: the project's limits per run,
+     * and the lane's time limit (else the project's, else the default). The
+     * engine enforces the time limit between tool calls, and the command
+     * toolkits plan every command's wait to end before it, so a command
+     * issued late in the run cannot outlive it (the loop cannot interrupt a
+     * tool once it is running).
      */
     const runLimits: AIAgentRunLimits =
       await AIInvestigationEngine.getRunLimitsForProject(projectId, "Alert");
-    const runDeadlineAtMs: number | undefined =
-      AIAgentRunLimitsHelper.getDeadlineAtMs(runLimits, Date.now());
+    const runDeadlineAtMs: number = AIAgentRunLimitsHelper.getDeadlineAtMs(
+      runLimits,
+      Date.now(),
+    );
 
     // One pager for the run, so read_tool_output reads every toolkit's output.
     const outputPager: ToolOutputPager = new ToolOutputPager();
@@ -690,6 +724,7 @@ export default class AIAlertInvestigationRunner {
         extraTools,
         codeRepositoryAllowance,
         aiContextRules,
+        readAudience,
       });
     } finally {
       // Every session the run opened ends with it.
@@ -716,6 +751,8 @@ export default class AIAlertInvestigationRunner {
     codeRepositoryAllowance: CodeRepositoryAllowance;
     // The matching AI rules' AI context, read after the project's.
     aiContextRules: Array<AiContextRule>;
+    // Everyone who may see the alert: the tools read what all of them may.
+    readAudience: ReadAudience;
   }): Promise<void> {
     const {
       aiRunId,
@@ -731,6 +768,7 @@ export default class AIAlertInvestigationRunner {
       extraTools,
       codeRepositoryAllowance,
       aiContextRules,
+      readAudience,
     } = data;
 
     await AIInvestigationEngine.executeRun({
@@ -744,9 +782,7 @@ export default class AIAlertInvestigationRunner {
         contextSummary,
         promptOmissions,
         ...(contextNotes.length > 0 ? { contextNotes } : {}),
-        maxLlmCalls: runLimits.maxLlmCalls,
-        maxToolCalls: runLimits.maxToolCalls,
-        maxWallClockMs: runLimits.maxWallClockMs,
+        runLimits,
         ...(additionalInstructions.length > 0
           ? { additionalInstructions: additionalInstructions.join("\n\n") }
           : {}),
@@ -755,6 +791,12 @@ export default class AIAlertInvestigationRunner {
         ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
         persistCodeFixRecommendation: true,
         persistAnalysisTldr: true,
+        // Who and what it hurts, in numbers, for the folded step.
+        recordImpactNumbers: true,
+        // What it saw, kept for a replay after a prompt or model change.
+        recordForReplay: true,
+        // Everyone who may see the alert reads the report (#9576).
+        readAudience,
         // Says when the logs stood in the way, with a way forward.
         logStallSubject: {
           subjectType: "alert",

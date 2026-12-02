@@ -16,14 +16,22 @@ import CodeHostWriters, {
 import {
   CodeHostBranch,
   CodeHostCommitMade,
+  CodeHostFileContent,
+  CodeHostFileExpected,
   CodeHostFileWrite,
   CodeHostOpenedPullRequest,
 } from "../../CodeRepository/CodeHost/CodeHostTypes";
+import CodeHostFilesMovedError from "../../CodeRepository/CodeHost/CodeHostFilesMovedError";
+import {
+  truncateLongText,
+  truncateShortText,
+} from "../../Database/TruncateColumnValue";
 import OpenPullRequestCap, {
   OpenPullRequestCapDecision,
 } from "../CodeFix/OpenPullRequestCap";
 import {
   ObservabilityTool,
+  PreparedMutation,
   ToolArgs,
   ToolContext,
   ToolExecutionResult,
@@ -37,14 +45,56 @@ import {
   aiActionSentence,
   aiActionTerm,
 } from "../../../../Types/AI/AIActionWords";
-import { resolveTargetRepository } from "./CodeTools";
+import { readRepositoryFile, resolveTargetRepository } from "./CodeTools";
+import ChatCarriedRecords from "../Chat/ChatCarriedRecords";
+import CarriedRecords, {
+  CarriedRecordIds,
+} from "../../../../Types/AI/CarriedRecords";
 import PromptText from "../../../../Utils/AI/PromptText";
 import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryType";
 import {
   CodeHost,
   CodeHostFacts,
 } from "../../../../Types/CodeRepository/CodeHost";
+import { CODE_CHANGE_PROPOSED_ON_KEY } from "../../../../Types/CodeRepository/CodeChangeProposedOnKey";
+import {
+  CodeChangeProposedOn,
+  CodeFileProposedOn,
+  CodeFileUnseen,
+  CodeFileUnseenFinding,
+  findCodeFilesChangedSinceProposed,
+  readCodeChangeProposedOn,
+} from "../../../../Types/CodeRepository/CodeFileSeen";
+import {
+  CodeChangeKind,
+  CodeFileNow,
+  CodeFilesReadNow,
+  CodeFileTextNow,
+  UnseenCodeChange,
+  describeChangedSinceProposed,
+  describeValuesNotWrittenBack,
+  findCodeFilesValuesHidden,
+  findUnseenCodeChange,
+  getCodeChangeProposedOn,
+  getCodeChangesHoldingPlaceholders,
+  getCodeFilesSeenFromWrite,
+  getGitBlobSha,
+  readCodeFileTextsNow,
+  readCodeFileVersionsNow,
+  readCodeFilesNow,
+} from "./CodeFilesSeen";
+import { describeCodeFilesUnseenForReviewer } from "./CodeChangeReviewerNote";
+import {
+  CodeFileValuesRestored,
+  restoreCodeFileValuesHidden,
+} from "./CodeFileValuesRestored";
+import logger from "../../Logger";
 
+import {
+  AI_TOOL_CITATIONS,
+  AI_TOOL_CITATION_PLURALS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countedValue } from "./ReadTableWords";
 /*
  * Tools that let the chat agent WRITE code: commit to a branch, and open a
  * pull request.
@@ -365,10 +415,440 @@ function describeChanges(changes: Array<CodeHostFileWrite>): string {
     .join("\n");
 }
 
+/*
+ * WHAT A CODE CHANGE WOULD WRITE OVER THAT ASK AI NEVER SAW (issue #6313).
+ *
+ * Each file is written whole, from what read_code_file showed the model,
+ * and the commit is made on the branch as the branch is when it runs: a
+ * change pushed to a file after the read, or the branch's own version of a
+ * file read on another branch, is undone by it. So before the card is
+ * shown, the prepare reads each file the change writes on the branch the
+ * commit lands on - a pull request's base, the default branch - and holds
+ * it to what the conversation showed the model (ToolContext.recordsSeen,
+ * CodeFilesSeen), never to anything the model says:
+ *   - the card names the files the change would write over unseen, before
+ *     anyone approves it, and nothing more when there are none;
+ *   - in Auto-run, where nobody approves, such a change is not made: the
+ *     model is told to read the files again (notRunWithoutApproval);
+ *   - what the card was shown on goes into the arguments that run, over
+ *     whatever the model sent there: approved after a file changed again,
+ *     the change is not made (holdToWhatTheCardShowed).
+ *
+ * And held to what it writes (issue #6364): the model was shown what looks
+ * like a secret or personal data as a placeholder ("[redacted-ip]"), so a
+ * file it writes with more of a placeholder than the branch's file has
+ * writes the placeholder where the value was. Only such a file's text is
+ * read, beside the versions; the card says so, and in Auto-run the change
+ * is not made - reading again never shows the model the value.
+ *
+ * Reads only, and never throws for the model's mistakes or the host's:
+ * running the change says why it cannot be made. A caller that keeps no
+ * record of what the model saw gets the card as it always was.
+ */
+async function prepareCodeChange(data: {
+  change: CodeChangeKind;
+  args: JSONObject;
+  ctx: ToolContext;
+}): Promise<PreparedMutation> {
+  const prepared: JSONObject = { ...data.args };
+
+  // OneUptime's alone: whatever the model sent there is dropped.
+  delete prepared[CODE_CHANGE_PROPOSED_ON_KEY];
+
+  if (!data.ctx.recordsSeen) {
+    return { arguments: prepared };
+  }
+
+  try {
+    const changes: Array<CodeHostFileWrite> = parseFileChanges(data.args);
+    const repository: CodeRepository = await resolveTargetRepository(
+      data.ctx,
+      data.args,
+    );
+
+    assertChatWritesToRepository(repository);
+    await assertMayChangeRepository({ ctx: data.ctx, repository });
+
+    const writer: CodeHostWriter = await openWriter({
+      ctx: data.ctx,
+      repository,
+    });
+
+    /*
+     * The branch the commit lands on: the one named - once it is one chat
+     * may write to - or the default branch a pull request starts from.
+     */
+    let branchName: string | undefined = undefined;
+
+    if (data.change === CodeChangeKind.Commit) {
+      branchName = ToolArgs.getString(data.args, "branchName");
+
+      if (branchName) {
+        await assertBranchIsWritable({ repository, writer, branchName });
+      }
+    } else {
+      branchName = (await writer.getDefaultBranchName()) || undefined;
+    }
+
+    if (!branchName || !repository.id) {
+      return { arguments: prepared };
+    }
+
+    const readOnBranchName: string = branchName;
+
+    // The versions of every file, and the text of each written with a placeholder in it, read at once.
+    const [files, texts]: [Array<CodeFileNow>, Map<string, CodeFileTextNow>] =
+      await Promise.all([
+        readCodeFilesNow({
+          writer,
+          branchName,
+          filePaths: changes.map((change: CodeHostFileWrite): string => {
+            return change.filePath;
+          }),
+        }),
+        readCodeFileTextsNow({
+          filePaths: getCodeChangesHoldingPlaceholders(changes),
+          read: async (filePath: string): Promise<string | null> => {
+            const file: CodeHostFileContent | null = await readRepositoryFile({
+              ctx: data.ctx,
+              repository,
+              branchName: readOnBranchName,
+              filePath,
+            });
+
+            return file ? file.content : null;
+          },
+        }),
+      ]);
+
+    const unseen: UnseenCodeChange | null = findUnseenCodeChange({
+      change: data.change,
+      recordsSeen: data.ctx.recordsSeen,
+      repositoryId: repository.id.toString(),
+      branchName,
+      files,
+      valuesHidden: findCodeFilesValuesHidden({ changes, texts }),
+    });
+
+    prepared[CODE_CHANGE_PROPOSED_ON_KEY] = getCodeChangeProposedOn({
+      branchName,
+      files,
+      unseen: unseen ? unseen.findings : [],
+    }) as unknown as JSONObject;
+
+    return {
+      arguments: prepared,
+      ...(unseen
+        ? {
+            description: unseen.lines,
+            notRunWithoutApproval: unseen.notRunWithoutApproval,
+          }
+        : {}),
+    };
+  } catch (error) {
+    logger.debug(
+      `Ask AI could not check a code change before showing it; running it says why: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+
+    return { arguments: prepared };
+  }
+}
+
+// What an approved change was held to: its card's files, and each as the approval read it again.
+interface HeldChange {
+  proposedOn: CodeChangeProposedOn;
+  /*
+   * Each file as the approval read it again (issue #6331): the version the
+   * commit itself is then held to, so a push between that read and the
+   * commit is refused by the host, never written over.
+   */
+  expected: Array<CodeHostFileExpected>;
+}
+
+/*
+ * An approved change is made only on the files its card was shown on: one
+ * that changed on the branch since - or can no longer be read there - is
+ * no longer what the card said, so nothing is written. What the card was
+ * shown on is OneUptime's (the prepare); a file it could not read is held
+ * to nothing, as the card said.
+ */
+async function holdToWhatTheCardShowed(data: {
+  change: CodeChangeKind;
+  args: JSONObject;
+  writer: CodeHostWriter;
+  branchName: string;
+  changes: Array<CodeHostFileWrite>;
+}): Promise<HeldChange | null> {
+  const proposedOn: CodeChangeProposedOn | null = readCodeChangeProposedOn(
+    data.args[CODE_CHANGE_PROPOSED_ON_KEY],
+  );
+
+  if (!proposedOn) {
+    return null;
+  }
+
+  const held: CodeChangeProposedOn = {
+    ...proposedOn,
+    files: proposedOn.files.filter((file: CodeFileProposedOn): boolean => {
+      return data.changes.some((change: CodeHostFileWrite): boolean => {
+        return change.filePath === file.filePath;
+      });
+    }),
+  };
+
+  if (held.files.length === 0) {
+    return { proposedOn, expected: [] };
+  }
+
+  const now: CodeFilesReadNow = await readCodeFileVersionsNow({
+    writer: data.writer,
+    branchName: data.branchName,
+    filePaths: held.files.map((file: CodeFileProposedOn): string => {
+      return file.filePath;
+    }),
+  });
+
+  const changed: Array<string> = findCodeFilesChangedSinceProposed({
+    proposedOn: held,
+    now: now.files,
+  });
+
+  if (changed.length > 0) {
+    throw new BadDataException(
+      describeChangedSinceProposed({
+        change: data.change,
+        branchName: data.branchName,
+        filePaths: changed,
+      }),
+    );
+  }
+
+  return { proposedOn, expected: now.versions };
+}
+
+/*
+ * The text of a file in the version a commit is held to (issue #6388), or
+ * null when it cannot be read or is not that version: read again on the
+ * branch, and taken only when its git blob is the one the approval read -
+ * a version pushed in between is never the one values are written back
+ * from. A file the commit is not held to (the prepare could not read it,
+ * or there was no card) is read as the branch has it now.
+ */
+async function readFileTextHeldTo(data: {
+  ctx: ToolContext;
+  repository: CodeRepository;
+  branchName: string;
+  filePath: string;
+  // The version the commit is held to, when it is held to one.
+  version: CodeHostFileExpected | undefined;
+}): Promise<string | null> {
+  try {
+    const file: CodeHostFileContent | null = await readRepositoryFile({
+      ctx: data.ctx,
+      repository: data.repository,
+      branchName: data.branchName,
+      filePath: data.filePath,
+    });
+
+    if (!file) {
+      return null;
+    }
+
+    if (!data.version) {
+      return file.content;
+    }
+
+    const blobSha: string = (data.version.blobSha || "").trim().toLowerCase();
+    const read: string = getGitBlobSha(
+      file.content,
+      blobSha.length === 64 ? "sha256" : "sha1",
+    );
+
+    return read === blobSha ? file.content : null;
+  } catch (error) {
+    logger.debug(
+      `Ask AI could not read ${data.filePath} again to write its hidden values back: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+
+    return null;
+  }
+}
+
+/*
+ * THE VALUES HIDDEN FROM ASK AI, WRITTEN BACK (issue #6388).
+ *
+ * The model was shown what looks like a secret or personal data as a
+ * placeholder, so its version of a file holds one on every such line it
+ * kept as it read it. Before the commit, each file holding a placeholder
+ * is read in the version the commit is held to (readFileTextHeldTo), and
+ * each line it kept exactly as shown is written as the file has it there
+ * (CodeFileValuesRestored) - in memory, for this commit of that same file
+ * only: the change's arguments, the action's record, the tool's result and
+ * the logs never see the values.
+ *
+ * A file whose placeholders are not all written back - a line the model
+ * changed, two lines that read the same - is committed as the card said,
+ * when the card said so (CodeFileUnseen.ValuesHidden) and the person
+ * approved it anyway. When the card said nothing - every placeholder was
+ * written back on the version the card was shown on - and that is no
+ * longer so, or the file cannot be read again in that version, nothing is
+ * committed: a placeholder never lands where a value is without the card
+ * saying so first.
+ */
+async function writeHiddenValuesBack(data: {
+  change: CodeChangeKind;
+  ctx: ToolContext;
+  repository: CodeRepository;
+  // The branch the files were read on: the one committed to, or a pull request's base.
+  readOnBranchName: string;
+  changes: Array<CodeHostFileWrite>;
+  held: HeldChange | null;
+}): Promise<Array<CodeHostFileWrite>> {
+  const holding: Array<string> = getCodeChangesHoldingPlaceholders(
+    data.changes,
+  );
+
+  if (holding.length === 0) {
+    return data.changes;
+  }
+
+  const saidHidden: (filePath: string) => boolean = (
+    filePath: string,
+  ): boolean => {
+    return (data.held?.proposedOn.unseen || []).some(
+      (finding: CodeFileUnseenFinding): boolean => {
+        return (
+          finding.filePath === filePath &&
+          finding.unseen === CodeFileUnseen.ValuesHidden
+        );
+      },
+    );
+  };
+
+  const written: Map<string, string> = new Map<string, string>();
+  const notWrittenBack: Array<string> = [];
+
+  for (const change of data.changes) {
+    if (!holding.includes(change.filePath)) {
+      continue;
+    }
+
+    const version: CodeHostFileExpected | undefined = data.held?.expected.find(
+      (expected: CodeHostFileExpected): boolean => {
+        return expected.filePath === change.filePath;
+      },
+    );
+
+    // A file the branch does not have yet: no value of its own to write back.
+    const fileContent: string | null =
+      version && version.blobSha === null
+        ? null
+        : await readFileTextHeldTo({
+            ctx: data.ctx,
+            repository: data.repository,
+            branchName: data.readOnBranchName,
+            filePath: change.filePath,
+            version,
+          });
+
+    if (fileContent === null) {
+      if (!saidHidden(change.filePath)) {
+        notWrittenBack.push(change.filePath);
+      }
+
+      continue;
+    }
+
+    const restored: CodeFileValuesRestored = restoreCodeFileValuesHidden({
+      content: change.content,
+      fileContent,
+    });
+
+    if (
+      restored.placeholdersWritten.length > 0 &&
+      !saidHidden(change.filePath)
+    ) {
+      notWrittenBack.push(change.filePath);
+      continue;
+    }
+
+    written.set(change.filePath, restored.content);
+  }
+
+  if (notWrittenBack.length > 0) {
+    throw new BadDataException(
+      describeValuesNotWrittenBack({
+        change: data.change,
+        branchName: data.readOnBranchName,
+        filePaths: notWrittenBack,
+      }),
+    );
+  }
+
+  return data.changes.map((change: CodeHostFileWrite): CodeHostFileWrite => {
+    const content: string | undefined = written.get(change.filePath);
+
+    return content === undefined ? change : { ...change, content };
+  });
+}
+
+/*
+ * The commit of an approved change, held to the files as the approval read
+ * them again (issue #6331): a push that landed between that read and the
+ * commit - a teammate's, CI's, a merge queue's - makes the host refuse it,
+ * and nothing is written. Said as the approval's own refusal says it:
+ * read the files again, and propose the change again. A change held to
+ * nothing - a caller that keeps no record, a card that could not check its
+ * files - is written as the branch has it, as it always was.
+ */
+async function commitHeldToTheRead(data: {
+  change: CodeChangeKind;
+  writer: CodeHostWriter;
+  // The branch the commit is made on: the one named, or a pull request's new one.
+  branchName: string;
+  // The branch the files were read on: the same, or the pull request's base.
+  readOnBranchName: string;
+  changes: Array<CodeHostFileWrite>;
+  commitMessage: string;
+  held: HeldChange | null;
+}): Promise<CodeHostCommitMade> {
+  try {
+    return await data.writer.commitFiles({
+      branchName: data.branchName,
+      files: data.changes,
+      commitMessage: data.commitMessage,
+      ...(data.held && data.held.expected.length > 0
+        ? { expected: data.held.expected }
+        : {}),
+    });
+  } catch (error) {
+    if (error instanceof CodeHostFilesMovedError) {
+      throw new BadDataException(
+        describeChangedSinceProposed({
+          change: data.change,
+          branchName: data.readOnBranchName,
+          filePaths:
+            error.filePaths.length > 0
+              ? error.filePaths
+              : data.changes.map((change: CodeHostFileWrite): string => {
+                  return change.filePath;
+                }),
+        }),
+      );
+    }
+
+    throw error;
+  }
+}
+
 export const CommitCodeToBranchTool: ObservabilityTool = {
   name: "commit_code_to_branch",
   description:
-    "Commit file changes to an EXISTING branch of a connected repository on GitHub, GitLab, Forgejo or Gitea. Never commits to the default or a protected branch — those are refused. Use this only when the user names a branch to commit onto; otherwise prefer open_code_pull_request. Read each file with read_code_file first: content replaces the whole file.",
+    "Commit file changes to an EXISTING branch of a connected repository on GitHub, GitLab, Forgejo or Gitea. Never commits to the default or a protected branch — those are refused. Use this only when the user names a branch to commit onto; otherwise prefer open_code_pull_request. Read each file on that branch first, with read_code_file and branchName: content replaces the whole file.",
   isMutation: true,
   inputSchema: {
     type: "object",
@@ -405,6 +885,17 @@ export const CommitCodeToBranchTool: ObservabilityTool = {
         aiActionTerm(AI_ACTION_TERMS.aBranch),
     });
   },
+  // What the commit would write over that Ask AI never saw on the branch (issue #6313).
+  prepareMutation: async (
+    args: JSONObject,
+    ctx: ToolContext,
+  ): Promise<PreparedMutation> => {
+    return await prepareCodeChange({
+      change: CodeChangeKind.Commit,
+      args,
+      ctx,
+    });
+  },
   execute: async (
     args: JSONObject,
     ctx: ToolContext,
@@ -436,10 +927,33 @@ export const CommitCodeToBranchTool: ObservabilityTool = {
 
     await assertBranchIsWritable({ repository, writer, branchName });
 
-    const commit: CodeHostCommitMade = await writer.commitFiles({
-      branchName: branchName,
-      files: changes,
-      commitMessage: commitMessage,
+    // Only on the files the card was shown on (issue #6313), as the approval read them (issue #6331).
+    const held: HeldChange | null = await holdToWhatTheCardShowed({
+      change: CodeChangeKind.Commit,
+      args,
+      writer,
+      branchName,
+      changes,
+    });
+
+    // Each value hidden from Ask AI written back, for this commit only (issue #6388).
+    const files: Array<CodeHostFileWrite> = await writeHiddenValuesBack({
+      change: CodeChangeKind.Commit,
+      ctx,
+      repository,
+      readOnBranchName: branchName,
+      changes,
+      held,
+    });
+
+    const commit: CodeHostCommitMade = await commitHeldToTheRead({
+      change: CodeChangeKind.Commit,
+      writer,
+      branchName,
+      readOnBranchName: branchName,
+      changes: files,
+      commitMessage,
+      held,
     });
 
     return {
@@ -451,9 +965,29 @@ export const CommitCodeToBranchTool: ObservabilityTool = {
         `This commit is NOT merged and NOT on the default branch. Tell the user it is on ${branchName} and still needs review.`,
       ].join("\n"),
       rowCount: changes.length,
-      citationLabel: `Commit ${commit.commitSha.slice(0, 7)} on ${branchName} (${changes.length} file${changes.length === 1 ? "" : "s"})`,
+      // In the reader's language (issue #8311).
+      ...citationSentence(AI_TOOL_CITATIONS.commit, {
+        sha: commit.commitSha.slice(0, 7),
+        branch: branchName,
+        files: countedValue(AI_TOOL_CITATION_PLURALS.files, changes.length),
+      }),
       redactionCount: 0,
       isTruncated: false,
+      /*
+       * Ask AI now knows each file on the branch as it was written (issue
+       * #6313): with its values written back, as the branch has it, kept
+       * by a keyed fingerprint only.
+       */
+      ...(repository.id
+        ? {
+            recordSeen: getCodeFilesSeenFromWrite({
+              repositoryId: repository.id.toString(),
+              branchName,
+              files,
+              commitSha: commit.commitSha,
+            }),
+          }
+        : {}),
     };
   },
 };
@@ -461,7 +995,7 @@ export const CommitCodeToBranchTool: ObservabilityTool = {
 export const OpenCodePullRequestTool: ObservabilityTool = {
   name: "open_code_pull_request",
   description:
-    "Propose a code change: creates a new branch off the default branch, commits the changes, and opens a pull request (a merge request on GitLab), ready for review, for a human to review and merge. Works in repositories on GitHub, GitLab, Forgejo and Gitea. This is the safe, preferred way to change code from chat — it never writes to the default branch and never merges. Read each file with read_code_file first: content replaces the whole file.",
+    "Propose a code change: creates a new branch off the default branch, commits the changes, and opens a pull request (a merge request on GitLab), ready for review, for a human to review and merge. Works in repositories on GitHub, GitLab, Forgejo and Gitea. This is the safe, preferred way to change code from chat — it never writes to the default branch and never merges. Read each file on the default branch with read_code_file first: content replaces the whole file.",
   isMutation: true,
   inputSchema: {
     type: "object",
@@ -498,6 +1032,24 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
         aiActionTerm(AI_ACTION_TERMS.untitled),
     });
   },
+  /*
+   * What the pull request would write over that Ask AI never saw on the
+   * default branch it starts from (issue #6313). A person reviews its diff
+   * before it merges, but a diff that takes a teammate's change out again
+   * reads like part of the fix, so it is treated as a commit is: the card
+   * names the files, Auto-run does not open it, and approved anyway, the
+   * pull request says so for its reviewer.
+   */
+  prepareMutation: async (
+    args: JSONObject,
+    ctx: ToolContext,
+  ): Promise<PreparedMutation> => {
+    return await prepareCodeChange({
+      change: CodeChangeKind.PullRequest,
+      args,
+      ctx,
+    });
+  },
   execute: async (
     args: JSONObject,
     ctx: ToolContext,
@@ -523,6 +1075,21 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
 
     assertChatWritesToRepository(repository);
     await assertMayChangeRepository({ ctx, repository });
+
+    /*
+     * What the pull request's record carries: the chat's subject (#9186),
+     * whose words its title and description are written from, the incidents
+     * and alerts the chat opened one by one, and those of its lists the
+     * pull request quotes (#9242). Read before anything is written to the
+     * host, so a chat that cannot be read stops the pull request rather than
+     * leave it open and unrecorded.
+     */
+    const carried: CarriedRecordIds = await ChatCarriedRecords.ofPullRequest({
+      conversationId: ctx.conversationId,
+      pageContext: ctx.pageContext,
+      title,
+      description,
+    });
 
     /*
      * The same per-repository open-PR cap the autonomous fix agent obeys. Chat
@@ -557,6 +1124,28 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       );
     }
 
+    // Only on the files the card was shown on (issue #6313), as the approval read them (issue #6331).
+    const held: HeldChange | null = await holdToWhatTheCardShowed({
+      change: CodeChangeKind.PullRequest,
+      args,
+      writer,
+      branchName: baseBranchName,
+      changes,
+    });
+    const proposedOn: CodeChangeProposedOn | null = held
+      ? held.proposedOn
+      : null;
+
+    // Each value hidden from Ask AI written back, for this commit only (issue #6388).
+    const files: Array<CodeHostFileWrite> = await writeHiddenValuesBack({
+      change: CodeChangeKind.PullRequest,
+      ctx,
+      repository,
+      readOnBranchName: baseBranchName,
+      changes,
+      held,
+    });
+
     const headBranchName: string = buildAiBranchName(title);
 
     const created: boolean = await writer.createBranch({
@@ -570,18 +1159,41 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       );
     }
 
-    await writer.commitFiles({
+    /*
+     * The new branch starts as the base is now: a push to the base after
+     * the approval read it, to a file this writes, is on it too - and the
+     * commit, held to that read, is refused rather than undo it in the diff.
+     */
+    const commit: CodeHostCommitMade = await commitHeldToTheRead({
+      change: CodeChangeKind.PullRequest,
+      writer,
       branchName: headBranchName,
-      files: changes,
+      readOnBranchName: baseBranchName,
+      changes: files,
       commitMessage: ToolArgs.getString(args, "commitMessage") || title,
+      held,
     });
+
+    /*
+     * Approved although its card said it writes over what Ask AI never
+     * read: whoever reviews it may never have seen the card, so the pull
+     * request says it too.
+     */
+    const reviewerNote: string | null = proposedOn
+      ? describeCodeFilesUnseenForReviewer({
+          baseBranchName: baseBranchName,
+          findings: proposedOn.unseen,
+        })
+      : null;
 
     const pullRequest: CodeHostOpenedPullRequest = await writer.openPullRequest(
       {
         baseBranchName: baseBranchName,
         headBranchName: headBranchName,
         title: title,
-        body: `${description}\n\n---\n_Proposed by OneUptime AI from a chat conversation. Review carefully before merging: this change was written by an agent that reads production telemetry._`,
+        body: `${description}\n\n---\n_Proposed by OneUptime AI from a chat conversation. Review carefully before merging: this change was written by an agent that reads production telemetry._${
+          reviewerNote ? `\n\n${reviewerNote}` : ""
+        }`,
       },
     );
     const label: string = getPullRequestLabel(
@@ -609,8 +1221,18 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
     const record: AIAgentTaskPullRequest = new AIAgentTaskPullRequest();
     record.projectId = ctx.projectId;
     record.codeRepositoryId = repository.id!;
-    record.title = title;
-    record.description = description;
+
+    /*
+     * The row keeps a copy of the title and description, cut to fit their
+     * columns as CodeFixPullRequestRecord cuts a worker's: the title is
+     * ShortText (100 characters), the description LongText (500), and
+     * DatabaseService refuses anything longer. The model writes both, and a
+     * description that explains the change and cites its evidence often runs
+     * past 500. Copied whole, it got the row refused after the pull request
+     * was already open. The pull request itself keeps both whole.
+     */
+    record.title = truncateShortText(title);
+    record.description = truncateLongText(description);
     record.pullRequestId = pullRequest.id;
     record.pullRequestNumber = pullRequest.number;
     record.pullRequestState = pullRequest.state;
@@ -623,6 +1245,13 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
     if (ctx.props.userId) {
       record.createdByUserId = ctx.props.userId;
     }
+
+    /*
+     * A chat about a private incident or alert, or one that opened or
+     * quotes one: its pull request is read only by those who may read the
+     * record (AIRunOutputReadFilter, #9186, #9242).
+     */
+    CarriedRecords.writeTo(record, carried);
 
     await AIAgentTaskPullRequestService.create({
       data: record,
@@ -640,9 +1269,25 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
         `It is NOT merged. Give the user the link and say it needs their review.`,
       ].join("\n"),
       rowCount: changes.length,
-      citationLabel: `${writer.provider === CodeRepositoryType.GitLab ? "MR" : "PR"} ${label}: ${title}`,
+      ...citationSentence(
+        writer.provider === CodeRepositoryType.GitLab
+          ? AI_TOOL_CITATIONS.mergeRequest
+          : AI_TOOL_CITATIONS.pullRequest,
+        { number: label, title },
+      ),
       redactionCount: 0,
       isTruncated: false,
+      // Ask AI now knows each file on the new branch as it was written (issue #6313, #6388).
+      ...(repository.id
+        ? {
+            recordSeen: getCodeFilesSeenFromWrite({
+              repositoryId: repository.id.toString(),
+              branchName: headBranchName,
+              files,
+              commitSha: commit.commitSha,
+            }),
+          }
+        : {}),
     };
   },
 };

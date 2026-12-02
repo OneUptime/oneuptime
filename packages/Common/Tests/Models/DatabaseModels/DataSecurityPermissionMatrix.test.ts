@@ -1,9 +1,12 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecurityCheckSetting from "../../../Models/DatabaseModels/DataSecurityCheckSetting";
+import DataSecurityComplianceSetting from "../../../Models/DatabaseModels/DataSecurityComplianceSetting";
 import DataSecurityCustomDataType from "../../../Models/DatabaseModels/DataSecurityCustomDataType";
 import DataSecurityFlow from "../../../Models/DatabaseModels/DataSecurityFlow";
 import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import DataSecurityIssueFeed from "../../../Models/DatabaseModels/DataSecurityIssueFeed";
+import DataSecurityAiDecision from "../../../Models/DatabaseModels/DataSecurityAiDecision";
+import DataSecurityAiProposal from "../../../Models/DatabaseModels/DataSecurityAiProposal";
 import DataSecurityResidencyRule from "../../../Models/DatabaseModels/DataSecurityResidencyRule";
 import DataSecurityScan from "../../../Models/DatabaseModels/DataSecurityScan";
 import DataSecuritySetting from "../../../Models/DatabaseModels/DataSecuritySetting";
@@ -194,6 +197,32 @@ const MATRIX: ReadonlyArray<[string, ModelClass, Grants]> = [
       delete: NOBODY,
     },
   ],
+  /*
+   * What OneUptime AI proposes for an issue, and why it did or did not act
+   * (#10364): OneUptime's own records, read by the issue's readers. A
+   * proposal is approved, dismissed and undone only through Data
+   * Security's routes, never through its CRUD.
+   */
+  [
+    "DataSecurityAiProposal",
+    DataSecurityAiProposal,
+    {
+      create: NOBODY,
+      read: [...READERS, Permission.ReadDataSecurityAiProposal],
+      update: NOBODY,
+      delete: NOBODY,
+    },
+  ],
+  [
+    "DataSecurityAiDecision",
+    DataSecurityAiDecision,
+    {
+      create: NOBODY,
+      read: [...READERS, Permission.ReadDataSecurityAiDecision],
+      update: NOBODY,
+      delete: NOBODY,
+    },
+  ],
   [
     "DataSecurityScan",
     DataSecurityScan,
@@ -217,6 +246,20 @@ const MATRIX: ReadonlyArray<[string, ModelClass, Grants]> = [
   [
     "DataSecurityCheckSetting",
     DataSecurityCheckSetting,
+    {
+      create: [...EDITORS, Permission.CreateDataSecurityCheckSetting],
+      read: [...READERS, Permission.ReadDataSecurityCheckSetting],
+      update: [...EDITORS, Permission.EditDataSecurityCheckSetting],
+      delete: [...ADMINS, Permission.DeleteDataSecurityCheckSetting],
+    },
+  ],
+  /*
+   * What a resource turned off of a compliance framework (#9555): it tunes
+   * scoring as a check setting tunes the checks, so the same permissions.
+   */
+  [
+    "DataSecurityComplianceSetting",
+    DataSecurityComplianceSetting,
     {
       create: [...EDITORS, Permission.CreateDataSecurityCheckSetting],
       read: [...READERS, Permission.ReadDataSecurityCheckSetting],
@@ -254,6 +297,8 @@ const WRITTEN_BY_ONEUPTIME: ReadonlyArray<ModelClass> = [
   DataSecurityFlow,
   DataSecurityIssue,
   DataSecurityIssueFeed,
+  DataSecurityAiProposal,
+  DataSecurityAiDecision,
   DataSecurityScan,
 ];
 
@@ -314,7 +359,7 @@ describe("Data Security's permission matrix", () => {
   );
 
   test("the matrix covers every Data Security model, each once", () => {
-    expect(new Set(MODELS).size).toBe(17);
+    expect(new Set(MODELS).size).toBe(20);
     expect(
       MATRIX.map((row: [string, ModelClass, Grants]): string => {
         return new row[1]().tableName!;
@@ -391,7 +436,11 @@ describe("Data Security's permission matrix", () => {
   });
 
   test("a timeline is never rewritten: nobody edits or deletes a store's or an issue's", () => {
-    for (const Model of [DataStoreFeed, DataSecurityIssueFeed]) {
+    for (const Model of [
+      DataStoreFeed,
+      DataSecurityIssueFeed,
+      DataSecurityAiDecision,
+    ]) {
       const model: BaseModel = new Model();
 
       expect(grantsOf(model).update).toEqual([]);
@@ -400,12 +449,18 @@ describe("Data Security's permission matrix", () => {
     }
   });
 
-  test("on an issue, a person decides only its status, the accepted risk and who it is assigned to", () => {
+  /*
+   * Why it is not an issue (#10369) is a person's, as the accepted risk's
+   * reason is: written with the Not an issue status, which the service
+   * holds it to (DataSecurityIssueService), from the Dashboard's dialog.
+   */
+  test("on an issue, a person decides only its status, the accepted risk, why it is not an issue and who it is assigned to", () => {
     expect(editableColumns(new DataSecurityIssue())).toEqual(
       [
         "status",
         "acceptedReason",
         "acceptedUntil",
+        "notAnIssueReason",
         "assignedToUser",
         "assignedToUserId",
         "assignedToTeam",
@@ -486,11 +541,55 @@ describe("Data Security's permission matrix", () => {
       "contentScanState",
       "fieldSuggestionState",
       "fingerprints",
+      // The store's impact assessment: served by its own route (see the next test).
+      "impactAssessment",
       // Data Observability's schedule: when the store's tables are next collected.
       "nextTableHealthCollectionAt",
+      // OneUptime AI's drafts of the store's record: served by the record's route.
+      "recordDrafts",
       // The database a collection read, for tying services' spans to its tables.
       "tableHealthTarget",
     ]);
+  });
+
+  /*
+   * A store's compliance paperwork (#10375): its data protection impact
+   * assessment, and OneUptime AI's drafts of its record of processing. No
+   * role reads or writes either through the API. Their own routes serve
+   * them to whoever may read the store, read as the caller first
+   * (RecordOfProcessingReader), and the assessment only to whoever may read
+   * the store's issues too (ImpactAssessmentDrafter). They are changed, as
+   * OneUptime, only for someone who may update that store's own row
+   * (StoreChangeAccess). A grant on the column itself would get past both.
+   */
+  test("a store's impact assessment and its record's drafts are read and written only through their own routes, never the API", () => {
+    const columns: Dictionary<ColumnAccessControl> = columnsOf(new DataStore());
+
+    for (const column of ["impactAssessment", "recordDrafts"]) {
+      expect([column, columns[column]!.read]).toEqual([column, []]);
+      expect([column, columns[column]!.create]).toEqual([column, []]);
+      expect([column, columns[column]!.update]).toEqual([column, []]);
+    }
+
+    /*
+     * What a person writes or confirms in the record is the store's own
+     * column, read and edited through the API like its name.
+     */
+    for (const column of [
+      "purpose",
+      "retention",
+      "legalBasis",
+      "dataSubjects",
+    ]) {
+      expect([column, sorted(columns[column]!.read)]).toEqual([
+        column,
+        sorted([...READERS, Permission.ReadDataStore]),
+      ]);
+      expect([column, sorted(columns[column]!.update)]).toEqual([
+        column,
+        sorted([...EDITORS, Permission.EditDataStore]),
+      ]);
+    }
   });
 
   test("what a scan works out about a store is OneUptime's: its key, kind of exposure, sensitivity, posture, counts and risk", () => {

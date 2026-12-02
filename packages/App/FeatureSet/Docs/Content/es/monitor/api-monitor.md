@@ -2,6 +2,9 @@
 
 Un monitor de API llama a un endpoint HTTP según una programación, con el método, los encabezados y el cuerpo que usted elija, y comprueba lo que vuelve: el código de estado, el tiempo de respuesta, los encabezados y el cuerpo. Úselo para endpoints REST, JSON y GraphQL, comprobaciones de salud y cualquier llamada de la que dependan sus usuarios.
 
+> [!TIP]
+> ¿Eres nuevo? Sigue primero la guía: [Saber cuándo tu sitio web o tu API deja de funcionar](/docs/guides/website-down).
+
 :::cards
 - [Crear el monitor](#crear-un-monitor-de-api): Seis pasos en el panel.
 - [Opciones de configuración](#opciones-de-configuración): Método, encabezados, cuerpo, redirecciones, certificados, tiempos de espera y reintentos.
@@ -25,11 +28,13 @@ sequenceDiagram
     O->>O: Comprobar los criterios,<br/>de arriba abajo
 ```
 
+La sonda comprueba el certificado de la API como lo hace un navegador, incluido si su emisor lo ha revocado. Un certificado revocado hace fallar la comprobación igual que uno caducado: el monitor pasa a sin conexión y la causa del fallo indica que el certificado fue revocado. **Permitir certificados autofirmados** desactiva estas comprobaciones para el nombre de host del propio monitor.
+
 Una sonda que ha perdido su propia conexión de red no informa de ningún resultado, así que no puede marcar su API como sin conexión.
 
 ## Antes de empezar
 
-- **Un rol que pueda crear monitores**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, o un rol personalizado con el permiso Create Monitor.
+- **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
 - **Una sonda que pueda llegar a la API.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege la API, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Una API en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
 - **Credenciales como secretos de monitor.** Si la API necesita una clave o un token, guárdelo primero como [secreto de monitor](/docs/monitor/monitor-secrets), para que el monitor solo contenga una referencia a él.
 
@@ -40,21 +45,21 @@ Una sonda que ha perdido su propia conexión de red no informa de ningún result
 
 Vaya a **Monitores** y haga clic en **Crear monitor**. En **Tipo de monitor**, elija **API**.
 
-### Ponerle nombre
-
-Introduzca un **Nombre**, como `Orders API`, y haga clic en **Siguiente**.
-
 ### Introducir la solicitud
 
-En **URL de API**, introduzca la URL completa del endpoint, como `https://api.example.com/health`. Elija el **Tipo de solicitud de API** (**GET** salvo que lo cambie). Para añadir encabezados o un cuerpo, abra **Más campos** y rellene **Encabezados de la solicitud** y **Cuerpo de la solicitud (en JSON)**.
+En **URL de API**, introduzca la URL completa del endpoint, como `https://api.example.com/health`.
+
+### Ponerle nombre
+
+El **Nombre** se rellena con lo que introdujo, por ejemplo `api.example.com/health`. Consérvelo o introduzca uno propio, como `Orders API`, y haga clic en **Siguiente**.
 
 ### Probarlo
 
-Haga clic en **Probar monitor**, elija una sonda en **Seleccionar sonda** y haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra lo que respondió la API.
+En **Destino del monitor**, elija el **Tipo de solicitud de API** (**GET** salvo que lo cambie). Para añadir encabezados o un cuerpo, abra **Más campos** y rellene **Encabezados de la solicitud** y **Cuerpo de la solicitud**. Haga clic en **Probar monitor**: la prueba empieza en una sonda que comprueba el monitor. Si quiere, elija otra en **Seleccionar sonda** y luego haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra lo que respondió la API. También dice qué criterio cumple la respuesta y qué vendría después: el estado, el incidente o la alerta, y a quién se avisa.
 
 ### Revisar los criterios
 
-**Criterios del monitor** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando la API no responde o responde con un error, en línea con cualquier estado `2xx` o `3xx`. Para comprobar también lo que devuelve la API, añada un filtro y haga clic en **Siguiente**.
+**Criterios** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando la API no responde o responde con un error, en línea con cualquier estado `2xx` o `3xx`. Para comprobar también lo que devuelve la API, añada un filtro y haga clic en **Siguiente**.
 
 ### Elegir sondas y crear
 
@@ -65,7 +70,7 @@ Conserve o cambie las **Sondas** y el **Intervalo de monitoreo** (empieza en **C
 
 ### URL de API
 
-El endpoint al que se llama, como URL completa con su esquema, como `https://api.example.com/v1/health`. Puede poner un [secreto de monitor](/docs/monitor/monitor-secrets) en la URL como `{{monitorSecrets.NAME}}`.
+El endpoint al que se llama, como URL completa con su esquema, como `https://api.example.com/v1/health`. Puede poner un [secreto de monitor](/docs/monitor/monitor-secrets) en la URL como `{{monitorSecrets.NAME}}`. El error de una comprobación fallida nombra la URL solo por su esquema, su host y su puerto, como `https://api.example.com`, así que el secreto nunca se muestra.
 
 ### Marcadores de URL dinámicos
 
@@ -101,15 +106,16 @@ Estos ajustes están plegados en **Más campos**. El encabezado plegado los enum
 
 | Campo | Predeterminado | Qué hace |
 | --- | --- | --- |
-| **Encabezados de la solicitud** | Ninguno | Los encabezados que se envían, como pares de nombre y valor. Haga clic en **Añadir Request Header** para cada uno. |
-| **Cuerpo de la solicitud (en JSON)** | Ninguno | Un objeto JSON que se envía como cuerpo, normalmente con **POST**, **PUT** o **PATCH**. Debe ser JSON válido. |
+| **Encabezados de la solicitud** | Ninguno | Los encabezados que se envían, como pares de nombre y valor. Haga clic en **Añadir Encabezado de la solicitud** para cada uno. |
+| **Formato del cuerpo de la solicitud** | **JSON** | Cómo se lee el cuerpo. **JSON** acepta cualquier valor JSON, como un objeto, un array, una cadena o un número. **Texto** acepta todo lo demás, como XML para un endpoint SOAP, texto sin formato o campos de formulario escritos como `a=1&b=2`, y nunca se lee como JSON. |
+| **Cuerpo de la solicitud** | Ninguno | El cuerpo que se envía, normalmente con **POST**, **PUT** o **PATCH**. Se envía exactamente como lo escribe: un cuerpo **JSON** como `application/json` y un cuerpo **Texto** como `text/plain`, salvo que defina un `Content-Type` en **Encabezados de la solicitud**. Con `application/x-www-form-urlencoded` o `multipart/form-data`, un objeto **JSON** se envía como campos de formulario. |
 | **No seguir redirecciones** | Desactivado | Juzgar la primera respuesta en lugar de seguir las redirecciones. Consulte [más abajo](#no-seguir-redirecciones). |
 | **Permitir certificados autofirmados** | Desactivado | Omitir la validación del certificado TLS para el propio nombre de host del monitor. |
 | **Usar certificado de cliente (mTLS)** | Desactivado | Presentar un certificado de cliente y una clave privada. Consulte [Certificado de cliente (mTLS)](#certificado-de-cliente-mtls). |
 | **Tiempo de espera de la solicitud (segundos)** | `60` | Cuánto esperar cada intento. El máximo es de 60 segundos. |
 | **Reintentos en caso de fallo** | El predeterminado de la sonda, normalmente `3` | Cuántas veces reintentar un intento fallido. El máximo es 3. Consulte [Reintentos y tiempos de espera](#reintentos-y-tiempos-de-espera). |
 
-Los encabezados y el cuerpo de la solicitud pueden usar [secretos de monitor](/docs/monitor/monitor-secrets), por ejemplo un encabezado `Authorization` con el valor `Bearer {{monitorSecrets.ApiKey}}`.
+Los encabezados y el cuerpo de la solicitud pueden usar [secretos de monitor](/docs/monitor/monitor-secrets), por ejemplo un encabezado `Authorization` con el valor `Bearer {{monitorSecrets.ApiKey}}`. En un cuerpo **JSON**, un secreto entre comillas, como en `{"password": "{{monitorSecrets.Password}}"}`, se escapa para su cadena, así que un valor con un `"`, una `\` o un salto de línea sigue siendo una sola cadena. Un secreto fuera de las comillas, como en `[{{monitorSecrets.Ids}}]`, se escribe tal cual, igual que cualquier secreto de un cuerpo **Texto**.
 
 #### No seguir redirecciones
 
@@ -154,14 +160,14 @@ Los criterios deciden cuándo la API cuenta como en línea, degradada o sin cone
 
 | Filtro | Condiciones | Qué comprueba |
 | --- | --- | --- |
-| **Is Online** | **Verdadero**, **Falso** | Si la API respondió, sea cual sea el código de estado. |
+| **En línea** | **Verdadero**, **Falso** | Si la API respondió, sea cual sea el código de estado. |
 | **Código de estado de respuesta** | **Igual a**, **Distinto de**, **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | El código de estado HTTP. |
 | **Tiempo de respuesta (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Cuánto tardó la solicitud, redirecciones incluidas. |
 | **Cuerpo de la respuesta** | **Contiene**, **No contiene** | Texto en el cuerpo de la respuesta. La coincidencia distingue mayúsculas y minúsculas. |
-| **Response Header** | **Contiene**, **No contiene** | Si la respuesta tiene un encabezado con este nombre. Escriba el nombre en minúsculas, como `x-request-id`. |
-| **Response Header Value** | **Contiene**, **No contiene** | Si un encabezado tiene exactamente este valor, comparado en minúsculas, como `application/json`. |
-| **JavaScript Expression** | **Evaluates To True** | Una expresión sobre la respuesta. Consulte [Expresiones JavaScript](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Verdadero**, **Falso** | Si la solicitud agotó el tiempo de espera en todos los intentos. |
+| **Encabezado de respuesta** | **Contiene**, **No contiene** | Si la respuesta tiene un encabezado con este nombre. Escriba el nombre en minúsculas, como `x-request-id`. |
+| **Valor del encabezado de respuesta** | **Contiene**, **No contiene** | Si un encabezado tiene exactamente este valor, comparado en minúsculas, como `application/json`. |
+| **Expresión de JavaScript** | **Se evalúa como verdadero** | Una expresión sobre la respuesta. Consulte [Expresiones JavaScript](/docs/monitor/javascript-expression). |
+| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si la solicitud agotó el tiempo de espera en todos los intentos. |
 
 Una respuesta JSON se comprueba en su forma compacta, sin espacios entre claves y valores. Para encontrar `"status": "ok"` con **Cuerpo de la respuesta**, introduzca `"status":"ok"`.
 
@@ -176,9 +182,9 @@ Un monitor de API nuevo empieza con dos criterios, así que funciona sin cambiar
 - **Sin conexión** — la API no responde, o responde con un código de estado de `400` o superior (o inferior a `200`). El monitor se marca como **Sin conexión** y se crea un incidente. El incidente se resuelve solo cuando la API vuelve.
 - **En línea** — la API responde con cualquier código de estado `2xx` o `3xx`, como `200`, `201`, `202` o `204`. El monitor se marca como **Operativo**.
 
-En la lista de criterios llevan el nombre del monitor: _Check if (name) is offline_ y _Check if (name) is online_.
+En la lista de criterios llevan el nombre del monitor: «Comprobar si _nombre del monitor_ está sin conexión» y «Comprobar si _nombre del monitor_ está en línea».
 
-Así que un endpoint que responde `201 Created` o `204 No Content` cuenta como disponible. Si para usted solo un código de estado significa que está sano, cambie ambos criterios en la página **Configuración → Criterios** del monitor: por ejemplo **Código de estado de respuesta** / **Igual a** / `200` en el criterio en línea y **Distinto de** / `200` en el de sin conexión, en lugar de los dos filtros de código de estado que tiene cada uno. Para comprobar también lo que devuelve la API, añada un filtro **Cuerpo de la respuesta** o **JavaScript Expression** al criterio de sin conexión.
+Así que un endpoint que responde `201 Created` o `204 No Content` cuenta como disponible. Si para usted solo un código de estado significa que está sano, cambie ambos criterios en la página **Configuración → Criterios** del monitor: por ejemplo **Código de estado de respuesta** / **Igual a** / `200` en el criterio en línea y **Distinto de** / `200` en el de sin conexión, en lugar de los dos filtros de código de estado que tiene cada uno. Para comprobar también lo que devuelve la API, añada un filtro **Cuerpo de la respuesta** o **Expresión de JavaScript** al criterio de sin conexión.
 
 Los criterios se comprueban de arriba abajo, y el primero que coincide decide qué ocurre.
 
@@ -188,17 +194,19 @@ Los monitores creados antes de que OneUptime cambiara estos valores predetermina
 
 ### Evaluar durante un periodo de tiempo
 
-**Evaluar estos criterios durante un periodo de tiempo** es una casilla debajo de un filtro, disponible para **Is Online**, **Código de estado de respuesta**, **Tiempo de respuesta (en ms)**, **Cuerpo de la respuesta**, **Response Header**, **Response Header Value**, **JavaScript Expression** y **Is Request Timeout**. Actívela para juzgar una ventana de comprobaciones anteriores en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 a 60 minutos, en **Durante los últimos (en minutos)**.
+**Evaluar estos criterios durante un periodo de tiempo** es una casilla debajo de un filtro, disponible para **En línea**, **Código de estado de respuesta**, **Tiempo de respuesta (en ms)**, **Cuerpo de la respuesta**, **Encabezado de respuesta**, **Valor del encabezado de respuesta**, **Expresión de JavaScript** y **Tiempo de espera de la solicitud agotado**. Actívela para juzgar una ventana de comprobaciones anteriores en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 minutos a 24 horas, en **En el último período de**.
 
 | Agregación | Coincide cuando |
 | --- | --- |
-| **Promedio**, **Suma**, **Maximum Value**, **Minimum Value** | Esa cifra, en la ventana, cumple la condición. Solo filtros numéricos. |
-| **All Values** | Cada comprobación de la ventana cumple la condición. |
-| **Any Value** | Al menos una comprobación de la ventana cumple la condición. |
+| **Promedio**, **Suma**, **Valor máximo**, **Valor mínimo**, **Percentil** | Esa cifra, en la ventana, cumple la condición, como el tiempo de respuesta p95. Solo filtros numéricos. |
+| **Todos los valores** | Cada comprobación de la ventana cumple la condición. |
+| **Cualquier valor** | Al menos una comprobación de la ventana cumple la condición. |
+| **Recuento**, **Porcentaje**, **Cambios de estado** | Cuántas comprobaciones cumplieron la condición, su proporción o cuántas veces pasaron de cumplirla a no cumplirla se compara con el número definido debajo. |
+| **Comprobación anterior** | Esta comprobación, comparada con la comprobación anterior de la sonda según **Cambio respecto a la comprobación anterior**: un tiempo de respuesta más de un 50 % por encima, por ejemplo. Un filtro verdadero o falso coincide en la comprobación que empezó a cumplir la condición. |
 
-**All Values** solo coincide cuando la ventana está realmente cubierta por datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Any Value** es el ajuste para «avísame en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
+La opción **Todos los valores** solo coincide cuando la ventana está realmente cubierta por datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Cualquier valor** es el ajuste para «avísame en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
 
-Un cuerpo, un encabezado, un valor de encabezado o una expresión no es un número que OneUptime registre, así que para esos filtros y para **Is Request Timeout** registra si el filtro coincidió en cada comprobación, y juzga la ventana a partir de ese registro con **All Values** o **Any Value**. Así es como un monitor supera un reinicio. Una aplicación que está arrancando puede responder `200` con una página provisional como `Application starting...`; con **All Values**, un filtro **Cuerpo de la respuesta** que busca el título de la aplicación solo deja el monitor fuera de línea cuando la página provisional ha durado toda la ventana.
+Un cuerpo, un encabezado, un valor de encabezado o una expresión no es un número que OneUptime registre, así que para esos filtros y para **Tiempo de espera de la solicitud agotado** registra si el filtro coincidió en cada comprobación, y juzga la ventana a partir de ese registro con **Todos los valores** o **Cualquier valor**. También puede contarlo con **Recuento**, **Porcentaje** o **Cambios de estado**. Así es como un monitor supera un reinicio. Una aplicación que está arrancando puede responder `200` con una página provisional como `Application starting...`; con **Todos los valores**, un filtro **Cuerpo de la respuesta** que busca el título de la aplicación solo deja el monitor fuera de línea cuando la página provisional ha durado toda la ventana. Con **Comprobación anterior**, el filtro coincide en la comprobación en la que empezó a coincidir.
 
 Elija una ventana más larga que el intervalo de supervisión, para que contenga varias comprobaciones: un monitor que se comprueba cada 5 minutos tiene una sola comprobación en cualquier ventana de 5 minutos.
 
@@ -216,10 +224,10 @@ Elija una ventana más larga que el intervalo de supervisión, para que contenga
 | --- | --- | --- | --- |
 | Marcar la API como degradada cuando es lenta | **Tiempo de respuesta (en ms)** | **Mayor que** | `1000` |
 | Sin conexión cuando la comprobación de salud informa de un problema | **Cuerpo de la respuesta** | **No contiene** | `"status":"ok"` |
-| Lo mismo, leído del JSON analizado | **JavaScript Expression** | **Evaluates To True** | `"{{responseBody.status}}" !== "ok"` |
+| Lo mismo, leído del JSON analizado | **Expresión de JavaScript** | **Se evalúa como verdadero** | `"{{responseBody.status}}" !== "ok"` |
 | Aceptar solo `201` de un `POST` | **Código de estado de respuesta** | **Igual a** | `201` |
 
-Para superar un reinicio, active **Evaluar estos criterios durante un periodo de tiempo** en el filtro del cuerpo de la respuesta y elija **All Values** durante 15 minutos.
+Para superar un reinicio, active **Evaluar estos criterios durante un periodo de tiempo** en el filtro del cuerpo de la respuesta y elija **Todos los valores** durante 15 minutos.
 
 ## Solución de problemas
 
@@ -237,6 +245,14 @@ La API redirigió una solicitud con un cuerpo, o con un método distinto de `GET
 
 :::details La comprobación falla con «Remote response exceeded the allowed size.»
 La sonda lee como máximo 512 KiB de una respuesta, y esta es más grande. Llame a un endpoint que devuelva menos, por ejemplo con un tamaño de página menor.
+:::
+
+:::details La comprobación falla con «El cuerpo de la solicitud no es un JSON válido, así que la solicitud no se envió.»
+El cuerpo no es JSON una vez rellenados sus [secretos de monitor](/docs/monitor/monitor-secrets), así que la sonda no envió la solicitud. Corrija el cuerpo en **Más campos**, o el valor de un secreto fuera de las comillas, que se escribe tal cual. Para enviar un cuerpo que no sea JSON, como XML o campos de formulario, ponga **Formato del cuerpo de la solicitud** en **Texto**.
+:::
+
+:::details La comprobación dice que la sonda es demasiado antigua para enviar el cuerpo de la solicitud
+El cuerpo del monitor es un array JSON, un único valor o **Texto**, y la sonda personalizada que lo comprueba ejecuta una versión más antigua, que solo envía un objeto JSON, así que la comprobación no se ejecutó en ella. El formulario del monitor y la página de la sonda nombran una sonda así. [Actualice la sonda](/docs/probe/custom-probe#actualizar-una-sonda) a la última versión o compruebe el monitor desde otra sonda.
 :::
 
 ## Próximos pasos

@@ -21,16 +21,18 @@ import VersionUtil from "Common/Utils/VersionUtil";
  *     plus OneUptime's config, and reports the version of its files: the
  *     collector release they pin, with the last number raised each time
  *     OneUptime changes the files and not the collector (0.161.1 is the
- *     second set of files on collector 0.161.0). The newest is the version
- *     this release's files report. A change to an agent's files is a new
+ *     second set of files on collector 0.161.0), and starting again at the
+ *     collector's release when the pin moves (0.165.0, #9828). The newest is
+ *     the version this release's files report. A change to an agent's files is a new
  *     version of the agent, or an agent running the old files would never
  *     be called outdated: the Docker Swarm agent's CPU fix (#5076) changed
  *     only its config, and no Swarm showed a sign (its follow-up).
  *     AgentFilesVersion.test.ts holds every pinned-collector agent's files
  *     to the version they report.
  *   - None: OneUptime does not release it - the customer's own SDK in their
- *     app, function or devices. Its version is shown as it always was and is
- *     never called outdated.
+ *     app, function or devices, or the agent a device management service
+ *     such as Esper puts on the devices it manages. Its version is shown as
+ *     it always was and is never called outdated.
  *
  * An agent installed before its files reported a version sends none, so its
  * version reads "Not reported" (or nothing) - unknown, never outdated -
@@ -69,6 +71,11 @@ export enum AgentKind {
   VMwareAgent = "vmware-agent",
   // agents/StorageArrayAgent: a storage array.
   StorageArrayAgent = "storage-array-agent",
+  /*
+   * agents/XcpNgAgent: an XCP-ng pool - every pool of the Xen Orchestra it
+   * reads reports the same agent.
+   */
+  XcpNgAgent = "xcp-ng-agent",
   // The OpenTelemetry SDK or gateway on the customer's devices: an IoT fleet.
   IoTExporter = "iot-exporter",
   // The OpenTelemetry SDK in the customer's function: a serverless function.
@@ -76,12 +83,21 @@ export enum AgentKind {
   // The OpenTelemetry browser or mobile SDK in the customer's app: RUM.
   RumSdk = "rum-sdk",
   /*
+   * Esper's own agent on a device Esper manages, as Esper last reported it:
+   * the device's Esper card on its Inventory page.
+   */
+  EsperAgent = "esper-agent",
+  /*
    * agents/ResourceAIAgent, run as oneuptime/resource-ai-agent beside a
    * resource's collector: the AI agent of a Docker or Podman host, a Swarm,
    * a Proxmox cluster, a vCenter, a Ceph cluster, a database server or a
    * host (its AI agent page).
    */
   ResourceAiAgent = "resource-ai-agent",
+  // agents/InfrastructureAgent: a legacy Server / VM monitor.
+  InfrastructureAgent = "infrastructure-agent",
+  // agents/AndroidAgent: an Android device under Hosts.
+  AndroidAgent = "android-agent",
 }
 
 export enum AgentLatestVersionSource {
@@ -134,7 +150,7 @@ export const ONEUPTIME_AGENT_PLACEHOLDER_VERSION: string = "1.0.0";
  * The collector the Docker Swarm agent runs: the image
  * agents/DockerSwarmAgent/docker-compose.yml pins.
  */
-export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.161.0";
+export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 
 /*
  * The version the Docker Swarm agent reports: the default of APP_VERSION in
@@ -146,11 +162,20 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.161.0";
  * inventory snapshot read again (each used to start with the same bytes, so
  * the collector read a calm swarm's only once), each manager's
  * reachability, each service's rolling update and recent task failures, and
- * the swarm's state as metrics (Node Not Ready, Service Replicas Mismatch).
+ * the swarm's state as metrics (Node Not Ready, Service Replicas Mismatch);
+ * and 0.161.4, each local volume's size and the disk it lives on (#9648).
+ * Then collector 0.165.0 (#9828) started it again at the collector's, and
+ * the files changed on it once more - 0.165.1, each container line's level
+ * read in the formats programs write it in, and a stderr line nothing reads
+ * left Unspecified rather than called an Error (#10972); each log line's
+ * level stored as OneUptime's ingest stores its word, the levels of more
+ * programs read, and log operators of your own, checked before the agent
+ * starts (#11228, #11226, #11225); 0.165.2, memory_limiter check_interval
+ * 1s, send_batch_max_size 4096, and bounded exporter compression/retry/queue.
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.161.3";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.165.2";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -159,34 +184,42 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.161.3";
  * number raised when the files change on the same collector: 0.161.1, the
  * PostgreSQL config's own SQL checks (a restart, transaction ID wraparound,
  * long transactions, lock waits); 0.161.2, the MySQL config's own readings of
- * Galera. So an agent still running the old files reports its older number and
- * is told to upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when
- * the agent's files move on without this.
+ * Galera. Then collector 0.165.0 started it again at the collector's, and
+ * the files changed on it once more - 0.165.1, the compose file passing
+ * Data Observability's seven settings to the AI agent (#11251); 0.165.2,
+ * memory_limiter check_interval 1s, send_batch_max_size 4096, and bounded
+ * exporter compression/retry/queue. So an agent
+ * still running the old files reports its older number and is told to
+ * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
+ * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.161.2";
+export const DATABASE_AGENT_VERSION: string = "0.165.2";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
-export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.161.0";
+export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 
 /*
- * The collector versions the Proxmox, Ceph, VMware and Storage Array agents
+ * The versions the Proxmox, Ceph, VMware, Storage Array and XCP-ng agents
  * report: the oneuptime.agent.version each
  * agents/<Agent>/otel-collector-config.yaml stamps (each of the Storage
- * Array agent's three configs does), kept equal to the collector image its
- * docker-compose.yml pins (and to the Dashboard's embedded copy of that
- * config). AgentKind.test.ts fails when an agent's files move on without
- * its constant.
+ * Array agent's configs does), and the Dashboard's embedded copy of that
+ * config. The collector image its docker-compose.yml pins, until the files
+ * change on that collector (PROXMOX_AGENT_COLLECTOR_VERSION,
+ * STORAGE_ARRAY_AGENT_COLLECTOR_VERSION). AgentKind.test.ts fails when an
+ * agent's files move on without its constant.
  */
-export const PROXMOX_AGENT_VERSION: string = "0.161.1";
+export const PROXMOX_AGENT_VERSION: string = "0.165.0";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
  * pins. Not PROXMOX_AGENT_VERSION: its files changed on the same collector -
  * 0.161.1, every node's start-on-boot and replication read from the node
- * itself, not from PVE_HOST alone (#5428) - so an agent still running the
- * old files reports 0.161.0 and is told to upgrade.
+ * itself, not from PVE_HOST alone (#5428); 0.161.2, the cluster read from the
+ * next node of PVE_NODES whose API answers when PVE_HOST's goes down
+ * (#6844) - so an agent still running older files reports what it reported
+ * and is told to upgrade.
  */
-export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.161.0";
+export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*
  * The version the OpenStack agent reports. Its files changed on the same collector -
  * 0.161.1, real per-instance usage read from libvirt or Ceilometer when asked; 0.161.2,
@@ -195,12 +228,30 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.161.0";
  * ovn-controller are running, each RabbitMQ queue, and Geneve's interfaces and no others -
  * so an agent still running the old files reports what it reported and is told to upgrade.
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.161.4";
+export const OPENSTACK_AGENT_VERSION: string = "0.165.1";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
-export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.161.0";
-export const CEPH_AGENT_VERSION: string = "0.161.0";
-export const VMWARE_AGENT_VERSION: string = "0.161.0";
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.161.0";
+export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.165.0";
+export const CEPH_AGENT_VERSION: string = "0.165.0";
+export const VMWARE_AGENT_VERSION: string = "0.165.1";
+// The collector the VMware agent runs: the image its docker-compose.yml pins.
+export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
+/*
+ * The version the Storage Array agent reports. Its files changed on
+ * collector 0.165.0 - 0.165.1, NetApp ONTAP read through Harvest (#11189),
+ * Dell PowerStore through Dell's exporter and its syslog (#11227) and Dell
+ * PowerScale over SNMP (#11233); 0.165.2, updated PowerStore exporter
+ * busybox base image digest - so an agent still running older files is told
+ * to upgrade.
+ */
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.2";
+// The collector the Storage Array agent runs: the image its docker-compose.yml pins.
+export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.165.0";
+/*
+ * The version the XCP-ng agent reports, on every pool it reads: the
+ * collector its docker-compose.yml pins, until its files change on that
+ * collector.
+ */
+export const XCP_NG_AGENT_VERSION: string = "0.165.0";
 
 /*
  * The otelcol-contrib release the host guide installs (every install method:
@@ -209,7 +260,7 @@ export const STORAGE_ARRAY_AGENT_VERSION: string = "0.161.0";
  * guide reads it from here, so the two cannot drift
  * (Pages/Host/Utils/DocumentationMarkdown.ts).
  */
-export const HOST_COLLECTOR_VERSION: string = "0.161.0";
+export const HOST_COLLECTOR_VERSION: string = "0.165.0";
 
 export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
   [AgentKind.KubernetesAgent]: {
@@ -257,7 +308,8 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
   },
   /*
    * The Proxmox, Ceph, VMware and Storage Array agents run the collector
-   * their compose file pins, and their config stamps that pin. A Proxmox
+   * their compose file pins, and their config stamps the version of their
+   * files: that pin, until the files change on it. A Proxmox
    * cluster that pushes its own metrics (Proxmox VE 9's metric server) runs
    * no agent and reports no version.
    */
@@ -283,13 +335,23 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
     name: "OneUptime VMware Agent",
     latestVersionSource: AgentLatestVersionSource.PinnedCollector,
     pinnedVersion: VMWARE_AGENT_VERSION,
-    collectorVersion: VMWARE_AGENT_VERSION,
+    collectorVersion: VMWARE_AGENT_COLLECTOR_VERSION,
   },
   [AgentKind.StorageArrayAgent]: {
     name: "OneUptime Storage Array Agent",
     latestVersionSource: AgentLatestVersionSource.PinnedCollector,
     pinnedVersion: STORAGE_ARRAY_AGENT_VERSION,
-    collectorVersion: STORAGE_ARRAY_AGENT_VERSION,
+    collectorVersion: STORAGE_ARRAY_AGENT_COLLECTOR_VERSION,
+  },
+  /*
+   * The XCP-ng agent, too: the collector its compose file pins, with a
+   * config that stamps the pin on every pool of its Xen Orchestra.
+   */
+  [AgentKind.XcpNgAgent]: {
+    name: "OneUptime XCP-ng Agent",
+    latestVersionSource: AgentLatestVersionSource.PinnedCollector,
+    pinnedVersion: XCP_NG_AGENT_VERSION,
+    collectorVersion: XCP_NG_AGENT_VERSION,
   },
   /*
    * IoT, serverless and RUM versions come from the customer's own
@@ -310,11 +372,36 @@ export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
     latestVersionSource: AgentLatestVersionSource.None,
   },
   /*
+   * Esper releases its agent and updates it on the devices it manages:
+   * OneUptime does not know its newest version, so never calls it outdated.
+   */
+  [AgentKind.EsperAgent]: {
+    name: "Esper Agent",
+    latestVersionSource: AgentLatestVersionSource.None,
+  },
+  /*
    * Built and released with OneUptime: it reports the APP_VERSION baked into
    * its image, and nothing when it has none.
    */
   [AgentKind.ResourceAiAgent]: {
     name: "OneUptime AI Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/InfrastructureAgent: released with OneUptime via GoReleaser and
+   * package managers (apt, dnf, Homebrew, winget, MSI).
+   */
+  [AgentKind.InfrastructureAgent]: {
+    name: "OneUptime Infrastructure Agent",
+    latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
+  },
+  /*
+   * agents/AndroidAgent: released with OneUptime as oneuptime-android-agent.apk
+   * and via Managed Google Play; stamps the OneUptime release version into
+   * oneuptime.agent.version.
+   */
+  [AgentKind.AndroidAgent]: {
+    name: "OneUptime Android Agent",
     latestVersionSource: AgentLatestVersionSource.OneUptimeRelease,
   },
 };

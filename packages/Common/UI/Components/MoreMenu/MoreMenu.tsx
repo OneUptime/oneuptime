@@ -6,6 +6,7 @@ import React, {
   useId,
   useImperativeHandle,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -13,6 +14,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import { consumePressForAnchoredPopup } from "../../Types/LayeredDismissal";
 import Icon from "../Icon/Icon";
+import Button, { ComponentProps as ButtonProps } from "../Button/Button";
 import { getMoreMenuBareTriggerClassName } from "./MoreMenuTriggerStyle";
 import DROPDOWN_MENU_Z_INDEX from "../Dropdown/DropdownMenuZIndex";
 import useTranslateValue from "../../Utils/Translation";
@@ -36,6 +38,12 @@ export interface ComponentProps {
    * thing the menu belongs to.
    */
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   dataTestId?: string | undefined;
   isDisabled?: boolean | undefined;
   /*
@@ -73,6 +81,17 @@ export interface ComponentProps {
    * 14rem every other menu has. Still kept inside the viewport on a phone.
    */
   isMenuWide?: boolean | undefined;
+  /*
+   * Open as it is first drawn, at its trigger: a menu that was open when
+   * what holds it was drawn again - a table's row, as the table changes how
+   * it fits (RowActionsStore) - opens again where its trigger is now.
+   */
+  isInitiallyOpen?: boolean | undefined;
+  /*
+   * Told when the menu opens or closes: not as it is first drawn, nor as it
+   * is taken away, which close nothing for what holds it (RowActions).
+   */
+  onOpenChange?: ((isOpen: boolean) => void) | undefined;
 }
 
 /*
@@ -105,13 +124,14 @@ export const PORTALED_MENU_WIDTH: string = "14rem";
 
 /*
  * A wide menu's width (isMenuWide), on the element itself for the same
- * reason, in-place or portalled: room for a label of about 35 characters
- * beside its icon on one line ("Azure activity and Entra ID logs"), which
- * 14rem breaks in two.
+ * reason, in-place or portalled: room for a label of about 38 characters
+ * beside its icon on one line ("Azure Key Vault, Storage and SQL logs",
+ * which 20rem broke in two, as 14rem breaks "Azure activity and Entra ID
+ * logs"), and still inside a 390px phone's screen.
  */
-export const WIDE_MENU_WIDTH: string = "20rem";
+export const WIDE_MENU_WIDTH: string = "21rem";
 // WIDE_MENU_WIDTH in pixels, for a measurement that finds no width at all.
-const WIDE_MENU_FALLBACK_WIDTH_PX: number = 320;
+const WIDE_MENU_FALLBACK_WIDTH_PX: number = 336;
 // A wide menu never runs past the viewport's edges on a narrow phone.
 export const WIDE_MENU_MAX_WIDTH: string = "calc(100vw - 1rem)";
 
@@ -160,7 +180,9 @@ const MoreMenu: React.ForwardRefExoticComponent<
   (props: ComponentProps, componentRef: React.ForwardedRef<unknown>) => {
     const { translateString } = useTranslateValue();
     const text: string | undefined = translateString(props.text);
-    const ariaLabel: string | undefined = translateString(props.ariaLabel);
+    const ariaLabel: string | undefined = props.isAriaLabelTranslated
+      ? props.ariaLabel
+      : translateString(props.ariaLabel);
     const moreOptionsLabel: string =
       translateString("More options") || "More options";
     const uniqueId: string = useId();
@@ -171,8 +193,19 @@ const MoreMenu: React.ForwardRefExoticComponent<
     const isNativeButtonTrigger: boolean = Boolean(
       customTrigger && customTrigger.type === "button",
     );
+    /*
+     * The shared Button as the trigger - an empty paging ladder's primary
+     * "Add a way to reach you" - drawn by Button, with the menu's id, aria
+     * and click handed to it, as a native <button> trigger is. It used to
+     * have to be a <button> drawn by hand in the Button's colours (#9195).
+     */
+    const isSharedButtonTrigger: boolean = Boolean(
+      customTrigger && customTrigger.type === Button,
+    );
+    const isButtonTrigger: boolean =
+      isNativeButtonTrigger || isSharedButtonTrigger;
     const { ref, isComponentVisible, setIsComponentVisible } =
-      useComponentOutsideClick(false);
+      useComponentOutsideClick(Boolean(props.isInitiallyOpen));
     const [focusedIndex, setFocusedIndex] = useState<number>(-1);
     const isMenuPortaled: boolean = Boolean(props.isMenuPortaled);
     const [portaledMenuPosition, setPortaledMenuPosition] =
@@ -239,14 +272,20 @@ const MoreMenu: React.ForwardRefExoticComponent<
       };
     });
 
-    const [isDropdownVisible, setDropdownVisible] = useState<boolean>(false);
+    const [isDropdownVisible, setDropdownVisible] = useState<boolean>(
+      Boolean(props.isInitiallyOpen),
+    );
 
     /*
      * The menu is mounted in its closed state (faded, slightly shrunk towards
      * origin-top-right) and flipped open one frame later so the browser has
-     * something to transition from — the same pattern Modal uses.
+     * something to transition from — the same pattern Modal uses. A menu
+     * open as it is first drawn was open already: it is where it was, with
+     * nothing to grow from.
      */
-    const [hasMenuEntered, setHasMenuEntered] = useState<boolean>(false);
+    const [hasMenuEntered, setHasMenuEntered] = useState<boolean>(
+      Boolean(props.isInitiallyOpen),
+    );
 
     useEffect(() => {
       setDropdownVisible(isComponentVisible);
@@ -255,6 +294,26 @@ const MoreMenu: React.ForwardRefExoticComponent<
       } else {
         setFocusedIndex(-1);
       }
+    }, [isComponentVisible]);
+
+    /*
+     * Whether the menu is open, as its holder was last told
+     * (onOpenChange): a change, never how it was first drawn.
+     */
+    const onOpenChangeRef: React.MutableRefObject<
+      ((isOpen: boolean) => void) | undefined
+    > = useRef<((isOpen: boolean) => void) | undefined>(props.onOpenChange);
+    onOpenChangeRef.current = props.onOpenChange;
+    const toldIsOpenRef: React.MutableRefObject<boolean> =
+      useRef<boolean>(isComponentVisible);
+
+    useEffect(() => {
+      if (toldIsOpenRef.current === isComponentVisible) {
+        return;
+      }
+
+      toldIsOpenRef.current = isComponentVisible;
+      onOpenChangeRef.current?.(isComponentVisible);
     }, [isComponentVisible]);
 
     useEffect(() => {
@@ -759,6 +818,41 @@ const MoreMenu: React.ForwardRefExoticComponent<
         });
       };
 
+    const getSharedButtonTrigger: () => ReactElement | null =
+      (): ReactElement | null => {
+        if (!customTrigger || !isSharedButtonTrigger) {
+          return null;
+        }
+
+        const trigger: ReactElement<ButtonProps> =
+          customTrigger as ReactElement<ButtonProps>;
+        const isTriggerDisabled: boolean = Boolean(
+          props.isDisabled || trigger.props.disabled,
+        );
+
+        return React.cloneElement(trigger, {
+          id: buttonId,
+          disabled: isTriggerDisabled,
+          className: [trigger.props.className, props.triggerClassName]
+            .filter(Boolean)
+            .join(" "),
+          ariaLabel: trigger.props.ariaLabel || ariaLabel || undefined,
+          isAriaLabelTranslated: trigger.props.ariaLabel
+            ? trigger.props.isAriaLabelTranslated
+            : true,
+          ariaHaspopup: "menu",
+          ariaExpanded: isComponentVisible,
+          ariaControls: isComponentVisible ? menuId : undefined,
+          onClick: (): void => {
+            trigger.props.onClick?.();
+
+            if (!isTriggerDisabled) {
+              setIsComponentVisible(!isDropdownVisible);
+            }
+          },
+        });
+      };
+
     const isMenuAbove: boolean = isMenuPortaled
       ? Boolean(portaledMenuPosition?.isAbove)
       : Boolean(props.isOpeningUpwards);
@@ -879,9 +973,10 @@ const MoreMenu: React.ForwardRefExoticComponent<
         )}
 
         {getNativeButtonTrigger()}
+        {getSharedButtonTrigger()}
 
         {props.elementToBeShownInsteadOfButton &&
-          !isNativeButtonTrigger &&
+          !isButtonTrigger &&
           props.triggerClassName && (
             <button
               id={buttonId}
@@ -902,7 +997,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
           )}
 
         {props.elementToBeShownInsteadOfButton &&
-          !isNativeButtonTrigger &&
+          !isButtonTrigger &&
           !props.triggerClassName && (
             <div
               /*

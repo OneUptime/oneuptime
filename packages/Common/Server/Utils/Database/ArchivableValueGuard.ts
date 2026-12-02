@@ -4,8 +4,10 @@ import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import UpdateBy from "../../Types/Database/UpdateBy";
+import NameTakenBy from "./NameTakenBy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import NameTakenException from "../../../Types/Exception/NameTakenException";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -75,6 +77,17 @@ const getRowId: (row: unknown) => string = (row: unknown): string => {
 
 export default class ArchivableValueGuard {
   /*
+   * Why a new value, or a value renamed, may not take a name an archived
+   * value of its kind has: where to unarchive that one instead.
+   */
+  public static getArchivedNamesakeRefusal(data: {
+    definition: ArchivableValueDefinition;
+    name: string;
+  }): string {
+    return `An archived ${data.definition.singular} is already called "${data.name.trim()}". Unarchive it in ${data.definition.settingsPath}, or choose another name.`;
+  }
+
+  /*
    * Before a create: a value created archived is held to the same rules as
    * one archived later, and a name an archived value already has is
    * answered with where to unarchive it.
@@ -115,9 +128,27 @@ export default class ArchivableValueGuard {
         },
       });
 
+      /*
+       * The name is taken, and nothing was written: said with its code
+       * beside its words (NameTakenException, #9855). The code says an
+       * archived value has it (#10065): nothing an apply does to the values
+       * in service gives the name up, so the Terraform provider answers at
+       * once, with where to unarchive it, rather than ask again. Its id
+       * goes beside them where the caller may read it (NameTakenBy,
+       * #11397).
+       */
       if (archivedNamesake) {
-        throw new BadDataException(
-          `An archived ${data.definition.singular} is already called "${name.trim()}". Unarchive it in ${data.definition.settingsPath}, or choose another name.`,
+        throw new NameTakenException(
+          ArchivableValueGuard.getArchivedNamesakeRefusal({
+            definition: data.definition,
+            name: name,
+          }),
+          await NameTakenBy.getHolder({
+            service: data.service,
+            record: archivedNamesake,
+            isArchived: true,
+            props: data.createBy.props,
+          }),
         );
       }
     }

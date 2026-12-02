@@ -1,8 +1,15 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+  getNotThisProbesJob,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ProbeCapability from "Common/Types/Probe/ProbeCapability";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import NetworkDeviceDiscoveryScanService from "Common/Server/Services/NetworkDeviceDiscoveryScanService";
@@ -13,10 +20,11 @@ import {
 import ScanModeUtil from "Common/Utils/NetworkDiscovery/ScanModeUtil";
 import { DISCOVERY_SCAN_STARTED_MESSAGE } from "Common/Utils/NetworkDiscovery/DiscoveryScanStatus";
 import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
-import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
+import { withoutRegistration } from "Common/Utils/NetworkDiscovery/DiscoveredHostRegistration";
 import QueryDeepPartialEntity from "Common/Types/Database/PartialEntity";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -46,6 +54,23 @@ const MAX_EXCLUDED_SCAN_IDS: number = 128;
 router.post(
   "/probe/discovery-scan/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  /*
+   * Under the probe scheduling limit (issue #8051); a refused request claims
+   * nothing and is answered busy (ProbeSchedulingMiddleware): the scans stay
+   * Pending for the probe's next poll.
+   */
+  ProbeSchedulingMiddleware.limit(
+    (req: ExpressRequest, res: ExpressResponse): void => {
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        [],
+        0,
+        NetworkDeviceDiscoveryScan,
+      );
+    },
+    { retriesWhenBusy: ProbeCapability.RetryAllWorkWhenBusy },
+  ),
   async (
     req: ProbeExpressRequest,
     res: ExpressResponse,
@@ -59,7 +84,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -71,7 +96,10 @@ router.post(
           excludeScanIds.length > MAX_EXCLUDED_SCAN_IDS)
       ) {
         throw new BadDataException(
-          `excludeScanIds must be an array of at most ${MAX_EXCLUDED_SCAN_IDS} scan IDs.`,
+          getUnreadableProbeReport({
+            report: "a request for discovery scans",
+            problem: `excludeScanIds is not a list of at most ${MAX_EXCLUDED_SCAN_IDS} scan IDs`,
+          }),
         );
       }
 
@@ -84,7 +112,10 @@ router.post(
             !ObjectID.isValidUUID(excludedId)
           ) {
             throw new BadDataException(
-              "excludeScanIds must contain only valid scan ID strings.",
+              getUnreadableProbeReport({
+                report: "a request for discovery scans",
+                problem: "excludeScanIds holds something that is not a scan ID",
+              }),
             );
           }
 
@@ -150,6 +181,8 @@ router.post(
             snmpV3AuthKey: true,
             snmpV3PrivProtocol: true,
             snmpV3PrivKey: true,
+            // What the claim's guard holds the credentials to: see below.
+            version: true,
           },
           sort: {
             createdAt: SortOrder.Ascending,
@@ -236,25 +269,31 @@ router.post(
              * the row In Progress against it.
              */
             isSnmpEnabled: scan.isSnmpEnabled ?? null,
-            /*
-             * Compared as JSON. `IS NOT DISTINCT FROM` on a jsonb column is a
-             * value comparison, and the value handed to the probe is the value
-             * read out of this same column moments ago, so it round-trips
-             * exactly — a re-save that did not change the credentials does not
-             * fail the guard.
-             */
-            snmpConfigs: scan.snmpConfigs ?? null,
             snmpVersion: scan.snmpVersion ?? null,
-            snmpCommunityString: scan.snmpCommunityString ?? null,
             snmpPort: scan.snmpPort ?? null,
             snmpV3SecurityLevel: scan.snmpV3SecurityLevel ?? null,
             snmpV3Username: scan.snmpV3Username ?? null,
             snmpV3AuthProtocol: scan.snmpV3AuthProtocol ?? null,
-            snmpV3AuthKey: scan.snmpV3AuthKey ?? null,
             snmpV3PrivProtocol: scan.snmpV3PrivProtocol ?? null,
-            snmpV3PrivKey: scan.snmpV3PrivKey ?? null,
+            /*
+             * The credentials themselves - the list, the community string
+             * and the v3 keys - are kept encrypted at rest (#9014), salted
+             * afresh on every write: the values handed to the probe, read
+             * decrypted, never match what the row holds, and the claim would
+             * never land. They are held by the row's version instead, which
+             * every write through the service moves on - an edit of the
+             * credentials, or of anything else, in between fails the claim
+             * as a changed credential always did; a rename in that one
+             * round trip now costs a poll too. The data migration that
+             * encrypts them in place moves no version, and changes no
+             * credential.
+             */
+            version: scan.version ?? null,
           } as unknown as QueryDeepPartialEntity<NetworkDeviceDiscoveryScan>,
         });
+
+        // Read for the guard alone: the probe is handed what it was before.
+        scan.version = undefined as unknown as number;
       }
 
       return Response.sendEntityArrayResponse(
@@ -296,7 +335,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("scanId not found"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a discovery scan's result",
+              problem: "scanId is missing",
+            }),
+          ),
         );
       }
 
@@ -307,7 +351,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -350,7 +394,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Discovery scan not found"),
+          new BadDataException(getNotThisProbesJob("discovery scan")),
         );
       }
 
@@ -435,40 +479,27 @@ router.post(
       const hasHostReport: boolean =
         (!isPartial && success) || Array.isArray(req.body["discoveredDevices"]);
 
-      const discoveredDevices: Array<JSONObject> =
-        (req.body["discoveredDevices"] as Array<JSONObject>) || [];
-
       /*
-       * Which of the addresses THIS SCAN found already have a device — asked
-       * of the database directly, not worked out from a copy of every
-       * hostname in the project.
+       * The hosts as the probe found them, and nothing about the project's
+       * devices (OneUptime issue #9906).
        *
-       * The walk this replaces paged `ORDER BY createdAt`, and a bulk
-       * discovery import stamps every device it creates with the same
-       * `createdAt`. On a large fleet every row shares one value, so
-       * `LIMIT/OFFSET` over that sort key returned an arbitrary slice per
-       * call: pages overlapped and skipped, a skipped hostname read as NOT
-       * registered, and the reviewer's "import" re-created a device that
-       * already existed — the exact duplicate the paging was added to
-       * prevent. It also cost eight sequential full-table scans inside the
-       * request the probe is synchronously waiting on.
+       * This used to stamp each host's isAlreadyRegistered from the devices
+       * at its address anywhere in the project. Two sites can each have a
+       * 10.0.0.5 (issue #9677), so that stored a branch B host as a device
+       * because branch A has one there, and every read through
+       * NetworkDeviceDiscoveryScanService works it out again, per site, from
+       * the scan's probe - nothing read the stored copy, but anything reading
+       * the column directly would have read the old rule. Whether a host is
+       * a device is the inventory's answer at the moment it is asked, not a
+       * fact about this sweep, so it is never stored: a field of it a report
+       * carries is dropped (DiscoveredHostRegistration), and the request the
+       * probe waits on asks the database nothing about devices.
        */
-      const existingHostnames: Set<string> =
-        await NetworkDeviceService.getRegisteredHostnames({
-          projectId: scan.projectId!,
-          hostnames: discoveredDevices.map((device: JSONObject): string => {
-            return String(device["ipAddress"] || "");
-          }),
-          props: {
-            isRoot: true,
-          },
-        });
-
-      for (const device of discoveredDevices) {
-        device["isAlreadyRegistered"] = existingHostnames.has(
-          String(device["ipAddress"] || ""),
-        );
-      }
+      const discoveredDevices: Array<JSONObject> = (
+        (req.body["discoveredDevices"] as Array<JSONObject>) || []
+      ).map((device: JSONObject): JSONObject => {
+        return withoutRegistration(device);
+      });
 
       /*
        * The probe now reports ping-only hosts too, tagged `snmpReachable:

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, {
   FunctionComponent,
@@ -28,6 +29,8 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
+import Route from "Common/Types/API/Route";
+import { getInventoryItemRoute } from "../../../Utils/InventoryItemRoute";
 import { APP_API_URL } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
 import { handleAuthenticatedLinkClick } from "Common/UI/Utils/OpenAuthenticatedUrl";
@@ -40,6 +43,10 @@ import {
 } from "../../../Utils/ProfilesEntityDisplay";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
 
 const ProfileViewPage: FunctionComponent<
   PageComponentProps
@@ -240,7 +247,7 @@ const ProfileViewPage: FunctionComponent<
         />
       </div>
 
-      <Tabs tabs={tabs} onTabChange={handleTabChange} />
+      <Tabs label="Profile" tabs={tabs} onTabChange={handleTabChange} />
 
       {focusedFunction && (
         /*
@@ -309,7 +316,7 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
   const badge: string = ProfileUtil.getProfileTypeBadgeColor(type);
   const durationLabel: string = p.durationNano
     ? ProfileUtil.formatProfileValue(Number(p.durationNano), "nanoseconds")
-    : "—";
+    : EMPTY_VALUE_MARK;
 
   const traceId: string | undefined = p.traceId?.toString();
 
@@ -344,6 +351,16 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
     nameMap: entityNames,
   });
 
+  const resolvedEntityType: ServiceType | undefined =
+    entityNames[entityId]?.entityType ||
+    (isKnownProfileEntityType(entityType) ? entityType : undefined);
+  const entityRoute: Route | undefined = source.isResolved
+    ? getInventoryItemRoute({
+        entityId,
+        entityType: resolvedEntityType,
+      })
+    : undefined;
+
   /*
    * Anchor download (same idiom as attachment downloads): auth rides on
    * the session cookie, and the tenant comes from the query param because
@@ -364,8 +381,9 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         {entityId && (
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-gray-400">
-              {source.typeLabel}
+            <div className="text-xs uppercase tracking-wider text-gray-500">
+              {/* Its kind, a key: in the reader's words. */}
+              {translator.translateText(source.typeLabel)}
             </div>
             <div
               className={`text-sm font-medium text-gray-900 mt-0.5 truncate max-w-[16rem] ${
@@ -373,13 +391,27 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
               }`}
               title={entityId}
             >
-              {source.isResolved ? source.primary : entityId}
+              {source.isResolved ? (
+                entityRoute ? (
+                  <Link
+                    to={entityRoute}
+                    className="text-indigo-600 hover:text-indigo-800 hover:underline"
+                    dataTestId="profile-entity-link"
+                  >
+                    {source.primary}
+                  </Link>
+                ) : (
+                  source.primary
+                )
+              ) : (
+                entityId
+              )}
             </div>
           </div>
         )}
 
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-gray-400">
+          <div className="text-xs uppercase tracking-wider text-gray-500">
             {translator.translateText("Type")}
           </div>
           <span
@@ -390,33 +422,37 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
         </div>
 
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-gray-400">
+          <div className="text-xs uppercase tracking-wider text-gray-500">
             {translator.translateText("Duration")}
           </div>
           <div className="text-sm font-medium text-gray-900 mt-0.5">
-            {durationLabel}
+            {getValueOrQuietDash(durationLabel)}
           </div>
         </div>
 
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-gray-400">
+          <div className="text-xs uppercase tracking-wider text-gray-500">
             {translator.translateText("Samples")}
           </div>
           <div className="text-sm font-medium text-gray-900 mt-0.5">
-            {(p.sampleCount ? Number(p.sampleCount) : 0).toLocaleString()}
+            {(p.sampleCount ? Number(p.sampleCount) : 0).toLocaleString(
+              getReaderNumberLocale(),
+            )}
           </div>
         </div>
 
         <div>
-          <div className="text-[10px] uppercase tracking-wider text-gray-400">
+          <div className="text-xs uppercase tracking-wider text-gray-500">
             {translator.translateText("Captured")}
           </div>
           <div className="text-sm font-medium text-gray-900 mt-0.5">
-            {p.startTime
-              ? OneUptimeDate.getDateAsLocalFormattedString(
-                  new Date(p.startTime as unknown as string),
-                )
-              : "—"}
+            {p.startTime ? (
+              OneUptimeDate.getDateAsLocalFormattedString(
+                new Date(p.startTime as unknown as string),
+              )
+            ) : (
+              <EmptyValue />
+            )}
           </div>
         </div>
 

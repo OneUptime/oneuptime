@@ -1,4 +1,6 @@
-import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "../../../Types/Workspace/WorkspaceType";
 import WorkspaceBase, {
   WorkspaceChannel,
   WorkspaceSendMessageResponse,
@@ -12,6 +14,7 @@ import { MarkdownText, mdText } from "../../../Utils/Markdown/FeedMarkdown";
 import { leadWithAuthorMarkdown } from "../../../Utils/Markdown/FeedLead";
 import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
+  WorkspacePayloadMention,
 } from "../../../Types/Workspace/WorkspaceMessagePayload";
 import logger, { LogAttributes } from "../Logger";
 import WorkspaceProjectAuthTokenService from "../../Services/WorkspaceProjectAuthTokenService";
@@ -26,6 +29,8 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 import OneUptimeDate from "../../../Types/Date";
 import PromptText from "../../../Utils/AI/PromptText";
 import BlockedProjectNotifications from "../Notification/BlockedProjectNotifications";
+import WorkspaceDeliveryMetrics from "./WorkspaceDeliveryMetrics";
+import ProductBrandingText from "../ProductBrandingText";
 
 export interface WorkspaceChannelMessage {
   messageId: string;
@@ -56,6 +61,21 @@ export default class WorkspaceUtil {
      */
     apiKeyName?: string | undefined;
     markdown: string;
+    /*
+     * What a workspace is sent, where it is not `markdown`: a message
+     * that names somebody as each workspace knows them (issue #7549).
+     */
+    markdownByWorkspaceType?:
+      | Partial<Record<WorkspaceType, string>>
+      | undefined;
+    /*
+     * The people a workspace's own line mentions on purpose, as it writes
+     * them (WorkspacePayloadMarkdown.mentions, issue #7968). Only with that
+     * workspace's own line: the shared one mentions nobody.
+     */
+    mentionsByWorkspaceType?:
+      | Partial<Record<WorkspaceType, Array<WorkspacePayloadMention>>>
+      | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
     const workspaceTypes: Array<WorkspaceType> = this.getAllWorkspaceTypes();
 
@@ -76,6 +96,13 @@ export default class WorkspaceUtil {
         authorMarkdown = this.getApiKeyStringForWorkspace(data.apiKeyName);
       }
 
+      const ownMarkdown: string | undefined =
+        data.markdownByWorkspaceType?.[workspaceType];
+      const mentions: Array<WorkspacePayloadMention> =
+        ownMarkdown !== undefined
+          ? data.mentionsByWorkspaceType?.[workspaceType] || []
+          : [];
+
       messageBlocksByWorkspaceType.push({
         workspaceType: workspaceType,
         messageBlocks: [
@@ -83,8 +110,9 @@ export default class WorkspaceUtil {
             _type: "WorkspacePayloadMarkdown",
             text: leadWithAuthorMarkdown({
               authorMarkdown: authorMarkdown,
-              markdown: data.markdown,
+              markdown: ownMarkdown ?? data.markdown,
             }),
+            ...(mentions.length > 0 ? { mentions: mentions } : {}),
           } as WorkspacePayloadMarkdown,
         ],
       });
@@ -301,68 +329,92 @@ export default class WorkspaceUtil {
     /*
      * A project a master admin blocked posts nothing as its bot
      * (BlockedProjectNotifications): answered as a project with no
-     * workspace connected is, one empty answer per payload.
+     * workspace connected is, one empty answer per payload, which says why
+     * (notSentReason). Each channel a payload names is not sent, for the
+     * platform's operator (WorkspaceDeliveryMetrics).
      */
     if (await BlockedProjectNotifications.isBlocked(data.projectId)) {
-      logger.debug(
-        BlockedProjectNotifications.getNotSentReason("Workspace message"),
-        workspaceLogAttributes,
-      );
+      const blockedReason: string =
+        BlockedProjectNotifications.getNotSentReason("Workspace message");
+
+      logger.debug(blockedReason, workspaceLogAttributes);
 
       return data.messagePayloadsByWorkspace.map(
         (payload: WorkspaceMessagePayload): WorkspaceSendMessageResponse => {
-          return { workspaceType: payload.workspaceType, threads: [] };
+          WorkspaceDeliveryMetrics.recordChannelPostsNotSent({
+            workspaceType: payload.workspaceType,
+            payload: payload,
+          });
+
+          return {
+            workspaceType: payload.workspaceType,
+            threads: [],
+            notSentReason: blockedReason,
+          };
         },
       );
     }
 
     for (const messagePayloadByWorkspace of data.messagePayloadsByWorkspace) {
-      const projectAuthToken: WorkspaceProjectAuthToken | null =
-        await WorkspaceProjectAuthTokenService.getProjectAuth({
-          projectId: data.projectId,
-          workspaceType: messagePayloadByWorkspace.workspaceType,
-        });
-
-      if (!projectAuthToken) {
-        responses.push({
-          workspaceType: messagePayloadByWorkspace.workspaceType,
-          threads: [],
-        });
-
-        continue;
-      }
-
       const workspaceType: WorkspaceType =
         messagePayloadByWorkspace.workspaceType;
 
-      let botUserId: string | undefined = undefined;
+      /*
+       * One destination failing outright (a Teams rule with no team picked,
+       * a revoked token, a failed token read) must not stop the payloads after
+       * it or make an earlier post look failed: each payload is a different
+       * channel, often in a different workspace (#9094).
+       */
+      try {
+        const projectAuthToken: WorkspaceProjectAuthToken | null =
+          await WorkspaceProjectAuthTokenService.getProjectAuth({
+            projectId: data.projectId,
+            workspaceType: workspaceType,
+          });
 
-      if (workspaceType === WorkspaceType.Slack) {
-        botUserId = (projectAuthToken.miscData as SlackMiscData).botUserId;
-
-        if (!botUserId) {
+        if (!projectAuthToken) {
           responses.push({
             workspaceType: workspaceType,
             threads: [],
+            notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
+              workspaceType: workspaceType,
+              isConnected: false,
+            }),
+          });
+
+          continue;
+        }
+
+        let botUserId: string | undefined = undefined;
+
+        if (workspaceType === WorkspaceType.Slack) {
+          botUserId = (projectAuthToken.miscData as SlackMiscData)?.botUserId;
+
+          if (!botUserId) {
+            responses.push({
+              workspaceType: workspaceType,
+              threads: [],
+              notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
+                workspaceType: workspaceType,
+                isConnected: true,
+              }),
+            });
+            continue;
+          }
+        }
+
+        if (!projectAuthToken.authToken) {
+          responses.push({
+            workspaceType: workspaceType,
+            threads: [],
+            notSentReason: WorkspaceUtil.getCannotPostAsBotReason({
+              workspaceType: workspaceType,
+              isConnected: true,
+            }),
           });
           continue;
         }
-      }
 
-      if (!projectAuthToken.authToken) {
-        responses.push({
-          workspaceType: workspaceType,
-          threads: [],
-        });
-        continue;
-      }
-
-      /*
-       * One destination failing outright (a Teams rule with no team picked,
-       * a revoked token) must not stop the payloads after it: each payload is
-       * a different channel, often in a different workspace.
-       */
-      try {
         const result: WorkspaceSendMessageResponse =
           await WorkspaceUtil.getWorkspaceTypeUtil(workspaceType).sendMessage({
             userId: botUserId || "",
@@ -379,6 +431,12 @@ export default class WorkspaceUtil {
         );
         logger.error(err, workspaceLogAttributes);
 
+        /*
+         * What was thrown, readable whatever it is: Slack's and Microsoft
+         * Graph's lookups throw their HTTP error response itself, which
+         * String() wrote as "[object Object]" (WorkspaceBase), and a
+         * workspace's refusal is said in OneUptime's words (describeError).
+         */
         responses.push({
           workspaceType: workspaceType,
           threads: [],
@@ -388,9 +446,9 @@ export default class WorkspaceUtil {
                 messagePayloadByWorkspace,
               ),
               error:
-                err instanceof Error
-                  ? err.message
-                  : String(err || "Failed to send message"),
+                WorkspaceUtil.getWorkspaceTypeUtil(workspaceType).describeError(
+                  err,
+                ),
             },
           ],
         });
@@ -405,6 +463,24 @@ export default class WorkspaceUtil {
     logger.debug(JSON.stringify(responses, null, 2), workspaceLogAttributes);
 
     return responses;
+  }
+
+  /*
+   * Why nothing is posted as the project's bot in a workspace: the project
+   * is not connected to it, or its connection has nothing OneUptime can
+   * post with (no bot user, no token), which reconnecting gives it.
+   */
+  public static getCannotPostAsBotReason(data: {
+    workspaceType: WorkspaceType;
+    isConnected: boolean;
+  }): string {
+    const workspace: string = getWorkspaceTypeDisplayName(data.workspaceType);
+
+    if (!data.isConnected) {
+      return `This project is not connected to ${workspace}. Please ask a Project Admin to connect ${workspace} in Project Settings > Workspace > ${workspace}.`;
+    }
+
+    return `${ProductBrandingText.getProductName()} cannot post in ${workspace} with this project's connection. Please ask a Project Admin to reconnect ${workspace} in Project Settings > Workspace > ${workspace}.`;
   }
 
   // The destination a payload was addressed to, for error logs.
@@ -448,12 +524,20 @@ export default class WorkspaceUtil {
     );
     logger.debug(data, postLogAttributes);
 
-    // A project a master admin blocked posts nothing (BlockedProjectNotifications).
+    /*
+     * A project a master admin blocked posts nothing (BlockedProjectNotifications):
+     * each channel the message names is not sent (WorkspaceDeliveryMetrics).
+     */
     if (await BlockedProjectNotifications.isBlocked(data.projectId)) {
       logger.debug(
         BlockedProjectNotifications.getNotSentReason("Workspace message"),
         postLogAttributes,
       );
+
+      WorkspaceDeliveryMetrics.recordChannelPostsNotSent({
+        workspaceType: data.workspaceType,
+        payload: data.workspaceMessagePayload,
+      });
 
       return { workspaceType: data.workspaceType, threads: [] };
     }

@@ -11,7 +11,7 @@ import { useTheme } from "../theme";
 import { radius, spacing, touchTarget } from "../theme/tokens";
 import getToggleAccessibilityProps from "../utils/getToggleAccessibilityProps";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useNow } from "../hooks/useNow";
 import { useRefresh } from "../hooks/useRefresh";
@@ -20,7 +20,11 @@ import { useHaptics } from "../hooks/useHaptics";
 import { useActiveProject } from "../hooks/useProject";
 import { useProjectUsers } from "../hooks/useProjectUsers";
 import { useCurrentUserId } from "../hooks/useCurrentUserId";
-import { useOnCallOverrides } from "../hooks/useOnCallOverrides";
+import {
+  findOverlapConflict,
+  useOnCallOverrides,
+} from "../hooks/useOnCallOverrides";
+import { isOverlapRefusal } from "../oncall/overrideEdit";
 import { useGlobalOverrideAccess } from "../hooks/useGlobalOverrideLock";
 import {
   useCoverPolicies,
@@ -31,6 +35,18 @@ import {
   getGlobalOverrideLockReason,
   type GlobalOverrideAccess,
 } from "../oncall/globalOverrideAccess";
+import { useOverrideTeamLimits } from "../hooks/useOverrideTeamLimits";
+import {
+  useOverrideTeamPeople,
+  type OverrideTeamPeopleState,
+} from "../hooks/useOverrideTeamPeople";
+import {
+  OVERRIDE_TEAM_PICKER_EMPTY_TEXT,
+  getMemberIdsOfTeams,
+  getOverrideTeamHint,
+  getOverrideTeamPersonRefusal,
+  type OverrideTeamLimit,
+} from "../oncall/overrideTeamAccess";
 import type { CoverPolicy } from "../api/onCallOverrides";
 import GradientButton from "../components/GradientButton";
 import SegmentedControl from "../components/SegmentedControl";
@@ -44,7 +60,9 @@ import { getInitials } from "../components/RosterScheduleCard";
 import { formatShiftTime, formatShiftWindow } from "../utils/duration";
 import { getFriendlyErrorMessage } from "../utils/error";
 import {
+  adjustScheduledDate,
   buildOverrideRequest,
+  createDefaultScheduledWindow,
   describeOverride,
   describePolicyScope,
   DURATION_PRESETS,
@@ -56,7 +74,7 @@ import type {
   CreateOnCallOverrideParams,
   OnCallStackParamList,
 } from "../navigation/types";
-import type { ProjectUserItem } from "../api/types";
+import type { OnCallOverrideItem, ProjectUserItem } from "../api/types";
 
 type CreateOverrideNavProp = NativeStackNavigationProp<
   OnCallStackParamList,
@@ -116,6 +134,10 @@ export function readPrefilledWindow(
  * on each one ticked. For someone who may cover none of them, or may add no
  * override at all, it says why in place of the form, before anything is
  * chosen.
+ *
+ * For someone who manages the user overrides of their own teams' people
+ * only, the teammate is picked from those teams' people, and the picker
+ * says which teams (issue #9883, as the Dashboard's pickers do).
  */
 export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   const { theme } = useTheme();
@@ -145,8 +167,18 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   const projectId: string | null = projectList[0]?._id ?? null;
   const [counterpart, setCounterpart] = useState<ProjectUserItem | null>(null);
   const [durationHours, setDurationHours] = useState<number>(4);
+  const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
+  const [scheduledWindow, setScheduledWindow] = useState<OverrideWindow>(() => {
+    return createDefaultScheduledWindow(Date.now());
+  });
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  /*
+   * The override a refusal for an overlap is about (#7897): offered to
+   * edit instead, in this sheet's place, rather than only named.
+   */
+  const [conflict, setConflict] = useState<OnCallOverrideItem | null>(null);
 
   /*
    * Cover for a policy-variant shift names its policy. Every other cover
@@ -202,10 +234,36 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     Set<string>
   >(new Set<string>());
 
-  const projectUsers: ReturnType<typeof useProjectUsers> =
-    useProjectUsers(projectId);
+  /*
+   * For someone who manages the user overrides of their own teams' people
+   * only (Manage On-Call Policy User Overrides for Own Team, issue #9883):
+   * the server refuses cover from or for anybody else, so the picker offers
+   * only the accepted members of the teams that give them the permission,
+   * and says which teams above the list (oncall/overrideTeamAccess). Asked
+   * as the cover is added: global, or on a policy. Everyone else picks from
+   * the whole project, as before.
+   */
+  const teamLimit: OverrideTeamLimit | null = useOverrideTeamLimits(projectId)(
+    "create",
+    !prefill?.policyId && !isOnSomePolicies,
+  );
+  const teamPeople: OverrideTeamPeopleState = useOverrideTeamPeople({
+    projectId,
+    teamIds: teamLimit ? teamLimit.teamIds : null,
+  });
+  const projectUsers: ReturnType<typeof useProjectUsers> = useProjectUsers(
+    teamLimit ? null : projectId,
+  );
+
+  // Whom the picker offers: the teams' people, or the project's.
+  const people: {
+    users: ProjectUserItem[];
+    isLoading: boolean;
+    isError: boolean;
+    refetch: () => Promise<void>;
+  } = teamLimit ? teamPeople : projectUsers;
   const { refreshing: isRetryingUsers, onRefresh: retryUsers } = useRefresh(
-    projectUsers.refetch,
+    people.refetch,
   );
 
   /*
@@ -225,24 +283,35 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
     ? counterpart.name || counterpart.email
     : "a teammate";
 
+  const activeWindow: OverrideWindow | null =
+    prefilledWindow ?? (scheduleMode === "later" ? scheduledWindow : null);
+
   const windowLabel: string | null = useMemo((): string | null => {
-    if (!prefilledWindow) {
-      return null;
+    if (prefilledWindow) {
+      const range: string | null = formatShiftWindow(
+        prefilledWindow.startsAt.toISOString(),
+        prefilledWindow.endsAt.toISOString(),
+      );
+
+      const scheduleLabel: string = prefill?.scheduleName
+        ? ` on ${prefill.scheduleName}`
+        : "";
+
+      return range
+        ? `for your shift${scheduleLabel} (${range})`
+        : `for your shift${scheduleLabel}`;
     }
 
-    const range: string | null = formatShiftWindow(
-      prefilledWindow.startsAt.toISOString(),
-      prefilledWindow.endsAt.toISOString(),
-    );
+    if (scheduleMode === "later") {
+      const range: string | null = formatShiftWindow(
+        scheduledWindow.startsAt.toISOString(),
+        scheduledWindow.endsAt.toISOString(),
+      );
+      return range ? `from ${range}` : "for your scheduled window";
+    }
 
-    const scheduleLabel: string = prefill?.scheduleName
-      ? ` on ${prefill.scheduleName}`
-      : "";
-
-    return range
-      ? `for your shift${scheduleLabel} (${range})`
-      : `for your shift${scheduleLabel}`;
-  }, [prefilledWindow, prefill?.scheduleName]);
+    return null;
+  }, [prefilledWindow, prefill?.scheduleName, scheduleMode, scheduledWindow]);
 
   const previewSentence: string = describeOverride(
     direction,
@@ -252,20 +321,55 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
   );
 
   const endsAtLabel: string | null = useMemo(() => {
-    if (prefilledWindow) {
-      return formatShiftTime(prefilledWindow.endsAt.toISOString());
+    if (activeWindow) {
+      return formatShiftTime(activeWindow.endsAt.toISOString());
     }
 
     return formatShiftTime(
       new Date(now + durationHours * 60 * 60 * 1000).toISOString(),
     );
-  }, [durationHours, prefilledWindow, now]);
+  }, [durationHours, activeWindow, now]);
 
   const startsNow: boolean =
-    !prefilledWindow || prefilledWindow.startsAt.getTime() <= now;
+    !activeWindow || activeWindow.startsAt.getTime() <= now;
+
+  const updateScheduledStart: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    selectionFeedback();
+    setError(null);
+    setScheduledWindow((prev: OverrideWindow): OverrideWindow => {
+      const nextStart: Date = adjustScheduledDate(prev.startsAt, deltaMinutes);
+      const minStartMs: number = Date.now() + 5 * 60 * 1000;
+      const clampedStart: Date =
+        nextStart.getTime() < minStartMs
+          ? adjustScheduledDate(new Date(minStartMs), 0)
+          : nextStart;
+      const nextEnd: Date =
+        prev.endsAt.getTime() <= clampedStart.getTime()
+          ? adjustScheduledDate(clampedStart, 60)
+          : prev.endsAt;
+      return { startsAt: clampedStart, endsAt: nextEnd };
+    });
+  };
+
+  const updateScheduledEnd: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    selectionFeedback();
+    setError(null);
+    setScheduledWindow((prev: OverrideWindow): OverrideWindow => {
+      const nextEnd: Date = adjustScheduledDate(prev.endsAt, deltaMinutes);
+      const minEndMs: number = prev.startsAt.getTime() + 30 * 60 * 1000;
+      const clampedEnd: Date =
+        nextEnd.getTime() < minEndMs ? new Date(minEndMs) : nextEnd;
+      return { startsAt: prev.startsAt, endsAt: clampedEnd };
+    });
+  };
 
   const onSubmit: () => Promise<void> = async (): Promise<void> => {
     setError(null);
+    setConflict(null);
 
     if (lockReason) {
       setError(lockReason);
@@ -295,7 +399,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         projectId,
         counterpartUserId: counterpart?.userId ?? null,
         durationHours,
-        window: prefilledWindow,
+        window: activeWindow,
         onCallDutyPolicyId: prefill?.policyId ?? null,
       },
       currentUserId,
@@ -308,11 +412,34 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       return;
     }
 
+    /*
+     * Somebody the picker no longer offers - picked before the server said
+     * whom the person may name: the server's own refusal, before anything
+     * is sent.
+     */
+    const teamRefusal: string | null = getOverrideTeamPersonRefusal({
+      role: direction === "cover-me" ? "cover" : "away",
+      limit: teamLimit,
+      memberIds: teamLimit
+        ? getMemberIdsOfTeams(teamPeople.membersByTeam, teamLimit.teamIds)
+        : null,
+      userId: counterpart?.userId,
+    });
+
+    if (teamRefusal) {
+      setError(teamRefusal);
+      errorFeedback();
+      return;
+    }
+
     if (isOnSomePolicies && pickedPolicies.length === 0) {
       setError("Tick at least one on-call policy.");
       errorFeedback();
       return;
     }
+
+    // The policy an add is about when it fails: the one ticked, or the sheet's.
+    let failedPolicyId: string | null = result.input.onCallDutyPolicyId || null;
 
     try {
       if (isOnSomePolicies) {
@@ -322,10 +449,25 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
             continue;
           }
 
-          await overrides.createOverride({
-            ...result.input,
-            onCallDutyPolicyId: policy.policyId,
-          });
+          failedPolicyId = policy.policyId;
+
+          try {
+            await overrides.createOverride({
+              ...result.input,
+              onCallDutyPolicyId: policy.policyId,
+            });
+          } catch (err: unknown) {
+            /*
+             * With more than one policy ticked, a refusal says which policy
+             * it is about: the server's own words ("already covered ... on
+             * this policy") name none.
+             */
+            throw pickedPolicies.length > 1
+              ? new Error(
+                  `${policy.policyName}: ${getFriendlyErrorMessage(err)}`,
+                )
+              : err;
+          }
           savedPolicyIds.current.add(policy.policyId);
         }
       } else {
@@ -335,8 +477,28 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
       successFeedback();
       navigation.goBack();
     } catch (err: unknown) {
-      setError(getFriendlyErrorMessage(err));
+      const message: string = getFriendlyErrorMessage(err);
+      setError(message);
       errorFeedback();
+
+      // Refused for an overlap: that override, to edit instead.
+      if (isOverlapRefusal(message) && projectId) {
+        setConflict(
+          await findOverlapConflict({
+            project: {
+              projectId: projectId,
+              projectName: projectList[0]?.name ?? "",
+            },
+            candidate: {
+              overrideUserId: result.input.overrideUserId,
+              routeAlertsToUserId: result.input.routeAlertsToUserId,
+              onCallDutyPolicyId: failedPolicyId,
+              startsAt: result.input.startsAt,
+              endsAt: result.input.endsAt,
+            },
+          }),
+        );
+      }
     }
   };
 
@@ -494,7 +656,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
                 : "Choose a teammate"
             }
             onPress={() => {
-              if (!projectUsers.isError) {
+              if (!people.isError) {
                 setIsPickerOpen(true);
               }
             }}
@@ -567,7 +729,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
               />
             </View>
           </Card>
-          {projectUsers.isError ? (
+          {people.isError ? (
             <View
               testID="coverage-teammates-error"
               accessibilityRole="alert"
@@ -702,87 +864,230 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
 
         {!prefilledWindow ? (
           <View style={{ marginTop: spacing.xxl }}>
-            <SectionHeader title="How long?" />
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: spacing.sm,
+            <SectionHeader title="When?" />
+            <SegmentedControl<"now" | "later">
+              style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
+              segments={[
+                { key: "now", label: "Start now" },
+                { key: "later", label: "Schedule for later" },
+              ]}
+              selected={scheduleMode}
+              onSelect={(nextMode: "now" | "later") => {
+                selectionFeedback();
+                setScheduleMode(nextMode);
+                if (nextMode === "later") {
+                  setScheduledWindow(createDefaultScheduledWindow(Date.now()));
+                }
+                setError(null);
               }}
-            >
-              {DURATION_PRESETS.map(
-                (preset: { label: string; hours: number }) => {
-                  const isSelected: boolean = preset.hours === durationHours;
-                  return (
-                    <Pressable
-                      key={preset.hours}
-                      testID={`duration-${preset.hours}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Override lasts ${preset.label}`}
-                      {...getToggleAccessibilityProps(isSelected)}
-                      onPress={() => {
-                        selectionFeedback();
-                        setDurationHours(preset.hours);
-                        setError(null);
-                      }}
-                      style={({ pressed }: { pressed: boolean }): ViewStyle => {
-                        return {
-                          flexGrow: 1,
-                          flexBasis: "28%",
-                          paddingVertical: spacing.md,
-                          paddingHorizontal: spacing.sm,
-                          minHeight: touchTarget,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          borderRadius: radius.md,
-                          borderWidth: 1,
-                          borderColor: isSelected
-                            ? theme.colors.actionPrimary
-                            : theme.colors.borderDefault,
-                          backgroundColor: isSelected
-                            ? theme.colors.actionPrimary
-                            : pressed
-                              ? theme.colors.backgroundTertiary
-                              : theme.colors.backgroundElevated,
-                        };
-                      }}
-                    >
-                      <AppText
-                        variant="subhead"
-                        weight="600"
-                        color={
-                          isSelected
-                            ? theme.colors.textInverse
-                            : theme.colors.textPrimary
-                        }
+            />
+
+            {scheduleMode === "now" ? (
+              <View style={{ marginTop: spacing.xl }}>
+                <SectionHeader title="How long?" />
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: spacing.sm,
+                  }}
+                >
+                  {DURATION_PRESETS.map(
+                    (preset: { label: string; hours: number }) => {
+                      const isSelected: boolean =
+                        preset.hours === durationHours;
+                      return (
+                        <Pressable
+                          key={preset.hours}
+                          testID={`duration-${preset.hours}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Override lasts ${preset.label}`}
+                          {...getToggleAccessibilityProps(isSelected)}
+                          onPress={() => {
+                            selectionFeedback();
+                            setDurationHours(preset.hours);
+                            setError(null);
+                          }}
+                          style={({
+                            pressed,
+                          }: {
+                            pressed: boolean;
+                          }): ViewStyle => {
+                            return {
+                              flexGrow: 1,
+                              flexBasis: "28%",
+                              paddingVertical: spacing.md,
+                              paddingHorizontal: spacing.sm,
+                              minHeight: touchTarget,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              borderRadius: radius.md,
+                              borderWidth: 1,
+                              borderColor: isSelected
+                                ? theme.colors.actionPrimary
+                                : theme.colors.borderDefault,
+                              backgroundColor: isSelected
+                                ? theme.colors.actionPrimary
+                                : pressed
+                                  ? theme.colors.backgroundTertiary
+                                  : theme.colors.backgroundElevated,
+                            };
+                          }}
+                        >
+                          <AppText
+                            variant="subhead"
+                            weight="600"
+                            color={
+                              isSelected
+                                ? theme.colors.textInverse
+                                : theme.colors.textPrimary
+                            }
+                          >
+                            {preset.label}
+                          </AppText>
+                        </Pressable>
+                      );
+                    },
+                  )}
+                </View>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: spacing.xs + 2,
+                    marginTop: spacing.md,
+                    marginHorizontal: spacing.xs,
+                  }}
+                >
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={16}
+                    color={theme.colors.textTertiary}
+                    style={{ marginTop: 1 }}
+                  />
+                  <AppText
+                    variant="footnote"
+                    tone="secondary"
+                    style={{ flex: 1 }}
+                  >
+                    Starts when you confirm. Your usual routing resumes
+                    automatically when coverage ends.
+                  </AppText>
+                </View>
+              </View>
+            ) : (
+              <View
+                testID="future-override-schedule"
+                style={{ marginTop: spacing.xl, gap: spacing.md }}
+              >
+                {(
+                  [
+                    {
+                      key: "start" as const,
+                      label: "Starts",
+                      date: scheduledWindow.startsAt,
+                      onAdjust: updateScheduledStart,
+                    },
+                    {
+                      key: "end" as const,
+                      label: "Ends",
+                      date: scheduledWindow.endsAt,
+                      onAdjust: updateScheduledEnd,
+                    },
+                  ] as const
+                ).map(
+                  (boundary: {
+                    key: "start" | "end";
+                    label: string;
+                    date: Date;
+                    onAdjust: (deltaMinutes: number) => void;
+                  }) => {
+                    return (
+                      <Card
+                        key={boundary.key}
+                        testID={`override-${boundary.key}-card`}
+                        style={{ gap: spacing.md }}
                       >
-                        {preset.label}
-                      </AppText>
-                    </Pressable>
-                  );
-                },
-              )}
-            </View>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "flex-start",
-                gap: spacing.xs + 2,
-                marginTop: spacing.md,
-                marginHorizontal: spacing.xs,
-              }}
-            >
-              <Ionicons
-                name="information-circle-outline"
-                size={16}
-                color={theme.colors.textTertiary}
-                style={{ marginTop: 1 }}
-              />
-              <AppText variant="footnote" tone="secondary" style={{ flex: 1 }}>
-                Starts when you confirm. Your usual routing resumes
-                automatically when coverage ends.
-              </AppText>
-            </View>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: spacing.sm,
+                          }}
+                        >
+                          <AppText variant="subhead" tone="secondary">
+                            {boundary.label}
+                          </AppText>
+                          <AppText
+                            testID={`override-${boundary.key}-value`}
+                            variant="headline"
+                          >
+                            {formatShiftTime(boundary.date.toISOString()) ??
+                              boundary.date.toDateString()}
+                          </AppText>
+                        </View>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            flexWrap: "wrap",
+                            gap: spacing.xs,
+                          }}
+                        >
+                          {(
+                            [
+                              { label: "-1 day", delta: -24 * 60 },
+                              { label: "+1 day", delta: 24 * 60 },
+                              { label: "-1 hr", delta: -60 },
+                              { label: "+1 hr", delta: 60 },
+                              { label: "-30m", delta: -30 },
+                              { label: "+30m", delta: 30 },
+                            ] as const
+                          ).map((step: { label: string; delta: number }) => {
+                            return (
+                              <Pressable
+                                key={step.label}
+                                testID={`override-${boundary.key}-adjust-${step.delta}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${boundary.label} ${step.label}`}
+                                onPress={() => {
+                                  boundary.onAdjust(step.delta);
+                                }}
+                                style={({
+                                  pressed,
+                                }: {
+                                  pressed: boolean;
+                                }): ViewStyle => {
+                                  return {
+                                    flexGrow: 1,
+                                    minWidth: 68,
+                                    minHeight: 40,
+                                    paddingHorizontal: spacing.sm,
+                                    paddingVertical: spacing.xs,
+                                    borderRadius: radius.sm,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.borderDefault,
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    backgroundColor: pressed
+                                      ? theme.colors.backgroundTertiary
+                                      : theme.colors.backgroundPrimary,
+                                  };
+                                }}
+                              >
+                                <AppText variant="footnote" weight="600">
+                                  {step.label}
+                                </AppText>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </Card>
+                    );
+                  },
+                )}
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -842,7 +1147,7 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
               <AppText variant="subhead" tone="secondary" style={{ flex: 1 }}>
                 {startsNow
                   ? `Starts now, ends ${endsAtLabel}.`
-                  : `Starts ${formatShiftTime(prefilledWindow?.startsAt.toISOString() ?? null) ?? "with the shift"}, ends ${endsAtLabel}.`}
+                  : `Starts ${formatShiftTime(activeWindow?.startsAt.toISOString() ?? null) ?? "with the shift"}, ends ${endsAtLabel}.`}
               </AppText>
             </View>
           ) : null}
@@ -853,6 +1158,16 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
             testID="override-error"
             tone="danger"
             message={error}
+            actionLabel={conflict ? "Edit that override" : undefined}
+            onAction={
+              conflict
+                ? () => {
+                    navigation.replace("EditOnCallOverride", {
+                      override: conflict,
+                    });
+                  }
+                : undefined
+            }
             style={{ marginTop: spacing.lg }}
           />
         ) : null}
@@ -867,12 +1182,18 @@ export default function CreateOnCallOverrideScreen(): React.JSX.Element {
         />
       </ScrollView>
       <UserPickerModal
-        visible={isPickerOpen && !projectUsers.isError}
+        visible={isPickerOpen && !people.isError}
         title={
           direction === "cover-me" ? "Route my pages to" : "Take over from"
         }
-        users={projectUsers.users}
-        isLoading={projectUsers.isLoading}
+        users={people.users}
+        isLoading={people.isLoading}
+        hint={
+          teamLimit && teamPeople.teamNames
+            ? getOverrideTeamHint(teamPeople.teamNames)
+            : null
+        }
+        emptyText={teamLimit ? OVERRIDE_TEAM_PICKER_EMPTY_TEXT : null}
         selectedUserId={counterpart?.userId ?? null}
         excludeUserId={currentUserId}
         onSelect={(user: ProjectUserItem) => {

@@ -63,6 +63,11 @@ export const KUBERNETES_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
     label: "Scheduling",
     icon: IconProp.Clock,
   },
+  {
+    category: "Cost",
+    label: "Cost",
+    icon: IconProp.Billing,
+  },
 ];
 
 /*
@@ -280,6 +285,51 @@ export const VMWARE_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
   },
 ];
 
+// XCP-ng (XcpNgAlertTemplates' categories).
+export const XCP_NG_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
+  {
+    category: "Availability",
+    label: "Availability",
+    icon: IconProp.Heartbeat,
+  },
+  {
+    category: "Host",
+    label: "Host",
+    icon: IconProp.ServerStack,
+  },
+  {
+    category: "VM",
+    label: "VM",
+    icon: IconProp.ComputerDesktop,
+  },
+  {
+    category: "Storage",
+    label: "Storage",
+    icon: IconProp.Database,
+  },
+];
+
+/*
+ * An XCP-ng pool's Recommendations: Quick Setup's headings, then what a
+ * probe reads from Xen Orchestra (#10997) - XAPI's alarms and Xen
+ * Orchestra's backups, Logs monitors over the pool's event records
+ * (XcpNgEventAlertTemplates), which an XCP-ng monitor's Quick Setup cannot
+ * build and so never lists.
+ */
+export const XCP_NG_RECOMMENDATION_CATEGORIES: Array<AlertTemplateCategory> = [
+  ...XCP_NG_TEMPLATE_CATEGORIES,
+  {
+    category: "Alarms",
+    label: "XCP-ng alarms",
+    icon: IconProp.Bell,
+  },
+  {
+    category: "Backups",
+    label: "Backups",
+    icon: IconProp.Archive,
+  },
+];
+
 // Ceph.
 export const CEPH_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
   {
@@ -353,6 +403,24 @@ export const STORAGE_ARRAY_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
   },
 ];
 
+/*
+ * A storage array's Recommendations: Quick Setup's headings, with Array
+ * Alerts after Availability - the alerts an array raises itself and sends
+ * as logs (a PowerStore's syslog, StorageArrayLogAlertTemplates), Logs
+ * monitors a Storage Array monitor's Quick Setup cannot build and so never
+ * lists. Where a FlashArray's open alerts sit (Array Health, second).
+ */
+export const STORAGE_ARRAY_RECOMMENDATION_CATEGORIES: Array<AlertTemplateCategory> =
+  [
+    STORAGE_ARRAY_TEMPLATE_CATEGORIES[0]!,
+    {
+      category: "Array Alerts",
+      label: "Array Alerts",
+      icon: IconProp.Bell,
+    },
+    ...STORAGE_ARRAY_TEMPLATE_CATEGORIES.slice(1),
+  ];
+
 // IoT.
 export const IOT_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
   {
@@ -382,6 +450,103 @@ export const IOT_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
   },
 ];
 
+/*
+ * A cloud resource's Recommendations (CloudAlertTemplates): whether it is up
+ * first, then what fails, what is held back, how slow it is, what it uses,
+ * what fills up and what waits.
+ */
+export const CLOUD_RESOURCE_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> =
+  [
+    {
+      category: "Availability",
+      label: "Availability",
+      icon: IconProp.Heartbeat,
+    },
+    {
+      category: "Errors",
+      label: "Errors",
+      icon: IconProp.ExclaimationCircle,
+    },
+    {
+      category: "Throttling",
+      label: "Throttling",
+      icon: IconProp.Funnel,
+    },
+    {
+      category: "Latency",
+      label: "Latency",
+      icon: IconProp.Clock,
+    },
+    {
+      category: "Utilization",
+      label: "Utilization",
+      icon: IconProp.Gauge,
+    },
+    {
+      category: "Storage",
+      label: "Storage",
+      icon: IconProp.Disc,
+    },
+    {
+      category: "Backlog",
+      label: "Backlog",
+      icon: IconProp.QueueList,
+    },
+  ];
+
+/*
+ * An App Platforms app's Recommendations (CloudAppAlertTemplates): what
+ * fails first, then traffic that stops, then how slow it is. Named here so
+ * each heading reads in the reader's language - without, the catalog's
+ * category ("Errors") was drawn as it is, in English in every language.
+ */
+export const CLOUD_APP_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
+  {
+    category: "Errors",
+    label: "Errors",
+    icon: IconProp.ExclaimationCircle,
+  },
+  {
+    category: "Throughput",
+    label: "Throughput",
+    icon: IconProp.Activity,
+  },
+  {
+    category: "Latency",
+    label: "Latency",
+    icon: IconProp.Clock,
+  },
+];
+
+/*
+ * A serverless function's Recommendations (ServerlessAlertTemplates): its
+ * failing invocations, under a heading in the reader's language.
+ */
+export const SERVERLESS_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
+  {
+    category: "Errors",
+    label: "Errors",
+    icon: IconProp.ExclaimationCircle,
+  },
+];
+
+/*
+ * A queue's Recommendations (MessageQueueAlertTemplates): messages piling
+ * up first, then failures, then throttling.
+ */
+export const MESSAGE_QUEUE_TEMPLATE_CATEGORIES: Array<AlertTemplateCategory> = [
+  { category: "Backlog", label: "Backlog", icon: IconProp.QueueList },
+  { category: "Consumer Lag", label: "Consumer Lag", icon: IconProp.Clock },
+  { category: "Message Age", label: "Message Age", icon: IconProp.Clock },
+  {
+    category: "Dead Letters",
+    label: "Dead Letters",
+    icon: IconProp.ExclaimationCircle,
+  },
+  { category: "Errors", label: "Errors", icon: IconProp.ExclaimationCircle },
+  { category: "Throttling", label: "Throttling", icon: IconProp.Activity },
+];
+
 export const ALERT_TEMPLATE_CATEGORIES_BY_RESOURCE_TYPE: Partial<
   Record<MonitorRecommendationResourceType, Array<AlertTemplateCategory>>
 > = {
@@ -394,10 +559,18 @@ export const ALERT_TEMPLATE_CATEGORIES_BY_RESOURCE_TYPE: Partial<
   [MonitorRecommendationResourceType.OpenStack]:
     OPENSTACK_RECOMMENDATION_CATEGORIES,
   [MonitorRecommendationResourceType.VMware]: VMWARE_TEMPLATE_CATEGORIES,
+  [MonitorRecommendationResourceType.XcpNg]: XCP_NG_RECOMMENDATION_CATEGORIES,
   [MonitorRecommendationResourceType.Ceph]: CEPH_TEMPLATE_CATEGORIES,
   [MonitorRecommendationResourceType.StorageArray]:
-    STORAGE_ARRAY_TEMPLATE_CATEGORIES,
+    STORAGE_ARRAY_RECOMMENDATION_CATEGORIES,
   [MonitorRecommendationResourceType.IoTDevice]: IOT_TEMPLATE_CATEGORIES,
+  [MonitorRecommendationResourceType.CloudResource]:
+    CLOUD_RESOURCE_TEMPLATE_CATEGORIES,
+  [MonitorRecommendationResourceType.CloudApp]: CLOUD_APP_TEMPLATE_CATEGORIES,
+  [MonitorRecommendationResourceType.ServerlessFunction]:
+    SERVERLESS_TEMPLATE_CATEGORIES,
+  [MonitorRecommendationResourceType.MessageQueue]:
+    MESSAGE_QUEUE_TEMPLATE_CATEGORIES,
 };
 
 /*

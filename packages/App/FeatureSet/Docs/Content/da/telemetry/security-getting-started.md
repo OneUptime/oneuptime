@@ -11,7 +11,7 @@ OneUptime finder trusler i data, du allerede har - dine logs, de sikkerhedsværk
 
 ## Før du begynder
 
-Det kræver rollen Project Owner, Project Admin eller Security Admin at sætte sikkerhed op. Rollerne Security Member og Security Viewer læser det, der bliver fundet; se [Roller](/docs/permissions/reference#roller).
+Det kræver rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator at sætte sikkerhed op. Rollerne Sikkerhedsmedlem og Sikkerhedsseer læser det, der bliver fundet; se [Roller](/docs/permissions/reference#roller).
 
 ## Sæt det op
 
@@ -50,6 +50,8 @@ flowchart LR
 
 Øverst på **Oversigt**, under det, der kræver nogen, viser hver del sine tal: kilderne og deres hændelser fra de seneste 24 timer, de regler, der er slået til, de åbne sager og de playbooks, der reagerer. En del, der ikke er sat op, siger det og åbner siden, hvor du sætter den op.
 
+Under dem nævner **Oversigt** hver anbefalet regel, som dit projekt endnu ikke har, med det, den fanger, og **Slå til**, som tilføjer den, som regelbiblioteket gør. En regel, der bliver anbefalet senere, vises også der. I et projekt, hvor alle andre anbefalede regler var slået til, slog opgraderingen **Sensitive file served** til, og **Oversigt** siger det i en måned, med **Slå fra**.
+
 ## Find sikkerhedshændelser i dine logs
 
 Kortet **Dine logs**, øverst på **Forbindelser**, kræver ingen installation. Med **Find sikkerhedshændelser i dine logs** slået til læser OneUptime projektets nye logs hvert minut og gør de linjer, det genkender, til sikkerhedshændelser:
@@ -62,6 +64,7 @@ Kortet **Dine logs**, øverst på **Forbindelser**, kræver ingen installation. 
 | AWS CloudTrail | Logins til konsollen, ændringer i dine AWS-konti og kald, som AWS afviste |
 | Google Cloud-auditlogs | Ændringer i dine Google Cloud-projekter, kald, som Google afviste, og logins i Google Workspace, der deles med Google Cloud |
 | Azure-aktivitetslogs og Entra ID-logs | Ændringer i dine Azure-abonnementer, advarsler fra Defender for Cloud samt logins og mappeændringer i Microsoft Entra ID |
+| Azure Key Vault-, Storage- og SQL-logs | Læste og ændrede hemmeligheder i Key Vault, lageranmodninger, der er afvist, er anonyme eller ændrer data med en SAS, samt logins, afvisninger og ændrede tilladelser i Azure SQL |
 | OpenStack-auditspor | Mislykkede logins, rolletildelinger og ændringer i Keystone, hvad auditfilteret så af hvert API, sikkerhedsgrupper åbnet mod hele verden og billeder gjort offentlige |
 | CEF | Trusler, blokerede forbindelser og logins fra firewalls, IDS, WAF'er og andre sikkerhedsprodukter, der sender Common Event Format |
 | LEEF | Det samme fra produkter, der sender Log Event Extended Format, som mange gør til IBM QRadar |
@@ -69,9 +72,11 @@ Kortet **Dine logs**, øverst på **Forbindelser**, kræver ingen installation. 
 | Fortinet FortiGate | IPS- og antivirusfund, afvist trafik, VPN- og administratorlogins samt konfigurationsændringer fra FortiGates egen syslog |
 | Cisco ASA | Afviste forbindelser, fund fra trusselsregistrering og IPS, VPN- og administratorlogins samt kommandoer fra Cisco ASA og Firepower Threat Defense |
 | Kubernetes-auditlogs | Ændringer i klyngen, shells åbnet i pods, læste secrets og afviste anmodninger |
-| Webangreb | Anmodninger i en webservers adgangslog, der forsøger SQL-injektion, path traversal eller Log4Shell |
+| Webangreb | Anmodninger i en webservers adgangslog, der forsøger SQL-injektion, path traversal eller Log4Shell, anmodninger om følsomme filer såsom `/.env` eller `/.git/config`, som dit websted afviste eller ikke har, og en fil med hemmeligheder, som dit websted leverede |
 
 Dine logs forbliver, som de er. Kun de linjer, der betyder noget for sikkerheden, bliver til hændelser: aldrig hver side, en webserver har leveret, eller hver læsning af et API.
+
+En fil med hemmeligheder, som dit websted leverede, såsom `/.env`, er et læk, og regelbibliotekets regel **Sensitive file served** åbner en sag med alvorligheden Kritisk om den. En single-page-apps egen side for en sti, den ikke har, er aldrig et læk. Se [En følsom fil leveret af dit websted](/docs/telemetry/security-events#en-følsom-fil-leveret-af-dit-websted).
 
 En trussel, som et sikkerhedsprodukt skriver i dine logs, for eksempel et CEF- eller LEEF-fund eller et IPS-fund fra en FortiGate, åbner en sag, som et forbundet produkts advarsel gør. **Åbn sager fra** på **Dine logs** angiver, fra hvilken alvorlighed: **Høj og højere**, medmindre du vælger en anden, eller **Aldrig**.
 
@@ -84,7 +89,7 @@ Arbejder dit team allerede i et SIEM, sender OneUptime også sine fund dertil. K
 ## Fejlfinding
 
 :::details Turn on recommended er nedtonet
-Din rolle må ikke tilføje detektionsregler, playbooks eller logkilden. Spørg en Project Owner, en Project Admin eller en Security Admin, eller få dem til at give dig rollen Security Admin.
+Din rolle må ikke tilføje detektionsregler, playbooks eller logkilden. Spørg en Projektejer, en Projektadministrator eller en Sikkerhedsadministrator, eller få dem til at give dig rollen Sikkerhedsadministrator.
 :::
 
 :::details Turn on recommended kunne ikke slå alt til

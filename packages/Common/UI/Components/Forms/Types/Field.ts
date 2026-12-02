@@ -11,8 +11,10 @@ import {
 import { DropdownOption, DropdownOptionGroup } from "../../Dropdown/Dropdown";
 import type { DropdownChange } from "../../Dropdown/DropdownChange";
 import { BulkAddedLabel } from "../../EntityDropdown/EntityDropdown";
+import type { EntityQuickCreateConfig } from "../../EntityDropdown/QuickCreateConfig";
 import { RadioButton } from "../../RadioButtons/GroupRadioButtons";
 import FormFieldSchemaType from "./FormFieldSchemaType";
+import type { FilePickerHint } from "../../FilePicker/FilePickerLayout";
 import FormValues from "./FormValues";
 import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../../../Types/API/Route";
@@ -24,6 +26,7 @@ import type { PeoplePickerFieldConfig } from "../../PeoplePicker/PeoplePickerTyp
 import type { TemplateVariableGroups } from "../../../../Types/Template/TemplateVariable";
 import type { FoldedSectionVariant } from "../../FoldedSection/FoldedSectionVariant";
 import type IconProp from "../../../../Types/Icon/IconProp";
+import type GlossaryTerm from "../../../../Types/Docs/GlossaryTerm";
 import type { PluralTemplate } from "../../../Utils/TranslateTemplate";
 import { ReactElement, ReactNode } from "react";
 
@@ -45,7 +48,17 @@ export interface CustomElementProps {
   onChange?: ((value: any) => void) | undefined;
   onBlur?: () => void;
   initialValue?: any;
+  /*
+   * The field's placeholder as written, in English: looked up where it is
+   * drawn, once. Input, TextArea, Dropdown and the other controls do that
+   * for a placeholder they are given.
+   */
   placeholder?: string | undefined;
+  /*
+   * The field's placeholder is in the reader's words already (Field's
+   * isPlaceholderTranslated): a control handed it draws it as given.
+   */
+  isPlaceholderTranslated?: boolean | undefined;
   /*
    * The id of the field's label, so a custom control can be named by it the
    * way a native input is by <label for>.
@@ -57,6 +70,12 @@ export interface CustomElementProps {
    * product's own controls are.
    */
   ariaDescribedby?: string | undefined;
+  /*
+   * Submits the form, as Enter in one of the form's text boxes does: for a
+   * custom control drawn as a text box (an invitation's email box, which
+   * suggests people as it is typed in), so Enter there still invites.
+   */
+  onEnterPress?: (() => void) | undefined;
 }
 
 export interface CategoryCheckboxProps {
@@ -147,6 +166,18 @@ export interface FormFieldCollapsibleSection<TEntity> {
   getSummary?:
     | ((values: FormValues<TEntity>) => Array<string> | undefined)
     | undefined;
+  /*
+   * The line drawn in place of the summary sentences - on the folded header
+   * and on the review step - when what is true depends on more than the
+   * form's values: what the server says of the status pages picked, say,
+   * which a component asks for (Create Announcement's Schedule &
+   * Notifications, #9775). getSummary still decides whether the section has
+   * a line at all, and is what the element says until it knows better: the
+   * element is drawn only where those sentences would be.
+   */
+  getSummaryElement?:
+    | ((values: FormValues<TEntity>) => ReactElement | undefined)
+    | undefined;
 }
 
 export default interface Field<TEntity> {
@@ -154,7 +185,27 @@ export default interface Field<TEntity> {
   title?: string;
   description?: string | ReactElement;
   field?: SelectFormFields<TEntity> | undefined;
+  /*
+   * In English. FormField hands it over as written, and the control that
+   * draws it looks it up in the reader's language, once (#7663). A
+   * placeholder handed to a control anywhere else - a page's own Input,
+   * Dropdown or picker - is English for the same reason.
+   *
+   * Some placeholders cannot be handed over in English: a sentence the page
+   * builds around a value ("Select {{axis}}", with translateTemplate or
+   * translatePlural), or a front end's own keyed text (t("pages.…") in the
+   * Admin Dashboard, Accounts and the status pages). The page puts those in
+   * the reader's words and says so, isPlaceholderTranslated, and the control
+   * draws them as given. Looked up a second time, a translation that is
+   * itself an English key read as another word: Spanish says "Red" for
+   * "Network", and "Rojo" for "Red" (#7682).
+   */
   placeholder?: string;
+  /*
+   * The placeholder is in the reader's words already (see placeholder): the
+   * control draws it as given. Every control FormField draws honours it.
+   */
+  isPlaceholderTranslated?: boolean | undefined;
   showEvenIfPermissionDoesNotExist?: boolean; // show this field even if user does not have permissions to view.
   disabled?: boolean;
   stepId?: string | undefined;
@@ -197,6 +248,15 @@ export default interface Field<TEntity> {
         item: FormValues<TEntity>,
       ) => Promise<Array<DropdownOption | DropdownOptionGroup>>)
     | undefined;
+  /*
+   * What a dropdown's open list says when it has nothing to pick at all, in
+   * English (a translationKey), looked up where it is drawn: what is missing
+   * and how to add one - an auto import rule's Monitor Template says which
+   * templates it lists and where to create one (issue #9510). Left out, the
+   * list says "No options available". A search that matches nothing still
+   * says "No matches found".
+   */
+  noOptionsText?: string | undefined;
   showHorizontalRuleBelow?: boolean | undefined;
   showHorizontalRuleAbove?: boolean | undefined;
   /*
@@ -228,6 +288,32 @@ export default interface Field<TEntity> {
      * added yet." Unset, "Nothing to pick yet." (EntityDropdownEmptyList).
      */
     emptyListText?: string | undefined;
+    /*
+     * What a value the field holds reads as once reading it by its id found
+     * no such record - a monitor a form's settings name, deleted since: a
+     * translation key, drawn as a muted chip that can be removed
+     * (EntityDropdown's notFoundLabel). Unset, such a value shows its id, as
+     * before: a field whose values the database keeps whole has none.
+     */
+    notFoundLabel?: string | undefined;
+    /*
+     * For a field that holds another column than the record's id
+     * (valueField): what else names one record by it, and the columns the
+     * search looks in, and one drawn beside each option's name
+     * (EntityDropdown's heldValueQuery, searchFields and descriptionField).
+     * Unset, as before.
+     */
+    heldValueQuery?: Record<string, unknown> | undefined;
+    searchFields?: Array<string> | undefined;
+    descriptionField?: string | undefined;
+    /*
+     * Allow creating a new related record inline from the dropdown menu
+     * without abandoning the form. Enabled automatically on high-frequency
+     * models (Label, Team, MonitorGroup, OnCallDutyPolicy) when the user has
+     * create permission and no query narrows the list; pass false to opt out
+     * or true / EntityQuickCreateConfig to enable or customize it on any model.
+     */
+    allowQuickCreate?: boolean | EntityQuickCreateConfig | undefined;
   };
   /*
    * Entity dropdowns can bulk-add every entry carrying a label. That is a
@@ -254,9 +340,10 @@ export default interface Field<TEntity> {
   maxFiles?: number | undefined;
   /*
    * File and MultipleFiles fields: what the picker says it takes, in place
-   * of its list of types, for a field that takes many kinds of file.
+   * of its list of types, for a field that takes many kinds of file - for
+   * a MultipleFiles field, a plural whose {{count}} is its maxFiles.
    */
-  fileHint?: string | undefined;
+  fileHint?: FilePickerHint | undefined;
   /*
    * File and MultipleFiles fields: keep the files in the browser rather than
    * uploading them, so the field's value is the files themselves, bytes and
@@ -265,6 +352,15 @@ export default interface Field<TEntity> {
    */
   keepFilesInBrowser?: boolean | undefined;
   sideLink?: FormFieldSideLink | undefined;
+  /*
+   * The Glossary term the field's title names ("Criteria", "Probes"): the
+   * title is drawn as a defined term (Glossary/DefinedTerm), and hovering,
+   * focusing or tapping it shows what the word means, from the docs'
+   * Glossary in the reader's language. For the field where a page first
+   * uses a word people trip on - at most three marked words on a page, each
+   * once (the Dashboard's GlossaryTermsPerPage guard).
+   */
+  glossaryTerm?: GlossaryTerm | undefined;
   validation?: {
     minLength?: number | undefined;
     maxLength?: number | undefined;
@@ -319,6 +415,16 @@ export default interface Field<TEntity> {
   fieldType?: FormFieldSchemaType;
   overrideFieldKey?: string;
   defaultValue?: boolean | string | Date | number | undefined;
+  /*
+   * An edit form starts this field on its defaultValue when the record
+   * holds nothing for it (null, or text of only spaces), not only when it
+   * holds no key at all: the server's one settings row, whose SMTP port is
+   * empty on a fresh server, starts on 587 rather than an empty box that
+   * looks filled in by its placeholder (#6875), and its From Name, "" on a
+   * fresh server, on the product's name (#8183). A value the record holds
+   * is kept.
+   */
+  startsOnDefaultWhenEmpty?: boolean | undefined;
   getDefaultValue?:
     | ((item: FormValues<TEntity>) => boolean | string | Date | number)
     | undefined;
@@ -452,8 +558,18 @@ export default interface Field<TEntity> {
    * optional, because blank keeps what is stored. With nothing stored blank would keep
    * nothing, so it is asked for as on a new record (ModelForm). Its value is still never read
    * back.
+   *
+   * Or a function of what the record holds, as the edit read it, for a column only some
+   * records keep a value in: a custom domain's private key is stored only once the domain
+   * serves its own certificate, so one on the free certificate is asked for the key when it
+   * is switched to its own (CustomDomainCertificateFields), and one that serves it already
+   * keeps the stored key when the field is left blank. ModelForm decides before the form is
+   * drawn, from the record it read; a form that reads no record hands it its initialValues.
    */
-  hasNothingStoredWhenEditing?: boolean | undefined;
+  hasNothingStoredWhenEditing?:
+    | boolean
+    | ((storedValues: FormValues<TEntity>) => boolean)
+    | undefined;
 
   /*
    * The field only drives the form: it fills in, or edits a part of,
@@ -495,6 +611,30 @@ export default interface Field<TEntity> {
   disableSpellCheck?: boolean | undefined;
 
   /*
+   * For a Text or LongText field whose value reads left to right in every
+   * language - a list of phone numbers, an email address or a phone number:
+   * the box reads left to right on a page read right to left too, as a
+   * Phone or URL field does (Input), its example with it. A list's example
+   * "+14155550123, +447700900123", drawn the page's way, put each "+" after
+   * its digits on a Persian or Arabic page (#7180).
+   */
+  readsLeftToRight?: boolean | undefined;
+
+  /*
+   * The placeholder is an identifier a program reads, not words: an OIDC
+   * claim's name ("email", "name"), the scopes sign-in asks for ("openid
+   * email profile"), an OpenStack domain's name or ID ("Default",
+   * "default"). Drawn as given, never looked up, as a product's name
+   * is (isTitleProductName): the identity provider sends the claim under
+   * exactly that name, and a name that is interface text too would
+   * otherwise be shown as that text's translation - "email" read "E-Mail"
+   * in German, and an admin who typed what the placeholder showed broke
+   * sign-in (#7625). For a field Input draws (Text, URL, Email and the
+   * like).
+   */
+  isPlaceholderIdentifier?: boolean | undefined;
+
+  /*
    * For a LongText field: start a few lines tall and grow with what is typed,
    * up to a limit where it scrolls, rather than sitting at a fixed six lines.
    * Suits values that are usually a line or two but sometimes run to
@@ -534,7 +674,17 @@ export default interface Field<TEntity> {
     | ((values: FormValues<TEntity>) => ReactElement | undefined)
     | undefined;
 
-  getSummaryElement?: (item: FormValues<TEntity>) => ReactElement | undefined;
+  /*
+   * The field's row on the review step (FormSummary). Like a footer, it is
+   * handed what it can do to its field (FieldFooterProps): a review that
+   * warns about the value can offer its one-click fix right there - "This
+   * event will not appear on any status page", with the pages that list its
+   * monitors to add. Drawn outside a form, it is handed nothing.
+   */
+  getSummaryElement?: (
+    item: FormValues<TEntity>,
+    footer?: FieldFooterProps,
+  ) => ReactElement | undefined;
 
   /*
    * Listed on the review step (FormSummary) whatever it holds, even while it
@@ -559,6 +709,9 @@ export default interface Field<TEntity> {
    */
   sectionTitle?: string | undefined;
   sectionDescription?: string | ReactElement | undefined;
+
+  // If true, a password field renders an accessible show/hide visibility toggle.
+  showPasswordToggle?: boolean | undefined;
 
   // Consecutive visible fields with the same id share one collapsible section.
   collapsibleSection?: FormFieldCollapsibleSection<TEntity> | undefined;

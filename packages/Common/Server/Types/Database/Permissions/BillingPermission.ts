@@ -7,6 +7,7 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import {
   canDeletePlanGatedTableBelowPlan,
   canReadPlanGatedTableBelowPlan,
@@ -16,6 +17,7 @@ import SubscriptionPlan, {
   PlanType,
 } from "../../../../Types/Billing/SubscriptionPlan";
 import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";
+import { getPlanRequiredMessage } from "../../../../Types/Billing/PlanRequiredRefusal";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import PlanGates from "./PlanGates";
@@ -90,7 +92,7 @@ export default class BillingPermissions {
       return;
     }
 
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * Props that act in a project but carry no plan are never read as "any
@@ -145,9 +147,7 @@ export default class BillingPermissions {
       return;
     }
 
-    throw new PaymentRequiredException(
-      "Please upgrade your plan to " + requiredPlan + " to access this feature",
-    );
+    throw new PaymentRequiredException(getPlanRequiredMessage(requiredPlan));
   }
 
   /*

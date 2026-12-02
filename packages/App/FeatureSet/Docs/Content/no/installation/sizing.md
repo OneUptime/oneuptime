@@ -3,7 +3,7 @@
 Planlegg CPU, minne og disk for en selvdriftet OneUptime på Kubernetes med [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensjoner de tre datalagrene – **ClickHouse**, **PostgreSQL** og **Valkey** – og applikasjonen hver for seg, start fra et av nivåene nedenfor, og juster når du har ekte tall.
 
 > [!IMPORTANT]
-> Chartets standardverdier er ikke en produksjonsdimensjonering. Tjenestene det kjører som standard, setter **ingen CPU- eller minne-requests eller -grenser**, og PostgreSQL og ClickHouse får små volumer på **25 Gi**, slik at chartet kan installeres på alle clustere. For alt utover en prøve setter du selv ressurser og lagring, med tallene på denne siden.
+> Chartets standardverdier er ikke en produksjonsdimensjonering. Bortsett fra Valkey setter tjenestene det kjører som standard, **ingen CPU- eller minne-requests eller -grenser**, og PostgreSQL og ClickHouse får små volumer på **25 Gi**, slik at chartet kan installeres på alle clustere. For alt utover en prøve setter du selv ressurser og lagring, med tallene på denne siden.
 
 Bruker du heller Docker Compose-installasjonen på én server? Den er enklere å dimensjonere: Se [kravene](/docs/installation/docker-compose#krav) (16 GB minne, 8 kjerner og 400 GB disk anbefales).
 
@@ -17,7 +17,7 @@ Bruker du heller Docker Compose-installasjonen på én server? Den er enklere å
 ## Dimensjoner installasjonen din
 
 :::steps
-1. Finn ut hvor mye telemetri du sender: antall GB logger, metrikker og traces per dag. Mål det på en liten installasjon hvis du kan.
+1. Finn ut hvor mye telemetri du sender: antall GB logger, målinger og traces per dag. Mål det på en liten installasjon hvis du kan.
 2. Bestem hvor mange dager du vil beholde det. Oppbevaringen ganger ClickHouse-disken (se [Oppbevaring](#oppbevaring-og-hvordan-den-påvirker-lagringen)).
 3. Regn ut ClickHouse-disken med [lagringsformelen](#lagringsformel), og deretter PostgreSQL og Valkey ut fra deres egne avsnitt.
 4. Velg [startnivået](#startnivåer) som ligger nærmest tallene dine, og sett CPU, minne og lagring for det i Helm-values.
@@ -30,14 +30,14 @@ OneUptime trenger tre datalagre i produksjon. Hvert vokser med noe forskjellig, 
 
 ```mermaid title="Hva hvert datalager vokser med"
 flowchart TB
-    Tel["Logger,<br/>metrikker,<br/>traces"] -->|"inntakshastighet<br/>× oppbevaring"| CH[("ClickHouse")]
+    Tel["Logger,<br/>målinger,<br/>traces"] -->|"inntakshastighet<br/>× oppbevaring"| CH[("ClickHouse")]
     State["Monitorer,<br/>hendelser,<br/>brukere"] -->|"antall<br/>objekter og<br/>historikk"| PG[("PostgreSQL")]
     Work["Køer, cache, økter"] -->|"kødybde"| VK[("Valkey")]
 ```
 
 | Datalager | Hva det lagrer | Hva som bestemmer størrelsen |
 | --- | --- | --- |
-| **ClickHouse** | All telemetri – logger, metrikker, traces, exceptions, profiler | Telemetri: **inntakshastighet × oppbevaring**. Dette er ~95 % av lagringen din og den største kostnaden. |
+| **ClickHouse** | All telemetri – logger, målinger, traces, exceptions, profiler | Telemetri: **inntakshastighet × oppbevaring**. Dette er ~95 % av lagringen din og den største kostnaden. |
 | **PostgreSQL** | Konfigurasjon og tilstand – monitorer, hendelser, varsler, brukere, team, prosjekter, arbeidsflyter, statussider, dashbord | **Antall objekter og historikk**, ikke telemetrimengden. Vokser sakte. |
 | **Valkey** | Cache, arbeidskøer og økter | **Kødybde og aktive økter**. Minnebundet og beskjedent. Ikke en autoritativ datakilde. |
 
@@ -45,7 +45,7 @@ OneUptime trenger aldri objektlagring (S3, MinIO) for å kjøre, og det flytter 
 
 ## ClickHouse – den største faktoren
 
-Nesten all lagringen din og en stor del av minnet går til ClickHouse, fordi hver logglinje, hvert metrikkpunkt, hvert trace-span og hver exception ligger der.
+Nesten all lagringen din og en stor del av minnet går til ClickHouse, fordi hver logglinje, hvert målingspunkt, hvert trace-span og hver exception ligger der.
 
 ### Lagringsformel
 
@@ -58,12 +58,12 @@ Komprimeringen avhenger av signalet:
 | Signal | Typisk komprimering | Hva som endrer den |
 | --- | --- | --- |
 | Logger | Omtrent 5:1 | Logger komprimeres godt. |
-| Metrikker | Omtrent 2:1 | Høy **kardinalitet** på etiketter blåser opp disk og minne raskere enn det rå volumet gjør. Hold kardinaliteten på etikettene lav. |
+| Målinger | Omtrent 2:1 | Høy **kardinalitet** på etiketter blåser opp disk og minne raskere enn det rå volumet gjør. Hold kardinaliteten på etikettene lav. |
 | Traces | Midt imellom | Span-attributtene du sender. |
 
 ### Regneeksempel
 
-En flåte på **10 clustere**, hvert med rundt 10 noder og 100 poder som logger på INFO-nivå, produserer grovt regnet **50–150 GB rå logger per cluster over 30 dager** (omtrent 1,7–5 GB per dag per cluster). For hele flåten, med metrikker og traces lagt til og etter komprimering, budsjetterer du grovt regnet **5–15 GB komprimert telemetri per dag**.
+En flåte på **10 clustere**, hvert med rundt 10 noder og 100 poder som logger på INFO-nivå, produserer grovt regnet **50–150 GB rå logger per cluster over 30 dager** (omtrent 1,7–5 GB per dag per cluster). For hele flåten, med målinger og traces lagt til og etter komprimering, budsjetterer du grovt regnet **5–15 GB komprimert telemetri per dag**.
 
 | Oppbevaring | Én replika | 2 replikaer + 30 % reserve |
 | --- | --- | --- |
@@ -76,17 +76,19 @@ Lagringen vokser **lineært med oppbevaringen**: Et vindu på 90 dager koster om
 
 - **Bruk NVMe eller SSD.** Telemetri er skrivetung med utbrudd av aggregeringslesinger; ClickHouse sliter på roterende disker.
 - **Gi ClickHouse rikelig med minne.** Aggregeringsspørringer krever mye minne. Som tommelfingerregel dimensjonerer du minnet til 25–50 % av dine *varme* (nylig spurte) komprimerte data, med et praktisk minimum på 16 GB for enhver ekte produksjonsflåte.
-- **Hold kardinaliteten til metrikker i sjakk.** Den er den største enkeltstående spaken på både minne og disk i ClickHouse. Innfør etikettkonvensjoner med lav kardinalitet der du samler inn metrikker, og følg med på antallet aktive serier.
+- **Hold kardinaliteten til målinger i sjakk.** Den er den største enkeltstående spaken på både minne og disk i ClickHouse. Innfør etikettkonvensjoner med lav kardinalitet der du samler inn målinger, og følg med på antallet aktive serier.
 
 ## PostgreSQL – konfigurasjon og tilstand
 
 PostgreSQL lagrer konfigurasjonen og driftstilstanden din, ikke telemetri, så det vokser sakte og forblir lite ved siden av ClickHouse. Selv store installasjoner ligger vanligvis på noen titalls GB. Standardvolumet på **25 Gi** holder for små installasjoner; planlegg 50–100 GB for større, med plass til historikken for hendelser og varsler.
 
-Med mange replikaer av app, workere og prober kan databasetilkoblingene ta slutt før lagringen. Hver pod åpner som standard opptil 50 tilkoblinger, og den medfølgende PostgreSQL-en tillater 500. Nettopp for dette inneholder chartet en valgfri connection pooler, **PgBouncer** (`pgbouncer.enabled`): Slå den på for installasjoner med mange replikaer.
+Løste hendelser og varsler blir værende til hvert prosjekt velger hvor lenge de skal beholdes. For å holde alle prosjekter til en grense setter du **Behold i høyst** under **Admin Dashboard → Innstillinger → Server → Dataoppbevaring**: Se [En grense for hele serveren](/docs/incidents/settings#en-grense-for-hele-serveren).
+
+Med mange replikaer av app, workere og sonder kan databasetilkoblingene ta slutt før lagringen. Hver pod åpner som standard opptil 50 tilkoblinger, og den medfølgende PostgreSQL-en tillater 500. Nettopp for dette inneholder chartet en valgfri connection pooler, **PgBouncer** (`pgbouncer.enabled`): Slå den på for installasjoner med mange replikaer.
 
 ## Valkey – cache, køer og økter
 
-Cachelaget kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, som cache, arbeidskø og øktlager. Enhver server med Redis-protokollen kan erstatte det, og dimensjoneringen nedenfor gjelder uansett. Det er **minnebundet**, og persistens er **av som standard**: Det er ikke en autoritativ datakilde og kan bygges opp på nytt. Dimensjoner det etter kødybde og samtidige økter; 2–8 GB minne dekker de fleste installasjoner. Eviction-policyen er `noeviction`, så følg med på minnet hvis køer hoper seg opp under vedvarende last.
+Cachelaget kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, som cache, arbeidskø og øktlager. Enhver server med Redis-protokollen kan erstatte det, og dimensjoneringen nedenfor gjelder uansett. Det er **minnebundet**, og persistens er **av som standard**: Det er ikke en autoritativ datakilde og kan bygges opp på nytt. Dimensjoner det etter kødybde og samtidige økter; 2–8 GB minne dekker de fleste installasjoner. Chartet gir det en minnegrense på 4 Gi og begrenser dataene til 75 % av den, 3 GiB (`valkey.maxmemory`), der det avviser skrivinger. Eviction-policyen er `noeviction`, så følg med på minnet hvis køer hoper seg opp under vedvarende last.
 
 ## Applikasjonens regnekraft
 
@@ -96,11 +98,59 @@ I tillegg til datalagrene dimensjonerer du de tilstandsløse arbeidslastene. Hve
 | --- | --- | --- |
 | App: dashbord, API og inntak | `app` | Brukere, API-kall og innkommende telemetri |
 | Workere, når de er skilt fra appen | `worker` | Telemetri og behandling av bakgrunnsjobber |
-| Prober | `probes` | Antallet aktive monitorer |
+| Sonder | `probes` | Antallet aktive monitorer |
 | Ingress-gateway | `nginx` | Mengden forespørsler |
 | Telemetry writer, når den er slått på | `telemetryWriter` | Ikke med lasten: Den samler hvert telemetri-innsett i ClickHouse, så den dimensjoneres etter hva ClickHouse tåler |
 
-Chartet inneholder **KEDA**, slik at appen, workerne, probene og den globale Runneren kan skalere etter køetterslepet sitt. Slå på `keda.enabled` sammen med hver tjenestes egen `keda.enabled` (for eksempel `app.keda.enabled`). På et cluster som ennå ikke har KEDA, trenger den første installasjonen en ekstra runde: Se chartets [KEDA-veiledning](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/Keda.md). Tjenester som KEDA ikke styrer, kan i stedet bruke en autoskalerer basert på CPU eller minne (`autoscaling`).
+Hver av dem kjører Node.js, som tilpasser heapen sin etter minnegrensen til containeren sin (`resources.limits.memory`): 75 % av grensen, minst 256 MB og høyst 8096 MB. Uten grense kan heapen vokse til 8096 MB. Resten av grensen er til minnet Node.js bruker utenfor heapen. Vil du velge heapen selv, setter du `NODE_OPTIONS` til `--max-old-space-size=` etterfulgt av en størrelse i MB i tjenestens `extraEnv` (med Docker Compose i tjenestens `environment` i en override-fil). Det går foran størrelsen grensen gir.
+
+Chartet inneholder **KEDA**, slik at appen, workerne, sondene og den globale Runneren kan skalere etter køetterslepet sitt. Slå på `keda.enabled` sammen med hver tjenestes egen `keda.enabled` (for eksempel `app.keda.enabled`). På et cluster som ennå ikke har KEDA, trenger den første installasjonen en ekstra runde: Se chartets [KEDA-veiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Tjenester som KEDA ikke styrer, kan i stedet bruke en autoskalerer basert på CPU eller minne (`autoscaling`).
+
+## Kjør mange monitorer
+
+Hver worker i hver sonde ber app-podene om monitorene som skal sjekkes, en porsjon om gangen, og hver monitor som skal sjekkes, går til nøyaktig én av dem. Alle monitorer som sjekkes hvert minutt, skal sjekkes samtidig ved starten av hvert minutt, så det som teller, er hvor raskt et helt minutts monitorer blir delt ut. Tallene nedenfor er målt med 39 700 monitorer (28 200 sjekket hvert minutt og 11 500 hvert femte minutt) på én sonde med 20 replikaer, der hver databasespørring var 50 eller 100 ms tregere enn på en maskin uten belastning, som på en travel database.
+
+### Del ut monitorer i større porsjoner
+
+Øk hentegrensen til hver sonde (`monitorFetchLimit` i Helm-chartet, ellers `PROBE_MONITOR_FETCH_LIMIT`) fra 10 til 50. Hver forespørsel deler da ut fem ganger så mange monitorer til omtrent samme kostnad. Med tre app-poder og spørringer som var 50 ms tregere, ble hvert minutts 28 200 monitorer delt ut innen 19 sekunder mot 44 med en grense på 10, og de 39 700 som skal sjekkes hvert femte minutt, innen 19 sekunder mot 57. En replika av sonden kjører da opptil workers × hentegrense sjekker om gangen, 150 med 3 workers: gi den minnet til det, eller legg til replikaer.
+
+```yaml
+probes:
+  one:
+    monitoringWorkers: 3
+    monitorFetchLimit: 50
+```
+
+### La planleggingsgrensen stå på standardverdien
+
+`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` (`app.probeSchedulingMaxConcurrentRequests`) er hvor mange sondeforespørsler hver app-pod kjører om gangen: en femtedel av databasepoolen dens, 10 av 50. Hver pod har sin egen, så app-podene du legger til, har med seg sin. Med alle 39 700 klare til sjekk samtidig og spørringer som var 100 ms tregere, fikk én sonde 313 monitorer i sekundet fra én app-pod, 659 fra tre og 763 fra seks, og å øke grensen til 20 ga 7 % mer. En sonde alene kan bruke hver plass i en pod, og sonder som konkurrerer, deler dem rettferdig. Test Monitor-kjøringer har 2 egne plasser, så en test når en sonde innen dens tikk på ti sekunder, uansett hvor travelt monitorene har det. Øk grensen bare hvis sondeforespørsler stadig venter på en plass mens databasen har kapasitet til overs, og øk databasepoolen til poden sammen med den.
+
+### Én sonde eller mange
+
+Sett hver monitor på sondene den må sjekke fra. Hver monitor som skal sjekkes, går til én replika av sonden sin, uansett hvor mange replikaer som spør samtidig, så én sonde med mange replikaer holder følge like godt som mange sonder. Når monitorer er forsinket og ingen forespørsel venter på en plass, er det for få sonder: legg til replikaer, eller la KEDA skalere hver sonde etter monitorene den har som skal sjekkes.
+
+### Skaler automatisk etter det sondene venter på
+
+`/metrics/probe-scheduling` på porten til appen legger sammen hver app-pods bilde av det siste minuttet. Skaler app-podene med KEDA etter `queueDepth` derfra, ved siden av CPU og minne, og varsle når monitorer blir delt ut for sent:
+
+```yaml
+keda:
+  enabled: true
+app:
+  keda:
+    enabled: true
+    probeSchedulingQueueDepthThreshold: 5
+```
+
+| Felt | Hva det forteller |
+| --- | --- |
+| `queueDepth` | Sondeforespørsler som venter på en plass nå, på alle app-podene. Over 0 i flere minutter: legg til app-poder. |
+| `slotWaitP95Ms` | Hvor lenge forespørsler ventet på en plass, på den travleste app-poden. |
+| `refusalsPerMinute` | Sondeforespørsler som fikk svar om at serveren var opptatt. |
+| `reconnectsAskedPerMinute` | Svar som ba en sondes tilkobling om å koble til på nytt, så den neste forespørselen kan gå til en annen app-pod: noen få i sekundet mens en app-pod henger etter. Over 0 i flere minutter: legg til app-poder. |
+| `dispatchLagP95Seconds` | Hvor sent monitorer ble delt ut etter tidspunktet da intervallet deres gjorde dem klare til sjekk. Nær ditt korteste intervall mens ingen forespørsel venter: legg til sondereplikaer. |
+| `monitorsLateByAnIntervalPerMinute` | Monitorer som ble delt ut et helt intervall for sent: sjekker som ble hoppet over. |
+| `monitorTestWaitP95Seconds` | Hvor lenge Test Monitor-kjøringer ventet på en sonde. |
 
 ## Startnivåer
 
@@ -130,13 +180,13 @@ Chartets innebygde datalagre kjører som standard som **enkeltinstanser**. For h
 | **Valkey** | Chartet replikerer det ikke. Pek OneUptime mot en ekstern administrert Redis eller Valkey med automatisk failover (`externalValkey`). OneUptime kobler til én vert og port, så bruk tjenestens primære endepunkt, ikke et i cluster-modus. |
 
 > [!WARNING]
-> Slår du på en av operatorene for en eksisterende installasjon, starter en ny, tom database: Ingen av dem kopierer dataene fra enkeltinstansdatabasen den erstatter. Migrer dataene dine slik chartets veiledninger beskriver – for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) og for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> Slår du på en av operatorene for en eksisterende installasjon, starter en ny, tom database: Ingen av dem kopierer dataene fra enkeltinstansdatabasen den erstatter. Migrer dataene dine slik chartets veiledninger beskriver – for [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) og for [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
 
 ## Oppbevaring og hvordan den påvirker lagringen
 
-Oppbevaring av telemetri er en **ClickHouse-TTL regnet i dager**. Hver utgave har prosjektets standard under **Prosjektinnstillinger > Telemetri og APM > Dataoppbevaring** (**Standard oppbevaring (dager)**); når ingenting er satt, er den 15 dager. [Enterprise Edition](/docs/self-hosted/enterprise) legger til overstyringer: per signal (logger, traces, metrikker, profiler), per alvorlighetsgrad for logger og trace-status, og per tjeneste eller ressurs.
+Oppbevaring av telemetri er en **ClickHouse-TTL regnet i dager**. Hver utgave har prosjektets standard under **Prosjektinnstillinger > Telemetri og APM > Dataoppbevaring** (**Standard oppbevaring (dager)**); når ingenting er satt, er den 15 dager. [Enterprise Edition](/docs/self-hosted/enterprise) legger til overstyringer: per signal (logger, traces, målinger, profiler), per alvorlighetsgrad for logger og trace-status, og per tjeneste eller ressurs.
 
-Logger og metrikker slettes én dag om gangen, ved den første midnatt (servertiden til ClickHouse) etter at oppbevaringen deres er ute, slik at ClickHouse slipper å skrive om hver dag av dem med noen timers mellomrom mens den går ut. Like før midnatt ligger det fortsatt opptil én dag mer enn oppbevaringsvinduet på disken: Dimensjoner logger og metrikker for **oppbevaringsdager + 1**.
+Logger og målinger slettes én dag om gangen, ved den første midnatt (servertiden til ClickHouse) etter at oppbevaringen deres er ute, slik at ClickHouse slipper å skrive om hver dag av dem med noen timers mellomrom mens den går ut. Like før midnatt ligger det fortsatt opptil én dag mer enn oppbevaringsvinduet på disken: Dimensjoner logger og målinger for **oppbevaringsdager + 1**.
 
 Fordi oppbevaringen ganger lagringen i ClickHouse, bestemmer du den før du dimensjonerer disken. OneUptime arkiverer **ikke** gammel telemetri og flytter den heller ikke til objektlagring. For flerårig oppbevaring av hensyn til etterlevelse forlenger du oppbevaringsvinduet og dimensjonerer lagringen i ClickHouse deretter, eller eksporterer til et eksternt arkiv du velger selv.
 

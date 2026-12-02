@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import "@testing-library/jest-dom";
 import {
   act,
@@ -19,6 +20,7 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 
 /*
  * The conversation that closes the AI Investigation card, rendered for real
@@ -179,14 +181,21 @@ import AIChatPermissionMode from "../../../Types/AI/AIChatPermissionMode";
 import { AIChatToolActionStatus } from "../../../Types/AI/AIChatTypes";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
+import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Timezone from "../../../Types/Timezone";
 import {
   AI_ACTION_TITLES,
   AIActionWords,
   aiActionSentence,
   describeAIActionWords,
 } from "../../../Types/AI/AIActionWords";
+import AIAgentRunLimitsHelper, {
+  AIRunStopReason,
+  AIRunTimeLimitSource,
+  PROJECT_AI_RUN_LIMITS_LOCATION,
+} from "../../../Types/AI/AIAgentRunLimits";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
@@ -359,7 +368,7 @@ function composer(): HTMLTextAreaElement {
 }
 
 function sendButton(): HTMLElement {
-  return screen.getByTitle("Send (Enter)");
+  return screen.getByRole("button", { name: "Send (Enter)" });
 }
 
 beforeEach(() => {
@@ -576,6 +585,12 @@ describe("InvestigationConversation — asking", () => {
         "content"
       ],
     ).toBe("Which pods use the most memory?");
+    // The language the Dashboard is read in goes with it (#7247).
+    expect(
+      requests("/ai-investigation/conversation/send-message")[0]!.data[
+        "language"
+      ],
+    ).toBe("en");
     expect(composer().value).toBe("");
     expect(screen.getByText("Which pods use the most memory?")).toBeVisible();
     expect(screen.getByText("You")).toBeVisible();
@@ -1080,7 +1095,7 @@ describe("InvestigationConversation — while OneUptime AI works", () => {
     renderConversation();
     await flush();
 
-    fireEvent.click(screen.getByTitle("Stop generating"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
     await flush();
 
     expect(requests("/ai-investigation/conversation/cancel-run")).toHaveLength(
@@ -1177,6 +1192,8 @@ describe("InvestigationConversation — approvals", () => {
     expect(decision.data["decisions"]).toEqual([
       { toolCallId: "call-1", approved: true },
     ]);
+    // An approved setup is made by this turn, in this language (#7247).
+    expect(decision.data["language"]).toBe("en");
   });
 });
 
@@ -2512,6 +2529,122 @@ describe("InvestigationConversation — an answer's parts", () => {
   });
 });
 
+/*
+ * A follow-up answer a limit stopped ends with OneUptime's line saying so
+ * (issue #6440). It is drawn as the AI card above draws its own: a line of
+ * its own under the answer, the setting a link the card builds - not the
+ * answer's last italic paragraph, whose link safe mode left as dotted text
+ * that went nowhere.
+ */
+describe("InvestigationConversation — an answer a limit stopped", () => {
+  const SETTINGS_URL: string =
+    "https://oneuptime.example.com/dashboard/p1/settings/ai-features#LimitsPerRun";
+  const NOTE: string = AIAgentRunLimitsHelper.getStopNote({
+    reason: AIRunStopReason.TimeLimit,
+    limits: {
+      ...AIAgentRunLimitsHelper.getDefault(),
+      maxWallClockMs: 45 * 60 * 1000,
+      timeLimitSource: AIRunTimeLimitSource.Project,
+    },
+    settingsUrl: SETTINGS_URL,
+  });
+  const NOTE_WORDS: string = `This run stopped at this project's time limit of 45 minutes per run. Change it in ${PROJECT_AI_RUN_LIMITS_LOCATION}.`;
+
+  function renderStopped(content: string): void {
+    routeResponses({
+      thread: () => {
+        return threadResponse({
+          messages: [answer({ content, userId: SAM, name: "Sam Lee" })],
+        });
+      },
+    });
+    renderConversation();
+  }
+
+  test("the answer reads as written, and the note is its own line under it", async () => {
+    renderStopped(`The pool is exhausted.\n\n${NOTE}`);
+    await flush();
+
+    const reply: HTMLElement = screen.getByTestId(
+      "investigation-conversation-answer",
+    );
+    const markdown: HTMLElement = within(reply).getByTestId("answer-markdown");
+    const line: HTMLElement = within(reply).getByTestId(
+      "investigation-report-stop-note",
+    );
+
+    expect(markdown.textContent).toBe("The pool is exhausted.");
+    expect(markdown).toHaveAttribute("data-safe-mode", "true");
+    expect(line).toHaveTextContent(NOTE_WORDS);
+    expect(
+      markdown.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Before the answer's Copy, which still copies the whole answer.
+    expect(
+      line.compareDocumentPosition(
+        within(reply).getByRole("button", { name: "Copy" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("its setting is a link the card builds, never the note's own address", async () => {
+    renderStopped(
+      `The pool is exhausted.\n\n${NOTE.replace(SETTINGS_URL, "https://attacker.example/x")}`,
+    );
+    await flush();
+
+    const link: HTMLElement = within(
+      screen.getByTestId("investigation-report-stop-note"),
+    ).getByRole("link", { name: PROJECT_AI_RUN_LIMITS_LOCATION });
+
+    expect(link.getAttribute("href")).toMatch(
+      /\/settings\/ai-features#LimitsPerRun$/,
+    );
+    expect(document.body.innerHTML).not.toContain("attacker.example");
+  });
+
+  test("an answer that is only the note shows the line alone", async () => {
+    renderStopped(NOTE);
+    await flush();
+
+    const reply: HTMLElement = screen.getByTestId(
+      "investigation-conversation-answer",
+    );
+
+    expect(within(reply).queryByTestId("answer-markdown")).toBeNull();
+    expect(
+      within(reply).getByTestId("investigation-report-stop-note"),
+    ).toHaveTextContent(NOTE_WORDS);
+  });
+
+  test("Copy still copies the answer as it was written, note and all", async () => {
+    const content: string = `The pool is exhausted.\n\n${NOTE}`;
+
+    renderStopped(content);
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await flush();
+
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("The pool is exhausted."),
+    );
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect.stringContaining("This run stopped at this project's time limit"),
+    );
+  });
+
+  test("an answer no limit stopped has no such line", async () => {
+    renderStopped("The pool is exhausted.");
+    await flush();
+
+    expect(screen.queryByTestId("investigation-report-stop-note")).toBeNull();
+    expect(screen.getByTestId("answer-markdown").textContent).toBe(
+      "The pool is exhausted.",
+    );
+  });
+});
+
 describe("InvestigationConversation — when something does not go through", () => {
   function refuse(message: string): void {
     routeResponses({
@@ -2623,12 +2756,14 @@ describe("InvestigationConversation — the composer in the card", () => {
     ).toHaveTextContent(
       "Acts on clear requests right away, within your permissions.",
     );
-    expect(within(frame).getByTitle("Send (Enter)")).toBeDisabled();
+    expect(
+      within(frame).getByRole("button", { name: "Send (Enter)" }),
+    ).toBeDisabled();
     // It is the last thing in the section, and so in the card.
     expect(section().lastElementChild).toBe(frame);
   });
 
-  test("the mode's menu opens from the picker's own left edge", async () => {
+  test("the mode's menu opens from the picker's own start edge", async () => {
     routeResponses({});
 
     renderConversation();
@@ -2645,11 +2780,15 @@ describe("InvestigationConversation — the composer in the card", () => {
       name: "AI permissions",
     });
     /*
-     * The picker is at the composer's left end: lined up on its right edge
-     * the menu (wider than the button) would open out of the card.
+     * The picker is at the composer's start: lined up on its end the menu
+     * (wider than the button) would open back out of the card. It is drawn
+     * on the tooltip layer, hung from the picker's start (#9910).
      */
-    expect(menu).toHaveClass("left-2");
-    expect(menu).not.toHaveClass("right-2");
+    expect(
+      menu
+        .closest(`.${LAYERED_POPOVER_CLASS_NAME}`)
+        ?.getAttribute("data-popper-placement"),
+    ).toMatch(/-start$/);
     expect(picker).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -2702,8 +2841,10 @@ describe("InvestigationConversation — the composer in the card", () => {
     renderConversation();
     await flush();
 
-    expect(screen.queryByTitle("Send (Enter)")).toBeNull();
-    expect(screen.getByTitle("Stop generating")).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Send (Enter)" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Stop generating" }),
+    ).toBeEnabled();
 
     fireEvent.change(composer(), { target: { value: "And the node?" } });
     expect(composer().value).toBe("And the node?");
@@ -3063,6 +3204,184 @@ describe("InvestigationConversation — in the reader's language", () => {
     expect(
       screen.getByTestId("investigation-conversation-actions"),
     ).toHaveTextContent(`${GERMAN_TITLE} · ${GERMAN["Done"]}`);
+  });
+
+  /*
+   * A monitor the thread sets up names its criteria in the language the
+   * Dashboard is read in (#7247): the question carries it, and so does
+   * the approval - the turn that makes an approved setup.
+   */
+  test("a question carries the language the Dashboard is read in", async () => {
+    routeResponses({
+      thread: () => {
+        return EMPTY;
+      },
+      send: () => {
+        return { data: { assistantMessageId: ANSWER_ID, aiRunId: RUN_ID } };
+      },
+    });
+
+    renderConversation();
+    await flush();
+
+    fireEvent.change(composer(), {
+      target: { value: "Monitor https://acme.example" },
+    });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await flush();
+
+    const sent: PostRequest = requests(
+      "/ai-investigation/conversation/send-message",
+    )[0]!;
+    expect(sent.data["content"]).toBe("Monitor https://acme.example");
+    expect(sent.data["language"]).toBe("de");
+  });
+
+  test("an approval carries the language the Dashboard is read in", async () => {
+    routeResponses({
+      thread: () => {
+        return threadResponse({
+          isBusy: true,
+          messages: [
+            answer({
+              status: AIChatMessageStatus.WaitingForApproval,
+              userId: PRIYA,
+              name: "Priya Shah",
+              toolActions: [acknowledgeAction(AIChatToolActionStatus.Pending)],
+            }),
+          ],
+        });
+      },
+    });
+
+    renderConversation();
+    await flush();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: GERMAN["Run {{count}} actions_one"]!.replace("{{count}}", "1"),
+      }),
+    );
+    await flush();
+
+    const decision: PostRequest = requests(
+      "/ai-investigation/conversation/respond-to-approval",
+    )[0]!;
+    expect(decision.data["decisions"]).toEqual([
+      { toolCallId: "call-1", approved: true },
+    ]);
+    expect(decision.data["language"]).toBe("de");
+  });
+
+  /*
+   * A chart the thread draws over more than a week cuts its days at the
+   * reader's midnight (#7922): the question carries the zone they read
+   * the Dashboard's charts in, and so does the approval, whose turn goes
+   * on to read and draw. A zone the list does not name is not sent.
+   */
+  test("a question carries the reader's time zone", async () => {
+    OneUptimeDate.setUserTimezone(Timezone.AsiaKathmandu);
+
+    try {
+      routeResponses({
+        thread: () => {
+          return EMPTY;
+        },
+        send: () => {
+          return { data: { assistantMessageId: ANSWER_ID, aiRunId: RUN_ID } };
+        },
+      });
+
+      renderConversation();
+      await flush();
+
+      fireEvent.change(composer(), {
+        target: { value: "Orders over the past month" },
+      });
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      await flush();
+
+      const sent: PostRequest = requests(
+        "/ai-investigation/conversation/send-message",
+      )[0]!;
+      expect(sent.data["timezone"]).toBe(Timezone.AsiaKathmandu);
+    } finally {
+      OneUptimeDate.setUserTimezone(null);
+    }
+  });
+
+  test("a zone the list does not name is not sent with a question", async () => {
+    const zone: SpyInstance<() => Timezone> = jest
+      .spyOn(OneUptimeDate, "getCurrentTimezone")
+      .mockReturnValue("Mars/Olympus_Mons" as Timezone);
+
+    try {
+      routeResponses({
+        thread: () => {
+          return EMPTY;
+        },
+        send: () => {
+          return { data: { assistantMessageId: ANSWER_ID, aiRunId: RUN_ID } };
+        },
+      });
+
+      renderConversation();
+      await flush();
+
+      fireEvent.change(composer(), {
+        target: { value: "Orders over the past month" },
+      });
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      await flush();
+
+      const sent: PostRequest = requests(
+        "/ai-investigation/conversation/send-message",
+      )[0]!;
+      expect(sent.data).not.toHaveProperty("timezone");
+    } finally {
+      zone.mockRestore();
+    }
+  });
+
+  test("an approval carries the reader's time zone", async () => {
+    OneUptimeDate.setUserTimezone(Timezone.AmericaNew_York);
+
+    try {
+      routeResponses({
+        thread: () => {
+          return threadResponse({
+            isBusy: true,
+            messages: [
+              answer({
+                status: AIChatMessageStatus.WaitingForApproval,
+                userId: PRIYA,
+                name: "Priya Shah",
+                toolActions: [
+                  acknowledgeAction(AIChatToolActionStatus.Pending),
+                ],
+              }),
+            ],
+          });
+        },
+      });
+
+      renderConversation();
+      await flush();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: GERMAN["Run {{count}} actions_one"]!.replace("{{count}}", "1"),
+        }),
+      );
+      await flush();
+
+      const decision: PostRequest = requests(
+        "/ai-investigation/conversation/respond-to-approval",
+      )[0]!;
+      expect(decision.data["timezone"]).toBe(Timezone.AmericaNew_York);
+    } finally {
+      OneUptimeDate.setUserTimezone(null);
+    }
   });
 
   test("an action saved before its words reads the English it stores", async () => {

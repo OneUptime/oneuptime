@@ -10,6 +10,7 @@ import NetworkSiteService from "./NetworkSiteService";
 import ProbeService from "./ProbeService";
 import Model from "../../Models/DatabaseModels/NetworkDevice";
 import Monitor from "../../Models/DatabaseModels/Monitor";
+import NetworkSite from "../../Models/DatabaseModels/NetworkSite";
 import NetworkSiteAssignmentRule from "../../Models/DatabaseModels/NetworkSiteAssignmentRule";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import CreateBy from "../Types/Database/CreateBy";
@@ -25,17 +26,23 @@ import PartialEntity from "../../Types/Database/PartialEntity";
 import Query from "../Types/Database/Query";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
+import { isPostgresLockContentionError } from "../Utils/Database/PostgresLockContention";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { RuleRunWriteProps } from "../Utils/Rules/RuleRun/RuleApplication";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
+import IP from "../../Types/IP/IP";
 import URL from "../../Types/API/URL";
 import DatabaseConfig from "../DatabaseConfig";
 import OneUptimeDate from "../../Types/Date";
 import CidrMatchUtil from "../../Utils/NetworkSite/CidrMatchUtil";
 import { normalizeMac } from "../../Utils/Monitor/EndpointAttachmentUtil";
+import MonitoringOff, {
+  MONITORED_SELECT,
+} from "../../Utils/Monitor/MonitoringOff";
 import { SiteAssignmentRuleRunResult } from "../../Types/NetworkAutomation/RuleRunResult";
 import { NetworkDeviceMonitoringMethodUtil } from "../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
@@ -44,48 +51,104 @@ import SnmpOidListUtil, {
   MAX_DEVICE_SPECIFIC_OIDS,
   MAX_EFFECTIVE_OIDS_PER_DEVICE,
 } from "../../Types/Monitor/SnmpMonitor/SnmpOidListUtil";
-import { SnmpTableDefinition } from "../../Types/Monitor/SnmpMonitor/SnmpTable";
+import {
+  SnmpTableDefinition,
+  SnmpTableSnapshot,
+} from "../../Types/Monitor/SnmpMonitor/SnmpTable";
+import { NetworkDeviceTransceiver } from "../../Types/Monitor/SnmpMonitor/SnmpTransceiver";
+import { JSONObject } from "../../Types/JSON";
 import SnmpTableListUtil, {
   MAX_DEVICE_SPECIFIC_TABLES,
 } from "../../Types/Monitor/SnmpMonitor/SnmpTableListUtil";
-import { EntityManager } from "typeorm";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import QueryHelper from "../Types/Database/QueryHelper";
 import Select from "../Types/Database/Select";
 import { AggregateRow } from "../Types/Database/AggregateBy";
 import AggregateResultUtil from "../Types/Database/AggregateResultUtil";
 import {
+  DEVICE_FLEET_SCAN_AGGREGATES,
+  DEVICE_FLEET_SCAN_GROUP_COLUMNS,
+  DEVICE_FLEET_SCAN_ORDER,
+  DEVICE_FLEET_SUMMARY_AGGREGATES,
   DEVICE_HEALTH_AGGREGATES,
   DEVICE_HEALTH_GROUP_COLUMNS,
   DEVICE_HEALTH_GROUP_ORDER,
   DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE,
   DEVICE_HEALTH_NOW_PARAMETER,
+  DEVICE_VENDOR_GROUP_COLUMN,
+  DeviceFleetScan,
+  DeviceFleetSummary,
   DeviceHealthGroup,
   parseDeviceHealthGroup,
+  readDeviceFleetScan,
 } from "../Utils/NetworkDevice/DeviceHealthAggregation";
 import { SubscriptionStatusUtil } from "../../Types/Billing/SubscriptionStatus";
+import {
+  SET_ASIDE_FOR_MINUTES,
+  SET_ASIDE_PER_CLAIM,
+  SET_ASIDE_ROUNDS_PER_CLAIM,
+  SET_ASIDE_SPREAD_IN_MINUTES,
+} from "../Utils/Probe/ClaimSetAside";
 import {
   isDiscoveredDetailsKey,
   readNetworkDeviceDiscoveredDetails,
   sanitizeDiscoveredDetailsOnWrite,
   toDiscoveredDetailsJson,
 } from "../../Types/NetworkDevice/NetworkDeviceDiscoveredDetails";
+import {
+  getStoredNetworkDeviceManufacturer,
+  isNetworkDeviceManufacturerDiscoveredPatch,
+  isNetworkDeviceManufacturerInputWrite,
+} from "../../Utils/NetworkDevice/NetworkDeviceStoredManufacturer";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import OldestKeyMap from "../../Utils/OldestKeyMap";
+import {
+  DeviceSeenFrom,
+  NO_SITE_KEY,
+  ProbeReach,
+  WhenReachUnknown,
+  getProbeIdKeys,
+  getSiteKey,
+  isDecidedByPolledDevice,
+  pickDeviceSeenFrom,
+  toIdKey,
+  toProbeReach,
+} from "../../Utils/NetworkDevice/DeviceAddressScope";
 
-/**
- * The fleet-wide numbers the device summary strip and the network overview
- * both print. Counted in Postgres — see `Service.getFleetSummary`.
+/*
+ * Where a scan or a monitor looks at addresses from (issue #9677): the
+ * probes it is seen through - a scan's probe, the probes a monitor runs on -
+ * and what an address is when where they look cannot be known. Two sites
+ * can each have a 10.0.0.5; see Utils/NetworkDevice/DeviceAddressScope.
  */
-export interface DeviceFleetSummary {
-  devicesUp: number;
-  devicesDown: number;
-  devicesPending: number;
-  // Interfaces, not devices: a switch with three dark ports contributes three.
-  interfacesDown: number;
-  totalDevices: number;
-  devicesWithoutSite: number;
+export interface DeviceAddressViewpoint {
+  probeIds: Array<ObjectID | string | null | undefined>;
+  whenReachUnknown: WhenReachUnknown;
 }
+
+/*
+ * What a viewpoint sees at one address, and every device in the project
+ * there (issue #9905): enough to say why a host at an address several
+ * devices share is the one it is, or why it cannot be named.
+ */
+export interface AddressSeen<T> {
+  seen: DeviceSeenFrom<T>;
+  devices: Array<T>;
+}
+
+/*
+ * The fleet's numbers, defined beside the scan that counts them
+ * (DeviceHealthAggregation) and named here too, where callers find them.
+ */
+export type { DeviceFleetScan, DeviceFleetSummary };
+
+/*
+ * The most due network devices a probe's pending count reports
+ * (countDevicesDueForPolling). Mirrors PENDING_MONITOR_PROBE_COUNT_CAP on
+ * MonitorProbeService so KEDA probe autoscaling sees network-device backlogs
+ * without ever scanning unbounded rows (#11921).
+ */
+export const PENDING_NETWORK_DEVICE_POLL_COUNT_CAP: number = 10000;
 
 /*
  * Columns a NetworkSiteAssignmentRule's hostname pattern is matched against.
@@ -114,6 +177,24 @@ const SITE_RULE_IDENTITY_COLUMNS: Array<string> = [
  * RelationIdUtil for why a hook has to watch for both.
  */
 const SITE_KEYS: Array<string> = ["siteId", "site"];
+
+const MINUTE_IN_MS: number = 60 * 1000;
+
+/*
+ * How many probes one statement of getOldestWaitingPollDueAt reads: each is
+ * one short index range, so a server with thousands of probes still reads
+ * them in a few statements a minute.
+ */
+export const PROBES_PER_LATE_POLL_READ: number = 500;
+
+/*
+ * findDevicesAtAddressesOnProbe: how many addresses one read asks about
+ * (a report carries at most 50 refused sources) and how many devices it
+ * reads back - devices sharing one address are a few, and past this many a
+ * split would be told nothing more.
+ */
+export const MAX_ADDRESSES_PER_PROBE_ADDRESS_READ: number = 100;
+export const MAX_DEVICES_PER_PROBE_ADDRESS_READ: number = 5000;
 
 /*
  * Null, undefined and "  Core-SW " all mean the same thing to a
@@ -273,9 +354,46 @@ function recordDiscoveredNameOnCreate(data: Record<string, unknown>): void {
   const name: string =
     typeof data["name"] === "string" ? data["name"].trim() : "";
 
+  /*
+   * A device a naming rule named (OneUptime issue #6619) is created under
+   * the rule's name, which it records as its rule-assigned name - and only
+   * when it IS created under it: the import's collision fallback renames the
+   * device, and a name that is not the rule's is not marked as the rule's.
+   */
+  const ruleAssignedName: string =
+    typeof data["ruleAssignedName"] === "string"
+      ? data["ruleAssignedName"].trim()
+      : "";
+  const isNamedByRule: boolean = Boolean(name) && ruleAssignedName === name;
+
+  data["ruleAssignedName"] = isNamedByRule ? name : undefined;
+
   if (!source || !name) {
     data["discoveredNameSource"] = undefined;
     data["discoveredName"] = undefined;
+    return;
+  }
+
+  /*
+   * Named by a rule, the device keeps the name discovery found as its
+   * discovered name - the original hostname the issue asks to keep - rather
+   * than the rule's name, which a later scan would otherwise take for
+   * discovery's and "improve". Without one, it records no source either:
+   * a source with no discovered name is a pair nobody can read.
+   */
+  if (isNamedByRule) {
+    const discoveredName: string =
+      typeof data["discoveredName"] === "string"
+        ? data["discoveredName"].trim()
+        : "";
+
+    if (!discoveredName) {
+      data["discoveredNameSource"] = undefined;
+      data["discoveredName"] = undefined;
+      return;
+    }
+
+    data["discoveredName"] = discoveredName;
     return;
   }
 
@@ -323,6 +441,119 @@ export interface DiscoveredDetailsMerge {
  * bytes per device), not on Postgres's parameter count.
  */
 export const DISCOVERED_DETAILS_MERGE_CHUNK_SIZE: number = 500;
+
+/*
+ * Devices per read of NetworkDeviceService.refreshManufacturer: the columns
+ * the maker is worked out from, discovered details included, for this many
+ * devices at a time.
+ */
+export const MANUFACTURER_REFRESH_CHUNK_SIZE: number = 500;
+
+/*
+ * How many times refreshManufacturer reads a device whose details changed
+ * between its read and its write. Each write lands only on the details it
+ * was worked out from, so a write that loses that race reads the device
+ * again rather than store a maker worked out from what it no longer holds.
+ */
+export const MANUFACTURER_REFRESH_ATTEMPTS: number = 3;
+
+/*
+ * What the maker is worked out from, as one value Postgres writes for the
+ * row aliased `alias`: the five columns, in a jsonb array, as text, hashed.
+ * jsonb keeps each value as stored - a NULL as null, a string quoted, the
+ * discovered details as the column holds them - and the poll time as the
+ * exact number of seconds since the epoch, so two reads of the same row give
+ * the same fingerprint and a change to any of the five gives another.
+ * refreshManufacturer reads it beside the columns and writes a maker only
+ * while the row still has it, so neither JavaScript's millisecond Dates nor
+ * the typing of a jsonb parameter come into the comparison.
+ */
+export function getManufacturerInputsFingerprintSql(alias: string): string {
+  return `md5(jsonb_build_array(${alias}."vendor", ${alias}."sysDescr", ${alias}."sysObjectId", extract(epoch from ${alias}."lastSnmpSeenAt"), ${alias}."discoveredDetails")::text)`;
+}
+
+// One device as refreshManufacturer reads it.
+interface ManufacturerInputsRow {
+  _id?: unknown;
+  vendor?: unknown;
+  sysDescr?: unknown;
+  sysObjectId?: unknown;
+  lastSnmpSeenAt?: unknown;
+  discoveredDetails?: unknown;
+  manufacturer?: unknown;
+  inputsFingerprint?: unknown;
+}
+
+// One page of the manufacturer backfill. See backfillManufacturerPage.
+export interface ManufacturerBackfillPage {
+  read: number;
+  written: number;
+  // Where the next page starts; undefined when this one read nothing.
+  lastId?: string | undefined;
+}
+
+// A walk's cached interface counts, as the device list reads them.
+export interface NetworkDeviceInterfaceCounts {
+  total: number | null;
+  up: number | null;
+  down: number | null;
+}
+
+/*
+ * What one poll found about a device's health. See
+ * NetworkDeviceService.writePollVerdict.
+ */
+export interface NetworkDevicePollVerdict {
+  // Did the device answer the ping or the walk?
+  isReachable: boolean;
+  /*
+   * The walk's own verdict: true or false when one ran, null when none did
+   * (a ping-only poll).
+   */
+  isSnmpReachable: boolean | null;
+  /*
+   * Undefined leaves the stored counts as they are: a failed walk keeps the
+   * last good counts. Null clears them: a ping-only poll walks nothing.
+   */
+  interfaceCounts?: NetworkDeviceInterfaceCounts | null | undefined;
+}
+
+/*
+ * What a poll read that only the poll pipeline and the device's own pages
+ * use (OneUptime issue #7393): the rate baseline the next poll's interface
+ * and counter rates are worked out against, and the SNMP table and
+ * transceiver snapshots. Written with the poll's verdict, in its one
+ * statement (NetworkDeviceService.writePollVerdict). Undefined leaves a
+ * column as it is; an empty snapshot clears it.
+ */
+export interface NetworkDevicePollDetails {
+  lastWalkLog?: JSONObject | undefined;
+  snmpTableSnapshot?: Array<SnmpTableSnapshot> | undefined;
+  transceiverSnapshot?: Array<NetworkDeviceTransceiver> | undefined;
+}
+
+// The columns of NetworkDevicePollDetails, as writePollVerdict writes them.
+export const NETWORK_DEVICE_POLL_DETAIL_COLUMNS: ReadonlyArray<
+  keyof NetworkDevicePollDetails
+> = ["lastWalkLog", "snmpTableSnapshot", "transceiverSnapshot"];
+
+// Whether a poll has any detail to write.
+export function hasPollDetails(
+  details: NetworkDevicePollDetails | undefined,
+): boolean {
+  return NETWORK_DEVICE_POLL_DETAIL_COLUMNS.some(
+    (column: keyof NetworkDevicePollDetails): boolean => {
+      return details?.[column] !== undefined;
+    },
+  );
+}
+
+// One patch as mergeDiscoveredDetails sends it: re-read, and its id checked.
+interface DiscoveredDetailsMergeRow {
+  id: string;
+  set: Record<string, unknown>;
+  unset: Array<string>;
+}
 
 function normalizeIdentityValue(value: unknown): string {
   if (value === null || value === undefined) {
@@ -678,6 +909,53 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * A device's SNMP credentials are stored encrypted (#9014): the create's
+   * answer carries them as they were written, as a read of the device gives
+   * them to whom may read them, never the ciphertext stored
+   * (handBackAsGiven).
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    return this.handBackAsGiven(await super.create(createBy), [
+      "snmpCommunityString",
+      "snmpV3Auth",
+      "snmpV3AuthKey",
+      "snmpV3PrivKey",
+    ]);
+  }
+
+  /*
+   * A hook-free write of a column the maker is worked out from - the poll
+   * residue a switch to monitor-backed clears, the discovered details an
+   * address change takes away - works the maker the lists file the device
+   * under out again (issue #9363), as a write through the service does in
+   * onUpdateSuccess. Every other hook-free write - a liveness stamp, a site's
+   * rollup - reads nothing more. Never fatal: the write is done.
+   */
+  @CaptureSpan()
+  public override async updateColumnsByIdWithoutHooks(
+    input: Parameters<
+      ProjectReferencesService<Model>["updateColumnsByIdWithoutHooks"]
+    >[0],
+  ): Promise<void> {
+    await super.updateColumnsByIdWithoutHooks(input);
+
+    if (!isNetworkDeviceManufacturerInputWrite(Object.keys(input.data || {}))) {
+      return;
+    }
+
+    try {
+      await this.refreshManufacturer({ deviceIds: [input.id] });
+    } catch (error) {
+      logger.error(
+        `The maker of network device ${input.id.toString()} was not worked out again after a write of its details: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /*
    * The probe is checked by this service's own hooks below with
    * ProbeService.isProbeAttachableToProject: the project's own probes and
    * the global ones, in one answer for an id from another project and one
@@ -742,32 +1020,7 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: data.projectId,
         isArchived: false,
       },
-      select: [
-        {
-          expression: `COUNT(*) FILTER (WHERE "NetworkDevice"."isReachable" = true)`,
-          alias: "devicesUp",
-        },
-        {
-          expression: `COUNT(*) FILTER (WHERE "NetworkDevice"."isReachable" = false)`,
-          alias: "devicesDown",
-        },
-        {
-          expression: `COUNT(*) FILTER (WHERE "NetworkDevice"."isReachable" IS NULL)`,
-          alias: "devicesPending",
-        },
-        {
-          expression: `COALESCE(SUM("NetworkDevice"."interfacesDown"), 0)`,
-          alias: "interfacesDown",
-        },
-        {
-          expression: `COUNT(*)`,
-          alias: "totalDevices",
-        },
-        {
-          expression: `COUNT(*) FILTER (WHERE "NetworkDevice"."siteId" IS NULL)`,
-          alias: "devicesWithoutSite",
-        },
-      ],
+      select: DEVICE_FLEET_SUMMARY_AGGREGATES,
       props: data.props,
     });
 
@@ -784,6 +1037,55 @@ export class Service extends ProjectReferencesService<Model> {
         "devicesWithoutSite",
       ),
     };
+  }
+
+  /**
+   * The fleet, counted once: everything the Network Overview and the two
+   * summary strips need, from ONE scan of the project's devices.
+   *
+   * The Overview used to count the fleet four times at once - the health
+   * buckets (getHealthGroups), the vendors (getVendorBreakdown), the devices
+   * whose SNMP walk is failing (a count of its own) - and the Devices and
+   * Sites strips each a fifth time (getFleetSummary): every one a pass over
+   * every device of the project, each holding a connection. Here one GROUP
+   * BY reads them once, bucketing by the facts the health rule reads AND the
+   * vendor, and counting in each bucket its devices, their dark ports, those
+   * attached to no site and those answering ping with a failing walk
+   * (DeviceHealthAggregation's fleet-scan columns). Then:
+   *
+   *  - the health buckets are those buckets merged across vendors - exactly
+   *    the buckets getHealthGroups returns, in its order;
+   *  - the vendors are those buckets merged across health facts, biggest
+   *    first; the database orders the buckets by vendor, so a tie of counts
+   *    keeps the order getVendorBreakdown broke it by;
+   *  - the summary strip's numbers add up over every bucket: up, down and
+   *    pending by the bucket's isReachable, as getFleetSummary counts them.
+   *
+   * The buckets number a few per vendor: tens to hundreds of rows for a
+   * fleet of 100,000 devices. NetworkSummaryCache keeps the answer for half
+   * a minute, for the Overview and both strips together.
+   */
+  @CaptureSpan()
+  public async getFleetScan(data: {
+    projectId: ObjectID;
+    now: Date;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<DeviceFleetScan> {
+    const rows: Array<AggregateRow> = await this.aggregateBy({
+      query: {
+        projectId: data.projectId,
+        isArchived: false,
+      },
+      groupBy: DEVICE_FLEET_SCAN_GROUP_COLUMNS,
+      select: DEVICE_FLEET_SCAN_AGGREGATES,
+      orderBy: DEVICE_FLEET_SCAN_ORDER,
+      parameters: {
+        [DEVICE_HEALTH_NOW_PARAMETER]: data.now,
+      },
+      props: data.props,
+    });
+
+    return readDeviceFleetScan(rows);
   }
 
   /**
@@ -805,12 +1107,7 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: data.projectId,
         isArchived: false,
       },
-      groupBy: [
-        {
-          expression: `COALESCE(NULLIF(TRIM("NetworkDevice"."vendor"), ''), '')`,
-          alias: "vendor",
-        },
-      ],
+      groupBy: [DEVICE_VENDOR_GROUP_COLUMN],
       select: [
         {
           expression: `COUNT(*)`,
@@ -877,6 +1174,18 @@ export class Service extends ProjectReferencesService<Model> {
    * more than "does it exist" — the auto-import engine reads back the device's
    * id and monitoring method to decide whether it also needs a monitor
    * provisioned. Same chunked, indexed lookup; same reason for existing.
+   *
+   * Two sites can each have a 10.0.0.5 (issue #9677). Given `seenFrom` - a
+   * scan's probe, a monitor's probes - each address answers the device those
+   * probes see there (Utils/NetworkDevice/DeviceAddressScope), or nothing
+   * when the host they see is another site's; devices there they cannot
+   * tell apart answer nothing either, and their address is added to
+   * `ambiguousHostnames`, since a device is there all the same. Without
+   * `seenFrom`, any device at the address answers: the last one read.
+   *
+   * With `seenFrom`, `seenInto` is given each address that has a device:
+   * what the probes see there and why, and every device there (issue
+   * #9905).
    */
   @CaptureSpan()
   public async getDevicesByHostnames(data: {
@@ -884,8 +1193,78 @@ export class Service extends ProjectReferencesService<Model> {
     hostnames: Array<string>;
     select: Select<Model>;
     props: DatabaseCommonInteractionProps;
+    seenFrom?: DeviceAddressViewpoint | undefined;
+    ambiguousHostnames?: Set<string> | undefined;
+    seenInto?: Map<string, AddressSeen<Model>> | undefined;
   }): Promise<Map<string, Model>> {
     const registered: Map<string, Model> = new Map<string, Model>();
+
+    const atHostnames: Map<
+      string,
+      Array<Model>
+    > = await this.getAllDevicesAtHostnames({
+      projectId: data.projectId,
+      hostnames: data.hostnames,
+      // What tells two sites' devices apart, when it is asked.
+      select: data.seenFrom
+        ? { ...data.select, _id: true, siteId: true, probeId: true }
+        : data.select,
+      props: data.props,
+    });
+
+    if (!data.seenFrom) {
+      for (const [hostname, devices] of atHostnames) {
+        const last: Model | undefined = devices[devices.length - 1];
+
+        if (last) {
+          registered.set(hostname, last);
+        }
+      }
+
+      return registered;
+    }
+
+    const seen: Map<
+      string,
+      DeviceSeenFrom<Model>
+    > = await this.resolveDevicesSeenFrom({
+      projectId: data.projectId,
+      devicesByAddress: atHostnames,
+      seenFrom: data.seenFrom,
+    });
+
+    for (const [hostname, match] of seen) {
+      if (match.kind === "device") {
+        registered.set(hostname, match.device);
+      } else if (match.kind === "ambiguous") {
+        data.ambiguousHostnames?.add(hostname);
+      }
+
+      data.seenInto?.set(hostname, {
+        seen: match,
+        devices: atHostnames.get(hostname) || [],
+      });
+    }
+
+    return registered;
+  }
+
+  /**
+   * Every device at these addresses, by the address each is at as stored,
+   * in the order read: two sites can each have a 10.0.0.5 (issue #9677).
+   * The chunked, indexed read `getDevicesByHostnames` answers from.
+   */
+  @CaptureSpan()
+  public async getAllDevicesAtHostnames(data: {
+    projectId: ObjectID;
+    hostnames: Array<string>;
+    select: Select<Model>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Map<string, Array<Model>>> {
+    const atHostnames: Map<string, Array<Model>> = new Map<
+      string,
+      Array<Model>
+    >();
 
     const wanted: Array<string> = Array.from(
       new Set<string>(
@@ -928,12 +1307,190 @@ export class Service extends ProjectReferencesService<Model> {
 
       for (const device of found) {
         if (device.hostname) {
-          registered.set(device.hostname, device);
+          const devices: Array<Model> = atHostnames.get(device.hostname) || [];
+          devices.push(device);
+          atHostnames.set(device.hostname, devices);
         }
       }
     }
 
-    return registered;
+    return atHostnames;
+  }
+
+  /**
+   * The device each address is, seen from a scan's or a monitor's probes
+   * (Utils/NetworkDevice/DeviceAddressScope), from every device at it. An
+   * address one of whose devices the probes poll is decided by that alone;
+   * for the rest, where the probes look is read once, for every site their
+   * devices are in.
+   */
+  @CaptureSpan()
+  public async resolveDevicesSeenFrom<T extends Model>(data: {
+    projectId: ObjectID;
+    devicesByAddress: Map<string, Array<T>>;
+    seenFrom: DeviceAddressViewpoint;
+  }): Promise<Map<string, DeviceSeenFrom<T>>> {
+    const siteKeys: Set<string> = new Set<string>();
+    let needsReach: boolean = false;
+
+    for (const devices of data.devicesByAddress.values()) {
+      if (
+        devices.length === 0 ||
+        isDecidedByPolledDevice({
+          candidates: devices,
+          probeIds: data.seenFrom.probeIds,
+        })
+      ) {
+        continue;
+      }
+
+      needsReach = true;
+
+      for (const device of devices) {
+        siteKeys.add(getSiteKey(device.siteId));
+      }
+    }
+
+    /*
+     * Read only when some address needs it; an address its probes' own
+     * device decides never looks past step 1.
+     */
+    const reach: ProbeReach = needsReach
+      ? await this.readProbeReach({
+          projectId: data.projectId,
+          probeIds: data.seenFrom.probeIds,
+          siteKeys: Array.from(siteKeys),
+        })
+      : {
+          probeIds: getProbeIdKeys(data.seenFrom.probeIds),
+          siteKeys: new Set<string>(),
+          isKnown: true,
+        };
+
+    const seen: Map<string, DeviceSeenFrom<T>> = new Map<
+      string,
+      DeviceSeenFrom<T>
+    >();
+
+    for (const [address, devices] of data.devicesByAddress) {
+      seen.set(
+        address,
+        pickDeviceSeenFrom<T>({
+          candidates: devices,
+          reach: reach,
+          whenReachUnknown: data.seenFrom.whenReachUnknown,
+        }),
+      );
+    }
+
+    return seen;
+  }
+
+  /**
+   * Where these probes look (issue #9677): the sites asked about that they
+   * poll a device in or that name one of them their default probe, and
+   * whether they are any site's at all - see DeviceAddressScope. Read as
+   * OneUptime and held to the project: a probe another project's devices
+   * use says nothing about this one's addresses. Each answer is one
+   * indexed "is there one" read.
+   */
+  @CaptureSpan()
+  public async readProbeReach(data: {
+    projectId: ObjectID;
+    probeIds: Array<ObjectID | string | null | undefined>;
+    siteKeys: Array<string>;
+  }): Promise<ProbeReach> {
+    const probeIds: Array<string> = Array.from(getProbeIdKeys(data.probeIds));
+
+    if (probeIds.length === 0) {
+      return toProbeReach({
+        probeIds: [],
+        sites: [],
+        pollsDeviceInASite: false,
+        pollsDeviceInNoSite: false,
+        isDefaultProbeOfASite: false,
+      });
+    }
+
+    const pollsDeviceWhere: (query: Query<Model>) => Promise<boolean> = async (
+      query: Query<Model>,
+    ): Promise<boolean> => {
+      const device: Model | null = await this.findOneBy({
+        query: {
+          ...query,
+          projectId: data.projectId,
+          probeId: QueryHelper.any(probeIds),
+        },
+        select: { _id: true },
+        props: { isRoot: true },
+      });
+
+      return Boolean(device);
+    };
+
+    const [pollsDeviceInASite, pollsDeviceInNoSite, siteWithProbeAsDefault]: [
+      boolean,
+      boolean,
+      unknown,
+    ] = await Promise.all([
+      pollsDeviceWhere({ siteId: QueryHelper.notNull() }),
+      pollsDeviceWhere({ siteId: QueryHelper.isNull() }),
+      NetworkSiteService.findOneBy({
+        query: {
+          projectId: data.projectId,
+          probeId: QueryHelper.any(probeIds),
+        },
+        select: { _id: true },
+        props: { isRoot: true },
+      }),
+    ]);
+
+    const namedSiteKeys: Array<string> = Array.from(
+      new Set<string>(data.siteKeys.map(getSiteKey)),
+    ).filter((siteKey: string): boolean => {
+      return siteKey !== NO_SITE_KEY;
+    });
+
+    const sites: Array<{
+      siteKey: string;
+      hasDevicePolled: boolean;
+      hasProbeAsDefault: boolean;
+    }> = await Promise.all(
+      namedSiteKeys.map(
+        async (
+          siteKey: string,
+        ): Promise<{
+          siteKey: string;
+          hasDevicePolled: boolean;
+          hasProbeAsDefault: boolean;
+        }> => {
+          const siteId: ObjectID = new ObjectID(siteKey);
+          const [hasDevicePolled, defaultProbeId]: [boolean, ObjectID | null] =
+            await Promise.all([
+              pollsDeviceInASite
+                ? pollsDeviceWhere({ siteId: siteId })
+                : Promise.resolve(false),
+              NetworkSiteService.resolveDefaultProbeIdForSite(siteId),
+            ]);
+
+          return {
+            siteKey: siteKey,
+            hasDevicePolled: hasDevicePolled,
+            hasProbeAsDefault:
+              Boolean(defaultProbeId) &&
+              probeIds.includes(toIdKey(defaultProbeId)),
+          };
+        },
+      ),
+    );
+
+    return toProbeReach({
+      probeIds: probeIds,
+      sites: sites,
+      pollsDeviceInASite: pollsDeviceInASite,
+      pollsDeviceInNoSite: pollsDeviceInNoSite,
+      isDefaultProbeOfASite: Boolean(siteWithProbeAsDefault),
+    });
   }
 
   /**
@@ -1389,6 +1946,16 @@ export class Service extends ProjectReferencesService<Model> {
     sanitizeDiscoveredDetailsOnCreate(
       createBy.data as unknown as Record<string, unknown>,
     );
+
+    /*
+     * The maker the lists file it under, from what it is created with: the
+     * Discovered Devices list's maker for a device imported from that list,
+     * a scan's reading of its SNMP identity for one imported from a scan
+     * (issue #9363). Whatever a create sends there is the server's to
+     * replace (a computed column), so it is worked out here every time.
+     */
+    (createBy.data as unknown as Record<string, unknown>)["manufacturer"] =
+      getStoredNetworkDeviceManufacturer(createBy.data) || undefined;
 
     const siteId: ObjectID | null = readSiteIdFromData(
       createBy.data as unknown as Record<string, unknown>,
@@ -2114,6 +2681,16 @@ export class Service extends ProjectReferencesService<Model> {
    * "Pending" the util renders for `undefined`. For a Probe device the poll
    * owns `isReachable`, and this method never touches it.
    *
+   * A bound monitor that is not checked - its monitoring turned off, or
+   * archived (MonitoringOff.isMonitored) - gives no verdict either: its
+   * status is only what its last check saw, frozen until it is checked
+   * again, so the device gets NULL for both, as if nothing were bound. That
+   * keeps the frozen status - "Offline", say - off the device list, the
+   * topology node, the site's roll-up and the site's alerts (issue #6965).
+   * When a monitor is turned off or on, archived or unarchived,
+   * MonitorService.onUpdateSuccess comes back here for every device bound
+   * to it (refreshStampsOfDevicesBoundToMonitors).
+   *
    * `clearWhenNotMonitorBacked` is for the write that moves a device OFF
    * monitor-backed: the ping monitor's verdict must not outlive the binding
    * (DeviceHealthStateUtil lets a stamped status beat reachability, so a
@@ -2237,13 +2814,17 @@ export class Service extends ProjectReferencesService<Model> {
           currentMonitorStatus: {
             isOfflineState: true,
           },
+          // Whether its status is live at all - see the note above.
+          ...MONITORED_SELECT,
         },
         props: {
           isRoot: true,
         },
       });
 
-      monitorStatusId = monitor?.currentMonitorStatusId || null;
+      if (monitor && MonitoringOff.isMonitored(monitor)) {
+        monitorStatusId = monitor.currentMonitorStatusId || null;
+      }
 
       if (monitorStatusId) {
         nextReachable = monitor?.currentMonitorStatus?.isOfflineState !== true;
@@ -2283,6 +2864,84 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Re-stamps every device bound to these monitors (NetworkDevice.monitorId)
+   * through refreshStampedMonitorStatus, which re-derives each stamp and its
+   * isReachable from the monitor as it is now, and refreshes the device's
+   * site chain when either moved.
+   *
+   * MonitorService.onUpdateSuccess calls it when an update turns a
+   * monitor's monitoring off or on, or archives or unarchives it (issue
+   * #6965). Turned off or archived, the monitor-backed devices it backs lose
+   * the status it was left at: each reads Pending, and its site rolls up
+   * without it - recovering, or clearing a site nothing else reports on,
+   * which resolves the site's alert either way. Turned on again or
+   * unarchived, each device follows the monitor's status at once: the
+   * status the monitor itself shows until its next check, so a problem
+   * still there counts again, as the monitor's own alerts open again on its
+   * next check.
+   *
+   * A probe-polled device is left as it is: its poll decides its health,
+   * and its stamp comes from the Network Device monitors that watch its
+   * walk, not from this column (refreshStampedMonitorStatus changes nothing
+   * on it without clearWhenNotMonitorBacked).
+   *
+   * Paged on id, as a monitor can back any number of devices; one device
+   * that fails is logged and the others are still re-stamped.
+   */
+  @CaptureSpan()
+  public async refreshStampsOfDevicesBoundToMonitors(data: {
+    monitorIds: Array<ObjectID>;
+  }): Promise<void> {
+    if (data.monitorIds.length === 0) {
+      return;
+    }
+
+    let skip: number = 0;
+
+    while (true) {
+      const devices: Array<Model> = await this.findBy({
+        query: {
+          monitorId: QueryHelper.any(data.monitorIds),
+        },
+        select: {
+          _id: true,
+        },
+        sort: {
+          _id: SortOrder.Ascending,
+        },
+        skip: skip,
+        limit: LIMIT_MAX,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      for (const device of devices) {
+        if (!device.id) {
+          continue;
+        }
+
+        try {
+          await this.refreshStampedMonitorStatus({
+            deviceId: device.id,
+            clearWhenNotMonitorBacked: false,
+          });
+        } catch (error) {
+          logger.error(
+            `NetworkDeviceService.refreshStampsOfDevicesBoundToMonitors: could not re-stamp network device ${device.id.toString()}: ${error}`,
+          );
+        }
+      }
+
+      if (devices.length < LIMIT_MAX) {
+        break;
+      }
+
+      skip += devices.length;
+    }
+  }
+
+  /*
    * Site maintenance after device updates. Resilient by design: a rollup
    * or rule-engine failure must never fail the device update itself.
    */
@@ -2291,6 +2950,27 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A write that can make a device pollable again - polling turned on, an
+     * address or a probe given - makes it due now: while it could not be
+     * polled the claim may have set it aside (setAsideUnpollable), and
+     * turning polling back on must not wait for that. A new address or
+     * probe is worth polling at once anyway. Its own try: the device is
+     * saved already.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      Service.mayMakePollable(onUpdate.updateBy.data)
+    ) {
+      try {
+        await this.makeDueNow(updatedItemIds);
+      } catch (error) {
+        logger.error(
+          `Error in NetworkDeviceService.onUpdateSuccess making network devices due after a write that can make them pollable: ${error}`,
+        );
+      }
+    }
+
     /*
      * Re-stamp before the site maintenance below, and in its own try: the
      * two are independent, and a rollup failure must not cost the device
@@ -2553,6 +3233,28 @@ export class Service extends ProjectReferencesService<Model> {
       logger.error(
         `Error in NetworkDeviceService.onUpdateSuccess clearing discovered details after an address change: ${error}`,
       );
+    }
+
+    /*
+     * The maker the lists file the device under (issue #9363): a write of
+     * what it is worked out from - the SNMP identity its poll read when it
+     * changed, a person's edit of the vendor - works it out again. After the
+     * address change above, which may have taken the discovered details with
+     * it. Its own try: the device is saved already.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      isNetworkDeviceManufacturerInputWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      try {
+        await this.refreshManufacturer({ deviceIds: updatedItemIds });
+      } catch (error) {
+        logger.error(
+          `Error in NetworkDeviceService.onUpdateSuccess working out the maker again: ${error}`,
+        );
+      }
     }
 
     try {
@@ -2828,6 +3530,9 @@ export class Service extends ProjectReferencesService<Model> {
    *     the warning that goes with it — and it is not needed for the case the
    *     button exists for, since a device imported before the rule existed
    *     has no site at all.
+   *
+   * Each device moved is written on the behalf of whoever ran the rule
+   * (RuleRunWriteProps), so the audit log credits them, not System.
    */
   @CaptureSpan()
   @RuleEvaluation()
@@ -2835,6 +3540,8 @@ export class Service extends ProjectReferencesService<Model> {
     ruleId: ObjectID;
     projectId: ObjectID;
     reassignDevicesAlreadyInASite: boolean;
+    // Who ran it: their props, from the route.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<SiteAssignmentRuleRunResult> {
     /*
      * Every rule in the project, not just the one being run — pickRule needs
@@ -2991,9 +3698,7 @@ export class Service extends ProjectReferencesService<Model> {
             data: {
               siteId: ruleSiteId,
             },
-            props: {
-              isRoot: true,
-            },
+            props: RuleRunWriteProps.get(data.props),
           });
 
           result.devicesAssigned++;
@@ -3051,9 +3756,33 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * Atomically claims the devices this probe should poll now and advances
    * each device's nextPollAt by its own polling interval — the device-owned
-   * twin of MonitorProbeService.claimMonitorProbesForProbing. FOR UPDATE
-   * SKIP LOCKED keeps horizontally-scaled probe ingest instances from
-   * handing the same device to two pollers.
+   * twin of MonitorProbeService.claimMonitorProbesForProbing. SKIP LOCKED
+   * keeps horizontally-scaled probe ingest instances from handing the same
+   * device to two pollers.
+   *
+   * ONE auto-committed statement (OneUptime issue #7194). The claim used to
+   * be a transaction: a SELECT ... FOR UPDATE of up to DEVICE_POLL_FETCH_
+   * LIMIT rows, the next poll times worked out in Node, an UPDATE, then
+   * COMMIT. Every claimed row stayed locked across those round trips, and
+   * for as long as the app's event loop took to get back to the
+   * connection - on a loaded ingest instance, hundreds of milliseconds
+   * "idle in transaction". Each poll result the probe had just sent for one
+   * of those devices queued behind the lock: the walk pipeline's writes to
+   * the device row (the rate baseline, the inventory) and, because FOR
+   * UPDATE also blocks the FOR KEY SHARE a foreign key check takes, the
+   * interface and endpoint upserts that reference it. On a busy database
+   * those waits ran past lock_timeout ("canceling statement due to lock
+   * timeout"), the jobs failed, were retried from scratch twice, and the
+   * telemetry queue grew - and a backlog makes it worse, since then the
+   * results being processed are for the very devices the probe is claiming
+   * again. Now the rows are locked only while this one statement runs -
+   * Postgres releases them when it ends, whatever the app is doing - and
+   * the next poll time is the database's arithmetic on the row's own
+   * interval, so nothing needs to come back to Node in between.
+   *
+   * FOR NO KEY UPDATE, not FOR UPDATE: the lock an UPDATE of non-key
+   * columns takes anyway, which a foreign key check (FOR KEY SHARE) does
+   * not wait for.
    *
    * Suspended projects are skipped for the same reason monitor claiming
    * skips them; archived devices keep polling on purpose ("archived devices
@@ -3071,8 +3800,21 @@ export class Service extends ProjectReferencesService<Model> {
    * incomplete_expired, expired, paused).
    *
    * The Probe join is a TENANCY backstop rather than a lookup — nothing from
-   * the probe row is selected. See the predicate for why the write-time
+   * the probe row is selected. See getPollableSql for why the write-time
    * guard is not enough on its own.
+   *
+   * After the claim, the due devices it stepped over - nothing may poll
+   * them now - are set aside (setAsideUnpollable), so the next claim does
+   * not step over them again (Utils/Probe/ClaimSetAside).
+   *
+   * A device's next poll is counted from the whole minute nearest the claim
+   * (getPollScheduleStart, OneUptime issue #9499), never from the claim's
+   * own millisecond. A probe asks at the top of each minute, give or take
+   * the few hundred milliseconds its request takes, so a next poll counted
+   * from the claim itself came due a moment after the probe's next ask at
+   * least as often as before it - and that poll then waited a whole minute
+   * more: about every other poll of a 5-minute device came after 6, and a
+   * 1-minute device was polled every 2 minutes half the time.
    */
   @CaptureSpan()
   public async claimDevicesForPolling(data: {
@@ -3080,41 +3822,18 @@ export class Service extends ProjectReferencesService<Model> {
     limit: number;
   }): Promise<Array<ObjectID>> {
     const currentDate: Date = OneUptimeDate.getCurrentDate();
+    const activeSubscriptionStatuses: Array<string> =
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses();
 
-    const claimedIds: Array<ObjectID> = await this.executeTransaction(
-      async (transactionalEntityManager: EntityManager) => {
-        const activeSubscriptionStatuses: Array<string> =
-          SubscriptionStatusUtil.getActiveSubscriptionStatuses();
-
-        const selectQuery: string = `
-        SELECT nd."_id", nd."pollingIntervalInMinutes"
+    const claimQuery: string = `
+      WITH "due" AS (
+        SELECT nd."_id"
         FROM "NetworkDevice" nd
         INNER JOIN "Project" p ON nd."projectId" = p."_id"
         INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
         WHERE nd."probeId" = $1
-          AND nd."isPollingEnabled" = true
-          AND nd."deletedAt" IS NULL
-          AND nd."hostname" IS NOT NULL
-          -- The tenancy backstop. onBeforeCreate/onBeforeUpdate refuse a
-          -- probe that is not attachable to the device's project, but rows
-          -- written before those guards existed are still on disk, and a
-          -- probe that can CLAIM a device reads its hostname and its SNMP
-          -- credentials. A global probe has no project and may poll anyone;
-          -- anything else must match the device's own project or the row is
-          -- simply never handed out. isGlobalProbe is NOT NULL DEFAULT false,
-          -- so there is no third state here to reason about.
-          AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")
-          -- Nothing polls a monitor-backed device. NULL is every device
-          -- created before the column existed: those are probe-polled.
-          AND (nd."monitoringMethod" IS NULL OR nd."monitoringMethod" <> 'Monitor')
           AND nd."nextPollAt" <= $2
-          AND p."deletedAt" IS NULL
-          -- A project a master admin blocked is not polled until it is unblocked.
-          AND p."isBlocked" = false
-          AND (p."paymentProviderSubscriptionStatus" IS NULL
-               OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
-          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL
-               OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
+          AND ${Service.getPollableSql("$4")}
         -- Plain ASC, which is the order the (probeId, nextPollAt) btree is
         -- already in, so this is a range scan that stops at LIMIT rather than
         -- a scan-and-sort of the probe's whole slice of the fleet. See the
@@ -3122,85 +3841,847 @@ export class Service extends ProjectReferencesService<Model> {
         -- order around any more.
         ORDER BY nd."nextPollAt" ASC
         LIMIT $3
-        FOR UPDATE OF nd SKIP LOCKED
-      `;
+        -- Only the device rows: the joined Project and Probe rows are read,
+        -- never locked.
+        FOR NO KEY UPDATE OF nd SKIP LOCKED
+      ),
+      "claimed" AS (
+        UPDATE "NetworkDevice" AS device
+        -- Each device's own interval: NULL (and 0) is the 5-minute default,
+        -- and anything below 1 minute is clamped - a walk can take tens of
+        -- seconds, so sub-minute schedules would only stack up. Counted from
+        -- the whole minute nearest the claim ($5, getPollScheduleStart),
+        -- cast as ::timestamptz and never ::timestamp: node-postgres sends a
+        -- Date as local wall-clock digits plus an offset, and a ::timestamp
+        -- cast would throw the offset away and skew every schedule by the
+        -- gap between the app's offset and the database session's timezone.
+        SET "nextPollAt" = $5::timestamptz
+          + GREATEST(COALESCE(NULLIF(device."pollingIntervalInMinutes", 0), 5), 1)
+            * INTERVAL '1 minute'
+        FROM "due"
+        WHERE device."_id" = "due"."_id"
+        RETURNING device."_id"
+      )
+      SELECT "_id" FROM "claimed"
+    `;
 
-        const selectedRows: Array<{
-          _id: string;
-          pollingIntervalInMinutes: number | null;
-        }> = await transactionalEntityManager.query(selectQuery, [
-          data.probeId.toString(),
-          currentDate,
-          data.limit,
-          activeSubscriptionStatuses,
-        ]);
-
-        if (selectedRows.length === 0) {
-          return [];
-        }
-
-        const ids: Array<string> = [];
-        const caseFragments: Array<string> = [];
-        const parameters: Array<string | Date> = [];
-        let parameterIndex: number = 1;
-
-        for (const row of selectedRows) {
-          /*
-           * Guard the interval: NULL falls back to the 5-minute default,
-           * and anything below 1 minute is clamped — a walk can take tens
-           * of seconds, so sub-minute schedules would only stack up.
-           */
-          const intervalInMinutes: number = Math.max(
-            row.pollingIntervalInMinutes || 5,
-            1,
-          );
-
-          const nextPollAt: Date = OneUptimeDate.addRemoveMinutes(
-            currentDate,
-            intervalInMinutes,
-          );
-
-          ids.push(row._id);
-          /*
-           * ::timestamptz, not ::timestamp. node-postgres serialises a Date
-           * parameter as local wall-clock digits plus an explicit offset; a
-           * ::timestamp cast throws the offset away and the timestamptz
-           * column then re-reads those digits in the Postgres session's
-           * timezone. The claim query above compares nextPollAt without a
-           * cast (correctly, as timestamptz), so writing it as timestamp
-           * skews every schedule by the difference between the app's UTC
-           * offset and the database session timezone — devices then get
-           * re-polled on every cron tick, or not for hours.
-           */
-          caseFragments.push(
-            `WHEN $${parameterIndex} THEN $${parameterIndex + 1}::timestamptz`,
-          );
-          parameters.push(row._id, nextPollAt);
-          parameterIndex += 2;
-        }
-
-        const idPlaceholders: Array<string> = ids.map(
-          (_id: string, index: number) => {
-            return `$${parameterIndex + index}`;
-          },
-        );
-        parameters.push(...ids);
-
-        const updateQuery: string = `
-        UPDATE "NetworkDevice"
-        SET "nextPollAt" = CASE "_id" ${caseFragments.join(" ")} END
-        WHERE "_id" IN (${idPlaceholders.join(", ")})
-      `;
-
-        await transactionalEntityManager.query(updateQuery, parameters);
-
-        return ids.map((id: string) => {
-          return new ObjectID(id);
-        });
-      },
+    /*
+     * A SELECT of the rows the UPDATE wrote, so the answer is those rows:
+     * TypeORM hands a top-level UPDATE ... RETURNING back as
+     * [rows, rowCount] instead (see updateColumnsByIdIfUnlockedWithoutHooks).
+     */
+    const claimedRows: unknown = await this.getRepository().manager.query(
+      claimQuery,
+      [
+        data.probeId.toString(),
+        currentDate,
+        data.limit,
+        activeSubscriptionStatuses,
+        Service.getPollScheduleStart(currentDate),
+      ],
     );
 
-    return claimedIds;
+    const claimed: Array<ObjectID> = Array.isArray(claimedRows)
+      ? claimedRows.map((row: { _id: string }) => {
+          return new ObjectID(row._id);
+        })
+      : [];
+
+    /*
+     * Housekeeping that must never cost the probe the devices it was just
+     * handed: a failure is logged, the devices stay due, and the next claim
+     * tries again.
+     */
+    try {
+      // Another round while a round moved a full batch (Utils/Probe/ClaimSetAside).
+      for (let round: number = 0; round < SET_ASIDE_ROUNDS_PER_CLAIM; round++) {
+        const setAside: number = await this.setAsideUnpollable({
+          probeId: data.probeId,
+          currentDate: currentDate,
+        });
+
+        if (setAside < SET_ASIDE_PER_CLAIM) {
+          break;
+        }
+      }
+    } catch (err) {
+      logger.error(
+        `claimDevicesForPolling: could not set aside the due network devices of probe ${data.probeId.toString()} that nothing may poll now; the next claim tries again.`,
+      );
+      logger.error(err);
+    }
+
+    return claimed;
+  }
+
+  /*
+   * How many network devices are waiting for this probe at `dueAt`, by
+   * claimDevicesForPolling's own rule (getPollableSql), capped at `limit`
+   * (up to PENDING_NETWORK_DEVICE_POLL_COUNT_CAP). Uses the existing
+   * (probeId, nextPollAt) index range scan and feeds KEDA probe autoscaling
+   * alongside MonitorProbeService.countMonitorProbesDueForProbing (#11921).
+   */
+  @CaptureSpan()
+  public async countDevicesDueForPolling(data: {
+    probeId: ObjectID;
+    dueAt: Date;
+    limit?: number | undefined;
+  }): Promise<number> {
+    const requestedCap: number =
+      data.limit !== undefined
+        ? Math.floor(data.limit)
+        : PENDING_NETWORK_DEVICE_POLL_COUNT_CAP;
+
+    const cap: number = Math.max(
+      0,
+      Math.min(requestedCap, PENDING_NETWORK_DEVICE_POLL_COUNT_CAP),
+    );
+
+    if (cap === 0) {
+      return 0;
+    }
+
+    const countQuery: string = `
+      SELECT COUNT(*)::int AS "count"
+      FROM (
+        SELECT 1
+        FROM "NetworkDevice" nd
+        INNER JOIN "Project" p ON nd."projectId" = p."_id"
+        INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        WHERE nd."probeId" = $1
+          AND nd."nextPollAt" <= $2
+          AND ${Service.getPollableSql("$4")}
+        LIMIT $3
+      ) AS "pending"
+    `;
+
+    const rows: unknown = await this.getRepository().manager.query(countQuery, [
+      data.probeId.toString(),
+      data.dueAt,
+      cap,
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+    ]);
+
+    const count: unknown = Array.isArray(rows)
+      ? (rows[0] as { count?: unknown } | undefined)?.count
+      : undefined;
+
+    return Number(count) || 0;
+  }
+
+  /*
+   * Sets aside the probe's due devices that nothing may poll now
+   * (Utils/Probe/ClaimSetAside): polling turned off, no address,
+   * monitor-backed, on a probe of another project, or anything of a
+   * suspended, blocked or deleted project. Their nextPollAt moves
+   * SET_ASIDE_FOR_MINUTES on, plus up to SET_ASIDE_SPREAD_IN_MINUTES, so
+   * the claim stops stepping over them on every cycle.
+   *
+   * Looks at no more than SET_ASIDE_PER_CLAIM of the probe's oldest due
+   * devices - the claim has just moved the ones it handed out, so these
+   * are what it stepped over, and the pollable ones still waiting behind
+   * its limit. Each is judged again here by the claim's own rule
+   * (getPollableSql, IS NOT TRUE), so a device the claim would hand out is
+   * never moved, and one whose polling was turned back on is left due.
+   *
+   * One self-committing statement that locks only the devices it moves,
+   * FOR NO KEY UPDATE SKIP LOCKED (OneUptime issue #7194): a device a poll
+   * result is being written to is left for the next claim.
+   *
+   * Returns how many devices it set aside.
+   */
+  @CaptureSpan()
+  public async setAsideUnpollable(data: {
+    probeId: ObjectID;
+    currentDate: Date;
+  }): Promise<number> {
+    const setAsideQuery: string = `
+      WITH "oldestDue" AS (
+        SELECT nd."_id"
+        FROM "NetworkDevice" nd
+        WHERE nd."probeId" = $1
+          AND nd."nextPollAt" <= $2
+        ORDER BY nd."nextPollAt" ASC
+        LIMIT $3
+      ),
+      "unpollable" AS (
+        SELECT nd."_id"
+        FROM "NetworkDevice" nd
+        LEFT JOIN "Project" p ON nd."projectId" = p."_id"
+        LEFT JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        WHERE nd."_id" IN (SELECT "_id" FROM "oldestDue")
+          AND nd."probeId" = $1
+          AND nd."nextPollAt" <= $2
+          AND (
+            ${Service.getPollableSql("$4")}
+          ) IS NOT TRUE
+        FOR NO KEY UPDATE OF nd SKIP LOCKED
+      ),
+      "setAside" AS (
+        UPDATE "NetworkDevice" AS device
+        SET "nextPollAt" = $2::timestamptz
+          + ($5::double precision + random() * $6::double precision)
+            * INTERVAL '1 minute'
+        FROM "unpollable"
+        WHERE device."_id" = "unpollable"."_id"
+        RETURNING device."_id"
+      )
+      SELECT COUNT(*)::int AS "setAside" FROM "setAside"
+    `;
+
+    const rows: unknown = await this.getRepository().manager.query(
+      setAsideQuery,
+      [
+        data.probeId.toString(),
+        data.currentDate,
+        SET_ASIDE_PER_CLAIM,
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        SET_ASIDE_FOR_MINUTES,
+        SET_ASIDE_SPREAD_IN_MINUTES,
+      ],
+    );
+
+    const setAside: number =
+      Number(
+        Array.isArray(rows)
+          ? (rows[0] as { setAside?: unknown } | undefined)?.setAside
+          : undefined,
+      ) || 0;
+
+    if (setAside > 0) {
+      logger.debug(
+        `claimDevicesForPolling: probe ${data.probeId.toString()} set aside ${setAside} due network device(s) nothing may poll now.`,
+      );
+    }
+
+    return setAside;
+  }
+
+  /*
+   * Whether a network device may be handed to its probe to poll now, as SQL
+   * over the aliases the claim's statements use - `nd` (the NetworkDevice),
+   * `p` (its Project) and `pr` (its Probe) - with the served subscription
+   * statuses bound as `statusesParameter`. The claim hands out the devices
+   * it is true for and the set-aside moves the ones it is not true for: one
+   * definition, so a device the claim would hand out is never one the
+   * set-aside moves. Read through LEFT JOINs, a missing project or probe is
+   * NULL here, never true.
+   *
+   * - Polling on, not deleted, and an address to poll.
+   * - The tenancy backstop. onBeforeCreate/onBeforeUpdate refuse a probe
+   *   that is not attachable to the device's project, but rows written
+   *   before those guards existed are still on disk, and a probe that can
+   *   CLAIM a device reads its hostname and its SNMP credentials. A global
+   *   probe has no project and may poll anyone; anything else must match
+   *   the device's own project or the row is simply never handed out.
+   *   isGlobalProbe is NOT NULL DEFAULT false, so there is no third state
+   *   here to reason about.
+   * - Nothing polls a monitor-backed device. NULL is every device created
+   *   before the column existed: those are probe-polled.
+   * - The project is served (getActiveProjectStatusQuery): not deleted,
+   *   not blocked by a master admin, and its subscriptions not inactive.
+   */
+  /*
+   * The moment a claim at `claimedAt` counts its devices' next polls from:
+   * the whole minute nearest it (see claimDevicesForPolling, #9499). A
+   * probe that asks a few hundred milliseconds into a minute, or a few
+   * before it, finds the device due at its ask that many minutes on either
+   * way; one that asks again mid-minute while it catches up counts from
+   * the minute it is nearest, so a device's polls stay its interval apart
+   * on average and never come closer than half a minute short of it.
+   */
+  public static getPollScheduleStart(claimedAt: Date): Date {
+    return new Date(
+      Math.round(claimedAt.getTime() / MINUTE_IN_MS) * MINUTE_IN_MS,
+    );
+  }
+
+  /*
+   * For each probe, when its longest-waiting device poll was due: the
+   * oldest nextPollAt, at or before `dueAt`, of the devices the claim would
+   * hand it now (getPollableSql), or null when none waits. What
+   * Probe:UpdateBehind reads once a minute to say a probe is behind on its
+   * network devices (Types/Probe/ProbeBehind, OneUptime issue #9499): the
+   * device twin of MonitorProbeService.getOldestWaitingCheckDueAt.
+   *
+   * Per probe, the claim's own range of the (probeId, nextPollAt) index,
+   * stopped at its first row that may be polled: a probe that keeps up has
+   * next to nothing in it, and the claim sets aside the due rows nothing
+   * may poll. PROBES_PER_LATE_POLL_READ probes a statement.
+   */
+  @CaptureSpan()
+  public async getOldestWaitingPollDueAt(data: {
+    probeIds: Array<ObjectID>;
+    dueAt: Date;
+  }): Promise<Map<string, Date | null>> {
+    const oldest: Map<string, Date | null> = new Map<string, Date | null>();
+    const probeIds: Array<string> = Array.from(
+      new Set(
+        data.probeIds
+          .map((id: ObjectID): string => {
+            return id.toString();
+          })
+          .filter((id: string): boolean => {
+            return ObjectID.isValidUUID(id);
+          }),
+      ),
+    );
+
+    for (
+      let start: number = 0;
+      start < probeIds.length;
+      start += PROBES_PER_LATE_POLL_READ
+    ) {
+      const chunk: Array<string> = probeIds.slice(
+        start,
+        start + PROBES_PER_LATE_POLL_READ,
+      );
+
+      // `watched`, not `pr`: getPollableSql names the device's Probe `pr`.
+      const rows: unknown = await this.getRepository().manager.query(
+        `
+          SELECT watched."probeId"::text AS "probeId",
+            (
+              SELECT nd."nextPollAt"
+              FROM "NetworkDevice" nd
+              INNER JOIN "Project" p ON nd."projectId" = p."_id"
+              INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+              WHERE nd."probeId" = watched."probeId"
+                AND nd."nextPollAt" <= $2
+                AND ${Service.getPollableSql("$3")}
+              ORDER BY nd."nextPollAt" ASC
+              LIMIT 1
+            ) AS "oldestDueAt"
+          FROM unnest($1::uuid[]) AS watched("probeId")
+        `,
+        [
+          chunk,
+          data.dueAt,
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      );
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const probeRow: {
+          probeId?: string;
+          oldestDueAt?: Date | string | null;
+        } = row as { probeId?: string; oldestDueAt?: Date | string | null };
+
+        if (probeRow.probeId) {
+          oldest.set(probeRow.probeId, Service.toDate(probeRow.oldestDueAt));
+        }
+      }
+    }
+
+    for (const probeId of probeIds) {
+      if (!oldest.has(probeId)) {
+        oldest.set(probeId, null);
+      }
+    }
+
+    return oldest;
+  }
+
+  /*
+   * The devices whose SNMPv3 users a probe's trap receiver takes (OneUptime
+   * issue #11005): the devices assigned to the probe - held to the claim's
+   * tenancy backstop and to a project that is served, as polling is - that
+   * carry an SNMPv3 credential anywhere: their own, the credential profile
+   * they name, or their site's. Only their IDs: the credentials themselves
+   * are read through the service, which decrypts them, and only for these
+   * devices, so a fleet polled over v2c costs one statement and decrypts
+   * nothing.
+   *
+   * Polling switched off or a monitor-backed device still counts: neither
+   * stops a device's traps from being matched to it. A profile of another
+   * project is let through here and dropped by the hydration's tenancy check
+   * (NetworkDeviceHydrationUtil.resolveSnmpV3Carriers), loudly.
+   *
+   * The version columns are free text: "V3" as forms write it, "3" as the
+   * enum spells it (SnmpVersionUtil.parse reads both).
+   */
+  @CaptureSpan()
+  public async findDeviceIdsWithSnmpV3OnProbe(data: {
+    probeId: ObjectID;
+    limit: number;
+  }): Promise<Array<ObjectID>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT nd."_id"::text AS "id"
+        FROM "NetworkDevice" nd
+        INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        INNER JOIN "Project" p ON nd."projectId" = p."_id"
+        LEFT JOIN "NetworkSnmpCredentialProfile" dp
+          ON dp."_id" = nd."snmpCredentialProfileId" AND dp."deletedAt" IS NULL
+        LEFT JOIN "NetworkSite" s
+          ON s."_id" = nd."siteId" AND s."deletedAt" IS NULL
+        LEFT JOIN "NetworkSnmpCredentialProfile" sp
+          ON sp."_id" = s."snmpCredentialProfileId" AND sp."deletedAt" IS NULL
+        WHERE nd."probeId" = $1
+          AND nd."deletedAt" IS NULL
+          AND ${Service.getTrapReceiverTenancySql("nd", "$2")}
+          AND (
+            lower(btrim(coalesce(nd."snmpVersion", ''))) IN ('3', 'v3')
+            OR lower(btrim(coalesce(dp."snmpVersion", ''))) IN ('3', 'v3')
+            OR lower(btrim(coalesce(sp."snmpVersion", ''))) IN ('3', 'v3')
+          )
+        ORDER BY nd."_id"
+        LIMIT $3
+      `,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        Math.max(0, Math.floor(data.limit)),
+      ],
+    );
+
+    return Service.readIds(rows);
+  }
+
+  /*
+   * The sites whose default credential profile a probe's trap receiver
+   * takes (OneUptime issue #11174): the sites whose own Default Probe it
+   * is, with a default credential profile that is SNMPv3 - so a device not
+   * added yet is taken as its neighbours are, and its first trap kept as
+   * from an unknown source. Held to the tenancy the devices' read is: a
+   * project's own probe only for its own project's sites, a global probe
+   * for the sites that name it, and only sites of a project that is
+   * served. A site that only inherits its probe from a parent site names
+   * none, and is not one: its default profile reaches no probe until a
+   * device is added to it, as Add Device fills in the site's own Default
+   * Probe.
+   *
+   * IDs only, with the profile each names: the profile is read through the
+   * hydration, which drops one of another project loudly
+   * (NetworkDeviceHydrationUtil.resolveSiteDefaultSnmpV3Carriers).
+   */
+  @CaptureSpan()
+  public async findSitesWithSnmpV3DefaultOnProbe(data: {
+    probeId: ObjectID;
+    limit: number;
+  }): Promise<Array<NetworkSite>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT s."_id"::text AS "id",
+          s."projectId"::text AS "projectId",
+          s."snmpCredentialProfileId"::text AS "snmpCredentialProfileId"
+        FROM "NetworkSite" s
+        INNER JOIN "Probe" pr ON s."probeId" = pr."_id"
+        INNER JOIN "Project" p ON s."projectId" = p."_id"
+        INNER JOIN "NetworkSnmpCredentialProfile" cp
+          ON cp."_id" = s."snmpCredentialProfileId" AND cp."deletedAt" IS NULL
+        WHERE s."probeId" = $1
+          AND s."deletedAt" IS NULL
+          AND ${Service.getTrapReceiverTenancySql("s", "$2")}
+          AND lower(btrim(coalesce(cp."snmpVersion", ''))) IN ('3', 'v3')
+        ORDER BY s."_id"
+        LIMIT $3
+      `,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        Math.max(0, Math.floor(data.limit)),
+      ],
+    );
+
+    const sites: Array<NetworkSite> = [];
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const record: {
+        id?: unknown;
+        projectId?: unknown;
+        snmpCredentialProfileId?: unknown;
+      } = row as {
+        id?: unknown;
+        projectId?: unknown;
+        snmpCredentialProfileId?: unknown;
+      };
+      const id: string = String(record.id || "");
+      const projectId: string = String(record.projectId || "");
+      const profileId: string = String(record.snmpCredentialProfileId || "");
+
+      if (
+        !ObjectID.isValidUUID(id) ||
+        !ObjectID.isValidUUID(projectId) ||
+        !ObjectID.isValidUUID(profileId)
+      ) {
+        continue;
+      }
+
+      const site: NetworkSite = new NetworkSite(new ObjectID(id));
+      site.projectId = new ObjectID(projectId);
+      site.snmpCredentialProfileId = new ObjectID(profileId);
+      sites.push(site);
+    }
+
+    return sites;
+  }
+
+  /*
+   * The devices on a probe at any of a set of addresses, with the columns
+   * that say which addresses are theirs: their hostname, when it is one,
+   * and their Other Addresses. What a global probe's refused SNMPv3 traps
+   * are split by (#11173, SnmpTrapRefusalShares): each goes to the one
+   * project whose device has its source address. Held to the same tenancy
+   * and served projects as the users a probe takes.
+   *
+   * The SQL narrows by the address as typed (an exact hostname, an IPv6
+   * hostname of any spelling, an Other Addresses text that contains it),
+   * and the caller compares canonical forms, as a device's page does.
+   */
+  @CaptureSpan()
+  public async findDevicesAtAddressesOnProbe(data: {
+    probeId: ObjectID;
+    addresses: Array<string>;
+  }): Promise<Array<Model>> {
+    const addresses: Array<string> = Array.from(
+      new Set(
+        data.addresses
+          .map((address: string): string => {
+            return (address || "").trim();
+          })
+          .filter((address: string): boolean => {
+            return address.length > 0;
+          }),
+      ),
+    ).slice(0, MAX_ADDRESSES_PER_PROBE_ADDRESS_READ);
+
+    if (addresses.length === 0) {
+      return [];
+    }
+
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT nd."_id"::text AS "id",
+          nd."projectId"::text AS "projectId",
+          nd."hostname" AS "hostname",
+          nd."otherAddresses" AS "otherAddresses"
+        FROM "NetworkDevice" nd
+        INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        INNER JOIN "Project" p ON nd."projectId" = p."_id"
+        WHERE nd."probeId" = $1
+          AND nd."deletedAt" IS NULL
+          AND ${Service.getTrapReceiverTenancySql("nd", "$2")}
+          AND (
+            nd."hostname" = ANY($3::text[])
+            OR (strpos(nd."hostname", ':') > 0)
+            OR nd."otherAddresses" LIKE ANY($4::text[])
+          )
+        ORDER BY nd."_id"
+        LIMIT $5
+      `,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        addresses,
+        addresses.map((address: string): string => {
+          // Addresses are digits, hex, dots and colons: nothing LIKE reads as a wildcard.
+          return `%${address.replace(/[%_\\]/g, "")}%`;
+        }),
+        MAX_DEVICES_PER_PROBE_ADDRESS_READ,
+      ],
+    );
+
+    return Service.readAddressedDevices(rows);
+  }
+
+  /*
+   * The devices on a probe registered by a DNS name, with the columns that
+   * say which addresses are theirs: the name, and their Other Addresses.
+   * What a probe's refused SNMPv3 traps are also matched by (#11406): the
+   * names are resolved as trap matching resolves them, so a device added
+   * as "san-sw-01.example.com" finds its refusals too, and a name that
+   * resolves to an address another project's device has gives the refusal
+   * to nobody. Held to the same tenancy and served projects as
+   * findDevicesAtAddressesOnProbe, in a stable order, at most `limit`.
+   *
+   * The SQL leaves out what is plainly an address (digits and dots, or a
+   * colon); the caller reads what is left with IP.isIP, as trap matching
+   * does, and resolves the rest.
+   */
+  @CaptureSpan()
+  public async findDnsNamedDevicesOnProbe(data: {
+    probeId: ObjectID;
+    limit: number;
+  }): Promise<Array<Model>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT nd."_id"::text AS "id",
+          nd."projectId"::text AS "projectId",
+          nd."hostname" AS "hostname",
+          nd."otherAddresses" AS "otherAddresses"
+        FROM "NetworkDevice" nd
+        INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+        INNER JOIN "Project" p ON nd."projectId" = p."_id"
+        WHERE nd."probeId" = $1
+          AND nd."deletedAt" IS NULL
+          AND ${Service.getTrapReceiverTenancySql("nd", "$2")}
+          AND nd."hostname" IS NOT NULL
+          AND strpos(nd."hostname", ':') = 0
+          AND btrim(nd."hostname") !~ '^[0-9.]*$'
+        ORDER BY nd."_id"
+        LIMIT $3
+      `,
+      [
+        data.probeId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        Math.max(0, Math.floor(data.limit)),
+      ],
+    );
+
+    return Service.readAddressedDevices(rows).filter(
+      (device: Model): boolean => {
+        const hostname: string = (device.hostname || "").trim();
+
+        return hostname.length > 0 && !IP.isIP(hostname);
+      },
+    );
+  }
+
+  /*
+   * Whether a project uses a probe - has a device on it, or a site whose
+   * Default Probe it is - held to the tenancy and the served projects above,
+   * and which of `siteIds` are that project's sites whose Default Probe the
+   * probe is. What a global probe's SNMPv3 trap from an address no device
+   * has is checked by before it is kept in the project whose credential
+   * signed it (#11174, SnmpTrapUnmatchedHome): the probe only says whose
+   * credential it was, and is held to the projects that use it.
+   */
+  @CaptureSpan()
+  public async findProbeUseByProject(data: {
+    probeId: ObjectID;
+    projectId: ObjectID;
+    siteIds: Array<string>;
+  }): Promise<{ isUsed: boolean; siteIds: Array<string> }> {
+    const siteIds: Array<string> = data.siteIds
+      .filter((id: string): boolean => {
+        return ObjectID.isValidUUID(id);
+      })
+      .slice(0, MAX_ADDRESSES_PER_PROBE_ADDRESS_READ);
+
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        SELECT
+          (
+            EXISTS (
+              SELECT 1
+              FROM "NetworkDevice" nd
+              INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+              INNER JOIN "Project" p ON nd."projectId" = p."_id"
+              WHERE nd."probeId" = $1
+                AND nd."projectId" = $2
+                AND nd."deletedAt" IS NULL
+                AND ${Service.getTrapReceiverTenancySql("nd", "$3")}
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM "NetworkSite" s
+              INNER JOIN "Probe" pr ON s."probeId" = pr."_id"
+              INNER JOIN "Project" p ON s."projectId" = p."_id"
+              WHERE s."probeId" = $1
+                AND s."projectId" = $2
+                AND s."deletedAt" IS NULL
+                AND ${Service.getTrapReceiverTenancySql("s", "$3")}
+            )
+          ) AS "isUsed",
+          coalesce(
+            (
+              SELECT array_agg(s."_id"::text ORDER BY s."_id")
+              FROM "NetworkSite" s
+              INNER JOIN "Probe" pr ON s."probeId" = pr."_id"
+              INNER JOIN "Project" p ON s."projectId" = p."_id"
+              WHERE s."_id" = ANY($4::uuid[])
+                AND s."probeId" = $1
+                AND s."projectId" = $2
+                AND s."deletedAt" IS NULL
+                AND ${Service.getTrapReceiverTenancySql("s", "$3")}
+            ),
+            ARRAY[]::text[]
+          ) AS "siteIds"
+      `,
+      [
+        data.probeId.toString(),
+        data.projectId.toString(),
+        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        siteIds,
+      ],
+    );
+
+    const first: { isUsed?: unknown; siteIds?: unknown } | undefined = (
+      Array.isArray(rows) ? rows[0] : undefined
+    ) as { isUsed?: unknown; siteIds?: unknown } | undefined;
+
+    const verifiedSiteIds: unknown = first?.siteIds;
+
+    return {
+      isUsed: first?.isUsed === true,
+      siteIds: (Array.isArray(verifiedSiteIds) ? verifiedSiteIds : [])
+        .map((id: unknown): string => {
+          return String(id || "").toLowerCase();
+        })
+        .filter((id: string): boolean => {
+          return ObjectID.isValidUUID(id);
+        }),
+    };
+  }
+
+  /*
+   * Whose records a probe's trap receiver may be handed, and its refusals
+   * kept for: the poll claim's tenancy backstop - a project's own probe only
+   * its own project's, a global probe any project's - and only a project
+   * that is served (not deleted, not blocked, its subscriptions active).
+   * `alias` is the table read, joined to its probe as `pr` and its project
+   * as `p`; `statusesParameter` binds the active subscription statuses.
+   */
+  private static getTrapReceiverTenancySql(
+    alias: string,
+    statusesParameter: string,
+  ): string {
+    return [
+      `(pr."isGlobalProbe" = true OR pr."projectId" = ${alias}."projectId")`,
+      `p."deletedAt" IS NULL`,
+      `p."isBlocked" = false`,
+      `(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY(${statusesParameter}::text[]))`,
+      `(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY(${statusesParameter}::text[]))`,
+    ].join("\n          AND ");
+  }
+
+  /*
+   * The rows of findDevicesAtAddressesOnProbe and findDnsNamedDevicesOnProbe
+   * as devices: ID and project, with the hostname and Other Addresses that
+   * say which addresses are theirs. A row whose IDs are not IDs is left out.
+   */
+  private static readAddressedDevices(rows: unknown): Array<Model> {
+    const devices: Array<Model> = [];
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const record: {
+        id?: unknown;
+        projectId?: unknown;
+        hostname?: unknown;
+        otherAddresses?: unknown;
+      } = row as {
+        id?: unknown;
+        projectId?: unknown;
+        hostname?: unknown;
+        otherAddresses?: unknown;
+      };
+      const id: string = String(record.id || "");
+      const projectId: string = String(record.projectId || "");
+
+      if (!ObjectID.isValidUUID(id) || !ObjectID.isValidUUID(projectId)) {
+        continue;
+      }
+
+      const device: Model = new Model(new ObjectID(id));
+      device.projectId = new ObjectID(projectId);
+
+      if (typeof record.hostname === "string") {
+        device.hostname = record.hostname;
+      }
+
+      if (typeof record.otherAddresses === "string") {
+        device.otherAddresses = record.otherAddresses;
+      }
+
+      devices.push(device);
+    }
+
+    return devices;
+  }
+
+  private static readIds(rows: unknown): Array<ObjectID> {
+    return (Array.isArray(rows) ? rows : [])
+      .map((row: unknown): string => {
+        return String((row as { id?: unknown }).id || "");
+      })
+      .filter((id: string): boolean => {
+        return ObjectID.isValidUUID(id);
+      })
+      .map((id: string): ObjectID => {
+        return new ObjectID(id);
+      });
+  }
+
+  private static toDate(value: Date | string | null | undefined): Date | null {
+    if (!value) {
+      return null;
+    }
+
+    const date: Date = value instanceof Date ? value : new Date(value);
+
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  private static getPollableSql(statusesParameter: string): string {
+    return [
+      `nd."isPollingEnabled" = true`,
+      `nd."deletedAt" IS NULL`,
+      `nd."hostname" IS NOT NULL`,
+      `(pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")`,
+      `(nd."monitoringMethod" IS NULL OR nd."monitoringMethod" <> 'Monitor')`,
+      `p."deletedAt" IS NULL`,
+      `p."isBlocked" = false`,
+      `(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY(${statusesParameter}::text[]))`,
+      `(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY(${statusesParameter}::text[]))`,
+    ].join("\n          AND ");
+  }
+
+  /*
+   * Whether an update can turn a device the claim set aside into one it
+   * hands out: polling switched on, an address written, or a probe
+   * assigned. A Monitor -> Probe switch makes the device due itself
+   * (onUpdateSuccess); a project served again is picked up when its
+   * devices next come due (Utils/Probe/ClaimSetAside).
+   */
+  public static mayMakePollable(data: unknown): boolean {
+    if (!data || typeof data !== "object") {
+      return false;
+    }
+
+    const written: Record<string, unknown> = data as Record<string, unknown>;
+    const dataKeys: Array<string> = Object.keys(written);
+
+    return (
+      written["isPollingEnabled"] === true ||
+      (dataKeys.includes("hostname") && Boolean(written["hostname"])) ||
+      (RelationIdUtil.isWritten(dataKeys, PROBE_KEYS) &&
+        RelationIdUtil.readConsistent(written, PROBE_KEYS, "Probe") !== null)
+    );
+  }
+
+  /*
+   * Makes these devices due now, unless they are due already: a device that
+   * may be polled again - polling turned back on, an address or a probe
+   * given - may have been set aside by the claim for up to
+   * SET_ASIDE_FOR_MINUTES (setAsideUnpollable), and must not wait for it.
+   * Matches every device it names and moves it with LEAST, so a device a
+   * claim is setting aside at this moment is waited for and moved back as
+   * that claim left it (see MonitorProbeService.makeDueNow for why a
+   * filter on the future would miss it).
+   */
+  private async makeDueNow(deviceIds: Array<ObjectID>): Promise<void> {
+    const ids: Array<string> = deviceIds
+      .map((id: ObjectID): string => {
+        return id.toString();
+      })
+      .filter((id: string): boolean => {
+        return ObjectID.isValidUUID(id);
+      });
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      `
+        UPDATE "NetworkDevice"
+        SET "nextPollAt" = LEAST("nextPollAt", $2::timestamptz)
+        WHERE "_id" = ANY($1::uuid[])
+          AND "deletedAt" IS NULL
+      `,
+      [ids, OneUptimeDate.getCurrentDate()],
+    );
   }
 
   /*
@@ -3249,6 +4730,166 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Writes what one poll found about a device's health, unless the device
+   * already holds the verdict of a poll received after this one (OneUptime
+   * issue #7389).
+   *
+   * During a queue backlog a poll can wait many minutes before a worker
+   * takes it, and polls are not taken in the order they were received: a
+   * retried job goes back behind the backlog, and one job can simply wait
+   * longer than the poll after it. Before this, the poll processed last won,
+   * so an older poll could put its reachability back over a newer one's. The
+   * device's status, its site rollup and the topology all read that.
+   *
+   * So the verdict carries its receipt time (`lastPollReceivedAt`), and the
+   * write is one UPDATE whose own WHERE asks for an older one. The check and
+   * the write cannot drift apart. An UPDATE that waits for another writer's
+   * lock asks again on the row that writer left, so when two polls of a
+   * device are written at once, the newer one's verdict stands whichever
+   * commits first. Not SKIP LOCKED: the writer holding the row may be an
+   * older poll, and skipping would leave its verdict standing.
+   *
+   * What it writes:
+   *   - lastPollReceivedAt: the receipt time, the guard's own column.
+   *   - lastPolledAt: when this worker processed the poll. It stays
+   *     processing time on purpose. The stale-poll check
+   *     (NetworkDeviceStalePoll), the topology's "polling stopped" backstop
+   *     and the stale pill (DeviceReachabilityUtil) all read it to tell
+   *     whether polls are still arriving, and a backlog does not stop them.
+   *     Stamped with the receipt time, a backlog longer than three polling
+   *     intervals would page every Network Device monitor as unreachable.
+   *   - isReachable and isSnmpReachable: the verdict.
+   *   - lastSeenAt (reachable) and lastSnmpSeenAt (walk succeeded): when the
+   *     device answered, which is when the poll was received. Never moved
+   *     backwards (GREATEST): a time stamped before an upgrade was a
+   *     processing time, later than the receipt times of the polls still
+   *     queued behind it.
+   *   - The cached interface counts, when the poll has any to say. They are
+   *     health columns too: the device list and the site overview read
+   *     interfacesDown.
+   *   - The poll's details (OneUptime issue #7393), when it has any: the
+   *     rate baseline (lastWalkLog) and the SNMP table and transceiver
+   *     snapshots. Each poll wrote the device row three or four times - the
+   *     claim, the baseline, the verdict, and for a device with tables or
+   *     optics the hooked write of its snapshots, which change on every
+   *     poll - and each write was a new version of the product's most
+   *     written row, and one more writer a person's save of the device
+   *     queued behind. Now a poll writes the row twice: its claim, and this.
+   *     And the details take the verdict's guard, so an older poll's
+   *     baseline and snapshots never land over a newer one's either.
+   *
+   * A monitor-backed device has no verdict (`verdict` null): its bound
+   * monitor owns its health, so only the guard and the poll's details are
+   * written - they are inventory, not health.
+   *
+   * Hook-free, as the walk baseline always was: no NetworkDeviceService
+   * update hook reads any of these columns (NetworkDeviceWalkLogWritePath
+   * pins the list). Scoped to the device's project, and never written to a
+   * deleted device. Moves `updatedAt`, as the hooked writes that used to
+   * carry these did; `version` stays, as the baseline's write left it.
+   *
+   * Returns whether it wrote. False means the device holds a newer poll's
+   * result, or is gone. A lock timeout or a deadlock is thrown, for the
+   * caller to leave to the next poll.
+   */
+  @CaptureSpan()
+  public async writePollVerdict(data: {
+    projectId: ObjectID;
+    deviceId: ObjectID;
+    // When OneUptime's ingest API received the poll.
+    receivedAt: Date;
+    // When this worker processed it: lastPolledAt (see above).
+    processedAt: Date;
+    // Null for a monitor-backed device: its bound monitor owns its health.
+    verdict: NetworkDevicePollVerdict | null;
+    details?: NetworkDevicePollDetails | undefined;
+  }): Promise<boolean> {
+    const params: Array<unknown> = [
+      data.deviceId.toString(),
+      data.projectId.toString(),
+      data.receivedAt,
+    ];
+
+    // The next placeholder, for a value pushed onto params.
+    const param: (value: unknown) => string = (value: unknown): string => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+
+    const setClauses: Array<string> = [
+      `"lastPollReceivedAt" = $3::timestamptz`,
+    ];
+
+    if (data.verdict) {
+      setClauses.push(
+        `"lastPolledAt" = ${param(data.processedAt)}::timestamptz`,
+        `"isReachable" = ${param(data.verdict.isReachable)}::boolean`,
+        `"isSnmpReachable" = ${param(data.verdict.isSnmpReachable)}::boolean`,
+      );
+
+      if (data.verdict.isReachable) {
+        setClauses.push(
+          `"lastSeenAt" = GREATEST("lastSeenAt", $3::timestamptz)`,
+        );
+      }
+
+      if (data.verdict.isSnmpReachable === true) {
+        setClauses.push(
+          `"lastSnmpSeenAt" = GREATEST("lastSnmpSeenAt", $3::timestamptz)`,
+        );
+      }
+
+      if (data.verdict.interfaceCounts !== undefined) {
+        const counts: NetworkDeviceInterfaceCounts | null =
+          data.verdict.interfaceCounts;
+
+        setClauses.push(
+          `"interfacesTotal" = ${param(counts?.total ?? null)}::integer`,
+          `"interfacesUp" = ${param(counts?.up ?? null)}::integer`,
+          `"interfacesDown" = ${param(counts?.down ?? null)}::integer`,
+        );
+      }
+    }
+
+    for (const column of NETWORK_DEVICE_POLL_DETAIL_COLUMNS) {
+      const value: unknown = data.details?.[column];
+
+      if (value !== undefined) {
+        setClauses.push(
+          `"${column}" = ${param(value === null ? null : JSON.stringify(value))}::jsonb`,
+        );
+      }
+    }
+
+    setClauses.push(`"updatedAt" = CURRENT_TIMESTAMP`);
+
+    /*
+     * In a CTE so the statement is a SELECT of the rows it wrote: TypeORM
+     * answers a top-level UPDATE ... RETURNING with [rows, rowCount], which
+     * reads the same whether or not it wrote.
+     */
+    const sql: string = `
+      WITH "written" AS (
+        UPDATE "NetworkDevice"
+        SET ${setClauses.join(",\n          ")}
+        WHERE "_id" = $1
+          AND "projectId" = $2
+          AND "deletedAt" IS NULL
+          AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" < $3::timestamptz)
+        RETURNING "_id"
+      )
+      SELECT "_id" FROM "written"
+    `;
+
+    const result: unknown = await this.getRepository().manager.query(
+      sql,
+      params,
+    );
+
+    return Array.isArray(result) && result.length > 0;
+  }
+
+  /*
    * Merges what discovery read into devices' discovered details (OneUptime
    * issue #5185) - the one way the server writes that column after a device
    * is created.
@@ -3274,19 +4915,35 @@ export class Service extends ProjectReferencesService<Model> {
    * reaches the database is exactly what the reader accepts.
    *
    * Hook-free and leaves `updatedAt` alone, like the poll's own bookkeeping
-   * writes: nothing about the device's settings changed. Returns how many
-   * patches were sent.
+   * writes: nothing about the device's settings changed.
+   *
+   * It never waits for a device while holding another (OneUptime issue
+   * #7194). Each chunk is merged into the devices nobody else holds right
+   * now - FOR NO KEY UPDATE SKIP LOCKED - so the statement never waits at
+   * all. It used to: one UPDATE of up to 500 devices took their row locks in
+   * whatever order the plan met them and waited for each device another
+   * writer held, holding every device it had already reached. Two routers
+   * whose ARP tables name the same devices did that to each other, and to
+   * every poll writing one of those devices - lock queues, lock timeouts
+   * and deadlocks, and each failure took the whole chunk with it.
+   *
+   * A device skipped that way is then merged on its own, waiting only for
+   * that one device - unless the caller says `skipLockedDevices`: a reading
+   * the next poll takes again anyway (the walk's own readings, a router's
+   * ARP table) is not worth waiting for, and is simply left for it. A device
+   * still held after lock_timeout is logged and left for the next reading
+   * rather than failing the devices around it.
+   *
+   * Returns how many devices it wrote.
    */
   @CaptureSpan()
   public async mergeDiscoveredDetails(data: {
     projectId: ObjectID;
     patches: Array<DiscoveredDetailsMerge>;
+    // Leave a device another writer holds to the next reading. See above.
+    skipLockedDevices?: boolean | undefined;
   }): Promise<number> {
-    const rows: Array<{
-      id: string;
-      set: Record<string, unknown>;
-      unset: Array<string>;
-    }> = [];
+    const rows: Array<DiscoveredDetailsMergeRow> = [];
 
     for (const patch of data.patches) {
       const id: string = patch.deviceId ? patch.deviceId.toString() : "";
@@ -3311,19 +4968,146 @@ export class Service extends ProjectReferencesService<Model> {
       rows.push({ id: id, set: set, unset: unset });
     }
 
+    let written: number = 0;
+    // Every device written, lower case: whose maker may have changed.
+    const mergedIds: Set<string> = new Set<string>();
+    const leftOver: Array<DiscoveredDetailsMergeRow> = [];
+
     for (
       let offset: number = 0;
       offset < rows.length;
       offset += DISCOVERED_DETAILS_MERGE_CHUNK_SIZE
     ) {
-      const chunk: Array<{
-        id: string;
-        set: Record<string, unknown>;
-        unset: Array<string>;
-      }> = rows.slice(offset, offset + DISCOVERED_DETAILS_MERGE_CHUNK_SIZE);
+      const chunk: Array<DiscoveredDetailsMergeRow> = rows.slice(
+        offset,
+        offset + DISCOVERED_DETAILS_MERGE_CHUNK_SIZE,
+      );
 
-      await this.getRepository().manager.query(
-        `
+      const writtenIds: Set<string> = await this.mergeDiscoveredDetailsRows({
+        projectId: data.projectId,
+        rows: chunk,
+        skipLocked: true,
+      });
+
+      written += writtenIds.size;
+
+      for (const id of writtenIds) {
+        mergedIds.add(id);
+      }
+
+      for (const row of chunk) {
+        if (!writtenIds.has(row.id.toLowerCase())) {
+          leftOver.push(row);
+        }
+      }
+    }
+
+    /*
+     * What the first pass did not write: devices another writer held - and
+     * devices that are gone or another project's, which this pass leaves
+     * unwritten again at the cost of one indexed read each. Unless the
+     * caller leaves those to the next reading.
+     */
+    if (!data.skipLockedDevices) {
+      for (const row of leftOver) {
+        try {
+          const writtenIds: Set<string> = await this.mergeDiscoveredDetailsRows(
+            {
+              projectId: data.projectId,
+              rows: [row],
+              skipLocked: false,
+            },
+          );
+
+          written += writtenIds.size;
+
+          for (const id of writtenIds) {
+            mergedIds.add(id);
+          }
+        } catch (error) {
+          if (!isPostgresLockContentionError(error)) {
+            throw error;
+          }
+
+          logger.warn(
+            `Discovered details of network device ${row.id} were not merged: another writer held the device past the lock timeout. The next reading records them.`,
+          );
+        }
+      }
+    }
+
+    await this.refreshManufacturerAfterMerge(rows, mergedIds);
+
+    return written;
+  }
+
+  /*
+   * The maker the lists file a device under (issue #9363), worked out again
+   * for each device a merge wrote one of the keys it reads into: the SNMP
+   * identity a scan read, the Discovered Devices list's maker, its
+   * controller's reading. A merge of anything else - a MAC an ARP table gave
+   * a device, the address its name resolves to - cannot change it and reads
+   * nothing more. Never fatal: the details are written, and the device's
+   * next write works its maker out again.
+   */
+  private async refreshManufacturerAfterMerge(
+    rows: Array<DiscoveredDetailsMergeRow>,
+    mergedIds: Set<string>,
+  ): Promise<void> {
+    const deviceIds: Array<string> = rows
+      .filter((row: DiscoveredDetailsMergeRow): boolean => {
+        return (
+          mergedIds.has(row.id.toLowerCase()) &&
+          isNetworkDeviceManufacturerDiscoveredPatch(row)
+        );
+      })
+      .map((row: DiscoveredDetailsMergeRow): string => {
+        return row.id;
+      });
+
+    if (deviceIds.length === 0) {
+      return;
+    }
+
+    try {
+      await this.refreshManufacturer({ deviceIds: deviceIds });
+    } catch (error) {
+      logger.error(
+        `The maker of ${deviceIds.length} network device(s) was not worked out again after their discovered details were merged: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /*
+   * One statement of mergeDiscoveredDetails: the patches merged into the
+   * live devices of the project they name, as `(details - unset) || set`.
+   * The devices are locked by the sub-SELECT before the UPDATE reads them
+   * (FOR NO KEY UPDATE: the lock the UPDATE takes anyway, which a foreign
+   * key check does not wait for), so each is merged into its newest
+   * version. With skipLocked, a device another writer holds is left out
+   * instead of waited for, and the statement never waits at all. Returns
+   * the ids it wrote, lower case.
+   */
+  private async mergeDiscoveredDetailsRows(data: {
+    projectId: ObjectID;
+    rows: Array<DiscoveredDetailsMergeRow>;
+    skipLocked: boolean;
+  }): Promise<Set<string>> {
+    const merged: unknown = await this.getRepository().manager.query(
+      `
+      WITH "locked" AS (
+        SELECT device."_id"
+        FROM "NetworkDevice" AS device
+        WHERE device."_id" IN (
+            SELECT "id" FROM jsonb_to_recordset($1::jsonb) AS target("id" uuid)
+          )
+          AND device."projectId" = $2
+          AND device."deletedAt" IS NULL
+        FOR NO KEY UPDATE OF device${data.skipLocked ? " SKIP LOCKED" : ""}
+      ),
+      "merged" AS (
         UPDATE "NetworkDevice" AS nd
         SET "discoveredDetails" =
           (COALESCE(nd."discoveredDetails", '{}'::jsonb) - patch."unset")
@@ -3333,12 +5117,244 @@ export class Service extends ProjectReferencesService<Model> {
         WHERE nd."_id" = patch."id"
           AND nd."projectId" = $2
           AND nd."deletedAt" IS NULL
-      `,
-        [JSON.stringify(chunk), data.projectId.toString()],
-      );
+          AND nd."_id" IN (SELECT "_id" FROM "locked")
+        RETURNING nd."_id"
+      )
+      SELECT "_id" FROM "merged"
+    `,
+      [JSON.stringify(data.rows), data.projectId.toString()],
+    );
+
+    const ids: Set<string> = new Set<string>();
+
+    if (Array.isArray(merged)) {
+      for (const row of merged as Array<{ _id?: unknown }>) {
+        if (row && typeof row._id === "string") {
+          ids.add(row._id.toLowerCase());
+        }
+      }
     }
 
-    return rows.length;
+    return ids;
+  }
+
+  /*
+   * THE MAKER THE LISTS FILE A DEVICE UNDER, WORKED OUT AGAIN (issue #9363).
+   *
+   * Writes each device's `manufacturer` as its Vendor / Model column, its
+   * page and its Inventory item name its maker
+   * (getStoredNetworkDeviceManufacturer), from the columns it is worked out
+   * from as the device holds them now. Called after every write of one of
+   * them: a create works it out from what it is created with, an update
+   * through the service (the poll's reading of a changed SNMP identity, a
+   * person's edit) and a hook-free write of one of them come here
+   * (onUpdateSuccess, updateColumnsByIdWithoutHooks), and so do a merge of a
+   * key of the discovered details it reads (mergeDiscoveredDetails), a
+   * connection's controller readings going (forgetControllerReadings), and a
+   * poll that makes the device's own SNMP identity the newer reading again
+   * (NetworkInventoryUtil).
+   *
+   * One read per MANUFACTURER_REFRESH_CHUNK_SIZE devices, then one statement
+   * per device whose maker changed - none for the others, which is nearly
+   * every device nearly every time. Each statement writes one device and
+   * waits for that one alone, so it never holds a device while it waits for
+   * another (the queues of issue #7194). It writes only while the device
+   * still holds what its maker was worked out from (its inputs'
+   * fingerprint): a write that lands in between - a poll, a scan, the list's
+   * sync - is never undone by a maker worked out from what came before it;
+   * the device is read again, up to MANUFACTURER_REFRESH_ATTEMPTS times.
+   *
+   * Hook-free, like the other bookkeeping writes of the device: no updatedAt,
+   * no version, no audit-log entry, as nothing anybody set changed. Archived
+   * devices too (the Archived list filters by Vendor), never a deleted one.
+   * Returns how many devices it wrote.
+   */
+  @CaptureSpan()
+  public async refreshManufacturer(data: {
+    deviceIds: Array<ObjectID | string>;
+  }): Promise<number> {
+    const ids: Array<string> = Array.from(
+      new Set<string>(
+        data.deviceIds
+          .map((deviceId: ObjectID | string): string => {
+            return (deviceId ? deviceId.toString() : "").toLowerCase();
+          })
+          .filter((deviceId: string): boolean => {
+            return ObjectID.isValidUUID(deviceId);
+          }),
+      ),
+    );
+
+    let written: number = 0;
+
+    for (
+      let offset: number = 0;
+      offset < ids.length;
+      offset += MANUFACTURER_REFRESH_CHUNK_SIZE
+    ) {
+      let pending: Array<string> = ids.slice(
+        offset,
+        offset + MANUFACTURER_REFRESH_CHUNK_SIZE,
+      );
+
+      for (
+        let attempt: number = 1;
+        attempt <= MANUFACTURER_REFRESH_ATTEMPTS && pending.length > 0;
+        attempt++
+      ) {
+        const outcome: { written: number; changedSinceRead: Array<string> } =
+          await this.writeManufacturerOf(
+            await this.readManufacturerInputs(pending),
+          );
+
+        written += outcome.written;
+        pending = outcome.changedSinceRead;
+      }
+
+      if (pending.length > 0) {
+        logger.warn(
+          `The maker of ${pending.length} network device(s) was not written: each changed again every time it was read (${pending.join(", ")}). Their next write works it out again.`,
+        );
+      }
+    }
+
+    return written;
+  }
+
+  /*
+   * One page of the manufacturer backfill, for the data migration
+   * BackfillNetworkDeviceManufacturer: the next `limit` devices by id after
+   * `afterId`, of every project, archived ones included, each given the maker
+   * refreshManufacturer works out for it. A device written meanwhile was
+   * given its maker by that write, which this leaves as it is. Answers how
+   * many devices the page read and wrote, and the last id it read, where the
+   * next page starts.
+   */
+  @CaptureSpan()
+  public async backfillManufacturerPage(data: {
+    afterId?: string | undefined;
+    limit: number;
+  }): Promise<ManufacturerBackfillPage> {
+    const params: Array<unknown> = [Math.max(1, Math.floor(data.limit))];
+
+    if (data.afterId) {
+      params.push(data.afterId);
+    }
+
+    const rows: unknown = await this.getRepository().manager.query(
+      `SELECT nd."_id"::text AS "_id"
+        FROM "NetworkDevice" AS nd
+        WHERE nd."deletedAt" IS NULL${
+          data.afterId ? `\n          AND nd."_id" > $2::uuid` : ""
+        }
+        ORDER BY nd."_id" ASC
+        LIMIT $1`,
+      params,
+    );
+
+    const ids: Array<string> = (Array.isArray(rows) ? rows : [])
+      .map((row: { _id?: unknown }): string => {
+        return row && typeof row._id === "string" ? row._id : "";
+      })
+      .filter((id: string): boolean => {
+        return Boolean(id);
+      });
+
+    const written: number =
+      ids.length > 0 ? await this.refreshManufacturer({ deviceIds: ids }) : 0;
+
+    return {
+      read: ids.length,
+      written: written,
+      lastId: ids.length > 0 ? ids[ids.length - 1] : undefined,
+    };
+  }
+
+  // What refreshManufacturer works each device's maker out from.
+  private async readManufacturerInputs(
+    ids: Array<string>,
+  ): Promise<Array<ManufacturerInputsRow>> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `SELECT nd."_id"::text AS "_id", nd."vendor", nd."sysDescr",
+          nd."sysObjectId", nd."lastSnmpSeenAt", nd."discoveredDetails",
+          nd."manufacturer",
+          ${getManufacturerInputsFingerprintSql("nd")} AS "inputsFingerprint"
+        FROM "NetworkDevice" AS nd
+        WHERE nd."_id" = ANY($1::uuid[])
+          AND nd."deletedAt" IS NULL`,
+      [ids],
+    );
+
+    return Array.isArray(rows) ? (rows as Array<ManufacturerInputsRow>) : [];
+  }
+
+  /*
+   * Writes the maker of each device read whose maker changed, while it still
+   * holds what it was worked out from. Answers how many it wrote, and the
+   * devices that changed after they were read, to be read again. A device
+   * another writer holds past the lock timeout is left to its next write.
+   */
+  private async writeManufacturerOf(
+    rows: Array<ManufacturerInputsRow>,
+  ): Promise<{ written: number; changedSinceRead: Array<string> }> {
+    let written: number = 0;
+    const changedSinceRead: Array<string> = [];
+
+    for (const row of rows) {
+      const id: string = typeof row._id === "string" ? row._id : "";
+
+      if (!ObjectID.isValidUUID(id)) {
+        continue;
+      }
+
+      const manufacturer: string | null = getStoredNetworkDeviceManufacturer({
+        vendor: row.vendor,
+        sysDescr: row.sysDescr,
+        sysObjectId: row.sysObjectId,
+        lastSnmpSeenAt: row.lastSnmpSeenAt,
+        discoveredDetails: row.discoveredDetails,
+      });
+
+      const stored: string | null =
+        typeof row.manufacturer === "string" && row.manufacturer
+          ? row.manufacturer
+          : null;
+
+      if (manufacturer === stored) {
+        continue;
+      }
+
+      try {
+        const result: unknown = await this.getRepository().manager.query(
+          `WITH "written" AS (
+            UPDATE "NetworkDevice" AS nd
+            SET "manufacturer" = $2
+            WHERE nd."_id" = $1::uuid
+              AND nd."deletedAt" IS NULL
+              AND ${getManufacturerInputsFingerprintSql("nd")} = $3
+            RETURNING nd."_id"
+          )
+          SELECT "_id" FROM "written"`,
+          [id, manufacturer, String(row.inputsFingerprint || "")],
+        );
+
+        if (Array.isArray(result) && result.length > 0) {
+          written++;
+        } else {
+          changedSinceRead.push(id);
+        }
+      } catch (error) {
+        if (!isPostgresLockContentionError(error)) {
+          throw error;
+        }
+
+        logger.warn(
+          `The maker of network device ${id} was not written: another writer held the device past the lock timeout. Its next write works it out again.`,
+        );
+      }
+    }
+
+    return { written: written, changedSinceRead: changedSinceRead };
   }
 
   /*
@@ -3465,6 +5481,65 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The devices of a project whose network controller reading names one of
+   * these serial numbers (issue #5762): the devices a Meraki connection's
+   * Inventory found to be its devices by any of its rules - their own serial
+   * number or MAC, or, for an MX, its name with a MAC of its block or its
+   * address (NetworkControllerInventory) - so an appliance's traffic goes to
+   * the device its details already went to. Serial numbers are compared as
+   * the reading stores them, in upper case, and as given here (the traffic
+   * matcher asks for each as Meraki prints it). Live devices, archived ones
+   * as the matcher's other lookups find them, and nothing else read.
+   */
+  @CaptureSpan()
+  public async findByControllerSerials(data: {
+    projectId: ObjectID;
+    serials: Array<string>;
+    limit: number;
+  }): Promise<Array<{ id: ObjectID; controllerSerial: string }>> {
+    if (data.serials.length === 0) {
+      return [];
+    }
+
+    const rows: Array<{ _id: string; controllerSerial: string | null }> =
+      await this.getRepository().manager.query(
+        `
+      SELECT nd."_id",
+        (nd."discoveredDetails" -> 'controller' -> 'values' ->> 'serialNumber') AS "controllerSerial"
+      FROM "NetworkDevice" AS nd
+      WHERE nd."projectId" = $1
+        AND nd."deletedAt" IS NULL
+        AND upper(btrim(nd."discoveredDetails" -> 'controller' -> 'values' ->> 'serialNumber')) = ANY($2::text[])
+      ORDER BY nd."createdAt" ASC
+      LIMIT $3
+    `,
+        [
+          data.projectId.toString(),
+          data.serials.map((serial: string): string => {
+            return serial.trim().toUpperCase();
+          }),
+          Math.max(1, Math.floor(data.limit)),
+        ],
+      );
+
+    return rows
+      .filter((row: { _id: string; controllerSerial: string | null }) => {
+        return Boolean(row._id) && Boolean(row.controllerSerial);
+      })
+      .map(
+        (row: {
+          _id: string;
+          controllerSerial: string | null;
+        }): { id: ObjectID; controllerSerial: string } => {
+          return {
+            id: new ObjectID(String(row._id)),
+            controllerSerial: String(row.controllerSerial),
+          };
+        },
+      );
+  }
+
+  /*
    * The devices of a project that already hold one of a network controller's
    * identities (NetworkControllerDeviceAdd): every device - archived ones
    * too - whose serial number, MAC (typed, or learned from an ARP table) or
@@ -3570,15 +5645,35 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     connectionId: ObjectID;
   }): Promise<number> {
-    const result: unknown = await this.getRepository().manager.query(
+    /*
+     * A SELECT of the devices it wrote, in a CTE: a device that loses its
+     * controller's reading may lose the maker it was listed under too (the
+     * controller's own, "Cisco Meraki"), which is worked out again for each
+     * of them below.
+     */
+    const forgotten: unknown = await this.getRepository().manager.query(
       `
-      UPDATE "NetworkDevice" AS nd
-      SET "discoveredDetails" = nd."discoveredDetails" - 'controller'
-      WHERE nd."projectId" = $1
-        AND (nd."discoveredDetails" -> 'controller' -> 'readBy' ->> 'id') = $2
+      WITH "forgotten" AS (
+        UPDATE "NetworkDevice" AS nd
+        SET "discoveredDetails" = nd."discoveredDetails" - 'controller'
+        WHERE nd."projectId" = $1
+          AND (nd."discoveredDetails" -> 'controller' -> 'readBy' ->> 'id') = $2
+        RETURNING nd."_id"
+      )
+      SELECT "_id" FROM "forgotten"
     `,
       [data.projectId.toString(), data.connectionId.toString()],
     );
+
+    const forgottenIds: Array<string> = (
+      Array.isArray(forgotten) ? forgotten : []
+    )
+      .map((row: { _id?: unknown }): string => {
+        return row && typeof row._id === "string" ? row._id : "";
+      })
+      .filter((id: string): boolean => {
+        return Boolean(id);
+      });
 
     await this.getRepository().manager.query(
       `
@@ -3590,10 +5685,23 @@ export class Service extends ProjectReferencesService<Model> {
       [data.projectId.toString(), data.connectionId.toString()],
     );
 
-    // node-postgres through TypeORM answers an UPDATE with [rows, count].
-    return Array.isArray(result) && typeof result[1] === "number"
-      ? result[1]
-      : 0;
+    /*
+     * Never fatal: the readings are gone, and each device's next write works
+     * its maker out again.
+     */
+    if (forgottenIds.length > 0) {
+      try {
+        await this.refreshManufacturer({ deviceIds: forgottenIds });
+      } catch (error) {
+        logger.error(
+          `The maker of ${forgottenIds.length} network device(s) was not worked out again after their controller's readings were forgotten: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
+    return forgottenIds.length;
   }
 }
 

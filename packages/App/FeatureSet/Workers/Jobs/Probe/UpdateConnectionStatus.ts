@@ -1,14 +1,70 @@
 import RunCron from "../../Utils/Cron";
 import ProbeConnectionDowntimeGrace from "../../Utils/ProbeConnectionDowntimeGrace";
+import { forEachWithConcurrency } from "../../Utils/BatchedWork";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import ObjectID from "Common/Types/ObjectID";
 import ProbeService from "Common/Server/Services/ProbeService";
+import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import logger from "Common/Server/Utils/Logger";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
+
+const PROBE_STATUS_FLIP_CONCURRENCY: number = 10;
+
+async function findAllProbesPaginated(
+  baseQuery: Query<Probe>,
+): Promise<Array<Probe>> {
+  const results: Array<Probe> = [];
+  let cursor: ObjectID | null = null;
+
+  for (;;) {
+    const query: Query<Probe> = cursor
+      ? {
+          ...baseQuery,
+          _id: QueryHelper.greaterThan(cursor),
+        }
+      : baseQuery;
+
+    const page: Array<Probe> = await ProbeService.findBy({
+      query: query,
+      select: {
+        _id: true,
+        projectId: true,
+      },
+      sort: {
+        _id: SortOrder.Ascending,
+      },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (page.length === 0) {
+      break;
+    }
+
+    results.push(...page);
+
+    if (page.length < LIMIT_MAX) {
+      break;
+    }
+
+    const lastId: ObjectID | null | undefined = page[page.length - 1]?.id;
+    if (!lastId || (cursor && lastId.toString() <= cursor.toString())) {
+      break;
+    }
+    cursor = lastId;
+  }
+
+  return results;
+}
 
 /*
  * Staleness cutoff, chosen for exact parity with the historical in-process
@@ -75,42 +131,20 @@ RunCron(
     }
 
     const toDisconnect: Array<Probe> = canMarkProbesDisconnected
-      ? await ProbeService.findBy({
-          query: {
-            // Stale OR never seen at all.
-            lastAlive: QueryHelper.lessThanEqualToOrNull(staleCutoff),
-            connectionStatus: QueryHelper.notInOrNull([
-              ProbeConnectionStatus.Disconnected,
-            ]),
-          },
-          select: {
-            _id: true,
-            projectId: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: {
-            isRoot: true,
-          },
+      ? await findAllProbesPaginated({
+          // Stale OR never seen at all.
+          lastAlive: QueryHelper.lessThanEqualToOrNull(staleCutoff),
+          connectionStatus: QueryHelper.notInOrNull([
+            ProbeConnectionStatus.Disconnected,
+          ]),
         })
       : [];
 
-    const toConnect: Array<Probe> = await ProbeService.findBy({
-      query: {
-        lastAlive: QueryHelper.greaterThan(staleCutoff),
-        connectionStatus: QueryHelper.notInOrNull([
-          ProbeConnectionStatus.Connected,
-        ]),
-      },
-      select: {
-        _id: true,
-        projectId: true,
-      },
-      skip: 0,
-      limit: LIMIT_MAX,
-      props: {
-        isRoot: true,
-      },
+    const toConnect: Array<Probe> = await findAllProbesPaginated({
+      lastAlive: QueryHelper.greaterThan(staleCutoff),
+      connectionStatus: QueryHelper.notInOrNull([
+        ProbeConnectionStatus.Connected,
+      ]),
     });
 
     /*
@@ -154,10 +188,12 @@ RunCron(
       { service: "workers" },
     );
 
-    for (const flip of flips) {
-      try {
+    await forEachWithConcurrency<FlipCandidate>({
+      items: flips,
+      concurrency: PROBE_STATUS_FLIP_CONCURRENCY,
+      work: async (flip: FlipCandidate): Promise<void> => {
         if (!flip.probe.id) {
-          continue;
+          return;
         }
 
         /*
@@ -176,12 +212,13 @@ RunCron(
             isRoot: true,
           },
         });
-      } catch (error) {
+      },
+      onError: (flip: FlipCandidate, error: unknown): void => {
         logger.error(error, {
           service: "workers",
           projectId: flip.probe.projectId?.toString(),
         });
-      }
-    }
+      },
+    });
   },
 );

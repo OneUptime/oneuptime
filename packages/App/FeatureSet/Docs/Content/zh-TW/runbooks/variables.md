@@ -33,7 +33,7 @@ Bash、JavaScript、SSH、kubectl 和 HTTP 請求步驟會使用變數。AI 步�
 
 ## 開始之前
 
-- **管理變數的角色。** Project Owner 和 Project Admin，或擁有 **Create Runbook Variable** 權限。Runbook Admin 可以讀取變數，以便在自己撰寫的步驟中選擇它們，但不能修改。
+- **管理變數的角色。** 專案擁有者和專案管理員，或擁有 **Create Runbook Variable** 權限。運行手冊管理員可以讀取變數，以便在自己撰寫的步驟中選擇它們，但不能修改。只有以專案擁有者身分執行，或以擁有這些權限的自訂角色執行時，工作流程才會變更變數：請參閱 [工作流程步驟可以做什麼](/docs/workflows/configuration#工作流程步驟可以做什麼)。
 - **包含此功能的方案。** 在 OneUptime Cloud 上，Runbook 變數需要 **Growth** 或更高的方案。
 
 ## 建立變數
@@ -56,7 +56,7 @@ Bash、JavaScript、SSH、kubectl 和 HTTP 請求步驟會使用變數。AI 步�
 
 ## 機密值只能寫入
 
-機密的值在儲存時加密，API **從不傳回它** ：不會傳回給儀表板、工作流程或匯出。清單中一般變數顯示值的位置會顯示 **密鑰** ，其 **Runbook 代理程式** 欄會顯示每個機密交給哪些 Runner。要變更它，請點擊其所在列的 **取代值** ：新值會被加密，舊值永久消失，步驟會在下次執行時取得新值。
+機密的值在儲存時加密，API **從不傳回它** ：不會傳回給儀表板、工作流程或匯出。清單中一般變數顯示值的位置會顯示 **密鑰** ，其 **Runner** 欄會顯示每個機密交給哪些 Runner。要變更它，請點擊其所在列的 **取代值** ：新值會被加密，舊值永久消失，步驟會在下次執行時取得新值。
 
 當步驟印出它收到的機密時，Runner 會在輸出離開其主機之前把它取代為 `[REDACTED]`，OneUptime 在儲存輸出之前還會再取代一次。私密金鑰的某一行或 kubeconfig 中的權杖也會被隱藏。少於 4 個字元的機密不會被查找。
 
@@ -72,16 +72,20 @@ curl -s -X POST \
   "https://api.cdn.example.com/v1/purge"
 ```
 @tab 在 HTTP 請求中
-把引用寫在 [HTTP 請求步驟](/docs/runbooks/authoring#http-request)的 URL、標頭或本文中：
+把引用寫在 [HTTP 請求步驟](/docs/runbooks/authoring#http-request)的 URL、標頭、本文或 **CA 憑證** 中：
 
 ```json
 { "Authorization": "Bearer {{global.variables.API_TOKEN}}" }
 ```
+
+在 **CA 憑證** 中，引用單獨出現，例如 `{{global.variables.INTERNAL_CA}}`，而變數以 PEM 形式存放憑證：每個指定它的步驟都信任同一個 CA，新的 CA 只需在一處設定。
 @tab SSH 登入
 [SSH 步驟](/docs/runbooks/authoring#ssh)在 **登入方式** 中選擇保存其私密金鑰或密碼的機密變數，並在 **更多欄位 → 金鑰複雜密碼** 中選擇其金鑰的複雜密碼。值本身表明它是金鑰還是密碼。
 @tab Kubeconfig
 [kubectl 步驟](/docs/runbooks/authoring#kubectl)在 **Kubeconfig** 中選擇保存叢集 kubeconfig 的機密變數，或選擇 **Runner 自身的存取權限** 來使用 Runner 自己的存取權限。
 :::
+
+值會依書寫的原樣填入引用所在的位置，因此能變更變數的人，也就變更了每個引用它的步驟所執行的內容。只把變更變數的權限授予您願意讓其撰寫這些步驟的人。來自 OneUptime 外部的值，例如 Webhook 呼叫傳送的內容，則會作為環境變數傳給 Bash 步驟，絕不會成為其指令碼的一部分：請參閱 [Webhook 呼叫傳送的值](/docs/runbooks/triggers#webhook-呼叫傳送的值)。
 
 在 Runbook 的 **步驟** 頁面上，每個指令碼和每個 HTTP 請求下方的 **變數 — 點擊複製** 會列出其步驟可以使用的變數；當步驟引用了不存在的變數，或其 Runner 不能使用的機密時，編輯器會提示。
 

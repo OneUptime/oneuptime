@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#cards-and-the-look-of-a-page
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -72,6 +73,13 @@ const NOT_A_CARD_WHERE_IT_IS: Array<CardLeftInside> = [
     container: "Card",
     reason:
       "Its schedule variant (PersonalCalendarFeedVariant.Schedule) draws a plain block with a line of text, not a card: it returns before the card the scan reads as the component's own.",
+  },
+  {
+    file: "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Create.tsx",
+    card: "MonitorDraftWhoIsTold",
+    container: "Card",
+    reason:
+      "It draws When this goes down as a section of the criteria step (WhoIsToldCardVariant.Section): a bordered box with a small title over it, with no card header or shadow, which MonitorWhoIsToldCard returns before the card the scan reads as the component's own.",
   },
 ];
 
@@ -153,6 +161,13 @@ describe("no card inside a card, anywhere in the product", () => {
       "packages/App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegrationDocumentation.tsx",
       "packages/Common/UI/Components/ModelSwitch/ModelSwitchCard.tsx",
       "packages/Common/UI/Components/ResetObjectID/ResetObjectID.tsx",
+      /*
+       * Notification Channels' More settings (#7449): a card through the
+       * ladder editor it wraps, and a switch card. Each is its own module's
+       * default export, which is how the scan knows a card (#9464).
+       */
+      "packages/App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/DefaultPagingLadderCard.tsx",
+      "packages/App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PhoneForOnCallCard.tsx",
     ]) {
       expect([file, cardModules.includes(file)]).toEqual([file, true]);
     }
@@ -300,6 +315,8 @@ describe("what More settings and CardSections hold", () => {
     "packages/App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Branding.tsx",
     "packages/App/FeatureSet/Dashboard/src/Pages/StatusPages/View/AuthenticationSettings.tsx",
     "packages/App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Sharing.tsx",
+    // The default ladder, the phone ask and the project's own senders (#9464).
+    "packages/App/FeatureSet/Dashboard/src/Pages/Settings/NotificationSettings.tsx",
   ];
 
   function sectionsChildren(): Array<CardSectionsChild> {
@@ -604,6 +621,36 @@ export default Frame;
     ).toEqual([]);
   });
 
+  /*
+   * A form's cards drawn as the sections of the card or dialog the form is
+   * in (CardFormSections): Create Monitor's criteria step, inside the page's
+   * card. They were cards there from sm up, and are sections at every width.
+   */
+  test("leaves alone a form's cards drawn as its sections, in CardFormSections", () => {
+    expect(
+      scan(
+        page(`<Card title="Create New Monitor">
+      <CardFormSections className="mt-5 space-y-6">
+        <Card title="Monitor Target" />
+        <Card title="Monitor Criteria" />
+      </CardFormSections>
+    </Card>`),
+      ),
+    ).toEqual([]);
+  });
+
+  test("still finds a card in a card that is not drawn in CardFormSections", () => {
+    expect(
+      scan(
+        page(`<Card title="Create New Monitor">
+      <div className="mt-5 space-y-6">
+        <Card title="Monitor Target" />
+      </div>
+    </Card>`),
+      ),
+    ).toEqual(["Card in Card"]);
+  });
+
   test("leaves alone what draws no card: a table without a card, a card told to hide its card, a tile", () => {
     expect(
       scan({
@@ -657,6 +704,94 @@ export default Chart;
     ).toEqual([
       ["Card", true],
       ["p", false],
+    ]);
+  });
+
+  /*
+   * A card is known by its module's default export. Notification Channels'
+   * two cards of #7449 were exported by name from one module, so the scan
+   * read them as bare elements in More settings (#9464): each is now a
+   * module of its own. A component exported by name is not read.
+   */
+  test("knows a card by its module's default export, not by a name it is exported by", () => {
+    const files: Record<string, string> = {
+      "app/Cards.tsx": `
+export const LadderCard = () => {
+  return <Card title="Default Ladder for New Members" />;
+};
+`,
+      "app/PhoneCard.tsx": `
+import ModelSwitchCard from "./ModelSwitchCard";
+const PhoneCard = () => {
+  return (
+    <div data-testid="phone-card">
+      <ModelSwitchCard cardTitle="Phone for People on Call" />
+    </div>
+  );
+};
+export default PhoneCard;
+`,
+      "app/ModelSwitchCard.tsx": `
+const ModelSwitchCard = () => {
+  return <Card title="Switch" />;
+};
+export default ModelSwitchCard;
+`,
+      "app/Page.tsx": `
+import { LadderCard } from "./Cards";
+import PhoneCard from "./PhoneCard";
+const Page = () => {
+  return (
+    <AdvancedPageSection>
+      <LadderCard />
+      <PhoneCard />
+    </AdvancedPageSection>
+  );
+};
+export default Page;
+`,
+    };
+    const children: Array<CardSectionsChild> = scanCardSectionsChildren(
+      Object.entries(files).map(
+        ([file, text]: [string, string]): CardNestingSource => {
+          return { file, text };
+        },
+      ),
+      makeImportResolver(new Set<string>(Object.keys(files))),
+    );
+
+    expect(
+      children.map((child: CardSectionsChild): [string, boolean] => {
+        return [child.element, child.isCard];
+      }),
+    ).toEqual([
+      ["LadderCard", false],
+      // Through the plain div it returns, to the card module it draws.
+      ["PhoneCard", true],
+    ]);
+  });
+
+  test("says which children of CardFormSections are not whole cards, too", () => {
+    const files: Record<string, string> = page(`<CardFormSections>
+      <Card title="Monitor Target" />
+      <div>Fields that are not a card</div>
+    </CardFormSections>`);
+    const children: Array<CardSectionsChild> = scanCardSectionsChildren(
+      Object.entries(files).map(
+        ([file, text]: [string, string]): CardNestingSource => {
+          return { file, text };
+        },
+      ),
+      makeImportResolver(new Set<string>(Object.keys(files))),
+    );
+
+    expect(
+      children.map((child: CardSectionsChild): [string, boolean] => {
+        return [child.element, child.isCard];
+      }),
+    ).toEqual([
+      ["Card", true],
+      ["div", false],
     ]);
   });
 

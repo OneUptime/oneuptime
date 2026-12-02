@@ -137,6 +137,14 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
   jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
+  /*
+   * How long the project keeps its security events (#10432): not known
+   * here, so a rule's details say nothing of it (SecurityEventRetentionUi
+   * covers what they say).
+   */
+  jest
+    .spyOn(SecurityCaseApi, "getSecurityEventRetention")
+    .mockResolvedValue(null);
   jest.spyOn(ModelAPI, "getList").mockImplementation(async () => {
     if (listFailure) {
       throw listFailure;
@@ -503,7 +511,7 @@ describe("whether the project sends what each rule reads", () => {
       screen.getByTestId(`rule-library-data-status-${SHADOW_COPIES.id}`),
     ).toHaveAttribute(
       "title",
-      "No events of this kind arrived in the last 7 days. The rule runs, but finds nothing until they do.",
+      "No events of this kind arrived in the last 7\u00A0days. The rule runs, but finds nothing until they do.",
     );
   });
 
@@ -1037,6 +1045,47 @@ describe("a rule's details", () => {
       expect(new URL(link.href).host).toBe("attack.mitre.org");
       expect(link).toHaveAttribute("target", "_blank");
     }
+  });
+
+  /*
+   * #9621: what to do when it opens a case - the steps it comes with,
+   * under each part of the case's Response Plan, in the plan's words.
+   */
+  test("the response steps it comes with, under each part of the Response Plan", async () => {
+    await renderPage();
+    await click(screen.getByTestId(`rule-library-name-${BRUTE_FORCE.id}`));
+
+    const steps: HTMLElement = screen.getByTestId(
+      "rule-library-details-response-steps",
+    );
+
+    expect(steps).toHaveTextContent("Response Steps");
+    expect(
+      within(steps).getByTestId(
+        "detection-rule-response-steps-list-part-Confirm",
+      ),
+    ).toHaveTextContent(
+      "Confirm it is real" +
+        "Check whether any sign-in from the same address succeeded during or after the failures.",
+    );
+    expect(
+      within(steps).getByTestId(
+        "detection-rule-response-steps-list-part-Contain",
+      ),
+    ).toHaveTextContent("Contain it");
+    expect(
+      within(steps).getByTestId("detection-rule-response-steps-list-part-Fix"),
+    ).toHaveTextContent(
+      "Make sure every account it went after uses MFA, and lock an account out after repeated failed sign-ins.",
+    );
+    // In the plan's order.
+    expect(
+      Array.from(steps.querySelectorAll("h4")).map(
+        (heading: Element): string => {
+          return heading.textContent || "";
+        },
+      ),
+    ).toEqual(["Confirm it is real", "Contain it", "Fix what let it happen"]);
   });
 
   test("its Sigma rule, to read or copy", async () => {

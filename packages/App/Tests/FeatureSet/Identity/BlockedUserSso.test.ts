@@ -16,6 +16,14 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillingFlag";
+import {
+  PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+  PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+  PROJECT_SSO_SIGN_IN_REFUSED_MESSAGE,
+  PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
+} from "../../../FeatureSet/Identity/Utils/ProjectSsoSignInConfirmation";
+import { SignInFailureReason } from "Common/Types/AuditLog/AuditLogSignInFailure";
+import { SignInMethod } from "Common/Types/UserSession/SessionSignIn";
 
 /*
  * ---------------------------------------------------------------------------
@@ -48,6 +56,37 @@ const TEAM_ID: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const ISSUER: string = "https://idp.example.com/metadata";
 
 let storedRow: Record<string, unknown> = {};
+
+/*
+ * The refusal, for the audit log of every project the blocked person is a
+ * member of (issue #6788): handed to FailedSignInAuditLog, which records it
+ * after the answer (FailedSignInAuditLog.test.ts).
+ */
+const recordFailedSignIn: jest.Mock = jest.fn();
+
+/*
+ * The teams a sign-in adds people to are read as the project's own
+ * (SsoTeamMembership.getProjectTeams, #11149): every team a provider names
+ * here is one (./SsoProjectTeamsStandIn).
+ */
+jest.mock("Common/Server/Services/TeamService", () => {
+  return (
+    jest.requireActual(
+      "./SsoProjectTeamsStandIn",
+    ) as typeof import("./SsoProjectTeamsStandIn")
+  ).everyTeamInItsProject();
+});
+
+jest.mock("Common/Server/Utils/AuditLog/FailedSignInAuditLog", () => {
+  return {
+    __esModule: true,
+    default: {
+      record: (...args: Array<unknown>): unknown => {
+        return recordFailedSignIn(...args);
+      },
+    },
+  };
+});
 
 jest.mock("Common/Server/EnvironmentConfig", () => {
   const billingFlag: typeof import("Common/Tests/Server/Enterprise/TestBillingFlag") =
@@ -107,6 +146,10 @@ jest.mock("Common/Server/Services/TeamMemberService", () => {
         return teamMemberCreate(...args);
       },
       findBy: jest.fn(),
+      // Signing in accepts an invitation into the project still pending (#9819).
+      updateBy: (): Promise<number> => {
+        return Promise.resolve(0);
+      },
     },
   };
 });
@@ -658,7 +701,7 @@ beforeEach(() => {
 });
 
 describe.each(FLOWS)("$name — a blocked user", (flow: Flow) => {
-  test("is shown the blocked-account page and given no session", async () => {
+  test("is refused and given no session - by a project's provider, in the words everyone it does not sign in gets", async () => {
     storeUser({ isBlocked: true });
 
     const result: RunResult = await runFlow(flow, { isMobile: false });
@@ -666,14 +709,70 @@ describe.each(FLOWS)("$name — a blocked user", (flow: Flow) => {
     expect(result.nextError).toBeUndefined();
     expect(sendErrorResponse).not.toHaveBeenCalled();
     expect(render).toHaveBeenCalledTimes(1);
-    expect(render.mock.calls[0]![3]).toEqual({
-      title: "Account blocked.",
-      message: ExceptionMessages.UserBlocked,
-    });
+    /*
+     * The server's own providers say so. A project's provider is its
+     * admins', who must not learn that the address has an account, or that
+     * it is blocked (#9824, ProjectSsoSignInGate): the hosted service tells
+     * everyone it does not sign in to check their email, a self-hosted
+     * server gives a blocked account and an administrator's one refusal.
+     */
+    expect(render.mock.calls[0]![3]).toEqual(
+      flow.isGlobal
+        ? {
+            title: "Account blocked.",
+            message: ExceptionMessages.UserBlocked,
+          }
+        : flow.billing
+          ? {
+              title: PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+              message: PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+            }
+          : {
+              title: PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
+              message: PROJECT_SSO_SIGN_IN_REFUSED_MESSAGE,
+            },
+    );
 
     expectNoSessionAndNothingProvisioned();
     expect(resRedirect).not.toHaveBeenCalled();
     expect(responseRedirect).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Issue #6788: the provider vouched for the person, and OneUptime refused
+   * them - a failed sign-in, in the audit log, with the provider that tried.
+   * A project's provider is named with its project, so only that project's
+   * entry names it; the server's own names none.
+   */
+  test("is recorded as a failed sign-in: the account, blocked, and the provider that tried", async () => {
+    storeUser({ isBlocked: true });
+
+    await runFlow(flow, { isMobile: false });
+
+    expect(recordFailedSignIn).toHaveBeenCalledTimes(1);
+
+    const attempt: {
+      userId: ObjectID;
+      reason: SignInFailureReason;
+      signIn: {
+        method: SignInMethod;
+        ssoProjectId?: ObjectID | undefined;
+      };
+    } = recordFailedSignIn.mock.calls[0]![0] as never;
+
+    expect(attempt.userId.toString()).toBe(USER_ID);
+    expect(attempt.reason).toBe(SignInFailureReason.AccountBlocked);
+    expect(attempt.signIn.method).toBe(
+      flow.name.includes("OIDC")
+        ? SignInMethod.OpenIdConnect
+        : SignInMethod.Saml,
+    );
+
+    if (flow.isGlobal) {
+      expect(attempt.signIn.ssoProjectId).toBeUndefined();
+    } else {
+      expect(attempt.signIn.ssoProjectId?.toString()).toBe(PROJECT_ID);
+    }
   });
 
   test("selects isBlocked when it looks the user up", async () => {
@@ -737,5 +836,7 @@ describe.each(FLOWS)("$name — a user who is not blocked", (flow: Flow) => {
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(setUserCookie).toHaveBeenCalledTimes(1);
     expect(responseRedirect).toHaveBeenCalledTimes(1);
+    // Nothing failed: nothing for the audit log's failed sign-ins.
+    expect(recordFailedSignIn).not.toHaveBeenCalled();
   });
 });

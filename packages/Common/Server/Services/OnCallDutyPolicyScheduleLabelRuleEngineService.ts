@@ -1,3 +1,5 @@
+import RuleAddedLabels from "../Utils/Rules/RuleAddedLabels";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RuleRecordScope from "../Utils/Rules/RuleRecordScope";
 import Label from "../../Models/DatabaseModels/Label";
 import OnCallDutyPolicySchedule from "../../Models/DatabaseModels/OnCallDutyPolicySchedule";
@@ -76,13 +78,10 @@ class OnCallDutyPolicyScheduleLabelRuleEngineServiceClass
 
       await this.applyRules({ schedule: schedule, rules: rules });
     } catch (error) {
-      logger.error(
-        `Error applying on-call duty schedule label rules: ${error}`,
-        {
-          projectId: schedule.projectId?.toString(),
-          onCallDutyPolicyScheduleId: schedule.id?.toString(),
-        } as LogAttributes,
-      );
+      logger.error(`Error applying on-call schedule label rules: ${error}`, {
+        projectId: schedule.projectId?.toString(),
+        onCallDutyPolicyScheduleId: schedule.id?.toString(),
+      } as LogAttributes);
     }
   }
 
@@ -101,15 +100,13 @@ class OnCallDutyPolicyScheduleLabelRuleEngineServiceClass
       return await this.applyRules({
         schedule: data.resource,
         rules: data.rules,
+        props: data.props,
       });
     } catch (error) {
-      logger.error(
-        `Error running on-call duty schedule label rules: ${error}`,
-        {
-          projectId: data.resource.projectId?.toString(),
-          onCallDutyPolicyScheduleId: data.resource.id?.toString(),
-        } as LogAttributes,
-      );
+      logger.error(`Error running on-call schedule label rules: ${error}`, {
+        projectId: data.resource.projectId?.toString(),
+        onCallDutyPolicyScheduleId: data.resource.id?.toString(),
+      } as LogAttributes);
 
       return RuleApplicationResultUtil.failed();
     }
@@ -119,6 +116,8 @@ class OnCallDutyPolicyScheduleLabelRuleEngineServiceClass
   private async applyRules(data: {
     schedule: OnCallDutyPolicySchedule;
     rules: Array<OnCallDutyPolicyScheduleLabelRule>;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { schedule, rules } = data;
 
@@ -199,11 +198,12 @@ class OnCallDutyPolicyScheduleLabelRuleEngineServiceClass
       return RuleApplicationResultUtil.alreadyApplied();
     }
 
-    await OnCallDutyPolicyScheduleService.getRepository()
-      .createQueryBuilder()
-      .relation(OnCallDutyPolicySchedule, "labels")
-      .of(schedule.id.toString())
-      .add(newLabelIds);
+    await RuleAddedLabels.add({
+      service: OnCallDutyPolicyScheduleService,
+      resourceId: schedule.id,
+      labelIds: newLabelIds,
+      props: data.props,
+    });
 
     const mergedLabelIds: Set<string> = new Set([
       ...existingLabelIds,
@@ -306,7 +306,7 @@ class OnCallDutyPolicyScheduleLabelRuleEngineServiceClass
       return RulePatternMatchUtil.testRegex(pattern, value);
     } catch {
       logger.warn(
-        `Invalid regex in on-call duty schedule label rule ${rule.id}: ${pattern}`,
+        `Invalid regex in on-call schedule label rule ${rule.id}: ${pattern}`,
       );
       return false;
     }

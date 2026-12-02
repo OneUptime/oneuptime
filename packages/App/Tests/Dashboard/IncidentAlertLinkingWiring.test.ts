@@ -564,9 +564,23 @@ describe("the create-incident page", () => {
   test("reads the alert ids from the shared query parameter", () => {
     const code: string = dense(CREATE_PAGE);
 
-    expect(code).toContain(
-      'INCIDENT_ALERT_IDS_TO_LINK_KEY,INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM,MAX_ALERTS_PER_INCIDENT_LINK_ACTION,}from"Common/Types/Incident/IncidentAlertLink";',
-    );
+    /*
+     * The shared names, from the one module both sides read: the page
+     * imports more from it since (the carry-over and acknowledge keys), so
+     * the import is read as a whole rather than as one exact run of names.
+     */
+    const sharedImport: string | undefined = code.match(
+      /import\{([^}]*)\}from"Common\/Types\/Incident\/IncidentAlertLink";/,
+    )?.[1];
+
+    expect(sharedImport).toBeDefined();
+    for (const name of [
+      "INCIDENT_ALERT_IDS_TO_LINK_KEY",
+      "INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM",
+      "MAX_ALERTS_PER_INCIDENT_LINK_ACTION",
+    ]) {
+      expect(sharedImport!.split(",")).toContain(name);
+    }
     expect(code).toContain(
       "IncidentFromAlerts.parseAlertIdsQueryParam(Navigation.getQueryStringByName(INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM),);",
     );
@@ -756,14 +770,14 @@ describe("the linked alerts lifecycle settings", () => {
     );
   });
 
-  test("the page is mounted in the incidents routes", () => {
+  test("the page is mounted in the incidents routes through Fields & Workflow", () => {
     const code: string = denseRaw("Routes/IncidentsRoutes.tsx");
 
     expect(code).toContain(
-      'importIncidentSettingsLinkedAlertsfrom"../Pages/Incidents/Settings/IncidentLinkedAlertsSettings";',
+      'importIncidentFieldsAndWorkflowSettingsfrom"../Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings";',
     );
     expect(code).toContain(
-      `<PageRoutepath={IncidentsRoutePath[PageMap.${PAGE_KEY}]||""}element={<IncidentSettingsLinkedAlerts{...props}pageRoute={RouteMap[PageMap.${PAGE_KEY}]asRoute}/>}/>`,
+      `<PageRoutepath={IncidentsRoutePath[PageMap.${PAGE_KEY}]||""}element={<IncidentFieldsAndWorkflowSettings{...props}pageRoute={RouteMap[PageMap.${PAGE_KEY}]asRoute}initialTabName="LinkedAlerts"/>}/>`,
     );
   });
 
@@ -773,7 +787,7 @@ describe("the linked alerts lifecycle settings", () => {
     );
   });
 
-  test("the page is a Settings item of the Incidents side menu, named Linked Alerts", () => {
+  test("the page lights Fields & Workflow in the Incidents side menu", () => {
     const menu: string = dense("Pages/Incidents/SideMenu.tsx");
     const settings: string = sectionBetween(
       menu,
@@ -781,8 +795,9 @@ describe("the linked alerts lifecycle settings", () => {
       "addDeveloperSideMenuSection(",
     );
 
+    expect(settings).toContain('title:"Fields&Workflow",');
     expect(settings).toContain(
-      `{link:{title:"LinkedAlerts",to:RouteUtil.populateRouteParams(RouteMap[PageMap.${PAGE_KEY}]asRoute,),},icon:IconProp.Link,},`,
+      `RouteUtil.populateRouteParams(RouteMap[PageMap.${PAGE_KEY}]asRoute,),`,
     );
   });
 });

@@ -61,7 +61,11 @@ describe("required settings", () => {
     assert.match(parsed.problems[0]!, /ONEUPTIME_URL is not set/);
     assert.match(
       parsed.problems[1]!,
-      /None of ONEUPTIME_API_KEY, ONEUPTIME_TELEMETRY_INGESTION_KEY, ONEUPTIME_SERVICE_TOKEN is set/,
+      /None of ONEUPTIME_AI_AGENT_KEY, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_TELEMETRY_INGESTION_KEY, ONEUPTIME_SERVICE_TOKEN is set/,
+    );
+    assert.match(
+      parsed.problems[1]!,
+      /\(a Cloud AI agent's setup command sets ONEUPTIME_AI_AGENT_KEY to its account's own key\)\.$/,
     );
     assert.match(
       parsed.problems[2]!,
@@ -71,7 +75,39 @@ describe("required settings", () => {
     assert.strictEqual(parsed.config.resourceIdentifier, null);
   });
 
-  test("the API key: the first non-empty of the three variables", () => {
+  test("a Cloud AI agent's own key comes first, and says where it came from", () => {
+    const own: ParsedConfig = parse({
+      ONEUPTIME_AI_AGENT_KEY: ` ouca_${"1".repeat(8)} `,
+      ONEUPTIME_API_KEY: "api-key",
+      ONEUPTIME_TELEMETRY_INGESTION_KEY: "telemetry-key",
+    });
+
+    assert.strictEqual(own.config.apiKey, `ouca_${"1".repeat(8)}`);
+    assert.strictEqual(own.config.apiKeySource, "ONEUPTIME_AI_AGENT_KEY");
+
+    // Empty, the ingestion key the agent had before still connects it.
+    const before: ParsedConfig = parse({
+      ONEUPTIME_AI_AGENT_KEY: " ",
+      ONEUPTIME_API_KEY: "api-key",
+    });
+
+    assert.strictEqual(before.config.apiKey, "api-key");
+    assert.strictEqual(before.config.apiKeySource, "ONEUPTIME_API_KEY");
+  });
+
+  test("the ingestion key: ONEUPTIME_INGESTION_KEY wins over legacy variables", () => {
+    const canonical: ParsedConfig = parse({
+      ONEUPTIME_INGESTION_KEY: " canonical-key ",
+      ONEUPTIME_API_KEY: "api-key",
+      ONEUPTIME_TELEMETRY_INGESTION_KEY: "telemetry-key",
+      ONEUPTIME_SERVICE_TOKEN: "service-token",
+    });
+    assert.strictEqual(canonical.config.apiKey, "canonical-key");
+    assert.strictEqual(
+      canonical.config.apiKeySource,
+      "ONEUPTIME_INGESTION_KEY",
+    );
+
     const all: ParsedConfig = parse({
       ONEUPTIME_API_KEY: " api-key ",
       ONEUPTIME_TELEMETRY_INGESTION_KEY: "telemetry-key",
@@ -860,10 +896,32 @@ describe("a cloud account's identity and settings", () => {
     ]);
   });
 
+  test("the Google Cloud write account: a service account, Google Cloud only", () => {
+    const wrong: ParsedConfig = cloud("gcp", {
+      GOOGLE_CLOUD_PROJECT: "shop-prod-1234",
+      ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT: "oneuptime-ai-agent-write",
+    });
+
+    assert.deepStrictEqual(wrong.problems, []);
+    assert.deepStrictEqual(wrong.warnings, [
+      'ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT="oneuptime-ai-agent-write" is not a service account (oneuptime-ai-agent-write@my-project.iam.gserviceaccount.com), so the agent changes nothing until it is fixed.',
+    ]);
+
+    const elsewhere: ParsedConfig = cloud("aws", {
+      AWS_ACCOUNT_ID: "123456789012",
+      ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT:
+        "oneuptime-ai-agent-write@shop-prod-1234.iam.gserviceaccount.com",
+    });
+
+    assert.deepStrictEqual(elsewhere.warnings, [
+      "ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT is set, but this agent serves AWS, so it is ignored.",
+    ]);
+  });
+
   test("the resource type list names the clouds", () => {
     assert.match(
       parseConfig({}).problems[2]!,
-      /docker, podman, docker-swarm, proxmox, vmware, ceph, database, host, aws, azure, gcp, openstack\.$/,
+      /docker, podman, docker-swarm, proxmox, vmware, ceph, database, host, aws, azure, gcp, openstack, xcp-ng\.$/,
     );
   });
 });

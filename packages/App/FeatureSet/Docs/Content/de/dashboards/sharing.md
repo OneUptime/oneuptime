@@ -1,10 +1,11 @@
 # Teilen & öffentliche Dashboards
 
-Standardmäßig ist ein Dashboard privat für Ihr Projekt: Nur Personen, die sich in Ihrem Projekt anmelden, können es sehen. Sie können es auch über einen öffentlichen Link teilen, diesen Link mit einem Passwort schützen, ihn auf bestimmte IP-Adressen beschränken und ihn unter Ihrer eigenen Domain bereitstellen. Diese Seite behandelt alle vier.
+Standardmäßig ist ein Dashboard privat für Ihr Projekt: Nur Personen, die sich in Ihrem Projekt anmelden, können es sehen. Sie können es auch über einen öffentlichen Link teilen, diesen Link mit einem Passwort schützen oder seine Besucher zur Anmeldung auffordern, ihn auf bestimmte IP-Adressen beschränken und ihn unter Ihrer eigenen Domain bereitstellen. Diese Seite behandelt all das.
 
 :::cards
-- [Wer ein Dashboard sehen kann](#wer-ein-dashboard-sehen-kann): Eine Wahl aus dreien, mit dem Tarif, den jede braucht.
+- [Wer ein Dashboard sehen kann](#wer-ein-dashboard-sehen-kann): Eine Wahl aus vieren, mit dem Tarif, den jede braucht.
 - [Mit einem Passwort teilen](#mit-einem-passwort-teilen): Teilen Sie den Link und dann das Passwort mit den Personen, die es sehen sollen.
+- [Nur angemeldete Personen](#nur-angemeldete-personen): Laden Sie die Personen ein, die es öffnen dürfen, oder lassen Sie Ihr Single Sign-On sie anmelden.
 - [IP-Zulassungsliste](#ip-zulassungsliste): Den öffentlichen Link nur für Ihr Büro oder VPN öffnen.
 - [Eigene Domains](#eigene-domains): Das Dashboard unter Ihrer eigenen Domain bereitstellen, mit einem kostenlosen Zertifikat.
 :::
@@ -18,10 +19,13 @@ flowchart TB
     visit["Ein Besucher öffnet<br/>den öffentlichen Link"] --> shared("Ist das Dashboard<br/>öffentlich geteilt?")
     shared -->|"Nein"| missing["Eine Seite<br/>„nicht gefunden“"]
     shared -->|"Ja"| allowed("Steht seine Adresse<br/>auf der IP-Liste?")
-    allowed -->|"Ja, oder<br/>keine Liste"| locked("Ist ein Passwort<br/>nötig?")
+    allowed -->|"Ja, oder<br/>keine Liste"| signin("Müssen Besucher<br/>sich anmelden?")
     allowed -->|"Nein"| denied["Eine Seite<br/>Access Denied"]
+    signin -->|"Ja"| signinpage["Die Anmelde-<br/>seite"]
+    signinpage --> board["Das Dashboard"]
+    signin -->|"Nein"| locked("Ist ein Passwort<br/>nötig?")
     locked -->|"Ja"| prompt["Die Passwort-<br/>abfrage"]
-    prompt --> board["Das Dashboard"]
+    prompt --> board
     locked -->|"Nein"| board
 ```
 
@@ -32,14 +36,15 @@ flowchart TB
 - **Nur Personen in diesem Projekt** (Standard): Mitglieder sehen das Dashboard, wenn sie sich bei OneUptime anmelden. Es hat keinen öffentlichen Link: Seine öffentliche Adresse zeigt dieselbe Seite „nicht gefunden“ wie eine Adresse ohne Dashboard und nichts über das Dashboard, nicht einmal seinen Namen.
 - **Alle mit dem Link**: Das Dashboard ist öffentlich. Wer seinen Link hat, kann es sehen, ohne sich anzumelden.
 - **Alle mit dem Link und einem Passwort**: Besucher öffnen den Link und geben dann ein Passwort ein, das Sie mit ihnen teilen. Niemand braucht ein Konto.
+- **Nur angemeldete Personen**: Das Dashboard hat einen öffentlichen Link, und nur die Personen, die Sie wählen, öffnen ihn, sobald sie sich dort angemeldet haben: die privaten Benutzer, die Sie einladen, und die Personen, die Ihr Single Sign-On einlässt. Siehe [Nur angemeldete Personen](#nur-angemeldete-personen).
 
-Die Wahl einer Option bittet um Bestätigung, sagt, was sich für Besucher ändert, und gilt dann sofort. Die Wahl von **Alle mit dem Link und einem Passwort** fragt im selben Dialog nach dem Passwort, wenn das Dashboard keines hat; solange sie gewählt ist, ersetzt **Passwort ändern** es. Solange das Dashboard öffentlich ist, stehen die Adressen, unter denen Besucher es öffnen, unter der Wahl: zuerst seine eigenen Domains, dann sein öffentlicher Link, jede mit **Link kopieren**. Eine eigene Domain, die noch nicht erreichbar ist, ist mit **Noch nicht live** markiert, mit dem Grund.
+Die Wahl einer Option bittet um Bestätigung, sagt, was sich für Besucher ändert, und gilt dann sofort. Die Wahl von **Alle mit dem Link und einem Passwort** fragt im selben Dialog nach dem Passwort, wenn das Dashboard keines hat; solange sie gewählt ist, ersetzt **Passwort ändern** es. Solange das Dashboard öffentlich ist, stehen die Adressen, unter denen Besucher es öffnen, unter der Wahl: zuerst seine eigenen Domains, dann sein öffentlicher Link, jede mit **Link kopieren**. Eine eigene Domain, die noch nicht erreichbar ist, ist mit **Noch nicht live** markiert, mit dem Grund. Solange **Nur angemeldete Personen** gewählt ist, sind **Private Benutzer** und **Single Sign-On** darunter einen Klick entfernt.
 
 Innerhalb des Projekts bestimmen Eigentümer und Beschriftungen, wer was sieht — siehe [Dashboard-Konfiguration & Berechtigungen](/docs/dashboards/configuration). Wer das Dashboard sehen, aber nicht bearbeiten darf, sieht die Wahl und kann den öffentlichen Link kopieren, aber nicht ändern.
 
-In OneUptime Cloud braucht das Teilen eines Dashboards den Tarif **Growth**: In einem niedrigeren Tarif zeigen die beiden öffentlichen Optionen den Tarif, den sie brauchen, und können nicht gewählt werden. Ein Dashboard wieder privat zu machen — **Nur Personen in diesem Projekt** — funktioniert in jedem Tarif, sodass ein Dashboard, das nach dem Ende einer Testphase oder nach einem Wechsel in einen niedrigeren Tarif öffentlich geblieben ist, immer aufhören kann, geteilt zu werden; der Dialog sagt, dass erneutes Teilen **Growth** braucht. Der Wechsel zwischen **Alle mit dem Link** und **Alle mit dem Link und einem Passwort** sowie das Ändern des Passworts funktionieren in jedem Tarif. Ein über die API oder Terraform erstelltes Dashboard unterliegt denselben Tarifen: öffentlich erstellt braucht es **Growth**, mit einer IP-Zulassungsliste erstellt **Scale**.
+In OneUptime Cloud braucht das Teilen eines Dashboards den Tarif **Growth**: In einem niedrigeren Tarif zeigen die öffentlichen Optionen den Tarif, den sie brauchen, und können nicht gewählt werden. Ein Dashboard wieder privat zu machen — **Nur Personen in diesem Projekt** — funktioniert in jedem Tarif, sodass ein Dashboard, das nach dem Ende einer Testphase oder nach einem Wechsel in einen niedrigeren Tarif öffentlich geblieben ist, immer aufhören kann, geteilt zu werden; der Dialog sagt, dass erneutes Teilen **Growth** braucht. Der Wechsel zwischen **Alle mit dem Link** und **Alle mit dem Link und einem Passwort** sowie das Ändern des Passworts funktionieren in jedem Tarif. **Nur angemeldete Personen** braucht ebenfalls **Growth**, wie seine privaten Benutzer, und sein Single Sign-On braucht **Scale**; der Wechsel weg davon funktioniert in jedem Tarif, und der Dialog sagt, dass die erneute Wahl **Growth** braucht. Ein über die API oder Terraform erstelltes Dashboard unterliegt denselben Tarifen: öffentlich erstellt braucht es **Growth**, mit einer IP-Zulassungsliste erstellt **Scale**.
 
-Die Wahl wird in drei Spalten gespeichert, die die API und Terraform wie bisher lesen und schreiben: `isPublicDashboard`, `enableMasterPassword` und `masterPassword`. Nur ein öffentliches Dashboard hat einen öffentlichen Link, und seine Besucher werden nach dem Passwort gefragt, wann immer `enableMasterPassword` an ist. Ein öffentliches Dashboard mit `enableMasterPassword` an, aber ohne gesetztes Passwort lässt niemanden über seinen öffentlichen Link hinein: Die Seite **Freigabe** zeigt es als **Alle mit dem Link und einem Passwort**, sagt, dass noch niemand den Link öffnen kann, und bietet **Passwort festlegen** an. Die Wahl von **Nur Personen in diesem Projekt** schaltet auch `enableMasterPassword` aus und behält das Passwort, sodass erneutes Teilen mit Passwort es wiederverwenden kann.
+Die Wahl wird in vier Spalten gespeichert, die die API und Terraform lesen und schreiben: `isPublicDashboard`, `enableMasterPassword`, `masterPassword` und `requireSignIn`. Nur ein öffentliches Dashboard hat einen öffentlichen Link, und seine Besucher werden nach dem Passwort gefragt, wann immer `enableMasterPassword` an ist. Ein öffentliches Dashboard mit `enableMasterPassword` an, aber ohne gesetztes Passwort lässt niemanden über seinen öffentlichen Link hinein: Die Seite **Freigabe** zeigt es als **Alle mit dem Link und einem Passwort**, sagt, dass noch niemand den Link öffnen kann, und bietet **Passwort festlegen** an. Die Wahl von **Nur Personen in diesem Projekt** schaltet auch `enableMasterPassword` aus und behält das Passwort, sodass erneutes Teilen mit Passwort es wiederverwenden kann. Ein öffentliches Dashboard mit `requireSignIn` an fordert seine Besucher zur Anmeldung auf und nie zum Passwort: Die Wahl von **Nur angemeldete Personen** schaltet `enableMasterPassword` aus und behält das Passwort ebenfalls.
 
 ## Öffentliche Dashboards
 
@@ -53,7 +58,7 @@ Ein öffentliches Dashboard:
 
 Behandeln Sie das Teilen eines Dashboards wie das Veröffentlichen einer Webseite. Jedes Widget darauf wird für alle mit dem Link lesbar. Sehen Sie sich an, was auf der Arbeitsfläche ist, bevor Sie es teilen.
 
-Jedes Widget veröffentlicht nur, was es zeichnet, und nur für die Ressourcen, auf die es gerichtet wurde. Ein SLO-Widget zum Beispiel veröffentlicht die Kennzahlen dieses SLO, aber nie seine Definition — siehe [SLO](/docs/dashboards/widgets#slo). Widgets mit externer **Datenquelle** sind die Ausnahme: Sie werden aus einem öffentlichen Dashboard ganz weggelassen statt gezeichnet, weil ihre Konfiguration die Abfrage selbst ist. Einige weitere Widgets können ohne angemeldete Sitzung nicht angezeigt werden und sagen das an ihrer Stelle: [Auf einem öffentlichen Dashboard](/docs/dashboards/widgets#auf-einem-öffentlichen-dashboard) führt sie auf.
+Jedes Widget veröffentlicht nur, was es zeichnet, und nur für die Ressourcen, auf die es gerichtet wurde. Ein SLO-Widget zum Beispiel veröffentlicht die Kennzahlen dieses SLO, aber nie seine Definition — siehe [SLO](/docs/dashboards/widgets#slo). Widgets mit **Datenquelle** veröffentlichen ihre Daten, nie ihre Abfragen: Ein Widget mit **Metriken dieses Projekts (PromQL)** zeichnet, was die darin gespeicherten Abfragen liefern, ausgeführt über alle Dienste des Projekts, und ein Widget mit externer Datenquelle wird aus einem öffentlichen Dashboard ganz weggelassen statt gezeichnet. Einige weitere Widgets können ohne angemeldete Sitzung nicht angezeigt werden und sagen das an ihrer Stelle: [Auf einem öffentlichen Dashboard](/docs/dashboards/widgets#auf-einem-öffentlichen-dashboard) führt sie auf. Sie veröffentlichen nur ihren Titel, nie die Suchen und Filter, mit denen sie ihre Daten lesen. Auch Variablen veröffentlichen nur, was ihre Auswahlfelder zeigen: Die Abfrage einer älteren Abfrage-Variablen wird nie veröffentlicht.
 
 ## Mit einem Passwort teilen
 
@@ -64,7 +69,19 @@ Verwenden Sie ein Passwort, wenn:
 - Sie mit einem Partner oder Kunden teilen wollen, die URL aber nicht nützlich sein soll, falls sie durchsickert.
 - Das Dashboard „halböffentlich“ ist — offen genug, dass Sie nicht jeden Betrachter als Teammitglied einladen wollen, aber nicht offen genug für das offene Internet.
 
-Für eine stärkere Absicherung (eigene Konten pro Betrachter, ein Prüfpfad, wer was angesehen hat) belassen Sie das Dashboard bei **Nur Personen in diesem Projekt** und laden Sie Betrachter stattdessen als Teammitglieder mit Leserechten ein.
+Für eine stärkere Absicherung (eigene Konten pro Betrachter, ein Prüfpfad, wer was angesehen hat) belassen Sie das Dashboard bei **Nur Personen in diesem Projekt** und laden Sie Betrachter stattdessen als Teammitglieder mit Leserechten ein, oder wählen Sie **Nur angemeldete Personen**.
+
+## Nur angemeldete Personen
+
+Wählen Sie **Nur angemeldete Personen**, damit nur die Personen, die Sie wählen, den öffentlichen Link öffnen. Jeder Besucher trifft zuerst auf eine Anmeldeseite, am öffentlichen Link und auf jeder eigenen Domain. Sie zeigt den Namen, den Seitentitel und das Favicon des Dashboards, in seinem Design, und sonst nichts: nicht seine Widgets und nicht, wer sich anmelden darf. Nach der Anmeldung zeigt das Dashboard, wer angemeldet ist, mit einer Schaltfläche zum Abmelden.
+
+Öffnen Sie **Öffentlicher Link → Private Benutzer** im Seitenmenü des Dashboards, um die Personen, die sich anmelden dürfen, per E-Mail hinzuzufügen. Jede erhält eine Einladung per E-Mail, deren Link sie ein Passwort wählen lässt. Der Link funktioniert 24 Stunden, und der Link für vergessene Passwörter auf der Anmeldeseite sendet einen neuen. Die Tabelle zeigt, wer **Registriert** ist, wessen Einladung **Einladung gesendet** ist und wann jede Person **Zuletzt angemeldet** war. Wer entfernt wird oder ein neues Passwort bekommt, wird bei der nächsten Anfrage überall abgemeldet.
+
+Öffnen Sie **Öffentlicher Link → Single Sign-On**, damit Ihr Identitätsanbieter Personen anmeldet, mit SAML oder OpenID Connect. Jeder Anbieter zeigt die Werte, die Sie in Ihren Identitätsanbieter einfügen. Wen Ihr Identitätsanbieter einlässt, wird bei der ersten Anmeldung ein privater Benutzer. Wird ein Anbieter ausgeschaltet oder gelöscht, werden alle abgemeldet, die er angemeldet hat. **SSO für die Anmeldung erzwingen** schaltet die Anmeldung mit Passwort aus: Alle melden sich dann mit Single Sign-On an, und wer mit einem Passwort angemeldet ist, wird bei der nächsten Anfrage abgemeldet.
+
+Eine Anmeldung gilt, bis sie 30 Tage lang nicht genutzt wird. Ihre Cookies werden nur an die eigene Adresse des Dashboards gesendet, sodass keine andere Website das Dashboard damit lesen oder jemanden abmelden kann. Anmeldeversuche sind für jede Adresse und jedes Konto begrenzt, und die Anmeldeseite und die Seite für vergessene Passwörter antworten gleich, ob sich eine Adresse anmelden darf oder nicht.
+
+Über die API sind private Benutzer und Single-Sign-On-Anbieter eigene Datensätze: `/dashboard-private-user`, `/dashboard-sso` und `/dashboard-oidc`, jeder mit nach ihm benannten Berechtigungen.
 
 ## IP-Zulassungsliste
 
@@ -80,35 +97,34 @@ Anfragen von jeder anderen IP werden mit einer Seite **Access Denied** abgewiese
 
 ## Eigene Domains
 
-Standardmäßig wird ein öffentliches Dashboard unter seinem öffentlichen Link bereitgestellt, auf der eigenen Adresse von OneUptime. Um es unter Ihrer eigenen Subdomain wie `dashboard.acme.com` bereitzustellen, öffnen Sie **Branding → Benutzerdefinierte Domains** im Seitenmenü des Dashboards. Es funktioniert genau wie die Seite **Benutzerdefinierte Domains** einer Statusseite.
+Standardmäßig wird ein öffentliches Dashboard unter seinem öffentlichen Link bereitgestellt, auf der eigenen Adresse von OneUptime. Um es unter Ihrer eigenen Subdomain wie `dashboard.acme.com` bereitzustellen, öffnen Sie **Öffentlicher Link → Benutzerdefinierte Domains** im Seitenmenü des Dashboards. Es funktioniert genau wie die Seite **Benutzerdefinierte Domains** einer Statusseite.
 
 Die Karte heißt **Benutzerdefinierte Domains** und sagt, was zu tun ist: Lassen Sie den CNAME-Eintrag jeder Domain auf den Dashboard-CNAME-Eintrag Ihrer Installation zeigen, und OneUptime stellt das SSL-Zertifikat der Domain aus und erneuert es für Sie. Die Tabelle hat zwei Spalten, **Domäne** und **Status**.
 
 Ihr Dashboard unter Ihrer eigenen Domain bereitzustellen, braucht drei Schritte, und nur die ersten beiden sind Ihre:
 
-1. **Die Domain hinzufügen**: eine Subdomain und eine Ihrer verifizierten Domains.
-2. **Ihren CNAME-Eintrag hinzufügen**, bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** öffnet sich mit dem Eintrag, sobald Sie die Domain hinzufügen.
+1. **Die Domain hinzufügen**: Geben Sie die Adresse ein, die Leute öffnen werden, etwa `dashboard.acme.com`.
+2. **Ihre DNS-Einträge hinzufügen**, bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** zeigt sie: einen CNAME-Eintrag für die Adresse und, wenn das Projekt eine Domain zum ersten Mal verwendet, einen TXT-Eintrag, der zeigt, dass die Domain dem Projekt gehört.
 3. **Das kostenlose SSL-Zertifikat wird automatisch ausgestellt**, sobald der Eintrag gefunden wird. Es gibt keine Schaltfläche zu drücken.
 
 Nach der Verifizierung ist das Dashboard sowohl unter Ihrer eigenen Domain als auch unter der ursprünglichen URL erreichbar.
 
 ### Die Domain hinzufügen
 
-Klicken Sie auf **Dashboard-Domain erstellen**. Der Dialog ist eine einzige Seite:
+Klicken Sie auf **Benutzerdefinierte Domain hinzufügen**. Der Dialog fragt nach einer einzigen Sache:
 
-- **Subdomain**: nur die Bezeichnung, Platzhalter `dashboard (leave blank for root)`. Geben Sie nur `dashboard` ein, nicht den ganzen Hostnamen. Lassen Sie sie leer oder geben Sie `@` ein, um die Stammdomain (Apex) zu verwenden.
-- **Domäne**: die unter **Projekteinstellungen → Erweitert → Domänen** verifizierten Domains, wo Sie mit einem TXT-Eintrag beweisen, dass Ihnen eine Domain gehört. Eine Domain, die Sie nicht verifiziert haben, wird nicht aufgeführt, weil sie abgelehnt würde. Der Link **Domain hinzufügen** neben dem Feld öffnet diese Seite in einem neuen Tab.
+- **Domäne**: die ganze Adresse, die Leute öffnen werden, Platzhalter `dashboard.example.com`. Ein eingefügter Link funktioniert auch: Nur sein Hostname wird übernommen. Um die Stammdomain zu verwenden, geben Sie die Domain selbst ein.
 - **Weitere Felder**: eingeklappt. Solange es eingeklappt ist, sagt sein Kopf, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden (siehe unten).
 
-Klicken Sie auf **Dashboard-Domain erstellen**. Der Dialog schließt sich, und die **DNS-Einrichtung** der neuen Domain öffnet sich. Der vollständige Name einer Domain wird beim Hinzufügen festgelegt; **Bearbeiten** ändert daher nur ihr Zertifikat. Um eine andere Subdomain zu verwenden, fügen Sie diese Domain hinzu und löschen die alte.
+Klicken Sie auf **Weiter**. Hat das Projekt die Domain, auf der die Adresse liegt, unter **Projekteinstellungen → Erweitert → Domänen** verifiziert, wird die Domain hinzugefügt und ihre **DNS-Einrichtung** öffnet sich. Wenn nicht, fügt OneUptime diese Domain zum Projekt hinzu, und die **DNS-Einrichtung** öffnet sich auch mit ihrem TXT-Eintrag, sodass Sie sie direkt dort verifizieren. Der vollständige Name einer Domain wird beim Hinzufügen festgelegt; **Bearbeiten** ändert daher nur ihr Zertifikat. Um eine andere Adresse zu verwenden, fügen Sie diese hinzu und löschen die alte.
 
 ### DNS-Einrichtung und Jetzt prüfen
 
-Der Dialog **DNS-Einrichtung** zeigt den Eintrag, den Sie bei Ihrem DNS-Anbieter hinzufügen, ein Feld pro Zeile, jedes mit einer Schaltfläche zum Kopieren: **Typ** `CNAME`, **Name** die vollständige Domain, die Sie hinzugefügt haben, und **Wert** der Dashboard-CNAME-Eintrag Ihrer Installation. Für eine Stammdomain, eine ohne Subdomain, fügt der Dialog einen Hinweis hinzu: Viele DNS-Anbieter erlauben dort keinen CNAME-Eintrag, verwenden Sie daher stattdessen den ALIAS-, ANAME- oder CNAME-Flattening-Eintrag Ihres Anbieters mit demselben Wert.
+Der Dialog **DNS-Einrichtung** zeigt jeden Eintrag, den Sie bei Ihrem DNS-Anbieter hinzufügen, ein Feld pro Zeile, jedes mit einer Schaltfläche zum Kopieren: **Typ** `CNAME`, **Name** die vollständige Domain, die Sie hinzugefügt haben, und **Wert** der Dashboard-CNAME-Eintrag Ihrer Installation, nach dem TXT-Eintrag der Domain, solange das Projekt sie nicht verifiziert hat. Für eine Stammdomain, eine ohne Subdomain, fügt der Dialog einen Hinweis hinzu: Viele DNS-Anbieter erlauben dort keinen CNAME-Eintrag, verwenden Sie daher stattdessen den ALIAS-, ANAME- oder CNAME-Flattening-Eintrag Ihres Anbieters mit demselben Wert.
 
 OneUptime prüft jede nicht verifizierte Domain alle 15 Minuten, und wenn die Prüfung den Eintrag findet, bestellt sie das kostenlose Let's-Encrypt-Zertifikat der Domain in derselben Prüfung, ob Sie zurückkommen oder nicht. Um sofort zu prüfen, klicken Sie auf **Jetzt prüfen**:
 
-- **Der Eintrag ist noch nicht gefunden.** Der Dialog bleibt offen und sagt, nach welchem Eintrag er gesucht hat. Ein neuer DNS-Eintrag kann eine Weile brauchen, bis er erscheint. Klicken Sie später erneut auf **Jetzt prüfen**, oder überlassen Sie es der Prüfung alle 15 Minuten.
+- **Der Eintrag ist noch nicht gefunden.** Der Dialog bleibt offen und sagt unter jedem Eintrag, was OneUptime nachgeschlagen hat und was zurückkam: nichts, ein anderer Wert oder eine Adresse, wo ein CNAME-Eintrag erwartet wurde. Ein neuer DNS-Eintrag kann eine Weile brauchen, bis er erscheint. Klicken Sie später erneut auf **Jetzt prüfen**, oder überlassen Sie es der Prüfung alle 15 Minuten.
 - **Der Eintrag ist gefunden.** Der Dialog sagt „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt und ist meist innerhalb von 15 Minuten aktiv.
 
 Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter und wartet nach jedem Fehlschlag in Folge etwas länger. Die Erneuerung erfolgt automatisch, lange bevor das Zertifikat abläuft, und eine fehlgeschlagene DNS-Prüfung entfernt nie ein Zertifikat, das noch gültig ist.
@@ -132,7 +148,7 @@ Schlägt eine Bestellung fehl, sind die üblichen Ursachen ein CAA-Eintrag Ihrer
 
 ### Ihr eigenes Zertifikat und Neuausstellung
 
-Um stattdessen Ihr eigenes Zertifikat zu verwenden, öffnen Sie beim Hinzufügen der Domain **Weitere Felder**, schalten **Benutzerdefiniertes Zertifikat hochladen** ein und fügen **Zertifikat** und **Privater Schlüssel des Zertifikats** ein. OneUptime liefert es innerhalb von 15 Minuten aus, statt ein Let's-Encrypt-Zertifikat zu bestellen, und es ersetzt jedes Let's-Encrypt-Zertifikat, das die Domain vorher hatte. Ein hochgeladenes Zertifikat zu erneuern, ist Ihre Sache: Bearbeiten Sie die Domain und fügen Sie das neue ein. Hatte die Domain vorher ein kostenloses Zertifikat, erneuert OneUptime es weiter, während Ihres in Gebrauch ist, sodass der Wechsel zurück sofort geht.
+Um stattdessen Ihr eigenes Zertifikat zu verwenden, öffnen Sie beim Hinzufügen der Domain **Weitere Felder**, schalten **Benutzerdefiniertes Zertifikat hochladen** ein und fügen **Zertifikat** und **Privater Schlüssel des Zertifikats** ein. OneUptime liefert es innerhalb von 15 Minuten aus, statt ein Let's-Encrypt-Zertifikat zu bestellen, und es ersetzt jedes Let's-Encrypt-Zertifikat, das die Domain vorher hatte. Ein hochgeladenes Zertifikat zu erneuern, ist Ihre Sache: Bearbeiten Sie die Domain und fügen Sie das neue ein. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Bei einer Domain, die Ihr eigenes Zertifikat ausliefert, ist **Privater Schlüssel des Zertifikats** im Dialog **Bearbeiten** leer: Lassen Sie das Feld leer, um den gespeicherten Schlüssel zu behalten, was für ein mit demselben Schlüssel erneuertes Zertifikat genügt, oder fügen Sie einen neuen Schlüssel ein. Bei einer Domain mit dem kostenlosen Zertifikat fragt das Einschalten von **Benutzerdefiniertes Zertifikat hochladen** nach dem Schlüssel. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt. Hatte die Domain vorher ein kostenloses Zertifikat, erneuert OneUptime es weiter, während Ihres in Gebrauch ist, sodass der Wechsel zurück sofort geht.
 
 Sobald für eine Domain ein kostenloses Zertifikat bestellt wurde, zeigt ihre Zeile **SSL neu ausstellen**, das Let's Encrypt um ein brandneues Zertifikat bittet, wenn Sie eines vor der automatischen Erneuerung wollen. Jede Domain kann einmal alle 24 Stunden neu ausgestellt werden.
 
@@ -140,9 +156,9 @@ Bei einer selbst gehosteten Installation werden eigene Domains für Dashboards �
 
 ### Wer prüfen und neu ausstellen darf
 
-**Jetzt prüfen**, die Bestellung des Zertifikats einer Domain und **SSL neu ausstellen** ändern die Domain, also brauchen sie die Berechtigung, sie zu bearbeiten: **Edit Dashboard Domain** oder eine Rolle, die sie enthält (Project Owner, Project Admin, Project Member, Settings Admin oder Settings Member).
+**Jetzt prüfen**, die Bestellung des Zertifikats einer Domain und **SSL neu ausstellen** ändern die Domain, also brauchen sie die Berechtigung, sie zu bearbeiten: **Edit Dashboard Domain** oder eine Rolle, die sie enthält (Projektinhaber, Projektadministrator, Projektmitglied, Einstellungs-Administrator oder Einstellungs-Mitglied).
 
-Wer die Domain nur lesen darf, etwa ein Viewer oder ein Settings Viewer, sieht weiterhin die Spalte **Status** und den hinzuzufügenden Eintrag in **DNS-Einrichtung**. Für sie sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung sie brauchen. OneUptime prüft jede Domain und bestellt ihr Zertifikat so oder so von selbst.
+Wer die Domain nur lesen darf, etwa ein Betrachter oder ein Einstellungs-Betrachter, sieht weiterhin die Spalte **Status** und den hinzuzufügenden Eintrag in **DNS-Einrichtung**. Für sie sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung sie brauchen. OneUptime prüft jede Domain und bestellt ihr Zertifikat so oder so von selbst.
 
 Dasselbe gilt für API-Schlüssel. Ein Schlüssel, der Dashboard-Domains nur lesen darf, kann `verify-cname`, `order-ssl` oder `reissue-ssl` auf `/dashboard-domain` nicht aufrufen. Geben Sie ihm **Read Dashboard Domain** und **Edit Dashboard Domain**, wenn er das braucht.
 
@@ -200,7 +216,7 @@ Um einem eingebetteten Dashboard das Aussehen Ihrer Website zu geben, hängen Si
 
 ## Einen Link senden
 
-Der öffentliche Link öffnet das Dashboard mit seinen gespeicherten Standardwerten. Um einen Link zu senden, der mit einem bestimmten Wert öffnet, hängen Sie die Variable als `?var-<name>=<value>` an, wie es die Adressleiste tut, wenn ein Besucher einen Wert wählt; mehrere Werte werden durch Kommas getrennt. Um es mit einem eigenen Zeitbereich oder einer eigenen automatischen Aktualisierung zu öffnen, hängen Sie auf dieselbe Weise `range` und `refresh` an: `?range=1d&refresh=1m` öffnet es mit dem letzten Tag und aktualisiert es jede Minute, wie es ein Wandbildschirm braucht. `range` nimmt `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` oder `3mo`, und `refresh` nimmt `off`, `5s`, `10s`, `30s`, `1m`, `5m` oder `15m`. Sie haben Vorrang vor den Standardwerten des Dashboards und der eigenen Auswahl des Besuchers, und Besucher können sie trotzdem ändern. Um das Dashboard in einem Design zu öffnen, hängen Sie `theme=light`, `theme=dark` oder `theme=system` an, wie [Einbetten](#einbetten) beschreibt.
+Der öffentliche Link öffnet das Dashboard mit seinen gespeicherten Standardwerten. Um einen Link zu senden, der mit einem bestimmten Wert öffnet, hängen Sie die Variable als `?var-<name>=<value>` an, wie es die Adressleiste tut, wenn ein Besucher einen Wert wählt; mehrere Werte werden durch Kommas getrennt. Um es mit einem eigenen Zeitbereich oder einer eigenen automatischen Aktualisierung zu öffnen, hängen Sie auf dieselbe Weise `range` und `refresh` an: `?range=1d&refresh=1m` öffnet es mit dem letzten Tag und aktualisiert es jede Minute, wie es ein Wandbildschirm braucht. `range` nimmt `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` oder `3mo`, und `refresh` nimmt `off`, `5s`, `10s`, `30s`, `1m`, `5m` oder `15m`. Sie haben Vorrang vor den Standardwerten des Dashboards und der eigenen Auswahl des Besuchers, und Besucher können sie trotzdem ändern. Um das Dashboard in einem Design zu öffnen, hängen Sie `theme=light`, `theme=dark` oder `theme=system` an, wie [Einbetten](#einbetten) beschreibt. Um es bei einem Widget zu öffnen, hängen Sie `widget=` mit der ID des Widgets an, seiner `componentId` im JSON des Dashboards: Das Dashboard scrollt zu diesem Widget und umrandet es einen Moment lang, über den öffentlichen Link wie in OneUptime. Ein Widget, das das Dashboard nicht mehr hat, öffnet es oben und sagt es. Die Links, die OneUptime zu einem Widget erstellt, etwa in einer Warnung, die nennt, was eine Metrik liest, enthalten es bereits.
 
 ## Nächste Schritte
 

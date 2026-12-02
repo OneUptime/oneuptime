@@ -1,5 +1,11 @@
 import RunCron from "../../Utils/Cron";
-import runMonitorSweep from "../../Utils/MonitorSweep";
+import runMonitorSweep, {
+  runPageMonitorsWithConcurrency,
+  shouldDispatchSweepToQueue,
+} from "../../Utils/MonitorSweep";
+import TelemetryQueueService, {
+  MonitorSweepEvaluationJobData,
+} from "../../../Telemetry/Services/Queue/TelemetryQueueService";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
@@ -38,8 +44,50 @@ RunCron(
         },
       ],
       select: ProbeStatusMonitorEvaluator.MONITOR_SELECT,
-      processMonitor: async (monitor: Monitor): Promise<void> => {
-        await ProbeStatusMonitorEvaluator.evaluateMonitor(monitor);
+      onPage: async (
+        monitors: Array<Monitor>,
+        context: { isAcquired: () => boolean },
+      ): Promise<void> => {
+        if (monitors.length === 0 || !context.isAcquired()) {
+          return;
+        }
+
+        if (shouldDispatchSweepToQueue()) {
+          const bulkJobs: Array<MonitorSweepEvaluationJobData> = monitors
+            .filter((monitor: Monitor): boolean => {
+              return Boolean(monitor.id && monitor.projectId);
+            })
+            .map((monitor: Monitor): MonitorSweepEvaluationJobData => {
+              return {
+                kind: "probe-status",
+                monitorId: monitor.id!.toString(),
+                projectId: monitor.projectId!.toString(),
+              };
+            });
+
+          if (bulkJobs.length > 0) {
+            try {
+              await TelemetryQueueService.addMonitorSweepEvaluationJobsBulk(
+                bulkJobs,
+              );
+              return;
+            } catch (error) {
+              logger.error(
+                `ProbeStatusMonitor:CheckProbeStatus failed to bulk-enqueue ${bulkJobs.length} monitor evaluations; falling back to inline evaluation.`,
+              );
+              logger.error(error);
+            }
+          }
+        }
+
+        await runPageMonitorsWithConcurrency({
+          jobName: "ProbeStatusMonitor:CheckProbeStatus",
+          monitors: monitors,
+          isAcquired: context.isAcquired,
+          processMonitor: async (monitor: Monitor): Promise<void> => {
+            await ProbeStatusMonitorEvaluator.evaluateMonitor(monitor);
+          },
+        });
       },
     });
   },

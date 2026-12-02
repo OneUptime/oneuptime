@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### モニターの条件を開く
 
-**モニター** に移動してモニターを開き、サイドメニューの **条件** をクリックします。**監視条件を編集** をクリックします。
+**モニター** に移動してモニターを開き、サイドメニューの **条件** をクリックします。**条件を編集** をクリックします。
 
 ### インシデントまたはアラートをオンにする
 
@@ -416,6 +416,11 @@ Alerts for payments:
 | `trapOid` | トラップの OID。SNMP トラップがチェックをトリガーしたときのみ。 | `string` |
 | `trapSourceIp` | トラップの送信元アドレス。SNMP トラップがチェックをトリガーしたときのみ。 | `string` |
 | `trapVarbinds` | トラップの varbind。それぞれ `{oid, value}` の形です。SNMP トラップがチェックをトリガーしたときのみ。 | `Array<Object>` |
+| `trapInterface` | トラップが対象とするインターフェイス。トラップが運ぶ名前、なければデバイスの最後のウォークがそのインデックスに記録した名前。SNMP トラップがチェックをトリガーしたときのみ。 | `string` |
+| `trapAlarmCounter` | RMON アラームのトラップ（MDS のポートモニターのアラーム）で、しきい値を超えたカウンター。ほかのトラップでは空。 | `string` |
+| `trapAlarmDirection` | RMON アラームのトラップで、`rising` または `falling`。ほかのトラップでは空。 | `string` |
+| `trapAlarmValue` | RMON アラームのトラップで、しきい値を超えたときのカウンターの値。ほかのトラップでは空。 | `string` |
+| `trapAlarmThreshold` | RMON アラームのトラップで、カウンターが超えたしきい値。ほかのトラップでは空。 | `string` |
 
 ネットワークデバイスはポーリングのたびに ping され、認証情報があるときだけ SNMP でウォークされます。そのため、**ping だけのデバイスが埋める上記の変数は `isOnline` だけです**。それ以外はすべて SNMP ウォークから得られるため、ウォークがなければ書いたまま残ります。認証情報のないデバイスにも使う可能性のあるテンプレートでは、`{{isOnline}}` とデバイスの名前を先頭に置いてください。各種ポーリングが何を収集するかは、[ネットワークデバイス モニター](/docs/monitor/network-device-monitor#ポーリングが実際に行うこと) を参照してください。
 
@@ -452,17 +457,17 @@ Alerts for payments:
 
 ### メトリクスとインフラストラクチャのモニター
 
-Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenStack、VMware、Ceph、Storage Array、IoT Device の各モニターには、固有の変数が 1 つあります。
+Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenStack、VMware、XCP-ng、Ceph、ストレージアレイ、IoT デバイス の各モニターには、固有の変数が 1 つあります。
 
 | 変数 | 内容 | 型 |
 | --- | --- | --- |
 | `metricName` | モニターの最初のクエリが読むメトリクスの名前 (`container.cpu.time` など)。 | `string` |
 
-グループ化されている場合は、各 **グループ化** 属性の値と `seriesLabels` もあります。[グループ化されたモニターの値](#グループ化されたモニターの値) を参照してください。IoT Device モニターのテンプレートはデバイスごとにグループ化するため、テンプレートから作成したモニターには `{{device.id}}` もあります。
+グループ化されている場合は、各 **グループ化** 属性の値と `seriesLabels` もあります。[グループ化されたモニターの値](#グループ化されたモニターの値) を参照してください。IoT デバイス モニターのテンプレートはデバイスごとにグループ化するため、テンプレートから作成したモニターには `{{device.id}}` もあります。
 
 ### その他のモニターの種類
 
-Logs、Traces、Exceptions、Security Events、AI / LLM、SQL Query の各モニターには、固有の変数はありません。[すべてのモニターにある変数](#すべてのモニターにある変数) を使い、グループ化された Logs モニターでは [グループの値](#グループ化されたモニターの値) を使ってください。
+Logs、Traces、Exceptions、セキュリティイベント、AI / LLM、SQL クエリ の各モニターには、固有の変数はありません。[すべてのモニターにある変数](#すべてのモニターにある変数) を使い、グループ化された Logs モニターでは [グループの値](#グループ化されたモニターの値) を使ってください。
 
 ## 例
 

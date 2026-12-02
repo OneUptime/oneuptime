@@ -32,6 +32,10 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatRelativeTimeParts,
+  RelativeTimeParts,
+} from "../Home/HomeRelativeTime";
 
 /*
  * Everything the notes feed decides without React: which date a note is
@@ -71,6 +75,14 @@ export interface NoteRecord {
     | StatusPageSubscriberNotificationStatus
     | undefined;
   subscriberNotificationStatusMessageOnNoteUpdated?: string | undefined;
+  /*
+   * A public note's approval (Common/Types/StatusPage/PublicNoteApproval):
+   * whether it is published, where it stands, and an edit of a published
+   * note that waits for approval.
+   */
+  isPublished?: boolean | undefined;
+  approvalStatus?: string | undefined;
+  pendingNote?: string | undefined;
 }
 
 export type NoteSortOrder = "newest" | "oldest";
@@ -172,16 +184,21 @@ export function groupNotesByDay<T>(data: {
   for (const note of data.notes) {
     const date: Date | null = data.getDate(note);
 
+    /*
+     * Keys, looked up where the feed draws them (tx): "Yesterday" and "Date
+     * unknown" were in no locale, so a Persian or a German feed headed its
+     * notes of the day before "YESTERDAY", in English.
+     */
     let key: string = UNDATED_GROUP_KEY;
-    let label: string = "Date unknown";
+    let label: string = translationKey("Date unknown");
 
     if (date) {
       key = OneUptimeDate.getDateAsLocalFormattedString(date, true);
 
       if (OneUptimeDate.areOnTheSameLocalDay(date, data.now)) {
-        label = "Today";
+        label = translationKey("Today");
       } else if (OneUptimeDate.areOnTheSameLocalDay(date, yesterday)) {
-        label = "Yesterday";
+        label = translationKey("Yesterday");
       } else {
         label = key;
       }
@@ -541,6 +558,14 @@ const IN_FLIGHT_STATUSES: Array<StatusPageSubscriberNotificationStatus> = [
 // Whether any note is waiting on a notification that has not settled yet.
 export function hasNotificationInFlight(notes: Array<NoteRecord>): boolean {
   return notes.some((note: NoteRecord) => {
+    /*
+     * A note waiting for approval keeps its notification queued until it is
+     * published: nothing is on its way, so nothing is waited for.
+     */
+    if (note.isPublished === false) {
+      return false;
+    }
+
     return (
       (note.subscriberNotificationStatusOnNoteCreated !== undefined &&
         IN_FLIGHT_STATUSES.includes(
@@ -573,15 +598,48 @@ export interface NotesCopy {
 
 /*
  * The events a notes feed belongs to, as its sentences name them ("Internal
- * notes for your team about this incident."). Listed so the extraction finds
- * each one; getNotesCopy translates the noun it is given as a term.
+ * notes about this incident."). Listed so the extraction finds each one;
+ * getNotesCopy translates the noun it is given as a term.
  */
 export const EVENT_NOTE_NOUNS: ReadonlyArray<string> = [
   translationKey("incident"),
   translationKey("alert"),
   translationKey("episode"),
-  translationKey("scheduled maintenance event"),
+  translationKey("maintenance event"),
 ];
+
+/*
+ * WHO CAN READ A PRIVATE NOTE, beside "Private" while one is written (#7595).
+ *
+ * A private note is read through its event (@CanAccessIfCanReadOn): only the
+ * people who can see the event can read its notes - on a private incident,
+ * alert or episode, its owners and the project's owners and admins. It used
+ * to say "Only your team can see this", which read as one of OneUptime's
+ * Teams. The sentence names the event in its own word, as the chats' private
+ * note line does ("only the people who can see the incident can read it",
+ * WorkspaceNoteForm), and each event's sentence is a whole key: a language
+ * words "this incident" and "this episode" each its own way. A maintenance
+ * event's sentence says "this maintenance event": the record's name since
+ * #6817, and what the chats' option calls it.
+ */
+export const PRIVATE_NOTE_AUDIENCE_HINTS: Record<string, string> = {
+  incident: translationKey(
+    "Only people who can see this incident can read this",
+  ),
+  alert: translationKey("Only people who can see this alert can read this"),
+  episode: translationKey("Only people who can see this episode can read this"),
+  "maintenance event": translationKey(
+    "Only people who can see this maintenance event can read this",
+  ),
+};
+
+// An event's sentence: an incident's for a noun not listed.
+export function getPrivateNoteAudienceHint(eventNoun: string): string {
+  return (
+    PRIVATE_NOTE_AUDIENCE_HINTS[eventNoun] ||
+    PRIVATE_NOTE_AUDIENCE_HINTS["incident"]!
+  );
+}
 
 /*
  * The words a feed uses. The two kinds of note look alike on screen, so the
@@ -628,23 +686,32 @@ export function getNotesCopy(
     };
   }
 
+  /*
+   * Who can read a private note, said the way the composer's badge says it
+   * (PRIVATE_NOTE_AUDIENCE_HINTS): the people who can see the event. No
+   * sentence here says "your team", which read as one of OneUptime's Teams
+   * (#7595) - not the feed's header, not the prompt, and not the editor's
+   * placeholder right under the badge - and the empty feed no longer says
+   * "only people in your project", beside the badge's narrower answer on a
+   * private incident.
+   */
   return {
     title: translationKey("Private notes"),
     description: translator.translateTemplate(
-      "Internal notes for your team about this {{event}}. They are never shown on a status page or sent to subscribers.",
+      "Internal notes about this {{event}}. They are never shown on a status page or sent to subscribers.",
       { event },
     ),
     composerPlaceholder: translationKey(
-      "Share findings, decisions and next steps with your team.",
+      "Share findings, decisions and next steps.",
     ),
-    composerPrompt: translationKey("Write a note for your team…"),
+    composerPrompt: translationKey("Write a private note…"),
     emptyTitle: translationKey("No private notes yet"),
     emptyDescription: translator.translateTemplate(
-      "Capture what your team learns while working on this {{event}}. Only people in your project can see private notes.",
+      "Capture what you learn while working on this {{event}}. Only people who can see it can read these notes.",
       { event },
     ),
     audienceLabel: translationKey("Private"),
-    audienceHint: translationKey("Only your team can see this"),
+    audienceHint: getPrivateNoteAudienceHint(eventNoun),
     submitLabel: translationKey("Add note"),
     deleteTitle: translationKey("Delete this private note?"),
     deleteDescription: translationKey(
@@ -654,6 +721,22 @@ export function getNotesCopy(
     editNoteLabel: translationKey("Edit private note"),
   };
 }
+
+/*
+ * What failed, said first when posting, editing or deleting a note fails
+ * with an error nobody explained (ErrorExplanation): the composer's error
+ * line and the delete dialog have no heading that says it. English keys,
+ * looked up where they are shown.
+ */
+export const NoteActionFailedCopy: {
+  post: string;
+  edit: string;
+  delete: string;
+} = {
+  post: translationKey("Couldn't post the note."),
+  edit: translationKey("Couldn't save your changes."),
+  delete: translationKey("Couldn't delete the note."),
+};
 
 /*
  * Whether the viewer holds one of a column's permissions for an operation,
@@ -759,6 +842,10 @@ export function buildNotesSelect(data: {
     candidates["subscriberNotificationStatusMessage"] = true;
     candidates["subscriberNotificationStatusOnNoteUpdated"] = true;
     candidates["subscriberNotificationStatusMessageOnNoteUpdated"] = true;
+    // Where the note stands in approval, and an edit waiting for it.
+    candidates["isPublished"] = true;
+    candidates["approvalStatus"] = true;
+    candidates["pendingNote"] = true;
   }
 
   const select: JSONObject = {};
@@ -826,7 +913,7 @@ export function canWriteNoteColumn(data: {
  * backdates an update to the second.
  */
 export function toDateTimeInputValue(date: Date): string {
-  return OneUptimeDate.toDateTimeLocalString(date).substring(0, 16);
+  return OneUptimeDate.toDateTimeLocalMinuteString(date);
 }
 
 export function fromDateTimeInputValue(value: string): Date | null {
@@ -845,16 +932,25 @@ export function fromDateTimeInputValue(value: string): Date | null {
 // Notes younger than this read as "5 minutes ago"; older ones by clock time.
 export const RELATIVE_TIME_WINDOW_MS: number = 6 * 60 * 60 * 1000;
 
+// A note under a minute old, as the Dashboard words a time that is now.
+const NOTE_JUST_NOW: string = translationKey("just now");
+
 /*
  * The short time beside a note's author. The day heading above it already
  * names the date, so a note from this morning reads "3 hours ago" and one
- * from last week reads "14:03". The full date is in the tooltip.
+ * from last week reads "14:03". The full date is in the tooltip. Both are
+ * in the reader's language and digits: the age in the translator's, the
+ * clock time in the language the page writes dates in (DateLanguage).
  */
-export function getNoteTimeLabel(date: Date, now: Date): string {
+export function getNoteTimeLabel(
+  date: Date,
+  now: Date,
+  translator: Translator = getGlobalTranslator(),
+): string {
   const ageMs: number = now.getTime() - date.getTime();
 
   if (ageMs >= 0 && ageMs < RELATIVE_TIME_WINDOW_MS) {
-    return getRelativeTimeLabel(ageMs);
+    return getRelativeTimeLabel(ageMs, translator);
   }
 
   return OneUptimeDate.getLocalTimeString(date, {
@@ -864,22 +960,31 @@ export function getNoteTimeLabel(date: Date, now: Date): string {
 
 /*
  * Measured against the `now` the feed rendered with, not the wall clock, so
- * every note on screen - and every test - agrees on what "now" is.
+ * every note on screen - and every test - agrees on what "now" is. Whole
+ * minutes, then whole hours, worded by Intl (HomeRelativeTime) with each
+ * language's own plural forms and digits: a Persian page reads
+ * "۲۰ دقیقه پیش" from the right, where the English "20 minutes ago" it
+ * drew before read "minutes ago 20".
  */
-export function getRelativeTimeLabel(ageMs: number): string {
+export function getRelativeTimeLabel(
+  ageMs: number,
+  translator: Translator = getGlobalTranslator(),
+): string {
   const minutes: number = Math.floor(Math.max(ageMs, 0) / (60 * 1000));
 
   if (minutes < 1) {
-    return "just now";
+    return translator.translateText(NOTE_JUST_NOW) || NOTE_JUST_NOW;
   }
 
-  if (minutes < 60) {
-    return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
-  }
+  const parts: RelativeTimeParts =
+    minutes < 60
+      ? { value: -minutes, unit: "minute" }
+      : { value: -Math.floor(minutes / 60), unit: "hour" };
 
-  const hours: number = Math.floor(minutes / 60);
-
-  return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+  return formatRelativeTimeParts({
+    parts: parts,
+    language: translator.language,
+  });
 }
 
 export function getNoteFullTimeLabel(date: Date): string {

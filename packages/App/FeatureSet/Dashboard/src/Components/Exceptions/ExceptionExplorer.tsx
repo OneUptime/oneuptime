@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import Span from "Common/Models/AnalyticsModels/Span";
@@ -12,7 +13,7 @@ import Service from "Common/Models/DatabaseModels/Service";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import ProjectUtil from "Common/UI/Utils/Project";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import AnalyticsModelAPI, {
@@ -26,8 +27,7 @@ import PageMap from "../../Utils/PageMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Card from "Common/UI/Components/Card/Card";
-import CardGrid from "Common/UI/Components/Card/CardGrid";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import Icon from "Common/UI/Components/Icon/Icon";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -40,7 +40,7 @@ import URL from "Common/Types/API/URL";
 import { APP_API_URL } from "Common/UI/Config";
 import { parseFramesJson } from "../../Utils/SourceMapFrames";
 import ReplayCard from "../SessionReplay/ReplayCard";
-import ExceptionDetail from "./ExceptionDetail";
+import ExceptionCrashPoint from "./ExceptionCrashPoint";
 import StackFrameViewer from "./StackFrameViewer";
 import BreadcrumbTimeline, { BreadcrumbEvent } from "./BreadcrumbTimeline";
 import ExceptionOccurrences from "./ExceptionOccurrences";
@@ -49,6 +49,7 @@ import ExceptionSummary from "./ExceptionSummary";
 import ExceptionTriageActions, {
   ExceptionTriageActionId,
 } from "./ExceptionTriageActions";
+import ExceptionMoreActions from "./ExceptionMoreActions";
 import ExceptionOccurrenceTrend from "./ExceptionOccurrenceTrend";
 import ExceptionLatestOccurrence from "./ExceptionLatestOccurrence";
 import ExceptionOccurrenceAttributes from "./ExceptionOccurrenceAttributes";
@@ -58,11 +59,18 @@ import ExceptionAIExplanation from "./ExceptionAIExplanation";
 import ExceptionSimilar from "./ExceptionSimilar";
 import ExceptionMergedPanel from "./ExceptionMergedPanel";
 import ExceptionActivity from "./ExceptionActivity";
-import { MERGED_EXCEPTION_SELECT } from "../../Utils/ExceptionMerge";
+import {
+  MAX_SPLIT_INTO_EXCEPTIONS,
+  MERGED_EXCEPTION_SELECT,
+  SPLIT_FROM_EXCEPTION_SELECT,
+  SPLIT_INTO_EXCEPTION_SELECT,
+} from "../../Utils/ExceptionMerge";
+import ExceptionSplitNotice from "./ExceptionSplitNotice";
 import { getMergedFingerprints } from "../../Utils/ExceptionGroupFingerprints";
 import ExceptionAssignee from "./ExceptionAssignee";
 import { ExceptionAssignmentWrite } from "../../Utils/ExceptionAssignment";
 import ExceptionSettings from "./ExceptionSettings";
+import AuditLogsTable from "../AuditLogs/AuditLogsTable";
 import { getExceptionTriageWrite } from "./ExceptionRowActions";
 import {
   buildBreadcrumbEventsFromSpans,
@@ -73,16 +81,19 @@ import {
 import { ExceptionTriageAction } from "../../Utils/ExceptionDetailPresentation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import Button, {
-  ButtonSize,
-  ButtonStyleType,
-} from "Common/UI/Components/Button/Button";
 import Navigation from "Common/UI/Utils/Navigation";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import Dictionary from "Common/Types/Dictionary";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { getTelemetryMonitorLinkParams } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import AddTelemetryToDashboardModal, {
+  buildExceptionChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 
 export interface ComponentProps {
   telemetryExceptionId: ObjectID;
@@ -164,10 +175,16 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
     [],
   );
   const [mergedInto, setMergedInto] = useState<TelemetryException | null>(null);
+  // The exception a scrub rule split this one from, when ingest saw it (#10618).
+  const [splitFrom, setSplitFrom] = useState<TelemetryException | null>(null);
+  // And the exceptions a scrub rule split from this one (#10897).
+  const [splitInto, setSplitInto] = useState<Array<TelemetryException>>([]);
   // Bumped after a merge or an unmerge: the page reads itself again.
   const [reloadKey, setReloadKey] = useState<number>(0);
   // Bumped after a triage or an assignment: the activity reads itself again.
   const [activityKey, setActivityKey] = useState<number>(0);
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
   const bumpActivity: () => void = (): void => {
     setActivityKey((key: number): number => {
       return key + 1;
@@ -335,6 +352,8 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
                 : {}),
               release: true,
               environment: true,
+              // How it was grouped, on the latest occurrence card.
+              fingerprint: true,
               traceId: true,
               spanId: true,
               spanName: true,
@@ -403,6 +422,8 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
             // Whether it was merged into another exception, and into which.
             mergedIntoTelemetryExceptionId: true,
             mergedAt: true,
+            // Which exception a scrub rule split it from, if any (#10618).
+            splitFromTelemetryExceptionId: true,
             ...(dataPlan.loadAiExplanation
               ? { aiExplanation: true, aiExplanationGeneratedAt: true }
               : {}),
@@ -431,6 +452,66 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
    * ones merged into it. Best effort: without it the page shows the
    * exception's own occurrences, as before any merge.
    */
+  /*
+   * The exception a scrub rule split this one from, which its note names
+   * and offers to merge it with. Best effort: without it there is no note.
+   */
+  const loadSplitFrom: (
+    exception: TelemetryException,
+  ) => Promise<void> = async (exception: TelemetryException): Promise<void> => {
+    if (!exception.splitFromTelemetryExceptionId) {
+      setSplitFrom(null);
+      return;
+    }
+
+    try {
+      setSplitFrom(
+        await ModelAPI.getItem<TelemetryException>({
+          id: exception.splitFromTelemetryExceptionId,
+          modelType: TelemetryException,
+          select: SPLIT_FROM_EXCEPTION_SELECT,
+        }),
+      );
+    } catch {
+      setSplitFrom(null);
+    }
+  };
+
+  /*
+   * The exceptions a scrub rule split from this one (#10897), which its
+   * note names and offers to merge back into it - the older one, often
+   * resolved by the time anyone looks. Read as the lists read exceptions,
+   * so one merged since is left out, oldest first. Best effort: without
+   * them there is no note.
+   */
+  const loadSplitInto: (
+    exception: TelemetryException,
+  ) => Promise<void> = async (exception: TelemetryException): Promise<void> => {
+    if (exception.mergedIntoTelemetryExceptionId) {
+      setSplitInto([]);
+      return;
+    }
+
+    try {
+      setSplitInto(
+        (
+          await ModelAPI.getList<TelemetryException>({
+            modelType: TelemetryException,
+            query: {
+              splitFromTelemetryExceptionId: props.telemetryExceptionId,
+            },
+            select: SPLIT_INTO_EXCEPTION_SELECT,
+            limit: MAX_SPLIT_INTO_EXCEPTIONS,
+            skip: 0,
+            sort: { firstSeenAt: SortOrder.Ascending },
+          })
+        ).data,
+      );
+    } catch {
+      setSplitInto([]);
+    }
+  };
+
   const loadMergeContext: (
     exception: TelemetryException,
   ) => Promise<Array<TelemetryException>> = async (
@@ -475,6 +556,8 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
         const exception: TelemetryException = await loadException();
         const members: Array<TelemetryException> =
           await loadMergeContext(exception);
+        void loadSplitFrom(exception);
+        void loadSplitInto(exception);
         loadSupplementaryData(
           exception,
           getMergedFingerprints({
@@ -527,40 +610,37 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
   );
 
   /*
-   * Assign it to one person or one team, or nobody: the write the picker
-   * made, saved at once, the exception read again after.
+   * Assign it to one person or one team, or nobody: the write the header's
+   * Assignee made, saved at once, the exception read again after. Settled
+   * once it is saved or refused, so the list's picked row waits for it.
    */
-  const onAssign: (write: ExceptionAssignmentWrite) => void = (
+  const onAssign: (write: ExceptionAssignmentWrite) => Promise<void> = async (
     write: ExceptionAssignmentWrite,
-  ): void => {
-    const run: () => Promise<void> = async (): Promise<void> => {
-      setIsAssigning(true);
-      setActionError(undefined);
+  ): Promise<void> => {
+    setIsAssigning(true);
+    setActionError(undefined);
 
-      try {
-        await ModelAPI.updateById<TelemetryException>({
-          id: props.telemetryExceptionId,
-          modelType: TelemetryException,
-          data: {
-            assignToUserId: write.assignToUserId,
-            assignToTeamId: write.assignToTeamId,
-          },
-        });
+    try {
+      await ModelAPI.updateById<TelemetryException>({
+        id: props.telemetryExceptionId,
+        modelType: TelemetryException,
+        data: {
+          assignToUserId: write.assignToUserId,
+          assignToTeamId: write.assignToTeamId,
+        },
+      });
 
-        bumpActivity();
-        await loadException();
-      } catch (err) {
-        setActionError(API.getFriendlyMessage(err));
-      }
+      bumpActivity();
+      await loadException();
+    } catch (err) {
+      setActionError(API.getFriendlyMessage(err));
+    }
 
-      setIsAssigning(false);
-    };
-
-    void run();
+    setIsAssigning(false);
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -612,13 +692,26 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
     ModelAction.Create,
   ).isAllowed;
 
+  const canAddToDashboard: boolean = canAddTelemetryToDashboard();
+
+  const canDeclareIncident: boolean = PermissionGate.check(
+    new Incident(),
+    ModelAction.Create,
+  ).isAllowed;
+
+  const primaryServiceId: string | undefined =
+    telemetryException.primaryEntityId?.toString();
+  const primaryServiceName: string | undefined = primaryServiceId
+    ? services.find((svc: Service): boolean => {
+        return svc._id?.toString() === primaryServiceId;
+      })?.name
+    : undefined;
+
   const navigateToCreateMonitor: () => void = (): void => {
     const params: Dictionary<string> = getTelemetryMonitorLinkParams({
       monitorType: MonitorType.Exceptions,
       query: {
-        serviceIds: telemetryException.primaryEntityId
-          ? [telemetryException.primaryEntityId.toString()]
-          : undefined,
+        serviceIds: primaryServiceId ? [primaryServiceId] : undefined,
         exceptionTypes: telemetryException.exceptionType
           ? [telemetryException.exceptionType]
           : undefined,
@@ -639,13 +732,54 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
     Navigation.navigate(targetUrl);
   };
 
+  const navigateToDeclareIncident: () => void = (): void => {
+    const exceptionType: string =
+      telemetryException.exceptionType?.trim() || "Exception";
+    const exceptionMessage: string = telemetryException.message?.trim() || "";
+
+    const summaryLines: Array<string> = [`**Exception:** \`${exceptionType}\``];
+    if (exceptionMessage) {
+      summaryLines.push(`**Message:** ${exceptionMessage}`);
+    }
+    if (telemetryException.occuranceCount) {
+      summaryLines.push(
+        `**Occurrences:** ${telemetryException.occuranceCount}`,
+      );
+    }
+    if (telemetryException.lastSeenInRelease) {
+      summaryLines.push(
+        `**Release:** \`${telemetryException.lastSeenInRelease}\``,
+      );
+    }
+
+    const title: string = primaryServiceName
+      ? `${exceptionType} in ${primaryServiceName}`
+      : exceptionMessage
+        ? `${exceptionType}: ${exceptionMessage}`
+        : exceptionType;
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "exception",
+        title,
+        serviceId: primaryServiceId,
+        serviceName: primaryServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  };
+
   const renderSectionLoader: (title: string) => ReactElement = (
     title: string,
   ): ReactElement => {
     return (
       <Card title={title}>
         <div className="flex h-32 items-center justify-center">
-          <ComponentLoader />
+          <TableSkeleton rows={3} hasHeader={false} />
         </div>
       </Card>
     );
@@ -661,44 +795,68 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
           onChanged={reload}
         />
       ) : (
-        <></>
+        <ExceptionSplitNotice
+          exception={telemetryException}
+          splitFrom={splitFrom}
+          splitInto={splitInto}
+          onMerged={reload}
+        />
       )}
       <ExceptionSummary
         exception={telemetryException}
         services={services}
         {...(dataPlan.showHeaderActions
           ? {
-              actions: (
-                <>
-                  <ExceptionAssignee
-                    exception={telemetryException}
-                    isSaving={isAssigning}
-                    onAssign={onAssign}
-                  />
+              actions: {
+                buttons: (
                   <ExceptionTriageActions
+                    isResolved={isResolved}
+                    isArchived={isArchived}
+                    pendingActionId={pendingActionId}
+                    onAction={onTriageAction}
+                  />
+                ),
+                more: (
+                  <ExceptionMoreActions
                     isResolved={isResolved}
                     isArchived={isArchived}
                     lastSeenInRelease={telemetryException.lastSeenInRelease}
                     pendingActionId={pendingActionId}
                     onAction={onTriageAction}
+                    onCreateMonitor={
+                      canCreateMonitor ? navigateToCreateMonitor : undefined
+                    }
+                    onAddToDashboard={
+                      canAddToDashboard
+                        ? () => {
+                            setShowAddToDashboardModal(true);
+                          }
+                        : undefined
+                    }
+                    onDeclareIncident={
+                      canDeclareIncident ? navigateToDeclareIncident : undefined
+                    }
                   />
-                  {canCreateMonitor ? (
-                    <Button
-                      title="Create monitor"
-                      icon={IconProp.Bell}
-                      buttonSize={ButtonSize.Small}
-                      buttonStyle={ButtonStyleType.NORMAL}
-                      dataTestId="exception-create-monitor"
-                      tooltip="Get alerted when this exception happens again."
-                      onClick={navigateToCreateMonitor}
-                    />
-                  ) : (
-                    <></>
-                  )}
-                </>
-              ),
+                ),
+              },
             }
           : {})}
+        assignee={
+          <ExceptionAssignee
+            exception={telemetryException}
+            isSaving={isAssigning}
+            onAssign={onAssign}
+          />
+        }
+        recordLine={
+          // Its ID, who created it and who last modified it (#10461).
+          props.section === ExceptionDetailSection.Overview ? (
+            <RecordActivityLine
+              modelType={TelemetryException}
+              recordId={props.telemetryExceptionId}
+            />
+          ) : undefined
+        }
       />
 
       {actionError && dataPlan.showHeaderActions && (
@@ -715,7 +873,7 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
             <span className="font-medium">
               {translator.translateText("Could not update this exception.")}
             </span>{" "}
-            {actionError}
+            <ErrorInSentence message={actionError} />
           </p>
           <button
             type="button"
@@ -742,35 +900,48 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
               telemetryException.aiExplanationGeneratedAt
             }
           />
+          {/*
+           * Where in the code it was raised: the crash point and the
+           * frames that called it, the full trace one click away.
+           */}
+          <ExceptionCrashPoint
+            stackTrace={telemetryException.stackTrace}
+            {...(latestInstance?.parsedFrames
+              ? { parsedFrames: latestInstance.parsedFrames }
+              : {})}
+            {...(resolvedFrames ? { resolvedFrames: resolvedFrames } : {})}
+            isLoading={isOccurrenceLoading}
+            stackTraceRoute={getExceptionRoute(
+              PageMap.EXCEPTIONS_VIEW_STACK_TRACE,
+            )}
+          />
           <ExceptionOccurrenceTrend
             fingerprint={telemetryException.fingerprint}
             mergedFingerprints={mergedFingerprints}
             primaryEntityId={telemetryException.primaryEntityId}
           />
           {/*
-           * The exception and its latest occurrence side by side where the
-           * page has the room, the shorter card as tall as the other
-           * (CardGrid).
+           * The latest occurrence as wide as the page. What the exception
+           * is, where it runs and when it was first and last seen are in
+           * the header above every page of it.
            */}
-          <CardGrid columns={2} dataTestId="exception-overview-cards">
-            <ExceptionDetail {...telemetryException} services={services} />
-            <ExceptionLatestOccurrence
-              instance={latestInstance}
-              isLoading={isOccurrenceLoading}
-              links={[
-                {
-                  title: "View stack trace",
-                  to: getExceptionRoute(PageMap.EXCEPTIONS_VIEW_STACK_TRACE),
-                  icon: IconProp.Code,
-                },
-                {
-                  title: "All occurrences",
-                  to: getExceptionRoute(PageMap.EXCEPTIONS_VIEW_OCCURRENCES),
-                  icon: IconProp.List,
-                },
-              ]}
-            />
-          </CardGrid>
+          <ExceptionLatestOccurrence
+            instance={latestInstance}
+            isLoading={isOccurrenceLoading}
+            columns={3}
+            links={[
+              {
+                title: "All occurrences",
+                to: getExceptionRoute(PageMap.EXCEPTIONS_VIEW_OCCURRENCES),
+                icon: IconProp.List,
+              },
+              {
+                title: "View context",
+                to: getExceptionRoute(PageMap.EXCEPTIONS_VIEW_CONTEXT),
+                icon: IconProp.Activity,
+              },
+            ]}
+          />
           {/*
            * Other exception groups that look like this one, and whether
            * OneUptime AI thinks they are the same bug; shown only when
@@ -816,6 +987,30 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
                 : {})}
               {...(resolvedFrames ? { resolvedFrames: resolvedFrames } : {})}
               skippedSourceMapCount={skippedSourceMapCount}
+              sourceMapsRoute={
+                telemetryException.primaryEntityId &&
+                ObjectID.isValidUUID(
+                  telemetryException.primaryEntityId.toString(),
+                )
+                  ? RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.SERVICE_VIEW_SOURCE_MAPS] as Route,
+                      {
+                        modelId: new ObjectID(
+                          telemetryException.primaryEntityId.toString(),
+                        ),
+                      },
+                    )
+                  : RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS
+                      ] as Route,
+                    )
+              }
+              release={
+                latestInstance?.release ||
+                telemetryException.lastSeenInRelease ||
+                undefined
+              }
             />
           )}
         </>
@@ -925,6 +1120,7 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
           telemetryExceptionId={props.telemetryExceptionId}
           isResolved={isResolved}
           isArchived={isArchived}
+          errorClass={telemetryException.errorClass}
         />
       )}
 
@@ -940,6 +1136,45 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
           onAction={onTriageAction}
         />
       )}
+
+      {/*
+       * Who resolved, archived, assigned or merged it, and when: the
+       * exception's audit log entries, under the summary every page of the
+       * exception shows. A merge and an unmerge are entered on the exception
+       * merged (TelemetryExceptionMerge.recordInAuditLog).
+       */}
+      {props.section === ExceptionDetailSection.AuditLogs && (
+        <AuditLogsTable
+          title="Exception Audit Logs"
+          description="Every change made to this exception: who resolved, archived, assigned or merged it, when, and what changed."
+          rootResourceId={props.telemetryExceptionId}
+        />
+      )}
+
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={() => {
+            const exceptionType: string =
+              telemetryException.exceptionType?.trim() || "Exceptions";
+            return buildExceptionChartWidget({
+              title: primaryServiceName
+                ? `${exceptionType} · ${primaryServiceName}`
+                : exceptionType,
+              ...(primaryServiceName
+                ? {
+                    attributeFilters: {
+                      "resource.service.name": primaryServiceName,
+                    },
+                  }
+                : {}),
+            });
+          }}
+          defaultNewDashboardName="Exceptions Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 };

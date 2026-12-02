@@ -77,6 +77,11 @@ import SessionReplayGateCacheStore from "../../../../Server/Utils/SessionReplay/
 import SessionReplayCaptureTrigger from "../../../../Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "../../../../Types/Rum/SessionReplayConsentMode";
 import { getApplicationSessionReplayRetentionInDays } from "../../../../Server/Utils/SessionReplay/SessionReplayRetention";
+import {
+  SessionReplayFrustrationSignalsConfig,
+  getDefaultSessionReplayFrustrationSettings,
+  toSessionReplayFrustrationSignalsConfig,
+} from "../../../../Types/Rum/SessionReplayFrustrationSignals";
 
 const isProjectKilledMock: jest.Mock =
   SessionReplayGateCacheStore.isProjectKilled as unknown as jest.Mock;
@@ -478,6 +483,153 @@ describe("SessionReplayGateCache same-origin trace propagation switch", (): void
 });
 
 /*
+ * What counts as frustration rides the policy to the config endpoint, which
+ * hands it to both recorders. The column is read leniently, like every
+ * policy column: null is the built-in rules, and a damaged row records what
+ * an untouched application records rather than nothing.
+ */
+describe("SessionReplayGateCache frustration signals", (): void => {
+  beforeEach((): void => {
+    jest.clearAllMocks();
+    projectFindOneByMock.mockResolvedValue(projectRow());
+  });
+
+  async function resolveWith(
+    overrides?: Record<string, unknown>,
+  ): Promise<SessionReplayGatePolicy | null> {
+    appFindOneByMock.mockResolvedValue(appRow(overrides));
+
+    return await SessionReplayGateCache.getPolicy({
+      projectId: PROJECT_ID,
+      appIdentifier: "checkout-web",
+    });
+  }
+
+  const BUILT_IN: SessionReplayFrustrationSignalsConfig =
+    toSessionReplayFrustrationSignalsConfig(
+      getDefaultSessionReplayFrustrationSettings(),
+    );
+
+  it("selects the column from RumApplication", async (): Promise<void> => {
+    await resolveWith();
+
+    const select: Record<string, unknown> = (
+      appFindOneByMock.mock.calls[0]?.[0] as { select: Record<string, unknown> }
+    ).select;
+
+    expect(select["sessionReplayFrustrationSignals"]).toBe(true);
+  });
+
+  it("a null or absent column is the built-in rules", async (): Promise<void> => {
+    expect((await resolveWith())?.frustrationSignals).toEqual(BUILT_IN);
+    expect(
+      (await resolveWith({ sessionReplayFrustrationSignals: null }))
+        ?.frustrationSignals,
+    ).toEqual(BUILT_IN);
+  });
+
+  it("serves changed rules and the custom signals that are on, without their ids", async (): Promise<void> => {
+    const policy: SessionReplayGatePolicy | null = await resolveWith({
+      sessionReplayFrustrationSignals: {
+        rageClick: {
+          isEnabled: true,
+          clickCount: 4,
+          windowMs: 800,
+          radiusPx: 30,
+          ignoreSelectors: [".stepper"],
+        },
+        deadClick: { isEnabled: false, timeoutMs: 3000, ignoreSelectors: [] },
+        errorClick: { isEnabled: true, windowMs: 1000 },
+        refreshRage: { isEnabled: true, reloadCount: 3, windowSeconds: 60 },
+        customSignals: [
+          {
+            id: "a",
+            name: "Payment failed",
+            trigger: "event",
+            match: "payment_failed",
+            isFrustration: true,
+            isEnabled: true,
+          },
+          {
+            id: "b",
+            name: "Old banner",
+            trigger: "click",
+            match: ".banner",
+            isFrustration: false,
+            isEnabled: false,
+          },
+        ],
+      },
+    });
+
+    expect(policy?.frustrationSignals.rageClick).toEqual({
+      isEnabled: true,
+      clickCount: 4,
+      windowMs: 800,
+      radiusPx: 30,
+      ignoreSelectors: [".stepper"],
+    });
+    expect(policy?.frustrationSignals.deadClick.isEnabled).toBe(false);
+    expect(policy?.frustrationSignals.customSignals).toEqual([
+      {
+        name: "Payment failed",
+        trigger: "event",
+        match: "payment_failed",
+        isFrustration: true,
+      },
+    ]);
+  });
+
+  it("reads a damaged row as the built-in rules instead of refusing the application", async (): Promise<void> => {
+    const policy: SessionReplayGatePolicy | null = await resolveWith({
+      sessionReplayFrustrationSignals: "not an object",
+    });
+
+    expect(policy).not.toBeNull();
+    expect(policy?.frustrationSignals).toEqual(BUILT_IN);
+    expect(policy?.customSignalIds).toEqual({});
+  });
+
+  /*
+   * Issue #6518: the recorders report a signal by name; the ingest files it
+   * under the signal's id, which a rename keeps, so an alert created on the
+   * signal keeps counting it.
+   */
+  it("knows each signal's id by its name in lower case, switched off or on, never sent to a recorder", async (): Promise<void> => {
+    const policy: SessionReplayGatePolicy | null = await resolveWith({
+      sessionReplayFrustrationSignals: {
+        customSignals: [
+          {
+            id: "signal-payment",
+            name: "Payment Failed",
+            trigger: "page",
+            match: "/checkout/error",
+            isEnabled: true,
+          },
+          {
+            id: "signal-banner",
+            name: "Old banner",
+            trigger: "click",
+            match: ".banner",
+            isEnabled: false,
+          },
+          // Saved before signals had ids: none to file it under.
+          { name: "No id", trigger: "event", match: "no_id" },
+        ],
+      },
+    });
+
+    expect(policy?.customSignalIds).toEqual({
+      "payment failed": "signal-payment",
+      "old banner": "signal-banner",
+    });
+    expect(JSON.stringify(policy?.frustrationSignals)).not.toContain(
+      "signal-payment",
+    );
+  });
+});
+
+/*
  * Usage billing prices replay at getApplicationSessionReplayRetentionInDays.
  * The gate stamps recordings' expiry from the policy's retentionInDays, so
  * the two must agree for every value the column can hold, or customers are
@@ -523,4 +675,86 @@ describe("SessionReplayGateCache retention is the one usage billing prices", ():
       }
     },
   );
+});
+
+/*
+ * The page rules (#7502) and readable event properties (#7501) reach the
+ * policy the config endpoint serves - and a damaged row records no page
+ * rather than every page, and reads no property as readable.
+ */
+describe("SessionReplayGateCache page rules and readable event properties", (): void => {
+  beforeEach((): void => {
+    jest.clearAllMocks();
+    projectFindOneByMock.mockResolvedValue(projectRow());
+  });
+
+  const policyFor: (
+    overrides: Record<string, unknown>,
+  ) => Promise<SessionReplayGatePolicy | null> = async (
+    overrides: Record<string, unknown>,
+  ): Promise<SessionReplayGatePolicy | null> => {
+    appFindOneByMock.mockResolvedValue(appRow(overrides));
+
+    return await SessionReplayGateCache.getPolicy({
+      projectId: PROJECT_ID,
+      appIdentifier: "checkout-web",
+    });
+  };
+
+  it("selects the three columns", async (): Promise<void> => {
+    await policyFor({});
+
+    const select: Record<string, unknown> = (
+      appFindOneByMock.mock.calls[0]?.[0] as { select: Record<string, unknown> }
+    ).select;
+
+    expect(select["sessionReplayRecordOnlyPages"]).toBe(true);
+    expect(select["sessionReplayNeverRecordPages"]).toBe(true);
+    expect(select["sessionReplayReadableEventProperties"]).toBe(true);
+  });
+
+  it("maps them onto the policy", async (): Promise<void> => {
+    const policy: SessionReplayGatePolicy | null = await policyFor({
+      sessionReplayRecordOnlyPages: ["/checkout*"],
+      sessionReplayNeverRecordPages: ["/checkout/card*", "/admin*"],
+      sessionReplayReadableEventProperties: ["step", " setup "],
+    });
+
+    expect(policy?.pageRules).toEqual({
+      recordOnly: ["/checkout*"],
+      neverRecord: ["/checkout/card*", "/admin*"],
+    });
+    expect(policy?.readableEventPropertyKeys).toEqual(["step", "setup"]);
+  });
+
+  it("an application that never set them records every page and reads no property", async (): Promise<void> => {
+    for (const unset of [
+      {},
+      {
+        sessionReplayRecordOnlyPages: [],
+        sessionReplayNeverRecordPages: [],
+        sessionReplayReadableEventProperties: [],
+      },
+      {
+        sessionReplayRecordOnlyPages: null,
+        sessionReplayNeverRecordPages: null,
+        sessionReplayReadableEventProperties: null,
+      },
+    ]) {
+      const policy: SessionReplayGatePolicy | null = await policyFor(unset);
+
+      expect(policy?.pageRules).toEqual({ recordOnly: [], neverRecord: [] });
+      expect(policy?.readableEventPropertyKeys).toEqual([]);
+    }
+  });
+
+  it("a damaged page list records no page, and a damaged key list reads none", async (): Promise<void> => {
+    const policy: SessionReplayGatePolicy | null = await policyFor({
+      sessionReplayNeverRecordPages: "/admin*",
+      sessionReplayReadableEventProperties: { step: true },
+    });
+
+    expect(policy?.pageRules).toEqual({ recordOnly: [], neverRecord: ["*"] });
+    expect(policy?.readableEventPropertyKeys).toEqual([]);
+  });
 });

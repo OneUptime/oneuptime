@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -78,8 +79,10 @@ jest.mock(
 );
 
 import DashboardViewPage from "../../../../App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage";
+import { preloadDashboardWidgets } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import { DASHBOARD_WIDGET_FALLBACK_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetFallback";
 import PublicDashboardViewConfig from "../../../Server/Utils/Dashboard/PublicDashboardViewConfig";
+import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
@@ -88,6 +91,15 @@ import ObjectID from "../../../Types/ObjectID";
 const DASHBOARD_ID: ObjectID = new ObjectID(
   "d4d4d4d4-1111-4111-8111-d4d4d4d4d4d4",
 );
+
+beforeAll(async () => {
+  await preloadDashboardWidgets([
+    DashboardComponentType.Text,
+    DashboardComponentType.Clock,
+    DashboardComponentType.Chart,
+    DashboardComponentType.Value,
+  ]);
+});
 
 class AppErrorPage extends React.Component<
   { children: React.ReactNode },

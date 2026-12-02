@@ -39,9 +39,9 @@ import {
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import DockerLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Docker/View/Layout";
 import DockerOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Docker/View/Overview";
 import DockerContainers from "../../../App/FeatureSet/Dashboard/src/Pages/Docker/View/Containers";
@@ -389,7 +389,11 @@ const store = {
   Incident: [],
   Alert: openAlerts,
   ScheduledMaintenance: [],
-  // The container alerts card reads which monitors exist: none yet.
+  /*
+   * The monitors the project has, which the container alerts card asks the
+   * server covers its alerts (POST /monitor/recommendation-coverage): none
+   * yet.
+   */
   Monitor: [],
   RecommendationDismissal: [],
   // The database badge on a container's page: no database discovered.
@@ -752,6 +756,17 @@ async function handleApi(method, options) {
     });
   }
 
+  // Which of the container alerts card's alerts a monitor covers, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -778,14 +793,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the page's language, as the Dashboard's i18n start-up has them.

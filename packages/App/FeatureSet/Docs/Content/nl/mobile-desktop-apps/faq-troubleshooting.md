@@ -34,19 +34,19 @@ Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen bereikbaarheids
 :::details Wat kan ik in de app doen?
 - **Home**: wat in het project aandacht nodig heeft: actieve incidenten en waarschuwingen, open beveiligingszaken als uw rol u ze laat zien, monitors met problemen en gegroepeerde gebeurtenissen.
 - **Monitors**: alle monitors, gefilterd op gezondheid, met hun details.
-- **Inbox**: incidenten en waarschuwingen, en de episodes die ze groeperen. Open er een om **Acknowledge**, **Resolve** of **Add Note** te gebruiken. Laat uw rol u de beveiligingszaken van het project zien, dan toont **Security** de open zaken: open er een om **Approve** of **Reject** te gebruiken voor een playbookstap die op goedkeuring wacht, de zaak op te pakken met **Assign to me** of **Close case** te gebruiken.
+- **Inbox**: incidenten en waarschuwingen, en de episodes die ze groeperen. Open er een om **Acknowledge**, **Resolve** of **Add Note** te gebruiken. Laat uw rol u de beveiligingszaken van het project zien, dan toont **Security** de open zaken: open er een om **Approve** of **Reject** te gebruiken voor een playbookstap die op goedkeuring wacht, de zaak op te pakken met **Assign to me** of **Close case** te gebruiken. Een stap die op goedkeuring wacht, toont wat hij gaat doen en het bewijs erachter, en **Undo** geeft vrij wat een playbook heeft ingeperkt.
 - **On-Call**: of u dienst hebt en tot wanneer, wie nog meer, de oproepen die naar u gingen, en **Cover for me**, dat uw oproepen een tijdje aan een collega overdraagt.
-- **Settings**: uw projecten en single sign-on, het uiterlijk, kritieke meldingen en het alarmgeluid, **Biometrics Login**, uw agendafeed voor diensten, en **Log Out**.
+- **Settings**: uw projecten en single sign-on, het uiterlijk, kritieke meldingen en het alarmgeluid, **Biometric Unlock**, uw agendafeed voor diensten, en **Sign Out**.
 
 Al het andere vindt u in het dashboard.
 :::
 
 :::details Kan ik een oproep vanuit de melding bevestigen?
-Nee. Tik op de melding: de app opent het incident, de waarschuwing, de episode of de beveiligingszaak waar het om gaat, in het juiste project, en daar bevestigt u. Is de app vergrendeld of bent u afgemeld, dan opent hij de oproep zodra u binnen bent.
+Ja. Druk op een iPhone lang op de melding, of klap hem op Android uit: een bereikbaarheidsoproep biedt **Acknowledge** en **Escalate**, een oproep die u alleen op de hoogte houdt biedt **I've seen it**, en een testoproep biedt **Acknowledge test page**. Elke actie opent de app bij het record zodra de telefoon ontgrendeld is en doet wat de eigen knop van het record doet; voor het escaleren vraagt hij eerst. Tikt u op de melding zelf, dan opent de app het incident, de waarschuwing, de episode of de beveiligingszaak waar het om gaat, in het juiste project. Is de app vergrendeld of bent u afgemeld, dan opent hij de oproep zodra u binnen bent.
 :::
 
 :::details Is mijn aanmelding veilig op de telefoon?
-De app praat met uw OneUptime alleen via HTTPS. Uw aanmelding wordt bewaard in de eigen opslag van de app op de telefoon, en **Log Out** wist haar en meldt de sessie ook op de server af. Schakel **Biometrics Login** in om de app bij elke start om uw gezicht, vingerafdruk of toegangscode te laten vragen.
+De app praat met uw OneUptime alleen via HTTPS. Uw aanmelding wordt bewaard in de eigen opslag van de app op de telefoon, en **Sign Out** wist haar en meldt de sessie ook op de server af. Schakel **Biometric Unlock** in om de app bij elke start om uw gezicht, vingerafdruk of toegangscode te laten vragen.
 :::
 
 :::details Werkt de app offline?
@@ -109,11 +109,11 @@ De app kon `https://<your-oneuptime>/api/status` niet bereiken. Controleer het a
 :::
 
 :::details „No SSO configuration found for the email”
-Geen van de projecten waarvan dat e-mailadres lid is, heeft single sign-on ingesteld, of het e-mailadres heeft geen account op dit OneUptime. Controleer het e-mailadres, of meld u aan met uw wachtwoord. Providers die uw beheerder voor de hele installatie heeft ingesteld, staan vóór het e-mailveld.
+Geen enkel project op dit OneUptime biedt nog single sign-on voor het domein van dat e-mailadres: een Projecteigenaar of Projectbeheerder voegt het domein toe aan de SSO-provider van het project, van wie het e-mailadres ook is. Controleer het e-mailadres, of meld u aan met uw wachtwoord. Providers die uw beheerder voor de hele installatie heeft ingesteld, staan vóór het e-mailveld.
 :::
 
 :::details Een beveiligingssleutel is uw enige tweede factor
-De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweestapsverificatie inschakelen](/docs/introduction/your-account#tweestapsverificatie-inschakelen).
+De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen).
 :::
 
 :::details Aanmelden met een passkey mislukt
@@ -126,7 +126,7 @@ Passkeys vereisen dat het adres van uw OneUptime met `https://` begint, en een p
 - Controleer of de telefoon meldingen van OneUptime On-Call toestaat, en of Niet storen of een Focus ze niet tegenhoudt.
 - Controleer in **Gebruikersinstellingen → Meldingsmethoden**, tabblad **Pushmeldingen**, of de telefoon in de lijst staat, en stuur hem een **Testmelding**.
 - Is hij gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld: zie [Wanneer een telefoon zich opnieuw moet registreren](#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
-- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Bereikbaarheidsregels**: die bepalen welke oproepen welke methode bereiken.
+- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**: die bepalen welke oproepen welke methode bereiken.
 - Controleer bij een zelf gehost OneUptime of de server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).
 :::
 
@@ -135,7 +135,7 @@ Zet het batterijgebruik van de app in de Android-instellingen voor OneUptime On-
 :::
 
 :::details Kritieke meldingen klinken niet door de stille modus heen
-Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er op die telefoon ontbreekt. Controleer daarna onder **Gebruikersinstellingen → Bereikbaarheidsregels** of de bereikbaarheidsregel die de oproep stuurde op **Kritieke waarschuwing** staat, niet op **Normaal**. Elke telefoon heeft een eigen schakelaar.
+Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er op die telefoon ontbreekt. Controleer daarna onder **Gebruikersinstellingen → Hoe ik bereikbaar ben** of de bereikbaarheidsregel die de oproep stuurde op **Kritieke waarschuwing** staat, niet op **Normaal**. Elke telefoon heeft een eigen schakelaar.
 :::
 
 ### Desktop-app

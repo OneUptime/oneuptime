@@ -29,8 +29,9 @@ Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt
 | Hvad den skal kunne nå | vCenter på TCP 443, fra sonden | vCenter på TCP 443, fra agenten |
 | Største vCenter | Omkring 48 MiB metrikker pr. indsamling | Ingen grænse |
 | ESXi-syslog og AI-agenten | Ikke med | Med |
+| Om en VM swapper lige nu | vSpheres egne swaprater (`mem.swapoutRate`, `mem.swapinRate`) | Udregnet ud fra, hvordan dens swappede hukommelse ændrer sig mellem to rapporter |
 
-Begge sender de samme data. Du kan skifte en vCenter fra den ene til den anden når som helst på dens side **Indstillinger**.
+Begge sender de samme data, og en sonde tilføjer vSpheres egne swaprater, som agentens collector ikke kan læse: se [Swappet hukommelse betyder ikke, at der swappes](/docs/telemetry/vmware#swappet-hukommelse-betyder-ikke-at-der-swappes). Du kan skifte en vCenter fra den ene til den anden når som helst på dens side **Indstillinger**.
 
 ## Før du begynder
 
@@ -61,6 +62,8 @@ Navnet er som standard vCenters værtsnavn. Klik på **Forbind vCenter** for at 
 
 vCenterens **Oversigt** viser et kort **Dataindsamling**. Det viser **Kontrollerer** indtil den første indsamling, som starter inden for et minut, derefter **Indsamler**, og inventaret fyldes ud.
 
+Hvis ingen sonde kommer efter vCenteren i 20 minutter, fordi den er offline eller for gammel, viser kortet **Indsamler ikke** og siger det, uanset hvad den sidste indsamling fandt. Når ingen sonde må indsamle vCenteren, viser det straks **Indsamler ikke** med årsagen og hvad der skal ændres: der er ikke gemt nogen adgangskode, vCenters adresse eller brugernavn mangler, ingen sonde er sat til at indsamle den, dens sonde må ikke indsamle den (en delt sonde på OneUptime Cloud eller et andet projekts), eller dens sonde er afbrudt. **Næste indsamling** er tidspunktet, hvor en sonde indsamler den næste gang, **Står for tur nu**, mens den venter på en, **Forsinket**, når ingen er kommet i 20 minutter, og **Ikke planlagt**, mens ingen sonde må indsamle den. En arkiveret vCenter indsamles stadig.
+
 ## Certifikater
 
 Sonden springer aldrig certifikatkontrollen over. Hver forbindelse gennemfører et fuldt TLS-handshake, og derefter:
@@ -82,8 +85,8 @@ En gemt adgangskode sendes kun nogensinde til den adresse, gennem den sonde og t
 
 Åbn vCenterens side **Indstillinger**. Dens kort **Dataindsamling** tilbyder **Indsaml med en sonde** for en vCenter, som agenten sender, og **Brug VMware-agenten** for en, som en sonde indsamler. Skift til agenten glemmer den gemte adgangskode.
 
-> [!WARNING]
-> Stop VMware-agenten, så snart sondens første indsamling lykkes. Mens begge kører, ankommer hver metrik to gange.
+> [!TIP]
+> Stop VMware-agenten, så snart sondens første indsamling lykkes. Fra da af udelader OneUptime de metrikker, agenten stadig sender for vCenteren, så ingen ankommer to gange, og vCenterens feed siger det én gang om dagen, så længe de bliver ved med at komme.
 
 ## Reference
 
@@ -113,7 +116,7 @@ Sondens netværk kan ikke nå vCenter på TCP 443. Tillad trafikken gennem firew
 :::
 
 :::details Sonden tog ikke imod dette
-Sonden er offline eller kører en OneUptime-version, der er ældre end VMware-indsamling. Kontrollér, at den er forbundet i tabellen **Brugerdefinerede probes**, og opdater den.
+Sonden er offline eller kører en OneUptime-version, der er ældre end VMware-indsamling. Kontrollér, at den er forbundet i tabellen **Brugerdefinerede sonder**, og opdater den.
 :::
 
 :::details Denne vCenter er for stor til at blive indsamlet af en sonde

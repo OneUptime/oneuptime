@@ -15,11 +15,24 @@ import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataSourceEgressGuard, { PinnedAgents } from "../DataSource/EgressGuard";
 import ClaudeModels from "./ClaudeModels";
+import LLMProviderAnswerTooLargeException from "./LLMProviderAnswerTooLargeException";
 import LLMProviderHTTPException from "./LLMProviderHTTPException";
+import LLMProviderExchangeRecorder from "./LLMProviderExchangeRecorder";
+import LLMStreamedAnswer, {
+  LLMStreamedAnswerReading,
+} from "./LLMStreamedAnswer";
 import RejectedRequestParameter from "./RejectedRequestParameter";
+import ModelReasoning, {
+  ModelReasoningReading,
+} from "../../../Utils/LLM/ModelReasoning";
+import ResponseTooLarge from "../../../Utils/ResponseTooLarge";
 import LlmProviderEndpoint, {
   AzureOpenAIRequestEndpoint,
 } from "../../../Utils/LLM/LlmProviderEndpoint";
+import {
+  LLM_PROVIDER_DEFAULT_RESPONSE_TIMEOUT_IN_SECONDS,
+  OLLAMA_DEFAULT_RESPONSE_TIMEOUT_IN_SECONDS,
+} from "../../../Utils/LLM/LlmProviderResponseTimeout";
 import { withoutTrailingSlashes } from "../../../Utils/TrailingRuns";
 import crypto from "crypto";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
@@ -128,6 +141,26 @@ export interface LLMCompletionResponse {
    * Test button name it.
    */
   modelName?: string | undefined;
+  /*
+   * Set when the reply carried the model's reasoning: in tags in its text
+   * (<think>...</think>) or in a field of its own (reasoning_content, a
+   * thinking block). The reasoning is left out of content and kept nowhere
+   * (ModelReasoning); this says only that there was some, and where it
+   * ended.
+   */
+  reasoning?: LLMReplyReasoning | undefined;
+}
+
+export interface LLMReplyReasoning {
+  /*
+   * The reply closed a reasoning block it never opened: the model's chat
+   * template opens it (DeepSeek-R1, QwQ, Qwen3's thinking models), so the
+   * model starts every reply inside its reasoning. A reply of such a model
+   * that was cut off before its reasoning closed was all reasoning - which
+   * is what joining the parts of one answer needs to know
+   * (joinAnswerParts).
+   */
+  startedInsideReasoning: boolean;
 }
 
 export interface LLMProviderConfig {
@@ -144,6 +177,13 @@ export interface LLMProviderConfig {
    * provider row only, never from anything a request carries.
    */
   isGlobalProvider?: boolean | undefined;
+  /*
+   * How long to wait for the provider to answer one request, in seconds
+   * (LlmProvider.requestTimeoutInSeconds): what a slow or self-hosted
+   * model needs. Unset: the provider type's default, 120 seconds (300 for
+   * Ollama). A request's own requestTimeoutInMs still wins.
+   */
+  requestTimeoutInSeconds?: number | undefined;
 }
 
 /**
@@ -268,6 +308,34 @@ const ANTHROPIC_REFUSAL_CATEGORY: RegExp = /^[a-z][a-z_]{0,39}$/;
 export const OPENAI_PROMPT_CACHE_KEY_PARAMETER: string = "prompt_cache_key";
 
 /*
+ * What a streamed OpenAI-wire request is sent with when its Additional
+ * Parameters do not say: a streamed answer reports what it used only when
+ * asked to, in a last chunk of its own, and without it the call's tokens
+ * could not be counted or billed.
+ */
+export const OPENAI_STREAM_OPTIONS: JSONObject = { include_usage: true };
+
+/*
+ * What a reply that is only the model's reasoning is reported as: the model
+ * stopped without writing an answer after it (ModelReasoning).
+ */
+export const REASONING_WITHOUT_ANSWER_ERROR: string =
+  "The model stopped without an answer: its reply was only its reasoning. Try again, or choose another model for this LLM provider.";
+
+/*
+ * The most of an LLM provider's answer read (issue #8931). A long
+ * completion, its tool calls and its usage included, is well under a
+ * megabyte. Base URL is any project member's to change and Test LLM
+ * Provider sends a request on demand, so without a limit an endpoint that
+ * answers without end - or a gateway gone wrong - filled the memory of the
+ * app or the worker that asked. Axios counts the answer as it arrives,
+ * after decompressing it, so a streamed answer with no length, and a small
+ * compressed one that unpacks large, are held to it too. The models list
+ * keeps a limit of its own (MAX_MODELS_LIST_BYTES).
+ */
+export const LLM_PROVIDER_MAX_ANSWER_BYTES: number = 16 * 1024 * 1024;
+
+/*
  * Structural fields of an Ollama /api/chat request. additionalParams is
  * operator-supplied tuning, so it must never be able to replace the
  * conversation, silence the tool belt, or flip the request to streaming —
@@ -381,6 +449,10 @@ export default class LLMService {
    */
   private static readonly MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE: number = 3;
 
+  // The response timeouts a provider may set (LlmProvider.requestTimeoutInSeconds).
+  public static readonly MIN_PROVIDER_TIMEOUT_IN_SECONDS: number = 10;
+  public static readonly MAX_PROVIDER_TIMEOUT_IN_SECONDS: number = 3600;
+
   /*
    * Provider-level parameters allowed on protected, unattended completions.
    * This is deliberately a generation-only allowlist: capability fields such
@@ -393,6 +465,11 @@ export default class LLMService {
    * output_config (effort, output format) are what reasoning_effort and
    * response_format are on the OpenAI wire. They are how an operator makes a
    * Claude model think less, for every caller.
+   *
+   * stream and stream_options say only how the answer travels: the OpenAI
+   * wire reads a streamed answer whole (LLMStreamedAnswer), into the same
+   * answer, and some models are served streamed only (QwQ on Alibaba Cloud
+   * Model Studio). The Anthropic and Ollama wires reserve stream.
    */
   private static readonly PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: Set<string> =
     new Set([
@@ -413,6 +490,8 @@ export default class LLMService {
       "seed",
       "stop",
       "stop_sequences",
+      "stream",
+      "stream_options",
       "thinking",
       "top_k",
       "top_logprobs",
@@ -432,6 +511,11 @@ export default class LLMService {
    * requests share a prompt cache (LLMPromptCacheKey), which changes where a
    * request is answered, never what it says. A proxy or a server that is not
    * OpenAI's, set up with the OpenAI provider type, may not know the field.
+   *
+   * So is stream_options, which OneUptime adds to a streamed request so the
+   * stream ends with what it used (OPENAI_STREAM_OPTIONS): a server that
+   * does not know it streams the same answer without it, and only its
+   * token counts go missing.
    */
   private static readonly DROPPABLE_UNSUPPORTED_PARAMETERS: Set<string> =
     new Set([
@@ -439,6 +523,7 @@ export default class LLMService {
       "logit_bias",
       "logprobs",
       "presence_penalty",
+      "stream_options",
       "temperature",
       "top_k",
       "top_logprobs",
@@ -521,12 +606,15 @@ export default class LLMService {
     }
 
     const isAnthropicWire: boolean = config.llmType === LlmType.Anthropic;
+    const isOpenAIWireReasoningModel: boolean =
+      !isAnthropicWire &&
+      config.llmType !== LlmType.Ollama &&
+      this.REASONING_MODEL_NAME_REGEX.test(modelName);
 
     return {
-      tokenLimitParam:
-        !isAnthropicWire && this.REASONING_MODEL_NAME_REGEX.test(modelName)
-          ? TokenLimitParam.MaxCompletionTokens
-          : TokenLimitParam.Default,
+      tokenLimitParam: isOpenAIWireReasoningModel
+        ? TokenLimitParam.MaxCompletionTokens
+        : TokenLimitParam.Default,
       /*
        * A current Claude model refuses temperature, top_p and top_k on any
        * wire, including an OpenAI-compatible gateway (LiteLLM, OpenRouter)
@@ -537,8 +625,9 @@ export default class LLMService {
       unsupportedParams: ClaudeModels.rejectsSamplingParameters(modelName)
         ? new Set(ANTHROPIC_SAMPLING_PARAMETERS)
         : new Set(),
-      reservesThinkingRoom:
-        isAnthropicWire && ClaudeModels.thinksByDefault(modelName),
+      reservesThinkingRoom: isAnthropicWire
+        ? ClaudeModels.thinksByDefault(modelName)
+        : isOpenAIWireReasoningModel,
       anthropicPromptCache: AnthropicPromptCache.Conversation,
     };
   }
@@ -737,6 +826,57 @@ export default class LLMService {
     }
   }
 
+  /*
+   * How many tokens of output budget to add on top of a caller's cap for
+   * thinking on the OpenAI wire (#11446): none unless the model is known or
+   * remembered to reason, and none when the operator turned reasoning off.
+   */
+  private static getOpenAIThinkingRoom(
+    data: JSONObject,
+    adaptation: RequestAdaptation,
+  ): number {
+    if (!adaptation.reservesThinkingRoom) {
+      return 0;
+    }
+
+    if (
+      data["reasoning_effort"] === "none" ||
+      data["enable_thinking"] === false
+    ) {
+      return 0;
+    }
+
+    return LLMService.THINKING_ROOM_TOKENS;
+  }
+
+  /*
+   * Remember a model that emitted reasoning (tags, reasoning_content,
+   * thinking blocks, Ollama's message.thinking, or OpenAI reasoning_tokens)
+   * so later short calls leave room for thinking on top of the caller's cap
+   * (#11446).
+   */
+  private static rememberThinkingModelIfReasoned(
+    config: LLMProviderConfig,
+    modelName: string,
+    response: LLMCompletionResponse,
+  ): void {
+    if (!response.reasoning) {
+      return;
+    }
+
+    const adaptation: RequestAdaptation = this.getInitialRequestAdaptation(
+      config,
+      modelName,
+    );
+
+    if (!adaptation.reservesThinkingRoom) {
+      this.cacheRequestAdaptation(config, modelName, {
+        ...adaptation,
+        reservesThinkingRoom: true,
+      });
+    }
+  }
+
   private static buildOpenAIRequestBody(
     modelName: string,
     request: LLMCompletionRequest,
@@ -777,7 +917,8 @@ export default class LLMService {
       data["model"] = modelName;
       data["messages"] = this.toOpenAIMessages(request.messages);
       data["temperature"] = request.temperature ?? 0.7;
-      data["stream"] = false;
+      // Streamed only when the operator asked; read whole either way.
+      data["stream"] = data["stream"] === true;
       data["n"] = 1;
 
       if (request.maxTokens) {
@@ -829,6 +970,15 @@ export default class LLMService {
     }
 
     /*
+     * A request the operator streams (stream: true in Additional Parameters)
+     * asks the stream to end with what it used, so its tokens are counted
+     * as a non-streamed answer's are - unless the operator said otherwise.
+     */
+    if (data["stream"] === true && data["stream_options"] === undefined) {
+      data["stream_options"] = { ...OPENAI_STREAM_OPTIONS };
+    }
+
+    /*
      * OpenAI's newer model families (gpt-5, o1, o3, ...) reject the legacy
      * `max_tokens` parameter and require `max_completion_tokens` instead; the
      * two are mutually exclusive. When a provider opts into
@@ -841,6 +991,29 @@ export default class LLMService {
       data["max_tokens"] !== undefined
     ) {
       delete data["max_tokens"];
+    }
+
+    /*
+     * A reasoning model spends the output cap thinking before writing its
+     * answer (#11446). When the caller owns the cap (and the operator did
+     * not set max_tokens / max_completion_tokens explicitly on an unprotected
+     * request), leave room for thinking on top of request.maxTokens.
+     */
+    const operatorSetsTokenLimit: boolean =
+      !request.protectRequestParameters &&
+      Boolean(
+        request.additionalParams &&
+          (request.additionalParams["max_tokens"] !== undefined ||
+            request.additionalParams["max_completion_tokens"] !== undefined),
+      );
+    const thinkingRoom: number = this.getOpenAIThinkingRoom(data, adaptation);
+
+    if (request.maxTokens && !operatorSetsTokenLimit && thinkingRoom > 0) {
+      if (data["max_completion_tokens"] !== undefined) {
+        data["max_completion_tokens"] = request.maxTokens + thinkingRoom;
+      } else {
+        data["max_tokens"] = request.maxTokens + thinkingRoom;
+      }
     }
 
     /*
@@ -983,6 +1156,7 @@ export default class LLMService {
       return {
         ...adaptation,
         tokenLimitParam: TokenLimitParam.MaxTokens,
+        reservesThinkingRoom: false,
       };
     }
 
@@ -1125,9 +1299,13 @@ export default class LLMService {
   private static buildRequestPolicy(data: {
     request: LLMCompletionRequest;
     defaultTimeoutInMs: number;
+    // The provider's own response timeout, when it has one.
+    providerTimeoutInSeconds?: number | undefined;
   }): RequestOptions {
     const timeoutInMs: number =
-      data.request.requestTimeoutInMs ?? data.defaultTimeoutInMs;
+      data.request.requestTimeoutInMs ??
+      this.getProviderTimeoutInMs(data.providerTimeoutInSeconds) ??
+      data.defaultTimeoutInMs;
 
     return {
       retries: data.request.requestRetries ?? this.DEFAULT_REQUEST_ATTEMPTS - 1,
@@ -1136,7 +1314,41 @@ export default class LLMService {
       retryOnlyOnRetryableErrors: true,
       totalTimeoutInMs: this.getRetryDeadlineInMs(data.request, timeoutInMs),
       timeout: timeoutInMs,
+      /*
+       * Hard per-attempt wall-clock deadline: axios's `timeout` becomes an
+       * idle socket timeout once headers arrive, so a provider that trickles a
+       * byte at a time would otherwise hold the request open indefinitely
+       * (#8970).
+       */
+      abortAttemptOnTimeout: true,
     };
+  }
+
+  /*
+   * The provider's response timeout, in milliseconds, held to what the
+   * provider form allows (10 seconds to an hour): undefined when it has
+   * none, or none that makes sense, so the provider type's default holds.
+   */
+  public static getProviderTimeoutInMs(
+    timeoutInSeconds: number | undefined,
+  ): number | undefined {
+    if (
+      typeof timeoutInSeconds !== "number" ||
+      !Number.isFinite(timeoutInSeconds) ||
+      timeoutInSeconds <= 0
+    ) {
+      return undefined;
+    }
+
+    return (
+      Math.min(
+        Math.max(
+          Math.round(timeoutInSeconds),
+          this.MIN_PROVIDER_TIMEOUT_IN_SECONDS,
+        ),
+        this.MAX_PROVIDER_TIMEOUT_IN_SECONDS,
+      ) * 1000
+    );
   }
 
   private static getRetryDeadlineInMs(
@@ -1165,8 +1377,12 @@ export default class LLMService {
    *
    * The address the guard checked is pinned into the socket, and redirects are
    * refused: pinning covers only the validated host, so a 3xx would walk
-   * around it. Private ranges stay reachable on self-hosted installs, because
-   * a self-hosted Ollama on 10.x is the documented deployment.
+   * around it. Behind an outbound proxy (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY)
+   * the request goes through it, as every other request of the server does,
+   * whether the proxy is named by address or by host name; a provider in
+   * NO_PROXY is dialled directly, at the address the guard checked. Private
+   * ranges stay reachable on self-hosted installs, because a self-hosted
+   * Ollama on 10.x is the documented deployment.
    *
    * A global provider no project owns reaches private ranges everywhere, even
    * where billing or DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES refuses them to
@@ -1177,6 +1393,9 @@ export default class LLMService {
    * install. Everything else holds for it too: loopback, link-local and the
    * other always-refused ranges stay refused, the address is pinned, and
    * redirects are refused.
+   *
+   * At most LLM_PROVIDER_MAX_ANSWER_BYTES of the answer is read, unless the
+   * options name a limit of their own (the models list does).
    */
   private static async buildGuardedRequestOptions(data: {
     providerName: string;
@@ -1185,7 +1404,7 @@ export default class LLMService {
     options: RequestOptions;
     logAttributes: LogAttributes;
   }): Promise<RequestOptions> {
-    let pinnedAgents: PinnedAgents;
+    let pinnedAgents: { url: globalThis.URL } & PinnedAgents;
 
     try {
       pinnedAgents = await DataSourceEgressGuard.assertUrlAllowedAndPin(
@@ -1209,9 +1428,20 @@ export default class LLMService {
 
     return {
       ...data.options,
+      maxContentLength:
+        data.options.maxContentLength ?? LLM_PROVIDER_MAX_ANSWER_BYTES,
       doNotFollowRedirects: true,
+      // Only Node's http adapter uses the pinned agents.
+      useNodeHttpAdapter: true,
       httpAgent: pinnedAgents.httpAgent,
       httpsAgent: pinnedAgents.httpsAgent,
+      // The agents go through the outbound proxy themselves.
+      disableProxy: true,
+      /*
+       * The URL the guard checked, whose host name is the one the agents
+       * dial (and an outbound proxy's, which they look up as usual).
+       */
+      dispatchUrl: pinnedAgents.url.href,
     };
   }
 
@@ -1229,20 +1459,49 @@ export default class LLMService {
     options: RequestOptions;
     logAttributes: LogAttributes;
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
+    const startedAt: number = Date.now();
+
     try {
-      return await API.post<JSONObject>({
-        url: URL.fromString(data.requestUrl),
-        data: data.body,
-        headers: data.headers,
-        options: data.options,
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post<JSONObject>({
+          url: URL.fromString(data.requestUrl),
+          data: data.body,
+          headers: data.headers,
+          options: data.options,
+        });
+
+      // Test LLM Provider shows what was sent and what came back (#7080).
+      LLMProviderExchangeRecorder.capture({
+        method: "POST",
+        url: data.requestUrl,
+        requestHeaders: data.headers,
+        requestBody: data.body,
+        statusCode: response.statusCode,
+        responseHeaders: response.headers,
+        responseBody: response.data,
+        startedAt: startedAt,
       });
+
+      return response;
     } catch (error) {
-      throw this.toAddressFreeProviderError({
+      const providerError: Error = this.toAddressFreeProviderError({
         providerName: data.providerName,
         error: error,
         timeoutInMs: data.options.timeout,
+        maxContentLength: data.options.maxContentLength,
         logAttributes: data.logAttributes,
       });
+
+      LLMProviderExchangeRecorder.capture({
+        method: "POST",
+        url: data.requestUrl,
+        requestHeaders: data.headers,
+        requestBody: data.body,
+        error: providerError.message,
+        startedAt: startedAt,
+      });
+
+      throw providerError;
     }
   }
 
@@ -1292,7 +1551,9 @@ export default class LLMService {
         isGlobalProvider: data.config.isGlobalProvider,
         options: this.buildRequestPolicy({
           request: data.request,
-          defaultTimeoutInMs: 120000,
+          defaultTimeoutInMs:
+            LLM_PROVIDER_DEFAULT_RESPONSE_TIMEOUT_IN_SECONDS * 1000,
+          providerTimeoutInSeconds: data.config.requestTimeoutInSeconds,
         }),
         logAttributes: data.logAttributes,
       });
@@ -1366,17 +1627,123 @@ export default class LLMService {
     return response;
   }
 
+  /*
+   * The answer an OpenAI-wire provider sent: its JSON body, or - when it
+   * streamed (stream: true in Additional Parameters, or a server that
+   * streams whatever it is asked) - the body its events add up to
+   * (LLMStreamedAnswer). A streamed body arrives as text, which
+   * HTTPResponse keeps under `data`.
+   */
+  private static readOpenAIAnswerBody(data: {
+    jsonData: JSONObject;
+    providerName: string;
+    request: LLMCompletionRequest;
+  }): JSONObject {
+    const jsonData: JSONObject = data.jsonData || {};
+
+    if (Array.isArray(jsonData["choices"])) {
+      return jsonData;
+    }
+
+    const text: unknown = jsonData["data"];
+
+    if (typeof text !== "string") {
+      return jsonData;
+    }
+
+    const streamed: LLMStreamedAnswerReading | null =
+      LLMStreamedAnswer.read(text);
+
+    if (!streamed) {
+      return jsonData;
+    }
+
+    /*
+     * A stream that sent an error sent no whole answer, even when part of
+     * one came before it: what came is not presented as finished.
+     */
+    if (streamed.errorMessage) {
+      // The provider's words only where its errors may be kept.
+      const providerWords: string =
+        data.request.includeProviderErrorDetails !== false
+          ? streamed.errorMessage.substring(0, 500)
+          : "";
+
+      throw new BadDataException(
+        `${data.providerName} sent an error in its streamed answer. ${providerWords}`.trim(),
+      );
+    }
+
+    return streamed.body;
+  }
+
+  /*
+   * An OpenAI-wire message's text and the reasoning sent apart from it.
+   * content is a string, null (a reply of tool calls only), or a list of
+   * parts: Mistral sends a Magistral model's answer as a thinking part and
+   * a text part. reasoning_content (DeepSeek, vLLM, SGLang, Model Studio,
+   * LM Studio) and reasoning (newer vLLM, Ollama, OpenRouter, Groq's parsed
+   * format) are the model's thinking, never the answer.
+   */
+  private static readOpenAIMessageText(message: JSONObject | undefined): {
+    text: string;
+    hadSeparateReasoning: boolean;
+  } {
+    const content: unknown = message?.["content"];
+    const textParts: Array<string> = [];
+    let hadSeparateReasoning: boolean = false;
+
+    if (typeof content === "string") {
+      textParts.push(content);
+    } else if (Array.isArray(content)) {
+      for (const rawPart of content) {
+        if (typeof rawPart === "string") {
+          textParts.push(rawPart);
+          continue;
+        }
+
+        if (!rawPart || typeof rawPart !== "object") {
+          continue;
+        }
+
+        const part: JSONObject = rawPart as JSONObject;
+
+        if (part["type"] === "thinking" || part["type"] === "reasoning") {
+          hadSeparateReasoning = true;
+        } else if (typeof part["text"] === "string") {
+          textParts.push(part["text"]);
+        }
+      }
+    }
+
+    for (const key of ["reasoning_content", "reasoning"]) {
+      const reasoning: unknown = message?.[key];
+
+      if (typeof reasoning === "string" && reasoning.trim()) {
+        hadSeparateReasoning = true;
+      }
+    }
+
+    return { text: textParts.join(""), hadSeparateReasoning };
+  }
+
   private static parseOpenAIResponse(
-    jsonData: JSONObject,
+    rawJsonData: JSONObject,
     providerName: string,
+    request: LLMCompletionRequest,
   ): LLMCompletionResponse {
+    const jsonData: JSONObject = this.readOpenAIAnswerBody({
+      jsonData: rawJsonData,
+      providerName: providerName,
+      request: request,
+    });
     const choices: Array<JSONObject> = jsonData["choices"] as Array<JSONObject>;
 
     if (!choices || choices.length === 0) {
       throw new BadDataException(`No response from ${providerName}`);
     }
 
-    const message: JSONObject = choices[0]!["message"] as JSONObject;
+    const message: JSONObject = (choices[0]!["message"] as JSONObject) || {};
     const usage: JSONObject = jsonData["usage"] as JSONObject;
     const toolCalls: Array<LLMToolCall> | undefined =
       this.parseOpenAIToolCalls(message);
@@ -1421,9 +1788,24 @@ export default class LLMService {
     const cacheWriteTokens: number | undefined = this.readTokenCount(
       promptTokensDetails?.["cache_write_tokens"],
     );
+    const completionTokensDetails: JSONObject | undefined =
+      usage &&
+      usage["completion_tokens_details"] &&
+      typeof usage["completion_tokens_details"] === "object" &&
+      !Array.isArray(usage["completion_tokens_details"])
+        ? (usage["completion_tokens_details"] as JSONObject)
+        : undefined;
+    const reasoningTokens: number | undefined = this.readTokenCount(
+      completionTokensDetails?.["reasoning_tokens"],
+    );
 
-    return {
-      content: (message["content"] as string) || "",
+    const messageText: { text: string; hadSeparateReasoning: boolean } =
+      this.readOpenAIMessageText(message);
+
+    return this.toAnswer({
+      text: messageText.text,
+      hadSeparateReasoning:
+        messageText.hadSeparateReasoning || Boolean(reasoningTokens),
       toolCalls: toolCalls,
       stopReason: stopReason,
       usage: usage
@@ -1435,6 +1817,57 @@ export default class LLMService {
             cacheCreationTokens: cacheWriteTokens || undefined,
           }
         : undefined,
+    });
+  }
+
+  /*
+   * Every provider's reply becomes an answer here, on every wire: the
+   * model's reasoning is left out of its text (ModelReasoning) - a
+   * <think>...</think> block it opens with, one it never closed, or a
+   * "</think>" its chat template opened - as what a provider sent apart from
+   * the text already is (reasoning_content, a thinking block). So no caller -
+   * Ask AI, an investigation, a postmortem, a summary, a title, a workflow
+   * step, the Test button - ever reads a model's reasoning as its answer,
+   * and none of it is shown, stored or logged (AI Logs keep the answer).
+   *
+   * A reply that was only reasoning - the model stopped without writing an
+   * answer, and called no tool - is an error that says so, rather than an
+   * empty answer. One the output cap cut off is the cut-off answer it always
+   * was (stopReason "length"), and its caller asks for the rest or says it
+   * was cut off.
+   */
+  private static toAnswer(data: {
+    text: string;
+    hadSeparateReasoning: boolean;
+    toolCalls: Array<LLMToolCall> | undefined;
+    stopReason: "stop" | "tool_use" | "length";
+    usage: LLMUsage | undefined;
+  }): LLMCompletionResponse {
+    const reading: ModelReasoningReading = ModelReasoning.read(data.text);
+    const hadReasoning: boolean =
+      reading.hadReasoning || data.hadSeparateReasoning;
+
+    if (
+      hadReasoning &&
+      data.stopReason === "stop" &&
+      !reading.answer.trim() &&
+      !(data.toolCalls && data.toolCalls.length > 0)
+    ) {
+      throw new BadDataException(REASONING_WITHOUT_ANSWER_ERROR);
+    }
+
+    return {
+      content: reading.answer,
+      toolCalls: data.toolCalls,
+      stopReason: data.stopReason,
+      usage: data.usage,
+      ...(hadReasoning
+        ? {
+            reasoning: {
+              startedInsideReasoning: reading.closedBlockItNeverOpened,
+            },
+          }
+        : {}),
     };
   }
 
@@ -1459,6 +1892,131 @@ export default class LLMService {
    * and tool definitions) is over 10,000 tokens.
    */
   public static readonly RECOMMENDED_OLLAMA_NUM_CTX: number = 65536;
+
+  /*
+   * Patterns that indicate a provider error line quotes or echoes request
+   * content rather than stating a plain provider diagnostic (#10457).
+   *
+   * Double quotes, backticks, curly quotes, guillemets, JSON/HTML delimiters,
+   * and request-field references ("messages[1].content", "prompt:") are
+   * treated as unsafe. Single quotes are checked after removing ordinary
+   * English contractions/possessives ("don't", "model's") so plain English
+   * diagnostics survive while single-quoted prompt fragments do not.
+   */
+  private static readonly QUOTED_OR_STRUCTURED_ERROR_PATTERN: RegExp =
+    /["`“”‘’«»{}<>]/;
+
+  private static readonly REQUEST_ECHO_FIELD_PATTERN: RegExp =
+    /\b(?:messages|contents|input|prompt|system|tools)\s*(?:\[|\.\d+\b|:)/i;
+
+  private static readonly CONTRACTION_APOSTROPHE_PATTERN: RegExp =
+    /\b[A-Za-z]+'[A-Za-z]+\b/g;
+
+  private static isSafeProviderErrorFirstLine(
+    firstLine: string,
+    hasMoreLines: boolean,
+  ): boolean {
+    if (!firstLine) {
+      return false;
+    }
+
+    if (hasMoreLines && firstLine.endsWith(":")) {
+      return false;
+    }
+
+    if (this.QUOTED_OR_STRUCTURED_ERROR_PATTERN.test(firstLine)) {
+      return false;
+    }
+
+    if (this.REQUEST_ECHO_FIELD_PATTERN.test(firstLine)) {
+      return false;
+    }
+
+    const withoutContractions: string = firstLine.replace(
+      this.CONTRACTION_APOSTROPHE_PATTERN,
+      "",
+    );
+
+    if (withoutContractions.includes("'")) {
+      return false;
+    }
+
+    return true;
+  }
+
+  private static extractSafeFirstLine(text: string): string | null {
+    const lines: Array<string> = text
+      .split(/\r?\n/)
+      .map((line: string): string => {
+        return line.trim();
+      })
+      .filter((line: string): boolean => {
+        return line.length > 0;
+      });
+
+    if (lines.length === 0) {
+      return null;
+    }
+
+    const firstLine: string = lines[0]!;
+
+    if (!this.isSafeProviderErrorFirstLine(firstLine, lines.length > 1)) {
+      return null;
+    }
+
+    return firstLine;
+  }
+
+  /*
+   * Format a failed LLM call's error for AI Logs (`LlmLog.statusMessage`),
+   * which every Project Owner, Admin, Member and Viewer can read (#10457).
+   *
+   * Keeps OneUptime's own static errors (egress guard, answer-too-large,
+   * context-window overflow) and the provider's first line when it carries no
+   * quoted text, JSON/HTML or echoed request fields ("model not found",
+   * "Incorrect API key provided"). Replaces everything else with
+   * `fallbackMessage` (`LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS`).
+   */
+  public static formatProviderErrorForLog(
+    error: unknown,
+    fallbackMessage: string,
+  ): string {
+    if (
+      error instanceof EgressGuardException ||
+      error instanceof LLMProviderAnswerTooLargeException
+    ) {
+      return error.message;
+    }
+
+    if (error instanceof LLMProviderHTTPException) {
+      const safeLine: string | null = this.extractSafeFirstLine(
+        error.providerMessage,
+      );
+
+      if (!safeLine) {
+        return fallbackMessage;
+      }
+
+      const prefixMatch: RegExpMatchArray | null = error.message.match(
+        /^([^:\n]+ API error: )/,
+      );
+      const prefix: string = prefixMatch ? prefixMatch[1]! : "";
+      const hint: string = error.hint ? `${error.hint} ` : "";
+
+      return `${prefix}${hint}${safeLine}`;
+    }
+
+    const rawMessage: string =
+      error instanceof Error ? error.message : String(error);
+
+    if (rawMessage.includes(this.CONTEXT_WINDOW_OVERFLOW_ERROR)) {
+      return rawMessage;
+    }
+
+    const safeLine: string | null = this.extractSafeFirstLine(rawMessage);
+
+    return safeLine || fallbackMessage;
+  }
 
   /**
    * Handle provider HTTP failures before the decorated provider method
@@ -1611,19 +2169,38 @@ export default class LLMService {
    * retry classification are unchanged. The original error is not attached:
    * an AxiosError carries the URL and the request headers, credentials
    * included.
+   *
+   * An answer larger than the request reads (maxContentLength) is said in a
+   * sentence of its own (LLMProviderAnswerTooLargeException), with the
+   * limit, in place of axios's "maxContentLength size of 16777216 exceeded".
    */
   private static toAddressFreeProviderError(data: {
     providerName: string;
     error: unknown;
     timeoutInMs?: number | undefined;
+    maxContentLength?: number | undefined;
     logAttributes: LogAttributes;
   }): Error {
+    const isAnswerTooLarge: boolean = ResponseTooLarge.isError(data.error);
+
     logger.error(
-      `${data.providerName} API request failed before the provider responded: ${
+      `${data.providerName} API request failed ${
+        isAnswerTooLarge
+          ? "on an answer larger than it reads"
+          : "before the provider responded"
+      }: ${
         data.error instanceof Error ? data.error.message : String(data.error)
       }`,
       data.logAttributes,
     );
+
+    if (isAnswerTooLarge) {
+      return new LLMProviderAnswerTooLargeException({
+        providerName: data.providerName,
+        maxContentLength:
+          data.maxContentLength ?? LLM_PROVIDER_MAX_ANSWER_BYTES,
+      });
+    }
 
     if (data.error instanceof EgressGuardException) {
       return new EgressGuardException(
@@ -1640,6 +2217,14 @@ export default class LLMService {
         data.timeoutInMs,
       )}.`,
     );
+  }
+
+  private static formatTimeoutDuration(timeoutInMs: number): string {
+    const seconds: number = Math.round(timeoutInMs / 1000);
+
+    return seconds >= 1
+      ? `${seconds} second${seconds === 1 ? "" : "s"}`
+      : `${timeoutInMs} ms`;
   }
 
   private static describeTransportFailure(
@@ -1664,13 +2249,20 @@ export default class LLMService {
         return "the LLM provider did not respond in time";
       }
 
-      const seconds: number = Math.round(timeoutInMs / 1000);
+      return `the LLM provider did not respond within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
+    }
 
-      return `the LLM provider did not respond within ${
-        seconds >= 1
-          ? `${seconds} second${seconds === 1 ? "" : "s"}`
-          : `${timeoutInMs} ms`
-      }`;
+    // Hard per-attempt abort when an answer trickles past Response Timeout (#8970).
+    if (code === "ERR_CANCELED" || message.includes("canceled")) {
+      if (!timeoutInMs) {
+        return "the LLM provider did not finish answering in time";
+      }
+
+      return `the LLM provider did not finish answering within ${this.formatTimeoutDuration(
+        timeoutInMs,
+      )}`;
     }
 
     if (code === "ETIMEDOUT" || code === "ESOCKETTIMEDOUT") {
@@ -2026,26 +2618,51 @@ export default class LLMService {
 
     let response: HTTPResponse<JSONObject | JSONArray> | HTTPErrorResponse;
 
+    const modelsRequestHeaders: Headers = {
+      Accept: "application/json",
+      // As on the chat request: a keyless server refuses an empty token.
+      ...(data.config.apiKey
+        ? { Authorization: `Bearer ${data.config.apiKey}` }
+        : {}),
+    };
+    const modelsRequestStartedAt: number = Date.now();
+
     try {
       response = await API.get<JSONObject | JSONArray>({
         url: URL.fromString(modelsUrl),
-        headers: {
-          Accept: "application/json",
-          // As on the chat request: a keyless server refuses an empty token.
-          ...(data.config.apiKey
-            ? { Authorization: `Bearer ${data.config.apiKey}` }
-            : {}),
-        },
+        headers: modelsRequestHeaders,
         options: requestOptions,
       });
     } catch (error) {
-      throw this.toAddressFreeProviderError({
+      const providerError: Error = this.toAddressFreeProviderError({
         providerName: providerName,
         error: error,
         timeoutInMs: requestOptions.timeout,
+        maxContentLength: requestOptions.maxContentLength,
         logAttributes: logAttributes,
       });
+
+      LLMProviderExchangeRecorder.capture({
+        method: "GET",
+        url: modelsUrl,
+        requestHeaders: modelsRequestHeaders,
+        error: providerError.message,
+        startedAt: modelsRequestStartedAt,
+      });
+
+      throw providerError;
     }
+
+    // Test LLM Provider shows the model list request too (#7080).
+    LLMProviderExchangeRecorder.capture({
+      method: "GET",
+      url: modelsUrl,
+      requestHeaders: modelsRequestHeaders,
+      statusCode: response.statusCode,
+      responseHeaders: response.headers,
+      responseBody: response.data,
+      startedAt: modelsRequestStartedAt,
+    });
 
     if (response instanceof HTTPErrorResponse) {
       this.throwProviderHTTPError({
@@ -2173,11 +2790,16 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseOpenAIResponse(
+      response.jsonData as JSONObject,
+      config.llmType,
+      request,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseOpenAIResponse(
-        response.jsonData as JSONObject,
-        config.llmType,
-      ),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -2272,11 +2894,16 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseOpenAIResponse(
+      response.jsonData as JSONObject,
+      "Azure OpenAI",
+      request,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseOpenAIResponse(
-        response.jsonData as JSONObject,
-        "Azure OpenAI",
-      ),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -2436,7 +3063,7 @@ export default class LLMService {
        * Anthropic requires strictly alternating user/assistant turns and
        * returns a 400 on two consecutive same-role messages. The agent loop
        * can legitimately emit back-to-back user turns (e.g. a tool_result
-       * user message immediately followed by the "budget exhausted, answer
+       * user message immediately followed by the "time limit reached, answer
        * now" nudge), so coalesce a run of same-role messages into one instead
        * of failing the whole request.
        */
@@ -2485,7 +3112,10 @@ export default class LLMService {
    * is not a target, and the model still decides how much to think (an
    * operator who wants less sets a lower effort in Additional Parameters).
    */
-  public static readonly ANTHROPIC_THINKING_ROOM_TOKENS: number = 8192;
+  public static readonly THINKING_ROOM_TOKENS: number = 8192;
+
+  public static readonly ANTHROPIC_THINKING_ROOM_TOKENS: number =
+    LLMService.THINKING_ROOM_TOKENS;
 
   @CaptureSpan()
   private static async getAnthropicCompletion(
@@ -2534,8 +3164,14 @@ export default class LLMService {
       });
     }
 
+    const parsed: LLMCompletionResponse = this.parseAnthropicResponse(
+      response.jsonData as JSONObject,
+    );
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
     return {
-      ...this.parseAnthropicResponse(response.jsonData as JSONObject),
+      ...parsed,
       modelName: modelName,
     };
   }
@@ -2918,7 +3554,9 @@ export default class LLMService {
         isGlobalProvider: data.config.isGlobalProvider,
         options: this.buildRequestPolicy({
           request: data.request,
-          defaultTimeoutInMs: 120000,
+          defaultTimeoutInMs:
+            LLM_PROVIDER_DEFAULT_RESPONSE_TIMEOUT_IN_SECONDS * 1000,
+          providerTimeoutInSeconds: data.config.requestTimeoutInSeconds,
         }),
         logAttributes: data.logAttributes,
       });
@@ -3199,12 +3837,19 @@ export default class LLMService {
       stopReason = "length";
     }
 
-    return {
-      content: textContent,
+    /*
+     * A gateway that speaks this wire for another model (LiteLLM, a
+     * provider's Anthropic-compatible API) may leave that model's <think>
+     * tags in the text, and a model asked to think in tags writes them
+     * there too: the text is read like every other reply's.
+     */
+    return this.toAnswer({
+      text: textContent,
+      hadSeparateReasoning: this.hasAnthropicThinking(jsonData),
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       stopReason: stopReason,
       usage: usage ? this.parseAnthropicUsage(usage) : undefined,
-    };
+    });
   }
 
   /*
@@ -3269,6 +3914,10 @@ export default class LLMService {
 
     // llama2 predates tool calling entirely; llama3.1 is the oldest sane default.
     const modelName: string = config.modelName || "llama3.1";
+    const adaptation: RequestAdaptation = this.getInitialRequestAdaptation(
+      config,
+      modelName,
+    );
 
     const requestData: JSONObject = {
       model: modelName,
@@ -3319,6 +3968,8 @@ export default class LLMService {
      * object in additionalParams is merged INTO the defaults above rather
      * than replacing them; every other key is applied at the top level.
      */
+    let operatorSetsNumPredict: boolean = false;
+
     if (request.additionalParams) {
       const additionalOptions: JSONObject | undefined = request
         .additionalParams["options"] as JSONObject | undefined;
@@ -3343,6 +3994,13 @@ export default class LLMService {
         typeof additionalOptions === "object" &&
         !Array.isArray(additionalOptions)
       ) {
+        if (
+          !request.protectRequestParameters &&
+          additionalOptions["num_predict"] !== undefined
+        ) {
+          operatorSetsNumPredict = true;
+        }
+
         Object.assign(requestData["options"] as JSONObject, additionalOptions);
 
         /*
@@ -3368,6 +4026,22 @@ export default class LLMService {
       }
     }
 
+    /*
+     * A thinking model on Ollama (DeepSeek-R1, QwQ, Qwen3) spends num_predict
+     * thinking before writing its answer (#11446). Once remembered to think,
+     * leave room on top of the caller's cap unless the operator turned
+     * thinking off (think: false) or set num_predict themselves.
+     */
+    if (
+      request.maxTokens &&
+      !operatorSetsNumPredict &&
+      adaptation.reservesThinkingRoom &&
+      requestData["think"] !== false
+    ) {
+      (requestData["options"] as JSONObject)["num_predict"] =
+        request.maxTokens + LLMService.THINKING_ROOM_TOKENS;
+    }
+
     const ollamaRequestUrl: string = `${config.baseUrl}/api/chat`;
     const ollamaLogAttributes: LogAttributes = {
       llmType: config.llmType,
@@ -3388,7 +4062,10 @@ export default class LLMService {
           isGlobalProvider: config.isGlobalProvider,
           options: this.buildRequestPolicy({
             request: request,
-            defaultTimeoutInMs: 300000, // Ollama may be slower
+            // Ollama may be slower: it runs on its owner's own hardware.
+            defaultTimeoutInMs:
+              OLLAMA_DEFAULT_RESPONSE_TIMEOUT_IN_SECONDS * 1000,
+            providerTimeoutInSeconds: config.requestTimeoutInSeconds,
           }),
           logAttributes: ollamaLogAttributes,
         }),
@@ -3473,8 +4150,17 @@ export default class LLMService {
       stopReason = "tool_use";
     }
 
-    return {
-      content: (message["content"] as string) || "",
+    /*
+     * Ollama 0.12 and later think by default with a thinking model and send
+     * the thinking in message.thinking; an older Ollama, or a model whose
+     * template it does not know, leaves it in the text, in <think> tags.
+     */
+    const thinking: unknown = message["thinking"];
+
+    const parsed: LLMCompletionResponse = this.toAnswer({
+      text: typeof message["content"] === "string" ? message["content"] : "",
+      hadSeparateReasoning:
+        typeof thinking === "string" && thinking.trim().length > 0,
       toolCalls: toolCalls,
       stopReason: stopReason,
       usage:
@@ -3485,6 +4171,12 @@ export default class LLMService {
               totalTokens: ollamaPromptTokens + ollamaCompletionTokens,
             }
           : undefined,
+    });
+
+    this.rememberThinkingModelIfReasoned(config, modelName, parsed);
+
+    return {
+      ...parsed,
       modelName: modelName,
     };
   }

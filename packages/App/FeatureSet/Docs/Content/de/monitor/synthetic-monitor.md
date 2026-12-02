@@ -128,7 +128,7 @@ Vom Skript zurückgegebene Daten werden vor dem Speichern nach JSON serialisiert
 
 ### Auf die zurückgegebenen Daten alarmieren
 
-Was das Skript als `data` zurückgibt, ist der **Result Value** des Monitors, den ein Kriterium vergleichen kann. Ist `data` ein Objekt oder ein Array, füllen Sie im Result-Value-Filter **Feldpfad (optional)** aus, um ein Feld daraus zu vergleichen — zum Beispiel `status`, `timings.loadTime` oder `errors[0].message`. Der Filter wird an den Daten jedes Browsers und jeder Bildschirmgröße geprüft, auf denen der Monitor läuft, und trifft zu, wenn einer davon zutrifft. Wie Pfade und Bedingungen funktionieren, steht unter [Auf die zurückgegebenen Daten alarmieren](/docs/monitor/custom-code-monitor#auf-die-zurückgegebenen-daten-alarmieren).
+Was das Skript als `data` zurückgibt, ist der **Ergebniswert** des Monitors, den ein Kriterium vergleichen kann. Ist `data` ein Objekt oder ein Array, füllen Sie im Ergebniswert-Filter **Feldpfad (optional)** aus, um ein Feld daraus zu vergleichen — zum Beispiel `status`, `timings.loadTime` oder `errors[0].message`. Der Filter wird an den Daten jedes Browsers und jeder Bildschirmgröße geprüft, auf denen der Monitor läuft, und trifft zu, wenn einer davon zutrifft. Wie Pfade und Bedingungen funktionieren, steht unter [Auf die zurückgegebenen Daten alarmieren](/docs/monitor/custom-code-monitor#auf-die-zurückgegebenen-daten-alarmieren).
 
 ## Screenshots
 
@@ -156,8 +156,15 @@ return {
 
 Ein Lauf behält bis zu 20 Screenshots, jeden bis 10 MB und insgesamt 50 MB. Ein Screenshot kann auch in dem Vorfall oder der Warnung erscheinen, die ein fehlschlagender Lauf eröffnet — auf dessen Seite und in den E-Mails dazu —, wenn Sie ihn in die Vorfall- oder Warnungsbeschreibung des Monitors setzen. Siehe [Einen Screenshot zeigen](/docs/monitor/incident-alert-templating#einen-screenshot-zeigen).
 
+Wenn ein Lauf sein Zeitlimit überschreitet, macht die Sonde außerdem einen Screenshot jeder Seite, die das Skript noch geöffnet hat, damit Sie sehen, wo es stehen geblieben ist. Der Screenshot der ersten Seite heißt `timed-out-page`, die der anderen `timed-out-page-2`, `timed-out-page-3` und so weiter, in der Reihenfolge, in der die Seiten geöffnet wurden. Die Zusammenfassung des Monitors zeigt sie als „Seite, als das Skript das Zeitlimit überschritt“ und „Seite 2, als das Skript das Zeitlimit überschritt“, und die Beschreibung eines Vorfalls oder einer Warnung kann sie wie jeden anderen Screenshot zeigen. Sie zählen zu den Grenzen oben, nach den eigenen Screenshots des Skripts.
+
+Die Screenshots einer Prüfung bleiben in den eigenen Protokollen des Monitors, nicht in den Protokollen eines Vorfalls oder einer Warnung und nicht in den Statusänderungen eines Monitors: Diese behalten den Rest der Prüfung, und jeder Lauf, dessen Screenshots weggelassen wurden, sagt das (`areScreenshotsOmitted`). Screenshots, die dort bereits gespeichert sind, löscht nach dem Upgrade ein Job, der stündlich läuft, nach und nach, bis keine mehr übrig sind.
+
+> [!NOTE]
+> Bei einer selbst gehosteten Installation verwendet PostgreSQL den Platz der gelöschten Screenshots wieder, gibt ihn aber nicht an die Festplatte zurück. Um die Datenbank zu verkleinern, sobald sie gelöscht sind, führen Sie in einem Wartungsfenster `VACUUM FULL` für die größten Tabellen aus, das jede Tabelle sperrt, während es sie neu schreibt, oder verwenden Sie `pg_repack`, das das nicht tut.
+
 :::details Screenshots zurückgeben (veraltet)
-Aus Gründen der Abwärtskompatibilität können Sie Screenshots auch als Teil des Rückgabewerts aus dem Skript zurückgeben. So zurückgegebene Screenshots werden **nur** erfasst, wenn das Skript normal endet — sie gehen verloren, wenn das Skript einen Fehler wirft. Bevorzugen Sie das Seitenkanal-Muster oben, wenn Sie Belege für Fehlschläge wollen.
+Aus Gründen der Abwärtskompatibilität können Sie Screenshots auch als Teil des Rückgabewerts aus dem Skript zurückgeben. So zurückgegebene Screenshots werden **nur** erfasst, wenn das Skript normal endet — sie gehen verloren, wenn das Skript einen Fehler wirft oder sein Zeitlimit überschreitet. Bevorzugen Sie das Seitenkanal-Muster oben, wenn Sie Belege für Fehlschläge wollen.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Wie Sie ein Geheimnis anlegen und festlegen, welche Monitore es verwenden dürfen, steht unter [Überwachungs-Geheimnisse](/docs/monitor/monitor-secrets).
+
+Ein Einmalcode-Geheimnis enthält statt eines Werts den Zwei-Faktor-Einrichtungsschlüssel einer Website. Sein `{{monitorSecrets.NAME}}` ist der Code, der in dem Moment gilt, in dem das Skript startet, und `await oneuptime.getTotpCode("NAME")` erzeugt einen frischen Code, wenn das Skript ihn anfordert. Das passt zu einer Anmeldung, die die Abfrage des Codes erst einige Seiten später erreicht. Siehe [Mit einem Einmalcode anmelden](/docs/monitor/monitor-secrets#mit-einem-einmalcode-anmelden).
 
 ## Benutzerdefinierte Metriken
 
@@ -232,10 +241,10 @@ Ein Lauf kann höchstens 100 Metriken erfassen, nur mit numerischen Werten, und 
 | Filtertyp | Was er prüft |
 | --- | --- |
 | **Fehler** | Den Fehler, den ein Lauf geworfen hat, falls vorhanden. |
-| **Result Value** | Die `data`, die ein Lauf zurückgegeben hat. |
+| **Ergebniswert** | Die `data`, die ein Lauf zurückgegeben hat. |
 | **Ausführungszeit (in ms)** | Wie lange ein Lauf dauerte. |
 | **Browser-Typ** | Der Browser, den ein Lauf verwendet hat: **Gleich** oder **Ungleich**. |
-| **Screen Size** | Die Bildschirmgröße, die ein Lauf verwendet hat: **Gleich** oder **Ungleich**. |
+| **Bildschirmgröße** | Die Bildschirmgröße, die ein Lauf verwendet hat: **Gleich** oder **Ungleich**. |
 
 Jeder Filter wird an jedem Lauf geprüft und trifft zu, wenn ein einziger Lauf zutrifft. Filter werden getrennt geprüft, nicht Lauf für Lauf: **Fehler** Ist nicht leer zusammen mit **Browser-Typ** Gleich `Firefox` trifft zu, wenn irgendein Lauf fehlschlug und einer der Läufe Firefox verwendete — nicht nur, wenn der Firefox-Lauf fehlschlug. Um einen Browser für sich zu beobachten, geben Sie ihm einen eigenen Monitor.
 
@@ -253,6 +262,7 @@ In Vorfall- und Warnungsvorlagen steht jeder Lauf in `{{syntheticResponses}}`: s
 | `crypto` | Eine Browser-Worker-Implementierung von SHA-256-Hashes, HMAC-SHA-256, `randomBytes`, `randomInt` und `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` und `error`. Die Meldungen werden mit jedem Lauf aufbewahrt. |
 | `oneuptime.captureMetric` | Erfasst eine benutzerdefinierte Metrik. Siehe [Benutzerdefinierte Metriken](#benutzerdefinierte-metriken). |
+| `oneuptime.getTotpCode` | Erzeugt den aktuellen Code eines Einmalcode-Geheimnisses: `await oneuptime.getTotpCode("NAME")`. Siehe [Monitor-Geheimnisse verwenden](#monitor-geheimnisse-verwenden). |
 | `http` | Eine gepufferte, reine Client-Kompatibilitätsfassade mit `request`, `get` und `Agent`. |
 | `https` | Das HTTPS-Gegenstück zur reinen Client-Fassade `http`. |
 | `Buffer`, `setTimeout`, `setInterval` | Und ihre `clear`-Funktionen. |
@@ -284,7 +294,7 @@ Event-Listener können die Isolationsgrenze nicht überqueren. Verwenden Sie `pa
 :::
 
 :::details Der Lauf läuft in ein Zeitlimit
-Warten Sie mit `page.waitForSelector(...)` auf bestimmte Elemente, mit einem `timeout`, das kürzer ist als die Grenze des Skripts selbst, damit der Lauf mit einem klaren Fehler an dem Schritt fehlschlägt, der langsam ist.
+**Weitere Details anzeigen** in der Zusammenfassung des Monitors zeigt „Seite, als das Skript das Zeitlimit überschritt“: die Seite, auf der das Skript war, als seine Zeit ablief. Damit der Lauf mit einem klaren Fehler an dem Schritt fehlschlägt, der langsam ist, warten Sie mit `page.waitForSelector(...)` auf bestimmte Elemente, mit einem `timeout`, das kürzer ist als die Grenze des Skripts selbst.
 :::
 
 :::details Eine selbst gehostete Sonde meldet, die ausführbare Browserdatei sei nicht gefunden worden

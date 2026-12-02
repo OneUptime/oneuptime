@@ -19,6 +19,19 @@ import {
   sectionTitlesInOrder,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo([
+  "/alert-state/get-list",
+  "/alert/count",
+  "/incident-state/get-list",
+  "/incident/count",
+]);
 
 /*
  * The App Platforms menus. App Platforms holds the apps managed app and
@@ -71,6 +84,10 @@ describe("the App Platforms product menu", () => {
       {
         title: "Terraform",
         href: `${APP_PLATFORMS}/environments/developer/terraform`,
+      },
+      {
+        title: "Crossplane",
+        href: `${APP_PLATFORMS}/environments/developer/crossplane`,
       },
       { title: "API", href: `${APP_PLATFORMS}/environments/developer/api` },
       { title: "CLI", href: `${APP_PLATFORMS}/environments/developer/cli` },
@@ -133,7 +150,6 @@ describe("an environment's menu", () => {
       "Workloads",
       "Observability",
       "Activity",
-      "Settings",
       "Developer",
       "Advanced",
     ]);
@@ -158,11 +174,9 @@ describe("an environment's menu", () => {
       { title: "Incidents", href: `${ENVIRONMENT_PATH}/incidents` },
       { title: "Alerts", href: `${ENVIRONMENT_PATH}/alerts` },
     ]);
-    expect(linksIn("Settings")).toEqual([
-      { title: "Settings", href: `${ENVIRONMENT_PATH}/settings` },
-    ]);
     expect(linksIn("Developer")).toEqual([
       { title: "Terraform", href: `${ENVIRONMENT_PATH}/developer/terraform` },
+      { title: "Crossplane", href: `${ENVIRONMENT_PATH}/developer/crossplane` },
       { title: "API", href: `${ENVIRONMENT_PATH}/developer/api` },
       { title: "CLI", href: `${ENVIRONMENT_PATH}/developer/cli` },
       {
@@ -172,6 +186,9 @@ describe("an environment's menu", () => {
     ]);
     expect(linksIn("Advanced")).toEqual([
       { title: "Owners", href: `${ENVIRONMENT_PATH}/owners` },
+      // Its Settings, once a section of its own (#9134).
+      { title: "Settings", href: `${ENVIRONMENT_PATH}/settings` },
+      { title: "Audit Logs", href: `${ENVIRONMENT_PATH}/audit-logs` },
       { title: "Delete Environment", href: `${ENVIRONMENT_PATH}/delete` },
     ]);
 
@@ -191,6 +208,7 @@ describe("an environment's menu", () => {
     ["/traces", "Traces"],
     ["/instances", "Instances"],
     ["/settings", "Settings"],
+    ["/audit-logs", "Audit Logs"],
     ["/delete", "Delete Environment"],
   ])("on %s, %s is the page lit", async (suffix: string, title: string) => {
     goTo(`${ENVIRONMENT_PATH}${suffix}`);

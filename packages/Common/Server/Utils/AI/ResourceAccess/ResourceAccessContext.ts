@@ -17,11 +17,17 @@ import {
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
 } from "./ResourceAccessToolNames";
 
+import {
+  AI_ACTION_RESOURCE_NOUNS,
+  AIActionSentenceValue,
+  aiActionList,
+  aiActionResourceByName,
+} from "../../../../Types/AI/AIActionWords";
 /*
  * The prompt-side view of infrastructure access — the resource-agnostic
  * sibling of ClusterAccessContext, for the Docker and Podman hosts, Docker
- * Swarm, Proxmox, VMware and Ceph clusters, OpenStack clouds, database servers
- * and hosts an incident or alert is linked to.
+ * Swarm, Proxmox, VMware and Ceph clusters, OpenStack clouds, XCP-ng pools,
+ * database servers and hosts an incident or alert is linked to.
  *
  * Two audiences read this: the model, which needs to know which resources
  * it may inspect and how; and, through the model's report, the on-call
@@ -31,13 +37,51 @@ import {
  * output.
  */
 
-// 'Docker host "web-1"', 'Host "web-2"' — how a resource is named in copy.
+/*
+ * 'Docker host "web-1"', 'Host "web-2"' — how a resource is named where it
+ * starts a line or an item of a list for the model: its kind as a label.
+ */
 export function describeResource(status: ResourceAiAccessStatus): string {
   const info: AiResourceTypeInfo | null = isAiResourceType(status.resourceType)
     ? AI_RESOURCE_TYPE_INFO[status.resourceType]
     : null;
 
   return `${info ? info.displayName : "Resource"} "${status.resourceName}"`;
+}
+
+/*
+ * 'host "web-2"', 'Docker host "web-1"' — a resource in the middle of a
+ * sentence: its kind as a sentence says it (describeResourceNoun), never the
+ * label's "Host" beside "Docker host" (#8133). The name stays quoted: it can
+ * sit beside a command, where a bare name would run into it.
+ */
+export function describeResourceInSentence(
+  status: ResourceAiAccessStatus,
+): string {
+  return `${describeResourceNoun(status.resourceType)} "${status.resourceName}"`;
+}
+
+/*
+ * The same resource as a chip says it (#8511): its kind a word of the
+ * module when it is one of a resource's nouns, in the reader's language,
+ * and its name as named; else the English, as data.
+ */
+export function describeResourceWords(data: {
+  noun: string;
+  name: string;
+}): AIActionSentenceValue {
+  return AI_ACTION_RESOURCE_NOUNS.includes(data.noun)
+    ? aiActionList([aiActionResourceByName(data)])
+    : `${data.noun} ${JSON.stringify(data.name)}`;
+}
+
+export function describeResourceInSentenceWords(
+  status: ResourceAiAccessStatus,
+): AIActionSentenceValue {
+  return describeResourceWords({
+    noun: describeResourceNoun(status.resourceType),
+    name: status.resourceName,
+  });
 }
 
 // "the Docker AI agent" — who runs commands on this resource.
@@ -181,7 +225,7 @@ export default class ResourceAccessContext {
     const blocking: Array<ResourceAiAccessGap> = getBlockingGaps(status);
 
     if (blocking.length === 0 && status.isInvestigationReady) {
-      return `OneUptime AI can run read-only commands on ${describeResource(
+      return `OneUptime AI can run read-only commands on ${describeResourceInSentence(
         status,
       )} through ${describeResourceAgent(status)}.`;
     }
@@ -189,12 +233,12 @@ export default class ResourceAccessContext {
     const first: ResourceAiAccessGap | undefined = blocking[0];
 
     if (!first) {
-      return `OneUptime AI could not run commands on ${describeResource(
+      return `OneUptime AI could not run commands on ${describeResourceInSentence(
         status,
       )}.`;
     }
 
-    return `OneUptime AI could not run commands on ${describeResource(
+    return `OneUptime AI could not run commands on ${describeResourceInSentence(
       status,
     )}: ${first.title.charAt(0).toLowerCase()}${first.title.slice(1)}. ${first.nextStep}`;
   }

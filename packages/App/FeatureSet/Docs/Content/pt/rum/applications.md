@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - O `service.name` é a identidade da aplicação e é comparado sem diferenciar maiúsculas de minúsculas: `Storefront-Web` e `storefront-web` são uma única aplicação.
-- Um novo `service.name` inicia uma nova aplicação. A antiga mantém o seu histórico e passa para **Desconectado**, a nova começa vazia, e as duas nunca são mescladas.
+- Um novo `service.name` inicia uma nova aplicação. A antiga mantém o seu histórico e mostra **Sem tráfego recente** quando os dados dela param, a nova começa vazia, e as duas nunca são mescladas.
 - Use um `service.name` por aplicativo, não um por ambiente. Diferencie os ambientes com um rótulo como `oneuptime.label.env=production`, para que eles compartilhem uma aplicação e um histórico.
 
 ### Renomear uma aplicação
@@ -52,13 +52,19 @@ Em seguida, o guia de configuração da aplicação se abre sozinho, com o nome 
 
 Se o projeto já tiver uma aplicação com esse `service.name`, descoberta, adicionada antes ou arquivada, o formulário avisa em vez de criar uma segunda.
 
-## Status da conexão
+## Status
 
-Uma aplicação mostra **Conectado** enquanto a telemetria chega e **Desconectado** após 15 minutos sem nenhuma. Contam tanto a telemetria do OpenTelemetry quanto o tráfego de reprodução de sessões.
+O **Status** de uma aplicação diz se os dados dela estão chegando, e passar o mouse sobre ele diz o que significa. Contam tanto a telemetria do OpenTelemetry quanto o tráfego de reprodução de sessões.
+
+| Status | O que significa |
+| --- | --- |
+| **Recebendo dados** | Chegou telemetria nos últimos 15 minutos. |
+| **Sem tráfego recente** | Chegou telemetria antes, mas nenhuma nos últimos 15 minutos. Um aplicativo só envia dados enquanto as pessoas o usam, então isso é normal quando ninguém está usando, por exemplo à noite. |
+| **Aguardando dados** | Nada chegou ainda: a aplicação foi adicionada manualmente, e o aplicativo dela ainda não enviou nada. A **Visão geral** dela mostra como configurá-la. |
 
 **Visto pela última vez** é atualizado a cada poucos minutos em vez de a cada lote, então pode ficar até cerca de cinco minutos atrás do tráfego real, e os 15 minutos dão margem para isso. O tempo em que o próprio OneUptime estava fora do ar ou colocando em dia a sua fila de ingestão não conta.
 
-**Desconectado** não é um erro por si só: uma ferramenta interna sem visitantes à noite está realmente desconectada. Se há pessoas usando o aplicativo, consulte [Solução de problemas de RUM](/docs/rum/troubleshooting).
+**Sem tráfego recente** não é um erro. Se há pessoas usando o aplicativo agora, a **Visão geral** da aplicação mostra o que verificar, e [Solução de problemas de RUM](/docs/rum/troubleshooting) passa por cada verificação.
 
 ## Rótulos
 
@@ -139,7 +145,7 @@ Para apagar os dados de uma pessoa em vez de uma aplicação inteira, registre u
 
 ## Permissões
 
-Qualquer pessoa com a função Viewer do projeto pode ver as aplicações RUM e a telemetria delas. A reprodução de sessões fica fora dessa função de propósito: listar gravações, assistir a uma e ver quem a assistiu são permissões separadas. Os proprietários e administradores do projeto têm todas elas. Os seletores de permissão mostram cada permissão pelo seu título, aqui em itálico.
+Qualquer pessoa com a função Visualizador do projeto pode ver as aplicações RUM e a telemetria delas. A reprodução de sessões fica fora dessa função de propósito: listar gravações, assistir a uma e ver quem a assistiu são permissões separadas. Os Proprietários do projeto e Administradores do projeto têm todas elas. Os seletores de permissão mostram cada permissão pelo seu título, aqui em itálico.
 
 | Permissão | Permite que um membro |
 | --- | --- |
@@ -157,19 +163,21 @@ Uma divisão útil: dê a um engenheiro de suporte `ReadRumApplication` e `ReadR
 
 ## Alertas sobre dados RUM
 
-A telemetria RUM é feita de registros, métricas e traços comuns, então não existe um monitor RUM separado: os monitores de sempre funcionam com ela. A forma mais rápida de começar é a página **Recomendações** da aplicação, que oferece monitores já limitados à aplicação:
+A telemetria RUM é feita de registros, métricas e traços comuns, então não existe um monitor RUM separado: os monitores de sempre funcionam com ela. A forma mais rápida de começar é a página **Recomendações** da aplicação, que oferece monitores já limitados à aplicação, os que servem para um aplicativo web ou um aplicativo móvel:
 
 | Grupo | Recomendações |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint e Slow Time to First Byte. Consulte [Core Web Vitals](/docs/rum/web-vitals). |
-| Erros | Failed User Operations e Unhandled Browser Exceptions. |
+| Core Web Vitals | Para um aplicativo web: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint e Slow Time to First Byte. Consulte [Core Web Vitals](/docs/rum/web-vitals). |
+| Erros | App Crashes e App Not Responding (ANR) para um aplicativo móvel, e as taxas deles, App Crash Rate e App ANR Rate, para um aplicativo com centenas de sessões por hora, e Daily Crash Rate e Daily ANR Rate, a parcela das instalações de um dia que tiveram uma falha ou travaram; Failed User Operations para os dois, e Unhandled Browser Exceptions para um aplicativo web. |
+| Desempenho | Para um aplicativo móvel: Slow Cold Start, quando uma inicialização a frio leva 5 segundos ou mais, o que o Android vitals considera excessivo, e Frozen Frames, quando um quadro leva mais de 700 ms para ser desenhado. |
+| Disponibilidade | Para um aplicativo móvel: App Stopped Reporting, quando o aplicativo não envia nenhum span por 30 minutos, e Device Stopped Reporting, quando um dos dispositivos dele não envia nenhum por uma hora depois de ter enviado algum na última semana. |
 | Reprodução de sessões | Os quatro [alertas de orçamento de armazenamento](/docs/telemetry/session-replay#alertas-de-orçamento-de-armazenamento), que avisam antes que o limite diário do projeto ou o orçamento mensal da aplicação se esgote. São oferecidos assim que a aplicação grava uma reprodução, e o par mensal quando ela também tem um orçamento mensal. |
 
 Para criar o seu próprio monitor, escolha o que lê o sinal:
 
 - [Monitor de métricas](/docs/monitor/metrics-monitor): uma Core Web Vital, ou qualquer métrica que o seu aplicativo envie.
-- [Monitor de traces](/docs/monitor/traces-monitor): a taxa de erros ou a latência do lado do cliente.
-- [Monitor de logs](/docs/monitor/logs-monitor): um padrão nos registros do navegador.
+- [Monitor de traces](/docs/monitor/traces-monitor): a taxa de erros ou a latência do lado do cliente, ou as inicializações do aplicativo mais lentas que uma duração que você definir.
+- [Monitor de logs](/docs/monitor/logs-monitor): um padrão nos registros do navegador, ou os eventos `app.crash`, `device.anr` e `app.jank` de um aplicativo móvel.
 - [Monitor de exceções](/docs/monitor/exceptions-monitor): exceções do lado do cliente novas ou em alta.
 
 Limite à aplicação o monitor que você criar, para que um serviço de backend com uma assinatura parecida não o dispare.
@@ -180,5 +188,5 @@ Limite à aplicação o monitor que você criar, para que um serviço de backend
 - [Reprodução de sessões](/docs/telemetry/session-replay): Grave o que os usuários viram, com política e retenção próprias.
 - [Regras de rótulos e proprietários](/docs/configuration/label-and-owner-rules): Os dois formulários de regra, passo a passo.
 - [Executar regras em recursos existentes](/docs/configuration/run-rules-now): Aplique uma nova regra às aplicações que você já tem.
-- [Solução de problemas de RUM](/docs/rum/troubleshooting): Quando uma aplicação está faltando, vazia ou aparece como Desconectado.
+- [Solução de problemas de RUM](/docs/rum/troubleshooting): Quando uma aplicação está faltando ou vazia, ou não tem tráfego recente enquanto as pessoas a usam.
 :::

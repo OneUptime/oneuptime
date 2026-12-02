@@ -19,6 +19,11 @@ import {
   getTroubleshootScriptDownloadCommand,
 } from "../../../Components/SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
+import {
+  AgentContainerNames,
+  getAgentContainerNameRows,
+  getSeveralAgentsTopic,
+} from "../../../Components/SetupGuide/AgentContainerNames";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   PROXMOX_NOTIFICATION_TARGET_NAME,
@@ -103,12 +108,50 @@ export const PROXMOX_AGENT_INSTALL_DIR: string = "/opt/oneuptime-proxmox-agent";
  * image below is built on it too.
  */
 export const PROXMOX_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.161.0";
+  "otel/opentelemetry-collector-contrib:0.165.0";
 
 // The containers docker-compose.yml runs (their container_name).
 export const PROXMOX_AGENT_CONTAINER: string = "oneuptime-proxmox-agent";
 export const PROXMOX_EXPORTER_CONTAINER: string = "oneuptime-pve-exporter";
 export const PROXMOX_AI_AGENT_CONTAINER: string = "oneuptime-proxmox-ai-agent";
+/*
+ * Picks the node the collector reads the cluster from: PVE_HOST while its API
+ * answers, else the next node of PVE_NODES that does.
+ */
+export const PROXMOX_FAILOVER_CONTAINER: string = "oneuptime-pve-api-failover";
+
+/*
+ * Each container's name, from .env (#11434): a second cluster's agent on the
+ * same machine needs names of its own. In install.sh's order: the collector,
+ * then COMPANION_CONTAINERS.
+ */
+export const PROXMOX_AGENT_CONTAINER_NAMES: AgentContainerNames = {
+  names: [
+    {
+      variable: "PROXMOX_AGENT_CONTAINER_NAME",
+      container: PROXMOX_AGENT_CONTAINER,
+      role: "collector",
+    },
+    {
+      variable: "PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME",
+      container: PROXMOX_FAILOVER_CONTAINER,
+      role: "API failover sidecar",
+    },
+    {
+      variable: "PROXMOX_PVE_EXPORTER_CONTAINER_NAME",
+      container: PROXMOX_EXPORTER_CONTAINER,
+      role: "bundled exporter",
+    },
+    {
+      variable: "PROXMOX_AI_AGENT_CONTAINER_NAME",
+      container: PROXMOX_AI_AGENT_CONTAINER,
+      role: "AI agent",
+    },
+  ],
+  noun: "cluster",
+  installDir: PROXMOX_AGENT_INSTALL_DIR,
+  suffix: "cluster2",
+};
 
 // The name the guide suggests when it is not installing for a known cluster.
 export const PROXMOX_EXAMPLE_CLUSTER_NAME: string = "my-proxmox-cluster";
@@ -156,16 +199,30 @@ export const PROXMOX_AGENT_COLLECTOR_CONFIG: string = `receivers:
           # to the Proxmox VE API host given in the \`target\` parameter.
           metrics_path: /pve
           params:
-            # Proxmox VE API host the exporter queries: any node of the
-            # cluster, or a virtual IP that fails over between them.
-            target: ["\${env:PVE_HOST}"]
             cluster: ["1"]
             node: ["0"]
           # pve-exporter answers each scrape with a live Proxmox VE API
           # round-trip; 30s keeps the load on pveproxy negligible.
           scrape_interval: 30s
-          static_configs:
-            - targets: ["\${env:PVE_EXPORTER_URL}"]
+          # The node to read the cluster from: PVE_HOST while its API
+          # answers, else the first node of PVE_NODES whose API does (with
+          # the API token, the first that is part of the quorate cluster).
+          # The pve-api-failover container in docker-compose.yml checks them
+          # every 15 seconds and writes its choice to this file, which the
+          # collector reads again as soon as it changes - so the cluster is
+          # still read when PVE_HOST's node goes down, without a virtual IP.
+          file_sd_configs:
+            - files: ["/etc/oneuptime/pve-api/target.json"]
+              refresh_interval: 30s
+          relabel_configs:
+            # The chosen node becomes the exporter's \`target\` parameter...
+            - source_labels: [__address__]
+              target_label: __param_target
+            # ...and the exporter is what is scraped. The scrape's instance
+            # stays the exporter's address, as it always was, so a change of
+            # node changes nothing about the series.
+            - target_label: __address__
+              replacement: "\${env:PVE_EXPORTER_URL}"
         # The exporter's node collectors, once per node: start-on-boot
         # (pve_onboot_status, which Guest Down reads), storage replication
         # (pve_replication_*) and the subscription (pve_subscription_*).
@@ -274,7 +331,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.161.1"
+        value: "0.165.0"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-proxmox" or "oneuptime-proxmox-nodes") and
@@ -301,7 +358,7 @@ exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
 
 service:
   pipelines:
@@ -399,9 +456,7 @@ export function getProxmoxInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   return [
@@ -493,7 +548,7 @@ function getAgentPrerequisites(): Array<string> {
   return [
     "Docker Engine 20.10+ with the Docker Compose v2 plugin, on a machine that can reach every node's Proxmox VE API on port 8006",
     "A root shell on any PVE node, or the Proxmox web UI, to create a read-only API token",
-    "Ideally a machine outside the cluster — an agent that scrapes a single node goes dark exactly when that node dies",
+    "Ideally a machine outside the cluster, or a VM that Proxmox HA restarts on another node — the agent reads the cluster from another node when one goes down, but not when its own machine does",
   ];
 }
 
@@ -567,10 +622,10 @@ function getInstallScriptStep(context: AgentGuideContext): SetupGuideStep {
     }
 
 - ${clusterNamePrompt}
-- **Proxmox VE API host** — any node, e.g. \`192.168.1.10\`, or better a virtual IP that fails over between nodes.
+- **Proxmox VE API host** — any node, e.g. \`192.168.1.10\`. While its API does not answer, the agent reads the cluster from the next node in the list below.
 - **Bundled prometheus-pve-exporter** — answer **Y** unless you already run one.
 - **API token** — the token id and secret from the previous step.
-- **Every node's address** — each node's own address, comma-separated, never a virtual IP. With the token, the script offers the cluster's own list: press Enter to take it.
+- **Every node's address** — each node's own address, comma-separated, never a virtual IP. With the token, the script offers the cluster's own list: press Enter to take it. The agent also reads the cluster from these when the first node is down.
 - **OneUptime AI agent** — whether it may apply fixes; answer **N** to keep it read-only.
 
 It installs to \`${PROXMOX_AGENT_INSTALL_DIR}\`, writes a \`0600\` \`.env\` file and starts everything with Docker Compose. Running the script again reuses everything in that \`.env\` instead of asking again, so it is also how you upgrade.`,
@@ -580,7 +635,7 @@ It installs to \`${PROXMOX_AGENT_INSTALL_DIR}\`, writes a \`0600\` \`.env\` file
 function getDockerComposeStep(context: AgentGuideContext): SetupGuideStep {
   const notes: Array<string> = [
     getClusterNameNote(context),
-    "Set `PVE_HOST` to any node of the cluster — or better, a virtual IP that fails over between nodes.",
+    "Set `PVE_HOST` to any node of the cluster: while its API does not answer, the agent reads the cluster from the next node in `PVE_NODES`, so it needs no virtual IP.",
     `Set \`PVE_NODES\` to every node's own address, in square brackets, never a virtual IP. ${PROXMOX_NODES_REASON}`,
     "Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.",
   ];
@@ -602,7 +657,7 @@ Create a \`.env\` file next to them — it holds the token secret, so keep it pr
 ${codeBlock(
   "bash",
   `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${context.apiKey}
+ONEUPTIME_INGESTION_KEY=${context.apiKey}
 PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}
 PVE_HOST=192.168.1.10
 PVE_NODES=${PROXMOX_EXAMPLE_NODES}
@@ -636,7 +691,7 @@ function getAgentVerifyStep(context: AgentGuideContext): SetupGuideStep {
       ]),
     )}
 
-\`docker compose ps\` lists the collector (\`${PROXMOX_AGENT_CONTAINER}\`), the bundled exporter (\`${PROXMOX_EXPORTER_CONTAINER}\`, unless you use your own) and the OneUptime AI agent (\`${PROXMOX_AI_AGENT_CONTAINER}\`). In the collector's logs, look for \`Everything is ready. Begin running and processing data.\` The cluster then appears automatically in the **Proxmox** section.
+\`docker compose ps\` lists the collector (\`${PROXMOX_AGENT_CONTAINER}\`), the node failover (\`${PROXMOX_FAILOVER_CONTAINER}\`), the bundled exporter (\`${PROXMOX_EXPORTER_CONTAINER}\`, unless you use your own) and the OneUptime AI agent (\`${PROXMOX_AI_AGENT_CONTAINER}\`). In the collector's logs, look for \`Everything is ready. Begin running and processing data.\` The cluster then appears automatically in the **Proxmox** section.
 
 **OneUptime AI agent (on by default, read-only).** AI investigations are on: it lets OneUptime AI investigate incidents and alerts on this cluster with read-only \`pvesh\` requests, and changes nothing unless you allow fixes — see **OneUptime AI agent** under Advanced.`,
   };
@@ -745,15 +800,16 @@ function getEnvironmentVariablesTopic(
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`PROXMOX_CLUSTER_NAME\` | Yes | Cluster identifier shown in OneUptime. Stamped on every metric as the \`proxmox.cluster.name\` resource attribute. Keep it stable — changing it registers a new cluster (default: \`proxmox-cluster\`) |
-| \`PVE_HOST\` | Yes | Proxmox VE API host the exporter reads the cluster from and the AI agent queries: any node, or a virtual IP that fails over between them, e.g. \`192.168.1.10\` |
-| \`PVE_NODES\` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. \`${PROXMOX_EXAMPLE_NODES}\`. Defaults to \`PVE_HOST\` alone, which is enough for a single node. ${PROXMOX_NODES_REASON} |
+| \`PVE_HOST\` | Yes | The node whose Proxmox VE API the exporter reads the cluster from and the AI agent queries, e.g. \`192.168.1.10\`. While its API does not answer, both use the next node in \`PVE_NODES\` that does |
+| \`PVE_NODES\` | On a cluster | Every node's own API address, comma-separated in square brackets, e.g. \`${PROXMOX_EXAMPLE_NODES}\`. Defaults to \`PVE_HOST\` alone, which is enough for a single node. ${PROXMOX_NODES_REASON} The agent also reads the cluster from the next of them when \`PVE_HOST\` goes down. |
 | \`PVE_EXPORTER_URL\` | No | Address (\`host:port\`, no scheme) of prometheus-pve-exporter. Defaults to the bundled exporter (\`pve-exporter:9221\`) |
 | \`PVE_API_TOKEN_ID\` | Bundled exporter and AI agent | Full Proxmox API token id, e.g. \`${PROXMOX_TOKEN_ID}\` (PVEAuditor, read-only) |
 | \`PVE_API_TOKEN_SECRET\` | Bundled exporter and AI agent | Proxmox API token secret |
 | \`PVE_VERIFY_SSL\` | No | Verify the Proxmox API TLS certificate (default: \`false\` — PVE ships self-signed certificates) |
 | \`COMPOSE_PROFILES\` | No | Set to \`pve-exporter\` to start the bundled exporter container |
+${getAgentContainerNameRows(PROXMOX_AGENT_CONTAINER_NAMES, context.method === "install-script")}
 
 The OneUptime AI agent's own settings are under **OneUptime AI agent**.`,
   };
@@ -786,7 +842,7 @@ function getCollectedDataTopic(): SetupGuideTopic {
     title: "What the agent collects",
     summary:
       "Nodes, guests, storage, HA state, backup coverage and replication, with equality-filterable identity attributes.",
-    markdown: `The agent scrapes the exporter every 30 seconds: its cluster collectors once, at \`PVE_HOST\`, and its node collectors once for each node in \`PVE_NODES\`. Every series carries an \`id\` label identifying the resource — \`node/<name>\`, \`qemu/<vmid>\`, \`lxc/<vmid>\`, or \`storage/<node>/<storage>\`:
+    markdown: `The agent scrapes the exporter every 30 seconds: its cluster collectors once, at \`PVE_HOST\` (or the node it reads the cluster from while \`PVE_HOST\` is down), and its node collectors once for each node in \`PVE_NODES\`. Every series carries an \`id\` label identifying the resource — \`node/<name>\`, \`qemu/<vmid>\`, \`lxc/<vmid>\`, or \`storage/<node>/<storage>\`:
 
 | Category | Metrics |
 |----------|---------|
@@ -810,6 +866,26 @@ The collector also splits the \`id\` label into three equality-filterable datapo
 | \`pve.id\` | Everything after the first \`/\` of \`id\` (\`pve1\`, \`100\`, \`pve1/local\`) | \`100\` |
 
 The original \`id\` label is kept untouched.`,
+  };
+}
+
+/*
+ * What happens when a node goes down: the cluster read from the next node of
+ * PVE_NODES (pve-api-failover, and the AI agent's own failover), and the one
+ * thing that stays a single point of failure, the agent's own machine.
+ */
+function getNodeFailoverTopic(): SetupGuideTopic {
+  return {
+    title: "When a node goes down",
+    summary:
+      "The agent reads the cluster from the next node whose API answers, with no virtual IP to set up.",
+    markdown: `The agent reads the whole cluster through one node's API: \`PVE_HOST\`'s while it answers. Every 15 seconds the \`${PROXMOX_FAILOVER_CONTAINER}\` container checks that node, and when its API stops answering the collector reads the cluster from the next node in \`PVE_NODES\` that answers, until \`PVE_HOST\` answers again. With the API token in \`.env\` it also passes over a node that answers but is cut off from the quorate part of the cluster, whose view would report every other node down. The OneUptime AI agent does the same for each of its calls. So when a node fails, **Node Offline** fires for it and the rest of the cluster keeps reporting.
+
+${codeBlock("bash", `docker logs ${PROXMOX_FAILOVER_CONTAINER}`)}
+
+Its logs say which node the cluster is read from, and why.
+
+What it cannot cover is the machine the agent runs on: if that goes down, the whole cluster goes quiet and **Cluster Stopped Reporting** fires. Run the agent off the cluster, or in a VM that Proxmox HA restarts on another node (\`ha-manager add vm:<vmid>\`, on shared storage), and run one agent per cluster: each agent reads the whole cluster, so a second one reports every resource twice. See [When a node goes down](/docs/telemetry/proxmox#when-a-node-goes-down).`,
   };
 }
 
@@ -937,6 +1013,18 @@ Then delete the API token under *Datacenter → Permissions → API Tokens* if y
   };
 }
 
+function getSeveralClustersTopic(context: AgentGuideContext): SetupGuideTopic {
+  return getSeveralAgentsTopic(
+    PROXMOX_AGENT_CONTAINER_NAMES,
+    context.method === "install-script",
+    {
+      title: "Monitoring several clusters",
+      summary:
+        "One agent per cluster, each in a folder of its own with container names of its own.",
+    },
+  );
+}
+
 function getAgentAdvancedTopics(
   context: AgentGuideContext,
 ): Array<SetupGuideTopic> {
@@ -944,10 +1032,12 @@ function getAgentAdvancedTopics(
     getEnvironmentVariablesTopic(context),
     getOwnExporterTopic(context),
     getCollectedDataTopic(),
+    getNodeFailoverTopic(),
     getCollectorConfigTopic(),
     getServiceLogsTopic(context),
     getLabelsTopic(context),
     getAiAgentTopic(),
+    getSeveralClustersTopic(context),
     getUpgradeTopic(context),
   ];
 }
@@ -1048,7 +1138,7 @@ function getNativePushPrerequisites(target: ProxmoxPushTarget): Array<string> {
   return [
     "Proxmox VE **9.0 or later**",
     "The Proxmox web UI, to add a metric server under *Datacenter → Metric Server*",
-    `Every node can reach \`${target.server}\` on port ${target.port}`,
+    `Every node can reach \`${target.server}\` on port \`${target.port}\``,
   ];
 }
 
@@ -1159,7 +1249,7 @@ function getNativePushGuide(context: GuideContext): SetupGuideContent {
   const keyStep: SetupGuideKeyStep = {
     description:
       "Proxmox VE sends its metrics with this key, in the x-oneuptime-token header. Pick an existing key or create a new one — the settings below update to use it.",
-    endpointLabel: "OTLP metrics endpoint",
+    endpointLabel: translationKey("OTLP metrics endpoint"),
     endpointValue: `${context.oneuptimeUrl}${PROXMOX_NATIVE_PUSH_PATH}`,
   };
 

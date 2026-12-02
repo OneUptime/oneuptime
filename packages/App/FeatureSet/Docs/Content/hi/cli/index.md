@@ -97,15 +97,20 @@ oneuptime resources
 
 | कमांड | यह क्या करती है | और पढ़ें |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | API कुंजी और पते को कॉन्टेक्स्ट के रूप में सहेजती है | [प्रमाणीकरण](/docs/cli/authentication#लॉग-इन-करें) |
+| `oneuptime login [api-key] [instance-url]` | API कुंजी और पते की पुष्टि करके उन्हें कॉन्टेक्स्ट के रूप में सहेजती है | [प्रमाणीकरण](/docs/cli/authentication#लॉग-इन-करें) |
 | `oneuptime context list`, `use`, `current`, `delete` | सहेजे कॉन्टेक्स्ट सूचीबद्ध करती है, बदलती है, दिखाती है और हटाती है | [प्रमाणीकरण](/docs/cli/authentication#कॉन्टेक्स्ट) |
 | `oneuptime whoami` | वह URL और API कुंजी दिखाती है जिनका अगली कमांड उपयोग करेगी, और `--check` के साथ यह भी कि OneUptime कुंजी स्वीकार करता है या नहीं | [प्रमाणीकरण](/docs/cli/authentication#देखें-कि-cli-क्या-उपयोग-करेगा) |
+| `oneuptime doctor` | क्रेडेंशियल, सर्वर उपलब्धता, CLI संस्करण मिलान और एडमिन स्वास्थ्य की जाँच करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | सेवा, गंभीरता या समय के आधार पर एप्लिकेशन लॉग क्वेरी या लाइव स्ट्रीम करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | `bash`, `zsh` या `fish` के लिए शेल कम्प्लीशन स्क्रिप्ट प्रिंट करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | चार्ट और OneUptime AI के लिए एक डिप्लॉय, या कोई दूसरा बदलाव, रिकॉर्ड करती है | [डिप्लॉय और बदलाव](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | प्रोजेक्ट की डेटा जाँचों को आपकी रिपॉज़िटरी की एक फ़ाइल से मिला देती है | [कमांड संदर्भ](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | किसी बिल्ड के बाद किसी dbt प्रोजेक्ट के आर्टिफ़ैक्ट डेटा अवलोकनीयता को भेजती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | किसी बिल्ड के बाद किसी iOS ऐप के dSYM भेजती है, ताकि उसके क्रैश और हैंग फ़ंक्शन के नाम से पढ़े जा सकें | [मोबाइल सेटअप](/docs/rum/mobile-setup#अपने-dsym-अपलोड-करें) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | एक तरह के रिकॉर्ड के साथ काम करती है | [संसाधन संचालन](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | किसी संसाधन के फ़ील्ड और उन्हें सेट करने वाले फ़्लैग सूचीबद्ध करती है | [संसाधन संचालन](/docs/cli/resource-operations#किसी-संसाधन-के-फ़ील्ड-देखें) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | घटनाओं, अलर्ट और अनुसूचित रखरखाव पर वही करती है जो डैशबोर्ड के बटन करते हैं | [संसाधन संचालन](/docs/cli/resource-operations#स्वीकार-करें-सुलझाएँ-और-नोट-जोड़ें) |
+| `oneuptime <resource> breakdown`, `export` | `cloud-cost` के लिए किसी अवधि का क्लाउड खर्च बाँटकर दिखाती है, या उसे FOCUS 1.2 फ़ाइल के रूप में एक्सपोर्ट करती है | [रिपोर्ट और एक्सपोर्ट](/docs/telemetry/cloud-costs#रिपोर्ट-और-एक्सपोर्ट) |
 | `oneuptime resources` | रिकॉर्ड के प्रकार उनकी कमांड के साथ सूचीबद्ध करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | CLI का संस्करण प्रिंट करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | किसी कमांड की सहायता दिखाती है | [सहायता पाएँ](#सहायता-पाएँ) |

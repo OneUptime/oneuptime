@@ -13,8 +13,9 @@ name: Terraform Provider E2E Tests
 # number>", the group cancel-closed-pr-runs.yml joins to stop it.
 #
 # The nightly run has a group of its own too. github.event.schedule, the cron
-# line that started it, is set on scheduled runs only, so a push to master that
-# lands while the nightly run is going neither cancels it nor is cancelled by it.
+# line that started it, is set on scheduled runs only, so a run started by hand
+# on main while the nightly run is going neither cancels it nor is cancelled by
+# it.
 # Tests/Ops/ReleaseE2ePipeline.test.js holds the release and nightly groups, and
 # CancelClosedPrRuns.test.js the pull request's.
 concurrency:
@@ -27,13 +28,11 @@ permissions:
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-      - master
-      - develop
-  # Nightly, on master. HashiCorp asks the providers it lists as Partner for
-  # tests that run nightly as a GitHub Action, and it gives master a run on
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  # Nightly, on main. HashiCorp asks the providers it lists as Partner for
+  # tests that run nightly as a GitHub Action, and it gives main a run on
   # the days nothing merges.
   schedule:
     - cron: "43 2 * * *"
@@ -46,6 +45,12 @@ on:
       release_run_id:
         type: string
         required: false
+      # Optional pre-generated Terraform/ artifact from release.yml so this
+      # workflow does not regenerate the provider a second time.
+      provider_artifact:
+        type: string
+        required: false
+        default: ""
 
 jobs:
   terraform-e2e-tests:
@@ -56,6 +61,15 @@ jobs:
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       APP_TAG: latest
+      # Consistent with GoReleaser and Crossplane so Go steps share GOCACHE.
+      CGO_ENABLED: "0"
+      # Go's soft memory limit, for every step that compiles the provider. A
+      # guard rail: compiled as one package the provider took the compiler
+      # ~15 GB of the runner's 16 without it, and the job lost its runner;
+      # split into packages, a compile holds under 1 GiB
+      # (Scripts/TerraformProvider/Core/GoCommand.ts). terraform, tofu and
+      # docker are Go programs too, far below it.
+      GOMEMLIMIT: 10GiB
       # Terraform phones checkpoint-api.hashicorp.com for an update check on
       # every command; nothing here wants that network call.
       CHECKPOINT_DISABLE: 1
@@ -195,11 +209,14 @@ jobs:
           node-version: 26
           cache: 'npm'
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-          cache: true
+      # The Go every release build uses (.github/actions/setup-release-toolchain,
+      # #11464): the provider this suite tests is built as the release that
+      # waits for it builds the provider it publishes. No Go cache, as in the
+      # Terraform Provider Generation workflow: setup-go keys it on a go.sum
+      # the repository does not have at its root, so it restored nothing and
+      # only warned.
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
 
       # Both engines are installed because the suite runs end to end twice, once
       # each. The wrappers that hashicorp/setup-terraform and
@@ -235,9 +252,9 @@ jobs:
       #     run-tests.sh points both engines at (TF_E2E_PROVIDER_MIRROR), so
       #     `init` for hashicorp/random does not reach a registry either.
       #
-      # Caches written by master runs are visible to pull requests and to the
+      # Caches written by main runs are visible to pull requests and to the
       # `release` branch, so a release -- which calls this workflow as a gate
-      # -- restores the copies master already verified.
+      # -- restores the copies main already verified.
       - name: Restore pinned Terraform, OpenTofu and providers from the Actions cache
         id: pinned-tools-cache
         uses: actions/cache/restore@v4
@@ -319,28 +336,42 @@ jobs:
           check_version terraform "Terraform v${TERRAFORM_VERSION}"
           check_version tofu "OpenTofu v${TOFU_VERSION}"
 
+      - name: Download pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.provider_artifact }}
+          path: Terraform
+
       # Dependencies are installed and the provider is generated BEFORE the
       # OneUptime services stack starts: generation loads the whole codebase
       # through ts-node and shells out to the Go toolchain, and overlapping
       # that memory peak with the running services kills the CI runner.
+      # Skipped when release.yml already generated the provider once and passed
+      # it via inputs.provider_artifact.
       - name: Clean node_modules
+        if: ${{ inputs.provider_artifact == '' }}
         # Avoids permission issues with npm cache in CI.
         run: rm -rf packages/Common/node_modules Scripts/node_modules || true
 
       - name: Install root dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
 
       - name: Install Common dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
         with:
           working-directory: packages/Common
 
       - name: Install Script dependencies
+        if: ${{ inputs.provider_artifact == '' }}
         uses: ./.github/actions/npm-install
         with:
           working-directory: Scripts
 
       - name: Generate Terraform provider
+        if: ${{ inputs.provider_artifact == '' }}
         run: npm run generate-terraform-provider
 
       - name: Vet and unit test generated provider
@@ -348,7 +379,16 @@ jobs:
         run: |
           go mod tidy
           go vet ./...
-          go test ./...
+          go test -trimpath ./...
+
+      # release.yml strips the compiled provider binary before uploading the
+      # shared artifact, so when inputs.provider_artifact is used and
+      # "Generate Terraform provider" was skipped, compile the binary here
+      # before validate-docs-examples.sh runs against it.
+      - name: Build pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        working-directory: Terraform/terraform-provider-oneuptime
+        run: go build -o terraform-provider-oneuptime
 
       # Every "Example Usage" block on the provider's registry pages, validated
       # against the provider just built, by both engines. An example with a
@@ -440,8 +480,25 @@ jobs:
       # That also means the status-check timeout no longer spaces attempts out,
       # so the wait between them is set here: the action's default of ten
       # seconds is shorter than most registry or network hiccups.
+      #
+      # ONEUPTIME_DEV_WATCH_FRONTENDS=false: the App builds its frontends once
+      # and watches none of them (packages/App/scripts/dev.sh). A watcher per
+      # frontend is for someone editing them: each one builds its frontend
+      # again, the five at once, while the API boots and sets up the databases,
+      # and then holds its module graph in memory. Measured on 4 CPUs, the five
+      # held 12.0 GiB, 6.1 GiB of it the Dashboard's, and with the API's first
+      # boot the containers took 17.1 GiB, more than this runner's 16 GB. Jobs
+      # lost their runner here, three to four minutes after the app started
+      # ("The runner has received a shutdown signal", or "lost communication
+      # with the server"), and never got to dump the containers' logs. Without
+      # the watchers the boot peaks at 8.3 GiB, while the Dashboard is built
+      # and before the API starts, and the stack settles at 3 GiB (9 GiB with
+      # them). Tests/Ops/DevFrontendWatchers.test.js and the harness self-test
+      # hold the bring-up to it.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
+        env:
+          ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
           timeout_minutes: 30
           max_attempts: 3

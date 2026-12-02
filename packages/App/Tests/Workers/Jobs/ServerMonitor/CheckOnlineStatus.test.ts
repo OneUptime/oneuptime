@@ -114,7 +114,9 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
+import MonitorHeartbeatState from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import OnCallPageTiming from "Common/Server/Utils/OnCall/OnCallPageTiming";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/ServerMonitor/CheckOnlineStatus";
@@ -192,24 +194,11 @@ function stepsWithCheckOn(checkOn: CheckOn): MonitorSteps {
   } as unknown as MonitorSteps;
 }
 
-// A monitor as the SWEEP returns it: _id + monitorSteps only.
+// A monitor as the SWEEP returns it: carries all fields needed without a per-monitor re-fetch (#11746).
 function makeSweepMonitor(data: {
   id: ObjectID;
-  monitorSteps?: MonitorSteps | undefined;
-}): Monitor {
-  const monitor: Monitor = new Monitor(data.id);
-
-  if (data.monitorSteps) {
-    monitor.monitorSteps = data.monitorSteps;
-  }
-
-  return monitor;
-}
-
-// A monitor as the RE-FETCH returns it: the slim select, no monitorSteps.
-function makeRefetchedMonitor(data: {
-  id: ObjectID;
   projectId?: ObjectID | undefined;
+  monitorSteps?: MonitorSteps | undefined;
   serverMonitorRequestReceivedAt?: Date | undefined;
   serverMonitorResponse?: ServerMonitorResponse | undefined;
 }): Monitor {
@@ -218,6 +207,10 @@ function makeRefetchedMonitor(data: {
 
   if (data.projectId) {
     monitor.projectId = data.projectId;
+  }
+
+  if (data.monitorSteps) {
+    monitor.monitorSteps = data.monitorSteps;
   }
 
   if (data.serverMonitorRequestReceivedAt) {
@@ -279,9 +272,12 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
       ACTIVE_PROJECT_QUERY,
     );
     monitorResourceMock.mockResolvedValue(undefined);
+    jest
+      .spyOn(MonitorHeartbeatState, "getLatestArrivals")
+      .mockResolvedValue(new Map());
   });
 
-  test("sweeps stale Server monitors with monitorSteps in the select and the enabled/active gates", async () => {
+  test("sweeps stale Server monitors with all required columns on the sweep page (zero triple-fetch)", async () => {
     await runWorkerTick();
 
     expect(monitorService.findBy).toHaveBeenCalledTimes(1);
@@ -295,21 +291,27 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     expect(sweep.query["serverMonitorRequestReceivedAt"]).toEqual(
       lteOrNullSentinel(THRESHOLD),
     );
-    // the whole point of the change: the sweep row carries monitorSteps.
-    expect(sweep.select).toEqual({ _id: true, monitorSteps: true });
+    expect(sweep.select).toEqual({
+      _id: true,
+      projectId: true,
+      monitorSteps: true,
+      serverMonitorRequestReceivedAt: true,
+      createdAt: true,
+      serverMonitorResponse: true,
+    });
   });
 
   test("a monitor whose steps have no Is Online filter is dropped on the sweep row: no re-fetch, no evaluation", async () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.ResponseTime),
       }),
     ]);
 
     await runWorkerTick();
 
-    // THE query this change eliminates: the per-monitor freshness re-fetch.
     expect(monitorService.findOneBy).not.toHaveBeenCalled();
     expect(monitorResourceMock).not.toHaveBeenCalled();
     expect(mockedLogger.error).not.toHaveBeenCalled();
@@ -317,7 +319,7 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
 
   test("a monitor with no monitorSteps at all is skipped before everything", async () => {
     monitorService.findBy.mockResolvedValue([
-      makeSweepMonitor({ id: MONITOR_A_ID }),
+      makeSweepMonitor({ id: MONITOR_A_ID, projectId: PROJECT_ID }),
     ]);
 
     await runWorkerTick();
@@ -327,51 +329,26 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("a monitor with an Is Online filter is re-fetched WITHOUT monitorSteps, against the same staleness threshold, and evaluated from the re-fetched row", async () => {
-    const refetchedReceivedAt: Date = new Date("2026-07-27T09:50:00.000Z");
+  test("a monitor with an Is Online filter is evaluated directly from the sweep row with ZERO findOneBy re-fetch", async () => {
+    const receivedAt: Date = new Date("2026-07-27T09:50:00.000Z");
 
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
-        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
-      }),
-    ]);
-    monitorService.findOneBy.mockResolvedValue(
-      makeRefetchedMonitor({
-        id: MONITOR_A_ID,
         projectId: PROJECT_ID,
-        serverMonitorRequestReceivedAt: refetchedReceivedAt,
+        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: receivedAt,
         serverMonitorResponse: {
           requestReceivedAt: new Date("2026-07-27T09:40:00.000Z"),
           hostname: "refetched-host",
         } as ServerMonitorResponse,
       }),
-    );
+    ]);
 
     await runWorkerTick();
 
-    expect(monitorService.findOneBy).toHaveBeenCalledTimes(1);
-
-    const refetch: FindArgs = monitorService.findOneBy.mock
-      .calls[0]![0] as FindArgs;
-
-    // the slim select: monitorSteps is deliberately NOT re-fetched.
-    expect(refetch.select).toEqual({
-      _id: true,
-      projectId: true,
-      serverMonitorRequestReceivedAt: true,
-      createdAt: true,
-      serverMonitorResponse: true,
-    });
-    expect(refetch.select["monitorSteps"]).toBeUndefined();
-
-    // freshness is re-checked with the SAME threshold the sweep used.
-    expect((refetch.query["_id"] as ObjectID).toString()).toBe(
-      MONITOR_A_ID.toString(),
-    );
-    expect(refetch.query["serverMonitorRequestReceivedAt"]).toEqual(
-      lteOrNullSentinel(THRESHOLD),
-    );
+    // Triple-fetch eliminated (#11746): zero per-monitor findOneBy queries.
+    expect(monitorService.findOneBy).not.toHaveBeenCalled();
 
     expect(monitorResourceMock).toHaveBeenCalledTimes(1);
 
@@ -382,12 +359,43 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     expect(payload.projectId.toString()).toBe(PROJECT_ID.toString());
     // the worker-side check only validates liveness, never re-runs criteria.
     expect(payload.onlyCheckRequestReceivedAt).toBe(true);
-    // built from the RE-FETCHED row: the column wins over the response blob.
-    expect(payload.requestReceivedAt.getTime()).toBe(
-      refetchedReceivedAt.getTime(),
-    );
+    // the column wins over the response blob.
+    expect(payload.requestReceivedAt.getTime()).toBe(receivedAt.getTime());
     expect(payload.hostname).toBe("refetched-host");
     expect(payload.timeNow?.getTime()).toBe(NOW.getTime());
+  });
+
+  /*
+   * A page this check starts is timed from the record's creation, as
+   * before: its moment is the last report's, long before what it found -
+   * not when OneUptime received that report (dataReceivedAt, issue #6647),
+   * which the stored response now carries.
+   */
+  test("a check that no report came is not timed from when the last report was received", async () => {
+    const lastReportReceivedAt: Date = new Date("2026-07-27T09:40:01.000Z");
+
+    monitorService.findBy.mockResolvedValue([
+      makeSweepMonitor({
+        id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
+        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: new Date("2026-07-27T09:40:00.000Z"),
+        serverMonitorResponse: {
+          requestReceivedAt: new Date("2026-07-27T09:40:00.000Z"),
+          dataReceivedAt: lastReportReceivedAt,
+          hostname: "web-1",
+        } as ServerMonitorResponse,
+      }),
+    ]);
+
+    await runWorkerTick();
+
+    const payload: ServerMonitorResponse = monitorResourceMock.mock
+      .calls[0]![0] as ServerMonitorResponse;
+
+    expect(payload.onlyCheckRequestReceivedAt).toBe(true);
+    expect("dataReceivedAt" in payload).toBe(false);
+    expect(OnCallPageTiming.getMonitorDataReceivedAt(payload)).toBeUndefined();
   });
 
   test("requestReceivedAt falls back to the stored response's requestReceivedAt when the column is unset", async () => {
@@ -396,18 +404,13 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
-        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
-      }),
-    ]);
-    monitorService.findOneBy.mockResolvedValue(
-      makeRefetchedMonitor({
-        id: MONITOR_A_ID,
         projectId: PROJECT_ID,
+        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
         serverMonitorResponse: {
           requestReceivedAt: responseReceivedAt,
         } as ServerMonitorResponse,
       }),
-    );
+    ]);
 
     await runWorkerTick();
 
@@ -423,12 +426,10 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
       }),
     ]);
-    monitorService.findOneBy.mockResolvedValue(
-      makeRefetchedMonitor({ id: MONITOR_A_ID, projectId: PROJECT_ID }),
-    );
 
     await runWorkerTick();
 
@@ -439,32 +440,39 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     expect(payload.hostname).toBe("");
   });
 
-  test("a null re-fetch (a response arrived since the sweep) is skipped silently", async () => {
+  test("a monitor with a fresh Redis arrival within 3 minutes is skipped silently via pipelined MGET", async () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
       }),
     ]);
-    monitorService.findOneBy.mockResolvedValue(null);
+    jest
+      .spyOn(MonitorHeartbeatState, "getLatestArrivals")
+      .mockResolvedValue(
+        new Map<string, Date>([
+          [
+            MONITOR_A_ID.toString().toLowerCase(),
+            new Date(NOW.getTime() - 30_000),
+          ],
+        ]),
+      );
 
     await runWorkerTick();
 
-    expect(monitorService.findOneBy).toHaveBeenCalledTimes(1);
+    expect(monitorService.findOneBy).not.toHaveBeenCalled();
     expect(monitorResourceMock).not.toHaveBeenCalled();
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("a re-fetched row missing projectId is logged and skipped", async () => {
+  test("a sweep row missing projectId is logged and skipped", async () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
       }),
     ]);
-    monitorService.findOneBy.mockResolvedValue(
-      makeRefetchedMonitor({ id: MONITOR_A_ID }),
-    );
 
     await runWorkerTick();
 
@@ -478,24 +486,17 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
     monitorService.findBy.mockResolvedValue([
       makeSweepMonitor({
         id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: new Date("2026-07-27T09:50:00.000Z"),
       }),
       makeSweepMonitor({
         id: MONITOR_B_ID,
+        projectId: PROJECT_ID,
         monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: new Date("2026-07-27T09:50:00.000Z"),
       }),
     ]);
-
-    monitorService.findOneBy.mockImplementation((args: FindArgs) => {
-      const id: ObjectID = args.query["_id"] as ObjectID;
-      return Promise.resolve(
-        makeRefetchedMonitor({
-          id: id,
-          projectId: PROJECT_ID,
-          serverMonitorRequestReceivedAt: new Date("2026-07-27T09:50:00.000Z"),
-        }),
-      );
-    });
 
     monitorResourceMock.mockImplementation(
       (response: ServerMonitorResponse) => {
@@ -508,8 +509,7 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
 
     await runWorkerTick();
 
-    // both monitors were re-fetched and both handed to monitorResource...
-    expect(monitorService.findOneBy).toHaveBeenCalledTimes(2);
+    expect(monitorService.findOneBy).not.toHaveBeenCalled();
     expect(monitorResourceMock).toHaveBeenCalledTimes(2);
 
     const monitorIds: Array<string> = monitorResourceMock.mock.calls.map(
@@ -522,9 +522,14 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
       MONITOR_B_ID.toString(),
     ]);
 
-    // ...and the failure was logged per-monitor, not swallowed globally.
+    /*
+     * ...and the failure was logged per-monitor, not swallowed globally:
+     * logMonitorEvaluationError (#8069) logs the line, then the error, each
+     * with the log attributes it was handed - none here.
+     */
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining(MONITOR_A_ID.toString()),
+      undefined,
     );
   });
 });

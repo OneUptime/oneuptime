@@ -318,7 +318,7 @@ const ConditionEditor: FunctionComponent<ConditionEditorProps> = (
         );
       case ConditionPhrasePartKind.Missing:
         return (
-          <span key={index} className="italic text-gray-400">
+          <span key={index} className="italic text-gray-500">
             {part.text}
           </span>
         );
@@ -436,6 +436,8 @@ const ConditionEditor: FunctionComponent<ConditionEditorProps> = (
                     compareAsType || ConditionValueType.Text,
                     state.valueToCheck,
                   )}
+                  // A sentence around an example, in the reader's words here.
+                  isPlaceholderTranslated={true}
                   ariaLabel={COMPARE_WITH_LABEL}
                   dataTestId={CONDITION_TEST_IDS.compareWith}
                   error={touched.compareWith ? errors.compareWith : undefined}

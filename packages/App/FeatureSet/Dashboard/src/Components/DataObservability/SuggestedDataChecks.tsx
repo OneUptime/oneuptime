@@ -1,4 +1,7 @@
 import DataObservabilityApi from "./DataObservabilityApi";
+import { getDataCheckAlertConditionWords } from "./DataCheckAlertConditionWords";
+import { getDataCheckTypeLabel } from "./DataCheckTypeWords";
+import DataCheckFactsLine from "./DataCheckFactsLine";
 import RecommendationDismissalUtil from "../Recommendations/RecommendationDismissalUtil";
 import DataAsset from "Common/Models/DatabaseModels/DataAsset";
 import DataCheck from "Common/Models/DatabaseModels/DataCheck";
@@ -12,6 +15,7 @@ import {
 } from "Common/Types/DataObservability/DataAssetColumn";
 import {
   DataCheckSuggestion,
+  DataCheckSuggestionWords,
   ExistingDataCheck,
   suggestDataChecks,
   SuggestionTable,
@@ -22,8 +26,11 @@ import { getDataTableKey } from "Common/Types/DataObservability/DataObservabilit
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import RecommendationType from "Common/Types/Recommendation/RecommendationType";
+import { translationKey } from "Common/Types/Translator";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -48,8 +55,74 @@ export interface ComponentProps {
 // Dismissals of suggested checks are kept per table.
 export const SUGGESTION_RESOURCE_TYPE: string = "DataAsset";
 
+/*
+ * A suggested check's name, what it measures and when it alerts, and the
+ * line that says why it is suggested.
+ */
+export const SUGGESTED_CHECK_NAME_TEST_ID: string = "suggested-check-name";
+export const SUGGESTED_CHECK_FACTS_TEST_ID: string = "suggested-check-facts";
+export const SUGGESTED_CHECK_REASON_TEST_ID: string = "suggested-check-reason";
+
+// Why the suggestions could not be read, added or dismissed.
+export const SUGGESTED_CHECKS_ERROR_TEST_ID: string = "suggested-checks-error";
+
+/*
+ * What did not happen, said first when nobody explained why (#7530): the
+ * suggestions were not read, a check was not added, or a suggestion was
+ * not dismissed.
+ */
+export const SuggestedChecksWhatFailed: {
+  read: string;
+  add: string;
+  dismiss: string;
+} = {
+  read: translationKey("The suggested checks could not be loaded."),
+  add: translationKey("The check was not added."),
+  dismiss: translationKey("The suggestion was not dismissed."),
+};
+
+// Why the card's last read or button failed, and which it was.
+interface CardError {
+  message: string;
+  whatFailed: string;
+}
+
+/*
+ * Each suggestion's row: its words, and its Add and Dismiss beside them
+ * once the card is wide enough for both (a container query, 36rem), under
+ * them before that. Keyed to the viewport (md), the buttons stood beside
+ * the words from 768px, where the card beside the table's side menu is
+ * some 430px wide: the words had 150px, a German column's name broke
+ * mid-word ("primary_billing_conta / ct_email") and a reason ran to seven
+ * lines.
+ */
+export const SUGGESTED_CHECKS_LIST_CLASS_NAME: string =
+  "divide-y divide-gray-100 [container-type:inline-size]";
+
+export const SUGGESTED_CHECK_ROW_CLASS_NAME: string =
+  "flex flex-col gap-3 py-3 [@container(min-width:36rem)]:flex-row [@container(min-width:36rem)]:items-center [@container(min-width:36rem)]:justify-between [@container(min-width:36rem)]:gap-4";
+
+/*
+ * The row's buttons, at the start of their line under the words: a NORMAL
+ * button used to keep a dialog footer's margin from md up (md:ml-3), and
+ * Add stood 12px in from the words above it.
+ *
+ * Each button's words stay on one line (whitespace-nowrap). Below md, Add
+ * used to be as wide as the row (a NORMAL button's w-full) and Dismiss as
+ * wide as its words, so the two shrank together and Dismiss gave up most
+ * of its width: on a phone, Japanese broke it mid-word ("非表 / 示"), and
+ * Persian's two words stacked in a button half as wide as they are. Each
+ * is now as wide as its own words.
+ */
+export const SUGGESTED_CHECK_BUTTONS_CLASS_NAME: string =
+  "flex shrink-0 gap-2 whitespace-nowrap";
+
 // The most other tables of the store read to find what a reference points at.
 const MAX_OTHER_TABLES: number = 1000;
+
+// The most a check's name and description hold.
+const MAX_CHECK_NAME_LENGTH: number = 100;
+const MAX_CHECK_DESCRIPTION_LENGTH: number = 500;
 
 /*
  * The checks this table's columns call for (DataCheckSuggestions), offered
@@ -66,7 +139,27 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
   );
   const [readCount, setReadCount] = useState<number>(0);
   const [working, setWorking] = useState<Set<string>>(new Set());
-  const [error, setError] = useState<string>("");
+  const [error, setError] = useState<CardError | null>(null);
+
+  /*
+   * A suggestion's name or reason in the reader's language (#7221), with
+   * the column, table and data type it names as they are. Drawn, each name
+   * is set apart where it could move the words around it; saved, it is
+   * not - the marks are characters, and would be kept in the check.
+   */
+  const wordsOf: (
+    words: DataCheckSuggestionWords,
+    options: { isDrawn: boolean },
+  ) => string = (
+    words: DataCheckSuggestionWords,
+    options: { isDrawn: boolean },
+  ): string => {
+    return translator.translateTemplate(
+      words.template,
+      words.values,
+      options.isDrawn ? { setsValuesApart: true } : undefined,
+    );
+  };
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -149,7 +242,10 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
 
     read().catch((err: unknown) => {
       if (isCurrent) {
-        setError(API.getFriendlyMessage(err));
+        setError({
+          message: API.getFriendlyMessage(err),
+          whatFailed: SuggestedChecksWhatFailed.read,
+        });
       }
     });
 
@@ -186,8 +282,14 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
     }
 
     check.dataAssetId = props.dataAssetId;
-    check.name = suggestion.name.slice(0, 100);
-    check.description = suggestion.reason;
+    // Added as the reader read it: its name and why, in their language.
+    check.name = wordsOf(suggestion.nameWords, { isDrawn: false }).slice(
+      0,
+      MAX_CHECK_NAME_LENGTH,
+    );
+    check.description = wordsOf(suggestion.reasonWords, {
+      isDrawn: false,
+    }).slice(0, MAX_CHECK_DESCRIPTION_LENGTH);
     check.checkType = suggestion.checkType;
     check.intervalInMinutes = DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES;
     check.alertCondition = suggestion.alertCondition;
@@ -235,7 +337,7 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
   ) => Promise<void> = async (
     chosen: Array<DataCheckSuggestion>,
   ): Promise<void> => {
-    setError("");
+    setError(null);
 
     for (const suggestion of chosen) {
       markWorking(suggestion.id, true);
@@ -243,7 +345,10 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
       try {
         await add(suggestion);
       } catch (err) {
-        setError(API.getFriendlyMessage(err));
+        setError({
+          message: API.getFriendlyMessage(err),
+          whatFailed: SuggestedChecksWhatFailed.add,
+        });
       }
 
       markWorking(suggestion.id, false);
@@ -258,7 +363,7 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
   const dismiss: (suggestion: DataCheckSuggestion) => Promise<void> = async (
     suggestion: DataCheckSuggestion,
   ): Promise<void> => {
-    setError("");
+    setError(null);
     markWorking(suggestion.id, true);
 
     try {
@@ -274,7 +379,10 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
         });
       });
     } catch (err) {
-      setError(API.getFriendlyMessage(err));
+      setError({
+        message: API.getFriendlyMessage(err),
+        whatFailed: SuggestedChecksWhatFailed.dismiss,
+      });
     }
 
     markWorking(suggestion.id, false);
@@ -301,34 +409,70 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
         },
       ]}
     >
-      <div className="px-6 pb-6">
-        {error ? <p className="mb-3 text-sm text-red-600">{error}</p> : <></>}
-        <ul className="divide-y divide-gray-100">
+      <div>
+        {error ? (
+          /*
+           * Why the suggestions could not be read, added or dismissed, in
+           * the reader's language (#7530): an error nobody explained says
+           * what failed, why, what to do next and its reference; the
+           * server's own refusals are keys of the locales. A message the
+           * reader's language has no words for is a line of its own, read
+           * the way its words are, so on an Arabic or Persian page it
+           * keeps its full stop at its end, as each suggestion's name and
+           * reason do.
+           */
+          <ErrorLine
+            message={error.message}
+            whatFailed={translator.translateText(error.whatFailed)}
+            className="mb-3 break-words text-sm text-red-600"
+            dataTestId={SUGGESTED_CHECKS_ERROR_TEST_ID}
+          />
+        ) : (
+          <></>
+        )}
+        <ul className={SUGGESTED_CHECKS_LIST_CLASS_NAME}>
           {suggestions.map((suggestion: DataCheckSuggestion): ReactElement => {
             return (
               <li
                 key={suggestion.id}
-                className="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between"
+                className={SUGGESTED_CHECK_ROW_CLASS_NAME}
               >
-                <div className="min-w-0 space-y-1">
-                  <span className="block font-medium text-gray-900">
-                    {suggestion.name}
-                  </span>
-                  <span className="block text-xs text-gray-500">
-                    {translator.translateText(suggestion.checkType) ||
-                      suggestion.checkType}
-                    {" · "}
-                    {translator.translateText(suggestion.alertCondition) ||
-                      suggestion.alertCondition}
-                    {suggestion.alertThreshold !== undefined
-                      ? ` ${suggestion.alertThreshold}`
-                      : ""}
-                  </span>
-                  <span className="block text-sm text-gray-600">
-                    {suggestion.reason}
-                  </span>
+                <div className="min-w-0 space-y-1 [@container(min-width:36rem)]:flex-1">
+                  {/*
+                   * The suggestion's name and reason, in the reader's
+                   * language with the names it gives set apart: each line
+                   * reads the way its words do, so a line the language has
+                   * no words for yet reads as English, its full stop at its
+                   * end, on an Arabic or Persian page too.
+                   */}
+                  <IsolatedLine
+                    as="span"
+                    text={wordsOf(suggestion.nameWords, { isDrawn: true })}
+                    className="block break-words font-medium text-gray-900"
+                    dataTestId={SUGGESTED_CHECK_NAME_TEST_ID}
+                  />
+                  <DataCheckFactsLine
+                    facts={[
+                      getDataCheckTypeLabel({
+                        translator: translator,
+                        checkType: suggestion.checkType,
+                      }),
+                      getDataCheckAlertConditionWords({
+                        translator: translator,
+                        condition: suggestion.alertCondition,
+                        threshold: suggestion.alertThreshold,
+                      }),
+                    ]}
+                    dataTestId={SUGGESTED_CHECK_FACTS_TEST_ID}
+                  />
+                  <IsolatedLine
+                    as="span"
+                    text={wordsOf(suggestion.reasonWords, { isDrawn: true })}
+                    className="block break-words text-sm text-gray-600"
+                    dataTestId={SUGGESTED_CHECK_REASON_TEST_ID}
+                  />
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className={SUGGESTED_CHECK_BUTTONS_CLASS_NAME}>
                   <Button
                     title="Add"
                     buttonStyle={ButtonStyleType.NORMAL}

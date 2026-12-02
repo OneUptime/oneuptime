@@ -16,23 +16,24 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ProxmoxRateChart from "../../../Components/Proxmox/ProxmoxRateChart";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
-import { formatBytes } from "../Utils/ProxmoxResourceUtils";
+import { formatBytesForChart } from "../Utils/ProxmoxResourceUtils";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { PROXMOX_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ProxmoxMetricDescriptions";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * Curated MetricView presets sharing one time-range state — explicitly
@@ -132,7 +133,7 @@ function getComputeQueries(cluster: string): Array<MetricQueryConfigData> {
         metricName: "pve_memory_usage_bytes",
         aggregation: AggregationType.Avg,
         scope: "node",
-        yAxisFormatter: formatBytes,
+        yAxisFormatter: formatBytesForChart,
       },
       cluster,
     ),
@@ -166,7 +167,7 @@ function getGuestQueries(cluster: string): Array<MetricQueryConfigData> {
         metricName: "pve_memory_usage_bytes",
         aggregation: AggregationType.Avg,
         scope: "guest",
-        yAxisFormatter: formatBytes,
+        yAxisFormatter: formatBytesForChart,
       },
       cluster,
     ),
@@ -223,7 +224,7 @@ function getStorageQueries(cluster: string): Array<MetricQueryConfigData> {
         metricName: "pve_disk_usage_bytes",
         aggregation: AggregationType.Avg,
         scope: "storage",
-        yAxisFormatter: formatBytes,
+        yAxisFormatter: formatBytesForChart,
       },
       cluster,
     ),
@@ -283,7 +284,7 @@ const ProxmoxClusterInsights: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="chart" />;
   }
 
   if (error) {
@@ -311,7 +312,10 @@ const ProxmoxClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.CPUChip, "Compute")}
         description="CPU and memory usage across all nodes in the cluster."
-        queryConfigs={getComputeQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getComputeQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -320,7 +324,10 @@ const ProxmoxClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.Cube, "Guests")}
         description="CPU and memory usage across all VMs and containers."
-        queryConfigs={getGuestQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getGuestQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -329,7 +336,10 @@ const ProxmoxClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.Database, "Storage")}
         description="Storage volume usage plus per-second disk read/write throughput across the cluster."
-        queryConfigs={getStorageQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getStorageQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -337,10 +347,16 @@ const ProxmoxClusterInsights: FunctionComponent<
           return (
             <div className="group/zoomhint">
               <div className="mb-2 flex items-center gap-1 text-sm font-medium text-gray-700">
-                {translator.translateText("Disk Throughput")}
-                <InfoTooltip
+                <WordsWithInfoTooltip
+                  className="min-w-0"
+                  text={
+                    translator.translateText("Disk Throughput") ||
+                    "Disk Throughput"
+                  }
                   label="Disk Throughput"
-                  text={PROXMOX_METRIC_DESCRIPTIONS.insightsDiskThroughput}
+                  description={
+                    PROXMOX_METRIC_DESCRIPTIONS.insightsDiskThroughput
+                  }
                 />
                 <TimeRangeZoomHint
                   revealOnHover={true}
@@ -365,7 +381,10 @@ const ProxmoxClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.ArrowPath, "Replication")}
         description="Storage replication job duration and failed sync counts (pvesr). Charts are empty when this cluster has no replication jobs configured."
-        queryConfigs={getReplicationQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getReplicationQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}

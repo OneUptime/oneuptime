@@ -360,6 +360,16 @@ describe("the VMware pages and the description record agree", () => {
     expect(Object.fromEntries(reused)).toEqual({
       clusterCpuInUse: ["clusterOverview", "clusters"],
       clusterMemoryInUse: ["clusterOverview", "clusters"],
+      /*
+       * A datastore's Free tile and the Datastores list's Free column are
+       * the same measure, its capacity minus what is used (#9539).
+       */
+      datastoreFree: ["datastoreOverview", "datastores"],
+      /*
+       * A VM's Disk tile and the VMs lists' Storage column are the same
+       * measure, its datastore space of what is provisioned (#9646).
+       */
+      vmDisk: ["vmOverview", "resourceTables"],
     });
   });
 });
@@ -480,12 +490,15 @@ describe("VMware overview (Index.tsx)", () => {
     );
 
     expect(card).toContain("description?: string | undefined;");
+    // Its (i) after the title's last word (WordsWithInfoTooltip, #8044).
     expect(
       countOf(
         card,
-        "<InfoTooltip label={params.title} text={params.description} />",
+        "text={tx(params.title)} label={params.title} description={params.description} />",
       ),
     ).toBe(1);
+    expect(card).toContain("<WordsWithInfoTooltip");
+    expect(card).not.toContain("<InfoTooltip");
     // One shared header, rendered by both branches.
     expect(card).toContain("const header: ReactElement = (");
     expect(countOf(card, "return (")).toBe(2);
@@ -495,7 +508,7 @@ describe("VMware overview (Index.tsx)", () => {
      * language, once as the (i)'s label), so no branch can lose the (i).
      */
     expect(countOf(card, "params.title")).toBe(2);
-    expect(countOf(card, "{tx(params.title)} </span>")).toBe(1);
+    expect(countOf(card, "text={tx(params.title)}")).toBe(1);
     expect(countOf(card, "label={params.title}")).toBe(1);
 
     const skeleton: string = between(
@@ -541,7 +554,7 @@ describe("VMware overview (Index.tsx)", () => {
     );
 
     expect(section).toContain(
-      "<InfoTooltip label={params.title} text={params.description} />",
+      '<h4 className="text-sm font-semibold text-gray-900"> <WordsWithInfoTooltip text={tx(params.title)} label={params.title} description={params.description} /> </h4>',
     );
   });
 
@@ -570,9 +583,10 @@ describe("VMware overview (Index.tsx)", () => {
     expect(
       between(hero, 'data-testid="vmware-hero-connection"', '"Data Status"'),
     ).toContain("{connectionLabel} </span> <InfoTooltip");
+    // The shared pill (ResourceHealthPill), which opens why when it is not Healthy.
     expect(
-      between(hero, 'data-testid="vmware-hero-health"', '"vCenter Health"'),
-    ).toContain("{healthLabel} </span> <InfoTooltip");
+      between(hero, 'testId="vmware-hero-health"', '"vCenter Health"'),
+    ).toContain("words={VMWARE_HEALTH_WORDS} /> <InfoTooltip");
     expect(code).not.toContain("<InfoCard");
     expect(code).not.toMatch(CARD_TOOLTIP);
   });
@@ -675,9 +689,10 @@ describe("VMware ESXi host page", () => {
     expect(code).toContain(
       'const title: string = tx("Busiest virtual machines");',
     );
-    expect(countOf(code, "<InfoTooltip")).toBe(1);
+    expect(countOf(code, "<WordsWithInfoTooltip")).toBe(1);
+    expect(countOf(code, "<InfoTooltip")).toBe(0);
     expect(code).toContain(
-      "<InfoTooltip label={title} text={VMWARE_METRIC_DESCRIPTIONS.hostPageBusiestVirtualMachines} />",
+      "<WordsWithInfoTooltip text={title} label={title} description={ VMWARE_METRIC_DESCRIPTIONS.hostPageBusiestVirtualMachines } />",
     );
   });
 
@@ -756,9 +771,11 @@ describe("VMware ESXi host page", () => {
       ["VM templates", null],
       ["Inventory ID", null],
     ]);
+    // The (i) after the label's last word (WordsWithInfoTooltip, #7348).
     expect(code).toContain(
-      "<InfoTooltip label={row.label} text={row.description} />",
+      '<WordsWithInfoTooltip className="min-w-0" text={tx(row.label)} label={row.label} description={row.description} />',
     );
+    expect(code).not.toContain("<InfoTooltip");
   });
 
   /*
@@ -797,6 +814,7 @@ describe("VMware part pages: tiles and details", () => {
       ["Inventory Path", null],
       ["Memory Ballooned", "vmMemoryBallooned"],
       ["Memory Swapped", "vmMemorySwapped"],
+      ["Swapping Now", "vmMemorySwapping"],
       ["vCenter ID", null],
       ["Last report", null],
     ]);
@@ -852,13 +870,18 @@ describe("VMware part pages: tiles and details", () => {
   });
 
   test("the shared tile and details card turn a text into an (i)", () => {
+    // The tile's (i) follows its title's last word (WordsWithInfoTooltip, #7348).
     expect(
       readCode("Components/Infrastructure/GoldenMetricTile.tsx"),
-    ).toContain("<InfoTooltip label={props.title} text={props.description} />");
+    ).toContain("label={props.title} description={props.description} />");
+    expect(
+      readCode("Components/Infrastructure/GoldenMetricTile.tsx"),
+    ).toContain("<WordsWithInfoTooltip");
+    // A row's (i), when it has one, after its label's last word (#8044).
     expect(
       readCode("Components/ResourcePart/ResourcePartDetailsCard.tsx"),
     ).toContain(
-      "{row.description ? ( <InfoTooltip label={row.label} text={row.description} /> ) : ( <></> )}",
+      '<WordsWithInfoTooltip className="min-w-0" text={tx(row.label)} label={row.label} description={row.description} />',
     );
   });
 });
@@ -979,9 +1002,11 @@ describe("VMware list pages: column headers", () => {
   test("Datastores", () => {
     const code: string = readCode(PAGES["datastores"]!);
 
-    expect(columnPairs(code)).toEqual([
-      ["Used / Capacity", "datastoreListUsedCapacity"],
-    ]);
+    // Its size, beside the shared Used and Free columns (#9539).
+    expect(columnPairs(code)).toEqual([["Capacity", null]]);
+    expect(code).toContain(
+      "storageUsageColumns={{ usedDescription: VMWARE_METRIC_DESCRIPTIONS.datastoreListUsedCapacity, freeDescription: VMWARE_METRIC_DESCRIPTIONS.datastoreFree, }}",
+    );
     expect(code).toContain("showStatus={false}");
     expect(code).toContain("showResourceMetrics={false}");
     expect(builtInDescriptions(code)).toEqual({});
@@ -1039,6 +1064,44 @@ describe("VMware list pages: column headers", () => {
     );
     expect(table).toContain(
       "headerTooltip: props.builtInColumnDescriptions?.age,",
+    );
+  });
+});
+
+/*
+ * "1/2 ESXi hosts connected" said a host was out of reach, never which or
+ * why (#9594): beside the hosts chip, a count per state that needs
+ * attention opens exactly those hosts, by the vCenter's rules.
+ */
+describe("VMware overview: the hosts out of reach open which, and why", () => {
+  const code: string = readCode("Pages/VMware/View/Index.tsx");
+
+  test("one count per state that needs attention, from the vCenter's rules, while it reports", () => {
+    expect(code).toContain(
+      'import ResourceAttentionPill, { ComponentProps as ResourceAttentionPillProps, } from "../../../Components/ResourcePart/ResourceAttentionPill";',
+    );
+    const problems: string = between(
+      code,
+      "const hostProblems: Array<ResourceAttentionPillProps> = [];",
+      "const specChips",
+    );
+    expect(problems).toContain("if (inventory && isVCenterConnected) {");
+    expect(problems).toContain("state: VMwareHostState.NotResponding,");
+    expect(problems).toContain("state: VMwareHostState.NoUsage,");
+    expect(problems).toContain('testId: "vmware-hero-hosts-not-responding"');
+    expect(problems).toContain('testId: "vmware-hero-hosts-no-usage"');
+    expect(problems).toContain('hint: "Show which hosts and why"');
+  });
+
+  test("the counts follow the hosts chip, which still opens every host", () => {
+    expect(code).toContain(
+      'route: hostsRoute, testId: "vmware-hero-hosts", problems: hostProblems,',
+    );
+    // After the chip's link, never inside it.
+    const chip: string = between(code, "</Link>", "</React.Fragment>");
+    expect(chip).toContain("{(chip.problems || []).map(");
+    expect(chip).toContain(
+      "<ResourceAttentionPill key={problem.testId} {...problem} />",
     );
   });
 });

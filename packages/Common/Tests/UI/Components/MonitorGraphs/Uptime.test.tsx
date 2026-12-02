@@ -270,13 +270,13 @@ describe("MonitorUptimeGraph - loading and recovery", () => {
   test("loading hides the history until the supplied timeline is ready", () => {
     const { snapshots, rerenderHistory } = renderHistory({ isLoading: true });
 
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-skeleton")).toBeInTheDocument();
     expect(screen.queryByTestId("day-uptime-graph")).not.toBeInTheDocument();
     snapshots.length = 0;
 
     rerenderHistory({ isLoading: false });
 
-    expect(screen.queryByTestId("component-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chart-skeleton")).not.toBeInTheDocument();
     expect(snapshots[0]?.labels[1]).toContain("0% uptime");
   });
 
@@ -610,9 +610,9 @@ describe("MonitorUptimeGraph - uptimeTimezone", () => {
 
     // The zone is not the browser's (UTC), so the labels say which it is.
     expect(barLabels()).toEqual([
-      "Jan 01, 2026 (JST): 90% uptime",
-      "Jan 02, 2026 (JST): 91% uptime",
-      "Jan 03, 2026 (JST): 92% uptime",
+      "Jan 1, 2026 (JST): 90% uptime",
+      "Jan 2, 2026 (JST): 91% uptime",
+      "Jan 3, 2026 (JST): 92% uptime",
     ]);
 
     // Each bar opens as the Tokyo midnight it stands for.
@@ -648,9 +648,9 @@ describe("MonitorUptimeGraph - uptimeTimezone", () => {
     });
 
     expect(barLabels()).toEqual([
-      "Jan 01, 2026: 90% uptime",
-      "Jan 02, 2026: 92% uptime",
-      "Jan 03, 2026: no data",
+      "Jan 1, 2026: 90% uptime",
+      "Jan 2, 2026: 92% uptime",
+      "Jan 3, 2026: no data",
     ]);
   });
 
@@ -699,9 +699,9 @@ describe("MonitorUptimeGraph - uptimeTimezone", () => {
 
     expect(inUtc).toEqual(omitted);
     expect(inUtc.labels).toEqual([
-      "Jan 01, 2026: 75% uptime",
-      "Jan 02, 2026: 50% uptime",
-      "Jan 03, 2026: 99% uptime",
+      "Jan 1, 2026: 75% uptime",
+      "Jan 2, 2026: 50% uptime",
+      "Jan 3, 2026: 99% uptime",
     ]);
   });
 });
@@ -741,7 +741,7 @@ describe("MonitorUptimeGraph - scheduled maintenance", () => {
       }),
     ).toEqual(["false", "true", "false"]);
     expect(bars()[1]?.getAttribute("aria-label")).toContain(
-      "1 scheduled maintenance event",
+      "1 maintenance event",
     );
   });
 

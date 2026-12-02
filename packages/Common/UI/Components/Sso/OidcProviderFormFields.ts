@@ -23,6 +23,7 @@ import { translateValidationMessage } from "../Forms/Validation";
 import {
   SSO_GLOBAL_ADVANCED_DEFAULTS_SUMMARY,
   getSsoProviderDescriptionField,
+  getSsoProviderDomainsField,
   getSsoProviderEnabledField,
   getSsoProviderNameField,
   getSsoProviderReachChoiceField,
@@ -51,8 +52,10 @@ import {
  *   Provider   Name, Issuer URL, Client ID, Client Secret - what the identity
  *              provider gives you. A discovery URL pasted as the issuer is
  *              split into the two.
- *   Sign-in    The teams newcomers join (a project's provider), Enabled, and
- *              one folded Advanced section: the discovery URL, which follows
+ *   Sign-in    The teams newcomers join (a project's provider), the verified
+ *              domains it serves at Sign in with SSO (a project's provider,
+ *              #9824), Enabled, and one folded Advanced section: the
+ *              discovery URL, which follows
  *              the issuer; the scopes and the two claim names, at their usual
  *              values; the description, which follows the name; and, on the
  *              Global form, its two sign-up and access switches. While all
@@ -79,12 +82,34 @@ export interface OidcProviderFormOptions {
    */
   getTeamsFooterElement?: SsoProviderTeamsFooterFunction | undefined;
   /*
+   * A project's provider: the project's verified domains it serves at Sign
+   * in with SSO, which finds a provider by an address's domain alone
+   * (#9824).
+   */
+  withDomains?: boolean | undefined;
+  /*
    * The instance-wide provider (Admin Dashboard > Global OIDC): its
    * "Disable Sign Up with SSO" and "Restrict to Attached Projects" switches,
    * folded under Advanced.
    */
   withGlobalAccessSwitches?: boolean | undefined;
+  /*
+   * A provider people sign in to OneUptime itself with - a project's, or
+   * the instance-wide one, not a status page's: its "Sign out of the
+   * identity provider too" switch (signOutOfIdentityProvider, #9535), off
+   * by default and folded under Advanced.
+   */
+  withIdentityProviderSignOut?: boolean | undefined;
 }
+
+export const OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE: string = translationKey(
+  "Sign Out of the Identity Provider Too",
+);
+
+export const OIDC_IDENTITY_PROVIDER_SIGN_OUT_DESCRIPTION: string =
+  translationKey(
+    "Signing out of OneUptime also signs people out of this provider, and of every other app that uses it. Turn on for shared computers.",
+  );
 
 export const OIDC_ISSUER_DESCRIPTION: string = translationKey(
   "Your identity provider's issuer, exactly as the provider shows it. Pasting its discovery URL works too.",
@@ -174,6 +199,14 @@ export const isOidcAdvancedAtDefaults: (
   if (
     options?.withGlobalAccessSwitches &&
     !isSsoGlobalAccessAtDefaults(values)
+  ) {
+    return false;
+  }
+
+  // Signing out of the provider too is off by default.
+  if (
+    options?.withIdentityProviderSignOut &&
+    readSsoFormValue(values, "signOutOfIdentityProvider") === true
   ) {
     return false;
   }
@@ -393,6 +426,9 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
           }),
         ]
       : []),
+    ...(options?.withDomains
+      ? [getSsoProviderDomainsField<TEntity>({ stepId: "sign-in" })]
+      : []),
     getSsoProviderEnabledField<TEntity>({ stepId: "sign-in" }),
     {
       field: { discoveryURL: true } as unknown as SelectFormFields<TEntity>,
@@ -422,7 +458,10 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
      * one left out of a new provider. A status page provider made before
      * this may have no name claim at all, and editing it must not stop on a
      * field nobody asked for. The placeholder shows the value an empty one
-     * stands for.
+     * stands for, as the identity provider names it: drawn as written in
+     * every language (isPlaceholderIdentifier), since "email" and "name"
+     * are interface words too, and German read the email claim's as
+     * "E-Mail" (#7625).
      */
     {
       field: { scopes: true } as unknown as SelectFormFields<TEntity>,
@@ -432,6 +471,7 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
       description:
         "Space-separated list of OIDC scopes to request. Must include 'openid'.",
       placeholder: DEFAULT_OIDC_SCOPES,
+      isPlaceholderIdentifier: true,
       defaultValue: DEFAULT_OIDC_SCOPES,
       stepId: "sign-in",
       disableSpellCheck: true,
@@ -448,6 +488,7 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
       description:
         "Name of the ID token / userinfo claim that contains the user's email address.",
       placeholder: DEFAULT_OIDC_EMAIL_CLAIM_NAME,
+      isPlaceholderIdentifier: true,
       defaultValue: DEFAULT_OIDC_EMAIL_CLAIM_NAME,
       stepId: "sign-in",
       disableSpellCheck: true,
@@ -461,6 +502,7 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
       description:
         "Name of the ID token / userinfo claim that contains the user's display name.",
       placeholder: DEFAULT_OIDC_NAME_CLAIM_NAME,
+      isPlaceholderIdentifier: true,
       defaultValue: DEFAULT_OIDC_NAME_CLAIM_NAME,
       stepId: "sign-in",
       disableSpellCheck: true,
@@ -482,6 +524,29 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
             collapsibleSection: advancedSection,
           }),
           getSsoProviderReachColumnField<TEntity>({ stepId: "sign-in" }),
+        ]
+      : []),
+    /*
+     * Last, as it is about the sign-out rather than the sign-in. Turning it
+     * on is refused, in words this form shows, for a provider whose
+     * discovery document names no end_session_endpoint
+     * (Server/Utils/IdentityProviderSignOutCheck); the sign-out redirect
+     * URI to register is shown beside the provider's other URLs.
+     */
+    ...(options?.withIdentityProviderSignOut
+      ? [
+          {
+            field: {
+              signOutOfIdentityProvider: true,
+            } as unknown as SelectFormFields<TEntity>,
+            title: OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE,
+            fieldType: FormFieldSchemaType.Toggle,
+            required: false,
+            description: OIDC_IDENTITY_PROVIDER_SIGN_OUT_DESCRIPTION,
+            defaultValue: false,
+            stepId: "sign-in",
+            collapsibleSection: advancedSection,
+          },
         ]
       : []),
   ];

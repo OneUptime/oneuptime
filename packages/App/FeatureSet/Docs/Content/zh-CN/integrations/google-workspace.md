@@ -1,6 +1,6 @@
 # Google Workspace
 
-把 [Google Workspace](https://workspace.google.com) 的审计日志导入 OneUptime 的安全事件：登录以及 Google 对它们的标记、管理员的更改、获得数据访问权限的应用、单点登录、账户自身的安全设置；如果你愿意，还可以导入在组织外部共享或在 Google 云端硬盘中下载的文件。在那里，你可以把它们与日志、跟踪和指标放在一起搜索，与其他所有来源进行关联分析，并为重要的内容呼叫值班人员。OneUptime 通过一个以你的某位管理员身份行事的服务账户读取它们，不会更改 Google Workspace 中的任何内容。
+把 [Google Workspace](https://workspace.google.com) 的审计日志导入 OneUptime 的安全事件：登录以及 Google 对它们的标记、管理员的更改、获得数据访问权限的应用、单点登录、账户自身的安全设置；如果你愿意，还可以导入在组织外部共享或在 Google 云端硬盘中下载的文件。在那里，你可以把它们与日志、追踪和指标放在一起搜索，与其他所有来源进行关联分析，并为重要的内容呼叫值班人员。OneUptime 通过一个以你的某位管理员身份行事的服务账户读取它们，不会更改 Google Workspace 中的任何内容。
 
 :::cards
 - [设置连接](#设置连接): 一个服务账户、全网域授权，以及连接的表单。
@@ -23,7 +23,7 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 
 ## 开始之前
 
-- 在 OneUptime 中拥有 Project Owner、Project Admin 或 Security Admin 角色。Security Member 和 Security Viewer 可以查看连接及其运行历史，但不能更改它们。
+- 在 OneUptime 中拥有项目所有者、项目管理员或安全管理员角色。安全成员和安全查看者可以查看连接及其运行历史，但不能更改它们。
 - 一位用于允许全网域授权的 Google Workspace 超级管理员，以及一位供服务账户代为行事、拥有 Reports 权限的管理员。超级管理员拥有该权限。
 - 一个你可以在其中创建服务账户并开启 Admin SDK API 的 Google Cloud 项目。
 - 对于云端硬盘活动：带有云端硬盘审计日志的版本，例如 Business Standard、Business Plus、Enterprise 或 Education。
@@ -45,10 +45,11 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 1. 在 [Google 管理控制台](https://admin.google.com) 中，以超级管理员身份打开 **Security → Access and data control → API controls → Manage domain-wide delegation**，然后选择 **Add new**。
 2. 把服务账户的 **Unique ID** 填为 **Client ID**，把 `https://www.googleapis.com/auth/admin.reports.audit.readonly` 填为 **OAuth scope**。选择 **Authorize**。Google 可能需要几分钟才能生效。
 3. 要让剧本暂停、解除暂停和注销用户（参见 [遏制](/docs/telemetry/security-cases#遏制)），把 `https://www.googleapis.com/auth/admin.directory.user` 和 `https://www.googleapis.com/auth/admin.directory.user.security` 添加到同一客户端的范围中，用逗号分隔。此时，连接所代表的管理员必须是管理这些用户的管理员。
+4. 要让 [安全案例](/docs/telemetry/security-cases#oneuptime-如何检查一个步骤) 检查攻击添加到组中的账户已被移出该组，请以同样的方式添加 `https://www.googleapis.com/auth/admin.directory.group.member.readonly`。它只读取组的成员，不读取其他任何内容，需要一位可以读取组的管理员。没有它时，案例会列出每一项此类更改，由你来确认，并说明要添加哪个范围，还会为可以更改该连接的人附上指向 **安全事件 → 连接** 中此连接表单的链接。在案例需要之前，**测试连接** 就会在 **Read groups for security cases** 下说明该范围是否已就位。
 
 ### 在 OneUptime 中添加连接
 
-打开 **产品 → 安全事件 → 连接**（`/dashboard/{projectId}/security-events/connections`），点击 **添加连接**，在 **身份** 下选择 **Google Workspace**，然后点击 **下一步**。填写 **Administrator email**，点击 **下一步**，并把密钥文件的内容粘贴到 **服务账户 JSON** 中。在 **轮询** 步骤中开启 **云端硬盘活动**，即可同时读取云端硬盘。
+打开 **产品 → 安全事件 → 连接**（`/dashboard/{projectId}/security-events/connections`），点击 **添加连接**，在 **身份** 下选择 **Google Workspace**，然后点击 **下一步**。填写 **管理员邮箱**，点击 **下一步**，并把密钥文件的内容粘贴到 **服务账户 JSON** 中。在 **轮询** 步骤中开启 **云端硬盘活动**，即可同时读取云端硬盘。
 
 ### 保存之前先测试
 
@@ -57,7 +58,7 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 
 | 设置 | 填写什么 |
 | --- | --- |
-| **Administrator email** | 服务账户代为行事的管理员的地址，例如 `admin@example.com`。该管理员必须拥有 Reports 权限。 |
+| **管理员邮箱** | 服务账户代为行事的管理员的地址，例如 `admin@example.com`。该管理员必须拥有 Reports 权限。 |
 | **云端硬盘活动** | 可选，默认关闭。开启后，每次轮询也会读取云端硬盘的共享和下载。 |
 | **服务账户 JSON** | 整个密钥文件，其中包含 `client_email` 和 `private_key`。它会被加密，API 从不返回，也不会再次显示。在连接上用 **更新凭据** 替换它。 |
 
@@ -94,7 +95,7 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 
 1. **缩小。** 下一次轮询从同一个起点读取长度减半的窗口，并不断减半，直到某个窗口能被完整读取，最短为一分钟。运行的警告会说明这一点：`This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` 已从较长窗口导入的活动会作为重复项被跳过。
 2. **恢复。** 一个窗口被完整读取后，游标会移到它的末尾，下一个窗口的长度会再次加倍，最长为 24 小时。
-3. **越过单独的一分钟。** 如果连一分钟内的活动都超过一次轮询能读取的量，轮询会越过这一分钟，让更新的活动继续到达。这次运行仍为 **部分**，**最近错误** 显示 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` 用 **Import this time range** 导入这一分钟，即可找回一次运行能读取的内容。
+3. **越过单独的一分钟。** 如果连一分钟内的活动都超过一次轮询能读取的量，轮询会越过这一分钟，让更新的活动继续到达。这次运行仍为 **部分**，**最近错误** 显示 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` 用 **导入此时间范围** 导入这一分钟，即可找回一次运行能读取的内容。
 
 更改 **轮询间隔（分钟）** 不会改变这些：它决定的是轮询多久开始一次，而不是窗口从哪里开始。
 
@@ -103,9 +104,9 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 在连接上点击 **诊断**，可以查看它最近的运行，并手动操作它。能更改该连接的人都可以启动这些操作；能查看它的人都可以阅读历史记录。
 
 - **立即运行** 会立即开始一次轮询，使用通常的游标，即使连接未处于 **已启用** 状态也可以。
-- **Preview audit events** 读取最长 7 天的时间范围，不导入任何内容。
-- **Import this time range** 在你确认后导入最长 7 天的范围，不会移动游标。已导入的活动会被跳过。Google 会保留 6 个月的审计日志。
-- 运行上的 **Copy diagnostics** 会复制它的报告以便提供给支持人员。报告从不包含凭据。
+- **预览审计事件** 读取最长 7 天的时间范围，不导入任何内容。
+- **导入此时间范围** 在你确认后导入最长 7 天的范围，不会移动游标。已导入的活动会被跳过。Google 会保留 6 个月的审计日志。
+- 运行上的 **复制诊断信息** 会复制它的报告以便提供给支持人员。报告从不包含凭据。
 
 ## 测试连接
 
@@ -117,9 +118,10 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 | **Authenticate with Google** | Google 允许服务账户以管理员身份行事：全网域授权已就位。 |
 | **Read the audit logs** | 可以读取过去 24 小时的登录日志和管理日志。 |
 | **Read Drive activity** | 仅在开启该选项时：可以读取云端硬盘的日志。 |
+| **Read groups for security cases** | Google 允许服务账户以管理员身份，通过 `https://www.googleapis.com/auth/admin.directory.group.member.readonly` 读取组的成员：安全案例用它来检查组的更改。缺少该范围时为警告，并写明要添加的范围，因为轮询不需要它也能工作。 |
 | **Activities available to import** | 过去 24 小时内有多少登录活动和管理活动，每种最多数到 1,000，因此 `1000+` 表示更多。一个都没有时为警告。 |
 | **Background workers**、**Poll scheduler**、**Security event storage** | OneUptime 自身的一侧：有进程在处理 Worker 队列的作业，轮询作业每分钟运行一次，安全事件存储能够响应。 |
-| **Scheduled polling** | 针对已保存的连接：轮询已开启，没有运行卡在等待工作进程的状态，并且轮询按时运行。 |
+| **计划轮询** | 针对已保存的连接：轮询已开启，没有运行卡在等待工作进程的状态，并且轮询按时运行。 |
 
 测试中的每个请求都有 20 秒的期限。测试从不导入任何内容，也不移动游标，每个失败的检查都会说明需要更改什么。
 
@@ -129,7 +131,7 @@ OneUptime 每分钟轮询一次已过轮询间隔的每个已启用连接。一�
 
 :::details 最近错误 显示 `token request failed`
 - `unauthorized_client`：服务账户没有针对该范围的全网域授权。请在 **Manage domain-wide delegation** 中，用 `https://www.googleapis.com/auth/admin.reports.audit.readonly` 添加它的 **Unique ID**。
-- 带有 `Invalid email or User ID` 的 `invalid_grant`：**Administrator email** 不是此 Google Workspace 的用户。
+- 带有 `Invalid email or User ID` 的 `invalid_grant`：**管理员邮箱** 不是此 Google Workspace 的用户。
 - 带有 `Invalid JWT Signature` 的 `invalid_grant`：密钥已被删除或停用。请创建一个新密钥，并用 **更新凭据** 保存。
 :::
 

@@ -44,6 +44,11 @@ export function getInventoryBreadcrumbs(path: string): Array<Link> | undefined {
       "Inventory",
       "All Items",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_FLEET, [
+      "Project",
+      "Inventory",
+      "Fleet",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_DOCUMENTATION, [
       "Project",
       "Inventory",
@@ -62,7 +67,7 @@ export function getInventoryBreadcrumbs(path: string): Array<Link> | undefined {
     ),
     ...buildInventoryDetailBreadcrumbs(
       PageMap.INVENTORY_VIEW_PROFILES,
-      "Performance Profiles",
+      "Profiles",
     ),
     ...buildInventoryDetailBreadcrumbs(
       PageMap.INVENTORY_VIEW_EXCEPTIONS,
@@ -110,6 +115,16 @@ export function getInventoryBreadcrumbs(path: string): Array<Link> | undefined {
       },
       {},
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_MANAGED_DEVICES, [
+      "Project",
+      "Inventory",
+      "Managed Devices",
+    ]),
+    // An Esper connection's recommended monitors, opened from its row.
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS,
+      ["Project", "Inventory", "Managed Devices", "Recommendations"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.INVENTORY_ARCHIVED, [
       "Project",
       "Inventory",
@@ -127,11 +142,12 @@ export function getInventoryBreadcrumbs(path: string): Array<Link> | undefined {
 }
 
 /*
- * The Topology Map's trail. It is an entry of the Inventory menu and drawn
- * beside it, but its address is a section of its own (/topology/overview),
- * so a trail built from its address alone could not link "Inventory" back
- * to the Inventory: it is linked by hand, and the page is named as its menu
- * entry is.
+ * Topology's trail. It is an entry of the Inventory menu and drawn beside
+ * it, but its address is a section of its own (/topology/overview), so a
+ * trail built from its address alone could not link "Inventory" back to the
+ * Inventory: it is linked by hand, and the page is named as its menu
+ * entries and its title name it - Topology, where the trail and the
+ * Inventory menu said "Topology Map" (#7474).
  */
 function getTopologyBreadcrumbs(): Dictionary<Array<Link>> {
   return BuildBreadcrumbLinks(PageMap.TOPOLOGY, [
@@ -140,6 +156,6 @@ function getTopologyBreadcrumbs(): Dictionary<Array<Link>> {
       title: "Inventory",
       to: RouteUtil.populateRouteParams(RouteMap[PageMap.INVENTORY] as Route),
     },
-    { title: "Topology Map", to: Navigation.getCurrentPath() },
+    { title: "Topology", to: Navigation.getCurrentPath() },
   ]);
 }

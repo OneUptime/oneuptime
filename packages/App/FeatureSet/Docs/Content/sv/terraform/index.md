@@ -85,7 +85,7 @@ Listsidorna (till exempel **Incidenter** eller **Monitorer**) har samma sektion.
 
 Hemligheter visas aldrig på de här sidorna. När konfigurationen behöver en (till exempel en monitors `Authorization`-header) läser den den från en Terraform-variabel som är markerad `sensitive`. Hemligheter som den inte behöver utelämnas, och Terraform låter dem vara som de är i OneUptime.
 
-Samma sektion har en sida **API** med `curl`-kommandon för resursen, en sida **CLI** med samma begäranden som `oneuptime`-kommandon, och en sida **AI-assistenter**, som ansluter Claude, GitHub Copilot eller Cursor till [MCP-servern](/docs/ai/mcp-server).
+Samma sektion har en sida **Crossplane** med resursen som manifest för [Crossplane-providern](/docs/crossplane/index), en sida **API** med `curl`-kommandon för resursen, en sida **CLI** med samma begäranden som `oneuptime`-kommandon, och en sida **AI-assistenter**, som ansluter Claude, GitHub Copilot eller Cursor till [MCP-servern](/docs/ai/mcp-server).
 
 ## Vad du kan hantera
 
@@ -105,7 +105,7 @@ Providern har en resurs för varje slags post som du kan skapa via OneUptimes AP
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | Incidenter, deras allvarlighetsgrader och deras tillstånd |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | Larm, deras allvarlighetsgrader och deras tillstånd |
 | `oneuptime_scheduled_maintenance_event` | Ett schemalagt underhållsfönster |
-| `oneuptime_probe` | En egen probe, som kontrollerar från ditt nätverk |
+| `oneuptime_probe` | En egen sond, som kontrollerar från ditt nätverk |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) visar varje resurs med alla dess attribut.
 

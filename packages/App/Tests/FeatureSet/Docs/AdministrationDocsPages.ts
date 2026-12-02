@@ -85,17 +85,24 @@ export const ADMINISTRATION_PAGES: ReadonlyArray<AdministrationDocsPageEntry> =
 /*
  * Bold words every language writes as the English does, by page: what the
  * product shows in English in every language. The row menu's "⋯", the
- * buttons of the invitation email (emails are written in English), and the
- * Enterprise Edition's audit log settings button, which no Dashboard locale
- * words. AdministrationDocsFacts holds that they are still not keys of the
- * Dashboard's English locale.
+ * buttons of the invitation email (emails are written in English).
+ * AdministrationDocsFacts holds that they are still not keys of the
+ * Dashboard's English locale. The Enterprise Edition's Edit Audit Log
+ * Settings button was one until every Dashboard locale worded it
+ * (1f243552949): the translated pages name it as their Dashboard draws it.
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [INVITING_PEOPLE]: ["Create Your Account", "Sign In to OneUptime", "⋯"],
+    [INVITING_PEOPLE]: [
+      "Create Your Account",
+      "Sign In to OneUptime",
+      // The email's button for someone SSO will sign in (#9819).
+      "Sign In with SSO",
+      "⋯",
+    ],
     [PROJECT_SETTINGS]: ["⋯"],
     [BILLING]: ["⋯"],
-    [AUDIT_LOGS]: ["Edit Audit Log Settings"],
+    [AUDIT_LOGS]: [],
     [AUDIT_LOG_EXPORT]: [],
   };
 
@@ -141,8 +148,20 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [PROJECT_SETTINGS]: [
     "A role that changes the project.",
     "On OneUptime Cloud, the plan that includes a setting.",
+    /*
+     * A list's pill for a monitor (#11021), drawn from "Same name as another
+     * {{kind}}" (TwinMarkWords): no key of its own, so each translation
+     * writes it as its Dashboard draws it for a monitor.
+     */
+    "Same name as another monitor",
   ],
-  [BILLING]: ["OneUptime Cloud.", "A role that reads billing."],
+  [BILLING]: [
+    "OneUptime Cloud.",
+    "A role that reads billing.",
+    "Nothing is deleted.",
+    "Usage is still billed.",
+    "Questions about your bill?",
+  ],
   [AUDIT_LOGS]: [
     "It starts off.",
     "It records what people do.",
@@ -178,9 +197,11 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
 export const SERVER_MESSAGES: Readonly<Record<string, ReadonlyArray<string>>> =
   {
     [INVITING_PEOPLE]: [
-      "This user has already been invited to this team",
+      "This person has already been invited to this team, or is a member of it",
       "You have reached the user limit for the free plan",
       "Too many invitations were sent to this email address in the last hour",
+      "This invitation cannot be sent right now",
+      "You can remove this person from only some of their teams, so you can't remove them from the project",
     ],
     [BILLING]: [
       "Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry",
@@ -267,5 +288,5 @@ export const BILLING_ACCESS_ROWS: ReadonlyArray<string> = [
   "Turn SMS, calls, WhatsApp or Telegram on or off",
   "Add a payment method",
   "Pay an invoice",
-  "Change the plan, recharge a balance or change Auto Recharge",
+  "Change the plan, add to a balance or change Auto Recharge",
 ];

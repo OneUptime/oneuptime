@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Un fichier d'Uptime Kuma.** Dans Uptime Kuma 1, la sauvegarde JSON contient chaque moniteur avec ses réglages. Uptime Kuma 2 n'a pas de sauvegarde : enregistrez plutôt sa page de métriques, qui donne le nom, le type et l'adresse de chaque moniteur, mais pas la fréquence de vérification ni ce qu'il recherche.
 - **Un moyen de paiement, sur OneUptime Cloud.** Les moniteurs qui effectuent des vérifications sont facturés à l'usage, même avec l'offre Free : ajoutez-en un dans **Paramètres du projet** > **Facturation et factures** > **Facturation** avant l'import. Sans lui, ces moniteurs sont affichés comme non importés.
 
@@ -56,7 +56,7 @@ Le rapport compte ce qui a été créé et non importé, et liste chaque éléme
 | --- | --- | --- |
 | Monitors | Moniteurs | Depuis une sauvegarde, chaque moniteur devient un moniteur du même type, avec la même adresse, le même intervalle, le même délai d'attente et les mêmes codes de statut considérés comme disponibles. Depuis la page de métriques, chacun est importé avec une vérification toutes les cinq minutes : vérifiez-les un par un après l'import. |
 
-- **Les moniteurs HTTP(S) et à mot-clé** deviennent des moniteurs de site web, ou des moniteurs d'API quand ils envoient une autre méthode, des en-têtes ou un corps JSON, avec le mot-clé là où il doit être.
+- **Les moniteurs HTTP(S) et à mot-clé** deviennent des moniteurs de site web, ou des moniteurs d'API quand ils envoient une autre méthode, des en-têtes ou un corps de requête, avec le mot-clé là où il doit être.
 - **Les moniteurs de requête JSON** deviennent des moniteurs d'API, sans la requête : ajoutez-la comme critère dans OneUptime.
 - **Les moniteurs ping, de port et DNS** deviennent des moniteurs ping, de port et DNS.
 - **Les moniteurs push** deviennent des moniteurs de requêtes entrantes, qui tombent quand aucune requête n'est arrivée pendant l'intervalle et ses nouvelles tentatives. Chacun a une nouvelle adresse dans OneUptime.
@@ -80,7 +80,7 @@ Un import crée au plus 2 000 enregistrements, et au plus 1 000 moniteurs. Un fi
 
 Sur OneUptime Cloud, les moniteurs qui effectuent des vérifications ont besoin d'un moyen de paiement, et ce pour quoi votre offre n'a plus de place est affiché comme non importé, avec ce qu'il lui faut.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le fichier peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le fichier peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 

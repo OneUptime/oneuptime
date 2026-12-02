@@ -107,13 +107,13 @@ Onder **Verbinding** vraagt het formulier alleen wat die provider gebruikt, met 
 - **Basis-URL**: het endpoint, nodig voor Azure OpenAI, Ollama en OpenAI Compatible; voor de andere alleen om via een proxy of gateway te gaan
 - **Modelnaam**: het model dat gebruikt wordt, zoals `gpt-5.1`, `claude-sonnet-5-5` of `llama3.1`. Leeg gelaten gebruikt OneUptime het standaardmodel van de provider; een OpenAI-compatibele server heeft er geen, dus vraagt OneUptime welke modellen hij aanbiedt en gebruikt het eerste in zijn lijst
 - **Naam**: de naam van de provider totdat je zelf een naam typt, zoals "Production OpenAI" of "Local Ollama"
-- **Meer velden**, ingeklapt onder de velden hierboven: een **Beschrijving**, **Instellen als standaard**, dat aan staat voor een nieuwe provider omdat AI-functies alleen de standaardprovider van het project gebruiken, en **Extra parameters**, een optioneel JSON-object met extra parameters dat bij elk verzoek naar de provider wordt gestuurd (bijvoorbeeld `{"temperature": 0.2}`)
+- **Meer velden**, ingeklapt onder de velden hierboven: een **Beschrijving**, **Instellen als standaard**, dat aan staat voor een nieuwe provider omdat AI-functies alleen de standaardprovider van het project gebruiken, **Extra parameters**, een optioneel JSON-object met extra parameters dat bij elk verzoek naar de provider wordt gestuurd (bijvoorbeeld `{"temperature": 0.2}`), en **Antwoordtime-out (seconden)**, hoe lang OneUptime wacht tot de provider op één verzoek antwoordt, van 10 tot 3.600 seconden. Leeg gelaten is dat 120 seconden (300 voor Ollama); verhoog het voor een traag of zelf gehost model
 
-**Wie een provider kan zien.** De LLM-providers van een project worden alleen gelezen door de leden die de instellingen van het project mogen lezen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Kijker**, **Instellingenbeheerder**, **Instellingenlid**, **Instellingenkijker** en **Read LLM**. De **API-sleutel** en de **Extra parameters** van een provider worden alleen gelezen door de eigenaren en beheerders van het project, omdat de parameters bij elk verzoek naar de provider worden gestuurd en net als de sleutel een token of een header kunnen bevatten. De andere leden zien of er parameters zijn opgeslagen, niet welke. Leden die een provider mogen bewerken, kunnen de API-sleutel of de parameters nog steeds vervangen zonder ze te lezen: in het bewerkformulier zijn die velden eerst leeg, en een veld leeg laten behoudt wat er is opgeslagen. Om de parameters te verwijderen, sla je `{}` op. Alleen eigenaren en beheerders van het project kunnen de **Basis-URL** van een provider wijzigen, omdat de API-sleutel en de extra parameters naar dat adres worden gestuurd; de andere leden die een provider mogen bewerken, kunnen al het andere wijzigen. Iedereen die een provider kan lezen, kan de **Basis-URL** lezen, zet er dus nooit een sleutel, een token of een wachtwoord in: gebruik de **API-sleutel**. De lijst **Globale LLM-providers** op dezelfde pagina, de gedeelde providers waarop een project terugvalt, toont hun naam, beschrijving en prijs aan iedereen die is aangemeld, en verder niets over hen.
+**Wie een provider kan zien.** De LLM-providers van een project worden alleen gelezen door de leden die de instellingen van het project mogen lezen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Kijker**, **Instellingenbeheerder**, **Instellingenlid**, **Instellingenkijker** en **Read LLM**. De **API-sleutel** en de **Extra parameters** van een provider worden alleen gelezen door de Projecteigenaren en Projectbeheerders, omdat de parameters bij elk verzoek naar de provider worden gestuurd en net als de sleutel een token of een header kunnen bevatten. De andere leden zien of er parameters zijn opgeslagen, niet welke. Leden die een provider mogen bewerken, kunnen de API-sleutel of de parameters nog steeds vervangen zonder ze te lezen: in het bewerkformulier zijn die velden eerst leeg, en een veld leeg laten behoudt wat er is opgeslagen. Om de parameters te verwijderen, sla je `{}` op. Alleen Projecteigenaren en Projectbeheerders kunnen de **Basis-URL** van een provider wijzigen, omdat de API-sleutel en de extra parameters naar dat adres worden gestuurd; de andere leden die een provider mogen bewerken, kunnen al het andere wijzigen. Iedereen die een provider kan lezen, kan de **Basis-URL** lezen, zet er dus nooit een sleutel, een token of een wachtwoord in: gebruik de **API-sleutel**. De lijst **Globale LLM-providers** op dezelfde pagina, de gedeelde providers waarop een project terugvalt, toont hun naam, beschrijving en prijs aan iedereen die is aangemeld, en verder niets over hen.
 
 ### Test hem
 
-**Een provider testen.** **Testen**, op de pagina van de provider of in het menu van zijn rij, stuurt de provider een korte prompt met zijn **API-sleutel**, **Modelnaam**, **Basis-URL** en **Extra parameters**, en zegt of hij antwoordde en een tool aanriep, wat de AI-functies van OneUptime nodig hebben. Een mislukte test zegt eerst wat je moet controleren en daarna wat de provider antwoordde. Wie een provider mag wijzigen, kan hem testen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Instellingenbeheerder**, **Instellingenlid** en **Edit LLM**. Alle anderen die de provider kunnen zien, vinden **Testen** vergrendeld. Een globale LLM-provider wordt getest door een serverbeheerder, in het Admin Dashboard onder **Instellingen → Globale LLM-providers**.
+**Een provider testen.** **Testen**, op de pagina van de provider of in het menu van zijn rij, stuurt de provider een korte prompt met zijn **API-sleutel**, **Modelnaam**, **Basis-URL** en **Extra parameters**, en zegt of hij antwoordde en een tool aanriep, wat de AI-functies van OneUptime nodig hebben. Een mislukte test zegt eerst wat je moet controleren en daarna wat de provider antwoordde. Wie een provider mag wijzigen, kan hem testen: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Instellingenbeheerder**, **Instellingenlid** en **Edit LLM**. Alle anderen die de provider kunnen zien, vinden **Testen** vergrendeld. Een globale LLM-provider wordt getest door een serverbeheerder, in het Admin Dashboard onder **Instellingen → Globale LLM-providers**. OneUptime leest hoogstens 16 MB van het antwoord van een provider, bij een test en in elke AI-functie. Een groter antwoord wordt niet gelezen: het verzoek mislukt, en de test zegt dat.
 :::
 
 ## Configuratie per provider
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Gebruik na het opslaan **Testen** bij de provider om de verbinding, de modelnaam en de basis-URL te controleren.
 
+**Redeneermodellen.** Een redeneermodel, zoals DeepSeek-R1, QwQ of een Qwen3-denkmodel, denkt na voordat het antwoordt. OneUptime laat het nadenken weg uit elk antwoord, elke samenvatting, elk postmortem en elke titel, of je server het apart stuurt (vLLM of SGLang gestart met een `--reasoning-parser`, de API van DeepSeek, Ollama) of het in de tekst laat staan: tussen `<think>`-tags, of vóór een `</think>` die het blok sluit dat het chatsjabloon van het model opende. Het nadenken wordt nooit als antwoord getoond of bewaard. De AI-logboeken bewaren alleen het antwoord, en de tokens van het nadenken tellen nog steeds mee in de tokens en kosten van de aanroep. Een model dat je provider alleen gestreamd aanbiedt, zoals QwQ op Alibaba Cloud Model Studio, heeft `{"stream": true}` nodig bij de **Extra parameters**: OneUptime leest het gestreamde antwoord in zijn geheel.
+
 ### Zelf gehoste vLLM op Kubernetes (Helm)
 
 Als je OneUptime zelf host met de Helm-chart, kun je [vLLM](https://docs.vllm.ai), een OpenAI-compatibele inferentieserver, in je cluster draaien en lokale modellen op je eigen GPU's aanbieden. Er verlaat geen data je infrastructuur.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Met facturering aan, of met `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` in de Helm-waarden), kan de eigen provider van een project dit adres binnen het cluster niet bereiken, omdat het naar een privé-cluster-IP verwijst. Maak de provider in plaats daarvan aan in het Admin Dashboard onder **Instellingen → Globale LLM-providers**, met dezelfde velden: een globale LLM-provider kan dat adres wel bereiken.
 
-Zie de [vLLM-handleiding van de Helm-chart](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) voor GPU-planning, afgeschermde modellen en afstemopties.
+Zie de [vLLM-handleiding van de Helm-chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) voor GPU-planning, afgeschermde modellen en afstemopties.
 
 ## Goede gewoonten
 
 - **Geef providers duidelijke namen**, zoals "Production OpenAI" of "Development Ollama", zodat een teamgenoot weet welke welke is.
-- **Bewaar sleutels in het veld API-sleutel.** API-sleutels worden versleuteld opgeslagen, en alleen eigenaren en beheerders van het project lezen ze.
+- **Bewaar sleutels in het veld API-sleutel.** API-sleutels worden versleuteld opgeslagen, en alleen Projecteigenaren en Projectbeheerders lezen ze.
 - **Test na elke wijziging**, met **Testen** bij de provider.
-- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-logboeken**.
+- **Houd in de gaten wat AI kost.** Elke aanroep staat met zijn tokens en kosten onder **Projectinstellingen → AI → AI-activiteit**. Op OneUptime Cloud worden AI-logboeken 30 dagen bewaard en daarna verwijderd; zelf gehoste installaties bewaren ze voor onbepaalde tijd.
 
 ## Problemen oplossen
 
@@ -300,6 +302,10 @@ Controleer de spelling van de modelnaam. Haal bij Ollama het model eerst op met 
 :::details Het contextvenster is te klein
 - **"…the request is larger than the model's context window"**: het verzoek paste niet in het contextvenster van het model, meestal omdat een AI-onderzoek veel bewijs heeft verzameld. Verhoog `num_ctx` bij de **Extra parameters** van de provider, of `OLLAMA_CONTEXT_LENGTH` op de Ollama-server; zie [Ollama (zelf gehost)](#ollama-zelf-gehost)
 - **"no user query found in messages"**: hetzelfde probleem, zoals Qwen het meldt. OneUptime stuurt de vraag altijd mee; Ollama heeft hem laten vallen om de rest van het verzoek te laten passen
+:::
+
+:::details Het model stopte zonder antwoord
+**"The model stopped without an answer: its reply was only its reasoning."** Een redeneermodel stopte na het nadenken, voordat het een antwoord schreef of een tool aanriep, dus er was geen antwoord om te tonen. Probeer het opnieuw, of kies een ander model voor de provider.
 :::
 
 Kom je er nog steeds niet uit? Zoek je fout op in de [GitHub-issues van OneUptime](https://github.com/OneUptime/oneuptime/issues), of neem contact op met support als je abonnement dat omvat.

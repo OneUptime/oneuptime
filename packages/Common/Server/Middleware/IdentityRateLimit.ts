@@ -12,6 +12,7 @@ import ClientRateLimitCounter, {
 import Response from "../Utils/Response";
 import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
 import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
+import { REAUTHENTICATION_MESSAGES } from "../../Types/Accounts/Reauthentication";
 
 /*
  * Attempt limiting for the anonymous identity routes that accept a
@@ -21,7 +22,11 @@ import TooManyRequestsException from "../../Types/Exception/TooManyRequestsExcep
  * private user POST /login
  * (App/FeatureSet/Identity/API/StatusPageAuthentication.ts). And POST
  * /login-with-magic-link, whose credential is a sign-in link's token: not
- * guessable, but bounded all the same (MAGIC_LINK_BUCKET).
+ * guessable, but bounded all the same (MAGIC_LINK_BUCKET). And POST
+ * /sign-up-invitation, whose credential is an invited address's registration
+ * token, bounded the same way (SIGN_UP_INVITATION_BUCKET). And POST /signup,
+ * which takes an address and a new password: on a server that cannot email
+ * the address, a taken one is still refused as taken (SIGN_UP_BUCKET).
  *
  * WHY THESE ROUTES NEED IT
  *
@@ -160,9 +165,28 @@ export enum IdentityRateLimitBucket {
   StatusPageLogin = "status-page-login",
 
   /*
-   * POST /verify-totp-auth, POST /verify-webauthn-auth and
-   * POST /verify-totp-enrolment -- the second step, reached with a valid
-   * password already accepted.
+   * POST /public-dashboard-api/private-user/login/:dashboardId -- a
+   * dashboard private user's password (#10250). The same guessing again,
+   * against yet another set of accounts, so a counter of its own: attempts
+   * on a dashboard's link must not refuse sign-ins to OneUptime or to a
+   * status page from the same address, or the other way round.
+   */
+  DashboardPrivateUserLogin = "dashboard-private-user-login",
+
+  /*
+   * POST /api/form/private-user/login/:formId -- a
+   * form private user's password (#10249). The same guessing again,
+   * against yet another set of accounts, so a counter of its own: attempts
+   * on a form's link must not refuse sign-ins to OneUptime or to a
+   * status page from the same address, or the other way round.
+   */
+  FormPrivateUserLogin = "form-private-user-login",
+
+  /*
+   * POST /verify-totp-auth, POST /verify-webauthn-auth,
+   * POST /verify-totp-enrolment, the security key's sign-in options
+   * (POST /security-key-sign-in-options, #9822) and its enrolment -- the
+   * second step, each re-proving the password before anything else.
    */
   TwoFactor = "two-factor",
 
@@ -172,13 +196,6 @@ export enum IdentityRateLimitBucket {
    * the recovery route already spent. See BACKUP_CODE_BUCKET.
    */
   BackupCode = "backup-code",
-
-  /*
-   * POST /user-webauthn/generate-authentication-options -- the step that hands
-   * out the challenge a security key is about to sign. Its own counter for the
-   * same reason the recovery step has one; see WEBAUTHN_CHALLENGE_BUCKET.
-   */
-  WebAuthnChallenge = "webauthn-challenge",
 
   // Discoverable passkey requests have no account identifier until verified.
   Passkey = "passkey",
@@ -199,6 +216,52 @@ export enum IdentityRateLimitBucket {
    * anonymous, and every request looks its token up. See MAGIC_LINK_BUCKET.
    */
   MagicLink = "magic-link",
+
+  /*
+   * POST /sign-up-invitation -- the sign-up page an invitation opens, asking
+   * what the invitation knows with the invited address and its registration
+   * token (Types/Accounts/SignUpInvitation). Not a guessing oracle either --
+   * the token is a server-minted random UUID -- but anonymous, and every
+   * request looks its token up. See SIGN_UP_INVITATION_BUCKET.
+   */
+  SignUpInvitation = "sign-up-invitation",
+
+  /*
+   * POST /signup -- a sign-up with an email address and a password. Not a
+   * guessing oracle any more where the server can email the address: every
+   * address gets the same answer (#9816). But where it cannot - a
+   * self-hosted server with no email set up signs a new account in at once -
+   * a taken address is still refused, and this is what bounds asking. See
+   * SIGN_UP_BUCKET.
+   */
+  SignUp = "sign-up",
+
+  /*
+   * POST /identity/mobile-sso-exchange -- the mobile app redeeming the
+   * one-time code an SSO sign-in handed back to it with its PKCE verifier
+   * (#9989, Services/MobileSsoHandOffService). Not a guessing oracle -- the
+   * code is a server-minted random value and works once -- but anonymous.
+   * See MOBILE_SSO_EXCHANGE_BUCKET.
+   */
+  MobileSsoExchange = "mobile-sso-exchange",
+
+  /*
+   * POST /api/user/reauthentication and its WebAuthn options - a signed-in
+   * person confirming it's them before a change to how they sign in
+   * (#10155, Utils/Reauthentication). A password oracle like /login's, for
+   * whoever holds the session, so bounded the same way. See
+   * REAUTHENTICATION_BUCKET.
+   */
+  Reauthentication = "reauthentication",
+
+  /*
+   * POST /identity/refresh-token -- exchanging a refresh token for a new
+   * access token and rotated refresh token. The request carries no email
+   * address, so both counters use the per-IP budget (300 per 15 minutes,
+   * matching Passkey and MobileSsoExchange). Bounds flood work against
+   * UserSession lookups in Postgres without impeding shared corporate NATs.
+   */
+  RefreshToken = "refresh-token",
 }
 
 export enum IdentityRateLimitScope {
@@ -318,6 +381,44 @@ const STATUS_PAGE_LOGIN_BUCKET: BucketConfig = {
 };
 
 /*
+ * Dashboard private user password budget (#10250). The same numbers as the
+ * status page's for the same reasons, with its own settings.
+ */
+const DASHBOARD_PRIVATE_USER_LOGIN_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: parsePositiveIntFromEnv(
+    "IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW",
+    10,
+  ),
+  perIpLimit: parsePositiveIntFromEnv(
+    "IDENTITY_DASHBOARD_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW",
+    150,
+  ),
+};
+
+/*
+ * Form private user password budget (#10249). The same numbers as the
+ * status page's for the same reasons, with its own settings.
+ */
+const FORM_PRIVATE_USER_LOGIN_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: parsePositiveIntFromEnv(
+    "IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW",
+    10,
+  ),
+  perIpLimit: parsePositiveIntFromEnv(
+    "IDENTITY_FORM_PRIVATE_USER_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW",
+    150,
+  ),
+};
+
+/*
  * Second step budget.
  *
  * Same shape as the password bucket, and the same numbers, for a different
@@ -392,71 +493,6 @@ const BACKUP_CODE_BUCKET: BucketConfig = {
 };
 
 /*
- * Challenge-issuing budget.
- *
- * POST /user-webauthn/generate-authentication-options is the odd one out on
- * this list: it accepts no credential and can refuse nobody, so it is not a
- * guessing oracle and a limit here is not what stops an attacker signing in.
- * It needed one anyway, because of what it DOES rather than what it checks.
- *
- * It is anonymous -- the challenge has to exist before the assertion that
- * proves anything does, so there is nothing to authenticate it with -- and it
- * takes an email address and WRITES to that user's row. Unlimited, one
- * request is one free database write against any address the caller cares to
- * name, and a flood of them is a flood of writes nobody asked for.
- *
- * And the write is not junk. It is the challenge that user's key is about to
- * sign, in the single slot that holds it, so an overwrite landing between
- * somebody's generate and their verify makes the library reject an assertion
- * that was perfectly correct -- a targeted refusal of security-key sign-in
- * against any address a caller can name, rather than a resource cost.
- *
- * WHAT THIS COUNTER THEREFORE BOUNDS BUT DOES NOT CLOSE. The account counter
- * is keyed on the address the request came FROM, as it must be -- see the note
- * at the top of this file: a bare per-account counter is itself a lockout
- * weapon -- so an attacker with several source addresses gets this budget from
- * each one. Splitting the registration and authentication challenge slots
- * (Common/Models/DatabaseModels/User.ts) stopped the two FLOWS destroying each
- * other; it does not stop two authentication requests for one account, which
- * still land on one slot, last write wins.
- *
- * Closing that properly means the challenge ceasing to be a single
- * overwritable row -- one row per attempt, or a short-lived per-ceremony key
- * -- which is a larger change than this one and is not attempted here. What
- * this bucket buys is that the cheap version of the attack now costs an
- * address per thirty attempts instead of nothing at all.
- *
- * A SEPARATE counter from the two-factor one, for exactly the reason the
- * recovery bucket is separate. This route is the step immediately BEFORE
- * /verify-webauthn-auth in the same sign-in. Sharing a pool would mean every
- * challenge a user asked for spent an attempt they had not yet made, halving
- * a ten-attempt allowance to five real tries -- and, worse, a user who had
- * just used up the shared budget failing at the key could not obtain a fresh
- * challenge to try again with. The step that exists to enable an attempt must
- * not be spendable by the attempts it enables.
- *
- * More generous than its siblings on the account counter, because nothing is
- * being guessed and abandoning a prompt is ordinary: a user who touches the
- * wrong key, closes the dialog, or reloads the page asks for another
- * challenge each time, and none of that is suspicious. The per-address
- * ceiling is what actually bounds the writes.
- */
-const WEBAUTHN_CHALLENGE_BUCKET: BucketConfig = {
-  windowSeconds: parsePositiveIntFromEnv(
-    "IDENTITY_WEBAUTHN_CHALLENGE_RATE_LIMIT_WINDOW_SECONDS",
-    15 * 60,
-  ),
-  perAccountLimit: parsePositiveIntFromEnv(
-    "IDENTITY_WEBAUTHN_CHALLENGE_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW",
-    30,
-  ),
-  perIpLimit: parsePositiveIntFromEnv(
-    "IDENTITY_WEBAUTHN_CHALLENGE_RATE_LIMIT_PER_IP_PER_WINDOW",
-    150,
-  ),
-};
-
-/*
  * Both counters use the IP budget because passkeys do not submit an email.
  * Keep this independent of password attempts so a canceled passkey prompt
  * cannot consume the user's password fallback allowance.
@@ -472,6 +508,31 @@ const PASSKEY_BUCKET: BucketConfig = {
   ),
   perAccountLimit: PASSKEY_RATE_LIMIT,
   perIpLimit: PASSKEY_RATE_LIMIT,
+};
+
+/*
+ * Mobile SSO code budget (POST /identity/mobile-sso-exchange, #9989).
+ *
+ * Shaped like the passkey bucket: the request names no account - a code, a
+ * verifier and a state - so both counters use the address budget. Nothing
+ * is guessed: a code is 32 random bytes, works once, for two minutes, and
+ * only with its verifier. What this bounds is work. Each SSO sign-in in the
+ * app redeems one code, so an office of phones behind one NAT signing in
+ * the same morning stays far inside it. Its own counter, so that redeeming
+ * codes cannot spend anybody's password attempts, nor sign-in noise refuse
+ * a code the app holds.
+ */
+const MOBILE_SSO_EXCHANGE_RATE_LIMIT: number = parsePositiveIntFromEnv(
+  "IDENTITY_MOBILE_SSO_EXCHANGE_RATE_LIMIT_PER_IP_PER_WINDOW",
+  300,
+);
+const MOBILE_SSO_EXCHANGE_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_MOBILE_SSO_EXCHANGE_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: MOBILE_SSO_EXCHANGE_RATE_LIMIT,
+  perIpLimit: MOBILE_SSO_EXCHANGE_RATE_LIMIT,
 };
 
 /*
@@ -543,6 +604,126 @@ const MAGIC_LINK_BUCKET: BucketConfig = {
 };
 
 /*
+ * Sign-up invitation budget (POST /sign-up-invitation).
+ *
+ * Nothing is guessed here either: the registration token is a random UUID
+ * the server minted and mailed to the invited address, and every answer but
+ * that address's own is the same none. What this bounds is work, as the
+ * sign-in link bucket does. Every request with a well-formed address and
+ * token looks the token up, and a live one goes on to read the user, their
+ * memberships and who invited them; an anonymous route that reads the
+ * database on every request needs a ceiling in front of it.
+ *
+ * The request does name an account -- the invited address -- so the account
+ * counter is keyed on that address and the client address together. It gets
+ * the address counter's number rather than a tighter one: with nothing to
+ * guess, a per-account count has nothing to hold back. The sign-up page asks
+ * once each time an invitation opens it; a hundred and fifty a quarter hour
+ * is the per-address ceiling of /login, sized for an office behind one NAT,
+ * invited together, opening its links the same morning.
+ *
+ * A counter of its own, so that people opening their invitations cannot
+ * spend the sign-in attempts of everybody else behind their address, nor
+ * sign-in noise refuse the page. Refused with the sign-in pair
+ * (getRefusalMessages), which no reader sees: the page takes any failure as
+ * no invitation and is the plain sign-up page
+ * (Accounts/src/Utils/SignUpInvitation.ts).
+ */
+const SIGN_UP_INVITATION_RATE_LIMIT: number = parsePositiveIntFromEnv(
+  "IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW",
+  150,
+);
+const SIGN_UP_INVITATION_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: SIGN_UP_INVITATION_RATE_LIMIT,
+  perIpLimit: SIGN_UP_INVITATION_RATE_LIMIT,
+};
+
+/*
+ * Sign-up budget (POST /signup, #9816).
+ *
+ * Counted on every request, refused ones included, before anything else the
+ * route does - the captcha, the password's rules, the address. Where the
+ * server can email the address, a sign-up answers every address alike and
+ * says what happened only in the email, so this bounds mail and work. Where
+ * it cannot - a self-hosted server with no email set up, whose new accounts
+ * sign in at once - a taken address is refused as one, and this bounds how
+ * many addresses a caller can ask about: ten a quarter hour for one address
+ * from one client, a hundred and fifty for the client, the numbers of
+ * /login, which a person retrying a password the rules refused never meets,
+ * and an office or a class behind one NAT signing up together does not
+ * either. The emails a sign-up sends are counted on their own as well, per
+ * caller and per address (PublicMessageRateLimit).
+ */
+const SIGN_UP_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_SIGN_UP_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: parsePositiveIntFromEnv(
+    "IDENTITY_SIGN_UP_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW",
+    10,
+  ),
+  perIpLimit: parsePositiveIntFromEnv(
+    "IDENTITY_SIGN_UP_RATE_LIMIT_PER_IP_PER_WINDOW",
+    150,
+  ),
+};
+
+/*
+ * Re-authentication budget (#10155).
+ *
+ * Counted on every confirmation and every request for a key's options,
+ * before anything is checked. The account counter is keyed on the signed-in
+ * person and the client address together, never on the person alone - as
+ * every counter here is - so attempts from one network cannot keep the
+ * account's owner from confirming anywhere else. It is a backstop: what
+ * bounds guessing is the session's own count
+ * (REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT wrong attempts end the session
+ * they came from, Utils/Reauthentication), and somebody confirming tries
+ * once or twice. The numbers of /login, for an office behind one NAT.
+ */
+const REAUTHENTICATION_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_REAUTHENTICATION_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: parsePositiveIntFromEnv(
+    "IDENTITY_REAUTHENTICATION_RATE_LIMIT_PER_ACCOUNT_PER_WINDOW",
+    10,
+  ),
+  perIpLimit: parsePositiveIntFromEnv(
+    "IDENTITY_REAUTHENTICATION_RATE_LIMIT_PER_IP_PER_WINDOW",
+    150,
+  ),
+};
+
+/*
+ * Refresh-token budget (POST /identity/refresh-token).
+ *
+ * Shaped like the passkey and mobile-sso-exchange buckets: the request carries
+ * only a refresh token cookie or body field (no email address), so both
+ * counters use the per-IP budget. 300 per 15 minutes covers a busy office
+ * behind one NAT renewing 15-minute access tokens while bounding floods
+ * against Postgres UserSession lookups.
+ */
+const REFRESH_TOKEN_RATE_LIMIT: number = parsePositiveIntFromEnv(
+  "IDENTITY_REFRESH_TOKEN_RATE_LIMIT_PER_IP_PER_WINDOW",
+  300,
+);
+const REFRESH_TOKEN_BUCKET: BucketConfig = {
+  windowSeconds: parsePositiveIntFromEnv(
+    "IDENTITY_REFRESH_TOKEN_RATE_LIMIT_WINDOW_SECONDS",
+    15 * 60,
+  ),
+  perAccountLimit: REFRESH_TOKEN_RATE_LIMIT,
+  perIpLimit: REFRESH_TOKEN_RATE_LIMIT,
+};
+
+/*
  * What a refused caller is told. See getRefusalMessages for why the sign-in
  * routes all share one pair and the resend route has its own.
  */
@@ -554,6 +735,14 @@ export const VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE: string =
   "Too many requests for a new verification email. Please try again later.";
 export const VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE: string =
   "Unable to send a verification email right now. Please try again shortly.";
+export const SIGN_UP_RATE_LIMITED_MESSAGE: string =
+  "Too many sign-up attempts. Please try again later.";
+export const SIGN_UP_UNAVAILABLE_MESSAGE: string =
+  "Unable to sign you up right now. Please try again shortly.";
+export const REFRESH_TOKEN_RATE_LIMITED_MESSAGE: string =
+  "Too many session refresh requests. Please try again later.";
+export const REFRESH_TOKEN_UNAVAILABLE_MESSAGE: string =
+  "Unable to refresh your session right now. Please try again shortly.";
 
 const KEY_PREFIX: string = "identity:rl:";
 
@@ -708,12 +897,16 @@ export default class IdentityRateLimit {
       return BACKUP_CODE_BUCKET;
     }
 
-    if (bucket === IdentityRateLimitBucket.WebAuthnChallenge) {
-      return WEBAUTHN_CHALLENGE_BUCKET;
-    }
-
     if (bucket === IdentityRateLimitBucket.StatusPageLogin) {
       return STATUS_PAGE_LOGIN_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.DashboardPrivateUserLogin) {
+      return DASHBOARD_PRIVATE_USER_LOGIN_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.FormPrivateUserLogin) {
+      return FORM_PRIVATE_USER_LOGIN_BUCKET;
     }
 
     if (bucket === IdentityRateLimitBucket.VerificationEmailResend) {
@@ -724,6 +917,26 @@ export default class IdentityRateLimit {
       return MAGIC_LINK_BUCKET;
     }
 
+    if (bucket === IdentityRateLimitBucket.SignUpInvitation) {
+      return SIGN_UP_INVITATION_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.SignUp) {
+      return SIGN_UP_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.MobileSsoExchange) {
+      return MOBILE_SSO_EXCHANGE_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.Reauthentication) {
+      return REAUTHENTICATION_BUCKET;
+    }
+
+    if (bucket === IdentityRateLimitBucket.RefreshToken) {
+      return REFRESH_TOKEN_BUCKET;
+    }
+
     return LOGIN_BUCKET;
   }
 
@@ -732,7 +945,9 @@ export default class IdentityRateLimit {
    *
    * Every sign-in bucket gets the same pair, byte for byte, whichever counter
    * fired and whichever route was hit -- see the note in getMiddleware on why
-   * a sign-in limiter must not answer differently for different accounts.
+   * a sign-in limiter must not answer differently for different accounts. So
+   * does the sign-up invitation bucket, whose one caller, the sign-up page,
+   * shows no refusal (SIGN_UP_INVITATION_BUCKET).
    *
    * The resend route gets its own pair because the sign-in wording is simply
    * wrong there: somebody who pressed "resend verification email" has made no
@@ -749,6 +964,35 @@ export default class IdentityRateLimit {
       return {
         rateLimited: VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
         unavailable: VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE,
+      };
+    }
+
+    /*
+     * Somebody signing up has made no sign-in attempt either. The same text
+     * for every caller and every address.
+     */
+    if (bucket === IdentityRateLimitBucket.SignUp) {
+      return {
+        rateLimited: SIGN_UP_RATE_LIMITED_MESSAGE,
+        unavailable: SIGN_UP_UNAVAILABLE_MESSAGE,
+      };
+    }
+
+    /*
+     * Somebody confirming it's them is signed in already: "sign-in
+     * attempts" would send them looking for a problem they do not have.
+     */
+    if (bucket === IdentityRateLimitBucket.Reauthentication) {
+      return {
+        rateLimited: REAUTHENTICATION_MESSAGES.tooManyAttempts,
+        unavailable: REAUTHENTICATION_MESSAGES.unavailable,
+      };
+    }
+
+    if (bucket === IdentityRateLimitBucket.RefreshToken) {
+      return {
+        rateLimited: REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+        unavailable: REFRESH_TOKEN_UNAVAILABLE_MESSAGE,
       };
     }
 

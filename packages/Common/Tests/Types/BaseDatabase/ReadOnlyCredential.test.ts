@@ -1,4 +1,5 @@
 import AnalyticsModelPermission from "../../../Server/Types/AnalyticsDatabase/ModelPermission";
+import ColumnPermissions from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import CreatePermission from "../../../Server/Types/Database/Permissions/CreatePermission";
 import CreateScopePermission from "../../../Server/Types/Database/Permissions/CreateScopePermission";
 import RelationListPermission from "../../../Server/Types/Database/Permissions/RelationListPermission";
@@ -340,6 +341,26 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     /*
+     * Asked before a create's hooks run: a value in a server-set column is
+     * held to the column's create list.
+     */
+    name: "checkComputedColumnsSentOnCreate",
+    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
+      return getJestSpyOn(
+        ColumnPermissions,
+        "checkComputedColumnsSentOnCreate",
+      );
+    },
+    call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
+      return ModelPermission.checkComputedColumnsSentOnCreate(
+        Label,
+        newLabel(),
+        props,
+      );
+    },
+  },
+  {
+    /*
      * Asked before a create's hooks run: a row a person adds for themselves
      * goes into a project they are a member of.
      */
@@ -562,9 +583,9 @@ function postgresEntryPoints(): Array<[string, WriteEntryPoint]> {
 }
 
 describe("the Postgres permission layer (ModelPermission)", () => {
-  describe("run for real, against a project owner", () => {
+  describe("run for real, against a Project Owner", () => {
     test.each(postgresEntryPoints())(
-      "%s lets a project owner write (the control)",
+      "%s lets a Project Owner write (the control)",
       async (_name: string, entryPoint: WriteEntryPoint) => {
         expect(
           await rejectionOf((): Promise<unknown> => {
@@ -575,7 +596,7 @@ describe("the Postgres permission layer (ModelPermission)", () => {
     );
 
     test.each(postgresEntryPoints())(
-      "%s refuses the same project owner when the credential is read-only",
+      "%s refuses the same Project Owner when the credential is read-only",
       async (_name: string, entryPoint: WriteEntryPoint) => {
         expectReadOnlyRefusal(
           await rejectionOf((): Promise<unknown> => {
@@ -807,7 +828,7 @@ function markAnalyticsPermissionCheck(
 
 describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", () => {
   test.each(analyticsEntryPoints())(
-    "%s refuses a read-only credential held by a project owner",
+    "%s refuses a read-only credential held by a Project Owner",
     async (_name: string, entryPoint: AnalyticsWriteEntryPoint) => {
       expectReadOnlyRefusal(
         await rejectionOf((): Promise<unknown> => {
@@ -931,6 +952,7 @@ const PERMISSION_LAYERS: Array<PermissionLayer> = [
     target: ModelPermission as unknown as Record<string, unknown>,
     readOnlyMethods: ["checkReadQueryPermission"],
     expectedWriteMethods: [
+      "checkComputedColumnsSentOnCreate",
       "checkCreateInMemberProject",
       "checkCreateParentPermission",
       "checkCreatePermissions",
@@ -964,6 +986,8 @@ const PERMISSION_LAYERS: Array<PermissionLayer> = [
       "findOwnersOfResource",
       "getTelemetryResourceTypes",
       "checkIfUserIsLoggedIn",
+      // A sort reads the columns it orders by (#8839): a read's check.
+      "checkSortPermission",
     ],
     expectedWriteMethods: [
       "checkCreatePermissions",

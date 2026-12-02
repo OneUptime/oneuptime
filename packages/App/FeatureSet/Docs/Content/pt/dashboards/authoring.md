@@ -11,7 +11,7 @@ Para criar um painel, abra **Produtos → Painéis** e clique em **Criar painel*
 
 ## Antes de começar
 
-Os proprietários e administradores do projeto podem criar e editar todos os painéis. Os demais precisam de uma permissão de equipe: `CreateDashboard` para criar painéis e `EditDashboard` para alterá-los. Membros e visualizadores do projeto podem ler os painéis sem nenhuma das duas. Quem não pode editar um painel ainda abre o menu **⋯** dele, onde **Editar painel** fica bloqueado e informa qual permissão é necessária.
+Os Proprietários do projeto e Administradores do projeto podem criar e editar todos os painéis. Os demais precisam de uma permissão de equipe: `CreateDashboard` para criar painéis e `EditDashboard` para alterá-los. Membros do projeto e Visualizadores podem ler os painéis sem nenhuma das duas. Quem não pode editar um painel ainda abre o menu **⋯** dele, onde **Editar painel** fica bloqueado e informa qual permissão é necessária.
 
 ## Criar o painel
 
@@ -37,11 +37,13 @@ Os modelos, pela categoria em que o seletor os lista:
 
 | Categoria | Modelos |
 | --- | --- |
-| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoramento e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Resposta a incidentes | Incident Dashboard, Alert Dashboard |
-| Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infraestrutura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recomendados** reúne Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard e Metrics Dashboard. Um modelo é um ponto de partida, não um vínculo: depois de criado o painel, mude-o como quiser. O modelo não o atualiza mais depois.
+
+Cada modelo de infraestrutura mostra apenas os recursos do seu próprio tipo, pelo [Tipo de recurso](/docs/dashboards/variables#telemetry-attribute) da sua variável: um Docker Swarm Dashboard em um projeto sem swarm fica vazio, e diz isso, em vez de mostrar os contêineres e os logs de todo o resto.
 
 ## Editar e salvar
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava.
+Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava. Assim que você muda algo, a barra de ferramentas mostra **Alterações não guardadas** onde dizia **Editando**.
 
 - **Salvar alterações** salva os widgets, suas posições e tamanhos, as variáveis, e o período e a atualização automática padrão, tudo de uma vez, e volta ao modo de leitura. Se o salvamento for recusado, por exemplo porque você perdeu a permissão nesse meio-tempo, você continua no modo de edição com suas alterações, e o motivo aparece acima da grade.
-- **Cancelar** pergunta antes, porque descarta suas alterações: **Descartar alterações** volta ao painel como ele foi salvo, e **Continuar Editando** devolve você ao seu trabalho.
+- **Cancelar** volta ao modo de leitura. Se você mudou algo, pergunta antes, porque descarta suas alterações: **Descartar alterações** volta ao painel como ele foi salvo, e **Continuar Editando** devolve você ao seu trabalho.
+
+Sair do painel com alterações não salvas também pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva o painel e depois segue para a página que você estava abrindo, **Continuar Editando** fica no painel com suas alterações, e **Descartar alterações** segue sem salvar. Se o salvamento for recusado, você fica no painel, e a pergunta diz por quê. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador. Um painel que você abriu para edição e não mudou não pergunta nada, nem um que você acabou de salvar.
 
 Durante a edição, a atualização automática fica em pausa, e um intervalo de tempo com zoom volta ao intervalo que você escolheu.
 
@@ -76,7 +80,7 @@ Clique nele. O widget vai para o primeiro espaço livre da grade em que ele cabe
 
 ### Defina o que ele mostra
 
-A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Concluído**.
+A caixa de diálogo de configurações mostra uma **Live Preview** do widget acima das configurações, e a prévia acompanha cada alteração que você faz. Escolha o que o widget lê (uma consulta de métricas, um filtro, um texto) e a aparência dele, depois clique em **Aplicar** para manter as alterações ou em **Cancelar** para descartar as edições desse widget.
 
 ### Coloque-o no lugar
 
@@ -132,7 +136,13 @@ O zoom só funciona no modo de leitura; no modo de edição, arrastar move e red
 
 ## Tela cheia
 
-**⋯ → Tela cheia** mostra os widgets do painel na tela inteira, para um monitor na parede ou uma reunião. Pressione Esc para sair.
+A tela cheia mostra só o painel, na tela inteira: a barra de ferramentas e os widgets dele, sem a barra superior, o menu lateral ou a trilha de navegação em volta. Tudo funciona como na página do painel, e para as mesmas pessoas: editar, adicionar e remover widgets, o intervalo de tempo, a atualização automática e as variáveis.
+
+- **Tela cheia**, o botão quadrado no fim da barra de ferramentas do painel, ou **⋯ → Tela cheia** mostra o painel em tela cheia. Seu navegador também entra em tela cheia, onde permitir.
+- **Abrir em uma nova aba**, no menu **⋯** do painel ou no menu **⋯** de uma linha da lista **Painéis**, abre o painel em tela cheia em uma aba só dele. Nessa aba, **Preencher a tela** coloca também seu navegador em tela cheia.
+- **Sair da tela cheia**, ou Esc, volta para a página do painel e tira também seu navegador da tela cheia. Depois de **Preencher a tela**, o primeiro Esc tira só seu navegador da tela cheia.
+
+Um painel em tela cheia tem seu próprio endereço, que termina em `?view=full-screen`: salve-o nos favoritos ou abra-o em uma tela na parede, e o painel abre em tela cheia. Para mostrar vários painéis um após o outro em uma tela, use uma [playlist](/docs/dashboards/playlists).
 
 ## Dicas para painéis que envelhecem bem
 

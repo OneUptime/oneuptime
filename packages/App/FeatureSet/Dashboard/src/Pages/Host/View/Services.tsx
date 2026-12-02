@@ -13,7 +13,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
   ErrorFunction,
@@ -56,6 +56,7 @@ import {
 } from "../Utils/WindowsServices";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 interface ServiceRow {
   key: string;
@@ -589,7 +590,7 @@ const HostServices: FunctionComponent<
   );
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -607,7 +608,7 @@ const HostServices: FunctionComponent<
    */
   const noItemsMessage: string =
     rows.length === 0
-      ? `No Windows service metrics in the last ${SERVICE_LOOKBACK_MINUTES} minutes. Add the windows_service receiver to your collector: see the Documentation tab.`
+      ? `No Windows service metrics in the last ${SERVICE_LOOKBACK_MINUTES}${NO_BREAK_SPACE}minutes. The Documentation tab shows how to add the windows_service receiver.`
       : "No services match the current filters.";
 
   /*

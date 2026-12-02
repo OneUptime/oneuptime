@@ -53,7 +53,7 @@ En el paso **Criterios**, abre el primer criterio, el que marca el monitor como 
 
 - **Título del incidente**: `{{requestBody.commonLabels.alertname}} on {{requestBody.commonLabels.instance}}`.
 - **Gravedad**: la gravedad de incidente que deben tener estas alertas.
-- **Políticas de guardia**, en **De guardia**: las políticas a las que avisar.
+- **Políticas de guardia**, en **Guardia**: las políticas a las que avisar.
 - **Resolver incidente automáticamente**, en **Más campos**: déjalo activado, como viene. Sin él, las recuperaciones se ignoran y los incidentes siguen abiertos.
 
 ### Abrir un incidente por alerta
@@ -86,7 +86,7 @@ Una instalación autoalojada tiene su propio host en lugar de `oneuptime.com`.
 > [!WARNING]
 > Agrupa por un valor que cambie de una alerta a otra dentro de una notificación. El `fingerprint` de Alertmanager es un hash de todo el conjunto de etiquetas de una alerta, así que siempre cambia. Una etiqueta del `group_by` de tu ruta nunca cambia: es lo que pone las alertas en una misma notificación. Agrupar por `requestBody.alerts[*].labels.alertname` con la ruta de abajo junta todas las alertas de una notificación en un incidente, que toma el estado de la primera alerta.
 
-En una nube OpenStack, vincula también el monitor a la nube. Los ajustes propios de un monitor de Incoming Request no nombran ninguna nube, así que sus incidentes llegarían a **Incidentes** y no a la nube. Abre **Vista general → Recursos vinculados** del monitor y añade la nube OpenStack: cada incidente aparece entonces también en la página **Incidentes** de esa nube. [OpenStack por herramienta de despliegue](/docs/telemetry/openstack-deployment-tools) tiene el receptor para cada herramienta que ejecuta un Alertmanager, en el lugar desde donde esa herramienta lo lee.
+En una nube OpenStack, vincula también el monitor a la nube. Los ajustes propios de un monitor de solicitudes entrantes no nombran ninguna nube, así que sus incidentes llegarían a **Incidentes** y no a la nube. Abre **Vista general → Recursos vinculados** del monitor y añade la nube OpenStack: cada incidente aparece entonces también en la página **Incidentes** de esa nube. [OpenStack por herramienta de despliegue](/docs/telemetry/openstack-deployment-tools) tiene el receptor para cada herramienta que ejecuta un Alertmanager, en el lugar desde donde esa herramienta lo lee.
 
 ## Nombrar los incidentes
 
@@ -193,11 +193,11 @@ Haz clic en el bloque discontinuo **Elige qué inicia este flujo de trabajo** y 
 
 ### Comprobar que la notificación se dispara
 
-Haz clic en **Añadir componente**, añade un bloque **If / Else** y conecta a él el punto **Out** del disparador. Configura **Value to check** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** como **is equal to** y **Compare with** como `firing`.
+Haz clic en **Añadir componente**, añade un bloque **Si / Si no** y conecta a él el punto **Salida** del disparador. Configura **Valor que comprobar** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparación** como **es igual a** y **Comparar con** como `firing`.
 
 ### Declarar el incidente
 
-Añade un bloque **Create One Incident** y conecta a él el lado **Yes** del bloque **If / Else**. En **Incident Template**, elige una plantilla que fije la gravedad y las políticas de guardia a las que avisar (consulta [Plantillas de incidente](/docs/incidents/settings#plantillas-de-incidente)). En **JSON Object**, indica lo que viene de Alertmanager:
+Añade un bloque **Crear Incidente (individual)** y conecta a él el lado **Sí** del bloque **Si / Si no**. En **Plantilla de incidente**, elige una plantilla que fije la gravedad y las políticas de guardia a las que avisar (consulta [Plantillas de incidente](/docs/incidents/settings#plantillas-de-incidente)). En **Objeto JSON**, indica lo que viene de Alertmanager:
 
 ```json
 {
@@ -206,14 +206,14 @@ Añade un bloque **Create One Incident** y conecta a él el lado **Yes** del blo
 }
 ```
 
-Sin plantilla, **JSON Object** también debe contener `incidentSeverityId`, el ID de una de las gravedades de incidente del proyecto.
+Sin plantilla, **Objeto JSON** también debe contener `incidentSeverityId`, el ID de una de las gravedades de incidente del proyecto.
 
 ### Activar el flujo de trabajo
 
 Activa **Habilitado** en la parte superior del **Constructor**. Un flujo de trabajo desactivado responde a Alertmanager con `400`.
 :::
 
-Una ejecución gestiona una notificación, así que declara un solo incidente, sea cual sea el número de alertas de la notificación. Una notificación `resolved` toma el lado **No** del bloque **If / Else**, donde no hay nada conectado, así que la ejecución termina ahí. Para un incidente por alerta, resuelto con la recuperación, usa el monitor.
+Una ejecución gestiona una notificación, así que declara un solo incidente, sea cual sea el número de alertas de la notificación. Una notificación `resolved` toma el lado **No** del bloque **Si / Si no**, donde no hay nada conectado, así que la ejecución termina ahí. Para un incidente por alerta, resuelto con la recuperación, usa el monitor.
 
 ## Vigilar el propio Alertmanager
 
@@ -222,7 +222,7 @@ Ninguno de los dos caminos se da cuenta cuando Prometheus o Alertmanager dejan d
 :::steps
 ### Crear el monitor de vigilancia
 
-Crea un segundo monitor de solicitudes entrantes, llamado `Alertmanager watchdog`. Configura el filtro de su primer criterio, el que marca el monitor como fuera de línea, como **Solicitud entrante**, **Not Recieved In Minutes**, `10`, y el filtro de su segundo criterio como **Solicitud entrante**, **Recieved In Minutes**, `10`. El panel escribe ambos así. Copia la **URL de latido** del nuevo monitor.
+Crea un segundo monitor de solicitudes entrantes, llamado `Alertmanager watchdog`. Configura el filtro de su primer criterio, el que marca el monitor como fuera de línea, como **Solicitud entrante**, **No recibido en minutos**, `10`, y el filtro de su segundo criterio como **Solicitud entrante**, **Recibido en minutos**, `10`. El panel escribe ambos así. Copia la **URL de latido** del nuevo monitor.
 
 ### Dirigir a él la alerta de vigilancia
 
@@ -266,7 +266,7 @@ Cuando la alerta de vigilancia lleva diez minutos sin llegar, el monitor de vigi
 - El incidente del criterio necesita **Resolver incidente automáticamente**, en **Más campos**.
 - **Campo que indica la recuperación** debe ser `requestBody.alerts[*].status`, y **Valor que significa recuperado** exactamente `resolved`. La comparación distingue mayúsculas y minúsculas.
 - Las alertas de una notificación por encima del **Máximo de incidentes por solicitud** no se leen en absoluto, así que sus recuperaciones también se pierden.
-- Una recuperación omitida en una ráfaga (ver abajo) deja su incidente abierto para siempre: Alertmanager repite las alertas disparadas, pero nunca una recuperación. Resuelve ese incidente a mano.
+- Una recuperación omitida porque esperaban demasiadas notificaciones (ver abajo) deja su incidente abierto para siempre: Alertmanager repite las alertas disparadas, pero nunca una recuperación. Resuelve ese incidente a mano.
 :::
 
 :::details No se abre ningún incidente
@@ -285,8 +285,8 @@ Una referencia a un campo que la notificación no tiene se deja tal como está e
 Agrupa tu ruta por menos etiquetas, o sube `group_interval`, para que Alertmanager envíe juntas las alertas relacionadas. Bajar el **Máximo de incidentes por solicitud** limita los incidentes de una notificación, pero las alertas por encima del límite no se leen, así que sus recuperaciones también se pierden.
 :::
 
-:::details Se omiten notificaciones durante una ráfaga
-Cuando una solicitud más nueva llega a un monitor antes de que se evalúe una anterior, OneUptime evalúa solo la más nueva, para que un único emisor no pueda saturar un monitor. La última notificación de una ráfaga siempre se evalúa, pero una anterior sobre otras alertas puede omitirse, porque Alertmanager envía cada grupo a la misma URL. Sube `group_wait` y `group_interval` para espaciar las notificaciones. En una instalación autoalojada, configura `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` en el entorno de la aplicación OneUptime para evaluar cada solicitud.
+:::details Una ráfaga de notificaciones
+Un monitor cuyo criterio agrupa por un campo, como lo configura esta guía, evalúa cada notificación que recibe, una a la vez y en el orden en que llegaron, así que una ráfaga de alertas disparadas y resueltas abre y resuelve el incidente de cada alerta. Hasta 1.000 notificaciones, o 16 MB de ellas, esperan a ser evaluadas; pasado eso, se omiten las más antiguas en espera, y la tarjeta **Resumen del monitor** dice cuántas. Aumenta `group_wait` y `group_interval` para enviar menos notificaciones, más grandes. Un monitor sin agrupación evalúa solo la notificación más reciente que lo espera.
 :::
 
 ## Seguridad

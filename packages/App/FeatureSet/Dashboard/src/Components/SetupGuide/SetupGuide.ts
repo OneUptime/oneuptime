@@ -108,6 +108,16 @@ export interface SetupGuideKeyStep {
 }
 
 export interface SetupGuideContent {
+  /*
+   * The language the guide's own words are written in, when it is the
+   * reader's (CloudSetupGuide words every sentence with the reader's
+   * translator): its markdown and its steps' descriptions are laid out
+   * that language's way - a Persian guide right to left, every block,
+   * though a step of console labels holds more English letters than
+   * Persian ones. Left out, a guide written in English reads its own way
+   * on any page, each block by most of its letters.
+   */
+  language?: string | undefined;
   keyStep?: SetupGuideKeyStep | undefined;
   /*
    * This answer's steps send OneUptime no telemetry, so there is no key to pick. Only for an
@@ -145,7 +155,9 @@ export interface SetupGuideVariables {
 
 // The values a guide shows until the reader has picked a key.
 export const SETUP_GUIDE_URL_PLACEHOLDER: string = "<YOUR_ONEUPTIME_URL>";
-export const SETUP_GUIDE_API_KEY_PLACEHOLDER: string = "<YOUR_API_KEY>";
+export const SETUP_GUIDE_API_KEY_PLACEHOLDER: string = "<YOUR_INGESTION_KEY>";
+export const SETUP_GUIDE_INGESTION_KEY_PLACEHOLDER: string =
+  SETUP_GUIDE_API_KEY_PLACEHOLDER;
 
 const FENCE: string = "```";
 

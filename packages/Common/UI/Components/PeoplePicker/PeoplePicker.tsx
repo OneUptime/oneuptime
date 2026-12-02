@@ -3,7 +3,6 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useAnchoredFieldPopup, {
   AnchoredFieldPopup,
 } from "../../Types/UseAnchoredFieldPopup";
-import { translationKey } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import joinAriaIds from "../../Utils/AriaIds";
 import Icon from "../Icon/Icon";
@@ -18,6 +17,9 @@ import {
   getPeoplePickerNamedOptions,
   getPeoplePickerOptionKey,
   getPeoplePickerValueKeySet,
+  PEOPLE_PICKER_ADD_BUTTON_TEXT,
+  PEOPLE_PICKER_CHANGE_BUTTON_TEXT,
+  PEOPLE_PICKER_NONE_TEXT,
   PeoplePickerChange,
   PeoplePickerKind,
   PeoplePickerNobodyPicked,
@@ -38,6 +40,7 @@ import React, {
   useMemo,
   useRef,
 } from "react";
+import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 
 /*
  * One field for several kinds of pick - owners are people and teams - in
@@ -108,6 +111,13 @@ export interface ComponentProps {
    */
   whenNobodyPicked?: PeoplePickerNobodyPicked | undefined;
   /*
+   * The search list offers only these teams' people, and says why above
+   * the list in `searchHint` (PeoplePickerFieldConfig.onlyMembersOfTeamIds
+   * and searchHint).
+   */
+  onlyMembersOfTeamIds?: Array<string> | undefined;
+  searchHint?: string | undefined;
+  /*
    * More chips, drawn after the picks in the same row: what the field holds
    * that is not a pick - in a workflow step, a value from an earlier step.
    * They count as something picked: whenNobodyPicked is not said beside
@@ -124,14 +134,18 @@ export interface ComponentProps {
    * dialog step that asks for nothing else, as a form's first input is.
    */
   autoFocus?: boolean | undefined;
+  /*
+   * What a pick that can no longer be found is called, in English to look
+   * up, in place of its kind's own name for it ("Unknown user", "Deleted
+   * team"): a workspace rule's owner condition says "No longer in this
+   * project", as the rule's card does (#7807). Other pickers - an on-call
+   * schedule's layer - keep their kind's words.
+   */
+  unknownName?: string | undefined;
 }
 
-// The button of a single-pick picker once something is picked.
-export const PEOPLE_PICKER_CHANGE_BUTTON_TEXT: string =
-  translationKey("Change");
-
-// A read-only picker with nothing picked (readOnly), as PeopleList says it.
-export const PEOPLE_PICKER_NONE_TEXT: string = translationKey("None");
+// Its words, kept in PeoplePickerTypes, for what reads them from the picker.
+export { PEOPLE_PICKER_CHANGE_BUTTON_TEXT, PEOPLE_PICKER_NONE_TEXT };
 
 const PeoplePicker: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -274,7 +288,8 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
     );
   };
 
-  const addButtonText: string = props.addButtonText || "Add";
+  const addButtonText: string =
+    props.addButtonText || PEOPLE_PICKER_ADD_BUTTON_TEXT;
   const isReadOnly: boolean = Boolean(props.readOnly);
   const isInteractive: boolean = !props.disabled && !isReadOnly;
 
@@ -324,6 +339,23 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
     </div>
   );
 
+  // A pick no longer found, called what this picker calls it (unknownName).
+  const getChipOption: (
+    kind: PeoplePickerKind,
+    id: string,
+  ) => PeoplePickerOption | undefined = (
+    kind: PeoplePickerKind,
+    id: string,
+  ): PeoplePickerOption | undefined => {
+    const option: PeoplePickerOption | undefined = lookup.getOption(kind, id);
+
+    if (option?.isUnknown && props.unknownName) {
+      return { ...option, name: props.unknownName };
+    }
+
+    return option;
+  };
+
   const chips: Array<ReactElement> = picks.map(
     (pick: { kind: PeoplePickerKind; id: string }): ReactElement => {
       return (
@@ -331,7 +363,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
           key={getPeoplePickerOptionKey(pick.kind, pick.id)}
           kind={pick.kind}
           id={pick.id}
-          option={lookup.getOption(pick.kind, pick.id)}
+          option={getChipOption(pick.kind, pick.id)}
           disabled={!isInteractive}
           onRemove={
             isInteractive
@@ -418,7 +450,9 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
       </div>
 
       {lookup.error && (
-        <p className="mt-1 text-sm text-gray-500">{lookup.error}</p>
+        <p className="mt-1 text-sm text-gray-500">
+          <ErrorInSentence message={lookup.error} showWhereToLook={true} />
+        </p>
       )}
 
       {props.error && <FieldError id={errorId} message={props.error} />}
@@ -433,6 +467,8 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
         onOptionsLoaded={lookup.remember}
         searchPlaceholder={props.searchPlaceholder}
         emptyText={props.emptyText}
+        onlyMembersOfTeamIds={props.onlyMembersOfTeamIds}
+        searchHint={props.searchHint}
         ariaLabel={addButtonText}
       />
     </div>

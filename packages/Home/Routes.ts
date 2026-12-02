@@ -1,6 +1,7 @@
 // improt API
 import "./API/BlogAPI";
 import {
+  ComposeQuickstartPath,
   InfrastructureAgentInstallScriptPath,
   InstallScriptPath,
   StaticPath,
@@ -75,6 +76,7 @@ import {
   getAirGappedTopicSlugForPath,
 } from "./Utils/AirGappedPages";
 import { getDatabasesPageContent } from "./Utils/Databases";
+import { getCloudRecommendedMonitorsContent } from "./Utils/CloudRecommendedMonitors";
 import { getQueuesPageContent } from "./Utils/Queues";
 import { getAppPlatformsPageContent } from "./Utils/AppPlatforms";
 import { getCliPageContent } from "./Utils/CliPage";
@@ -602,6 +604,17 @@ const HomeFeatureSet: FeatureSet = {
        */
       res.sendFile(InstallScriptPath);
     });
+
+    app.get(
+      "/compose.quickstart.yml",
+      (_req: ExpressRequest, res: ExpressResponse) => {
+        /*
+         * Served from this image rather than raw GitHub, so operators download
+         * the standalone Compose quickstart directly from oneuptime.com.
+         */
+        res.sendFile(ComposeQuickstartPath);
+      },
+    );
 
     app.get("/support", async (_req: ExpressRequest, res: ExpressResponse) => {
       const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
@@ -1337,6 +1350,8 @@ const HomeFeatureSet: FeatureSet = {
       res.render(`${ViewsPath}/cloud`, {
         enableGoogleTagManager: GoogleTagManagerEnabled,
         seo,
+        // The recommended monitors it says the product offers, from the catalog.
+        cloudRecommendedMonitors: getCloudRecommendedMonitorsContent(),
       });
     });
 

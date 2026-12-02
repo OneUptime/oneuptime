@@ -1,4 +1,4 @@
-# Runbook 代理
+# Runners
 
 **Runbook 代理** 在仪表板中称为 **Runner** ，是一个小型的自托管进程，它 **在你自己的基础设施中** 运行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步骤。OneUptime Worker 从不运行你的脚本：它把脚本放入队列，由步骤作者选择的 Runner 领取每个作业、运行它并发回结果。本页面向安装和运维 Runner 的人员。 未选择 Runner 的步骤在你设置的 [项目默认 Runner](#项目默认-runner) 上运行；如果没有设置，JavaScript 步骤会在 [全局 Runner](#全局-runner) 上运行，即 OneUptime 为所有项目运行的 Runner。
 
@@ -66,29 +66,31 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 全局 Runner 运行许多项目的步骤，因此每个步骤都与其他所有步骤相互隔离：
 
-- 每个步骤都在自己的 `isolated-vm` 沙箱中运行，该沙箱为这个步骤创建，并在步骤结束后丢弃：没有文件、没有进程、没有环境变量，也不会从一个步骤保留任何东西到下一个步骤。
+- 每个步骤都在自己的 `isolated-vm` 沙箱中运行，该沙箱为这个步骤创建，并在步骤结束后丢弃：没有文件、没有进程、没有环境变量，也不会从一个步骤保留任何东西到下一个步骤。沙箱本身运行在只为该步骤启动的独立进程中，并以独立的用户身份运行：该进程不持有 Runner 的密钥、设置或文件，并随步骤一同结束。 此外，步骤的进程没有自己的网络——它无法打开任何套接字——所以即使代码逃出了沙箱，它自己也触达不到任何东西，既不是你的集群，也不是你的 Docker Compose 网络、Kubernetes API 或云元数据端点；由 Runner 经过同样的检查代它发出步骤的 HTTP 请求。这在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全上下文，并且无需任何额外的 capability。
 - 它的 HTTP 请求只能到达公共互联网地址，绝不会到达私有地址、环回地址、链路本地地址或云元数据端点，因此全局 Runner 永远无法访问你的网络。
 - 只有当机密变量的 **全局 Runner 可以使用** 开关开启时，它才会收到该变量，而且只用于该变量所属项目的步骤。
 - 一个项目在全局 Runner 上同时最多运行三个步骤，因此没有项目能独占它们。
 
-全局 Runner 还负责 OneUptime AI 的代码修复，覆盖每个在 **全局 Runner** 上工作的代码存储库。它编写每个修复并打开拉取请求，但不运行任何命令，连存储库的设置、构建和测试命令也不运行，因此拉取请求会说明其验证已跳过。它只通过 HTTPS 访问互联网上的 Git 服务器；但在自托管的 OneUptime 上，它还可以访问服务器本身可以访问的私有 Git 服务器。它只为自己接手的修复工作，并且只在为某个存储库处理修复期间获得该存储库的令牌。GitHub 存储库的令牌只能访问那一个存储库，并会在修复结束时被撤销。
+全局 Runner 还负责 OneUptime AI 的代码修复，覆盖每个在 **全局 Runner** 上工作的代码存储库。它编写每个修复并推送其分支，由 OneUptime 打开拉取请求，但它不运行任何命令，连存储库的设置、构建和测试命令也不运行，因此拉取请求会说明其验证已跳过。它只通过 HTTPS 访问互联网上的 Git 服务器；但在自托管的 OneUptime 上，它还可以访问服务器本身可以访问的私有 Git 服务器。它只为自己接手的修复工作，并且只在为某个存储库处理修复期间获得该存储库的令牌。GitHub 存储库的令牌只能访问并推送到那一个存储库，不能打开拉取请求；在 GitLab 允许 OneUptime 创建的情况下，GitLab 存储库的令牌是 OneUptime 只为这一个修复创建的项目访问令牌，只能访问那一个项目，只能推送而不能调用任何 API，并最迟于 UTC 次日结束时自动过期。两者都会在修复结束时被撤销。
 
 早于 14.0.94 的全局 Runner，或以 `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false` 启动的全局 Runner，不接受代码修复，OneUptime 也不会把它计入。此时，在 **全局 Runner** 上工作的存储库会提示没有在线的全局 Runner 接受 AI 代码修复，而 Admin Dashboard 的 **全局 Runner** 页面会在该 Runner 的状态下方说明原因。
+
+主管理员可以让某个全局 Runner 完全不参与代码修复：Admin Dashboard 的 **全局 Runner** 页面上 **更多字段** 中的开关 **执行 AI 代码修复** 默认是打开的。关闭后，OneUptime 不再交给该 Runner 任何代码修复，也不交给它任何代码仓库的令牌，因此它只运行 JavaScript 步骤。在 OneUptime Cloud 上，全局 Runner 只在 GitHub 和 GitLab 代码仓库中工作，使用为每个修复创建的令牌：Forgejo、Gitea 或 Git 代码仓库要用其连接自己的令牌访问，因此它的代码修复在你自己的 Runner 上运行；当 GitLab 不允许 OneUptime 创建该令牌时，GitLab 代码仓库的代码修复也是如此。GitLab 只为具有 Maintainer 角色和 `api` 范围的用户的令牌创建这种令牌，并且仅限自管理的 GitLab 或 GitLab.com Premium 或 Ultimate。 为多个租户提供服务、且其代码必须保持隔离的自托管安装，可以用 `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` 启用同样的规则；单租户安装保持不变。
 
 对于需要访问你的网络的步骤，或者要让步骤留在你掌控的主机上，请为它选择你自己的 Runner。要让每个步骤都在你自己的 Runner 上运行，请在 **运行手册 → Runbook 代理** 底部关闭 **使用全局 Runner** 。之后，未选择 Runner 的 JavaScript 步骤会在项目默认 Runner 上运行；如果没有设置默认 Runner，它会失败并说明原因，直到它选择你的某个 Runner；选择了你的某个 Runner 的步骤无论如何都会保留它。在代码的设置中没有选择 Runner 的代码存储库同样在项目默认 Runner 上工作，没有设置默认 Runner 时在全局 Runner 上工作，而在关闭该开关时需要你的某个 Runner；参见 [代码](/docs/ai/ai-agent#选择存储库的-runner)。
 
 ### 全局 Runner 从哪里来
 
-在 OneUptime Cloud 上，由 OneUptime 运行它们。自托管安装默认运行一个自己的全局 Runner，就像它运行自己的全局探针一样：Docker Compose 中的 `global-runner` 服务，以及 Helm chart 中的 `globalRunner` 部署。它持有自己的密钥 `GLOBAL_RUNNER_KEY`，不持有服务器的任何其他东西。
+在 OneUptime Cloud 上，由 OneUptime 运行它们。自托管安装默认运行一个自己的全局 Runner，就像它运行自己的全局探测器一样：Docker Compose 中的 `global-runner` 服务，以及 Helm chart 中的 `globalRunner` 部署。它持有自己的密钥 `GLOBAL_RUNNER_KEY`，不持有服务器的任何其他东西。
 
-主管理员可以添加更多全局 Runner，以便从其他主机运行步骤和代码修复：在 Admin Dashboard 中依次打开 **设置** 、 **全局 Runner** ，创建一个，然后在可以访问互联网的主机上运行其 **显示 ID 和密钥** 给出的命令。
+主管理员可以添加更多全局 Runner，以便从其他主机运行步骤和代码修复：在 Admin Dashboard 中依次打开 **设置** 、 **全局 Runner** ，创建一个，然后在可以访问互联网的主机上运行其 **显示 ID 和密钥** 给出的命令。请保留该容器的默认设置：以 `no-new-privileges` 启动，或去掉了 `SETUID` 和 `SETGID` 能力的容器，无法让每个步骤以独立的用户身份运行，因此其步骤会以 Runner 自己的用户身份运行（每个步骤仍在独立的进程中），其日志也会说明这一点。
 
 要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runbook 代理** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
 
 ## 开始之前
 
 - 你基础设施中的 **一台装有 Docker 的主机** ，能通过 HTTPS 访问你的 OneUptime URL，并能访问步骤要操作的系统。
-- **能创建 Runner 的角色。** Project Owner、Project Admin、Project Member 和 Runbook Admin 可以创建 Runner。只有 Project Owner、Project Admin 或 Runbook Admin 能看到 Runner 的密钥，而安装命令中包含该密钥。
+- **能创建 Runner 的角色。** 项目所有者、项目管理员、项目成员和运行手册管理员可以创建 Runner。只有项目所有者、项目管理员或运行手册管理员能看到 Runner 的密钥，而安装命令中包含该密钥。也只有他们能为 Runner 选择密钥：其他人创建的 Runner 会得到 OneUptime 生成的密钥，创建时也不会向他们显示该密钥。
 
 ## 安装 Runner
 
@@ -109,7 +111,7 @@ Runner 会在下一次心跳时获取功能的变更，无需重启。AI 不是�
 
 在 Runner 所在行点击 **显示设置说明** 。 **Runbook 代理设置** 对话框会显示一条 `docker run` 命令，其中已经包含该 Runner 的 ID 和密钥。同样的命令也位于 Runner 自身页面的 **设置说明** 下。
 
-只有 Project Owner、Project Admin 或 Runbook Admin 能读取密钥。其他人看到的不是命令，而是“您无权查看此 Runbook 代理的密钥”。
+只有项目所有者、项目管理员或运行手册管理员能读取密钥。其他人看到的不是命令，而是“您无权查看此 Runbook 代理的密钥”。
 
 ### 3. 在你基础设施中的主机上运行
 
@@ -124,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+每个 OneUptime 都提供其自身发布版本的安装脚本：下面的命令从 `https://oneuptime.com` 下载它，因此在自托管的 OneUptime 上请把这个地址替换为你的 URL。安装脚本会先保存为 `install.sh`，方便你在运行前先阅读它。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. 确认代理已连接
@@ -293,7 +305,7 @@ docker rm -f oneuptime-runner
 
 触发 Runbook（从而把其步骤发送给 Runner）需要一个运行 Runbook 的角色——`ProjectOwner`、`ProjectAdmin`、`ProjectMember`、`RunbookAdmin` 或 `RunbookMember`——或 `CreateRunbookExecution`；完成、跳过或取消执行还接受 `EditRunbookExecution`。角色只运行其范围所及的 Runbook。
 
-只有 Project Owner、Project Admin 和 Runbook Admin 能读取 Runner 的密钥。
+只有项目所有者、项目管理员和运行手册管理员能读取 Runner 的密钥。
 
 ## 面向代理的 API
 

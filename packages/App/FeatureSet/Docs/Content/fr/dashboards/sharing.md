@@ -1,10 +1,11 @@
 # Partage et tableaux de bord publics
 
-Par défaut, un tableau de bord est privé à votre projet : seules les personnes qui se connectent à votre projet peuvent le voir. Vous pouvez aussi le partager par un lien public, protéger ce lien par un mot de passe, le limiter à certaines adresses IP et l'héberger sur votre propre domaine. Cette page couvre ces quatre possibilités.
+Par défaut, un tableau de bord est privé à votre projet : seules les personnes qui se connectent à votre projet peuvent le voir. Vous pouvez aussi le partager par un lien public, protéger ce lien par un mot de passe ou demander à ses visiteurs de se connecter, le limiter à certaines adresses IP et l'héberger sur votre propre domaine. Cette page couvre toutes ces possibilités.
 
 :::cards
-- [Qui peut voir un tableau de bord](#qui-peut-voir-un-tableau-de-bord): Un choix parmi trois, avec l'offre que chacun demande.
+- [Qui peut voir un tableau de bord](#qui-peut-voir-un-tableau-de-bord): Un choix parmi quatre, avec l'offre que chacun demande.
 - [Partager avec un mot de passe](#partager-avec-un-mot-de-passe): Partagez le lien, puis le mot de passe, avec les personnes qui doivent le voir.
+- [Uniquement les personnes qui se connectent](#uniquement-les-personnes-qui-se-connectent): Invitez les personnes qui peuvent l'ouvrir, ou laissez votre authentification unique les connecter.
 - [Liste d'autorisation IP](#liste-dautorisation-ip): N'ouvrir le lien public qu'à votre bureau ou à votre VPN.
 - [Domaines personnalisés](#domaines-personnalisés): Servir le tableau de bord sur votre propre domaine, avec un certificat gratuit.
 :::
@@ -18,10 +19,13 @@ flowchart TB
     visit["Un visiteur ouvre<br/>le lien public"] --> shared("Le tableau de bord est-il<br/>partagé publiquement ?")
     shared -->|"Non"| missing["Une page<br/>« introuvable »"]
     shared -->|"Oui"| allowed("Son adresse est-elle<br/>sur la liste IP ?")
-    allowed -->|"Oui, ou<br/>pas de liste"| locked("Un mot de passe<br/>est-il requis ?")
+    allowed -->|"Oui, ou<br/>pas de liste"| signin("Les visiteurs doivent-<br/>ils se connecter ?")
     allowed -->|"Non"| denied["Une page<br/>Access Denied"]
+    signin -->|"Oui"| signinpage["La page de<br/>connexion"]
+    signinpage --> board["Le tableau de bord"]
+    signin -->|"Non"| locked("Un mot de passe<br/>est-il requis ?")
     locked -->|"Oui"| prompt["La demande de<br/>mot de passe"]
-    prompt --> board["Le tableau de bord"]
+    prompt --> board
     locked -->|"Non"| board
 ```
 
@@ -32,14 +36,15 @@ Ouvrez le tableau de bord et choisissez **⋯ → Partager**, ou ouvrez **Partag
 - **Uniquement les personnes de ce projet** (par défaut) : les membres voient le tableau de bord quand ils se connectent à OneUptime. Il n'a pas de lien public : son adresse publique affiche la même page « introuvable » qu'une adresse sans tableau de bord, et rien sur le tableau de bord, pas même son nom.
 - **Toute personne disposant du lien** : le tableau de bord est public. Quiconque a son lien peut le voir, sans se connecter.
 - **Toute personne disposant du lien et d'un mot de passe** : les visiteurs ouvrent le lien, puis saisissent un mot de passe que vous partagez avec eux. Personne n'a besoin d'un compte.
+- **Uniquement les personnes qui se connectent** : le tableau de bord a un lien public, et seules les personnes que vous choisissez l'ouvrent, une fois connectées sur ce lien : les utilisateurs privés que vous invitez, et les personnes que votre authentification unique laisse entrer. Voir [Uniquement les personnes qui se connectent](#uniquement-les-personnes-qui-se-connectent).
 
-Choisir une option demande confirmation, en indiquant ce qui change pour les visiteurs, puis s'applique aussitôt. Choisir **Toute personne disposant du lien et d'un mot de passe** demande le mot de passe dans la même boîte de dialogue quand le tableau de bord n'en a pas ; tant que c'est le choix en vigueur, **Changer le mot de passe** le remplace. Tant que le tableau de bord est public, les adresses auxquelles les visiteurs l'ouvrent figurent sous le choix : d'abord ses domaines personnalisés, puis son lien public, chacune avec **Copier le lien**. Un domaine personnalisé qui n'est pas encore en ligne est marqué **Pas encore en ligne**, avec la raison.
+Choisir une option demande confirmation, en indiquant ce qui change pour les visiteurs, puis s'applique aussitôt. Choisir **Toute personne disposant du lien et d'un mot de passe** demande le mot de passe dans la même boîte de dialogue quand le tableau de bord n'en a pas ; tant que c'est le choix en vigueur, **Changer le mot de passe** le remplace. Tant que le tableau de bord est public, les adresses auxquelles les visiteurs l'ouvrent figurent sous le choix : d'abord ses domaines personnalisés, puis son lien public, chacune avec **Copier le lien**. Un domaine personnalisé qui n'est pas encore en ligne est marqué **Pas encore en ligne**, avec la raison. Tant que **Uniquement les personnes qui se connectent** est le choix en vigueur, **Utilisateurs privés** et **Authentification unique** sont à un clic, juste en dessous.
 
 Au sein du projet, les propriétaires et les étiquettes déterminent qui voit quoi — voir [Configuration et permissions des tableaux de bord](/docs/dashboards/configuration). Une personne qui peut voir le tableau de bord sans pouvoir le modifier voit le choix et peut copier le lien public, mais ne peut pas le changer.
 
-Sur OneUptime Cloud, partager un tableau de bord nécessite l'offre **Growth** : avec une offre inférieure, les deux choix publics indiquent l'offre requise et ne peuvent pas être sélectionnés. Rendre un tableau de bord de nouveau privé — **Uniquement les personnes de ce projet** — fonctionne avec toutes les offres, si bien qu'un tableau de bord resté public à la fin d'un essai, ou après un passage à une offre inférieure, peut toujours cesser d'être partagé ; la boîte de dialogue indique que le partager à nouveau nécessite **Growth**. Passer de **Toute personne disposant du lien** à **Toute personne disposant du lien et d'un mot de passe**, et changer le mot de passe, fonctionne avec toutes les offres. Un tableau de bord créé par l'API ou Terraform est soumis aux mêmes offres : créé public, il nécessite **Growth**, et créé avec une liste d'autorisation IP, **Scale**.
+Sur OneUptime Cloud, partager un tableau de bord nécessite l'offre **Growth** : avec une offre inférieure, les choix publics indiquent l'offre requise et ne peuvent pas être sélectionnés. Rendre un tableau de bord de nouveau privé — **Uniquement les personnes de ce projet** — fonctionne avec toutes les offres, si bien qu'un tableau de bord resté public à la fin d'un essai, ou après un passage à une offre inférieure, peut toujours cesser d'être partagé ; la boîte de dialogue indique que le partager à nouveau nécessite **Growth**. Passer de **Toute personne disposant du lien** à **Toute personne disposant du lien et d'un mot de passe**, et changer le mot de passe, fonctionne avec toutes les offres. **Uniquement les personnes qui se connectent** nécessite aussi **Growth**, comme ses utilisateurs privés, et son authentification unique nécessite **Scale** ; le quitter fonctionne avec toutes les offres, et la boîte de dialogue indique que le choisir à nouveau nécessite **Growth**. Un tableau de bord créé par l'API ou Terraform est soumis aux mêmes offres : créé public, il nécessite **Growth**, et créé avec une liste d'autorisation IP, **Scale**.
 
-Le choix est stocké dans trois colonnes, que l'API et Terraform lisent et écrivent comme avant : `isPublicDashboard`, `enableMasterPassword` et `masterPassword`. Seul un tableau de bord public a un lien public, et ses visiteurs doivent saisir le mot de passe chaque fois que `enableMasterPassword` est activé. Un tableau de bord public avec `enableMasterPassword` activé mais sans mot de passe défini ne laisse entrer personne par son lien public : la page **Partage** l'affiche comme **Toute personne disposant du lien et d'un mot de passe**, indique que personne ne peut encore ouvrir le lien, et propose **Définir le mot de passe**. Choisir **Uniquement les personnes de ce projet** désactive aussi `enableMasterPassword` et conserve le mot de passe, si bien qu'un nouveau partage avec mot de passe peut le réutiliser.
+Le choix est stocké dans quatre colonnes, que l'API et Terraform lisent et écrivent : `isPublicDashboard`, `enableMasterPassword`, `masterPassword` et `requireSignIn`. Seul un tableau de bord public a un lien public, et ses visiteurs doivent saisir le mot de passe chaque fois que `enableMasterPassword` est activé. Un tableau de bord public avec `enableMasterPassword` activé mais sans mot de passe défini ne laisse entrer personne par son lien public : la page **Partage** l'affiche comme **Toute personne disposant du lien et d'un mot de passe**, indique que personne ne peut encore ouvrir le lien, et propose **Définir le mot de passe**. Choisir **Uniquement les personnes de ce projet** désactive aussi `enableMasterPassword` et conserve le mot de passe, si bien qu'un nouveau partage avec mot de passe peut le réutiliser. Un tableau de bord public avec `requireSignIn` activé demande à ses visiteurs de se connecter, et jamais le mot de passe : choisir **Uniquement les personnes qui se connectent** désactive `enableMasterPassword` et conserve aussi le mot de passe.
 
 ## Tableaux de bord publics
 
@@ -53,7 +58,7 @@ Un tableau de bord public :
 
 Traitez le partage d'un tableau de bord comme la publication d'une page web. Chaque widget qu'il contient devient lisible par toute personne disposant du lien. Regardez ce qu'il y a sur le canevas avant de le partager.
 
-Chaque widget ne publie que ce qu'il dessine, et seulement pour les ressources sur lesquelles il a été configuré. Un widget SLO, par exemple, publie les chiffres clés de ce SLO mais jamais sa définition — voir [SLO](/docs/dashboards/widgets#slo). Les widgets à **Source de données** externe sont l'exception : ils sont entièrement retirés d'un tableau de bord public au lieu d'être affichés, car leur configuration est la requête elle-même. Quelques autres widgets ne peuvent pas s'afficher sans session connectée, et l'indiquent à leur place : [Sur un tableau de bord public](/docs/dashboards/widgets#sur-un-tableau-de-bord-public) les liste.
+Chaque widget ne publie que ce qu'il dessine, et seulement pour les ressources sur lesquelles il a été configuré. Un widget SLO, par exemple, publie les chiffres clés de ce SLO mais jamais sa définition — voir [SLO](/docs/dashboards/widgets#slo). Les widgets à **Source de données** publient leurs données, jamais leurs requêtes : un widget sur **Métriques de ce projet (PromQL)** dessine ce que renvoient les requêtes enregistrées dans le widget, exécutées sur tous les services du projet, et un widget à source de données externe est entièrement retiré d'un tableau de bord public au lieu d'être affiché. Quelques autres widgets ne peuvent pas s'afficher sans session connectée, et l'indiquent à leur place : [Sur un tableau de bord public](/docs/dashboards/widgets#sur-un-tableau-de-bord-public) les liste. Ils ne publient que leur titre, jamais les recherches et les filtres avec lesquels ils lisent leurs données. Les variables, elles aussi, ne publient que ce que montrent leurs sélecteurs : la requête d'une ancienne variable de requête n'est jamais publiée.
 
 ## Partager avec un mot de passe
 
@@ -64,7 +69,19 @@ Utilisez un mot de passe quand :
 - Vous voulez partager avec un partenaire ou un client sans que l'URL soit utile si elle fuit.
 - Le tableau de bord est « semi-public » — assez ouvert pour ne pas inviter chaque lecteur comme membre d'équipe, mais pas assez pour le mettre sur Internet.
 
-Pour un contrôle plus fort (un compte par lecteur, une trace de qui a consulté quoi), gardez le tableau de bord sur **Uniquement les personnes de ce projet** et invitez plutôt les lecteurs comme membres d'équipe en lecture seule.
+Pour un contrôle plus fort (un compte par lecteur, une trace de qui a consulté quoi), gardez le tableau de bord sur **Uniquement les personnes de ce projet** et invitez plutôt les lecteurs comme membres d'équipe en lecture seule, ou choisissez **Uniquement les personnes qui se connectent**.
+
+## Uniquement les personnes qui se connectent
+
+Choisissez **Uniquement les personnes qui se connectent** pour que seules les personnes que vous choisissez ouvrent le lien public. Chaque visiteur arrive d'abord sur une page de connexion, sur le lien public et sur chaque domaine personnalisé. Elle affiche le nom, le titre de page et le favicon du tableau de bord, dans son thème, et rien d'autre : ni ses widgets, ni qui peut se connecter. Une fois connecté, le tableau de bord indique qui est connecté, avec un bouton pour se déconnecter.
+
+Ouvrez **Lien public → Utilisateurs privés** dans le menu latéral du tableau de bord pour ajouter, par e-mail, les personnes qui peuvent se connecter. Chacune reçoit par e-mail une invitation dont le lien lui permet de choisir un mot de passe. Le lien est valable 24 heures, et le lien de mot de passe oublié de la page de connexion en envoie un nouveau. Le tableau indique qui est **Inscrit**, quelle invitation est **Invitation envoyée**, et la **Dernière connexion** de chacun. Retirer quelqu'un, ou un nouveau mot de passe, le déconnecte partout à sa prochaine requête.
+
+Ouvrez **Lien public → Authentification unique** pour que votre fournisseur d'identité connecte les personnes, avec SAML ou OpenID Connect. Chaque fournisseur affiche les valeurs à coller dans votre fournisseur d'identité. Toute personne que votre fournisseur d'identité laisse entrer devient un utilisateur privé à sa première connexion. Désactiver un fournisseur, ou le supprimer, déconnecte tous ceux qu'il a connectés. **Exiger le SSO pour la connexion** désactive la connexion par mot de passe : tout le monde se connecte alors par authentification unique, et toute personne connectée avec un mot de passe est déconnectée à sa prochaine requête.
+
+Une connexion dure jusqu'à ce qu'elle reste inutilisée pendant 30 jours. Ses cookies ne sont envoyés qu'à l'adresse propre du tableau de bord, si bien qu'aucun autre site ne peut lire le tableau de bord avec eux ni déconnecter qui que ce soit. Les tentatives de connexion sont limitées pour chaque adresse et chaque compte, et les pages de connexion et de mot de passe oublié répondent de la même façon, qu'une adresse puisse se connecter ou non.
+
+Dans l'API, les utilisateurs privés et les fournisseurs d'authentification unique sont des enregistrements à part entière : `/dashboard-private-user`, `/dashboard-sso` et `/dashboard-oidc`, chacun avec des permissions portant son nom.
 
 ## Liste d'autorisation IP
 
@@ -80,35 +97,34 @@ Les requêtes de toute autre adresse IP sont rejetées avec une page **Access De
 
 ## Domaines personnalisés
 
-Par défaut, un tableau de bord public est servi à son lien public, sur l'adresse de OneUptime. Pour l'héberger sur votre propre sous-domaine, comme `dashboard.acme.com`, ouvrez **Image de marque → Domaines personnalisés** dans le menu latéral du tableau de bord. Cela fonctionne exactement comme la page **Domaines personnalisés** d'une page de statut.
+Par défaut, un tableau de bord public est servi à son lien public, sur l'adresse de OneUptime. Pour l'héberger sur votre propre sous-domaine, comme `dashboard.acme.com`, ouvrez **Lien public → Domaines personnalisés** dans le menu latéral du tableau de bord. Cela fonctionne exactement comme la page **Domaines personnalisés** d'une page de statut.
 
 La carte s'intitule **Domaines personnalisés** et dit quoi faire : faites pointer l'enregistrement CNAME de chaque domaine vers l'enregistrement CNAME de tableau de bord de votre installation, et OneUptime émet le certificat SSL du domaine et le renouvelle pour vous. Le tableau a deux colonnes, **Domaine** et **Statut**.
 
 Mettre le tableau de bord sur votre propre domaine se fait en trois étapes, et seules les deux premières vous reviennent :
 
-1. **Ajouter le domaine** : un sous-domaine et l'un de vos domaines vérifiés.
-2. **Ajouter son enregistrement CNAME** chez votre fournisseur DNS. La boîte de dialogue **Configuration DNS** s'ouvre avec l'enregistrement dès que vous ajoutez le domaine.
+1. **Ajouter le domaine** : saisissez l'adresse que les gens ouvriront, comme `dashboard.acme.com`.
+2. **Ajouter ses enregistrements DNS** chez votre fournisseur DNS. La boîte de dialogue **Configuration DNS** les affiche : un enregistrement CNAME pour l'adresse et, la première fois que le projet utilise un domaine, un enregistrement TXT qui montre que le projet en est propriétaire.
 3. **Le certificat SSL gratuit est émis automatiquement** dès que l'enregistrement est trouvé. Il n'y a aucun bouton à presser.
 
 Une fois vérifié, le tableau de bord est accessible à la fois sur votre domaine personnalisé et sur l'URL d'origine.
 
 ### Ajouter le domaine
 
-Cliquez sur **Créer : Domaine du tableau de bord**. La boîte de dialogue tient sur une page :
+Cliquez sur **Ajouter un domaine personnalisé**. La boîte de dialogue ne demande qu'une chose :
 
-- **Sous-domaine** : le libellé seul, avec l'exemple `dashboard (leave blank for root)`. Saisissez seulement `dashboard`, pas le nom d'hôte complet. Laissez-le vide ou saisissez `@` pour utiliser le domaine racine (apex).
-- **Domaine** : les domaines vérifiés sous **Paramètres du projet → Avancé → Domaines**, où vous prouvez qu'un domaine vous appartient avec un enregistrement TXT. Un domaine que vous n'avez pas vérifié n'est pas listé, car il serait refusé. Le lien **Ajouter un domaine** à côté du champ ouvre cette page dans un nouvel onglet.
+- **Domaine** : l'adresse complète que les gens ouvriront, avec l'exemple `dashboard.example.com`. Un lien collé fonctionne aussi : seul son nom d'hôte est conservé. Pour utiliser la racine d'un domaine, saisissez le domaine lui-même.
 - **Plus de champs** : replié. Tant qu'il est replié, son en-tête indique quel certificat le domaine utilisera : « Nous émettons un certificat SSL gratuit pour ce domaine et le renouvelons automatiquement. » Ouvrez-le seulement pour utiliser votre propre certificat (voir plus bas).
 
-Cliquez sur **Créer : Domaine du tableau de bord**. La boîte de dialogue se ferme et la **Configuration DNS** du nouveau domaine s'ouvre. Le nom complet d'un domaine est fixé quand vous l'ajoutez : **Modifier** ne change donc que son certificat. Pour utiliser un autre sous-domaine, ajoutez ce domaine et supprimez l'ancien.
+Cliquez sur **Continuer**. Si le projet a vérifié le domaine sur lequel se trouve l'adresse, sous **Paramètres du projet → Avancé → Domaines**, le domaine est ajouté et sa **Configuration DNS** s'ouvre. Sinon, OneUptime ajoute ce domaine au projet et la **Configuration DNS** s'ouvre avec aussi son enregistrement TXT, pour que vous le vérifiiez sur place. Le nom complet d'un domaine est fixé quand vous l'ajoutez : **Modifier** ne change donc que son certificat. Pour utiliser une autre adresse, ajoutez-la et supprimez l'ancienne.
 
 ### Configuration DNS et Vérifier maintenant
 
-La boîte de dialogue **Configuration DNS** affiche l'enregistrement à ajouter chez votre fournisseur DNS, un champ par ligne, chacun avec un bouton de copie : **Type** `CNAME`, **Nom** le domaine complet que vous avez ajouté, et **Valeur** l'enregistrement CNAME de tableau de bord de votre installation. Pour un domaine racine, sans sous-domaine, la boîte de dialogue ajoute une note : de nombreux fournisseurs DNS n'y autorisent pas d'enregistrement CNAME, utilisez donc plutôt l'enregistrement ALIAS, ANAME ou d'aplatissement CNAME de votre fournisseur, avec la même valeur.
+La boîte de dialogue **Configuration DNS** affiche chaque enregistrement à ajouter chez votre fournisseur DNS, un champ par ligne, chacun avec un bouton de copie : **Type** `CNAME`, **Nom** le domaine complet que vous avez ajouté, et **Valeur** l'enregistrement CNAME de tableau de bord de votre installation, après l'enregistrement TXT du domaine tant que le projet ne l'a pas vérifié. Pour un domaine racine, sans sous-domaine, la boîte de dialogue ajoute une note : de nombreux fournisseurs DNS n'y autorisent pas d'enregistrement CNAME, utilisez donc plutôt l'enregistrement ALIAS, ANAME ou d'aplatissement CNAME de votre fournisseur, avec la même valeur.
 
 OneUptime vérifie chaque domaine non vérifié toutes les 15 minutes, et quand la vérification trouve l'enregistrement, elle commande le certificat Let's Encrypt gratuit du domaine dans la même vérification, que vous reveniez ou non. Pour vérifier tout de suite, cliquez sur **Vérifier maintenant** :
 
-- **L'enregistrement n'est pas encore trouvé.** La boîte de dialogue reste ouverte et indique quel enregistrement elle a cherché. Un nouvel enregistrement DNS peut mettre un moment à apparaître. Cliquez de nouveau sur **Vérifier maintenant** plus tard, ou laissez faire la vérification toutes les 15 minutes.
+- **L'enregistrement n'est pas encore trouvé.** La boîte de dialogue reste ouverte et, sous chaque enregistrement, indique ce que OneUptime a recherché et ce qui est revenu : rien, une autre valeur, ou une adresse là où un enregistrement CNAME était attendu. Un nouvel enregistrement DNS peut mettre un moment à apparaître. Cliquez de nouveau sur **Vérifier maintenant** plus tard, ou laissez faire la vérification toutes les 15 minutes.
 - **L'enregistrement est trouvé.** La boîte de dialogue indique « Votre enregistrement CNAME est vérifié. » et ce qu'il advient ensuite du certificat. Le certificat gratuit est commandé à ce moment-là, et il est généralement actif en moins de 15 minutes.
 
 Tant qu'un domaine n'est pas vérifié et que son certificat n'est pas en place, sa ligne propose une action **Configuration DNS** qui ouvre la même boîte de dialogue. Sur un domaine vérifié dont la commande de certificat échoue sans cesse, ou dont le certificat a expiré, **Vérifier maintenant** y recommande et montre pourquoi la dernière commande a échoué. Il commande au plus une fois par domaine toutes les 15 minutes ; entre-temps, OneUptime continue d'essayer de lui-même, en attendant un peu plus après chaque échec consécutif. Le renouvellement est automatique, bien avant l'expiration du certificat, et une vérification DNS échouée ne retire jamais un certificat encore valide.
@@ -132,7 +148,7 @@ Si une commande échoue, les causes habituelles sont un enregistrement CAA de vo
 
 ### Votre propre certificat, et la réémission
 
-Pour utiliser votre propre certificat, ouvrez **Plus de champs** en ajoutant le domaine, activez **Téléverser un certificat personnalisé**, et collez le **Certificat** et sa **Clé privée du certificat**. OneUptime le sert en moins de 15 minutes au lieu de commander un certificat Let's Encrypt, et il remplace tout certificat Let's Encrypt que le domaine avait avant. Renouveler un certificat téléversé vous revient : modifiez le domaine et collez le nouveau. Si le domaine avait un certificat gratuit auparavant, OneUptime continue de le renouveler pendant que le vôtre est utilisé, si bien que revenir en arrière est immédiat.
+Pour utiliser votre propre certificat, ouvrez **Plus de champs** en ajoutant le domaine, activez **Téléverser un certificat personnalisé**, et collez le **Certificat** et sa **Clé privée du certificat**. OneUptime le sert en moins de 15 minutes au lieu de commander un certificat Let's Encrypt, et il remplace tout certificat Let's Encrypt que le domaine avait avant. Renouveler un certificat téléversé vous revient : modifiez le domaine et collez le nouveau. La clé est stockée chiffrée et n'est plus jamais affichée. Sur un domaine qui sert votre propre certificat, **Clé privée du certificat** est vide dans la boîte de dialogue **Modifier** : laissez-la vide pour conserver la clé enregistrée, ce qui suffit à un certificat renouvelé avec la même clé, ou collez une nouvelle clé. Sur un domaine qui utilise le certificat gratuit, activer **Téléverser un certificat personnalisé** demande la clé. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause. Si le domaine avait un certificat gratuit auparavant, OneUptime continue de le renouveler pendant que le vôtre est utilisé, si bien que revenir en arrière est immédiat.
 
 Une fois qu'un certificat gratuit a été commandé pour un domaine, sa ligne affiche **Reissue SSL**, qui demande à Let's Encrypt un tout nouveau certificat quand vous en voulez un avant le renouvellement automatique. Chaque domaine peut être réémis une fois toutes les 24 heures.
 
@@ -140,9 +156,9 @@ Sur une installation auto-hébergée, les domaines personnalisés de tableaux de
 
 ### Qui peut vérifier et réémettre
 
-**Vérifier maintenant**, la commande du certificat d'un domaine et **Reissue SSL** modifient le domaine : ils nécessitent donc l'autorisation de le modifier, **Edit Dashboard Domain**, ou un rôle qui l'inclut (Project Owner, Project Admin, Project Member, Settings Admin ou Settings Member).
+**Vérifier maintenant**, la commande du certificat d'un domaine et **Reissue SSL** modifient le domaine : ils nécessitent donc l'autorisation de le modifier, **Edit Dashboard Domain**, ou un rôle qui l'inclut (Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des paramètres ou Membre des paramètres).
 
-Une personne qui peut seulement lire le domaine, comme un Viewer ou un Settings Viewer, voit toujours la colonne **Statut** et l'enregistrement à ajouter dans **Configuration DNS**. Pour elle, **Vérifier maintenant** et **Reissue SSL** sont verrouillés, et indiquent l'autorisation nécessaire. OneUptime continue de vérifier chaque domaine et de commander son certificat de lui-même dans tous les cas.
+Une personne qui peut seulement lire le domaine, comme un Lecteur ou un Lecteur des paramètres, voit toujours la colonne **Statut** et l'enregistrement à ajouter dans **Configuration DNS**. Pour elle, **Vérifier maintenant** et **Reissue SSL** sont verrouillés, et indiquent l'autorisation nécessaire. OneUptime continue de vérifier chaque domaine et de commander son certificat de lui-même dans tous les cas.
 
 Il en va de même pour les clés d'API. Une clé qui peut seulement lire les domaines de tableaux de bord ne peut pas appeler `verify-cname`, `order-ssl` ou `reissue-ssl` sur `/dashboard-domain`. Donnez-lui **Read Dashboard Domain** et **Edit Dashboard Domain** si elle en a besoin.
 
@@ -159,7 +175,7 @@ Sur la page **Image de marque** du tableau de bord, vous pouvez configurer :
 - **Thème** — clair, sombre, ou selon le réglage de l'appareil de chaque visiteur ; voir [Thème](#thème).
 - **Favicon** — la petite icône dans l'onglet du navigateur.
 
-Le logo, le logo du thème sombre et le favicon sont des fichiers téléversés dans le projet du tableau de bord, et c'est vérifié à chaque enregistrement — depuis le tableau de bord, l'API, Terraform ou un workflow. Un fichier téléversé dans un autre projet est refusé avec les mots que reçoit un fichier qui n'existe plus : "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again." ou "The favicon's file could not be found. Upload the favicon again." Le tableau de bord public n'affiche que des images de son propre projet.
+Le logo, le logo du thème sombre et le favicon sont des fichiers téléversés dans le projet du tableau de bord, et c'est vérifié à chaque enregistrement — depuis le tableau de bord, l'API, Terraform ou un flux de travail. Un fichier téléversé dans un autre projet est refusé avec les mots que reçoit un fichier qui n'existe plus : "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again." ou "The favicon's file could not be found. Upload the favicon again." Le tableau de bord public n'affiche que des images de son propre projet.
 
 Le titre et la description de la page figurent aussi en tête de la barre d'outils du tableau de bord pour votre équipe, à la place de son nom et de sa description. Les logos, le thème et le favicon ne s'appliquent qu'au tableau de bord public.
 
@@ -200,7 +216,7 @@ Pour donner à un tableau de bord intégré l'apparence de votre site, ajoutez `
 
 ## Envoyer un lien
 
-Le lien public ouvre le tableau de bord sur ses valeurs par défaut enregistrées. Pour envoyer un lien qui s'ouvre sur une valeur précise, ajoutez-y la variable sous la forme `?var-<name>=<value>`, comme le fait la barre d'adresse quand un visiteur choisit une valeur ; plusieurs valeurs se séparent par des virgules. Pour qu'il s'ouvre sur une plage temporelle ou une actualisation automatique à lui, ajoutez de la même façon `range` et `refresh` : `?range=1d&refresh=1m` s'ouvre sur la dernière journée, actualisée chaque minute, comme pour un écran mural. `range` accepte `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` ou `3mo`, et `refresh` accepte `off`, `5s`, `10s`, `30s`, `1m`, `5m` ou `15m`. Ils l'emportent sur les valeurs par défaut du tableau de bord et sur les choix du visiteur, qui peut toujours les changer. Pour ouvrir le tableau de bord dans un thème, ajoutez `theme=light`, `theme=dark` ou `theme=system`, comme le décrit [Intégration](#intégration).
+Le lien public ouvre le tableau de bord sur ses valeurs par défaut enregistrées. Pour envoyer un lien qui s'ouvre sur une valeur précise, ajoutez-y la variable sous la forme `?var-<name>=<value>`, comme le fait la barre d'adresse quand un visiteur choisit une valeur ; plusieurs valeurs se séparent par des virgules. Pour qu'il s'ouvre sur une plage temporelle ou une actualisation automatique à lui, ajoutez de la même façon `range` et `refresh` : `?range=1d&refresh=1m` s'ouvre sur la dernière journée, actualisée chaque minute, comme pour un écran mural. `range` accepte `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` ou `3mo`, et `refresh` accepte `off`, `5s`, `10s`, `30s`, `1m`, `5m` ou `15m`. Ils l'emportent sur les valeurs par défaut du tableau de bord et sur les choix du visiteur, qui peut toujours les changer. Pour ouvrir le tableau de bord dans un thème, ajoutez `theme=light`, `theme=dark` ou `theme=system`, comme le décrit [Intégration](#intégration). Pour qu'il s'ouvre sur un widget, ajoutez `widget=` avec l'identifiant du widget, son `componentId` dans le JSON du tableau de bord : le tableau de bord défile jusqu'à ce widget et l'entoure un instant, par son lien public comme dans OneUptime. Un widget que le tableau de bord n'a plus l'ouvre en haut, en le disant. Les liens que OneUptime crée vers un widget, comme dans un avertissement qui nomme ce qui lit une métrique, le contiennent déjà.
 
 ## Prochaines étapes
 

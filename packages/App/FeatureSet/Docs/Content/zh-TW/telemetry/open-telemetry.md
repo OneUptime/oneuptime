@@ -36,7 +36,7 @@ flowchart TB
 
 ## 開始之前
 
-- 一個你可以在其中建立擷取金鑰的 OneUptime 專案：專案擁有者與管理員可以建立，擁有 **Create Telemetry Ingestion Key** 權限的任何人也可以。
+- 一個你可以在其中建立擷取金鑰的 OneUptime 專案：專案擁有者與專案管理員可以建立，擁有 Create Ingestion Key 權限的任何人也可以。
 - 一個可以加入 OpenTelemetry SDK 的應用程式，或一個 OpenTelemetry Collector。
 - 從應用程式或 Collector 到 `oneuptime.com`（或你自己的 OneUptime 主機）的對外 HTTPS（連接埠 443）。
 
@@ -52,7 +52,7 @@ flowchart TB
 2. 在側邊選單中展開 **遙測與 APM**，然後選擇 **擷取金鑰**。
 3. 點選 **建立擷取金鑰**。對話框會填好名稱，並選擇 **伺服器** 金鑰類型，也就是應用程式或 Collector 傳送資料時使用的類型。可視需要重新命名，然後點選 **建立擷取金鑰**。
 
-![專案設定中的遙測擷取金鑰頁面](/docs/static/images/TelemetryIngestionKeys.png)
+![「擷取金鑰」清單，「建立擷取金鑰」已框出](screen:ingestion-keys)
 
 新金鑰會在自己的頁面中開啟。複製它的 **密鑰金鑰**，這就是你以 `x-oneuptime-token` 傳送的權杖。
 
@@ -89,9 +89,9 @@ export OTEL_SERVICE_NAME="my-service"
 安裝 SDK、自動檢測與 OTLP/HTTP 匯出器：
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 在獨立的檔案中建立 SDK：
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Collector 會在連接埠 `4317`（gRPC）與 `4318`（HTTP）上接收 OTLP，�
 | 日誌 | `https://oneuptime.com/otlp/v1/logs` |
 | 效能剖析 | `https://oneuptime.com/otlp/v1/profiles` |
 
-若要持續剖析效能，大多數剖析器會改為傳送到相容 Pyroscope 的端點，請參閱[持續效能剖析](/docs/telemetry/profiles)。匯出 OTLP 剖析資料的 Collector 必須將匯出器的 `profiles_endpoint` 設為 `https://oneuptime.com/otlp/v1/profiles`，因為預設情況下它會把剖析資料傳送到 OneUptime 未提供的開發路徑。
+若要持續剖析效能，大多數剖析器會改為傳送到相容 Pyroscope 的端點，請參閱[效能剖析](/docs/telemetry/profiles)。匯出 OTLP 剖析資料的 Collector 必須將匯出器的 `profiles_endpoint` 設為 `https://oneuptime.com/otlp/v1/profiles`，因為預設情況下它會把剖析資料傳送到 OneUptime 未提供的開發路徑。
 
 ### 透過 gRPC 的 OTLP
 
@@ -373,7 +375,7 @@ OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 4
 
 在自行託管的安裝中，gRPC 只能透過 HTTPS 送達 OneUptime：明文 HTTP（h2c）連線會被拒絕。如果你的執行個體透過一般 HTTP 提供服務，請使用 OTLP/HTTP。
 
-金鑰的兩項設定只對 OTLP/HTTP 生效：**Requests Per Minute Limit** 與 **固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`，也不計入限額。
+金鑰的兩項設定只對 OTLP/HTTP 生效：**每分鐘請求數上限** 與 **固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`，也不計入限額。
 
 ### 回應
 
@@ -387,7 +389,7 @@ OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 4
 | `413` | — | 請求超過大小限制。 | 傳送較小的批次。 |
 | `415` | — | 不支援的 `Content-Encoding`。 | 使用 `gzip`、`deflate` 或 `zstd`，或不壓縮。 |
 | `422` | `PERMISSION_DENIED` | 金鑰已停用，或是在允許來源之外使用的瀏覽器金鑰。 | 重新啟用金鑰，或改用伺服器金鑰傳送。 |
-| `429` | — | 已達金鑰的 **Requests Per Minute Limit**。 | 一開始不需處理：匯出器會在 `Retry-After` 時間之後重試。若經常發生，請提高限額。 |
+| `429` | `RESOURCE_EXHAUSTED` | 已達金鑰的 **每分鐘請求數上限**。 | 一開始不需處理：匯出器會在 `Retry-After` 時間之後重試。若經常發生，請提高限額。 |
 | `503` | `UNAVAILABLE` | OneUptime 正在啟動，或擷取佇列無法使用。 | 不需處理：OTLP 匯出器會自行重試 `503`。 |
 
 `401`、`402`、`413`、`415` 與 `422` 對 OTLP 匯出器而言是永久性錯誤：匯出器會捨棄該批次並記錄錯誤，而不會重試。
@@ -407,8 +409,8 @@ OneUptime 重新啟動或升級期間，會以 `503` 與 `Retry-After: 5` 回應
 | **固定的服務名稱** | 設定後，會取代透過 OTLP/HTTP 以此金鑰傳送之所有資料的 `service.name`。 |
 | **已啟用** | 關閉後會立即停止接受以此金鑰傳送的資料，而不需刪除金鑰。 |
 | **到期於** | 超過此日期後金鑰會被拒絕。留空表示永不過期。 |
-| **Requests Per Minute Limit** | 使用此金鑰的所有用戶端合計，每分鐘可被接受的 OTLP/HTTP 請求數上限。留空時，伺服器金鑰沒有上限，瀏覽器金鑰為 6,000。 |
-| **Last Used At** | 最近一次以此金鑰接受資料的時間。可用來找出能安全輪替或刪除的金鑰。 |
+| **每分鐘請求數上限** | 使用此金鑰的所有用戶端合計，每分鐘可被接受的 OTLP/HTTP 請求數上限。留空時，伺服器金鑰沒有上限，瀏覽器金鑰為 6,000。 |
+| **上次使用時間** | 最近一次以此金鑰接受資料的時間。可用來找出能安全輪替或刪除的金鑰。 |
 
 金鑰頁面上的 **重設密鑰** 會取代密鑰。所有仍以舊密鑰傳送的應用程式與 Collector 都會被拒絕，直到你更新它們。關於瀏覽器金鑰、如何安全輪換金鑰以及每種拒絕的含義，請參閱 [擷取金鑰](/docs/telemetry/ingestion-keys)。
 

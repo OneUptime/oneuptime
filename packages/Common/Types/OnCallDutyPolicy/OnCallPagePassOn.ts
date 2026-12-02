@@ -188,16 +188,12 @@ export function getOnCallPageStatusLabel(status: string): string {
 }
 
 /*
- * The key a phone call asks the person to press to escalate the page, and
- * what it says about it, after "To acknowledge this incident, press 1.": "If
- * you can't take it, press 2 to escalate." What it answers when the key is
- * pressed depends on what came of it (UserOnCallLogTimelineAPI).
+ * The key a phone call asks the person to press to escalate the page:
+ * "Press 1 to acknowledge, or 2 to escalate." (Utils/Call/OnCallPageCall).
+ * What it answers when the key is pressed depends on what came of it
+ * (UserOnCallLogTimelineAPI).
  */
 export const ON_CALL_PAGE_CALL_PASS_ON_DIGIT: string = "2";
-
-export function getOnCallPageCallPassOnPrompt(): string {
-  return `If you can't take it, press ${ON_CALL_PAGE_CALL_PASS_ON_DIGIT} to escalate.`;
-}
 
 // The record kinds a page is about, as the Dashboard's API names them.
 export enum OnCallPageRecordType {
@@ -395,13 +391,35 @@ export interface OnCallOpenPage {
   // The API's answer only: the preview as the server words it (see above).
   sentence?: string | undefined;
   /*
-   * Present (true) when the page is a page again
-   * (OnCallAcknowledgementTimeout): its record was acknowledged all along,
-   * so the record's own Acknowledge is gone, and the page is acknowledged
-   * as the page it is (ON_CALL_PAGE_AGAIN_ACKNOWLEDGE_ROUTE). Absent
-   * otherwise.
+   * Present (true) when the page is acknowledged as the page it is
+   * (ON_CALL_PAGE_AGAIN_ACKNOWLEDGE_ROUTE), since its record is acknowledged
+   * and the record's own Acknowledge is gone: a page again
+   * (OnCallAcknowledgementTimeout), whose record was acknowledged all
+   * along; and a page a person asked for (OnCallPersonPage) or a policy a
+   * person started by hand (OnCallPolicyStartedByHand) about a record
+   * somebody acknowledged already - both go on until one of their people
+   * answers them. Its name is the first kind's: the Dashboard and the app
+   * offer "Acknowledge again" for each. Absent otherwise.
    */
   isPageAgain?: true | undefined;
+  /*
+   * Present (true) beside isPageAgain when the page is not a page again but
+   * one somebody asked for by hand - a page a person sent (OnCallPersonPage)
+   * or a policy a person started (OnCallPolicyStartedByHand) - about a
+   * record somebody acknowledged already: the person is paged to help with
+   * it, not paged again about one they took, so the mobile app does not say
+   * "again" or "if you're still on it". An app that does not know it says
+   * what it says of a page again, and answers it the same way. Absent
+   * otherwise.
+   */
+  isAskedFor?: true | undefined;
+  /*
+   * Present (true) when the page is an observer's (OnCallObserverPage): the
+   * person is kept informed while others respond, and answers it by saying
+   * they have seen it (ON_CALL_OBSERVER_PAGE_SEEN_ROUTE), so the mobile app
+   * offers no Escalate for it. Absent otherwise.
+   */
+  isObserverPage?: true | undefined;
 }
 
 /*
@@ -787,9 +805,20 @@ export function getOnCallPassOnLevelChoices(
     choices.push(choice);
   }
 
+  /*
+   * In the policy's order: by place, and two levels at one place by their
+   * rule's id, as the levels are read (OnCallRunLevel).
+   */
   return choices.sort(
     (a: OnCallPassOnLevelChoice, b: OnCallPassOnLevelChoice): number => {
-      return a.order - b.order;
+      if (a.order !== b.order) {
+        return a.order - b.order;
+      }
+
+      const aId: string = a.escalationRuleId.trim().toLowerCase();
+      const bId: string = b.escalationRuleId.trim().toLowerCase();
+
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
     },
   );
 }
@@ -845,15 +874,14 @@ export function getOnCallPassOnPickedResult(
     return { result: result, skipped: [] };
   }
 
+  // The levels before the one picked, in order: one at its place included.
   return {
     result: {
       ...result,
       rule: { order: picked.order, name: picked.name },
     },
     skipped: choices
-      .filter((choice: OnCallPassOnLevelChoice): boolean => {
-        return choice.order < picked.order;
-      })
+      .slice(0, choices.indexOf(picked))
       .map((choice: OnCallPassOnLevelChoice): OnCallPassOnRule => {
         return { order: choice.order, name: choice.name };
       }),

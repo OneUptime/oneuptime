@@ -36,8 +36,8 @@ The explorer has five tabs:
 
 ## Before you begin
 
-- **Logs arriving.** Send them with [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) or [Syslog](/docs/telemetry/syslog). The **Setup Guide** tab shows the configuration for your language or collector.
-- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Telemetry Service Log permission. Its scope decides whose logs you see: see [Telemetry](/docs/permissions/index#telemetry).
+- **Logs arriving.** Send them with [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) or [Syslog](/docs/telemetry/syslog). The **Setup Guide** tab shows the configuration for your language or collector. Until the first data arrives, this page offers **Guided setup**, which takes you from your first logs, metrics and traces to alerts on them, beside **Send your first logs**, the setup guide alone. To check the endpoint and your key before you set up an app, open **Send a test log** in the guide's first step: it sends one log from the service `oneuptime-test`, which you can delete afterwards.
+- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Logs permission. Its scope decides whose logs you see: see [Telemetry](/docs/permissions/index#telemetry).
 
 ## Find a log line
 
@@ -63,7 +63,7 @@ Click a value in the **Filters** sidebar to add it as a chip: a severity, a serv
 Click a row. Its details open beside the list.
 :::
 
-Your search, your chips and the time range are kept in the page's address, so a refresh, a bookmark or a shared link opens the same logs.
+Your search, your chips and the time range are kept in the page's address, so a refresh, a bookmark or a shared link opens the same logs. A link to one log line, such as a security event's **View log line**, opens that line above the list, read with your own permissions. **Copy Link** on a line's details copies such a link, with the list you copied it from under it, over the same time range. A row of the list has **Copy Link** too, beside its message, so you can copy a line's link without opening it.
 
 ## Read a log
 
@@ -112,7 +112,9 @@ Saved views belong to the project, so everyone in it sees the same views, and ea
 
 ## Chart your logs
 
-Switch the list to **Analytics** to count logs instead of reading them. Pick a time series, a top list or a table; count every log, or the unique values of one field; and group by severity, service, trace, span or any attribute, then by a second field. A top list or a table shows the top 5, 10, 25 or 50 groups.
+Switch the list to **Analytics** to chart logs instead of reading them. Pick a time series, a top list or a table, and what it measures: every log counted, the unique values of one field, or the sum, average, median, P90, P95, P99, minimum or maximum of a numeric attribute, such as the P95 of `duration_ms`. Group by severity, service, trace, span or any attribute, then by a second field. A top list or a table shows the top 5, 10, 25 or 50 groups.
+
+A numeric attribute is read only where its value is a number: an integer or a decimal, with or without a sign, in scientific notation or not, such as `42`, `-7`, `3.14` or `1e3`. A log without the attribute, or with anything else in it, such as `12ms` or `n/a`, is left out rather than read as 0. A percentile is worked out from up to 8,192 values per point, so a point of more logs than that has a close estimate rather than the exact value.
 
 Click **List** to go back to the lines themselves.
 
@@ -141,7 +143,7 @@ OneUptime files three kinds of finding:
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
-| **Error Log** | A service logged one message at Error or Fatal 20 or more times in the hour, a message with words of its own and no exception. A message logged with an exception, or with a stack trace in it, is tracked in [Exception Tracking](/docs/telemetry/exceptions) instead. | Fixes why the error is logged, or logs it at the level it deserves. |
+| **Error Log** | A service logged one message at Error or Fatal 20 or more times in the hour, a message with words of its own and no exception. A message logged with an exception, or with a stack trace in it, is tracked in [Exceptions](/docs/telemetry/exceptions) instead. | Fixes why the error is logged, or logs it at the level it deserves. |
 | **Missing Logging** | At least 20 of an operation's spans failed in the hour, 5% or more of them, while at least 100 of the service's logs carry a trace id, and none of the operation's 20 most recent failed requests wrote a log line. Or a service sent 500 or more logs and 100 or more spans in the hour, and fewer than 1% of its logs carry a trace id. | Logs the failure where it happens, or makes the service's logs carry the trace id. |
 | **Noisy Log** | One message logged below Error is 25% or more of a service's lines in the hour, and some 10,000 lines or more. | Logs the line less: at Debug, once for a batch, or not at all. |
 
@@ -170,7 +172,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Logs → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Logs**, which opens the lines it is about, from the hour it was found in, in the **Viewer**. A failure that writes no log line has no lines to open: **Open in Traces** opens its failed spans instead. On an error log, **Create Monitor** sets up a Logs monitor that counts the message's lines.
-- **Logs → AI → Activity** lists every investigation and pull request, newest first, with how each one stands. A finished investigation also says what OneUptime AI found, such as an error's cause outside the code, which is why that error log got no pull request on its own.
+- **Logs → AI → Activity** lists every investigation and pull request, newest first, with how each one stands. A finished investigation also says what OneUptime AI found, such as an error's cause outside the code, which is why that error log got no pull request on its own. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ## What happens to logs as they arrive
@@ -192,6 +194,7 @@ Press `?` in the Viewer to see these.
 | --- | --- |
 | `j` / `k` | Move to the next or previous log. |
 | Enter | Open or close the selected log. |
+| `l` | Copy a link to the selected log. |
 | Esc | Close the details panel. |
 | `/` | Jump to the search box. |
 | ⌘ + Enter or Ctrl + Enter | Apply the search. |

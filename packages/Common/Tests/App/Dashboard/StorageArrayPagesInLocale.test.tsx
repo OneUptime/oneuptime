@@ -24,6 +24,7 @@ import { initReactI18next } from "react-i18next";
 import fs from "fs";
 import path from "path";
 import * as React from "react";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 
 /*
  * A STORAGE ARRAY'S PAGES IN THE READER'S LANGUAGE - from the Dashboard's
@@ -268,6 +269,7 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import StorageSystem from "../../../Types/StorageArray/StorageSystem";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 
@@ -437,6 +439,14 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  /*
+   * Which of the array's alerts watch a part is the server's answer
+   * (POST /monitor/recommendation-coverage, #11074): this project has no
+   * monitors, so none does.
+   */
+  serveCoverageFrom(() => {
+    return [];
+  });
   rowNumber = 0;
   mockLastParam = "";
   arrangeArray();
@@ -449,6 +459,13 @@ beforeEach(async () => {
     .mockReturnValue(new ObjectID(ARRAY_ID));
   jest.spyOn(Navigation, "getLastParamAsString").mockImplementation(() => {
     return mockLastParam;
+  });
+  /*
+   * A part's alerts card asks the server which of its recommended alerts a
+   * monitor covers (#11074): none does yet.
+   */
+  serveCoverageFrom(() => {
+    return [];
   });
   window.localStorage.clear();
 });
@@ -473,8 +490,11 @@ describe("a storage array's Overview in German", () => {
     expect(reasons).toContain(
       sentence(DE, "{{count}} critical alerts open_one", { count: "1" }),
     );
+    // How full in German's own percent, as the capacity tile writes it.
     expect(reasons).toContain(
-      sentence(DE, "{{percent}} of usable capacity used", { percent: "92%" }),
+      sentence(DE, "{{percent}} of usable capacity used", {
+        percent: "92\u00A0%",
+      }),
     );
     expect(reasons).toContain(
       sentence(DE, "Read latency {{latency}}", { latency: "6.1 ms" }),
@@ -525,10 +545,15 @@ describe("a storage array's Overview in German", () => {
         "How long a read and a write take on average, per operation, as hosts see them.",
       ),
     );
+    // Each share keeps its percent sign on its line (NoBreakSpaces).
     expect(descriptions[6]).toBe(
-      worded(
-        DE,
+      withNoBreakSpaces(
+        worded(
+          DE,
+          "Share of the array's usable capacity in use. Pure raises its own capacity alerts at 80%, 90% and 100%.",
+        ),
         "Share of the array's usable capacity in use. Pure raises its own capacity alerts at 80%, 90% and 100%.",
+        "de",
       ),
     );
     expect(texts("metric-card-chart-legend")).toEqual([
@@ -659,7 +684,7 @@ describe("a storage array's Overview in Persian", () => {
     );
     expect(reasons).toContain(
       sentence(FA, "{{percent}} of usable capacity used", {
-        percent: "⁨92%⁩",
+        percent: "⁨۹۲٪⁩",
       }),
     );
     expect(reasons).toContain(worded(FA, "Reports failed"));

@@ -18,7 +18,7 @@ Jedes Zeitreihendiagramm in OneUptime dient zugleich als Zeitbereichsauswahl. Ze
 2. **Doppelklicken Sie auf ein beliebiges Diagramm**, um zurückzukehren. Die Seite kehrt zu dem Zeitbereich zurück, den sie vor dem Zoomen hatte.
 :::
 
-Bereiche, die den aktuellen Zustand zeigen, bleiben auf jetzt, genau wie wenn Sie selbst einen Bereich wählen: Inventarzahlen, Zustand, die größten Ressourcenverbraucher, aktuelle Warnungen, offene Vorfälle und Alarme sowie die Live-Listen eines Dashboards.
+Bereiche, die den aktuellen Zustand zeigen, bleiben auf jetzt, genau wie wenn Sie selbst einen Bereich wählen: Inventarzahlen, Zustand, die größten Ressourcenverbraucher, aktuelle Warnungen, offene Vorfälle und Warnungen sowie die Live-Listen eines Dashboards.
 
 Solange ein Zoom aktiv ist, erscheint neben der Zeitbereichsauswahl der Seite eine Schaltfläche **Zoom zurücksetzen**. Sie bewirkt dasselbe wie ein Doppelklick und ist der Weg zurück für Tastaturnutzer und auf Touchscreens.
 
@@ -51,7 +51,7 @@ stateDiagram-v2
 
 ### Hinweise an den Diagrammen
 
-Die meisten zoombaren Diagramme nennen die Geste über der Zeichenfläche – **Ziehen zum Zoomen** oder **Klicken oder ziehen zum Zoomen** – und erinnern, solange ein Zoom aktiv ist, an **Doppelklick zum Zurücksetzen**. Metrikkarten, der Metrik-Explorer und die Volumendiagramme der Explorer zeigen den Hinweis immer. Auf den Diagrammkarten von Ressourcenübersichten und SLOs sowie auf einigen Dashboard-Widgets erscheint er nur, solange Sie auf die Karte zeigen oder per Tab hineinwechseln.
+Die meisten zoombaren Diagramme nennen die Geste über der Zeichenfläche – **Ziehen zum Zoomen** oder **Klicken oder ziehen zum Zoomen** – und erinnern, solange ein Zoom aktiv ist, an **Doppelklick zum Zurücksetzen**. Metrikkarten, der Metrik-Explorer und die Volumendiagramme der Explorer zeigen den Hinweis immer. Auf den Diagrammkarten von Ressourcenübersichten und SLOs sowie auf einigen Dashboard-Widgets erscheint er nur, solange Sie auf die Karte zeigen oder per Tab hineinwechseln. Auf einem Telefon oder Tablet lassen Metrikkarten und Diagrammkarten den Hinweis weg: Mit dem Finger lässt sich kein Zoombereich aufziehen.
 
 ## Wo es funktioniert
 
@@ -69,7 +69,7 @@ Zoomen ändert den Zeitbereich der ganzen Seite bei:
 
 Diagramme mit eigenem Fenster zoomen nur dieses Fenster und ändern daher nie etwas anderes auf der Seite. Das betrifft eine Metrikvorschau im Formular eines Monitors (der Monitor wertet weiterhin sein eigenes rollierendes Fenster aus), den Occurrence Trend einer Ausnahme, ein in einem Pop-up oder im Untersuchungsbereich geöffnetes Diagramm und Diagramme in Antworten des KI-Chats. Ein Doppelklick auf eines davon oder seine Schaltfläche **Zoom zurücksetzen** stellt sein eigenes Fenster wieder her.
 
-Auch die Telemetrie-Momentaufnahme auf der Seite eines Vorfalls, eines Alarms oder einer Episode hat ein eigenes Fenster. Ein Ziehen in ihrem Diagramm (dem Metrikdiagramm oder dem Volumendiagramm für Protokolle, Traces oder Ausnahmen, wenn die Momentaufnahme das zeigt) zoomt die ganze Momentaufnahme, sodass ihre Tabs Metriken, Protokolle, Traces und Ausnahmen alle den aufgezogenen Ausschnitt zeigen. **Zoom zurücksetzen** neben dem Abzeichen der Momentaufnahme oder ein Doppelklick auf dieses Diagramm stellt das Fenster der Momentaufnahme wieder her.
+Auch die Telemetriekarte auf der Seite eines Vorfalls, einer Warnung oder einer Episode hat einen eigenen Zeitraum, den Sie in der Zeitauswahl der Karte auf jedem ihrer Tabs wählen: zuerst die Zeiträume rund um das Ereignis (rund um seinen Beginn, die Stunde oder den Tag vor seinem Beginn, von seinem Beginn bis jetzt oder bis zu seiner Behebung, und was der Monitor gesehen hat), dann Zeiträume relativ zu jetzt. Die Karte beginnt mit dem, was der Monitor gesehen hat, wenn ein Protokoll-, Trace- oder Ausnahme-Monitor das Ereignis ausgelöst hat, und mit 30 Minuten zu beiden Seiten seines Beginns, wenn es ein Metrik-Monitor war; die Seite Grundursache eines Vorfalls, einer Warnung oder einer Episode zeigt die Metriken auf dieselbe Weise. Ein Ziehen im Diagramm der Karte (dem Volumendiagramm für Protokolle, Traces oder Ausnahmen oder einem Metrikdiagramm) zoomt diesen Zeitraum, sodass ihre Tabs Metriken, Protokolle, Traces und Ausnahmen alle den aufgezogenen Ausschnitt zeigen. **Zoom zurücksetzen** neben der Zeitauswahl oder ein Doppelklick auf dieses Diagramm kehrt zum gewählten Zeitraum zurück, und **Zurücksetzen** kehrt dorthin zurück, wo die Karte begonnen hat.
 
 ## Diagramme ohne Zoom
 

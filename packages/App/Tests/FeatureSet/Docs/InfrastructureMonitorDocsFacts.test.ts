@@ -8,6 +8,7 @@ import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import {
   CheckOn,
   CriteriaFilter,
+  CriteriaFilterUtil as CommonCriteriaFilterUtil,
   EvaluateOverTimeType,
   FilterType,
   NoDataPolicy,
@@ -100,6 +101,7 @@ import {
   SustainedEvaluation,
 } from "Common/Types/Monitor/Recommendation/RecommendationCriteriaBuilder";
 import ObjectID from "Common/Types/ObjectID";
+import TelemetryMonitorSchedule from "Common/Server/Utils/Monitor/TelemetryMonitorSchedule";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { KUBERNETES_TEMPLATE_CATEGORIES } from "../../../FeatureSet/Dashboard/src/Components/Form/Monitor/AlertTemplatePicker/AlertTemplateCategories";
@@ -154,13 +156,15 @@ const IOT_DEVICE: string = "monitor/iot-device-monitor";
 const VMWARE: string = "monitor/vmware-monitor";
 
 /*
- * How the Kubernetes agent's chart names its cumulative-to-delta processor:
- * as the agent's collector knows it, cumulative_to_delta from collector
- * 0.157.0 and cumulativetodelta before (_helpers.tpl). The chart's own
- * tests pin both names.
+ * How the Kubernetes agent's chart names its renamed collector components
+ * (#9930): by a variable its collector templates declare from
+ * kubernetes-agent.componentType (_helpers.tpl), which is each component's
+ * type as the agent's collector knows it: cumulative_to_delta and
+ * k8s_attributes on the collector the chart pins, cumulativetodelta and
+ * k8sattributes before their renames. The chart's own tests pin both names.
  */
-const CUMULATIVE_TO_DELTA: string =
-  '{{ include "kubernetes-agent.cumulativeToDeltaProcessor" . }}';
+const CUMULATIVE_TO_DELTA: string = "{{ $cumulativeToDelta }}";
+const K8S_ATTRIBUTES: string = "{{ $k8sAttributes }}";
 
 const TELEMETRY_PAGES: Array<string> = [
   KUBERNETES,
@@ -1376,6 +1380,7 @@ describe(`${KUBERNETES}: the template table`, () => {
     ControlPlane: "Control Plane",
     Storage: "Storage",
     Scheduling: "Scheduling",
+    Cost: "Cost",
   };
 
   it("lists every template, in the picker's order, with its category and severity", () => {
@@ -1467,11 +1472,12 @@ describe(`${KUBERNETES}: the template table`, () => {
     );
   });
 
+  // Twenty-six since Node Image Disk Almost Full (#9843).
   it("counts the templates in the card", () => {
     expect(englishPage(KUBERNETES)).toContain(
-      `(#pre-built-alert-templates): Twenty-one ready-made alerts`,
+      `(#pre-built-alert-templates): Twenty-six ready-made alerts`,
     );
-    expect(templates).toHaveLength(21);
+    expect(templates).toHaveLength(26);
   });
 
   it("Cluster Stopped Reporting comes first and fires only when the agent sends nothing", () => {
@@ -1678,7 +1684,7 @@ describe(`${KUBERNETES}: the template table`, () => {
       "            - memory_limiter\n            # The failures since each Job's previous sample, for Job Failures\n",
     );
     expect(chart).toContain(
-      `            - transform/job-failures-increase\n            - ${CUMULATIVE_TO_DELTA}/job-failures-increase\n            - transform/pod-level-mark\n            - k8sattributes\n`,
+      `            - transform/job-failures-increase\n            - ${CUMULATIVE_TO_DELTA}/job-failures-increase\n            - transform/pod-level-mark\n            - ${K8S_ATTRIBUTES}\n`,
     );
     // A Job scope filters on the Job's own name.
     expect(
@@ -1790,6 +1796,7 @@ describe(`${KUBERNETES}: the metric catalog`, () => {
     Workload: "Workload",
     HPA: "HPA",
     ControlPlane: "Control Plane",
+    Cost: "Cost",
   };
 
   it("lists every metric the Custom Metric tab offers, under its category", () => {
@@ -2368,6 +2375,8 @@ describe("the criteria of the telemetry-backed monitors", () => {
         FilterType.GreaterThanOrEqualTo,
         FilterType.LessThanOrEqualTo,
         FilterType.EqualTo,
+        // A state written as a number is asked "anything but" (#10449).
+        FilterType.NotEqualTo,
         FilterType.AnomalouslyHigh,
         FilterType.AnomalouslyLow,
         FilterType.Anomalous,
@@ -2379,7 +2388,7 @@ describe("the criteria of the telemetry-backed monitors", () => {
     );
 
     const written: string =
-      "**Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** or **Equal To** — or an anomaly condition: **Anomalously High**, **Anomalously Low** or **Anomalous**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.";
+      "**Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To**, **Equal To** or **Not Equal To** — or an anomaly condition: **Anomalously High**, **Anomalously Low** or **Anomalous**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.";
 
     // The forecast conditions, as the Condition dropdown draws them.
     const forecastWritten: string =
@@ -2391,7 +2400,7 @@ describe("the criteria of the telemetry-backed monitors", () => {
     }
 
     expect(englishPage(KUBERNETES)).toContain(
-      "**Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** and **Equal To**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.",
+      "**Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To**, **Equal To** and **Not Equal To**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.",
     );
 
     // The words the Condition dropdown draws for the two data conditions.
@@ -2408,7 +2417,12 @@ describe("the criteria of the telemetry-backed monitors", () => {
   });
 
   it("aggregate the window as the pages list", () => {
-    expect(Object.values(EvaluateOverTimeType)).toEqual([
+    /*
+     * What a telemetry-backed monitor's rule aggregates its query's window
+     * with, as the form offers it. The counts and Percentile came with
+     * #10355 for a check's own window, and are not offered here (#10824).
+     */
+    expect(CommonCriteriaFilterUtil.getMetricAggregationTypes()).toEqual([
       "Average",
       "Sum",
       "Maximum Value",
@@ -2416,6 +2430,9 @@ describe("the criteria of the telemetry-backed monitors", () => {
       "All Values",
       "Any Value",
     ]);
+    expect(source(`${FORMS}/CriteriaFilter.tsx`)).toContain(
+      "CriteriaFilterUtil.getMetricAggregationTypes().map(",
+    );
 
     /*
      * All Values over the whole window: its data must cover the window, not
@@ -2450,7 +2467,7 @@ describe("the criteria of the telemetry-backed monitors", () => {
           return cells[0] as string;
         },
       ),
-    ).toEqual(Object.values(EvaluateOverTimeType));
+    ).toEqual(CommonCriteriaFilterUtil.getMetricAggregationTypes());
   });
 
   it("detect anomalies with the sensitivities and baseline windows the pages give", () => {
@@ -2576,11 +2593,21 @@ describe("the criteria of the telemetry-backed monitors", () => {
 
 describe("when the telemetry-backed monitors are checked", () => {
   it("every minute", () => {
+    /*
+     * The scheduler runs every 10 seconds and queues each evaluation at its
+     * monitor's own moment of its interval (#11060); a monitor with no
+     * interval of its own, as the create page makes these, is evaluated
+     * every minute.
+     */
     expect(
       source(
         "packages/App/FeatureSet/Workers/Jobs/TelemetryMonitor/ScheduleTelemetryMonitorEvaluations.ts",
       ),
-    ).toContain("{ schedule: EVERY_MINUTE, runOnStartup: false }");
+    ).toContain("{ schedule: EVERY_TEN_SECONDS, runOnStartup: false }");
+    expect(TelemetryMonitorSchedule.read(undefined)).toMatchObject({
+      cron: "* * * * *",
+      cadenceInMs: 60 * 1000,
+    });
 
     for (const page of [DOCKER, HOST, PODMAN, PROXMOX, SWARM]) {
       expect(englishPage(page)).toContain(
@@ -2749,18 +2776,32 @@ describe("the agents the pages describe", () => {
     ["agents/DockerAgent/otel-collector-config.yaml", DOCKER],
     ["agents/PodmanAgent/otel-collector-config.yaml", PODMAN],
   ])(
-    "%s reads a level where one sits in the line, and falls back to the stream",
+    "%s reads a level where one sits in the line, and claims none for an unread stderr line",
     (configPath: string, page: string) => {
       const config: string = source(configPath);
 
+      /*
+       * Only an unread stdout line takes the stream's INFO; an unread stderr
+       * line goes to the router's default, which sets no severity (#10972).
+       */
       expect(config).toContain(
-        'value: \'EXPR(attributes["log.iostream"] == "stderr" ? "ERROR" : "INFO")\'',
+        '- output: add-fallback-severity\n            expr: \'attributes["log.iostream"] != "stderr"\'\n        default: severity-unspecified',
+      );
+      expect(config).toContain(
+        "id: add-fallback-severity\n        field: attributes.severity_text\n        value: INFO\n",
+      );
+      expect(config).toContain(
+        "- type: noop\n        id: severity-unspecified",
+      );
+      expect(config).not.toContain('"stderr" ? "ERROR"');
+      expect(config).toContain(
+        "id: add-exception-severity\n        field: attributes.severity_text\n        value: ERROR\n",
       );
       expect(config).toContain(
         "is_first_entry: 'body matches \"^[^\\\\s\\\\}\\\\)\\\\]]\"'",
       );
       expect(englishPage(page)).toContain(
-        "A line with no level falls back to its stream: `stderr` is `ERROR`, `stdout` is `INFO`.",
+        "an exception's traceback is `ERROR`. A line with no level is `INFO` on `stdout`, and has no severity (Unspecified) on `stderr`.",
       );
     },
   );
@@ -2882,7 +2923,15 @@ describe("the agents the pages describe", () => {
     // The page names the files versions that send them, which the agent reports.
     expect(englishPage(SWARM)).toContain("version 0.161.2");
     expect(englishPage(SWARM)).toContain("version 0.161.3");
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.161.3}");
+    /*
+     * The files on collector 0.165.0 (#9828), which carry everything before
+     * them: 0.161.4's size of each local volume and its disk (#9648) too,
+     * and since 0.165.1 each container line's level read in the formats
+     * programs write it in (#10972), each log line's level as OneUptime's
+     * ingest stores its word, and log operators of your own (#11228,
+     * #11226, #11225).
+     */
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.2}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
@@ -3131,15 +3180,17 @@ describe(`${SERVER}`, () => {
   const logger: string = source("agents/InfrastructureAgent/utils/logger.go");
   const page: string = englishPage(SERVER);
 
-  it("is not offered by Create Monitor, and keeps its name for existing monitors", () => {
-    for (const category of MonitorTypeHelper.getMonitorTypeCategories()) {
-      expect(category.monitorTypes).not.toContain(MonitorType.Server);
-    }
-
-    expect(monitorTypeProps(MonitorType.Server).title).toBe("Server / VM");
-    expect(page).toContain(
-      "**Create Monitor** no longer offers **Server / VM**.",
+  it("is categorized under Infrastructure and keeps its name for existing monitors", () => {
+    const infrastructureCategory:
+      | { label: string; monitorTypes: Array<MonitorType> }
+      | undefined = MonitorTypeHelper.getMonitorTypeCategories().find(
+      (category: { label: string; monitorTypes: Array<MonitorType> }) => {
+        return category.monitorTypes.includes(MonitorType.Server);
+      },
     );
+
+    expect(infrastructureCategory?.label).toBe("Infrastructure");
+    expect(monitorTypeProps(MonitorType.Server).title).toBe("Server / VM");
   });
 
   it("the agent reports every 30 seconds, and straight away when it starts", () => {
@@ -3560,7 +3611,7 @@ describe(`${SERVER}`, () => {
 
   it("lists exactly the filter types and conditions the criteria form offers a Server / VM monitor", () => {
     const rows: Array<Array<string>> = tableBody(
-      sectionOf(SERVER, "## Monitoring criteria"),
+      sectionOf(SERVER, "## Criteria"),
     );
     const offered: Array<string> =
       CriteriaFilterUtil.getCheckOnOptionsByMonitorType(MonitorType.Server).map(
@@ -3637,13 +3688,39 @@ describe(`${SERVER}`, () => {
     expect(form).toMatch(
       new RegExp('<FieldLabelElement\\s+title="Evaluate"\\s+description='),
     );
+    // Minutes up to an hour, then hours up to a day (#10355).
     expect(form).toMatch(
-      new RegExp(
-        '<FieldLabelElement\\s+title="For the last \\(in minutes\\)"\\s+description=',
-      ),
+      new RegExp('<FieldLabelElement\\s+title="For the last"\\s+description='),
     );
+    /*
+     * What Evaluate offers a server's numeric filter, in the order the
+     * dropdown lists it (#10355): the aggregates, a percentile, every or
+     * any check, the counts, and the previous check (#10821).
+     */
+    expect(
+      CommonCriteriaFilterUtil.getEvaluateOverTimeTypeByCriteriaFilter(
+        {
+          checkOn: CheckOn.CPUUsagePercent,
+          filterType: FilterType.GreaterThan,
+          value: 90,
+        },
+        MonitorType.Server,
+      ),
+    ).toEqual([
+      EvaluateOverTimeType.Average,
+      EvaluateOverTimeType.Sum,
+      EvaluateOverTimeType.MaximumValue,
+      EvaluateOverTimeType.MunimumValue,
+      EvaluateOverTimeType.Percentile,
+      EvaluateOverTimeType.AllValues,
+      EvaluateOverTimeType.AnyValue,
+      EvaluateOverTimeType.Count,
+      EvaluateOverTimeType.Percentage,
+      EvaluateOverTimeType.StatusChanges,
+      EvaluateOverTimeType.PreviousCheck,
+    ]);
     expect(page).toContain(
-      "chosen under **Evaluate** (Average, Sum, Maximum Value, Minimum Value, All Values, Any Value)",
+      "chosen under **Evaluate** (Average, Sum, Maximum Value, Minimum Value, Percentile, All Values, Any Value, Count, Percentage, Status Changes, Previous Check)",
     );
     expect(
       tableBody(sectionOf(SERVER, "### Evaluate over a period of time")).map(

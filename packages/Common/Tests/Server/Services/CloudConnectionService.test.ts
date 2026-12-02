@@ -6,10 +6,18 @@ import { generateKeyPairSync } from "crypto";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import TelemetryService from "../../../Models/DatabaseModels/Service";
 import ServiceService from "../../../Server/Services/ServiceService";
+import SecurityBlockCloudWafService from "../../../Server/Services/SecurityBlockCloudWafService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
+import DeleteBy from "../../../Server/Types/Database/DeleteBy";
+import {
+  OnCreate,
+  OnDelete,
+  OnUpdate,
+} from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import { CloudConnectionSettings } from "../../../Server/Utils/CloudConnection/CloudConnectorTypes";
+import AwsServerIdentity from "../../../Server/Utils/CloudConnection/Aws/AwsServerIdentity";
+import AwsDefaultCredentialChain from "../../../Server/Utils/Aws/AwsDefaultCredentialChain";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
   CloudConnectionAuthMethod,
@@ -21,6 +29,15 @@ import ObjectID from "../../../Types/ObjectID";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../Types/Dictionary";
 import Permission from "../../../Types/Permission";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseService from "../../../Server/Services/DatabaseService";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { customDomainCaller } from "../API/CustomDomainCallers";
+import {
+  InMemoryTable,
+  useInMemoryTable,
+} from "../TestingUtils/InMemoryRepository";
+import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 
 /*
  * A cloud connection that saves is one the read loop can use: the
@@ -70,6 +87,9 @@ type Hooks = {
     updateBy: UpdateBy<CloudConnection>,
   ) => Promise<OnUpdate<CloudConnection>>;
   onUpdatePermitted: (updateBy: UpdateBy<CloudConnection>) => Promise<void>;
+  onBeforeDelete: (
+    deleteBy: DeleteBy<CloudConnection>,
+  ) => Promise<OnDelete<CloudConnection>>;
 };
 
 const service: Hooks = CloudConnectionService as unknown as Hooks;
@@ -112,12 +132,22 @@ function stored(overrides: Partial<CloudConnection> = {}): CloudConnection {
 beforeEach(() => {
   delete process.env["CLOUD_CONNECT_AWS_ACCESS_KEY_ID"];
   delete process.env["CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"];
+  /*
+   * A server with no AWS credentials of its own either (#7379): OneUptime
+   * has no AWS identity until a test gives it the Cloud Connect key.
+   */
+  AwsServerIdentity.useCredentialChain(
+    new AwsDefaultCredentialChain({
+      env: { AWS_EC2_METADATA_DISABLED: "true" },
+    }),
+  );
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
   delete process.env["CLOUD_CONNECT_AWS_ACCESS_KEY_ID"];
   delete process.env["CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"];
+  AwsServerIdentity.useCredentialChain(null);
 });
 
 describe("validateSettings", () => {
@@ -137,9 +167,17 @@ describe("validateSettings", () => {
       config: {
         accessKeyId: ACCESS_KEY_ID,
         readIntervalInMinutes: "10",
+        // Costs per resource are read once someone turns them on.
+        resourceCosts: "off",
         // Data Security reads nothing until it is chosen.
         dataSecurity: "off",
         dataSecurityResponse: "off",
+        // Nor does the blocklist write AWS WAF (#10344).
+        wafBlocklist: "off",
+        // Nor does a security case read its IAM changes back (#10900).
+        securityCaseChecks: "off",
+        // Nor does OneUptime act on a saving until someone lets it (#11010).
+        savingsActions: "off",
         authMethod: CloudConnectionAuthMethod.AwsAccessKey,
       },
       secrets: { secretAccessKey: SECRET },
@@ -218,6 +256,10 @@ describe("validateSettings", () => {
       readScope: "account",
       dataSecurity: "off",
       dataSecurityResponse: "off",
+      // Off until someone turns on blocking in Cloud Armor (#10349).
+      wafBlocklist: "off",
+      // Off until someone lets OneUptime act on savings (#11010).
+      savingsActions: "off",
       authMethod: CloudConnectionAuthMethod.GcpServiceAccountKey,
       clientEmail: "oneuptime-read-only@acme-prod.iam.gserviceaccount.com",
       keyProjectId: "acme-prod",
@@ -534,6 +576,358 @@ describe("onBeforeUpdate", () => {
   });
 });
 
+/*
+ * A connection that enforces the blocklist in a web ACL (#10344) keeps its
+ * setting, and stays, until each web ACL is removed from the Blocklist
+ * page - which takes OneUptime's rule out of it. Turned off or deleted
+ * first, the web ACL would go on blocking what OneUptime's IP sets hold,
+ * and a block lifted would no longer reach it.
+ */
+describe("a connection that enforces the blocklist in AWS WAF", () => {
+  let webAcls: number;
+  let counted: jest.SpiedFunction<
+    typeof SecurityBlockCloudWafService.countForConnection
+  >;
+
+  const awsWaf: (choice: string) => JSONObject = (
+    choice: string,
+  ): JSONObject => {
+    return {
+      authMethod: CloudConnectionAuthMethod.AwsAccessKey,
+      accessKeyId: ACCESS_KEY_ID,
+      wafBlocklist: choice,
+    };
+  };
+
+  beforeEach(() => {
+    webAcls = 1;
+    jest
+      .spyOn(CloudConnectionService, "findOneById")
+      .mockResolvedValue(stored({ config: awsWaf("rule") }));
+    jest
+      .spyOn(CloudConnectionService, "findBy")
+      .mockResolvedValue([stored({ config: awsWaf("rule") })]);
+    counted = jest
+      .spyOn(SecurityBlockCloudWafService, "countForConnection")
+      .mockImplementation(async (): Promise<number> => {
+        return webAcls;
+      });
+  });
+
+  test("turning off Block addresses in AWS WAF is refused while a web ACL uses it, saying to remove the web ACL first", async () => {
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: awsWaf("off") })),
+    ).rejects.toThrow(
+      new BadDataException(
+        "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then turn off Block addresses in AWS WAF.",
+      ),
+    );
+
+    const asked: { projectId: ObjectID; cloudConnectionId: ObjectID } =
+      counted.mock.calls[0]![0];
+
+    expect(asked.projectId.toString()).toBe(PROJECT.toString());
+    expect(asked.cloudConnectionId.toString()).toBe(CONNECTION.toString());
+  });
+
+  test("with several web ACLs, it says how many", async () => {
+    webAcls = 3;
+
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: awsWaf("off") })),
+    ).rejects.toThrow(
+      "This connection enforces your blocklist in 3 web ACLs. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of each, then turn off Block addresses in AWS WAF.",
+    );
+  });
+
+  test("with no web ACL it turns off, or moves to the team's own rule", async () => {
+    webAcls = 0;
+
+    for (const choice of ["off", "code"]) {
+      const saved: OnUpdate<CloudConnection> = await service.onBeforeUpdate(
+        updateBy({ config: awsWaf(choice) }),
+      );
+
+      expect(
+        ((saved.updateBy.data as JSONObject)["config"] as JSONObject)[
+          "wafBlocklist"
+        ],
+      ).toBe(choice);
+    }
+  });
+
+  test("moving from OneUptime's rule to the team's own is refused while a web ACL uses it: its command could no longer take OneUptime's rule out", async () => {
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: awsWaf("code") })),
+    ).rejects.toThrow(
+      'This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then pick "On, and I add the rule in code".',
+    );
+  });
+
+  test("moving from the team's own rule to OneUptime's never asks: it only gains what it may write", async () => {
+    webAcls = 2;
+    jest
+      .spyOn(CloudConnectionService, "findOneById")
+      .mockResolvedValue(stored({ config: awsWaf("code") }));
+
+    const rule: OnUpdate<CloudConnection> = await service.onBeforeUpdate(
+      updateBy({ config: awsWaf("rule") }),
+    );
+
+    expect(
+      ((rule.updateBy.data as JSONObject)["config"] as JSONObject)[
+        "wafBlocklist"
+      ],
+    ).toBe("rule");
+    expect(counted).not.toHaveBeenCalled();
+  });
+
+  test("deleting it is refused while a web ACL uses it; with none, it is deleted", async () => {
+    const deleteBy: DeleteBy<CloudConnection> = {
+      query: { _id: CONNECTION.toString() },
+      props: { isRoot: true, tenantId: PROJECT },
+    } as unknown as DeleteBy<CloudConnection>;
+
+    await expect(service.onBeforeDelete(deleteBy)).rejects.toThrow(
+      "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then delete this connection.",
+    );
+
+    webAcls = 0;
+
+    await expect(service.onBeforeDelete(deleteBy)).resolves.toEqual({
+      deleteBy,
+      carryForward: null,
+    });
+  });
+});
+
+/*
+ * A delete of connections, through the delete itself. Its hook reads the
+ * connections the delete removes and holds the delete to them
+ * (findRowsAndHoldDeleteToThem): each connection it checks is one it
+ * deletes, and none it deletes goes unchecked. A teammate's delete was
+ * kept to the rows they may delete before the hook already. One made as
+ * OneUptime, or by a master admin, was read by its bare query: every
+ * project's rows, past the delete's window, while the delete itself stays
+ * in the request's project.
+ */
+describe("deleting connections that may enforce the blocklist", () => {
+  const OTHER_PROJECT: ObjectID = new ObjectID(
+    "44444444-4444-4444-8444-444444444444",
+  );
+  const THEIR_CONNECTION: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+  const REFUSED: string =
+    "This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then delete this connection.";
+  let table: InMemoryTable;
+  let counted: jest.SpiedFunction<
+    typeof SecurityBlockCloudWafService.countForConnection
+  >;
+
+  function owner(): DatabaseCommonInteractionProps {
+    return {
+      ...customDomainCaller({
+        permissions: [Permission.ProjectOwner],
+        projectId: PROJECT,
+      }),
+      ...ON_HIGHEST_PLAN,
+    };
+  }
+
+  // OneUptime itself, deleting in one project.
+  function oneUptimeIn(projectId: ObjectID): DatabaseCommonInteractionProps {
+    return { isRoot: true, tenantId: projectId };
+  }
+
+  function row(id: ObjectID, projectId: ObjectID): Record<string, unknown> {
+    return {
+      _id: id.toString(),
+      projectId: projectId.toString(),
+      name: "AWS production",
+      provider: CloudProvider.AWS,
+      version: 1,
+    };
+  }
+
+  async function remove(
+    id: ObjectID,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<number> {
+    return await CloudConnectionService.deleteBy({
+      query: { _id: id.toString() } as never,
+      limit: 10,
+      skip: 0,
+      props,
+    });
+  }
+
+  beforeEach(() => {
+    table = useInMemoryTable(
+      CloudConnectionService as unknown as DatabaseService<BaseModel>,
+      [],
+    );
+    // Every connection enforces the blocklist in one web ACL.
+    counted = jest
+      .spyOn(SecurityBlockCloudWafService, "countForConnection")
+      .mockResolvedValue(1 as never);
+  });
+
+  test.each([
+    ["a teammate", owner],
+    [
+      "OneUptime",
+      (): DatabaseCommonInteractionProps => {
+        return oneUptimeIn(PROJECT);
+      },
+    ],
+  ])(
+    "%s deleting one of the project's own is refused while a web ACL uses it, and it stays",
+    async (_who: string, props: () => DatabaseCommonInteractionProps) => {
+      table.rows.push(row(CONNECTION, PROJECT));
+
+      await expect(remove(CONNECTION, props())).rejects.toThrow(REFUSED);
+      expect(table.deletes).toEqual([]);
+    },
+  );
+
+  test("with no web ACL left, it is deleted", async () => {
+    table.rows.push(row(CONNECTION, PROJECT));
+    counted.mockResolvedValue(0 as never);
+
+    await remove(CONNECTION, owner());
+
+    expect(table.deletes).toEqual([CONNECTION.toString()]);
+  });
+
+  test("a teammate's delete naming another project's connection reads, refuses and removes nothing", async () => {
+    table.rows.push(row(THEIR_CONNECTION, OTHER_PROJECT));
+
+    await remove(THEIR_CONNECTION, owner());
+
+    expect(counted).not.toHaveBeenCalled();
+    expect(table.deletes).toEqual([]);
+  });
+
+  test("OneUptime deleting in one project is never refused over another project's connection, which it does not remove", async () => {
+    table.rows.push(row(THEIR_CONNECTION, OTHER_PROJECT));
+
+    await remove(THEIR_CONNECTION, oneUptimeIn(PROJECT));
+
+    expect(counted).not.toHaveBeenCalled();
+    expect(table.deletes).toEqual([]);
+  });
+});
+
+/*
+ * Azure WAF (#10348) and Cloud Armor (#10349) the same way: a connection
+ * whose policies enforce the blocklist keeps its setting, and stays, until
+ * each policy is removed - which takes OneUptime's rules out of it - and
+ * the words name the cloud's own kind of policy.
+ */
+describe("a connection that enforces the blocklist in Azure WAF or Cloud Armor", () => {
+  let policies: number;
+
+  const azure: (choice: string) => JSONObject = (
+    choice: string,
+  ): JSONObject => {
+    return {
+      authMethod: CloudConnectionAuthMethod.AzureClientSecret,
+      tenantId: TENANT,
+      clientId: CLIENT,
+      cloud: "public",
+      wafBlocklist: choice,
+    };
+  };
+  const gcp: (choice: string) => JSONObject = (choice: string): JSONObject => {
+    return {
+      authMethod: CloudConnectionAuthMethod.GcpServiceAccountKey,
+      wafBlocklist: choice,
+    };
+  };
+
+  function holding(provider: CloudProvider, config: JSONObject): void {
+    const connection: CloudConnection = stored({
+      provider,
+      config,
+      secrets: JSON.stringify(
+        provider === CloudProvider.Azure
+          ? { clientSecret: "client-secret~value" }
+          : { serviceAccountJson: GCP_KEY },
+      ),
+    });
+
+    jest
+      .spyOn(CloudConnectionService, "findOneById")
+      .mockResolvedValue(connection);
+    jest
+      .spyOn(CloudConnectionService, "findBy")
+      .mockResolvedValue([connection]);
+  }
+
+  beforeEach(() => {
+    policies = 1;
+    jest
+      .spyOn(SecurityBlockCloudWafService, "countForConnection")
+      .mockImplementation(async (): Promise<number> => {
+        return policies;
+      });
+  });
+
+  test("turning off Block addresses in Azure WAF is refused while a WAF policy uses it", async () => {
+    holding(CloudProvider.Azure, azure("rule"));
+
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: azure("off") })),
+    ).rejects.toThrow(
+      "This connection enforces your blocklist in a WAF policy. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of it, then turn off Block addresses in Azure WAF.",
+    );
+
+    policies = 2;
+
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: azure("off") })),
+    ).rejects.toThrow(
+      "This connection enforces your blocklist in 2 WAF policies. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of each, then turn off Block addresses in Azure WAF.",
+    );
+  });
+
+  test("turning off Block addresses in Cloud Armor is refused while a security policy uses it; with none it turns off", async () => {
+    holding(CloudProvider.GCP, gcp("rule"));
+
+    await expect(
+      service.onBeforeUpdate(updateBy({ config: gcp("off") })),
+    ).rejects.toThrow(
+      "This connection enforces your blocklist in a security policy. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of it, then turn off Block addresses in Cloud Armor.",
+    );
+
+    policies = 0;
+
+    const saved: OnUpdate<CloudConnection> = await service.onBeforeUpdate(
+      updateBy({ config: gcp("off") }),
+    );
+
+    expect(
+      ((saved.updateBy.data as JSONObject)["config"] as JSONObject)[
+        "wafBlocklist"
+      ],
+    ).toBe("off");
+  });
+
+  test("deleting it is refused while a policy uses it", async () => {
+    holding(CloudProvider.Azure, azure("rule"));
+
+    const deleteBy: DeleteBy<CloudConnection> = {
+      query: { _id: CONNECTION.toString() },
+      props: { isRoot: true, tenantId: PROJECT },
+    } as unknown as DeleteBy<CloudConnection>;
+
+    await expect(service.onBeforeDelete(deleteBy)).rejects.toThrow(
+      "This connection enforces your blocklist in a WAF policy. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes its rules out of it, then delete this connection.",
+    );
+  });
+});
+
 describe("onUpdatePermitted", () => {
   test("a settings change reads it again at once and finds its resources again, keeping where metrics were read to", async () => {
     jest.spyOn(CloudConnectionService, "findOneById").mockResolvedValue(
@@ -591,8 +985,14 @@ describe("getConnectorSettings", () => {
       config: {
         accessKeyId: ACCESS_KEY_ID,
         readIntervalInMinutes: "10",
+        resourceCosts: "off",
         dataSecurity: "off",
         dataSecurityResponse: "off",
+        wafBlocklist: "off",
+        // Nor does a security case read its IAM changes back (#10900).
+        securityCaseChecks: "off",
+        // Nor does OneUptime act on a saving until someone lets it (#11010).
+        savingsActions: "off",
         authMethod: CloudConnectionAuthMethod.AwsAccessKey,
       },
       secrets: { secretAccessKey: SECRET },
@@ -605,30 +1005,47 @@ describe("the model", () => {
   const access: Dictionary<ColumnAccessControl> =
     model.getColumnAccessControlForAllColumns();
 
-  test("credentials are written by owners and admins, and read by nobody", () => {
+  /*
+   * Cloud Admin (#10289) does on Cloud's records what Project Admin does:
+   * it connects a cloud, and reads its credentials back no more than anyone.
+   */
+  test("credentials are written by owners, admins and Cloud Admin, and read by nobody", () => {
     expect(access["secrets"]?.read).toEqual([]);
     expect(access["secrets"]?.create).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.CloudAdmin,
     ]);
     expect(access["pullState"]?.read).toEqual([]);
   });
 
-  test("only owners and admins add, change or remove a connection; cloud readers see it", () => {
+  test("only owners, admins and Cloud Admin add, change or remove a connection; cloud readers see it", () => {
     expect(model.getCreatePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.CloudAdmin,
     ]);
     expect(model.getUpdatePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.CloudAdmin,
     ]);
     expect(model.getDeletePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
+      Permission.CloudAdmin,
     ]);
     expect(model.getReadPermissions()).toEqual(
-      expect.arrayContaining([Permission.ReadCloudResource, Permission.Viewer]),
+      expect.arrayContaining([
+        Permission.ReadCloudResource,
+        Permission.Viewer,
+        Permission.CloudViewer,
+      ]),
+    );
+    // Cloud Member works with accounts and resources, not connections.
+    expect(model.getCreatePermissions()).not.toContain(Permission.CloudMember);
+    expect(model.getReadPermissions()).not.toContain(
+      Permission.AppPlatformViewer,
     );
   });
 

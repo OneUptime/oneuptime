@@ -13,7 +13,7 @@ import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 
 /*
  * Settings > Single Sign-On - the instance-wide SAML and OIDC providers and
- * Require SSO for Login, on one page since they were "Global SSO" and
+ * Require SSO to Sign In, on one page since they were "Global SSO" and
  * "Global OIDC" (two lists) and a switch on Settings > Authentication - and
  * one provider's page are Community Edition screens: every edition, every
  * license state and OneUptime Cloud get the same configuration screens, with
@@ -340,6 +340,11 @@ import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import ProjectScopedTeamsPicker from "../../../../App/FeatureSet/AdminDashboard/src/Components/GlobalProvider/ProjectScopedTeamsPicker";
+import {
+  NOBODY_NEW_CAN_SIGN_IN_NOTE,
+  NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+  canAttachmentsTakeNewcomers,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Components/GlobalProvider/GlobalProviderAnswers";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import {
   SSO_GLOBAL_REACH_TITLE,
@@ -353,6 +358,9 @@ import GlobalSSOProject from "../../../Models/DatabaseModels/GlobalSsoProject";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
+import { SAML_SIGN_IN_AGAIN_NOTE_TEST_ID } from "../../../UI/Components/Sso/SamlSignInAgainNote";
+import { drawsItsOwnLines } from "../../../UI/Components/Table/ColumnLineText";
+import { SamlSignInAgainAdvice } from "../../../Types/SSO/SamlSignInAgainAdvice";
 import { ModalType } from "../../../UI/Components/ModelTable/BaseModelTable";
 import ActionButtonSchema, {
   ActionButtonPlacement,
@@ -369,8 +377,14 @@ const PROVIDER_ID: string = "33333333-3333-4333-8333-333333333333";
 const SAML_ACS_URL: string = `https://${TEST_HOST}/identity/global-idp-login/${PROVIDER_ID}`;
 const SAML_ISSUER_URL: string = `https://${TEST_HOST}/global-sso/${PROVIDER_ID}`;
 const SAML_TEST_LOGIN_URL: string = `https://${TEST_HOST}/identity/global-sso/${PROVIDER_ID}`;
+// Where the identity provider answers a sign-out, and sends its own (#9603).
+const SAML_SINGLE_LOGOUT_URL: string = `https://${TEST_HOST}/identity/global-idp-logout/${PROVIDER_ID}`;
+// The certificate OneUptime signs its SAML sign-out requests with (#9603).
+const SAML_SIGNING_CERTIFICATE_URL: string = `https://${TEST_HOST}/identity/saml-signing-certificate`;
 const OIDC_REDIRECT_URI: string = `https://${TEST_HOST}/identity/global-oidc-callback/${PROVIDER_ID}`;
 const OIDC_TEST_LOGIN_URL: string = `https://${TEST_HOST}/identity/global-oidc/${PROVIDER_ID}`;
+// Where the provider sends people once it has signed them out: the sign-in page (#9535).
+const OIDC_SIGN_OUT_REDIRECT_URI: string = `https://${TEST_HOST}/accounts`;
 
 interface EditionCase {
   name: string;
@@ -631,10 +645,27 @@ const expectAnswerRows: (
     restrictToAttachedProjects: true,
   });
 
-  expect(drawn(signUp, off)).toBe("Get one on their first sign-in");
-  expect(drawn(signUp, on)).toBe("Must be invited first");
-  expect(drawn(reach, off)).toBe("Every project");
-  expect(drawn(reach, on)).toBe("Attached projects only");
+  /*
+   * Each answer, and under it the line that says what it does (#11149):
+   * "Every project" alone was read as access to every project. Nothing
+   * else while the attached projects have not been read.
+   */
+  expect(drawn(signUp, off)).toBe(
+    "Get one on their first sign-in" +
+      "They join the projects attached to this provider. With none attached, they must be invited first.",
+  );
+  expect(drawn(signUp, on)).toBe(
+    "Must be invited first" +
+      "They are turned away until someone invites them to a project.",
+  );
+  expect(drawn(reach, off)).toBe(
+    "Every project" +
+      "Projects that require SSO accept a sign-in with this provider.",
+  );
+  expect(drawn(reach, on)).toBe(
+    "Attached projects only" +
+      "Other projects that require SSO turn it away, even for people already signed in.",
+  );
 };
 
 /*
@@ -753,6 +784,12 @@ const GLOBAL_SAML_FORM_FIELDS: Array<string> = [
   "digestMethod",
   "description",
   ...GLOBAL_SSO_QUESTION_FIELDS,
+  /*
+   * Whether signing out signs people out of the provider too, with the
+   * provider's own sign-out URL (#9603), last.
+   */
+  "singleLogoutURL",
+  "signOutOfIdentityProvider",
 ];
 
 const GLOBAL_OIDC_FORM_FIELDS: Array<string> = [
@@ -767,6 +804,8 @@ const GLOBAL_OIDC_FORM_FIELDS: Array<string> = [
   "nameClaimName",
   "description",
   ...GLOBAL_SSO_QUESTION_FIELDS,
+  // Whether signing out signs people out of the provider too (#9535), last.
+  "signOutOfIdentityProvider",
 ];
 
 // The value next to a label in an "Identity Provider URLs" card, exactly.
@@ -1076,11 +1115,77 @@ describe("the provider lists", () => {
       document.querySelectorAll('a[href="/docs/identity/global-sso"]'),
     ).toHaveLength(1);
   });
+
+  /*
+   * Under a Keycloak or an Okta SAML provider's name, as a project's SSO
+   * page draws it (#10530): the table reads each provider's issuer and
+   * sign-on URL for it. The OIDC table reads neither, and draws its names
+   * as it did.
+   */
+  test("a Keycloak or an Okta SAML provider's row says what Sign In Again needs of it", async () => {
+    await renderPage(PAGES[0]!);
+
+    const saml: MockProps = lastTable("global-sso-table");
+    const name: MockProps = (saml["columns"] as Array<MockProps>)[0]!;
+
+    expect(saml["selectMoreFields"]).toEqual({
+      issuerURL: true,
+      signOnURL: true,
+    });
+    expect(columnsOf(saml["columns"])).toEqual(["name", "isEnabled"]);
+    expect(name["title"]).toBe("Name");
+    expect(name["getLineText"]).toBe(drawsItsOwnLines);
+
+    const adviceUnder: (provider: GlobalSSO) => string | null = (
+      provider: GlobalSSO,
+    ): string | null => {
+      const cell: ReturnType<typeof render> = render(
+        (name["getElement"] as (item: GlobalSSO) => ReactElement)(provider),
+      );
+      const advice: string | null =
+        within(cell.container)
+          .queryByTestId(SAML_SIGN_IN_AGAIN_NOTE_TEST_ID)
+          ?.getAttribute("data-advice") || null;
+
+      expect(cell.container).toHaveTextContent(provider.name!);
+      cell.unmount();
+
+      return advice;
+    };
+
+    const keycloak: GlobalSSO = new GlobalSSO();
+    keycloak.name = "Company Keycloak";
+    keycloak.issuerURL = "https://sso.example.com/auth/realms/company";
+
+    const okta: GlobalSSO = new GlobalSSO();
+    okta.name = "Company Okta";
+    okta.issuerURL = "http://www.okta.com/exk1a2b3c4D5E6F7g8h9";
+
+    const entra: GlobalSSO = new GlobalSSO();
+    entra.name = "Company Entra ID";
+    entra.issuerURL =
+      "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/";
+
+    expect(adviceUnder(keycloak)).toBe(
+      SamlSignInAgainAdvice.KeycloakCannotBeChecked,
+    );
+    expect(adviceUnder(okta)).toBe(
+      SamlSignInAgainAdvice.TurnOnOktaHonorForceAuthentication,
+    );
+    expect(adviceUnder(entra)).toBeNull();
+
+    const oidc: MockProps = lastTable("global-oidc-table");
+
+    expect(oidc["selectMoreFields"]).toBeUndefined();
+    expect(
+      (oidc["columns"] as Array<MockProps>)[0]!["getElement"],
+    ).toBeUndefined();
+  });
 });
 
 /*
  * Settings > Single Sign-On, as it is set up: the SAML providers, the OIDC
- * providers, then Require SSO for Login - the switch that depends on them -
+ * providers, then Require SSO to Sign In - the switch that depends on them -
  * with the master admins' way in under it, and a test step before it.
  */
 describe("Settings > Single Sign-On", () => {
@@ -1244,7 +1349,7 @@ describe("Settings > Single Sign-On", () => {
     },
   );
 
-  test("Require SSO for Login: the server's one setting, saved through the admin API", async () => {
+  test("Require SSO to Sign In: the server's one setting, saved through the admin API", async () => {
     await renderPage(PAGES[0]!);
 
     const card: MockProps = requireSsoCard();
@@ -1257,7 +1362,7 @@ describe("Settings > Single Sign-On", () => {
     expect(card["modelAPI"]).toBe(AdminModelAPI);
     expect(card["cardTitle"]).toBe(REQUIRE_SSO_COPY.cardTitle);
     expect(card["cardDescription"]).toBe(REQUIRE_SSO_COPY.cardDescription);
-    expect(card["title"]).toBe("Require SSO for Login");
+    expect(card["title"]).toBe("Require SSO to Sign In");
 
     const describe: (isOn: boolean) => string = card["getDescription"] as (
       isOn: boolean,
@@ -1357,6 +1462,33 @@ describe("the Global SSO provider page", () => {
         screen.getByRole("button", { name: "Copy Issuer (Entity ID)" }),
       ).toBeInTheDocument();
 
+      /*
+       * What signing people out of the identity provider too takes there
+       * (#9603): the Single Logout URL, and the signing certificate.
+       */
+      expect(printedValueFor("Single Logout URL")).toBe(SAML_SINGLE_LOGOUT_URL);
+      expect(
+        screen.getByRole("button", { name: "Copy Single Logout URL" }),
+      ).toBeInTheDocument();
+
+      const signOutNote: HTMLElement = screen.getByTestId(
+        "global-sso-sign-out-note",
+      );
+
+      expect(signOutNote).toHaveTextContent(
+        "To sign people out of the identity provider too, also give it the Single Logout URL and OneUptime's signing certificate. Download Signing Certificate",
+      );
+
+      const certificateLink: HTMLElement = within(signOutNote).getByTestId(
+        "global-sso-signing-certificate",
+      );
+
+      expect(certificateLink).toHaveAttribute(
+        "href",
+        SAML_SIGNING_CERTIFICATE_URL,
+      );
+      expect(certificateLink).toHaveAttribute("target", "_blank");
+
       const testCard: HTMLElement = screen
         .getByText("Test this SSO provider")
         .closest('[data-testid="card"]') as HTMLElement;
@@ -1391,6 +1523,9 @@ describe("the Global SSO provider page", () => {
       "digestMethod",
       "disableSignUpWithSso",
       "restrictToAttachedProjects",
+      // Signing people out of the identity provider too (#9603).
+      "singleLogoutURL",
+      "signOutOfIdentityProvider",
       "isEnabled",
     ]);
     expectAnswerRows(
@@ -1406,6 +1541,84 @@ describe("the Global SSO provider page", () => {
 
         return provider;
       },
+    );
+  });
+
+  /*
+   * Under the issuer, which says which provider it is: what Sign In Again
+   * needs of a Keycloak or an Okta provider (#10530), and nothing under
+   * any other's.
+   */
+  test("says under a Keycloak or an Okta provider's issuer what Sign In Again needs of it", async () => {
+    await renderPage(PAGES[1]!);
+
+    const detailProps: MockProps = lastDetail("Global SSO Configuration")[
+      "modelDetailProps"
+    ] as MockProps;
+    const issuer: MockProps = (detailProps["fields"] as Array<MockProps>).find(
+      (field: MockProps): boolean => {
+        return field["title"] === "Issuer";
+      },
+    )!;
+
+    expect(issuer["fieldType"]).toBe(FieldType.Element);
+
+    const drawn: (
+      issuerURL: string,
+      signOnURL: string,
+    ) => {
+      text: string;
+      advice: string | null;
+    } = (
+      issuerURL: string,
+      signOnURL: string,
+    ): { text: string; advice: string | null } => {
+      const provider: GlobalSSO = new GlobalSSO();
+      provider.issuerURL = issuerURL;
+      provider.signOnURL = URL.fromString(signOnURL);
+
+      const cell: ReturnType<typeof render> = render(
+        (issuer["getElement"] as (item: GlobalSSO) => ReactElement)(provider),
+      );
+      const note: HTMLElement | null = within(cell.container).queryByTestId(
+        SAML_SIGN_IN_AGAIN_NOTE_TEST_ID,
+      );
+      const result: { text: string; advice: string | null } = {
+        text: cell.container.textContent || "",
+        advice: note?.getAttribute("data-advice") || null,
+      };
+
+      cell.unmount();
+
+      return result;
+    };
+
+    const keycloak: { text: string; advice: string | null } = drawn(
+      "https://keycloak.example.com/realms/acme",
+      "https://keycloak.example.com/realms/acme/protocol/saml",
+    );
+
+    expect(keycloak.advice).toBe(SamlSignInAgainAdvice.KeycloakCannotBeChecked);
+    expect(keycloak.text).toContain("https://keycloak.example.com/realms/acme");
+    expect(keycloak.text).toContain(
+      "Sign In Again can't be checked through Keycloak over SAML. Add this realm as an OIDC provider instead.",
+    );
+
+    expect(
+      drawn(
+        "http://www.okta.com/exk1a2b3c4D5E6F7g8h9",
+        "https://acme.okta.com/app/acme_oneuptime_1/exk1a2b3c4D5E6F7g8h9/sso/saml",
+      ).advice,
+    ).toBe(SamlSignInAgainAdvice.TurnOnOktaHonorForceAuthentication);
+
+    const entra: { text: string; advice: string | null } = drawn(
+      "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/",
+      "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/saml2",
+    );
+
+    expect(entra.advice).toBeNull();
+    expect(entra.text).toContain(
+      "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/",
     );
   });
 
@@ -1475,11 +1688,19 @@ describe("the Global OIDC provider page", () => {
       expect(printedValueFor("Redirect URI (Callback URL)")).toBe(
         OIDC_REDIRECT_URI,
       );
+      expect(printedValueFor("Sign-out Redirect URI")).toBe(
+        OIDC_SIGN_OUT_REDIRECT_URI,
+      );
 
-      // It is pasted into the identity provider: it copies.
+      // They are pasted into the identity provider: they copy.
       expect(
         screen.getByRole("button", {
           name: "Copy Redirect URI (Callback URL)",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", {
+          name: "Copy Sign-out Redirect URI",
         }),
       ).toBeInTheDocument();
 
@@ -1519,6 +1740,7 @@ describe("the Global OIDC provider page", () => {
       "nameClaimName",
       "disableSignUpWithSso",
       "restrictToAttachedProjects",
+      "signOutOfIdentityProvider",
       "isEnabled",
     ]);
     expectAnswerRows(
@@ -1589,6 +1811,212 @@ describe("the Global OIDC provider page", () => {
     expect((navigate.mock.calls[0]?.[0] as Route).toString()).toBe(
       "/admin/settings/sso",
     );
+  });
+});
+
+/*
+ * #11149: a provider's page said "People without an account: Get one on
+ * their first sign-in" while no project was attached to it, and nobody who
+ * signed in got an account. A server's own provider gives someone new an
+ * account only by adding them to an attached project, with its teams. So
+ * while the Attached Projects table holds no attachment that is on with
+ * teams, the answer has one amber line under it that names the break and
+ * the way out - and nothing while the table has not said, or cannot tell.
+ */
+describe("a provider's page says when nobody new can sign in (#11149)", () => {
+  interface ProviderPageCase {
+    page: PageCase;
+    makeProvider: (disableSignUpWithSso: boolean) => unknown;
+  }
+
+  const PROVIDER_PAGES: Array<ProviderPageCase> = [
+    {
+      page: PAGES[1]!,
+      makeProvider: (disableSignUpWithSso: boolean): unknown => {
+        const provider: GlobalSSO = new GlobalSSO();
+        provider.disableSignUpWithSso = disableSignUpWithSso;
+        provider.restrictToAttachedProjects = false;
+        return provider;
+      },
+    },
+    {
+      page: PAGES[3]!,
+      makeProvider: (disableSignUpWithSso: boolean): unknown => {
+        const provider: GlobalOIDC = new GlobalOIDC();
+        provider.disableSignUpWithSso = disableSignUpWithSso;
+        provider.restrictToAttachedProjects = false;
+        return provider;
+      },
+    },
+  ];
+
+  // What the "People without an account" row draws for the provider now.
+  const signUpRowFor: (
+    providerCase: ProviderPageCase,
+    disableSignUpWithSso: boolean,
+  ) => HTMLElement = (
+    providerCase: ProviderPageCase,
+    disableSignUpWithSso: boolean,
+  ): HTMLElement => {
+    const fields: Array<MockProps> = (
+      lastDetail(providerCase.page.detailCard!)["modelDetailProps"] as MockProps
+    )["fields"] as Array<MockProps>;
+
+    const row: MockProps = fields.find((field: MockProps): boolean => {
+      return (
+        Object.keys(field["field"] as Record<string, unknown>)[0] ===
+        "disableSignUpWithSso"
+      );
+    }) as MockProps;
+
+    return render(
+      (row["getElement"] as (item: unknown) => ReactElement)(
+        providerCase.makeProvider(disableSignUpWithSso),
+      ),
+    ).container;
+  };
+
+  // The attached projects the table read, as it hands them to the page.
+  const tableReads: (
+    providerCase: ProviderPageCase,
+    rows: Array<Record<string, unknown>>,
+    totalCount?: number,
+  ) => void = (
+    providerCase: ProviderPageCase,
+    rows: Array<Record<string, unknown>>,
+    totalCount?: number,
+  ): void => {
+    const onFetchSuccess: (
+      rows: Array<Record<string, unknown>>,
+      totalCount: number,
+    ) => void = lastTable(providerCase.page.table)["onFetchSuccess"] as (
+      rows: Array<Record<string, unknown>>,
+      totalCount: number,
+    ) => void;
+
+    act(() => {
+      onFetchSuccess(rows, totalCount ?? rows.length);
+    });
+  };
+
+  const membersTeam: Record<string, unknown> = { name: "Members" };
+
+  for (const providerCase of PROVIDER_PAGES) {
+    describe(providerCase.page.name, () => {
+      test("nothing is said before the attached projects are read", async () => {
+        await renderPage(providerCase.page);
+
+        expect(
+          within(signUpRowFor(providerCase, false)).queryByTestId(
+            NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+          ),
+        ).toBeNull();
+      });
+
+      test("with no project attached, the answer says nobody new can sign in yet, and how to change that", async () => {
+        await renderPage(providerCase.page);
+        tableReads(providerCase, []);
+
+        const row: HTMLElement = signUpRowFor(providerCase, false);
+        const note: HTMLElement = within(row).getByTestId(
+          NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+        );
+
+        expect(note).toHaveTextContent(NOBODY_NEW_CAN_SIGN_IN_NOTE);
+        expect(NOBODY_NEW_CAN_SIGN_IN_NOTE).toBe(
+          "Nobody new can sign in yet. Attach a project, with the teams they join, under Attached Projects.",
+        );
+        // Something to look at, not something broken: amber, and a note.
+        expect(note).toHaveAttribute("role", "note");
+        expect(note.className).toContain("text-amber-700");
+        // Under the answer it is about, and its line.
+        expect(row).toHaveTextContent("Get one on their first sign-in");
+      });
+
+      test("an attachment that is on, with teams, takes them: nothing is said", async () => {
+        await renderPage(providerCase.page);
+        tableReads(providerCase, [{ isEnabled: true, teams: [membersTeam] }]);
+
+        expect(
+          within(signUpRowFor(providerCase, false)).queryByTestId(
+            NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+          ),
+        ).toBeNull();
+      });
+
+      test("attachments that are off, or have no teams, take nobody: it is said", async () => {
+        await renderPage(providerCase.page);
+        tableReads(providerCase, [
+          { isEnabled: false, teams: [membersTeam] },
+          { isEnabled: true, teams: [] },
+        ]);
+
+        expect(
+          within(signUpRowFor(providerCase, false)).getByTestId(
+            NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+          ),
+        ).toBeInTheDocument();
+      });
+
+      test("a table of more than one page whose first takes nobody cannot tell: nothing is said", async () => {
+        await renderPage(providerCase.page);
+        tableReads(providerCase, [{ isEnabled: true, teams: [] }], 12);
+
+        expect(
+          within(signUpRowFor(providerCase, false)).queryByTestId(
+            NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+          ),
+        ).toBeNull();
+      });
+
+      test('"Must be invited first" gives nobody an account anyway: nothing is said', async () => {
+        await renderPage(providerCase.page);
+        tableReads(providerCase, []);
+
+        expect(
+          within(signUpRowFor(providerCase, true)).queryByTestId(
+            NOBODY_NEW_CAN_SIGN_IN_NOTE_TEST_ID,
+          ),
+        ).toBeNull();
+      });
+
+      test("the Attached Projects card says they are where people join, and that nobody new signs in without one", async () => {
+        await renderPage(providerCase.page);
+
+        expect(
+          (lastTable(providerCase.page.table)["cardProps"] as MockProps)[
+            "description"
+          ],
+        ).toBe(
+          "People who sign in with this provider join these projects, in the teams picked for each. With none attached, nobody new can sign in.",
+        );
+      });
+    });
+  }
+
+  test("canAttachmentsTakeNewcomers: an attachment that is on, with teams, or null when the rows cannot tell", () => {
+    expect(canAttachmentsTakeNewcomers([], 0)).toBe(false);
+    expect(
+      canAttachmentsTakeNewcomers([{ isEnabled: true, teams: [{}] }], 1),
+    ).toBe(true);
+    // An attachment whose Enabled the table did not read counts as on.
+    expect(canAttachmentsTakeNewcomers([{ teams: [{}] }], 1)).toBe(true);
+    expect(
+      canAttachmentsTakeNewcomers([{ isEnabled: false, teams: [{}] }], 1),
+    ).toBe(false);
+    expect(canAttachmentsTakeNewcomers([{ isEnabled: true }], 1)).toBe(false);
+    expect(
+      canAttachmentsTakeNewcomers([{ isEnabled: true, teams: [] }], 3),
+    ).toBeNull();
+    expect(
+      canAttachmentsTakeNewcomers(
+        [
+          { isEnabled: true, teams: [] },
+          { isEnabled: true, teams: [{}] },
+        ],
+        30,
+      ),
+    ).toBe(true);
   });
 });
 

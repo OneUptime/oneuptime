@@ -14,6 +14,7 @@ import {
   ProxmoxRosterNode,
   isProxmoxSilentNodeDetectionEnabled,
 } from "../Utils/Telemetry/ProxmoxNativeNodeLiveness";
+import { ProxmoxGuestPowerTaskReading } from "../Utils/Telemetry/ProxmoxCephSnapshotScan";
 
 const NODE_ID_PREFIX: string = "node/";
 
@@ -30,7 +31,8 @@ export type ProxmoxRemoveNodeResult =
  * Writes and reads the Proxmox inventory table populated by the
  * telemetry ingest path. Callers are either:
  *   - OtelMetricsIngestService (bulkUpsert + bulkUpdateLatestMetrics,
- *     from the pve_* snapshot scan in processMetricsAsync)
+ *     from the pve_* snapshot scan in processMetricsAsync, and
+ *     bulkUpdateStartOnBoot for what only a node's own scrape reported)
  *   - CleanupStaleResources worker (deleteStaleForCluster)
  *   - ProxmoxResourceAPI / the dashboard pages (reads via the
  *     inherited DatabaseService CRUD)
@@ -109,8 +111,39 @@ export interface ProxmoxInventorySummary {
   guestRunningCount: number;
 }
 
+/*
+ * What a node's own scrape says about a guest it holds: its start-on-boot
+ * flag, and so the node it is on (bulkUpdateStartOnBoot).
+ */
+export interface ProxmoxResourceStartOnBoot {
+  kind: string;
+  externalId: string;
+  onboot: boolean | null;
+  parentNodeName: string | null;
+}
+
 const UPSERT_BATCH_SIZE: number = 500;
 const STALE_DELETE_WARN_THRESHOLD: number = 100;
+
+/*
+ * A guest's last power task says who or what stopped it (#10017,
+ * recordGuestPowerTasks) only while it stays stopped: once a scrape newer
+ * than the reading sees it running, the reading is cleared, so a later
+ * stop is never told with an earlier one's facts. The agent reads the task
+ * log again once the guest is stopped again.
+ */
+const IS_SEEN_RUNNING_SINCE_POWER_TASK_READ: string = `(EXCLUDED."isUp" IS TRUE AND "ProxmoxResource"."powerTaskReadAt" <= EXCLUDED."lastSeenAt")`;
+const CLEAR_POWER_TASK_WHEN_SEEN_RUNNING: string = [
+  "lastPowerTaskType",
+  "lastPowerTaskUser",
+  "lastPowerTaskStatus",
+  "lastPowerTaskAt",
+  "powerTaskReadAt",
+]
+  .map((column: string): string => {
+    return `"${column}" = CASE WHEN ${IS_SEEN_RUNNING_SINCE_POWER_TASK_READ} THEN NULL ELSE "ProxmoxResource"."${column}" END,`;
+  })
+  .join("\n          ");
 
 /*
  * Column order used by bulkUpsert() and its generated parameter tuples.
@@ -292,6 +325,7 @@ export class Service extends DatabaseService<Model> {
           "lastSeenAt" = EXCLUDED."lastSeenAt",
           "isNativePush" = EXCLUDED."isNativePush",
           "notReportingMarkedAt" = NULL,
+          ${CLEAR_POWER_TASK_WHEN_SEEN_RUNNING}
           "updatedAt" = now()
         WHERE EXCLUDED."lastSeenAt" >= "ProxmoxResource"."lastSeenAt"
       `;
@@ -387,6 +421,80 @@ export class Service extends DatabaseService<Model> {
           AND p."kind" = v."kind"
           AND p."externalId" = v."externalId"
           AND (p."metricsUpdatedAt" IS NULL OR v."observedAt" >= p."metricsUpdatedAt")
+      `;
+
+      await this.getRepository().manager.query(sql, params);
+    }
+  }
+
+  /**
+   * Write what a node's own scrape reported about guests the batch said
+   * nothing else about: their start-on-boot flag (pve_onboot_status), and
+   * the node it came from. It is configuration, not status - a node reports
+   * it for every guest it holds, running or not, and keeps reporting it
+   * while the cluster itself cannot be read - so this never moves a row's
+   * lastSeenAt or metricsUpdatedAt: a guest whose status nobody has read
+   * must not look freshly reported, nor be ranked by a stale reading
+   * (issue #7439). Nor does it insert: a guest is added by the read that
+   * reports its status, and a flag for a guest not added yet waits for the
+   * next scrape.
+   *
+   * COALESCE keeps what a batch did not carry. Unordered: a flag is a
+   * setting that changes rarely, and a late batch's value is put right by
+   * the next scrape. Returns nothing - like the latest-metric mirror, a
+   * row that is not there is skipped silently.
+   */
+  @CaptureSpan()
+  public async bulkUpdateStartOnBoot(data: {
+    projectId: ObjectID;
+    proxmoxClusterId: ObjectID;
+    resources: Array<ProxmoxResourceStartOnBoot>;
+  }): Promise<void> {
+    const resources: Array<ProxmoxResourceStartOnBoot> = data.resources.filter(
+      (r: ProxmoxResourceStartOnBoot): boolean => {
+        return r.onboot !== null || r.parentNodeName !== null;
+      },
+    );
+
+    for (let i: number = 0; i < resources.length; i += UPSERT_BATCH_SIZE) {
+      const chunk: Array<ProxmoxResourceStartOnBoot> = resources.slice(
+        i,
+        i + UPSERT_BATCH_SIZE,
+      );
+
+      const valueFragments: Array<string> = [];
+      const params: Array<unknown> = [
+        data.projectId.toString(),
+        data.proxmoxClusterId.toString(),
+      ];
+      let paramIndex: number = 3;
+
+      for (const r of chunk) {
+        valueFragments.push(
+          `($${paramIndex++}, $${paramIndex++}, $${paramIndex++}::boolean, $${paramIndex++})`,
+        );
+        // The identity clamps MUST match bulkUpsert's (see bulkUpdateLatestMetrics).
+        params.push(
+          truncateShortText(r.kind),
+          truncateShortText(r.externalId),
+          r.onboot,
+          truncateShortText(r.parentNodeName),
+        );
+      }
+
+      const sql: string = `
+        UPDATE "ProxmoxResource" AS p
+        SET
+          "onboot" = COALESCE(v."onboot", p."onboot"),
+          "parentNodeName" = COALESCE(v."parentNodeName", p."parentNodeName"),
+          "updatedAt" = now()
+        FROM (VALUES ${valueFragments.join(", ")})
+          AS v("kind", "externalId", "onboot", "parentNodeName")
+        WHERE
+          p."projectId" = $1
+          AND p."proxmoxClusterId" = $2
+          AND p."kind" = v."kind"
+          AND p."externalId" = v."externalId"
       `;
 
       await this.getRepository().manager.query(sql, params);
@@ -508,6 +616,97 @@ export class Service extends DatabaseService<Model> {
   }
 
   /**
+   * Write what the cluster's task log says about its stopped guests: each
+   * one's last power task (the last task that started, stopped, shut down,
+   * hibernated or restored it), who ran it, how it ended and when, as the
+   * Proxmox AI agent read it (#10017, ProxmoxGuestPowerTask). A reading with
+   * no task clears what an earlier one wrote. Guests are found by their
+   * `id` label (qemu/104); one with no row yet is skipped (the agent reads
+   * it again next round).
+   *
+   * Each guest only moves forward - an older reading never replaces a newer
+   * one - and a reading is dropped for a guest a scrape saw running after
+   * it was taken: that guest is not stopped by what it names (see
+   * CLEAR_POWER_TASK_WHEN_SEEN_RUNNING). lastSeenAt does not move: what the
+   * task log says is not the cluster being read. Returns the number of
+   * guests written.
+   */
+  @CaptureSpan()
+  public async recordGuestPowerTasks(data: {
+    projectId: ObjectID;
+    proxmoxClusterId: ObjectID;
+    readings: Array<ProxmoxGuestPowerTaskReading>;
+  }): Promise<number> {
+    // The newest reading per guest.
+    const byId: Map<string, ProxmoxGuestPowerTaskReading> = new Map();
+    for (const reading of data.readings) {
+      if (isNaN(reading.readAt.getTime())) {
+        continue;
+      }
+      const existing: ProxmoxGuestPowerTaskReading | undefined = byId.get(
+        reading.externalId,
+      );
+      if (!existing || reading.readAt >= existing.readAt) {
+        byId.set(reading.externalId, reading);
+      }
+    }
+
+    if (byId.size === 0) {
+      return 0;
+    }
+
+    const valueFragments: Array<string> = [];
+    const params: Array<unknown> = [
+      data.projectId.toString(),
+      data.proxmoxClusterId.toString(),
+    ];
+    let paramIndex: number = 3;
+
+    for (const reading of byId.values()) {
+      valueFragments.push(
+        `($${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::timestamptz, $${paramIndex++}::timestamptz)`,
+      );
+      const at: Date | null =
+        reading.at && !isNaN(reading.at.getTime()) ? reading.at : null;
+      params.push(
+        truncateShortText(reading.externalId),
+        truncateShortText(reading.type),
+        truncateShortText(reading.user),
+        truncateLongText(reading.status),
+        at,
+        reading.readAt,
+      );
+    }
+
+    const result: unknown = await this.getRepository().manager.query(
+      `UPDATE "ProxmoxResource" AS p
+       SET
+         "lastPowerTaskType" = v."type",
+         "lastPowerTaskUser" = v."user",
+         "lastPowerTaskStatus" = v."status",
+         "lastPowerTaskAt" = v."at",
+         "powerTaskReadAt" = v."readAt",
+         "updatedAt" = now()
+       FROM (VALUES ${valueFragments.join(", ")})
+         AS v("externalId", "type", "user", "status", "at", "readAt")
+       WHERE p."projectId" = $1
+         AND p."proxmoxClusterId" = $2
+         AND p."kind" = 'Guest'
+         AND p."externalId" = v."externalId"
+         AND p."deletedAt" IS NULL
+         AND (p."powerTaskReadAt" IS NULL OR v."readAt" >= p."powerTaskReadAt")
+         AND NOT (p."isUp" IS TRUE AND p."lastSeenAt" > v."readAt")`,
+      params,
+    );
+
+    // Postgres driver returns [rows, affected] for UPDATE — normalize.
+    if (Array.isArray(result) && typeof result[1] === "number") {
+      return result[1];
+    }
+    return 0;
+  }
+
+  /**
    * Hard-delete all resources in a cluster whose last scrape is older
    * than olderThan. Returns the number of deleted rows. Only called by
    * the cleanup worker for clusters that are still connected — a
@@ -535,6 +734,24 @@ export class Service extends DatabaseService<Model> {
     olderThan: Date;
     now?: Date | undefined;
   }): Promise<number> {
+    /*
+     * NEVER THE WHOLE INVENTORY AT ONCE (issue #7439). Every read of a
+     * cluster reports at least one node, so a cluster with no row fresher
+     * than the cutoff has not lost every node: its reads stopped describing
+     * it - the agent cannot read the Proxmox VE API, ingest is catching up
+     * on a backlog older than the cutoff, or the agent's clock is behind.
+     * Pruning then would empty its pages for a fault that is not in the
+     * cluster, so nothing is pruned until a read refreshes a row again. A
+     * row goes stale on its own - a node removed, a guest deleted - only
+     * while some other row is fresh.
+     */
+    const anyRowFresh: string = `EXISTS (
+                 SELECT 1 FROM "ProxmoxResource" AS fresh
+                 WHERE fresh."proxmoxClusterId" = $1
+                   AND fresh."lastSeenAt" >= $2
+                   AND fresh."deletedAt" IS NULL
+               )`;
+
     const result: Array<{ affected?: number }> | { affected?: number } =
       isProxmoxSilentNodeDetectionEnabled()
         ? await this.getRepository().manager.query(
@@ -543,7 +760,8 @@ export class Service extends DatabaseService<Model> {
                AND "lastSeenAt" < $2
                AND NOT ("kind" = 'Node'
                         AND "isNativePush" IS TRUE
-                        AND "lastSeenAt" >= $3)`,
+                        AND "lastSeenAt" >= $3)
+               AND ${anyRowFresh}`,
             [
               data.proxmoxClusterId.toString(),
               data.olderThan,
@@ -551,7 +769,10 @@ export class Service extends DatabaseService<Model> {
             ],
           )
         : await this.getRepository().manager.query(
-            `DELETE FROM "ProxmoxResource" WHERE "proxmoxClusterId" = $1 AND "lastSeenAt" < $2`,
+            `DELETE FROM "ProxmoxResource"
+             WHERE "proxmoxClusterId" = $1
+               AND "lastSeenAt" < $2
+               AND ${anyRowFresh}`,
             [data.proxmoxClusterId.toString(), data.olderThan],
           );
 

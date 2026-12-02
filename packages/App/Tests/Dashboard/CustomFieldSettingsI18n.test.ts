@@ -10,6 +10,7 @@ import { INCIDENT_CUSTOM_FIELD_TABLE_VIEW_IDS } from "Common/Types/CustomField/C
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * The custom field settings pages' text - the field type names, the card's
@@ -39,24 +40,7 @@ const DASHBOARD_SRC: string = path.join(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 /*
  * Entries other pages already had, some of them spelled the same in some
@@ -85,8 +69,8 @@ const STRINGS: Array<string> = Array.from(
     MORE_FIELDS_SECTION_TITLE,
     "Configured",
     // The mapping help, opened from the card's More menu.
-    "Copying custom field values from a related resource",
-    "When and how a field's value is copied, and what copying will never do.",
+    "Copying Custom Field Values from a Related Resource",
+    "Copy a field's value from a related resource, instead of typing it on every record.",
   ]),
 );
 

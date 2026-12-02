@@ -588,6 +588,29 @@ describe("ReplayCorrelationPanel Session tab", () => {
     );
   });
 
+  /*
+   * A count of bytes is whole (issue #7417): a recording of a few hundred
+   * bytes reads "512 B", never "512.0 B"; from a KiB up it keeps its decimal.
+   */
+  it.each([
+    [1, "1 B"],
+    [512, "512 B"],
+    [1023, "1023 B"],
+    [1536, "1.5 KiB"],
+  ])(
+    "a %p-byte recording's payload reads %p",
+    (payloadBytes: number, text: string) => {
+      renderPanel({ details: makeDetails({ payloadBytes }) });
+
+      expect(screen.getByTestId("replay-details-payload")).toHaveTextContent(
+        text,
+      );
+      expect(
+        screen.getByTestId("replay-details-payload").textContent,
+      ).not.toContain(".0 B");
+    },
+  );
+
   it("uses placeholders instead of inventing incomplete environment facts", () => {
     renderPanel({
       details: makeDetails({
@@ -660,7 +683,11 @@ describe("ReplayCorrelationPanel Session tab", () => {
       details: makeDetails({ identifiedUserLabel: null }),
     });
 
+    // Names the grant that shows it as the roles screen lists it (#7096).
     expect(screen.getByTestId("replay-details-end-user")).toHaveTextContent(
+      'Hidden - your role needs the "Watch Session Replays" permission',
+    );
+    expect(screen.getByTestId("replay-details-end-user")).not.toHaveTextContent(
       "identity permission",
     );
     unmount();
@@ -781,13 +808,24 @@ describe("ReplayCorrelationPanel Session tab", () => {
    * kept 100 trace ids while live and 200 once finalized. The numbers are
    * now named constants, pinned below against the server sources.
    */
-  it("quotes the header caps that apply to a finalized session", () => {
+  it("quotes the header caps that apply to a finalized session", async () => {
     renderPanel({
       details: makeDetails({
         isFinalized: true,
         traceIds: ["4bf92f3577b34da6a3ce929d0e0e4736"],
         exceptionFingerprints: ["fp-1"],
       }),
+      // The header's fingerprint is looked up; this test is about the caps.
+      resolveExceptionGroups: async (): Promise<
+        Map<string, ExceptionGroupSummary>
+      > => {
+        return new Map<string, ExceptionGroupSummary>();
+      },
+    });
+
+    // The lookup's answer is drawn before the test ends.
+    await act(async (): Promise<void> => {
+      await Promise.resolve();
     });
 
     const caps: HTMLElement = screen.getByTestId("details-correlation-caps");

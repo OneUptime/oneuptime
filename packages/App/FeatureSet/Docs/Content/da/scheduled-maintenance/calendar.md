@@ -12,7 +12,7 @@ Vedligeholdelseskalenderen viser din planlagte vedligeholdelse efter dato: på s
 
 ```mermaid title="Én liste over begivenheder, tre kalendere"
 flowchart TB
-    events["Planlagte<br/>vedligeholdelses-<br/>begivenheder"] --> view["Kalendervisningen<br/>i dashboardet"]
+    events["Vedligeholdelses-<br/>hændelser"] --> view["Kalendervisningen<br/>i dashboardet"]
     events --> team["Teamets link<br/>hver begivenhed"]
     events --> page["En statussides link<br/>det, siden viser"]
     team --> apps["Kalenderapps"]
@@ -21,19 +21,19 @@ flowchart TB
 
 ## Kalendersiden
 
-Åbn **Planlagt vedligeholdelse → Vedligeholdelseskalender** i sektionen **Kalender** i sidemenuen. **Alle begivenheder** viser de samme begivenheder som en liste.
+Åbn **Planlagt vedligeholdelse → Vedligeholdelseskalender** i sektionen **Oversigt** i sidemenuen. **Alle vedligeholdelseshændelser** viser de samme begivenheder som en liste.
 
 - Kalenderen åbner på denne måned, med dagen i dag markeret. **Måned**, **Uge** og **Dag** ændrer, hvor meget den viser; flyt med pilene, og vend tilbage med **I dag**. Tidspunkterne står i din egen tidszone.
 - Hver begivenhed er en blok i farven på dens tilstand, og tilstandenes farver er navngivet under kalenderen. Klik på en begivenhed for at åbne den.
 - Filtrene over kalenderen virker som på listen: vælg en tilstand, en etiket eller en ejer for kun at se de begivenheder.
-- En dag, der endnu ikke er kommet, viser et **+**, når du peger på dens uge. Det åbner **Opret planlagt vedligeholdelseshændelse** med **Begynder den** på den dag, i den time, formularen ville vælge i dag. Du ser det kun, hvis du må oprette begivenheder.
+- En dag, der endnu ikke er kommet, viser et **+**, når du peger på dens uge. Det åbner **Opret vedligeholdelseshændelse** med **Begynder den** på den dag, i den time, formularen ville vælge i dag. Du ser det kun, hvis du må oprette begivenheder.
 - En visning viser op til 500 begivenheder. En travlere måned siger det: indsnævr den med filtrene, eller se på en uge.
 
-**Alle begivenheder** skiftede tidligere mellem en liste og en kalender. Hvis din browser sidst lod den stå på kalenderen, åbner **Alle begivenheder** én gang **Vedligeholdelseskalender** og er derefter listen.
+**Alle vedligeholdelseshændelser** skiftede tidligere mellem en liste og en kalender. Hvis din browser sidst lod den stå på kalenderen, åbner **Alle vedligeholdelseshændelser** én gang **Vedligeholdelseskalender** og er derefter listen.
 
 ## Eksterne kalendere
 
-Kalendersiden kan også vise begivenhederne fra kalendere uden for projektet: helligdage, et ændringsstop, som din virksomhed fører i en anden kalender, eller et andet teams vedligeholdelse. OneUptime læser hver af dem fra dens iCalendar-link (`.ics`) og tegner dens begivenheder ved siden af dine, lysere og i kalenderens egen farve. De er skrivebeskyttede: de bliver aldrig til vedligeholdelsesbegivenheder, ingen får besked om dem, og de vises aldrig i projektets egne kalenderlinks.
+Kalendersiden kan også vise begivenhederne fra kalendere uden for projektet: helligdage, et ændringsstop, som din virksomhed fører i en anden kalender, eller et andet teams vedligeholdelse. OneUptime læser hver af dem fra dens iCalendar-link (`.ics`) og tegner dens begivenheder ved siden af dine, lysere og i kalenderens egen farve. De er skrivebeskyttede: de bliver aldrig til vedligeholdelseshændelser, ingen får besked om dem, og de vises aldrig i projektets egne kalenderlinks.
 
 :::steps
 ### Tilføj kalenderen
@@ -59,11 +59,11 @@ Kopiér linket fra kalenderens egne delingsindstillinger: i Google Kalender dens
 
 Hver kalender gemmer sine begivenheder fra 90 dage tilbage til et år frem, op til 2.000 af dem, de nærmeste i dag først. En kalender større end 5 MB læses ikke. Gentagne begivenheder, deres undtagelser og deres tidszoner læses, som kalenderappen skrev dem, og en heldagsbegivenhed bliver på sin dato i alle tidszoner. Et projekt kan have op til 20 eksterne kalendere, og én visning af kalenderen tegner op til 500 af deres begivenheder.
 
-De roller, der opretter, redigerer og sletter planlagte vedligeholdelsesbegivenheder, tilføjer, ændrer og fjerner eksterne kalendere, og alle, der kan læse begivenhederne, ser dem i kalenderen. OneUptime læser aldrig en adresse på sin egen server eller en cloud-metadataadresse, og OneUptime Cloud afviser adresser på et privat netværk. En selvhostet server kan læse en kalender på dit eget netværk, medmindre `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` er `true`.
+De roller, der opretter, redigerer og sletter vedligeholdelseshændelser, tilføjer, ændrer og fjerner eksterne kalendere, og alle, der kan læse begivenhederne, ser dem i kalenderen. OneUptime læser aldrig en adresse på sin egen server eller en cloud-metadataadresse, og OneUptime Cloud afviser adresser på et privat netværk. En selvhostet server kan læse en kalender på dit eget netværk, medmindre `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` er `true`.
 
 ## Teamets kalenderlink
 
-**Abonner på kalender**, under kalenderen, åbner projektets kalenderlink: ét hemmeligt iCalendar-link (`.ics`), der lægger hver planlagt vedligeholdelsesbegivenhed i projektet ind i Google Kalender, Outlook, Apple Kalender eller enhver app, der abonnerer på en kalender via en URL.
+**Abonner på kalender**, under kalenderen, åbner projektets kalenderlink: ét hemmeligt iCalendar-link (`.ics`), der lægger hver vedligeholdelseshændelse i projektet ind i Google Kalender, Outlook, Apple Kalender eller enhver app, der abonnerer på en kalender via en URL.
 
 :::steps
 ### Udgiv linket
@@ -86,7 +86,7 @@ https://<your host>/api/scheduled-maintenance-calendar/project/<token>/maintenan
 ```
 
 > [!WARNING]
-> Alle med linket ser hver planlagt vedligeholdelsesbegivenhed i projektet uden at logge ind. Behandl det som en adgangskode, og generér det igen, hvis det deles ved en fejl.
+> Alle med linket ser hver vedligeholdelseshændelse i projektet uden at logge ind. Behandl det som en adgangskode, og generér det igen, hvis det deles ved en fejl.
 
 ### Hvem kan se linket
 
@@ -94,9 +94,9 @@ Linket viser hver begivenhed i projektet, så dialogen viser det kun til persone
 
 | Handling | Hvem kan gøre det |
 | --- | --- |
-| Kopiere linket | Alle, der kan læse hver planlagt vedligeholdelsesbegivenhed i projektet |
-| **Udgiv link** | Alle, der også kan oprette planlagte vedligeholdelsesbegivenheder |
-| **Generér link igen**, **Deaktivér link** | Alle, der også kan redigere planlagte vedligeholdelsesbegivenheder |
+| Kopiere linket | Alle, der kan læse hver vedligeholdelseshændelse i projektet |
+| **Udgiv link** | Alle, der også kan oprette vedligeholdelseshændelser |
+| **Generér link igen**, **Deaktivér link** | Alle, der også kan redigere vedligeholdelseshændelser |
 
 ### Administrer linket
 
@@ -157,7 +157,7 @@ Sidens kalender indeholder det, siden viser. Tjek, at begivenheden nævner siden
 ## Næste trin
 
 :::cards
-- [Opret vedligeholdelsesbegivenheder](/docs/scheduled-maintenance/creating-events): Formularen, felt for felt, og hvad der sker bagefter.
-- [Abonnenter og meddelelser](/docs/status-pages/subscribers#planlagte-vedligeholdelsesbegivenheder): Hvad en statussides abonnenter får at vide om vedligeholdelse.
+- [Opret vedligeholdelseshændelser](/docs/scheduled-maintenance/creating-events): Formularen, felt for felt, og hvad der sker bagefter.
+- [Abonnenter og meddelelser](/docs/status-pages/subscribers#vedligeholdelseshændelser): Hvad en statussides abonnenter får at vide om vedligeholdelse.
 - [Kalenderfeeds](/docs/on-call/calendar-feeds): Samme slags link til vagter.
 :::

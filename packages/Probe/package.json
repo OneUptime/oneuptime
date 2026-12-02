@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/probe",
-  "version": "14.0.104",
+  "version": "18.2.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -8,8 +8,8 @@
   },
   "main": "index.js",
   "scripts": {
-    "start": "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts",
-    "compile": "tsc",
+    "start": "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js",
+    "compile": "export NODE_OPTIONS=\"--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}\" && tsc",
     "clear-modules": "rm -rf node_modules && rm package-lock.json && npm install",
     "dev": "npx nodemon",
     "audit": "npm audit --audit-level=low",
@@ -25,7 +25,7 @@
     "axios": "^1.13.1",
     "Common": "file:../Common",
     "ejs": "^3.1.10",
-    "fast-xml-parser": "^5.3.7",
+    "fast-xml-parser": "^5.12.1",
     "http-proxy-agent": "^7.0.2",
     "https-proxy-agent": "^7.0.5",
     "mssql": "^12.7.0",
@@ -34,7 +34,6 @@
     "pg": "^8.22.0",
     "ping": "^0.4.4",
     "playwright": "^1.63.0",
-    "ts-node": "^10.9.1",
     "whois-json": "^2.0.4"
   },
   "devDependencies": {
@@ -47,6 +46,7 @@
     "jest": "^28.1.0",
     "nodemon": "^3.1.14",
     "ts-jest": "^28.0.2",
+    "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   },
   "optionalDependencies": {

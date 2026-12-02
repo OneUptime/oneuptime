@@ -10,6 +10,7 @@ import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRule from "./OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import Team from "./Team";
+import UserOnCallLogTimeline from "./UserOnCallLogTimeline";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
@@ -23,6 +24,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -48,6 +50,9 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "WhatsAppLog",
 })
+@Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project (#11747)
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_WHATSAPPLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -738,7 +743,11 @@ export default class WhatsAppLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the team keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -786,8 +795,8 @@ export default class WhatsAppLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policy",
-    description: "On-Call Duty Policy associated with this message (if any)",
+    title: "On-Call Policy",
+    description: "On-Call Policy associated with this message (if any)",
   })
   @ManyToOne(
     () => {
@@ -819,9 +828,8 @@ export default class WhatsAppLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy ID",
-    description:
-      "ID of On-Call Duty Policy associated with this message (if any)",
+    title: "On-Call Policy ID",
+    description: "ID of On-Call Policy associated with this message (if any)",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -845,9 +853,9 @@ export default class WhatsAppLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyEscalationRuleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicyEscalationRule,
-    title: "On-Call Duty Policy Escalation Rule",
+    title: "On-Call Policy Escalation Rule",
     description:
-      "On-Call Duty Policy Escalation Rule associated with this message (if any)",
+      "On-Call Policy Escalation Rule associated with this message (if any)",
   })
   @ManyToOne(
     () => {
@@ -856,7 +864,11 @@ export default class WhatsAppLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the escalation rule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -880,9 +892,9 @@ export default class WhatsAppLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Escalation Rule ID",
+    title: "On-Call Policy Escalation Rule ID",
     description:
-      "ID of On-Call Duty Policy Escalation Rule associated with this message (if any)",
+      "ID of On-Call Policy Escalation Rule associated with this message (if any)",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -906,9 +918,8 @@ export default class WhatsAppLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On-Call Duty Policy Schedule",
-    description:
-      "On-Call Duty Policy Schedule associated with this message (if any)",
+    title: "On-Call Schedule",
+    description: "On-Call Schedule associated with this message (if any)",
   })
   @ManyToOne(
     () => {
@@ -917,7 +928,11 @@ export default class WhatsAppLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the schedule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -940,9 +955,8 @@ export default class WhatsAppLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Schedule ID",
-    description:
-      "ID of On-Call Duty Policy Schedule associated with this message (if any)",
+    title: "On-Call Schedule ID",
+    description: "ID of On-Call Schedule associated with this message (if any)",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -953,47 +967,63 @@ export default class WhatsAppLog extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWhatsAppLog,
+    ],
     update: [],
   })
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
+    manyToOneRelationColumn: "userOnCallLogTimelineId",
     type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
+    modelType: UserOnCallLogTimeline,
+    title: "User On-Call Log Timeline",
     description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
+      "On-call notification timeline entry this WhatsApp message was sent for (if any): the message was an on-call page.",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
   @ManyToOne(
     () => {
-      return User;
+      return UserOnCallLogTimeline;
     },
     {
-      cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
+      onDelete: "CASCADE",
       orphanedRowAction: "nullify",
     },
   )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
+  @JoinColumn({ name: "userOnCallLogTimelineId" })
+  public userOnCallLogTimeline?: UserOnCallLogTimeline = undefined;
 
   @ColumnAccessControl({
     create: [],
-    read: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWhatsAppLog,
+    ],
     update: [],
   })
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "User On-Call Log Timeline ID",
     description:
-      "User ID who deleted this object (if this object was deleted by a User)",
+      "ID of the on-call notification timeline entry this WhatsApp message was sent for (if any).",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
   @Column({
     type: ColumnType.ObjectID,
     nullable: true,
     transformer: ObjectID.getDatabaseTransformer(),
   })
-  public deletedByUserId?: ObjectID = undefined;
+  public userOnCallLogTimelineId?: ObjectID = undefined;
 }

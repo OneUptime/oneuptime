@@ -1,3 +1,4 @@
+import { PluralTemplate, translationKey } from "Common/Types/Translator";
 /*
  * What Settings > Single Sign-On says, kept free of React so App/Tests can
  * read these exact strings (see Index.tsx for the page).
@@ -34,7 +35,7 @@ export const SSO_PAGE_COPY: {
     "Sign in through a SAML app, such as Okta, Microsoft Entra ID or OneLogin.",
   samlProvider: "SAML Provider",
   samlProviders: "SAML Providers",
-  oidcCardTitle: "OpenID Connect (OIDC)",
+  oidcCardTitle: translationKey("OpenID Connect (OIDC)"),
   oidcCardDescription:
     "Sign in through an OpenID Connect app, such as Google Workspace, Auth0 or Keycloak.",
   oidcProvider: "OIDC Provider",
@@ -64,7 +65,7 @@ export const REQUIRE_SSO_COPY: {
   cardTitle: "Require SSO",
   cardDescription:
     "Before you require SSO, sign in with a provider using Test Sign-in in its row.",
-  switchTitle: "Require SSO for Login",
+  switchTitle: "Require SSO to Sign In",
   switchOnDescription:
     "The sign-in page offers only SSO. Everyone except master admins must sign in with SSO to open any project.",
   switchOffDescription: "People can sign in with a password, a passkey or SSO.",
@@ -76,6 +77,75 @@ export const REQUIRE_SSO_COPY: {
     "The sign-in page will offer only SSO. Everyone except master admins, including people signed in now, must sign in with SSO to open any project.",
   confirmButton: "Require SSO",
 };
+
+/*
+ * Under the switch while SSO is required (SessionsWithoutSso.tsx, #6116):
+ * how many people are still signed in without SSO - a password, a passkey,
+ * Sign in with Microsoft - and a button that signs them all out, after a
+ * dialog whose sentence fits a dialog's description (150 characters,
+ * ShortDescriptionsGuard). Nothing shows while nobody is. Every string is a
+ * key of the Admin Dashboard's locales, in all 17 languages
+ * (App/Tests/AdminDashboard/SessionsWithoutSsoLocales).
+ */
+export const SESSIONS_WITHOUT_SSO_COPY: {
+  stillSignedIn: PluralTemplate;
+  signOutButton: string;
+  confirmTitle: string;
+  confirmDescription: string;
+} = {
+  stillSignedIn: {
+    one: "{{count}} person is still signed in without SSO. They can't open any project until they sign in with SSO.",
+    other:
+      "{{count}} people are still signed in without SSO. They can't open any project until they sign in with SSO.",
+  },
+  signOutButton: "Sign them out",
+  confirmTitle: "Sign out everyone signed in without SSO?",
+  confirmDescription:
+    "Their sessions end now, on every device, and they sign in again with SSO. Master admins stay signed in.",
+};
+
+export const SESSIONS_WITHOUT_SSO_TEST_ID: string =
+  "admin-sessions-without-sso";
+
+/*
+ * Under the switch while SSO is required, after the sessions
+ * (SavedSignInSettings.tsx, #9762): how many people the requirement covers
+ * still have a password or a second step saved in OneUptime - kept, unused,
+ * and working again the moment SSO stops being required - and a button that
+ * clears them all, after a dialog that says it cannot be undone (its
+ * sentence fits a dialog's description: 150 characters,
+ * ShortDescriptionsGuard). Master admins are never counted or cleared.
+ * Nothing shows while nobody has any. Every string is a key of the Admin
+ * Dashboard's locales, in all 17 languages.
+ */
+export const SAVED_SIGN_IN_SETTINGS_COPY: {
+  stillSaved: PluralTemplate;
+  clearButton: string;
+  confirmTitle: string;
+  confirmDescription: string;
+  cleared: PluralTemplate;
+  alreadyCleared: string;
+} = {
+  stillSaved: {
+    one: "{{count}} person still has a password or two-factor authentication saved in OneUptime. It would sign them in again if SSO stopped being required.",
+    other:
+      "{{count}} people still have a password or two-factor authentication saved in OneUptime. It would sign them in again if SSO stopped being required.",
+  },
+  clearButton: "Clear Sign-In Settings",
+  confirmTitle: "Clear everyone's saved sign-in settings?",
+  confirmDescription:
+    "Their passwords, passkeys, security keys, authenticator apps and backup codes are deleted. This cannot be undone. Master admins keep theirs.",
+  cleared: {
+    one: "Cleared the sign-in settings of {{count}} person.",
+    other: "Cleared the sign-in settings of {{count}} people.",
+  },
+  alreadyCleared: translationKey(
+    "These people's sign-in settings were already cleared.",
+  ),
+};
+
+export const SAVED_SIGN_IN_SETTINGS_TEST_ID: string =
+  "admin-saved-sign-in-settings";
 
 /*
  * The Sign Up card on Settings > Authentication, while the server requires

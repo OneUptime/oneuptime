@@ -3,9 +3,12 @@ import ProbeUtil from "./Probe";
 import ProbeApiDiagnostics from "./ProbeApiDiagnostics";
 import ProxyConfig from "./ProxyConfig";
 import URL from "Common/Types/API/URL";
+import Dictionary from "Common/Types/Dictionary";
 import { RequestOptions, RequestOutcome } from "Common/Utils/API";
 import { JSONObject } from "Common/Types/JSON";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeKeyHeaders from "Common/Types/Probe/ProbeKeyHeaders";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 
 /*
  * What this probe build can do, declared on every control-plane request so
@@ -42,6 +45,43 @@ import ProbeCapability from "Common/Types/Probe/ProbeCapability";
  * variables. The server hands table-health work only to a probe that
  * declares this.
  *
+ * "retryWhenBusy": the monitor, monitor test and network device fetches
+ * read a 429 as "the server is too busy to hand out work now, ask again at
+ * the next tick" (Utils/ServerBusy). The server answers a busy fetch from a
+ * probe that declares this with a 429, and an older probe's with an empty
+ * batch.
+ *
+ * "retryAllWorkWhenBusy": so do the other work fetches - discovery scans,
+ * device diagnostics, packet captures, VMware and OpenStack collections,
+ * OpenStack checks, Data Security and Data Observability. The server
+ * answers those with a 429 only to a probe that declares this: before it,
+ * they logged a 429 as a failed request every tick.
+ *
+ * "totpCodes": the monitor jobs make the one-time codes of TOTP monitor
+ * secrets from the parameters a step carries (MonitorStep.totpSecrets), as
+ * each check uses them. The server hands a step that needs a code only to
+ * a probe that declares this, and fails it on an older custom probe with a
+ * sentence saying to update the probe (issue #9759).
+ *
+ * "anyRequestBody": the API check sends a step's request body as the step
+ * says - any JSON value as written, an array or a single value too, and a
+ * text body byte for byte (MonitorRequestBody, #9737, #10736). The server
+ * hands a step with such a body only to a probe that declares this, and
+ * fails it on an older custom probe with a sentence saying to update the
+ * probe (issue #10737).
+ *
+ * "hideSecretValuesInLogs": the monitor jobs hide the values of the Text
+ * monitor secrets filled into a step in every line they log while they run
+ * the step, at every log level (MonitorStep.secretValuesToHide,
+ * Common/Server/Utils/LogSecretValues). The server hands a step's values
+ * only to a probe that declares this (issue #10875).
+ *
+ * "dataSecuritySearchScan": the Data Security scan job samples
+ * Elasticsearch and OpenSearch clusters too, over their HTTP API with GET
+ * requests only, and asks each without credentials whether it answers
+ * anyone who reaches it (Jobs/DataSecurity/ScanDatabases, #11140). The
+ * server hands a search cluster only to a probe that declares this.
+ *
  * Add to this list only when the code that honours the new capability
  * ships in the same build.
  */
@@ -50,16 +90,56 @@ export const PROBE_CAPABILITIES: Array<string> = [
   ProbeCapability.SnmpTables,
   ProbeCapability.SnmpWalk,
   ProbeCapability.DataSecurityScan,
+  ProbeCapability.DataSecuritySearchScan,
   ProbeCapability.DataObservabilityCollect,
+  ProbeCapability.RetryWhenBusy,
+  ProbeCapability.RetryAllWorkWhenBusy,
+  ProbeCapability.TotpCodes,
+  ProbeCapability.AnyRequestBody,
+  ProbeCapability.HideSecretValuesInLogs,
+  ProbeCapability.SnmpV3Context,
 ];
 
+/*
+ * What every request says of this probe's build: what it can do, and the
+ * release it runs (APP_VERSION, baked into the image; "unknown" for a
+ * build without one). OneUptime keeps the release with the probe's
+ * liveness stamp, so the probe's page and the monitor forms can say when a
+ * custom probe is too old for something (issue #9759).
+ */
+export function getProbeBuildDeclaration(): JSONObject {
+  return {
+    probeCapabilities: [...PROBE_CAPABILITIES],
+    probeVersion: AppVersion,
+  };
+}
+
 export default class ProbeAPIRequest {
+  /*
+   * The key and the id come first, in this order: OneUptime reads them off
+   * the start of a collection's bytes, before it parses the rest, from a
+   * probe that does not send them in headers too (ProbeReportOpening).
+   */
   public static getDefaultRequestBody(): JSONObject {
     return {
       probeKey: PROBE_KEY,
       probeId: ProbeUtil.getProbeId().toString(),
-      probeCapabilities: [...PROBE_CAPABILITIES],
+      ...getProbeBuildDeclaration(),
     };
+  }
+
+  /*
+   * The probe's id and key as headers, for a request whose body is too large
+   * to be read before the key is checked - a vCenter's or an OpenStack
+   * cloud's collection (#10222). OneUptime checks them before it reads a
+   * byte of the body. The body keeps them too, for a OneUptime from before
+   * these headers.
+   */
+  public static getProbeKeyHeaders(): Dictionary<string> {
+    return ProbeKeyHeaders.build({
+      probeId: ProbeUtil.getProbeId().toString(),
+      probeKey: PROBE_KEY,
+    });
   }
 
   /*

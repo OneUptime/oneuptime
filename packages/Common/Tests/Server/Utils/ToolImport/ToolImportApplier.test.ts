@@ -22,6 +22,7 @@ import {
   ToolImportProjectState,
 } from "../../../../Server/Utils/ToolImport/ToolImportPlanner";
 import Errors from "../../../../Server/Utils/Errors";
+import ServerSetColumns from "../../../../Server/Utils/Database/ServerSetColumns";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import CustomFieldType from "../../../../Types/CustomField/CustomFieldType";
@@ -30,7 +31,25 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../Types/ObjectID";
 import { RestrictionType } from "../../../../Types/OnCallDutyPolicy/RestrictionTimes";
-import { ToolImportNoteCode } from "../../../../Types/ToolImport/ToolImportNote";
+import {
+  ToolImportNote,
+  ToolImportNoteCode,
+} from "../../../../Types/ToolImport/ToolImportNote";
+import OnCallDutyPolicyService from "../../../../Server/Services/OnCallDutyPolicyService";
+import CreateBy from "../../../../Server/Types/Database/CreateBy";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../../../../Server/Utils/Notification/CreatedNotificationHold";
+import {
+  ARCHIVED_ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+  ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+  ON_CALL_SCHEDULE_NAME_TAKEN_REFUSAL,
+  TEAM_NAME_TAKEN_REFUSAL,
+  getNameTakenRefusalText,
+  isSameName,
+} from "../../../../Types/Database/UniqueName";
+import { RefusalWithValues } from "../../../../Types/Exception/RefusalWithValues";
+import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import {
   ToolImportAction,
   ToolImportOutcome,
@@ -44,6 +63,7 @@ import ToolImportResourceKind from "../../../../Types/ToolImport/ToolImportResou
 import {
   ImportedIncidentRoleKind,
   ImportedIncidentStateKind,
+  ImportedPolicy,
   ToolImportSnapshot,
 } from "../../../../Types/ToolImport/ToolImportSnapshot";
 import ToolImportSource from "../../../../Types/ToolImport/ToolImportSource";
@@ -513,6 +533,155 @@ describe("ToolImportApplier: a whole import", () => {
     );
   });
 
+  /*
+   * #9700: services, on-call policies and on-call schedules have owner-added
+   * jobs now, which tell every member of a team made an owner. An import
+   * reports what it made once; the owner teams it gives each record are
+   * written told, as an imported monitor's owners are, so nobody gets a
+   * message per imported record. The value is OneUptime's, marked on the
+   * row, and the row is still written as the person importing.
+   */
+  test("writes the owner teams it gives services, policies and schedules already told, as the person importing", async () => {
+    const world: ApplierWorld = new ApplierWorld();
+    await runImport({});
+
+    const ownerCreates: Array<RecordedCreate> = [
+      ...world.createsOf("ServiceOwnerTeam"),
+      ...world.createsOf("OnCallDutyPolicyOwnerTeam"),
+      ...world.createsOf("OnCallDutyPolicyScheduleOwnerTeam"),
+    ];
+
+    // A service's, a policy's and both schedules'.
+    expect(ownerCreates).toHaveLength(4);
+
+    for (const create of ownerCreates) {
+      expect({
+        service: create.service,
+        isOwnerNotified: (
+          create.data as unknown as { isOwnerNotified: unknown }
+        ).isOwnerNotified,
+        isMarked: ServerSetColumns.isMarked(create.data, "isOwnerNotified"),
+        isRoot: Boolean(create.props.isRoot),
+        userId: create.props.userId?.toString(),
+      }).toEqual({
+        service: create.service,
+        isOwnerNotified: true,
+        isMarked: true,
+        isRoot: false,
+        userId: PERSON_PROPS.userId!.toString(),
+      });
+    }
+  });
+
+  /*
+   * A policy's owner teams are written once its create has returned, after
+   * its escalation rules, while its announcement - its channels and "On-Call
+   * Policy Created" - waits a moment for the owners its create's caller
+   * says it adds (WorkspaceRuleOwnersOnCreate, #11224). The import says so,
+   * so a notification rule naming an imported team posts the policy's
+   * created message, and the team's line follows it.
+   */
+  describe("a policy's announcement waits for the owner teams the import gives it (#11224)", () => {
+    // Whether the policy's create says owners are still to come.
+    function isAddingOwners(createBy: unknown): boolean {
+      return CreatedNotificationHold.isAddingOwners(
+        createBy as CreateBy<OnCallDutyPolicy>,
+        [OwnersAddedBy.Caller],
+      );
+    }
+
+    // The policy create under way, or the last one made.
+    function lastPolicyCreate(): CreateBy<OnCallDutyPolicy> {
+      const calls: Array<Array<unknown>> = (
+        OnCallDutyPolicyService.create as unknown as {
+          mock: { calls: Array<Array<unknown>> };
+        }
+      ).mock.calls;
+
+      return calls[calls.length - 1]![0] as CreateBy<OnCallDutyPolicy>;
+    }
+
+    // What each step saw, as the world writes each row.
+    function watch(world: ApplierWorld, seen: Array<string>): void {
+      for (const [service, step] of [
+        ["OnCallDutyPolicy", "policy"],
+        ["OnCallDutyPolicyEscalationRule", "level"],
+        ["OnCallDutyPolicyOwnerTeam", "owner team"],
+      ] as Array<[string, string]>) {
+        world.refuse(service, (): Error | null => {
+          seen.push(`${step}: ${isAddingOwners(lastPolicyCreate())}`);
+          return null;
+        });
+      }
+    }
+
+    test("REGRESSION (#11224): the policy's create says its owner teams come right after it, and they are in once the last is written", async () => {
+      const world: ApplierWorld = new ApplierWorld();
+      const seen: Array<string> = [];
+      watch(world, seen);
+
+      await runImport({});
+
+      expect(seen).toEqual([
+        "policy: true",
+        "level: true",
+        "level: true",
+        "owner team: true",
+      ]);
+      expect(isAddingOwners(lastPolicyCreate())).toBe(false);
+    });
+
+    test("a policy given no owner team says nothing: its announcement waits for nobody", async () => {
+      const world: ApplierWorld = new ApplierWorld();
+      const seen: Array<string> = [];
+      watch(world, seen);
+
+      const base: ToolImportSnapshot = account();
+
+      await runImport({
+        snapshot: {
+          ...base,
+          policies: base.policies.map((each: ImportedPolicy) => {
+            return { ...each, ownerTeamSourceIds: [] };
+          }),
+        },
+      });
+
+      expect(seen).toEqual(["policy: false", "level: false", "level: false"]);
+    });
+
+    test("an owner team OneUptime refuses still lets the wait go, and is noted", async () => {
+      const world: ApplierWorld = new ApplierWorld();
+      world.refuse("OnCallDutyPolicyOwnerTeam", (): Error | null => {
+        return new BadDataException("This team is not in this project.");
+      });
+
+      const { report } = await runImport({});
+
+      expect(isAddingOwners(lastPolicyCreate())).toBe(false);
+      expect(world.createsOf("OnCallDutyPolicyOwnerTeam")).toHaveLength(0);
+      expect(
+        report.items.some((each: ToolImportReportItem) => {
+          return each.notes.some((note: ToolImportNote) => {
+            return note.code === ToolImportNoteCode.PartNotAdded;
+          });
+        }),
+      ).toBe(true);
+    });
+
+    test("a policy create that fails leaves no wait behind", async () => {
+      const world: ApplierWorld = new ApplierWorld();
+      world.refuse("OnCallDutyPolicy", (): Error | null => {
+        return new BadDataException("Refused.");
+      });
+
+      await runImport({});
+
+      expect(isAddingOwners(lastPolicyCreate())).toBe(false);
+      expect(world.createsOf("OnCallDutyPolicyOwnerTeam")).toHaveLength(0);
+    });
+  });
+
   test("services, severities, states, roles and custom fields are created with what OneUptime needs of each", async () => {
     const world: ApplierWorld = new ApplierWorld();
     await runImport({});
@@ -974,6 +1143,206 @@ describe("ToolImportApplier: when OneUptime refuses", () => {
       outcome: ToolImportOutcome.Failed,
       error: "You have reached the member limit.",
     });
+  });
+});
+
+/*
+ * #9742: a team's, a schedule's and a policy's name is one record's in its
+ * project, and another tool may call two alike - two escalation policies
+ * "Primary", each with its own levels. The second is made numbered, as
+ * Duplicate numbers a copy, and its report says the name it was made with;
+ * matching it to the first would drop its levels and page the first's
+ * people in its place. A name an archived policy, or a record the person may
+ * not see, has is numbered past the same way. Any other refusal still fails
+ * the item with OneUptime's words.
+ */
+describe("ToolImportApplier: names another record of the project has (#9742)", () => {
+  // The server's check (UniqueNameInProject): a name another record of the kind has is refused.
+  function refuseTakenNames(data: {
+    world: ApplierWorld;
+    service: string;
+    refusal: RefusalWithValues;
+    // Names the project has already: an archived policy's, one the person may not see.
+    alsoTaken?: Array<string>;
+  }): ApplierWorld {
+    return data.world.refuse(data.service, (record: BaseModel) => {
+      const name: string | undefined = (record as unknown as { name?: string })
+        .name;
+      const taken: Array<string | undefined> = [
+        ...(data.alsoTaken || []),
+        ...data.world
+          .dataOf<BaseModel>(data.service)
+          .map((created: BaseModel): string | undefined => {
+            return (created as unknown as { name?: string }).name;
+          }),
+      ];
+
+      return taken.some((other: string | undefined): boolean => {
+        return isSameName(other, name);
+      })
+        ? new BadDataException(getNameTakenRefusalText(data.refusal, name))
+        : null;
+    });
+  }
+
+  function namesOf(world: ApplierWorld, service: string): Array<string> {
+    return world
+      .dataOf<BaseModel>(service)
+      .map((created: BaseModel): string => {
+        return (created as unknown as { name: string }).name;
+      });
+  }
+
+  function numbered(name: string): {
+    code: ToolImportNoteCode;
+    values: { name: string };
+  } {
+    return { code: ToolImportNoteCode.NameNumbered, values: { name } };
+  }
+
+  test("two policies called alike: the second is made numbered, with its own levels, and says so", async () => {
+    const world: ApplierWorld = refuseTakenNames({
+      world: new ApplierWorld(),
+      service: "OnCallDutyPolicy",
+      refusal: ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+    });
+
+    const { report } = await runImport({
+      snapshot: snapshot({
+        people: [person("alice"), person("bob")],
+        policies: [
+          policy("first", "Primary", [level({ people: ["alice"] })]),
+          policy("second", "PRIMARY ", [level({ people: ["bob"] })]),
+        ],
+      }),
+      state: projectState(),
+    });
+
+    expect(namesOf(world, "OnCallDutyPolicy")).toEqual([
+      "Primary",
+      "PRIMARY 2",
+    ]);
+    expect(outcomeOf(report, "OnCallPolicy:first").outcome).toBe(
+      ToolImportOutcome.Created,
+    );
+    expect(outcomeOf(report, "OnCallPolicy:first").notes).not.toContainEqual(
+      expect.objectContaining({ code: ToolImportNoteCode.NameNumbered }),
+    );
+    expect(outcomeOf(report, "OnCallPolicy:second")).toMatchObject({
+      outcome: ToolImportOutcome.Created,
+      notes: expect.arrayContaining([numbered("PRIMARY 2")]),
+    });
+
+    // Each policy pages its own people: nothing was matched to the other.
+    const policies: Array<OnCallDutyPolicy> =
+      world.dataOf<OnCallDutyPolicy>("OnCallDutyPolicy");
+    const rules: Array<RecordedCreate> = world.createsOf(
+      "OnCallDutyPolicyEscalationRule",
+    );
+
+    expect(rules).toHaveLength(2);
+    expect(
+      rules.map((rule: RecordedCreate): string => {
+        return (
+          rule.data as OnCallDutyPolicyEscalationRule
+        ).onCallDutyPolicyId!.toString();
+      }),
+    ).toEqual([policies[0]!.id!.toString(), policies[1]!.id!.toString()]);
+  });
+
+  test("two schedules called alike: the second is made numbered", async () => {
+    const world: ApplierWorld = refuseTakenNames({
+      world: new ApplierWorld(),
+      service: "OnCallDutyPolicySchedule",
+      refusal: ON_CALL_SCHEDULE_NAME_TAKEN_REFUSAL,
+    });
+
+    const { report } = await runImport({
+      snapshot: snapshot({
+        people: [person("alice"), person("bob")],
+        schedules: [
+          schedule("first", "Weekdays", [rotation("a", ["alice"])]),
+          schedule("second", "Weekdays", [rotation("b", ["bob"])]),
+        ],
+      }),
+      state: projectState(),
+    });
+
+    expect(namesOf(world, "OnCallDutyPolicySchedule")).toEqual([
+      "Weekdays",
+      "Weekdays 2",
+    ]);
+    expect(outcomeOf(report, "OnCallSchedule:second")).toMatchObject({
+      outcome: ToolImportOutcome.Created,
+      notes: expect.arrayContaining([numbered("Weekdays 2")]),
+    });
+
+    // Remembered by the name it was made with.
+    expect(
+      world.records.map((record: ToolImportRecord): string | undefined => {
+        return record.name;
+      }),
+    ).toEqual(expect.arrayContaining(["Weekdays", "Weekdays 2"]));
+  });
+
+  test("two teams called alike: the second is made numbered, with its own members", async () => {
+    const world: ApplierWorld = refuseTakenNames({
+      world: new ApplierWorld(),
+      service: "Team",
+      refusal: TEAM_NAME_TAKEN_REFUSAL,
+    });
+
+    const { report } = await runImport({
+      snapshot: snapshot({
+        people: [person("alice"), person("bob")],
+        teams: [
+          team("first", "Platform", ["alice"]),
+          team("second", "platform", ["bob"]),
+        ],
+      }),
+      state: projectState(),
+    });
+
+    expect(namesOf(world, "Team")).toEqual(["Platform", "platform 2"]);
+    expect(outcomeOf(report, "Team:second")).toMatchObject({
+      outcome: ToolImportOutcome.Created,
+      notes: expect.arrayContaining([numbered("platform 2")]),
+    });
+  });
+
+  test("a name an archived policy has is numbered past: unarchived, it would be a twin", async () => {
+    const world: ApplierWorld = refuseTakenNames({
+      world: new ApplierWorld(),
+      service: "OnCallDutyPolicy",
+      refusal: ARCHIVED_ON_CALL_POLICY_NAME_TAKEN_REFUSAL,
+      alsoTaken: ["Escalation", "Escalation 2"],
+    });
+
+    const { report } = await runImport({});
+
+    expect(namesOf(world, "OnCallDutyPolicy")).toEqual(["Escalation 3"]);
+    expect(outcomeOf(report, "OnCallPolicy:escalation")).toMatchObject({
+      outcome: ToolImportOutcome.Created,
+      notes: expect.arrayContaining([numbered("Escalation 3")]),
+    });
+  });
+
+  test("a policy refused for anything but its name still fails, tried once", async () => {
+    let tries: number = 0;
+    new ApplierWorld().refuse("OnCallDutyPolicy", () => {
+      tries++;
+      return new BadDataException(
+        "Acknowledgement timeout must be between 1 and 1440 minutes.",
+      );
+    });
+
+    const { report } = await runImport({});
+
+    expect(outcomeOf(report, "OnCallPolicy:escalation")).toMatchObject({
+      outcome: ToolImportOutcome.Failed,
+      error: "Acknowledgement timeout must be between 1 and 1440 minutes.",
+    });
+    expect(tries).toBe(1);
   });
 });
 

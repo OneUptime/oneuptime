@@ -38,6 +38,7 @@ import {
 import DOCKER_SWARM_CLUSTER_SHOWCASE from "../../../../App/FeatureSet/Dashboard/src/Components/DockerSwarm/DockerSwarmClusterShowcase";
 import { INSTALL_SCRIPT_READ_FIRST_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/AgentInstallCommands";
 import { getInstallScriptEntry } from "../../../Types/InstallScripts/InstallScripts";
+import { getSetupGuideTableVariables } from "../../Helpers/SetupGuideVariableTable";
 
 /*
  * The Docker Swarm agent guide asks how the agent is installed — the
@@ -283,7 +284,7 @@ describe.each(METHODS)("the %s guide", (method: DockerSwarmInstallMethod) => {
       expect(markdown).toContain(INSTALL_COMMAND);
       // No .env to write: the script asks (Enter takes the URL the command sets).
       expect(markdown).not.toMatch(ENV_LINE_PATTERN);
-      expect(markdown).not.toContain("ONEUPTIME_SERVICE_TOKEN=");
+      expect(markdown).not.toContain("ONEUPTIME_INGESTION_KEY=");
       expect(markdown).not.toContain("DOCKER_SWARM_CLUSTER_NAME=");
       // No agent file downloaded by hand: the script downloads them.
       expect(markdown).not.toContain(
@@ -449,7 +450,7 @@ describe.each(METHODS)("the %s guide", (method: DockerSwarmInstallMethod) => {
 
     const treeUrls: Array<string> = Array.from(
       markdown.matchAll(
-        /https:\/\/github\.com\/OneUptime\/oneuptime\/tree\/master\/([^)\s]+)/g,
+        /https:\/\/github\.com\/OneUptime\/oneuptime\/tree\/main\/([^)\s]+)/g,
       ),
     ).map((match: RegExpMatchArray): string => {
       return match[1]!;
@@ -598,7 +599,7 @@ describe("the install script", () => {
       );
       // The script always prompts for the key and the cluster name...
       expect(markdown).not.toMatch(
-        /(ONEUPTIME_SERVICE_TOKEN|DOCKER_SWARM_CLUSTER_NAME)=\S* +(ba)?sh install\.sh/,
+        /(ONEUPTIME_INGESTION_KEY|DOCKER_SWARM_CLUSTER_NAME)=\S* +(ba)?sh install\.sh/,
       );
       // ...and neither the key nor the placeholder is on the page at all.
       expect(markdown).not.toContain(apiKey);
@@ -691,7 +692,7 @@ describe("the Docker Compose .env", () => {
     expect(envBlock(guide)).toBe(
       [
         `ONEUPTIME_URL=${URL}`,
-        `ONEUPTIME_SERVICE_TOKEN=${KEY}`,
+        `ONEUPTIME_INGESTION_KEY=${KEY}`,
         `DOCKER_SWARM_CLUSTER_NAME=${DOCKER_SWARM_EXAMPLE_CLUSTER_NAME}`,
       ].join("\n"),
     );
@@ -741,7 +742,7 @@ describe("the Docker Compose .env", () => {
       apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
     });
     expect(envBlock(guide)).toContain(
-      `ONEUPTIME_SERVICE_TOKEN=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
+      `ONEUPTIME_INGESTION_KEY=${SETUP_GUIDE_API_KEY_PLACEHOLDER}`,
     );
     expect(guide.steps[1]!.markdown).toContain(
       `Pick an ingestion key in step 1 to fill in \`${SETUP_GUIDE_API_KEY_PLACEHOLDER}\`.`,
@@ -777,9 +778,9 @@ describe("what the E2E spec reads off the page", () => {
         method: "docker-compose",
       }),
     );
-    expect(markdown).toMatch(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/);
+    expect(markdown).toMatch(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/);
     expect(
-      markdown.match(/ONEUPTIME_SERVICE_TOKEN=([0-9a-fA-F-]{36})/)![1],
+      markdown.match(/ONEUPTIME_INGESTION_KEY=([0-9a-fA-F-]{36})/)![1],
     ).toBe(UUID_KEY);
     expect(markdown).toMatch(/ONEUPTIME_URL=http/);
     expect(markdown).toContain("DOCKER_SWARM_CLUSTER_NAME=my-swarm");
@@ -795,7 +796,7 @@ describe("what the E2E spec reads off the page", () => {
         method: DEFAULT_DOCKER_SWARM_INSTALL_METHOD,
       }),
     );
-    expect(markdown).not.toMatch(/ONEUPTIME_SERVICE_TOKEN=/);
+    expect(markdown).not.toMatch(/ONEUPTIME_INGESTION_KEY=/);
 
     const pick: string =
       'await page.getByRole("radio", { name: /Docker Compose/ }).click();';
@@ -923,10 +924,10 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     );
     expect(DOCKER_SWARM_AGENT_DEFAULT_URL).toBe("https://oneuptime.com");
     expect(installScript).toContain(
-      'printf "OneUptime Telemetry Ingestion Key: "\nread -r ONEUPTIME_SERVICE_TOKEN\n',
+      'printf "OneUptime Ingestion Key: "\nread -r ONEUPTIME_INGESTION_KEY\n',
     );
     expect(installScript).not.toMatch(
-      /if \[ -z "\$\{?(ONEUPTIME_URL|ONEUPTIME_SERVICE_TOKEN)\}?" \]; then\s+(read|printf)/,
+      /if \[ -z "\$\{?(ONEUPTIME_URL|ONEUPTIME_INGESTION_KEY)\}?" \]; then\s+(read|printf)/,
     );
     expect(installScript).toContain(
       `DOCKER_SWARM_CLUSTER_NAME="\${DOCKER_SWARM_CLUSTER_NAME:-${DOCKER_SWARM_EXAMPLE_CLUSTER_NAME}}"`,
@@ -949,7 +950,12 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     expect(installScript).toContain(
       "ONEUPTIME_AI_ALLOW_WRITES=${ONEUPTIME_AI_ALLOW_WRITES}",
     );
-    expect(installScript).toContain("cat > .env <<EOF");
+    /*
+     * Into a new .env, which replaces the old one once the collector has
+     * accepted the log operators in it (#11225).
+     */
+    expect(installScript).toContain("cat > .env.new <<EOF");
+    expect(installScript).toContain("\nmv -f .env.new .env\n");
   });
 
   test("the .env lines are the ones the installer writes first, and the compose file reads", () => {
@@ -964,11 +970,11 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
       });
     expect(envNames).toEqual([
       "ONEUPTIME_URL",
-      "ONEUPTIME_SERVICE_TOKEN",
+      "ONEUPTIME_INGESTION_KEY",
       "DOCKER_SWARM_CLUSTER_NAME",
     ]);
     const written: string = installScript.match(
-      /cat > \.env <<EOF\n([\s\S]*?)\nEOF/,
+      /cat > \.env\.new <<EOF\n([\s\S]*?)\nEOF/,
     )![1]!;
     expect(
       written
@@ -986,6 +992,12 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
   test("the container names are the compose file's", () => {
     expect(Object.keys(repoCompose)).toEqual([
       DOCKER_SWARM_COLLECTOR_CONTAINER_NAME,
+      /*
+       * The collector's config, log operators and all, checked once before
+       * the collector starts (#11225): it exits when it is done, so the
+       * guide names only the three that keep running.
+       */
+      `${DOCKER_SWARM_COLLECTOR_CONTAINER_NAME}-config-check`,
       DOCKER_SWARM_INVENTORY_CONTAINER_NAME,
       DOCKER_SWARM_AI_AGENT_CONTAINER_NAME,
     ]);
@@ -1005,11 +1017,7 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
       guideFor("docker-compose").advanced,
       "Environment variables",
     ).markdown;
-    const names: Array<string> = Array.from(
-      table.matchAll(/^\| `([A-Z_]+)` \|/gm),
-    ).map((match: RegExpMatchArray): string => {
-      return match[1]!;
-    });
+    const names: Array<string> = getSetupGuideTableVariables(table);
     const settings: Set<string> = new Set<string>([
       ...envNamesOf(repoCompose[DOCKER_SWARM_COLLECTOR_CONTAINER_NAME]!),
       ...envNamesOf(repoCompose[DOCKER_SWARM_INVENTORY_CONTAINER_NAME]!),

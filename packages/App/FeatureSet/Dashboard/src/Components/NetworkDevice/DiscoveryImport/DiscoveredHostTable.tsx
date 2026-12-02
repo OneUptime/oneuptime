@@ -3,6 +3,10 @@ import NetworkDeviceDiscoveryScan, {
 } from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import IconProp from "Common/Types/Icon/IconProp";
 import { DeviceNameSource } from "Common/Types/NetworkDevice/DeviceNameSource";
+import {
+  DeviceNamingOutcome,
+  DeviceNamingPreviewItem,
+} from "Common/Types/NetworkDevice/DeviceNaming";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -12,6 +16,8 @@ import FilterButtons, {
   FilterButtonOption,
 } from "Common/UI/Components/FilterButtons/FilterButtons";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pagination from "Common/UI/Components/Pagination/Pagination";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
@@ -30,12 +36,17 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  describeNamingProblem,
+  isNamingProblem,
+} from "../Naming/DeviceNamingCopy";
 import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -44,10 +55,14 @@ import {
   DiscoveredHostNameFilter,
   DiscoveredHostNameFilterOption,
   DiscoveredHostQuery,
+  DiscoveredHostSelectability,
   ShownDiscoveredHost,
   areAllShownHostsSelected,
+  isAddingMonitorToExistingHost,
   countSelectableShownHosts,
   countSelectedDiscoveredHosts,
+  getAlreadyAddedDeviceIds,
+  getRegisteredDeviceIdOf,
   getDiscoveredHostFilterEmptyMessage,
   getDiscoveredHostFilterOptions,
   getDiscoveredHostNameFilterOptions,
@@ -60,6 +75,21 @@ import {
   isSelectedIpAddress,
   toggleSelectionForShownHosts,
 } from "../DiscoveredHostFilter";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { translationKey } from "Common/Types/Translator";
+import DeviceMonitorsLink from "../DeviceMonitorsLink";
+import {
+  DeviceMonitorsByKey,
+  DeviceMonitorsSummary,
+  emptyDeviceMonitorsByKey,
+  getMonitorsOfRow,
+  loadDeviceMonitors,
+} from "../DeviceMonitorsOfDevices";
+import DiscoveredHostSharedAddressLine, {
+  getSharedAddressDeviceIds,
+} from "./DiscoveredHostSharedAddress";
+import { loadDeviceNames } from "../NetworkDeviceNames";
 
 /*
  * THE HOSTS OF A SCAN, TO CHOOSE FROM (Network > Discovery > Review Results,
@@ -82,6 +112,13 @@ import {
  *
  * Rows are paged, fifty at a time: a scan of thousands is narrowed with the
  * search and the facets, and the page stays light however large it is.
+ *
+ * A host that is already a device says whether it is monitored too (issue
+ * #9509): "Already monitored" and a link to its monitor - or to the
+ * device's monitors - read for the page's already-added hosts, or "Already
+ * added" when nothing watches it yet or that could not be read. At an
+ * address more than one device has, it also says which of them it is and
+ * why, or why the scan's probe cannot tell them apart (issue #9905).
  */
 
 export const DISCOVERED_HOSTS_PER_PAGE: number = 50;
@@ -108,6 +145,23 @@ export interface DiscoveredHostTableProps {
     update: (current: Record<string, boolean>) => Record<string, boolean>,
   ) => void;
   isDisabled?: boolean | undefined;
+  /*
+   * What the project's naming rules call each selected host (issue #6619),
+   * by address, when it has rules: each row says the name it will be
+   * created under, or why a rule could not name it.
+   */
+  namingPreview?: ReadonlyMap<string, DeviceNamingPreviewItem> | undefined;
+  /*
+   * Which hosts that are devices already may be picked to get a monitor
+   * (issue #9544): the dialog reads every such device's monitors and hands
+   * over the addresses of those that have one. Left out, none can be.
+   */
+  selectability?: DiscoveredHostSelectability | undefined;
+  /*
+   * The monitors of the devices the hosts already are, when the dialog has
+   * read them all. Left out, the table reads them a page at a time itself.
+   */
+  deviceMonitors?: DeviceMonitorsByKey | undefined;
 }
 
 const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
@@ -153,12 +207,14 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
   const selectableShownCount: number = countSelectableShownHosts({
     hosts: hosts,
     filter: query,
+    selectability: props.selectability,
   });
 
   const areAllShownSelected: boolean = areAllShownHostsSelected({
     hosts: hosts,
     filter: query,
     selectedIpAddresses: props.selectedIpAddresses,
+    selectability: props.selectability,
   });
 
   const selection: { selected: number; hiddenSelected: number } =
@@ -166,6 +222,7 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
       hosts: hosts,
       filter: query,
       selectedIpAddresses: props.selectedIpAddresses,
+      selectability: props.selectability,
     });
 
   const shownSelectedCount: number =
@@ -198,6 +255,96 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
     currentPage * DISCOVERED_HOSTS_PER_PAGE,
   );
 
+  /*
+   * The monitors of the page's hosts that are already devices (issue
+   * #9509), read once per page shown, and kept as pages are turned - unless
+   * the dialog read every one of them already (deviceMonitors). By the
+   * device each host is (issue #9677), never by its address: another site's
+   * device at the same address is not this host. A read that fails leaves
+   * those hosts "Already added".
+   */
+  const [pageMonitors, setDeviceMonitors] = useState<DeviceMonitorsByKey>(
+    emptyDeviceMonitorsByKey(),
+  );
+  const deviceMonitors: DeviceMonitorsByKey =
+    props.deviceMonitors || pageMonitors;
+  const monitorsRequestRef: React.MutableRefObject<number> = useRef<number>(0);
+  const alreadyAddedOnPage: string = props.deviceMonitors
+    ? ""
+    : getAlreadyAddedDeviceIds(
+        pageHosts.map((shown: ShownDiscoveredHost): DiscoveredNetworkDevice => {
+          return shown.host;
+        }),
+      ).join(",");
+
+  useEffect(() => {
+    if (!alreadyAddedOnPage) {
+      return;
+    }
+
+    monitorsRequestRef.current += 1;
+    const request: number = monitorsRequestRef.current;
+
+    loadDeviceMonitors({ deviceIds: alreadyAddedOnPage.split(",") })
+      .then((loaded: DeviceMonitorsByKey) => {
+        if (request !== monitorsRequestRef.current) {
+          return;
+        }
+
+        setDeviceMonitors((current: DeviceMonitorsByKey) => {
+          return {
+            byDeviceId: new Map([...current.byDeviceId, ...loaded.byDeviceId]),
+          };
+        });
+      })
+      .catch(() => {
+        // The hosts stay "Already added", which is still true.
+      });
+  }, [alreadyAddedOnPage]);
+
+  /*
+   * The names of the devices the page's hosts at shared addresses name in
+   * their lines (issue #9905), read once per page shown and kept as pages
+   * are turned. Best effort: a device whose name is not read is not linked,
+   * and its line still says why.
+   */
+  const [deviceNames, setDeviceNames] = useState<Map<string, string>>(
+    new Map<string, string>(),
+  );
+  const namesRequestRef: React.MutableRefObject<number> = useRef<number>(0);
+  const sharedAddressDevicesOnPage: string = getSharedAddressDeviceIds(
+    pageHosts.map((shown: ShownDiscoveredHost): DiscoveredNetworkDevice => {
+      return shown.host;
+    }),
+  )
+    .filter((deviceId: string): boolean => {
+      return !deviceNames.has(deviceId);
+    })
+    .join(",");
+
+  useEffect(() => {
+    if (!sharedAddressDevicesOnPage) {
+      return;
+    }
+
+    namesRequestRef.current += 1;
+    const request: number = namesRequestRef.current;
+
+    loadDeviceNames(sharedAddressDevicesOnPage.split(","))
+      .then((loaded: Map<string, string>) => {
+        if (request !== namesRequestRef.current || loaded.size === 0) {
+          return;
+        }
+
+        setDeviceNames((current: Map<string, string>) => {
+          return new Map<string, string>([...current, ...loaded]);
+        });
+      })
+      .catch(() => {
+        // The lines say why without naming the devices.
+      });
+  }, [sharedAddressDevicesOnPage]);
+
   const isNarrowed: boolean = isDiscoveredHostQueryNarrowed(query);
 
   const clearFilters: () => void = (): void => {
@@ -216,6 +363,7 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
         hosts: hosts,
         filter: query,
         selectedIpAddresses: current,
+        selectability: props.selectability,
       });
     });
   };
@@ -349,6 +497,7 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
                     { count: translator.formatNumber(selectableShownCount) },
                   )
             }
+            isAriaLabelTranslated={true}
             initialValue={areAllShownSelected}
             value={areAllShownSelected}
             isIndeterminate={!areAllShownSelected && shownSelectedCount > 0}
@@ -382,6 +531,7 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
               title={translator.translateTemplate("Select all {{count}}", {
                 count: translator.formatNumber(selectableShownCount),
               })}
+              isTitleTranslated={true}
               dataTestId="discovered-host-select-shown"
               buttonStyle={ButtonStyleType.LINK}
               buttonSize={ButtonSize.ExtraSmall}
@@ -507,13 +657,27 @@ const DiscoveredHostTable: FunctionComponent<DiscoveredHostTableProps> = (
                   isGlobalProbe={props.isGlobalProbe}
                   hasVendorColumn={hasVendorColumn}
                   isChecked={
-                    isSelectableDiscoveredHost(shown.host) &&
+                    isSelectableDiscoveredHost(
+                      shown.host,
+                      props.selectability,
+                    ) &&
                     isSelectedIpAddress({
                       selectedIpAddresses: props.selectedIpAddresses,
                       ipAddress: shown.host.ipAddress,
                     })
                   }
+                  selectability={props.selectability}
                   isDisabled={Boolean(props.isDisabled)}
+                  naming={props.namingPreview?.get(shown.host.ipAddress)}
+                  monitors={
+                    shown.host.isAlreadyRegistered
+                      ? getMonitorsOfRow({
+                          monitors: deviceMonitors,
+                          deviceId: getRegisteredDeviceIdOf(shown.host),
+                        })
+                      : undefined
+                  }
+                  deviceNames={deviceNames}
                   onCheckedChange={(value: boolean) => {
                     props.onSelectionChange(
                       (current: Record<string, boolean>) => {
@@ -560,7 +724,99 @@ export interface DiscoveredHostRowProps {
   isChecked: boolean;
   isDisabled: boolean;
   onCheckedChange: (value: boolean) => void;
+  // What the naming rules call the host, when the project has rules.
+  naming?: DeviceNamingPreviewItem | undefined;
+  /*
+   * The monitors of the device the host already is, when it has any (issue
+   * #9509): the row says "Already monitored" and links to them.
+   */
+  monitors?: DeviceMonitorsSummary | undefined;
+  /*
+   * Which hosts that are devices already may be picked to get a monitor
+   * (issue #9544); the table's own, so the row's box agrees with the counts.
+   */
+  selectability?: DiscoveredHostSelectability | undefined;
+  /*
+   * The names of the devices a host at a shared address names (issue
+   * #9905), by id (lower case), as far as they were read.
+   */
+  deviceNames?: ReadonlyMap<string, string> | undefined;
 }
+
+const NO_DEVICE_NAMES: ReadonlyMap<string, string> = new Map<string, string>();
+
+/*
+ * The name the project's naming rules give a host (issue #6619), under its
+ * address: "Will be named UN1216DRTPLR02", the rule's name beside it - or,
+ * when a rule matched but could not name it, that it keeps the name
+ * discovery found, and why. The line above it stays the name discovery
+ * found, which the device keeps as its Discovered Name: the original and the
+ * proposed name, side by side, as the issue asks.
+ */
+export const DiscoveredHostNamingLine: FunctionComponent<{
+  naming?: DeviceNamingPreviewItem | undefined;
+  ipAddress: string;
+}> = (props: {
+  naming?: DeviceNamingPreviewItem | undefined;
+  ipAddress: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const naming: DeviceNamingPreviewItem | undefined = props.naming;
+
+  if (!naming) {
+    return <></>;
+  }
+
+  if (naming.outcome === DeviceNamingOutcome.Named && naming.name) {
+    return (
+      <div
+        className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm"
+        data-testid={`discovered-host-rule-name-${props.ipAddress}`}
+      >
+        <Icon
+          icon={IconProp.Pencil}
+          className="h-3.5 w-3.5 flex-shrink-0 text-indigo-500"
+        />
+        <span className="flex-shrink-0 text-gray-500">
+          {translator.translateText("Will be named")}
+        </span>
+        <span
+          dir="ltr"
+          className="truncate font-mono font-medium text-indigo-700"
+          title={naming.name}
+        >
+          {naming.name}
+        </span>
+        {naming.ruleName && (
+          <span className="max-sm:hidden flex-shrink-0 truncate text-xs text-gray-500 sm:inline">
+            <InlineSeparator />
+            {naming.ruleName}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  if (isNamingProblem(naming)) {
+    return (
+      <div
+        className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs text-amber-700"
+        data-testid={`discovered-host-rule-problem-${props.ipAddress}`}
+      >
+        <Icon
+          icon={IconProp.Alert}
+          className="mt-px h-3.5 w-3.5 flex-shrink-0"
+        />
+        <span>
+          {translator.translateText("Keeps the name discovery found.")}{" "}
+          {describeNamingProblem(naming, translator)}
+        </span>
+      </div>
+    );
+  }
+
+  return <></>;
+};
 
 /*
  * One host. Everything the row says about a host's names comes from the
@@ -584,8 +840,19 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
    * The SAME predicate every count, the select-all box and the import use,
    * so a row never offers a box no count agrees exists.
    */
-  const isSelectable: boolean = isSelectableDiscoveredHost(entry);
+  const isSelectable: boolean = isSelectableDiscoveredHost(
+    entry,
+    props.selectability,
+  );
   const isChecked: boolean = isSelectable && props.isChecked;
+  /*
+   * A device already, with no monitor: its box picks it to get one (issue
+   * #9544), not to be imported again.
+   */
+  const isAddingMonitor: boolean = isAddingMonitorToExistingHost(
+    entry,
+    props.selectability,
+  );
   const vendor: string | undefined = getDiscoveredHostVendor(entry);
   /*
    * Why this host is listed by its address, when it is - or undefined when it
@@ -668,18 +935,31 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
             value={isChecked}
             disabled={!isSelectable || props.isDisabled}
             ariaLabel={translator.translateTemplate(
-              "Import {{name}} ({{address}})",
+              isAddingMonitor
+                ? "Add a monitor to {{name}} ({{address}})"
+                : "Import {{name}} ({{address}})",
               {
                 name: displayName,
                 address: entry.ipAddress || translatableTerm("no address"),
               },
             )}
+            isAriaLabelTranslated={true}
+            /*
+             * In English, marked so the extractor finds them: the checkbox
+             * draws its hover text in the reader's language.
+             */
             hoverText={
-              entry.isAlreadyRegistered
-                ? "Already added as a Network Device."
-                : entry.ipAddress
-                  ? undefined
-                  : "This host reported no address, so it cannot be imported."
+              isAddingMonitor
+                ? translationKey(
+                    "Already added, with no monitor. Select it to give it one.",
+                  )
+                : entry.isAlreadyRegistered
+                  ? translationKey("Already added as a Network Device.")
+                  : entry.ipAddress
+                    ? undefined
+                    : translationKey(
+                        "This host reported no address, so it cannot be imported.",
+                      )
             }
             onChange={(value: boolean) => {
               props.onCheckedChange(value);
@@ -698,7 +978,7 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
             </div>
             {unnamedHostExplanation && (
               <Fragment>
-                <span className="flex-shrink-0 text-xs text-gray-400">
+                <span className="flex-shrink-0 text-xs text-gray-500">
                   {translator.translateText(unnamedHostExplanation.label)}
                 </span>
                 <InfoTooltip
@@ -716,28 +996,40 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
             {entry.ipAddress}
             {isNamedByNetbios && (
               <span
-                className="text-gray-400"
+                className="text-gray-500"
                 title={translator.translateText(
                   "The Windows computer name this host reported for itself over NetBIOS. A host's own name is used ahead of its reverse-DNS name.",
                 )}
               >
-                {" · "}
+                <InlineSeparator />
                 {translator.translateText("NetBIOS name")}
               </span>
             )}
             {secondaryFullName && (
-              <span className="text-gray-400">
-                {" · "}
+              <span className="text-gray-500">
+                <InlineSeparator />
                 {secondaryFullName}
               </span>
             )}
             {secondaryDnsHostname && (
-              <span className="text-gray-400">
-                {" · "}
+              <span className="text-gray-500">
+                <InlineSeparator />
                 {secondaryDnsHostname}
               </span>
             )}
           </div>
+          <DiscoveredHostNamingLine
+            naming={props.naming}
+            ipAddress={entry.ipAddress}
+          />
+          {/*
+           * At an address more than one device has: which of them the host
+           * is and why, or why the scan's probe cannot tell (issue #9905).
+           */}
+          <DiscoveredHostSharedAddressLine
+            host={entry}
+            deviceNames={props.deviceNames || NO_DEVICE_NAMES}
+          />
         </div>
       </div>
       {props.hasVendorColumn && (
@@ -765,15 +1057,15 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
              */
             <div
               className={`truncate ${
-                vendor ? "text-xs text-gray-400" : "text-sm text-gray-600"
+                vendor ? "text-xs text-gray-500" : "text-sm text-gray-600"
               }`}
               title={entry.sysDescr}
             >
               {entry.sysDescr}
             </div>
           ) : !vendor ? (
-            <div className="text-sm text-gray-300 max-md:hidden md:block">
-              —
+            <div className="max-md:hidden md:block">
+              <TableEmptyValue />
             </div>
           ) : (
             <></>
@@ -782,22 +1074,55 @@ export const DiscoveredHostRow: FunctionComponent<DiscoveredHostRowProps> = (
       )}
       <div className="flex flex-wrap items-center gap-2 pl-10 md:justify-end md:pl-0">
         {isPingOnly ? (
-          <span
-            className="inline-flex flex-shrink-0 items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600"
-            title={translator.translateText(
-              "Responds to ping only. Imports as a device pinged by the scan's probe, with no SNMP credentials — add them later for interfaces and inventory.",
-            )}
-          >
-            {translator.translateText("No SNMP")}
-          </span>
+          <Pill
+            text="No SNMP"
+            tone={PillTone.Neutral}
+            tooltip="Responds to ping only. Imports as a device pinged by the scan's probe, with no SNMP credentials — add them later for interfaces and inventory."
+            className="flex-shrink-0"
+          />
         ) : (
           <></>
         )}
-        {entry.isAlreadyRegistered && (
-          <span className="inline-flex flex-shrink-0 items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-            {translator.translateText("Already added")}
-          </span>
-        )}
+        {entry.isAlreadyRegistered &&
+          (props.monitors ? (
+            /*
+             * Monitored already: said, with the way to its monitor, so
+             * nobody looks for another way to give it a second one.
+             */
+            <Fragment>
+              <Pill
+                text="Already monitored"
+                tone={PillTone.Success}
+                className="flex-shrink-0"
+                dataTestId={`discovered-host-monitored-${entry.ipAddress}`}
+              />
+              <DeviceMonitorsLink
+                summary={props.monitors}
+                className="max-w-[12rem] text-xs"
+                dataTestId={`discovered-host-monitor-link-${entry.ipAddress}`}
+              />
+            </Fragment>
+          ) : (
+            <Fragment>
+              <Pill
+                text="Already added"
+                tone={PillTone.Neutral}
+                className="flex-shrink-0"
+              />
+              {/*
+               * Picked to get a monitor (issue #9544): said where the
+               * row's state is, so the tick reads as what it does.
+               */}
+              {isAddingMonitor && isChecked && (
+                <Pill
+                  text="Gets a monitor"
+                  tone={PillTone.Info}
+                  className="flex-shrink-0"
+                  dataTestId={`discovered-host-gets-monitor-${entry.ipAddress}`}
+                />
+              )}
+            </Fragment>
+          ))}
       </div>
     </li>
   );

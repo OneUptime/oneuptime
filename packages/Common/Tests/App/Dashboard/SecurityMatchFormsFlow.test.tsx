@@ -45,6 +45,23 @@ const mockCreateOrUpdate: MockFunction = getJestMockFunction();
 // What a list read answers: no rows, unless a test hands its dropdown some.
 const mockGetList: MockFunction = getJestMockFunction();
 
+/*
+ * How long the project keeps its security events is read from the server
+ * on its own (SecurityEventRetentionUi.test.tsx): not known here, so
+ * nothing is said of it (#10432).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/Retention/UseSecurityEventRetention",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
@@ -91,6 +108,22 @@ jest.mock("../../../UI/Components/ModelTable/AnalyticsModelTable", () => {
   };
 });
 
+/*
+ * The notice about events that arrived too late for the rules reads the
+ * server on its own (SecurityEventsLateArrivalsNotice.test.tsx).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/LateArrivals/LateArrivalsNotice",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
 import DetectionRulesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/DetectionRules";
 import ThreatIntelPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/ThreatIntel";
 import DetectionRule from "../../../Models/DatabaseModels/DetectionRule";
@@ -105,6 +138,7 @@ import ModelFormModal from "../../../UI/Components/ModelFormModal/ModelFormModal
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
 import UserUtil from "../../../UI/Utils/User";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -219,6 +253,18 @@ beforeEach(() => {
   jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
   // Every field is offered: who may write which column is not under test.
   jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
+
+  /*
+   * A threat intel feed's name is one of its kind in a project that requires
+   * unique names, so its form asks the server, a moment after a name is typed,
+   * whether another feed has it (DuplicateNameNotice, #10761): none has it
+   * here.
+   */
+  jest.spyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
 });
 
 afterEach(() => {
@@ -381,7 +427,7 @@ describe("creating a threat intel feed", () => {
     expect(saved["securityMatchRaises"]).toBeUndefined();
   });
 
-  test("a list of indicators: its address and how sure it is, and never a sign-in", async () => {
+  test("a list of indicators: its address and how sure it is, and no sign-in unless it asks one", async () => {
     const dialog: HTMLElement = await openCreate(
       <ThreatIntelPage {...pageProps()} />,
       ThreatIntelFeed,
@@ -423,11 +469,23 @@ describe("creating a threat intel feed", () => {
 
     await next(dialog);
 
-    // Straight to On Match: a list signs in to nothing.
+    /*
+     * A list behind a sign-in asks a username and password (#11158): its
+     * Sign-in starts on No sign-in, and offers no bearer token.
+     */
+    await waitFor(() => {
+      expect(radio(dialog, "No sign-in")).toBeChecked();
+    }, WAIT);
+    expect(
+      within(dialog).queryByRole("radio", { name: /^Bearer token/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByText("Basic Auth Password")).toBeNull();
+
+    await next(dialog);
+
     await waitFor(() => {
       expect(radio(dialog, "Create an alert")).toBeChecked();
     }, WAIT);
-    expect(within(dialog).queryByText("No sign-in")).toBeNull();
 
     fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
 
@@ -444,6 +502,96 @@ describe("creating a threat intel feed", () => {
     expect(saved["apiRootUrl"]).toBeUndefined();
     expect(saved["collectionId"]).toBeUndefined();
     expect(saved["apiToken"]).toBeUndefined();
+    expect(saved["basicAuthUsername"]).toBeUndefined();
+    expect(saved["basicAuthPassword"]).toBeUndefined();
+    expect(saved["taxiiSignIn"]).toBeUndefined();
+    expect(saved["listSignIn"]).toBeUndefined();
+  });
+
+  /*
+   * A CrowdSec feed (#11521): its Local API and a bouncer's key, on a step
+   * of its own, read every 5 minutes unless the person says otherwise, and
+   * no Sign-in: the key is how it signs in.
+   */
+  test("CrowdSec decisions: its Local API and a bouncer's key, read every 5 minutes", async () => {
+    const dialog: HTMLElement = await openCreate(
+      <ThreatIntelPage {...pageProps()} />,
+      ThreatIntelFeed,
+    );
+
+    expect(within(dialog).getByPlaceholderText("e.g. 60")).toHaveValue(60);
+
+    fireEvent.click(radio(dialog, "CrowdSec decisions"));
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("e.g. Partner threat feed"),
+      {
+        target: { value: "CrowdSec decisions" },
+      },
+    );
+    await settle();
+
+    // Its own default, as its bouncers read what changed every few seconds.
+    expect(within(dialog).getByPlaceholderText("e.g. 60")).toHaveValue(5);
+
+    await next(dialog);
+
+    // The CrowdSec step: no TAXII collection, no list, no connection.
+    expect(within(dialog).getByText("Local API URL")).toBeVisible();
+    expect(within(dialog).getByText("Bouncer API Key")).toBeVisible();
+    expect(
+      within(dialog).queryByPlaceholderText("https://taxii.example.com/api1/"),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByPlaceholderText(
+        "https://lists.example.com/blocklist.txt",
+      ),
+    ).toBeNull();
+
+    // Both are required: Next stops on the step until they are given.
+    await next(dialog);
+    expect(within(dialog).getByText("Local API URL")).toBeVisible();
+
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("http://127.0.0.1:8080"),
+      { target: { value: "http://127.0.0.1:8080" } },
+    );
+    await settle();
+    await next(dialog);
+    expect(within(dialog).getByText("Bouncer API Key")).toBeVisible();
+
+    const key: HTMLElement = dialog.querySelector(
+      'input[type="password"]',
+    ) as HTMLElement;
+
+    fireEvent.change(key, { target: { value: "bouncer-secret" } });
+    await settle();
+    await next(dialog);
+
+    // Straight to On Match: the bouncer's key is how it signs in.
+    await waitFor(() => {
+      expect(radio(dialog, "Create an alert")).toBeChecked();
+    }, WAIT);
+    expect(within(dialog).queryByText("No sign-in")).toBeNull();
+
+    fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
+
+    await waitFor(() => {
+      expect(mockCreateOrUpdate).toHaveBeenCalledTimes(1);
+    }, WAIT);
+
+    const saved: Record<string, unknown> = savedModel();
+
+    expect(saved["name"]).toBe("CrowdSec decisions");
+    expect(saved["feedType"]).toBe("crowdsec");
+    expect(saved["apiRootUrl"]).toBe("http://127.0.0.1:8080");
+    // A password field's value, as ModelForm hands it to the API.
+    expect(JSON.stringify(saved["apiToken"])).toContain("bouncer-secret");
+    expect(saved["pollIntervalInMinutes"]).toBe(5);
+    expect(saved["collectionId"]).toBeUndefined();
+    expect(saved["listUrl"]).toBeUndefined();
+    expect(saved["securityEventConnection"]).toBeUndefined();
+    expect(saved["basicAuthUsername"]).toBeUndefined();
+    expect(saved["basicAuthPassword"]).toBeUndefined();
     expect(saved["taxiiSignIn"]).toBeUndefined();
   });
 

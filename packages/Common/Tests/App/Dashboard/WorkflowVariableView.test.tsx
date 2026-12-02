@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import React, { ReactElement, ReactNode } from "react";
 import {
+  afterAll,
   afterEach,
   beforeEach,
   describe,
@@ -17,6 +18,10 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+import i18next from "i18next";
+import { initReactI18next } from "react-i18next";
 
 /*
  * A workflow variable's own page (Workflows > Global Variables > View, and
@@ -148,15 +153,13 @@ jest.mock("../../../UI/Utils/API/API", () => {
  */
 let pageLoaderRenderCount: number = 0;
 
-jest.mock("../../../UI/Components/Loader/PageLoader", () => {
+jest.mock("../../../UI/Components/Page/PageSkeleton", () => {
   return {
     __esModule: true,
-    default: (props: { isVisible: boolean }): ReactElement | null => {
-      if (props.isVisible) {
-        pageLoaderRenderCount++;
-      }
+    default: (): ReactElement => {
+      pageLoaderRenderCount++;
 
-      return props.isVisible ? <div data-testid="page-loader" /> : null;
+      return <div data-testid="page-skeleton" />;
     },
   };
 });
@@ -722,7 +725,7 @@ function expectOAuthPageShown(): void {
     screen.getByTestId(`detail:${OAUTH_SETTINGS_CARD}`),
   ).toBeInTheDocument();
   expect(screen.getByTestId("model-delete")).toBeInTheDocument();
-  expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
   expect(screen.queryByTestId("refresh-button")).not.toBeInTheDocument();
 }
 
@@ -861,7 +864,7 @@ describe("loading the variable", () => {
 
     renderView();
 
-    expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
     expect(capturedDetails[DETAILS_CARD]).toBeUndefined();
 
@@ -871,7 +874,7 @@ describe("loading the variable", () => {
 
     await waitForPage();
 
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     expect(screen.getByTestId(`detail:${DETAILS_CARD}`)).toBeInTheDocument();
   });
 
@@ -886,7 +889,7 @@ describe("loading the variable", () => {
     renderView();
 
     expect(await screen.findByText(NOT_FOUND_MESSAGE)).toBeInTheDocument();
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     // Nothing to edit or delete.
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
     expect(capturedDetails[DETAILS_CARD]).toBeUndefined();
@@ -902,7 +905,7 @@ describe("loading the variable", () => {
     renderView();
 
     expect(await screen.findByText(NOT_FOUND_MESSAGE)).toBeInTheDocument();
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
     expect(capturedDetails[DETAILS_CARD]).toBeUndefined();
   });
@@ -954,7 +957,7 @@ describe("loading the variable", () => {
       await screen.findByText("The API is unreachable."),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
   });
 
   test("Refresh? on the error reads the variable again", async () => {
@@ -991,7 +994,7 @@ describe("loading the variable", () => {
       fireEvent.click(screen.getByTestId("refresh-button"));
     });
 
-    expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(
       screen.queryByText("The API is unreachable."),
     ).not.toBeInTheDocument();
@@ -1038,7 +1041,7 @@ describe("loading the variable", () => {
     });
 
     expect(await screen.findByText("Still unreachable.")).toBeInTheDocument();
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
   });
 
@@ -1086,7 +1089,7 @@ describe("a slow read never overwrites a newer one", () => {
     expect(screen.getByTestId("card:Content")).toBeInTheDocument();
     expect(screen.queryByTestId("card:Access Token")).not.toBeInTheDocument();
     expect(capturedDetails[OAUTH_SETTINGS_CARD]).toBeUndefined();
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
 
     // The variable the page acts on is the one it read for OTHER.
     fireEvent.click(screen.getByTestId("card-button:Update Content"));
@@ -1137,7 +1140,7 @@ describe("a slow read never overwrites a newer one", () => {
     });
 
     // Still waiting for the variable the page is on.
-    expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
 
     await act(async () => {
@@ -1658,7 +1661,7 @@ describe("a static variable", () => {
       detail(DETAILS_CARD).onSaveSuccess?.(staticVariable());
     });
 
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     expect(screen.getByTestId(`detail:${DETAILS_CARD}`)).toBeInTheDocument();
 
     await act(async () => {
@@ -2204,7 +2207,7 @@ describe("Refresh now", () => {
         "invalid_client",
       );
     });
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
   });
 
   test("reads the variable again after a failure too", async () => {
@@ -2652,7 +2655,7 @@ describe("the page wrappers", () => {
 
   // The other variable's page, whole, and nothing of the previous one's.
   function expectOtherStaticVariableShown(): void {
-    expect(screen.queryByTestId("page-loader")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
     expect(screen.getByTestId("card:Content")).toBeInTheDocument();
     expect(screen.queryByTestId("card:Access Token")).not.toBeInTheDocument();
     expect(screen.queryByTestId("token-status")).not.toBeInTheDocument();
@@ -2723,7 +2726,7 @@ describe("the page wrappers", () => {
 
     await waitForReads(2);
     expect(getItemCall(1).id.toString()).toBe(OTHER_VARIABLE_ID.toString());
-    expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
 
     return { refresh, otherRead, previousFollowUpRead };
@@ -2848,7 +2851,7 @@ describe("the page wrappers", () => {
 
         await waitForReads(2);
         expect(getItemCall(1).id.toString()).toBe(OTHER_VARIABLE_ID.toString());
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
         expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
 
         await act(async () => {
@@ -2906,7 +2909,7 @@ describe("the page wrappers", () => {
 
         await waitForReads(3);
         expect(getItemCall(2).id.toString()).toBe(OTHER_VARIABLE_ID.toString());
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
 
         await act(async () => {
           otherRead.resolve(otherStaticVariable());
@@ -2958,7 +2961,7 @@ describe("the page wrappers", () => {
         });
 
         // Still waiting for the variable the page is on.
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
         expect(
           screen.queryByTestId("token-refresh-modal"),
         ).not.toBeInTheDocument();
@@ -3143,7 +3146,7 @@ describe("the page wrappers", () => {
 
         await waitForReads(2);
         expect(getItemCall(1).id.toString()).toBe(OTHER_VARIABLE_ID.toString());
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
         expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
 
         await act(async () => {
@@ -3179,7 +3182,7 @@ describe("the page wrappers", () => {
 
         await waitForReads(2);
         expect(getItemCall(1).id.toString()).toBe(VARIABLE_ID.toString());
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
         expect(screen.queryByTestId("model-delete")).not.toBeInTheDocument();
 
         await act(async () => {
@@ -3234,7 +3237,7 @@ describe("the page wrappers", () => {
           );
         });
 
-        expect(screen.getByTestId("page-loader")).toBeInTheDocument();
+        expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
 
         await act(async () => {
           race.otherRead.resolve(
@@ -3275,5 +3278,71 @@ describe("the page wrappers", () => {
         expect(screen.getByTestId("model-delete")).toBeInTheDocument();
       });
     });
+  });
+});
+
+/*
+ * A field's value is shown as stored, in English. The grant and the client
+ * authentication are the dropdowns' words, so the card names them as the
+ * dropdowns do in the reader's language (#6752). Last in the file: it turns
+ * the translator on for the page it renders.
+ */
+describe("the OAuth 2.0 Settings card in the reader's language", () => {
+  afterAll(async () => {
+    await i18next.changeLanguage("en");
+  });
+
+  test("Italian: the grant and the client authentication are named as the dropdowns name them", async () => {
+    const localesDirectory: string = path.resolve(
+      __dirname,
+      "../../../../App/FeatureSet/Dashboard/src/Locales",
+    );
+    const readLocale: (language: string) => Record<string, string> = (
+      language: string,
+    ): Record<string, string> => {
+      return JSON.parse(
+        fs.readFileSync(
+          path.join(localesDirectory, `${language}.json`),
+          "utf8",
+        ),
+      ) as Record<string, string>;
+    };
+    const italian: Record<string, string> = readLocale("it");
+
+    await i18next.use(initReactI18next).init({
+      lng: "it",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: readLocale("en") },
+        it: { translation: italian },
+      },
+      interpolation: { escapeValue: false },
+    });
+
+    const variable: WorkflowVariable = oauthVariable({
+      oauthGrantType: OAuth2GrantType.RefreshToken,
+      oauthClientAuthenticationMethod:
+        OAuth2ClientAuthenticationMethod.RequestBody,
+    });
+
+    await renderLoaded(variable);
+
+    const grant: HTMLElement = renderDetailElement(
+      OAUTH_SETTINGS_CARD,
+      "Grant Type",
+      variable,
+    );
+    const clientAuthentication: HTMLElement = renderDetailElement(
+      OAUTH_SETTINGS_CARD,
+      "Client Authentication",
+      variable,
+    );
+
+    expect(italian["Refresh Token"]).not.toBe("Refresh Token");
+    expect(grant).toHaveTextContent(italian["Refresh Token"]!);
+    expect(clientAuthentication).toHaveTextContent(
+      italian["Request body (client_secret_post)"]!,
+    );
+    expect(clientAuthentication).not.toHaveTextContent("Request body");
   });
 });

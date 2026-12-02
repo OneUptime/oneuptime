@@ -88,6 +88,7 @@ export const TRANSCEIVER_SOURCE_LABELS: Record<TransceiverMibSource, string> = {
   [TransceiverMibSource.H3cTransceiver]: "HH3C-TRANSCEIVER-INFO-MIB",
   [TransceiverMibSource.HpIcfTransceiver]: "HP-ICF-TRANSCEIVER-MIB",
   [TransceiverMibSource.CambiumTransceiver]: "CAMBIUM-NETWORKS-TRANSCEIVER-MIB",
+  [TransceiverMibSource.BrocadeSfpStat]: "FA-EXT-MIB",
 };
 
 export function hasReadings(transceiver: NetworkDeviceTransceiver): boolean {
@@ -235,13 +236,13 @@ export function formatReadingValue(
 ): string {
   switch (kind) {
     case TransceiverReadingKind.Temperature:
-      return `${value.toFixed(1)} °C`;
+      return `${value.toFixed(1)}\u00A0°C`;
     case TransceiverReadingKind.Voltage:
-      return `${value.toFixed(2)} V`;
+      return `${value.toFixed(2)}\u00A0V`;
     case TransceiverReadingKind.BiasCurrent:
-      return `${value.toFixed(2)} mA`;
+      return `${value.toFixed(2)}\u00A0mA`;
     default:
-      return `${value.toFixed(2)} dBm`;
+      return `${value.toFixed(2)}\u00A0dBm`;
   }
 }
 

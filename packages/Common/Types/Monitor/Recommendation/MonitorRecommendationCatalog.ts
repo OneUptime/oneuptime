@@ -31,7 +31,10 @@ import {
 import {
   HostAlertTemplate,
   getAllHostAlertTemplates,
+  getAndroidHostAlertTemplates,
+  getHostAlertTemplatesFor,
 } from "../HostAlertTemplates";
+import HostOperatingSystem from "../../../Utils/Host/HostOperatingSystem";
 import {
   IoTAlertTemplate,
   getAllIoTAlertTemplates,
@@ -85,11 +88,25 @@ import {
   getAllStorageArrayAlertTemplates,
   getStorageArrayAlertTemplatesForSystem,
 } from "../StorageArrayAlertTemplates";
-import { StorageSystemUtil } from "../../StorageArray/StorageSystem";
+import {
+  StorageArrayLogAlertTemplate,
+  getAllStorageArrayLogAlertTemplates,
+  getStorageArrayLogAlertTemplatesForSystem,
+} from "../StorageArrayLogAlertTemplates";
+import StorageSystemUtil from "../../StorageArray/StorageSystemUtil";
 import {
   VMwareAlertTemplate,
+  VMwareAlertTemplateArgs,
   getAllVMwareAlertTemplates,
 } from "../VMwareAlertTemplates";
+import {
+  XcpNgAlertTemplate,
+  getAllXcpNgAlertTemplates,
+} from "../XcpNgAlertTemplates";
+import {
+  XcpNgEventAlertTemplate,
+  getAllXcpNgEventAlertTemplates,
+} from "../XcpNgEventAlertTemplates";
 import {
   DataObservabilityAlertTemplate,
   getAllDataObservabilityAlertTemplates,
@@ -98,6 +115,36 @@ import {
   DataPipelineAlertTemplate,
   getAllDataPipelineAlertTemplates,
 } from "../DataPipelineAlertTemplates";
+import {
+  CloudAlertTemplate,
+  CloudAlertTemplateArgs,
+  getAllCloudAlertTemplates,
+  getCloudAlertTemplateEquivalentSteps,
+  getCloudAlertTemplatesFor,
+} from "../CloudAlertTemplates";
+import {
+  CloudAppAlertTemplate,
+  getAllCloudAppAlertTemplates,
+  getCloudAppAlertTemplatesFor,
+} from "../CloudAppAlertTemplates";
+import {
+  ServerlessAlertTemplate,
+  getAllServerlessAlertTemplates,
+  getServerlessAlertTemplatesFor,
+} from "../ServerlessAlertTemplates";
+import {
+  MessageQueueAlertTemplate,
+  getAllMessageQueueAlertTemplates,
+  getMessageQueueAlertTemplatesFor,
+} from "../MessageQueueAlertTemplates";
+import {
+  ManagedDeviceAlertTemplate,
+  ManagedDeviceAlertTemplateArgs,
+  getAllManagedDeviceAlertTemplates,
+  getManagedDeviceAlertTemplateEquivalentSteps,
+  getManagedDeviceAlertTemplatesFor,
+  hasManagedDeviceAlertTemplateEquivalentSteps,
+} from "../ManagedDeviceAlertTemplates";
 
 /*
  * A resource type's entry in the registry.
@@ -122,6 +169,7 @@ export interface MonitorRecommendationResourceTypeDefinition {
     | "clusterIdentifier"
     | "cloudIdentifier"
     | "vcenterIdentifier"
+    | "poolIdentifier"
     | "hostIdentifier"
     | "fleetIdentifier"
     | "arrayIdentifier"
@@ -129,16 +177,22 @@ export interface MonitorRecommendationResourceTypeDefinition {
     | "serviceId"
     | "databaseServerId"
     | "dataStoreId"
-    | "dataPipelineId";
+    | "dataPipelineId"
+    | "cloudResourceId"
+    | "cloudAppId"
+    | "serverlessFunctionId"
+    | "messageQueueId"
+    | "deviceManagementConnectionId";
   icon: IconProp;
   /*
    * What to recommend for ONE resource of this type.
    *
-   * Most resource types ignore the argument entirely — every Kubernetes
-   * cluster is offered the same eighteen recommendations, and a
-   * zero-argument function satisfies this type, so those are declared
-   * exactly as they were. Services, databases and RUM applications are the
-   * exceptions: see `MonitorRecommendationContext`.
+   * Most resource types ignore the argument entirely — every Docker host
+   * is offered the same recommendations, and a zero-argument function
+   * satisfies this type, so those are declared exactly as they were.
+   * Services, databases, RUM applications and Kubernetes clusters (OpenShift,
+   * an image disk of a node's own) are among the exceptions: see
+   * `MonitorRecommendationContext`.
    *
    * Passing no context means "nothing is known about this resource", and the
    * only honest answer to that is the context-free subset. It does NOT mean
@@ -180,6 +234,8 @@ interface StructuralAlertTemplate {
   description: string;
   category: string;
   severity: MonitorRecommendationSeverity;
+  // How often its monitor is evaluated, on the catalogs that say.
+  monitoringInterval?: string | undefined;
 }
 
 type MonitorStepBuilder = (args: MonitorRecommendationArgs) => MonitorStep;
@@ -205,6 +261,9 @@ function normalize(data: {
     category: data.template.category,
     severity: data.template.severity,
     getMonitorStep: data.getMonitorStep,
+    ...(data.template.monitoringInterval
+      ? { monitoringInterval: data.template.monitoringInterval }
+      : {}),
   };
 }
 
@@ -295,26 +354,50 @@ function getOpenShiftRecommendations(): Array<MonitorRecommendation> {
 }
 
 /*
+ * The template that watches a node's image disk of its own (#10056): offered
+ * among a cluster's recommendations only where some node has one.
+ */
+export const KUBERNETES_IMAGE_DISK_TEMPLATE_ID: string =
+  "k8s-node-image-disk-almost-full";
+
+/*
  * What to recommend for one cluster: the Kubernetes recommendations, and on an
  * OpenShift cluster the OpenShift ones after them. A cluster whose platform is
- * not known yet is offered the Kubernetes ones only.
+ * not known yet is offered the Kubernetes ones only. Node Image Disk Almost
+ * Full is among them only once some node of the cluster keeps its images on
+ * a disk of its own: on a node that keeps them on its root filesystem, as most
+ * do, it reads that root filesystem, which High Node Disk Usage watches, and
+ * both would fire for one full disk.
  */
 function getKubernetesRecommendationsFor(
   context?: MonitorRecommendationContext | undefined,
 ): Array<MonitorRecommendation> {
+  const kubernetes: Array<MonitorRecommendation> =
+    context?.kubernetesHasSeparateImageDisk === true
+      ? getKubernetesRecommendations()
+      : getKubernetesRecommendations().filter(
+          (recommendation: MonitorRecommendation): boolean => {
+            return (
+              recommendation.templateId !== KUBERNETES_IMAGE_DISK_TEMPLATE_ID
+            );
+          },
+        );
+
   if (context?.kubernetesProvider !== OPENSHIFT_KUBERNETES_PROVIDER) {
-    return getKubernetesRecommendations();
+    return kubernetes;
   }
 
-  return [...getKubernetesRecommendations(), ...getOpenShiftRecommendations()];
+  return [...kubernetes, ...getOpenShiftRecommendations()];
 }
 
 function getAllKubernetesRecommendations(): Array<MonitorRecommendation> {
   return [...getKubernetesRecommendations(), ...getOpenShiftRecommendations()];
 }
 
-function getHostRecommendations(): Array<MonitorRecommendation> {
-  return getAllHostAlertTemplates().map((template: HostAlertTemplate) => {
+function getHostRecommendationsFrom(
+  templates: Array<HostAlertTemplate>,
+): Array<MonitorRecommendation> {
+  return templates.map((template: HostAlertTemplate) => {
     return normalize({
       resourceType: MonitorRecommendationResourceType.Host,
       monitorType: MonitorType.Host,
@@ -331,6 +414,28 @@ function getHostRecommendations(): Array<MonitorRecommendation> {
       },
     });
   });
+}
+
+/*
+ * A server is offered every host template; an Android device the ones it
+ * answers and its own (#9802), its CPU one only once it reports CPU use.
+ */
+function getHostRecommendationsFor(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getHostRecommendationsFrom(
+    getHostAlertTemplatesFor({
+      isAndroid: HostOperatingSystem.isAndroid(context?.hostOsType),
+      reportsCpu: context?.hostReportsCpu,
+    }),
+  );
+}
+
+function getAllHostRecommendations(): Array<MonitorRecommendation> {
+  return getHostRecommendationsFrom([
+    ...getAllHostAlertTemplates(),
+    ...getAndroidHostAlertTemplates(),
+  ]);
 }
 
 function getDockerRecommendations(): Array<MonitorRecommendation> {
@@ -527,22 +632,105 @@ function getAllPossibleOpenStackRecommendations(): Array<MonitorRecommendation> 
 
 function getVMwareRecommendations(): Array<MonitorRecommendation> {
   return getAllVMwareAlertTemplates().map((template: VMwareAlertTemplate) => {
-    return normalize({
-      resourceType: MonitorRecommendationResourceType.VMware,
-      monitorType: MonitorType.VMware,
-      template: template,
-      getMonitorStep: (args: MonitorRecommendationArgs) => {
-        return template.getMonitorStep({
-          vcenterIdentifier: args.resourceIdentifier,
-          onlineMonitorStatusId: args.onlineMonitorStatusId,
-          offlineMonitorStatusId: args.offlineMonitorStatusId,
-          defaultIncidentSeverityId: args.defaultIncidentSeverityId,
-          defaultAlertSeverityId: args.defaultAlertSeverityId,
-          monitorName: args.monitorName,
+    const toTemplateArgs: (
+      args: MonitorRecommendationArgs,
+    ) => VMwareAlertTemplateArgs = (
+      args: MonitorRecommendationArgs,
+    ): VMwareAlertTemplateArgs => {
+      return {
+        vcenterIdentifier: args.resourceIdentifier,
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+        defaultAlertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+      };
+    };
+
+    const getEquivalentMonitorSteps:
+      | ((args: VMwareAlertTemplateArgs) => Array<MonitorStep>)
+      | undefined = template.getEquivalentMonitorSteps;
+
+    return {
+      ...normalize({
+        resourceType: MonitorRecommendationResourceType.VMware,
+        monitorType: MonitorType.VMware,
+        template: template,
+        getMonitorStep: (args: MonitorRecommendationArgs) => {
+          return template.getMonitorStep(toTemplateArgs(args));
+        },
+      }),
+      /*
+       * A monitor made from the version before swapping was read as a rate
+       * (#11468) is still this recommendation: its page offers the update.
+       */
+      ...(getEquivalentMonitorSteps
+        ? {
+            getEquivalentMonitorSteps: (
+              args: MonitorRecommendationArgs,
+            ): Array<MonitorStep> => {
+              return getEquivalentMonitorSteps(toTemplateArgs(args));
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+/*
+ * Every XCP-ng pool is offered the same templates: what Xen Orchestra's
+ * OpenMetrics plugin reports is the same for every pool. The identifier is
+ * the pool's XAPI UUID (XcpNgPool.poolIdentifier), never its name.
+ */
+function getXcpNgRecommendations(): Array<MonitorRecommendation> {
+  const metricRecommendations: Array<MonitorRecommendation> =
+    getAllXcpNgAlertTemplates().map((template: XcpNgAlertTemplate) => {
+      return normalize({
+        resourceType: MonitorRecommendationResourceType.XcpNg,
+        monitorType: MonitorType.XcpNg,
+        template: template,
+        getMonitorStep: (args: MonitorRecommendationArgs) => {
+          return template.getMonitorStep({
+            poolIdentifier: args.resourceIdentifier,
+            onlineMonitorStatusId: args.onlineMonitorStatusId,
+            offlineMonitorStatusId: args.offlineMonitorStatusId,
+            defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+            defaultAlertSeverityId: args.defaultAlertSeverityId,
+            monitorName: args.monitorName,
+          });
+        },
+      });
+    });
+
+  /*
+   * What XCP-ng and Xen Orchestra say themselves - a VM that crashed, a host
+   * HA lost, a failed backup job - are logs of the pool once a probe reads
+   * them (XcpNgEventAlertTemplates), so their alerts are Logs monitors
+   * scoped to the pool: offered beside the metric templates, last, under
+   * their own Alarms and Backups headings.
+   */
+  const eventRecommendations: Array<MonitorRecommendation> =
+    getAllXcpNgEventAlertTemplates().map(
+      (template: XcpNgEventAlertTemplate) => {
+        return normalize({
+          resourceType: MonitorRecommendationResourceType.XcpNg,
+          monitorType: MonitorType.Logs,
+          template: template,
+          getMonitorStep: (args: MonitorRecommendationArgs) => {
+            return template.getMonitorStep({
+              poolIdentifier: args.resourceIdentifier,
+              onlineMonitorStatusId: args.onlineMonitorStatusId,
+              offlineMonitorStatusId: args.offlineMonitorStatusId,
+              defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+              defaultAlertSeverityId: args.defaultAlertSeverityId,
+              monitorName: args.monitorName,
+            });
+          },
         });
       },
-    });
-  });
+    );
+
+  return [...metricRecommendations, ...eventRecommendations];
 }
 
 function getCephRecommendations(): Array<MonitorRecommendation> {
@@ -568,9 +756,10 @@ function getCephRecommendations(): Array<MonitorRecommendation> {
 /*
  * The storage array adapter — two functions for the same reason as
  * Service's. `getStorageArrayRecommendations` answers "what should THIS
- * array be offered", which depends on its platform (a FlashBlade exports no
- * purefa_* series); `getAllStorageArrayRecommendations` answers "what can an
- * array ever be offered".
+ * array be offered", which depends on its platform (a FlashBlade exports
+ * none of a FlashArray's series); `getAllStorageArrayRecommendations` answers
+ * "what can an array ever be offered". Each platform's templates come from
+ * its own folder (StorageArrayPlatform.alertTemplates).
  */
 function normalizeStorageArrayTemplate(
   template: StorageArrayAlertTemplate,
@@ -594,11 +783,11 @@ function normalizeStorageArrayTemplate(
 
 /*
  * No known platform -> nothing, like a database without an engine. Every
- * template reads one platform's metrics (purefa_* or purefb_*), so offering
- * both sets to an array whose platform is not known yet would put two cards
- * of the same name ("Critical Array Alert") on one array, one of which could
- * never fire — and an array of a platform OneUptime ships no templates for
- * would be offered Pure Storage's. The array reports its platform with its
+ * template reads one platform's metrics, so offering every platform's sets
+ * to an array whose platform is not known yet would put two cards of the
+ * same name ("Critical Array Alert") on one array, one of which could never
+ * fire — and an array of a platform OneUptime ships no templates for would
+ * be offered another vendor's. The array reports its platform with its
  * first batch (the agent stamps `storage.system`; ingest also reads it off
  * the metric names), so the wait is one scrape.
  */
@@ -609,19 +798,59 @@ function getStorageArrayRecommendations(
     return [];
   }
 
-  return getStorageArrayAlertTemplatesForSystem(context?.storageSystem).map(
-    (template: StorageArrayAlertTemplate) => {
-      return normalizeStorageArrayTemplate(template);
-    },
-  );
+  return [
+    ...getStorageArrayAlertTemplatesForSystem(context?.storageSystem).map(
+      (template: StorageArrayAlertTemplate) => {
+        return normalizeStorageArrayTemplate(template);
+      },
+    ),
+    ...getStorageArrayLogAlertTemplatesForSystem(context?.storageSystem).map(
+      (template: StorageArrayLogAlertTemplate) => {
+        return normalizeStorageArrayLogTemplate(template);
+      },
+    ),
+  ];
 }
 
 function getAllStorageArrayRecommendations(): Array<MonitorRecommendation> {
-  return getAllStorageArrayAlertTemplates().map(
-    (template: StorageArrayAlertTemplate) => {
-      return normalizeStorageArrayTemplate(template);
+  return [
+    ...getAllStorageArrayAlertTemplates().map(
+      (template: StorageArrayAlertTemplate) => {
+        return normalizeStorageArrayTemplate(template);
+      },
+    ),
+    ...getAllStorageArrayLogAlertTemplates().map(
+      (template: StorageArrayLogAlertTemplate) => {
+        return normalizeStorageArrayLogTemplate(template);
+      },
+    ),
+  ];
+}
+
+/*
+ * The alerts an array raises itself, when its platform sends them as logs
+ * (StorageArrayLogAlertTemplates, a PowerStore's syslog): Logs monitors
+ * scoped to the array, offered after the metric templates under their own
+ * Array Alerts heading.
+ */
+function normalizeStorageArrayLogTemplate(
+  template: StorageArrayLogAlertTemplate,
+): MonitorRecommendation {
+  return normalize({
+    resourceType: MonitorRecommendationResourceType.StorageArray,
+    monitorType: MonitorType.Logs,
+    template: template,
+    getMonitorStep: (args: MonitorRecommendationArgs) => {
+      return template.getMonitorStep({
+        arrayIdentifier: args.resourceIdentifier,
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+        defaultAlertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+      });
     },
-  );
+  });
 }
 
 function getIoTRecommendations(): Array<MonitorRecommendation> {
@@ -648,12 +877,13 @@ function getIoTRecommendations(): Array<MonitorRecommendation> {
  * The RUM adapter — two functions for the same reason as Service's.
  *
  * `getRumRecommendations` answers "what should THIS application be offered":
- * everything except the session replay budget alerts, which wait until the
- * application records replays (and, for the monthly pair, has a monthly
- * budget), because only then does the sweep write the series they watch.
- * `getAllRumRecommendations` answers "what can an application ever be
- * offered" — without it, a dismissed or created budget alert could not be
- * resolved back from its id.
+ * the templates for its kind of app, browser or mobile (#9589), less the
+ * session replay budget alerts, which wait until the application records
+ * replays (and, for the monthly pair, has a monthly budget), because only
+ * then does the sweep write the series they watch. `getAllRumRecommendations`
+ * answers "what can an application ever be offered" — without it, a dismissed
+ * or created budget alert, or a mobile template on an application that turned
+ * out to be a browser app, could not be resolved back from its id.
  */
 function normalizeRumTemplate(
   template: RumAlertTemplate,
@@ -682,6 +912,8 @@ function getRumRecommendations(
     sessionReplayEnabled: context?.sessionReplayEnabled,
     sessionReplayHasRecorded: context?.sessionReplayHasRecorded,
     sessionReplayMonthlyBudgetInGB: context?.sessionReplayMonthlyBudgetInGB,
+    clientKind: context?.rumClientKind,
+    customSignals: context?.customSignals,
   }).map((template: RumAlertTemplate) => {
     return normalizeRumTemplate(template);
   });
@@ -710,7 +942,8 @@ function normalizeServiceTemplate(
     resourceType: MonitorRecommendationResourceType.Service,
     /*
      * Read off the template rather than fixed, because the service catalog —
-     * like RUM's — deliberately spans metric, trace and exception monitors.
+     * like RUM's — deliberately spans metric, trace, log and exception
+     * monitors.
      */
     monitorType: template.monitorType,
     template: template,
@@ -852,6 +1085,330 @@ function getDataPipelineRecommendations(): Array<MonitorRecommendation> {
   );
 }
 
+/*
+ * The cloud resource adapter - two functions for the same reason as
+ * Service's. `getCloudResourceRecommendations` answers "what should THIS
+ * resource be offered": its cloud's and its type's templates, once its
+ * metrics' attributes are recorded (getCloudAlertTemplatesFor); each one's
+ * monitor is built on those attributes, its readings (an Azure metric's
+ * stored name), its allocated storage and its connection limit, which is
+ * why the context is captured here rather than passed per monitor. With
+ * no context, a
+ * resource is offered nothing: there is no cloud-agnostic template.
+ * `getAllCloudResourceRecommendations` answers "what can a cloud resource
+ * ever be offered", for resolving an id and the registry-wide checks.
+ */
+function normalizeCloudTemplate(
+  template: CloudAlertTemplate,
+  context?: MonitorRecommendationContext | undefined,
+): MonitorRecommendation {
+  const toTemplateArgs: (
+    args: MonitorRecommendationArgs,
+  ) => CloudAlertTemplateArgs = (
+    args: MonitorRecommendationArgs,
+  ): CloudAlertTemplateArgs => {
+    return {
+      cloudResourceId: args.resourceIdentifier,
+      telemetryAttributes: context?.cloudTelemetryAttributes || {},
+      readings: context?.cloudReadings,
+      allocatedStorageGiB: context?.cloudAllocatedStorageGiB,
+      connectionLimit: context?.cloudConnectionLimit?.limit?.limit,
+      resourceName: context?.cloudResourceName,
+      // Its window follows how often its connection reads it (#10028).
+      readIntervalInMinutes: context?.cloudReadIntervalInMinutes,
+      streamedMetrics: context?.cloudStreamedMetrics,
+      onlineMonitorStatusId: args.onlineMonitorStatusId,
+      offlineMonitorStatusId: args.offlineMonitorStatusId,
+      defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+      defaultAlertSeverityId: args.defaultAlertSeverityId,
+      monitorName: args.monitorName,
+    };
+  };
+
+  return {
+    ...normalize({
+      resourceType: MonitorRecommendationResourceType.CloudResource,
+      monitorType: template.monitorType,
+      template: template,
+      getMonitorStep: (args: MonitorRecommendationArgs) => {
+        return template.getMonitorStep(toTemplateArgs(args));
+      },
+    }),
+    /*
+     * A monitor made before its connection's interval changed keeps its
+     * window, and is still this recommendation.
+     */
+    getEquivalentMonitorSteps: (
+      args: MonitorRecommendationArgs,
+    ): Array<MonitorStep> => {
+      return getCloudAlertTemplateEquivalentSteps(
+        template,
+        toTemplateArgs(args),
+      );
+    },
+  };
+}
+
+function getCloudResourceRecommendations(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getCloudAlertTemplatesFor({
+    provider: context?.cloudProvider,
+    resourceType: context?.cloudResourceType,
+    telemetryAttributes: context?.cloudTelemetryAttributes,
+    allocatedStorageGiB: context?.cloudAllocatedStorageGiB,
+    connectionLimit: context?.cloudConnectionLimit?.limit?.limit,
+    readings: context?.cloudReadings,
+    isReadByConnection: context?.cloudReadByConnection === true,
+  }).map((template: CloudAlertTemplate) => {
+    return normalizeCloudTemplate(template, context);
+  });
+}
+
+function getAllCloudResourceRecommendations(): Array<MonitorRecommendation> {
+  return getAllCloudAlertTemplates().map((template: CloudAlertTemplate) => {
+    return normalizeCloudTemplate(template);
+  });
+}
+
+/*
+ * The App Platforms app adapter, for the same reason as the cloud
+ * resource's: each monitor is scoped by the app's own telemetry filter,
+ * captured from the context, and an app whose telemetry cannot be told
+ * apart from its environment's is offered nothing.
+ */
+function normalizeCloudAppTemplate(
+  template: CloudAppAlertTemplate,
+  context?: MonitorRecommendationContext | undefined,
+): MonitorRecommendation {
+  return normalize({
+    resourceType: MonitorRecommendationResourceType.CloudApp,
+    monitorType: template.monitorType,
+    template: template,
+    getMonitorStep: (args: MonitorRecommendationArgs) => {
+      return template.getMonitorStep({
+        cloudAppId: args.resourceIdentifier,
+        telemetryFilters: context?.cloudAppTelemetryFilters || {},
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+        defaultAlertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+      });
+    },
+  });
+}
+
+function getCloudAppRecommendations(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getCloudAppAlertTemplatesFor({
+    telemetryFilters: context?.cloudAppTelemetryFilters,
+  }).map((template: CloudAppAlertTemplate) => {
+    return normalizeCloudAppTemplate(template, context);
+  });
+}
+
+function getAllCloudAppRecommendations(): Array<MonitorRecommendation> {
+  return getAllCloudAppAlertTemplates().map(
+    (template: CloudAppAlertTemplate) => {
+      return normalizeCloudAppTemplate(template);
+    },
+  );
+}
+
+/*
+ * The serverless function adapter, like the app's: each monitor is scoped
+ * by the function's faas.name, captured from the context, and a function
+ * without one is offered nothing.
+ */
+function normalizeServerlessTemplate(
+  template: ServerlessAlertTemplate,
+  context?: MonitorRecommendationContext | undefined,
+): MonitorRecommendation {
+  return normalize({
+    resourceType: MonitorRecommendationResourceType.ServerlessFunction,
+    monitorType: template.monitorType,
+    template: template,
+    getMonitorStep: (args: MonitorRecommendationArgs) => {
+      return template.getMonitorStep({
+        serverlessFunctionId: args.resourceIdentifier,
+        telemetryFilters: context?.serverlessFunctionTelemetryFilters || {},
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+        defaultAlertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+      });
+    },
+  });
+}
+
+function getServerlessRecommendations(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getServerlessAlertTemplatesFor({
+    telemetryFilters: context?.serverlessFunctionTelemetryFilters,
+  }).map((template: ServerlessAlertTemplate) => {
+    return normalizeServerlessTemplate(template, context);
+  });
+}
+
+function getAllServerlessRecommendations(): Array<MonitorRecommendation> {
+  return getAllServerlessAlertTemplates().map(
+    (template: ServerlessAlertTemplate) => {
+      return normalizeServerlessTemplate(template);
+    },
+  );
+}
+
+/*
+ * The message queue adapter. A queue's monitor filters on the series its
+ * broker reported for it (MessageQueueAlertTemplates), captured from the
+ * context, so a queue is offered only the templates whose metric arrived
+ * for it; the same template built without them has nothing to read and
+ * stands for an empty monitor, which is never offered.
+ */
+function normalizeMessageQueueTemplate(
+  template: MessageQueueAlertTemplate,
+  context?: MonitorRecommendationContext | undefined,
+): MonitorRecommendation {
+  return normalize({
+    resourceType: MonitorRecommendationResourceType.MessageQueue,
+    monitorType: template.monitorType,
+    template: template,
+    getMonitorStep: (args: MonitorRecommendationArgs) => {
+      const step: MonitorStep | null = template.getMonitorStep({
+        observedSeries:
+          context?.messageQueueObservedSeries?.[template.metricId] || [],
+        identity: context?.messageQueueIdentity,
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+        defaultAlertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+      });
+
+      return (
+        step ||
+        MonitorStep.getDefaultMonitorStep({
+          monitorName: args.monitorName,
+          monitorType: template.monitorType,
+          onlineMonitorStatusId: args.onlineMonitorStatusId,
+          offlineMonitorStatusId: args.offlineMonitorStatusId,
+          defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+          defaultAlertSeverityId: args.defaultAlertSeverityId,
+        })
+      );
+    },
+  });
+}
+
+function getMessageQueueRecommendations(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getMessageQueueAlertTemplatesFor({
+    observedSeriesByMetric: context?.messageQueueObservedSeries,
+    identity: context?.messageQueueIdentity,
+  }).map((template: MessageQueueAlertTemplate) => {
+    return normalizeMessageQueueTemplate(template, context);
+  });
+}
+
+function getAllMessageQueueRecommendations(): Array<MonitorRecommendation> {
+  return getAllMessageQueueAlertTemplates().map(
+    (template: MessageQueueAlertTemplate) => {
+      return normalizeMessageQueueTemplate(template);
+    },
+  );
+}
+
+/*
+ * The device management connection adapter (#9835): a connection's monitors
+ * read the readings its reads write - of its devices, and of itself
+ * (#10006) - filtered on the connection's id, which is the resource
+ * identifier. Its read interval, where the context says it, is what
+ * Connection Stopped Reading waits three of; the default one otherwise.
+ */
+function normalizeManagedDeviceTemplate(
+  template: ManagedDeviceAlertTemplate,
+  context?: MonitorRecommendationContext | undefined,
+): MonitorRecommendation {
+  const readIntervalInMinutes: number | undefined =
+    typeof context?.deviceManagementReadIntervalInMinutes === "number"
+      ? context.deviceManagementReadIntervalInMinutes
+      : undefined;
+  const toTemplateArgs: (
+    args: MonitorRecommendationArgs,
+  ) => ManagedDeviceAlertTemplateArgs = (
+    args: MonitorRecommendationArgs,
+  ): ManagedDeviceAlertTemplateArgs => {
+    return {
+      deviceManagementConnectionId: args.resourceIdentifier,
+      onlineMonitorStatusId: args.onlineMonitorStatusId,
+      offlineMonitorStatusId: args.offlineMonitorStatusId,
+      defaultIncidentSeverityId: args.defaultIncidentSeverityId,
+      defaultAlertSeverityId: args.defaultAlertSeverityId,
+      monitorName: args.monitorName,
+      readIntervalInMinutes,
+    };
+  };
+  const recommendation: MonitorRecommendation = normalize({
+    resourceType: MonitorRecommendationResourceType.DeviceManagementConnection,
+    monitorType: MonitorType.Metrics,
+    template: template,
+    getMonitorStep: (args: MonitorRecommendationArgs) => {
+      return template.getMonitorStep(toTemplateArgs(args));
+    },
+  });
+
+  if (!hasManagedDeviceAlertTemplateEquivalentSteps(template)) {
+    return recommendation;
+  }
+
+  return {
+    ...recommendation,
+    /*
+     * A monitor made from an earlier version of the template (a check-in's
+     * or a security patch's from before its query read its service), or
+     * before its connection's interval changed (Connection Stopped
+     * Reading's, which keeps the wait it was made with), is still this
+     * recommendation.
+     */
+    getEquivalentMonitorSteps: (
+      args: MonitorRecommendationArgs,
+    ): Array<MonitorStep> => {
+      return getManagedDeviceAlertTemplateEquivalentSteps(
+        template,
+        toTemplateArgs(args),
+      );
+    },
+  };
+}
+
+/*
+ * A connection is offered its own service's templates (#9837): each says
+ * the silence that means a device of that service is gone. A connection
+ * whose service is not known is Esper's, as every connection was before.
+ */
+function getManagedDeviceRecommendations(
+  context?: MonitorRecommendationContext | undefined,
+): Array<MonitorRecommendation> {
+  return getManagedDeviceAlertTemplatesFor(
+    context?.deviceManagementProvider,
+  ).map((template: ManagedDeviceAlertTemplate): MonitorRecommendation => {
+    return normalizeManagedDeviceTemplate(template, context);
+  });
+}
+
+function getAllManagedDeviceRecommendations(): Array<MonitorRecommendation> {
+  return getAllManagedDeviceAlertTemplates().map(
+    (template: ManagedDeviceAlertTemplate): MonitorRecommendation => {
+      return normalizeManagedDeviceTemplate(template);
+    },
+  );
+}
+
 const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefinition> =
   [
     {
@@ -870,7 +1427,8 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
       resourceLabel: "Host",
       identifierFieldName: "hostIdentifier",
       icon: IconProp.Server,
-      getRecommendations: getHostRecommendations,
+      getRecommendations: getHostRecommendationsFor,
+      getAllPossibleRecommendations: getAllHostRecommendations,
     },
     {
       resourceType: MonitorRecommendationResourceType.Docker,
@@ -924,6 +1482,15 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
       getRecommendations: getVMwareRecommendations,
     },
     {
+      resourceType: MonitorRecommendationResourceType.XcpNg,
+      // Metric templates, and the Logs monitors over what XCP-ng says.
+      monitorTypes: [MonitorType.XcpNg, MonitorType.Logs],
+      resourceLabel: "XCP-ng Pool",
+      identifierFieldName: "poolIdentifier",
+      icon: IconProp.XcpNg,
+      getRecommendations: getXcpNgRecommendations,
+    },
+    {
       resourceType: MonitorRecommendationResourceType.Ceph,
       monitorTypes: [MonitorType.Ceph],
       resourceLabel: "Ceph Cluster",
@@ -933,7 +1500,8 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
     },
     {
       resourceType: MonitorRecommendationResourceType.StorageArray,
-      monitorTypes: [MonitorType.StorageArray],
+      // Metric templates, and the Logs monitors of the alerts an array sends.
+      monitorTypes: [MonitorType.StorageArray, MonitorType.Logs],
       resourceLabel: "Storage Array",
       identifierFieldName: "arrayIdentifier",
       icon: IconProp.StorageArray,
@@ -950,9 +1518,14 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
     },
     {
       resourceType: MonitorRecommendationResourceType.RumApplication,
+      /*
+       * Logs too: a mobile app's crashes, ANRs and frozen frames are log
+       * events (RumAlertTemplates' mobile templates, #9589).
+       */
       monitorTypes: [
         MonitorType.Metrics,
         MonitorType.Traces,
+        MonitorType.Logs,
         MonitorType.Exceptions,
       ],
       resourceLabel: "RUM Application",
@@ -963,10 +1536,15 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
     },
     {
       resourceType: MonitorRecommendationResourceType.Service,
+      /*
+       * Logs too: a spike in the service's error logs
+       * (ServiceAlertTemplates' service-error-log-spike, #7146).
+       */
       monitorTypes: [
         MonitorType.Metrics,
         MonitorType.Traces,
         MonitorType.Exceptions,
+        MonitorType.Logs,
       ],
       resourceLabel: "Service",
       identifierFieldName: "serviceId",
@@ -998,6 +1576,52 @@ const RESOURCE_TYPE_DEFINITIONS: Array<MonitorRecommendationResourceTypeDefiniti
       identifierFieldName: "dataPipelineId",
       icon: IconProp.Workflow,
       getRecommendations: getDataPipelineRecommendations,
+    },
+    {
+      resourceType: MonitorRecommendationResourceType.CloudResource,
+      monitorTypes: [MonitorType.Metrics],
+      resourceLabel: "Cloud Resource",
+      identifierFieldName: "cloudResourceId",
+      icon: IconProp.Cloud,
+      getRecommendations: getCloudResourceRecommendations,
+      getAllPossibleRecommendations: getAllCloudResourceRecommendations,
+    },
+    {
+      resourceType: MonitorRecommendationResourceType.CloudApp,
+      monitorTypes: [MonitorType.Traces, MonitorType.Metrics],
+      resourceLabel: "App",
+      identifierFieldName: "cloudAppId",
+      icon: IconProp.Cube,
+      getRecommendations: getCloudAppRecommendations,
+      getAllPossibleRecommendations: getAllCloudAppRecommendations,
+    },
+    {
+      resourceType: MonitorRecommendationResourceType.ServerlessFunction,
+      monitorTypes: [MonitorType.Traces],
+      resourceLabel: "Serverless Function",
+      identifierFieldName: "serverlessFunctionId",
+      icon: IconProp.Bolt,
+      getRecommendations: getServerlessRecommendations,
+      getAllPossibleRecommendations: getAllServerlessRecommendations,
+    },
+    {
+      resourceType: MonitorRecommendationResourceType.MessageQueue,
+      monitorTypes: [MonitorType.Metrics],
+      resourceLabel: "Queue",
+      identifierFieldName: "messageQueueId",
+      icon: IconProp.QueueList,
+      getRecommendations: getMessageQueueRecommendations,
+      getAllPossibleRecommendations: getAllMessageQueueRecommendations,
+    },
+    {
+      resourceType:
+        MonitorRecommendationResourceType.DeviceManagementConnection,
+      monitorTypes: [MonitorType.Metrics],
+      resourceLabel: "Device Management Connection",
+      identifierFieldName: "deviceManagementConnectionId",
+      icon: IconProp.DevicePhoneMobile,
+      getRecommendations: getManagedDeviceRecommendations,
+      getAllPossibleRecommendations: getAllManagedDeviceRecommendations,
     },
   ];
 

@@ -55,6 +55,7 @@ to take, so they are not on the list.
 {{- $reservedEnv := dict -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_URL" "the chart sets it from oneuptime.url" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_API_KEY" "the chart sets it from oneuptime.apiKey, or from the Secret oneuptime.existingSecretName names" -}}
+{{- $_ := set $reservedEnv "ONEUPTIME_INGESTION_KEY" "the chart sets the ingestion key from oneuptime.ingestionKey (or legacy oneuptime.apiKey), or from the Secret oneuptime.existingSecretName names" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBERNETES_CLUSTER_NAME" "the chart sets it from clusterName" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION" "the chart sets it to its own version" -}}
 {{- $_ := set $reservedEnv "ONEUPTIME_KUBECTL_ALLOW_WRITES" "the chart sets it from aiAgent.fixes (or aiAgent.remediation.enabled) so it always matches the RBAC it grants; change that value instead" -}}
@@ -303,7 +304,7 @@ RoleBinding in a missing one with `namespaces "<ns>" not found`, and that
 fails the whole install or upgrade, collector included. The values, README,
 NOTES and docs tell operators to create it first or take it off the list.
 */}}
-{{- if $writeNamespaces }}
+{{- if $settings.writeNamespacesScoped }}
 {{- range $namespace := $writeNamespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

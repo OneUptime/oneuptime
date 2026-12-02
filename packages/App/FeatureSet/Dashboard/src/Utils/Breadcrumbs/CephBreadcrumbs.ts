@@ -83,7 +83,7 @@ export function getCephBreadcrumbs(path: string): Array<Link> | undefined {
       "Ceph",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.CEPH_CLUSTER_VIEW_AI_AGENT, [
       "Project",
@@ -175,6 +175,12 @@ export function getCephBreadcrumbs(path: string): Array<Link> | undefined {
       "Ceph",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.CEPH_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Ceph",
+      "Settings",
+      "Rule Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.CEPH_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

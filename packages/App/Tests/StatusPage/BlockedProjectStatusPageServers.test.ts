@@ -26,7 +26,9 @@ jest.mock("Common/Server/Utils/StartServer", () => {
   };
 });
 
+import StatusPageAPI from "Common/Server/API/StatusPageAPI";
 import DashboardDomainService from "Common/Server/Services/DashboardDomainService";
+import CustomDomainResolutionCache from "Common/Server/Utils/CustomDomain/CustomDomainResolutionCache";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { PUBLIC_PAGE_NOT_FOUND } from "Common/Server/Utils/PublicPageNotFound";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -114,13 +116,23 @@ function onPreviewUrl(statusPageId: string, path: string = ""): ExpressRequest {
 }
 
 beforeEach(() => {
+  CustomDomainResolutionCache.clear();
   apiGet = spyOnApi("get");
   answerSeo(apiGet, DEFAULT_SEO_ANSWERS);
 
-  // The RSS feed's items.
+  // The RSS feed's items (HTTP for standalone, in-process for combined App).
   apiPost = spyOnApi("post");
   apiPost.mockImplementation(async () => {
     return new HTTPResponse<JSONObject>(200, {}, {});
+  });
+  jest.spyOn(StatusPageAPI, "getRssShownLists").mockResolvedValue({
+    lists: {
+      incidents: [],
+      episodes: [],
+      announcements: [],
+      scheduledMaintenanceEvents: [],
+    },
+    isPublicCacheable: false,
   });
 
   // A custom domain here is a status page's, not a public dashboard's.

@@ -58,7 +58,7 @@ Use a forma de login da sua conta:
 - **Sign in with SSO**, se a sua organização usa login único. Escolha o seu provedor, ou digite o seu e-mail de trabalho e toque em **Continue**. Um navegador seguro abre, e você volta ao aplicativo assim que fizer login.
 - **Sign in with a passkey**, depois de adicionar uma no painel: veja [Adicionar uma chave de acesso](/docs/introduction/your-account#adicionar-uma-chave-de-acesso). O navegador abre para confirmá-la e depois traz você de volta.
 
-Com a autenticação de dois fatores ativada, digite o código de seis dígitos do seu aplicativo autenticador, ou um dos seus códigos de backup. Uma chave de segurança não pode ser usada no aplicativo. Se o seu administrador exige a autenticação de dois fatores e você ainda não a configurou, o aplicativo configura primeiro um aplicativo autenticador com você.
+Com a autenticação de dois fatores ativada, digite o código de seis dígitos do seu app autenticador, ou um dos seus códigos de backup. Uma chave de segurança não pode ser usada no aplicativo. Se o seu administrador exige a autenticação de dois fatores e você ainda não a configurou, o aplicativo configura primeiro um app autenticador com você.
 
 ### Permitir as notificações
 Quando o Android perguntar se o OneUptime On-Call pode enviar notificações, toque em **Permitir**. O Android 13 e posteriores perguntam; as versões anteriores as permitem enquanto você não as desativar.
@@ -67,6 +67,8 @@ Depois, o aplicativo registra o celular em cada um dos seus projetos. Cada proje
 :::
 
 O aplicativo mostra um projeto por vez: toque no nome do projeto no topo de uma tela para trocar. Um projeto que exige login único aparece como **SSO Required** em **Settings → Manage Projects** até você tocar ali em **Authenticate with SSO**.
+
+Em uma instalação nova, o aplicativo abre depois **Get Ready for On-Call** uma vez: três etapas para que um acionamento chegue ao celular, mesmo à noite com o Não Perturbe ativado. Permita as notificações, toque em **Turn On Critical Alerts**, depois em **Send Test Page**, e confirme o acionamento de teste pela notificação dele. **Not Now** fecha a tela, e **Settings → Get Ready for On-Call** a abre de novo quando você quiser. Se o acesso ao Não Perturbe precisar ser permitido nas configurações do Android, os alertas críticos são ativados assim que você volta ao aplicativo.
 
 ## Verificar que os acionamentos chegam ao celular
 
@@ -78,7 +80,7 @@ No painel, abra **Configurações do usuário → Métodos de notificação** e 
 Clique em **Notificação de teste** na linha do celular. Uma notificação chega ao celular; toque nela para abrir o aplicativo.
 :::
 
-As suas regras de plantão decidem quais acionamentos vão para o celular, e com que rapidez: veja **Configurações do usuário → Regras de Plantão**. Um celular novo recebe as mesmas regras padrão que qualquer outro método que você adicione.
+As suas regras de plantão decidem quais acionamentos vão para o celular, e com que rapidez: veja **Configurações do usuário → Como me contatar**. Um celular novo recebe as mesmas regras padrão que qualquer outro método que você adicione.
 
 ## Tocar mesmo no modo silencioso
 
@@ -121,12 +123,12 @@ O OneUptime envia os acionamentos de plantão com prioridade alta, que o Android
 
 ## Bloquear o aplicativo
 
-Ative **Biometrics Login** em **Settings** no aplicativo, e ele pedirá a sua digital, o seu rosto ou o bloqueio de tela do celular sempre que abrir. A chave aparece quando o celular tem desbloqueio por digital ou por rosto configurado. **Appearance**, na mesma tela, escolhe a aparência clara ou escura, ou segue o celular.
+Ative **Biometric Unlock** em **Settings** no aplicativo, e ele pedirá a sua digital, o seu rosto ou o bloqueio de tela do celular sempre que abrir. A chave aparece quando o celular tem desbloqueio por digital ou por rosto configurado. **Appearance**, na mesma tela, escolhe a aparência clara ou escura, ou segue o celular.
 
 ## Atualizar, sair ou desinstalar
 
 - **Atualizar.** O Google Play atualiza o aplicativo. Com o APK, instale o mais recente por cima. A versão do aplicativo aparece no fim da tela **Settings** dele.
-- **Sair.** **Settings → Log Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
+- **Sair.** **Settings → Sign Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
 - **Desinstalar.** Remova o aplicativo como qualquer outro. Se você ainda estava conectado, o celular continua na sua lista até um push para ele falhar: o OneUptime então o marca como **Não está recebendo notificações**. Exclua essa entrada com **Excluir**: se você reinstalar o aplicativo e entrar, o celular é adicionado como uma entrada nova, com as regras padrão.
 
 ## Solução de problemas
@@ -139,7 +141,7 @@ O aplicativo não conseguiu chegar a `https://<your-oneuptime>/api/status`. Veri
 - Verifique nas configurações do Android se as notificações do aplicativo estão ativadas, e se o Não Perturbe está desativado ou os alertas críticos ativados.
 - Verifique se o celular aparece em **Notificações push** em **Configurações do usuário → Métodos de notificação**, e envie a ele uma **Notificação de teste**.
 - Se o celular está marcado como **Não está recebendo notificações**, abra o aplicativo estando conectado. Ele registra o celular de novo; veja [Quando um celular precisa se registrar de novo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-um-celular-precisa-se-registrar-de-novo).
-- Verifique as suas regras de plantão em **Configurações do usuário → Regras de Plantão**.
+- Verifique as suas regras de plantão em **Configurações do usuário → Como me contatar**.
 - Num OneUptime auto-hospedado, verifique se o seu servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).
 :::
 
@@ -151,7 +153,7 @@ Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** d
 O OneUptime On-Call já está no celular vindo de outra fonte, como o Google Play, e o Android não instala um por cima do outro. Desinstale-o, instale o APK e faça login de novo.
 :::
 
-:::details Não há chave Biometrics Login
+:::details Não há chave Biometric Unlock
 A chave aparece quando o desbloqueio por digital ou por rosto está configurado nas configurações do Android.
 :::
 

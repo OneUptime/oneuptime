@@ -11,7 +11,7 @@ OneUptime은 이미 가지고 있는 데이터 - 로그, 사용 중인 보안 �
 
 ## 시작하기 전에
 
-보안을 설정하려면 Project Owner, Project Admin 또는 Security Admin 역할이 필요합니다. Security Member와 Security Viewer 역할은 찾은 것을 읽을 수 있습니다. [역할](/docs/permissions/reference#역할)을 참고하세요.
+보안을 설정하려면 프로젝트 소유자, 프로젝트 관리자 또는 보안 관리자 역할이 필요합니다. 보안 구성원과 보안 뷰어 역할은 찾은 것을 읽을 수 있습니다. [역할](/docs/permissions/reference#역할)을 참고하세요.
 
 ## 설정하기
 
@@ -50,6 +50,8 @@ flowchart LR
 
 **개요** 상단에는 대응을 기다리는 항목 아래에 각 구성 요소가 수치와 함께 표시됩니다. 소스와 최근 24시간의 이벤트, 켜져 있는 규칙, 열린 케이스, 대응하는 플레이북입니다. 설정되지 않은 구성 요소는 그렇다고 표시되고, 설정하는 페이지를 엽니다.
 
+그 아래에서 **개요**는 프로젝트에 아직 없는 권장 규칙을 하나씩, 그 규칙이 잡아내는 것과 **켜기**와 함께 보여 줍니다. **켜기**는 규칙 라이브러리와 같은 방식으로 규칙을 추가합니다. 나중에 권장 규칙이 된 규칙도 그곳에 표시됩니다. 다른 권장 규칙이 모두 켜져 있던 프로젝트에서는 업그레이드할 때 **Sensitive file served** 가 켜졌으며, **개요**는 한 달 동안 **끄기**와 함께 그 사실을 알려 줍니다.
+
 ## 로그에서 보안 이벤트 찾기
 
 **연결** 상단의 **내 로그**는 설치가 필요 없습니다. **로그에서 보안 이벤트 찾기**를 켜면 OneUptime이 매분 프로젝트의 새 로그를 읽고, 알아본 줄을 보안 이벤트로 만듭니다.
@@ -61,7 +63,8 @@ flowchart LR
 | Windows 이벤트 | Windows, Sysmon, Microsoft Defender의 로그인, 새 프로세스, 변경된 계정과 그룹, 설치된 서비스, 지워진 로그 |
 | AWS CloudTrail | 콘솔 로그인, AWS 계정에서의 변경, AWS가 거부한 호출 |
 | Google Cloud 감사 로그 | Google Cloud 프로젝트에서의 변경, Google이 거부한 호출, Google Cloud와 공유되는 Google Workspace 로그인 |
-| Azure 활동 및 Entra ID 로그 | Azure 구독에서의 변경, Defender for Cloud 알림, Microsoft Entra ID 로그인과 디렉터리 변경 |
+| Azure 활동 및 Entra ID 로그 | Azure 구독에서의 변경, Defender for Cloud 경고, Microsoft Entra ID 로그인과 디렉터리 변경 |
+| Azure Key Vault, Storage 및 SQL 로그 | Key Vault 시크릿의 읽기와 변경, 거부된 스토리지 요청, 익명 요청과 SAS를 사용한 데이터 변경, Azure SQL 로그인, 거부 및 권한 변경 |
 | OpenStack 감사 기록 | Keystone의 로그인 실패, 역할 부여와 변경, 감사 필터가 각 API에서 본 내용, 전 세계에 열린 보안 그룹, 공개로 전환된 이미지 |
 | CEF | Common Event Format을 보내는 방화벽, IDS, WAF 및 기타 보안 제품의 위협, 차단된 연결, 로그인 |
 | LEEF | Log Event Extended Format을 보내는 제품의 같은 내용. 많은 제품이 IBM QRadar용으로 이 형식을 보냅니다 |
@@ -69,11 +72,13 @@ flowchart LR
 | Fortinet FortiGate | FortiGate 자체 syslog의 IPS 및 바이러스 백신 탐지 결과, 거부된 트래픽, VPN 및 관리자 로그인, 구성 변경 |
 | Cisco ASA | Cisco ASA와 Firepower Threat Defense의 거부된 연결, 위협 탐지 및 IPS 탐지 결과, VPN 및 관리자 로그인, 명령 |
 | Kubernetes 감사 로그 | 클러스터 변경, Pod에서 열린 셸, 읽힌 시크릿, 거부된 요청 |
-| 웹 공격 | 웹 서버의 액세스 로그 중 SQL 인젝션, 경로 탐색 또는 Log4Shell을 시도하는 요청 |
+| 웹 공격 | 웹 서버의 액세스 로그 중 SQL 인젝션, 경로 탐색 또는 Log4Shell을 시도하는 요청과, `/.env` 나 `/.git/config` 같은 민감한 파일에 대한 요청 중 사이트가 거부했거나 사이트에 없는 요청, 그리고 사이트가 제공한 비밀이 담긴 파일 |
 
 로그는 그대로 남습니다. 보안에 중요한 줄만 이벤트가 되며, 웹 서버가 제공한 모든 페이지나 API의 모든 읽기가 이벤트가 되지는 않습니다.
 
-CEF나 LEEF 탐지 결과, FortiGate의 IPS 탐지 결과처럼 보안 제품이 로그에 기록하는 위협은 연결된 제품의 알림처럼 케이스를 엽니다. 어느 심각도부터 열지는 **내 로그**의 **케이스를 여는 심각도**에서 정하며, 다른 심각도를 고르지 않는 한 **높음 이상**이고 **없음**으로 둘 수도 있습니다.
+사이트가 `/.env` 처럼 비밀이 담긴 파일을 제공했다면 유출이며, 규칙 라이브러리의 **Sensitive file served** 가 심각도 Critical 케이스를 엽니다. 없는 경로에 대해 단일 페이지 앱이 보내는 자체 페이지는 유출이 아닙니다. [사이트가 제공한 민감한 파일](/docs/telemetry/security-events#사이트가-제공한-민감한-파일)을 참고하세요.
+
+CEF나 LEEF 탐지 결과, FortiGate의 IPS 탐지 결과처럼 보안 제품이 로그에 기록하는 위협은 연결된 제품의 경고처럼 케이스를 엽니다. 어느 심각도부터 열지는 **내 로그**의 **케이스를 여는 심각도**에서 정하며, 다른 심각도를 고르지 않는 한 **높음 이상**이고 **없음**으로 둘 수도 있습니다.
 
 **클라우드**에서 연결한 AWS 계정, Google Cloud 프로젝트, Azure 구독에는 로그 파이프라인이 필요 없습니다. **연결**의 **내 OneUptime 데이터**에서 **클라우드 감사 로그**를 켜면 그 감사 로그를 계정과 함께 읽습니다. [클라우드 계정의 감사 로그 읽기](/docs/telemetry/security-events#클라우드-계정의-감사-로그-읽기)를 참고하세요.
 
@@ -84,7 +89,7 @@ CEF나 LEEF 탐지 결과, FortiGate의 IPS 탐지 결과처럼 보안 제품이
 ## 문제 해결
 
 :::details Turn on recommended가 비활성화되어 있음
-역할에 탐지 규칙, 플레이북 또는 로그 소스를 추가할 권한이 없습니다. Project Owner, Project Admin 또는 Security Admin에게 요청하거나 Security Admin 역할을 부여해 달라고 하세요.
+역할에 탐지 규칙, 플레이북 또는 로그 소스를 추가할 권한이 없습니다. 프로젝트 소유자, 프로젝트 관리자 또는 보안 관리자에게 요청하거나 보안 관리자 역할을 부여해 달라고 하세요.
 :::
 
 :::details Turn on recommended가 모든 항목을 켜지 못함

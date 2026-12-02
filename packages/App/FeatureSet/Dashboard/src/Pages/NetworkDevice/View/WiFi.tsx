@@ -1,4 +1,7 @@
 import PageComponentProps from "../../PageComponentProps";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import WifiEmptyState from "../../../Components/NetworkDevice/WifiEmptyState";
 import WifiTablesNotReadState from "../../../Components/NetworkDevice/WifiTablesNotReadState";
 import OneUptimeDate from "Common/Types/Date";
@@ -19,7 +22,6 @@ import WifiRadioUtil, {
 } from "Common/Utils/NetworkDevice/WifiRadioUtil";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -39,6 +41,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 type FormatNumberFunction = (
   value: number | undefined,
@@ -50,10 +53,11 @@ const formatNumber: FormatNumberFunction = (
   unit?: string | undefined,
 ): string => {
   if (value === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
 
-  return unit ? `${value} ${unit}` : `${value}`;
+  // "-67 dBm": the figure held to its unit by a no-break space (#8457).
+  return unit ? `${value}\u00A0${unit}` : `${value}`;
 };
 
 interface StatusDotProps {
@@ -68,7 +72,9 @@ const StatusDot: FunctionComponent<StatusDotProps> = (
   props: StatusDotProps,
 ): ReactElement => {
   if (props.isGood === undefined) {
-    return <span className="text-gray-400">{props.text || "—"}</span>;
+    return (
+      <span className="text-gray-500">{props.text || <TableEmptyValue />}</span>
+    );
   }
 
   return (
@@ -290,7 +296,7 @@ const NetworkDeviceWiFi: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -472,7 +478,7 @@ const NetworkDeviceWiFi: FunctionComponent<
           return Boolean(radio.band || radio.bandText);
         },
         render: (radio: WifiRadioView): ReactNode => {
-          return radio.band || radio.bandText || "—";
+          return radio.band || radio.bandText || EMPTY_VALUE_MARK;
         },
       },
       numberColumn(translationKey("Channel"), (radio: WifiRadioView) => {
@@ -528,7 +534,7 @@ const NetworkDeviceWiFi: FunctionComponent<
           return Boolean(ssid.band || ssid.bandText);
         },
         render: (ssid: WifiSsidView): ReactNode => {
-          return ssid.band || ssid.bandText || "—";
+          return ssid.band || ssid.bandText || EMPTY_VALUE_MARK;
         },
       },
       numberColumn(translationKey("Clients"), (ssid: WifiSsidView) => {
@@ -584,7 +590,7 @@ const NetworkDeviceWiFi: FunctionComponent<
                 {tile.title}
               </div>
               <div className="mt-1 text-2xl font-semibold text-gray-900">
-                {tile.value}
+                {getFigure(tile.value)}
               </div>
             </div>
           );

@@ -66,7 +66,12 @@ import {
   OpenStackResourceKind,
   OpenStackServiceType,
 } from "Common/Types/OpenStack/OpenStackResourceKind";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Utils/Milliseconds";
 import {
   ResourceAttentionItem,
   ResourceAttentionSeverity,
@@ -330,15 +335,27 @@ function formatPercent(percent: number): string {
   return `${Math.round(percent)}%`;
 }
 
-// How long something has been in a state, as a reason and a list both write it.
-export function formatOpenStackDuration(minutes: number): string {
+/*
+ * How long something has been in a state, as a reason and a list both
+ * write it: "45m", "3h", "2d" in English, the reader's short unit and
+ * digits in their language ("45 Min.", "۲ روز"; #8455). A reason's
+ * sentence the reader's language has not worded yet puts the English back.
+ */
+export function formatOpenStackDuration(
+  minutes: number,
+  translator: Translator = getGlobalTranslator(),
+): string {
   if (minutes < 120) {
-    return `${Math.round(minutes)}m`;
+    return formatCompactDuration(translator, { minutes: Math.round(minutes) });
   }
   if (minutes < 48 * 60) {
-    return `${Math.round(minutes / 60)}h`;
+    return formatCompactDuration(translator, {
+      hours: Math.round(minutes / 60),
+    });
   }
-  return `${Math.round(minutes / (24 * 60))}d`;
+  return formatCompactDuration(translator, {
+    days: Math.round(minutes / (24 * 60)),
+  });
 }
 
 function factsOf(row: OpenStackResource): JSONObject {
@@ -1795,6 +1812,145 @@ export function getOpenStackHealth(
   items: Array<ResourceAttentionItem>,
 ): ResourceHealth {
   return getResourceAttentionHealth(items);
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * What the Overview's tiles count
+ * ---------------------------------------------------------------------------
+ *
+ * "APIs up · 3 workers down" and "up · 2 lost" said how many and nothing else
+ * (#9594). Pressed, each opens the parts it counts as Needs attention lists
+ * them, with why: chosen by the rows the count was made of, the way
+ * getOpenStackWorkerCounts and getOpenStackHypervisorCounts count them.
+ */
+function isCountedDown(row: OpenStackResource): boolean {
+  return (
+    !isOpenStackAdminDisabled(row.adminState) &&
+    isOpenStackServiceDown({ status: row.status, adminState: row.adminState })
+  );
+}
+
+/*
+ * The workers that are down: each on its own, and a service none of whose
+ * workers is up as the one row Needs attention gives it.
+ */
+export function getOpenStackWorkersDownItems(data: {
+  items: Array<ResourceAttentionItem>;
+  workers: Array<OpenStackResource>;
+}): Array<ResourceAttentionItem> {
+  const keys: Set<string> = new Set<string>();
+  for (const worker of data.workers) {
+    if (
+      worker.kind !== OpenStackResourceKind.Service ||
+      !isCountedDown(worker)
+    ) {
+      continue;
+    }
+    keys.add(`${worker.kind}/${worker.externalId}`);
+    // As getEveryWorkerDownItems keys a service whose every worker is down.
+    keys.add(`every-${worker.regionName || ""}-${worker.name || ""}`);
+  }
+  return data.items.filter((item: ResourceAttentionItem): boolean => {
+    return keys.has(item.key);
+  });
+}
+
+/*
+ * The hypervisors Nova lost, the capacity nobody can use, each as one host
+ * whose state is its nova-compute's: the nova-compute's own row of Needs
+ * attention where it lists one - down, and the instances and projects it
+ * held - else the host as assessOpenStackHost says it, a step from the
+ * hypervisor's page. A lost hypervisor's own row says nothing in Needs
+ * attention: its nova-compute already does.
+ */
+export function getOpenStackLostHypervisorItems(data: {
+  items: Array<ResourceAttentionItem>;
+  // What the items were read from: where a hypervisor's nova-compute is.
+  rows: Array<OpenStackResource>;
+  hypervisors: Array<OpenStackResource>;
+  now: Date;
+  routeFor?: OpenStackRouteFor | undefined;
+}): Array<ResourceAttentionItem> {
+  const hostKey: (
+    regionName: string | null | undefined,
+    host: string | null | undefined,
+  ) => string = (
+    regionName: string | null | undefined,
+    host: string | null | undefined,
+  ): string => {
+    return `${regionName || ""}/${getOpenStackShortHostName(host)}`;
+  };
+
+  const computeByHost: Map<string, OpenStackResource> = new Map();
+  for (const row of data.rows) {
+    const host: unknown = factsOf(row)["host"];
+    if (
+      row.kind === OpenStackResourceKind.Service &&
+      row.name === "nova-compute" &&
+      typeof host === "string"
+    ) {
+      computeByHost.set(hostKey(row.regionName, host), row);
+    }
+  }
+  const listed: Map<string, ResourceAttentionItem> = new Map(
+    data.items.map(
+      (item: ResourceAttentionItem): [string, ResourceAttentionItem] => {
+        return [item.key, item];
+      },
+    ),
+  );
+
+  const result: Array<ResourceAttentionItem> = [];
+  const seen: Set<string> = new Set<string>();
+  for (const hypervisor of data.hypervisors) {
+    if (
+      hypervisor.kind !== OpenStackResourceKind.Hypervisor ||
+      !isCountedDown(hypervisor)
+    ) {
+      continue;
+    }
+    const compute: OpenStackResource | undefined = computeByHost.get(
+      hostKey(
+        hypervisor.regionName,
+        hypervisor.hypervisorName || hypervisor.name,
+      ),
+    );
+    const own: ResourceAttentionItem | undefined = compute
+      ? listed.get(`${compute.kind}/${compute.externalId}`)
+      : undefined;
+    if (own) {
+      if (!seen.has(own.key)) {
+        seen.add(own.key);
+        result.push(own);
+      }
+      continue;
+    }
+    const assessment: OpenStackAssessment = assessOpenStackHost({
+      hypervisor: hypervisor,
+      compute: compute || null,
+      now: data.now,
+    });
+    if (!assessment.severity) {
+      continue;
+    }
+    const key: string = `${hypervisor.kind}/${hypervisor.externalId}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push({
+      key: key,
+      kind: KIND_WORDS[OpenStackResourceKind.Hypervisor] || KIND_HYPERVISOR,
+      icon: iconOf(OpenStackResourceKind.Hypervisor),
+      name: getOpenStackDisplayName(hypervisor),
+      detail: getOpenStackDetail(hypervisor),
+      severity: assessment.severity,
+      reasons: assessment.reasons,
+      route: data.routeFor?.(hypervisor),
+    });
+  }
+  return sortResourceAttention(result, OPENSTACK_ATTENTION_KIND_ORDER);
 }
 
 // A part's name as people know it, or its id when OpenStack gave it none.

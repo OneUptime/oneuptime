@@ -17,12 +17,14 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import { PublicNoteApprovalStatus } from "../../Types/StatusPage/PublicNoteApproval";
 import {
   Column,
   Entity,
@@ -328,53 +330,6 @@ export default class IncidentPublicNote extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "9d0e1f2a-b3c4-5d6e-af7b-8c9d0e1f2a3b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -472,15 +427,17 @@ export default class IncidentPublicNote extends BaseModel {
   })
   public attachments?: Array<File> = undefined;
 
+  /*
+   * Whether the subscribers were told about the note, and how it went
+   * (subscriberNotificationStatusMessage below): OneUptime's record of the
+   * notification, so nobody may give a new note either (#8907). The create
+   * decides it from shouldStatusPageSubscribersBeNotifiedOnNoteCreated -
+   * queued, or skipped saying why - and the job that sends it writes the
+   * rest. Editors may still write it back to Pending: that is how the
+   * dashboard sends it again (SubscriberNotificationResendAccess).
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateIncidentPublicNote,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -519,14 +476,7 @@ export default class IncidentPublicNote extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateIncidentPublicNote,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -779,6 +729,7 @@ export default class IncidentPublicNote extends BaseModel {
       "Unique identifier for the Slack message this note was created from (channel_id:message_ts). Used to prevent duplicate notes when multiple users react to the same message.",
     required: false,
     example: "C1234567890:1234567890.123456",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.LongText,
@@ -895,4 +846,185 @@ export default class IncidentPublicNote extends BaseModel {
     nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
+
+  /*
+   * Whether the note is published: shown on status pages, sent to
+   * subscribers, posted to chat channels and handed to workflows. False
+   * while it waits for approval, and after it is rejected, when its project
+   * asks for public notes to be approved (Types/StatusPage/PublicNoteApproval).
+   * True for every other note, as every note was before approval existed.
+   * Written by OneUptime alone: only an approval publishes a note.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentPublicNote,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    computed: true,
+    required: true,
+    isDefaultValueColumn: true,
+    defaultValue: true,
+    title: "Is Published",
+    description:
+      "Whether this note is published: shown on status pages and sent to subscribers. False while it waits for approval, or after it was rejected, when the project asks for public notes to be approved.",
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public isPublished?: boolean = undefined;
+
+  /*
+   * Where the note stands in its project's approval
+   * (PublicNoteApprovalStatus): empty for a note that needed none. On a
+   * published note, Waiting for Approval or Rejected is about an edit of it
+   * (pendingNote). Written by OneUptime: as a note or an edit is sent for
+   * approval - so an editor's write sets it, never what they send - and as
+   * an approver decides.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentPublicNote,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditIncidentPublicNote,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    computed: true,
+    required: false,
+    allowedValues: Object.values(PublicNoteApprovalStatus),
+    title: "Approval Status",
+    description:
+      "Where this note stands in the project's public note approval: WaitingForApproval, Approved or Rejected. Empty for a note that needed no approval. On a published note, WaitingForApproval or Rejected is about an edit of it (pendingNote).",
+    example: "WaitingForApproval",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    nullable: true,
+  })
+  public approvalStatus?: PublicNoteApprovalStatus = undefined;
+
+  /*
+   * The note's round of approval (PublicNoteApprovalRound): when it was
+   * sent and by whom, each step's approval and a rejection's reason.
+   * Written by OneUptime, as approvalStatus is.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentPublicNote,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditIncidentPublicNote,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    computed: true,
+    required: false,
+    title: "Approval",
+    description:
+      "This note's approval so far: when it was sent for approval and by whom (submittedAt, submittedByUserId), whether it is an edit of the published note (isEdit), each step's approval (approvals: stepId, userId, at, comment) and a rejection (rejection: userId, at, reason).",
+    example: {
+      submittedAt: "2026-10-08T10:07:00.000Z",
+      submittedByUserId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+      isEdit: false,
+      approvals: [
+        {
+          stepId: "a1b2c3d4-e5f6-4890-abcd-ef1234567890",
+          userId: "7c8d9e0f-a1b2-4c4d-9e5f-8a9b0c1d2e3f",
+          at: "2026-10-08T10:12:00.000Z",
+        },
+      ],
+    },
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public approval?: JSONObject = undefined;
+
+  /*
+   * An edit of this published note that waits for approval: the status
+   * page keeps showing `note` - the note as it was approved - and the edit
+   * takes its place once it is approved. Empty when no edit waits. Written
+   * by OneUptime: an editor's change of a published note's text lands here
+   * while the project asks for public notes to be approved.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadIncidentPublicNote,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditIncidentPublicNote,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.Markdown,
+    computed: true,
+    required: false,
+    title: "Edit Waiting for Approval",
+    description:
+      "An edit of this published note that waits for approval, in markdown. Status pages show the note as it was approved until the edit is approved. Empty when no edit waits.",
+    example:
+      "## Update - Fix Deployed\n\nWe have deployed a fix and are watching the results.",
+  })
+  @Column({
+    type: ColumnType.Markdown,
+    nullable: true,
+  })
+  public pendingNote?: string = undefined;
 }

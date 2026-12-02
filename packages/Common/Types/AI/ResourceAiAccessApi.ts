@@ -1,5 +1,6 @@
 import AiResourceType from "../ResourceAiAgent/AiResourceType";
 import { ResourceAiAccessStatus } from "../ResourceAiAgent/ResourceAiAccess";
+import { CloudWritePathProblem } from "../../Utils/AiRemediation/Resource/CloudOperationCatalog";
 
 /*
  * The dashboard-facing calls behind an infrastructure resource's AI pages
@@ -19,6 +20,12 @@ export const RESOURCE_AI_ACCESS_LOGS_PATH: string = "/resource-ai-access/logs";
 // Answers AiActivityInsights (Common/Types/AI/AiActivityInsights.ts).
 export const RESOURCE_AI_ACCESS_INSIGHTS_PATH: string =
   "/resource-ai-access/insights";
+/*
+ * A cloud account only: a new key for its Cloud AI agent, shown once
+ * (CloudAiAgentKeyResponse in Types/CloudConnection/CloudAiAgentKey).
+ */
+export const RESOURCE_AI_ACCESS_AGENT_KEY_PATH: string =
+  "/resource-ai-access/agent-key";
 
 export interface ResourceAiAccessRequest {
   // An AiResourceType value (an agent alias such as "docker" is accepted too).
@@ -47,6 +54,16 @@ export interface ResourceAiAccessTestResponse {
   results: Array<ResourceAiAccessTestCommandResult>;
   // The status after the test (it may have changed "Last verified").
   status: ResourceAiAccessStatus;
+  /*
+   * A cloud account's agent that reads, but whose every change would fail
+   * as it is set up: its write role, identity or account cannot be used
+   * (CloudWritePathProblem, from the first line of cloud whoami's output).
+   * The commands worked, so ok is true, and message says what to fix; the
+   * page says it in amber instead of "The connection works". Absent when
+   * changes can run, and for an agent too old to say, whose test reads as
+   * it always did.
+   */
+  writePathProblem?: CloudWritePathProblem | undefined;
 }
 
 // POST /resource-ai-access/reset-agent.
@@ -133,6 +150,13 @@ export interface ResourceAiLogFix {
    * a fix that waited for approval ran. Absent when nobody approved it.
    */
   approvedByName?: string | undefined;
+  /*
+   * A fix that waits for approval, and was approved once already: when the
+   * first of the two approvals a riskier fix needs was given, so the page
+   * says it waits for a second (Project.requireTwoApprovalsForRiskierFixes).
+   * Absent on every other fix.
+   */
+  firstApprovedAt?: string | undefined;
   incidentId?: string | undefined;
   alertId?: string | undefined;
 }
@@ -151,4 +175,12 @@ export interface ResourceAiLogs {
     investigation: number;
     remediation: number;
   };
+  /*
+   * How many of the commands AI ran on the resource the caller may not
+   * read, so the page's list of them says it leaves those out: another
+   * person's AI chat's, or one about a private incident or alert they don't
+   * see (RunnerJobService.countJobsHiddenFrom, #9155). Only the number.
+   * Absent for a caller who may not read Runner jobs at all.
+   */
+  hiddenCommandCount?: number | undefined;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 
 /*
  * The VMware product is a lazy-loaded route group mirroring the Proxmox
@@ -308,10 +309,17 @@ describe("every route is actually mounted", () => {
   });
 
   test("App.tsx mounts the product router at the product root", () => {
-    const app: string = squash(readSource("App.tsx"));
-
-    expect(app).toContain("RouteMap[PageMap.VMWARE_ROOT]");
-    expect(app).toContain("<VMwareRoutes {...commonPageProps} />");
+    expect(
+      routesAt(
+        pageRoutesIn(path.join(DASHBOARD_SRC, "App.tsx")),
+        routeMapPath("VMWARE_ROOT"),
+      ),
+    ).toEqual([
+      {
+        path: routeMapPath("VMWARE_ROOT"),
+        element: "<VMwareRoutes {...commonPageProps} />",
+      },
+    ]);
     expect(dense(readSource("App.tsx"))).toContain(
       'lazy(()=>{returnimport("./Routes/VMwareRoutes");})',
     );
@@ -481,8 +489,8 @@ describe("the navbar entry is translated everywhere", () => {
       return file.endsWith(".json");
     });
 
-  test("all 17 locale files are present", () => {
-    expect(localeFiles.length).toBe(17);
+  test("all 18 locale files are present", () => {
+    expect(localeFiles.length).toBe(18);
   });
 
   test.each(localeFiles)("%s carries the VMware nav keys", (file: string) => {
@@ -573,9 +581,7 @@ describe("the install guide embeds the real agent configuration", () => {
      * be copied verbatim into a real install.
      */
     expect(markdownSource).toContain("ONEUPTIME_URL=${data.oneuptimeUrl}");
-    expect(markdownSource).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}",
-    );
+    expect(markdownSource).toContain("ONEUPTIME_INGESTION_KEY=${data.apiKey}");
     expect(markdownSource).not.toContain("your-telemetry-ingestion-key");
     expect(markdownSource).not.toContain("<YOUR_API_KEY>");
   });
@@ -612,7 +618,7 @@ describe("the install guide embeds the real agent configuration", () => {
       "send_batch_size: 8192",
       "processors: [memory_limiter, resource, batch]",
       'endpoint: "${env:ONEUPTIME_URL}/otlp"',
-      'x-oneuptime-token: "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"',
+      'x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"',
     ]) {
       expect(collectorConfig).toContain(line);
       expect(unescaped).toContain(line);
@@ -621,7 +627,13 @@ describe("the install guide embeds the real agent configuration", () => {
     const imageMatch: RegExpMatchArray | null = compose.match(/image:\s*(\S+)/);
     expect(imageMatch).not.toBeNull();
     expect(unescaped).toContain(`image: ${imageMatch![1]}`);
-    expect(unescaped).toContain("container_name: oneuptime-vmware-agent");
+    // Read from .env, so a second vCenter's agent runs under names of its own (#11434).
+    expect(unescaped).toContain(
+      "container_name: ${VMWARE_AGENT_CONTAINER_NAME:-oneuptime-vmware-agent}",
+    );
+    expect(compose).toContain(
+      "container_name: ${VMWARE_AGENT_CONTAINER_NAME:-oneuptime-vmware-agent}",
+    );
   });
 
   test("the config forbids splitting a scrape across exports", () => {
@@ -669,7 +681,7 @@ describe("the install guide embeds the real agent configuration", () => {
   test("the guide documents every agent environment variable", () => {
     for (const variable of [
       "ONEUPTIME_URL",
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "VMWARE_VCENTER_NAME",
       "VCENTER_ENDPOINT",
       "VCENTER_USERNAME",

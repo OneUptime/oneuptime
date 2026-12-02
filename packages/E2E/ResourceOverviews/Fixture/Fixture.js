@@ -50,9 +50,9 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import ServiceLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Service/View/Layout";
 import ServiceOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Service/View/Index";
 import DatabaseLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Database/View/Layout";
@@ -87,6 +87,7 @@ import {
   getOpenStackPlacementScenario,
   getOpenStackPlacementsOfService,
 } from "../../SuiteHelpers/OpenStackPlacement";
+import { getUsedByRelations } from "Common/Types/UsedBy/UsedBy";
 
 /*
  * ---------------------------------------------------------------------------
@@ -578,6 +579,11 @@ function matches(record, query) {
 
 const store = {
   Service: [service, ...callerServices],
+  ServiceCustomField: [],
+  CloudApp: [],
+  InventoryItem: [],
+  DataStore: [],
+  CloudResource: [],
   DatabaseServer: [database],
   DatabaseServerEndpoint: databaseEndpoints,
   MessageQueue: [queue],
@@ -615,9 +621,14 @@ const store = {
   Incident: [],
   Alert: [],
   ScheduledMaintenance: [],
-  // What the Recommendations menu item reads: no monitors, nothing dismissed.
+  /*
+   * What the Recommendations menu item weighs: no monitors (the coverage it
+   * asks the server for), nothing dismissed.
+   */
   Monitor: [],
   RecommendationDismissal: [],
+  // The service's notes for OneUptime AI (#7672): the team wrote none yet.
+  ServiceAINote: [],
 };
 
 for (const name of ARCHIVABLE_VALUE_TABLE_NAMES) {
@@ -798,6 +809,30 @@ function ok(data) {
   return new HTTPResponse(200, data, {});
 }
 
+/*
+ * What refers to the record a page is about ("Used by", #6813): GET
+ * /used-by/:recordKind/:recordId, answered as UsedByService answers for a
+ * record nothing refers to - every relation of the kind, each empty - so
+ * the page's Used by card says what to do next.
+ */
+function usedByNothing(url) {
+  const parts = String(url).split("/used-by/")[1].split("?")[0].split("/");
+
+  return {
+    recordKind: parts[0],
+    recordId: parts[1],
+    groups: getUsedByRelations(parts[0]).map((description) => {
+      return {
+        relation: description.relation,
+        rowKind: description.rowKind,
+        count: 0,
+        hiddenCount: 0,
+        rows: [],
+      };
+    }),
+  };
+}
+
 async function handleApi(method, options) {
   const url = options.url.toString();
   const parsed = new URL(url, window.location.origin);
@@ -810,6 +845,14 @@ async function handleApi(method, options) {
     parsed.pathname.endsWith("/data-observability/stores/of-database-server")
   ) {
     return ok({ stores: [] });
+  }
+
+  // ServiceRuntimeCard's topology lookup (#11677): no runs-on edges here.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/topology/entity/all-time")
+  ) {
+    return ok({ entity: null, sections: {} });
   }
 
   // The logs and exceptions charts: nothing in this half hour.
@@ -893,6 +936,34 @@ async function handleApi(method, options) {
     });
   }
 
+  // What refers to the service (its Used by card).
+  if (method === "GET" && parsed.pathname.includes("/used-by/")) {
+    return ok(usedByNothing(parsed.pathname));
+  }
+
+  /*
+   * What OneUptime AI learned about the service (#7672, GET
+   * /service-knowledge/:serviceId), as the server answers for a service with
+   * no resolved incident or alert to learn from: no failures yet.
+   */
+  if (method === "GET" && parsed.pathname.includes("/service-knowledge/")) {
+    return ok({
+      serviceId: parsed.pathname.split("/service-knowledge/")[1].split("/")[0],
+      failures: [],
+    });
+  }
+
+  // Which recommended monitors the resource has already, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -919,14 +990,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

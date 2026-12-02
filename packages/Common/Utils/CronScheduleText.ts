@@ -1,8 +1,10 @@
 import CronTab, { CronScheduleShape } from "./CronTab";
 import {
+  ReaderDateTimeFormat,
+  getDateTimeFormat,
   getDateLocale,
   isEnglishDateLanguage,
-  writeDigitsInLocale,
+  writeClockInLocale,
 } from "../Types/DateLanguage";
 import {
   composedValue,
@@ -10,6 +12,7 @@ import {
   translationKey,
   Translator,
 } from "../Types/Translator";
+import { withDurationWordsHeld } from "../Types/NoBreakSpaces";
 
 /*
  * A cron schedule in words, in a reader's language: "Alle 5 Minuten", "Jede
@@ -32,7 +35,9 @@ import {
  * which is cron's own terms rather than a sentence.
  *
  * Without a translator, and in English, this is getHumanReadableDescription
- * word for word. Null when the expression cannot be parsed.
+ * word for word, each figure held to the duration's word after it ("Every
+ * 5 minutes", #8695), as CronTab holds it. Null when the expression cannot
+ * be parsed.
  */
 
 // 1 January 2023 was a Sunday: weekday 0.
@@ -50,18 +55,20 @@ const formatEach: (data: {
   options: Intl.DateTimeFormatOptions;
   toDate: (value: number) => Date;
 }): Array<string> | null => {
-  try {
-    const format: Intl.DateTimeFormat = new Intl.DateTimeFormat(data.locale, {
-      ...data.options,
-      timeZone: "UTC",
-    });
+  // Words of the calendar, not instants: read at UTC.
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: data.locale,
+    timezones: ["UTC"],
+    options: data.options,
+  });
 
-    return data.values.map((value: number): string => {
-      return format.format(data.toDate(value));
-    });
-  } catch {
+  if (!format) {
     return null;
   }
+
+  return data.values.map((value: number): string => {
+    return format.format(data.toDate(value));
+  });
 };
 
 /*
@@ -152,7 +159,7 @@ const figuresInSentence: (english: string) => ComposedValue = (
 
     return locale.startsWith("en-")
       ? english
-      : writeDigitsInLocale(english, locale);
+      : writeClockInLocale(english, locale);
   });
 };
 
@@ -192,11 +199,20 @@ const formatDayOfMonth: (day: number, locale: string) => string | null = (
   day: number,
   locale: string,
 ): string | null => {
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: locale,
+    timezones: ["UTC"],
+    options: { day: "numeric", month: "long" },
+  });
+
+  if (!format) {
+    return null;
+  }
+
   try {
-    const parts: Array<Intl.DateTimeFormatPart> = new Intl.DateTimeFormat(
-      locale,
-      { day: "numeric", month: "long", timeZone: "UTC" },
-    ).formatToParts(new Date(Date.UTC(2023, 0, day)));
+    const parts: Array<Intl.DateTimeFormatPart> = format.formatToParts(
+      new Date(Date.UTC(2023, 0, day)),
+    );
     const index: number = parts.findIndex(
       (part: Intl.DateTimeFormatPart): boolean => {
         return part.type === "day";
@@ -437,7 +453,7 @@ const describeShape: (data: {
 
       return t.translateTemplate(EVERY_YEAR, {
         dates: joinInLocale(dates, locale),
-        time: writeDigitsInLocale(
+        time: writeClockInLocale(
           CronTab.describeTimeOfDay(shape.hour, shape.minute),
           locale,
         ),
@@ -470,9 +486,15 @@ export const describeCronSchedule: (
     return english;
   }
 
-  return describeShape({
-    shape: shape,
-    english: english,
-    translator: translator,
-  });
+  /*
+   * The English sentence a template writes keeps its plain spaces: hold its
+   * figures as CronTab's English does. A language's own words are its own.
+   */
+  return withDurationWordsHeld(
+    describeShape({
+      shape: shape,
+      english: english,
+      translator: translator,
+    }),
+  );
 };

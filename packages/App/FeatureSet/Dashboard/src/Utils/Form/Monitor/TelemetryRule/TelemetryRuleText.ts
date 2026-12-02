@@ -6,7 +6,9 @@ import {
   FORECAST_HORIZON_IN_HOURS_OPTIONS,
 } from "Common/Types/Monitor/CriteriaFilter";
 import { isExceptionMeasure } from "Common/Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
   TelemetryAlertRuleAction,
@@ -22,12 +24,15 @@ import {
 } from "Common/Types/DateLanguage";
 import { TelemetryRulePreviewSummary } from "Common/Types/Monitor/TelemetryRulePreview";
 import {
+  getGlobalTranslator,
   TemplateValue,
   TranslatableTerm,
   translatableTerm,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Milliseconds";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * The words of a telemetry monitor's rule editor - "When to alert" and
@@ -110,12 +115,16 @@ export const TELEMETRY_RULE_WINDOW_OPTIONS: Array<TelemetryRuleWindowOption> = [
 
 /*
  * The window options for a rule, with the one it holds added when the API
- * stored another length (90 seconds), so the dropdown never drops it.
+ * stored another length (90 seconds), so the dropdown never drops it: "90s"
+ * in English, the reader's short unit and digits in their language ("90
+ * Sek.", "۹۰ ثانیه"; #8455).
  */
 export const getWindowOptions: (
   current: number | undefined,
+  translator?: Translator,
 ) => Array<TelemetryRuleWindowOption> = (
   current: number | undefined,
+  translator: Translator = getGlobalTranslator(),
 ): Array<TelemetryRuleWindowOption> => {
   if (
     !current ||
@@ -130,7 +139,14 @@ export const getWindowOptions: (
 
   return [
     ...TELEMETRY_RULE_WINDOW_OPTIONS,
-    { value: current, label: `${current}s` },
+    {
+      value: current,
+      label: formatCompactDuration(
+        translator,
+        { seconds: current },
+        { decimals: 3, dropTrailingZeros: true },
+      ),
+    },
   ].sort((a: TelemetryRuleWindowOption, b: TelemetryRuleWindowOption) => {
     return a.value - b.value;
   });
@@ -164,7 +180,7 @@ export const formatWindow: (
       part: { count, unit: whole.unit },
       locale: translator.language || "en",
       unitDisplay: "long",
-    }) || `${count} ${whole.unit}${count === 1 ? "" : "s"}`
+    }) || `${count}${NO_BREAK_SPACE}${whole.unit}${count === 1 ? "" : "s"}`
   );
 };
 
@@ -205,6 +221,8 @@ const METRIC_COMPARISON_LABELS: Record<string, string> = {
   [FilterType.LessThanOrEqualTo]: translationKey("At or below"),
   [FilterType.EqualTo]: translationKey("Exactly"),
   [FilterType.NotEqualTo]: translationKey("Anything but"),
+  [FilterType.IsEmpty]: translationKey("Has no data"),
+  [FilterType.IsNotEmpty]: translationKey("Has data"),
   [FilterType.AnomalouslyHigh]: translationKey("Unusually high"),
   [FilterType.AnomalouslyLow]: translationKey("Unusually low"),
   [FilterType.Anomalous]: translationKey("Unusually high or low"),
@@ -287,13 +305,16 @@ export const getComparisonChoices: (data: {
   monitorType: MonitorType;
   measure?: CheckOn | null | undefined;
   current?: FilterType | undefined;
+  // A PromQL step: no anomaly conditions (TelemetryAlertRuleUtil).
+  isPromQL?: boolean | undefined;
 }) => Array<TelemetryRuleChoice<FilterType>> = (data: {
   monitorType: MonitorType;
   measure?: CheckOn | null | undefined;
   current?: FilterType | undefined;
+  isPromQL?: boolean | undefined;
 }): Array<TelemetryRuleChoice<FilterType>> => {
   const labels: Record<string, string> =
-    data.monitorType === MonitorType.Metrics
+    MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)
       ? METRIC_COMPARISON_LABELS
       : COUNT_COMPARISON_LABELS;
 
@@ -425,12 +446,27 @@ export const TelemetryRuleCopy: {
   newExceptionCountTitle: string;
   regressedExceptionCountTitle: string;
   exceptionIncreaseTitle: string;
+  sessionsWithExceptionsTitle: string;
+  installsWithExceptionsTitle: string;
   exceptionMeasureTitle: string;
   exceptionMeasureCount: string;
   exceptionMeasureNew: string;
   exceptionMeasureRegressed: string;
   exceptionMeasureIncrease: string;
+  exceptionMeasureSessions: string;
+  exceptionMeasureInstalls: string;
   exceptionMeasureNoPreview: string;
+  profileCountTitle: string;
+  profileFunctionShareTitle: string;
+  profileMeasureCount: string;
+  profileMeasureFunctionShare: string;
+  securityEventCountTitle: string;
+  llmBadAnswerPercentTitle: string;
+  llmBadAnswerCountTitle: string;
+  llmAnswerCountTitle: string;
+  llmMeasureBadPercent: string;
+  llmMeasureBadCount: string;
+  llmMeasureTotalCount: string;
   metricValueTitle: string;
   windowTitle: string;
   metricTitle: string;
@@ -467,8 +503,13 @@ export const TelemetryRuleCopy: {
     "The rule this monitor checks every minute.",
   ),
   whatHappensTitle: translationKey("What happens"),
+  /*
+   * True whatever the project has: its on-call rules page their policies
+   * whether a policy is picked here or not (#7055), and When this goes
+   * down, under the criteria, says who that is.
+   */
   whatHappensDescription: translationKey(
-    "An alert or incident notifies its owners, or the project's owners when it has none. Pick an on-call policy to page whoever is on call.",
+    "An alert or incident notifies its owners, or the Project Owners when it has none. Your on-call rules page their policies, and a policy picked here is paged too.",
   ),
   conditionTitle: translationKey("Condition"),
   logCountTitle: translationKey("Number of logs"),
@@ -479,14 +520,33 @@ export const TelemetryRuleCopy: {
     "Number of exceptions that came back",
   ),
   exceptionIncreaseTitle: translationKey("Rise over the usual (in %)"),
+  sessionsWithExceptionsTitle: translationKey(
+    "Sessions with an exception (in %)",
+  ),
+  installsWithExceptionsTitle: translationKey(
+    "Installs with an exception (in %)",
+  ),
   exceptionMeasureTitle: translationKey("Alert on"),
   exceptionMeasureCount: translationKey("Exceptions"),
   exceptionMeasureNew: translationKey("New exceptions"),
   exceptionMeasureRegressed: translationKey("Exceptions that came back"),
   exceptionMeasureIncrease: translationKey("A rise over the usual"),
+  exceptionMeasureSessions: translationKey("A share of sessions"),
+  exceptionMeasureInstalls: translationKey("A share of installs"),
   exceptionMeasureNoPreview: translationKey(
-    "The chart shows how many exceptions happened. It is not drawn for new exceptions, exceptions that came back or a rise over the usual.",
+    "The chart shows how many exceptions happened. It is not drawn for new exceptions, exceptions that came back, a rise over the usual or a share of sessions or installs.",
   ),
+  profileCountTitle: translationKey("Number of profiles"),
+  profileFunctionShareTitle: translationKey("Function share (in %)"),
+  profileMeasureCount: translationKey("Profiles"),
+  profileMeasureFunctionShare: translationKey("Function share (in %)"),
+  securityEventCountTitle: translationKey("Number of security events"),
+  llmBadAnswerPercentTitle: translationKey("Bad AI answers (in %)"),
+  llmBadAnswerCountTitle: translationKey("Number of bad AI answers"),
+  llmAnswerCountTitle: translationKey("Number of AI answers"),
+  llmMeasureBadPercent: translationKey("Bad AI answers (in %)"),
+  llmMeasureBadCount: translationKey("Bad AI answers"),
+  llmMeasureTotalCount: translationKey("AI answers"),
   metricValueTitle: translationKey("Value"),
   windowTitle: translationKey("Time window"),
   metricTitle: translationKey("Metric"),
@@ -613,7 +673,7 @@ export const getRuleSentence: (data: {
 }): string => {
   const { translator, rule } = data;
 
-  if (data.monitorType === MonitorType.Metrics) {
+  if (MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)) {
     return getMetricRuleSentence(data);
   }
 
@@ -777,14 +837,137 @@ export const getRuleSentence: (data: {
         "Alerts when the number of matching exceptions in {{window}} is {{comparison}} {{count}}.",
         { window, count, comparison: translatableTerm(comparison) },
       );
+    case MonitorType.Profiles:
+      if (rule.measure === CheckOn.ProfileFunctionShare) {
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the function's share of profile samples in {{window}} is {{comparison}} the percent you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the function's share of profile samples in {{window}} is {{comparison}} {{count}}%.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no matching profiles arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any matching profile arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of matching profiles in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of matching profiles in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    case MonitorType.SecurityEvents:
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no matching security events arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any matching security event arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of matching security events in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of matching security events in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    case MonitorType.Llm: {
+      const llmMeasure: CheckOn = rule.measure || CheckOn.LlmBadAnswerPercent;
+
+      if (llmMeasure === CheckOn.LlmBadAnswerPercent) {
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the share of bad AI answers in {{window}} is {{comparison}} the percent you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the share of bad AI answers in {{window}} is {{comparison}} {{count}}%.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+
+      if (llmMeasure === CheckOn.LlmBadAnswerCount) {
+        if (isNone) {
+          return translator.translateTemplate(
+            "Alerts when no bad AI answers occur in {{window}}.",
+            { window },
+          );
+        }
+        if (isAny) {
+          return translator.translateTemplate(
+            "Alerts when any bad AI answer occurs in {{window}}.",
+            { window },
+          );
+        }
+        if (!hasCount) {
+          return translator.translateTemplate(
+            "Alerts when the number of bad AI answers in {{window}} is {{comparison}} the number you enter.",
+            { window, comparison: translatableTerm(comparison) },
+          );
+        }
+        return translator.translateTemplate(
+          "Alerts when the number of bad AI answers in {{window}} is {{comparison}} {{count}}.",
+          { window, count, comparison: translatableTerm(comparison) },
+        );
+      }
+
+      if (isNone) {
+        return translator.translateTemplate(
+          "Alerts when no AI answers arrive in {{window}}.",
+          { window },
+        );
+      }
+      if (isAny) {
+        return translator.translateTemplate(
+          "Alerts when any AI answer arrives in {{window}}.",
+          { window },
+        );
+      }
+      if (!hasCount) {
+        return translator.translateTemplate(
+          "Alerts when the number of AI answers in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison: translatableTerm(comparison) },
+        );
+      }
+      return translator.translateTemplate(
+        "Alerts when the number of AI answers in {{window}} is {{comparison}} {{count}}.",
+        { window, count, comparison: translatableTerm(comparison) },
+      );
+    }
     default:
       return "";
   }
 };
 
 /*
- * An Exceptions rule on new exceptions, exceptions that came back, or the
- * rise over the usual count (ExceptionMonitorEvaluation), said back.
+ * An Exceptions rule on new exceptions, exceptions that came back, the rise
+ * over the usual count or the share of sessions with an exception
+ * (ExceptionMonitorEvaluation), said back.
  */
 const getExceptionMeasureSentence: (data: {
   measure: CheckOn;
@@ -820,6 +1003,35 @@ const getExceptionMeasureSentence: (data: {
         )
       : translator.translateTemplate(
           "Alerts when the number of matching exceptions seen for the first time in {{window}} is {{comparison}} the number you enter.",
+          { window, comparison },
+        );
+  }
+
+  /*
+   * A mobile app's crash rate, with a crash's filters (#9716). A share, so
+   * "at least 1" is 1%, not any session: no "any" sentence of its own.
+   */
+  if (data.measure === CheckOn.SessionsWithExceptionsPercent) {
+    return data.hasCount
+      ? translator.translateTemplate(
+          "Alerts when the share of the sessions in {{window}} with a matching exception is {{comparison}} {{count}}%.",
+          { window, count, comparison },
+        )
+      : translator.translateTemplate(
+          "Alerts when the share of the sessions in {{window}} with a matching exception is {{comparison}} the percent you enter.",
+          { window, comparison },
+        );
+  }
+
+  // The same rate per install (#9924): a share too, with no "any" sentence.
+  if (data.measure === CheckOn.InstallsWithExceptionsPercent) {
+    return data.hasCount
+      ? translator.translateTemplate(
+          "Alerts when the share of the installs in {{window}} with a matching exception is {{comparison}} {{count}}%.",
+          { window, count, comparison },
+        )
+      : translator.translateTemplate(
+          "Alerts when the share of the installs in {{window}} with a matching exception is {{comparison}} the percent you enter.",
           { window, comparison },
         );
   }
@@ -891,6 +1103,20 @@ const getMetricRuleSentence: (data: {
     METRIC_AGGREGATION_TERMS[
       rule.metricAggregationType || EvaluateOverTimeType.AllValues
     ] || "";
+
+  if (rule.filterType === FilterType.IsEmpty) {
+    return translator.translateTemplate(
+      "Alerts when {{metric}} has no data over the last {{window}}.",
+      { window, metric },
+    );
+  }
+
+  if (rule.filterType === FilterType.IsNotEmpty) {
+    return translator.translateTemplate(
+      "Alerts when {{metric}} has data over the last {{window}}.",
+      { window, metric },
+    );
+  }
 
   if (rule.filterType === FilterType.AnomalouslyHigh) {
     return translator.translateTemplate(
@@ -1004,6 +1230,40 @@ export const getCountTitle: (
     if (measure === CheckOn.ExceptionCountIncreasePercent) {
       return TelemetryRuleCopy.exceptionIncreaseTitle;
     }
+
+    if (measure === CheckOn.SessionsWithExceptionsPercent) {
+      return TelemetryRuleCopy.sessionsWithExceptionsTitle;
+    }
+
+    if (measure === CheckOn.InstallsWithExceptionsPercent) {
+      return TelemetryRuleCopy.installsWithExceptionsTitle;
+    }
+  }
+
+  if (MonitorTypeHelper.isMetricBackedMonitor(monitorType)) {
+    return TelemetryRuleCopy.metricValueTitle;
+  }
+
+  if (monitorType === MonitorType.Profiles) {
+    return measure === CheckOn.ProfileFunctionShare
+      ? TelemetryRuleCopy.profileFunctionShareTitle
+      : TelemetryRuleCopy.profileCountTitle;
+  }
+
+  if (monitorType === MonitorType.SecurityEvents) {
+    return TelemetryRuleCopy.securityEventCountTitle;
+  }
+
+  if (monitorType === MonitorType.Llm) {
+    if (measure === CheckOn.LlmBadAnswerCount) {
+      return TelemetryRuleCopy.llmBadAnswerCountTitle;
+    }
+
+    if (measure === CheckOn.LlmAnswerCount) {
+      return TelemetryRuleCopy.llmAnswerCountTitle;
+    }
+
+    return TelemetryRuleCopy.llmBadAnswerPercentTitle;
   }
 
   switch (monitorType) {
@@ -1011,8 +1271,6 @@ export const getCountTitle: (
       return TelemetryRuleCopy.spanCountTitle;
     case MonitorType.Exceptions:
       return TelemetryRuleCopy.exceptionCountTitle;
-    case MonitorType.Metrics:
-      return TelemetryRuleCopy.metricValueTitle;
     default:
       return TelemetryRuleCopy.logCountTitle;
   }
@@ -1083,7 +1341,7 @@ export const formatPreviewRange: (
         part: { count: hours, unit: "hour" },
         locale: translator.language || "en",
         unitDisplay: "long",
-      }) || `${hours} hour${hours === 1 ? "" : "s"}`
+      }) || `${hours}${NO_BREAK_SPACE}hour${hours === 1 ? "" : "s"}`
     );
   }
 
@@ -1192,7 +1450,7 @@ export const formatDuration: (
     }) ||
     parts
       .map((part: DurationTextPart) => {
-        return `${part.count} ${part.unit}${part.count === 1 ? "" : "s"}`;
+        return `${part.count}${NO_BREAK_SPACE}${part.unit}${part.count === 1 ? "" : "s"}`;
       })
       .join(", ")
   );

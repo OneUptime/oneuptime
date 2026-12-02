@@ -72,6 +72,8 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const DASHBOARD_LOCALES: string = path.join(
   __dirname,
@@ -94,12 +96,20 @@ const readLocale: (code: string) => Locale = (code: string): Locale => {
   ) as Locale;
 };
 
-const ROLE_TITLES: Array<string> =
-  PermissionHelper.getRolePermissionProps().map(
-    (props: PermissionProps): string => {
-      return props.title;
+/*
+ * The roles a lock names as roles: the built-in ones, and the products'
+ * levels (#10289), a project-wide role kept to one product's records.
+ */
+const ROLE_TITLES: Array<string> = [
+  ...PermissionHelper.getRolePermissionProps(),
+  ...PermissionHelper.getAllPermissionProps().filter(
+    (props: PermissionProps): boolean => {
+      return isProductLevelPermission(props.permission);
     },
-  );
+  ),
+].map((props: PermissionProps): string => {
+  return props.title;
+});
 
 const isRoleTitle: (title: string) => boolean = (title: string): boolean => {
   return ROLE_TITLES.includes(title);
@@ -131,7 +141,14 @@ describe("what a lock names (getPermissionsToName)", () => {
     } as PermissionsToName);
   });
 
-  test("two permissions of its own: both, in the list's order, and no role", () => {
+  test("several permissions of its own: each, in the list's order, and no role", () => {
+    /*
+     * The Project's list holds Edit Incoming Request Secret for the one
+     * column it opens, requireIncomingRequestSecret (#8502), as it holds
+     * Manage Billing for the billing columns, and Security Admin for the
+     * hourly limit of automatic blocks (#10746) - a role, so never one of
+     * the permissions a refusal names.
+     */
     const list: Array<Permission> = new Project().getUpdatePermissions();
 
     expect(PermissionGate.getPermissionTitles(list)).toEqual([
@@ -141,9 +158,15 @@ describe("what a lock names (getPermissionsToName)", () => {
       "Billing Member",
       "Manage Billing",
       "Edit Project",
+      "Edit Incoming Request Secret",
+      "Security Admin",
     ]);
     expect(PermissionGate.getPermissionsToName(list)).toEqual({
-      titles: ["Manage Billing", "Edit Project"],
+      titles: [
+        "Manage Billing",
+        "Edit Project",
+        "Edit Incoming Request Secret",
+      ],
       areRoles: false,
     });
   });
@@ -214,7 +237,9 @@ describe("the sentence every lock ends with (getNeededPermissionsSentence)", () 
       PermissionGate.getNeededPermissionsSentence(
         new Project().getUpdatePermissions(),
       ),
-    ).toBe("You need one of these permissions: Manage Billing, Edit Project.");
+    ).toBe(
+      "You need one of these permissions: Manage Billing, Edit Project, Edit Incoming Request Secret.",
+    );
   });
 
   test("one role, and several", () => {
@@ -353,6 +378,58 @@ describe("a gate of the caller's own (getRefusalReason)", () => {
 });
 
 /*
+ * A refusal with a title of its own - a no-access state's lock and "You
+ * don't have access to this list" - says only what would allow it: no
+ * first sentence before it, and no space where one would have been.
+ */
+describe("what would allow a refusal that has its own title (getAllowingSentence)", () => {
+  test("the permission to ask for, and no role beside it", () => {
+    expect(
+      PermissionGate.getAllowingSentence({
+        permissions: [
+          Permission.ProjectOwner,
+          Permission.ProjectAdmin,
+          Permission.ProjectMember,
+          Permission.Viewer,
+          Permission.RunbookAdmin,
+          Permission.RunbookMember,
+          Permission.RunbookViewer,
+          Permission.ReadRunbookExecution,
+        ],
+        options: {
+          held: {
+            allowed: [],
+            allowedProjectWide: [],
+            blocked: [],
+            blockedForSomeLabels: [],
+          },
+        },
+      }),
+    ).toBe("You need this permission: Read Runbook Execution.");
+  });
+
+  test("a team's block, where one is what refuses", () => {
+    expect(
+      PermissionGate.getAllowingSentence({
+        permissions: [Permission.ProjectOwner, Permission.ReadRunbookExecution],
+        options: {
+          held: {
+            allowed: [Permission.ReadRunbookExecution],
+            allowedProjectWide: [Permission.ReadRunbookExecution],
+            blocked: [Permission.ReadRunbookExecution],
+            blockedForSomeLabels: [],
+          },
+        },
+      }),
+    ).toBe("A team you are on blocks Read Runbook Execution.");
+  });
+
+  test("nothing at all with nothing to name", () => {
+    expect(PermissionGate.getAllowingSentence({ permissions: [] })).toBe("");
+  });
+});
+
+/*
  * The rule held across the product: every database model's create, read,
  * update and delete list. A lock never names a built-in role beside a
  * permission of the list's own, and names every role only when the list
@@ -456,24 +533,7 @@ describe("every database model's lists", () => {
  * it is (the permission picker keeps them in English).
  */
 describe("in the reader's language", () => {
-  const LANGUAGES: Array<string> = [
-    "de",
-    "fr",
-    "es",
-    "it",
-    "pt",
-    "nl",
-    "da",
-    "no",
-    "sv",
-    "ru",
-    "ja",
-    "ko",
-    "zh-CN",
-    "zh-TW",
-    "hi",
-    "fa",
-  ];
+  const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
   test.each(LANGUAGES)("%s translates the four sentences", (code: string) => {
     const locale: Locale = readLocale(code);
@@ -531,7 +591,7 @@ describe("in the reader's language", () => {
           permissions: new Project().getUpdatePermissions(),
         }),
       ).toBe(
-        "Sie haben keine Berechtigung, diese Einstellungen zu ändern. Sie benötigen eine dieser Berechtigungen: Manage Billing, Edit Project.",
+        "Sie haben keine Berechtigung, diese Einstellungen zu ändern. Sie benötigen eine dieser Berechtigungen: Manage Billing, Edit Project, Edit Incoming Request Secret.",
       );
     } finally {
       await i18next.changeLanguage("en");

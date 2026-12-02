@@ -1,4 +1,6 @@
 import PageComponentProps from "../../PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
@@ -31,12 +33,13 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import OneUptimeDate from "Common/Types/Date";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -57,6 +60,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -74,10 +78,10 @@ import {
   RESOURCE_HERO_TOP_ROW_CLASS_NAME,
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
-import {
-  getResourceConnectionLabel,
-  getResourceHealthLabel,
-} from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import { getResourceConnectionLabel } from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import ResourceHealthPill, {
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -86,11 +90,17 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
+import VMwareStorageCapacityCard from "../../../Components/VMware/VMwareStorageCapacityCard";
 import GoldenMetricTile, {
   GoldenMetricTileTone,
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/VMwareMetricDescriptions";
 import {
   VMwareInventorySummary as VMwareInventoryCounts,
@@ -105,17 +115,33 @@ import {
 } from "../Utils/VMwareResourceUtils";
 import {
   VMWARE_CPU_READY_WARNING_PERCENT,
-  VMWARE_DATASTORE_CRITICAL_PERCENT,
-  VMWARE_DATASTORE_WARNING_PERCENT,
+  getVMwareThresholdLine,
+  VMwareHostState,
   findVMwareDatacenter,
   getVMwareAttentionItems,
   getVMwareDatastorePercent,
   getVMwareHealth,
+  getVMwareHostProblemItems,
+  getVMwareRulesOf,
   getVMwareHostState,
   hasFreshVMwareReadings,
   isVMwareHostRunning,
 } from "../Utils/VMwareHealth";
 import {
+  readCurrentProjectVMwareHealthRuleBook,
+  useVMwareHealthRuleBook,
+} from "../Utils/VMwareHealthRulesStore";
+import { VMwareHealthRules } from "Common/Types/VMware/VMwareHealthRules";
+import {
+  VMWARE_HEALTH_RULE_VCENTER_PART_KIND,
+  VMwareHealthRuleBook,
+  resolveVMwareHealthRules,
+} from "Common/Types/VMware/VMwareHealthRuleOverrides";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
+import {
+  VMWARE_NOT_EFFECTIVE_HOSTS_WORDS,
   VMwareNotEffectiveHosts,
   VMwareUsageTone,
   countVMwareNotEffectiveHosts,
@@ -137,7 +163,13 @@ import {
   getVMwarePartRoutes,
 } from "../../../Components/VMware/Part/VMwarePartRoutes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+
+// What a Degraded or Unhealthy vCenter's pill opens (ResourceHealthPill).
+export const VMWARE_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this vCenter is Degraded"),
+  unhealthyTitle: translationKey("Why this vCenter is Unhealthy"),
+};
 
 type VCenterHealth = "Healthy" | "Degraded" | "Unhealthy";
 
@@ -162,6 +194,11 @@ interface TopRow {
   percent: number;
   // A host's share of its own memory in use, which colours its memory bar.
   memoryPercent?: number | null | undefined;
+  /*
+   * Where a host's bar turns amber: its own rules, its cluster's or its
+   * vCenter's where they differ from the project's (#11469).
+   */
+  warningPercent?: number | null | undefined;
 }
 
 // A top consumer's bar, by its tone (VMwareUsageTone).
@@ -217,19 +254,18 @@ const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${value.toFixed(1)}%`;
 };
 
 const TILE_WINDOW_MINUTES: number = 5;
 
-/* Aligned with the vmware-datastore-capacity-{warning,critical} templates. */
-const DATASTORE_WARN_PERCENT: number = VMWARE_DATASTORE_WARNING_PERCENT;
-const DATASTORE_CRITICAL_PERCENT: number = VMWARE_DATASTORE_CRITICAL_PERCENT;
-
-/* Aligned with the vmware-vm-cpu-ready-contention template (avg > 10 %). */
-const VM_CPU_READY_WARN_PERCENT: number = VMWARE_CPU_READY_WARNING_PERCENT;
+/*
+ * The tiles' lines are the project's health rules (VMware > Settings >
+ * Health Rules), whose defaults are the alert templates' levels: datastores
+ * amber past 80% and red past 90%, VM CPU ready red past 10%.
+ */
 
 // How many rows each Top Resource Consumers section ranks.
 const TOP_ROWS: number = 5;
@@ -246,7 +282,17 @@ const VMwareVCenterOverview: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
+  /*
+   * The vCenter's own rules, for what is the vCenter's as a whole: its
+   * datastores' fullest, the lines of a host list a host's own rules do not
+   * say (#11469).
+   */
+  const vcenterRules: VMwareHealthRules = resolveVMwareHealthRules(rules, {
+    kind: VMWARE_HEALTH_RULE_VCENTER_PART_KIND,
+    vmwareVCenterId: modelId,
+  });
 
   // A word the page draws itself, in the reader's language.
   const tx: (text: string) => string = (text: string): string => {
@@ -327,6 +373,8 @@ const VMwareVCenterOverview: FunctionComponent<
     try {
       const now: Date = OneUptimeDate.getCurrentDate();
       const routes: VMwarePartRoutes = getVMwarePartRoutes(modelId);
+      const projectRules: VMwareHealthRuleBook =
+        await readCurrentProjectVMwareHealthRuleBook();
 
       const [partRows, attentionVms, cpuReadyVms, counts]: [
         Array<VMwareResourceModel>,
@@ -347,7 +395,7 @@ const VMwareVCenterOverview: FunctionComponent<
         fetchVMwareVirtualMachinesThatMayNeedAttention({
           vmwareVCenterId: modelId,
           now: now,
-          cpuReadyWarningPercent: VM_CPU_READY_WARN_PERCENT,
+          rules: projectRules,
         }),
         fetchVMwareVirtualMachinesByCpuReady({
           vmwareVCenterId: modelId,
@@ -414,6 +462,8 @@ const VMwareVCenterOverview: FunctionComponent<
         cpuPercent: number | null;
         memoryBytes: number | null;
         memoryPercent: number | null;
+        // The host's own rules (#11469).
+        rules: VMwareHealthRules;
       }> = [];
       for (const host of hosts) {
         const datacenter: VMwareResourceModel | null = findVMwareDatacenter(
@@ -440,6 +490,7 @@ const VMwareVCenterOverview: FunctionComponent<
           memoryPercent: number | null;
         } = getVMwareHostLoad({ host: host, datacenter: datacenter, now: now });
         hostRows.push({
+          rules: getVMwareRulesOf(projectRules, host),
           externalId: host.externalId || "",
           name: displayNameForResource(host),
           context: host.clusterName || host.datacenterName || "",
@@ -485,6 +536,7 @@ const VMwareVCenterOverview: FunctionComponent<
             context: h.context,
             value: h.cpuPercent ?? 0,
             percent: h.cpuPercent ?? 0,
+            warningPercent: h.rules.hostCpuWarningPercent,
           };
         });
 
@@ -515,6 +567,7 @@ const VMwareVCenterOverview: FunctionComponent<
                   ? ((h.memoryBytes ?? 0) / maxMemory) * 100
                   : 0,
             memoryPercent: h.memoryPercent,
+            warningPercent: h.rules.hostMemoryWarningPercent,
           };
         });
 
@@ -542,6 +595,9 @@ const VMwareVCenterOverview: FunctionComponent<
             context: vm.hostName || "",
             value: ready,
             percent: ready,
+            // The VM's own CPU ready rule (#11469).
+            warningPercent: getVMwareRulesOf(projectRules, vm)
+              .vmCpuReadyWarningPercent,
           };
         });
 
@@ -552,6 +608,7 @@ const VMwareVCenterOverview: FunctionComponent<
           now: now,
           routeFor: routes.getPartRoute,
           listRouteFor: routes.getListRoute,
+          rules: projectRules,
         });
 
       setInventory({
@@ -1239,7 +1296,7 @@ const VMwareVCenterOverview: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1315,6 +1372,89 @@ const VMwareVCenterOverview: FunctionComponent<
 
   const partRoutes: VMwarePartRoutes = getVMwarePartRoutes(modelId);
 
+  /*
+   * The hosts "N/M ESXi hosts connected" is short of that need attention,
+   * one count per state, while the vCenter reports: each opens exactly
+   * those hosts, why and where they sit (#9594).
+   */
+  const hostProblems: Array<ResourceAttentionPillProps> = [];
+  // "1 not responding": the words the Effective hosts tile counts them in.
+  const hostCountWords: (
+    key: keyof VMwareNotEffectiveHosts,
+    count: number,
+  ) => string = (key: keyof VMwareNotEffectiveHosts, count: number): string => {
+    const words: (typeof VMWARE_NOT_EFFECTIVE_HOSTS_WORDS)[number] | undefined =
+      VMWARE_NOT_EFFECTIVE_HOSTS_WORDS.find(
+        (candidate: (typeof VMWARE_NOT_EFFECTIVE_HOSTS_WORDS)[number]) => {
+          return candidate.key === key;
+        },
+      );
+    return words
+      ? translator.translatePlural(
+          { one: words.one, other: words.other },
+          count,
+        )
+      : translator.formatNumber(count);
+  };
+  if (inventory && isVCenterConnected) {
+    const readAt: Date = OneUptimeDate.getCurrentDate();
+    const notResponding: Array<ResourceAttentionItem> =
+      getVMwareHostProblemItems({
+        rows: inventory.rows,
+        state: VMwareHostState.NotResponding,
+        now: readAt,
+        routeFor: partRoutes.getPartRoute,
+        rules,
+      });
+    if (notResponding.length > 0) {
+      hostProblems.push({
+        testId: "vmware-hero-hosts-not-responding",
+        label: hostCountWords("notResponding", notResponding.length),
+        tone: "danger",
+        hint: "Show which hosts and why",
+        dialog: {
+          title: translator.translatePlural(
+            {
+              one: "{{count}} host not responding",
+              other: "{{count}} hosts not responding",
+            },
+            notResponding.length,
+          ),
+          items: notResponding,
+          emptyMessage: "Every host is responding now.",
+          showKind: false,
+        },
+      });
+    }
+    const noUsage: Array<ResourceAttentionItem> = getVMwareHostProblemItems({
+      rows: inventory.rows,
+      state: VMwareHostState.NoUsage,
+      now: readAt,
+      routeFor: partRoutes.getPartRoute,
+      rules,
+    });
+    if (noUsage.length > 0) {
+      hostProblems.push({
+        testId: "vmware-hero-hosts-no-usage",
+        label: hostCountWords("noUsage", noUsage.length),
+        tone: "warning",
+        hint: "Show which hosts and why",
+        dialog: {
+          title: translator.translatePlural(
+            {
+              one: "{{count}} host reporting no usage",
+              other: "{{count}} hosts reporting no usage",
+            },
+            noUsage.length,
+          ),
+          items: noUsage,
+          emptyMessage: "Every host reports its usage now.",
+          showKind: false,
+        },
+      });
+    }
+  }
+
   const hostsRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[PageMap.VMWARE_VCENTER_VIEW_HOSTS] as Route,
     { modelId: modelId },
@@ -1384,34 +1524,6 @@ const VMwareVCenterOverview: FunctionComponent<
     });
 
     /*
-     * Health is derived from the last inventory snapshot, which goes stale
-     * once the collector disconnects. Reporting "Healthy" next to a
-     * "Disconnected" badge is contradictory and misleading, so while the
-     * vCenter is not connected the pill says "Health Unknown" (neutral grey),
-     * as a Ceph cluster's and a storage array's do, rather than the
-     * last-known live status.
-     */
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: vcenterHealth,
-      isConnected: isConnected,
-    });
-    const healthBadgeClass: string = !isConnected
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : vcenterHealth === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : vcenterHealth === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !isConnected
-      ? "bg-gray-400"
-      : vcenterHealth === "Healthy"
-        ? "bg-emerald-500"
-        : vcenterHealth === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
-
-    /*
      * The count chips open their list: the Overview's one step to the
      * hosts, the VMs, the datastores and the clusters (the side menu has
      * the rest).
@@ -1421,6 +1533,8 @@ const VMwareVCenterOverview: FunctionComponent<
       label: string;
       route?: Route | undefined;
       testId?: string | undefined;
+      // What is wrong among them, after the chip (#9594).
+      problems?: Array<ResourceAttentionPillProps> | undefined;
     }> = [];
     if (datacenterCount > 0) {
       specChips.push({
@@ -1448,6 +1562,7 @@ const VMwareVCenterOverview: FunctionComponent<
         icon: IconProp.ServerStack,
         route: hostsRoute,
         testId: "vmware-hero-hosts",
+        problems: hostProblems,
         /*
          * How many vCenter can reach, while the inventory says so and
          * the vCenter reports: the first number a vSphere admin looks for.
@@ -1580,15 +1695,19 @@ const VMwareVCenterOverview: FunctionComponent<
                       !inventoryError &&
                       (inventory?.rows.length ?? 0) > 0 && (
                         <span className="inline-flex items-center gap-1">
-                          <span
-                            data-testid="vmware-hero-health"
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                            />
-                            {healthLabel}
-                          </span>
+                          {/*
+                           * Health Unknown in grey while the vCenter is not
+                           * connected (its last inventory is stale);
+                           * Degraded or Unhealthy opens why
+                           * (ResourceHealthPill).
+                           */}
+                          <ResourceHealthPill
+                            health={vcenterHealth}
+                            isConnected={isConnected}
+                            items={attentionItems}
+                            testId="vmware-hero-health"
+                            words={VMWARE_HEALTH_WORDS}
+                          />
                           <InfoTooltip
                             label="vCenter Health"
                             text={
@@ -1601,7 +1720,7 @@ const VMwareVCenterOverview: FunctionComponent<
                   <ResourceHeroDescription
                     text={vcenter.description as string | undefined}
                   />
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -1623,6 +1742,7 @@ const VMwareVCenterOverview: FunctionComponent<
                       label: string;
                       route?: Route | undefined;
                       testId?: string | undefined;
+                      problems?: Array<ResourceAttentionPillProps> | undefined;
                     },
                     idx: number,
                   ): ReactElement => {
@@ -1637,24 +1757,42 @@ const VMwareVCenterOverview: FunctionComponent<
                     );
                     if (chip.route) {
                       return (
-                        <Link
-                          key={`spec-${idx}`}
-                          to={chip.route}
-                          dataTestId={chip.testId}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                        >
-                          {content}
-                        </Link>
+                        <React.Fragment key={`spec-${idx}`}>
+                          <Link
+                            to={chip.route}
+                            dataTestId={chip.testId}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          >
+                            {content}
+                          </Link>
+                          {/*
+                           * What is wrong among them: each opens which,
+                           * and why.
+                           */}
+                          {(chip.problems || []).map(
+                            (
+                              problem: ResourceAttentionPillProps,
+                            ): ReactElement => {
+                              return (
+                                <ResourceAttentionPill
+                                  key={problem.testId}
+                                  {...problem}
+                                />
+                              );
+                            },
+                          )}
+                        </React.Fragment>
                       );
                     }
                     return (
-                      <span
+                      <Pill
                         key={`spec-${idx}`}
-                        data-testid={chip.testId}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        {content}
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                        dataTestId={chip.testId}
+                      />
                     );
                   },
                 )}
@@ -1740,7 +1878,7 @@ const VMwareVCenterOverview: FunctionComponent<
           iconColor="emerald"
           value={
             hostEffectivenessPct === null
-              ? "—"
+              ? undefined
               : // Counts in the reader's digits, as the hero's chips write them.
                 `${translator.formatNumber(clusterHostsEffective)}/${translator.formatNumber(clusterHostsTotal)}`
           }
@@ -1794,8 +1932,10 @@ const VMwareVCenterOverview: FunctionComponent<
           }
           percent={worstDatastorePercent}
           thresholds={{
-            warn: DATASTORE_WARN_PERCENT,
-            danger: DATASTORE_CRITICAL_PERCENT,
+            warn: getVMwareThresholdLine(vcenterRules.datastoreWarningPercent),
+            danger: getVMwareThresholdLine(
+              vcenterRules.datastoreCriticalPercent,
+            ),
           }}
           description={VMWARE_METRIC_DESCRIPTIONS.overviewDatastores}
         />
@@ -1819,9 +1959,11 @@ const VMwareVCenterOverview: FunctionComponent<
           percent={s.vmCpuReadyAvgPercent}
           /*
            * CPU ready is a contention signal, not a utilization: the
-           * alert template fires past 10%, so amber at 5 and red at 10.
+           * average across VMs against VMware's guidance, amber at 5 and red
+           * at 10 - no finding of a VM's own, which Needs attention judges by
+           * the project's rule.
            */
-          thresholds={{ warn: 5, danger: VM_CPU_READY_WARN_PERCENT }}
+          thresholds={{ warn: 5, danger: VMWARE_CPU_READY_WARNING_PERCENT }}
           description={VMWARE_METRIC_DESCRIPTIONS.overviewVmCpuReady}
         />
       </div>
@@ -1855,15 +1997,18 @@ const VMwareVCenterOverview: FunctionComponent<
      */
     const header: ReactElement = (
       <div className="flex items-center justify-between mb-3">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0">
           {/*
            * In the reader's language, as a tile's title; a long German word
-           * breaks inside its box rather than running under the icon.
+           * breaks inside its box rather than running under the icon, and
+           * the (i) follows its last word (#7348, #8044).
            */}
-          <span className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider hyphens-auto [overflow-wrap:anywhere]">
-            {tx(params.title)}
-          </span>
-          <InfoTooltip label={params.title} text={params.description} />
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider hyphens-auto [overflow-wrap:anywhere]"
+            text={tx(params.title)}
+            label={params.title}
+            description={params.description}
+          />
         </div>
         <div
           className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -1898,25 +2043,35 @@ const VMwareVCenterOverview: FunctionComponent<
         min: 0,
         max: 100,
         formatter: (value: number): string => {
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
         precision: YAxisPrecision.NoDecimals,
       },
     };
 
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         {header}
-        <LineChartElement
-          data={params.data}
-          xAxis={xAxis}
-          yAxis={yAxis}
-          curve={ChartCurve.MONOTONE}
-          sync={true}
-          syncid={`vmware-overview-${modelId.toString()}`}
-          heightInPx={180}
-          showLegend={params.showLegend ?? false}
-        />
+        {/*
+         * At the foot of its card: a row of cards grows to its tallest - a
+         * legend on two lines, in German or on a phone - and the plots and
+         * time axes still line up under the hover line they share (#7125).
+         */}
+        <div className="mt-auto">
+          <LineChartElement
+            data={params.data}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            curve={ChartCurve.MONOTONE}
+            sync={true}
+            syncid={`vmware-overview-${modelId.toString()}`}
+            heightInPx={180}
+            showLegend={params.showLegend ?? false}
+          />
+        </div>
       </div>
     );
   };
@@ -1933,8 +2088,11 @@ const VMwareVCenterOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1947,7 +2105,10 @@ const VMwareVCenterOverview: FunctionComponent<
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
         formatter: (value: number): string => {
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
       },
     };
@@ -2025,7 +2186,7 @@ const VMwareVCenterOverview: FunctionComponent<
   }): ReactElement => {
     if (params.rows.length === 0) {
       return (
-        <p className="text-gray-400 text-sm py-8 text-center">
+        <p className="text-gray-500 text-sm py-8 text-center">
           {tx(params.emptyMessage)}
         </p>
       );
@@ -2054,7 +2215,7 @@ const VMwareVCenterOverview: FunctionComponent<
               >
                 <div className="mb-1.5 flex items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <span className="w-4 flex-shrink-0 text-xs font-medium leading-5 text-gray-400">
+                    <span className="w-4 flex-shrink-0 text-xs font-medium leading-5 text-gray-500">
                       {index + 1}.
                     </span>
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -2150,12 +2311,13 @@ const VMwareVCenterOverview: FunctionComponent<
             />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1">
-              <h4 className="text-sm font-semibold text-gray-900">
-                {tx(params.title)}
-              </h4>
-              <InfoTooltip label={params.title} text={params.description} />
-            </div>
+            <h4 className="text-sm font-semibold text-gray-900">
+              <WordsWithInfoTooltip
+                text={tx(params.title)}
+                label={params.title}
+                description={params.description}
+              />
+            </h4>
             <p className="text-xs text-gray-500">{tx(params.subtitle)}</p>
           </div>
         </div>
@@ -2172,7 +2334,7 @@ const VMwareVCenterOverview: FunctionComponent<
           description="The ESXi hosts, datastores and virtual machines using the most of what they have, at vCenter's latest report."
         >
           {isInventoryLoading ? (
-            <ComponentLoader />
+            <TableSkeleton rows={5} columns={3} hasHeader={false} />
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-0 lg:divide-x lg:divide-gray-100">
               {renderTopSection({
@@ -2190,7 +2352,12 @@ const VMwareVCenterOverview: FunctionComponent<
                     return formatPercent(row.value);
                   },
                   toneOf: (row: TopRow): VMwareUsageTone => {
-                    return getVMwareHostLoadTone(row.value);
+                    return getVMwareHostLoadTone(
+                      row.value,
+                      row.warningPercent === undefined
+                        ? vcenterRules.hostCpuWarningPercent
+                        : row.warningPercent,
+                    );
                   },
                   emptyMessage: "No host CPU data available.",
                 }),
@@ -2211,7 +2378,12 @@ const VMwareVCenterOverview: FunctionComponent<
                     return formatBytes(row.value);
                   },
                   toneOf: (row: TopRow): VMwareUsageTone => {
-                    return getVMwareHostLoadTone(row.memoryPercent);
+                    return getVMwareHostLoadTone(
+                      row.memoryPercent,
+                      row.warningPercent === undefined
+                        ? vcenterRules.hostMemoryWarningPercent
+                        : row.warningPercent,
+                    );
                   },
                   emptyMessage: "No host memory data available.",
                 }),
@@ -2233,7 +2405,7 @@ const VMwareVCenterOverview: FunctionComponent<
                     return formatPercent(row.value);
                   },
                   toneOf: (row: TopRow): VMwareUsageTone => {
-                    return getVMwareDatastoreFullTone(row.value);
+                    return getVMwareDatastoreFullTone(row.value, vcenterRules);
                   },
                   emptyMessage: "No datastore capacity data available.",
                 }),
@@ -2254,7 +2426,15 @@ const VMwareVCenterOverview: FunctionComponent<
                     return formatPercent(row.value);
                   },
                   toneOf: (row: TopRow): VMwareUsageTone => {
-                    return getVMwareCpuReadyPercentTone(row.value);
+                    return getVMwareCpuReadyPercentTone(
+                      row.value,
+                      row.warningPercent === undefined
+                        ? vcenterRules
+                        : {
+                            ...vcenterRules,
+                            vmCpuReadyWarningPercent: row.warningPercent,
+                          },
+                    );
                   },
                   emptyMessage:
                     "No CPU ready data available — reported only for powered-on VMs.",
@@ -2335,6 +2515,12 @@ const VMwareVCenterOverview: FunctionComponent<
 
       {/* Golden charts — vCenter resource usage (synced) */}
       {renderGoldenCharts()}
+
+      {/*
+       * All its storage together: used, free and capacity across every
+       * datastore, at the datastores' levels (#9646).
+       */}
+      {vcenter && <VMwareStorageCapacityCard vcenter={vcenter} />}
 
       {/* Each ESXi host at a glance, one step from its page */}
       {inventory && (

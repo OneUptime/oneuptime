@@ -11,7 +11,7 @@
  * (packages/App/Dockerfile.tpl copies it to /usr/src/<sourceDirectory>), and
  * the App serves the files from there (FeatureSet/Install), so a script and
  * every file it downloads are always those of the release the reader runs,
- * never GitHub's master branch. The script downloads its files from
+ * never GitHub's main branch. The script downloads its files from
  * <ONEUPTIME_URL>/install/<name>/<file>: the OneUptime it reports to.
  *
  *   /install/<name>          the entry's install script
@@ -38,9 +38,12 @@ export enum InstallScriptName {
   KubernetesAgent = "kubernetes-agent",
   OpenStackAgent = "openstack-agent",
   PodmanAgent = "podman-agent",
+  Probe = "probe",
   ProxmoxAgent = "proxmox-agent",
+  Runner = "runner",
   StorageArrayAgent = "storage-array-agent",
   VMwareAgent = "vmware-agent",
+  XcpNgAgent = "xcp-ng-agent",
 }
 
 export interface InstallScriptEntry {
@@ -237,6 +240,13 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
     ],
   },
   {
+    name: InstallScriptName.Probe,
+    title: "Custom probe",
+    sourceDirectory: "packages/Probe/Install",
+    script: INSTALL_SCRIPT_FILE,
+    files: [INSTALL_SCRIPT_FILE],
+  },
+  {
     name: InstallScriptName.ProxmoxAgent,
     title: "Proxmox agent",
     sourceDirectory: "agents/ProxmoxAgent",
@@ -250,6 +260,13 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
     ],
   },
   {
+    name: InstallScriptName.Runner,
+    title: "Self-hosted runner",
+    sourceDirectory: "packages/Runner/Install",
+    script: INSTALL_SCRIPT_FILE,
+    files: [INSTALL_SCRIPT_FILE],
+  },
+  {
     name: InstallScriptName.StorageArrayAgent,
     title: "Storage Array agent",
     sourceDirectory: "agents/StorageArrayAgent",
@@ -260,6 +277,16 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
       "otel-collector-config.yaml",
       "otel-collector-config.flasharray-exporter.yaml",
       "otel-collector-config.flashblade.yaml",
+      "otel-collector-config.powerstore.yaml",
+      "powerstore-exporter.Dockerfile",
+      "powerstore-syslog.yaml",
+      // NetApp ONTAP, through NetApp Harvest: its config and its templates.
+      "otel-collector-config.netapp-ontap.yaml",
+      "netapp-harvest.yml",
+      "netapp-harvest-rest.yaml",
+      "netapp-harvest-keyperf.yaml",
+      "netapp-harvest-restperf.yaml",
+      "otel-collector-config.powerscale.yaml",
       "systemd/oneuptime-storage-array-agent.service",
       TROUBLESHOOT_SCRIPT_FILE,
     ],
@@ -275,6 +302,24 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
       "otel-collector-config.yaml",
       "systemd/oneuptime-vmware-agent.service",
       "systemd/oneuptime-vmware-agent-native.service",
+      TROUBLESHOOT_SCRIPT_FILE,
+    ],
+  },
+  /*
+   * One agent reads one Xen Orchestra, and every XCP-ng pool it manages.
+   * xo-ca.pem, the certificate it trusts for Xen Orchestra, is made on the
+   * agent's machine by install.sh, never served.
+   */
+  {
+    name: InstallScriptName.XcpNgAgent,
+    title: "XCP-ng agent",
+    sourceDirectory: "agents/XcpNgAgent",
+    script: INSTALL_SCRIPT_FILE,
+    files: [
+      INSTALL_SCRIPT_FILE,
+      "docker-compose.yml",
+      "otel-collector-config.yaml",
+      "systemd/oneuptime-xcp-ng-agent.service",
       TROUBLESHOOT_SCRIPT_FILE,
     ],
   },

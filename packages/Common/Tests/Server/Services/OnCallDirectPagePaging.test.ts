@@ -548,9 +548,10 @@ describe("a direct page pages its targets", () => {
     test("a schedule is read with global overrides only, too", async () => {
       await page({ onCallScheduleIds: [SCHEDULE_PRIMARY] });
 
-      expect(onCallInSchedule).toHaveBeenCalledWith(SCHEDULE_PRIMARY, {
-        onCallDutyPolicyId: undefined,
-      });
+      expect(onCallInSchedule).toHaveBeenCalledWith(
+        SCHEDULE_PRIMARY,
+        expect.objectContaining({ onCallDutyPolicyId: undefined }),
+      );
       // The schedule applied its own overrides: no second hop.
       expect(awayOverride).not.toHaveBeenCalled();
     });
@@ -877,7 +878,7 @@ describe("a direct page pages its targets", () => {
         }),
       ).rejects.toThrow(
         new BadDataException(
-          "triggeredByIncidentId is required when userNotificationEventType is IncidentCreated",
+          "An on-call policy run for a new incident must name the incident.",
         ),
       );
 
@@ -896,7 +897,7 @@ describe("a direct page pages its targets", () => {
           targets: targets({ userIds: [JANE] }),
         }),
       ).rejects.toThrow(
-        "triggeredByAlertId is required when userNotificationEventType is AlertCreated",
+        "An on-call policy run for a new alert must name the alert.",
       );
 
       expect(paged()).toEqual([]);
@@ -1233,7 +1234,10 @@ describe("an escalation rule still pages exactly as it did", () => {
     });
     expect(
       OnCallDutyPolicyScheduleService.getCurrentOnCallInSchedule,
-    ).toHaveBeenCalledWith(SCHEDULE_PRIMARY, { onCallDutyPolicyId: POLICY_ID });
+    ).toHaveBeenCalledWith(
+      SCHEDULE_PRIMARY,
+      expect.objectContaining({ onCallDutyPolicyId: POLICY_ID }),
+    );
   });
 
   test("the run records the rule it is on before anybody is paged - and that is all it writes of the run", async () => {

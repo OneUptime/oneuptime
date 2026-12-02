@@ -16,9 +16,28 @@
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../Types/Monitor/UptimeHistoryLabels";
+import MonitorPausedBy, {
+  MonitorPausedByUtil,
+} from "../../Types/Monitor/MonitorPausedBy";
 import OneUptimeDate from "../../Types/Date";
 import Timezone from "../../Types/Timezone";
 import moment from "moment-timezone";
+
+/*
+ * Less than a second of monitoring off on a day is no time worth saying: a
+ * switch turned twice within the second, or two sums of doubles a few ulps
+ * apart.
+ */
+export const MONITORING_OFF_MINIMUM_SECONDS: number = 1;
+
+// A stretch of time, as timeline rows and events give it.
+export interface DaySpan {
+  startDate: Date;
+  endDate: Date;
+}
+
+// The same, as epoch milliseconds, start before end.
+type MillisecondSpan = [number, number];
 
 /*
  * One bar of the strip: the calendar day it stands for, as instants.
@@ -30,9 +49,100 @@ export interface UptimeGraphDay {
   endOfDay: Date;
 }
 
+// What a day lists of an event: which one it is, and when it began.
+export interface DayEvent {
+  id: string;
+  declaredAt: Date | string;
+}
+
+/*
+ * A day's time left out of uptime, as a reading or the timeline says
+ * (issue #11433): all of it (monitoringOffSeconds, as UptimeDayBucket counts
+ * it), the part of it a pause left out (pausedSeconds), and what paused the
+ * monitor. The rest of it had monitoring turned off.
+ */
+export interface DayLeftOutTime {
+  monitoringOffSeconds?: number | undefined;
+  pausedSeconds?: number | undefined;
+  pausedBy?: MonitorPausedBy | null | undefined;
+}
+
+/*
+ * How a day's time left out reads: how long monitoring was turned off, how
+ * long a pause left out and what paused it, and - for a day nothing was
+ * checked on - which of the two names it. A pause names such a day when it
+ * left out at least as much as monitoring off did.
+ */
+export interface DayLeftOutReading {
+  turnedOffSeconds: number;
+  pausedSeconds: number;
+  pausedBy: MonitorPausedBy | null;
+  isNamedPaused: boolean;
+}
+
+// A paused span of the timeline, with what paused it.
+export interface PausedDaySpan extends DaySpan {
+  pausedBy?: MonitorPausedBy | null | undefined;
+}
+
 export default class DayUptimeGraphUtil {
   /* How far PageUp / PageDown jump. A week reads naturally on a daily strip. */
   public static readonly PageJumpInDays: number = 7;
+
+  /*
+   * The events a day lists: those declared in it - inclusive at both ends,
+   * as endOfDay is the next day's start less a millisecond, so every instant
+   * is in exactly one day - each once, in the order they came.
+   *
+   * Once: on a page that shows episodes but not incidents, a day lists the
+   * episode each incident of it belongs to (Utils/StatusPage/
+   * TimelineEpisodes), and an episode with two incidents that day is one
+   * event of it, drawn at its earliest. An event without an id is never
+   * taken for another.
+   */
+  public static getEventsOfDay<T extends DayEvent>(data: {
+    events: ReadonlyArray<T>;
+    startOfDay: Date;
+    endOfDay: Date;
+  }): Array<T> {
+    const dayStartTime: number = data.startOfDay.getTime();
+    const dayEndTime: number = data.endOfDay.getTime();
+
+    const listed: Array<T> = [];
+    const indexById: Map<string, number> = new Map();
+
+    for (const event of data.events) {
+      const declaredAt: number = OneUptimeDate.fromString(
+        event.declaredAt,
+      ).getTime();
+
+      if (declaredAt < dayStartTime || declaredAt > dayEndTime) {
+        continue;
+      }
+
+      const id: string = (event.id || "").toString();
+      const index: number | undefined = id ? indexById.get(id) : undefined;
+
+      if (index === undefined) {
+        if (id) {
+          indexById.set(id, listed.length);
+        }
+
+        listed.push(event);
+        continue;
+      }
+
+      const listedAt: number = OneUptimeDate.fromString(
+        listed[index]!.declaredAt,
+      ).getTime();
+
+      if (declaredAt < listedAt) {
+        listed[index] = event;
+      }
+    }
+
+    return listed;
+  }
 
   /*
    * Where focus goes for a key pressed on the bar at `currentIndex`, or null
@@ -155,9 +265,22 @@ export default class DayUptimeGraphUtil {
     uptimePercent: number;
     incidentCount: number;
     /*
-     * The day's scheduled maintenance events (UptimeMaintenanceUtil), said
-     * after everything else: "Oct 21, 2026: 66.69% uptime, 1 scheduled
-     * maintenance event". A screen reader hears what the bar's mark shows.
+     * How long monitoring was off that day (issue #7112). A day with no data
+     * but some of this was not checked because monitoring was off, and is
+     * named so: "Oct 21, 2026: monitoring off", never "no data".
+     */
+    monitoringOffSeconds?: number | undefined;
+    /*
+     * Of it, how long a pause left out, and what paused the monitor
+     * (#11433): such a day is named for the pause - "Oct 21, 2026: paused
+     * for scheduled maintenance" - never "monitoring off".
+     */
+    pausedSeconds?: number | undefined;
+    pausedBy?: MonitorPausedBy | null | undefined;
+    /*
+     * The day's maintenance events (UptimeMaintenanceUtil), said after
+     * everything else: "Oct 21, 2026: 66.69% uptime, 1 maintenance event".
+     * A screen reader hears what the bar's mark shows.
      */
     maintenanceCount?: number | undefined;
     labels?: UptimeHistoryLabels | undefined;
@@ -168,16 +291,40 @@ export default class DayUptimeGraphUtil {
     const incidentCount: number = Math.max(data.incidentCount, 0);
     const hasIncidents: boolean = incidentCount > 0;
 
+    const isMonitoringOff: boolean = this.isMonitoringOffDay({
+      hasEvents: data.hasEvents,
+      monitoringOffSeconds: data.monitoringOffSeconds,
+    });
+
+    let noDataLabel: string = hasIncidents
+      ? labels.dayLabelNoDataWithIncidents
+      : labels.dayLabelNoData;
+
+    if (isMonitoringOff) {
+      noDataLabel = hasIncidents
+        ? labels.dayLabelMonitoringOffWithIncidents
+        : labels.dayLabelMonitoringOff;
+
+      const leftOut: DayLeftOutReading = this.readLeftOutTime({
+        monitoringOffSeconds: data.monitoringOffSeconds,
+        pausedSeconds: data.pausedSeconds,
+        pausedBy: data.pausedBy,
+      });
+
+      if (leftOut.isNamedPaused && leftOut.pausedBy) {
+        noDataLabel = this.getPausedDayLabel({
+          pausedBy: leftOut.pausedBy,
+          hasIncidents: hasIncidents,
+          labels: labels,
+        });
+      }
+    }
+
     const label: string = !data.hasEvents
-      ? this.interpolate(
-          hasIncidents
-            ? labels.dayLabelNoDataWithIncidents
-            : labels.dayLabelNoData,
-          {
-            date: data.dateLabel,
-            total: String(incidentCount),
-          },
-        )
+      ? this.interpolate(noDataLabel, {
+          date: data.dateLabel,
+          total: String(incidentCount),
+        })
       : this.interpolate(
           hasIncidents ? labels.dayLabelWithIncidents : labels.dayLabel,
           {
@@ -203,8 +350,251 @@ export default class DayUptimeGraphUtil {
   }
 
   /*
-   * "1 scheduled maintenance event", "3 scheduled maintenance events": the
-   * count a day's accessible name and its dialog read out.
+   * A day's time left out, read for its words (#11433): the paused part -
+   * never more than all of it - with what paused the monitor, and the rest,
+   * with monitoring turned off. A part under a second is no time.
+   */
+  public static readLeftOutTime(data: DayLeftOutTime): DayLeftOutReading {
+    const monitoringOffSeconds: number = Math.max(
+      Number(data.monitoringOffSeconds) || 0,
+      0,
+    );
+    const pausedBy: MonitorPausedBy | null = MonitorPausedByUtil.fromValue(
+      data.pausedBy,
+    );
+    const pausedSeconds: number = pausedBy
+      ? Math.min(
+          Math.max(Number(data.pausedSeconds) || 0, 0),
+          monitoringOffSeconds,
+        )
+      : 0;
+    const turnedOffSeconds: number = monitoringOffSeconds - pausedSeconds;
+
+    const isPaused: boolean = pausedSeconds >= MONITORING_OFF_MINIMUM_SECONDS;
+
+    return {
+      turnedOffSeconds:
+        turnedOffSeconds >= MONITORING_OFF_MINIMUM_SECONDS
+          ? turnedOffSeconds
+          : 0,
+      pausedSeconds: isPaused ? pausedSeconds : 0,
+      pausedBy: isPaused ? pausedBy : null,
+      isNamedPaused: isPaused && pausedSeconds >= turnedOffSeconds,
+    };
+  }
+
+  // A day a pause left out, named for what paused it.
+  public static getPausedDayLabel(data: {
+    pausedBy: MonitorPausedBy;
+    hasIncidents: boolean;
+    labels: UptimeHistoryLabels;
+  }): string {
+    const labels: UptimeHistoryLabels = data.labels;
+
+    switch (data.pausedBy) {
+      case MonitorPausedBy.Incident:
+        return data.hasIncidents
+          ? labels.dayLabelPausedByIncidentWithIncidents
+          : labels.dayLabelPausedByIncident;
+      case MonitorPausedBy.ScheduledMaintenance:
+        return data.hasIncidents
+          ? labels.dayLabelPausedForMaintenanceWithIncidents
+          : labels.dayLabelPausedForMaintenance;
+      default:
+        return data.hasIncidents
+          ? labels.dayLabelPausedByIncidentAndMaintenanceWithIncidents
+          : labels.dayLabelPausedByIncidentAndMaintenance;
+    }
+  }
+
+  // The day dialog's words for a day a pause left out, in place of "no data".
+  public static getPausedOnThisDayLabel(data: {
+    pausedBy: MonitorPausedBy;
+    labels: UptimeHistoryLabels;
+  }): string {
+    switch (data.pausedBy) {
+      case MonitorPausedBy.Incident:
+        return data.labels.pausedByIncidentOnThisDay;
+      case MonitorPausedBy.ScheduledMaintenance:
+        return data.labels.pausedForMaintenanceOnThisDay;
+      default:
+        return data.labels.pausedByIncidentAndMaintenanceOnThisDay;
+    }
+  }
+
+  // The line under a day's uptime for the part a pause left out ({{duration}}).
+  public static getPausedForLabel(data: {
+    pausedBy: MonitorPausedBy;
+    labels: UptimeHistoryLabels;
+  }): string {
+    switch (data.pausedBy) {
+      case MonitorPausedBy.Incident:
+        return data.labels.pausedByIncidentFor;
+      case MonitorPausedBy.ScheduledMaintenance:
+        return data.labels.pausedForMaintenanceFor;
+      default:
+        return data.labels.pausedByIncidentAndMaintenanceFor;
+    }
+  }
+
+  /*
+   * How long a day's paused spans left out, and what paused them, from
+   * timeline rows rather than a server reading (#11433): the part of the
+   * day the paused spans cover that no checked span covers, as
+   * getMonitoringOffSecondsOfDay counts all of it, and what paused each of
+   * them that touches it.
+   */
+  public static getPausedTimeOfDay(data: {
+    monitoringOffSpans: Array<PausedDaySpan>;
+    checkedSpans: Array<DaySpan>;
+    dayStart: Date;
+    dayEnd: Date;
+  }): { pausedSeconds: number; pausedBy: MonitorPausedBy | null } {
+    const pausedSpans: Array<PausedDaySpan> = data.monitoringOffSpans.filter(
+      (span: PausedDaySpan): boolean => {
+        return (
+          Boolean(MonitorPausedByUtil.fromValue(span.pausedBy)) &&
+          span.endDate.getTime() > data.dayStart.getTime() &&
+          span.startDate.getTime() < data.dayEnd.getTime()
+        );
+      },
+    );
+
+    const pausedSeconds: number = this.getMonitoringOffSecondsOfDay({
+      monitoringOffSpans: pausedSpans,
+      checkedSpans: data.checkedSpans,
+      dayStart: data.dayStart,
+      dayEnd: data.dayEnd,
+    });
+
+    return {
+      pausedSeconds: pausedSeconds,
+      pausedBy:
+        pausedSeconds > 0
+          ? MonitorPausedByUtil.combine(
+              pausedSpans.map(
+                (span: PausedDaySpan): MonitorPausedBy | null | undefined => {
+                  return span.pausedBy;
+                },
+              ),
+            )
+          : null,
+    };
+  }
+
+  /*
+   * Whether a day is one monitoring was off for (issue #7112): nothing was
+   * checked, so it has no data, but the time that was there was with
+   * monitoring off. A day with data is measured over what was checked,
+   * whatever part of it monitoring was off for.
+   */
+  public static isMonitoringOffDay(data: {
+    hasEvents: boolean;
+    monitoringOffSeconds?: number | undefined;
+  }): boolean {
+    return (
+      !data.hasEvents &&
+      (data.monitoringOffSeconds || 0) >= MONITORING_OFF_MINIMUM_SECONDS
+    );
+  }
+
+  /*
+   * How long a day's monitoring was off, from timeline rows rather than a
+   * server reading: the part of the day the off spans cover that no checked
+   * span covers. For one monitor the two never overlap; for a group's
+   * merged timeline it is the time every monitor that was there was off, as
+   * the server's group buckets count it. In seconds; 0 when none.
+   */
+  public static getMonitoringOffSecondsOfDay(data: {
+    monitoringOffSpans: Array<DaySpan>;
+    checkedSpans: Array<DaySpan>;
+    dayStart: Date;
+    dayEnd: Date;
+  }): number {
+    const dayStart: number = data.dayStart.getTime();
+    const dayEnd: number = data.dayEnd.getTime();
+
+    if (!(dayEnd > dayStart) || data.monitoringOffSpans.length === 0) {
+      return 0;
+    }
+
+    const off: Array<MillisecondSpan> = this.clipAndMerge({
+      spans: data.monitoringOffSpans,
+      dayStart: dayStart,
+      dayEnd: dayEnd,
+    });
+    const checked: Array<MillisecondSpan> = this.clipAndMerge({
+      spans: data.checkedSpans,
+      dayStart: dayStart,
+      dayEnd: dayEnd,
+    });
+
+    let offMilliseconds: number = 0;
+
+    for (const interval of off) {
+      let checkedMilliseconds: number = 0;
+
+      for (const span of checked) {
+        const from: number = Math.max(interval[0], span[0]);
+        const to: number = Math.min(interval[1], span[1]);
+
+        if (to > from) {
+          checkedMilliseconds += to - from;
+        }
+      }
+
+      offMilliseconds += interval[1] - interval[0] - checkedMilliseconds;
+    }
+
+    return Math.max(offMilliseconds, 0) / 1000;
+  }
+
+  // The spans' parts inside the day, sorted, overlapping ones joined.
+  private static clipAndMerge(data: {
+    spans: Array<DaySpan>;
+    dayStart: number;
+    dayEnd: number;
+  }): Array<MillisecondSpan> {
+    const intervals: Array<MillisecondSpan> = [];
+
+    for (const span of data.spans) {
+      const from: number = Math.max(
+        OneUptimeDate.fromString(span.startDate).getTime(),
+        data.dayStart,
+      );
+      const to: number = Math.min(
+        OneUptimeDate.fromString(span.endDate).getTime(),
+        data.dayEnd,
+      );
+
+      if (to > from) {
+        intervals.push([from, to]);
+      }
+    }
+
+    intervals.sort((a: MillisecondSpan, b: MillisecondSpan): number => {
+      return a[0] - b[0];
+    });
+
+    const merged: Array<MillisecondSpan> = [];
+
+    for (const interval of intervals) {
+      const last: MillisecondSpan | undefined = merged[merged.length - 1];
+
+      if (last && interval[0] <= last[1]) {
+        last[1] = Math.max(last[1], interval[1]);
+        continue;
+      }
+
+      merged.push([interval[0], interval[1]]);
+    }
+
+    return merged;
+  }
+
+  /*
+   * "1 maintenance event", "3 maintenance events": the count a day's
+   * accessible name and its dialog read out.
    */
   public static getMaintenanceCountLabel(data: {
     count: number;
@@ -378,18 +768,11 @@ export default class DayUptimeGraphUtil {
     const label: string =
       OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
         date: data.date,
-        format: "MMM DD, YYYY",
+        format: "MMM D, YYYY",
         timezone: data.timezone,
       });
 
-    const viewerTimezone: string = OneUptimeDate.getCurrentTimezone();
-
-    const barOffset: number = moment(data.date).tz(data.timezone).utcOffset();
-    const viewerOffset: number = this.isValidTimezone(viewerTimezone)
-      ? moment(data.date).tz(viewerTimezone).utcOffset()
-      : barOffset;
-
-    if (barOffset === viewerOffset) {
+    if (this.isViewersClock({ date: data.date, timezone: data.timezone })) {
       return label;
     }
 
@@ -397,6 +780,64 @@ export default class DayUptimeGraphUtil {
       data.timezone as Timezone,
       data.date,
     )})`;
+  }
+
+  /*
+   * Whether a bar drawn in `timezone` reads the viewer's own clock at
+   * `date` - the zone every "local" time on the page is shown in
+   * (OneUptimeDate.getCurrentTimezone). True without a zone of its own.
+   *
+   * The status page asks for its history in the viewer's zone, and the
+   * Dashboard in the user's, so a bar's zone is the viewer's - unless the
+   * server could not cut days in it and fell back to UTC.
+   */
+  public static isViewersClock(data: {
+    date: Date;
+    timezone?: string | undefined;
+  }): boolean {
+    if (!this.isValidTimezone(data.timezone)) {
+      return true;
+    }
+
+    const viewerTimezone: string = OneUptimeDate.getCurrentTimezone();
+
+    if (!this.isValidTimezone(viewerTimezone)) {
+      return true;
+    }
+
+    const date: Date = OneUptimeDate.fromString(data.date);
+
+    return (
+      moment(date).tz(data.timezone).utcOffset() ===
+      moment(date).tz(viewerTimezone).utcOffset()
+    );
+  }
+
+  /*
+   * When something on a bar's day happened - an incident declared - in the
+   * zone the day is drawn in, so the day and what it lists agree.
+   *
+   * On the viewer's own clock that is the page's usual local time, with its
+   * zone ("Nov 06 2026, 15:36 CST"). On a bar drawn in another zone - a UTC
+   * day, labelled "(UTC)" - it is that zone's time, named: listed in the
+   * viewer's zone, an incident at 02:00 CST on 7 November sat under the bar
+   * of 6 November (UTC) and read as the wrong day (issue #6697).
+   */
+  public static formatEventTime(data: {
+    date: Date;
+    timezone?: string | undefined;
+  }): string {
+    if (this.isViewersClock(data)) {
+      return OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+        data.date,
+        false,
+      );
+    }
+
+    return OneUptimeDate.getDateAsFormattedStringInTimezone({
+      date: data.date,
+      timezone: data.timezone,
+    });
   }
 
   /*

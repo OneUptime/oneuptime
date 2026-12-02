@@ -26,6 +26,23 @@ import AggregatedResult from "../../../../Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "../../../../Types/BaseDatabase/AggregatedModel";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
+import {
+  aiActionMoment,
+  aiActionSentence,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_WIDGET_LINES,
+  AI_READ_WIDGET_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import {
+  citationOf,
+  citationSentence,
+  countFigure,
+  windowSentence,
+  windowValues,
+  ToolCitation,
+} from "./ReadTableWords";
 import { getMetricReadPermissions } from "../../Telemetry/MetricReadPermissions";
 import OneUptimeDate from "../../../../Types/Date";
 import {
@@ -36,6 +53,11 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import AggregationInterval from "../../../../Types/BaseDatabase/AggregationInterval";
+import AggregationIntervalUtil from "../../../../Types/BaseDatabase/AggregationIntervalUtil";
+import {
+  CloudResourceMetricReadAggregation,
+  chooseCloudResourceMetricAggregation,
+} from "./CloudResourceMetricAggregation";
 import {
   METRIC_ATTRIBUTE_SCHEMA_PROPERTIES,
   MetricReadPlan,
@@ -48,6 +70,7 @@ import {
 import GroupedMetricSeries, {
   GroupedMetricRead,
   MetricSeries,
+  describeBucketCalendar,
 } from "./GroupedMetricSeries";
 
 /*
@@ -84,6 +107,8 @@ async function readGroupedQueryMetrics(data: {
     startTime: data.startTime,
     endTime: data.endTime,
     props: data.ctx.props,
+    // Days at the asker's midnight, as the chat draws them (issue #7922).
+    timezone: data.ctx.readerTimezone,
   });
 
   const serialized: SerializedResult = ToolResultSerializer.serializeRows(
@@ -100,20 +125,34 @@ async function readGroupedQueryMetrics(data: {
       interval,
       startTime: data.startTime,
     }),
-  ];
+    // The zone the read asked its buckets to follow, as it asked it.
+    describeBucketCalendar({
+      interval,
+      timezone: AggregationIntervalUtil.getTimezoneForWindow({
+        startDate: data.startTime,
+        endDate: data.endTime,
+        aggregationInterval: interval,
+        timezone: data.ctx.readerTimezone,
+      }),
+    }),
+  ].filter(Boolean);
 
-  const window: string = `${data.startTime.toISOString()} – ${data.endTime.toISOString()}`;
   // The keys the series differ in: "state", not "state, cpu.mode".
   const by: string = GroupedMetricSeries.getShownGroupBy(
     read.series,
     data.groupBy,
   ).join(", ");
-  const label: string = `${data.aggregationType}(${data.metricName}) by ${by}`;
 
   return {
     dataForLlm: `${serialized.text}\n${notes.join("\n")}`,
     rowCount: read.series.length,
-    citationLabel: `${label}, ${window}`,
+    // In the reader's language and time (issue #8311).
+    ...citationSentence(AI_TOOL_CITATIONS.metricBy, {
+      aggregation: data.aggregationType,
+      metric: data.metricName,
+      groupBy: by,
+      ...windowValues(data.startTime, data.endTime),
+    }),
     citationTarget: {
       type: AIChatCitationTargetType.Metrics,
     },
@@ -122,15 +161,28 @@ async function readGroupedQueryMetrics(data: {
     widget:
       read.series.length > 0
         ? WidgetBuilder.timeSeries({
-            // As the ungrouped chart is titled: "Avg of <metric>".
-            title: `${data.aggregationType} of ${data.metricName} by ${by}`,
-            description: window,
+            // As the ungrouped chart is titled: "Avg of <metric>" (issue #8312).
+            words: {
+              title: aiActionSentence(AI_READ_WIDGET_TITLES.metricBy, {
+                aggregation: data.aggregationType,
+                metric: data.metricName,
+                groupBy: by,
+              }),
+              description: windowSentence(data.startTime, data.endTime),
+            },
             series: GroupedMetricSeries.toWidgetSeries(
               read.series,
               data.groupBy,
             ),
             valueLabel: data.aggregationType,
             link: { type: AIChatCitationTargetType.Metrics },
+            // The days the read was cut in, to be drawn in (issue #8206).
+            bucketTimezone: AggregationIntervalUtil.getCalendarBucketTimezone({
+              startDate: data.startTime,
+              endDate: data.endTime,
+              aggregationInterval: interval,
+              timezone: data.ctx.readerTimezone,
+            }),
           })
         : undefined,
   };
@@ -163,7 +215,8 @@ export const QueryMetricsTool: ObservabilityTool = {
           "P95",
           "P99",
         ],
-        description: "How to aggregate (default Avg).",
+        description:
+          "How to aggregate. Default Avg - or Sum where attributes name a cloud resource whose metric adds up across its parts (a Service Bus or Event Hubs namespace's queues, by azuremonitor.resource_id), its own total.",
       },
       entityId: {
         type: "string",
@@ -196,16 +249,19 @@ export const QueryMetricsTool: ObservabilityTool = {
       maxDays: 30,
     });
 
-    const aggregationTypeString: string =
-      ToolArgs.getString(args, "aggregationType") || "Avg";
+    const requestedAggregation: string | undefined = ToolArgs.getString(
+      args,
+      "aggregationType",
+    );
 
     if (
+      requestedAggregation &&
       !Object.values(AggregationType).includes(
-        aggregationTypeString as AggregationType,
+        requestedAggregation as AggregationType,
       )
     ) {
       throw new BadDataException(
-        `Invalid aggregationType: ${aggregationTypeString}`,
+        `Invalid aggregationType: ${requestedAggregation}`,
       );
     }
 
@@ -216,6 +272,29 @@ export const QueryMetricsTool: ObservabilityTool = {
       attributeFilter,
       groupBy: readGroupBy(args),
     });
+
+    /*
+     * The aggregation, where the model names none: the average, or the Sum
+     * a cloud resource's own number is where its metric arrives once per
+     * part of it (a Service Bus namespace's, once per queue), as its Metrics
+     * tab reads it - at the intervals this read is made in: a grouped
+     * read's trend buckets, or the ones the aggregate API picks for the
+     * window.
+     */
+    const resourceAggregation: CloudResourceMetricReadAggregation =
+      chooseCloudResourceMetricAggregation({
+        requested: requestedAggregation as AggregationType | undefined,
+        metricName,
+        attributes: attributeFilter,
+        aggregationInterval:
+          plan.groupBy.length > 0
+            ? chooseTrendInterval(startTime, endTime)
+            : AggregationIntervalUtil.getAggregationIntervalForWindow({
+                startDate: startTime,
+                endDate: endTime,
+              }),
+      });
+    const aggregationTypeString: string = resourceAggregation.aggregationType;
 
     /*
      * The time filter must be part of the query's WHERE clause. aggregateBy's
@@ -244,7 +323,12 @@ export const QueryMetricsTool: ObservabilityTool = {
       query["primaryEntityId"] = entityId;
     }
 
-    const planNote: string = describeMetricReadPlan(plan);
+    const planNote: string = [
+      describeMetricReadPlan(plan),
+      resourceAggregation.explanation,
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     if (plan.groupBy.length > 0) {
       return await readGroupedQueryMetrics({
@@ -259,20 +343,37 @@ export const QueryMetricsTool: ObservabilityTool = {
       });
     }
 
-    const aggregateBy: AggregateBy<Metric> = {
-      aggregateColumnName: "value",
-      aggregationType: aggregationTypeString as AggregationType,
-      aggregationTimestampColumnName: "time",
-      startTimestamp: startTime,
-      endTimestamp: endTime,
-      query: query as never,
-      limit: 200,
-      skip: 0,
-      props: ctx.props,
-    };
+    /*
+     * Past a week the buckets are days (AggregationIntervalUtil): they start
+     * at the asker's midnight, where the chat's chart starts their days,
+     * not at UTC's (issue #7922). Finer buckets are the same in every zone,
+     * and their request stays as it was.
+     */
+    const aggregateBy: AggregateBy<Metric> =
+      AggregationIntervalUtil.withTimezone(
+        {
+          aggregateColumnName: "value",
+          aggregationType: aggregationTypeString as AggregationType,
+          aggregationTimestampColumnName: "time",
+          startTimestamp: startTime,
+          endTimestamp: endTime,
+          query: query as never,
+          limit: 200,
+          skip: 0,
+          props: ctx.props,
+        },
+        ctx.readerTimezone,
+      );
 
     const result: AggregatedResult =
       await MetricService.aggregateBy(aggregateBy);
+    const bucketNote: string = describeBucketCalendar({
+      interval: AggregationIntervalUtil.getAggregationIntervalForWindow({
+        startDate: startTime,
+        endDate: endTime,
+      }),
+      timezone: aggregateBy.timezone,
+    });
 
     const rows: Array<JSONObject> = result.data.map((item: AggregatedModel) => {
       return {
@@ -297,12 +398,17 @@ export const QueryMetricsTool: ObservabilityTool = {
       ? `${aggregationTypeString}(${metricName}) · ${entityId.toString()}`
       : `${aggregationTypeString}(${metricName})`;
 
+    const notes: string = [planNote, bucketNote].filter(Boolean).join("\n");
+
     return {
-      dataForLlm: planNote
-        ? `${serialized.text}\n${planNote}`
-        : serialized.text,
+      dataForLlm: notes ? `${serialized.text}\n${notes}` : serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `${aggregationTypeString}(${metricName}), ${startTime.toISOString()} – ${endTime.toISOString()}`,
+      // The window in the reader's time (issue #8311).
+      ...citationSentence(AI_TOOL_CITATIONS.metric, {
+        aggregation: aggregationTypeString,
+        metric: metricName,
+        ...windowValues(startTime, endTime),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.Metrics,
       },
@@ -311,11 +417,25 @@ export const QueryMetricsTool: ObservabilityTool = {
       widget:
         points.length > 0
           ? WidgetBuilder.timeSeries({
-              title: `${aggregationTypeString} of ${metricName}`,
-              description: `${startTime.toISOString()} – ${endTime.toISOString()}`,
+              // In the reader's language and time (issue #8312).
+              words: {
+                title: aiActionSentence(AI_READ_WIDGET_TITLES.metric, {
+                  aggregation: aggregationTypeString,
+                  metric: metricName,
+                }),
+                description: windowSentence(startTime, endTime),
+              },
               series: [{ name: seriesName, points: points }],
               valueLabel: aggregationTypeString,
               link: { type: AIChatCitationTargetType.Metrics },
+              // The days the read was cut in, to be drawn in (issue #8206).
+              bucketTimezone: AggregationIntervalUtil.getCalendarBucketTimezone(
+                {
+                  startDate: startTime,
+                  endDate: endTime,
+                  timezone: ctx.readerTimezone,
+                },
+              ),
             })
           : undefined,
     };
@@ -459,9 +579,22 @@ export const BaselineAnomalyTool: ObservabilityTool = {
         windowDays,
       });
 
-    const citationLabel: string = `baseline_anomaly(${metricName}${
-      entityId ? ` · ${entityId.toString()}` : ""
-    }) @ ${atTime.toISOString()}`;
+    /*
+     * What the chip names, in people's words and the reader's language
+     * (issue #8311): it said the tool's notation, "baseline_anomaly(...)".
+     */
+    const citation: ToolCitation = citationOf(
+      entityId
+        ? aiActionSentence(AI_TOOL_CITATIONS.metricBaselineOfEntity, {
+            metric: metricName,
+            entity: entityId.toString(),
+            at: aiActionMoment(atTime),
+          })
+        : aiActionSentence(AI_TOOL_CITATIONS.metricBaseline, {
+            metric: metricName,
+            at: aiActionMoment(atTime),
+          }),
+    );
 
     /*
      * Cold start: no baseline (or too few samples) for this hour-of-week cell.
@@ -500,7 +633,7 @@ export const BaselineAnomalyTool: ObservabilityTool = {
       return {
         dataForLlm: serializedColdStart.text,
         rowCount: serializedColdStart.rowCount,
-        citationLabel,
+        ...citation,
         citationTarget: { type: AIChatCitationTargetType.Metrics },
         redactionCount: serializedColdStart.redactionCount,
         isTruncated: serializedColdStart.isTruncated,
@@ -680,15 +813,30 @@ export const BaselineAnomalyTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel,
+      ...citation,
       citationTarget: { type: AIChatCitationTargetType.Metrics },
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
         bandSeries.length > 0
           ? WidgetBuilder.timeSeries({
-              title: `${metricName} vs expected range`,
-              description: `Hour-of-week baseline (±${sigma}σ, ${windowDays}-day window), ${chartStart.toISOString()} – ${atTime.toISOString()}`,
+              // In the reader's language and time (issue #8312).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_WIDGET_TITLES.metricVsExpected,
+                  {
+                    metric: metricName,
+                  },
+                ),
+                description: aiActionSentence(
+                  AI_READ_WIDGET_LINES.baselineWindow,
+                  {
+                    sigma: sigma,
+                    days: countFigure(windowDays),
+                    ...windowValues(chartStart, atTime),
+                  },
+                ),
+              },
               series: [
                 {
                   name: "expected high",

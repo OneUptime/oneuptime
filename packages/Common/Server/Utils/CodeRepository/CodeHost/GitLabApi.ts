@@ -29,8 +29,12 @@ import {
   CodeHostCommitMade,
   CodeHostCommitRange,
   CodeHostCommitSummary,
+  CodeHostDiffRefs,
   CodeHostFileContent,
+  CodeHostFileExpected,
+  CodeHostFileVersion,
   CodeHostFileWrite,
+  CodeHostLineComment,
   CodeHostOpenedPullRequest,
   CodeHostPullRequestDetails,
   CodeHostPullRequestState,
@@ -39,6 +43,19 @@ import {
   CodeHostRepositoryPage,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
+import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
+
+/*
+ * What GitLab says when it refuses a commit held to the files as they
+ * were read (issue #6331): an update whose file changed since its last
+ * commit, a create of a file made meanwhile, an update of one deleted.
+ */
+const FILE_MOVED_REFUSALS: ReadonlyArray<string> = [
+  "has changed since you started editing it",
+  "already exists",
+  "doesn't exist",
+  "does not exist",
+];
 
 /*
  * A GITLAB SERVER - GitLab.com or a self-managed one - THROUGH ITS API (v4).
@@ -63,6 +80,16 @@ import CodeHostText from "./CodeHostText";
 export const GITLAB_TOKEN_SCOPE_HINT: string =
   "The token needs the api and write_repository scopes, and at least the Developer role in the project.";
 
+// A project access token GitLab made (createProjectAccessToken).
+export interface GitLabProjectAccessToken {
+  // GitLab's id for it, which revokes it.
+  id: string;
+  // The token itself: GitLab shows it once, on the answer that made it.
+  token: string;
+  // The date it ends at the start of, as GitLab says it (YYYY-MM-DD).
+  expiresAt: string;
+}
+
 // GitLab's largest page.
 export const GITLAB_PAGE_SIZE: number = 100;
 
@@ -85,6 +112,22 @@ const PENDING_PIPELINE_STATUSES: Array<string> = [
 
 // A pipeline that ended in one of these did not pass.
 const FAILED_PIPELINE_STATUSES: Array<string> = ["failed", "canceled"];
+
+// A commit's full SHA: SHA-1's 40 hex characters, or SHA-256's 64.
+const COMMIT_SHA: RegExp = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+// What a positioned diff discussion's first note is when GitLab placed it on its line.
+const DIFF_NOTE_TYPE: string = "DiffNote";
+
+/*
+ * A diff discussion GitLab started: its id, and whether its note sits on
+ * the line it was asked for - an older GitLab that cannot place a position
+ * starts the thread on the merge request itself.
+ */
+export interface GitLabDiscussion {
+  discussionId: string;
+  isOnItsLine: boolean;
+}
 
 export default class GitLabApi {
   private client: CodeHostApiClient;
@@ -370,12 +413,76 @@ export default class GitLabApi {
       return null;
     }
 
+    const blobSha: string = CodeHostText.readString(file["blob_id"]);
+
     return {
       content,
       filePath: data.filePath,
       sizeInBytes: Number(file["size"]) || 0,
       totalLines: CodeHostText.countLines(content),
       htmlUrl: `${CodeHostUrl.trimTrailingSlashes(data.webUrl)}/-/blob/${CodeHostUrl.encodePath(data.ref)}/${CodeHostUrl.encodePath(data.filePath)}`,
+      ...(blobSha ? { blobSha } : {}),
+    };
+  }
+
+  /*
+   * The git blob SHA of the file at a path on a branch, as a commit made
+   * there now would find it (issue #6313), or null where there is no file.
+   * GitLab names it with the file, at any size and binary or not.
+   */
+  public async getFileBlobId(data: {
+    project: string;
+    ref: string;
+    filePath: string;
+  }): Promise<string | null> {
+    const version: CodeHostFileVersion | null = await this.getFileVersion(data);
+
+    return version ? version.blobSha : null;
+  }
+
+  /*
+   * The file at a path on a branch, as a commit made there now would find
+   * it, or null where there is none: its git blob SHA (issue #6313), and
+   * the last commit that changed it, which a commit of it is held to
+   * (issue #6331) - both from the one answer GitLab gives for the file.
+   */
+  public async getFileVersion(data: {
+    project: string;
+    ref: string;
+    filePath: string;
+  }): Promise<CodeHostFileVersion | null> {
+    let answer: CodeHostApiAnswer;
+
+    try {
+      answer = await this.client.getJson(
+        `${GitLabApi.projectPath(data.project)}/repository/files/${encodeURIComponent(data.filePath)}`,
+        { ref: data.ref },
+      );
+    } catch (error) {
+      if (
+        error instanceof CodeHostHttpError &&
+        error.kind === CodeHostHttpErrorKind.NotFound
+      ) {
+        return null;
+      }
+
+      throw error;
+    }
+
+    const file: JSONObject = GitLabApi.asObject(answer.json, "the file");
+    const blobId: string = CodeHostText.readString(file["blob_id"]);
+
+    if (!blobId) {
+      throw GitLabApi.badAnswer("the file");
+    }
+
+    const lastCommitId: string = CodeHostText.readString(
+      file["last_commit_id"],
+    );
+
+    return {
+      blobSha: blobId,
+      ...(CodeHostText.isCommitSha(lastCommitId) ? { lastCommitId } : {}),
     };
   }
 
@@ -722,6 +829,32 @@ export default class GitLabApi {
     return GitLabApi.readNote(answer.json, data.mergeRequestUrl);
   }
 
+  /*
+   * A commit's status, as an external check of its pipeline: a production
+   * review's, on a merge request's head, when its repository asks the
+   * review to fail on a leak of sensitive data (#10376). Written again for
+   * the same name replaces it. Needs the token's api scope and the
+   * Developer role.
+   */
+  public async setCommitStatus(data: {
+    project: string;
+    sha: string;
+    state: "success" | "failed";
+    name: string;
+    description: string;
+    targetUrl: string;
+  }): Promise<void> {
+    await this.client.postJson(
+      `${GitLabApi.projectPath(data.project)}/statuses/${encodeURIComponent(data.sha)}`,
+      {
+        state: data.state,
+        name: data.name.slice(0, 255),
+        description: data.description.slice(0, 255),
+        target_url: data.targetUrl,
+      },
+    );
+  }
+
   // A note OneUptime wrote, edited in place.
   public async updateMergeRequestNote(data: {
     project: string;
@@ -737,6 +870,71 @@ export default class GitLabApi {
     });
 
     return GitLabApi.readNote(answer.json, data.mergeRequestUrl);
+  }
+
+  /*
+   * A thread on one line a merge request adds (#10777): a production
+   * review's suggested change, which GitLab draws on that line - and,
+   * with a `suggestion:-0+0` block, offers its author to apply. The
+   * position names the version of the diff the line is of (`diffRefs`)
+   * and the line in the file as it is after the change; GitLab refuses a
+   * position on no line of that diff (400). Needs the token's api scope.
+   */
+  public async createMergeRequestDiffDiscussion(data: {
+    project: string;
+    iid: number;
+    body: string;
+    diffRefs: CodeHostDiffRefs;
+    comment: Pick<CodeHostLineComment, "path" | "oldPath" | "line">;
+  }): Promise<GitLabDiscussion> {
+    const answer: CodeHostApiAnswer = await this.client.postJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/discussions`,
+      {
+        body: data.body,
+        position: {
+          position_type: "text",
+          base_sha: data.diffRefs.baseSha,
+          start_sha: data.diffRefs.startSha,
+          head_sha: data.diffRefs.headSha,
+          old_path: data.comment.oldPath || data.comment.path,
+          new_path: data.comment.path,
+          new_line: Math.floor(data.comment.line),
+        },
+      },
+    );
+
+    return GitLabApi.readDiscussion(answer.json);
+  }
+
+  /*
+   * A discussion as GitLab answers it: its id, and whether its first note
+   * is a diff note - one placed on its line.
+   */
+  public static readDiscussion(raw: unknown): GitLabDiscussion {
+    const discussion: JSONObject | null =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as JSONObject)
+        : null;
+    const discussionId: string = CodeHostText.readId(discussion?.["id"]);
+
+    if (!discussionId) {
+      throw GitLabApi.badAnswer("the discussion it started");
+    }
+
+    const notes: JSONArray = Array.isArray(discussion?.["notes"])
+      ? (discussion!["notes"] as JSONArray)
+      : [];
+    const first: JSONObject | null =
+      notes[0] && typeof notes[0] === "object"
+        ? (notes[0] as JSONObject)
+        : null;
+
+    return {
+      discussionId,
+      isOnItsLine:
+        CodeHostText.readString(first?.["type"]) === DIFF_NOTE_TYPE &&
+        Boolean(first?.["position"]),
+    };
   }
 
   /*
@@ -778,38 +976,85 @@ export default class GitLabApi {
    * API, which takes several files at once. Each file is created, or
    * updated where it is there already - which GitLab needs said - and sent
    * in base64, so no text is changed on its way.
+   *
+   * A file held to how it was read (expected, issue #6331) is not looked
+   * for again: it is created only if it was not there, and updated only if
+   * the last commit that changed it is still the one read (last_commit_id).
+   * GitLab refuses the whole commit otherwise - a push that landed since -
+   * and nothing is written (CodeHostFilesMovedError). A file it is not held
+   * to is looked for here and written as GitLab has it now, as it always
+   * was; so is one whose read named no last commit, which a GitLab that
+   * says none cannot hold.
    */
   public async commitFiles(data: {
     project: string;
     branchName: string;
     commitMessage: string;
     files: Array<CodeHostFileWrite>;
+    expected?: ReadonlyArray<CodeHostFileExpected> | undefined;
   }): Promise<CodeHostCommitMade> {
     const actions: Array<JSONObject> = [];
+    const held: Array<string> = [];
 
     for (const file of data.files) {
-      const isThere: boolean = await this.isFileThere({
-        project: data.project,
-        ref: data.branchName,
-        filePath: file.filePath,
-      });
+      const expected: CodeHostFileExpected | undefined = data.expected?.find(
+        (candidate: CodeHostFileExpected): boolean => {
+          return candidate.filePath === file.filePath;
+        },
+      );
+
+      const isThere: boolean = expected
+        ? expected.blobSha !== null
+        : await this.isFileThere({
+            project: data.project,
+            ref: data.branchName,
+            filePath: file.filePath,
+          });
+
+      if (expected) {
+        held.push(file.filePath);
+      }
 
       actions.push({
         action: isThere ? "update" : "create",
         file_path: file.filePath,
         content: Buffer.from(file.content, "utf8").toString("base64"),
         encoding: "base64",
+        ...(isThere && expected?.lastCommitId
+          ? { last_commit_id: expected.lastCommitId }
+          : {}),
       });
     }
 
-    const answer: CodeHostApiAnswer = await this.client.postJson(
-      `${GitLabApi.projectPath(data.project)}/repository/commits`,
-      {
-        branch: data.branchName,
-        commit_message: data.commitMessage,
-        actions,
-      },
-    );
+    let answer: CodeHostApiAnswer;
+
+    try {
+      answer = await this.client.postJson(
+        `${GitLabApi.projectPath(data.project)}/repository/commits`,
+        {
+          branch: data.branchName,
+          commit_message: data.commitMessage,
+          actions,
+        },
+      );
+    } catch (error) {
+      if (
+        held.length > 0 &&
+        error instanceof CodeHostHttpError &&
+        error.statusCode === 400 &&
+        FILE_MOVED_REFUSALS.some((refusal: string): boolean => {
+          return error.message.includes(refusal);
+        })
+      ) {
+        throw new CodeHostFilesMovedError({
+          filePaths: held,
+          reason:
+            "GitLab refused the commit: a file it writes changed on the branch after it was read.",
+        });
+      }
+
+      throw error;
+    }
 
     const commit: JSONObject = GitLabApi.asObject(
       answer.json,
@@ -872,6 +1117,144 @@ export default class GitLabApi {
             ? PullRequestState.Closed
             : PullRequestState.Open,
     };
+  }
+
+  /*
+   * The open merge request from one branch into another, or null when there
+   * is none: what OneUptime finds when GitLab says one is open already
+   * (409), so asking again for a fix's merge request answers with the one
+   * it opened rather than failing.
+   */
+  public async findOpenMergeRequest(data: {
+    project: string;
+    sourceBranch: string;
+    targetBranch: string;
+  }): Promise<CodeHostOpenedPullRequest | null> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests`,
+      {
+        state: "opened",
+        source_branch: data.sourceBranch,
+        target_branch: data.targetBranch,
+        per_page: 20,
+      },
+    );
+
+    const mergeRequests: Array<unknown> = Array.isArray(answer.json)
+      ? (answer.json as Array<unknown>)
+      : [];
+
+    for (const raw of mergeRequests) {
+      const mergeRequest: CodeHostPullRequestDetails | null =
+        GitLabApi.readMergeRequest(raw);
+
+      if (
+        !mergeRequest ||
+        !mergeRequest.isOpen ||
+        mergeRequest.isFromFork ||
+        mergeRequest.headRefName !== data.sourceBranch ||
+        mergeRequest.baseRefName !== data.targetBranch
+      ) {
+        continue;
+      }
+
+      const id: number = Number((raw as JSONObject)["id"]);
+
+      return {
+        id: Number.isSafeInteger(id) && id > 0 ? id : mergeRequest.number,
+        number: mergeRequest.number,
+        htmlUrl: mergeRequest.htmlUrl,
+        state: PullRequestState.Open,
+      };
+    }
+
+    return null;
+  }
+
+  /*
+   * A project access token for one code-fix run (issue #8912): made with
+   * the connection's token, on the one project, for the scopes and role
+   * asked - the least a Runner needs to push the run's branch - and until
+   * the date given, at the start of which (midnight UTC) GitLab ends it.
+   *
+   * GitLab makes one only for the token of someone with the Maintainer or
+   * Owner role in the project, and on GitLab.com only on Premium and
+   * Ultimate; a group may forbid them. It refuses otherwise (403, or 404
+   * where the plan has none), and this throws GitLab's answer, which the
+   * caller reads as "GitLab makes none for this repository". Each token
+   * gets a bot user of its own, named after the token, which GitLab removes
+   * 30 days after its last token is revoked or ends.
+   */
+  public async createProjectAccessToken(data: {
+    project: string;
+    name: string;
+    description: string;
+    scopes: Array<string>;
+    accessLevel: number;
+    // The date it ends at the start of, as YYYY-MM-DD.
+    expiresAt: string;
+  }): Promise<GitLabProjectAccessToken> {
+    const answer: CodeHostApiAnswer = await this.client.postJson(
+      `${GitLabApi.projectPath(data.project)}/access_tokens`,
+      {
+        name: data.name,
+        description: data.description.substring(0, 255),
+        scopes: data.scopes,
+        access_level: data.accessLevel,
+        expires_at: data.expiresAt,
+      },
+    );
+
+    const made: JSONObject = GitLabApi.asObject(
+      answer.json,
+      "the access token it made",
+    );
+    const id: string = CodeHostText.readId(made["id"]);
+    const token: string = CodeHostText.readString(made["token"]);
+
+    if (!id || !token) {
+      throw GitLabApi.badAnswer("the access token it made");
+    }
+
+    return {
+      id,
+      token,
+      expiresAt: CodeHostText.readString(made["expires_at"]) || data.expiresAt,
+    };
+  }
+
+  /*
+   * Revoke a project access token OneUptime made: true once GitLab revoked
+   * it (204), false when GitLab has no such token any more (404) - revoked
+   * already, or the project is gone. Any other answer throws.
+   */
+  public async revokeProjectAccessToken(data: {
+    project: string;
+    tokenId: string;
+  }): Promise<boolean> {
+    const tokenId: number = Number(data.tokenId);
+
+    if (!Number.isSafeInteger(tokenId) || tokenId <= 0) {
+      return false;
+    }
+
+    try {
+      await this.client.request({
+        method: "DELETE",
+        path: `${GitLabApi.projectPath(data.project)}/access_tokens/${tokenId}`,
+      });
+    } catch (error) {
+      if (
+        error instanceof CodeHostHttpError &&
+        error.kind === CodeHostHttpErrorKind.NotFound
+      ) {
+        return false;
+      }
+
+      throw error;
+    }
+
+    return true;
   }
 
   /*
@@ -1183,8 +1566,12 @@ export default class GitLabApi {
     const targetProjectId: string = CodeHostText.readId(
       mergeRequest["target_project_id"],
     );
+    const diffRefs: CodeHostDiffRefs | null = GitLabApi.readDiffRefs(
+      mergeRequest["diff_refs"],
+    );
 
     return {
+      ...(diffRefs ? { diffRefs } : {}),
       number: iid,
       title: CodeHostText.readString(mergeRequest["title"]),
       isOpen: state === "opened" || state === "locked",
@@ -1208,6 +1595,32 @@ export default class GitLabApi {
       changedLineCount: 0,
       updatedAt: CodeHostText.readString(mergeRequest["updated_at"]),
     };
+  }
+
+  /*
+   * A merge request diff's three commits, as GitLab answers them - each a
+   * full commit SHA - or null for an answer that does not have all three:
+   * nothing can be placed on a line of a diff not known.
+   */
+  public static readDiffRefs(raw: unknown): CodeHostDiffRefs | null {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return null;
+    }
+
+    const refs: JSONObject = raw as JSONObject;
+    const baseSha: string = CodeHostText.readString(refs["base_sha"]);
+    const startSha: string = CodeHostText.readString(refs["start_sha"]);
+    const headSha: string = CodeHostText.readString(refs["head_sha"]);
+
+    if (
+      ![baseSha, startSha, headSha].every((sha: string): boolean => {
+        return COMMIT_SHA.test(sha);
+      })
+    ) {
+      return null;
+    }
+
+    return { baseSha, startSha, headSha };
   }
 
   /*

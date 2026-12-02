@@ -9,7 +9,10 @@ import {
 import React, { ReactElement } from "react";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import getJestMockFunction, { MockFunction } from "../../../MockType";
-import { ButtonStyleType } from "../../../../UI/Components/Button/Button";
+import {
+  ButtonSize,
+  ButtonStyleType,
+} from "../../../../UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "../../../../UI/Components/Card/Card";
 import { CARD_MORE_MENU_TRIGGER_CLASS_NAME } from "../../../../UI/Components/Card/CardMoreMenu";
 import MoreMenuItem from "../../../../UI/Components/MoreMenu/MoreMenuItem";
@@ -27,6 +30,7 @@ import {
   TABLE_HEADER_SEARCH_PILL_FOCUS_CLASS_NAME,
   TABLE_HEADER_TOOLBAR_CLASS_NAME,
   TableHeaderButtonSplit,
+  TableHeaderFilterButton,
   TableHeaderSearchSlot,
   TableHeaderToolbar,
   getTableHeaderButtonLabel,
@@ -43,6 +47,13 @@ import {
   MODEL_TABLE_PHONE_SEARCH_CLASS_NAME,
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
 import IconProp from "../../../../Types/Icon/IconProp";
+import InBetween from "../../../../Types/BaseDatabase/InBetween";
+import TimeRange from "../../../../Types/Time/TimeRange";
+import { TimeRangePickerSize } from "../../../../UI/Components/Date/TimeRangePickerDropdown";
+import TelemetryTimeRangePicker, {
+  TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX,
+} from "../../../../UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
+import { getBoxesThatCannotShrink } from "../../../Helpers/ShrinkToRow";
 
 /*
  * The controls at the right of a table's card header - its search, its
@@ -595,6 +606,62 @@ describe("TableHeaderToolbar", () => {
     expect(box()).toBe(screen.getByText("Create").parentElement);
     expect(box()).toHaveClass(...TABLE_HEADER_BUTTONS_CLASS_NAME.split(" "));
   });
+
+  /*
+   * A list whose header holds a time range (Session Replay's sessions and
+   * Users, User Flows, Product Analytics): a custom range that names its years
+   * ("Nov 12, 2025, 9:49 AM – Nov 12, 2026, 9:49 AM", issue #7124) is wider
+   * than a phone's card. The button cuts it short, the whole range its
+   * tooltip, only when every box from its label to the row may be narrower
+   * than the label's one line; the box of buttons kept the whole line, and
+   * the button ran 49px past the card's left edge at 390px.
+   */
+  test("a time range too long for a phone's card is cut short: every box from the button's label to the row may shrink", () => {
+    render(
+      <TableHeaderToolbar dataTestId="time-range-toolbar">
+        <TelemetryTimeRangePicker
+          value={{
+            range: TimeRange.CUSTOM,
+            startAndEndDate: new InBetween<Date>(
+              new Date("2025-11-12T09:49:00.000Z"),
+              new Date("2026-11-12T09:49:00.000Z"),
+            ),
+          }}
+          onChange={() => {
+            return undefined;
+          }}
+          size={TimeRangePickerSize.Header}
+        />
+        {renderTableHeaderMoreMenu([], {
+          dataTestId: "time-range-more",
+          sections: [
+            <MoreMenuItem
+              key="refresh"
+              text="Refresh"
+              icon={IconProp.Refresh}
+              onClick={() => {
+                return undefined;
+              }}
+            />,
+          ],
+        })}
+      </TableHeaderToolbar>,
+    );
+
+    const button: HTMLElement = screen.getByTestId(
+      `${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`,
+    );
+    const label: Element = button.querySelector(".truncate") as Element;
+
+    expect(label).not.toBeNull();
+    expect(button.getAttribute("title")).toBe(label.textContent);
+    expect(
+      getBoxesThatCannotShrink({
+        label,
+        row: screen.getByTestId("time-range-toolbar"),
+      }),
+    ).toEqual([]);
+  });
 });
 
 /*
@@ -726,25 +793,30 @@ describe("one look for every table's header", () => {
       TABLE_HEADER_SEARCH_CLASS_NAME,
     );
     expect(MODEL_TABLE_EXPANDED_SEARCH_CLASS_NAME).toBe(
-      TABLE_HEADER_OPEN_SEARCH_CLASS_NAME,
+      TABLE_HEADER_OPEN_SEARCH_BESIDE_BUTTONS_CLASS_NAME,
     );
     expect(MODEL_TABLE_FOLDED_BUTTONS_CLASS_NAME).toBe(
       TABLE_HEADER_FOLDED_BUTTONS_CLASS_NAME,
     );
   });
 
-  test("a control beside the buttons is as tall as they are: 42px on a phone, 38px from md", () => {
+  test("a control beside the buttons is as tall as they are: 38px at every width", () => {
     /*
-     * The ⋯ trigger and a normal Button: py-2.5 below md and py-2 from md
-     * up around a 20px line, inside a 1px border.
+     * A normal Button is py-2 around text-sm's 20px line inside a 1px
+     * border, at every width, since every button style is one frame
+     * (#9128). The ⋯ trigger and a control beside it take the same padding
+     * and step it at no breakpoint: they kept py-2.5 below md, for the
+     * 42px a button stood there in larger words, and on a phone the search
+     * and the ⋯ stood 4px taller than the Create beside them.
      */
-    expect(TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME.split(" ")).toEqual([
-      "py-2.5",
-      "md:py-2",
-    ]);
+    expect(ButtonSize.Normal.split(" ")).toContain("py-2");
+    expect(TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME.split(" ")).toEqual(["py-2"]);
     expect(CARD_MORE_MENU_TRIGGER_CLASS_NAME.split(" ")).toEqual(
-      expect.arrayContaining(["py-2.5", "md:py-2", "border"]),
+      expect.arrayContaining(["px-2", "py-2", "border"]),
     );
+    for (const cssClass of CARD_MORE_MENU_TRIGGER_CLASS_NAME.split(" ")) {
+      expect(cssClass).not.toMatch(/^[a-z]+:p[xy]?-/u);
+    }
   });
 
   test("the x that empties a search hangs over its 20px line instead of growing it", () => {
@@ -763,6 +835,44 @@ describe("one look for every table's header", () => {
         "focus-visible:ring-2",
         "focus-visible:ring-indigo-500",
       ]),
+    );
+  });
+
+  test("the promoted Filter button shows its active count badge and matches toolbar height", () => {
+    const onClick: MockFunction = getJestMockFunction();
+
+    const { rerender } = render(
+      <TableHeaderFilterButton
+        activeCount={0}
+        isOpen={false}
+        onClick={onClick}
+      />,
+    );
+
+    const button: HTMLElement = screen.getByTestId("model-table-filter-button");
+
+    expect(button.tagName).toBe("BUTTON");
+    expect(button).toHaveAccessibleName("Filter");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).not.toHaveAttribute("data-filters-applied");
+    expect(button.className.split(" ")).toContain("py-2");
+    expect(screen.queryByTestId("model-table-filter-count")).toBeNull();
+
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TableHeaderFilterButton
+        activeCount={3}
+        isOpen={true}
+        onClick={onClick}
+      />,
+    );
+
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveAttribute("data-filters-applied", "true");
+    expect(screen.getByTestId("model-table-filter-count")).toHaveTextContent(
+      "3",
     );
   });
 });

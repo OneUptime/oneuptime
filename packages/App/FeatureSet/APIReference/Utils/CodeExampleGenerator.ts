@@ -1,3 +1,4 @@
+import { Host, HttpProtocol } from "Common/Server/EnvironmentConfig";
 import { JSONObject } from "Common/Types/JSON";
 
 export interface RequestPreview {
@@ -25,11 +26,29 @@ export interface ApiRequestParams {
   endpoint: string;
   body?: JSONObject;
   description?: string;
+  baseUrl?: string;
 }
 
 export default class CodeExampleGenerator {
   private static readonly API_KEY_PLACEHOLDER: string = "YOUR_API_KEY";
-  private static readonly BASE_URL: string = "https://oneuptime.com";
+  private static readonly DEFAULT_BASE_URL: string = "https://oneuptime.com";
+
+  public static getBaseUrl(overrideBaseUrl?: string): string {
+    if (overrideBaseUrl && overrideBaseUrl.trim()) {
+      return overrideBaseUrl.trim().replace(/\/+$/, "");
+    }
+
+    const configuredHost: string = (Host || "").trim().replace(/\/+$/, "");
+
+    if (configuredHost) {
+      const protocol: string = HttpProtocol
+        ? HttpProtocol.toString()
+        : "https://";
+      return `${protocol}${configuredHost}`;
+    }
+
+    return this.DEFAULT_BASE_URL;
+  }
 
   public static generate(params: ApiRequestParams): CodeExamples {
     return {
@@ -67,7 +86,7 @@ ApiKey: ${this.API_KEY_PLACEHOLDER}`;
 
   private static generateCurl(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let curlCmd: string = `curl -X ${method} "${url}"`;
     curlCmd += ` \\\n  -H "Content-Type: application/json"`;
@@ -88,7 +107,7 @@ ApiKey: ${this.API_KEY_PLACEHOLDER}`;
 
   private static generateJavaScript(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `const axios = require('axios');
 
@@ -120,7 +139,7 @@ console.log(response.data);`;
 
   private static generateTypeScript(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `import axios, { AxiosResponse } from 'axios';
 
@@ -157,7 +176,7 @@ console.log(response.data);`;
 
   private static generatePython(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `import requests
 
@@ -188,7 +207,7 @@ print(response.json())`;
 
   private static generateGo(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `package main
 
@@ -237,7 +256,7 @@ func main() {`;
 
   private static generateJava(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `import java.net.URI;
 import java.net.http.HttpClient;
@@ -287,7 +306,7 @@ public class ApiRequest {
 
   private static generateCSharp(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `using System;
 using System.Net.Http;
@@ -328,7 +347,7 @@ class Program
 
   private static generatePHP(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `<?php
 
@@ -371,7 +390,7 @@ print_r($result);
 
   private static generateRuby(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `require 'net/http'
 require 'uri'
@@ -379,7 +398,7 @@ require 'json'
 
 uri = URI.parse("${url}")
 http = Net::HTTP.new(uri.host, uri.port)
-http.use_ssl = true
+http.use_ssl = uri.scheme == 'https'
 
 request = Net::HTTP::${this.rubyMethodClass(method)}.new(uri.request_uri)
 request["Content-Type"] = "application/json"
@@ -402,7 +421,7 @@ puts JSON.parse(response.body)`;
 
   private static generateRust(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::json;
@@ -450,7 +469,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
   private static generatePowerShell(params: ApiRequestParams): string {
     const { method, endpoint, body } = params;
-    const url: string = `${this.BASE_URL}${endpoint}`;
+    const url: string = `${this.getBaseUrl(params.baseUrl)}${endpoint}`;
 
     let code: string = `$headers = @{
     "Content-Type" = "application/json"

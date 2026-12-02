@@ -54,12 +54,14 @@ test.describe.skip("Inventory Product", () => {
     );
 
     /*
-     * A project seconds old has discovered nothing, so the Overview shows its
-     * empty state rather than the summary strip.
+     * A project seconds old has discovered nothing, so the Overview explains
+     * the product (its showcase) rather than drawing the summary strip.
      */
-    await expect(page.getByText("Your inventory is empty")).toBeVisible({
-      timeout: 60000,
-    });
+    await expect(page.getByText("Everything you run, in one list")).toBeVisible(
+      {
+        timeout: 60000,
+      },
+    );
   });
 
   test("registers an item by hand and opens its subpages", async ({
@@ -126,7 +128,7 @@ test.describe.skip("Inventory Product", () => {
       { link: "Logs", expectText: "Logs" },
       { link: "Traces", expectText: "Traces" },
       { link: "Metrics", expectText: "Metrics" },
-      { link: "Performance Profiles", expectText: "Performance Profiles" },
+      { link: "Profiles", expectText: "Profiles" },
       { link: "Exceptions", expectText: "Exceptions" },
       { link: "Custom Fields", expectText: "Custom Fields" },
       { link: "Incidents", expectText: "No incidents for this item" },
@@ -140,7 +142,9 @@ test.describe.skip("Inventory Product", () => {
     for (const subpage of subpages) {
       if (subpage.section) {
         const sectionToggle: Locator = page
-          .locator("aside[role='navigation'][aria-label='Main navigation']")
+          .locator(
+            "aside[role='navigation'][aria-label='Pages in this section']",
+          )
           .locator(
             `xpath=.//h6[normalize-space(.)='${subpage.section}']/ancestor::button[1]`,
           );

@@ -10,8 +10,11 @@ services:
     # report). This is the version Tests/Ops/validate-collector-configs.sh
     # validates the configs against; bump the two together. The
     # oneuptime.agent.version every configs/*.yaml stamps is this release,
-    # its last number raised each time the files change on it.
-    image: otel/opentelemetry-collector-contrib:0.161.0
+    # its last number raised each time the files change on it - this file
+    # too - or an installed agent is never told to upgrade:
+    # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
+    # until the version moves with the files.
+    image: otel/opentelemetry-collector-contrib:0.165.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -36,7 +39,7 @@ services:
       # - /var/log/postgresql:/var/log/database:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # Which engine this agent monitors, stamped on every batch as
       # db.system.name: postgresql, mysql, mariadb, redis, valkey, keydb,
       # dragonfly, mongodb, microsoft.sql_server, oracle.db, elasticsearch,
@@ -138,7 +141,7 @@ services:
     #   - ./database-ca.pem:/etc/oneuptime/database-ca.pem:ro
     environment:
       - ONEUPTIME_URL=${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=database
       # The database the collector reports: its id, or engine + address + port.
       - DATABASE_SERVER_ID=${DATABASE_SERVER_ID:-}
@@ -177,6 +180,19 @@ services:
       - ONEUPTIME_AI_ALLOW_WRITES=${ONEUPTIME_AI_ALLOW_WRITES:-false}
       - ONEUPTIME_AI_WRITE_TARGETS=${ONEUPTIME_AI_WRITE_TARGETS:-}
       - ONEUPTIME_AI_PROTECTED_TARGETS=${ONEUPTIME_AI_PROTECTED_TARGETS:-}
+      # Data Observability (README.md): off unless exactly "true". Then the
+      # agent reads the catalogs of the databases you connect through it in
+      # OneUptime, and runs their checks, read-only, with statements it
+      # builds itself. Optional logins of its own, read as written (no $$
+      # doubling): one for the catalog, one for checks that read rows; else
+      # the collector's. Custom SQL checks run only with ..._ALLOW_CUSTOM_SQL=true.
+      - ONEUPTIME_DATA_OBSERVABILITY=${ONEUPTIME_DATA_OBSERVABILITY:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME=${ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD=${ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_CHECKS=${ONEUPTIME_DATA_OBSERVABILITY_CHECKS:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME=${ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD=${ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD:-}
+      - ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=${ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL:-}
       # Overrides the database identity above as the name the AI agent registers under.
       - ONEUPTIME_AI_AGENT_RESOURCE_NAME=${ONEUPTIME_AI_AGENT_RESOURCE_NAME:-}
       # The AI agent's log level: debug, info, warn or error.

@@ -21,9 +21,14 @@ import {
   RunStepRow,
   UNDO_BUTTON_TITLES,
   getRunStepRows,
+  getRunStoppedBefore,
   getSkippedRunIf,
 } from "./SecurityPlaybookRunStepRows";
 import SecurityPlaybookStepFlag from "./SecurityPlaybookStepFlag";
+import {
+  UNVOUCHED_PROXY_TARGET,
+  UNVOUCHED_PROXY_TARGET_UNKNOWN,
+} from "../SecurityEvents/UnvouchedProxyCopy";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -35,6 +40,15 @@ import API from "Common/UI/Utils/API/API";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+
+/*
+ * A proposed address whose block waits for a person (#11389): the case's
+ * requests named it as a client that came through a proxy nothing vouches
+ * for, so the client may have written it. The same words as the case's
+ * Response Plan says beside the address's block (#11498).
+ */
+export { UNVOUCHED_PROXY_TARGET, UNVOUCHED_PROXY_TARGET_UNKNOWN };
 
 function getMarker(status: string | undefined): {
   icon: IconProp;
@@ -50,6 +64,12 @@ function getMarker(status: string | undefined): {
       return {
         icon: IconProp.Pause,
         className: "bg-amber-400 text-white",
+      };
+    // A Page On-Call step held while OneUptime AI responds first (#10353).
+    case SecurityPlaybookStepStatus.WaitingForOneUptimeAi:
+      return {
+        icon: IconProp.Clock,
+        className: "bg-indigo-100 text-indigo-700",
       };
     case SecurityPlaybookStepStatus.Running:
       return {
@@ -79,12 +99,50 @@ export function describeRunTarget(
 ): string {
   switch (target.state) {
     case SecurityPlaybookTargetState.Proposed:
+      /*
+       * Forwarded through a proxy nothing vouches for (#11389): the client
+       * may have written the address, so its block waits for a person.
+       */
+      if (target.unvouchedProxy !== undefined) {
+        return target.unvouchedProxy
+          ? translator.translateTemplate(UNVOUCHED_PROXY_TARGET, {
+              proxy: target.unvouchedProxy,
+            })
+          : translator.translateText(UNVOUCHED_PROXY_TARGET_UNKNOWN) ||
+              UNVOUCHED_PROXY_TARGET_UNKNOWN;
+      }
+
+      if (target.reason === SecurityPlaybookTargetReason.OnTheCase) {
+        return (
+          translator.translateText("One of the case's addresses") ||
+          "One of the case's addresses"
+        );
+      }
+
+      // Block the Whole Campaign (#10354): another address of the case's address's campaign.
+      if (target.reason === SecurityPlaybookTargetReason.InTheCampaign) {
+        return (
+          translator.translateText(
+            "Sent the same requests with the same tools as the case's address",
+          ) ||
+          "Sent the same requests with the same tools as the case's address"
+        );
+      }
+
       return target.reason === SecurityPlaybookTargetReason.ThreatIntel
         ? translator.translateText("Known to threat intel") ||
             "Known to threat intel"
         : translator.translateText("What the case is grouped on") ||
             "What the case is grouped on";
     case SecurityPlaybookTargetState.Protected:
+      // One of the project's own addresses, as the blocklist said it (#10342).
+      if (target.detail) {
+        return translator.translateTemplate(
+          "Protected (one of your own addresses): never blocked. {{why}}",
+          { why: target.detail },
+        );
+      }
+
       return target.protectedBy &&
         target.protectedBy.toLowerCase() !== target.value.toLowerCase()
         ? translator.translateTemplate(
@@ -176,9 +234,15 @@ const SecurityPlaybookRunSteps: FunctionComponent<ComponentProps> = (
             row,
             translator,
           });
-          const detail: string | undefined = skippedRunIf
-            ? undefined
-            : row.result?.error || row.result?.message;
+          // Skipped because a Stop step before it ended the run: where.
+          const stoppedBefore: RunStepRow | undefined = getRunStoppedBefore({
+            rows,
+            row,
+          });
+          const detail: string | undefined =
+            skippedRunIf || stoppedBefore
+              ? undefined
+              : row.result?.error || row.result?.message;
           // A skipped step never got as far as asking anyone.
           const showsApproval: boolean =
             row.requiresApproval &&
@@ -241,6 +305,25 @@ const SecurityPlaybookRunSteps: FunctionComponent<ComponentProps> = (
                       text={skippedRunIf}
                       isTranslated={true}
                       dataTestId={`security-playbook-run-step-${row.index}-run-if`}
+                    />
+                  </div>
+                ) : (
+                  <></>
+                )}
+                {stoppedBefore ? (
+                  <div className="mt-1.5">
+                    <SecurityPlaybookStepFlag
+                      icon={IconProp.StopCircle}
+                      text={translator.translateTemplate(
+                        "The run stopped at step {{number}}",
+                        {
+                          number: translator.formatNumber(
+                            stoppedBefore.index + 1,
+                          ),
+                        },
+                      )}
+                      isTranslated={true}
+                      dataTestId={`security-playbook-run-step-${row.index}-stopped`}
                     />
                   </div>
                 ) : (
@@ -334,7 +417,9 @@ const SecurityPlaybookRunSteps: FunctionComponent<ComponentProps> = (
       </ol>
 
       {undoError ? (
-        <p className="mt-3 text-sm text-red-700">{undoError}</p>
+        <p className="mt-3 text-sm text-red-700">
+          <ErrorInSentence message={undoError} showWhereToLook={true} />
+        </p>
       ) : (
         <></>
       )}
@@ -345,6 +430,7 @@ const SecurityPlaybookRunSteps: FunctionComponent<ComponentProps> = (
             translator.translateText(pendingUndo.undo.title) ||
             pendingUndo.undo.title
           }
+          isTitleTranslated={true}
           description={translator.translateTemplate(
             translationKey(
               "{{value}} gets its access back, undoing step {{number}}. Do it once the threat is gone. It is kept on the case's timeline and in the audit log.",

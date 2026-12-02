@@ -3,7 +3,8 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * Where a Kubernetes cluster's warning events show, in a browser, against
@@ -676,7 +677,7 @@ test.describe("the cluster's Events page", () => {
       `${CLUSTER_PATH}/hpas/nginx?namespace=app-routing-system`,
     );
     const tab: Locator = page.getByTestId("tab-Events");
-    await expect(tab.locator("span")).toHaveText("2");
+    await expect(tab.getByTestId("tab-count")).toHaveText("2");
   });
 
   test("a busy cluster: every warning still shows, and the full list says it holds the newest", async ({
@@ -816,10 +817,10 @@ test.describe("where else a cluster's warnings show", () => {
     await page.goto(`${CLUSTER_PATH}/nodes/${AGENT_POOL_NODE}`);
 
     const tab: Locator = page.getByTestId("tab-Events");
-    const badge: Locator = tab.locator("span");
+    const badge: Locator = tab.getByTestId("tab-count");
     await expect(badge).toHaveText("2");
     // In the warning colour.
-    await expect(badge).toHaveClass(/bg-yellow-500/);
+    await expect(badge).toHaveAttribute("data-tone", "warning");
 
     const panel: Locator = await openEventsTab(
       page,
@@ -862,9 +863,9 @@ test.describe("where else a cluster's warnings show", () => {
       `${CLUSTER_PATH}/nodes/${USER_POOL_NODE}`,
     );
 
-    await expect(page.getByTestId("tab-Events").locator("span")).toHaveText(
-      "1",
-    );
+    await expect(
+      page.getByTestId("tab-Events").getByTestId("tab-count"),
+    ).toHaveText("1");
     await expect(panel.getByTestId("kubernetes-event")).toHaveCount(1);
 
     await typeButton(panel, "All").click();
@@ -881,9 +882,9 @@ test.describe("where else a cluster's warnings show", () => {
       `${CLUSTER_PATH}/hpas/istiod`,
     );
 
-    await expect(page.getByTestId("tab-Events").locator("span")).toHaveText(
-      "2",
-    );
+    await expect(
+      page.getByTestId("tab-Events").getByTestId("tab-count"),
+    ).toHaveText("2");
     expect(await reasons(panel)).toEqual([
       "FailedComputeMetricsReplicas",
       "FailedGetResourceMetric",
@@ -921,9 +922,9 @@ test.describe("where else a cluster's warnings show", () => {
       `${CLUSTER_PATH}/deployments/checkout`,
     );
 
-    await expect(page.getByTestId("tab-Events").locator("span")).toHaveText(
-      "2",
-    );
+    await expect(
+      page.getByTestId("tab-Events").getByTestId("tab-count"),
+    ).toHaveText("2");
     await expect(panel.getByTestId("kubernetes-event")).toHaveCount(2);
     await expect(rowsOf(panel, "BackOff", CHECKOUT_POD)).toHaveCount(1);
     await expect(
@@ -974,9 +975,9 @@ test.describe("where else a cluster's warnings show", () => {
       `${CLUSTER_PATH}/namespaces/aks-istio-system`,
     );
 
-    await expect(page.getByTestId("tab-Events").locator("span")).toHaveText(
-      "2",
-    );
+    await expect(
+      page.getByTestId("tab-Events").getByTestId("tab-count"),
+    ).toHaveText("2");
     await typeButton(panel, "All").click();
     await expect(panel.getByTestId("kubernetes-event")).toHaveCount(4);
 
@@ -1015,7 +1016,9 @@ test.describe("where else a cluster's warnings show", () => {
     await expect(
       panel.getByTestId("kubernetes-events-tab-empty"),
     ).toBeVisible();
-    await expect(page.getByTestId("tab-Events").locator("span")).toHaveCount(0);
+    await expect(
+      page.getByTestId("tab-Events").getByTestId("tab-count"),
+    ).toHaveCount(0);
   });
 
   test("the Overview lists the newest warnings near the top, and View all warnings opens them", async ({
@@ -1327,12 +1330,10 @@ test.describe("the Events table at every width", () => {
       );
 
       // When, at the end of the reason's line.
-      const reason: { x: number; y: number; height: number } = (await backOff
-        .getByTestId("kubernetes-event-reason")
-        .boundingBox())!;
-      const when: { x: number; y: number; height: number } = (await backOff
-        .getByTestId("kubernetes-event-last-seen")
-        .boundingBox())!;
+      const [reason, when] = (await boxesInOneFrame([
+        backOff.getByTestId("kubernetes-event-reason"),
+        backOff.getByTestId("kubernetes-event-last-seen"),
+      ])) as [FrameBox, FrameBox];
       expect(when.x).toBeGreaterThan(reason.x + 60);
       expect(
         Math.abs(when.y + when.height / 2 - (reason.y + reason.height / 2)),
@@ -1405,12 +1406,10 @@ test.describe("the Events table at every width", () => {
       "aks-istio-system",
     );
     // On the name's line: the chip's middle is within the link's line.
-    const link: { y: number; height: number } = (await object
-      .getByRole("link", { name: "istiod" })
-      .boundingBox())!;
-    const chip: { y: number; height: number } = (await object
-      .getByTestId("kubernetes-event-namespace")
-      .boundingBox())!;
+    const [link, chip] = (await boxesInOneFrame([
+      object.getByRole("link", { name: "istiod" }),
+      object.getByTestId("kubernetes-event-namespace"),
+    ])) as [FrameBox, FrameBox];
     const chipMiddle: number = chip.y + chip.height / 2;
     expect(chipMiddle).toBeGreaterThan(link.y);
     expect(chipMiddle).toBeLessThan(link.y + link.height);
@@ -1502,12 +1501,10 @@ test.describe("the Events table at every width", () => {
     );
 
     // The reason and when on one line, at the card's two ends.
-    const reason: { x: number; y: number; height: number } = (await backOff
-      .getByTestId("kubernetes-event-reason")
-      .boundingBox())!;
-    const when: { x: number; y: number; height: number } = (await backOff
-      .getByTestId("kubernetes-event-last-seen")
-      .boundingBox())!;
+    const [reason, when] = (await boxesInOneFrame([
+      backOff.getByTestId("kubernetes-event-reason"),
+      backOff.getByTestId("kubernetes-event-last-seen"),
+    ])) as [FrameBox, FrameBox];
     expect(when.x).toBeGreaterThan(reason.x + 100);
     expect(
       Math.abs(when.y + when.height / 2 - (reason.y + reason.height / 2)),
@@ -1697,10 +1694,15 @@ test.describe("being told when Kubernetes warns", () => {
       line.getByTestId("kubernetes-warning-alerts-turn-on"),
     ).toHaveCount(0);
 
-    // The Recommendations count it as created: 1 of 22, under Already created.
+    /*
+     * The Recommendations count it as created, under Already created: 1 of
+     * the 26 a cluster is offered - its 25 metric templates (PVC Almost
+     * Full, #9649, and the three cost alerts, #9641, among them) and the
+     * Warning Events one.
+     */
     await page.goto(`${RECOMMENDATIONS_PAGE}?alerting=on`);
     await expect(
-      page.getByText("1 of 22 recommended monitors created"),
+      page.getByText("1 of 26 recommended monitors created"),
     ).toBeVisible();
     await page
       .getByRole("button", {
@@ -2037,4 +2039,18 @@ test.describe("a cluster's own pages in its side menu", () => {
     ).toHaveText(GERMAN["Node Detail"]!);
     await screenshot(page, "node-page-phone-de");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return language === "en" ? EVENTS_PAGE : `${EVENTS_PAGE}?lang=${language}`;
+  },
 });

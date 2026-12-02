@@ -6,7 +6,14 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import ScheduledMaintenanceStateTimeline from "Common/Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateOptions,
+} from "Common/UI/Utils/PermissionGate";
+import {
+  usePrivateRecordGateOptions,
+  withPrivateRecordGateOptions,
+} from "Common/UI/Utils/PrivateRecordScope";
 import ScheduledMaintenancePublicNote from "Common/Models/DatabaseModels/ScheduledMaintenancePublicNote";
 import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
 import { StateListType } from "Common/Utils/StateOrder";
@@ -31,11 +38,11 @@ import PublicNoteSubscriberNotificationDefault, {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
-  translatableTerm,
-  TranslatableTerm,
+  TemplateValue,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import { getStateChangeFormFields } from "../EventView/StateChangeFormFields";
 import EventHeaderSkeleton from "../EventView/EventHeaderSkeleton";
 import {
@@ -206,7 +213,12 @@ const OverdueNotice: FunctionComponent<OverdueNoticeProps> = (
                 <span className="font-medium text-gray-900">{plannedAt}</span>
               ),
             }}
-            values={{ state: translatableTerm(props.nextStateName) }}
+            values={{
+              state: recordNameInSentence(
+                StateListType.ScheduledMaintenanceState,
+                props.nextStateName,
+              ),
+            }}
           />
         </p>
       </div>
@@ -214,10 +226,21 @@ const OverdueNotice: FunctionComponent<OverdueNoticeProps> = (
   );
 };
 
+// What a state change writes: a new row on the event's state timeline.
+const STATE_CHANGE_MODEL: ScheduledMaintenanceStateTimeline =
+  new ScheduledMaintenanceStateTimeline();
+
 const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * What the server says the reader may do on this event: a state change
+   * its labels or owners keep from them is locked here, saying why
+   * (RecordAccessScope, #10272).
+   */
+  const recordGateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(STATE_CHANGE_MODEL);
   const [showModal, setShowModal] = useState<boolean>(false);
 
   const [error, setError] = useState<string>("");
@@ -599,13 +622,18 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
   /*
    * "Mark as <state>" names the project's own state, so it is one sentence
    * with the name in it - looked up whole, never glued from pieces - in the
-   * buttons and in the dialog they open alike.
+   * buttons and in the dialog they open alike. The name reads by its list
+   * (Common/Utils/DefaultRecordNames): the default "Ongoing" in the reader's
+   * words, a state the project named itself as written.
    */
   type GetMarkAsTextFunction = (stateName: string) => string;
 
   const getMarkAsText: GetMarkAsTextFunction = (stateName: string): string => {
     return translator.translateTemplate("Mark as {{state}}", {
-      state: translatableTerm(stateName),
+      state: recordNameInSentence(
+        StateListType.ScheduledMaintenanceState,
+        stateName,
+      ),
     });
   };
 
@@ -655,8 +683,8 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
         overdueSince={timing.overdueSince}
         nextStateName={
           timing.phase === ScheduledMaintenancePhase.StartOverdue
-            ? ongoingState?.name || "ongoing"
-            : endState?.name || "ended"
+            ? ongoingState?.name || "Ongoing"
+            : endState?.name || "Ended"
         }
       />
     ) : undefined;
@@ -677,7 +705,8 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
    * The dialog's title and button name the chosen state, in the reader's
    * language (they were glued from English pieces before).
    */
-  const selectedStateName: TranslatableTerm = translatableTerm(
+  const selectedStateName: TemplateValue = recordNameInSentence(
+    StateListType.ScheduledMaintenanceState,
     selectedScheduledMaintenanceState?.name || "",
   );
 
@@ -702,13 +731,16 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
          * the words of what they pressed, not the timeline's.
          */
         stateChangeGate={PermissionGate.check(
-          new ScheduledMaintenanceStateTimeline(),
+          STATE_CHANGE_MODEL,
           ModelAction.Create,
-          {
-            sentence: translationKey(
-              "You do not have permission to change this event's state.",
-            ),
-          },
+          withPrivateRecordGateOptions(
+            {
+              sentence: translationKey(
+                "You do not have permission to change this event's state.",
+              ),
+            },
+            recordGateOptions,
+          ),
         )}
         identifier={props.eventNumber}
         title={props.title}
@@ -733,6 +765,7 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
             "Mark Scheduled Maintenance as {{state}}",
             { state: selectedStateName },
           )}
+          isTitleTranslated={true}
           /*
            * One sentence; the optional public note is the folded "Add a
            * public note" line under the notify checkbox.
@@ -840,8 +873,14 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
                   quietDescription:
                     PublicNoteSubscriberNotificationDefault.quietScheduledMaintenanceDescription,
                 },
-                // Offered only to someone who may post a public note.
+                /*
+                 * Offered only to someone who may post a public note on
+                 * this event: their permissions, weighed by what the
+                 * server says of it - its labels and its owners
+                 * (RecordAccessScope, #10790) - as the state buttons are.
+                 */
                 noteModel: new ScheduledMaintenancePublicNote(),
+                noteGateOptions: recordGateOptions,
               },
             ),
             formType: FormType.Create,

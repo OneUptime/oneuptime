@@ -51,7 +51,7 @@ flowchart TB
 | `probe-1` | `oneuptime/probe` | A global probe that runs your monitors' checks. It uses the host's network. |
 | `global-runner` | `oneuptime/runner` | The bundled global Runner, which runs runbooks' JavaScript steps and OneUptime AI's code fixes for every project. |
 | `postgres` | `postgres:15` | Configuration and state: monitors, incidents, users. Stored in the `postgres` volume. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Cache and queues. It keeps nothing on disk. |
 
 > [!NOTE]
@@ -97,6 +97,19 @@ On a new Ubuntu, Debian or RHEL-based server, one command can run the steps belo
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
+### Standalone quickstart (no clone, no Node.js)
+
+If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file and start it directly:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+On first boot, `init-secrets` generates random 256-bit secrets into persisted Docker volumes so restarts reuse them automatically, and ClickHouse configuration is embedded directly inside the Compose file. To set a custom `HOST`, HTTPS, ports, or your own secrets, place a standard `.env` file beside `compose.quickstart.yml` and run `docker compose -f compose.quickstart.yml up -d` again.
+
+### Full repository install
+
 :::steps
 ### Clone the release branch
 
@@ -117,7 +130,7 @@ cp config.example.env config.env
 
 ### Set the host name
 
-Open `config.env` and set `HOST` to the domain name or IP address people will use to reach OneUptime, without `http://`. Keep `localhost` only to try OneUptime on your own computer.
+Open `config.env` and set `HOST` to the domain name or IP address people will use to reach OneUptime, without `http://`. Keep `localhost` only to try OneUptime on your own computer. An IPv6 address goes in brackets, with any port after them, as in a web address: `HOST=[2001:db8::1]:8080`.
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -144,6 +157,8 @@ Before the first start, replace the placeholder secrets yourself, as [Generate r
 Open `http://` followed by your `HOST` (for example `http://localhost`) and sign up. The first account on a new instance becomes its master admin, who can open the Admin Dashboard at `/admin`.
 
 Anyone who can reach the page can sign up after you. To stop that, open the Admin Dashboard, go to **Settings > Authentication** and turn off **Let people sign up**. People you invite to a project can still create their account.
+
+Then finish setting up the server at `/admin/setup`, where email, SMS and calls are set up and tested: see [Finish setting up the server](/docs/installation/self-hosting-guide#finish-setting-up-the-server).
 :::
 
 ### Generate random secrets
@@ -203,9 +218,10 @@ Set these values in `config.env`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` has to be a domain name: OneUptime cannot get a certificate for an IP address or for `localhost`.
+`HOST` has to be a domain name: OneUptime cannot get a certificate for an IP address or for `localhost`. `npm start` automatically generates `LETS_ENCRYPT_ACCOUNT_KEY` when left empty, and `LETS_ENCRYPT_NOTIFICATION_EMAIL` receives Let's Encrypt renewal notices.
 
 #### Restart with the new settings
 
@@ -251,7 +267,9 @@ TRUSTED_PROXY_HOPS=2
 npm start
 ```
 
-`npm start` checks OneUptime on its new port, `localhost:8080`, and ends with **OneUptime is up!**
+`npm start` checks OneUptime where the ingress now listens, `127.0.0.1:8080`, and ends with **OneUptime is up!**
+
+Only this server reaches the ingress now. The ingress routes requests by host name: only `HOST` and `localhost` reach the whole application, and any other name, the address `127.0.0.1` included, is treated as a status page domain. So your proxy passes on `HOST`, the name the browser asked for, the probe calls `http://localhost:8080`, and the check that ends `npm start`, like `npm run doctor`, connects to `127.0.0.1:8080` with the host name `localhost:8080`.
 
 #### Configure the proxy
 
@@ -303,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -377,7 +395,7 @@ Docker Compose runs one copy of every service on one server, which suits small t
 | **Visitor addresses** | The **OneUptime Health** page of the Admin Dashboard does not say that several people sign in from one address. See [Visitor addresses](#visitor-addresses). |
 | **Backups** | PostgreSQL is backed up every day and the copies leave the server. See [Back up and restore](#back-up-and-restore). |
 | **Email** | A mail server is set up under **Settings > Notifications > Emails** in the Admin Dashboard, so OneUptime can send invitations and notifications. See [SMTP](/docs/emails/smtp). |
-| **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 1000 MB. |
+| **Disk** | Free space is watched. ClickHouse grows with the telemetry you keep (see [Sizing & Capacity Planning](/docs/installation/sizing)); each container's log is capped at 50 MB (3 rotated files). |
 | **Updates** | OneUptime is updated at least once a week. Releases ship often. See [Update OneUptime](#update-oneuptime). |
 | **High availability** | If you need it, move to the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes. |
 
@@ -401,7 +419,7 @@ PostgreSQL holds everything you configure: monitors, incidents, status pages, us
 :::steps
 ### Give the backup script the database password
 
-In `config.env`, set `DATABASE_BACKUP_PASSWORD` to the value of `DATABASE_PASSWORD`. The script reads `config.env` as plain text, so the `${DATABASE_PASSWORD}` it ships with is never filled in.
+Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically (or set a dedicated backup user password if PostgreSQL runs externally).
 
 ### Run the backup
 
@@ -409,7 +427,9 @@ In `config.env`, set `DATABASE_BACKUP_PASSWORD` to the value of `DATABASE_PASSWO
 npm run backup
 ```
 
-It asks for your sudo password and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier. Run it at least once a day.
+It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier. Run it at least once a day, and back up `config.env` (especially `ENCRYPTION_SECRET`) separately.
+
+Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.
 
 ### Copy the backups off the server
 
@@ -435,12 +455,97 @@ services:
 Put the server's own private address in place of `10.0.0.5`, never a public one, and first give PostgreSQL a password of its own (see [Change the database password](#change-the-database-password)). Then run `npm start`, and PostgreSQL also answers on port 5401 of that address.
 :::
 
-ClickHouse keeps your telemetry in the `oneuptime_clickhouse` Docker volume, and no script backs it up. If you need to keep that telemetry, back up the volume with a ClickHouse tool such as [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), or copy it while OneUptime is stopped.
+ClickHouse keeps your telemetry in the `oneuptime_clickhouse` Docker volume. To back up ClickHouse alongside PostgreSQL:
 
-To restore PostgreSQL, set the `DATABASE_RESTORE_*` values in `config.env`: `DATABASE_RESTORE_PASSWORD` to the value of `DATABASE_PASSWORD`, as for backups, and `DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `bash restore.sh`. The database it restores into has to exist already; on a running installation it does.
+- **Small instances**: pass `--with-clickhouse` (`npm run backup -- --with-clickhouse`, or set `BACKUP_CLICKHOUSE=true` in `config.env`) to export each ClickHouse table to `Backups/clickhouse-<day>/`.
+- **Large telemetry volumes (native `BACKUP DATABASE`)**: set `CLICKHOUSE_BACKUP_DESTINATION` in `config.env` to a ClickHouse backup target such as `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` or `Disk('backups', 'clickhouse-{DAY}')`, and run `npm run backup -- --clickhouse-native-backup` (or set `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse writes directly to object storage or the backup disk without streaming rows through stdout; `{DAY}` and `{TIMESTAMP}` placeholders are expanded automatically.
+
+To restore PostgreSQL, keep PostgreSQL running, set `DATABASE_RESTORE_*` in `config.env` (leaving `DATABASE_RESTORE_PASSWORD` empty reuses `DATABASE_PASSWORD`), and set `DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already; on a running installation it does.
 
 > [!CAUTION]
 > `restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.
+
+## Run only what you need
+
+Many servers run OneUptime for one job, such as watching websites and publishing a status page. A master admin can switch off the products nobody uses, for every project on the server at once, under **Settings > Products** in the Admin Dashboard.
+
+- **Presets** set every switch in one click: **Monitoring and status pages** keeps Monitors, Incidents, On-Call, Status Pages and Scheduled Maintenance; **Incident response** adds Alerts, SLOs, Workflows and Runbooks; **Everything** keeps every product. **Choose products one by one** switches a single product. Users, Teams and Project Settings are always on.
+- A product that is off is gone from every project's **Products** menu, from Home and from Search, and **Project Settings > Products** shows it as switched off. A link to one of its pages says the product is switched off on this server and who can switch it on.
+- The API, workflows and the Slack, Microsoft Teams and Mattermost apps refuse to create, change or delete the product's records, and Ask AI leaves it out. Reading still works, because products that stay on show records of others: an incident names its monitors.
+- OneUptime AI starts no work on the product: no investigation, postmortem draft, fix, code fix or insight. While Runbooks is off, a runbook still runs by its own schedule, webhook and rules, and nothing else starts one: not a person, auto-remediation, OneUptime AI, a security playbook or a workflow.
+- Nothing is deleted, and what already runs keeps running: monitors keep checking, published status pages stay up, and telemetry keeps arriving unless you also stop ingestion. A product switched on again comes back as it was.
+
+To set the products as code, set `SERVER_PRODUCTS` in `config.env` (Helm: `products.onThisServer`) to `everything`, `monitoring-and-status-pages`, `incident-response`, or the products to keep on by key, such as `monitors,incidents,on-call,status-pages`. It is a starting value: once an admin saves **Settings > Products**, what they saved applies.
+
+### The Monitoring and status pages profile
+
+For a server that only watches websites and APIs and publishes status pages, set these in `config.env`, then run `npm start`:
+
+```bash
+SERVER_PRODUCTS=monitoring-and-status-pages
+DISABLE_TELEMETRY_INGESTION=true
+GLOBAL_RUNNER_REPLICAS=0
+MQTT_INGEST_ENABLED=false
+```
+
+| Setting | What it does |
+| --- | --- |
+| `SERVER_PRODUCTS=monitoring-and-status-pages` | Every project offers Monitors, Incidents, On-Call, Status Pages and Scheduled Maintenance. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime keeps none of the logs, metrics, traces or profiles it is sent. Logs, Metrics, Traces, Profiles and Exceptions show as off. |
+| `GLOBAL_RUNNER_REPLICAS=0` | The `global-runner` service does not start. Only runbooks and OneUptime AI's code fixes use it. |
+| `MQTT_INGEST_ENABLED=false` | The MQTT listeners that IoT devices send to are turned off. |
+
+Six services still run: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` and `valkey`. ClickHouse stays, because monitors keep their results and logs in it. On Kubernetes, set `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` and `globalRunner.enabled: false` in the Helm values.
+
+**What it needs.** Measured on release 15.0.0 with Docker Compose, each service held to the same 4 CPU cores, as on a 4-core server. Memory is what `docker stats` reports, the mean of five readings 30 seconds apart:
+
+| Service | At rest | With 100 monitors |
+| --- | --- | --- |
+| `ingress` | 304 MiB | 302 MiB |
+| `app` | 782 MiB | 849 MiB |
+| `probe-1` | 286 MiB | 231 MiB |
+| `postgres` | 228 MiB | 269 MiB |
+| `clickhouse` | 661 MiB | 818 MiB |
+| `valkey` | 13 MiB | 17 MiB |
+| Total | 2,274 MiB | 2,486 MiB |
+
+At rest is 10 minutes after OneUptime is up, with no monitors. With 100 monitors is 30 minutes after adding 100 Website monitors that check every minute and a public status page that shows them. While OneUptime starts, the services use more for a minute or two: up to 3,584 MiB together. At rest, none of them used more than a tenth of a CPU core.
+
+After those 30 minutes, PostgreSQL's data took 163 MiB and ClickHouse's 452 MiB, nearly all of it ClickHouse's own logs: the monitors' checks took under 2 MiB.
+
+So this profile runs on a server with 4 CPU cores and 6 GB of memory, with room for the system, Docker and an update. nginx in `ingress` starts one worker per core, so on a server with more cores it uses more: about 510 MiB on 32 cores.
+
+With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). It asks for more as soon as it has room, so it is not limited to 50 monitors a minute: measured with 252 Website, API and Port monitors that check every minute, it checked each of them every minute. The probe of release 15.0.0 asked only once a minute, so it checked at most 50 monitors a minute: for the 100 monitors to be checked every minute, the measurement above set `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. A probe that falls behind says so on OneUptime Health in the Admin Dashboard: raise either setting in `config.env` so it checks more at once.
+
+## Low-RAM and scale profiles
+
+Two Compose overlay files ship alongside `docker-compose.yml` to size OneUptime for constrained hosts or multi-core servers without editing the base file.
+
+### Low-RAM overlay (4–8 GB servers)
+
+Layer `docker-compose.low-ram.yml` to cap container memory, tune PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), cap Valkey (`VALKEY_MAX_MEMORY=256mb`) and ClickHouse mark caches (`64 MiB` / `32 MiB`), disable telemetry ingestion, and skip `global-runner`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Scale overlay and opt-in profiles (16+ GB servers)
+
+Layer `docker-compose.scale.yml` to raise PostgreSQL, ClickHouse, and Valkey memory limits and optionally isolate dedicated `worker`, `telemetry-writer`, and `pgbouncer` tiers using Docker Compose profiles:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Profile | What it adds | Matching `config.env` settings |
+| --- | --- | --- |
+| `worker` | Dedicated BullMQ queue workers (`WORKER_REPLICAS`, default `2`). | Set `DISABLE_QUEUE_WORKERS=true` so `app` only serves API/UI/ingest. |
+| `telemetry-writer` | Fixed-size ClickHouse fan-in writer tier (`TELEMETRY_WRITER_REPLICAS`, default `2`). | Set `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
+| `pgbouncer` | PgBouncer transaction connection pooler on internal port `6432`. | Set `DATABASE_HOST=pgbouncer` and `DATABASE_PORT=6432`. |
+
+You can also fine-tune datastore limits directly in `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE`, and `VALKEY_MAX_MEMORY`.
 
 ## Update OneUptime
 
@@ -477,7 +582,27 @@ Then delete the `oneuptime` folder.
 > [!CAUTION]
 > `--volumes` deletes every monitor, incident, user and all telemetry for good. Back up first if you might need any of it.
 
+## Check your installation
+
+When something does not work, run the doctor in the `oneuptime` folder:
+
+```bash
+npm run doctor
+```
+
+It lists what is wrong, worst first, each line with the exact fix, and ends with **Everything looks right.** or the number of things to fix. It checks every container and shows the last lines of the log of any that is not running, `config.env`, that `HOST` reaches this server and that a proxy in front of it passes on the host name and `X-Forwarded-Proto`, the certificate when `PROVISION_SSL` is on, and free disk. It also asks OneUptime what it sees of itself: PostgreSQL, ClickHouse and Valkey, the migrations, the queues, the version, and the server's setup steps, such as email and probes. Lines marked • are worth knowing but no fault, and are not counted: which products are switched off on this server, and where that was set. A name in `SERVER_PRODUCTS` that OneUptime does not know is marked ! as worth a look. `npm start` ends with the same checks, and says only what needs attention.
+
+To see the recent errors of every service as well, each with the service named:
+
+```bash
+npm run doctor -- --logs
+```
+
+It exits with `1` when something marked ✗ needs fixing, so a script can run it. The Admin Dashboard shows what OneUptime sees of itself at the top of **OneUptime Health**, and on Kubernetes `HelmChart/Public/diagnose.sh` prints it, then checks the address people open and its certificate.
+
 ## Troubleshooting
+
+Start with `npm run doctor`: it names most of the problems below, with their fixes.
 
 :::details npm start stops before it starts OneUptime
 `npm start` checks the server first, and stops on anything that would keep OneUptime from working: Docker or its Compose plugin missing, Docker stopped or out of your user's reach, a port another program holds, or a `HOST` no browser can open. Each line marked ✗ says what to change. Change it, then run `npm start` again. If a check is wrong about your server, start without the checks:
@@ -507,7 +632,7 @@ npm run ps
 npm run logs
 ```
 
-Once every container is running, run the check again with `npm run status-check`. It checks the ingress on the port `ONEUPTIME_HTTP_PORT` sets.
+Once every container is running, run the check again with `npm run status-check`. It checks the ingress where `ONEUPTIME_HTTP_PORT` publishes it, address and port, such as `127.0.0.1:8080`, with the host name `localhost`, as a browser on the server would. With `PROVISION_SSL=true` it also checks `HOST` over HTTPS, where `STATUS_PAGE_HTTPS_PORT` publishes the ingress.
 :::
 
 :::details The browser says "OneUptime is not set up for this address"
@@ -540,14 +665,14 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 :::
 
 :::details The bundled probe shows Disconnected after you moved the ingress port
-The Admin Dashboard lists the probe under **Settings > Monitoring > Global Probes**. It reaches OneUptime at `GLOBAL_PROBE_1_ONEUPTIME_URL`, which is `http://localhost` (port 80) by default. `npm start` moves it to the ingress's port while it points at `localhost`. If you set it to another address, or started OneUptime with the Docker CLI, set it to the ingress's new port, for example `http://localhost:8080`, and restart OneUptime.
+The Admin Dashboard lists the probe under **Settings > Shared with All Projects > Global Probes**. It reaches OneUptime at `GLOBAL_PROBE_1_ONEUPTIME_URL`, which is `http://localhost` (port 80) by default. `npm start` moves it to the ingress's port while it points at `localhost`. If you set it to another address, or started OneUptime with the Docker CLI, set it to the ingress's new port, for example `http://localhost:8080`, and restart OneUptime.
 :::
 
 ## Next steps
 
 :::cards
+- [Finish setting up the server](/docs/installation/self-hosting-guide#finish-setting-up-the-server): Email, then SMS and calls, each with a test.
+- [Quickstart](/docs/introduction/quickstart): Your first monitor, on-call policy and status page.
 - [Upgrading OneUptime](/docs/installation/upgrading): What each major version needs from you.
-- [Sizing & Capacity Planning](/docs/installation/sizing): Plan memory and disk for your telemetry.
 - [Self-Hosted Architecture](/docs/self-hosted/architecture): How the components fit together.
-- [Enterprise Edition](/docs/self-hosted/enterprise): What the Enterprise image adds, and its license.
 :::

@@ -1,3 +1,4 @@
+import { getNumberLocale } from "Common/Types/DateLanguage";
 import {
   CloudAccountCostSummary,
   CloudCostState,
@@ -5,6 +6,7 @@ import {
   getCloudCostChangePercent,
 } from "Common/Types/Cloud/CloudCost";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
+import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -44,7 +46,48 @@ export const COST_STATE_LABELS: Readonly<Record<CloudCostState, string>> = {
   [CloudCostState.NotAllowed]: translationKey("Needs permission"),
   [CloudCostState.NotSetUp]: translationKey("Not set up"),
   [CloudCostState.Failed]: translationKey("Could not read"),
+  [CloudCostState.Queued]: translationKey("Queued"),
 };
+
+/*
+ * Why a queued account's costs are not read yet, and when they are: its
+ * cloud limits how fast costs are read (Azure Cost Management, a tenant at
+ * a time), so they wait their turn - read at the connection's first read
+ * from then, or with its next read once that time has passed.
+ */
+export const QUEUED_COSTS_READ_AT: string = translationKey(
+  "Your cloud limits how fast costs can be read, so these are read next, at about {{time}}.",
+);
+export const QUEUED_COSTS_NEXT_READ: string = translationKey(
+  "Your cloud limits how fast costs can be read, so these are read with the connection's next read.",
+);
+
+/*
+ * Before any account's costs are read, when every one of them is queued:
+ * in place of the steps to set them up, which are done.
+ */
+export const COSTS_QUEUED_NOTE: string = translationKey(
+  "Your accounts' costs are read in turn, as fast as their cloud allows.",
+);
+
+export function getCloudQueuedCostsLine(data: {
+  nextReadAt: string | undefined;
+  now: Date;
+  translator: Translator;
+}): string {
+  const at: number = Date.parse(data.nextReadAt || "");
+
+  if (!Number.isFinite(at) || at <= data.now.getTime()) {
+    return (
+      data.translator.translateText(QUEUED_COSTS_NEXT_READ) ||
+      QUEUED_COSTS_NEXT_READ
+    );
+  }
+
+  return data.translator.translateTemplate(QUEUED_COSTS_READ_AT, {
+    time: writeReaderMoment(new Date(at)),
+  });
+}
 
 /*
  * What to do so an account's costs are read, by cloud: the guide's section
@@ -97,6 +140,59 @@ export const SAVINGS_SETUP_DOCS_PATHS: Readonly<Record<CloudProvider, string>> =
   COST_SETUP_DOCS_PATHS;
 
 /*
+ * What to do so an account's commitments are read, by cloud, beside its
+ * cloud's own words: AWS reads them with four Cost Explorer actions of
+ * their own, so an older connection runs its setup command again; Azure's
+ * come from Cost Management and Google Cloud's from the billing export,
+ * as the costs do, so their steps are the costs' own. Each links to its
+ * cloud's section of the guide (COST_SETUP_DOCS_PATHS).
+ */
+export const COMMITMENT_SETUP_STEPS: Readonly<Record<CloudProvider, string>> = {
+  [CloudProvider.AWS]: translationKey(
+    "Run the connection's setup command again: it lets the connection read Savings Plans and Reserved Instances.",
+  ),
+  [CloudProvider.Azure]: COST_SETUP_STEPS[CloudProvider.Azure],
+  [CloudProvider.GCP]: COST_SETUP_STEPS[CloudProvider.GCP],
+};
+
+/*
+ * The step for an account whose commitments are not read, when one fits
+ * why: a refusal, on every cloud; or, on Google Cloud, no billing export
+ * named yet. Not set up on AWS (a GovCloud account, billed through another)
+ * and on Azure (an offer type Cost Management does not answer for) has no
+ * step to take, and a failed read is tried again the next day: their own
+ * words say so.
+ */
+export function getCloudCommitmentSetupStep(data: {
+  provider: string;
+  state: string;
+}): string | undefined {
+  const provider: CloudProvider = data.provider as CloudProvider;
+
+  if (!COMMITMENT_SETUP_STEPS[provider]) {
+    return undefined;
+  }
+
+  if (
+    data.state === CloudCostState.NotAllowed ||
+    (data.state === CloudCostState.NotSetUp && provider === CloudProvider.GCP)
+  ) {
+    return COMMITMENT_SETUP_STEPS[provider];
+  }
+
+  return undefined;
+}
+
+/*
+ * Where turning on AWS's costs per resource is explained: resource-level
+ * data in the account's Cost Management preferences, then the connection's
+ * Costs per resource setting. Costs' breakdown by resource and by tag link
+ * to it while an AWS account reads none.
+ */
+export const RESOURCE_COSTS_DOCS_PATH: string =
+  "/docs/telemetry/cloud-costs#costs-per-resource";
+
+/*
  * An amount of money as the reader writes money: whole from a thousand
  * ("$4,120"), two decimals below it ("$12.40"), and under a cent as "<$0.01"
  * would mislead - a cent and more is what any bill says.
@@ -120,12 +216,15 @@ export function formatCloudMoney(data: {
     (data.wholeWhenRound === true && Number.isInteger(amount));
 
   try {
-    return new Intl.NumberFormat(data.translator.language || "en", {
-      style: "currency",
-      currency: (data.currency || "USD").toUpperCase(),
-      minimumFractionDigits: isWhole ? 0 : 2,
-      maximumFractionDigits: isWhole ? 0 : 2,
-    }).format(amount);
+    return new Intl.NumberFormat(
+      getNumberLocale(data.translator.language || "en"),
+      {
+        style: "currency",
+        currency: (data.currency || "USD").toUpperCase(),
+        minimumFractionDigits: isWhole ? 0 : 2,
+        maximumFractionDigits: isWhole ? 0 : 2,
+      },
+    ).format(amount);
   } catch {
     return `${(data.currency || "USD").toUpperCase()} ${amount.toFixed(isWhole ? 0 : 2)}`;
   }

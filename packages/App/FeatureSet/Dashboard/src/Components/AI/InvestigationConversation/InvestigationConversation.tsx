@@ -14,6 +14,11 @@ import {
 import WidgetRenderer from "../../AIChat/Widgets/WidgetRenderer";
 import AnswerCitationChip from "./AnswerCitationChip";
 import AnswerSources from "./AnswerSources";
+import InvestigationStopNote from "../InvestigationReport/InvestigationStopNote";
+import {
+  AnswerStopNoteSplit,
+  splitAnswerStopNote,
+} from "Common/Utils/AI/InvestigationReport";
 import ConversationComposer from "./ConversationComposer";
 import { EventStanding } from "../../../Utils/EventDuration";
 import AIChatMessageRole from "Common/Types/AI/AIChatMessageRole";
@@ -69,6 +74,7 @@ import {
 import useInvestigationConversation, {
   UseInvestigationConversation,
 } from "./useInvestigationConversation";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   subjectType: InvestigationConversationSubjectType;
@@ -160,7 +166,7 @@ const MessageTime: FunctionComponent<{ date: Date | null }> = (props: {
     <time
       dateTime={props.date.toISOString()}
       title={OneUptimeDate.getDateAsLocalFormattedString(props.date)}
-      className="text-xs text-gray-400"
+      className="text-xs text-gray-500"
     >
       {OneUptimeDate.fromNow(props.date)}
     </time>
@@ -351,7 +357,7 @@ const InvestigationConversation: FunctionComponent<ComponentProps> = (
             {describeAuthor(message.author, viewerUserId, translator)}
           </span>
           {message.isOptimistic ? (
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-gray-500">
               {translator.translateText("Sending…")}
             </span>
           ) : (
@@ -517,34 +523,57 @@ const InvestigationConversation: FunctionComponent<ComponentProps> = (
       );
     }
 
+    /*
+     * An answer a limit stopped ends with OneUptime's line saying so: it is
+     * drawn under the answer as the AI card draws it (InvestigationStopNote),
+     * its setting a link the card builds, not an italic paragraph whose link
+     * was dotted text in safe mode.
+     */
+    const answer: AnswerStopNoteSplit = splitAnswerStopNote(
+      message.content || "",
+    );
+
     return (
       <div className="mt-0.5 space-y-3">
         {message.content ? (
-          <div className="text-sm leading-6 text-gray-700">
-            {/*
-              Safe mode: the answer is shaped by telemetry an attacker can
-              influence, so links and images never render — navigation is
-              only through the server-minted citations.
-            */}
-            <MarkdownViewer
-              text={message.content}
-              safeMode={true}
-              inlineReferences={{
-                renderCitation: (citationId: string): ReactElement | null => {
-                  const citation: AIChatCitation | undefined =
-                    message.citations.find(
-                      (candidate: AIChatCitation): boolean => {
-                        return candidate.id === citationId;
-                      },
-                    );
+          <>
+            {answer.answerMarkdown.trim() ? (
+              <div className="text-sm leading-6 text-gray-700">
+                {/*
+                  Safe mode: the answer is shaped by telemetry an attacker
+                  can influence, so links and images never render —
+                  navigation is only through the server-minted citations.
+                */}
+                <MarkdownViewer
+                  text={answer.answerMarkdown}
+                  safeMode={true}
+                  inlineReferences={{
+                    renderCitation: (
+                      citationId: string,
+                    ): ReactElement | null => {
+                      const citation: AIChatCitation | undefined =
+                        message.citations.find(
+                          (candidate: AIChatCitation): boolean => {
+                            return candidate.id === citationId;
+                          },
+                        );
 
-                  return citation ? (
-                    <AnswerCitationChip citation={citation} />
-                  ) : null;
-                },
-              }}
-            />
-          </div>
+                      return citation ? (
+                        <AnswerCitationChip citation={citation} />
+                      ) : null;
+                    },
+                  }}
+                />
+              </div>
+            ) : (
+              <></>
+            )}
+            {answer.stopNote ? (
+              <InvestigationStopNote note={answer.stopNote} />
+            ) : (
+              <></>
+            )}
+          </>
         ) : isWaiting ? (
           <p className="text-sm leading-6 text-gray-700">
             {awaitingApproval.length > 1
@@ -701,7 +730,7 @@ const InvestigationConversation: FunctionComponent<ComponentProps> = (
             {AI_DISPLAY_NAME}
           </span>
           {!isViewer(message.author, viewerUserId) && message.author.name ? (
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-gray-500">
               {translator.translateTemplate("to {{name}}", {
                 name: message.author.name,
               })}
@@ -845,10 +874,10 @@ const InvestigationConversation: FunctionComponent<ComponentProps> = (
     body = (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
         <span>
-          {translator.translateTemplate(
-            "Could not load the conversation: {{error}}",
-            { error: conversation.loadError },
-          )}
+          <ErrorSentence
+            template="Could not load the conversation: {{error}}"
+            error={conversation.loadError}
+          />
         </span>
         <button
           type="button"

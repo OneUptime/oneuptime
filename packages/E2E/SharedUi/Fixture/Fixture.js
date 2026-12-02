@@ -3,8 +3,8 @@
  * styles, MoreMenu's own trigger, Modal's first focus, the Duplicate, Reset
  * and Delete cards and their dialogs, CollapsibleSection and SideMenuSection,
  * the pills (Pill, BooleanValue, DropdownValueBadge), the stat tiles
- * (InfoCard), the multi-selects' chips, the team avatars, and the radios and
- * checkboxes (ChoiceRows, Checkbox).
+ * (InfoCard), the multi-selects' chips, a single pick open and locked, the
+ * team avatars, and the radios and checkboxes (ChoiceRows, Checkbox).
  *
  * Only the ModelAPI/API data boundary and the synthetic user's permission
  * snapshot are replaced; every component is the production one from this
@@ -12,10 +12,11 @@
  * DeviceDiagnostics.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
- *   - section=buttons|dialogs|sections|pills|avatars|choices|rules  which part to draw
- *     (all of them when left out)
+ *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y
+ *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups and a11y when left out)
  *   - read=<ms>      how long the edit dialog's record read takes (600)
- *   - lang=de|ja|fa|zh-CN   the Dashboard's words in that language
+ *   - lang=de|ja|fa|zh-CN|ru|fr   the Dashboard's words in that language
+ *   - zoomed=1       (charts) the page is zoomed, so the hints name the way back
  *   - layout=side-menu   beside a real side menu, as a record's pages are
  *   - theme=dark     (read by server.js) the Dashboard's dark mode
  *
@@ -43,6 +44,18 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
+import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
+import SharedPage from "Common/UI/Components/Page/Page";
 import Checkbox from "Common/UI/Components/Checkbox/Checkbox";
 import ChoiceRows from "Common/UI/Components/ChoiceRows/ChoiceRows";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
@@ -57,6 +70,14 @@ import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
 import LabelPill from "Common/UI/Components/Label/Label";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
+import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import AppLink from "Common/UI/Components/Link/Link";
+import HiddenText from "Common/UI/Components/HiddenText/HiddenText";
+import Navbar, {
+  HOME_NAV_BAR_ITEM_ID,
+} from "Common/UI/Components/Navbar/NavBar";
+import TableViewElement from "Common/UI/Components/ModelTable/TableView";
+import TableView from "Common/Models/DatabaseModels/TableView";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
@@ -87,10 +108,41 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
-import ZH_CN from "../../../App/FeatureSet/Dashboard/src/Locales/zh-CN.json";
+import ChartGroup, {
+  ChartType,
+} from "Common/UI/Components/Charts/ChartGroup/ChartGroup";
+import { TimeRangeZoomProvider } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
+import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
+import { XAxisAggregateType } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
+import XAxisType from "Common/UI/Components/Charts/Types/XAxis/XAxisType";
+import { YAxisPrecision } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
+import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import ValueFormatter from "Common/Utils/ValueFormatter";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
+import NotificationBell from "Common/UI/Components/HeaderAlert/NotificationBell/NotificationBell";
+import { NotificationBellSection } from "Common/UI/Components/HeaderAlert/NotificationBell/NotificationItem";
+import { HeaderAlertType } from "Common/UI/Components/HeaderAlert/HeaderAlert";
+import Steps from "Common/UI/Components/Forms/Steps/Steps";
+import TableRow from "Common/UI/Components/Table/TableRow";
+import CSVFileUpload from "Common/UI/Components/CSVFileUpload/CSVFileUpload";
+import TrafficConversationDiagram from "../../../App/FeatureSet/Dashboard/src/Components/NetworkTraffic/TrafficConversationDiagram";
+import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
+import FilterViewer from "Common/UI/Components/Filters/FilterViewer";
+import LogsViewerToolbar from "Common/UI/Components/LogsViewer/components/LogsViewerToolbar";
+import CopyAttributesAsJSONButton from "Common/UI/Components/AttributesJSON/CopyAttributesAsJSONButton";
+import FacetSectionHeader from "Common/UI/Components/TelemetryViewer/components/FacetSectionHeader";
+import TelemetrySearchBar from "Common/UI/Components/TelemetryViewer/components/TelemetrySearchBar";
+import LogSearchBar from "Common/UI/Components/LogsViewer/components/LogSearchBar";
+import AIChatPermissionMode from "Common/Types/AI/AIChatPermissionMode";
+import PermissionModePicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/PermissionModePicker";
+import ProviderPicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker";
+import CodePicker from "../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
+import ReplayUserSessionsMenu from "../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
+import TimeRange from "Common/Types/Time/TimeRange";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -103,7 +155,9 @@ const params = new URLSearchParams(window.location.search);
 const section = params.get("section") || "all";
 const readDelay = Number(params.get("read") || 600);
 const layout = params.get("layout") || "";
-const language = ["de", "ja", "fa", "zh-CN"].includes(params.get("lang"))
+const language = ["de", "ja", "fa", "zh-CN", "ru", "fr"].includes(
+  params.get("lang"),
+)
   ? params.get("lang")
   : "en";
 
@@ -157,9 +211,33 @@ function makeDevice() {
   return device;
 }
 
+/*
+ * A list's saved views (?section=a11y), as the server holds them: renamed
+ * and deleted in place, so the menu reads them back as they are.
+ */
+const SAVED_VIEWS = [
+  { id: "44000000-0000-4000-8000-000000000001", name: "Errors" },
+  { id: "44000000-0000-4000-8000-000000000002", name: "Offline monitors" },
+];
+
+function makeTableView(row) {
+  const view = new TableView();
+  view._id = row.id;
+  view.projectId = new ObjectID(PROJECT_ID);
+  view.name = row.name;
+  view.tableId = "a11y-monitors-table";
+  view.query = {};
+  view.sort = {};
+  view.itemsOnPage = 10;
+  return view;
+}
+
 const RECORDS = {
   Workflow: () => {
     return [makeWorkflow()];
+  },
+  TableView: () => {
+    return SAVED_VIEWS.map(makeTableView);
   },
   Probe: () => {
     return [makeProbe()];
@@ -226,6 +304,10 @@ ModelAPI.getList = async (options) => {
   if (tableName === "Workflow") {
     return { data: [makeWorkflow()], count: 1, skip: 0, limit: 10 };
   }
+  if (tableName === "TableView") {
+    const views = RECORDS.TableView();
+    return { data: views, count: views.length, skip: 0, limit: 10 };
+  }
   window.__fixture.unmodelled.push(`getList ${tableName}`);
   return { data: [], count: 0, skip: 0, limit: 10 };
 };
@@ -240,6 +322,15 @@ ModelAPI.createOrUpdate = async (options) => {
     tableName: options.model.tableName,
     id: idOf(options.model._id),
   });
+  // A saved view renamed keeps its new name, as the server would.
+  if (options.model.tableName === "TableView") {
+    const row = SAVED_VIEWS.find((view) => {
+      return idOf(view.id) === idOf(options.model._id);
+    });
+    if (row && options.model.name) {
+      row.name = options.model.name;
+    }
+  }
   return { data: options.model };
 };
 
@@ -252,11 +343,20 @@ ModelAPI.updateById = async (options) => {
 };
 
 ModelAPI.deleteItem = async (options) => {
+  const tableName = new options.modelType().tableName;
   window.__fixture.updates.push({
-    tableName: new options.modelType().tableName,
+    tableName: tableName,
     id: idOf(options.id),
     deleted: true,
   });
+  if (tableName === "TableView") {
+    const at = SAVED_VIEWS.findIndex((view) => {
+      return idOf(view.id) === idOf(options.id);
+    });
+    if (at >= 0) {
+      SAVED_VIEWS.splice(at, 1);
+    }
+  }
   return {};
 };
 
@@ -271,15 +371,50 @@ API.post = async (options) => {
   return { data: { data: [], count: 0 } };
 };
 
+/*
+ * Russian and French are read from the server when asked for: each is
+ * megabytes, and only the charts section draws them.
+ */
+const FETCHED_LOCALE =
+  language === "ru" || language === "fr"
+    ? await (await fetch(`/locales/${language}.json`)).json()
+    : {};
+
+/*
+ * English, the fallback, is in the bundle; German, Japanese, Persian and
+ * Chinese are each a chunk of its own, loaded only by a page drawn in that
+ * language, as the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts),
+ * and built as the Dashboard ships them (server.js,
+ * SuiteHelpers/FixtureLocalesBuild.js). Imported whole, they were parsed on
+ * every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+  "zh-CN": () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/zh-CN.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
+  fallbackLng: "en",
   resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    ja: { translation: JA },
-    fa: { translation: FA },
-    "zh-CN": { translation: ZH_CN },
+    ...(await localeResources({
+      language: language,
+      english: EN,
+      loaders: LOCALE_LOADERS,
+    })),
+    // Russian and French, served at /locales/ as a spec hands them.
+    ru: { translation: FETCHED_LOCALE },
+    fr: { translation: FETCHED_LOCALE },
   },
   interpolation: { escapeValue: false },
   keySeparator: false,
@@ -676,8 +811,16 @@ const PROBE_OPTIONS = [
   },
 ];
 
+// A single pick's lengths, shortest first, then Never.
+const KEEP_OPTIONS = [
+  { value: 7, label: "7 days" },
+  { value: 30, label: "30 days" },
+  { value: 0, label: "Never" },
+];
+
 function Pills() {
   const [picked, setPicked] = useState(["sg", "fra", "nv"]);
+  const [kept, setKept] = useState(30);
 
   return (
     <div className="space-y-5" data-testid="section-pills">
@@ -771,6 +914,42 @@ function Pills() {
               setPicked(value || []);
             }}
           />
+        </div>
+      </Card>
+
+      {/*
+       * One pick that can be changed and one that is locked, for what the
+       * browser paints them (the UI review of #6389 found a locked one drawn
+       * as white as an open one).
+       */}
+      <Card
+        title="Keep Results For"
+        description="How long this monitor's check results are kept."
+      >
+        <div className="grid max-w-md grid-cols-1 gap-4 sm:grid-cols-2">
+          <div data-testid="single-select">
+            <Dropdown
+              ariaLabel="Keep results for"
+              options={KEEP_OPTIONS}
+              value={KEEP_OPTIONS.find((option) => {
+                return option.value === kept;
+              })}
+              isClearable={false}
+              onChange={(value) => {
+                setKept(value);
+              }}
+            />
+          </div>
+          <div data-testid="single-select-locked">
+            <Dropdown
+              ariaLabel="Keep results for, locked"
+              options={KEEP_OPTIONS}
+              value={KEEP_OPTIONS[1]}
+              isClearable={false}
+              disabled={true}
+              onChange={() => {}}
+            />
+          </div>
         </div>
       </Card>
     </div>
@@ -1010,6 +1189,1096 @@ function Rules() {
   );
 }
 
+/*
+ * Metric charts as a page of them draws them (#8048, #8049): the
+ * Kubernetes Control Plane's etcd and API server charts in a ChartGroup's
+ * cards and in its card-less stack, on a zoomable page, with a request
+ * rate whose ticks run to 1.85K req/s. The page hands each chart its words
+ * in the reader's language, as the pages do.
+ */
+const CHART_START = new Date("2026-11-15T11:00:00.000Z");
+const CHART_END = new Date("2026-11-15T12:00:00.000Z");
+
+function chartSeries(name, valueAt) {
+  return {
+    seriesName: name,
+    data: Array.from({ length: 60 }, (_, minute) => {
+      return {
+        x: new Date(CHART_START.getTime() + minute * 60000),
+        y: valueAt(minute),
+      };
+    }),
+  };
+}
+
+function Charts() {
+  const translator = useTranslator();
+  const zoomed = params.get("zoomed") === "1";
+  const words = (text) => {
+    return translator.translateText(text) || text;
+  };
+  const chart = (id, title, legend, unit, valueAt) => {
+    return {
+      id: id,
+      title: words(title),
+      description: words("Size of the etcd database on disk."),
+      type: ChartType.LINE,
+      metricInfo: { metricName: id, aggregationType: "Avg", unit: unit },
+      onOpenInExplorer: () => {},
+      props: {
+        data: [chartSeries(words(legend), valueAt)],
+        xAxis: {
+          legend: "",
+          options: {
+            type: XAxisType.Time,
+            min: CHART_START,
+            max: CHART_END,
+            aggregateType: XAxisAggregateType.Average,
+          },
+        },
+        yAxis: {
+          legend: unit,
+          options: {
+            type: YAxisType.Number,
+            min: 0,
+            max: "auto",
+            precision: YAxisPrecision.NoDecimals,
+            formatter: (value) => {
+              return ValueFormatter.formatValue(value, unit, {
+                language: language,
+              });
+            },
+          },
+        },
+        curve: ChartCurve.MONOTONE,
+        sync: true,
+      },
+    };
+  };
+  const charts = [
+    chart(
+      "etcd_mvcc_db_total_size_in_bytes",
+      "Database Size",
+      "Size",
+      "By",
+      (minute) => {
+        return 52000000 + minute * 90000;
+      },
+    ),
+    chart(
+      "apiserver_request_total",
+      "Request Rate",
+      "Requests",
+      "req/s",
+      (minute) => {
+        return 900 + Math.round(950 * Math.abs(Math.sin(minute / 9)));
+      },
+    ),
+    chart("etcd_debugging_mvcc_keys_total", "Total Keys", "Keys", "", () => {
+      return 1840;
+    }),
+  ];
+
+  return (
+    <TimeRangeZoomProvider
+      zoom={{
+        isZoomed: zoomed,
+        rangeBeforeZoom: zoomed ? { range: "Past 1 Hour" } : null,
+        timeRange: { range: "Past 1 Hour" },
+        zoomToTimeRange: () => {},
+        resetZoom: () => {},
+      }}
+    >
+      <div className="space-y-8" data-testid="section-charts">
+        <div data-testid="chart-cards">
+          <ChartGroup charts={charts} />
+        </div>
+        <div
+          className="rounded-lg border border-gray-200 bg-white"
+          data-testid="chart-stack"
+        >
+          <ChartGroup charts={charts} hideCard={true} />
+        </div>
+      </div>
+    </TimeRangeZoomProvider>
+  );
+}
+
+/*
+ * The controls #9136 made work from the keyboard and under a finger: two
+ * rows of tabs on one page whose names hold spaces, the header's
+ * notification bell, a form's steps with one finished, and attribute
+ * filter chips that must wrap on a phone. What each is pressed with lands
+ * on [data-testid=keyboard-log].
+ */
+const BELL_ITEMS = [
+  {
+    id: "active-incidents",
+    icon: IconProp.Alert,
+    title: "2 Active Incidents",
+    count: 2,
+    alertType: HeaderAlertType.ERROR,
+  },
+  {
+    id: "on-call",
+    icon: IconProp.Call,
+    title: "You are on call",
+    count: 1,
+    alertType: HeaderAlertType.SUCCESS,
+  },
+  /*
+   * "Finish setting up your notifications" (#7040), as the Dashboard's
+   * header draws it: amber, under On-Call, why under its title, and Hide
+   * beside it (its Hide is added where the bell is drawn, to log it).
+   */
+  {
+    id: "notificationSetup",
+    icon: IconProp.BellAlert,
+    title: "Finish setting up your notifications",
+    description: "Nothing can reach you yet.",
+    count: 1,
+    alertType: HeaderAlertType.WARNING,
+    section: NotificationBellSection.OnCall,
+    dismissTitle: "Hide for a week",
+  },
+];
+
+const FORM_STEPS = [
+  { id: "monitor-info", title: "Monitor Info" },
+  { id: "criteria", title: "Criteria" },
+  { id: "notifications", title: "Notifications" },
+];
+
+const ATTRIBUTE_FILTERS = [
+  { key: "attributes", title: "Attributes", type: FieldType.JSON },
+];
+
+/*
+ * #9222 and #9223: a table cell whose column explains its value
+ * (tooltipText), and a network diagram's bands and addresses.
+ */
+const QUOTA_COLUMNS = [
+  { key: "name", title: "Name", type: FieldType.Text },
+  {
+    key: "quota",
+    title: "Quota",
+    type: FieldType.Number,
+    tooltipText: () => {
+      return "Counted since the first of the month.";
+    },
+  },
+];
+
+const CONVERSATIONS = [
+  {
+    sourceIp: "10.0.0.5",
+    destinationIp: "10.0.0.9",
+    octets: 9000000,
+    packets: 9000,
+  },
+  {
+    sourceIp: "10.0.0.7",
+    destinationIp: "8.8.8.8",
+    octets: 3000000,
+    packets: 3000,
+  },
+];
+
+/*
+ * A stepped edit dialog whose steps are all filled in, as Admin Dashboard >
+ * Settings > Email > Edit SMTP Config is: Next on the first step, the save
+ * on the last only, and the step list able to open any step (#9245).
+ */
+const MAIL_SERVER_STEPS = [
+  { id: "server", title: "Server" },
+  { id: "sender", title: "Sender" },
+];
+
+const MAIL_SERVER_FIELDS = [
+  {
+    field: { host: true },
+    title: "Hostname",
+    stepId: "server",
+    fieldType: FormFieldSchemaType.Text,
+    required: true,
+    placeholder: "smtp.server.com",
+  },
+  {
+    field: { fromName: true },
+    title: "From Name",
+    stepId: "sender",
+    fieldType: FormFieldSchemaType.Text,
+    required: true,
+    placeholder: "Company, Inc.",
+  },
+];
+
+function Keyboard() {
+  const [log, setLog] = useState([]);
+  const [stepId, setStepId] = useState("criteria");
+  const [isEditingMailServer, setIsEditingMailServer] = useState(false);
+  const say = (line) => {
+    setLog((lines) => {
+      return [...lines, line];
+    });
+  };
+
+  return (
+    <div className="space-y-5" data-testid="section-keyboard">
+      <div className="flex justify-end" data-testid="bell-holder">
+        <NotificationBell
+          items={BELL_ITEMS.map((item) => {
+            return item.dismissTitle
+              ? {
+                  ...item,
+                  onDismiss: () => {
+                    say(`bell-hide:${item.id}`);
+                  },
+                }
+              : item;
+          })}
+          onItemClick={(item) => {
+            say(`bell:${item.id}`);
+          }}
+        />
+      </div>
+      <Card title="Incident rules" description="Two rows of tabs on a page.">
+        <Tabs
+          label="Incident On-Call Rules"
+          tabs={[
+            {
+              name: "Incident Rules",
+              children: <p>Rules for incidents.</p>,
+            },
+            { name: "Episode Rules", children: <p>Rules for episodes.</p> },
+          ]}
+          onTabChange={() => {}}
+        />
+        <Tabs
+          label="Notification Methods"
+          tabs={[
+            { name: "Email", children: <p>Email addresses.</p> },
+            { name: "SMS", children: <p>Phone numbers.</p> },
+          ]}
+          onTabChange={() => {}}
+        />
+      </Card>
+      <Card title="Create monitor" description="A form's steps.">
+        <Steps
+          steps={FORM_STEPS}
+          currentFormStepId={stepId}
+          formValues={{}}
+          onClick={(step) => {
+            setStepId(step.id);
+            say(`step:${step.id}`);
+          }}
+        />
+      </Card>
+      <Card
+        title="Mail server"
+        description="A stepped edit dialog."
+        buttons={[
+          {
+            title: "Edit SMTP Config",
+            icon: IconProp.Edit,
+            buttonStyle: ButtonStyleType.NORMAL,
+            onClick: () => {
+              setIsEditingMailServer(true);
+            },
+          },
+        ]}
+      >
+        <p className="text-sm text-gray-600">smtp.example.com</p>
+      </Card>
+      {isEditingMailServer ? (
+        <BasicFormModal
+          title="Edit SMTP Config"
+          submitButtonText="Save Changes"
+          onClose={() => {
+            setIsEditingMailServer(false);
+          }}
+          onSubmit={(values) => {
+            say(`saved:${values.host}|${values.fromName}`);
+            setIsEditingMailServer(false);
+          }}
+          formProps={{
+            id: "edit-mail-server",
+            steps: MAIL_SERVER_STEPS,
+            allowAnyStepNavigation: true,
+            initialValues: {
+              host: "smtp.example.com",
+              fromName: "Example Status",
+            },
+            fields: MAIL_SERVER_FIELDS,
+          }}
+        />
+      ) : null}
+      <Card title="Logs" description="Attribute filter chips.">
+        <FilterViewer
+          id="logs"
+          filters={ATTRIBUTE_FILTERS}
+          filterData={{
+            attributes: {
+              "service.name": "checkout",
+              "k8s.pod.name": "checkout-7d9f8b6c5d-abcde-with-a-long-suffix",
+              "host.name": "prod-eu-west-1-node-17",
+              "deployment.environment": "production",
+            },
+          }}
+          showFilterModal={false}
+          pluralLabel="Logs"
+        />
+      </Card>
+      <Card title="Usage" description="A cell whose column explains it.">
+        <table data-testid="keyboard-table">
+          <tbody>
+            <TableRow
+              item={{ _id: "1", name: "Ingest", quota: 42 }}
+              columns={QUOTA_COLUMNS}
+              isMobile={false}
+            />
+          </tbody>
+        </table>
+      </Card>
+      <Card title="Conversations" description="Who talks to whom.">
+        <TrafficConversationDiagram
+          conversations={CONVERSATIONS}
+          onSelectConversation={(source, destination) => {
+            say(`conversation:${source}>${destination}`);
+          }}
+          onSelectSource={(address) => {
+            say(`source:${address}`);
+          }}
+          onSelectDestination={(address) => {
+            say(`destination:${address}`);
+          }}
+        />
+      </Card>
+      <Card title="Import subscribers" description="A CSV dropped or chosen.">
+        <CSVFileUpload
+          columns={[
+            { key: "email", title: "Email", required: true },
+            { key: "name", title: "Name", required: false },
+          ]}
+          onDataChanged={(rows) => {
+            say(`csv:${rows.length}`);
+          }}
+        />
+      </Card>
+      <ol data-testid="keyboard-log">
+        {log.map((line, index) => {
+          return <li key={index}>{line}</li>;
+        })}
+      </ol>
+    </div>
+  );
+}
+
+/*
+ * Empty and loading states (#9135): the same card empty, loading with the
+ * shared bars, and a page's content area loading, so the suite can measure
+ * that nothing jumps when content arrives and that an empty card's message
+ * starts near its title on a phone.
+ */
+function States() {
+  const probesDescription =
+    "Probes check this monitor from different places in the world.";
+  return (
+    <div className="space-y-6" data-testid="section-states">
+      <div data-testid="state-empty-card">
+        <Card title="Probes" description={probesDescription}>
+          <EmptyState
+            id="state-empty-card-state"
+            icon={IconProp.Globe}
+            title="No probes yet"
+            description="Add a probe to check this monitor from another place."
+          />
+        </Card>
+      </div>
+      <div data-testid="state-loading-card">
+        <Card title="Probes" description={probesDescription}>
+          <ComponentLoader />
+        </Card>
+      </div>
+      <div data-testid="state-page-loader-card">
+        <Card title="Probes" description={probesDescription}>
+          <PageLoader isVisible={true} />
+        </Card>
+      </div>
+      <div data-testid="state-empty-inline">
+        <Card title="Steps" description="What the runbook does, in order.">
+          <EmptyState
+            id="state-empty-inline-state"
+            size={EmptyStateSize.Inline}
+            icon={IconProp.List}
+            title="No steps yet"
+            description="Add the first step this runbook runs."
+          />
+        </Card>
+      </div>
+      <div data-testid="state-page-loading">
+        <SharedPage
+          title="Monitor"
+          breadcrumbLinks={[
+            { title: "Project", to: new Route(PAGE) },
+            { title: "Monitors", to: new Route(PAGE) },
+          ]}
+          isLoading={true}
+        >
+          <p>Never drawn while loading.</p>
+        </SharedPage>
+      </div>
+      <div data-testid="state-empty-page">
+        <EmptyState
+          id="state-empty-page-state"
+          size={EmptyStateSize.Page}
+          icon={IconProp.Lock}
+          title="Ask to join a project"
+          description="Your administrator has turned off creating projects. Ask a project's owner to invite you."
+        />
+      </div>
+    </div>
+  );
+}
+
+/*
+ * Content skeletons (#9220): each shared skeleton beside the content it
+ * stands in for, in the same card, so the suite can measure that a card
+ * opens at about the height it ends at, in both themes and on a phone.
+ */
+const SKELETON_ROWS = [
+  ["api-gateway", "Running", "3 of 3", "2 hours ago"],
+  ["checkout", "Running", "2 of 2", "5 hours ago"],
+  ["payments", "Pending", "0 of 1", "1 minute ago"],
+];
+
+function Skeletons() {
+  return (
+    <div className="space-y-6" data-testid="section-skeletons">
+      <div data-testid="skeleton-pair-tiles" className="space-y-4">
+        <div
+          data-testid="skeleton-loaded-tiles"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          <InfoCard title="Pods" value="42" />
+          <InfoCard title="Nodes" value="6" />
+          <InfoCard title="Restarts" value="0" />
+          <InfoCard title="Uptime" value="99.98%" />
+        </div>
+        <div data-testid="skeleton-loading-tiles">
+          <StatTilesSkeleton count={4} />
+        </div>
+      </div>
+
+      <div data-testid="skeleton-loaded-details">
+        <Card title="Cluster" description="What the agent reported last.">
+          <Detail
+            item={{
+              name: "production-eu",
+              version: "1.31.2",
+              provider: "EKS",
+              region: "eu-central-1",
+            }}
+            showDetailsInNumberOfColumns={2}
+            fields={[
+              { key: "name", title: "Name", fieldType: FieldType.Text },
+              { key: "version", title: "Version", fieldType: FieldType.Text },
+              { key: "provider", title: "Provider", fieldType: FieldType.Text },
+              { key: "region", title: "Region", fieldType: FieldType.Text },
+            ]}
+          />
+        </Card>
+      </div>
+      <div data-testid="skeleton-loading-details">
+        <Card title="Cluster" description="What the agent reported last.">
+          <DetailListSkeleton fields={4} columns={2} />
+        </Card>
+      </div>
+
+      <div data-testid="skeleton-loaded-table">
+        <Card title="Deployments" description="What runs in this namespace.">
+          <div className="overflow-x-auto">
+            <table className="w-full whitespace-nowrap text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 text-xs text-gray-500">
+                  <th className="h-10 px-3 text-start font-medium">Name</th>
+                  <th className="h-10 px-3 text-start font-medium">Status</th>
+                  <th className="h-10 px-3 text-start font-medium">Ready</th>
+                  <th className="h-10 px-3 text-start font-medium">Updated</th>
+                </tr>
+              </thead>
+              <tbody>
+                {SKELETON_ROWS.map((row) => {
+                  return (
+                    <tr key={row[0]} className="border-b border-gray-100">
+                      {row.map((cell) => {
+                        return (
+                          <td key={cell} className="px-3 py-3 leading-6">
+                            {cell}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+      <div data-testid="skeleton-loading-table">
+        <Card title="Deployments" description="What runs in this namespace.">
+          <TableSkeleton rows={3} columns={4} />
+        </Card>
+      </div>
+
+      <div data-testid="skeleton-loading-chart">
+        <Card title="CPU" description="Across every node, each minute.">
+          <ChartSkeleton />
+        </Card>
+      </div>
+
+      <div data-testid="skeleton-loaded-cards">
+        <Card title="Integrations" description="Where alerts are sent.">
+          <div className="space-y-3">
+            {["Slack", "Microsoft Teams", "PagerDuty"].map((name) => {
+              return (
+                <div
+                  key={name}
+                  className="rounded-lg border border-gray-200 bg-white p-4"
+                >
+                  <div className="flex h-6 items-center text-sm font-medium text-gray-900">
+                    {name}
+                  </div>
+                  <p className="mt-2 text-sm leading-5 text-gray-500">
+                    Sends each new incident.
+                  </p>
+                  <p className="mt-2 text-sm leading-5 text-gray-500">
+                    Connected by Ada.
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      </div>
+      <div data-testid="skeleton-loading-cards">
+        <Card title="Integrations" description="Where alerts are sent.">
+          <CardListSkeleton count={3} lines={2} />
+        </Card>
+      </div>
+
+      <div data-testid="skeleton-loading-page">
+        <PageSkeleton shape="table" />
+      </div>
+    </div>
+  );
+}
+
+/*
+ * Popups opened inside boxes that clip, as the Dashboard draws them (#9859,
+ * #9861, #9863): a logs list's card with its toolbar in it and nothing
+ * under it yet - a trace's empty logs - which hides what runs past it; a
+ * log row expanded in a list that scrolls sideways, its Copy attributes at
+ * the row's foot; and the traces explorer's facet list, 224px wide and
+ * scrolling, with the Span Type's defined title. Each popup must open
+ * whole, over the page.
+ */
+const LOG_COLUMNS = [
+  { id: "time", label: "Time" },
+  { id: "service", label: "Service" },
+  { id: "severity", label: "Severity" },
+  { id: "body", label: "Message" },
+  { id: "traceId", label: "Trace ID" },
+  { id: "spanId", label: "Span ID" },
+];
+
+const LOG_ATTRIBUTES = {
+  "http.request.method": "POST",
+  "http.route": "/api/checkout",
+  "http.response.status_code": 502,
+};
+
+function Popups() {
+  const [columns, setColumns] = useState(["time", "service", "body"]);
+  const [range, setRange] = useState({ range: TimeRange.PAST_ONE_HOUR });
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+
+  return (
+    <div className="space-y-6" data-testid="section-popups">
+      {/* A logs list with no filter bar: its toolbar sits in its card. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm"
+        data-testid="popups-logs-card"
+      >
+        <div className="border-b border-gray-100 bg-gray-50/50 px-4 py-3">
+          <LogsViewerToolbar
+            resultCount={0}
+            availableColumns={LOG_COLUMNS}
+            selectedColumns={columns}
+            onSelectedColumnsChange={setColumns}
+            savedViews={[
+              { id: "errors", name: "Errors only" },
+              { id: "checkout", name: "Checkout API" },
+            ]}
+            onSavedViewSelect={() => {}}
+            onExportCSV={() => {}}
+            onExportJSON={() => {}}
+            showKeyboardShortcuts={showShortcuts}
+            onToggleKeyboardShortcuts={() => {
+              setShowShortcuts((shown) => {
+                return !shown;
+              });
+            }}
+            timeRange={range}
+            onTimeRangeChange={setRange}
+          />
+        </div>
+        <p className="px-4 py-3 text-sm text-gray-500">No logs yet.</p>
+      </div>
+
+      {/* A log row expanded in a list that scrolls sideways. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm"
+        data-testid="popups-log-rows"
+      >
+        <div className="overflow-x-auto" data-testid="popups-log-rows-scroll">
+          <table className="min-w-full">
+            <tbody>
+              <tr
+                className="cursor-pointer"
+                onClick={() => {
+                  setExpanded((open) => {
+                    return !open;
+                  });
+                }}
+              >
+                <td className="px-4 py-2 text-sm text-gray-700">
+                  POST /api/checkout failed
+                </td>
+              </tr>
+              {expanded ? (
+                <tr>
+                  <td className="px-6 pb-3 pt-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-semibold uppercase text-gray-500">
+                        Attributes
+                      </span>
+                      <CopyAttributesAsJSONButton
+                        attributes={LOG_ATTRIBUTES}
+                        dataTestId="popups-copy-json"
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* The traces explorer's facet list, at its default width. */}
+      <div
+        className="h-40 w-56 overflow-y-auto rounded-lg border border-gray-200 bg-white"
+        data-testid="popups-facet-list"
+      >
+        <FacetSectionHeader
+          title="Span Type"
+          activeCount={0}
+          isExpanded={true}
+          controlsId="popups-span-type-body"
+          onToggle={() => {}}
+          titleGlossaryTerm={GlossaryTerm.Span}
+        />
+        <div id="popups-span-type-body" className="px-3 py-1">
+          <button
+            type="button"
+            className="text-sm text-gray-700"
+            data-testid="popups-entry-spans"
+          >
+            Entry spans
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/*
+ * Popups moved onto the tooltip layer for #9909 and #9910, in boxes that
+ * clip as the Dashboard draws them:
+ *
+ *   - an investigation drawer's body, short and scrolling, with an
+ *     explorer's search and the logs search at its top: their suggestions
+ *     and syntax help ran into its scroll area (#9909);
+ *   - Ask AI's composer row in a card that rounds its corners, with its
+ *     LLM provider and "what the AI may do" pickers;
+ *   - Code's request box, which clips, with its repository picker;
+ *   - a session replay player that rounds its corners, with its "N
+ *     sessions" menu.
+ *
+ * Each popup must open whole, over the page, and keep its keys.
+ */
+const SEARCH_FIELDS = [
+  "service",
+  "severity",
+  "span",
+  "spanId",
+  "status",
+  "statusCode",
+  "source",
+  "session",
+  "scope",
+  "sdk",
+];
+
+const SEARCH_HELP_ROWS = [
+  {
+    syntax: "service:<name>",
+    description: "Filter by service",
+    example: "service:api",
+  },
+  {
+    syntax: "status:<code>",
+    description: "Filter by status",
+    example: "status:error",
+  },
+  {
+    syntax: "@<attr>:<value>",
+    description: "Filter by attribute",
+    example: "@http.status_code:500",
+  },
+  {
+    syntax: "-<filter>",
+    description: "Exclude what a filter matches",
+    example: "-service:api",
+  },
+];
+
+const CHAT_PROVIDERS = [
+  {
+    id: "provider-0",
+    name: "OneUptime AI",
+    description: null,
+    llmType: null,
+    modelName: null,
+    isDefault: true,
+    isGlobal: true,
+  },
+  {
+    id: "provider-1",
+    name: "Team model",
+    description: "chat-large in West Europe",
+    llmType: "AzureOpenAI",
+    modelName: "chat-large",
+    isDefault: false,
+    isGlobal: false,
+  },
+];
+
+const REPOSITORIES = [
+  {
+    value: "checkout-api",
+    label: "checkout-api",
+    description: "acme/checkout-api",
+  },
+  { value: "payments", label: "payments", description: "acme/payments" },
+  { value: "storefront", label: "storefront", badge: "Default" },
+  { value: "search", label: "search", description: "acme/search" },
+  {
+    value: "notifications",
+    label: "notifications",
+    description: "acme/notifications",
+  },
+];
+
+const REPLAY_NOW = Date.parse("2026-10-15T10:00:00.000Z");
+const REPLAY_CURRENT = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+function replaySession(sessionId, hoursAgo, overrides) {
+  return {
+    sessionId: sessionId,
+    startTimeUnixMs: REPLAY_NOW - hoursAgo * 60 * 60 * 1000,
+    durationMs: 252000,
+    entryUrl: "https://shop.acme-commerce.example/checkout",
+    browserName: "Chrome",
+    deviceType: "desktop",
+    hasError: false,
+    errorCount: 0,
+    isFinalized: true,
+    identifiedUserKey: "key",
+    visitorId: "visitor",
+    identifiedUserLabel: "jane@acme-commerce.example",
+    ...overrides,
+  };
+}
+
+const REPLAY_SESSIONS = [
+  replaySession("newest", 1, {
+    entryUrl: "https://shop.acme-commerce.example/",
+  }),
+  replaySession(REPLAY_CURRENT, 3),
+  replaySession("older", 26, { errorCount: 2, hasError: true }),
+  replaySession("oldest", 50, { deviceType: "mobile", browserName: "Safari" }),
+];
+
+function LayeredPopups() {
+  const [explorerSearch, setExplorerSearch] = useState("");
+  const [logsSearch, setLogsSearch] = useState("");
+  const [provider, setProvider] = useState("provider-0");
+  const [mode, setMode] = useState(AIChatPermissionMode.AskForApproval);
+  const [repository, setRepository] = useState("checkout-api");
+
+  return (
+    <div className="space-y-6" data-testid="section-layered-popups">
+      {/* An investigation drawer's body: short, and scrolling. */}
+      <div
+        className="h-40 overflow-y-auto rounded-lg border border-gray-200 bg-white p-4"
+        data-testid="layered-drawer"
+      >
+        <div data-testid="layered-explorer-search">
+          <TelemetrySearchBar
+            value={explorerSearch}
+            onChange={setExplorerSearch}
+            onSubmit={() => {}}
+            suggestions={SEARCH_FIELDS}
+            helpRows={SEARCH_HELP_ROWS}
+            helpCombinedExample="service:api status:error"
+            placeholder="Search spans..."
+          />
+        </div>
+        <div className="mt-3" data-testid="layered-logs-search">
+          <LogSearchBar
+            value={logsSearch}
+            onChange={setLogsSearch}
+            onSubmit={() => {}}
+            suggestions={SEARCH_FIELDS}
+          />
+        </div>
+        <p className="mt-3 text-sm text-gray-500">No spans yet.</p>
+      </div>
+
+      {/* Ask AI's composer row, in a card that rounds its corners. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white"
+        data-testid="layered-composer"
+      >
+        <p className="px-4 pt-3 text-sm text-gray-500">
+          Ask about this incident
+        </p>
+        <div className="flex items-center gap-2 px-2 pb-2 pt-1">
+          <ProviderPicker
+            providers={CHAT_PROVIDERS}
+            selectedProviderId={provider}
+            onSelect={setProvider}
+          />
+          <PermissionModePicker
+            value={mode}
+            onChange={setMode}
+            menuAlign="start"
+          />
+        </div>
+      </div>
+
+      {/* Code's request box, which clips. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white px-2 py-2"
+        data-testid="layered-request"
+      >
+        <CodePicker
+          dataTestId="layered-repository"
+          label="Repository"
+          valueText={repository}
+          icon={<span className="h-3.5 w-3.5 rounded-sm bg-gray-300" />}
+          options={REPOSITORIES}
+          value={repository}
+          onChange={setRepository}
+          searchPlaceholder="Find a repository"
+          noMatchText="No repository matches."
+        />
+      </div>
+
+      {/* A session replay player, which rounds its corners. */}
+      <div
+        className="overflow-hidden rounded-xl border border-gray-200 bg-white px-3 py-2"
+        data-testid="layered-player"
+      >
+        <ReplayUserSessionsMenu
+          kind="identified"
+          sessions={REPLAY_SESSIONS}
+          currentSessionId={REPLAY_CURRENT}
+          onOpenUserSession={() => {}}
+          nowUnixMs={REPLAY_NOW}
+        />
+      </div>
+    </div>
+  );
+}
+
+/*
+ * ?section=a11y: the page's chrome and the parts a keyboard and a screen
+ * reader go through on every page (#7963, #7360, #6922, #7964). The top
+ * bar, the trail and a side menu, as a Settings page draws them, each a
+ * navigation landmark with a name of its own; a confirmation whose body
+ * holds links, and a delete whose body holds one, each opened by a button;
+ * a list's Saved Views with two views, renamed and deleted from its menu;
+ * and a secret behind "Click to reveal".
+ */
+function Accessibility() {
+  const [confirmation, setConfirmation] = useState("");
+  const [turnedOn, setTurnedOn] = useState(0);
+  const [deleted, setDeleted] = useState(0);
+  const [viewInUse, setViewInUse] = useState(null);
+
+  return (
+    <div data-testid="section-a11y">
+      <Navbar
+        items={[
+          {
+            id: HOME_NAV_BAR_ITEM_ID,
+            title: "Home",
+            icon: IconProp.Home,
+            route: new Route(`/dashboard/${PROJECT_ID}/home`),
+          },
+          {
+            id: "monitors",
+            title: "Monitors",
+            icon: IconProp.AltGlobe,
+            route: new Route(PAGE),
+          },
+        ]}
+      />
+      <SharedPage
+        title="Project Settings"
+        breadcrumbLinks={[
+          {
+            title: "Project",
+            to: new Route(`/dashboard/${PROJECT_ID}/home`),
+          },
+          { title: "Settings", to: new Route(PAGE) },
+        ]}
+        sideMenu={
+          <SideMenu>
+            <SideMenuSection title="Basic">
+              <SideMenuItem
+                link={{ title: "Overview", to: new Route(PAGE) }}
+                icon={IconProp.Info}
+              />
+              <SideMenuItem
+                link={{ title: "Labels", to: new Route(`${PAGE}/labels`) }}
+                icon={IconProp.Label}
+              />
+            </SideMenuSection>
+          </SideMenu>
+        }
+      >
+        <Card
+          title="Saved views and confirmations"
+          description="What a keyboard reaches on every list and in every dialog."
+          rightElement={
+            <TableViewElement
+              tableId="a11y-monitors-table"
+              onViewChange={(view) => {
+                setViewInUse(view);
+              }}
+              // A filter applied, so Save as New View is offered too.
+              currentQuery={{ isDisabled: true }}
+              currentSortOrder={null}
+              currentSortBy={null}
+              currentItemsOnPage={10}
+              tableView={viewInUse}
+            />
+          }
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              title="Turn on automatic investigation"
+              dataTestId="a11y-open-confirmation"
+              onClick={() => {
+                setConfirmation("turn-on");
+              }}
+            />
+            <Button
+              title="Delete Nightly Backup"
+              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+              dataTestId="a11y-open-delete"
+              onClick={() => {
+                setConfirmation("delete");
+              }}
+            />
+            <HiddenText
+              text="olk_live_7f3a9c2e5b1d48e0a6f2c9b7d3e1a5f8"
+              isCopyable={true}
+            />
+          </div>
+          <p className="mt-3 text-sm text-gray-600">
+            <span data-testid="a11y-turned-on">{turnedOn}</span> turned on,{" "}
+            <span data-testid="a11y-deleted">{deleted}</span> deleted
+          </p>
+        </Card>
+      </SharedPage>
+
+      {confirmation === "turn-on" ? (
+        <ConfirmModal
+          title="Turn on automatic investigation?"
+          description="This applies to every new incident and alert in Acme, not just this cluster."
+          submitButtonText="Turn on"
+          onClose={() => {
+            setConfirmation("");
+          }}
+          onSubmit={() => {
+            setTurnedOn((count) => {
+              return count + 1;
+            });
+            setConfirmation("");
+          }}
+        >
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            <AppLink
+              to={new Route(`/dashboard/${PROJECT_ID}/incidents/ai/settings`)}
+              className="text-sm font-medium text-indigo-600"
+            >
+              Incident AI settings
+            </AppLink>
+            <AppLink
+              to={new Route(`/dashboard/${PROJECT_ID}/alerts/ai/settings`)}
+              className="text-sm font-medium text-indigo-600"
+            >
+              Alert AI settings
+            </AppLink>
+          </div>
+        </ConfirmModal>
+      ) : null}
+
+      {confirmation === "delete" ? (
+        <ConfirmModal
+          title="Delete Backup"
+          description="Are you sure you want to delete Nightly Backup?"
+          submitButtonText="Delete"
+          submitButtonType={ButtonStyleType.DANGER}
+          onClose={() => {
+            setConfirmation("");
+          }}
+          onSubmit={() => {
+            setDeleted((count) => {
+              return count + 1;
+            });
+            setConfirmation("");
+          }}
+        >
+          <AppLink
+            to={new Route(`/dashboard/${PROJECT_ID}/backups`)}
+            className="text-sm font-medium text-indigo-600"
+          >
+            What a backup keeps
+          </AppLink>
+        </ConfirmModal>
+      ) : null}
+    </div>
+  );
+}
+
 const SECTIONS = {
   buttons: Buttons,
   dialogs: Dialogs,
@@ -1018,11 +2287,33 @@ const SECTIONS = {
   avatars: Avatars,
   choices: Choices,
   rules: Rules,
+  // Only when asked for: the gallery of every part leaves them out.
+  charts: Charts,
+  keyboard: Keyboard,
+  states: States,
+  skeletons: Skeletons,
+  popups: Popups,
+  "layered-popups": LayeredPopups,
+  a11y: Accessibility,
 };
+
+const ONLY_WHEN_ASKED_FOR = [
+  "charts",
+  "states",
+  "skeletons",
+  "keyboard",
+  "popups",
+  "layered-popups",
+  "a11y",
+];
 
 function Gallery() {
   const shown =
-    section === "all" ? Object.keys(SECTIONS) : [section].filter(Boolean);
+    section === "all"
+      ? Object.keys(SECTIONS).filter((name) => {
+          return !ONLY_WHEN_ASKED_FOR.includes(name);
+        })
+      : [section].filter(Boolean);
 
   return (
     <div className="space-y-8" data-testid="shared-ui-gallery">

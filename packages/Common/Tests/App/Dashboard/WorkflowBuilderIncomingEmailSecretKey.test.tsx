@@ -261,9 +261,14 @@ describe("the builder loads the incoming email key only for those who may see it
      */
     expect(Object.keys(getItemCall().select)).toEqual([
       "graph",
+      "graphRevision",
       "name",
       "isEnabled",
       "isArchived",
+      "runAs",
+      "runAsCustomRoleId",
+      // Its labels' ids (#11259), which say where its keys may be read.
+      "labels",
     ]);
     expect(canvas().canSeeIncomingEmailSecretKey).toBe(false);
   });

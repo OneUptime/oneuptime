@@ -6,7 +6,11 @@ import {
 } from "Common/Types/CloudConnection/CloudConnectionCatalog";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import LockedReason, {
+  LOCKED_CONTROL_CLASS_NAME,
+} from "Common/UI/Components/Tooltip/LockedReason";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -28,6 +32,11 @@ export const CLOUD_TILES_GRID_CLASS: string =
 export interface ComponentProps {
   connectionCounts: Partial<Record<CloudProvider, number>>;
   canConnect: boolean;
+  /*
+   * Why connecting is refused, as the permission check (PermissionGate)
+   * words it: in the reader's language already, so its tooltip draws it as
+   * given (#8423).
+   */
   connectDisabledReason?: string | undefined;
   onConnect: (provider: CloudProvider) => void;
 }
@@ -44,6 +53,10 @@ const CloudConnectionTiles: FunctionComponent<ComponentProps> = (
           const count: number =
             props.connectionCounts[definition.provider] || 0;
 
+          // Locked with a reason: the wrapper around it takes the pointer.
+          const isExplainedLock: boolean =
+            !props.canConnect && Boolean(props.connectDisabledReason);
+
           const tile: ReactElement = (
             <button
               type="button"
@@ -57,7 +70,7 @@ const CloudConnectionTiles: FunctionComponent<ComponentProps> = (
                   isLocked: !props.canConnect,
                   hoverClassName: "hover:border-indigo-300 hover:shadow",
                 },
-              )}`}
+              )}${isExplainedLock ? ` ${LOCKED_CONTROL_CLASS_NAME}` : ""}`}
             >
               <CloudConnectionLogo provider={definition.provider} size="lg" />
               {/* A column, so each tile's Connect sits on the same line. */}
@@ -67,18 +80,20 @@ const CloudConnectionTiles: FunctionComponent<ComponentProps> = (
                     {translator.translateText(definition.title)}
                   </span>
                   {count > 0 ? (
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700"
-                      data-testid={`cloud-connection-tile-connected-${definition.provider}`}
-                    >
-                      <Icon icon={IconProp.Check} className="h-3 w-3" />
-                      {count > 1
-                        ? translator.translateTemplate(
-                            "Connected ({{count}})",
-                            { count: String(count) },
-                          )
-                        : translator.translateText("Connected")}
-                    </span>
+                    <Pill
+                      dataTestId={`cloud-connection-tile-connected-${definition.provider}`}
+                      text={
+                        count > 1
+                          ? translator.translateTemplate(
+                              "Connected ({{count}})",
+                              { count: String(count) },
+                            )
+                          : translator.translateText("Connected") ?? "Connected"
+                      }
+                      isUserContent={true}
+                      tone={PillTone.Success}
+                      icon={IconProp.Check}
+                    />
                   ) : (
                     <></>
                   )}
@@ -98,8 +113,14 @@ const CloudConnectionTiles: FunctionComponent<ComponentProps> = (
 
           return (
             <li key={definition.provider} className="min-w-0">
-              {!props.canConnect && props.connectDisabledReason ? (
-                <Tooltip text={props.connectDisabledReason}>{tile}</Tooltip>
+              {isExplainedLock && props.connectDisabledReason ? (
+                <LockedReason
+                  reason={props.connectDisabledReason}
+                  layoutClassName="flex h-full w-full"
+                  dataTestId={`cloud-connection-tile-locked-${definition.provider}`}
+                >
+                  {tile}
+                </LockedReason>
               ) : (
                 tile
               )}

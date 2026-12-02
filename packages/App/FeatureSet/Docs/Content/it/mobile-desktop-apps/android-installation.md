@@ -68,6 +68,8 @@ L'app registra poi il telefono in ciascuno dei tuoi progetti. Ogni progetto lo e
 
 L'app mostra un progetto alla volta: tocca il nome del progetto in cima a una schermata per cambiarlo. Un progetto che richiede il single sign-on risulta **SSO Required** in **Settings → Manage Projects** finché non tocchi lì **Authenticate with SSO**.
 
+Su una nuova installazione, l'app apre poi **Get Ready for On-Call** una volta: tre passaggi perché un avviso raggiunga il telefono, anche di notte con Non disturbare attivo. Consenti le notifiche, tocca **Turn On Critical Alerts**, poi **Send Test Page**, e riconosci l'avviso di prova dalla sua notifica. **Not Now** chiude la schermata, e **Settings → Get Ready for On-Call** la riapre quando vuoi. Se l'accesso Non disturbare va consentito nelle impostazioni di Android, gli avvisi critici si attivano appena torni nell'app.
+
 ## Controllare che gli avvisi arrivino al telefono
 
 :::steps
@@ -78,7 +80,7 @@ Nella dashboard, apri **Impostazioni utente → Metodi di notifica** e la scheda
 Fai clic su **Notifica di test** sulla riga del telefono. Sul telefono arriva una notifica; toccala per aprire l'app.
 :::
 
-Le tue regole di reperibilità decidono quali avvisi vanno al telefono, e con quale rapidità: vedi **Impostazioni utente → Regole di reperibilità**. Un nuovo telefono riceve le stesse regole predefinite di qualsiasi altro metodo che aggiungi.
+Le tue regole di reperibilità decidono quali avvisi vanno al telefono, e con quale rapidità: vedi **Impostazioni utente → Come contattarmi**. Un nuovo telefono riceve le stesse regole predefinite di qualsiasi altro metodo che aggiungi.
 
 ## Suonare in modalità silenziosa
 
@@ -121,12 +123,12 @@ OneUptime invia gli avvisi di reperibilità ad alta priorità, che Android conse
 
 ## Bloccare l'app
 
-Attiva **Biometrics Login** in **Settings** nell'app, e a ogni avvio ti chiederà l'impronta, il volto o il blocco schermo del telefono. L'interruttore compare quando sul telefono è configurato lo sblocco con impronta o con volto. **Appearance**, nella stessa schermata, sceglie l'aspetto chiaro o scuro, o segue il telefono.
+Attiva **Biometric Unlock** in **Settings** nell'app, e a ogni avvio ti chiederà l'impronta, il volto o il blocco schermo del telefono. L'interruttore compare quando sul telefono è configurato lo sblocco con impronta o con volto. **Appearance**, nella stessa schermata, sceglie l'aspetto chiaro o scuro, o segue il telefono.
 
 ## Aggiornare, uscire o disinstallare
 
 - **Aggiornare.** Google Play aggiorna l'app. Per l'APK, installa sopra il più recente. La versione dell'app è in fondo alla sua schermata **Settings**.
-- **Uscire.** **Settings → Log Out** ti disconnette e rimuove il telefono dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
+- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il telefono dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
 - **Disinstallare.** Rimuovi l'app come qualsiasi altra. Se eri ancora connesso, il telefono resta nel tuo elenco finché un push verso di esso non fallisce: OneUptime lo segna allora come **Non riceve notifiche**. Elimina quella voce con **Elimina**: se reinstalli l'app e accedi, il telefono viene aggiunto come nuova voce, con le regole predefinite.
 
 ## Risoluzione dei problemi
@@ -139,7 +141,7 @@ L'app non è riuscita a raggiungere `https://<your-oneuptime>/api/status`. Contr
 - Controlla nelle impostazioni di Android che le notifiche dell'app siano attive, e che Non disturbare sia disattivato o gli avvisi critici attivi.
 - Controlla che il telefono compaia in **Notifiche push** in **Impostazioni utente → Metodi di notifica**, e inviagli una **Notifica di test**.
 - Se il telefono è segnato **Non riceve notifiche**, apri l'app da connesso. Registra di nuovo il telefono; vedi [Quando un telefono deve registrarsi di nuovo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-un-telefono-deve-registrarsi-di-nuovo).
-- Controlla le tue regole di reperibilità in **Impostazioni utente → Regole di reperibilità**.
+- Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).
 :::
 
@@ -151,7 +153,7 @@ Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa 
 OneUptime On-Call è già sul telefono da un'altra fonte, come Google Play, e Android non installa l'una sopra l'altra. Disinstallala, installa l'APK e accedi di nuovo.
 :::
 
-:::details Manca l'interruttore Biometrics Login
+:::details Manca l'interruttore Biometric Unlock
 L'interruttore compare quando lo sblocco con impronta o con volto è configurato nelle impostazioni di Android.
 :::
 

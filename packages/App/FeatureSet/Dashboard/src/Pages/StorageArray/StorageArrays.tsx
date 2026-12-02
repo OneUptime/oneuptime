@@ -25,7 +25,7 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -42,46 +42,52 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import StorageArrayHealthPill from "../../Components/StorageArray/StorageArrayHealthPill";
 import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
-import StorageSystem, {
-  StorageSystemUtil,
-} from "Common/Types/StorageArray/StorageSystem";
+import StorageSystem from "Common/Types/StorageArray/StorageSystem";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
+import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
+import {
+  getStorageArrayKindCount,
+  getStorageArrayKindWords,
+} from "./Utils/StorageArrayKindWords";
 import { STORAGE_ARRAY_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/StorageArrayMetricDescriptions";
 import StorageArrayResourceUtils from "./Utils/StorageArrayResourceUtils";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import StorageUsageBar from "Common/UI/Components/StorageUsage/StorageUsageBar";
+import { getStorageArrayCapacityUsage } from "./Utils/StorageArrayHealth";
+import StorageArrayConnectOffer, {
+  canConnect,
+  getConnectRoute,
+} from "../../Components/StorageArray/Connection/StorageArrayConnectOffer";
+import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
+import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
+import Navigation from "Common/UI/Utils/Navigation";
+import { CardButtonSchema } from "Common/UI/Components/Card/Card";
 
 /*
- * Pure raises its own capacity alerts at 80% and 90% used, so the bar
- * turns amber and red at the same levels.
+ * Pure raises its own capacity alerts at 80% and 90% used, so the bar turns
+ * amber and red past the same levels (StorageArrayHealth), its percent in
+ * the reader's digits (#9539), with how much of the array's capacity is
+ * used under it (#9647). An array that reported only its share draws the
+ * bar alone.
  */
-const renderCapacityBar: (
-  capacityUsedPercent: number | undefined,
-) => ReactElement = (capacityUsedPercent: number | undefined): ReactElement => {
-  if (
-    capacityUsedPercent === null ||
-    capacityUsedPercent === undefined ||
-    !Number.isFinite(Number(capacityUsedPercent))
-  ) {
-    return <span className="text-gray-400">—</span>;
-  }
-
-  const pct: number = Number(capacityUsedPercent);
-  const clamped: number = Math.min(100, Math.max(0, pct));
-  const barColor: string =
-    pct >= 90 ? "bg-red-500" : pct >= 80 ? "bg-amber-500" : "bg-emerald-500";
-
+const renderCapacityBar: (item: StorageArray) => ReactElement = (
+  item: StorageArray,
+): ReactElement => {
+  const hasCapacity: boolean = Number(item.capacityBytes) > 0;
   return (
-    <div className="flex items-center gap-2 min-w-[120px]">
-      <div className="flex-1 bg-gray-200 rounded-full h-2">
-        <div
-          className={`h-2 rounded-full ${barColor}`}
-          style={{ width: `${clamped}%` }}
-        />
-      </div>
-      <span className="text-xs text-gray-600 whitespace-nowrap w-12 text-right">
-        {pct.toFixed(1)}%
-      </span>
-    </div>
+    <StorageUsageBar
+      usage={getStorageArrayCapacityUsage({
+        capacityBytes: item.capacityBytes,
+        usedBytes: item.usedBytes,
+        capacityUsedPercent: item.capacityUsedPercent,
+      })}
+      showAmount={hasCapacity}
+    />
   );
 };
 
@@ -169,7 +175,7 @@ const StorageArrays: FunctionComponent<
   });
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -182,11 +188,32 @@ const StorageArrays: FunctionComponent<
   }
 
   /*
+   * The platforms a probe reads from their management server (#11004):
+   * Connect Unisphere opens the Connections page's Connect form, and one
+   * connection adds every array it manages.
+   */
+  const connectButtons: Array<CardButtonSchema> = canConnect()
+    ? StorageArrayProbeCollectors.getAll().map(
+        (collector: StorageArrayProbeCollector): CardButtonSchema => {
+          return {
+            title: collector.words.connectTitle,
+            icon: IconProp.Link,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            onClick: () => {
+              Navigation.navigate(getConnectRoute(collector));
+            },
+          };
+        },
+      )
+    : [];
+
+  /*
    * An array is added by pointing the agent at it (Add Storage Array): the
    * guide asks for the array's name, writes it into the commands, and the
    * array registers itself under it when the agent connects. There is no
    * form: an array typed in by hand would only wait for telemetry that
-   * nothing sends.
+   * nothing sends. A PowerMax is added by connecting the Unisphere that
+   * manages it instead (connectButtons).
    */
   return (
     <Fragment>
@@ -240,6 +267,7 @@ const StorageArrays: FunctionComponent<
                 setIsAddArrayOpen(true);
               },
             },
+            ...connectButtons,
           ],
         }}
         showViewIdButton={true}
@@ -250,11 +278,15 @@ const StorageArrays: FunctionComponent<
           hostCount: true,
           fileSystemCount: true,
           bucketCount: true,
+          countsByKind: true,
           criticalAlertCount: true,
           warningAlertCount: true,
           osName: true,
           // The Health column's Unknown, whichever columns are shown.
           otelCollectorStatus: true,
+          // The Capacity bar's amounts (#9647).
+          capacityBytes: true,
+          usedBytes: true,
         }}
         columns={[
           {
@@ -275,7 +307,7 @@ const StorageArrays: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -289,7 +321,7 @@ const StorageArrays: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: StorageArray): ReactElement => {
               if (!item.storageSystem) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <span className="text-sm text-gray-700">
@@ -364,7 +396,7 @@ const StorageArrays: FunctionComponent<
             type: FieldType.Element,
             hideOnMobile: true,
             getElement: (item: StorageArray): ReactElement => {
-              return renderCapacityBar(item.capacityUsedPercent);
+              return renderCapacityBar(item);
             },
           },
           {
@@ -378,11 +410,13 @@ const StorageArrays: FunctionComponent<
             getElement: (item: StorageArray): ReactElement => {
               return (
                 <span className="text-sm text-gray-700">
-                  {StorageArrayResourceUtils.formatRatio(
-                    item.dataReductionRatio === null ||
-                      item.dataReductionRatio === undefined
-                      ? null
-                      : Number(item.dataReductionRatio),
+                  {getValueOrQuietDash(
+                    StorageArrayResourceUtils.formatRatio(
+                      item.dataReductionRatio === null ||
+                        item.dataReductionRatio === undefined
+                        ? null
+                        : Number(item.dataReductionRatio),
+                    ),
                   )}
                 </span>
               );
@@ -396,42 +430,45 @@ const StorageArrays: FunctionComponent<
             headerTooltip: STORAGE_ARRAY_METRIC_DESCRIPTIONS.arrayInventory,
             type: FieldType.Element,
             hideOnMobile: true,
-            // Volumes on a FlashArray, file systems on a FlashBlade.
+            /*
+             * The counts the array's platform lists here (its
+             * overview.listCounts): volumes and hosts on a FlashArray, file
+             * systems on a FlashBlade. An array whose platform is not known
+             * reads as the default platform.
+             */
             disableSort: true,
             getElement: (item: StorageArray): ReactElement => {
-              if (StorageSystemUtil.isFlashBlade(item.storageSystem)) {
-                if (
-                  item.fileSystemCount === null ||
-                  item.fileSystemCount === undefined
-                ) {
-                  return <span className="text-gray-400">—</span>;
-                }
-                return (
-                  <span className="text-sm text-gray-700">
-                    {translator.translatePlural(
-                      {
-                        one: "{{count}} file system",
-                        other: "{{count}} file systems",
-                      },
-                      item.fileSystemCount,
-                    )}
-                  </span>
-                );
-              }
-              if (item.volumeCount === null || item.volumeCount === undefined) {
-                return <span className="text-gray-400">—</span>;
+              const kinds: Array<string> =
+                StorageArrayPlatformRegistry.getPlatformOrDefault(
+                  item.storageSystem,
+                ).overview.listCounts;
+              const first: number | undefined = kinds[0]
+                ? getStorageArrayKindCount(item, kinds[0])
+                : undefined;
+              if (first === null || first === undefined) {
+                return <TableEmptyValue />;
               }
               return (
                 <span className="text-sm text-gray-700">
-                  {translator.translatePlural(
-                    { one: "{{count}} volume", other: "{{count}} volumes" },
-                    item.volumeCount,
-                  )}
-                  <span className="text-gray-400"> · </span>
-                  {translator.translatePlural(
-                    { one: "{{count}} host", other: "{{count}} hosts" },
-                    item.hostCount || 0,
-                  )}
+                  {kinds.map((kind: string, index: number): ReactElement => {
+                    return (
+                      <Fragment key={kind}>
+                        {index > 0 ? (
+                          <span className="text-gray-400">
+                            <InlineSeparator />
+                          </span>
+                        ) : (
+                          <></>
+                        )}
+                        {translator.translatePlural(
+                          getStorageArrayKindWords(kind).count,
+                          (index === 0
+                            ? first
+                            : getStorageArrayKindCount(item, kind)) || 0,
+                        )}
+                      </Fragment>
+                    );
+                  })}
                 </span>
               );
             },
@@ -449,7 +486,7 @@ const StorageArrays: FunctionComponent<
                 item.openAlertCount === null ||
                 item.openAlertCount === undefined
               ) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               const critical: number = item.criticalAlertCount || 0;
               if (item.openAlertCount === 0) {
@@ -478,7 +515,7 @@ const StorageArrays: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: StorageArray): ReactElement => {
               if (!item.osVersion) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <span className="text-sm text-gray-700">
@@ -547,6 +584,7 @@ const StorageArrays: FunctionComponent<
               setIsAddArrayOpen(true);
             },
           }}
+          actionsNote={<StorageArrayConnectOffer />}
         />
       )}
       {isAddArrayOpen && (

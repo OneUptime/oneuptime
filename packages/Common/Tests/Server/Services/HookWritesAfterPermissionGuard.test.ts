@@ -15,11 +15,12 @@ import path from "path";
  *
  *  2. The hooks themselves write nothing that a refused or failed write would
  *     leave behind. Making room for a row - taking a project's default from
- *     its other rows, moving the rows of a numbered list, replacing a row -
- *     belongs in onCreateSuccess / onUpdateSuccess, once the write succeeded
- *     (ProjectDefaultRow, ContiguousOrder), or in onUpdatePermitted /
- *     onCreatePermitted, once every permission check has passed, for what
- *     must come before it.
+ *     its other rows, replacing a row - belongs in onCreateSuccess /
+ *     onUpdateSuccess, once the write succeeded (ProjectDefaultRow), or in
+ *     onUpdatePermitted / onCreatePermitted, once every permission check has
+ *     passed, for what must come before it. (A numbered list's rows are
+ *     moved by a request of their own, ContiguousOrder.move, never by a
+ *     write's hooks.)
  *     The second half reads every service's onBefore* hooks - and the
  *     helpers of the same class they call - for writes, and for calls that
  *     charge, mail or change something outside OneUptime, and holds each one
@@ -77,7 +78,9 @@ const ALLOWED_HOOK_WRITES: Record<string, string> = {
   "NetworkDeviceService.ts#onBeforeDelete":
     CASCADE_REASON +
     " Every device's monitors are proved deletable by the caller before the first one goes.",
-  "OnCallDutyPolicyEscalationRuleService.ts#onBeforeDelete": CASCADE_REASON,
+  "OnCallDutyPolicyEscalationRuleService.ts#onBeforeDelete":
+    CASCADE_REASON +
+    " It also writes the rule's place now on the runs still paging on it, which the delete keeps (issue #9036): the place they go on from. A delete that then fails leaves them with the place they are on anyway.",
   "OnCallDutyPolicyEscalationRuleScheduleService.ts#onBeforeDelete":
     FEED_REASON,
   "OnCallDutyPolicyEscalationRuleTeamService.ts#onBeforeDelete": FEED_REASON,
@@ -107,12 +110,18 @@ const ALLOWED_HOOK_WRITES: Record<string, string> = {
     "Detaches the card being deleted at the payment provider, which refuses to detach a project's last card. DatabaseService has already narrowed the delete to the cards the caller may delete.",
   "DatabaseServerService.ts#onBeforeCreate":
     "A read: hasKubernetesClusters runs a SELECT through the repository's manager.",
+  // How an XCP-ng pool is read: by the agent, or by a probe connection (#10996, #10999).
+  "XcpNgPoolService.ts#onBeforeUpdate":
+    "A read: assertConnectionCanReadPool runs a SELECT through the repository's manager, to refuse a connection that cannot read the pool.",
   "NetworkSiteService.ts#onBeforeCreate":
     "Heals the stored materialized path of the parent site (checked to be in the same project first): it writes only the value the parent chain already implies.",
   "NetworkSiteService.ts#onBeforeUpdate":
     "Heals the stored materialized path of the new parent site (checked to be in the same project first): it writes only the value the parent chain already implies.",
   "StatusPagePrivateUserService.ts#onBeforeUpdate":
     "Clears the password reset token of a user whose email changes - it only ever takes access away, and only from users the caller may read and update.",
+  // A dashboard's private users (#10250), and a form's after them.
+  "PrivateUserServiceBase.ts#onBeforeUpdate":
+    "Clears the password reset token of a private user whose email changes - it only ever takes access away, and only from the users the update holds itself to (findRowsAndHoldUpdateToThem), which the caller may read and update.",
   "UserService.ts#onBeforeUpdate":
     "Clears the password reset token of an account whose email changes - it only ever takes access away, and only from accounts the caller may update.",
   "TeamMemberService.ts#onBeforeCreate":

@@ -1,6 +1,7 @@
 import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Log from "./Log";
 import SecurityEvent from "./SecurityEvent";
+import SecurityEventLateArrival from "./SecurityEventLateArrival";
 import Metric from "./Metric";
 import MetricItemAggMV1m from "./MetricItemAggMV1m";
 import MetricItemAggMV1mByHostV2 from "./MetricItemAggMV1mByHostV2";
@@ -22,6 +23,9 @@ import Profile from "./Profile";
 import ProfileSample from "./ProfileSample";
 import RumSession from "./RumSession";
 import RumSessionChunk from "./RumSessionChunk";
+import RumProductAnalyticsSession from "./RumProductAnalyticsSession";
+import RumProductAnalyticsUser from "./RumProductAnalyticsUser";
+import RumProductAnalyticsEvent from "./RumProductAnalyticsEvent";
 import AuditLog from "./AuditLog";
 import ChangeEvent from "./ChangeEvent";
 import ThreatIntelIndicator from "./ThreatIntelIndicator";
@@ -73,8 +77,21 @@ const AnalyticsModels: Array<{ new (): AnalyticsBaseModel }> = [
    */
   RumSession,
   RumSessionChunk,
+  /*
+   * Product analytics: aggregate targets filled by views on RumSessionV1
+   * inserts. Created by the AnalyticsServices array like the replay tables.
+   */
+  RumProductAnalyticsSession,
+  RumProductAnalyticsUser,
+  /* Product analytics events: written by the ingest worker, no view. */
+  RumProductAnalyticsEvent,
   AuditLog,
   SecurityEvent,
+  /*
+   * Events that arrived more than a day late (#10491): an aggregate target
+   * filled by a view on SecurityEvent inserts.
+   */
+  SecurityEventLateArrival,
   ChangeEvent,
   ThreatIntelIndicator,
 ];

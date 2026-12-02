@@ -19,8 +19,10 @@ import Button, {
 import Icon from "Common/UI/Components/Icon/Icon";
 import API from "Common/UI/Utils/API/API";
 import PermissionGate, {
+  PermissionGateOptions,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
 import {
   Translator,
   translateNamedAction,
@@ -33,6 +35,7 @@ import React, {
   useId,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * At the foot of a monitor's Linked Resources card: the cloud resources it
@@ -66,9 +69,16 @@ const MonitorCloudLinkSuggestions: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string>("");
   const [readCount, setReadCount] = useState<number>(0);
 
+  // On the monitor's page, what its labels leave the reader (#11259).
+  const recordOptions: PermissionGateOptions | undefined = useRecordGateOptions(
+    new Monitor(),
+    props.monitorId,
+  );
+
   const gate: PermissionGateResult = PermissionGate.checkColumnUpdate(
     new Monitor(),
     "cloudResources",
+    recordOptions,
   );
 
   useEffect(() => {
@@ -124,7 +134,7 @@ const MonitorCloudLinkSuggestions: FunctionComponent<ComponentProps> = (
       </p>
       {error ? (
         <p className="mt-2 text-sm text-red-600" role="alert">
-          {error}
+          <ErrorInSentence message={error} showWhereToLook={true} />
         </p>
       ) : (
         <></>
@@ -186,7 +196,7 @@ const MonitorCloudLinkSuggestions: FunctionComponent<ComponentProps> = (
                  * Button keeps a dialog footer's left margin from md up; here
                  * it starts where the text above it does.
                  */}
-                <div className="mt-2 [&>*>button]:ml-0 [&>*>button]:md:ml-0 [&>button]:ml-0 [&>button]:md:ml-0">
+                <div className="mt-2">
                   <Button
                     title="Link resource"
                     icon={IconProp.Link}
@@ -196,6 +206,7 @@ const MonitorCloudLinkSuggestions: FunctionComponent<ComponentProps> = (
                       template: "Link {{itemName}}",
                       itemName: name,
                     })}
+                    isAriaLabelTranslated={true}
                     isLoading={linkingId === suggestion.cloudResourceId}
                     disabled={!gate.isAllowed || Boolean(linkingId)}
                     tooltip={gate.isAllowed ? undefined : gate.disabledReason}

@@ -3,6 +3,7 @@ import { StyleSheet } from "react-native";
 import { render, screen, fireEvent } from "@testing-library/react-native";
 import { describe, expect, test, jest as jestGlobal } from "@jest/globals";
 import OnCallPageCard, {
+  getPageStatus,
   getPageSubject,
   type PageSubject,
 } from "./OnCallPageCard";
@@ -223,6 +224,209 @@ describe("OnCallPageCard status", () => {
 
     expect(screen.getByText("Database")).toBeTruthy();
     expect(screen.queryByText("Direct page")).toBeNull();
+  });
+});
+
+/*
+ * An observer's page (oncall/observerPage.ts) was answered by saying they
+ * had seen it - its record was not acknowledged by that. So it says FYI
+ * (observer), then Seen or Not seen yet, and never Acknowledged; nothing is
+ * required of an observer, so not seen yet is no warning.
+ */
+describe("OnCallPageCard, an observer's page", () => {
+  test("says FYI (observer), in the server's words, before what came of it", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page({ isObserverPage: true })} />);
+
+    expect(screen.getByTestId("page-observer-log-1")).toBeTruthy();
+    expect(screen.getByText("FYI (observer)")).toBeTruthy();
+  });
+
+  test("not answered yet, it says Not seen yet - never 'Not acknowledged' - and is no warning", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page({ isObserverPage: true })} />);
+
+    expect(screen.getByText("Not seen yet")).toBeTruthy();
+    expect(screen.queryByText("Not acknowledged")).toBeNull();
+    expect(getPageStatus(page({ isObserverPage: true })).tone).toBe("info");
+  });
+
+  test("answered, it says Seen - never Acknowledged", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({
+          isObserverPage: true,
+          acknowledgedAt: new Date().toISOString(),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Seen")).toBeTruthy();
+    expect(screen.queryByText("Acknowledged")).toBeNull();
+  });
+
+  test("a failed notification and an escalated page say so, as a responder's do", () => {
+    expect(
+      getPageStatus(page({ isObserverPage: true, status: "Error" })).label,
+    ).toBe("Failed to notify");
+    expect(
+      getPageStatus(page({ isObserverPage: true, status: "Passed On" })).label,
+    ).toBe("Escalated");
+  });
+
+  test("a screen reader hears it too", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({ isObserverPage: true })}
+        onPress={(): void => {
+          return undefined;
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", {
+        name: "Replica lag. FYI (observer). Not seen yet.",
+      }),
+    ).toBeTruthy();
+  });
+
+  test("a responder's page says nothing of the kind, as before", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page()} />);
+
+    expect(screen.queryByTestId("page-observer-log-1")).toBeNull();
+    expect(screen.queryByText("FYI (observer)")).toBeNull();
+    expect(getPageStatus(page())).toEqual({
+      label: "Not acknowledged",
+      tone: "warning",
+    });
+    expect(
+      getPageStatus(page({ acknowledgedAt: new Date().toISOString() })),
+    ).toEqual({ label: "Acknowledged", tone: "success" });
+  });
+});
+
+/*
+ * A page merged into another page of theirs about the same record
+ * (oncall/mergedPage.ts, #8858): it sent nothing of its own, and answering
+ * the page it stands on answers it. So it says Already paged, calmly, and
+ * which page to answer - never Not acknowledged, which read as a second
+ * page waiting for them.
+ */
+describe("OnCallPageCard, a page merged into another of theirs", () => {
+  const MERGED: Partial<OnCallPageItem> = {
+    status: "Already Paged",
+    statusMessage: "Already paged about this by Payments, so not paged again.",
+    policyName: "Billing",
+  };
+
+  test("says Already paged - never Not acknowledged - and is no warning", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page(MERGED)} />);
+
+    expect(screen.getByText("Already paged")).toBeTruthy();
+    expect(screen.queryByText("Not acknowledged")).toBeNull();
+    expect(getPageStatus(page(MERGED))).toEqual({
+      label: "Already paged",
+      tone: "neutral",
+    });
+  });
+
+  test("says which page of theirs to answer, under its own policy", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page(MERGED)} />);
+
+    expect(screen.getByText("Billing")).toBeTruthy();
+    expect(screen.getByTestId("page-merged-log-1")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Answering your page from Payments answers this one too.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("a page merged into one Jane sent from a chat names her (#8859)", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({
+          ...MERGED,
+          statusMessage:
+            "Already paged directly about this by Jane Doe, so not paged again.",
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "Answering your page from Jane Doe answers this one too.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("a workflow's page merged into a policy's says so, under Direct page", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({
+          ...MERGED,
+          policyName: undefined,
+          isDirectPage: true,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Direct page")).toBeTruthy();
+    expect(screen.getByText("Already paged")).toBeTruthy();
+  });
+
+  test("once answered with the page it stood on, it is Acknowledged, and says no more", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({
+          ...MERGED,
+          status: "Completed",
+          acknowledgedAt: new Date().toISOString(),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Acknowledged")).toBeTruthy();
+    expect(screen.queryByTestId("page-merged-log-1")).toBeNull();
+  });
+
+  test("once it took the page over, it is a page waiting for them like any other", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page({
+          ...MERGED,
+          status: "Executing",
+          statusMessage:
+            "Their page from Payments is over, so this policy pages them now.",
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Not acknowledged")).toBeTruthy();
+    expect(screen.queryByText("Already paged")).toBeNull();
+    expect(screen.queryByTestId("page-merged-log-1")).toBeNull();
+  });
+
+  test("a screen reader hears it too", async (): Promise<void> => {
+    await render(
+      <OnCallPageCard
+        page={page(MERGED)}
+        onPress={(): void => {
+          return undefined;
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Replica lag. Already paged." }),
+    ).toBeTruthy();
+  });
+
+  test("its pill is drawn in the calm, neutral tone", async (): Promise<void> => {
+    await render(<OnCallPageCard page={page(MERGED)} />);
+
+    expect(flatStyle("page-status-log-1").backgroundColor).toBe(
+      lightColors.backgroundTertiary,
+    );
   });
 });
 

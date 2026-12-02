@@ -30,6 +30,13 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
   delete: PlanType.Growth,
 })
 @TenantColumn("projectId")
+/*
+ * Manage On-Call Policy User Overrides for Own Team adds, edits and deletes
+ * overrides like the permissions beside it, and only for the people of the
+ * team that gives it: the service refuses an override that names anyone
+ * else, away or covering (OnCallDutyPolicyUserOverrideService,
+ * Types/OnCallDutyPolicy/UserOverrideTeamAccess, issue #9733).
+ */
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -38,6 +45,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
     Permission.OnCallAdmin,
     Permission.OnCallMember,
     Permission.CreateOnCallDutyPolicyUserOverride,
+    Permission.ManageTeamOnCallDutyPolicyUserOverride,
   ],
   read: [
     Permission.ProjectOwner,
@@ -56,6 +64,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
     Permission.OnCallAdmin,
     Permission.OnCallMember,
     Permission.DeleteOnCallDutyPolicyUserOverride,
+    Permission.ManageTeamOnCallDutyPolicyUserOverride,
   ],
   update: [
     Permission.ProjectOwner,
@@ -64,6 +73,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
     Permission.OnCallAdmin,
     Permission.OnCallMember,
     Permission.EditOnCallDutyPolicyUserOverride,
+    Permission.ManageTeamOnCallDutyPolicyUserOverride,
   ],
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-user-override"))
@@ -77,7 +87,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
   pluralName: "User Overrides",
   icon: IconProp.Call,
   tableDescription:
-    "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy.",
+    "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy. One person's overrides on the same policy, or their global ones, may not overlap in time.",
 })
 export default class OnCallDutyPolicyUserOverride extends BaseModel {
   @ColumnAccessControl({
@@ -88,6 +98,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -130,6 +141,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -172,6 +184,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -215,6 +228,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -252,6 +266,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -295,6 +310,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -338,6 +354,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -381,6 +398,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -423,6 +441,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -434,7 +453,15 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallViewer,
       Permission.ReadOnCallDutyPolicyUserOverride,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
   })
   @TableColumn({
     manyToOneRelationColumn: "routeAlertsToUserId",
@@ -466,6 +493,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -477,7 +505,15 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallViewer,
       Permission.ReadOnCallDutyPolicyUserOverride,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
@@ -498,7 +534,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     type: TableColumnType.Date,
     required: true,
     description:
-      "When the override starts sending the Override User's alerts to the Route Alerts To User - or, with none, skipping their turns.",
+      "When the override starts sending the Override User's alerts to the Route Alerts To User - or, with none, skipping their turns. It can be changed until the override starts, to a time from now on.",
   })
   @ColumnAccessControl({
     create: [
@@ -508,6 +544,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -519,7 +556,15 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallViewer,
       Permission.ReadOnCallDutyPolicyUserOverride,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
   })
   @Column({
     nullable: false,
@@ -532,7 +577,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
     type: TableColumnType.Date,
     required: true,
     description:
-      "When the override ends, which has to be after it starts. From then on, alerts page the Override User again, and their turns in each rotation are theirs again.",
+      "When the override ends, which has to be after it starts. From then on, alerts page the Override User again, and their turns in each rotation are theirs again. It can be changed until the override ends, to a time from now on: an end of now ends it now.",
   })
   @ColumnAccessControl({
     create: [
@@ -542,6 +587,7 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallAdmin,
       Permission.OnCallMember,
       Permission.CreateOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ],
     read: [
       Permission.ProjectOwner,
@@ -553,57 +599,19 @@ export default class OnCallDutyPolicyUserOverride extends BaseModel {
       Permission.OnCallViewer,
       Permission.ReadOnCallDutyPolicyUserOverride,
     ],
-    update: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.OnCallAdmin,
+      Permission.OnCallMember,
+      Permission.EditOnCallDutyPolicyUserOverride,
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
+    ],
   })
   @Column({
     nullable: false,
     type: ColumnType.Date,
   })
   public endsAt?: Date = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

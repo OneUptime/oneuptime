@@ -1,5 +1,12 @@
 import CephResourceModel from "Common/Models/DatabaseModels/CephResource";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  getGlobalTranslator,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Utils/Milliseconds";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
@@ -63,12 +70,17 @@ export function getCephShortVersion(version: string): string {
   return match[2] ? `${match[1]} (${match[2]})` : (match[1] as string);
 }
 
+/*
+ * A size, a share and a count as the Ceph pages write them, in the reader's
+ * digits, decimal sign and percent sign ("1,5 TiB", "۸۵٫۴٪"; #9646) with
+ * the decimals toFixed wrote, so English reads exactly as it always has.
+ */
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
+    return `${formatReaderFigure(Math.round(bytes), { decimals: 0 })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -77,30 +89,40 @@ export function formatBytes(bytes: number | null | undefined): string {
     value /= 1024;
     idx++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+  })}\u00A0${units[idx]}`;
 }
 
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
 export function formatCount(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M`;
+    return `${formatReaderFigure(value / 1_000_000, { decimals: 1 })}M`;
   }
   if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}K`;
+    return `${formatReaderFigure(value / 1_000, { decimals: 1 })}K`;
   }
-  return Math.round(value).toString();
+  return formatReaderFigure(Math.round(value), { decimals: 0 });
 }
 
-export function formatAge(date: Date | undefined | null): string {
+/*
+ * How long ago something started: "12s", "5m", "3h", "2d", "4mo" in
+ * English, the reader's short units and digits in their language ("5
+ * Min.", "۴ ماه"; #8455).
+ */
+export function formatAge(
+  date: Date | undefined | null,
+  translator: Translator = getGlobalTranslator(),
+): string {
   if (!date) {
     return "N/A";
   }
@@ -108,21 +130,23 @@ export function formatAge(date: Date | undefined | null): string {
     (Date.now() - new Date(date).getTime()) / 1000,
   );
   if (diffSec < 60) {
-    return `${diffSec}s`;
+    return formatCompactDuration(translator, { seconds: diffSec });
   }
   const diffMin: number = Math.floor(diffSec / 60);
   if (diffMin < 60) {
-    return `${diffMin}m`;
+    return formatCompactDuration(translator, { minutes: diffMin });
   }
   const diffHours: number = Math.floor(diffMin / 60);
   if (diffHours < 24) {
-    return `${diffHours}h`;
+    return formatCompactDuration(translator, { hours: diffHours });
   }
   const diffDays: number = Math.floor(diffHours / 24);
   if (diffDays < 30) {
-    return `${diffDays}d`;
+    return formatCompactDuration(translator, { days: diffDays });
   }
-  return `${Math.floor(diffDays / 30)}mo`;
+  return formatCompactDuration(translator, {
+    months: Math.floor(diffDays / 30),
+  });
 }
 
 /*

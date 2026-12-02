@@ -1,4 +1,8 @@
+import { withoutLastModifiedStamp } from "../TestingUtils/LastModifiedStamp";
 import BaseAPI from "../../../Server/API/BaseAPI";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
+import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
+import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import WorkspaceNotificationSummaryAPI from "../../../Server/API/WorkspaceNotificationSummaryAPI";
 import ApiKeyPermissionService from "../../../Server/Services/ApiKeyPermissionService";
 import ApiKeyService from "../../../Server/Services/ApiKeyService";
@@ -46,6 +50,7 @@ import UserType from "../../../Types/UserType";
 import { mockRouter } from "./Helpers";
 import { setTestBillingEnabled } from "../Enterprise/TestBillingFlag";
 import { getJestSpyOn } from "../../Spy";
+import { FindOperator } from "typeorm";
 import {
   afterAll,
   afterEach,
@@ -129,7 +134,7 @@ const STATUS_PAGE_ID: ObjectID = new ObjectID(
 );
 
 const refusalFor: (plan: PlanType) => string = (plan: PlanType): string => {
-  return `Please upgrade your plan to ${plan} to access this feature`;
+  return `This feature needs the ${plan} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.`;
 };
 
 // The two plans a project lands on when a Growth or Scale trial ends.
@@ -167,6 +172,22 @@ const subject: (
     service: service as AnyService,
     api: new BaseAPI<any, any>(modelType as never, service as never),
   };
+};
+
+/*
+ * What the subject's table refuses a caller without its permission with, in
+ * the words TablePermission writes (#11058): what may not be done, and who
+ * can give which permission that allows it.
+ */
+const tableRefusal: (subject: Subject, type: DatabaseRequestType) => string = (
+  subject: Subject,
+  type: DatabaseRequestType,
+): string => {
+  return HeldPermissionsUtil.getMissingPermissionRefusal({
+    operation: type,
+    records: HeldPermissionsUtil.getRecordsInSentence(new subject.modelType()),
+    permissions: TablePermission.getTablePermission(subject.modelType, type),
+  });
 };
 
 const SAML_PROVIDER: Subject = subject(
@@ -370,14 +391,28 @@ const stubRepository: (target: Subject) => void = (target: Subject): void => {
       Object.assign(record, stored);
       return [record];
     },
-    count: async (): Promise<number> => {
-      return 1;
+    /*
+     * The one stored record, unless the count leaves it out by its _id: a
+     * rename's check that no other record of its kind holds the name
+     * (#10318) counts the others, and there are none.
+     */
+    count: async (options?: {
+      where?: Record<string, unknown>;
+    }): Promise<number> => {
+      const id: unknown = options?.where?.["_id"];
+      const leavesItOut: boolean =
+        id instanceof FindOperator &&
+        Object.values(id.objectLiteralParameters || {}).includes(
+          RECORD_ID.toString(),
+        );
+
+      return leavesItOut ? 0 : 1;
     },
     update: async (
       _where: unknown,
       set: Record<string, unknown>,
     ): Promise<{ affected: number }> => {
-      const written: Record<string, unknown> = { ...set };
+      const written: Record<string, unknown> = withoutLastModifiedStamp(set);
       delete written["version"];
       writes.push(written);
       return { affected: 1 };
@@ -727,7 +762,7 @@ describe("single sign-on a Scale trial left behind, on Free and on Growth", () =
     for (const provider of [SAML_PROVIDER, OIDC_PROVIDER]) {
       expect(
         await update(provider, { isEnabled: false }, Permission.ProjectMember),
-      ).toContain("You do not have permissions");
+      ).toContain(tableRefusal(provider, DatabaseRequestType.Update));
 
       expect(
         await call(async () => {
@@ -736,7 +771,7 @@ describe("single sign-on a Scale trial left behind, on Free and on Growth", () =
             response(),
           );
         }),
-      ).toContain("You do not have permissions");
+      ).toContain(tableRefusal(provider, DatabaseRequestType.Delete));
     }
 
     expect(writes).toEqual([]);
@@ -775,14 +810,23 @@ describe("a SCIM connection a Scale trial left behind, on Free and on Growth", (
     expect(deletes).toBe(1);
   });
 
-  test("its bearer token stays readable by project owners only", async () => {
+  /*
+   * The token is kept only as its hash (#9012), shown once when it is made:
+   * nobody reads it back, on any plan - a Project Owner included.
+   */
+  test("its bearer token is read by nobody, whatever the plan", async () => {
     for (const plan of PLANS_BELOW_SCALE) {
       currentPlan = plan;
 
       expect([
         plan,
         await read(SCIM_CONNECTION, { name: true, bearerToken: true }),
-      ]).toEqual([plan, "done"]);
+      ]).toEqual([
+        plan,
+        expect.stringContaining(
+          "You do not have permissions to select on - bearerToken",
+        ) as unknown as string,
+      ]);
 
       for (const permission of [
         Permission.ProjectAdmin,

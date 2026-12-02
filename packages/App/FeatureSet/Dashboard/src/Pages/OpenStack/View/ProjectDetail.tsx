@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
@@ -12,7 +13,6 @@ import {
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import Card from "Common/UI/Components/Card/Card";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -46,6 +46,7 @@ import {
 } from "../../../Components/ResourcePart/ResourceAttention";
 import ResourcePartDetailsCard from "../../../Components/ResourcePart/ResourcePartDetailsCard";
 import ResourcePartHero from "../../../Components/ResourcePart/ResourcePartHero";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import ResourcePartOpenEventsCard from "../../../Components/ResourcePart/ResourcePartOpenEventsCard";
 import ResourcePartReadError from "../../../Components/ResourcePart/ResourcePartReadError";
 import {
@@ -73,7 +74,14 @@ import { getOpenStackFactText } from "../Utils/OpenStackResourceUtils";
 
 const LABEL_FLAG: string = "--nova.metadata-extra-labels";
 
-// A sentence kept here, and looked up where Needs attention draws it.
+/*
+ * A sentence kept here, and looked up where Needs attention draws it.
+ * What its Needs attention card is for, and what its hero's status opens.
+ */
+const PROJECT_ATTENTION_DESCRIPTION: string = translationKey(
+  "What in this project needs someone, and the hosts down under it.",
+);
+
 const REASON_HOST_DOWN: { one: string; other: string } = {
   one: translationKey("Down, with {{count}} of this project's instances on it"),
   other: translationKey(
@@ -288,7 +296,7 @@ const OpenStackCloudProjectDetail: FunctionComponent<
   }, [load]);
 
   if (isLoading && !overview) {
-    return <ComponentLoader />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -368,6 +376,16 @@ const OpenStackCloudProjectDetail: FunctionComponent<
     }),
   ];
 
+  /*
+   * What its Needs attention card lists, handed to the hero too: a project
+   * is enabled or not, a state nobody needs to explain, so today its status
+   * opens nothing - but the two read one list (#9594).
+   */
+  const attention: ResourcePartAttention = {
+    items: items,
+    description: PROJECT_ATTENTION_DESCRIPTION,
+  };
+
   return (
     <div className="space-y-5" data-testid="openstack-project">
       <ResourcePartHero
@@ -375,6 +393,7 @@ const OpenStackCloudProjectDetail: FunctionComponent<
         icon={IconProp.Folder}
         accent="indigo"
         name={name}
+        attention={attention}
         status={
           row.status
             ? {
@@ -400,9 +419,9 @@ const OpenStackCloudProjectDetail: FunctionComponent<
       />
 
       <NeedsAttentionCard
-        items={items}
+        items={attention.items}
         testId="openstack-project-attention"
-        description="What in this project needs someone, and the hosts down under it."
+        description={attention.description}
       />
 
       <Card
@@ -411,7 +430,7 @@ const OpenStackCloudProjectDetail: FunctionComponent<
       >
         <ul
           data-testid="openstack-project-runs"
-          className="flex flex-wrap gap-x-6 gap-y-2 px-4 py-3 text-sm"
+          className="flex flex-wrap gap-x-6 gap-y-2 text-sm"
         >
           {WHAT_IT_RUNS.map(
             (thing: (typeof WHAT_IT_RUNS)[number]): ReactElement => {

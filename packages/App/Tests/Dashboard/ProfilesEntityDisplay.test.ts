@@ -6,18 +6,10 @@
  * page printed the whole uuid. These tests pin the naming rules the table and
  * the page now share.
  *
- * The helper imports the shared resolver module, which imports ModelAPI; it
- * is mocked so nothing reaches the network.
+ * The helpers take the display half of the entity names
+ * (TelemetryEntityDisplay), which reads nothing: they load in Node as
+ * they are, with nothing stubbed (#11576).
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
@@ -25,7 +17,7 @@ import {
   TELEMETRY_ENTITY_TYPES,
   TelemetryEntityNameMap,
   getTelemetryEntityTypeLabel,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   ProfileEntityDisplay,
   ProfileEntityRef,

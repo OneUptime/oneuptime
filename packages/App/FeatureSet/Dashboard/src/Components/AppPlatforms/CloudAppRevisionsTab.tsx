@@ -32,6 +32,7 @@ import {
   getShortRevision,
   isCloudAppRolledBack,
 } from "../../Pages/AppPlatforms/Utils/CloudApps";
+import { hasCloudAppSentTraces } from "../../Pages/AppPlatforms/Utils/CloudAppTelemetrySetup";
 import {
   buildCloudAppSignalRequest,
   fetchCloudAppSignalRows,
@@ -43,6 +44,7 @@ import {
   CloudAppSignalCell,
   CloudAppSignalKind,
 } from "./CloudAppCells";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * An App Platforms app's Revisions tab: its deploy history, newest first.
@@ -221,6 +223,12 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * An app that sends no traces has no request of any revision counted: its
+   * cells are dashes that say why on hover, not zeros (issue #6770).
+   */
+  const hasTraces: boolean = hasCloudAppSentTraces(props.app);
+
   const revisionNoun: string = getCloudAppRevisionNoun(props.app.cloudPlatform);
 
   /*
@@ -292,7 +300,7 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
                     {getShortRevision({
                       revision: row.revision,
                       appName: props.app.name,
-                    }) || "—"}
+                    }) || <TableEmptyValue />}
                   </bdi>
                 </div>
                 <div className="mt-0.5 text-xs text-gray-500">
@@ -358,7 +366,7 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
           type: FieldType.Element,
           getElement: (row: CloudAppRevision): ReactElement => {
             if (!row.firstSeenAt) {
-              return <span className="text-sm text-gray-400">—</span>;
+              return <TableEmptyValue />;
             }
 
             const deployedAt: Date = OneUptimeDate.fromString(row.firstSeenAt);
@@ -392,6 +400,7 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
                 kind={CloudAppSignalKind.Requests}
                 signals={signalsOf(row)}
                 isLoading={signalsState === "loading"}
+                hasTraces={hasTraces}
               />
             );
           },
@@ -408,6 +417,7 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
                 kind={CloudAppSignalKind.ErrorRate}
                 signals={signalsOf(row)}
                 isLoading={signalsState === "loading"}
+                hasTraces={hasTraces}
               />
             );
           },
@@ -425,6 +435,7 @@ const CloudAppRevisionsTab: FunctionComponent<ComponentProps> = (
                 kind={CloudAppSignalKind.P95}
                 signals={signalsOf(row)}
                 isLoading={signalsState === "loading"}
+                hasTraces={hasTraces}
               />
             );
           },

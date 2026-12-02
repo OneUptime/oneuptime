@@ -39,7 +39,7 @@ Cloud-ressourcer er ét af flere steder, hvor din cloud dukker op:
 | Virtuelle maskiner med en OpenTelemetry Collector på | **Værter** | Værtens egne metrikker og logs. Se [OpenTelemetry-collector på værten](/docs/telemetry/host-otel-collector) |
 | Køer og topics, som dine applikationer bruger | **Køer** | Spans og de samme cloudmetrikker. Se [Køer](/docs/telemetry/queues) |
 
-En ressource kan vises mere end ét sted. En virtuel maskine med collectoren på er en **Vært**, og dens platformmetrikker (CPU-kreditter, disk og netværk, som hypervisoren ser dem) gør den også til en **Cloud-ressource**. En SQS-kø er en **Queue** og en **Cloud-ressource**. Hver visning viser, hvad dens kilde ved.
+En ressource kan vises mere end ét sted. En virtuel maskine med collectoren på er en **Vært**, og dens platformmetrikker (CPU-kreditter, disk og netværk, som hypervisoren ser dem) gør den også til en **Cloud-ressource**. En SQS-kø er en **Kø** og en **Cloud-ressource**. Hver visning viser, hvad dens kilde ved.
 
 ## Før du begynder
 
@@ -459,6 +459,7 @@ Hvert datapunkt bærer sin ressources Azure-ressource-ID (`azuremonitor.resource
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Hver ressource vises med sin ARN, hvor dens metrikker navngiver den fuldt ud; hv
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Hver ressource vises med sin ARN, hvor dens metrikker navngiver den fuldt ud; hv
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -615,7 +618,7 @@ stateDiagram-v2
 
 - **Rapporterer** betyder, at udbyderen har sendt en metrik om ressourcen inden for den seneste time; efter en time uden står der **Rapporterer ikke**. Nogle ressourcer er stille af natur, f.eks. en Key Vault, som ingen kaldte, eller en bucket, hvis lagringsmetrikker CloudWatch udgiver én gang om dagen, og de kommer tilbage med deres næste datapunkt.
 - En ressource, der **ingen metrik sender i 7 dage**, arkiveres automatisk: en instans, som en Auto Scaling-gruppe har erstattet, et slettet volume, en bucket, der er væk. Den beholder sine etiketter, ejere og sin historik under **Cloud → Avanceret → Arkiveret** og gendannes af sig selv, så snart den rapporterer igen. En ressource, du selv arkiverer, forbliver arkiveret; en, du gendanner, mens den er stille, bliver på listen, indtil den rapporterer.
-- Det holder ikke at slette en ressource, som udbyderen stadig rapporterer: den opdages igen ud fra sine næste metrikker. Arkivér den i stedet.
+- Det holder ikke at slette en ressource, som udbyderen stadig rapporterer: den opdages igen ud fra sine næste metrikker. Arkiver den i stedet.
 - Opdagelsen holder op med at oprette ressourcer, når et projekt har **5.000** levende (ikke arkiverede), og logger en advarsel; arkiverede ressourcer tæller ikke med.
 
 Selvhostede installationer kan ændre dette med miljøvariabler på appen:
@@ -627,11 +630,17 @@ Selvhostede installationer kan ændre dette med miljøvariabler på appen:
 
 ## Alarmer på en ressource
 
+En ressource i en [forbundet konto](/docs/telemetry/cloud-accounts) får på sin fane **Anbefalinger** tilbudt de monitorer, OneUptime anbefaler til dens type, hver oprettet i ét trin. Sådan advarer du om en anden metrik, den rapporterer:
+
 :::steps
 1. Åbn ressourcen og dens fane **Metrikker**, som viser hver metrik, udbyderen rapporterer om den.
 2. Åbn en metrik for at vise den som graf i metrikudforskeren, allerede filtreret til ressourcen.
 3. Klik på **Opret monitor fra denne visning**: monitoren overvåger den metrik for den ressource.
 :::
+
+Et Service Bus-navneområde rapporterer sine metrikker én gang pr. kø og emne, og et Event Hubs-navneområde én gang pr. event hub. Hvor de kan lægges sammen, viser en række på navneområdets fane **Metrikker** deres samlede tal og angiver **sum af serier** under det. En monitor oprettet fra den række læser også det samlede tal, og det samme gør en monitor oprettet via API'et eller Terraform uden en aggregering. De andre rækker angiver **gennemsnit af serier** og viser den gennemsnitlige kø eller event hub: en latenstid og, over et interval på mere end 3 timer, en mængde, som navneområdet holder, såsom ventende beskeder.
+
+Forbindelsen læser en Container Apps anmodninger én gang pr. statuskodekategori for at skelne dens 5xx-svar, og rækken med dens anmodninger lægger dem sammen på samme måde: den viser deres samlede tal, og det samme gør en monitor oprettet fra den række.
 
 > [!IMPORTANT]
 > Cloudovervågning udgiver hvert tal minutter efter det tidspunkt, det måler: 10 til 20 minutter for CloudWatch, der polles som ovenfor, få minutter for Azure Monitor og Cloud Monitoring. Det gemmes under det tidspunkt, det måler. Giv en monitor over disse metrikker et vindue, der er længere end det (30 minutter for CloudWatch, 15 for de andre), ellers ser den ingen data og udløses aldrig.
@@ -659,7 +668,7 @@ Selvhostede installationer kan ændre dette med miljøvariabler på appen:
 
 ### Den samme ressource vises to gange
 
-En AWS-ressource, der læses én gang med sit konto-ID og én gang uden, er to ressourcer: polling-receiveren rapporterer kun kontoen, når den må kalde `sts:GetCallerIdentity`. Giv hver collector den tilladelse, og arkivér kopien uden konto.
+En AWS-ressource, der læses én gang med sit konto-ID og én gang uden, er to ressourcer: polling-receiveren rapporterer kun kontoen, når den må kalde `sts:GetCallerIdentity`. Giv hver collector den tilladelse, og arkiver kopien uden konto.
 
 ### Min clouds metrikker vises under en vært
 

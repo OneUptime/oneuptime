@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Een dashboardwidget"]
 ```
 
-De verkenner heeft vijf tabbladen:
+De verkenner heeft zes tabbladen:
 
 | Tabblad | Waarvoor het dient |
 | --- | --- |
 | **Kijker** | De lijst met metrieken, elk met een kleine grafiek en de laatste waarde. Opent op het afgelopen uur. |
 | **Inzichten** | Welke services metrieken melden, en hoeveel. |
 | **AI** | De problemen die OneUptime in uw metrieken vindt (te veel waarden, histogram-buckets die niet passen, ontbrekende metrieken), en wat OneUptime AI eraan deed. Zie [Metrieken verbeteren en ontbrekende toevoegen met AI](#metrieken-verbeteren-en-ontbrekende-toevoegen-met-ai). |
+| **PromQL** | Bevraag uw metrieken met PromQL, de querytaal van Prometheus, en koppel Grafana eraan. Zie [Metrieken bevragen met PromQL](/docs/telemetry/promql). |
 | **Installatiegids** | Hoe u metrieken verstuurt met OpenTelemetry, met een van uw ingestiesleutels. |
 | **Instellingen** | **Pipelineregels** en **Opnameregels**: wat er met metrieken gebeurt als ze binnenkomen. |
 
 ## Voordat u begint
 
-- **Binnenkomende metrieken.** Stuur ze met [OpenTelemetry](/docs/telemetry/open-telemetry), of vanuit een agent zoals de [OpenTelemetry-collector voor hosts](/docs/telemetry/host-otel-collector) of de [Kubernetes-agent](/docs/telemetry/kubernetes-agent).
-- **Een rol die telemetrie mag lezen.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member of Telemetry Viewer, of een aangepaste rol met de machtiging Read Telemetry Service Metrics. Zie [Telemetrie](/docs/permissions/index#telemetrie) voor welke metrieken die rol leest.
+- **Binnenkomende metrieken.** Stuur ze met [OpenTelemetry](/docs/telemetry/open-telemetry), of vanuit een agent zoals de [OpenTelemetry-collector voor hosts](/docs/telemetry/host-otel-collector) of de [Kubernetes-agent](/docs/telemetry/kubernetes-agent). Tot de eerste gegevens binnenkomen, biedt deze pagina **Begeleide installatie** aan, dat u van uw eerste logboeken, metrieken en traces naar waarschuwingen daarop leidt, naast **Je eerste metrieken sturen**, de installatiegids alleen.
+- **Een rol die telemetrie mag lezen.** Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Telemetriebeheerder, Telemetrielid of Telemetriekijker, of een aangepaste rol met de machtiging Read Metrics. Zie [Telemetrie](/docs/permissions/index#telemetrie) voor welke metrieken die rol leest.
 
 ## Een metriek vinden
 
@@ -55,21 +56,23 @@ Klik op de metriek in de **Kijker**. De verkenner opent met één query, `a`, vo
 
 ### Kiezen hoe u aggregeert
 
-Kies onder **Aggregate by** hoe de waarden in elk punt van de grafiek worden gecombineerd: Avg, de standaard, Sum, Min, Max, Count, of een percentiel, P50, P75, P90, P95 of P99. Een percentiel van een histogrammetriek, zoals de duur van een verzoek, wordt berekend uit de buckets.
+Kies onder **Aggregeren op** hoe de waarden in elk punt van de grafiek worden gecombineerd: Avg, de standaard, Sum, Min, Max, Count, of een percentiel, P50, P75, P90, P95 of P99. Een percentiel van een histogrammetriek, zoals de duur van een verzoek, wordt berekend uit de buckets.
 
 ### Filteren en groeperen
 
-Open **Filters & grouping**. **Filter by attributes** houdt de datapunten waarvan de attributen overeenkomen, zoals één `http.route`, en **Groeperen op** tekent één lijn per waarde van de attributen die u kiest, zoals één lijn per host.
+Open **Filters en groepering**. **Filteren op attributen** houdt de datapunten waarvan de attributen overeenkomen, zoals één `http.route`, en **Groeperen op** tekent één lijn per waarde van de attributen die u kiest, zoals één lijn per host.
 
 ### De grafiek aanpassen
 
-Open **Display Settings** om het **Chart type** te kiezen (lijn, vlak of staaf), een **Warning Threshold** en een **Critical Threshold** in de grafiek te tekenen, of **Convert to per-second rate** aan te zetten.
+Open **Weergave-instellingen** om het **Grafiektype** te kiezen (lijn, vlak of staaf), een **Waarschuwingsdrempel** en een **Kritieke drempel** in de grafiek te tekenen, of **Omzetten naar snelheid per seconde** aan te zetten.
 :::
 
 > [!TIP]
-> Een teller die alleen maar stijgt, zoals `system.disk.io`, leest het best als snelheid. Zet **Convert to per-second rate** aan om te tonen hoe snel hij verandert in plaats van zijn lopende totaal; de verkenner stelt dat voor als hij zo'n teller herkent.
+> Een teller die alleen maar stijgt, zoals `system.disk.io`, leest het best als snelheid. Zet **Omzetten naar snelheid per seconde** aan om te tonen hoe snel hij verandert in plaats van zijn lopende totaal; de verkenner stelt dat voor als hij zo'n teller herkent.
 
-Elke query tekent zijn eigen grafiek. Om een query in dezelfde grafiek als de vorige te tekenen, zet u **Overlay with previous query** aan in de **Display Settings** ervan.
+Elke query tekent zijn eigen grafiek. Om een query in dezelfde grafiek als de vorige te tekenen, zet u **Over de vorige query leggen** aan in de **Weergave-instellingen** ervan.
+
+Een over elkaar gelegde grafiek leest zijn linker waardeas in de eenheid van zijn eerste query, en rekent een query in een andere eenheid van dezelfde soort daarin om, zoals megabytes in een grafiek in gigabytes. Een query in een eenheid van een andere soort, zoals bytes in een grafiek in procenten, wordt tegen een tweede waardeas aan de rechterkant van de grafiek getekend, in zijn eigen eenheid, en de legenda onder de grafiek zegt tegen welke as elke reeks wordt getekend. Alleen een derde soort eenheid past op geen van beide assen: die wordt op een eigen schaal getekend, zonder as, en de grafiek en de schakelaar zeggen dat allebei. Lees de waarden af in de legenda en de tooltip.
 
 ## Query's combineren met een formule
 
@@ -84,6 +87,10 @@ Klik op **Formule toevoegen** en schrijf de **Formule** met de variabelen van de
 :::
 
 Een variabele mag met of zonder `$` worden geschreven, in hoofdletters of kleine letters. Een formule die een query noemt die u niet hebt gedefinieerd, meldt dat in plaats van te tekenen.
+
+Een query die telt wat er gebeurde, de som of het aantal van een teller of een histogram, heeft geen datapunt in een stap waarin niets gebeurde, dus leest een formule hem daar als 0: `$b / $a * 100` tekent 0 in een stap zonder mislukking. Een meter, een gemiddelde of een percentiel zonder datapunt is onbekend, en de formule laat die stap weg. Ze laat ook een stap weg waarin geen van haar query's een datapunt heeft, en een stap die minder dan een minuut geleden eindigde, waarvan de laatste datapunten nog onderweg kunnen zijn.
+
+Een reeks die een collector als verouderd heeft gemarkeerd, omdat de scrape mislukte of de reeks verdwenen is, heeft vanaf dat moment tot haar volgende waarde geen datapunt. Een grafiek toont daar een gat, nooit een 0, en een gemiddelde, een minimum of een aantal van de stap leest alleen de echte waarden.
 
 ## Rond een grafiek verkennen
 
@@ -102,13 +109,13 @@ Sleep over een grafiek om op een moment in te zoomen, en dubbelklik om weer uit 
 ## Gebruiken wat u in een grafiek zette
 
 - **Acties → Monitor maken vanuit deze weergave** opent een nieuwe metriekmonitor waarin deze query's en formules al zijn ingevuld. Zie [Metrics-monitor](/docs/monitor/metrics-monitor).
-- **Acties → Add to dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
+- **Acties → Toevoegen aan dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
 - **Link kopiëren** kopieert een link naar precies deze weergave: query's, formules en tijdsbereik.
 - **Opgeslagen weergaven** bewaart de weergave onder een naam voor iedereen in het project. De **Kijker** heeft eigen opgeslagen weergaven, voor zijn zoekopdracht en filters. Opgeslagen weergaven werken zoals in de [Logboekverkenner](/docs/telemetry/logs-explorer#een-weergave-opslaan).
 
 ## Inzichten in metrieken
 
-Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrieken**, **Rapportageservices** en het gemiddelde per service. Het deelt de metrieken in categorieën in en toont de services die ze melden.
+Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrieken**, **Rapporterende services** en het gemiddelde per service. Het deelt de metrieken in categorieën in en toont de services die ze melden.
 
 ## Metrieken verbeteren en ontbrekende toevoegen met AI
 
@@ -146,7 +153,7 @@ Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de 
 ### Zien wat het deed
 
 - **Metrieken → AI → Inzichten** toont wat OneUptime vond, elke bevinding met haar bewijs en **Openen in Metrieken**, dat haar metriek voor haar service opent, uit het uur waarin ze werd gevonden. Een service zonder metrieken, of zonder metrieken voor haar verzoeken, biedt in plaats daarvan **Openen in Traces** aan: de spans die haar metrieken zouden meten.
-- **Metrieken → AI → Logboeken** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond.
+- **Metrieken → AI → Activiteit** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
 - In Code zegt de taak dat OneUptime haar startte, met een link naar haar bevinding, en de pull request zegt waarom hij werd geopend.
 
 ### Verzoekmetrieken vastleggen zonder code te wijzigen
@@ -186,15 +193,17 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 | Kenmerk hernoemen | Geeft de sleutel van een attribuut op overeenkomende datapunten een andere naam. |
 | Attribuut toevoegen | Voegt een attribuut toe aan overeenkomende datapunten. |
 | Kenmerk verwijderen | Haalt een attribuut weg, zoals een met te veel waarden om nuttig te zijn. |
-| Kenmerk redigeren | Vervangt de waarde van een attribuut door een plaatshouder. |
+| Kenmerk weglakken | Vervangt de waarde van een attribuut door een plaatshouder. |
 | Voorbeeld | Houdt een percentage van de overeenkomende datapunten. |
+
+Een regel werkt op elk datapunt, of alleen op de datapunten waarop zijn filters passen. Een filter vergelijkt de naam van de metriek of één attribuut met een waarde of een reguliere expressie, of vraagt met **Komt overeen met patroontype** of het een e-mailadres, een creditcardnummer, een socialezekerheidsnummer, een telefoonnummer, een IP-adres, een postcode of een coördinaat bevat, gevonden zoals een opschoonregel voor logs of traces met dat **Patroontype** het vindt, onder de sleutel van het attribuut: een nationaal telefoonnummer alleen onder `user.phone` is er een, en net zo een Amerikaanse ZIP-code alleen onder `address.zip`. Een attribuut dat een lijst of een map bevat, wordt gelezen als de JSON-tekst waarin het is opgeslagen, door **Komt overeen met patroontype** en door een reguliere expressie, zodat een telefoonnummer dat als getal is verzonden in `[{"system": "phone", "value": 2012345678}]` er een is. De regel **Kenmerk weglakken** die [Gegevensbeveiliging](/docs/data-security/telemetry) maakt voor een IP-adres, een e-mailadres, een kaartnummer, een telefoonnummer, een socialezekerheidsnummer, een postcode of een precieze locatie in een attribuut, gebruikt het. Een regel Verwijderen, Kenmerk verwijderen of Kenmerk weglakken, die gegevens verbergt, past zijn reguliere expressie ook toe op een waarde die gelezen wordt zoals Gegevensbeveiliging haar leest: met de procent-escapes gelezen, zoals een formulier de querystring van een URL schrijft, met een plusteken voor elke spatie, met de cijfers van elk schrift gelezen als ASCII-cijfers, met de tekens en scheidingstekens op volle breedte van een nummer en de andere streepjes tussen zijn cijfers gelezen als ASCII-tekens, en met letters op volle breedte gelezen als ASCII-tekens. De andere regels passen hem toe op de waarde zoals ze geschreven is.
 
 **Metrieken → Instellingen → Opnameregels** berekent elke minuut nieuwe metrieken uit andere metrieken. Zie [Opnameregels voor logboeken](/docs/telemetry/log-recording-rules) voor hoe opnameregels werken.
 
 ## Problemen oplossen
 
 :::details De grafiek van een teller stijgt alleen maar
-Het is een cumulatieve teller. Zet **Convert to per-second rate** aan in de **Display Settings** van de query.
+Het is een cumulatieve teller. Zet **Omzetten naar snelheid per seconde** aan in de **Weergave-instellingen** van de query.
 :::
 
 :::details De lijst meldt dat er geen metrieken zijn gevonden

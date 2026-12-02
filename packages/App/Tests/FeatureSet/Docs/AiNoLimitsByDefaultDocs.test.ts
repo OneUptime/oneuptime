@@ -12,6 +12,7 @@ import AIWorkloadLimits, {
   MAX_AI_INVESTIGATION_COOLDOWN_IN_MINUTES,
   MIN_AI_MAX_CONCURRENT_INVESTIGATIONS,
 } from "Common/Types/AI/AIWorkloadLimits";
+import { DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES } from "Common/Types/AI/AIAgentRunLimits";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "Common/Types/Docs/DocsLanguage";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -44,8 +45,8 @@ const THIRTEEN_TO_FOURTEEN_HEADING: string =
 const NOTE_HEADING: string = "### AI has no limits by default";
 const PREVIOUS_NOTE_HEADING: string =
   "### New projects start with every AI feature on";
-const NEXT_NOTE_HEADING: string =
-  "### The AI Logs get an index for the daily AI limits";
+// The note that a run is held only to its time limit now (#6440).
+const NEXT_NOTE_HEADING: string = "### AI runs are held only to a time limit";
 
 // How long a queued investigation waits in a lane with a cap before it expires.
 const QUEUE_EXPIRY_IN_MINUTES: number = 30;
@@ -54,7 +55,7 @@ const QUEUE_EXPIRY_IN_MINUTES: number = 30;
 interface MenuLabels {
   ai: string;
   insights: string;
-  logs: string;
+  activity: string;
   settings: string;
   rules: string;
   runbookRules: string;
@@ -69,14 +70,15 @@ interface MenuLabels {
 }
 
 /*
- * The dashboard's own translations of the side menu titles. The Persian pages
- * keep every on-screen name in English, so their names are the English ones.
+ * The dashboard's own translations of the side menu titles: every language's
+ * pages name the side menu as that language's Dashboard draws it, Persian
+ * included.
  */
 const MENU_LABELS: Record<string, MenuLabels> = {
   en: {
     ai: "AI",
     insights: "Insights",
-    logs: "Logs",
+    activity: "Activity",
     settings: "Settings",
     rules: "Rules",
     runbookRules: "Runbook Rules",
@@ -86,7 +88,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   da: {
     ai: "AI",
     insights: "Indsigter",
-    logs: "Protokoller",
+    activity: "Aktivitet",
     settings: "Indstillinger",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -96,7 +98,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   de: {
     ai: "KI",
     insights: "Einblicke",
-    logs: "Protokolle",
+    activity: "Aktivität",
     settings: "Einstellungen",
     rules: "Regeln",
     runbookRules: "Runbook-Regeln",
@@ -105,8 +107,8 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   },
   es: {
     ai: "IA",
-    insights: "Análisis",
-    logs: "Registros",
+    insights: "Hallazgos",
+    activity: "Actividad",
     settings: "Ajustes",
     rules: "Reglas",
     runbookRules: "Reglas de runbook",
@@ -114,19 +116,20 @@ const MENU_LABELS: Record<string, MenuLabels> = {
     formerAutoRemediationRules: "Reglas de autorremediación",
   },
   fa: {
-    ai: "AI",
-    insights: "Insights",
-    logs: "Logs",
-    settings: "Settings",
-    rules: "Rules",
-    runbookRules: "Runbook Rules",
-    aiRules: "AI rules",
+    ai: "هوش مصنوعی",
+    insights: "بینش‌ها",
+    activity: "فعالیت",
+    settings: "تنظیمات",
+    rules: "قواعد",
+    runbookRules: "قواعد رانبوک",
+    aiRules: "قواعد هوش مصنوعی",
+    // The Persian pages named the Dashboard in English when the page went.
     formerAutoRemediationRules: "Auto Remediation Rules",
   },
   fr: {
     ai: "IA",
     insights: "Analyses",
-    logs: "Journaux",
+    activity: "Activité",
     settings: "Paramètres",
     rules: "Règles",
     runbookRules: "Règles de runbook",
@@ -136,7 +139,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   hi: {
     ai: "एआई",
     insights: "इनसाइट्स",
-    logs: "लॉग",
+    activity: "गतिविधि",
     settings: "सेटिंग्स",
     rules: "नियम",
     runbookRules: "Runbook नियम",
@@ -145,8 +148,8 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   },
   it: {
     ai: "IA",
-    insights: "Informazioni",
-    logs: "Registri",
+    insights: "Insight",
+    activity: "Attività",
     settings: "Impostazioni",
     rules: "Regole",
     runbookRules: "Regole di runbook",
@@ -156,7 +159,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ja: {
     ai: "AI",
     insights: "インサイト",
-    logs: "ログ",
+    activity: "アクティビティ",
     settings: "設定",
     rules: "ルール",
     runbookRules: "Runbook ルール",
@@ -166,7 +169,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ko: {
     ai: "AI",
     insights: "인사이트",
-    logs: "로그",
+    activity: "활동",
     settings: "설정",
     rules: "규칙",
     runbookRules: "Runbook 규칙",
@@ -176,7 +179,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   nl: {
     ai: "AI",
     insights: "Inzichten",
-    logs: "Logboeken",
+    activity: "Activiteit",
     settings: "Instellingen",
     rules: "Regels",
     runbookRules: "Runbook-regels",
@@ -186,7 +189,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   no: {
     ai: "KI",
     insights: "Innsikt",
-    logs: "Logger",
+    activity: "Aktivitet",
     settings: "Innstillinger",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -196,7 +199,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   pt: {
     ai: "IA",
     insights: "Insights",
-    logs: "Registros",
+    activity: "Atividade",
     settings: "Configurações",
     rules: "Regras",
     runbookRules: "Regras de runbook",
@@ -206,7 +209,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   ru: {
     ai: "ИИ",
     insights: "Аналитика",
-    logs: "Журналы",
+    activity: "Активность",
     settings: "Настройки",
     rules: "Правила",
     runbookRules: "Правила runbook-ов",
@@ -216,7 +219,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   sv: {
     ai: "AI",
     insights: "Insikter",
-    logs: "Loggar",
+    activity: "Aktivitet",
     settings: "Inställningar",
     rules: "Regler",
     runbookRules: "Runbook-regler",
@@ -226,7 +229,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   "zh-CN": {
     ai: "人工智能",
     insights: "洞察",
-    logs: "日志",
+    activity: "活动",
     settings: "设置",
     rules: "规则",
     runbookRules: "Runbook 规则",
@@ -236,7 +239,7 @@ const MENU_LABELS: Record<string, MenuLabels> = {
   "zh-TW": {
     ai: "人工智慧",
     insights: "洞察",
-    logs: "日誌",
+    activity: "活動",
     settings: "設定",
     rules: "規則",
     runbookRules: "Runbook 規則",
@@ -244,10 +247,6 @@ const MENU_LABELS: Record<string, MenuLabels> = {
     formerAutoRemediationRules: "自動補救規則",
   },
 };
-
-// The languages whose pages write on-screen names in English.
-const PERSIAN: string = "fa";
-const ENGLISH_UI_NAME_LANGUAGES: ReadonlyArray<string> = ["en", PERSIAN];
 
 /*
  * Where the AI pages are no longer, however a page spells the path: the AI
@@ -325,7 +324,10 @@ const AI_SRE_PAGES: Record<string, AiSrePage> = {
       },
       {
         name: "Investigation time limit",
-        says: ["Unset (the default) means **no time limit**"],
+        // Unset, the project's time limit per run holds it (#6440).
+        says: [
+          `Unset (the default) means **the project's time limit per run**: ${DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES} minutes unless the project sets its own.`,
+        ],
       },
       {
         name: "Daily token limit",
@@ -377,7 +379,9 @@ const AI_SRE_PAGES: Record<string, AiSrePage> = {
       },
       {
         name: "محدودیت زمانی بررسی",
-        says: ["تنظیم‌نشده (پیش‌فرض) یعنی **بدون محدودیت زمانی**"],
+        says: [
+          `تنظیم‌نشده (پیش‌فرض) یعنی **سقف زمانی هر اجرای پروژه**: ${persian(DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES)} دقیقه، مگر اینکه پروژه سقف خودش را تعیین کند.`,
+        ],
       },
       {
         name: "محدودیت روزانه توکن",
@@ -502,7 +506,7 @@ const SIDE_MENUS: ReadonlyArray<string> = [
 // The AI section's pages, in the order both side menus list them.
 const AI_SECTION_PAGES: ReadonlyArray<keyof MenuLabels> = [
   "insights",
-  "logs",
+  "activity",
   "settings",
 ];
 
@@ -712,17 +716,6 @@ describe("AI has no limits by default", () => {
     );
 
     for (const language of Object.keys(MENU_LABELS)) {
-      if (ENGLISH_UI_NAME_LANGUAGES.includes(language)) {
-        expect({ language: language, labels: MENU_LABELS[language] }).toEqual({
-          language: language,
-          labels: MENU_LABELS["en"],
-        });
-      }
-
-      if (language === PERSIAN) {
-        continue;
-      }
-
       const locale: Record<string, string> = JSON.parse(
         fs.readFileSync(
           path.join(DASHBOARD_SRC, "Locales", `${language}.json`),
@@ -736,7 +729,7 @@ describe("AI has no limits by default", () => {
         language: language,
         ai: locale[english.ai],
         insights: locale[english.insights],
-        logs: locale[english.logs],
+        activity: locale[english.activity],
         settings: locale[english.settings],
         rules: locale[english.rules],
         runbookRules: locale[english.runbookRules],
@@ -747,7 +740,7 @@ describe("AI has no limits by default", () => {
         language: language,
         ai: labels.ai,
         insights: labels.insights,
-        logs: labels.logs,
+        activity: labels.activity,
         settings: labels.settings,
         rules: labels.rules,
         runbookRules: labels.runbookRules,
@@ -898,7 +891,7 @@ describe("AI has no limits by default", () => {
       }
     });
 
-    it("says what the AI section's Insights and Logs show, and that the old addresses still work", () => {
+    it("says what the AI section's Insights and Activity show, and that the old addresses still work", () => {
       for (const language of Object.keys(AI_SRE_PAGES)) {
         const page: AiSrePage = AI_SRE_PAGES[language] as AiSrePage;
         const markdown: string = flat(read(page.file));
@@ -908,8 +901,8 @@ describe("AI has no limits by default", () => {
           named: [
             drawnPath(language, ["Incidents", "AI", "Insights"]),
             drawnPath(language, ["Alerts", "AI", "Insights"]),
-            drawnPath(language, ["Incidents", "AI", "Logs"]),
-            drawnPath(language, ["Alerts", "AI", "Logs"]),
+            drawnPath(language, ["Incidents", "AI", "Activity"]),
+            drawnPath(language, ["Alerts", "AI", "Activity"]),
             `**${drawnDashboardLabel(language, "Load older entries")}**`,
             "`…/settings/ai`",
             "`…/settings/auto-remediation-rules`",
@@ -1049,11 +1042,12 @@ describe("AI has no limits by default", () => {
 
         /*
          * The rules' own page, as each language names the path to it: its
-         * AI section, then the page ("KI → Auto-Behebungsregeln").
+         * AI section, then the page ("KI → Auto-Behebungsregeln"; a Persian
+         * page points "←" from a step in Persian words, #7611).
          */
         const labels: MenuLabels = MENU_LABELS[language] as MenuLabels;
         const localRulesPage: RegExp = new RegExp(
-          `${escapeRegExp(labels.ai)}\\**\\s*(?:>|→)\\s*\\**${escapeRegExp(labels.formerAutoRemediationRules)}`,
+          `${escapeRegExp(labels.ai)}\\**\\s*(?:>|→|←)\\s*\\**${escapeRegExp(labels.formerAutoRemediationRules)}`,
         );
 
         for (const page of pages) {
@@ -1183,7 +1177,8 @@ describe("AI has no limits by default", () => {
       }
     });
 
-    it("counts eight Rules pages, and files the AI rules under AI", () => {
+    // Eight kinds of rule, then their Audit Logs (#10462).
+    it("counts nine Rules pages, and files the AI rules under AI", () => {
       for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
         const labels: MenuLabels = MENU_LABELS[language] as MenuLabels;
         const lines: Array<string> = readPage(
@@ -1226,7 +1221,7 @@ describe("AI has no limits by default", () => {
           bulletUnderAi: boldNames(aiRulesBullet).includes(labels.ai),
         }).toEqual({
           language: language,
-          pages: 8,
+          pages: 9,
           listsAiRules: false,
           bulletAfterRunbookRules: labels.aiRules,
           bulletUnderAi: true,

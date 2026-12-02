@@ -10,7 +10,7 @@ import { OpenStackMaintenancePartKind } from "Common/Types/OpenStack/OpenStackMa
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import { percentOf } from "Common/Types/OpenStack/OpenStackHealthRules";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -65,6 +65,7 @@ import {
 import {
   formatOpenStackBytes,
   formatOpenStackCount,
+  formatOpenStackPercent,
 } from "../OpenStackResourceList";
 import {
   OpenStackPartRoutes,
@@ -73,6 +74,7 @@ import {
 } from "./OpenStackPartRoutes";
 import useIsOpenStackProbeCollected from "./UseIsOpenStackProbeCollected";
 import useOpenStackRead, { OpenStackRead } from "./UseOpenStackRead";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * Availability zones and aggregates: hypervisors, what they can give, and how they are
@@ -98,6 +100,14 @@ interface HostGroupWords {
   detailsDescription: string;
   readErrorTitle: string;
 }
+
+/*
+ * What a zone's or an aggregate's Needs attention is for: its card and the
+ * list its hero's status opens say it in the same words (#9594).
+ */
+const GROUP_ATTENTION_DESCRIPTION: string = translationKey(
+  "What on these hypervisors is broken or needs a look, the most urgent first.",
+);
 
 const WORDS: Record<OpenStackHostGroupKind, HostGroupWords> = {
   zone: {
@@ -168,11 +178,21 @@ function amountText(
   if (percent === null) {
     return translator.translateText("Not reported") || "Not reported";
   }
-  // The share first and short: a list of zones has little room, and the page has the rest.
-  return translator.translateTemplate("{{percent}} of {{total}}", {
-    total: format(capacity),
-    percent: `${Math.round(percent)}%`,
-  });
+  /*
+   * The share first and short: a list of zones has little room, and the page has the rest.
+   * Only ever drawn (a cell, a tile), so each value is set apart: "۱٫۰ TiB" keeps its number
+   * before its unit in a Persian sentence, both in the reader's digits (issue #7191).
+   */
+  return translator.translateTemplate(
+    "{{percent}} of {{total}}",
+    {
+      total: format(capacity),
+      percent: formatOpenStackPercent(percent, {
+        language: translator.language,
+      }),
+    },
+    { setsValuesApart: true },
+  );
 }
 
 function hypervisorsText(
@@ -201,7 +221,7 @@ function hypervisorsText(
       ),
     );
   }
-  return parts.join(", ");
+  return joinList(parts);
 }
 
 function toResource(
@@ -437,7 +457,7 @@ export const OpenStackHostGroupPage: FunctionComponent<{
   }, [openStackCloudId.toString(), groupId, props.kind]);
 
   if (read.isLoading && !read.data) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (read.error && !read.data) {
@@ -495,7 +515,7 @@ export const OpenStackHostGroupPage: FunctionComponent<{
           <NeedsAttentionCard
             testId={`openstack-${props.kind}-attention`}
             items={group.attention}
-            description="What on these hypervisors is broken or needs a look, the most urgent first."
+            description={GROUP_ATTENTION_DESCRIPTION}
           />
           <div
             className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
@@ -645,6 +665,11 @@ export const OpenStackHostGroupPage: FunctionComponent<{
         accent="orange"
         name={group.name}
         status={{ label: group.health, tone: HEALTH_TONES[group.health] }}
+        // What its Needs attention lists: a Degraded or Unhealthy opens it.
+        attention={{
+          items: group.attention,
+          description: GROUP_ATTENTION_DESCRIPTION,
+        }}
         location={
           <TranslatedSentence
             template={words.groupLocation}
@@ -662,7 +687,12 @@ export const OpenStackHostGroupPage: FunctionComponent<{
           />
         }
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs
+        label="Host Groups"
+        tabs={tabs}
+        wrap={true}
+        onTabChange={() => {}}
+      />
     </div>
   );
 };

@@ -33,9 +33,14 @@ import {
   MAX_TRACE_VALUE_LENGTH,
   TRUNCATED_VALUE_SUFFIX,
 } from "Common/Types/Workflow/StepTrace";
+import {
+  getLeftOutMarker,
+  MAX_LOG_VALUE_LENGTH,
+} from "Common/Types/Workflow/RunLogValues";
 import WorkflowPlan from "Common/Types/Workflow/WorkflowPlan";
 import { FormValidationMessage } from "Common/UI/Components/Forms/Utils/FormValidationMessages";
 import { describeUnresolvedIdReference } from "Common/Server/Types/Workflow/Components/BaseModel/UnresolvedIdReference";
+import { WEBHOOK_BODY_CONTENT_TYPES } from "Common/Server/Middleware/WebhookRequestBody";
 import WorkflowStatus, {
   getWorkflowStatusLabel,
 } from "Common/Types/Workflow/WorkflowStatus";
@@ -44,6 +49,8 @@ import {
   OAuth2TokenStatus,
 } from "Common/Types/Workflow/WorkflowVariableOAuth";
 import { TRUNCATED_TEXT_NOTE } from "Common/Utils/MessageFit";
+import ResponseTooLarge from "Common/Utils/ResponseTooLarge";
+import { API_COMPONENT_MAX_RESPONSE_BYTES } from "Common/Server/Types/Workflow/Components/API/Utils";
 import {
   describeRowsKeptByDelete,
   KEPT_STATUS_HISTORY_DAYS,
@@ -374,7 +381,6 @@ describe("the overview", () => {
     for (const title of [
       "Workflows",
       "Global Variables",
-      "Logs",
       "Runs",
       "Settings",
       "Owner Rules",
@@ -385,12 +391,21 @@ describe("the overview", () => {
       expect(titles).toContain(title);
     }
 
+    // Runs joined the first section when its one-entry "Logs" section went (#9216).
+    expect(titles).not.toContain("Logs");
+    expect(titles.slice(0, 4)).toEqual([
+      "Workflows",
+      "Workflows",
+      "Global Variables",
+      "Runs",
+    ]);
+
     expect(WORKFLOWS_MENU).toContain("getDeveloperSideMenuSectionProps({");
 
     for (const entry of [
       "- **Workflows** — ",
       "- **Global Variables** — ",
-      "- **Logs → Runs** — ",
+      "- **Runs** — ",
       "- **Settings → Label Rules** and **Owner Rules** — ",
       "- **Advanced → Archived** — ",
       "- **Developer** — how to manage workflows with Terraform, the API or an AI assistant.",
@@ -399,19 +414,28 @@ describe("the overview", () => {
     }
   });
 
-  it("lists a workflow's own menu as its side menu builds it, Settings under Advanced", () => {
+  it("lists a workflow's own menu as its side menu builds it, Settings and Owners under Advanced", () => {
     const titles: Array<string> = menuTitles(WORKFLOW_MENU);
 
     for (const title of [
       "Overview",
       "Builder",
       "Workflow Variables",
-      "Logs",
       "Runs",
       "Owners",
     ]) {
       expect(titles).toContain(title);
     }
+
+    // Runs joined Basic when its one-entry "Logs" section went (#9216).
+    expect(titles).not.toContain("Logs");
+    expect(titles.slice(0, 5)).toEqual([
+      "Basic",
+      "Overview",
+      "Builder",
+      "Workflow Variables",
+      "Runs",
+    ]);
 
     const advanced: string = WORKFLOW_MENU.slice(
       WORKFLOW_MENU.indexOf('<SideMenuSection title="Advanced">'),
@@ -420,6 +444,8 @@ describe("the overview", () => {
     expect(menuTitles(advanced)).toEqual([
       "Advanced",
       "Settings",
+      // Owners joined Advanced when its one-entry section went (#9218).
+      "Owners",
       "Audit Logs",
       "Delete Workflow",
     ]);
@@ -429,11 +455,11 @@ describe("the overview", () => {
       "- **Overview** — ",
       "- **Builder** — ",
       "- **Workflow Variables** — ",
-      "- **Logs → Runs** — every run of this workflow",
+      "- **Runs** — every run of this workflow",
       "- **Owners** — ",
       "- **Developer** — how to manage this workflow with Terraform, the API or an AI assistant.",
       "- **Settings** — duplicate, export and archive.",
-      "**Settings** sits in the menu's **Advanced** section with **Audit Logs** and **Delete Workflow**.",
+      "**Settings** and **Owners** sit in the menu's **Advanced** section with **Audit Logs** and **Delete Workflow**.",
     ]) {
       expect(menus).toContain(entry);
     }
@@ -522,6 +548,10 @@ describe("the overview", () => {
       "URL",
       "Request Body",
       "Request Headers",
+      "Allow self-signed certificates",
+      "CA certificate",
+      "Retry Attempts",
+      "Retry Delay (ms)",
     ]);
     expect(outputTitles(post)).toEqual(["Success", "Error"]);
     expect(example).toContain(
@@ -623,6 +653,60 @@ describe("the triggers page", () => {
     expect(webhook).toContain('`{"status": "Scheduled"}`');
     expect(webhook).toContain(
       "https://oneuptime.example.com/workflow/trigger/<secret key>",
+    );
+  });
+
+  /*
+   * Amazon SNS posts JSON labelled text/plain; the trigger reads it as JSON
+   * (#7723), any other text as the text (#8430), and a +json body such as a
+   * CloudEvent as JSON (#8429) - WebhookRequestBody - as the Request Body
+   * row says.
+   */
+  it("reads JSON sent as plain text, other text, and +json bodies, as the Request Body row says", () => {
+    for (const method of ["get", "post"]) {
+      expect(WEBHOOK_TRIGGER).toContain(
+        `props.router.${method}(\n      \`/trigger/:secretkey\`,\n      readTextBody,`,
+      );
+    }
+
+    expect(WEBHOOK_TRIGGER).toContain("WebhookRequestBody.getReader(");
+    expect([...WEBHOOK_BODY_CONTENT_TYPES]).toEqual([
+      "text/plain",
+      "application/*+json",
+    ]);
+    expect(section(TRIGGERS, "## Webhook")).toContain(
+      "A JSON body, sent with `Content-Type: application/json` or a `+json` type such as Azure Event Grid's CloudEvents, can be read field by field, and so can JSON sent as plain text, as Amazon SNS sends it. Any other plain text is the text itself.",
+    );
+  });
+
+  /*
+   * #8429: the URL answers a service's check as the service expects
+   * (WebhookVerification), starting no run, and refuses it while the
+   * workflow is off or archived, as the page says.
+   */
+  it("answers a service's check, starts nothing for it, and refuses it while the workflow is off or archived", () => {
+    const answered: number = WEBHOOK_TRIGGER.indexOf(
+      "WebhookVerification.send(res, verification);",
+    );
+
+    expect(WEBHOOK_TRIGGER).toContain(
+      "props.router.options(\n      `/trigger/:secretkey`",
+    );
+    expect(answered).toBeGreaterThan(
+      WEBHOOK_TRIGGER.indexOf(
+        "throw new BadDataException(WORKFLOW_TURNED_OFF_MESSAGE);",
+      ),
+    );
+    expect(answered).toBeGreaterThan(
+      WEBHOOK_TRIGGER.indexOf(
+        "throw new BadDataException(WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE);",
+      ),
+    );
+    expect(answered).toBeLessThan(
+      WEBHOOK_TRIGGER.indexOf("await props.executeWorkflow(executeWorkflow);"),
+    );
+    expect(section(TRIGGERS, "## Webhook")).toContain(
+      "Azure Event Grid, Slack, Microsoft Graph and Okta check a URL before they deliver anything to it. The URL answers each check as its service expects, as an [Incoming Request monitor's URL does](/docs/monitor/incoming-request-monitor#services-that-check-the-url-first), and a check starts no run. While the workflow is turned off or archived, a check is refused like a call.",
     );
   });
 
@@ -805,8 +889,8 @@ describe("the components page", () => {
       const block: ComponentMetadata = component(id);
 
       expect(api).toContain(`**${block.title}**`);
-      expect(settingNames(block)).toEqual(tableRowLabels(api).slice(0, 3));
-      expect(outputTitles(block)).toEqual(tableRowLabels(api).slice(3));
+      expect(settingNames(block)).toEqual(tableRowLabels(api).slice(0, 7));
+      expect(outputTitles(block)).toEqual(tableRowLabels(api).slice(7));
       expect([...returnValueNames(block)].sort()).toEqual(
         [
           "Error",
@@ -827,6 +911,63 @@ describe("the components page", () => {
     expect(headers?.isSensitive).toBe(true);
     expect(tableRow(api, "**Request Headers**")[1]).toBe(
       "Headers to send, such as an API key. Under **More fields**. Their values are hidden in the run's log.",
+    );
+  });
+
+  /*
+   * #10440: an API block takes a Runbook HTTP step's two certificate
+   * settings, folded under More fields and off by default, the CA
+   * certificate shown while the switch is off.
+   */
+  it("says how an API block can trust a self-signed certificate or a CA of its own", () => {
+    const api: string = section(COMPONENTS, "## API");
+    const byName: Map<string, Argument> = new Map(
+      component(ComponentID.ApiPost).arguments.map(
+        (argument: Argument): [string, Argument] => {
+          return [argument.name, argument];
+        },
+      ),
+    );
+    const allow: Argument = byName.get("Allow self-signed certificates")!;
+    const ca: Argument = byName.get("CA certificate")!;
+
+    expect(allow.isAdvanced).toBe(true);
+    expect(allow.required).toBe(false);
+    expect(ca.isAdvanced).toBe(true);
+    expect(ca.shownWhen).toEqual({
+      argumentId: allow.id,
+      values: ["false"],
+      includesEmpty: true,
+    });
+    expect(tableRow(api, "**Allow self-signed certificates**")[1]).toContain(
+      "Under **More fields**, off by default.",
+    );
+    expect(tableRow(api, "**CA certificate**")[1]).toContain(
+      "Under **More fields**, while **Allow self-signed certificates** is off.",
+    );
+    expect(api).toContain(
+      "Either applies to this block's request alone, never to another block, another request of OneUptime or the connection to an outbound proxy.",
+    );
+    // A self-signed server is usually internal: the private-network rule says when it is reached.
+    expect(api).toContain(
+      "which the block reaches only when a self-hosted administrator allows private network addresses",
+    );
+  });
+
+  // #8875: an API block reads a bounded answer, and the page says how much.
+  it("says how much of an answer an API block reads, and what a larger one does", () => {
+    const api: string = section(COMPONENTS, "## API");
+
+    expect(API_COMPONENT_MAX_RESPONSE_BYTES).toBe(10 * 1024 * 1024);
+    expect(api).toContain(
+      "A block reads at most 10 MB of an answer. A larger answer is not read: the block takes **Error**, with the reason.",
+    );
+    // The reason the block's Error holds names the same limit.
+    expect(ResponseTooLarge.getMessage(API_COMPONENT_MAX_RESPONSE_BYTES)).toBe(
+      "The answer was larger than 10\u00A0MB, so it was not read.",
+    );
+    expect(outputTitles(component(ComponentID.ApiGet)).includes("Error")).toBe(
+      true,
     );
   });
 
@@ -1071,7 +1212,7 @@ describe("the components page", () => {
       MonitorStatusTimeline: "a monitor's status events",
       IncidentStateTimeline: "incidents",
       AlertStateTimeline: "alerts",
-      ScheduledMaintenanceStateTimeline: "scheduled maintenance events",
+      ScheduledMaintenanceStateTimeline: "maintenance events",
       IncidentEpisodeStateTimeline: "episodes",
       AlertEpisodeStateTimeline: "episodes",
     };
@@ -1270,8 +1411,8 @@ describe("the runs page", () => {
   });
 
   it("fails a run no runner picked up within 5 minutes", () => {
-    expect(TIMEOUT_JOBS).toContain(
-      "createdAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(5)),\n          workflowStatus: WorkflowStatus.Scheduled,",
+    expect(TIMEOUT_JOBS.replace(/\s+/g, " ")).toContain(
+      "createdAt: QueryHelper.lessThan(OneUptimeDate.getSomeMinutesAgo(5)), workflowStatus: WorkflowStatus.Scheduled,",
     );
     expect(section(RUNS, "## Run statuses")).toContain(
       "A run still scheduled after 5 minutes fails: nothing picked it up.",
@@ -1285,6 +1426,17 @@ describe("the runs page", () => {
       `a value longer than ${withThousands(MAX_TRACE_VALUE_LENGTH)} characters is cut short with "${TRUNCATED_VALUE_SUFFIX}"`,
     );
     expect(page).toContain(`A run keeps its last ${MAX_TRACE_STEPS} steps`);
+  });
+
+  it("cuts each value of the full log as the runner does, saying how much was left out (#11476)", () => {
+    const page: string = section(RUNS, "### The Full Log tab");
+
+    expect(page).toContain(
+      `is cut to its first ${withThousands(MAX_LOG_VALUE_LENGTH)} characters and ends with how many were left out, such as \`${getLeftOutMarker(10_420_113)}\``,
+    );
+    expect(page).toContain(
+      "Secrets and sensitive values are redacted before a value is cut",
+    );
   });
 
   it("keeps runs 30 days where billing is on, as both run lists say", () => {
@@ -1422,7 +1574,12 @@ describe("the configuration and safety page", () => {
     it("finds the AI settings where the Project Settings menu has them", () => {
       const titles: Array<string> = menuTitles(SETTINGS_MENU);
 
-      for (const title of ["AI", "AI Features", "LLM Providers", "AI Logs"]) {
+      for (const title of [
+        "AI",
+        "AI Features",
+        "LLM Providers",
+        "AI Activity",
+      ]) {
         expect(titles).toContain(title);
       }
 
@@ -1433,7 +1590,7 @@ describe("the configuration and safety page", () => {
         "**Enable AI** must be on, under **Project Settings → AI → AI Features**.",
       );
       expect(page).toContain("**Project Settings → AI → LLM Providers**");
-      expect(page).toContain("**Project Settings → AI → AI Logs**");
+      expect(page).toContain("**Project Settings → AI → AI Activity**");
     });
 
     it("asks for Growth and a paid subscription, as the step's check does", () => {

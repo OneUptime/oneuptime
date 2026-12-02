@@ -1,3 +1,4 @@
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import { Yellow } from "../../../Types/BrandColors";
@@ -7,8 +8,10 @@ import ObjectID from "../../../Types/ObjectID";
 import API from "../../Utils/API/API";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
+  PermissionGateOptions,
   PermissionGateResult,
 } from "../../Utils/PermissionGate";
+import { useRecordGateOptions } from "../../Utils/PrivateRecordScope";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Alert, { AlertType } from "../Alerts/Alert";
@@ -171,6 +174,13 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    */
   lockedReason?: string | undefined;
   /*
+   * The locked reason is in the reader's words already - a permission
+   * check's reason (PermissionGate words it), a sentence the page built
+   * around a value: drawn as given, never looked up again (#8586). Left
+   * unset, it is English, looked up here.
+   */
+  isLockedReasonTranslated?: boolean | undefined;
+  /*
    * The switches that belong to this one ("Open a fix pull request when an
    * investigation finds a code change" under "Fix new incidents
    * automatically"). Turning this one on turns every one of them on, and
@@ -227,14 +237,18 @@ const getSwitchUpdateGate: (data: {
   model: BaseModel;
   column: string;
   childSwitches?: Array<ModelSwitchChild> | undefined;
+  // What the page says of the record it switches (useRecordGateOptions).
+  options?: PermissionGateOptions | undefined;
 }) => PermissionGateResult = (data: {
   model: BaseModel;
   column: string;
   childSwitches?: Array<ModelSwitchChild> | undefined;
+  options?: PermissionGateOptions | undefined;
 }): PermissionGateResult => {
   const ownGate: PermissionGateResult = PermissionGate.checkColumnUpdate(
     data.model,
     data.column,
+    data.options,
   );
 
   if (!ownGate.isAllowed) {
@@ -245,6 +259,7 @@ const getSwitchUpdateGate: (data: {
     const childGate: PermissionGateResult = PermissionGate.checkColumnUpdate(
       data.model,
       child.column,
+      data.options,
     );
 
     if (!childGate.isAllowed) {
@@ -308,10 +323,21 @@ const ModelSwitchRow: <TBaseModel extends BaseModel>(
 
   const modelIdString: string = props.modelId.toString();
 
+  /*
+   * On the record's page, what its labels leave the reader (#11259): the
+   * switch of a monitor outside the labels a role is limited to is locked,
+   * with why, as its Edit is.
+   */
+  const recordOptions: PermissionGateOptions | undefined = useRecordGateOptions(
+    model,
+    props.modelId,
+  );
+
   const updateGate: PermissionGateResult = getSwitchUpdateGate({
     model: model,
     column: props.column,
     childSwitches: props.childSwitches,
+    options: recordOptions,
   });
 
   /*
@@ -546,9 +572,19 @@ const ModelSwitchRow: <TBaseModel extends BaseModel>(
   const description: ReactElement | undefined =
     descriptionText || props.note || leftoverNote || warningLine ? (
       <>
-        {descriptionText ? translator.translateText(descriptionText) : ""}
+        {descriptionText
+          ? readAsWritten(
+              translator.translateText(descriptionText),
+              translator.language,
+            )
+          : ""}
         {descriptionText && props.note ? " " : ""}
-        {props.note ? translator.translateText(props.note) : ""}
+        {props.note
+          ? readAsWritten(
+              translator.translateText(props.note),
+              translator.language,
+            )
+          : ""}
         {leftoverNote || ""}
         {warningLine || ""}
       </>
@@ -563,17 +599,36 @@ const ModelSwitchRow: <TBaseModel extends BaseModel>(
     Boolean(planNeededToFlip);
 
   /*
-   * Why it is locked: the missing permission first, then what the record
-   * says (lockedReason), then the plan.
+   * Why it is locked, in the reader's words: the missing permission first
+   * (the permission check words it), then what the record says
+   * (lockedReason, English, looked up here), then the plan. The switch is
+   * told so and draws it as given: it looked the permission's and the
+   * plan's sentences up a second time (#8423).
    */
   const lockedReason: string | undefined =
     updateGate.disabledReason ||
-    props.lockedReason ||
+    (props.lockedReason
+      ? props.isLockedReasonTranslated
+        ? props.lockedReason
+        : translator.translateText(props.lockedReason) || props.lockedReason
+      : undefined) ||
     (planNeededToFlip
       ? translator.translateTemplate(SWITCH_PLAN_LOCKED_COPY, {
           planName: planNeededToFlip,
         })
       : undefined);
+
+  /*
+   * The switch's own line says why already (a page whose line gives the
+   * reason, so a phone shows it too): said once, not twice. Both in the
+   * reader's words.
+   */
+  const isLockedReasonInItsLine: boolean = Boolean(
+    lockedReason &&
+      descriptionText &&
+      lockedReason ===
+        (translator.translateText(descriptionText) || descriptionText),
+  );
 
   const getSaveStateElement: () => ReactNode = (): ReactNode => {
     if (saveState === ModelSwitchSaveState.Saving) {
@@ -635,10 +690,9 @@ const ModelSwitchRow: <TBaseModel extends BaseModel>(
            * phone shows it too): said once, not twice.
            */
           tooltip={
-            lockedReason && lockedReason !== descriptionText
-              ? lockedReason
-              : undefined
+            lockedReason && !isLockedReasonInItsLine ? lockedReason : undefined
           }
+          isTooltipTranslated={true}
           error={error || undefined}
           dataTestId={props.dataTestId}
           onChange={(value: boolean) => {
@@ -671,6 +725,7 @@ const ModelSwitchRow: <TBaseModel extends BaseModel>(
               text={translator.translateTemplate("{{planName}} Plan", {
                 planName: planNeeded,
               })}
+              isUserContent={true}
               color={Yellow}
             />
           </span>

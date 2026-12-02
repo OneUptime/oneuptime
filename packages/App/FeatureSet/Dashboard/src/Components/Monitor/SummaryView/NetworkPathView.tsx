@@ -4,13 +4,19 @@ import NetworkPathTrace, {
   TraceRouteHop,
 } from "Common/Types/Monitor/NetworkMonitor/NetworkPathTrace";
 import React, { FunctionComponent, ReactElement } from "react";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { getProbeMessageText } from "Common/Utils/Monitor/ProbeFailureReading";
 
 export interface ComponentProps {
   networkPathTrace: NetworkPathTrace;
 }
+
+// The line under the hop table: the verdict, then the trace's own message.
+export const NETWORK_PATH_VERDICT_TEST_ID: string = "network-path-verdict";
 
 /*
  * The one-line verdict under the hop table.
@@ -43,8 +49,13 @@ const getRouteVerdict: GetRouteVerdictFunction = (
   }
 
   if (traceRoute.failedHop !== undefined) {
+    const failedHop: number = traceRoute.failedHop;
+
+    // The hop's number in the sentence's digits, as the hop table writes it.
     return translator.translateTemplate("Route broke at hop {{hop}}.", {
-      hop: traceRoute.failedHop,
+      hop: composedValue((sentence: Translator): string => {
+        return sentence.formatNumber(failedHop);
+      }),
     });
   }
 
@@ -87,7 +98,10 @@ const NetworkPathView: FunctionComponent<ComponentProps> = (
                 template="{{host}} resolved to {{addresses}} in {{time}} ms"
                 values={{
                   host: trace.dnsLookup.hostName,
-                  time: trace.dnsLookup.resolvedInMS,
+                  // In the sentence's digits: Persian ones in a Persian sentence.
+                  time: composedValue((sentence: Translator): string => {
+                    return sentence.formatNumber(trace.dnsLookup!.resolvedInMS);
+                  }),
                 }}
                 slots={{
                   addresses: (
@@ -100,17 +114,17 @@ const NetworkPathView: FunctionComponent<ComponentProps> = (
             </span>
           ) : (
             <span className="text-red-700">
-              {trace.dnsLookup.errorMessage
-                ? translator.translateTemplate(
-                    "Lookup for {{host}} failed — {{error}}",
-                    {
-                      host: trace.dnsLookup.hostName,
-                      error: trace.dnsLookup.errorMessage,
-                    },
-                  )
-                : translator.translateTemplate("Lookup for {{host}} failed", {
-                    host: trace.dnsLookup.hostName,
-                  })}
+              {trace.dnsLookup.errorMessage ? (
+                <ErrorSentence
+                  template="Lookup for {{host}} failed — {{error}}"
+                  error={trace.dnsLookup.errorMessage}
+                  values={{ host: trace.dnsLookup.hostName }}
+                />
+              ) : (
+                translator.translateTemplate("Lookup for {{host}} failed", {
+                  host: trace.dnsLookup.hostName,
+                })
+              )}
             </span>
           )}
         </div>
@@ -124,12 +138,33 @@ const NetworkPathView: FunctionComponent<ComponentProps> = (
         <TracerouteHopsTable hops={trace.traceRoute.hops || []} />
       )}
 
+      {/*
+       * The trace's own message is the probe's: OneUptime's own sentence
+       * ("Traceroute could not run: ...") in the reader's language, its
+       * values kept as written (getProbeMessageText, #8656); any other
+       * message as the probe wrote it. Set apart from the verdict, so on an
+       * Arabic or Persian page an English one reads left to right with its
+       * full stop at its end.
+       */}
       {trace.traceRoute && (
-        <div className="mt-2 text-xs text-gray-500">
+        <div
+          className="mt-2 text-xs text-gray-500"
+          data-testid={NETWORK_PATH_VERDICT_TEST_ID}
+        >
           {getRouteVerdict(trace.traceRoute, translator)}
-          {trace.traceRoute.failureMessage
-            ? ` ${trace.traceRoute.failureMessage}`
-            : ""}
+          {trace.traceRoute.failureMessage ? (
+            <>
+              {" "}
+              <IsolatedText
+                text={getProbeMessageText({
+                  translator: translator,
+                  message: trace.traceRoute.failureMessage,
+                })}
+              />
+            </>
+          ) : (
+            <></>
+          )}
         </div>
       )}
     </div>

@@ -85,12 +85,25 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import ObjectID from "../../../Types/ObjectID";
+import { JSONObject } from "../../../Types/JSON";
+import FilterCondition from "../../../Types/Filter/FilterCondition";
+import { CheckOn, FilterType } from "../../../Types/Monitor/CriteriaFilter";
+import MonitorEvaluationDetails, {
+  MonitorEvaluationDetailsVersion,
+} from "../../../Types/Monitor/MonitorEvaluationDetails";
+import MonitorType from "../../../Types/Monitor/MonitorType";
+import MonitorEvaluationDetailsUtil from "../../../Utils/Monitor/MonitorEvaluationDetailsUtil";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import { ModalWidth } from "../../../UI/Components/Modal/Modal";
 import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
+import { createInstance, i18n } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import { mdText } from "../../../Utils/Markdown/FeedMarkdown";
+import { readDashboardLocale } from "../../Helpers/DashboardLocales";
+import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 const INCIDENT_ID: string = "20000000-0000-4000-8000-000000001042";
 
@@ -115,6 +128,7 @@ function renderCard(props: {
   onSaved?: () => void;
   modelType?: typeof Incident | typeof Alert | typeof IncidentEpisode;
   statusPageRecord?: StatusPageRecordKind;
+  evaluationDetails?: JSONObject | null;
 }): RenderResult {
   return render(
     <EventWhatHappenedCard<Incident | Alert | IncidentEpisode>
@@ -124,8 +138,39 @@ function renderCard(props: {
       rootCause={props.rootCause}
       statusPageRecord={props.statusPageRecord}
       onSaved={props.onSaved || ((): void => {})}
+      evaluationDetails={props.evaluationDetails}
     />,
   );
+}
+
+// The evaluation details of an incident as its row stores them.
+function storedEvaluationDetails(
+  overrides: Partial<MonitorEvaluationDetails> = {},
+): JSONObject {
+  return JSON.parse(
+    JSON.stringify(
+      MonitorEvaluationDetailsUtil.serialize({
+        version: MonitorEvaluationDetailsVersion,
+        monitorType: MonitorType.API,
+        evaluatedAt: new Date("2026-11-08T10:04:12.000Z"),
+        criteriaName: "Payments degraded",
+        filterCondition: FilterCondition.All,
+        probeName: "US West",
+        filters: [
+          {
+            checkOn: CheckOn.ResponseStatusCode,
+            filterType: FilterType.GreaterThan,
+            value: 499,
+            met: true,
+            message: "Response Status Code was 503, above the 499 threshold.",
+            actual: "503",
+          },
+        ],
+        response: { statusCode: 503 },
+        ...overrides,
+      }),
+    ),
+  ) as JSONObject;
 }
 
 describe("what the card says", () => {
@@ -541,5 +586,278 @@ describe("editing", () => {
     renderCard({ description: "Checkout is slow." });
 
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+});
+
+describe("how the monitor decided, under the root cause", () => {
+  test("a record a monitor opened shows its evaluation details last, under a hairline", () => {
+    renderCard({
+      description: "Checkout is slow.",
+      rootCause: "Payments returned 503.",
+      evaluationDetails: storedEvaluationDetails(),
+    });
+
+    const card: HTMLElement = screen.getByTestId("what-happened");
+    const sections: Array<HTMLElement> = Array.from(
+      card.querySelectorAll("section"),
+    ) as Array<HTMLElement>;
+
+    // Root cause first, then how the monitor decided.
+    expect(
+      sections.map((section: HTMLElement) => {
+        return section.getAttribute("data-testid");
+      }),
+    ).toEqual(["what-happened-root-cause", "what-happened-evaluation"]);
+
+    expect(sections[1]!.className).toContain("border-t");
+    expect(
+      screen.getByRole("heading", { name: "Evaluation details" }),
+    ).toBeInTheDocument();
+    // Folded, it says why: the filter that matched and what it found.
+    expect(screen.getByTestId("evaluation-filter-title")).toHaveTextContent(
+      "Response Status Code Greater Than 499",
+    );
+    expect(screen.getByTestId("evaluation-filter-actual")).toHaveTextContent(
+      "Actual503",
+    );
+  });
+
+  test("an incident from before the details were kept shows none", () => {
+    renderCard({ description: "Checkout is slow." });
+
+    expect(screen.queryByTestId("what-happened-evaluation")).toBeNull();
+  });
+
+  test("nor does a record this build cannot read", () => {
+    renderCard({
+      evaluationDetails: {
+        ...storedEvaluationDetails(),
+        version: 99,
+      },
+    });
+
+    expect(screen.queryByTestId("what-happened-evaluation")).toBeNull();
+
+    cleanup();
+
+    renderCard({ evaluationDetails: storedEvaluationDetails({ filters: [] }) });
+
+    expect(screen.queryByTestId("what-happened-evaluation")).toBeNull();
+
+    cleanup();
+
+    renderCard({ evaluationDetails: null });
+
+    expect(screen.queryByTestId("what-happened-evaluation")).toBeNull();
+  });
+
+  test("an episode, which has none, shows none", () => {
+    renderCard({
+      modelType: IncidentEpisode,
+      statusPageRecord: "episode",
+      description: "Many checkouts failed.",
+    });
+
+    expect(screen.queryByTestId("what-happened-evaluation")).toBeNull();
+  });
+
+  test("Edit still edits only the description and the root cause", () => {
+    renderCard({ evaluationDetails: storedEvaluationDetails() });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    expect(
+      modalProps[0]!.formProps.fields.map(
+        (field: { field: Record<string, boolean> }) => {
+          return Object.keys(field.field)[0];
+        },
+      ),
+    ).toEqual(["description", "rootCause"]);
+  });
+});
+
+/*
+ * A monitor's root cause on an Arabic or Persian page (#8004): the card
+ * hands the viewer each stored value set apart from the label worded
+ * before it, so a line reads the way its label does - from the right -
+ * with the English value whole inside it. An English page shows the root
+ * cause as stored; one somebody typed reads as they typed it.
+ */
+describe("a monitor's root cause, by the reader's language", () => {
+  const MONITOR_ROOT_CAUSE: string = [
+    "**Created because the following criteria was met**:",
+    "",
+    mdText`**Criteria Name**: ${"Website is down"}`.toString(),
+    "",
+    "**Request Failed Details**",
+    mdText`- Error Code: ${"ETIMEDOUT"}`.toString(),
+  ].join("\n");
+
+  const instances: Record<string, i18n> = {};
+
+  const renderIn: (language: string, rootCause: string) => RenderResult = (
+    language: string,
+    rootCause: string,
+  ): RenderResult => {
+    if (!instances[language]) {
+      const instance: i18n = createInstance();
+      void instance.init({
+        lng: language,
+        fallbackLng: "en",
+        resources: {
+          [language]: { translation: readDashboardLocale(language) },
+        },
+        interpolation: { escapeValue: false },
+        keySeparator: false,
+        nsSeparator: false,
+        initAsync: false,
+      });
+      instances[language] = instance;
+    }
+
+    return render(
+      <I18nextProvider i18n={instances[language]!}>
+        <EventWhatHappenedCard<Incident>
+          modelType={Incident}
+          modelId={new ObjectID(INCIDENT_ID)}
+          rootCause={rootCause}
+          onSaved={(): void => {}}
+        />
+      </I18nextProvider>,
+    );
+  };
+
+  const rootCauseText: (view: RenderResult) => string = (
+    view: RenderResult,
+  ): string => {
+    return (
+      view
+        .getByTestId("what-happened-root-cause-value")
+        .querySelector('[data-testid="markdown"]')?.textContent || ""
+    );
+  };
+
+  test.each(["fa", "ar"])(
+    "in %s: each English value set apart from its worded label",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+      const text: string = rootCauseText(
+        renderIn(language, MONITOR_ROOT_CAUSE),
+      );
+
+      expect(text).toContain(
+        `**${words["Criteria Name"]}**: ${isolated("Website is down")}`,
+      );
+      expect(text).toContain(
+        `- ${words["Error Code"]}: ${isolated("ETIMEDOUT")}`,
+      );
+    },
+  );
+
+  test("in German: worded, with no isolate's marks", () => {
+    const text: string = rootCauseText(renderIn("de", MONITOR_ROOT_CAUSE));
+
+    expect(text).toBe(withoutIsolateMarks(text));
+    expect(text).toContain(readDashboardLocale("de")["Criteria Name"]!);
+  });
+
+  test("in English: as stored", () => {
+    expect(rootCauseText(renderIn("en", MONITOR_ROOT_CAUSE))).toBe(
+      MONITOR_ROOT_CAUSE,
+    );
+  });
+
+  test("in Persian, a root cause somebody typed: as typed", () => {
+    const typed: string = "The pool size was cut to 10 (was 40).";
+
+    expect(rootCauseText(renderIn("fa", typed))).toBe(typed);
+  });
+
+  /*
+   * Why OneUptime opened the record itself (#10125) - a Sigma rule, an
+   * SLO's error budget, a budget's costs, a page from Slack - read in
+   * English on every page. It is one of OneUptime's notes now
+   * (StatusChangeNotes), in the reader's words, each value as written.
+   */
+  const SIGMA: string =
+    mdText`Sigma detection rule "${"Sudo to root"}" matched security events.`.toString();
+  const SLO_TIER: string =
+    mdText`The error budget left of SLO "${"Checkout availability"}" is at or below ${"12.35%"}, the "${"Freeze"}" tier of its error budget policy.`.toString();
+  const COSTS: string =
+    "What cost the most this month: Amazon EC2 ($437.87), Amazon S3 ($272.74) and AWS Lambda ($34.84).";
+  const SLACK_PAGE: string =
+    mdText`Created by **${"Jane Doe"}** from ${"Slack"} to page people.`.toString();
+
+  test.each(["fa", "ar", "de", "ja"])(
+    "in %s: a root cause OneUptime wrote when it opened the record reads in the reader's words",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+      const sigma: string = withoutIsolateMarks(
+        rootCauseText(renderIn(language, SIGMA)),
+      );
+
+      expect(sigma).toBe(
+        words[
+          'Sigma detection rule "{{rule}}" matched security events.'
+        ]!.replace("{{rule}}", "Sudo to root"),
+      );
+      cleanup();
+
+      const page: string = withoutIsolateMarks(
+        rootCauseText(renderIn(language, SLACK_PAGE)),
+      );
+
+      expect(page).not.toContain("to page people");
+      expect(page).toContain("Jane Doe");
+      expect(page).toContain("Slack");
+    },
+  );
+
+  test("in Persian: the policy tier's threshold in Persian digits, the costs listed as Persian lists them", () => {
+    const tier: string = withoutIsolateMarks(
+      rootCauseText(renderIn("fa", SLO_TIER)),
+    );
+
+    expect(tier).toContain("۱۲٫۳۵٪");
+    expect(tier).toContain("Checkout availability");
+    expect(tier).not.toContain("error budget");
+    cleanup();
+
+    const costs: string = withoutIsolateMarks(
+      rootCauseText(renderIn("fa", COSTS)),
+    );
+
+    expect(costs).toContain(
+      "Amazon EC2 ($437.87)، Amazon S3 ($272.74) و AWS Lambda ($34.84)",
+    );
+    expect(costs).not.toContain("What cost the most");
+  });
+
+  test("in Arabic: a rule's name set apart, whole, in a sentence read from the right", () => {
+    expect(rootCauseText(renderIn("ar", SIGMA))).toContain(
+      isolated("Sudo to root"),
+    );
+  });
+
+  test("in English: as OneUptime stored it", () => {
+    for (const stored of [SIGMA, SLO_TIER, COSTS, SLACK_PAGE]) {
+      expect(rootCauseText(renderIn("en", stored))).toBe(stored);
+      cleanup();
+    }
+  });
+
+  test("an older record's who-opened-it line is still no root cause here, in any language", () => {
+    const stored: string =
+      mdText`Incident created by [${"Maya Chen"}](${"https://oneuptime.example/dashboard/p/users/u"})`.toString();
+
+    for (const language of ["en", "fa", "de"]) {
+      const view: RenderResult = renderIn(language, stored);
+
+      expect(view.queryByTestId("what-happened-root-cause-value")).toBeNull();
+      expect(
+        view.getByTestId("what-happened-root-cause-empty"),
+      ).toBeInTheDocument();
+      cleanup();
+    }
   });
 });

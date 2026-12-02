@@ -143,6 +143,7 @@ export default class ScheduledMaintenanceFormTarget
   public async validateReferences(data: {
     projectId: ObjectID;
     settings: JSONObject;
+    storedSettings?: JSONObject | undefined;
   }): Promise<void> {
     const read: ScheduledMaintenanceFormTargetSettings = readFormTargetSettings(
       {
@@ -156,6 +157,13 @@ export default class ScheduledMaintenanceFormTarget
       references: getFormTargetSettingReferences({
         targetType: FormTargetType.ScheduledMaintenance,
         settings: read,
+      }),
+      heldReferences: getFormTargetSettingReferences({
+        targetType: FormTargetType.ScheduledMaintenance,
+        settings: readFormTargetSettings({
+          targetType: FormTargetType.ScheduledMaintenance,
+          value: data.storedSettings,
+        }),
       }),
       getService: getReferenceService,
     });
@@ -362,11 +370,16 @@ export default class ScheduledMaintenanceFormTarget
 
     if (!created.id) {
       throw new ServerException(
-        "The scheduled maintenance event was created without an id, so its submission could not be linked to it.",
+        "The maintenance event was created without an id, so its submission could not be linked to it.",
       );
     }
 
     const result: FormSubmissionCreated = { id: created.id };
+
+    // What the people following the request read it as (FormSubmission.title).
+    if (created.title) {
+      result.title = created.title;
+    }
 
     const reference: string | undefined =
       created.scheduledMaintenanceNumberWithPrefix ||

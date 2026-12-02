@@ -29,7 +29,7 @@ import { searchThroughGetList } from "./AffectedResourceSearchFake";
  * (Components/ScheduledMaintenance/ScheduledMaintenanceAffectedResourcesFormFields),
  * as a person holding one role in the project - not a master admin.
  *
- * Split as Create Scheduled Maintenance Event is: the monitors in a picker
+ * Split as Create Maintenance Event is: the monitors in a picker
  * of their own, Change Monitor Status to right under them once one is
  * picked, everything else below. Saving stores what the one picker stored
  * for the same picks - each resource in its own relation.
@@ -584,7 +584,7 @@ describe("the Edit dialog of a scheduled maintenance event's Affected Resources 
     ).toBeInTheDocument();
     expect(
       within(others).getByText(
-        "Hosts, clusters, databases, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
+        "Hosts, clusters, databases, cloud resources, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
       ),
     ).toBeInTheDocument();
   });

@@ -25,6 +25,9 @@ import {
   formatOpenStackSpendMoney,
   formatOpenStackUsageNumber,
 } from "../../Pages/OpenStack/Utils/OpenStackSpendView";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { writeReaderDay } from "Common/UI/Utils/ReaderMoments";
 
 /*
  * WHAT COULD BE RECLAIMED, AS RECOMMENDATIONS.
@@ -104,7 +107,7 @@ export function getOpenStackWasteFreesText(data: {
     );
   }
 
-  return parts.join(", ");
+  return joinList(parts);
 }
 
 const OpenStackWasteRule: FunctionComponent<{
@@ -147,7 +150,7 @@ const OpenStackWasteRule: FunctionComponent<{
               finding.isPartial
                 ? translationKey("At least {{count}}")
                 : translationKey("{{count}} found"),
-              { count: finding.count.toLocaleString() },
+              { count: finding.count.toLocaleString(getReaderNumberLocale()) },
             )}
           </span>
         ) : (
@@ -253,7 +256,7 @@ const OpenStackWasteRule: FunctionComponent<{
                         ? translator.translateTemplate(
                             translationKey("Since {{date}}"),
                             {
-                              date: new Date(item.since).toLocaleDateString(),
+                              date: writeReaderDay(new Date(item.since)),
                             },
                           )
                         : item.instanceCount !== undefined
@@ -275,7 +278,7 @@ const OpenStackWasteRule: FunctionComponent<{
                     {
                       count: (
                         finding.count - finding.items.length
-                      ).toLocaleString(),
+                      ).toLocaleString(getReaderNumberLocale()),
                     },
                   )}
                 </li>

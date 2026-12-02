@@ -3,7 +3,7 @@
 OneUptime 由同一個存放庫建置，並以兩個版本提供：
 
 - **Community Edition**：完整的監控、事件與可觀測性平台，包括 SAML 與 OpenID Connect 單一登入，採用 Apache 2.0 授權開源，可免費自行託管，規模不限。
-- **Enterprise Edition**：Community Edition 加上存放庫 [`ee/`](https://github.com/OneUptime/oneuptime/tree/master/ee) 目錄中的企業模組。這些模組加入 SCIM 佈建，以及治理與執行個體管理功能。它們依據 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE) 授權，在正式環境中使用需要符合您使用者人數的 Enterprise 授權。
+- **Enterprise Edition**：Community Edition 加上存放庫 [`ee/`](https://github.com/OneUptime/oneuptime/tree/main/ee) 目錄中的企業模組。這些模組加入 SCIM 佈建，以及治理與執行個體管理功能。它們依據 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE) 授權，在正式環境中使用需要符合您使用者人數的 Enterprise 授權。
 
 兩個版本是各自獨立的容器映像檔。Community 映像檔不包含任何來自 `ee/` 的程式碼。OneUptime Cloud 執行的是 Enterprise Edition，在雲端由您的方案決定您能取得其中哪些功能。
 
@@ -19,7 +19,7 @@ flowchart TB
 ```
 
 > [!NOTE]
-> **每個版本都有單一登入。** 專案與狀態頁面的 SAML 和 OIDC 登入、全域 SSO 以及「Require SSO for login」都屬於 Community Edition，任何授權狀態都不會將其關閉。
+> **每個版本都有單一登入。** 專案與狀態頁面的 SAML 和 OIDC 登入、全域 SSO 以及「Require SSO to sign in」都屬於 Community Edition，任何授權狀態都不會將其關閉。
 
 本頁說明每個版本包含的內容、如何執行 Enterprise Edition、授權如何運作，以及切換版本時會發生什麼事。
 
@@ -57,7 +57,7 @@ flowchart TB
 | 管理員儀表板中的移轉狀態、支援套件與全域探測器 | 是 | 是 | 不適用 |
 | Enterprise 授權、席位與執行個體管理 | 否 | 是 | 不適用 |
 
-在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO for login」。
+在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO to sign in」。
 
 每個版本都有專案的預設遙測保留期，位於 **專案設定 > 遙測與 APM > 資料保留**。保留期覆寫是 Enterprise Edition 在此之上加入的功能。
 
@@ -113,7 +113,7 @@ npm run update
 
 ## 授權
 
-存放庫根目錄中的 [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/master/LICENSE) 檔案規定了哪個授權涵蓋哪些內容：`ee/` 目錄中的所有內容都適用 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE)，第三方元件保留其擁有者提供它們時所用的授權，其餘所有內容都適用 Apache 2.0 授權。
+存放庫根目錄中的 [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/main/LICENSE) 檔案規定了哪個授權涵蓋哪些內容：`ee/` 目錄中的所有內容都適用 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE)，第三方元件保留其擁有者提供它們時所用的授權，其餘所有內容都適用 Apache 2.0 授權。
 
 新的 Enterprise Edition 安裝會以 **14 天試用期** 執行，從該安裝首次啟動 Enterprise Edition 時開始計算。試用期用於評估：在正式環境中使用 Enterprise Edition 需要依據 OneUptime Enterprise License 訂閱。請在試用期結束前啟用授權：試用期結束後，SCIM、稽核日誌記錄與保留期覆寫都會停止，企業設定會變為唯讀（請參閱[授權到期或缺少時](#授權到期或缺少時)）。如需授權，請聯絡 [sales@oneuptime.com](mailto:sales@oneuptime.com)。
 
@@ -128,7 +128,7 @@ npm run update
 2. 輸入您的授權金鑰並加以驗證。
 :::
 
-安裝會向 OneUptime 核對金鑰，並儲存收到的授權。此後，它會透過每日同步讓授權保持最新。若要立即取得額外席位或續約之類的變更，請在同一頁面使用 **Refresh license**。
+安裝會向 OneUptime 核對金鑰，並儲存收到的授權。此後，它會透過每日同步讓授權保持最新。若要立即取得額外席位或續約之類的變更，請在同一頁面使用 **重新整理授權**。
 
 線上啟用需要從 OneUptime 伺服器到 `https://oneuptime.com` 的對外 HTTPS。如果伺服器只能透過中繼連上網際網路，請將 `ENTERPRISE_LICENSE_SERVER_URL` 設為中繼的 `https://` 位址。中繼必須把 `/api/enterprise-license/` 轉送到 oneuptime.com。
 
@@ -166,7 +166,7 @@ npm run update
 
 ### 授權到期或缺少時
 
-在 14 天試用期內，以及授權到期後的 30 天內（寬限期），所有企業功能都能正常運作。在其中任何一個結束之前，版本標籤都會發出警告。此後，在啟用授權之前，**SCIM、稽核日誌記錄與保留期覆寫都會停止**，與 Community Edition 相同，企業設定也會變為唯讀。單一登入不是企業功能：SAML 和 OIDC 登入、全域 SSO 以及「Require SSO for login」在任何授權狀態下都一樣運作。
+在 14 天試用期內，以及授權到期後的 30 天內（寬限期），所有企業功能都能正常運作。在其中任何一個結束之前，版本標籤都會發出警告。此後，在啟用授權之前，**SCIM、稽核日誌記錄與保留期覆寫都會停止**，與 Community Edition 相同，企業設定也會變為唯讀。單一登入不是企業功能：SAML 和 OIDC 登入、全域 SSO 以及「Require SSO to sign in」在任何授權狀態下都一樣運作。
 
 ```mermaid title="授權如何在各狀態之間轉換"
 stateDiagram-v2
@@ -200,7 +200,7 @@ stateDiagram-v2
 
 **不會** 停止的內容：
 
-- **單一登入。** 專案、私人狀態頁面、整個執行個體（全域 SSO）與行動應用程式的 SAML 和 OIDC 登入，以及「Require SSO for login」，都屬於每個版本。授權失效不會改變其中任何一項，單一登入設定也仍可編輯。
+- **單一登入。** 專案、私人狀態頁面、整個執行個體（全域 SSO）與行動應用程式的 SAML 和 OIDC 登入，以及「Require SSO to sign in」，都屬於每個版本。授權失效不會改變其中任何一項，單一登入設定也仍可編輯。
 - **核心監控永遠不受影響**：監測器、警示、事件、待命、狀態頁面與遙測都會繼續運作。
 - **主管理員始終可以用自己的密碼登入。**
 - **自訂角色、IP 允許清單與狀態頁面存取控制會繼續生效。** 您可以移除它們，但不能建立或變更它們。
@@ -210,11 +210,11 @@ stateDiagram-v2
 **一旦啟用授權，一切立即恢復**，無需重新啟動：SCIM 佈建、稽核日誌記錄與保留期覆寫會帶著您現有的設定回來。只有在 OneUptime 確知授權已失效時，才會關閉它們。在它無法讀取授權狀態時，例如伺服器啟動的片刻，SCIM、稽核日誌記錄與保留期覆寫會保持開啟。
 
 > [!WARNING]
-> **如果您的身分識別提供者透過 SCIM 取消佈建使用者，請在試用期或寬限期結束前啟用授權。** 之後，SCIM 不再為您在身分識別提供者處移除的人員取消佈建：他們的 OneUptime 帳戶會保留下來，除非「Require SSO for login」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。如果您讓授權失效，請自行在 OneUptime 中移除這些使用者。
+> **如果您的身分識別提供者透過 SCIM 取消佈建使用者，請在試用期或寬限期結束前啟用授權。** 之後，SCIM 不再為您在身分識別提供者處移除的人員取消佈建：他們的 OneUptime 帳戶會保留下來，除非「Require SSO to sign in」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。如果您讓授權失效，請自行在 OneUptime 中移除這些使用者。
 
 ## 從 Enterprise 切換到 Community
 
-您的設定會保留在資料庫中。只要安裝持有有效授權，或仍處於試用期或寬限期，切換回 Enterprise 映像檔就會把一切恢復原樣。單一登入不會改變：SAML 和 OIDC 登入、全域 SSO 以及「Require SSO for login」在兩個映像檔上的運作方式相同。在 Community 映像檔上：
+您的設定會保留在資料庫中。只要安裝持有有效授權，或仍處於試用期或寬限期，切換回 Enterprise 映像檔就會把一切恢復原樣。單一登入不會改變：SAML 和 OIDC 登入、全域 SSO 以及「Require SSO to sign in」在兩個映像檔上的運作方式相同。在 Community 映像檔上：
 
 - **SCIM 停止。** 它的佈建端點不再存在，因此由 IdP 發起的 SCIM 呼叫會失敗。這包括 SCIM 取消佈建。
 - **SCIM 團隊鎖定會被解除**，因此曾由 SCIM 推送群組管理的團隊可以手動編輯。啟動時，伺服器會記錄哪些專案的 SCIM 團隊鎖定已被解除。
@@ -227,7 +227,7 @@ stateDiagram-v2
 - **企業版 Health 儀表板、Query Console 以及 PostgreSQL 與 Valkey 健康警示會停止。** ClickHouse 容量監控與清理、移轉狀態與支援套件會繼續運作。
 
 > [!CAUTION]
-> **在把身分識別提供者透過 SCIM 取消佈建使用者的安裝切換到 Community 映像檔之前，請檢查誰擁有存取權。** 沒有 SCIM，您在身分識別提供者處移除的人員會保留他們的 OneUptime 帳戶，除非「Require SSO for login」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。請先移除這些使用者。
+> **在把身分識別提供者透過 SCIM 取消佈建使用者的安裝切換到 Community 映像檔之前，請檢查誰擁有存取權。** 沒有 SCIM，您在身分識別提供者處移除的人員會保留他們的 OneUptime 帳戶，除非「Require SSO to sign in」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。請先移除這些使用者。
 
 ## 疑難排解
 

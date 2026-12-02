@@ -32,9 +32,9 @@ const DECORATOR_READ: RegExp = /\.ownedThrough\b/g;
  */
 const ALLOWED: Record<string, { count: number; reason: string }> = {
   "Types/Database/Permissions/OwnedScopePermission.ts": {
-    count: 2,
+    count: 1,
     reason:
-      "getOwnedThrough itself reads the decorator, and hasOwners - the gate of isLimitedToOwnedRecords and of the columns kept to owners - reads it beside the owner table write it asks about separately (owners are read through their resource).",
+      "getModelOwnershipShape caches the decorator once for getOwnedThrough and hasOwners (owners are read through their resource).",
   },
   "Types/Database/Permissions/ReadPermission.ts": {
     count: 1,
@@ -124,11 +124,13 @@ describe("what a record takes its owners from is read through OwnedScopePermissi
   test("the rule's own readers ask getOwnedThrough", () => {
     for (const [file, asks] of [
       /*
-       * Among them whether the scope narrows a create (narrowsRecords) and
-       * the owned records and parents beside a grant limited to labels
-       * (getOwnedRecordsCondition, getOwnedParentsCondition).
+       * Among them whether the scope narrows a create (narrowsRecords), the
+       * owned records and parents beside a grant limited to labels
+       * (getOwnedRecordsCondition, getOwnedParentsCondition), and the
+       * tables a kind's owners decide, for the Dashboard's locks
+       * (getTablesOwnedThrough, #11436).
        */
-      ["Types/Database/Permissions/OwnedScopePermission.ts", 8],
+      ["Types/Database/Permissions/OwnedScopePermission.ts", 9],
       ["Types/Database/Permissions/BasePermission.ts", 1],
       /*
        * The create of a record under its owning parent, the update that

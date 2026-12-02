@@ -11,11 +11,11 @@ C'è una pagina Eventi in due posti:
 
 - Gli eventi dell'intervallo di tempo, dal più recente. Ogni riga dice cosa è successo, su quale dispositivo, a cosa - l'interfaccia, il tunnel, il gateway - e con le parole del dispositivo stesso.
 - **Problemi**, **Ripristini** e **Informativi**, ciascuno con quanti ce ne sono nell'intervallo di tempo. Fai clic su uno per vedere solo quelli.
-- Il selettore **Tutti gli eventi** e, nella pagina della rete, il selettore **All devices** restringono ulteriormente l'elenco. L'intervallo di tempo e i filtri sono conservati nell'indirizzo della pagina, quindi un link apre esattamente la stessa vista.
+- Il selettore **Tutti gli eventi** e, nella pagina della rete, il selettore **Tutti i dispositivi** restringono ulteriormente l'elenco. L'intervallo di tempo e i filtri sono conservati nell'indirizzo della pagina, quindi un link apre esattamente la stessa vista.
 - Fai clic su un evento per aprirlo: quando è successo, cosa riguarda, il messaggio così come lo ha inviato il dispositivo, e ogni attributo che OneUptime ne ha ricavato.
 - **Crea avviso** propone gli avvisi che la maggior parte delle reti vuole, e **Crea avviso per questo evento** ne crea uno per l'evento che hai aperto. Vedi [Avvisi](#avvisi).
 
-Un evento è un log. Tutto ciò che c'è nella pagina Eventi si può anche cercare, mettere in un grafico e usare per gli avvisi da **Registri**: un evento è un log il cui attributo `event.domain` è `network`, con ciò che è successo in `event.name`.
+Un evento è un log. Tutto ciò che c'è nella pagina Eventi si può anche cercare, mettere in un grafico e usare per gli avvisi da **Log**: un evento è un log il cui attributo `event.domain` è `network`, con ciò che è successo in `event.name`.
 
 ## Cosa legge OneUptime
 
@@ -97,7 +97,7 @@ Ogni sonda ascolta il syslog sulla porta 5140, su UDP e su TCP. Su TCP un messag
 
 1. un dispositivo interrogato dalla sonda il cui hostname è quell'indirizzo (o si risolve in esso), o che lo elenca in **Altri indirizzi** nella sua pagina **Impostazioni**;
 2. sulla tua sonda (personalizzata), qualsiasi dispositivo del progetto con quell'indirizzo, o con l'hostname riportato nel messaggio quando esattamente un dispositivo ha quel nome;
-3. altrimenti, sulla tua sonda, il messaggio viene conservato per la pagina Eventi della rete, in **Invia syslog, non ancora un dispositivo**, finché non indichi a quale dispositivo appartiene. Una sonda globale lo scarta.
+3. altrimenti, sulla tua sonda, il messaggio viene conservato per la pagina Eventi della rete, in **Invia syslog o trap SNMP, non ancora un dispositivo**, finché non indichi a quale dispositivo appartiene. Una sonda globale lo scarta.
 
 Una riga da un indirizzo sconosciuto, senza priorità syslog e che non è un evento, viene considerata rumore e scartata.
 
@@ -219,14 +219,14 @@ Aggiungi un server syslog remoto sul dispositivo: l'indirizzo IP della sonda, po
 
 Ciascuno è un [monitor log](/docs/monitor/logs-monitor) che conta l'evento negli ultimi 5 minuti, con **Raggruppa per attributi** impostato in modo che ogni tunnel, gateway o interfaccia abbia un avviso proprio, e con **Risolto per attributi** impostato sull'evento che dice che il problema è finito. Un avviso così resta aperto finché quell'evento non arriva per lo stesso dispositivo e lo stesso tunnel, per quanto tempo ci voglia; vedi [Risolto da un log](/docs/monitor/logs-monitor#risolto-da-un-log). OneUptime non legge alcun evento che dica che una temperatura è tornata normale, quindi un avviso di temperatura resta aperto finché non lo risolvi.
 
-Dalla scheda **Eventi** di un dispositivo i monitor osservano solo quel dispositivo. Per qualsiasi altro evento, aprine uno nella pagina Eventi e fai clic su **Crea avviso per questo evento**. Per inviare un avviso da qualche parte, o per chiamare qualcuno in reperibilità, aggiungi al monitor una policy di reperibilità o un workflow, come per qualsiasi altro.
+Dalla scheda **Eventi** di un dispositivo i monitor osservano solo quel dispositivo. Per qualsiasi altro evento, aprine uno nella pagina Eventi e fai clic su **Crea avviso per questo evento**. Per inviare un avviso da qualche parte, o per chiamare qualcuno in reperibilità, aggiungi al monitor una policy di reperibilità o un flusso di lavoro, come per qualsiasi altro.
 
 ## Indirizzi che non sono ancora dispositivi
 
-Il syslog può arrivare prima che il dispositivo che lo invia venga aggiunto a OneUptime. Sulla tua sonda viene conservato, i suoi eventi sono nella pagina Eventi della rete con il nome che il dispositivo si dà da solo, e il suo indirizzo è elencato in **Invia syslog, non ancora un dispositivo**:
+Il syslog e i trap SNMP possono arrivare prima che il dispositivo che li invia venga aggiunto a OneUptime. Sulla tua sonda vengono conservati, e su una sonda globale lo è anche un trap SNMPv3 firmato con le credenziali del tuo progetto. I loro eventi sono nella pagina Eventi della rete con il nome che il dispositivo si dà da solo, e l'indirizzo è elencato in **Invia syslog o trap SNMP, non ancora un dispositivo**, con ciò che invia: syslog, trap SNMP o entrambi. Un trap proprio di un fornitore che non è un evento è solo nei Log, e il suo mittente viene elencato comunque:
 
-- **Aggiungi come dispositivo** apre **Aggiungi dispositivo** con l'indirizzo e la sonda già compilati. I messaggi già arrivati restano nella pagina della rete; quelli nuovi vanno al dispositivo.
-- **È uno dei miei dispositivi** aggiunge l'indirizzo agli **Altri indirizzi** di un dispositivo: usalo quando un dispositivo che hai già aggiunto invia da un altro indirizzo, come una loopback. I suoi messaggi vanno a quel dispositivo dal minuto successivo.
+- **Aggiungi come dispositivo** apre **Aggiungi dispositivo** con l'indirizzo e la sonda già compilati, e anche il sito quando i suoi trap sono stati firmati con le credenziali SNMPv3 predefinite di quel sito. Ciò che è già arrivato resta dov'è; ciò che arriva dopo va al dispositivo.
+- **È uno dei miei dispositivi** aggiunge l'indirizzo agli **Altri indirizzi** di un dispositivo: usalo quando un dispositivo che hai già aggiunto invia da un altro indirizzo, come una loopback. Il suo syslog e i suoi trap SNMP vanno a quel dispositivo dal minuto successivo.
 
 Più dispositivi dietro un unico indirizzo NAT condividono quell'indirizzo, quindi i loro messaggi vanno all'unico dispositivo che lo ha, a meno che un messaggio non nomini il proprio dispositivo.
 
@@ -246,16 +246,16 @@ Una pipeline appartiene al suo progetto. Per usarne una in un altro progetto, cr
 
 - **Syslog su TLS** (RFC 5425). La sonda accetta UDP e TCP in chiaro; mantieni il percorso tra i dispositivi e la sonda su una rete di cui ti fidi.
 - **Condivisione dei parser tra progetti.** Una pipeline non si può ancora esportare e importare.
-- **Eventi da trap SNMP diversi dai quattro standard.** I trap propri di un fornitore vengono salvati come log, e gli avvisi su di essi si creano con il criterio **SNMP Trap Received (Trap OID)** del [monitor dispositivi di rete](/docs/monitor/network-device-monitor).
+- **Eventi da trap SNMP diversi dai quattro standard.** I trap propri di un fornitore vengono salvati come log, e gli avvisi su di essi si creano con il criterio **Trap SNMP ricevuta (OID della trap)** del [monitor dispositivi di rete](/docs/monitor/network-device-monitor).
 - **Switch Cambium cnMatrix, mobility controller Aruba e FortiGate in modalità CEF.** I loro messaggi vengono salvati e si possono cercare; non se ne ricavano ancora eventi.
-- **Una visualizzazione in tempo reale.** La pagina Eventi mostra ciò che era arrivato quando è stata aperta; usa il suo pulsante di aggiornamento, o la visualizzazione in tempo reale di **Registri**.
+- **Una visualizzazione in tempo reale.** La pagina Eventi mostra ciò che era arrivato quando è stata aperta; usa il suo pulsante di aggiornamento, o la visualizzazione in tempo reale di **Log**.
 
 ## Risoluzione dei problemi
 
 Se una pagina Eventi mostra ancora i passaggi di configurazione:
 
-- **La sonda riceve qualcosa?** La pagina Eventi della rete elenca in **Invia syslog, non ancora un dispositivo** ogni indirizzo che ha inviato syslog nell'intervallo di tempo. Se il dispositivo è lì, invia da un indirizzo che non è il suo hostname: aggiungi quell'indirizzo ai suoi **Altri indirizzi**.
+- **La sonda riceve qualcosa?** La pagina Eventi della rete elenca in **Invia syslog o trap SNMP, non ancora un dispositivo** ogni indirizzo che ha inviato syslog o trap SNMP nell'intervallo di tempo. Se il dispositivo è lì, invia da un indirizzo che non è il suo hostname: aggiungi quell'indirizzo ai suoi **Altri indirizzi**.
 - **Firewall e Docker.** Consenti la porta 5140 dal dispositivo alla sonda, e pubblica la porta se la sonda gira in Docker. Molti dispositivi inviano alla porta 514 se non viene detto loro altro.
 - **Il log della sonda.** All'avvio la sonda scrive nel log la porta su cui ascolta, o che non è riuscita ad aprirla. Quando scarta messaggi oltre `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, scrive quanti, una volta al minuto.
 - **Una sonda globale.** Un dispositivo interrogato da una sonda globale non può inviarle syslog da una rete privata. Esegui una sonda personalizzata nella rete del dispositivo e sceglila nelle impostazioni del dispositivo.
-- **I messaggi arrivano, ma nessun evento.** La pagina lo dice, e ogni messaggio è nella scheda **Registri** del dispositivo. Controlla che il dispositivo invii i messaggi informativi, non solo gli errori, e che il prodotto sia uno di quelli in [Cosa legge OneUptime](#cosa-legge-oneuptime); altrimenti dai un nome ai suoi eventi in una pipeline dei log.
+- **I messaggi arrivano, ma nessun evento.** La pagina lo dice, e ogni messaggio è nella scheda **Log** del dispositivo. Controlla che il dispositivo invii i messaggi informativi, non solo gli errori, e che il prodotto sia uno di quelli in [Cosa legge OneUptime](#cosa-legge-oneuptime); altrimenti dai un nome ai suoi eventi in una pipeline dei log.

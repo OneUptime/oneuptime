@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#settings-and-danger
 import {
   ARCHIVABLE_VALUE_DEFINITIONS,
   ArchivableValueDefinition,
@@ -58,12 +59,25 @@ const HANDLES_ARCHIVED: Array<string> = [
 /*
  * Files that read every value, archived ones too, for something that is not
  * a new pick - and why.
+ *
+ * The Affected Resources picker's Labels tab no longer reads the labels
+ * itself: it searches them on the server as it is typed in, through
+ * Common's useLabelSearch (#10646), by name alone, so a label still on a
+ * monitor finds it, archived or not, as it did.
  */
 const READS_EVERY_VALUE: Record<string, string> = {
-  "Components/AffectedResources/AffectedResourcesPicker.tsx":
-    "picks monitors by the labels they have: a label still on a monitor finds it, archived or not",
+  "Components/Alert/AlertRootCauseMetricChart.tsx":
+    "works out an alert's times and moments from its state timeline, for the ranges and marks of its metrics",
+  "Components/AlertEpisode/AlertEpisodeRootCauseMetricChart.tsx":
+    "works out an alert episode's times and moments from its state timeline, for the ranges and marks of its metrics",
   "Components/Dashboard/Toolbar/DashboardVariablesModal.tsx":
     "a dashboard variable filters what charts show: records keep archived labels, and stay findable by them",
+  "Components/Incident/IncidentRootCauseMetricChart.tsx":
+    "works out an incident's times and moments from its state timeline, for the ranges and marks of its metrics",
+  "Components/Incident/useIncidentStatesForOnCallPolicyRequirement.ts":
+    "looks up whether a picked or template-supplied initial incident state is already acknowledged or resolved, never offering states as a picker",
+  "Components/IncidentEpisode/IncidentEpisodeRootCauseMetricChart.tsx":
+    "works out an incident episode's times and moments from its state timeline, for the ranges and marks of its metrics",
   "Components/IncidentRole/FetchIncidentRoleAssignments.tsx":
     "reads the roles people hold on an incident, to show them",
   "Components/IncidentSeverity/FetchIncidentSeverity.tsx":
@@ -72,14 +86,12 @@ const READS_EVERY_VALUE: Record<string, string> = {
     "reads labels by id, to show the ones records have",
   "Components/Monitor/MonitorSteps/MonitorSteps.tsx":
     "shows a monitor's saved criteria, whatever they name",
+  "Components/MonitorGroup/MonitorGroupStatusReason.ts":
+    "reads statuses by id, to say which ones a group's monitors are in and why",
   "Components/MonitorStatus/FetchMonitorStatuses.tsx":
     "reads statuses by id, to show the ones monitors are in",
   "Components/StatusPage/HistoryChartBarColorPreview.tsx":
     "previews the colour of every status a status page's history can show",
-  "Components/Workspace/WorkspaceNotificationRulesTable.tsx":
-    "a chat notification rule matches records, and records - an automation's among them - can still have an archived value",
-  "Components/Workspace/WorkspaceSummaryTable.tsx":
-    "a chat summary filters records, which keep archived values",
   "Pages/Alerts/EpisodeView/Alerts.tsx":
     "shows the states of an episode's alerts",
   "Pages/Alerts/EpisodeView/Index.tsx":
@@ -165,6 +177,138 @@ const dense: (text: string) => string = (text: string): string => {
   return text.replace(/\s+/g, "");
 };
 
+/*
+ * What dense code hands a prop: the expression inside `<prop>={...}`, read
+ * to its matching brace (brackets inside strings do not count). Null when
+ * the code gives no such prop.
+ */
+const propExpression: (code: string, prop: string) => string | null = (
+  code: string,
+  prop: string,
+): string | null => {
+  const opening: RegExpExecArray | null = new RegExp(
+    `(?<![\\w$])${prop}=\\{`,
+  ).exec(code);
+
+  if (!opening) {
+    return null;
+  }
+
+  const start: number = opening.index + opening[0].length;
+  let depth: number = 1;
+  let quote: string | null = null;
+
+  for (let index: number = start; index < code.length; index++) {
+    const character: string = code.charAt(index);
+
+    if (quote) {
+      if (character === "\\") {
+        index++;
+      } else if (character === quote) {
+        quote = null;
+      }
+    } else if (character === '"' || character === "'" || character === "`") {
+      quote = character;
+    } else if ("{[(".includes(character)) {
+      depth++;
+    } else if ("}])".includes(character)) {
+      depth--;
+
+      if (depth === 0) {
+        return code.slice(start, index);
+      }
+    }
+  }
+
+  return null;
+};
+
+/*
+ * The items of an array literal, split at its own commas (not those inside
+ * an item). Null when the expression is not an array literal.
+ */
+const arrayItems: (expression: string) => Array<string> | null = (
+  expression: string,
+): Array<string> | null => {
+  if (!expression.startsWith("[") || !expression.endsWith("]")) {
+    return null;
+  }
+
+  const items: Array<string> = [];
+  let depth: number = 0;
+  let quote: string | null = null;
+  let itemStart: number = 1;
+
+  for (let index: number = 1; index < expression.length - 1; index++) {
+    const character: string = expression.charAt(index);
+
+    if (quote) {
+      if (character === "\\") {
+        index++;
+      } else if (character === quote) {
+        quote = null;
+      }
+    } else if (character === '"' || character === "'" || character === "`") {
+      quote = character;
+    } else if ("{[(".includes(character)) {
+      depth++;
+    } else if ("}])".includes(character)) {
+      depth--;
+    } else if (character === "," && depth === 0) {
+      items.push(expression.slice(itemStart, index));
+      itemStart = index + 1;
+    }
+  }
+
+  items.push(expression.slice(itemStart, expression.length - 1));
+
+  return items.filter((item: string): boolean => {
+    return item.length > 0;
+  });
+};
+
+/*
+ * Whether a settings page hands its table the archive hook's row actions:
+ * the hook's list itself, or a list of the page's own with the hook's
+ * spread into it - Labels' rows open what uses a label, then Archive
+ * (#6813), as the hook's query is handed alone or with the page's own.
+ */
+const handsTableTheHookActions: (code: string) => boolean = (
+  code: string,
+): boolean => {
+  const given: string | null = propExpression(code, "actionButtons");
+
+  if (given === "archive.actionButtons") {
+    return true;
+  }
+
+  const items: Array<string> | null = given ? arrayItems(given) : null;
+
+  return Boolean(items && items.includes("...archive.actionButtons"));
+};
+
+/*
+ * The tables read again after an archive or an unarchive: the hook's
+ * toggle, alone or in a toggle of the page's own that also changes with
+ * another of its reads (Settings > Labels' shared names, #9856).
+ */
+const handsTableTheHookToggle: (code: string) => boolean = (
+  code: string,
+): boolean => {
+  const given: string | null = propExpression(code, "refreshToggle");
+
+  if (given === "archive.refreshToggle") {
+    return true;
+  }
+
+  return Boolean(
+    given &&
+      given.startsWith("`") &&
+      given.endsWith("`") &&
+      given.includes("${archive.refreshToggle}"),
+  );
+};
+
 describe("the Dashboard's own lists of values", () => {
   const reading: Array<{ file: string; text: string }> = SOURCES.filter(
     (source: { file: string; text: string }): boolean => {
@@ -240,8 +384,19 @@ describe("every value is archived where it is managed", () => {
           code.includes("...archive.query,"),
       }).toEqual({ file, query: true });
 
+      // Archive and Unarchive in each row: the hook's, alone or with the page's own.
+      expect({
+        file,
+        actionButtons: handsTableTheHookActions(code),
+      }).toEqual({ file, actionButtons: true });
+
+      // Read again after an archive: the hook's toggle, alone or in the page's own.
+      expect({
+        file,
+        refreshToggle: handsTableTheHookToggle(code),
+      }).toEqual({ file, refreshToggle: true });
+
       for (const prop of [
-        "actionButtons={archive.actionButtons}",
         "getDeleteConfirmation={archive.getDeleteConfirmation}",
         /*
          * Bulk Actions > Delete says first what deleting the selected values
@@ -249,7 +404,6 @@ describe("every value is archived where it is managed", () => {
          * Delete does (block 28: it used to delete them unannounced).
          */
         "bulkActions={archive.bulkActions}",
-        "refreshToggle={archive.refreshToggle}",
         "{archive.element}",
       ]) {
         expect({ file, prop, wired: code.includes(prop) }).toEqual({
@@ -260,6 +414,30 @@ describe("every value is archived where it is managed", () => {
       }
     },
   );
+
+  test("the toggle check takes the hook's toggle alone or in the page's own, and nothing else", () => {
+    expect(
+      handsTableTheHookToggle(dense("refreshToggle={archive.refreshToggle}")),
+    ).toBe(true);
+    expect(
+      handsTableTheHookToggle(
+        dense(
+          "refreshToggle={`${archive.refreshToggle}-${sharedNames.refreshToken}`}",
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      handsTableTheHookToggle(
+        dense("refreshToggle={sharedNames.refreshToken}"),
+      ),
+    ).toBe(false);
+    expect(
+      handsTableTheHookToggle(
+        dense("refreshToggle={`${other}-${sharedNames.refreshToken}`}"),
+      ),
+    ).toBe(false);
+    expect(handsTableTheHookToggle(dense("query={archive.query}"))).toBe(false);
+  });
 
   test("the pages are the registry's, one each", () => {
     expect(Object.keys(SETTINGS_PAGES).sort()).toEqual(

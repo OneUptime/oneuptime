@@ -3,6 +3,8 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * A vCenter's pages, in a browser, against the offline fixture
@@ -297,16 +299,47 @@ async function colourOf(locator: Locator): Promise<string> {
   });
 }
 
-// A bar's fill colour, as the browser computed it.
+/*
+ * A bar's fill colour, as the browser computed it once the bar is at rest.
+ * The fixture loads Tailwind's runtime, which writes a class's rule only
+ * once the class is in the page (SuiteHelpers/SideMenuAtRest), and the
+ * Overview's top consumer bars fade their colour in (transition-all
+ * duration-300): read straight away, a bar drawn before its colour's rule
+ * reads transparent, or part of the way there ("rgba(245, 158, 11, 0.97)").
+ * So: once a colour is drawn, after every transition on the bar has run.
+ */
+const TRANSPARENT: string = "rgba(0, 0, 0, 0)";
+
 async function backgroundOf(locator: Locator): Promise<string> {
-  return await locator.evaluate((element: Element): string => {
+  await expect
+    .poll(
+      async (): Promise<string> => {
+        return await locator.evaluate((element: Element): string => {
+          return getComputedStyle(element).backgroundColor;
+        });
+      },
+      { message: "a bar drawn without its colour's rule", intervals: [50] },
+    )
+    .not.toBe(TRANSPARENT);
+
+  return await locator.evaluate(async (element: Element): Promise<string> => {
+    await Promise.all(
+      element
+        .getAnimations()
+        .filter((animation: Animation): boolean => {
+          return animation.effect?.getTiming().iterations !== Infinity;
+        })
+        .map((animation: Animation): Promise<unknown> => {
+          return animation.finished.catch(() => {
+            return undefined;
+          });
+        }),
+    );
     return getComputedStyle(element).backgroundColor;
   });
 }
 
-// Tailwind's gray-600, red-700 and amber-700, as computed colours.
-const GREY_600: string = "rgb(75, 85, 99)";
-const RED_700: string = "rgb(185, 28, 28)";
+// Tailwind's amber-700, as a computed colour.
 const AMBER_700: string = "rgb(180, 83, 9)";
 // Tailwind's red-500, amber-500 and emerald-500: a tile's bar.
 const RED_500: string = "rgb(239, 68, 68)";
@@ -436,7 +469,7 @@ test.describe("the vCenter's Overview", () => {
       reasonsOf("Datastore:datastore/dc-east/ds-prod-01"),
     ).toHaveText("93% full");
     await expect(reasonsOf(`VirtualMachine:${vmId(1)}`)).toHaveText(
-      "1.5 GiB of memory swapped by the host",
+      "Host swapping memory out at 3.2 MiB/s",
     );
     await expect(reasonsOf("Cluster:cluster/dc-west/west-cluster")).toHaveText(
       "Not enough memory to lose a host",
@@ -840,7 +873,7 @@ test.describe("the lists", () => {
     const dbPrimary: Locator = listRow(page, "db-primary");
     await expect(dbPrimary).toContainText("Running");
     await expect(dbPrimary.getByTestId("resource-status-reason")).toHaveText(
-      "1.5 GiB of memory swapped by the host",
+      "Host swapping memory out at 3.2 MiB/s",
     );
 
     const ciRunner: Locator = listRow(page, "ci-runner-01");
@@ -890,16 +923,24 @@ test.describe("the lists", () => {
     page: Page;
   }) => {
     await openPage(page, `${VCENTER_PATH}/datastores`);
-    expect(
-      await colourOf(
-        listRow(page, "ds-prod-01").getByText("93.0%", { exact: false }),
-      ),
-    ).toBe(RED_700);
-    expect(
-      await colourOf(
-        listRow(page, "ds-prod-02").getByText("84.0%", { exact: false }),
-      ),
-    ).toBe(AMBER_700);
+    /*
+     * How full each datastore is, on the shared Used bar (#9539): its
+     * percent, and the bar red past 90% and amber past 80%, the levels its
+     * alerts and Needs attention use.
+     */
+    for (const [name, percent, level, colour] of [
+      ["ds-prod-01", "93%", "critical", RED_500],
+      ["ds-prod-02", "84%", "warning", AMBER_500],
+    ] as Array<[string, string, string, string]>) {
+      const used: Locator = listRow(page, name).getByTestId("storage-usage");
+      await expect(
+        used.getByRole("meter", { name: `${percent} used` }),
+      ).toBeVisible();
+      await expect(used).toContainText(percent);
+      const fill: Locator = used.getByTestId("storage-usage-fill");
+      await expect(fill).toHaveAttribute("data-level", level);
+      expect(await backgroundOf(fill)).toBe(colour);
+    }
     await expectTablesFitTheirCards(page);
 
     await openPage(page, `${VCENTER_PATH}/resource-pools`);
@@ -1003,9 +1044,10 @@ test.describe("an ESXi host's page", () => {
     const runner: Locator = page
       .getByTestId("vmware-host-busy-vm")
       .filter({ hasText: "ci-runner-01" });
-    expect(
-      await colourOf(runner.getByTestId("vmware-host-busy-vm-cpu-ready")),
-    ).toBe(AMBER_700);
+    // The shared Pill, in the warning tone (#9255).
+    await expect(
+      runner.getByTestId("vmware-host-busy-vm-cpu-ready"),
+    ).toHaveAttribute("data-tone", "warning");
     expect(
       await backgroundOf(runner.getByTestId("vmware-host-busy-vm-cpu-bar")),
     ).toBe("rgb(34, 197, 94)");
@@ -1026,14 +1068,17 @@ test.describe("an ESXi host's page", () => {
       "Turn on 6 alerts",
     );
     // Not set up reads grey, never six amber warnings.
-    expect(
-      await colourOf(
-        page
-          .getByTestId("vmware-host-alerts-item")
-          .first()
-          .getByText("Not set up"),
-      ),
-    ).toBe(GREY_600);
+    /*
+     * Read by the shared Pill's tone (#9255), never the shade it paints:
+     * the Pill draws its words in a tone-derived colour of its own.
+     */
+    await expect(
+      page
+        .getByTestId("vmware-host-alerts-item")
+        .first()
+        .getByTestId("pill")
+        .filter({ hasText: "Not set up" }),
+    ).toHaveAttribute("data-tone", "neutral");
     await page.getByTestId("vmware-host-alerts-turn-on").click();
 
     const selected: Array<string> = await selectedRecommendations(page);
@@ -1098,7 +1143,7 @@ test.describe("a virtual machine's page", () => {
       "This VM",
     );
     await expect(page.getByTestId("vmware-vm-attention-reason")).toHaveText(
-      "1.5 GiB of memory swapped by the host",
+      "Host swapping memory out at 3.2 MiB/s",
     );
     await expect(page.getByTestId("vmware-vm-tiles")).toContainText("78.4%");
 
@@ -1107,7 +1152,7 @@ test.describe("a virtual machine's page", () => {
       "[VMware] VM Memory Swapping - vcenter-prod",
     );
     await expect(page.getByTestId("vmware-vm-alerts-turn-on")).toHaveText(
-      "Turn on 7 alerts",
+      "Turn on 8 alerts",
     );
     await screenshot(page, "vm-db-primary");
 
@@ -1347,7 +1392,7 @@ test.describe("at a phone's width, in dark mode, in German and in Persian", () =
       });
     expect(statusWidth).toBeLessThan(184);
     expect(await listRow(page, "esx02.acme.example").textContent()).toContain(
-      "76.80\u00a0GHz",
+      withUnit("76.80", "GHz"),
     );
     await expectTablesFitTheirCards(page);
     await expectNoSidewaysScroll(page);
@@ -1569,4 +1614,20 @@ test.describe("the vCenter's side menu", () => {
       await expect(current).toHaveAttribute("href", listPath);
     });
   }
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? VCENTER_PATH
+      : `${VCENTER_PATH}?lang=${language}`;
+  },
 });

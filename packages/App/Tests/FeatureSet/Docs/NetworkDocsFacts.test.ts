@@ -4,12 +4,15 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceFacets";
 import { DIAGNOSTIC_TIMEOUT_IN_MS } from "../../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceDiagnosticsViewModel";
 import {
+  MONITOR_ARCHIVED_QUALIFIER,
+  MONITORING_OFF_QUALIFIER,
   NO_MONITOR_QUALIFIER,
   NO_PROBE_QUALIFIER,
   NO_SNMP_INTERFACES_LABEL,
   SNMP_FAILING_QUALIFIER,
 } from "../../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
 import { MONITORING_METHOD_OPTIONS } from "../../../FeatureSet/Dashboard/src/Components/NetworkDevice/MonitoringMethodFormFields";
+import { FilterChipDropdownOption } from "../../../FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import {
   ADD_DEVICE_MORE_FIELDS,
   ADD_DEVICE_PING_MONITOR_TITLE,
@@ -405,7 +408,45 @@ describe("the Network Device Monitor page: a device's status", () => {
       NO_PROBE_QUALIFIER.text,
       NO_MONITOR_QUALIFIER.text,
       SNMP_FAILING_QUALIFIER.text,
+      MONITORING_OFF_QUALIFIER.text,
+      MONITOR_ARCHIVED_QUALIFIER.text,
     ]);
+  });
+
+  it("says a device whose bound monitor is turned off or archived reads Pending, as the status filter does (issue #6965)", () => {
+    const pending: Array<string> | undefined = tableAfter(
+      DEVICE,
+      "| Verdict | Means |",
+    ).find((row: Array<string>): boolean => {
+      return row[0] === "**Pending**";
+    });
+    const pendingOption: FilterChipDropdownOption | undefined =
+      DEVICE_STATUS_FACET_OPTIONS.find(
+        (option: FilterChipDropdownOption): boolean => {
+          return option.label === "Pending";
+        },
+      );
+
+    // The filter's sublabel, as the page writes a sentence.
+    expect(pending?.[1]).toBe(
+      `${pendingOption?.sublabel?.replace(" — ", ": ")}.`,
+    );
+
+    for (const qualifier of [
+      MONITORING_OFF_QUALIFIER,
+      MONITOR_ARCHIVED_QUALIFIER,
+    ]) {
+      const row: Array<string> | undefined = tableAfter(
+        DEVICE,
+        "| Qualifier | Shown when | What to do |",
+      ).find((cellsOfRow: Array<string>): boolean => {
+        return cellsOfRow[0] === `**${qualifier.text}**`;
+      });
+
+      expect(row?.[1]).toContain(
+        "so the device reads **Pending** rather than the status the monitor was left at.",
+      );
+    }
   });
 
   it("names the SNMP filter's values and what the Interfaces column reads without a walk", () => {
@@ -440,6 +481,40 @@ describe("the Network Device Monitor page: a device's status", () => {
     ).toBe("NetworkDeviceMonitoringMethod.Probe");
     expect(MONITORING_METHOD_OPTIONS[0]!.value).toBe(
       NetworkDeviceMonitoringMethod.Probe,
+    );
+  });
+});
+
+/*
+ * Issue #9363: the Devices list's Vendor filter and the Vendor / Model
+ * column's sort read the maker the server keeps on each device
+ * (manufacturer), which is the one the column shows, wherever it came from.
+ * The page says so; the list is keyed so.
+ */
+describe("the Network Device Monitor page: a device's maker on the Devices list", () => {
+  const DEVICES_LIST: string = readSource(
+    "App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Devices.tsx",
+  );
+
+  it("says the Vendor filter and the column's sort find a device by the maker its Vendor / Model column shows", () => {
+    expect(DEVICE).toContain(
+      "The **Devices** list's **Vendor / Model** column shows the maker the device's details give, and the list's **Vendor** filter and the column's sort find each device by the maker the column shows, whether it was saved on the device, read by its poll or a scan, or named by its network controller or the Discovered Devices list.",
+    );
+  });
+
+  it("keys the Vendor filter and the Vendor / Model column by that maker, which the server keeps on the device", () => {
+    expect(DEVICES_LIST).toMatch(
+      /field: \{\s*manufacturer: true,\s*\},\s*title: "Vendor",/,
+    );
+    /*
+     * The column keeps the id it had while keyed by `vendor`, so a column
+     * someone hid or moved with Customize Columns stays hidden or moved.
+     */
+    expect(DEVICES_LIST).toMatch(
+      /field: \{\s*manufacturer: true,\s*\},(?:\s*\/\*[\s\S]*?\*\/)?\s*id: "vendor",\s*title: "Vendor \/ Model",/,
+    );
+    expect(NETWORK_DEVICE_MODEL).toContain(
+      "public manufacturer?: string = undefined;",
     );
   });
 });
@@ -827,7 +902,14 @@ describe("the Network Device Monitor page: receivers on the probe", () => {
         "How many traps it forwards per minute before dropping the rest.",
         `\`${probeDefault("PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE")}\``,
       ],
+      [
+        "`PROBE_SNMP_ENGINE_ID`",
+        "The probe's SNMPv3 engine ID, in hex (5 to 32 octets). Set it only to keep the engine ID of a receiver this probe replaces.",
+        "Derived from the probe's ID",
+      ],
     ]);
+    // Unset, the SNMPv3 engine ID is derived from the probe's ID (#11005).
+    expect(PROBE_CONFIG).toContain('process.env["PROBE_SNMP_ENGINE_ID"]');
   });
 
   it("names the ports the probe takes traps, syslog and flows on, syslog over UDP and TCP on one port", () => {
@@ -1107,6 +1189,8 @@ describe("the Network Vendor Guides page", () => {
     ["extreme-fabric-engine", ["isis_adjacencies"]],
     ["cambium-wifi-ap", ["wifi_radios"]],
     ["cambium-cnmatrix", []],
+    ["brocade-fos", ["switch_status", "sensors", "frus"]],
+    ["cisco-mds", ["power_supplies", "modules", "fan_trays", "vsans"]],
   ])(
     "names the %s template as the dropdown does, and the tables it quotes by key",
     (templateId: string, keys: Array<string>) => {
@@ -1160,5 +1244,92 @@ describe("the Network Vendor Guides page", () => {
       readSource("Common/Types/Monitor/SnmpMonitor/SnmpVendorTemplate.ts"),
     ).toContain("number their processors from 196608");
     expect(VENDORS).toContain("SFOS numbers its cores from 196608");
+  });
+});
+
+/*
+ * The SAN switch sections (#11014, #11015): every alert they name is one the
+ * switch's pack recommends, the threshold they state is the pack's, and the
+ * system object ID and description they say a switch is matched by are what
+ * the template matches.
+ */
+describe("the Network Vendor Guides page: SAN switches", () => {
+  function section(heading: string): string {
+    const start: number = VENDORS.indexOf(`\n${heading}\n`);
+    const end: number = VENDORS.indexOf("\n## ", start + 1);
+
+    expect(start).toBeGreaterThan(0);
+    return VENDORS.substring(start, end < 0 ? undefined : end);
+  }
+
+  it.each([
+    [
+      "## Brocade Fabric OS",
+      "brocade-fos",
+      [
+        "Fibre Channel port errors",
+        "Inter-switch link down",
+        "Fabric segmented",
+        "Fabric reconfigured",
+        "Zone configuration changed",
+        "MAPS alert",
+        "Field-replaceable unit changed",
+      ],
+    ],
+    [
+      "## Cisco MDS 9000",
+      "cisco-mds",
+      [
+        "Credit loss (slow drain)",
+        "Timeout discards (slow drain)",
+        "Port monitor alarm",
+      ],
+    ],
+  ])(
+    "%s names alerts its pack recommends, by their names",
+    (heading: string, templateId: string, named: Array<string>) => {
+      const recommended: Array<string> = (
+        NetworkDeviceAlertPackUtil.getVendorAlerts(templateId)?.items || []
+      ).map((item: NetworkDeviceAlertPackItem): string => {
+        return item.name;
+      });
+      const text: string = section(heading);
+
+      for (const name of named) {
+        expect({ name, recommended: recommended.includes(name) }).toEqual({
+          name,
+          recommended: true,
+        });
+        expect(text).toContain(`**${name}**`);
+      }
+    },
+  );
+
+  it("states the Fibre Channel errors threshold the pack sets: one error in ten seconds", () => {
+    const errors: NetworkDeviceAlertPackItem | undefined = (
+      NetworkDeviceAlertPackUtil.getVendorAlerts("brocade-fos")?.items || []
+    ).find((item: NetworkDeviceAlertPackItem): boolean => {
+      return item.name === "Fibre Channel port errors";
+    });
+
+    expect(errors?.filters[0]?.value).toBe(0.1);
+    expect(VENDORS).toContain("at more than one error in ten seconds");
+  });
+
+  it("matches the switches by what the sections say", () => {
+    expect(VENDORS).toContain("`1.3.6.1.4.1.1588.2.1.1`");
+    expect(
+      SnmpVendorTemplateUtil.matchDevice({
+        sysObjectId: "1.3.6.1.4.1.1588.2.1.1.1",
+      })?.id,
+    ).toBe("brocade-fos");
+
+    expect(VENDORS).toContain("`Cisco NX-OS(tm) m9`");
+    expect(
+      SnmpVendorTemplateUtil.matchDevice({
+        sysObjectId: "1.3.6.1.4.1.9.12.3.1.3.9999",
+        sysDescr: "Cisco NX-OS(tm) m9100, Software (m9100-s6ek9-mz)",
+      })?.id,
+    ).toBe("cisco-mds");
   });
 });

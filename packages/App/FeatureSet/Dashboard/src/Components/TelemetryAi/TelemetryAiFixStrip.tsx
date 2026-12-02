@@ -6,19 +6,15 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import Dropdown, {
-  DropdownOption,
-  DropdownValue,
-} from "Common/UI/Components/Dropdown/Dropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import SuggestionOffer from "Common/Utils/Suggestions/SuggestionOffer";
 import {
   NO_TELEMETRY_AI_FIX_SUGGESTION,
-  TelemetryAiFixRepository,
   TelemetryAiFixSuggestion,
 } from "Common/Utils/Suggestions/TelemetryAiFixSuggestion";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -26,6 +22,8 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import useAiOffered from "../../Utils/UseAiOffered";
 import CodeBlockerNotice from "../Code/CodeBlockerNotice";
+import CodeRepositorySearchField from "../Code/CodeRepositorySearchField";
+import CodeTaskHiddenNotice from "../Code/CodeTaskHiddenNotice";
 import useProfileRequest, {
   ProfileRequestState,
 } from "../Profiles/UseProfileRequest";
@@ -54,11 +52,15 @@ import {
  *
  *   Act         what Fix with AI does, then Fix with AI - with a picker
  *               first when no repository was found to hold the code for
- *               certain;
+ *               certain: a search on the server of the repositories the
+ *               fix works in - connected, whose code OneUptime reads, that
+ *               the person may ask OneUptime AI to work in (#10921);
  *   SetUp       the one step in the way: connect a repository in Code, or
  *               what Code's gate says (credits, a Runner, the plan) with
  *               its fix;
- *   InProgress  a link to the Code task already working on it;
+ *   InProgress  a link to the Code task already working on it - or, in a
+ *               task the person may not read (isHidden), why nothing of it
+ *               shows (CodeTaskHiddenNotice);
  *   None        nothing at all.
  *
  * With AI off for the project nothing is asked or drawn. The fix is a Code
@@ -223,6 +225,16 @@ const TelemetryAiFixStrip: FunctionComponent<ComponentProps> = (
       );
     }
 
+    // A fix on its way in a task the person may not read: there, and nothing of it.
+    if (
+      suggestion.offer === SuggestionOffer.InProgress &&
+      suggestion.isHidden
+    ) {
+      return (
+        <CodeTaskHiddenNotice dataTestId={TELEMETRY_AI_FIX_TEST_IDS.hidden} />
+      );
+    }
+
     if (suggestion.offer === SuggestionOffer.SetUp && suggestion.blocker) {
       if (
         suggestion.blocker.type === CodeTaskBlockerType.RepositoryNotConnected
@@ -261,17 +273,6 @@ const TelemetryAiFixStrip: FunctionComponent<ComponentProps> = (
       );
     }
 
-    const repositoryOptions: Array<DropdownOption> =
-      suggestion.repositories.map(
-        (repository: TelemetryAiFixRepository): DropdownOption => {
-          return {
-            value: repository.id,
-            label: repository.name,
-            isUserContent: true,
-          };
-        },
-      );
-
     return (
       <div className={FIX_STRIP_ACTION_CONTAINER_CLASS_NAME}>
         <div className={FIX_STRIP_ACTION_ROW_CLASS_NAME}>
@@ -286,22 +287,17 @@ const TelemetryAiFixStrip: FunctionComponent<ComponentProps> = (
               >
                 {translator.translateText(TELEMETRY_AI_FIX_COPY.pickRepository)}
               </p>
-              <Dropdown
-                options={repositoryOptions}
-                value={repositoryOptions.find(
-                  (option: DropdownOption): boolean => {
-                    return option.value === pickedRepositoryId;
-                  },
-                )}
-                placeholder={translator.translateText(
-                  TELEMETRY_AI_FIX_COPY.pickRepositoryPlaceholder,
-                )}
-                ariaLabelledby={REPOSITORY_LABEL_ID}
+              <CodeRepositorySearchField
+                value={pickedRepositoryId || null}
+                isAskableOnly={true}
+                isCodeReadableOnly={true}
                 isClearable={false}
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  setPickedRepositoryId(value ? value.toString() : "");
+                placeholder={TELEMETRY_AI_FIX_COPY.pickRepositoryPlaceholder}
+                emptyListText={TELEMETRY_AI_FIX_COPY.noAskableRepository}
+                ariaLabelledby={REPOSITORY_LABEL_ID}
+                dataTestId={TELEMETRY_AI_FIX_TEST_IDS.repositoryPicker}
+                onChange={(repositoryId: string | null) => {
+                  setPickedRepositoryId(repositoryId || "");
                 }}
               />
             </div>
@@ -367,7 +363,7 @@ const TelemetryAiFixStrip: FunctionComponent<ComponentProps> = (
           data-testid={TELEMETRY_AI_FIX_TEST_IDS.error}
         >
           {translator.translateTemplate(TELEMETRY_AI_FIX_COPY.couldNotStart, {
-            reason: error.reason,
+            reason: errorInSentence(error.reason),
           })}
         </p>
       ) : (

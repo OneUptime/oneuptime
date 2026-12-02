@@ -15,14 +15,18 @@ import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLim
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import OwnerRuleAssignment, {
+  OwnersAdded,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleFeed from "../Utils/Rules/OwnerRuleFeed";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 
@@ -85,13 +89,10 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
         allowOwnerNotification: true,
       });
     } catch (error) {
-      logger.error(
-        `Error applying on-call duty schedule owner rules: ${error}`,
-        {
-          projectId: schedule.projectId?.toString(),
-          onCallDutyPolicyScheduleId: schedule.id?.toString(),
-        } as LogAttributes,
-      );
+      logger.error(`Error applying on-call schedule owner rules: ${error}`, {
+        projectId: schedule.projectId?.toString(),
+        onCallDutyPolicyScheduleId: schedule.id?.toString(),
+      } as LogAttributes);
     }
   }
 
@@ -111,15 +112,13 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
         schedule: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
-      logger.error(
-        `Error running on-call duty schedule owner rules: ${error}`,
-        {
-          projectId: data.resource.projectId?.toString(),
-          onCallDutyPolicyScheduleId: data.resource.id?.toString(),
-        } as LogAttributes,
-      );
+      logger.error(`Error running on-call schedule owner rules: ${error}`, {
+        projectId: data.resource.projectId?.toString(),
+        onCallDutyPolicyScheduleId: data.resource.id?.toString(),
+      } as LogAttributes);
 
       return RuleApplicationResultUtil.failed();
     }
@@ -130,6 +129,8 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
     schedule: OnCallDutyPolicySchedule;
     rules: Array<OnCallDutyPolicyScheduleOwnerRule>;
     allowOwnerNotification: boolean;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { schedule, rules } = data;
 
@@ -228,7 +229,13 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
       }),
     );
 
-    let ownersAdded: number = 0;
+    /*
+     * What the adds did: the owners written, and the ones skipped and why -
+     * a user who has left the project, a team that is not one of its teams
+     * (#9933). The count, the result and the rules credited are made from
+     * these.
+     */
+    const outcome: OwnersAdded = OwnerRuleAssignment.noOwnersAdded();
 
     /*
      * The notifying set goes first, so an owner two matching rules disagree
@@ -253,15 +260,16 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
         owner.projectId = schedule.projectId;
         owner.userId = new ObjectID(userId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "userId",
+          id: new ObjectID(userId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: OnCallDutyPolicyScheduleOwnerUserService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
 
       for (const teamId of teamIds) {
@@ -271,20 +279,37 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
         owner.projectId = schedule.projectId;
         owner.teamId = new ObjectID(teamId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "teamId",
+          id: new ObjectID(teamId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: OnCallDutyPolicyScheduleOwnerTeamService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
     }
 
+    const ownersAdded: number = outcome.userIds.length + outcome.teamIds.length;
+
+    OwnerRuleFeed.logSkipped({
+      engine: "OnCallDutyPolicyScheduleOwnerRuleEngine",
+      record: `on-call schedule ${schedule.id.toString()}`,
+      outcome: outcome,
+      logAttributes: {
+        projectId: schedule.projectId.toString(),
+      } as LogAttributes,
+    });
+
+    /*
+     * Nothing added. When every owner its rules name was skipped, the run
+     * could not update this resource: never "already applied", which would
+     * say it has owners it does not (OwnerRuleFeed.getResult).
+     */
     if (ownersAdded === 0) {
-      return RuleApplicationResultUtil.alreadyApplied();
+      return OwnerRuleFeed.getResult(outcome);
     }
 
     logger.debug(
@@ -378,7 +403,7 @@ class OnCallDutyPolicyScheduleOwnerRuleEngineServiceClass
       return RulePatternMatchUtil.testRegex(pattern, value);
     } catch {
       logger.warn(
-        `Invalid regex in on-call duty schedule owner rule ${rule.id}: ${pattern}`,
+        `Invalid regex in on-call schedule owner rule ${rule.id}: ${pattern}`,
       );
       return false;
     }

@@ -37,7 +37,8 @@ import { describe, expect, jest, test } from "@jest/globals";
  *  3. A relation's select of a related column that is not readable on a
  *     relation query (canReadOnRelationQuery), nor _id or a timestamp, is
  *     refused to everyone. Ask AI's status page tool asked for
- *     monitor.isArchived along with a page's resources.
+ *     monitor.isArchived along with a page's resources, before issue #6965
+ *     made it readable on a relation query.
  *
  * Server administrators never meet any of them - their reads skip every
  * column check - which is how all three shipped. A value the caller may not
@@ -82,6 +83,10 @@ const ALWAYS_READABLE: Array<string> = [
  * longer finds fails below: delete it.
  */
 const ALLOWED_READS: Record<string, string> = {
+  "packages/Common/Server/Services/StatusPagePrivateUserSessionService.ts#query#StatusPagePrivateUserSession.statusPagePrivateUserId":
+    "revokeAllSessionsByPrivateUserId ends a reader's sessions with getRevocationProps, OneUptime's own props ({ isRoot: true }) with the request's origin for the audit log's entry: no caller's props reach it.",
+  "packages/Common/Server/Services/StatusPagePrivateUserSessionService.ts#query#StatusPagePrivateUserSession.isRevoked":
+    "revokeAllSessionsByPrivateUserId ends a reader's sessions with getRevocationProps, OneUptime's own props ({ isRoot: true }) with the request's origin for the audit log's entry: no caller's props reach it.",
   "packages/Common/Server/Services/StatusPageSubscriberService.ts#select#StatusPageSubscriber.slackIncomingWebhookUrl":
     "getSubscribersByStatusPage takes its props from its callers, the notification senders, and every one passes OneUptime's own ({ isRoot: true }): they need the webhook to send to.",
   "packages/Common/Server/Services/StatusPageSubscriberService.ts#select#StatusPageSubscriber.microsoftTeamsIncomingWebhookUrl":
@@ -89,6 +94,15 @@ const ALLOWED_READS: Record<string, string> = {
   "packages/Common/Server/Services/StatusPageSubscriberService.ts#select#StatusPageSubscriber.unsubscribeToken":
     "getSubscribersByStatusPage takes its props from its callers, the notification senders, and every one passes OneUptime's own ({ isRoot: true }): each message carries the subscriber's unsubscribe link.",
 };
+
+/*
+ * A project's probes, read by the addresses they check in from and hold on
+ * their own interfaces (#10429), with the props their caller hands over:
+ * the one list of OneUptime's own probe addresses, which the blocklist and
+ * Security Events read (#10460, #10589).
+ */
+const PROJECT_PROBE_ADDRESSES_AS_READ: string =
+  "OneUptimeProbeAddresses.readProjectProbes reads with the props its caller hands it. The Protected Entities page lists what OneUptime protects as its reader reads it (SecurityProtectedAddresses.listAutomaticProtections): a reader who may pick a probe but not read the addresses it checks in from or holds on its own interfaces - a monitor's, network device's, site's or vCenter's level - is refused the read, and the page lists the project's probes as not read, their addresses protected all the same. A block's check (findProtection) and Security Events' own-traffic scan (ProbeOwnTraffic) read them as OneUptime.";
 
 /*
  * Reads of a column fewer people may read than its table, left as they
@@ -102,6 +116,18 @@ const ALLOWED_NARROW_READS: Record<string, string> = {
     "The commands AI ran are read with the reader's props through readIfPermitted: a Viewer, who may read the commands' runs but not what they ran, is shown the rest of the AI log without them - a refusal the reader handles, not one it meets.",
   "packages/Common/Server/Utils/AI/Toolbox/TeamTools.ts#select#TeamMember.user":
     "The team tool is offered to Team's readers alone (its requiredPermissions), and every one of them may read a member's user: Current User, the one permission the column leaves out, reaches nobody's memberships but the caller's own.",
+  "packages/Common/Server/Utils/Team/ProjectMemberSearch.ts#select#TeamMember.user":
+    "Search reads the project's people only once canSeeMembers - and, for emails, canSeeEmails - has passed the very checks this read makes: the table's read and its blocks, the user column's read, the relation query. Current User, the one reader the column leaves out, is what every signed-in person holds in any project; one who holds nothing more there is refused before anything is read.",
+  "packages/Common/Server/Utils/Team/ProjectMemberSearch.ts#query#TeamMember.user":
+    "Search filters the project's people by their user's name or email only once canSeeMembers - and, for emails, canSeeEmails - has passed the very checks this read makes: the table's read and its blocks, the user column's read, the relation query. Current User, the one reader the column leaves out, is what every signed-in person holds in any project; one who holds nothing more there is refused before anything is read.",
+  "packages/Common/Server/Utils/Probe/OneUptimeProbeAddresses.ts#select#Probe.egressIpAddress":
+    PROJECT_PROBE_ADDRESSES_AS_READ,
+  "packages/Common/Server/Utils/Probe/OneUptimeProbeAddresses.ts#select#Probe.interfaceIpAddresses":
+    PROJECT_PROBE_ADDRESSES_AS_READ,
+  "packages/Common/Server/Utils/Probe/OneUptimeProbeAddresses.ts#query#Probe.egressIpAddress":
+    PROJECT_PROBE_ADDRESSES_AS_READ,
+  "packages/Common/Server/Utils/Probe/OneUptimeProbeAddresses.ts#query#Probe.interfaceIpAddresses":
+    PROJECT_PROBE_ADDRESSES_AS_READ,
 };
 
 /*
@@ -671,10 +697,26 @@ describe("the guard's three refusals", () => {
         read({
           modelFile: "StatusPageResource",
           column: "monitor",
-          relatedColumn: "isArchived",
+          relatedColumn: "archivedAt",
         }),
       ),
     ).toBe(true);
+    /*
+     * A monitor's two switches are read with the records that name it, as
+     * with its current status (issue #6965): a device or a link must be able
+     * to tell that its monitor's status is frozen.
+     */
+    for (const relatedColumn of ["isArchived", "disableActiveMonitoring"]) {
+      expect(
+        unreadableOnRelation(
+          read({
+            modelFile: "NetworkDevice",
+            column: "monitor",
+            relatedColumn,
+          }),
+        ),
+      ).toBe(false);
+    }
     expect(
       unreadableOnRelation(
         read({

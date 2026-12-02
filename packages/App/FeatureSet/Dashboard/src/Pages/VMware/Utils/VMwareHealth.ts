@@ -5,6 +5,34 @@ import { JSONObject } from "Common/Types/JSON";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
+  StorageReadingValue,
+  StorageUsage,
+  StorageUsageThresholds,
+  getStorageUsage,
+} from "Common/Utils/Storage/StorageUsage";
+import {
+  DEFAULT_VMWARE_HEALTH_RULES,
+  KIBIBYTE,
+  MEBIBYTE,
+  VMwareHealthRuleKey,
+  VMwareHealthRules,
+  getVMwareHealthEvaluationMinutes,
+  isPastVMwareHealthThreshold,
+} from "Common/Types/VMware/VMwareHealthRules";
+import {
+  VMwareHealthRuleBook,
+  getVMwareHealthRulesForPart,
+} from "Common/Types/VMware/VMwareHealthRuleOverrides";
+import {
+  VMwareHealthReading,
+  VMwareHealthReadingField,
+  VMwareHeldReading,
+  hasVMwareReadingHeldFor,
+  readVMwareHealthReadings,
+} from "Common/Types/VMware/VMwareHealthReadings";
+import { VMwareSwapRateSource } from "Common/Types/VMware/VMwareSwapRates";
+import {
+  ResourceAttentionFact,
   ResourceAttentionItem,
   ResourceAttentionSeverity,
   ResourceAttentionText,
@@ -34,7 +62,7 @@ import { VMWARE_METRIC_STALE_MS } from "./VMwareHostData";
  *     an ESXi host vCenter cannot reach (not responding); a host, a cluster
  *     or a datastore beyond that with a critical (red) alarm in vCenter's
  *     own roll-up; a datastore more than 90% full; a VM whose memory the
- *     host swaps to disk.
+ *     host is swapping out to disk now.
  *   Warning - needs a look soon:
  *     a host whose CPU or memory is more than 90% busy; a host with a
  *     warning (yellow) alarm; a host vCenter reports no usage for, when
@@ -42,12 +70,38 @@ import { VMWARE_METRIC_STALE_MS } from "./VMwareHostData";
  *     with hosts that are not effective (in maintenance mode, disconnected
  *     or not responding) or without the memory to lose a host; a datastore
  *     more than 80% full; a VM the host takes memory back from (ballooning)
- *     or that waits for a free CPU (CPU ready over 10%); a VM with a
- *     critical alarm; a resource pool whose memory the host swaps.
+ *     or that waits for a free CPU (CPU ready over 10%); a VM reading
+ *     swapped memory back faster than 1 MiB/s, or holding more than 1 GiB
+ *     of it from earlier; a VM with a critical alarm; a resource pool whose
+ *     memory the host is swapping out.
  *
- * Every threshold is the one its alert template fires at
- * (Common/Types/Monitor/VMwareAlertTemplates), so a part on this list is
- * one its alert would page about.
+ * SWAPPED MEMORY IS NOT SWAPPING (#11157). vcenter.vm.memory.swapped is how
+ * much of a VM's memory sits in the host's swap file, and ESXi leaves a page
+ * there until the guest touches it: a VM keeps a few MiB "swapped" for weeks
+ * after the pressure that put them there has gone. Only the host swapping
+ * memory out now is real memory pressure, and critical. The rates
+ * (memorySwapOutBytesPerSecond, memorySwapInBytesPerSecond) are vSphere's
+ * own where a probe collects the vCenter, and otherwise worked out at ingest
+ * from how fast the amount grew or shrank since the previous report - the
+ * VMware agent's receiver has no swap rate (#11468). The row says which
+ * (memorySwapRateSource), and a VM's page says it too.
+ *
+ * Every threshold is one a project can change on VMware > Settings > Health
+ * Rules (Common/Types/VMware/VMwareHealthRules), or turn off; each function
+ * below takes the project's rules, these defaults where it is not handed
+ * them. Each default is the level its alert template fires at
+ * (Common/Types/Monitor/VMwareAlertTemplates), so a part on this list is one
+ * its alert would page about.
+ *
+ * A page hands its rules as the project's rule book (#11469): the project's
+ * rules and the overrides of its vCenters, clusters, hosts and VMs. Each
+ * function resolves the rules of the part it judges
+ * (getVMwareHealthRulesForPart): its VM's, host's, cluster's or vCenter's
+ * where they have their own, rule by rule, the most specific winning. And a
+ * group of rules can wait "for at least N minutes": the part is marked only
+ * once every report for that long was past the threshold, by the readings
+ * ingest keeps on its row (VMwareHealthReadings), and Needs attention says
+ * when it began.
  *
  * WHERE A HOST'S STATE COMES FROM. vCenter reports a host's CPU and memory
  * use only while the host is connected: for a host that crashed, lost power
@@ -76,10 +130,85 @@ import { VMWARE_METRIC_STALE_MS } from "./VMwareHostData";
  * read it.
  */
 
-export const VMWARE_DATASTORE_WARNING_PERCENT: number = 80;
-export const VMWARE_DATASTORE_CRITICAL_PERCENT: number = 90;
-export const VMWARE_HOST_SATURATION_PERCENT: number = 90;
-export const VMWARE_CPU_READY_WARNING_PERCENT: number = 10;
+// The defaults of the thresholds below (VMwareHealthRules).
+export const VMWARE_DATASTORE_WARNING_PERCENT: number =
+  DEFAULT_VMWARE_HEALTH_RULES.datastoreWarningPercent;
+export const VMWARE_DATASTORE_CRITICAL_PERCENT: number =
+  DEFAULT_VMWARE_HEALTH_RULES.datastoreCriticalPercent;
+
+/*
+ * A rule's level as a line a bar or a tile can draw: a rule turned off
+ * draws no line, never one at 0.
+ */
+export function getVMwareThresholdLine(threshold: number | null): number {
+  return threshold === null ? Number.POSITIVE_INFINITY : threshold;
+}
+
+/*
+ * Where a datastore's bar turns amber and red, and the vCenter's total
+ * across its datastores: the levels its rules flag a datastore at, and that
+ * mark the vCenter Degraded and Unhealthy. Past the line, as Needs attention
+ * flags it.
+ */
+export function getVMwareDatastoreUsageThresholds(
+  rules: VMwareHealthRules = DEFAULT_VMWARE_HEALTH_RULES,
+): StorageUsageThresholds {
+  // Resolved for the datastore, or the vCenter, the bar is of (#11469).
+  return {
+    warningPercent: getVMwareThresholdLine(rules.datastoreWarningPercent),
+    criticalPercent: getVMwareThresholdLine(rules.datastoreCriticalPercent),
+    isPastLineOnly: true,
+  };
+}
+
+export const VMWARE_DATASTORE_USAGE_THRESHOLDS: StorageUsageThresholds =
+  getVMwareDatastoreUsageThresholds();
+
+/*
+ * A VM's datastore space against what is provisioned for it has no line: a
+ * thick-provisioned disk takes all of it from the start, so a full bar is
+ * how such a VM always reads, never a problem by itself. Its bar stays calm;
+ * the datastore filling up is what the rules watch (#9646).
+ */
+export const VMWARE_VM_STORAGE_USAGE_THRESHOLDS: StorageUsageThresholds = {
+  warningPercent: Number.POSITIVE_INFINITY,
+  criticalPercent: Number.POSITIVE_INFINITY,
+};
+
+/*
+ * A VM's storage as its list's bar reads it: the datastore space its files
+ * take (vcenter.vm.disk.usage, used) of all that is provisioned for it (used
+ * plus what its disks may still grow into). Null when vSphere reported none.
+ */
+export function getVMwareVmStorageUsage(data: {
+  usedBytes: StorageReadingValue;
+  provisionedBytes: StorageReadingValue;
+}): StorageUsage | null {
+  return getStorageUsage(
+    { capacity: data.provisionedBytes, used: data.usedBytes },
+    VMWARE_VM_STORAGE_USAGE_THRESHOLDS,
+  );
+}
+
+/*
+ * A vCenter's storage: the used and capacity of every datastore it reports,
+ * added up (VMwareVCenter's datastore totals), at the datastores' levels.
+ */
+export function getVMwareVCenterStorageUsage(data: {
+  datastoreUsedBytes: StorageReadingValue;
+  datastoreCapacityBytes: StorageReadingValue;
+  // The vCenter's own rules (resolved for it, #11469).
+  rules?: VMwareHealthRules | undefined;
+}): StorageUsage | null {
+  return getStorageUsage(
+    { capacity: data.datastoreCapacityBytes, used: data.datastoreUsedBytes },
+    getVMwareDatastoreUsageThresholds(data.rules),
+  );
+}
+export const VMWARE_HOST_SATURATION_PERCENT: number =
+  DEFAULT_VMWARE_HEALTH_RULES.hostCpuWarningPercent;
+export const VMWARE_CPU_READY_WARNING_PERCENT: number =
+  DEFAULT_VMWARE_HEALTH_RULES.vmCpuReadyWarningPercent;
 
 // A part whose newest reading is older than this is not judged.
 export const VMWARE_READINGS_STALE_MS: number = VMWARE_METRIC_STALE_MS;
@@ -104,6 +233,75 @@ export enum VMwareHostState {
 export interface VMwareAssessment {
   severity: ResourceAttentionSeverity | null;
   reasons: Array<ResourceAttentionText>;
+  /*
+   * When the earliest of the findings that waited for their period began to
+   * hold (#11469); none for findings judged on the latest report.
+   */
+  since?: Date | undefined;
+}
+
+/*
+ * The rules a judgement is handed: the project's rule book, which it
+ * resolves for the part (VMwareHealthRuleOverrides), or rules already
+ * resolved.
+ */
+export type VMwareHealthRulesInput = VMwareHealthRules | VMwareHealthRuleBook;
+
+// The rules a part is judged by.
+export function getVMwareRulesOf(
+  rules: VMwareHealthRulesInput | null | undefined,
+  part: VMwareResource,
+): VMwareHealthRules {
+  return getVMwareHealthRulesForPart(rules, part);
+}
+
+// Whether one rule marks a part, and since when when it waited.
+interface VMwareRuleCheck {
+  isPast: boolean;
+  since: Date | null;
+}
+
+/*
+ * One rule, its period and all (#11469): the latest reading past the
+ * threshold, and - when the rule's group waits - every reading for that
+ * long past it too. Both in the reading's own unit.
+ */
+function checkVMwareRule(data: {
+  rules: VMwareHealthRules;
+  key: VMwareHealthRuleKey;
+  reading: number | null;
+  threshold: number | null;
+  readings: Array<VMwareHealthReading>;
+  field: VMwareHealthReadingField;
+}): VMwareRuleCheck {
+  if (!isPastVMwareHealthThreshold(data.reading, data.threshold)) {
+    return { isPast: false, since: null };
+  }
+  const minutes: number = getVMwareHealthEvaluationMinutes(
+    data.rules,
+    data.key,
+  );
+  if (minutes <= 0) {
+    return { isPast: true, since: null };
+  }
+  const held: VMwareHeldReading = hasVMwareReadingHeldFor({
+    readings: data.readings,
+    field: data.field,
+    threshold: data.threshold,
+    minutes: minutes,
+  });
+  return { isPast: held.isHeld, since: held.isHeld ? held.since : null };
+}
+
+// The earliest of the times rules began to hold, if any did.
+function earliestOf(dates: Array<Date | null>): Date | undefined {
+  let earliest: Date | undefined = undefined;
+  for (const date of dates) {
+    if (date && (!earliest || date.getTime() < earliest.getTime())) {
+      earliest = date;
+    }
+  }
+  return earliest;
 }
 
 /*
@@ -143,11 +341,22 @@ export type VMwareListRouteFor = (
 ) => Route | undefined;
 
 const REASON_NO_USAGE: string = translationKey("No CPU or memory use reported");
+// When a rule that waits began to hold (#11469): "Began 12 minutes ago".
+export const SINCE_RULE_BEGAN: string = translationKey("Began {{time}}");
 const REASON_CPU_AT: string = translationKey("CPU at {{percent}}");
 const REASON_MEMORY_AT: string = translationKey("Memory at {{percent}}");
 const REASON_PERCENT_FULL: string = translationKey("{{percent}} full");
 const REASON_SWAPPED: string = translationKey(
   "{{amount}} of memory swapped by the host",
+);
+const REASON_SWAPPING_OUT: string = translationKey(
+  "Host swapping memory out at {{rate}}",
+);
+const REASON_SWAPPING_IN: string = translationKey(
+  "Reading swapped memory back at {{rate}}",
+);
+const REASON_SWAPPED_EARLIER: string = translationKey(
+  "{{amount}} swapped earlier, none swapping now",
 );
 const REASON_BALLOONED: string = translationKey(
   "{{amount}} of memory ballooned",
@@ -321,7 +530,7 @@ export function formatVMwareReasonPercent(percent: number): string {
 // "1.5 GiB": an amount of memory as a reason says it.
 export function formatVMwareReasonBytes(bytes: number): string {
   if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
+    return `${Math.round(bytes)}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -330,7 +539,73 @@ export function formatVMwareReasonBytes(bytes: number): string {
     value /= 1024;
     index++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[index]}`;
+  return `${value.toFixed(value >= 100 ? 0 : 1)}\u00A0${units[index]}`;
+}
+
+// "3.1 MiB/s": a rate of memory moved, as a reason says it.
+export function formatVMwareReasonRate(bytesPerSecond: number): string {
+  return `${formatVMwareReasonBytes(bytesPerSecond)}/s`;
+}
+
+/*
+ * How a VM's or a resource pool's swapped memory moves now (#11157): out to
+ * the host's swap file, back in, neither, or not known yet - worked out, the
+ * rates need two reports to compare
+ * (VMwareResourceService.bulkUpdateLatestMetrics) - and where the rates came
+ * from (#11468): vSphere's own counters, or worked out between two reports.
+ */
+export interface VMwareSwapActivity {
+  swappedBytes: number | null;
+  swapOutBytesPerSecond: number | null;
+  swapInBytesPerSecond: number | null;
+  // Whether anything is known to move: false while both rates are 0.
+  isKnownIdle: boolean;
+  // Null while no rate is known, or for a row from before #11468.
+  source: VMwareSwapRateSource | null;
+}
+
+export function getVMwareSwapRateSource(
+  value: unknown,
+): VMwareSwapRateSource | null {
+  return value === VMwareSwapRateSource.VSphere ||
+    value === VMwareSwapRateSource.Derived
+    ? (value as VMwareSwapRateSource)
+    : null;
+}
+
+export function getVMwareSwapActivity(
+  row: Pick<
+    VMwareResource,
+    | "memorySwappedBytes"
+    | "memorySwapOutBytesPerSecond"
+    | "memorySwapInBytesPerSecond"
+    | "memorySwapRateSource"
+  >,
+): VMwareSwapActivity {
+  const swapOut: number | null = toVMwareNumber(
+    row.memorySwapOutBytesPerSecond,
+  );
+  const swapIn: number | null = toVMwareNumber(row.memorySwapInBytesPerSecond);
+  return {
+    swappedBytes: toVMwareNumber(row.memorySwappedBytes),
+    swapOutBytesPerSecond: swapOut,
+    swapInBytesPerSecond: swapIn,
+    isKnownIdle: swapOut === 0 && swapIn === 0,
+    source:
+      swapOut === null && swapIn === null
+        ? null
+        : getVMwareSwapRateSource(row.memorySwapRateSource),
+  };
+}
+
+// A rule's KiB/s threshold in bytes per second; off stays off.
+function kibPerSecond(threshold: number | null): number | null {
+  return threshold === null ? null : threshold * KIBIBYTE;
+}
+
+// A rule's MiB threshold in bytes; off stays off.
+function mebibytes(threshold: number | null): number | null {
+  return threshold === null ? null : threshold * MEBIBYTE;
 }
 
 function sameName(
@@ -482,7 +757,9 @@ export function assessVMwareHost(data: {
   host: VMwareResource;
   datacenter: VMwareResource | null;
   now: Date;
+  rules?: VMwareHealthRulesInput | undefined;
 }): VMwareAssessment {
+  const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, data.host);
   const state: VMwareHostState = getVMwareHostState(data);
 
   if (state === VMwareHostState.NotResponding) {
@@ -502,25 +779,48 @@ export function assessVMwareHost(data: {
   }
 
   const reasons: Array<ResourceAttentionText> = [];
+  const sinces: Array<Date | null> = [];
   const cpu: number | null = toVMwareNumber(data.host.latestCpuPercent);
   const memory: number | null = toVMwareNumber(data.host.latestMemoryPercent);
+  const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
+    data.host.healthReadings,
+  );
 
-  if (cpu !== null && cpu > VMWARE_HOST_SATURATION_PERCENT) {
+  const cpuCheck: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "hostCpuWarningPercent",
+    reading: cpu,
+    threshold: rules.hostCpuWarningPercent,
+    readings,
+    field: "cpu",
+  });
+  if (cpuCheck.isPast) {
     reasons.push({
       text: REASON_CPU_AT,
-      values: { percent: formatVMwareReasonPercent(cpu) },
+      values: { percent: formatVMwareReasonPercent(cpu!) },
     });
+    sinces.push(cpuCheck.since);
   }
-  if (memory !== null && memory > VMWARE_HOST_SATURATION_PERCENT) {
+  const memoryCheck: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "hostMemoryWarningPercent",
+    reading: memory,
+    threshold: rules.hostMemoryWarningPercent,
+    readings,
+    field: "mem",
+  });
+  if (memoryCheck.isPast) {
     reasons.push({
       text: REASON_MEMORY_AT,
-      values: { percent: formatVMwareReasonPercent(memory) },
+      values: { percent: formatVMwareReasonPercent(memory!) },
     });
+    sinces.push(memoryCheck.since);
   }
 
   return {
     severity: reasons.length > 0 ? ResourceAttentionSeverity.Warning : null,
     reasons: reasons,
+    since: earliestOf(sinces),
   };
 }
 
@@ -574,14 +874,109 @@ export function isVMwareVirtualMachineDisconnected(data: {
   );
 }
 
+/*
+ * What a VM's swapped memory says (#11157), one finding at most, the most
+ * urgent first:
+ *
+ *   - the host swapping its memory out now, faster than the rule's rate:
+ *     real memory pressure, critical - the host has run out of ways to give
+ *     the guest memory, and the guest pays disk latency for RAM;
+ *   - the guest reading swapped memory back, faster than its rate: slow
+ *     while it lasts, a warning - touching a few old pages is not;
+ *   - memory left in the swap file, more than its amount: a warning, said
+ *     as left from earlier when nothing moves now. A few MiB ESXi kept
+ *     after the pressure went is no finding at all.
+ */
+export function assessVMwareSwappedMemory(data: {
+  activity: VMwareSwapActivity;
+  // Resolved for the VM.
+  rules: VMwareHealthRules;
+  // The VM's last readings, for a rule that waits (#11469).
+  readings?: Array<VMwareHealthReading> | undefined;
+}): VMwareAssessment {
+  const activity: VMwareSwapActivity = data.activity;
+  const rules: VMwareHealthRules = data.rules;
+  const readings: Array<VMwareHealthReading> = data.readings || [];
+
+  const swapOut: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "vmSwapOutCriticalKibPerSecond",
+    reading: activity.swapOutBytesPerSecond,
+    threshold: kibPerSecond(rules.vmSwapOutCriticalKibPerSecond),
+    readings,
+    field: "so",
+  });
+  if (swapOut.isPast) {
+    return {
+      severity: ResourceAttentionSeverity.Critical,
+      reasons: [
+        {
+          text: REASON_SWAPPING_OUT,
+          values: {
+            rate: formatVMwareReasonRate(activity.swapOutBytesPerSecond!),
+          },
+        },
+      ],
+      since: swapOut.since || undefined,
+    };
+  }
+  const swapIn: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "vmSwapInWarningKibPerSecond",
+    reading: activity.swapInBytesPerSecond,
+    threshold: kibPerSecond(rules.vmSwapInWarningKibPerSecond),
+    readings,
+    field: "si",
+  });
+  if (swapIn.isPast) {
+    return {
+      severity: ResourceAttentionSeverity.Warning,
+      reasons: [
+        {
+          text: REASON_SWAPPING_IN,
+          values: {
+            rate: formatVMwareReasonRate(activity.swapInBytesPerSecond!),
+          },
+        },
+      ],
+      since: swapIn.since || undefined,
+    };
+  }
+  const swapped: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "vmSwappedWarningMebibytes",
+    reading: activity.swappedBytes,
+    threshold: mebibytes(rules.vmSwappedWarningMebibytes),
+    readings,
+    field: "sw",
+  });
+  if (swapped.isPast) {
+    return {
+      severity: ResourceAttentionSeverity.Warning,
+      reasons: [
+        {
+          text: activity.isKnownIdle ? REASON_SWAPPED_EARLIER : REASON_SWAPPED,
+          values: {
+            amount: formatVMwareReasonBytes(activity.swappedBytes!),
+          },
+        },
+      ],
+      since: swapped.since || undefined,
+    };
+  }
+  return { severity: null, reasons: [] };
+}
+
 export function assessVMwareVirtualMachine(data: {
   vm: VMwareResource;
   now: Date;
   // The hosts and datacenters the page has: a VM on a host vCenter lost is not judged.
   hosts?: Array<VMwareResource> | undefined;
   datacenters?: Array<VMwareResource> | undefined;
+  rules?: VMwareHealthRulesInput | undefined;
 }): VMwareAssessment {
   const vm: VMwareResource = data.vm;
+  const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, vm);
   if (
     vm.isTemplate === true ||
     vm.isPoweredOn !== true ||
@@ -593,43 +988,69 @@ export function assessVMwareVirtualMachine(data: {
 
   const reasons: Array<ResourceAttentionText> = [];
   const severities: Array<ResourceAttentionSeverity> = [];
-  const swapped: number | null = toVMwareNumber(vm.memorySwappedBytes);
+  const sinces: Array<Date | null> = [];
   const ballooned: number | null = toVMwareNumber(vm.memoryBalloonedBytes);
   const ready: number | null = toVMwareNumber(vm.cpuReadinessPercent);
+  const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
+    vm.healthReadings,
+  );
 
-  if (swapped !== null && swapped > 0) {
-    // The guest pages through the hypervisor's disk: everything in it crawls.
-    reasons.push({
-      text: REASON_SWAPPED,
-      values: { amount: formatVMwareReasonBytes(swapped) },
-    });
-    severities.push(ResourceAttentionSeverity.Critical);
+  const swap: VMwareAssessment = assessVMwareSwappedMemory({
+    activity: getVMwareSwapActivity(vm),
+    rules,
+    readings,
+  });
+  if (swap.severity) {
+    reasons.push(...swap.reasons);
+    severities.push(swap.severity);
+    sinces.push(swap.since || null);
   }
-  if (ballooned !== null && ballooned > 0) {
+  const balloonCheck: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "vmBalloonedWarningMebibytes",
+    reading: ballooned,
+    threshold: mebibytes(rules.vmBalloonedWarningMebibytes),
+    readings,
+    field: "bl",
+  });
+  if (balloonCheck.isPast) {
     reasons.push({
       text: REASON_BALLOONED,
-      values: { amount: formatVMwareReasonBytes(ballooned) },
+      values: { amount: formatVMwareReasonBytes(ballooned!) },
     });
     severities.push(ResourceAttentionSeverity.Warning);
+    sinces.push(balloonCheck.since);
   }
-  if (ready !== null && ready > VMWARE_CPU_READY_WARNING_PERCENT) {
+  const readyCheck: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "vmCpuReadyWarningPercent",
+    reading: ready,
+    threshold: rules.vmCpuReadyWarningPercent,
+    readings,
+    field: "rd",
+  });
+  if (readyCheck.isPast) {
     reasons.push({
       text: REASON_CPU_READY,
-      values: { percent: formatVMwareReasonPercent(ready) },
+      values: { percent: formatVMwareReasonPercent(ready!) },
     });
     severities.push(ResourceAttentionSeverity.Warning);
+    sinces.push(readyCheck.since);
   }
 
   return {
     severity: mergeResourceAttentionSeverity(severities),
     reasons: reasons,
+    since: earliestOf(sinces),
   };
 }
 
 export function assessVMwareDatastore(data: {
   datastore: VMwareResource;
   now: Date;
+  rules?: VMwareHealthRulesInput | undefined;
 }): VMwareAssessment {
+  const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, data.datastore);
   if (!hasFreshVMwareReadings(data.datastore, data.now)) {
     return { severity: null, reasons: [] };
   }
@@ -641,32 +1062,78 @@ export function assessVMwareDatastore(data: {
     text: REASON_PERCENT_FULL,
     values: { percent: formatVMwareReasonPercent(percent) },
   };
-  if (percent > VMWARE_DATASTORE_CRITICAL_PERCENT) {
-    return { severity: ResourceAttentionSeverity.Critical, reasons: [reason] };
+  const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
+    data.datastore.healthReadings,
+  );
+  const critical: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "datastoreCriticalPercent",
+    reading: percent,
+    threshold: rules.datastoreCriticalPercent,
+    readings,
+    field: "disk",
+  });
+  if (critical.isPast) {
+    return {
+      severity: ResourceAttentionSeverity.Critical,
+      reasons: [reason],
+      since: critical.since || undefined,
+    };
   }
-  if (percent > VMWARE_DATASTORE_WARNING_PERCENT) {
-    return { severity: ResourceAttentionSeverity.Warning, reasons: [reason] };
+  const warning: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "datastoreWarningPercent",
+    reading: percent,
+    threshold: rules.datastoreWarningPercent,
+    readings,
+    field: "disk",
+  });
+  if (warning.isPast) {
+    return {
+      severity: ResourceAttentionSeverity.Warning,
+      reasons: [reason],
+      since: warning.since || undefined,
+    };
   }
   return { severity: null, reasons: [] };
 }
 
+/*
+ * A resource pool's swapped memory is what its VMs hold in the host's swap
+ * file, each of which says it on its own row. The pool says only that the
+ * host is swapping its memory out now; memory left from earlier is no
+ * finding of the pool's (#11157).
+ */
 export function assessVMwareResourcePool(data: {
   pool: VMwareResource;
   now: Date;
+  rules?: VMwareHealthRulesInput | undefined;
 }): VMwareAssessment {
+  const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, data.pool);
   if (!hasFreshVMwareReadings(data.pool, data.now)) {
     return { severity: null, reasons: [] };
   }
-  const swapped: number | null = toVMwareNumber(data.pool.memorySwappedBytes);
-  if (swapped !== null && swapped > 0) {
+  const swapOut: number | null = toVMwareNumber(
+    data.pool.memorySwapOutBytesPerSecond,
+  );
+  const check: VMwareRuleCheck = checkVMwareRule({
+    rules,
+    key: "resourcePoolSwapOutWarningKibPerSecond",
+    reading: swapOut,
+    threshold: kibPerSecond(rules.resourcePoolSwapOutWarningKibPerSecond),
+    readings: readVMwareHealthReadings(data.pool.healthReadings),
+    field: "so",
+  });
+  if (check.isPast) {
     return {
       severity: ResourceAttentionSeverity.Warning,
       reasons: [
         {
-          text: REASON_SWAPPED,
-          values: { amount: formatVMwareReasonBytes(swapped) },
+          text: REASON_SWAPPING_OUT,
+          values: { rate: formatVMwareReasonRate(swapOut!) },
         },
       ],
+      since: check.since || undefined,
     };
   }
   return { severity: null, reasons: [] };
@@ -1091,6 +1558,7 @@ export function getVMwareHostStatus(data: {
   host: VMwareResource;
   datacenter: VMwareResource | null;
   now: Date;
+  rules?: VMwareHealthRulesInput | undefined;
 }): ResourcePartStatus {
   const state: VMwareHostState = getVMwareHostState(data);
   switch (state) {
@@ -1142,6 +1610,7 @@ export function getVMwareVirtualMachineStatus(data: {
   // The hosts and datacenters the page has: what tells a disconnected VM.
   hosts?: Array<VMwareResource> | undefined;
   datacenters?: Array<VMwareResource> | undefined;
+  rules?: VMwareHealthRulesInput | undefined;
 }): ResourcePartStatus {
   const vm: VMwareResource = data.vm;
   if (vm.isTemplate === true) {
@@ -1175,6 +1644,7 @@ export function getVMwareVirtualMachineStatus(data: {
 export function getVMwareDatastoreStatus(data: {
   datastore: VMwareResource;
   now: Date;
+  rules?: VMwareHealthRulesInput | undefined;
 }): ResourcePartStatus {
   if (!toVMwareDate(data.datastore.metricsUpdatedAt)) {
     return noDataYetStatus();
@@ -1301,6 +1771,11 @@ export function getVMwareAttentionItems(data: {
   now: Date;
   routeFor: VMwareRouteFor;
   listRouteFor?: VMwareListRouteFor | undefined;
+  /*
+   * The project's health rules (VMware > Settings > Health Rules) and their
+   * overrides: each part is judged by its own.
+   */
+  rules?: VMwareHealthRulesInput | undefined;
 }): Array<ResourceAttentionItem> {
   const items: Array<ResourceAttentionItem> = [];
   const known: Array<VMwareResource> = [
@@ -1353,6 +1828,7 @@ export function getVMwareAttentionItems(data: {
           host: row,
           datacenter: findVMwareDatacenter(datacenters, row.datacenterName),
           now: data.now,
+          rules: data.rules,
         });
         break;
       case VMwareResourceKind.VirtualMachine:
@@ -1361,10 +1837,15 @@ export function getVMwareAttentionItems(data: {
           now: data.now,
           hosts: hosts,
           datacenters: datacenters,
+          rules: data.rules,
         });
         break;
       case VMwareResourceKind.Datastore:
-        assessment = assessVMwareDatastore({ datastore: row, now: data.now });
+        assessment = assessVMwareDatastore({
+          datastore: row,
+          now: data.now,
+          rules: data.rules,
+        });
         break;
       case VMwareResourceKind.Cluster:
         assessment = assessVMwareCluster({
@@ -1375,7 +1856,11 @@ export function getVMwareAttentionItems(data: {
         });
         break;
       case VMwareResourceKind.ResourcePool:
-        assessment = assessVMwareResourcePool({ pool: row, now: data.now });
+        assessment = assessVMwareResourcePool({
+          pool: row,
+          now: data.now,
+          rules: data.rules,
+        });
         break;
       default:
         continue;
@@ -1393,6 +1878,10 @@ export function getVMwareAttentionItems(data: {
       detail: detailOf(row),
       severity: assessment.severity,
       reasons: assessment.reasons,
+      // A rule that waited says when it began to hold (#11469).
+      ...(assessment.since
+        ? { since: { at: assessment.since, template: SINCE_RULE_BEGAN } }
+        : {}),
       route:
         kind === VMwareResourceKind.ResourcePool
           ? data.listRouteFor
@@ -1411,6 +1900,119 @@ export function getVMwareHealth(
   items: Array<ResourceAttentionItem>,
 ): ResourceHealth {
   return getResourceAttentionHealth(items);
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * What the Overview's counts open
+ * ---------------------------------------------------------------------------
+ *
+ * "2/3 ESXi hosts connected" says one host is out of reach, never which or
+ * why (#9594). Beside it, a count of the hosts in each state that needs
+ * attention - not responding (vCenter cannot reach it), or reporting no
+ * usage (vCenter's counts cannot tell whether it is not responding, off or
+ * in standby) - opens exactly those hosts: why, by the same rules as Needs
+ * attention, their cluster and datacenter, each a step from its page. A
+ * host off or in standby is someone's choice, or DPM's: no count.
+ */
+export type VMwareHostProblemState =
+  | VMwareHostState.NotResponding
+  | VMwareHostState.NoUsage;
+
+// The states the hero counts, the most urgent first.
+export const VMWARE_HOST_PROBLEM_STATES: Array<VMwareHostProblemState> = [
+  VMwareHostState.NotResponding,
+  VMwareHostState.NoUsage,
+];
+
+const FACT_CLUSTER: string = translationKey("Cluster");
+const FACT_DATACENTER: string = translationKey("Datacenter");
+
+export function getVMwareHostProblemItems(data: {
+  // The inventory as the Overview read it: its hosts, clusters, datacenters.
+  rows: Array<VMwareResource>;
+  state: VMwareHostProblemState;
+  now: Date;
+  routeFor: VMwareRouteFor;
+  rules?: VMwareHealthRulesInput | undefined;
+}): Array<ResourceAttentionItem> {
+  const ofKind: (kind: VMwareResourceKind) => Array<VMwareResource> = (
+    kind: VMwareResourceKind,
+  ): Array<VMwareResource> => {
+    return data.rows.filter((row: VMwareResource): boolean => {
+      return row.kind === kind;
+    });
+  };
+  const datacenters: Array<VMwareResource> = ofKind(
+    VMwareResourceKind.Datacenter,
+  );
+  const clustersByName: Map<string, VMwareResource> = new Map();
+  for (const cluster of ofKind(VMwareResourceKind.Cluster)) {
+    if (cluster.name) {
+      clustersByName.set(cluster.name, cluster);
+    }
+  }
+
+  const items: Array<ResourceAttentionItem> = [];
+  for (const host of ofKind(VMwareResourceKind.Host)) {
+    const datacenter: VMwareResource | null = findVMwareDatacenter(
+      datacenters,
+      host.datacenterName,
+    );
+    const state: VMwareHostState = getVMwareHostState({
+      host: host,
+      datacenter: datacenter,
+      now: data.now,
+    });
+    if (state !== data.state) {
+      continue;
+    }
+    const assessment: VMwareAssessment = assessVMwareHost({
+      host: host,
+      datacenter: datacenter,
+      now: data.now,
+      rules: data.rules,
+    });
+    const externalId: string = host.externalId || "";
+    const cluster: VMwareResource | undefined = host.clusterName
+      ? clustersByName.get(host.clusterName)
+      : undefined;
+
+    // Which one it is: where it sits, its cluster a step from its page.
+    const facts: Array<ResourceAttentionFact> = [];
+    if (host.clusterName) {
+      facts.push({
+        key: "cluster",
+        label: FACT_CLUSTER,
+        value: host.clusterName,
+        route: cluster?.externalId
+          ? data.routeFor(VMwareResourceKind.Cluster, cluster.externalId)
+          : undefined,
+      });
+    }
+    if (host.datacenterName) {
+      facts.push({
+        key: "datacenter",
+        label: FACT_DATACENTER,
+        value: host.datacenterName,
+      });
+    }
+
+    items.push({
+      key: getVMwareAttentionKey(VMwareResourceKind.Host, externalId),
+      kind: KIND_HOST,
+      icon: getVMwareKindIcon(VMwareResourceKind.Host),
+      name: getVMwareDisplayName(host),
+      severity: assessment.severity || ResourceAttentionSeverity.Warning,
+      reasons: assessment.reasons,
+      route: externalId
+        ? data.routeFor(VMwareResourceKind.Host, externalId)
+        : undefined,
+      facts: facts,
+    });
+  }
+
+  return sortResourceAttention(items, VMWARE_ATTENTION_KIND_ORDER);
 }
 
 // The worst of several findings' severities, none counting as nothing.

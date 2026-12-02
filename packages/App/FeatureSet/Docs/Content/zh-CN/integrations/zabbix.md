@@ -3,7 +3,7 @@
 把 [Zabbix](https://www.zabbix.com) 问题发送到 OneUptime，让每个问题都成为一个呼叫值班团队的事件，并在 Zabbix 恢复时解决。现成的工作流模板让两边保持同步：人们在 Zabbix 中的操作会记录到事件上，确认或解决事件会确认或关闭 Zabbix 中的问题。Zabbix 通过 Webhook 媒介类型发送每个问题，因此两边都无需安装任何东西。
 
 :::cards
-- [选择 OneUptime 接收问题的方式](#选择-oneuptime-接收问题的方式): 工作流模板，或 Incoming Request 监视器。
+- [选择 OneUptime 接收问题的方式](#选择-oneuptime-接收问题的方式): 工作流模板，或入站请求监视器。
 - [从模板开始](#从模板开始): 六个模板，它们做什么，以及需要填写什么。
 - [配置 Zabbix](#配置-zabbix): 一个媒介类型、一个用户和一个动作。
 - [故障排除](#故障排除): 问题没有到达，或事件一直未关闭时。
@@ -37,7 +37,7 @@ Zabbix 通过用户的媒介把问题发送给该用户。这里的媒介是一�
 | 方式 | 适用情况 |
 | --- | --- |
 | 工作流模板（推荐） | 你希望每个问题都按其 Zabbix 严重程度成为一个事件或警报，High 和 Disaster 时呼叫值班人员，恢复时解决，人们在 Zabbix 中的操作记录在上面，并从 OneUptime 确认或关闭 Zabbix 中的问题。 |
-| Incoming Request 监视器 | 你希望不用工作流、在任何套餐上都能创建事件，并有一个状态跟随 Zabbix 的监视器。不会有任何内容回到 Zabbix。 |
+| 入站请求监视器 | 你希望不用工作流、在任何套餐上都能创建事件，并有一个状态跟随 Zabbix 的监视器。不会有任何内容回到 Zabbix。 |
 
 两者从同一个媒介类型收到相同的 JSON，所以你可以先用其中一种，之后只需修改 Zabbix 中的一个 URL 就能切换。
 
@@ -76,7 +76,7 @@ Zabbix 通过用户的媒介把问题发送给该用户。这里的媒介是一�
 
 ### 工作流做什么
 
-在 **Webhook** 触发器之后， **Check With JavaScript** 步骤 `read-event-1` 读取媒介类型发送的 `event`，再由 **Incident From Another Tool**（警报模板中为 **Alert From Another Tool** ）按问题的事件 ID 执行它所代表的操作：
+在 **Webhook** 触发器之后， **用 JavaScript 检查** 步骤 `read-event-1` 读取媒介类型发送的 `event`，再由 **来自其他工具的事件**（警报模板中为 **来自其他工具的警报** ）按问题的事件 ID 执行它所代表的操作：
 
 | 事件类型 | 工作流做什么 |
 | --- | --- |
@@ -84,7 +84,7 @@ Zabbix 通过用户的媒介把问题发送给该用户。这里的媒介是一�
 | `recovery` | 解决问题的事件，除非它已经解决。原因记录在它的时间线上。 |
 | `update` | 把在 Zabbix 中所做的操作作为私密备注添加到事件：谁做的、做了什么、写了什么。如果这次更新确认了问题，它也会确认事件，值班升级随之停止。 |
 
-其他任何内容，例如来自其他工具的请求，都会原样保留： `read-event-1` 走 **No**，运行的 **步骤** 会说明原因。失败的步骤会让运行失败，它在 **步骤** 中的条目会说明原因。
+其他任何内容，例如来自其他工具的请求，都会原样保留： `read-event-1` 走 **否**，运行的 **步骤** 会说明原因。失败的步骤会让运行失败，它在 **步骤** 中的条目会说明原因。
 
 ### 严重程度
 
@@ -102,7 +102,7 @@ Zabbix 通过用户的媒介把问题发送给该用户。这里的媒介是一�
 使用你自己的严重程度时，Disaster 和 High 对应最严重的一个，Average 和 Warning 对应中间的一个，Information 和 Not classified 对应最轻的一个。Zabbix 把严重程度编号为 0（Not classified）到 5（Disaster），模板读取的是编号，所以在 Zabbix 中重命名严重程度不会改变任何东西。
 
 - 要按名称把某个严重程度映射到你的某个严重程度，请编辑 `read-event-1` 步骤中的 `SEVERITY_BY_NAME`，例如 Warning 对应 `{ 2: 'Minor Incident' }`。
-- 要让 Average 问题也呼叫值班人员，请把 `if-page-1` **If / Else** 步骤的 **Compare with** 设为 `3`。
+- 要让 Average 问题也呼叫值班人员，请把 `if-page-1` **如果 / 否则** 步骤的 **比较对象** 设为 `3`。
 
 ### 把确认和备注发送回 Zabbix
 
@@ -126,16 +126,16 @@ Zabbix 通过用户的媒介把问题发送给该用户。这里的媒介是一�
 
 ### 在 Zabbix 6.0 上
 
-Zabbix 6.0 从请求正文而不是 `Authorization` 标头中读取 API 令牌。在每个调用 Zabbix 的模板的 **Update Zabbix Problem** 步骤中，打开 **更多字段** 下的 **Zabbix 6.0**。Zabbix 7.2 及更高版本会拒绝正文中的令牌，所以升级时请再次关闭它。
+Zabbix 6.0 从请求正文而不是 `Authorization` 标头中读取 API 令牌。在每个调用 Zabbix 的模板的 **更新 Zabbix 问题** 步骤中，打开 **更多字段** 下的 **Zabbix 6.0**。Zabbix 7.2 及更高版本会拒绝正文中的令牌，所以升级时请再次关闭它。
 
 ## 用监视器接收问题
 
-[Incoming Request 监视器](/docs/monitor/incoming-request-monitor) 会给你一个 URL，它的条件决定每个请求做什么。
+[入站请求监视器](/docs/monitor/incoming-request-monitor) 会给你一个 URL，它的条件决定每个请求做什么。
 
 :::steps
 ### 创建监视器
 
-前往 **监视器**，点击 **创建监视器**。在 **监视器类型** 下选择 **Incoming Request**，将其命名为 `Zabbix`，然后点击 **下一步**。
+前往 **监视器**，点击 **创建监视器**。在 **监视器类型** 下选择 **传入请求**，将其命名为 `Zabbix`，然后点击 **下一步**。
 
 ### 为每个问题声明事件
 
@@ -148,13 +148,13 @@ Zabbix 6.0 从请求正文而不是 `Authorization` 标头中读取 API 令牌�
 
 ### 每个问题一个事件
 
-在同一个条件中，打开 **设置** 并开启 **Group incidents and alerts by a payload field**。按下表填写，让每个问题都有自己的事件，并由它的恢复来解决：
+在同一个条件中，打开 **设置** 并开启 **按负载字段对事件和警报分组**。按下表填写，让每个问题都有自己的事件，并由它的恢复来解决：
 
 | 字段 | 值 |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.event_id` |
-| **Field that signals recovery** | `requestBody.status` |
-| **Value that means recovered** | `0` |
+| **为以下每个值分别打开一个事件…** | `requestBody.event_id` |
+| **表示恢复的字段** | `requestBody.status` |
+| **表示已恢复的值** | `0` |
 
 ### 让监视器恢复在线
 
@@ -171,7 +171,7 @@ https://oneuptime.com/heartbeat/<secret key>
 自托管安装使用自己的主机来代替 `oneuptime.com`。
 :::
 
-监视器按原样读取请求的 JSON：`"status":"1"`，没有空格。每项设置的作用请参见 [接收来自其他系统的告警](/docs/monitor/incoming-request-monitor#接收来自其他系统的告警)。在 Zabbix 中所做的更新也以 `"status":"1"` 发送，监视器会再次把它读作该问题，不会创建第二个事件。
+监视器按原样读取请求的 JSON：`"status":"1"`，没有空格。每项设置的作用请参见 [接收来自其他系统的警报](/docs/monitor/incoming-request-monitor#接收来自其他系统的警报)。在 Zabbix 中所做的更新也以 `"status":"1"` 发送，监视器会再次把它读作该问题，不会创建第二个事件。
 
 ## 配置 Zabbix
 
@@ -293,7 +293,7 @@ Zabbix 需要三样东西：一个发布到 OneUptime 的媒介类型、一个�
 ## 测试
 
 1. 在 Zabbix 中打开 **Alerts → Media types**，点击 `OneUptime` 旁边的 **Test**。填入你复制的 URL，以及示例值，例如 `event_id` `12345`、`event_name` `Test problem`、`host` `web-1`、`event_nseverity` `4` 和 `event_value` `1`。点击 **Test**：Zabbix 会显示脚本的回应 `OK`，或者脚本抛出的错误。
-2. 在 OneUptime 中打开工作流的 **日志 → 运行记录** 检查这次运行；或者打开监视器，检查是否创建了事件。
+2. 在 OneUptime 中打开工作流的 **运行记录** 检查这次运行；或者打开监视器，检查是否创建了事件。
 3. 用 `event_value` `0` 和相同的 `event_id` 再测试一次。事件会被解决。
 
 然后让一个真实的触发器触发，例如暂时调低某个阈值，观察问题到达。要试试更新，请在 Zabbix 中附上一条消息确认该问题：事件会得到一条私密备注，并被确认。
@@ -320,12 +320,12 @@ Zabbix 以文本形式发送严重程度：`Not classified`、`Information`、`W
 
 :::details 事件被创建但从未被解决
 - 动作需要 **Recovery operations**，否则 Zabbix 永远不会发送恢复。
-- 使用模板时，打开工作流的 **日志 → 运行记录** 中恢复的那次运行：它的最后一步会说明原因。对于没有创建事件的问题，恢复不会改变任何东西。
-- 使用监视器时，条件中的事件需要启用 **更多字段** 下的 **自动解决事件**。**Field that signals recovery** 必须是 `requestBody.status`，**Value that means recovered** 必须恰好是 `0`。
+- 使用模板时，打开工作流的 **运行记录** 中恢复的那次运行：它的最后一步会说明原因。对于没有创建事件的问题，恢复不会改变任何东西。
+- 使用监视器时，条件中的事件需要启用 **更多字段** 下的 **自动解决事件**。**表示恢复的字段** 必须是 `requestBody.status`，**表示已恢复的值** 必须恰好是 `0`。
 :::
 
 :::details Zabbix 中的问题没有被确认或关闭
-在 **日志 → 运行记录** 中打开状态模板的运行：它的最后一步会说明 Zabbix 的回应。
+在 **运行记录** 中打开状态模板的运行：它的最后一步会说明 Zabbix 的回应。
 
 - `Not authorized`：API 令牌错误、已过期或已禁用，或者 Zabbix 早于 6.4（参见 [在 Zabbix 6.0 上](#在-zabbix-60-上)）。
 - `Cannot close problem: trigger does not allow manual closing`：在触发器上打开 **Allow manual close**。模板已经会改为确认这类问题，而不是关闭它们。
@@ -334,7 +334,7 @@ Zabbix 以文本形式发送严重程度：`Not classified`、`Information`、`W
 :::
 
 :::details 事件显示的是引用而不是值
-引用了请求中不存在的字段时，该引用会连同花括号按原样保留，而不会被清空。请检查 Zabbix 是否发送了 `Content-Type: application/json`，以及你使用的字段名（`name`、`host`、`severity`、`status`、`event_id`）是否与脚本的负载一致。对于工作流，请在 **日志 → 运行记录** 中打开这次运行，并与触发器收到的内容进行比较。参见 [陷阱](/docs/workflows/variables#陷阱)。
+引用了请求中不存在的字段时，该引用会连同花括号按原样保留，而不会被清空。请检查 Zabbix 是否发送了 `Content-Type: application/json`，以及你使用的字段名（`name`、`host`、`severity`、`status`、`event_id`）是否与脚本的负载一致。对于工作流，请在 **运行记录** 中打开这次运行，并与触发器收到的内容进行比较。参见 [陷阱](/docs/workflows/variables#陷阱)。
 :::
 
 :::details 每个问题都到达两次

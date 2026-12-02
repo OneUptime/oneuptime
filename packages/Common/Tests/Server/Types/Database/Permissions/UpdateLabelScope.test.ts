@@ -407,7 +407,7 @@ describe("whose permission to update is limited by labels", () => {
       "a permission over the whole project",
       [row(Permission.EditProjectMonitor)],
     ],
-    ["a project admin", [row(Permission.ProjectAdmin)]],
+    ["a Project Admin", [row(Permission.ProjectAdmin)]],
     [
       "a permission over the whole project beside one limited to labels",
       [
@@ -563,7 +563,7 @@ describe("an update that changes a labelled record's labels", () => {
 
     expect(refusal).toBeInstanceOf(UpdateScopeException);
     expect((refusal as Error).message).toBe(
-      `You are not authorized to change this Monitor because ${Permission.EditProjectMonitor} is in your team's permission block list for the label "Staging".`,
+      'You are not authorized to change this Monitor because Edit Monitor is in your team\'s permission block list for the label "Staging".',
     );
 
     // Any other label goes through.
@@ -818,7 +818,7 @@ describe("an update that changes what a label-less record names", () => {
 
     expect(refusal).toBeInstanceOf(UpdateScopeException);
     expect((refusal as Error).message).toBe(
-      `You are not authorized to change this Status Page Resource because ${Permission.EditStatusPageResource} is in your team's permission block list for the label "Staging".`,
+      'You are not authorized to change this Status Page Resource because Edit Status Page Resource is in your team\'s permission block list for the label "Staging".',
     );
   });
 });

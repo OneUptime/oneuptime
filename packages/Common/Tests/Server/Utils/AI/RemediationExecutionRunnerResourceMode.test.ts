@@ -3,6 +3,7 @@ import RemediationExecutionRunner, {
   ResourceModeResolution,
   isResourceRemediationRound,
 } from "../../../../Server/Utils/AI/Remediation/RemediationExecutionRunner";
+import { EXPLAIN_NO_FIX_RULE } from "../../../../Server/Utils/AI/Remediation/RemediationRoundRun";
 import AIInvestigationEngine, {
   InvestigationRequest,
 } from "../../../../Server/Utils/AI/SRE/AIInvestigationEngine";
@@ -63,6 +64,8 @@ import PositiveNumber from "../../../../Types/PositiveNumber";
 import OneUptimeDate from "../../../../Types/Date";
 import CloudChangeDryRun from "../../../../Server/Utils/AutoRemediation/CloudChangeDryRun";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import ReadAudienceReader from "../../../../Server/Utils/ReadAudience/ReadAudienceReader";
+import { readAudienceOf } from "../../../Helpers/ReadAudienceFixtures";
 
 /*
  * Contract under test — a RESOURCE round of RemediationExecutionRunner
@@ -266,6 +269,18 @@ function resourceArgs(
     ...overrides,
   } as JSONObject;
 }
+
+/*
+ * Who reads what the run posts (#9612), stubbed as a project whose roles
+ * narrow nobody: the run reads as it did. The readers' own suites
+ * (ReadAudienceReader, RemediationReadAudience, the runners' read-audience
+ * suites) hold what narrows them.
+ */
+beforeEach(() => {
+  jest
+    .spyOn(ReadAudienceReader, "forSubject")
+    .mockResolvedValue(readAudienceOf({ projectId: PROJECT_ID }));
+});
 
 describe("resource round classification", () => {
   it("a suggestion that names a resource and no rule is a resource round", () => {
@@ -686,12 +701,16 @@ describe("RemediationExecutionRunner.executeRemediation — resource rounds", ()
         RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
         // The reads are paged, never cut: their reader comes with them.
         "read_tool_output",
+        // Why there is no fix, when it ends without one (#6436).
+        "explain_no_fix",
       ].sort(),
     );
     expect(request.get().personaOverride).toContain(
       "turned on Automatic remediation",
     );
     expect(request.get().personaOverride).toContain('Docker host "web-1"');
+    // A round that ends without a fix says why (#6436).
+    expect(request.get().personaOverride).toContain(EXPLAIN_NO_FIX_RULE);
     expect(request.get().questionOverride).toContain(
       'A signal has been declared on Docker host "web-1"',
     );
@@ -734,6 +753,8 @@ describe("RemediationExecutionRunner.executeRemediation — resource rounds", ()
       "execute_remediation_command",
     );
     expect(request.get().personaOverride).toContain("REMEDIATION PLANNING");
+    expect(request.get().personaOverride).toContain(EXPLAIN_NO_FIX_RULE);
+    expect(toolNames(request.get())).toContain("explain_no_fix");
     expect(request.get().questionOverride).toContain(
       "compose a plan for human approval",
     );
@@ -756,6 +777,7 @@ describe("RemediationExecutionRunner.executeRemediation — resource rounds", ()
     expect(request.get().personaOverride).toContain(
       "chose to bypass approvals entirely",
     );
+    expect(request.get().personaOverride).toContain(EXPLAIN_NO_FIX_RULE);
     expect(request.get().questionOverride).toContain(
       "its operator bypassed approvals",
     );

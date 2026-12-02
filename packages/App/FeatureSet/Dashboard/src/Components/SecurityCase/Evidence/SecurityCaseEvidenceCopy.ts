@@ -107,6 +107,7 @@ export const SECURITY_CASE_EVIDENCE_TEST_IDS: {
   added: string;
   addFile: string;
   addLink: string;
+  eventDetection: string;
 } = {
   table: "security-case-evidence-table",
   name: "security-case-evidence-name",
@@ -115,6 +116,7 @@ export const SECURITY_CASE_EVIDENCE_TEST_IDS: {
   added: "security-case-evidence-added",
   addFile: "security-case-evidence-add-file",
   addLink: "security-case-evidence-add-link",
+  eventDetection: "security-case-evidence-event-detection",
 };
 
 /*
@@ -156,16 +158,16 @@ export function formatEvidenceSize(bytes: number | undefined | null): string {
   }
 
   if (bytes < 1024) {
-    return `${bytes} B`;
+    return `${bytes}\u00A0B`;
   }
 
   const kilobytes: number = bytes / 1024;
 
   if (kilobytes < 1024) {
-    return `${Math.round(kilobytes * 10) / 10} KB`;
+    return `${Math.round(kilobytes * 10) / 10}\u00A0KB`;
   }
 
-  return `${Math.round((kilobytes / 1024) * 10) / 10} MB`;
+  return `${Math.round((kilobytes / 1024) * 10) / 10}\u00A0MB`;
 }
 
 /*

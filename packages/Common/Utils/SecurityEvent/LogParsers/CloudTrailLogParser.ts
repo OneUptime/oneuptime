@@ -14,6 +14,8 @@ import {
   buildLogSecurityEvent,
   readIpAddress,
 } from "./SecurityLogLine";
+import { writeOwnValue } from "../../LookupTable";
+import { readCloudTrailResourceIds } from "./CloudAuditResources";
 
 /*
  * AWS CloudTrail records, as a log line: one record, or a CloudTrail log
@@ -154,10 +156,14 @@ function boundedAttributes(record: JSONObject): JSONObject {
     }
 
     const value: string = String(flattened[key]);
-    bounded[key] =
+    // The record's field, as the event's own attribute, "__proto__" too.
+    writeOwnValue<JSONValue>(
+      bounded,
+      key,
       value.length > MAX_CLOUDTRAIL_ATTRIBUTE_VALUE_LENGTH
         ? value.slice(0, MAX_CLOUDTRAIL_ATTRIBUTE_VALUE_LENGTH)
-        : value;
+        : value,
+    );
     count++;
   }
 
@@ -219,10 +225,16 @@ export default class CloudTrailLogParser {
           eventUid: eventId ? `cloudtrail:${eventId}` : undefined,
           principalUser: actor,
           principalIp: sourceIp,
-          // A call from inside AWS names the service instead of an address.
+          /*
+           * A call from inside AWS names the service instead of an address.
+           * An address a scrub rule hid is still an address, never a host
+           * every hidden call shares (#10419).
+           */
           principalHost: sourceIp ? "" : sourceAddress.slice(0, 255),
           targetHost: account,
           targetResource: `${eventSource} ${eventName}`,
+          // The resources the call was made on, by their ARNs (#9779).
+          resourceIds: readCloudTrailResourceIds(record),
           attributes: boundedAttributes(record),
         }),
       );

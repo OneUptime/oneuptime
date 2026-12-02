@@ -12,18 +12,31 @@ import {
   getSecurityTelemetrySourceDefinition,
 } from "../../../../Types/SecurityEvent/SecurityTelemetrySource";
 import {
+  NO_TRUSTED_PROXIES,
+  TrustedProxies,
+} from "../../../../Utils/SecurityEvent/ClientAddressTrust";
+import {
   TRACE_SCAN_ATTRIBUTES_READ,
   TraceScanSpan,
   buildTraceSecurityEvents,
   markSsrfFetched,
   readMetadataCallOf,
 } from "../../../../Utils/SecurityEvent/TelemetryScan/TraceSignals";
+import {
+  judgeSensitiveFileAnswers,
+  keepSensitiveFileOutcomes,
+} from "../../../../Utils/SecurityEvent/SensitiveFileAnswers";
 import { Results } from "../../../Services/AnalyticsDatabaseService";
 import SecurityEventService from "../../../Services/SecurityEventService";
 import SpanService from "../../../Services/SpanService";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import SecurityRequestTrace from "../RequestTrace/SecurityRequestTrace";
+import ScrubbedClientAddresses from "../ScrubbedClientAddresses";
+import SecurityTrustedProxies from "../SecurityTrustedProxies";
+import SensitiveFileSiteMemoryStore from "../SensitiveFileSiteMemoryStore";
+import SecurityAddressVaultLookup from "../AddressVault/SecurityAddressVaultLookup";
+import SecurityUserVaultLookup from "../UserVault/SecurityUserVaultLookup";
 import {
   TelemetryScanWindow,
   buildTraceCandidatesStatement,
@@ -47,11 +60,28 @@ import { TelemetryWindowRead } from "./TelemetryScanTypes";
  *   - a request "Your logs" already reported - the app logged the attack,
  *     and the log scan, which settles sooner, made it an event - is left to
  *     that event, so one request is one event;
+ *   - a request for a file that holds secrets that the app answered, its
+ *     span saying nothing of what was sent, is decided by what the app
+ *     answered the page's other requests - its own page, or the file - and,
+ *     for a day, the scan's pages and scans before it (#11036), or is no
+ *     event (#10912, SensitiveFileAnswers);
  *   - a forgery toward cloud metadata is told whether the app then called
  *     that address, from the client spans of its trace;
  *   - each request is followed into its trace (RequestTrace/
  *     SecurityRequestTrace.ts), so it is stored knowing whether it reached
- *     the database, threw, or was turned away.
+ *     the database, threw, or was turned away;
+ *   - a request whose client address a Hash rule hid names the address
+ *     behind its token, when Security Events' address vault holds it
+ *     (AddressVault/SecurityAddressVaultLookup.ts, #10395);
+ *   - a request or an AI call whose user a Hash rule hid names the user
+ *     behind its token, when Security Events' user vault holds it
+ *     (UserVault/SecurityUserVaultLookup.ts, #10632);
+ *   - a request whose client address is still hidden names the project's
+ *     rule that hid it (ScrubbedClientAddresses, #10397).
+ *
+ * Each span's events are read with the proxies the project trusts
+ * (SecurityTrustedProxies, #10416): a client address one of them forwarded
+ * is the event's, one the request only claims is kept as a claim.
  *
  * Each of those reads is bounded and failure-tolerant: one that fails is
  * logged and the events are stored as the spans said them.
@@ -157,8 +187,20 @@ export default class TraceSecurityScan {
 
     const events: Array<NormalizedSecurityEvent> = [];
 
+    /*
+     * An attack is blamed on an address its sender could not have written:
+     * the connection's own, or one a proxy the project trusts forwarded
+     * (#10416).
+     */
+    const trustedProxies: TrustedProxies =
+      rows.length > 0
+        ? await SecurityTrustedProxies.getForProject(data.window.projectId)
+        : NO_TRUSTED_PROXIES;
+
     for (const row of rows) {
-      events.push(...buildTraceSecurityEvents(toTraceScanSpan(row)));
+      events.push(
+        ...buildTraceSecurityEvents(toTraceScanSpan(row), { trustedProxies }),
+      );
     }
 
     return {
@@ -173,9 +215,20 @@ export default class TraceSecurityScan {
   public static async prepareEvents(data: {
     projectId: ObjectID;
     events: Array<NormalizedSecurityEvent>;
+    // The scan's memory of what each app answered (#11036); the page alone without it.
+    siteMemory?: SensitiveFileSiteMemoryStore | undefined;
   }): Promise<Array<NormalizedSecurityEvent>> {
-    const events: Array<NormalizedSecurityEvent> =
+    /*
+     * A request for a file that holds secrets whose span says nothing of
+     * what was sent is decided by what the app answered the page's other
+     * requests (#10912) and, for a day, the pages and scans before it
+     * (#11036), or is no event (SensitiveFileAnswers).
+     */
+    const unjudged: Array<NormalizedSecurityEvent> =
       await this.leaveRequestsToTheirLogs(data);
+    const events: Array<NormalizedSecurityEvent> = data.siteMemory
+      ? await data.siteMemory.judge(unjudged)
+      : judgeSensitiveFileAnswers(unjudged);
 
     await this.markFetchedForgeries({ projectId: data.projectId, events });
 
@@ -184,6 +237,29 @@ export default class TraceSecurityScan {
       events: events.filter((event: NormalizedSecurityEvent): boolean => {
         return signalOf(event) === SecurityTelemetrySignal.WebAttack;
       }),
+    });
+
+    // A probe of a secret file the app answered with its own page reached nothing (#10912).
+    keepSensitiveFileOutcomes(events);
+
+    /*
+     * A client address a Hash rule hid names the address behind its token
+     * (#10395), before the rule that hid an address still hidden is named.
+     */
+    await SecurityAddressVaultLookup.nameHashedAddresses({
+      projectId: data.projectId,
+      events,
+    });
+
+    // A user a Hash rule hid names the user behind its token (#10632).
+    await SecurityUserVaultLookup.nameHashedUsers({
+      projectId: data.projectId,
+      events,
+    });
+
+    await ScrubbedClientAddresses.nameScrubRules({
+      projectId: data.projectId,
+      events,
     });
 
     return events;

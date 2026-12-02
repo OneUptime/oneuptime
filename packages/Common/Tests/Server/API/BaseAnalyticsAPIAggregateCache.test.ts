@@ -30,6 +30,7 @@ import Permission, {
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import Timezone from "../../../Types/Timezone";
 import UserType from "../../../Types/UserType";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 
@@ -119,16 +120,22 @@ function buildAggregateBody(data: {
   aggregateColumnName: string;
   query?: JSONObject | undefined;
   groupBy?: JSONObject | undefined;
+  // The reader's zone the dashboard sends with a day or longer (#7277).
+  timezone?: Timezone | undefined;
+  startTimestamp?: Date | undefined;
+  endTimestamp?: Date | undefined;
 }): JSONObject {
   return {
     aggregateBy: JSONFunctions.serialize({
       aggregateColumnName: data.aggregateColumnName,
       aggregationType: AggregationType.Count,
       aggregationTimestampColumnName: "time",
-      startTimestamp: new Date("2026-09-17T00:00:00.000Z"),
-      endTimestamp: new Date("2026-09-18T00:00:00.000Z"),
+      startTimestamp:
+        data.startTimestamp || new Date("2026-09-17T00:00:00.000Z"),
+      endTimestamp: data.endTimestamp || new Date("2026-09-18T00:00:00.000Z"),
       query: data.query || {},
       ...(data.groupBy ? { groupBy: data.groupBy } : {}),
+      ...(data.timezone ? { timezone: data.timezone } : {}),
       limit: 10,
       skip: 0,
     } as JSONObject),
@@ -797,6 +804,91 @@ describe("BaseAnalyticsAPI aggregate cache authorization", () => {
   });
 
   /*
+   * The reader's zone moves where every day bucket starts (#7277): readers
+   * in two zones get two different answers to the same request, so they
+   * never share a slot, and the zone reaches the read with the request.
+   */
+  test("readers in two zones never share a slot, and each zone reaches the read", async () => {
+    const tenantPermissions: Dictionary<UserTenantAccessPermission> = {
+      [PROJECT_ID.toString()]: buildTenantPermissions(PROJECT_ID, [
+        grant(Permission.ProjectMember),
+      ]),
+    };
+
+    cacheRead.mockResolvedValue(null);
+
+    await callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          timezone: Timezone.AmericaNew_York,
+        }),
+        tenantPermissions,
+      }),
+    });
+
+    expect(cacheWrite).toHaveBeenCalledTimes(1);
+    const newYorkKey: string = cacheWrite.mock.calls[0]![1];
+
+    cacheRead.mockImplementation(
+      async (_namespace: string, key: string): Promise<JSONObject | null> => {
+        return key === newYorkKey ? CACHED_BODY : null;
+      },
+    );
+
+    for (const otherZone of [Timezone.AsiaTokyo, undefined]) {
+      const result: CallResult = await callAggregateRoute({
+        uri: "/monitor-log/aggregate",
+        req: buildMemberRequest({
+          body: buildAggregateBody({
+            aggregateColumnName: "time",
+            query: { projectId: PROJECT_ID },
+            timezone: otherZone,
+          }),
+          tenantPermissions,
+        }),
+      });
+
+      expect(result.sentBody).toEqual(LIVE_BODY);
+    }
+
+    const keysRead: Array<string> = cacheRead.mock.calls.map(
+      (call: Array<unknown>): string => {
+        return call[1] as string;
+      },
+    );
+    expect(new Set(keysRead).size).toBe(3);
+
+    const zonesRead: Array<unknown> = (
+      monitorLogService.aggregateBy as unknown as jest.Mock
+    ).mock.calls.map((call: Array<unknown>): unknown => {
+      return (call[0] as JSONObject)["timezone"];
+    });
+    expect(zonesRead).toEqual([
+      Timezone.AmericaNew_York,
+      Timezone.AsiaTokyo,
+      undefined,
+    ]);
+
+    // The same zone again is the same slot.
+    const again: CallResult = await callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          timezone: Timezone.AmericaNew_York,
+        }),
+        tenantPermissions,
+      }),
+    });
+
+    expect(again.sentBody).toEqual(CACHED_BODY);
+  });
+
+  /*
    * A security event search that reads a watchlist (#5391): the list's
    * values, and whether the caller may read the list, are read with the
    * aggregate itself - a cached answer would skip both, and would go on
@@ -837,5 +929,108 @@ describe("BaseAnalyticsAPI aggregate cache authorization", () => {
     expect((query["attributes"] as JSONObject)["src.user"]).toBeInstanceOf(
       OnWatchlist,
     );
+  });
+
+  test("snaps rolling-window timestamps to window-scaled buckets and coalesces concurrent misses with SingleFlight", async () => {
+    const tenantPermissions: Dictionary<UserTenantAccessPermission> = {
+      [PROJECT_ID.toString()]: buildTenantPermissions(PROJECT_ID, [
+        grant(Permission.ProjectMember),
+      ]),
+    };
+
+    const backingCache: Map<string, JSONObject> = new Map<string, JSONObject>();
+    cacheRead.mockImplementation(
+      async (_namespace: string, key: string): Promise<JSONObject | null> => {
+        return backingCache.get(key) || null;
+      },
+    );
+    cacheWrite.mockImplementation(
+      async (
+        _namespace: string,
+        key: string,
+        body: JSONObject,
+      ): Promise<void> => {
+        backingCache.set(key, body);
+      },
+    );
+
+    // Two 1-hour rolling windows 6 seconds apart inside the same 15s bucket share one slot.
+    await callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          startTimestamp: new Date("2026-06-15T11:00:02.000Z"),
+          endTimestamp: new Date("2026-06-15T12:00:02.000Z"),
+        }),
+        tenantPermissions,
+      }),
+    });
+
+    await callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          startTimestamp: new Date("2026-06-15T11:00:08.500Z"),
+          endTimestamp: new Date("2026-06-15T12:00:08.500Z"),
+        }),
+        tenantPermissions,
+      }),
+    });
+
+    expect(monitorLogService.aggregateBy).toHaveBeenCalledTimes(1);
+    expect(cacheWrite).toHaveBeenCalledTimes(1);
+    expect(cacheWrite.mock.calls[0]![3]).toEqual({ expiresInSeconds: 15 });
+
+    /*
+     * A 7-day rolling window uses 5-minute snapping and 60s TTL, and concurrent
+     * cache misses coalesce onto a single aggregateBy call via SingleFlight.
+     */
+    let releaseAggregate!: () => void;
+    const gate: Promise<void> = new Promise<void>((resolve: () => void) => {
+      releaseAggregate = resolve;
+    });
+    (
+      monitorLogService.aggregateBy as unknown as ReturnType<typeof jest.fn>
+    ).mockImplementationOnce(async (): Promise<JSONObject> => {
+      await gate;
+      return LIVE_BODY;
+    });
+
+    const p1: Promise<CallResult> = callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          startTimestamp: new Date("2026-06-08T12:01:00.000Z"),
+          endTimestamp: new Date("2026-06-15T12:01:00.000Z"),
+        }),
+        tenantPermissions,
+      }),
+    });
+    const p2: Promise<CallResult> = callAggregateRoute({
+      uri: "/monitor-log/aggregate",
+      req: buildMemberRequest({
+        body: buildAggregateBody({
+          aggregateColumnName: "time",
+          query: { projectId: PROJECT_ID },
+          startTimestamp: new Date("2026-06-08T12:03:30.000Z"),
+          endTimestamp: new Date("2026-06-15T12:03:30.000Z"),
+        }),
+        tenantPermissions,
+      }),
+    });
+
+    releaseAggregate();
+    const [res1, res2]: [CallResult, CallResult] = await Promise.all([p1, p2]);
+    expect(res1.sentBody).toEqual(LIVE_BODY);
+    expect(res2.sentBody).toEqual(LIVE_BODY);
+    // Only 1 additional aggregateBy call for the two concurrent misses.
+    expect(monitorLogService.aggregateBy).toHaveBeenCalledTimes(2);
+    expect(cacheWrite.mock.calls[1]![3]).toEqual({ expiresInSeconds: 60 });
   });
 });

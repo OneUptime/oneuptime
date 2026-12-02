@@ -11,7 +11,7 @@
 
 ## 开始之前
 
-项目所有者和管理员可以创建和编辑所有仪表板。其他人需要团队权限：创建仪表板需要 `CreateDashboard` ，修改仪表板需要 `EditDashboard` 。项目成员和查看者无需这两个权限即可阅读仪表板。无权编辑仪表板的人仍然可以打开它的 **⋯** 菜单，其中的 **编辑仪表板** 处于锁定状态，并说明需要哪个权限。
+项目所有者和项目管理员可以创建和编辑所有仪表板。其他人需要团队权限：创建仪表板需要 `CreateDashboard` ，修改仪表板需要 `EditDashboard` 。项目成员和查看者无需这两个权限即可阅读仪表板。无权编辑仪表板的人仍然可以打开它的 **⋯** 菜单，其中的 **编辑仪表板** 处于锁定状态，并说明需要哪个权限。
 
 ## 新建仪表板
 
@@ -37,11 +37,13 @@
 
 | 类别 | 模板 |
 | --- | --- |
-| 监控与 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 监控与 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件响应 | Incident Dashboard, Alert Dashboard |
-| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推荐** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。模板只是起点，而不是关联：仪表板创建后，你可以随意修改。之后模板不会再更新它。
+
+每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。
 
 ## 编辑与保存
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-在你保存之前，更改只属于你自己。编辑期间不会保存任何内容，所以其他人看到的仍然是原来的仪表板。
+在你保存之前，更改只属于你自己。编辑期间不会保存任何内容，所以其他人看到的仍然是原来的仪表板。一旦有任何更改，工具栏上的 **编辑中** 就会变为 **未保存的更改** 。
 
 - **保存更改** 会一次性保存小部件、它们的位置和大小、变量以及默认时间范围和自动刷新，然后回到查看模式。如果保存被拒绝，例如因为你在此期间失去了权限，你会带着更改留在编辑模式，网格上方会显示原因。
-- **取消** 会先询问，因为它会丢弃你的更改： **放弃更改** 回到已保存的仪表板， **继续编辑** 则让你回到工作中。
+- **取消** 会回到查看模式。如果你更改了内容，它会先询问，因为它会丢弃你的更改： **放弃更改** 回到已保存的仪表板， **继续编辑** 则让你回到工作中。
+
+带着未保存的更改离开仪表板时，也会先询问。点击侧边菜单、面包屑导航或顶部栏中的链接，或者浏览器的后退和前进按钮，会打开 **不保存就离开？** 对话框，提供三个选择： **保存更改** 会保存仪表板，然后继续前往你要打开的页面， **继续编辑** 留在仪表板上并保留你的更改， **放弃更改** 则不保存就继续前往。如果保存被拒绝，你会留在仪表板上，对话框会说明原因。关闭或重新加载标签页时，浏览器会用自己的对话框询问。为编辑而打开但没有任何更改的仪表板不会询问，刚刚保存过的仪表板也不会。
 
 编辑期间，自动刷新会暂停，放大后的时间范围会回到你选择的范围。
 
@@ -76,7 +80,7 @@ flowchart TB
 
 ### 设置显示内容
 
-设置对话框会在设置上方显示小部件的 **Live Preview** ，预览会跟随你的每一次修改。选择小部件读取的内容（指标查询、过滤器、文本）和外观，然后点击 **完成** 。
+设置对话框会在设置上方显示小部件的 **Live Preview** ，预览会跟随你的每一次修改。选择小部件读取的内容（指标查询、过滤器、文本）和外观，然后点击 **应用** 以保留更改，或点击 **取消** 以放弃对该小部件的编辑。
 
 ### 放到位
 
@@ -132,7 +136,13 @@ flowchart TB
 
 ## 全屏
 
-**⋯ → 全屏** 会在整个屏幕上显示仪表板的小部件，适合墙上的显示器或会议。按 Esc 退出。
+全屏只在整个屏幕上显示仪表板：它的工具栏和小部件，周围没有顶部栏、侧边菜单或面包屑导航。一切都和在仪表板页面上一样可用，可用的人也一样：编辑、添加和删除小部件、时间范围、自动刷新和变量。
+
+- 仪表板工具栏末尾的方形按钮 **全屏**，或 **⋯ → 全屏**，会以全屏显示仪表板。浏览器允许时，浏览器也会进入全屏。
+- 仪表板的 **⋯** 菜单，或 **仪表板** 列表中每一行的 **⋯** 菜单里的 **在新标签页中打开**，会在单独的标签页中以全屏打开仪表板。在那个标签页中，**填满屏幕** 会让浏览器也进入全屏。
+- **退出全屏** 或 Esc 会回到仪表板页面，同时让浏览器退出全屏。使用 **填满屏幕** 之后，第一次按 Esc 只会让浏览器退出全屏。
+
+全屏显示的仪表板有自己的地址，以 `?view=full-screen` 结尾：把它加入书签，或在墙上的显示器上打开，仪表板就会以全屏打开。要在一个屏幕上依次显示多个仪表板，请使用[播放列表](/docs/dashboards/playlists)。
 
 ## 让仪表板经久耐用的建议
 

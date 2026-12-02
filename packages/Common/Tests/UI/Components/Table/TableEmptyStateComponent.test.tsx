@@ -10,6 +10,7 @@ import {
 import * as React from "react";
 import IconProp from "../../../../Types/Icon/IconProp";
 import TableEmptyState, {
+  TABLE_EMPTY_STATE_ACTION_BUTTON_CLASS_NAME,
   TABLE_EMPTY_STATE_KIND_STYLES,
   TABLE_EMPTY_STATE_TEST_ID,
   TableEmptyStateActionStyle,
@@ -430,6 +431,47 @@ describe("the actions", () => {
     expect(row.querySelector("div")!.className).toContain("w-full");
     expect(row.querySelector("div")!.className).toContain("sm:w-auto");
   });
+
+  /*
+   * A Button has no width of its own (#9128): on a 390px phone a part's
+   * Try again sat in the middle of its card at its words' width, under a
+   * column the card's width (ProxmoxPages.spec.ts measures it). Each
+   * button takes its box's width there, and a locked one's wrapper, which
+   * carries its reason, takes it from the button.
+   */
+  test("on a phone each action's button takes its box's width, a locked one's wrapper too", () => {
+    render(
+      <TableEmptyState
+        kind={TableEmptyStateKind.Error}
+        title="Couldn't load this node"
+        actions={[
+          { title: "Try again", dataTestId: "refresh", onClick: () => {} },
+          {
+            title: "Create Label",
+            disabled: true,
+            tooltip: "You do not have permission to create this Label.",
+            dataTestId: "create-label",
+            onClick: () => {},
+          },
+          {
+            title: "Read the docs",
+            style: TableEmptyStateActionStyle.Link,
+            dataTestId: "docs",
+            onClick: () => {},
+          },
+        ]}
+      />,
+    );
+
+    expect(TABLE_EMPTY_STATE_ACTION_BUTTON_CLASS_NAME).toBe("max-sm:w-full");
+    expect(screen.getByTestId("refresh")).toHaveClass("max-sm:w-full");
+    expect(screen.getByTestId("create-label")).toHaveClass("max-sm:w-full");
+    expect(screen.getByTestId("create-label-disabled-wrapper")).toHaveClass(
+      "max-sm:w-full",
+    );
+    // A link keeps its words' width: it is no button to tap.
+    expect(screen.getByTestId("docs")).not.toHaveClass("max-sm:w-full");
+  });
 });
 
 describe("the body", () => {
@@ -578,7 +620,7 @@ describe("an action that is running", () => {
 describe("the note", () => {
   test("is small print under the actions, translated", () => {
     dictionary = {
-      "You don't have permission to create these. Ask a project admin for access.":
+      "You don't have permission to create these. Ask a Project Admin for access.":
         "Sie haben keine Berechtigung, diese zu erstellen.",
     };
 
@@ -586,7 +628,7 @@ describe("the note", () => {
       <TableEmptyState
         kind={TableEmptyStateKind.Empty}
         title="No labels yet"
-        note="You don't have permission to create these. Ask a project admin for access."
+        note="You don't have permission to create these. Ask a Project Admin for access."
       />,
     );
 
@@ -629,6 +671,29 @@ describe("its size and hooks", () => {
 
     expect(screen.getByTestId(ROOT).className).toContain("py-8");
     expect(screen.getByTestId(ROOT).className).not.toContain("py-12");
+  });
+
+  test("a table's state has room at its sides from sm up; a card's body, which the card pads, room above and below only", () => {
+    const { unmount } = render(
+      <TableEmptyState
+        kind={TableEmptyStateKind.Empty}
+        title="No labels yet"
+      />,
+    );
+
+    expect(screen.getByTestId(ROOT)).toHaveClass("sm:px-6", "py-12");
+    unmount();
+
+    render(
+      <TableEmptyState
+        kind={TableEmptyStateKind.Empty}
+        title="No cost data from this cluster yet"
+        isCardBody={true}
+      />,
+    );
+
+    expect(screen.getByTestId(ROOT)).toHaveClass("py-12");
+    expect(screen.getByTestId(ROOT).className).not.toMatch(/px-/);
   });
 
   test("a caller's own test id names every part", () => {

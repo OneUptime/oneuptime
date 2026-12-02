@@ -563,7 +563,7 @@ describe("Every item in a table's menus has an icon", () => {
   });
 
   describe("the card header's ⋯ menu", () => {
-    test("Documentation, Watch Demo, Help, Refresh, Filter and Columns each have their icon", async () => {
+    test("Documentation, Watch Demo, Help, Refresh and Columns each have their icon while Filter sits on the toolbar", async () => {
       renderTable({
         isViewable: true,
         documentationLink: Route.fromString("/docs/monitor/monitor-secrets"),
@@ -576,6 +576,12 @@ describe("Every item in a table's menus has an icon", () => {
 
       await waitForRows();
 
+      const filterButton: HTMLElement = screen.getByTestId(
+        "model-table-filter-button",
+      );
+
+      expect(filterButton).toHaveAccessibleName("Filter");
+
       const menu: HTMLElement = await openHeaderMenu();
 
       expect(getMenuItemsWithoutAnIcon(menu)).toEqual([]);
@@ -583,7 +589,9 @@ describe("Every item in a table's menus has an icon", () => {
       expectGlyph(menu, "Watch Demo", IconProp.Play);
       expectGlyph(menu, "Help", IconProp.Help);
       expectGlyph(menu, "Refresh", IconProp.Refresh);
-      expectGlyph(menu, "Filter", IconProp.Filter);
+      expect(
+        within(menu).queryByRole("menuitem", { name: "Filter" }),
+      ).toBeNull();
       expectGlyph(menu, "Columns", IconProp.TableCells);
     });
 

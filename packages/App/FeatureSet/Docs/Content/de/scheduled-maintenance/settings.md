@@ -19,10 +19,11 @@ Die Konfiguration der Wartung liegt in **Geplante Wartung**, nicht in den **Proj
 | **Runbook-Regeln** | Startet Runbooks für passende Ereignisse.                           |
 | **Beschriftungsregeln** | Fügt passenden Ereignissen Beschriftungen hinzu.               |
 | **Erinnerungsregeln** | Erinnert Eigentümer in einem Intervall, bis ein Ereignis abgeschlossen ist. |
+| **Audit-Protokolle** | Listet, wer eine dieser Regeln erstellt, geändert oder gelöscht hat und wann. |
 
-Der Abschnitt **Einstellungen** enthält **Ereignisstatus**, behandelt unter [Wartungsstatus](/docs/scheduled-maintenance/states), **Ereignis-Vorlagen**, behandelt unter [Vorlagen & wiederkehrende Ereignisse](/docs/scheduled-maintenance/templates), dann **Notiz-Vorlagen**, **Benutzerdefinierte Felder**, **Messungen**, **Kalendereinstellungen** und **Nummerierung**. **Kalendereinstellungen** wird unter [Wartungskalender](/docs/scheduled-maintenance/calendar#externe-kalender) behandelt, der Rest unten.
+Der Abschnitt **Einstellungen** enthält **Wartungsstatus**, behandelt unter [Wartungsstatus](/docs/scheduled-maintenance/states), **Wartungsvorlagen**, behandelt unter [Vorlagen & wiederkehrende Ereignisse](/docs/scheduled-maintenance/templates), dann **Notiz-Vorlagen**, **Genehmigung öffentlicher Notizen**, **Benutzerdefinierte Felder**, **Messungen**, **Kalendereinstellungen** und **Nummerierung**. **Kalendereinstellungen** wird unter [Wartungskalender](/docs/scheduled-maintenance/calendar#externe-kalender) behandelt, der Rest unten.
 
-Der Abschnitt **Arbeitsbereich** enthält die Slack- und Microsoft-Teams-Regeln, die Ereignisse in Kanäle posten. Siehe [Slack](/docs/workspace-connections/slack#benachrichtigungsregeln) und [Microsoft Teams](/docs/workspace-connections/microsoft-teams#benachrichtigungsregeln).
+Der Abschnitt **Arbeitsbereich** enthält die Slack- und Microsoft-Teams-Regeln, die Ereignisse in Kanäle posten: jedes Ereignis, sobald es erstellt wird, dann seine Statusänderungen, Notizen, hinzugefügten und entfernten Eigentümer und Erinnerungen, je nachdem, was die Regel in ihrem Schritt **Aktualisierungen** auswählt. Siehe [Slack](/docs/workspace-connections/slack#benachrichtigungsregeln) und [Microsoft Teams](/docs/workspace-connections/microsoft-teams#benachrichtigungsregeln).
 
 ## Die Regeln, die ein neues Ereignis durchläuft
 
@@ -39,18 +40,18 @@ Die Regeln unterscheiden sich darin, wie mehrere Treffer aufgelöst werden:
 - **Eigentümerregeln**, **Beschriftungsregeln** und **Runbook-Regeln** wirken alle, wenn sie passen. Eigentümer und Beschriftungen, die mehrere Regeln hinzufügen, werden einmal hinzugefügt.
 - **Erinnerungsregeln** werden von oben nach unten in ihrer Liste geprüft, und der erste Treffer gewinnt. Ziehen Sie eine Regel, um ihren Platz zu ändern; eine neue Regel kommt ans Ende.
 
-Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** in ihrem Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein rotes **Deaktiviert**. Eigentümer-, Beschriftungs- und Runbook-Regeln wirken auf Ereignisse, die nach dem Speichern erstellt werden. Um eine Eigentümer- oder Beschriftungsregel auf die Ereignisse anzuwenden, die Sie schon haben, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now).
+Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** in ihrem Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein graues **Deaktiviert**. Eigentümer-, Beschriftungs- und Runbook-Regeln wirken auf Ereignisse, die nach dem Speichern erstellt werden. Um eine Eigentümer- oder Beschriftungsregel auf die Ereignisse anzuwenden, die Sie schon haben, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now).
 
 ## Eigentümer- und Beschriftungsregeln
 
 **Eigentümerregeln** fügen neuen passenden Ereignissen Eigentümer-Benutzer und -Teams hinzu, und **Beschriftungsregeln** fügen Beschriftungen hinzu. Das Erstellen braucht zwei Schritte: **Übereinstimmung**, die Bedingungen, dann **Eigentümer** oder **Beschriftungen**, was die Regel hinzufügt.
 
-| Bedingung                                                       | Passt auf                                                                  |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitore**, **Ereignis-Beschriftungen**, **Überwachungs-Beschriftungen** | Ereignisse mit einem der gewählten Monitore oder einer der gewählten Beschriftungen. |
-| **Ereignistitel**, **Ereignisbeschreibung**, **Überwachungsname**, **Überwachungsbeschreibung** | Ein Muster, als regulärer Ausdruck, ohne Beachtung der Groß- und Kleinschreibung. |
+Im Schritt **Übereinstimmung** steht **Gilt für** auf **Alle Wartungsereignisse**: Die Regel wirkt auf jedes neue Ereignis. Um sie einzugrenzen, wählen Sie **Nur Wartungsereignisse, die den Bedingungen entsprechen**, füllen die Bedingung aus, die sich öffnet, und klicken für jede weitere auf **Bedingung hinzufügen**. Bei zwei oder mehr Bedingungen wählen Sie **Alle müssen zutreffen**, wobei jede Bedingung gelten muss, oder **Eine muss zutreffen**, wobei eine genügt.
 
-Eine Regel passt nur, wenn jede ausgefüllte Bedingung zutrifft; eine leer gelassene Bedingung wird übersprungen.
+| Bedingung                                                       | Vergleicht mit                                                             |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitore**, **Ereignis-Beschriftungen**, **Überwachungs-Beschriftungen** | **Hat eines von**, **Hat alle von** oder **Hat keines von** den Monitoren oder Beschriftungen, die Sie wählen. |
+| **Ereignistitel**, **Ereignisbeschreibung**, **Überwachungsname**, **Überwachungsbeschreibung** | **Enthält**, **Enthält nicht**, **Gleich**, **Ungleich**, **Beginnt mit**, **Endet mit**, ohne Beachtung der Groß-/Kleinschreibung, oder **Entspricht Muster** und **Entspricht nicht dem Muster**, für einen regulären Ausdruck oder einen Platzhalter `*`. |
 
 - **Eine Regel kann erben.** Eingeklappt unter **Eigentümer erben** oder **Beschriftungen erben** geben sechs Schalter die Eigentümer oder Beschriftungen der Monitore, Hosts, Kubernetes-Cluster, Docker-Hosts, Podman-Hosts und Dienste des Ereignisses weiter.
 - **Eine neue Regel muss etwas hinzufügen**: Wählen Sie mindestens einen Eigentümer oder eine Beschriftung, oder schalten Sie einen Schalter ein.
@@ -69,7 +70,7 @@ Eine Regel passt nur, wenn jede ausgefüllte Bedingung zutrifft; eine leer gelas
 :::steps
 ### Wählen, an welche Ereignisse erinnert wird
 
-Klicken Sie auf **Erinnerungsregel für geplante Wartungen erstellen**. Lassen Sie unter **Übereinstimmung** die Auswahl **Alle geplanten Wartungsereignisse** stehen, um an jedes Ereignis zu erinnern, oder wählen Sie **Nur geplante Wartungsereignisse, die den Bedingungen entsprechen** und dann die **Beschriftungen**, für die sie gilt.
+Klicken Sie auf **Erinnerungsregel für geplante Wartungen erstellen**. Lassen Sie unter **Übereinstimmung** die Auswahl **Alle Wartungsereignisse** stehen, um an jedes Ereignis zu erinnern, oder wählen Sie **Nur Wartungsereignisse, die den Bedingungen entsprechen** und dann die **Beschriftungen**, für die sie gilt.
 
 ### Das Intervall festlegen
 
@@ -92,7 +93,11 @@ Diese Erinnerungen sind für Ihr Team. Die Erinnerungen, die die Abonnenten Ihre
 
 ### Notizvorlagen
 
-**Geplante Wartung → Einstellungen → Notiz-Vorlagen** enthält vorgefertigte Texte für Wartungs-Updates. Die Karte **Vorlagen für öffentliche oder private Notizen für geplante Wartungsereignisse** listet sie auf; **Notizvorlage für geplante Wartungen erstellen** fragt nach einem **Vorlagenname**, einer **Vorlagenbeschreibung** und der **Notiz**. Eine Vorlage wird angeboten, wenn jemand eine öffentliche oder private Notiz zu einem Ereignis schreibt und wenn jemand seinen Status ändert, und ihr Text lässt sich vor dem Posten bearbeiten. Anders als Notizvorlagen für Vorfälle füllen Notizvorlagen für Wartungen keine Variablen aus.
+**Geplante Wartung → Einstellungen → Notiz-Vorlagen** enthält vorgefertigte Texte für Wartungs-Updates. Die Karte **Öffentliche oder private Notizvorlagen für Wartungsereignisse** listet sie auf; **Notizvorlage für geplante Wartungen erstellen** fragt nach einem **Vorlagenname**, einer **Vorlagenbeschreibung** und der **Notiz**. Eine Vorlage wird angeboten, wenn jemand eine öffentliche oder private Notiz zu einem Ereignis schreibt und wenn jemand seinen Status ändert, und ihr Text lässt sich vor dem Posten bearbeiten. Anders als Notizvorlagen für Vorfälle füllen Notizvorlagen für Wartungen keine Variablen aus.
+
+### Genehmigung öffentlicher Notizen
+
+**Geplante Wartung → Einstellungen → Genehmigung öffentlicher Notizen** lässt die öffentlichen Notizen von Wartungsereignissen genehmigen, bevor sie veröffentlicht werden. Die Seite funktioniert wie die der Vorfälle, mit eigenem Schalter und eigenen Schritten: Schalten Sie **Genehmigung verlangen, bevor öffentliche Notizen veröffentlicht werden** ein und wählen Sie unter **Wer genehmigt**, wer genehmigt. So können Wartungsnotizen eine Genehmigung brauchen, während Vorfallnotizen keine brauchen, oder von anderen Personen genehmigt werden. Nur **Projektinhaber** und **Projektadministrator** können sie ändern. Siehe [Genehmigung öffentlicher Notizen](/docs/incidents/settings#genehmigung-öffentlicher-notizen) für die Schritte und [Genehmigung öffentlicher Notizen](/docs/incidents/notes-owners-and-feed#genehmigung-öffentlicher-notizen) dafür, was eine Notiz tut, während sie wartet.
 
 ### Benutzerdefinierte Felder
 
@@ -113,7 +118,7 @@ Die Karte **Nächste Nummer** darunter legt die Nummer fest, die das nächste Er
 
 ## Workflows
 
-Jedes Wartungsmodell hat Workflow-Trigger und -Aktionen, nach ihm benannt: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** und **On Delete Scheduled Maintenance Event**, dasselbe für **Scheduled Maintenance State Timeline** und die anderen, und Aktionen wie **Create One Scheduled Maintenance Event** und **Update One Scheduled Maintenance Event**. Definitionen benutzerdefinierter Felder und Messwerte sind die Ausnahmen: Sie haben keine Workflow-Schritte. Siehe [Workflows – Übersicht](/docs/workflows/index).
+Jedes Wartungsmodell hat Workflow-Trigger und -Aktionen, nach ihm benannt: **Bei Erstellung: Wartungsereignis**, **Bei Aktualisierung: Wartungsereignis**, **Bei Erstellung oder Aktualisierung: Wartungsereignis** und **Bei Löschung: Wartungsereignis**, dasselbe für **Scheduled Maintenance State Timeline** und die anderen, und Aktionen wie **Wartungsereignis erstellen (einzeln)** und **Wartungsereignis aktualisieren (einzeln)**. Definitionen benutzerdefinierter Felder und Messwerte sind die Ausnahmen: Sie haben keine Workflow-Schritte. Siehe [Workflows – Übersicht](/docs/workflows/index).
 
 ## Wer sie ändern darf
 
@@ -128,7 +133,7 @@ Regeln, benutzerdefinierte Felder und Messungen erfordern **Projektinhaber** ode
 ## Fehlerbehebung
 
 :::details Eine Eigentümerregel hat einem neuen Ereignis niemanden hinzugefügt
-Öffnen Sie die Regel und prüfen Sie ihre Bedingungen: Jede ausgefüllte Bedingung muss zutreffen. Ein Titelmuster ist ein regulärer Ausdruck, daher passt `db upgrade` nicht auf „DB-Upgrade“; schreiben Sie `db.upgrade`. Eine Regel wirkt außerdem nur auf Ereignisse, die nach ihrem Speichern erstellt werden: Nutzen Sie **Jetzt ausführen** für die, die Sie schon haben.
+Öffnen Sie die Regel und prüfen Sie ihre Bedingungen: Bei **Alle müssen zutreffen** muss jede von ihnen zutreffen. Text wird so verglichen, wie er geschrieben ist, nur ohne Beachtung der Groß-/Kleinschreibung, daher passt **Enthält** `db upgrade` nicht auf „DB-Upgrade“; wählen Sie **Entspricht Muster** und schreiben Sie `db.upgrade`. Eine Regel wirkt außerdem nur auf Ereignisse, die nach ihrem Speichern erstellt werden: Nutzen Sie **Jetzt ausführen** für die, die Sie schon haben.
 :::
 
 :::details Eigentümer haben keine Erinnerung erhalten
@@ -138,8 +143,8 @@ Prüfen Sie, ob eine Erinnerungsregel auf die Beschriftungen des Ereignisses pas
 ## Nächste Schritte
 
 :::cards
-- [Wartungsstatus](/docs/scheduled-maintenance/states): Die Seite Ereignisstatus und was jeder Status bewirkt.
-- [Vorlagen & wiederkehrende Ereignisse](/docs/scheduled-maintenance/templates): Die Seite Ereignis-Vorlagen im Detail.
+- [Wartungsstatus](/docs/scheduled-maintenance/states): Die Seite Wartungsstatus und was jeder Status bewirkt.
+- [Vorlagen & wiederkehrende Ereignisse](/docs/scheduled-maintenance/templates): Die Seite Wartungsvorlagen im Detail.
 - [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules): Das Regelformular, Schritt für Schritt.
 - [Benachrichtigungseinstellungen](/docs/notifications/notification-settings): Wie jeder Eigentümer wählt, was ihn erreicht.
 :::

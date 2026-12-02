@@ -1,13 +1,20 @@
+import {
+  TELEMETRY_SERVICE_PICKER,
+  INFRASTRUCTURE_ENTITY_PICKER,
+} from "../TelemetryScopePickers";
 import MonitorStepTraceMonitor, {
   MonitorStepTraceMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepTraceMonitor";
-import Service from "Common/Models/DatabaseModels/Service";
-import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import React, { FunctionComponent, ReactElement } from "react";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
+import {
+  CustomElementProps,
+  FormFieldCollapsibleSection,
+} from "Common/UI/Components/Forms/Types/Field";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import LogGroupByAttributesInput from "../LogMonitor/LogGroupByAttributesInput";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
 import { FOLDED_SECTION_LINE } from "Common/UI/Components/FoldedSection/FoldedSectionVariant";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -41,8 +48,6 @@ export interface ComponentProps {
     monitorStepTraceMonitor: MonitorStepTraceMonitor,
   ) => void;
   attributeKeys: Array<string>;
-  telemetryServices: Array<Service>;
-  telemetryEntities?: Array<InventoryItem> | undefined;
   isLoadingAttributeKeys?: boolean | undefined;
   attributeValueSuggestions?: Record<string, Array<string>> | undefined;
   loadingAttributeValueKeys?: Array<string> | undefined;
@@ -105,15 +110,8 @@ const TraceMonitorStepForm: FunctionComponent<ComponentProps> = (
               telemetryServiceIds: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: props.telemetryServices.map(
-              (telemetryService: Service) => {
-                return {
-                  label: telemetryService.name!,
-                  value: telemetryService.id?.toString() || "",
-                };
-              },
-            ),
-            title: "Filter by Telemetry Service",
+            dropdownModal: TELEMETRY_SERVICE_PICKER,
+            title: "Filter by Service",
             description:
               "Only spans from these services. Empty: every service.",
             hideOptionalLabel: true,
@@ -124,18 +122,7 @@ const TraceMonitorStepForm: FunctionComponent<ComponentProps> = (
               entityKeys: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: (props.telemetryEntities || []).map(
-              (telemetryEntity: InventoryItem) => {
-                return {
-                  label: `${
-                    telemetryEntity.displayName ||
-                    telemetryEntity.entityKey ||
-                    ""
-                  } (${telemetryEntity.entityType || ""})`,
-                  value: telemetryEntity.entityKey || "",
-                };
-              },
-            ),
+            dropdownModal: INFRASTRUCTURE_ENTITY_PICKER,
             title: "Filter by Infrastructure Entity",
             description:
               "Only spans from these hosts, clusters or other infrastructure. Empty: all of it.",
@@ -158,6 +145,59 @@ const TraceMonitorStepForm: FunctionComponent<ComponentProps> = (
               "Only spans whose attributes match all of these. Empty: any attributes.",
             hideOptionalLabel: true,
             collapsibleSection: MORE_TRACE_FILTERS,
+          },
+          /*
+           * A Traces monitor counts spans, so a count of slow ones is how it
+           * alerts on latency: a mobile app's Slow Cold Start counts the
+           * AppStart spans of 5,000 ms or more. Folded with the other
+           * filters, whose header names it as a chip once it is set.
+           */
+          {
+            field: {
+              minimumDurationInMs: true,
+            },
+            fieldType: FormFieldSchemaType.Number,
+            title: "Takes at least (ms)",
+            description:
+              "Only spans that took this long or longer, such as 5000 for a five-second cold start. Empty: any duration.",
+            placeholder: "5000",
+            hideOptionalLabel: true,
+            collapsibleSection: MORE_TRACE_FILTERS,
+          },
+          /*
+           * One alert per group (#9711): per install of a mobile app, as
+           * Device Stopped Reporting groups by app.installation.id. Folded
+           * with the filters, as few trace monitors are grouped; the
+           * header names it as a chip once it is set.
+           */
+          {
+            field: {
+              groupByAttributes: true,
+            },
+            fieldType: FormFieldSchemaType.CustomComponent,
+            title: "Group by Attributes",
+            description:
+              "One alert or incident per combination of these values, such as one per device. Empty: every matching span counts together.",
+            hideOptionalLabel: true,
+            collapsibleSection: MORE_TRACE_FILTERS,
+            getCustomElement: (
+              values: FormValues<MonitorStepTraceMonitor>,
+              customElementProps: CustomElementProps,
+            ): ReactElement => {
+              return (
+                <LogGroupByAttributesInput
+                  initialValue={
+                    values.groupByAttributes as Array<string> | undefined
+                  }
+                  suggestions={props.attributeKeys}
+                  isLoadingSuggestions={props.isLoadingAttributeKeys}
+                  ariaLabelledby={customElementProps.ariaLabelledby}
+                  onChange={(groupByAttributes: Array<string>) => {
+                    customElementProps.onChange?.(groupByAttributes);
+                  }}
+                />
+              );
+            },
           },
         ]}
       />

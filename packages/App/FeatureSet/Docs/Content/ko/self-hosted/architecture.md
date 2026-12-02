@@ -58,6 +58,7 @@ flowchart TB
 | PostgreSQL | `postgres` | `postgresql` 또는 `postgresOperator.cnpg` | 프로젝트, 모니터, 인시던트, 사용자와 그 밖의 모든 설정과 상태. |
 | ClickHouse | `clickhouse` | `clickhouse` 또는 `clickhouseOperator.altinity` | 로그, 메트릭, 트레이스, 예외, 프로파일, 모니터 로그. |
 | Valkey | `valkey` | `valkey` | 캐시, 작업 큐, 그리고 대기 중인 푸시 수신 확인 같은 수명이 짧은 상태. |
+| ClamAV | `clamav` | `clamav`(기본값은 꺼짐) | 사람들이 보낸 파일을 저장하기 전에 악성코드가 있는지 검사합니다. 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=clamav`, Helm에서는 `clamav.enabled`입니다. |
 
 앱의 모든 역할은 같은 이미지입니다. Docker Compose는 이들을 하나의 `app` 컨테이너에서 실행하고, Helm 차트는 worker와 telemetry writer를 각각 별도의 배포로 실행할 수 있습니다. 각 계층의 크기를 정하는 방법은 [크기 산정 및 용량 계획](/docs/installation/sizing)을 참고하세요.
 
@@ -80,10 +81,12 @@ flowchart TB
 | Slack과 Microsoft Teams | 워크스페이스 알림과 작업 | [Slack 연동](/docs/self-hosted/slack-integration) |
 | OpenAI, Anthropic, Microsoft Foundry 또는 직접 실행하는 모델 같은 LLM 공급자 | OneUptime AI | [LLM 공급자](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise 라이선스 온라인 활성화 | [엔터프라이즈 에디션](/docs/self-hosted/enterprise) |
+| Let's Encrypt | OneUptime이 직접 발급을 요청하는 인증서: `PROVISION_SSL=true`일 때 설치 주소용(Helm 차트에서는 `ssl.provision`)과 상태 페이지 자체 도메인용 | [상태 페이지 인증서](/docs/status-pages/branding-and-domains#ssl-인증서) |
+| ClamAV 시그니처 업데이트(`database.clamav.net`에서) | 사람들이 보내는 파일의 악성 코드 검사. OneUptime에 포함된 ClamAV를 켰을 때 | [악성 코드 검사](/docs/forms/sharing-and-security#악성-코드-검사) |
 
 반대 방향의 연결, 즉 SendGrid가 수신 이메일을 전달하거나 Slack과 Microsoft Teams가 콜백하는 경우에는 인터넷에서 ingress에 접근할 수 있어야 합니다. 앱과 프로브가 어떤 사설 주소에 접근할 수 있는지는 직접 정합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
 
-OneUptime 로고는 OneUptime이 보내는 모든 이메일 안에 담겨 있으므로 인터넷에 연결되지 않은 네트워크에서도 표시되며, 이메일을 열어도 다른 호스트에 아무것도 요청하지 않습니다. 자체 로고나 상태 페이지의 로고처럼 직접 올린 로고도 512 KB 이하의 PNG, JPEG, GIF이면 이메일 안에 담깁니다. 그 밖에 직접 올린 이미지는 OneUptime URL에서 표시되므로, 이 이메일을 읽는 사람이 그 주소에 접근할 수 있어야 합니다.
+OneUptime 로고는 OneUptime이 보내는 모든 이메일 안에 담겨 있으므로 인터넷에 연결되지 않은 네트워크에서도 표시되며, 이메일을 열어도 다른 호스트에 아무것도 요청하지 않습니다. 직접 올린 로고도 이메일 안에 담깁니다. 자체 로고는 PNG, JPEG, GIF일 때 담기고, 상태 페이지의 로고는 PNG, JPEG, GIF, WebP, SVG일 때 OneUptime이 이메일 머리글 크기에 맞는 이미지로 만들어 담습니다. 그 밖에 직접 올린 이미지는 OneUptime URL에서 표시되므로, 이 이메일을 읽는 사람이 그 주소에 접근할 수 있어야 합니다. 글자가 도형이 아닌 텍스트로 된 상태 페이지의 SVG 로고도 마찬가지입니다.
 
 ## 다음 단계
 

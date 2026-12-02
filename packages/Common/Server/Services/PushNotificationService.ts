@@ -1,12 +1,17 @@
+import { PUSH_NOTIFICATION_SENT_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallSentLine";
 import PushNotificationRequest from "../../Types/PushNotification/PushNotificationRequest";
 import PushNotificationMessage from "../../Types/PushNotification/PushNotificationMessage";
 import PushDeviceType from "../../Types/PushNotification/PushDeviceType";
 import { isExpoPushDeviceType } from "../../Types/PushNotification/ExpoPushDeviceType";
+import {
+  PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE,
+  PUSH_NOT_SENT_TO_BROWSER_THAT_NO_LONGER_RECEIVES_MESSAGE,
+} from "../../Types/OnCallDutyPolicy/OnCallPageLine";
 import ObjectID from "../../Types/ObjectID";
 import logger from "../Utils/Logger";
 import UserPushService from "./UserPushService";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
-import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
+import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import {
   VapidPublicKey,
   VapidPrivateKey,
@@ -16,6 +21,10 @@ import {
   PushNotificationRelayServerEnabled,
 } from "../EnvironmentConfig";
 import webpush from "web-push";
+import http from "http";
+import https from "https";
+import OutboundProxyAgents from "../Utils/OutboundProxyAgents";
+import ProxyTunnelRefusal from "../../Utils/ProxyTunnelRefusal";
 import {
   Expo,
   ExpoPushErrorTicket,
@@ -50,6 +59,11 @@ import {
   toCriticalAlertSoundVolume,
 } from "../../Types/PushNotification/CriticalAlertVolume";
 import BadDataException from "../../Types/Exception/BadDataException";
+import ServerSendingOutcomes from "../Utils/ServerSending/ServerSendingOutcomes";
+import {
+  ServerSendingChannel,
+  ServerSendingFailureScope,
+} from "../../Types/ServerSending/ServerSendingStatus";
 import {
   fitTextsToBudget,
   MAX_PUSH_TEXT_BYTES,
@@ -58,6 +72,10 @@ import {
   TRUNCATED_TEXT_NOTE,
 } from "../../Utils/MessageFit";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+} from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import GlobalConfigService from "./GlobalConfigService";
 import { PUSH_NOTIFICATION_NOT_SENT_TURNED_OFF_REASON } from "../../Types/PushNotification/PushNotificationsTurnedOff";
 
@@ -209,6 +227,45 @@ export class ExpoPushRefusedError extends Error {
 }
 
 /*
+ * WHOSE A FAILED PUSH IS (#6881).
+ *
+ * The server says whether its own pushes go out (ServerSendingStatus), as
+ * it says it of its email, SMS and calls: each push it sends reports how it
+ * went (recordServerOutcome). Only a failure of the server's own way to the
+ * push services says its pushes fail:
+ *
+ *   - Server     the push relay it sends through cannot be reached or
+ *                refuses it, Expo refuses this server's access token or the
+ *                app's credentials, a browser's push service refuses this
+ *                server's VAPID keys or cannot be reached;
+ *   - Throttled  a push service asking the server to slow down;
+ *   - Device     one device's: gone (DeviceNotRegistered, a 404 or 410 from
+ *                a browser's push service), a token or subscription that is
+ *                not one, a subscription made with other VAPID keys, or a
+ *                device sent to too often - never the server's failure;
+ *   - Message    one message too big for the push service;
+ *   - NotSetUp   nothing to send it with: a browser, on a server with no
+ *                VAPID keys, which Server Setup already says.
+ */
+export enum PushFailureOwner {
+  Server = "server",
+  Throttled = "throttled",
+  Device = "device",
+  Message = "message",
+  NotSetUp = "not-set-up",
+}
+
+// A device's push that failed, and whose failure it is: thrown with the words it always had.
+export class PushSendFailure extends Error {
+  public readonly owner: PushFailureOwner;
+
+  public constructor(message: string, owner: PushFailureOwner) {
+    super(message);
+    this.owner = owner;
+  }
+}
+
+/*
  * A push Expo accepted: what its ticket said, and how it was sent - with
  * this deployment's Expo access token, or through the push relay - which is
  * where its receipt is read later (ExpoPushReceiptService).
@@ -252,9 +309,18 @@ const EXPO_PUSH_RECEIPT_ID_PATTERN: RegExp = /^[A-Za-z0-9-]{1,128}$/;
 /*
  * An Expo push token, wherever one appears in a message: either bracketed
  * form, and the bare UUID form Expo.isExpoPushToken also accepts.
+ *
+ * It reads text from outside this server - Expo's messages, and what the
+ * push relay answers - so it takes time in line with the text (issue
+ * #7291): what is inside the brackets stops at the next opening bracket as
+ * well as at the closing one. Were it to run on over an opening bracket, a
+ * text of many "ExpoPushToken[" and no "]" would be read from each of them
+ * to its end - 224,000 characters took six seconds. A token never holds a
+ * bracket; an opening bracket left unclosed is no token, and stays as it
+ * is, the token after it hidden on its own. The UUID form is bounded.
  */
 const ANY_EXPO_PUSH_TOKEN_PATTERN: RegExp =
-  /(?:ExponentPushToken|ExpoPushToken)\[[^\]]*\]|\b[a-z\d]{8}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{12}\b/gi;
+  /(?:ExponentPushToken|ExpoPushToken)\[[^[\]]*\]|\b[a-z\d]{8}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{12}\b/gi;
 
 // The relay's send address ends in /send; its receipts are at /receipts.
 const RELAY_SEND_PATH_PATTERN: RegExp = /\/send\/?$/;
@@ -273,9 +339,39 @@ export const EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS: number = 30 * 1000;
 
 export default class PushNotificationService {
   public static isWebPushInitialized = false;
-  private static expoClient: Expo = new Expo(
-    ExpoAccessToken ? { accessToken: ExpoAccessToken } : undefined,
-  );
+  /*
+   * Expo sends with node-fetch, on the agent it is handed, and node-fetch
+   * takes a function of the URL as one: each of Expo's requests goes out on
+   * the route decided for its URL (expoAgentFor).
+   */
+  private static expoClient: Expo = new Expo({
+    ...(ExpoAccessToken ? { accessToken: ExpoAccessToken } : {}),
+    httpAgent: PushNotificationService.expoAgentFor as unknown as http.Agent,
+  });
+
+  /*
+   * The agent a request to Expo goes out on: through the outbound proxy, or
+   * directly, as every request of the server goes (OutboundProxyAgents,
+   * #10720). Expo's client was handed none, so its node-fetch sent on Node's
+   * global agent, which reads no HTTPS_PROXY: on a server that reaches the
+   * internet only through a proxy, no push reached a phone. Decided for
+   * each request, and each redirect, as node-fetch asks for each.
+   */
+  public static expoAgentFor(url: { href: string }): http.Agent {
+    return OutboundProxyAgents.getSharedAgentFor(new globalThis.URL(url.href));
+  }
+
+  /*
+   * The agent a web push goes out on, for the same reason: web-push sends on
+   * the agent it is handed, and on Node's global one without. The endpoint
+   * is an https address of a browser's push service
+   * (assertWebPushEndpointIsAllowed).
+   */
+  public static getWebPushAgent(endpoint: string): https.Agent {
+    return OutboundProxyAgents.getSharedAgentFor(
+      new globalThis.URL(endpoint),
+    ) as https.Agent;
+  }
 
   /*
    * The send's own failure when Expo says the token is gone, directly or
@@ -301,10 +397,10 @@ export default class PushNotificationService {
     deviceType: PushDeviceType | string | undefined,
   ): string {
     if (isExpoPushDeviceType(deviceType)) {
-      return "Push notification not sent: this device no longer receives push notifications. Open the mobile app on it to register it again.";
+      return PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE;
     }
 
-    return "Push notification not sent: this browser no longer receives push notifications. Register it again from User Settings > Notification Methods > Push in that browser.";
+    return PUSH_NOT_SENT_TO_BROWSER_THAT_NO_LONGER_RECEIVES_MESSAGE;
   }
 
   /*
@@ -673,6 +769,7 @@ export default class PushNotificationService {
     if (
       await BlockedProjectNotifications.getRefusal({
         channel: "Push notification",
+        deliveryChannel: NotificationDeliveryChannel.Push,
         projectId: options.projectId,
         userOnCallLogTimelineId: options.userOnCallLogTimelineId,
       })
@@ -723,29 +820,68 @@ export default class PushNotificationService {
      * Each device's send. A push Expo accepted settles with its ticket's
      * receipt id, read later to learn whether it was delivered.
      */
-    const promises: Promise<ExpoPushAccepted | undefined | void>[] = [];
+    let results: Array<
+      PromiseSettledResult<ExpoPushAccepted | undefined | void>
+    >;
 
-    for (const device of request.devices) {
-      if (request.deviceType === PushDeviceType.Web) {
-        promises.push(
-          this.sendWebPushNotification(device.token, request.message, options),
-        );
-      } else if (isExpoPushDeviceType(request.deviceType)) {
-        // The same devices UserPushService marks when Expo says a token is gone.
-        promises.push(
-          this.sendExpoPushNotification(
-            device.token,
-            request.message,
-            request.deviceType,
-            options,
-          ),
-        );
-      } else {
-        logger.error(`Unsupported device type: ${request.deviceType}`);
+    if (
+      isExpoPushDeviceType(request.deviceType) &&
+      PushNotificationService.hasExpoAccessToken()
+    ) {
+      results = await this.sendExpoPushBatch(
+        request.devices,
+        request.message,
+        request.deviceType,
+        options,
+      );
+    } else {
+      const promises: Promise<ExpoPushAccepted | undefined | void>[] = [];
+
+      for (const device of request.devices) {
+        if (request.deviceType === PushDeviceType.Web) {
+          promises.push(
+            this.measureDeviceSend(
+              {
+                provider: NotificationDeliveryProvider.WebPush,
+                options: options,
+              },
+              (): Promise<void> => {
+                return this.sendWebPushNotification(
+                  device.token,
+                  request.message,
+                  options,
+                );
+              },
+            ),
+          );
+        } else if (isExpoPushDeviceType(request.deviceType)) {
+          const deviceType: PushDeviceType = request.deviceType;
+
+          // The same devices UserPushService marks when Expo says a token is gone.
+          promises.push(
+            this.measureDeviceSend(
+              {
+                // Without an Expo access token, pushes go through the relay.
+                provider: NotificationDeliveryProvider.PushRelay,
+                options: options,
+              },
+              (): Promise<ExpoPushAccepted | undefined> => {
+                return this.sendExpoPushNotification(
+                  device.token,
+                  request.message,
+                  deviceType,
+                  options,
+                );
+              },
+            ),
+          );
+        } else {
+          logger.error(`Unsupported device type: ${request.deviceType}`);
+        }
       }
-    }
 
-    const results: Array<any> = await Promise.allSettled(promises);
+      results = await Promise.allSettled(promises);
+    }
 
     let successCount: number = 0;
     let errorCount: number = 0;
@@ -786,6 +922,9 @@ export default class PushNotificationService {
     logger.info(
       `Push notification results: ${successCount} successful, ${errorCount} failed`,
     );
+
+    // Whether the server's own pushes go out (#6881). Never throws.
+    await PushNotificationService.recordServerOutcome(results);
 
     // Each device's push log, when one is written: its receipt may change it.
     const pushLogIds: Array<string | undefined> = [];
@@ -894,31 +1033,167 @@ export default class PushNotificationService {
       failureReasons: failureReasons,
     });
 
-    // Update user on call log timeline status if provided
+    /*
+     * The person's on-call timeline, when the push is a page's: written only
+     * while it still says Sending (OnCallNotificationStatus) - the person may
+     * have acknowledged the page, or escalated it, meanwhile, from another of
+     * its messages.
+     */
     if (options.userOnCallLogTimelineId) {
-      const status: UserNotificationStatus =
-        successCount > 0
-          ? UserNotificationStatus.Sent
-          : UserNotificationStatus.Error;
-      const statusMessage: string =
-        successCount > 0
-          ? "Push notification sent successfully"
-          : failureMessage;
-
-      await UserOnCallLogTimelineService.updateOneById({
-        id: options.userOnCallLogTimelineId,
-        data: {
-          status,
-          statusMessage,
-        },
-        props: {
-          isRoot: true,
-        },
+      await recordSendResult({
+        userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+        isSent: successCount > 0,
+        statusMessage:
+          successCount > 0 ? PUSH_NOTIFICATION_SENT_MESSAGE : failureMessage,
       });
     }
 
     if (errorCount > 0 && successCount === 0) {
       throw new Error(failureMessage);
+    }
+  }
+
+  /*
+   * One device's send, recorded for the platform's operator
+   * (NotificationDeliveryMetrics): a push is handed to its provider once
+   * for every device, and each can be accepted or refused on its own.
+   * Settles as `send` does.
+   */
+  private static measureDeviceSend<T>(
+    data: {
+      provider: NotificationDeliveryProvider;
+      options: PushNotificationOptions;
+    },
+    send: () => Promise<T>,
+  ): Promise<T> {
+    return NotificationDeliveryMetrics.measureDispatch(
+      {
+        channel: NotificationDeliveryChannel.Push,
+        provider: data.provider,
+        isOnCallPage: Boolean(data.options.userOnCallLogTimelineId),
+      },
+      (): Promise<T> => {
+        return send();
+      },
+    );
+  }
+
+  /*
+   * Whose a failed device's push is (PushFailureOwner): what each send path
+   * threw it as. Anything else that failed on the way - a library's own
+   * error the paths did not foresee - is the server's.
+   */
+  public static getFailureOwner(reason: unknown): PushFailureOwner {
+    return reason instanceof PushSendFailure
+      ? reason.owner
+      : PushFailureOwner.Server;
+  }
+
+  /*
+   * Whose a refusal Expo answered a push with is, by Expo's error code
+   * (https://docs.expo.dev/push-notifications/sending-notifications/#individual-errors):
+   * a device that is gone or sent to too often, and a message too big, are
+   * theirs; credentials that are refused (InvalidCredentials,
+   * MismatchSenderId, InvalidProviderToken) are the server's - every push
+   * of that app fails - and so is a code this version does not know.
+   */
+  public static getExpoRefusalOwner(
+    code: string | undefined,
+  ): PushFailureOwner {
+    switch (code) {
+      case EXPO_DEVICE_NOT_REGISTERED:
+      case "MessageRateExceeded":
+        return PushFailureOwner.Device;
+      case "MessageTooBig":
+        return PushFailureOwner.Message;
+      default:
+        return PushFailureOwner.Server;
+    }
+  }
+
+  /*
+   * Whose a browser push service's refusal is, by its status: a
+   * subscription that is gone (404, 410) or that it does not take (400,
+   * 403 for one made with other VAPID keys) is the browser's; a payload too
+   * big (413) the message's; a slow-down (429) a throttle; this server's
+   * VAPID keys refused (401), a push service that failed (5xx) or could not
+   * be reached (no status at all) the server's.
+   */
+  public static getWebPushFailureOwner(error: unknown): PushFailureOwner {
+    const statusCode: unknown = (error as { statusCode?: unknown } | null)
+      ?.statusCode;
+
+    if (typeof statusCode !== "number") {
+      return PushFailureOwner.Server;
+    }
+
+    if (statusCode === 429) {
+      return PushFailureOwner.Throttled;
+    }
+
+    if (statusCode === 413) {
+      return PushFailureOwner.Message;
+    }
+
+    if (statusCode === 401 || statusCode >= 500) {
+      return PushFailureOwner.Server;
+    }
+
+    return PushFailureOwner.Device;
+  }
+
+  /*
+   * How one of the server's own pushes went (#6881), for whether its pushes
+   * go out (ServerSendingStatus), as MailService, SmsService and CallService
+   * report theirs: one outcome per push, never one per device. A push any
+   * device's push service took went out; one none took fails for the
+   * server only when one of its devices failed for the server's reason - a
+   * gone phone, a stale browser or a message too big says nothing of the
+   * server's pushes. Written only when it is news (recordOutcome), so a
+   * push costs no write the other channels' sends do not.
+   */
+  public static async recordServerOutcome(
+    results: ReadonlyArray<PromiseSettledResult<unknown>>,
+  ): Promise<void> {
+    if (
+      results.some((result: PromiseSettledResult<unknown>): boolean => {
+        return result.status === "fulfilled";
+      })
+    ) {
+      await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Push);
+      return;
+    }
+
+    for (const result of results) {
+      if (result.status !== "rejected") {
+        continue;
+      }
+
+      const owner: PushFailureOwner = PushNotificationService.getFailureOwner(
+        result.reason,
+      );
+
+      if (
+        owner !== PushFailureOwner.Server &&
+        owner !== PushFailureOwner.Throttled
+      ) {
+        continue;
+      }
+
+      // A push token is somebody's phone: never kept, even for the server's admins.
+      await ServerSendingOutcomes.recordFailed(
+        ServerSendingChannel.Push,
+        PushNotificationService.withoutAnyPushToken(
+          PushNotificationService.getFailureReason(result.reason),
+        ),
+        {
+          scope:
+            owner === PushFailureOwner.Throttled
+              ? ServerSendingFailureScope.Throttled
+              : ServerSendingFailureScope.Server,
+        },
+      );
+      return;
     }
   }
 
@@ -1004,6 +1279,11 @@ export default class PushNotificationService {
             data.userOnCallLogTimelineId.toString();
         }
 
+        // As measureDeviceSend said it, for the receipt's delivery metric.
+        if (data.userOnCallLogTimelineId) {
+          receipt.isOnCallPage = true;
+        }
+
         receipts.push(receipt);
       },
     );
@@ -1069,7 +1349,11 @@ export default class PushNotificationService {
     }
 
     if (!this.isWebPushInitialized) {
-      throw new Error("Web push notifications not configured");
+      // No VAPID keys: browsers are not set up to be pushed to (Server Setup says so).
+      throw new PushSendFailure(
+        "Web push notifications not configured",
+        PushFailureOwner.NotSetUp,
+      );
     }
 
     try {
@@ -1096,18 +1380,33 @@ export default class PushNotificationService {
         );
       } catch (parseError) {
         logger.error(`Failed to parse device token: ${parseError}`);
-        throw new Error(`Invalid device token format: ${parseError}`);
+        throw new PushSendFailure(
+          `Invalid device token format: ${parseError}`,
+          PushFailureOwner.Device,
+        );
       }
 
-      PushNotificationService.assertWebPushEndpointIsAllowed(
-        subscriptionObject?.endpoint,
-      );
+      // A subscription at an address that is no push service is that browser's.
+      try {
+        PushNotificationService.assertWebPushEndpointIsAllowed(
+          subscriptionObject?.endpoint,
+        );
+      } catch (endpointError) {
+        throw new PushSendFailure(
+          (endpointError as Error).message,
+          PushFailureOwner.Device,
+        );
+      }
 
       const result: webpush.SendResult = await webpush.sendNotification(
         subscriptionObject,
         payload,
         {
           TTL: 24 * 60 * 60, // 24 hours
+          // Through the outbound proxy, or directly (getWebPushAgent).
+          agent: PushNotificationService.getWebPushAgent(
+            subscriptionObject.endpoint,
+          ),
         },
       );
 
@@ -1120,6 +1419,11 @@ export default class PushNotificationService {
 
       logger.info(`Web push notification sent successfully`);
     } catch (error: any) {
+      // Whose it is was decided where it was thrown.
+      if (error instanceof PushSendFailure) {
+        throw error;
+      }
+
       logger.error(`Failed to send web push notification: ${error.message}`);
       logger.error(error);
 
@@ -1128,12 +1432,22 @@ export default class PushNotificationService {
           deviceToken,
         );
 
-        throw new Error(
+        throw new PushSendFailure(
           `The push service no longer accepts this browser's subscription (HTTP ${error.statusCode}): it expired or was revoked. The device is marked as not receiving notifications; register the browser again to receive them.`,
+          PushFailureOwner.Device,
         );
       }
 
-      throw error;
+      /*
+       * A tunnel the outbound proxy refused is said as its refusal, which
+       * names where the push was going and never the proxy.
+       */
+      throw new PushSendFailure(
+        ProxyTunnelRefusal.describe(error) ||
+          error?.message ||
+          "Failed to send web push notification",
+        PushNotificationService.getWebPushFailureOwner(error),
+      );
     }
   }
 
@@ -1319,6 +1633,280 @@ export default class PushNotificationService {
     };
   }
 
+  private static buildExpoDataPayload(message: PushNotificationMessage): {
+    [key: string]: string;
+  } {
+    const dataPayload: { [key: string]: string } = {};
+
+    if (message.data) {
+      for (const key of Object.keys(message.data)) {
+        dataPayload[key] = String(message.data[key]);
+      }
+    }
+
+    if (message.url || message.clickAction) {
+      dataPayload["url"] = message.url || message.clickAction || "";
+    }
+
+    return dataPayload;
+  }
+
+  private static async processExpoTicket(data: {
+    ticket: ExpoPushTicket | undefined;
+    expoPushToken: string;
+    deviceType: PushDeviceType;
+  }): Promise<ExpoPushAccepted | undefined> {
+    const { ticket, expoPushToken, deviceType } = data;
+
+    if (ticket && ticket.status === "error") {
+      const errorTicket: ExpoPushErrorTicket = ticket;
+      const expoMessage: string = PushNotificationService.withoutPushToken(
+        errorTicket.message || "",
+        expoPushToken,
+      );
+
+      logger.error(
+        `Expo push notification error for ${deviceType} device: ${expoMessage}`,
+      );
+
+      /*
+       * The token is gone. It used to be logged and nothing more: the
+       * device stayed verified, every later page went to the dead token
+       * and failed at Expo, and the device list, readiness and the on-call
+       * timeline all kept treating the phone as reachable.
+       */
+      if (PushNotificationService.isExpoDeviceNotRegisteredTicket(ticket)) {
+        await PushNotificationService.stopSendingToGoneExpoPushToken(
+          expoPushToken,
+        );
+
+        throw new PushSendFailure(
+          PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
+          PushFailureOwner.Device,
+        );
+      }
+
+      const code: unknown = errorTicket.details?.error;
+
+      throw new PushSendFailure(
+        `Expo push notification failed: ${expoMessage}`,
+        PushNotificationService.getExpoRefusalOwner(
+          typeof code === "string" ? code : undefined,
+        ),
+      );
+    }
+
+    logger.info(
+      `Expo push notification sent successfully to ${deviceType} device`,
+    );
+
+    // Accepted: whether it reached the phone is in its receipt.
+    if (
+      ticket?.status === "ok" &&
+      PushNotificationService.isExpoPushReceiptId(ticket.id)
+    ) {
+      return {
+        receiptId: ticket.id,
+        via: "expo",
+        sentAt: Date.now(),
+      };
+    }
+
+    return undefined;
+  }
+
+  private static toExpoTransportFailure(
+    error: unknown,
+    deviceType: PushDeviceType,
+  ): PushSendFailure {
+    const errMessage: string =
+      error instanceof Error ? error.message : String(error);
+
+    logger.error(
+      `Failed to send Expo push notification to ${deviceType} device: ${errMessage}`,
+    );
+
+    if (error instanceof PushSendFailure) {
+      return error;
+    }
+
+    /*
+     * Expo could not be reached, or refused this server's access token:
+     * the server's - or, asked to slow down, a throttle. A tunnel the
+     * outbound proxy refused is said as its refusal, never naming it.
+     */
+    return new PushSendFailure(
+      ProxyTunnelRefusal.describe(error) ||
+        errMessage ||
+        "Failed to send Expo push notification",
+      (error as { statusCode?: unknown } | null)?.statusCode === 429
+        ? PushFailureOwner.Throttled
+        : PushFailureOwner.Server,
+    );
+  }
+
+  /*
+   * Batches direct Expo push sends with expoClient.chunkPushNotifications
+   * (up to 100 tokens per HTTP call instead of 1 HTTP call per device),
+   * while preserving per-device metrics, ticket-to-device index mapping,
+   * DeviceNotRegistered cleanup, and receipt recording.
+   */
+  private static async sendExpoPushBatch(
+    devices: Array<{ token: string; name?: string }>,
+    message: PushNotificationMessage,
+    deviceType: PushDeviceType,
+    options: PushNotificationOptions,
+  ): Promise<Array<PromiseSettledResult<ExpoPushAccepted | undefined>>> {
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
+    const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
+      message,
+      deviceType,
+    );
+
+    const validEntries: Array<{
+      deviceIndex: number;
+      token: string;
+      expoMessage: ExpoPushMessage;
+    }> = [];
+    const invalidIndexes: Set<number> = new Set();
+
+    for (let i: number = 0; i < devices.length; i++) {
+      const token: string = devices[i]!.token;
+
+      if (!Expo.isExpoPushToken(token)) {
+        invalidIndexes.add(i);
+        continue;
+      }
+
+      validEntries.push({
+        deviceIndex: i,
+        token: token,
+        expoMessage: {
+          to: token,
+          title: message.title,
+          body: message.body,
+          data: dataPayload,
+          sound: delivery.sound,
+          priority: delivery.priority,
+          channelId: delivery.channelId,
+          ...(delivery.interruptionLevel
+            ? { interruptionLevel: delivery.interruptionLevel }
+            : {}),
+          ...(delivery.categoryId ? { categoryId: delivery.categoryId } : {}),
+        },
+      });
+    }
+
+    // Map each valid deviceIndex to its chunk Promise and position within that chunk.
+    const deviceChunkLookup: Map<
+      number,
+      {
+        token: string;
+        chunkPromise: Promise<
+          { tickets: Array<ExpoPushTicket> } | { error: unknown }
+        >;
+        offsetInChunk: number;
+      }
+    > = new Map();
+
+    if (validEntries.length > 0) {
+      const messages: Array<ExpoPushMessage> = validEntries.map(
+        (entry: { expoMessage: ExpoPushMessage }): ExpoPushMessage => {
+          return entry.expoMessage;
+        },
+      );
+      const chunks: Array<Array<ExpoPushMessage>> =
+        this.expoClient.chunkPushNotifications(messages);
+
+      let cursor: number = 0;
+
+      for (const chunk of chunks) {
+        const chunkPromise: Promise<
+          { tickets: Array<ExpoPushTicket> } | { error: unknown }
+        > = this.expoClient.sendPushNotificationsAsync(chunk).then(
+          (tickets: Array<ExpoPushTicket>) => {
+            return { tickets: tickets };
+          },
+          (error: unknown) => {
+            return { error: error };
+          },
+        );
+
+        for (let offset: number = 0; offset < chunk.length; offset++) {
+          const entry:
+            | {
+                deviceIndex: number;
+                token: string;
+                expoMessage: ExpoPushMessage;
+              }
+            | undefined = validEntries[cursor++];
+
+          if (entry) {
+            deviceChunkLookup.set(entry.deviceIndex, {
+              token: entry.token,
+              chunkPromise: chunkPromise,
+              offsetInChunk: offset,
+            });
+          }
+        }
+      }
+    }
+
+    const perDevicePromises: Array<Promise<ExpoPushAccepted | undefined>> = [];
+
+    for (let i: number = 0; i < devices.length; i++) {
+      const deviceIndex: number = i;
+
+      perDevicePromises.push(
+        this.measureDeviceSend(
+          {
+            provider: NotificationDeliveryProvider.Expo,
+            options: options,
+          },
+          async (): Promise<ExpoPushAccepted | undefined> => {
+            if (invalidIndexes.has(deviceIndex)) {
+              throw new PushSendFailure(
+                `Invalid Expo push token for ${deviceType} device.`,
+                PushFailureOwner.Device,
+              );
+            }
+
+            const slot:
+              | {
+                  token: string;
+                  chunkPromise: Promise<
+                    { tickets: Array<ExpoPushTicket> } | { error: unknown }
+                  >;
+                  offsetInChunk: number;
+                }
+              | undefined = deviceChunkLookup.get(deviceIndex);
+
+            if (!slot) {
+              return undefined;
+            }
+
+            const outcome:
+              | { tickets: Array<ExpoPushTicket> }
+              | { error: unknown } = await slot.chunkPromise;
+
+            if ("error" in outcome) {
+              throw this.toExpoTransportFailure(outcome.error, deviceType);
+            }
+
+            return await this.processExpoTicket({
+              ticket: outcome.tickets[slot.offsetInChunk],
+              expoPushToken: slot.token,
+              deviceType: deviceType,
+            });
+          },
+        ),
+      );
+    }
+
+    return await Promise.allSettled(perDevicePromises);
+  }
+
   /*
    * Sends one push through Expo, directly or through the push relay. A push
    * Expo accepted comes back with its ticket's receipt id - undefined when
@@ -1332,18 +1920,14 @@ export default class PushNotificationService {
   ): Promise<ExpoPushAccepted | undefined> {
     // Without the token: what fails here is shown to every project member.
     if (!Expo.isExpoPushToken(expoPushToken)) {
-      throw new Error(`Invalid Expo push token for ${deviceType} device.`);
+      throw new PushSendFailure(
+        `Invalid Expo push token for ${deviceType} device.`,
+        PushFailureOwner.Device,
+      );
     }
 
-    const dataPayload: { [key: string]: string } = {};
-    if (message.data) {
-      for (const key of Object.keys(message.data)) {
-        dataPayload[key] = String(message.data[key]);
-      }
-    }
-    if (message.url || message.clickAction) {
-      dataPayload["url"] = message.url || message.clickAction || "";
-    }
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
 
     const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
       message,
@@ -1380,58 +1964,13 @@ export default class PushNotificationService {
       const tickets: ExpoPushTicket[] =
         await this.expoClient.sendPushNotificationsAsync([expoPushMessage]);
 
-      const ticket: ExpoPushTicket | undefined = tickets[0];
-
-      if (ticket && ticket.status === "error") {
-        const errorTicket: ExpoPushErrorTicket = ticket;
-        const expoMessage: string = PushNotificationService.withoutPushToken(
-          errorTicket.message || "",
-          expoPushToken,
-        );
-
-        logger.error(
-          `Expo push notification error for ${deviceType} device: ${expoMessage}`,
-        );
-
-        /*
-         * The token is gone. It used to be logged and nothing more: the
-         * device stayed verified, every later page went to the dead token
-         * and failed at Expo, and the device list, readiness and the on-call
-         * timeline all kept treating the phone as reachable.
-         */
-        if (PushNotificationService.isExpoDeviceNotRegisteredTicket(ticket)) {
-          await PushNotificationService.stopSendingToGoneExpoPushToken(
-            expoPushToken,
-          );
-
-          throw new Error(PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE);
-        }
-
-        throw new Error(`Expo push notification failed: ${expoMessage}`);
-      }
-
-      logger.info(
-        `Expo push notification sent successfully to ${deviceType} device`,
-      );
-
-      // Accepted: whether it reached the phone is in its receipt.
-      if (
-        ticket?.status === "ok" &&
-        PushNotificationService.isExpoPushReceiptId(ticket.id)
-      ) {
-        return {
-          receiptId: ticket.id,
-          via: "expo",
-          sentAt: Date.now(),
-        };
-      }
-
-      return undefined;
+      return await this.processExpoTicket({
+        ticket: tickets[0],
+        expoPushToken: expoPushToken,
+        deviceType: deviceType,
+      });
     } catch (error: any) {
-      logger.error(
-        `Failed to send Expo push notification to ${deviceType} device: ${error.message}`,
-      );
-      throw error;
+      throw this.toExpoTransportFailure(error, deviceType);
     }
   }
 
@@ -1508,7 +2047,10 @@ export default class PushNotificationService {
             expoPushToken,
           );
 
-          throw new Error(PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE);
+          throw new PushSendFailure(
+            PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
+            PushFailureOwner.Device,
+          );
         }
 
         /*
@@ -1520,16 +2062,21 @@ export default class PushNotificationService {
           PushNotificationService.getRelayExpoRefusal(response);
 
         if (refusal) {
-          throw new Error(
+          throw new PushSendFailure(
             `Expo push notification failed: ${PushNotificationService.withoutPushToken(
               refusal.message,
               expoPushToken,
             )}`,
+            PushNotificationService.getExpoRefusalOwner(refusal.code),
           );
         }
 
-        throw new Error(
+        // The relay itself refused it, or failed: the server's way to Expo (#6881).
+        throw new PushSendFailure(
           `Push relay error: ${JSON.stringify(response.jsonData)}`,
+          response.statusCode === 429
+            ? PushFailureOwner.Throttled
+            : PushFailureOwner.Server,
         );
       }
 
@@ -1564,7 +2111,19 @@ export default class PushNotificationService {
       logger.error(
         `Failed to send push notification via relay to ${deviceType} device: ${error.message}`,
       );
-      throw error;
+
+      if (error instanceof PushSendFailure) {
+        throw error;
+      }
+
+      /*
+       * The relay could not be reached - an air-gapped server, a wrong
+       * PUSH_NOTIFICATION_RELAY_URL: no phone gets a push (#6881).
+       */
+      throw new PushSendFailure(
+        error?.message || "Failed to send push notification via relay",
+        PushFailureOwner.Server,
+      );
     }
   }
 
@@ -1890,6 +2449,12 @@ export default class PushNotificationService {
     }
 
     logger.debug(PUSH_NOTIFICATION_NOT_SENT_TURNED_OFF_REASON);
+
+    // Not sent, for the platform's operator (NotificationDeliveryMetrics).
+    NotificationDeliveryMetrics.recordNotSent({
+      channel: NotificationDeliveryChannel.Push,
+      isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+    });
 
     await UserOnCallLogTimelineService.markNotSent({
       userOnCallLogTimelineId: options.userOnCallLogTimelineId,

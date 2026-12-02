@@ -1,5 +1,5 @@
 import PageError from "../Error/PageError";
-import PageLoader from "../Loader/PageLoader";
+import PageSkeleton from "../Page/PageSkeleton";
 import OfflineScreen from "../Offline/OfflineScreen";
 import TopSection from "../TopSection/TopSection";
 import { Translator } from "../../Utils/TranslateTemplate";
@@ -9,6 +9,14 @@ import useBrowserOffline, {
 import useOfflinePlace from "../../Utils/UseOfflinePlace";
 import useTranslator from "../../Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+
+/*
+ * The id of the page's <main> (written out where it is drawn, below): what
+ * the skip link jumps to, and what holds an app's own layers beside its page
+ * - the command palette, Ask AI, the dialogs any page opens - which a
+ * dashboard shown full screen leaves working (#10409).
+ */
+export const MASTER_PAGE_MAIN_CONTENT_ID: string = "main-content";
 
 export interface ComponentProps {
   header?: undefined | ReactElement;
@@ -153,7 +161,7 @@ const MasterPage: FunctionComponent<ComponentProps> = (
       <React.Fragment>
         {offlineScreen}
         <div ref={pageRef} style={getPageStyle(offline.isOffline)}>
-          <PageLoader isVisible={true} />
+          <PageSkeleton />
         </div>
       </React.Fragment>
     );

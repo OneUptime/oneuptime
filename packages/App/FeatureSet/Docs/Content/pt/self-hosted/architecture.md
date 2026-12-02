@@ -58,6 +58,7 @@ flowchart TB
 | PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Projetos, monitores, incidentes, usuários e todas as outras configurações e estados. |
 | ClickHouse | `clickhouse` | `clickhouse`, ou `clickhouseOperator.altinity` | Logs, métricas, traces, exceções, perfis e logs de monitores. |
 | Valkey | `valkey` | `valkey` | O cache, as filas de tarefas e o estado de curta duração, como os recibos de push pendentes. |
+| ClamAV | `clamav` | `clamav` (desligado por padrão) | Verifica se há malware nos arquivos que as pessoas enviam antes de serem armazenados. Só é executado quando você o ativa: `COMPOSE_PROFILES=clamav` com o Docker Compose, `clamav.enabled` com o Helm. |
 
 Todos os papéis da aplicação são a mesma imagem: o Docker Compose os executa em um único contêiner `app`, e o chart do Helm pode executar o worker e o telemetry writer como deployments próprios. Para dimensionar cada camada, veja [Dimensionamento e planejamento de capacidade](/docs/installation/sizing).
 
@@ -80,10 +81,12 @@ Todo o resto só se conecta para fora quando você o ativa, e cada um tem uma p�
 | Slack e Microsoft Teams | Notificações e ações no workspace | [Integração com o Slack](/docs/self-hosted/slack-integration) |
 | Um provedor de LLM, como OpenAI, Anthropic, Microsoft Foundry ou um modelo que você mesmo executa | OneUptime AI | [Provedores de LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Ativar uma licença Enterprise online | [Edição Enterprise](/docs/self-hosted/enterprise) |
+| Let's Encrypt | Certificados que o OneUptime pede por conta própria: para o endereço da sua instalação com `PROVISION_SSL=true` (`ssl.provision` no chart do Helm) e para os domínios próprios das páginas de status | [Certificados das páginas de status](/docs/status-pages/branding-and-domains#certificados-ssl) |
+| Atualizações das assinaturas do ClamAV, de `database.clamav.net` | Verificação de malware dos arquivos que as pessoas enviam, quando você ativa o ClamAV incluído no OneUptime | [Verificação de malware](/docs/forms/sharing-and-security#verificação-de-malware) |
 
 As conexões no sentido contrário – o SendGrid entregando e-mails recebidos, o Slack e o Microsoft Teams chamando de volta – exigem que o ingress seja acessível pela internet. Quais endereços privados a aplicação e as sondas podem alcançar é você quem decide: veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
 
-O logotipo do OneUptime vai dentro de cada e-mail que o OneUptime envia, então ele aparece até em uma rede sem acesso à internet, e abrir um e-mail não pede nada a nenhum outro host. Um logotipo que você mesmo envia, como o seu próprio ou o de uma página de status, também vai dentro do e-mail quando é um PNG, JPEG ou GIF de até 512 KB. Qualquer outra imagem que você envia é mostrada a partir da sua URL do OneUptime, que quem lê esses e-mails precisa conseguir acessar.
+O logotipo do OneUptime vai dentro de cada e-mail que o OneUptime envia, então ele aparece até em uma rede sem acesso à internet, e abrir um e-mail não pede nada a nenhum outro host. Um logotipo que você mesmo envia também vai dentro do e-mail: o seu próprio logotipo quando é um PNG, JPEG ou GIF, e o logotipo de uma página de status quando é um PNG, JPEG, GIF, WebP ou SVG, que o OneUptime transforma em uma imagem do tamanho do cabeçalho do e-mail. Qualquer outra imagem que você envia é mostrada a partir da sua URL do OneUptime, que quem lê esses e-mails precisa conseguir acessar, e o mesmo vale para o logotipo SVG de uma página de status cujas palavras são texto, e não formas.
 
 ## Próximos passos
 

@@ -15,7 +15,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -33,7 +33,9 @@ import {
   getProxmoxPartRoutes,
 } from "../../../Components/Proxmox/Part/ProxmoxPartRoutes";
 import {
+  PROXMOX_GUEST_DISK_COLUMNS,
   getProxmoxGuestColumns,
+  PROXMOX_STORAGE_USAGE_COLUMNS,
   getProxmoxStorageColumns,
   toProxmoxListResource,
 } from "../../../Components/Proxmox/ProxmoxResourceColumns";
@@ -43,7 +45,7 @@ import {
   externalIdFromRouteParam,
   fetchProxmoxInventoryRow,
   fetchProxmoxRowsOnNode,
-  formatBytes,
+  formatBytesForChart,
 } from "../Utils/ProxmoxResourceUtils";
 import {
   getProxmoxNodeName,
@@ -51,8 +53,10 @@ import {
   sortProxmoxGuests,
   summarizeProxmoxGuests,
 } from "../Utils/ProxmoxPartFacts";
+import { getProxmoxPartAttention } from "../Utils/ProxmoxPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import OneUptimeDate from "Common/Types/Date";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { PROXMOX_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/ProxmoxMetricDescriptions";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -251,7 +255,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -274,6 +278,17 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
   } = getProxmoxRowsOnNode(nodeRows, pveNodeName);
   const guests: Array<ProxmoxResourceModel> = sortProxmoxGuests(onNode.guests);
   const storage: Array<ProxmoxResourceModel> = onNode.storage;
+  /*
+   * What needs attention on the node, its guests and its storage, read
+   * once: the Overview's card lists it, and the hero's status opens it.
+   */
+  const attention: ResourcePartAttention = getProxmoxPartAttention({
+    kind: "Node",
+    externalId: externalId,
+    row: row,
+    nodeRows: [...guests, ...storage],
+    routeFor: routes.getPartRoute,
+  });
   const guestResources: Array<InfrastructureResource> = guests.map(
     toProxmoxListResource,
   );
@@ -294,12 +309,12 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "node_cpu",
-      title: "CPU Utilization",
+      title: translator.translateText("CPU Utilization"),
       description: translator.translateTemplate(
         "CPU usage percent for node {{nodeName}} (pve_cpu_usage_ratio × 100 — already a true ratio).",
         { nodeName: nodeName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -321,12 +336,12 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "node_memory",
-      title: "Memory Usage",
+      title: translator.translateText("Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for node {{nodeName}}",
         { nodeName: nodeName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -340,18 +355,18 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const rootDiskQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "node_root_disk",
-      title: "Root Filesystem Usage",
+      title: translator.translateText("Root Filesystem Usage"),
       description: translator.translateTemplate(
         "Root filesystem usage for node {{nodeName}}",
         { nodeName: nodeName },
       ),
-      legend: "Disk",
+      legend: translator.translateText("Disk"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -365,7 +380,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   /*
@@ -409,7 +424,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
     {
       name: PROXMOX_NODE_TAB_OVERVIEW,
       children: isLoadingRow ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : inventoryError ? (
         <ProxmoxPartReadError
           kind="Node"
@@ -423,6 +438,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
           externalId={externalId}
           row={row}
           nodeRows={[...guests, ...storage]}
+          attention={attention}
           routes={routes}
           onShowGuests={showGuests}
           refreshToken={refreshToken}
@@ -449,6 +465,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
             age: PROXMOX_METRIC_DESCRIPTIONS.guestsTableUptime,
           }}
           tableIdPrefix="proxmox-node-guests"
+          storageUsageColumns={PROXMOX_GUEST_DISK_COLUMNS}
           emptyMessage="No guests on this node."
           columns={getProxmoxGuestColumns({
             rows: guests,
@@ -485,6 +502,7 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
           }}
           tableIdPrefix="proxmox-node-storage"
           emptyMessage="No storage reported for this node."
+          storageUsageColumns={PROXMOX_STORAGE_USAGE_COLUMNS}
           columns={getProxmoxStorageColumns({
             resources: storageResources,
             translator: translator,
@@ -514,10 +532,16 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
                 <div className="mt-4 space-y-6">
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1 text-sm font-medium text-gray-700">
-                      {translator.translateText("Network Throughput")}
-                      <InfoTooltip
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
+                        text={
+                          translator.translateText("Network Throughput") ||
+                          "Network Throughput"
+                        }
                         label="Network Throughput"
-                        text={PROXMOX_METRIC_DESCRIPTIONS.nodeNetworkThroughput}
+                        description={
+                          PROXMOX_METRIC_DESCRIPTIONS.nodeNetworkThroughput
+                        }
                       />
                       <TimeRangeZoomHint
                         revealOnHover={true}
@@ -544,10 +568,16 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
                   </div>
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1 text-sm font-medium text-gray-700">
-                      {translator.translateText("Disk Throughput")}
-                      <InfoTooltip
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
+                        text={
+                          translator.translateText("Disk Throughput") ||
+                          "Disk Throughput"
+                        }
                         label="Disk Throughput"
-                        text={PROXMOX_METRIC_DESCRIPTIONS.nodeDiskThroughput}
+                        description={
+                          PROXMOX_METRIC_DESCRIPTIONS.nodeDiskThroughput
+                        }
                       />
                       <TimeRangeZoomHint
                         revealOnHover={true}
@@ -591,12 +621,14 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         clusterRoute={routes.clusterRoute}
         getPartRoute={routes.getPartRoute}
         guestSummary={summarizeProxmoxGuests(guests)}
+        attention={attention}
       />
       {/*
        * The tab row wraps on a phone, so Metrics is never out of sight past
        * the edge of the screen.
        */}
       <Tabs
+        label="Node"
         key={tabsKey}
         tabs={tabs}
         initialTabName={initialTabName}

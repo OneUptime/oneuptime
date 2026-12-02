@@ -25,7 +25,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
+- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och Projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
 - **En incident.io-API-nyckel som bara kan visa data.** Importen skriver aldrig till incident.io, så nyckeln behöver ingen behörighet att skapa, redigera eller hantera något.
 
 ## Importera ditt incident.io-konto
@@ -54,9 +54,9 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | I incident.io | I OneUptime | Hur |
 | --- | --- | --- |
 | Användare | Projektmedlemmar | Matchas på e-postadress. Alla som inte är med i projektet ännu bjuds in till teamet du väljer. Inaktiverade användare förs inte över. |
-| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. |
-| Scheman | Jourscheman | Varje rotation blir ett lager med samma personer, samma start, samma passlängd och samma arbetstider, i schemats tidszon. Den version av rotationen som gäller nu är den som förs över. |
-| Eskaleringsvägar | Jourpolicyer | Varje nivå blir en eskaleringsregel som larmar samma scheman, användare och team efter samma väntetid. En upprepning blir policyns upprepningar, och från en förgrening förs den första vägen över. |
+| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. Har två team samma namn, förs det andra objektet över med ett nummer, till exempel `Platform 2`, och rapporten visar namnet det skapades med. |
+| Scheman | Jourscheman | Varje rotation blir ett lager med samma personer, samma start, samma passlängd och samma arbetstider, i schemats tidszon. Den version av rotationen som gäller nu är den som förs över. Har två scheman samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
+| Eskaleringsvägar | Jourpolicyer | Varje nivå blir en eskaleringsregel som larmar samma scheman, användare och team efter samma väntetid. En upprepning blir policyns upprepningar, och från en förgrening förs den första vägen över. Har två eskaleringsvägar samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
 | Katalogtjänster | Tjänster | Posterna i dina katalogtyper i tjänstekategorin, skapade i tjänstekatalogen. Arkiverade poster utelämnas. |
 | Allvarlighetsgrader | Incidentallvarlighetsgrader | Skapas i incident.ios ordning, den allvarligaste först. En allvarlighetsgrad vars namn projektet redan har används som den är. |
 | Statusar | Incidenttillstånd | En triagestatus motsvarar tillståndet som OneUptime startar incidenter i, och en stängd status tillståndet där incidenter är lösta. Aktiva och pausade statusar skapas mellan Bekräftad och Löst. |
@@ -79,16 +79,19 @@ En import skapar högst 2 000 poster: högst 500 personer, 200 team, 200 joursch
 
 I OneUptime Cloud visas poster som ditt abonnemang inte omfattar som inte överförda, med det abonnemang de kräver.
 
-En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och projektadministratörer ser förloppet och rapporten för varje import.
+En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och Projektadministratörer ser förloppet och rapporten för varje import.
 
 ## Slutför bytet
 
 :::steps
 ### Kontrollera jourschemana
-Öppna varje schema under **Jourtjänst** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
+Öppna varje schema under **Jour** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
 
 ### Se till att alla kan larmas
-Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jourtjänst** > **Beredskap** visar vem som inte kan nås än.
+Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jour** > **Beredskap** visar vem som inte kan nås än.
+
+### Skicka ett testlarm
+Välj **Testa den här policyn** i rapporten för att larma en överförd policy en gång, utan en incident: varje meddelande säger TEST. Med flera policyer väljer du först en.
 
 ### Fortsätt dina incidentnummer
 Om ditt team hänvisar till incidenter med nummer, låt numren i OneUptime börja efter ditt sista i incident.io: under **Incidenter** > **Inställningar** > **Numrering** sätter du **Nästa incidentnummer** på kortet **Nästa nummer** till numret efter det. Ett nummer betyder då aldrig två olika incidenter.

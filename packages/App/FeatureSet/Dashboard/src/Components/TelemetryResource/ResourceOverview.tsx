@@ -1,4 +1,7 @@
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -6,11 +9,19 @@ import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import DetailRecordLine from "Common/UI/Components/Detail/DetailRecordLine";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Label from "Common/Models/DatabaseModels/Label";
 import OneUptimeDate from "Common/Types/Date";
+import {
+  getTextReadingDirectionByMostLetters,
+  RIGHT_TO_LEFT,
+} from "Common/Types/ReadingDirection";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
 import { getDrawnLanguage } from "Common/UI/Components/SideMenu/SideMenuEntryState";
 import {
+  getSentenceParts,
+  SentencePart,
   translateNamedAction,
   translationKey,
   Translator,
@@ -18,11 +29,8 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import AppLink from "../AppLink/AppLink";
 import EditInSettingsLink from "./EditInSettingsLink";
-import {
-  getTileTitleWordsClassName,
-  TILE_TITLE_LONG_WORDS,
-} from "./TileTitleWords";
-import HyphenatedWords from "Common/UI/Components/HyphenatedWords/HyphenatedWords";
+import { TILE_TITLE_LONG_WORDS } from "./TileTitleWords";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import ResourceHeroDescription from "./ResourceHeroDescription";
 import ResourceLabelsCard from "./ResourceLabelsCard";
 import {
@@ -32,6 +40,13 @@ import {
 } from "./ResourceHeroLayout";
 import { getReportedResourceOverviewDetailRows } from "./ResourceOverviewDetails";
 import { ResourceOverviewHealth } from "./ResourceOverviewHealth";
+import ResourceAttentionPill from "../ResourcePart/ResourceAttentionPill";
+import {
+  RESOURCE_HEALTH_DEGRADED_DESCRIPTION,
+  RESOURCE_HEALTH_EMPTY_MESSAGE,
+  RESOURCE_HEALTH_HINT,
+  RESOURCE_HEALTH_UNHEALTHY_DESCRIPTION,
+} from "../ResourcePart/ResourceHealthPill";
 
 export interface ResourceOverviewChip {
   icon: IconProp;
@@ -73,7 +88,19 @@ export interface ResourceOverviewTile {
    * locale has no words for, or one a page worded itself, reads as given).
    */
   title: string;
-  value: string;
+  /*
+   * The figure. A reading the resource has not reported is no value
+   * (undefined): the tile draws the figure's quiet dash, read out as "Not
+   * set" (EmptyFigure, #8264).
+   */
+  value?: string | undefined;
+  /*
+   * Words drawn in place of the value when there is no number to show and
+   * the page can say what would give one ("Needs consumer traces"): an
+   * English literal the tile draws in the reader's language, smaller and
+   * muted, so it never reads as a figure.
+   */
+  valueNote?: string | undefined;
   icon: IconProp;
   iconColor: ResourceOverviewTileColor;
   loading?: boolean | undefined;
@@ -89,6 +116,13 @@ export interface ResourceOverviewTile {
    * land on an overview.
    */
   description?: string | undefined;
+  /*
+   * Where to get what would give the tile its number, drawn in place of
+   * the line under it while a valueNote says what is missing ("Needs the
+   * Ops Agent"): the provider's own instructions, opened in a new tab. Its
+   * label is an English literal the tile draws in the reader's language.
+   */
+  link?: { url: string; label: string } | undefined;
 }
 
 // The status pill's colour: green, amber or gray.
@@ -191,6 +225,12 @@ export interface ResourceOverviewProps {
    */
   recordId?: string | undefined;
   /*
+   * What the record is - Service, Database Server, Cloud Account - so its
+   * line also says who created it and who last modified it, and links to
+   * its history (RecordActivityLine, #10290).
+   */
+  recordModelType?: { new (): BaseModel } | undefined;
+  /*
    * Its labels, for a phone: from 640px up the page's header lists them
    * beside the page's title (ModelPage), and the card under the Details
    * would only say them a second time.
@@ -211,6 +251,87 @@ export interface ResourceOverviewProps {
 export const RESOURCE_OVERVIEW_DETAILS_DESCRIPTION: string = translationKey(
   "Metadata captured from OpenTelemetry resource attributes.",
 );
+
+/*
+ * The hero's identifier line, "type: Elastic Load Balancer", is one sentence
+ * in the reader's language, so each language writes its label's colon its
+ * own way: French spaces it ("type : ..."), Chinese writes a full-width one
+ * with no space after it.
+ */
+export const RESOURCE_OVERVIEW_IDENTIFIER_SENTENCE: string = translationKey(
+  "{{label}}: {{identifier}}",
+);
+
+// The words of the identifier line around the identifier, as drawn.
+export interface ResourceOverviewIdentifierWords {
+  // The label and its colon, and the space after it when the language puts one there.
+  before: string;
+  // What the language writes after the identifier: "" in every language today.
+  after: string;
+}
+
+/*
+ * The identifier line's words before and after the identifier, in the
+ * translator's language (a sentence that lost the identifier reads in
+ * English). The label is the reader's word ("Typ") or an attribute's name
+ * as written ("service.name"), set apart where it could move the words
+ * around it in a sentence read right to left.
+ */
+export function getResourceOverviewIdentifierWords(
+  translator: Translator,
+  label: string,
+): ResourceOverviewIdentifierWords {
+  const parts: Array<SentencePart> = getSentenceParts({
+    translator,
+    template: RESOURCE_OVERVIEW_IDENTIFIER_SENTENCE,
+    slots: ["identifier"],
+    values: { label },
+  });
+  const slotAt: number = parts.findIndex((part: SentencePart): boolean => {
+    return part.kind === "slot";
+  });
+
+  if (slotAt < 0) {
+    return { before: `${label}: `, after: "" };
+  }
+
+  const textOf: (pieces: Array<SentencePart>) => string = (
+    pieces: Array<SentencePart>,
+  ): string => {
+    return pieces
+      .map((part: SentencePart): string => {
+        return part.kind === "text" ? part.text : "";
+      })
+      .join("");
+  };
+
+  return {
+    before: textOf(parts.slice(0, slotAt)),
+    after: textOf(parts.slice(slotAt + 1)),
+  };
+}
+
+// The identifier line's words around the identifier: kept whole, with the spaces the language writes.
+export const RESOURCE_OVERVIEW_IDENTIFIER_WORDS_CLASS_NAME: string =
+  "flex-none whitespace-pre";
+
+/*
+ * How the identifier line draws its words around the identifier. In
+ * monospace, as the whole line always was - a type, an account or an
+ * attribute's name ("service.name") reads like the code it names - unless
+ * the words read right to left: a monospace font draws no Persian letter
+ * of its own, and the one it borrowed set the label's joined letters in
+ * fixed-width cells beside the page's Persian (#6149's review). Those words
+ * take the page's font; the identifier stays in monospace. An attribute's
+ * name on a Persian page is still code, in monospace.
+ */
+export function getResourceOverviewIdentifierWordsClassName(
+  words: string,
+): string {
+  return getTextReadingDirectionByMostLetters(words) === RIGHT_TO_LEFT
+    ? RESOURCE_OVERVIEW_IDENTIFIER_WORDS_CLASS_NAME
+    : `${RESOURCE_OVERVIEW_IDENTIFIER_WORDS_CLASS_NAME} font-mono`;
+}
 
 const tileColorClasses: Record<
   ResourceOverviewTileColor,
@@ -242,6 +363,20 @@ const tileColorClasses: Record<
  */
 export const RESOURCE_OVERVIEW_DETAIL_VALUE_CLASS_NAME: string =
   "mt-1 min-w-0 text-sm text-gray-900 [overflow-wrap:anywhere] sm:col-span-2 sm:mt-0";
+
+/*
+ * The golden metric tiles: four to a row only where the overview itself is
+ * wide enough for four, by a container query rather than the screen's
+ * width. Beside a record page's side menu a 1024px window leaves the
+ * overview some 680px, four tiles of 158px: a German "Verbraucht" broke
+ * mid-word and every line under a value was cut. Two to a row until the
+ * overview is 52rem wide (four tiles of some 200px), as a 1280px window's
+ * is beside the menu.
+ */
+export const RESOURCE_OVERVIEW_TILES_FRAME_CLASS_NAME: string =
+  "mb-6 [container-type:inline-size]";
+export const RESOURCE_OVERVIEW_TILES_GRID_CLASS_NAME: string =
+  "grid grid-cols-2 gap-4 [@container(min-width:52rem)]:grid-cols-4";
 
 const STATUS_TONE_CLASSES: Record<
   ResourceOverviewStatusTone,
@@ -277,6 +412,18 @@ const HEALTH_TONE_CLASSES: Record<
     dot: "bg-red-500",
   },
 };
+
+/*
+ * Whether the health pill opens why: it says something is wrong, and there
+ * is something to list under the page's title for it.
+ */
+export function isHealthExplained(health: ResourceOverviewHealth): boolean {
+  return (
+    (health.tone === "warning" || health.tone === "danger") &&
+    Boolean(health.dialogTitle) &&
+    (health.items?.length ?? 0) > 0
+  );
+}
 
 const GoldenMetricTile: FunctionComponent<ResourceOverviewTile> = (
   props: ResourceOverviewTile,
@@ -315,6 +462,22 @@ const GoldenMetricTile: FunctionComponent<ResourceOverviewTile> = (
   const sublabelLanguage: string | undefined = getDrawnLanguage({
     english: props.sublabel,
     drawn: sublabel,
+    language: translator.language,
+  });
+  const valueNote: string | undefined = props.valueNote
+    ? translator.translateText(props.valueNote) || props.valueNote
+    : undefined;
+  const valueNoteLanguage: string | undefined = getDrawnLanguage({
+    english: props.valueNote,
+    drawn: valueNote,
+    language: translator.language,
+  });
+  const linkLabel: string | undefined = props.link
+    ? translator.translateText(props.link.label) || props.link.label
+    : undefined;
+  const linkLanguage: string | undefined = getDrawnLanguage({
+    english: props.link?.label,
+    drawn: linkLabel,
     language: translator.language,
   });
 
@@ -376,23 +539,19 @@ const GoldenMetricTile: FunctionComponent<ResourceOverviewTile> = (
         <></>
       )}
       <div className="flex items-center justify-between mb-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <span
-            className={`min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider ${getTileTitleWordsClassName(
-              { text: title, lang: titleLanguage },
-            )}`}
+        {/*
+         * The (i) after the title's last word, on whichever line it ends
+         * (issue #7348), lifted above the link laid over a linked tile.
+         */}
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={title}
             lang={titleLanguage}
-          >
-            <HyphenatedWords
-              text={title}
-              lang={titleLanguage}
-              rule={TILE_TITLE_LONG_WORDS}
-            />
-          </span>
-          <InfoTooltip
+            rule={TILE_TITLE_LONG_WORDS}
             label={props.title}
-            text={props.description}
-            className="relative z-10"
+            description={props.description}
+            infoClassName="relative z-10"
           />
         </div>
         <div
@@ -428,18 +587,55 @@ const GoldenMetricTile: FunctionComponent<ResourceOverviewTile> = (
         </div>
       ) : (
         <Fragment>
-          <div className="text-2xl font-semibold text-gray-900 leading-none">
-            {props.value}
-          </div>
-          {sublabel ? (
+          {valueNote ? (
+            /*
+             * As tall as a value's line, so a tile with a note lines up with
+             * its neighbours' sublabels.
+             */
             <div
-              className="mt-1 text-xs text-gray-500 truncate"
+              className="flex min-h-6 items-end text-sm font-medium leading-tight text-gray-500"
+              lang={valueNoteLanguage}
+              data-testid="resource-overview-tile-value-note"
+            >
+              {valueNote}
+            </div>
+          ) : (
+            <div className="text-2xl font-semibold text-gray-900 leading-none">
+              {getFigure(props.value)}
+            </div>
+          )}
+          {props.link && linkLabel ? (
+            /*
+             * Where to get what is missing, on the provider's own site: a
+             * link of its own, lifted above the link laid over a linked
+             * tile, as the (i) is.
+             */
+            <div className="mt-1 text-xs">
+              <a
+                href={props.link.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                lang={linkLanguage}
+                className="relative z-10 break-words font-medium text-indigo-600 hover:text-indigo-700"
+                data-testid="resource-overview-tile-link"
+              >
+                {linkLabel}
+              </a>
+            </div>
+          ) : sublabel ? (
+            /*
+             * Up to two lines, never cut on one: a phone's two columns cut
+             * "broker metrics; 18 throttled" before its number, and a tap
+             * has no hover to read the rest.
+             */
+            <div
+              className="mt-1 line-clamp-2 break-words text-xs text-gray-500"
               lang={sublabelLanguage}
             >
               {sublabel}
             </div>
           ) : (
-            <div className="mt-1 text-xs text-gray-400">&nbsp;</div>
+            <div className="mt-1 text-xs text-gray-500">&nbsp;</div>
           )}
           {props.percent !== undefined && props.percent !== null && (
             <div className="mt-3 w-full bg-gray-100 rounded-full h-1.5">
@@ -508,6 +704,8 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
    */
   const identifierLabel: string =
     translator.translateText(props.identifierLabel) || props.identifierLabel;
+  const identifierWords: ResourceOverviewIdentifierWords =
+    getResourceOverviewIdentifierWords(translator, identifierLabel);
 
   return (
     <Fragment>
@@ -560,21 +758,55 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
                   </span>
                   {props.health ? (
                     <span className="inline-flex items-center gap-1">
-                      <span
-                        data-testid="resource-overview-health"
-                        data-health={props.health.state}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                          HEALTH_TONE_CLASSES[props.health.tone].badge
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            HEALTH_TONE_CLASSES[props.health.tone].dot
-                          }`}
+                      {/*
+                       * A pill that says something is wrong opens why: what
+                       * needs attention, as every hero's health pill does
+                       * (#9537). Anything else only says its word.
+                       */}
+                      {isHealthExplained(props.health) ? (
+                        <ResourceAttentionPill
+                          label={
+                            translator.translateText(props.health.label) ||
+                            props.health.label
+                          }
+                          tone={props.health.tone}
+                          testId="resource-overview-health"
+                          dataAttributes={
+                            props.health.state
+                              ? { "data-health": props.health.state }
+                              : undefined
+                          }
+                          hint={RESOURCE_HEALTH_HINT}
+                          dialog={{
+                            title:
+                              translator.translateText(
+                                props.health.dialogTitle as string,
+                              ) || (props.health.dialogTitle as string),
+                            description:
+                              props.health.tone === "danger"
+                                ? RESOURCE_HEALTH_UNHEALTHY_DESCRIPTION
+                                : RESOURCE_HEALTH_DEGRADED_DESCRIPTION,
+                            items: props.health.items,
+                            emptyMessage: RESOURCE_HEALTH_EMPTY_MESSAGE,
+                          }}
                         />
-                        {translator.translateText(props.health.label) ||
-                          props.health.label}
-                      </span>
+                      ) : (
+                        <span
+                          data-testid="resource-overview-health"
+                          data-health={props.health.state}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                            HEALTH_TONE_CLASSES[props.health.tone].badge
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              HEALTH_TONE_CLASSES[props.health.tone].dot
+                            }`}
+                          />
+                          {translator.translateText(props.health.label) ||
+                            props.health.label}
+                        </span>
+                      )}
                       {props.health.description ? (
                         <InfoTooltip
                           label={props.health.descriptionLabel || "Health"}
@@ -601,15 +833,33 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
                    * Each piece is set in monospace itself, as the whole
                    * line always was: the page gives every element Inter
                    * (index.ejs's universal rule), so a child would not
-                   * keep the line's font. The gap is a monospace space.
+                   * keep the line's font. Words that read right to left
+                   * - a Persian label - keep the page's font instead
+                   * (getResourceOverviewIdentifierWordsClassName).
+                   *
+                   * The label and its colon are the reader's sentence
+                   * ("{{label}}: {{identifier}}"), so each language writes
+                   * the colon its own way - French "type : ", Chinese
+                   * "类型：" - and the space after it, kept as written
+                   * (whitespace-pre), is the gap: none where the language
+                   * puts none.
                    */
                   <div
                     data-testid="resource-overview-identifier"
-                    className="mt-1 flex min-w-0 items-baseline gap-2 font-mono text-sm text-gray-500"
+                    className="mt-1 flex min-w-0 items-baseline font-mono text-sm text-gray-500"
                   >
-                    <span className="flex-none font-mono">
-                      {identifierLabel}:
-                    </span>{" "}
+                    {identifierWords.before ? (
+                      <span
+                        data-testid="resource-overview-identifier-label"
+                        className={getResourceOverviewIdentifierWordsClassName(
+                          identifierWords.before,
+                        )}
+                      >
+                        {identifierWords.before}
+                      </span>
+                    ) : (
+                      <></>
+                    )}
                     <bdi
                       dir="auto"
                       data-testid="resource-overview-identifier-value"
@@ -617,11 +867,22 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
                     >
                       {props.identifier}
                     </bdi>
+                    {identifierWords.after ? (
+                      <span
+                        className={getResourceOverviewIdentifierWordsClassName(
+                          identifierWords.after,
+                        )}
+                      >
+                        {identifierWords.after}
+                      </span>
+                    ) : (
+                      <></>
+                    )}
                   </div>
                 ) : (
                   <></>
                 )}
-                <div className="mt-1 text-xs text-gray-400">{lastSeenText}</div>
+                <div className="mt-1 text-xs text-gray-500">{lastSeenText}</div>
               </div>
             </div>
             {props.controls ? (
@@ -641,16 +902,13 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
               {props.chips.map(
                 (chip: ResourceOverviewChip, idx: number): ReactElement => {
                   return (
-                    <span
+                    <Pill
                       key={`chip-${idx}`}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                    >
-                      <Icon
-                        icon={chip.icon}
-                        className="h-3 w-3 text-gray-500"
-                      />
-                      <span className="font-medium">{chip.label}</span>
-                    </span>
+                      text={chip.label}
+                      isUserContent={true}
+                      tone={PillTone.Neutral}
+                      icon={chip.icon}
+                    />
                   );
                 },
               )}
@@ -665,37 +923,41 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
 
       {/* Golden metric tiles */}
       {props.tilesLoading && props.tiles.length === 0 ? (
-        <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {Array.from({ length: 4 }, (_: unknown, idx: number) => {
-            return (
-              <div
-                key={`tile-skeleton-${idx}`}
-                className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
-              >
-                <div className="h-3 w-16 rounded bg-gray-100 animate-pulse" />
-                <div className="mt-3 h-8 w-20 rounded bg-gray-100 animate-pulse" />
-                <div className="mt-2 h-3 w-24 rounded bg-gray-100 animate-pulse" />
-              </div>
-            );
-          })}
+        <div className={RESOURCE_OVERVIEW_TILES_FRAME_CLASS_NAME}>
+          <div className={RESOURCE_OVERVIEW_TILES_GRID_CLASS_NAME}>
+            {Array.from({ length: 4 }, (_: unknown, idx: number) => {
+              return (
+                <div
+                  key={`tile-skeleton-${idx}`}
+                  className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm"
+                >
+                  <div className="h-3 w-16 rounded bg-gray-100 animate-pulse" />
+                  <div className="mt-3 h-8 w-20 rounded bg-gray-100 animate-pulse" />
+                  <div className="mt-2 h-3 w-24 rounded bg-gray-100 animate-pulse" />
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
         props.tiles.length > 0 && (
-          <div
-            data-testid="resource-overview-tiles"
-            className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4"
-          >
-            {props.tiles.map(
-              (tile: ResourceOverviewTile, idx: number): ReactElement => {
-                return (
-                  <GoldenMetricTile
-                    key={`tile-${idx}`}
-                    {...tile}
-                    loading={props.tilesLoading || tile.loading}
-                  />
-                );
-              },
-            )}
+          <div className={RESOURCE_OVERVIEW_TILES_FRAME_CLASS_NAME}>
+            <div
+              data-testid="resource-overview-tiles"
+              className={RESOURCE_OVERVIEW_TILES_GRID_CLASS_NAME}
+            >
+              {props.tiles.map(
+                (tile: ResourceOverviewTile, idx: number): ReactElement => {
+                  return (
+                    <GoldenMetricTile
+                      key={`tile-${idx}`}
+                      {...tile}
+                      loading={props.tilesLoading || tile.loading}
+                    />
+                  );
+                },
+              )}
+            </div>
           </div>
         )
       )}
@@ -767,7 +1029,14 @@ const ResourceOverview: FunctionComponent<ResourceOverviewProps> = (
             )}
             {props.recordId ? (
               <div className="px-5 py-3 md:px-6">
-                <DetailRecordLine recordId={props.recordId} />
+                {props.recordModelType ? (
+                  <RecordActivityLine
+                    modelType={props.recordModelType}
+                    recordId={props.recordId}
+                  />
+                ) : (
+                  <DetailRecordLine recordId={props.recordId} />
+                )}
               </div>
             ) : (
               <></>

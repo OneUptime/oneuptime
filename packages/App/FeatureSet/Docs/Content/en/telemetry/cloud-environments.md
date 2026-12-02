@@ -4,6 +4,8 @@ A **Cloud Environment** is the place your containers run on a managed cloud plat
 
 Environments are listed in App Platforms, a product of their own: **App Platforms → Overview** groups them by platform and puts the ones that went quiet first, **App Platforms → All Apps** lists every app they run, and **App Platforms → All Environments** lists every one. The resources in your cloud accounts, such as virtual machines, buckets and managed databases, are in Cloud: see [Cloud Resources](/docs/telemetry/cloud-resources).
 
+To see one cloud account's environments or apps, filter **All Environments** or **All Apps** by the **Cloud Account** chip: it lists each account the environments are in, under its cloud, and keeps the accounts you pick, or every other one. On **Cloud → Overview**, the **App Platforms** card counts the environments and apps in your connected cloud accounts, and each count opens its list with the chip already set to those accounts. Clear the chip to see the whole list.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Tasks on Fargate or EC2, with per-task CPU and memory.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Services and jobs, also listed as serverless functions.
@@ -32,6 +34,7 @@ flowchart TB
 - **The environment is the roll-up.** Every workload with the same platform, account and region lands in one environment. The services keep their own rows under **Services**.
 - **Each running task is an instance.** The environment's **Instances** tab lists its running tasks, instances or replicas, with live CPU and memory where the platform can supply them.
 - **Each service is an app.** An ECS service, a Cloud Run service or a Container App is an app of its environment, and OneUptime keeps the revisions it runs: see [Apps and deploys](#apps-and-deploys).
+- **A stream's CloudWatch Logs count too.** An AWS account that [streams its CloudWatch Logs](/docs/telemetry/cloud-streaming) puts the logs of its App Runner services, Elastic Beanstalk environments, and ECS tasks and clusters on their environment's **Logs** tab, and the environment appears with them if no app has reported to it yet. They make no app: an app is named by its own telemetry.
 
 ## Before you begin
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine         | `gcp_app_engine`            | resource detector      | `faas.instance`                   | [Other Cloud Platforms](/docs/telemetry/cloud-other-platforms)     |
 | Azure Container Apps      | `azure_container_apps`      | resource detector      | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | set by hand            | `host.name`                       | [Other Cloud Platforms](/docs/telemetry/cloud-other-platforms)     |
-| Azure App Service         | `azure_app_service`         | resource detector      | `host.id`                         | [Other Cloud Platforms](/docs/telemetry/cloud-other-platforms)     |
+| Azure App Service         | `azure_app_service`         | resource detector      | `azure.app_service.instance.id`   | [Other Cloud Platforms](/docs/telemetry/cloud-other-platforms)     |
 
 - **Resource detector:** an OpenTelemetry resource detector, in the SDK or in the Collector's `resourcedetection` processor, sets the `cloud.*` attributes for you.
 - **Set by hand:** no detector exists, so you put the attributes in `OTEL_RESOURCE_ATTRIBUTES`. The platform's page shows the exact line.
-- **Azure detectors know less.** The Container Apps detectors know neither the region nor the subscription, and the App Service detectors do not know the subscription: set what is missing yourself.
+- **Azure detectors know less.** The Container Apps detectors know neither the region nor the subscription, and the Node.js and .NET App Service detectors do not know the subscription (the Collector's does): set what is missing yourself.
 - **Dotted Azure spellings work.** The Node.js and .NET Azure detectors write `azure.container_apps` and `azure.app_service`. OneUptime rewrites them to the underscore values above when it receives them.
 
 ## How OneUptime identifies an environment
@@ -85,10 +88,11 @@ Within an environment, each running task, instance or replica gets one row under
 2. `aws.ecs.task.arn` (shortened to the task ID)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 The platform's own identity comes first on purpose. A sidecar collector and the application's SDK both see it, and it survives restarts. An SDK usually makes up a new `service.instance.id` for every process (the Node.js SDK does by default), so keying on it first would split one ECS task into two rows. `service.instance.id` is used when the platform sets no identity of its own. The **Instance identity** column in [Supported platforms](#supported-platforms) names the attribute a typical setup on each platform uses.
 
@@ -98,7 +102,7 @@ Ingest creates environments for you, so there is nothing to type in. Open **App 
 
 ## Apps and deploys
 
-Each service an environment runs is an app of it, named the way the platform's console names it. **App Platforms → All Apps** lists every app with the revision it runs and its requests, error rate and p95 latency over the last hour, and an environment's **Apps** tab lists its own.
+Each service an environment runs is an app of it, named the way the platform's console names it. **App Platforms → All Apps** lists every app with the revision it runs and its requests, error rate and p95 latency over the last hour, and an environment's **Apps** tab lists its own. An App Service app that sends no traces shows its site's numbers from Azure Monitor there instead: the requests Azure counted, the share answered with a 5xx status and the average response time. So does an app on Container Apps, Cloud Run, App Engine or App Runner, with the numbers its own cloud measures; an ECS app's requests come from its traces alone.
 
 | Platform | App | Kept apart by | Revision |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ The first attribute the telemetry carries names the app, so an app on a platform
 - **Both are changes.** Each is a dashed line on the app's and the environment's charts, a line in the environment's **Feed**, and a [change event](/docs/telemetry/change-events) that OneUptime AI reads when it investigates an incident on the environment. **Recent deploys** on **App Platforms → Overview** lists the newest.
 - **At most 12 new revisions of an app are recorded in an hour.** A `service.version` that changes with every build would otherwise be a deploy a minute.
 
-An app's page has an **Overview** with its requests, errors, latency, instances and the revisions running now, a **Revisions** tab with each revision's numbers, and **Instances**, **Logs** and **Traces** tabs filtered to the app. **Set up alerts** opens the recommended monitors of the app's service under **Services**.
+An app's page has an **Overview** with its requests, errors, latency, instances and the revisions running now, a **Revisions** tab with each revision's numbers, **Instances**, **Logs** and **Traces** tabs filtered to the app, and a **Recommendations** tab with the monitors OneUptime recommends for it: failed operations, error bursts, traffic that stops and slow requests, read from the app's own spans and its `http.server.request.duration`, each linked to the app's environment. **Set up alerts** opens it; for an app whose name is too long to filter its telemetry by, it opens the recommended monitors of the app's service under **Services** instead.
+
+A number the app never sent is not shown as 0. The requests, error rate and latency tiles of an app that has sent no traces read **No traces received**, and the **Instances** tile of a running app whose telemetry names no instance reads **Not reported**. Until the app sends traces, logs, an instance and a version, its **Overview** opens with a **Setup check**: a row for each kind of telemetry, **Received**, **Not received** or **Needs setup**, and what to add.
 
 An app that sends nothing for 30 days is removed with its revisions, and so is a revision no instance reports for 30 days, unless the app still runs it. On a self-hosted OneUptime, `CLOUD_APP_RETENTION_DAYS` sets the 30.
 

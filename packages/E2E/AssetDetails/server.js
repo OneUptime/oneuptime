@@ -60,10 +60,17 @@ const overviewPlaceholders = {
           repository,
           "packages/App/FeatureSet/Dashboard/src",
         );
+        /*
+         * The lookup the page reads its monitors through, with each value
+         * the page imports from it: no monitors, and none on the device's
+         * address tied to no device (issue #9903).
+         */
         if (args.path === "DeviceMonitorLookupUtil") {
           return {
-            contents:
-              "export default class DeviceMonitorLookupUtil { static async getDeviceMonitorContext() { return { monitors: [], isMonitorBacked: true }; } }",
+            contents: [
+              "export const NO_UNTIED_MONITORS = { monitors: [], hasMore: false, deviceNames: new Map() };",
+              "export default class DeviceMonitorLookupUtil { static async getDeviceMonitorContext() { return { monitors: [], isMonitorBacked: true, removableMonitorIds: new Set(), untiedMonitors: NO_UNTIED_MONITORS }; } }",
+            ].join("\n"),
             loader: "js",
             resolveDir: resolveDir,
           };
@@ -81,6 +88,9 @@ const overviewPlaceholders = {
   },
 };
 const { createConfig } = require("../../Common/UI/esbuild-config.js");
+const {
+  dashboardLocalesPlugin,
+} = require("../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../..");
@@ -102,7 +112,11 @@ const config = createConfig({
       "packages/Common/node_modules/react-dom",
     ),
   },
-  additionalPlugins: [overviewPlaceholders],
+  additionalPlugins: [
+    // The locales as the Dashboard's own build ships them (#8366).
+    dashboardLocalesPlugin(),
+    overviewPlaceholders,
+  ],
 });
 config.target = "es2022";
 config.loader[".js"] = "jsx";

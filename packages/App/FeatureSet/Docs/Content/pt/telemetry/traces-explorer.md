@@ -36,8 +36,8 @@ O explorador tem cinco abas:
 
 ## Antes de começar
 
-- **Traços chegando.** Instrumente seus serviços com [OpenTelemetry](/docs/telemetry/open-telemetry). A aba **Guia de configuração** mostra o código para a sua linguagem.
-- **Uma função que possa ler telemetria.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou uma função personalizada com a permissão Read Telemetry Service Traces. O escopo dela decide de quem são os spans que você vê: veja [Telemetria](/docs/permissions/index#telemetria).
+- **Traços chegando.** Instrumente seus serviços com [OpenTelemetry](/docs/telemetry/open-telemetry). A aba **Guia de configuração** mostra o código para a sua linguagem. Até chegarem os primeiros dados, esta página oferece **Configuração guiada**, que leva você dos seus primeiros registros, métricas e traços até os alertas sobre eles, ao lado de **Enviar seus primeiros traços**, o guia de configuração sozinho.
+- **Uma função que possa ler telemetria.** Proprietário do projeto, Administrador do projeto, Membro do projeto, Visualizador, Administrador de telemetria, Membro de telemetria ou Visualizador de telemetria, ou uma função personalizada com a permissão Read Traces. O escopo dela decide de quem são os spans que você vê: veja [Telemetria](/docs/permissions/index#telemetria).
 
 ## Encontrar uma requisição
 
@@ -150,7 +150,7 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 ### Ver o que ele fez
 
 - **Traços → IA → Insights** lista o que o OneUptime encontrou, cada constatação com suas evidências e **Abrir em Traços**, que abre os spans de que ela trata, da hora em que foi encontrada, no **Visualizador**. Em uma operação com falha, **Criar monitor** configura um monitor de traços sobre seus spans com falha.
-- **Traços → IA → Registros** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou.
+- **Traços → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ## O que acontece com os spans quando chegam
@@ -183,6 +183,6 @@ Cada linha é um span, não uma requisição: com **Entry spans**, o padrão, um
 :::cards
 - [Sintaxe de pesquisa](/docs/telemetry/search-syntax): Todos os filtros que a caixa de pesquisa entende.
 - [Monitor de traces](/docs/monitor/traces-monitor): Receber alertas de requisições com falha ou lentas.
-- [Rastreamento de exceções](/docs/telemetry/exceptions): Fazer a triagem dos erros que seus spans gravam.
+- [Exceções](/docs/telemetry/exceptions): Fazer a triagem dos erros que seus spans gravam.
 - [Explorador de registros](/docs/telemetry/logs-explorer): Ler as linhas de registro que uma requisição escreveu.
 :::

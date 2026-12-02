@@ -56,6 +56,10 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormBuilderData",
   () => {
     return {
+      // The real module, its loaders replaced below.
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormBuilderData",
+      ) as Record<string, unknown>),
       __esModule: true,
       loadFormCustomFields: (...args: Array<unknown>): unknown => {
         return loadCustomFieldsMock(...args);
@@ -142,7 +146,10 @@ jest.mock("../../../UI/Utils/Project", () => {
 
 import FormTemplates from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/Templates/FormTemplates";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
 import { FormField, FormFieldSource } from "../../../Types/Form/FormField";
 import { FormTargetOptionsSource } from "../../../Types/Form/FormTargetCatalog";
@@ -698,6 +705,48 @@ describe("the read-only page", () => {
       "You need permission to edit forms.",
     );
   });
+
+  test.each([
+    [
+      FormTargetType.Incident,
+      Incident,
+      "You need the Create Incident permission.",
+    ],
+    [FormTargetType.Alert, Alert, "You need the Create Alert permission."],
+    [
+      FormTargetType.ScheduledMaintenance,
+      ScheduledMaintenance,
+      "You need the Create Scheduled Maintenance permission.",
+    ],
+  ])(
+    "someone who may edit forms but may not create %s sees templates read-only, with the reason",
+    async (
+      targetType: FormTargetType,
+      targetModel: new () => unknown,
+      reason: string,
+    ) => {
+      storedTarget = targetType;
+
+      getJestSpyOn(PermissionGate, "check").mockImplementation(((
+        model: unknown,
+      ): PermissionGateResult => {
+        return model instanceof targetModel
+          ? { isAllowed: false, disabledReason: reason }
+          : { isAllowed: true };
+      }) as never);
+
+      await renderPage();
+
+      expect(rowIds()).toEqual(["outage", "maintenance"]);
+      expect(screen.queryAllByTestId("card-button")).toHaveLength(0);
+      expect(
+        screen.queryByTestId("form-template-edit-outage"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("form-templates-read-only")).toHaveTextContent(
+        reason,
+      );
+    },
+  );
 });
 
 /*

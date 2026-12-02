@@ -45,7 +45,7 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       "Docker",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_AI_AGENT, [
       "Project",
@@ -59,6 +59,12 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       "Docker",
       "View Host",
       "Logs",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_SECURITY_EVENTS, [
+      "Project",
+      "Docker",
+      "View Host",
+      "Security Events",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_INCIDENTS, [
       "Project",
@@ -76,6 +82,18 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.DOCKER_HOST_VIEW_SCHEDULED_MAINTENANCE,
       ["Project", "Docker", "View Host", "Scheduled Maintenance"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_DATA_SECURITY, [
+      "Project",
+      "Docker",
+      "View Host",
+      "Data Security",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_COMPLIANCE, [
+      "Project",
+      "Docker",
+      "View Host",
+      "Compliance",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_SETTINGS, [
       "Project",
       "Docker",
@@ -127,7 +145,7 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Docker",
       "View Host",
-      "Performance Profiles",
+      "Profiles",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_HOST_VIEW_OWNERS, [
       "Project",
@@ -165,6 +183,12 @@ export function getDockerBreadcrumbs(path: string): Array<Link> | undefined {
       "Docker",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Docker",
+      "Settings",
+      "Rule Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DOCKER_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

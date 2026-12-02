@@ -4,8 +4,13 @@ import {
   OneUptimeRequest,
   OneUptimeResponse,
 } from "./Express";
+import ClientRefusalLog, {
+  isClientErrorStatus,
+  isClientRefusal,
+} from "./ClientRefusalLog";
 import JsonToCsv from "./JsonToCsv";
 import logger, { getLogAttributesFromRequest } from "./Logger";
+import { sendUnexplainedError } from "./UnexplainedServerError";
 import AnalyticsDataModel, {
   AnalyticsBaseModelType,
 } from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -18,6 +23,8 @@ import StatusCode from "../../Types/API/StatusCode";
 import URL from "../../Types/API/URL";
 import { DEFAULT_LIMIT } from "../../Types/Database/LimitMax";
 import Dictionary from "../../Types/Dictionary";
+import { isEmptyErrorPhrase } from "../../Types/Exception/ErrorMessageRule";
+import { getErrorDetails } from "../../Types/Exception/BadDataExceptionWithDetails";
 import Exception from "../../Types/Exception/Exception";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ListData from "../../Types/ListData";
@@ -25,6 +32,7 @@ import MimeType from "../../Types/File/MimeType";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Route from "../../Types/API/Route";
 import CaptureSpan from "./Telemetry/CaptureSpan";
+import RetiredColumns from "./Database/RetiredColumns";
 import { GoogleTagManagerEnabled } from "../EnvironmentConfig";
 import { getProductBrandingViewVariables } from "./ProductBrandingViewVariables";
 import { createHash } from "crypto";
@@ -65,6 +73,26 @@ export interface CalendarResponseData {
    * file a reader's browser downloads and opens (one maintenance event).
    */
   disposition?: CalendarResponseDisposition | undefined;
+}
+
+/*
+ * What a list response says about its count besides the number: hasMore
+ * when the count is a lower bound and only the next page is known (the
+ * analytics lists), isCountCapped when more records match than the list
+ * counted (BaseAPI.getList's countUpTo) - the count is the cap.
+ */
+export interface ListResponseOptions {
+  hasMore?: boolean | undefined;
+  isCountCapped?: boolean | undefined;
+}
+
+/*
+ * What an answer of records adds to each: the columns the request selected
+ * that no model has now, answered as null as they always were
+ * (RetiredColumns, #10469).
+ */
+export interface EntityResponseOptions {
+  retiredColumns?: ReadonlyArray<string> | undefined;
 }
 
 export enum CalendarResponseDisposition {
@@ -125,6 +153,32 @@ const ALLOWED_MIME_TYPES: Set<string> = new Set<string>([
 
 // What an unrecognised fileType degrades to: opaque bytes, never a document.
 const FALLBACK_MIME_TYPE: string = "application/octet-stream";
+
+export interface ErrorResponseOptions {
+  /*
+   * The request is refused for what its client sent - no ingestion key, a
+   * wrong one, one switched off or over its rate - and nothing is wrong with
+   * the server, and the caller logs or counts it itself: logged at debug
+   * alone, not counted by route (TelemetryIngest counts its own, #10703). A
+   * refusal of a client without it is told apart by its status and its
+   * Exception (ClientRefusalLog.isClientRefusal, #10768). A 5xx is logged
+   * at error whatever this says.
+   */
+  isClientRefusal?: boolean | undefined;
+}
+
+export interface PreEncodedJsonPayload {
+  jsonObject: JSONObject;
+  raw: Buffer;
+  gzip: Buffer;
+  etag: string;
+  bytes: number;
+}
+
+export interface CachedJsonResponseOptions {
+  cacheControl?: string | undefined;
+  setNoCache?: boolean | undefined;
+}
 
 export default class Response {
   @CaptureSpan()
@@ -251,6 +305,115 @@ export default class Response {
   ): Promise<void> {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
+    Response.setFileHeaders(res, {
+      fileType: file.fileType,
+      name: file.name,
+      disposition: options?.disposition,
+    });
+
+    oneUptimeResponse.status(200);
+
+    oneUptimeResponse.send(file.file);
+  }
+
+  /*
+   * A file kept in memory, sent with its ETag and the Cache-Control its
+   * caller chose - a status page's favicon or logo (StatusPageImageCache) -
+   * with the same safe Content-Type and Content-Disposition as
+   * sendFileResponse. A request whose If-None-Match names the ETag already
+   * has these bytes: it gets 304, the same headers and no body.
+   *
+   * Any no-cache headers an earlier middleware set are taken off: a body
+   * that says both "max-age" and "no-cache" is asked for again every time.
+   */
+  @CaptureSpan()
+  public static sendCachedFileResponse(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    file: {
+      bytes: Buffer;
+      fileType: string | undefined;
+      name: string | undefined;
+      // A strong, quoted tag of the bytes.
+      etag: string;
+    },
+    cacheControl: string,
+  ): void {
+    const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
+
+    oneUptimeResponse.removeHeader("Pragma");
+    oneUptimeResponse.removeHeader("Expires");
+    oneUptimeResponse.set("Cache-Control", cacheControl);
+    oneUptimeResponse.set("ETag", file.etag);
+
+    oneUptimeResponse.logBody = {
+      contentType: Response.getSafeFileType(file.fileType),
+      bytes: file.bytes.length,
+    };
+
+    if (Response.isETagMatched(req, file.etag)) {
+      // As res.send answers a 304: no body, so no Content-Type either.
+      oneUptimeResponse.status(304).end();
+      return;
+    }
+
+    Response.setFileHeaders(res, {
+      fileType: file.fileType,
+      name: file.name,
+      disposition: undefined,
+    });
+
+    oneUptimeResponse.status(200);
+    oneUptimeResponse.send(file.bytes);
+  }
+
+  /*
+   * Whether a request's If-None-Match names `etag`: "*", or the tag among
+   * the ones it lists, compared weakly as RFC 9110 has it for this header -
+   * W/"x" and "x" are the same tag.
+   */
+  public static isETagMatched(req: ExpressRequest, etag: string): boolean {
+    const header: unknown = req.headers?.["if-none-match"];
+
+    const value: string = (
+      Array.isArray(header) ? header.join(",") : String(header || "")
+    ).trim();
+
+    if (!value) {
+      return false;
+    }
+
+    if (value === "*") {
+      return true;
+    }
+
+    const opaqueTag: (tag: string) => string = (tag: string): string => {
+      const trimmed: string = tag.trim();
+
+      return trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;
+    };
+
+    const wanted: string = opaqueTag(etag);
+
+    return value.split(",").some((tag: string): boolean => {
+      return opaqueTag(tag) === wanted;
+    });
+  }
+
+  /*
+   * The headers every file goes out with: a Content-Type made safe, and
+   * what keeps a file from being run as a page (see below).
+   */
+  private static setFileHeaders(
+    res: ExpressResponse,
+    file: {
+      fileType: string | undefined;
+      name: string | undefined;
+      disposition: "attachment" | undefined;
+    },
+  ): void {
+    const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
+
     const fileType: string = Response.getSafeFileType(file.fileType);
 
     oneUptimeResponse.set("Content-Type", fileType);
@@ -281,17 +444,12 @@ export default class Response {
     oneUptimeResponse.set(
       "Content-Disposition",
       Response.getContentDisposition(
-        options?.disposition !== "attachment" &&
-          SAFE_IMAGE_MIME_TYPES.has(fileType)
+        file.disposition !== "attachment" && SAFE_IMAGE_MIME_TYPES.has(fileType)
           ? "inline"
           : "attachment",
         file.name,
       ),
     );
-
-    oneUptimeResponse.status(200);
-
-    oneUptimeResponse.send(file.file);
   }
 
   @CaptureSpan()
@@ -323,6 +481,7 @@ export default class Response {
     _req: ExpressRequest,
     res: ExpressResponse,
     error: Exception,
+    options?: ErrorResponseOptions | undefined,
   ): void {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
@@ -338,11 +497,42 @@ export default class Response {
     const status: number = StatusCode.isValidStatusCode(error.code)
       ? error.code
       : 500;
-    const message: string = error.message || "Server Error";
 
-    logger.error(error, getLogAttributesFromRequest(_req as any));
+    /*
+     * A refusal of what the client sent is no fault of the server's: logged
+     * at debug - where its caller logs or counts it as it chooses (#10703),
+     * or counted by its route, with a warn line a minute (ClientRefusalLog,
+     * #10768). It came from anyone, and a client that kept sending what is
+     * refused wrote one error-level line a request. Every 5xx, and every
+     * refusal whose Exception does not say the fault is the client's, is
+     * logged at error.
+     */
+    if (options?.isClientRefusal && isClientErrorStatus(status)) {
+      logger.debug(error, getLogAttributesFromRequest(_req as any));
+    } else if (isClientRefusal(error, status)) {
+      ClientRefusalLog.log(_req, error, status);
+    } else {
+      logger.error(error, getLogAttributesFromRequest(_req as any));
+    }
 
-    oneUptimeResponse.status(status).send({ message });
+    /*
+     * No message, or only "Server Error": the answer says what happened and
+     * what to do next, with a reference to this request's log lines (#6836).
+     */
+    if (isEmptyErrorPhrase(error.message)) {
+      sendUnexplainedError(_req, oneUptimeResponse, {
+        status: status,
+        errorField: "message",
+      });
+      return;
+    }
+
+    // Anything the exception adds goes beside its message, never over it.
+    const details: JSONObject = getErrorDetails(error);
+
+    oneUptimeResponse
+      .status(status)
+      .send({ ...details, message: error.message });
   }
 
   @CaptureSpan()
@@ -352,7 +542,7 @@ export default class Response {
     list: Array<BaseModel | AnalyticsDataModel>,
     count: PositiveNumber | number,
     modelType: { new (): BaseModel | AnalyticsDataModel },
-    options?: { hasMore?: boolean | undefined } | undefined,
+    options?: (ListResponseOptions & EntityResponseOptions) | undefined,
   ): void {
     if (!(count instanceof PositiveNumber)) {
       count = new PositiveNumber(count);
@@ -376,6 +566,11 @@ export default class Response {
       );
     }
 
+    RetiredColumns.answerAsNull(
+      jsonArray as Array<JSONObject>,
+      options?.retiredColumns || [],
+    );
+
     return this.sendJsonArrayResponse(req, res, jsonArray, count, options);
   }
 
@@ -386,15 +581,18 @@ export default class Response {
     item: BaseModel | AnalyticsDataModel | null,
     modelType: { new (): BaseModel | AnalyticsDataModel },
     options?:
-      | {
+      | ({
           miscData?: JSONObject;
-        }
+        } & EntityResponseOptions)
       | undefined,
   ): void {
     let response: JSONObject = {};
 
     if (item && item instanceof BaseModel) {
-      response = BaseModel.toJSON(item, modelType as DatabaseBaseModelType);
+      response = RetiredColumns.answerAsNull(
+        BaseModel.toJSON(item, modelType as DatabaseBaseModelType),
+        options?.retiredColumns || [],
+      );
     }
 
     if (item && item instanceof AnalyticsDataModel) {
@@ -426,7 +624,7 @@ export default class Response {
     res: ExpressResponse,
     list: Array<JSONObject>,
     count: PositiveNumber,
-    options?: { hasMore?: boolean | undefined } | undefined,
+    options?: ListResponseOptions | undefined,
   ): void {
     const oneUptimeRequest: OneUptimeRequest = req as OneUptimeRequest;
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
@@ -437,6 +635,7 @@ export default class Response {
       skip: new PositiveNumber(0),
       limit: new PositiveNumber(0),
       hasMore: options?.hasMore,
+      isCountCapped: options?.isCountCapped,
     });
 
     if (!list) {
@@ -469,8 +668,13 @@ export default class Response {
       const csv: string = JsonToCsv.ToCsv(listData.data);
       oneUptimeResponse.status(200).send(csv);
     } else {
-      oneUptimeResponse.status(200).send(listData);
-      oneUptimeResponse.logBody = listData.toJSON(); // To be used in 'auditLog' middleware to log response data;
+      const serializedList: JSONObject = listData.toJSON();
+      oneUptimeResponse.status(200).send(serializedList);
+      oneUptimeResponse.logBody = {
+        count: listData.count.toNumber(),
+        limit: listData.limit.toNumber(),
+        skip: listData.skip.toNumber(),
+      };
     }
   }
 
@@ -531,17 +735,45 @@ export default class Response {
   }
 
   /*
-   * Send JSON that was built once and is kept gzipped (the OpenAPI spec): the
-   * gzipped bytes as they are to a client that accepts gzip, gunzipped to one
-   * that does not, and 304 to one that already has it (If-None-Match with
-   * its ETag). HEAD gets the same headers. The audit log gets its size, never
-   * the payload.
+   * Pre-serialize and pre-gzip a JSON payload once so hot cache hits can serve
+   * the pre-built Buffer directly with zero per-request JSON.stringify() and
+   * zero per-request zlib CPU.
+   */
+  public static encodeJsonPayload(item: JSONObject): PreEncodedJsonPayload {
+    const raw: Buffer = Buffer.from(JSON.stringify(item), "utf8");
+    const gzip: Buffer = zlib.gzipSync(raw);
+    const etag: string = `"${createHash("sha256")
+      .update(raw)
+      .digest("hex")
+      .slice(0, 32)}"`;
+
+    return {
+      jsonObject: item,
+      raw,
+      gzip,
+      etag,
+      bytes: raw.length,
+    };
+  }
+
+  /*
+   * Send JSON that was built once and is kept gzipped (the OpenAPI spec,
+   * cached status page responses): the gzipped bytes as they are to a client
+   * that accepts gzip, the pre-serialized raw bytes (or gunzipped bytes when
+   * raw is omitted) to one that does not, and 304 to one that already has it
+   * (If-None-Match with its ETag). HEAD gets the same headers. The audit log
+   * gets its size, never the payload.
    */
   @CaptureSpan()
   public static sendGzippedJsonResponse(
     req: ExpressRequest,
     res: ExpressResponse,
-    body: { gzip: Buffer; etag: string; bytes: number },
+    body: {
+      gzip: Buffer;
+      raw?: Buffer | undefined;
+      etag?: string | undefined;
+      bytes: number;
+    },
   ): void {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
@@ -550,14 +782,31 @@ export default class Response {
       bytes: body.bytes,
     };
     // Added to what earlier middleware may have listed, never in its place.
-    oneUptimeResponse.vary("Accept-Encoding");
-    oneUptimeResponse.setHeader("ETag", body.etag);
+    if (typeof oneUptimeResponse.vary === "function") {
+      oneUptimeResponse.vary("Accept-Encoding");
+    } else if (typeof oneUptimeResponse.setHeader === "function") {
+      const existingVary: string = String(
+        (typeof oneUptimeResponse.getHeader === "function"
+          ? oneUptimeResponse.getHeader("Vary")
+          : "") || "",
+      );
+      if (!existingVary.toLowerCase().includes("accept-encoding")) {
+        oneUptimeResponse.setHeader(
+          "Vary",
+          existingVary ? `${existingVary}, Accept-Encoding` : "Accept-Encoding",
+        );
+      }
+    }
 
-    // req.fresh compares If-None-Match with the ETag just set.
-    if (req.fresh) {
-      // As res.send answers a 304: no body, so no Content-Type either.
-      oneUptimeResponse.status(304).end();
-      return;
+    if (body.etag) {
+      oneUptimeResponse.setHeader("ETag", body.etag);
+
+      // req.fresh compares If-None-Match with the ETag just set.
+      if (req.fresh || Response.isETagMatched(req, body.etag)) {
+        // As res.send answers a 304: no body, so no Content-Type either.
+        oneUptimeResponse.status(304).end();
+        return;
+      }
     }
 
     oneUptimeResponse.setHeader(
@@ -565,16 +814,76 @@ export default class Response {
       "application/json; charset=utf-8",
     );
 
-    if (req.acceptsEncodings("gzip") === "gzip") {
+    const acceptsGzip: boolean =
+      typeof req.acceptsEncodings === "function"
+        ? req.acceptsEncodings("gzip") === "gzip"
+        : String(req.headers?.["accept-encoding"] || "")
+            .toLowerCase()
+            .includes("gzip");
+
+    if (acceptsGzip) {
       oneUptimeResponse.setHeader("Content-Encoding", "gzip");
       oneUptimeResponse.setHeader("Content-Length", String(body.gzip.length));
       oneUptimeResponse.status(200).end(body.gzip);
       return;
     }
 
-    const json: Buffer = zlib.gunzipSync(body.gzip);
+    const json: Buffer = body.raw ?? zlib.gunzipSync(body.gzip);
     oneUptimeResponse.setHeader("Content-Length", String(json.length));
     oneUptimeResponse.status(200).end(json);
+  }
+
+  /*
+   * Send a pre-encoded cached JSON payload with either explicit public cache
+   * headers + ETag/304 or strict no-store headers. Over real HTTP responses
+   * (where req.acceptsEncodings and res.vary exist), streams the pre-encoded
+   * gzip/raw buffer with zero per-request serialization or compression. Falls
+   * back to sendJsonObjectResponse for synthetic mock Express objects used by
+   * unit tests that inspect the parsed JSONObject passed to res.send.
+   */
+  @CaptureSpan()
+  public static sendCachedJsonResponse(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    payload: PreEncodedJsonPayload,
+    options?: CachedJsonResponseOptions,
+  ): void {
+    const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
+    const isPublicCacheable: boolean = Boolean(options?.cacheControl);
+
+    if (isPublicCacheable && options?.cacheControl) {
+      if (typeof oneUptimeResponse.removeHeader === "function") {
+        oneUptimeResponse.removeHeader("Pragma");
+        oneUptimeResponse.removeHeader("Expires");
+      }
+      oneUptimeResponse.setHeader("Cache-Control", options.cacheControl);
+      oneUptimeResponse.setHeader("ETag", payload.etag);
+
+      if (Response.isETagMatched(req, payload.etag)) {
+        oneUptimeResponse.status(304).end();
+        return;
+      }
+    } else if (options?.setNoCache) {
+      Response.setNoCacheHeaders(res);
+    }
+
+    const supportsPreEncodedStream: boolean =
+      typeof req.acceptsEncodings === "function" &&
+      typeof oneUptimeResponse.vary === "function" &&
+      typeof oneUptimeResponse.end === "function" &&
+      req.query?.["output-type"] !== "csv";
+
+    if (supportsPreEncodedStream) {
+      Response.sendGzippedJsonResponse(req, res, {
+        gzip: payload.gzip,
+        raw: payload.raw,
+        etag: isPublicCacheable ? payload.etag : undefined,
+        bytes: payload.bytes,
+      });
+      return;
+    }
+
+    Response.sendJsonObjectResponse(req, res, payload.jsonObject);
   }
 
   @CaptureSpan()

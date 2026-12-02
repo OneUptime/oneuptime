@@ -1,9 +1,8 @@
 import Log from "../../Models/AnalyticsModels/Log";
-import InBetween from "../BaseDatabase/InBetween";
 import Includes from "../BaseDatabase/Includes";
 import Query from "../BaseDatabase/Query";
 import Search from "../BaseDatabase/Search";
-import OneUptimeDate from "../Date";
+import TelemetryCheckWindow from "./TelemetryCheckWindow";
 import Dictionary from "../Dictionary";
 import { JSONObject } from "../JSON";
 import LogSeverity from "../Log/LogSeverity";
@@ -110,13 +109,12 @@ export class MonitorStepLogMonitorUtil {
       query.body = new Search(monitorStepLogMonitor.body);
     }
 
+    // Its start and not its end, as every check's window (TelemetryCheckWindow).
     if (monitorStepLogMonitor.lastXSecondsOfLogs) {
-      const endDate: Date = evaluateUntil || OneUptimeDate.getCurrentDate();
-      const startDate: Date = OneUptimeDate.addRemoveSeconds(
-        endDate,
-        monitorStepLogMonitor.lastXSecondsOfLogs * -1,
+      query.time = TelemetryCheckWindow.ofSeconds(
+        monitorStepLogMonitor.lastXSecondsOfLogs,
+        evaluateUntil,
       );
-      query.time = new InBetween(startDate, endDate);
     }
 
     return query;
@@ -131,7 +129,11 @@ export class MonitorStepLogMonitorUtil {
    *
    * "__proto__" is refused: the keys become the keys of a plain label
    * object, where it would replace the prototype instead of naming a
-   * group.
+   * group. Kept on purpose (issue #8487): the key would have to be an own
+   * key at every step a group takes - the worker's labels, the series'
+   * fingerprint, the resolving logs' groups, the alert's and incident's
+   * labels, the deep link to its logs - and each of those is a plain
+   * object today, for a key no log monitor has needed.
    */
   public static getGroupByAttributes(
     monitorStepLogMonitor:

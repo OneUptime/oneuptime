@@ -22,14 +22,10 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import IncidentSlaRule from "Common/Models/DatabaseModels/IncidentSlaRule";
-import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
-import ResolvedStateUtil from "Common/Utils/ResolvedState";
-import { StateListType } from "Common/Utils/StateOrder";
-import IncidentStateUtil from "../../../Utils/IncidentState";
 import Modal from "Common/UI/Components/Modal/Modal";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import NamedSentence from "Common/UI/Components/DeleteConfirmation/NamedSentence";
@@ -39,10 +35,10 @@ import Dropdown, {
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Incident from "Common/Models/DatabaseModels/Incident";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { formatSlaCountdown } from "./SlaCountdown";
 
 interface SlaTimerProps {
   deadline: Date | undefined;
@@ -113,17 +109,6 @@ const SlaTimer: FunctionComponent<SlaTimerProps> = (
     props.isCompleted && props.completedAt ? props.completedAt : currentTime;
   const diffMs: number = deadline.getTime() - referenceTime.getTime();
   const isOverdue: boolean = diffMs < 0;
-  const absDiffMs: number = Math.abs(diffMs);
-
-  const days: number = Math.floor(absDiffMs / (1000 * 60 * 60 * 24));
-  const hours: number = Math.floor(
-    (absDiffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60),
-  );
-  const minutes: number = Math.floor(
-    (absDiffMs % (1000 * 60 * 60)) / (1000 * 60),
-  );
-  const seconds: number = Math.floor((absDiffMs % (1000 * 60)) / 1000);
-
   // Determine color based on progress
   let progressColor: string = "bg-green-500";
   let textColor: string = "text-green-600";
@@ -144,27 +129,12 @@ const SlaTimer: FunctionComponent<SlaTimerProps> = (
     textColor = "text-yellow-600";
   }
 
-  const formatTimeUnit: (value: number, unit: string) => string = (
-    value: number,
-    unit: string,
-  ): string => {
-    return `${value}${unit}`;
-  };
-
+  // "2d 3h 4m 5s" in the reader's short units and digits (#8455).
   const getTimeDisplay: () => string = (): string => {
-    const parts: string[] = [];
-    if (days > 0) {
-      parts.push(formatTimeUnit(days, "d"));
-    }
-    if (hours > 0 || days > 0) {
-      parts.push(formatTimeUnit(hours, "h"));
-    }
-    if (minutes > 0 || hours > 0 || days > 0) {
-      parts.push(formatTimeUnit(minutes, "m"));
-    }
-    parts.push(formatTimeUnit(seconds, "s"));
-
-    return parts.join(" ");
+    return formatSlaCountdown(diffMs, {
+      countsDays: true,
+      translator: translator,
+    });
   };
 
   return (
@@ -295,14 +265,6 @@ const NoteReminderTimer: FunctionComponent<NoteReminderTimerProps> = (
 
   const diffMs: number = nextDue.getTime() - currentTime.getTime();
   const isOverdue: boolean = diffMs < 0;
-  const absDiffMs: number = Math.abs(diffMs);
-
-  const hours: number = Math.floor(absDiffMs / (1000 * 60 * 60));
-  const minutes: number = Math.floor(
-    (absDiffMs % (1000 * 60 * 60)) / (1000 * 60),
-  );
-  const seconds: number = Math.floor((absDiffMs % (1000 * 60)) / 1000);
-
   // Calculate progress within current interval
   const elapsedInInterval: number =
     currentTime.getTime() - lastReference.getTime();
@@ -325,16 +287,9 @@ const NoteReminderTimer: FunctionComponent<NoteReminderTimerProps> = (
     textColor = "text-yellow-600";
   }
 
+  // "26h 4m 5s": the note's interval can run past a day (#8455).
   const getTimeDisplay: () => string = (): string => {
-    const parts: string[] = [];
-    if (hours > 0) {
-      parts.push(`${hours}h`);
-    }
-    if (minutes > 0 || hours > 0) {
-      parts.push(`${minutes}m`);
-    }
-    parts.push(`${seconds}s`);
-    return parts.join(" ");
+    return formatSlaCountdown(diffMs, { translator: translator });
   };
 
   return (
@@ -627,31 +582,12 @@ const IncidentViewSla: FunctionComponent<
   const [isRemovingRule, setIsRemovingRule] = useState<boolean>(false);
   const [removeError, setRemoveError] = useState<string>("");
 
-  // Incident data for SLA start time
-  const [incidentDeclaredAt, setIncidentDeclaredAt] = useState<Date | null>(
-    null,
-  );
-
   const fetchData: () => Promise<void> =
     useCallback(async (): Promise<void> => {
       setIsLoading(true);
       setError("");
 
       try {
-        // Fetch incident to get declaredAt time
-        const incidentResponse: Incident | null =
-          await ModelAPI.getItem<Incident>({
-            modelType: Incident,
-            id: new ObjectID(modelIdString),
-            select: {
-              createdAt: true,
-            },
-          });
-
-        if (incidentResponse?.createdAt) {
-          setIncidentDeclaredAt(incidentResponse.createdAt);
-        }
-
         // Fetch SLA records for this incident
         const slaResponse: {
           data: IncidentSla[];
@@ -783,159 +719,17 @@ const IncidentViewSla: FunctionComponent<
           return;
         }
 
-        // Fetch incident state timeline to determine respondedAt and resolvedAt
-        const timelineResponse: {
-          data: IncidentStateTimeline[];
-          count: number;
-        } = await ModelAPI.getList<IncidentStateTimeline>({
-          modelType: IncidentStateTimeline,
-          query: {
-            incidentId: new ObjectID(modelIdString),
-            projectId: new ObjectID(projectIdString),
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            startsAt: true,
-            incidentStateId: true,
-            incidentState: {
-              _id: true,
-              isCreatedState: true,
-            },
-          },
-          sort: {
-            startsAt: SortOrder.Ascending,
-          },
-        });
-
-        // Find when the incident was first responded to (moved out of created state)
-        let respondedAt: Date | undefined;
-
-        for (const timeline of timelineResponse.data) {
-          const state: {
-            isCreatedState?: boolean;
-          } = timeline.incidentState as {
-            isCreatedState?: boolean;
-          };
-
-          // First non-created state is when the incident was responded to
-          if (!respondedAt && !state?.isCreatedState && timeline.startsAt) {
-            respondedAt = timeline.startsAt;
-          }
-        }
-
         /*
-         * When the incident was last resolved: its latest move into a state
-         * that counts as resolved - the project's resolved state, or one
-         * placed after it (Common/Utils/ResolvedState).
+         * The incident and the rule are the person's to pick; OneUptime works
+         * out the rest - when the SLA started, its deadlines, whether the
+         * incident was already responded to and resolved, and where it
+         * stands (IncidentSlaService.onBeforeCreate). A create through the
+         * API takes no value for those (#10053).
          */
-        const resolutionRows: Array<{ startsAt?: Date | undefined }> =
-          ResolvedStateUtil.getResolutionRows({
-            list: StateListType.IncidentState,
-            states: await IncidentStateUtil.getIncidentStates(
-              new ObjectID(projectIdString),
-            ),
-            timeline: timelineResponse.data.map(
-              (timeline: IncidentStateTimeline) => {
-                return {
-                  stateId: timeline.incidentStateId,
-                  startsAt: timeline.startsAt,
-                };
-              },
-            ),
-          });
-
-        const resolvedAt: Date | undefined =
-          resolutionRows[resolutionRows.length - 1]?.startsAt || undefined;
-
-        // Calculate deadlines based on rule configuration
-        const slaStartTime: Date =
-          incidentDeclaredAt || OneUptimeDate.getCurrentDate();
-        let responseDeadline: Date | undefined;
-        let resolutionDeadline: Date | undefined;
-
-        if (selectedRule.responseTimeInMinutes) {
-          responseDeadline = OneUptimeDate.addRemoveMinutes(
-            slaStartTime,
-            selectedRule.responseTimeInMinutes,
-          );
-        }
-
-        if (selectedRule.resolutionTimeInMinutes) {
-          resolutionDeadline = OneUptimeDate.addRemoveMinutes(
-            slaStartTime,
-            selectedRule.resolutionTimeInMinutes,
-          );
-        }
-
-        // Determine the SLA status based on current incident state
-        let slaStatus: IncidentSlaStatus = IncidentSlaStatus.OnTrack;
-
-        if (resolvedAt) {
-          // Incident is resolved - check if SLA was met
-          const responseMetDeadline: boolean =
-            !responseDeadline ||
-            !respondedAt ||
-            OneUptimeDate.isBefore(respondedAt, responseDeadline);
-          const resolutionMetDeadline: boolean =
-            !resolutionDeadline ||
-            OneUptimeDate.isBefore(resolvedAt, resolutionDeadline);
-
-          if (responseMetDeadline && resolutionMetDeadline) {
-            slaStatus = IncidentSlaStatus.Met;
-          } else if (!resolutionMetDeadline) {
-            slaStatus = IncidentSlaStatus.ResolutionBreached;
-          } else if (!responseMetDeadline) {
-            slaStatus = IncidentSlaStatus.ResponseBreached;
-          }
-        } else if (respondedAt) {
-          // Incident is responded but not resolved
-          if (resolutionDeadline) {
-            const now: Date = OneUptimeDate.getCurrentDate();
-            if (OneUptimeDate.isAfter(now, resolutionDeadline)) {
-              slaStatus = IncidentSlaStatus.ResolutionBreached;
-            } else {
-              // Check if at risk (80% of time elapsed)
-              const totalTime: number = OneUptimeDate.getDifferenceInMinutes(
-                resolutionDeadline,
-                slaStartTime,
-              );
-              const elapsedTime: number = OneUptimeDate.getDifferenceInMinutes(
-                now,
-                slaStartTime,
-              );
-              if (elapsedTime / totalTime >= 0.8) {
-                slaStatus = IncidentSlaStatus.AtRisk;
-              }
-            }
-          }
-        }
-
-        // Create new IncidentSla record
         const newSla: IncidentSla = new IncidentSla();
         newSla.projectId = new ObjectID(projectIdString);
         newSla.incidentId = new ObjectID(modelIdString);
         newSla.incidentSlaRuleId = new ObjectID(selectedRuleId);
-        newSla.slaStartedAt = slaStartTime;
-        newSla.status = slaStatus;
-
-        if (responseDeadline) {
-          newSla.responseDeadline = responseDeadline;
-        }
-
-        if (resolutionDeadline) {
-          newSla.resolutionDeadline = resolutionDeadline;
-        }
-
-        // Set respondedAt and resolvedAt based on incident state
-        if (respondedAt) {
-          newSla.respondedAt = respondedAt;
-        }
-
-        if (resolvedAt) {
-          newSla.resolvedAt = resolvedAt;
-        }
 
         await ModelAPI.create<IncidentSla>({
           model: newSla,
@@ -956,7 +750,6 @@ const IncidentViewSla: FunctionComponent<
       availableRules,
       projectIdString,
       modelIdString,
-      incidentDeclaredAt,
       fetchData,
     ]);
 
@@ -1027,7 +820,7 @@ const IncidentViewSla: FunctionComponent<
   }, [fetchData]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1039,6 +832,8 @@ const IncidentViewSla: FunctionComponent<
       const option: DropdownOption = {
         value: rule._id?.toString() || "",
         label: rule.name || "Unnamed Rule",
+        // Its own name as written; "Unnamed Rule" in the reader's words.
+        isUserContent: Boolean(rule.name),
       };
       if (rule.description) {
         option.description = rule.description;

@@ -57,6 +57,11 @@ jest.mock("../hooks/useProject", () => {
     useProject: (): ProjectContextValue => {
       return ReactModule.useContext(mockProjectContext)!;
     },
+    useSelectedProjectId: (): string | null => {
+      const ctx: ProjectContextValue | null =
+        ReactModule.useContext(mockProjectContext);
+      return ctx?.activeProject?._id ?? null;
+    },
   };
 });
 
@@ -87,6 +92,19 @@ jest.mock("../hooks/usePushNotifications", () => {
         handlers.setNavigationRef(navigationRef);
       }, [navigationRef]);
     },
+  };
+});
+/*
+ * Every test here starts with empty storage, which reads as a new install:
+ * the first steps would open by themselves over the pages under test. Their
+ * own suite (GetReadyFirstRun) covers that.
+ */
+jest.mock("../onboarding/firstRun", () => {
+  return {
+    isFirstRunOfThisInstall: async (): Promise<boolean> => {
+      return false;
+    },
+    resetFirstRunDecision: (): void => {},
   };
 });
 jest.mock("./AuthStackNavigator", () => {

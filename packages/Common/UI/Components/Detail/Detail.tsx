@@ -1,3 +1,4 @@
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import AlignItem from "../../Types/AlignItem";
 import { Logger } from "../../Utils/Logger";
 import useTranslateValue from "../../Utils/Translation";
@@ -29,6 +30,8 @@ import {
   getDetailGridClassName,
 } from "./DetailGridLayout";
 import DetailRecordLine from "./DetailRecordLine";
+import { RecordActivity } from "./DetailRecordActivity";
+import Route from "../../../Types/API/Route";
 import {
   DETAIL_IMAGE_BACKDROP_ATTRIBUTE,
   DETAIL_IMAGE_BACKDROP_CLASS_NAMES,
@@ -42,7 +45,7 @@ import {
 } from "./DetailRecordTime";
 import { getDetailCopyText, hasDetailValue } from "./DetailValue";
 import { DetailValueContext } from "./DetailValueContext";
-import EmptyValue from "./EmptyValue";
+import EmptyValue, { isDashPlaceholder } from "./EmptyValue";
 import Field from "./Field";
 import FileModel from "../../../Models/DatabaseModels/DatabaseBaseModel/FileModel";
 import CustomFieldFileList, {
@@ -57,6 +60,9 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import GenericObject from "../../../Types/GenericObject";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import IsolatedTextList from "../IsolatedText/IsolatedTextList";
+import PhoneNumberText from "../PhoneNumber/PhoneNumberText";
+import PhoneNumberTextList from "../PhoneNumber/PhoneNumberTextList";
+import { getPhoneNumbersOfValue } from "../../../Types/PhoneNumberDirection";
 import React, { ReactElement, useEffect, useState } from "react";
 
 export enum DetailStyle {
@@ -114,9 +120,11 @@ export interface ComponentProps<T extends GenericObject> {
   /*
    * The item is a record (the default): its own ID, and when it was created
    * and last updated, go on the small line under the fields rather than in
-   * the grid. False for values that are not a record's own columns - a
-   * record's custom fields, which people name, and could name "createdAt" -
-   * so every field is drawn as the field it is.
+   * the grid. An item that is not a record - settings, say - needs nothing:
+   * with no ID or creation time to show, no line is drawn. False only where
+   * people name the keys - a record's custom fields, one of which could be
+   * called "createdAt" - so every field is drawn as the field it is
+   * (RecordIdLineGuard keeps it to that card).
    */
   showRecordLine?: boolean | undefined;
   /*
@@ -126,6 +134,21 @@ export interface ComponentProps<T extends GenericObject> {
    * out, such a detail draws nothing but that line, as it always did.
    */
   emptyMessage?: string | undefined;
+  /*
+   * Who created the record and who last modified it, for its line
+   * (DetailRecordActivity, #10290): ModelDetail reads it with the record.
+   * The line says it whether or not the card declares the record's times.
+   */
+  recordActivity?: RecordActivity | null | undefined;
+  // The record's history page, for a reader who may read it (RecordHistoryContext).
+  recordHistoryRoute?: Route | null | undefined;
+  /*
+   * Optional wrapper around each rendered field value, used by
+   * CardModelDetail's opt-in inline scalar edit.
+   */
+  renderFieldValue?:
+    | ((field: Field<T>, renderedValue: ReactElement) => ReactElement)
+    | undefined;
 }
 
 type DetailFunction = <T extends GenericObject>(
@@ -181,12 +204,14 @@ const Detail: DetailFunction = <T extends GenericObject>(
     data: string,
     options: Array<DropdownOption | DropdownOptionGroup>,
     placeholder: string,
+    isPlaceholderTranslated: boolean | undefined,
   ) => ReactElement;
 
   const getDropdownViewer: GetDropdownViewerFunction = (
     data: string,
     options: Array<DropdownOption | DropdownOptionGroup>,
     placeholder: string,
+    isPlaceholderTranslated: boolean | undefined,
   ): ReactElement => {
     const flatOptions: Array<DropdownOption> = (options || []).flatMap(
       (item: DropdownOption | DropdownOptionGroup) => {
@@ -218,7 +243,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
         );
       }
 
-      return <EmptyValue placeholder={placeholder} />;
+      return (
+        <EmptyValue
+          placeholder={placeholder}
+          isPlaceholderTranslated={isPlaceholderTranslated}
+        />
+      );
     }
 
     return (
@@ -234,12 +264,14 @@ const Detail: DetailFunction = <T extends GenericObject>(
     data: Array<string | number | boolean> | string,
     options: Array<DropdownOption | DropdownOptionGroup>,
     placeholder: string,
+    isPlaceholderTranslated: boolean | undefined,
   ) => ReactElement;
 
   const getMultiSelectDropdownViewer: GetMultiSelectDropdownViewerFunction = (
     data: Array<string | number | boolean> | string,
     options: Array<DropdownOption | DropdownOptionGroup>,
     placeholder: string,
+    isPlaceholderTranslated: boolean | undefined,
   ): ReactElement => {
     const values: Array<string | number | boolean> = Array.isArray(data)
       ? data
@@ -248,7 +280,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
         : [];
 
     if (values.length === 0) {
-      return <EmptyValue placeholder={placeholder} />;
+      return (
+        <EmptyValue
+          placeholder={placeholder}
+          isPlaceholderTranslated={isPlaceholderTranslated}
+        />
+      );
     }
 
     const flatOptions: Array<DropdownOption> = (options || []).flatMap(
@@ -541,7 +578,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
     copyText?: string | undefined,
   ): ReactElement => {
     if (!hasDetailValue(data)) {
-      return <EmptyValue placeholder={field.placeholder} />;
+      return (
+        <EmptyValue
+          placeholder={field.placeholder}
+          isPlaceholderTranslated={field.isPlaceholderTranslated}
+        />
+      );
     }
 
     /*
@@ -662,7 +704,7 @@ const Detail: DetailFunction = <T extends GenericObject>(
             <div
               className={`${alignClassName} ${DETAIL_FIELD_DESCRIPTION_CLASS_NAME}`}
             >
-              {translatedDescription}
+              {readAsWritten(translatedDescription, translator.language)}
             </div>
           )}
         </div>
@@ -671,7 +713,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
           className={`mt-1 text-sm text-gray-900 ${alignClassName}`}
           data-testid="detail-value"
         >
-          {getFieldValueContent(field, data, copyText)}
+          {props.renderFieldValue
+            ? props.renderFieldValue(
+                field,
+                getFieldValueContent(field, data, copyText),
+              )
+            : getFieldValueContent(field, data, copyText)}
         </div>
       </div>
     );
@@ -893,6 +940,7 @@ const Detail: DetailFunction = <T extends GenericObject>(
         data as string,
         field.dropdownOptions || [],
         field.placeholder as string,
+        field.isPlaceholderTranslated,
       );
     }
 
@@ -901,6 +949,7 @@ const Detail: DetailFunction = <T extends GenericObject>(
         data as Array<string | number | boolean> | string,
         field.dropdownOptions || [],
         field.placeholder as string,
+        field.isPlaceholderTranslated,
       );
     }
 
@@ -1011,6 +1060,29 @@ const Detail: DetailFunction = <T extends GenericObject>(
       );
     }
 
+    /*
+     * A phone number reads +447700900123 in every language: printed as it
+     * is, a Persian page put its "+" at the end (PhoneNumberText). A list
+     * of them typed as one value (a Twilio account's SMS numbers) is each
+     * of its numbers so, separated the reader's way (PhoneNumberTextList).
+     * No number leaves the field empty, for its placeholder.
+     */
+    if (data && field.fieldType === FieldType.Phone) {
+      const phoneNumbers: Array<string> = getPhoneNumbersOfValue(data);
+
+      data =
+        phoneNumbers.length > 1 ? (
+          <PhoneNumberTextList
+            phoneNumbers={phoneNumbers}
+            dataTestId="detail-phone-number-list"
+          />
+        ) : phoneNumbers[0] ? (
+          <PhoneNumberText phoneNumber={phoneNumbers[0]} />
+        ) : (
+          ""
+        );
+    }
+
     if (data && field.fieldType === FieldType.ObjectID) {
       /*
        * Read like the record's own ID on the ID line: an analytics row holds
@@ -1050,6 +1122,17 @@ const Detail: DetailFunction = <T extends GenericObject>(
             "' threw and was ignored. " +
             (err instanceof Error ? err.message : String(err)),
         );
+      }
+
+      /*
+       * A field whose own element is a bare dash (`<p>-</p>`) has no value:
+       * the card's own dash, read out as "Not set" - or the field's words
+       * for that - as a table's cell draws one (isDashPlaceholder). It drew
+       * a hyphen as dark as a value beside the dash of every empty field
+       * (#7264).
+       */
+      if (isDashPlaceholder(data)) {
+        data = "";
       }
     }
 
@@ -1147,7 +1230,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
             className={`${DETAIL_VALUE_CLASS_NAME} ${alignClassName}`}
             data-testid="detail-value"
           >
-            {getFieldValueContent(field, data, copyText)}
+            {props.renderFieldValue
+              ? props.renderFieldValue(
+                  field,
+                  getFieldValueContent(field, data, copyText),
+                )
+              : getFieldValueContent(field, data, copyText)}
           </div>
         </div>
       );
@@ -1301,7 +1389,12 @@ const Detail: DetailFunction = <T extends GenericObject>(
       </p>
     ) : null;
 
-  if (!recordId && recordTimes.length === 0) {
+  const hasRecordActivity: boolean = Boolean(
+    showRecordLine &&
+      (props.recordActivity?.created || props.recordActivity?.lastModified),
+  );
+
+  if (!recordId && recordTimes.length === 0 && !hasRecordActivity) {
     if (emptyLine) {
       return (
         <div id={props.id} className="w-full">
@@ -1349,6 +1442,8 @@ const Detail: DetailFunction = <T extends GenericObject>(
       <DetailRecordLine
         recordId={recordId}
         times={recordTimes}
+        activity={showRecordLine ? props.recordActivity : null}
+        historyRoute={showRecordLine ? props.recordHistoryRoute : null}
         className={recordLineClassName}
       />
     </div>

@@ -1069,7 +1069,7 @@ describe("CorrelateFilterBuilder footer", () => {
     expect(tokens).not.toContain("ml-1");
   });
 
-  test("the add button sits in a footer row that neutralises Button margins and widths", () => {
+  test("the add button sits in the builder's footer row", () => {
     renderHarness();
     const footer: HTMLElement = screen.getByTestId("correlate-builder-footer");
     expect(footer).toContainElement(
@@ -1088,14 +1088,10 @@ describe("CorrelateFilterBuilder footer", () => {
         "border-t",
         "border-gray-200",
         "pt-3",
-        "[&_button]:ml-0",
-        /*
-         * Button is w-full until md; once the footer is a row the parent's
-         * footerAction must not stretch across it either.
-         */
-        "[&_button]:sm:w-auto",
       ]),
     );
+    // A Button has no margin or width of its own to neutralise (#9128).
+    expect(footer.className).not.toContain("[&_button]");
     // Footer is the builder's last block, below every row.
     expect(
       screen.getByTestId("correlate-filter-builder").lastElementChild,
@@ -1324,10 +1320,15 @@ describe("CorrelateFilterBuilder translation", () => {
     expect(leadCell(1)).toHaveTextContent(/^OR$/);
   });
 
-  test("the empty hint and delete labels are translated, number kept outside", () => {
+  /*
+   * The delete button's name is one sentence, its number a value (#8076):
+   * Japanese puts the number before the verb, which "Remove condition" with
+   * the number tacked on never could.
+   */
+  test("the empty hint and delete labels are translated, the number a value of one sentence", () => {
     mockTranslations["No conditions yet. Add one to start."] =
       "Aun no hay condiciones.";
-    mockTranslations["Remove condition"] = "Quitar condicion";
+    mockTranslations["Remove condition {{number}}"] = "条件 {{number}} を削除";
 
     renderHarness([]);
     expect(screen.getByTestId("correlate-builder-empty")).toHaveTextContent(
@@ -1337,7 +1338,7 @@ describe("CorrelateFilterBuilder translation", () => {
     fireEvent.click(screen.getByTestId("correlate-add-condition"));
     expect(screen.getByTestId("correlate-condition-delete-0")).toHaveAttribute(
       "aria-label",
-      "Quitar condicion 1",
+      "条件 1 を削除",
     );
   });
 });

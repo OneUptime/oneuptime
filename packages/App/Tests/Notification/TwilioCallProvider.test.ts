@@ -4,8 +4,26 @@ import type { AvailablePhoneNumber } from "Common/Types/Call/CallProvider";
 import Phone from "Common/Types/Phone";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
-import Twilio, { validateRequest } from "twilio";
-import TwilioCallProvider from "../../FeatureSet/Notification/Providers/TwilioCallProvider";
+import Twilio from "twilio";
+import RequestClient from "twilio/lib/base/RequestClient";
+import TwilioCallProvider, {
+  INCOMING_CALL_DEFAULT_VOICE,
+} from "../../FeatureSet/Notification/Providers/TwilioCallProvider";
+
+/*
+ * This server's HOST and HTTP_PROTOCOL, set per test: the URL it gives
+ * Twilio, which a signature is checked at too (TwilioWebhookSignature).
+ */
+jest.mock("Common/Server/EnvironmentConfig", () => {
+  return {
+    ...(jest.requireActual("Common/Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    Host: "",
+    HttpProtocol: "https://",
+  };
+});
 
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
@@ -26,9 +44,21 @@ jest.mock("twilio", () => {
         VoiceResponse: jest.fn(),
       },
     },
-    validateRequest: jest.fn(),
   };
 });
+
+// Twilio's own signing, which the REST client stood in for above leaves as it is.
+const { getExpectedTwilioSignature } = jest.requireActual("twilio") as {
+  getExpectedTwilioSignature: (
+    authToken: string,
+    url: string,
+    params: Record<string, unknown>,
+  ) => string;
+};
+
+const environment: { Host: string; HttpProtocol: string } = jest.requireMock(
+  "Common/Server/EnvironmentConfig",
+) as { Host: string; HttpProtocol: string };
 
 const CONFIG: TwilioConfig = {
   accountSid: "AC-account",
@@ -90,8 +120,6 @@ const client: {
 const twilioConstructor: UnknownMock = Twilio.Twilio as unknown as UnknownMock;
 const voiceResponseConstructor: UnknownMock = Twilio.twiml
   .VoiceResponse as unknown as UnknownMock;
-const validate: Mock<(...args: Array<unknown>) => boolean> =
-  validateRequest as unknown as Mock<(...args: Array<unknown>) => boolean>;
 let voiceResponses: Array<VoiceResponseMocks> = [];
 
 function newProvider(): TwilioCallProvider {
@@ -145,10 +173,12 @@ describe("TwilioCallProvider phone number management", () => {
     incomingPhoneNumberRemove.mockResolvedValue(undefined);
   });
 
-  test("builds the SDK client with the configured account credentials", () => {
+  test("builds the SDK client with the configured account credentials, on the http client that routes its requests through the outbound proxy", () => {
     newProvider();
 
-    expect(twilioConstructor).toHaveBeenCalledWith("AC-account", "auth-token");
+    expect(twilioConstructor).toHaveBeenCalledWith("AC-account", "auth-token", {
+      httpClient: expect.any(RequestClient),
+    });
   });
 
   test("searches voice-enabled local numbers with a bounded default and maps optional metadata", async () => {
@@ -320,7 +350,8 @@ describe("TwilioCallProvider webhook parsing and validation", () => {
     twilioConstructor.mockImplementation(() => {
       return client;
     });
-    validate.mockReturnValue(true);
+    environment.Host = "";
+    environment.HttpProtocol = "https://";
   });
 
   test("parses every incoming call identity field", () => {
@@ -517,13 +548,28 @@ describe("TwilioCallProvider webhook parsing and validation", () => {
     });
   });
 
+  /*
+   * Twilio signs the public URL it was given, with every parameter posted as
+   * text: what it signs here is Twilio's own algorithm.
+   */
+  function signed(url: string, body: Record<string, unknown>): string {
+    const parameters: Record<string, string> = {};
+
+    for (const [key, value] of Object.entries(body)) {
+      parameters[key] = String(value);
+    }
+
+    return getExpectedTwilioSignature(CONFIG.authToken, url, parameters);
+  }
+
   test("validates against the public forwarded URL and removes only the internal /api prefix", () => {
+    const body: Record<string, unknown> = {
+      CallSid: "CA-one",
+      Attempt: 2,
+      Answered: false,
+    };
     const request: any = makeWebhookRequest({
-      body: {
-        CallSid: "CA-one",
-        Attempt: 2,
-        Answered: false,
-      },
+      body: body,
       originalUrl:
         "/api/notification/incoming-call/dial-status/log/item?attempt=2",
       protocol: "http",
@@ -535,18 +581,33 @@ describe("TwilioCallProvider webhook parsing and validation", () => {
     });
 
     expect(
-      newProvider().validateWebhookSignature(request, "twilio-signature"),
+      newProvider().validateWebhookSignature(
+        request,
+        signed(
+          "https://calls.oneuptime.example/notification/incoming-call/dial-status/log/item?attempt=2",
+          body,
+        ),
+      ),
     ).toBe(true);
-    expect(validate).toHaveBeenCalledWith(
-      "auth-token",
-      "twilio-signature",
-      "https://calls.oneuptime.example/notification/incoming-call/dial-status/log/item?attempt=2",
-      {
-        CallSid: "CA-one",
-        Attempt: "2",
-        Answered: "false",
-      },
-    );
+    // Not at the path the app was reached at, nor at its own host.
+    expect(
+      newProvider().validateWebhookSignature(
+        request,
+        signed(
+          "https://calls.oneuptime.example/api/notification/incoming-call/dial-status/log/item?attempt=2",
+          body,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      newProvider().validateWebhookSignature(
+        request,
+        signed(
+          "http://internal-notification:3000/notification/incoming-call/dial-status/log/item?attempt=2",
+          body,
+        ),
+      ),
+    ).toBe(false);
   });
 
   test("falls back to the request protocol and Host header", () => {
@@ -557,30 +618,79 @@ describe("TwilioCallProvider webhook parsing and validation", () => {
       headers: { host: "localhost:3000" },
     });
 
-    newProvider().validateWebhookSignature(request, "signature");
-
-    expect(validate).toHaveBeenCalledWith(
-      "auth-token",
-      "signature",
-      "http://localhost:3000/notification/incoming-call/voice",
-      { CallSid: "CA-one" },
-    );
+    expect(
+      newProvider().validateWebhookSignature(
+        request,
+        signed("http://localhost:3000/notification/incoming-call/voice", {
+          CallSid: "CA-one",
+        }),
+      ),
+    ).toBe(true);
   });
 
-  test("returns false and logs URL diagnostics when signature validation fails", () => {
-    validate.mockReturnValue(false);
+  test("behind a proxy that forwards neither the public host nor the scheme, checks the URL this server gives Twilio (HOST, HTTP_PROTOCOL)", () => {
+    const request: any = makeWebhookRequest({
+      body: { CallSid: "CA-one" },
+      originalUrl: "/api/notification/incoming-call/voice",
+      protocol: "http",
+      headers: { host: "internal-notification:3000" },
+    });
+    const signature: string = signed(
+      "https://calls.oneuptime.example/notification/incoming-call/voice",
+      { CallSid: "CA-one" },
+    );
 
+    expect(newProvider().validateWebhookSignature(request, signature)).toBe(
+      false,
+    );
+
+    environment.Host = "calls.oneuptime.example";
+
+    expect(newProvider().validateWebhookSignature(request, signature)).toBe(
+      true,
+    );
+    // Another account's token still makes no signature of this one's.
+    expect(
+      new TwilioCallProvider({
+        ...CONFIG,
+        authToken: "another-auth-token",
+      }).validateWebhookSignature(request, signature),
+    ).toBe(false);
+  });
+
+  test("returns false, and logs the URLs it checked - never the signature, nor a query value", () => {
     expect(
       newProvider().validateWebhookSignature(
         makeWebhookRequest({
           body: { CallSid: "CA-one" },
+          originalUrl:
+            "/api/notification/incoming-call/dial-status/log/item?attempt=2",
           headers: { host: "localhost" },
         }),
         "bad-signature",
       ),
     ).toBe(false);
     expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining("URL used for validation"),
+      "Twilio webhook signature not valid for http://localhost/notification/incoming-call/dial-status/log/item?attempt=…",
+      { service: "notification" },
+    );
+    expect(JSON.stringify((logger.debug as Mock).mock.calls)).not.toContain(
+      "bad-signature",
+    );
+  });
+
+  test("a request without a signature is not valid, and the log says so", () => {
+    expect(
+      newProvider().validateWebhookSignature(
+        makeWebhookRequest({
+          body: { CallSid: "CA-one" },
+          headers: { host: "localhost" },
+        }),
+        "",
+      ),
+    ).toBe(false);
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining(": the request carries no X-Twilio-Signature"),
       { service: "notification" },
     );
   });
@@ -667,5 +777,151 @@ describe("TwilioCallProvider voice response generation", () => {
     expect(voiceResponses[0]?.hangup).toHaveBeenCalledTimes(1);
     expect(voiceResponses[1]?.say).not.toHaveBeenCalled();
     expect(voiceResponses[1]?.hangup).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * The voice chosen for the config the number belongs to (#10948): every
+   * greeting of an incoming call policy is said in it, with the language
+   * it speaks. A config with none - every config before voices could be
+   * chosen - keeps "alice", exactly as before.
+   */
+  test("a config's voice: every greeting, the escalation and the goodbye are said in it, with its language", () => {
+    const provider: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Amy-Neural",
+    });
+
+    provider.generateGreetingResponse("Welcome");
+    provider.generateEscalationResponse("Trying the next engineer", {
+      toPhoneNumber: "+14155551002",
+      fromPhoneNumber: "+14155550103",
+      timeoutSeconds: 30,
+      statusCallbackUrl: "https://oneuptime.example/dial-status/next",
+    });
+    provider.generateHangupResponse("Goodbye");
+
+    for (const [index, words] of [
+      "Welcome",
+      "Trying the next engineer",
+      "Goodbye",
+    ].entries()) {
+      expect(voiceResponses[index]?.say).toHaveBeenCalledWith(
+        { voice: "Polly.Amy-Neural", language: "en-GB" },
+        words,
+      );
+    }
+
+    expect(provider.getGreetingSayAttributes()).toEqual({
+      voice: "Polly.Amy-Neural",
+      language: "en-GB",
+    });
+  });
+
+  test("a voice OneUptime does not offer is never named: the greeting keeps alice", () => {
+    for (const callVoice of ["man", "Polly.Joanna", "polly.amy-neural"]) {
+      expect(
+        new TwilioCallProvider({
+          ...CONFIG,
+          callVoice: callVoice,
+        }).getGreetingSayAttributes(),
+      ).toEqual({ voice: INCOMING_CALL_DEFAULT_VOICE });
+    }
+
+    expect(INCOMING_CALL_DEFAULT_VOICE).toBe("alice");
+    expect(newProvider().getGreetingSayAttributes()).toEqual({
+      voice: "alice",
+    });
+  });
+
+  /*
+   * #11549: a policy whose greetings are in another language speaks them
+   * with that language's voice of the kind the config's is - and says the
+   * language the words it is handed must be in.
+   */
+  test("a policy's greetings in German: German's voice of the config's kind, in German", () => {
+    const woman: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Joanna-Neural",
+    });
+    const man: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Matthew-Neural",
+    });
+
+    expect(woman.getGreetingSayAttributes("de")).toEqual({
+      voice: "Polly.Vicki-Neural",
+      language: "de-DE",
+    });
+    expect(man.getGreetingSayAttributes("de")).toEqual({
+      voice: "Polly.Daniel-Neural",
+      language: "de-DE",
+    });
+    expect(woman.getGreetingLanguage("de")).toBe("de");
+
+    woman.generateGreetingResponse("Willkommen", "de");
+    woman.generateEscalationResponse(
+      "Sie werden verbunden.",
+      {
+        toPhoneNumber: "+14155551002",
+        fromPhoneNumber: "+14155550103",
+        timeoutSeconds: 30,
+        statusCallbackUrl: "https://oneuptime.example/dial-status/next",
+      },
+      "de",
+    );
+    woman.generateHangupResponse("Auf Wiederhören.", "de");
+
+    for (const [index, words] of [
+      "Willkommen",
+      "Sie werden verbunden.",
+      "Auf Wiederhören.",
+    ].entries()) {
+      expect(voiceResponses[index]?.say).toHaveBeenCalledWith(
+        { voice: "Polly.Vicki-Neural", language: "de-DE" },
+        words,
+      );
+    }
+  });
+
+  test("a policy's greetings in English, or in none, speak as before", () => {
+    const amy: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Amy-Neural",
+    });
+
+    for (const greetingLanguage of [undefined, null, "", "en"]) {
+      expect(amy.getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "Polly.Amy-Neural",
+        language: "en-GB",
+      });
+      expect(amy.getGreetingLanguage(greetingLanguage)).toBe("en");
+      expect(newProvider().getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "alice",
+      });
+    }
+  });
+
+  test("a config that keeps its default voice speaks every policy's greetings in alice, in English", () => {
+    for (const greetingLanguage of ["de", "ja", "ar", "zh-TW"]) {
+      expect(newProvider().getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: INCOMING_CALL_DEFAULT_VOICE,
+      });
+      expect(newProvider().getGreetingLanguage(greetingLanguage)).toBe("en");
+    }
+  });
+
+  test("a language no call is spoken in is English, in the config's voice", () => {
+    const joanna: TwilioCallProvider = new TwilioCallProvider({
+      ...CONFIG,
+      callVoice: "Polly.Joanna-Neural",
+    });
+
+    for (const greetingLanguage of ["fa", "xx", "DE"]) {
+      expect(joanna.getGreetingSayAttributes(greetingLanguage)).toEqual({
+        voice: "Polly.Joanna-Neural",
+        language: "en-US",
+      });
+      expect(joanna.getGreetingLanguage(greetingLanguage)).toBe("en");
+    }
   });
 });

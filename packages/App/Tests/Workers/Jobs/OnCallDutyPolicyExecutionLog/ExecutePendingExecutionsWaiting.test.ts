@@ -1,4 +1,5 @@
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import BadDataException from "Common/Types/Exception/BadDataException";
 import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import ObjectID from "Common/Types/ObjectID";
 import { ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE } from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyArchive";
@@ -41,6 +42,17 @@ jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   };
 });
 
+/*
+ * Where each run's record stands, answered one record at a time by the
+ * per-record reads this suite mocks, as the worker read them before it read
+ * a page's records together (Fixtures/OnCallRecordStatesPerRecord).
+ */
+jest.mock("Common/Server/Utils/OnCall/OnCallRecordStates", () => {
+  return jest
+    .requireActual("../Fixtures/OnCallRecordStatesPerRecord")
+    .onCallRecordStatesReadPerRecord();
+});
+
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
@@ -57,7 +69,7 @@ jest.mock("Common/Server/Services/OnCallDutyPolicyExecutionLogService", () => {
   return {
     __esModule: true,
     default: {
-      findAllBy: jest.fn(),
+      findBy: jest.fn(),
       updateOneById: jest.fn(),
       claimEscalationAdvance: jest.fn(),
       startWaitingRun: jest.fn(),
@@ -135,13 +147,13 @@ const JOB_NAME: string =
   "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions";
 
 const executionLogService: {
-  findAllBy: jest.Mock;
+  findBy: jest.Mock;
   updateOneById: jest.Mock;
   claimEscalationAdvance: jest.Mock;
   startWaitingRun: jest.Mock;
   endWaitingRun: jest.Mock;
 } = OnCallDutyPolicyExecutionLogService as unknown as {
-  findAllBy: jest.Mock;
+  findBy: jest.Mock;
   updateOneById: jest.Mock;
   claimEscalationAdvance: jest.Mock;
   startWaitingRun: jest.Mock;
@@ -272,14 +284,14 @@ beforeEach(() => {
 
 describe("the runs the worker reads", () => {
   test("are the ones paging and the ones waiting to, with when each starts", async () => {
-    executionLogService.findAllBy.mockResolvedValue([]);
+    executionLogService.findBy.mockResolvedValue([]);
 
     await tick();
 
     const findBy: {
       query: { status: { value?: unknown; _value?: unknown } };
       select: Record<string, unknown>;
-    } = executionLogService.findAllBy.mock.calls[0]![0];
+    } = executionLogService.findBy.mock.calls[0]![0];
 
     expect(JSON.stringify(findBy.query.status)).toContain(
       OnCallDutyPolicyStatus.Executing,
@@ -297,7 +309,7 @@ describe("a run that waits for working hours", () => {
     const log: OnCallDutyPolicyExecutionLog = waiting({
       pagingStartsAt: new Date(Date.now() + 3 * HOUR),
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -316,7 +328,7 @@ describe("a run that waits for working hours", () => {
     const log: OnCallDutyPolicyExecutionLog = waiting({
       pagingStartsAt: new Date(Date.now() - 30 * 1000),
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     const before: number = Date.now();
     await tick();
@@ -335,7 +347,7 @@ describe("a run that waits for working hours", () => {
 
   test("with no moment of its own, starts paging at once", async () => {
     const log: OnCallDutyPolicyExecutionLog = waiting({});
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -354,7 +366,7 @@ describe("a run that waits for working hours", () => {
         pagingStartsAt: new Date(Date.now() + 3 * HOUR),
         recordKind: kind,
       });
-      executionLogService.findAllBy.mockResolvedValue([log]);
+      executionLogService.findBy.mockResolvedValue([log]);
       markHandled(kind);
 
       await tick();
@@ -373,7 +385,7 @@ describe("a run that waits for working hours", () => {
     const log: OnCallDutyPolicyExecutionLog = waiting({
       pagingStartsAt: new Date(Date.now() - 1000),
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
     markHandled("alert");
 
     await tick();
@@ -387,7 +399,7 @@ describe("a run that waits for working hours", () => {
       pagingStartsAt: new Date(Date.now() - 1000),
       isArchived: true,
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
+    executionLogService.findBy.mockResolvedValue([log]);
 
     await tick();
 
@@ -401,13 +413,37 @@ describe("a run that waits for working hours", () => {
     expect(alertService.isAlertAcknowledged).not.toHaveBeenCalled();
   });
 
-  test("that fails to start says why, as a paging run that fails does", async () => {
+  /*
+   * A start that fails for a reason a retry can outlast is tried again, as
+   * any run's failed step is (issue #8167): the run used to end in Error at
+   * once, with the error's words, having paged nobody.
+   */
+  test("that fails to start is tried again, as a paging run that fails is", async () => {
     const log: OnCallDutyPolicyExecutionLog = waiting({
       pagingStartsAt: new Date(Date.now() - 1000),
     });
-    executionLogService.findAllBy.mockResolvedValue([log]);
-    executionLogService.startWaitingRun.mockRejectedValue(
+    executionLogService.findBy.mockResolvedValue([log]);
+    executionLogService.startWaitingRun.mockRejectedValueOnce(
       new Error("Database is down"),
+    );
+
+    await tick();
+
+    expect(executionLogService.updateOneById).not.toHaveBeenCalled();
+
+    await tick();
+
+    expect(executionLogService.startWaitingRun).toHaveBeenCalledTimes(2);
+    expect(executionLogService.updateOneById).not.toHaveBeenCalled();
+  });
+
+  test("that fails to start for a reason a retry cannot fix ends, saying why", async () => {
+    const log: OnCallDutyPolicyExecutionLog = waiting({
+      pagingStartsAt: new Date(Date.now() - 1000),
+    });
+    executionLogService.findBy.mockResolvedValue([log]);
+    executionLogService.startWaitingRun.mockRejectedValue(
+      new BadDataException("Invalid userNotificationEventType"),
     );
 
     await tick();
@@ -416,7 +452,7 @@ describe("a run that waits for working hours", () => {
       id: log.id,
       data: {
         status: OnCallDutyPolicyStatus.Error,
-        statusMessage: "Database is down",
+        statusMessage: "Invalid userNotificationEventType",
       },
       props: { isRoot: true },
     });
@@ -427,7 +463,7 @@ describe("a run that waits for working hours", () => {
       pagingStartsAt: new Date(Date.now() + 3 * HOUR),
     });
     const paging: OnCallDutyPolicyExecutionLog = escalating();
-    executionLogService.findAllBy.mockResolvedValue([held, paging]);
+    executionLogService.findBy.mockResolvedValue([held, paging]);
 
     await tick();
 
@@ -446,7 +482,7 @@ describe("a run that waits for working hours", () => {
 
   test("a paging run whose record is handled still stops as it always has", async () => {
     const paging: OnCallDutyPolicyExecutionLog = escalating();
-    executionLogService.findAllBy.mockResolvedValue([paging]);
+    executionLogService.findBy.mockResolvedValue([paging]);
     markHandled("alert");
 
     await tick();

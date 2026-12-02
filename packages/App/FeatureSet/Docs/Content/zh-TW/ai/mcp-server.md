@@ -41,7 +41,7 @@ flowchart TB
 - **排定維護**：建立和管理維護事件。
 - **遙測**：查詢日誌、指標、追蹤、例外、監測器日誌、安全性事件等，唯讀。
 
-有針對 52 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，只有公開狀態頁工具帶有 `openWorldHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。
+有針對 66 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。像事件與警示之間的關聯這樣、建立後沒有任何欄位可以變更的記錄類型，沒有更新工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。`openWorldHint` 標示那些會觸及您的專案之外的工具：公開狀態頁工具；會顯示在狀態頁上並傳送給其訂閱者的變更，例如新事件、事件狀態的變化或公開備註；透過電子郵件寄給尚不必是專案成員之人的邀請；以及建立或變更監測器、資料儲存或 BI 工具的工具，因為之後 OneUptime 會存取您提供的位址。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。 預設情況下，`tools/list` 會回傳精選的 `core` 工具集（少於 60 個工具），讓 IDE 用戶端維持在工具數量限制內；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可選擇要列出的工具分組。日期與顏色欄位除類型化物件外，也接受純 ISO-8601 字串（`"2026-07-04T00:00:00Z"`）與十六進位顏色（`"#ff0000"`）。
 
 ## 開始之前
 
@@ -88,7 +88,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 任何其他支援 MCP 授權的用戶端都以相同方式運作：把位址交給它，它會自行探索其餘的一切。通訊協定請參閱 [登入（OAuth 2.1）](#登入oauth-21)。
 
-儀表板中也有這些步驟，並已填好您執行個體的位址：**專案設定 → 人工智慧 → MCP 伺服器**。此外，在任何資源（監測器、事件、狀態頁等）中，展開其側邊選單中的 **開發者** 並選擇 **AI 助理**：該頁面也會建議包含該資源及其 ID 的提示詞，讓助理能立即找到它。對於 MCP 伺服器還沒有工具的資源（例如工作流程），該頁面會說明能執行命令的助理如何改用 REST API 來處理它。
+儀表板中也有這些步驟，並已填好您執行個體的位址：**專案設定 → 人工智慧 → MCP 伺服器**。此外，在任何資源（監測器、事件、狀態頁等）中，展開其側邊選單中的 **開發者** 並選擇 **AI 助理**：該頁面也會建議包含該資源及其 ID 的提示詞，讓助理能立即找到它。對於 MCP 伺服器還沒有工具的資源（例如監測器群組），該頁面會說明能執行命令的助理如何改用 REST API 來處理它。
 
 ## 使用 OneUptime 登入
 
@@ -113,7 +113,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 ### 管理已連接的用戶端
 
-透過登入連接的每個用戶端都列在 **專案設定 → 人工智慧 → MCP 伺服器** 的 **已連線的 MCP 用戶端** 下，並顯示是誰連接的、可以做什麼以及上次使用的時間。您會看到自己連接的用戶端；專案擁有者和管理員則會看到所有人的用戶端。
+透過登入連接的每個用戶端都列在 **專案設定 → 人工智慧 → MCP 伺服器** 的 **已連線的 MCP 用戶端** 下，並顯示是誰連接的、可以做什麼以及上次使用的時間。您會看到自己連接的用戶端；專案擁有者和專案管理員則會看到所有人的用戶端。
 
 按一下 **中斷連線** 可讓用戶端登出。它會立即停止運作。
 
@@ -144,7 +144,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 ### 複製金鑰
 
-按一下 **建立API 金鑰**：金鑰的頁面會開啟。從那裡複製金鑰。
+按一下 **建立API 金鑰**。OneUptime 會在 **複製你的 API 金鑰** 對話方塊中顯示一次金鑰：請在按下 **完成** 之前複製它。
 :::
 
 API 金鑰屬於一個專案：MCP 伺服器從金鑰取得專案，因此建立工具從不需要 `projectId` 參數。
@@ -251,9 +251,11 @@ MCP 伺服器有三種運作方式。
 - **`oneuptime_help`**：關於 OneUptime MCP 工具的說明和指引
 - **`oneuptime_list_resources`**：資源以及每種資源可以做什麼
 - **`oneuptime_describe_resource`**：資源的欄位，以及如何依欄位篩選、排序和選取
+- **`search_docs`**：搜尋 OneUptime 內建文件
+- **`read_docs`**：以完整 Markdown 讀取文件頁面
 - **`get_public_status_page_overview`**：公開狀態頁的概覽
 - **`get_public_status_page_incidents`**：公開狀態頁的事件
-- **`get_public_status_page_scheduled_maintenance`**：它的排定維護事件
+- **`get_public_status_page_scheduled_maintenance`**：它的維護事件
 - **`get_public_status_page_announcements`**：它的公告
 
 公開狀態頁工具接受狀態頁的 ID（UUID）或其網域名稱。如果只使用這些工具，請只用位址連接，不帶任何認證：
@@ -269,7 +271,7 @@ MCP 伺服器有三種運作方式。
 }
 ```
 
-狀態頁的擁有者可以為該頁面關閉 MCP 存取：在狀態頁側邊選單的 **人工智慧** 區段中開啟 **MCP**，然後關閉 **啟用 MCP 伺服器**。開關一經切換就會儲存。MCP 存取預設為開啟。關閉期間，四個 `get_public_status_page_*` 工具會對該狀態頁傳回錯誤；狀態頁網站、其 RSS 摘要和公開 JSON API 不受影響，需要登入的狀態頁工具（`get_status_page`、`list_status_pages` 等）在該頁面所屬的專案中仍可使用。
+狀態頁的擁有者可以為該頁面關閉 MCP 存取：在狀態頁側邊選單的 **進階** 區段中開啟 **分享與報告**，開啟 **MCP** 分頁，然後關閉 **啟用 MCP 伺服器**。開關一經切換就會儲存。MCP 存取預設為開啟。關閉期間，四個 `get_public_status_page_*` 工具會對該狀態頁傳回錯誤；狀態頁網站、其 RSS 摘要和公開 JSON API 不受影響，需要登入的狀態頁工具（`get_status_page`、`list_status_pages` 等）在該頁面所屬的專案中仍可使用。
 
 ### 登入（OAuth 2.1）
 
@@ -330,14 +332,59 @@ curl https://oneuptime.com/mcp/tools
 
 - **`acknowledge_incident`** / **`resolve_incident`**：把事件移到專案的 Acknowledged 或 Resolved 狀態，與儀表板的按鈕作用相同
 - **`acknowledge_alert`** / **`resolve_alert`**：對警示執行同樣的操作
-- **`add_incident_note`**：使用 `visibility: "internal"`（僅團隊可見，預設）或 `visibility: "public"`（發布到狀態頁）為事件新增備註。支援 Markdown
+- **`add_incident_note`**：使用 `visibility: "internal"`（僅能查看該事件的人可見，預設）或 `visibility: "public"`（發布到狀態頁）為事件新增備註。支援 Markdown
 - **`add_alert_note`**：為警示新增內部備註
 
 典型的流程：`list_incidents` → `acknowledge_incident` → 用 `list_logs` 調查 → `add_incident_note`（公開） → `resolve_incident`。
 
 **`oneuptime_whoami`** 工具會傳回您的認證所屬的專案（其 ID 和名稱）。對於已登入的用戶端，它還會說明以誰的身分登入以及是否可以進行變更。這是代理程式了解自身處境的理想首次呼叫，而且由於建立工具會從認證中取得 `projectId`，代理程式永遠不必傳遞專案 ID。
 
+**`get_setup_health`** 工具會檢查專案中設定錯誤或缺少的項目（未設定值班原則的監測器、未驗證的通知方式、已中斷連線的探測器、無監測器的狀態頁），並回傳每項發現的建議修正方式。它不會更改任何內容。
+
 **`get_data_table_freshness`** 工具在代理使用資料之前，告訴它 Data Observability 監視的某張表是否新鮮：依表本身的節奏判斷是新鮮還是延遲、最後一次變更的時間、未關閉的警示，以及寫入該表的每條管線最近一次執行的結果。`table` 傳入 `schema.table`、僅表名或其 ID。它不做任何變更。
+
+**`get_data_table_lineage`** 工具在代理變更某張表或信任其資料之前，告訴它 Data Observability 監視的這張表由什麼建置、由它建置了什麼：延遲、被刪除、有未關閉的警示或其管線上次執行失敗的上游和下游表，由近而遠，每張表都附上相隔幾步，接著是其餘的表、從外部載入其來源的管線，以及以它為基礎建置的 BI 儀表板。它每個方向走三步，用 `depth` 最多五步。`table` 的傳法與 `get_data_table_freshness` 相同。它不做任何變更。
+
+**`oneuptime_move_in_list`** 工具把有序清單中的一列（例如事件嚴重性、事件狀態或監測器狀態）移到另一列的位置，與在儀表板中拖曳它的效果相同：兩者之間的列各移動一位，它傳回編號有變動的每一列。傳入 `resource`（例如 `Incident Severity`）、該列的 `id`，以及 `placeOfId`，即它要占據其位置的那一列的 ID。用其 `update_` 工具寫入某列的編號只會放置該列，排在已有該編號的任何列旁邊。
+
+## 用於設定的工具
+
+伺服器也提供詢問 AI 的設定動作，每個只需一次呼叫：設定你想要的結果，而不是一次建立一筆記錄。每個動作都會建立詢問 AI 和引導式設定針對相同回答所建立的記錄，並經過相同的檢查：
+
+- **`set_up_website_monitoring`**：為一個位址建立網站或 API 監測器，位址沒有回應或回傳錯誤時會開啟事件。它歸你所有，已有監測器檢查的位址不會再建第二個
+- **`set_up_service_monitor`**：為傳送遙測資料的服務建立遙測引導式設定推薦的監測器之一，針對失敗的請求、緩慢的請求、未處理的例外或錯誤日誌激增。它會為你的團隊開啟警示，服務已有的監測器不會再建第二個
+- **`set_up_paging`**：在尚未呼叫任何人的專案中建立第一個待命策略，在每個新事件和每個新警示時呼叫你以及你指定的人和團隊
+- **`add_to_on_call_policy`**：把成員和團隊新增到專案已有的待命策略，加到其中一個層級，或作為無人確認時呼叫他們的新層級。已被某個層級呼叫的人不會被重複新增。已受邀但尚未加入的人會依受邀位址新增，加入後才會被呼叫。沒有受邀加入專案的位址不會被新增
+- **`invite_people`**：透過電子郵件邀請人員加入專案。每個人都會收到以你的名義寄出的邀請郵件，已在專案中的位址不會再次邀請。他們加入後才會被呼叫，在此之前 `add_to_on_call_policy` 就可以依位址把他們新增到待命策略
+- **`set_how_to_reach_me`**：呼叫如何聯絡到你，例如立即傳簡訊，五分鐘後打電話。它會取代你在如何聯絡我中的設定，並且只使用你已驗證的方式
+- **`publish_status_page`**：一個公開的狀態頁面，顯示你指定的監測器
+- **`add_monitors_to_status_page`**：把監測器新增到專案已有的狀態頁面
+- **`who_is_told`**：監測器停擺時會通知誰，以及什麼會導致聯絡不到某人。它不做任何變更
+
+它們以透過 OAuth 登入的你的身分執行：專案 API 金鑰無法使用其中會建立內容的八個工具。你的用戶端會在每個工具之前詢問你，其回答會說明建立了什麼。缺少的內容，例如權限、位址或方案中的餘裕，會在建立任何內容之前說明。
+
+## 資料安全工具
+
+伺服器也提供 [詢問 AI 的資料安全操作](/docs/data-security/integrations#詢問-ai)，每項一次呼叫。每項都在相同的檢查之後，以你的身分與權限，進行與資料安全中其按鈕完全相同的變更：
+
+- **`query_data_security_proposals`**：OneUptime AI 提議並等待人處理的內容，風險最高的排在最前。使用 `which: "data-types"` 時，會傳回它找到但掃描尚未尋找的資料類型：每個的名稱、類別與敏感度、證明方式，以及所在的資料儲存區與欄位，絕不包含值。它不會變更任何內容
+- **`draft_data_security_rule`**：根據句子草擬的資料落地、擁有者或標籤規則，例如「歐盟的個人資料必須留在歐盟」，以及它今天符合的資料儲存區。它不會變更任何內容
+- **`scrub_data_security_finding`**：對遙測中的發現執行 **清除**
+- **`judge_data_security_finding`**：**確認**，或附上理由標記為 **不敏感**，並對類似的發現做出相同決定
+- **`change_data_security_issue`**：**重新開啟**、**指派**、**接受風險** 或 **不是問題**
+- **`set_data_store_owners`**：新增或移除資料儲存區的擁有者
+- **`save_data_security_rule`**：`draft_data_security_rule` 草擬的規則
+- **`respond_on_data_store`**：透過資料儲存區的雲端連線執行的回應操作，例如 **封鎖公開存取**
+- **`fix_data_security_issue_with_ai`**：**用 AI 修正**，由某人審查並合併的 Pull Request
+- **`decide_data_security_proposal`**：對提議選擇 **核准** 或 **隱藏**
+
+對其中一些操作，詢問 AI 會在每種模式下先以卡片詢問人，卡片會說明會變更什麼、什麼會停止運作，以及成本是什麼：對資料儲存區執行回應、**不敏感**、**接受風險**、**不是問題**、變更資料儲存區的擁有者、儲存規則、決定提議、有項目在讀取的清除，以及在會因嚴重問題呼叫某人的專案中執行 **確認**。此伺服器無法向你顯示這張卡片，因此會拒絕這些操作、說明原因，並指出你在 OneUptime 中進行變更的頁面。沒有卡片就絕不會執行。
+
+建立、更新和刪除工具也遵循相同的規定，無論是透過 OAuth 登入的用戶端還是 API 金鑰，也無論其權限為何：進行其中任一變更的寫入都會以相同的措辭被拒絕，並指出同一個頁面。`update_data_security_issue` 不會將 `status` 設為 `Accepted` 或 `Not an issue`，`update_data_store_finding` 不會開啟 `isSuppressed`，在會因嚴重問題呼叫某人的專案中也不會開啟 `isConfirmed`，而 `create_residency_rule` 不會儲存任何規則。對於 OneUptime AI 無論其規則為何都會先詢問人的變更，這些工具同樣不會進行：在 `disabledDataTypeIds` 中關閉的資料類型、在 `scanExclusions` 中排除在資料儲存區掃描之外的位置，或無需任何人核准就遏制威脅或對資料儲存區執行回應的安全劇本步驟。此外，`update_label` 不會把表示正式環境的標籤（例如 `Production` 或 `env: prod`）重新命名為不表示正式環境的名稱，`delete_label` 也不會刪除這樣的標籤：這樣的標籤會讓帶有它的雲端資源不受非上班時間排程和不經詢問即執行的 AI 規則影響，拒絕時會指出進行變更的 **專案設定 → 基礎 → 標籤**。
+
+其他所有寫入都照常進行：重新開啟、指派或解決問題，將發現重新標記為敏感，重新命名或關閉規則，重新啟用資料類型，重新命名或刪除其他任何標籤。`oneuptime_describe_resource` 會說明資源的哪些寫入會被拒絕，並告訴代理程式不要重試被拒絕的寫入，也不要換一種方式進行。
+
+其他操作會以你透過 OAuth 登入的身分執行：專案 API 金鑰無法使用它們，只能使用不會變更任何內容的那兩個。在自架伺服器上，`MCP_READ_ONLY=true` 只會保留不會變更任何內容的工具，而 `MCP_ALLOW_DESTRUCTIVE=false` 會拒絕移除資料儲存區的擁有者，因為這會刪除他們。
 
 ## 查詢遙測
 
@@ -358,6 +405,8 @@ curl https://oneuptime.com/mcp/tools
 運算子有 `EqualTo`、`NotEqual`、`IsNull`、`NotNull`、`EqualToOrNull`、`GreaterThan`、`LessThan`、`GreaterThanOrEqual`、`LessThanOrEqual`、`InBetween`、`Search` 和 `Includes`。排序值為 `"ASC"` 或 `"DESC"`。
 
 `list_` 和 `count_` 工具接受任意欄位，這樣工具清單就小到用戶端可以一次載入。要查看資源的欄位、每個欄位的意義以及它接受的運算子，代理程式會以資源或它的某個工具（例如 `Incident` 或 `list_incidents`）呼叫 `oneuptime_describe_resource`。
+
+事件、監測器以及其他各類記錄的其餘 `list_` 工具，排序方式與 API 相同：欄位接受一個方向，或接受 `{ "direction": "DESC", "nulls": "LAST" }`，把該欄位沒有值的記錄放在最後；指向一筆記錄的關聯依其所指定記錄的某個欄位排序，如 `{ "incidentSeverity": { "order": "ASC" } }`。`oneuptime_describe_resource` 會把每個這樣的關聯標記為 `sort`，並在 `sortBy` 下列出可用來排序的欄位。
 
 ## 欄位選擇和分頁
 
@@ -412,7 +461,7 @@ curl https://oneuptime.com/mcp/tools
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ curl https://oneuptime.com/mcp/tools
 | 代理程式要做什麼 | 在 **存取** 下選擇 |
 | --- | --- |
 | 只讀取 | **檢視者**，或在金鑰的頁面上新增讀取權限 |
-| 還要建立、更新和刪除 | **專案管理員**，或在金鑰的頁面上新增 Project Admin 角色 |
+| 還要建立、更新和刪除 | **專案管理員**，或在金鑰的頁面上新增專案管理員角色 |
 
 只給每個金鑰所需的最少權限，定期輪替金鑰，為每個環境使用個別的金鑰，並在 OneUptime 中留意每個金鑰的操作。
 
@@ -478,15 +527,18 @@ MCP 伺服器是無狀態的：它既不核發也不追蹤工作階段 ID，因�
 | 領域 | 具有建立、取得、列出、更新、刪除和計數工具的記錄 |
 | --- | --- |
 | 監控 | Monitor, Monitor Status, Monitor Status Event |
-| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | 警示 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 狀態頁 | Status Page, Status Page Announcement |
-| 排定維護 | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| 團隊和待命 | Team, On-Call Policy |
+| 排定維護 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| 團隊和待命 | Team, On-Call Policy, On-Call Schedule |
 | 標籤 | Label |
+| 服務、SLO 與主機 | Service, Service Level Objective, Host |
+| 工作流程與運行手冊 | Workflow, Runbook |
 | 安全性 | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| 資料安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| 資料安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | 資料可觀測性 | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| 雲端 | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | 領域 | 只有列出和計數工具的遙測 |
 | --- | --- |
@@ -494,7 +546,7 @@ MCP 伺服器是無狀態的：它既不核發也不追蹤工作階段 ID，因�
 | 安全性 | Security Event, Threat Intel Indicator |
 | 變更和成本 | Change Event, Kubernetes Cost Allocation |
 
-工具以蛇形命名法命名：`create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident` 和 `count_incidents`，遙測則為 `list_logs` 和 `count_spans`。
+工具以蛇形命名法命名：`create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident` 和 `count_incidents`，遙測則為 `list_logs` 和 `count_spans`。`create_incident` 和 `create_alert` 也接受 `ownerUsers` 和 `ownerTeams`：從一開始就擁有該記錄的使用者和團隊的 ID，他們會收到記錄已建立的通知。
 
 ## 後續步驟
 

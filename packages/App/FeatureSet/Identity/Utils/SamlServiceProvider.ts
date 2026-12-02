@@ -40,6 +40,15 @@ export interface SamlServiceProvider {
    * by its Recipient, which has always been the provider's own Reply URL.
    */
   serverAddress: string;
+
+  /*
+   * The Single Logout URL (the service provider's SingleLogoutService,
+   * #9603): where the identity provider answers a sign-out OneUptime asked
+   * for, with a LogoutResponse, and sends its own sign-out requests. Only a
+   * provider people sign in to OneUptime with has one - a project's or the
+   * instance's, not a status page's.
+   */
+  singleLogoutUrl?: string | undefined;
 }
 
 // A URL longer than this is not one OneUptime gave anybody.
@@ -57,6 +66,7 @@ export default class SamlServiceProviders {
       entityId: `${SamlServiceProviders.getServerAddress()}/${projectId}/${projectSsoId}`,
       replyUrl: `${SamlServiceProviders.getIdentityAddress()}/idp-login/${projectId}/${projectSsoId}`,
       serverAddress: SamlServiceProviders.getServerAddress(),
+      singleLogoutUrl: `${SamlServiceProviders.getIdentityAddress()}/idp-logout/${projectId}/${projectSsoId}`,
     };
   }
 
@@ -74,6 +84,44 @@ export default class SamlServiceProviders {
     };
   }
 
+  /*
+   * A dashboard's SAML provider (#10250), for the people who sign in to its
+   * public link: its own Entity ID and Reply URL, shown on the dashboard's
+   * Single Sign-On page (Dashboards/View/SingleSignOn) exactly so.
+   */
+  public static forDashboardSso(data: {
+    dashboardId: ObjectID | string;
+    dashboardSsoId: ObjectID | string;
+  }): SamlServiceProvider {
+    const dashboardId: string = data.dashboardId.toString();
+    const dashboardSsoId: string = data.dashboardSsoId.toString();
+
+    return {
+      entityId: `${SamlServiceProviders.getServerAddress()}/dashboard-sso/${dashboardId}/${dashboardSsoId}`,
+      replyUrl: `${SamlServiceProviders.getIdentityAddress()}/dashboard-idp-login/${dashboardId}/${dashboardSsoId}`,
+      serverAddress: SamlServiceProviders.getServerAddress(),
+    };
+  }
+
+  /*
+   * A form's SAML provider (#10249), for the people who sign in to its
+   * public link: its own Entity ID and Reply URL, shown on the form's
+   * Single Sign-On page (Forms/View/SingleSignOn) exactly so.
+   */
+  public static forFormSso(data: {
+    formId: ObjectID | string;
+    formSsoId: ObjectID | string;
+  }): SamlServiceProvider {
+    const formId: string = data.formId.toString();
+    const formSsoId: string = data.formSsoId.toString();
+
+    return {
+      entityId: `${SamlServiceProviders.getServerAddress()}/form-sso/${formId}/${formSsoId}`,
+      replyUrl: `${SamlServiceProviders.getIdentityAddress()}/form-idp-login/${formId}/${formSsoId}`,
+      serverAddress: SamlServiceProviders.getServerAddress(),
+    };
+  }
+
   public static forGlobalSso(data: {
     globalSsoId: ObjectID | string;
   }): SamlServiceProvider {
@@ -83,6 +131,7 @@ export default class SamlServiceProviders {
       entityId: `${SamlServiceProviders.getServerAddress()}/global-sso/${globalSsoId}`,
       replyUrl: `${SamlServiceProviders.getIdentityAddress()}/global-idp-login/${globalSsoId}`,
       serverAddress: SamlServiceProviders.getServerAddress(),
+      singleLogoutUrl: `${SamlServiceProviders.getIdentityAddress()}/global-idp-logout/${globalSsoId}`,
     };
   }
 

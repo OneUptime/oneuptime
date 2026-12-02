@@ -28,8 +28,9 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
  *                    Coverage
  *   Playbooks        what responds when a case opens: Playbooks, the
  *                    Approvals - the runs a step holds for one - every
- *                    Playbook Run, and the Protected Entities no playbook
- *                    may contain
+ *                    Playbook Run, the Blocklist of addresses the project
+ *                    blocks, and the Protected Entities no playbook may
+ *                    contain and no block may touch
  *   AI               whether OneUptime AI triages each new case (Settings),
  *                    as the Incidents' and Alerts' menus have it; the
  *                    triage itself is on each case's AI card
@@ -44,18 +45,19 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
  *                    their severities and states; the Custom Fields it adds
  *                    to its cases, the Note Templates its notes start from
  *                    and the Numbering of its cases (CASE-42), as those
- *                    products have theirs; and Risk Scoring: when an
+ *                    products have theirs; Risk Scoring: when an
  *                    entity's risk opens a case, and how much each entity
- *                    matters
+ *                    matters; and Erasure Requests: a person erased from
+ *                    the user vault on request, never named again
  *
  * Every page has its own entry, address and name. The maintainer asked
  * for this in place of the tabs a page used to carry across its top (and
  * the views along the top of the case queue and the runs): "Can we create
  * side menu sections instead and have different pages for these things?"
  *
- * Detections, AI, Workspace, Connections and Settings are set up once and
- * visited rarely, so they start folded to their titles; each opens by
- * itself on its own pages.
+ * Detections, Playbooks, AI, Workspace, Connections and Settings start folded
+ * to their titles so the menu opens cleanly with Overview, Security Cases and
+ * Events (12 items); each folded section opens by itself on its own pages.
  *
  * Kept free of React so the menu - its sections, their order, the pages
  * and their names - is pinned in a plain test, and the breadcrumbs, Search
@@ -252,11 +254,12 @@ export const SECURITY_EVENTS_MENU: Array<SecurityEventsMenuSection> = [
   },
   {
     /*
-     * Open, unlike the other sections set up once: a run held for an
-     * approval does nothing until somebody decides, and its count must be
-     * in sight.
+     * Folded by default so the menu stays focused on Overview, Security Cases
+     * and Events (12 visible items); opens automatically on any Playbooks,
+     * Approvals, Blocklist or Protected Entities page.
      */
     title: "Playbooks",
+    startsCollapsed: true,
     items: [
       {
         page: PageMap.SECURITY_PLAYBOOKS,
@@ -279,6 +282,40 @@ export const SECURITY_EVENTS_MENU: Array<SecurityEventsMenuSection> = [
         page: PageMap.SECURITY_PLAYBOOK_RUNS,
         title: "Playbook Runs",
         icon: IconProp.Play,
+      },
+      {
+        /*
+         * The policies that challenge or block an attacking address as
+         * the detection is made, under guardrails, each with its trial
+         * run (Types/SecurityAutomaticResponse) - beside the blocklist
+         * their blocks go on.
+         */
+        page: PageMap.SECURITY_AUTOMATIC_RESPONSE,
+        title: "Automatic Response",
+        icon: IconProp.HandRaised,
+      },
+      {
+        /*
+         * What the project blocks now - each address or range, why, until
+         * when and where it is enforced (Types/SecurityBlocklist) - beside
+         * the entities no block or playbook may touch.
+         */
+        page: PageMap.SECURITY_BLOCKLIST,
+        title: "Blocklist",
+        icon: IconProp.NoSymbol,
+      },
+      {
+        /*
+         * The secret URLs firewalls and proxies read the blocklist
+         * from (Types/SecurityBlocklist/SecurityBlocklistFeed): Palo
+         * Alto, FortiGate, Check Point, Cisco, OPNsense, nftables,
+         * nginx. A feed's own page - its setup steps and fetches -
+         * lights this entry.
+         */
+        page: PageMap.SECURITY_BLOCKLIST_FEEDS,
+        title: "Blocklist Feeds",
+        icon: IconProp.CloudArrowDown,
+        detailPages: [PageMap.SECURITY_BLOCKLIST_FEED_VIEW],
       },
       {
         page: PageMap.SECURITY_PROTECTED_ENTITIES,
@@ -375,6 +412,16 @@ export const SECURITY_EVENTS_MENU: Array<SecurityEventsMenuSection> = [
         page: PageMap.SECURITY_EVENTS_SETTINGS_RISK_SCORING,
         title: "Risk Scoring",
         icon: IconProp.Gauge,
+      },
+      {
+        /*
+         * Erasing one person from the user vault when they ask (#10908):
+         * Security Events never names them again, and each request's row
+         * says when it is done and what it changed.
+         */
+        page: PageMap.SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS,
+        title: "Erasure Requests",
+        icon: IconProp.UserMinus,
       },
     ],
   },

@@ -17,6 +17,7 @@ import { describe, expect, jest, test } from "@jest/globals";
 
 jest.mock("../Utils/MCPLogger");
 
+import { isDocsTool } from "../Tools/DocsTools";
 import { getFilterProblem } from "../Tools/FilterCheck";
 import { handleHelperTool, isHelperTool } from "../Tools/HelperTools";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
@@ -61,6 +62,7 @@ interface DescribedField {
   description?: string;
   filter?: boolean;
   sort?: boolean;
+  sortBy?: Array<string>;
   large?: boolean;
   writeOnly?: boolean;
 }
@@ -89,15 +91,6 @@ const JSON_TYPE: string = TableColumnType.JSON;
 
 // The column types, database and telemetry, that hold a number.
 const NUMERIC_TYPE: RegExp = /Number|UInt|Decimal|Port/;
-
-// The database number columns the helper sorts on beyond the sort schema.
-const NUMBER_COLUMN_TYPES: Array<TableColumnType> = [
-  TableColumnType.SmallNumber,
-  TableColumnType.SmallPositiveNumber,
-  TableColumnType.PositiveNumber,
-  TableColumnType.BigNumber,
-  TableColumnType.BigPositiveNumber,
-];
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 
@@ -128,6 +121,7 @@ const resourceTools: Array<McpToolInfo> = allTools.filter(
   (tool: McpToolInfo): boolean => {
     return (
       !isHelperTool(tool.name) &&
+      !isDocsTool(tool.name) &&
       !isPublicStatusPageTool(tool.name) &&
       !isWorkflowTool(tool.name)
     );
@@ -292,12 +286,17 @@ describe("oneuptime_describe_resource", () => {
     expect(describeResource(name).resource).toBe("Incident");
   });
 
+  /*
+   * By the name people read (#6817), by the API name its tools keep, by its
+   * model's name and by a tool's name.
+   */
   test.each([
+    ["Maintenance Event"],
     ["Scheduled Maintenance Event"],
     ["ScheduledMaintenance"],
     ["list_scheduled_maintenance_events"],
   ])("finds a resource of several words by %s", (name: string) => {
-    expect(describeResource(name).resource).toBe("Scheduled Maintenance Event");
+    expect(describeResource(name).resource).toBe("Maintenance Event");
   });
 
   test("finds telemetry by its name and not only its table", () => {
@@ -477,24 +476,32 @@ describe("what it says of a database resource is what the API does", () => {
           .sort(),
       ]).toEqual([
         tool.name,
-        [
-          ...new Set([
-            ...getSchemaFieldNames(
-              ModelSchema.getSortModelSchema({ modelType }),
-            ),
-            // And the number columns the sort schema leaves out.
-            ...Object.keys(columns).filter((name: string): boolean => {
-              return NUMBER_COLUMN_TYPES.includes(
-                (columns[name] as TableColumnMetadata).type,
-              );
-            }),
-          ]),
-        ]
+        getSchemaFieldNames(ModelSchema.getSortModelSchema({ modelType }))
           .filter((name: string): boolean => {
             return readable.includes(name);
           })
           .sort(),
       ]);
+
+      /*
+       * A relation marked sort names the fields of its record the REST
+       * API's relation sort does (#8840), and nothing else does.
+       */
+      for (const [name, field] of Object.entries(fields)) {
+        const column: TableColumnMetadata = columns[
+          name
+        ] as TableColumnMetadata;
+
+        expect([tool.name, name, field.sortBy]).toEqual([
+          tool.name,
+          name,
+          field.sort && column.type === TableColumnType.Entity
+            ? ModelSchema.getRelationSortFields(
+                column.modelType as DatabaseBaseModelType,
+              )
+            : undefined,
+        ]);
+      }
     }
   });
 
@@ -527,9 +534,26 @@ describe("what it says of a database resource is what the API does", () => {
     }).toThrow('Invalid ID for "labels"');
   });
 
-  test("sorts on a number the sort schema leaves out, as the API does: a severity's order", () => {
+  test("sorts on a number, as the API and its sort schema do: a severity's order", () => {
     expect(describeResource("Incident Severity").fields["order"]).toMatchObject(
       { type: "Small Number", filter: true, sort: true },
+    );
+  });
+
+  test("sorts an incident by its severity's fields, and says how a sort through a relation is written", () => {
+    const { fields, usage }: Description = describeResource("Incident");
+
+    expect(fields["incidentSeverity"]).toMatchObject({
+      type: "Entity",
+      sort: true,
+      sortBy: expect.arrayContaining(["name", "order", "createdAt"]),
+    });
+    // A relation of many records sorts nothing.
+    expect(fields["labels"]?.sort).toBeUndefined();
+    expect(fields["labels"]?.sortBy).toBeUndefined();
+
+    expect(usage["sort"]).toBe(
+      'Pass {"<field>": "ASC" or "DESC"}, or {"<field>": {"direction": "DESC", "nulls": "LAST"}} to say where records with no value go (FIRST or LAST). A relation marked sort sorts by one of the fields its sortBy names: {"<relation>": {"<field>": "ASC"}}. Use fields marked sort.',
     );
   });
 
@@ -592,12 +616,37 @@ describe("what it says of a database resource is what the API does", () => {
     }).toThrow("Invalid column on Incident - nope. Column does not exist.");
 
     expect(() => {
-      runDatabaseQuery(modelType, { deletedByUserId: A_UUID });
-    }).toThrow("You do not have permissions to query on - deletedByUserId.");
+      runDatabaseQuery(modelType, { aiInvestigationDecision: A_UUID });
+    }).toThrow(
+      "You do not have permissions to query on - aiInvestigationDecision.",
+    );
 
+    expect(
+      describeResource("Incident").fields["aiInvestigationDecision"],
+    ).toBeUndefined();
+    // Nor who deleted it, which no record ever held (#10469).
     expect(
       describeResource("Incident").fields["deletedByUserId"],
     ).toBeUndefined();
+  });
+
+  /*
+   * What created a record and who last modified it are fields an agent may
+   * filter and sort by, read only, as the API reference shows them (#10527).
+   */
+  test("describes what created an incident and who last modified it", () => {
+    const fields: Description["fields"] = describeResource("Incident").fields;
+
+    for (const field of [
+      "createdByActorType",
+      "createdByActorId",
+      "lastModifiedAt",
+      "lastModifiedByActorType",
+      "lastModifiedByActorId",
+      "lastModifiedByUserId",
+    ]) {
+      expect([field, Boolean(fields[field])]).toEqual([field, true]);
+    }
   });
 
   test("the example of every record is a query the API takes", () => {
@@ -660,6 +709,10 @@ describe("what it says of telemetry is what the API does", () => {
         expect.arrayContaining(["GreaterThan", "LessThan", "InBetween"]),
       );
       expect(usage["time"]).toContain(`always filter on ${timeColumn}`);
+      // ClickHouse is asked a direction alone (StatementGenerator).
+      expect(usage["sort"]).toBe(
+        'Pass {"<field>": "ASC" or "DESC"}. Use fields marked sort.',
+      );
       expect(tool.description).toContain(`always filter on ${timeColumn}`);
       expect(tool.inputSchema.properties?.["sort"]?.description).toContain(
         `{"${timeColumn}":"DESC"}`,

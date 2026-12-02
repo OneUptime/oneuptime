@@ -11,11 +11,13 @@ import {
   translatableTerm,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatCompactDurationAgo } from "../../Utils/Milliseconds";
 import { SpanEntityDisplay, getSpanEntityDisplay } from "./TracesEntityDisplay";
 import {
   SpanStatusPresentation,
   getSpanStatusPresentation,
 } from "../../Utils/SpanStatusPresentation";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface TraceRowProps {
   span: Span;
@@ -33,31 +35,31 @@ export interface TraceRowProps {
   onToggle?: (() => void) | undefined;
 }
 
+// "5m ago", in the reader's language and digits ("۵ دقیقه پیش"; #8455).
 function formatRelativeTime(time: Date, translator: Translator): string {
   const now: Date = new Date();
   const diffMs: number = now.getTime() - time.getTime();
   const sec: number = Math.floor(diffMs / 1000);
   if (sec < 60) {
-    return translator.translateTemplate("{{count}}s ago", { count: sec });
+    return formatCompactDurationAgo(translator, { seconds: sec });
   }
   const min: number = Math.floor(sec / 60);
   if (min < 60) {
-    return translator.translateTemplate("{{count}}m ago", { count: min });
+    return formatCompactDurationAgo(translator, { minutes: min });
   }
   const hr: number = Math.floor(min / 60);
   if (hr < 24) {
-    return translator.translateTemplate("{{count}}h ago", { count: hr });
+    return formatCompactDurationAgo(translator, { hours: hr });
   }
   const day: number = Math.floor(hr / 24);
   if (day < 30) {
-    return translator.translateTemplate("{{count}}d ago", { count: day });
+    return formatCompactDurationAgo(translator, { days: day });
   }
   const mo: number = Math.floor(day / 30);
   if (mo < 12) {
-    return translator.translateTemplate("{{count}}mo ago", { count: mo });
+    return formatCompactDurationAgo(translator, { months: mo });
   }
-  const yr: number = Math.floor(mo / 12);
-  return translator.translateTemplate("{{count}}y ago", { count: yr });
+  return formatCompactDurationAgo(translator, { years: Math.floor(mo / 12) });
 }
 
 const TraceRow: FunctionComponent<TraceRowProps> = (
@@ -149,7 +151,11 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
           aria-label={translator.translateTemplate("Status: {{status}}", {
             status: translatableTerm(statusName),
           })}
-          title={`${plainStatusName}: ${translator.translateText(status.description)}`}
+          // The status, then what it means, with the reader's own colon.
+          title={translator.translateTemplate("{{label}}: {{identifier}}", {
+            label: translatableTerm(status.label),
+            identifier: translatableTerm(status.description),
+          })}
           className={`relative flex h-2 w-2 flex-shrink-0 items-center justify-center`}
         >
           <span
@@ -203,7 +209,7 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
 
           {/* Kind — only when meaningful */}
           {kindLabel && (
-            <span className="max-md:hidden flex-shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-gray-500 md:inline-block">
+            <span className="max-md:hidden flex-shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-xs font-medium uppercase tracking-wider text-gray-500 md:inline-block">
               {kindLabel}
             </span>
           )}
@@ -211,7 +217,7 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
           {/* Error pill */}
           {isError && (
             <span
-              className={`flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${status.pillClassName}`}
+              className={`flex-shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wider ${status.pillClassName}`}
             >
               {plainStatusName}
             </span>
@@ -240,7 +246,7 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
           {/* Time */}
           {startTimeDate && (
             <div
-              className="max-md:hidden w-24 whitespace-nowrap text-right text-xs text-gray-400 md:block"
+              className="max-md:hidden w-24 whitespace-nowrap text-right text-xs text-gray-500 md:block"
               title={`${formatAbsoluteTime(startTimeDate)} — ${startTimeDate.toISOString()}`}
             >
               {formatRelativeTime(startTimeDate, translator)}
@@ -273,10 +279,10 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
       </div>
 
       {/* Sub-row: trace id + status message (error only) */}
-      <div className="flex items-center gap-3 px-5 pb-2.5 pl-[3.25rem] text-[11px] text-gray-400">
+      <div className="flex items-center gap-3 px-5 pb-2.5 pl-[3.25rem] text-xs text-gray-500">
         {shortTraceId && (
           <span
-            className="font-mono tracking-tight text-gray-400 transition-colors group-hover:text-gray-500"
+            className="font-mono tracking-tight text-gray-500 transition-colors group-hover:text-gray-700"
             title={translator.translateTemplate("trace {{traceId}}", {
               traceId: traceIdStr,
             })}
@@ -288,7 +294,7 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
         {startTimeDate && (
           <>
             <span aria-hidden="true" className="text-gray-300">
-              ·
+              <InlineSeparator markOnly />
             </span>
             <span className="tabular-nums">
               {formatAbsoluteTime(startTimeDate)}
@@ -299,7 +305,7 @@ const TraceRow: FunctionComponent<TraceRowProps> = (
         {isError && statusMessage && (
           <>
             <span aria-hidden="true" className="text-gray-300">
-              ·
+              <InlineSeparator markOnly />
             </span>
             <span
               className="min-w-0 truncate text-red-500"

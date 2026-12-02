@@ -290,6 +290,110 @@ export const getExecuteWorkflowDocumentation: UtilityDocumentationFunction = (
   };
 };
 
+export const getGetFilesFromMarkdownDocumentation: UtilityDocumentationFunction =
+  (context: ComponentDocumentationContext): ComponentDocumentation => {
+    return {
+      summary:
+        "Reads the images a record's Markdown shows, with each one's name, type and data, ready to attach to an email.",
+      steps: [
+        "Pick the **Record Type**: the kind of record whose Markdown shows the images, such as Incident or Incident Public Note.",
+        "Put the record's ID in **Record ID** with { }. Usually it is the ID of the record that started this workflow.",
+        "Connect **Success** to the step that sends the email, and hand it **Files**.",
+      ],
+      examples: [
+        {
+          title: "Every image, for a later step",
+          code: ownReference(context, "files"),
+          description:
+            "Each image has `name`, `mimeType`, `sizeInBytes`, `base64`, `contentId`, `urls` and `fields`.",
+        },
+      ],
+      notes: [
+        {
+          type: ComponentDocumentationNoteType.Tip,
+          text: "To show an image where the Markdown puts it in an HTML email, replace each of its `urls` with `cid:` and its `contentId`, and attach it with the same content ID.",
+        },
+        {
+          type: ComponentDocumentationNoteType.Warning,
+          text: "Only pictures such as PNG, JPEG, GIF and WebP are handed out, up to 20 images and 10 MB in all. An SVG image, or anything past the limits, is listed under **Left Out** with the reason.",
+        },
+      ],
+      learnMore: [
+        {
+          title: "Which images it reads",
+          paragraphs: [
+            "The step reads the record as the workflow, as a Find One step does: a record of another project, a private incident or a record the workflow may not read is not read, and the step takes **Error**.",
+            "It hands out only the images that the record's Markdown fields and Markdown custom fields show, and only images of the record's own project. It cannot list files, or read one by its address.",
+          ],
+        },
+        {
+          title: "Why Files is hidden in the run's log",
+          paragraphs: [
+            "**Files** holds every image's data, so the run's log shows **Count** and **Left Out** instead. A later step that is handed the images shows them hidden too: in its settings, in what it returns and in what it logs.",
+          ],
+        },
+      ],
+      links: [
+        docsLink(
+          "Get Files From Markdown guide",
+          WorkflowDocsPaths.getFilesFromMarkdown,
+        ),
+      ],
+    };
+  };
+
+export const getGetAttachmentsFromRecordDocumentation: UtilityDocumentationFunction =
+  (context: ComponentDocumentationContext): ComponentDocumentation => {
+    return {
+      summary:
+        "Reads the files a record holds, such as a note's attachments, with each one's name, type and data, ready to attach to an email.",
+      steps: [
+        "Pick the **Record Type**: the kind of record that holds the files, such as Incident or Incident Internal Note.",
+        "Put the record's ID in **Record ID** with { }. Usually it is the ID of the record that started this workflow.",
+        "Connect **Success** to the step that sends the email, and hand it **Files**.",
+      ],
+      examples: [
+        {
+          title: "Every file, for a later step",
+          code: ownReference(context, "files"),
+          description:
+            "Each file has `name`, `mimeType`, `sizeInBytes`, `base64`, `contentId` and `fields`.",
+        },
+      ],
+      notes: [
+        {
+          type: ComponentDocumentationNoteType.Tip,
+          text: "To attach a record's images too, add **Get Files From Markdown** for the same record: it hands out the pictures its Markdown shows.",
+        },
+        {
+          type: ComponentDocumentationNoteType.Warning,
+          text: "Documents, pictures, text, data and archives are handed out, up to 20 files and 10 MB in all. An SVG, a file that is not what its type says, or anything past the limits, is listed under **Left Out** with the reason.",
+        },
+      ],
+      learnMore: [
+        {
+          title: "Which files it reads",
+          paragraphs: [
+            "The step reads the record as the workflow, as a Find One step does: a record of another project, a private incident or a record the workflow may not read is not read, and the step takes **Error**.",
+            "It hands out the files of the record's File and Multiple files custom fields, and its own attachments: a note's attachments, an incident's postmortem attachments, an announcement's attachments. Only files the record holds now, of its own project. It cannot list files, or read the attachments of another record, such as an incident's notes: read the note itself.",
+          ],
+        },
+        {
+          title: "Why Files is hidden in the run's log",
+          paragraphs: [
+            "**Files** holds every file's data, so the run's log shows **Count** and **Left Out** instead, and a later step that is handed the files shows them hidden too.",
+          ],
+        },
+      ],
+      links: [
+        docsLink(
+          "Get Attachments From Record guide",
+          WorkflowDocsPaths.getAttachmentsFromRecord,
+        ),
+      ],
+    };
+  };
+
 export const getJavaScriptDocumentation: UtilityDocumentationFunction = (
   context: ComponentDocumentationContext,
 ): ComponentDocumentation => {
@@ -466,5 +570,108 @@ export const getMergeJsonDocumentation: UtilityDocumentationFunction = (
     ],
     learnMore: [],
     links: [docsLink("JSON steps guide", WorkflowDocsPaths.json)],
+  };
+};
+
+export const getTransformDataDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  const sample: SampleValue | null = getSampleValue(context);
+
+  return {
+    summary:
+      "Formats dates, extracts or replaces text, splits or joins lists, or applies a fallback without JavaScript.",
+    steps: [
+      "Choose an **Operation** such as Default / Fallback, Format Date, Regex Extract, Find and Replace, Split Text, or Join List.",
+      "Pick the **Input Value** from an earlier step using { }.",
+      "Fill in the settings for your chosen operation, then connect **Success** to the next step and use **Result**.",
+    ],
+    examples: [
+      {
+        title: "Use a fallback when a field is empty",
+        fields: [
+          { name: "Operation", value: "Default / Fallback" },
+          {
+            name: "Input Value",
+            value: sample ? sample.reference : "",
+          },
+          { name: "Fallback Value", value: "Unassigned" },
+        ],
+        description: `\`${ownReference(context, "result")}\` holds ${sample ? sample.description : "the input value"} if present, or \`Unassigned\` if empty.`,
+      },
+    ],
+    notes: [],
+    learnMore: [],
+    links: [
+      docsLink("Component outputs guide", WorkflowDocsPaths.componentOutputs),
+    ],
+  };
+};
+
+export const getForEachDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  return {
+    summary:
+      "Iterates over a list to format each item with a template, extract a field, or filter matching entries.",
+    steps: [
+      "Pass a list (or JSON array) into **Items List** from an earlier step.",
+      "Choose **Format Each Item**, **Extract Field**, or **Filter Items** under **Operation**.",
+      "Connect **Success** to use **Results List** or **Joined Text**, and **Empty** if no items remain.",
+    ],
+    examples: [
+      {
+        title: "Format a list of items as bullet points",
+        fields: [
+          {
+            name: "Items List",
+            value: '[{"name": "API"}, {"name": "Web"}]',
+          },
+          { name: "Operation", value: "Format Each Item" },
+          { name: "Item Template", value: "- {{name}}" },
+        ],
+        description: `\`${ownReference(context, "joined")}\` produces a bulleted list ready to drop into a Slack or email step.`,
+      },
+    ],
+    notes: [],
+    learnMore: [],
+    links: [docsLink("Looping over arrays", WorkflowDocsPaths.loops)],
+  };
+};
+
+export const getRunRunbookDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  return {
+    summary:
+      "Starts a Runbook in the same project and passes optional JSON inputs or an Incident / Alert link.",
+    steps: [
+      "Pick a **Runbook** from this project.",
+      "Optionally pass **Runbook Inputs** as JSON (or switch to Key-Value Builder).",
+      "Connect **Out** to continue after the runbook is queued, and **Error** to handle refusals.",
+    ],
+    examples: [
+      {
+        title: "Start a diagnostic runbook with inputs",
+        fields: [
+          { name: "Runbook", value: "Restart Web Service" },
+          {
+            name: "Runbook Inputs",
+            value: '{"host": "web-01"}',
+          },
+        ],
+        description: `\`${ownReference(context, "runbookExecutionId")}\` holds the created execution ID.`,
+      },
+    ],
+    notes: [
+      {
+        type: ComponentDocumentationNoteType.Tip,
+        text: "Run Runbook queues the runbook and moves on immediately without waiting for its steps to finish.",
+      },
+    ],
+    learnMore: [],
+    links: [
+      docsLink("Execute Workflow guide", WorkflowDocsPaths.executeWorkflow),
+    ],
   };
 };

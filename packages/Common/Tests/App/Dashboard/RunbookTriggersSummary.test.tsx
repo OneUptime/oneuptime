@@ -190,7 +190,7 @@ describe("the Overview's lines", () => {
     });
 
     expect(linesOf(summary)).toEqual([
-      "Runs every 15 minutes · UTC",
+      "Runs every 15\u00A0minutes · UTC",
       RunbookTriggersSummaryCopy.webhookOn,
     ]);
   });
@@ -320,7 +320,7 @@ describe("the words", () => {
         return file.endsWith(".json");
       });
 
-    expect(files).toHaveLength(17);
+    expect(files).toHaveLength(18);
 
     for (const file of files) {
       const locale: Record<string, string> = JSON.parse(

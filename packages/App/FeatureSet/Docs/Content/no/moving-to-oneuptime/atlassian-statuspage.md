@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynner
 
-- **Et OneUptime-prosjekt og retten til å opprette det du overfører.** Prosjekteiere og prosjektadministratorer kan overføre alt. Andre roller kan også kjøre en import og overføre de typene poster de kan opprette. Resten vises som ikke overført, med årsaken.
+- **Et OneUptime-prosjekt og retten til å opprette det du overfører.** Prosjekteiere og Prosjektadministratorer kan overføre alt. Andre roller kan også kjøre en import og overføre de typene poster de kan opprette. Resten vises som ikke overført, med årsaken.
 - **En Statuspage-API-nøkkel.** Bare en kontoeier kan opprette en. Importen skriver aldri til Statuspage, og den leser hver side nøkkelen kan se.
 - **Plass til sidene dine, i OneUptime Cloud.** Abonnementet ditt har plass til et visst antall statussider og abonnenter. Det som ikke får plass, vises som ikke overført. Komponentene blir manuelle monitorer, som er gratis.
 
@@ -64,7 +64,7 @@ Komponenter overføres som i drift. Forhåndsvisningen nevner hver komponent som
 
 - **Hendelser, planlagt vedlikehold og historikken deres.** En hendelse i OneUptime er en levende post som varsler personer, så tidligere hendelser blir i Statuspage.
 - **Abonnenter via SMS, webhook, Slack eller Microsoft Teams.** Forhåndsvisningen teller dem. Bare e-postabonnenter overføres.
-- **Hendelsesmaler og systemmetrikker.** Legg til det du fortsatt trenger, i OneUptime.
+- **Hendelsesmaler og systemmålinger.** Legg til det du fortsatt trenger, i OneUptime.
 - **En statussides eget domene og merkevare.** Legg i OneUptime til domenet under **Egendefinerte domener** og logoen under **Merkevare**.
 
 ## Grenser
@@ -73,7 +73,7 @@ Komponenter overføres som i drift. Forhåndsvisningen nevner hver komponent som
 
 I OneUptime Cloud vises statussider og abonnenter som abonnementet ditt ikke har plass til, som ikke overført, med det de trenger.
 
-En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan krysse av og starte importen. Prosjekteiere og prosjektadministratorer ser fremdriften og rapporten for hver import.
+En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan krysse av og starte importen. Prosjekteiere og Prosjektadministratorer ser fremdriften og rapporten for hver import.
 
 ## Fullfør byttet
 
@@ -82,7 +82,7 @@ En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan kryss
 Åpne hver side under **Statussider** og sammenlign den med den i Statuspage. Hver komponent er en manuell monitor: Endre statusen i OneUptime når noe endrer seg.
 
 ### Pek adressen til statussiden din mot OneUptime
-Åpne siden under **Statussider**, legg til domenet ditt under **Egendefinerte domener**, og endre deretter DNS-oppføringen. Da kommer besøkende og abonnenter til den nye siden.
+Åpne siden under **Statussider**, legg til domenet ditt under **Egendefinerte domener**, og endre deretter DNS-oppføringen. Da kommer besøkende og abonnenter til den nye siden. Inntil da viser rapporten hvor hver overførte side er live på OneUptime, med **Kopier lenke**.
 
 ### Slå av siden din i Atlassian Statuspage
 Når domenet ditt peker mot OneUptime, lukker du siden i Statuspage, så abonnentene ikke får beskjed to ganger.
@@ -107,5 +107,5 @@ Ved hvert står det hvorfor: et navn prosjektet allerede har, noe en tidligere i
 :::cards
 - [Statussider – Oversikt](/docs/status-pages/index): Hva en statusside viser, og hvem som kan se den.
 - [Abonnenter og kunngjøringer](/docs/status-pages/subscribers): Hvordan abonnenter får vite om hendelser.
-- [Manuell overvåking](/docs/monitor/manual-monitor): En monitor du selv setter statusen på.
+- [Manuell monitor](/docs/monitor/manual-monitor): En monitor du selv setter statusen på.
 :::

@@ -32,6 +32,9 @@ import MoreMenuItem from "../../../UI/Components/MoreMenu/MoreMenuItem";
 import FieldType from "../../../UI/Components/Types/FieldType";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import IconProp from "../../../Types/Icon/IconProp";
+import { withNoBreakSpacesInLocale } from "../../../Types/NoBreakSpaces";
+import { translatableTerm } from "../../../UI/Utils/TranslateTemplate";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 
 /*
  * ---------------------------------------------------------------------------
@@ -123,6 +126,22 @@ const fill: (template: string, values: Record<string, string>) => string = (
   }
 
   return text;
+};
+
+/*
+ * A sentence that names a column, as the picker fills it: through the
+ * Dashboard's Translator, the column's title a term. A Chinese or Japanese
+ * sentence keeps no space where the name and its words meet in their own
+ * script: "名前を上へ移動", "上移名称" (#7864).
+ */
+const namingColumn: (
+  language: string,
+  template: string,
+  title: string,
+) => string = (language: string, template: string, title: string): string => {
+  return dashboardTranslator(language).translateTemplate(template, {
+    column: translatableTerm(title),
+  });
 };
 
 // Everything the picker and the way to it say, as the source writes it.
@@ -235,7 +254,12 @@ const searchFor: (text: string) => void = (text: string): void => {
 
 beforeAll(async () => {
   for (const language of LANGUAGES) {
-    LOCALES[language] = readLocale(language);
+    // As the Dashboard hands it to i18next (Utils/i18n.ts, NoBreakSpaces).
+    LOCALES[language] = withNoBreakSpacesInLocale({
+      locale: readLocale(language),
+      language,
+      english: ENGLISH,
+    });
 
     const instance: i18n = createInstance();
 
@@ -259,9 +283,9 @@ afterEach(() => {
 });
 
 describe("the strings Customize Columns and its menu item draw", () => {
-  test("every Dashboard language is read: English and the 16 others", () => {
-    expect(LANGUAGES).toHaveLength(17);
-    expect(OTHER_LANGUAGES).toHaveLength(16);
+  test("every Dashboard language is read: English and the 17 others", () => {
+    expect(LANGUAGES).toHaveLength(18);
+    expect(OTHER_LANGUAGES).toHaveLength(17);
   });
 
   test("each is a key of en.json, the English sentence the source writes", () => {
@@ -374,23 +398,21 @@ describe.each(LANGUAGES)("Customize Columns in %s", (language: string) => {
     );
 
     for (const column of VCENTER_COLUMNS) {
-      const name: string = drawn(language, column.title);
-
       expect(
         within(picker()).getByTestId(`column-move-up-${column.field}`),
       ).toHaveAttribute(
         "aria-label",
-        fill(drawn(language, MOVE_COLUMN_UP), { column: name }),
+        namingColumn(language, MOVE_COLUMN_UP, column.title),
       );
       expect(
         within(picker()).getByTestId(`column-move-down-${column.field}`),
       ).toHaveAttribute(
         "aria-label",
-        fill(drawn(language, MOVE_COLUMN_DOWN), { column: name }),
+        namingColumn(language, MOVE_COLUMN_DOWN, column.title),
       );
       expect(
         within(list).getByLabelText(
-          fill(drawn(language, DRAG_COLUMN), { column: name }),
+          namingColumn(language, DRAG_COLUMN, column.title),
         ),
       ).toBeInTheDocument();
     }

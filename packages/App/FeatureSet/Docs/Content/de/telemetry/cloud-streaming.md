@@ -24,13 +24,13 @@ flowchart TB
 
 - **Ein Stack in jeder Region.** Der Befehl stellt in jeder Region, aus der Sie streamen, einen CloudFormation-Stack bereit. Sein Metrik-Stream und seine Protokoll-Abonnementfilter übergeben alles an zwei Firehose-Streams, und Firehose stellt es über HTTPS an OneUptime zu.
 - **Der Stream-Schlüssel sagt, wem es gehört.** Firehose sendet mit jeder Zustellung den Stream-Schlüssel der Verbindung. Der Schlüssel benennt die Verbindung und damit das Projekt: Nichts in einer Zustellung entscheidet, wohin sie geschrieben wird. OneUptime speichert nur den SHA-256 des Schlüssels.
-- **Die Lesevorgänge überlassen gestreamte Metriken dem Stream.** Solange ein Stream einen Namespace einer Region zustellt, schreiben die Lesevorgänge der Verbindung die Metriken dieses Namespaces nicht mehr, sodass kein Datenpunkt doppelt gezählt wird. Die Lesevorgänge finden weiter Ressourcen, ihren Zustand und ihre Änderungen, und übernehmen einen Namespace nach 15 Minuten ohne Zustellung wieder.
+- **Die Lesevorgänge überlassen gestreamte Metriken dem Stream.** Solange ein Stream einen Namespace einer Region zustellt, lesen und schreiben die Lesevorgänge der Verbindung keine wichtige Metrik davon mehr, die der Stack des Streams enthält, sodass CloudWatch das Lesen dessen, was der Stream sendet, nicht mehr berechnet und kein Datenpunkt doppelt gezählt wird. Auch der Zustand einer Ressource und ihre Kennzahlen-Kacheln beruhen auf dem Stream: Jeder Wert ist die Statistik des Lesevorgangs über fünf Minuten des Streams, also derselbe Wert, den ein Lesevorgang erhalten würde. Hat der Stream einer Region 10 Minuten lang nichts zugestellt, lesen die Lesevorgänge diese Metriken wieder aus CloudWatch, und der letzte Lesevorgang der Verbindung weist darauf hin. Die wichtigen Metriken, die ein Stream ihnen überlässt, schreiben sie weiter, etwa die tägliche Größe eines S3-Buckets und die, die ein vor ihnen erstellter Stack nicht enthält. Die Lesevorgänge finden weiter Ressourcen, ihren Zustand und ihre Änderungen, und übernehmen einen Namespace nach 15 Minuten ohne Zustellung wieder.
 - **Nichts geht verloren, während OneUptime es nicht annehmen kann.** Firehose sendet ein abgelehntes Paket bis zu eine Stunde lang erneut und bewahrt es dann 30 Tage lang im S3-Bucket des Stacks auf.
 
 ## Bevor Sie beginnen
 
 - **Ein verbundenes AWS-Konto.** Verbinden Sie es zuerst unter **Cloud → Verbinden**: siehe [Ein Cloud-Konto verbinden](/docs/telemetry/cloud-accounts).
-- **Ein Projektinhaber oder Admin.** Nur sie können einen Stream-Schlüssel erstellen und das Streaming beenden.
+- **Ein Projektinhaber oder Projektadministrator.** Nur sie können einen Stream-Schlüssel erstellen und das Streaming beenden.
 - **AWS CloudShell in diesem Konto**, angemeldet als jemand, der CloudFormation-Stacks und IAM-Rollen anlegen darf.
 - **Eine HTTPS-Adresse, bei einem selbst gehosteten OneUptime.** Firehose stellt nur an `https://`-Adressen auf Port 443 zu, mit einem Zertifikat, dem AWS vertraut, und die Adresse muss von AWS aus erreichbar sein.
 
@@ -46,6 +46,8 @@ Gehen Sie zu **Cloud → Verbinden** und wählen Sie in der Zeile des AWS-Kontos
 **Metriken** streamt jede Schlüsselmetrik jeder Ressource, einmal pro Minute: die Metriken, die OneUptime für jede Ressource darstellt und nach denen es sie bewertet. **Metriken und Protokolle** fügt CloudWatch Logs hinzu, und **Protokolle** streamt nur CloudWatch Logs.
 
 Für Protokolle geben Sie die **Protokollgruppen** an, eine pro Zeile, mit Namen in der **Region** daneben oder mit ARN in ihrer eigenen Region, oder wählen Sie **Jede Protokollgruppe des Kontos, auch neue**. Ein Befehl abonniert höchstens 50 Protokollgruppen mit Namen, in höchstens 10 Regionen.
+
+AWS erlaubt pro Region ein kontoweites Protokollabonnement und pro Protokollgruppe zwei Abonnementfilter. Bevor der Befehl etwas bereitstellt, prüft er beides: Wenn ein anderes Tool, etwa ein SIEM, das kontoweite Abonnement einer Region bereits belegt oder eine von Ihnen genannte Protokollgruppe nicht existiert oder bereits zwei Abonnementfilter hat, sagt er, welche, und richtet nichts ein.
 
 ### Einen Stream-Schlüssel erstellen
 
@@ -66,6 +68,7 @@ Der Dialog fragt alle paar Sekunden, was angekommen ist. Firehose stellt innerha
 | --- | --- |
 | **Jede Metrik, nicht nur die Schlüsselmetriken** | Streamt jede Metrik, die CloudWatch für das Konto hat, auch Ihre eigenen. AWS berechnet jede Metrikaktualisierung, die ein Stream sendet, daher kann es ein Vielfaches kosten |
 | **Regionen** | Woher gestreamt wird: zunächst die Regionen, in denen die Verbindung Ressourcen gefunden hat. Leer gelassen, streamt der Befehl aus der eigenen Region von AWS CloudShell. Höchstens 30 |
+| **Jedes Konto der Organisation** | Für eine Verbindung, die eine AWS Organization liest: Der Befehl, im Verwaltungskonto ausgeführt, legt über ein StackSet dieselben Stacks auch in jedem Mitgliedskonto an, auch in später beitretenden Konten. Alle Protokollgruppen oder keine: Benannte Protokollgruppen gehören zu einem Konto |
 | **Auf andere Weise einrichten** | Die Endpunkte für Metriken und Protokolle und der Schlüssel, um die Streams mit Terraform oder der Konsole einzurichten |
 
 **Vorlage herunterladen** speichert die Vorlage, die der Befehl bereitstellt, um sie auf Ihre eigene Weise bereitzustellen.
@@ -77,6 +80,7 @@ Der Dialog fragt alle paar Sekunden, was angekommen ist. Firehose stellt innerha
 | Metriken | An den Cloud-Ressourcen, die sie messen, mit den Namen und Attributen, die ihnen die Lesevorgänge der Verbindung geben |
 | Protokolle | Im Protokoll-Explorer, unter dem Telemetriedienst der Verbindung, mit Konto, Region und Protokollgruppe als Attributen |
 | Protokolle einer Protokollgruppe, die AWS nach einer Ressource benennt | Auch an dieser Ressource: Ihre Seite in Cloud erhält einen Tab **Protokolle** |
+| Protokolle eines App-Runner-Dienstes, einer Elastic-Beanstalk-Umgebung oder eines ECS-Tasks oder -Clusters | Auch an ihrer Umgebung in App-Plattformen: auf deren Tab **Protokolle** |
 
 Eine Protokollgruppe wird unter einer Ressource abgelegt, wenn AWS sie nach einer benannt hat:
 
@@ -93,8 +97,11 @@ Eine Protokollgruppe wird unter einer Ressource abgelegt, wenn AWS sie nach eine
 | `/aws/apprunner/<service>/<service-id>/<log>` | `AWS::AppRunner::Service` |
 | `/aws/elasticbeanstalk/<environment>/<log>` | `AWS::ElasticBeanstalk::Environment` |
 | `/aws/ecs/containerinsights/<cluster>/performance` | `AWS::ECS::Cluster` |
+| `/aws/vendedlogs/states/<state-machine>-Logs` | `AWS::StepFunctions::StateMachine` |
 
-Jedes Protokoll trägt die ID der Ressource als `cloud.resource_id`, und die Protokolle einer Lambda-Funktion tragen zusätzlich `faas.name`, sodass sie auch an der Funktion unter Serverless erscheinen. Eine Protokollgruppe mit einem anderen Namen wird trotzdem gestreamt, unter ihrem Konto und ihrer Region. Der Schweregrad eines Protokolls ist der, den seine Nachricht nennt, so wie Lambda ihn schreibt.
+Jedes Protokoll trägt die ID der Ressource als `cloud.resource_id`, und die Protokolle einer Lambda-Funktion tragen zusätzlich `faas.name`, sodass sie auch an der Funktion unter Serverless erscheinen. Eine Protokollgruppe mit einem anderen Namen wird trotzdem gestreamt, unter ihrem Konto und ihrer Region. Der Schweregrad eines Protokolls ist der, den seine Nachricht nennt, so wie Lambda, PostgreSQL oder MySQL ihn schreibt.
+
+Die Protokolle eines App-Runner-Dienstes, einer Elastic-Beanstalk-Umgebung und eines ECS-Clusters tragen außerdem `cloud.platform`, ebenso die eines ECS-Tasks aus der Protokollgruppe, die die ECS-Konsole `/ecs/<task-definition-family>` nennt, mit `aws.ecs.task.family`. Mit Konto und Region landen sie damit an ihrer Umgebung in App-Plattformen, die mit ihnen erscheint, falls noch keine App an sie gemeldet hat. Eine App entsteht daraus nicht: Eine App wird nach ihrer eigenen Telemetrie benannt, wie [Cloud-Umgebungen](/docs/telemetry/cloud-environments) beschreibt.
 
 ## Was der Stack anlegt
 
@@ -127,9 +134,13 @@ for REGION in us-east-1 eu-west-1; do
   aws cloudformation delete-stack --region "$REGION" --stack-name OneUptimeStream-6f1c3a2e
 done
 ```
+
+Führen Sie bei einer Verbindung, die eine AWS Organization liest, den Befehl des Dialogs im Verwaltungskonto aus: Wurde die Organisation gestreamt, löscht er auch die Stacks jedes Mitgliedskontos und das StackSet.
 :::
 
 Um zu ändern, was ein Stack streamt, öffnen Sie erneut **Metriken und Protokolle streamen**, wählen Sie **Neuen Schlüssel erstellen** und führen Sie den neuen Befehl aus. Der Schlüssel, den er ersetzt, funktioniert noch 24 Stunden, sodass keine Zustellung abgelehnt wird, während die Stacks aktualisiert werden. Höchstens 3 ersetzte Schlüssel funktionieren gleichzeitig.
+
+Wenn die Zeile des Kontos **Stream aktualisieren** anzeigt, wurden seine Stacks erstellt, bevor OneUptime jede wichtige Metrik streamte, und bis sie aktualisiert sind, liest die Verbindung die wichtigen Metriken, die sie nicht enthalten, aus CloudWatch, sodass keine fehlt. Wählen Sie **Stream aktualisieren**: Der Dialog zeigt einen Befehl, der jeden Stack direkt aktualisiert, ohne neuen Schlüssel. Er liest die eigene Vorlage des Stacks aus CloudFormation zurück, gibt ihrem Metrik-Stream die aktuellen Filter für wichtige Metriken und ihrem Firehose-Stream für Metriken die gemeinsamen Attribute der Vorlage und stellt sie mit dem vorhandenen Schlüssel bereit, sodass der Stack seine Protokollgruppen behält. Er braucht `jq`, das AWS CloudShell mitbringt. Führen Sie ihn bei einer Verbindung, die eine AWS Organization liest, im Verwaltungskonto aus: Er aktualisiert das StackSet und damit auch die Stacks jedes Mitgliedskontos. AWS startet einen Metrik-Stream neu, dessen Filter sich ändern, und sendet nur die Datenpunkte, die danach kommen.
 
 ## Auf andere Weise einrichten
 
@@ -143,8 +154,9 @@ Geben Sie jedem Firehose-Stream ein HTTP-Endpunktziel mit diesen Werten und dem 
 | Inhaltskodierung | `GZIP` |
 | Puffer | 1 MiB oder 60 Sekunden |
 | Wiederholungsdauer | 3600 Sekunden, mit einem S3-Bucket für das, was nicht zugestellt werden konnte |
+| Gemeinsame Attribute | Am Firehose-Stream für Metriken `oneuptime-stream-template` auf `3` und `oneuptime-stream-metrics` auf `key` gesetzt, oder auf `all` bei einem Stream aller Metriken. Nur wenn die Filter des Metrik-Streams denen der Vorlage entsprechen, die **Vorlage herunterladen** zum Kopieren bereitstellt |
 
-Ersetzen Sie bei einem selbst gehosteten OneUptime `https://oneuptime.com` durch die HTTPS-Adresse Ihres OneUptime. Der Metrik-Endpunkt nimmt auch einen Metrik-Stream im JSON-Format an.
+Ersetzen Sie bei einem selbst gehosteten OneUptime `https://oneuptime.com` durch die HTTPS-Adresse Ihres OneUptime. Der Metrik-Endpunkt nimmt auch einen Metrik-Stream im JSON-Format an. Ohne die gemeinsamen Attribute nimmt OneUptime von einem so eingerichteten Metrik-Stream an, dass er nur die wichtigen Metriken enthält, mit denen die Streams begannen, und liest die übrigen aus CloudWatch. Mit ihnen überlässt es dem Stream jede wichtige Metrik, die die Vorlage enthält, wie bei einem Stack, den der Befehl erstellt hat.
 
 OneUptime beantwortet jede Zustellung so, wie Firehose es erwartet:
 
@@ -166,6 +178,10 @@ Prüfen Sie, ob der Befehl in jeder Region ohne Fehler fertig wurde: `aws cloudf
 
 :::details Die Verbindung sagt Stream abgelehnt
 Der Dialog und der Tooltip der Zeile sagen, warum. Ein falscher Schlüssel bedeutet, dass die Stacks mit einem Schlüssel laufen, der nicht mehr funktioniert: Erstellen Sie einen neuen Schlüssel und führen Sie den Befehl erneut aus. Firehose sendet weiter, was es hält, und es wird angenommen, sobald der Schlüssel stimmt.
+:::
+
+:::details Der Befehl meldet `Nothing was set up`
+Die Zeilen darüber sagen, warum, jeweils mit ihrer Region oder Protokollgruppe. Wenn ein anderes Tool das kontoweite Protokollabonnement einer Region belegt, geben Sie stattdessen die zu streamenden Protokollgruppen an oder entfernen Sie die Richtlinie dieses Tools. Wenn eine Protokollgruppe bereits zwei Abonnementfilter hat, entfernen Sie einen davon oder lassen Sie die Gruppe weg. Wenn es keine solche Protokollgruppe gibt, prüfen Sie ihren Namen und ihre Region oder geben Sie ihren ARN an. Führen Sie den Befehl dann erneut aus.
 :::
 
 :::details Die Protokolle einer Lambda-Funktion erscheinen nicht auf ihrer Seite

@@ -6,6 +6,11 @@ import SeriesColorSelector, {
 } from "./SeriesColorSelector";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getSeriesGroupValueForReader,
+  getSeriesGroupValueFromReader,
+  UNSET_GROUP_VALUE,
+} from "./SeriesNameForReader";
 
 export interface ComponentProps {
   // Attribute keys the query groups by (e.g. ["service.name"]).
@@ -27,10 +32,12 @@ export interface ComponentProps {
 }
 
 /*
- * The value MetricCharts uses for a null/empty group. Offered as a pinnable
- * option so those series can be colored too.
+ * The value MetricCharts names a null/empty group by, "(unset)" on every
+ * board (UNSET_GROUP_VALUE). Offered as a pinnable option so those series
+ * can be colored too. A pin keeps it so, whatever the reader's language:
+ * a chart matches its series by it. The reader reads and types their own
+ * word for it (#7523).
  */
-const UNSET_VALUE: string = "(unset)";
 
 /*
  * Per-group color editor for GROUP-BY queries. Cardinality-safe: it renders one
@@ -80,7 +87,11 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
   };
 
   const addValue: (key: string) => void = (key: string): void => {
-    const raw: string = (drafts[key] || "").trim();
+    // The reader's word for an empty group is pinned as "(unset)".
+    const raw: string = getSeriesGroupValueFromReader(
+      (drafts[key] || "").trim(),
+      translator,
+    );
     setDrafts((d: Record<string, string>) => {
       return { ...d, [key]: "" };
     });
@@ -104,14 +115,14 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
         <label className="block text-xs font-medium text-gray-500 mb-1">
           {translator.translateText("Group colors")}
         </label>
-        <p className="text-xs text-gray-400">
+        <p className="text-xs text-gray-500">
           {translator.translateText(
             props.description ||
               "Pin a color to specific group values. Unpinned groups use the series color or theme palette.",
           )}
         </p>
         {props.groupByKeys.length > 1 && (
-          <p className="text-xs text-gray-400 mt-1">
+          <p className="text-xs text-gray-500 mt-1">
             {translator.translateText(
               "A pin on one attribute value applies to every series containing it.",
             )}
@@ -130,7 +141,7 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
         const suggestions: Array<string> = props.valueSuggestions[key] || [];
         const datalistId: string = `${idPrefix}-${key}`;
         const availableSuggestions: Array<string> = [
-          ...(props.offerEmptyGroupValue === false ? [] : [UNSET_VALUE]),
+          ...(props.offerEmptyGroupValue === false ? [] : [UNSET_GROUP_VALUE]),
           ...suggestions,
         ].filter((v: string): boolean => {
           return !pinnedValues.has(v);
@@ -146,7 +157,7 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
                 {key}
               </span>
               {isLoading && (
-                <span className="text-xs text-gray-400">
+                <span className="text-xs text-gray-500">
                   {translator.translateText("loading values…")}
                 </span>
               )}
@@ -155,7 +166,11 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
             {pinnedSegments.length > 0 ? (
               <div className="space-y-2 mb-2">
                 {pinnedSegments.map((segment: string): ReactElement => {
-                  const val: string = valueOfSegment(key, segment);
+                  // The pin's value as the reader reads it; the pin keeps its own.
+                  const val: string = getSeriesGroupValueForReader(
+                    valueOfSegment(key, segment),
+                    translator,
+                  );
                   return (
                     <div key={segment} className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
@@ -193,7 +208,7 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
                 })}
               </div>
             ) : (
-              <p className="text-xs italic text-gray-400 mb-2">
+              <p className="text-xs italic text-gray-500 mb-2">
                 {translator.translateText("No pinned values yet.")}
               </p>
             )}
@@ -225,7 +240,13 @@ const SeriesGroupColorSelector: FunctionComponent<ComponentProps> = (
               />
               <datalist id={datalistId}>
                 {availableSuggestions.map((v: string) => {
-                  return <option key={v} value={v} />;
+                  // Picked, the reader's word is pinned as "(unset)" (addValue).
+                  return (
+                    <option
+                      key={v}
+                      value={getSeriesGroupValueForReader(v, translator)}
+                    />
+                  );
                 })}
               </datalist>
               <button

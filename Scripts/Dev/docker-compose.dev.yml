@@ -153,8 +153,10 @@ services:
       - ./agents:/usr/src/agents:ro
       - ./HelmChart/Public/kubernetes-agent/troubleshoot.sh:/usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh:ro
       - ./HelmChart/AirGap/install.sh:/usr/src/HelmChart/AirGap/install.sh:ro
-      # The CLI's installer, /install/cli.
+      # The CLI, Probe, and Runner installers (/install/cli, /install/probe, /install/runner).
       - ./packages/CLI/Install:/usr/src/packages/CLI/Install:ro
+      - ./packages/Probe/Install:/usr/src/packages/Probe/Install:ro
+      - ./packages/Runner/Install:/usr/src/packages/Runner/Install:ro
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -164,8 +166,13 @@ services:
     # ONEUPTIME_EDITION=community (in config.env or the shell) runs the
     # Community Edition from this checkout, and the default, auto, loads ee/
     # when it is mounted. docker-compose.base.yml deliberately never sets it.
+    #
+    # ONEUPTIME_DEV_WATCH_FRONTENDS=false keeps packages/App/scripts/dev.sh
+    # from starting a watcher per frontend: the App serves the bundles it built
+    # once. CI's bring-ups set it; unset, every frontend is watched.
     environment:
       ONEUPTIME_EDITION: ${ONEUPTIME_EDITION:-auto}
+      ONEUPTIME_DEV_WATCH_FRONTENDS: ${ONEUPTIME_DEV_WATCH_FRONTENDS:-true}
     depends_on:
       <<: *common-depends-on
     ports:

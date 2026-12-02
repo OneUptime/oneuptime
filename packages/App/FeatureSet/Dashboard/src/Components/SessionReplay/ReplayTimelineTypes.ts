@@ -9,7 +9,9 @@ import {
   SessionReplayWebVitalRating,
   SessionReplayInteractionType,
   SessionReplayNavigationType,
+  SessionReplayPauseReason,
 } from "Common/Types/Rum/SessionReplayCustomEvents";
+import { SessionReplayCustomSignalTrigger } from "Common/Types/Rum/SessionReplayFrustrationSignals";
 
 /*
  * A timeline event lifted out of one decoded chunk: the recorder's type-5
@@ -133,6 +135,16 @@ export interface ReplayTimelineEvent {
   clickCount?: number;
   reloadCount?: number;
 
+  /*
+   * One of the application's own signals (oneuptime.signal, issue #6443):
+   * its name and what set it off. A row of kind "frustration" when the
+   * signal counted as frustration when it happened, of kind "custom" (a
+   * marker) when it did not - so it sits with the built-in signals, or
+   * with the page's own events, on the rail and the timeline.
+   */
+  customSignalName?: string;
+  customSignalTrigger?: SessionReplayCustomSignalTrigger;
+
   /* frustration + click: viewport coordinates, never content. */
   x?: number;
   y?: number;
@@ -199,6 +211,14 @@ export interface ReplayTimelineEvent {
    * at most the row's offsetMs.
    */
   pausedAtOffsetMs?: number;
+  /*
+   * Both edges: "page" when the page paused recording itself
+   * (OneUptimeReplay.pause()), absent for a pause because nobody touched
+   * the page (issue #7498). A row takes it from its own marker; a resumed
+   * row whose recorder did not repeat it there takes it from the paused
+   * row with the same pausedAtUnixMs, once ChunkLoader has read that one.
+   */
+  pauseReason?: SessionReplayPauseReason;
 }
 
 /*

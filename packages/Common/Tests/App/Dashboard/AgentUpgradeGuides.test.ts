@@ -117,6 +117,15 @@ import {
   getStorageArraySetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationMarkdown";
 import {
+  XCP_NG_AGENT_INSTALL_DIR,
+  XCP_NG_AGENT_RECREATE_COMMAND,
+  XCP_NG_CONNECT_METHODS,
+  XcpNgConnectMethod,
+  getXcpNgAgentDownloadCommand,
+  getXcpNgAgentUpgradeCommand,
+  getXcpNgSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
+import {
   HOST_COLLECTOR_METHODS,
   HOST_COLLECTOR_UPGRADE_TOPIC_TITLE,
   HOST_INSTALL_METHODS,
@@ -136,6 +145,18 @@ import {
 import AiResourceType, {
   CLOUD_AI_RESOURCE_TYPES,
 } from "../../../Types/ResourceAiAgent/AiResourceType";
+import {
+  INSTALL_SCRIPT_FILE,
+  InstallScriptEntry,
+  InstallScriptName,
+  TROUBLESHOOT_SCRIPT_FILE,
+  getInstallScriptEntry,
+} from "../../../Types/InstallScripts/InstallScripts";
+import StorageArrayPlatformRegistry from "../../../Types/StorageArray/StorageArrayPlatformRegistry";
+import {
+  StorageArrayAgentConfig,
+  StorageArrayPlatform as StorageArrayPlatformDefinition,
+} from "../../../Types/StorageArray/StorageArrayPlatform";
 
 /*
  * The dialog beside an outdated agent version says how to upgrade THAT kind
@@ -989,8 +1010,8 @@ describe("Resource AI agent: its compose service pulled and recreated", () => {
 });
 
 /*
- * The Proxmox, Ceph and VMware agents: the stock collector and a config,
- * pinned in the docker-compose.yml beside it. Their install scripts reuse
+ * The Proxmox, Ceph, VMware and XCP-ng agents: the stock collector and a
+ * config, pinned in the docker-compose.yml beside it. Their install scripts reuse
  * the .env they find (nothing is asked again), download both files and
  * recreate the containers, so running one again is the upgrade. A Docker
  * Compose install takes both files again itself (the pin and the version
@@ -1015,6 +1036,8 @@ describe.each([
     upgrade: getProxmoxAgentUpgradeCommand(URL),
     download: getProxmoxAgentDownloadCommand(URL),
     recreate: PROXMOX_AGENT_RECREATE_COMMAND,
+    // It says what to do when another agent on the machine holds a name (#11434).
+    start: /^if ! docker compose up -d --force-recreate; then$/m,
     setupGuide: (method: string): SetupGuideContent => {
       return getProxmoxSetupGuide({
         oneuptimeUrl: URL,
@@ -1035,6 +1058,8 @@ describe.each([
     upgrade: getCephAgentUpgradeCommand(URL),
     download: getCephAgentDownloadCommand(URL),
     recreate: CEPH_AGENT_RECREATE_COMMAND,
+    // It says what to do when another agent on the machine holds a name (#11434).
+    start: /^if ! docker compose up -d --force-recreate; then$/m,
     setupGuide: (method: string): SetupGuideContent => {
       return getCephSetupGuide({
         oneuptimeUrl: URL,
@@ -1056,12 +1081,36 @@ describe.each([
     download: getVMwareAgentDownloadCommand(URL),
     recreate: VMWARE_AGENT_RECREATE_COMMAND,
     withoutDocker: getVMwareNativeUpgradeCommand(URL),
+    // It says what to do when another agent on the machine holds a name (#11434).
+    start: /^if ! docker compose up -d --force-recreate; then$/m,
     setupGuide: (method: string): SetupGuideContent => {
       return getVMwareSetupGuide({
         oneuptimeUrl: URL,
         apiKey: KEY,
         hasApiKey: true,
         method: method as VMwareInstallMethod,
+      });
+    },
+  },
+  {
+    name: "XCP-ng",
+    kind: AgentKind.XcpNgAgent,
+    agentDir: "XcpNgAgent",
+    installDir: XCP_NG_AGENT_INSTALL_DIR,
+    served: `${URL}/install/xcp-ng-agent`,
+    installName: "xcp-ng-agent",
+    methods: XCP_NG_CONNECT_METHODS as Array<SetupGuideOption<string>>,
+    upgrade: getXcpNgAgentUpgradeCommand(URL),
+    download: getXcpNgAgentDownloadCommand(URL),
+    recreate: XCP_NG_AGENT_RECREATE_COMMAND,
+    // It says what to do when another Xen Orchestra's agent holds the name.
+    start: /^if ! docker compose up -d --force-recreate; then$/m,
+    setupGuide: (method: string): SetupGuideContent => {
+      return getXcpNgSetupGuide({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        hasApiKey: true,
+        method: method as XcpNgConnectMethod,
       });
     },
   },
@@ -1079,6 +1128,7 @@ describe.each([
     download: string;
     recreate: string;
     withoutDocker?: string;
+    start?: RegExp;
     setupGuide: (method: string) => SetupGuideContent;
   }) => {
     const guide: AgentUpgradeGuide = guideFor(agent.kind);
@@ -1151,7 +1201,9 @@ describe.each([
       expect(script).toContain(
         'printf -v "$name" \'%s\' "$(dotenv_get "$name" "$ENV_FILE")"',
       );
-      expect(script).toMatch(/^docker compose up -d --force-recreate$/m);
+      expect(script).toMatch(
+        agent.start || /^docker compose up -d --force-recreate$/m,
+      );
       expect(script).toContain(
         `INSTALL_DIR="\${INSTALL_DIR:-${agent.installDir}}"`,
       );
@@ -1274,9 +1326,10 @@ test("a Proxmox cluster on the native push runs no agent, so its guide has nothi
  * the upgrade (it keeps a file the reader edited as <file>.bak.<timestamp>).
  * One agent reads one array, so a second array's agent lives in a folder of
  * its own: the script tab says how to point the script there. A Docker
- * Compose install takes the compose file and all three collector configs
- * again itself. The guide asks which array it is for, so every platform's
- * guide shows the same upgrade.
+ * Compose install downloads every file the agent runs again itself, the
+ * files install.sh downloads, whichever array it reads, so a PowerStore's or
+ * an ONTAP cluster's agent gets its own files too. The guide asks which
+ * array it is for, so every platform's guide shows the same upgrade.
  */
 describe("Storage Array agent: the install script again, or every file again", () => {
   const guide: AgentUpgradeGuide = guideFor(AgentKind.StorageArrayAgent);
@@ -1368,9 +1421,12 @@ describe("Storage Array agent: the install script again, or every file again", (
     expect(script.noteValues).toEqual({
       directory: STORAGE_ARRAY_AGENT_INSTALL_DIR,
     });
-    // The setup guide installs a second array's agent the same way.
+    /*
+     * The setup guide installs a second array's agent the same way, a value
+     * a line (AgentInstallCommandsServed).
+     */
     expect(getSetupGuideMarkdown(setupGuideFor("flasharray"))).toContain(
-      `INSTALL_DIR=${STORAGE_ARRAY_AGENT_INSTALL_DIR}-fa02 bash install.sh`,
+      `INSTALL_DIR=${STORAGE_ARRAY_AGENT_INSTALL_DIR}-fa02 \\\n  STORAGE_ARRAY_AGENT_CONTAINER_NAME=oneuptime-storage-array-agent-fa02 \\\n  bash install.sh`,
     );
   });
 
@@ -1389,7 +1445,18 @@ describe("Storage Array agent: the install script again, or every file again", (
     );
   });
 
-  test("the Compose tab downloads the compose file and every config, then pulls and recreates", () => {
+  // The files the Compose tab's download step fetches, by name, in order.
+  function filesTheComposeTabDownloads(): Array<string> {
+    const download: AgentUpgradeStep = methodLabelled(guide, "Docker Compose")
+      .steps[0]!;
+    const prefix: string = `curl -fsSLO ${URL}/install/storage-array-agent/`;
+    return (download.code || "").split("\n").map((line: string): string => {
+      expect(line.startsWith(prefix)).toBe(true);
+      return line.substring(prefix.length);
+    });
+  }
+
+  test("the Compose tab downloads every file the agent runs, then pulls and recreates", () => {
     const compose: AgentUpgradeMethod = methodLabelled(guide, "Docker Compose");
     expect(codesOf(compose)).toEqual([
       getStorageArrayAgentDownloadCommand(URL),
@@ -1413,6 +1480,15 @@ describe("Storage Array agent: the install script again, or every file again", (
       "otel-collector-config.yaml",
       "otel-collector-config.flasharray-exporter.yaml",
       "otel-collector-config.flashblade.yaml",
+      "otel-collector-config.powerstore.yaml",
+      "powerstore-exporter.Dockerfile",
+      "powerstore-syslog.yaml",
+      "otel-collector-config.netapp-ontap.yaml",
+      "netapp-harvest.yml",
+      "netapp-harvest-rest.yaml",
+      "netapp-harvest-keyperf.yaml",
+      "netapp-harvest-restperf.yaml",
+      "otel-collector-config.powerscale.yaml",
     ]);
     expect(STORAGE_ARRAY_AGENT_RECREATE_COMMAND).toBe(
       "docker compose pull\ndocker compose up -d --force-recreate",
@@ -1425,17 +1501,116 @@ describe("Storage Array agent: the install script again, or every file again", (
     }
   });
 
-  test("the Compose tab names every config the reader may have edited", () => {
+  /*
+   * The files are read from the platform registry, so a platform's new
+   * collector config or exporter file reaches a Compose install, and its
+   * upgrade, with the platform.
+   */
+  test("the files are the compose file, then each agent config's collector config and other files, in the registry's order, each once", () => {
+    const files: Array<string> = ["docker-compose.yml"];
+    for (const platform of StorageArrayPlatformRegistry.getPlatforms()) {
+      for (const config of platform.agentConfigs) {
+        for (const file of [
+          config.collectorConfigFile,
+          ...(config.otherFiles || []),
+        ]) {
+          if (!files.includes(file)) {
+            files.push(file);
+          }
+        }
+      }
+    }
+    expect(STORAGE_ARRAY_AGENT_FILES).toEqual(files);
+  });
+
+  /*
+   * install.sh downloads the compose file and every file of its PLATFORMS
+   * table, and every OneUptime serves those for it, beside the scripts and
+   * the systemd unit (Common/Types/InstallScripts, which
+   * Tests/Ops/AgentInstallScriptsServed.test.js holds to install.sh). A
+   * Compose upgrade takes the same files the script does.
+   */
+  test("the files are the ones every OneUptime serves for install.sh, less the scripts and the systemd unit", () => {
+    const entry: InstallScriptEntry | null = getInstallScriptEntry(
+      InstallScriptName.StorageArrayAgent,
+    );
+    expect(entry).not.toBeNull();
+    const served: Array<string> = entry!.files.filter(
+      (file: string): boolean => {
+        return (
+          file !== INSTALL_SCRIPT_FILE &&
+          file !== TROUBLESHOOT_SCRIPT_FILE &&
+          !file.startsWith("systemd/")
+        );
+      },
+    );
+    expect([...STORAGE_ARRAY_AGENT_FILES].sort()).toEqual([...served].sort());
+  });
+
+  /*
+   * A PowerStore's or an ONTAP cluster's agent installed with Docker Compose
+   * (agents/StorageArrayAgent/README.md) runs files no Pure array's does.
+   * Downloading only the configs the guide's options show left its
+   * collector config as it was, still reporting the old version, so the
+   * sign that opened this dialog never went away.
+   */
+  test.each(
+    StorageArrayPlatformRegistry.getPlatforms().flatMap(
+      (
+        platform: StorageArrayPlatformDefinition,
+      ): Array<[string, StorageArrayAgentConfig]> => {
+        return platform.agentConfigs.map(
+          (
+            config: StorageArrayAgentConfig,
+          ): [string, StorageArrayAgentConfig] => {
+            return [`${platform.displayName} (${config.key})`, config];
+          },
+        );
+      },
+    ),
+  )(
+    "the Compose tab brings a %s agent its collector config and every other file it runs",
+    (_name: string, config: StorageArrayAgentConfig) => {
+      const downloaded: Array<string> = filesTheComposeTabDownloads();
+      for (const file of [
+        config.collectorConfigFile,
+        ...(config.otherFiles || []),
+      ]) {
+        expect({ file, downloaded: downloaded.includes(file) }).toEqual({
+          file,
+          downloaded: true,
+        });
+      }
+    },
+  );
+
+  test("every file the Compose tab downloads is in the agent's folder", () => {
+    const downloaded: Array<string> = filesTheComposeTabDownloads();
+    expect(downloaded).toEqual(STORAGE_ARRAY_AGENT_FILES);
+    for (const file of downloaded) {
+      expect({
+        file,
+        exists: fs.existsSync(
+          path.join(REPO_ROOT, "agents/StorageArrayAgent", file),
+        ),
+      }).toEqual({ file, exists: true });
+    }
+  });
+
+  test("the Compose tab says to re-apply a change to any file it downloads", () => {
     const download: AgentUpgradeStep = methodLabelled(guide, "Docker Compose")
       .steps[0]!;
     expect(download.description).toBe(
-      "Run this in the agent's folder. It keeps your .env; re-apply any change you made to docker-compose.yml or otel-collector-config*.yaml.",
+      "Run this in the agent's folder. It keeps your .env; re-apply any change you made to the files it downloads.",
     );
-    for (const file of STORAGE_ARRAY_AGENT_FILES) {
-      if (file !== "docker-compose.yml") {
-        expect(file).toMatch(/^otel-collector-config.*\.yaml$/);
-      }
-    }
+    /*
+     * It downloads more files than a sentence can name (a PowerStore's
+     * Dockerfile, Harvest's templates), so the sentence names none:
+     * "docker-compose.yml or otel-collector-config*.yaml" left them out.
+     */
+    expect(download.description).not.toMatch(
+      /docker-compose|otel-collector-config|Dockerfile|harvest/,
+    );
   });
 });
 
@@ -1700,4 +1875,58 @@ describe("Host collector OneUptime installed: the install command, run again", (
       ).toEqual(["Install command"]);
     },
   );
+});
+
+describe("Infrastructure agent: upgrade by package manager or install script", () => {
+  test("covers apt, dnf, Homebrew, winget, and the install script with the reader's URL", () => {
+    const guide: AgentUpgradeGuide = guideFor(AgentKind.InfrastructureAgent);
+
+    expect(labelsOf(guide)).toEqual([
+      "Debian / Ubuntu (apt)",
+      "RHEL / Fedora (dnf)",
+      "macOS (Homebrew)",
+      "Windows (winget)",
+      "Install script",
+    ]);
+
+    expect(
+      codesOf(methodLabelled(guide, "Debian / Ubuntu (apt)"))[0],
+    ).toContain(
+      "apt-get install --only-upgrade oneuptime-infrastructure-agent",
+    );
+    expect(codesOf(methodLabelled(guide, "RHEL / Fedora (dnf)"))[0]).toContain(
+      "dnf upgrade -y oneuptime-infrastructure-agent",
+    );
+    expect(codesOf(methodLabelled(guide, "macOS (Homebrew)"))[0]).toContain(
+      "brew upgrade oneuptime-infrastructure-agent",
+    );
+    const wingetMethod: AgentUpgradeMethod = methodLabelled(
+      guide,
+      "Windows (winget)",
+    );
+    expect(wingetMethod.steps[0]!.language).toBe("powershell");
+    expect(codesOf(wingetMethod)[0]).toContain(
+      "winget upgrade --id OneUptime.InfrastructureAgent --exact",
+    );
+    expect(codesOf(methodLabelled(guide, "Install script"))[0]).toContain(
+      `${URL}/docs/static/scripts/infrastructure-agent/install.sh`,
+    );
+  });
+});
+
+describe("Android agent: upgrade over ADB or via device manager", () => {
+  test("offers ADB install -r first and device manager fleet rollout second", () => {
+    const guide: AgentUpgradeGuide = guideFor(AgentKind.AndroidAgent);
+
+    expect(labelsOf(guide)).toEqual([
+      "ADB / Direct APK",
+      "Device manager (EMM / MDM)",
+    ]);
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      "adb install -r oneuptime-android-agent.apk",
+    ]);
+    expect(guide.methods[1]!.steps[0]!.description).toContain(
+      "oneuptime-android-agent.apk",
+    );
+  });
 });

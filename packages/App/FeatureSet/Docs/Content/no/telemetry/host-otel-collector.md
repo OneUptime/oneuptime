@@ -1,20 +1,20 @@
 # OpenTelemetry-collector på verten
 
-Kjør OpenTelemetry Collector på en Linux-, macOS- eller Windows-maskin for å sende metrikkene, prosessene, loggene og tjenestetilstandene dens til OneUptime. Maskinen vises under **Produkter → Infrastruktur → Verter** med egne sider, uten noen OneUptime-agent å installere: collectoren er upstream-utgivelsen `otelcol-contrib`. [Vertsmonitorer](/docs/monitor/host-monitor) varsler på det den sender.
+Kjør OpenTelemetry Collector på en Linux-, macOS- eller Windows-maskin for å sende målingene, prosessene, loggene og tjenestetilstandene dens til OneUptime. Maskinen vises under **Produkter → Infrastruktur → Verter** med egne sider, uten noen OneUptime-agent å installere: collectoren er upstream-utgivelsen `otelcol-contrib`. [Vertsmonitorer](/docs/monitor/host-monitor) varsler på det den sender.
 
 > [!TIP]
 > La OneUptime installere og konfigurere innsamleren for deg: [Verter](/docs/telemetry/hosts) legger til en maskin med én kommando og holder konfigurasjonen oppdatert. Denne siden handler om å kjøre innsamleren med en `config.yaml` du selv vedlikeholder på maskinen.
 
 :::cards
 - [Installer collectoren](#installer-collectoren): Tre trinn på Linux, macOS eller Windows.
-- [Velg hva som skal samles inn](#velg-hva-som-skal-samles-inn): Metrikker, fillogger, journalen, hendelseslogger og tjenestetilstander.
+- [Velg hva som skal samles inn](#velg-hva-som-skal-samles-inn): Målinger, fillogger, journalen, hendelseslogger og tjenestetilstander.
 - [Inventarattributter](#inventarattributter-ip-mac-serienummer-produsent-modell-fastvare): IP, MAC, serienummer, produsent, modell og fastvare for CMDB-en din.
 - [Send mindre](#redusere-mengden-data-som-samles-inn): Færre logglinjer, grovere intervaller, færre serier.
 :::
 
 ## Slik fungerer det
 
-Collectoren leser maskinen gjennom receiverne sine, stempler hver post med maskinens identitet og sender den til OneUptime over OTLP med inntaksnøkkelen din. OneUptime registrerer verten ut fra de første metrikkene og fyller ut sidene dens etter hvert som dataene kommer inn.
+Collectoren leser maskinen gjennom receiverne sine, stempler hver post med maskinens identitet og sender den til OneUptime over OTLP med inntaksnøkkelen din. OneUptime registrerer verten ut fra de første målingene og fyller ut sidene dens etter hvert som dataene kommer inn.
 
 ```mermaid title="Fra en maskin til vertssidene"
 flowchart TB
@@ -37,16 +37,17 @@ flowchart TB
 | **Systemd-enheter** (Linux) | Receiveren `systemd`. |
 | **Tjenester** (Windows) | Receiveren `windows_service`. |
 | Inventarelementet | Prosessoren `resourcedetection`, pluss [attributtene du stempler](#inventarattributter-ip-mac-serienummer-produsent-modell-fastvare). |
+| Sky-VM-en den er | Prosessoren `resourcedetection/cloud`: på en EC2-instans, en Compute Engine-VM eller en Azure-VM, hvilken sky, konto, region og instans den er. Se [På en sky-VM](#på-en-sky-vm). |
 | **Agentversjon** | `oneuptime.agent.version` i prosessoren `resource`. |
 
-En vert registreres så snart en batch som har `host.name`, også har `hostmetrics`- eller `process`-metrikker, eller et `os.type`-attributt. Prosessoren `resourcedetection` setter alle sammen, og derfor setter hver konfigurasjon den først. `host.id` eller `host.arch` alene registrerer ikke en vert, og telemetri med en Kubernetes-identitet (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) lagres i stedet under klyngen sin: overvåk Kubernetes-noder med [Kubernetes-agenten](/docs/telemetry/kubernetes-agent).
+En vert registreres så snart en batch som har `host.name`, også har `hostmetrics`- eller `process`-målinger, eller et `os.type`-attributt. Prosessoren `resourcedetection` setter alle sammen, og derfor setter hver konfigurasjon den først. `host.id` eller `host.arch` alene registrerer ikke en vert, og telemetri med en Kubernetes-identitet (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) lagres i stedet under klyngen sin: overvåk Kubernetes-noder med [Kubernetes-agenten](/docs/telemetry/kubernetes-agent).
 
 ## Før du begynner
 
 - En inntaksnøkkel. Opprett en under **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og kopier verdien. Collectoren sender den som headeren `x-oneuptime-token`.
 - Administratorrettigheter på maskinen: `sudo` på Linux og macOS, en PowerShell-ledetekst med forhøyede rettigheter på Windows.
 - Utgående HTTPS fra maskinen til OneUptime-URL-en din.
-- Contrib-distribusjonen av collectoren, `otelcol-contrib`. Kjernebygget `otelcol` mangler receiverne og prosessorene disse konfigurasjonene bruker. Receiveren `systemd` (Linux) fungerer fra v0.143.0 og receiveren `windows_service` (Windows) fra v0.155.0; kommandoene nedenfor installerer v0.161.0, utgivelsen OneUptime fester.
+- Contrib-distribusjonen av collectoren, `otelcol-contrib`. Kjernebygget `otelcol` mangler receiverne og prosessorene disse konfigurasjonene bruker. Receiveren `systemd` (Linux) fungerer fra v0.143.0 og receiveren `windows_service` (Windows) fra v0.155.0; kommandoene nedenfor installerer v0.165.0, utgivelsen OneUptime fester.
 
 ## Installer collectoren
 
@@ -99,10 +100,69 @@ receivers:
           process.memory.utilization:
             enabled: true
 
-  # The systemd journal: every unit's logs, info and above.
+  # The systemd journal: every unit's logs, info and above. Each line is sent
+  # as its message, at its level, with the unit it is about and - for a unit
+  # that failed - systemd's own result and exit status, which the Systemd
+  # Units page reads why it failed from. The rest of an entry (its command
+  # line, user and group ids, cursor) stays on this host.
   journald:
-    directory: /var/log/journal
     priority: info
+    # A line holding a control character arrives as text, not as numbers.
+    convert_message_bytes: true
+    operators:
+      # What systemd itself says about a unit comes from PID 1, naming it in UNIT.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT != nil'
+        from: body.UNIT
+        to: attributes["systemd.unit.name"]
+      - type: move
+        if: 'attributes["systemd.unit.name"] == nil and body._SYSTEMD_UNIT != nil'
+        from: body._SYSTEMD_UNIT
+        to: attributes["systemd.unit.name"]
+      # Why a unit failed, in systemd's words: its result and how its process ended.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT_RESULT != nil'
+        from: body.UNIT_RESULT
+        to: attributes["systemd.unit.result"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_CODE != nil'
+        from: body.EXIT_CODE
+        to: attributes["systemd.unit.exit_code"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_STATUS != nil'
+        from: body.EXIT_STATUS
+        to: attributes["systemd.unit.exit_status"]
+      - type: move
+        if: 'body.SYSLOG_IDENTIFIER != nil'
+        from: body.SYSLOG_IDENTIFIER
+        to: attributes["syslog.identifier"]
+      - type: move
+        if: 'body._PID != nil'
+        from: body._PID
+        to: attributes["process.pid"]
+      # The journal's priority as the line's severity: syslog's levels.
+      - type: severity_parser
+        if: 'body.PRIORITY != nil'
+        parse_from: body.PRIORITY
+        preset: none
+        overwrite_text: true
+        mapping:
+          fatal: "0"
+          error3: "1"
+          error2: "2"
+          error: "3"
+          warn: "4"
+          info2: "5"
+          info: "6"
+          debug: "7"
+      # Nothing else of the entry leaves the host: the message is the line.
+      - type: retain
+        fields:
+          - body.MESSAGE
+      - type: move
+        from: body.MESSAGE
+        to: body
+        on_error: send_quiet
 
   # Powers the Systemd Units tab (otelcol-contrib v0.143.0+).
   systemd:
@@ -136,11 +196,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -154,11 +231,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -234,11 +311,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -252,11 +346,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -342,11 +436,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -360,19 +471,19 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur → Verter → Dokumentasjon**, med en loggpipeline lagt til: prosessorene er `resourcedetection`, `resource` og `batch`, og eksportøren er `otlphttp/oneuptime`. Den setter ingen `service.name`, så vertens telemetri tilhører verten selv, lagret som `host/<hostname>`. Legg til en `service.name` i prosessoren `resource` bare hvis du vil ha den lagret under en telemetritjeneste med det navnet i stedet.
+Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur → Verter → Dokumentasjon**, med en loggpipeline lagt til: prosessorene er `resourcedetection`, `resourcedetection/cloud`, `resource` og `batch`, og eksportøren er `otlphttp/oneuptime`. Den setter ingen `service.name`, så vertens telemetri tilhører verten selv, lagret som `host/<hostname>`. Legg til en `service.name` i prosessoren `resource` bare hvis du vil ha den lagret under en telemetritjeneste med det navnet i stedet.
 
 ### Installer og start collectoren
 
@@ -381,7 +492,7 @@ Hver konfigurasjon er den dashbordet skriver under **Produkter → Infrastruktur
 På Debian eller Ubuntu:
 
 ```bash
-VERSION=0.161.0                      # the release OneUptime pins
+VERSION=0.165.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -392,7 +503,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 På RHEL, CentOS, Fedora eller Amazon Linux:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -413,7 +524,7 @@ sudo systemctl status otelcol-contrib
 Den pakkede enheten kjører collectoren som den uprivilegerte brukeren `otelcol-contrib`. Gruppen `systemd-journal` lar den lese journalen; for å følge filer i `/var/log` (lesbare for gruppen `adm` på Debian og Ubuntu), legg til den gruppen også. For at scraperen `process` skal se prosessene til andre brukere, gi den capabilityen `CAP_SYS_PTRACE`.
 @tab macOS
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -458,7 +569,7 @@ Bruk denne tarballen, ikke Homebrew: Homebrew-formelen er kjernebygget, som nekt
 Fra en PowerShell-ledetekst med forhøyede rettigheter, i mappen som inneholder `config.yaml`, kjør denne blokken som en helhet: hver linje avhenger av variablene over den.
 
 ```powershell
-$VERSION = "0.161.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -487,7 +598,7 @@ Navnet på utgivelsesfilen må begynne med `otelcol-contrib_`. Kjernearkivet `ot
 
 ### Sjekk at verten vises
 
-Åpne **Produkter → Infrastruktur → Verter → Alle verter**. Verten vises under vertsnavnet sitt når de første metrikkene kommer inn, vanligvis innen 30 sekunder, og sidene **Oversikt**, **Målinger**, **Prosesser** og **Logger** fylles ut. Hvis den ikke gjør det, les collectorens egne logger:
+Åpne **Produkter → Infrastruktur → Verter → Alle verter**. Verten vises under vertsnavnet sitt når de første målingene kommer inn, vanligvis innen 30 sekunder, og sidene **Oversikt**, **Målinger**, **Prosesser** og **Logger** fylles ut. Hvis den ikke gjør det, les collectorens egne logger:
 
 :::tabs
 @tab Linux
@@ -511,9 +622,9 @@ For å lage en testlogglinje, kjør `logger "hello from oneuptime"` (Linux, macO
 
 Hver konfigurasjon har samme form: receivere for det som skal leses, prosessorene `resourcedetection`, `resource` og `batch`, og eksportøren `otlphttp/oneuptime`. Legg til receiverne nedenfor under `receivers:` og i pipelinen deres, og start deretter collectoren på nytt (`sudo systemctl restart otelcol-contrib`, `launchctl unload` og `load` på en Mac, `Restart-Service otelcol-contrib` på Windows). Flett hvert utdrag inn i seksjonene konfigurasjonen din har: en ny `processors:`- eller `service:`-nøkkel erstatter den første.
 
-### Vertsmetrikker
+### Vertsmålinger
 
-`hostmetrics` fungerer på alle operativsystemer. Den leser CPU, minne, disker, filsystemer, nettverk, last, paging og prosesser fra kjernen, hvert `collection_interval`. `*.utilization`-metrikkene og `system.cpu.logical.count` er av som standard i receiveren, og vertens grafer og Host-varslingsmalene leser dem, så hold dem aktivert slik konfigurasjonene over gjør. Scraperen `process` forsyner siden **Prosesser**; den er også den største kilden til serier (se [Send mindre](#redusere-mengden-data-som-samles-inn)).
+`hostmetrics` fungerer på alle operativsystemer. Den leser CPU, minne, disker, filsystemer, nettverk, last, paging og prosesser fra kjernen, hvert `collection_interval`. `*.utilization`-målingene og `system.cpu.logical.count` er av som standard i receiveren, og vertens grafer og Host-varslingsmalene leser dem, så hold dem aktivert slik konfigurasjonene over gjør. Scraperen `process` forsyner siden **Prosesser**; den er også den største kilden til serier (se [Send mindre](#redusere-mengden-data-som-samles-inn)).
 
 På Linux leser collectoren `/proc` og `/sys`. En collector i en container må montere vertens og sette `HOST_PROC` og `HOST_SYS` (se [I en Docker-container](#i-en-docker-container)); en native installasjon trenger ingenting.
 
@@ -543,23 +654,25 @@ På en systemd-vert gjentar `/var/log/syslog` og `/var/log/messages` det journal
 
 ### systemd-journal
 
-På en systemd-vert leser receiveren `journald` loggene til alle enheter på ett sted, med de strukturerte feltene deres. Linux-konfigurasjonen over leser dem alle fra `info` og oppover; begrens den til noen enheter:
+På en systemd-vert leser receiveren `journald` loggene til alle enheter på ett sted. Linux-konfigurasjonen over leser dem alle fra `info` og oppover, og dens `operators` sender hver oppføring som meldingen sin, på syslog-nivået sitt, arkivert under enheten den gjelder (`systemd.unit.name`). For en enhet som feilet, legger de til systemds eget resultat og hvordan prosessen endte (`systemd.unit.result`, `systemd.unit.exit_code`, `systemd.unit.exit_status`), og ut fra dem sier vertens side **Systemd-enheter** hvorfor den feilet. Ingenting annet av en oppføring forlater maskinen: ingen kommandolinje, bruker eller markør.
+
+Behold operatorene når du endrer receiveren: uten dem kommer hver linje som hele journaloppføringen i JSON, under ingen enhet, og siden til en enhet som feilet, kan ikke si hvorfor den feilet. For å lese bare noen enheter, før dem opp under `units`:
 
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       # Drop this list to ingest everything; restrict it to limit volume.
       - ssh.service
       - cron.service
       - nginx.service
     priority: info
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 Receiveren kjører `journalctl`, som alle systemd-verter har, og collectorens bruker må være med i gruppen `systemd-journal`.
 
-### Linux-tjenester (systemd-enheter, metrikker)
+### Linux-tjenester (systemd-enheter, målinger)
 
 Vertens side **Systemd-enheter** viser hver enhet og tilstanden dens, fra [`systemdreceiver`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/systemdreceiver) (konfigurasjonstype `systemd`), Linux-motstykket til siden **Tjenester** på Windows. Linux-konfigurasjonen over slår den på:
 
@@ -587,17 +700,17 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
-Receiveren kom først i `otelcol-contrib` v0.142.0, og v0.143.0 er den første utgivelsen som er verdt å kjøre. På alt eldre feiler det å legge til `systemd` ved oppstart med `'receivers' unknown type: "systemd"`; v0.142.0 alene kaller CPU-metrikken sin `systemd.unit.cpu.time` og ser etter cgroup-statistikk på hver enhet, noe som logger en scrape-feil for hver enhet som ikke er `.service`.
+Receiveren kom først i `otelcol-contrib` v0.142.0, og v0.143.0 er den første utgivelsen som er verdt å kjøre. På alt eldre feiler det å legge til `systemd` ved oppstart med `'receivers' unknown type: "systemd"`; v0.142.0 alene kaller CPU-målingen sin `systemd.unit.cpu.time` og ser etter cgroup-statistikk på hver enhet, noe som logger en scrape-feil for hver enhet som ikke er `.service`.
 
-Den sender `systemd.unit.state` som et tilstandssett: ved hver scrape får hver enhet ett datapunkt per mulig tilstand (`active`, `reloading`, `inactive`, `failed`, `activating`, `deactivating`, `maintenance`, `refreshing`), `1` for tilstanden den er i og `0` for resten. Enhetsnavnet er ressursattributtet `systemd.unit.name` og tilstanden datapunktattributtet `systemd.unit.active_state`. Fordi enhetsnavnet er et ressursattributt, må `resourcedetection` bli værende i metrikkpipelinen: den stempler `host.name` på hver enhets ressurs, og uten den knyttes prøvene aldri til en vert.
+Den sender `systemd.unit.state` som et tilstandssett: ved hver scrape får hver enhet ett datapunkt per mulig tilstand (`active`, `reloading`, `inactive`, `failed`, `activating`, `deactivating`, `maintenance`, `refreshing`), `1` for tilstanden den er i og `0` for resten. Enhetsnavnet er ressursattributtet `systemd.unit.name` og tilstanden datapunktattributtet `systemd.unit.active_state`. Fordi enhetsnavnet er et ressursattributt, må `resourcedetection` bli værende i målingspipelinen: den stempler `host.name` på hver enhets ressurs, og uten den knyttes prøvene aldri til en vert.
 
 Den leser enhetstilstanden over system-D-Bus, med de skrivebeskyttede kallene `systemctl list-units` gjør, som systemd tillater uten privilegier. Den pakkede tjenesten, som kjører som brukeren `otelcol-contrib` og ikke root, trenger derfor ingen ekstra rettigheter. Den trenger likevel bussen: en collector i en container har ingen `/run/dbus/system_bus_socket` med mindre du monterer vertens, så bruk en native installasjon. Receiveren er alfa og bare for Linux.
 
 > [!WARNING]
-> Tilstandssettet koster åtte datapunkter per enhet per scrape, og `systemd.service.cpu.time`, som er på som standard, legger til to til (`user` og `system`): 10 datapunkter per enhet per scrape. En vert som følger 300 enheter hvert 30. sekund, sender omtrent 6 000 datapunkter i minuttet fra denne receiveren alene, eller omtrent 4 800 med CPU-metrikken av. Begrens `units:` til tjenestene du varsler på, eller øk `collection_interval`, før du slår den på i en hel flåte.
+> Tilstandssettet koster åtte datapunkter per enhet per scrape, og `systemd.service.cpu.time`, som er på som standard, legger til to til (`user` og `system`): 10 datapunkter per enhet per scrape. En vert som følger 300 enheter hvert 30. sekund, sender omtrent 6 000 datapunkter i minuttet fra denne receiveren alene, eller omtrent 4 800 med CPU-målingen av. Begrens `units:` til tjenestene du varsler på, eller øk `collection_interval`, før du slår den på i en hel flåte.
 
 ### Apple Unified Log
 
@@ -625,7 +738,7 @@ receivers:
           layout: "%Y-%m-%d %H:%M:%S.%f%j"
 ```
 
-Mange Mac-flåter klarer seg godt med vertsmetrikker og noen få fillogger, uten unified log.
+Mange Mac-flåter klarer seg godt med vertsmålinger og noen få fillogger, uten unified log.
 
 ### Windows-hendelseslogger
 
@@ -646,7 +759,7 @@ windowseventlog/iis:
   start_at: end
 ```
 
-### Windows-tjenester (metrikker)
+### Windows-tjenester (målinger)
 
 Vertens side **Tjenester** viser hver Windows-tjeneste med tilstand og oppstartstype, fra [`windowsservicereceiver`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/windowsservicereceiver) (konfigurasjonstype `windows_service`). Den følger med `otelcol-contrib` fra v0.155.0: på tidligere utgivelser feiler det å legge til `windows_service` ved oppstart med `'receivers' unknown type: "windows_service"`. Windows-konfigurasjonen over slår den på:
 
@@ -689,7 +802,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 Etiketter sammenlignes uten skille mellom store og små bokstaver, så en eksisterende `Production`-etikett gjenbrukes i stedet for å dupliseres, og etiketter som er lagt til i OneUptime, fjernes aldri av collectoren.
@@ -736,7 +849,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
 Legg `resource/oneuptime-hardware` til prosessorlisten du allerede har, i stedet for å lime inn denne linjen over den: fjerner du `resource`, mister verten sin **Agentversjon**. Behold `resourcedetection` først uansett: det er den som knytter batchen til verten.
@@ -852,18 +965,18 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.161.0 \
+  otel/opentelemetry-collector-contrib:0.165.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
-`--network host`, `--pid host`, monteringen `/hostfs` og `HOST_*`-variablene lar `hostmetrics` og `process` lese vertens kjerne i stedet for containerens. Bruk bare metrikkpipelinen i konfigurasjonen: imaget har ingen `journalctl`, og receiveren `systemd` trenger vertens D-Bus.
+`--network host`, `--pid host`, monteringen `/hostfs` og `HOST_*`-variablene lar `hostmetrics` og `process` lese vertens kjerne i stedet for containerens. Bruk bare målingspipelinen i konfigurasjonen: imaget har ingen `journalctl`, og receiveren `systemd` trenger vertens D-Bus.
 
 ### Fra utgivelsens tarball
 
 Der pakker ikke er et alternativ, pakk ut den statiske binærfilen og gi den en egen systemd-enhet:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -907,16 +1020,16 @@ For å oppgradere manuelt, installer den nye utgivelsen på samme måte som du i
 
 ## Redusere mengden data som samles inn
 
-Du eier konfigurasjonen, så ingenting forlater maskinen med mindre en receiver du har lagt til, leser det. Hvis en vert sender mer enn du vil (som viser seg som mer inntak, og på OneUptime Cloud som høyere kostnad), kan du trimme det her. De to største spakene er hvilke logger du leser og hvor ofte du scraper metrikker; en `filter`-prosessor gjør resten. Endre én spak om gangen, og start collectoren på nytt etter hver endring.
+Du eier konfigurasjonen, så ingenting forlater maskinen med mindre en receiver du har lagt til, leser det. Hvis en vert sender mer enn du vil (som viser seg som mer inntak, og på OneUptime Cloud som høyere kostnad), kan du trimme det her. De to største spakene er hvilke logger du leser og hvor ofte du scraper målinger; en `filter`-prosessor gjør resten. Endre én spak om gangen, og start collectoren på nytt etter hver endring.
 
 ### Hvor volumet kommer fra
 
 | Signal | Største driver | Skru ned med |
 | --- | --- | --- |
 | Logger | Hver linje fra hver fil, journalenhet eller hendelseskanal | Færre receivere, en smalere `units:` eller `query:`, et `filter` på alvorlighetsgrad |
-| Vertsmetrikker | Hvor ofte du scraper, ganger antall serier | Et lengre `collection_interval`, færre scrapere |
-| Metrikkardinalitet | Metrikker per prosess: ett sett serier per prosess | Å utelate eller begrense scraperen `process` |
-| systemd-enheter | 10 datapunkter per enhet per scrape (tilstandssett og CPU) | En smalere `units:`, CPU-metrikken av, et lengre `collection_interval` |
+| Vertsmålinger | Hvor ofte du scraper, ganger antall serier | Et lengre `collection_interval`, færre scrapere |
+| Målingskardinalitet | Målinger per prosess: ett sett serier per prosess | Å utelate eller begrense scraperen `process` |
+| systemd-enheter | 10 datapunkter per enhet per scrape (tilstandssett og CPU) | En smalere `units:`, CPU-målingen av, et lengre `collection_interval` |
 
 ### Les bare loggene du trenger
 
@@ -928,16 +1041,16 @@ Logger er nesten alltid den største andelen, og collectoren leser bare det du l
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       - ssh.service
       - nginx.service
     priority: warning # info and debug are dropped before export
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 - Begrens den høyvolums hendelseskanalen `Security` til hendelses-ID-ene du reviderer, med en `query:` (som i [Windows-hendelseslogger](#windows-hendelseslogger)), eller dropp kanalen.
 
-### Scrape metrikker sjeldnere
+### Scrape målinger sjeldnere
 
 Volumet til `hostmetrics` skalerer med `collection_interval`: hvis 30 sekunders oppløsning er mer enn du trenger, halverer 60 sekunder datapunktene.
 
@@ -981,11 +1094,11 @@ receivers:
           match_type: strict
 ```
 
-Dette trimmer receiveren til standardmetrikkene sine: legg `metrics:`-blokkene fra konfigurasjonene over tilbake under `cpu`, `memory`, `filesystem` og `process` hvis du bruker vertens grafer og Host-varslingsmalene.
+Dette trimmer receiveren til standardmålingene sine: legg `metrics:`-blokkene fra konfigurasjonene over tilbake under `cpu`, `memory`, `filesystem` og `process` hvis du bruker vertens grafer og Host-varslingsmalene.
 
 ### Begrens systemd-enhetene
 
-Receiveren `systemd` sender et datapunkt per tilstand per enhet ved hver scrape, åtte per enhet, pluss to for `systemd.service.cpu.time`, som er på som standard, så volumet bestemmes av hvor mange enheter `units:` treffer. Standardverdien `["*.service"]` inkluderer dusinvis av engangsenheter som aldri endrer tilstand. List opp enhetene du varsler på, og slå av CPU-metrikken med mindre du lager grafer av den:
+Receiveren `systemd` sender et datapunkt per tilstand per enhet ved hver scrape, åtte per enhet, pluss to for `systemd.service.cpu.time`, som er på som standard, så volumet bestemmes av hvor mange enheter `units:` treffer. Standardverdien `["*.service"]` inkluderer dusinvis av engangsenheter som aldri endrer tilstand. List opp enhetene du varsler på, og slå av CPU-målingen med mindre du lager grafer av den:
 
 ```yaml
 receivers:
@@ -1047,7 +1160,7 @@ receivers:
 
 På en systemd-vert trenger journalen ikke noe av dette: `priority:` i `journald` filtrerer etter nivå i selve `journalctl`.
 
-Dropp metrikker du ikke lager grafer av, etter nøyaktig navn eller etter mønster:
+Dropp målinger du ikke lager grafer av, etter nøyaktig navn eller etter mønster:
 
 ```yaml
 processors:
@@ -1062,7 +1175,7 @@ processors:
         - 'IsMatch(name, "^system\\.paging\\.")'
 ```
 
-For å sende bare et fast sett metrikker, snu betingelsen: `filter` dropper det som samsvarer, så `not (...)` dropper alt du ikke har navngitt. Hold betingelsen på én linje:
+For å sende bare et fast sett målinger, snu betingelsen: `filter` dropper det som samsvarer, så `not (...)` dropper alt du ikke har navngitt. Hold betingelsen på én linje:
 
 ```yaml
 processors:
@@ -1073,7 +1186,7 @@ processors:
         - 'not (name == "system.cpu.utilization" or name == "system.memory.utilization" or name == "system.filesystem.utilization")'
 ```
 
-En tillatelsesliste er en stor slegge: det du glemmer å navngi, er borte, sammen med monitorene som bygger på det. Foretrekk å droppe de få metrikkene du ikke vil ha, eller å utelate scraperen som lager dem: en metrikk som aldri samles inn, koster ingenting å filtrere.
+En tillatelsesliste er en stor slegge: det du glemmer å navngi, er borte, sammen med monitorene som bygger på det. Foretrekk å droppe de få målingene du ikke vil ha, eller å utelate scraperen som lager dem: en måling som aldri samles inn, koster ingenting å filtrere.
 
 Legg deretter prosessoren til i pipelinen sin, før `batch`:
 
@@ -1082,11 +1195,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resource, batch]
+      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resource, batch]
+      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1094,7 +1207,7 @@ En pipeline som navngir en prosessor eller eksportør konfigurasjonen ikke defin
 
 ### Et magert utgangspunkt
 
-En vert med bare metrikker, med et grovt intervall og uten serier per prosess, er det minste nyttige fotavtrykket:
+En vert med bare målinger, med et grovt intervall og uten serier per prosess, er det minste nyttige fotavtrykket:
 
 ```yaml title="config.yaml"
 receivers:
@@ -1153,11 +1266,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -1171,14 +1301,23 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
 Legg til en `logs`-pipeline igjen, med en smal `filelog`- eller `journald`-receiver, når du trenger den.
 
 > [!CAUTION]
-> Pass på hva du kutter. En loggmonitor trenger at loggene kommer inn, så å filtrere bort en alvorlighetsgrad eller en kanal gjør monitorene som overvåker den, tause, og Host-varslingsmalene trenger `*.utilization`-metrikkene. Trim dataene du ikke handler på, ikke dataene en monitor overvåker, og sjekk nedgangen under **Prosjektinnstillinger → Fakturering og fakturaer → Brukshistorikk** en dag eller to senere (bruk telles per dag) før du drar i neste spak.
+> Pass på hva du kutter. En loggmonitor trenger at loggene kommer inn, så å filtrere bort en alvorlighetsgrad eller en kanal gjør monitorene som overvåker den, tause, og Host-varslingsmalene trenger `*.utilization`-målingene. Trim dataene du ikke handler på, ikke dataene en monitor overvåker, og sjekk nedgangen under **Prosjektinnstillinger → Telemetri og APM → Forbruk** en dag eller to senere (bruk telles per dag) før du drar i neste spak.
+
+## På en sky-VM
+
+Prosessoren `resourcedetection/cloud` spør VM-ens egen metadatatjeneste hvilken sky, konto, region og instans den er, og stempler `cloud.provider`, `cloud.account.id`, `cloud.region` og `host.id`, satt til skyens egen instans-ID. OneUptime knytter så verten til VM-en som [skytilkoblingen](/docs/telemetry/cloud-accounts) viser, slik at hver side lenker til den andre, og vurderer VM-en ut fra minnet verten leser: se [Størrelsestilpasning ut fra OneUptimes egne målinger](/docs/telemetry/cloud-costs#størrelsestilpasning-ut-fra-oneuptimes-egne-målinger).
+
+- **Verten beholder navnet.** `host.name` for hver skydetektor er slått av, så `host.name` forblir det detektoren `system` stempler, og verten beholder siden sin.
+- **Utenfor en sky gjør den ingenting.** På en maskin uten sky finner hver detektor ingen metadatatjeneste og stempler ingenting.
+- **Den leser ingen påloggingsdetaljer.** Den leser bare metadatatjenesten, som ikke trenger noen, og ingen av VM-ens tagger eller etiketter.
+- **En container når den kanskje ikke.** En innsamler i en Docker-container på en EC2-instans når metadatatjenesten bare hvis instansen tillater et andre nettverkshopp (`HttpPutResponseHopLimit` er 2).
 
 ## Selvhostet OneUptime og proxyer
 
@@ -1222,7 +1361,7 @@ Hva den kan kjøre, hvordan rettelser fungerer og hvordan du feilsøker den: [In
 1. Les collectorens logger for eksportfeil (se [Sjekk at verten vises](#sjekk-at-verten-vises)). Legg til `service.telemetry.logs.level: debug` i konfigurasjonen for flere detaljer.
 2. En HTTP `401` betyr at inntaksnøkkelen mangler, er feil eller er utløpt; `422` betyr at den er deaktivert, eller er en nettlesernøkkel, som ikke kan sende vertstelemetri. Opprett en nøkkel under **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og oppdater `x-oneuptime-token`.
 3. Sjekk at maskinen når OneUptime: `curl -v https://oneuptime.com/otlp` (eller den selvhostede URL-en din) fra den samme maskinen.
-4. Behold `resourcedetection` i metrikkpipelinen: den setter `host.name`, som er slik OneUptime gjenkjenner verten.
+4. Behold `resourcedetection` i målingspipelinen: den setter `host.name`, som er slik OneUptime gjenkjenner verten.
 :::
 
 :::details Collectoren kan ikke lese journalen eller en loggfil
@@ -1248,8 +1387,8 @@ Tjenesten mangler rettighetene. Kjør den som `LocalSystem` (standarden for `sc.
 
 :::details systemd-receiveren rapporterer en D-Bus-feil, eller siden Systemd Units er tom
 - Collectoren når ikke systembussen: sjekk at `/run/dbus/system_bus_socket` finnes og at collectorens bruker kan åpne den; `systemctl list-units` kjørt som den brukeren er den raskeste sjekken. Root kreves ikke. En collector i en container ser ingen buss med mindre du monterer vertens socket.
-- Siden er tom mens receiveren kjører: behold `resourcedetection` i den samme metrikkpipelinen. Receiveren knytter bare `systemd.unit.name` til hver enhets ressurs, så uten `resourcedetection` finnes det ingen `host.name`, og prøvene knyttes aldri til en vert.
-- En scrape-feil per enhet, eller en collector som nekter å starte på grunn av en ukjent metrikk, er versjonsskjevhet: v0.142.0 leser cgroup-statistikk på hver enhet og kaller CPU-metrikken sin `systemd.unit.cpu.time`; v0.143.0 og nyere leser bare tjenester og kaller den `systemd.service.cpu.time`. Kjør v0.143.0 eller nyere, og bruk nøkkelen bygget ditt har i enhver `metrics:`-overstyring.
+- Siden er tom mens receiveren kjører: behold `resourcedetection` i den samme målingspipelinen. Receiveren knytter bare `systemd.unit.name` til hver enhets ressurs, så uten `resourcedetection` finnes det ingen `host.name`, og prøvene knyttes aldri til en vert.
+- En scrape-feil per enhet, eller en collector som nekter å starte på grunn av en ukjent måling, er versjonsskjevhet: v0.142.0 leser cgroup-statistikk på hver enhet og kaller CPU-målingen sin `systemd.unit.cpu.time`; v0.143.0 og nyere leser bare tjenester og kaller den `systemd.service.cpu.time`. Kjør v0.143.0 eller nyere, og bruk nøkkelen bygget ditt har i enhver `metrics:`-overstyring.
 :::
 
 :::details CPU- og minnegrafene eller Host-varslingsmalene viser ingen data
@@ -1263,8 +1402,8 @@ Se [Redusere mengden data som samles inn](#redusere-mengden-data-som-samles-inn)
 ## Neste trinn
 
 :::cards
-- [Verts-overvåking](/docs/monitor/host-monitor): Varsle på CPU, minne, disk og prosesser.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Varsle på loggmønstre, som mislykkede pålogginger i et 5-minutters vindu.
+- [Verts-monitor](/docs/monitor/host-monitor): Varsle på CPU, minne, disk og prosesser.
+- [Logg-monitor](/docs/monitor/logs-monitor): Varsle på loggmønstre, som mislykkede pålogginger i et 5-minutters vindu.
 - [Eksportere til en CMDB](/docs/inventory/cmdb-sync): Send inventarattributtene videre til CMDB-en din.
-- [Server- / VM-overvåking](/docs/monitor/server-monitor): Overvåk også en servers tilgjengelighet utenfra.
+- [Server- / VM-monitor](/docs/monitor/server-monitor): Overvåk også en servers tilgjengelighet utenfra.
 :::

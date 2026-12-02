@@ -37,7 +37,7 @@ To store less, two settings of the application's policy work together:
 ## Before you begin
 
 - A RUM application. Create one under **Products → Resources → Real User Monitoring**, or let your telemetry create it: see [Managing Applications](/docs/rum/applications).
-- A **Browser** ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. A Browser key works only from the origins you list on it: see [Set your allowed origins in production](#set-your-allowed-origins-in-production).
+- A **Browser** ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. A Browser key works only from the origins you list on it: see [Set your allowed origins in production](#set-your-allowed-origins-in-production). A React Native app sends with the **Mobile** key it already ships instead.
 
 Session Replay is on by default. Its settings are in three places:
 
@@ -54,7 +54,7 @@ Add one script tag to every page you want to record.
 :::steps
 ### Create a Browser key
 
-Under **Project Settings → Telemetry & APM → Ingestion Keys**, click **Create Ingestion Key**, pick **Browser** as the **Key Type** and list your site's origins in **Allowed Origins**. Then copy the key's **Secret Key**. [Browser Setup](/docs/rum/browser-setup#set-it-up) shows each screen.
+Under **Project Settings → Telemetry & APM → Ingestion Keys**, click **Create Ingestion Key**, pick **Browser** as the **Key Type** and list your site's origins in **Allowed Origins**. Then copy the key's **Secret Key**. A Browser key is meant to be public: it works only from the origins you list, sends only browser telemetry and session replays, and is rate-limited. Never put a Server key in a page. [Browser Setup](/docs/rum/browser-setup#set-it-up) shows each screen.
 
 ### Add the script tag
 
@@ -90,6 +90,7 @@ The script at `/v1/recorder.js` is a small loader. It checks Do Not Track, fetch
 | `data-oneuptime-respect-do-not-track` | No | Defaults to honouring Do Not Track and Global Privacy Control. Set it to `"false"` to record regardless of the signal; see [Do Not Track](#do-not-track). |
 | `data-oneuptime-debug` | No | `"true"` prints the recorder's decisions to the console. See [Session Replay Troubleshooting](/docs/rum/session-replay-troubleshooting). |
 | `data-oneuptime-offline-storage` | No | Set it to `"false"` to keep chunks recorded while the visitor is offline in memory only, instead of also in the browser's IndexedDB. See [Offline mode](#offline-mode). |
+| `data-oneuptime-app-version` | No | Your app's version, such as `2.3.1`, up to 64 characters. Product Analytics breaks users and sessions down by it. |
 
 The same options can be supplied on a global instead of the tag, which is what tag managers and bundled installs use:
 
@@ -99,9 +100,12 @@ window.__ONEUPTIME_SESSION_REPLAY__ = {
   token: "YOUR_TELEMETRY_INGESTION_KEY",
   appIdentifier: "storefront-web",
   userRef: "user-123", // optional
+  appVersion: "2.3.1", // optional; Product Analytics breaks users and sessions down by it
   respectDoNotTrack: true, // optional
   debug: false, // optional
   offlineStorage: true, // optional; false keeps offline chunks in memory only
+  maskAllText: false, // optional; true masks all text, whatever the policy says
+  blockSelectors: [], // optional; added to the policy's block selectors
 };
 ```
 
@@ -158,7 +162,7 @@ export default function App() {
 }
 ```
 
-`appIdentifier` is the RUM application identifier. `mobileAppIdentifier` is the Android application id or iOS bundle identifier shipped in the binary, not a display name. Use the same value in the [`app://` allowlists](#set-your-allowed-origins-in-production). The SDK fetches the application's Replay Policy from `host`; sampling, trigger, consent, retention and upload budgets remain server-controlled.
+`token` is the app's **Mobile** key, the one its OpenTelemetry SDK sends with, and `appIdentifier` is the RUM application identifier: the key's **Pinned Service Name**, since a Mobile key records only its own app. `mobileAppIdentifier` is the Android application id or iOS bundle identifier shipped in the binary, not a display name. Use the same value in the [`app://` allowlists](#set-your-allowed-origins-in-production). The SDK fetches the application's Replay Policy from `host`; sampling, trigger, consent, retention and upload budgets remain server-controlled.
 :::
 
 The provider owns a non-collapsable native root and records its view tree and touch start/move/end events. If you already construct recorder instances yourself, pass one with `<OneUptimeReplayProvider recorder={recorder}>`. `MobileReplayRecorder` is also exported for isolated or multi-client integrations; most apps should use the singleton.
@@ -173,8 +177,9 @@ Import `OneUptimeReplay` directly, or call `useOneUptimeReplay()` below the prov
 | `stop()` | Flush what can be sent, stop capture and detach lifecycle handlers. |
 | `identify(userRef, traits?)` | Attach the signed-in user and optional traits, subject to **Capture end-user identity**. |
 | `setTags(tags)` / `addTag(key, value)` | Replace all searchable session tags, or add one tag without replacing the others. |
-| `track(name, properties?)` | Put an application event on the replay timeline. |
-| `setRoute(route)` | Record a sanitized logical screen or route after navigation. Call it from your navigator's route-change callback. |
+| `track(name, properties?)` | Put an application event on the replay timeline. With product analytics events on, it is also an event the application's [Product Analytics](/docs/rum/product-analytics#send-events-and-metrics) pages count, from every session, recorded or not. |
+| `metric(name, value, attributes?)` | With product analytics events on, send a number the app measured as a point of a metric of the application's. Its attribute values are masked. |
+| `setRoute(route)` | Record a sanitized logical screen or route after navigation. Call it from your navigator's route-change callback. With product analytics events on, each new screen is also a page view. |
 | `captureSession(reason?)` | Under _On error or frustration_, upload the rolling buffer for an app-specific reason such as a user tapping “Report a problem”. |
 | `captureError(error)` | Record a handled JavaScript error and activate error-triggered capture. |
 | `grantConsent()` / `revokeConsent()` | Allow uploads, or immediately clear the in-memory buffer, stored outbox, session and visitor id. A later grant starts with fresh identifiers. |
@@ -253,13 +258,14 @@ The recorder publishes `window.OneUptimeReplay`. Because it loads asynchronously
 );
 ```
 
-`grantConsent`, `revokeConsent`, `stop`, `identify`, `setTags` and `addTag` are applied before the recorder starts, so a queued consent decision decides whether anything uploads at all and a queued identity rides on the very first chunk. `track`, `captureSession` and `onSessionChange` run right after it starts.
+`grantConsent`, `revokeConsent`, `stop`, `pause`, `resume`, `identify`, `setTags` and `addTag` are applied before the recorder starts, so a queued consent decision decides whether anything uploads at all and a queued identity rides on the very first chunk. `track`, `metric`, `captureSession` and `onSessionChange` run right after it starts.
 
 | Method | What it does |
 | --- | --- |
 | `identify(userRef, traits?)` | Attach the end user to the session — to every page and tab of it, from its start (see [Identify your users](#identify-your-users)). `traits` is an object of string, number or boolean values (≤ 20 keys, key ≤ 40 chars, value ≤ 200 chars), masked under _Mask all text_ and only uploaded when **Capture end-user identity** is on. Calling it again for the same user re-sends the identity (and any new traits) on the next chunk; naming a different user ends the session and starts a new one for them. |
-| `track(name, properties?)` | Record a business event (`"checkout_failed"`) on the timeline. `name` ≤ 64 chars, ≤ 20 property keys with the same value caps as traits. Up to 50 per 15-second chunk; beyond that the chunk carries one "events dropped" marker with the count. |
-| `setTags(tags)` / `addTag(key, value)` | Per-session tags (`{ build: "1.4.2", experiment: "new-checkout" }`), ≤ 20 tags, key ≤ 32 chars, value ≤ 128. Searchable from the session list with `tag:key=value` and shown on the session's details. `setTags` **replaces** the whole map, so a second `setTags({ experiment })` drops a `build` tag set by the first one; `addTag` sets one key and keeps the rest. Build the map in one `setTags` call, or use `addTag` as you learn each value. |
+| `track(name, properties?)` | Record a business event (`"checkout_failed"`) on the timeline. `name` ≤ 64 chars, ≤ 20 property keys with the same value caps as traits. Under _Mask all text_ its property values are masked, like traits, while its name and keys are sent as written; a value you need to read under that mode goes in a tag (`setTags()`), which is never masked, so keep personal data out of it. A key listed in **Readable event properties** keeps a value that is a short code as written instead: see [Readable event properties](#readable-event-properties). Up to 50 per 15-second chunk; beyond that the chunk carries one "events dropped" marker with the count. With product analytics events on, it is also an event the application's [Product Analytics](/docs/rum/product-analytics#send-events-and-metrics) pages count, from every session, recorded or not. |
+| `metric(name, value, attributes?)` | Send a number your page measured (`"cart.value"`, `42.5`) as a point of a metric of the application's, with optional attributes under the caps of `track()` properties. Needs product analytics events on; see [Product Analytics](/docs/rum/product-analytics#send-events-and-metrics). |
+| `setTags(tags)` / `addTag(key, value)` | Per-session tags (`{ build: "1.4.2", experiment: "new-checkout" }`), ≤ 20 tags, key ≤ 32 chars, value ≤ 128. Searchable from the session list with `tag:key=value` and shown on the session's details. `setTags` **replaces** the whole map, so a second `setTags({ experiment })` drops a `build` tag set by the first one; `addTag` sets one key and keeps the rest. Build the map in one `setTags` call, or use `addTag` as you learn each value. A tag is stored as sent in every masking mode, and everyone who can list sessions reads it, so keep personal data and secrets out of tags: [Data Security](/docs/data-security/telemetry#what-is-read) reads them and finds what does not belong, and log scrub rules for every service hide it in new sessions' tags before they are stored. |
 | `captureSession(reason?)` | Under _On error or frustration_, force this session to upload from its rolling buffer onwards; under _Always_ it is a no-op for uploading but the `reason` (≤ 80 chars) is still marked on the timeline. Use it from your own "report a problem" button. |
 | `onSessionChange(listener)` | `listener(sessionId, tabId)` is called immediately if a session exists and again whenever the id changes — when the user comes back after 30 minutes idle, at the 4-hour cap, when `identify()` names a different user, or when another tab of the same visitor rotated first. Returns an unsubscribe function. **Optional**: requests to your own origin link your backend's spans, logs and exceptions to the recording without it (see [Correlating with your other telemetry](#correlating-with-your-other-telemetry)). Use it to put `session.id` on telemetry the page produces itself, such as spans from the OpenTelemetry browser SDK; see [Your page's own browser telemetry](#your-pages-own-browser-telemetry). |
 | `grantConsent()` | Under consent mode _Require explicit_, allow uploads. Nothing is uploaded before this. |
@@ -267,6 +273,8 @@ The recorder publishes `window.OneUptimeReplay`. Because it loads asynchronously
 | `getSessionId()` | The current session id, or `null` when nothing is recording. Prefer `onSessionChange()`, which also follows rotations. |
 | `getVisitorId()` | The [anonymous visitor id](#anonymous-visitors) — 32 hex characters, one per browser profile, the same across session rotations — or `""` before the recorder has started, after `stop()`, and while consent is withdrawn. Random and not an identity; not governed by **Capture end-user identity**. |
 | `stop()` | Upload the last chunk, seal the session, and stop for the rest of the page's life. |
+| `pause()` | Stop capturing what is on screen until `resume()`: the open chunk goes out with a _paused_ marker, and nothing — the page, input, requests, console, clicks — is recorded meanwhile. The session stays open, and the visitor's input does not resume it. For a page that records only some of its parts; queued before the recorder loads, it starts paused. To keep whole pages out without code, see [Keep pages out of recordings](#keep-pages-out-of-recordings). |
+| `resume()` | Go on recording after `pause()`, in the same session, on a fresh snapshot of the page as it is now. The player skips the paused stretch. |
 | `setDebug(enabled)` | Print the recorder's decisions to the console from now on. |
 | `getDiagnostics()` | Everything the recorder decided, whether or not diagnostics were on. See below. |
 
@@ -286,6 +294,7 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 | `decisions` | Every gate's answer: `isSampled`, `captureTrigger`, `consentMode`, `consentState`, `uploadsAllowed`, `uploadBlockedBy` (`consent`, `transport` or `null`), `lastDirective` and its reason, and `startDecision` (`recording-and-uploading`, `recording-into-memory`, `not-sampled`, `not-started`). |
 | `capabilities` | What this recorder build captures: `click-events`, `web-vitals`, `custom-events`, `traits`, `tags`, `visibility`, `visitor-id`. The dashboard's **Health** page shows the same list for the newest session, so a recording from an older, long-lived page is easy to spot. |
 | `tags`, `hasTraits`, `triggerReason`, `isRecording`, `isUploading`, `sessionId`, `tabId`, `visitorId`, `version` | The session's current state. `isRecording` is true only while the recorder is actually recording. `visitorId` is `null` until a recorder exists and `""` while consent is withdrawn. |
+| `productAnalytics` | The [product analytics events](/docs/rum/product-analytics#send-events-and-metrics): `state` is `on`, `off` (the application has them off) or why they stopped (`not-enabled`, `origin-not-allowed`, `refused` or `stopped`), `pending` what is waiting to be sent, and `dropped` how many events were dropped because too many waited. |
 | `records` | The last 250 decisions with stable codes — including the loader's, from before the artifact existed. Every code is explained in [Session Replay Troubleshooting](/docs/rum/session-replay-troubleshooting#codes). |
 
 ## Privacy
@@ -306,6 +315,9 @@ The policy's privacy settings, by the name **Edit Policy** gives each:
 | **Same-origin trace propagation** | On | While a session uploads, requests your page makes to its own origin carry a W3C `traceparent` and a `tracestate` naming the session, so your backend's telemetry links to the recording with no code. Your backend's OpenTelemetry forwards both to every service it calls. See [What your own requests carry](#what-your-own-requests-carry). |
 | **Capture country** | On | Country only, never an IP address. |
 | **Record canvas contents** | Off | Canvas and WebGL are not recorded. |
+| **Record only these pages** | Empty: every page | Only the pages whose path is named here are recorded. See [Keep pages out of recordings](#keep-pages-out-of-recordings). |
+| **Never record these pages** | Empty | These pages are never recorded, even when **Record only these pages** names them. |
+| **Readable event properties** | Empty | Event property keys whose short values stay readable under _Mask all text_. See [Readable event properties](#readable-event-properties). |
 | **Retention** | 7 days | Shorter than other telemetry, on purpose. 1, 14, 30 and 90 days are also available. |
 | **Monthly budget (GB)** | Blank | An optional ceiling on the bytes uploaded per calendar month for this application. Blank or 0 means no ceiling. |
 
@@ -322,7 +334,7 @@ The three modes, least to most private:
 | Mask inputs only | recorded | masked | masked |
 | Mask all text | masked | masked | masked |
 
-Under _Mask all text_ the replay is a wireframe: text nodes, the labels the recorder attaches to clicks, `identify()` traits and `track()` properties are all masked before upload, and the player loads none of the page's images or web fonts from their addresses. The recording still holds those addresses, and a session recorded in this mode plays back without them, with one exception: an image the page held as a `data:` URL is part of the recording itself, and still shows. Block elements that can show a personal image that way, such as the preview of a document the user uploads. Stylesheets still load, so the layout keeps its shape (see [Images, styles and fonts during playback](#images-styles-and-fonts-during-playback)).
+Under _Mask all text_ the replay is a wireframe: text nodes, the labels the recorder attaches to clicks, `identify()` traits and `track()` properties are all masked before upload, and the player loads none of the page's images or web fonts from their addresses. The recording still holds those addresses, and a session recorded in this mode plays back without them, with one exception: an image the page held as a `data:` URL is part of the recording itself, and still shows. Block elements that can show a personal image that way, such as the preview of a document the user uploads. Stylesheets still load, so the layout keeps its shape (see [Images, styles and fonts during playback](#images-styles-and-fonts-during-playback)). Only one kind of event property value is kept as written: a short code under a key you list in [Readable event properties](#readable-event-properties).
 
 If your pages render personal data, either move up a mode or add mask or block selectors for the specific elements: see [Marking your own content](#marking-your-own-content). Selectors are the right tool when only a few regions are sensitive; a stricter mode is the right tool when you cannot enumerate them.
 
@@ -332,12 +344,12 @@ Session replay works out of the box with an empty origin allowlist, which accept
 
 Your ingestion token is shipped to the client — in page JavaScript or the mobile binary — so there are two fences, and they compose:
 
-- **On the key.** Create the ingestion key with **Browser** as its **Key Type**. For web, list its **Allowed Origins** (`https://app.example.com`, or `https://*.example.com` for one level of subdomain). For React Native, add the exact application identity as `app://com.example.storefront`. Give the key an **Expires At** too: a copied token then stops working on a date you chose rather than never.
+- **On the key.** For web, create the ingestion key with **Browser** as its **Key Type** and list its **Allowed Origins** (`https://app.example.com`, or `https://*.example.com` for one level of subdomain). For React Native, send with the app's **Mobile** key, which records only the app its **Pinned Service Name** names, or add the exact application identity as `app://com.example.storefront` to a Browser key. Give the key an **Expires At** too: a copied token then stops working on a date you chose rather than never.
 - **On the application.** **Replay Policy → Allowed origins** restricts who may write recordings into this application, whichever key they present. Add the same web origins and exact `app://` mobile identities here.
 
 An `app://` entry is the literal prefix plus the normalized Android application id or iOS bundle identifier supplied as `mobileAppIdentifier`. Matching is case-insensitive after trimming and lowercasing a valid reverse-DNS identifier. Mobile identities do **not** accept wildcards: `app://*.example.com` is invalid. The mobile SDK sends no browser `Origin`; it sends its recorder kind and app identity in dedicated headers. If a request does carry a real `Origin`, that origin always wins — mobile headers can never be used to bypass the browser-origin check.
 
-That mobile identity is self-asserted HTTP metadata, not Apple/Google platform attestation and not proof that the request came from your signed binary. Someone who extracts the client token can send a non-browser request with the same app-identity header. The exact `app://` entries still prevent accidental cross-app use and separate the mobile identities you intend to accept, but do not call them an authenticity boundary. Set an expiry, rotate exposed keys, and keep the rate and byte budgets enabled to bound abuse; never put a server secret in the app and treat it as recoverable protection.
+That mobile identity is self-asserted HTTP metadata, not Apple/Google platform attestation and not proof that the request came from your signed binary. Someone who extracts the client token can send a non-browser request with the same app-identity header. The exact `app://` entries still prevent accidental cross-app use and separate the mobile identities you intend to accept, but do not call them an authenticity boundary. A copied Mobile key can still send made-up recordings for its own app, up to its limit, but never another app's or from a web page. Set an expiry, rotate exposed keys, and keep the rate and byte budgets enabled to bound abuse; never put a server secret in the app and treat it as recoverable protection.
 
 A request has to pass both allowlists. For web requests, the browser-controlled `Origin` check prevents one website from reusing another site's key; for native requests, the controls above limit and compartmentalize a self-asserted identity. Set both allowlists before you point real traffic at either recorder; refused uploads show up on the **Health** page as `origin-not-allowed`.
 
@@ -349,7 +361,7 @@ Always masked regardless of mode, and not configurable:
 - **Card fields**, detected via `autocomplete` (`cc-number`, `cc-csc`, `cc-exp`), because card inputs are `type="text"` and otherwise invisible to type-based masking.
 - **One-time codes** (`autocomplete="one-time-code"`).
 - **File input values** — the browser exposes the real filename, and filenames are routinely personal.
-- **Query strings and fragments** are dropped from the page URLs the recording stores and from every network request's URL, and identifier-shaped path segments (UUIDs, emails, long digit runs, long opaque tokens) are replaced. This is the one channel text masking does not cover: a password-reset link would otherwise land in the session list. The addresses inside the page are a different matter. A link's target is scrubbed the same way only under _Mask all text_; in the other two modes it is recorded like the rest of the page. Image, stylesheet and font addresses are kept as the page wrote them in every mode, query string included, because playback loads them from there (under _Mask all text_, only the stylesheets; see [Images, styles and fonts during playback](#images-styles-and-fonts-during-playback)). Block an element whose image address carries something sensitive, such as a signed token.
+- **Query strings and fragments** are dropped from the page URLs the recording stores and from every network request's URL, and identifier-shaped path segments (UUIDs, emails, long digit runs, long opaque tokens) are replaced. A hash route (`#/orders/42`) is the one fragment kept, because it is the page: it is scrubbed the same way, and its query string is dropped. This is the one channel text masking does not cover: a password-reset link would otherwise land in the session list. The addresses inside the page are a different matter. A link's target is scrubbed the same way only under _Mask all text_; in the other two modes it is recorded like the rest of the page. Image, stylesheet and font addresses are kept as the page wrote them in every mode, query string included, because playback loads them from there (under _Mask all text_, only the stylesheets; see [Images, styles and fonts during playback](#images-styles-and-fonts-during-playback)). Block an element whose image address carries something sensitive, such as a signed token.
 - **Clipboard events** are never recorded.
 - **Keystroke timing** is quantised, because inter-keystroke intervals leak typed content even when the value is masked.
 - **Request and response bodies and headers** are never recorded. A network row in the player carries the method, URL, status, timing, byte counts and the trace id — nothing else. (The recorder does _add_ trace context to requests to your own origin; see [What your own requests carry](#what-your-own-requests-carry).)
@@ -368,9 +380,30 @@ Masked values are not length-preserving. A masked field is a fixed-width placeho
 
 <!-- Recorded, but input events inside are dropped. -->
 <div class="oneuptime-ignore">...</div>
+
+<!-- Under Mask all text, the text inside is recorded as written. -->
+<div class="oneuptime-unmask">...</div>
 ```
 
+Under _Mask all text_, text inside an element with the `oneuptime-unmask` class is recorded as written: use it for your page's own interface words, such as buttons, headings and menus. An `oneuptime-mask` element or one of your additional mask selectors inside it masks its text again, form fields stay masked, and the class does nothing under the other masking modes. A page can also ask for more masking than its policy gives, on the init global: `maskAllText: true` records under _Mask all text_ whatever the policy says, and `blockSelectors` adds to the policy's block selectors. Neither can make a recording show more.
+
 You can also add **Additional mask selectors** and **Block selectors** on your application's **Replay Policy** page, without changing your markup. Under the default masking mode these are the main tool for protecting content your markup does not declare as sensitive.
+
+### Keep pages out of recordings
+
+**Record only these pages** and **Never record these pages**, under **More fields** on the **Masking** step of **Edit Policy**, keep whole pages of a website out of every recording, without a line of code. Each is a list of page paths, such as `["/checkout*"]` or `["/admin*", "/account*"]`:
+
+- `*` stands for any characters, slashes included. Case and the slashes at the end do not matter, and a path never includes its query or fragment. A hash-routed app's page is also matched by its route: `/admin*` names `/#/admin/users`.
+- **Never record these pages** wins: a page it names is not recorded even when **Record only these pages** names it too. With **Record only these pages** empty, every other page is recorded.
+- The recorder pauses the moment the address changes to such a page, before your router draws it, and the recording names the page nowhere: not among the session's pages, not as the page a chunk was sent from. A visit that starts on one records nothing until the next page the policy records. There, recording goes on in the same session, on a fresh snapshot once the page has drawn, and the player skips the gap as a pause by the page.
+- Your page's own `pause()` and `resume()` still apply: a page the policy keeps out stays unrecorded whatever your page resumes, and a pause your page asked for lasts until it resumes.
+- Web pages only: the React Native SDK records every screen. Product analytics still counts a page view of such a page, by its path, and nothing of what is on it.
+
+A single-page app that draws a page before it changes the address, or keeps the last page on screen while the next one loads, can let a moment of that page into a recording around the change. Mark what must never be recorded on such a page with **Block selectors** as well.
+
+### Readable event properties
+
+Under _Mask all text_ the values of `track()` properties and `metric()` attributes are masked like page text, so a funnel split by a property shows one bucket of placeholders. List the keys whose values your own code chooses, such as `step` or `plan`, under **Readable event properties**, next to the page rules. A listed key keeps its value as written, in the recording and in [Product Analytics](/docs/rum/product-analytics), but only while the value is a short code: at most 32 characters from `A-Z a-z 0-9 _ . : / -`. Any other value under it stays masked, and so does every key you do not list and every `identify()` trait. The React Native SDK keeps them readable too. List only keys whose values your code picks from a fixed set, never one a person types into or one that names them.
 
 ### What your own requests carry
 
@@ -587,7 +620,7 @@ Each row shows:
 | **Session** | The entry path and, under it, up to three of the pages visited next ("→ /cart → /checkout → /pay +2"), then when it started and, where there is room, the short session id. A pulsing dot marks a session that is still recording. |
 | **User & device** | An avatar and a name: the identified user's reference; _Visitor a1b2c3_ (the first six characters of the [anonymous visitor id](#anonymous-visitors)) for an unidentified session from a current recorder; _Anonymous_ when the session carries neither; or _Hidden_ when your role cannot read identity. Then browser, OS, device type and country. Click the name to narrow the list to that person: a `user:` token for an identified user (it appears in the search box), a `visitor:` token for a visitor, and a pseudonymous-key filter when the label is hidden from you. |
 | **Duration** | Duration, pages, clicks and the idle share ("idle 40%"). Counts are only shown once they have been measured; a session that is not finalized yet reads "counting". |
-| **Signals** | Errors, rage / dead / error clicks, refresh rage, traces, exception groups and _Slow_ (a performance budget fired). Each badge opens the player on the matching rail tab. A finalized session with nothing to report reads _Clean_; one that is not finalized yet _Not counted yet_. |
+| **Signals** | Errors, rage / dead / error clicks, refresh rage, traces, exception groups and _Slow_ (a performance budget fired). Each badge opens the player on the matching rail tab. A finalized session with nothing to report reads _Clean_; one that is not finalized yet _Not counted yet_. Your own signals show the first one's name on one badge and, when more fired, a `+N` badge for the others; both are amber when one counted as frustration and grey when all were markers. |
 | **Recording** | One badge that says honestly whether there is footage to watch, plus the trigger reason ("Always-on", "Sampled (25%)", "Error", "Frustration", "Slow page", "Manual"). |
 | **Actions** | **Watch** is the row's button. Its **⋯** menu has **Show ID**, the session's whole ID to copy, and, when the session had an error, **Watch from first error**, which opens the player at the first error with the Errors tab selected. **Watch** is offered only where footage exists; otherwise the row reads _Signals only_. Click anywhere on a row to open it; Cmd/Ctrl-click opens a new tab. **View journey**, in the **⋯** menu, shows the session's pages in order on User Flows. |
 
@@ -632,9 +665,9 @@ A row of chips above the list narrows it, one field each. **Signal** keeps one k
 | `min:2m` | Minimum duration: `90`, `90s`, `2m`, `1h30m` or `1:30`. |
 | `id:<sessionId>` | Narrows the list to ids with that prefix; pressing `Enter` opens the session directly. |
 
-Bare text is routed by shape: something starting with `/` or `http` is a URL prefix, something containing `@` is a user reference, and anything else is a free-text search over the session id prefix, entry and exit URLs, visited routes, exact trace ids and — when your role may read it — the user label. Free text is capped at 200 characters and at a 30-day window; a wider range answers "narrow the range" rather than an empty list. Quote a value that contains spaces. The box keeps what you search for and the chips show the rest: a `browser:`, `os:`, `device:`, `country:`, `trigger:` or `min:` token narrows the list as you type, and `Enter` moves it into its chip. **Filter** in the **⋯** menu opens the same fields as a form, plus an exact-route filter the box does not cover.
+Bare text is routed by shape: something starting with `/` or `http` is a URL prefix, something containing `@` is a user reference, and anything else is a free-text search over the session id prefix, entry and exit URLs, visited routes, exact trace ids and — when your role may read it — the user label. Free text is capped at 200 characters and at a 30-day window; a wider range answers "narrow the range" rather than an empty list. Quote a value that contains spaces. The box keeps what you search for and the chips show the rest: a `browser:`, `os:`, `device:`, `country:`, `trigger:` or `min:` token narrows the list as you type, and `Enter` moves it into its chip. **Filter** in the **⋯** menu opens the same fields as a form, plus an exact-route filter the box does not cover. The form also has **Signal of your own**, which keeps the sessions where one of your own signals fired, by its exact name.
 
-The list URL carries the whole state — `signal`, `browser`, `os`, `device`, `country`, `route`, `urlPrefix`, `tag` (repeatable), `minDuration`, `trigger`, `sort`, `q`, `visitor`, `userKey`, `range` or an absolute `startTime`/`endTime` pair, and `page` — so a filtered view can be linked from an incident. The user reference is the one filter never written to the URL. The two person filters that are written name nobody on their own: `visitor` is the recorder's random id, and `userKey` is the pseudonymous key the server stores an identified user under — the filter the list applies when you click a name your role sees as _Hidden_. The raw key is never shown; its filter chip reads "pseudonymous key".
+The list URL carries the whole state — `signal`, `browser`, `os`, `device`, `country`, `route`, `urlPrefix`, `tag` (repeatable), `minDuration`, `trigger`, `signalName`, `sort`, `q`, `visitor`, `userKey`, `range` or an absolute `startTime`/`endTime` pair, and `page` — so a filtered view can be linked from an incident. The user reference is the one filter never written to the URL. The two person filters that are written name nobody on their own: `visitor` is the recorder's random id, and `userKey` is the pseudonymous key the server stores an identified user under — the filter the list applies when you click a name your role sees as _Hidden_. The raw key is never shown; its filter chip reads "pseudonymous key".
 
 If your role cannot read end-user identity, a `user:` filter is dropped by the server and the list shows a **User filter ignored** notice rather than silently answering for everyone. The `visitor:` and pseudonymous-key filters are not gated, because neither token says who the person is.
 
@@ -661,7 +694,7 @@ The rollup is computed on the server (`POST /telemetry/rum/session-replay/users`
 
 ### User flows
 
-**User Flows** is in the **Session Replay** section of the application's side menu, at `.../user-flows`. It draws how people move through your application page to page, from the recordings in the selected range (a week by default): where they land, which page they go to next, where they leave, and where they go in circles.
+**User Flows** is in the **Product Analytics** section of the application's side menu, at `.../user-flows`. It draws how people move through your application page to page, from the recordings in the selected range (a week by default): where they land, which page they go to next, where they leave, and where they go in circles.
 
 The flow map has one column per step. A page is a box whose height is the number of sessions at that step, and a band between two boxes is as thick as the number of sessions that made that move. A red stub off a box is the sessions that left the application there; a grey fade means the journey continues past the last column. A band drawn in amber is one where most sessions were going back to a page they had already seen. A red dot on a box means sessions hit an error on that page. Hover a box or a band to follow its traffic through the map; click it for the detail panel.
 
@@ -671,7 +704,7 @@ The flow map has one column per step. A page is a box whose height is the number
 | **After a page** | Anchors the map on one page and follows sessions from the first time they reached it — "where do people go after `/pricing`?" |
 | **Before a page** | Follows sessions backward from the first time they reached a page — "how do people get to `/checkout`?" The anchor is drawn on the right. |
 | **Steps** / **Pages per step** | How many columns to draw and how many pages a column names before the rest are folded into **Other pages** (click it to see what it holds). |
-| **Sessions** | All sessions, only sessions with errors, or only sessions with frustration signals (rage clicks, dead clicks, error clicks, refresh rage). |
+| **Sessions** | All sessions, only sessions with errors, or only sessions with frustration signals (rage clicks, dead clicks, error clicks, refresh rage). Your own signals are included when they count as frustration. |
 | **Device** | Only desktop, mobile or tablet sessions. |
 | **Group IDs in URLs** | On by default: `/orders/1042` and `/orders/1043` are one page, `/orders/:id`. Numbers, hex ids and long letter-and-digit tokens are grouped, as is every segment the recorder already replaced with `[redacted]`. Off by default for one user or one session. |
 | **Hide this page** | In a page's detail panel. Removes the page from every journey, so a login or consent interstitial stops splitting paths in two; hidden pages are listed above the map and can be shown again. |
@@ -684,7 +717,7 @@ Every control is kept in the URL, so a map is a link you can share.
 
 **One user or one session.** **Filter by user or session ID** narrows the whole page to one person or one session, so nobody else's activity is mixed in. It opens on the people seen in the range, and `Enter` looks up what you type, which also finds anyone the list does not show: a user's reference, `user:<reference>` for one shaped like a session id, a whole session id or `id:<sessionId>`, or `visitor:<id>` for one browser. **View journey**, in the **⋯** menu of a row on the Users page or the session list, opens the same view over that page's time range. **Show all users** goes back to everyone, and **See all their journeys** widens from a session to the person it belongs to.
 
-**Journeys** lists one line per session, newest first: when it started, how long it lasted, on what, and its error and frustration counts, then its pages in order from **Landing page** to **Exit page**. A page in amber with an arrow is a return to a page the session had already seen, a red dot marks a page with an error, and an amber dot one with a frustration signal. **Watch** opens the recording; a session with no footage says so. A session of more than 100 pages is cut there, says so, and names no exit page. The tiles, the map and the tables below it work as they always do, over these sessions alone.
+**Journeys** lists one line per session, newest first: when it started, how long it lasted, on what, and its error and frustration counts, then its pages in order from **Landing page** to **Exit page**. A page in amber with an arrow is a return to a page the session had already seen, a red dot marks a page with an error, and an amber dot one with a frustration signal. **Watch** opens the recording; a session with no footage says so. A session of more than 100 pages is cut there, says so, and names no exit page. The tiles and the map above it, and the tables below it, work as they always do, over these sessions alone.
 
 The URL never carries a reference. It carries `userKey`, the pseudonymous key the person is stored under, or `visitor`, or `sessionId`. Only a role that can read end-user identity can look a reference up; any other role is told so rather than answered for everyone, and can still pick the person from the list, under a hidden name. A person is matched as the session list's filters match them, so sessions recorded before `identify()` are reached through the visitor id.
 
@@ -709,10 +742,10 @@ The controls under the stage sit on one row: play/pause, the current time and du
 **The timeline** shows what footage exists and what happened in it:
 
 - The track is coloured by what is loaded and what is still on the server. **Gaps** — stretches the recorder never delivered — are hatched amber and labelled ("18s missing"); playback jumps over them with a two-second notice rather than playing mutations across a hole. **Idle** stretches (five seconds or more with no mouse, scroll, input or click) are hatched gray and labelled; **Skip idle** jumps past them, and a chip over the stage offers the same skip whenever the playhead is in one. A background-tab stretch (the user switched tabs) is drawn dotted. A **Recording paused** stretch, where the recorder stopped because nobody touched the page (see [Idle time](#idle-time)), is drawn with upright bars and a dashed edge. Playback always jumps over it, with a notice such as _Skipped 23m: recording paused while the page was idle_, because nothing was recorded there, and the events rail marks where recording paused and where it resumed.
-- The activity lane shows how much was happening per chunk. Three marker lanes show Errors (client errors, server exceptions and error logs), Network / Traces (4xx, 5xx and failed requests, slow requests, error spans) and Navigation / Frustration (route changes, rage, dead and error clicks, refresh rage). Overlapping markers cluster into a count pill. Markers drawn hollow are approximate — the chunk they belong to has not been decoded yet — and turn solid as it loads. **Hide signal lanes** in the controls menu drops the three lanes and the legend and gives that height back to the recording; the track keeps its colouring and the markers that warn a stretch cannot be played, and the choice is remembered.
+- The activity lane shows how much was happening per chunk. Three marker lanes show Errors (client errors, server exceptions and error logs), Network / Traces (4xx, 5xx and failed requests, slow requests, error spans) and Navigation / Frustration (route changes, rage, dead and error clicks, refresh rage). Your own signals are marked on the Navigation / Frustration lane too: amber when they count as frustration, grey when they are markers. Overlapping markers cluster into a count pill. Markers drawn hollow are approximate — the chunk they belong to has not been decoded yet — and turn solid as it loads. **Hide signal lanes** in the controls menu drops the three lanes and the legend and gives that height back to the recording; the track keeps its colouring and the markers that warn a stretch cannot be played, and the choice is remembered.
 - Hover for a preview of the time, the nearest route and the signals within two seconds; click a marker to seek one second before it and select it in the rail; drag to scrub; wheel to nudge by a second.
 
-**Tabs.** A session holds one recording per tab, and the recorder starts a new tab id on every page load — so a visitor who walked through four pages arrives as four "tabs" of one session, and a visitor with two windows open adds more. The switcher in the header lists the tabs that are still open first, each with a green dot meaning it is still recording, and the closed ones after; every pill names the page it was on and how long it lasted ("Tab 3 · /checkout · 30s"), and a line above them counts them ("3 tabs · 1 open · 2 closed"). Switching keeps the playhead where it is on the session clock. Pills wrap onto further rows rather than scrolling sideways, and a tab with no stored footage is disabled and says so.
+**Tabs.** A session holds one recording per tab, and the recorder starts a new tab id on every page load — so a visitor who walked through four pages arrives as four "tabs" of one session, and a visitor with two windows open adds more. The switcher in the header lists the tabs that are still open first, each with a green dot meaning it is still recording, and the closed ones after; every pill names the page it was on and how long it lasted ("Tab 3 · /checkout · 30s"), and a line above them counts them ("3 tabs · 1 still open · 2 closed"). Switching keeps the playhead where it is on the session clock. Pills wrap onto further rows rather than scrolling sideways, and a tab with no stored footage is disabled and says so.
 
 Past six tabs the strip stops growing: it shows the open tabs and the one you are watching, and _All 11 tabs_ opens a picker listing every one of them. The picker groups them as open, closed or with no footage, with a count on each heading, filters as you type a page or a tab number, and gives each row the page, when the tab opened, how long it lasted, its errors and frustration signals, a bar placing the tab against the session clock so "the one that was open when it broke" is findable by position, and **Watching** on the tab on screen. Once a session has finished nothing is open any more, so the headings collapse to a single list.
 
@@ -736,7 +769,7 @@ Beside the stage, the rail lists everything that happened, on the recording's cl
 | **Console** | `console.error` and `console.warn` output, with arguments serialised shallowly and masked. |
 | **Network** | Every `fetch` and XHR: method, URL, status, duration, request and response bytes, initiator. When a backend trace for the request exists the row shows it inline: root span, service, duration, status, span count and any error logs on that trace. The recorder captures at most 500 requests per session. |
 | **Nav** | Route changes, full page loads and back/forward-cache restores, with the page's LCP when it was measured. |
-| **Interact** | Clicks with the element's selector and label, plus rage, dead and error clicks and refresh rage. Recordings made before click labels existed show coordinates only. |
+| **Interact** | Clicks with the element's selector and label, plus rage, dead and error clicks and refresh rage. Recordings made before click labels existed show coordinates only. Your own signals are listed here too, by the names you gave them. |
 | **Perf** | Web vitals (LCP, CLS, INP, FCP, TTFB with their ratings) and the performance-budget events that fired. |
 | **Errors** | Client-side errors from the recording merged with server-side exceptions linked to the session, either stamped with its id or on one of its traces; a client error and a server exception with the same message within two seconds are cross-referenced, never collapsed. |
 | **Logs** | Your backend logs on this session's traces, joined by trace id, plus any log that carries the session id itself, from the Logs explorer. See [Correlating with your other telemetry](#correlating-with-your-other-telemetry). |
@@ -856,6 +889,41 @@ The daily pair carries only `projectId`: its figure is the project's, and nothin
 **When alerts open and resolve.** A crossing is written at the next 5-minute sweep, so an alert opens within about 6 minutes of it. It resolves 10–15 minutes after the value falls back below the threshold, once the last reading at or over it has left the 15-minute window: the daily alerts on their own at about 00:10–00:15 UTC, the monthly ones at the same time on the 1st of the month, or 10–15 minutes after the budget is raised. A daily limit spent in the last few minutes before 00:00 UTC may not alert at all: the day ends before the next sweep can write it.
 
 **Retention and usage.** These series are kept as long as monitor metrics: **30 days** by default, set on a self-hosted installation by **Monitor Metric Retention (Days)** in the Admin Dashboard's **Data Retention** settings. They are not counted as telemetry usage. Metric names that start with `oneuptime.rum.session.replay.`, in any letter case, are reserved for them: metrics your own applications send under such a name, or rename to one with a metric pipeline rule, are dropped at ingest, and a recording rule cannot be saved with one as its output.
+
+## Frustration signals
+
+Frustration signals are what the session list's Frustration filter, sort and totals count, what the amber markers on the player's timeline show, and what starts a recording under _On error or frustration_. Each application decides what counts on its own **Frustration Signals** page, in the **Session Replay** section of its side menu. Changes apply to sessions recorded from now on: a web page picks them up on its next load, and an app the next time its recorder fetches its policy, which it does when it starts, when it comes back to the foreground and every five minutes while it is open. Sessions already recorded keep the signals they were recorded with.
+
+The **Built-in signals** card lists the four the browser recorder detects, each with a switch that saves as you flip it, a one-line definition built from its numbers, and an example. **Change the rule** opens the numbers and **Save rule** saves them; **Use the defaults** puts the default numbers back and empties the ignore list, which takes effect when you save. The defaults are the rules every recording used before they could be changed:
+
+| Signal | Default rule | What you can change |
+| --- | --- | --- |
+| **Rage clicks** | 3 or more clicks within 30 px of each other, each within 1 second of the one before. | **Clicks** 3 to 10, **Time between clicks** 0.3 to 5 seconds, **Distance between clicks** 5 to 200 px, and **Never count clicks on**. |
+| **Dead clicks** | A click on something that looks clickable, after which nothing on the page changes for 3 seconds. | **Wait after the click** 0.5 to 10 seconds, and **Never count clicks on**. |
+| **Error clicks** | An error within 1 second of a click. | **Time from the click to the error** 0.1 to 5 seconds. |
+| **Refresh rage** | The same page loaded 3 times within 60 seconds. | **Loads of the same page** 2 to 10, and **Time window** 10 to 600 seconds. |
+
+Rage and dead clicks each have their own **Never count clicks on**: up to 20 CSS selectors, one a line, such as `.quantity-stepper`. A click on a matching element, or inside one, never counts toward that signal, because a quantity stepper clicked five times is somebody ordering five. A signal switched off is not detected in sessions recorded from then on, and the sessions recorded before keep its markers and badges.
+
+On the **Your own signals** card you name the moments that matter in your product, such as a payment error page, a support chat opened or an error you know, up to 20 for each application. **Add signal** asks for a name and what sets it off:
+
+| What sets it off | Fires on | Detected by |
+| --- | --- | --- |
+| **A click on an element** | A click on an element that matches a CSS selector, such as `#pay-button`, or anywhere inside one. | The browser recorder |
+| **A tap on a view** | A tap on a view of a React Native app whose `testID` is the one you name, such as `pay-button`, or starts with it when you end it with `*`, such as `product-card-*`, or anywhere inside that view, in any case. | The React Native recorder |
+| **A page** | A visit to a page whose path matches a pattern, such as `/checkout/error` or `/orders/*/failed`. | Both recorders |
+| **An event from your code** | A call to `OneUptimeReplay.track()` with that name, in any case. | Both recorders |
+| **An error** | An error whose message contains the text, in any case, such as `card declined`. | Both recorders |
+
+In a page pattern, `*` stands for any part of the path, slashes included. Write the path without the domain, `?` or `#`; case and a slash at the end are ignored. A page that routes after `#/` or `#!/` is matched on that route too, and a React Native app on the route it passes to `setRoute()`. An error signal reads uncaught errors, rejected promises and `console.error` output in the browser, and JavaScript errors and `captureError()` in React Native. A tap signal fires on a touch that ends within 10 points of where it started. Give the views you name a `testID`, which the app's recorder reads from its native module: an app whose native code comes from an older version of the SDK detects none.
+
+Each signal either **Counts as frustration**, joining the built-in four in the Frustration filter, sort and totals and starting a recording under _On error or frustration_, or is a **Marker**: a grey mark on the timeline and a badge on the session list, without calling the session frustrated. Each has its own switch, and **See sessions**, **Set up an alert**, **Edit** and **Delete** in its **⋯** menu. **See sessions** opens the session list filtered to the signal, for anyone who may see the application, and stays on a signal that is switched off. A name belongs to one signal: two cannot share it, whatever the case, and none can take a built-in signal's name.
+
+On the session list, the **Signals** column names the signals a session hit, amber when one counted as frustration, and **Signal of your own** in the **Filter** form keeps the sessions where one fired, by its exact name; the URL carries it as `signalName`. The player lists each one in the **Interact** tab and marks it on the Navigation / Frustration lane, and **User Flows** counts the ones that count as frustration.
+
+**Set up an alert** opens the application's **Recommendations** page on the signal's own alert, ticked, such as _Sessions Hit "Payment failed"_: a Metrics monitor that opens when 5 or more recorded sessions hit the signal within 15 minutes, and resolves once fewer do. It is offered for each signal that is switched on, once the application has recorded a replay; change the threshold on the monitor once it is created. A session counts once, in the minute the chunk that first names the signal arrives, so the replay sample and an _On error or frustration_ trigger narrow what is counted. The monitor follows the signal's id, so a rename keeps it counting, and its page names the signal as it is called now, with **See sessions**. The count is the metric `oneuptime.rum.session.replay.signal.sessions`, per minute, by `signal.id` and `signal.name`, which you can chart and alert on like any metric of the application; it is not billed.
+
+The recorders match everything on the visitor's device and send only a signal's name and when it fired (for a click or a tap, also where on the screen), never the text, the address or the `testID` it was matched against, and the same signal fires at most once a second. The settings are checked again when they are saved, from the page or through the API, and a number outside its range, a selector that is not CSS, a page pattern that cannot match a path or a name another signal has is refused with a message that names it.
 
 ## Performance capture triggers
 
@@ -1021,7 +1089,7 @@ Be aware that the session row expires with its footage: error counts, frustratio
 
 ### Erasing sessions
 
-To satisfy a deletion request, file an erasure request through the OneUptime API — the `/rum-session-erasure-request` resource; there is no dashboard form for it yet. A request needs `CreateRumSessionErasureRequest` (or a project owner / admin) and takes:
+To satisfy a deletion request, file an erasure request through the OneUptime API — the `/rum-session-erasure-request` resource; there is no dashboard form for it yet. A request needs `CreateRumSessionErasureRequest` (or a Project Owner or Project Admin) and takes:
 
 | Field | Values |
 | --- | --- |
@@ -1032,7 +1100,7 @@ To satisfy a deletion request, file an erasure request through the OneUptime API
 
 Two honest limits on `ByIdentifiedUserKey`. The key is not shown anywhere in the dashboard: it comes back as `identifiedUserKey` on each row of the session list API (`POST /telemetry/rum/session-replay/list`), so today an erasure by user starts with a `user:` search there and a copy of that field. And a session recorded while **Capture end-user identity** was off has no key at all — nothing about the person was stored — so it can only be reached by session id, date range or application.
 
-Each request records its `status` (`Pending`, `InProgress`, `Completed`, `Failed`), the `sessionsDeleted` and `chunksDeleted` counts and any `failureReason`; `ReadRumSessionErasureRequest` lets someone review them. Erasure removes the recording and the telemetry linked to those sessions, and any recording still in flight when the request completes is dropped rather than written. A link to an erased session answers "erased" rather than "not found". The linked telemetry is:
+Each request records its `status` (`Pending`, `InProgress`, `Completed`, `Failed`), the `sessionsDeleted`, `chunksDeleted` and `productAnalyticsRowsDeleted` counts and any `failureReason`; `ReadRumSessionErasureRequest` lets someone review them. Erasure removes the recording and the telemetry linked to those sessions, and any recording still in flight when the request completes is dropped rather than written. A link to an erased session answers "erased" rather than "not found". The linked telemetry is:
 
 - every span and exception stamped with the session's id, including the backend spans stamped [automatically](#correlating-with-your-other-telemetry) in every service that forwarded the trace context, and any log that carries the id itself;
 - the logs, exceptions and spans of every trace that belongs to the erased sessions alone: every stamped span in the trace carries one of their ids, and nothing in the trace started more than ten minutes before the first or after the last of those spans. That covers the backend logs of the requests your pages made to their own origin, which share a trace id with those stamped spans.
@@ -1049,7 +1117,7 @@ Because stamping reaches every service a browser request passed through, an eras
 
 ## Who can watch a recording
 
-Watching a recording is a separate permission from listing sessions, and neither is granted by the project-wide Viewer role. Project owners and admins hold all of them.
+Watching a recording is a separate permission from listing sessions, and neither is granted by the project-wide Viewer role. Project Owners and Project Admins hold all of them.
 
 | Permission | Unlocks |
 | --- | --- |
@@ -1084,7 +1152,7 @@ Two things tell you which one you are looking at:
 ## Self-hosted notes
 
 - Session Replay is on at the deployment level by default. Set `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` to turn it off for the whole instance — recorders already running on customer pages then stop recording, not just uploading.
-- Set `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` to bound disk use. Replay is the largest table in the system, and an unbounded configuration can push ClickHouse into capacity pruning. When the limit is spent the **Health** page reads "Uploads paused for today". The app enforces the limit, and the background worker computes the percentages behind the [storage budget alerts](#storage-budget-alerts) from its own copy of the variable, so both need the same value. On Docker Compose, set it in `config.env`: one `app` container runs both. On Helm, set it in the chart-wide `extraEnv`, and also in `app.extraEnv` or `worker.extraEnv` if you set either, because a component that sets its own `extraEnv` replaces the chart-wide list instead of adding to it. The usage counters are kept in Valkey, which runs without persistence by default, so a Valkey restart resets them: the day's usage, and each application's month, start again from 0.
+- Set `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` to bound disk use. Replay is the largest table in the system, and an unbounded configuration can push ClickHouse into capacity pruning. When the limit is spent the **Health** page reads "Uploads paused for today". The app enforces the limit, and the background worker computes the percentages behind the [storage budget alerts](#storage-budget-alerts) from its own copy of the variable, so both need the same value. On Docker Compose, set it in `config.env`: one `app` container runs both. On Helm, set it in the chart-wide `extraEnv`, and keep `app.extraEnv` and `worker.extraEnv` aligned if either overrides the variable, because a component's own `extraEnv` entry wins over the chart-wide entry of the same name. The usage counters are kept in Valkey, which runs without persistence by default, so a Valkey restart resets them: the day's usage, and each application's month, start again from 0.
 - Recordings are stored in ClickHouse. No object storage is required.
 - A `Content-Security-Policy` header that a reverse proxy adds to the OneUptime dashboard also applies inside the replay, so its `img-src`, `style-src` and `font-src` must allow the sites your recorded pages load images, stylesheets and fonts from. See [Images, styles and fonts during playback](#images-styles-and-fonts-during-playback).
 - `SESSION_REPLAY_DEBUG=true` makes every recorder this deployment serves print its decisions to the browser console. It is the one diagnostics switch that does not need somebody at the failing browser, so it is useful when a customer reports "nothing happens" on a page you cannot open a console on. It changes no policy — not sampling, not masking, not consent — but it logs on every page every recorder runs on, so turn it on, collect one reload, and turn it off.

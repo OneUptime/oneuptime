@@ -107,13 +107,13 @@ Under **Tilkobling** spør skjemaet bare om det leverandøren bruker, med egen h
 - **Basis-URL**: endepunktet, påkrevd for Azure OpenAI, Ollama og OpenAI Compatible; for de andre bare for å gå via en proxy eller en gateway
 - **Modellnavn**: modellen som skal brukes, for eksempel `gpt-5.1`, `claude-sonnet-5-5` eller `llama3.1`. Står det tomt, bruker OneUptime leverandørens standardmodell; en OpenAI-kompatibel server har ingen, så OneUptime spør den hvilke modeller den leverer, og bruker den første på listen
 - **Navn**: leverandørens navn til du skriver ditt eget, for eksempel "Production OpenAI" eller "Local Ollama"
-- **Flere felt**, slått sammen under feltene over: en **Beskrivelse**, **Angi som standard**, som er på for en ny leverandør fordi AI-funksjoner bare bruker prosjektets standardleverandør, og **Ekstra parametere**, et valgfritt JSON-objekt med ekstra parametere som sendes til leverandøren med hver forespørsel (for eksempel `{"temperature": 0.2}`)
+- **Flere felt**, slått sammen under feltene over: en **Beskrivelse**, **Angi som standard**, som er på for en ny leverandør fordi AI-funksjoner bare bruker prosjektets standardleverandør, **Ekstra parametere**, et valgfritt JSON-objekt med ekstra parametere som sendes til leverandøren med hver forespørsel (for eksempel `{"temperature": 0.2}`), og **Svartidsavbrudd (sekunder)**, hvor lenge OneUptime venter på leverandørens svar på én forespørsel, fra 10 til 3 600 sekunder. Står feltet tomt, er det 120 sekunder (300 for Ollama); øk verdien for en treg eller selvhostet modell
 
-**Hvem som kan se en leverandør.** Et prosjekts LLM-leverandører leses bare av de medlemmene som kan lese prosjektets innstillinger: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Leser**, **Innstillingsadministrator**, **Innstillingsmedlem**, **Innstillingsleser** og **Read LLM**. En leverandørs **API-nøkkel** og **Ekstra parametere** leses bare av prosjektets eiere og administratorer, fordi parameterne sendes til leverandøren med hver forespørsel og kan inneholde et token eller en header akkurat som nøkkelen. De andre medlemmene ser om det er lagret parametere, men ikke hvilke. Medlemmer som kan redigere en leverandør, kan fortsatt erstatte API-nøkkelen eller parameterne uten å lese dem: i redigeringsskjemaet starter de feltene tomme, og et felt som står tomt, beholder det som er lagret. For å fjerne parameterne lagrer du `{}`. Bare prosjektets eiere og administratorer kan endre en leverandørs **Basis-URL**, fordi API-nøkkelen og de ekstra parameterne sendes til den adressen; de andre medlemmene som kan redigere en leverandør, kan endre alt annet. Alle som kan lese en leverandør, kan lese dens **Basis-URL**, så legg aldri en nøkkel, et token eller et passord i den: bruk **API-nøkkel**. Listen **Globale LLM-leverandører** på samme side, de delte leverandørene et prosjekt faller tilbake på, viser navn, beskrivelse og pris til alle som er logget inn, og ingenting annet om dem.
+**Hvem som kan se en leverandør.** Et prosjekts LLM-leverandører leses bare av de medlemmene som kan lese prosjektets innstillinger: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Leser**, **Innstillingsadministrator**, **Innstillingsmedlem**, **Innstillingsleser** og **Read LLM**. En leverandørs **API-nøkkel** og **Ekstra parametere** leses bare av Prosjekteiere og Prosjektadministratorer, fordi parameterne sendes til leverandøren med hver forespørsel og kan inneholde et token eller en header akkurat som nøkkelen. De andre medlemmene ser om det er lagret parametere, men ikke hvilke. Medlemmer som kan redigere en leverandør, kan fortsatt erstatte API-nøkkelen eller parameterne uten å lese dem: i redigeringsskjemaet starter de feltene tomme, og et felt som står tomt, beholder det som er lagret. For å fjerne parameterne lagrer du `{}`. Bare Prosjekteiere og Prosjektadministratorer kan endre en leverandørs **Basis-URL**, fordi API-nøkkelen og de ekstra parameterne sendes til den adressen; de andre medlemmene som kan redigere en leverandør, kan endre alt annet. Alle som kan lese en leverandør, kan lese dens **Basis-URL**, så legg aldri en nøkkel, et token eller et passord i den: bruk **API-nøkkel**. Listen **Globale LLM-leverandører** på samme side, de delte leverandørene et prosjekt faller tilbake på, viser navn, beskrivelse og pris til alle som er logget inn, og ingenting annet om dem.
 
 ### Test den
 
-**Teste en leverandør.** **Test**, på leverandørens side eller i menyen på raden, sender leverandøren en kort prompt med dens **API-nøkkel**, **Modellnavn**, **Basis-URL** og **Ekstra parametere**, og sier om den svarte og kalte et verktøy, noe OneUptimes AI-funksjoner trenger. En mislykket test sier først hva du bør sjekke, deretter hva leverandøren svarte. Den som kan endre en leverandør, kan teste den: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Innstillingsadministrator**, **Innstillingsmedlem** og **Edit LLM**. Alle andre som kan se leverandøren, finner **Test** låst. En global LLM-leverandør testes av en serveradministrator, i Admin Dashboard under **Innstillinger → Globale LLM-leverandører**.
+**Teste en leverandør.** **Test**, på leverandørens side eller i menyen på raden, sender leverandøren en kort prompt med dens **API-nøkkel**, **Modellnavn**, **Basis-URL** og **Ekstra parametere**, og sier om den svarte og kalte et verktøy, noe OneUptimes AI-funksjoner trenger. En mislykket test sier først hva du bør sjekke, deretter hva leverandøren svarte. Den som kan endre en leverandør, kan teste den: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Innstillingsadministrator**, **Innstillingsmedlem** og **Edit LLM**. Alle andre som kan se leverandøren, finner **Test** låst. En global LLM-leverandør testes av en serveradministrator, i Admin Dashboard under **Innstillinger → Globale LLM-leverandører**. OneUptime leser høyst 16 MB av svaret fra en leverandør, i en test og i hver AI-funksjon. Et større svar leses ikke: forespørselen mislykkes, og testen sier det.
 :::
 
 ## Leverandørspesifikk konfigurasjon
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Bruk etter lagring leverandørens **Test** for å sjekke tilkoblingen, modellnavnet og basis-URL-en.
 
+**Resonnerende modeller.** En resonnerende modell, som DeepSeek-R1, QwQ eller en Qwen3-tenkemodell, tenker før den svarer. OneUptime holder tenkingen utenfor hvert svar, sammendrag, postmortem og hver tittel, enten serveren din sender den for seg (vLLM eller SGLang startet med en `--reasoning-parser`, DeepSeeks API, Ollama) eller lar den stå i teksten: i `<think>`-tagger, eller før en `</think>` som lukker blokken modellens chatmal åpnet. Tenkingen vises eller lagres aldri som svaret. AI-logger beholder bare svaret, og tenkingens tokens teller fortsatt med i kallets tokens og kostnad. En modell som leverandøren din bare leverer strømmet, som QwQ på Alibaba Cloud Model Studio, trenger `{"stream": true}` i **Ekstra parametere**: OneUptime leser det strømmede svaret i sin helhet.
+
 ### Selvhostet vLLM på Kubernetes (Helm)
 
 Hvis du selvhoster OneUptime med Helm-chartet, kan du kjøre [vLLM](https://docs.vllm.ai), en OpenAI-kompatibel inferensserver, i klyngen din og levere lokale modeller på dine egne GPU-er. Ingen data forlater infrastrukturen din.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Med fakturering slått på, eller med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` i Helm-verdiene), kan et prosjekts egen leverandør ikke nå denne adressen i klyngen, som slås opp til en privat klynge-IP. Opprett i stedet leverandøren i Admin Dashboard under **Innstillinger → Globale LLM-leverandører**, med de samme feltene: en global LLM-leverandør kan nå den adressen.
 
-Se [Helm-chartets vLLM-veiledning](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) for GPU-planlegging, modeller med begrenset tilgang og innstillingsmuligheter.
+Se [Helm-chartets vLLM-veiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) for GPU-planlegging, modeller med begrenset tilgang og innstillingsmuligheter.
 
 ## God praksis
 
 - **Gi leverandørene tydelige navn**, for eksempel "Production OpenAI" eller "Development Ollama", så en kollega vet hvilken som er hvilken.
-- **Hold nøkler i feltet API-nøkkel.** API-nøkler krypteres ved lagring, og bare prosjektets eiere og administratorer leser dem.
+- **Hold nøkler i feltet API-nøkkel.** API-nøkler krypteres ved lagring, og bare Prosjekteiere og Prosjektadministratorer leser dem.
 - **Test etter hver endring**, med leverandørens **Test**.
-- **Følg med på hva AI koster.** Hvert kall står med sine tokens og sin kostnad under **Prosjektinnstillinger → KI → AI-logger**.
+- **Følg med på hva AI koster.** Hvert kall står med sine tokens og sin kostnad under **Prosjektinnstillinger → KI → KI-aktivitet**. På OneUptime Cloud lagres AI-logger i 30 dager og slettes deretter; selvhostede installasjoner beholder dem på ubestemt tid.
 
 ## Feilsøking
 
@@ -300,6 +302,10 @@ Sjekk stavemåten på modellnavnet. For Ollama henter du først modellen med `ol
 :::details Kontekstvinduet er for lite
 - **"…the request is larger than the model's context window"**: forespørselen fikk ikke plass i modellens kontekstvindu, som regel fordi en AI-undersøkelse har samlet mye bevis. Øk `num_ctx` i leverandørens **Ekstra parametere**, eller `OLLAMA_CONTEXT_LENGTH` på Ollama-serveren; se [Ollama (selvhostet)](#ollama-selvhostet)
 - **"no user query found in messages"**: det samme problemet, slik Qwen rapporterer det. OneUptime sender alltid spørsmålet; Ollama kastet det for at resten av forespørselen skulle få plass
+:::
+
+:::details Modellen stoppet uten et svar
+**"The model stopped without an answer: its reply was only its reasoning."** En resonnerende modell stoppet etter tenkingen, før den skrev et svar eller kalte et verktøy, så det var ikke noe svar å vise. Prøv igjen, eller velg en annen modell for leverandøren.
 :::
 
 Står du fortsatt fast? Søk etter feilen din i [OneUptimes GitHub-issues](https://github.com/OneUptime/oneuptime/issues), eller kontakt support hvis planen din inkluderer det.

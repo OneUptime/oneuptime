@@ -1,14 +1,22 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import SpanUtil from "Common/Server/Utils/Telemetry/SpanUtil";
 import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import { readDeploymentEnvironment } from "Common/Utils/Telemetry/DeploymentEnvironment";
+import { readSessionIdFromAttributes } from "Common/Utils/Telemetry/CorrelationIdAttributes";
 import {
+  ScalarEntityKeys,
   TelemetryServiceMetadata,
   getScalarEntityKeyColumns,
 } from "Common/Server/Services/OpenTelemetryIngestService";
 import { ResourceEntityRef } from "Common/Server/Utils/Telemetry/TelemetryEntity";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import OtelPayloadDecoder from "../Utils/OtelPayloadDecoder";
-import OneUptimeDate, { ExactUnixNano } from "Common/Types/Date";
+import OneUptimeDate from "Common/Types/Date";
+import OtlpLogRecordTimeUtil, {
+  OtlpLogRecordTime,
+  OtlpLogTimeSource,
+} from "../Utils/OtlpLogRecordTime";
 import BadRequestException from "Common/Types/Exception/BadRequestException";
 import Text from "Common/Types/Text";
 import {
@@ -19,8 +27,26 @@ import {
 import Response from "Common/Server/Utils/Response";
 import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
-import LogSeverity from "Common/Types/Log/LogSeverity";
+import { RumTelemetrySignal } from "Common/Types/Rum/RumTelemetrySignal";
+import LogEventName, {
+  LogEventNameAttributeKey,
+} from "Common/Types/Log/LogEventName";
+import {
+  METRICKIT_HANG_DURATION_ATTRIBUTE,
+  MobileAppFaultKind,
+  getMobileAppFaultEventName,
+  getMobileAppFaultKind,
+  stampMetricKitDiagnosticEventName,
+} from "Common/Utils/Telemetry/MobileAppFaults";
+import { withAppInstallationId } from "Common/Types/Rum/MobileAppTelemetry";
+import LlmLogEventsUtil from "Common/Utils/Telemetry/LlmLogEvents";
+import LogSeverity, {
+  logSeverityFromNumber,
+  logSeverityNumberFromText,
+} from "Common/Types/Log/LogSeverity";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
 import {
   IngestionStamp,
   getIngestionStamp,
@@ -29,7 +55,8 @@ import {
 import TelemetryUtil, {
   AttributeType,
 } from "Common/Server/Utils/Telemetry/Telemetry";
-import { JSONArray, JSONObject } from "Common/Types/JSON";
+import { mergeOwnValues } from "Common/Utils/LookupTable";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
@@ -49,7 +76,19 @@ import {
 } from "../Config";
 import LogService from "Common/Server/Services/LogService";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
-import ExceptionUtil, { TelemetryExceptionPayload } from "../Utils/Exception";
+import ExceptionUtil, {
+  OccurrenceFingerprints,
+  TelemetryExceptionPayload,
+} from "../Utils/Exception";
+import AppleSymbolication from "Common/Server/Utils/Telemetry/AppleSymbolication";
+import AppleCrashRegister, {
+  RegisteredAppleCrash,
+} from "Common/Server/Utils/Telemetry/AppleCrashRegister";
+import {
+  APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE,
+  APPLE_CRASH_REPORTER_ATTRIBUTE,
+  AppleCrashSignature,
+} from "Common/Utils/Telemetry/AppleCrashMatch";
 import LogExceptionExtractor, {
   ExtractedLogException,
 } from "Common/Server/Utils/Telemetry/LogExceptionExtractor";
@@ -59,6 +98,11 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
+import {
+  CompiledScrubRule,
+  withOwnPhoneAndSsnPatterns,
+} from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import KubernetesResourceService from "Common/Server/Services/KubernetesResourceService";
 import KubernetesContainerService from "Common/Server/Services/KubernetesContainerService";
 import DockerResourceService, {
@@ -132,6 +176,19 @@ import OpenStackEventRecorder, {
   OpenStackEventBufferEntry,
 } from "Common/Server/Utils/OpenStack/OpenStackEventRecorder";
 import OpenStackLogDefaults from "Common/Server/Utils/OpenStack/OpenStackLogDefaults";
+import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
+import {
+  EXCEPTION_SOURCE_ATTRIBUTE,
+  ExceptionSource,
+} from "Common/Types/Telemetry/ExceptionSource";
+import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import { countOtlpLogRecords } from "Common/Utils/Telemetry/OtlpRecordCount";
+import SecurityAddressVaultWriter, {
+  SecurityAddressVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
+import SecurityUserVaultWriter, {
+  SecurityUserVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserVaultWriter";
 
 /*
  * What stamping a Kubernetes event changed beside its attributes: the
@@ -231,6 +288,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         LogService,
         batch,
       );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.Log,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
+      );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new LogStorageFlushError(error);
       });
@@ -266,6 +335,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       const submission: FanInSubmitResult = await TelemetryFanInWriter.submit(
         ExceptionInstanceService,
         batch,
+      );
+      void submission.flushed.then(
+        () => {
+          TelemetryUsageIngestTracker.recordRows({
+            tableName: AnalyticsTableName.ExceptionInstance,
+            rows: batch,
+            timestampColumn: "time",
+          });
+        },
+        () => {
+          // Do not meter rows whose ClickHouse flush failed.
+        },
       );
       pushObservedAck(pendingAcks, submission.flushed, (error: Error) => {
         return new LogStorageFlushError(error);
@@ -333,16 +414,14 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
 
       if (!resourceLogs || !Array.isArray(resourceLogs)) {
         /*
-         * Nothing to ingest. Reached when the out-of-band body was lost
-         * (TTL elapsed before the worker ran — decodeFromQueue returns {})
-         * or the payload genuinely carried no resourceLogs. Skip, do NOT
+         * Nothing to ingest: the payload carried no resourceLogs (a
+         * body that expired before the worker ran fails its job
+         * instead, with TelemetryBodyMissingError). Skip, do NOT
          * throw: this runs in the worker after the 200 was already sent, so
          * throwing only burns retries (the body won't reappear) and masks
          * the real first-attempt error behind "Invalid resourceLogs format".
          */
-        logger.warn(
-          "No resourceLogs to ingest (empty or lost body); skipping batch.",
-        );
+        logger.warn("No resourceLogs to ingest (empty body); skipping batch.");
         logger.warn(getLogAttributesFromRequest(req as RequestLike));
         return;
       }
@@ -353,6 +432,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        * host-detail Logs tab keeps matching via the fast query path.
        */
       OtelIngestBaseService.normalizeHostNameAttributesInPlace(resourceLogs);
+
+      // Whose telemetry the batch is: null for most projects (#6355, #6386).
+      const attribution: TelemetryIngestAttribution | null =
+        (req as TelemetryRequest).telemetryIngestAttribution || null;
 
       const dbLogs: Array<JSONObject> = [];
       /*
@@ -451,22 +534,54 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         ReturnType<typeof LogScrubRuleService.loadScrubRules>
       > = [];
       try {
-        loadedPipelines = await LogPipelineService.loadPipelines(projectId);
-        loadedDropFilters =
-          await LogDropFilterService.loadDropFilters(projectId);
-        loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);
+        [loadedPipelines, loadedDropFilters, loadedScrubRules] =
+          await Promise.all([
+            LogPipelineService.loadPipelines(projectId),
+            LogDropFilterService.loadDropFilters(projectId),
+            LogScrubRuleService.loadScrubRules(projectId),
+          ]);
       } catch (loadError) {
         logger.error("Error loading pipelines/drop filters/scrub rules:");
         logger.error(loadError);
       }
 
-      let resourceLogCounter: number = 0;
+      /*
+       * The addresses and users this batch's Hash rules hide, kept for
+       * Security Events' vaults when Security Events reads the project's
+       * logs (#10395, #10632): null - and nothing kept - otherwise.
+       * Both vault initializers are independent, so start them in parallel.
+       */
+      const [addressVault, userVault]: [
+        SecurityAddressVaultBatch | null,
+        SecurityUserVaultBatch | null,
+      ] = await Promise.all([
+        SecurityAddressVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        }),
+        SecurityUserVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        }),
+      ]);
+
+      /*
+       * The event loop is handed back by the time the work took, not every
+       * so many records: a record's work grows with what it carries - up to
+       * 10,000 values inside its lists and maps, each read by every scrub
+       * rule - so 500 large records held the loop for seconds. One budget
+       * for the batch, asked before each resource, scope and record
+       * (Common/Server/Utils/EventLoop.ts).
+       */
+      const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
+
       for (const resourceLog of resourceLogs) {
         try {
-          if (resourceLogCounter % 50 === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
-          resourceLogCounter++;
           const resourceAttributes_raw: JSONArray =
             ((resourceLog["resource"] as JSONObject)?.[
               "attributes"
@@ -517,9 +632,11 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
             vmwareVCenterId,
             cephClusterId,
             storageArrayId,
+            xcpNgPoolId,
             dockerSwarmClusterId,
             databaseServerId,
           ]: [
+            ObjectID | null,
             ObjectID | null,
             ObjectID | null,
             ObjectID | null,
@@ -565,6 +682,15 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
              * routing below — there is no inventory hook on the logs path.
              */
             this.autoDiscoverStorageArray({
+              projectId,
+              attributes: resourceAttributes_raw,
+            }),
+            /*
+             * Logs that name an XCP-ng pool (xcp_ng.pool.id: a host's syslog
+             * forwarded through a collector that stamps it) attach to the
+             * pool through the primary-entity routing below.
+             */
+            this.autoDiscoverXcpNgPool({
               projectId,
               attributes: resourceAttributes_raw,
             }),
@@ -628,37 +754,45 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
           const isPodmanInventoryEligible: boolean = Boolean(podmanHostId);
 
           /*
-           * Generic Host auto-discovery. Logs don't carry infra metrics,
-           * so we rely on resource attribute signals (host.id, host.arch,
-           * os.type, container.runtime, k8s.cluster.name) to gate row
-           * creation.
+           * Generic Host auto-discovery and the independent serverless,
+           * cloud-resource, and RUM auto-discoveries run concurrently to
+           * avoid serializing four separate cache/DB round-trips per resource.
            */
-          const hostId: ObjectID | null = await this.autoDiscoverHost({
-            projectId,
-            attributes: resourceAttributes_raw,
-            hasInfraSignal: false,
-            dockerHostId,
-            podmanHostId,
-            kubernetesClusterId,
-            databaseServerId,
-          });
-
-          const serverlessFunctionId: ObjectID | null =
-            await this.autoDiscoverServerless({
+          const [
+            hostId,
+            serverlessFunctionId,
+            cloudResourceId,
+            rumApplicationId,
+          ]: [
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+            ObjectID | null,
+          ] = await Promise.all([
+            this.autoDiscoverHost({
               projectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const cloudResourceId: ObjectID | null =
-            await this.autoDiscoverCloudResource({
+              hasInfraSignal: false,
+              dockerHostId,
+              podmanHostId,
+              kubernetesClusterId,
+              databaseServerId,
+            }),
+            this.autoDiscoverServerless({
               projectId,
               attributes: resourceAttributes_raw,
-            });
-
-          const rumApplicationId: ObjectID | null = await this.autoDiscoverRum({
-            projectId,
-            attributes: resourceAttributes_raw,
-          });
+            }),
+            this.autoDiscoverCloudResource({
+              projectId,
+              attributes: resourceAttributes_raw,
+              signal: CloudAppTelemetrySignal.Logs,
+            }),
+            this.autoDiscoverRum({
+              projectId,
+              attributes: resourceAttributes_raw,
+              signal: RumTelemetrySignal.Logs,
+            }),
+          ]);
 
           const serviceMetadata: TelemetryServiceMetadata =
             await this.resolveTelemetryResource({
@@ -674,6 +808,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
               vmwareVCenterId,
               cephClusterId,
               storageArrayId,
+              xcpNgPoolId,
               dockerSwarmClusterId,
               serverlessFunctionId,
               cloudResourceId,
@@ -692,12 +827,33 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
           serviceDictionary[serviceName] = serviceMetadata;
 
           /*
+           * Whose telemetry this resource is (TelemetryIngestAttribution,
+           * #6355, #6386): its share of the batch's usage, and its team's or
+           * label's budget. A used-up budget drops its records here.
+           */
+          if (
+            attribution &&
+            !(await attribution.admitResource({
+              primaryEntityId: serviceMetadata.primaryEntityId!,
+              primaryEntityType: serviceMetadata.primaryEntityType,
+              name: serviceName,
+              records: countOtlpLogRecords(resourceLog),
+            }))
+          ) {
+            continue;
+          }
+
+          /*
            * Loop-invariant row stamps, resolved once per resource instead
            * of once per record: every record below carries the same
            * primary entity, and its ObjectID serialization never changes.
            */
           const primaryEntityId: ObjectID = serviceMetadata.primaryEntityId!;
           const primaryEntityIdString: string = primaryEntityId.toString();
+          const resourceEntityKeys: Array<string> =
+            serviceMetadata.entityKeys || [];
+          const resourceScalarEntityKeys: ScalarEntityKeys =
+            getScalarEntityKeyColumns(serviceMetadata);
 
           const stampHostName: string | null =
             OtelIngestBaseService.getStringAttribute(
@@ -761,13 +917,11 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
             continue;
           }
 
-          let scopeLogCounter: number = 0;
           for (const scopeLog of scopeLogs) {
             try {
-              if (scopeLogCounter % 100 === 0) {
-                await EventLoop.yieldToEventLoop();
+              if (eventLoopBudget.isSpent()) {
+                await eventLoopBudget.handBack();
               }
-              scopeLogCounter++;
               const logRecords: JSONArray = scopeLog["logRecords"] as JSONArray;
 
               if (!logRecords || !Array.isArray(logRecords)) {
@@ -789,28 +943,27 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                 scopeLog["scope"] as JSONObject | undefined,
               );
 
-              let logRecordCounter: number = 0;
               for (const log of logRecords) {
                 try {
-                  if (logRecordCounter % 500 === 0) {
-                    await EventLoop.yieldToEventLoop();
+                  if (eventLoopBudget.isSpent()) {
+                    await eventLoopBudget.handBack();
                   }
-                  logRecordCounter++;
 
                   /*
                    * One fresh attribute map per record (downstream scrub /
                    * pipeline transforms mutate it, so records must never
-                   * share one). A single Object.assign with ordered sources
-                   * reproduces the historical spread + per-record scope loop
-                   * exactly — same key-collision winners (resource < record
-                   * attributes < scope.*) and same key insertion order —
-                   * while the scope prefixing now happens once per scopeLog
-                   * (see above) instead of per record.
+                   * share one), merged from ordered sources - same
+                   * key-collision winners (resource < record attributes <
+                   * scope.*) and same key order as the historical spread +
+                   * per-record scope loop - while the scope prefixing
+                   * happens once per scopeLog (see above). mergeOwnValues
+                   * keeps a record attribute named __proto__ as a key, and
+                   * copies by spread, which costs a twentieth of the
+                   * key-by-key Object.assign it replaces (#6086).
                    */
                   const attributesObject: Dictionary<
                     AttributeType | Array<AttributeType>
-                  > = Object.assign(
-                    {},
+                  > = mergeOwnValues<AttributeType | Array<AttributeType>>(
                     resourceAttributes,
                     TelemetryUtil.getAttributes({
                       items: (log["attributes"] as JSONArray) || [],
@@ -818,6 +971,33 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     }),
                     prefixedScopeAttributes,
                   );
+
+                  /*
+                   * An event sent by a newer SDK names itself in the
+                   * record's event name field rather than in the
+                   * `event.name` attribute older SDKs and most
+                   * instrumentations set: stamp it there when the record
+                   * does not set the attribute, so every event is found by
+                   * one key (the Logs page, filters, the AI conversations
+                   * read of GenAI events).
+                   */
+                  LogEventName.stampOnAttributes(attributesObject, log);
+
+                  /*
+                   * opentelemetry-swift 2.3.0 named a MetricKit diagnostic
+                   * (an iOS crash or hang) only in its `name` attribute;
+                   * later versions set the event name field too. Stamped
+                   * the same way, so both are found by `event.name`.
+                   */
+                  stampMetricKitDiagnosticEventName(attributesObject);
+
+                  /*
+                   * A GenAI inference event's messages, held as their JSON
+                   * text - as the Log table stores them, and as a span holds
+                   * them - so the scrub rules below mask what was said on
+                   * the logs signal as the traces' rules do on a span.
+                   */
+                  LlmLogEventsUtil.holdContentAsText(attributesObject);
 
                   /*
                    * `attributeKeys` is stored as a ClickHouse Array column
@@ -833,67 +1013,47 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     Object.keys(attributesObject);
 
                   /*
-                   * Assigned in every branch below — no eager current-time
-                   * pair here, since records normally carry their own
-                   * timeUnixNano and the fallback is only for records that
-                   * do not.
-                   *
-                   * timeUnixNano is the record's time in whole nanoseconds,
-                   * which the time column's fraction and the timeUnixNano
-                   * column are written from. An integer string - how
-                   * OTLP/protobuf sends it - is read exactly, digits and
-                   * Date alike (OneUptimeDate.readExactUnixNano): a float of
-                   * it was up to 128 ns off and its Date a millisecond early
-                   * or late. A number, any other text and the current time
-                   * stay the float they were read as before, with the Date
-                   * made from that float.
+                   * When the record happened: its own time, else - OTLP's
+                   * rule - the time its SDK or collector observed it, else
+                   * when it arrived (OtlpLogRecordTime). timeUnixNano is
+                   * that time in whole nanoseconds, which the time column's
+                   * fraction and the timeUnixNano column are written from,
+                   * and timeDate its Date, from the same read: an integer
+                   * string's exact digits (a float of one was up to 128 ns
+                   * off and its Date a millisecond early or late), or the
+                   * float of a number or other text.
                    */
-                  let timeUnixNano: number | string;
-                  let timeDate: Date;
-                  // Whether the record said when it happened (a time past 0).
-                  let hasRecordTime: boolean = false;
+                  const recordTime: OtlpLogRecordTime =
+                    OtlpLogRecordTimeUtil.read({
+                      timeUnixNano: log["timeUnixNano"],
+                      observedTimeUnixNano: log["observedTimeUnixNano"],
+                    });
+                  let timeUnixNano: number | string = recordTime.timeUnixNano;
+                  let timeDate: Date = recordTime.timeDate;
+                  /*
+                   * Whether the record said when it happened. An observed
+                   * time is when a reader saw it, so a time the record's
+                   * body says - a Kubernetes Event's, an OpenStack line's -
+                   * still wins over it, as it did over the arrival time.
+                   */
+                  const hasRecordTime: boolean =
+                    recordTime.source === OtlpLogTimeSource.Record;
 
-                  const exactTime: ExactUnixNano | null =
-                    OneUptimeDate.readExactUnixNano(log["timeUnixNano"]);
-
-                  if (exactTime !== null) {
-                    timeUnixNano = exactTime.nano;
-                    timeDate = exactTime.date;
-                    hasRecordTime = exactTime.nano !== "0";
-                  } else if (log["timeUnixNano"]) {
-                    try {
-                      let floatTimeUnixNano: number;
-                      if (typeof log["timeUnixNano"] === "string") {
-                        floatTimeUnixNano = parseFloat(log["timeUnixNano"]);
-                        if (isNaN(floatTimeUnixNano)) {
-                          throw new Error(
-                            `Invalid timestamp string: ${log["timeUnixNano"]}`,
-                          );
-                        }
-                      } else {
-                        floatTimeUnixNano =
-                          (log["timeUnixNano"] as number) ||
-                          OneUptimeDate.getCurrentDateAsUnixNano();
-                      }
-
-                      timeUnixNano = floatTimeUnixNano;
-                      timeDate = OneUptimeDate.fromUnixNano(floatTimeUnixNano);
-                      hasRecordTime = floatTimeUnixNano > 0;
-                    } catch (timeError) {
-                      logger.warn(
-                        `Error processing timestamp ${log["timeUnixNano"]}: ${timeError instanceof Error ? timeError.message : String(timeError)}, using current time`,
-                      );
-                      timeUnixNano = OneUptimeDate.getCurrentDateAsUnixNano();
-                      timeDate = OneUptimeDate.getCurrentDate();
-                    }
-                  } else {
-                    timeUnixNano = OneUptimeDate.getCurrentDateAsUnixNano();
-                    timeDate = OneUptimeDate.getCurrentDate();
-                  }
-
+                  /*
+                   * The record's severityNumber, or - for a record that
+                   * sets only its severityText - the number that text
+                   * names (issue #8248). A number the record sets always
+                   * wins over its text.
+                   */
                   let logSeverityNumber: number = this.normalizeSeverityNumber(
                     log["severityNumber"],
                   );
+
+                  if (logSeverityNumber === 0) {
+                    logSeverityNumber = this.severityNumberFromText(
+                      log["severityText"],
+                    );
+                  }
 
                   let body: string = "";
                   try {
@@ -1037,11 +1197,29 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     this.getSeverityText(logSeverityNumber);
 
                   /*
+                   * When the inventory hooks below saw a resource: the
+                   * record's own time, else when it arrived - not its
+                   * observed time, which the log row is now stored at
+                   * (#6395). The agents' snapshots - the k8sobjects pull,
+                   * the Swarm agent's snapshot file - send only an observed
+                   * time, off the agent's clock, while the stale sweep
+                   * deletes a resource the server's clock has not seen for
+                   * 15 minutes (CleanupStaleResources): an agent whose clock
+                   * ran 15 minutes behind would lose its whole inventory.
+                   */
+                  const inventorySeenAt: Date =
+                    recordTime.source === OtlpLogTimeSource.Observed
+                      ? OneUptimeDate.getCurrentDate()
+                      : timeDate;
+
+                  /*
                    * Kubernetes inventory hook: convert the k8sobjects log
                    * body into a row for the inventory upsert. Buffered per
-                   * cluster and flushed once per request batch below. Uses
-                   * the agent-observed timestamp so out-of-order delivery
-                   * doesn't regress newer snapshots.
+                   * cluster and flushed once per request batch below. The
+                   * upsert never moves a resource's lastSeenAt back, so a
+                   * snapshot with a time of its own that arrives after a
+                   * newer one does not undo it; one with only an observed
+                   * time is seen when it is read here (inventorySeenAt).
                    *
                    * k8s.resource.name sits on each log record (not the
                    * resource envelope), so we read it from the record's
@@ -1061,7 +1239,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                           extractInventoryResource({
                             resourceType: recordK8sResourceType,
                             logBody: body,
-                            lastSeenAt: timeDate,
+                            lastSeenAt: inventorySeenAt,
                           });
                         if (parsed) {
                           const key: string = kubernetesClusterId.toString();
@@ -1115,7 +1293,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                           extractDockerInventoryResource({
                             kind: recordDockerKind,
                             logBody: body,
-                            lastSeenAt: timeDate,
+                            lastSeenAt: inventorySeenAt,
                           });
                         if (parsed) {
                           const key: string = dockerHostId.toString();
@@ -1154,7 +1332,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                           extractPodmanInventoryResource({
                             kind: recordPodmanKind,
                             logBody: body,
-                            lastSeenAt: timeDate,
+                            lastSeenAt: inventorySeenAt,
                           });
                         if (parsed) {
                           const key: string = podmanHostId.toString();
@@ -1198,7 +1376,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                           extractDockerSwarmInventoryResource({
                             kind: recordSwarmKind,
                             logBody: body,
-                            lastSeenAt: timeDate,
+                            lastSeenAt: inventorySeenAt,
                           });
                         if (parsed) {
                           const key: string = dockerSwarmClusterId.toString();
@@ -1235,37 +1413,13 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                   );
 
                   /*
-                   * Extract observedTimeUnixNano, read as timeUnixNano is:
-                   * an integer string's own digits, exactly, and anything
-                   * else the float it was read as before.
+                   * The observedTimeUnixNano column keeps the observed time
+                   * as it came - an integer string's own digits, exactly,
+                   * anything else the float it was read as - whichever time
+                   * the record is stored at.
                    */
-                  let observedTimeUnixNano: number | string = 0;
-                  if (log["observedTimeUnixNano"]) {
-                    try {
-                      const exactObservedTime: ExactUnixNano | null =
-                        OneUptimeDate.readExactUnixNano(
-                          log["observedTimeUnixNano"],
-                        );
-
-                      if (exactObservedTime !== null) {
-                        observedTimeUnixNano = exactObservedTime.nano;
-                      } else if (
-                        typeof log["observedTimeUnixNano"] === "string"
-                      ) {
-                        const floatObservedTimeUnixNano: number = parseFloat(
-                          log["observedTimeUnixNano"],
-                        );
-                        observedTimeUnixNano = isNaN(floatObservedTimeUnixNano)
-                          ? 0
-                          : floatObservedTimeUnixNano;
-                      } else {
-                        observedTimeUnixNano =
-                          (log["observedTimeUnixNano"] as number) || 0;
-                      }
-                    } catch {
-                      observedTimeUnixNano = 0;
-                    }
-                  }
+                  const observedTimeUnixNano: number | string =
+                    recordTime.observedTimeUnixNano;
 
                   const droppedAttributesCount: number =
                     (log["droppedAttributesCount"] as number) || 0;
@@ -1284,108 +1438,176 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     this.toUnixNanoText(timeUnixNano);
 
                   /*
-                   * The drop-filter-visible slice of the log row: every
-                   * column of the full row EXCEPT the three
-                   * ingest-generated stamps (_id, createdAt,
-                   * retentionDate), in the full row's exact field order.
-                   * The drop filter runs against this object; the stamps
-                   * are added only for records that survive it, so a
-                   * dropped record never pays for ObjectID generation, the
-                   * ingestion stamp or retention resolution. Every field a
-                   * filter can meaningfully target (severity, body,
-                   * attributes, trace/span/session ids, timings, ...) is
-                   * present at evaluation time.
+                   * Fast path when the project has no log drop filters: build
+                   * the final log row in ONE object literal in exact
+                   * byte-for-byte column order instead of constructing an
+                   * intermediate logEvaluationRow and spread-copying all 24
+                   * properties into a second object. When drop filters exist,
+                   * evaluate before generating _id / createdAt / retentionDate
+                   * so dropped records never pay for those stamps.
                    */
-                  const logEvaluationRow: JSONObject = {
-                    projectId: projectIdString,
-                    primaryEntityId: primaryEntityIdString,
-                    primaryEntityType: serviceMetadata.primaryEntityType,
-                    entityKeys: serviceMetadata.entityKeys || [],
-                    ...getScalarEntityKeyColumns(serviceMetadata),
-                    time: logTimestamp,
-                    timeUnixNano: timeUnixNanoText,
-                    severityNumber: logSeverityNumber,
-                    severityText: severityText,
-                    attributes: attributesObject,
-                    attributeKeys: attributeKeys,
-                    traceId: traceId,
-                    spanId: spanId,
-                    /*
-                     * '' when this log carries no browser session. Read
-                     * from the merged attribute object so a resource-level
-                     * session.id counts (see getSessionIdFromAttributes).
-                     */
-                    sessionId:
-                      this.getSessionIdFromAttributes(attributesObject),
-                    body: body,
-                    observedTimeUnixNano:
-                      this.toUnixNanoText(observedTimeUnixNano),
-                    droppedAttributesCount: droppedAttributesCount,
-                    flags: logFlags,
-                  };
+                  const observedTimeUnixNanoText: string =
+                    this.toUnixNanoText(observedTimeUnixNano);
+                  const sessionId: string =
+                    readSessionIdFromAttributes(attributesObject);
 
-                  // Drop filter check (before pipeline processing)
-                  if (
-                    loadedDropFilters.length > 0 &&
-                    LogDropFilterService.shouldDropLog(
-                      logEvaluationRow,
-                      loadedDropFilters,
-                    )
-                  ) {
-                    continue;
-                  }
+                  let logRow: JSONObject;
+                  let retentionDateDb: string;
+                  if (loadedDropFilters.length === 0) {
+                    if (openStackCloudId && openStackStamp?.event) {
+                      this.bufferOpenStackEvent({
+                        cloudIdStr: openStackCloudId.toString(),
+                        attributes: attributesObject,
+                        stamp: openStackStamp,
+                        at: timeDate,
+                        buffer: openStackEventBuffer,
+                      });
+                    }
 
-                  if (openStackCloudId && openStackStamp?.event) {
-                    this.bufferOpenStackEvent({
-                      cloudIdStr: openStackCloudId.toString(),
+                    const ingestionStamp: IngestionStamp = getIngestionStamp();
+                    const retentionDays: number =
+                      resolveTelemetryRetentionInDays({
+                        pillar: "logs",
+                        bucketKey: severityText,
+                        serviceConfig: serviceMetadata.serviceRetentionConfig,
+                        serviceRetentionInDays:
+                          serviceMetadata.serviceRetentionInDays,
+                        projectConfig: serviceMetadata.projectRetentionConfig,
+                        projectRetentionInDays:
+                          serviceMetadata.projectRetentionInDays,
+                      });
+                    retentionDateDb = getRetentionDateDb(
+                      ingestionStamp,
+                      retentionDays,
+                    );
+
+                    logRow = {
+                      _id: ObjectID.generateTimeOrdered().toString(),
+                      createdAt: ingestionStamp.db,
+                      projectId: projectIdString,
+                      primaryEntityId: primaryEntityIdString,
+                      primaryEntityType: serviceMetadata.primaryEntityType,
+                      entityKeys: resourceEntityKeys,
+                      ...resourceScalarEntityKeys,
+                      time: logTimestamp,
+                      timeUnixNano: timeUnixNanoText,
+                      severityNumber: logSeverityNumber,
+                      severityText: severityText,
                       attributes: attributesObject,
-                      stamp: openStackStamp,
-                      at: timeDate,
-                      buffer: openStackEventBuffer,
-                    });
+                      attributeKeys: attributeKeys,
+                      traceId: traceId,
+                      spanId: spanId,
+                      sessionId: sessionId,
+                      body: body,
+                      observedTimeUnixNano: observedTimeUnixNanoText,
+                      droppedAttributesCount: droppedAttributesCount,
+                      flags: logFlags,
+                      retentionDate: retentionDateDb,
+                    };
+                  } else {
+                    const logEvaluationRow: JSONObject = {
+                      projectId: projectIdString,
+                      primaryEntityId: primaryEntityIdString,
+                      primaryEntityType: serviceMetadata.primaryEntityType,
+                      entityKeys: resourceEntityKeys,
+                      ...resourceScalarEntityKeys,
+                      time: logTimestamp,
+                      timeUnixNano: timeUnixNanoText,
+                      severityNumber: logSeverityNumber,
+                      severityText: severityText,
+                      attributes: attributesObject,
+                      attributeKeys: attributeKeys,
+                      traceId: traceId,
+                      spanId: spanId,
+                      sessionId: sessionId,
+                      body: body,
+                      observedTimeUnixNano: observedTimeUnixNanoText,
+                      droppedAttributesCount: droppedAttributesCount,
+                      flags: logFlags,
+                    };
+
+                    // Drop filter check (before pipeline processing)
+                    if (
+                      LogDropFilterService.shouldDropLog(
+                        logEvaluationRow,
+                        loadedDropFilters,
+                      )
+                    ) {
+                      continue;
+                    }
+
+                    if (openStackCloudId && openStackStamp?.event) {
+                      this.bufferOpenStackEvent({
+                        cloudIdStr: openStackCloudId.toString(),
+                        attributes: attributesObject,
+                        stamp: openStackStamp,
+                        at: timeDate,
+                        buffer: openStackEventBuffer,
+                      });
+                    }
+
+                    const ingestionStamp: IngestionStamp = getIngestionStamp();
+                    const retentionDays: number =
+                      resolveTelemetryRetentionInDays({
+                        pillar: "logs",
+                        bucketKey: severityText,
+                        serviceConfig: serviceMetadata.serviceRetentionConfig,
+                        serviceRetentionInDays:
+                          serviceMetadata.serviceRetentionInDays,
+                        projectConfig: serviceMetadata.projectRetentionConfig,
+                        projectRetentionInDays:
+                          serviceMetadata.projectRetentionInDays,
+                      });
+                    retentionDateDb = getRetentionDateDb(
+                      ingestionStamp,
+                      retentionDays,
+                    );
+
+                    logRow = {
+                      _id: ObjectID.generateTimeOrdered().toString(),
+                      createdAt: ingestionStamp.db,
+                      ...logEvaluationRow,
+                      retentionDate: retentionDateDb,
+                    };
                   }
 
                   /*
-                   * The record survived the drop filter — now stamp the
-                   * ingest-generated fields. The spread keeps the
-                   * historical field order byte-identical: _id and
-                   * createdAt led the old one-shot row literal,
-                   * retentionDate closed it, and the evaluation row
-                   * carries everything in between in the original
-                   * sequence.
+                   * The record as it arrived, for the exception it may hold
+                   * (#10434): an exception is grouped by what it said before
+                   * the scrub rules hid anything, as a span's is, and the
+                   * rules below change the attributes in place. Only the
+                   * map is copied - a rule copies a list or a map it changes
+                   * (ScrubNestedValues) - and only for a record that may
+                   * hold an exception, as a pipeline can make of any.
                    */
-                  const ingestionStamp: IngestionStamp = getIngestionStamp();
-                  const retentionDays: number = resolveTelemetryRetentionInDays(
-                    {
-                      pillar: "logs",
-                      bucketKey: severityText,
-                      serviceConfig: serviceMetadata.serviceRetentionConfig,
-                      serviceRetentionInDays:
-                        serviceMetadata.serviceRetentionInDays,
-                      projectConfig: serviceMetadata.projectRetentionConfig,
-                      projectRetentionInDays:
-                        serviceMetadata.projectRetentionInDays,
-                    },
-                  );
-                  const retentionDateDb: string = getRetentionDateDb(
-                    ingestionStamp,
-                    retentionDays,
-                  );
-
-                  let logRow: JSONObject = {
-                    _id: ObjectID.generateTimeOrdered().toString(),
-                    createdAt: ingestionStamp.db,
-                    ...logEvaluationRow,
-                    retentionDate: retentionDateDb,
-                  };
+                  const arrivedRow: JSONObject | null =
+                    TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED &&
+                    loadedScrubRules.length > 0 &&
+                    (loadedPipelines.length > 0 ||
+                      LogExceptionExtractor.mayHoldException({
+                        attributes: logRow["attributes"] as JSONObject,
+                        severityNumber: logSeverityNumber,
+                      }))
+                      ? {
+                          ...logRow,
+                          attributes: mergeOwnValues<JSONValue>(
+                            logRow["attributes"] as JSONObject,
+                          ),
+                        }
+                      : null;
 
                   // Sensitive data scrubbing
                   if (loadedScrubRules.length > 0) {
                     logRow = LogScrubRuleService.scrubLog(
                       logRow,
                       loadedScrubRules,
+                      addressVault,
+                      { hashedUsers: userVault },
                     );
                   }
+
+                  // What the rules left of it, before the pipelines.
+                  const scrubbedRow: JSONObject = logRow;
 
                   // Pipeline processing
                   if (loadedPipelines.length > 0) {
@@ -1400,12 +1622,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                    * view. Runs on the post-scrub/post-pipeline logRow (not the
                    * pre-scrub locals) so scrubbed secrets never reach the
                    * exception columns. A drop-filtered log already `continue`d
-                   * above, so it never reaches this point.
+                   * above, so it never reaches this point. It is grouped by
+                   * the record as it arrived (arrivedRow).
                    */
                   if (TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED) {
                     try {
-                      this.collectExceptionFromLog({
+                      await this.collectExceptionFromLog({
                         logRow,
+                        arrivedRow,
+                        scrubbedRow,
+                        scrubRules: loadedScrubRules,
+                        pipelines: loadedPipelines,
                         projectId,
                         primaryEntityId,
                         serviceMetadata,
@@ -1448,29 +1675,41 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                   if (logError instanceof LogStorageFlushError) {
                     throw logError;
                   }
-                  logger.error("Error processing individual log record:");
-                  logger.error(logError);
-                  logger.error(`Log record data: ${JSON.stringify(log)}`);
+                  logger.error("Error processing individual log record:", {
+                    projectId: projectId.toString(),
+                  });
+                  logger.error(logError, {
+                    projectId: projectId.toString(),
+                  });
                 }
               }
             } catch (scopeError) {
               if (scopeError instanceof LogStorageFlushError) {
                 throw scopeError;
               }
-              logger.error("Error processing scope log:");
-              logger.error(scopeError);
-              logger.error(`Scope log data: ${JSON.stringify(scopeLog)}`);
+              logger.error("Error processing scope log:", {
+                projectId: projectId.toString(),
+              });
+              logger.error(scopeError, {
+                projectId: projectId.toString(),
+              });
             }
           }
         } catch (resourceError) {
           if (resourceError instanceof LogStorageFlushError) {
             throw resourceError;
           }
-          logger.error("Error processing resource log:");
-          logger.error(resourceError);
-          logger.error(`Resource log data: ${JSON.stringify(resourceLog)}`);
+          logger.error("Error processing resource log:", {
+            projectId: projectId.toString(),
+          });
+          logger.error(resourceError, {
+            projectId: projectId.toString(),
+          });
         }
       }
+
+      // The batch's attribution, counted in one round trip (#6355, #6386).
+      await attribution?.settle();
 
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 
@@ -1505,6 +1744,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
             ]
           : []),
       ]);
+
+      // The logs are stored: their hashed addresses and users go to the vaults, on their own.
+      addressVault?.write();
+      userVault?.write();
 
       await this.flushProxmoxNotifications({
         projectId: projectId,
@@ -1728,6 +1971,17 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         return;
       }
 
+      try {
+        AppMetrics.getIngestRecordsCounter().add(totalLogsProcessed, {
+          "telemetry.signal": "logs",
+        });
+        SpanUtil.addAttributesToCurrentSpan({
+          "telemetry.records": totalLogsProcessed,
+        });
+      } catch {
+        // Ignore self-observability errors.
+      }
+
       logger.debug(
         `Successfully processed ${totalLogsProcessed} logs for project: ${(req as TelemetryRequest).projectId}`,
       );
@@ -1760,55 +2014,6 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
   }
 
   /*
-   * Session replay correlation. `session.id` reaches us in one of two
-   * shapes and we must accept both:
-   *
-   *   - as a log attribute, under the bare key "session.id";
-   *   - as a RESOURCE attribute, which TelemetryUtil.getAttributes
-   *     prefixes with "resource.", so it arrives as
-   *     "resource.session.id".
-   *
-   * Reading only the bare key would look correct in a unit test and fail
-   * in production, because a browser SDK sets session.id ONCE on the
-   * resource rather than on every record.
-   *
-   * Duplicated verbatim in OtelTracesIngestService: the two ingest
-   * services share no base for row building, and a Common helper would
-   * put an ingest-only concern in the shared telemetry utils.
-   */
-  private static readonly sessionIdAttributeKeys: ReadonlyArray<string> = [
-    "session.id",
-    "resource.session.id",
-  ];
-
-  private static getSessionIdFromAttributes(
-    attributes: Record<string, unknown> | undefined,
-  ): string {
-    if (!attributes) {
-      return "";
-    }
-
-    for (const key of this.sessionIdAttributeKeys) {
-      const value: unknown = attributes[key];
-
-      if (typeof value === "string" && value !== "") {
-        return value;
-      }
-
-      /*
-       * A numeric or boolean session id is nonsense but harmless to
-       * coerce; an array or object is not a usable join key, so it falls
-       * through to the next candidate key and ultimately to "".
-       */
-      if (typeof value === "number" || typeof value === "boolean") {
-        return String(value);
-      }
-    }
-
-    return "";
-  }
-
-  /*
    * Build the ClickHouse ExceptionInstance row and the Postgres
    * TelemetryException upsert payload for an exception detected in a single log
    * record, and push them onto the batch buffers. Mirrors
@@ -1818,8 +2023,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
    * the log's own traceId/spanId/sessionId preserved when correlated, and the
    * log retention policy (pillar "logs") reused from the caller.
    */
-  private static collectExceptionFromLog(data: {
+  private static async collectExceptionFromLog(data: {
     logRow: JSONObject;
+    /*
+     * The record as it arrived, before the scrub rules (#10434): null when
+     * no rule ran, or the record could hold no exception.
+     */
+    arrivedRow: JSONObject | null;
+    // What the scrub rules left of it, before the pipelines.
+    scrubbedRow: JSONObject;
+    // The project's scrub rules, as they ran over it.
+    scrubRules?: Array<CompiledScrubRule<LogScrubRule>> | undefined;
+    pipelines: Array<LoadedPipeline>;
     projectId: ObjectID;
     primaryEntityId: ObjectID;
     serviceMetadata: TelemetryServiceMetadata;
@@ -1832,7 +2047,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
     retentionDateDb: string;
     dbExceptions: Array<JSONObject>;
     pendingExceptionUpserts: Array<TelemetryExceptionPayload>;
-  }): void {
+  }): Promise<void> {
     const finalBody: string = (data.logRow["body"] as string) || "";
     const finalAttributes: JSONObject =
       (data.logRow["attributes"] as JSONObject) || {};
@@ -1848,7 +2063,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
      */
     const sessionId: string = (data.logRow["sessionId"] as string) || "";
 
-    const extracted: ExtractedLogException | null =
+    let extracted: ExtractedLogException | null =
       LogExceptionExtractor.extractFromLogRecord({
         body: finalBody,
         attributes: finalAttributes,
@@ -1860,22 +2075,121 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       return;
     }
 
-    const fingerprint: string = ExceptionUtil.getFingerprint({
-      projectId: data.projectId,
-      primaryEntityId: data.primaryEntityId,
-      message: extracted.message,
-      stackTrace: extracted.stackTrace,
-      exceptionType: extracted.exceptionType,
-    });
+    /*
+     * The exception as it arrived (#10434): what it is grouped by, as a
+     * span's is. Read off the record as it was before the scrub rules,
+     * through the same pipelines - which can name an exception's parts from
+     * other attributes - and the same way, so it is what would be stored
+     * had no rule hidden anything. A record the rules changed nothing in is
+     * read once. None found in it as it arrived, it is grouped by what was
+     * found, as before.
+     */
+    let arrived: ExtractedLogException = extracted;
+    /*
+     * What the rules left of it before #11030, when that differs from what
+     * they leave now: an exception found in a log before #10434 is found by
+     * it (ExceptionUtil.fingerprintsOfEarlierStoredText).
+     */
+    let storedByEarlierRules: ExtractedLogException | null = null;
 
-    // Grouping v2's: which of the two it keeps is decided as it is stored.
-    const fingerprintV2: string = ExceptionUtil.getFingerprintV2({
-      projectId: data.projectId,
-      primaryEntityId: data.primaryEntityId,
-      message: extracted.message,
-      stackTrace: extracted.stackTrace,
-      exceptionType: extracted.exceptionType,
-    });
+    if (
+      data.arrivedRow &&
+      OtelLogsIngestService.scrubChangedRecord(
+        data.arrivedRow,
+        data.scrubbedRow,
+      )
+    ) {
+      // Not for a crash, whose frames are named below.
+      storedByEarlierRules = getMobileAppFaultKind(finalAttributes)
+        ? null
+        : OtelLogsIngestService.storedByEarlierRules({
+            arrivedRow: data.arrivedRow,
+            scrubRules: data.scrubRules || [],
+            pipelines: data.pipelines,
+            severityNumber: data.severityNumber,
+            stored: extracted,
+          });
+
+      const arrivedRow: JSONObject =
+        data.pipelines.length > 0
+          ? LogPipelineService.processLog(data.arrivedRow, data.pipelines)
+          : data.arrivedRow;
+
+      arrived =
+        LogExceptionExtractor.extractFromLogRecord({
+          body: (arrivedRow["body"] as string) || "",
+          attributes: (arrivedRow["attributes"] as JSONObject) || {},
+          severityNumber: data.severityNumber,
+          hasTraceAndSpan:
+            Boolean(arrivedRow["traceId"]) && Boolean(arrivedRow["spanId"]),
+        }) || extracted;
+    }
+
+    const faultKind: MobileAppFaultKind | null =
+      getMobileAppFaultKind(finalAttributes);
+
+    /*
+     * An iOS app's crash or hang (#9922): each frame whose binary has an
+     * uploaded dSYM named by its function before it is grouped, so it reads
+     * "CartViewController.checkout()" and groups by function across
+     * releases. A stack no dSYM resolves is kept as it was sent. The stack
+     * it arrived with is named too, once more only when a rule changed it.
+     */
+    if (faultKind) {
+      const found: ExtractedLogException = extracted;
+
+      extracted = await OtelLogsIngestService.symbolicated({
+        projectId: data.projectId,
+        exception: found,
+      });
+
+      if (arrived === found) {
+        arrived = extracted;
+      } else if (arrived.stackTrace === found.stackTrace) {
+        arrived = {
+          ...arrived,
+          stackTrace: extracted.stackTrace,
+          parsedFrames: extracted.parsedFrames,
+        };
+      } else {
+        arrived = await OtelLogsIngestService.symbolicated({
+          projectId: data.projectId,
+          exception: arrived,
+        });
+      }
+    }
+
+    /*
+     * Grouped by the exception as it arrived, stored as the rules left it
+     * (ExceptionUtil.getOccurrenceFingerprints). Before #10434 an exception
+     * found in a log was grouped by what the rules left: one a rule split
+     * that way keeps the occurrences it has had since.
+     */
+    const fingerprints: OccurrenceFingerprints =
+      ExceptionUtil.getOccurrenceFingerprints({
+        projectId: data.projectId,
+        primaryEntityId: data.primaryEntityId,
+        arrived: {
+          message: arrived.message,
+          stackTrace: arrived.stackTrace,
+          exceptionType: arrived.exceptionType,
+        },
+        stored: {
+          message: extracted.message,
+          stackTrace: extracted.stackTrace,
+          exceptionType: extracted.exceptionType,
+        },
+        findsGroupsOfStoredText: true,
+        ...(storedByEarlierRules
+          ? {
+              storedByEarlierRules: {
+                message: storedByEarlierRules.message,
+                stackTrace: storedByEarlierRules.stackTrace,
+                exceptionType: storedByEarlierRules.exceptionType,
+              },
+            }
+          : {}),
+      });
 
     const release: string =
       (finalAttributes["resource.service.version"] as string) || "";
@@ -1885,12 +2199,92 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
 
     const ingestionTimestamp: string = getIngestionStamp().db;
     const exceptionAttributes: JSONObject = {
-      "exception.source": "log",
+      /*
+       * Found in a log record: billed with Logs, beside the record it was
+       * found in (ExceptionSource, issue #6590).
+       */
+      [EXCEPTION_SOURCE_ATTRIBUTE]: ExceptionSource.Log,
       "log.severityText": String(data.severityText),
     };
 
+    /*
+     * A mobile app's crash, ANR or hang keeps the event it was reported as
+     * (`app.crash`, `device.anr`, `metrickit.diagnostic.hang`), so an
+     * occurrence says which it was - a crash's own exception type does not.
+     * An iOS hang keeps how long it lasted too, which its message, the
+     * same for every hang so that they group, leaves out.
+     */
+    if (faultKind) {
+      exceptionAttributes[LogEventNameAttributeKey] =
+        getMobileAppFaultEventName(finalAttributes) || "";
+
+      const hangDuration: unknown =
+        finalAttributes[METRICKIT_HANG_DURATION_ATTRIBUTE];
+
+      if (
+        faultKind === MobileAppFaultKind.Hang &&
+        (typeof hangDuration === "number" || typeof hangDuration === "string")
+      ) {
+        exceptionAttributes[METRICKIT_HANG_DURATION_ATTRIBUTE] =
+          String(hangDuration);
+      }
+    }
+
+    const occurrenceId: string = ObjectID.generateTimeOrdered().toString();
+
+    /*
+     * One iOS crash, two reports (#9923): KSCrash's and MetricKit's of the
+     * same crash on the same install (AppleCrashMatch). The second is kept,
+     * under the first one's exception, as evidence of the same crash -
+     * named as a repeat of it - and counted nowhere: the counts read only
+     * occurrences that repeat none, and its exception is not counted again.
+     */
+    let repeats: RegisteredAppleCrash | null = null;
+
+    if (faultKind === MobileAppFaultKind.Crash) {
+      const signature: AppleCrashSignature | null =
+        AppleCrashRegister.buildSignature({
+          attributes: finalAttributes,
+          stackTrace: extracted.stackTrace,
+          exceptionType: extracted.exceptionType,
+          time: data.timeDate,
+        });
+
+      if (signature) {
+        exceptionAttributes[APPLE_CRASH_REPORTER_ATTRIBUTE] =
+          signature.reporter;
+
+        repeats = await AppleCrashRegister.pairOrRecord({
+          projectId: data.projectId,
+          primaryEntityId: data.primaryEntityId,
+          signature,
+          occurrence: {
+            id: occurrenceId,
+            fingerprint: fingerprints.fingerprint,
+            fingerprintV2: fingerprints.fingerprintV2,
+            fingerprintCandidates: fingerprints.fingerprintCandidates,
+          },
+        });
+
+        if (repeats) {
+          exceptionAttributes[APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE] =
+            repeats.occurrenceId;
+        }
+      }
+    }
+
+    /*
+     * And the install it happened on, from the log's resource (#9716): a
+     * mobile app's crash-free installs counts the installs of its crashes
+     * as it counts their sessions.
+     */
+    const rowAttributes: JSONObject = withAppInstallationId({
+      attributes: exceptionAttributes,
+      from: finalAttributes,
+    });
+
     data.dbExceptions.push({
-      _id: ObjectID.generateTimeOrdered().toString(),
+      _id: occurrenceId,
       createdAt: ingestionTimestamp,
       projectId: data.projectId.toString(),
       primaryEntityId: data.primaryEntityId.toString(),
@@ -1914,20 +2308,46 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        * attribute bag below deliberately keeps none of the log's.
        */
       userId: readExceptionUserId([finalAttributes]),
-      fingerprint: fingerprint,
-      fingerprintV2: fingerprintV2,
+      // A repeat is filed under the exception its first report is.
+      fingerprint: repeats ? repeats.fingerprint : fingerprints.fingerprint,
+      fingerprintV2: repeats
+        ? repeats.fingerprintV2
+        : fingerprints.fingerprintV2,
+      ...(repeats
+        ? repeats.fingerprintCandidates
+          ? { fingerprintCandidates: repeats.fingerprintCandidates }
+          : {}
+        : { fingerprintCandidates: fingerprints.fingerprintCandidates }),
+      // The first report of a crash moves its exception, never a repeat.
+      ...(!repeats && fingerprints.fingerprintRekeys
+        ? { fingerprintRekeys: fingerprints.fingerprintRekeys }
+        : {}),
+      duplicateOf: repeats ? repeats.occurrenceId : "",
       spanName: "",
       release: release,
       environment: environment,
       parsedFrames: extracted.parsedFrames || "[]",
-      attributes: exceptionAttributes,
-      attributeKeys: TelemetryUtil.getAttributeKeys(exceptionAttributes),
+      attributes: rowAttributes,
+      attributeKeys: TelemetryUtil.getAttributeKeys(rowAttributes),
       retentionDate: data.retentionDateDb,
     });
 
+    // A repeat is the same crash: its exception is not seen again.
+    if (repeats) {
+      return;
+    }
+
     data.pendingExceptionUpserts.push({
-      fingerprint: fingerprint,
-      fingerprintV2: fingerprintV2,
+      fingerprint: fingerprints.fingerprint,
+      fingerprintV2: fingerprints.fingerprintV2,
+      fingerprintCandidates: fingerprints.fingerprintCandidates,
+      ...(fingerprints.fingerprintRekeys
+        ? { fingerprintRekeys: fingerprints.fingerprintRekeys }
+        : {}),
+      // A pair a rule split before #10434 is recorded from it (#10618).
+      ...(fingerprints.fingerprintsOfStoredText
+        ? { fingerprintsOfStoredText: fingerprints.fingerprintsOfStoredText }
+        : {}),
       projectId: data.projectId,
       primaryEntityId: data.primaryEntityId,
       primaryEntityType: data.serviceMetadata.primaryEntityType,
@@ -1947,6 +2367,126 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       ...(release ? { release: release } : {}),
       ...(environment ? { environment: environment } : {}),
     });
+  }
+
+  /*
+   * Whether the scrub rules changed a record: its body, or any of its
+   * attributes. A rule writes a new value in place of each one it changes,
+   * and copies a list or a map it changes (ScrubNestedValues), so an
+   * attribute it left alone is the very value that arrived.
+   */
+  /*
+   * THE EXCEPTION AS THE RULES LEFT IT BEFORE #11030.
+   *
+   * Since #11030 a Phone Number or SSN rule hides what Data Security finds
+   * - an international number, a Social Security number set apart by dots,
+   * one in another script's digits - beside its own pattern's matches.
+   * Before #10434 an exception found in a log was grouped by what the rules
+   * left of it, and it is still found by that: read here as the rules left
+   * it then (withOwnPhoneAndSsnPatterns), from the record as it arrived,
+   * through the same pipelines and the same way, so an occurrence still
+   * finds it. Counted nowhere and told to no vault: only read. Null when the
+   * project has no Phone Number or SSN rule, or the rules leave the
+   * exception as they do now (`stored`).
+   */
+  private static storedByEarlierRules(data: {
+    arrivedRow: JSONObject;
+    scrubRules: Array<CompiledScrubRule<LogScrubRule>>;
+    pipelines: Array<LoadedPipeline>;
+    severityNumber: number;
+    stored: ExtractedLogException;
+  }): ExtractedLogException | null {
+    const earlierRules: Array<CompiledScrubRule<LogScrubRule>> | null =
+      withOwnPhoneAndSsnPatterns(data.scrubRules);
+
+    if (!earlierRules) {
+      return null;
+    }
+
+    // Its own copy: a rule changes the attributes in place.
+    const scrubbed: JSONObject = LogScrubRuleService.scrubLog(
+      {
+        ...data.arrivedRow,
+        attributes: mergeOwnValues<JSONValue>(
+          (data.arrivedRow["attributes"] as JSONObject) || {},
+        ),
+      },
+      earlierRules,
+      null,
+      { countValues: false },
+    );
+    const row: JSONObject =
+      data.pipelines.length > 0
+        ? LogPipelineService.processLog(scrubbed, data.pipelines)
+        : scrubbed;
+    const earlier: ExtractedLogException | null =
+      LogExceptionExtractor.extractFromLogRecord({
+        body: (row["body"] as string) || "",
+        attributes: (row["attributes"] as JSONObject) || {},
+        severityNumber: data.severityNumber,
+        hasTraceAndSpan: Boolean(row["traceId"]) && Boolean(row["spanId"]),
+      });
+
+    if (
+      !earlier ||
+      ((earlier.message || "") === (data.stored.message || "") &&
+        (earlier.stackTrace || "") === (data.stored.stackTrace || "") &&
+        (earlier.exceptionType || "") === (data.stored.exceptionType || ""))
+    ) {
+      return null;
+    }
+
+    return earlier;
+  }
+
+  private static scrubChangedRecord(
+    arrived: JSONObject,
+    scrubbed: JSONObject,
+  ): boolean {
+    if (arrived["body"] !== scrubbed["body"]) {
+      return true;
+    }
+
+    const arrivedAttributes: JSONObject =
+      (arrived["attributes"] as JSONObject) || {};
+    const scrubbedAttributes: JSONObject =
+      (scrubbed["attributes"] as JSONObject) || {};
+    const keys: Array<string> = Object.keys(arrivedAttributes);
+
+    if (keys.length !== Object.keys(scrubbedAttributes).length) {
+      return true;
+    }
+
+    for (const key of keys) {
+      if (arrivedAttributes[key] !== scrubbedAttributes[key]) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /*
+   * An iOS app's crash or hang with its stack trace named by its dSYMs
+   * (AppleSymbolication, #9922); as it was when none resolves it.
+   */
+  private static async symbolicated(data: {
+    projectId: ObjectID;
+    exception: ExtractedLogException;
+  }): Promise<ExtractedLogException> {
+    if (!data.exception.stackTrace) {
+      return data.exception;
+    }
+
+    const symbolicated: string | null =
+      await AppleSymbolication.symbolicateStackTrace({
+        projectId: data.projectId,
+        stackTrace: data.exception.stackTrace,
+      });
+
+    return symbolicated
+      ? LogExceptionExtractor.withStackTrace(data.exception, symbolicated)
+      : data.exception;
   }
 
   /*
@@ -1998,6 +2538,20 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
     }
 
     return parsed;
+  }
+
+  /*
+   * The SeverityNumber a log record's severityText names, for a record that
+   * sets no number (issue #8248): the spec's short names and their numbered
+   * steps, and the spellings other logging systems write, in any case and
+   * with spaces around them - the one table Fluent ingest and the severity
+   * remapper read too (LOG_SEVERITY_NUMBER_BY_TEXT, issue #8425). Anything
+   * else - text that names no severity, or a value that is not text - is
+   * UNSPECIFIED (0), as a record with neither field is: a severity is never
+   * guessed from a word that does not name one.
+   */
+  public static severityNumberFromText(severityText: unknown): number {
+    return logSeverityNumberFromText(severityText);
   }
 
   /*
@@ -2198,19 +2752,6 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
   }
 
   private static getSeverityText(severityNumber: number): LogSeverity {
-    if (severityNumber >= 1 && severityNumber <= 4) {
-      return LogSeverity.Trace;
-    } else if (severityNumber >= 5 && severityNumber <= 8) {
-      return LogSeverity.Debug;
-    } else if (severityNumber >= 9 && severityNumber <= 12) {
-      return LogSeverity.Information;
-    } else if (severityNumber >= 13 && severityNumber <= 16) {
-      return LogSeverity.Warning;
-    } else if (severityNumber >= 17 && severityNumber <= 20) {
-      return LogSeverity.Error;
-    } else if (severityNumber >= 21 && severityNumber <= 24) {
-      return LogSeverity.Fatal;
-    }
-    return LogSeverity.Unspecified;
+    return logSeverityFromNumber(severityNumber);
   }
 }

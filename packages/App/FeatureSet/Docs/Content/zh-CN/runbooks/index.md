@@ -1,6 +1,6 @@
 # Runbook 概览
 
-Runbook 是可重复使用的响应流程：一份由手动步骤和自动步骤组成的有序列表，你可以在事件、警报或计划维护事件上运行它。它把“现在该怎么办？”的讨论变成一份清单，任何值班人员都能在凌晨 3 点照着执行，脚本、API 调用和审批都已事先写好。Runbook 面向处理事件的值班工程师，以及将这种响应自动化的平台团队。
+Runbook 是可重复使用的响应流程：一份由手动步骤和自动步骤组成的有序列表，你可以在事件、警报或维护事件上运行它。它把“现在该怎么办？”的讨论变成一份清单，任何值班人员都能在凌晨 3 点照着执行，脚本、API 调用和审批都已事先写好。Runbook 面向处理事件的值班工程师，以及将这种响应自动化的平台团队。如需在 Runbook、工作流、剧本和 AI 规则之间做选择，请参阅 [该用哪一个？](/docs/introduction/which-one#工作流运行手册剧本还是-ai-规则)。
 
 :::cards
 - [编写 Runbook](/docs/runbooks/authoring): 创建 Runbook 并编写其步骤。
@@ -40,11 +40,13 @@ HTTP 和 AI 步骤在 OneUptime Worker 上运行。Bash、SSH 和 kubectl 步骤
 
 ## 核心概念
 
+OneUptime 各处使用的词都收录在 [术语表](/docs/introduction/glossary) 中。
+
 | 概念 | 含义 |
 | --- | --- |
 | **运行手册** | 模板。一个有名称、可重复使用的流程，包含有序的步骤列表和 **运行此 Runbook** 开关。 |
 | **步骤** | Runbook 中的一项。它有类型（Manual、JavaScript、HTTP request、Bash、SSH、kubectl 或 AI）、标题、描述和与类型相关的设置。 |
-| **Runbook 规则** | 一条规则，自动将一个或多个 Runbook 关联到符合其条件（监视器、严重性、标签、监视器标签、标题或描述）的事件、警报或计划维护事件。 |
+| **Runbook 规则** | 一条规则，自动将一个或多个 Runbook 关联到符合其条件（监视器、严重性、标签、监视器标签、标题或描述）的事件、警报或维护事件。 |
 | **执行** | Runbook 的一次运行。在规则触发、有人在事件上点击 **运行 Runbook** 或在 Runbook 本身上点击 **立即运行** 时创建。它保存步骤的快照以及每个步骤的状态和输出。 |
 | **快照** | 保存在每次执行中的 Runbook 步骤的冻结副本。之后编辑 Runbook 不会改写过去运行的历史。 |
 | **Runner** | 你在自己基础设施中的主机上运行的小型代理。它运行指定它的 JavaScript、Bash、SSH 和 kubectl 步骤。也称为 Runbook 代理。 全局 Runner 是 OneUptime 为所有项目运行的 Runner，除非项目有默认 Runner，它运行未指定任何 Runner 的 JavaScript 步骤。 |
@@ -72,7 +74,7 @@ HTTP 和 AI 步骤在 OneUptime Worker 上运行。Bash、SSH 和 kubectl 步骤
 | 方式 | 位置 | 执行关联到 |
 | --- | --- | --- |
 | Runbook 规则 | **事件** 、 **警报** 或 **计划维护** → **规则** → **Runbook 规则** | 新的事件、警报或计划维护事件 |
-| **运行 Runbook** | 事件、警报或计划维护事件的 **运行手册** 页面 | 该事件、警报或计划维护事件 |
+| **运行 Runbook** | 事件、警报或维护事件的 **运行手册** 页面 | 该事件、警报或维护事件 |
 | **立即运行** | Runbook 的 **概览** 页面 | 无：一次临时运行 |
 | AI 规则 | 参见 [AI SRE](/docs/ai/ai-sre) | 事件或警报 |
 | Runbook 的计划 | Runbook 的 **触发器** 页面，参见 [Runbook 触发器](/docs/runbooks/triggers#按计划运行) | 无：一次无人值守的运行 |
@@ -96,7 +98,7 @@ Runbook 位于 **产品** 下的 **仪表板与自动化** 分组中。
 | Runbook 的 **设置** | 在不删除 Runbook 的情况下关闭 **运行此 Runbook** 。 |
 | **运行手册 → 执行** | 项目中所有 Runbook 的所有运行。 |
 | **运行手册 → Runbook 代理** | 安装运行手册步骤所运行的 [Runner](/docs/runbooks/agents)。 |
-| **运行手册 → 设置** | 管理每个 Runbook 都可以 [使用](/docs/runbooks/variables) 的 **全局变量** ，以及为新 Runbook 添加所有者和标签的 **所有者规则** 和 **标签规则** 。 |
+| **运行手册 → 设置** | 管理每个 Runbook 都可以 [使用](/docs/runbooks/variables) 的 **全局变量** ，以及为新 Runbook 添加所有者和标签的 **所有者规则** 和 **标签规则** 。 **规则审计日志** 列出这些规则和每个产品的运行手册规则由谁、在何时创建、更改或删除。 |
 | **事件 / 警报 / 计划维护 → 规则 → Runbook 规则** | 创建自动启动 Runbook 的规则。 |
 | 事件、警报或维护事件 → **运行手册** | 查看与之关联的执行，并点击 **运行 Runbook** 启动新的执行。 |
 
@@ -105,11 +107,9 @@ Runbook 自己的侧边菜单按如下方式组织页面。默认只展开**基�
 | 部分 | 页面 |
 | --- | --- |
 | **基础** | **概览**、**步骤** |
-| **日志** | **执行** |
-| **所有者** | **所有者** |
 | **设置** | **触发器**、**变量**、**设置** |
-| **开发者** | **Terraform**、**API**、**CLI**、**AI 助手** |
-| **高级** | **审计日志**、**删除运行手册** |
+| **开发者** | **Terraform**、**Crossplane**、**API**、**CLI**、**AI 助手** |
+| **高级** | **执行**、**所有者**、**审计日志**、**删除运行手册** |
 
 ## 完整示例
 
@@ -167,6 +167,7 @@ Runbooks:    [DB primary failover]
 - **[值班策略](/docs/on-call/schedules)** 决定呼叫谁。Runbook 决定这个人醒来后做什么。
 - Slack 和 Microsoft Teams 等 **[工作区连接](/docs/workspace-connections/slack)** 是发布更新的 HTTP 请求步骤的天然目标。
 - **[状态页面](/docs/status-pages/index)** 常常作为面向客户的 Runbook 中的一个 Manual 步骤来更新。
+- **[OneUptime AI](/docs/ai/ai-sre#将奏效的修复保存为运行手册)** 会根据自己奏效的修复编写 Runbook：在已验证的修复上点击 **保存为运行手册**，会保存已运行的步骤，并在你审核之前保持关闭。
 
 ## 后续步骤
 

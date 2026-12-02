@@ -12,10 +12,15 @@ import {
   READ_INTERVAL_FIELD_KEY,
   READ_SCOPE_FIELD_KEY,
 } from "Common/Types/CloudConnection/CloudConnectionCatalog";
-import { CloudConnectionAwsRoleSetup } from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
+import {
+  CloudConnectionAwsRoleSetup,
+  CloudConnectionCommandSettings,
+} from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
 import { CloudConnectionTestResult } from "Common/Types/CloudConnection/CloudConnectionTest";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -33,16 +38,20 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import {
   Translator,
   composedValue,
+  formatList,
   translatableTerm,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
+  Fragment,
   FunctionComponent,
   MutableRefObject,
   ReactElement,
   useRef,
   useState,
 } from "react";
+import FleetBaselineAlertsPanel from "../../Recommendations/FleetBaselineAlertsPanel";
+import { enableMissingFleetBaselineAlerts } from "../../Recommendations/FleetBaselineAlertsUtil";
 import { runCloudConnectionTest } from "./CloudConnectApi";
 import {
   ACCESS_STEP_ID,
@@ -54,21 +63,26 @@ import {
   applyCloudConnectionPaste,
   cloudConnectionTestBody,
   configFieldName,
+  getCommandSettingFields,
+  getCredentialsMoreFields,
   getMissingCloudConnectionFields,
   getPastedFieldTitles,
   getReadScopeField,
   isCredentialValueField,
   readCloudConnectionForm,
   readFormAuthMethod,
-  readFormScope,
+  readFormCommandSettings,
   readFormText,
   secretFieldName,
 } from "./CloudConnectionForm";
 import CloudConnectionTestPanel from "./CloudConnectionTestPanel";
 import {
+  CloudTemplate,
   PASTE_HOLDS_NOTHING,
   PASTE_NOTHING_YET,
   PASTE_STILL_MISSING,
+  drawCloudTemplate,
+  getCloudReadIntervalRaisedWords,
 } from "./CloudConnectionWords";
 import CloudSetupCommand from "./CloudSetupCommand";
 
@@ -76,10 +90,16 @@ import CloudSetupCommand from "./CloudSetupCommand";
  * Connect a cloud account, or edit a connection. The cloud is picked from
  * its tile, so the form is that cloud's own, one question a step:
  *
- *   Access       the one command that creates read-only access, run in the
+ *   Access       the one command that creates the access, run in the
  *                cloud's own browser terminal (AWS CloudShell, Azure Cloud
  *                Shell, Google Cloud Shell) - and for AWS, a role (nothing
- *                secret stored) or an access key;
+ *                secret stored) or an access key. Every setting the command
+ *                is written from is asked here, with it: what to read
+ *                above it, and Data Security's two settings folded under
+ *                it under More fields. The command follows them as they
+ *                change, so what a person picks is what the command they
+ *                run grants (#10336) - edit included, where it starts from
+ *                the connection's own;
  *   Credentials  what the command printed, pasted once, for every cloud and
  *                every way in: the values are read out of it - a role's
  *                ARN, a key and its secret, a Google Cloud key out of
@@ -93,6 +113,12 @@ import CloudSetupCommand from "./CloudSetupCommand";
  * Secrets are write-only: on edit a secret left blank keeps the stored
  * one; the server merges what is sent over what it stores.
  */
+
+/*
+ * The id of the first step's More fields: its own, so it opens and closes
+ * apart from the Credentials step's.
+ */
+export const COMMAND_SETTINGS_SECTION_ID: string = "cloud-connection-command";
 
 export interface ComponentProps {
   provider: CloudProvider;
@@ -146,11 +172,21 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | undefined>(undefined);
   // The step on screen: the test runs by itself when it is the Test step.
   const [stepId, setStepId] = useState<string | undefined>(undefined);
+  // Pre-checked opt-out baseline alerts for new cloud connections (#11672).
+  const [enableBaselineAlerts, setEnableBaselineAlerts] =
+    useState<boolean>(true);
+  const [baselineOnCallPolicyIds, setBaselineOnCallPolicyIds] = useState<
+    Array<ObjectID>
+  >([]);
 
   // The test reads the form as it is when the button is pressed.
   const latestValues: MutableRefObject<JSONObject> = useRef<JSONObject>({});
   const moreFields: FormFieldCollapsibleSection<JSONObject> = useRef(
     getAdvancedFormSection<JSONObject>(),
+  ).current;
+  // The first step's own More fields, under its command: what it is written from.
+  const commandMoreFields: FormFieldCollapsibleSection<JSONObject> = useRef(
+    getAdvancedFormSection<JSONObject>({ id: COMMAND_SETTINGS_SECTION_ID }),
   ).current;
   /*
    * The values the paste filled in, folded under it: folded they say what
@@ -185,6 +221,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     return (
       <Modal
         title={title}
+        isTitleTranslated={true}
         isBodyLoading={true}
         modalWidth={ModalWidth.Medium}
         onClose={props.onClose}
@@ -276,6 +313,83 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     });
   }
 
+  /*
+   * A setting most people leave alone, as a field folded under More fields
+   * on its step - a dropdown with its options and default.
+   */
+  const foldedSettingField: (
+    field: CloudConnectionField,
+    stepId: string,
+    section: FormFieldCollapsibleSection<JSONObject>,
+  ) => Field<JSONObject> = (
+    field: CloudConnectionField,
+    stepId: string,
+    section: FormFieldCollapsibleSection<JSONObject>,
+  ): Field<JSONObject> => {
+    return {
+      field: { [configFieldName(field.key)]: true },
+      title: field.title,
+      description: field.description,
+      stepId,
+      fieldType: fieldTypeFor(field),
+      required: false,
+      disableSpellCheck: true,
+      ...(field.placeholder ? { placeholder: field.placeholder } : {}),
+      ...(field.type === "dropdown"
+        ? {
+            dropdownOptions: (field.options || []).map(
+              (option: { label: string; value: string }): DropdownOption => {
+                return { label: option.label, value: option.value };
+              },
+            ),
+          }
+        : {}),
+      ...(field.defaultValue !== undefined
+        ? { defaultValue: field.defaultValue }
+        : {}),
+      /*
+       * Raised, it says what becomes of the monitors made from its
+       * resources' Recommendations: each keeps its window (#10028).
+       */
+      ...(isEditing && field.key === READ_INTERVAL_FIELD_KEY
+        ? {
+            getFooterElement: (
+              values: FormValues<JSONObject>,
+            ): ReactElement | undefined => {
+              const words: CloudTemplate | undefined =
+                getCloudReadIntervalRaisedWords({
+                  definition,
+                  savedValue: (props.connection?.config || {})[
+                    READ_INTERVAL_FIELD_KEY
+                  ],
+                  chosenValue: readFormText(
+                    (values as JSONObject)[
+                      configFieldName(READ_INTERVAL_FIELD_KEY)
+                    ] as JSONValue | undefined,
+                  ),
+                });
+
+              return words ? (
+                <div
+                  className="mt-2 text-sm text-amber-700"
+                  data-testid="cloud-connection-read-interval-raised"
+                >
+                  {drawCloudTemplate(translator, words)}
+                </div>
+              ) : undefined;
+            },
+          }
+        : {}),
+      collapsibleSection: section,
+    };
+  };
+
+  /*
+   * The command, written from the settings the form would save - what to
+   * read above it, Data Security's two settings and AWS's Block addresses
+   * in AWS WAF folded under it - so it grants what is picked, and is drawn
+   * again as they change.
+   */
   fields.push({
     field: { setupCommand: true },
     title: "",
@@ -284,16 +398,32 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     required: false,
     hideOptionalLabel: true,
     getCustomElement: (values: FormValues<JSONObject>): ReactElement => {
+      const settings: CloudConnectionCommandSettings = readFormCommandSettings(
+        definition,
+        values as JSONObject,
+        defaultMethod,
+      );
+
       return (
         <CloudSetupCommand
           definition={definition}
           method={methodOf(values as JSONObject)}
-          scope={readFormScope(definition, values as JSONObject, defaultMethod)}
+          scope={settings.scope}
+          dataSecurity={settings.dataSecurity}
+          dataSecurityResponse={settings.dataSecurityResponse}
+          wafBlocklist={settings.wafBlocklist}
+          securityCaseChecks={settings.securityCaseChecks}
+          savingsActions={settings.savingsActions}
           roleSetup={props.awsRoleSetup}
         />
       );
     },
   });
+
+  // Under it, the settings it is written from that most people leave alone.
+  for (const field of getCommandSettingFields(definition)) {
+    fields.push(foldedSettingField(field, ACCESS_STEP_ID, commandMoreFields));
+  }
 
   /*
    * Step 2: what the command printed. Every cloud and every way in asks
@@ -377,11 +507,12 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
 
       return translator.translateTemplate(PASTE_STILL_MISSING, {
         fields: composedValue((inSentence: Translator): string => {
-          return missing
-            .map((field: CloudConnectionField): string => {
+          return formatList(
+            missing.map((field: CloudConnectionField): string => {
               return inSentence.translateText(field.title) || field.title;
-            })
-            .join(", ");
+            }),
+            inSentence,
+          );
         }),
       });
     },
@@ -431,11 +562,12 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
           <span>
             {translator.translateTemplate("Found: {{fields}}", {
               fields: composedValue((inSentence: Translator): string => {
-                return found
-                  .map((fieldTitle: string): string => {
+                return formatList(
+                  found.map((fieldTitle: string): string => {
                     return inSentence.translateText(fieldTitle) || fieldTitle;
-                  })
-                  .join(", ");
+                  }),
+                  inSentence,
+                );
               }),
             })}
           </span>
@@ -526,34 +658,9 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     collapsibleSection: moreFields,
   });
 
-  for (const field of definition.configFields) {
-    if (!field.isAdvanced) {
-      continue;
-    }
-
-    fields.push({
-      field: { [configFieldName(field.key)]: true },
-      title: field.title,
-      description: field.description,
-      stepId: CREDENTIALS_STEP_ID,
-      fieldType: fieldTypeFor(field),
-      required: false,
-      disableSpellCheck: true,
-      ...(field.placeholder ? { placeholder: field.placeholder } : {}),
-      ...(field.type === "dropdown"
-        ? {
-            dropdownOptions: (field.options || []).map(
-              (option: { label: string; value: string }): DropdownOption => {
-                return { label: option.label, value: option.value };
-              },
-            ),
-          }
-        : {}),
-      ...(field.defaultValue !== undefined
-        ? { defaultValue: field.defaultValue }
-        : {}),
-      collapsibleSection: moreFields,
-    });
+  // The rest of the settings most people leave alone (not the command's).
+  for (const field of getCredentialsMoreFields(definition)) {
+    fields.push(foldedSettingField(field, CREDENTIALS_STEP_ID, moreFields));
   }
 
   // Step 3: a sign-in and a count of what there is to monitor.
@@ -576,44 +683,59 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         });
 
       return (
-        <CloudConnectionTestPanel
-          definition={definition}
-          readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
-            definition,
-            readFormText(
-              (values as JSONObject)[
-                configFieldName(READ_INTERVAL_FIELD_KEY)
-              ] as JSONValue | undefined,
-            ),
+        <Fragment>
+          <CloudConnectionTestPanel
+            definition={definition}
+            readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
+              definition,
+              readFormText(
+                (values as JSONObject)[
+                  configFieldName(READ_INTERVAL_FIELD_KEY)
+                ] as JSONValue | undefined,
+              ),
+            )}
+            disabledReason={
+              missing.length > 0
+                ? translator.translateTemplate("Fill in {{fields}} to test.", {
+                    fields: composedValue((inSentence: Translator): string => {
+                      return formatList(
+                        missing.map((field: CloudConnectionField): string => {
+                          return (
+                            inSentence.translateText(field.title) || field.title
+                          );
+                        }),
+                        inSentence,
+                      );
+                    }),
+                  })
+                : undefined
+            }
+            autoStart={stepId === TEST_STEP_ID}
+            isEditing={isEditing}
+            runTest={(): Promise<CloudConnectionTestResult> => {
+              return runCloudConnectionTest(
+                cloudConnectionTestBody({
+                  definition,
+                  values: latestValues.current,
+                  connection: props.connection,
+                  fallbackMethod: defaultMethod,
+                }),
+              );
+            }}
+          />
+          {!isEditing && stepId === TEST_STEP_ID ? (
+            <FleetBaselineAlertsPanel
+              resourceType={MonitorRecommendationResourceType.CloudResource}
+              resourceContext={{ cloudProvider: definition.provider }}
+              isEnabled={enableBaselineAlerts}
+              onEnabledChange={setEnableBaselineAlerts}
+              onCallPolicyIds={baselineOnCallPolicyIds}
+              onOnCallPolicyIdsChange={setBaselineOnCallPolicyIds}
+            />
+          ) : (
+            <></>
           )}
-          disabledReason={
-            missing.length > 0
-              ? translator.translateTemplate("Fill in {{fields}} to test.", {
-                  fields: composedValue((inSentence: Translator): string => {
-                    return missing
-                      .map((field: CloudConnectionField): string => {
-                        return (
-                          inSentence.translateText(field.title) || field.title
-                        );
-                      })
-                      .join(", ");
-                  }),
-                })
-              : undefined
-          }
-          autoStart={stepId === TEST_STEP_ID}
-          isEditing={isEditing}
-          runTest={(): Promise<CloudConnectionTestResult> => {
-            return runCloudConnectionTest(
-              cloudConnectionTestBody({
-                definition,
-                values: latestValues.current,
-                connection: props.connection,
-                fallbackMethod: defaultMethod,
-              }),
-            );
-          }}
-        />
+        </Fragment>
       );
     },
   });
@@ -653,6 +775,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
   return (
     <BasicFormModal<JSONObject>
       title={title}
+      isTitleTranslated={true}
       // What arrives once it is connected, in the reader's words.
       description={definition.summary}
       name={
@@ -706,6 +829,19 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
               model,
               modelType: CloudConnection,
             });
+
+            if (enableBaselineAlerts) {
+              try {
+                await enableMissingFleetBaselineAlerts({
+                  resourceType: MonitorRecommendationResourceType.CloudResource,
+                  context: { cloudProvider: definition.provider },
+                  onCallPolicyIds: baselineOnCallPolicyIds,
+                  translator,
+                });
+              } catch {
+                // Best-effort: never fail saving the cloud connection if baseline alerts cannot be created yet.
+              }
+            }
           }
 
           setIsLoading(false);

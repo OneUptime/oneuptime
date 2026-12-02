@@ -1,4 +1,4 @@
-# Kontinuierliches Profiling
+# Profile
 
 Kontinuierliches Profiling zeigt, wofür Ihre Anwendung CPU-Zeit und Arbeitsspeicher verwendet, Funktion für Funktion. OneUptime bietet eine **Pyroscope-kompatible Ingest-API**: Alles, was an einen Pyroscope-Server senden kann – der eBPF-Profiler von Grafana Alloy oder ein Pyroscope-SDK für Ihre Sprache –, kann auch an OneUptime senden, und Sie lesen das Ergebnis als Flame-Graphs neben Ihren Protokollen, Metriken und Traces.
 
@@ -11,7 +11,7 @@ Kontinuierliches Profiling zeigt, wofür Ihre Anwendung CPU-Zeit und Arbeitsspei
 
 ## So funktioniert es
 
-Ein Profiler tastet Ihre Prozesse ab und lädt alle paar Sekunden ein Profil mit Ihrem Ingestion-Schlüssel an den Endpunkt `/pyroscope` von OneUptime hoch. OneUptime speichert jedes Profil unter dem Dienst, den es nennt, und zeichnet es unter **Leistungsprofile** als Flame-Graph.
+Ein Profiler tastet Ihre Prozesse ab und lädt alle paar Sekunden ein Profil mit Ihrem Ingestion-Schlüssel an den Endpunkt `/pyroscope` von OneUptime hoch. OneUptime speichert jedes Profil unter dem Dienst, den es nennt, und zeichnet es unter **Profile** als Flame-Graph.
 
 ```mermaid title="Wie Profile zu OneUptime gelangen"
 flowchart TB
@@ -35,11 +35,11 @@ Sie brauchen einen Telemetrie-Ingestion-Schlüssel vom Typ **Server**. Falls Sie
 
 Gehen Sie zu **Produkte → Projekteinstellungen**, öffnen Sie im Seitenmenü **Telemetrie & APM** und wählen Sie **Ingestion-Schlüssel**.
 
-![Die Seite der Telemetrie-Ingestion-Schlüssel in den Projekteinstellungen](/docs/static/images/TelemetryIngestionKeys.png)
+![Die Liste „Ingestion-Schlüssel“, „Ingestion-Schlüssel erstellen“ ist markiert](screen:ingestion-keys)
 
 ### Einen Schlüssel erstellen
 
-Klicken Sie auf **Aufnahmeschlüssel erstellen**. Im Dialog ist der Name des Schlüssels bereits ausgefüllt und **Server** gewählt – die Art Schlüssel, mit der eine Anwendung oder ein Collector sendet –; klicken Sie also auf **Aufnahmeschlüssel erstellen**, um ihn anzulegen, oder benennen Sie ihn vorher um.
+Klicken Sie auf **Ingestion-Schlüssel erstellen**. Im Dialog ist der Name des Schlüssels bereits ausgefüllt und **Server** gewählt – die Art Schlüssel, mit der eine Anwendung oder ein Collector sendet –; klicken Sie also auf **Ingestion-Schlüssel erstellen**, um ihn anzulegen, oder benennen Sie ihn vorher um.
 
 ### Das Geheimnis kopieren
 
@@ -270,7 +270,7 @@ Ein gültiges Token liefert `200` mit `{"valid": true, ...}`, und sein `keyType`
 
 ### Die Profilseite öffnen
 
-Gehen Sie im OneUptime-Dashboard zu **Produkte → Performance-Profile**. Mit dem Erfassungsintervall von Alloy von 15 Sekunden (oder dem Upload-Intervall der SDKs von 10 bis 15 Sekunden) erscheinen die ersten Profile und ihre Flame-Graphs innerhalb von ein, zwei Minuten nach dem Start des Agents.
+Gehen Sie im OneUptime-Dashboard zu **Produkte → Profile**. Mit dem Erfassungsintervall von Alloy von 15 Sekunden (oder dem Upload-Intervall der SDKs von 10 bis 15 Sekunden) erscheinen die ersten Profile und ihre Flame-Graphs innerhalb von ein, zwei Minuten nach dem Start des Agents.
 
 ### Den Dienst prüfen
 
@@ -283,13 +283,26 @@ Setzen Sie beim .NET-Profiler für eine Minute `DD_TRACE_DEBUG=1` in der Anwendu
 
 ## Profile in OneUptime erkunden
 
-**Produkte → Performance-Profile** öffnet den Profiler auf seiner **Übersicht**. Er antwortet in Worten, bevor ein Diagramm kommt: wohin die Zeit geht („Bei checkout entfielen 42% der CPU-Zeit auf JSON.parse.“) und, wenn die meistbeschäftigte Funktion zu einer Bibliothek oder zur Laufzeit gehört, welche Funktion Ihres eigenen Codes am meisten beansprucht, mit dem Bibliotheks- und Laufzeitcode, den sie aufruft. Wählen Sie oben einen Dienst, eine Profilart, für die er Daten hat (**CPU-Zeit**, **Echtzeit**, **Arbeitsspeicher**, **Allokationen**, **Sperren** oder **Goroutines**, oder einen Typ unter **Weitere Profiltypen**), und ein Zeitfenster.
+**Produkte → Profile** öffnet den Profiler auf seiner **Übersicht**. Er antwortet in Worten, bevor ein Diagramm kommt: wohin die Zeit geht („Bei checkout entfielen 42% der CPU-Zeit auf JSON.parse.“) und, wenn die meistbeschäftigte Funktion zu einer Bibliothek oder zur Laufzeit gehört, welche Funktion Ihres eigenen Codes am meisten beansprucht, mit dem Bibliotheks- und Laufzeitcode, den sie aufruft. Wählen Sie oben einen Dienst, eine Profilart, für die er Daten hat (**CPU-Zeit**, **Echtzeit**, **Arbeitsspeicher**, **Allokationen**, **Sperren** oder **Goroutines**, oder einen Typ unter **Weitere Profiltypen**), und ein Zeitfenster.
 
 | Karte | Was sie zeigt |
 | --- | --- |
 | **Wohin die CPU-Zeit geht** | Alle Profile im Zeitfenster, zu einem Flame-Graph zusammengeführt. Je breiter ein Frame, desto größer sein Anteil. Klicken Sie auf einen Frame, um hineinzuzoomen. |
 | **Funktionen** | Die Funktionen, die am meisten beanspruchen, sortiert nach **Eigen** (die Zeit im eigenen Code der Funktion), **Gesamt** (mit allem, was sie aufruft) oder **Ihr Code** (Ihre eigenen Funktionen, jeweils mit dem Bibliotheks- und Laufzeitcode, den sie aufrufen: die Zeit, die eine Änderung an ihnen zurückgewinnen kann). |
-| **Profilierte Dienste** | Jeder profilierte Dienst, die ausgelastetsten zuerst. Kernel-Threads, die der eBPF-Profiler erfasst, werden ausgeblendet. |
+| **Profilierte Dienste** | Jeder profilierte Dienst, die ausgelastetsten zuerst, jeweils mit dem, wohin seine eigene Zeit geht: sein eigener Code, der am meisten beansprucht. Bei mehreren Diensten und keinem ausgewählten steht diese Karte zuerst. Kernel-Threads, die der eBPF-Profiler erfasst, werden ausgeblendet. |
+
+### Ein Flame-Graph lesen
+
+Ein Flame-Graph führt alle Profile im Zeitfenster zu einem Bild zusammen. Jeder Balken ist eine Funktion: Je breiter er ist, desto größer ist sein Anteil an der Zeit, und die Balken darunter sind die Funktionen, die sie aufruft. **So lesen Sie das** neben dem Titel des Graphen erklärt es direkt auf der Seite.
+
+- **Eigen** ist die Zeit im eigenen Code einer Funktion, **Gesamt** zählt alles hinzu, was sie aufruft. Ein breiter Balken mit wenig darunter erledigt die Arbeit selbst: Beginnen Sie dort.
+- Die Farben zeigen, wessen Code ein Balken ist: **Ihr Code** (orange), **Bibliothek** (blau), **Laufzeit** (grau), **System** (lila) und **Keine Symbole** (hellgrau). Die Liste neben dem Graphen verwendet dieselben Wörter.
+- Ein Balken zeigt den kurzen Namen einer Funktion, etwa `aggregate.(*Builder).Sum`. Fahren Sie mit der Maus darüber, um den vollständigen Namen, die Datei und die Anteile Eigen und Gesamt zu sehen.
+- Klicken Sie auf einen Balken, um hineinzuzoomen, und drücken Sie Esc, um wieder herauszuzoomen.
+
+### Code ohne Symbole
+
+Nativer Code, der ohne Symbole gebaut wurde, erreicht den Profiler nur als Adressen, etwa `0x270675`. Der Flame-Graph fasst sie zu einem Balken **Keine Symbole** unter der aufrufenden Funktion zusammen und gibt unter dem Graphen an, wie viel davon keine Symbole hat. Um diese Funktionen mit Namen zu sehen, behalten Sie die Symbole der Binärdatei: Entfernen Sie sie nicht (bei Go lassen Sie `-ldflags="-s -w"` weg; bei C, C++ und Rust bauen Sie mit Debug-Informationen), oder installieren Sie ihr Debug-Symbol-Paket dort, wo der Profiler läuft.
 
 ### Zwei Zeitfenster vergleichen
 
@@ -309,7 +322,7 @@ Wenn eine Funktion Ihres eigenen Codes mindestens 5 % der Zeit oder des Speicher
 | --- | --- |
 | **Flame-Graph** | Jeder Balken ist eine Funktion im Aufrufstapel, und seine Breite entspricht der verbrauchten Zeit oder den Ressourcen. Klicken Sie auf eine Funktion, um hineinzuzoomen und ihre Aufrufer und Aufgerufenen zu sehen. |
 | **Top-Funktionen** | Die Funktionen des Profils, sortiert nach eigener oder gesamter Zeit. **Nur mein Code** blendet Bibliotheks-Frames aus. |
-| **Diff vs. baseline** | Das Profil im Vergleich mit einem früheren Zeitraum – **vs. vor 1 Stunde**, **vs. gestern** oder **vs. letzte Woche** – mit den Funktionen unter **Am stärksten verschlechtert** und **Am stärksten verbessert**. |
+| **Vergleich mit der Baseline** | Das Profil im Vergleich mit einem früheren Zeitraum – **vs. vor 1 Stunde**, **vs. gestern** oder **vs. letzte Woche** – mit den Funktionen unter **Am stärksten verschlechtert** und **Am stärksten verbessert**. |
 
 **pprof herunterladen** speichert das Profil für lokale Werkzeuge wie `go tool pprof`.
 
@@ -319,7 +332,7 @@ Wenn ein Profil Trace- und Span-IDs trägt (zum Beispiel als Sample-Labels `trac
 
 Der Tab **Profil-Samples** eines Spans enthält auch die Samples der darunter verschachtelten Spans, weil Profiler die CPU-Zeit einer Anfrage oft einem Kind-Span statt dem Anfrage-Span selbst zuordnen.
 
-Die Seite eines Traces verlinkt außerdem auf den Profiler für den Dienst des Traces, für die 15 Minuten davor und danach, wenn dieser Dienst in der Zeit profiliert wurde, und die Seite **Leistungsprofile** eines Dienstes oder Hosts öffnet den Profiler für diesen Dienst oder Host.
+Die Seite eines Traces verlinkt außerdem auf den Profiler für den Dienst des Traces, für die 15 Minuten davor und danach, wenn dieser Dienst in der Zeit profiliert wurde, und die Seite **Profile** eines Dienstes oder Hosts öffnet den Profiler für diesen Dienst oder Host.
 
 ## Langsamen Code mit KI finden und beheben
 
@@ -332,7 +345,7 @@ Eine Funktion Ihres eigenen Codes wird angelegt, wenn ihr Dienst in der letzten 
 
 ### Einschalten
 
-**Produkte → Performance-Profile → KI → Einstellungen** enthält den Schalter **Langsamen Code finden und beheben**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Produkte → Profile → KI → Einstellungen** enthält den Schalter **Langsamen Code finden und beheben**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
 OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
@@ -350,8 +363,8 @@ Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server
 
 ### Sehen, was es getan hat
 
-- **Produkte → Performance-Profile → KI → Einblicke** listet den gefundenen langsamen Code, jeden Befund mit seinen Belegen und **Im Profiler öffnen**.
-- **Produkte → Performance-Profile → KI → Protokolle** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat.
+- **Produkte → Profile → KI → Einblicke** listet den gefundenen langsamen Code, jeden Befund mit seinen Belegen und **Unter Profile öffnen**.
+- **Produkte → Profile → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
 - In Code sagt die Aufgabe, dass OneUptime sie gestartet hat, mit einem Link zu ihrem Befund, und der Pull Request sagt, warum er geöffnet wurde.
 
 ## Datenaufbewahrung

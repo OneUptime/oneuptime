@@ -11,7 +11,10 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
-import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
+import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import {
   REPLAY_BUFFERING_GRACE_MS,
   REPLAY_BUFFERING_RETRY_HINT_MS,
@@ -20,9 +23,10 @@ import {
 import { REPLAY_KEY_SEEK_JL_MS } from "./ReplayKeyboardMap";
 import {
   ReplayClockParts,
-  formatReplayOffset,
-  splitReplayClock,
+  formatReplayOffsetInLanguage,
+  splitReplayClockInLanguage,
 } from "./ReplayTimeFormat";
+import { formatReplayDurationInLanguage } from "./ReplayTimelineMath";
 import {
   REPLAY_ICON_GHOST_BUTTON_CLASS,
   ReplayButtonGroup,
@@ -78,6 +82,27 @@ export const REPLAY_SPEEDS: Array<number> = [0.25, 0.5, 1, 1.5, 2, 3, 4, 8];
 
 export function formatReplaySpeed(speed: number): string {
   return `${speed}x`;
+}
+
+/*
+ * The speed as the button and its menu draw it, its figure written the
+ * reader's way (formatReaderFigure, #7318): "۱٫۵x" in Persian, "1,5x" in
+ * German, "1.5x" in Arabic and English, and formatReplaySpeed's with no
+ * language.
+ */
+export function formatReplaySpeedInLanguage(
+  speed: number,
+  language: string | undefined,
+): string {
+  if (!language || !Number.isFinite(speed)) {
+    return formatReplaySpeed(speed);
+  }
+
+  return `${formatReaderFigure(speed, {
+    decimals: 2,
+    dropTrailingZeros: true,
+    language: language,
+  })}x`;
 }
 
 /* The nearest listed speed, so a persisted odd value still maps to a step. */
@@ -155,6 +180,7 @@ export interface ReplayControlsProps {
 
 type BufferingStage = "hidden" | "pill" | "retry";
 
+/* `label` is an English key: the button looks it up where it draws it. */
 interface PlayButtonCopy {
   label: string;
   icon: IconProp;
@@ -197,6 +223,7 @@ function getPlayButtonCopy(phase: ReplayPhase): PlayButtonCopy {
 const ReplayControls: FunctionComponent<ReplayControlsProps> = (
   props: ReplayControlsProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const {
     phase,
     currentTimeMs,
@@ -240,6 +267,9 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
   }, [isWaiting]);
 
   const playCopy: PlayButtonCopy = getPlayButtonCopy(phase);
+  const playLabel: string | undefined = translator.translateText(
+    playCopy.label,
+  );
 
   const handlePlayClick: () => void = useCallback((): void => {
     if (phase === "error" && onRetry) {
@@ -252,11 +282,7 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
 
   /* ---- Speed: a compact trigger opening a radiogroup (finding 21). ---- */
 
-  const {
-    ref: speedRef,
-    isComponentVisible: isSpeedOpen,
-    setIsComponentVisible: setIsSpeedOpen,
-  } = useComponentOutsideClick(false);
+  const [isSpeedOpen, setIsSpeedOpen] = useState<boolean>(false);
   const speedTriggerRef: React.RefObject<HTMLButtonElement> =
     useRef<HTMLButtonElement>(null);
   const speedRadioRefs: React.MutableRefObject<
@@ -283,7 +309,9 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
 
   /*
    * Arrow keys move the checked radio (the WAI-ARIA radiogroup pattern:
-   * selection follows focus), Escape returns to the trigger.
+   * selection follows focus). Escape is the layer's (LayeredPopover): it
+   * closes the menu, gives the trigger its focus back, and is spent before
+   * the player's window listener reads it as its own.
    */
   const handleSpeedKeyDown: (
     event: React.KeyboardEvent<HTMLDivElement>,
@@ -300,11 +328,6 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
         nextIndex = 0;
       } else if (event.key === "End") {
         nextIndex = REPLAY_SPEEDS.length - 1;
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeSpeed(true);
-        return;
       } else {
         return;
       }
@@ -358,20 +381,40 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
 
   const canSeek: boolean = phase !== "loading" && phase !== "error";
 
-  let waitingCopy: string = "Loading footage";
+  let waitingCopy: string | undefined =
+    translator.translateText("Loading footage");
 
   if (phase === "seeking") {
-    waitingCopy = `Seeking to ${formatReplayOffset(
-      props.pendingSeekMs ?? currentTimeMs,
-    )}`;
+    waitingCopy = translator.translateTemplate("Seeking to {{time}}", {
+      time: formatReplayOffsetInLanguage(
+        props.pendingSeekMs ?? currentTimeMs,
+        translator.language,
+      ),
+    });
   } else if (phase === "loading") {
-    waitingCopy = "Loading the first footage";
+    waitingCopy = translator.translateText("Loading the first footage");
   }
 
-  const clock: ReplayClockParts = splitReplayClock(
+  // In the reader's digits: "۰:۰۰٫۷ / ۰:۳۰" on a Persian page (#7318).
+  const clock: ReplayClockParts = splitReplayClockInLanguage(
     currentTimeMs,
     durationMs,
     isPaused,
+    translator.language,
+  );
+
+  /*
+   * How far the two seek buttons jump, as a length of time in the reader's
+   * language: "10s" in English, "10 Sek." in German, "۱۰ ثانیه" in Persian.
+   * Written from the jump itself, so the label can never disagree with it.
+   */
+  const seekLabel: string = formatReplayDurationInLanguage(
+    REPLAY_KEY_SEEK_JL_MS,
+    translator,
+  );
+  const speedText: string = formatReplaySpeedInLanguage(
+    speed,
+    translator.language,
   );
 
   return (
@@ -379,12 +422,12 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
       data-testid="replay-controls"
       className="flex flex-wrap items-center gap-x-2 gap-y-2"
       role="group"
-      aria-label="Session playback"
+      aria-label={translator.translateText("Session playback")}
     >
       <div
         className="flex flex-wrap items-center gap-x-2 gap-y-2"
         role="group"
-        aria-label="Playback controls"
+        aria-label={translator.translateText("Playback controls")}
       >
         {/*
          * The one filled, round control on the row. Hand-rolled rather than
@@ -407,8 +450,8 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
             },
           )}`}
           onClick={handlePlayClick}
-          aria-label={playCopy.label}
-          title={playCopy.label}
+          aria-label={playLabel}
+          title={playLabel}
         >
           <Icon icon={playCopy.icon} className="h-4 w-4" />
         </button>
@@ -417,7 +460,8 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
           <ReplayToolButton
             dataTestId="replay-seek-back"
             icon={IconProp.Backward}
-            label="10s"
+            label={seekLabel}
+            isLabelTranslated={true}
             isDisabled={!canSeek}
             variant="segment"
             title="Back 10 seconds (J)"
@@ -427,7 +471,8 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
           <ReplayToolButton
             dataTestId="replay-seek-forward"
             trailingIcon={IconProp.Forward}
-            label="10s"
+            label={seekLabel}
+            isLabelTranslated={true}
             isDisabled={!canSeek}
             variant="segment"
             title="Forward 10 seconds (L)"
@@ -444,14 +489,20 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
 
         <ReplayToolbarDivider />
 
-        <div ref={speedRef} className="relative shrink-0">
+        <div className="shrink-0">
           <ReplayToolButton
             ref={speedTriggerRef}
             dataTestId="replay-speed"
-            label={formatReplaySpeed(speed)}
+            label={speedText}
             hasPopup={true}
             isExpanded={isSpeedOpen}
-            ariaLabel={`Playback speed ${formatReplaySpeed(speed)}`}
+            ariaLabel={translator.translateTemplate(
+              "Playback speed {{speed}}",
+              {
+                speed: speedText,
+              },
+            )}
+            isAriaLabelTranslated={true}
             title="Playback speed (< slower, > faster)"
             className="min-w-[3.25rem] tabular-nums"
             onClick={(): void => {
@@ -459,46 +510,64 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
             }}
           />
 
+          {/*
+           * Above its trigger, on the tooltip layer (LayeredPopover): the
+           * transport bar sits at the player's foot, and the player rounds
+           * its corners and goes full screen, so the menu is placed against
+           * the window, never inside the player (#9910).
+           */}
           {isSpeedOpen && (
-            <div
-              role="radiogroup"
-              aria-label="Playback speed"
-              data-testid="replay-speed-menu"
-              className="absolute bottom-full left-0 z-20 mb-1.5 flex min-w-[5.5rem] flex-col gap-0.5 rounded-xl border border-gray-200 bg-white p-1 shadow-lg"
-              onKeyDown={handleSpeedKeyDown}
+            <LayeredPopover
+              anchorRef={speedTriggerRef}
+              onClose={(): void => {
+                closeSpeed(false);
+              }}
+              side="top"
+              gap={6}
             >
-              {REPLAY_SPEEDS.map(
-                (value: number, index: number): ReactElement => {
-                  const isChecked: boolean =
-                    getReplaySpeedIndex(speed) === index;
+              <div
+                role="radiogroup"
+                aria-label={translator.translateText("Playback speed")}
+                data-testid="replay-speed-menu"
+                className="flex min-w-[5.5rem] flex-col gap-0.5 rounded-xl border border-gray-200 bg-white p-1 shadow-lg"
+                onKeyDown={handleSpeedKeyDown}
+              >
+                {REPLAY_SPEEDS.map(
+                  (value: number, index: number): ReactElement => {
+                    const isChecked: boolean =
+                      getReplaySpeedIndex(speed) === index;
 
-                  return (
-                    <button
-                      key={value}
-                      ref={(element: HTMLButtonElement | null): void => {
-                        speedRadioRefs.current[index] = element;
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={isChecked}
-                      tabIndex={isChecked ? 0 : -1}
-                      data-testid={`replay-speed-option-${value}`}
-                      className={`rounded-lg px-2.5 py-1.5 text-left text-xs tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                        isChecked
-                          ? "bg-indigo-600 font-semibold text-white"
-                          : "text-gray-700 hover:bg-gray-100"
-                      }`}
-                      onClick={(): void => {
-                        selectSpeed(value);
-                        closeSpeed(true);
-                      }}
-                    >
-                      {formatReplaySpeed(value)}
-                    </button>
-                  );
-                },
-              )}
-            </div>
+                    return (
+                      <button
+                        key={value}
+                        ref={(element: HTMLButtonElement | null): void => {
+                          speedRadioRefs.current[index] = element;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={isChecked}
+                        tabIndex={isChecked ? 0 : -1}
+                        data-testid={`replay-speed-option-${value}`}
+                        className={`rounded-lg px-2.5 py-1.5 text-left text-xs tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                          isChecked
+                            ? "bg-indigo-600 font-semibold text-white"
+                            : "text-gray-700 hover:bg-gray-100"
+                        }`}
+                        onClick={(): void => {
+                          selectSpeed(value);
+                          closeSpeed(true);
+                        }}
+                      >
+                        {formatReplaySpeedInLanguage(
+                          value,
+                          translator.language,
+                        )}
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+            </LayeredPopover>
           )}
         </div>
 
@@ -511,11 +580,16 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
          * in it to watch), which the tooltip says, so the switch does not
          * look broken the first time one is skipped with it off.
          */}
+        {/*
+         * Looked up here: ReplaySwitch draws its label and title as given.
+         */}
         <ReplaySwitch
           dataTestId="replay-skip-idle"
-          label="Skip idle"
+          label={translator.translateText("Skip idle") || "Skip idle"}
           isChecked={props.isSkipInactiveEnabled}
-          title="Jump past stretches with no user input. Each skip is announced and the idle stretch is drawn on the track. Stretches where the recording paused are always skipped."
+          title={translator.translateText(
+            "Jump past stretches with no user input. Each skip is announced and the idle stretch is drawn on the track. Stretches where the recording paused are always skipped.",
+          )}
           onChange={props.onSkipInactiveChange}
         />
       </div>
@@ -596,7 +670,9 @@ const ReplayControls: FunctionComponent<ReplayControlsProps> = (
             hasPulse={true}
             isHiddenFromScreenReaders={true}
           >
-            {bufferingStage === "retry" ? "Still loading" : waitingCopy}
+            {bufferingStage === "retry"
+              ? translator.translateText("Still loading")
+              : waitingCopy}
           </ReplayPill>
         )}
 

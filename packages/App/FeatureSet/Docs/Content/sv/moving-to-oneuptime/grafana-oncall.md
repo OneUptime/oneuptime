@@ -26,7 +26,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
+- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och Projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
 - **En API-token från Grafana OnCall.** Använd en OnCall-API-token, inte en token från ett Grafana-tjänstkonto. Importen skriver aldrig till Grafana OnCall. Ta bort token när importen är klar.
 - **Din OnCall-API-URL.** OnCalls inställningar visar den bredvid API-tokens. I Grafana Cloud ser den ut som `https://oncall-prod-us-central-0.grafana.net/oncall`. På din egen installation är det adressen till din OnCall-motor.
 
@@ -56,9 +56,9 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | I Grafana OnCall | I OneUptime | Hur |
 | --- | --- | --- |
 | Användare | Projektmedlemmar | Matchas på e-postadress. Alla som inte är med i projektet ännu bjuds in till teamet du väljer. |
-| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. |
-| Scheman | Jourscheman | Varje rotation blir ett lager med samma personer, samma start, samma överlämning och samma jourtimmar, i schemats tidszon, ägt av schemats team. En rotation på ett högre lager går fortfarande före lagren under det. |
-| Eskaleringskedjor | Jourpolicyer | Stegen som aviserar personer, ett team eller den som har jour i ett schema blir eskaleringsregler, och ett vänta-steg blir väntetiden före nästa regel. Ett steg som upprepar kedjan blir policyns upprepningar. |
+| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. Har två team samma namn, förs det andra objektet över med ett nummer, till exempel `Platform 2`, och rapporten visar namnet det skapades med. |
+| Scheman | Jourscheman | Varje rotation blir ett lager med samma personer, samma start, samma överlämning och samma jourtimmar, i schemats tidszon, ägt av schemats team. En rotation på ett högre lager går fortfarande före lagren under det. Har två scheman samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
+| Eskaleringskedjor | Jourpolicyer | Stegen som aviserar personer, ett team eller den som har jour i ett schema blir eskaleringsregler, och ett vänta-steg blir väntetiden före nästa regel. Ett steg som upprepar kedjan blir policyns upprepningar. Har två eskaleringskedjor samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
 
 Rotationer på samma lager som har jour samtidigt, och en rotation som sätter flera personer i jour på en gång, blir var sitt OneUptime-schema, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade schemat larmar alla.
 
@@ -77,16 +77,19 @@ En import skapar högst 2 000 poster: högst 500 personer, 200 team, 200 joursch
 
 I OneUptime Cloud visas poster som ditt abonnemang inte omfattar som inte överförda, med det abonnemang de kräver.
 
-En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och projektadministratörer ser förloppet och rapporten för varje import.
+En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och Projektadministratörer ser förloppet och rapporten för varje import.
 
 ## Slutför bytet
 
 :::steps
 ### Kontrollera jourschemana
-Öppna varje schema under **Jourtjänst** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
+Öppna varje schema under **Jour** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
 
 ### Se till att alla kan larmas
-Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jourtjänst** > **Beredskap** visar vem som inte kan nås än.
+Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jour** > **Beredskap** visar vem som inte kan nås än.
+
+### Skicka ett testlarm
+Välj **Testa den här policyn** i rapporten för att larma en överförd policy en gång, utan en incident: varje meddelande säger TEST. Med flera policyer väljer du först en.
 
 ### Fortsätt dina incidentnummer
 Om ditt team hänvisar till incidenter med nummer, låt numren i OneUptime börja efter ditt sista i Grafana OnCall: under **Incidenter** > **Inställningar** > **Numrering** sätter du **Nästa incidentnummer** på kortet **Nästa nummer** till numret efter det. Ett nummer betyder då aldrig två olika incidenter.

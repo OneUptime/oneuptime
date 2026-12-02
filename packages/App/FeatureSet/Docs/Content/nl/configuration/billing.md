@@ -35,7 +35,7 @@ De [prijzenpagina](https://oneuptime.com/pricing) vergelijkt de abonnementen.
 ## Voordat u begint
 
 - **OneUptime Cloud.** De sectie **Facturering en facturen** van **Projectinstellingen** bestaat alleen in OneUptime Cloud en is bij het begin ingeklapt: klik op de titel om die te openen.
-- **Een rol die de facturering mag lezen.** Project Owners, mensen met **Manage Billing** en de drie factureringsrollen lezen elke factureringspagina. Zie [Wie wat mag](#wie-wat-mag).
+- **Een rol die de facturering mag lezen.** Projecteigenaren, mensen met **Manage Billing** en de drie factureringsrollen lezen elke factureringspagina. Zie [Wie wat mag](#wie-wat-mag).
 
 ## Uw abonnement en plaatsen
 
@@ -82,8 +82,7 @@ Klik op de kaart **Betaalmethoden** op **Betaalmethode toevoegen**.
 Vul de betaalgegevens in en klik op **Save payment method**. De methode die u toevoegt, wordt de standaard, en het toevoegen ervan zet betalen naar gebruik aan. Uw abonnement verandert er niet door.
 :::
 
-- **Instellen als standaard** maakt een andere methode uit de lijst de methode waarvan facturen worden afgeschreven.
-- **Re-sync Autopay**, bij de standaardmethode, herstelt een verlenging die nog een oudere kaart belast.
+- **Instellen als standaard** maakt een andere methode uit de lijst degene waarop facturen en abonnementsverlengingen worden belast.
 - Het project houdt minstens één betaalmethode: voeg een andere toe voordat u de laatste verwijdert.
 
 ## Factuuradres en factuurmail
@@ -106,7 +105,7 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 
 ## Gebruiksgeschiedenis
 
-**Projectinstellingen → Facturering en facturen → Gebruiksgeschiedenis** toont de telemetrie die het project heeft verstuurd, één rij per product, service en dag:
+**Projectinstellingen → Telemetrie & APM → Gebruik** toont hoeveel telemetrie het project heeft verstuurd, per dag, signaal en resource: zie [Telemetriegebruik](/docs/telemetry/usage). Op OneUptime Cloud vermeldt de lijst **Geschiedenis van telemetriegebruik** daar ook wat elke dag kostte, één rij per product, service en dag:
 
 | Kolom | Wat die toont |
 | --- | --- |
@@ -117,7 +116,9 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 | **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard. |
 | **Totale kosten** | Wat het kostte, in Amerikaanse dollars. |
 
-Het gebruik van een dag verschijnt zodra de dag voorbij is. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.
+Het gebruik van een dag verschijnt zodra de dag voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.
+
+Om minder te versturen, gooit een [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) de logboeken en spans die u nooit leest weg voordat ze worden opgeslagen, en wat het weggooit, wordt niet gefactureerd. Voordat u er een opslaat, zegt het formulier hoeveel van de telemetrie van de afgelopen dag het selecteert, en wat het zou wegnemen van de monitors, dashboards, SLO's en Beveiligingsgebeurtenissen die dezelfde records lezen: zie [Wat een filter zou wegnemen](/docs/telemetry/drop-filters-and-scrub-rules#wat-een-filter-zou-wegnemen).
 
 ## Vooruitbetaalde saldi
 
@@ -125,32 +126,32 @@ Sms-berichten, oproepen, WhatsApp- en Telegram-berichten worden uit het saldo va
 
 | Saldo | Waar |
 | --- | --- |
-| Sms, oproepen, WhatsApp en Telegram | **Projectinstellingen → Meldingen → Meldingsinstellingen** |
+| Sms, oproepen, WhatsApp en Telegram | **Projectinstellingen → Meldingen → Meldingskanalen** |
 | OneUptime AI | **Projectinstellingen → AI → AI-tegoeden** |
 
 :::steps
-### Nu bijvullen
+### Nu geld toevoegen
 
-Klik op de kaart **Huidig saldo** van de pagina op **Saldo bijvullen**. Vul een bedrag van $20 tot $1,000 in en klik op **Bijvullen**. Het bedrag wordt van de kaart van het project afgeschreven.
+Klik op de kaart **Huidig saldo** van de pagina op **Aan saldo toevoegen**. Vul een bedrag van $20 tot $1,000 in en klik op **Aan saldo toevoegen**. Het bedrag wordt van de kaart van het project afgeschreven.
 
 ### Of automatisch laten bijvullen
 
 Klik op de kaart **Automatisch bijvullen** op **Automatisch bijvullen bewerken** en zet **Automatisch opwaarderen inschakelen** aan. Het staat bij het begin uit. Staat het aan, dan vult OneUptime $20 bij zodra het saldo tot $10 daalt, of de bedragen die u kiest.
 :::
 
-Als een saldo niet kan betalen, wordt het bericht niet verstuurd of stopt OneUptime AI, en krijgen de eigenaren van het project een e-mail. Zie [Als een oproep niet wordt verstuurd](/docs/on-call/escalation-rules#wanneer-een-oproep-niet-wordt-verstuurd) en [Als de AI-tegoeden op zijn](/docs/ai/ai-sre#als-het-ai-tegoed-op-is).
+Als een saldo niet kan betalen, wordt het bericht niet verstuurd of stopt OneUptime AI, en krijgen de Projecteigenaren een e-mail. Zie [Als een oproep niet wordt verstuurd](/docs/on-call/escalation-rules#wanneer-een-oproep-niet-wordt-verstuurd) en [Als de AI-tegoeden op zijn](/docs/ai/ai-sre#als-het-ai-tegoed-op-is).
 
 ## Wie wat mag
 
 | Om | Het vraagt |
 | --- | --- |
-| De factureringspagina's te lezen: het abonnement, facturen, gebruik, saldi en betaalmethoden | Project Owner, **Manage Billing**, **Factureringsbeheerder**, **Factureringslid** of **Factureringskijker** |
-| Een factuur te downloaden | Project Owner, Project Admin, **Manage Billing**, **Read Invoices**, **Factureringsbeheerder** of **Factureringslid** |
-| Het factuuradres en de factuurmail te wijzigen | Project Owner, **Manage Billing**, **Factureringsbeheerder** of **Factureringslid** |
-| Sms, oproepen, WhatsApp of Telegram aan of uit te zetten | Project Owner, **Manage Billing** of **Factureringsbeheerder** |
-| Een betaalmethode toe te voegen | Project Owner, **Manage Billing** of **Create Payment Method** |
-| Een factuur te betalen | Project Owner, **Manage Billing** of **Edit Invoices** |
-| Het abonnement te wijzigen, een saldo bij te vullen of automatisch bijvullen te wijzigen | Project Owner of **Manage Billing** |
+| De factureringspagina's te lezen: het abonnement, facturen, gebruik, saldi en betaalmethoden | Projecteigenaar, **Manage Billing**, **Factureringsbeheerder**, **Factureringslid** of **Factureringskijker** |
+| Een factuur te downloaden | Projecteigenaar, Projectbeheerder, **Manage Billing**, **Read Invoices**, **Factureringsbeheerder** of **Factureringslid** |
+| Het factuuradres en de factuurmail te wijzigen | Projecteigenaar, **Manage Billing**, **Factureringsbeheerder** of **Factureringslid** |
+| Sms, oproepen, WhatsApp of Telegram aan of uit te zetten | Projecteigenaar, **Manage Billing** of **Factureringsbeheerder** |
+| Een betaalmethode toe te voegen | Projecteigenaar, **Manage Billing** of **Create Payment Method** |
+| Een factuur te betalen | Projecteigenaar, **Manage Billing** of **Edit Invoices** |
+| Het abonnement te wijzigen, geld aan een saldo toe te voegen of automatisch bijvullen te wijzigen | Projecteigenaar of **Manage Billing** |
 
 Een knop die u niet mag gebruiken, verschijnt vergrendeld en zegt wie het wel mag. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index#teams) voor de factureringsrollen.
 
@@ -172,7 +173,13 @@ In OneUptime Cloud hebben deze beheerinstellingen een abonnement nodig. Een pagi
 
 ## Het abonnement opzeggen
 
-Om niet meer voor een project te betalen, verwijdert u het: de facturering stopt wanneer het is verwijderd. Zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
+Om niet meer voor plaatsen te betalen, zet u het project over op het gratis abonnement. Klik op de kaart **Abonnement opzeggen** op **Overstappen op gratis abonnement**: OneUptime vertelt wat er op het gratis abonnement stopt, en zet het project over wanneer u nogmaals op **Overstappen op gratis abonnement** klikt. Zoals bij elke abonnementswijziging is daarvoor een Projecteigenaar of **Manage Billing** nodig, en een betaalmethode.
+
+- **Er wordt niets verwijderd.** Uw monitors, incidenten, statuspagina's en hun geschiedenis blijven. Functies die het gratis abonnement niet bevat, werken niet meer, en werken weer wanneer u teruggaat naar een abonnement dat ze bevat.
+- **Gebruik wordt nog steeds gefactureerd.** Betalen naar gebruik gaat door op het gratis abonnement: de telemetrie die uw services sturen, en elke monitor die geen handmatige monitor is. Stop met het sturen van telemetrie en verwijder de monitors die u niet meer nodig hebt om ook die kosten te stoppen.
+- **Vragen over uw factuur?** Klik op dezelfde kaart op **Contact opnemen met support** om te schrijven naar support@oneuptime.com.
+
+Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
 
 ## Problemen oplossen
 
@@ -188,8 +195,8 @@ Een project met onbetaalde facturen wordt inactief, en wordt verwijderd als ze o
 Het project heeft nog geen betaalmethode. Voeg er een toe en wijzig daarna het abonnement.
 :::
 
-:::details De gebruiksgeschiedenis is leeg
-Gebruik wordt per dag geteld, en een dag verschijnt zodra die voorbij is. Een project dat geen telemetrie heeft verstuurd, heeft geen rijen.
+:::details Geschiedenis van telemetriegebruik is leeg
+Gebruik wordt per dag geteld, en een dag verschijnt zodra die voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Een project dat geen telemetrie heeft verstuurd, heeft geen rijen.
 :::
 
 ## Volgende stappen

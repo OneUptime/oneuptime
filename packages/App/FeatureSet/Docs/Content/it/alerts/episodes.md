@@ -20,12 +20,15 @@ flowchart TB
     open -->|Sì| join["Vi entra"]
     open -->|No| reopen(["Uno risolto entro la<br/>finestra di riapertura?"])
     reopen -->|Sì| reopened["Lo riapre"]
-    reopen -->|No| created["Apre un<br/>nuovo episodio"]
+    reopen -->|No| enough(["Abbastanza avvisi<br/>corrispondenti in corso?"])
+    enough -->|Sì| created["Apre un nuovo episodio<br/>con tutti gli avvisi"]
+    enough -->|Non ancora| waits["Attende da solo"]
 ```
 
 - **Le condizioni della regola** decidono a quali avvisi si applica. Una regola senza condizioni si applica a ogni nuovo avviso.
-- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa gravità, lo stesso titolo, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
+- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa gravità, lo stesso titolo, quelli dei servizi che si chiamano a vicenda nella mappa dei servizi, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
 - **La finestra temporale** decide per quanto tempo un episodio continua ad accettare avvisi. Se è attiva, un avviso entra solo se arriva entro la finestra dall'ultimo avviso dell'episodio. Se è disattivata, gli avvisi corrispondenti continuano a entrare finché l'episodio non è risolto.
+- **Attendi altri avvisi** decide quando si apre un nuovo episodio. Se è disattivato, come quando parte una nuova regola, il primo avviso corrispondente ne apre uno. Se è attivo, un avviso attende da solo finché non sono in corso tanti avvisi corrispondenti del suo gruppo quanti ne avete impostati, e poi si apre un solo episodio con tutti questi avvisi. Vedere [Aprire un episodio solo per più avvisi](#aprire-un-episodio-solo-per-più-avvisi).
 
 Il raggruppamento avviene quando un avviso viene creato. Una regola aggiunta oggi raggruppa gli avvisi creati dopo di essa; non raggruppa di nuovo quelli già presenti.
 
@@ -38,12 +41,13 @@ Andate in **Avvisi → Regole → Regole di raggruppamento**. La sezione **Regol
 
 ### Partire da un modello
 
-Un progetto senza regole di raggruppamento vede quattro regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
+Un progetto senza regole di raggruppamento vede cinque regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
 
 | Modello                                             | Raggruppa                                                                 | Finestra temporale |
 | --------------------------------------------------- | ------------------------------------------------------------------------- | ------------------ |
 | **Raggruppa gli avvisi dello stesso monitor**       | Un episodio per monitor                                                   | 30 minuti          |
 | **Raggruppa gli avvisi che avvengono insieme**      | Un episodio condiviso, qualunque sia il monitor                           | 10 minuti          |
+| **Raggruppa gli avvisi dei servizi collegati** | Un episodio per i servizi che si chiamano a vicenda nella mappa dei servizi | 30 minuti          |
 | **Raggruppa gli avvisi per gravità**                | Un episodio per gravità                                                   | 30 minuti          |
 | **Raggruppa le ripetizioni dello stesso avviso**    | Un episodio per titolo dell'avviso, ignorando numeri e maiuscole          | 1 ora              |
 
@@ -52,7 +56,7 @@ Un progetto senza regole di raggruppamento vede quattro regole pronte invece di 
 :::steps
 #### Rispondere a come raggruppare
 
-Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Tutto insieme**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
+Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Tutto insieme**, **Servizi collegati**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
 
 #### Impostare la finestra temporale
 
@@ -60,7 +64,7 @@ Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola 
 
 #### Combinare i campi, per Personalizzato
 
-**Personalizzato** aggiunge un passaggio **Raggruppa per** con cinque interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso** e **Raggruppa per etichette monitor**. Le etichette raggruppano in base al loro insieme esatto.
+**Personalizzato** aggiunge un passaggio **Raggruppa per** con sei interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor** e **Raggruppa per servizi collegati**. Le etichette raggruppano in base al loro insieme esatto.
 
 #### Restringere il campo
 
@@ -72,10 +76,32 @@ Tutto il resto che una regola può fare è compresso sotto **Altri campi**, alla
 | Gruppo                             | Impostazioni                                                                                               |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | **Reperibilità e proprietà**       | **Policy di reperibilità** da eseguire quando la regola apre un episodio, e **Proprietari dell'episodio**. |
-| **Ciclo di vita dell'episodio**    | **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, ciascuno un interruttore con i suoi minuti. |
+| **Ciclo di vita dell'episodio**    | **Attendi altri avvisi**, un interruttore con un numero, poi **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, ciascuno un interruttore con i suoi minuti. |
 | **Dettagli**                       | La **Descrizione** della regola, il **Template di titolo episodio**, il **Template di descrizione episodio** e le **Etichette episodio**. |
 
 Le regole vengono controllate dall'alto verso il basso dell'elenco, e vince la prima corrispondenza: trascinate una regola per cambiarne la posizione. Mettete le regole specifiche sopra quelle generiche. La colonna **Raggruppamento** dell'elenco dice in una frase che cosa fa ogni regola, ad esempio «Un episodio per monitor».
+
+### Aprire un episodio solo per più avvisi
+
+**Attendi altri avvisi**, sotto **Ciclo di vita dell'episodio**, tiene un avviso isolato fuori dagli episodi. Attivatelo e indicate quanti: **Apri un episodio quando 3 avvisi corrispondenti sono in corso**, da 2 a 100.
+
+- **Fino ad allora, ogni avviso attende da solo.** Un avviso che non trova un episodio aperto del suo gruppo in cui entrare, né uno risolto da riaprire, non apre nulla ed esegue solo le proprie policy di reperibilità, come un avviso a cui non corrisponde nessuna regola.
+- **Poi si apre un solo episodio con tutti questi avvisi.** L'avviso che raggiunge il numero apre l'episodio con ogni avviso che attendeva. L'episodio prende titolo, monitor e gravità dal primo di essi e sale al più grave, e gli avvisi successivi vi entrano come di consueto.
+- **Contano solo gli avvisi in corso.** Uno risolto nel frattempo è concluso, quindi un monitor che continua a guastarsi e a riprendersi non apre mai un episodio da solo. Mentre **Raggruppa solo gli avvisi che arrivano ravvicinati** è attivo, gli avvisi devono anche essere arrivati entro la sua finestra l'uno dall'altro.
+- **Il conteggio è per gruppo.** Con **Tutto insieme** contano tutti gli avvisi corrispondenti, quindi un episodio si apre solo per un guasto che fa scattare più monitor contemporaneamente. Con **Monitor**, l'episodio di un monitor si apre quando quel monitor ha più avvisi in corso.
+
+La colonna **Raggruppamento** dell'elenco dice «Apre un episodio quando 3 avvisi corrispondenti sono in corso». Tramite l'API e Terraform sono `enableMinimumAlertCount` e `minimumAlertCount`.
+
+### Raggruppare gli avvisi dei servizi collegati
+
+Quando un servizio si guasta, anche i servizi che lo chiamano iniziano a fallire, e ognuno genera un avviso sul proprio monitor. **Servizi collegati** riunisce questi avvisi in un unico episodio, usando la [mappa dei servizi](/docs/telemetry/topology) che OneUptime disegna dalle vostre tracce.
+
+- I servizi di un avviso sono quelli collegati a esso in **Risorse interessate** e quelli collegati al suo monitor.
+- Un avviso si unisce a un episodio aperto della regola quando uno dei suoi servizi è, chiama o è chiamato da un servizio di un avviso già presente, così un guasto che si propaga resta in un solo episodio.
+- Collegato significa a una chiamata di distanza: due servizi che chiamano solo lo stesso database o la stessa API esterna non sono collegati, altrimenti una dipendenza chiamata da metà dei vostri servizi metterebbe ogni avviso in un unico episodio.
+- Un avviso senza servizio viene raggruppato per il suo monitor, come fa **Monitor**.
+
+Una chiamata non vista da 30 giorni esce dalla mappa dei servizi, e con essa il collegamento. La colonna **Raggruppamento** dell'elenco dice «Gli avvisi dei servizi collegati condividono un unico episodio». Tramite l'API e Terraform è `groupByConnectedServices`.
 
 ## Titoli degli episodi
 
@@ -115,14 +141,15 @@ flowchart TB
     grouped -->|"Entra in un episodio"| none["Non parte altro"]
 ```
 
-- **Un nuovo episodio** esegue le **Policy di reperibilità** della regola, più quelle di qualsiasi regola corrispondente nella scheda **Episode Rules** di **Avvisi → Regole → Regole di reperibilità**.
+- **Un nuovo episodio** esegue le **Policy di reperibilità** della regola, più quelle di qualsiasi regola corrispondente nella scheda **Regole degli episodi** di **Avvisi → Regole → Regole di reperibilità**.
 - **Un avviso che entra in un episodio aperto** esegue solo le proprie policy. Quelle dell'episodio non vengono eseguite di nuovo.
+- **Un avviso che attende altri avvisi** esegue anch'esso solo le proprie policy. Quando **Attendi altri avvisi** è attivo e le policy della regola sono le uniche che chiamano, un avviso isolato non chiama nessuno finché non ce ne sono abbastanza in corso.
 - **Rispondere alla chiamata di un episodio** riconosce l'episodio, e con esso ogni avviso al suo interno.
 
 > [!TIP]
 > Per chiamare una volta per problema anziché una volta per avviso, mettete le policy di reperibilità sulle vostre regole di raggruppamento e toglietele dagli avvisi: dai criteri del monitor, dal modulo di creazione e dalle vostre regole di reperibilità degli avvisi.
 
-Anche i proprietari dell'episodio vengono informati: **Episodio di avviso creato**, **Stato dell'episodio di avviso modificato** e **Avviso aggiunto all'episodio di avviso** sono attivi via e-mail per impostazione predefinita, in **Impostazioni utente → Impostazioni notifiche**, nella scheda **Avvisi**. I **Proprietari dell'episodio** della regola diventano proprietari di ogni episodio che apre, e vengono notificati come qualsiasi altro proprietario.
+Anche i proprietari dell'episodio vengono informati: **Episodio di avviso creato**, **Stato dell'episodio di avviso modificato** e **Avviso aggiunto all'episodio di avviso** sono attivi via e-mail per impostazione predefinita, in **Impostazioni utente → Impostazioni notifiche**, nella scheda **Avvisi**. I **Proprietari dell'episodio** della regola diventano proprietari di ogni episodio che apre, e vengono notificati come qualsiasi altro proprietario. Vengono aggiunti prima che Slack e Microsoft Teams siano informati dell'episodio, così una regola di notifica che chiede chi è il proprietario di un episodio ne pubblica il messaggio di creazione.
 
 ## Creare un episodio a mano
 
@@ -139,7 +166,7 @@ In **Dettagli episodio**, compilate il **Titolo** e, se volete, una **Gravità a
 
 In **Reperibilità e proprietari**, scegliete una **Policy di reperibilità** da eseguire quando l'episodio viene creato, e i suoi **Proprietari**. Poi fate clic su **Crea episodio**.
 
-Ogni team di cui siete membri è a un clic sotto **Proprietari**, e il riepilogo elenca le regole del proprietario che ne aggiungeranno altri.
+Ogni team di cui siete membri è a un clic sotto **Proprietari**, e il riepilogo elenca le regole del proprietario che ne aggiungeranno altri. I proprietari che scegliete, quelli delle regole del proprietario e le etichette delle regole delle etichette che corrispondono vengono aggiunti prima che Slack e Microsoft Teams siano informati dell'episodio, così anche una regola di notifica che chiede chi è il proprietario di un episodio, o come è etichettato, lo pubblica.
 
 ### Aggiungere gli avvisi
 
@@ -152,15 +179,14 @@ Un episodio creato da voi non ha una regola di raggruppamento, quindi l'elenco m
 
 | Sezione del menu laterale | Pagine                                                                      |
 | ------------------------- | --------------------------------------------------------------------------- |
-| **Panoramica** | **Panoramica**, **Cronologia stato** |
-| **Indagine** | **Descrizione**, **Causa principale**, **Note di rimedio** |
-| **Team** | **Proprietari** |
-| **Avvisi** | **Avvisi dei membri** |
-| **Note** | **Note private** |
-| **Sviluppatori** | **Terraform**, **API**, **CLI**, **Assistenti IA** |
-| **Avanzato** | **Registri di audit**, **Elimina episodio** |
+| **Panoramica** | **Panoramica**, **Cronologia stato**, **Avvisi dei membri**, **Proprietari** |
+| **Indagine** | **Descrizione**, **Causa principale**, **Rimedio**, **Note private** |
+| **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA** |
+| **Avanzato** | **Log di audit**, **Elimina episodio** |
 
-**Sviluppatori** e **Avanzato** partono compresse. Nella **Panoramica**, l'intestazione indica i **Proprietari** dell'episodio, prima i team, e il primo riquadro, **Creato**, dice quando è stato creato l'episodio — **Automaticamente**, quando l'ha aperto una regola di raggruppamento. La scheda **Cosa è successo** apre la pagina — la descrizione dell'episodio e la sua **Causa principale** — poi **Alerts in this episode** e il **Feed episodio**, accanto alla scheda **Dettagli episodio**: il suo numero, stato, gravità, numero di avvisi, regola di raggruppamento e policy di reperibilità. La sua intestazione ha **Riconosci** e **Risolvi**, e **Sposta l'episodio in** nel menu **⋯**.
+**Sviluppatori** e **Avanzato** partono compresse. Nella **Panoramica**, l'intestazione indica i **Proprietari** dell'episodio, prima i team, e il primo riquadro, **Creato**, dice quando è stato creato l'episodio — **Automaticamente**, quando l'ha aperto una regola di raggruppamento. La scheda **Cosa è successo** apre la pagina — la descrizione dell'episodio e la sua **Causa principale** — poi **Avvisi in questo episodio** e il **Feed episodio**, accanto alla scheda **Dettagli episodio**: il suo numero, stato, gravità, numero di avvisi, regola di raggruppamento e policy di reperibilità. La sua intestazione ha **Riconosci** e **Risolvi**, e **Sposta l'episodio in** nel menu **⋯**.
+
+La pagina **Causa principale** traccia le metriche dietro l'episodio accanto alla sua causa principale: quelle del suo primo avviso, il primo creato, come le traccia la scheda della telemetria della sua **Panoramica**, attorno all'inizio dell'episodio e con i suoi momenti segnati, così potete leggerle su qualsiasi intervallo attorno all'episodio mentre scrivete perché è successo. Quando quell'avviso non ha conservato un'istantanea di un controllo delle metriche (uno creato a mano su un monitor di metriche, per esempio), la pagina traccia le metriche di quel monitor come il monitor le legge ora, e lo dice.
 
 **Avvisi → Episodi attivi** elenca gli episodi non ancora risolti, e il badge accanto li conta.
 

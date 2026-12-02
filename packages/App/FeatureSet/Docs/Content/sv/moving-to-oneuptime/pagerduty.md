@@ -25,7 +25,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
+- **Ett OneUptime-projekt och rätten att skapa det du för över.** Projektägare och Projektadministratörer kan föra över allt. Andra roller kan också köra en import och föra över de typer av poster de får skapa. Resten visas som inte överfört, med orsaken.
 - **En skrivskyddad REST-API-nyckel från PagerDuty.** Administratörer och kontoägare i PagerDuty kan skapa en. Importen skriver aldrig till PagerDuty, så nyckeln behöver bara läsåtkomst.
 - **Din PagerDuty-region.** Om du loggar in på en adress som slutar på `eu.pagerduty.com` finns ditt konto i Europa. Annars finns det i USA.
 
@@ -55,9 +55,9 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | I PagerDuty | I OneUptime | Hur |
 | --- | --- | --- |
 | Användare | Projektmedlemmar | Matchas på e-postadress. Alla som inte är med i projektet ännu bjuds in till teamet du väljer. |
-| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. |
-| Scheman | Jourscheman | Varje lager blir ett lager med samma personer, samma start, samma passlängd och samma begränsningar, i schemats tidszon, ägt av schemats team. Lagren behåller sin ordning, så ett högre lager går fortfarande före lagren under det. |
-| Eskaleringspolicyer | Jourpolicyer | Varje eskaleringsregel blir en eskaleringsregel som larmar samma scheman och användare och eskalerar efter samma fördröjning. Policyns upprepningar blir jourpolicyns upprepningar. |
+| Team | Team | Skapas med sina medlemmar. Ett team vars namn projektet redan har används som det är, och dess medlemmar lämnas orörda. Har två team samma namn, förs det andra objektet över med ett nummer, till exempel `Platform 2`, och rapporten visar namnet det skapades med. |
+| Scheman | Jourscheman | Varje lager blir ett lager med samma personer, samma start, samma passlängd och samma begränsningar, i schemats tidszon, ägt av schemats team. Lagren behåller sin ordning, så ett högre lager går fortfarande före lagren under det. Har två scheman samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
+| Eskaleringspolicyer | Jourpolicyer | Varje eskaleringsregel blir en eskaleringsregel som larmar samma scheman och användare och eskalerar efter samma fördröjning. Policyns upprepningar blir jourpolicyns upprepningar. Har två eskaleringspolicyer samma namn, förs det andra objektet över med ett nummer, till exempel `Primary 2`, och rapporten visar namnet det skapades med. |
 | Tjänster | Tjänster | Skapas i tjänstekatalogen, ägda av sitt team. En tjänst som är avstängd i PagerDuty är inte markerad från början. |
 
 Ett PagerDuty-schema förblir ett OneUptime-schema: dess lager går före varandra på samma sätt som i PagerDuty. Ett lager vars pass inte är ett helt antal timmar förs över med passen avrundade till timmen, och förhandsgranskningen säger det.
@@ -77,16 +77,19 @@ En import skapar högst 2 000 poster: högst 500 personer, 200 team, 200 joursch
 
 I OneUptime Cloud visas poster som ditt abonnemang inte omfattar som inte överförda, med det abonnemang de kräver.
 
-En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och projektadministratörer ser förloppet och rapporten för varje import.
+En förhandsgranskning sparas i en dag. Bara den som läste kontot kan markera objekt och starta importen. Projektägare och Projektadministratörer ser förloppet och rapporten för varje import.
 
 ## Slutför bytet
 
 :::steps
 ### Kontrollera jourschemana
-Öppna varje schema under **Jourtjänst** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
+Öppna varje schema under **Jour** > **Jourscheman** och kontrollera vem som har jour nu och vem som är näst på tur.
 
 ### Se till att alla kan larmas
-Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jourtjänst** > **Beredskap** visar vem som inte kan nås än.
+Inbjudna personer accepterar sin inbjudan och lägger sedan till ett telefonnummer, en e-postadress eller mobilappen att larmas på. **Jour** > **Beredskap** visar vem som inte kan nås än.
+
+### Skicka ett testlarm
+Välj **Testa den här policyn** i rapporten för att larma en överförd policy en gång, utan en incident: varje meddelande säger TEST. Med flera policyer väljer du först en.
 
 ### Fortsätt dina incidentnummer
 Om ditt team hänvisar till incidenter med nummer, låt numren i OneUptime börja efter ditt sista i PagerDuty: under **Incidenter** > **Inställningar** > **Numrering** sätter du **Nästa incidentnummer** på kortet **Nästa nummer** till numret efter det. Ett nummer betyder då aldrig två olika incidenter.

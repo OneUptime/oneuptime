@@ -32,7 +32,7 @@ Hvert minut tæller OneUptime de spans, der matcher monitorens filtre og started
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Eller filtrér i trace-explorer de spans, du vil have besked om, og klik på **Opret monitor** (klokken) i dens værktøjslinje: den nye monitor holder fra starten øje med explorerens tjenester, statusser, span-navn og attributter.
+Gå til **Monitorer**, og klik på **Opret monitor**. Eller filtrér i trace-explorer de spans, du vil have besked om, og klik på **Opret monitor** (klokken) i dens værktøjslinje: den nye monitor holder fra starten øje med explorerens tjenester, statusser, span-navn og attributter. En tjenestes fane **Spor** har den samme knap, og dens monitor holder øje med den tjeneste.
 
 ### Vælg Traces
 
@@ -40,7 +40,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og vælger **Spor** 
 
 ### Vælg, hvad monitoren skal fortælle dig om
 
-Under **Hvad skal denne overvågning fortælle dig om?** vælger du **For mange fejlede forespørgsler** eller **Forespørgsler udebliver**. Hvert valg udfylder de spans, der skal holdes øje med, og reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte dem op.
+Under **Hvad skal denne monitor fortælle dig om?** vælger du **For mange fejlede forespørgsler** eller **Forespørgsler udebliver**. Hvert valg udfylder de spans, der skal holdes øje med, og reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte dem op.
 
 ### Vælg de spans, der skal tælles
 
@@ -48,7 +48,7 @@ I **Spans at holde øje med** angiver du **Span-status** og **Span-navnet indeho
 
 ### Indsnævr dem (valgfrit)
 
-Åbn **Flere felter** for at filtrere efter telemetritjeneste, infrastrukturentitet eller attribut.
+Åbn **Flere felter** for at filtrere efter telemetritjeneste, infrastrukturentitet eller attribut, for kun at tælle de spans, der varede mindst en given tid, eller for at udløse én advarsel pr. værdi af en attribut med **Gruppér efter attributter**.
 
 ### Sig, hvornår der skal advares
 
@@ -73,11 +73,13 @@ Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens 
 | **Span-status** | Spans med en af de valgte statusser: **Ikke angivet**, **Ok** eller **Fejl**. | Tom: alle statusser |
 | **Span-navnet indeholder** | Spans, hvis navn indeholder denne tekst, uden forskel på store og små bogstaver. | Tom: alle spans |
 | **Tidsvindue** (i **Hvornår der advares**) | Spans, der startede inden for de seneste 5 sekunder op til de seneste 24 timer. | **Seneste 5 minutter** |
-| **Filtrér efter telemetritjeneste** (under **Flere felter**) | Spans fra en af de valgte tjenester. | Tom: alle tjenester |
+| **Filtrer efter tjeneste** (under **Flere felter**) | Spans fra en af de valgte tjenester. | Tom: alle tjenester |
 | **Filtrér efter infrastrukturenhed** (under **Flere felter**) | Spans fra en af de valgte værter, pods, containere og andre entiteter. | Tom: alle entiteter |
 | **Filtrér efter attributter** (under **Flere felter**) | Spans, hvis attributter opfylder alle betingelser. Hver betingelse har sin egen operator, såsom "er lig med" eller "indeholder". | Tom: ingen betingelse |
+| **Varer mindst (ms)** (under **Flere felter**) | Spans, der varede så længe eller længere, i millisekunder, f.eks. 5000 for en koldstart på fem sekunder. | Tom: enhver varighed |
+| **Gruppér efter attributter** (under **Flere felter**) | Ikke et filter: én optælling, og én advarsel eller hændelse, pr. kombination af disse attributters værdier. Se [Én advarsel pr. gruppe](#én-advarsel-pr-gruppe). | Tom: alle matchende spans tælles samlet |
 
-Alle de filtre, du angiver, skal matche, før et span tælles.
+Alle de filtre, du angiver, skal matche, før et span tælles. De spans, der ligger bag en advarsel eller en hændelse, som monitoren åbner, vises med de samme filtre, **Varer mindst (ms)** inkluderet som et filter på **Varighed**, så det er præcis de spans, den talte.
 
 ### Span-statuskoder
 
@@ -99,9 +101,17 @@ Hvis du vil have vellykkede forespørgsler vist som OK, skal du tilføje en trac
 
 Hver statusændring registreres med sin årsag på monitorens **Statustidslinje**.
 
+## Én advarsel pr. gruppe
+
+Når **Gruppér efter attributter** er angivet, tæller monitoren de matchende spans pr. kombination af attributternes værdier, og hver gruppe udløser sin egen advarsel eller hændelse og løser den for sig. En mobilapps anbefaling **Device Stopped Reporting** grupperer efter `resource.app.installation.id`, én gruppe pr. installation af appen.
+
+En enhed, der holder op med at sende spans, efterlader intet span i vinduet at danne en gruppe af. Derfor tæller en grupperet monitor, hvis regel også kan matche ved nul spans, såsom **Færre end** `1`, også hver gruppe, der sendte spans i ugen før vinduet og ingen i det, som 0. En gruppe, der har været stille i længere end den uge, falder ud, og dens advarsel løses.
+
+Når ingen af grupperne sender et span, er hele appen blevet stille, ikke én enhed: ingen gruppe advarer, og de åbne advarsler forbliver åbne, indtil der ankommer spans. En ugrupperet monitor, såsom **App Stopped Reporting**, advarer om det. Højst 100 grupper vurderes i ét tjek, de stille først.
+
 ## Kriterier
 
-En trace-monitors kriterier har én **Filtertype**: **Span Count**, antallet af spans, der matchede i vinduet. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og, for en tærskelbetingelse, en **Værdi**.
+En trace-monitors kriterier har én **Filtertype**: **Antal spans**, antallet af spans, der matchede i vinduet. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og, for en tærskelbetingelse, en **Værdi**.
 
 | Filterbetingelse | Matcher, når antallet af spans er… |
 | --- | --- |
@@ -110,13 +120,13 @@ En trace-monitors kriterier har én **Filtertype**: **Span Count**, antallet af 
 | **Mindre end** | under værdien |
 | **Mindre end eller lig med** | lig med værdien eller derunder |
 | **Lig med** | præcis værdien |
-| **Anomalously High** | over det forventede interval for denne time på ugen |
-| **Anomalously Low** | under det interval |
-| **Anomalous** | uden for det interval, i begge retninger |
+| **Unormalt høj** | over det forventede interval for denne time på ugen |
+| **Unormalt lav** | under det interval |
+| **Unormal** | uden for det interval, i begge retninger |
 
 Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen dækker kun monitorens tjenester og span-statusser: dens filtre på span-navn og attributter indgår ikke. Minutter uden spans tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt spans, og kun med mindst 20, 10 eller 5 spans ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få spans udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
 
-En trace-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne overvågning fortælle dig om?**:
+En trace-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
 | Valg | Regel | Hvad der sker |
 | --- | --- | --- |
@@ -127,8 +137,8 @@ En trace-monitor, der er oprettet via API'et eller Terraform uden kriterier, sta
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Span Count** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … is online | **Span Count** **Større end** `0` | Sætter monitoren online |
+| Check if … is offline | **Antal spans** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Check if … is online | **Antal spans** **Større end** `0` | Sætter monitoren online |
 
 ## Gennemgået eksempel: mislykkede checkout-anmodninger
 
@@ -154,7 +164,7 @@ Med 30 mislykkede anmodninger matcher reglen, og hændelsen erklæres. Når der 
 ## Fejlfinding
 
 :::details Monitoren tæller ingen spans for mit endpoint
-**Span-navnet indeholder** sammenlignes med spannets navn, og instrumentering navngiver ofte server-spans efter ruten (`POST /api/checkout`) eller kun efter metoden (`GET`). Find det præcise navn i trace-explorer. Åbn derefter monitorens side **Kriterier** (under **Konfiguration**), og klik på **Edit Monitoring Criteria**: **Matchende spans** viser, hvad filtrene matcher lige nu.
+**Span-navnet indeholder** sammenlignes med spannets navn, og instrumentering navngiver ofte server-spans efter ruten (`POST /api/checkout`) eller kun efter metoden (`GET`). Find det præcise navn i trace-explorer. Åbn derefter monitorens side **Kriterier** (under **Konfiguration**), og klik på **Rediger kriterier**: **Matchende spans** viser, hvad filtrene matcher lige nu.
 :::
 
 :::details Vellykkede anmodninger tælles ikke, når jeg filtrerer på Ok

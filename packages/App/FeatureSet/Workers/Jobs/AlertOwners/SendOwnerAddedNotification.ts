@@ -1,5 +1,7 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import { tellOwnersAdded } from "../../Utils/OwnersAdded";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import Dictionary from "Common/Types/Dictionary";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
@@ -14,219 +16,172 @@ import AlertOwnerUserService from "Common/Server/Services/AlertOwnerUserService"
 import AlertService from "Common/Server/Services/AlertService";
 import LinkedAffectedResources from "Common/Server/Utils/AffectedResources/LinkedAffectedResources";
 import SeriesLabelDisplay from "Common/Types/Monitor/SeriesContext/SeriesLabelDisplay";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import { createWhatsAppMessageFromTemplate } from "Common/Server/Utils/WhatsAppTemplateUtil";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
-import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import User from "Common/Models/DatabaseModels/User";
+import Select from "Common/Server/Types/Database/Select";
 import { WhatsAppMessagePayload } from "Common/Types/WhatsApp/WhatsAppMessage";
+import OwnerNotificationDeliveries, {
+  OwnerNotificationDelivery,
+} from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
+import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
+
+// What the alert the owners were added to is read with.
+const ALERT_SELECT: Select<Alert> = {
+  _id: true,
+  title: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  currentAlertState: {
+    name: true,
+    color: true,
+  },
+  alertSeverity: {
+    name: true,
+    color: true,
+  },
+  /*
+   * The series a grouped monitor raised this alert for, named in the
+   * monitor's place under Resources Affected, as the created email does.
+   */
+  seriesLabels: true,
+  alertNumber: true,
+  alertNumberWithPrefix: true,
+};
 
 RunCron(
   "AlertOwner:SendOwnerAddedEmail",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
-    const alertOwnerTeams: Array<AlertOwnerTeam> =
-      await AlertOwnerTeamService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        skip: 0,
-        select: {
-          _id: true,
-          alertId: true,
-          teamId: true,
-        },
-      });
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    /*
+     * The owners a run that stopped part way left untold - a worker killed
+     * between the take and the last owner (#8199) - told first, exactly
+     * them, from the alert as it is now (OwnerNotificationDeliveries).
+     */
+    await OwnerNotificationDeliveries.resume({
+      kinds: [OwnerNotificationKind.AlertOwnerAdded],
+      notify: async (delivery: OwnerNotificationDelivery): Promise<void> => {
+        const alert: Alert | null = await readAlert(
+          delivery.notification.resourceId,
+        );
 
-    const alertOwnersMap: Dictionary<Array<User>> = {};
+        if (!alert) {
+          await delivery.giveUp("the alert is gone");
+          return;
+        }
 
-    for (const alertOwnerTeam of alertOwnerTeams) {
-      const alertId: ObjectID = alertOwnerTeam.alertId!;
-      const teamId: ObjectID = alertOwnerTeam.teamId!;
-
-      const users: Array<User> = await TeamMemberService.getUsersInTeams([
-        teamId,
-      ]);
-
-      if (alertOwnersMap[alertId.toString()] === undefined) {
-        alertOwnersMap[alertId.toString()] = [];
-      }
-
-      for (const user of users) {
-        (alertOwnersMap[alertId.toString()] as Array<User>).push(user);
-      }
-
-      // mark this as notified.
-      await AlertOwnerTeamService.updateOneById({
-        id: alertOwnerTeam.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    const alertOwnerUsers: Array<AlertOwnerUser> =
-      await AlertOwnerUserService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        skip: 0,
-        select: {
-          _id: true,
-          alertId: true,
-          userId: true,
-          user: {
-            email: true,
-            name: true,
-          },
-        },
-      });
-
-    for (const alertOwnerUser of alertOwnerUsers) {
-      const alertId: ObjectID = alertOwnerUser.alertId!;
-      const user: User = alertOwnerUser.user!;
-
-      if (alertOwnersMap[alertId.toString()] === undefined) {
-        alertOwnersMap[alertId.toString()] = [];
-      }
-
-      (alertOwnersMap[alertId.toString()] as Array<User>).push(user);
-
-      // mark this as notified.
-      await AlertOwnerUserService.updateOneById({
-        id: alertOwnerUser.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    // send email to all of these users.
-
-    for (const alertId in alertOwnersMap) {
-      if (!alertOwnersMap[alertId]) {
-        continue;
-      }
-
-      if ((alertOwnersMap[alertId] as Array<User>).length === 0) {
-        continue;
-      }
-
-      const ownerUsers: Array<User> = alertOwnersMap[alertId] as Array<User>;
-
-      // get all scheduled events of all the projects.
-      const alert: Alert | null = await AlertService.findOneById({
-        id: new ObjectID(alertId),
-        props: {
-          isRoot: true,
-        },
-
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-          currentAlertState: {
-            name: true,
-            color: true,
-          },
-          alertSeverity: {
-            name: true,
-            color: true,
-          },
-          /*
-           * The series a grouped monitor raised this alert for, named in the
-           * monitor's place under Resources Affected, as the created email does.
-           */
-          seriesLabels: true,
-          alertNumber: true,
-          alertNumberWithPrefix: true,
-        },
-      });
-
-      if (!alert) {
-        continue;
-      }
-
-      /*
-       * A team row expands to every member row, pending invitations included,
-       * and a pending invitee has no notification settings yet (the defaults
-       * are added on accept). Tell only the accepted members of the project -
-       * the same people findOwners reports as owners.
-       */
-      const users: Array<User> =
-        await TeamMemberService.filterUsersToProjectMembers({
-          projectId: alert.projectId!,
-          users: ownerUsers,
+        await notifyOwnersAdded({
+          alert: alert,
+          deliveries: [delivery],
         });
+      },
+    });
 
-      if (users.length === 0) {
-        continue;
-      }
+    /*
+     * Every record's new owner rows, a page at a time, oldest first: its
+     * team rows and user rows told of together, each person once, each row
+     * taken by one run alone; the run stops between records at its deadline
+     * and the next carries on (OwnersAdded, issue #8862).
+     */
+    await tellOwnersAdded<Alert>({
+      jobName: "AlertOwner:SendOwnerAddedEmail",
+      kind: OwnerNotificationKind.AlertOwnerAdded,
+      recordIdColumn: "alertId",
+      teamService: AlertOwnerTeamService,
+      userService: AlertOwnerUserService,
+      recordService: AlertService,
+      recordSelect: ALERT_SELECT,
+      deadline: deadline,
+      tell: async (
+        record: Alert,
+        deliveries: Array<OwnerNotificationDelivery>,
+      ): Promise<void> => {
+        await notifyOwnersAdded({
+          alert: record,
+          deliveries: deliveries,
+        });
+      },
+    });
+  },
+);
 
-      const alertNumber: string =
-        alert.alertNumberWithPrefix ||
-        (alert.alertNumber ? `#${alert.alertNumber}` : "");
+async function readAlert(alertId: ObjectID): Promise<Alert | null> {
+  return await AlertService.findOneById({
+    id: alertId,
+    props: {
+      isRoot: true,
+    },
+    select: ALERT_SELECT,
+  });
+}
 
-      const vars: Dictionary<string> = {
-        alertTitle: alert.title!,
-        alertNumber: alertNumber,
-        projectName: alert.project!.name!,
-        currentState: alert.currentAlertState!.name!,
-        ...EmailColorUtil.getTemplateVariables(
-          "currentState",
-          alert.currentAlertState?.color,
-        ),
-        alertDescription: await Markdown.convertToHTML(
-          alert.description! || "",
-          MarkdownContentType.Email,
-        ),
-        // Every resource the alert's Affected Resources card lists.
-        resourcesAffected: LinkedAffectedResources.getText({
-          resources: await LinkedAffectedResources.readForAlert({
-            service: AlertService,
-            projectId: alert.projectId!,
-            alertId: alert.id!,
-          }),
-          seriesSummary: SeriesLabelDisplay.buildInlineSummary(
-            alert.seriesLabels,
-          ),
-          fallback: "None",
-        }),
-        alertSeverity: alert.alertSeverity!.name!,
-        ...EmailColorUtil.getTemplateVariables(
-          "alertSeverity",
-          alert.alertSeverity?.color,
-        ),
-        alertViewLink: (
-          await AlertService.getAlertLinkInDashboard(
-            alert.projectId!,
-            alert.id!,
-          )
-        ).toString(),
-      };
+/*
+ * Tells each delivery's owners that they were added as owners of the
+ * alert, each once (OwnerNotificationDelivery.tell).
+ */
+async function notifyOwnersAdded(data: {
+  alert: Alert;
+  deliveries: Array<OwnerNotificationDelivery>;
+}): Promise<void> {
+  const alert: Alert = data.alert;
 
-      for (const user of users) {
+  const users: Array<User> = data.deliveries.flatMap(
+    (delivery: OwnerNotificationDelivery) => {
+      return delivery.owners;
+    },
+  );
+
+  if (users.length === 0) {
+    return;
+  }
+
+  const alertNumber: string =
+    alert.alertNumberWithPrefix ||
+    (alert.alertNumber ? `#${alert.alertNumber}` : "");
+
+  const vars: Dictionary<string> = {
+    alertTitle: alert.title!,
+    alertNumber: alertNumber,
+    projectName: alert.project!.name!,
+    currentState: alert.currentAlertState!.name!,
+    ...EmailColorUtil.getTemplateVariables(
+      "currentState",
+      alert.currentAlertState?.color,
+    ),
+    alertDescription: await Markdown.convertToHTML(
+      alert.description! || "",
+      MarkdownContentType.Email,
+    ),
+    // Every resource the alert's Affected Resources card lists.
+    resourcesAffected: LinkedAffectedResources.getText({
+      resources: await LinkedAffectedResources.readForAlert({
+        service: AlertService,
+        projectId: alert.projectId!,
+        alertId: alert.id!,
+      }),
+      seriesSummary: SeriesLabelDisplay.buildInlineSummary(alert.seriesLabels),
+      fallback: "None",
+    }),
+    alertSeverity: alert.alertSeverity!.name!,
+    ...EmailColorUtil.getTemplateVariables(
+      "alertSeverity",
+      alert.alertSeverity?.color,
+    ),
+    alertViewLink: (
+      await AlertService.getAlertLinkInDashboard(alert.projectId!, alert.id!)
+    ).toString(),
+  };
+
+  for (const delivery of data.deliveries) {
+    for (const user of delivery.owners) {
+      await delivery.tell(user, async (): Promise<void> => {
         const alertIdentifier: string =
           alert.alertNumber !== undefined
             ? `${alert.alertNumberWithPrefix || "#" + alert.alertNumber} (${alert.title})`
@@ -294,7 +249,7 @@ RunCron(
           alertId: alert.id!,
           eventType,
         });
-      }
+      });
     }
-  },
-);
+  }
+}

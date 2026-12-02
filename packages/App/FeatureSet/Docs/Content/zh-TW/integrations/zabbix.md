@@ -3,7 +3,7 @@
 把 [Zabbix](https://www.zabbix.com) 問題傳送到 OneUptime，讓每個問題都成為一個呼叫待命團隊的事件，並在 Zabbix 恢復時解決。現成的工作流程範本讓兩邊保持同步：人們在 Zabbix 中的操作會記錄到事件上，確認或解決事件會確認或關閉 Zabbix 中的問題。Zabbix 透過 Webhook 媒介類型傳送每個問題，因此兩邊都無需安裝任何東西。
 
 :::cards
-- [選擇 OneUptime 接收問題的方式](#選擇-oneuptime-接收問題的方式): 工作流程範本，或 Incoming Request 監測器。
+- [選擇 OneUptime 接收問題的方式](#選擇-oneuptime-接收問題的方式): 工作流程範本，或傳入請求監測器。
 - [從範本開始](#從範本開始): 六個範本，它們做什麼，以及需要填寫什麼。
 - [設定 Zabbix](#設定-zabbix): 一個媒介類型、一個使用者和一個動作。
 - [疑難排解](#疑難排解): 問題沒有到達，或事件一直未關閉時。
@@ -37,7 +37,7 @@ Zabbix 透過使用者的媒介把問題傳送給該使用者。這裡的媒介�
 | 方式 | 適用情況 |
 | --- | --- |
 | 工作流程範本（推薦） | 你希望每個問題都按其 Zabbix 嚴重程度成為一個事件或警示，High 和 Disaster 時呼叫待命人員，恢復時解決，人們在 Zabbix 中的操作記錄在上面，並從 OneUptime 確認或關閉 Zabbix 中的問題。 |
-| Incoming Request 監測器 | 你希望不用工作流程、在任何方案上都能建立事件，並有一個狀態跟隨 Zabbix 的監測器。不會有任何內容回到 Zabbix。 |
+| 傳入請求監測器 | 你希望不用工作流程、在任何方案上都能建立事件，並有一個狀態跟隨 Zabbix 的監測器。不會有任何內容回到 Zabbix。 |
 
 兩者從同一個媒介類型收到相同的 JSON，所以你可以先用其中一種，之後只需修改 Zabbix 中的一個 URL 就能切換。
 
@@ -76,7 +76,7 @@ Zabbix 透過使用者的媒介把問題傳送給該使用者。這裡的媒介�
 
 ### 工作流程做什麼
 
-在 **Webhook** 觸發器之後， **Check With JavaScript** 步驟 `read-event-1` 讀取媒介類型傳送的 `event`，再由 **Incident From Another Tool**（警示範本中為 **Alert From Another Tool** ）依問題的事件 ID 執行它所代表的操作：
+在 **Webhook** 觸發器之後， **用 JavaScript 檢查** 步驟 `read-event-1` 讀取媒介類型傳送的 `event`，再由 **來自其他工具的事件**（警示範本中為 **來自其他工具的警示** ）依問題的事件 ID 執行它所代表的操作：
 
 | 事件類型 | 工作流程做什麼 |
 | --- | --- |
@@ -84,7 +84,7 @@ Zabbix 透過使用者的媒介把問題傳送給該使用者。這裡的媒介�
 | `recovery` | 解決問題的事件，除非它已經解決。原因記錄在它的時間軸上。 |
 | `update` | 把在 Zabbix 中所做的操作作為私人備註新增到事件：誰做的、做了什麼、寫了什麼。如果這次更新確認了問題，它也會確認事件，待命上報隨之停止。 |
 
-其他任何內容，例如來自其他工具的請求，都會原樣保留： `read-event-1` 走 **No**，執行的 **步驟** 會說明原因。失敗的步驟會讓執行失敗，它在 **步驟** 中的項目會說明原因。
+其他任何內容，例如來自其他工具的請求，都會原樣保留： `read-event-1` 走 **否**，執行的 **步驟** 會說明原因。失敗的步驟會讓執行失敗，它在 **步驟** 中的項目會說明原因。
 
 ### 嚴重程度
 
@@ -102,7 +102,7 @@ Zabbix 透過使用者的媒介把問題傳送給該使用者。這裡的媒介�
 使用你自己的嚴重程度時，Disaster 和 High 對應最嚴重的一個，Average 和 Warning 對應中間的一個，Information 和 Not classified 對應最輕的一個。Zabbix 把嚴重程度編號為 0（Not classified）到 5（Disaster），範本讀取的是編號，所以在 Zabbix 中重新命名嚴重程度不會改變任何東西。
 
 - 要按名稱把某個嚴重程度對應到你的某個嚴重程度，請編輯 `read-event-1` 步驟中的 `SEVERITY_BY_NAME`，例如 Warning 對應 `{ 2: 'Minor Incident' }`。
-- 要讓 Average 問題也呼叫待命人員，請把 `if-page-1` **If / Else** 步驟的 **Compare with** 設為 `3`。
+- 要讓 Average 問題也呼叫待命人員，請把 `if-page-1` **如果 / 否則** 步驟的 **比較對象** 設為 `3`。
 
 ### 把確認和備註傳送回 Zabbix
 
@@ -126,16 +126,16 @@ Zabbix 透過使用者的媒介把問題傳送給該使用者。這裡的媒介�
 
 ### 在 Zabbix 6.0 上
 
-Zabbix 6.0 從請求本文而不是 `Authorization` 標頭中讀取 API 權杖。在每個呼叫 Zabbix 的範本的 **Update Zabbix Problem** 步驟中，開啟 **更多欄位** 底下的 **Zabbix 6.0**。Zabbix 7.2 及更新版本會拒絕本文中的權杖，所以升級時請再次關閉它。
+Zabbix 6.0 從請求本文而不是 `Authorization` 標頭中讀取 API 權杖。在每個呼叫 Zabbix 的範本的 **更新 Zabbix 問題** 步驟中，開啟 **更多欄位** 底下的 **Zabbix 6.0**。Zabbix 7.2 及更新版本會拒絕本文中的權杖，所以升級時請再次關閉它。
 
 ## 用監測器接收問題
 
-[Incoming Request 監測器](/docs/monitor/incoming-request-monitor) 會給你一個 URL，它的條件決定每個請求做什麼。
+[傳入請求監測器](/docs/monitor/incoming-request-monitor) 會給你一個 URL，它的條件決定每個請求做什麼。
 
 :::steps
 ### 建立監測器
 
-前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下選擇 **Incoming Request**，將其命名為 `Zabbix`，然後點選 **下一步**。
+前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下選擇 **傳入請求**，將其命名為 `Zabbix`，然後點選 **下一步**。
 
 ### 為每個問題宣告事件
 
@@ -148,13 +148,13 @@ Zabbix 6.0 從請求本文而不是 `Authorization` 標頭中讀取 API 權杖�
 
 ### 每個問題一個事件
 
-在同一個條件中，開啟 **設定** 並開啟 **Group incidents and alerts by a payload field**。按下表填寫，讓每個問題都有自己的事件，並由它的恢復來解決：
+在同一個條件中，開啟 **設定** 並開啟 **依酬載欄位將事件和警示分組**。按下表填寫，讓每個問題都有自己的事件，並由它的恢復來解決：
 
 | 欄位 | 值 |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.event_id` |
-| **Field that signals recovery** | `requestBody.status` |
-| **Value that means recovered** | `0` |
+| **為以下每個值分別開啟一個事件…** | `requestBody.event_id` |
+| **表示恢復的欄位** | `requestBody.status` |
+| **表示已恢復的值** | `0` |
 
 ### 讓監測器恢復線上
 
@@ -293,7 +293,7 @@ Zabbix 需要三樣東西：一個發布到 OneUptime 的媒介類型、一個�
 ## 測試
 
 1. 在 Zabbix 中開啟 **Alerts → Media types**，點選 `OneUptime` 旁邊的 **Test**。填入你複製的 URL，以及範例值，例如 `event_id` `12345`、`event_name` `Test problem`、`host` `web-1`、`event_nseverity` `4` 和 `event_value` `1`。點選 **Test**：Zabbix 會顯示指令碼的回應 `OK`，或者指令碼拋出的錯誤。
-2. 在 OneUptime 中開啟工作流程的 **日誌 → 執行記錄** 檢查這次執行；或者開啟監測器，檢查是否建立了事件。
+2. 在 OneUptime 中開啟工作流程的 **執行記錄** 檢查這次執行；或者開啟監測器，檢查是否建立了事件。
 3. 用 `event_value` `0` 和相同的 `event_id` 再測試一次。事件會被解決。
 
 然後讓一個真實的觸發器觸發，例如暫時調低某個閾值，觀察問題到達。要試試更新，請在 Zabbix 中附上一則訊息確認該問題：事件會得到一則私人備註，並被確認。
@@ -320,12 +320,12 @@ Zabbix 以文字形式傳送嚴重程度：`Not classified`、`Information`、`W
 
 :::details 事件被建立但從未被解決
 - 動作需要 **Recovery operations**，否則 Zabbix 永遠不會發送恢復。
-- 使用範本時，開啟工作流程的 **日誌 → 執行記錄** 中恢復的那次執行：它的最後一步會說明原因。對於沒有建立事件的問題，恢復不會改變任何東西。
-- 使用監測器時，條件中的事件需要啟用 **更多欄位** 下的 **自動解決事件**。**Field that signals recovery** 必須是 `requestBody.status`，**Value that means recovered** 必須恰好是 `0`。
+- 使用範本時，開啟工作流程的 **執行記錄** 中恢復的那次執行：它的最後一步會說明原因。對於沒有建立事件的問題，恢復不會改變任何東西。
+- 使用監測器時，條件中的事件需要啟用 **更多欄位** 下的 **自動解決事件**。**表示恢復的欄位** 必須是 `requestBody.status`，**表示已恢復的值** 必須恰好是 `0`。
 :::
 
 :::details Zabbix 中的問題沒有被確認或關閉
-在 **日誌 → 執行記錄** 中開啟狀態範本的執行：它的最後一步會說明 Zabbix 的回應。
+在 **執行記錄** 中開啟狀態範本的執行：它的最後一步會說明 Zabbix 的回應。
 
 - `Not authorized`：API 權杖錯誤、已過期或已停用，或者 Zabbix 早於 6.4（參閱 [在 Zabbix 6.0 上](#在-zabbix-60-上)）。
 - `Cannot close problem: trigger does not allow manual closing`：在觸發器上開啟 **Allow manual close**。範本已經會改為確認這類問題，而不是關閉它們。
@@ -334,7 +334,7 @@ Zabbix 以文字形式傳送嚴重程度：`Not classified`、`Information`、`W
 :::
 
 :::details 事件顯示的是引用而不是值
-引用了請求中不存在的欄位時，該引用會連同大括號按原樣保留，而不會被清空。請檢查 Zabbix 是否傳送了 `Content-Type: application/json`，以及你使用的欄位名（`name`、`host`、`severity`、`status`、`event_id`）是否與指令碼的酬載一致。對於工作流程，請在 **日誌 → 執行記錄** 中開啟這次執行，並與觸發器收到的內容進行比較。請參閱 [陷阱](/docs/workflows/variables#陷阱)。
+引用了請求中不存在的欄位時，該引用會連同大括號按原樣保留，而不會被清空。請檢查 Zabbix 是否傳送了 `Content-Type: application/json`，以及你使用的欄位名（`name`、`host`、`severity`、`status`、`event_id`）是否與指令碼的酬載一致。對於工作流程，請在 **執行記錄** 中開啟這次執行，並與觸發器收到的內容進行比較。請參閱 [陷阱](/docs/workflows/variables#陷阱)。
 :::
 
 :::details 每個問題都到達兩次

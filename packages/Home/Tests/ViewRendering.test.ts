@@ -116,6 +116,7 @@ import { buildMessageQueueIdentifier } from "Common/Types/MessageQueue/MessageQu
 import ejs from "ejs";
 import fs from "fs";
 import path from "path";
+import ts from "typescript";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 
 /*
@@ -850,6 +851,7 @@ describe("security-events.ejs", () => {
       `${numberWords[RECOMMENDED_THREAT_INTEL_LISTS.length]} free blocklists added in one click`,
     );
     expect(html).toContain("the indicators Google SecOps found");
+    expect(html).toContain("CrowdSec Local API decisions");
     expect(html).toContain("OneUptime curates no feed of its own");
     expect(html).not.toContain("You bring the TAXII collections");
     expect(html).not.toContain("Threat intelligence enrichment, UEBA");
@@ -863,6 +865,7 @@ describe("security-events.ejs", () => {
       ThreatIntelFeedType.List,
       ThreatIntelFeedType.Taxii,
       ThreatIntelFeedType.GoogleSecOps,
+      ThreatIntelFeedType.CrowdSec,
     ]);
   });
 
@@ -1032,6 +1035,7 @@ describe("security-events.ejs", () => {
       "ten",
       "eleven",
       "twelve",
+      "thirteen",
     ];
 
     expect(html).toContain(`${DETECTION_RULE_LIBRARY.length} ready-made rules`);
@@ -1116,9 +1120,12 @@ describe("security-events.ejs", () => {
 
     /*
      * Most containment acts through a security product's connection and cuts
-     * someone off (isDisruptive). Closing a data store's exposure (#5366)
-     * acts through the store's own cloud connection and cuts nobody off, but
-     * it changes a cloud's settings, so it starts needing approval too
+     * someone off (isDisruptive). Two kinds act through no connection of
+     * their own. Blocking an address (#10342) is enforced by every
+     * destination of the project's blocklist, and it cuts the address off
+     * (isDisruptive). Closing a data store's exposure (#5366) acts through
+     * the store's own cloud connection and cuts nobody off, but it changes a
+     * cloud's settings, so it starts needing approval too
      * (needsApprovalByDefault).
      */
     const productContainment: Array<SecurityPlaybookActionDefinition> =
@@ -1127,10 +1134,18 @@ describe("security-events.ejs", () => {
           return action.connectionProvider !== undefined;
         },
       );
+    const blocklistContainment: Array<SecurityPlaybookActionDefinition> =
+      containActions.filter(
+        (action: SecurityPlaybookActionDefinition): boolean => {
+          return action.connectionProvider === undefined && action.isDisruptive;
+        },
+      );
     const dataStoreContainment: Array<SecurityPlaybookActionDefinition> =
       containActions.filter(
         (action: SecurityPlaybookActionDefinition): boolean => {
-          return action.connectionProvider === undefined;
+          return (
+            action.connectionProvider === undefined && !action.isDisruptive
+          );
         },
       );
 
@@ -1151,12 +1166,25 @@ describe("security-events.ejs", () => {
         SecurityEventConnectorProvider.GoogleWorkspace,
         SecurityEventConnectorProvider.CrowdStrikeFalcon,
         SecurityEventConnectorProvider.MicrosoftDefenderXdr,
+        SecurityEventConnectorProvider.NeuVector,
       ]),
     );
 
     for (const action of productContainment) {
       expect([action.type, action.isDisruptive]).toEqual([action.type, true]);
     }
+
+    expect(
+      blocklistContainment.map(
+        (action: SecurityPlaybookActionDefinition): string => {
+          return action.type;
+        },
+      ),
+    ).toEqual([SecurityPlaybookActionType.BlockAddress]);
+
+    expect(html).toContain(
+      "block the address at every destination that enforces your blocklist",
+    );
 
     expect(
       dataStoreContainment
@@ -1184,7 +1212,7 @@ describe("security-events.ejs", () => {
 
     expect(html).toContain("with approval on by default");
     expect(html).toContain(
-      "Containment beyond Okta, Microsoft Entra ID, Google Workspace, CrowdStrike and Microsoft Defender",
+      "Containment beyond Okta, Microsoft Entra ID, Google Workspace, CrowdStrike, Microsoft Defender, NeuVector and the destinations of your blocklist",
     );
   });
 });
@@ -1228,7 +1256,7 @@ describe("vmware.ejs", () => {
       "Every object in your vSphere inventory, monitored",
       "From signup to a monitored vCenter in 10 minutes",
       "The monitoring vSphere deserves, without the suite",
-      "Twenty-five monitors, ready on day one",
+      "Twenty-six monitors, ready on day one",
       "Everything you need for vSphere operations",
       "A VMware dashboard in one click, or build your own",
       "vSphere alerts where your team already works",
@@ -1272,10 +1300,10 @@ describe("vmware.ejs", () => {
      */
     const templates: Array<VMwareAlertTemplate> = getAllVMwareAlertTemplates();
 
-    expect(templates.length).toBe(25);
+    expect(templates.length).toBe(26);
     // The heading and the section that leads to it say the same count.
-    expect(html).toContain("Twenty-five monitors, ready on day one");
-    expect(html).toContain("Twenty-five ready-made monitor templates");
+    expect(html).toContain("Twenty-six monitors, ready on day one");
+    expect(html).toContain("Twenty-six ready-made monitor templates");
     for (const template of templates) {
       expect(html).toContain(`<span>${escapeForHtml(template.name)}</span>`);
     }
@@ -2393,6 +2421,94 @@ function parseMockupCount(value: string): number {
   return Number(match[1]) * multiplier;
 }
 
+const QUEUE_OVERVIEW_PAGE: string =
+  "packages/App/FeatureSet/Dashboard/src/Pages/MessageQueue/View/Overview.tsx";
+
+/*
+ * What each tile of a queue's Overview can say under its number, by the
+ * tile's title: every string written in the `sublabel` the page's `tiles`
+ * give it, read with the TypeScript compiler. A tile's line names where its
+ * figure comes from, so since #6362 it is a choice rather than one string:
+ * the queue's spans, or, for a queue no traced application uses, its
+ * broker's metrics.
+ */
+function queueOverviewTileSublabels(): Map<string, Array<string>> {
+  const source: ts.SourceFile = ts.createSourceFile(
+    QUEUE_OVERVIEW_PAGE,
+    repoFile(QUEUE_OVERVIEW_PAGE),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const sublabels: Map<string, Array<string>> = new Map();
+
+  const stringsIn: (node: ts.Node) => Array<string> = (
+    node: ts.Node,
+  ): Array<string> => {
+    if (ts.isStringLiteralLike(node)) {
+      return [node.text];
+    }
+
+    const found: Array<string> = [];
+
+    node.forEachChild((child: ts.Node): void => {
+      found.push(...stringsIn(child));
+    });
+
+    return found;
+  };
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "tiles" &&
+      node.initializer &&
+      ts.isArrayLiteralExpression(node.initializer)
+    ) {
+      for (const tile of node.initializer.elements) {
+        if (!ts.isObjectLiteralExpression(tile)) {
+          continue;
+        }
+
+        const valueOf: (name: string) => ts.Expression | undefined = (
+          name: string,
+        ): ts.Expression | undefined => {
+          for (const property of tile.properties) {
+            if (
+              ts.isPropertyAssignment(property) &&
+              ts.isIdentifier(property.name) &&
+              property.name.text === name
+            ) {
+              return property.initializer;
+            }
+          }
+
+          return undefined;
+        };
+        const title: ts.Expression | undefined = valueOf("title");
+        const sublabel: ts.Expression | undefined = valueOf("sublabel");
+
+        if (title && ts.isStringLiteralLike(title)) {
+          sublabels.set(title.text, sublabel ? stringsIn(sublabel) : []);
+        }
+      }
+    }
+
+    node.forEachChild(visit);
+  };
+
+  visit(source);
+
+  if (sublabels.size === 0) {
+    throw new Error(
+      `${QUEUE_OVERVIEW_PAGE} no longer gives its tiles as \`const tiles = [...]\`: point this test at where they are now.`,
+    );
+  }
+
+  return sublabels;
+}
+
 /*
  * The Queues page's own sections: everything in <main> up to the end of its
  * FAQ. The shared features-table include that follows lists the other
@@ -2787,7 +2903,8 @@ describe("queues.ejs", () => {
     /*
      * The labels are translation keys, and a key is its English text:
      * translationKey() returns its argument, so English shows exactly
-     * these words.
+     * these words. The heading draws its words with their (i) after the
+     * last one (WordsWithInfoTooltip, #8044).
      */
     expect(section).toMatch(
       /BROKER_HEALTH_TITLE: string = translationKey\("Broker health"\);/,
@@ -2795,8 +2912,8 @@ describe("queues.ejs", () => {
     expect(section).toMatch(
       /BROKER_HEALTH_CREATE_MONITOR_LABEL: string =\s*translationKey\("Create monitor"\);/,
     );
-    expect(section).toContain(
-      "{translator.translateText(BROKER_HEALTH_TITLE)}",
+    expect(section).toMatch(
+      /<WordsWithInfoTooltip\s+text=\{\s*translator\.translateText\(BROKER_HEALTH_TITLE\)/,
     );
     expect(section).toMatch(
       /translator\.translateText\(\s*BROKER_HEALTH_CREATE_MONITOR_LABEL,?\s*\)/,
@@ -2806,13 +2923,18 @@ describe("queues.ejs", () => {
   });
 
   test("the producers and consumers mockup uses the labels a queue's Overview shows", () => {
-    const overview: string = repoFile(
-      "packages/App/FeatureSet/Dashboard/src/Pages/MessageQueue/View/Overview.tsx",
-    );
+    const overview: string = repoFile(QUEUE_OVERVIEW_PAGE);
+    const sublabels: Map<string, Array<string>> = queueOverviewTileSublabels();
     const servicesCard: string = repoFile(
       "packages/App/FeatureSet/Dashboard/src/Components/MessageQueue/MessageQueueServicesCard.tsx",
     );
 
+    /*
+     * The lines a tile shows for a queue with spans: the mockup's queue is
+     * traced, its producers and consumers being the services its spans name.
+     * A queue no traced application uses reads its broker's metrics and says
+     * so instead (#6362), which the mockup does not show.
+     */
     for (const [title, sublabel] of [
       ["Published", "publish spans, selected range"],
       ["Consumed", "consumer spans, selected range"],
@@ -2820,8 +2942,8 @@ describe("queues.ejs", () => {
     ] as Array<[string, string]>) {
       expect(html).toContain(`data-queue-tile="${title}"`);
       expect(html).toContain(`>${sublabel}</div>`);
-      expect(overview).toContain(`title: "${title}"`);
-      expect(overview).toContain(`sublabel: "${sublabel}"`);
+      expect([...sublabels.keys()]).toContain(title);
+      expect(sublabels.get(title)).toContain(sublabel);
     }
 
     /*
@@ -2830,9 +2952,12 @@ describe("queues.ejs", () => {
      * queue's total.
      */
     expect(html).toContain('data-queue-tile="Errors"');
-    expect(overview).toContain('title: "Errors"');
-    expect(overview).toContain('other: "{{rate}} of {{count}} spans"');
-    expect(overview).toContain("count: formatMessageQueueCount(m.total)");
+    expect([...sublabels.keys()]).toContain("Errors");
+    expect(sublabels.get("Errors")).toContain("{{rate}} of {{count}} spans");
+    // In the reader's digits (33b1a8b9206): the count goes through their translator.
+    expect(overview).toContain(
+      "count: formatMessageQueueCount(m.total, translator)",
+    );
     expect(html).toMatch(/>[\d.]+% of [\d.]+M spans</);
 
     expect(servicesCard).toContain('title: "Producers"');

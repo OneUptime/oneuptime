@@ -15,8 +15,9 @@
  *     per operation itself — and shows as a dash once it is older than the
  *     inventory cutoff: 15 minutes, 90 for directories, which the agent
  *     scrapes every 30 minutes (StorageArrayResourceUtils.freshMetricValue).
- *   - The Active Alerts card reads the purefa_alerts_open /
- *     purefb_alerts_open series of the last 10 minutes.
+ *   - The Active Alerts card reads the array's platform's open alert
+ *     series (StorageArrayPlatform.overview.alertMetricName) of the last
+ *     10 minutes.
  *
  * The texts never say "bucket" for a FlashBlade S3 bucket: they are read
  * side by side with every other family's
@@ -77,6 +78,7 @@ export type StorageArrayMetric =
   // Hardware (Pages/StorageArray/View/Hardware.tsx)
   | "hardwareStatusColumn"
   | "hardwareTemperatureColumn"
+  | "hardwareReadingColumn"
   | "driveStatusColumn"
   | "driveCapacityColumn"
   | "controllerStatusColumn"
@@ -91,6 +93,7 @@ export type StorageArrayMetric =
   // File systems (Pages/StorageArray/View/FileSystems.tsx, FileSystemDetail.tsx)
   | "fileSystemStatusColumn"
   | "fileSystemProvisionedColumn"
+  | "fileSystemUsedColumn"
   | "fileSystemProtocolsColumn"
   // Buckets (Pages/StorageArray/View/Buckets.tsx, BucketDetail.tsx)
   | "bucketAccountColumn"
@@ -222,6 +225,9 @@ export const STORAGE_ARRAY_METRIC_DESCRIPTIONS: Record<
   hardwareTemperatureColumn: translationKey(
     "Latest temperature reading of the component's sensor in degrees Celsius, reported for sensors and the parts that carry one.",
   ),
+  hardwareReadingColumn: translationKey(
+    "The sensor's latest reading in its unit: a temperature in degrees Celsius, a fan's speed in revolutions per minute, a power sensor's volts or amps.",
+  ),
   driveStatusColumn: translationKey(
     "The drive's latest status: Healthy and Empty are fine; Failed, Missing, Unrecognized and Unhealthy need a person; Recovering and Updating are temporary.",
   ),
@@ -255,6 +261,9 @@ export const STORAGE_ARRAY_METRIC_DESCRIPTIONS: Record<
   fileSystemProvisionedColumn: translationKey(
     "The size the file system was given on the FlashBlade, from its latest report. Clients see this as the size of the share.",
   ),
+  fileSystemUsedColumn: translationKey(
+    "How much of its provisioned size is used, from the FlashBlade's latest report. Amber past 90%, where the File System Near Full alert fires.",
+  ),
   fileSystemStatusColumn: translationKey(
     "Near full, in amber, when less than 10% of the file system's provisioned size is left in its latest reading — the File System Near Full alert's line — with how much is used under it; otherwise Available.",
   ),
@@ -268,7 +277,7 @@ export const STORAGE_ARRAY_METRIC_DESCRIPTIONS: Record<
     "The size limit set on it in the FlashBlade's object store, from the latest report. A dash means no quota is set.",
   ),
   bucketUsedColumn: translationKey(
-    "Flash its objects use on the FlashBlade after data reduction (Pure's total_physical space), from the latest report.",
+    "What its objects take before data reduction, against its quota: amber at 80% and red at 90%, as the array's capacity alerts. With no quota it grows until the array is full.",
   ),
   bucketObjectsColumn: translationKey(
     "Number of objects stored in it, from the FlashBlade's latest report.",

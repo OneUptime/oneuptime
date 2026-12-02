@@ -23,6 +23,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
+import StatusPageGroupStatusAggregationUtil from "../../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageResourceUptimeUtil from "../../../Utils/StatusPage/ResourceUptime";
 import UptimeUtil from "../../../Utils/Uptime/UptimeUtil";
 import Overview from "../../../../App/FeatureSet/StatusPage/src/Pages/Overview/Overview";
@@ -655,7 +656,7 @@ describe("Status page overview - searching a large page with uptime history", ()
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentOfStatusPageGroup
     >;
     groupStatus: SpyInstance<
-      typeof StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus
+      typeof StatusPageGroupStatusAggregationUtil.computeGroupStatuses
     >;
     overallUptime: SpyInstance<
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentageOfAllResources
@@ -673,8 +674,8 @@ describe("Status page overview - searching a large page with uptime history", ()
         "calculateAvgUptimePercentOfStatusPageGroup",
       ),
       groupStatus: jest.spyOn(
-        StatusPageResourceUptimeUtil,
-        "getCurrentStatusPageGroupStatus",
+        StatusPageGroupStatusAggregationUtil,
+        "computeGroupStatuses",
       ),
       overallUptime: jest.spyOn(
         StatusPageResourceUptimeUtil,
@@ -756,6 +757,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     );
     expect(screen.getAllByTestId("status-page-group-header")).toHaveLength(5);
     expect(work.groupUptime).toHaveBeenCalled();
+    expect(work.groupStatus).toHaveBeenCalled();
     expect(work.overallUptime).toHaveBeenCalled();
     expect(work.events).toHaveBeenCalled();
 
@@ -921,11 +923,11 @@ describe("Status page overview - searching a large page with uptime history", ()
     input.focus();
     expect(screen.getByRole("status")).toHaveTextContent("Operational");
     expect(
-      screen.queryByText("50overview.uptimeSuffix"),
+      screen.queryByText("overview.uptimePercent 50%"),
     ).not.toBeInTheDocument();
     expect(
       screen.getAllByTestId("status-page-group-rollup")[0],
-    ).toHaveTextContent("100overview.uptimeSuffix");
+    ).toHaveTextContent("overview.uptimePercent 100");
 
     jest.setSystemTime(
       new Date(SEARCH_SNAPSHOT_TIME.getTime() + 5 * 60 * 1000),
@@ -944,7 +946,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     expect(
       screen.getAllByTestId("status-page-group-rollup")[0],
     ).toHaveTextContent("Offline");
-    expect(screen.getByText("50overview.uptimeSuffix")).toBeInTheDocument();
+    expect(screen.getByText("overview.uptimePercent 50%")).toBeInTheDocument();
     expect(
       screen
         .getByText("Service 40")
@@ -998,12 +1000,13 @@ describe("Status page overview - keeping itself current", () => {
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
     jest.useRealTimers();
     Navigation.navigate = navigate;
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("the page says how old what you are looking at is", async () => {
@@ -1244,6 +1247,27 @@ describe("Status page overview - keeping itself current", () => {
 
     expect(postCallCount).toBe(callsAfterUnmount);
   });
+
+  test("jitter delays background refresh into the 60-75s window", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(1);
+    await renderOverview();
+
+    const callsAfterLoad: number = postCallCount;
+
+    // At 65s the jittered 75s timer has not fired yet.
+    await act(async () => {
+      jest.advanceTimersByTime(65 * 1000);
+    });
+    expect(postCallCount).toBe(callsAfterLoad);
+
+    // At 75s the refresh fires.
+    await act(async () => {
+      jest.advanceTimersByTime(10 * 1000);
+    });
+    await waitFor(() => {
+      expect(postCallCount).toBeGreaterThan(callsAfterLoad);
+    });
+  });
 });
 
 /*
@@ -1292,6 +1316,7 @@ describe("Status page overview - beside another status page in another tab", () 
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
@@ -1300,7 +1325,7 @@ describe("Status page overview - beside another status page in another tab", () 
     StatusPageUtil.setStatusPageId(null);
     window.history.replaceState({}, "", "/");
     localStorage.clear();
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("on its OneUptime address, every background refresh is of the page the address names", async () => {

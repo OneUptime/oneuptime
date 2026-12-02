@@ -1,10 +1,10 @@
 # VMware-Überwachung
 
-Ein VMware-Monitor beobachtet ein vCenter - seine Rechenzentren, Cluster, ESXi-Hosts, virtuellen Maschinen, Datenspeicher, Ressourcenpools und vSAN - und meldet Ihnen, wenn ein Host ausgelastet ist, einer VM CPU oder Arbeitsspeicher fehlt, ein Datenspeicher vollläuft oder vSphere einen Alarm auslöst. Er liest die `vcenter.*`-Metriken, die der OneUptime VMware Agent sammelt oder eine Ihrer Probes ohne Agent sammelt.
+Ein VMware-Monitor beobachtet ein vCenter - seine Rechenzentren, Cluster, ESXi-Hosts, virtuellen Maschinen, Datenspeicher, Ressourcenpools und vSAN - und meldet Ihnen, wenn ein Host ausgelastet ist, einer VM CPU oder Arbeitsspeicher fehlt, ein Datenspeicher vollläuft oder vSphere einen Alarm auslöst. Er liest die `vcenter.*`-Metriken, die der OneUptime VMware Agent sammelt oder eine Ihrer Sonden ohne Agent sammelt.
 
 :::cards
 - [Den Monitor erstellen](#einen-vmware-monitor-erstellen): Sechs Schritte im Dashboard.
-- [Vorlagen](#fertige-warnungsvorlagen): Fünfundzwanzig fertige Warnungen, ein Vorfall pro Host, VM oder Datenspeicher.
+- [Vorlagen](#fertige-warnungsvorlagen): Sechsundzwanzig fertige Warnungen, ein Vorfall pro Host, VM oder Datenspeicher.
 - [Identitätsattribute](#identitätsattribute): Wie Sie gezielt einen Host, eine VM oder einen Datenspeicher auswählen.
 - [Metriken](#erfasste-metriken): Jede `vcenter.*`-Serie, auf die der Monitor warnen kann.
 :::
@@ -14,14 +14,14 @@ Ein VMware-Monitor beobachtet ein vCenter - seine Rechenzentren, Cluster, ESXi-H
 Die Metriken kommen aus der API von vCenter, gelesen mit einem Konto mit Lesezugriff, auf einem von zwei Wegen:
 
 - **Der VMware-Agent**, ein OpenTelemetry Collector mit seinem Receiver `vcenter`, den Sie auf einem Rechner betreiben, der vCenter erreicht. Siehe [VMware-Agent](/docs/telemetry/vmware).
-- **A probe**, ohne etwas zu installieren: Sie verbinden das vCenter in OneUptime und wählen die Probe, die es erreicht. Siehe [VMware ohne Agent](/docs/telemetry/vmware-agentless).
+- **A probe**, ohne etwas zu installieren: Sie verbinden das vCenter in OneUptime und wählen die Sonde, die es erreicht. Siehe [VMware ohne Agent](/docs/telemetry/vmware-agentless).
 
 Beide senden in jedem Erfassungsintervall (standardmäßig 2 Minuten) dieselben Serien, versehen mit dem Namen des vCenter, `vmware.vcenter.name`. Ein vCenter ist ein vSphere-Endpunkt: ein vCenter Server oder ein eigenständiger ESXi-Host. Ein VMware-Monitor ist an ein vCenter gebunden. Jede Minute führt er seine Abfrage über die Metriken dieses vCenter aus und vergleicht das Ergebnis mit seinen Kriterien.
 
 ```mermaid title="Von einem vCenter zu einem Vorfall"
 flowchart TB
     vcenter["vCenter Server oder ESXi-Host"] --> agent["VMware-Agent"]
-    vcenter --> probe["Ihre Probe"]
+    vcenter --> probe["Ihre Sonde"]
     agent -->|"vcenter-Metriken<br/>über OTLP"| oneuptime["OneUptime"]
     probe --> oneuptime
     oneuptime --> monitor["VMware-Monitor"]
@@ -32,7 +32,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Sammeln Sie die Metriken des vCenter**, mit dem [VMware-Agent](/docs/telemetry/vmware) oder [ohne Agent](/docs/telemetry/vmware-agentless). Beide verwenden einen vSphere-Benutzer mit der Rolle **Read-Only** auf dem obersten vCenter-Objekt, mit aktiviertem **Propagate to children**. Der Agent liest `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` und `VCENTER_PASSWORD`.
+- **Sammeln Sie die Metriken des vCenter**, mit dem [VMware-Agent](/docs/telemetry/vmware) oder [ohne Agent](/docs/telemetry/vmware-agentless). Beide verwenden einen vSphere-Benutzer mit der Rolle **Read-Only** auf dem obersten vCenter-Objekt, mit aktiviertem **Propagate to children**. Der Agent liest `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` und `VCENTER_PASSWORD`.
 - **Prüfen Sie, ob das vCenter registriert ist.** Es erscheint unter **Produkte → Infrastruktur → VMware → Alle vCenter**: über den Agenten, benannt nach seinem `VMWARE_VCENTER_NAME`, nach seiner ersten vollständigen Erfassung; ohne Agent ab dem Moment, in dem Sie es verbinden.
 
 ## Einen VMware-Monitor erstellen
@@ -60,7 +60,7 @@ Ein neuer Monitor beginnt mit **vCenter Stopped Reporting** unter **Worüber ben
 
 ### Die Kriterien prüfen
 
-Öffnen Sie jedes Kriterium unter **Monitor-Kriterien** und prüfen Sie **Metrik**, **Aggregation**, **Bedingung** und **Schwellenwert**. Eine Vorlage füllt diese aus. Mit **Custom Metric** oder **Erweitert** beginnt der Monitor mit den [Standardkriterien](#standardkriterien), die nur bemerken, dass die Metrik keine Daten sendet, setzen Sie also Ihren eigenen Schwellenwert.
+Öffnen Sie jedes Kriterium unter **Kriterien** und prüfen Sie **Metrik**, **Aggregation**, **Bedingung** und **Schwellenwert**. Eine Vorlage füllt diese aus. Mit **Custom Metric** oder **Erweitert** beginnt der Monitor mit den [Standardkriterien](#standardkriterien), die nur bemerken, dass die Metrik keine Daten sendet, setzen Sie also Ihren eigenen Schwellenwert.
 
 ### Den Monitor erstellen
 
@@ -106,13 +106,13 @@ In Monitorfiltern und Gruppierungsschlüsseln beginnen Ressourcenattribute mit `
 
 ## Fertige Warnungsvorlagen
 
-OneUptime liefert 25 Vorlagen für häufige VMware-Probleme, und die Liste unter **Worüber benachrichtigt wird** bietet alle an. Jede baut einen vollständigen Monitor: die Metrikabfrage, ihre Attributfilter, eine Gruppierung nach dem eigenen Identitätsattribut des Objekts, ein Kriterium, das auslöst, und eines, das sich erholt. Schwellenwerte sind Ausgangspunkte, die Sie bearbeiten können.
+OneUptime liefert 26 Vorlagen für häufige VMware-Probleme, und die Liste unter **Worüber benachrichtigt wird** bietet alle an. Jede baut einen vollständigen Monitor: die Metrikabfrage, ihre Attributfilter, eine Gruppierung nach dem eigenen Identitätsattribut des Objekts, ein Kriterium, das auslöst, und eines, das sich erholt. Schwellenwerte sind Ausgangspunkte, die Sie bearbeiten können.
 
 Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ein Kriterium löst nur aus, wenn die Bedingung für jede Minute seines Fensters gilt, und ein Schwellenwertkriterium erholt sich erst 10 % jenseits seines Schwellenwerts, sodass ein Wert, der um die Linie pendelt, nicht flattert.
 
 | Template | Kategorie | Schweregrad | Beobachtet | Löst aus, wenn | Erholt sich, wenn |
 | --- | --- | --- | --- | --- | --- |
-| vCenter Stopped Reporting | Verfügbarkeit | Kritisch | `vcenter.datacenter.cpu.limit`, Count über das gesamte vCenter, **letzte 10 Minuten** | Keine Daten im gesamten Fenster: Der Agent oder die Probe läuft nicht mehr, oder das vCenter antwortet nicht mehr | Daten treffen wieder ein |
+| vCenter Stopped Reporting | Verfügbarkeit | Kritisch | `vcenter.datacenter.cpu.limit`, Count über das gesamte vCenter, **letzte 10 Minuten** | Keine Daten im gesamten Fenster: Der Agent oder die Sonde läuft nicht mehr, oder das vCenter antwortet nicht mehr | Daten treffen wieder ein |
 | Host Not Responding | Host | Kritisch | `vcenter.host.memory.usage`, Max pro `resource.vcenter.host.name` | Bei 0, kein Arbeitsspeicher in Nutzung: vCenter hat den Kontakt zum Host verloren (er ist abgestürzt, hat Strom oder sein Verwaltungsnetz verloren oder wurde getrennt), oder er ist ausgeschaltet oder im Standby. Wo vSphere DPM Hosts in den Standby versetzt, verwenden Sie **Datacenter Hosts Not Responding**, das diese auslässt | Über 0 |
 | Host CPU Saturation | Host | Warnung | `vcenter.host.cpu.utilization`, Avg pro Host | Über 90 %: Jede VM auf dem Host konkurriert um Kerne und zeigt CPU-Ready-Zeit | Bei 81 % oder darunter |
 | Host Memory Saturation | Host | Warnung | `vcenter.host.memory.utilization`, Avg pro Host | Über 90 %: Der Host beginnt, Arbeitsspeicher durch Ballooning, Komprimierung und Swapping zurückzuholen | Bei 81 % oder darunter |
@@ -123,7 +123,8 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | VM CPU Ready Contention | Virtuelle Maschine | Warnung | `vcenter.vm.cpu.readiness`, Avg pro VM | Über 10 %: Die VM war bereit zu laufen, aber der Host hatte keinen physischen Kern für sie. Im Gast unsichtbar | Bei 9 % oder darunter |
 | VM Memory Saturation | Virtuelle Maschine | Warnung | `vcenter.vm.memory.utilization`, Avg pro VM | Über 90 % ihres Arbeitsspeichers: Der Gast beginnt gleich auszulagern | Bei 81 % oder darunter |
 | VM Memory Ballooning | Virtuelle Maschine | Warnung | `vcenter.vm.memory.ballooned`, Max pro VM | Über 0: Dem Host fehlt Arbeitsspeicher, und er holt ihn von diesem Gast zurück | Bei 0 |
-| VM Memory Swapping | Virtuelle Maschine | Kritisch | `vcenter.vm.memory.swapped`, Max pro VM | Über 0: Der Host lagert den Arbeitsspeicher der VM aus, das letzte Mittel nach Ballooning und Komprimierung | Bei 0 |
+| VM Memory Swapping | Virtuelle Maschine | Kritisch | `oneuptime.vmware.vm.memory.swap_out.rate`, Max pro VM | Über 0: Der Host lagert den Arbeitsspeicher der VM gerade auf die Festplatte aus. Arbeitsspeicher, der von früherem Speicherdruck in der Swap-Datei übrig ist, löst sie nicht aus: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung) | Bei 0 oder sobald die VM nicht mehr meldet |
+| VM Swapped Memory High | Virtuelle Maschine | Warnung | `vcenter.vm.memory.swapped`, Max pro VM | Über 1024 MiB: Mehr als 1 GiB des Arbeitsspeichers der VM liegt in der Swap-Datei des Hosts. Keine laufende Auslagerung, aber ein Gast, der so viel zurückliest, stockt, während er das tut | Bei 921,6 MiB oder darunter |
 | VM Disk Latency High | Virtuelle Maschine | Warnung | `vcenter.vm.disk.latency.max`, Max pro VM | Über 50 ms: Anwendungen im Gast laufen bei E/A in Zeitüberschreitungen | Bei 45 ms oder darunter |
 | VM Disk Usage High | Virtuelle Maschine | Warnung | `vcenter.vm.disk.utilization`, Avg pro VM | Über 90 % ihres bereitgestellten Speichers belegt: Eine Thin-Provisioned-VM steht kurz davor, ihre volle Größe zu beanspruchen | Bei 81 % oder darunter |
 | Datastore Capacity Warning | Datenspeicher | Warnung | `vcenter.datastore.disk.utilization`, Avg pro `resource.vcenter.datastore.name` | Über 80 %: eine frühe Warnung, da Thin-Disks und Snapshots den Rest schnell verbrauchen | Bei 72 % oder darunter |
@@ -136,7 +137,7 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | Datacenter Clusters Unhealthy | Rechenzentrum | Kritisch | `vcenter.datacenter.cluster.count` gefiltert auf `status = red`, Max pro Rechenzentrum | Über 0: Ein Cluster hat einen kritischen Alarm, etwa zu wenige HA-Failover-Ressourcen, eine fehlgeschlagene HA-Wahl oder eine kritische vSAN-Integritätsprüfung | Bei 0 |
 | vSAN Latency High | vSAN | Warnung | `vcenter.cluster.vsan.latency.avg`, Avg pro Cluster, **letzte 15 Minuten** | Über 20 000 µs (20 ms): Der Speicher wird für jede VM auf dem vSAN-Datenspeicher langsamer. Auf Clustern ohne vSAN still | Bei 18 000 µs oder darunter |
 | vSAN Congestion | vSAN | Warnung | `vcenter.cluster.vsan.congestions`, Max pro Cluster, **letzte 15 Minuten** | Über 0: Eine Datenträgergruppe kommt nicht hinterher, und vSAN bremst die E/A ihrer Clients | Bei 0 |
-| Resource Pool Memory Swapped | Cluster | Warnung | `vcenter.resource_pool.memory.swapped`, Max pro `resource.vcenter.resource_pool.inventory_path` | Über 0: Die VMs des Pools beziehen Arbeitsspeicher aus dem Host-Swap, meist weil das Speicherlimit oder die Anteile des Pools zu niedrig sind | Bei 0 |
+| Resource Pool Memory Swapping | Cluster | Warnung | `oneuptime.vmware.resource_pool.memory.swap_out.rate`, Max pro `resource.vcenter.resource_pool.inventory_path` | Über 0: Die Hosts lagern Arbeitsspeicher der VMs des Pools gerade auf die Festplatte aus, meist weil das Speicherlimit oder die Anteile des Pools zu niedrig sind | Bei 0 oder sobald der Pool nicht mehr meldet |
 
 **Schweregrad** ist die Bezeichnung, die die Auswahl zeigt. Der Vorfall und die Warnung, die eine Vorlage erstellt, beginnen beim schwersten Vorfall- und Warnungsschweregrad Ihres Projekts; ändern Sie sie im Kriterium.
 
@@ -146,11 +147,16 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 - **Host Not Responding verwendet Max und löst bei 0 aus:** Ein laufender ESXi-Host nutzt immer Arbeitsspeicher, also ist eine Erfassung, die genutzten Arbeitsspeicher meldet, ein Host, der antwortet, und nur ein Zeitfenster, in dem keine das tat, löst sie aus.
 - **Jede Vorlage gruppiert nach dem eigenen Identitätsattribut des Objekts**, sodass pro betroffenem Objekt ein Vorfall ausgelöst wird, der das Objekt nennt. Die Ausnahme ist **vCenter Stopped Reporting**, die das gesamte vCenter überwacht: Bleiben die Daten aus, haben die anderen Vorlagen nichts zu vergleichen und behalten ihren letzten Status, daher ist es diese Vorlage, die Ihnen das meldet.
 - **Datacenter-Zählvorlagen erholen sich, wenn ihre Serie verschwunden ist:** Der Receiver erfasst eine Anzahl nur für Zustände, die existieren. Wird der letzte rote Host grün, bleibt also keine Serie übrig, und ihre Erholungskriterien zählen eine fehlende Serie als 0. Hat kein Datacenter mehr eine Serie, erholen sie sich nur, wenn `vcenter.datacenter.cpu.limit` im selben Fenster eingetroffen ist, sodass ein vCenter, das nicht mehr berichtet, nichts schließt.
-- **Schwellenwerte sind an ihre Einheit gebunden** (`%`, `ms`, `us`), sodass sie ihre Bedeutung behalten, egal welche Einheit ein Diagramm zeigt.
+- **Schwellenwerte sind an ihre Einheit gebunden** (`%`, `ms`, `us`, `MiBy`), sodass sie ihre Bedeutung behalten, egal welche Einheit ein Diagramm zeigt.
+- **Die Auslagerungsvorlagen lesen die Auslagerungsrate**, `oneuptime.vmware.vm.memory.swap_out.rate` und `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime schreibt sie aus jeder Meldung, die eigene Rate von vSphere, wo eine Sonde das vCenter erfasst, und sonst die aus dem ausgelagerten Arbeitsspeicher errechnete Rate. Ihr Attribut `source` gibt an, welche davon (`vsphere` oder `derived`).
+
+### Monitore, die vor der Auslagerungsrate erstellt wurden
+
+VM Memory Swapping und Resource Pool Memory Swapped lösten früher bei jedem ausgelagerten Arbeitsspeicher aus (`vcenter.vm.memory.swapped` oder `vcenter.resource_pool.memory.swapped` über 0), sodass sie noch wochenlang alarmierten, nachdem der Speicherdruck vorbei war. Ein Monitor, der aus einer der beiden erstellt wurde, wird nicht automatisch geändert. Seine Seiten **Übersicht** und **Kriterien** zeigen, wobei er auslöst, und bieten **Auf „Auslagerung jetzt“ aktualisieren** an: Damit liest er stattdessen die Auslagerungsrate und behält seine Schwellenwerte, Vorfälle, Warnungen und wer benachrichtigt wird. **Empfehlungen** zählt ihn als die Vorlage, sodass die Vorlage nicht doppelt angeboten wird.
 
 ## Erfasste Metriken
 
-Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einheiten sind die des Receivers: `MHz`, `%`, `MiBy` (Mebibyte), `By` (Byte), `KiBy`, `ms`, `us` (Mikrosekunden), `{KiBy/s}`, `By/s` und Zählwerte. Eine als _standardmäßig aus_ markierte Metrik wird erst gesammelt, wenn Sie sie in der `otel-collector-config.yaml` des Agenten einschalten; die mitgelieferte Konfiguration schaltet `vcenter.host.memory.capacity` bereits ein.
+Die Metriken unten sind der Katalog, den das Monitorformular anbietet: die `vcenter.*`-Serien des Receivers und die Auslagerungsraten, die OneUptime als `oneuptime.vmware.*` schreibt. Die Einheiten sind die des Receivers: `MHz`, `%`, `MiBy` (Mebibyte), `By` (Byte), `KiBy`, `ms`, `us` (Mikrosekunden), `{KiBy/s}`, `By/s` und Zählwerte. Eine als _standardmäßig aus_ markierte Metrik wird erst gesammelt, wenn Sie sie in der `otel-collector-config.yaml` des Agenten einschalten; die mitgelieferte Konfiguration schaltet `vcenter.host.memory.capacity` bereits ein.
 
 ### Rechenzentrum
 
@@ -198,6 +204,8 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.host.network.packet.rate`       | `{packets/s}` | Pro Sekunde gesendete oder empfangene Pakete an jeder physischen NIC, nach `direction` und `object`                                                              |
 | `vcenter.host.network.throughput`        | `{KiBy/s}`    | Vom Host gesendete oder empfangene Kilobyte pro Sekunde, nach `direction` und `object`                                                                           |
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Kombinierte Sende- und Empfangsrate über die NICs des Hosts, pro `object`                                                                                         |
+| `vcenter.host.memory.swap_in.rate`       | `By/s`        | Wie schnell der Host ausgelagerten Arbeitsspeicher aus seinen Swap-Dateien zurückliest, aus `mem.swapinRate` von vSphere, gemittelt seit der vorherigen Erfassung. Nur von einer Sonde gesendet: Der Receiver des Agents liest sie nicht |
+| `vcenter.host.memory.swap_out.rate`      | `By/s`        | Wie schnell der Host Arbeitsspeicher in seine Swap-Dateien auslagert, aus `mem.swapoutRate` von vSphere, gemittelt seit der vorherigen Erfassung. Nur von einer Sonde gesendet |
 
 ### Virtuelle Maschine
 
@@ -214,7 +222,7 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.vm.disk.utilization`              | `%`           | Prozentsatz (0–100) des bereitgestellten Speichers der VM, der auf dem Datenspeicher belegt ist — eine Thin-Provisioned-VM nahe 100 % steht kurz davor, ihre volle Größe zu beanspruchen |
 | `vcenter.vm.memory.ballooned`              | `MiBy`        | Gastspeicher, den der Balloon-Treiber (VMware Tools) von der VM zurückgeholt hat. Über 0 bedeutet, dass dem ESXi-Host Arbeitsspeicher fehlt                                    |
 | `vcenter.vm.memory.granted`                | `MiBy`        | Maschinenspeicher, den der Host der VM gewährt hat. _Standardmäßig aus_ — aktivieren Sie `vcenter.vm.memory.granted`                                                          |
-| `vcenter.vm.memory.swapped`                | `MiBy`        | Arbeitsspeicher, den die VM aus der Swap-Datei des Hosts erhält — das letzte Mittel nach Ballooning und Komprimierung; jeder Wert über 0 bedeutet, dass die VM für RAM mit Datenträgerlatenz bezahlt |
+| `vcenter.vm.memory.swapped`                | `MiBy`        | Arbeitsspeicher, den die VM aus der Swap-Datei des Hosts erhält — das letzte Mittel nach Ballooning und Komprimierung. ESXi behält eine ausgelagerte Seite, bis die VM darauf zugreift, daher kann ein Wert über 0 von früherem Speicherdruck übrig sein; `oneuptime.vmware.vm.memory.swap_out.rate` zeigt, ob der Host gerade auslagert |
 | `vcenter.vm.memory.swapped_ssd`            | `KiBy`        | Arbeitsspeicher der VM, der in den Flash-Swap-Cache des Hosts ausgelagert wurde — weniger schmerzhaft als die Swap-Datei, aber dennoch Speicherdruck                           |
 | `vcenter.vm.memory.usage`                  | `MiBy`        | Arbeitsspeicher, den der Gast der VM aktiv nutzt. Wird für eingeschaltete und ausgeschaltete VMs gleichermaßen gesendet (0, wenn aus)                                           |
 | `vcenter.vm.memory.utilization`            | `%`           | Speicherauslastung der VM als Prozentsatz (0–100) ihres konfigurierten Arbeitsspeichers                                                                                        |
@@ -224,6 +232,8 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.vm.network.packet.rate`           | `{packets/s}` | Pro Sekunde von jeder vNIC gesendete oder empfangene Pakete, nach `direction` und `object`                                                                                    |
 | `vcenter.vm.network.throughput`            | `By/s`        | Über das Netzwerk der VM gesendete oder empfangene Byte pro Sekunde, nach `direction` und `object`                                                                            |
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Kombinierte Sende- und Empfangsrate der VM, pro `object`                                                                                                                       |
+| `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Wie schnell der Host den Arbeitsspeicher der VM gerade auf die Festplatte auslagert: `mem.swapoutRate` von vSphere, wo eine Sonde das vCenter erfasst, sonst errechnet aus dem Wachstum von `vcenter.vm.memory.swapped` zwischen zwei Meldungen. Von OneUptime geschrieben, mit einem Attribut `source` (`vsphere` oder `derived`) |
+| `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Wie schnell die VM ihren ausgelagerten Arbeitsspeicher zurückliest: `mem.swapinRate` von vSphere, sonst errechnet aus dem Schrumpfen ihres ausgelagerten Arbeitsspeichers. Von OneUptime geschrieben, mit einem Attribut `source` |
 
 ### Datenspeicher
 
@@ -241,8 +251,10 @@ Die Metriken unten sind der Katalog, den das Monitorformular anbietet. Die Einhe
 | `vcenter.resource_pool.memory.ballooned` | `MiBy`     | Vom Balloon-Treiber über alle VMs im Pool zurückgeholter Arbeitsspeicher                                                                                                 |
 | `vcenter.resource_pool.memory.granted`   | `MiBy`     | Den VMs des Pools gewährter Hostspeicher, aufgefächert nach `type` (`private` / `shared` — gemeinsame Seiten werden durch Transparent Page Sharing dedupliziert)          |
 | `vcenter.resource_pool.memory.shares`    | `{shares}` | Am Pool konfigurierte Speicheranteile                                                                                                                                    |
-| `vcenter.resource_pool.memory.swapped`   | `MiBy`     | Arbeitsspeicher, den die VMs des Pools aus dem Swap-Bereich der ESXi-Hosts erhalten — jeder Wert über 0 bedeutet, dass mindestens eine VM im Pool vom Host ausgelagert wird |
+| `vcenter.resource_pool.memory.swapped`   | `MiBy`     | Arbeitsspeicher, den die VMs des Pools aus dem Swap-Bereich der ESXi-Hosts erhalten — ein Wert über 0 bedeutet, dass mindestens eine VM im Pool Arbeitsspeicher im Host-Swap hat, jetzt oder von früher |
 | `vcenter.resource_pool.memory.usage`     | `MiBy`     | Vom Pool genutzter Arbeitsspeicher, aufgefächert nach `type` (`guest` / `host` / `overhead`) bei neueren Collector-Builds; ältere Builds senden eine einzige Serie ohne Typ. Filtern Sie `type = guest` |
+| `oneuptime.vmware.resource_pool.memory.swap_out.rate` | `By/s` | Wie schnell die Hosts Arbeitsspeicher der VMs des Pools gerade auf die Festplatte auslagern, errechnet aus dem Wachstum von `vcenter.resource_pool.memory.swapped` zwischen zwei Meldungen: vSphere hat keine Auslagerungsrate für einen Ressourcenpool. Von OneUptime geschrieben |
+| `oneuptime.vmware.resource_pool.memory.swap_in.rate`  | `By/s` | Wie schnell die VMs des Pools ausgelagerten Arbeitsspeicher zurücklesen, errechnet aus dem Schrumpfen des ausgelagerten Arbeitsspeichers des Pools. Von OneUptime geschrieben |
 
 ### vSAN
 
@@ -273,8 +285,8 @@ Ein Kriterium vergleicht eine der Abfragen oder Formeln des Monitors mit einem S
 | Feld | Was es tut |
 | --- | --- |
 | **Metrik** | Die zu prüfende Abfrage oder Formel, über ihren Variablennamen. |
-| **Aggregation** | Wie die Werte im Fenster zu einer Antwort werden: **Durchschnitt**, **Summe**, **Maximum Value**, **Minimum Value**, **All Values** (jeder Wert muss zutreffen, im ganzen Fenster) oder **Any Value** (einer genügt). |
-| **Bedingung** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** oder **Gleich** — oder eine Anomaliebedingung: **Anomalously High**, **Anomalously Low** oder **Anomalous**. **Keine Daten** trifft zu, wenn die Abfrage im Zeitfenster nichts lieferte, **Daten vorhanden**, wenn sie etwas lieferte. **Steigt voraussichtlich über** und **Fällt voraussichtlich unter** treffen zu, wenn der Trend der Metrik im Zeitfenster am Ende der unter **Prognosezeitraum** gewählten Zeit jenseits des Schwellenwerts liegt. |
+| **Aggregation** | Wie die Werte im Fenster zu einer Antwort werden: **Durchschnitt**, **Summe**, **Maximalwert**, **Minimalwert**, **Alle Werte** (jeder Wert muss zutreffen, im ganzen Fenster) oder **Beliebiger Wert** (einer genügt). |
+| **Bedingung** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich**, **Gleich** oder **Ungleich** — oder eine Anomaliebedingung: **Anomal hoch**, **Anomal niedrig** oder **Anomal**. **Keine Daten** trifft zu, wenn die Abfrage im Zeitfenster nichts lieferte, **Daten vorhanden**, wenn sie etwas lieferte. **Steigt voraussichtlich über** und **Fällt voraussichtlich unter** treffen zu, wenn der Trend der Metrik im Zeitfenster am Ende der unter **Prognosezeitraum** gewählten Zeit jenseits des Schwellenwerts liegt. |
 | **Schwellenwert** | Der Wert, mit dem verglichen wird. Daneben steht eine Einheitenliste, wenn die Metrik eine Einheit hat. Bei Anomaliebedingungen nicht angezeigt. |
 | **Empfindlichkeit** | Nur bei Anomaliebedingungen. **Niedrig** (4σ), **Mittel** (3σ, der Standard) oder **Hoch** (2σ). |
 | **Baseline-Fenster** | Nur bei Anomaliebedingungen. 14 Tage (der Standard), 28, 60 oder 90 Tage Verlauf. |
@@ -288,7 +300,7 @@ Einige Kriterien als Ausgangspunkt:
 - **Ein Datenspeicher läuft voll:** `vcenter.datastore.disk.utilization`, Durchschnitt, gruppiert nach `resource.vcenter.datastore.name`, **Größer als** `80`.
 - **Ein Cluster hat einen Host verloren:** `vcenter.cluster.host.count` gefiltert auf `effective = false`, Maximum, gruppiert nach `resource.vcenter.cluster.name`, **Größer als** `0`.
 - **Weniger VMs laufen als erwartet:** `vcenter.cluster.vm.count` gefiltert auf `power_state = on` und `resource.vcenter.cluster.name = Production`, Summe, **Kleiner als** die Anzahl, die Sie erwarten.
-- **Eine VM wird vom Host ausgelagert:** `vcenter.vm.memory.swapped`, Maximum, gruppiert nach `resource.vcenter.vm.name`, **Größer als** `0`.
+- **Eine VM hat viel Arbeitsspeicher im Host-Swap:** `vcenter.vm.memory.swapped`, Maximum, gruppiert nach `resource.vcenter.vm.name`, **Größer als** `1024`, wie es die Vorlage **VM Swapped Memory High** tut. Ein paar MiB können dort noch lange liegen, nachdem der Speicherdruck vorbei ist, daher verhindert ein Schwellenwert über 0, dass von früher übriger Arbeitsspeicher die Kriterien auslöst.
 
 ### Standardkriterien
 
@@ -296,8 +308,8 @@ Ein Monitor, den Sie nicht aus einer Vorlage bauen, beginnt mit zwei Kriterien:
 
 | Reihenfolge | Kriterium | Trifft zu, wenn | Dann |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | Die erste Abfrage hat im ganzen Zeitfenster keine Daten | Markiert den Monitor als **Offline** und meldet den Vorfall „_monitor name_ is offline“, der sich von selbst auflöst, wenn der Monitor sich erholt. |
-| 2 | Check if _monitor name_ is online | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
+| 1 | Prüfen, ob _Monitorname_ offline ist | Die erste Abfrage hat im ganzen Zeitfenster keine Daten | Markiert den Monitor als **Offline** und meldet den Vorfall „_Monitorname_ ist offline“, der sich von selbst auflöst, wenn der Monitor sich erholt. |
+| 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
 
 > [!IMPORTANT]
 > Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
@@ -368,7 +380,7 @@ vCenter wird einmal pro Erfassungsintervall gelesen, standardmäßig alle 2 Minu
 
 :::cards
 - [VMware-Agent](/docs/telemetry/vmware): Den Agenten installieren, der von vCenter sammelt.
-- [VMware ohne Agent](/docs/telemetry/vmware-agentless): Stattdessen eine Probe sammeln lassen.
+- [VMware ohne Agent](/docs/telemetry/vmware-agentless): Stattdessen eine Sonde sammeln lassen.
 - [Proxmox-Überwachung](/docs/monitor/proxmox-monitor): Dieselbe Art von Monitor für Proxmox VE.
 - [Vorfälle – Übersicht](/docs/incidents/index): Was passiert, nachdem ein Kriterium einen Vorfall gemeldet hat.
 :::

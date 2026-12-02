@@ -112,6 +112,7 @@ import BackfillNetworkSiteTypeParents from "./BackfillNetworkSiteTypeParents";
 import BackfillMonitorBackedDeviceReachability from "./BackfillMonitorBackedDeviceReachability";
 import NormalizeNetworkDeviceMonitoringMethod from "./NormalizeNetworkDeviceMonitoringMethod";
 import AddSessionReplayEngagementColumns from "./AddSessionReplayEngagementColumns";
+import AddSessionReplayCustomSignalColumns from "./AddSessionReplayCustomSignalColumns";
 import AddSessionReplayVisitorIdColumn from "./AddSessionReplayVisitorIdColumn";
 import RepairHashedStringEnvelopeSecrets from "./RepairHashedStringEnvelopeSecrets";
 import EncryptProjectCallSMSConfigTwilioAuthToken from "./EncryptProjectCallSMSConfigTwilioAuthToken";
@@ -125,12 +126,52 @@ import DropLegacyHuntressTables from "./DropLegacyHuntressTables";
 import RecordContainerPercentMetricUnits from "./RecordContainerPercentMetricUnits";
 import MoveRunbookSecretsAndCredentialsToVariables from "./MoveRunbookSecretsAndCredentialsToVariables";
 import RemoveRunbookCredentials from "./RemoveRunbookCredentials";
+import RecordApproversAskedAboutWaitingPublicNotes from "./RecordApproversAskedAboutWaitingPublicNotes";
+import RestoreNamespaceMetricMonitorTotals from "./RestoreNamespaceMetricMonitorTotals";
+import MoveMonitorsOffRetiredCloudMetrics from "./MoveMonitorsOffRetiredCloudMetrics";
+import MoveChartsAndSlosOffRetiredCloudMetrics from "./MoveChartsAndSlosOffRetiredCloudMetrics";
+import RedactLatestIncomingRequests from "./RedactLatestIncomingRequests";
+import ClearMonitorGroupOnMonitorStatusPageResources from "./ClearMonitorGroupOnMonitorStatusPageResources";
+import RestampDevicesOfMonitorsNotChecked from "./RestampDevicesOfMonitorsNotChecked";
+import RedactPersonalDataInProductAnalyticsPages from "./RedactPersonalDataInProductAnalyticsPages";
+import ReadHashRoutesInProductAnalyticsEntryPages from "./ReadHashRoutesInProductAnalyticsEntryPages";
+import ScrubProductAnalyticsAddresses from "./ScrubProductAnalyticsAddresses";
+import BackfillProductAnalyticsFromKeptSessions from "./BackfillProductAnalyticsFromKeptSessions";
+import KeepProductAnalyticsForTheLongestRetention from "./KeepProductAnalyticsForTheLongestRetention";
+import ReadWebAppVersionsInProductAnalyticsSessions from "./ReadWebAppVersionsInProductAnalyticsSessions";
+import ScrubSessionReplayAddresses from "./ScrubSessionReplayAddresses";
+import EncryptUploadedCertificateKeys from "./EncryptUploadedCertificateKeys";
+import EncryptLetsEncryptKeys from "./EncryptLetsEncryptKeys";
 import AddAuditLogMcpClientColumns from "./AddAuditLogMcpClientColumns";
+import BackfillIncidentCallTranscriptSignInAccount from "./BackfillIncidentCallTranscriptSignInAccount";
+import BackfillSecurityCaseNextStepCheckAt from "./BackfillSecurityCaseNextStepCheckAt";
+import AddSecurityCaseStepRegressedNotificationSettingsForUsers from "./AddSecurityCaseStepRegressedNotificationSettingsForUsers";
+import AddSecurityCaseAiHandOffNotificationSettingsForUsers from "./AddSecurityCaseAiHandOffNotificationSettingsForUsers";
+import RequireTokenToAcknowledgeOnCallPages from "./RequireTokenToAcknowledgeOnCallPages";
+import KeepManagedDeviceCheckInMonitorsOnAndroid from "./KeepManagedDeviceCheckInMonitorsOnAndroid";
+import BackfillProjectMilestones from "./BackfillProjectMilestones";
 import AddNetworkTrafficUsageUplinkHealthColumns from "./AddNetworkTrafficUsageUplinkHealthColumns";
 import FillSyntheticMonitorBrowsersAndScreenSizes from "./FillSyntheticMonitorBrowsersAndScreenSizes";
 import BackfillLabelNameSortKeys from "./BackfillLabelNameSortKeys";
 import BackfillFirstPagedAt from "./BackfillFirstPagedAt";
 import AddAuditLogWorkflowColumns from "./AddAuditLogWorkflowColumns";
+import AddAuditLogWorkflowRunAsColumns from "./AddAuditLogWorkflowRunAsColumns";
+import CopyAuditLogWorkflowRunAsGiverColumns from "./CopyAuditLogWorkflowRunAsGiverColumns";
+import RedactDataSecurityIssueExplanationLogs from "./RedactDataSecurityIssueExplanationLogs";
+import MaterializeSecurityEventCreatedAtIndex from "./MaterializeSecurityEventCreatedAtIndex";
+import UpgradeLibraryRuleCopies from "./UpgradeLibraryRuleCopies";
+import UpgradeLibraryRuleCopiesForHashedAddresses from "./UpgradeLibraryRuleCopiesForHashedAddresses";
+import AddSensitiveFileRuleToScannersPolicies from "./AddSensitiveFileRuleToScannersPolicies";
+import MetricScrubRulesMatchTheirPatternType from "./MetricScrubRulesMatchTheirPatternType";
+import MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType from "./MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType";
+import ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType from "./ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType";
+import RepairScheduleLayerRestrictionTypes from "./RepairScheduleLayerRestrictionTypes";
+import MoveWeeklyWindowsOntoTheirDays from "./MoveWeeklyWindowsOntoTheirDays";
+import MoveWorkingAndActiveHoursOntoTheirDays from "./MoveWorkingAndActiveHoursOntoTheirDays";
+import ArchiveHostsRegisteredFromNonHostTelemetry from "./ArchiveHostsRegisteredFromNonHostTelemetry";
+import ScopeTemplateDashboardVariablesToTheirResources from "./ScopeTemplateDashboardVariablesToTheirResources";
+import GroupHostsDashboardChartsByHost from "./GroupHostsDashboardChartsByHost";
+import RecordPoliciesMonitorsWereLetGoFrom from "./RecordPoliciesMonitorsWereLetGoFrom";
 import RemoveNotificationSettingsOfFormerMembers from "./RemoveNotificationSettingsOfFormerMembers";
 import NotifyOwnersOfStoppedApiKeysAndScim from "./NotifyOwnersOfStoppedApiKeysAndScim";
 import RepairGoogleSecOpsDetectionSeverity from "./RepairGoogleSecOpsDetectionSeverity";
@@ -159,9 +200,46 @@ import AddUserIdToExceptionInstance from "./AddUserIdToExceptionInstance";
 import AddIncidentSlaBreachedNotificationSettingsForUsers from "./AddIncidentSlaBreachedNotificationSettingsForUsers";
 import RewriteFeedAttachmentLinks from "./RewriteFeedAttachmentLinks";
 import AddProcessColumnsToSecurityEvent from "./AddProcessColumnsToSecurityEvent";
+import AddTagsColumnToCloudCost from "./AddTagsColumnToCloudCost";
+import AddAmortizedAndNetCostColumnsToCloudCost from "./AddAmortizedAndNetCostColumnsToCloudCost";
 import AddRequestColumnsToSecurityEvent from "./AddRequestColumnsToSecurityEvent";
 import AddDefaultPostmortemStatusesToExistingProjects from "./AddDefaultPostmortemStatusesToExistingProjects";
 import AddIsEntrySpanToSpanTable from "./AddIsEntrySpanToSpanTable";
+import RecordMonitoringOffOnStatusTimelines from "./RecordMonitoringOffOnStatusTimelines";
+import SettleOnCallNotificationsStuckBeforeUpgrade from "./SettleOnCallNotificationsStuckBeforeUpgrade";
+import EncryptGlobalConfigCredentials from "./EncryptGlobalConfigCredentials";
+import HashMasterApiKey from "./HashMasterApiKey";
+import HashProjectApiKeys from "./HashProjectApiKeys";
+import BackfillNetworkEndpointCoarseLastSeenAt from "./BackfillNetworkEndpointCoarseLastSeenAt";
+import ResolveWhatMonitorsTurnedOffWouldHaveResolved from "./ResolveWhatMonitorsTurnedOffWouldHaveResolved";
+import BackfillMonitorFirstMeasuredAt from "./BackfillMonitorFirstMeasuredAt";
+import BackfillMonitorFirstMeasuredAtForUptimeHistory from "./BackfillMonitorFirstMeasuredAtForUptimeHistory";
+import EncryptProjectCredentials from "./EncryptProjectCredentials";
+import HashPresentedKeysForLookup from "./HashPresentedKeysForLookup";
+import SwitchOffRulesLimitedOnlyToDeletedRecords from "./SwitchOffRulesLimitedOnlyToDeletedRecords";
+import EncryptWebhookAddresses from "./EncryptWebhookAddresses";
+import EncryptSnmpCredentials from "./EncryptSnmpCredentials";
+import MoveLegacySnmpV3AuthToColumns from "./MoveLegacySnmpV3AuthToColumns";
+import MaskWebhookAddressesInLogs from "./MaskWebhookAddressesInLogs";
+import RestoreCutMicrosoftTeamsChatIds from "./RestoreCutMicrosoftTeamsChatIds";
+import BackfillNetworkDeviceManufacturer from "./BackfillNetworkDeviceManufacturer";
+import NoteTestPagesAcknowledgedBeforeFirstSteps from "./NoteTestPagesAcknowledgedBeforeFirstSteps";
+import BackfillTelemetryMilestonesFromClickhouse from "./BackfillTelemetryMilestonesFromClickhouse";
+import BackfillDataObservabilityAttentionColumns from "./BackfillDataObservabilityAttentionColumns";
+import LinkMonitorsToTheirNetworkDevices from "./LinkMonitorsToTheirNetworkDevices";
+import WithholdAuditRecordNamesInSecurityEvents from "./WithholdAuditRecordNamesInSecurityEvents";
+import RestoreContainerAppRequestMonitorTotals from "./RestoreContainerAppRequestMonitorTotals";
+import DeleteStatusPageResourcesThatShowNothing from "./DeleteStatusPageResourcesThatShowNothing";
+import EndOnCallTimeLogsOfDeletedPolicies from "./EndOnCallTimeLogsOfDeletedPolicies";
+import WorkOutMonitorsPausedByIncidents from "./WorkOutMonitorsPausedByIncidents";
+import LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime from "./LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime";
+import RecordWhatPausedMonitorsOnStatusTimelines from "./RecordWhatPausedMonitorsOnStatusTimelines";
+import AddSensitiveFileServedToRecommendedRules from "./AddSensitiveFileServedToRecommendedRules";
+import MergeBackExceptionsSplitByFailedLookups from "./MergeBackExceptionsSplitByFailedLookups";
+import AddMonitorStepIdToMetricTable from "./AddMonitorStepIdToMetricTable";
+import LeaveStaleMarkersOutOfMetricRollups from "./LeaveStaleMarkersOutOfMetricRollups";
+import ClearServiceOnProviderLlmCostBudgets from "./ClearServiceOnProviderLlmCostBudgets";
+import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShiftReminder";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -686,6 +764,22 @@ const DataMigrations: Array<DataMigrationBase> = [
    */
   new AddAuditLogWorkflowColumns(),
   /*
+   * OneUptime checks the steps of a security case's Response Plan itself
+   * (#10340): schedules the first check of every case open before then,
+   * spread over half an hour (SecurityCase.nextStepCheckAt). Postgres-only,
+   * idempotent, never touches a closed case. No ordering requirement beyond
+   * the schema migration that adds the column, so it sits before the last
+   * slot.
+   */
+  new BackfillSecurityCaseNextStepCheckAt(),
+  /*
+   * Seeds the notification setting for a step of a security case that
+   * stops holding (email and push on) for existing members, so Notification
+   * Settings shows it the way it behaves. Postgres-only, idempotent. No
+   * ordering requirement, so it sits before the last slot.
+   */
+  new AddSecurityCaseStepRegressedNotificationSettingsForUsers(),
+  /*
    * A person's own notification settings for a project (rules, methods,
    * settings, email rollup preference and pending rollup mail, routed call
    * number) go when they leave it now; this removes the ones people who
@@ -732,9 +826,12 @@ const DataMigrations: Array<DataMigrationBase> = [
    */
   new AddMissingIdsToMonitorSteps(),
   /*
-   * Encrypts the Twilio auth tokens that were stored as plaintext before the
-   * column became a secret. No ordering requirement, so it sits before the
-   * last slot AddAuditLogMcpClientColumns asserts for itself. Idempotent.
+   * The Twilio auth tokens that were stored as plaintext before the column
+   * became a secret: left as written at the upgrade, so a server of the
+   * release before reads them (#9266), and encrypted in place a day later by
+   * the CredentialsAtRest:EncryptInPlace job, which waits from when this
+   * ran. No ordering requirement, so it sits before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself. Idempotent.
    */
   new EncryptProjectCallSMSConfigTwilioAuthToken(),
   /*
@@ -837,6 +934,26 @@ const DataMigrations: Array<DataMigrationBase> = [
    * for itself.
    */
   new AddProcessColumnsToSecurityEvent(),
+  /*
+   * Cloud costs keep their tags (CloudCostV1.tags): a Google Cloud billing
+   * export's labels, else the tags of the resource a cost is billed to, so
+   * Cloud > Costs breaks the spend down by a tag. Metadata-only and
+   * idempotent; rows written before it read no tags. No ordering
+   * requirement, so it sits above the runbook moves, which keep their
+   * places before the last slot AddAuditLogMcpClientColumns asserts for
+   * itself.
+   */
+  new AddTagsColumnToCloudCost(),
+  /*
+   * Cloud costs keep their amortized and net figures
+   * (CloudCostV1.amortizedCost, netCost; #11007), so Cloud > Costs shows
+   * the spend billed, amortized or net. Metadata-only and idempotent; rows
+   * written before read their billed figure in both (DEFAULT cost). No
+   * ordering requirement, so it sits above the runbook moves, which keep
+   * their places before the last slot AddAuditLogMcpClientColumns asserts
+   * for itself.
+   */
+  new AddAmortizedAndNetCostColumnsToCloudCost(),
   /*
    * Postmortem statuses (Incidents > Postmortems): every project from before
    * them gets the four a new project starts with, then every incident the
@@ -944,6 +1061,156 @@ const DataMigrations: Array<DataMigrationBase> = [
    */
   new AddNetworkTrafficUsageUplinkHealthColumns(),
   /*
+   * Whom OneUptime asked to approve each step of a public note is recorded
+   * since #6353 (PublicNoteApprovalRequest): the notes already waiting take
+   * the people their step asks now as asked, without asking anybody, so the
+   * first change of their approvers asks only those who are new. After
+   * AddPublicNoteApprovalRequest1809063230000; Postgres-only and
+   * idempotent, with no order of its own, so it sits above the runbook
+   * moves, which keep the places right before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new RecordApproversAskedAboutWaitingPublicNotes(),
+  /*
+   * Metrics monitors on a Service Bus or Event Hubs namespace that read its
+   * metrics with the average a minute at a time read the average queue
+   * since Azure reports them once per queue (#6415): each moves to the Sum
+   * its namespace's Metrics tab reads (CloudResourceMetricAggregation), so
+   * it reads the namespace's number again, and says so in its feed.
+   * Postgres-only and idempotent, with no order of its own, so it sits
+   * above the runbook moves, which keep their places right before the last
+   * slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new RestoreNamespaceMetricMonitorTotals(),
+  /*
+   * Frustration signals a RUM application defines itself (issue #6443):
+   * adds customSignalCount, customSignalFrustrationCount and
+   * customSignalNames to the session and chunk tables. Metadata-only and
+   * idempotent; sessions recorded before it read as "no signals of the
+   * application's own". After AddSessionReplayEngagementColumns, with no
+   * other order of its own, so it sits above the runbook moves, which keep
+   * their places right before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new AddSessionReplayCustomSignalColumns(),
+  /*
+   * An Incoming Request monitor's latest request is kept twice since #6402:
+   * as it came, for the heartbeat job alone
+   * (Monitor.incomingMonitorRequestAsReceived), and as people read it, cut
+   * as the monitor's logs are, by its Keep request content switch. Each
+   * request kept once, as it came, is split so. After the schema migration
+   * AddIncomingMonitorRequestAsReceived; Postgres-only and idempotent, with
+   * no other order of its own, so it sits above the runbook moves, which
+   * keep their places right before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new RedactLatestIncomingRequests(),
+  /*
+   * A status page resource shows a monitor or a monitor group, never both
+   * (issue #6540: the Edit resource form wrote a monitor onto a monitor
+   * group's row and left the group). Every row that names both keeps the
+   * monitor it is shown as, and its monitor group is cleared. Postgres-only,
+   * one statement and idempotent, with no order of its own, so it sits above
+   * the runbook moves, which keep their places right before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ClearMonitorGroupOnMonitorStatusPageResources(),
+  /*
+   * Activation milestones (ProjectMilestone, issue #6830): every project
+   * that existed before they were kept gets the ones its data shows - its
+   * first monitor, check result, on-call page delivered, second member and
+   * the rest - marked wasBackfilled, with no analytics event. After the
+   * schema migration AddProjectMilestones; idempotent; no other ordering
+   * requirement, so it sits above the runbook migrations that keep their
+   * places before the last slot AddAuditLogMcpClientColumns asserts for
+   * itself.
+   */
+  new BackfillProjectMilestones(),
+  /*
+   * Turning a monitor's monitoring off or back on starts a status event that
+   * says so (MonitorStatusTimeline.isMonitoringOff, issue #6480), and uptime,
+   * status pages and SLOs leave out the time it is off. Every monitor whose
+   * monitoring was off before that gets one now, with the status it holds,
+   * so its frozen status stops counting from here; the time before stays as
+   * it was counted. After the schema migration
+   * AddMonitorStatusTimelineIsMonitoringOff; idempotent; no other ordering
+   * requirement, so it sits above the runbook migrations that keep their
+   * places before the last slot AddAuditLogMcpClientColumns asserts for
+   * itself.
+   */
+  new RecordMonitoringOffOnStatusTimelines(),
+  /*
+   * On-call notifications left at Sending from before the check for
+   * notifications that never got a result existed (issue #7085), longer ago
+   * than the day that check reads: settled once as not sent, with the
+   * check's own words, without hooks - their pages are long over - and over
+   * Sending only. After the schema migration
+   * AddUserOnCallLogTimelineSendingIndex, whose partial index serves its
+   * read; idempotent; no other ordering requirement, so it sits above the
+   * runbook migrations that keep their places before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new SettleOnCallNotificationsStuckBeforeUpgrade(),
+  /*
+   * A network device takes no status from a monitor that is not checked -
+   * its monitoring turned off, or archived (issue #6965). The devices of
+   * monitors turned off or archived before that kept the status their
+   * monitor was left at; this stamps them again, which takes it off their
+   * sites' roll-ups and resolves those sites' alerts. After
+   * BackfillMonitorBackedDeviceReachability, whose stamps it corrects;
+   * idempotent; it reads network devices and their monitors' switches and
+   * writes only the devices and their sites, no runbook, so it sits above
+   * the runbook migrations that keep their places before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new RestampDevicesOfMonitorsNotChecked(),
+  /*
+   * The server's credentials (GlobalConfig: SMTP, Twilio, the call and SMS
+   * gateway, Meta WhatsApp, Telegram, SendGrid, the Enterprise license) that
+   * were stored before their columns were encrypted (#7739): left as
+   * written at the upgrade, so a server of the release before reads them
+   * (#9266), and encrypted in place a day later by the
+   * CredentialsAtRest:EncryptInPlace job, which waits from when this ran.
+   * After the schema migration GlobalConfigCredentialsEncryptedColumns,
+   * which makes room for the ciphertext; idempotent; it writes nothing, so
+   * it sits above the runbook migrations that keep their places before the
+   * last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new EncryptGlobalConfigCredentials(),
+  /*
+   * Hashes the server's master API key (GlobalConfig.masterApiKey, Admin
+   * Dashboard > Settings > API Key) that was stored as it was written,
+   * before the key was stored hashed (#7901), so every script that uses it
+   * keeps working. After the schema migration MasterApiKeyHashedColumn,
+   * which makes the column a varchar and keeps the key; idempotent; it
+   * writes only the server's settings row, so it sits above the runbook
+   * migrations that keep their places before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new HashMasterApiKey(),
+  /*
+   * Hashes the project API keys (ApiKey.apiKey, Project Settings > Advanced
+   * > API Keys) that were stored as they were written, before keys were
+   * stored hashed (#8902), with each key's hint, so every script and
+   * integration that uses one keeps working. After the schema migration
+   * ApiKeyHashedColumn, which makes the column a varchar and keeps the keys;
+   * paged, idempotent and safe twice at once; it writes only the ApiKey
+   * table, so it sits above the runbook migrations that keep their places
+   * before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new HashProjectApiKeys(),
+  /*
+   * NetworkEndpoint.coarseLastSeenAt (#8092): lastSeenAt copied in for the
+   * live endpoints that were seen, so the age-out of discovered devices,
+   * which now finds its candidates by that column, finds the ones no walk
+   * sees any more. After the schema migration
+   * AddNetworkEndpointCoarseLastSeenAt; Postgres only, paged, and
+   * idempotent; no ordering requirement among these, so it sits above the
+   * runbook moves, which keep their places before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new BackfillNetworkEndpointCoarseLastSeenAt(),
+  /*
    * A runbook step's approval moved to the step it guards ("Require approval
    * before running this step"): every stored runbook's approval after step
    * N becomes an approval before step N+1, and one after the last step a
@@ -977,6 +1244,656 @@ const DataMigrations: Array<DataMigrationBase> = [
    * AddAuditLogMcpClientColumns asserts for itself.
    */
   new RemoveRunbookCredentials(),
+  /*
+   * Product analytics pages a client sent unscrubbed (#8197): deletes the
+   * page views named by a page with an email, a uuid, an id or a token in
+   * it (the name is in the sort key) and redacts those segments in every
+   * other event's page, as the ingest now scrubs what it stores. ClickHouse
+   * mutations queued in the background, on the local table ON CLUSTER;
+   * idempotent; it sits before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new RedactPersonalDataInProductAnalyticsPages(),
+  /*
+   * The Product Analytics overview files a hash-routed app's session under
+   * its route, not "/" (#8194): RumProductAnalyticsSessionV1_mv's query is
+   * replaced in place (ALTER TABLE ... MODIFY QUERY, ON CLUSTER) with the
+   * model's, whose entry page reads the route. Atomic, so no session header
+   * goes by unfiled; idempotent; it sits before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ReadHashRoutesInProductAnalyticsEntryPages(),
+  /*
+   * What product analytics stored before the scrubber caught it (#8385,
+   * #8386): page views named by a page with a JSON Web Token, an address
+   * escaped twice or an email beyond ASCII are deleted, those segments are
+   * redacted in every other event's page and in the sessions' pages, and
+   * address-valued properties, user properties and metric() attributes are
+   * scrubbed as the ingest scrubs them now. ClickHouse mutations queued in
+   * the background, on the local tables ON CLUSTER; idempotent; after
+   * RedactPersonalDataInProductAnalyticsPages, whose ASCII rule it extends,
+   * and before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ScrubProductAnalyticsAddresses(),
+  /*
+   * Session Replay's headers and chunks keep a JSON Web Token, an address
+   * escaped twice or a token in standard base64 recorded before #8385 and
+   * #8489 (#8490): those segments are redacted in a session's entry and exit
+   * URLs and routes and a chunk's url and routes, the rest of each address
+   * as written; the product analytics scrub is queued again for the base64
+   * rule. ClickHouse mutations queued in the background, on the local tables
+   * ON CLUSTER; idempotent; after ScrubProductAnalyticsAddresses and before
+   * the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ScrubSessionReplayAddresses(),
+  /*
+   * Turning a monitor's monitoring off resolves the incidents and alerts its
+   * own criteria opened with Auto resolve on (issue #6400), but only from on
+   * to off: a monitor turned off before that kept them open (issue #6479).
+   * They are resolved now, for each monitor not archived whose monitoring is
+   * off, except what a person has worked on (moved its state, written a note
+   * on it), which stays open for them; each says on its timeline that it was
+   * resolved when OneUptime was upgraded. Postgres only, paged and
+   * idempotent; after RecordMonitoringOffOnStatusTimelines, so the status a
+   * resolve gives a monitor back is held as time with monitoring off, and
+   * before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ResolveWhatMonitorsTurnedOffWouldHaveResolved(),
+  /*
+   * The private keys of the certificates customers uploaded for their status
+   * page, dashboard and form domains, stored as plaintext before the column
+   * was kept encrypted at rest and write-only: left as written at the
+   * upgrade, so the ingress of the release before serves them (#9266), and
+   * encrypted in place a day later by the CredentialsAtRest:EncryptInPlace
+   * job, which waits from when this ran. Idempotent; a key not encrypted yet
+   * still reads as itself meanwhile. Before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new EncryptUploadedCertificateKeys(),
+  /*
+   * The private keys of the free certificates ordered from Let's Encrypt
+   * (AcmeCertificate.certificateKey), stored as plaintext before they were
+   * kept encrypted at rest: left as written at the upgrade, so the ingress
+   * of the release before serves them (#9266), and encrypted in place a day
+   * later by the CredentialsAtRest:EncryptInPlace job, which waits from when
+   * this ran. Paged and idempotent; nginx serves a key not encrypted yet as
+   * itself meanwhile. The keys the Greenlock store kept are not encrypted: a
+   * schema migration drops its tables first
+   * (DropGreenlockTables1809182470000). Before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new EncryptLetsEncryptKeys(),
+  /*
+   * A monitor nothing has checked yet reads Operational, the status every
+   * monitor is created in (issue #8899): Monitor.firstMeasuredAt now says
+   * whether anything has measured it, and the lists and status pages say it
+   * is waiting for its first check instead. Each monitor checked stamps it
+   * on its next result; this stamps, with its creation time, every monitor
+   * that left a trace of being measured before the column existed - a
+   * probe result, a heartbeat, an email, a server report, a queued
+   * evaluation, a status change - and every manual monitor. Postgres only,
+   * paged by id and idempotent; before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new BackfillMonitorFirstMeasuredAt(),
+  /*
+   * A monitor's uptime bars and percentages leave out the time before its
+   * first check (issue #8960). A monitor measured before the column existed
+   * is given its creation where a result that came back during the upgrade
+   * stamped it with the upgrade's time, and a Probe Status or Network
+   * Device monitor - measured by OneUptime itself, with no trace the
+   * backfill reads - where it was measured; the uptime statements leave
+   * nothing out until this row is there. Postgres only, paged by id and
+   * idempotent; right after BackfillMonitorFirstMeasuredAt, whose finishing
+   * time it reads, and before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new BackfillMonitorFirstMeasuredAtForUptimeHistory(),
+  /*
+   * A project's credentials stored as written before their columns were
+   * kept encrypted at rest (#8989): its SMTP configs' passwords and OAuth
+   * client secrets, its Slack, Microsoft Teams and Mattermost bot tokens
+   * and its members' chat sign-in tokens, its code repositories' webhook
+   * secrets and its members' webhook signing secrets - left as written at
+   * the upgrade, so a server of the release before sends with them (#9266),
+   * and encrypted in place a day later by the
+   * CredentialsAtRest:EncryptInPlace job, which waits from when this ran.
+   * Paged and idempotent; a value not encrypted yet still reads as itself
+   * meanwhile. After RepairHashedStringEnvelopeSecrets, which unwraps the
+   * signing secrets a broken write wrapped, and before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new EncryptProjectCredentials(),
+  /*
+   * A rule whose list holds only soft-deleted records reads it as empty and
+   * matches every record (#9066): switched off and noted, as a delete now
+   * does. A rule emptied by a delete before this release left no trace and
+   * is not changed. Postgres only and idempotent; before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new SwitchOffRulesLimitedOnlyToDeletedRecords(),
+  /*
+   * The webhook addresses a project stored as written before their columns
+   * were kept encrypted at rest (#9013): its status pages' Slack, Microsoft
+   * Teams and webhook subscribers', its members' webhook notification
+   * methods', its OpenStack project notices' (and the copy each keeps of
+   * the address its preview was of), and the installation's custom
+   * channels' addresses and signing secrets - left as written at the
+   * upgrade, so a server of the release before posts to them (#9266), and
+   * encrypted in place a day later by the CredentialsAtRest:EncryptInPlace
+   * job, which waits from when this ran. Paged and idempotent; an address
+   * not encrypted yet still reads as itself meanwhile. Before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new EncryptWebhookAddresses(),
+  /*
+   * Network devices' and discovery scans' SNMP credentials stored as written
+   * before their columns were kept encrypted at rest (#9014): every
+   * community string and v3 key, the flattened columns and those inside a
+   * device's legacy snmpV3Auth object and each entry of a scan's snmpConfigs
+   * list, all together - left as written at the upgrade, so a server of the
+   * release before polls with them (#9266), and encrypted in place a day
+   * later by the CredentialsAtRest:EncryptInPlace job, which waits from when
+   * this ran, the lists keeping their shape. Paged and idempotent; a
+   * credential not encrypted yet still reads as itself, so polls and sweeps
+   * go on meanwhile. Before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new EncryptSnmpCredentials(),
+  /*
+   * A network device whose v3 credentials were only in its deprecated
+   * snmpV3Auth object was pinged, never walked (#9268): each such object
+   * moves into the device's snmpV3* columns, as stored, and every object is
+   * cleared, so the device's Settings show its credentials and Ping only
+   * clears them. A key left as written stays so for a server of the release
+   * before, and is encrypted with the other SNMP credentials a day later.
+   * After EncryptSnmpCredentials, whose wait it shares; Postgres only, paged
+   * and idempotent; before the last slot AddAuditLogMcpClientColumns asserts
+   * for itself.
+   */
+  new MoveLegacySnmpV3AuthToColumns(),
+  /*
+   * The notification logs keep a webhook by its scheme and host alone now
+   * (#9013): the webhook log's addresses kept before are masked the same
+   * way ("https://hooks.slack.com/•••"), and so is an address its error
+   * quotes, and a page's "Sending webhook to <address>." line left on the
+   * on-call log reads "Sending webhook.". At the upgrade: a server of the
+   * release before only shows these logs. A day later the
+   * CredentialsAtRest:EncryptInPlace job masks what such a server logged
+   * meanwhile (#9266). Paged and idempotent. Before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new MaskWebhookAddressesInLogs(),
+  /*
+   * The keys presented to OneUptime are kept encrypted now, or hashed
+   * (#9012): this writes the lookup hash of each ingestion, monitor and
+   * workflow key stored as written, beside it, and changes no key, so a
+   * server of the release before keeps checking every key while the upgrade
+   * rolls out. A day after it ran, the PresentedKeys:ProtectAtRest job
+   * encrypts or hashes the keys stored as written, in place. Postgres only,
+   * paged and idempotent; before the last slot AddAuditLogMcpClientColumns
+   * asserts for itself.
+   */
+  new HashPresentedKeysForLookup(),
+  /*
+   * The Microsoft Teams chat ids kept cut to 100 characters (#9284) are put
+   * back whole, from the chats each project's connection lists: the place
+   * of a page asked for in a personal chat, so the updates of an alert paged
+   * from one before the upgrade reach it, and the Notification Logs' channel
+   * ids, so they are found again. Runs after the schema migration that
+   * widened the columns (WidenWorkspaceMessageIdColumns1809182970000), as
+   * every data migration runs after the schema ones. Postgres only and
+   * idempotent; before the last slot AddAuditLogMcpClientColumns asserts for
+   * itself.
+   */
+  new RestoreCutMicrosoftTeamsChatIds(),
+  /*
+   * The maker each network device is listed under (#9363): the one its
+   * Vendor / Model column, its page and its Inventory item show, worked out
+   * for every device and kept in NetworkDevice.manufacturer, which the
+   * Devices, Archived and site lists filter and sort by. Runs after the
+   * schema migration that adds the column (AddNetworkDeviceManufacturer1809182980000),
+   * as every data migration runs after the schema ones; devices written
+   * meanwhile already have theirs. Postgres only, paged and idempotent;
+   * before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new BackfillNetworkDeviceManufacturer(),
+  /*
+   * The members who acknowledged a test page before the Welcome checklist
+   * noted it (#7042): an invited member's first steps on Home end when a
+   * test page has reached them (#6807), and a member who acknowledged one
+   * before that note was kept - or whose note a write lost before #7043 -
+   * still saw the test page as a step to do. Read from each test page's
+   * own acknowledgement (UserOnCallLog, OnCallDutyPolicyExecutionLog).
+   * Postgres only, batched and idempotent; no other ordering requirement,
+   * before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new NoteTestPagesAcknowledgedBeforeFirstSteps(),
+  /*
+   * The first-data marks of telemetry sent before the marks were kept
+   * (#9454): each project whose logs, traces, metrics, exceptions or
+   * profiles ClickHouse holds gets the mark of that kind, at its earliest
+   * row, so its Logs page does not explain itself over its own logs and the
+   * products menu does not call Logs "Not set up". After
+   * BackfillProjectMilestones, whose metered usage missed them; a batch of
+   * projects at a time, every statement and the whole run bounded, a table
+   * the install never had skipped, a failed read logged and never thrown.
+   * Idempotent; before the last slot AddAuditLogMcpClientColumns asserts for
+   * itself.
+   */
+  new BackfillTelemetryMilestonesFromClickhouse(),
+  /*
+   * When each table and pipeline is late without a change or a run, and how
+   * each check stands now (#6550, #6552, #6554), for the rows that were there
+   * before AddDataObservabilityAttentionColumnsAndPipelineOwners1809184550000
+   * added the columns: Tables' Late filter, Checks' order and the menu's
+   * count read them. Postgres only, a page at a time by id, and idempotent;
+   * before the last slot AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new BackfillDataObservabilityAttentionColumns(),
+  /*
+   * A web app's own version in Product Analytics (#6625): the browser
+   * recorder's appVersion option reaches RumSessionV1.appVersion, and
+   * RumProductAnalyticsSessionV1_mv's query is replaced in place (ALTER
+   * TABLE ... MODIFY QUERY, ON CLUSTER) with the model's, which reads it
+   * before a mobile app's browser version. Atomic, so no session header
+   * goes by unfiled; idempotent; after ReadHashRoutesInProductAnalyticsEntryPages,
+   * which set the query before it, and before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new ReadWebAppVersionsInProductAnalyticsSessions(),
+  /*
+   * Each RUM application chooses how long product analytics keeps it
+   * (#6626): the three product analytics tables keep the longest choice,
+   * 25 months, and Rum:EnforceProductAnalyticsRetention deletes each
+   * application's older rows. Per table, ON CLUSTER: MODIFY SETTING
+   * materialize_ttl_recalculate_only = 1, then MODIFY TTL, whose
+   * recalculation of each part's expiry runs in the background and rewrites
+   * nothing else. Deletes nothing; idempotent; before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new KeepProductAnalyticsForTheLongestRetention(),
+  /*
+   * Product Analytics after an upgrade (#6624): copies the sessions
+   * RumSessionV1 still keeps into RumProductAnalyticsSessionV1 and
+   * RumProductAnalyticsUserV1 with each view's own SELECT, a day partition
+   * at a time, newest first, so the Users and Sessions pages count back to
+   * the oldest recording kept. Re-filing a session folds into its row;
+   * progress is kept in Valkey, so a retried run resumes and a finished one
+   * copies nothing. Each day runs under the erasure job's lock, once the
+   * deletes of RumSessionV1 have landed, so no erased session is copied.
+   * After KeepProductAnalyticsForTheLongestRetention, so what it copies is
+   * kept for its application's retention, and before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself.
+   */
+  new BackfillProductAnalyticsFromKeptSessions(),
+  /*
+   * Ties the Ping, IP, Port, NTP, Website, API and SSL Certificate monitors
+   * people made before issue #9545 to the network device they check
+   * (Monitor.networkDeviceId, added by AddMonitorNetworkDeviceId1809184900000),
+   * when the monitor's probes see one device at the address every step
+   * checks (#9677) - the rule a monitor created today is tied by. Postgres
+   * only, idempotent, a page of monitors at a time by id; before the last slot
+   * AddAuditLogMcpClientColumns asserts for itself, and before
+   * BackfillIncidentCallTranscriptSignInAccount, which keeps the slot just
+   * before it (the two are independent).
+   */
+  new LinkMonitorsToTheirNetworkDevices(),
+  /*
+   * What a workflow's step ran as, and with whose permissions (#9766): adds
+   * the five audit-log columns that say it (AuditLogV2.workflowRunAs and
+   * the four beside it). Metadata-only and idempotent; rows written before
+   * it read NULL. After AddAuditLogWorkflowColumns; before the last slot
+   * AddAuditLogMcpClientColumns keeps, and before
+   * BackfillIncidentCallTranscriptSignInAccount, which keeps the slot just
+   * before it (the two are independent).
+   */
+  new AddAuditLogWorkflowRunAsColumns(),
+  /*
+   * Moves the Metrics monitors that read a metric its cloud deprecates -
+   * a Pub/Sub topic's send_message_operation_count, a Cosmos DB account's
+   * ServerSideLatency - to what replaces it, which the cloud connections
+   * read since #9565, as they stop reading the old ones (#9739); a monitor
+   * left on one is told in its feed what to read instead. Postgres and the
+   * metric store's reads only, idempotent, a page of monitors at a time by
+   * id; before BackfillIncidentCallTranscriptSignInAccount, which keeps the
+   * slot just before the last one AddAuditLogMcpClientColumns keeps.
+   */
+  new MoveMonitorsOffRetiredCloudMetrics(),
+  /*
+   * Moves the dashboard widgets and SLOs that read one of the same two
+   * metrics as MoveMonitorsOffRetiredCloudMetrics moves monitors (#9980):
+   * a Cosmos DB account's latency by what it reported, Pub/Sub's thresholds
+   * 60 times what they were. One it cannot move stays, read for what still
+   * reads it, and is moved again every hour (MoveOffRetiredCloudMetrics).
+   * Postgres and the metric store's reads only, idempotent, a page at a
+   * time by id; after the monitors' move, before
+   * BackfillIncidentCallTranscriptSignInAccount, which keeps the slot just
+   * before the last one AddAuditLogMcpClientColumns keeps.
+   */
+  new MoveChartsAndSlosOffRetiredCloudMetrics(),
+  /*
+   * Records when this server was upgraded to on-call links that carry the
+   * page's own token (#10025): it changes no data, and its row says when.
+   * A link without a token acknowledges a page sent before that, for a week
+   * after it was sent (OnCallAcknowledgeLink). Independent of the moves
+   * before it; before BackfillIncidentCallTranscriptSignInAccount, which
+   * keeps the slot just before the last one AddAuditLogMcpClientColumns
+   * keeps.
+   */
+  new RequireTokenToAcknowledgeOnCallPages(),
+  /*
+   * Keeps every Metrics monitor over a device management connection's
+   * check-ins reading the Android devices it read when it was made
+   * (oneuptime.managed_device.platform = "android"), now that an Esper
+   * connection imports its Apple devices too (#9837): an iPad checks in
+   * hours apart, and would open an alert within the hour. Postgres only,
+   * idempotent, a page of monitors at a time by id; independent of the ones
+   * before it, before BackfillIncidentCallTranscriptSignInAccount, which
+   * keeps the slot just before the last one AddAuditLogMcpClientColumns
+   * keeps.
+   */
+  new KeepManagedDeviceCheckInMonitorsOnAndroid(),
+  /*
+   * Copies whose permissions a workflow's step ran with, as an install
+   * recorded it under the audit log's first names for it
+   * (workflowRunAsGivenBy{UserId,ApiKeyId,Name}), into the columns that say
+   * it now (workflowRunAsGiver{UserId,ApiKeyId,Name}): no analytics model
+   * names a column "<act> by user" (UserAttributionColumns). A queued
+   * ClickHouse mutation that writes only a column that holds nothing, and
+   * none on an install that never had the first names; after
+   * AddAuditLogWorkflowRunAsColumns, before
+   * BackfillIncidentCallTranscriptSignInAccount, which keeps the slot just
+   * before the last one AddAuditLogMcpClientColumns keeps.
+   */
+  new CopyAuditLogWorkflowRunAsGiverColumns(),
+  /*
+   * Takes Data Security issues out of the AI Logs (#10361): Explain with AI
+   * kept its prompt - the issue's store, data types and evidence - and its
+   * answer as previews every Project Member and Viewer reads. Every row of
+   * that feature gets the words a call that keeps no preview writes now,
+   * and a failed one's error the words a call that keeps no error details
+   * writes. Postgres only, idempotent; before the two slots kept last.
+   */
+  new RedactDataSecurityIssueExplanationLogs(),
+  /*
+   * Builds idx_created_at, the set index of when each security event
+   * arrived (SecurityEvent.createdAt), for the parts already on disk:
+   * scheduled detection rules judge what arrived since their last run
+   * (#10337), and without it a run after the upgrade reads every row of the
+   * last day for the few that arrived. Adds the definition if boot did not,
+   * then queues the build in the background; idempotent. No ordering
+   * requirement of its own; before BackfillIncidentCallTranscriptSignInAccount,
+   * which keeps the slot just before the last one AddAuditLogMcpClientColumns
+   * keeps.
+   */
+  new MaterializeSecurityEventCreatedAtIndex(),
+  /*
+   * Gives each project's copy of a fixed Rule Library rule the library's
+   * fix, while the copy is still word for word the rule as it was added
+   * (DETECTION_RULE_LIBRARY_UPGRADES): Burst of access-denied API calls
+   * leaves OneUptime's own reads of a connected AWS account out (#10427),
+   * and A sensitive bucket was made public reads CloudTrail's name for a
+   * public access block taken off. A rule anyone edited is left as it is.
+   * Postgres only, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new UpgradeLibraryRuleCopies(),
+  /*
+   * Takes out of the security events the audit log's scan stored before
+   * #10663, and of the detections, cases, alerts, incidents, feed items and
+   * evidence made of them, the names of records their readers may not read
+   * (an API key's, a custom role's, a team's): Postgres first, then one
+   * asynchronous ClickHouse mutation, bounded to the partitions since the
+   * scan shipped. Idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new WithholdAuditRecordNamesInSecurityEvents(),
+  /*
+   * OneUptime AI working security cases end to end (#10352): every existing
+   * member gets the setting for OneUptime AI handing a case to people, with
+   * email and push on, as the other security case notices have. Postgres
+   * only, idempotent; before the two slots kept last.
+   */
+  new AddSecurityCaseAiHandOffNotificationSettingsForUsers(),
+  /*
+   * Metrics monitors on a Container App's requests that read them with the
+   * average a minute at a time read the average status code category since
+   * the Azure connection reads Requests split by statusCodeCategory
+   * (#10837): each moves to the Sum the app's Metrics tab reads
+   * (CloudResourceMetricAggregation), so it reads the app's requests again,
+   * and says so in its feed. Postgres only, idempotent; no ordering
+   * requirement of its own; before the two slots kept last.
+   */
+  new RestoreContainerAppRequestMonitorTotals(),
+  /*
+   * The Rule Library's OpenStack rules that count per address count per
+   * principalIp, which names an address a Hash scrub rule hid (#10773):
+   * each project's copy still the library's is given that fix. Postgres
+   * only, idempotent; before the two slots kept last.
+   */
+  new UpgradeLibraryRuleCopiesForHashedAddresses(),
+  /*
+   * Scanning for sensitive files, the Scanners policy's new rule (#10745),
+   * for each project whose Scanners policy is in its trial run or on
+   * already, as turning it on would have added it - and nothing else of
+   * the policy's. Postgres only, idempotent; before the two slots kept
+   * last.
+   */
+  new AddSensitiveFileRuleToScannersPolicies(),
+  /*
+   * A status page resource shows a monitor or a monitor group, never
+   * neither (#6558): the rows the API took that named neither - shown to
+   * nobody, reached by no incident or subscriber - are deleted, and the
+   * worker's log says how many and on which status pages. Postgres only,
+   * one statement, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new DeleteStatusPageResourcesThatShowNothing(),
+  /*
+   * The metric rules Scrub It made for an IP address, an email address or
+   * a card number match the data type's pattern type instead of its
+   * frozen pattern (#10934): an IP address rule hides IPv6 addresses too,
+   * and each what it read encoded or in another script. Postgres only,
+   * idempotent; no ordering requirement of its own; before the two slots
+   * kept last.
+   */
+  new MetricScrubRulesMatchTheirPatternType(),
+  /*
+   * Ends the on-call time logs that on-call policies deleted before #10983
+   * left open, which User On-Call Time counted as on call around the clock
+   * ever since (#11023): each when the audit log says its policy was
+   * deleted, else at the last time an on-call stint started on the policy,
+   * else at its own start. Postgres, and a read of the audit log; paged,
+   * idempotent; no ordering requirement of its own; before the two slots
+   * kept last.
+   */
+  new EndOnCallTimeLogsOfDeletedPolicies(),
+  /*
+   * Works out every monitor an incident declared by hand paused, as its
+   * open incidents now say (MonitorIncidentPause, #11141): resumes the ones
+   * a reopened incident left paused for good, and leaves out of uptime,
+   * from now, the time of those paused with no status of their own. After
+   * the schema migration that adds Incident.pauseMonitoring and
+   * Monitor.keepMonitoringDuringIncidents; Postgres; idempotent.
+   */
+  new WorkOutMonitorsPausedByIncidents(),
+  /*
+   * Sensitive file served (#10912) for each project that runs every other
+   * recommended rule and has no rule of it (#11037), on and opening cases,
+   * as Turn on recommended would have added it, marked as added by
+   * OneUptime so the Overview says so. After the schema migration that adds
+   * DetectionRule.addedByOneUptimeAt; Postgres only, idempotent; before the
+   * two slots kept last.
+   */
+  new AddSensitiveFileServedToRecommendedRules(),
+  /*
+   * Merges back the duplicates a failed fingerprint lookup made before
+   * #11027 whose error never happened again (#11113): an exception made
+   * since grouping v2 under the grouping v1 fingerprint of its own stored
+   * text, after the exception that text's later fingerprints find, is
+   * merged into that one as its next occurrence would merge it
+   * (TelemetryExceptionSplitHeal), when every occurrence ClickHouse keeps
+   * agrees. Postgres, and a bounded read of ClickHouse per pair; paged,
+   * resumable, idempotent; a couple of minutes at most, the
+   * TelemetryException:MergeBackExceptionsSplitByFailedLookups job doing
+   * the rest. No ordering requirement of its own; before the two slots
+   * kept last.
+   */
+  new MergeBackExceptionsSplitByFailedLookups(),
+  /*
+   * The metric rules Scrub It made for a phone number or a US Social
+   * Security number match the data type's pattern type instead of its
+   * frozen pattern (#11112), as MetricScrubRulesMatchTheirPatternType moved
+   * the three types before them: each hides what Data Security finds, in
+   * every reading, and covers its finding again. Postgres only,
+   * idempotent; no ordering requirement of its own; before the two slots
+   * kept last.
+   */
+  new MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType(),
+  /*
+   * Leaves out of uptime, from now, the time of every monitor a scheduled
+   * maintenance event in progress pauses with no status set for it
+   * (MonitorIncidentPause, #11301), as an event's start does from the
+   * upgrade on; earlier history counts as it did. Postgres; idempotent; no
+   * ordering requirement of its own; before the two slots kept last.
+   */
+  new LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime(),
+  /*
+   * Says what paused a monitor - an incident declared by hand, scheduled
+   * maintenance, or both - on every status event that left its time out of
+   * uptime because of a pause (MonitorStatusTimeline.pausedBy, #11433), from
+   * the note each was written with, so the day bars and the Status Timeline
+   * say "paused" for that time and keep "monitoring off" for monitoring
+   * turned off. After the schema migration that adds the column, and after
+   * the migration above, whose marks it reads. Postgres, paged by monitor,
+   * idempotent; before the two slots kept last.
+   */
+  new RecordWhatPausedMonitorsOnStatusTimelines(),
+  /*
+   * The on-call schedule layers stored with no restriction type the engine
+   * read - written with restrictionType, the key's natural spelling, or
+   * another key - which put nobody on call, are stored with the type they
+   * hold, and rotations written as "Weekly" with the interval they name
+   * (#11269); each schedule whose paging changes is told the change and has
+   * who is on call worked out again. After the schema migration that adds
+   * OnCallDutyPolicySchedule.rosterTurnKey, which the refresh writes.
+   * Postgres only, paged and idempotent; before the two slots kept last.
+   */
+  new RepairScheduleLayerRestrictionTypes(),
+  /*
+   * The weekly windows of on-call schedule layers whose times fall on other
+   * days than they name (#11455): a day left out is filled in; a time that
+   * falls on its day in no time zone - a Monday dated on a Wednesday - is
+   * moved onto its day at the same time of day, and its schedule told; one
+   * a time zone could explain is left as it pages, and logged, for the
+   * schedule's Layers page to mark. After RepairScheduleLayerRestrictionTypes,
+   * which stores every layer's type under restrictionType. Postgres only,
+   * paged and idempotent; before the two slots kept last.
+   */
+  new MoveWeeklyWindowsOntoTheirDays(),
+  /*
+   * The Hosts an earlier release registered from a Docker or Podman host's,
+   * Kubernetes' or an application's telemetry are archived, each saying why
+   * in its feed, and the container runtime is cleared off the Hosts kept
+   * (#11257). Postgres only, idempotent; no ordering requirement of its
+   * own; before the two slots kept last.
+   */
+  new ArchiveHostsRegisteredFromNonHostTelemetry(),
+  /*
+   * A dashboard made from an infrastructure template has its template
+   * variable name the kind of resource it picks among, as the template now
+   * ships it, so "All" reads that kind and not the whole project (#11258).
+   * Postgres only, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new ScopeTemplateDashboardVariablesToTheirResources(),
+  /*
+   * The Hosts Dashboard's six charts by host, on a dashboard made before
+   * they grouped by resource.host.name, which every host's row carries:
+   * each drew every host as one line (#11258). Postgres only, idempotent;
+   * no ordering requirement of its own; before the two slots kept last.
+   */
+  new GroupHostsDashboardChartsByHost(),
+  /*
+   * The log and trace scrub rules Scrub It made for a postal code or a
+   * precise location use the Postal Code and Coordinates pattern types
+   * instead of the frozen Custom Regex of the type's shapes, and the metric
+   * rules it made match those pattern types (#11502): each hides a ZIP
+   * code and a lone coordinate beside their words or under their keys too,
+   * and covers its findings. After the code that knows the pattern types;
+   * Postgres only, idempotent; no ordering requirement of its own; before
+   * the two slots kept last.
+   */
+  new ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType(),
+  /*
+   * The alert policy each monitor a person moved off a policy, before this
+   * release, was let go from (Monitor.releasedFromNetworkAlertPolicyId,
+   * #11541), so the policy gives its device no second monitor once it is
+   * pointed at another template. After the schema migration that adds the
+   * column; Postgres only, idempotent; before the two slots kept last.
+   */
+  new RecordPoliciesMonitorsWereLetGoFrom(),
+  /*
+   * The weekly windows of on-call rules' working hours and of monitor
+   * criteria's and monitor templates' active hours whose times fall on
+   * other days than they name (#11522), by the rule MoveWeeklyWindowsOnto-
+   * TheirDays read layers by: a day left out is filled in; a time on its
+   * day in no time zone - a Monday dated on a Wednesday - is moved onto its
+   * day at the same time of day, and said on the monitor's feed or the
+   * feed of each on-call policy the rule pages; one a time zone could
+   * explain is left as it pages, and logged, for the forms to mark.
+   * Postgres only, paged and idempotent; no ordering requirement of its
+   * own; before the two slots kept last.
+   */
+  new MoveWorkingAndActiveHoursOntoTheirDays(),
+  /*
+   * The metric table gains monitorStepId, the step of the monitor whose
+   * check wrote a row, filled by its DEFAULT from attributes['monitorStepId']
+   * (#11581): a window of one step filters it instead of the map. Boot
+   * schema-sync adds it with the model; this makes sure the local table and
+   * the Distributed wrapper both have it WITH its DEFAULT. Metadata-only (no
+   * part rewritten, no mutation) and idempotent; ClickHouse only; no ordering
+   * requirement of its own; before the two slots kept last.
+   */
+  new AddMonitorStepIdToMetricTable(),
+  /*
+   * The metric rollups' views - the minute rollup, the per-host, -cluster,
+   * -container and -service ones, and the hourly baseline - leave stale
+   * markers out of what they roll up, instead of rolling each one up as an
+   * observation of 0 (#11647). ALTER TABLE ... MODIFY QUERY on each view,
+   * ON CLUSTER, the model's own SELECT: atomic, so no insert goes by with no
+   * view. After every migration that recreates one of those views;
+   * idempotent; before the two slots kept last.
+   */
+  new LeaveStaleMarkersOutOfMetricRollups(),
+  /*
+   * Provider-account LLM cost budgets count provider bills, which name no
+   * telemetry service (#6557): clears any stale serviceId left on a budget
+   * switched from AI calls to Provider accounts before LlmCostBudgetService
+   * cleared it on write. Postgres only, idempotent; before the two slots
+   * kept last.
+   */
+  new ClearServiceOnProviderLlmCostBudgets(),
+  /*
+   * Switches existing project members still on the untouched old default
+   * (email-only SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER with no configured
+   * UserOnCallShiftReminder lead times) to the new 24-hour shift reminder
+   * default, leaving customized or muted preferences untouched (#11840).
+   * After AddShiftReminderNotificationSettingsForUsers; Postgres only,
+   * idempotent; before the two slots kept last.
+   */
+  new SwitchNextOnCallTo24HourShiftReminder(),
+  /*
+   * Names the account whose sign-in read each incident call transcript an
+   * earlier release read from Zoom, Google Meet or Microsoft Teams
+   * (IncidentVideoCall.transcriptSignInAccountId, #9289), and marks for
+   * deletion those read through a sign-in Zoom already removed. After the
+   * schema migration that adds the column; idempotent. It keeps the slot
+   * just before the last one, which AddAuditLogMcpClientColumns asserts for
+   * itself: a migration added after it goes before it.
+   */
+  new BackfillIncidentCallTranscriptSignInAccount(),
   /*
    * OAuth sign-in for the MCP server: adds the two audit-log columns that
    * say a change was made through a connected MCP client, and which one

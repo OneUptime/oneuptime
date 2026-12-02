@@ -58,7 +58,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import WorkflowsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Workflow/Workflows";
 import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Monitors";
-import EmailSubscribersPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/EmailSubscribers";
+import StatusPageSubscribersPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Subscribers";
 // The Admin Dashboard's shell, which renders the Enterprise screen where it is.
 import EnterpriseLicensesPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/EnterpriseLicenses/Index";
 import AdminUsersPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/Users/Index";
@@ -88,9 +88,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import User from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import ADMIN_EN from "../../../App/FeatureSet/AdminDashboard/src/Locales/en.json";
 import ADMIN_DE from "../../../App/FeatureSet/AdminDashboard/src/Locales/de.json";
 import ADMIN_JA from "../../../App/FeatureSet/AdminDashboard/src/Locales/ja.json";
@@ -134,7 +133,8 @@ const REFUSALS = {
  */
 const CREATE_REFUSALS = {
   StatusPageSubscriber: "You are already subscribed to this status page.",
-  TeamMember: "This user has already been invited to this team.",
+  TeamMember:
+    "This person has already been invited to this team, or is a member of it. If they have not joined yet, use Resend Invitation on their row to send their invitation email again.",
 };
 const TWO_FACTOR_REFUSAL = "User not found.";
 
@@ -626,6 +626,15 @@ ModelAPI.getCount = async (options) => {
 };
 
 /*
+ * How many records a table holds, as the server counts them: a product
+ * list asks it once, to explain the product under its empty table while
+ * the project has none (Components/ProductOnboarding).
+ */
+ModelAPI.count = async (options) => {
+  return ModelAPI.getCount(options);
+};
+
+/*
  * One update by id, as the bulk actions send them: what was written is
  * recorded, and the record takes it, unless the server refuses it.
  */
@@ -773,6 +782,28 @@ API.post = async (options) => {
 };
 
 /*
+ * English, the fallback, is in the bundle; German, Japanese and Persian are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8645).
+ *
+ * The Admin Dashboard's locales, under half a megabyte each, are still
+ * imported whole for its pages.
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
+/*
  * The Dashboard looks every string up by its English text, so the
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does. The Admin Dashboard reads
@@ -794,13 +825,12 @@ await i18next.use(initReactI18next).init(
       }
     : {
         lng: language,
-        fallbackLng: language,
-        resources: {
-          en: { translation: {} },
-          de: { translation: DE },
-          ja: { translation: JA },
-          fa: { translation: FA },
-        },
+        fallbackLng: "en",
+        resources: await localeResources({
+          language,
+          english: EN,
+          loaders: LOCALE_LOADERS,
+        }),
         interpolation: { escapeValue: false },
         keySeparator: false,
         nsSeparator: false,
@@ -815,9 +845,10 @@ document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 const PAGES = {
   workflows: { component: WorkflowsPage, trail: ["Workflows"] },
   monitors: { component: MonitorsPage, trail: ["Monitors"] },
+  // The Subscribers page, on its first tab, Email (#9125).
   subscribers: {
-    component: EmailSubscribersPage,
-    trail: ["Status Pages", "Production Status Page", "Email Subscribers"],
+    component: StatusPageSubscribersPage,
+    trail: ["Status Pages", "Production Status Page", "Subscribers"],
   },
   licenses: {
     component: EnterpriseLicensesPage,

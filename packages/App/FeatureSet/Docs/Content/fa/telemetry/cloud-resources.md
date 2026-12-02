@@ -39,7 +39,7 @@ flowchart TB
 | ماشین‌های مجازی‌ای که OpenTelemetry Collector رویشان نصب است | **میزبان‌ها** | متریک‌ها و لاگ‌های خودِ میزبان. [کالکتور OpenTelemetry روی میزبان](/docs/telemetry/host-otel-collector) را ببینید |
 | صف‌ها و موضوع‌هایی که برنامه‌های شما به کار می‌برند | **صف‌ها** | اسپن‌ها، و همان متریک‌های ابری. [صف‌ها](/docs/telemetry/queues) را ببینید |
 
-یک منبع می‌تواند در بیش از یک جا نمایش داده شود. ماشین مجازی‌ای که Collector رویش نصب است یک **میزبان** است، و متریک‌های بستر آن (اعتبار CPU، دیسک و شبکه آن‌طور که hypervisor می‌بیند) آن را یک **منبع ابری** هم می‌کنند. یک صف SQS هم یک **Queue** است و هم یک **منبع ابری**. هر نما چیزی را نشان می‌دهد که منبع داده‌اش می‌داند.
+یک منبع می‌تواند در بیش از یک جا نمایش داده شود. ماشین مجازی‌ای که Collector رویش نصب است یک **میزبان** است، و متریک‌های بستر آن (اعتبار CPU، دیسک و شبکه آن‌طور که hypervisor می‌بیند) آن را یک **منبع ابری** هم می‌کنند. یک صف SQS هم یک **صف** است و هم یک **منبع ابری**. هر نما چیزی را نشان می‌دهد که منبع داده‌اش می‌داند.
 
 ## پیش از شروع
 
@@ -336,7 +336,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
   otel/opentelemetry-collector-contrib:latest
 ```
 
-گواهی و کلید آن به‌صورت `server.crt` و `server.key` در `tls/` قرار می‌گیرند. پورت ۴۴۳۳ را پشت چیزی منتشر کنید که روی ۴۴۳ پاسخ می‌دهد، مانند یک متعادل‌کنندهٔ بار.
+گواهی و کلید آن به‌صورت `server.crt` و `server.key` در `tls/` قرار می‌گیرند. پورت ۴۴۳۳ را پشت چیزی منتشر کنید که روی ۴۴۳ پاسخ می‌دهد، مانند یک متعادل‌کننده بار.
 
 #### ساخت جریان Firehose و metric stream
 
@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -498,7 +499,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 
 ### AWS
 
-یک متریک CloudWatch منبع خود را در بُعدی نام می‌برد که به namespace بستگی دارد. نقطهٔ داده‌ای که بُعدهای ستون **شناسایی بر اساس** را داشته باشد، همراه با حساب و منطقه‌اش به همان منبع تعلق دارد؛ بُعدهای اضافه سری را محدود می‌کنند، نه منبع را (سری‌های یک Application Load Balancer به تفکیک گروه هدف به همان متعادل‌کنندهٔ بار تعلق دارند). نقطهٔ داده‌ای که روی چیز دیگری تجمیع شده باشد (`InstanceType`، `DatabaseClass`، جمع کل حساب) هیچ منبعی را نام نمی‌برد و کشف نمی‌شود. namespaceی هم که در فهرست نیست کشف نمی‌شود: متریک‌هایش همچنان به **متریک‌ها** می‌رسند.
+یک متریک CloudWatch منبع خود را در بُعدی نام می‌برد که به namespace بستگی دارد. نقطهٔ داده‌ای که بُعدهای ستون **شناسایی بر اساس** را داشته باشد، همراه با حساب و منطقه‌اش به همان منبع تعلق دارد؛ بُعدهای اضافه سری را محدود می‌کنند، نه منبع را (سری‌های یک Application Load Balancer به تفکیک گروه هدف به همان متعادل‌کننده بار تعلق دارند). نقطهٔ داده‌ای که روی چیز دیگری تجمیع شده باشد (`InstanceType`، `DatabaseClass`، جمع کل حساب) هیچ منبعی را نام نمی‌برد و کشف نمی‌شود. namespaceی هم که در فهرست نیست کشف نمی‌شود: متریک‌هایش همچنان به **متریک‌ها** می‌رسند.
 
 هر منبع جایی که متریک‌هایش ARN آن را کامل نام ببرند با ARN خود نمایش داده می‌شود؛ جایی که نبرند (ARN یک گروه Auto Scaling یک UUID دارد که هیچ متریکی گزارش نمی‌کند)، با namespace و بُعدهایش.
 
@@ -521,7 +522,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## هشدار روی یک منبع
 
+به منبعِ یک [حساب متصل](/docs/telemetry/cloud-accounts) در زبانهٔ **توصیه‌ها** مانیتورهایی پیشنهاد می‌شود که OneUptime برای نوع آن توصیه می‌کند و هر کدام در یک گام ساخته می‌شود. برای هشدار روی هر متریک دیگری که گزارش می‌دهد:
+
 :::steps
 1. منبع و زبانهٔ **متریک‌ها** در آن را باز کنید، که همهٔ متریک‌هایی را که ارائه‌دهنده دربارهٔ آن گزارش می‌دهد فهرست می‌کند.
 2. یک متریک را باز کنید تا در کاوشگر متریک‌ها نمودارش را ببینید، که از پیش روی همان منبع فیلتر شده است.
 3. روی **ساخت مانیتور از این نما** کلیک کنید: مانیتور آن متریک را برای آن منبع زیر نظر می‌گیرد.
 :::
+
+یک فضای نام Service Bus متریک‌هایش را برای هر صف و تاپیک یک بار گزارش می‌دهد و یک فضای نام Event Hubs برای هر Event Hub یک بار. هر جا که این‌ها با هم جمع شوند، ردیفی در زبانهٔ **متریک‌ها** در آن فضای نام جمعشان را نشان می‌دهد و زیرش **مجموع سری‌ها** نوشته می‌شود. مانیتوری که از آن ردیف ساخته شود هم همین جمع را می‌خواند، و مانیتوری که از راه API یا Terraform بدون تجمیع ساخته شود هم همین‌طور. ردیف‌های دیگر **میانگین سری‌ها** را نشان می‌دهند، یعنی صف یا Event Hub میانگین: یک تأخیر، و در بازه‌ای بیش از ۳ ساعت، مقداری که فضای نام نگه می‌دارد، مانند پیام‌های منتظر.
+
+اتصال درخواست‌های یک Container App را برای هر دستهٔ کد وضعیت یک بار می‌خواند تا پاسخ‌های 5xx آن جدا شوند، و ردیف درخواست‌هایش آن‌ها را به همین شکل جمع می‌زند: جمعشان را نشان می‌دهد، و مانیتوری که از آن ردیف ساخته شود هم همین‌طور.
 
 > [!IMPORTANT]
 > پایش ابری هر عدد را چند دقیقه پس از زمانی که اندازه می‌گیرد منتشر می‌کند: ۱۰ تا ۲۰ دقیقه برای CloudWatch که مانند بالا پرس‌وجو شود، و چند دقیقه برای Azure Monitor و Cloud Monitoring. آن عدد زیر همان زمانی که اندازه می‌گیرد ذخیره می‌شود. به مانیتوری که روی این متریک‌هاست پنجره‌ای طولانی‌تر از این تأخیر بدهید (۳۰ دقیقه برای CloudWatch، ۱۵ برای بقیه)، وگرنه هیچ داده‌ای نمی‌بیند و هرگز فعال نمی‌شود.

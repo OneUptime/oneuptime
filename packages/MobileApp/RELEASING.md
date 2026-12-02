@@ -401,8 +401,8 @@ in the same change for every language. The same goes for the actions under an
 on-call page's push (below): the FAQ's "Can I acknowledge a page from the
 notification?" still answers no, for the app the stores have, and
 `packages/App/Tests/FeatureSet/Docs/MobileDesktopDocsFacts.test.ts` fails
-once `app.json` moves past 1.6.0 until it names **Acknowledge** and
-**Escalate**.
+once `app.json` moves past 1.6.0 until it names **Acknowledge**,
+**Escalate**, **I've seen it** and **Acknowledge test page**.
 
 ### On-call pages: Acknowledge and Escalate under the push
 
@@ -429,11 +429,168 @@ with an on-call policy:
    "You're being paged again" and offers Acknowledge again, filled across
    the card, with Resolve and Escalate under it; the action under the push
    acknowledges again.
-4. Tap Escalate: the app opens on the record and asks before passing it on.
-5. A push that is not a page (a note, a state change, a security hunt) has no
+4. Have somebody else acknowledge an incident, then start an on-call policy
+   that pages you on it by hand (Execute On-Call Policy): the screen says
+   "You're being paged" - not "again" - with the same three buttons, and
+   Acknowledge again answers your page.
+5. Tap Escalate: the app opens on the record and asks before passing it on.
+6. A push that is not a page (a note, a state change, a security hunt) has no
    actions. A security hunt's push and a scheduled maintenance event's open
    their page in the browser on the reader's OneUptime.
-6. On a self-hosted server that relays its pushes, repeat 1 and 2.
+7. On a self-hosted server that relays its pushes, repeat 1 and 2.
+
+### On-call pages: I've seen it under an observer's push
+
+The same release registers a second category, `ON_CALL_OBSERVER_PAGE`, with
+one action: **I've seen it**. The server names it on the push of an
+observer's page (people paged to be kept informed while others respond:
+an on-call rule set to page its policies as observers, a workflow's page
+step, a page from Slack or Microsoft Teams). It opens the app on the record,
+like the actions above, and marks the reader's own page seen through
+`POST /api/on-call-page/seen/<record type>/<record id>` - it never
+acknowledges the record. While the page is open, the record's screen says
+**FYI (observer)** and offers I've seen it in place of Acknowledge, and My
+Pages labels the page FYI (observer), Seen or Not seen yet. A server older
+than this names no category for an observer's page and has no seen route:
+the push has no actions and the screens are as before.
+
+Before the release, with a rule that pages a policy you are on as observers:
+
+1. Create an incident it matches, with the phone locked. The push reads
+   "FYI: Incident ...": under it is I've seen it, and no Acknowledge or
+   Escalate.
+2. Tap I've seen it: the app opens on the incident, the page is marked seen
+   once, and the incident stays as it was - not acknowledged - in the app
+   and on the Dashboard. The screen then offers what it offers anybody.
+3. Open the incident from My Pages before answering: the screen says FYI
+   (observer), offers I've seen it first, and no Acknowledge; My Pages shows
+   the page as FYI (observer), Not seen yet, and leaves it out of "need a
+   response".
+4. Page yourself as a responder on the same build: the push still has
+   Acknowledge and Escalate (repeat 1 to 4 of the section above).
+5. When `app.json` moves past 1.6.0, the FAQ's "Can I acknowledge a page
+   from the notification?" names I've seen it for an observer's page too.
+
+### On-call test pages: Acknowledge test page under the push
+
+The same release registers a third category, `ON_CALL_TEST_PAGE`, with one
+action: **Acknowledge test page**. The server names it on the push of a test
+page (Test this policy, Send test page or Send me a test page, a monitor's
+fire drill), and nowhere else: a real page's push never carries it, and the
+app never answers a real page with it. It opens the app on the Test page
+screen - after the phone is unlocked and after the app's own biometric lock -
+and acknowledges the test there through
+`POST /api/on-call-test-page/acknowledge/<message id>`, the same rule and the
+same timeline line as the link in the test's email or text: the policy's
+execution log says the test was acknowledged by push notification and after
+how long. Tapping the push itself opens the same screen with an
+**Acknowledge test page** button, or says it was acknowledged already. A
+server older than this names no category for a test page and has no such
+route: the push has no action, and tapping it opens the app as before.
+
+Before the release, on an iPhone and an Android phone signed in to a project
+with an on-call policy that pages you by push:
+
+1. On the Dashboard, open the policy's escalation rules and press **Test this
+   policy**, then **Send test page**, with the phone locked. The push reads
+   "TEST page from OneUptime": under it is Acknowledge test page, and no
+   Acknowledge or Escalate.
+2. Tap Acknowledge test page: the phone asks to be unlocked, the app opens on
+   the Test page screen, and it says the test page was acknowledged. The
+   Dashboard's dialog and the policy's execution log say acknowledged by
+   push notification, once - Back or a second render never does it again.
+3. Send another test and tap the push itself: the screen offers Acknowledge
+   test page; press it. Tap the same push again: the screen says it was
+   acknowledged already, with no button.
+4. Answer a test from its email link first, then tap its push: the screen
+   says acknowledged already, and the log keeps the one answer.
+5. Page yourself for real on the same build: the push still has Acknowledge
+   and Escalate (repeat 1 and 2 of "On-call pages: Acknowledge and Escalate
+   under the push"), and acknowledging it acknowledges the incident, not a
+   test.
+6. On a monitor whose When this goes down card names an on-call policy you
+   are on, press **Run Fire Drill**, then **Start Fire Drill**: the push of
+   each policy's test carries Acknowledge test page, and no incident or alert
+   is created.
+7. On a self-hosted server that relays its pushes, repeat 1 and 2.
+
+### First steps: Get Ready for On-Call
+
+Since the release after 1.6.0 a new install opens **Get Ready for On-Call**
+by itself, once, the first time it is signed in to a project: allow
+notifications, ring through silent mode (Critical Alerts on an iPhone, Do Not
+Disturb access on Android), and send yourself a test page and acknowledge it -
+the same test page as the Dashboard's Send me a test page. Not Now puts it
+away; it never opens by itself again, and Settings > Get Ready for On-Call
+opens it any time. An update over a phone already registered for pushes never
+opens it by itself. Critical alerts asked for and allowed in the phone's
+settings (Android's Do Not Disturb access, iOS Settings after a refusal)
+turn on when the app comes back, here and on Settings' switch, without a
+second press. `src/onboarding/getReady.test.ts`,
+`src/onboarding/firstRun.test.ts`, `src/screens/GetReadyScreen.test.tsx`,
+`src/navigation/GetReadyFirstRun.test.tsx`,
+`src/hooks/useCriticalAlerts.test.tsx` and `tests/ui/get-ready.spec.js`
+cover the code paths and the screen; the phone's own prompts need a device.
+Before the release, on an iPhone and an Android phone, with a fresh install
+of the build, signed in to a project with an on-call policy that pages you
+by push:
+
+1. Sign in: the app opens Get Ready for On-Call over On-Call, with Allow
+   notifications as the step to do. Press **Allow Notifications**: the
+   system prompt appears; allow. The step reads done at once, and the phone
+   shows in User Settings > Notification Methods on the Dashboard as a push
+   device.
+2. On the iPhone, press **Turn On Critical Alerts**: iOS asks for Critical
+   Alerts; allow. On Android, the same button opens Do Not Disturb access;
+   turn it on for OneUptime On-Call and come back: the step reads done
+   without a second tap, and so does Settings > Critical On-Call Alerts.
+   On a second iPhone, refuse at the prompt, then allow Critical Alerts in
+   iOS Settings and come back: the step reads done by itself.
+3. Press **Send Test Page**, with the phone locked: the push reads "TEST
+   page from OneUptime". Acknowledge it from the push: back in the app, the
+   step reads acknowledged and the screen says you are ready. Press Done.
+4. Kill and reopen the app, and sign out and in: Get Ready for On-Call
+   never opens by itself again. Settings > Get Ready for On-Call opens it,
+   with the three steps still done.
+5. On a second fresh install, refuse notifications at the prompt: the step
+   says notifications are off in the phone's settings, and **Open Settings**
+   opens the app's own page there. Turn them on and come back: the step
+   reads done.
+6. Install this build over the previous release on a phone already signed
+   in and receiving pages: Get Ready for On-Call does not open by itself.
+
+### Sessions: the idle timeout, signing out, and why the app signed out
+
+Since the release after 1.6.0 the app tells the server, with every renewal,
+how long since its person last used it and that it renews while in use, and
+it renews at least every five minutes while it is used. The server's sweep
+then records an idle timeout within 35 minutes even for a phone that is never
+opened again. A sign-out closes renewals until the next sign-in, so the
+revoke always names the refresh token the server holds. The sign-in screen
+says why the server ended a session (its idle timeout or its length). The
+on-call shift times follow the phone's 12- or 24-hour clock and language.
+`src/api/clientRenewAhead.test.ts` and
+`src/api/sessionIdleTimeout.integration.test.ts` cover the code paths; on a
+device, against a server with Session Length set in the Admin Dashboard:
+
+1. Set the idle timeout to 15 minutes. Use the app for half an hour,
+   touching it but never pulling a list: it stays signed in.
+2. Put the phone away for an hour without opening the app. The project's
+   audit log records a **Session Timeout** for it within 35 minutes of the
+   idle timeout running out. Open the app: the sign-in screen says "You
+   were signed out after a while without use."
+3. Set a 60-minute session length and use the app past it: the sign-in
+   screen says the sign-in lasted as long as the server allows. Signing in
+   again removes the sentence.
+4. Sign out, with the network on: the audit log records a **Sign Out** for
+   the session, and nothing renews it afterwards.
+5. On a phone set to a 24-hour clock, On-Call reads "Today 09:00", not
+   "9:00 AM".
+
+The docs already name the version: Self Hosted > Session Length and Audit
+Logs say "newer than 1.6.0", which stays true whatever number the release
+takes, and `packages/App/Tests/FeatureSet/Docs/SessionLengthMobileAppDocs.test.ts`
+holds them to it.
 
 ## 5. Publish Android through Play Console
 
@@ -471,9 +628,57 @@ track, privacy changes, warnings, and rollout scope.
    confirmation. Wait for initial automated checks to finish. Verify the console
    says **Your changes are now in review** and resolve any immediate failures.
 
-The 1.1.0 AAB showed only a missing-deobfuscation-file warning. Its R8/minification
-was disabled, so no mapping existed or was required; native debug symbols were
-present. For a future obfuscated build, upload that build's actual mapping file.
+Up to and including 1.7.0, Android builds ran without R8, so Play showed only a
+missing-deobfuscation-file warning and no mapping existed. Play's release
+dashboard then scored 1.6.0's code at 1% obfuscated: from February 2027 an app
+under 25% in any DEX optimization category may lose visibility and publishing
+capabilities (#9955). Since 1.7.1, `app.json` turns R8 on for
+release builds (`expo-build-properties`, `android.enableMinifyInReleaseBuilds`),
+and `src/__tests__/androidReleaseOptimization.test.ts` holds it there. Resource
+shrinking stays off: the critical alarm sounds in `res/raw` are named by file
+name when their notification channels are created, which the shrinker cannot
+see.
+
+The Android Gradle plugin embeds the R8 mapping and the native debug symbols in
+the AAB (`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`),
+and Play takes them from there: for 1.7.1, the first release built with R8, the
+release preview showed no deobfuscation warning, and **App bundle explorer**,
+version 10, **Downloads** listed the **ReTrace mapping file** (29.2 MB) and the
+native debug symbols with no separate upload. Check that row on each release
+and upload the mapping there by hand only if it is missing. The copy among the
+build's artifacts (`eas.json`, `buildArtifactPaths`) is for retracing stack
+traces locally. Play's bundle comparison for 1.7.1 against 1.7.0: DEX code
+optimization High (was Low), 89% obfuscated (was 1%), 9.34 MB of DEX (was
+25.2 MB), 16.3 MB for new installs (was 21.6 MB).
+
+A missing keep rule fails only at run time, so smoke-test a release build on a
+device or the Android emulator whenever the R8 setup or a native library
+changes - sign-in and single sign-on, a push page and its actions, critical
+alerts, the biometric lock, and a fold. EAS store builds do not allow cleartext
+HTTP, so they reach only HTTPS servers. For 1.7.1 the store build connected to
+`https://oneuptime.com`, and a local `./gradlew assembleRelease` build with a
+byte-identical R8 mapping (it allowed HTTP) connected to a plain-HTTP mock
+serving `tests/ui/fixtures.js` through `adb reverse`, signed in, loaded Home,
+filtered incidents and opened one. Push pages, SSO, the biometric lock and folds
+were not covered. On a busy Mac the Play-image emulator needed
+`-cores 6 -memory 8192` before its system process stopped raising ANRs, and a
+new AVD that started without hardware acceleration (the emulator logs `hvf is
+not enabled`) was unusable.
+
+Play also asks every app for an app-level trader status (**App content**,
+**App-level trader status and Terms of Service**). The developer account,
+HackerBay Inc, is a verified trader; OneUptime On-Call answers **Yes, my trader
+status applies to this app** with `https://oneuptime.com/legal/terms`.
+
+Publishing overview runs quick checks before it sends a release for review.
+On 1.7.0 it reported "Required hardware feature declarations are restricting
+your app's availability" for `android.hardware.wifi`, which Play infers from
+the `ACCESS_WIFI_STATE` permission `@react-native-community/netinfo` asks for;
+1.7.0 went to review with it acknowledged (no device was lost against 1.6.0).
+Since 1.7.1, `plugins/withOptionalHardwareFeatures.js`
+declares Wi-Fi not required (`src/__tests__/optionalHardwareFeatures.test.ts`).
+A feature the check names again belongs in that plugin's list, not in an
+"ignore" in the console.
 
 EAS Submit can put the validated AAB into a production **draft** instead of an
 upload in Chrome. `eas.json`'s `submit.production.android` sets
@@ -539,6 +744,18 @@ In Chrome, open the existing app in App Store Connect:
 3. Address required privacy, age-rating, export-compliance, and app-content fields
    according to the actual app. `ITSAppUsesNonExemptEncryption` was `false` for
    1.1.0; reassess it if encryption behavior changes instead of blindly answering.
+   For 1.7.0 Apple had added age-rating questions, and **Add for Review**
+   refused with "You must respond to the required age ratings questions" until
+   **App Information**, **Age Ratings** was answered again: every feature
+   (parental controls, age assurance, web access, user-generated content,
+   social media, messaging, advertising) No, every content category None or No,
+   no age category override; the rating stays 4+. **General**, **App
+   Compliance** holds two China mainland declarations every app there must
+   complete by 31 January 2027: **Security Assessment** and **AI Generated or
+   Synthetic Content**. Both were answered **No** on 19 November 2026 (Active):
+   the app distributes no AI-generated content and has no end-to-end encrypted
+   messaging; its notes are internal to a project. Reassess both if the app
+   gains either feature, which then needs filings in China.
 4. Under **Build**, click **Add Build**, select the new version/build (for 1.1.0,
    build 2), click **Done**, then **Save**. If absent, check TestFlight processing
    or errors before attempting another upload.

@@ -4,6 +4,7 @@ import { JSONObject } from "Common/Types/JSON";
 import LlmType from "Common/Types/LLM/LlmType";
 import API from "Common/Utils/API";
 import LLMService from "Common/Server/Utils/LLM/LLMService";
+import { OUTBOUND_PROXY_ENVIRONMENT_VARIABLES } from "Common/Server/Utils/DataSource/EgressGuard";
 import { startEachTestOnSelfHostedEgressPolicy } from "Common/Tests/Server/Utils/EgressPolicyEnvironment";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import dns from "dns";
@@ -316,4 +317,259 @@ describe("the places the paragraph names configure a Global LLM Provider no proj
     expect(page).toContain("item.isGlobalLlm = true;");
     expect(page).not.toMatch(/item\.projectId\s*=/);
   });
+});
+
+/*
+ * The section's last paragraph says which of these connections go through
+ * an outbound proxy and which connect directly (#8873). It names the proxy
+ * variables the egress guard's pinned agents read a proxy's name from, so a
+ * proxy named by host name is reached at its own address
+ * (EgressGuardedRequestsBehindProxy holds each connection to what it says).
+ */
+describe("the guide says which outbound connections go through a proxy", () => {
+  const PROXY_PARAGRAPH: string =
+    "Behind an outbound proxy, the connections made over HTTP go through it";
+
+  function proxyParagraphLine(): number {
+    return readPage("en")
+      .split("\n")
+      .findIndex((line: string): boolean => {
+        return line.startsWith(PROXY_PARAGRAPH);
+      });
+  }
+
+  test("at the end of Other outbound connections, in English", () => {
+    const markdown: string = readPage("en");
+    const section: string = markdown.slice(
+      markdown.indexOf("## Other outbound connections"),
+      markdown.indexOf("## Probes and monitors"),
+    );
+    const paragraphs: Array<string> = section.trim().split("\n\n");
+
+    expect(paragraphs[paragraphs.length - 1]!.startsWith(PROXY_PARAGRAPH)).toBe(
+      true,
+    );
+  });
+
+  /*
+   * #10442: a proxy's password is percent-encoded in its URL when it holds a
+   * character a URL reserves, and every request signs in with it decoded
+   * (OutboundProxyAgents), so the page says how to write one.
+   */
+  test("says how to write a proxy password that holds a character a URL reserves", () => {
+    const paragraph: string = readPage("en").split("\n")[proxyParagraphLine()]!;
+
+    expect(paragraph).toContain(
+      "A user name or password with a character a URL reserves, such as `@`, `:` or `%`, is written percent-encoded, as in `http://user:p%40ss@proxy.internal:3128` for the password `p@ss`, and OneUptime signs in with it decoded.",
+    );
+    expect(encodeURIComponent("p@ss")).toBe("p%40ss");
+  });
+
+  test("by the variables the egress guard reads a proxy's name from", () => {
+    const paragraph: string = readPage("en").split("\n")[proxyParagraphLine()]!;
+    // Each one, in the order it is first named: Twilio's names HTTP_PROXY again.
+    const named: Array<string> = Array.from(
+      new Set<string>(
+        Array.from(paragraph.matchAll(/`([A-Z]+_PROXY)`/g)).map(
+          (match: RegExpMatchArray): string => {
+            return match[1]!;
+          },
+        ),
+      ),
+    );
+
+    expect(named).toEqual([
+      "HTTPS_PROXY",
+      "HTTP_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+    ]);
+
+    // Each proxy, in either case, as axios reads it; NO_PROXY names no proxy.
+    expect([...OUTBOUND_PROXY_ENVIRONMENT_VARIABLES].sort()).toEqual(
+      ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
+        .flatMap((variable: string): Array<string> => {
+          return [variable, variable.toLowerCase()];
+        })
+        .sort(),
+    );
+  });
+
+  test.each(LANGUAGES_WITH_PAGE)(
+    "%s says it on the English paragraph's line, naming the same variables",
+    (language: string) => {
+      const line: string =
+        readPage(language).split("\n")[proxyParagraphLine()] || "";
+
+      for (const code of [
+        "`HTTPS_PROXY`",
+        "`HTTP_PROXY`",
+        "`ALL_PROXY`",
+        "`169.254.169.254`",
+        "`NO_PROXY`",
+      ]) {
+        expect({ language, code, said: line.includes(code) }).toEqual({
+          language,
+          code,
+          said: true,
+        });
+      }
+    },
+  );
+
+  /*
+   * #8932: external calendars, MCP servers, backups and OIDC single sign-on
+   * send with Node's own HTTP client, and now go through the proxy too
+   * (createPinnedAgents, createGuardedAgentsForNodeHttp). Only
+   * database and SMTP connections and Git servers connect directly
+   * (EgressGuardedRequestsBehindProxy, NodeHttp suites).
+   */
+  test("names Node's own HTTP clients among those that use the proxy, and Git alone among the HTTP ones that never do", () => {
+    const paragraph: string = readPage("en").split("\n")[proxyParagraphLine()]!;
+
+    expect(paragraph).toContain(
+      "OIDC single sign-on, external calendars, MCP servers, backups, custom domain verification",
+    );
+    expect(
+      paragraph.endsWith(
+        "Database and SMTP connections and Git servers always connect directly, without a proxy.",
+      ),
+    ).toBe(true);
+  });
+
+  /*
+   * #10720 and #10721: the server's requests sent with fetch, Twilio's, and
+   * Expo's and web push's go through the proxy too (OutboundFetch,
+   * TwilioHttpClient, PushNotificationService); Twilio keeps HTTP_PROXY as a
+   * fallback; the AWS metadata services are always asked directly
+   * (AwsChainHttpRequest.direct); and NO_PROXY is read as axios reads it,
+   * CIDR ranges included (OutboundProxy).
+   */
+  test("names the server's own requests that take the proxy, Twilio's fallback, and the AWS metadata asked directly", () => {
+    const paragraph: string = readPage("en").split("\n")[proxyParagraphLine()]!;
+
+    for (const fact of [
+      "The server's own requests to the services it works with take the proxy too: email through Amazon SES, Mailgun, Postmark, Resend, SendGrid and Microsoft Graph, SMS and calls through Twilio, push notifications to the mobile app and to browsers, Continue with Google and Sign in with Microsoft,",
+      "When the proxy refuses a request, the error says so, with what the proxy answered (`407` when it did not take the user name and password), and never names the proxy.",
+      "list your internal hosts there, by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`.",
+      "Twilio's own client read `HTTP_PROXY` alone: when that is the only proxy set, SMS and calls still go through it, and the server logs once that its other HTTPS requests go directly.",
+      "The EC2 instance metadata service and the ECS and EKS Pod Identity agents, which give the server its own AWS credentials, answer this machine alone, so they are always asked directly.",
+    ]) {
+      expect({ fact, said: paragraph.includes(fact) }).toEqual({
+        fact,
+        said: true,
+      });
+    }
+  });
+
+  /*
+   * #10763: the Microsoft Teams bot's own requests - the keys it checks each
+   * message from Teams with, its tokens from Microsoft Entra ID and its
+   * replies - take the proxy too (BotFrameworkRouting).
+   */
+  test("names the Microsoft Teams bot's three requests among those that take the proxy", () => {
+    const paragraph: string = readPage("en").split("\n")[proxyParagraphLine()]!;
+
+    expect(paragraph).toContain(
+      "and AWS STS for the server's own AWS role. The Microsoft Teams bot goes through the proxy too: when it fetches the keys it checks each message from Teams with, when it gets its tokens from Microsoft, and when it replies. When the proxy refuses a request,",
+    );
+  });
+
+  /*
+   * The Microsoft Teams integration page's "Outbound access" paragraph
+   * lists the hosts the bot reaches, and says that behind a proxy it
+   * reaches them through it, pointing here.
+   */
+  test.each(LANGUAGES_WITH_PAGE)(
+    "%s: the Teams integration page's outbound access says the bot reaches its hosts through the proxy, pointing here",
+    (language: string) => {
+      const teamsPage: Array<string> = fs
+        .readFileSync(
+          path.join(
+            CONTENT_DIR,
+            language,
+            "self-hosted/microsoft-teams-integration.md",
+          ),
+          "utf8",
+        )
+        .split("\n")
+        .filter((line: string): boolean => {
+          return line.includes("`https://smba.trafficmanager.net/teams/`");
+        });
+
+      expect(teamsPage).toHaveLength(1);
+      expect({
+        language,
+        noProxy: teamsPage[0]!.includes("`NO_PROXY`"),
+        link: teamsPage[0]!.includes(
+          "](/docs/self-hosted/private-network-access)",
+        ),
+      }).toEqual({ language, noProxy: true, link: true });
+    },
+  );
+
+  test("in English, in those words", () => {
+    const teamsPage: string = fs.readFileSync(
+      path.join(
+        CONTENT_DIR,
+        "en",
+        "self-hosted/microsoft-teams-integration.md",
+      ),
+      "utf8",
+    );
+
+    expect(teamsPage).toContain(
+      "Behind an outbound proxy, the bot reaches all of these through it, apart from the hosts in `NO_PROXY`, as the rest of the server does: see [Private Network Access](/docs/self-hosted/private-network-access).",
+    );
+  });
+
+  test.each(LANGUAGES_WITH_PAGE)(
+    "%s names the Microsoft Teams bot beside its meetings, on the English paragraph's line",
+    (language: string) => {
+      const line: string =
+        readPage(language).split("\n")[proxyParagraphLine()] || "";
+
+      expect({
+        language,
+        microsoftTeams: line.split("Microsoft Teams").length - 1,
+      }).toEqual({ language, microsoftTeams: 2 });
+    },
+  );
+
+  test.each(LANGUAGES_WITH_PAGE)(
+    "%s names Twilio, Microsoft Graph and EKS Pod Identity, and a 407, on the English paragraph's line",
+    (language: string) => {
+      const line: string =
+        readPage(language).split("\n")[proxyParagraphLine()] || "";
+
+      for (const words of [
+        "Twilio",
+        "Microsoft Graph",
+        "EKS Pod Identity",
+        "`407`",
+        "`10.0.0.0/8`",
+      ]) {
+        expect({ language, words, said: line.includes(words) }).toEqual({
+          language,
+          words,
+          said: true,
+        });
+      }
+    },
+  );
+
+  test.each(LANGUAGES_WITH_PAGE)(
+    "%s names OIDC and MCP servers once, in the proxy's list, as English does",
+    (language: string) => {
+      const line: string =
+        readPage(language).split("\n")[proxyParagraphLine()] || "";
+
+      expect({
+        language,
+        oidc: line.split("OIDC").length - 1,
+        mcp: line.split("MCP").length - 1,
+        git: line.split("Git").length - 1,
+      }).toEqual({ language, oidc: 1, mcp: 1, git: 1 });
+    },
+  );
 });

@@ -8,14 +8,18 @@ import {
 import {
   dashboardLocale,
   drawnActionLabel,
+  drawnArchiveCardTitle,
   drawnCreateButton,
   isActionLabel,
 } from "./DocsDashboardLabels";
+import { STATUS_PAGE_ARCHIVE_COPY } from "../../../FeatureSet/Dashboard/src/Components/Archive/ResourceArchiveCopy";
+import { SUBSCRIBER_NOTIFICATION_EVENT_TYPE_LABELS } from "../../../FeatureSet/Dashboard/src/Components/StatusPage/SubscriberNotificationEventTypeOptions";
 import {
-  PATH_SEPARATOR,
   boldLabels,
   boldPaths,
   lineShape,
+  pathArrowPattern,
+  pathWithArrows,
   stepCount,
   tabLabels,
   tables,
@@ -36,6 +40,7 @@ import {
   strayMarkers,
   tableShape,
 } from "./DocsTranslationChecks";
+import { drawnStepName } from "./DocsWorkflowStepNames";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -59,21 +64,25 @@ import path from "path";
  *   - The Dashboard. A bold label is drawnActionLabel (DocsDashboardLabels),
  *     Persian included; a table's create button is drawnCreateButton. A menu
  *     path is drawn segment by segment and stays one bold span with "→" in
- *     every language, as the other Status Pages pages write it; a segment
- *     that is not a label, such as "your page", is worded in the language.
+ *     every language, as the other Status Pages pages write it, but "←"
+ *     beside a Persian segment (#7611); a segment that is not a label, such
+ *     as "your page", is worded in the language.
  *     A few labels are drawn from a template (TEMPLATES), from one flat
  *     lookup of a key that differs from the label (FLAT_LOOKUP), or are the
- *     first sentence of a longer message (MESSAGE_LEADS).
+ *     first sentence of a longer message (MESSAGE_LEADS); the Settings
+ *     page's Archive card is titled as the card draws it
+ *     (ARCHIVE_CARD_TITLES).
  *   - The public status page, which visitors see in their own language: its
  *     nav, its Subscribe page, its subscription pages and its announcement
  *     list are drawn from the status page app's own locale
  *     (StatusPage/src/Locales), by key (STATUS_PAGE_APP), and so are the
  *     messages the pages quote from it (STATUS_PAGE_APP_MESSAGES).
  *
- * Plans, permissions, the template event types, the maintenance states
- * every project starts with and what the server writes in English (feed
- * entries, the email's rows, a chat button) stay in English
- * (KEPT_IN_ENGLISH). The Notification Settings path of the SMS line is held
+ * Plans, permissions, the maintenance states every project starts with
+ * and what the server writes in English (feed entries, the email's rows, a
+ * chat button) stay in English (KEPT_IN_ENGLISH). A template's event type
+ * is a Dashboard label like any other: each language names it as its
+ * Dashboard draws it (#8179). The Notification Settings path of the SMS line is held
  * by NotificationChannelsWhoCanDocs (HELD_ELSEWHERE). Every other bold word
  * is one of the pages' own leads or terms (PROSE), which a translation words
  * freely. A new bold word on these English pages fails "know every bold
@@ -181,13 +190,6 @@ interface FlatLookupLabel {
 
 // Labels drawn by one lookup of a key that is not the label itself.
 const FLAT_LOOKUP: Record<string, Array<FlatLookupLabel>> = {
-  [SUBSCRIBERS]: [
-    {
-      // The maintenance form's status page picker (Create.tsx).
-      english: "Show event on these status pages",
-      key: "Show event on these status pages ",
-    },
-  ],
   [AUDIENCE]: [
     {
       // The audience summary's headline, without its colon.
@@ -196,6 +198,43 @@ const FLAT_LOOKUP: Record<string, Array<FlatLookupLabel>> = {
     },
   ],
 };
+
+/*
+ * The Settings page's Archive card, which titles itself "Archive
+ * {{itemName}}" with the name the page hands it (#7195): no locale has the
+ * title as a key, and each page names it - on its own and as the last step
+ * of a menu path - as its language's card draws it (drawnArchiveCardTitle).
+ */
+interface ArchiveCardTitle {
+  label: string;
+  singularName: string;
+}
+
+const ARCHIVE_CARD_TITLES: Record<string, Array<ArchiveCardTitle>> = {
+  [OVERVIEW]: [
+    {
+      label: "Archive status page",
+      singularName: STATUS_PAGE_ARCHIVE_COPY.singularName,
+    },
+  ],
+};
+
+function archiveCardLabels(page: string): Array<string> {
+  return listed(ARCHIVE_CARD_TITLES, page).map(
+    (entry: ArchiveCardTitle): string => {
+      return entry.label;
+    },
+  );
+}
+
+// An Archive card's title as a menu path's segment names it, on any page.
+function archiveCardInPath(segment: string): ArchiveCardTitle | undefined {
+  return Object.values(ARCHIVE_CARD_TITLES)
+    .flat()
+    .find((entry: ArchiveCardTitle): boolean => {
+      return entry.label === segment;
+    });
+}
 
 // Labels that are the first sentence of a longer message on the screen.
 const MESSAGE_LEADS: Record<string, Array<FlatLookupLabel>> = {
@@ -224,15 +263,15 @@ const STATUS_PAGE_APP: Record<string, Array<StatusPageAppLabel>> = {
     { english: "Overview", key: "nav.overview" },
     { english: "Incidents", key: "nav.incidents" },
     { english: "Announcements", key: "nav.announcements" },
-    { english: "Scheduled Events", key: "nav.scheduledEvents" },
+    { english: "Scheduled Maintenance", key: "nav.scheduledEvents" },
     { english: "Subscribe", key: "nav.subscribe" },
-    { english: "Log Out", key: "nav.logout" },
+    { english: "Sign Out", key: "nav.signOut" },
     { english: "Active Incidents", key: "overview.activeIncidents" },
     {
-      english: "Scheduled Maintenance Events",
+      english: "Scheduled Maintenance",
       key: "overview.scheduledMaintenanceEvents",
     },
-    // The maintenance calendar's buttons, on Scheduled Events and an event's page.
+    // The maintenance calendar's buttons, on Scheduled Maintenance and an event's page.
     {
       english: "Subscribe to calendar",
       key: "scheduledEvents.calendar.subscribe",
@@ -246,7 +285,16 @@ const STATUS_PAGE_APP: Record<string, Array<StatusPageAppLabel>> = {
       english: "Email me a sign-in link",
       key: "accounts.login.emailSignInLink",
     },
-    { english: "Log in", key: "accounts.magicLinkLogin.submit" },
+    { english: "Sign In", key: "accounts.magicLinkLogin.submit" },
+    /*
+     * A page with nothing on it, and the preview's note under it, whose
+     * link opens the page's Resources in the Dashboard (#9180).
+     */
+    { english: "Nothing to show yet", key: "overview.noResourcesTitle" },
+    {
+      english: "Add resources in the Dashboard",
+      key: "overview.noResourcesPreviewLink",
+    },
   ],
   [SUBSCRIBERS]: [
     { english: "Subscribe", key: "nav.subscribe" },
@@ -313,10 +361,9 @@ const STATUS_PAGE_APP: Record<string, Array<StatusPageAppLabel>> = {
       key: "subscribe.confirm.subscribeAgain",
     },
     { english: "Active Announcements", key: "announcements.active" },
-    { english: "Past Announcements", key: "announcements.past" },
     { english: "Announced at", key: "announcements.announcedAt" },
-    // A calendar instead of a subscription, from the Scheduled Events page.
-    { english: "Scheduled Events", key: "nav.scheduledEvents" },
+    // A calendar instead of a subscription, from the Scheduled Maintenance page.
+    { english: "Scheduled Maintenance", key: "nav.scheduledEvents" },
     {
       english: "Subscribe to calendar",
       key: "scheduledEvents.calendar.subscribe",
@@ -340,6 +387,8 @@ const ALSO_ON_THE_DASHBOARD: Record<string, Array<string>> = {
  * every language quotes them as its visitors read them.
  */
 const STATUS_PAGE_APP_MESSAGES: Record<string, Array<string>> = {
+  // The preview's note for a page with nothing on it (#9180).
+  [OVERVIEW]: ["overview.noResourcesPreviewDescription"],
   [SUBSCRIBERS]: [
     "subscribe.subscribedSuccessfully",
     "subscribe.sms.confirmationSent",
@@ -349,7 +398,6 @@ const STATUS_PAGE_APP_MESSAGES: Record<string, Array<string>> = {
     "subscribe.update.saved",
     "subscribe.preferences.summary.everything",
     "subscribe.preferences.summary.pickedResources",
-    "announcements.none",
   ],
 };
 
@@ -369,27 +417,23 @@ const DASHBOARD_QUOTES: Record<string, Array<string>> = {
 
 /*
  * Names every language shows in English: plans and permissions, as the
- * team pages, the API and Terraform name them; the template event types the
- * Notification Templates table lists; the states every project's scheduled
- * maintenance starts with, which are its own data; and what the server
- * writes in English (feed entries, an email's rows, a chat button, a
- * workflow component).
+ * team pages, the API and Terraform name them; the states every project's
+ * scheduled maintenance starts with, which are its own data; and what the
+ * server writes in English (feed entries, an email's rows, a chat button).
+ *
+ * The template event types are not among them any more: the Dashboard draws
+ * each in the reader's language (#8179), so a page names it as its
+ * language's Dashboard does, through drawnActionLabel like any other label.
  */
+const TEMPLATE_EVENT_TYPE_LABELS: Array<string> = Object.values(
+  SUBSCRIBER_NOTIFICATION_EVENT_TYPE_LABELS,
+);
+
 const KEPT_IN_ENGLISH: Array<string> = [
   "Growth",
   "Scale",
   "Manage Billing",
   "Create Scheduled Maintenance Status Page Note",
-  "Subscriber Incident Created",
-  "Subscriber Incident State Changed",
-  "Subscriber Incident Note Created",
-  "Subscriber Incident Note Updated",
-  "Subscriber Incident Postmortem Published",
-  "Subscriber Scheduled Maintenance Note Created",
-  "Subscriber Scheduled Maintenance Note Updated",
-  "Subscriber Announcement Updated",
-  "Subscriber Episode Note Updated",
-  "Subscriber Report",
   "Note Updated",
   "Scheduled",
   "Ongoing",
@@ -401,15 +445,20 @@ const KEPT_IN_ENGLISH: Array<string> = [
   "Status:",
   "Updated Note",
   "Mark as Complete",
-  "Create One Incident",
-  // The archive card titles itself "Archive " + its item, with no locale key.
-  "Archive status page",
   "×",
 ];
 
+/*
+ * The workflow's record steps the pages name, built from the model's name:
+ * the builder draws each as the sentence it was built from, in the
+ * reader's words (#8642), and every language names it so (drawnStepName,
+ * #8708).
+ */
+const RECORD_STEPS: Array<string> = ["Create One Incident"];
+
 // Bold names the pages hold elsewhere: by NotificationChannelsWhoCanDocs.
 const HELD_ELSEWHERE: Array<string> = [
-  "Project Settings > Notifications > Notification Settings",
+  "Project Settings > Notifications > Notification Channels",
 ];
 
 /*
@@ -440,6 +489,7 @@ const PROSE: Record<string, Array<string>> = {
     "Where the colors are.",
     "Images.",
     "What it stores.",
+    "Private users, single sign-on and SCIM do nothing on a public page.",
     "Private users and the password don't stack.",
     "Sign-in links.",
     "Embedded status badge.",
@@ -501,6 +551,7 @@ const PROSE: Record<string, Array<string>> = {
     "An old but still-active announcement can vanish from the list.",
     "Images follow the announcement.",
     "A visitor who switches the status page to another language",
+    "Your team can set a subscriber's language",
     "Everyone else",
   ],
   [AUDIENCE]: [
@@ -670,6 +721,7 @@ function listed<T>(lists: Record<string, Array<T>>, page: string): Array<T> {
 function accountedFor(page: string, span: string): boolean {
   const named: Array<string> = [
     ...listed(CREATE_BUTTONS, page),
+    ...archiveCardLabels(page),
     ...listed(TEMPLATES, page).map((entry: TemplateLabel): string => {
       return entry.english;
     }),
@@ -685,6 +737,7 @@ function accountedFor(page: string, span: string): boolean {
       },
     ),
     ...KEPT_IN_ENGLISH,
+    ...RECORD_STEPS,
     ...HELD_ELSEWHERE,
     ...listed(PROSE, page),
   ];
@@ -699,6 +752,7 @@ function accountedFor(page: string, span: string): boolean {
 function dashboardLabels(page: string): Array<string> {
   const special: Array<string> = [
     ...listed(CREATE_BUTTONS, page),
+    ...archiveCardLabels(page),
     ...listed(TEMPLATES, page).map((entry: TemplateLabel): string => {
       return entry.english;
     }),
@@ -709,6 +763,7 @@ function dashboardLabels(page: string): Array<string> {
       return entry.english;
     }),
     ...KEPT_IN_ENGLISH,
+    ...RECORD_STEPS,
     ...HELD_ELSEWHERE,
     ...listed(PROSE, page),
   ];
@@ -743,20 +798,49 @@ function widestDiagramLine(language: string, page: string): number {
   );
 }
 
-// A path as this language writes it: its labels drawn, its other words free.
+/*
+ * A path as this language writes it: its labels drawn, its other words free,
+ * and the arrows the language's pages draw between its steps, "←" beside a
+ * Persian one (#7611). Beside a step in free words, in a language read from
+ * the right, either arrow: those words turn it.
+ */
 function pathPattern(language: string, segments: Array<string>): RegExp {
-  return new RegExp(
-    `\\*\\*${segments
-      .map((segment: string): string => {
-        if (isActionLabel(segment)) {
-          return escapeRegExp(drawnActionLabel(language, segment));
-        }
+  const steps: Array<string | null> = segments.map(
+    (segment: string): string | null => {
+      if (isActionLabel(segment)) {
+        return drawnActionLabel(language, segment);
+      }
 
-        return segment === "your page" && YOUR_PAGE[language]
-          ? escapeRegExp(YOUR_PAGE[language] as string)
-          : "[^*→\\n]+?";
+      const archiveCard: ArchiveCardTitle | undefined =
+        archiveCardInPath(segment);
+
+      if (archiveCard) {
+        return drawnArchiveCardTitle(language, archiveCard.singularName);
+      }
+
+      return segment === "your page" && YOUR_PAGE[language]
+        ? (YOUR_PAGE[language] as string)
+        : null;
+    },
+  );
+  const known: Array<string> = steps.filter(
+    (step: string | null): step is string => {
+      return step !== null;
+    },
+  );
+
+  if (known.length === steps.length) {
+    return new RegExp(
+      `\\*\\*${escapeRegExp(pathWithArrows(known, language))}\\*\\*`,
+    );
+  }
+
+  return new RegExp(
+    `\\*\\*${steps
+      .map((step: string | null): string => {
+        return step === null ? "[^*→←\\n]+?" : escapeRegExp(step);
       })
-      .join(escapeRegExp(PATH_SEPARATOR))}\\*\\*`,
+      .join(pathArrowPattern(language))}\\*\\*`,
   );
 }
 
@@ -771,9 +855,29 @@ describe("the lists this test keeps", () => {
       ALSO_ON_THE_DASHBOARD,
       STATUS_PAGE_APP_MESSAGES,
       PROSE,
+      ARCHIVE_CARD_TITLES,
     ]) {
       for (const page of Object.keys(lists)) {
         expect(PAGE_NAMES).toContain(page);
+      }
+    }
+  });
+
+  it("draw the Archive card's title as the English page writes it, and worded anew in every language (#7195)", () => {
+    for (const page of Object.keys(ARCHIVE_CARD_TITLES)) {
+      for (const entry of listed(ARCHIVE_CARD_TITLES, page)) {
+        expect(drawnArchiveCardTitle("en", entry.singularName)).toBe(
+          entry.label,
+        );
+        // No locale has the title itself: it is drawn, not looked up.
+        expect(isActionLabel(entry.label)).toBe(false);
+
+        for (const language of LANGUAGES) {
+          expect({
+            language,
+            drawn: drawnArchiveCardTitle(language, entry.singularName),
+          }).not.toEqual({ language, drawn: entry.label });
+        }
       }
     }
   });
@@ -796,6 +900,7 @@ describe("the lists this test keeps", () => {
       const stale: Array<string> = [
         ...listed(PROSE, page),
         ...listed(CREATE_BUTTONS, page),
+        ...archiveCardLabels(page),
         ...listed(TEMPLATES, page).map((entry: TemplateLabel): string => {
           return entry.english;
         }),
@@ -825,7 +930,11 @@ describe("the lists this test keeps", () => {
       },
     );
 
-    for (const name of [...KEPT_IN_ENGLISH, ...HELD_ELSEWHERE]) {
+    for (const name of [
+      ...KEPT_IN_ENGLISH,
+      ...RECORD_STEPS,
+      ...HELD_ELSEWHERE,
+    ]) {
       expect({ name, found: english.includes(name) }).toEqual({
         name,
         found: true,
@@ -1082,6 +1191,11 @@ describe.each(LANGUAGES)("%s", (language: string) => {
         ...listed(CREATE_BUTTONS, entry.page).map((button: string): string => {
           return drawnCreateButton(language, button);
         }),
+        ...listed(ARCHIVE_CARD_TITLES, entry.page).map(
+          (card: ArchiveCardTitle): string => {
+            return drawnArchiveCardTitle(language, card.singularName);
+          },
+        ),
         ...listed(TEMPLATES, entry.page).map(
           (template: TemplateLabel): string => {
             return drawnTemplate(language, template);
@@ -1153,7 +1267,20 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       expect(missing).toEqual([]);
     });
 
-    it("keeps the plans, permissions, template events, maintenance states and server texts in English", () => {
+    it("names a workflow's record step as this language's builder draws it (#8708)", () => {
+      const translated: string = readPage(language, entry.page);
+
+      for (const step of boldLabels(english).filter((span: string): boolean => {
+        return RECORD_STEPS.includes(span);
+      })) {
+        expect({ step, named: true }).toEqual({
+          step,
+          named: translated.includes(`**${drawnStepName(language, step)}**`),
+        });
+      }
+    });
+
+    it("keeps the plans, permissions, maintenance states and server texts in English", () => {
       const translated: string = readPage(language, entry.page);
       const names: Array<string> = boldLabels(english).filter(
         (span: string): boolean => {
@@ -1166,6 +1293,71 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
       expect(missing).toEqual([]);
     });
+
+    /*
+     * A template's event type, as the Notification Templates list, its
+     * filter and the template form draw it in this language (#8179): never
+     * the stored name the Dashboard no longer shows a reader of it.
+     */
+    it("names each template event type as this language's Dashboard draws it", () => {
+      const translated: string = readPage(language, entry.page);
+      const eventTypes: Array<string> = boldLabels(english).filter(
+        (span: string): boolean => {
+          return TEMPLATE_EVENT_TYPE_LABELS.includes(span);
+        },
+      );
+
+      expect({
+        missing: eventTypes
+          .map((eventType: string): string => {
+            return drawnActionLabel(language, eventType);
+          })
+          .filter((drawn: string): boolean => {
+            return !translated.includes(`**${drawn}**`);
+          }),
+        storedNames: eventTypes.filter((eventType: string): boolean => {
+          return translated.includes(`**${eventType}**`);
+        }),
+      }).toEqual({ missing: [], storedNames: [] });
+    });
+  });
+});
+
+describe("the template event types the pages name", () => {
+  it("are the Dashboard's event type labels, each drawn in every docs language in words of its own", () => {
+    const named: Array<string> = PAGE_NAMES.flatMap(
+      (page: string): Array<string> => {
+        return boldLabels(englishPage(page)).filter((span: string): boolean => {
+          return TEMPLATE_EVENT_TYPE_LABELS.includes(span);
+        });
+      },
+    );
+
+    // Every event type a template can be for, each its stored name in English.
+    expect(TEMPLATE_EVENT_TYPE_LABELS).toHaveLength(19);
+    // Subscribers & Announcements names ten of them.
+    expect(new Set<string>(named).size).toBe(10);
+    expect(named).toContain("Subscriber Report");
+
+    for (const eventType of named) {
+      for (const language of LANGUAGES) {
+        const drawn: string = drawnActionLabel(language, eventType);
+
+        expect({ language, eventType, inWords: drawn !== eventType }).toEqual({
+          language,
+          eventType,
+          inWords: true,
+        });
+      }
+    }
+
+    // English reads each as the API and Terraform name it.
+    expect(drawnActionLabel("en", "Subscriber Incident Created")).toBe(
+      "Subscriber Incident Created",
+    );
+    expect(drawnActionLabel("de", "Subscriber Incident Created")).toBe(
+      "Vorfall erstellt",
+    );
   });
 });
 

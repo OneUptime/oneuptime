@@ -4,11 +4,16 @@ import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import CustomRoleSync from "../Utils/CustomRole/CustomRoleSync";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import WorkflowsOfDeletedRoles, {
+  WorkflowsOfDeletedRolesPlan,
+} from "../Utils/Workflow/WorkflowsOfDeletedRoles";
 import ApiKeyPermissionService from "./ApiKeyPermissionService";
 import DatabaseService from "./DatabaseService";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../Types/Exception/BadDataException";
+import NameTakenException from "../../Types/Exception/NameTakenException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../Types/ObjectID";
 import {
@@ -18,6 +23,16 @@ import {
   normalizeCustomRoleName,
 } from "../../Types/Team/CustomRole";
 import Model from "../../Models/DatabaseModels/CustomRole";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
+import OwnedScopePermission from "../Types/Database/Permissions/OwnedScopePermission";
+
+/*
+ * Why someone whose Edit Team Permissions is scoped to the teams they own
+ * may not change a custom role (assertNotLimitedToOwnedTeams).
+ */
+export const CUSTOM_ROLE_OWNED_ONLY_MESSAGE: string =
+  "A custom role can be given to any team, so changing one needs Edit Team Permissions for the whole project, not only for the teams you own. You can still give the project's custom roles to the teams you own, and take them away.";
 
 /*
  * A project's custom roles: their names, and what deleting one does.
@@ -31,6 +46,10 @@ import Model from "../../Models/DatabaseModels/CustomRole";
  *     cached permissions rebuilt right after
  *     (CustomRoleSync.refreshMembersOfTeams), and every server forgets the
  *     keys' (ApiKeyPermissionService.forgetPermissionsOfProjects).
+ *   - A role that workflows run as is deleted only by a delete that says
+ *     what they run as instead - Default, or another custom role - and they
+ *     are switched as it goes (WorkflowsOfDeletedRoles, #9767); a delete
+ *     that does not say is refused, naming them.
  *
  * What a role holds is CustomRolePermissionService's, and who it is given
  * to TeamCustomRoleService's and ApiKeyCustomRoleService's.
@@ -39,6 +58,13 @@ import Model from "../../Models/DatabaseModels/CustomRole";
 interface TeamsOfDeletedRoles {
   projectId: ObjectID;
   teamIds: Array<ObjectID>;
+}
+
+// What onBeforeDelete hands onDeleteSuccess.
+interface DeletedRolesCarryForward {
+  teams: Array<TeamsOfDeletedRoles>;
+  // The workflows that ran as the roles, and what they run as instead.
+  workflows: WorkflowsOfDeletedRolesPlan | null;
 }
 
 export class Service extends DatabaseService<Model> {
@@ -70,6 +96,8 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     name: string | undefined;
     exceptRoleId?: ObjectID | undefined;
+    // The caller's: the role that has the name is named only where they may read it.
+    props: DatabaseCommonInteractionProps;
   }): Promise<void> {
     const problem: string | null = getCustomRoleNameProblem(data.name);
 
@@ -108,8 +136,41 @@ export class Service extends DatabaseService<Model> {
       );
     });
 
+    /*
+     * With the code a program tells a taken name by (#10065), and the role
+     * that has it, by its id, where the caller may read it (#11397).
+     */
     if (clash) {
-      throw new BadDataException(getCustomRoleNameTakenMessage(data.name!));
+      throw new NameTakenException(
+        getCustomRoleNameTakenMessage(data.name!),
+        await NameTakenBy.getHolder({
+          service: this,
+          record: clash,
+          props: data.props,
+        }),
+      );
+    }
+  }
+
+  /*
+   * A CUSTOM ROLE IS CHANGED ONLY WITH EDIT TEAM PERMISSIONS FOR THE WHOLE
+   * PROJECT. A role is given to teams of every owner, and what it holds is
+   * every such team's (CustomRoleSync): Edit Team Permissions scoped to the
+   * teams its holder owns changes the permissions of those teams alone - it
+   * gives them roles and takes them away (TeamCustomRole, held to their
+   * owners) - and never what a role holds, nor its name, nor whether it is
+   * there. Asked of a role's create, rename and delete, and of every change
+   * of its permissions (CustomRolePermissionService), by the operation's
+   * own grants: a caller with one that is not scoped to Owned is not
+   * refused here.
+   */
+  public assertNotLimitedToOwnedTeams(
+    modelType: { new (): BaseModel },
+    props: DatabaseCommonInteractionProps,
+    type: DatabaseRequestType,
+  ): void {
+    if (OwnedScopePermission.isGrantedOnlyAsOwned(modelType, props, type)) {
+      throw new NotAuthorizedException(CUSTOM_ROLE_OWNED_ONLY_MESSAGE);
     }
   }
 
@@ -117,6 +178,12 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    this.assertNotLimitedToOwnedTeams(
+      Model,
+      createBy.props,
+      DatabaseRequestType.Create,
+    );
+
     const projectId: ObjectID | null = this.getProjectIdOfCreate(createBy);
 
     if (!projectId) {
@@ -128,6 +195,7 @@ export class Service extends DatabaseService<Model> {
     await this.assertNameCanBeUsed({
       projectId: projectId,
       name: createBy.data.name,
+      props: createBy.props,
     });
 
     createBy.data.name = normalizeCustomRoleName(createBy.data.name);
@@ -150,6 +218,12 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    this.assertNotLimitedToOwnedTeams(
+      Model,
+      updateBy.props,
+      DatabaseRequestType.Update,
+    );
+
     const rawName: unknown = (updateBy.data as unknown as { name?: unknown })
       .name;
 
@@ -183,6 +257,7 @@ export class Service extends DatabaseService<Model> {
         projectId: role.projectId!,
         name: (rawName as string | null) || undefined,
         exceptRoleId: role.id!,
+        props: updateBy.props,
       });
     }
 
@@ -195,13 +270,32 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<Model>,
   ): Promise<OnDelete<Model>> {
+    this.assertNotLimitedToOwnedTeams(
+      Model,
+      deleteBy.props,
+      DatabaseRequestType.Delete,
+    );
+
     const roles: Array<Model> = await this.findRowsAndHoldDeleteToThem(
       deleteBy,
       {
         _id: true,
         projectId: true,
+        name: true,
       },
     );
+
+    /*
+     * The workflows that run as these roles (#9767): what they run as
+     * instead, as the delete says - or the delete is refused, naming them -
+     * switched once the roles are gone (onDeleteSuccess).
+     */
+    const workflows: WorkflowsOfDeletedRolesPlan | null =
+      await WorkflowsOfDeletedRoles.plan({
+        roles: roles,
+        props: deleteBy.props,
+        miscDataProps: deleteBy.miscDataProps,
+      });
 
     /*
      * The teams given these roles, read while the roles are still there:
@@ -228,7 +322,12 @@ export class Service extends DatabaseService<Model> {
       });
     }
 
-    return { deleteBy, carryForward: teamsOfDeletedRoles };
+    const carryForward: DeletedRolesCarryForward = {
+      teams: teamsOfDeletedRoles,
+      workflows: workflows,
+    };
+
+    return { deleteBy, carryForward: carryForward };
   }
 
   @CaptureSpan()
@@ -236,8 +335,16 @@ export class Service extends DatabaseService<Model> {
     onDelete: OnDelete<Model>,
     _itemIdsBeforeDelete: Array<ObjectID>,
   ): Promise<OnDelete<Model>> {
+    const carryForward: DeletedRolesCarryForward | null =
+      (onDelete.carryForward as DeletedRolesCarryForward | null) || null;
     const teamsOfDeletedRoles: Array<TeamsOfDeletedRoles> =
-      (onDelete.carryForward as Array<TeamsOfDeletedRoles> | null) || [];
+      carryForward?.teams || [];
+
+    // What the workflows that ran as them run as now (#9767).
+    await WorkflowsOfDeletedRoles.apply({
+      plan: carryForward?.workflows,
+      props: onDelete.deleteBy.props,
+    });
 
     for (const teams of teamsOfDeletedRoles) {
       await CustomRoleSync.refreshMembersOfTeams({

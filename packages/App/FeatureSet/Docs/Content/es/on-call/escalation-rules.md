@@ -2,6 +2,9 @@
 
 Una política de guardia avisa a las personas por niveles. Cada regla de escalado es un nivel: a quién se avisa y cuánto tiempo esperar a que alguien reconozca el aviso antes de avisar al siguiente nivel. Las reglas de una política aparecen, en orden, en su página **Reglas de escalado**.
 
+> [!TIP]
+> ¿Eres nuevo? Sigue primero la guía: [Recibir avisos por llamada, SMS o push](/docs/guides/paging).
+
 ```mermaid title="Una política de guardia avisa nivel a nivel hasta que alguien reconoce"
 flowchart TB
     trigger["Incidente o alerta"] --> level1["Level 1 avisa"]
@@ -29,10 +32,10 @@ flowchart TB
 Cuando creas una política de guardia en la página **Políticas de guardia**, el formulario pide su **Nombre** y **¿A quién se avisa primero?**. La pregunta usa el mismo selector que **Notificar**: programaciones de guardia, equipos y personas, tantos como necesites. Quienes elijas forman la primera regla de escalado de la política, **Level 1**, que espera **30 minutos** a que alguien reconozca el aviso antes de avisar al siguiente nivel.
 
 :::steps
-1. Ve a **Guardia** > **Políticas de guardia** y haz clic en **Crear Política de guardia**.
+1. Ve a **Guardia** > **Políticas de guardia** y haz clic en **Crear política de guardia**.
 2. Escribe un **Nombre**.
 3. En **¿A quién se avisa primero?**, haz clic en **Añadir destinatario** y elige las programaciones de guardia, los equipos y las personas a los que avisar primero.
-4. Haz clic en **Crear Política de guardia**. La nueva política se abre después en su página **Reglas de escalado**, donde puedes añadir más niveles.
+4. Haz clic en **Crear política de guardia**. La nueva política se abre después en su página **Reglas de escalado**, donde puedes añadir más niveles.
 :::
 
 **¿A quién se avisa primero?** es opcional. Si lo dejas vacío, la política empieza sin reglas de escalado: no avisa a nadie hasta que añadas una, y su vista general lo indica. La descripción y las etiquetas esperan en **Más campos**. La pregunta solo se hace a quienes pueden añadir reglas de escalado.
@@ -42,7 +45,7 @@ Cuando creas una política de guardia en la página **Políticas de guardia**, e
 :::steps
 ### Abre las reglas de escalado de la política
 
-Abre la política de guardia, elige **Reglas de escalado** en su menú lateral y haz clic en **Añadir regla de escalado**. El diálogo es una sola página corta.
+Abre la política de guardia, elige **Reglas de escalado** en su menú lateral y haz clic en **Añadir regla de escalado**. El diálogo es una sola página corta. Indica qué nivel de la política añade la regla.
 
 ### Elige a quién notificar
 
@@ -58,6 +61,10 @@ En **Notificar**, haz clic en **Añadir destinatario**, busca y elige tantas pro
 ### Indica cuánto esperar
 
 **Escalar después de (en minutos)** es cuánto esperar a que alguien reconozca el aviso antes de avisar al siguiente nivel. Empieza en **30 minutos**; cámbialo a lo que convenga al nivel.
+
+![El diálogo «Añadir regla de escalado» de una política con un nivel, con «Avisado tras (en minutos)» resaltado](screen:escalation-rule-paged-after)
+
+Una regla que se añade después de la primera pregunta en cambio **Avisado tras (en minutos)**: cuánto espera el nivel anterior a que alguien reconozca antes de avisar a este. Empieza en la espera de ese nivel y se guarda como su espera; el nuevo nivel espera 30 minutos hasta que añadas otro después. Quien puede añadir reglas pero no cambiarlas ve **Escalar después de (en minutos)**, y el diálogo dice cuándo se avisa al nuevo nivel.
 
 ### Ponle nombre a la regla, si quieres
 
@@ -89,7 +96,7 @@ El resumen de la parte superior de la página **Reglas de escalado** muestra tod
 
 ### Cómo se localiza a cada persona
 
-A cada persona que avisa un nivel se la localiza como indiquen sus propias reglas de guardia: **Ajustes de usuario** > **Reglas de guardia**, con una pestaña para incidentes, episodios de incidentes, alertas y episodios de alertas, y una tarjeta por severidad que indica qué método de notificación se prueba y tras cuánto tiempo. Un administrador del proyecto puede ver y cambiar las reglas de un miembro en **Usuarios** > el miembro > **Reglas de guardia**. Consulta [Reglas de guardia personales](/docs/notifications/on-call-rules).
+A cada persona que avisa un nivel se la localiza como indiquen sus propias reglas de guardia: **Ajustes de usuario** > **Cómo contactarme**, con una pestaña para incidentes, episodios de incidentes, alertas y episodios de alertas, y una tarjeta por severidad que indica qué método de notificación se prueba y tras cuánto tiempo. Un Administrador del proyecto puede ver y cambiar las reglas de un miembro en **Usuarios** > el miembro > **Cómo contactarme**. Consulta [Cómo contactarme](/docs/notifications/on-call-rules).
 
 ```mermaid title="A quién avisa un nivel y cómo se localiza a cada persona"
 flowchart TB
@@ -162,16 +169,18 @@ Un aviso que no se envía indica el motivo en los **Registros de guardia** de la
 - el saldo del proyecto no pudo pagarlo, y quién puede añadir saldo;
 - el canal está apagado en el proyecto, y quién puede encenderlo.
 
-Los propietarios del proyecto reciben un correo sobre ello una vez, hasta que se recargue el saldo o el canal vuelva a estar encendido.
+Los Propietarios del proyecto reciben un correo sobre ello una vez, hasta que se recargue el saldo o el canal vuelva a estar encendido.
 
-En OneUptime Cloud, cada SMS, llamada, mensaje de WhatsApp y de Telegram se paga con el saldo del proyecto en **Ajustes del proyecto > Notificaciones > Ajustes de notificaciones**: su coste exacto se descuenta del saldo cuando el proveedor lo acepta, sin importar cuántos mensajes salgan a la vez.
+Un aviso que no pudo llegar al servicio de notificaciones de OneUptime dice `Could not reach the Notification service to send this (ECONNREFUSED).`, con el código del error de red entre los paréntesis. Un aviso cuyo envío nunca terminó, por ejemplo porque un servidor se reinició mientras lo enviaba, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si el envío termina después de todo, su resultado sustituye ese mensaje.
+
+En OneUptime Cloud, cada SMS, llamada, mensaje de WhatsApp y de Telegram se paga con el saldo del proyecto en **Ajustes del proyecto > Notificaciones > Canales de notificación**: su coste exacto se descuenta del saldo cuando el proveedor lo acepta, sin importar cuántos mensajes salgan a la vez.
 
 - Con la **Recarga automática** activada allí, el mensaje que encuentra el saldo por debajo de su umbral añade primero la cantidad configurada en la recarga automática, con cargo a la tarjeta del proyecto; los mensajes que lo encuentran bajo en el mismo momento cargan la tarjeta una sola vez.
-- Si ese cargo falla (no hay método de pago o se rechazó la tarjeta), la recarga automática vuelve a intentar el cargo una hora después, y **Ajustes de notificaciones** lo indica arriba hasta entonces. Añadir saldo a mano, o volver a guardar la recarga automática, lo intenta en el acto.
+- Si ese cargo falla (no hay método de pago o se rechazó la tarjeta), la recarga automática vuelve a intentar el cargo una hora después, y **Canales de notificación** lo indica arriba hasta entonces. Añadir saldo a mano, o volver a guardar la recarga automática, lo intenta en el acto.
 - Los avisos siguen saliendo con el saldo que queda mientras la recarga automática no puede cargar la tarjeta.
 
 > [!IMPORTANT]
-> SMS, llamadas telefónicas, WhatsApp y Telegram empiezan apagados en un proyecto nuevo: en OneUptime Cloud cada mensaje se paga con el saldo del proyecto, y una instalación autoalojada necesita antes una cuenta de Twilio, una pasarela de SMS y llamadas o un bot de Telegram configurado. Mientras un canal esté apagado, nadie en el proyecto puede añadir un método en él. Solo un propietario del proyecto o alguien con el rol **Administrador de facturación** o el permiso **Manage Billing** puede encender uno, en la tarjeta **Canales de notificación** de **Ajustes del proyecto > Notificaciones > Ajustes de notificaciones**; un administrador del proyecto no puede. A todos los demás se les dice exactamente quién puede, allí donde un canal esté apagado: encima de su propia lista de métodos en ese canal, en su lista de configuración y en el mensaje que reciben cuando algo lo necesita.
+> SMS, llamadas telefónicas, WhatsApp y Telegram empiezan apagados en un proyecto nuevo: en OneUptime Cloud cada mensaje se paga con el saldo del proyecto, y una instalación autoalojada necesita antes una cuenta de Twilio, una pasarela de SMS y llamadas o un bot de Telegram configurado. Mientras un canal esté apagado, nadie en el proyecto puede añadir un método en él. Solo un Propietario del proyecto o alguien con el rol **Administrador de facturación** o el permiso **Manage Billing** puede encender uno, en la tarjeta **Canales de notificación** de **Ajustes del proyecto > Notificaciones > Canales de notificación**; un Administrador del proyecto no puede. A todos los demás se les dice exactamente quién puede, allí donde un canal esté apagado: encima de su propia lista de métodos en ese canal, en su lista de configuración y en el mensaje que reciben cuando algo lo necesita.
 
 ## Escalar a la siguiente persona de la rotación
 
@@ -185,7 +194,7 @@ Un nivel puede avisar a la siguiente persona de la rotación de una programació
 
 :::steps
 1. Asegúrate de que el primer nivel de la política, **Level 1**, notifica a la programación de guardia.
-2. Haz clic en **Añadir regla de escalado**, luego en **Añadir destinatario**, y elige la misma programación en **Siguiente en la rotación**. Indica **Escalar después de (en minutos)** y haz clic en **Crear regla**.
+2. Haz clic en **Añadir regla de escalado**, luego en **Añadir destinatario**, y elige la misma programación en **Siguiente en la rotación**. Indica **Avisado tras (en minutos)** y haz clic en **Crear regla**.
 3. Añade un nivel más para el equipo o el responsable que deba enterarse a continuación.
 :::
 
@@ -258,6 +267,7 @@ Las reglas de escalado son el recurso `/api/on-call-duty-policy-escalation-rule`
 - `escalateAfterInMinutes` no tiene valor por defecto fuera del panel. Una regla creada sin él no espera: el siguiente nivel recibe el aviso en cuanto este se ha ejecutado. Defínelo explícitamente: 30 es lo que sugiere el panel.
 - Una regla creada con `onCallSchedules`, `teams` o `users` (listas de identificadores) en sus `miscDataProps` recibe esos destinatarios; así es como los envía el selector **Notificar** del panel. Una regla creada sin ellos no avisa a nadie hasta que añadas destinatarios mediante los recursos anteriores.
 - Una regla creada con `nextInRotationSchedules` (una lista de identificadores de programaciones) en sus `miscDataProps` avisa a la siguiente persona de la rotación de cada una de esas programaciones. En el recurso `-schedule`, una fila con `pageNextInRotation` a `true` hace lo mismo; se fija al crear la fila.
+- Una regla avisa a cada persona, equipo y programación una sola vez, y a una programación una vez por cada forma en que la avisa. Añadir un destinatario al que la regla ya avisa, mediante los recursos anteriores o Terraform, se rechaza con un error que nombra al destinatario y la regla, y no cambia nada. Un identificador que aparece dos veces en una lista de `miscDataProps` se añade una vez.
 - Las reglas que se llaman según su nivel se renombran cuando mueves o eliminas reglas en el panel. Cambiar `order` mediante la API o Terraform solo cambia el orden.
 - Crear una política de guardia en `/api/on-call-duty-policy` con `onCallSchedules`, `teams` o `users` (listas de identificadores) en sus `miscDataProps` le da su primera regla de escalado, como hace el panel: **Level 1**, que los avisa, con un `escalateAfterInMinutes` de 30. Cada identificador debe pertenecer al proyecto y quien llama debe poder crear reglas de escalado; si no, la política no se crea. Una política creada sin ellos no tiene reglas, como antes; el recurso de políticas de Terraform no los envía.
 

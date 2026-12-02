@@ -17,6 +17,8 @@ Viene letto solo il catalogo, e su MongoDB i nomi dei campi dei documenti più r
 
 Il **ritmo** di una tabella è la frequenza con cui cambia di solito, appresa dal tempo che passa tra una modifica e l'altra. Una tabella che va ben oltre il suo ritmo compare come **In ritardo**, sulla sua pagina e in **Tabelle**, e scrive di quanto lo ha superato. La sua freschezza è nota non appena è cambiata due volte: una tabella caricata ogni ora viene appresa in poche ore, una caricata ogni notte in pochi giorni.
 
+In **Tabelle**, e nella scheda **Tabelle** di un database, il filtro **Aggiornamento** mostra solo le tabelle in ritardo, o solo quelle aggiornate, e l'ordinamento per **Aggiornamento** mette per prime le più in ritardo. **Tabelle in ritardo** nella **Panoramica**, e nella pagina di un database, apre quell'elenco con **Aggiornamento** impostato su **In ritardo**.
+
 Una vista non contiene righe proprie, quindi la sua freschezza è quella delle sue origini: vedi [Lineage e pipeline](/docs/data-observability/lineage-and-pipelines).
 
 Un catalogo può dire che una tabella è cambiata quando è cambiata solo la sua manutenzione interna, oppure non dire nulla. In **Impostazioni** di una tabella, indica una **Colonna Freshness** come `updated_at`, e la sua ultima modifica diventa il valore più recente di quella colonna. L'utenza deve poter leggere la colonna, che viene letta a ogni raccolta, quindi dovrebbe essere indicizzata; su BigQuery e Athena, che fatturano in base a ciò che una query legge, viene letta una volta all'ora. Gli orari senza fuso orario sono considerati UTC.
@@ -41,7 +43,7 @@ In **Database**, scegli **Avvisi consigliati** per un database. Ogni raccomandaz
 
 Scegli gravità, policy di reperibilità, proprietari ed etichette quando li crei. Da quel momento sono monitor come gli altri: modificali, silenziali o mettili su una pagina di stato come qualsiasi altro.
 
-Un backfill o una migrazione non dovrebbe avvisare nessuno. Indica il database in **Data Observability Database** su un [evento di manutenzione programmata](/docs/scheduled-maintenance/index), oppure inserisci il suo server di database in uno, e i suoi avvisi sui dati restano silenziosi mentre l'evento è attivo.
+Un backfill o una migrazione non dovrebbe avvisare nessuno. Indica il database in **Data Observability Database** su un [evento di manutenzione](/docs/scheduled-maintenance/index), oppure inserisci il suo server di database in uno, e i suoi avvisi sui dati restano silenziosi mentre l'evento è attivo.
 
 ## Metriche che ogni tabella scrive
 
@@ -57,7 +59,7 @@ Ogni raccolta scrive queste metriche per ogni tabella, così puoi rappresentarle
 | `oneuptime.data.table.schema_changes` | Colonne modificate dalla raccolta precedente |
 | `oneuptime.data.table.breaking_schema_changes` | Colonne rimosse, rinominate o con un tipo diverso dalla raccolta precedente |
 
-Ogni riga riporta `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` e `oneuptime.data.table.key` (`schema.table`). Un [monitor di metriche](/docs/monitor/metrics-monitor) raggruppato per `oneuptime.data.table.key` avvisa una volta per tabella, e i suoi filtri **Anomalously High** e **Anomalously Low** confrontano ogni tabella con il suo valore abituale per quell'ora della settimana. Queste metriche sono dati operativi propri di OneUptime e non vengono fatturate come telemetria.
+Ogni riga riporta `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` e `oneuptime.data.table.key` (`schema.table`). Un [monitor di metriche](/docs/monitor/metrics-monitor) raggruppato per `oneuptime.data.table.key` avvisa una volta per tabella, e i suoi filtri **Anomalmente alto** e **Anomalmente basso** confrontano ogni tabella con il suo valore abituale per quell'ora della settimana. Queste metriche sono dati operativi propri di OneUptime e non vengono fatturate come telemetria.
 
 ## Tabelle inutilizzate
 
@@ -77,7 +79,7 @@ La scheda **Servizi** di una tabella elenca i servizi visti scriverla e leggerla
 
 Uno span viene collegato a una tabella solo quando il suo database è uno di quelli letti da una raccolta e, quando due database hanno lo stesso nome, solo quando il suo `server.address` è quello di uno dei due.
 
-Ogni servizio mostra anche gli endpoint che effettuano le sue chiamate, dallo span server nello stesso trace, ed è contrassegnato come **App AI** quando chiama anche un modello. **Errori che citano questa tabella** elenca le eccezioni aperte e i registri di errore dell'ultimo giorno dei servizi che scrivono la tabella, quando la menzionano per nome.
+Ogni servizio mostra anche gli endpoint che effettuano le sue chiamate, dallo span server nello stesso trace, ed è contrassegnato come **App IA** quando chiama anche un modello. **Errori che citano questa tabella** elenca le eccezioni aperte e i log di errore dell'ultimo giorno dei servizi che scrivono la tabella, quando la menzionano per nome.
 
 ## Proprietari ed etichette
 
@@ -85,11 +87,11 @@ La scheda **Proprietari** di una tabella indica le persone e i team a cui appart
 
 Non dovresti doverlo fare centinaia di volte. Le **Regole del proprietario** e le **Regole etichette** si applicano a ogni tabella quando compare per la prima volta, in base alle sue etichette, oppure a un'espressione regolare sul suo nome, schema o database: tutto ciò che è in `finance` va al team finance, e tutto ciò che si chiama `*_pii` riceve un'etichetta.
 
-Un'autorizzazione limitata a `Owned` raggiunge solo le tabelle di cui sono proprietari il suo titolare o i suoi team, con i relativi controlli, attività e problemi segnalati. Essere proprietario di un database non rende proprietario delle sue tabelle: usa una regola sui proprietari per affidare un intero database a un team.
+Un'autorizzazione limitata a `Owned` raggiunge solo le tabelle di cui sono proprietari il suo titolare o i suoi team, con i relativi controlli, attività e problemi segnalati. Essere proprietario di un database non rende proprietario delle sue tabelle: usa una regola sui proprietari per affidare un intero database a un team. La **Panoramica**, **Problemi** e il numero accanto a **Panoramica** contano ed elencano solo le tabelle che una tale autorizzazione raggiunge, come fanno **Tabelle** e **Controlli**.
 
 ## Quando si apre un avviso
 
-L'avviso di una tabella ha una scheda **Dati** che dice perché è più probabilmente successo, in ordine di probabilità: un avviso a monte, un'esecuzione non riuscita, un deploy di un servizio che la scrive, le sue scritture in errore, una colonna che è cambiata, il database stesso o il server su cui gira. Sotto c'è ciò che ne dipende: le tabelle più a valle nella sua derivazione, le dashboard, i servizi e le persone che ne sono proprietarie.
+L'avviso di una tabella ha una scheda **Dati** che dice perché è più probabilmente successo, in ordine di probabilità: un avviso a monte, un'esecuzione non riuscita, un deploy di un servizio che la scrive, le sue scritture in errore, una colonna che è cambiata, il database stesso o il server su cui gira. Sotto c'è ciò che ne dipende: le tabelle più a valle nella sua derivazione, le dashboard, i servizi e le persone che ne sono proprietarie. Come la scheda **Derivazione** dell'avviso, parla solo delle tabelle e delle pipeline che il tuo ruolo può leggere.
 
 Dì cosa ne hai concluso:
 

@@ -58,6 +58,11 @@ interface WiredIngestRoute {
  */
 const EXPECTED_WIRING: Array<WiredIngestRoute> = [
   {
+    file: `${TELEMETRY_API_DIRECTORY}/AndroidAgentLogSessions.ts`,
+    routePath: "/android-agent/v1/log-sessions",
+    surfaceMember: "AndroidAgentLogSessions",
+  },
+  {
     file: `${TELEMETRY_API_DIRECTORY}/ChangeEventsIngest.ts`,
     routePath: "/change-events/v1/ingest",
     surfaceMember: "ChangeEvents",
@@ -98,6 +103,11 @@ const EXPECTED_WIRING: Array<WiredIngestRoute> = [
     surfaceMember: "OtelProfiles",
   },
   {
+    file: `${TELEMETRY_API_DIRECTORY}/ProductAnalyticsEventIngest.ts`,
+    routePath: "/session-replay/v1/events",
+    surfaceMember: "SessionReplay",
+  },
+  {
     file: `${TELEMETRY_API_DIRECTORY}/Pyroscope.ts`,
     routePath: "/pyroscope/ingest",
     surfaceMember: "Pyroscope",
@@ -118,6 +128,12 @@ const EXPECTED_WIRING: Array<WiredIngestRoute> = [
     surfaceMember: "DbtArtifacts",
   },
   {
+    // An iOS app's dSYMs, from a build: never a page's (#9922).
+    file: `${TELEMETRY_API_DIRECTORY}/DsymIngest.ts`,
+    routePath: "/dsyms/v1/upload",
+    surfaceMember: "Dsym",
+  },
+  {
     file: `${TELEMETRY_API_DIRECTORY}/SyncWebhooksIngest.ts`,
     routePath: "/fivetran/v1/webhook/:ingestionKeyId",
     surfaceMember: "SyncWebhooks",
@@ -131,6 +147,137 @@ const EXPECTED_WIRING: Array<WiredIngestRoute> = [
     file: `${TELEMETRY_API_DIRECTORY}/SecurityEventsIngest.ts`,
     routePath: "/security-events/v1/ingest",
     surfaceMember: "SecurityEvents",
+  },
+  /*
+   * The compatible endpoints: other tools' agents and SDKs. Server keys
+   * only, except Sentry's ingest, which a browser SDK posts to with a DSN
+   * published in page JavaScript.
+   */
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/PrometheusRemoteWrite.ts`,
+    routePath: "/prometheus/api/v1/write",
+    surfaceMember: "PrometheusRemoteWrite",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Loki.ts`,
+    routePath: "/loki/api/v1/push",
+    surfaceMember: "Loki",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Sentry.ts`,
+    routePath: "/sentry/api/:sentryProjectId/envelope",
+    surfaceMember: "Sentry",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Sentry.ts`,
+    routePath: "/sentry/api/:sentryProjectId/store",
+    surfaceMember: "Sentry",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/SplunkHec.ts`,
+    routePath: "/services/collector",
+    surfaceMember: "SplunkHec",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/SplunkHec.ts`,
+    routePath: "/services/collector/event",
+    surfaceMember: "SplunkHec",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/SplunkHec.ts`,
+    routePath: "/services/collector/event/1.0",
+    surfaceMember: "SplunkHec",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/SplunkHec.ts`,
+    routePath: "/services/collector/raw",
+    surfaceMember: "SplunkHec",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v2/logs",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v1/series",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v2/series",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/beta/sketches",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v1/check_run",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v1/validate",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/intake",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v1/metadata",
+    surfaceMember: "Datadog",
+  },
+  // APM: the Agent's intake and stats, and a tracer's own endpoints (PUT and POST each).
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v0.2/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/api/v0.2/stats",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.3/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.3/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.4/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.4/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.5/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/datadog/v0.5/traces",
+    surfaceMember: "Datadog",
+  },
+  {
+    file: `${TELEMETRY_API_DIRECTORY}/Datadog.ts`,
+    routePath: "/api/v2/logs",
+    surfaceMember: "Datadog",
   },
   {
     file: `${TELEMETRY_API_DIRECTORY}/SessionReplayIngest.ts`,
@@ -169,8 +316,22 @@ const EXPECTED_BROWSER_REACHABLE_ROUTE_PATHS: Array<string> = [
   "/otlp/v1/logs",
   "/otlp/v1/metrics",
   "/otlp/v1/traces",
+  /*
+   * Sentry's ingest (#6797): @sentry/browser is given a DSN in page
+   * JavaScript, as the web OTLP SDKs are given a browser key, and posts its
+   * errors, transactions and logs here with it. (Sorted: /sentry before
+   * /session.)
+   */
+  "/sentry/api/:sentryProjectId/envelope",
+  "/sentry/api/:sentryProjectId/store",
   "/session-replay/v1/chunk",
   "/session-replay/v1/config",
+  /*
+   * Product analytics events (issue #6444): the browser recorder sends a
+   * session's events and metric() points with the same published key it
+   * sends replay chunks with, behind the same application policy.
+   */
+  "/session-replay/v1/events",
 ];
 
 function repoPath(relative: string): string {
@@ -229,7 +390,7 @@ function readWiredIngestRoutes(): Array<WiredIngestRoute> {
     let currentRoutePath: string | null = null;
     let isAwaitingRoutePath: boolean = false;
 
-    for (const line of lines) {
+    for (const [index, line] of lines.entries()) {
       const registration: RegExpMatchArray | null = line.match(
         /router\.(?:get|post|put|patch|delete|all)\(/,
       );
@@ -260,8 +421,16 @@ function readWiredIngestRoutes(): Array<WiredIngestRoute> {
         }
       }
 
-      const surfaceCall: RegExpMatchArray | null = line.match(
-        /TelemetryIngest\.forSurface\(\s*TelemetryIngestSurface\.([A-Za-z0-9_]+)\s*\)/,
+      /*
+       * The surface, and the route's body reader after it when it reads the
+       * body once the key is right (#10702): on the call's line, or - a
+       * call too long for one - on the line after it.
+       */
+      const call: string = line.includes("TelemetryIngest.forSurface(")
+        ? `${line} ${lines[index + 1] || ""}`
+        : line;
+      const surfaceCall: RegExpMatchArray | null = call.match(
+        /TelemetryIngest\.forSurface\(\s*TelemetryIngestSurface\.([A-Za-z0-9_]+)\s*[,)]/,
       );
 
       if (surfaceCall && surfaceCall[1]) {
@@ -438,7 +607,7 @@ describe("Telemetry ingest route -> surface wiring", () => {
     }
   });
 
-  test("only the OTLP traces/logs/metrics routes and the session replay routes are reachable by a published browser key", () => {
+  test("only the OTLP traces/logs/metrics routes, the session replay routes and Sentry's ingest are reachable by a published browser key", () => {
     /*
      * The cross-check that gives BROWSER_ALLOWED_INGEST_SURFACES its meaning.
      * Adding a member to that set is not an abstract act - it opens a specific

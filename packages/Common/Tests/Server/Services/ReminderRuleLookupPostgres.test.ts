@@ -97,6 +97,13 @@ const TABLES: Array<string> = [
   "ScheduledMaintenanceState",
   "ScheduledMaintenance",
   "ScheduledMaintenanceLabel",
+  /*
+   * Read by every delete of an audited record: it reads the whole of each
+   * row it removes, the rows it links to included (its project, who created
+   * or deleted it), for the audit log's entry.
+   */
+  "Project",
+  "User",
 ];
 
 const MINUTE_IN_MS: number = 60 * 1000;
@@ -1614,7 +1621,7 @@ describePostgres("reminder rule lookup against a migrated Postgres", () => {
         ["scoped to the project as the tenant", true],
         ["with no tenant, scoped to each project the user belongs to", false],
       ] as Array<[string, boolean]>)(
-        "a project owner's findBy and countBy, %s, return exactly the logically enabled or disabled rules",
+        "a Project Owner's findBy and countBy, %s, return exactly the logically enabled or disabled rules",
         async (_label: string, withTenantId: boolean) => {
           const rules: SeededRuleSet = await seedEveryEncoding(kind);
           const props: DatabaseCommonInteractionProps =

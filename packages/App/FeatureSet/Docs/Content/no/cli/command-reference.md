@@ -6,7 +6,7 @@ Hver kommando i CLI-en `oneuptime`, med argumentene, alternativene og standardve
 - [Globale alternativer](#globale-alternativer): Alternativene hver kommando tar.
 - [Innlogging og kontekster](#innlogging-og-kontekster): login og context-kommandoene.
 - [Ressurskommandoer](#ressurskommandoer): Operasjonene, feltene og handlingene til hver ressurs.
-- [Andre kommandoer](#andre-kommandoer): deploy, dbt upload, data-checks apply, whoami, resources, version og help.
+- [Andre kommandoer](#andre-kommandoer): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version og help.
 :::
 
 ## Kommandoene
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ Hver kommando tar `-o` og `--json`, så tabellene nedenfor utelater dem. En komm
 
 ### `oneuptime login`
 
-Lagrer en API-nøkkel og en adresse som en kontekst, og gjør den til den gjeldende. Se [Logg inn](/docs/cli/authentication#logg-inn).
+Bekrefter og lagrer en API-nøkkel og en adresse som en kontekst, og gjør den til den aktive. Se [Logg inn](/docs/cli/authentication#logg-inn).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller alternativ | Påkrevd | Hva det er | Standard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | En API-nøkkel til prosjektet ditt | |
-| `<instance-url>` | Ja | Adressen til OneUptime-en din, for eksempel `https://oneuptime.com` | |
+| `[api-key]` | Nei | En API-nøkkel til prosjektet ditt (spørres om hvis utelatt) | |
+| `[instance-url]` | Nei | Adressen til OneUptime-en din, for eksempel `https://oneuptime.com` | |
 | `--context-name <name>` | Nei | Navnet konteksten lagres under | `default` |
+| `--api-key-stdin` | Nei | Les API-nøkkelen fra standardinndata | |
+| `--skip-verify` | Nei | Lagre legitimasjon uten å validere den mot OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Lister poster, de nyeste først. Etiketter listes i stedet etter navn, nummererte etiketter først (`2. Team` før `10. Owner`).
+Lister poster, de nyeste først. Etiketter listes i stedet etter navn, nummererte etiketter først (`2. Team` før `10. Owner`). Poster du ordner ved å dra dem, som hendelsestilstander, listes i den rekkefølgen.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Sletter en post med en gang, uten å spørre.
+Sletter en post. Ber om bekreftelse i en terminal og krever `--force` eller `-y` i ikke-interaktiv modus.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument eller alternativ | Påkrevd | Hva det er |
 | --- | --- | --- |
 | `<id>` | Ja | Postens ID |
-| `--force` | Nei | Godtas og endrer ingenting: `delete` ber aldri om bekreftelse |
+| `--force` | Nei | Hopp over bekreftelse (påkrevd i ikke-interaktiv modus) |
+| `-y, --yes` | Nei | Hopp over bekreftelse (alias for `--force`) |
+| `--workflows-run-as <value>` | Nei | Bare egendefinerte roller: hva arbeidsflytene som kjører som rollen, skal kjøre som når den er slettet, `Default` eller `CustomRole`. En rolle som arbeidsflyter kjører som, slettes bare med den |
+| `--workflows-run-as-custom-role-id <id>` | Nei | Bare egendefinerte roller: med `--workflows-run-as CustomRole` den andre egendefinerte rollen de kjører som |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Flytter en planlagt vedlikeholdshendelse til prosjektets pågående tilstand.
+Flytter en vedlikeholdshendelse til prosjektets pågående tilstand.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Flytter en planlagt vedlikeholdshendelse til prosjektets avsluttet-tilstand.
+Flytter en vedlikeholdshendelse til prosjektets avsluttet-tilstand.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Legger til et notat på en hendelse, et varsel, en episode av en av dem eller en planlagt vedlikeholdshendelse.
+Legger til et notat på en hendelse, et varsel, en episode av en av dem eller en vedlikeholdshendelse.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | Ja | Postens ID |
 | `--note <markdown>` | Ja | Notatet i Markdown |
 | `--public` | Nei | Publiserer det på statussidene til posten, der abonnentene får beskjed. Bare hendelser, episodene deres og planlagt vedlikehold |
+
+### `oneuptime <resource> breakdown`
+
+Bare `cloud-cost`. Hva skyene kostet i en periode, delt opp slik **Sky → Forbruk → Kostnader** deler det opp, med perioden før ved siden av hver linje: etter tjeneste, region, konto, ressurs, App Platforms-miljø, app, verdien til en tagg eller gruppene i en kostnadsvisning. Den leser slik nøkkelen kan lese kostnadene. Se [Rapporter og eksporter](/docs/telemetry/cloud-costs#rapporter-og-eksporter).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Alternativ | Påkrevd | Hva det er | Standard |
+| --- | --- | --- | --- |
+| `--by <dimension>` | Nei | Hva forbruket deles opp etter: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` eller `group` | `service` |
+| `--tag-key <key>` | Med `--by tag` | Taggen som forbruket deles opp etter verdiene til, for eksempel `team` | |
+| `--view <id>` | Med `--by group` | Kostnadsvisningen som forbruket deles opp etter gruppene i | |
+| `--period <period>` | Nei | Dagene som leses: `this-month`, `last-month`, `last-week` eller `last-30-days`, etter UTC-kalenderen | `this-month` |
+| `--start-date <date>` | Nei | Den første dagen, for eksempel `2026-11-01`, i stedet for `--period` | |
+| `--end-date <date>` | Nei | Den siste dagen, for eksempel `2026-11-30`, sammen med `--start-date` | |
+| `--account <id...>` | Nei | Bare kostnadene til denne skykontoen; gjenta for flere | Alle kontoer |
+| `--currency <code>` | Nei | Valutaen, for eksempel `USD` | Den de fleste av kontoene dine faktureres i |
+| `--basis <basis>` | Nei | Kostnadsgrunnlaget: `billed`, `amortized` eller `net` | Prosjektets |
+| `--no-compare` | Nei | Utelater perioden før | |
+| `--csv` | Nei | Skriver ut CSV-en som **Last ned CSV** på siden Kostnader gir | |
+
+### `oneuptime <resource> export`
+
+Bare `cloud-cost`. Alle kostnadene i en periode som en FOCUS 1.2-fil, for økonomiverktøy som leser FOCUS. Høyst 93 dager om gangen. Se [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Alternativ | Påkrevd | Hva det er | Standard |
+| --- | --- | --- | --- |
+| `--period <period>` | Nei | Dagene som eksporteres: `this-month`, `last-month`, `last-week` eller `last-30-days` | `last-month` |
+| `--start-date <date>` | Nei | Den første dagen, for eksempel `2026-10-01`, i stedet for `--period` | |
+| `--end-date <date>` | Nei | Den siste dagen, for eksempel `2026-12-31`, sammen med `--start-date` | |
+| `--account <id...>` | Nei | Bare kostnadene til denne skykontoen; gjenta for flere | Alle kontoer |
+| `--file <path>` | Nei | Skriver filen hit | Standard utdata |
 
 ### Ressurser
 
@@ -275,7 +320,7 @@ Hver operasjon er én forespørsel til API-et, med nøkkelen i headeren `APIKey`
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | Ingen |
+| `delete` | `DELETE /api/<path>/<id>/` | Ingen, eller `miscDataProps` med `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 En handling leser prosjektets tilstander og posten, og oppretter så en rad i tilstandstidslinjen til posten, slik knappen i dashbordet gjør: `acknowledge` på en hendelse oppretter en `incident-state-timeline`. `add-note` oppretter en `incident-internal-note`, eller med `--public` en `incident-public-note`. Et e-postflagg lister først prosjektets teammedlemmer med den adressen. Når OneUptime avviser et felt nøkkelen ikke kan lese, spør en liste eller en lesing på nytt uten feltet.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | Nei | Navnet på dbt-prosjektet, bare nødvendig når ikke noe manifest sendes | Manifestets prosjekt |
 | `--ingestion-key <key>` | Nei | En telemetri-inntaksnøkkel til prosjektet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Sender dSYM-ene til en iOS-app etter et bygg, fra CI eller en byggefase i Xcode, slik at stakkrammene i krasjene og hengene i **Unntak** får navn etter funksjonene sine og grupperes etter dem fra én utgivelse til den neste. Den leser hver dSYM på maskinen din: en `.dSYM`-pakke, en mappe med dem, for eksempel `dSYMs`-mappen i et arkiv, en zip med dem slik App Store Connect leverer dem, eller DWARF-filen til en dSYM. Den sender bare hver binærfils UUID, arkitektur og funksjonsnavn, og skriver med en telemetri-inntaksnøkkel, ikke en API-nøkkel. En binærfil der funksjonene er fjernet, utelates med en advarsel. Se [Last opp dSYM-filene dine](/docs/rum/mobile-setup#last-opp-dsym-filene-dine).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Alternativ | Påkrevd | Hva det er | Standard |
+| --- | --- | --- | --- |
+| `--app <name>` | Nei | Appen de hører til, som dens `service.name`, lagret ved siden av dem | |
+| `--ingestion-key <key>` | Nei | En telemetri-inntaksnøkkel til prosjektet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Får prosjektets datasjekker til å samsvare med en YAML-fil, slik at de ligger i et repositorium og gjennomgås som kode. En feil et sted i filen gjør at ingenting brukes, og kommandoen avsluttes med en feil. Formatet på filen står i [Kontroller og avstemminger](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Lister hver type post CLI-en har en kommando for: kommandoen, navnene i entall og flertall, typen og API-banen, og totalen. JSON gir `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` og `actions` for hver.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Alternativ | Påkrevd | Hva det er | Standard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nei | `database` for poster, `analytics` for telemetri | Begge |
+| `--search <term>` | Nei | Filtrerer ressurser etter kommandonavn, entalls- eller flertallsnavn, eller API-sti | |
+
+### `oneuptime doctor`
+
+Sjekker CLI-legitimasjon, servertilgjengelighet, versjonssamsvar mellom CLI og server, autentisering og `/api/admin/health/doctor` ved bruk av en administratornøkkel.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Spør etter og følger applikasjonslogger med praktiske filtre for tjeneste, alvorlighetsgrad, tidsvindu og tekstsøk.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Alternativ | Påkrevd | Hva det er | Standard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nei | Filtrer etter tjenestenavn eller UUID | |
+| `--severity <level>` | Nei | Filtrer etter alvorlighetsgrad: `Trace`, `Debug`, `Information`, `Warning`, `Error` eller `Fatal` | |
+| `--since <duration>` | Nei | Relativ varighet som `15m`, `1h`, `24h`, `7d`, eller et ISO-tidsstempel | `1h` |
+| `--search <text>` | Nei | Filtrer loggmeldinger som samsvarer med denne teksten | |
+| `--limit <n>` | Nei | Maksimalt antall loggoppføringer per spørring | `50` |
+| `-f, --follow` | Nei | Fortsett å hente nye logger til avbrytelse | |
+| `--interval <seconds>` | Nei | Spørreintervall i sekunder når `--follow` er aktivert | `2` |
+
+### `oneuptime completion`
+
+Genererer et shell-fullføringsskript for `bash`, `zsh` eller `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Påkrevd | Hva det er |
+| --- | --- | --- |
+| `<shell>` | Ja | Målshell: `bash`, `zsh` eller `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | API-nøkkelen, når ingen `--api-key`-flagg gir en |
 | `ONEUPTIME_URL` | Adressen til OneUptime-en din, når ingen `--url`-flagg gir en |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Telemetri-inntaksnøkkelen `oneuptime deploy` skriver med, når ingen `--ingestion-key`-flagg gir en |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Telemetri-inntaksnøkkelen `oneuptime deploy`, `oneuptime dbt upload` og `oneuptime dsym upload` skriver med, når ingen `--ingestion-key`-flagg gir en |
 | `NO_COLOR` | Satt til en hvilken som helst verdi slår den av farger |
 
 ## Filer

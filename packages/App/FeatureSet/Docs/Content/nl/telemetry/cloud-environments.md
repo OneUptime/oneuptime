@@ -4,6 +4,8 @@ Een **Cloud-omgeving** is de plek waar je containers draaien op een beheerd clou
 
 Omgevingen staan in App-platforms, een eigen product: **App-platforms → Overzicht** groepeert ze per platform en toont eerst de omgevingen die stil zijn gevallen, **App-platforms → Alle apps** toont elke app die erin draait, en **App-platforms → Alle omgevingen** toont ze allemaal. De resources in je cloudaccounts, zoals virtuele machines, buckets en beheerde databases, staan in Cloud: zie [Cloud-resources](/docs/telemetry/cloud-resources).
 
+Om de omgevingen of apps van één cloudaccount te zien, filter je **Alle omgevingen** of **Alle apps** met de filterchip **Cloud-account**: die toont elk account waarin de omgevingen staan, onder de cloud ervan, en houdt de accounts die je kiest, of alle andere. Op **Cloud → Overzicht** telt de kaart **App-platforms** de omgevingen en apps in je verbonden cloudaccounts, en elk getal opent zijn lijst met de chip al ingesteld op die accounts. Verwijder de chip om de hele lijst te zien.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Taken op Fargate of EC2, met CPU en geheugen per taak.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Services en jobs, ook vermeld als serverless functies.
@@ -32,6 +34,7 @@ flowchart TB
 - **De omgeving bundelt alles.** Elke workload met hetzelfde platform, hetzelfde account en dezelfde regio komt in één omgeving terecht. De services houden hun eigen rijen onder **Services**.
 - **Elke draaiende taak is een instantie.** Het tabblad **Instanties** van de omgeving toont de draaiende taken, instanties of replica's, met live CPU en geheugen waar het platform die kan leveren.
 - **Elke service is een app.** Een ECS-service, een Cloud Run-service of een Container App is een app van zijn omgeving, en OneUptime bewaart de revisies die hij draait: zie [Apps en implementaties](#apps-en-implementaties).
+- **Gestreamde CloudWatch-logboeken tellen ook mee.** Een AWS-account dat [zijn CloudWatch-logboeken streamt](/docs/telemetry/cloud-streaming), zet de logboeken van zijn App Runner-services, Elastic Beanstalk-omgevingen, en ECS-taken en -clusters op het tabblad **Logboeken** van hun omgeving, en de omgeving verschijnt met ze als nog geen app ernaar heeft gerapporteerd. Ze maken geen app: een app wordt genoemd naar zijn eigen telemetrie.
 
 ## Voordat je begint
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | resource-detector | `faas.instance` | [Andere cloudplatforms](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | resource-detector | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | met de hand | `host.name` | [Andere cloudplatforms](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | resource-detector | `host.id` | [Andere cloudplatforms](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | resource-detector | `azure.app_service.instance.id` | [Andere cloudplatforms](/docs/telemetry/cloud-other-platforms) |
 
 - **Resource-detector:** een OpenTelemetry-resource-detector, in de SDK of in de processor `resourcedetection` van de Collector, stelt de attributen `cloud.*` voor je in.
 - **Met de hand:** er bestaat geen detector, dus je zet de attributen in `OTEL_RESOURCE_ATTRIBUTES`. De pagina van het platform toont de exacte regel.
-- **Azure-detectors weten minder.** De detectors van Container Apps kennen de regio noch het abonnement, en die van App Service kennen het abonnement niet: stel zelf in wat ontbreekt.
+- **Azure-detectors weten minder.** De detectors van Container Apps kennen de regio noch het abonnement, en die van App Service voor Node.js en .NET kennen het abonnement niet (die van de Collector wel): stel zelf in wat ontbreekt.
 - **Azure-spellingen met een punt werken.** De Azure-detectors voor Node.js en .NET schrijven `azure.container_apps` en `azure.app_service`. OneUptime herschrijft ze bij ontvangst naar de bovenstaande waarden met een underscore.
 
 ## Hoe OneUptime een omgeving herkent
@@ -85,10 +88,11 @@ Binnen een omgeving krijgt elke draaiende taak, instantie of replica één rij o
 2. `aws.ecs.task.arn` (ingekort tot het taak-ID)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 De eigen identiteit van het platform komt bewust eerst. Een sidecar-collector en de SDK van de applicatie zien die allebei, en ze overleeft herstarts. Een SDK verzint meestal een nieuwe `service.instance.id` voor elk proces (de Node.js-SDK doet dat standaard), dus als die als eerste sleutel diende, zou één ECS-taak in twee rijen uiteenvallen. `service.instance.id` wordt gebruikt als het platform zelf geen identiteit instelt. De kolom **Instantie-identiteit** in [Ondersteunde platforms](#ondersteunde-platforms) noemt het attribuut dat een gangbare opzet op elk platform gebruikt.
 
@@ -98,7 +102,7 @@ De ingestie maakt omgevingen voor je aan, dus je hoeft niets in te typen. Open *
 
 ## Apps en implementaties
 
-Elke service die een omgeving draait, is een app ervan, genoemd zoals de console van het platform hem noemt. **App-platforms → Alle apps** toont elke app met de revisie die hij draait en zijn aanvragen, foutpercentage en p95-latentie van het afgelopen uur, en het tabblad **Apps** van een omgeving toont die van haar.
+Elke service die een omgeving draait, is een app ervan, genoemd zoals de console van het platform hem noemt. **App-platforms → Alle apps** toont elke app met de revisie die hij draait en zijn aanvragen, foutpercentage en p95-latentie van het afgelopen uur, en het tabblad **Apps** van een omgeving toont die van haar. Een App Service-app die geen traces stuurt, toont daar in plaats daarvan de cijfers van zijn site uit Azure Monitor: de aanvragen die Azure telde, het aandeel dat met een 5xx-status werd beantwoord, en de gemiddelde responstijd. Hetzelfde doet een app op Container Apps, Cloud Run, App Engine of App Runner, met de cijfers die zijn cloud meet; de aanvragen van een ECS-app komen alleen uit zijn traces.
 
 | Platform | App | Gescheiden door | Revisie |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ Het eerste attribuut dat de telemetrie draagt, geeft de app zijn naam, dus een a
 - **Beide zijn wijzigingen.** Elk is een stippellijn in de grafieken van de app en de omgeving, een regel in de **Feed** van de omgeving en een [wijzigingsgebeurtenis](/docs/telemetry/change-events) die OneUptime AI leest als het een incident in de omgeving onderzoekt. **Recente implementaties** onder **App-platforms → Overzicht** toont de nieuwste.
 - **Per app worden hoogstens 12 nieuwe revisies per uur vastgelegd.** Een `service.version` die bij elke build verandert, zou anders elke minuut een implementatie zijn.
 
-De pagina van een app heeft een **Overzicht** met zijn aanvragen, fouten, latentie, instanties en de revisies die nu draaien, een tabblad **Revisies** met de cijfers van elke revisie, en de tabbladen **Instanties**, **Logboeken** en **Traces**, gefilterd op de app. **Waarschuwingen instellen** opent de aanbevolen monitors van de service van de app, onder **Services**.
+De pagina van een app heeft een **Overzicht** met zijn aanvragen, fouten, latentie, instanties en de revisies die nu draaien, een tabblad **Revisies** met de cijfers van elke revisie, de tabbladen **Instanties**, **Logboeken** en **Traces**, gefilterd op de app, en een tabblad **Aanbevelingen** met de monitors die OneUptime ervoor aanbeveelt: mislukte bewerkingen, foutpieken, verkeer dat stopt en trage aanvragen, gelezen uit de eigen spans van de app en zijn `http.server.request.duration`, elk gekoppeld aan de omgeving van de app. **Waarschuwingen instellen** opent dat tabblad; voor een app waarvan de naam te lang is om zijn telemetrie op te filteren, opent het in plaats daarvan de aanbevolen monitors van de service van de app, onder **Services**.
+
+Een getal dat de app nooit heeft gestuurd, wordt niet als 0 getoond. De tegels voor aanvragen, foutpercentage en latentie van een app die geen traces heeft gestuurd, tonen **Geen traces ontvangen**, en de tegel **Instanties** van een draaiende app waarvan de telemetrie geen instantie noemt, toont **Niet gerapporteerd**. Tot de app traces, logboeken, een instantie en een versie stuurt, opent zijn **Overzicht** met een **Configuratiecontrole**: een rij voor elke soort telemetrie, **Ontvangen**, **Niet ontvangen** of **Moet worden ingesteld**, en wat er nog bij moet.
 
 Een app die 30 dagen niets stuurt, wordt met zijn revisies verwijderd, net als een revisie die 30 dagen door geen instantie wordt gemeld, tenzij de app hem nog draait. Bij een zelf gehoste OneUptime stelt `CLOUD_APP_RETENTION_DAYS` die 30 in.
 

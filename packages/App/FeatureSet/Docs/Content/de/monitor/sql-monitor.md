@@ -211,7 +211,7 @@ WHERE status = 'CANCELLED'
 Damit das Datenbankpasswort nie im Klartext am Monitor gespeichert wird, legen Sie ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) an und verweisen im Feld Passwort darauf:
 
 :::steps
-1. Gehen Sie zu **Monitore → Einstellungen → Geheimnisse** und legen Sie ein Monitor-Geheimnis an.
+1. Gehen Sie zu **Monitore → Einstellungen → Ausgehende Monitor-Geheimnisse** und legen Sie ein Monitor-Geheimnis an.
 2. Benennen Sie es (zum Beispiel `dbPassword`) und geben Sie diesem Monitor Zugriff darauf.
 3. Geben Sie im Feld **Passwort** des Monitors `{{monitorSecrets.dbPassword}}` ein.
 :::
@@ -224,16 +224,16 @@ Fügen Sie Kriterien hinzu, um festzulegen, wann der Monitor als online, beeintr
 
 | Filtertyp | Was er prüft |
 |---|---|
-| **SQL Is Online** | Ob die Datenbank erreichbar war und die Abfrage erfolgreich lief. |
-| **SQL Query Row Count** | Die Zahl der zurückgegebenen Zeilen. Vergleichen Sie mit Operatoren wie größer als, kleiner als oder gleich. |
-| **SQL Query Scalar Value** | Die erste Spalte der ersten Zeile. Als Zahl verglichen, wenn der eingegebene Wert eine Zahl ist, sonst als Zeichenkette. Das ist die Prüfung für Abfragen im Stil von `COUNT(*)`. |
-| **SQL Query Execution Time (in ms)** | Wie lange die Abfrage dauerte. Nützlich, um eine langsame Datenbank zu erkennen. |
-| **SQL Query Error** | Die Fehlermeldung der Abfrage. Alarmieren, wenn sie leer (oder nicht leer) ist oder einer bestimmten Zeichenkette entspricht. |
-| **JavaScript Expression** | Einen eigenen JavaScript-Ausdruck über `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` und `isOnline` auswerten. Siehe [JavaScript-Ausdrücke](/docs/monitor/javascript-expression#sql-abfrage-monitore). |
+| **SQL ist online** | Ob die Datenbank erreichbar war und die Abfrage erfolgreich lief. |
+| **Zeilenanzahl der SQL-Abfrage** | Die Zahl der zurückgegebenen Zeilen. Vergleichen Sie mit Operatoren wie größer als, kleiner als oder gleich. |
+| **Skalarwert der SQL-Abfrage** | Die erste Spalte der ersten Zeile. Als Zahl verglichen, wenn der eingegebene Wert eine Zahl ist, sonst als Zeichenkette. Das ist die Prüfung für Abfragen im Stil von `COUNT(*)`. |
+| **Ausführungszeit der SQL-Abfrage (in ms)** | Wie lange die Abfrage dauerte. Nützlich, um eine langsame Datenbank zu erkennen. |
+| **SQL-Abfragefehler** | Die Fehlermeldung der Abfrage. Alarmieren, wenn sie leer (oder nicht leer) ist oder einer bestimmten Zeichenkette entspricht. |
+| **JavaScript-Ausdruck** | Einen eigenen JavaScript-Ausdruck über `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` und `isOnline` auswerten. Siehe [JavaScript-Ausdrücke](/docs/monitor/javascript-expression#sql-abfrage-monitore). |
 
 Zahlenschwellen sind ganze Zahlen: Schreiben Sie `10`, nicht `10.5`. SQL-Abfrage-Filter lassen sich nicht über einen Zeitraum auswerten; jede Prüfung steht für sich.
 
-Ein neuer SQL-Abfrage-Monitor beginnt mit zwei Kriterien: **SQL Is Online** ist falsch — der Monitor geht offline und eröffnet einen Vorfall, der sich selbst behebt — und **SQL Is Online** ist wahr, was ihn als online markiert. **Kriterien hinzufügen** fügt eines unten an; ziehen Sie es über das Online-Kriterium, denn Kriterien werden von oben geprüft, und das erste, das zutrifft, entscheidet.
+Ein neuer SQL-Abfrage-Monitor beginnt mit zwei Kriterien: **SQL ist online** ist falsch — der Monitor geht offline und eröffnet einen Vorfall, der sich selbst behebt — und **SQL ist online** ist wahr, was ihn als online markiert. **Kriterien hinzufügen** fügt eines unten an; ziehen Sie es über das Online-Kriterium, denn Kriterien werden von oben geprüft, und das erste, das zutrifft, entscheidet.
 
 ### Beispiel: alarmieren, wenn Stornierungen sprunghaft steigen
 
@@ -250,7 +250,7 @@ Hängen Sie eine Bereitschaftsrichtlinie an das Kriterium, damit die richtigen P
 
 - Die Abfrage läuft bei jeder Prüfung, halten Sie sie also günstig. Verwenden Sie Indizes und schmale Zeitfenster, und verlassen Sie sich auf das Statement-Timeout als Absicherung.
 - Gemeldet werden nur die Zeilenzahl, die erste Zelle (Skalar) und die erste Zeile — gestalten Sie Ihre Abfrage so, dass der Wert, auf den Sie alarmieren wollen, in der ersten Spalte steht.
-- Wird das Ergebnis gekürzt, weil es Max. Zeilen überschritt, zeigt die Zusammenfassung der Prüfung **Zeilen gekürzt**: "Yes (result capped)". Erhöhen Sie Max. Zeilen nur, wenn Sie es brauchen; größere Ergebnismengen kosten mehr Speicher auf der Sonde.
+- Wird das Ergebnis gekürzt, weil es Max. Zeilen überschritt, zeigt die Zusammenfassung der Prüfung **Zeilen gekürzt**: "Ja (Ergebnis begrenzt)". Erhöhen Sie Max. Zeilen nur, wenn Sie es brauchen; größere Ergebnismengen kosten mehr Speicher auf der Sonde.
 - Schreibvorgänge und DDL werden immer abgelehnt. Wenn Sie einen Schreibpfad testen müssen, ist das nicht die Aufgabe dieses Monitors.
 - Ziehen Sie ein Monitor-Geheimnis einem Klartextpasswort vor, damit die Zugangsdaten verschlüsselt gespeichert bleiben.
 - Schlägt die Abfrage einer Prüfung fehl, wird sie eine Sekunde später erneut versucht, bis zu dreimal, bevor die Prüfung den Fehler meldet, sodass ein kurzer Verbindungsabbruch den Monitor nicht offline nimmt. Auf einer selbst gehosteten Sonde legt `PROBE_MONITOR_RETRY_LIMIT` fest, wie oft.
@@ -283,5 +283,5 @@ Die Sonde braucht einen Microsoft ODBC Driver for SQL Server und eine Identität
 - [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor): Verbindungen, Sperren und Replikation überwachen, ohne SQL zu schreiben.
 - [Überwachungs-Geheimnisse](/docs/monitor/monitor-secrets): Das Datenbankpasswort verschlüsselt aufbewahren.
 - [JavaScript-Ausdrücke](/docs/monitor/javascript-expression): Kriterien schreiben, die mehrere Werte kombinieren.
-- [Benutzerdefinierte Probes](/docs/probe/custom-probe): Prüfungen aus Ihrem Netzwerk heraus ausführen.
+- [Benutzerdefinierte Sonden](/docs/probe/custom-probe): Prüfungen aus Ihrem Netzwerk heraus ausführen.
 :::

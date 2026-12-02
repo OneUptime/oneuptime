@@ -1,17 +1,33 @@
 import AdminModelAPI from "../../../Utils/ModelAPI";
+import {
+  getUserLanguageLabelOfCode,
+  USER_LANGUAGE_OPTIONS,
+} from "../../../Components/User/UserLanguageOptions";
 import ObjectID from "Common/Types/ObjectID";
+import { getUserChosenLanguage } from "Common/Types/UserLanguage";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import Navigation from "Common/UI/Utils/Navigation";
+import TimezoneUtil from "Common/UI/Utils/Timezone";
 import User from "Common/Models/DatabaseModels/User";
 import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import ModelPage from "Common/UI/Components/Page/ModelPage";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import SideMenuComponent from "./SideMenu";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+
+const moreProfileFieldsSection: FormFieldCollapsibleSection<User> =
+  getAdvancedFormSection<User>();
 
 const Users: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
@@ -24,17 +40,21 @@ const Users: FunctionComponent = (): ReactElement => {
       modelType={User}
       modelAPI={AdminModelAPI}
       title={t("pages.userView.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.users"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.USERS] as Route),
         },
         {
           title: t("breadcrumbs.user"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_VIEW] as Route,
           ),
@@ -48,7 +68,6 @@ const Users: FunctionComponent = (): ReactElement => {
           modelAPI={AdminModelAPI}
           cardProps={{
             title: t("pages.userView.cardTitle"),
-            description: t("pages.userView.cardDescription"),
           }}
           isEditable={true}
           editButtonText={t("pages.userView.editButton")}
@@ -77,6 +96,45 @@ const Users: FunctionComponent = (): ReactElement => {
               fieldType: FormFieldSchemaType.Toggle,
               required: false,
             },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone Number",
+              fieldType: FormFieldSchemaType.Phone,
+              required: false,
+              placeholder: "+14155550100",
+              readsLeftToRight: true,
+              description:
+                "Contact phone number on this user's profile. Admin-entered numbers are labeled unverified.",
+              collapsibleSection: moreProfileFieldsSection,
+            },
+            {
+              field: {
+                timezone: true,
+              },
+              title: "Timezone",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: TimezoneUtil.getTimezoneDropdownOptions(),
+              required: false,
+              placeholder: "Select Timezone",
+              description:
+                "Timezone used for dates and times in notifications sent to this user.",
+              collapsibleSection: moreProfileFieldsSection,
+            },
+            {
+              field: {
+                language: true,
+              },
+              title: "Language",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: USER_LANGUAGE_OPTIONS,
+              required: false,
+              placeholder: "Not set (English)",
+              description:
+                "Preferred language for the Dashboard and notifications.",
+              collapsibleSection: moreProfileFieldsSection,
+            },
             /*
              * `enableTwoFactorAuth` is deliberately NOT editable here.
              *
@@ -99,7 +157,6 @@ const Users: FunctionComponent = (): ReactElement => {
                 },
                 title: "User ID",
                 fieldType: FieldType.ObjectID,
-                placeholder: "-",
               },
               {
                 field: {
@@ -114,7 +171,70 @@ const Users: FunctionComponent = (): ReactElement => {
                 },
                 title: "Email",
                 fieldType: FieldType.Email,
-                placeholder: "-",
+              },
+              {
+                field: {
+                  companyPhoneNumber: true,
+                },
+                title: "Phone Number",
+                fieldType: FieldType.Element,
+                getElement: (item: User): ReactElement => {
+                  if (!item.companyPhoneNumber) {
+                    return <EmptyValue />;
+                  }
+
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PhoneNumberText
+                        phoneNumber={item.companyPhoneNumber.toString()}
+                      />
+                      <Pill
+                        text={
+                          item.isCompanyPhoneNumberAddedByAdmin
+                            ? "Added by admin · Unverified"
+                            : "Unverified"
+                        }
+                        tone={
+                          item.isCompanyPhoneNumberAddedByAdmin
+                            ? PillTone.Warning
+                            : PillTone.Neutral
+                        }
+                      />
+                    </div>
+                  );
+                },
+              },
+              {
+                field: {
+                  timezone: true,
+                },
+                title: "Timezone",
+                fieldType: FieldType.Element,
+                getElement: (item: User): ReactElement => {
+                  if (!item.timezone) {
+                    return <EmptyValue />;
+                  }
+
+                  return <span>{item.timezone.toString()}</span>;
+                },
+              },
+              {
+                field: {
+                  language: true,
+                },
+                title: "Language",
+                fieldType: FieldType.Element,
+                getElement: (item: User): ReactElement => {
+                  const language: string = getUserChosenLanguage(item);
+
+                  if (!language) {
+                    return <EmptyValue />;
+                  }
+
+                  return (
+                    <IsolatedText text={getUserLanguageLabelOfCode(language)} />
+                  );
+                },
               },
               {
                 field: {
@@ -123,6 +243,7 @@ const Users: FunctionComponent = (): ReactElement => {
                 title: "Email Verified",
                 fieldType: FieldType.Boolean,
                 placeholder: t("common.no"),
+                isPlaceholderTranslated: true,
               },
               {
                 field: {
@@ -131,6 +252,7 @@ const Users: FunctionComponent = (): ReactElement => {
                 title: "Two Factor Auth Enabled",
                 fieldType: FieldType.Boolean,
                 placeholder: t("common.no"),
+                isPlaceholderTranslated: true,
               },
               {
                 field: {
@@ -145,7 +267,7 @@ const Users: FunctionComponent = (): ReactElement => {
                 fieldType: FieldType.Element,
                 getElement: (item: User): ReactElement => {
                   if (!item.createdByUser) {
-                    return <p>-</p>;
+                    return <EmptyValue />;
                   }
 
                   const name: string | undefined =
@@ -155,7 +277,9 @@ const Users: FunctionComponent = (): ReactElement => {
 
                   return (
                     <div>
-                      <p className="font-medium">{name || email || "-"}</p>
+                      <p className="font-medium">
+                        {name || email || <EmptyValue />}
+                      </p>
                       {name && email ? (
                         <p className="text-xs text-gray-500">{email}</p>
                       ) : null}
@@ -164,6 +288,9 @@ const Users: FunctionComponent = (): ReactElement => {
                 },
               },
             ],
+            selectMoreFields: {
+              isCompanyPhoneNumberAddedByAdmin: true,
+            },
             modelId: modelId,
           }}
         />

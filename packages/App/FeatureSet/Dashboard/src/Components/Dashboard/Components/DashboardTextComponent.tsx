@@ -5,6 +5,7 @@ import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownVi
 import JSONFunctions from "Common/Types/JSONFunctions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardTextComponent;
@@ -14,30 +15,55 @@ const DashboardTextComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * In the widget's live preview its links are their words (issue #6859):
+   * it sits over a board being edited, and a link to another page would
+   * take the unsaved widgets with it.
+   */
+  const isPreview: boolean = useIsDashboardWidgetPreview();
+
   if (props.component.arguments.isMarkdown) {
     return (
       <div className="h-full overflow-auto p-2">
-        <LazyMarkdownViewer text={props.component.arguments.text || ""} />
+        <LazyMarkdownViewer
+          text={props.component.arguments.text || ""}
+          showLinksAsText={isPreview}
+        />
       </div>
     );
   }
 
-  const textClassName: string = `flex items-center justify-center h-full text-gray-800 leading-snug ${props.component.arguments.isBold ? "font-semibold" : "font-normal"} ${props.component.arguments.isItalic ? "italic" : ""} ${props.component.arguments.isUnderline ? "underline decoration-gray-300 underline-offset-4" : ""}`;
-  const textHeightInxPx: number = Math.min(
-    props.dashboardComponentHeightInPx * 0.35,
-    64,
-  );
+  const isSectionHeading: boolean = props.dashboardComponentHeightInPx <= 96;
+  const textHeightInPx: number = props.isEditMode
+    ? isSectionHeading
+      ? 15
+      : Math.min(Math.max(props.dashboardComponentHeightInPx * 0.22, 16), 28)
+    : isSectionHeading
+      ? 17
+      : Math.min(Math.max(props.dashboardComponentHeightInPx * 0.24, 18), 34);
+
+  const textClassName: string = `flex h-full w-full truncate text-gray-900 tracking-tight leading-snug ${
+    props.isEditMode
+      ? "items-center justify-start"
+      : "items-end justify-start pb-1.5 border-b border-gray-200"
+  } ${props.component.arguments.isBold ? "font-semibold" : "font-medium"} ${
+    props.component.arguments.isItalic ? "italic" : ""
+  } ${
+    props.component.arguments.isUnderline
+      ? "underline decoration-gray-300 underline-offset-4"
+      : ""
+  }`;
 
   return (
-    <div className="h-full px-2">
+    <div className="h-full px-1">
       <div
         className={textClassName}
         style={{
-          fontSize: textHeightInxPx > 0 ? `${textHeightInxPx}px` : "",
+          fontSize: textHeightInPx > 0 ? `${textHeightInPx}px` : "",
         }}
       >
         {props.component.arguments.text || (
-          <span className="text-gray-300 text-sm">
+          <span className="text-gray-500 text-sm font-normal">
             {translator.translateText("No text configured")}
           </span>
         )}

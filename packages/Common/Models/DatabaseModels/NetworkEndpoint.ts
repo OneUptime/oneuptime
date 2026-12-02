@@ -12,6 +12,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -66,6 +67,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  */
 @Index(["projectId", "macAddress"], {
   unique: true,
+  where: '"deletedAt" IS NULL',
+})
+/*
+ * A project's live endpoints by when they were last seen, to the day: what
+ * the job that removes devices no longer seen (DiscoveredDeviceAgeOut, issue
+ * #6389) reads - whether a project has any due, the oldest first, and the
+ * devices that saw anything lately - without reading every row of the
+ * project. It holds coarseLastSeenAt, not lastSeenAt, so the walk's refresh
+ * of lastSeenAt changes no indexed column and can be a HOT update.
+ */
+@Index(["projectId", "coarseLastSeenAt"], {
   where: '"deletedAt" IS NULL',
 })
 @TableMetadata({
@@ -224,6 +236,7 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "Last IP address seen for this endpoint in ARP tables. Managed by the server.",
     example: "10.42.7.31",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -607,6 +620,7 @@ export default class NetworkEndpoint extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Network Site ID",
     description: "ID of the Network Site this endpoint belongs to",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -656,19 +670,124 @@ export default class NetworkEndpoint extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Seen At",
-    description: "When this endpoint was last seen in an ARP or FDB walk",
+    description:
+      "When this endpoint was last seen in an ARP or FDB walk, or in a network controller's client list. While a walk keeps seeing it unchanged, this is refreshed every 15 minutes, so it is accurate to within 15 minutes and one poll.",
   })
   @Column({
     nullable: true,
     type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * lastSeenAt, a day at a time: it takes lastSeenAt's value only once
+   * lastSeenAt is a day or more past it (NetworkEndpointService), so it is
+   * never later than lastSeenAt and never a day behind it. The age-out
+   * (DiscoveredDeviceAgeOut) finds its candidates by this column's index and
+   * checks lastSeenAt on the row. lastSeenAt itself is in no index, so the
+   * walk's refresh of it changes no indexed column and can be a HOT update;
+   * this column changes about once a day an endpoint.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Coarse Last Seen At",
+    description:
+      "When this endpoint was last seen, to within a day. Managed by the server, for removing devices no longer seen.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public coarseLastSeenAt?: Date = undefined;
+
+  /*
+   * When the device the endpoint is attached to last saw it there: the
+   * receipt time of the walk that wrote the attachment, or when a network
+   * controller saw the client (OneUptime issue #7541). Written with the
+   * attachment, by every write that sets it (NetworkEndpointService).
+   *
+   * lastSeenAt cannot answer this, because many sources share it - the
+   * forwarding tables of the access switch and of every uplink, a router's
+   * ARP table, a controller's client list. A walk of the attached switch
+   * older than this time, processed after a newer one, writes nothing to the
+   * endpoint (EndpointAttachmentUtil.decideUpsert): the switch has said
+   * since where the endpoint is, so the older walk no longer moves it back
+   * to the port it left. Another source's sighting keeps the precedence
+   * rules it always had, whatever its time. NULL - a row written before
+   * this column - reads as no time, and the next write that sets the
+   * attachment sets it.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Attachment Seen At",
+    description:
+      "When the device this endpoint is attached to last saw it there. Managed by the server, so an older walk of that device never moves the endpoint back to a port it left.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public attachmentSeenAt?: Date = undefined;
+
+  /*
+   * When a person last added this device or changed its vendor, address or
+   * site - through the Dashboard, the API, Terraform or a workflow, never the
+   * server's own walks (NetworkEndpointService stamps it). A device a person
+   * changed stays on the Discovered Devices list however long it is not
+   * seen (issue #6389, Types/NetworkDevice/DiscoveredDeviceRetention); a
+   * classification keeps a device for as long as it has one, so it does not
+   * stamp this.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkEndpoint,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    title: "Edited At",
+    description:
+      "When a person last added this endpoint or changed its vendor, IP address or site. Managed by the server.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public editedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -746,68 +865,4 @@ export default class NetworkEndpoint extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkEndpoint,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkEndpoint,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

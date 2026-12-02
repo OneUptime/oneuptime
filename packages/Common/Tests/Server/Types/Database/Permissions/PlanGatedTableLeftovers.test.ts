@@ -110,6 +110,11 @@ const READABLE_BELOW_PLAN_TABLES: ReadonlyArray<string> = [
   "APIKeyPermission",
   // Exports stop below the plan (the exporter asks it); readable to see what stopped, switch it off and delete it.
   "AuditLogExport",
+  // A private dashboard's and a private form's sign-in providers (#10275, #10447), as a status page's.
+  "DashboardOIDC",
+  "DashboardSSO",
+  "FormOIDC",
+  "FormSSO",
   "OnCallDutyPolicySchedule",
   "ProjectOIDC",
   "ProjectSCIM",
@@ -118,6 +123,8 @@ const READABLE_BELOW_PLAN_TABLES: ReadonlyArray<string> = [
   "StatusPageSCIM",
   "StatusPageSSO",
   "WorkspaceNotificationRule",
+  // The teams that own a rule above, read with the rules they own.
+  "WorkspaceNotificationRuleOwningTeam",
   "WorkspaceNotificationSummary",
   // The @team-oncall Slack user groups and Teams tags, kept in step after a downgrade.
   "WorkspaceUserGroup",
@@ -140,9 +147,14 @@ const RESTRICTION_COLUMN: RegExp = /^is(Block|Deny|Excluded?)/;
  * switched off. A table with no switch is stopped by deleting its records.
  */
 const SWITCHABLE_TABLES: ReadonlyArray<string> = [
+  "ApiKey",
   "AuditLogExport",
+  "DashboardOIDC",
+  "DashboardSSO",
   "ExternalMcpServer",
   "Form",
+  "FormOIDC",
+  "FormSSO",
   "OnCallDutyPolicyScheduleCalendarFeed",
   "ProjectOIDC",
   "ProjectOnCallCalendarFeed",
@@ -172,6 +184,9 @@ const OTHER_SWITCH_LIKE_COLUMNS: Record<string, string> = {
    * switch to offer.
    */
   "StatusPagePrivateUserSession.isRevoked": "no API access at all",
+  // A private dashboard's and a private form's viewer sessions (#10275, #10447), as a status page's.
+  "DashboardPrivateUserSession.isRevoked": "no API access at all",
+  "FormPrivateUserSession.isRevoked": "no API access at all",
 };
 
 const SWITCH_LIKE_COLUMN: RegExp =
@@ -238,7 +253,7 @@ const isPlanAtLeast: (required: PlanType, current: PlanType) => boolean = (
 };
 
 const refusalFor: (plan: PlanType) => string = (plan: PlanType): string => {
-  return `Please upgrade your plan to ${plan} to access this feature`;
+  return `This feature needs the ${plan} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.`;
 };
 
 const propsOnPlan: (
@@ -793,7 +808,7 @@ describe("the table-level permission check hands the update's data to the plan c
           type,
           data,
         );
-      }).toThrow("You do not have permissions");
+      }).toThrow("You do not have permission to");
     }
   });
 });

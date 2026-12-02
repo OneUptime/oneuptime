@@ -25,9 +25,9 @@ flowchart TB
 
 ## Wo Sie die Regeln finden
 
-Jedes Produkt mit Beschriftungen und Eigentümern hat beide Arten unter seinen **Einstellungen** (bei Vorfällen, Warnungen, geplanter Wartung und Datensicherheit unter **Regeln**): Monitore, Vorfälle und Vorfall-Episoden, Warnungen und Warnungs-Episoden, Ereignisse geplanter Wartung, Statusseiten, Dienste, Hosts, Kubernetes-Cluster, Docker-Hosts, Docker-Swarm-Cluster, Podman-Hosts, Proxmox-Cluster, OpenStack-Clouds, VMware-vCenter, Ceph-Cluster, Speicher-Arrays, Datenbanken, Datenspeicher, Tabellen, Warteschlangen, IoT-Flotten, Serverless-Funktionen, Cloud-Ressourcen, RUM-Anwendungen, Dashboards, Bereitschaftsrichtlinien, Bereitschaftspläne, Richtlinien für eingehende Anrufe, Workflows, Runbooks, Netzwerkgeräte und SLOs.
+Jedes Produkt mit Beschriftungen und Eigentümern hat beide Arten unter seinen **Einstellungen** (bei Monitoren, Statusseiten, Vorfällen, Warnungen, geplanter Wartung und Datensicherheit unter **Regeln**): Monitore, Vorfälle und Vorfall-Episoden, Warnungen und Warnungs-Episoden, Wartungsereignisse, Statusseiten, Dienste, Hosts, Kubernetes-Cluster, Docker-Hosts, Docker-Swarm-Cluster, Podman-Hosts, Proxmox-Cluster, OpenStack-Clouds, VMware-vCenter, Ceph-Cluster, Speicher-Arrays, Datenbanken, Datenspeicher, Tabellen, Warteschlangen, IoT-Flotten, Serverless-Funktionen, Cloud-Ressourcen, RUM-Anwendungen, Dashboards, Bereitschaftsrichtlinien, Bereitschaftspläne, Richtlinien für eingehende Anrufe, Workflows, Runbooks, Netzwerkgeräte und SLOs.
 
-Beschriftungsregeln für Monitore finden Sie zum Beispiel unter **Monitore → Einstellungen → Beschriftungsregeln**, solche für Vorfälle unter **Vorfälle → Regeln → Beschriftungsregeln**. **Einstellungen** und **Regeln** sind im Seitenmenü anfangs eingeklappt: Klicken Sie auf den Titel des Abschnitts, um ihn zu öffnen. Die Seiten für Vorfälle und Warnungen haben einen Tab **Vorfallsregeln** (bzw. **Warnungsregeln**) und einen Tab **Episodenregeln**.
+Beschriftungsregeln für Monitore finden Sie zum Beispiel unter **Monitore → Regeln → Beschriftungsregeln**, solche für SLOs unter **SLOs → Einstellungen → Beschriftungsregeln**. **Einstellungen** und **Regeln** sind im Seitenmenü anfangs eingeklappt: Klicken Sie auf den Titel des Abschnitts, um ihn zu öffnen. Die Seiten für Vorfälle und Warnungen haben einen Tab **Vorfallsregeln** (bzw. **Warnungsregeln**) und einen Tab **Episodenregeln**.
 
 ## Eine Regel anlegen
 
@@ -57,7 +57,7 @@ Der **Name** wird aus Ihrer Auswahl gebildet (_Production hinzufügen_, _Platfor
 Klicken Sie im letzten Schritt erneut auf die nach der Regel benannte Schaltfläche, etwa **Beschriftungsregel für Monitore erstellen**. Die Regel ist von Anfang an aktiviert, und die Liste zeigt sie mit einer grünen Markierung **Aktiviert**.
 :::
 
-Eine neue Regel muss etwas hinzufügen: mindestens eine Beschriftung (oder einen Eigentümer) oder, bei einer Regel für Vorfälle, Warnungen oder geplante Wartung, etwas, das sie erbt (siehe unten). Um eine Regel anzuhalten, ohne sie zu löschen, schalten Sie **Aktiviert** in ihrem Bearbeitungsformular aus; die Liste zeigt dann eine rote Markierung **Deaktiviert**. Bei einer Eigentümerregel für Vorfälle oder Warnungen genügt auch ein Team unter **Team des Erstellers**.
+Eine neue Regel muss etwas hinzufügen: mindestens eine Beschriftung (oder einen Eigentümer) oder, bei einer Regel für Vorfälle, Warnungen oder geplante Wartung, etwas, das sie erbt (siehe unten). Um eine Regel anzuhalten, ohne sie zu löschen, schalten Sie **Aktiviert** in ihrem Bearbeitungsformular aus; die Liste zeigt dann eine graue Markierung **Deaktiviert**. Bei einer Eigentümerregel für Vorfälle oder Warnungen genügt auch ein Team unter **Team des Erstellers**.
 
 ### Wie auch immer die Regel angelegt wird
 
@@ -91,7 +91,7 @@ Eine Regel, die erbt, kann **Hinzuzufügende Beschriftungen** (bzw. **Eigentüme
 | --- | --- |
 | **Beschriftungen von Monitoren erben** | _Beschriftungen erben von: Monitore_ |
 | **Beschriftungen von Monitoren erben** und **Beschriftungen von Hosts erben** | _Beschriftungen erben von: Monitore, Hosts_ |
-| **Beschriftungen von Überwachung erben**, bei einer Warnungsregel | _Beschriftungen erben von: Überwachung_ |
+| **Beschriftungen von Überwachung erben**, bei einer Warnungsregel | _Beschriftungen erben von: Monitor_ |
 
 Der Name folgt den Schaltern, bis Sie eine Beschriftung wählen – dann wird die Regel nach ihren Beschriftungen benannt – oder einen eigenen Namen eingeben.
 
@@ -106,6 +106,8 @@ Die Person, die einen Vorfall meldet oder eine Warnung erstellt, wird einer ihre
 Das Bearbeitungsformular einer Regel hat dieselben zwei Schritte und zusätzlich den Schalter **Aktiviert**. Es besteht nicht darauf, was die Regel hinzufügt: Eine Regel, die gespeichert wurde, bevor OneUptime danach fragte – über die API, Terraform, einen Import oder das alte Formular –, fügt vielleicht gar nichts hinzu, und eine Bearbeitung kann alles entfernen, was eine Regel hinzufügt.
 
 Eine solche Regel lässt sich weiterhin umbenennen, ausschalten oder löschen, auch über die API und Terraform. Die Liste kennzeichnet eine Regel, die nichts hinzufügt, neben ihrem Status mit **Fügt nichts hinzu**, ebenso die eigene Seite der Regel. Bearbeiten Sie sie, um festzulegen, was sie hinzufügt, oder löschen Sie sie.
+
+Eine Regel, deren passende Beschriftungen alle gelöscht sind, wird deaktiviert, statt auf jede Ressource zuzutreffen, und die Liste kennzeichnet sie neben ihrem Status mit **Auf gelöschte Datensätze beschränkt**. Bearbeiten Sie sie, um festzulegen, worauf sie zutrifft, und aktivieren Sie sie dann. Siehe [Wenn die Datensätze gelöscht werden, auf die eine Regel beschränkt ist](/docs/incidents/settings#wenn-die-datensätze-gelöscht-werden-auf-die-eine-regel-beschränkt-ist).
 
 ## Wann Regeln laufen
 

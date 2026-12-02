@@ -20,10 +20,13 @@ import NetworkAlertPolicy from "./NetworkAlertPolicy";
 import NetworkSnmpCredentialProfile from "./NetworkSnmpCredentialProfile";
 import NetworkDeviceDiscoveryScan from "./NetworkDeviceDiscoveryScan";
 import NetworkDeviceDiscoveryImport from "./NetworkDeviceDiscoveryImport";
+import MonitorTemplateChange from "./MonitorTemplateChange";
 import NetworkDeviceDiagnostic from "./NetworkDeviceDiagnostic";
 import PacketCapture from "./PacketCapture";
 import NetworkInterface from "./NetworkInterface";
 import NetworkSite from "./NetworkSite";
+import NetworkSiteOwnerTeam from "./NetworkSiteOwnerTeam";
+import NetworkSiteOwnerUser from "./NetworkSiteOwnerUser";
 import NetworkSiteType from "./NetworkSiteType";
 import NetworkEndpoint from "./NetworkEndpoint";
 import NetworkSiteStatusTimeline from "./NetworkSiteStatusTimeline";
@@ -32,7 +35,11 @@ import NetworkDeviceLink from "./NetworkDeviceLink";
 import NetworkDeviceLinkRule from "./NetworkDeviceLinkRule";
 import NetworkTopologySuppression from "./NetworkTopologySuppression";
 import NetworkSiteAssignmentRule from "./NetworkSiteAssignmentRule";
+import NetworkDeviceNamingRule from "./NetworkDeviceNamingRule";
 import NetworkControllerConnection from "./NetworkControllerConnection";
+import DeviceManagementConnection from "./DeviceManagementConnection";
+import ManagedDevice from "./ManagedDevice";
+import ManagedDeviceApp from "./ManagedDeviceApp";
 import NetworkAddressName from "./NetworkAddressName";
 import DockerHostOwnerTeam from "./DockerHostOwnerTeam";
 import DockerHostOwnerUser from "./DockerHostOwnerUser";
@@ -72,6 +79,14 @@ import StorageArray from "./StorageArray";
 import StorageArrayOwnerTeam from "./StorageArrayOwnerTeam";
 import StorageArrayOwnerUser from "./StorageArrayOwnerUser";
 import StorageArrayResource from "./StorageArrayResource";
+import StorageArrayConnection from "./StorageArrayConnection";
+import StorageArrayConnectionTest from "./StorageArrayConnectionTest";
+import XcpNgPool from "./XcpNgPool";
+import XcpNgPoolOwnerTeam from "./XcpNgPoolOwnerTeam";
+import XcpNgPoolOwnerUser from "./XcpNgPoolOwnerUser";
+import XcpNgResource from "./XcpNgResource";
+import XcpNgConnection from "./XcpNgConnection";
+import XcpNgConnectionTest from "./XcpNgConnectionTest";
 import VMwareVCenter from "./VMwareVCenter";
 import VMwareVCenterOwnerTeam from "./VMwareVCenterOwnerTeam";
 import VMwareVCenterOwnerUser from "./VMwareVCenterOwnerUser";
@@ -80,6 +95,7 @@ import VMwareResource from "./VMwareResource";
 import Host from "./Host";
 import HostOwnerTeam from "./HostOwnerTeam";
 import HostOwnerUser from "./HostOwnerUser";
+import HostLogSession from "./HostLogSession";
 // The config OneUptime sends to the hosts it manages, and its versions
 import HostCollectorConfig from "./HostCollectorConfig";
 import HostCollectorConfigVersion from "./HostCollectorConfigVersion";
@@ -91,7 +107,19 @@ import ServerlessFunctionOwnerRule from "./ServerlessFunctionOwnerRule";
 import CloudAccount from "./CloudAccount";
 import CloudAccountFeed from "./CloudAccountFeed";
 import CloudBudget from "./CloudBudget";
+import CloudCommitment from "./CloudCommitment";
+import CloudCostGroup from "./CloudCostGroup";
+import CloudCostLineItem from "./CloudCostLineItem";
+import CloudCostView from "./CloudCostView";
+import CloudRequiredTag from "./CloudRequiredTag";
+import CloudTagCoverageDay from "./CloudTagCoverageDay";
+import CloudTagFinding from "./CloudTagFinding";
+import CloudTagSetting from "./CloudTagSetting";
 import CloudCostRecommendation from "./CloudCostRecommendation";
+import CloudCostReport from "./CloudCostReport";
+import CloudCostSetting from "./CloudCostSetting";
+import CloudOffHoursSchedule from "./CloudOffHoursSchedule";
+import CloudSavingsAction from "./CloudSavingsAction";
 import CloudConnection from "./CloudConnection";
 import CloudResource from "./CloudResource";
 import CloudResourceOwnerTeam from "./CloudResourceOwnerTeam";
@@ -123,6 +151,10 @@ import RumApplicationClient from "./RumApplicationClient";
 import RumSessionReplayView from "./RumSessionReplayView";
 import RumSessionErasureRequest from "./RumSessionErasureRequest";
 import RumSessionPin from "./RumSessionPin";
+import RumProductAnalyticsSavedView from "./RumProductAnalyticsSavedView";
+// Activation milestones of a project (issue #6830)
+import ProjectMilestone from "./ProjectMilestone";
+import ProjectUserPreference from "./ProjectUserPreference";
 // API Keys
 import ApiKey from "./ApiKey";
 import ApiKeyCustomRole from "./ApiKeyCustomRole";
@@ -137,13 +169,15 @@ import Domain from "./Domain";
 import EmailLog from "./EmailLog";
 import EmailVerificationToken from "./EmailVerificationToken";
 import File from "./File";
+import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
+import ServerEmailLog from "./ServerEmailLog";
+import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
+import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
-import GreenlockCertificate from "./GreenlockCertificate";
-// Greenlock
-import GreenlockChallenge from "./GreenlockChallenge";
+import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
 // Incidents
 import Incident from "./Incident";
 import IncidentFeed from "./IncidentFeed";
@@ -152,6 +186,7 @@ import IncidentInternalNote from "./IncidentInternalNote";
 import IncidentNoteTemplate from "./IncidentNoteTemplate";
 import IncidentPostmortemTemplate from "./IncidentPostmortemTemplate";
 import IncidentPostmortemStatus from "./IncidentPostmortemStatus";
+import IncidentPostmortemActionItem from "./IncidentPostmortemActionItem";
 import IncidentOwnerTeam from "./IncidentOwnerTeam";
 import IncidentOwnerUser from "./IncidentOwnerUser";
 import IncidentRole from "./IncidentRole";
@@ -162,7 +197,13 @@ import IncidentState from "./IncidentState";
 import IncidentStateTimeline from "./IncidentStateTimeline";
 import Form from "./Form";
 import FormSubmission from "./FormSubmission";
+import FormSubmissionFollower from "./FormSubmissionFollower";
+import FormSubmissionMessage from "./FormSubmissionMessage";
 import FormDomain from "./FormDomain";
+import FormPrivateUser from "./FormPrivateUser";
+import FormPrivateUserSession from "./FormPrivateUserSession";
+import FormSSO from "./FormSso";
+import FormOIDC from "./FormOidc";
 import IncidentTemplate from "./IncidentTemplate";
 import IncidentTemplateOwnerTeam from "./IncidentTemplateOwnerTeam";
 import IncidentTemplateOwnerUser from "./IncidentTemplateOwnerUser";
@@ -190,6 +231,9 @@ import SecurityCase from "./SecurityCase";
 import SecurityCaseFeed from "./SecurityCaseFeed";
 import SecurityCaseNote from "./SecurityCaseNote";
 import SecurityCaseTask from "./SecurityCaseTask";
+import SecurityCaseStepCheck from "./SecurityCaseStepCheck";
+import SecurityCasePullRequest from "./SecurityCasePullRequest";
+import SecurityCaseAiAction from "./SecurityCaseAiAction";
 import SecurityCaseEvidence from "./SecurityCaseEvidence";
 import SecurityCasePriority from "./SecurityCasePriority";
 import SecurityCaseStatus from "./SecurityCaseStatus";
@@ -210,9 +254,14 @@ import DataStoreLabelRule from "./DataStoreLabelRule";
 import DataSecurityFlow from "./DataSecurityFlow";
 import DataSecurityIssue from "./DataSecurityIssue";
 import DataSecurityIssueFeed from "./DataSecurityIssueFeed";
+import DataSecurityIssuePullRequest from "./DataSecurityIssuePullRequest";
+import DataSecurityIssueGroup from "./DataSecurityIssueGroup";
+import DataSecurityAiProposal from "./DataSecurityAiProposal";
+import DataSecurityAiDecision from "./DataSecurityAiDecision";
 import DataSecurityScan from "./DataSecurityScan";
 import DataSecurityCustomDataType from "./DataSecurityCustomDataType";
 import DataSecurityCheckSetting from "./DataSecurityCheckSetting";
+import DataSecurityComplianceSetting from "./DataSecurityComplianceSetting";
 import DataSecurityResidencyRule from "./DataSecurityResidencyRule";
 import DataSecuritySetting from "./DataSecuritySetting";
 import DataAsset from "./DataAsset";
@@ -230,11 +279,22 @@ import DataIssueReport from "./DataIssueReport";
 import DataAssetOwnerUser from "./DataAssetOwnerUser";
 import DataAssetOwnerTeam from "./DataAssetOwnerTeam";
 import DataAssetOwnerRule from "./DataAssetOwnerRule";
+import DataPipelineOwnerUser from "./DataPipelineOwnerUser";
+import DataPipelineOwnerTeam from "./DataPipelineOwnerTeam";
+import DataPipelineOwnerRule from "./DataPipelineOwnerRule";
 import DataAssetLabelRule from "./DataAssetLabelRule";
 import DataObservabilitySetting from "./DataObservabilitySetting";
 import DataAssetLineage from "./DataAssetLineage";
 import DataAlert from "./DataAlert";
 import SecurityProtectedEntity from "./SecurityProtectedEntity";
+import SecurityUserErasureRequest from "./SecurityUserErasureRequest";
+import SecurityBlock from "./SecurityBlock";
+import SecurityBlockEnforcement from "./SecurityBlockEnforcement";
+import SecurityBlockCloudWaf from "./SecurityBlockCloudWaf";
+import SecurityBlocklistFeed from "./SecurityBlocklistFeed";
+import SecurityBlocklistFeedFetch from "./SecurityBlocklistFeedFetch";
+import SecurityAutomaticResponsePolicy from "./SecurityAutomaticResponsePolicy";
+import SecurityAutomaticResponseAction from "./SecurityAutomaticResponseAction";
 import SecurityEntityRisk from "./SecurityEntityRisk";
 import SecurityEntityCriticality from "./SecurityEntityCriticality";
 import SecurityEventDestination from "./SecurityEventDestination";
@@ -267,7 +327,9 @@ import MonitorGroupResource from "./MonitorGroupResource";
 import MonitorOwnerTeam from "./MonitorOwnerTeam";
 import MonitorOwnerUser from "./MonitorOwnerUser";
 import MonitorProbe from "./MonitorProbe";
+import MonitorNetworkDevice from "./MonitorNetworkDevice";
 import MonitorSecret from "./MonitorSecret";
+import IncomingRequestSecret from "./IncomingRequestSecret";
 import MonitorStatus from "./MonitorStatus";
 import MonitorStatusTimeline from "./MonitorStatusTimeline";
 // On-Call Duty
@@ -325,6 +387,7 @@ import IncomingCallLogItem from "./IncomingCallLogItem";
 
 import Probe from "./Probe";
 import ProbeOwnerTeam from "./ProbeOwnerTeam";
+import GlobalProbeSnmpTrapReport from "./GlobalProbeSnmpTrapReport";
 import ProbeOwnerUser from "./ProbeOwnerUser";
 import AIAgent from "./AIAgent";
 import AIAgentOwnerTeam from "./AIAgentOwnerTeam";
@@ -334,6 +397,7 @@ import AIConversation from "./AIConversation";
 import AIConversationMessage from "./AIConversationMessage";
 import AIRun from "./AIRun";
 import AIRunEvent from "./AIRunEvent";
+import AIRunRecording from "./AIRunRecording";
 import AIInsight from "./AIInsight";
 import LlmProvider from "./LlmProvider";
 import LlmLog from "./LlmLog";
@@ -374,6 +438,7 @@ import ServiceOwnerTeam from "./ServiceOwnerTeam";
 import ServiceOwnerUser from "./ServiceOwnerUser";
 import CodeRepository from "./CodeRepository";
 import CodeRepositoryConnection from "./CodeRepositoryConnection";
+import CodeRepositoryMintedToken from "./CodeRepositoryMintedToken";
 // Short link.
 import ShortLink from "./ShortLink";
 // SMS
@@ -384,7 +449,10 @@ import WebhookLog from "./WebhookLog";
 import PushNotificationLog from "./PushNotificationLog";
 import WorkspaceNotificationLog from "./WorkspaceNotificationLog";
 import WorkspaceLiveMessage from "./WorkspaceLiveMessage";
+import WorkspacePublicNoteApprovalMessage from "./WorkspacePublicNoteApprovalMessage";
 import WorkspaceHomeChoice from "./WorkspaceHomeChoice";
+import GuidedSetupRun from "./GuidedSetupRun";
+import OwnerNotificationDelivery from "./OwnerNotificationDelivery";
 // Status Page
 import StatusPage from "./StatusPage";
 import StatusPageAnnouncement from "./StatusPageAnnouncement";
@@ -442,6 +510,7 @@ import UserIncomingCallNumber from "./UserIncomingCallNumber";
 // Workflows.
 import Workflow from "./Workflow";
 import WorkflowLog from "./WorkflowLog";
+import WorkflowVersion from "./WorkflowVersion";
 import WorkflowVariables from "./WorkflowVariable";
 import WorkflowOwnerTeam from "./WorkflowOwnerTeam";
 import WorkflowOwnerUser from "./WorkflowOwnerUser";
@@ -451,6 +520,8 @@ import Runner from "./Runner";
 import RunnerJob from "./RunnerJob";
 import RunnerOwnerTeam from "./RunnerOwnerTeam";
 import RunnerOwnerUser from "./RunnerOwnerUser";
+import TeamOwnerTeam from "./TeamOwnerTeam";
+import TeamOwnerUser from "./TeamOwnerUser";
 import RunbookVariable from "./RunbookVariable";
 import RunbookExecution from "./RunbookExecution";
 import RunbookOwnerTeam from "./RunbookOwnerTeam";
@@ -462,19 +533,24 @@ import AutoRemediationSuggestion from "./AutoRemediationSuggestion";
 import AutoRemediationDecision from "./AutoRemediationDecision";
 import AIPostmortemRule from "./AIPostmortemRule";
 import ExternalMcpServer from "./ExternalMcpServer";
+import ExternalMcpToolReadOnlyMark from "./ExternalMcpToolReadOnlyMark";
 
 import UserTotpAuth from "./UserTotpAuth";
 import UserTwoFactorBackupCode from "./UserTwoFactorBackupCode";
 import UserWebAuthn from "./UserWebAuthn";
 
 import TelemetryIngestionKey from "./TelemetryIngestionKey";
+import TelemetryIngestionKeyRefusal from "./TelemetryIngestionKeyRefusal";
+import TelemetryIngestionTeamLabelBudget from "./TelemetryIngestionTeamLabelBudget";
 
 import TelemetryException from "./TelemetryException";
 import TelemetryExceptionActivity from "./TelemetryExceptionActivity";
 import TelemetrySourceMap from "./TelemetrySourceMap";
+import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
 import InventoryItemRelationship from "./InventoryItemRelationship";
+import ServiceCustomField from "./ServiceCustomField";
 import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
 import ScheduledMaintenanceTemplateOwnerTeam from "./ScheduledMaintenanceTemplateOwnerTeam";
 import ScheduledMaintenanceTemplateOwnerUser from "./ScheduledMaintenanceTemplateOwnerUser";
@@ -501,11 +577,13 @@ import AlertEpisodeInternalNote from "./AlertEpisodeInternalNote";
 import AlertEpisodeFeed from "./AlertEpisodeFeed";
 import AlertGroupingRule from "./AlertGroupingRule";
 import AlertOnCallRule from "./AlertOnCallRule";
+import AlertOnCallRuleOwningTeam from "./AlertOnCallRuleOwningTeam";
 import AlertIncidentRule from "./AlertIncidentRule";
 import AlertOwnerRule from "./AlertOwnerRule";
 import AlertPrivacyRule from "./AlertPrivacyRule";
 import AlertLabelRule from "./AlertLabelRule";
 import AlertEpisodeOnCallRule from "./AlertEpisodeOnCallRule";
+import AlertEpisodeOnCallRuleOwningTeam from "./AlertEpisodeOnCallRuleOwningTeam";
 import AlertEpisodeOwnerRule from "./AlertEpisodeOwnerRule";
 import AlertEpisodePrivacyRule from "./AlertEpisodePrivacyRule";
 import AlertEpisodeLabelRule from "./AlertEpisodeLabelRule";
@@ -522,12 +600,15 @@ import IncidentEpisodeFeed from "./IncidentEpisodeFeed";
 import IncidentEpisodePublicNote from "./IncidentEpisodePublicNote";
 import IncidentGroupingRule from "./IncidentGroupingRule";
 import IncidentOnCallRule from "./IncidentOnCallRule";
+import IncidentOnCallRuleOwningTeam from "./IncidentOnCallRuleOwningTeam";
 import IncidentOwnerRule from "./IncidentOwnerRule";
+import IncidentOwnerRuleOwningTeam from "./IncidentOwnerRuleOwningTeam";
 import IncidentPrivacyRule from "./IncidentPrivacyRule";
 import IncidentLabelRule from "./IncidentLabelRule";
 import ScheduledMaintenanceOwnerRule from "./ScheduledMaintenanceOwnerRule";
 import ScheduledMaintenanceLabelRule from "./ScheduledMaintenanceLabelRule";
 import IncidentEpisodeOnCallRule from "./IncidentEpisodeOnCallRule";
+import IncidentEpisodeOnCallRuleOwningTeam from "./IncidentEpisodeOnCallRuleOwningTeam";
 import IncidentEpisodeOwnerRule from "./IncidentEpisodeOwnerRule";
 import IncidentEpisodePrivacyRule from "./IncidentEpisodePrivacyRule";
 import IncidentEpisodeLabelRule from "./IncidentEpisodeLabelRule";
@@ -541,6 +622,7 @@ import ScheduledMaintenanceMeasurementValue from "./ScheduledMaintenanceMeasurem
 import IncidentSla from "./IncidentSla";
 import ServiceLevelObjective from "./ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "./ServiceLevelObjectiveBurnRateRule";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "./ServiceLevelObjectiveErrorBudgetPolicyTier";
 import ServiceLevelObjectiveOwnerUser from "./ServiceLevelObjectiveOwnerUser";
 import ServiceLevelObjectiveOwnerTeam from "./ServiceLevelObjectiveOwnerTeam";
 import ServiceLevelObjectiveMonitorRule from "./ServiceLevelObjectiveMonitorRule";
@@ -550,6 +632,8 @@ import ServiceLevelObjectiveLabelRule from "./ServiceLevelObjectiveLabelRule";
 import IncidentReminderRule from "./IncidentReminderRule";
 import AlertReminderRule from "./AlertReminderRule";
 import ScheduledMaintenanceReminderRule from "./ScheduledMaintenanceReminderRule";
+import PublicNoteApprovalStep from "./PublicNoteApprovalStep";
+import PublicNoteApprovalRequest from "./PublicNoteApprovalRequest";
 import MonitorOwnerRule from "./MonitorOwnerRule";
 import MonitorLabelRule from "./MonitorLabelRule";
 import StatusPageOwnerRule from "./StatusPageOwnerRule";
@@ -577,8 +661,12 @@ import CephClusterOwnerRule from "./CephClusterOwnerRule";
 import CephClusterLabelRule from "./CephClusterLabelRule";
 import StorageArrayOwnerRule from "./StorageArrayOwnerRule";
 import StorageArrayLabelRule from "./StorageArrayLabelRule";
+import XcpNgPoolOwnerRule from "./XcpNgPoolOwnerRule";
+import XcpNgPoolLabelRule from "./XcpNgPoolLabelRule";
 import VMwareVCenterOwnerRule from "./VMwareVCenterOwnerRule";
 import VMwareVCenterLabelRule from "./VMwareVCenterLabelRule";
+import VMwareHealthSetting from "./VMwareHealthSetting";
+import VMwareHealthRuleOverride from "./VMwareHealthRuleOverride";
 import RunbookOwnerRule from "./RunbookOwnerRule";
 import RunbookLabelRule from "./RunbookLabelRule";
 import WorkflowOwnerRule from "./WorkflowOwnerRule";
@@ -589,6 +677,10 @@ import DashboardLabelRule from "./DashboardLabelRule";
 import TableView from "./TableView";
 import Dashboard from "./Dashboard";
 import DashboardDomain from "./DashboardDomain";
+import DashboardPrivateUser from "./DashboardPrivateUser";
+import DashboardPrivateUserSession from "./DashboardPrivateUserSession";
+import DashboardSSO from "./DashboardSso";
+import DashboardOIDC from "./DashboardOidc";
 import DashboardPlaylist from "./DashboardPlaylist";
 import DashboardOwnerTeam from "./DashboardOwnerTeam";
 import DashboardOwnerUser from "./DashboardOwnerUser";
@@ -600,6 +692,7 @@ import WorkspaceUserAuthToken from "./WorkspaceUserAuthToken";
 import WorkspaceProjectAuthToken from "./WorkspaceProjectAuthToken";
 import WorkspaceSetting from "./WorkspaceSetting";
 import WorkspaceNotificationRule from "./WorkspaceNotificationRule";
+import WorkspaceNotificationRuleOwningTeam from "./WorkspaceNotificationRuleOwningTeam";
 import VideoCallConnection from "./VideoCallConnection";
 import IncidentVideoCall from "./IncidentVideoCall";
 import AlertVideoCall from "./AlertVideoCall";
@@ -613,6 +706,7 @@ import DockerHostFeed from "./DockerHostFeed";
 import DockerSwarmClusterFeed from "./DockerSwarmClusterFeed";
 import CephClusterFeed from "./CephClusterFeed";
 import StorageArrayFeed from "./StorageArrayFeed";
+import XcpNgPoolFeed from "./XcpNgPoolFeed";
 import PodmanHostFeed from "./PodmanHostFeed";
 import ProxmoxClusterFeed from "./ProxmoxClusterFeed";
 import OpenStackCloudFeed from "./OpenStackCloudFeed";
@@ -620,6 +714,7 @@ import VMwareVCenterFeed from "./VMwareVCenterFeed";
 import HostFeed from "./HostFeed";
 import CloudResourceFeed from "./CloudResourceFeed";
 import ServiceFeed from "./ServiceFeed";
+import ServiceAINote from "./ServiceAINote";
 import MetricType from "./MetricType";
 import ProjectSCIM from "./ProjectSCIM";
 import ProjectSCIMLog from "./ProjectSCIMLog";
@@ -680,6 +775,9 @@ const AllModelTypes: Array<{
   SecurityCaseFeed,
   SecurityCaseNote,
   SecurityCaseTask,
+  SecurityCaseStepCheck,
+  SecurityCasePullRequest,
+  SecurityCaseAiAction,
   SecurityCaseEvidence,
   SecurityCasePriority,
   SecurityCaseStatus,
@@ -702,9 +800,14 @@ const AllModelTypes: Array<{
   DataSecurityFlow,
   DataSecurityIssue,
   DataSecurityIssueFeed,
+  DataSecurityIssuePullRequest,
+  DataSecurityIssueGroup,
+  DataSecurityAiProposal,
+  DataSecurityAiDecision,
   DataSecurityScan,
   DataSecurityCustomDataType,
   DataSecurityCheckSetting,
+  DataSecurityComplianceSetting,
   DataSecurityResidencyRule,
   DataSecuritySetting,
   DataAsset,
@@ -722,11 +825,22 @@ const AllModelTypes: Array<{
   DataAssetOwnerUser,
   DataAssetOwnerTeam,
   DataAssetOwnerRule,
+  DataPipelineOwnerUser,
+  DataPipelineOwnerTeam,
+  DataPipelineOwnerRule,
   DataAssetLabelRule,
   DataObservabilitySetting,
   DataAssetLineage,
   DataAlert,
   SecurityProtectedEntity,
+  SecurityUserErasureRequest,
+  SecurityBlock,
+  SecurityBlockEnforcement,
+  SecurityBlockCloudWaf,
+  SecurityBlocklistFeed,
+  SecurityBlocklistFeedFetch,
+  SecurityAutomaticResponsePolicy,
+  SecurityAutomaticResponseAction,
   SecurityEntityRisk,
   SecurityEntityCriticality,
   SecurityEventDestination,
@@ -770,6 +884,7 @@ const AllModelTypes: Array<{
 
   Monitor,
   MonitorSecret,
+  IncomingRequestSecret,
   MonitorStatus,
   MonitorCustomField,
   MonitorTemplate,
@@ -792,9 +907,16 @@ const AllModelTypes: Array<{
   IncidentNoteTemplate,
   IncidentPostmortemTemplate,
   IncidentPostmortemStatus,
+  IncidentPostmortemActionItem,
   Form,
   FormSubmission,
+  FormSubmissionFollower,
+  FormSubmissionMessage,
   FormDomain,
+  FormPrivateUser,
+  FormPrivateUserSession,
+  FormSSO,
+  FormOIDC,
 
   AlertState,
   Alert,
@@ -816,11 +938,13 @@ const AllModelTypes: Array<{
   AlertEpisodeFeed,
   AlertGroupingRule,
   AlertOnCallRule,
+  AlertOnCallRuleOwningTeam,
   AlertIncidentRule,
   AlertOwnerRule,
   AlertPrivacyRule,
   AlertLabelRule,
   AlertEpisodeOnCallRule,
+  AlertEpisodeOnCallRuleOwningTeam,
   AlertEpisodeOwnerRule,
   AlertEpisodePrivacyRule,
   AlertEpisodeLabelRule,
@@ -837,12 +961,15 @@ const AllModelTypes: Array<{
   IncidentEpisodePublicNote,
   IncidentGroupingRule,
   IncidentOnCallRule,
+  IncidentOnCallRuleOwningTeam,
   IncidentOwnerRule,
+  IncidentOwnerRuleOwningTeam,
   IncidentPrivacyRule,
   IncidentLabelRule,
   ScheduledMaintenanceOwnerRule,
   ScheduledMaintenanceLabelRule,
   IncidentEpisodeOnCallRule,
+  IncidentEpisodeOnCallRuleOwningTeam,
   IncidentEpisodeOwnerRule,
   IncidentEpisodePrivacyRule,
   IncidentEpisodeLabelRule,
@@ -856,6 +983,7 @@ const AllModelTypes: Array<{
   IncidentSla,
   ServiceLevelObjective,
   ServiceLevelObjectiveBurnRateRule,
+  ServiceLevelObjectiveErrorBudgetPolicyTier,
   ServiceLevelObjectiveOwnerUser,
   ServiceLevelObjectiveOwnerTeam,
   ServiceLevelObjectiveMonitorRule,
@@ -865,6 +993,8 @@ const AllModelTypes: Array<{
   IncidentReminderRule,
   AlertReminderRule,
   ScheduledMaintenanceReminderRule,
+  PublicNoteApprovalStep,
+  PublicNoteApprovalRequest,
 
   MonitorOwnerRule,
   MonitorLabelRule,
@@ -893,8 +1023,12 @@ const AllModelTypes: Array<{
   CephClusterLabelRule,
   StorageArrayOwnerRule,
   StorageArrayLabelRule,
+  XcpNgPoolOwnerRule,
+  XcpNgPoolLabelRule,
   VMwareVCenterOwnerRule,
   VMwareVCenterLabelRule,
+  VMwareHealthSetting,
+  VMwareHealthRuleOverride,
   RunbookOwnerRule,
   RunbookLabelRule,
   WorkflowOwnerRule,
@@ -905,6 +1039,8 @@ const AllModelTypes: Array<{
   MonitorStatusTimeline,
 
   File,
+  // Which records show each inline image (#11478).
+  ShownImage,
   Domain,
 
   StatusPageGroup,
@@ -934,12 +1070,10 @@ const AllModelTypes: Array<{
   BillingPaymentMethods,
   BillingInvoice,
 
-  GreenlockChallenge,
-  GreenlockCertificate,
-
   Workflow,
   WorkflowVariables,
   WorkflowLog,
+  WorkflowVersion,
   WorkflowOwnerTeam,
   WorkflowOwnerUser,
 
@@ -953,10 +1087,13 @@ const AllModelTypes: Array<{
   AutoRemediationDecision,
   AIPostmortemRule,
   ExternalMcpServer,
+  ExternalMcpToolReadOnlyMark,
   Runner,
   RunnerJob,
   RunnerOwnerTeam,
   RunnerOwnerUser,
+  TeamOwnerTeam,
+  TeamOwnerUser,
   RunbookVariable,
 
   ProjectSSO,
@@ -970,6 +1107,7 @@ const AllModelTypes: Array<{
   StatusPageSCIM,
 
   MonitorProbe,
+  MonitorNetworkDevice,
 
   MonitorOwnerTeam,
   MonitorOwnerUser,
@@ -987,7 +1125,10 @@ const AllModelTypes: Array<{
   PushNotificationLog,
   WorkspaceNotificationLog,
   WorkspaceLiveMessage,
+  WorkspacePublicNoteApprovalMessage,
   WorkspaceHomeChoice,
+  GuidedSetupRun,
+  OwnerNotificationDelivery,
   CallLog,
   EmailLog,
 
@@ -1032,8 +1173,12 @@ const AllModelTypes: Array<{
 
   GlobalConfig,
   InstanceHealthLog,
+  ServerEmailLog,
+  ProductFeedback,
   InstanceReceivingPeriod,
+  InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
+  InstanceSamlSigningKey,
 
   MonitorGroup,
   MonitorGroupOwnerTeam,
@@ -1082,8 +1227,10 @@ const AllModelTypes: Array<{
   // Code Repository
   CodeRepository,
   CodeRepositoryConnection,
+  CodeRepositoryMintedToken,
 
   ProbeOwnerTeam,
+  GlobalProbeSnmpTrapReport,
   ProbeOwnerUser,
 
   AIAgent,
@@ -1094,6 +1241,7 @@ const AllModelTypes: Array<{
   AIConversationMessage,
   AIRun,
   AIRunEvent,
+  AIRunRecording,
   AIInsight,
 
   LlmProvider,
@@ -1109,19 +1257,27 @@ const AllModelTypes: Array<{
   UserWebAuthn,
 
   TelemetryIngestionKey,
+  TelemetryIngestionKeyRefusal,
+  TelemetryIngestionTeamLabelBudget,
 
   TelemetryException,
   TelemetryExceptionActivity,
   TelemetrySourceMap,
+  TelemetryDsym,
   InventoryItem,
   InventoryItemCustomField,
   InventoryItemRelationship,
+  ServiceCustomField,
 
   TableView,
 
   // Dashboards
   Dashboard,
   DashboardDomain,
+  DashboardPrivateUser,
+  DashboardPrivateUserSession,
+  DashboardSSO,
+  DashboardOIDC,
   DashboardOwnerTeam,
   DashboardOwnerUser,
   DashboardPlaylist,
@@ -1130,6 +1286,7 @@ const AllModelTypes: Array<{
 
   WorkspaceSetting,
   WorkspaceNotificationRule,
+  WorkspaceNotificationRuleOwningTeam,
   VideoCallConnection,
   IncidentVideoCall,
   AlertVideoCall,
@@ -1142,6 +1299,7 @@ const AllModelTypes: Array<{
   DockerSwarmClusterFeed,
   CephClusterFeed,
   StorageArrayFeed,
+  XcpNgPoolFeed,
   PodmanHostFeed,
   ProxmoxClusterFeed,
   OpenStackCloudFeed,
@@ -1149,6 +1307,7 @@ const AllModelTypes: Array<{
   HostFeed,
   CloudResourceFeed,
   ServiceFeed,
+  ServiceAINote,
 
   MetricType,
 
@@ -1179,10 +1338,13 @@ const AllModelTypes: Array<{
   NetworkSnmpCredentialProfile,
   NetworkDeviceDiscoveryScan,
   NetworkDeviceDiscoveryImport,
+  MonitorTemplateChange,
   NetworkDeviceDiagnostic,
   PacketCapture,
   NetworkInterface,
   NetworkSite,
+  NetworkSiteOwnerTeam,
+  NetworkSiteOwnerUser,
   NetworkSiteType,
   NetworkEndpoint,
   NetworkSiteStatusTimeline,
@@ -1191,7 +1353,11 @@ const AllModelTypes: Array<{
   NetworkDeviceLinkRule,
   NetworkTopologySuppression,
   NetworkSiteAssignmentRule,
+  NetworkDeviceNamingRule,
   NetworkControllerConnection,
+  DeviceManagementConnection,
+  ManagedDevice,
+  ManagedDeviceApp,
   NetworkAddressName,
   DockerHostOwnerTeam,
   DockerHostOwnerUser,
@@ -1231,6 +1397,14 @@ const AllModelTypes: Array<{
   StorageArrayOwnerTeam,
   StorageArrayOwnerUser,
   StorageArrayResource,
+  StorageArrayConnection,
+  StorageArrayConnectionTest,
+  XcpNgPool,
+  XcpNgPoolOwnerTeam,
+  XcpNgPoolOwnerUser,
+  XcpNgResource,
+  XcpNgConnection,
+  XcpNgConnectionTest,
   VMwareVCenter,
   VMwareVCenterOwnerTeam,
   VMwareVCenterOwnerUser,
@@ -1239,6 +1413,7 @@ const AllModelTypes: Array<{
   Host,
   HostOwnerTeam,
   HostOwnerUser,
+  HostLogSession,
   HostCollectorConfig,
   HostCollectorConfigVersion,
   ServerlessFunction,
@@ -1249,7 +1424,19 @@ const AllModelTypes: Array<{
   CloudAccount,
   CloudAccountFeed,
   CloudBudget,
+  CloudCommitment,
+  CloudCostView,
+  CloudCostGroup,
+  CloudCostLineItem,
+  CloudRequiredTag,
+  CloudTagCoverageDay,
+  CloudTagFinding,
+  CloudTagSetting,
   CloudCostRecommendation,
+  CloudCostReport,
+  CloudCostSetting,
+  CloudOffHoursSchedule,
+  CloudSavingsAction,
   CloudConnection,
   CloudResource,
   CloudResourceOwnerTeam,
@@ -1281,6 +1468,9 @@ const AllModelTypes: Array<{
   RumSessionReplayView,
   RumSessionErasureRequest,
   RumSessionPin,
+  RumProductAnalyticsSavedView,
+  ProjectMilestone,
+  ProjectUserPreference,
   DeletedProject,
   MarketplaceSubscription,
   MarketplaceUsageReport,

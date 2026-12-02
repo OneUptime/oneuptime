@@ -5,6 +5,7 @@ Un formulario está abierto a cualquiera que tenga su enlace, y cada envío pued
 :::cards
 - [Compartir el enlace](#compartir-el-enlace): Cópialo, ábrelo y restablécelo cuando llegue demasiado lejos.
 - [Un enlace para cada plantilla](#un-enlace-para-cada-plantilla): Un marcador por caso, un solo formulario detrás de todos.
+- [Solo quienes inician sesión](#solo-quienes-inician-sesión): Invita a las personas que pueden abrir el formulario, o deja que tu inicio de sesión único les inicie la sesión.
 - [Dominios personalizados](#dominios-personalizados): Sirve el formulario en tu propio dominio, con un certificado gratuito.
 - [Qué protege un formulario](#qué-protege-un-formulario): Cada comprobación que pasa una solicitud, en orden.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada mensaje de la página del formulario, y qué hacer.
@@ -16,6 +17,7 @@ Un formulario está abierto a cualquiera que tenga su enlace, y cada envío pued
 | --- | --- |
 | **Estado** | **Acepta envíos** — si el enlace del formulario funciona. |
 | **Enlace para compartir** | Cada dirección en la que responde el formulario, cada una con **Copiar enlace**, y **Restablecer enlace**. |
+| **Quién puede abrir este formulario** | **Solo quienes inician sesión** — si solo las personas que eliges pueden abrir el formulario, una vez que inician sesión. |
 | **Después de enviar** | El **Mensaje de agradecimiento** que ven las personas cuando envían, bajo el número de lo que creó el formulario. |
 | **Más ajustes** | La **Lista de IP permitidas**, plegada hasta que la abras. |
 
@@ -28,6 +30,8 @@ La tarjeta **Enlace para compartir** enumera cada dirección en la que responde 
 - **Restablecer enlace** da al formulario un enlace nuevo, después de que lo confirmes. El enlace anterior deja de funcionar al momento y muestra el mensaje de no disponible, así que todas las personas con las que lo compartiste necesitan el nuevo. Úsalo cuando un enlace ha llegado más lejos de lo que debía. Los dominios personalizados del formulario no llevan clave, y siguen funcionando.
 
 Cualquiera que tenga el enlace puede abrir el formulario y enviarlo, sin una cuenta de OneUptime y sin iniciar sesión. Tener la sesión iniciada no cambia nada: OneUptime solo sabe quién envió por el nombre y el correo escritos en el formulario. Así que trata el enlace como un número de teléfono de tu equipo de guardia. Compártelo donde lo encontrarán las personas que deben usarlo — una página de la intranet, un runbook de soporte, un mensaje fijado en un chat — y no en un sitio web público, salvo que quieras envíos de cualquiera.
+
+Para que solo las personas que eliges abran y envíen el formulario, activa **Solo quienes inician sesión** — consulta [Solo quienes inician sesión](#solo-quienes-inician-sesión).
 
 El enlace lleva una clave aleatoria propia, no el ID del formulario. En una instalación autoalojada se sirve desde tu propio host de OneUptime, y solo funciona en la dirección que configuran `HTTP_PROTOCOL` y `HOST`: si se abre con otro nombre del servidor, o con su dirección IP, las solicitudes del formulario se rechazan como si vinieran de otro sitio web.
 
@@ -49,33 +53,46 @@ Después de un envío, la página dice "Gracias: tu respuesta se ha enviado." y 
 
 Una imagen en la descripción o el mensaje de agradecimiento del formulario se muestra a todos los que abren el enlace mientras el formulario está en **Acepta envíos**. Desactiva el formulario, o quita la imagen, y la imagen vuelve a ser privada, salvo que algo más que ve todo el mundo la siga conteniendo.
 
+## Solo quienes inician sesión
+
+Activa **Solo quienes inician sesión**, en **Quién puede abrir este formulario** de la página **Compartir** del formulario, para que solo las personas que eliges abran y envíen el formulario. Al activarlo se te pide que confirmes. Desde entonces, cada visitante encuentra primero una página de inicio de sesión, en el enlace del formulario y en cada dominio personalizado. Muestra el nombre del formulario y nada más: ni sus preguntas, ni sus plantillas, ni su logotipo, ni quién puede iniciar sesión. Una vez iniciada la sesión, el formulario indica quién la inició, con **Cerrar sesión** al lado.
+
+Abre **Usuarios privados** en el menú lateral del formulario para añadir por correo electrónico a las personas que pueden iniciar sesión. Cada una recibe por correo una invitación cuyo enlace le permite elegir una contraseña. El enlace funciona durante 24 horas, y **¿Olvidaste tu contraseña?** en la página de inicio de sesión envía uno nuevo. La tabla muestra quién está **Registrado**, qué invitación está en **Invitación enviada** y el **Último inicio de sesión** de cada uno. Quitar a alguien, o una contraseña nueva, cierra su sesión en todas partes en su siguiente solicitud.
+
+Abre **Inicio de sesión único** para que tu proveedor de identidad inicie la sesión de las personas, con SAML u OpenID Connect. Cada proveedor muestra los valores que debes pegar en tu proveedor de identidad. Quien tu proveedor de identidad deje entrar se convierte en usuario privado la primera vez que inicia sesión. Desactivar un proveedor, o eliminarlo, cierra la sesión de todos los que inició. **Requerir SSO para iniciar sesión** desactiva el inicio de sesión con contraseña: entonces todos inician sesión con inicio de sesión único, y a quien haya iniciado sesión con contraseña se le cierra en su siguiente solicitud.
+
+Una sesión dura hasta que pasa 30 días sin usarse. Sus cookies solo se envían con las solicitudes propias del formulario, así que ningún otro sitio puede abrir o enviar el formulario con ellas ni cerrar la sesión de nadie. Los intentos de inicio de sesión están limitados para cada dirección y cada cuenta, y las páginas de inicio de sesión y de contraseña olvidada responden igual tanto si una dirección puede iniciar sesión como si no.
+
+Un envío nombra solo el nombre y el correo escritos en el formulario, como en cualquier otro formulario, no el usuario privado que lo hizo. Una imagen de la descripción o del mensaje de agradecimiento del formulario sigue siendo pública en su dirección imposible de adivinar mientras el formulario acepta envíos, como en una página de estado que pide a sus visitantes iniciar sesión: así la cargan los navegadores de los usuarios privados.
+
+En OneUptime Cloud, el inicio de sesión único y **Requerir SSO para iniciar sesión** requieren el plan **Scale**. En la API, los usuarios privados y los proveedores de inicio de sesión único son registros propios: `/form-private-user`, `/form-sso` y `/form-oidc`, cada uno con permisos que llevan su nombre.
+
 ## Dominios personalizados
 
 De entrada, un formulario se sirve en su enlace, en la dirección propia de OneUptime. Para servirlo en un dominio tuyo, como `report.acme.com`, abre la página **Dominios personalizados** del formulario, justo después de **Compartir** en su menú lateral. Funciona como los [dominios personalizados de una página de estado](/docs/status-pages/branding-and-domains#dominios-personalizados).
 
 Poner el formulario en tu propio dominio lleva tres pasos, y solo los dos primeros son tuyos:
 
-1. **Añadir el dominio**: un subdominio y uno de tus dominios verificados.
-2. **Añadir su registro CNAME** en tu proveedor de DNS. El cuadro de diálogo **Configuración de DNS** se abre con el registro en cuanto añades el dominio.
+1. **Añadir el dominio**: escribe la dirección que la gente abrirá, como `report.acme.com`.
+2. **Añadir sus registros DNS** en tu proveedor de DNS. El cuadro de diálogo **Configuración de DNS** los muestra: un registro CNAME para la dirección y, la primera vez que el proyecto usa un dominio, un registro TXT que demuestra que el dominio es del proyecto.
 3. **El certificado SSL gratuito se emite automáticamente** en cuanto se encuentra el registro. No hay ningún botón que pulsar.
 
 Cuando el dominio funciona, la tarjeta **Enlace para compartir** lo muestra encima del enlace del formulario. Los dos abren el mismo formulario.
 
 ### Añadir un dominio
 
-Haz clic en **Crear Dominio de formulario**. El cuadro de diálogo es una sola página:
+Haz clic en **Añadir dominio personalizado**. El cuadro de diálogo pide una sola cosa:
 
-- **Subdominio**: solo la etiqueta, con el texto de ejemplo `report (leave blank for root)`. Escribe solo `report`, no el nombre de host completo. Déjalo vacío o escribe `@` para usar el dominio raíz.
-- **Dominio**: uno de los dominios verificados en **Ajustes del proyecto** > **Avanzado** > **Dominios**, donde demuestras con un registro TXT que un dominio es tuyo. El enlace **Añadir un dominio** junto al campo abre esa página en una pestaña nueva.
-- **Más campos**: plegado. Ábrelo solo para usar un certificado propio: activa **Subir certificado personalizado** y pega el **Certificado** y su **Clave privada del certificado**.
+- **Dominio**: la dirección completa que la gente abrirá, con el texto de ejemplo `report.example.com`. Un enlace pegado también funciona: solo se conserva su nombre de host. Para usar la raíz de un dominio, escribe el propio dominio.
+- **Más campos**: plegado. Ábrelo solo para usar un certificado propio: activa **Subir certificado personalizado** y pega el **Certificado** y su **Clave privada del certificado**. La clave se guarda cifrada y no se vuelve a mostrar. Un certificado y una clave que no se corresponden se rechazan, con el motivo bajo el campo que falla.
 
-Haz clic de nuevo en **Crear Dominio de formulario** para añadirlo. El cuadro de diálogo se cierra y se abre la **Configuración de DNS** del nuevo dominio. El nombre de un dominio y su formulario quedan fijos en cuanto se añade, así que **Editar** solo cambia su certificado: para cambiar cualquiera de los dos, añade el nuevo dominio y elimina el antiguo.
+Haz clic en **Continuar**. Si el proyecto ha verificado el dominio en el que está la dirección, en **Ajustes del proyecto** > **Avanzado** > **Dominios**, el dominio se añade y se abre su **Configuración de DNS**. Si no, OneUptime añade ese dominio al proyecto y la **Configuración de DNS** se abre también con su registro TXT, para que lo verifiques ahí mismo. El nombre de un dominio y su formulario quedan fijos en cuanto se añade, así que **Editar** solo cambia su certificado: para cambiar cualquiera de los dos, añade el nuevo dominio y elimina el antiguo. En un dominio que sirve tu propio certificado, **Clave privada del certificado** aparece vacía en el diálogo **Editar**: déjala en blanco para conservar la clave guardada, que es todo lo que necesita un certificado renovado con la misma clave, o pega una clave nueva. En un dominio con el certificado gratuito, activar **Subir certificado personalizado** pide la clave.
 
 Un dominio muestra una sola página de estado, un solo panel o un solo formulario, así que se rechaza un nombre que ya tenga cualquiera de ellos, en cualquier proyecto: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### Configuración de DNS y Comprobar ahora
 
-El cuadro de diálogo **Configuración de DNS** muestra el registro que debes añadir en tu proveedor de DNS, cada campo con un botón para copiarlo: **Tipo** `CNAME`, **Nombre** el dominio completo que añadiste, y **Valor** el registro CNAME de tu instalación. Para un dominio raíz, muchos proveedores de DNS no permiten un registro CNAME: usa en su lugar el registro ALIAS, ANAME o CNAME aplanado de tu proveedor, con el mismo valor.
+El cuadro de diálogo **Configuración de DNS** muestra cada registro que debes añadir en tu proveedor de DNS, cada campo con un botón para copiarlo: **Tipo** `CNAME`, **Nombre** el dominio completo que añadiste, y **Valor** el registro CNAME de tu instalación, después del registro TXT del dominio mientras el proyecto no lo haya verificado. Debajo de cada registro, **Comprobar ahora** dice lo que OneUptime buscó y lo que obtuvo. Para un dominio raíz, muchos proveedores de DNS no permiten un registro CNAME: usa en su lugar el registro ALIAS, ANAME o CNAME aplanado de tu proveedor, con el mismo valor.
 
 OneUptime comprueba cada dominio sin verificar cada 15 minutos, y cuando encuentra el registro pide el certificado gratuito de Let's Encrypt del dominio en esa misma comprobación. Para comprobarlo al momento, haz clic en **Comprobar ahora**. Mientras un dominio no funciona, su fila tiene una acción **Configuración de DNS** que abre el mismo cuadro de diálogo, donde **Comprobar ahora** también vuelve a pedir un certificado que falló o caducó, como mucho una vez por dominio cada 15 minutos. La renovación es automática, mucho antes de que caduque el certificado.
 
@@ -99,7 +116,7 @@ El servidor debe responder en el puerto 80, donde Let's Encrypt comprueba cada d
 
 ### Quién puede gestionar los dominios
 
-Los propietarios y administradores del proyecto, y cualquiera con **Edit Form**, pueden añadir los dominios de un formulario, comprobarlos, volver a emitir sus certificados y eliminarlos. También pueden hacerlo los permisos solo para los dominios de un formulario, como **Edit Form Domain**: la [Visión general de los formularios](/docs/forms/index#permisos) los enumera. Cualquiera que pueda leer un formulario ve sus dominios, su **Estado** y el registro en **Configuración de DNS**; para esas personas, **Comprobar ahora** y **Volver a emitir SSL** están bloqueados y dicen qué permiso necesitan. Una clave de API funciona igual en `/form-domain`: `verify-cname`, `order-ssl` y `reissue-ssl` necesitan **Edit Form Domain** o **Edit Form**.
+Los Propietarios del proyecto y Administradores del proyecto, y cualquiera con **Edit Form**, pueden añadir los dominios de un formulario, comprobarlos, volver a emitir sus certificados y eliminarlos. También pueden hacerlo los permisos solo para los dominios de un formulario, como **Edit Form Domain**: la [Visión general de los formularios](/docs/forms/index#permisos) los enumera. Cualquiera que pueda leer un formulario ve sus dominios, su **Estado** y el registro en **Configuración de DNS**; para esas personas, **Comprobar ahora** y **Volver a emitir SSL** están bloqueados y dicen qué permiso necesitan. Una clave de API funciona igual en `/form-domain`: `verify-cname`, `order-ssl` y `reissue-ssl` necesitan **Edit Form Domain** o **Edit Form**.
 
 ## Qué protege un formulario
 
@@ -120,13 +137,14 @@ Cada solicitud pasa estas comprobaciones, en este orden:
 2. Debe estar dentro de los límites de frecuencia.
 3. El formulario debe existir, estar en **Acepta envíos** y pertenecer a un proyecto con un plan que incluya formularios.
 4. Debe venir de una dirección de la **Lista de IP permitidas**, cuando el formulario tiene una.
-5. Un envío debe superar el captcha, cuando la instancia tiene el captcha activado.
-6. Cada respuesta debe estar dentro de los límites de tamaño y encajar con su pregunta — consulta [Crear un formulario](/docs/forms/building#límites-de-tamaño).
-7. Lo que forman las respuestas y los ajustes debe poder crearse: un incidente necesita una gravedad, un evento un fin posterior a su inicio.
-8. Un envío debe caber en la cuota por hora del formulario — consulta [Límites de frecuencia](#límites-de-frecuencia).
-9. Sus archivos deben caber en la cuota por hora de archivos del formulario, justo antes de guardarse.
+5. Debe venir de uno de los usuarios privados del formulario, con la sesión iniciada, cuando el formulario está configurado como **Solo quienes inician sesión** — consulta [Solo quienes inician sesión](#solo-quienes-inician-sesión).
+6. Un envío debe superar el captcha, cuando la instancia tiene el captcha activado.
+7. Cada respuesta debe estar dentro de los límites de tamaño y encajar con su pregunta — consulta [Crear un formulario](/docs/forms/building#límites-de-tamaño).
+8. Lo que forman las respuestas y los ajustes debe poder crearse: un incidente o una alerta necesita una gravedad, un evento un fin posterior a su inicio.
+9. Un envío debe caber en la cuota por hora del formulario — consulta [Límites de frecuencia](#límites-de-frecuencia).
+10. Sus archivos deben caber en la cuota por hora de archivos del formulario, justo antes de guardarse.
 
-El logotipo y el favicon de un formulario forman parte del formulario: se envían dentro de la respuesta que lo abre, en base64, solo una vez superadas las cuatro primeras comprobaciones, y nunca desde una dirección propia. Nadie puede obtenerlos sin el formulario, y ningún archivo puede obtenerse por su id a través de un formulario; los propios archivos siguen siendo privados. Un formulario muestra solo imágenes subidas en su propio proyecto: un archivo de otro proyecto se rechaza al guardar el formulario, y nunca se envía a su página.
+El logotipo y el favicon de un formulario forman parte del formulario: se envían dentro de la respuesta que lo abre, en base64, solo una vez superadas las cinco primeras comprobaciones, y nunca desde una dirección propia. Nadie puede obtenerlos sin el formulario, y ningún archivo puede obtenerse por su id a través de un formulario; los propios archivos siguen siendo privados. Un formulario muestra solo imágenes subidas en su propio proyecto: un archivo de otro proyecto se rechaza al guardar el formulario, y nunca se envía a su página.
 
 ### Lista de IP permitidas
 
@@ -188,6 +206,12 @@ Cada variable también lee su nombre antiguo, con `INCIDENT_FORM_` delante en lu
 
 Cuando tu instancia de OneUptime tiene hCaptcha activado, el formulario muestra un captcha, y un envío que no lo ha superado se rechaza. No hay un ajuste por formulario. Una instalación autoalojada activa el captcha con `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` y `CAPTCHA_SECRET_KEY` — los mismos ajustes que protegen el registro. Sin él, los límites de frecuencia y la lista de IP permitidas soportan la carga.
 
+### Análisis de malware
+
+Una instalación autoalojada puede hacer que ClamAV analice en busca de malware cada archivo que envían las personas antes de guardarlo: los archivos de un formulario y los que las personas suben con la sesión iniciada o con una clave de API. Configura `CLAMAV_HOST` (y `CLAMAV_PORT`, `3310` de forma predeterminada) con un daemon de ClamAV. Con Docker Compose, `COMPOSE_PROFILES=clamav` y `CLAMAV_HOST=clamav` en `config.env` inician el ClamAV incluido con OneUptime; con Helm, activa `clamav.enabled`. Un archivo que ClamAV marca se rechaza, indicando cuál, y no se guarda nada del envío. Mientras ClamAV no responde, todos los archivos se rechazan con "Ahora mismo no se pueden analizar los archivos en busca de virus, así que no se aceptaron. Vuelve a intentarlo en unos minutos." (503), así que ningún archivo se guarda sin revisar. Sin `CLAMAV_HOST`, los archivos no se analizan, como hasta ahora.
+
+El ClamAV incluido con OneUptime descarga sus firmas de `database.clamav.net` al arrancar y las mantiene al día: una conexión hacia fuera de tu red. En una red sin acceso a internet, apunta `CLAMAV_HOST` (`clamav.host` en el chart de Helm) a un daemon de ClamAV propio, que mantengas al día desde un espejo dentro de esa red: consulta [Instalación aislada (air-gapped)](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Solución de problemas
 
 :::details El enlace dice que el formulario no está disponible
@@ -220,6 +244,10 @@ Abre la página **Dominios personalizados** del formulario y lee la columna **Es
 El formulario no pide una gravedad, sus ajustes no nombran ninguna — o la que nombraban se eliminó — y su plantilla de incidente tampoco fija ninguna. Elige una gravedad en la página **Al enviar** del formulario. Consulta [Sin gravedad no hay incidente](/docs/forms/on-submit#cómo-un-envío-se-convierte-en-un-incidente).
 :::
 
+:::details Este formulario no puede crear una alerta porque no tiene gravedad
+El formulario de alertas no pide una gravedad, y sus ajustes no nombran ninguna — o la que nombraban se eliminó. Elige una gravedad en la página **Al enviar** del formulario. Consulta [Cómo un envío se convierte en una alerta](/docs/forms/on-submit#cómo-un-envío-se-convierte-en-una-alerta).
+:::
+
 :::details Se rechaza un envío
 El mensaje dice qué está mal: falta una respuesta obligatoria o solo tiene espacios, una respuesta es demasiado larga o no encaja con su pregunta, la dirección de correo no es una sola dirección normal, o una ventana de mantenimiento termina antes de empezar. "La verificación del captcha ha fallado. Vuelve a intentarlo." significa que no se superó el captcha, o que caducó: resuélvelo de nuevo. En una instalación autoalojada en la que todos los envíos fallan el captcha, comprueba que `CAPTCHA_SITE_KEY` y `CAPTCHA_SECRET_KEY` están ambos fijados.
 :::
@@ -237,7 +265,7 @@ Es así a propósito: los incidentes de un formulario se declaran ocultos, y los
 :::
 
 :::details No se avisó a nadie
-El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes y su plantilla, y lo que añadan tus reglas de guardia, como cualquier otro incidente. Sin ninguna de ellas, no se avisa a nadie. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes — por una etiqueta que el formulario siempre añade, por ejemplo.
+El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes y su plantilla, y lo que añadan tus reglas de guardia, como cualquier otro incidente; la alerta de un formulario, las políticas que nombran sus ajustes y lo que añadan tus reglas de guardia de alertas. Sin ninguna de ellas, no se avisa a nadie. Una alerta que empieza en un estado posterior, como **Reconocido**, no avisa a nadie, a propósito. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes o sus alertas — por una etiqueta que el formulario siempre añade, por ejemplo.
 :::
 
 ## Próximos pasos
@@ -246,4 +274,5 @@ El incidente de un formulario ejecuta las políticas de guardia que nombran sus 
 - [Visión general de los formularios](/docs/forms/index): Para qué sirven los formularios, los permisos y la API.
 - [Crear un formulario](/docs/forms/building): Las preguntas, las preguntas ocultas y las plantillas.
 - [Lo que crea un envío](/docs/forms/on-submit): El incidente o el evento que crea cada envío.
+- [Seguimiento de un envío](/docs/forms/follow-ups): Quienes envían siguen su solicitud, escriben a tu equipo y añaden a otras personas.
 :::

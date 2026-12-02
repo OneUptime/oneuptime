@@ -56,7 +56,7 @@ import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 
 /*
  * Single sign-on - SAML and OIDC for projects, status pages and the whole
- * instance, and "Require SSO for login" - is part of the Community Edition.
+ * instance, and "Require SSO to sign in" - is part of the Community Edition.
  * This suite proves it end to end at the model and permission level, in
  * EVERY deployment state:
  *
@@ -334,7 +334,7 @@ describe("single sign-on is part of the Community Edition", () => {
       });
 
       test.each(PROJECT_SSO_MODELS)(
-        "a project owner can create, read, update and delete %s",
+        "a Project Owner can create, read, update and delete %s",
         async (_name: string, modelType: ModelType) => {
           const owner: DatabaseCommonInteractionProps = withPermissions([
             Permission.ProjectOwner,
@@ -388,7 +388,7 @@ describe("single sign-on is part of the Community Edition", () => {
       );
 
       test.each(GLOBAL_SSO_MODELS)(
-        "a project owner who is not a master admin still cannot create %s",
+        "a Project Owner who is not a master admin still cannot create %s",
         (_name: string, modelType: ModelType) => {
           expect(() => {
             TablePermission.checkTableLevelPermissions(

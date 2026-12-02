@@ -39,7 +39,7 @@ flowchart TB
 | 裝有 OpenTelemetry Collector 的虛擬機器 | **主機** | 主機本身的指標與日誌。請參閱 [主機 OpenTelemetry Collector](/docs/telemetry/host-otel-collector) |
 | 你的應用程式使用的佇列與主題 | **佇列** | span，以及相同的雲端指標。請參閱 [佇列](/docs/telemetry/queues) |
 
-一個資源可能出現在多個地方。裝有 Collector 的虛擬機器是一台 **主機**，而它的平台指標（Hypervisor 看到的 CPU 點數、磁碟與網路）又讓它成為一個 **雲端資源**。SQS 佇列既是 **Queue**，也是 **雲端資源**。每個檢視顯示的是其資料來源所知道的內容。
+一個資源可能出現在多個地方。裝有 Collector 的虛擬機器是一台 **主機**，而它的平台指標（Hypervisor 看到的 CPU 點數、磁碟與網路）又讓它成為一個 **雲端資源**。SQS 佇列既是 **佇列**，也是 **雲端資源**。每個檢視顯示的是其資料來源所知道的內容。
 
 ## 開始之前
 
@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ CloudWatch 指標會透過一個取決於命名空間的維度指出其資源。
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ CloudWatch 指標會透過一個取決於命名空間的維度指出其資源。
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## 針對資源設定警示
 
+[已連線帳戶](/docs/telemetry/cloud-accounts)中的資源會在其 **建議** 分頁上取得 OneUptime 為其類型建議的監測器，每個都可一步建立。要針對它回報的其他任何指標設定警示：
+
 :::steps
 1. 開啟資源及其 **指標** 分頁，其中列出提供者回報的關於該資源的每個指標。
 2. 開啟一個指標，在指標瀏覽器中以圖表檢視它，圖表已依該資源篩選。
 3. 按一下 **從此檢視建立監測器**：監測器會監看這個資源的這個指標。
 :::
+
+Service Bus 命名空間按每個佇列和主題各回報一次指標，Event Hubs 命名空間按每個事件中樞各回報一次。在可以相加的地方，命名空間 **指標** 分頁中的列會顯示它們的總和，並在下方標示 **序列總和**。從該列建立的監測器讀取的也是總和，透過 API 或 Terraform 建立且未指定彙總方式的監測器也是如此。其他列標示 **序列平均值**，顯示的是平均佇列或事件中樞：延遲，以及在超過 3 小時的範圍內命名空間保有的量，例如等待中的訊息。
+
+連線會依狀態碼類別分別讀取 Container App 的請求，以區分其 5xx 回應；其請求的列也以同樣方式相加並顯示總和，從該列建立的監測器也是如此。
 
 > [!IMPORTANT]
 > 雲端監控會在測量時間之後幾分鐘才發布每個數值：依上面方式輪詢的 CloudWatch 為 10 到 20 分鐘，Azure Monitor 與 Cloud Monitoring 為幾分鐘。數值會依其測量時間儲存。請為根據這些指標的監測器設定比該延遲更長的時間範圍（CloudWatch 為 30 分鐘，其他為 15 分鐘），否則它看不到資料，永遠不會觸發。

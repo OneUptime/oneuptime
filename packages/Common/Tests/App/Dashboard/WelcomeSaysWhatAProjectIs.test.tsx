@@ -7,13 +7,7 @@ import {
   test,
 } from "@jest/globals";
 import "@testing-library/jest-dom";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import * as fs from "fs";
 import * as path from "path";
 import * as React from "react";
@@ -113,6 +107,9 @@ jest.mock("../../../UI/Utils/User", () => {
   return {
     __esModule: true,
     default: {
+      isLoggedIn: (): boolean => {
+        return true;
+      },
       isMasterAdmin: (): boolean => {
         return false;
       },
@@ -123,8 +120,13 @@ jest.mock("../../../UI/Utils/User", () => {
   };
 });
 
-import Welcome from "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome";
+import Welcome, {
+  WELCOME_PAGE_TITLE,
+  WELCOME_ROADMAP_STEPS,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome";
 import Route from "../../../Types/API/Route";
+import Permission from "../../../Types/Permission";
+import PermissionUtil from "../../../UI/Utils/Permission";
 
 const EXPLANATION: string =
   "A project holds your monitors, incidents, status pages and team.";
@@ -159,18 +161,28 @@ beforeEach(() => {
   activeLocale = EN;
   invitationsWaiting = 0;
   projectCreationDisabled = false;
+  PermissionUtil.setGlobalPermissions({
+    globalPermissions: [Permission.User],
+    projectIds: [],
+    _type: "UserGlobalAccessPermission",
+  });
 });
 
 afterEach(() => {
   cleanup();
+  PermissionUtil.setGlobalPermissions({
+    globalPermissions: [],
+    projectIds: [],
+    _type: "UserGlobalAccessPermission",
+  });
   showProjectModalMock.mockReset();
 });
 
 describe("with no project and no invitation", () => {
-  test("it says what a project is, under No projects", async () => {
+  test("it says what a project is, under Create your first project", async () => {
     await renderWelcome();
 
-    expect(emptyState()).toHaveTextContent("No projects");
+    expect(emptyState()).toHaveTextContent("Create your first project");
     expect(emptyState()).toHaveTextContent(EXPLANATION);
   });
 
@@ -192,12 +204,20 @@ describe("with no project and no invitation", () => {
     expect(dialog).toContain(`description="${EXPLANATION}"`);
   });
 
-  test("Create New Project still opens the dialog", async () => {
+  test("renders the inline Create Project form directly on Welcome instead of a dead-end modal button", async () => {
     await renderWelcome();
 
-    fireEvent.click(screen.getByTestId("create-new-project-button"));
-
-    expect(showProjectModalMock).toHaveBeenCalledTimes(1);
+    const inlineForm: HTMLElement = screen.getByTestId(
+      "welcome-create-project-form",
+    );
+    expect(inlineForm).toBeInTheDocument();
+    expect(
+      within(inlineForm).getByRole("button", { name: "Create Project" }),
+    ).toBeInTheDocument();
+    expect(
+      inlineForm.querySelector("#create-project-from input"),
+    ).not.toBeNull();
+    expect(showProjectModalMock).not.toHaveBeenCalled();
   });
 
   test("in German, the whole of it is German", async () => {
@@ -209,7 +229,12 @@ describe("with no project and no invitation", () => {
       "Ein Projekt enthält Ihre Monitore, Vorfälle, Statusseiten und Ihr Team.",
     );
     expect(emptyState()).toHaveTextContent(german);
-    expect(emptyState()).toHaveTextContent(String(DE["No projects"]));
+    expect(emptyState()).toHaveTextContent(
+      String(DE["Create your first project"]),
+    );
+    expect(String(DE["Create your first project"])).toBe(
+      "Erstes Projekt erstellen",
+    );
     expect(emptyState()).not.toHaveTextContent(EXPLANATION);
   });
 
@@ -239,6 +264,106 @@ describe("with no project and no invitation", () => {
   });
 });
 
+/*
+ * #9121: the page opened with no heading and no trail (`title={""}`,
+ * `breadcrumbLinks={[]}`), on "No projects", which read as a failed load,
+ * and a new server's admin met the server setup checklist above it as a
+ * second next step. It now has a heading and a trail, says "No projects
+ * yet", and Create Project is the one primary button: Home draws the server
+ * setup card above the quickstart that Create Project leads to.
+ */
+describe("one welcoming page with one next step", () => {
+  function primaryButtons(): Array<HTMLElement> {
+    return screen.getAllByRole("button").filter((button: HTMLElement) => {
+      return button.className.includes("bg-indigo-600");
+    });
+  }
+
+  test("it has a heading and a trail", async () => {
+    await renderWelcome();
+
+    expect(WELCOME_PAGE_TITLE).toBe("Welcome to OneUptime");
+    expect(
+      screen.getByRole("heading", { level: 1, name: WELCOME_PAGE_TITLE }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("navigation")).getByText(WELCOME_PAGE_TITLE),
+    ).toBeInTheDocument();
+  });
+
+  test("in German, the heading is German", async () => {
+    activeLocale = DE;
+    await renderWelcome();
+
+    expect(DE[WELCOME_PAGE_TITLE]).toBe("Willkommen bei OneUptime");
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: String(DE[WELCOME_PAGE_TITLE]),
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("Create Project is the only primary button", async () => {
+    await renderWelcome();
+
+    const primary: Array<HTMLElement> = primaryButtons();
+    expect(primary).toHaveLength(1);
+    expect(primary[0]).toHaveTextContent("Create Project");
+  });
+
+  test("with an invitation waiting, creating a project is not primary", async () => {
+    invitationsWaiting = 1;
+    await renderWelcome();
+
+    expect(primaryButtons()).toHaveLength(0);
+    expect(screen.getByTestId("create-new-project-button")).toHaveTextContent(
+      "Create Project",
+    );
+  });
+
+  test("the server setup checklist is not drawn here", () => {
+    const source: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome.tsx",
+      ),
+      "utf8",
+    );
+
+    expect(source).not.toContain("ServerSetupCard");
+    expect(source).not.toMatch(/title=\{""\}/);
+  });
+
+  test("every language has its own words for the heading and the empty state", () => {
+    const codes: Array<string> = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((file: string): boolean => {
+        return file.endsWith(".json") && file !== "en.json";
+      })
+      .map((file: string): string => {
+        return file.replace(/\.json$/, "");
+      });
+
+    for (const code of codes) {
+      const locale: LocaleData = readLocale(code);
+      for (const key of [WELCOME_PAGE_TITLE, "Create your first project"]) {
+        const translated: unknown = locale[key];
+        expect({ code, key, isText: typeof translated === "string" }).toEqual({
+          code,
+          key,
+          isText: true,
+        });
+        expect({ code, key, sameAsEnglish: translated === key }).toEqual({
+          code,
+          key,
+          sameAsEnglish: false,
+        });
+      }
+    }
+  });
+});
+
 describe("what did not change", () => {
   test("where only admins may create projects, it says to ask to join one", async () => {
     projectCreationDisabled = true;
@@ -257,8 +382,94 @@ describe("what did not change", () => {
 
     expect(screen.getByTestId("pending-invitations")).toBeInTheDocument();
     expect(document.getElementById("empty-state-no-projects")).toBeNull();
+    expect(screen.queryByTestId("welcome-roadmap")).toBeNull();
     expect(
       document.getElementById("create-project-alternative"),
     ).not.toBeNull();
+  });
+});
+
+describe("the three-stage onboarding roadmap", () => {
+  test("shows what follows project creation on the no-projects card", async () => {
+    await renderWelcome();
+
+    const roadmap: HTMLElement = screen.getByTestId("welcome-roadmap");
+    expect(roadmap).toBeInTheDocument();
+
+    for (const step of WELCOME_ROADMAP_STEPS) {
+      const item: HTMLElement = within(roadmap).getByTestId(
+        `welcome-roadmap-${step.key}`,
+      );
+      expect(item).toHaveTextContent(step.title);
+      expect(item).toHaveTextContent(step.description);
+    }
+  });
+
+  test("the welcome page and its cards span the full page width without narrow centring", async () => {
+    let container!: HTMLElement;
+    await act(async () => {
+      const rendered: ReturnType<typeof render> = render(
+        <Welcome
+          pageRoute={new Route("/dashboard/welcome")}
+          currentProject={null}
+          hasPaymentMethod={false}
+          onClickShowProjectModal={() => {
+            showProjectModalMock();
+          }}
+        />,
+      );
+      container = rendered.container;
+    });
+
+    const pageRoot: HTMLElement = container.firstElementChild as HTMLElement;
+    expect(pageRoot.className).toContain("max-w-full");
+    expect(pageRoot.className).not.toContain("mx-auto");
+    expect(pageRoot.className).not.toContain("max-w-7xl");
+
+    const card: HTMLElement = emptyState();
+    expect(card.className).toContain("w-full");
+    expect(card.className).not.toContain("mx-auto");
+    expect(card.className).not.toContain("max-w-3xl");
+  });
+
+  test("with pending invitations, the alternative create-project card spans the full width too", async () => {
+    invitationsWaiting = 1;
+    await renderWelcome();
+
+    const alternative: HTMLElement | null = document.getElementById(
+      "create-project-alternative",
+    );
+    expect(alternative).not.toBeNull();
+    expect(alternative!.className).toContain("w-full");
+    expect(alternative!.className).not.toContain("mx-auto");
+    expect(alternative!.className).not.toContain("max-w-3xl");
+  });
+
+  test("is translated in every non-English locale", () => {
+    const codes: Array<string> = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((file: string): boolean => {
+        return file.endsWith(".json") && file !== "en.json";
+      })
+      .map((file: string): string => {
+        return file.replace(/\.json$/, "");
+      });
+
+    for (const code of codes) {
+      const locale: LocaleData = readLocale(code);
+      for (const step of WELCOME_ROADMAP_STEPS) {
+        for (const key of [step.title, step.description]) {
+          const translated: unknown = locale[key];
+          expect({ code, key, isText: typeof translated === "string" }).toEqual(
+            { code, key, isText: true },
+          );
+          expect({ code, key, sameAsEnglish: translated === key }).toEqual({
+            code,
+            key,
+            sameAsEnglish: false,
+          });
+        }
+      }
+    }
   });
 });

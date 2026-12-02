@@ -12,6 +12,7 @@ import * as React from "react";
 import SloViewSideMenu from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/View/SideMenu";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import Icon from "../../../UI/Components/Icon/Icon";
 import {
   DESKTOP_WIDTH,
@@ -74,15 +75,20 @@ interface DetailPage {
 
 const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
   { title: "Overview", section: "Overview", path: SLO_PATH },
+  /*
+   * The monitors the SLO measures, right after its overview. They had a
+   * Configuration section of their own, holding nothing else, until #9216.
+   */
+  { title: "Monitors", section: "Overview", path: `${SLO_PATH}/monitors` },
   { title: "Metrics", section: "Overview", path: `${SLO_PATH}/metrics` },
+  {
+    title: "Monthly Report",
+    section: "Overview",
+    path: `${SLO_PATH}/monthly-report`,
+  },
   { title: "Incidents", section: "Activity", path: `${SLO_PATH}/incidents` },
   { title: "Alerts", section: "Activity", path: `${SLO_PATH}/alerts` },
   { title: "Feed", section: "Activity", path: `${SLO_PATH}/feed` },
-  {
-    title: "Monitors",
-    section: "Configuration",
-    path: `${SLO_PATH}/monitors`,
-  },
   {
     title: "Monitor Rules",
     section: "Rules",
@@ -94,9 +100,19 @@ const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
     path: `${SLO_PATH}/burn-rate-rules`,
   },
   {
+    title: "Error Budget Policy",
+    section: "Rules",
+    path: `${SLO_PATH}/error-budget-policy`,
+  },
+  {
     title: "Terraform",
     section: "Developer",
     path: `${SLO_PATH}/developer/terraform`,
+  },
+  {
+    title: "Crossplane",
+    section: "Developer",
+    path: `${SLO_PATH}/developer/crossplane`,
   },
   { title: "API", section: "Developer", path: `${SLO_PATH}/developer/api` },
   { title: "CLI", section: "Developer", path: `${SLO_PATH}/developer/cli` },
@@ -105,18 +121,23 @@ const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
     section: "Developer",
     path: `${SLO_PATH}/developer/ai-assistants`,
   },
-  { title: "Owners", section: "Management", path: `${SLO_PATH}/owners` },
-  { title: "Settings", section: "Management", path: `${SLO_PATH}/settings` },
+  { title: "Owners", section: "Advanced", path: `${SLO_PATH}/owners` },
+  { title: "Settings", section: "Advanced", path: `${SLO_PATH}/settings` },
   {
     title: "Audit Logs",
-    section: "Management",
+    section: "Advanced",
     path: `${SLO_PATH}/audit-logs`,
   },
-  { title: "Delete SLO", section: "Management", path: `${SLO_PATH}/delete` },
+  { title: "Delete SLO", section: "Advanced", path: `${SLO_PATH}/delete` },
 ];
 
 async function renderSloMenu(): Promise<void> {
-  await renderMenu(<SloViewSideMenu modelId={new ObjectID(SLO_ID)} />);
+  await renderMenu(
+    <SloViewSideMenu
+      modelId={new ObjectID(SLO_ID)}
+      sliType={SliType.MonitorUptime}
+    />,
+  );
 }
 
 describe("SLO detail side menu", () => {
@@ -129,31 +150,29 @@ describe("SLO detail side menu", () => {
     cleanup();
   });
 
-  test("places performance and activity before configuration, rules and management", async () => {
+  test("places performance and activity before rules and advanced, with no Configuration section (#9216)", async () => {
     await renderSloMenu();
 
     expect(sectionTitlesInOrder()).toEqual([
       "Overview",
       "Activity",
-      "Configuration",
       "Rules",
       "Developer",
-      "Management",
+      "Advanced",
     ]);
   });
 
   /*
-   * Overview and Activity are what an SLO's page is opened for. Its
-   * configuration, its rules and its management pages are set up once and
+   * Overview and Activity are what an SLO's page is opened for. Its rules
+   * and its advanced pages are set up once and
    * visited rarely, so they fold down to their titles, like every rarely
    * used section, and open by themselves on their own pages (below).
    */
   test.each([
     ["Overview", true],
     ["Activity", true],
-    ["Configuration", false],
     ["Rules", false],
-    ["Management", false],
+    ["Advanced", false],
   ])(
     "%s contains its intended destinations in order, and starts expanded: %s",
     async (section: string, expanded: boolean) => {
@@ -172,13 +191,13 @@ describe("SLO detail side menu", () => {
     },
   );
 
-  test("keeps all sixteen destinations unique and fully populated", async () => {
+  test("keeps all nineteen destinations unique and fully populated", async () => {
     await renderSloMenu();
 
     const hrefs: Array<string> = hrefsInMenu();
     const titles: Array<string> = titlesInMenu();
 
-    expect(hrefs).toHaveLength(16);
+    expect(hrefs).toHaveLength(19);
     expect(hrefs).toEqual(Array.from(new Set(hrefs)));
     expect(titles).toEqual(Array.from(new Set(titles)));
     expect(hrefs).toEqual(
@@ -242,12 +261,12 @@ describe("SLO detail side menu", () => {
     });
   });
 
-  test("keeps deletion last in Management with its danger hover treatment", async () => {
+  test("keeps deletion last in Advanced with its danger hover treatment", async () => {
     await renderSloMenu();
 
-    const managementLinks: Array<MenuLink> = linksIn("Management");
+    const advancedLinks: Array<MenuLink> = linksIn("Advanced");
 
-    expect(managementLinks[managementLinks.length - 1]).toEqual({
+    expect(advancedLinks[advancedLinks.length - 1]).toEqual({
       title: "Delete SLO",
       href: `${SLO_PATH}/delete`,
     });
@@ -289,11 +308,13 @@ function rowIconPaths(title: string): Array<string> {
  * "Create a new section for rules and have monitor rules there. The section
  * should be collapsed by default" (the maintainer). An SLO has two kinds of
  * rule: Monitor Rules attach the monitors it measures, and Burn Rate Rules
- * raise its alerts and declare its incidents. Both are written once and then
- * run by themselves, so they have a section of their own, Rules, folded down
- * to its title until opened - as a status page's Monitor Rules do
- * (StatusPageRulesMenu.test.tsx) - apart from the monitors themselves, which
- * stay under Configuration.
+ * raise its alerts and declare its incidents - and its Error Budget Policy
+ * says what the team does as its budget runs down. All three are written
+ * once and then run by themselves, so they have a section of their own,
+ * Rules, folded down to its title until opened - as a status page's Monitor
+ * Rules do (StatusPageRulesMenu.test.tsx) - apart from the monitors
+ * themselves, which sit in Overview, right after the Overview page (they had
+ * a Configuration section of their own until #9216).
  */
 describe("the SLO's Rules section", () => {
   beforeEach(() => {
@@ -305,18 +326,24 @@ describe("the SLO's Rules section", () => {
     cleanup();
   });
 
-  test("sits right after Configuration, which keeps only the monitors", async () => {
+  test("sits right after Activity, while the monitors sit in Overview, right after Overview", async () => {
     await renderSloMenu();
 
     const titles: Array<string> = sectionTitlesInOrder();
 
-    expect(titles.indexOf("Rules")).toBe(titles.indexOf("Configuration") + 1);
-    expect(linksIn("Configuration")).toEqual([
+    expect(titles.indexOf("Rules")).toBe(titles.indexOf("Activity") + 1);
+    expect(titles).not.toContain("Configuration");
+    expect(linksIn("Overview").slice(0, 2)).toEqual([
+      { title: "Overview", href: SLO_PATH },
       { title: "Monitors", href: `${SLO_PATH}/monitors` },
     ]);
     expect(linksIn("Rules")).toEqual([
       { title: "Monitor Rules", href: `${SLO_PATH}/monitor-rules` },
       { title: "Burn Rate Rules", href: `${SLO_PATH}/burn-rate-rules` },
+      {
+        title: "Error Budget Policy",
+        href: `${SLO_PATH}/error-budget-policy`,
+      },
     ]);
   });
 
@@ -340,15 +367,19 @@ describe("the SLO's Rules section", () => {
     }
   });
 
-  test("keeps each rule's icon: the funnel for Monitor Rules, the flame for Burn Rate Rules", async () => {
+  test("keeps each rule's icon: the funnel for Monitor Rules, the flame for Burn Rate Rules, the scale for Error Budget Policy", async () => {
     await renderSloMenu();
 
-    expect(iconCountIn("Rules")).toBe(2);
+    expect(iconCountIn("Rules")).toBe(3);
     expect(rowIconPaths("Monitor Rules")).toEqual(
       drawnIconPaths(IconProp.Filter),
     );
     expect(rowIconPaths("Burn Rate Rules")).toEqual(
       drawnIconPaths(IconProp.Fire),
+    );
+    // The icon of the tier model and of the feed's tier changes.
+    expect(rowIconPaths("Error Budget Policy")).toEqual(
+      drawnIconPaths(IconProp.Scale),
     );
   });
 
@@ -377,8 +408,8 @@ describe("the SLO's Rules section", () => {
     expect(sectionBody("Rules")).not.toHaveClass("invisible");
     expect(sectionBody("Rules")).toHaveClass("opacity-100");
     expect(sectionBody("Rules").className).not.toContain("max-h-");
-    expect(isExpanded("Configuration")).toBe(false);
-    expect(isExpanded("Management")).toBe(false);
+    expect(isExpanded("Developer")).toBe(false);
+    expect(isExpanded("Advanced")).toBe(false);
     expect(isExpanded("Overview")).toBe(true);
 
     fireEvent.click(sectionToggle("Rules"));
@@ -390,8 +421,9 @@ describe("the SLO's Rules section", () => {
   test.each([
     { title: "Monitor Rules", path: `${SLO_PATH}/monitor-rules` },
     { title: "Burn Rate Rules", path: `${SLO_PATH}/burn-rate-rules` },
+    { title: "Error Budget Policy", path: `${SLO_PATH}/error-budget-policy` },
   ])(
-    "$title opens Rules by itself, and leaves Configuration folded",
+    "$title opens Rules by itself, and leaves Developer and Advanced folded",
     async (page: { title: string; path: string }) => {
       goTo(page.path);
       await renderSloMenu();
@@ -399,8 +431,8 @@ describe("the SLO's Rules section", () => {
       expect(isExpanded("Rules")).toBe(true);
       expect(sectionBody("Rules")).not.toHaveClass("invisible");
       expect(activeLinkTitles()).toEqual([page.title]);
-      expect(isExpanded("Configuration")).toBe(false);
-      expect(isExpanded("Management")).toBe(false);
+      expect(isExpanded("Developer")).toBe(false);
+      expect(isExpanded("Advanced")).toBe(false);
     },
   );
 
@@ -414,15 +446,15 @@ describe("the SLO's Rules section", () => {
 
     expect(isExpanded("Rules")).toBe(true);
     expect(sectionBody("Rules")).not.toHaveClass("invisible");
-    expect(isExpanded("Configuration")).toBe(false);
-    expect(isExpanded("Management")).toBe(false);
+    expect(isExpanded("Developer")).toBe(false);
+    expect(isExpanded("Advanced")).toBe(false);
   });
 
-  test("stays folded on the Monitors page, which opens Configuration", async () => {
+  test("stays folded on the Monitors page, which sits in the open Overview", async () => {
     goTo(`${SLO_PATH}/monitors`);
     await renderSloMenu();
 
-    expect(isExpanded("Configuration")).toBe(true);
+    expect(isExpanded("Overview")).toBe(true);
     expect(activeLinkTitles()).toEqual(["Monitors"]);
     expect(isExpanded("Rules")).toBe(false);
   });
@@ -446,5 +478,73 @@ describe("the SLO's Rules section", () => {
 
     expect(mobileSummaryText()).toContain("Rules / Monitor Rules");
     expect(mobileSummaryText()).not.toContain("Configuration");
+  });
+});
+
+/*
+ * A request or metric SLO has no monitors to list and no monitor rules to
+ * attach them: the menu only shows Monitors (in Overview) and Monitor Rules
+ * once the SLO is known to be a Monitor Uptime SLO, avoiding loading flicker
+ * on Request/Metric SLOs while sliType is still loading.
+ */
+describe("the side menu of a request, metric, or loading SLO", () => {
+  beforeEach(() => {
+    setViewportWidth(DESKTOP_WIDTH);
+    goTo(SLO_PATH);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  test.each([
+    SliType.RequestSuccess,
+    SliType.RequestLatency,
+    SliType.Metric,
+    null,
+    undefined,
+  ])(
+    "an SLO measuring %s does not flash Monitors or Monitor Rules",
+    async (sliType: SliType | null | undefined) => {
+      await renderMenu(
+        <SloViewSideMenu modelId={new ObjectID(SLO_ID)} sliType={sliType} />,
+      );
+
+      expect(sectionTitlesInOrder()).toEqual([
+        "Overview",
+        "Activity",
+        "Rules",
+        "Developer",
+        "Advanced",
+      ]);
+      expect(titlesInMenu()).not.toContain("Monitors");
+      expect(titlesInMenu()).not.toContain("Monitor Rules");
+      expect(linksIn("Rules")).toEqual([
+        {
+          title: "Burn Rate Rules",
+          href: `${SLO_PATH}/burn-rate-rules`,
+        },
+        {
+          title: "Error Budget Policy",
+          href: `${SLO_PATH}/error-budget-policy`,
+        },
+      ]);
+    },
+  );
+
+  test("a Monitor Uptime SLO lists Monitors and Monitor Rules", async () => {
+    await renderMenu(
+      <SloViewSideMenu
+        modelId={new ObjectID(SLO_ID)}
+        sliType={SliType.MonitorUptime}
+      />,
+    );
+
+    expect(linksIn("Overview")[1]).toEqual({
+      title: "Monitors",
+      href: `${SLO_PATH}/monitors`,
+    });
+    expect(titlesInMenu()).toContain("Monitors");
+    expect(titlesInMenu()).toContain("Monitor Rules");
   });
 });

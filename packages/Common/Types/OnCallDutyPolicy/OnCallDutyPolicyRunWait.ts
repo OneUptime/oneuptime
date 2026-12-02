@@ -1,3 +1,4 @@
+import OneUptimeDate from "../Date";
 import WorkingHours from "./WorkingHours";
 
 /*
@@ -38,6 +39,13 @@ export const ON_CALL_POLICY_RUN_WAITING_MESSAGE_START: string = "Waiting. ";
 export const ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START: string =
   "Waiting for OneUptime AI. ";
 
+// What every waiting run's message says after why it waits.
+const PAGING_STARTS: string = "Paging starts ";
+
+// How a run OneUptime AI holds ends its message, and how every other ends it.
+const UNLESS_ONEUPTIME_AI_RESOLVES_THIS: string = " unless it resolves this.";
+const SENTENCE_END: string = ".";
+
 export function getOnCallPolicyRunWaitingMessage(data: {
   pagingStartsAt: Date;
   // The zone the moment is told in: the rule's. UTC without one.
@@ -54,14 +62,144 @@ export function getOnCallPolicyRunWaitingMessage(data: {
   });
 
   if (data.isWaitingForOneUptimeAI) {
-    return `${ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START}Paging starts ${moment} unless it resolves this.`;
+    return `${ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START}${PAGING_STARTS}${moment}${UNLESS_ONEUPTIME_AI_RESOLVES_THIS}`;
   }
 
   const start: string = data.isWaitingForWorkingHours
     ? ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START
     : ON_CALL_POLICY_RUN_WAITING_MESSAGE_START;
 
-  return `${start}Paging starts ${moment}.`;
+  return `${start}${PAGING_STARTS}${moment}${SENTENCE_END}`;
+}
+
+/*
+ * WHY A WAITING RUN WAITS, READ BACK FROM ITS MESSAGE (#7552).
+ *
+ * The run's message is written in English for every reader - its record's
+ * feed, its Slack and Microsoft Teams message - and the Execution Logs
+ * table drew it as it was: English on a German or a Persian page, and on
+ * an Arabic or Persian one laid out right to left, its full stop first and
+ * "(Europe/London)" turned round. The table now words the line itself from
+ * the run: why it waits, read here, and when paging starts, from the run's
+ * own pagingStartsAt in the reader's date and time. A message that is not
+ * one of these three, whole - a caller's own, a line written some other
+ * way - reads null, and is drawn as written, set apart.
+ */
+export enum OnCallPolicyRunWaitReason {
+  // An on-call rule that pages only during working hours holds it.
+  WorkingHours = "WorkingHours",
+  // OneUptime AI holds it while it works, unless it resolves the record.
+  OneUptimeAI = "OneUptimeAI",
+  // Any other hold: a caller that named the moment.
+  Other = "Other",
+}
+
+const WAITING_MESSAGE_SHAPES: ReadonlyArray<{
+  start: string;
+  end: string;
+  reason: OnCallPolicyRunWaitReason;
+}> = [
+  {
+    start: ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START,
+    end: UNLESS_ONEUPTIME_AI_RESOLVES_THIS,
+    reason: OnCallPolicyRunWaitReason.OneUptimeAI,
+  },
+  {
+    start: ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START,
+    end: SENTENCE_END,
+    reason: OnCallPolicyRunWaitReason.WorkingHours,
+  },
+  {
+    start: ON_CALL_POLICY_RUN_WAITING_MESSAGE_START,
+    end: SENTENCE_END,
+    reason: OnCallPolicyRunWaitReason.Other,
+  },
+];
+
+/*
+ * Why a waiting run waits, from its message as
+ * getOnCallPolicyRunWaitingMessage writes it - its start, "Paging starts ",
+ * a moment, and its end - or null for any other message.
+ */
+export function readOnCallPolicyRunWaitReason(
+  statusMessage: string | null | undefined,
+): OnCallPolicyRunWaitReason | null {
+  const message: string = (statusMessage || "").trim();
+
+  for (const shape of WAITING_MESSAGE_SHAPES) {
+    const opening: string = `${shape.start}${PAGING_STARTS}`;
+
+    if (
+      message.length > opening.length + shape.end.length &&
+      message.startsWith(opening) &&
+      message.endsWith(shape.end)
+    ) {
+      return shape.reason;
+    }
+  }
+
+  return null;
+}
+
+/*
+ * WHEN A RUN THAT WAITS COMES DUE (issue #6708).
+ *
+ * One reading of a waiting run's moment (pagingStartsAt) for the worker
+ * deciding the run pages now (isOnCallPolicyRunWaitOver) and for the page
+ * it then starts, timed from the moment it was due
+ * (getOnCallPolicyRunPagingDueAt, notification.time_to_send): the worker
+ * runs once a minute, so a run is started up to a minute after its moment
+ * - and longer when the worker fell behind - and that lateness is the
+ * platform's, so its page is timed from the moment, not from the tick.
+ */
+export interface OnCallPolicyRunWaitMoment {
+  pagingStartsAt?: Date | string | null | undefined;
+  now: Date;
+}
+
+/*
+ * Whether a waiting run's moment has come at `now`, as the worker has
+ * always decided it: its moment is not after now, counted in whole
+ * seconds. A run with no moment, or one that is no moment, pages at once.
+ */
+export function isOnCallPolicyRunWaitOver(
+  data: OnCallPolicyRunWaitMoment,
+): boolean {
+  if (!data.pagingStartsAt) {
+    return true;
+  }
+
+  return !OneUptimeDate.isAfter(
+    OneUptimeDate.fromString(data.pagingStartsAt),
+    data.now,
+  );
+}
+
+/*
+ * The moment a run that waited was due to page: its moment, once that has
+ * come (isOnCallPolicyRunWaitOver) - however late the worker got to it -
+ * and `now` for a run started before it, its hold ended early by a rule
+ * that now matches its record (WaitingRunsOnRecordChange) or by OneUptime
+ * AI handing it off, and for a run with no moment, or one that is no
+ * moment. Never after `now`: a moment a little ahead - two servers' clocks
+ * apart, or a later millisecond of the same second - is now.
+ */
+export function getOnCallPolicyRunPagingDueAt(
+  data: OnCallPolicyRunWaitMoment,
+): Date {
+  const pagingStartsAt: Date | null = data.pagingStartsAt
+    ? OneUptimeDate.fromString(data.pagingStartsAt)
+    : null;
+
+  if (
+    !pagingStartsAt ||
+    isNaN(pagingStartsAt.getTime()) ||
+    pagingStartsAt.getTime() > data.now.getTime()
+  ) {
+    return new Date(data.now.getTime());
+  }
+
+  return new Date(pagingStartsAt.getTime());
 }
 
 // Whether a waiting run's message says OneUptime AI holds it.

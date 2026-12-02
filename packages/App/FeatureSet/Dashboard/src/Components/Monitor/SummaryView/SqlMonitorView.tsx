@@ -1,9 +1,11 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import SqlMonitorResponse from "Common/Types/Monitor/SqlMonitor/SqlMonitorResponse";
 import React, { FunctionComponent, ReactElement } from "react";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
   SummaryFact,
@@ -12,6 +14,8 @@ import {
 } from "./SummaryFacts";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -33,7 +37,7 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
 
   const scalarValue: string =
     sqlResponse?.scalarValue === null || sqlResponse?.scalarValue === undefined
-      ? "-"
+      ? EMPTY_VALUE_MARK
       : String(sqlResponse.scalarValue);
 
   const probeAttempts: Array<ProbeAttempt> =
@@ -45,7 +49,7 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
   return (
     <SummaryView dataTestId="sql-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(
@@ -57,7 +61,7 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
           value={
             sqlResponse?.rowCount === null ||
             sqlResponse?.rowCount === undefined
-              ? "-"
+              ? undefined
               : sqlResponse.rowCount.toString()
           }
         />
@@ -73,7 +77,11 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
         <SummaryFact isWide={true} title="Value" value={scalarValue} />
         <SummaryFact
           title="Execution Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         <SummaryFact
           title="Monitored At"
@@ -82,7 +90,7 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.probeMonitorResponse.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {sqlResponse?.queryError || props.probeMonitorResponse.failureCause ? (
@@ -90,9 +98,13 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
             isWide={true}
             title="Error"
             value={
-              sqlResponse?.queryError ||
-              props.probeMonitorResponse.failureCause?.toString() ||
-              "-"
+              <ProbeMessageLine
+                message={
+                  sqlResponse?.queryError ||
+                  props.probeMonitorResponse.failureCause?.toString() ||
+                  ""
+                }
+              />
             }
           />
         ) : (
@@ -137,9 +149,11 @@ const SqlMonitorView: FunctionComponent<ComponentProps> = (
                             {columnName}
                           </td>
                           <td className="px-4 py-2 text-sm text-gray-900 font-mono break-all">
-                            {cellValue === null || cellValue === undefined
-                              ? "-"
-                              : String(cellValue)}
+                            {cellValue === null || cellValue === undefined ? (
+                              <TableEmptyValue />
+                            ) : (
+                              String(cellValue)
+                            )}
                           </td>
                         </tr>
                       );

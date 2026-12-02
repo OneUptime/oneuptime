@@ -1,4 +1,4 @@
-# Kontinuerlig profilering
+# Profiler
 
 Kontinuerlig profilering viser, hvad din applikation bruger CPU-tid og hukommelse på, funktion for funktion. OneUptime stiller et **Pyroscope-kompatibelt indlæsnings-API** til rådighed, så alt, der kan sende til en Pyroscope-server (Grafana Alloys eBPF-profiler eller et Pyroscope-SDK til dit sprog), kan sende til OneUptime, og du aflæser resultatet som flammegrafer ved siden af dine logs, metrikker og spor.
 
@@ -11,7 +11,7 @@ Kontinuerlig profilering viser, hvad din applikation bruger CPU-tid og hukommels
 
 ## Sådan virker det
 
-En profiler tager stikprøver af dine processer og uploader en profil med få sekunders mellemrum til OneUptimes endpoint `/pyroscope` med din indtagelsesnøgle. OneUptime gemmer hver profil under den tjeneste, den nævner, og tegner den som en flammegraf under **Ydeevneprofiler**.
+En profiler tager stikprøver af dine processer og uploader en profil med få sekunders mellemrum til OneUptimes endpoint `/pyroscope` med din indtagelsesnøgle. OneUptime gemmer hver profil under den tjeneste, den nævner, og tegner den som en flammegraf under **Profiler**.
 
 ```mermaid title="Sådan når profiler frem til OneUptime"
 flowchart TB
@@ -35,11 +35,11 @@ Du skal bruge en telemetri-indtagelsesnøgle af typen **Server**. Hvis du ikke h
 
 Gå til **Produkter → Projektindstillinger**, åbn **Telemetri og APM** i sidemenuen, og vælg **Indtagelsesnøgler**.
 
-![Siden med telemetri-indtagelsesnøgler i projektindstillingerne](/docs/static/images/TelemetryIngestionKeys.png)
+![Listen »Indtagelsesnøgler«, med »Opret indtagelsesnøgle« fremhævet](screen:ingestion-keys)
 
 ### Opret en nøgle
 
-Klik på **Opret ingestion-nøgle**. Dialogen har allerede nøglens navn udfyldt og **Server** valgt (den slags nøgle, en applikation eller en collector sender med), så klik på **Opret ingestion-nøgle** for at oprette den, eller omdøb den først.
+Klik på **Opret indtagelsesnøgle**. Dialogen har allerede nøglens navn udfyldt og **Server** valgt (den slags nøgle, en applikation eller en collector sender med), så klik på **Opret indtagelsesnøgle** for at oprette den, eller omdøb den først.
 
 ### Kopiér hemmeligheden
 
@@ -270,7 +270,7 @@ Et gyldigt token giver `200` med `{"valid": true, ...}`, og dets `keyType` skal 
 
 ### Åbn profilsiden
 
-Gå i OneUptime-dashboardet til **Produkter → Ydeevneprofiler**. Med Alloys indsamlingsinterval på 15 sekunder (eller SDK'ernes uploadinterval på 10 til 15 sekunder) vises de første profiler og deres flammegrafer inden for et minut eller to, efter at agenten er startet.
+Gå i OneUptime-dashboardet til **Produkter → Profiler**. Med Alloys indsamlingsinterval på 15 sekunder (eller SDK'ernes uploadinterval på 10 til 15 sekunder) vises de første profiler og deres flammegrafer inden for et minut eller to, efter at agenten er startet.
 
 ### Tjek tjenesten
 
@@ -283,13 +283,26 @@ For .NET-profileren skal du sætte `DD_TRACE_DEBUG=1` på applikationen i et min
 
 ## Udforsk profiler i OneUptime
 
-**Produkter → Ydeevneprofiler** åbner Profileren på dens **Oversigt**. Den svarer med ord før noget diagram: hvor tiden går hen ("I checkout gik 42% af CPU-tid til JSON.parse.") og, når den travleste funktion tilhører et bibliotek eller runtime, den funktion i din egen kode, der tager mest, med den biblioteks- og runtimekode, den kalder. Øverst vælger du en tjeneste, en profiltype, den har data for (**CPU-tid**, **Vægur-tid**, **Hukommelse**, **Allokeringer**, **Låse** eller **Goroutines**, eller en type under **Flere profiltyper**), og et tidsvindue.
+**Produkter → Profiler** åbner Profileren på dens **Oversigt**. Den svarer med ord før noget diagram: hvor tiden går hen ("I checkout gik 42% af CPU-tid til JSON.parse.") og, når den travleste funktion tilhører et bibliotek eller runtime, den funktion i din egen kode, der tager mest, med den biblioteks- og runtimekode, den kalder. Øverst vælger du en tjeneste, en profiltype, den har data for (**CPU-tid**, **Vægur-tid**, **Hukommelse**, **Allokeringer**, **Låse** eller **Goroutines**, eller en type under **Flere profiltyper**), og et tidsvindue.
 
 | Kort | Hvad det viser |
 | --- | --- |
 | **Hvor CPU-tiden går hen** | Alle profiler i tidsvinduet, samlet i én flammegraf. Jo bredere en ramme er, jo større er dens andel. Klik på en ramme for at zoome ind. |
 | **Funktioner** | De funktioner, der tager mest, sorteret efter **Egen** (tiden i funktionens egen kode), **Total** (med alt det, den kalder) eller **Din kode** (dine egne funktioner, hver med den biblioteks- og runtimekode, den kalder: den tid, en ændring af dem kan vinde tilbage). |
-| **Profilerede tjenester** | Alle profilerede tjenester, travleste først. Kernetråde, som eBPF-profileren sampler, skjules. |
+| **Profilerede tjenester** | Alle profilerede tjenester, travleste først, hver med hvor dens egen tid går hen: dens egen kode, der tager mest. Med flere tjenester og ingen valgt kommer dette kort først. Kernetråde, som eBPF-profileren sampler, skjules. |
+
+### Sådan læser du en flamegraf
+
+En flamegraf samler alle profiler i tidsvinduet i ét billede. Hver bjælke er en funktion: jo bredere den er, jo større er dens andel af tiden, og bjælkerne under den er de funktioner, den kalder. **Sådan læser du den**, ved siden af grafens titel, forklarer det på siden.
+
+- **Egen** er tiden i en funktions egen kode, og **Total** lægger alt det til, den kalder. En bred bjælke med lidt under sig gør selv arbejdet: start der.
+- Farverne viser, hvis kode en bjælke er: **Din kode** (orange), **Bibliotek** (blå), **Køretid** (grå), **System** (lilla) og **Ingen symboler** (lysegrå). Listen ved siden af grafen bruger de samme ord.
+- En bjælke viser en funktions korte navn, fx `aggregate.(*Builder).Sum`. Hold markøren over den for at se det fulde navn, filen og andelene egen og total.
+- Klik på en bjælke for at zoome ind, og tryk på Esc for at zoome ud igen.
+
+### Kode uden symboler
+
+Native kode bygget uden symboler når kun profileren som adresser, fx `0x270675`. Flamegrafen samler dem i én bjælke **Ingen symboler** under den funktion, der kaldte dem, og viser under grafen, hvor meget af den der mangler symboler. For at se funktionerne ved navn skal du beholde binærfilens symboler: fjern dem ikke (for Go: udelad `-ldflags="-s -w"`; for C, C++ og Rust: byg med fejlsøgningsinformation), eller installer dens pakke med fejlsøgningssymboler, der hvor profileren kører.
 
 ### Sammenlign to tidsvinduer
 
@@ -309,7 +322,7 @@ Når en funktion i din egen kode tager mindst 5 % af profilens tid eller hukomme
 | --- | --- |
 | **Flammegraf** | Hver bjælke er en funktion i kaldstakken, og dens bredde er proportional med den tid eller de ressourcer, den brugte. Klik på en funktion for at zoome ind og se dens kaldere og kaldte funktioner. |
 | **Top functions** | Profilens funktioner, sorteret efter egen eller samlet tid. **Kun min kode** skjuler biblioteksframes. |
-| **Diff vs. baseline** | Profilen sammenlignet med en tidligere periode (**vs. for 1 time siden**, **vs. i går** eller **vs. sidste uge**), med funktionerne under **Størst forværring** og **Størst forbedring**. |
+| **Forskel fra baseline** | Profilen sammenlignet med en tidligere periode (**vs. for 1 time siden**, **vs. i går** eller **vs. sidste uge**), med funktionerne under **Størst forværring** og **Størst forbedring**. |
 
 **Download pprof** gemmer profilen til lokale værktøjer som `go tool pprof`.
 
@@ -319,7 +332,7 @@ Når en profil bærer trace- og span-ID'er (for eksempel som sample-labels `trac
 
 Et spans fane **Profilsamples** indeholder også de samples, der er knyttet til de spans, der ligger under det, fordi profilere ofte tilskriver en anmodnings CPU-tid et underordnet span frem for selve anmodningens span.
 
-Et spors side linker også til Profileren for sporets tjeneste i de 15 minutter før og efter, når tjenesten blev profileret dengang, og siden **Ydeevneprofiler** for en tjeneste eller en vært åbner Profileren for den tjeneste eller vært.
+Et spors side linker også til Profileren for sporets tjeneste i de 15 minutter før og efter, når tjenesten blev profileret dengang, og siden **Profiler** for en tjeneste eller en vært åbner Profileren for den tjeneste eller vært.
 
 ## Find og ret langsom kode med AI
 
@@ -332,7 +345,7 @@ En funktion i din egen kode gemmes, når dens tjeneste har sendt mindst 500 samp
 
 ### Slå det til
 
-**Produkter → Ydeevneprofiler → AI → Indstillinger** rummer kontakten **Find og ret langsom kode**, der er slået til for nye projekter. Er **Aktivér AI** slået fra, findes langsom kode stadig, men OneUptime AI gør intet med den. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
+**Produkter → Profiler → AI → Indstillinger** rummer kontakten **Find og ret langsom kode**, der er slået til for nye projekter. Er **Aktivér AI** slået fra, findes langsom kode stadig, men OneUptime AI gør intet med den. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
 OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
@@ -350,8 +363,8 @@ Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den 
 
 ### Se, hvad den gjorde
 
-- **Produkter → Ydeevneprofiler → AI → Indsigter** viser den fundne langsomme kode, hvert fund med sine beviser og **Åbn i Profiler**.
-- **Produkter → Ydeevneprofiler → AI → Protokoller** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt.
+- **Produkter → Profiler → AI → Indsigter** viser den fundne langsomme kode, hvert fund med sine beviser og **Åbn i Profiler**.
+- **Produkter → Profiler → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
 - I Kode siger opgaven, at OneUptime startede den, med et link til dens fund, og pull requesten siger, hvorfor den blev åbnet.
 
 ## Dataopbevaring

@@ -11,6 +11,7 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
 import GitHubUtil, {
   GitHubBranchInfo,
   GitHubFileContent,
+  GitHubPullRequestMerge,
 } from "../GitHub/GitHub";
 import GitHubInstallationBinding from "../GitHub/GitHubInstallationBinding";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
@@ -20,12 +21,12 @@ import {
   CodeHost,
   CodeHostCapability,
 } from "../../../../Types/CodeRepository/CodeHost";
-import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import ObjectID from "../../../../Types/ObjectID";
 import CodeHostHttp, {
   CodeHostHttpError,
   CodeHostTransport,
 } from "./CodeHostHttp";
+import AzureDevOpsApi from "./AzureDevOpsApi";
 import ForgejoApi from "./ForgejoApi";
 import GitLabApi from "./GitLabApi";
 import GitSmartHttp from "./GitSmartHttp";
@@ -37,6 +38,7 @@ import {
   CodeHostPullRequestState,
 } from "./CodeHostTypes";
 import * as crypto from "crypto";
+import { CODE_HOST_REPOSITORY_SELECT } from "./CodeHostRepositorySelect";
 
 /*
  * HOW OneUptime's SERVER READS A CODE REPOSITORY, WHEREVER IT IS HOSTED.
@@ -46,7 +48,9 @@ import * as crypto from "crypto";
  * through, a profile's or a trace's link to a line, OneUptime AI reading
  * the code, and - for the hosts with pull requests - whether a fix's pull
  * request merged. Each host does what it can (Types/CodeRepository/
- * CodeHost) and a reader says what it cannot.
+ * CodeHost) and a reader says what it cannot. A Git repository's files
+ * are read on Azure DevOps alone (AzureDevOpsApi), through the file API
+ * that takes the credentials Git signs in with.
  *
  * A repository is reachable - AI can work in it, and OneUptime can read
  * it - when:
@@ -61,30 +65,11 @@ import * as crypto from "crypto";
  * installation id nor a token is every reader's to see.
  */
 
-// What a repository reader is built from: the columns every host needs.
-export const CODE_HOST_REPOSITORY_SELECT: {
-  _id: true;
-  projectId: true;
-  repositoryHostedAt: true;
-  organizationName: true;
-  repositoryName: true;
-  mainBranchName: true;
-  repositoryUrl: true;
-  gitLabProjectId: true;
-  gitHubAppInstallationId: true;
-  codeRepositoryConnectionId: true;
-} = {
-  _id: true,
-  projectId: true,
-  repositoryHostedAt: true,
-  organizationName: true,
-  repositoryName: true,
-  mainBranchName: true,
-  repositoryUrl: true,
-  gitLabProjectId: true,
-  gitHubAppInstallationId: true,
-  codeRepositoryConnectionId: true,
-};
+/*
+ * What a repository reader is built from: CodeHostRepositorySelect's,
+ * which says why it is a file of its own.
+ */
+export { CODE_HOST_REPOSITORY_SELECT };
 
 const CONNECTION_SELECT: {
   _id: true;
@@ -109,6 +94,9 @@ const CONNECTION_SELECT: {
   refusedAt: true,
   isReachableFromServer: true,
 };
+
+// How many repositories one read of their connections names at once.
+export const CONNECTION_SUMMARIES_READ_AT_ONCE: number = 500;
 
 // A repository's tree is kept this long, as GitHub's is.
 const TREE_CACHE_SECONDS: number = 60 * 60;
@@ -268,17 +256,36 @@ export default class CodeHostAccess {
       return summaries;
     }
 
-    const repositories: Array<CodeRepository> =
-      await CodeRepositoryService.findBy({
-        query: {
-          _id: QueryHelper.any(data.repositoryIds),
-          projectId: data.projectId,
-        },
-        select: CODE_HOST_REPOSITORY_SELECT,
-        limit: data.repositoryIds.length,
-        skip: 0,
-        props: { isRoot: true },
-      });
+    /*
+     * In batches: Code's Repositories page asks this of every repository the
+     * reader may read (#10764), and one statement naming thousands of ids
+     * would outgrow what Postgres binds.
+     */
+    const repositories: Array<CodeRepository> = [];
+
+    for (
+      let start: number = 0;
+      start < data.repositoryIds.length;
+      start += CONNECTION_SUMMARIES_READ_AT_ONCE
+    ) {
+      const batch: Array<ObjectID> = data.repositoryIds.slice(
+        start,
+        start + CONNECTION_SUMMARIES_READ_AT_ONCE,
+      );
+
+      repositories.push(
+        ...(await CodeRepositoryService.findBy({
+          query: {
+            _id: QueryHelper.any(batch),
+            projectId: data.projectId,
+          },
+          select: CODE_HOST_REPOSITORY_SELECT,
+          limit: batch.length,
+          skip: 0,
+          props: { isRoot: true },
+        })),
+      );
+    }
 
     const needsGitHub: boolean = repositories.some(
       (repository: CodeRepository): boolean => {
@@ -766,17 +773,19 @@ export default class CodeHostAccess {
 
         return file;
       },
+      // Its state, and once merged the commit it merged as (a linked pull request's deploy, #10604).
       getPullRequestState: async (data: {
         number: number;
       }): Promise<CodeHostPullRequestState & { ci: null }> => {
-        const state: PullRequestState = await GitHubUtil.getPullRequestState({
-          installationId,
-          organizationName,
-          repositoryName,
-          pullRequestNumber: data.number,
-        });
+        const merge: GitHubPullRequestMerge =
+          await GitHubUtil.getPullRequestMerge({
+            installationId,
+            organizationName,
+            repositoryName,
+            pullRequestNumber: data.number,
+          });
 
-        return { state, ci: null };
+        return { ...merge, ci: null };
       },
       getFileWebUrl: (data: {
         path: string;
@@ -798,7 +807,9 @@ export default class CodeHostAccess {
    * The reader of a GitLab, Forgejo or Git repository, through its
    * connection. A refusal of the token marks the connection refused (its
    * repositories show as not connected, with Replace access token), and an
-   * answer after one clears it.
+   * answer after one clears it. A Git repository on Azure DevOps has its
+   * files read through Azure DevOps' file API, whose refusal marks nothing
+   * (readFiles, below).
    */
   public static createConnectionReader(data: {
     repository: CodeRepository;
@@ -857,6 +868,21 @@ export default class CodeHostAccess {
           })
         : null;
 
+    /*
+     * A Git repository on Azure DevOps (Services, or a Server of the
+     * project's own): its files, through the file API beside it, with the
+     * credentials Git signs in with. Null for any other Git server.
+     */
+    const azureDevOps: AzureDevOpsApi | null =
+      type === CodeRepositoryType.Git
+        ? AzureDevOpsApi.forCloneUrl({
+            cloneUrl: repositoryUrl,
+            username: credentials.username,
+            password: credentials.token,
+            transport: data.transport,
+          })
+        : null;
+
     // Every call to the host: a refused token is noted, a later answer too.
     const call: <T>(work: () => Promise<T>) => Promise<T> = async <T>(
       work: () => Promise<T>,
@@ -868,6 +894,25 @@ export default class CodeHostAccess {
       }
 
       return await CodeHostAccess.callThroughConnection(connection, work);
+    };
+
+    /*
+     * A read of a Git repository's files on Azure DevOps. Its file API takes
+     * the credentials Git signs in with, but it is not Git: whether the
+     * server refuses them is for Git's own reads to say - the branch
+     * picker's, a Runner's clone - so a file read it refuses fails on its
+     * own, marks nothing, and AI keeps working in the repository.
+     */
+    const readFiles: <T>(work: () => Promise<T>) => Promise<T> = async <T>(
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      if (!isReachableFromServer) {
+        throw new CodeHostUnavailableError(
+          "OneUptime does not reach this repository's server: only a Runner of the project's own on its network works in it.",
+        );
+      }
+
+      return await work();
     };
 
     const tokenKey: string = crypto
@@ -894,8 +939,9 @@ export default class CodeHostAccess {
         Boolean(forgejo || gitLab || git),
       canReadCode:
         isReachableFromServer &&
-        CodeHost.can(type, CodeHostCapability.ReadCode) &&
-        Boolean(forgejo || gitLab),
+        ((CodeHost.can(type, CodeHostCapability.ReadCode) &&
+          Boolean(forgejo || gitLab)) ||
+          Boolean(azureDevOps)),
       canTrackPullRequests:
         isReachableFromServer &&
         CodeHost.can(type, CodeHostCapability.PullRequestTracking) &&
@@ -1013,7 +1059,7 @@ export default class CodeHostAccess {
         return await unsupported("read the default branch");
       },
       getTreePaths: async (branchName: string): Promise<Array<string>> => {
-        if (!forgejo && !gitLab) {
+        if (!forgejo && !gitLab && !azureDevOps) {
           return await unsupported("read the files");
         }
 
@@ -1033,11 +1079,18 @@ export default class CodeHostAccess {
           logger.debug(error);
         }
 
-        const paths: Array<string> = await call(() => {
-          return forgejo
-            ? forgejo.getTreePaths({ owner, name, ref: branchName })
-            : gitLab!.getTreePaths({ project: gitLabProject, ref: branchName });
-        });
+        const paths: Array<string> = azureDevOps
+          ? await readFiles(() => {
+              return azureDevOps.getTreePaths({ ref: branchName });
+            })
+          : await call(() => {
+              return forgejo
+                ? forgejo.getTreePaths({ owner, name, ref: branchName })
+                : gitLab!.getTreePaths({
+                    project: gitLabProject,
+                    ref: branchName,
+                  });
+            });
 
         try {
           await GlobalCache.setStringArray(
@@ -1072,6 +1125,15 @@ export default class CodeHostAccess {
             return gitLab.getFileContent({
               project: gitLabProject,
               webUrl: webUrl || "",
+              ref: args.branchName,
+              filePath: args.filePath,
+            });
+          });
+        }
+
+        if (azureDevOps) {
+          return await readFiles(() => {
+            return azureDevOps.getFileContent({
               ref: args.branchName,
               filePath: args.filePath,
             });

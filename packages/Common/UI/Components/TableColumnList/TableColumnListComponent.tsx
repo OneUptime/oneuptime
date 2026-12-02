@@ -1,10 +1,11 @@
 import { useIsDetailValue } from "../Detail/DetailValueContext";
-import PlaceholderText from "../Detail/PlaceholderText";
+import EmptyValue from "../Detail/EmptyValue";
 import { useIsTableCard, useIsTableCell } from "../Table/TableCellContext";
 import TableEmptyValue from "../Table/TableEmptyValue";
 import { showFullValueWhenCutShort } from "../Table/FullValueTitle";
 import {
   TABLE_CARD_LIST_ITEM_CLASS_NAME,
+  TABLE_LIST_ATTRIBUTE,
   TABLE_LIST_ITEM_CLASS_NAME,
 } from "../Table/TableLayout";
 import {
@@ -105,9 +106,11 @@ const TableColumnListComponent: <TGenericObject extends GenericObject>(
      * Under a detail card's field name, nothing to list reads as every
      * empty field there does - its own words in quiet grey - not as dark
      * as a value beside fields that say "No copyright text yet." in grey.
+     * Words that are only a dash ("-") are the card's own dash, as a
+     * field's placeholder is (EmptyValue, #7264).
      */
     if (isDetailValue && props.noItemsMessage) {
-      return <PlaceholderText text={props.noItemsMessage} />;
+      return <EmptyValue placeholder={props.noItemsMessage} />;
     }
 
     /*
@@ -183,6 +186,14 @@ const TableColumnListComponent: <TGenericObject extends GenericObject>(
        * (TableLayout's TABLE_SHRINKABLE_ATTRIBUTE).
        */
       data-table-shrinks={isTableCell && !isTableCard ? "true" : undefined}
+      /*
+       * And each item clips its own line, a ring's width outside its words,
+       * so the cell leaves the clip to them (TableLayout's
+       * TABLE_LIST_ATTRIBUTE): a focused resource's ring shows at its sides.
+       */
+      {...(isTableCell && !isTableCard
+        ? { [TABLE_LIST_ATTRIBUTE]: "true" }
+        : {})}
     >
       {firstItems.map((item: TGenericObject, i: number) => {
         return getItem(item, i);

@@ -1,4 +1,6 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import RunnerInstallInstructions from "../../../Components/Runner/InstallInstructions";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import RunnerStatusElement from "../../../Components/Runner/RunnerStatus";
 import GlobalRunnersTable from "../../../Components/Runner/GlobalRunnersTable";
 import UseGlobalRunnersCard from "../../../Components/Runner/UseGlobalRunnersCard";
@@ -38,15 +40,11 @@ import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import UserUtil from "Common/UI/Utils/User";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Link from "Common/UI/Components/Link/Link";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import URL from "Common/Types/API/URL";
 import { ADMIN_DASHBOARD_URL } from "Common/UI/Config";
 import { useAsyncEffect } from "use-async-effect";
-import useTranslateValue, {
-  UseTranslateValueResult,
-} from "Common/UI/Utils/Translation";
 import Runner from "Common/Models/DatabaseModels/Runner";
 import RunnerOwnerTeam from "Common/Models/DatabaseModels/RunnerOwnerTeam";
 import RunnerOwnerUser from "Common/Models/DatabaseModels/RunnerOwnerUser";
@@ -67,6 +65,8 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * Runbooks -> Runners, read like Monitors -> Settings -> Probes:
@@ -149,7 +149,6 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [defaultChangeError, setDefaultChangeError] = useState<string>("");
   const [refreshToggle, setRefreshToggle] = useState<string>("0");
 
-  const { translateString }: UseTranslateValueResult = useTranslateValue();
   const translator: Translator = useTranslator();
 
   const readProjectDefaultRunner: () => Promise<void> =
@@ -233,6 +232,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
               ProjectDefaultRunnerCopy.stopDefaultConfirmTitle,
               { runner: name },
             )}
+            isTitleTranslated={true}
             description={ProjectDefaultRunnerCopy.stopDefaultConfirmDescription}
             submitButtonText={ProjectDefaultRunnerCopy.stopDefaultConfirmButton}
             submitButtonType={ButtonStyleType.PRIMARY}
@@ -274,6 +274,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
             ProjectDefaultRunnerCopy.makeDefaultConfirmTitle,
             { runner: name },
           )}
+          isTitleTranslated={true}
           description={translator.translateTemplate(description.template, {
             current: description.current || "",
           })}
@@ -304,7 +305,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
     };
 
   if (globalRunners === null) {
-    return <ComponentLoader />;
+    return <PageSkeleton shape="table" />;
   }
 
   const hasGlobalRunners: boolean = globalRunners.length > 0;
@@ -412,6 +413,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           title: hasGlobalRunners
             ? GlobalRunnersCopy.customCardTitle
             : GlobalRunnersCopy.onlyCardTitle,
+          titleGlossaryTerm: GlossaryTerm.Runner,
           description: cardDescription,
         }}
         selectMoreFields={{
@@ -528,12 +530,17 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
             field: { name: true },
             title: "Name",
             type: FieldType.Text,
+            // A badge: its words read their own way (Pill), its dot the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: Runner): ReactElement => {
               return (
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 truncate" data-testid="runner-name">
-                    {item.name}
-                  </span>
+                  <IsolatedLine
+                    as="span"
+                    text={item.name || ""}
+                    className="min-w-0 truncate"
+                    dataTestId="runner-name"
+                  />
                   {item.isProjectDefault ? (
                     <span data-testid="runner-project-default-pill">
                       <Pill
@@ -643,7 +650,7 @@ const RunnersPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     return (
                       <Pill
                         key={capability}
-                        text={translateString(capability) || capability}
+                        text={capability}
                         color={Gray500}
                         size={PillSize.Small}
                       />

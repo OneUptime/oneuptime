@@ -32,8 +32,11 @@ import Exception from "Common/Types/Exception/Exception";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
+import RetryAfter from "Common/Utils/RetryAfter";
 import Stripe from "stripe";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "Common/Server/Services/PayAsYouGoBillingService";
@@ -608,6 +611,7 @@ export class StripeBillingProvider implements BillingProvider {
   public async changeQuantity(
     subscriptionId: string,
     quantity: number,
+    planPriceId: string,
   ): Promise<void> {
     if (!this.isBillingEnabled()) {
       throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
@@ -624,13 +628,48 @@ export class StripeBillingProvider implements BillingProvider {
       return;
     }
 
-    const subscriptionItem: SubscriptionItem | undefined =
-      subscription.items.data[0];
+    const subscriptionItems: Array<SubscriptionItem> =
+      subscription.items?.data || [];
 
-    if (!subscriptionItem?.id) {
+    if (subscriptionItems.length === 0) {
       throw new BadDataException(
         Errors.BillingService.SUBSCRIPTION_ITEM_NOT_FOUND,
       );
+    }
+
+    /*
+     * The seats go on the item that carries the plan's own price, never on
+     * whichever item happens to come first.
+     *
+     * A subscription with no such item had its price replaced by hand - a
+     * negotiated deal, such as a flat yearly fee for a block of seats. Its
+     * quantity means whatever that deal says, not the number of people in
+     * the project: a flat $4,800 entered as a per-unit price and synced to
+     * 16 people renewed at $76,800. Leave it alone and say so, so the deal
+     * can be adjusted by hand if the team outgrows it.
+     */
+    const subscriptionItem: SubscriptionItem | undefined =
+      subscriptionItems.find((item: SubscriptionItem) => {
+        return Boolean(item.id) && item.price?.id === planPriceId;
+      });
+
+    if (!subscriptionItem) {
+      const itemsOnSubscription: string = subscriptionItems
+        .map((item: SubscriptionItem) => {
+          return `${item.price?.id || "no price"} x ${item.quantity ?? "?"}`;
+        })
+        .join(", ");
+
+      logger.warn(
+        `Seat sync skipped subscription ${subscriptionId}: none of its items (${itemsOnSubscription}) is on the plan price ${planPriceId}, so its price was set outside OneUptime. The project has ${quantity} seats now; change the subscription by hand if its deal should follow them.`,
+        {
+          subscriptionId: subscriptionId,
+          planPriceId: planPriceId,
+          seats: quantity,
+        } as LogAttributes,
+      );
+
+      return;
     }
 
     // The seats are already what they should be: there is nothing to update.
@@ -996,6 +1035,8 @@ export class StripeBillingProvider implements BillingProvider {
     quantity: number;
     isYearly: boolean;
     endTrialAt?: Date | undefined;
+    // False only for a master admin's move: see the payment method check below.
+    requirePaymentMethod?: boolean | undefined;
   }): Promise<{
     subscriptionId: string;
     meteredSubscriptionId: string;
@@ -1032,7 +1073,17 @@ export class StripeBillingProvider implements BillingProvider {
     logger.debug("Payment methods");
     logger.debug(paymentMethods);
 
-    if (paymentMethods.length === 0) {
+    /*
+     * A customer changing their own plan needs a payment method on file, so
+     * what the new plan owes can be collected. A master admin moving a
+     * project from the Admin Dashboard does not: onto Free or within a
+     * trial nothing is owed, and otherwise the change is prorated onto the
+     * next invoice (or, for a subscription that has to be replaced, an
+     * invoice raised now), which stays open until the customer adds one.
+     * The payment methods are still read, for the default getPaymentMethods
+     * promotes when there is one.
+     */
+    if (paymentMethods.length === 0 && data.requirePaymentMethod !== false) {
       logger.debug("No payment methods");
 
       throw new BadDataException(Errors.BillingService.NO_PAYMENTS_METHODS);
@@ -1637,6 +1688,10 @@ export class StripeBillingProvider implements BillingProvider {
    * to the exponential backoff. It is kept because it is correct if Stripe
    * ever does send one - not because it is mitigating today's rate limit.
    * Do not count it as mitigation when sizing this.
+   *
+   * Read as RFC 9110 writes it (Common's RetryAfter): whole seconds or an
+   * HTTP-date. Anything else - "1.5", which Number() read as a second and a
+   * half - is no Retry-After, and the doubling applies.
    */
   private static getPaymentReadRetryDelay(
     err: unknown,
@@ -1646,19 +1701,17 @@ export class StripeBillingProvider implements BillingProvider {
       1000 * 2 ** attempt * (1 + Math.random() / 2),
     );
 
-    const headers: Record<string, string | undefined> =
-      ((err ?? {}) as { headers?: Record<string, string | undefined> })
-        .headers || {};
-    const retryAfterInSeconds: number = Number(
-      headers["retry-after"] ?? headers["Retry-After"],
+    const retryAfterInMs: number | undefined = RetryAfter.msFromHeaders(
+      ((err ?? {}) as { headers?: unknown }).headers,
+      { maxMs: PAYMENT_READ_MAX_RETRY_DELAY_IN_MS },
     );
 
-    if (!Number.isFinite(retryAfterInSeconds) || retryAfterInSeconds <= 0) {
+    if (retryAfterInMs === undefined) {
       return backoffInMs;
     }
 
     return Math.min(
-      Math.max(backoffInMs, retryAfterInSeconds * 1000),
+      Math.max(backoffInMs, retryAfterInMs),
       PAYMENT_READ_MAX_RETRY_DELAY_IN_MS,
     );
   }
@@ -2228,6 +2281,35 @@ export class StripeBillingProvider implements BillingProvider {
    * together: they were created with the same trial_end (see subscribeToPlan),
    * and leaving the metered one behind would start billing usage while the
    * customer still believes they are on trial.
+   *
+   * Customers usually ask for more time once their trial has already turned
+   * into a paid subscription, and the extension is free for them too: the
+   * usage accrued in the billing period it closes is cleared rather than
+   * invoiced (see getItemsClearingAccruedUsage).
+   *
+   * Every subscription is checked before any is changed, and then the changes
+   * go to Stripe in this order:
+   *
+   * 1. The accrued usage is cleared, in an update of its own. Moving
+   *    trial_end closes the billing period, and Stripe bills the period it
+   *    closes from the usage recorded BEFORE the request - deleting the items
+   *    with clear_usage in the same request as the trial does not take that
+   *    usage off the closing invoice. Sent together, Stripe charged a
+   *    customer with a card on file for the usage on the spot, and refused
+   *    the whole update for a customer with none ("This customer has no
+   *    attached payment source or default payment method"), which is the
+   *    usual state of a trial that lapsed. Cleared first, the period closes
+   *    empty and its invoice is 0, card or no card.
+   * 2. The metered subscription's trial moves. It is the one that can still
+   *    fail - usage reported in between, the provider being unavailable - so
+   *    it goes first: a refusal leaves both trials where they were.
+   * 3. The flat-fee subscription's trial moves.
+   *
+   * Each step can be sent again, so an extension that stopped part-way is
+   * finished by extending again: clearing a subscription with nothing on it
+   * changes nothing, and moving a trial to the date it already has neither
+   * invoices nor moves anything. A refusal reaches the admin as the
+   * provider's own reason rather than an opaque 500 (writePaymentProvider).
    */
   @CaptureSpan()
   public async extendTrial(data: {
@@ -2265,6 +2347,11 @@ export class StripeBillingProvider implements BillingProvider {
      * flat-fee subscription and then discovering the metered one is cancelled
      * would leave the project's two subscriptions on different trial dates.
      */
+    const subscriptions: Array<{
+      subscriptionId: string;
+      subscription: Stripe.Subscription;
+    }> = [];
+
     for (const subscriptionId of subscriptionIds) {
       const subscription: Stripe.Subscription =
         await this.getSubscription(subscriptionId);
@@ -2283,33 +2370,152 @@ export class StripeBillingProvider implements BillingProvider {
           Errors.BillingService.CANNOT_EXTEND_TRIAL_ON_CANCELLED_SUBSCRIPTION,
         );
       }
+
+      subscriptions.push({
+        subscriptionId: subscriptionId,
+        subscription: subscription,
+      });
     }
 
-    for (const subscriptionId of subscriptionIds) {
-      await this.stripe.subscriptions.update(subscriptionId, {
-        trial_end: OneUptimeDate.toUnixTimestamp(data.trialEndsAt),
+    // 1. Clear the accrued usage, before any trial moves.
+    for (const { subscriptionId, subscription } of subscriptions) {
+      const itemsClearingAccruedUsage: Array<Stripe.SubscriptionUpdateParams.Item> =
+        this.getItemsClearingAccruedUsage(subscription);
 
-        /*
-         * Setting trial_end also moves the billing cycle anchor to that date.
-         * With the default proration behaviour Stripe raises proration line
-         * items for the shifted period, which is exactly the surprise invoice
-         * extending a trial is meant to prevent - so prorations are disabled.
-         *
-         * Caveat: this only silences the flat-fee subscription. Usage-based
-         * billing is not subject to proration, so closing the metered
-         * subscription's period early still invoices the usage recorded in it.
-         * For a project that is still trialing that is nothing (trial usage is
-         * not billable), but extending the trial of an already-active project
-         * bills its accrued usage immediately - the admin page warns about
-         * this before the extension is submitted.
-         */
-        proration_behavior: "none",
+      if (itemsClearingAccruedUsage.length === 0) {
+        continue;
+      }
+
+      await this.writePaymentProvider({
+        write: () => {
+          return this.stripe.subscriptions.update(subscriptionId, {
+            items: itemsClearingAccruedUsage,
+
+            /*
+             * Nothing here is billed: the deleted items take their usage
+             * with them, and the prices put back start empty. Spelled out
+             * anyway, so an item change can never raise a proration.
+             */
+            proration_behavior: "none",
+          });
+        },
+        actionDescription: "clear the usage accrued before extending the trial",
+      });
+
+      // Usage waived is free service handed out, so it is logged like the extension itself.
+      logger.info(
+        `Cleared the usage accrued in the current billing period of subscription ${subscriptionId}, so extending its trial does not invoice it`,
+      );
+    }
+
+    // 2 and 3. Move the trials, the metered subscription's first.
+    const subscriptionIdsInTrialMoveOrder: Array<string> =
+      data.meteredSubscriptionId
+        ? [data.meteredSubscriptionId, data.subscriptionId]
+        : [data.subscriptionId];
+
+    for (const subscriptionId of subscriptionIdsInTrialMoveOrder) {
+      await this.writePaymentProvider({
+        write: () => {
+          return this.stripe.subscriptions.update(subscriptionId, {
+            trial_end: OneUptimeDate.toUnixTimestamp(data.trialEndsAt),
+
+            /*
+             * Setting trial_end also moves the billing cycle anchor to that
+             * date. With the default proration behaviour Stripe raises
+             * proration line items for the shifted period, which is exactly
+             * the surprise invoice extending a trial is meant to prevent -
+             * so prorations are disabled. That covers the flat fee only:
+             * usage is never prorated, and was cleared in step 1 instead.
+             *
+             * No items ride along, ever: Stripe would bill the closing
+             * period from the usage they still carry, charging a card or
+             * refusing a customer who has none.
+             */
+            proration_behavior: "none",
+          });
+        },
+        actionDescription: "extend the trial",
       });
 
       logger.debug(
         `Extended trial for subscription ${subscriptionId} to ${data.trialEndsAt.toISOString()}`,
       );
     }
+  }
+
+  /*
+   * The item changes that keep a trial extension from invoicing the usage a
+   * subscription has accrued in its current billing period.
+   *
+   * Moving trial_end closes that period, and usage is not subject to
+   * proration: Stripe invoices the usage recorded in the closed period on the
+   * spot, whatever proration_behavior says. Usage already recorded can only
+   * be taken off by deleting its item with clear_usage, so each metered item
+   * is deleted that way and its price is put back as a new, empty item, and
+   * the subscription keeps every price it had.
+   *
+   * These changes go to Stripe in an update of their own, BEFORE the update
+   * that moves the trial (extendTrial says why). In the same update, Stripe
+   * still bills the closing period from the usage recorded before it.
+   *
+   * A subscription still in its trial has nothing to clear - usage in a trial
+   * is never invoiced. Nothing is lost for later either: the daily usage
+   * report (MeteredPlan:ReportTelemetryMeteredPlan) fills the new items in
+   * again, inside the extended trial, so it is free as well.
+   */
+  private getItemsClearingAccruedUsage(
+    subscription: Stripe.Subscription,
+  ): Array<Stripe.SubscriptionUpdateParams.Item> {
+    if (this.isSubscriptionTrialing(subscription)) {
+      return [];
+    }
+
+    const meteredItems: Array<Stripe.SubscriptionItem> =
+      subscription.items.data.filter((item: Stripe.SubscriptionItem) => {
+        return item.price?.recurring?.usage_type === "metered";
+      });
+
+    const deletedItems: Array<Stripe.SubscriptionUpdateParams.Item> =
+      meteredItems.map(
+        (
+          item: Stripe.SubscriptionItem,
+        ): Stripe.SubscriptionUpdateParams.Item => {
+          return {
+            id: item.id,
+            deleted: true,
+            clear_usage: true,
+          };
+        },
+      );
+
+    const replacementItems: Array<Stripe.SubscriptionUpdateParams.Item> =
+      meteredItems.map(
+        (
+          item: Stripe.SubscriptionItem,
+        ): Stripe.SubscriptionUpdateParams.Item => {
+          const replacementItem: Stripe.SubscriptionUpdateParams.Item = {
+            price: item.price.id,
+          };
+
+          // Whatever else was set on the item by hand stays with its price.
+          if (item.metadata && Object.keys(item.metadata).length > 0) {
+            replacementItem.metadata = item.metadata;
+          }
+
+          if (item.tax_rates && item.tax_rates.length > 0) {
+            replacementItem.tax_rates = item.tax_rates.map(
+              (taxRate: Stripe.TaxRate): string => {
+                return taxRate.id;
+              },
+            );
+          }
+
+          return replacementItem;
+        },
+      );
+
+    return [...deletedItems, ...replacementItems];
   }
 
   @CaptureSpan()
@@ -2900,6 +3106,28 @@ export class StripeBillingProvider implements BillingProvider {
     return event;
   }
 
+  private recordBillingWebhookMetric(
+    eventType: string,
+    outcome: "processed" | "ignored" | "error",
+  ): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getBillingWebhookCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getBillingWebhookCounter().add(1, {
+        "billing.event.type": eventType || "unknown",
+        outcome,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
+  }
+
   @CaptureSpan()
   public async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     logger.debug(
@@ -2910,6 +3138,7 @@ export class StripeBillingProvider implements BillingProvider {
       logger.debug(
         `[Invoice Email] Billing not enabled, ignoring webhook event ${event.id}`,
       );
+      this.recordBillingWebhookMetric(event.type, "ignored");
       return;
     }
 
@@ -2957,6 +3186,7 @@ export class StripeBillingProvider implements BillingProvider {
         logger.debug(
           `[Invoice Email] No customer on invoice ${invoice.id}, skipping`,
         );
+        this.recordBillingWebhookMetric(event.type, "ignored");
         return;
       }
 
@@ -3041,7 +3271,10 @@ export class StripeBillingProvider implements BillingProvider {
             `[Invoice Email] Customer ${customerId} has invoice emails disabled (shouldSend: ${shouldSend}), skipping email for invoice ${invoice.id}`,
           );
         }
+
+        this.recordBillingWebhookMetric(event.type, "processed");
       } catch (err) {
+        this.recordBillingWebhookMetric(event.type, "error");
         logger.error(
           `[Invoice Email] Failed to send invoice by email for invoice ${invoice.id}: ${err}`,
           { customerId } as LogAttributes,
@@ -3049,6 +3282,7 @@ export class StripeBillingProvider implements BillingProvider {
         // Don't throw - webhook should still return success
       }
     } else {
+      this.recordBillingWebhookMetric(event.type, "ignored");
       logger.debug(
         `[Invoice Email] Ignoring event type ${event.type}, not invoice.finalized`,
       );

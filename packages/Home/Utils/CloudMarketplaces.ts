@@ -44,13 +44,17 @@ export interface CloudMarketplaceEntry {
    * /docs/installation/cloud-marketplaces names it.
    */
   kubernetesService: string;
-  // Each product's public listing on this marketplace, or null.
-  listingUrls: Record<CloudMarketplaceProduct, string | null>;
+  /*
+   * Each product this marketplace sells, with its public listing, or null
+   * until the listing is public. A product it does not sell has no key: its
+   * card has no row for it, not even "Coming soon".
+   */
+  listingUrls: Partial<Record<CloudMarketplaceProduct, string | null>>;
 }
 
 /*
- * The three marketplaces, in the order the page shows them. Seen on each
- * marketplace on 2026-10-21.
+ * The three marketplaces, in the order the page shows them. Seen on AWS and
+ * Microsoft on 2026-10-21, and on Google Cloud on 2026-12-01.
  */
 export const CloudMarketplaceEntries: ReadonlyArray<CloudMarketplaceEntry> = [
   {
@@ -89,9 +93,16 @@ export const CloudMarketplaceEntries: ReadonlyArray<CloudMarketplaceEntry> = [
     marketplace: CloudMarketplace.GoogleCloud,
     kubernetesService: "Google Kubernetes Engine",
     listingUrls: {
-      // Neither product shows on Google Cloud Marketplace yet.
-      cloud: null,
-      enterprise: null,
+      /*
+       * Both in the project oneuptime-marketplace, listed by HackerBay, Inc.:
+       * the SaaS product oneuptime-cloud ("OneUptime") and the Kubernetes app
+       * oneuptime-enterprise, each as Producer Portal's "View published
+       * product" links it, without its query. Public since 2026-12-01.
+       */
+      cloud:
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud",
+      enterprise:
+        "https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise",
     },
   },
 ];
@@ -143,9 +154,9 @@ export interface CloudMarketplaceCard {
   anchorId: string;
   listings: Array<CloudMarketplaceListingRow>;
   /*
-   * False while neither product shows on this marketplace: its card is
-   * then one line, the name and "Coming soon", rather than a row per
-   * product each saying so.
+   * False while none of the products it sells shows on this marketplace:
+   * its card is then one line, the name and "Coming soon", rather than a
+   * row per product each saying so.
    */
   hasPublicListing: boolean;
 }
@@ -202,26 +213,38 @@ export const getListingDetail: (
     : `Self-hosted on ${kubernetesService}`;
 };
 
+// The products a marketplace sells, in the order its card lists them.
+export const getProductsSoldOn: (
+  entry: CloudMarketplaceEntry,
+) => Array<CloudMarketplaceProduct> = (
+  entry: CloudMarketplaceEntry,
+): Array<CloudMarketplaceProduct> => {
+  return CloudMarketplaceProducts.filter(
+    (product: CloudMarketplaceProduct): boolean => {
+      return entry.listingUrls[product] !== undefined;
+    },
+  );
+};
+
 export const toCloudMarketplaceCard: (
   entry: CloudMarketplaceEntry,
 ) => CloudMarketplaceCard = (
   entry: CloudMarketplaceEntry,
 ): CloudMarketplaceCard => {
   const name: string = CloudMarketplaceUtil.getDisplayName(entry.marketplace);
-  const listings: Array<CloudMarketplaceListingRow> =
-    CloudMarketplaceProducts.map(
-      (product: CloudMarketplaceProduct): CloudMarketplaceListingRow => {
-        const productName: string = CloudMarketplaceProductNames[product];
+  const listings: Array<CloudMarketplaceListingRow> = getProductsSoldOn(
+    entry,
+  ).map((product: CloudMarketplaceProduct): CloudMarketplaceListingRow => {
+    const productName: string = CloudMarketplaceProductNames[product];
 
-        return {
-          product: product,
-          productName: productName,
-          detail: getListingDetail(product, entry.kubernetesService),
-          listingUrl: entry.listingUrls[product] || null,
-          label: `${productName} on ${name}`,
-        };
-      },
-    );
+    return {
+      product: product,
+      productName: productName,
+      detail: getListingDetail(product, entry.kubernetesService),
+      listingUrl: entry.listingUrls[product] || null,
+      label: `${productName} on ${name}`,
+    };
+  });
 
   return {
     marketplace: entry.marketplace,

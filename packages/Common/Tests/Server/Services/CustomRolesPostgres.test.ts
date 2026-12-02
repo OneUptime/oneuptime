@@ -18,6 +18,7 @@ import TeamPermissionService from "../../../Server/Services/TeamPermissionServic
 import PermissionNamespace from "../../../Server/Types/Permission/PermissionNamespace";
 import CustomRoleSync from "../../../Server/Utils/CustomRole/CustomRoleSync";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
@@ -118,6 +119,8 @@ const TABLES: Array<string> = [
   "MonitorLabel",
   "MonitorOwnerTeam",
   "MonitorOwnerUser",
+  // A role's delete first reads the workflows that run as it (#9767).
+  "Workflow",
 ];
 
 // Copies a migrated foreign key's definition so it names the schema's clone.
@@ -398,6 +401,10 @@ describePostgres("custom roles against a migrated Postgres", () => {
       .mockImplementation(
         async (namespace: string, key: string): Promise<void> => {
           cache.delete(`${namespace}|${key}`);
+
+          if (namespace === PermissionNamespace.ProjectPermission) {
+            refreshedMembers.push(key.split(":")[0]!.toLowerCase());
+          }
         },
       );
     jest.spyOn(RealtimeAccessChanges, "announce").mockReturnValue(undefined);
@@ -422,6 +429,7 @@ describePostgres("custom roles against a migrated Postgres", () => {
   beforeEach(async () => {
     failedQueries.failures = [];
     cache.clear();
+    UserPermissionUtil.clearL1Cache();
     refreshedMembers = [];
 
     await database.query(
@@ -991,13 +999,13 @@ describePostgres("custom roles against a migrated Postgres", () => {
       await addToRole(role, Permission.IncidentAdmin);
       await giveRole(roleTeam, role);
 
+      expect(wasRefreshed(invitedToRoleTeam)).toBe(false);
       expect(
         await AccessTokenService.refreshUserTenantAccessPermission(
           invitedToRoleTeam,
           projectId,
         ),
       ).toBeNull();
-      expect(wasRefreshed(invitedToRoleTeam)).toBe(false);
     });
   });
 
@@ -1393,7 +1401,7 @@ describePostgres("custom roles against a migrated Postgres", () => {
   });
 
   describe("nobody gives through a role what they could not give directly", () => {
-    test("Project Owner is never part of a role, not even for a project owner", async () => {
+    test("Project Owner is never part of a role, not even for a Project Owner", async () => {
       const role: ObjectID = await createRole("Everything");
 
       expect(
@@ -1727,7 +1735,7 @@ describePostgres("custom roles against a migrated Postgres", () => {
   });
 
   describe("a team's copies are the role's", () => {
-    test("a copy is not changed or removed on its own, even by a project admin; the role names itself in the refusal", async () => {
+    test("a copy is not changed or removed on its own, even by a Project Admin; the role names itself in the refusal", async () => {
       const role: ObjectID = await createRole("Incident Responder");
       await addToRole(role, Permission.IncidentMember);
       await giveRole(roleTeam, role);
@@ -1851,7 +1859,7 @@ describePostgres("custom roles against a migrated Postgres", () => {
 
       expect(
         await refusal(() => {
-          return createRole("project admin");
+          return createRole("Project Admin");
         }),
       ).toBe(
         "Project Admin is a built-in role. Pick another name for your role.",

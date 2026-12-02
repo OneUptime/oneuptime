@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#empty-states-and-suggestions
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -91,14 +92,20 @@ describe("the suggestion helpers", () => {
     });
 
   /*
-   * The shared pieces are the offer (SuggestionOffer) and the set-up step
+   * The shared pieces are the offer (SuggestionOffer), the set-up step
    * every suggestion with one carries (SuggestionBlocker: Code's gate on
-   * the wire).
+   * the wire), and the repository a person's Fix with AI is made in - the
+   * choices to pick from and the refusals of a pick, one rule for every
+   * Fix with AI a person starts (CodeFixRepositoryPick, #11209).
    */
   test("are one per kind of suggestion, plus the shared offer and set-up step", () => {
     expect(helpers.sort()).toEqual(
       [
+        // A postmortem's action item becoming a pull request or a test (#6801).
+        "ActionItemCodeTaskSuggestion.ts",
         "AiSuggestion.ts",
+        // Who may start a Fix with AI, and in which repository (#11075, #11209).
+        "CodeFixRepositoryPick.ts",
         "CodeFixSuggestion.ts",
         // The fix in the code an incident's or alert's investigation recommends.
         "InvestigationCodeFixSuggestion.ts",
@@ -108,6 +115,8 @@ describe("the suggestion helpers", () => {
         "TelemetryAiFixSuggestion.ts",
         "TelemetryImprovementSuggestion.ts",
         "TracePerformanceFixSuggestion.ts",
+        // A verified fix written down as a runbook (#6801).
+        "VerifiedFixRunbookSuggestion.ts",
       ].sort(),
     );
   });

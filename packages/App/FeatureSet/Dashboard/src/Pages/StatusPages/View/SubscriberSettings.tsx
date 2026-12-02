@@ -37,7 +37,10 @@ import {
 import Color from "Common/Types/Color";
 import StatusPageSubscriberNotificationMethod from "Common/Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
-import StatusPageSubscriberNotificationEventType from "Common/Types/StatusPage/StatusPageSubscriberNotificationEventType";
+import {
+  getSubscriberNotificationEventTypeOptions,
+  getSubscriberNotificationEventTypeText,
+} from "../../../Components/StatusPage/SubscriberNotificationEventTypeOptions";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -217,7 +220,7 @@ const StatusPageSubscriberSettings: FunctionComponent<
       {/*
        * The Subscribe page and the five channels, one switch each, saved as
        * they are flipped. They used to be five one-switch cards here, and
-       * all six again in a three-step card on Advanced Settings.
+       * all six again in a three-step card on Settings.
        */}
       <SubscriberChannelsCard statusPageId={modelId} />
 
@@ -572,9 +575,8 @@ const StatusPageSubscriberSettings: FunctionComponent<
             },
             title: "Event Type",
             type: FieldType.Dropdown,
-            filterDropdownOptions: DropdownUtil.getDropdownOptionsFromEnum(
-              StatusPageSubscriberNotificationEventType,
-            ),
+            // Each in the reader's words, as the Event Type column draws it.
+            filterDropdownOptions: getSubscriberNotificationEventTypeOptions(),
           },
           {
             field: {
@@ -620,10 +622,13 @@ const StatusPageSubscriberSettings: FunctionComponent<
             getElement: (
               item: StatusPageSubscriberNotificationTemplateStatusPage,
             ): ReactElement => {
+              // In the words the Event Type filter offers it in.
               return (
                 <span>
-                  {item.statusPageSubscriberNotificationTemplate?.eventType ||
-                    translator.translateText("Unknown")}
+                  {getSubscriberNotificationEventTypeText(
+                    translator,
+                    item.statusPageSubscriberNotificationTemplate?.eventType,
+                  )}
                 </span>
               );
             },
@@ -665,6 +670,7 @@ const StatusPageSubscriberSettings: FunctionComponent<
   return (
     <Fragment>
       <Tabs
+        label="Subscriber Settings"
         tabs={[
           {
             name: "Settings",

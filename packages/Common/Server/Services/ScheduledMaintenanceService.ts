@@ -6,10 +6,16 @@ import ScheduledMaintenanceMeasurementService from "./ScheduledMaintenanceMeasur
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import PublicNoteApprovalEngine, {
+  PublicNoteApprovalDelete,
+  PublicNoteKind,
+} from "../Utils/Notes/PublicNoteApprovalEngine";
 import ProjectReferencesService from "./ProjectReferencesService";
 import ScheduledMaintenanceCustomField from "../../Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import CustomFieldMappingService from "./CustomFieldMappingService";
 import MonitorService from "./MonitorService";
+import MonitorIncidentPause from "../Utils/Monitor/MonitorIncidentPause";
+import MonitorMaintenanceSuppression from "../Utils/Monitor/MonitorMaintenanceSuppression";
 import LinkedAffectedResources, {
   LinkedAffectedResource,
   LinkedAffectedResourceRelation,
@@ -54,6 +60,7 @@ import ScheduledMaintenanceStateTimeline from "../../Models/DatabaseModels/Sched
 import User from "../../Models/DatabaseModels/User";
 import Recurring from "../../Types/Events/Recurring";
 import OneUptimeDate from "../../Types/Date";
+import { getReminderIntervalInMinutes } from "../../Types/Reminder/ReminderInterval";
 import UpdateBy from "../Types/Database/UpdateBy";
 import Dictionary from "../../Types/Dictionary";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
@@ -63,6 +70,7 @@ import ProjectCallSMSConfigService from "../../Server/Services/ProjectCallSMSCon
 import ProjectSmtpConfigService from "../../Server/Services/ProjectSmtpConfigService";
 import SmsService from "../../Server/Services/SmsService";
 import AffectedStatusPageResources from "../Utils/StatusPage/AffectedStatusPageResources";
+import SubscriberNotificationFanOut from "../Utils/StatusPage/SubscriberNotificationFanOut";
 import StatusPageService from "../../Server/Services/StatusPageService";
 import StatusPageSubscriberService from "../../Server/Services/StatusPageSubscriberService";
 import QueryHelper from "../../Server/Types/Database/QueryHelper";
@@ -98,9 +106,17 @@ import {
 import ChannelMembersNotAddedNotice, {
   ChannelMembersNotAdded,
 } from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceRuleOwnersOnCreate from "../Utils/Workspace/WorkspaceRuleOwnersOnCreate";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import ScheduledMaintenanceWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/ScheduledMaintenance";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import OwnerRuleAssignment from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleAssignment, {
+  OwnersAdded,
+} from "../Utils/Rules/OwnerRuleAssignment";
 import ProjectService from "./ProjectService";
 import StatusPageSubscriberNotificationTemplateService, {
   Service as StatusPageSubscriberNotificationTemplateServiceClass,
@@ -128,6 +144,7 @@ import FeedMarkdown, {
 import { isSendingSubscriberNotifications } from "../../Types/StatusPage/SubscriberNotificationsSwitch";
 import ScheduledMaintenancePublication from "../../Types/ScheduledMaintenance/ScheduledMaintenancePublication";
 import SubscriberLanguage from "../Utils/StatusPage/SubscriberLanguage";
+import SubscriberTemplateValues from "../Utils/StatusPage/SubscriberTemplateValues";
 import SubscriberMessageText, {
   SubscriberChatText,
 } from "../Utils/StatusPage/SubscriberMessageText";
@@ -319,6 +336,18 @@ type AttachmentChange = {
   eventAfterUpdate: Model | null;
 };
 
+// What onBeforeCreate hands to onCreateSuccess.
+type ScheduledMaintenanceCreateCarryForward = {
+  /*
+   * The moment the event's create began, taken before it is written - so
+   * before anything about it can be. Its "Scheduled Maintenance Created"
+   * entry is filed at it, whenever the step that writes it runs: the first
+   * line of its feed, ahead of its first state and its owners, which its
+   * create now writes first (#11188).
+   */
+  feedStartsAt: Date;
+};
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -422,15 +451,6 @@ export class Service extends ProjectReferencesService<Model> {
           continue; // Do not send notification to subscribers if scheduledMaintenances are not visible on status page.
         }
 
-        const subscribers: Array<StatusPageSubscriber> =
-          await StatusPageSubscriberService.getSubscribersByStatusPage(
-            statuspage.id!,
-            {
-              isRoot: true,
-              ignoreHooks: true,
-            },
-          );
-
         const statusPageURL: string = await StatusPageService.getStatusPageURL(
           statuspage.id,
         );
@@ -497,167 +517,222 @@ export class Service extends ProjectReferencesService<Model> {
             ),
           ]);
 
-        for (const subscriber of subscribers) {
-          if (!subscriber._id) {
-            continue;
-          }
+        /*
+         * The dates the page's custom templates are filled with, in the
+         * page's default language (SubscriberTemplateValues): when the event
+         * starts and ends, and its start in the page's time zones, for an
+         * email's body and its subject.
+         */
+        const pageDates: {
+          scheduledStartTime: string;
+          scheduledEndTime: string;
+          scheduledAtHtml: string;
+          scheduledAtText: string;
+        } = SubscriberTemplateValues.workInPageLanguage(
+          statuspage,
+          (): {
+            scheduledStartTime: string;
+            scheduledEndTime: string;
+            scheduledAtHtml: string;
+            scheduledAtText: string;
+          } => {
+            return {
+              scheduledStartTime:
+                OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                  event.startsAt!,
+                ),
+              scheduledEndTime: event.endsAt
+                ? OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                    event.endsAt,
+                  )
+                : "",
+              scheduledAtHtml:
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: event.startsAt!,
+                  timezones: statuspage.subscriberTimezones || [],
+                  use12HourFormat: true,
+                }),
+              scheduledAtText:
+                OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({
+                  date: event.startsAt!,
+                  timezones: statuspage.subscriberTimezones || [],
+                  use12HourFormat: true,
+                }).join(", "),
+            };
+          },
+        );
 
-          const shouldNotifySubscriber: boolean =
-            StatusPageSubscriberService.shouldSendNotification({
+        await SubscriberNotificationFanOut.forEachSubscriberPaginated({
+          statusPageId: statuspage.id!,
+          cursorKey: `sm-scheduled:${event.id?.toString() || ""}:${statuspage.id!.toString()}`,
+          logAttributes: {
+            projectId: statuspage.projectId?.toString(),
+          } as LogAttributes,
+          handler: async (subscriber: StatusPageSubscriber): Promise<void> => {
+            if (!subscriber._id) {
+              return;
+            }
+
+            const shouldNotifySubscriber: boolean =
+              StatusPageSubscriberService.shouldSendNotification({
+                subscriber: subscriber,
+                statusPageResources:
+                  statusPageToResources[statuspage._id!] || [],
+                statusPage: statuspage,
+                eventType: StatusPageEventType.ScheduledEvent,
+              });
+
+            if (!shouldNotifySubscriber) {
+              return;
+            }
+
+            const deliveries: Array<Promise<unknown>> = [];
+
+            const unsubscribeUrl: string =
+              StatusPageSubscriberService.getUnsubscribeLink(
+                URL.fromString(statusPageURL),
+                subscriber,
+              ).toString();
+
+            /*
+             * The language this subscriber's messages are written in: their
+             * own, else the page's (SubscriberLanguage).
+             */
+            const language: string = SubscriberLanguage.getLanguage({
               subscriber: subscriber,
-              statusPageResources: statusPageToResources[statuspage._id!] || [],
               statusPage: statuspage,
-              eventType: StatusPageEventType.ScheduledEvent,
             });
 
-          if (!shouldNotifySubscriber) {
-            continue;
-          }
-
-          const unsubscribeUrl: string =
-            StatusPageSubscriberService.getUnsubscribeLink(
-              URL.fromString(statusPageURL),
-              subscriber,
-            ).toString();
-
-          /*
-           * The language this subscriber's messages are written in: their
-           * own, else the page's (SubscriberLanguage).
-           */
-          const language: string = SubscriberLanguage.getLanguage({
-            subscriber: subscriber,
-            statusPage: statuspage,
-          });
-
-          // The email's subject, in the subscriber's language.
-          const eventSubject: string = writeInLanguage(
-            language,
-            (translator: Translator): string => {
-              return translator.translateTemplate(
-                EVENT_SCHEDULED_TEXT.emailSubject,
-                { title: event.title || statusPageName },
-              );
-            },
-          );
-
-          // The values every channel's custom template gets, as written.
-          const templateVariables: Record<string, string> = {
-            statusPageName: statusPageName,
-            statusPageUrl: statusPageURL,
-            detailsUrl: scheduledEventDetailsUrl,
-            scheduledMaintenanceTitle: event.title || "",
-            scheduledMaintenanceDescription: event.description || "",
-            scheduledStartTime:
-              OneUptimeDate.getDateAsUserFriendlyFormattedString(
-                event.startsAt!,
-              ),
-            scheduledEndTime: event.endsAt
-              ? OneUptimeDate.getDateAsUserFriendlyFormattedString(event.endsAt)
-              : "",
-            resourcesAffected: resourcesAffected,
-            unsubscribeUrl: unsubscribeUrl,
-          };
-
-          /*
-           * A custom Slack message is Markdown: every plain value - the
-           * title, the status page's name, the resource list - is escaped,
-           * so it reads as typed and cannot become a link, an image, raw HTML
-           * or a chat mention wherever the template places it
-           * (SubscriberMarkdownTemplateValues). The addresses are
-           * OneUptime's own; the description stays the Markdown it was
-           * written as.
-           */
-          const markdownTemplateVariables: Record<string, string> = {
-            ...SubscriberMarkdownTemplateValues.fromPlainValues(
-              templateVariables,
-            ),
-            scheduledMaintenanceDescription: event.description || "",
-          };
-
-          // Template variables for SMS and email subjects, as plain text
-          const plainTextTemplateVariables: Record<string, string> = {
-            ...templateVariables,
-            scheduledMaintenanceDescription: eventDescriptionPlainText,
-          };
-
-          if (subscriber.subscriberPhone) {
-            let smsMessage: string;
-
-            if (
-              smsTemplate &&
-              smsTemplate.templateBody &&
-              statuspage.callSmsConfig
-            ) {
-              // Use custom template only when custom Twilio is configured
-              smsMessage =
-                StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                  smsTemplate.templateBody,
-                  plainTextTemplateVariables,
+            // The email's subject, in the subscriber's language.
+            const eventSubject: string = writeInLanguage(
+              language,
+              (translator: Translator): string => {
+                return translator.translateTemplate(
+                  EVENT_SCHEDULED_TEXT.emailSubject,
+                  { title: event.title || statusPageName },
                 );
-            } else {
-              // OneUptime's own words, in the subscriber's language.
-              smsMessage = writeInLanguage(
-                language,
-                (translator: Translator): string => {
-                  return SubscriberMessageText.smsWithLinks(translator, {
-                    sentences: [
-                      translator.translateTemplate(
-                        resourcesAffected
-                          ? EVENT_SCHEDULED_TEXT.smsHeadlineWithImpact
-                          : EVENT_SCHEDULED_TEXT.smsHeadline,
-                        {
-                          title: event.title || "",
-                          statusPageName: statusPageName,
-                          resources: resourcesAffected,
-                        },
-                      ),
-                    ],
-                    detailsUrl: scheduledEventDetailsUrl,
-                    unsubscribeUrl: unsubscribeUrl,
-                  });
-                },
+              },
+            );
+
+            /*
+             * The values every channel's custom template gets: as written, and
+             * the dates in the page's language (pageDates).
+             */
+            const templateVariables: Record<string, string> = {
+              statusPageName: statusPageName,
+              statusPageUrl: statusPageURL,
+              detailsUrl: scheduledEventDetailsUrl,
+              scheduledMaintenanceTitle: event.title || "",
+              scheduledMaintenanceDescription: event.description || "",
+              scheduledStartTime: pageDates.scheduledStartTime,
+              scheduledEndTime: pageDates.scheduledEndTime,
+              resourcesAffected: resourcesAffected,
+              unsubscribeUrl: unsubscribeUrl,
+            };
+
+            /*
+             * A custom Slack message is Markdown: every plain value - the
+             * title, the status page's name, the resource list - is escaped,
+             * so it reads as typed and cannot become a link, an image, raw HTML
+             * or a chat mention wherever the template places it
+             * (SubscriberMarkdownTemplateValues). The addresses are
+             * OneUptime's own; the description stays the Markdown it was
+             * written as.
+             */
+            const markdownTemplateVariables: Record<string, string> = {
+              ...SubscriberMarkdownTemplateValues.fromPlainValues(
+                templateVariables,
+              ),
+              scheduledMaintenanceDescription: event.description || "",
+            };
+
+            // Template variables for SMS and email subjects, as plain text
+            const plainTextTemplateVariables: Record<string, string> = {
+              ...templateVariables,
+              scheduledMaintenanceDescription: eventDescriptionPlainText,
+            };
+
+            if (subscriber.subscriberPhone) {
+              let smsMessage: string;
+
+              if (
+                smsTemplate &&
+                smsTemplate.templateBody &&
+                statuspage.callSmsConfig
+              ) {
+                // Use custom template only when custom Twilio is configured
+                smsMessage =
+                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                    smsTemplate.templateBody,
+                    plainTextTemplateVariables,
+                  );
+              } else {
+                // OneUptime's own words, in the subscriber's language.
+                smsMessage = writeInLanguage(
+                  language,
+                  (translator: Translator): string => {
+                    return SubscriberMessageText.smsWithLinks(translator, {
+                      sentences: [
+                        translator.translateTemplate(
+                          resourcesAffected
+                            ? EVENT_SCHEDULED_TEXT.smsHeadlineWithImpact
+                            : EVENT_SCHEDULED_TEXT.smsHeadline,
+                          {
+                            title: event.title || "",
+                            statusPageName: statusPageName,
+                            resources: resourcesAffected,
+                          },
+                        ),
+                      ],
+                      detailsUrl: scheduledEventDetailsUrl,
+                      unsubscribeUrl: unsubscribeUrl,
+                    });
+                  },
+                );
+              }
+
+              const sms: SMS = {
+                message: smsMessage,
+                to: subscriber.subscriberPhone,
+              };
+
+              // send sms here.
+              deliveries.push(
+                SmsService.sendSms(sms, {
+                  projectId: statuspage.projectId,
+                  customTwilioConfig:
+                    ProjectCallSMSConfigService.toTwilioConfig(
+                      statuspage.callSmsConfig,
+                    ),
+                  statusPageId: statuspage.id!,
+                  scheduledMaintenanceId: event.id!,
+                }).catch((err: Error) => {
+                  logger.error(err, {
+                    projectId: statuspage.projectId?.toString(),
+                  } as LogAttributes);
+                }),
               );
             }
 
-            const sms: SMS = {
-              message: smsMessage,
-              to: subscriber.subscriberPhone,
-            };
+            if (subscriber.slackIncomingWebhookUrl) {
+              let slackMessage: string;
 
-            // send sms here.
-            SmsService.sendSms(sms, {
-              projectId: statuspage.projectId,
-              customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
-                statuspage.callSmsConfig,
-              ),
-              statusPageId: statuspage.id!,
-              scheduledMaintenanceId: event.id!,
-            }).catch((err: Error) => {
-              logger.error(err, {
-                projectId: statuspage.projectId?.toString(),
-              } as LogAttributes);
-            });
-          }
-
-          if (subscriber.slackIncomingWebhookUrl) {
-            let slackMessage: string;
-
-            if (slackTemplate && slackTemplate.templateBody) {
-              // Use custom template
-              slackMessage =
-                StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                  slackTemplate.templateBody,
-                  markdownTemplateVariables,
-                );
-            } else {
-              /*
-               * The same plain values, escaped, around OneUptime's own words
-               * and the date, in the subscriber's language.
-               */
-              slackMessage = writeInLanguage(
-                language,
-                (translator: Translator): string => {
-                  return mdText`## 🔧 ${translator.translateTemplate(EVENT_SCHEDULED_TEXT.chatHeading, { title: event.title || "" })}
+              if (slackTemplate && slackTemplate.templateBody) {
+                // Use custom template
+                slackMessage =
+                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                    slackTemplate.templateBody,
+                    markdownTemplateVariables,
+                  );
+              } else {
+                /*
+                 * The same plain values, escaped, around OneUptime's own words
+                 * and the date, in the subscriber's language.
+                 */
+                slackMessage = writeInLanguage(
+                  language,
+                  (translator: Translator): string => {
+                    return mdText`## 🔧 ${translator.translateTemplate(EVENT_SCHEDULED_TEXT.chatHeading, { title: event.title || "" })}
 
 ${SubscriberMessageText.chatLine(translator, EVENT_SCHEDULED_TEXT.chatScheduledDate, OneUptimeDate.getDateAsUserFriendlyFormattedString(event.startsAt!))}
 
@@ -666,215 +741,222 @@ ${resourcesAffected ? SubscriberMessageText.chatLine(translator, SubscriberChatT
 ${SubscriberMessageText.chatLine(translator, SubscriberChatText.description, FeedMarkdown.asMarkdown(event.description || ""))}
 
 ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, unsubscribeUrl: unsubscribeUrl })}`.toString();
-                },
+                  },
+                );
+              }
+
+              // send Slack notification here.
+              deliveries.push(
+                SlackUtil.sendMessageToChannelViaIncomingWebhook({
+                  url: subscriber.slackIncomingWebhookUrl,
+                  text: SlackUtil.convertMarkdownToSlackRichText(slackMessage),
+                }).catch((err: Error) => {
+                  logger.error(err, {
+                    projectId: statuspage.projectId?.toString(),
+                  } as LogAttributes);
+                }),
               );
             }
 
-            // send Slack notification here.
-            SlackUtil.sendMessageToChannelViaIncomingWebhook({
-              url: subscriber.slackIncomingWebhookUrl,
-              text: SlackUtil.convertMarkdownToSlackRichText(slackMessage),
-            }).catch((err: Error) => {
-              logger.error(err, {
-                projectId: statuspage.projectId?.toString(),
-              } as LogAttributes);
-            });
-          }
+            if (subscriber.subscriberWebhook) {
+              deliveries.push(
+                StatusPageSubscriberWebhookUtil.sendWebhookNotification({
+                  webhookUrl: subscriber.subscriberWebhook,
+                  isAddedByTeam: subscriber.isAddedByTeam,
+                  payload: {
+                    eventType: "ScheduledMaintenanceCreated",
+                    statusPageId: statuspage.id!.toString(),
+                    statusPageName: statusPageName,
+                    statusPageUrl: statusPageURL,
+                    unsubscribeUrl: unsubscribeUrl,
+                    data: {
+                      scheduledMaintenanceId: event.id?.toString() || "",
+                      scheduledMaintenanceTitle: event.title || "",
+                      scheduledMaintenanceDescription: event.description || "",
+                      scheduledStartTime:
+                        OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                          event.startsAt!,
+                        ),
+                      scheduledEndTime: event.endsAt
+                        ? OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                            event.endsAt,
+                          )
+                        : "",
+                      resourcesAffected: resourcesAffected,
+                      detailsUrl: scheduledEventDetailsUrl,
+                    },
+                  },
+                }).catch((err: Error) => {
+                  logger.error(err, {
+                    projectId: statuspage.projectId?.toString(),
+                  } as LogAttributes);
+                }),
+              );
+            }
 
-          if (subscriber.subscriberWebhook) {
-            StatusPageSubscriberWebhookUtil.sendWebhookNotification({
-              webhookUrl: subscriber.subscriberWebhook,
-              payload: {
-                eventType: "ScheduledMaintenanceCreated",
-                statusPageId: statuspage.id!.toString(),
+            if (subscriber.subscriberEmail) {
+              // send email here.
+
+              const scheduledAtHtml: string =
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: event.startsAt!,
+                  timezones: statuspage.subscriberTimezones || [],
+                  use12HourFormat: true,
+                });
+
+              /*
+               * The default template's variables. resourcesAffected,
+               * scheduledAt and eventDescription are HTML (the template puts
+               * them in its raw-HTML slot); the footer is HTML the status
+               * page's admins wrote, as they write the template. Everything
+               * else is plain text, which the template escapes.
+               */
+              const emailVars: Record<string, string> = {
                 statusPageName: statusPageName,
                 statusPageUrl: statusPageURL,
+                detailsUrl: scheduledEventDetailsUrl,
+                logoUrl: StatusPageEmailLogo.getLogoUrl({
+                  statusPage: statuspage,
+                  host: host,
+                  httpProtocol: httpProtocol,
+                }),
+                isPublicStatusPage: statuspage.isPublicStatusPage
+                  ? "true"
+                  : "false",
+                subscriberEmailNotificationFooterText:
+                  statuspage.subscriberEmailNotificationFooterText || "",
+                resourcesAffected: resourcesAffectedHtml,
+                scheduledAt: scheduledAtHtml,
+                eventTitle: event.title || "",
+                eventDescription: eventDescriptionHtml,
                 unsubscribeUrl: unsubscribeUrl,
-                data: {
-                  scheduledMaintenanceId: event.id?.toString() || "",
-                  scheduledMaintenanceTitle: event.title || "",
-                  scheduledMaintenanceDescription: event.description || "",
-                  scheduledStartTime:
-                    OneUptimeDate.getDateAsUserFriendlyFormattedString(
-                      event.startsAt!,
-                    ),
-                  scheduledEndTime: event.endsAt
-                    ? OneUptimeDate.getDateAsUserFriendlyFormattedString(
-                        event.endsAt,
-                      )
-                    : "",
-                  resourcesAffected: resourcesAffected,
-                  detailsUrl: scheduledEventDetailsUrl,
-                },
-              },
-            }).catch((err: Error) => {
-              logger.error(err, {
-                projectId: statuspage.projectId?.toString(),
-              } as LogAttributes);
-            });
-          }
+              };
 
-          if (subscriber.subscriberEmail) {
-            // send email here.
-
-            const scheduledAtHtml: string =
-              OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-                date: event.startsAt!,
-                timezones: statuspage.subscriberTimezones || [],
-                use12HourFormat: true,
-              });
-
-            /*
-             * The default template's variables. resourcesAffected,
-             * scheduledAt and eventDescription are HTML (the template puts
-             * them in its raw-HTML slot); the footer is HTML the status
-             * page's admins wrote, as they write the template. Everything
-             * else is plain text, which the template escapes.
-             */
-            const emailVars: Record<string, string> = {
-              statusPageName: statusPageName,
-              statusPageUrl: statusPageURL,
-              detailsUrl: scheduledEventDetailsUrl,
-              logoUrl: StatusPageEmailLogo.getLogoUrl({
-                statusPage: statuspage,
-                host: host,
-                httpProtocol: httpProtocol,
-              }),
-              isPublicStatusPage: statuspage.isPublicStatusPage
-                ? "true"
-                : "false",
-              subscriberEmailNotificationFooterText:
-                statuspage.subscriberEmailNotificationFooterText || "",
-              resourcesAffected: resourcesAffectedHtml,
-              scheduledAt: scheduledAtHtml,
-              eventTitle: event.title || "",
-              eventDescription: eventDescriptionHtml,
-              unsubscribeUrl: unsubscribeUrl,
-            };
-
-            // Check for custom email template - only use when custom SMTP is configured
-            if (
-              emailTemplate &&
-              emailTemplate.templateBody &&
-              statuspage.smtpConfig
-            ) {
-              /*
-               * Use custom template with BlankTemplate only when custom SMTP
-               * is configured. The body is HTML, so the description is too.
-               * The subject is plain text, including the email-only
-               * variables that are HTML in the body.
-               *
-               * In the body, the plain values are escaped
-               * (compileEmailBodyTemplate) and only the ones wrapped in
-               * SafeHtml below go in as HTML.
-               */
-              const customEmailBody: string =
-                StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
-                  emailTemplate.templateBody,
-                  {
-                    ...templateVariables,
-                    ...emailVars,
-                    resourcesAffected: SafeHtml.fromTrustedHtml(
-                      resourcesAffectedHtml,
-                    ),
-                    scheduledAt: SafeHtml.fromTrustedHtml(scheduledAtHtml),
-                    eventDescription:
-                      SafeHtml.fromTrustedHtml(eventDescriptionHtml),
-                    scheduledMaintenanceDescription:
-                      SafeHtml.fromTrustedHtml(eventDescriptionHtml),
-                    subscriberEmailNotificationFooterText:
-                      SafeHtml.fromTrustedHtml(
-                        emailVars["subscriberEmailNotificationFooterText"],
-                      ),
-                  },
-                );
-              const customEmailSubject: string = emailTemplate.emailSubject
-                ? StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    emailTemplate.emailSubject,
+              // Check for custom email template - only use when custom SMTP is configured
+              if (
+                emailTemplate &&
+                emailTemplate.templateBody &&
+                statuspage.smtpConfig
+              ) {
+                /*
+                 * Use custom template with BlankTemplate only when custom SMTP
+                 * is configured. The body is HTML, so the description is too.
+                 * The subject is plain text, including the email-only
+                 * variables that are HTML in the body.
+                 *
+                 * In the body, the plain values are escaped
+                 * (compileEmailBodyTemplate) and only the ones wrapped in
+                 * SafeHtml below go in as HTML.
+                 */
+                const customEmailBody: string =
+                  StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
+                    emailTemplate.templateBody,
                     {
+                      ...templateVariables,
                       ...emailVars,
-                      ...plainTextTemplateVariables,
-                      eventDescription: eventDescriptionPlainText,
-                      scheduledAt:
-                        OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones(
-                          {
-                            date: event.startsAt!,
-                            timezones: statuspage.subscriberTimezones || [],
-                            use12HourFormat: true,
-                          },
-                        ).join(", "),
+                      resourcesAffected: SafeHtml.fromTrustedHtml(
+                        resourcesAffectedHtml,
+                      ),
+                      scheduledAt: SafeHtml.fromTrustedHtml(
+                        pageDates.scheduledAtHtml,
+                      ),
+                      eventDescription:
+                        SafeHtml.fromTrustedHtml(eventDescriptionHtml),
+                      scheduledMaintenanceDescription:
+                        SafeHtml.fromTrustedHtml(eventDescriptionHtml),
+                      subscriberEmailNotificationFooterText:
+                        SafeHtml.fromTrustedHtml(
+                          emailVars["subscriberEmailNotificationFooterText"],
+                        ),
                     },
-                  )
-                : eventSubject;
+                  );
+                const customEmailSubject: string = emailTemplate.emailSubject
+                  ? StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      emailTemplate.emailSubject,
+                      {
+                        ...emailVars,
+                        ...plainTextTemplateVariables,
+                        eventDescription: eventDescriptionPlainText,
+                        scheduledAt: pageDates.scheduledAtText,
+                      },
+                    )
+                  : eventSubject;
 
-              MailService.sendMail(
-                {
-                  toEmail: subscriber.subscriberEmail,
-                  templateType: EmailTemplateType.BlankTemplate,
-                  vars: {
-                    body: customEmailBody,
-                  },
-                  subject: customEmailSubject,
-                  isSubjectLiteral: true,
-                },
-                {
-                  mailServer: ProjectSmtpConfigService.toEmailServer(
-                    statuspage.smtpConfig,
-                  ),
-                  projectId: statuspage.projectId!,
-                  statusPageId: statuspage.id!,
-                  scheduledMaintenanceId: event.id!,
-                },
-              ).catch((err: Error) => {
-                logger.error(err, {
-                  projectId: statuspage.projectId?.toString(),
-                } as LogAttributes);
-              });
-            } else {
-              /*
-               * The default email, in the subscriber's language: its own
-               * words (the template's), its subject and when the event
-               * starts.
-               */
-              MailService.sendMail(
-                {
-                  toEmail: subscriber.subscriberEmail,
-                  templateType:
-                    EmailTemplateType.SubscriberScheduledMaintenanceEventCreated,
-                  vars: {
-                    ...emailVars,
-                    scheduledAt: writeInLanguage(language, (): string => {
-                      return OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones(
-                        {
-                          date: event.startsAt!,
-                          timezones: statuspage.subscriberTimezones || [],
-                          use12HourFormat: true,
-                        },
-                      );
-                    }),
-                  },
-                  subject: eventSubject,
-                  isSubjectLiteral: true,
-                  ...(language !== DEFAULT_READER_LANGUAGE
-                    ? { language: language }
-                    : {}),
-                },
-                {
-                  mailServer: ProjectSmtpConfigService.toEmailServer(
-                    statuspage.smtpConfig,
-                  ),
-                  projectId: statuspage.projectId!,
-                  statusPageId: statuspage.id!,
-                  scheduledMaintenanceId: event.id!,
-                },
-              ).catch((err: Error) => {
-                logger.error(err, {
-                  projectId: statuspage.projectId?.toString(),
-                } as LogAttributes);
-              });
+                deliveries.push(
+                  MailService.sendMail(
+                    {
+                      toEmail: subscriber.subscriberEmail,
+                      templateType: EmailTemplateType.BlankTemplate,
+                      vars: {
+                        body: customEmailBody,
+                      },
+                      subject: customEmailSubject,
+                      isSubjectLiteral: true,
+                    },
+                    {
+                      mailServer: ProjectSmtpConfigService.toEmailServer(
+                        statuspage.smtpConfig,
+                      ),
+                      projectId: statuspage.projectId!,
+                      statusPageId: statuspage.id!,
+                      scheduledMaintenanceId: event.id!,
+                    },
+                  ).catch((err: Error) => {
+                    logger.error(err, {
+                      projectId: statuspage.projectId?.toString(),
+                    } as LogAttributes);
+                  }),
+                );
+              } else {
+                /*
+                 * The default email, in the subscriber's language: its own
+                 * words (the template's), its subject and when the event
+                 * starts.
+                 */
+                deliveries.push(
+                  MailService.sendMail(
+                    {
+                      toEmail: subscriber.subscriberEmail,
+                      templateType:
+                        EmailTemplateType.SubscriberScheduledMaintenanceEventCreated,
+                      vars: {
+                        ...emailVars,
+                        scheduledAt: writeInLanguage(language, (): string => {
+                          return OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones(
+                            {
+                              date: event.startsAt!,
+                              timezones: statuspage.subscriberTimezones || [],
+                              use12HourFormat: true,
+                            },
+                          );
+                        }),
+                      },
+                      subject: eventSubject,
+                      isSubjectLiteral: true,
+                      ...(language !== DEFAULT_READER_LANGUAGE
+                        ? { language: language }
+                        : {}),
+                    },
+                    {
+                      mailServer: ProjectSmtpConfigService.toEmailServer(
+                        statuspage.smtpConfig,
+                      ),
+                      projectId: statuspage.projectId!,
+                      statusPageId: statuspage.id!,
+                      scheduledMaintenanceId: event.id!,
+                    },
+                  ).catch((err: Error) => {
+                    logger.error(err, {
+                      projectId: statuspage.projectId?.toString(),
+                    } as LogAttributes);
+                  }),
+                );
+              }
             }
-          }
-        }
+
+            await Promise.all(deliveries);
+          },
+        });
       }
     }
 
@@ -919,7 +1001,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
       );
 
       if (!scheduledMaintenance) {
-        throw new BadDataException("Scheduled Maintenance Event not found");
+        throw new BadDataException("Maintenance event not found");
       }
 
       const startsAt: Date =
@@ -1684,7 +1766,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
 
       await ProjectScopedReferenceValidator.validateReferencesBelongToProject({
         projectId: projectId,
-        subject: "scheduled maintenance event",
+        subject: "maintenance event",
         references: referencesInProject,
       });
     }
@@ -1734,6 +1816,14 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     return {
       carryForward: {
         scheduledMaintenanceEvents: scheduledMaintenanceEvents,
+        /*
+         * The chat copies of the approval messages of their public notes,
+         * which the database deletes with them: replaced once they are gone.
+         */
+        publicNoteApproval: await PublicNoteApprovalEngine.beforeRecordsDelete({
+          kind: PublicNoteKind.ScheduledMaintenance,
+          records: scheduledMaintenanceEvents,
+        }),
       },
       deleteBy: deleteBy,
     };
@@ -1744,12 +1834,30 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     onDelete: OnDelete<Model>,
     deletedIds: ObjectID[],
   ): Promise<OnDelete<Model>> {
+    // Their public notes' approval messages say the notes were deleted.
+    PublicNoteApprovalEngine.afterRecordsDelete({
+      delete: (
+        onDelete.carryForward as {
+          publicNoteApproval?: PublicNoteApprovalDelete;
+        } | null
+      )?.publicNoteApproval,
+      deletedIds: deletedIds,
+    });
+
     if (onDelete.carryForward?.scheduledMaintenanceEvents) {
-      // The events the delete removed, of those onBeforeDelete read.
-      for (const scheduledMaintenanceEvent of Service.getRowsDeleted<Model>({
+      const deletedEvents: Array<Model> = Service.getRowsDeleted<Model>({
         rows: onDelete.carryForward.scheduledMaintenanceEvents,
         deletedIds: deletedIds,
-      })) {
+      });
+
+      await MonitorMaintenanceSuppression.invalidateProjects(
+        deletedEvents.map((event: Model) => {
+          return event.projectId;
+        }),
+      );
+
+      // The events the delete removed, of those onBeforeDelete read.
+      for (const scheduledMaintenanceEvent of deletedEvents) {
         await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
           scheduledMaintenanceEvent,
         );
@@ -1853,11 +1961,32 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     return recurringDate;
   }
 
+  /*
+   * The next scheduled maintenance number of this project, with the
+   * project's prefix for it: the one way an event is numbered. A create
+   * takes it in onBeforeCreate (RecordNumbersTakenInOnePlaceGuard).
+   */
+  @CaptureSpan()
+  public async takeNextScheduledMaintenanceNumber(
+    projectId: ObjectID,
+  ): Promise<{ counter: number; prefix: string | undefined }> {
+    return await ProjectService.incrementAndGetScheduledMaintenanceCounter(
+      projectId,
+    );
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * When the event's feed starts (ScheduledMaintenanceCreateCarryForward):
+     * now, before the event is written and so before any entry about it can
+     * be.
+     */
+    const feedStartsAt: Date = OneUptimeDate.getCurrentDate();
 
     // The owners picked in the form are asked about now, before anything is saved.
     await OwnerRuleAssignment.checkOwnersPickedOnCreate({
@@ -1902,7 +2031,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
 
     if (!scheduledMaintenanceState || !scheduledMaintenanceState.id) {
       throw new BadDataException(
-        "Scheduled state not found for this project. Please add an scheduled event state from settings.",
+        "This project has no scheduled state, so a new maintenance event has no state to start in. See Scheduled Maintenance > Settings > Maintenance State.",
       );
     }
 
@@ -1936,7 +2065,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
      */
     await ProjectScopedReferenceValidator.validateReferencesBelongToProject({
       projectId: projectId,
-      subject: "scheduled maintenance event",
+      subject: "maintenance event",
       references: [
         ...getWrittenRelationReferences({
           payload: createBy.data,
@@ -1955,10 +2084,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     const scheduledMaintenanceCounterResult: {
       counter: number;
       prefix: string | undefined;
-    } =
-      await ProjectService.incrementAndGetScheduledMaintenanceCounter(
-        projectId,
-      );
+    } = await this.takeNextScheduledMaintenanceNumber(projectId);
 
     createBy.data.scheduledMaintenanceNumber =
       scheduledMaintenanceCounterResult.counter;
@@ -2016,7 +2142,39 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
       createBy: createBy,
     });
 
-    return { createBy, carryForward: null };
+    const carryForward: ScheduledMaintenanceCreateCarryForward = {
+      feedStartsAt: feedStartsAt,
+    };
+
+    return { createBy, carryForward: carryForward };
+  }
+
+  // When the event's feed starts, as onBeforeCreate handed it over.
+  private getFeedStartsAt(onCreate: OnCreate<Model>): Date | undefined {
+    const carryForward: Partial<ScheduledMaintenanceCreateCarryForward> | null =
+      (onCreate.carryForward as Partial<ScheduledMaintenanceCreateCarryForward> | null) ||
+      null;
+
+    return carryForward?.feedStartsAt instanceof Date
+      ? carryForward.feedStartsAt
+      : undefined;
+  }
+
+  /*
+   * A create: its creator is made an owner of the event as it returns
+   * (autoOwnerOnCreate), which its notification rules wait for a moment
+   * before they are matched (WorkspaceRuleOwnersOnCreate) - also when the
+   * create fails, which leaves nothing to wait for.
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);
+
+    try {
+      return await super.create(createBy);
+    } finally {
+      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Create);
+    }
   }
 
   @CaptureSpan()
@@ -2065,9 +2223,14 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
           }),
         });
 
+      // A rule with no interval a reminder can follow reminds nobody.
+      const intervalInMinutes: number | null = getReminderIntervalInMinutes(
+        matchingRule?.reminderIntervalInMinutes,
+      );
+
       if (
         matchingRule &&
-        matchingRule.reminderIntervalInMinutes &&
+        intervalInMinutes !== null &&
         !(await this.isScheduledMaintenanceCompleted({
           scheduledMaintenanceId: data.scheduledMaintenanceId,
         }))
@@ -2089,7 +2252,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
 
         nextReminderNotificationAt = OneUptimeDate.addRemoveMinutes(
           referenceDate,
-          matchingRule.reminderIntervalInMinutes,
+          intervalInMinutes,
         );
 
         const startsAtBefore: Date | null | undefined =
@@ -2124,6 +2287,12 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.projectId) {
+      await MonitorMaintenanceSuppression.invalidateProject(
+        createdItem.projectId,
+      );
+    }
+
     // Get scheduled maintenance data for feed creation
     const scheduledMaintenance: Model | null = await this.findOneById({
       id: createdItem.id!,
@@ -2164,52 +2333,42 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
      */
     let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
 
+    /*
+     * When the event's feed starts (ScheduledMaintenanceCreateCarryForward):
+     * its "Scheduled Maintenance Created" entry is filed at it, whenever the
+     * step below writes it.
+     */
+    const feedStartsAt: Date | undefined = this.getFeedStartsAt(onCreate);
+
+    /*
+     * The event's Slack, Microsoft Teams and Mattermost messages. Its rules
+     * are matched - its channels opened, its "Scheduled Maintenance Created"
+     * posted - once its owners and labels are in, so a rule that asks who
+     * owns it or how it is labelled matches it (#11188): the owners picked on
+     * its create form and its owner rules', its label rules' labels, and its
+     * creator, made its owner as the create returns. Every other message
+     * about it - "Added team Platform to the Scheduled Maintenance as the
+     * owner" - waits for "Scheduled Maintenance Created" until then, on every
+     * App server, and follows it in the order it was made
+     * (WorkspaceCreatedMessageFirst): its channels hear of the event first,
+     * then of what happened to it. Held since the event was written
+     * (DatabaseService.create, before even a creator whose role creates only
+     * what they own is made its owner, #11352): this chain takes the hold
+     * over here, and lets it go below.
+     */
+    await WorkspaceCreatedMessageFirst.hold({
+      scheduledMaintenanceId: createdItem.id!,
+    });
+
     // Execute operations sequentially with error handling
     Promise.resolve()
       .then(async () => {
-        try {
-          if (createdItem.projectId && createdItem.id) {
-            membersNotAddedToNewChannels =
-              await this.handleScheduledMaintenanceWorkspaceOperationsAsync(
-                createdItem,
-              );
-          }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(
-            `Workspace operations failed in ScheduledMaintenanceService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              scheduledMaintenanceId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        try {
-          return await this.createScheduledMaintenanceFeedAsync(
-            scheduledMaintenance,
-          );
-        } catch (error) {
-          logger.error(
-            `Create scheduled maintenance feed failed in ScheduledMaintenanceService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              scheduledMaintenanceId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        // Under "Scheduled Maintenance Created": who could not be added.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
+        /*
+         * Its first state, which its feed lists right under "Scheduled
+         * Maintenance Created", ahead of its owners. Not posted to Slack and
+         * Microsoft Teams: "Scheduled Maintenance Created" names it
+         * (WorkspaceStateChangePosting).
+         */
         try {
           return await this.createScheduledMaintenanceStateTimelineAsync(
             createdItem,
@@ -2226,6 +2385,12 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
         }
       })
       .then(async () => {
+        /*
+         * The owners picked on its create form, before its channels are
+         * opened and "Scheduled Maintenance Created" is posted: its rules
+         * match on them, and the channels' setup invites them. Their "owner
+         * added" messages wait for "Scheduled Maintenance Created".
+         */
         try {
           if (
             createdItem.projectId &&
@@ -2277,7 +2442,11 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
         }
       })
       .then(async () => {
-        // Apply label rules: attach matched (and optionally inherited monitor) labels to the event.
+        /*
+         * Apply label rules: attach matched (and optionally inherited
+         * monitor) labels to the event, before its channels are opened so
+         * its rules match on them.
+         */
         try {
           await ScheduledMaintenanceLabelRuleEngineService.applyRulesToScheduledMaintenance(
             createdItem,
@@ -2291,6 +2460,75 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
             } as LogAttributes,
           );
         }
+      })
+      .then(async () => {
+        /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Its creator, made its
+         * owner as the create returns, is waited for a moment, in a project
+         * with a rule that asks who owns a maintenance event
+         * (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.ScheduledMaintenance,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        try {
+          if (createdItem.projectId && createdItem.id) {
+            membersNotAddedToNewChannels =
+              await this.handleScheduledMaintenanceWorkspaceOperationsAsync(
+                createdItem,
+              );
+          }
+          return Promise.resolve();
+        } catch (error) {
+          logger.error(
+            `Workspace operations failed in ScheduledMaintenanceService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              scheduledMaintenanceId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        try {
+          return await this.createScheduledMaintenanceFeedAsync(
+            scheduledMaintenance,
+            feedStartsAt,
+          );
+        } catch (error) {
+          logger.error(
+            `Create scheduled maintenance feed failed in ScheduledMaintenanceService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              scheduledMaintenanceId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        // Under "Scheduled Maintenance Created": who could not be added.
+        await ChannelMembersNotAddedNotice.noteAll({
+          projectId: createdItem.projectId,
+          membersNotAdded: membersNotAddedToNewChannels,
+        });
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Scheduled Maintenance Created", in the order
+         * it was made: the owners added above, and anything else posted
+         * about the event meanwhile, on any App server. Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          scheduledMaintenanceId: createdItem.id!,
+        });
       })
       .then(async () => {
         try {
@@ -2354,6 +2592,14 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
             scheduledMaintenanceId: createdItem.id?.toString(),
           } as LogAttributes,
         );
+
+        /*
+         * Maybe of "Scheduled Maintenance Created" too: what waited for it
+         * goes out now, rather than once its hold runs out. Never throws.
+         */
+        void WorkspaceCreatedMessageFirst.postHeld({
+          scheduledMaintenanceId: createdItem.id!,
+        });
       });
 
     return createdItem;
@@ -2410,9 +2656,18 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
     }
   }
 
+  /*
+   * The event's "Scheduled Maintenance Created" entry, posted to its Slack,
+   * Microsoft Teams and Mattermost channels as the message that announces
+   * it - ahead of the messages its create held back until it
+   * (WorkspaceCreatedMessageFirst). Filed at `postedAt` when given - when
+   * the event's feed starts - so it is the first line of the feed whenever
+   * it is written.
+   */
   @CaptureSpan()
   private async createScheduledMaintenanceFeedAsync(
     scheduledMaintenance: Model,
+    postedAt?: Date | undefined,
   ): Promise<void> {
     try {
       const createdByUserId: ObjectID | undefined | null =
@@ -2487,9 +2742,11 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
         displayColor: Red500,
         feedInfoInMarkdown: feedInfoInMarkdown,
         userId: createdByUserId || undefined,
+        ...(postedAt ? { postedAt: postedAt } : {}),
         workspaceNotification: {
           appendMessageBlocks: scheduledMaintenanceCreateMessageBlocks,
           sendWorkspaceNotification: true,
+          announcesRecord: true,
         },
       });
     } catch (error) {
@@ -2554,9 +2811,12 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
      * new resource (OwnerRuleAssignment.createOwner).
      */
     onCreatorsBehalf: boolean = false,
-  ): Promise<void> {
-    // Owners already on the event are skipped, not added a second time.
-    await OwnerRuleAssignment.addOwners({
+  ): Promise<OwnersAdded> {
+    /*
+     * Owners already on the event are skipped, not added a second time.
+     * Resolves to the owners added, and the ones skipped and why (#9933).
+     */
+    return await OwnerRuleAssignment.addOwners({
       ownerUserService: ScheduledMaintenanceOwnerUserService,
       ownerTeamService: ScheduledMaintenanceOwnerTeamService,
       resourceIdColumn: "scheduledMaintenanceId",
@@ -2615,6 +2875,7 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
 
@@ -2698,15 +2959,31 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     }
 
     if (item.changeMonitorStatusToId && item.projectId) {
-      // change status of all the monitors.
+      /*
+       * Every monitor of the event is put in its status, except one that
+       * incidents declared by hand, or other events, hold in a more severe
+       * status: a monitor several hold is in the most severe of theirs
+       * (MonitorIncidentPause, #11432), and takes this event's once they let
+       * go of it. Starting an event used to put its status over an open
+       * incident's more severe one.
+       */
+      const monitorIds: Array<ObjectID> =
+        await MonitorIncidentPause.getMonitorsTakingStatus({
+          projectId: item.projectId,
+          monitorIds:
+            item.monitors?.map((monitor: Monitor) => {
+              return new ObjectID(monitor._id || "");
+            }) || [],
+          monitorStatusId: item.changeMonitorStatusToId,
+          writer: { scheduledMaintenanceId: item.id },
+        });
+
       await MonitorService.changeMonitorStatus(
         item.projectId,
-        item.monitors?.map((monitor: Monitor) => {
-          return new ObjectID(monitor._id || "");
-        }) || [],
+        monitorIds,
         item.changeMonitorStatusToId,
         true, // notify owners
-        "Changed because of scheduled maintenance event: " + item.id.toString(),
+        "Changed because of maintenance event: " + item.id.toString(),
         undefined,
         props,
       );
@@ -3076,6 +3353,11 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
         await this.changeAttachedMonitorStates(eventWithAddedMonitor, {
           isRoot: true,
         });
+
+        // Its time counts as the events holding it say from here (#11301).
+        await ScheduledMaintenanceStateTimelineService.markUptimeOfMonitors(
+          eventWithAddedMonitor,
+        );
       } catch (err) {
         const logAttributes: LogAttributes = {
           projectId: data.projectId.toString(),
@@ -3199,10 +3481,12 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
    * as it is, so a monitor the move did reach in the new status is not
    * written twice.
    *
-   * A status cleared changes nothing: the monitors keep the status they
-   * have until the event ends and puts them back to operational. An event
-   * that does not hold its monitors (still scheduled, or over) has nothing
-   * to apply it to.
+   * A status cleared changes no status: the monitors keep the one they have
+   * until the event ends and puts them back to operational - but that status
+   * is now only what the event left them in, so their time is left out of
+   * uptime from here, unless something else pausing them sets one (#11301).
+   * An event that does not hold its monitors (still scheduled, or over) has
+   * nothing to apply it to.
    *
    * The write has committed: whatever fails here is logged, never turned
    * into an error.
@@ -3212,7 +3496,7 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     projectId: ObjectID | undefined;
     monitorStatusId: string | null;
   }): Promise<void> {
-    if (!data.monitorStatusId || !data.projectId) {
+    if (!data.projectId) {
       return;
     }
 
@@ -3261,18 +3545,26 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
 
       const eventWithStatus: Model = new Model(data.scheduledMaintenanceId);
       eventWithStatus.projectId = data.projectId;
-      eventWithStatus.changeMonitorStatusToId = new ObjectID(
-        data.monitorStatusId,
-      );
       eventWithStatus.monitors = monitorIds.map(
         (monitorId: ObjectID): Monitor => {
           return new Monitor(monitorId);
         },
       );
 
-      await this.changeAttachedMonitorStates(eventWithStatus, {
-        isRoot: true,
-      });
+      if (data.monitorStatusId) {
+        eventWithStatus.changeMonitorStatusToId = new ObjectID(
+          data.monitorStatusId,
+        );
+
+        await this.changeAttachedMonitorStates(eventWithStatus, {
+          isRoot: true,
+        });
+      }
+
+      // Their time counts as the event now says, from here (#11301).
+      await ScheduledMaintenanceStateTimelineService.markUptimeOfMonitors(
+        eventWithStatus,
+      );
     } catch (err) {
       logger.error(
         `ScheduledMaintenanceService.applyMonitorStatusToStartedEvent: could not put the monitors of scheduled maintenance ${data.scheduledMaintenanceId.toString()} in the status it changes them to; the update itself is saved.`,
@@ -3328,6 +3620,23 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    const updatedProjectIds: Array<ObjectID | string | null | undefined> = [];
+    if (onUpdate.updateBy.props.tenantId) {
+      updatedProjectIds.push(onUpdate.updateBy.props.tenantId);
+    }
+    const queryProjectId: unknown = (
+      onUpdate.updateBy.query as Record<string, unknown> | undefined
+    )?.["projectId"];
+    if (
+      queryProjectId instanceof ObjectID ||
+      typeof queryProjectId === "string"
+    ) {
+      updatedProjectIds.push(queryProjectId);
+    }
+    if (updatedProjectIds.length > 0) {
+      await MonitorMaintenanceSuppression.invalidateProjects(updatedProjectIds);
+    }
+
     CustomFieldMappingService.restampAfterMultiRowUpdate({
       definitionModelType: ScheduledMaintenanceCustomField,
       updateBy: onUpdate.updateBy,
@@ -3775,6 +4084,8 @@ ${FeedMarkdown.join(
       throw new BadDataException("scheduledMaintenanceStateId is required");
     }
 
+    await MonitorMaintenanceSuppression.invalidateProject(projectId);
+
     // get last scheduled status timeline.
     const lastState: ScheduledMaintenanceStateTimeline | null =
       await ScheduledMaintenanceStateTimelineService.findOneBy({
@@ -3918,6 +4229,38 @@ ${FeedMarkdown.join(
       numberWithPrefix:
         scheduledMaintenance.scheduledMaintenanceNumberWithPrefix || null,
     };
+  }
+
+  /*
+   * The event as a line of its feed names it - "[Scheduled Maintenance
+   * SM-5](its page)", by its number with the project's prefix - which is
+   * the line its Slack, Microsoft Teams and Mattermost channels read too,
+   * a channel shared by every event among them (#11223).
+   */
+  @CaptureSpan()
+  public async getScheduledMaintenanceMarkdownLink(data: {
+    projectId: ObjectID;
+    scheduledMaintenanceId: ObjectID;
+  }): Promise<MarkdownText> {
+    const numbered: {
+      number: number | null;
+      numberWithPrefix: string | null;
+    } = await this.getScheduledMaintenanceNumber({
+      scheduledMaintenanceId: data.scheduledMaintenanceId,
+    });
+
+    const link: URL = await this.getScheduledMaintenanceLinkInDashboard(
+      data.projectId,
+      data.scheduledMaintenanceId,
+    );
+
+    const number: string =
+      numbered.numberWithPrefix ||
+      (numbered.number !== null ? `#${numbered.number}` : "");
+
+    return number
+      ? mdText`[Scheduled Maintenance ${number}](${link.toString()})`
+      : mdText`[Scheduled Maintenance](${link.toString()})`;
   }
 
   /*

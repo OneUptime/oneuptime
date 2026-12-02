@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,10 +152,25 @@ func agentSplitFinalSegment(t *testing.T, rawURL string) (prefix string, final s
 }
 
 type agentRecordedRequest struct {
-	method  string
-	path    string
-	body    []byte
-	readErr error
+	method          string
+	path            string
+	contentEncoding string
+	body            []byte
+	readErr         error
+}
+
+// readRequestBodyMaybeGzip decodes gzipped request bodies while preserving the
+// Content-Encoding header for assertions.
+func readRequestBodyMaybeGzip(r *http.Request) ([]byte, error) {
+	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer gz.Close()
+		return io.ReadAll(gz)
+	}
+	return io.ReadAll(r.Body)
 }
 
 // agentRequestRecorder captures what the agent actually put on the wire.
@@ -198,12 +214,13 @@ func newRecordingAgentServer(t *testing.T, status int, responseBody string) (*ht
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The handler runs on its own goroutine, so it records failures
 		// instead of calling t.Fatalf.
-		body, err := io.ReadAll(r.Body)
+		body, err := readRequestBodyMaybeGzip(r)
 		recorder.add(agentRecordedRequest{
-			method:  r.Method,
-			path:    r.URL.Path,
-			body:    body,
-			readErr: err,
+			method:          r.Method,
+			path:            r.URL.Path,
+			contentEncoding: r.Header.Get("Content-Encoding"),
+			body:            body,
+			readErr:         err,
 		})
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, responseBody)
@@ -283,6 +300,9 @@ func TestCollectMetricsJobSuccessPath(t *testing.T) {
 	t.Run("real secret still goes on the wire", func(t *testing.T) {
 		if request.method != http.MethodPost {
 			t.Errorf("expected a POST to the ingest endpoint, got %s", request.method)
+		}
+		if request.contentEncoding != "gzip" {
+			t.Errorf("Content-Encoding = %q, want %q", request.contentEncoding, "gzip")
 		}
 		if want := testIngestPath + testSecretKey; request.path != want {
 			t.Fatalf("ingest path = %q, want %q (the real secret must still go on the wire)", request.path, want)
@@ -661,5 +681,56 @@ func TestNewAgentMissingURLExitsWithoutLeakingSecret(t *testing.T) {
 	// just as much a leak channel as the happy path.
 	if strings.Contains(string(output), testSecretKey) {
 		t.Errorf("secret key leaked to the child's output before os.Exit:\n%s", output)
+	}
+}
+
+func TestParseRetryAfterAndIngestBackoff(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	if got := parseRetryAfter("45", now); got != 45*time.Second {
+		t.Errorf("parseRetryAfter(45) = %v, want 45s", got)
+	}
+	if got := parseRetryAfter("0", now); got != time.Second {
+		t.Errorf("parseRetryAfter(0) = %v, want 1s", got)
+	}
+	if got := parseRetryAfter("999999", now); got != maxIngestBackoff {
+		t.Errorf("parseRetryAfter(999999) = %v, want %v", got, maxIngestBackoff)
+	}
+	httpDate := now.Add(25 * time.Second).Format(http.TimeFormat)
+	if got := parseRetryAfter(httpDate, now); got != 25*time.Second {
+		t.Errorf("parseRetryAfter(HTTP-date) = %v, want 25s", got)
+	}
+	if got := parseRetryAfter("invalid", now); got != 0 {
+		t.Errorf("parseRetryAfter(invalid) = %v, want 0", got)
+	}
+
+	b := &ingestBackoff{}
+	if b.shouldSkip(now) {
+		t.Fatal("fresh backoff should not skip")
+	}
+
+	delay := b.recordFailure(http.StatusTooManyRequests, "40", now)
+	if delay < 40*time.Second || delay > 50*time.Second {
+		t.Errorf("429 Retry-After=40 jittered delay = %v, want [40s..50s]", delay)
+	}
+	if !b.shouldSkip(now.Add(10 * time.Second)) {
+		t.Error("backoff should skip ticks before nextAllowed")
+	}
+	if b.shouldSkip(now.Add(delay + time.Second)) {
+		t.Error("backoff should allow ticks after nextAllowed")
+	}
+
+	b.recordSuccess()
+	if b.shouldSkip(now) {
+		t.Error("recordSuccess should clear backoff")
+	}
+}
+
+func TestRandomStartupJitterWithinBounds(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		d := randomStartupJitter()
+		if d < 0 || d >= startupJitterMax {
+			t.Fatalf("randomStartupJitter() = %v, want [0, %v)", d, startupJitterMax)
+		}
 	}
 }

@@ -29,6 +29,7 @@ import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import { getDeveloperSideMenuSection } from "../../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../../Components/DeveloperDocs/DeveloperDocsPages";
+import { useResourceSecurityEventsMenu } from "../../../Components/ResourceDataSecurity/UseResourceSecurityMenu";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -36,10 +37,11 @@ export interface ComponentProps {
 
 /*
  * A device's own menu. Open: what most visits are for - is it OK
- * (Overview), its ports, its numbers, its traffic and logs, and what alerts
- * on it. Folded: the vendor tables some devices report and the SNMP walk
+ * (Overview), its ports, its numbers, its traffic and logs, the security
+ * events about it (issue #5769), and what alerts on it. Folded: the vendor tables some devices report and the SNMP walk
  * that finds what a device exposes (More), managing it from code
- * (Developer), and its owners, settings and delete (Manage). Activity is
+ * (Developer), and its owners, settings, who changed it (Audit Logs) and
+ * delete (Manage). Activity is
  * the incidents and alerts linked to it (issue #5341), each with how many
  * are open, as a host's and a cloud resource's menus have them.
  */
@@ -47,6 +49,7 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+  const showSecurityEvents: boolean = useResourceSecurityEventsMenu();
 
   /*
    * The Incidents and Alerts badges count what is still open, which takes
@@ -175,6 +178,28 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Logs}
         />
+        {/*
+         * The security events about the device, beside the logs they are
+         * read from (issue #5769): its own syslog's, and any other
+         * source's that name it. Only in a project that uses Security
+         * Events, while the server has it on, for whoever may read them
+         * (#9547): before, the entry stayed on a server that had switched
+         * Security Events off.
+         */}
+        {showSecurityEvents ? (
+          <SideMenuItem
+            link={{
+              title: "Security Events",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.ShieldCheck}
+          />
+        ) : (
+          <></>
+        )}
         <SideMenuItem
           link={{
             title: "Monitors",
@@ -292,6 +317,16 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Settings}
+        />
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.NETWORK_DEVICE_VIEW_AUDIT_LOGS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.List}
         />
         <SideMenuItem
           link={{

@@ -22,7 +22,7 @@ import { MemoryRouter } from "react-router-dom";
  * while it is open with no fix linked, "Fix with AI" as the Profiler offers
  * it for the function - what an AI rule that asks before fixing leaves to a
  * person. The fix it starts names the finding; once it has, the page reads
- * the finding again and shows its fix task instead. "Open in Profiler" goes
+ * the finding again and shows its fix task instead. "Open in Profiles" goes
  * to the function, in the window it was found in.
  *
  * The UI review: the offer said what was found a third time (the title and
@@ -300,9 +300,7 @@ describe("a slow-code finding's page", () => {
     );
 
     // The finding is read again: its fix task now shows, and the offer goes.
-    expect(
-      await screen.findByText("View the fix task and pull request"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("View the task")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId("profiles-fix")).not.toBeInTheDocument();
     });
@@ -320,6 +318,77 @@ describe("a slow-code finding's page", () => {
     expect(strip).not.toHaveTextContent(
       FIX_HOT_SENTENCE.substring(0, FIX_HOT_SENTENCE.indexOf(",")),
     );
+  });
+
+  /*
+   * A task a reply carried a private incident or alert into, which the
+   * person may not open: the strip says a fix is there and why nothing of
+   * it shows, in the reader's language - no link, no progress, and no
+   * second fix offered - even if a task id came with the answer.
+   */
+  test("a fix on its way in a task hidden from the person: why nothing of it shows, and no link", async () => {
+    const answer: (...args: Array<any>) => unknown =
+      postMock.getMockImplementation()!;
+
+    postMock.mockImplementation(
+      async (args: { url: { toString: () => string } }): Promise<unknown> => {
+        if (
+          args.url
+            .toString()
+            .includes("/ai-investigation/profile-fix-suggestion")
+        ) {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              offer: SuggestionOffer.InProgress,
+              reason: "Hot",
+              blocker: null,
+              evidence: {
+                category: "cpu",
+                isOwnCode: true,
+                ownShare: 18,
+                functionSampleCount: 900,
+                windowSampleCount: 5000,
+              },
+              repository: null,
+              repositories: [],
+              taskId: TASK_ID,
+              isHidden: true,
+            } as unknown as JSONObject,
+            {},
+          );
+        }
+
+        return answer(args);
+      },
+    );
+    translations[
+      "A private incident or alert you can't open was added to this task, so its progress and pull request are hidden."
+    ] =
+      "Ein privater Vorfall oder eine private Warnung, die Sie nicht öffnen können, wurde dieser Aufgabe hinzugefügt.";
+
+    await renderPage();
+
+    const hidden: HTMLElement = await screen.findByTestId(
+      "profiles-fix-hidden",
+    );
+
+    expect(hidden).toHaveTextContent(
+      "Ein privater Vorfall oder eine private Warnung, die Sie nicht öffnen können, wurde dieser Aufgabe hinzugefügt.",
+    );
+    expect(hidden).toHaveAttribute("role", "status");
+    expect(screen.getByTestId("profiles-fix")).toHaveAttribute(
+      "data-offer",
+      SuggestionOffer.InProgress,
+    );
+    for (const testId of [
+      "profiles-fix-task-link",
+      "profiles-fix-progress",
+      "profiles-fix-with-ai",
+    ]) {
+      expect(screen.queryByTestId(testId)).not.toBeInTheDocument();
+    }
+    expect(document.body.innerHTML).not.toContain(TASK_ID);
   });
 
   test("Create Monitor opens a Profiles monitor on the function, set above the share it takes now", async () => {
@@ -369,7 +438,7 @@ describe("a slow-code finding's page", () => {
     expect(screen.queryByText("Evidence")).not.toBeInTheDocument();
   });
 
-  test("Open in Profiler goes to the function, in the window it was found in", async () => {
+  test("Open in Profiles goes to the function, in the window it was found in", async () => {
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {
@@ -379,7 +448,7 @@ describe("a slow-code finding's page", () => {
     await renderPage();
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Open in Profiler" }),
+      await screen.findByRole("button", { name: "Open in Profiles" }),
     );
 
     const target: string = String(navigate.mock.calls[0]![0]);

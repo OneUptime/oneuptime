@@ -1,5 +1,6 @@
 import {
   expect,
+  JSHandle,
   Locator,
   Page,
   Route as PlaywrightRoute,
@@ -7,8 +8,11 @@ import {
 } from "@playwright/test";
 import fs from "fs";
 import path from "path";
+import { expectNoAxeViolations } from "../SuiteHelpers/Axe";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The shared buttons, dialogs and cards, drawn by the production components
@@ -40,46 +44,31 @@ const LOCALES: string = path.resolve(
 const OUTLINE_STYLES: Array<string> = [
   "OUTLINE",
   "HOVER_DANGER_OUTLINE",
-  "HOVER_SUCCESS_OUTLINE",
   "HOVER_PRIMARY_OUTLINE",
 ];
 
 const ALL_STYLES: Array<string> = [
   "PRIMARY",
-  "SECONDARY",
   "OUTLINE",
   "NORMAL",
   "DANGER",
   "DANGER_OUTLINE",
-  "SUCCESS",
   "SUCCESS_OUTLINE",
-  "WARNING",
-  "WARNING_OUTLINE",
-  "ICON_LIGHT",
   "LINK",
   "SECONDARY_LINK",
   "ICON",
   "HOVER_DANGER_OUTLINE",
-  "HOVER_SUCCESS_OUTLINE",
   "HOVER_PRIMARY_OUTLINE",
 ];
 
 // The styles that draw a fill of their own.
-const FILLED_STYLES: Array<string> = [
-  "PRIMARY",
-  "SECONDARY",
-  "DANGER",
-  "SUCCESS",
-  "WARNING",
-];
+const FILLED_STYLES: Array<string> = ["PRIMARY", "DANGER"];
 
 // Tailwind 3.4's colours, as the browser reports them.
 const GRAY_50: string = "rgb(249, 250, 251)";
 const GRAY_100: string = "rgb(243, 244, 246)";
 const RED_50: string = "rgb(254, 242, 242)";
 const RED_700: string = "rgb(185, 28, 28)";
-const GREEN_50: string = "rgb(240, 253, 244)";
-const GREEN_700: string = "rgb(21, 128, 61)";
 const INDIGO_50: string = "rgb(238, 242, 255)";
 const INDIGO_700: string = "rgb(67, 56, 202)";
 
@@ -336,7 +325,6 @@ test.describe("an outline button draws a border, a fill, a hover and a focus rin
     const hovers: Array<[string, string, string | undefined]> = [
       ["OUTLINE", GRAY_50, undefined],
       ["HOVER_DANGER_OUTLINE", RED_50, RED_700],
-      ["HOVER_SUCCESS_OUTLINE", GREEN_50, GREEN_700],
       ["HOVER_PRIMARY_OUTLINE", INDIGO_50, INDIGO_700],
     ];
 
@@ -694,6 +682,216 @@ test.describe("a button that cannot be pressed looks it", () => {
 });
 
 /*
+ * A DROPDOWN THAT CANNOT BE CHANGED LOOKS IT (the UI review of #6389).
+ *
+ * The control carried !bg-white always and !bg-gray-100 as well when
+ * locked: two !important fills, so the stylesheet's order decided, and it
+ * painted white. A Project Member's locked Remove after (Discovered
+ * Devices > More settings > Unseen Devices) looked exactly as open as an
+ * Admin's until hovered. The control now carries one fill or the other.
+ * jsdom has no stylesheet, so this reads what the browser paints.
+ */
+test.describe("a dropdown that cannot be changed looks it", () => {
+  const WHITE: string = "rgb(255, 255, 255)";
+
+  function control(page: Page, testId: string): Locator {
+    return page.getByTestId(testId).locator(".ou-select__control");
+  }
+
+  test("a locked one is grey and does not point, an open one is white and points, also under the pointer", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "section=pills");
+
+    const unlocked: Locator = control(page, "single-select");
+    const locked: Locator = control(page, "single-select-locked");
+
+    await expect(locked).toHaveClass(/ou-select__control--is-disabled/);
+    await expect(unlocked).not.toHaveClass(/ou-select__control--is-disabled/);
+
+    // Read once Tailwind has written the classes the page holds.
+    await expect
+      .poll(async (): Promise<string> => {
+        return await styleOf(unlocked, "background-color");
+      })
+      .toBe(WHITE);
+    await expect
+      .poll(async (): Promise<string> => {
+        return await styleOf(locked, "background-color");
+      })
+      .toBe(GRAY_100);
+    expect(await styleOf(unlocked, "cursor")).toBe("pointer");
+    expect(await styleOf(locked, "cursor")).not.toBe("pointer");
+
+    // Only the box is grey: what it is set to still reads.
+    await expect(page.getByTestId("single-select-locked")).toContainText(
+      "30 days",
+    );
+
+    await locked.hover({ force: true });
+    expect(await styleOf(locked, "background-color")).toBe(GRAY_100);
+
+    await page.getByTestId("single-select").scrollIntoViewIfNeeded();
+    await screenshot(page, "dropdown-open-and-locked", { fullPage: false });
+  });
+
+  test("in the dark theme too, a locked one is filled apart from an open one", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "section=pills&theme=dark");
+
+    const fills: () => Promise<{
+      unlocked: string;
+      locked: string;
+    }> = async (): Promise<{ unlocked: string; locked: string }> => {
+      return {
+        unlocked: await styleOf(
+          control(page, "single-select"),
+          "background-color",
+        ),
+        locked: await styleOf(
+          control(page, "single-select-locked"),
+          "background-color",
+        ),
+      };
+    };
+
+    // Read once the theme's rules have been applied to both.
+    await expect
+      .poll(
+        async (): Promise<{
+          unlockedIsWhite: boolean;
+          lockedIsWhite: boolean;
+          sameFill: boolean;
+        }> => {
+          const { unlocked, locked } = await fills();
+
+          return {
+            unlockedIsWhite: unlocked === WHITE,
+            lockedIsWhite: locked === WHITE,
+            sameFill: locked === unlocked,
+          };
+        },
+      )
+      .toEqual({
+        unlockedIsWhite: false,
+        lockedIsWhite: false,
+        sameFill: false,
+      });
+  });
+});
+
+// How the help switch's title and its help icon lie on the page.
+interface HelpSwitchTitleReading {
+  // The title's one-line width, its line's width and the icon's, with its margin.
+  titleWidth: number;
+  lineWidth: number;
+  iconWidth: number;
+  titleLines: number;
+  lastLineMiddle: number;
+  lastLineRight: number;
+  lastLineWords: string;
+  iconMiddle: number;
+  iconLeft: number;
+}
+
+/*
+ * Reads the help switch's title, its lines and its help icon, with the
+ * title's letters spaced as `letterSpacing` says ("": as the font has
+ * them).
+ *
+ * With `fillsItsLine`, the title's line is first made just too narrow for
+ * the title and its icon together: the title fits it alone, the icon by
+ * half its width does not - as "When filters match, create an alert"
+ * filled a phone's line where the question mark went on to a line of its
+ * own. The widths are this machine's own measure of the title, so the line
+ * is that line on every machine. At 390 pixels it happened to be on CI's
+ * Linux, whose fonts make the title 244 pixels of a 260 pixel line, the
+ * icon 26 more; a Mac's fonts make it narrower, so the title and the icon
+ * fitted on one line there and the test failed (#11277).
+ */
+async function readHelpSwitchTitle(
+  page: Page,
+  options: { fillsItsLine: boolean; letterSpacing: string },
+): Promise<HelpSwitchTitleReading> {
+  return await page.evaluate(
+    (given: {
+      fillsItsLine: boolean;
+      letterSpacing: string;
+    }): HelpSwitchTitleReading => {
+      const icon: HTMLElement = document.querySelector(
+        "[data-testid='help-switch-toggle-help']",
+      ) as HTMLElement;
+      const title: HTMLElement = Array.from(
+        document.querySelectorAll("label"),
+      ).find((label: Element): boolean => {
+        return label.textContent === "When filters match, create an alert";
+      }) as HTMLElement;
+      // The title's line, which the icon ends.
+      const line: HTMLElement = title.parentElement as HTMLElement;
+      const text: Text = title.querySelector("span")!.firstChild as Text;
+      const range: Range = document.createRange();
+      range.selectNodeContents(text);
+
+      title.style.letterSpacing = given.letterSpacing;
+      line.style.width = "";
+
+      // The title on one line, and the icon after it with its margin.
+      line.style.whiteSpace = "nowrap";
+      const titleWidth: number = range.getBoundingClientRect().width;
+      line.style.whiteSpace = "";
+      const iconWidth: number =
+        icon.getBoundingClientRect().width +
+        parseFloat(window.getComputedStyle(icon).marginLeft);
+
+      if (given.fillsItsLine) {
+        line.style.width = `${titleWidth + iconWidth / 2}px`;
+      }
+
+      // One rect a line (a line's words are one run of text here).
+      const lines: Array<DOMRect> = Array.from(range.getClientRects());
+      const last: DOMRect = lines[lines.length - 1] as DOMRect;
+      // The words on the title's last line.
+      const words: Array<string> = [];
+      const content: string = text.textContent || "";
+      for (let index: number = 0; index < content.length; index++) {
+        const letter: Range = document.createRange();
+        letter.setStart(text, index);
+        letter.setEnd(text, index + 1);
+        const box: DOMRect = letter.getBoundingClientRect();
+        if (Math.abs(box.top - last.top) < 2) {
+          words.push(content[index] as string);
+        }
+      }
+      const iconBox: DOMRect = icon.getBoundingClientRect();
+      return {
+        titleWidth: titleWidth,
+        lineWidth: line.getBoundingClientRect().width,
+        iconWidth: iconWidth,
+        titleLines: lines.length,
+        lastLineMiddle: last.top + last.height / 2,
+        lastLineRight: last.right,
+        lastLineWords: words.join("").trim(),
+        iconMiddle: iconBox.top + iconBox.height / 2,
+        iconLeft: iconBox.left,
+      };
+    },
+    options,
+  );
+}
+
+// The help icon ends the title's last line, after a word of the title: never alone on a line.
+function expectIconBesideTheLastWord(reading: HelpSwitchTitleReading): void {
+  expect(reading.lastLineWords.length).toBeGreaterThan(0);
+  expect(Math.abs(reading.iconMiddle - reading.lastLineMiddle)).toBeLessThan(4);
+  expect(reading.iconLeft).toBeGreaterThanOrEqual(reading.lastLineRight);
+}
+
+/*
  * ON A PHONE, A TAP IS HOW SOMEBODY ASKS WHY.
  *
  * A locked button keeps its reason in a tooltip, and a locked switch keeps
@@ -811,68 +1009,37 @@ test.describe("a locked button or switch says why on a tap", () => {
   }) => {
     await open(page, "section=buttons");
 
-    const reading: {
-      titleLines: number;
-      lastLineMiddle: number;
-      lastLineRight: number;
-      lastLineWords: string;
-      iconMiddle: number;
-      iconLeft: number;
-    } = await page.evaluate(
-      (): {
-        titleLines: number;
-        lastLineMiddle: number;
-        lastLineRight: number;
-        lastLineWords: string;
-        iconMiddle: number;
-        iconLeft: number;
-      } => {
-        const icon: Element = document.querySelector(
-          "[data-testid='help-switch-toggle-help']",
-        ) as Element;
-        const title: Element = Array.from(
-          document.querySelectorAll("label"),
-        ).find((label: Element): boolean => {
-          return label.textContent === "When filters match, create an alert";
-        }) as Element;
-        const text: Text = title.querySelector("span")!.firstChild as Text;
-        const range: Range = document.createRange();
-        range.selectNodeContents(text);
-        // One rect a line (a line's words are one run of text here).
-        const lines: Array<DOMRect> = Array.from(range.getClientRects());
-        const last: DOMRect = lines[lines.length - 1] as DOMRect;
-        // The words on the title's last line.
-        const words: Array<string> = [];
-        const content: string = text.textContent || "";
-        for (let index: number = 0; index < content.length; index++) {
-          const letter: Range = document.createRange();
-          letter.setStart(text, index);
-          letter.setEnd(text, index + 1);
-          const box: DOMRect = letter.getBoundingClientRect();
-          if (Math.abs(box.top - last.top) < 2) {
-            words.push(content[index] as string);
-          }
-        }
-        const iconBox: DOMRect = icon.getBoundingClientRect();
-        return {
-          titleLines: lines.length,
-          lastLineMiddle: last.top + last.height / 2,
-          lastLineRight: last.right,
-          lastLineWords: words.join("").trim(),
-          iconMiddle: iconBox.top + iconBox.height / 2,
-          iconLeft: iconBox.left,
-        };
-      },
+    // At 390 pixels, wherever this machine's fonts break the title, the icon is beside its last word.
+    expectIconBesideTheLastWord(
+      await readHelpSwitchTitle(page, {
+        fillsItsLine: false,
+        letterSpacing: "",
+      }),
     );
 
-    // At 390 pixels the title takes two lines...
-    expect(reading.titleLines).toBe(2);
-    // ...and the icon ends the second, after a word of the title.
-    expect(reading.lastLineWords.length).toBeGreaterThan(0);
-    expect(Math.abs(reading.iconMiddle - reading.lastLineMiddle)).toBeLessThan(
-      4,
-    );
-    expect(reading.iconLeft).toBeGreaterThanOrEqual(reading.lastLineRight);
+    /*
+     * A title that fills its line, as this one filled a phone's: the title
+     * takes two lines, and the icon ends the second after a word of it. So
+     * too with the letters half a pixel closer or wider, as another
+     * machine's fonts may set them (#11277).
+     */
+    for (const letterSpacing of ["", "-0.5px", "0.5px"]) {
+      const reading: HelpSwitchTitleReading = await readHelpSwitchTitle(page, {
+        fillsItsLine: true,
+        letterSpacing: letterSpacing,
+      });
+
+      // The line it was given: the title fits it, the title and the icon do not.
+      expect(reading.lineWidth).toBeGreaterThanOrEqual(reading.titleWidth);
+      expect(reading.lineWidth).toBeLessThan(
+        reading.titleWidth + reading.iconWidth,
+      );
+      expect({ letterSpacing, lines: reading.titleLines }).toEqual({
+        letterSpacing,
+        lines: 2,
+      });
+      expectIconBesideTheLastWord(reading);
+    }
   });
 
   test("a tap on a switch's help icon shows what the switch does, and never flips it", async ({
@@ -997,14 +1164,10 @@ test.describe("a button that is only its icon has it in its middle", () => {
         "icon-only-danger-trash",
       ]) {
         const control: Locator = button(page, testId);
-        const box: { x: number; y: number; width: number; height: number } =
-          (await control.boundingBox())!;
-        const glyph: {
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-        } = (await control.locator("svg").first().boundingBox())!;
+        const [box, glyph] = (await boxesInOneFrame([
+          control,
+          control.locator("svg").first(),
+        ])) as [FrameBox, FrameBox];
 
         const offCentre: number = Math.abs(
           glyph.x + glyph.width / 2 - (box.x + box.width / 2),
@@ -2037,6 +2200,55 @@ test.describe("a rule's conditions at every width", () => {
     await screenshot(page, "rule-conditions-fa-1280");
   });
 
+  /*
+   * Add condition is an outline button that starts where the pickers do
+   * (#9116): it adds a row to them, and is not the form's action. It was a
+   * tinted indigo button under the word "If", the one coloured button of a
+   * rule's dialog.
+   */
+  test("Add condition is an outline button, under the pickers' start, both directions", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const lang of ["en", "fa"]) {
+      await open(page, `section=rules&lang=${lang}`);
+
+      for (const name of ["phone", "dialog", "wide-dialog", "page"]) {
+        const entry: Locator = page.getByTestId(`rules-${name}`);
+        const [row] = await readConditions(page, name);
+        const add: Locator = entry.getByTestId("rule-criteria-add");
+        const box: { x: number; width: number } | null =
+          await add.boundingBox();
+        const look: { background: string; border: string } = await add.evaluate(
+          (element: Element): { background: string; border: string } => {
+            const style: CSSStyleDeclaration = getComputedStyle(element);
+            return {
+              background: style.backgroundColor,
+              border: style.borderTopColor,
+            };
+          },
+        );
+
+        expect(box).not.toBeNull();
+        // A white fill and a grey edge: not the tinted indigo it was.
+        expect([name, look.background]).toEqual([name, "rgb(255, 255, 255)"]);
+        expect([name, look.border]).not.toEqual([name, "rgba(0, 0, 0, 0)"]);
+
+        const start: number =
+          lang === "fa" ? Math.round(box!.x + box!.width) : Math.round(box!.x);
+        const pickersStart: number =
+          lang === "fa" ? row!.field.right : row!.field.left;
+
+        expect([lang, name, Math.abs(start - pickersStart) <= 1]).toEqual([
+          lang,
+          name,
+          true,
+        ]);
+      }
+    }
+  });
+
   test("in the dark theme (?theme=dark)", async ({ page }: { page: Page }) => {
     await open(page, "section=rules&theme=dark");
 
@@ -2045,5 +2257,1177 @@ test.describe("a rule's conditions at every width", () => {
     }
 
     await screenshot(page, "rule-conditions-dark-1280");
+  });
+});
+
+/*
+ * A metric chart's title row and its value axis, measured (#8048, #8049).
+ *
+ * The zoom hint on a chart's title row never gave way: on a 390px phone in
+ * Russian its words ("Выделите область, чтобы приблизить") took the row and
+ * the Kubernetes Control Plane's etcd titles read "Размер…" - and a finger
+ * neither drags a zoom box nor double-clicks. A request rate was written
+ * "100 req per Second" on a 64px value axis: every tick broke over two
+ * lines and the top one was cut at the card's edge.
+ *
+ * The charts are the production ChartGroup, in its cards and its card-less
+ * stack, on a zoomable page (?section=charts), with an API server request
+ * rate whose ticks run past 1.8K req/s.
+ */
+interface ChartRow {
+  title: string;
+  titleWhole: boolean;
+  hintShown: boolean;
+  hintWhole: boolean;
+  hintBesideTitle: boolean;
+  hintUnderTitle: boolean;
+}
+
+async function chartRows(page: Page): Promise<Array<ChartRow>> {
+  return await page
+    .getByTestId("chart-title-row")
+    .evaluateAll((rows: Array<Element>): Array<ChartRow> => {
+      return rows.map((row: Element): ChartRow => {
+        const heading: HTMLElement = row.querySelector("h2, h3") as HTMLElement;
+        const hint: HTMLElement | null = row.querySelector(
+          '[data-testid="time-range-zoom-hint"]',
+        );
+        const titleBox: DOMRect = heading.getBoundingClientRect();
+        const hintBox: DOMRect | null = hint
+          ? hint.getBoundingClientRect()
+          : null;
+        const hintShown: boolean = Boolean(
+          hint && window.getComputedStyle(hint).display !== "none",
+        );
+
+        return {
+          title: heading.textContent || "",
+          // Whole: its text is no wider than its box, so nothing is cut.
+          titleWhole: heading.scrollWidth <= heading.clientWidth + 1,
+          hintShown: hintShown,
+          hintWhole: Boolean(
+            hint && hintShown && hint.scrollWidth <= hint.clientWidth + 1,
+          ),
+          hintBesideTitle: Boolean(
+            hintShown &&
+              hintBox &&
+              Math.abs(
+                hintBox.top +
+                  hintBox.height / 2 -
+                  (titleBox.top + titleBox.height / 2),
+              ) < 6,
+          ),
+          hintUnderTitle: Boolean(
+            hintShown && hintBox && hintBox.top >= titleBox.bottom - 1,
+          ),
+        };
+      });
+    });
+}
+
+interface AxisTick {
+  text: string;
+  lines: number;
+  cutAtLeft: boolean;
+}
+
+/*
+ * The value axis's ticks: the chart library draws every tick label in a layer
+ * of its own, the value axis's ending at the axis (text-anchor end).
+ */
+const VALUE_AXIS_TICKS: string =
+  'text.recharts-cartesian-axis-tick-value[text-anchor="end"]';
+
+// Every value axis tick on the page: how many lines it takes, and whether it starts off the chart.
+async function valueAxisTicks(page: Page): Promise<Array<AxisTick>> {
+  return await page
+    .locator(VALUE_AXIS_TICKS)
+    .evaluateAll((ticks: Array<Element>): Array<AxisTick> => {
+      return ticks.map((tick: Element): AxisTick => {
+        const svg: SVGSVGElement | null = (tick as SVGElement).ownerSVGElement;
+        const left: number = svg ? svg.getBoundingClientRect().left : 0;
+
+        return {
+          text: tick.textContent || "",
+          lines: Math.max(1, tick.querySelectorAll("tspan").length),
+          cutAtLeft: tick.getBoundingClientRect().left < left - 0.5,
+        };
+      });
+    });
+}
+
+async function openCharts(page: Page, query: string): Promise<void> {
+  await open(page, `section=charts&${query}`);
+  await expect(page.getByTestId("section-charts")).toBeVisible();
+  await expect(page.locator(VALUE_AXIS_TICKS).first()).toBeVisible();
+}
+
+test.describe("a chart's title row and its value axis", () => {
+  test("on a 390px phone in Russian: no hint, every title whole", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await openCharts(page, "lang=ru&zoomed=1");
+
+    const rows: Array<ChartRow> = await chartRows(page);
+    expect(rows.length).toBe(6);
+    for (const row of rows) {
+      expect(row).toMatchObject({ titleWhole: true, hintShown: false });
+    }
+    expect(
+      rows.map((row: ChartRow): string => {
+        return row.title;
+      }),
+    ).toContain("Размер базы данных");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "chart-title-rows-ru-390");
+  });
+
+  test("at 1280 in English, the hint sits beside each title, both whole", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openCharts(page, "");
+
+    for (const row of await chartRows(page)) {
+      expect(row).toMatchObject({
+        titleWhole: true,
+        hintShown: true,
+        hintWhole: true,
+        hintBesideTitle: true,
+      });
+    }
+    await expect(page.getByText("Drag to zoom").first()).toBeVisible();
+    await screenshot(page, "chart-title-rows-en-1280");
+  });
+
+  test("at 1024 in French while zoomed, a hint too long for the row goes under the title, and the title stays whole", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await openCharts(page, "lang=fr&zoomed=1");
+
+    const rows: Array<ChartRow> = await chartRows(page);
+    for (const row of rows) {
+      expect(row.titleWhole).toBe(true);
+      expect(row.hintShown).toBe(true);
+      // Beside the title when it fits, under it when it does not: never over it.
+      expect(row.hintBesideTitle || row.hintUnderTitle).toBe(true);
+    }
+    // The two-column cards have no room for both: the hint went under.
+    expect(
+      rows.some((row: ChartRow): boolean => {
+        return row.hintUnderTitle;
+      }),
+    ).toBe(true);
+    await screenshot(page, "chart-title-rows-fr-1024-zoomed");
+  });
+
+  test("no value axis tick wraps or is cut, at 1280 and 390, the rate written req/s", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width: width, height: 900 });
+      await openCharts(page, "");
+
+      const ticks: Array<AxisTick> = await valueAxisTicks(page);
+      expect(ticks.length).toBeGreaterThan(6);
+      for (const tick of ticks) {
+        expect({ width, ...tick }).toEqual({
+          width,
+          text: tick.text,
+          lines: 1,
+          cutAtLeft: false,
+        });
+        expect(tick.text).not.toContain("per");
+      }
+      expect(
+        ticks.some((tick: AxisTick): boolean => {
+          // The rate held to its figure (#8748).
+          return tick.text.endsWith(`K${NO_BREAK_SPACE}req/s`);
+        }),
+      ).toBe(true);
+    }
+  });
+});
+
+test.describe("on a touch screen the size of a tablet", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 820, height: 1180 },
+  });
+
+  test("no chart names a drag a finger cannot make", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openCharts(page, "");
+
+    // A screen with no hover: the hint's rule is the one that applies.
+    expect(
+      await page.evaluate((): boolean => {
+        return window.matchMedia("(hover: none)").matches;
+      }),
+    ).toBe(true);
+    for (const row of await chartRows(page)) {
+      expect(row).toMatchObject({ titleWhole: true, hintShown: false });
+    }
+  });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Japanese, Persian and Chinese whole, parsed on every page load of
+ * every test. English is in the bundle now, and each other language a chunk
+ * of its own, loaded only by a page drawn in it
+ * (SuiteHelpers/FixtureLocales.js), built as the Dashboard ships it
+ * (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja", "fa", "zh-CN"],
+  address: (language: string): string => {
+    return `${ROUTE}?section=buttons${language === "en" ? "" : `&lang=${language}`}`;
+  },
+});
+
+/*
+ * #9136: with the keyboard alone, a person can choose a tab, open an item
+ * in the header's notification bell and go back to a finished step of a
+ * form - each was a div or li with only a click - and a screen reader
+ * names each tab panel by its tab. Under a finger, the tabs and steps are
+ * 44px targets and attribute chips wrap on a 390px phone.
+ */
+async function openKeyboard(page: Page, query: string = ""): Promise<void> {
+  await open(page, `section=keyboard${query}`);
+  await expect(page.getByTestId("section-keyboard")).toBeVisible();
+}
+
+// Presses Tab until `target` has the focus, at most `limit` times.
+async function tabTo(
+  page: Page,
+  target: Locator,
+  limit: number = 40,
+): Promise<void> {
+  for (let presses: number = 0; presses < limit; presses++) {
+    if (
+      await target.evaluate((element: Element): boolean => {
+        return element === document.activeElement;
+      })
+    ) {
+      return;
+    }
+
+    await page.keyboard.press("Tab");
+  }
+
+  await expect(target).toBeFocused();
+}
+
+async function focusRingOf(control: Locator): Promise<string> {
+  return await control.evaluate((element: Element): string => {
+    return window.getComputedStyle(element).getPropertyValue("box-shadow");
+  });
+}
+
+test.describe("keyboard only", () => {
+  test("tabs: each panel is named by its tab, the arrow keys choose, and two rows share no id", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const rules: Locator = page.getByRole("tablist", {
+      name: "Incident On-Call Rules",
+    });
+    const methods: Locator = page.getByRole("tablist", {
+      name: "Notification Methods",
+    });
+
+    await expect(rules).toBeVisible();
+    await expect(methods).toBeVisible();
+
+    // A name with a space still names its panel.
+    await expect(
+      page.getByRole("tabpanel", { name: "Incident Rules" }),
+    ).toHaveText("Rules for incidents.");
+
+    const first: Locator = rules.getByRole("tab", { name: "Incident Rules" });
+
+    await tabTo(page, first);
+    expect(await focusRingOf(first)).not.toBe("none");
+
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      rules.getByRole("tab", { name: "Episode Rules" }),
+    ).toBeFocused();
+    await expect(
+      page.getByRole("tabpanel", { name: "Episode Rules" }),
+    ).toHaveText("Rules for episodes.");
+
+    // Tab leaves the row for its panel, not for the next tab.
+    await page.keyboard.press("Tab");
+    await expect(
+      page.getByRole("tabpanel", { name: "Episode Rules" }),
+    ).toBeFocused();
+
+    const ids: Array<string> = await page
+      .getByTestId("section-keyboard")
+      .evaluate((section: Element): Array<string> => {
+        return Array.from(section.querySelectorAll("[id]")).map(
+          (element: Element): string => {
+            return element.id;
+          },
+        );
+      });
+
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) {
+      expect(id).not.toMatch(/\s/);
+    }
+  });
+
+  test("the notification bell: Tab reaches an item, Enter opens it, Escape closes the panel", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const bell: Locator = page.getByRole("button", {
+      name: "View notifications",
+    });
+
+    await tabTo(page, bell);
+    await page.keyboard.press("Enter");
+
+    const item: Locator = page.getByRole("button", {
+      name: "2 Active Incidents",
+    });
+
+    await page.keyboard.press("Tab");
+    await expect(item).toBeFocused();
+    expect(await focusRingOf(item)).not.toBe("none");
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "bell:active-incidents",
+    );
+    await expect(item).toBeHidden();
+
+    // Open again, and leave with Escape: the focus is back on the bell.
+    await bell.focus();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    await expect(item).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(item).toBeHidden();
+    await expect(bell).toBeFocused();
+  });
+
+  /*
+   * "Finish setting up your notifications" (#7040), as the Dashboard's
+   * header draws it in the real bell: under On-Call, amber, with why under
+   * its title and Hide beside it - one box, two buttons, neither inside
+   * the other - on a laptop and on a phone, light and dark.
+   */
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      test(`the bell's setup item reads, opens and hides at ${width} (${theme})`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        await openKeyboard(page, theme === "dark" ? "&theme=dark" : "");
+
+        await page.getByRole("button", { name: "View notifications" }).click();
+
+        const box: Locator = page.getByTestId(
+          "notification-bell-item-notificationSetup-box",
+        );
+
+        await expect(box).toBeVisible();
+        await expect(box).toContainText("Finish setting up your notifications");
+        await expect(
+          page.getByTestId(
+            "notification-bell-item-notificationSetup-description",
+          ),
+        ).toHaveText("Nothing can reach you yet.");
+
+        // Under On-Call, after the duty it is about.
+        const onCallHeading: Locator = page.getByText("On-Call", {
+          exact: true,
+        });
+        const onCallItem: Locator = page.getByRole("button", {
+          name: "You are on call",
+        });
+        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+          onCallHeading,
+          onCallItem,
+          box,
+        ])) as [FrameBox, FrameBox, FrameBox];
+
+        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
+        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
+
+        // Hide is a button of its own, a finger's size under a finger, inside the panel.
+        const hide: Locator = page.getByTestId(
+          "notification-bell-item-notificationSetup-dismiss",
+        );
+        const [hideBox, panelBox] = (await boxesInOneFrame([hide, box])) as [
+          FrameBox,
+          FrameBox,
+        ];
+
+        expect(hideBox.x + hideBox.width).toBeLessThanOrEqual(
+          panelBox.x + panelBox.width + 1,
+        );
+        expect(hideBox.width).toBeGreaterThanOrEqual(20);
+
+        // The page never scrolls sideways, on a phone neither.
+        await expectNoSidewaysScroll(page);
+
+        await screenshot(page, `bell-setup-item-${width}-${theme}`, {
+          fullPage: false,
+        });
+
+        await hide.click();
+        await expect(page.getByTestId("keyboard-log")).toHaveText(
+          "bell-hide:notificationSetup",
+        );
+      });
+    }
+  }
+
+  /*
+   * axe's rules on everything the section draws - the tabs and their
+   * panels, the bell with its panel open, a form's steps, the chips and
+   * the CSV drop area - light and dark, on a laptop and a phone
+   * (SuiteHelpers/Axe, #10297).
+   */
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      test(`axe finds no broken rule in the section, its bell open, at ${width} (${theme})`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        await openKeyboard(page, theme === "dark" ? "&theme=dark" : "");
+
+        await expectNoAxeViolations(page, {
+          include: ['[data-testid="section-keyboard"]'],
+          message: `?section=keyboard at ${width} (${theme})`,
+        });
+
+        await page.getByRole("button", { name: "View notifications" }).click();
+        await expect(
+          page.getByRole("button", { name: "2 Active Incidents" }),
+        ).toBeVisible();
+        await expectNoAxeViolations(page, {
+          include: ['[data-testid="bell-holder"]'],
+          message: `the bell's panel at ${width} (${theme})`,
+        });
+      });
+    }
+  }
+
+  test("a form's steps: a finished step is reached with Tab and opened with Enter or Space", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const finished: Locator = page.getByRole("button", {
+      name: "Monitor Info",
+    });
+
+    // The step being filled in and the one ahead are not buttons.
+    await expect(
+      page.getByRole("button", { name: "Criteria", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Notifications", exact: true }),
+    ).toHaveCount(0);
+
+    await tabTo(page, finished);
+    expect(await focusRingOf(finished)).not.toBe("none");
+
+    await page.keyboard.press("Space");
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "step:monitor-info",
+    );
+    await expect(page.getByText("Monitor Info")).toHaveAttribute(
+      "class",
+      /text-indigo-600/,
+    );
+  });
+
+  // #9223: a cell's help was a dialog opened by a click on the cell.
+  test("a table cell's help: Tab reaches its (i), focus shows the words, Escape hides them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const help: Locator = page
+      .getByTestId("keyboard-table")
+      .getByRole("button", { name: "About Quota" });
+
+    await tabTo(page, help, 80);
+    expect(await focusRingOf(help)).not.toBe("none");
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Counted since the first of the month.",
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toBeHidden();
+    await expect(help).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  // #9222: the diagram's bands and addresses answered only a click.
+  test("a network diagram: Tab reaches a band and an address, Enter and Space press them, the focus is drawn", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const band: Locator = page.getByRole("button", {
+      name: /^10\.0\.0\.5 to 10\.0\.0\.9: /,
+    });
+
+    await tabTo(page, band, 100);
+    const outline: string = await band.evaluate((element: Element): string => {
+      return window.getComputedStyle(element).getPropertyValue("outline-style");
+    });
+    expect(outline).not.toBe("none");
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "conversation:10.0.0.5>10.0.0.9",
+    );
+
+    const receiver: Locator = page.getByRole("button", {
+      name: /^8\.8\.8\.8 received /,
+    });
+
+    await tabTo(page, receiver, 20);
+    await page.keyboard.press("Space");
+    await expect(page.getByTestId("keyboard-log")).toContainText(
+      "destination:8.8.8.8",
+    );
+  });
+});
+
+/*
+ * #9224: the CSV upload said "drag and drop" and took no drop; the browser
+ * opened the file instead. A dropped file is read now, the area lights up
+ * under a drag, and anything but a .csv is refused out loud.
+ */
+async function dropFiles(
+  page: Page,
+  target: Locator,
+  files: Array<{ name: string; text: string }>,
+): Promise<void> {
+  const transfer: JSHandle<DataTransfer> = await page.evaluateHandle(
+    (list: Array<{ name: string; text: string }>): DataTransfer => {
+      const data: DataTransfer = new DataTransfer();
+      for (const file of list) {
+        data.items.add(new File([file.text], file.name, { type: "text/csv" }));
+      }
+      return data;
+    },
+    files,
+  );
+
+  await target.dispatchEvent("dragenter", { dataTransfer: transfer });
+  await target.dispatchEvent("dragover", { dataTransfer: transfer });
+  await target.dispatchEvent("drop", { dataTransfer: transfer });
+}
+
+test.describe("the CSV upload area", () => {
+  const CSV_TEXT: string =
+    "Email,Name\nada@example.com,Ada\ngrace@example.com,Grace\n";
+
+  test("a dragged file lights the area, and a dropped CSV is read", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const dropArea: Locator = page.getByTestId("csv-file-upload-area");
+    await dropArea.scrollIntoViewIfNeeded();
+    await expect(dropArea).toContainText(
+      "Click to upload CSV or drag and drop",
+    );
+
+    const transfer: JSHandle<DataTransfer> = await page.evaluateHandle(
+      (): DataTransfer => {
+        const data: DataTransfer = new DataTransfer();
+        data.items.add(new File(["x"], "people.csv", { type: "text/csv" }));
+        return data;
+      },
+    );
+    await dropArea.dispatchEvent("dragenter", { dataTransfer: transfer });
+    await expect(dropArea).toHaveAttribute("data-dragging", "true");
+    await expect(dropArea).toContainText("Drop the CSV file to upload it");
+    await screenshot(page, "csv-dragging", { fullPage: false });
+    await dropArea.dispatchEvent("dragleave", { dataTransfer: transfer });
+    await expect(dropArea).not.toHaveAttribute("data-dragging", "true");
+
+    await dropFiles(page, dropArea, [{ name: "people.csv", text: CSV_TEXT }]);
+    await expect(page.getByTestId("keyboard-log")).toHaveText("csv:2");
+    await expect(
+      page.getByText("people.csv - 2 rows ready to import"),
+    ).toBeVisible();
+    await expect(dropArea).not.toHaveAttribute("data-dragging", "true");
+  });
+
+  test("a file that is not a CSV is refused by name, and nothing is read", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const dropArea: Locator = page.getByTestId("csv-file-upload-area");
+    await dropFiles(page, dropArea, [{ name: "report.xlsx", text: "x" }]);
+
+    await expect(page.getByRole("alert")).toContainText(
+      "report.xlsx is not a CSV file. Choose or drop a file that ends in .csv.",
+    );
+    await expect(page.getByTestId("keyboard-log")).toHaveText("");
+  });
+
+  test("the keyboard reaches the area: its focus rings it, and a chosen CSV is read", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openKeyboard(page);
+
+    const dropArea: Locator = page.getByTestId("csv-file-upload-area");
+    const input: Locator = dropArea.locator("input[type=file]");
+
+    await tabTo(page, input, 120);
+    expect(await focusRingOf(dropArea)).not.toBe("none");
+
+    await input.setInputFiles({
+      name: "people.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(CSV_TEXT),
+    });
+    await expect(page.getByTestId("keyboard-log")).toHaveText("csv:2");
+  });
+});
+
+test.describe("on a 390px touch phone", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  for (const theme of ["light", "dark"]) {
+    test(`tabs and steps are 44px targets and the chips wrap, ${theme}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openKeyboard(page, theme === "dark" ? "&theme=dark" : "");
+
+      for (const target of [
+        page.getByRole("tab", { name: "Incident Rules" }),
+        page.getByRole("tab", { name: "SMS" }),
+        page.getByRole("button", { name: "Monitor Info" }),
+      ]) {
+        const box: { height: number } | null = await target.boundingBox();
+
+        expect(box).not.toBeNull();
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+      }
+
+      const chips: Locator = page.getByTestId("filter-attribute-chips");
+      const row: { x: number; width: number } | null =
+        await chips.boundingBox();
+      const viewportWidth: number = 390;
+
+      expect(row).not.toBeNull();
+
+      // Every chip is on the screen, the row on more than one line.
+      const tops: Array<number> = [];
+
+      for (const chip of await chips
+        .getByTestId("filter-attribute-chip")
+        .all()) {
+        const box: { x: number; y: number; width: number } | null =
+          await chip.boundingBox();
+
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(viewportWidth);
+        tops.push(Math.round(box!.y));
+      }
+
+      expect(new Set(tops).size).toBeGreaterThan(1);
+      await expect(chips).toContainText(
+        "checkout-7d9f8b6c5d-abcde-with-a-long-suffix",
+      );
+
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `keyboard-and-touch-390-${theme}`);
+    });
+  }
+});
+
+/*
+ * #9245: a stepped edit dialog (Admin Dashboard > Settings > Email > Edit
+ * SMTP Config is one) offers Next on its first step and its save on the
+ * last, and its step list opens any step. The steps became buttons in
+ * #9231; this walks the real BasicFormModal by pointer, by finger and by
+ * keyboard so a dialog that loses its Next, its steps or its save fails.
+ */
+async function openMailServerDialog(page: Page): Promise<Locator> {
+  await openKeyboard(page);
+  await page.getByRole("button", { name: "Edit SMTP Config" }).click();
+
+  const dialog: Locator = page.getByRole("dialog");
+
+  await expect(dialog.getByPlaceholder("smtp.server.com")).toHaveValue(
+    "smtp.example.com",
+  );
+
+  return dialog;
+}
+
+function nextButtonOf(dialog: Locator): Locator {
+  return dialog.getByTestId("modal-footer-next-button");
+}
+
+function saveButtonOf(dialog: Locator): Locator {
+  return dialog.getByTestId("modal-footer-submit-button");
+}
+
+// The control is whole on the screen: not under the fold or off its side.
+async function expectOnScreen(page: Page, control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded();
+
+  const box: { x: number; y: number; width: number; height: number } | null =
+    await control.boundingBox();
+  const viewport: { width: number; height: number } | null =
+    page.viewportSize();
+
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport!.width);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewport!.height);
+}
+
+test.describe("a stepped dialog's Next, steps and save, at 1280 pixels", () => {
+  test("the pointer: Next, a step's row anywhere on it, and Save Changes", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openMailServerDialog(page);
+    const progress: Locator = dialog.getByRole("navigation", {
+      name: "Progress",
+    });
+
+    await expect(saveButtonOf(dialog)).toHaveCount(0);
+    await expectOnScreen(page, nextButtonOf(dialog));
+    await nextButtonOf(dialog).click();
+
+    await expect(dialog.getByPlaceholder("Company, Inc.")).toHaveValue(
+      "Example Status",
+    );
+    await expect(nextButtonOf(dialog)).toHaveCount(0);
+    await expectOnScreen(page, saveButtonOf(dialog));
+
+    /*
+     * Back to Server by a click near the far corner of its row, not its
+     * words: the button fills the row, so no part of it is dead.
+     */
+    const serverRow: Locator = progress
+      .getByRole("listitem")
+      .filter({ hasText: "Server" });
+    const row: { x: number; y: number; width: number; height: number } | null =
+      await serverRow.boundingBox();
+
+    expect(row).not.toBeNull();
+
+    // Each corner of the row is the button's, the far end too (#9245).
+    expect(
+      await serverRow.evaluate((item: Element): Array<boolean> => {
+        const box: DOMRect = item.getBoundingClientRect();
+        const button: Element | null = item.querySelector("button");
+
+        return [
+          [box.left + 1, box.top + 1],
+          [box.right - 1, box.top + 1],
+          [box.left + 1, box.bottom - 1],
+          [box.right - 1, box.bottom - 1],
+        ].map(([x, y]: Array<number>): boolean => {
+          const hit: Element | null = document.elementFromPoint(x!, y!);
+
+          return Boolean(button && hit && button.contains(hit));
+        });
+      }),
+    ).toEqual([true, true, true, true]);
+
+    await page.mouse.click(row!.x + row!.width - 2, row!.y + row!.height - 2);
+    await expect(dialog.getByPlaceholder("smtp.server.com")).toBeVisible();
+    await expect(saveButtonOf(dialog)).toHaveCount(0);
+
+    // The step list opens the last step directly; Save Changes is there.
+    await progress.getByRole("button", { name: "Sender" }).click();
+    await expectOnScreen(page, saveButtonOf(dialog));
+    await expect(saveButtonOf(dialog)).toHaveText("Save Changes");
+    await saveButtonOf(dialog).click();
+
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "saved:smtp.example.com|Example Status",
+    );
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test("the keyboard: Tab reaches Next, a step and Save Changes, Enter and Space press them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openMailServerDialog(page);
+    const progress: Locator = dialog.getByRole("navigation", {
+      name: "Progress",
+    });
+
+    await tabTo(page, nextButtonOf(dialog));
+    expect(await focusRingOf(nextButtonOf(dialog))).not.toBe("none");
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByPlaceholder("Company, Inc.")).toBeVisible();
+
+    const server: Locator = progress.getByRole("button", { name: "Server" });
+
+    await tabTo(page, server);
+    expect(await focusRingOf(server)).not.toBe("none");
+    await page.keyboard.press("Space");
+    await expect(dialog.getByPlaceholder("smtp.server.com")).toBeVisible();
+
+    const sender: Locator = progress.getByRole("button", { name: "Sender" });
+
+    await tabTo(page, sender);
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByPlaceholder("Company, Inc.")).toBeVisible();
+
+    await tabTo(page, saveButtonOf(dialog));
+    expect(await focusRingOf(saveButtonOf(dialog))).not.toBe("none");
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "saved:smtp.example.com|Example Status",
+    );
+  });
+});
+
+test.describe("a stepped dialog's Next and save, on a 390px touch phone", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  for (const theme of ["light", "dark"]) {
+    test(`a finger: Next, then Save Changes, both on the screen, ${theme}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openKeyboard(page, theme === "dark" ? "&theme=dark" : "");
+      await page.getByRole("button", { name: "Edit SMTP Config" }).tap();
+
+      const dialog: Locator = page.getByRole("dialog");
+
+      await expect(dialog.getByPlaceholder("smtp.server.com")).toBeVisible();
+      // The step list is folded away on a phone: a count says where you are.
+      await expect(dialog.getByText("Step 1 of 2")).toBeVisible();
+      await expect(saveButtonOf(dialog)).toHaveCount(0);
+
+      await expectOnScreen(page, nextButtonOf(dialog));
+      await screenshot(page, `stepped-dialog-390-first-step-${theme}`, {
+        fullPage: false,
+      });
+      await nextButtonOf(dialog).tap();
+
+      await expect(dialog.getByText("Step 2 of 2")).toBeVisible();
+      await expect(dialog.getByPlaceholder("Company, Inc.")).toBeVisible();
+      await expectOnScreen(page, saveButtonOf(dialog));
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `stepped-dialog-390-last-step-${theme}`, {
+        fullPage: false,
+      });
+      await saveButtonOf(dialog).tap();
+
+      await expect(page.getByTestId("keyboard-log")).toHaveText(
+        "saved:smtp.example.com|Example Status",
+      );
+    });
+  }
+
+  test("the keyboard: Next and Save Changes are reached with Tab and pressed with Enter", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const dialog: Locator = await openMailServerDialog(page);
+
+    await tabTo(page, nextButtonOf(dialog));
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByPlaceholder("Company, Inc.")).toBeVisible();
+
+    await tabTo(page, saveButtonOf(dialog));
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("keyboard-log")).toHaveText(
+      "saved:smtp.example.com|Example Status",
+    );
+  });
+});
+
+/*
+ * Empty and loading states (#9135). An empty card's message used to start
+ * 208px under the card's title (EmptyState's 13rem), a quarter of a phone's
+ * screen; a card loading drew a bar 208px down (PageLoader) or between 4rem
+ * margins in a paler grey (ComponentLoader), and a page's content area a bar
+ * 208px down an empty area. Now an empty card is a card's height, a loading
+ * card is about as tall as an empty one, every bar is the same grey, and a
+ * page loads as a card-shaped skeleton where its first card goes.
+ */
+test.describe("empty and loading states keep the page still", () => {
+  interface Box {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }
+
+  async function boxOf(locator: Locator): Promise<Box> {
+    const box: Box | null = await locator.boundingBox();
+
+    if (!box) {
+      throw new Error("Not drawn");
+    }
+
+    return box;
+  }
+
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      test(`at ${width} pixels, ${theme}`, async ({ page }: { page: Page }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        await open(
+          page,
+          `section=states${theme === "dark" ? "&theme=dark" : ""}`,
+        );
+
+        // An empty card's message starts near its title, not 208px under it.
+        const emptyCard: Locator = page.getByTestId("state-empty-card");
+        const title: Box = await boxOf(
+          emptyCard.getByRole("heading", { name: "Probes", exact: true }),
+        );
+        const message: Locator = emptyCard.getByRole("heading", {
+          name: "No probes yet",
+        });
+        expect(
+          (await boxOf(message)).y - (title.y + title.height),
+        ).toBeLessThan(200);
+
+        /*
+         * A card that loads is about as tall as the same card empty, with
+         * either bar, so nothing under it moves when "No probes yet" arrives.
+         */
+        const emptyHeight: number = (await boxOf(emptyCard)).height;
+        for (const loading of [
+          "state-loading-card",
+          "state-page-loader-card",
+        ]) {
+          const loadingHeight: number = (await boxOf(page.getByTestId(loading)))
+            .height;
+          expect(Math.abs(loadingHeight - emptyHeight)).toBeLessThan(48);
+        }
+
+        // Every bar is the same grey.
+        const barColours: Array<string> = await page
+          .getByTestId("bar-loader")
+          .evaluateAll((bars: Array<Element>): Array<string> => {
+            return bars.map((bar: Element): string => {
+              const fill: Element | null = bar.querySelector("span");
+              return fill
+                ? window.getComputedStyle(fill).backgroundColor
+                : "none";
+            });
+          });
+        expect(barColours.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(barColours).size).toBe(1);
+
+        // An inline state is shorter than a card's, a page's taller.
+        const cardState: number = (
+          await boxOf(page.locator("#state-empty-card-state"))
+        ).height;
+        expect(
+          (await boxOf(page.locator("#state-empty-inline-state"))).height,
+        ).toBeLessThan(cardState);
+        expect(
+          (await boxOf(page.locator("#state-empty-page-state"))).height,
+        ).toBeGreaterThan(cardState);
+
+        /*
+         * A page that loads draws a card-shaped skeleton right under its
+         * header, where its first card goes, and no bar.
+         */
+        const pageLoading: Locator = page.getByTestId("state-page-loading");
+        const skeleton: Locator = pageLoading.getByTestId("page-skeleton");
+        await expect(skeleton).toBeVisible();
+        await expect(pageLoading.getByTestId("bar-loader")).toHaveCount(0);
+        const header: Box = await boxOf(
+          pageLoading.getByRole("heading", { name: "Monitor", exact: true }),
+        );
+        expect(
+          (await boxOf(skeleton)).y - (header.y + header.height),
+        ).toBeLessThan(80);
+
+        // The skeleton's card is filled as a real card is, in this theme.
+        const skeletonFill: Rgba = await paintedBackground(
+          skeleton.locator("> div").first().locator("div").first(),
+        );
+        const cardFill: Rgba = await paintedBackground(message);
+        expect(contrast(skeletonFill, cardFill)).toBeLessThan(1.2);
+
+        await expectNoSidewaysScroll(page);
+        await screenshot(page, `states-${width}-${theme}`);
+      });
+    }
+  }
+});
+
+/*
+ * Content skeletons (#9220). A card that loaded drew one grey bar in a box
+ * as tall as an empty card, whatever it would show, so a card that loads
+ * into rows or a chart still grew when they arrived. Each shared skeleton
+ * now draws the shape of its content: the fixture puts each beside the
+ * content it stands in for, in the same card.
+ */
+test.describe("a card that loads draws the shape of its content", () => {
+  async function heightOf(locator: Locator): Promise<number> {
+    const box: { height: number } | null = await locator.boundingBox();
+
+    if (!box) {
+      throw new Error("Not drawn");
+    }
+
+    return box.height;
+  }
+
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      test(`at ${width} pixels, ${theme}`, async ({ page }: { page: Page }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        await open(
+          page,
+          `section=skeletons${theme === "dark" ? "&theme=dark" : ""}`,
+        );
+
+        // Each card opens within a few pixels of the height it ends at.
+        for (const [loaded, loading, tolerance] of [
+          ["skeleton-loaded-tiles", "skeleton-loading-tiles", 8],
+          ["skeleton-loaded-details", "skeleton-loading-details", 16],
+          ["skeleton-loaded-table", "skeleton-loading-table", 16],
+          ["skeleton-loaded-cards", "skeleton-loading-cards", 16],
+        ] as Array<[string, string, number]>) {
+          const loadedHeight: number = await heightOf(page.getByTestId(loaded));
+          const loadingHeight: number = await heightOf(
+            page.getByTestId(loading),
+          );
+          expect(
+            Math.abs(loadedHeight - loadingHeight),
+            `${loading} is ${loadingHeight}px, ${loaded} ${loadedHeight}px`,
+          ).toBeLessThanOrEqual(tolerance);
+        }
+
+        // A chart's area is as tall as a chart group's plot.
+        expect(
+          await heightOf(page.getByTestId("chart-skeleton")),
+        ).toBeGreaterThanOrEqual(320);
+
+        // Every skeleton is a busy region named Loading, and no bar is drawn.
+        const statuses: Locator = page.getByRole("status", { name: "Loading" });
+        expect(await statuses.count()).toBeGreaterThanOrEqual(6);
+        for (const status of await statuses.all()) {
+          await expect(status).toHaveAttribute("aria-busy", "true");
+        }
+        await expect(
+          page.getByTestId("section-skeletons").getByTestId("bar-loader"),
+        ).toHaveCount(0);
+
+        // The bars can be seen on their card, in this theme.
+        const row: Locator = page.getByTestId("table-skeleton-row").first();
+        const barFill: Rgba = colourOf(
+          await row.evaluate((element: Element): string => {
+            const bar: Element | null = element.querySelector(
+              '[class~="bg-gray-100"]',
+            );
+            return bar
+              ? window.getComputedStyle(bar).backgroundColor
+              : "transparent";
+          }),
+        );
+        const cardFill: Rgba = await paintedBackground(row);
+        expect(contrast(barFill, cardFill)).toBeGreaterThan(1.04);
+
+        await expectNoSidewaysScroll(page);
+        await screenshot(page, `skeletons-${width}-${theme}`);
+      });
+    }
+  }
+
+  test("is still under reduced motion", async ({ page }: { page: Page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, "section=skeletons");
+
+    const pulsing: Locator = page
+      .getByTestId("section-skeletons")
+      .locator('[class~="motion-safe:animate-pulse"]');
+    const names: Array<string> = await pulsing.evaluateAll(
+      (elements: Array<Element>): Array<string> => {
+        return elements.map((element: Element): string => {
+          return window.getComputedStyle(element).animationName;
+        });
+      },
+    );
+    expect(names.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(names)).toEqual(new Set(["none"]));
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    expect(
+      await pulsing.first().evaluate((element: Element): string => {
+        return window.getComputedStyle(element).animationName;
+      }),
+    ).toBe("pulse");
   });
 });

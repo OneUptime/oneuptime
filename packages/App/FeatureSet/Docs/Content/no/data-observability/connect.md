@@ -1,6 +1,6 @@
 # Koble til en database
 
-Dataobserverbarhet leser hver database med en bruker som bare leser katalogen: hvilke tabeller og visninger den inneholder, kolonnene, radene og størrelsen deres, og når de ble endret. Denne siden viser det minste hver databasemotor trenger, og hvordan du holder tilkoblingsstrengen inne i nettverket ditt med en sonde.
+Dataobserverbarhet leser hver database med en bruker som bare leser katalogen: hvilke tabeller og visninger den inneholder, kolonnene, radene og størrelsen deres, og når de ble endret. Denne siden viser det minste hver databasemotor trenger, hvordan du holder tilkoblingsstrengen inne i nettverket ditt med en sonde eller med Database Agent som du allerede kjører, og hvordan du senere endrer, fjerner eller sletter en database.
 
 ## Før du begynner
 
@@ -12,13 +12,22 @@ Dataobserverbarhet leser hver database med en bruker som bare leser katalogen: h
 Under **Dataobserverbarhet > Databaser** velger du **Koble til en database**, og deretter:
 
 - **OneUptime kobler til**: lim inn en tilkoblingsstreng. Den lagres kryptert, brukes bare av OneUptimes workers og vises aldri igjen.
-- **En sonde i mitt nettverk kobler til**: velg en av sondene dine, og oppgi navnet på miljøvariabelen på sonden som inneholder tilkoblingsstrengen, for eksempel `ORDERS_DB_URL`. Tilkoblingsstrengen forlater aldri nettverket ditt. Se [Egendefinerte probes](/docs/probe/custom-probe).
+- **En sonde i mitt nettverk kobler til**: velg en av sondene dine, og oppgi navnet på miljøvariabelen på sonden som inneholder tilkoblingsstrengen, for eksempel `ORDERS_DB_URL`. Tilkoblingsstrengen forlater aldri nettverket ditt. Se [Egendefinerte sonder](/docs/probe/custom-probe).
+- **Min Database Agent kobler til**: velg databaseserveren som [Database Agent](/docs/telemetry/databases) allerede kjører ved siden av, og oppgi databasen på den som skal leses. Agenten leser den med brukere fra sitt eget miljø, så ingen bruker lagres i OneUptime. Se [Gjennom en Database Agent](#gjennom-en-database-agent).
 
 En database som allerede er koblet til for Datasikkerhet, overvåkes også, uten at du trenger å koble til noe, og det samme gjelder hvert BigQuery-datasett [skytilkoblingen](/docs/telemetry/cloud-accounts) din har funnet.
 
 ## Databaser du kan koble til
 
 **Databaser du kan koble til**, under **Databaser**, lister det prosjektet ditt allerede kjenner til og ingen har koblet til: databaser sporene dine snakker med, databaser i skykontoene dine, og databaser Databaseovervåking overvåker. **Koble til** starter skjemaet ut fra det som er kjent om hver av dem, med en tilkoblingsstreng du fyller ut. **Skjul** hindrer at en kommer tilbake. Ingenting leses før du kobler den til.
+
+## Gjennom en Database Agent
+
+En Database Agent når allerede databaseserveren sin og sender målingene derfra. Den kan også lese serverens PostgreSQL-, MySQL- og MariaDB-databaser for Dataobserverbarhet når eieren slår det på: legg til `ONEUPTIME_DATA_OBSERVABILITY=true` i agentens `.env`, og kjør `docker compose up -d`. Inntil da vises agenten med **Dataobserverbarhet slått av**, og en database som er koblet til gjennom den, sier hva du skal gjøre.
+
+OneUptime forteller agenten hvilken database den skal lese og hvilke sjekker som skal kjøres, hver med sin type og tabellen og kolonnene den leser. Den sender aldri en setning eller en bruker. Agenten bygger hver setning selv, ut fra de samme faste formene som OneUptimes egne collectorer bruker, og kjører hver i en skrivebeskyttet transaksjon med en grense på 30 sekunder. Den kjører en sjekk bare når hver tabell og kolonne sjekken nevner, finnes i katalogen den nettopp har lest, binder hver verdi sjekken sammenligner med, og sender tilbake ett tall per sjekk, aldri en rad. Sjekker av typen **Egendefinert SQL** og **Rader som feiler** kjører bare der agentens eier setter `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; andre steder sier de fra om det, og alle andre sjekker kjører.
+
+Agenten leser katalogen med `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, eller med collectorens bruker, og kjører sjekker med `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, eller med katalogens bruker: gi hver av dem bare det fanene nedenfor viser for den. Agentens README viser alle variablene.
 
 ## En skrivebeskyttet bruker, per databasemotor
 
@@ -134,6 +143,22 @@ db.createUser({
 ```
 
 MongoDB leses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med vertene til et replica set. En database i stien er den eneste som overvåkes; uten en overvåkes hver database brukeren kan lese, og `{ role: "read", db: "orders" }` i stedet for `readAnyDatabase` begrenser den til én. Dokumentene, størrelsen og skrivingene til hver samling kommer fra `$collStats`, og når den sist fikk et dokument, fra dens nyeste `_id`. Feltene kommer fra validatorens JSON-skjema, ellers fra navnene og typene til feltene i de 100 nyeste dokumentene, regnet ut i databasen slik at ingen verdi forlater den. Dokumenter leses på en sekundær der det finnes en, og en egendefinert kontroll er en aggregeringspipeline som JSON.
+@tab Microsoft Dataverse
+OneUptime logger på miljøet som en app. Registrer en i Microsoft Entra ID, og gi den en klienthemmelighet. Legg den deretter til i miljøet som programbruker: åpne miljøet i Power Platform admin center, og deretter **Settings** > **Users + permissions** > **Application users** > **New app user**. Gi den en sikkerhetsrolle som kan lese tabellene du overvåker.
+
+Koble til med JSON:
+
+```json
+{ "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47", "clientId": "11111111-2222-3333-4444-555555555555", "clientSecret": "..." }
+```
+
+Eller med en Dataverse-tilkoblingsstreng, i den formen SDK-ene bruker: `AuthType=ClientSecret;Url=https://contoso.crm.dynamics.com;ClientId=...;ClientSecret=...`. Utelat leietakeren, så sier miljøet selv hvilken det ligger i.
+
+Et miljø har hundrevis av egne tabeller, så bare disse overvåkes: de sentrale forretningstabellene (`account`, `contact`, `lead`, `opportunity`, `quote`, `salesorder`, `invoice`, `product`, `incident`, `email`, `phonecall`, `appointment`, `task` og `annotation`) og de egendefinerte tabellene dine. Tabellene til Microsofts apper, der navnene starter med `msdyn_`, `adx_` eller et annet `ms`-prefiks, utelates. Oppgi en hvilken som helst annen tabell med det logiske navnet for å overvåke den også: `"tables": ["msdyn_workorder", "systemuser"]`.
+
+Hvert femte minutt gir Web API-et hver tabells definisjon, rader og nyeste `modifiedon`, som er når den sist ble endret. Radene kommer fra tellingen Dataverse gjør én gang om dagen, så de kan ligge opptil en dag etter. Kolonnene leses én gang i timen. Hver innsamling sender to forespørsler, og én til per overvåket tabell, som telles med i appens grense på 6000 forespørsler på fem minutter. En forespørsel som feiler et øyeblikk hos Dataverse, eller som Dataverse ber om å vente noen sekunder med, sendes på nytt, høyst to ganger; når Dataverse ber om å vente lenger, venter resten av lesingene til neste innsamling. Hvis Dataverse ikke kan lese en tabell, utelates bare den, med Dataverses egen feilkode og feilmelding, og den hoppes over til neste forsøk: en time senere, deretter to timer, så fire, opptil en dag. Databasens side viser tabellene som hoppes over, under **Tabeller som hoppes over**. **Samle inn nå** spør etter alle igjen med en gang, og det samme gjør en endring i miljøets tabeller eller i appen som leser dem. Utelat en tabell for å slutte å lese den.
+
+Sjekker kjører som skrivebeskyttet SQL på miljøets TDS-endepunkt, på port 1433 eller 5558, pålogget som den samme appen. Det er på med mindre en administrator har slått det av. Der tilgangskontroll på brukernivå er slått på for det, trenger appens rolle rettigheten **Allow user to access TDS endpoint**. Endepunktets SQL har verken regulære uttrykk, `WITH` eller utvalg, så en sjekk der leser hver rad.
 :::
 
 ## Hva som leses, og hvor ofte
@@ -144,7 +169,19 @@ MongoDB leses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.
 | Sjekker | Hvert 15. minutt, hver time, hver 6. time eller hver dag, slik hver sjekk angir |
 | Avstamning og siste lesinger fra spørringshistorikken | Én gang i timen, tilbake til forrige lesing |
 
-Hver setning kjører skrivebeskyttet, med tidsavbrudd for setninger og låser der databasemotoren har det. Tilkoblingsstrengen logges aldri og fjernes fra hver feilmelding. En statistikk brukeren ikke har lov til å lese, utelates med en advarsel på databasen, og gir aldri en mislykket innsamling. Tilkoblinger til private adresser avvises på OneUptime Cloud: bruk en sonde.
+Hver setning kjører skrivebeskyttet, med tidsavbrudd for setninger og låser der databasemotoren har det. En forespørsel som et øyeblikk avvises eller feiler hos Snowflake, Databricks, BigQuery, Athena, ClickHouse eller Dataverse, med en 429, en 503 eller tjenestens eget svar om at den er for opptatt, sendes på nytt, høyst to ganger og innenfor ett minutts venting per innsamling, og aldri på en måte som kan kjøre en setning to ganger. Tilkoblingsstrengen logges aldri og fjernes fra hver feilmelding. En statistikk brukeren ikke har lov til å lese, utelates med en advarsel på databasen, og gir aldri en mislykket innsamling. Tilkoblinger til private adresser avvises på OneUptime Cloud: bruk en sonde.
+
+## Administrer en database
+
+Hver database har en side **Innstillinger**: velg **Innstillinger** på raden dens under **Databaser**, eller i menyen dens.
+
+- **Rediger detaljer** gir den nytt navn. Datasikkerhet viser samme navn.
+- **Endre tilkobling** gir den en ny bruker, en annen sonde eller en Database Agent. En lagret tilkoblingsstreng vises aldri igjen: la feltet stå tomt for å beholde den. Flytter du en database til en Database Agent, slettes den lagrede tilkoblingsstrengen, med mindre Datasikkerhet tar stikkprøver av databasens innhold med den.
+- **Stopp overvåking**, på **Oversikt** for den, slutter å lese den en stund og beholder tabellene og historikken deres. **Overvåk igjen** starter igjen.
+- **Fjern fra Dataobserverbarhet** slutter å lese den og glemmer tabellene, sjekkene deres og historikken deres. Datasikkerhet beholder databasen, tilkoblingen og det skanningene fant, og den tilbys igjen under **Databaser du kan koble til**.
+- **Slett database** sletter den fra OneUptime, sammen med det Dataobserverbarhet og Datasikkerhet har lagret om den. Bekreftelsen viser først hva som forsvinner.
+
+En database her er også et datalager i Datasikkerhet. Så lenge Datasikkerhet er avhengig av den (den fant databasen, noen la den til der, eller den har funn, problemer, skanninger, eiere eller en oppføring i behandlingsprotokollen om den), kan bare noen som kan slette Datasikkerhets datalagre, slette den, og bare noen som kan redigere dem, kan endre tilkoblingen Datasikkerhet tar stikkprøver av innholdet med. Innstillinger sier fra om dette ved knappen det gjelder. Monitorer som overvåker en database, beholdes når den forsvinner: slett dem under **Monitorer**.
 
 ## Lesereplikaer
 
@@ -158,10 +195,14 @@ Hver sti vises deretter under **Tabeller**: det nyeste objektet er når den sist
 
 ## Feilsøking
 
-- **Innsamlingen fra databasen mislykkes.** Meldingen sier hvorfor: en vert OneUptime ikke når, en pålogging som avvises, en TLS-modus serveren ikke godtar. En database inne i nettverket ditt kobler du til gjennom en sonde.
+- **Databasen viser Database Agent ikke klar.** Agenten kan ikke lese den nå, og databasens side sier hvorfor: serveren har ingen Database Agent tilkoblet, eller agenten er slått av for Dataobserverbarhet (`ONEUPTIME_DATA_OBSERVABILITY=true` slår den på), har ikke latt høre fra seg, er for gammel (kjør dens `install.sh` på nytt), eller kjører på en server som verken er PostgreSQL eller MySQL.
+- **Innsamlingen fra databasen mislykkes.** Meldingen sier hvorfor: en vert OneUptime ikke når, en pålogging som avvises, en TLS-modus serveren ikke godtar. En database inne i nettverket ditt kobler du til gjennom en sonde. For Snowflake, Databricks, BigQuery, Athena, ClickHouse og Dataverse nevner meldingen hva som ble lest, tjenestens egen feilkode og feilmelding, og forespørsels- eller spørrings-ID-en som tjenestens brukerstøtte kan spore, når tjenesten oppgir en. **Samle inn nå** prøver igjen med en gang, og siden viser hvordan det gikk.
 - **Tabeller viser ingen siste endring.** Brukeren kan ikke lese databasemotorens statistikk: gi det fanen for databasemotoren din viser, eller vent til antall rader i en tabell har endret seg to ganger.
 - **En tabell mangler.** Den ligger i et skjema brukeren ikke kan bruke, eller den er utelatt på databasen. Gi `USAGE` på skjemaet, eller fjern utelatelsen.
 - **En MySQL-tabell har ingen kolonner.** Brukeren trenger `REFERENCES`, som ovenfor: det viser kolonnene i en tabell uten å gi noen lesing av radene.
+- **Et Dataverse-miljø sier at det avviste appen.** Legg appen til i miljøet som programbruker, med en sikkerhetsrolle som kan lese tabellene, som på fanen Microsoft Dataverse.
+- **En Dataverse-tabell hoppes over.** Dataverse kunne ikke lese den, og **Tabeller som hoppes over** på databasens side sier hvorfor, med Dataverses egne ord. Hvis appens sikkerhetsrolle ikke har lov til å lese tabellen, gir du rollen lesetilgang og velger deretter **Samle inn nå**: den spør etter alle tabellene som hoppes over, igjen med en gang.
+- **En Dataverse-tabell mangler.** Bare de sentrale forretningstabellene og de egendefinerte tabellene dine overvåkes. Oppgi den i `tables`, med det logiske navnet.
 
 ## Neste steg
 

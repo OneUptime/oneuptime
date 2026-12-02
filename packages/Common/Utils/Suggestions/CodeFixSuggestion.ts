@@ -95,11 +95,20 @@ export function getCodeFixOffer(
  * task says it in, in Code: its pull request is open for review, the AI
  * read the code and found nothing to change, or it stopped with a question
  * for the person.
+ *
+ * Or Hidden: a fix was asked for, in a task the reader may not read - a
+ * reply carried a private incident or alert into it that they do not see -
+ * which its own page answers as not found (CodeTaskThread
+ * .findTasksHiddenFrom). Said as a Done offer whether it works still or is
+ * done, with no task to link to, so nothing of how it stands reaches them:
+ * the page says the fix is there and why it shows nothing of it, and
+ * offers no second one.
  */
 export enum FinishedFixOutcome {
   Fixed = "Fixed",
   NothingToChange = "NothingToChange",
   WaitingForYou = "WaitingForYou",
+  Hidden = "Hidden",
 }
 
 const ALL_FINISHED_FIX_OUTCOMES: ReadonlyArray<string> =
@@ -124,8 +133,9 @@ export const FINISHED_FIX_STATUSES: ReadonlyArray<AIRunStatus> = [
 
 /*
  * How a fix that did its work stands now, from the fix itself (its task's
- * first turn) and the task's latest turn - a reply someone sent in Code, or
- * the fix again when nobody has replied - as Code reads the task
+ * first turn, or the fix asked again from Code, a later turn of the same
+ * task) and the task's latest turn - a reply someone sent in Code, or the
+ * fix again when nobody has replied - as Code reads the task
  * (CodeTaskStateUtil):
  *
  *   - null while the task is working again (a reply is under way): the

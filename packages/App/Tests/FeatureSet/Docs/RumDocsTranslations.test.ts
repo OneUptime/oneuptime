@@ -54,11 +54,13 @@ import {
 import { anchorInLanguage } from "./NetworkDocsLabels";
 import {
   ADMIN_DASHBOARD_LABELS,
+  ANDROID_SETUP,
   BROWSER_SETUP,
   CREATE_BUTTONS,
   KEPT_AS_WRITTEN,
   MOBILE_SETUP,
   OTHER_PRODUCTS,
+  PRODUCT_ANALYTICS,
   PROSE,
   RUM_APPLICATIONS,
   RUM_INDEX,
@@ -96,7 +98,7 @@ import path from "path";
  *   - every line of prose translated, and a title that is the nav link's.
  *
  * And it names the Dashboard the way that language's Dashboard draws it,
- * Persian included: a bold label by drawnActionLabel, the Telemetry
+ * Persian included: a bold label by drawnActionLabel, the
  * Ingestion Keys table's create button by drawnCreateButton, and a menu path
  * segment by segment (drawnPath: one bold span joined by " → "; in Persian a
  * bold span per segment joined by " > ", with no "→" left in the prose). A
@@ -141,11 +143,20 @@ const ADMIN_DASHBOARD_LOCALES: string = path.resolve(
  * row and breaks its leaves into three short lines, and why Session Replay's
  * backend linking is a flowchart, not a sequence diagram.
  */
+/*
+ * The Android page's widest diagram line, in any language: its diagram's
+ * longest label line ("with OpenTelemetry Android" and its translations).
+ */
+const WIDEST_ANDROID_SETUP_LINE: number = 30;
+
 const WIDEST_DIAGRAM_LINE: Record<string, number> = {
   [RUM_INDEX]: 25,
   [BROWSER_SETUP]: 20,
   [MOBILE_SETUP]: 29,
+  [ANDROID_SETUP]: WIDEST_ANDROID_SETUP_LINE,
   [WEB_VITALS]: 28,
+  // German's "Eine aufgezeichnete Sitzung", alone on its row.
+  [PRODUCT_ANALYTICS]: 27,
   [RUM_APPLICATIONS]: 28,
   [SESSION_REPLAY]: 31,
   [SESSION_REPLAY_TROUBLESHOOTING]: 29,
@@ -233,6 +244,20 @@ const DETAILS_WORDS: Record<
       },
     },
   ],
+  [ANDROID_SETUP]: [
+    {
+      english: "Services",
+      drawn: (language: string): string => {
+        return drawnMenuItem(language, "Services");
+      },
+    },
+    {
+      english: "Real User Monitoring",
+      drawn: (language: string): string => {
+        return drawnMenuItem(language, "Real User Monitoring");
+      },
+    },
+  ],
   [MOBILE_SETUP]: [
     {
       english: "Services",
@@ -252,10 +277,11 @@ const DETAILS_WORDS: Record<
         return drawnDashboardLabel(language, "Clients");
       },
     },
+    // The status's own words: an app nobody is using is idle (#6191).
     {
-      english: "Disconnected",
+      english: "No recent traffic",
       drawn: (language: string): string => {
-        return drawnDashboardLabel(language, "Disconnected");
+        return drawnDashboardLabel(language, "No recent traffic");
       },
     },
   ],
@@ -580,11 +606,9 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("keep in English only what no Dashboard locale has as a label, or a permission's name", () => {
+  it("keep in English only what no Dashboard locale has as a label", () => {
     for (const page of PAGE_NAMES) {
       for (const name of listed(KEPT_AS_WRITTEN, page)) {
-        // A permission's title reads as a create button would; it is not one.
-        const permission: boolean = name === "Create Telemetry Ingestion Key";
         /*
          * The Web Vitals card's rating chips and the web vital
          * recommendations are drawn with no lookup, so they stay English
@@ -601,7 +625,7 @@ describe("the lists this test keeps", () => {
         }).toEqual({
           page,
           name,
-          label: permission,
+          label: false,
         });
       }
     }
@@ -709,7 +733,7 @@ describe("the English pages", () => {
     },
   );
 
-  it.each([BROWSER_SETUP, MOBILE_SETUP, WEB_VITALS])(
+  it.each([BROWSER_SETUP, MOBILE_SETUP, ANDROID_SETUP, WEB_VITALS])(
     "%s, a setup page, has a Before you begin section and a Troubleshooting section of collapsible entries",
     (page: string) => {
       const markdown: string = englishPage(page);
@@ -1069,7 +1093,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       expect(missing).toEqual([]);
     });
 
-    it("keeps in English what every Dashboard draws in English: a permission, the vitals card's words, P75 and the recommendations", () => {
+    it("keeps in English what every Dashboard draws in English: the vitals card's words, P75 and the recommendations", () => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = listed(KEPT_AS_WRITTEN, entry.page).filter(
         (name: string): boolean => {
@@ -1193,11 +1217,24 @@ describe("the helpers, on these pages' shapes", () => {
     expect(drawnMenuGroup("nl", "Resources")).not.toBe(
       drawnDashboardLabel("nl", "Resources"),
     );
-    // The Russian menu names Services "Сервисы"; a Services label reads "Службы".
-    expect(drawnPathSegment("ru", ["Products", "Services"], 1)).toBe(
-      drawnMenuItem("ru", "Services"),
+    /*
+     * A product after Products is the menu's item. The Russian menu named
+     * Logs "Логи" over pages titled "Журналы" until #8229 made every menu
+     * title its page's; the Persian menu said "Chat" in its own word, not
+     * the Ask AI panel's, until #7474.
+     */
+    expect(drawnPathSegment("ru", ["Products", "Logs"], 1)).toBe(
+      drawnMenuItem("ru", "Logs"),
     );
-    expect(drawnMenuItem("ru", "Services")).not.toBe(
+    expect(drawnMenuItem("ru", "Logs")).toBe(drawnDashboardLabel("ru", "Logs"));
+    expect(drawnPathSegment("fa", ["Products", "Ask AI"], 1)).toBe(
+      drawnMenuItem("fa", "Ask AI"),
+    );
+    expect(drawnMenuItem("fa", "Ask AI")).toBe(
+      drawnDashboardLabel("fa", "Ask AI"),
+    );
+    // Services read "Сервисы" in the menu and as a label alike (#7387).
+    expect(drawnMenuItem("ru", "Services")).toBe(
       drawnDashboardLabel("ru", "Services"),
     );
     expect(drawnPath("fa", segments)).toBe(

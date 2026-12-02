@@ -78,9 +78,9 @@ The **Owners** and **Admin** teams are deliberately locked: their permissions ca
 
 `ProjectOwner` is the highest level of access: billing, deleting the project, and everything an admin can do. `ProjectAdmin` covers everything except billing and deleting the project.
 
-Turning SMS, phone calls, WhatsApp or Telegram on or off for the project counts as billing, because every message costs money. Only `ProjectOwner`, the `BillingAdmin` role (**Billing Admin**) and the `ManageProjectBilling` permission (**Manage Billing**) can change those switches, on **Project Settings > Notifications > Notification Settings** — not `ProjectAdmin`.
+Turning SMS, phone calls, WhatsApp or Telegram on or off for the project counts as billing, because every message costs money. Only `ProjectOwner`, the `BillingAdmin` role (**Billing Admin**) and the `ManageProjectBilling` permission (**Manage Billing**) can change those switches, on **Project Settings > Notifications > Notification Channels** — not `ProjectAdmin`.
 
-Recharging the project's prepaid balances counts as billing too. On OneUptime Cloud, SMS, phone calls, WhatsApp and Telegram are paid from the balance on **Project Settings > Notifications > Notification Settings**, and AI from the AI credits on **Project Settings > AI > AI Credits**. Only a project owner or someone with **Manage Billing** can recharge them or change their **Auto Recharge** — a project admin cannot. A message about a balance that has run low names who can add to it, and only those people get a working **Recharge Balance** button or a link to the page.
+Adding to the project's prepaid balances counts as billing too. On OneUptime Cloud, SMS, phone calls, WhatsApp and Telegram are paid from the balance on **Project Settings > Notifications > Notification Channels**, and AI from the AI credits on **Project Settings > AI > AI Credits**. Only a Project Owner or someone with **Manage Billing** can add to them or change their **Auto Recharge** — a Project Admin cannot. A message about a balance that has run low names who can add to it, and only those people get a working **Add to Balance** button or a link to the page.
 
 Create as many additional teams as you like — "Frontend On-Call", "Support", "Read-Only Auditors" — and give each the permissions it needs. On OneUptime Cloud, creating a team and changing its permissions needs the Scale plan.
 
@@ -95,13 +95,15 @@ Create as many additional teams as you like — "Frontend On-Call", "Support", "
 
 :::steps
 1. Open **Teams** from the **Products** menu, under **Settings**, and click **Create Team**.
-2. Type the team's **Name** and pick its **Access**. The description is under **More fields**.
+2. Type the team's **Name** and pick its **Access**. A name another team of the project has, in any case or spacing, is refused, so every team picker tells the teams apart. The description is under **More fields**.
 3. Create the team. A team with a role opens on its **Members** page, ready for you to invite people; with **Choose permissions later** it opens on its **Permissions** page, where you add a narrower role such as `IncidentMember`, or single permissions.
 :::
 
 The role you pick becomes the team's first permission, for all resources in the project, as soon as the team exists — exactly as if you had added it with **Add Role** on the team's Permissions page. You are offered only the roles you hold yourself, because everyone you invite to the team gets its permissions, and someone who may create teams but not change what they can do is not asked. If the role cannot be added, the team is still created and a notice above the list links to it.
 
-Where to find it: open a team from **Teams** to reach **Members** and **Permissions**; its custom roles and **Block Permissions** are under **More settings** at the bottom of the Permissions page, whose folded header shows how many of each the team has.
+Where to find it: open a team from **Teams** to reach **Members** and **Permissions**; its custom roles and **Block Permissions** are under **More settings** at the bottom of the Permissions page, whose folded header shows how many of each the team has. The **Teams** list marks a team that has the same name as another team, from before names had to differ, with **Same name as another team**, and says how many there are: compare their members, then rename one with **Rename** on its row.
+
+A team's page has a **Used by** card: the on-call policies whose escalation rules page the team, and everything the team owns, from monitors and status pages to SLOs, dashboards, infrastructure and incidents. Deleting a team, on its page or from the list, says these first: its policies stop paging its members, and it stops owning them. What you may not open is counted, not named.
 
 ## Permissions
 
@@ -127,6 +129,26 @@ Billing has three roles of its own. `BillingViewer` reads the project's billing 
 
 All {{PERMISSION_ROLE_COUNT}} roles are listed in the [Permission Reference](/docs/permissions/reference).
 
+### Product levels
+
+A product level gives a team one product, at one level, and nothing else of the project: `CloudAdmin`, `NetworkViewer`, `HostMember`. Each level does on the product's own records what a project-wide role does on every record:
+
+- **Viewer** reads what Viewer reads there, and changes nothing.
+- **Member** also creates, changes and deletes the product's records, as Project Member does.
+- **Admin** also does what Project Admin does there: the product's settings, its connections and credentials, and its label and owner rules.
+
+A level never reaches another product, nor the project's settings, teams, members, API keys, SSO or billing.
+
+:::steps
+1. Open the team's **Permissions** page.
+2. Under **Product Access**, pick a level for each product the team works with. Clear a product's level to take the product away.
+:::
+
+- **Monitors, Incidents and the other areas with roles of their own** are given with **Add Role**, under **One area**. So are the Telemetry roles, for Logs, Metrics, Traces, Profiles and Exceptions, and the Security roles.
+- **AI / LLM, Inventory and Forms** have a Viewer and an Admin level only, because Project Member changes nothing of them.
+- **A level is a permission like any other.** You can limit it to some labels or to owned records in the permissions table, block it, put it into a custom role, or give it to an API key. You can give a level only if you hold it yourself, as with every permission, unless you are a Project Owner.
+- **A level reads the product's records, not its telemetry.** A team with `HostViewer` sees the project's hosts, and needs `TelemetryViewer` too for their charts.
+
 ### Granular permissions
 
 Every individual capability is also assignable on its own — `CreateProjectMonitor`, `ReadProjectIncident`, `DeleteProjectStatusPage`, and {{PERMISSION_TOTAL_COUNT}} others. Use these when a role is too broad and you need to hand out exactly one thing.
@@ -149,7 +171,7 @@ A custom role is a set of permissions you name once and give to teams and API ke
 :::
 
 - A team's members get every permission of its custom roles, at the same scope and with the same labels, exactly as if the team held them itself. A block on the team still wins.
-- A role stays linked to the teams and API keys that have it: a change to it reaches all of them at once, and the role's page says how many teams, people and keys that is. **Remove** takes the role from one team or key. Deleting the role takes its permissions from every team and key that has it; they keep everything else they have.
+- A role stays linked to the teams and API keys that have it: a change to it reaches all of them at once, and the role's page says how many teams, people and keys that is. It reaches the workflows that run as it too, which the role's page lists under **Workflows that Run as this Role**. **Remove** takes the role from one team or key. Deleting the role takes its permissions from every team and key that has it; they keep everything else they have. Workflows that run as the role would stop, so its delete lists them and asks what they run as from now on: the default permissions, or another role you could give a team. Someone who can't edit workflows can't delete it until they are changed.
 - You can put into a role, and give a team or an API key a role, only what you could give it directly: a role holding a permission you do not hold at the same or a broader scope is refused, and the refusal names the permission. A role never holds `ProjectOwner`, and **Owners** and **Admin** are never given one.
 - A team's **Permissions** page and an API key's page list their custom roles under **More settings**, after their own permissions; its folded header says how many they have. What a role gives is changed on the role's page, not on the team's or the key's.
 - An API key gets every permission of its custom roles, with the same labels, as if the key held them itself, and a block on the key still wins. A permission the role limits to what someone owns gives a key nothing: a key owns nothing.
@@ -173,7 +195,7 @@ A user's allow entries add up across all their teams, but a block applies to eve
 
 ### Changing a state
 
-An incident, an alert, an alert or incident episode and a scheduled maintenance event change state, and a monitor changes status, by a new row on their state timeline. **Acknowledge**, **Resolve**, **Change State**, the **State Timeline** page, the API and workflows all add one. Adding it takes the timeline's own create permission, with a permission to read the record it changes:
+An incident, an alert, an alert or incident episode and a maintenance event change state, and a monitor changes status, by a new row on their state timeline. **Acknowledge**, **Resolve**, **Change State**, the **State Timeline** page, the API and workflows all add one. Adding it takes the timeline's own create permission, with a permission to read the record it changes:
 
 | To change the state of | It takes |
 | --- | --- |
@@ -181,7 +203,7 @@ An incident, an alert, an alert or incident episode and a scheduled maintenance 
 | An alert | **Create Alert State Timeline** |
 | An alert episode | **Create Alert Episode State Timeline** |
 | An incident episode | **Create Incident Episode State Timeline** |
-| A scheduled maintenance event | **Create Scheduled Maintenance State Timeline** |
+| A maintenance event | **Create Scheduled Maintenance State Timeline** |
 | A monitor (its status) | **Create Monitor Status Timeline** |
 
 The record then takes the new state from OneUptime itself, with what goes with it, such as when an episode was resolved or when a maintenance event next reminds its subscribers. So a change does not also take a permission to edit the record: a custom role with **Create Incident State Timeline** but not **Edit Incident** changes an incident's state. To keep a team from changing states, block the timeline's create permission; a block on **Edit Incident** leaves state changes alone. Labels, owners and private records narrow the timeline's create permission as they narrow any other, through the record whose state it changes: see the scope rules below.
@@ -198,13 +220,19 @@ Every allow permission is granted with a scope: when you add it, **Scope** is un
 | Only resources they own | The permission applies only to resources the person acting, or the team it is given to, owns — not to resources only another of their teams owns. |
 | Only resources with certain labels | The permission applies only to resources carrying at least one of the labels you pick. |
 
-A role is offered all three answers. A single permission, added with **Add Permission**, is offered a scope wherever one narrows it, with only the answers that do: **Create Workflow** can be limited to the workflows a team owns, or to some labels, just as **Edit Workflow** can, while a permission on something everyone shares, such as **Create Team**, offers no scope, because none would narrow it. An API key's single permission takes labels wherever labels narrow it. A block is never limited to owned resources: it takes a permission away everywhere, or, with labels, from the resources carrying them.
+A role is offered all three answers. A single permission, added with **Add Permission**, is offered a scope wherever one narrows it, with only the answers that do: **Create Workflow** can be limited to the workflows a team owns, or to some labels, just as **Edit Workflow** can, while a permission on something everyone shares, such as **Create Label**, offers no scope, because none would narrow it. An API key's single permission takes labels wherever labels narrow it. A block is never limited to owned resources: it takes a permission away everywhere, or, with labels, from the resources carrying them.
 
-**Owned** is the simplest way to build a "you look after your own services" model: give a team `MonitorAdmin` scoped to Owned, then make that team the owner of the monitors it is responsible for. It narrows every resource that can have owners — monitors, incidents, dashboards, services, monitor groups, on-call schedules and the like — and what belongs to them, such as a schedule's layers. Probes, Runners, AI agents, on-call schedules and incident and maintenance templates are what other resources are set up with, so a permission scoped to Owned still reads all of them, and you can pick any of them; it changes and deletes only the ones you or your teams own. A Runner's key, which lets whoever holds it act as the Runner, shows only on the Runners you or your teams own. Project configuration (incident states, labels, teams themselves) has no owner, so an Owned-scoped role behaves normally there.
+**Owned** is the simplest way to build a "you look after your own services" model: give a team `MonitorAdmin` scoped to Owned, then make that team the owner of the monitors it is responsible for. It narrows every resource that can have owners — monitors, incidents, dashboards, services, monitor groups, on-call schedules and the like — and what belongs to them, such as a schedule's layers. Probes, Runners, AI agents, on-call schedules, network sites and incident and maintenance templates are what other resources are set up with, so a permission scoped to Owned still reads all of them, and you can pick any of them; it changes and deletes only the ones you or your teams own. A Runner's key, which lets whoever holds it act as the Runner, shows only on the Runners you or your teams own. Project configuration (incident states, labels) has no owner, so an Owned-scoped role behaves normally there. Data Observability's own pages keep to your scope too: its **Overview**, **Issues** and the count beside **Overview** count and list only the tables, checks and pipelines you may read, and an action on one table or check, such as **Run Now**, reaches only one you may read or change.
 
 Each team's Owned permission reaches what that team owns, not what the person's other teams own. Someone on two teams, one given `IncidentMember` scoped to Owned and one given `Viewer` scoped to Owned, changes the incidents the first team owns and the ones they own themselves, and only views the incidents the second team owns. An Owned permission also adds owners only to resources the person or the team it is given to owns, so the first team cannot be made an owner of the second team's incidents to get around this. A custom role's Owned permission reaches what each team given the role owns.
 
 **Labels** is the more manual version of the same idea: tag resources, then grant permissions restricted to those tags.
+
+A detail that only those who may change a resource read, such as a monitor's secret keys, a Runner's key, a workflow's webhook URL or a network device's SNMP credentials, follows the labels too. With `Viewer` across the project and `ProjectMember` restricted to the label Production, you open every monitor, and see the secret keys of the monitors labelled Production only. Filtering by such a detail reaches only the resources where you may see it, and sorting by it is refused: a list does not offer to sort by it, and the (i) beside its name says why. In an edit form, such a detail you may not see on this resource starts blank, and leaving it blank keeps what is stored. The same holds when OneUptime lists resources across all your projects, each project by your permissions there, and when a detail is read through another resource, such as the report a probe keeps of its SNMP trap receiver, which a network device's **Overview** shows: you see it only where your permission to read it reaches.
+
+**A detail of one resource shown on another follows the first resource's permissions.** A data store's sensitivity, exposure and risk score, which its data assets, issues, findings, accesses and scans show, are read only where you may read them on the store itself: with a permission restricted to some labels, on the stores carrying one of them; scoped to Owned, on the stores you or your teams own; and never on a store carrying a label a block takes away. The same holds for every such detail, such as a scan's counts on the findings it checked, a cloud account's ID on its data stores, and a playbook run's status on the blocks it made, which you read only when you may read the security case it ran for. Elsewhere the detail is left empty, never shown as something it is not. Filtering a list by such a detail, such as data assets by their store's risk score, finds only the resources where you may read it, and sorting by it is refused while the list holds one where you may not.
+
+**The Dashboard locks what your permission does not reach, and says why.** On a resource outside it, **Edit** and **Delete** are locked, saying which labels your permission is limited to, that it is limited to the resources you or your teams own, or both. So is what belongs to the resource, such as its owners: on a monitor outside your labels, or one neither you nor your teams own when your permission is scoped to Owned, **Add owner** is locked and owners cannot be removed. What belongs to a monitor but also names another resource with labels of its own, such as the probes that check it, or a status page's monitors, is locked by the labels of both: a permission restricted to labels reaches it through either one, and a block with labels takes it away through either one. So a probe's **Delete** is locked when neither the monitor nor the probe carries a label your permission is restricted to, saying so, and when either carries a label a block takes away, saying which. Adding one is decided when you save, because the probe is picked in the form, and so is a row that names a resource you may not read. To know whether you own a resource, its page asks OneUptime once who owns it, and offers the buttons the answer decides once it comes; a list asks once for the rows on screen. Lists lock each row the same way, and deleting several rows at once leaves out the ones you may not delete, saying why.
 
 **Acting on the whole project takes a permission that reaches it.** A rule's **Run Now** applies the rule to every resource of the project, and a network's site assignment, device label and auto import rules to every network device or scan, so it takes permissions scoped to all resources in the project: a permission restricted to labels or to owned resources is not enough, and a block with labels on the resources a run changes refuses the run, because it would change the resources carrying those labels too. A global user override applies to every on-call policy, so adding or deleting one takes the override permission scoped to all resources in the project the same way; a team scoped to its own policies, or to some labels, adds overrides on those policies. See [Who can add overrides](/docs/on-call/user-overrides#who-can-add-overrides).
 
@@ -214,7 +242,7 @@ Some roles are project-wide by definition and do not offer a scope at all, becau
 
 ## Owners
 
-An owner is a user or a team attached to one specific resource. Most resources that represent something you operate — monitors, incidents, alerts, scheduled maintenance events, on-call policies, dashboards, services, status pages, workflows, runbooks and SLOs — have an **Owners** tab.
+An owner is a user or a team attached to one specific resource. Most resources that represent something you operate — monitors, incidents, alerts, maintenance events, on-call policies, dashboards, services, status pages, workflows, runbooks and SLOs — have an **Owners** tab.
 
 Owners do two jobs:
 
@@ -224,6 +252,16 @@ Owners do two jobs:
 Ownership on its own grants nothing. Being the owner of a monitor does not let you edit it unless a team you belong to also holds a monitor permission. Ownership narrows access; it never widens it.
 
 Who owns a resource is read through the resource. The owners of a monitor or of any other resource are listed, read, added and removed only by someone who may read that resource, and a permission on owners alone reaches the owners of no resource you may not read. Adding and removing owners keeps to the scope of the permission that does it, too: scoped to `Owned`, it reaches only the resources you or one of your teams already own, however many more you may read, so reading a monitor does not let you make yourself its owner. An owner is added or removed, never moved to another resource.
+
+### Team owners
+
+A team has owners too: the people and teams who look after it. They are shown on the team's page and in the team list, and are added and removed with **Edit Team**. The **Owners** and **Admin** teams, which come with every project, have none. To add or remove owners of several teams at once, select them in the team list and choose **Add Owner** or **Remove Owner** under **Bulk Actions**; **Owners** and **Admin** are skipped.
+
+Six team permissions can be scoped to Owned: **Create Team**, **Edit Team**, **Delete Team**, **Invite New Members**, **Remove Team Members** and **Edit Team Permissions**. Scoped to Owned, each reaches only the teams that you, or the team it is given to, own, with their members, permissions, custom roles and compliance settings. Whoever creates a team with **Create Team** scoped to Owned becomes its first owner. Reading teams is never narrowed: a team is picked as an owner, an on-call responder and a recipient everywhere, so everyone who may read teams sees every team, who is in it and what it may do.
+
+There are two ways to let people look after their own teams. Make a team its own owner and give it **Invite New Members** and **Remove Team Members** scoped to Owned: its members then invite people to it and remove them. Or add people as owners of their teams and give the **Members** team the same two permissions scoped to Owned: each person then looks after the teams they own. Inviting someone hands them the team's permissions, and you can only hand on permissions you hold: a member of a team holds its permissions through it, so they can invite people to it.
+
+**Edit Team Permissions** scoped to Owned gives permissions and custom roles only to the teams it reaches, and takes them away only there; as everywhere, you can give only what you hold yourself. It never changes a custom role itself: a custom role can be given to any team, so changing one takes **Edit Team Permissions** for the whole project.
 
 ## Labels
 
@@ -270,7 +308,7 @@ API keys are granted permissions directly, on the key itself, or through the cus
 :::steps
 1. Open **Project Settings > Advanced > API Keys** and click **Create API Key**. On OneUptime Cloud, API keys need the Growth plan.
 2. Type the key's **Name** and pick its **Access**. The description and the expiry date are under **More fields**; a key expires a year from the day it is created unless you pick another date, and the folded section says so.
-3. Create the key. It opens on its page, where you copy it.
+3. Create the key. OneUptime shows it once, in a dialog: copy it there. Then its page opens.
 :::
 
 The role you pick becomes the key's first permission as soon as the key exists, exactly as if you had added it on the key's page. You are offered only the roles you hold yourself — a key can never be given more than the person giving it has — and someone who may create keys but not change what they can do is not asked.
@@ -310,7 +348,7 @@ flowchart TB
 6. Apply label blocks. A block with labels rejects the request if the target resource carries one of them. A block with labels on an **All Operational Resources** permission takes the resources carrying those labels away from what that permission grants. When a record has no labels of its own, such as an incident note or a status page announcement, a block with labels leaves it out of reads, changes and deletes if a record it belongs to carries one of those labels. A list of records from all of your projects at once, such as the incidents on your home page, narrows each project's records by your blocks and grants in that project. A block with labels on a permission to create keeps you from creating a record that carries one of its labels or, for a record with no labels of its own, that belongs to a record carrying one. A block with labels on a permission to change keeps you from giving a record one of its labels or, for a record with no labels of its own, from pointing it at a record that carries one.
 7. Keep changes and deletes to what you may read. A change or a delete is narrowed by your read permissions as well as by the permission for the change: a record you may not read — outside your labels or owners, or carrying a label a block on reading takes away — is not one you may change or delete, and a block with no labels on reading a kind of record takes changing and deleting it away too. A record read through another one, such as an incident's note or a status page announcement, is reached only through a record you may read: with no permission to read incidents, a permission on notes reaches no note, a block with labels on reading incidents leaves out the notes of the incidents carrying them, and when your permission to read incidents is scoped to Owned, a permission on notes reaches only the notes of the incidents you or one of your teams own. Such a record is also created only under one you may read: a note goes only on an incident you may read, and an announcement only on status pages you may read, each of them; naming one you may not read is refused as if it did not exist. A change keeps to the same rule: a record moved under another one, such as an announcement put on another status page, goes only under one you may read, and what it is under already stays as it is. The records a create or a change lists, such as the monitors of an incident or the services of an alert, keep to your permission to read them when you have one, and to a block with labels on reading them either way: one outside them is refused as if it did not exist, while one the record lists already stays. The one record a create or a change names in a field of its own, such as the monitor of an alert or the monitor a status page shows, keeps to the same rule, and so do the records a template fills in, such as the monitors and status pages an incident template adds to an incident declared from it; OneUptime's global probes and AI agents stay open to every project. A change or a delete of one record, named by its ID, that reaches nothing is answered as if the record did not exist (`404`) when you may not read it, and refused when you may read it but not change it. A read of one record by its ID answers `404` the same way when the record does not exist or you may not read it.
 
-Every field of a record is read with the record's own read permission: a permission for another kind of record never opens it. Some fields are narrower on purpose. Secrets are read only by people who may edit or administer the record they belong to, such as a monitor's incoming request and incoming email keys and its server agent key, or a workflow's webhook and incoming email keys. Watching a session replay's recording takes **Watch Session Replays**, not just **List Session Replays**. Telemetry is read signal by signal: **Read Telemetry Service Log** reads logs, **Read Telemetry Service Traces** reads traces, and **Read Telemetry Service Metrics** reads metrics, metric charts included.
+Every field of a record is read with the record's own read permission: a permission for another kind of record never opens it. Some fields are narrower on purpose. Secrets are read only by people who may edit or administer the record they belong to, such as a monitor's incoming request and incoming email keys and its server agent key, or a workflow's webhook and incoming email keys. Watching a session replay's recording takes **Watch Session Replays**, not just **List Session Replays**. Telemetry is read signal by signal: **Read Logs** reads logs, **Read Traces** reads traces, and **Read Metrics** reads metrics, metric charts included.
 
 Fields follow the same rule. A block with no labels on a field's permission takes the field away, and on an operational resource the matching **All Operational Resources** permission opens every field that everyone who may read or change the record may open — but not a field that is narrower on purpose, such as a secret key.
 
@@ -328,9 +366,9 @@ Resolved permissions are cached per user and project, and refreshed when team me
 
 ### Private incidents, alerts and episodes
 
-An incident, an alert or an episode marked private is seen only by its owners — the people named as its owners and the members of its owner teams who have accepted their invitation — and by the project's owners and admins.
+An incident, an alert or an episode marked private is seen only by its owners — the people named as its owners and the members of its owner teams who have accepted their invitation — and by Project Owners and Project Admins.
 
-It is changed only with the permissions of the teams that own it and of the people named as its owners. Someone named as an owner acts on it with every permission they hold. Anyone else acts on it only with the permissions of their teams that own it, each with its own scope and labels: another team's permission reaches no private record that team does not own. That holds for everything done to the record and to what belongs to it — editing it, changing its state, its notes, owners, roles, labels, linked alerts, episode members and calls, and deleting it — from the dashboard, the API, bulk actions, Slack, Microsoft Teams and OneUptime AI alike. Project owners and admins change every private record, and so do workflow steps, which act as a project admin; an API key does only with `ProjectOwner` or `ProjectAdmin`.
+It is changed only with the permissions of the teams that own it and of the people named as its owners. Someone named as an owner acts on it with every permission they hold. Anyone else acts on it only with the permissions of their teams that own it, each with its own scope and labels: another team's permission reaches no private record that team does not own. That holds for everything done to the record and to what belongs to it — editing it, changing its state, its notes, owners, roles, labels, linked alerts, episode members and calls, and deleting it — from the dashboard, the API, bulk actions, Slack, Microsoft Teams and OneUptime AI alike. Project Owners and Project Admins change every private record, and an API key does only with `ProjectOwner` or `ProjectAdmin`.
 
 | Someone on Team 1 and Team 2 | A private incident Team 2 owns | A public incident Team 2 owns |
 | --- | --- | --- |
@@ -339,6 +377,36 @@ It is changed only with the permissions of the teams that own it and of the peop
 | Team 2 holds `IncidentMember` as well | Changes it through Team 2 | Changes it through either team |
 
 A team that owns private records but holds no permissions, one used only to group people, lets its members see them and change none of them. On a private record's page, a change the person's teams that own it may not make is locked, saying why. To let them make it, give a team that owns it the permission, make a team that holds the permission an owner, or make the person an owner.
+
+What is done about a private record follows the same rule: paging about it (**Execute On-Call Policy**, **Page now**, and paging from Slack, Microsoft Teams, Mattermost or OneUptime AI), starting a runbook for it or moving that run along, and approving, dry-running or dismissing a fix OneUptime AI proposed for it. Each takes its own permission, such as paging on-call policies or starting runbook executions, and on a private record only the teams that own it lend it, besides the people named as its owners. Anyone else is refused with the reason, and nothing is paged, run or changed.
+
+What is done and sent about a private record is read only by those who may read the record: its on-call policy runs, its runbook runs, the fixes proposed for it, and the logs of the email, SMS, calls, push notifications, chat messages, webhooks and AI requests OneUptime sent about it. The people paged about it still see their page.
+
+Deleting a private record deletes all of this with it, however it is deleted: one at a time or many at once, from the dashboard, the API, Terraform or MCP, by the retention of resolved records, or with its project. Runbook runs and fixes go with the incident or alert they are linked to, private or not.
+
+The commands a Runner ran for a runbook run or a fix, with what they printed, are read only by those who may read the run or the fix. They are deleted with the run. The commands of a deleted fix stay, as a record of what ran on your infrastructure, and only Project Owners and Project Admins read them. The commands OneUptime AI ran for its own work follow that work. Those of a chat, in Ask AI or in an incident's or alert's AI conversation, are read only by the person who asked, not by Project Owners or Project Admins, and by no one once the chat is deleted. Those of an investigation are read by those who may read the incident or alert it investigated, and, once that record is deleted, only by Project Owners and Project Admins. An API key reads no chat's commands.
+
+OneUptime AI's work in your code follows a private incident or alert too. The Code tasks started from its investigation or from one of its fixes, their replies and the pull requests they opened are read only by those who may read the record, in Code's lists, filters, searches and counts as on a task's own page, and, once the record is deleted, only by Project Owners and Project Admins. Opening a pull request from a private record, with **Open fix pull request**, with **Open a pull request to the code** under one of its fixes, or for one of its postmortem's action items, takes what approving its fixes takes, through the teams that own it, besides the people named as its owners. Anyone else is refused with the reason, and on the record's page those buttons are locked, saying why. Everyone with access to the repository reads the pull request, so one about a private record says what the change does and nothing of the record, neither its title nor the investigation's analysis. A Runner from before this change is refused such a fix, and the task fails saying to update the Runner.
+
+The work that only carries a private incident or alert follows it too: a Code task someone asked with the record as context or added it to in a reply, a postmortem action item's task, and a pull request OneUptime AI opened from the record's AI conversation or from Ask AI asked about it. Each is read only by those who may read every record it carries, and, once one of those is deleted, only by Project Owners and Project Admins. The request for a private incident's action item names the incident only by its number, and asks OneUptime AI to leave it out of the pull request.
+
+Work OneUptime AI stored, or that a reply added a private record to later, follows the record as it is now:
+
+- A pull request's production review lists, counts and names only the incidents you may read now. OneUptime AI's points about the others are left out. The comment already posted on the pull request stays as it was.
+- A pull request OneUptime AI opens from a chat also carries the incidents and alerts the chat opened one by one, and those from a list whose title the pull request quotes.
+- An exception's fix, an investigation's fix pull request, a trace's performance fix, a fix's pull request to the code, and the fix under way for an AI insight or for a function in Profiles say a task is hidden when it carries a private incident or alert you can't open. They show neither its progress nor its pull request.
+
+A record that names a private one without being part of it, such as a Data Security issue, a security case, a form submission, a session replay, or a public alert or incident in a private episode, is read as before. Only those who may read the private record see its title and other fields there: for anyone else, a filter by them doesn't find it, and a list naming it can't be sorted by them.
+
+Workflows don't act on private records. A workflow's steps act as a Project Admin but are never lent its sight of private incidents, alerts and episodes: they find none, change none and add nothing to one, and a workflow doesn't start on one or on anything that belongs to one. See [What workflow steps can do](/docs/workflows/configuration#what-workflow-steps-can-do).
+
+### Rules owned by teams
+
+An incident or alert on-call rule, an episode on-call rule, an incident owner rule and a Slack or Microsoft Teams notification rule can belong to teams. A rule no team owns is the project's: everyone whose permissions let them change rules of its kind changes it. A rule some teams own is changed and deleted only with the permissions of the teams that own it, and by Project Owners and Project Admins. Everyone who may read rules still reads it, and sees which teams own it.
+
+Pick the teams on the rule's form, in **Owning Teams** under **More fields**. Picking them takes the owning-team permission of the rule's kind, such as `CreateIncidentOnCallRuleOwningTeam`, which Project Owners and Project Admins hold. Adding or removing a rule's owning teams changes the rule, so once teams own a rule, only they and Project Owners and Project Admins change who owns it. In a list of rules, a rule only other teams own is read-only to you: its edit and delete actions are locked and name the teams that own it.
+
+Each team's permission reaches the rules that team owns. Someone on two teams, one allowed to edit on-call rules and one allowed only to read them, edits every rule no team owns and the rules the first team owns, and only reads the rules only the second team owns. An API key changes a rule teams own only with `ProjectOwner` or `ProjectAdmin`; a workflow step acts as a Project Admin. Through the API and Terraform, a rule's owning teams are records of their own, such as `oneuptime_incident_on_call_rule_owning_team`.
 
 ## Recipes
 
@@ -350,7 +418,7 @@ A team that owns private records but holds no permissions, one used only to grou
 
 **A CI pipeline that only reports deployments.** Create an API key with **Choose permissions later**, then add just the granular permissions it needs on its page — no roles.
 
-**Someone who should not change billing or see invoices.** Give them `ProjectMember`, not `ProjectAdmin`: a project admin cannot change the plan, payment methods or balances, but reads and downloads invoices. To let someone read the billing pages without changing anything, give them `BillingViewer`.
+**Someone who should not change billing or see invoices.** Give them `ProjectMember`, not `ProjectAdmin`: a Project Admin cannot change the plan, payment methods or balances, but reads and downloads invoices. To let someone read the billing pages without changing anything, give them `BillingViewer`.
 
 When access is not what you expect:
 

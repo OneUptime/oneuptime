@@ -15,17 +15,20 @@ import CallService from "./CallService";
 import DataMigrationService from "./DataMigrationService";
 import MigrationFailureService from "./MigrationFailureService";
 import InstanceHealthLogService from "./InstanceHealthLogService";
+import ServerEmailLogService from "./ServerEmailLogService";
+import ProductFeedbackService from "./ProductFeedbackService";
 import InstanceReceivingPeriodService from "./InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService from "./InstanceIngestLossPeriodService";
 import InstanceTokenSigningKeyService from "./InstanceTokenSigningKeyService";
+import InstanceSamlSigningKeyService from "./InstanceSamlSigningKeyService";
 import DomainService from "./DomainService";
 import EmailLogService from "./EmailLogService";
 import EmailVerificationTokenService from "./EmailVerificationTokenService";
 import FileService from "./FileService";
-import GreenlockCertificateService from "./GreenlockCertificateService";
-// Greenlock
-import GreenlockChallengeService from "./GreenlockChallengeService";
+import ShownImageService from "./ShownImageService";
 import IncidentCustomFieldService from "./IncidentCustomFieldService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
+import IncidentOnCallRuleOwningTeamService from "./IncidentOnCallRuleOwningTeamService";
 import IncidentPrivacyRuleService from "./IncidentPrivacyRuleService";
 import IncidentPostmortemTemplateService from "./IncidentPostmortemTemplateService";
 import IncidentPostmortemStatusService from "./IncidentPostmortemStatusService";
@@ -34,13 +37,19 @@ import IncidentLabelRuleService from "./IncidentLabelRuleService";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import FormService from "./FormService";
 import FormSubmissionService from "./FormSubmissionService";
+import FormSubmissionFollowerService from "./FormSubmissionFollowerService";
+import FormSubmissionMessageService from "./FormSubmissionMessageService";
 import FormDomainService from "./FormDomainService";
+import FormPrivateUserService from "./FormPrivateUserService";
+import FormPrivateUserSessionService from "./FormPrivateUserSessionService";
 import IncidentTemplateService from "./IncidentTemplateService";
 import IncidentTemplateOwnerTeamService from "./IncidentTemplateOwnerTeamService";
 import IncidentTemplateOwnerUserService from "./IncidentTemplateOwnerUserService";
 import IncidentInternalNoteService from "./IncidentInternalNoteService";
+import IncidentPostmortemActionItemService from "./IncidentPostmortemActionItemService";
 import IncidentOwnerTeamService from "./IncidentOwnerTeamService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
+import IncidentOwnerRuleOwningTeamService from "./IncidentOwnerRuleOwningTeamService";
 import IncidentOwnerUserService from "./IncidentOwnerUserService";
 import IncidentRoleService from "./IncidentRoleService";
 import IncidentMemberService from "./IncidentMemberService";
@@ -77,6 +86,8 @@ import NetworkDeviceDiagnosticService from "./NetworkDeviceDiagnosticService";
 import PacketCaptureService from "./PacketCaptureService";
 import NetworkInterfaceService from "./NetworkInterfaceService";
 import NetworkSiteService from "./NetworkSiteService";
+import NetworkSiteOwnerTeamService from "./NetworkSiteOwnerTeamService";
+import NetworkSiteOwnerUserService from "./NetworkSiteOwnerUserService";
 import NetworkSiteTypeService from "./NetworkSiteTypeService";
 import NetworkEndpointService from "./NetworkEndpointService";
 import NetworkSiteStatusTimelineService from "./NetworkSiteStatusTimelineService";
@@ -85,7 +96,11 @@ import NetworkDeviceLinkService from "./NetworkDeviceLinkService";
 import NetworkDeviceLinkRuleService from "./NetworkDeviceLinkRuleService";
 import NetworkTopologySuppressionService from "./NetworkTopologySuppressionService";
 import NetworkSiteAssignmentRuleService from "./NetworkSiteAssignmentRuleService";
+import NetworkDeviceNamingRuleService from "./NetworkDeviceNamingRuleService";
 import NetworkControllerConnectionService from "./NetworkControllerConnectionService";
+import DeviceManagementConnectionService from "./DeviceManagementConnectionService";
+import ManagedDeviceService from "./ManagedDeviceService";
+import ManagedDeviceAppService from "./ManagedDeviceAppService";
 import NetworkAddressNameService from "./NetworkAddressNameService";
 import PodmanHostService from "./PodmanHostService";
 import PodmanHostOwnerRuleService from "./PodmanHostOwnerRuleService";
@@ -108,6 +123,8 @@ import DockerSwarmResourceService from "./DockerSwarmResourceService";
 import CephResourceService from "./CephResourceService";
 import StorageArrayService from "./StorageArrayService";
 import StorageArrayResourceService from "./StorageArrayResourceService";
+import StorageArrayConnectionService from "./StorageArrayConnectionService";
+import StorageArrayConnectionTestService from "./StorageArrayConnectionTestService";
 import ProxmoxClusterLabelRuleService from "./ProxmoxClusterLabelRuleService";
 import OpenStackCloudLabelRuleService from "./OpenStackCloudLabelRuleService";
 import DockerSwarmClusterLabelRuleService from "./DockerSwarmClusterLabelRuleService";
@@ -126,6 +143,8 @@ import CephClusterOwnerTeamService from "./CephClusterOwnerTeamService";
 import VMwareVCenterService from "./VMwareVCenterService";
 import VMwareResourceService from "./VMwareResourceService";
 import VMwareVCenterLabelRuleService from "./VMwareVCenterLabelRuleService";
+import VMwareHealthSettingService from "./VMwareHealthSettingService";
+import VMwareHealthRuleOverrideService from "./VMwareHealthRuleOverrideService";
 import VMwareVCenterOwnerRuleService from "./VMwareVCenterOwnerRuleService";
 import VMwareVCenterOwnerTeamService from "./VMwareVCenterOwnerTeamService";
 import VMwareVCenterOwnerUserService from "./VMwareVCenterOwnerUserService";
@@ -135,6 +154,14 @@ import StorageArrayLabelRuleService from "./StorageArrayLabelRuleService";
 import StorageArrayOwnerRuleService from "./StorageArrayOwnerRuleService";
 import StorageArrayOwnerTeamService from "./StorageArrayOwnerTeamService";
 import StorageArrayOwnerUserService from "./StorageArrayOwnerUserService";
+import XcpNgPoolService from "./XcpNgPoolService";
+import XcpNgResourceService from "./XcpNgResourceService";
+import XcpNgPoolLabelRuleService from "./XcpNgPoolLabelRuleService";
+import XcpNgPoolOwnerRuleService from "./XcpNgPoolOwnerRuleService";
+import XcpNgPoolOwnerTeamService from "./XcpNgPoolOwnerTeamService";
+import XcpNgPoolOwnerUserService from "./XcpNgPoolOwnerUserService";
+import XcpNgConnectionService from "./XcpNgConnectionService";
+import XcpNgConnectionTestService from "./XcpNgConnectionTestService";
 import DatabaseServerService from "./DatabaseServerService";
 import DatabaseServerEndpointService from "./DatabaseServerEndpointService";
 import DatabaseServerLabelRuleService from "./DatabaseServerLabelRuleService";
@@ -146,11 +173,13 @@ import MessageQueueLabelRuleService from "./MessageQueueLabelRuleService";
 import MessageQueueOwnerRuleService from "./MessageQueueOwnerRuleService";
 import MessageQueueOwnerTeamService from "./MessageQueueOwnerTeamService";
 import MessageQueueOwnerUserService from "./MessageQueueOwnerUserService";
+import LlmLogService from "./LlmLogService";
 import LlmProviderService from "./LlmProviderService";
 import DataSourceService from "./DataSourceService";
 import AuditLogService from "./AuditLogService";
 import LogService from "./LogService";
 import SecurityEventService from "./SecurityEventService";
+import SecurityEventLateArrivalService from "./SecurityEventLateArrivalService";
 import ChangeEventService from "./ChangeEventService";
 import MailService from "./MailService";
 import MetricService from "./MetricService";
@@ -174,13 +203,16 @@ import MonitorOwnerTeamService from "./MonitorOwnerTeamService";
 import MonitorOwnerRuleService from "./MonitorOwnerRuleService";
 import MonitorOwnerUserService from "./MonitorOwnerUserService";
 import MonitorProbeService from "./MonitorProbeService";
+import MonitorNetworkDeviceService from "./MonitorNetworkDeviceService";
 import MonitorSecretService from "./MonitorSecretService";
+import IncomingRequestSecretService from "./IncomingRequestSecretService";
 import RunbookOwnerRuleService from "./RunbookOwnerRuleService";
 import RunbookOwnerUserService from "./RunbookOwnerUserService";
 import RunbookOwnerTeamService from "./RunbookOwnerTeamService";
 import RunbookLabelRuleService from "./RunbookLabelRuleService";
 import RunbookVariableService from "./RunbookVariableService";
 import AIInsightService from "./AIInsightService";
+import AIRunRecordingService from "./AIRunRecordingService";
 
 // Monitors
 import MonitorService from "./MonitorService";
@@ -190,6 +222,7 @@ import DockerHostFeedService from "./DockerHostFeedService";
 import DockerSwarmClusterFeedService from "./DockerSwarmClusterFeedService";
 import CephClusterFeedService from "./CephClusterFeedService";
 import StorageArrayFeedService from "./StorageArrayFeedService";
+import XcpNgPoolFeedService from "./XcpNgPoolFeedService";
 import DatabaseServerFeedService from "./DatabaseServerFeedService";
 import PodmanHostFeedService from "./PodmanHostFeedService";
 import ProxmoxClusterFeedService from "./ProxmoxClusterFeedService";
@@ -198,6 +231,7 @@ import VMwareVCenterFeedService from "./VMwareVCenterFeedService";
 import HostFeedService from "./HostFeedService";
 import CloudResourceFeedService from "./CloudResourceFeedService";
 import ServiceFeedService from "./ServiceFeedService";
+import ServiceAINoteService from "./ServiceAINoteService";
 import MonitorStatusService from "./MonitorStatusService";
 import MonitorStatusTimelineService from "./MonitorStatusTimelineService";
 import NotificationService from "./NotificationService";
@@ -234,6 +268,7 @@ import UserOnCallShiftReminderLogService from "./UserOnCallShiftReminderLogServi
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import ProbeService from "./ProbeService";
 import ProbeOwnerTeamService from "./ProbeOwnerTeamService";
+import GlobalProbeSnmpTrapReportService from "./GlobalProbeSnmpTrapReportService";
 import ProbeOwnerUserService from "./ProbeOwnerUserService";
 import AIAgentService from "./AIAgentService";
 import AIAgentOwnerUserService from "./AIAgentOwnerUserService";
@@ -250,6 +285,9 @@ import RumApplicationOwnerRuleService from "./RumApplicationOwnerRuleService";
 import RumApplicationOwnerUserService from "./RumApplicationOwnerUserService";
 import RumApplicationOwnerTeamService from "./RumApplicationOwnerTeamService";
 import RumSessionChunkService from "./RumSessionChunkService";
+import RumProductAnalyticsSessionService from "./RumProductAnalyticsSessionService";
+import RumProductAnalyticsUserService from "./RumProductAnalyticsUserService";
+import RumProductAnalyticsEventService from "./RumProductAnalyticsEventService";
 import RumSessionReplayViewService from "./RumSessionReplayViewService";
 import RumSessionErasureRequestService from "./RumSessionErasureRequestService";
 import RumSessionPinService from "./RumSessionPinService";
@@ -309,6 +347,8 @@ import DashboardOwnerTeamService from "./DashboardOwnerTeamService";
 import DashboardLabelRuleService from "./DashboardLabelRuleService";
 import DashboardService from "./DashboardService";
 import DashboardPlaylistService from "./DashboardPlaylistService";
+import DashboardPrivateUserService from "./DashboardPrivateUserService";
+import DashboardPrivateUserSessionService from "./DashboardPrivateUserSessionService";
 import StatusPageDomainService from "./StatusPageDomainService";
 import StatusPageFooterLinkService from "./StatusPageFooterLinkService";
 import StatusPageGroupService from "./StatusPageGroupService";
@@ -366,12 +406,15 @@ import WorkflowLabelRuleService from "./WorkflowLabelRuleService";
 // Workflows.
 import WorkflowService from "./WorkflowService";
 import WorkflowVariablesService from "./WorkflowVariableService";
+import WorkflowVersionService from "./WorkflowVersionService";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import TelemetryExceptionService from "./TelemetryExceptionService";
 import TelemetrySourceMapService from "./TelemetrySourceMapService";
+import TelemetryDsymService from "./TelemetryDsymService";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItemCustomFieldService from "./InventoryItemCustomFieldService";
 import InventoryItemRelationshipService from "./InventoryItemRelationshipService";
+import ServiceCustomFieldService from "./ServiceCustomFieldService";
 import ExceptionInstanceService from "./ExceptionInstanceService";
 import KubernetesCostAllocationService from "./KubernetesCostAllocationService";
 import CloudCostService from "./CloudCostService";
@@ -382,6 +425,7 @@ import ScheduledMaintenanceTemplateOwnerUserService from "./ScheduledMaintenance
 // Alert Services
 import AlertStateService from "./AlertStateService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
+import AlertOnCallRuleOwningTeamService from "./AlertOnCallRuleOwningTeamService";
 import AlertIncidentRuleService from "./AlertIncidentRuleService";
 import AlertPrivacyRuleService from "./AlertPrivacyRuleService";
 import AlertLabelRuleService from "./AlertLabelRuleService";
@@ -409,10 +453,17 @@ import SecurityLogSourceService from "./SecurityLogSourceService";
 import SecurityTelemetrySourceService from "./SecurityTelemetrySourceService";
 import ThreatIntelFeedService from "./ThreatIntelFeedService";
 import ThreatIntelIndicatorService from "./ThreatIntelIndicatorService";
+import SecurityAddressVaultService from "./SecurityAddressVaultService";
+import SecurityUserVaultService from "./SecurityUserVaultService";
+import ScrubRuleValueCountService from "./ScrubRuleValueCountService";
 import SecurityCaseService from "./SecurityCaseService";
 import SecurityCaseFeedService from "./SecurityCaseFeedService";
 import SecurityCaseNoteService from "./SecurityCaseNoteService";
 import SecurityCaseTaskService from "./SecurityCaseTaskService";
+import SecurityCaseStepCheckService from "./SecurityCaseStepCheckService";
+import SecurityCasePullRequestService from "./SecurityCasePullRequestService";
+import DataSecurityIssuePullRequestService from "./DataSecurityIssuePullRequestService";
+import SecurityCaseAiActionService from "./SecurityCaseAiActionService";
 import SecurityCaseEvidenceService from "./SecurityCaseEvidenceService";
 import SecurityCasePriorityService from "./SecurityCasePriorityService";
 import SecurityCaseStatusService from "./SecurityCaseStatusService";
@@ -420,6 +471,10 @@ import SecurityCaseNoteTemplateService from "./SecurityCaseNoteTemplateService";
 import SecurityCaseCustomFieldService from "./SecurityCaseCustomFieldService";
 import SecurityDetectionService from "./SecurityDetectionService";
 import SecurityPlaybookService from "./SecurityPlaybookService";
+import SecurityAutomaticResponsePolicyService from "./SecurityAutomaticResponsePolicyService";
+import TelemetryIngestionKeyService from "./TelemetryIngestionKeyService";
+import LogPipelineService from "./LogPipelineService";
+import TracePipelineService from "./TracePipelineService";
 import SecurityPlaybookRunService from "./SecurityPlaybookRunService";
 import DataBiConnectionService from "./DataBiConnectionService";
 import DataDashboardService from "./DataDashboardService";
@@ -436,9 +491,13 @@ import DataStoreLabelRuleService from "./DataStoreLabelRuleService";
 import DataSecurityFlowService from "./DataSecurityFlowService";
 import DataSecurityIssueService from "./DataSecurityIssueService";
 import DataSecurityIssueFeedService from "./DataSecurityIssueFeedService";
+import DataSecurityIssueGroupService from "./DataSecurityIssueGroupService";
+import DataSecurityAiProposalService from "./DataSecurityAiProposalService";
+import DataSecurityAiDecisionService from "./DataSecurityAiDecisionService";
 import DataSecurityScanService from "./DataSecurityScanService";
 import DataSecurityCustomDataTypeService from "./DataSecurityCustomDataTypeService";
 import DataSecurityCheckSettingService from "./DataSecurityCheckSettingService";
+import DataSecurityComplianceSettingService from "./DataSecurityComplianceSettingService";
 import DataSecurityResidencyRuleService from "./DataSecurityResidencyRuleService";
 import DataSecuritySettingService from "./DataSecuritySettingService";
 import DataAssetService from "./DataAssetService";
@@ -453,11 +512,19 @@ import DataIssueReportService from "./DataIssueReportService";
 import DataAssetOwnerUserService from "./DataAssetOwnerUserService";
 import DataAssetOwnerTeamService from "./DataAssetOwnerTeamService";
 import DataAssetOwnerRuleService from "./DataAssetOwnerRuleService";
+import DataPipelineOwnerUserService from "./DataPipelineOwnerUserService";
+import DataPipelineOwnerTeamService from "./DataPipelineOwnerTeamService";
+import DataPipelineOwnerRuleService from "./DataPipelineOwnerRuleService";
 import DataAssetLabelRuleService from "./DataAssetLabelRuleService";
 import DataObservabilitySettingService from "./DataObservabilitySettingService";
 import DataAssetLineageService from "./DataAssetLineageService";
 import DataAlertService from "./DataAlertService";
 import SecurityProtectedEntityService from "./SecurityProtectedEntityService";
+import SecurityUserErasureRequestService from "./SecurityUserErasureRequestService";
+import SecurityBlockService from "./SecurityBlockService";
+import SecurityBlockEnforcementService from "./SecurityBlockEnforcementService";
+import SecurityBlocklistFeedService from "./SecurityBlocklistFeedService";
+import SecurityBlocklistFeedFetchService from "./SecurityBlocklistFeedFetchService";
 import SecurityEntityRiskService from "./SecurityEntityRiskService";
 import SecurityEntityCriticalityService from "./SecurityEntityCriticalityService";
 import AlertNoteTemplateService from "./AlertNoteTemplateService";
@@ -465,6 +532,7 @@ import AlertNoteTemplateService from "./AlertNoteTemplateService";
 // AlertEpisode Services
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
+import AlertEpisodeOnCallRuleOwningTeamService from "./AlertEpisodeOnCallRuleOwningTeamService";
 import AlertEpisodePrivacyRuleService from "./AlertEpisodePrivacyRuleService";
 import AlertEpisodeLabelRuleService from "./AlertEpisodeLabelRuleService";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
@@ -478,6 +546,7 @@ import AlertEpisodeStateTimelineService from "./AlertEpisodeStateTimelineService
 // IncidentEpisode Services
 import IncidentEpisodeService from "./IncidentEpisodeService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
+import IncidentEpisodeOnCallRuleOwningTeamService from "./IncidentEpisodeOnCallRuleOwningTeamService";
 import IncidentEpisodePrivacyRuleService from "./IncidentEpisodePrivacyRuleService";
 import IncidentEpisodeLabelRuleService from "./IncidentEpisodeLabelRuleService";
 import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
@@ -501,9 +570,11 @@ import ScheduledMaintenanceMeasurementValueService from "./ScheduledMaintenanceM
 import IncidentSlaService from "./IncidentSlaService";
 import ServiceLevelObjectiveService from "./ServiceLevelObjectiveService";
 import ServiceLevelObjectiveBurnRateRuleService from "./ServiceLevelObjectiveBurnRateRuleService";
+import ServiceLevelObjectiveErrorBudgetPolicyTierService from "./ServiceLevelObjectiveErrorBudgetPolicyTierService";
 import LlmCostBudgetService from "./LlmCostBudgetService";
 import LlmObservabilityConnectionService from "./LlmObservabilityConnectionService";
 import ExternalMcpServerService from "./ExternalMcpServerService";
+import ExternalMcpToolReadOnlyMarkService from "./ExternalMcpToolReadOnlyMarkService";
 import LlmModelPriceService from "./LlmModelPriceService";
 import ServiceLevelObjectiveOwnerUserService from "./ServiceLevelObjectiveOwnerUserService";
 import ServiceLevelObjectiveOwnerTeamService from "./ServiceLevelObjectiveOwnerTeamService";
@@ -513,6 +584,8 @@ import ServiceLevelObjectiveOwnerRuleService from "./ServiceLevelObjectiveOwnerR
 import ServiceLevelObjectiveLabelRuleService from "./ServiceLevelObjectiveLabelRuleService";
 import SloHistoryService from "./SloHistoryService";
 import IncidentReminderRuleService from "./IncidentReminderRuleService";
+import PublicNoteApprovalStepService from "./PublicNoteApprovalStepService";
+import PublicNoteApprovalRequestService from "./PublicNoteApprovalRequestService";
 import AlertReminderRuleService from "./AlertReminderRuleService";
 import ScheduledMaintenanceReminderRuleService from "./ScheduledMaintenanceReminderRuleService";
 
@@ -526,12 +599,16 @@ import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService
 import WorkspaceUserAuthTokenService from "./WorkspaceUserAuthTokenService";
 import WorkspaceSettingService from "./WorkspaceSettingService";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
+import WorkspaceNotificationRuleOwningTeamService from "./WorkspaceNotificationRuleOwningTeamService";
 import VideoCallConnectionService from "./VideoCallConnectionService";
 import IncidentVideoCallService from "./IncidentVideoCallService";
 import AlertVideoCallService from "./AlertVideoCallService";
 import WorkspaceNotificationLogService from "./WorkspaceNotificationLogService";
 import WorkspaceLiveMessageService from "./WorkspaceLiveMessageService";
+import WorkspacePublicNoteApprovalMessageService from "./WorkspacePublicNoteApprovalMessageService";
 import WorkspaceHomeChoiceService from "./WorkspaceHomeChoiceService";
+import GuidedSetupRunService from "./GuidedSetupRunService";
+import OwnerNotificationDeliveryService from "./OwnerNotificationDeliveryService";
 import WorkspaceNotificationSummaryService from "./WorkspaceNotificationSummaryService";
 import WorkspaceUserGroupService from "./WorkspaceUserGroupService";
 import WorkspaceUserNotificationService from "./WorkspaceUserNotificationService";
@@ -548,11 +625,13 @@ import StatusPageSCIMLogService from "./StatusPageSCIMLogService";
 import DeletedProjectService from "./DeletedProjectService";
 import CodeRepositoryService from "./CodeRepositoryService";
 import CodeRepositoryConnectionService from "./CodeRepositoryConnectionService";
+import CodeRepositoryMintedTokenService from "./CodeRepositoryMintedTokenService";
 import WebhookLogService from "./WebhookLogService";
 import HostLabelRuleService from "./HostLabelRuleService";
 import HostOwnerRuleService from "./HostOwnerRuleService";
 import HostOwnerTeamService from "./HostOwnerTeamService";
 import HostOwnerUserService from "./HostOwnerUserService";
+import HostLogSessionService from "./HostLogSessionService";
 import HostCollectorConfigService from "./HostCollectorConfigService";
 import HostCollectorConfigVersionService from "./HostCollectorConfigVersionService";
 import IncomingCallPolicyService from "./IncomingCallPolicyService";
@@ -561,10 +640,24 @@ import IncomingCallPolicyPhoneNumberService from "./IncomingCallPolicyPhoneNumbe
 import PushNotificationLogService from "./PushNotificationLogService";
 import RunnerOwnerTeamService from "./RunnerOwnerTeamService";
 import RunnerOwnerUserService from "./RunnerOwnerUserService";
+import TeamOwnerTeamService from "./TeamOwnerTeamService";
+import TeamOwnerUserService from "./TeamOwnerUserService";
 import CloudAccountService from "./CloudAccountService";
 import CloudAccountFeedService from "./CloudAccountFeedService";
 import CloudBudgetService from "./CloudBudgetService";
+import CloudCommitmentService from "./CloudCommitmentService";
+import CloudCostGroupService from "./CloudCostGroupService";
+import CloudCostLineItemService from "./CloudCostLineItemService";
+import CloudCostViewService from "./CloudCostViewService";
+import CloudRequiredTagService from "./CloudRequiredTagService";
+import CloudTagCoverageDayService from "./CloudTagCoverageDayService";
+import CloudTagFindingService from "./CloudTagFindingService";
+import CloudTagSettingService from "./CloudTagSettingService";
 import CloudCostRecommendationService from "./CloudCostRecommendationService";
+import CloudCostSettingService from "./CloudCostSettingService";
+import CloudCostReportService from "./CloudCostReportService";
+import CloudOffHoursScheduleService from "./CloudOffHoursScheduleService";
+import CloudSavingsActionService from "./CloudSavingsActionService";
 import CloudConnectionService from "./CloudConnectionService";
 import CloudResourceLabelRuleService from "./CloudResourceLabelRuleService";
 import CloudResourceOwnerRuleService from "./CloudResourceOwnerRuleService";
@@ -628,20 +721,24 @@ const services: Array<BaseService> = [
   DataMigrationService,
   MigrationFailureService,
   InstanceHealthLogService,
+  ServerEmailLogService,
+  ProductFeedbackService,
   InstanceReceivingPeriodService,
+  InstanceIngestLossPeriodService,
   InstanceTokenSigningKeyService,
+  InstanceSamlSigningKeyService,
   DomainService,
 
   EmailLogService,
   EmailVerificationTokenService,
 
   FileService,
-
-  GreenlockCertificateService,
-  GreenlockChallengeService,
+  // Which records show each inline image (#11478).
+  ShownImageService,
 
   IncidentCustomFieldService,
   IncidentOnCallRuleService,
+  IncidentOnCallRuleOwningTeamService,
   IncidentPrivacyRuleService,
   IncidentPostmortemTemplateService,
   IncidentPostmortemStatusService,
@@ -653,10 +750,20 @@ const services: Array<BaseService> = [
   IncidentTemplateOwnerUserService,
   FormService,
   FormSubmissionService,
+  FormSubmissionFollowerService,
+  FormSubmissionMessageService,
   FormDomainService,
+  FormPrivateUserService,
+  /*
+   * Its sessions are purged 30 days after they lapse (#10792): the
+   * hard-delete jobs read only this list.
+   */
+  FormPrivateUserSessionService,
   IncidentInternalNoteService,
+  IncidentPostmortemActionItemService,
   IncidentOwnerTeamService,
   IncidentOwnerRuleService,
+  IncidentOwnerRuleOwningTeamService,
   IncidentOwnerUserService,
   IncidentRoleService,
   IncidentMemberService,
@@ -693,6 +800,8 @@ const services: Array<BaseService> = [
   PacketCaptureService,
   NetworkInterfaceService,
   NetworkSiteService,
+  NetworkSiteOwnerTeamService,
+  NetworkSiteOwnerUserService,
   NetworkSiteTypeService,
   NetworkEndpointService,
   NetworkSiteStatusTimelineService,
@@ -701,7 +810,11 @@ const services: Array<BaseService> = [
   NetworkDeviceLinkRuleService,
   NetworkTopologySuppressionService,
   NetworkSiteAssignmentRuleService,
+  NetworkDeviceNamingRuleService,
   NetworkControllerConnectionService,
+  DeviceManagementConnectionService,
+  ManagedDeviceService,
+  ManagedDeviceAppService,
   NetworkAddressNameService,
   PodmanHostService,
   PodmanHostOwnerRuleService,
@@ -724,6 +837,8 @@ const services: Array<BaseService> = [
   CephResourceService,
   StorageArrayService,
   StorageArrayResourceService,
+  StorageArrayConnectionService,
+  StorageArrayConnectionTestService,
   ProxmoxClusterLabelRuleService,
   OpenStackCloudLabelRuleService,
   DockerSwarmClusterLabelRuleService,
@@ -744,9 +859,19 @@ const services: Array<BaseService> = [
   StorageArrayOwnerRuleService,
   StorageArrayOwnerTeamService,
   StorageArrayOwnerUserService,
+  XcpNgPoolService,
+  XcpNgResourceService,
+  XcpNgPoolLabelRuleService,
+  XcpNgPoolOwnerRuleService,
+  XcpNgPoolOwnerTeamService,
+  XcpNgPoolOwnerUserService,
+  XcpNgConnectionService,
+  XcpNgConnectionTestService,
   VMwareVCenterService,
   VMwareResourceService,
   VMwareVCenterLabelRuleService,
+  VMwareHealthSettingService,
+  VMwareHealthRuleOverrideService,
   VMwareVCenterOwnerRuleService,
   VMwareVCenterOwnerTeamService,
   VMwareVCenterOwnerUserService,
@@ -762,6 +887,11 @@ const services: Array<BaseService> = [
   MessageQueueOwnerRuleService,
   MessageQueueOwnerTeamService,
   MessageQueueOwnerUserService,
+  /*
+   * AI Logs are purged after 30 days on OneUptime Cloud (#10828): the
+   * hard-delete jobs read only this list.
+   */
+  LlmLogService,
   LlmProviderService,
   DataSourceService,
 
@@ -773,22 +903,26 @@ const services: Array<BaseService> = [
   MonitorOwnerRuleService,
   MonitorOwnerUserService,
   MonitorProbeService,
+  MonitorNetworkDeviceService,
   MonitorService,
   MonitorStatusService,
   MonitorStatusTimelineService,
   MonitorSecretService,
+  IncomingRequestSecretService,
   RunbookOwnerRuleService,
   RunbookOwnerUserService,
   RunbookOwnerTeamService,
   RunbookLabelRuleService,
   RunbookVariableService,
   AIInsightService,
+  AIRunRecordingService,
   MonitorFeedService,
   KubernetesClusterFeedService,
   DockerHostFeedService,
   DockerSwarmClusterFeedService,
   CephClusterFeedService,
   StorageArrayFeedService,
+  XcpNgPoolFeedService,
   DatabaseServerFeedService,
   PodmanHostFeedService,
   ProxmoxClusterFeedService,
@@ -797,6 +931,7 @@ const services: Array<BaseService> = [
   HostFeedService,
   CloudResourceFeedService,
   ServiceFeedService,
+  ServiceAINoteService,
 
   NotificationService,
 
@@ -813,6 +948,7 @@ const services: Array<BaseService> = [
   ProjectSmtpConfigService,
   ProbeService,
   ProbeOwnerTeamService,
+  GlobalProbeSnmpTrapReportService,
   ProbeOwnerUserService,
   AIAgentService,
   AIAgentOwnerUserService,
@@ -856,6 +992,9 @@ const services: Array<BaseService> = [
   DashboardLabelRuleService,
   DashboardService,
   DashboardPlaylistService,
+  DashboardPrivateUserService,
+  // Purged 30 days after they lapse, as FormPrivateUserSessionService (#10792).
+  DashboardPrivateUserSessionService,
   StatusPageDomainService,
   StatusPageFooterLinkService,
   StatusPageGroupService,
@@ -912,6 +1051,7 @@ const services: Array<BaseService> = [
   WorkflowLabelRuleService,
   WorkflowService,
   WorkflowVariablesService,
+  WorkflowVersionService,
 
   // Monitor Group Service
   MonitorGroupService,
@@ -950,9 +1090,11 @@ const services: Array<BaseService> = [
 
   TelemetryExceptionService,
   TelemetrySourceMapService,
+  TelemetryDsymService,
   InventoryItemService,
   InventoryItemCustomFieldService,
   InventoryItemRelationshipService,
+  ServiceCustomFieldService,
 
   // scheduled maintenance templates
   ScheduledMaintenanceTemplateService,
@@ -961,6 +1103,7 @@ const services: Array<BaseService> = [
 
   AlertStateService,
   AlertOnCallRuleService,
+  AlertOnCallRuleOwningTeamService,
   AlertIncidentRuleService,
   AlertPrivacyRuleService,
   AlertLabelRuleService,
@@ -991,6 +1134,10 @@ const services: Array<BaseService> = [
   SecurityCaseFeedService,
   SecurityCaseNoteService,
   SecurityCaseTaskService,
+  SecurityCaseStepCheckService,
+  SecurityCasePullRequestService,
+  DataSecurityIssuePullRequestService,
+  SecurityCaseAiActionService,
   SecurityCaseEvidenceService,
   SecurityCasePriorityService,
   SecurityCaseStatusService,
@@ -1016,9 +1163,13 @@ const services: Array<BaseService> = [
   DataSecurityFlowService,
   DataSecurityIssueService,
   DataSecurityIssueFeedService,
+  DataSecurityIssueGroupService,
+  DataSecurityAiProposalService,
+  DataSecurityAiDecisionService,
   DataSecurityScanService,
   DataSecurityCustomDataTypeService,
   DataSecurityCheckSettingService,
+  DataSecurityComplianceSettingService,
   DataSecurityResidencyRuleService,
   DataSecuritySettingService,
   DataAssetService,
@@ -1033,11 +1184,19 @@ const services: Array<BaseService> = [
   DataAssetOwnerUserService,
   DataAssetOwnerTeamService,
   DataAssetOwnerRuleService,
+  DataPipelineOwnerUserService,
+  DataPipelineOwnerTeamService,
+  DataPipelineOwnerRuleService,
   DataAssetLabelRuleService,
   DataObservabilitySettingService,
   DataAssetLineageService,
   DataAlertService,
   SecurityProtectedEntityService,
+  SecurityUserErasureRequestService,
+  SecurityBlockService,
+  SecurityBlockEnforcementService,
+  SecurityBlocklistFeedService,
+  SecurityBlocklistFeedFetchService,
   SecurityEntityRiskService,
   SecurityEntityCriticalityService,
   AlertNoteTemplateService,
@@ -1046,6 +1205,7 @@ const services: Array<BaseService> = [
   // AlertEpisode Services
   AlertEpisodeService,
   AlertEpisodeOnCallRuleService,
+  AlertEpisodeOnCallRuleOwningTeamService,
   AlertEpisodePrivacyRuleService,
   AlertEpisodeLabelRuleService,
   AlertEpisodeFeedService,
@@ -1059,6 +1219,7 @@ const services: Array<BaseService> = [
   // IncidentEpisode Services
   IncidentEpisodeService,
   IncidentEpisodeOnCallRuleService,
+  IncidentEpisodeOnCallRuleOwningTeamService,
   IncidentEpisodePrivacyRuleService,
   IncidentEpisodeLabelRuleService,
   IncidentEpisodeFeedService,
@@ -1082,9 +1243,11 @@ const services: Array<BaseService> = [
   IncidentSlaService,
   ServiceLevelObjectiveService,
   ServiceLevelObjectiveBurnRateRuleService,
+  ServiceLevelObjectiveErrorBudgetPolicyTierService,
   LlmCostBudgetService,
   LlmObservabilityConnectionService,
   ExternalMcpServerService,
+  ExternalMcpToolReadOnlyMarkService,
   LlmModelPriceService,
   ServiceLevelObjectiveOwnerUserService,
   ServiceLevelObjectiveOwnerTeamService,
@@ -1093,6 +1256,8 @@ const services: Array<BaseService> = [
   ServiceLevelObjectiveOwnerRuleService,
   ServiceLevelObjectiveLabelRuleService,
   IncidentReminderRuleService,
+  PublicNoteApprovalStepService,
+  PublicNoteApprovalRequestService,
   AlertReminderRuleService,
   ScheduledMaintenanceReminderRuleService,
 
@@ -1103,12 +1268,16 @@ const services: Array<BaseService> = [
   WorkspaceUserAuthTokenService,
   WorkspaceSettingService,
   WorkspaceNotificationRuleService,
+  WorkspaceNotificationRuleOwningTeamService,
   VideoCallConnectionService,
   IncidentVideoCallService,
   AlertVideoCallService,
   WorkspaceNotificationLogService,
   WorkspaceLiveMessageService,
+  WorkspacePublicNoteApprovalMessageService,
   WorkspaceHomeChoiceService,
+  GuidedSetupRunService,
+  OwnerNotificationDeliveryService,
   WorkspaceNotificationSummaryService,
   WorkspaceUserGroupService,
   WorkspaceUserNotificationService,
@@ -1135,7 +1304,19 @@ const services: Array<BaseService> = [
   CloudAccountService,
   CloudAccountFeedService,
   CloudBudgetService,
+  CloudCommitmentService,
+  CloudCostViewService,
+  CloudCostGroupService,
+  CloudCostLineItemService,
+  CloudRequiredTagService,
+  CloudTagCoverageDayService,
+  CloudTagFindingService,
+  CloudTagSettingService,
   CloudCostRecommendationService,
+  CloudCostSettingService,
+  CloudCostReportService,
+  CloudOffHoursScheduleService,
+  CloudSavingsActionService,
   CloudConnectionService,
   CloudResourceLabelRuleService,
   CloudResourceOwnerRuleService,
@@ -1143,10 +1324,12 @@ const services: Array<BaseService> = [
   CloudResourceOwnerUserService,
   CodeRepositoryService,
   CodeRepositoryConnectionService,
+  CodeRepositoryMintedTokenService,
   HostLabelRuleService,
   HostOwnerRuleService,
   HostOwnerTeamService,
   HostOwnerUserService,
+  HostLogSessionService,
   HostCollectorConfigService,
   HostCollectorConfigVersionService,
   IncomingCallPolicyService,
@@ -1164,6 +1347,8 @@ const services: Array<BaseService> = [
   PushNotificationLogService,
   RunnerOwnerTeamService,
   RunnerOwnerUserService,
+  TeamOwnerTeamService,
+  TeamOwnerUserService,
   ServerlessFunctionLabelRuleService,
   ServerlessFunctionOwnerRuleService,
   ServerlessFunctionOwnerTeamService,
@@ -1175,6 +1360,15 @@ const services: Array<BaseService> = [
   McpOAuthClientService,
   McpOAuthGrantService,
   McpOAuthTokenService,
+  /*
+   * Kinds a project's Require Unique Names holds (#10761), which its list of
+   * the names a project holds twice walks this registry for: they were never
+   * registered, so neither was their soft-deleted rows' purge.
+   */
+  SecurityAutomaticResponsePolicyService,
+  TelemetryIngestionKeyService,
+  LogPipelineService,
+  TracePipelineService,
 ];
 
 export const AnalyticsServices: Array<
@@ -1217,9 +1411,41 @@ export const AnalyticsServices: Array<
    */
   RumSessionService,
   RumSessionChunkService,
+  /*
+   * Product analytics (issue #6444). After RumSessionService: their views
+   * read RumSessionV1, and every table is created before any view is.
+   */
+  RumProductAnalyticsSessionService,
+  RumProductAnalyticsUserService,
+  RumProductAnalyticsEventService,
   AuditLogService,
   SecurityEventService,
+  /*
+   * Events that arrived more than a day late (#10491): its view reads
+   * SecurityEventItemV1, and every table is created before any view is.
+   */
+  SecurityEventLateArrivalService,
   ThreatIntelIndicatorService,
+  /*
+   * Security Events' address vault (#10395). Here only so boot creates its
+   * table: the service refuses every generic read, and the model is kept
+   * out of the AnalyticsModels registry, so no API, MCP tool, export or
+   * live update is ever built for it.
+   */
+  SecurityAddressVaultService,
+  /*
+   * Security Events' user vault (#10632), the address vault's twin. Here
+   * only so boot creates its table, on the same terms: every generic read
+   * refused, and the model kept out of the AnalyticsModels registry.
+   */
+  SecurityUserVaultService,
+  /*
+   * How many values each scrub rule changed, by service and version, an
+   * hour a row (#10366). Here so boot creates its table: the model is kept
+   * out of the AnalyticsModels registry, and its rows are read through the
+   * scrub rule lists' own route.
+   */
+  ScrubRuleValueCountService,
   ChangeEventService,
 ];
 

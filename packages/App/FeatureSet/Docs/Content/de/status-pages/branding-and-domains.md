@@ -1,6 +1,9 @@
 # Statusseiten – Branding & Domains
 
-Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Branding** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, einen DNS-Eintrag hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
+Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie sollte also wie Ihre eigene aussehen und unter Ihrer eigenen Domain erreichbar sein, etwa `status.yourcompany.com`. Diese Seite geht die Seite **Branding** Karte für Karte durch und bringt die Statusseite dann auf Ihre Domain: Domain hinzufügen, ihre DNS-Einträge hinzufügen, und das kostenlose SSL-Zertifikat folgt von selbst.
+
+> [!TIP]
+> Neu hier? Folgen Sie zuerst der Anleitung: [Eine Statusseite veröffentlichen](/docs/guides/status-page).
 
 :::cards
 - [Die Seite Branding](#die-seite-branding): Logo, Design, Titel, Favicon, Links, Fußzeile, Farben und Sprachen.
@@ -15,17 +18,17 @@ Ihre Statusseite ist der eine OneUptime-Bildschirm, den Ihre Kunden ansehen; sie
 
 | Seite | Was Sie dort festlegen |
 | ---- | ------------------ |
-| **Branding** | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Seitentitel und -beschreibung, Favicon, Header-Links, die Beschreibung der Übersichtsseite, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
+| **Branding** | Logo und Titelbild, das Design (hell, dunkel oder wie das Gerät jedes Besuchers eingestellt ist), Header-Links, der Einleitungstext, die Copyright-Zeile und die Footer-Links. Eingeklappt unter **Weitere Einstellungen**: der Seitentitel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung. |
 | **Benutzerdefinierte Domains** | Ihre eigene Domain, ihr DNS-Eintrag und ihr kostenloses SSL-Zertifikat. |
 | **HTML, CSS und JavaScript** | Header-HTML, Footer-HTML, eigenes CSS, eigenes JavaScript. |
 
-Drei Dinge, die nach Branding aussehen, liegen stattdessen unter **Statusseiten → Ihre Seite → Erweitert → Erweiterte Einstellungen** (`{id}/settings`), weil sie bestimmen, was die Seite zeigt, und nicht, wie sie aussieht: der Gesamtprozentsatz der Verfügbarkeit, welche Monitorstatus gegen die Verfügbarkeit zählen, und die Zeile „Powered by OneUptime“. Die ersten beiden sind Zeilen der Karte **Was Ihre Statusseite zeigt** dort, und die Zeile hat direkt darunter eine eigene Karte, eingeklappt unter **Weitere Einstellungen**.
+Drei Dinge, die nach Branding aussehen, liegen stattdessen unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen** (`{id}/settings`), weil sie bestimmen, was die Seite zeigt, und nicht, wie sie aussieht: der Gesamtprozentsatz der Verfügbarkeit, welche Monitorstatus gegen die Verfügbarkeit zählen, und die Zeile „Powered by OneUptime“. Die ersten beiden sind Zeilen der Karte **Was Ihre Statusseite zeigt** dort, und die Zeile hat direkt darunter eine eigene Karte, eingeklappt unter **Weitere Einstellungen**.
 
 Das Branding war früher auf getrennte Bildschirme **Wesentliches Branding**, **Kopfzeile**, **Fußzeile**, **Übersichtsseite** und **Sprachen** verteilt. Ihre alten Adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` und `{id}/languages`) öffnen jetzt die Seite **Branding**, sodass alte Lesezeichen und Links weiter funktionieren.
 
 ## Die Seite Branding
 
-**Statusseiten → Ihre Seite → Branding → Branding** (`{id}/branding`). Jede Karte speichert für sich. Nach dem Logo, dem Design, dem Titel und dem Favicon folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Text oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt.
+**Statusseiten → Ihre Seite → Branding → Branding** (`{id}/branding`). Jede Karte speichert für sich. Nach dem Logo und dem Design folgen die Karten Ihrer Statusseite von oben nach unten: die Links des Headers, der Einleitungstext oben auf der Übersicht, dann die Fußzeile. Was wenige ändern, ist unten unter **Weitere Einstellungen** eingeklappt: der Titel und die Suchmaschinenbeschreibung, das Favicon, die Farben des Verlaufsdiagramms, die Sprachen und die Suchmaschinenindexierung.
 
 ### Logo und Titelbild
 
@@ -39,6 +42,8 @@ Die erste Karte, **Logo und Titelbild**, hat eine Schaltfläche **Bilder bearbei
 Das Logo, das Logo für dunkles Design, das Titelbild und das Favicon sind Dateien, die im eigenen Projekt der Statusseite hochgeladen wurden, und das wird bei jedem Speichern geprüft – aus dem Dashboard, der API, Terraform oder einem Workflow. Eine Datei, die in einem anderen Projekt hochgeladen wurde, wird mit denselben Worten abgelehnt wie eine Datei, die nicht mehr existiert: "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again.", "The cover image's file could not be found. Upload the cover image again." oder "The favicon's file could not be found. Upload the favicon again." Das Bild auf der Seite erneut hochzuladen behebt das.
 
 Ihre Statusseite zeigt nur Bilder ihres eigenen Projekts; ein Bild, das sie nicht zeigen kann, wird weggelassen, als hätte die Seite keines. Das Dashboard, die API und Terraform lesen die Bilder der Seite genauso: Ein Bild eines anderen Projekts kommt als gar kein Bild zurück. Die E-Mails, die die Seite sendet – an Abonnenten und an private Benutzer zu ihrer Anmeldung –, zeigen ihr Logo genauso: Ein Logo, das die Seite nicht zeigen kann, wird auch darin weggelassen, statt als defektes Bild zu erscheinen.
+
+Diese E-Mails tragen das Logo in sich, sodass es auch dort angezeigt wird, wo ein E-Mail-Programm keine Bilder aus dem Internet lädt oder OneUptime nicht erreicht: Ein PNG-, JPEG-, GIF-, WebP- oder SVG-Logo kommt als Bild in der Größe des E-Mail-Kopfes hinein. Ein SVG-Logo, dessen Schriftzug aus Text statt aus Formen besteht, wird stattdessen von seiner Adresse geladen, weil der Server keine Schriftart hat, mit der er die Wörter zeichnen könnte: Wandeln Sie den Text in Ihrem Designprogramm in Pfade um, oder laden Sie ein PNG hoch.
 
 ### Design
 
@@ -60,18 +65,25 @@ Das Design steht im HTML der Seite, die Seite wird also von Anfang an darin geze
 
 Ihr eigenes CSS und HTML gilt in beiden Designs; [Eigenes HTML, CSS und JavaScript](#eigenes-html-css-und-javascript) sagt, wie Sie das dunkle gestalten.
 
-### Titel, Beschreibung und Favicon
-
-- **Titel und Beschreibung** – der Name der Seite im Browser-Tab und in E-Mails an Abonnenten sowie die Beschreibung, die Suchmaschinen zeigen. **Bearbeiten** öffnet **Seitentitel** (Platzhalter `e.g., Acme Status`) und **Seitenbeschreibung**. Suchmaschinen und Linkvorschauen zeigen diese an; schreiben Sie sie also für einen Kunden, nicht für Ihr Team.
-- **Favicon** – **Favicon bearbeiten** öffnet den Upload **Favicon**: das kleine Symbol im Browser-Tab.
-
 ### Header-Links
 
 Die Tabelle **Header-Links** enthält die Links im Header der Statusseite, etwa zu Ihrer Website, Ihrer Dokumentation oder einem Support-Portal. Jeder Link hat einen **Titel** und einen **Link** (eine URL, Platzhalter `https://link.com`), und Sie ordnen sie durch Ziehen. Ohne Links sagt die Tabelle, wofür sie da sind, mit **Header-Link hinzufügen** darunter.
 
-### Beschreibung der Übersichtsseite
+### Einleitungstext
 
-**Beschreibung der Übersichtsseite** ist das Erste auf der Übersicht der Statusseite, über den Ankündigungen, dem Gesamtstatus und Ihren Ressourcen. **Beschreibung bearbeiten** öffnet ein Markdown-Feld. Nutzen Sie es für einen Satz Kontext: was diese Seite abdeckt und wohin man sich für Support wendet. Ein Bild, das Sie hineinsetzen, wird jedem Besucher der Seite gezeigt.
+Der **Einleitungstext** ist das Erste, was Besucher auf der Übersicht der Statusseite lesen, über den Ankündigungen, dem Gesamtstatus und Ihren Ressourcen. **Einleitungstext bearbeiten** öffnet ein Markdown-Feld. Früher hieß er **Beschreibung der Übersichtsseite**. Nutzen Sie ihn für einen Satz Kontext: was diese Seite abdeckt und wohin man sich für Support wendet. Ein Bild, das Sie hineinsetzen, wird jedem Besucher der Seite gezeigt.
+
+### Drei Beschreibungen, drei Leser
+
+Eine Statusseite hat drei Beschreibungen, jede danach benannt, wer sie liest:
+
+| Feld | Wo es festgelegt wird | Wer es liest |
+| --- | --- | --- |
+| **Interne Beschreibung** | Die Karte **Statusseiten-Details** auf der **Übersicht** der Seite | Nur Ihr Team. Besucher sehen sie nie. |
+| **Suchmaschinenbeschreibung** | **Titel und Suchmaschinenbeschreibung**, unter **Weitere Einstellungen** auf **Branding** | Suchmaschinen und Linkvorschauen. |
+| **Einleitungstext** | **Einleitungstext** auf **Branding** | Besucher, oben auf der Statusseite. |
+
+Um zu ändern, was Besucher auf der Seite lesen, bearbeiten Sie den **Einleitungstext**.
 
 ### Fußzeile
 
@@ -82,7 +94,12 @@ Header-Links dienen der Navigation; Footer-Links dem Kleingedruckten, etwa Recht
 
 ### Weitere Einstellungen
 
-Der letzte Abschnitt der Seite ist unter **Weitere Einstellungen** eingeklappt, weil nur wenige ändern, was darin ist. Eingeklappt nennt sein Kopf seine vier Abschnitte – **Standard-Balkenfarbe**, **Regeln für Balkenfarben**, **Sprachen** und **Suchmaschinenindexierung** – und zeigt jeden, der von dem abweicht, womit eine neue Statusseite beginnt: eine andere Standard-Balkenfarbe als das Grün, mit dem jede Seite beginnt, andere Balkenfarbenregeln als die empfohlenen, eine andere Standardsprache als Englisch, eine kürzere Liste von Sprachen oder ausgeschaltete Suchmaschinenindexierung. Klicken Sie darauf, um ihn zu öffnen: Es ist eine Karte, ihre Abschnitte untereinander, jeder mit eigenem Titel, durch Trennlinien getrennt.
+Der letzte Abschnitt der Seite ist unter **Weitere Einstellungen** eingeklappt, weil nur wenige ändern, was darin ist. Eingeklappt nennt sein Kopf seine ersten vier Abschnitte – **Titel und Suchmaschinenbeschreibung**, **Favicon**, **Standard-Balkenfarbe** und **Regeln für Balkenfarben** –, dann, wie viele es noch gibt (**Sprachen** und **Suchmaschinenindexierung**), und zeigt jeden, der von dem abweicht, womit eine neue Statusseite beginnt: einen Seitentitel oder eine Suchmaschinenbeschreibung, ein Favicon, eine andere Standard-Balkenfarbe als das Grün, mit dem jede Seite beginnt, andere Balkenfarbenregeln als die empfohlenen, eine andere Standardsprache als Englisch, eine kürzere Liste von Sprachen oder ausgeschaltete Suchmaschinenindexierung. Klicken Sie darauf, um ihn zu öffnen: Es ist eine Karte, ihre Abschnitte untereinander, jeder mit eigenem Titel, durch Trennlinien getrennt.
+
+**Titel und Suchmaschinenbeschreibung sowie Favicon.** Sie legen sie einmal fest, wenn überhaupt, und keins von beiden ist das, was Besucher auf der Seite lesen – das ist der **Einleitungstext**.
+
+- **Titel und Suchmaschinenbeschreibung** – der Name der Seite im Browser-Tab und in E-Mails an Abonnenten sowie die Beschreibung, die Suchmaschinen zeigen. **Bearbeiten** öffnet **Seitentitel** (Platzhalter `e.g., Acme Status`) und **Suchmaschinenbeschreibung**. Suchmaschinen und Linkvorschauen zeigen diese an; schreiben Sie sie also für einen Kunden, nicht für Ihr Team.
+- **Favicon** – **Favicon bearbeiten** öffnet den Upload **Favicon**: das kleine Symbol im Browser-Tab.
 
 **Farben des Verlaufsdiagramms.** Neben dem **Design** sind das die einzigen eingebauten Farbeinstellungen einer Statusseite. Jeder Balken des Verfügbarkeitsverlaufs ist ein Tag.
 
@@ -101,7 +118,7 @@ Ein Tag, für den die Seite keine Daten hat, wird immer grau mit diagonalen Stre
 
 Die Verfügbarkeit eines Tages wird über den Teil des Tages gemessen, für den es Daten gibt, und zählt die unter **Zählt als Ausfallzeit** gewählten Status. Die empfohlenen Farben unterscheiden sich in der Helligkeit wie im Farbton, sodass Menschen mit Rot-Grün-Sehschwäche, etwa jeder zwölfte Mann, sie auseinanderhalten können; das Grün von Operational und das Rot von Offline, mit denen die Monitorstatus beginnen, sehen für sie fast gleich aus. Eine Seite, die vor diesen Regeln oder über die API oder Terraform erstellt wurde, hat keine Regeln, bis Sie welche hinzufügen: Eine leere Tabelle **Regeln für Balkenfarben** und **Vorschau der Balkenfarben** bieten beide **Empfohlene Regeln verwenden** an. Senden Sie über die API `"miscDataProps": {"addRecommendedBarColorRules": true}` mit der Anfrage, die die Statusseite erstellt.
 
-Wie viele Tage das Diagramm abdeckt, wird nicht hier festgelegt. Das ist **Verfügbarkeitsverlauf** in der Karte **Was Ihre Statusseite zeigt** unter **Erweitert → Erweiterte Einstellungen**, von 1 bis 90 Tagen. Welche Monitorstatus als ausgefallen zählen, ist **Zählt als Ausfallzeit**, in derselben Zeile dieser Karte.
+Wie viele Tage das Diagramm abdeckt, wird nicht hier festgelegt. Das ist **Verfügbarkeitsverlauf** in der Karte **Was Ihre Statusseite zeigt** unter **Erweitert → Einstellungen**, von 1 bis 90 Tagen. Welche Monitorstatus als ausgefallen zählen, ist **Zählt als Ausfallzeit**, in derselben Zeile dieser Karte.
 
 **Sprachen.** Der Abschnitt **Sprachen** legt die Sprachauswahl fest, die Besucher in der Fußzeile der Seite erhalten. **Sprachen bearbeiten** öffnet zwei Felder:
 
@@ -110,7 +127,7 @@ Wie viele Tage das Diagramm abdeckt, wird nicht hier festgelegt. Das ist **Verf�
 | **Standardsprache** | Die Sprache, die Erstbesucher sehen, gewählt aus einer Liste, die jede Sprache in ihrer eigenen Schreibweise und auf Englisch nennt (`Deutsch (German)`). Sie steht standardmäßig auf Englisch, und Besucher können jederzeit in der Fußzeile wechseln. Abonnenten werden ebenfalls in ihr angeschrieben, es sei denn, sie haben die Seite beim Abonnieren in einer anderen Sprache gelesen. |
 | **Aktivierte Sprachen** | Eine Mehrfachauswahl, Platzhalter `All languages`. Lassen Sie sie leer, wird jede unterstützte Sprache angeboten; wählen Sie einige, listet die Fußzeile nur diese. |
 
-Siebzehn Sprachen werden mit OneUptime ausgeliefert: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Portugiesisch, Niederländisch, Dänisch, Norwegisch, Schwedisch, Russisch, Japanisch, Koreanisch, Chinesisch (vereinfacht), Chinesisch (traditionell), Hindi und Persisch. Persisch wird von rechts nach links gelesen, deshalb ist eine Seite auf Persisch von rechts her aufgebaut, von Anfang an, wenn Persisch ihre Standardsprache ist. Ihre Verfügbarkeitsbalken beginnen trotzdem links mit dem ältesten Tag.
+Achtzehn Sprachen werden mit OneUptime ausgeliefert: Englisch, Deutsch, Französisch, Spanisch, Italienisch, Portugiesisch, Niederländisch, Dänisch, Norwegisch, Schwedisch, Russisch, Japanisch, Koreanisch, Chinesisch (vereinfacht), Chinesisch (traditionell), Hindi, Persisch und Arabisch. Persisch und Arabisch werden von rechts nach links gelesen, deshalb ist eine Seite in einer dieser Sprachen von rechts her aufgebaut, von Anfang an, wenn diese Sprache ihre Standardsprache ist. Ihre Verfügbarkeitsbalken beginnen trotzdem links mit dem ältesten Tag.
 
 **Suchmaschinenindexierung.** Ein Schalter, **Suchmaschinen die Indexierung dieser Statusseite erlauben**, entscheidet, ob Google, Bing und andere Suchmaschinen die Seite aufnehmen dürfen. Er ist standardmäßig an. Es gibt keine Schaltfläche **Bearbeiten**: Der Schalter speichert in dem Moment, in dem Sie ihn umlegen. Schalten Sie ihn aus, wird die Seite mit `noindex, nofollow` ausgeliefert (einem robots-Meta-Tag und einem `X-Robots-Tag`-Header); jeder mit dem Link kann sie weiterhin öffnen. Suchmaschinen können einige Wochen brauchen, um eine bereits indexierte Seite zu entfernen. Der Schalter gilt nur für die Seite unter ihren benutzerdefinierten Domains. Ihre Vorschau-URL wird immer mit `noindex, nofollow` ausgeliefert, sodass eine Statusseite erst in Suchergebnissen erscheint, wenn sie eine benutzerdefinierte Domain hat.
 
@@ -119,7 +136,7 @@ Siebzehn Sprachen werden mit OneUptime ausgeliefert: Englisch, Deutsch, Französ
 
 ## Verfügbarkeitsprozentsatz und Ausfallzeit-Status
 
-Beide stehen in der Zeile **Verfügbarkeitsverlauf** der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Erweiterte Einstellungen** (`{id}/settings`). Es gibt keine Schaltfläche **Bearbeiten**: Jede Einstellung speichert in dem Moment, in dem Sie sie ändern.
+Beide stehen in der Zeile **Verfügbarkeitsverlauf** der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen** (`{id}/settings`). Es gibt keine Schaltfläche **Bearbeiten**: Jede Einstellung speichert in dem Moment, in dem Sie sie ändern.
 
 - **Gesamtprozentsatz der Verfügbarkeit anzeigen** – ein Schalter, standardmäßig aus. Solange er an ist, wählt **Genauigkeit** daneben, wie viele Nachkommastellen der Prozentsatz zeigt: `99%`, `99.9%`, `99.99%` (der Standard) oder `99.999%`. In OneUptime Cloud braucht das Einschalten des Prozentsatzes den Tarif **Scale**; seine Genauigkeit lässt sich in jedem Tarif ändern.
 - **Zählt als Ausfallzeit** – die Monitorstatus, als farbige Chips, deren Zeit auf dieser Seite gegen die Verfügbarkeit zählt. Hier entscheiden Sie zum Beispiel, ob ein eingeschränkter Status gegen die Verfügbarkeit zählt. Mindestens ein Status bleibt gewählt.
@@ -153,20 +170,20 @@ In OneUptime Cloud braucht das Hinzufügen oder Ändern eines davon den Tarif **
 
 Standardmäßig ist eine Statusseite unter der Vorschau-URL auf ihrem Bildschirm **Übersicht** erreichbar. Um sie unter Ihren eigenen Hostnamen zu bringen, gehen Sie zu **Statusseiten → Ihre Seite → Branding → Benutzerdefinierte Domains** (`{id}/domains`).
 
-Die Karte **Benutzerdefinierte Domains** sagt, was zu tun ist: Lassen Sie den CNAME-Eintrag jeder Domain auf den CNAME-Eintrag für Statusseiten Ihrer Installation zeigen, und OneUptime stellt das SSL-Zertifikat der Domain aus und erneuert es für Sie. Ist nichts eingerichtet, sagt die Tabelle **Keine benutzerdefinierten Domains gefunden**, mit **Statusseite Domain erstellen** darunter. Die Tabelle hat zwei Spalten, **Domäne** und **Status**, und Filter für **Domäne**, **CNAME gültig** und **SSL bereitgestellt**.
+Die Karte **Benutzerdefinierte Domains** sagt, was zu tun ist: Lassen Sie den CNAME-Eintrag jeder Domain auf den CNAME-Eintrag für Statusseiten Ihrer Installation zeigen, und OneUptime stellt das SSL-Zertifikat der Domain aus und erneuert es für Sie. Ist nichts eingerichtet, sagt die Tabelle **Noch keine benutzerdefinierten Domains**, mit **Benutzerdefinierte Domain hinzufügen** darunter. Die Tabelle hat zwei Spalten, **Domäne** und **Status**, und Filter für **Domäne**, **CNAME gültig** und **SSL bereitgestellt**.
 
-Die Seite auf Ihre Domain zu bringen dauert drei Schritte, und nur die ersten beiden sind Ihre:
+Die Seite auf Ihre Domain zu bringen dauert drei Schritte, alle auf dieser Seite, und nur die ersten beiden sind Ihre:
 
-1. **Die Domain hinzufügen**: eine Subdomain und eine Ihrer verifizierten Domains.
-2. **Ihren CNAME-Eintrag hinzufügen** bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** zeigt den Eintrag, sobald Sie die Domain hinzufügen.
-3. **Das kostenlose SSL-Zertifikat wird automatisch ausgestellt**, sobald der Eintrag gefunden ist. Es gibt keine Schaltfläche dafür.
+1. **Die Domain hinzufügen**: Geben Sie die Adresse ein, die Leute öffnen werden, etwa `status.yourcompany.com`.
+2. **Ihre DNS-Einträge hinzufügen** bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** zeigt sie: einen CNAME-Eintrag für die Adresse und, wenn das Projekt eine Domain zum ersten Mal verwendet, einen TXT-Eintrag, der zeigt, dass die Domain dem Projekt gehört.
+3. **Das kostenlose SSL-Zertifikat wird automatisch ausgestellt**, sobald die Einträge gefunden sind. Es gibt keine Schaltfläche dafür.
 
 ```mermaid title="Von einer neuen eigenen Domain zu HTTPS"
 flowchart TB
-    A["Die Domain hinzufügen"] --> B["DNS-Einrichtung zeigt den CNAME-Eintrag"]
-    B --> C["Den Eintrag beim DNS-Anbieter hinzufügen"]
-    C --> D{"Eintrag gefunden?"}
-    D -->|"Noch nicht"| E["Jetzt prüfen, oder die Prüfung alle 15 Minuten"]
+    A["Die Adresse eingeben"] --> B["DNS-Einrichtung zeigt die Einträge"]
+    B --> C["Die Einträge beim DNS-Anbieter hinzufügen"]
+    C --> D{"Einträge gefunden?"}
+    D -->|"Noch nicht"| E["Jetzt prüfen sagt, was es gefunden hat"]
     E --> D
     D -->|"Ja"| F["Domain verifiziert"]
     F --> G["Kostenloses Zertifikat bei Let's Encrypt bestellt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Bevor Sie anfangen
 
-- **Die übergeordnete Domain muss verifiziert sein.** Die Auswahlliste **Domäne** führt nur die Domains, die unter **Projekteinstellungen → Erweitert → Domänen** verifiziert sind, wo Sie mit einem TXT-Eintrag beweisen, dass eine Domain Ihnen gehört. Der Link **Domain hinzufügen** neben dem Feld öffnet diese Seite in einem neuen Tab.
-- **Ihre Installation braucht einen CNAME-Eintrag für Statusseiten.** OneUptime Cloud hat einen. Setzen Sie ihn bei einer selbst gehosteten Installation auf einen Hostnamen, der auf Ihren OneUptime-Server zeigt (einen A-Eintrag), und sorgen Sie dafür, dass der Server auf Port 80 antwortet, wo Let's Encrypt ihn prüft. Ohne ihn sagen die Karte und der Dialog **DNS-Einrichtung** „Custom Domains not enabled for this OneUptime installation“, statt einen Eintrag zu zeigen.
+- **Ihre Installation braucht einen CNAME-Eintrag für Statusseiten.** OneUptime Cloud hat einen. Setzen Sie ihn bei einer selbst gehosteten Installation auf einen Hostnamen, der auf Ihren OneUptime-Server zeigt (einen A-Eintrag), und sorgen Sie dafür, dass der Server auf den Ports 80 und 443 antwortet: Dort erreichen Besucher und Let's Encrypt jede benutzerdefinierte Domain. Ohne ihn sagen die Karte und der Dialog **DNS-Einrichtung** „Custom Domains not enabled for this OneUptime installation“, statt einen Eintrag zu zeigen.
+- **Ein selbst gehosteter Server wird zuerst geprüft.** **Benutzerdefinierte Domain hinzufügen** und **DNS-Einrichtung** sagen unter „This server is not ready for custom domains yet“, was der Server noch braucht, bevor irgendeine benutzerdefinierte Domain funktionieren kann: ob die Einstellung für den CNAME-Eintrag gesetzt ist, ob ihr Hostname aufgelöst wird, ob er diese OneUptime-Installation auf Port 80 erreicht und Verbindungen auf Port 443 annimmt, und ob der Server kostenlose Zertifikate ausstellt. Jede Zeile sagt, was wo zu ändern ist. Die Prüfungen laufen auf dem Server selbst, daher müssen Leute außerhalb Ihres Netzwerks den Hostnamen über dieselben Ports erreichen.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Die Domain hinzufügen
 
 :::steps
-#### Statusseite Domain erstellen öffnen
+#### Benutzerdefinierte Domain hinzufügen öffnen
 
-Klicken Sie unter **Benutzerdefinierte Domains** auf **Statusseite Domain erstellen**. Der Dialog ist eine Seite.
+Klicken Sie unter **Benutzerdefinierte Domains** auf **Benutzerdefinierte Domain hinzufügen**. Der Dialog fragt nach einer einzigen Sache.
 
-#### Die Subdomain eingeben
+#### Die Adresse eingeben
 
-Geben Sie in **Subdomain** (Platzhalter `status (leave blank for root)`) nur die Bezeichnung ein, etwa `status`, nicht den ganzen Hostnamen. Lassen Sie es leer oder geben Sie `@` ein, um die Stammdomain (Apex) zu verwenden.
-
-#### Die Domain wählen
-
-Wählen Sie in **Domäne** (Platzhalter `Select domain`) eine Ihrer verifizierten Domains. Eine Domain, die Sie nicht verifiziert haben, wird nicht aufgeführt, weil sie abgelehnt würde.
+Geben Sie in **Domäne** (Platzhalter `status.example.com`) die ganze Adresse ein, die Leute öffnen werden, etwa `status.yourcompany.com`. Ein eingefügter Link funktioniert auch: Nur sein Hostname wird übernommen. Um die Stammdomain zu verwenden, geben Sie die Domain selbst ein.
 
 #### Das kostenlose Zertifikat behalten oder ein eigenes hochladen
 
-**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht.
+**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt.
 
-#### Die Domain erstellen
+#### Weiter
 
-Klicken Sie auf **Statusseite Domain erstellen**. Der Dialog schließt sich, und die **DNS-Einrichtung** der neuen Domain öffnet sich, mit dem hinzuzufügenden Eintrag.
+Klicken Sie auf **Weiter**. Hat das Projekt die Domain, auf der die Adresse liegt, bereits verifiziert, wird die Domain hinzugefügt und ihre **DNS-Einrichtung** öffnet sich, mit dem hinzuzufügenden CNAME-Eintrag. Wenn nicht, fügt OneUptime diese Domain zu **Projekteinstellungen → Erweitert → Domänen** hinzu, und die **DNS-Einrichtung** öffnet sich mit beiden Einträgen, sodass Sie die Domain direkt dort verifizieren, ohne die Seite zu verlassen.
 :::
 
-Der vollständige Name einer Domain wird beim Hinzufügen festgelegt; **Bearbeiten** ändert daher nur ihr Zertifikat. Um eine andere Subdomain zu verwenden, fügen Sie diese Domain hinzu und löschen die alte. Ein Name, den schon ein Dashboard oder ein Formular verwendet, in welchem Projekt auch immer, wird abgelehnt: Eine Domain zeigt eine Statusseite, ein Dashboard oder ein Formular.
+Der vollständige Name einer Domain wird beim Hinzufügen festgelegt; **Bearbeiten** ändert daher nur ihr Zertifikat. Bei einer Domain, die Ihr eigenes Zertifikat ausliefert, ist **Privater Schlüssel des Zertifikats** im Dialog **Bearbeiten** leer: Lassen Sie das Feld leer, um den gespeicherten Schlüssel zu behalten, was für ein mit demselben Schlüssel erneuertes Zertifikat genügt, oder fügen Sie einen neuen Schlüssel ein. Bei einer Domain mit dem kostenlosen Zertifikat fragt das Einschalten von **Benutzerdefiniertes Zertifikat hochladen** nach dem Schlüssel. Um eine andere Adresse zu verwenden, fügen Sie diese hinzu und löschen die alte. Ein Name, den schon ein Dashboard oder ein Formular verwendet, in welchem Projekt auch immer, wird abgelehnt: Eine Domain zeigt eine Statusseite, ein Dashboard oder ein Formular.
+
+Um eine Domain zum Projekt hinzuzufügen, brauchen Sie die Berechtigung, Projektdomains zu erstellen (**Create Domain**, oder Projektinhaber oder Projektadministrator), und um sie zu verifizieren, **Edit Domain**. Fehlen sie, sagt der Dialog, wer es tun kann.
 
 ### DNS-Einrichtung und Verifizierung
 
-Der Dialog **DNS-Einrichtung** zeigt den Eintrag, den Sie bei Ihrem DNS-Anbieter hinzufügen, ein Feld pro Zeile, jedes mit einer Schaltfläche zum Kopieren:
+Der Dialog **DNS-Einrichtung** zeigt jeden Eintrag, der bei Ihrem DNS-Anbieter noch nötig ist, ein Feld pro Zeile, jedes mit einer Schaltfläche zum Kopieren:
 
-| Feld | Was Sie eingeben |
-| ----- | ------------- |
-| **Typ** | `CNAME` |
-| **Name** | Die vollständige Domain, die Sie hinzugefügt haben, zum Beispiel `status.yourcompany.com` |
-| **Wert** | Den CNAME-Eintrag für Statusseiten Ihrer Installation |
+| Eintrag | **Typ** | **Name** | **Wert** |
+| ------ | -------- | -------- | --------- |
+| Zeigt, dass die Domain dem Projekt gehört, bis sie verifiziert ist | `TXT` | Die Domain, zum Beispiel `yourcompany.com` | Ihr Verifizierungstext, `oneuptime-verification-…` |
+| Lässt die Adresse auf OneUptime zeigen | `CNAME` | Die vollständige Adresse, zum Beispiel `status.yourcompany.com` | Der CNAME-Eintrag für Statusseiten Ihrer Installation |
+
+Den TXT-Eintrag fügen Sie einmal pro Domain hinzu: Jede spätere Adresse darauf braucht nur ihren CNAME-Eintrag. Für eine Adresse unter der Domain liegen die beiden auf verschiedenen Namen, denn ein Name mit einem CNAME-Eintrag kann keinen anderen Eintrag haben; für die Stammdomain selbst liegt der ALIAS- oder CNAME-Flattening-Eintrag neben dem TXT-Eintrag.
 
 > [!NOTE]
 > Für eine Stammdomain, eine ohne Subdomain, fügt der Dialog einen Hinweis hinzu: Viele DNS-Anbieter erlauben dort keinen CNAME-Eintrag. Verwenden Sie stattdessen den ALIAS-, ANAME- oder CNAME-Flattening-Eintrag Ihres Anbieters mit demselben Wert.
 
-OneUptime prüft jede nicht verifizierte Domain alle 15 Minuten und verifiziert Ihre, sobald ihr Eintrag aktiv ist, ob Sie zurückkommen oder nicht. Um sofort zu prüfen, klicken Sie auf **Jetzt prüfen**:
+Klicken Sie auf **Jetzt prüfen**, um die Einträge sofort nachzuschlagen. Es prüft zuerst den TXT-Eintrag, und sobald dieser gefunden ist, fügt es die Domain der Statusseite hinzu und prüft ihren CNAME-Eintrag. Jeder Eintrag zeigt dann seinen eigenen Status, **Gefunden**, **Falscher Wert**, **Noch nicht gefunden** oder **Konnte nicht geprüft werden**, und darunter, was OneUptime nachgeschlagen hat und was zurückkam, mit dem, was zu ändern ist:
 
-- **Der Eintrag ist noch nicht gefunden.** Der Dialog bleibt offen und sagt, nach welchem Eintrag er gesucht hat. Ein neuer DNS-Eintrag kann eine Weile brauchen, bis er erscheint: Klicken Sie später erneut auf **Jetzt prüfen**, oder überlassen Sie es der Prüfung alle 15 Minuten.
-- **Der Eintrag ist gefunden.** Der Dialog sagt „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt.
+- „Wir haben den CNAME-Eintrag von status.yourcompany.com nachgeschlagen und nichts erhalten.“ Der Eintrag ist noch nicht da oder noch nicht sichtbar: Ein neuer Eintrag kann eine Weile brauchen, bis er erscheint.
+- „Wir haben den CNAME-Eintrag von status.yourcompany.com nachgeschlagen und other.example.net erhalten, aber oneuptime.yourcompany.com erwartet.“ Der Eintrag zeigt woandershin: Ändern Sie seinen Wert.
+- „Wir haben den CNAME-Eintrag von status.yourcompany.com nachgeschlagen und nichts erhalten, aber der Name antwortet mit der Adresse 203.0.113.10.“ Der Name hat einen A-Eintrag, oder sein DNS-Anbieter leitet ihn über einen Proxy oder flacht ihn ab (die orange Wolke von Cloudflare tut das), was den CNAME-Eintrag vor allen verbirgt: Ersetzen Sie den A-Eintrag, oder stellen Sie den Namen auf DNS only.
 
-Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
+OneUptime folgt der ganzen CNAME-Kette, daher zählt auch ein Eintrag, der auf einen eigenen Namen zeigt, der wiederum auf den Eintrag Ihrer Installation zeigt. Ebenso ein Name, dessen Anfragen OneUptime erreichen, auch wenn sein DNS-Anbieter den CNAME-Eintrag verbirgt.
+
+Sobald der CNAME-Eintrag gefunden ist, sagt der Dialog „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt. Erreichen Anfragen an die Adresse OneUptime trotzdem nicht, etwa weil ein Proxy vor einem selbst gehosteten Server die Adresse nicht weitergibt, sagt der Dialog das: Das Zertifikat kann erst ausgestellt werden, wenn sie es tun.
+
+OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain alle 15 Minuten und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
 
 ### SSL-Zertifikate
 
@@ -265,7 +286,7 @@ Ihr Dialog, **SSL-Zertifikat für diese Statusseite neu ausstellen**, bittet Let
 
 Die Aktion erscheint nicht bei einer Domain mit einem hochgeladenen Zertifikat: Es gibt kein Let's-Encrypt-Zertifikat neu auszustellen; laden Sie stattdessen ein neues hoch, indem Sie die Domain bearbeiten. Sie erscheint auch nicht, bevor das erste Zertifikat der Domain bestellt ist, was von selbst geschieht, sobald ihr CNAME-Eintrag verifiziert ist.
 
-Dieselbe Schaltfläche, mit derselben 24-Stunden-Grenze, gibt es bei den eigenen Domains von Dashboards unter **Dashboards → Ihr Dashboard → Branding → Benutzerdefinierte Domains**, die genauso funktionieren wie die eigenen Domains von Statusseiten: siehe [Teilen & öffentliche Dashboards](/docs/dashboards/sharing#eigene-domains).
+Dieselbe Schaltfläche, mit derselben 24-Stunden-Grenze, gibt es bei den eigenen Domains von Dashboards unter **Dashboards → Ihr Dashboard → Öffentlicher Link → Benutzerdefinierte Domains**, die genauso funktionieren wie die eigenen Domains von Statusseiten: siehe [Teilen & öffentliche Dashboards](/docs/dashboards/sharing#eigene-domains).
 
 ### Die Spalte Status der Domain lesen
 
@@ -283,7 +304,7 @@ Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in eine
 | Verifiziert. Verwendet das HTTPS Ihres eigenen Proxys. | Bei einer selbst gehosteten Installation ohne Let's-Encrypt-Kontoschlüssel ist der Eintrag verifiziert und die Domain erreichbar. Ihr HTTPS übernimmt Ihr eigener Proxy, es sei denn, Sie laden ein Zertifikat hoch. |
 
 :::details Eine Domain bleibt lange nach dem Hinzufügen des Eintrags auf „Warten auf DNS“
-Prüfen Sie, dass der Name des Eintrags die vollständige Domain ist, etwa `status.yourcompany.com`, und dass sein Wert genau dem CNAME-Eintrag Ihrer Installation entspricht. Verwenden Sie bei einer Stammdomain einen ALIAS-, ANAME- oder geflachten CNAME-Eintrag. Klicken Sie dann in **DNS-Einrichtung** auf **Jetzt prüfen**.
+Öffnen Sie **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**: Unter dem Eintrag steht, was OneUptime nachgeschlagen hat und was zurückkam. Prüfen Sie, dass der Name des Eintrags die vollständige Domain ist, etwa `status.yourcompany.com`, und dass sein Wert dem CNAME-Eintrag Ihrer Installation entspricht. Steht dort, dass der Name mit einer Adresse antwortet, hat der Name einen A-Eintrag oder wird von seinem DNS-Anbieter über einen Proxy geleitet: Ersetzen Sie den A-Eintrag, oder stellen Sie den Namen auf DNS only. Verwenden Sie bei einer Stammdomain einen ALIAS-, ANAME- oder geflachten CNAME-Eintrag.
 :::
 
 :::details Die Spalte Status sagt, dass kein kostenloses Zertifikat ausgestellt werden konnte
@@ -292,15 +313,15 @@ Suchen Sie nach einem CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt,
 
 ### Wer prüfen und neu ausstellen darf
 
-**Jetzt prüfen**, das Bestellen des Zertifikats einer Domain und **SSL neu ausstellen** ändern die Domain und brauchen daher die Berechtigung, sie zu bearbeiten: **Edit Status Page Domain** oder eine Rolle, die sie enthält (Project Owner, Project Admin, Project Member, Status Page Admin oder Status Page Member).
+**Jetzt prüfen**, das Bestellen des Zertifikats einer Domain und **SSL neu ausstellen** ändern die Domain und brauchen daher die Berechtigung, sie zu bearbeiten: **Edit Status Page Domain** oder eine Rolle, die sie enthält (Projektinhaber, Projektadministrator, Projektmitglied, Statusseiten-Administrator oder Statusseiten-Mitglied).
 
-Wer die Domain nur lesen kann, etwa ein Viewer oder ein Status Page Viewer, sieht trotzdem die Spalte **Status** und den hinzuzufügenden Eintrag in **DNS-Einrichtung**. Für ihn sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung er braucht. OneUptime prüft jede Domain und bestellt ihr Zertifikat so oder so von selbst weiter.
+Wer die Domain nur lesen kann, etwa ein Betrachter oder ein Statusseiten-Betrachter, sieht trotzdem die Spalte **Status** und den hinzuzufügenden Eintrag in **DNS-Einrichtung**. Für ihn sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung er braucht. OneUptime prüft jede Domain und bestellt ihr Zertifikat so oder so von selbst weiter.
 
-Dasselbe gilt für API-Schlüssel. Ein Schlüssel, der Statusseiten-Domains nur lesen kann, kann `verify-cname`, `order-ssl` oder `reissue-ssl` auf `/status-page-domain` nicht aufrufen. Geben Sie ihm **Read Status Page Domain** und **Edit Status Page Domain**, wenn er das braucht.
+Dasselbe gilt für API-Schlüssel. Ein Schlüssel, der Statusseiten-Domains nur lesen kann, kann `verify-cname`, `check-dns`, `order-ssl` oder `reissue-ssl` auf `/status-page-domain` nicht aufrufen. Geben Sie ihm **Read Status Page Domain** und **Edit Status Page Domain**, wenn er das braucht. Wird der Eintrag nicht gefunden, lehnt `verify-cname` ab und nennt, was es nachgeschlagen hat und was zurückkam, in den Worten, die **DNS-Einrichtung** zeigt; `check-dns` beantwortet so oder so jeden Eintrag, den es nachgeschlagen hat.
 
 ## Powered by OneUptime
 
-Die Zeile „Powered by OneUptime“ ist keine Branding-Einstellung. Sie hat eine eigene Karte, **Powered by OneUptime**, eingeklappt unter **Weitere Einstellungen** unter der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Erweiterte Einstellungen** (`{id}/settings`): **Branding "Powered By OneUptime" anzeigen**, standardmäßig an. Schalten Sie ihn aus, um die Zeile auszublenden; das wird sofort gespeichert. In OneUptime Cloud braucht das Ausblenden den Tarif **Scale**. Selbst gehostet gehört das Ausblenden zur Enterprise Edition: In der Community Edition zeigt jede Statusseite die Zeile.
+Die Zeile „Powered by OneUptime“ ist keine Branding-Einstellung. Sie hat eine eigene Karte, **Powered by OneUptime**, eingeklappt unter **Weitere Einstellungen** unter der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen** (`{id}/settings`): **Branding "Powered By OneUptime" anzeigen**, standardmäßig an. Schalten Sie ihn aus, um die Zeile auszublenden; das wird sofort gespeichert. In OneUptime Cloud braucht das Ausblenden den Tarif **Scale**. Selbst gehostet gehört das Ausblenden zur Enterprise Edition: In der Community Edition zeigt jede Statusseite die Zeile.
 
 ## Nächste Schritte
 

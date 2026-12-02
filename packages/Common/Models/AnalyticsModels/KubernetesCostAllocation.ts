@@ -10,6 +10,10 @@ import AnalyticsTableColumn, {
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
+import {
+  KUBERNETES_COST_EFFICIENCY_WEIGHT_DEFAULT_EXPRESSION,
+  KUBERNETES_COST_WEIGHTED_EFFICIENCY_DEFAULT_EXPRESSION,
+} from "../../Types/Kubernetes/KubernetesCostEfficiency";
 
 /*
  * One cost-allocation record for a Kubernetes workload over a time window,
@@ -449,7 +453,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
           key: "totalCost",
           title: "Total Cost",
           description:
-            "Total cost of the row over the window (all components).",
+            "Total cost of the row over the window (all components). On a row where isCostAdjustment is true, the change a later reading of the window made to it, which can be negative.",
         },
         {
           key: "cpuEfficiency",
@@ -484,6 +488,55 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
         },
       });
     });
+
+    /*
+     * Efficiency is shown cost-weighted everywhere (#9635): a group's figure
+     * is sum(weightedEfficiency) / sum(efficiencyWeight) over its rows, with
+     * each row weighed by what its CPU and memory cost, and idle capacity by
+     * nothing (Types/Kubernetes/KubernetesCostEfficiency). Two plain sums
+     * give it for any grouping, which a weighted average of totalEfficiency
+     * could not.
+     *
+     * Ingest writes both. Rows stored before the columns existed read their
+     * DEFAULT expressions, worked out from the row's own namespace, costs and
+     * efficiency, so they weigh exactly as new rows do with no backfill.
+     */
+    const efficiencyWeightColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "efficiencyWeight",
+        title: "Efficiency Weight",
+        description:
+          "What this row's efficiency counts for in a cost-weighted efficiency: its CPU cost plus its RAM cost (a negative one counted as 0), and 0 for idle and unallocated capacity. A group's efficiency is the sum of weightedEfficiency over the sum of this.",
+        required: true,
+        defaultValue: 0,
+        defaultExpression: KUBERNETES_COST_EFFICIENCY_WEIGHT_DEFAULT_EXPRESSION,
+        type: TableColumnType.Decimal,
+        codec: [{ codec: "Gorilla" }, { codec: "ZSTD", level: 1 }],
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
+    const weightedEfficiencyColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "weightedEfficiency",
+        title: "Weighted Efficiency",
+        description:
+          "totalEfficiency times efficiencyWeight. Summed over a group of rows and divided by their summed efficiencyWeight, it gives the group's efficiency weighted by what its CPU and memory cost.",
+        required: true,
+        defaultValue: 0,
+        defaultExpression:
+          KUBERNETES_COST_WEIGHTED_EFFICIENCY_DEFAULT_EXPRESSION,
+        type: TableColumnType.Decimal,
+        codec: [{ codec: "Gorilla" }, { codec: "ZSTD", level: 1 }],
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
 
     const currencyColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "currency",
@@ -544,6 +597,144 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
       },
     });
 
+    /*
+     * Which engine priced the row and where its prices came from (#9633,
+     * #9634): what the cost agent said of the shipment that carried it, read
+     * through Common/Types/Kubernetes/KubernetesCostPricing. Every hour says
+     * how it was priced, and the Costs page and the overview's Cost card
+     * read the newest row's. Empty (and false) on rows from an agent older
+     * than these columns, and on rows stored before them.
+     */
+    const costEngineColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
+      key: "costEngine",
+      isLowCardinality: true,
+      title: "Cost Engine",
+      description:
+        'The cost engine that priced this row: "OpenCost" or "Kubecost". Empty when the agent could not tell, or is older than this column.',
+      required: true,
+      defaultValue: "",
+      type: TableColumnType.Text,
+      accessControl: {
+        read: readPermissions,
+        create: createPermissions,
+        update: [],
+      },
+    });
+
+    const costEngineServiceColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "costEngineService",
+        isLowCardinality: true,
+        title: "Cost Engine Service",
+        description:
+          "The cluster's own cost engine the agent found and read this row from, as namespace/name of its Service. Empty when the agent read the engine the chart bundled, or one named in cost.engine.url.",
+        required: true,
+        defaultValue: "",
+        type: TableColumnType.Text,
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
+    const bundledEngineUnusedColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "bundledEngineUnused",
+        title: "Bundled Engine Unused",
+        description:
+          "Whether the chart bundled an OpenCost this row was not priced by, because the agent found the cluster's own engine and read that: a second engine the cluster need not run (cost.engine.url: auto stops bundling it).",
+        required: true,
+        defaultValue: false,
+        type: TableColumnType.Boolean,
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
+    const pricingSourceColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
+      key: "pricingSource",
+      isLowCardinality: true,
+      title: "Pricing Source",
+      description:
+        "Where the engine's prices for this row came from: list-prices (a cloud's public list prices), billing-integration (the same list prices, from a Kubecost that reconciles them with the cloud's bill later), rate-card (rates someone set), default-rates (the engine's built-in default rates) or unknown. Empty on rows from an agent older than this column.",
+      required: true,
+      defaultValue: "",
+      type: TableColumnType.Text,
+      accessControl: {
+        read: readPermissions,
+        create: createPermissions,
+        update: [],
+      },
+    });
+
+    const pricingProviderColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "pricingProvider",
+        isLowCardinality: true,
+        title: "Pricing Provider",
+        description:
+          'The cloud whose list prices priced this row, as the engine names it ("AWS", "GCP", "Azure", ...). Empty unless pricingSource is list-prices or billing-integration.',
+        required: true,
+        defaultValue: "",
+        type: TableColumnType.Text,
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
+    /*
+     * Where the row's memory peak came from (#9970), as the cost agent said
+     * of its shipment: the note that advises stopping the bundled engine
+     * reads it, because with "bundled" stopping it stops the peaks too.
+     */
+    const memoryPeaksFromColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "memoryPeaksFrom",
+        isLowCardinality: true,
+        title: "Memory Peaks From",
+        description:
+          "Where the cost agent read the row's memory peak (ramBytesUsageMax) for right-sizing: engine (the Prometheus the cluster's own cost engine reads), bundled (the Prometheus the chart bundled beside its OpenCost), configured (the one cost.engine.prometheusUrl names), or empty when it had none. Empty on rows from an agent older than this column.",
+        required: true,
+        defaultValue: "",
+        type: TableColumnType.Text,
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
+    /*
+     * A row that corrects an earlier one (#9969). A Kubecost that reads the
+     * cloud's bill reconciles its prices with it about two days after each
+     * hour, after the cost agent shipped the hour; the agent reads the hour
+     * again then, and ingest writes the difference from what it holds, per
+     * workload, pod and container, as a row of its own: the table only ever
+     * appends, and a plain sum of a window's rows is the engine's latest
+     * figure. Such a row's costs are the change and its usage is 0, so it is
+     * summed with the rest and left out of every count and average.
+     */
+    const isCostAdjustmentColumn: AnalyticsTableColumn =
+      new AnalyticsTableColumn({
+        key: "isCostAdjustment",
+        title: "Is Cost Adjustment",
+        description:
+          "True for a row that brings the costs of the row with the same window, namespace, workload, pod and container in line with a later reading of the window, as a Kubecost reconciles its prices with the cloud bill: its costs, efficiencyWeight and weightedEfficiency are the change, added to that row's, and its usage, requests, limits, efficiencies and memory peak are 0. Sum it with the other rows; count or average only the rows where it is false.",
+        required: true,
+        defaultValue: false,
+        type: TableColumnType.Boolean,
+        accessControl: {
+          read: readPermissions,
+          create: createPermissions,
+          update: [],
+        },
+      });
+
     const retentionDateColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "retentionDate",
       codec: [{ codec: "DoubleDelta" }, { codec: "ZSTD", level: 1 }],
@@ -588,9 +779,18 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
         labelsColumn,
         labelKeysColumn,
         ...measureColumns,
+        efficiencyWeightColumn,
+        weightedEfficiencyColumn,
         currencyColumn,
         shipmentIdColumn,
         shipmentChunkColumn,
+        costEngineColumn,
+        costEngineServiceColumn,
+        bundledEngineUnusedColumn,
+        pricingSourceColumn,
+        pricingProviderColumn,
+        memoryPeaksFromColumn,
+        isCostAdjustmentColumn,
         retentionDateColumn,
       ],
       sortKeys: [
@@ -920,6 +1120,78 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
 
   public set totalEfficiency(v: number | undefined) {
     this.setColumnValue("totalEfficiency", v);
+  }
+
+  public get efficiencyWeight(): number | undefined {
+    return this.getColumnValue("efficiencyWeight") as number | undefined;
+  }
+
+  public set efficiencyWeight(v: number | undefined) {
+    this.setColumnValue("efficiencyWeight", v);
+  }
+
+  public get costEngine(): string | undefined {
+    return this.getColumnValue("costEngine") as string | undefined;
+  }
+
+  public set costEngine(v: string | undefined) {
+    this.setColumnValue("costEngine", v);
+  }
+
+  public get costEngineService(): string | undefined {
+    return this.getColumnValue("costEngineService") as string | undefined;
+  }
+
+  public set costEngineService(v: string | undefined) {
+    this.setColumnValue("costEngineService", v);
+  }
+
+  public get bundledEngineUnused(): boolean | undefined {
+    return this.getColumnValue("bundledEngineUnused") as boolean | undefined;
+  }
+
+  public set bundledEngineUnused(v: boolean | undefined) {
+    this.setColumnValue("bundledEngineUnused", v);
+  }
+
+  public get pricingSource(): string | undefined {
+    return this.getColumnValue("pricingSource") as string | undefined;
+  }
+
+  public set pricingSource(v: string | undefined) {
+    this.setColumnValue("pricingSource", v);
+  }
+
+  public get pricingProvider(): string | undefined {
+    return this.getColumnValue("pricingProvider") as string | undefined;
+  }
+
+  public set pricingProvider(v: string | undefined) {
+    this.setColumnValue("pricingProvider", v);
+  }
+
+  public get memoryPeaksFrom(): string | undefined {
+    return this.getColumnValue("memoryPeaksFrom") as string | undefined;
+  }
+
+  public set memoryPeaksFrom(v: string | undefined) {
+    this.setColumnValue("memoryPeaksFrom", v);
+  }
+
+  public get isCostAdjustment(): boolean | undefined {
+    return this.getColumnValue("isCostAdjustment") as boolean | undefined;
+  }
+
+  public set isCostAdjustment(v: boolean | undefined) {
+    this.setColumnValue("isCostAdjustment", v);
+  }
+
+  public get weightedEfficiency(): number | undefined {
+    return this.getColumnValue("weightedEfficiency") as number | undefined;
+  }
+
+  public set weightedEfficiency(v: number | undefined) {
+    this.setColumnValue("weightedEfficiency", v);
   }
 
   public get currency(): string | undefined {

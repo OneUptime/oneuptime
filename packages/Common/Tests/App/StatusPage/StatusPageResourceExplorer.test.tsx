@@ -173,6 +173,7 @@ jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
       count: jest.fn(),
       deleteItem: jest.fn(),
       updateById: jest.fn(),
+      moveInList: jest.fn(),
     },
   };
 });
@@ -203,6 +204,8 @@ const mockUpdateById: jest.MockedFunction<any> =
   ModelAPI.updateById as unknown as jest.MockedFunction<any>;
 const mockDeleteItem: jest.MockedFunction<any> =
   ModelAPI.deleteItem as unknown as jest.MockedFunction<any>;
+const mockMoveInList: jest.MockedFunction<any> =
+  ModelAPI.moveInList as unknown as jest.MockedFunction<any>;
 
 interface GetListCall {
   modelType: unknown;
@@ -420,6 +423,10 @@ const setUpApi: SetUpApiFunction = (data: {
     return {};
   });
 
+  mockMoveInList.mockImplementation(async (): Promise<any> => {
+    return { changedRows: [] };
+  });
+
   return calls;
 };
 
@@ -555,7 +562,9 @@ type WaitForSettledFunction = () => Promise<void>;
 const waitForSettled: WaitForSettledFunction = async (): Promise<void> => {
   await waitFor(
     () => {
-      expect(screen.queryAllByTestId("component-loader").length).toBe(0);
+      expect(screen.queryAllByRole("status", { name: "Loading" }).length).toBe(
+        0,
+      );
     },
     /*
      * Longer than the default second: this suite renders hierarchies of
@@ -1121,12 +1130,41 @@ describe("Status Page > Resources", () => {
         2,
       );
 
+      /*
+       * Each monitor's link is drawn by StatusPageResourceName: with
+       * monitor groups off, its bare name on a line of its own that reads
+       * the way it is written (no dir for an English name on this English
+       * page), and the row says the whole name under the pointer.
+       */
+      const rowName: HTMLElement = screen
+        .getAllByTestId("status-page-resource-row-name")
+        .find((each: HTMLElement): boolean => {
+          return each.textContent?.trim() === "High Node Disk Usage";
+        })!;
+
+      expect(rowName).toHaveAttribute("title", "High Node Disk Usage");
+      expect(
+        within(rowName).getByTestId("status-page-resource-name"),
+      ).not.toHaveAttribute("dir");
+      expect(
+        within(rowName).getByRole("link", { name: "High Node Disk Usage" }),
+      ).toBeInTheDocument();
+
       const displayNames: Array<HTMLElement> = screen.queryAllByTestId(
         "status-page-resource-row-display-name",
       );
 
       expect(displayNames.length).toBe(1);
       expect(displayNames[0]!.textContent).toContain("Disk");
+      /*
+       * A line of its own, read the way it is written (IsolatedLine): on
+       * this English page an English name reads the page's way, with no
+       * dir. Cut short on a right-to-left page, an English name keeps its
+       * own start in view (StatusPageResourceNamesReadingDirection.test).
+       */
+      expect(displayNames[0]).not.toHaveAttribute("dir");
+      expect(displayNames[0]).toHaveAttribute("title", "Disk");
+      expect(displayNames[0]).toHaveClass("truncate");
     });
 
     test("offer somewhere to start when the group is empty", async () => {
@@ -1351,7 +1389,13 @@ describe("Status Page > Resources", () => {
   });
 
   describe("changing a group", () => {
-    test("moving a resource up writes the order of the one it displaced", async () => {
+    /*
+     * A move is its own request since #9611: the resource takes the place of
+     * the one it displaced, named by id (ModelAPI.moveInList), and the server
+     * steps the rest of the group aside. A write of its `order` would place
+     * it alone.
+     */
+    test("moving a resource up moves it to the place of the one it displaced", async () => {
       setUpApi({
         groups: buildHierarchy(),
         resources: [
@@ -1381,13 +1425,15 @@ describe("Status Page > Resources", () => {
       fireEvent.click(screen.getByText("Move up"));
 
       await waitFor(() => {
-        expect(mockUpdateById).toHaveBeenCalled();
+        expect(mockMoveInList).toHaveBeenCalled();
       });
 
-      const updateCall: any = mockUpdateById.mock.calls[0]![0];
+      const move: any = mockMoveInList.mock.calls[0]![0];
 
-      expect(updateCall.id.toString()).toBe("b");
-      expect(updateCall.data).toEqual({ order: 1 });
+      expect(move.modelType).toBe(StatusPageResource);
+      expect(move.id.toString()).toBe("b");
+      expect(move.placeOfId.toString()).toBe("a");
+      expect(mockUpdateById).not.toHaveBeenCalled();
     });
 
     test("removing a resource asks first, then deletes and reloads the group", async () => {
@@ -1756,7 +1802,12 @@ describe("Status Page > Resources", () => {
      * renumbers everything between the two rows, so the write is "take the
      * place of the sibling above you" rather than an index.
      */
-    test("moving a group writes the neighbouring sibling's order", async () => {
+    /*
+     * The group takes the neighbouring sibling's place, named by id
+     * (ModelAPI.moveInList, #9611), however far apart their numbers are; the
+     * server steps the groups between aside.
+     */
+    test("moving a group moves it to the neighbouring sibling's place", async () => {
       setUpApi({
         groups: [
           makeGroup({ id: CORPORATE_ID, name: "Corporate", order: 1 }),
@@ -1773,13 +1824,15 @@ describe("Status Page > Resources", () => {
       fireEvent.click(screen.getByText("Move up"));
 
       await waitFor(() => {
-        expect(mockUpdateById).toHaveBeenCalled();
+        expect(mockMoveInList).toHaveBeenCalled();
       });
 
-      const update: any = mockUpdateById.mock.calls[0]![0];
+      const move: any = mockMoveInList.mock.calls[0]![0];
 
-      expect(update.id.toString()).toBe(GRID_ID);
-      expect(update.data).toEqual({ order: 1 });
+      expect(move.modelType).toBe(StatusPageGroup);
+      expect(move.id.toString()).toBe(GRID_ID);
+      expect(move.placeOfId.toString()).toBe(CORPORATE_ID);
+      expect(mockUpdateById).not.toHaveBeenCalled();
     });
 
     /*
@@ -2788,7 +2841,10 @@ describe("Status Page > Resources", () => {
       /*
        * A group past the request's row cap holds resources this pane never
        * loaded, so "everything" is everything that arrived. Saying so is the
-       * difference between a cleared group and a group that looks cleared.
+       * difference between a cleared group and a group that looks cleared:
+       * the bar's count says how many of how many ("1 of 4,000 selected"),
+       * as every table's does since #6025, where a note under it said it in
+       * three sentences.
        */
       test("says so when the group holds more than the pane could load", async () => {
         setUpApi({ groups: buildHierarchy() });
@@ -2822,8 +2878,10 @@ describe("Status Page > Resources", () => {
         await selectAllResources();
 
         expect(bulkBar()!.textContent).toContain(
-          `Selected 1 of ${(4000).toLocaleString()} matching resources`,
+          `1 of ${(4000).toLocaleString()} selected`,
         );
+        expect(bulkBar()!.textContent).not.toContain("matching resources");
+        expect(bulkBar()!.textContent).not.toContain("You can only select");
       });
 
       test("the whole bar goes away when the selection is cleared by hand", async () => {
@@ -3059,6 +3117,8 @@ describe("Status Page > Resources", () => {
         "description",
         "isExpandedByDefault",
         "showCurrentStatus",
+        "statusAggregation",
+        "offlineThresholdPercent",
         "showUptimePercent",
         "uptimePercentPrecision",
       ]);

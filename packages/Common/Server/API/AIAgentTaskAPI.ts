@@ -6,6 +6,7 @@ import CodeFixAgentAuth, {
   CodeFixRunAccess,
 } from "../Utils/AI/CodeFix/CodeFixAgentAuth";
 import CodeFixPullRequestRecord from "../Utils/AI/CodeFix/CodeFixPullRequestRecord";
+import CodeFixAutoRetry from "../Utils/AI/CodeFix/CodeFixAutoRetry";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -30,6 +31,8 @@ import GitHubRunReply from "../Utils/CodeRepository/GitHub/GitHubRunReply";
 import CodeTaskOutcomeReader, {
   CodeTaskOutcomeRead,
 } from "../Utils/AI/CodeTask/CodeTaskOutcomeReader";
+import CodeRepositoryMintedTokens from "../Utils/CodeRepository/CodeHost/CodeRepositoryMintedTokens";
+import { RunnerCodeFixCapabilityUtil } from "../../Types/Runner/RunnerCodeFixCapability";
 
 /*
  * The agent worker's task protocol. The route names and request shapes are
@@ -92,6 +95,13 @@ export default class AIAgentTaskAPI {
               supportedTaskTypes: CodeFixTaskTypeHelper.readSupportedTaskTypes(
                 (req.body as JSONObject | undefined)?.["supportedTaskTypes"],
               ),
+              /*
+               * Whether it pushes with a token made for its run, which is
+               * what lets a global Runner take a GitLab repository's runs
+               * where it is never handed a connection's own token.
+               */
+              pushesWithRunTokens:
+                RunnerCodeFixCapabilityUtil.pushesWithRunTokens(req.body),
             });
 
           if (!run) {
@@ -168,6 +178,8 @@ export default class AIAgentTaskAPI {
             worker: CodeFixAgentAuth.getCodeWorker(aiAgent),
             projectId: aiAgent.projectId,
             claimableTaskTypes,
+            pushesWithRunTokens:
+              RunnerCodeFixCapabilityUtil.pushesWithRunTokens(req.body),
           });
 
           return Response.sendJsonObjectResponse(req, res, {
@@ -301,7 +313,7 @@ export default class AIAgentTaskAPI {
 
           /*
            * A project-scoped identity may only report on its own project's
-           * runs, and a global Runner only on a run it claimed
+           * runs, and every worker only on a run it claimed
            * (deniesAccessToRun). Denial answers exactly like a missing run so
            * a probing key cannot tell "other tenant's run" from "no such
            * run".
@@ -395,6 +407,38 @@ export default class AIAgentTaskAPI {
                 projectId: existingRun.projectId,
                 aiAgent: aiAgent,
                 pullRequests: unrecordedPullRequests,
+              });
+            }
+
+            /*
+             * The worker is done with the run, however it ended - and
+             * whether or not it goes back to the queue for another attempt,
+             * which is handed a token of its own: every token OneUptime made
+             * for it is revoked now (CodeRepositoryMintedTokens), rather
+             * than left good until it ends on its own. Never throws; one not
+             * revoked now is the sweep's.
+             */
+            await CodeRepositoryMintedTokens.revokeForRun({ runId: runId });
+
+            /*
+             * An attempt that failed for a reason trying again can fix goes
+             * back to the queue instead, for its next attempt after a short
+             * wait, when nothing says it may already have pushed or opened
+             * anything (CodeFixAutoRetry). It is not terminal, so nothing
+             * that waits for the run's end hears of it.
+             */
+            if (
+              toStatus === AIRunStatus.Error &&
+              (await CodeFixAutoRetry.tryAgainLater({
+                runId: runId,
+                failure: statusMessage || "",
+              }))
+            ) {
+              return Response.sendJsonObjectResponse(req, res, {
+                taskId: runId.toString(),
+                status: status,
+                willRetry: true,
+                message: "The task will be tried again",
               });
             }
 

@@ -21,9 +21,23 @@ export default (props: {
    * the API named it by keeps working where the name is part of a contract:
    * the OpenAPI tag carries it (x-former-names), and the Terraform provider
    * keeps a resource and a data source of the old name as deprecated
-   * aliases of the new ones (Scripts/TerraformProvider OpenAPIParser).
+   * aliases of the new ones (Scripts/TerraformProvider OpenAPIParser) - or,
+   * where another model has that name now, moves a resource's state from
+   * it. The audit log stored the model's entries under it until the
+   * rename, and still finds them by it (getAuditLogResourceTypesOfModel).
    */
   formerSingularName?: string | undefined;
+  /*
+   * The names the model keeps outside the screens after the product renamed
+   * it (#6817: "On-Call Policy Schedule" is an On-Call Schedule on screen).
+   * Everything that calls or stores a model by name goes on using these:
+   * the OpenAPI spec's tag (so the Terraform provider's resource), the CLI's
+   * command, the MCP server's tools and the audit log's resource type
+   * (Common/Utils/ModelApiName). Leave them out and they are the singular
+   * and plural names, as for every model never renamed.
+   */
+  apiSingularName?: string | undefined;
+  apiPluralName?: string | undefined;
 }) => {
   return (ctr: GenericFunction) => {
     ctr.prototype.singularName = props.singularName;
@@ -39,6 +53,12 @@ export default (props: {
     }
     if (props.formerSingularName) {
       ctr.prototype.formerSingularName = props.formerSingularName;
+    }
+    if (props.apiSingularName) {
+      ctr.prototype.apiSingularName = props.apiSingularName;
+    }
+    if (props.apiPluralName) {
+      ctr.prototype.apiPluralName = props.apiPluralName;
     }
   };
 };

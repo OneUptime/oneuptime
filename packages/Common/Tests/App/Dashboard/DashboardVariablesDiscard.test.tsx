@@ -15,6 +15,7 @@ import {
   test,
 } from "@jest/globals";
 import React, { act } from "react";
+import { pickDropdownOption } from "../../DropdownPicks";
 import { JSONObject, ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardVariable, {
@@ -23,6 +24,7 @@ import DashboardVariable, {
 import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import DefaultDashboardSize from "../../../Types/Dashboard/DashboardSize";
 import DashboardTextComponentUtil from "../../../Utils/Dashboard/Components/DashboardTextComponent";
+import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 
 /*
  * "Discard Changes" on a dashboard has to put the board back exactly as the
@@ -162,6 +164,10 @@ jest.mock(
     ) as typeof React;
     return {
       __esModule: true,
+      // The id of a widget's box, which the page scrolls to once one is added.
+      getDashboardWidgetBoxId: (id: string): string => {
+        return `dashboard-component-${id}`;
+      },
       default: (props: {
         variables?: Array<DashboardVariable> | undefined;
       }) => {
@@ -372,7 +378,7 @@ type DiscardEditsFunction = () => Promise<void>;
 
 const discardEdits: DiscardEditsFunction = async (): Promise<void> => {
   await act(async () => {
-    fireEvent.click(screen.getByTitle("Cancel"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
   await act(async () => {
     fireEvent.click(screen.getByText("Discard Changes"));
@@ -384,12 +390,42 @@ const discardEdits: DiscardEditsFunction = async (): Promise<void> => {
   await settle();
 };
 
+type CancelUnchangedEditFunction = () => Promise<void>;
+
+/*
+ * Cancel on a board that changed nothing: back to view mode at once, with
+ * no question - there is nothing to throw away (issue #7173). It still
+ * reads the dashboard again, as Discard Changes does.
+ */
+const cancelUnchangedEdit: CancelUnchangedEditFunction =
+  async (): Promise<void> => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(screen.queryByText("Discard Changes")).toBeNull();
+    await settle();
+  };
+
+type AddTextWidgetFunction = () => Promise<void>;
+
+// A change that has nothing to do with variables: a widget added.
+const addTextWidget: AddTextWidgetFunction = async (): Promise<void> => {
+  await act(async () => {
+    fireEvent.click(screen.getByTitle("Add Widget"));
+  });
+  await act(async () => {
+    fireEvent.click(
+      screen.getByTestId(`widget-card-${DashboardComponentType.Text}`),
+    );
+  });
+};
+
 type KeepEditingFunction = () => Promise<void>;
 
 /** Open the cancel confirmation and then back out of it. */
 const keepEditing: KeepEditingFunction = async (): Promise<void> => {
   await act(async () => {
-    fireEvent.click(screen.getByTitle("Cancel"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
   await act(async () => {
     fireEvent.click(screen.getByText("Keep Editing"));
@@ -670,20 +706,34 @@ describe("DashboardView — discarding edits reconciles dashboard variables", ()
       await renderDashboard();
 
       /*
-       * The selector fetches its options, and a <select> silently ignores a
-       * change to a value it has no <option> for — so picking before they
-       * arrive would assert nothing.
+       * The selector fetches its options, and the picker is locked until
+       * they arrive - so picking before then would assert nothing.
        */
-      await screen.findByRole("option", { name: ATTRIBUTE_VALUE });
-      await act(async () => {
-        fireEvent.change(screen.getByRole("combobox"), {
-          target: { value: ATTRIBUTE_VALUE },
-        });
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).not.toBeDisabled();
       });
+      await pickDropdownOption(screen.getByRole("combobox"), ATTRIBUTE_VALUE);
       expect(canvasVariableSelections()).toEqual(["cluster=prod"]);
 
       await enterEditMode();
+      await addTextWidget();
       await discardEdits();
+
+      expect(canvasVariableNames()).toEqual(["cluster"]);
+      expect(canvasVariableSelections()).toEqual(["cluster=prod"]);
+      expect(currentVarParams()).toEqual({ "var-cluster": "prod" });
+    });
+
+    test("a selection made in view mode survives an edit that changed nothing, ended with Cancel", async () => {
+      await renderDashboard();
+
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).not.toBeDisabled();
+      });
+      await pickDropdownOption(screen.getByRole("combobox"), ATTRIBUTE_VALUE);
+
+      await enterEditMode();
+      await cancelUnchangedEdit();
 
       expect(canvasVariableNames()).toEqual(["cluster"]);
       expect(canvasVariableSelections()).toEqual(["cluster=prod"]);

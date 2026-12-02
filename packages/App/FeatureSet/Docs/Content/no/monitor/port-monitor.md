@@ -1,4 +1,4 @@
-# Port-overvåking
+# Port-monitor
 
 En port-monitor sjekker at en vert godtar TCP-tilkoblinger på en port, og måler hvor lang tid tilkoblingen tar. Bruk den for tjenester som ikke snakker HTTP, eller der du ikke vil sjekke HTTP: databaser, e-postservere, SSH, meldingsmeglere og lignende.
 
@@ -6,7 +6,7 @@ En port-monitor sjekker at en vert godtar TCP-tilkoblinger på en port, og måle
 - [Opprett monitoren](#opprett-en-port-monitor): Seks trinn i dashbordet.
 - [Tilkoblingstider](#tilkoblingstider): Hva DNS-, TCP- og totaltidene måler.
 - [Overvåkingskriterier](#overvåkingskriterier): Tilgjengelighet og tilkoblingstider.
-- [Feilsøking](#feilsøking): Når tjenesten kjører, men monitoren sier frakoblet.
+- [Feilsøking](#feilsøking): Når tjenesten kjører, men monitoren sier offline.
 :::
 
 ## Slik fungerer det
@@ -27,11 +27,11 @@ sequenceDiagram
 
 Sonden åpner bare TCP-tilkoblinger: en tjeneste som bare lytter på UDP, som en SNMP-agent, kan ikke sjekkes med en port-monitor.
 
-Når en sjekk feiler, sporer sonden også ruten til verten og slår opp navnet, og legger det den fant ved resultatet som **Network Path at Time of Failure**, så du kan se hvor ruten brøt sammen. En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke tjenesten din som frakoblet.
+Når en sjekk feiler, sporer sonden også ruten til verten og slår opp navnet, og legger det den fant ved resultatet som **Nettverksbane på feiltidspunktet**, så du kan se hvor ruten brøt sammen. En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke tjenesten din som offline.
 
 ## Før du starter
 
-- **En rolle som kan opprette monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en egendefinert rolle med tillatelsen Create Monitor.
+- **En rolle som kan opprette monitorer**: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Monitoradministrator eller Monitormedlem, eller en egendefinert rolle med tillatelsen Create Monitor.
 - **En sonde som når porten.** Prosjektets standardsonder velges for hver nye monitor. Står det en brannmur foran tjenesten, tillater du [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses) å koble til porten. En tjeneste på et privat nettverk, som en database, trenger en [egendefinert sonde](/docs/probe/custom-probe) i det nettverket.
 
 ## Opprett en port-monitor
@@ -41,21 +41,21 @@ Når en sjekk feiler, sporer sonden også ruten til verten og slår opp navnet, 
 
 Gå til **Monitorer**, og klikk på **Opprett monitor**. Velg **Port** under **Monitortype**.
 
-### Gi den et navn
-
-Angi et **Navn**, som `Orders database`, og klikk så på **Neste**.
-
 ### Angi verten og porten
 
 Angi under **Vertsnavn eller IP-adresse** verten porten ligger på, som `db.example.com` eller `10.0.0.12`. Angi portnummeret under **Port**, som `5432`.
 
+### Gi den et navn
+
+**Navn** fylles ut fra det du anga, som `db.example.com:5432`. Behold det, eller angi ditt eget, som `Orders database`, og klikk så på **Neste**.
+
 ### Test den
 
-Klikk på **Test monitor**, velg en sonde under **Velg sonde**, og klikk på **Kjør test**. **Resultat av overvåkingstest** viser om tilkoblingen åpnet seg, og hvor lang tid hver del tok.
+Klikk på **Test monitor**: testen starter på en sonde som sjekker monitoren. Velg en annen under **Velg sonde** om du vil, og klikk så på **Kjør test**. **Resultat av monitortest** viser om tilkoblingen åpnet seg, og hvor lang tid hver del tok. Det sier også hvilket kriterium svaret oppfyller og hva som ville fulgt: statusen, hendelsen eller varselet, og hvem som får beskjed.
 
 ### Gå gjennom kriteriene
 
-**Monitorkriterier** starter med [standardkriteriene](#standardkriterier): frakoblet når porten ikke godtar en tilkobling, tilkoblet når den gjør det. Endre dem ved behov, og klikk så på **Neste**.
+**Kriterier** starter med [standardkriteriene](#standardkriterier): offline når porten ikke godtar en tilkobling, tilkoblet når den gjør det. Endre dem ved behov, og klikk så på **Neste**.
 
 ### Velg sonder og opprett
 
@@ -98,21 +98,21 @@ For et vertsnavn måler sonden sjekken i to faser:
 | **DNS-oppslag** | Starten av sjekken | Det første TCP-tilkoblingsforsøket |
 | **TCP-tilkobling** | Det første TCP-tilkoblingsforsøket | At tilkoblingen godtas, inkludert tiden brukt på å bytte mellom IPv6- og IPv4-adresser |
 
-**Total Connection Time (DNS + TCP)** går fra starten av sjekken til tilkoblingen godtas. Det er også port-monitorens svartid, så eksisterende kriterier, varsler og diagrammer som bruker svartiden, fortsetter å virke.
+**Total tilkoblingstid (DNS + TCP)** går fra starten av sjekken til tilkoblingen godtas. Det er også port-monitorens svartid, så eksisterende kriterier, varsler og diagrammer som bruker svartiden, fortsetter å virke.
 
 Når målet er en IP-adresse, er det ikke noe DNS-oppslag, så den fasen utelates. Sjekkresultater fra før fasetidene fantes, viser bare den totale tilkoblingstiden.
 
 ## Overvåkingskriterier
 
-Kriterier avgjør når porten regnes som tilkoblet, redusert eller frakoblet, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium sjekker ett eller flere filtre:
+Kriterier avgjør når porten regnes som tilkoblet, redusert eller offline, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium sjekker ett eller flere filtre:
 
 | Filter | Betingelser | Hva det sjekker |
 | --- | --- | --- |
-| **Is Online** | **Sann**, **Usann** | Om porten godtok en tilkobling. |
+| **Er tilkoblet** | **Sann**, **Usann** | Om porten godtok en tilkobling. |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Hele tilkoblingstiden, inkludert DNS-oppslaget for et vertsnavn. |
-| **Port DNS Lookup Time (in ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | DNS-oppslaget før det første TCP-forsøket. Det har ingen verdi når målet er en IP-adresse. |
-| **Port TCP Connect Time (in ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Fra det første TCP-forsøket til tilkoblingen godtas, inkludert bytte mellom IPv6 og IPv4. |
-| **Is Request Timeout** | **Sann**, **Usann** | Om DNS-oppslaget eller TCP-tilkoblingen gikk over tidsavbruddet ved hvert forsøk. |
+| **DNS-oppslagstid for port (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | DNS-oppslaget før det første TCP-forsøket. Det har ingen verdi når målet er en IP-adresse. |
+| **TCP-tilkoblingstid for port (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Fra det første TCP-forsøket til tilkoblingen godtas, inkludert bytte mellom IPv6 og IPv4. |
+| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om DNS-oppslaget eller TCP-tilkoblingen gikk over tidsavbruddet ved hvert forsøk. |
 
 Et kriterium for DNS-oppslagstid har ingenting å evaluere når målet er en IP-adresse. For kriterier som må virke med både vertsnavn og IP-adresser, bruker du totaltiden eller TCP-tilkoblingstiden.
 
@@ -122,24 +122,26 @@ Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvar
 
 En ny port-monitor starter med to kriterier:
 
-- **Frakoblet** — porten godtar ikke en tilkobling etter alle nye forsøk. Monitoren merkes som **Frakoblet**, og en hendelse kalt "_monitor name_ is offline" opprettes. Hendelsen løser seg selv når porten godtar tilkoblinger igjen.
+- **Offline** — porten godtar ikke en tilkobling etter alle nye forsøk. Monitoren merkes som **Offline**, og en hendelse kalt "_monitornavn_ er offline" opprettes. Hendelsen løser seg selv når porten godtar tilkoblinger igjen.
 - **Oppe** — porten godtar en tilkobling. Monitoren merkes som **I drift**.
 
 Kriterier sjekkes fra topp til bunn, og det første som samsvarer, avgjør hva som skjer. Når ingen samsvarer, viser monitoren standardstatusen sin: **I drift**, med mindre du velger en annen under **Flere felt** under kriteriene.
 
 ### Evaluering over en tidsperiode
 
-**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under et filter, som tilbys for **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** og **Is Request Timeout**. Slå den på for å vurdere et vindu av tidligere sjekker i stedet for bare den siste: velg en aggregering under **Evaluer** og et vindu fra 2 til 60 minutter under **For de siste (i minutter)**.
+**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under et filter, som tilbys for **Er tilkoblet**, **Total Connection Time (DNS + TCP) (in ms)**, **DNS-oppslagstid for port (i ms)**, **TCP-tilkoblingstid for port (i ms)** og **Er tidsavbrudd for forespørsel**. Slå den på for å vurdere et vindu av tidligere sjekker i stedet for bare den siste: velg en aggregering under **Evaluer** og et vindu fra 2 minutter til 24 timer under **For de siste**.
 
 | Aggregering | Samsvarer når |
 | --- | --- |
-| **Gjennomsnitt**, **Sum**, **Maximum Value**, **Minimum Value** | Den verdien over vinduet oppfyller betingelsen. Bare numeriske filtre. |
-| **All Values** | Hver sjekk i vinduet oppfyller betingelsen. |
-| **Any Value** | Minst én sjekk i vinduet oppfyller betingelsen. |
+| **Gjennomsnitt**, **Sum**, **Maksimumsverdi**, **Minimumsverdi**, **Persentil** | Den verdien over vinduet oppfyller betingelsen, for eksempel p95-responstiden. Bare numeriske filtre. |
+| **Alle verdier** | Hver sjekk i vinduet oppfyller betingelsen. |
+| **Minst én verdi** | Minst én sjekk i vinduet oppfyller betingelsen. |
+| **Antall**, **Prosentandel**, **Statusskifter** | Hvor mange sjekker som oppfylte betingelsen, andelen deres, eller hvor ofte de skiftet mellom å oppfylle den og ikke, sammenlignes med tallet som er satt under. |
+| **Forrige sjekk** | Denne sjekken sammenlignet med sondens forrige sjekk, slik det er satt under **Endring fra forrige sjekk**: for eksempel en svartid som ligger mer enn 50 % over den. Et filter som er sant eller usant, slår til ved sjekken som begynte å oppfylle betingelsen. |
 
-**All Values** samsvarer først når vinduet faktisk er dekket av data. En monitor som nettopp er opprettet, eller en der sjekkene sluttet å bli registrert, har ikke nok historikk til å si noe om de siste N minuttene, så kriteriet venter i stedet for å samsvare på den ene målingen det har. **Any Value** er innstillingen for "si fra med en gang én enkelt sjekk overskrider grensen" og utløses fortsatt umiddelbart.
+**Alle verdier** samsvarer først når vinduet faktisk er dekket av data. En monitor som nettopp er opprettet, eller en der sjekkene sluttet å bli registrert, har ikke nok historikk til å si noe om de siste N minuttene, så kriteriet venter i stedet for å samsvare på den ene målingen det har. **Minst én verdi** er innstillingen for "si fra med en gang én enkelt sjekk overskrider grensen" og utløses fortsatt umiddelbart.
 
-**Is Request Timeout** er ikke et tall OneUptime registrerer. OneUptime registrerer derfor om filteret slo til ved hver sjekk, og vurderer vinduet ut fra den registreringen med **All Values** eller **Any Value**.
+**Er tidsavbrudd for forespørsel** er ikke et tall OneUptime registrerer. OneUptime registrerer derfor om filteret slo til ved hver sjekk, og vurderer vinduet ut fra den registreringen med **Alle verdier** eller **Minst én verdi**. Eller OneUptime teller den med **Antall**, **Prosentandel** eller **Statusskifter**. Med **Forrige sjekk** slår filteret til ved sjekken der det begynte å slå til.
 
 Gjør vinduet lengre enn overvåkingsintervallet, slik at det rommer flere sjekker: en monitor som sjekkes hvert 5. minutt, har bare én sjekk i et vindu på 5 minutter.
 
@@ -155,20 +157,20 @@ Gjør vinduet lengre enn overvåkingsintervallet, slik at det rommer flere sjekk
 
 | Mål | Filter | Betingelse | Verdi |
 | --- | --- | --- | --- |
-| Frakoblet når porten er lukket | **Is Online** | **Usann** | — |
+| Offline når porten er lukket | **Er tilkoblet** | **Usann** | — |
 | Varsle når tilkoblingen går tregt | **Total Connection Time (DNS + TCP) (in ms)** | **Større enn** | `500` |
 | Merk tjenesten som redusert når den kobler til tregt | **Total Connection Time (DNS + TCP) (in ms)** | **Større enn** | `200` |
-| Varsle når DNS er treg | **Port DNS Lookup Time (in ms)** | **Større enn** | `100` |
-| Varsle når TCP-håndtrykket er tregt | **Port TCP Connect Time (in ms)** | **Større enn** | `250` |
+| Varsle når DNS er treg | **DNS-oppslagstid for port (i ms)** | **Større enn** | `100` |
+| Varsle når TCP-håndtrykket er tregt | **TCP-tilkoblingstid for port (i ms)** | **Større enn** | `250` |
 
 ## Feilsøking
 
-:::details Tjenesten kjører, men monitoren sier frakoblet
-Sonden kunne ikke åpne en tilkobling: en brannmur dropper den, tjenesten lytter bare på et privat grensesnitt, eller porten er feil. Hendelsens rotårsak og **Overvåkingslogger** på monitoren viser feilen, og **Network Path at Time of Failure** viser hvor langt ruten kom. Slipp sondene gjennom brannmuren, eller bruk en [egendefinert sonde](/docs/probe/custom-probe) inne i nettverket.
+:::details Tjenesten kjører, men monitoren sier offline
+Sonden kunne ikke åpne en tilkobling: en brannmur dropper den, tjenesten lytter bare på et privat grensesnitt, eller porten er feil. Hendelsens rotårsak og **Overvåkingslogger** på monitoren viser feilen, og **Nettverksbane på feiltidspunktet** viser hvor langt ruten kom. Slipp sondene gjennom brannmuren, eller bruk en [egendefinert sonde](/docs/probe/custom-probe) inne i nettverket.
 :::
 
 :::details DNS-oppslagstiden er alltid tom
-Målet er en IP-adresse, så det er ingenting å slå opp. Bruk heller **Total Connection Time (DNS + TCP) (in ms)** eller **Port TCP Connect Time (in ms)**.
+Målet er en IP-adresse, så det er ingenting å slå opp. Bruk heller **Total Connection Time (DNS + TCP) (in ms)** eller **TCP-tilkoblingstid for port (i ms)**.
 :::
 
 :::details Jeg må sjekke en UDP-tjeneste
@@ -178,8 +180,8 @@ Port-monitorer åpner bare TCP-tilkoblinger. For en DNS-server bruker du en [DNS
 ## Neste steg
 
 :::cards
-- [Ping-overvåking](/docs/monitor/ping-monitor): Sjekk at selve verten kan nås.
-- [SSL-sertifikat-overvåking](/docs/monitor/ssl-certificate-monitor): Sjekk sertifikatet på en TLS-port.
-- [Databasehelse-overvåking](/docs/monitor/database-health-monitor): Gå videre enn en åpen port, og følg med på en databases helse.
-- [Egendefinerte probes](/docs/probe/custom-probe): Sjekk porter på ditt eget nettverk.
+- [Ping-monitor](/docs/monitor/ping-monitor): Sjekk at selve verten kan nås.
+- [SSL-sertifikat-monitor](/docs/monitor/ssl-certificate-monitor): Sjekk sertifikatet på en TLS-port.
+- [Databasehelse-monitor](/docs/monitor/database-health-monitor): Gå videre enn en åpen port, og følg med på en databases helse.
+- [Egendefinerte sonder](/docs/probe/custom-probe): Sjekk porter på ditt eget nettverk.
 :::

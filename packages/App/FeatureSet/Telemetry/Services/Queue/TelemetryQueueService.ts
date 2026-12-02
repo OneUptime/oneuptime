@@ -1,12 +1,19 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
-import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "Common/Server/Infrastructure/Queue";
+import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import { JSONObject } from "Common/Types/JSON";
 import OneUptimeDate from "Common/Types/Date";
 import logger from "Common/Server/Utils/Logger";
 import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
+import WebhookVerificationProvider from "Common/Types/Monitor/IncomingMonitor/WebhookVerificationProvider";
+import { IncomingRequestSecretProblem } from "Common/Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
+import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import OtelPayloadDecoder, {
   OtelPayloadEncoding,
   OtelPayloadFormat,
@@ -14,8 +21,37 @@ import OtelPayloadDecoder, {
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
-import IncomingRequestLatestPayloadStore from "../../Utils/IncomingRequestLatestPayloadStore";
+import IncomingRequestPendingStore, {
+  PushedIncomingRequest,
+} from "../../Utils/IncomingRequestPendingStore";
+import NetworkDevicePollLatestStore from "../../Utils/NetworkDevicePollLatestStore";
+import SnmpTrapPendingStore from "../../Utils/SnmpTrapPendingStore";
 import { INCOMING_REQUEST_INGEST_COALESCE_ENABLED } from "../../Config";
+import TelemetryIngestAttributionSettings from "Common/Server/Utils/Telemetry/TelemetryIngestAttributionSettings";
+import TelemetryIngestionBudget, {
+  TelemetryIngestionBudgetAdmission,
+  TelemetryIngestionBudgetAdmissionMode,
+  TelemetryIngestionBudgetCharge,
+  TelemetryIngestionBudgetJobCharge,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
+import {
+  measureParsedTelemetryIngestBody,
+  measureRawTelemetryIngestBody,
+  TelemetryIngestBodySize,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetSignal,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+  TelemetryIngestSheddingSignal,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
+import {
+  ProductAnalyticsParsedEvent,
+  ProductAnalyticsParsedMetric,
+  ProductAnalyticsWireContext,
+} from "Common/Types/Rum/ProductAnalyticsEvents";
 
 export enum TelemetryType {
   Logs = "logs",
@@ -28,17 +64,31 @@ export enum TelemetryType {
   ProbeIngest = "probe-ingest",
   ServerMonitorIngest = "server-monitor-ingest",
   IncomingRequestIngest = "incoming-request-ingest",
+  /*
+   * A monitor's waiting Incoming Requests (IncomingRequestPendingStore). A
+   * type of its own, so a worker of an earlier release, which would read
+   * one as a request to evaluate, hands it back to the queue instead.
+   */
+  IncomingRequestPending = "incoming-request-pending",
   TelemetryMonitorEvaluation = "telemetry-monitor-evaluation",
   KubernetesCostIngest = "kubernetes-cost-ingest",
   SessionReplay = "session-replay",
+  ProductAnalyticsEvents = "product-analytics-events",
 }
 
 export type ProbeIngestJobType =
   | "probe-response"
+  | "probe-response-batch"
   | "monitor-test"
   | "incoming-email"
   | "snmp-trap"
-  | "network-device-walk";
+  | "network-device-walk"
+  // A device's newest poll, from NetworkDevicePollLatestStore.
+  | "network-device-poll"
+  // A sender's waiting traps, from SnmpTrapPendingStore.
+  | "snmp-trap-batch"
+  // A sweep-dispatched monitor evaluation fanned out onto QueueName.MonitorIngest (#11746).
+  | "monitor-sweep-evaluation";
 
 /*
  * Every kind of probe ingest this release processes. A kind a newer release
@@ -49,10 +99,14 @@ export type ProbeIngestJobType =
  */
 const PROBE_INGEST_JOB_TYPES: Record<ProbeIngestJobType, true> = {
   "probe-response": true,
+  "probe-response-batch": true,
   "monitor-test": true,
   "incoming-email": true,
   "snmp-trap": true,
   "network-device-walk": true,
+  "network-device-poll": true,
+  "snmp-trap-batch": true,
+  "monitor-sweep-evaluation": true,
 };
 
 export function isKnownProbeIngestJobType(
@@ -66,6 +120,113 @@ export function isKnownProbeIngestJobType(
 
 export function isKnownTelemetryType(type: unknown): type is TelemetryType {
   return Object.values(TelemetryType).includes(type as TelemetryType);
+}
+
+/*
+ * DEDICATED QUEUE ISOLATION (#11744, #9237).
+ *
+ * Monitoring ingest, scheduled telemetry monitor evaluations, session replay,
+ * and bulk OTLP telemetry each route to their own BullMQ queue with dedicated
+ * worker concurrency pools:
+ *   - QueueName.MonitorIngest: ProbeIngest (single + batch + tests + traps +
+ *     device polls + incoming email), ServerMonitorIngest, IncomingRequest*
+ *   - QueueName.TelemetryMonitorEvaluation: TelemetryMonitorEvaluation
+ *   - QueueName.SessionReplay: SessionReplay (native BullMQ concurrency)
+ *   - QueueName.Telemetry: pure bulk OTLP/logs/traces/metrics/profiles/syslog/
+ *     fluent/security/k8s-cost/product-analytics — no priority ZSET overhead!
+ *
+ * Previously every type shared QueueName.Telemetry with priority: 10 on bulk
+ * telemetry so monitoring went first (#11131), which still let slow ClickHouse
+ * reads or parked SessionReplay handlers occupy shared TELEMETRY_CONCURRENCY
+ * slots and forced every bulk OTLP job through a single Valkey ZSET.
+ */
+const IS_BULK_TELEMETRY: Record<TelemetryType, boolean> = {
+  [TelemetryType.Logs]: true,
+  [TelemetryType.Traces]: true,
+  [TelemetryType.Metrics]: true,
+  [TelemetryType.Profiles]: true,
+  [TelemetryType.Syslog]: true,
+  [TelemetryType.FluentLogs]: true,
+  [TelemetryType.SecurityEvents]: true,
+  [TelemetryType.KubernetesCostIngest]: true,
+  [TelemetryType.SessionReplay]: true,
+  [TelemetryType.ProductAnalyticsEvents]: true,
+  // A probe's monitor result or test, SNMP trap, device poll, incoming email.
+  [TelemetryType.ProbeIngest]: false,
+  [TelemetryType.ServerMonitorIngest]: false,
+  // Incoming requests: heartbeats and webhooks a monitor waits for.
+  [TelemetryType.IncomingRequestIngest]: false,
+  [TelemetryType.IncomingRequestPending]: false,
+  [TelemetryType.TelemetryMonitorEvaluation]: false,
+};
+
+export function isBulkTelemetryType(type: TelemetryType): boolean {
+  return IS_BULK_TELEMETRY[type] === true;
+}
+
+/*
+ * Exhaustive routing table so adding a new TelemetryType without assigning it
+ * to a dedicated queue fails compilation.
+ */
+const QUEUE_KEY_BY_TELEMETRY_TYPE: Record<
+  TelemetryType,
+  "Telemetry" | "MonitorIngest" | "TelemetryMonitorEvaluation" | "SessionReplay"
+> = {
+  [TelemetryType.Logs]: "Telemetry",
+  [TelemetryType.Traces]: "Telemetry",
+  [TelemetryType.Metrics]: "Telemetry",
+  [TelemetryType.Profiles]: "Telemetry",
+  [TelemetryType.Syslog]: "Telemetry",
+  [TelemetryType.FluentLogs]: "Telemetry",
+  [TelemetryType.SecurityEvents]: "Telemetry",
+  [TelemetryType.KubernetesCostIngest]: "Telemetry",
+  [TelemetryType.ProductAnalyticsEvents]: "Telemetry",
+  [TelemetryType.SessionReplay]: "SessionReplay",
+  [TelemetryType.ProbeIngest]: "MonitorIngest",
+  [TelemetryType.ServerMonitorIngest]: "MonitorIngest",
+  [TelemetryType.IncomingRequestIngest]: "MonitorIngest",
+  [TelemetryType.IncomingRequestPending]: "MonitorIngest",
+  [TelemetryType.TelemetryMonitorEvaluation]: "TelemetryMonitorEvaluation",
+};
+
+/*
+ * Resolves the target BullMQ queue for a telemetry job type. Reads from the
+ * live QueueName enum so Valkey integration tests that rename QueueName entries
+ * route into their isolated test queues, with a literal fallback for partial
+ * unit-test mocks.
+ */
+export function getQueueNameForTelemetryType(type: TelemetryType): QueueName {
+  const key:
+    | "Telemetry"
+    | "MonitorIngest"
+    | "TelemetryMonitorEvaluation"
+    | "SessionReplay"
+    | undefined = QUEUE_KEY_BY_TELEMETRY_TYPE[type];
+
+  switch (key) {
+    case "MonitorIngest":
+      return QueueName.MonitorIngest ?? ("MonitorIngest" as QueueName);
+    case "TelemetryMonitorEvaluation":
+      return (
+        QueueName.TelemetryMonitorEvaluation ??
+        ("TelemetryMonitorEvaluation" as QueueName)
+      );
+    case "SessionReplay":
+      return QueueName.SessionReplay ?? ("SessionReplay" as QueueName);
+    case "Telemetry":
+    default:
+      return QueueName.Telemetry ?? ("Telemetry" as QueueName);
+  }
+}
+
+/*
+ * Pure bulk queues no longer share a queue with monitoring work, so jobs are
+ * enqueued onto standard O(1) BullMQ wait lists without priority ZSET overhead.
+ */
+export function getTelemetryJobPriority(
+  _type: TelemetryType,
+): number | undefined {
+  return undefined;
 }
 
 export interface IncomingEmailJobData {
@@ -115,6 +276,18 @@ export interface ProbeIngestJobData {
    * authenticated with - so it is read the same way.
    */
   probeMonitorResponse?: JSONObject | undefined;
+  /*
+   * For probe-response-batch: { probeId, probeMonitorResponses }, carrying a
+   * bounded batch of check results sent together via POST
+   * /probe/response/ingest-batch (#11744). `probeId` is the authenticated
+   * sender stamped by the route.
+   */
+  probeMonitorResponses?:
+    | {
+        probeId: string;
+        probeMonitorResponses: Array<JSONObject>;
+      }
+    | undefined;
   testId?: string | undefined;
   // For incoming-email
   incomingEmail?: IncomingEmailJobData | undefined;
@@ -137,6 +310,44 @@ export interface ProbeIngestJobData {
    * `isOnline` / `snmpResponse` is always present here.
    */
   networkDeviceWalk?: JSONObject | undefined;
+  /*
+   * For network-device-poll: whose newest poll to process. The poll itself
+   * is in NetworkDevicePollLatestStore; `pollId` is the one that queued the
+   * job, which a newer poll of the device may have replaced.
+   */
+  networkDevicePoll?:
+    | {
+        probeId: string;
+        networkDeviceId: string;
+        pollId: string;
+      }
+    | undefined;
+  /*
+   * For snmp-trap-batch: whose waiting traps to process. The traps are in
+   * SnmpTrapPendingStore.
+   */
+  snmpTrapBatch?:
+    | {
+        probeId: string;
+        sourceIpAddress: string;
+      }
+    | undefined;
+  /*
+   * For monitor-sweep-evaluation: a heartbeat / server / probe-status sweep
+   * check fanned out via QueueName.MonitorIngest (#11746).
+   */
+  monitorSweepEvaluation?: MonitorSweepEvaluationJobData | undefined;
+}
+
+export interface MonitorSweepEvaluationJobData {
+  kind:
+    | "incoming-request"
+    | "incoming-email"
+    | "server-monitor"
+    | "probe-status";
+  monitorId: string;
+  projectId: string;
+  payload?: JSONObject | undefined;
 }
 
 export interface ServerMonitorIngestJobData {
@@ -153,19 +364,66 @@ export interface IncomingRequestIngestJobData {
   ingestionTimestamp: Date;
   receivedViaProbeId?: string | undefined;
   /*
-   * Set only when the request was queued with same-monitor coalescing: its id
-   * in IncomingRequestLatestPayloadStore. It tells the worker to evaluate the
-   * monitor's newest stored request, which may be newer than this copy. The
-   * copy stays on the job for workers that predate the store (a rolling
-   * deploy) and for jobs queued with coalescing off.
+   * The SHA-256 of each incoming request secret the request presented, for
+   * its project's secret requirement (IncomingRequestSecretGate). The secret
+   * itself never reaches the queue: the endpoint takes X-OneUptime-Secret off
+   * the request. Absent on a job queued before the requirement existed; the
+   * worker then reads what the headers carry.
+   */
+  presentedSecretHashes?: Array<string> | undefined;
+  /*
+   * Why a signature the request presented was not accepted (issue #8500),
+   * for a request the endpoint let through anyway: its project does not
+   * require a secret yet. The monitor's record then says a wrong or expired
+   * signature came, not that nothing did. A signature that was accepted is
+   * in presentedSecretHashes instead, as the secret that made it.
+   */
+  signatureProblem?: IncomingRequestSecretProblem | undefined;
+  /*
+   * The service whose verification handshake the endpoint answered this
+   * request as (IncomingMonitorRequest.answeredVerification). Absent for any
+   * other request, and on a job queued before handshakes were answered.
+   */
+  answeredVerification?: WebhookVerificationProvider | undefined;
+  /*
+   * Set only on a job an earlier release queued with same-monitor
+   * coalescing: its id in IncomingRequestLatestPayloadStore, the one slot
+   * that release kept the monitor's newest request in. It tells the worker
+   * to evaluate that slot's request, which may be newer than this copy. This
+   * release keeps every request instead (IncomingRequestPendingStore) and
+   * queues an IncomingRequestPending job, so only jobs queued during an
+   * upgrade carry it.
    */
   coalescedPayloadId?: string | undefined;
 }
 
+/*
+ * Which monitor's waiting requests to work through: the hash of its secret
+ * key, which names its list in IncomingRequestPendingStore. The requests,
+ * secret key included, are in the list, not on the job.
+ */
+export interface IncomingRequestPendingJobData {
+  secretKeyHash: string;
+}
+
+/*
+ * One telemetry monitor's check, as the scheduler queues it
+ * (MonitorTelemetryMonitor). Its dates arrive as the ISO text the queue
+ * keeps them in.
+ */
 export interface TelemetryMonitorEvaluationJobData {
   monitorId: string;
   projectId?: string | undefined;
-  queuedAt: Date;
+  queuedAt: Date | string;
+  /*
+   * When the check was due: the end of the window it judges, however late
+   * it runs - its workers were busy, a refused job was queued by the next
+   * run, a failed one was tried again - so a monitor's windows follow on
+   * from one another exactly (issue #11248). A job queued before this was
+   * carried has none: its window ends when it was queued (queuedAt), which
+   * the scheduler does at the moment the check is due.
+   */
+  dueAt?: Date | string | undefined;
 }
 
 export interface KubernetesCostIngestJobData {
@@ -201,6 +459,27 @@ export interface SessionReplayIngestJobData {
 
   /* Best-effort viewer geography source. Never stored; only the country is. */
   countryCode: string;
+}
+
+/*
+ * One product analytics batch (issue #6444, part two), already parsed and
+ * judged by the route: its events and metric points on the server's clock,
+ * the application it was gated against, and the signed-in user's key - the
+ * one-way HMAC, never the reference, which does not leave the request.
+ */
+export interface ProductAnalyticsEventsJobData {
+  projectId: string;
+  rumApplicationId: string;
+  batchId: string;
+  receivedAtUnixMs: number;
+  countryCode: string;
+  sessionId: string;
+  visitorId: string;
+  identifiedUserKey: string;
+  userProperties: Record<string, string>;
+  context: ProductAnalyticsWireContext;
+  events: Array<ProductAnalyticsParsedEvent>;
+  metrics: Array<ProductAnalyticsParsedMetric>;
 }
 
 export interface TelemetryIngestJobData {
@@ -253,13 +532,60 @@ export interface TelemetryIngestJobData {
    * seeing it in a failed-job listing grants no access.
    */
   pinnedServiceName?: string;
+  /*
+   * Set only for a job a Mobile ingestion key admitted (issue #6457): the
+   * worker keeps only a mobile app's own resource attributes and files the
+   * batch as the pinned app's mobile RUM (PinRumClientResource), so a key
+   * copied out of an app can write nothing else. Carried on the job for the
+   * same reason as pinnedServiceName: the payload is decoded in the worker.
+   */
+  isMobileKey?: true;
+  /*
+   * The same for a job a Browser ingestion key admitted (issue #10539): the
+   * worker keeps only a web page's own resource attributes and files the
+   * batch as the page's browser RUM, so a key copied out of a page - its
+   * Origin header is any a script likes - cannot file telemetry under a
+   * host, a cluster, a cloud resource, a database or a backend service. A
+   * flag of its own rather than a kind beside isMobileKey, so a worker of
+   * the release before, during a rolling upgrade, still files a Mobile
+   * key's batch as it always did.
+   */
+  isBrowserKey?: true;
+  /*
+   * Set only when the body was counted against an ingestion budget at an
+   * estimate - a compressed OTLP/HTTP body, sized from its own header
+   * (TelemetryIngestBodySize) - so the worker, once it has inflated the
+   * body, adds the difference to the day it was counted on
+   * (TelemetryIngestionBudget.reconcile). Absent on every other job.
+   */
+  ingestionBudgetCharge?: TelemetryIngestionBudgetJobCharge;
+  /*
+   * The size an ingestion budget counts the batch at, when it is not the
+   * size of the body the worker reads back: an OTLP/gRPC export's protobuf
+   * size (the worker holds the export as JSON), or the size a Fluent or
+   * syslog request arrived at, before its handler reshaped it (#10102, set
+   * only for a project whose batches are attributed). The worker shares it
+   * out over the batch's resources (TelemetryIngestAttribution). Absent on
+   * every other job, whose decoded body is that size.
+   */
+  ingestBytes?: number;
   ingestionTimestamp: Date;
+  /*
+   * Set when a worker handed the job back to the queue after it had begun
+   * it - its rows held while ClickHouse refused them, when that worker shut
+   * down (ProcessTelemetry). That run counted the batch against its budget
+   * and its resources, so the next run must not count it again. A hand-back
+   * uses none of the job's attempts, so attemptsMade cannot say so.
+   */
+  wasHandedBack?: boolean;
   // ProbeIngest-specific
   probeIngest?: ProbeIngestJobData;
   // ServerMonitorIngest-specific
   serverMonitorIngest?: ServerMonitorIngestJobData;
   // IncomingRequestIngest-specific
   incomingRequestIngest?: IncomingRequestIngestJobData;
+  // IncomingRequestPending-specific
+  incomingRequestPending?: IncomingRequestPendingJobData;
   // TelemetryMonitorEvaluation-specific
   telemetryMonitorEvaluation?: TelemetryMonitorEvaluationJobData;
   // KubernetesCostIngest-specific
@@ -271,6 +597,8 @@ export interface TelemetryIngestJobData {
    * leave every staged blob to expire on its own 6-hour TTL.
    */
   sessionReplayIngest?: SessionReplayIngestJobData;
+  // ProductAnalyticsEvents-specific
+  productAnalyticsEvents?: ProductAnalyticsEventsJobData;
 }
 
 // Legacy interfaces for backward compatibility
@@ -323,6 +651,153 @@ const PRODUCT_TYPE_BY_TELEMETRY_TYPE: Partial<
   [TelemetryType.Metrics]: ProductType.Metrics,
   [TelemetryType.Profiles]: ProductType.Profiles,
 };
+
+/*
+ * The ingestion budget signal each queued telemetry type counts against.
+ * Syslog and Fluent batches are logs; every type not listed (probe results,
+ * monitor evaluations, Kubernetes cost, session replay, which has budgets of
+ * its own) is not budgeted.
+ */
+const BUDGET_SIGNAL_BY_TELEMETRY_TYPE: Partial<
+  Record<TelemetryType, TelemetryIngestionBudgetSignal>
+> = {
+  [TelemetryType.Logs]: ProductType.Logs,
+  [TelemetryType.Syslog]: ProductType.Logs,
+  [TelemetryType.FluentLogs]: ProductType.Logs,
+  [TelemetryType.Traces]: ProductType.Traces,
+  [TelemetryType.Metrics]: ProductType.Metrics,
+  [TelemetryType.Profiles]: ProductType.Profiles,
+  [TelemetryType.SecurityEvents]: ProductType.SecurityEvents,
+};
+
+export const getTelemetryIngestionBudgetSignalForTelemetryType: (
+  type: TelemetryType,
+) => TelemetryIngestionBudgetSignal | null = (
+  type: TelemetryType,
+): TelemetryIngestionBudgetSignal | null => {
+  return BUDGET_SIGNAL_BY_TELEMETRY_TYPE[type] ?? null;
+};
+
+/*
+ * The ingest-shedding signal each bulk telemetry type maps to, including
+ * SessionReplay, ProductAnalyticsEvents, and KubernetesCostIngest (#11744).
+ * Monitoring types map to null and are never shed.
+ */
+const SHEDDING_SIGNAL_BY_TELEMETRY_TYPE: Partial<
+  Record<TelemetryType, TelemetryIngestSheddingSignal>
+> = {
+  ...BUDGET_SIGNAL_BY_TELEMETRY_TYPE,
+  [TelemetryType.SessionReplay]: ProductType.SessionReplay,
+  [TelemetryType.ProductAnalyticsEvents]: "product-analytics-events",
+  [TelemetryType.KubernetesCostIngest]: "kubernetes-cost",
+};
+
+export const getTelemetryIngestSheddingSignalForTelemetryType: (
+  type: TelemetryType,
+) => TelemetryIngestSheddingSignal | null = (
+  type: TelemetryType,
+): TelemetryIngestSheddingSignal | null => {
+  return SHEDDING_SIGNAL_BY_TELEMETRY_TYPE[type] ?? null;
+};
+
+export interface TelemetryIngestionBudgetEnqueueDecision {
+  // false: the budget is used up and the batch is dropped, not queued.
+  isAdmitted: boolean;
+  // What the job carries for the worker to settle, when anything.
+  jobCharge?: TelemetryIngestionBudgetJobCharge | undefined;
+}
+
+/*
+ * Count a batch against its project's ingestion budget as it is queued -
+ * once, whoever produced it:
+ *
+ *   - a request the ingest middleware or the gRPC server already admitted
+ *     carries its charge (null when nothing was counted), and is not
+ *     counted again;
+ *   - one they checked without sizing (Pyroscope) is counted now, at the
+ *     size it is stored with;
+ *   - one that passed no gate - MQTT, the cloud streams, OneUptime's own
+ *     collectors - is decided here. Its sender cannot be answered, so over a
+ *     used-up budget it is dropped (and counted as dropped), and no
+ *     per-second rate applies: a burst over one would only be lost.
+ *
+ * Exported for tests.
+ */
+export async function admitToTelemetryIngestionBudget(data: {
+  req: Partial<TelemetryRequest>;
+  signal: TelemetryIngestionBudgetSignal;
+  measure: () => TelemetryIngestBodySize;
+}): Promise<TelemetryIngestionBudgetEnqueueDecision> {
+  const charge: TelemetryIngestionBudgetCharge | null | undefined =
+    data.req.telemetryIngestionBudgetCharge;
+
+  // A gate already decided it and counted nothing: no budget was in force.
+  if (charge === null) {
+    return { isAdmitted: true };
+  }
+
+  /*
+   * The job carries what was counted when the worker has something to do
+   * with it: settle a size counted at an estimate, or - for a project with
+   * team or label budgets (#6386) - take back what one of them drops, so it
+   * is not counted against the project's budget too. One lookup in an
+   * in-process set, refreshed once a minute.
+   */
+  const toDecision: (
+    counted: TelemetryIngestionBudgetCharge | null | undefined,
+  ) => Promise<TelemetryIngestionBudgetEnqueueDecision> = async (
+    counted: TelemetryIngestionBudgetCharge | null | undefined,
+  ): Promise<TelemetryIngestionBudgetEnqueueDecision> => {
+    if (!counted || counted.isPending) {
+      return { isAdmitted: true };
+    }
+
+    const carries: boolean =
+      !counted.isExact ||
+      (
+        await TelemetryIngestAttributionSettings.getTeamLabelBudgetProjects()
+      ).has(counted.projectId);
+
+    return {
+      isAdmitted: true,
+      jobCharge: carries
+        ? TelemetryIngestionBudget.toJobCharge(counted)
+        : undefined,
+    };
+  };
+
+  if (charge && !charge.isPending) {
+    return toDecision(charge);
+  }
+
+  if (charge && charge.isPending) {
+    return toDecision(
+      await TelemetryIngestionBudget.chargePending({
+        charge: charge,
+        size: data.measure(),
+      }),
+    );
+  }
+
+  if (!data.req.projectId) {
+    return { isAdmitted: true };
+  }
+
+  const admission: TelemetryIngestionBudgetAdmission =
+    await TelemetryIngestionBudget.admit({
+      projectId: data.req.projectId,
+      signal: data.signal,
+      ingestionKeyPolicy: data.req.ingestionKeyPolicy ?? null,
+      mode: TelemetryIngestionBudgetAdmissionMode.Drop,
+      measure: data.measure,
+    });
+
+  if (admission.refusal) {
+    return { isAdmitted: false };
+  }
+
+  return toDecision(admission.charge);
+}
 
 /*
  * The complete set of request headers that worker-side telemetry code
@@ -501,6 +976,22 @@ export default class TelemetryQueueService {
         ingestionTimestamp: OneUptimeDate.getCurrentDate(),
       };
 
+      /*
+       * The size a budget counts the batch at, where the worker could not
+       * measure it from the body it reads back (an OTLP/gRPC export's
+       * protobuf size): what the worker shares out over its resources.
+       */
+      const ingestBytes: unknown = (req as TelemetryRequest)
+        .telemetryIngestBytes;
+
+      if (
+        typeof ingestBytes === "number" &&
+        Number.isFinite(ingestBytes) &&
+        ingestBytes >= 0
+      ) {
+        jobData.ingestBytes = Math.floor(ingestBytes);
+      }
+
       const isRawBuffer: boolean =
         Buffer.isBuffer(req.body) || req.body instanceof Uint8Array;
       const isOtelType: boolean = OTEL_TELEMETRY_TYPES.includes(type);
@@ -544,16 +1035,100 @@ export default class TelemetryQueueService {
         jobData.pinnedServiceName = pinnedServiceName;
       }
 
+      /*
+       * A Mobile key writes only its app's mobile RUM (issue #6457), and a
+       * Browser key only its page's browser RUM (issue #10539). Every OTel
+       * job they make is marked, the ones the Sentry endpoint queues for a
+       * Browser key's envelopes among them (CompatibleIngestService).
+       */
+      if (
+        isOtelType &&
+        ingestionKeyPolicy?.keyType === TelemetryIngestionKeyType.Mobile
+      ) {
+        jobData.isMobileKey = true;
+      }
+
+      if (
+        isOtelType &&
+        ingestionKeyPolicy?.keyType === TelemetryIngestionKeyType.Browser
+      ) {
+        jobData.isBrowserKey = true;
+      }
+
+      const budgetSignal: TelemetryIngestionBudgetSignal | null =
+        getTelemetryIngestionBudgetSignalForTelemetryType(type);
+
+      /*
+       * A project far ahead of the workers, or a queue nearly full for
+       * everyone (TelemetryIngestShedding, 2026-11-27): refused before
+       * anything is stored for it, whichever producer made the batch. The
+       * HTTP and gRPC ingest refuse it before it gets here; this is for the
+       * rest - MQTT, the cloud streams, the compatible endpoints,
+       * OneUptime's own collectors - which answer a TooManyRequests as they
+       * answer a queue that cannot take the batch.
+       */
+      if (budgetSignal) {
+        const shed: TelemetryIngestionBudgetRefusal | null =
+          TelemetryIngestShedding.getRefusal({
+            projectId: req.projectId,
+            signal: budgetSignal,
+          });
+
+        if (shed) {
+          throw new TelemetryIngestShedError(shed);
+        }
+      }
+
+      /*
+       * Count the batch against its ingestion budget before anything is
+       * stored for it, so a batch dropped over a used-up budget costs no
+       * Redis body and no job. Measured lazily: a project without a budget
+       * is never measured at all.
+       */
+      const admitToBudget: (
+        measure: () => TelemetryIngestBodySize,
+      ) => Promise<boolean> = async (
+        measure: () => TelemetryIngestBodySize,
+      ): Promise<boolean> => {
+        if (!budgetSignal) {
+          return true;
+        }
+
+        const decision: TelemetryIngestionBudgetEnqueueDecision =
+          await admitToTelemetryIngestionBudget({
+            req: req as Partial<TelemetryRequest>,
+            signal: budgetSignal,
+            measure: measure,
+          });
+
+        if (decision.jobCharge) {
+          jobData.ingestionBudgetCharge = decision.jobCharge;
+        }
+
+        if (!decision.isAdmitted) {
+          logger.debug(
+            `Dropped a ${type} batch for project ${req.projectId?.toString()}: its ingestion budget is used up.`,
+          );
+        }
+
+        return decision.isAdmitted;
+      };
+
       if (isRawBuffer) {
         /*
-         * Deferred-decode path: the OTel middleware leaves `req.body`
-         * as a raw Buffer, so we ship the bytes + format metadata and
-         * the worker runs the protobuf decode and JSON normalization
-         * off the HTTP request thread.
+         * Deferred-decode path: OTLP/HTTP middleware and OTLP/gRPC
+         * pass-through both leave `req.body` as a raw Buffer, so we ship the
+         * wire bytes + format metadata directly to TelemetryBodyStore and the
+         * worker runs protobuf decode (OtlpWireDecoder) or JSON parse off the
+         * request event loop. Wrap non-Buffer Uint8Arrays as a zero-copy view.
          */
         const buffer: Buffer = Buffer.isBuffer(req.body)
           ? (req.body as Buffer)
-          : Buffer.from(req.body as Uint8Array);
+          : Buffer.from(
+              (req.body as Uint8Array).buffer,
+              (req.body as Uint8Array).byteOffset,
+              (req.body as Uint8Array).byteLength,
+            );
         /*
          * Every coding in the header is read, not just the first array
          * element - "gzip, zstd" must not pass as gzip.
@@ -588,6 +1163,19 @@ export default class TelemetryQueueService {
           contentType.includes("application/x-protobuf") ||
           contentType.includes("application/protobuf");
 
+        const isBudgetAdmitted: boolean = await admitToBudget(
+          (): TelemetryIngestBodySize => {
+            return measureRawTelemetryIngestBody({
+              body: buffer,
+              contentEncoding: req.headers["content-encoding"],
+            });
+          },
+        );
+
+        if (!isBudgetAdmitted) {
+          return;
+        }
+
         /*
          * Store the raw bytes out-of-band via TelemetryBodyStore
          * (binary Redis SET). The worker reads them back through
@@ -610,50 +1198,101 @@ export default class TelemetryQueueService {
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
         /*
-         * Parsed-object producers (gRPC OTLP exports, Pyroscope's
-         * pprof->OTLP conversion) hand us a decoded JS object. The
-         * worker resolves OTel payloads exclusively through
-         * `bodyKey` (resolveOtelBody throws without it), so
-         * serialize the object back to JSON and store it the same
-         * way as a raw body — every OTel-type job then carries
-         * `bodyKey` + `bodyFormat` + `productType`, regardless of
-         * which producer enqueued it.
+         * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
+         * or legacy decoded-object callers) hand us a decoded JS object. The
+         * worker resolves OTel payloads exclusively through `bodyKey`
+         * (resolveOtelBody throws without it), so serialize the object back
+         * to JSON and store it the same way as a raw body — every OTel-type
+         * job then carries `bodyKey` + `bodyFormat` + `productType`,
+         * regardless of which producer enqueued it.
          */
         const buffer: Buffer = Buffer.from(
           JSON.stringify(req.body, binaryToBase64Replacer),
         );
+
+        /*
+         * Counted at the size it is stored with, unless a gate counted it -
+         * or at the size its producer says a budget counts it at
+         * (ingestBytes: a compatible endpoint's body decompressed, which
+         * the OTLP JSON it became can be several times).
+         */
+        const isBudgetAdmitted: boolean = await admitToBudget(
+          (): TelemetryIngestBodySize => {
+            return {
+              bytes: jobData.ingestBytes ?? buffer.length,
+              isExact: true,
+            };
+          },
+        );
+
+        if (!isBudgetAdmitted) {
+          return;
+        }
+
         jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
         jobData.bodyFormat = OtelPayloadFormat.Json;
         jobData.bodyEncoding = "none";
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else {
+        const isBudgetAdmitted: boolean = await admitToBudget(
+          (): TelemetryIngestBodySize => {
+            return measureParsedTelemetryIngestBody({
+              body: req.body,
+              rawBody: (req as { rawBody?: string | undefined }).rawBody,
+            });
+          },
+        );
+
+        if (!isBudgetAdmitted) {
+          return;
+        }
+
         // Syslog / FluentLogs — their worker cases read `requestBody` directly.
         jobData.requestBody = req.body;
       }
 
       const jobId: string = `${type}-${req.projectId?.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        QueueName.Telemetry,
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      try {
+        await Queue.addJob(
+          getQueueNameForTelemetryType(jobData.type),
+          jobId,
+          "ProcessTelemetry",
+          jobData as unknown as JSONObject,
+          {
+            /*
+             * Job ids carry a random UUID suffix and are therefore unique
+             * (the unix-nano prefix alone is millisecond-precision and
+             * collides under concurrency) — skip the duplicate-id
+             * existence check (2 Redis round trips).
+             */
+            skipExistenceCheck: true,
+          },
+        );
+      } catch (addJobError) {
+        /*
+         * The batch is refused (the exporter is answered 5xx and sends it
+         * again), so no job will ever read the body stored for it: reclaim
+         * it now rather than leave it in Valkey for the body's TTL.
+         */
+        if (jobData.bodyKey) {
+          await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+        }
+
+        throw addJobError;
+      }
 
       logger.debug(`Added ${type} ingestion job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding ${type} ingestion job:`);
-      logger.error(error);
+      /*
+       * A refused batch is not an error of this server's: the flood it is
+       * part of is logged once, where it is decided.
+       */
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding ${type} ingestion job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }
@@ -700,6 +1339,11 @@ export default class TelemetryQueueService {
     probeMonitorResponse: JSONObject;
     jobType: "probe-response" | "monitor-test";
     testId?: string;
+    /*
+     * When the ingest API received it, before any queueing: the worker
+     * times a page its evaluation starts from then (OnCallPageTiming).
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
       const probeData: ProbeIngestJobData = {
@@ -709,7 +1353,7 @@ export default class TelemetryQueueService {
         },
         jobType: data.jobType,
         testId: data.testId,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
 
       const jobData: TelemetryIngestJobData = {
@@ -721,7 +1365,7 @@ export default class TelemetryQueueService {
       const jobId: string = `probe-${data.jobType}-${data.testId || "general"}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -745,12 +1389,79 @@ export default class TelemetryQueueService {
   }
 
   /*
+   * Queues a bounded batch of check results from one authenticated probe
+   * (POST /probe/response/ingest-batch, #11744). Cuts HTTP, auth, and BullMQ
+   * enqueue overhead by 50x-200x while keeping per-probe identity binding.
+   */
+  public static async addProbeIngestBatchJob(data: {
+    probeId: ObjectID;
+    probeMonitorResponses: Array<JSONObject>;
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.probeMonitorResponses.length === 0) {
+      return;
+    }
+
+    try {
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+      const probeData: ProbeIngestJobData = {
+        jobType: "probe-response-batch",
+        ingestionTimestamp: receivedAt,
+        probeMonitorResponses: {
+          probeId: data.probeId.toString(),
+          probeMonitorResponses: data.probeMonitorResponses,
+        },
+      };
+
+      const jobData: TelemetryIngestJobData = {
+        type: TelemetryType.ProbeIngest,
+        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        probeIngest: probeData,
+      };
+
+      const jobId: string = `probe-probe-response-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+      await Queue.addJob(
+        getQueueNameForTelemetryType(jobData.type),
+        jobId,
+        "ProcessTelemetry",
+        jobData as unknown as JSONObject,
+        {
+          skipExistenceCheck: true,
+        },
+      );
+
+      logger.debug(
+        `Added probe batch ingestion job (${data.probeMonitorResponses.length} responses): ${jobId}`,
+      );
+    } catch (error) {
+      logger.error(`Error adding probe batch ingestion job:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  /*
    * Queues one trap a probe received. `probeId` is that probe, as it
    * authenticated: traps are matched only to the devices it polls.
+   *
+   * At most one job per sender waits in a backlog: the trap is pushed onto
+   * its sender's list (SnmpTrapPendingStore) and the sender's job, keyed by
+   * (probe, source address) with BullMQ deduplication, works through the
+   * list in order. No trap is skipped - traps are events, and the order of
+   * a linkDown and the linkUp after it matters. A trap with no source
+   * address to key it by is queued on its own, as before (the worker
+   * refuses it).
    */
   public static async addSnmpTrapIngestJob(data: {
     probeId: ObjectID;
     snmpTrap: JSONObject;
+    /*
+     * When the ingest API received it, before any queueing: the worker
+     * times a page its evaluation starts from then (OnCallPageTiming).
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
       const probeData: ProbeIngestJobData = {
@@ -759,8 +1470,26 @@ export default class TelemetryQueueService {
           probeId: data.probeId.toString(),
           snmpTrap: data.snmpTrap,
         },
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
+
+      const sourceIpAddress: string | undefined =
+        TelemetryQueueService.getTrapSender(data.snmpTrap);
+
+      if (sourceIpAddress) {
+        await SnmpTrapPendingStore.push({
+          probeId: data.probeId.toString(),
+          sourceIpAddress: sourceIpAddress,
+          payload: probeData,
+        });
+
+        await TelemetryQueueService.addSnmpTrapBatchJob({
+          probeId: data.probeId.toString(),
+          sourceIpAddress: sourceIpAddress,
+        });
+
+        return;
+      }
 
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.ProbeIngest,
@@ -771,7 +1500,7 @@ export default class TelemetryQueueService {
       const jobId: string = `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -788,31 +1517,157 @@ export default class TelemetryQueueService {
     }
   }
 
+  /*
+   * Queues the job that processes a sender's waiting traps - unless one is
+   * waiting already, which will process them. Added while the sender's job
+   * is running, it is queued after it (keepLastIfActive), so a trap pushed
+   * while a job drains the list is never left behind.
+   */
+  public static async addSnmpTrapBatchJob(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): Promise<void> {
+    const jobData: TelemetryIngestJobData = {
+      type: TelemetryType.ProbeIngest,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      probeIngest: {
+        jobType: "snmp-trap-batch",
+        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        snmpTrapBatch: {
+          probeId: data.probeId,
+          sourceIpAddress: data.sourceIpAddress,
+        },
+      },
+    };
+
+    const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+    await Queue.addJob(
+      getQueueNameForTelemetryType(jobData.type),
+      jobId,
+      "ProcessTelemetry",
+      jobData as unknown as JSONObject,
+      {
+        skipExistenceCheck: true,
+        deduplication: {
+          id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
+          keepLastIfActive: true,
+        },
+      },
+    );
+
+    logger.debug(`Added SNMP trap batch job: ${jobId}`);
+  }
+
+  public static getSnmpTrapDeduplicationId(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): string {
+    return `snmp-trap-${data.probeId}-${data.sourceIpAddress}`;
+  }
+
+  // The address a trap came from, as its sender's key; undefined when none.
+  public static getTrapSender(snmpTrap: JSONObject): string | undefined {
+    const source: unknown = snmpTrap["sourceIpAddress"];
+
+    if (typeof source !== "string") {
+      return undefined;
+    }
+
+    const trimmed: string = source.trim();
+
+    return trimmed && trimmed.length <= 100 ? trimmed : undefined;
+  }
+
+  /*
+   * Queues one device poll. At most one per device waits in a backlog: the
+   * poll is stored as the device's newest (NetworkDevicePollLatestStore) and
+   * the device's job, keyed by (probe, device) with BullMQ deduplication,
+   * processes whatever is newest when it runs. What a poll skipped that way
+   * loses - and what it does not - is written up in
+   * NetworkDevicePollLatestStore. A poll with no ids to key it by is queued
+   * on its own, as before (the worker refuses it).
+   */
   public static async addNetworkDeviceWalkJob(data: {
     walkRequestBody: JSONObject;
+    /*
+     * When the ingest API received it, before any queueing: the worker
+     * times a page its evaluation starts from then (OnCallPageTiming).
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
       const probeData: ProbeIngestJobData = {
         jobType: "network-device-walk",
         networkDeviceWalk: data.walkRequestBody,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
+      const probeId: unknown = data.walkRequestBody["probeId"];
+      const networkDeviceId: unknown = data.walkRequestBody["networkDeviceId"];
+
+      const canCoalesce: boolean =
+        typeof probeId === "string" &&
+        typeof networkDeviceId === "string" &&
+        ObjectID.isValidUUID(probeId) &&
+        ObjectID.isValidUUID(networkDeviceId);
+
+      let jobData: TelemetryIngestJobData;
+
+      if (canCoalesce) {
+        const pollId: string = ObjectID.generate().toString();
+
+        // Stored BEFORE the job is added: the job that runs finds it.
+        await NetworkDevicePollLatestStore.store({
+          probeId: probeId as string,
+          networkDeviceId: networkDeviceId as string,
+          pollId: pollId,
+          payload: probeData,
+        });
+
+        jobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+          probeIngest: {
+            jobType: "network-device-poll",
+            ingestionTimestamp: probeData.ingestionTimestamp,
+            networkDevicePoll: {
+              probeId: probeId as string,
+              networkDeviceId: networkDeviceId as string,
+              pollId: pollId,
+            },
+          },
+        };
+      } else {
+        jobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+          probeIngest: probeData,
+        };
+      }
 
       const jobId: string = `probe-network-device-walk-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
         {
           skipExistenceCheck: true,
+          ...(canCoalesce
+            ? {
+                deduplication: {
+                  id: TelemetryQueueService.getNetworkDevicePollDeduplicationId(
+                    {
+                      probeId: probeId as string,
+                      networkDeviceId: networkDeviceId as string,
+                    },
+                  ),
+                  keepLastIfActive: true,
+                },
+              }
+            : {}),
         },
       );
 
@@ -822,6 +1677,158 @@ export default class TelemetryQueueService {
       logger.error(error);
       throw error;
     }
+  }
+
+  /*
+   * Queues a bounded batch of device polls from one authenticated probe
+   * (POST /probe/network-device/response/ingest-batch, #11922).
+   *
+   * Preserves per-device coalescing (NetworkDevicePollLatestStore + BullMQ
+   * deduplication with keepLastIfActive) while reducing N sequential Redis
+   * writes and N BullMQ enqueues to one Redis pipeline plus one BullMQ bulk
+   * pipeline. If the same (probeId, networkDeviceId) appears multiple times
+   * in one batch, the last report wins (matching sequential store order) and
+   * only one deduplicated job is enqueued for that device.
+   */
+  public static async addNetworkDeviceWalkJobBatch(data: {
+    probeId: ObjectID;
+    walkRequestBodies: Array<JSONObject>;
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.walkRequestBodies.length === 0) {
+      return;
+    }
+
+    try {
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+      const queuedAt: Date = OneUptimeDate.getCurrentDate();
+      const baseNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+      const authenticatedProbeId: string = data.probeId.toString();
+
+      interface CoalescedPollEntry {
+        probeId: string;
+        networkDeviceId: string;
+        pollId: string;
+        payload: ProbeIngestJobData;
+      }
+
+      const coalescedByKey: Map<string, CoalescedPollEntry> = new Map<
+        string,
+        CoalescedPollEntry
+      >();
+      const nonCoalescedPayloads: Array<ProbeIngestJobData> = [];
+
+      for (const walkRequestBody of data.walkRequestBodies) {
+        const boundWalkRequestBody: JSONObject = {
+          ...walkRequestBody,
+          probeId: authenticatedProbeId,
+        };
+        const probeData: ProbeIngestJobData = {
+          jobType: "network-device-walk",
+          networkDeviceWalk: boundWalkRequestBody,
+          ingestionTimestamp: receivedAt,
+        };
+
+        const networkDeviceId: unknown =
+          boundWalkRequestBody["networkDeviceId"];
+
+        const canCoalesce: boolean =
+          typeof networkDeviceId === "string" &&
+          ObjectID.isValidUUID(authenticatedProbeId) &&
+          ObjectID.isValidUUID(networkDeviceId);
+
+        if (canCoalesce) {
+          const deviceIdStr: string = networkDeviceId as string;
+          const dedupKey: string = `${authenticatedProbeId}:${deviceIdStr}`;
+
+          coalescedByKey.set(dedupKey, {
+            probeId: authenticatedProbeId,
+            networkDeviceId: deviceIdStr,
+            pollId: ObjectID.generate().toString(),
+            payload: probeData,
+          });
+        } else {
+          nonCoalescedPayloads.push(probeData);
+        }
+      }
+
+      const coalescedEntries: Array<CoalescedPollEntry> = Array.from(
+        coalescedByKey.values(),
+      );
+
+      if (coalescedEntries.length > 0) {
+        // Stored BEFORE any job is added: every job that runs finds its newest poll.
+        await NetworkDevicePollLatestStore.storeMany(coalescedEntries);
+      }
+
+      const bulkJobs: Array<QueueBulkJobInput> = [];
+
+      for (const entry of coalescedEntries) {
+        const jobData: TelemetryIngestJobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: queuedAt,
+          probeIngest: {
+            jobType: "network-device-poll",
+            ingestionTimestamp: entry.payload.ingestionTimestamp,
+            networkDevicePoll: {
+              probeId: entry.probeId,
+              networkDeviceId: entry.networkDeviceId,
+              pollId: entry.pollId,
+            },
+          },
+        };
+
+        bulkJobs.push({
+          jobId: `probe-network-device-walk-${baseNano}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: jobData as unknown as JSONObject,
+          options: {
+            deduplication: {
+              id: TelemetryQueueService.getNetworkDevicePollDeduplicationId({
+                probeId: entry.probeId,
+                networkDeviceId: entry.networkDeviceId,
+              }),
+              keepLastIfActive: true,
+            },
+          },
+        });
+      }
+
+      for (const probeData of nonCoalescedPayloads) {
+        const jobData: TelemetryIngestJobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: queuedAt,
+          probeIngest: probeData,
+        };
+
+        bulkJobs.push({
+          jobId: `probe-network-device-walk-${baseNano}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: jobData as unknown as JSONObject,
+        });
+      }
+
+      await Queue.addJobs(
+        getQueueNameForTelemetryType(TelemetryType.ProbeIngest),
+        bulkJobs,
+      );
+
+      logger.debug(
+        `Added ${bulkJobs.length} network device walk ingestion job(s) from batch of ${data.walkRequestBodies.length} poll(s)`,
+      );
+    } catch (error) {
+      logger.error(`Error adding network device walk batch ingestion jobs:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  public static getNetworkDevicePollDeduplicationId(data: {
+    probeId: string;
+    networkDeviceId: string;
+  }): string {
+    return `network-device-poll-${data.probeId}-${data.networkDeviceId}`;
   }
 
   public static async addIncomingEmailJob(data: {
@@ -843,11 +1850,16 @@ export default class TelemetryQueueService {
           size: number;
         }>
       | undefined;
+    /*
+     * When the ingest API received it, before any queueing: the worker
+     * times a page its evaluation starts from then (OnCallPageTiming).
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
       const probeData: ProbeIngestJobData = {
         jobType: "incoming-email",
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
         incomingEmail: {
           secretKey: data.secretKey,
           customLocalPart: data.customLocalPart,
@@ -878,7 +1890,7 @@ export default class TelemetryQueueService {
       const jobId: string = `incoming-email-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -904,12 +1916,17 @@ export default class TelemetryQueueService {
   public static async addServerMonitorIngestJob(data: {
     secretKey: string;
     serverMonitorResponse: JSONObject;
+    /*
+     * When the ingest API received it, before any queueing: the worker
+     * times a page its evaluation starts from then (OnCallPageTiming).
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
       const serverMonitorData: ServerMonitorIngestJobData = {
         secretKey: data.secretKey,
         serverMonitorResponse: data.serverMonitorResponse,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
 
       const jobData: TelemetryIngestJobData = {
@@ -921,7 +1938,7 @@ export default class TelemetryQueueService {
       const jobId: string = `server-monitor-${data.secretKey}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -956,6 +1973,12 @@ export default class TelemetryQueueService {
      * queue got around to it.
      */
     receivedAt?: Date | undefined;
+    // See IncomingRequestIngestJobData.presentedSecretHashes.
+    presentedSecretHashes?: Array<string> | undefined;
+    // See IncomingRequestIngestJobData.signatureProblem.
+    signatureProblem?: IncomingRequestSecretProblem | undefined;
+    // See IncomingRequestIngestJobData.answeredVerification.
+    answeredVerification?: WebhookVerificationProvider | undefined;
   }): Promise<void> {
     try {
       const incomingRequestData: IncomingRequestIngestJobData = {
@@ -965,34 +1988,56 @@ export default class TelemetryQueueService {
         requestMethod: data.requestMethod,
         ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
         receivedViaProbeId: data.receivedViaProbeId,
+        presentedSecretHashes: data.presentedSecretHashes,
+        ...(data.signatureProblem
+          ? { signatureProblem: data.signatureProblem }
+          : {}),
+        ...(data.answeredVerification
+          ? { answeredVerification: data.answeredVerification }
+          : {}),
       };
 
-      /*
-       * Read once: whether the request is stored for coalescing and whether
-       * its job is deduplicated must agree.
-       */
-      const coalesce: boolean = INCOMING_REQUEST_INGEST_COALESCE_ENABLED;
-
-      if (coalesce) {
+      if (INCOMING_REQUEST_INGEST_COALESCE_ENABLED) {
         /*
-         * BullMQ's deduplication below keeps the newest payload only while
-         * the monitor's job is ACTIVE. A request that arrives while the job is
-         * still WAITING is discarded and the older waiting payload is the one
-         * evaluated - under a backlog, most requests. So the request is also
-         * stored as the monitor's newest, and a coalesced job evaluates that
-         * when it runs (see IncomingRequestLatestPayloadStore). Stored BEFORE
-         * the job is added, so the job that ends up evaluating this request
-         * always finds it.
+         * Coalesce same-monitor incoming requests. An external sender can
+         * hammer one monitor's incoming-request URL at an arbitrary rate;
+         * as a job each, they would fan out into many concurrent
+         * monitorResource() calls all contending on the same per-monitor
+         * lock ("Acquire mutex ... timeout"), and be judged in whatever order
+         * they won it. So the request is kept behind the monitor's others
+         * (IncomingRequestPendingStore), and the monitor has one job at a
+         * time that works through them in the order they arrived: every one
+         * of them for a monitor whose criteria group by a payload field, the
+         * newest for any other (ProcessIncomingRequestIngest). Kept BEFORE
+         * the job is added, so the job that runs always finds it.
          */
-        incomingRequestData.coalescedPayloadId = ObjectID.generate().toString();
+        const kept: PushedIncomingRequest =
+          await IncomingRequestPendingStore.push({
+            secretKey: data.secretKey,
+            requestId: ObjectID.generate().toString(),
+            payload: incomingRequestData,
+          });
 
-        await IncomingRequestLatestPayloadStore.store({
-          secretKey: data.secretKey,
-          payloadId: incomingRequestData.coalescedPayloadId,
-          payload: incomingRequestData,
+        if (kept.skipped > 0) {
+          logger.debug(
+            `Incoming request kept; ${kept.skipped} older waiting request(s) of its monitor were skipped to stay within the limit.`,
+          );
+        }
+
+        await TelemetryQueueService.addIncomingRequestPendingJob({
+          secretKeyHash: IncomingRequestPendingStore.getSecretKeyHash(
+            data.secretKey,
+          ),
         });
+
+        return;
       }
 
+      /*
+       * Coalescing turned off (INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false,
+       * an operator's switch): every request is a job of its own, carrying
+       * it, evaluated whenever a worker takes it.
+       */
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.IncomingRequestIngest,
         ingestionTimestamp: OneUptimeDate.getCurrentDate(),
@@ -1002,7 +2047,7 @@ export default class TelemetryQueueService {
       const jobId: string = `incoming-request-${data.secretKey}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1014,35 +2059,6 @@ export default class TelemetryQueueService {
            * existence check (2 Redis round trips).
            */
           skipExistenceCheck: true,
-          /*
-           * Coalesce same-monitor incoming requests. An external sender can
-           * hammer one monitor's incoming-request URL at an arbitrary rate;
-           * without coalescing each call becomes its own job and they fan out
-           * into many concurrent monitorResource() calls all contending on the
-           * same per-monitor Redis lock ("Acquire mutex ... timeout"). With
-           * keepLastIfActive BullMQ keeps at most one active + one waiting job
-           * per monitor, so same-monitor processing is serialized at enqueue
-           * time (no worker slots, no lock contention). Keyed by secretKey
-           * because the monitorId is only resolved later in the worker; the
-           * secret key is 1:1 with the monitor. Gated so ops can disable
-           * without a deploy.
-           *
-           * Which request gets evaluated is not left to BullMQ, which keeps
-           * the latest payload only for a request that arrives while the
-           * monitor's job is ACTIVE: the job evaluates the monitor's newest
-           * request from IncomingRequestLatestPayloadStore, stored above, so
-           * the newest one is evaluated whichever job runs. Liveness does not
-           * depend on it either: the endpoint records every arrival in
-           * IncomingRequestReceivedAtStore before enqueueing.
-           */
-          ...(coalesce
-            ? {
-                deduplication: {
-                  id: `incoming-request-${data.secretKey}`,
-                  keepLastIfActive: true,
-                },
-              }
-            : {}),
         },
       );
 
@@ -1054,9 +2070,76 @@ export default class TelemetryQueueService {
     }
   }
 
+  /*
+   * Queues the job that works through a monitor's waiting requests - unless
+   * one is waiting already, which will. Added while the monitor's job is
+   * running, it is queued after it (keepLastIfActive), so a request kept
+   * while a job works through the list is never left behind. A job that
+   * stopped before the end of the list queues itself this way, behind every
+   * job already waiting, so one sender takes its turn with everyone else.
+   *
+   * `delayInMs` holds the job back: a job whose last attempt failed queues
+   * the next one a while later, so the requests still waiting are not left
+   * without a job.
+   */
+  public static async addIncomingRequestPendingJob(data: {
+    secretKeyHash: string;
+    delayInMs?: number | undefined;
+  }): Promise<void> {
+    const jobData: TelemetryIngestJobData = {
+      type: TelemetryType.IncomingRequestPending,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      incomingRequestPending: {
+        secretKeyHash: data.secretKeyHash,
+      },
+    };
+
+    /*
+     * Neither the id nor the deduplication id spells out the secret key: it
+     * is the monitor's credential, and ids end up in queue dashboards and
+     * logs.
+     */
+    const jobId: string = `incoming-request-pending-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+    await Queue.addJob(
+      getQueueNameForTelemetryType(jobData.type),
+      jobId,
+      "ProcessTelemetry",
+      jobData as unknown as JSONObject,
+      {
+        skipExistenceCheck: true,
+        ...(data.delayInMs && data.delayInMs > 0
+          ? { delayInMs: data.delayInMs }
+          : {}),
+        deduplication: {
+          id: TelemetryQueueService.getIncomingRequestPendingDeduplicationId(
+            data.secretKeyHash,
+          ),
+          keepLastIfActive: true,
+        },
+      },
+    );
+
+    logger.debug(`Added incoming request job: ${jobId}`);
+  }
+
+  /*
+   * One job at a time per monitor. Not the id an earlier release's jobs were
+   * deduplicated by (`incoming-request-<secret key>`): during an upgrade a
+   * job of each kind may be queued for a monitor, and neither may swallow the
+   * other's add.
+   */
+  public static getIncomingRequestPendingDeduplicationId(
+    secretKeyHash: string,
+  ): string {
+    return `incoming-request-pending-${secretKeyHash}`;
+  }
+
   public static async addTelemetryMonitorEvaluationJob(data: {
     monitorId: ObjectID;
     projectId?: ObjectID | undefined;
+    // When the check was due: the end of the window it judges.
+    dueAt?: Date | undefined;
   }): Promise<void> {
     try {
       const monitorId: string = data.monitorId.toString();
@@ -1065,6 +2148,10 @@ export default class TelemetryQueueService {
         monitorId,
         queuedAt: OneUptimeDate.getCurrentDate(),
       };
+
+      if (data.dueAt) {
+        telemetryMonitorEvaluation.dueAt = data.dueAt;
+      }
 
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.TelemetryMonitorEvaluation,
@@ -1080,7 +2167,7 @@ export default class TelemetryQueueService {
       const jobId: string = `telemetry-monitor-evaluation-${monitorId}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1106,11 +2193,183 @@ export default class TelemetryQueueService {
     }
   }
 
+  /**
+   * Bulk-enqueue telemetry monitor evaluation jobs in a single BullMQ
+   * `addBulk` pipeline per chunk instead of one Redis round-trip per monitor
+   * (#11746).
+   */
+  public static async addTelemetryMonitorEvaluationJobsBulk(
+    items: Array<{
+      monitorId: ObjectID;
+      projectId?: ObjectID | undefined;
+      dueAt?: Date | undefined;
+    }>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const queueName: QueueName = getQueueNameForTelemetryType(
+      TelemetryType.TelemetryMonitorEvaluation,
+    );
+    const queue: ReturnType<typeof Queue.getQueue> = Queue.getQueue(queueName);
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const unixNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+    const bulkChunkSize: number = 500;
+
+    type BulkJob = Parameters<typeof queue.addBulk>[0][number];
+
+    for (let start: number = 0; start < items.length; start += bulkChunkSize) {
+      const chunk: Array<{
+        monitorId: ObjectID;
+        projectId?: ObjectID | undefined;
+        dueAt?: Date | undefined;
+      }> = items.slice(start, start + bulkChunkSize);
+
+      const bulkJobs: Array<BulkJob> = chunk.map(
+        (item: {
+          monitorId: ObjectID;
+          projectId?: ObjectID | undefined;
+          dueAt?: Date | undefined;
+        }): BulkJob => {
+          const monitorId: string = item.monitorId.toString();
+          const projectId: string | undefined = item.projectId?.toString();
+          const telemetryMonitorEvaluation: TelemetryMonitorEvaluationJobData =
+            {
+              monitorId,
+              queuedAt: now,
+            };
+
+          if (item.dueAt) {
+            telemetryMonitorEvaluation.dueAt = item.dueAt;
+          }
+
+          const jobData: TelemetryIngestJobData = {
+            type: TelemetryType.TelemetryMonitorEvaluation,
+            ingestionTimestamp: now,
+            telemetryMonitorEvaluation,
+          };
+
+          if (projectId) {
+            telemetryMonitorEvaluation.projectId = projectId;
+            jobData.projectId = projectId;
+          }
+
+          const rawJobId: string = `telemetry-monitor-evaluation-${monitorId}-${unixNano}-${ObjectID.generate().toString()}`;
+          const sanitizedJobId: string = rawJobId.replace(/:/g, "-");
+          const sanitizedDedupId: string =
+            `telemetry-monitor-evaluation-${monitorId}`.replace(/:/g, "-");
+
+          return {
+            name: "ProcessTelemetry",
+            data: jobData as unknown as JSONObject,
+            opts: {
+              jobId: sanitizedJobId,
+              attempts: 3,
+              backoff: {
+                type: "exponential",
+                delay: 5000,
+              },
+              deduplication: {
+                id: sanitizedDedupId,
+                keepLastIfActive: true,
+              },
+            },
+          };
+        },
+      );
+
+      await queue.addBulk(bulkJobs);
+    }
+  }
+
+  /**
+   * Bulk-enqueue monitor sweep evaluations onto `QueueName.MonitorIngest` in
+   * a single BullMQ `addBulk` pipeline per chunk so heartbeat, server-monitor,
+   * and probe-status sweeps fan out across all worker pods instead of running
+   * inline on one pod at concurrency 10 (#11746).
+   */
+  public static async addMonitorSweepEvaluationJobsBulk(
+    items: Array<MonitorSweepEvaluationJobData>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const queueName: QueueName = getQueueNameForTelemetryType(
+      TelemetryType.ProbeIngest,
+    );
+    const queue: ReturnType<typeof Queue.getQueue> = Queue.getQueue(queueName);
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const unixNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+    const bulkChunkSize: number = 500;
+
+    type BulkJob = Parameters<typeof queue.addBulk>[0][number];
+
+    for (let start: number = 0; start < items.length; start += bulkChunkSize) {
+      const chunk: Array<MonitorSweepEvaluationJobData> = items.slice(
+        start,
+        start + bulkChunkSize,
+      );
+
+      const bulkJobs: Array<BulkJob> = chunk.map(
+        (item: MonitorSweepEvaluationJobData): BulkJob => {
+          const probeIngest: ProbeIngestJobData = {
+            jobType: "monitor-sweep-evaluation",
+            ingestionTimestamp: now,
+            monitorSweepEvaluation: item,
+          };
+
+          const jobData: TelemetryIngestJobData = {
+            type: TelemetryType.ProbeIngest,
+            projectId: item.projectId,
+            ingestionTimestamp: now,
+            probeIngest: probeIngest,
+          };
+
+          const rawJobId: string = `monitor-sweep-${item.kind}-${item.monitorId}-${unixNano}-${ObjectID.generate().toString()}`;
+          const sanitizedJobId: string = rawJobId.replace(/:/g, "-");
+          const sanitizedDedupId: string =
+            `monitor-sweep-${item.kind}-${item.monitorId}`.replace(/:/g, "-");
+
+          return {
+            name: "ProcessTelemetry",
+            data: jobData as unknown as JSONObject,
+            opts: {
+              jobId: sanitizedJobId,
+              attempts: 3,
+              backoff: {
+                type: "exponential",
+                delay: 5000,
+              },
+              deduplication: {
+                id: sanitizedDedupId,
+                keepLastIfActive: true,
+              },
+            },
+          };
+        },
+      );
+
+      await queue.addBulk(bulkJobs);
+    }
+  }
+
   public static async addKubernetesCostIngestJob(data: {
     projectId: ObjectID;
     costPayload: JSONObject;
   }): Promise<void> {
     try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: "kubernetes-cost",
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
       const jobData: TelemetryIngestJobData = {
         type: TelemetryType.KubernetesCostIngest,
         projectId: data.projectId.toString(),
@@ -1125,7 +2384,7 @@ export default class TelemetryQueueService {
       const jobId: string = `kubernetes-cost-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1142,8 +2401,10 @@ export default class TelemetryQueueService {
 
       logger.debug(`Added kubernetes cost ingestion job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding kubernetes cost ingestion job:`);
-      logger.error(error);
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding kubernetes cost ingestion job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }
@@ -1172,6 +2433,16 @@ export default class TelemetryQueueService {
     inlineStagingMaxBytes: number;
   }): Promise<void> {
     try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: ProductType.SessionReplay,
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
       const sessionReplayIngest: SessionReplayIngestJobData = {
         projectId: data.projectId.toString(),
         appIdentifier: data.appIdentifier,
@@ -1200,7 +2471,7 @@ export default class TelemetryQueueService {
       const jobId: string = `session-replay-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       await Queue.addJob(
-        QueueName.Telemetry,
+        getQueueNameForTelemetryType(jobData.type),
         jobId,
         "ProcessTelemetry",
         jobData as unknown as JSONObject,
@@ -1217,8 +2488,61 @@ export default class TelemetryQueueService {
 
       logger.debug(`Added session replay ingestion job: ${jobId}`);
     } catch (error) {
-      logger.error(`Error adding session replay ingestion job:`);
-      logger.error(error);
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding session replay ingestion job:`);
+        logger.error(error);
+      }
+      throw error;
+    }
+  }
+
+  /*
+   * Enqueue one product analytics batch. Like the replay chunk, the caller
+   * awaits this before answering the recorder and answers 503 if it throws,
+   * so a batch that never reached the queue is sent again. The batch is
+   * small (a hundred events at most) and already parsed, so it travels in
+   * the job itself.
+   */
+  public static async addProductAnalyticsEventsJob(
+    data: ProductAnalyticsEventsJobData,
+  ): Promise<void> {
+    try {
+      const shed: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: data.projectId,
+          signal: "product-analytics-events",
+        });
+
+      if (shed) {
+        throw new TelemetryIngestShedError(shed);
+      }
+
+      const jobData: TelemetryIngestJobData = {
+        type: TelemetryType.ProductAnalyticsEvents,
+        projectId: data.projectId,
+        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+        productAnalyticsEvents: data,
+      };
+
+      const jobId: string = `product-analytics-events-${data.projectId}-${data.batchId}-${ObjectID.generate().toString()}`;
+
+      await Queue.addJob(
+        getQueueNameForTelemetryType(jobData.type),
+        jobId,
+        "ProcessTelemetry",
+        jobData as unknown as JSONObject,
+        {
+          /* The random suffix makes the id unique; see the replay job. */
+          skipExistenceCheck: true,
+        },
+      );
+
+      logger.debug(`Added product analytics events job: ${jobId}`);
+    } catch (error) {
+      if (!(error instanceof TelemetryIngestShedError)) {
+        logger.error(`Error adding product analytics events job:`);
+        logger.error(error);
+      }
       throw error;
     }
   }
@@ -1232,7 +2556,12 @@ export default class TelemetryQueueService {
    * stays active-inclusive for the ingest backpressure checks, where
    * in-flight work genuinely counts against capacity.
    */
+  /*
+   * The Telemetry queue's backlog for its KEDA endpoint: without the bulk
+   * telemetry while ClickHouse is refusing inserts, which more pods could
+   * not store faster (TelemetryInsertBackpressure).
+   */
   public static async getQueueBacklogSize(): Promise<number> {
-    return Queue.getQueueBacklogSize(QueueName.Telemetry);
+    return TelemetryInsertBackpressure.getTelemetryBacklogForScaling();
   }
 }

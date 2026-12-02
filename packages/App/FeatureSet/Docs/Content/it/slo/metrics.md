@@ -36,7 +36,7 @@ Per uno SLO in modalità **Media dei secondi dei monitor**, `oneuptime.slo.error
 ### Quando non viene scritto nessun punto
 
 - Uno SLO disattivato o archiviato non viene valutato, quindi non pubblica nulla.
-- Uno SLO **In pausa** o **Configurato male** non misura nulla, quindi pubblica solo `oneuptime.slo.target.percent`, che è configurazione e non una misura. I suoi grafici di SLI, budget, tasso di consumo e stato mostrano un vuoto.
+- Uno SLO **In attesa**, **In pausa** o **Configurato male** non misura nulla, quindi pubblica solo `oneuptime.slo.target.percent`, che è configurazione e non una misura. I suoi grafici di SLI, budget, tasso di consumo e stato mostrano un vuoto.
 - Un valore che non è un numero reale, come un tasso di consumo su una finestra senza dati, viene saltato, mai scritto come 0.
 
 ### Attributi
@@ -58,7 +58,7 @@ Le metriche di incidenti e avvisi portano due attributi corrispondenti, `service
 
 Le metriche `oneuptime.slo.*` vengono conservate quanto le metriche dei monitor: **30 giorni** per impostazione predefinita. In un'installazione self-hosted, un amministratore principale può cambiarlo con **Monitor Metric Retention (Days)** nelle impostazioni **Conservazione dei dati** dell'Admin Dashboard.
 
-Questo non limita la scheda **Error Budget History** della pagina **Metriche** dello SLO. Quella cronologia viene archiviata a parte e conservata per 400 giorni.
+Questo non limita la scheda **Cronologia del budget di errore** della pagina **Metriche** dello SLO. Quella cronologia viene archiviata a parte e conservata per 400 giorni.
 
 ## La pagina Metriche
 
@@ -66,12 +66,12 @@ La pagina **Metriche** di uno SLO ha quattro schede:
 
 | Scheda | Cosa mostra |
 | --- | --- |
-| **SLO Metrics** | Le serie `oneuptime.slo.*` in tre riquadri che condividono un intervallo di tempo, l'ultimo giorno per impostazione predefinita: **Obiettivo** (lo SLI con l'obiettivo sopra, e il budget rimanente), **Consumo** (tasso di consumo e tempo di budget rimanente) e **Stato**. |
-| **Error Budget History** | SLI, budget rimanente e tasso di consumo sulla cronologia di lungo periodo, con linee all'obiettivo, ai limiti di rischio e di esaurimento, e alla soglia di ogni regola del tasso di consumo abilitata. |
+| **Metriche SLO** | Le serie `oneuptime.slo.*` in tre riquadri che condividono un intervallo di tempo, l'ultimo giorno per impostazione predefinita: **Obiettivo** (lo SLI con l'obiettivo sopra, e il budget rimanente), **Consumo** (tasso di consumo e tempo di budget rimanente) e **Stato**. |
+| **Cronologia del budget di errore** | SLI, budget rimanente e tasso di consumo sulla cronologia di lungo periodo, con linee all'obiettivo, ai limiti di rischio e di esaurimento, e alla soglia di ogni regola del tasso di consumo abilitata. |
 | **Metriche di incidente** | Il numero, il tempo di presa in carico, il tempo di risoluzione e la durata degli incidenti che riguardano questo SLO, l'ultima settimana per impostazione predefinita. Sono inclusi gli incidenti dichiarati dalle sue regole del tasso di consumo. |
 | **Metriche di avviso** | Lo stesso per gli avvisi. Sono inclusi gli avvisi generati dalle sue regole del tasso di consumo. |
 
-Le schede **SLO Metrics**, **Metriche di incidente** e **Metriche di avviso** leggono l'archivio di metriche, il che richiede il permesso di leggere la telemetria. Un ruolo personalizzato che può leggere gli SLO ma non la telemetria vede quelle schede vuote, mentre **Error Budget History** funziona comunque.
+Le schede **Metriche SLO**, **Metriche di incidente** e **Metriche di avviso** leggono l'archivio di metriche, il che richiede il permesso di leggere la telemetria. Un ruolo personalizzato che può leggere gli SLO ma non la telemetria vede quelle schede vuote, mentre **Cronologia del budget di errore** funziona comunque.
 
 ## Gli SLO nelle dashboard
 
@@ -97,8 +97,8 @@ Il [widget SLO](/docs/dashboards/widgets#slo) mostra lo SLI, il budget rimanente
 
 | Impostazione | Come si comporta |
 | --- | --- |
-| **Service Level Objective** | Fissa il widget a uno SLO. Il selettore elenca gli SLO non archiviati. |
-| **Follow SLO Variable** | Mostra lo SLO scelto in una variabile della dashboard: una variabile **Attributo di telemetria** sulla chiave `sloName`. Ignorato finché uno SLO è fissato. |
+| **Obiettivo del livello di servizio** | Fissa il widget a uno SLO. Il selettore elenca gli SLO non archiviati. |
+| **Segui variabile SLO** | Mostra lo SLO scelto in una variabile della dashboard: una variabile **Attributo di telemetria** sulla chiave `sloName`. Ignorato finché uno SLO è fissato. |
 
 In una [dashboard pubblica](/docs/dashboards/sharing), un widget che segue una variabile permette ai visitatori di scegliere per nome qualsiasi SLO non archiviato del progetto. Un widget fissato mostra sempre e solo il suo SLO, e continua a mostrare gli ultimi numeri di uno SLO archiviato in seguito.
 
@@ -115,7 +115,7 @@ Una variabile SLO nella barra degli strumenti delimita l'intera dashboard. È un
 ## Risoluzione dei problemi
 
 :::details Uno SLO manca dal selettore SLO della barra degli strumenti
-Il selettore elenca i nomi degli SLO pubblicati nell'ultimo giorno. Un nuovo SLO compare dopo la sua prima valutazione; uno SLO **In pausa** o **Configurato male** resta selezionabile perché pubblica ancora il suo obiettivo; uno SLO disattivato o archiviato sparisce circa un giorno dopo il suo ultimo punto.
+Il selettore elenca i nomi degli SLO pubblicati nell'ultimo giorno. Un nuovo SLO compare dopo la sua prima valutazione; uno SLO **In attesa**, **In pausa** o **Configurato male** resta selezionabile perché pubblica ancora il suo obiettivo; uno SLO disattivato o archiviato sparisce circa un giorno dopo il suo ultimo punto.
 :::
 
 :::details Scegliendo un nome compaiono due SLO
@@ -123,7 +123,7 @@ Due SLO hanno quel nome. L'elenco e i grafici li mostrano entrambi, e i widget d
 :::
 
 :::details La scheda SLO Metrics è vuota
-Il tuo ruolo non può leggere la telemetria, oppure lo SLO non è stato ancora valutato. **Error Budget History** legge lo SLO stesso e funziona comunque.
+Il tuo ruolo non può leggere la telemetria, oppure lo SLO non è stato ancora valutato. **Cronologia del budget di errore** legge lo SLO stesso e funziona comunque.
 :::
 
 ## Passi successivi

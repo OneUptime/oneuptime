@@ -1,4 +1,5 @@
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Select from "Common/Types/BaseDatabase/Select";
 import PublicPageTheme from "Common/Types/Theme/PublicPageTheme";
@@ -7,7 +8,6 @@ import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface
 import ChoiceRows, {
   ChoiceRowOption,
 } from "Common/UI/Components/ChoiceRows/ChoiceRows";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import SaveStatus from "Common/UI/Components/SaveStatus/SaveStatus";
 import useSaveOnChange, {
@@ -29,6 +29,7 @@ import {
   getPublicPageThemeErrorTestId,
   getShownPublicPageTheme,
 } from "./PublicPageThemeCopy";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Theme, on the Branding page of a page OneUptime shows to the public - a
@@ -67,6 +68,8 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   renderPreview: (theme: PublicPageTheme, isSelected: boolean) => ReactElement;
   // A note under the choices, from what was read, or nothing.
   getNote?: ((item: TBaseModel) => ReactElement | null) | undefined;
+  // Called after a theme change saves cleanly (e.g. to refresh a live preview).
+  onThemeSaved?: ((theme: PublicPageTheme) => void) | undefined;
   // The card's data-testid; its parts' are built from it (PublicPageThemeCopy).
   testId: string;
 }
@@ -88,6 +91,7 @@ interface ThemeSettingProps<TBaseModel extends BaseModel> {
   choices: ReadonlyArray<PublicPageThemeChoice>;
   renderPreview: (theme: PublicPageTheme, isSelected: boolean) => ReactElement;
   getNote?: ((item: TBaseModel) => ReactElement | null) | undefined;
+  onThemeSaved?: ((theme: PublicPageTheme) => void) | undefined;
   testId: string;
   loaded: Loaded<TBaseModel>;
 }
@@ -109,6 +113,7 @@ const ThemeSetting: <TBaseModel extends BaseModel>(
           id: props.modelId,
           data: { [PUBLIC_PAGE_THEME_COLUMN]: theme },
         });
+        props.onThemeSaved?.(theme);
       },
     });
 
@@ -155,6 +160,7 @@ const ThemeSetting: <TBaseModel extends BaseModel>(
         lockedReason={
           updateGate.isAllowed ? undefined : updateGate.disabledReason
         }
+        isLockedReasonTranslated={true}
         status={<SaveStatus state={setting.saveState} />}
         ariaLabel={props.copy.ariaLabel}
         dataTestId={getPublicPageThemeChoicesTestId(props.testId)}
@@ -165,7 +171,7 @@ const ThemeSetting: <TBaseModel extends BaseModel>(
           role="alert"
           data-testid={getPublicPageThemeErrorTestId(props.testId)}
         >
-          {setting.error}
+          <ErrorInSentence message={setting.error} showWhereToLook={true} />
         </p>
       ) : (
         <></>
@@ -221,7 +227,7 @@ const PublicPageThemeCard: <TBaseModel extends BaseModel>(
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={4} />;
     }
 
     if (error || !loaded) {
@@ -243,6 +249,7 @@ const PublicPageThemeCard: <TBaseModel extends BaseModel>(
         choices={props.choices}
         renderPreview={props.renderPreview}
         getNote={props.getNote}
+        onThemeSaved={props.onThemeSaved}
         testId={props.testId}
         loaded={loaded}
       />

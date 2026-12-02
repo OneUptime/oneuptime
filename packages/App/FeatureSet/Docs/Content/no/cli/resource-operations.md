@@ -35,7 +35,7 @@ Listen viser hver type post med kommandoen, navnene, typen og API-stien sin. Det
 | Type | Hva den inneholder |
 | --- | --- |
 | `database` | Poster du administrerer: monitorer, hendelser, varsler, statussider, team og mer |
-| `analytics` | Telemetri: logger, spenn, metrikker, unntak og andre hendelser |
+| `analytics` | Telemetri: logger, spenn, målinger, unntak og andre hendelser |
 
 Vis én type med `oneuptime resources --type database` eller `--type analytics`. [Kommandoreferanse](/docs/cli/command-reference#ressurser) lister hver kommando.
 
@@ -83,7 +83,7 @@ oneuptime incident list --all --fields title,currentIncidentState.name,createdAt
 
 En liste ber OneUptime om hvert felt i hver post nøkkelen kan lese. `--fields` ber i stedet om dem den nevner, og etter et punktum om et felt i en tilknyttet post, som i `currentIncidentState.name`. En tabell viser seks felter; JSON viser alle (se [Utdataformater](/docs/cli/output-formats)). `--all` leser hver side, 100 poster om gangen, opptil 100 000; `count` sier hvor mange det er.
 
-Etiketter listes etter navn i stedet for de nyeste først: etiketter der navnet begynner med et tall, kommer først, i rekkefølgen til tallet (`2. Team` før `10. Owner`), deretter de andre alfabetisk. Vil du ha dem i en annen rekkefølge, oppgir du `--sort`.
+Etiketter listes etter navn i stedet for de nyeste først: etiketter der navnet begynner med et tall, kommer først, i rekkefølgen til tallet (`2. Team` før `10. Owner`), deretter de andre alfabetisk. Poster du ordner ved å dra dem, som hendelsestilstander, listes i den rekkefølgen. Vil du ha dem i en annen rekkefølge, oppgir du `--sort`.
 
 ### Filtrer en liste
 
@@ -174,7 +174,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 
 ## Bekreft, løs og legg til notater
 
-Hendelser, varsler, episodene deres og planlagte vedlikeholdshendelser har kommandoer for det knappene i dashbordet gjør på dem:
+Hendelser, varsler, episodene deres og vedlikeholdshendelser har kommandoer for det knappene i dashbordet gjør på dem:
 
 | Kommando | Hva den gjør | Ressurser |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ Hendelser, varsler, episodene deres og planlagte vedlikeholdshendelser har komma
 | `resolve <id>` | Flytter den til prosjektets løst-tilstand | De samme fire |
 | `start <id>` | Flytter hendelsen til prosjektets pågående tilstand | `scheduled-maintenance-event` |
 | `end <id>` | Flytter den til prosjektets avsluttet-tilstand | `scheduled-maintenance-event` |
-| `add-note <id> --note <markdown>` | Legger til et notat teamet ditt ser, eller med `--public` ett på statussidene til posten | Alle fem |
+| `add-note <id> --note <markdown>` | Legger til et notat bare de som kan se posten, kan lese, eller med `--public` ett på statussidene til posten | Alle fem |
 
 ```bash
 oneuptime incident acknowledge 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
@@ -205,7 +205,21 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Den svarer `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Med `-o json` svarer den med `_id` til posten og `"deleted": true`.
 
 > [!CAUTION]
-> `delete` fjerner posten med en gang. CLI-en ber deg ikke bekrefte, og det kan ikke angres. Den godtar `--force`, for skript som er skrevet med det, og `--force` endrer ingenting.
+> Det finnes ingen angring. I en terminal ber `delete` deg bekrefte før posten fjernes. I et ikke-interaktivt skript eller en pipe avvises det med mindre `--force` eller `-y` (`--yes`) er oppgitt.
+
+### En egendefinert rolle som arbeidsflyter kjører som
+
+OneUptime sletter bare en egendefinert rolle som arbeidsflyter kjører som, når slettingen sier hva de skal kjøre som i stedet, og avviser en sletting som ikke gjør det, med navnene på arbeidsflytene. Si det med `--workflows-run-as`: `Default`, standardtillatelsene, eller `CustomRole`, en annen egendefinert rolle du kunne gi et team, med ID-en i `--workflows-run-as-custom-role-id`. Aldri Prosjekteier: å slette en rolle gir aldri en arbeidsflyt flere tillatelser.
+
+```bash
+# They run with the default permissions
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as Default
+
+# They run as another custom role
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as CustomRole --workflows-run-as-custom-role-id 7d3b6c9e-8a0f-4b2c-8d5e-6f7a8b9c0d1e
+```
+
+En avvist sletting skriver ut OneUptimes avvisning, som nevner arbeidsflytene, og deretter flaggene du skal kjøre den på nytt med. En rolle som ingen arbeidsflyt kjører som, trenger ingen av dem.
 
 ## Tell poster
 

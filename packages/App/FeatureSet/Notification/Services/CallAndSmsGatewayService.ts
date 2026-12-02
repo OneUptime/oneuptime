@@ -1,9 +1,14 @@
 import { getCallAndSmsGateway } from "../Config";
 import SignedWebhookPost, {
   MAX_SIGNED_WEBHOOK_BODY_LENGTH,
+  SIGNED_WEBHOOK_TARGET_VALIDATION,
   SignedPostOutcome,
 } from "../Utils/SignedWebhookPost";
 import { CallAndSmsGateway } from "Common/Types/CallAndSMS/CallAndSmsProvider";
+import {
+  CALL_AND_SMS_GATEWAY_NAME,
+  getSentToCallAndSmsGatewayMessage,
+} from "Common/Types/CallAndSMS/CallAndSmsGatewayLine";
 import {
   buildCallAndSmsGatewayTestPayload,
   CallAndSmsGatewayEvent,
@@ -12,7 +17,9 @@ import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
-import SSRFProtection from "Common/Server/Utils/SSRFProtection";
+import SafeWebhookRequest, {
+  WebhookTarget,
+} from "Common/Server/Utils/SafeWebhookRequest";
 
 /*
  * SENDING AN SMS OR A CALL THROUGH THE SERVER'S OWN GATEWAY.
@@ -33,8 +40,12 @@ import SSRFProtection from "Common/Server/Utils/SSRFProtection";
 export const CALL_AND_SMS_GATEWAY_USER_AGENT: string =
   "OneUptime-CallAndSmsGateway/1.0";
 
-// How the gateway is named where people read about a delivery.
-export const CALL_AND_SMS_GATEWAY_NAME: string = "the SMS and call gateway";
+/*
+ * How the gateway is named where people read about a delivery, and what a
+ * log says of one it took: written in Common (CallAndSmsGatewayLine), where
+ * the notification logs read the line back.
+ */
+export { CALL_AND_SMS_GATEWAY_NAME };
 
 // What the test answers on a server that does not send through a gateway.
 export const CALL_AND_SMS_GATEWAY_NOT_SET_UP_MESSAGE: string =
@@ -63,15 +74,19 @@ export default class CallAndSmsGatewayService {
       };
     }
 
+    let target: WebhookTarget;
+
     try {
       /*
        * The installation's own gateway, often on its private network, so
        * private targets are allowed - as they are when its URL is saved
-       * (GlobalConfigService).
+       * (GlobalConfigService). Every attempt then dials an address this
+       * check approved (SignedWebhookPost).
        */
-      await SSRFProtection.validateWebhookTargetIsSafe(data.gateway.url, {
-        allowPrivateNetworkTargets: true,
-      });
+      target = await SafeWebhookRequest.resolveTarget(
+        data.gateway.url,
+        SIGNED_WEBHOOK_TARGET_VALIDATION,
+      );
     } catch (err) {
       logger.error(
         "SMS and call gateway: its URL was refused.",
@@ -86,7 +101,7 @@ export default class CallAndSmsGatewayService {
     }
 
     const outcome: SignedPostOutcome = await SignedWebhookPost.post({
-      url: data.gateway.url,
+      target: target,
       secret: data.gateway.secret,
       eventType: data.event,
       payload: data.payload,
@@ -97,7 +112,8 @@ export default class CallAndSmsGatewayService {
       return {
         ok: true,
         statusCode: outcome.statusCode,
-        message: `Sent to ${CALL_AND_SMS_GATEWAY_NAME} (HTTP ${outcome.statusCode}).`,
+        // A request it took was answered: with its 2xx.
+        message: getSentToCallAndSmsGatewayMessage(outcome.statusCode!),
       };
     }
 

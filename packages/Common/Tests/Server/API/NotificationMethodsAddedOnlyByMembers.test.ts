@@ -116,6 +116,7 @@ import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
 import timers from "timers";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
 
 if (
   typeof (globalThis as unknown as { setImmediate?: unknown }).setImmediate !==
@@ -614,6 +615,7 @@ beforeEach(() => {
     .spyOn(ProjectService, "updateLastActive")
     .mockResolvedValue(undefined as never);
   jest.spyOn(UserService, "isUserBlocked").mockResolvedValue(false as never);
+  treatEverySessionAsLive();
   jest
     .spyOn(UserService, "isUserMasterAdmin")
     .mockResolvedValue(false as never);
@@ -1012,7 +1014,9 @@ describe("a row its owner holds in a project they are not a member of", () => {
     });
 
     expect(result.status).toBe(400);
-    expect(errorOf(result)).toBe("Item not found");
+    expect(errorOf(result)).toBe(
+      "This notification method is not in your list any more. Add it again, then verify it.",
+    );
     expect(sent).toEqual([]);
     expect(incoming.updates).toEqual([]);
     // Nothing about the project is read for them either.
@@ -1028,7 +1032,9 @@ describe("a row its owner holds in a project they are not a member of", () => {
     });
 
     expect(result.status).toBe(400);
-    expect(errorOf(result)).toBe("Item not found");
+    expect(errorOf(result)).toBe(
+      "This notification method is not in your list any more. Add it again, then verify it.",
+    );
     expect(incoming.get(ROW_ID)!["isVerified"]).toBe(false);
     expect(incoming.updates).toEqual([]);
   });
@@ -1042,7 +1048,9 @@ describe("a row its owner holds in a project they are not a member of", () => {
     });
 
     expect(result.status).toBe(400);
-    expect(errorOf(result)).toBe("Item not found");
+    expect(errorOf(result)).toBe(
+      "This notification method is not in your list any more. Add it again, then verify it.",
+    );
     expect(projectWasRead()).toBe(false);
   });
 

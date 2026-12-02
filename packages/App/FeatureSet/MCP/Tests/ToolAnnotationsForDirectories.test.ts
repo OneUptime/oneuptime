@@ -12,8 +12,15 @@
  *
  * The rule they are held to here is Tools/ToolAnnotations': every tool
  * states all three, a tool is destructive exactly when it is not read-only,
- * and only the public status page tools, which read any public status page
- * on the instance, are open-world. No directory or client is left to guess.
+ * and a tool is open-world exactly when it reaches past the caller's project:
+ * the public status page tools, which read any public status page on the
+ * instance, the writes that are published - shown on a status page and
+ * sent to its subscribers - the writes that point OneUptime at an address
+ * outside it, as a monitor made or changed does, and the invitations that
+ * email people outside the project. No directory or client is left to guess.
+ *
+ * OpenAI's plugin review also flags an update tool that takes nothing but an
+ * id, so every update tool here has a field to change.
  *
  * The tools are read the way a client reads them: tools/list, answered by
  * the handlers ToolHandler registers, through the MCP SDK's own Client over
@@ -61,9 +68,55 @@ import { registerToolHandlers } from "../Handlers/ToolHandler";
 import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
 import { McpServer, createMCPServerInstance } from "../Server/MCPServer";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
+import {
+  isOutsideAddressTable,
+  isPublishedTable,
+} from "../Tools/ToolAnnotations";
 import { generateAllTools } from "../Tools/ToolGenerator";
 import McpCredentialUtil from "../Types/McpCredential";
 import { McpToolInfo } from "../Types/McpTypes";
+import OneUptimeOperation from "../Types/OneUptimeOperation";
+
+/*
+ * The tools written by hand that publish: acknowledging or resolving an
+ * incident moves it to another state, a note can be a public one, and Ask
+ * AI's setup actions publish a status page, or put monitors on one (#7241).
+ */
+const PUBLISHING_WORKFLOW_TOOLS: Array<string> = [
+  "acknowledge_incident",
+  "resolve_incident",
+  "add_incident_note",
+  "publish_status_page",
+  "add_monitors_to_status_page",
+];
+
+/*
+ * The tools written by hand that email people outside the project: an
+ * invitation goes to an address that need not be anyone in it yet
+ * (#10041), so it reaches past the project as a published write does.
+ */
+const MAILING_WORKFLOW_TOOLS: Array<string> = ["invite_people"];
+
+/*
+ * The tools written by hand that point OneUptime at an address outside it:
+ * set_up_website_monitoring and set_up_monitor make monitors that check the
+ * address they are given, as create_monitor does.
+ */
+const OUTSIDE_ADDRESS_WORKFLOW_TOOLS: Array<string> = [
+  "set_up_website_monitoring",
+  "set_up_monitor",
+];
+
+/*
+ * The tools written by hand that change something in a system outside
+ * OneUptime, through a connection the project made (#10378): a response on
+ * a data store changes the store's settings in its cloud account, and Fix
+ * with AI opens a pull request in the project's repository.
+ */
+const OUTSIDE_SYSTEM_WORKFLOW_TOOLS: Array<string> = [
+  "respond_on_data_store",
+  "fix_data_security_issue_with_ai",
+];
 
 // The longest tool name the Claude Connectors Directory accepts.
 const MAX_TOOL_NAME_LENGTH: number = 64;
@@ -231,17 +284,120 @@ describe("every tool carries the title and the hints MCP directories ask for", (
     }
   });
 
-  test("only the public status page tools reach past the caller's project", () => {
+  test("a tool is open-world exactly when it reads public status pages, publishes what it writes, points OneUptime at an address outside it, emails outside the project, or changes a cloud account or a repository", () => {
     const openWorld: Array<string> = listed()
       .filter((tool: Tool): boolean => {
         return tool.annotations?.openWorldHint === true;
       })
       .map(nameOf);
 
-    expect(openWorld).toEqual(
-      listed().map(nameOf).filter(isPublicStatusPageTool),
+    const reachesPastTheProject: Array<string> = tools
+      .filter((tool: McpToolInfo): boolean => {
+        return (
+          isPublicStatusPageTool(tool.name) ||
+          PUBLISHING_WORKFLOW_TOOLS.includes(tool.name) ||
+          MAILING_WORKFLOW_TOOLS.includes(tool.name) ||
+          OUTSIDE_ADDRESS_WORKFLOW_TOOLS.includes(tool.name) ||
+          OUTSIDE_SYSTEM_WORKFLOW_TOOLS.includes(tool.name) ||
+          (tool.annotations?.readOnlyHint === false &&
+            isPublishedTable(tool.tableName)) ||
+          // Making or changing one, not deleting it.
+          ((tool.operation === OneUptimeOperation.Create ||
+            tool.operation === OneUptimeOperation.Update) &&
+            isOutsideAddressTable(tool.tableName))
+        );
+      })
+      .map(nameOf);
+
+    expect(openWorld).toEqual(reachesPastTheProject);
+
+    // The writes OpenAI's plugin review flagged as reaching past the project.
+    for (const name of [
+      "get_public_status_page_overview",
+      "create_status_page",
+      "update_status_page",
+      "create_status_page_announcement",
+      "update_status_page_announcement",
+      "create_incident",
+      "update_incident",
+      "create_incident_state_timeline",
+      "create_incident_public_note",
+      "update_incident_public_note",
+      "create_scheduled_maintenance_event",
+      "update_scheduled_maintenance_event",
+      "create_scheduled_maintenance_state_timeline",
+      "add_incident_note",
+      "acknowledge_incident",
+      "resolve_incident",
+      "publish_status_page",
+      "add_monitors_to_status_page",
+      // It emails addresses outside the project.
+      "invite_people",
+      /*
+       * They point OneUptime at an address outside it. OpenAI's plugin
+       * review flagged the three monitor tools marked closed-world; a data
+       * store and a BI tool are reached the same way, with what they are
+       * given.
+       */
+      "create_monitor",
+      "update_monitor",
+      "set_up_website_monitoring",
+      "create_data_store",
+      "update_data_store",
+      "create_bi_tool",
+      "update_bi_tool",
+    ]) {
+      expect([name, openWorld.includes(name)]).toEqual([name, true]);
+    }
+
+    // Writes that stay inside the project, and reads of it.
+    for (const name of [
+      "create_alert",
+      "add_alert_note",
+      "resolve_alert",
+      "create_incident_internal_note",
+      // Deleting a monitor or a data store reaches nothing outside.
+      "delete_monitor",
+      "delete_data_store",
+      "list_monitors",
+      "update_team",
+      "list_incidents",
+      "oneuptime_whoami",
+      // A service's recommended monitors read the project's own telemetry.
+      "set_up_service_monitor",
+      "set_up_paging",
+      "add_to_on_call_policy",
+      "set_how_to_reach_me",
+      "who_is_told",
+    ]) {
+      expect([name, openWorld.includes(name)]).toEqual([name, false]);
+    }
+  });
+
+  test("every update tool has a field to change besides the id", () => {
+    const updates: Array<McpToolInfo> = tools.filter(
+      (tool: McpToolInfo): boolean => {
+        return tool.operation === OneUptimeOperation.Update;
+      },
     );
-    expect(openWorld).toContain("get_public_status_page_overview");
+
+    const idOnly: Array<string> = updates
+      .filter((tool: McpToolInfo): boolean => {
+        return (
+          Object.keys(tool.inputSchema.properties || {}).filter(
+            (field: string): boolean => {
+              return field !== "id";
+            },
+          ).length === 0
+        );
+      })
+      .map(nameOf);
+
+    expect(idOnly).toEqual([]);
+    expect(updates.map(nameOf)).toContain("update_incident");
+    // An incident's link to an alert has nothing to change once it is made.
+    expect(tools.map(nameOf)).toContain("get_incident_alert");
+    expect(tools.map(nameOf)).not.toContain("update_incident_alert");
   });
 
   test("the check flags a tool that lacks any of them, and only that tool", () => {

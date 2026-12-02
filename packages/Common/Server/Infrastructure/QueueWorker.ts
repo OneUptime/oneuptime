@@ -1,6 +1,7 @@
 import { QueueJob, QueueName } from "./Queue";
+import QueueJobConnections from "./Postgres/QueueJobConnections";
 import TimeoutException from "../../Types/Exception/TimeoutException";
-import { PromiseVoidFunction } from "../../Types/FunctionTypes";
+import JobDeadline, { JOB_DEADLINE_GRACE_MS } from "../Utils/JobDeadline";
 import { Worker } from "bullmq";
 import { Link, ROOT_CONTEXT, context } from "@opentelemetry/api";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -13,12 +14,154 @@ import {
   UNIT_OF_WORK_ATTRIBUTE_KEY,
   UnitOfWork,
 } from "../../Types/Telemetry/UnitOfWork";
-import Telemetry, { Span, SpanStatusCode } from "../Utils/Telemetry";
+import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 
+/*
+ * A QUEUE WORKER TAKES NO JOB UNTIL ITS PROCESS HAS STARTED.
+ *
+ * A worker built by getWorker() does not take jobs from its queue when it is
+ * built. It waits for startProcessingJobs(), which the process calls once it
+ * is connected to every datastore its jobs use and has started
+ * (App/Index.ts, where it opens the StartupGate). A worker built after that
+ * starts at once.
+ *
+ * Some workers are built when their module is imported - the telemetry
+ * worker (ProcessTelemetry) - and their process then takes a while before it
+ * can run a job: it waits for the migrate Job to apply the schema migrations
+ * its code needs (up to DATABASE_MIGRATION_WAIT_TIMEOUT_MS), and only then
+ * connects to Valkey and ClickHouse. A worker that took jobs meanwhile
+ * failed every one of them ("Database not connected", "Redis not
+ * connected") at its full concurrency, as fast as it could take them, and
+ * after three attempts each was dropped. In one rollout a migration that
+ * could not finish held the new worker pods at that wait for hours, and
+ * they threw away the probes' results - and the logs, metrics and traces -
+ * that the older pods, still running, would have recorded.
+ */
+interface WorkerWaitingToStart {
+  queueName: QueueName;
+  worker: Worker;
+}
+
+const UUID_JOB_NAME_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RESUME_JOB_NAME_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-resume$/i;
+
 export default class QueueWorker {
+  private static jobsMayBeProcessed: boolean = false;
+  private static workersWaitingToStart: Array<WorkerWaitingToStart> = [];
+
+  /*
+   * Keep metric attribute cardinality strictly bounded even when a queue uses
+   * an entity UUID as its BullMQ job name (for example Workflow schedules and
+   * WorkflowLog runs/resumes).
+   */
+  public static getMetricJobName(
+    queueName: QueueName,
+    rawJobName: string | undefined,
+  ): string {
+    const name: string = rawJobName || "unknown";
+
+    if (UUID_RESUME_JOB_NAME_PATTERN.test(name)) {
+      return queueName === QueueName.Workflow ? "ResumeWorkflow" : "dynamic";
+    }
+
+    if (UUID_JOB_NAME_PATTERN.test(name)) {
+      return queueName === QueueName.Workflow ? "ExecuteWorkflow" : "dynamic";
+    }
+
+    return name;
+  }
+
+  /*
+   * From now on the queue workers take jobs: those built so far start, and
+   * every one built later starts as it is built. Called once the process is
+   * connected to its datastores and started; calling it again does nothing.
+   */
+  public static startProcessingJobs(): void {
+    if (QueueWorker.jobsMayBeProcessed) {
+      return;
+    }
+
+    QueueWorker.jobsMayBeProcessed = true;
+
+    const waiting: Array<WorkerWaitingToStart> =
+      QueueWorker.workersWaitingToStart;
+
+    QueueWorker.workersWaitingToStart = [];
+
+    for (const entry of waiting) {
+      QueueWorker.runWorker(entry.worker);
+    }
+
+    if (waiting.length > 0) {
+      logger.info(
+        `Queue workers now take jobs: ${waiting
+          .map((entry: WorkerWaitingToStart) => {
+            return entry.queueName;
+          })
+          .join(", ")}.`,
+      );
+    }
+  }
+
+  // Whether startProcessingJobs() has been called.
+  public static isProcessingJobs(): boolean {
+    return QueueWorker.jobsMayBeProcessed;
+  }
+
+  /*
+   * The queues of the workers still waiting for startProcessingJobs(), in
+   * the order they were built.
+   */
+  public static getQueuesWaitingToStart(): Array<QueueName> {
+    return QueueWorker.workersWaitingToStart.map(
+      (entry: WorkerWaitingToStart) => {
+        return entry.queueName;
+      },
+    );
+  }
+
+  /*
+   * Starts a worker's fetch loop, as BullMQ's own autorun would - outside
+   * every span (see getWorker), and with a failure to run reported as the
+   * worker's "error" event.
+   */
+  private static runWorker(worker: Worker): void {
+    context.with(ROOT_CONTEXT, () => {
+      worker.run().catch((error: Error) => {
+        worker.emit("error", error);
+      });
+    });
+  }
+
+  /*
+   * Default BullMQ lock duration per queue when a caller does not specify one.
+   * BullMQ's own default (30s) is far shorter than our 2-10 minute worker,
+   * workflow, runbook, and AI investigation timeouts, causing spurious stall
+   * redeliveries whenever a GC pause or heavy batch briefly delays renewal
+   * (#11749).
+   */
+  public static getDefaultLockDurationMs(queueName: QueueName): number {
+    switch (queueName) {
+      case QueueName.Worker:
+      case QueueName.WorkerNotifications:
+        return 5 * 60 * 1000;
+      case QueueName.WorkerCritical:
+      case QueueName.Runbook:
+        return 2 * 60 * 1000;
+      case QueueName.Workflow:
+        return 3 * 60 * 1000;
+      case QueueName.AIInvestigation:
+        return 10 * 60 * 1000;
+      default:
+        return 60 * 1000;
+    }
+  }
+
   @CaptureSpan()
   public static getWorker(
     queueName: QueueName,
@@ -40,6 +183,15 @@ export default class QueueWorker {
        * before being moved to failed. Defaults to BullMQ default (1) if not provided.
        */
       maxStalledCount?: number;
+      /**
+       * How often (in ms) BullMQ runs moveStalledJobsToWait. Defaults to 120s
+       * for long-lock queues (>= 120s) and 60s otherwise to cut Valkey Lua load.
+       */
+      stalledInterval?: number;
+      /**
+       * Blocking wait timeout (in seconds) when the queue is drained.
+       */
+      drainDelay?: number;
     },
   ): Worker {
     const instrumentedJobHandler: (
@@ -50,13 +202,45 @@ export default class QueueWorker {
       token?: string,
     ): Promise<void> => {
       const startNs: bigint = process.hrtime.bigint();
+      const metricJobName: string = QueueWorker.getMetricJobName(
+        queueName,
+        job.name,
+      );
       const baseAttributes: Record<string, string> = {
         "messaging.system": "bullmq",
         "messaging.destination.name": queueName,
-        "messaging.operation.name": job.name || "unknown",
+        "messaging.operation.name": metricJobName,
       };
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);
+
+      try {
+        if (
+          typeof job.timestamp === "number" &&
+          job.timestamp > 0 &&
+          typeof AppMetrics.getWorkerJobWaitDuration === "function"
+        ) {
+          const delayMs: number =
+            typeof (job as { delay?: unknown }).delay === "number"
+              ? (job as { delay?: number }).delay ?? 0
+              : 0;
+          const waitMs: number = Math.max(
+            0,
+            Date.now() - (job.timestamp + delayMs),
+          );
+          AppMetrics.getWorkerJobWaitDuration().record(waitMs, baseAttributes);
+        }
+
+        if (
+          typeof job.attemptsMade === "number" &&
+          job.attemptsMade > 0 &&
+          typeof AppMetrics.getWorkerJobRetryCounter === "function"
+        ) {
+          AppMetrics.getWorkerJobRetryCounter().add(1, baseAttributes);
+        }
+      } catch {
+        // Queue wait/retry metrics must never disrupt job execution.
+      }
 
       /*
        * The span that enqueued the job, taken out of its data before the
@@ -105,11 +289,34 @@ export default class QueueWorker {
               name: `worker.job ${queueName}/${job.name || "unknown"}`,
               options: {
                 root: true,
+                kind: SpanKind.CONSUMER,
+                attributes: {
+                  "messaging.system": "bullmq",
+                  "messaging.destination.name": queueName,
+                  "messaging.operation.name": job.name || "unknown",
+                  ...(job.id !== undefined
+                    ? { "messaging.message.id": String(job.id) }
+                    : {}),
+                  ...(typeof job.attemptsMade === "number"
+                    ? { "messaging.bullmq.attempts_made": job.attemptsMade }
+                    : {}),
+                },
                 ...(enqueuedBy ? { links: [enqueuedBy] } : {}),
               },
               fn: async (span: Span): Promise<void> => {
                 try {
-                  await onJobInQueue(job, token);
+                  /*
+                   * As a job of this queue: the Postgres connections it
+                   * borrows count against the queue jobs' share of the
+                   * pool, so requests always have the rest
+                   * (Postgres/QueueJobConnections).
+                   */
+                  await QueueJobConnections.runAsQueueJob(
+                    queueName,
+                    (): Promise<void> => {
+                      return onJobInQueue(job, token);
+                    },
+                  );
                   span.setStatus({ code: SpanStatusCode.OK });
                 } catch (err) {
                   if (QueueWorker.isMovedBackToQueue(err)) {
@@ -182,21 +389,35 @@ export default class QueueWorker {
     };
 
     /*
-     * Built outside every span. BullMQ starts its fetch loop in this
-     * constructor, so the loop - every job handler call, every "failed"
-     * listener and the log lines they write - runs in the context it was
-     * built in for the life of the process. That context holds this
-     * method's own span (and a caller's, when one starts a worker), so every
-     * job used to join the trace of a span that ended at startup.
+     * Built, and run (runWorker), outside every span. The fetch loop BullMQ
+     * starts - every job handler call, every "failed" listener and the log
+     * lines they write - runs in the context it was started in for the life
+     * of the process. That context held this method's own span (and a
+     * caller's, when one starts a worker), so every job used to join the
+     * trace of a span that ended at startup.
      */
+    const connection: ReturnType<typeof Redis.getBullMQConnection> =
+      typeof Redis.getBullMQConnection === "function"
+        ? Redis.getBullMQConnection()
+        : Redis.getRedisOptions();
+    const lockDuration: number =
+      options.lockDuration ?? QueueWorker.getDefaultLockDurationMs(queueName);
+    const stalledInterval: number =
+      options.stalledInterval ?? (lockDuration >= 120_000 ? 120_000 : 60_000);
+
     const worker: Worker = context.with(ROOT_CONTEXT, () => {
       return new Worker(queueName, instrumentedJobHandler, {
-        connection: Redis.getRedisOptions(),
+        connection,
         concurrency: options.concurrency,
-        // Only set these values if provided so we do not override BullMQ defaults
-        ...(options.lockDuration ? { lockDuration: options.lockDuration } : {}),
+        // Started by runWorker, never by the constructor (see the top).
+        autorun: false,
+        stalledInterval,
+        lockDuration,
         ...(options.maxStalledCount !== undefined
           ? { maxStalledCount: options.maxStalledCount }
+          : {}),
+        ...(options.drainDelay !== undefined
+          ? { drainDelay: options.drainDelay }
           : {}),
       });
     });
@@ -217,6 +438,37 @@ export default class QueueWorker {
       logger.error(error);
     });
 
+    worker.on("stalled", (jobId: string, prev: string) => {
+      logger.warn(
+        `Queue job stalled: ${queueName} (job ${jobId}, previous state: ${prev})`,
+      );
+      try {
+        if (typeof AppMetrics.getWorkerJobStalledCounter === "function") {
+          AppMetrics.getWorkerJobStalledCounter().add(1, {
+            "messaging.system": "bullmq",
+            "messaging.destination.name": queueName,
+          });
+        }
+      } catch {
+        // Metrics must never break BullMQ event listeners.
+      }
+    });
+
+    worker.on("error", (error: Error) => {
+      logger.error(`Queue worker error on ${queueName}:`);
+      logger.error(error);
+      try {
+        if (typeof AppMetrics.getWorkerErrorCounter === "function") {
+          AppMetrics.getWorkerErrorCounter().add(1, {
+            "messaging.system": "bullmq",
+            "messaging.destination.name": queueName,
+          });
+        }
+      } catch {
+        // Metrics must never break BullMQ event listeners.
+      }
+    });
+
     /*
      * Stop pulling new jobs and let in-flight ones finish on shutdown. Runs in
      * the Workers tier — before datastores are drained — so jobs mid-flight can
@@ -230,6 +482,15 @@ export default class QueueWorker {
         return worker.close();
       },
     );
+
+    if (QueueWorker.jobsMayBeProcessed) {
+      QueueWorker.runWorker(worker);
+    } else {
+      QueueWorker.workersWaitingToStart.push({
+        queueName: queueName,
+        worker: worker,
+      });
+    }
 
     return worker;
   }
@@ -306,32 +567,61 @@ export default class QueueWorker {
     return reportable;
   }
 
+  /*
+   * Runs a job with a time limit. The job is handed its deadline
+   * (JobDeadline), which passes when the limit runs out, so its own loops
+   * stop at their next check instead of going on beside the job's next run.
+   *
+   * A job that stops there and returns within JOB_DEADLINE_GRACE_MS of its
+   * limit is recorded as it settled: a backlog worked through over several
+   * runs - each run stopping at its deadline, the next carrying on - is not
+   * a failure. A job still going at the end of the grace is failed with a
+   * TimeoutException ("Job Timeout") - the reason its deadline passed with,
+   * unless something ended the deadline earlier (CronLock, its lock lost).
+   * Nothing cuts off work already in flight - a job that never checks its
+   * deadline runs on as before, only failed.
+   */
   @CaptureSpan()
   public static async runJobWithTimeout(
     timeoutInMS: number,
-    jobCallback: PromiseVoidFunction,
+    jobCallback: (deadline: JobDeadline) => Promise<void>,
   ): Promise<void> {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    // The deadline's timer, then the grace's: one at a time.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const limitInMS: number = Math.max(0, timeoutInMS);
+
+    const deadline: JobDeadline = new JobDeadline({
+      endsAt: new Date(Date.now() + limitInMS),
+    });
 
     try {
       const timeoutPromise: Promise<void> = new Promise<void>(
         (_resolve: () => void, reject: (reason: Error) => void) => {
-          timeout = setTimeout(() => {
-            reject(new TimeoutException("Job Timeout"));
-          }, timeoutInMS);
+          timer = setTimeout(() => {
+            const timedOut: TimeoutException = new TimeoutException(
+              "Job Timeout",
+            );
+
+            deadline.end(timedOut);
+
+            timer = setTimeout(() => {
+              reject(timedOut);
+            }, JOB_DEADLINE_GRACE_MS);
+          }, limitInMS);
         },
       );
 
-      await Promise.race([timeoutPromise, jobCallback()]);
+      await Promise.race([timeoutPromise, jobCallback(deadline)]);
     } finally {
       /*
-       * A settled job no longer needs its deadline. Leaving this timer alive
-       * retains its async context until the timeout and schedules needless
-       * callbacks for every completed job. This also covers synchronous throws
-       * from jobCallback. A timeout still does not cancel the underlying job.
+       * A settled job no longer needs its deadline or its grace. Leaving
+       * the timer alive retains its async context until it fires and
+       * schedules needless callbacks for every completed job. This also
+       * covers synchronous throws from jobCallback.
        */
-      if (timeout !== undefined) {
-        clearTimeout(timeout);
+      if (timer !== undefined) {
+        clearTimeout(timer);
       }
     }
   }

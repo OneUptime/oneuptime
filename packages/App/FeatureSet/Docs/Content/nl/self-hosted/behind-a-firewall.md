@@ -44,7 +44,7 @@ Als de telefoons van de responders uw VPN niet kunnen gebruiken, publiceer dan d
 | --- | --- | --- |
 | GET | `/l/*` | De korte links in sms-, WhatsApp- en Telegram-berichten |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | De pagina die toont waarvoor is opgeroepen, met de knop **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | De knop **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | De knop **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Optioneel: de pagina die de oproep doorgeeft aan de volgende persoon |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Optioneel: de knop op die pagina |
 | GET | `/oneuptime-assets/*` | De lettertypen, stijlen en het logo van die pagina's |
@@ -73,7 +73,7 @@ Voor het versturen van meldingen is alleen uitgaand HTTPS naar `api.telegram.org
 
 ### Twilio
 
-Wanneer een responder op 1 drukt om een oproep te bevestigen, stuurt Twilio de toets naar `POST /api/user-notification-log-timeline/call/gather-input/*`. De webhookadressen van Twilio veranderen, tenzij uw Twilio-editie [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) bevat. Bezorgupdates voor sms en inkomende oproepen worden beschreven in [Twilio-integratie](/docs/self-hosted/twilio-integration).
+Wanneer een responder op 1 drukt om een oproep te bevestigen, stuurt Twilio de toets naar `POST /api/user-notification-log-timeline/call/gather-input/*`. De webhookadressen van Twilio veranderen, tenzij uw Twilio-editie [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) bevat. Bezorgupdates voor sms, de afloop van oproepen en inkomende oproepen worden beschreven in [Twilio-integratie](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 

@@ -30,7 +30,7 @@ App Store håller appen uppdaterad så länge **Appuppdateringar** är på, unde
 flowchart TB
     Address["Du anger adressen<br/>till ditt OneUptime"]
     Check["Appen kontrollerar att<br/>ditt OneUptime svarar"]
-    SignIn["Du loggar in: lösenord,<br/>passkey eller SSO"]
+    SignIn["Du loggar in: lösenord,<br/>passnyckel eller SSO"]
     Allow["Du tillåter notiser"]
     Register["Appen registrerar<br/>enheten i vart och<br/>ett av dina projekt"]
     Rules["Varje projekt visar<br/>enheten, med<br/>standardjourreglerna"]
@@ -46,7 +46,7 @@ Använd det sätt ditt konto loggar in på:
 
 - Din e-postadress och ditt lösenord, sedan **Sign In**. **Forgot password?** mejlar dig en länk för att välja ett nytt.
 - **Sign in with SSO**, om din organisation använder enkel inloggning. Välj din leverantör, eller ange din jobbmejladress och tryck på **Continue**. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
-- **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passkey](/docs/introduction/your-account#lägg-till-en-passnyckel). Ett webbläsarblad öppnas för att bekräfta den och skickar dig sedan tillbaka.
+- **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passnyckel](/docs/introduction/your-account#lägg-till-en-passnyckel). Ett webbläsarblad öppnas för att bekräfta den och skickar dig sedan tillbaka.
 
 Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din autentiseringsapp, eller en av dina reservkoder. En säkerhetsnyckel kan inte användas i appen. Kräver din administratör tvåfaktorsautentisering och du inte har konfigurerat den ännu, konfigurerar appen först en autentiseringsapp tillsammans med dig.
 
@@ -58,6 +58,8 @@ Appen registrerar sedan din iPhone eller iPad i vart och ett av dina projekt. Va
 
 Appen visar ett projekt i taget: tryck på projektets namn högst upp på en skärm för att byta. Ett projekt som kräver enkel inloggning står som **SSO Required** under **Settings → Manage Projects** tills du trycker på **Authenticate with SSO** där.
 
+Vid en ny installation öppnar appen sedan **Get Ready for On-Call** en gång: tre steg så att ett larm når enheten, även på natten i tyst läge. Tillåt notiser, tryck på **Turn On Critical Alerts**, sedan på **Send Test Page**, och bekräfta testlarmet från dess notis. **Not Now** lägger undan skärmen, och **Settings → Get Ready for On-Call** öppnar den igen när som helst. Måste kritiska larm tillåtas i iOS-inställningarna slås de på så fort du kommer tillbaka till appen.
+
 ## Kontrollera att larmen når enheten
 
 :::steps
@@ -68,7 +70,7 @@ Appen visar ett projekt i taget: tryck på projektets namn högst upp på en sk�
 Klicka på **Testavisering** på enhetens rad. En notis kommer fram på enheten; tryck på den för att öppna appen.
 :::
 
-Dina jourregler avgör vilka larm som går till enheten, och hur snabbt: se **Användarinställningar → Jourregler**. En ny enhet får samma standardregler som alla andra metoder du lägger till.
+Dina jourregler avgör vilka larm som går till enheten, och hur snabbt: se **Användarinställningar → Så når man mig**. En ny enhet får samma standardregler som alla andra metoder du lägger till.
 
 ## Ring igenom tyst läge
 
@@ -114,12 +116,12 @@ Utan kritiska larm kan ett Fokus eller en sammanfattning hålla tillbaka larm:
 
 ## Lås appen
 
-Slå på **Biometrics Login** under **Settings** i appen, så frågar appen efter Face ID, Touch ID eller din lösenkod varje gång den startar. Reglaget visas när Face ID eller Touch ID är konfigurerat på enheten. **Appearance** på samma skärm väljer ljust eller mörkt utseende, eller följer enheten.
+Slå på **Biometric Unlock** under **Settings** i appen, så frågar appen efter Face ID, Touch ID eller din lösenkod varje gång den startar. Reglaget visas när Face ID eller Touch ID är konfigurerat på enheten. **Appearance** på samma skärm väljer ljust eller mörkt utseende, eller följer enheten.
 
 ## Uppdatera, logga ut eller radera appen
 
 - **Uppdatera.** App Store uppdaterar appen; du kan också uppdatera den från ditt konto i App Store. Appens version står längst ner på dess skärm **Settings**.
-- **Logga ut.** **Settings → Log Out** loggar ut dig och tar bort enheten från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
+- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort enheten från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
 - **Radera.** Håll fingret på appens symbol och tryck på **Ta bort app** och sedan **Radera app**. Var du fortfarande inloggad ligger enheten kvar i din lista tills en push till den misslyckas: OneUptime markerar den då som **Tar inte emot aviseringar**. Installerar du appen igen och loggar in kommer den posten oftast tillbaka med sina regler; använder du inte enheten längre tar du bort posten med **Ta bort**.
 
 ## Felsökning
@@ -132,7 +134,7 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 - Kontrollera att **Tillåt notiser** är på under **Inställningar → Notiser → OneUptime On-Call**, och att inget Fokus håller tillbaka larmen.
 - Kontrollera att enheten står under **Push-aviseringar** i **Användarinställningar → Aviseringsmetoder**, och skicka en **Testavisering** till den.
 - Är enheten markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad. Den registrerar enheten igen; se [När en telefon måste registreras igen](/docs/mobile-desktop-apps/faq-troubleshooting#när-en-telefon-måste-registreras-igen).
-- Kontrollera dina jourregler under **Användarinställningar → Jourregler**.
+- Kontrollera dina jourregler under **Användarinställningar → Så når man mig**.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).
 :::
 
@@ -144,7 +146,7 @@ Slå först på **Critical On-Call Alerts** i appen: iOS lägger till sitt regla
 Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Kontrollera att **Kritiska larm** är på under **Inställningar → Notiser → OneUptime On-Call**, och att volymen på appens skärm **Alarm sound** inte står lågt.
 :::
 
-:::details Inget reglage för Biometrics Login
+:::details Inget reglage för Biometric Unlock
 Reglaget visas när Face ID eller Touch ID är konfigurerat under **Inställningar → Face ID och lösenkod** eller **Inställningar → Touch ID och lösenkod**.
 :::
 

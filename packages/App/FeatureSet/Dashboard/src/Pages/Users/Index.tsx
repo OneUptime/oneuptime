@@ -18,10 +18,34 @@ import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  CustomElementProps,
+  FormFieldCollapsibleSection,
+} from "Common/UI/Components/Forms/Types/Field";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import Permission from "Common/Types/Permission";
+import {
+  getProjectChannelState,
+  ProjectChannelState,
+  ProjectNotificationChannels,
+  useProjectNotificationChannels,
+} from "../../Components/NotificationMethods/ProjectNotificationChannels";
+import { ProjectNotificationChannel } from "../../Components/NotificationMethods/ProjectNotificationChannelsCopy";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
-import { useUserEmailRegistrationStatus } from "Common/UI/Utils/UserEmailRegistrationStatus";
+import {
+  drawInviteeEmailField,
+  getInviteeEmailError,
+  readFormTeamId,
+} from "Common/UI/Components/InviteeEmailField/InviteeEmailFormField";
+import {
+  INVITEE_NAME_DESCRIPTION,
+  shouldAskForInviteeName,
+} from "Common/UI/Utils/InviteeName";
+import { InviteSuggestion } from "Common/Types/Team/InviteSuggestions";
 import { JSONObject } from "Common/Types/JSON";
 import Navigation from "Common/UI/Utils/Navigation";
+import CreateFormAddress from "Common/UI/Utils/CreateFormAddress";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { Green, Yellow } from "Common/Types/BrandColors";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -59,8 +83,46 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   InviteTeam,
+  canSignedInUserInviteToEveryTeam,
   findDefaultInviteTeam,
 } from "../../Utils/DefaultInviteTeam";
+import {
+  SERVER_EMAIL_COPY,
+  ServerEmail,
+  canGetInvitationLinks,
+  canGetLinksOfInvitationsNotSent,
+  canReadInvitationEmailsNotSent,
+  canResendInvitations,
+  cannotSendEmail,
+  useServerEmail,
+} from "../../Utils/ServerEmail";
+import InvitationLinkModal, {
+  getInvitationLinkRowAction,
+} from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
+import {
+  MembersNotSignedUp,
+  useMembersNotSignedUp,
+} from "Common/UI/Components/InvitationLink/MembersNotSignedUp";
+import {
+  InvitationEmailsNotSent,
+  useInvitationEmailsNotSent,
+} from "Common/UI/Components/InvitationLink/InvitationEmailsNotSent";
+import PendingInvitationPill from "../../Components/User/PendingInvitationPill";
+import {
+  ProjectRemovalReach,
+  useProjectRemovalReach,
+} from "../../Utils/ProjectRemovalReach";
+import ProjectRemovalBulkDetails from "../../Components/User/ProjectRemovalBulkDetails";
+import {
+  MemberSavedSignInSettings,
+  getClearMemberSavedSignInSettingsRowAction,
+  useMemberSavedSignInSettings,
+} from "../../Components/User/MemberSavedSignInSettings";
+import MEMBER_SAVED_SIGN_IN_SETTINGS_COPY, {
+  MEMBER_SAVED_SIGN_IN_SETTINGS_PILL_TEST_ID,
+} from "../../Components/User/MemberSavedSignInSettingsCopy";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 
 const Users: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
@@ -72,28 +134,121 @@ const Users: FunctionComponent<PageComponentProps> = (
     React.useState<boolean>(false);
   const [isPushGroupsManaged, setIsPushGroupsManaged] =
     React.useState<boolean>(false);
+  // Whether the SCIM read above has answered, so Invite User knows which to open.
+  const [hasCheckedScim, setHasCheckedScim] = React.useState<boolean>(false);
+
+  /*
+   * Whether the server can send the invitation email (Utils/ServerEmail):
+   * the dialog says so before anyone invites, and a master admin is then
+   * handed the link the email would have carried - and can read it again
+   * from Get Invitation Link on any pending person's row (#7168), which
+   * leaves them on this list (no viewPageRoute).
+   */
+  const serverEmail: ServerEmail = useServerEmail();
+  const [invitationLinkFor, setInvitationLinkFor] = React.useState<{
+    teamMemberId: ObjectID;
+    viewPageRoute: Route | null;
+    // Their latest invitation email was not sent, on a server that sends email.
+    isEmailNotSent: boolean;
+  } | null>(null);
+
+  /*
+   * A member whose invitation was accepted for them before they had an
+   * account still has to sign up (#8191): for the master admin who can hand
+   * them their link, the row says so, and offers it.
+   */
+  const membersNotSignedUp: MembersNotSignedUp = useMembersNotSignedUp(
+    canGetInvitationLinks(serverEmail),
+  );
+
+  /*
+   * A pending person whose latest invitation email the mail service
+   * refused says Email Not Sent, not Invitation Sent (#9511): asked of the
+   * project's Email Logs, for a reader who may read them. A master admin
+   * gets their invitation link from the row.
+   */
+  const invitationEmailsNotSent: InvitationEmailsNotSent =
+    useInvitationEmailsNotSent(canReadInvitationEmailsNotSent(serverEmail));
+
+  /*
+   * Someone who may remove people only from the teams they own cannot take
+   * a person off a team they do not (#6599): the row's Remove from Project
+   * says so, and which teams keep them, before it is pressed.
+   */
+  const removalReach: ProjectRemovalReach = useProjectRemovalReach();
+
+  /*
+   * While the project manages its people's sign-in with SSO, its owners see
+   * which members still have a password or second step saved that they may
+   * clear, and clear one person's from the row (#9993): asked of the server
+   * for the members a page shows, under the rule of the Require SSO card's
+   * clear of everyone (Components/User/MemberSavedSignInSettings).
+   */
+  const savedSignInSettings: MemberSavedSignInSettings =
+    useMemberSavedSignInSettings();
 
   /*
    * The team Invite User starts on: the project's members team, when the
    * person inviting may invite to it (Utils/DefaultInviteTeam). Looked up
-   * when the dialog is asked for, so the form opens with it picked.
+   * when the dialog is asked for, so the form opens with it picked. Someone
+   * who invites only to the teams they own gets none, and picks one of
+   * theirs.
    */
   const [defaultInviteTeam, setDefaultInviteTeam] =
     React.useState<InviteTeam | null>(null);
   const [isPreparingInvite, setIsPreparingInvite] =
     React.useState<boolean>(false);
 
+  /*
+   * The address of the person last picked from the email box's
+   * suggestions: someone with an account the reader may see, so Invite
+   * New User asks no name for them (Common/UI/Utils/InviteeName).
+   */
+  const [pickedInviteeEmail, setPickedInviteeEmail] =
+    React.useState<string>("");
+
   const openInviteUserModal: () => Promise<void> = async (): Promise<void> => {
     setIsPreparingInvite(true);
 
-    const team: InviteTeam | null = await findDefaultInviteTeam({
-      projectId: ProjectUtil.getCurrentProjectId(),
-    });
+    const team: InviteTeam | null = canSignedInUserInviteToEveryTeam()
+      ? await findDefaultInviteTeam({
+          projectId: ProjectUtil.getCurrentProjectId(),
+        })
+      : null;
 
     setDefaultInviteTeam(team);
+    // A new invitation: nobody is picked yet.
+    setPickedInviteeEmail("");
     setIsPreparingInvite(false);
     setShowInviteUserModal(true);
   };
+
+  const inviteMoreFieldsSection: FormFieldCollapsibleSection<TeamMember> =
+    React.useMemo(() => {
+      return getAdvancedFormSection<TeamMember>();
+    }, []);
+
+  const holdsStageOnCallPhonePermission: boolean = PermissionGate.holdsAnyOf([
+    Permission.ProjectOwner,
+    Permission.ProjectAdmin,
+    Permission.ManageProjectUserNotificationMethod,
+  ]);
+  const shouldCheckProjectChannels: boolean =
+    showInviteUserModal &&
+    !isPushGroupsManaged &&
+    holdsStageOnCallPhonePermission;
+
+  const projectChannels: ProjectNotificationChannels =
+    useProjectNotificationChannels(shouldCheckProjectChannels);
+
+  const canStageOnCallPhoneAtInvite: boolean =
+    shouldCheckProjectChannels &&
+    (getProjectChannelState(projectChannels, ProjectNotificationChannel.SMS) !==
+      ProjectChannelState.Off ||
+      getProjectChannelState(
+        projectChannels,
+        ProjectNotificationChannel.Call,
+      ) !== ProjectChannelState.Off);
 
   // One object per lookup, so re-renders while typing hand the form the same.
   const inviteInitialValues: FormValues<TeamMember> | undefined =
@@ -106,12 +261,6 @@ const Users: FunctionComponent<PageComponentProps> = (
         team: defaultInviteTeam.id,
       } as FormValues<TeamMember>;
     }, [defaultInviteTeam]);
-
-  const { isEmailRegistered, checkEmail } = useUserEmailRegistrationStatus({
-    getRequestHeaders: () => {
-      return ModelAPI.getCommonHeaders();
-    },
-  });
 
   const userExtraFacets: Array<ResourceFacet> = [
     {
@@ -230,6 +379,7 @@ const Users: FunctionComponent<PageComponentProps> = (
   React.useEffect(() => {
     const checkScim: () => Promise<void> = async () => {
       if (!props.currentProject || !props.currentProject._id) {
+        setHasCheckedScim(true);
         return;
       }
       try {
@@ -243,10 +393,38 @@ const Users: FunctionComponent<PageComponentProps> = (
         setIsPushGroupsManaged(scimCount > 0);
       } catch {
         // ignore
+      } finally {
+        setHasCheckedScim(true);
       }
     };
     checkScim();
   }, [props.currentProject]);
+
+  /*
+   * Search's Invite User opens this page with ?create=1 (#7035): the invite
+   * opens as Invite User opens it - or, while SCIM manages who is in the
+   * project, the note that says so - for whoever may invite. Someone who
+   * may not sees the list, as anyone does. Reloading opens it again, and
+   * closing it takes the ask off the address (CreateFormAddress).
+   */
+  const isInviteAskedForByAddress: boolean = CreateFormAddress.isAskedFor();
+  const mayInvite: boolean = PermissionGate.check(
+    new TeamMember(),
+    ModelAction.Create,
+  ).isAllowed;
+
+  React.useEffect(() => {
+    if (!isInviteAskedForByAddress || !mayInvite || !hasCheckedScim) {
+      return;
+    }
+
+    if (isPushGroupsManaged) {
+      setShowScimErrorModal(true);
+      return;
+    }
+
+    void openInviteUserModal();
+  }, [isInviteAskedForByAddress, mayInvite, hasCheckedScim]);
 
   return (
     <Fragment>
@@ -288,12 +466,76 @@ const Users: FunctionComponent<PageComponentProps> = (
                 buttons: [ModalTableBulkDefaultActions.Delete],
                 deleteConfirmationWarning:
                   "Each selected user will be removed from every team in this project and lose access to it immediately.",
+                /*
+                 * Who stays, said before it runs. Once it has, they are
+                 * listed among those not removed, with why: the row lock
+                 * below keeps them from being sent at all.
+                 */
+                deleteConfirmationDetails: (
+                  items: Array<TeamMember>,
+                ): ReactElement => {
+                  return (
+                    <ProjectRemovalBulkDetails
+                      items={items}
+                      getPersonKept={removalReach.getPersonKept}
+                    />
+                  );
+                },
               }
             : undefined
         }
+        /*
+         * Remove from Project stays in the row's menu, locked, for someone
+         * the reader's role would leave on some of their teams (#6599).
+         */
+        getDeleteDisabledReason={removalReach.getDeleteDisabledReason}
         isEditable={false}
         isCreateable={false}
         isViewable={true}
+        /*
+         * A pending person's row: their invitation link, for a master admin
+         * on a server that cannot send email - or whose latest invitation
+         * email was not sent (#9511) - and Resend Invitation, for whoever
+         * may invite people (#9519). The row stands for every team the
+         * person is invited to, and its id is one of those invitations; the
+         * link and the email are the person's, whichever one they are read
+         * from.
+         */
+        actionButtons={[
+          getInvitationLinkRowAction<TeamMember>({
+            isAvailable: canGetInvitationLinks(serverEmail),
+            isNotSignedUp: membersNotSignedUp.isNotSignedUp,
+            isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail)
+              ? (item: TeamMember): boolean => {
+                  return Boolean(invitationEmailsNotSent.getNotSent(item));
+                }
+              : undefined,
+            onOpen: (teamMemberId: ObjectID, item: TeamMember) => {
+              setInvitationLinkFor({
+                teamMemberId: teamMemberId,
+                viewPageRoute: null,
+                isEmailNotSent:
+                  !cannotSendEmail(serverEmail) &&
+                  Boolean(invitationEmailsNotSent.getNotSent(item)),
+              });
+            },
+          }),
+          getResendInvitationRowAction<TeamMember>({
+            isAvailable: canResendInvitations(serverEmail),
+            getRequestHeaders: () => {
+              return ModelAPI.getCommonHeaders();
+            },
+          }),
+          getClearMemberSavedSignInSettingsRowAction({
+            savedSignInSettings: savedSignInSettings,
+          }),
+        ]}
+        onFetchSuccess={(rows: Array<TeamMember>) => {
+          membersNotSignedUp.onFetchSuccess(rows);
+          removalReach.onFetchSuccess(rows);
+          invitationEmailsNotSent.onFetchSuccess(rows);
+          savedSignInSettings.onFetchSuccess(rows);
+        }}
         topContent={filterBar}
         emptyState={facetEmptyState}
         currentFacetState={facetSaveState}
@@ -434,8 +676,18 @@ const Users: FunctionComponent<PageComponentProps> = (
              */
             disableSort: true,
             getElement: (item: TeamMember) => {
+              /*
+               * Invited, on a server that cannot send email; Email Not Sent,
+               * when the latest invitation email was refused (#9511);
+               * Invitation Sent otherwise.
+               */
               if (!item.hasAcceptedInvitation) {
-                return <Pill text="Invitation Sent" color={Yellow} />;
+                return (
+                  <PendingInvitationPill
+                    serverEmail={serverEmail}
+                    notSent={invitationEmailsNotSent.getNotSent(item)}
+                  />
+                );
               }
 
               /*
@@ -450,6 +702,12 @@ const Users: FunctionComponent<PageComponentProps> = (
               return (
                 <div className="flex space-x-2">
                   <Pill text="Member" color={Green} />
+                  {membersNotSignedUp.isNotSignedUp(item) && (
+                    <Pill
+                      text={SERVER_EMAIL_COPY.notSignedUpPill}
+                      color={Yellow}
+                    />
+                  )}
                   {pendingTeamCount > 0 && (
                     <Pill
                       text={translator.translatePlural(
@@ -459,7 +717,21 @@ const Users: FunctionComponent<PageComponentProps> = (
                         },
                         pendingTeamCount,
                       )}
+                      isUserContent={true}
                       color={Yellow}
+                    />
+                  )}
+                  {/*
+                   * A password or second step they saved before the project
+                   * managed sign-in with SSO, which this owner may clear
+                   * (#9993): its Clear Sign-In Settings is in the row's menu.
+                   */}
+                  {savedSignInSettings.getSettings(item) && (
+                    <Pill
+                      text={MEMBER_SAVED_SIGN_IN_SETTINGS_COPY.pill}
+                      tooltip={MEMBER_SAVED_SIGN_IN_SETTINGS_COPY.pillTooltip}
+                      tone={PillTone.Warning}
+                      dataTestId={MEMBER_SAVED_SIGN_IN_SETTINGS_PILL_TEST_ID}
                     />
                   )}
                 </div>
@@ -475,10 +747,15 @@ const Users: FunctionComponent<PageComponentProps> = (
           title="Invite New User"
           onClose={() => {
             setShowInviteUserModal(false);
+            // Opened by ?create=1: Back to the list never opens it again.
+            CreateFormAddress.clear();
           }}
           submitButtonText="Invite"
           initialValues={inviteInitialValues}
           onSuccess={(teamMember: TeamMember | null) => {
+            // Before the person's page opens: Back comes to the list.
+            CreateFormAddress.clear();
+
             if (teamMember) {
               UiAnalytics.captureRevenueEvent(
                 RevenueEventName.TeammateInvited,
@@ -496,46 +773,86 @@ const Users: FunctionComponent<PageComponentProps> = (
                 RouteUtil.populateRouteParams(props.pageRoute).toString() +
                 "/" +
                 userId;
-              Navigation.navigate(new Route(viewPageRoute));
+
+              /*
+               * No email went out: a master admin is handed the link to
+               * send, and goes on to the person's page once done with it.
+               */
+              if (
+                cannotSendEmail(serverEmail) &&
+                serverEmail.isMasterAdmin &&
+                teamMember.id
+              ) {
+                setInvitationLinkFor({
+                  teamMemberId: teamMember.id,
+                  viewPageRoute: new Route(viewPageRoute),
+                  isEmailNotSent: false,
+                });
+              } else {
+                Navigation.navigate(new Route(viewPageRoute));
+              }
             }
             setShowInviteUserModal(false);
           }}
           formProps={{
-            name: "Create New Project",
+            name: "Invite New User",
             modelType: TeamMember,
-            id: "create-project-from",
+            id: "invite-user-form",
             fields: [
               {
                 field: {
                   user: true,
                 },
                 title: "Email",
-                description:
-                  "We email them an invitation to the team you pick.",
-                fieldType: FormFieldSchemaType.Email,
+                description: cannotSendEmail(serverEmail)
+                  ? serverEmail.isMasterAdmin
+                    ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
+                    : SERVER_EMAIL_COPY.inviteEmailDescription
+                  : "We email them an invitation to the team you pick.",
+                /*
+                 * The form's text box, which suggests people as it is typed
+                 * in, each with where they stand for the team picked below
+                 * (#9701, Common/UI/Components/InviteeEmailField).
+                 */
+                fieldType: FormFieldSchemaType.CustomComponent,
                 required: true,
                 placeholder: "member@company.com",
                 overrideFieldKey: "email",
-                onChange: (value: string) => {
-                  checkEmail(value);
+                customValidation: getInviteeEmailError,
+                getCustomElement: (
+                  values: FormValues<TeamMember>,
+                  customProps: CustomElementProps,
+                ): ReactElement => {
+                  return drawInviteeEmailField({
+                    customProps: customProps,
+                    teamId: readFormTeamId((values as JSONObject)["team"]),
+                    onPick: (suggestion: InviteSuggestion) => {
+                      setPickedInviteeEmail(suggestion.email);
+                    },
+                  });
                 },
               },
               {
                 field: {
                   user: true,
                 },
+                /*
+                 * Asked for every address typed, never only for one with no
+                 * account: whether an address has one is nobody's to learn
+                 * here (#9745). The server uses it only for an account
+                 * nobody has signed up to yet.
+                 */
                 title: "Name",
-                description:
-                  "They have no OneUptime account yet. It is set up with this name.",
+                description: INVITEE_NAME_DESCRIPTION,
                 fieldType: FormFieldSchemaType.Text,
                 required: false,
                 placeholder: "John Smith",
                 overrideFieldKey: "name",
                 showIf: (values: FormValues<TeamMember>): boolean => {
-                  return (
-                    Boolean((values as JSONObject)["email"]) &&
-                    isEmailRegistered === false
-                  );
+                  return shouldAskForInviteeName({
+                    email: (values as JSONObject)["email"],
+                    pickedEmail: pickedInviteeEmail,
+                  });
                 },
               },
               {
@@ -558,8 +875,40 @@ const Users: FunctionComponent<PageComponentProps> = (
                 },
                 placeholder: "Select a team",
               },
+              ...(canStageOnCallPhoneAtInvite
+                ? [
+                    {
+                      field: {
+                        user: true,
+                      },
+                      title: "On-Call Phone Number",
+                      description:
+                        "Stages SMS and Call numbers for new accounts or auto-accepted members. Existing accounts are left untouched until they join.",
+                      fieldType: FormFieldSchemaType.Phone,
+                      required: false,
+                      placeholder: "+14155550100",
+                      readsLeftToRight: true,
+                      overrideFieldKey: "phone",
+                      collapsibleSection: inviteMoreFieldsSection,
+                    },
+                  ]
+                : []),
             ],
             formType: FormType.Create,
+          }}
+        />
+      )}
+      {invitationLinkFor && (
+        <InvitationLinkModal
+          teamMemberId={invitationLinkFor.teamMemberId}
+          isEmailNotSent={invitationLinkFor.isEmailNotSent}
+          onClose={() => {
+            const viewPageRoute: Route | null = invitationLinkFor.viewPageRoute;
+            setInvitationLinkFor(null);
+
+            if (viewPageRoute) {
+              Navigation.navigate(viewPageRoute);
+            }
           }}
         />
       )}
@@ -569,6 +918,7 @@ const Users: FunctionComponent<PageComponentProps> = (
           description="Your identity provider manages team membership. Turn off Push Groups in Project Settings > Security > SCIM to invite people here."
           onSubmit={() => {
             setShowScimErrorModal(false);
+            CreateFormAddress.clear();
           }}
           submitButtonText="Close"
         />

@@ -49,6 +49,10 @@ import {
   VMwareAlertTemplate,
   getAllVMwareAlertTemplates,
 } from "../../../Types/Monitor/VMwareAlertTemplates";
+import {
+  XcpNgAlertTemplate,
+  getAllXcpNgAlertTemplates,
+} from "../../../Types/Monitor/XcpNgAlertTemplates";
 import StorageSystem from "../../../Types/StorageArray/StorageSystem";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import AlertTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/AlertTemplatePicker/AlertTemplatePicker";
@@ -66,6 +70,7 @@ import KubernetesTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/C
 import ProxmoxTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/ProxmoxMonitor/ProxmoxTemplatePicker";
 import OpenStackTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/OpenStackMonitor/OpenStackTemplatePicker";
 import VMwareTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/VMwareMonitor/VMwareTemplatePicker";
+import XcpNgTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/XcpNgMonitor/XcpNgTemplatePicker";
 import CephTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/CephMonitor/CephTemplatePicker";
 import StorageArrayTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/StorageArrayMonitor/StorageArrayTemplatePicker";
 import IoTTemplatePicker from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/IoTMonitor/IoTTemplatePicker";
@@ -154,6 +159,8 @@ const PICKER_CASES: Array<PickerCase> = [
       "Control Plane",
       "Storage",
       "Scheduling",
+      // The daily budgets and idle spend (#9548).
+      "Cost",
     ],
   },
   {
@@ -218,6 +225,14 @@ const PICKER_CASES: Array<PickerCase> = [
     ],
   },
   {
+    name: "XCP-ng",
+    templates: getAllXcpNgAlertTemplates(),
+    render: (onTemplateSelected: MockFunction): void => {
+      render(<XcpNgTemplatePicker onTemplateSelected={onTemplateSelected} />);
+    },
+    headings: ["Availability", "Host", "VM", "Storage"],
+  },
+  {
     name: "Ceph",
     templates: getAllCephAlertTemplates(),
     render: (onTemplateSelected: MockFunction): void => {
@@ -280,9 +295,10 @@ describe("each infrastructure type's Quick Setup picker", () => {
 
         expect(row).toHaveAttribute("role", "radio");
         expect(within(row).getByText(template.name)).toBeInTheDocument();
+        // toHaveTextContent collapses a figure's no-break space (#8457) to a space.
         expect(
           within(row).getByTestId(`alert-template-summary-${template.id}`),
-        ).toHaveTextContent(template.summary);
+        ).toHaveTextContent(template.summary.replace(/\u00A0/g, " "));
         expect(
           within(row).getByTestId(`alert-template-severity-${template.id}`),
         ).toHaveTextContent(template.severity);
@@ -580,11 +596,11 @@ describe("the shared picker", () => {
     )!;
 
     expect(
-      screen.getByTestId(`alert-template-severity-${critical.id}`).className,
-    ).toContain("bg-red-100");
+      screen.getByTestId(`alert-template-severity-${critical.id}`),
+    ).toHaveAttribute("data-tone", "danger");
     expect(
-      screen.getByTestId(`alert-template-severity-${warning.id}`).className,
-    ).toContain("bg-yellow-100");
+      screen.getByTestId(`alert-template-severity-${warning.id}`),
+    ).toHaveAttribute("data-tone", "warning");
   });
 
   test("no blue that is not the product's, folded or open", () => {
@@ -704,8 +720,8 @@ describe("once a template is picked, the list folds into it", () => {
       within(picked()).getByTestId("alert-template-picked-severity"),
     ).toHaveTextContent("Critical");
     expect(
-      within(picked()).getByTestId("alert-template-picked-severity").className,
-    ).toContain("bg-red-100");
+      within(picked()).getByTestId("alert-template-picked-severity"),
+    ).toHaveAttribute("data-tone", "danger");
     expect(
       within(picked()).getByTestId("alert-template-picked-summary"),
     ).toHaveTextContent(etcd.summary);
@@ -1001,6 +1017,7 @@ describe("summaries the pickers draw stay short", () => {
       getAllDockerSwarmAlertTemplates() as Array<DockerSwarmAlertTemplate>,
     ],
     ["VMware", getAllVMwareAlertTemplates() as Array<VMwareAlertTemplate>],
+    ["XCP-ng", getAllXcpNgAlertTemplates() as Array<XcpNgAlertTemplate>],
     ["IoT", getAllIoTAlertTemplates() as Array<IoTAlertTemplate>],
   ])(
     "%s summaries fit one line of a two-column grid",

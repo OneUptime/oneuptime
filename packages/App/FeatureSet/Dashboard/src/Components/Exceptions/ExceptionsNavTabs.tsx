@@ -96,7 +96,7 @@ const ExceptionsNavTabs: FunctionComponent<Props> = (
     },
     {
       key: "overview",
-      label: "Insights",
+      label: "Insights (explorer analytics)",
       icon: IconProp.ChartBar,
       to: RouteUtil.populateRouteParams(
         RouteMap[PageMap.EXCEPTIONS_OVERVIEW] as Route,
@@ -112,6 +112,14 @@ const ExceptionsNavTabs: FunctionComponent<Props> = (
       icon: IconProp.Sparkles,
       to: RouteUtil.populateRouteParams(
         RouteMap[PageMap.EXCEPTIONS_AI_INSIGHTS] as Route,
+      ),
+    },
+    {
+      key: "settings",
+      label: "Settings",
+      icon: IconProp.Settings,
+      to: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS] as Route,
       ),
     },
     {

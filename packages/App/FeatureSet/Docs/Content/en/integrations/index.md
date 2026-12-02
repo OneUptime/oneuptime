@@ -61,6 +61,9 @@ Start from the top of the table: the higher a way is, the less there is to maint
 | [Okta System Log](/docs/integrations/okta) | Inbound | Bring Okta sign-ins, account changes and threat detections into Security Events. |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Inbound | Bring Microsoft Entra ID sign-ins and directory changes, and the Microsoft 365 audit log, into Security Events. |
 | [Google Workspace](/docs/integrations/google-workspace) | Inbound | Bring Google Workspace sign-ins, admin changes and Google's own findings into Security Events. |
+| [Cloudflare](/docs/integrations/cloudflare) | Inbound | Bring what Cloudflare's firewall blocked, challenged and logged into Security Events, beside what reached your app. |
+| [CrowdSec](/docs/integrations/crowdsec) | Inbound | Bring CrowdSec's alerts into Security Events, and ban the addresses you block in CrowdSec. |
+| [NeuVector](/docs/integrations/neuvector) | Inbound | Bring NeuVector container runtime alerts and CVE scan reports into Security Events, and quarantine compromised containers from playbooks. |
 
 ### Ticketing and IT service management
 
@@ -119,7 +122,7 @@ For an alerting tool, start with an [Incoming Request monitor](/docs/monitor/inc
 2. Click the dashed **Choose what starts this workflow** block and pick **Webhook**. Click the trigger, then **Copy URL**.
 3. In the other tool, send its webhook to that URL as a `POST` with `Content-Type: application/json`.
 4. Add the blocks that act on it. They read the request with references such as `{{local.components.webhook-1.returnValues.request-body.status}}`: an **If / Else** block to check a field, then **Create One Incident** to declare an incident.
-5. Switch **Enabled** on at the top of the **Builder**, send a test from the other tool, and open **Logs → Runs** to see what arrived.
+5. Switch **Enabled** on at the top of the **Builder**, send a test from the other tool, and open **Runs** to see what arrived.
 :::
 
 The URL is the only credential, so treat it like a password. See [Webhook](/docs/workflows/triggers#webhook).

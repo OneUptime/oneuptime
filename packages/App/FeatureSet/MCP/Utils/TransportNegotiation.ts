@@ -23,6 +23,17 @@
  *    POST with either media type, so we look at what the client actually
  *    accepts and pick the response format to match.
  *
+ * 3. Content-Type. The SDK answers 415 to a POST whose Content-Type is not
+ *    `application/json`, and the App's body parsers leave such a body unread.
+ *    A JSON-RPC body is JSON whatever its label, and HTTP clients label a body
+ *    they were handed as a string or as bytes `text/plain` or
+ *    `application/octet-stream` — Python's aiohttp does, for
+ *    `data=json.dumps(...)` and for bytes. OpenAI's plugin review scan posts
+ *    with aiohttp and a Content-Type other than `application/json`, and every
+ *    scan of the OneUptime plugin failed at that 415. Those labels, and a
+ *    body with no label at all, are read as JSON; any other label is still
+ *    refused.
+ *
  * The negotiation itself is pure, so the behavior can be unit-tested without
  * HTTP. Applying a negotiated value needs one more step, because the SDK
  * rebuilds the request it validates from Node's `rawHeaders` array rather than
@@ -255,6 +266,87 @@ export function negotiateResponseFormat(
   }
 
   return { format: ResponseFormat.Unacceptable, requestedAccept };
+}
+
+export const CONTENT_TYPE_HEADER: string = "content-type";
+
+/**
+ * The only Content-Type the SDK takes a POST with, and the one a body read as
+ * JSON under another label is handed on with.
+ */
+export const JSON_CONTENT_TYPE: string = "application/json";
+
+/*
+ * The labels HTTP clients put on a body they were handed as a string or as
+ * bytes, rather than as JSON. A JSON-RPC body under one of these is read as
+ * JSON. A label that says what the body is - a form, XML, multipart - is
+ * not: a client that sent one did not send JSON-RPC, and the SDK's 415 is
+ * the right answer to it.
+ */
+export const MEDIA_TYPES_READ_AS_JSON: ReadonlyArray<string> = [
+  "text/plain",
+  "application/octet-stream",
+];
+
+export interface ContentTypeNegotiationResult {
+  /** True when the body is to be read as JSON although not labelled JSON. */
+  readAsJson: boolean;
+  /** Exactly what the client sent, for logs. */
+  requestedContentType: string | undefined;
+}
+
+/**
+ * Whether a request carries a body to read: one sent chunked, or one with a
+ * Content-Length over zero. A POST with nothing in it is left as it came, so
+ * it is answered as it always was.
+ */
+export function requestHasBody(
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  if (headers["transfer-encoding"] !== undefined) {
+    return true;
+  }
+
+  const contentLength: number = Number(
+    readHeaderValue(headers["content-length"]),
+  );
+
+  return Number.isFinite(contentLength) && contentLength > 0;
+}
+
+/**
+ * Decide whether a POST body is to be read as JSON under a label that does
+ * not say so: `text/plain`, `application/octet-stream` (whatever their
+ * parameters and case), or no Content-Type at all. Anything labelled JSON
+ * already needs nothing, and anything labelled as something else is left
+ * for the SDK to refuse.
+ */
+export function negotiateRequestContentType(data: {
+  contentTypeHeader: string | string[] | undefined;
+  hasBody: boolean;
+}): ContentTypeNegotiationResult {
+  const requestedContentType: string | undefined = readHeaderValue(
+    data.contentTypeHeader,
+  );
+
+  if (!data.hasBody) {
+    return { readAsJson: false, requestedContentType };
+  }
+
+  // A body with no label at all: JSON-RPC is the only thing this route takes.
+  if (!requestedContentType) {
+    return { readAsJson: true, requestedContentType: undefined };
+  }
+
+  // Media types are case-insensitive, and may carry parameters.
+  const mediaType: string = (requestedContentType.split(";")[0] || "")
+    .trim()
+    .toLowerCase();
+
+  return {
+    readAsJson: MEDIA_TYPES_READ_AS_JSON.includes(mediaType),
+    requestedContentType,
+  };
 }
 
 /**

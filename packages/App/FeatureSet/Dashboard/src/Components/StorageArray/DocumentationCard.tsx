@@ -7,11 +7,12 @@ import SetupGuideCard, {
 } from "../SetupGuide/SetupGuideCard";
 import { SetupGuideContent } from "../SetupGuide/SetupGuide";
 import {
-  STORAGE_ARRAY_PLATFORMS,
+  getStorageArrayPlatformOptions,
   getStorageArrayPlatformForSystem,
   getStorageArraySetupGuide,
   resolveStorageArrayPlatform,
 } from "../../Pages/StorageArray/Utils/DocumentationMarkdown";
+import { STORAGE_ARRAY_DOCUMENTATION_TRANSLATIONS } from "../../Pages/StorageArray/Utils/DocumentationTranslations";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -38,9 +39,11 @@ const StorageArrayDocumentationCard: FunctionComponent<ComponentProps> = (
       icon={IconProp.StorageArray}
       newKeyName={translationKey("Storage Array key")}
       optionsLabel="Which array are you connecting?"
-      options={STORAGE_ARRAY_PLATFORMS}
+      options={getStorageArrayPlatformOptions()}
       initialOption={getStorageArrayPlatformForSystem(props.storageSystem)}
-      keyStepDescription="The agent sends your array's metrics to OneUptime with this key. Pick an existing key or create a new one — the commands below update to use it."
+      keyStepDescription={translationKey(
+        "The agent sends your array's metrics to OneUptime with this key. Pick an existing key or create a new one — the commands below update to use it.",
+      )}
       getContent={(context: SetupGuideRenderContext): SetupGuideContent => {
         return getStorageArraySetupGuide({
           oneuptimeUrl: context.oneuptimeUrl,
@@ -50,6 +53,7 @@ const StorageArrayDocumentationCard: FunctionComponent<ComponentProps> = (
           arrayName: props.arrayName,
         });
       }}
+      translations={STORAGE_ARRAY_DOCUMENTATION_TRANSLATIONS}
       isBare={props.isBare}
       inputs={props.inputs}
       lastStep={props.lastStep}

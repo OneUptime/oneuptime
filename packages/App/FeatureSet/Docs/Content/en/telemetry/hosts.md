@@ -79,6 +79,16 @@ Every OneUptime serves its own installers, so a self-hosted OneUptime hands out 
 The dialog's last step says when the host connects, with a link to it. In the list it shows as **Starting** until its first metrics arrive, usually within a minute, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
 :::
 
+## What counts as a host
+
+**Hosts** lists the machines that send their own telemetry, from a collector on the machine. Other telemetry names a machine in `host.name` too, and never adds a host:
+
+- a Docker or Podman host's, which carries `container.runtime`: it is under **Docker** or **Podman**;
+- a Kubernetes cluster's, node's or pod's, which carries `k8s.cluster.name`, `k8s.node.name` or `k8s.pod.name`: it is under **Kubernetes**;
+- a container's own, which carries `container.id`, and an application's, which carries `telemetry.sdk.name`: it is under the application's service.
+
+Earlier releases added some of these as hosts: Docker and Podman hosts, Kubernetes nodes and pods, and a host for each pod of an app that exports straight to OneUptime, one more with every rollout. The upgrade archived them, each with an entry in its feed that says why. It kept every host you added yourself, every host whose collector OneUptime manages, and every host that sent a host's own readings. The archived ones are under **Advanced → Archived** on the **Hosts** list, where **Unarchive** brings one back.
+
 ## See which hosts need attention
 
 The **Hosts** list starts with **Needs attention**: every host that is broken or needs a look, the most urgent first, each with why and one step to its page. A host that stopped reporting says when it last did. When nothing needs attention, there is no card.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Create a Collector Config
 
-Open **Products → Infrastructure → Hosts → Collector Configs** and select **Create Collector Config**. Give it a name, the system of the hosts it is for, and, to reach only some of them, their labels. Its config starts as OneUptime's default for that system.
+Open **Products → Infrastructure → Hosts → Configuration → Collector Configs** and select **Create Collector Config**. Give it a name, the system of the hosts it is for, and, to reach only some of them, their labels. Its config starts as OneUptime's default for that system.
 
 ### Edit its config.yaml
 
-On the config's page, select **Edit config**, change the YAML and save. OneUptime checks it first and refuses a config it cannot send, saying why: see [What a config may do](#what-a-config-may-do).
+On the config's page, select **Edit config**, change the YAML and save. OneUptime checks it first and refuses a config it cannot send, saying why: see [What a config may do](#what-a-config-may-do). In a Linux config, keep the `journald` receiver's `operators`: they file each journal line under its systemd unit, and a failed unit's page says why it failed from them. A config written without them can take them from the Linux default's **View config**.
 
 ### Watch it reach the hosts
 
-Every saved change is a new version, and the hosts it applies to get it within a minute. The config's **Hosts** list shows each host, its collector's state and the version it runs.
+Every saved change is a new version, and the hosts it applies to get it within a minute. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
 :::
 
-A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. The **OneUptime defaults** card under the list shows what a host runs when no config applies.
+A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. Each row says how many hosts run the config, and on how many it failed. The **OneUptime defaults** card under the list shows what a host runs when no config applies, and how many hosts run it. To change that for a system, select **View config** on its default, then **Create a config from it**.
 
 ### Versions and Put back
 
-A config's **Versions** list keeps every saved change, newest first, with who saved it and when. Select **View** to read a version, and **Put back** to send it to the hosts again: it is saved as a new version that says which one it put back, so the list always tells what each host was sent.
+A config's **Versions** tab keeps every saved change, newest first, with who saved it and when. Select **View** to read a version, and **Put back** to send it to the hosts again: it is saved as a new version that says which one it put back, so the list always tells what each host was sent.
 
 ### Pick a config for one host
 
@@ -205,7 +215,7 @@ Run the command again to change any of these, or to move to a newer release: it 
 | `--key KEY` | `-Key KEY` | A telemetry ingestion key of your project. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labels the host. Repeat it for more labels; on Windows, list them with commas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gives the collector an environment variable, for configs that read `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.161.0 by default. |
+| `--version VERSION` | `-Version VERSION` | The collector release to install, 0.165.0 by default. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloads the releases from a mirror with the same folder layout as GitHub's. |
 | `--proxy URL` | `-Proxy URL` | Sends the downloads and all of the collector's traffic through an HTTP proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stops and disables a collector installed by hand. |
@@ -234,6 +244,10 @@ The host stays in OneUptime with its history: archive or delete it on the **Host
 
 :::details The command says OneUptime refused the key
 HTTP `401`: the key is wrong, has expired or was deleted. HTTP `422`: it is disabled, a browser key, or pinned to one service. Pick an enabled server key in **Add Host** and run the command again: it replaces the key on the host.
+:::
+
+:::details The command says OneUptime was not found
+HTTP `404`: the address the collector asks for its config, your OneUptime URL followed by `/telemetry/opamp/v1`, does not reach OneUptime. Check that `--url` (`-Url` on Windows) is the address you open OneUptime at, with nothing after it. If a proxy or load balancer of yours sits in front of OneUptime, have it send `/telemetry/opamp/v1` to OneUptime, as it sends `/otlp`. The collector keeps asking every 30 seconds, so the host connects as soon as the address works.
 :::
 
 :::details The host does not appear

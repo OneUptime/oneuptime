@@ -5,7 +5,10 @@ import KubernetesAiAgentService, {
   KubernetesAiAgentRegistrationResult,
 } from "Common/Server/Services/KubernetesAiAgentService";
 import KubernetesAiAgentJobService from "Common/Server/Services/KubernetesAiAgentJobService";
-import RunnerJobService from "Common/Server/Services/RunnerJobService";
+import RunnerJobService, {
+  PendingJobHintScope,
+  Service as RunnerJobServiceClass,
+} from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
 import TelemetryIngest, {
   TelemetryRequest,
@@ -46,7 +49,9 @@ import Response from "Common/Server/Utils/Response";
  *   /heartbeat             { status: "ok" }
  *   /claim-next-job        { job: null } | { job: { jobId, origin, stepId,
  *                          stepType, timeoutInMs, leaseExpiresAt, payload } }
- *   /job/:jobId/heartbeat  { status: "ok" } | 404 { message }
+ *   /job/:jobId/heartbeat  { status: "ok" } | { status: "ok", stop: true,
+ *                          reason } (Enable AI was turned off since the
+ *                          claim: do not start the command) | 404 { message }
  *   /job/:jobId/result     { accepted }
  *   /disconnect            { status: "ok" }
  *
@@ -237,6 +242,17 @@ export default class KubernetesAiAgentIngressAPI {
        * authenticated agent's own id is the only thing trusted here, so a
        * leaked agent key cannot lease another cluster's work.
        */
+      const hintScope: PendingJobHintScope = {
+        kind: "k8s-agent",
+        agentId: agent.id!.toString(),
+      };
+      const { isIdle, seqBefore } =
+        await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+      if (isIdle) {
+        return Response.sendJsonObjectResponse(req, res, { job: null });
+      }
+
       const job: RunnerJob | null =
         await KubernetesAiAgentJobService.claimNextJob({
           projectId: agent.projectId,
@@ -244,6 +260,10 @@ export default class KubernetesAiAgentIngressAPI {
         });
 
       if (!job) {
+        await RunnerJobServiceClass.markIdleHintIfUnchanged(
+          hintScope,
+          seqBefore,
+        );
         return Response.sendJsonObjectResponse(req, res, { job: null });
       }
 
@@ -309,7 +329,26 @@ export default class KubernetesAiAgentIngressAPI {
         );
       }
 
-      return Response.sendJsonObjectResponse(req, res, { status: "ok" });
+      /*
+       * Enable AI, read again while the agent holds the job: turned off
+       * since the claim, the agent is told to stop - the heartbeat sent
+       * right before kubectl starts keeps it from starting. Test access is
+       * never stopped (AiCommandKillSwitch). The lease is still renewed, so
+       * the agent reports what it did.
+       */
+      const stop: string | null = await RunnerJobService.getStopReasonOfHeldJob(
+        {
+          jobId,
+          agentId: agent.id!,
+          projectId: agent.projectId,
+        },
+      );
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        stop ? { status: "ok", stop: true, reason: stop } : { status: "ok" },
+      );
     } catch (err) {
       next(err);
     }

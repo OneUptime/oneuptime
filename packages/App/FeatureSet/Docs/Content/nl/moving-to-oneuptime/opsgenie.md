@@ -25,7 +25,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
+- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en Projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
 - **Een Opsgenie-API-sleutel met de rechten Read en Configuration access.** Met Configuration access kan een sleutel gebruikers, teams, schema's en escalaties lezen. De import schrijft nooit naar Opsgenie.
 - **Uw Opsgenie-regio.** Als u zich aanmeldt op `app.eu.opsgenie.com`, staat uw account in Europa. Anders staat het in de Verenigde Staten.
 
@@ -55,9 +55,9 @@ Het rapport telt wat is aangemaakt, uitgenodigd en niet overgenomen, en toont el
 | In Opsgenie | In OneUptime | Hoe |
 | --- | --- | --- |
 | Gebruikers | Projectleden | Gekoppeld op e-mailadres. Wie nog niet in het project zit, wordt uitgenodigd voor het team dat u kiest. Geblokkeerde gebruikers worden niet overgenomen. |
-| Teams | Teams | Aangemaakt met hun leden. Een team waarvan het project de naam al heeft, wordt gebruikt zoals het is, en de leden blijven ongewijzigd. |
-| Schema's | Bereikbaarheidsschema's | Elke rotatie wordt een laag met dezelfde personen, hetzelfde begin, dezelfde beurtlengte en dezelfde tijdbeperking, in de tijdzone van het schema, met het team van het schema als eigenaar. |
-| Escalaties | Bereikbaarheidsbeleid | Elke regel wordt een escalatieregel die hetzelfde schema, dezelfde gebruiker of hetzelfde team oproept. Regels met dezelfde vertraging roepen samen op, en de wachttijd voor de volgende escalatieregel is het verschil tussen de vertragingen. De herhalingen van de escalatie worden de herhalingen van het beleid. |
+| Teams | Teams | Aangemaakt met hun leden. Een team waarvan het project de naam al heeft, wordt gebruikt zoals het is, en de leden blijven ongewijzigd. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Platform 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
+| Schema's | Bereikbaarheidsschema's | Elke rotatie wordt een laag met dezelfde personen, hetzelfde begin, dezelfde beurtlengte en dezelfde tijdbeperking, in de tijdzone van het schema, met het team van het schema als eigenaar. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
+| Escalaties | Bereikbaarheidsbeleid | Elke regel wordt een escalatieregel die hetzelfde schema, dezelfde gebruiker of hetzelfde team oproept. Regels met dezelfde vertraging roepen samen op, en de wachttijd voor de volgende escalatieregel is het verschil tussen de vertragingen. De herhalingen van de escalatie worden de herhalingen van het beleid. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
 | Services | Services | Aangemaakt in de servicecatalogus, met hun team als eigenaar. |
 
 Een schema waarvan de rotaties twee personen tegelijk dienst laten hebben, wordt één OneUptime-schema per rotatie, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat het schema opriep, roept ze allemaal op.
@@ -76,16 +76,19 @@ Eén import maakt hooguit 2.000 records aan: hooguit 500 personen, 200 teams, 20
 
 In OneUptime Cloud worden records die uw abonnement niet bevat, getoond als niet overgenomen, met het abonnement dat ze nodig hebben.
 
-Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en projectbeheerders zien de voortgang en het rapport van elke import.
+Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en Projectbeheerders zien de voortgang en het rapport van elke import.
 
 ## Rond de overstap af
 
 :::steps
 ### Controleer de bereikbaarheidsschema's
-Open elk schema onder **Bereikbaarheidsdienst** > **Bereikbaarheidsschema's** en controleer wie nu dienst heeft en wie daarna.
+Open elk schema onder **Bereikbaarheid** > **Bereikbaarheidsschema's** en controleer wie nu dienst heeft en wie daarna.
 
 ### Zorg dat iedereen kan worden opgeroepen
-Uitgenodigde personen accepteren hun uitnodiging en voegen dan een telefoonnummer, een e-mailadres of de mobiele app toe om op te worden opgeroepen. **Bereikbaarheidsdienst** > **Gereedheid** laat zien wie nog niet bereikbaar is.
+Uitgenodigde personen accepteren hun uitnodiging en voegen dan een telefoonnummer, een e-mailadres of de mobiele app toe om op te worden opgeroepen. **Bereikbaarheid** > **Gereedheid** laat zien wie nog niet bereikbaar is.
+
+### Een testoproep sturen
+Kies in het rapport **Dit beleid testen** om een overgenomen beleid één keer op te roepen, zonder incident: elk bericht zegt TEST. Bij meer dan één beleid kiest u er eerst een.
 
 ### Zet uw incidentnummers voort
 Als uw team incidenten bij nummer noemt, laat die van OneUptime dan beginnen na uw laatste in Opsgenie: stel onder **Incidenten** > **Instellingen** > **Nummering** op de kaart **Volgend nummer** het **Volgend incidentnummer** in op het nummer daarna. Een nummer staat dan nooit voor twee verschillende incidenten.

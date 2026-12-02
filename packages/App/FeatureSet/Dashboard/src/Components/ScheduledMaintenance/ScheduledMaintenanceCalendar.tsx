@@ -57,6 +57,8 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -568,7 +570,11 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
               )}
               aria-hidden="true"
             ></span>
-            {state.name}
+            {translateRecordName(
+              translator,
+              StateListType.ScheduledMaintenanceState,
+              state.name,
+            )}
           </li>
         );
       })}
@@ -576,9 +582,9 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
   );
 
   /*
-   * The header as All Events draws it (ModelTable's toolbar header): the
-   * title and the buttons on one line, the description under both across
-   * the card. Beside "Create Scheduled Maintenance Event" the default header
+   * The header as All Maintenance Events draws it (ModelTable's toolbar
+   * header): the title and the buttons on one line, the description under
+   * both across the card. Beside "Create Maintenance Event" the default header
    * squeezed the title into a column a word wide at tablet widths, and broke
    * the description over two lines on a laptop.
    */
@@ -672,7 +678,6 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
             icon={IconProp.Calendar}
             buttonStyle={ButtonStyleType.NORMAL}
             buttonSize={ButtonSize.Small}
-            className="!w-auto md:!ml-0"
             dataTestId="scheduled-maintenance-calendar-subscribe"
             onClick={props.onSubscribe}
           />

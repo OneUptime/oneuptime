@@ -1,12 +1,12 @@
 # Docker-agent
 
-OneUptime Docker-agenten er én container du kjører på en Docker-vert. Den leser statistikken og loggfilene til hver container på verten og sender dem til OneUptime, der verten vises med containerne, metrikkene og loggene sine. En andre container, Docker-AI-agenten, lar OneUptime AI undersøke verten. [Docker-monitorer](/docs/monitor/docker-monitor) varsler på det agenten sender.
+OneUptime Docker-agenten er én container du kjører på en Docker-vert. Den leser statistikken og loggfilene til hver container på verten og sender dem til OneUptime, der verten vises med containerne, målingene og loggene sine. En andre container, Docker-AI-agenten, lar OneUptime AI undersøke verten. [Docker-monitorer](/docs/monitor/docker-monitor) varsler på det agenten sender.
 
 :::cards
 - [Installer agenten](#installer-agenten): To containere, med `docker run` eller Docker Compose.
-- [Hva agenten samler inn](#hva-agenten-samler-inn): Metrikkene og loggene til hver container.
+- [Hva agenten samler inn](#hva-agenten-samler-inn): Målingene og loggene til hver container.
 - [Containerlogger trenger json-file](#containerlogger-trenger-loggdriveren-json-file): Sjekk og bytt loggdriveren til en container.
-- [Feilsøking](#feilsøking): Omstartsløkker, manglende metrikker, manglende logger.
+- [Feilsøking](#feilsøking): Omstartsløkker, manglende målinger, manglende logger.
 :::
 
 ## Slik fungerer det
@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -129,7 +129,7 @@ Everything is ready. Begin running and processing data.
 
 ### Finn verten i OneUptime
 
-Åpne **Produkter → Infrastruktur → Docker → Alle verter**. Verten vises under sitt `DOCKER_HOST_NAME` innen et minutt eller så, med containerne, metrikkene og loggene sine. AI-agenten vises som tilkoblet på vertens side **AI-agent**, og nederst på **Oversikt**. Vertens side **Topologi** tegner Compose-prosjektene og containerne på ett kart: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
+Åpne **Produkter → Infrastruktur → Docker → Alle verter**. Verten vises under sitt `DOCKER_HOST_NAME` innen et minutt eller så, med containerne, målingene og loggene sine. AI-agenten vises som tilkoblet på vertens side **AI-agent**, og nederst på **Oversikt**. Vertens side **Topologi** tegner Compose-prosjektene og containerne på ett kart: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
 :::
 
 ## Miljøvariabler
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | OneUptime-URL-en din, for eksempel `https://oneuptime.com` eller den selvhostede instansen din. Bruk `http://` og porten hvis instansen bare bruker HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `DOCKER_HOST_NAME` | Nei | Vertens navn i OneUptime. Standard er `docker-host`, så gi hver vert sitt eget. |
 | `DOCKER_API_VERSION` | Nei | Versjonen av Docker Engine API som agenten snakker. Tom som standard: agenten forhandler den med daemonen, så enhver Docker Engine fra 20.10 og nyere fungerer. Sett den bare for å feste en versjon (se [Feilsøking](#feilsøking)). |
+| `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5` | Nei | Dine egne collector-operatorer, én per variabel som JSON, for et loggformat agenten ikke leser. Se [Lese ditt eget loggformat](#lese-ditt-eget-loggformat). |
 
 For å endre en verdi, fjern agenten og kjør kommandoen på nytt (Docker CLI), eller rediger `docker-compose.yml` og kjør `docker compose up -d` (Docker Compose).
 
@@ -147,12 +148,12 @@ For å endre en verdi, fjern agenten og kjør kommandoen på nytt (Docker CLI), 
 
 | Data | Hva det er |
 | --- | --- |
-| Containermetrikker | CPU (bruk, prosentandel, struping), minne (bruk, grense, prosentandel), nettverks- og blokk-I/O, oppetid, omstarter og antall prosesser, per container, hvert 30. sekund. |
+| Containermålinger | CPU (bruk, prosentandel, struping), minne (bruk, grense, prosentandel), nettverks- og blokk-I/O, oppetid, omstarter og antall prosesser, per container, hvert 30. sekund. |
 | Containerlogger | Stdout og stderr fra hver container, fra containerens `json-file`-loggfil. |
 
-Metrikkene og loggene til hver container lagres under en tjeneste oppkalt etter containeren. Hver logglinje får en alvorlighetsgrad fra nivået den nevner, som `[ERROR]`, `level=warn` eller `{"level":"info"}`; en linje som ikke nevner noe, får strømmens: stderr er `ERROR`, stdout er `INFO`. Linjer som begynner med mellomrom eller en lukkende parentes, slås sammen med linjen før, så en stakksporing kommer inn som én post. Agentens egne logger utelates.
+Målingene og loggene til hver container lagres under en tjeneste oppkalt etter containeren. Hver logglinje får en alvorlighetsgrad fra nivået den nevner, som `[ERROR]`, `level=warn` eller `{"level":"info"}`, og et unntaks traceback teller som `ERROR`. En linje som ikke nevner noe, er `INFO` på stdout og har ingen alvorlighetsgrad på stderr, der programmer skriver diagnostikken sin på alle nivåer. Linjer som begynner med mellomrom eller en lukkende parentes, slås sammen med linjen før, så en stakksporing kommer inn som én post. Agentens egne logger utelates.
 
-[Docker-overvåking](/docs/monitor/docker-monitor#innsamlede-metrikker) lister hver metrikk og hva den betyr.
+[Docker-monitor](/docs/monitor/docker-monitor#innsamlede-målinger) lister hver måling og hva den betyr.
 
 ## Hva vertens sider viser
 
@@ -166,7 +167,7 @@ Agenten leser bare containere som kjører, så en container som allerede var sto
 
 ## Containerlogger trenger loggdriveren json-file
 
-Agenten følger `/var/lib/docker/containers/*/*-json.log`, filene loggdriveren `json-file` i Docker skriver. En container som bruker en annen driver, etterlater ingen fil å lese: `local` skriver binærfiler, og `journald`, `syslog`, `fluentd` og `gelf` sender loggene et annet sted. Metrikkene kommer fortsatt inn; loggene gjør det ikke.
+Agenten følger `/var/lib/docker/containers/*/*-json.log`, filene loggdriveren `json-file` i Docker skriver. En container som bruker en annen driver, etterlater ingen fil å lese: `local` skriver binærfiler, og `journald`, `syslog`, `fluentd` og `gelf` sender loggene et annet sted. Målingene kommer fortsatt inn; loggene gjør det ikke.
 
 Sjekk loggdriveren til en container, og daemonens standard:
 
@@ -201,6 +202,33 @@ Eller gjør den til standard for hver container som opprettes etterpå, i `/etc/
 ```
 
 Start deretter Docker på nytt og opprett containerne på nytt. En container beholder loggdriveren den ble opprettet med, så det er ikke nok å starte den på nytt.
+
+## Lese ditt eget loggformat
+
+Agenten leser nivåene i formatene de fleste programmer skriver. For et format den ikke leser, for eksempel et internt, kan du gi den opptil fem egne collector-operatorer, hver som JSON i `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5`. De kjører på hver logglinje fra en container etter at agenten har lest containeren og strømmen dens, og før den leser nivået til linjen. For å sette nivået til en linje skriver du det til `attributes.severity_text` som et ord agenten leser, for eksempel `ERROR`, `warn` eller `critical`, og sender linjen videre til `severity-router`, agentens første trinn. En operator som setter alvorlighetsgraden selv, for eksempel en `severity_parser`, blir overskrevet: agenten leser nivået til hver linje etter operatorene dine.
+
+For linjer som `<<E>> payment failed`, der bokstaven er nivået:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+Collectoren starter ikke med en operator den ikke kan bygge, så sjekk operatorene før agenten kjører dem:
+
+- `install.sh` sjekker dem, når du kjører det med variablene satt, med collectorens egen `validate` før det rører agenten du har. Hvis collectoren avviser dem, stopper skriptet med meldingen fra collectoren, og agenten din fortsetter å kjøre.
+- Med Docker Compose legger du dem i `.env` ved siden av `docker-compose.yml`, hver verdi i enkle anførselstegn, og kjører `docker compose up -d`. Tjenesten `oneuptime-docker-agent-config-check` kjører den samme sjekken først, og agenten starter bare hvis den består.
+- Med Docker CLI kjører du sjekken selv, med agentens andre variabler, og starter deretter agenten med de samme `-e`-flaggene:
+
+```bash
+docker run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e DOCKER_HOST_NAME="my-docker-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Kubernetes-agent](/docs/telemetry/kubernetes-agent#lese-ditt-eget-loggformat) forklarer operatorene i eksempelet, som Kubernetes-agenten også tar imot.
 
 ## Oppgradere agenten
 
@@ -243,7 +271,7 @@ Verten blir værende i OneUptime med dataene den sendte. Hvis du ikke lenger tre
 
 ## AI-agent
 
-Kommandoene og Compose-filen over, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) og [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kjører alle **Docker-AI-agenten**: en andre container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent:release`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne verten — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — og, bare hvis du tillater det, utfører rettelser som å starte en navngitt container på nytt. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` og `DOCKER_HOST_NAME` som collectoren, så den betjener nøyaktig denne verten, og den vises på vertens side **AI-agent** i OneUptime.
+Kommandoene og Compose-filen over, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) og [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kjører alle **Docker-AI-agenten**: en andre container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent:release`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne verten — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — og, bare hvis du tillater det, utfører rettelser som å starte en navngitt container på nytt. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` og `DOCKER_HOST_NAME` som collectoren, så den betjener nøyaktig denne verten, og den vises på vertens side **AI-agent** i OneUptime.
 
 - **AI-undersøkelser er på som standard.** Så snart agenten kobler seg til, undersøker OneUptime AI hendelser og varsler på denne verten med den, og vertens **Oversikt** viser agentens status. For å stoppe, sett `ONEUPTIME_AI_INVESTIGATION=false` der agenten kjører (**Endre** under **Hva AI kan gjøre** på AI-agentsiden viser hvordan), eller utelat agenten.
 - Den er skrivebeskyttet med mindre du starter den med `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (for eksempel `web-*,api-*`) begrenser hvilke containere en rettelse kan røre. Start den også med `ONEUPTIME_AI_FIXES` for å si hvordan rettelser kjører — `ask-for-approval` (en person godkjenner hver av dem), `automatic` eller `bypass-approval` — og AI-agentsiden viser det skrivebeskyttet ([Hva AI kan gjøre, satt av agenten](/docs/ai/infrastructure-ai-agents#hva-ki-en-kan-gjøre-satt-av-agenten)).
@@ -281,11 +309,11 @@ Agenten må kjøre som root for å lese `/var/run/docker.sock`. Sjekk at `--user
 :::details Verten vises som frakoblet
 1. Sjekk at agenten kjører: `docker ps --filter name=oneuptime-docker-agent`
 2. Se etter feil i loggene: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. Sjekk `ONEUPTIME_URL` og `ONEUPTIME_SERVICE_TOKEN`: nøkkelen må være en gyldig inntaksnøkkel som ikke er deaktivert.
+3. Sjekk `ONEUPTIME_URL` og `ONEUPTIME_INGESTION_KEY`: nøkkelen må være en gyldig inntaksnøkkel som ikke er deaktivert.
 4. Sjekk at verten kan nå OneUptime-URL-en din over nettverket.
 :::
 
-:::details Ingen metrikker vises
+:::details Ingen målinger vises
 1. Sjekk at Docker-socketen er montert i agenten. Imaget har ikke noe skall, så se fra en engangscontainer som deler monteringene: `docker run --rm --volumes-from oneuptime-docker-agent alpine:3.19 ls -la /var/run/docker.sock`
 2. Se etter eksportfeil i loggene: `docker logs oneuptime-docker-agent 2>&1 | tail -100`
 3. Sjekk at inntaksnøkkelen er gyldig og ikke har utløpt.
@@ -299,7 +327,7 @@ En eldre agent sender mottakeren `docker_stats` sitt eget CPU-tall. Siden collec
 En eldre agent sender ikke `container.restarts.increase`, omstartene siden dens forrige måling av hver container, som malen legger sammen. [Oppgrader agenten](#oppgradere-agenten): fra dens andre måling av hver container teller hver omstart. En monitor som ble laget fra malen før oppgraderingen, leser i stedet hvor mye `container.restarts` vokste innenfor hvert minutt, og går glipp av omtrent halvparten av omstartene i en løkke: slett den og opprett den på nytt fra malen.
 :::
 
-:::details Metrikker kommer inn, men ingen containerlogger
+:::details Målinger kommer inn, men ingen containerlogger
 Containerne dine bruker mest sannsynlig en annen loggdriver enn `json-file`. Sjekk hvilke filer agenten overvåker, og hvilken driver en container bruker:
 
 ```bash
@@ -321,7 +349,7 @@ docker inspect oneuptime-docker-agent --format '{{range .Config.Env}}{{println .
 ## Neste trinn
 
 :::cards
-- [Docker-overvåking](/docs/monitor/docker-monitor): Varsle på CPU, minne og omstarter for containere.
+- [Docker-monitor](/docs/monitor/docker-monitor): Varsle på CPU, minne og omstarter for containere.
 - [Databaser](/docs/telemetry/databases): Databasecontainere på verten blir funnet og får egne sider.
 - [Kubernetes-agent](/docs/telemetry/kubernetes-agent): Overvåk en Kubernetes-klynge i stedet.
 - [OpenTelemetry-collector på verten](/docs/telemetry/host-otel-collector): Overvåk selve maskinen: CPU, disker, prosesser og logger.

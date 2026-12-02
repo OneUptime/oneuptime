@@ -28,17 +28,28 @@ import { AnalyticsModelSchema } from "Common/Utils/Schema/AnalyticsModelSchema";
 import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
 import { getSchemaFieldNames } from "Common/Utils/Schema/SchemaFields";
 import {
+  OWNER_TEAMS_ON_CREATE_KEY,
+  OWNER_USERS_ON_CREATE_KEY,
+  takesOwnersOnCreate,
+} from "Common/Types/Database/OwnersOnCreate";
+import {
   findModelClass,
   getSelectableFieldsForModel,
   SelectableFieldsInfo,
 } from "../Services/SelectFieldGenerator";
 import ModelType from "../Types/ModelType";
+import { describeWritesThatAskAPerson } from "./AlwaysAskWrites";
 
 export interface DescribableResource {
   name: string;
   singularName: string;
   modelType: ModelType;
   tools: Record<string, string>;
+  /*
+   * The column its rows are numbered by, when they are a list in order whose
+   * rows the move tool moves (Tools/MoveInList).
+   */
+  listColumn?: string | undefined;
 }
 
 interface DescribedField {
@@ -48,6 +59,11 @@ interface DescribedField {
   filter?: true;
   // Can be used in `sort`.
   sort?: true;
+  /*
+   * A relation of one record marked sort: the fields of its record it sorts
+   * by, as in {"<relation>": {"<field>": "ASC"}}.
+   */
+  sortBy?: Array<string>;
   // Comes back only when `select` names it.
   large?: true;
   // Can be written and never read back.
@@ -88,18 +104,6 @@ const OPERATOR_SYNTAX: Record<string, JSONObject> = {
   IsNull: { _type: "IsNull" },
   NotNull: { _type: "NotNull" },
 };
-
-/*
- * Number columns ModelSchema's sort schema leaves out, though the API orders
- * by any column: the least severe severity is the one last by its `order`.
- */
-const DATABASE_NUMBER_TYPES: Array<TableColumnType> = [
-  TableColumnType.SmallNumber,
-  TableColumnType.SmallPositiveNumber,
-  TableColumnType.PositiveNumber,
-  TableColumnType.BigNumber,
-  TableColumnType.BigPositiveNumber,
-];
 
 /*
  * Telemetry columns anyone may read though they name nobody who may: the API
@@ -160,12 +164,20 @@ function describeDatabaseFields(
       );
     }
 
-    // A sort is offered on readable columns only, as a filter is.
-    if (
-      isReadable &&
-      (sortFields.includes(name) || DATABASE_NUMBER_TYPES.includes(column.type))
-    ) {
+    /*
+     * A sort is offered on readable columns only, as a filter is, and on
+     * what the REST API's own sort schema offers: a column of a type that
+     * orders, and a relation of one record by the fields of its record a
+     * relation sort may name.
+     */
+    if (isReadable && sortFields.includes(name)) {
       field.sort = true;
+
+      if (column.type === TableColumnType.Entity && column.modelType) {
+        field.sortBy = ModelSchema.getRelationSortFields(
+          column.modelType as DatabaseBaseModelType,
+        );
+      }
     }
 
     if (selectable.heavyFields.includes(name)) {
@@ -277,7 +289,10 @@ function buildUsage(
   const usage: JSONObject = {
     query:
       'Pass {"<field>": <value or operator>}. A plain value matches exactly, and every field given must match. Use fields marked filter, with the operators of their type.',
-    sort: 'Pass {"<field>": "ASC" or "DESC"}. Use fields marked sort.',
+    sort:
+      resource.modelType === ModelType.Database
+        ? 'Pass {"<field>": "ASC" or "DESC"}, or {"<field>": {"direction": "DESC", "nulls": "LAST"}} to say where records with no value go (FIRST or LAST). A relation marked sort sorts by one of the fields its sortBy names: {"<relation>": {"<field>": "ASC"}}. Use fields marked sort.'
+        : 'Pass {"<field>": "ASC" or "DESC"}. Use fields marked sort.',
     select: `Pass an array of field names. Omit it for all readable fields${
       resource.modelType === ModelType.Database
         ? ", except those marked large, which come back only when selected."
@@ -317,6 +332,41 @@ function buildUsage(
   if (jsonField) {
     usage["json"] =
       `A ${TableColumnType.JSON} field is filtered by its keys: {"${jsonField}": {"<key>": <value or operator>}}. IsNull and NotNull on the field itself ask whether it holds anything.`;
+  }
+
+  /*
+   * What the create tool takes beside the fields: the owners an incident or
+   * an alert starts with (Types/Database/OwnersOnCreate, #8198).
+   */
+  if (
+    resource.modelType === ModelType.Database &&
+    takesOwnersOnCreate(resource.name)
+  ) {
+    usage["owners"] =
+      `The create tool takes ${OWNER_USERS_ON_CREATE_KEY} and ${OWNER_TEAMS_ON_CREATE_KEY} beside the fields: the IDs of the users and teams who own it from the start, who are told it was created. A caller who may not add them is refused before anything is saved. Owners added later may miss the created notification.`;
+  }
+
+  /*
+   * What its tools refuse because OneUptime asks a person first, in every
+   * mode (Tools/AlwaysAskWrites, #11177): said here, where an agent reads
+   * a resource's fields, and not on the tools, whose words every client
+   * loads.
+   */
+  if (resource.modelType === ModelType.Database) {
+    const asks: string | null = describeWritesThatAskAPerson(resource.name);
+
+    if (asks) {
+      usage["asksAPerson"] = asks;
+    }
+  }
+
+  /*
+   * A list in order (#9650): a write of the number places that row alone,
+   * so moving a row past others is the move tool's (Tools/MoveInList).
+   */
+  if (resource.listColumn && resource.tools["move"]) {
+    usage["order"] =
+      `Its rows are a list in order by ${resource.listColumn}, top first. Writing ${resource.listColumn} places only that row, even beside a row at the same number. To move a row past others, as dragging it in the dashboard does, call ${resource.tools["move"]} with resource "${resource.singularName}", the row's id and placeOfId.`;
   }
 
   return usage;

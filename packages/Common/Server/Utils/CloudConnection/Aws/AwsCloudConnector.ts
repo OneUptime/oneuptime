@@ -1,18 +1,42 @@
+import { getAwsDocumentedMetricUnit } from "../../../../Types/Cloud/AwsMetricUnits";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import {
+  AWS_DEFAULT_PERIOD_SECONDS,
   AWS_KEY_METRICS,
   AwsKeyMetric,
   AwsNamespaceKeyMetrics,
+  AwsStatistic,
+  getAwsKeyMetric,
+  getAwsProbeMetricNames,
   getAwsStoredMetricName,
+  isAwsKeyMetricSeries,
 } from "../../../../Types/Cloud/CloudKeyMetrics";
+import { CloudKeyMetricGroup } from "../../../../Types/Cloud/CloudKeyMetricGroup";
+import {
+  CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES,
+  CloudAddedMetric,
+  CloudAddedMetricDimension,
+  CloudAddedMetricScope,
+} from "../../../../Types/Cloud/CloudAddedMetrics";
 import { CloudMonitoredResource } from "../../../../Types/Cloud/CloudMonitoredResource";
+import { isCloudReadingOfType } from "../../../../Types/Cloud/CloudReadingKeys";
+import { getStreamedReadingSource } from "../CloudStreamReadings";
+import {
+  AwsStreamCoverage,
+  NO_AWS_STREAM_COVERAGE,
+  isAwsKeyMetricLeftToStream,
+  isAwsNamespaceStreamedWhole,
+} from "../../../../Types/CloudConnection/CloudStreamStack";
 import {
   CloudConnectionAuthMethod,
   CloudConnectionDefinition,
+  RESOURCE_COSTS_FIELD_KEY,
   getCloudConnectionAuthMethod,
   getCloudConnectionDefinition,
+  isCloudConnectionResourceCostsOn,
   splitCloudConnectionList,
 } from "../../../../Types/CloudConnection/CloudConnectionCatalog";
+import { CLOUD_CONNECT_ROLE_SIGN_IN_WORDS } from "../../../../Types/CloudConnection/AwsRoleSignInFailures";
 import { isAwsRoleArn } from "../../../../Types/CloudConnection/CloudConnectionPaste";
 import { CloudConnectionSetupScope } from "../../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import {
@@ -42,6 +66,7 @@ import {
   getMetricWindowPolicy,
 } from "../CloudMetricWindows";
 import {
+  AwsAddedMetricUnitState,
   CLOUD_MAX_ORGANIZATION_ACCOUNTS,
   CloudConnectionPullState,
   CloudConnectionSettings,
@@ -76,25 +101,60 @@ import {
   readAwsCostAndUsage,
   readAwsCostOptimizationHub,
 } from "./AwsCosts";
-import { CloudCostState } from "../../../../Types/Cloud/CloudCost";
+import {
+  CLOUD_COST_DEFAULT_CURRENCY,
+  CloudCostState,
+} from "../../../../Types/Cloud/CloudCost";
+import {
+  CLOUD_COMMITMENT_WINDOW_DAYS,
+  CloudCommitmentSummary,
+} from "../../../../Types/Cloud/CloudCommitments";
+import { readAwsCommitments } from "./AwsCommitments";
+import { readAwsCommitmentInventory } from "./AwsCommitmentInventory";
+import {
+  AwsResourceCost,
+  AwsResourcePlaces,
+  describeAwsResourceCostFailure,
+  getAwsResourceCostServices,
+  getAwsResourceCostWindow,
+  getCloudCostDays,
+  getEarlierCostDay,
+  isAwsResourceCostsDue,
+  readAwsResourceCosts,
+  splitAwsCostsByResource,
+} from "./AwsResourceCosts";
 import {
   AwsListedMetric,
   AwsMetricQuery,
   AwsMetricResult,
+  MAX_QUERIES_PER_CALL,
   getMetricData,
   listMetrics,
 } from "./AwsCloudWatch";
+import {
+  AWS_UNIT_PROBES_PER_READ,
+  AwsUnitProbe,
+  AwsUnitProbeAddition,
+  buildAwsUnitProbeQueries,
+  isAwsUnitProbeResult,
+  planAwsUnitProbes,
+  readAwsUnitProbe,
+} from "./AwsAddedMetricUnits";
 import { AWS_ALL_COMMERCIAL_REGIONS, validateAwsRegions } from "./AwsRegions";
-import AwsServerIdentity from "./AwsServerIdentity";
+import AwsServerIdentity, { AwsServerCredentials } from "./AwsServerIdentity";
+import { AwsCredentialChainError } from "../../Aws/AwsDefaultCredentialChain";
+import logger from "../../Logger";
 import {
   AssumedRoleCache,
   AwsAssumedRole,
   AwsCallerIdentity,
+  AwsRolePurpose,
   assumeRole,
   getCallerIdentity,
   getStsRegion,
 } from "./AwsSts";
 import { getNameTags } from "./AwsTagging";
+import OneUptimeAwsSessions from "./OneUptimeAwsSessions";
 import {
   AwsOrganizationAccount,
   listAwsOrganizationAccounts,
@@ -125,19 +185,29 @@ import {
  *      connection names none) or the Regions in use (every hour), asking
  *      each namespace OneUptime reads (CloudKeyMetrics) whether its first
  *      key metric reported in the last three hours - one ListMetrics call
- *      per Region and namespace. A Region the account has not opted in to
- *      is skipped.
+ *      per Region and namespace, and one more for each other metric a
+ *      namespace probes with (getAwsProbeMetricNames: Amazon MQ's RabbitMQ
+ *      brokers publish no CpuUtilization) until one is listed. A Region the
+ *      account has not opted in to is skipped.
  *   2. For every Region and namespace in use: lists each key metric's
  *      series (ListMetrics), finds the resource each series is about with
  *      the ingest's own resolver, and keeps per resource the series with
  *      the fewest dimensions - the resource's own aggregate, not its
  *      per-target or per-zone splits.
  *   3. Reads those series' values since the last read (GetMetricData, one
- *      statistic each, 500 a call) and builds the export the CloudWatch
+ *      statistic each, 500 a call), each period from its own cursor - five
+ *      minutes for most, an hour for a metric published a few times a day,
+ *      a day for S3's storage - and builds the export the CloudWatch
  *      receivers send (Namespace and Dimensions on each datapoint, the
  *      account and Region on the resource).
  *   4. Names resources CloudWatch knows by an id (an EC2 instance, a
  *      volume) by their Name tag, every hour.
+ *
+ * A namespace whose metrics are published a few times a day (ACM's
+ * DaysToExpiry, twice) is swept and listed whatever its last point's age
+ * (isListedWhenQuiet): the last three hours' listing would hold a
+ * certificate for a few hours after each point and lose it the rest of
+ * the day.
  *
  * A resource is found once it reports a key metric: AWS has no free call
  * that lists everything an account holds.
@@ -172,6 +242,197 @@ interface AwsSeries {
   metric: AwsListedMetric;
   keyMetric: AwsKeyMetric;
   resource: CloudMonitoredResource;
+  // A metric a person added to the reads (CloudAddedMetrics), not a key metric.
+  isAdded?: boolean | undefined;
+  // The addition's key: what its unit is learned and kept by (#10077).
+  addedKey?: string | undefined;
+}
+
+/*
+ * An added metric (CloudAddedMetrics) as the read reads a key metric: with
+ * its statistic, every five minutes, and never one a key-metric stream
+ * carries (streamedSince null). Its group is not shown anywhere: a
+ * resource's page lists an added metric under its own heading. Its unit is
+ * the one its datapoints carry as the read learned it (`learnedUnit`,
+ * #10077), else as they carried it when it was added (#9809), else the one
+ * AWS documents for it; with none, it is stored with none, rather than as
+ * CloudWatch's "None", which says the metric has no unit.
+ */
+export function toAwsAddedKeyMetric(
+  metric: CloudAddedMetric,
+  learnedUnit?: string | undefined,
+): AwsKeyMetric {
+  return {
+    metricName: metric.name,
+    statistic: metric.aggregation as AwsStatistic,
+    unit:
+      learnedUnit ||
+      metric.unit ||
+      getAwsDocumentedMetricUnit(metric.namespace || "", metric.name),
+    group: CloudKeyMetricGroup.Traffic,
+    periodSeconds: AWS_DEFAULT_PERIOD_SECONDS,
+    streamedSince: null,
+  };
+}
+
+/*
+ * The additions one GetMetricData call reads, as a unit probe asks them
+ * (#10077): each series of one, by its key and query, with the unit it is
+ * believed to have without a probe - kept with it, else documented.
+ */
+function getAwsUnitProbeAdditions(data: {
+  series: ReadonlyArray<AwsSeries>;
+  added: ReadonlyArray<CloudAddedMetric>;
+}): Array<AwsUnitProbeAddition> {
+  const additions: Array<AwsUnitProbeAddition> = [];
+
+  data.series.forEach((item: AwsSeries, index: number) => {
+    if (!item.isAdded || !item.addedKey) {
+      return;
+    }
+
+    const metric: CloudAddedMetric | undefined = data.added.find(
+      (candidate: CloudAddedMetric): boolean => {
+        return candidate.key === item.addedKey;
+      },
+    );
+
+    additions.push({
+      key: item.addedKey,
+      queryId: `q${index}`,
+      believedUnit: metric
+        ? metric.unit ||
+          getAwsDocumentedMetricUnit(metric.namespace || "", metric.name)
+        : "",
+      namespace: item.metric.namespace,
+      metricName: item.metric.metricName,
+      dimensions: item.metric.dimensions,
+    });
+  });
+
+  return additions;
+}
+
+/*
+ * The type-wide additions a read lists in a namespace like its key
+ * metrics, each once - never one that is a key metric of it already.
+ */
+export function getAwsTypeAdditionsOfNamespace(data: {
+  added: ReadonlyArray<CloudAddedMetric>;
+  namespace: string;
+}): Array<CloudAddedMetric> {
+  const namespace: string = data.namespace.trim().toLowerCase();
+  const seen: Set<string> = new Set<string>();
+
+  return data.added.filter((metric: CloudAddedMetric): boolean => {
+    const key: string = `${metric.resourceType.toLowerCase()}|${metric.name.toLowerCase()}`;
+
+    if (
+      metric.provider !== CloudProvider.AWS ||
+      metric.scope !== CloudAddedMetricScope.Type ||
+      (metric.namespace || "").trim().toLowerCase() !== namespace ||
+      getAwsKeyMetric(namespace, metric.name) ||
+      seen.has(key)
+    ) {
+      return false;
+    }
+
+    seen.add(key);
+    return true;
+  });
+}
+
+/*
+ * The resources' own additions a read of this account reads: each in an
+ * account, Region and namespace the read has resources in, on the series
+ * the resource's listing found (its dimensions, kept with the addition) -
+ * no listing call each read. A metric that is a key metric of its
+ * namespace is read as one already.
+ */
+export function getAwsResourceAdditionsToRead(data: {
+  added: ReadonlyArray<CloudAddedMetric>;
+  accountId: string;
+  activePairs: ReadonlyArray<string>;
+}): Array<CloudAddedMetric> {
+  const active: Set<string> = new Set<string>(
+    data.activePairs.map((pair: string): string => {
+      return pair.toLowerCase();
+    }),
+  );
+
+  return data.added.filter((metric: CloudAddedMetric): boolean => {
+    return (
+      metric.provider === CloudProvider.AWS &&
+      metric.scope === CloudAddedMetricScope.Resource &&
+      Boolean(metric.namespace && metric.region && metric.dimensions?.length) &&
+      (metric.accountId || "") === data.accountId &&
+      active.has(`${metric.region}|${metric.namespace}`.toLowerCase()) &&
+      !getAwsKeyMetric(metric.namespace || "", metric.name)
+    );
+  });
+}
+
+/*
+ * THE SERIES AN ADDITION SPLIT BY A DIMENSION READS (#9808).
+ *
+ * CloudWatch keeps a series per combination of dimensions a metric is
+ * published with: a load balancer's RequestCount under LoadBalancer alone,
+ * and under LoadBalancer and AvailabilityZone, one per zone. An addition
+ * split by a dimension reads the resource's own series with that one more,
+ * a series per value - the values listed now, so a zone or a target group
+ * added later is read from the next read - in the order of their values,
+ * at most CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES of them: each is a metric
+ * GetMetricData bills.
+ */
+export function pickAwsSplitSeries(data: {
+  listed: ReadonlyArray<AwsListedMetric>;
+  // The resource's own series' dimensions, without the split.
+  own: ReadonlyArray<CloudAddedMetricDimension>;
+  splitBy: string;
+}): Array<AwsListedMetric> {
+  const valueOf: (metric: AwsListedMetric) => string = (
+    metric: AwsListedMetric,
+  ): string => {
+    return (
+      metric.dimensions.find((dimension: CloudAddedMetricDimension) => {
+        return dimension.name === data.splitBy;
+      })?.value || ""
+    );
+  };
+  const seen: Set<string> = new Set<string>();
+
+  return data.listed
+    .filter((metric: AwsListedMetric): boolean => {
+      const value: string = valueOf(metric);
+
+      if (
+        !value ||
+        seen.has(value) ||
+        metric.dimensions.length !== data.own.length + 1 ||
+        !data.own.every((dimension: CloudAddedMetricDimension): boolean => {
+          return metric.dimensions.some(
+            (candidate: CloudAddedMetricDimension): boolean => {
+              return (
+                candidate.name === dimension.name &&
+                candidate.value === dimension.value
+              );
+            },
+          );
+        })
+      ) {
+        return false;
+      }
+
+      seen.add(value);
+      return true;
+    })
+    .sort((a: AwsListedMetric, b: AwsListedMetric): number => {
+      const valueA: string = valueOf(a);
+      const valueB: string = valueOf(b);
+
+      return valueA < valueB ? -1 : valueA > valueB ? 1 : 0;
+    })
+    .slice(0, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES);
 }
 
 interface RegionNamespace {
@@ -200,6 +461,130 @@ function isOlderThan(
 ): boolean {
   const time: number = iso ? Date.parse(iso) : NaN;
   return !Number.isFinite(time) || now.getTime() - time >= ageMs;
+}
+
+// A listed series' dimensions, by name.
+function dimensionsOf(metric: AwsListedMetric): Record<string, string> {
+  const dimensions: Record<string, string> = {};
+
+  for (const dimension of metric.dimensions) {
+    dimensions[dimension.name] = dimension.value;
+  }
+
+  return dimensions;
+}
+
+/*
+ * The series a read reads from CloudWatch: every one, but a key metric a
+ * stream writes in the read's place (CloudStreamStack) - GetMetricData
+ * bills each metric read. One a resource's health or headline is judged
+ * from (CloudReadingKeys) is left to the stream too where its account and
+ * Region's streamed readings are fresh (streamedReadingSources,
+ * CloudStreamReadings: the read's statistic over its five minutes, from
+ * the stream's minutes); elsewhere it is read, for the resource's
+ * readings, and left out of what the read writes (CloudStreamedMetrics).
+ */
+export function getAwsSeriesToRead<
+  T extends {
+    metric: AwsListedMetric;
+    keyMetric: AwsKeyMetric;
+    resource: CloudMonitoredResource;
+  },
+>(data: {
+  series: Array<T>;
+  accountId: string;
+  coverage: AwsStreamCoverage;
+  streamedReadingSources?: ReadonlySet<string> | undefined;
+}): Array<T> {
+  if (data.coverage.size === 0) {
+    return data.series;
+  }
+
+  return data.series.filter((entry: T): boolean => {
+    if (
+      !isAwsKeyMetricLeftToStream({
+        coverage: data.coverage,
+        accountId: data.accountId,
+        region: entry.resource.region,
+        namespace: entry.metric.namespace,
+        metric: entry.keyMetric,
+      })
+    ) {
+      return true;
+    }
+
+    return (
+      isCloudReadingOfType({
+        provider: CloudProvider.AWS,
+        resourceType: entry.resource.resourceType,
+        storedMetricName: getAwsStoredMetricName(
+          entry.metric.namespace,
+          entry.metric.metricName,
+        ),
+      }) &&
+      !(data.streamedReadingSources || new Set<string>()).has(
+        getStreamedReadingSource({
+          accountId: data.accountId,
+          region: entry.resource.region,
+        }),
+      )
+    );
+  });
+}
+
+/*
+ * The Regions whose streams carry metrics a resource's health is judged
+ * from, which the read read from CloudWatch all the same: their streamed
+ * readings were not fresh (CloudStreamReadings) - a stream gone quiet, or
+ * readings that could not be kept. Each once, in the order found.
+ */
+export function getAwsRegionsReadForStreamedHealth<
+  T extends {
+    metric: AwsListedMetric;
+    keyMetric: AwsKeyMetric;
+    resource: CloudMonitoredResource;
+  },
+>(data: {
+  series: Array<T>;
+  accountId: string;
+  coverage: AwsStreamCoverage;
+  streamedReadingSources?: ReadonlySet<string> | undefined;
+}): Array<string> {
+  const regions: Array<string> = [];
+
+  if (data.coverage.size === 0) {
+    return regions;
+  }
+
+  for (const entry of data.series) {
+    const region: string = entry.resource.region;
+
+    if (
+      !regions.includes(region) &&
+      isAwsKeyMetricLeftToStream({
+        coverage: data.coverage,
+        accountId: data.accountId,
+        region,
+        namespace: entry.metric.namespace,
+        metric: entry.keyMetric,
+      }) &&
+      isCloudReadingOfType({
+        provider: CloudProvider.AWS,
+        resourceType: entry.resource.resourceType,
+        storedMetricName: getAwsStoredMetricName(
+          entry.metric.namespace,
+          entry.metric.metricName,
+        ),
+      }) &&
+      !(data.streamedReadingSources || new Set<string>()).has(
+        getStreamedReadingSource({ accountId: data.accountId, region }),
+      )
+    ) {
+      regions.push(region);
+    }
+  }
+
+  return regions;
 }
 
 export default class AwsCloudConnector implements CloudConnector {
@@ -275,14 +660,24 @@ export default class AwsCloudConnector implements CloudConnector {
 
   /*
    * The credential every CloudWatch call is signed with: the access key, or
-   * the assumed role's session (reused while it lasts).
+   * the assumed role's session (reused while it lasts). Every way into a
+   * customer's account signs in here - a test, every read, a live read,
+   * Data Security's reads and responses - and a role is signed in to only
+   * once it is known to require the project's external id (AwsSts
+   * assumeRole: a role that lets OneUptime in with any id is refused before
+   * anything is read through it, #10405).
    */
   public async getCredentials(
     settings: CloudConnectionSettings,
     options: CloudConnectorCallOptions & {
+      // The saved connection read, or tested; none for settings never saved.
       connectionId?: string | undefined;
       budget?: CloudReadBudget | undefined;
-      // A test signs in afresh: a role changed a minute ago is tried as it is.
+      /*
+       * A test signs in and checks the role afresh: a role changed a minute
+       * ago is tried as it is. A test of a saved connection keeps what the
+       * check found for its reads, on every server (#10424).
+       */
       noCache?: boolean | undefined;
     },
   ): Promise<AwsCredentials> {
@@ -293,50 +688,107 @@ export default class AwsCloudConnector implements CloudConnector {
       };
     }
 
-    const serverCredentials: AwsCredentials | null =
-      AwsServerIdentity.getCredentials();
-
-    if (!serverCredentials) {
-      throw new LlmProviderError({
-        message:
-          "This OneUptime has no AWS identity to sign in to the role with any more (CLOUD_CONNECT_AWS_ACCESS_KEY_ID). Connect with an access key instead.",
-        kind: CloudConnectionFailureKind.Settings,
-      });
-    }
-
     const roleArn: string = readCloudSetting(settings.config, "roleArn");
     const connectionId: string = options.connectionId || "test";
     const key: string = AssumedRoleCache.keyOf({
+      purpose: AwsRolePurpose.CloudConnect,
       projectId: settings.projectId,
       connectionId,
       roleArn,
     });
 
     if (!options.noCache) {
-      const cached: AwsCredentials | undefined = AssumedRoleCache.get(key);
+      // Only while a pass of the role's check holds, for every server.
+      const cached: AwsCredentials | undefined =
+        await AssumedRoleCache.get(key);
 
       if (cached) {
         return cached;
       }
     }
 
-    const session: AwsAssumedRole = await assumeRole({
-      transport: options.transport,
-      credentials: serverCredentials,
-      roleArn,
-      projectId: settings.projectId,
-      connectionId,
-      region: this.getStsRegion(settings),
-      now: options.now,
-      timeoutInMs: options.requestTimeoutInMs,
-      budget: options.budget,
-    });
+    const server: AwsServerCredentials =
+      await AwsCloudConnector.getServerCredentials();
+    // When the sign-in was asked for: no call of the session is earlier.
+    const signInAtMs: number = Date.now();
+    let session: AwsAssumedRole;
+
+    try {
+      session = await assumeRole({
+        purpose: AwsRolePurpose.CloudConnect,
+        transport: options.transport,
+        credentials: server.credentials,
+        roleArn,
+        projectId: settings.projectId,
+        connectionId,
+        region: this.getStsRegion(settings),
+        now: options.now,
+        timeoutInMs: options.requestTimeoutInMs,
+        sleep: options.sleep,
+        budget: options.budget,
+        noCache: options.noCache,
+        // A test of a saved connection keeps what it found; of settings never saved, nothing.
+        keepsVerdict: Boolean(options.connectionId),
+      });
+    } catch (error) {
+      // The server's own credentials expired or are unknown: new ones next time.
+      AwsServerIdentity.refusedBy({ source: server.source, error });
+      throw error;
+    }
+
+    /*
+     * The ID of the key AWS handed this session - never its secret or token
+     * - so its calls are known as OneUptime's own when they come back
+     * through the account's CloudTrail (OneUptimeAwsSessions, #10427): only
+     * OneUptime holds the secret. A saved connection's alone.
+     */
+    if (options.connectionId) {
+      await OneUptimeAwsSessions.remember({
+        projectId: settings.projectId,
+        connectionId: options.connectionId,
+        roleArn,
+        purpose: AwsRolePurpose.CloudConnect,
+        accessKeyId: session.credentials.accessKeyId,
+        issuedAtMs: signInAtMs,
+        expiresAtMs: session.expiresAtMs,
+      });
+    }
 
     if (!options.noCache) {
       AssumedRoleCache.set(key, session);
     }
 
     return session.credentials;
+  }
+
+  /*
+   * This OneUptime's own AWS identity, to sign in to a customer's role
+   * with: its Cloud Connect key, or the server's own credentials. Without
+   * one, the project is told so in words that name nothing of the server
+   * (its role, its account, its agents), and the server's log says why.
+   */
+  public static async getServerCredentials(): Promise<AwsServerCredentials> {
+    try {
+      return await AwsServerIdentity.getCredentials();
+    } catch (error) {
+      if (!(error instanceof AwsCredentialChainError)) {
+        throw error;
+      }
+
+      logger.warn(
+        `Cloud connections: this OneUptime could not sign in to a customer's AWS role: it has no Cloud Connect access key (CLOUD_CONNECT_AWS_ACCESS_KEY_ID), and its own AWS credentials did not work. ${error.message}`,
+      );
+
+      throw new LlmProviderError({
+        // Keys of the Dashboard's locales, said in the reader's language (#10474).
+        message: error.isRetryable
+          ? CLOUD_CONNECT_ROLE_SIGN_IN_WORDS.serverCredentialsUnavailable
+          : CLOUD_CONNECT_ROLE_SIGN_IN_WORDS.noServerIdentity,
+        kind: error.isRetryable
+          ? CloudConnectionFailureKind.Unavailable
+          : CloudConnectionFailureKind.Settings,
+      });
+    }
   }
 
   private resolveSeries(data: {
@@ -401,7 +853,12 @@ export default class AwsCloudConnector implements CloudConnector {
     );
   }
 
-  // Does the namespace have a resource reporting its first key metric.
+  /*
+   * Does the namespace have a resource reporting its first key metric - or
+   * any of its probe metrics, asked in turn until one is listed
+   * (getAwsProbeMetricNames: an Amazon MQ broker's CPU is CpuUtilization on
+   * ActiveMQ and SystemCpuUtilization on RabbitMQ).
+   */
   private async hasResources(data: {
     region: string;
     namespace: AwsNamespaceKeyMetrics;
@@ -409,24 +866,31 @@ export default class AwsCloudConnector implements CloudConnector {
     options: CloudConnectorCallOptions;
     budget?: CloudReadBudget | undefined;
   }): Promise<boolean> {
-    const listed: Array<AwsListedMetric> = await listMetrics(
-      {
-        transport: data.options.transport,
-        credentials: data.credentials,
-        region: data.region,
-        now: data.options.now,
-        timeoutInMs: data.options.requestTimeoutInMs,
-        sleep: data.options.sleep,
-        budget: data.budget,
-      },
-      {
-        namespace: data.namespace.namespace,
-        metricName: data.namespace.metrics[0]!.metricName,
-        firstPageOnly: true,
-      },
-    );
+    for (const metricName of getAwsProbeMetricNames(data.namespace)) {
+      const listed: Array<AwsListedMetric> = await listMetrics(
+        {
+          transport: data.options.transport,
+          credentials: data.credentials,
+          region: data.region,
+          now: data.options.now,
+          timeoutInMs: data.options.requestTimeoutInMs,
+          sleep: data.options.sleep,
+          budget: data.budget,
+        },
+        {
+          namespace: data.namespace.namespace,
+          metricName,
+          firstPageOnly: true,
+          includeQuiet: data.namespace.isListedWhenQuiet,
+        },
+      );
 
-    return listed.length > 0;
+      if (listed.length > 0) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /*
@@ -565,10 +1029,63 @@ export default class AwsCloudConnector implements CloudConnector {
     credentials: AwsCredentials;
     options: CloudConnectorCallOptions;
     budget?: CloudReadBudget | undefined;
+    /*
+     * The namespace's type-wide additions (getAwsTypeAdditionsOfNamespace):
+     * listed like its key metrics, each kept for the resources of its type.
+     */
+    addedMetrics?: Array<CloudAddedMetric> | undefined;
+    // The units the read learned of them, by key (#10077).
+    learnedUnits?: Record<string, AwsAddedMetricUnitState> | undefined;
   }): Promise<Array<AwsSeries>> {
     const kept: Map<string, Array<AwsSeries>> = new Map();
+    const toList: Array<{
+      keyMetric: AwsKeyMetric;
+      // An addition's type: only its resources' series are kept.
+      addedForType?: string | undefined;
+      // An addition split by a dimension (#9808): its series of each value.
+      splitBy?: string | undefined;
+      addedKey?: string | undefined;
+    }> = [
+      ...data.pair.namespace.metrics.map(
+        (keyMetric: AwsKeyMetric): { keyMetric: AwsKeyMetric } => {
+          return { keyMetric };
+        },
+      ),
+      ...(data.addedMetrics || []).map(
+        (
+          added: CloudAddedMetric,
+        ): {
+          keyMetric: AwsKeyMetric;
+          addedForType: string;
+          splitBy?: string | undefined;
+          addedKey: string;
+        } => {
+          return {
+            keyMetric: toAwsAddedKeyMetric(
+              added,
+              data.learnedUnits?.[added.key]?.unit,
+            ),
+            addedForType: added.resourceType.toLowerCase(),
+            ...(added.splitBy ? { splitBy: added.splitBy } : {}),
+            addedKey: added.key,
+          };
+        },
+      ),
+    ];
+    // Per resource, a split addition's series, picked once all are listed.
+    const splits: Map<
+      string,
+      {
+        resource: CloudMonitoredResource;
+        keyMetric: AwsKeyMetric;
+        own: Array<CloudAddedMetricDimension>;
+        splitBy: string;
+        listed: Array<AwsListedMetric>;
+        addedKey?: string | undefined;
+      }
+    > = new Map();
 
-    for (const keyMetric of data.pair.namespace.metrics) {
+    for (const { keyMetric, addedForType, splitBy, addedKey } of toList) {
       const listed: Array<AwsListedMetric> = await listMetrics(
         {
           transport: data.options.transport,
@@ -582,23 +1099,97 @@ export default class AwsCloudConnector implements CloudConnector {
         {
           namespace: data.pair.namespace.namespace,
           metricName: keyMetric.metricName,
+          includeQuiet: data.pair.namespace.isListedWhenQuiet,
         },
       );
 
       for (const metric of listed) {
+        // A series the metric is not read from (AwsKeyMetric.onlyDimensionValues).
+        if (!isAwsKeyMetricSeries(keyMetric, dimensionsOf(metric))) {
+          continue;
+        }
+
+        if (splitBy) {
+          /*
+           * A split's series is one of the resource's own with the split
+           * one more: it is the resource the series without it is about,
+           * and its own series is the one of fewest dimensions.
+           */
+          const own: Array<CloudAddedMetricDimension> =
+            metric.dimensions.filter(
+              (dimension: CloudAddedMetricDimension): boolean => {
+                return dimension.name !== splitBy;
+              },
+            );
+
+          if (own.length === metric.dimensions.length || own.length === 0) {
+            continue;
+          }
+
+          const resource: CloudMonitoredResource | null = this.resolveSeries({
+            metric: { ...metric, dimensions: own },
+            accountId: data.accountId,
+            region: data.pair.region,
+          });
+
+          if (
+            !resource ||
+            resource.resourceType.toLowerCase() !== addedForType
+          ) {
+            continue;
+          }
+
+          const splitKey: string = `${resource.identityKey}|${keyMetric.metricName}`;
+          const known:
+            | {
+                resource: CloudMonitoredResource;
+                keyMetric: AwsKeyMetric;
+                own: Array<CloudAddedMetricDimension>;
+                splitBy: string;
+                listed: Array<AwsListedMetric>;
+                addedKey?: string | undefined;
+              }
+            | undefined = splits.get(splitKey);
+
+          if (!known || own.length < known.own.length) {
+            splits.set(splitKey, {
+              resource,
+              keyMetric,
+              own,
+              splitBy,
+              listed: [metric],
+              addedKey,
+            });
+          } else if (own.length === known.own.length) {
+            known.listed.push(metric);
+          }
+
+          continue;
+        }
+
         const resource: CloudMonitoredResource | null = this.resolveSeries({
           metric,
           accountId: data.accountId,
           region: data.pair.region,
         });
 
-        if (!resource) {
+        if (
+          !resource ||
+          (addedForType !== undefined &&
+            resource.resourceType.toLowerCase() !== addedForType)
+        ) {
           continue;
         }
 
         const key: string = `${resource.identityKey}|${keyMetric.metricName}`;
         const existing: Array<AwsSeries> = kept.get(key) || [];
-        const series: AwsSeries = { metric, keyMetric, resource };
+        const series: AwsSeries = {
+          metric,
+          keyMetric,
+          resource,
+          ...(addedForType !== undefined ? { isAdded: true } : {}),
+          ...(addedKey ? { addedKey } : {}),
+        };
         const fewest: number =
           existing.length > 0
             ? existing[0]!.metric.dimensions.length
@@ -618,12 +1209,31 @@ export default class AwsCloudConnector implements CloudConnector {
       all.push(...series);
     }
 
+    for (const split of splits.values()) {
+      for (const metric of pickAwsSplitSeries({
+        listed: split.listed,
+        own: split.own,
+        splitBy: split.splitBy,
+      })) {
+        all.push({
+          metric,
+          keyMetric: split.keyMetric,
+          resource: split.resource,
+          isAdded: true,
+          ...(split.addedKey ? { addedKey: split.addedKey } : {}),
+        });
+      }
+    }
+
     return all;
   }
 
   public async testConnection(
     settings: CloudConnectionSettings,
-    options: CloudConnectorCallOptions,
+    options: CloudConnectorCallOptions & {
+      // The saved connection tested, when it is one: its role's check is kept for its reads.
+      connectionId?: string | undefined;
+    },
   ): Promise<CloudConnectionTestResult> {
     const startedAt: number = Date.now();
 
@@ -710,6 +1320,7 @@ export default class AwsCloudConnector implements CloudConnector {
                 namespace: pair.namespace.namespace,
                 metricName: pair.namespace.metrics[0]!.metricName,
                 firstPageOnly: true,
+                includeQuiet: pair.namespace.isListedWhenQuiet,
               },
             );
           },
@@ -1150,6 +1761,20 @@ export default class AwsCloudConnector implements CloudConnector {
       }
     }
 
+    const added: Array<CloudAddedMetric> = options.addedMetrics || [];
+    /*
+     * The units the reads learned of the additions (#10077), of the ones
+     * that are still added: asked again in this read where that is due.
+     */
+    const units: Record<string, AwsAddedMetricUnitState> = {};
+
+    for (const metric of added) {
+      if (state.awsAddedMetricUnits?.[metric.key]) {
+        units[metric.key] = state.awsAddedMetricUnits[metric.key]!;
+      }
+    }
+
+    let unitProbesLeft: number = AWS_UNIT_PROBES_PER_READ;
     const listed: Array<Settled<Array<AwsSeries>>> = await mapWithConcurrency(
       pairs,
       CONCURRENCY,
@@ -1160,6 +1785,11 @@ export default class AwsCloudConnector implements CloudConnector {
           credentials,
           options,
           budget,
+          addedMetrics: getAwsTypeAdditionsOfNamespace({
+            added,
+            namespace: pair.namespace.namespace,
+          }),
+          learnedUnits: units,
         });
       },
     );
@@ -1194,9 +1824,118 @@ export default class AwsCloudConnector implements CloudConnector {
       );
     });
 
-    // 3. Their values since the last read, per period.
+    // The resources' own additions, on the series their listing found.
+    for (const metric of getAwsResourceAdditionsToRead({
+      added,
+      accountId,
+      activePairs,
+    })) {
+      if (metric.splitBy) {
+        // Split (#9808): its series of each value, as CloudWatch lists them now.
+        try {
+          series.push(
+            ...(await this.listOwnSplitSeries({
+              metric,
+              accountId,
+              credentials,
+              options,
+              budget,
+              learnedUnit: units[metric.key]?.unit,
+            })),
+          );
+        } catch (error) {
+          if (error instanceof CloudReadBudgetSpent) {
+            break;
+          }
+
+          if (
+            error instanceof LlmProviderError &&
+            (error.kind === CloudConnectionFailureKind.Permission ||
+              error.kind === CloudConnectionFailureKind.Authentication)
+          ) {
+            throw error;
+          }
+
+          warnings.push(
+            `Could not list ${metric.namespace} ${metric.name} in ${metric.region}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+
+        continue;
+      }
+
+      const listedMetric: AwsListedMetric = {
+        namespace: metric.namespace!,
+        metricName: metric.name,
+        dimensions: (metric.dimensions || []).map(
+          (dimension: CloudAddedMetricDimension) => {
+            return { name: dimension.name, value: dimension.value };
+          },
+        ),
+      };
+      const resource: CloudMonitoredResource | null = this.resolveSeries({
+        metric: listedMetric,
+        accountId,
+        region: metric.region!,
+      });
+
+      if (resource) {
+        series.push({
+          metric: listedMetric,
+          keyMetric: toAwsAddedKeyMetric(metric, units[metric.key]?.unit),
+          resource,
+          isAdded: true,
+          addedKey: metric.key,
+        });
+      }
+    }
+
+    const coverage: AwsStreamCoverage =
+      options.awsStreamCoverage || NO_AWS_STREAM_COVERAGE;
+
+    /*
+     * 3. Their values since the last read, per period - but those of the
+     * key metrics a stream writes, which are read only where a resource's
+     * health is judged from them (getAwsSeriesToRead), and the added
+     * metrics a stream of every metric writes already.
+     */
+    // Said only where the read was told the streams' readings: one that was not reads as it always has.
+    const readForHealth: Array<string> = options.awsStreamedReadingSources
+      ? getAwsRegionsReadForStreamedHealth({
+          series,
+          accountId,
+          coverage,
+          streamedReadingSources: options.awsStreamedReadingSources,
+        })
+      : [];
+
+    if (readForHealth.length > 0) {
+      warnings.push(
+        `The streams sent no resource health from ${readForHealth.join(", ")} lately, so it was read from CloudWatch.`,
+      );
+    }
+
+    const toRead: Array<AwsSeries> = getAwsSeriesToRead({
+      series,
+      accountId,
+      coverage,
+      streamedReadingSources: options.awsStreamedReadingSources,
+    }).filter((entry: AwsSeries): boolean => {
+      return !(
+        entry.isAdded &&
+        isAwsNamespaceStreamedWhole({
+          coverage,
+          accountId,
+          region: entry.resource.region,
+          namespace: entry.metric.namespace,
+        })
+      );
+    });
     const cursors: Record<string, string> = { ...(state.cursors || {}) };
     const groups: Map<string, CloudMetricGroup> = new Map();
+    // Every listed series' period, read or not: its cursor moves on either way.
     const periods: Array<number> = Array.from(
       new Set(
         series.map((entry: AwsSeries): number => {
@@ -1225,11 +1964,21 @@ export default class AwsCloudConnector implements CloudConnector {
         continue;
       }
 
-      const ofPeriod: Array<AwsSeries> = series.filter(
+      const ofPeriod: Array<AwsSeries> = toRead.filter(
         (entry: AwsSeries): boolean => {
           return entry.keyMetric.periodSeconds === periodSeconds;
         },
       );
+
+      /*
+       * A stream writes every series of the period: nothing to read, and
+       * the window is done - a stream that goes quiet is read from here,
+       * never again from the hours it wrote.
+       */
+      if (ofPeriod.length === 0) {
+        cursors[String(periodSeconds)] = window.end.toISOString();
+        continue;
+      }
 
       const byRegion: Map<string, Array<AwsSeries>> = new Map();
 
@@ -1244,12 +1993,32 @@ export default class AwsCloudConnector implements CloudConnector {
         byRegion.entries(),
       );
 
+      /*
+       * The units of the additions the calls read, asked in those calls
+       * where it is due (#10077): no call more, only a few queries.
+       */
+      const probesOf: Array<Array<AwsUnitProbe>> = [];
+
+      for (const entry of regionEntries) {
+        const probes: Array<AwsUnitProbe> = planAwsUnitProbes({
+          additions: getAwsUnitProbeAdditions({ series: entry[1], added }),
+          units,
+          now,
+          room: MAX_QUERIES_PER_CALL - entry[1].length,
+          probesLeft: unitProbesLeft,
+        });
+
+        unitProbesLeft -= probes.length;
+        probesOf.push(probes);
+      }
+
       const read: Array<Settled<Array<AwsMetricResult>>> =
         await mapWithConcurrency(
           regionEntries,
           CONCURRENCY,
           async (
             entry: [string, Array<AwsSeries>],
+            regionIndex: number,
           ): Promise<Array<AwsMetricResult>> => {
             return await getMetricData(
               {
@@ -1262,18 +2031,25 @@ export default class AwsCloudConnector implements CloudConnector {
                 budget,
               },
               {
-                queries: entry[1].map(
-                  (item: AwsSeries, index: number): AwsMetricQuery => {
-                    return {
-                      id: `q${index}`,
-                      namespace: item.metric.namespace,
-                      metricName: item.metric.metricName,
-                      dimensions: item.metric.dimensions,
-                      statistic: item.keyMetric.statistic,
-                      periodSeconds,
-                    };
-                  },
-                ),
+                queries: [
+                  ...entry[1].map(
+                    (item: AwsSeries, index: number): AwsMetricQuery => {
+                      return {
+                        id: `q${index}`,
+                        namespace: item.metric.namespace,
+                        metricName: item.metric.metricName,
+                        dimensions: item.metric.dimensions,
+                        statistic: item.keyMetric.statistic,
+                        periodSeconds,
+                      };
+                    },
+                  ),
+                  ...(probesOf[regionIndex] || []).flatMap(
+                    (probe: AwsUnitProbe): Array<AwsMetricQuery> => {
+                      return buildAwsUnitProbeQueries(probe, periodSeconds);
+                    },
+                  ),
+                ],
                 startTime: window.start,
                 endTime: window.end,
               },
@@ -1326,7 +2102,35 @@ export default class AwsCloudConnector implements CloudConnector {
 
           const [region, regionSeries] = regionEntries[regionIndex]!;
 
+          // What the calls' unit queries say of each addition's unit (#10077).
+          for (const probe of probesOf[regionIndex] || []) {
+            const before: string | undefined = units[probe.key]?.unit;
+
+            units[probe.key] = readAwsUnitProbe({
+              probe,
+              results: outcome.value,
+              state: units[probe.key],
+              now,
+            });
+
+            const learned: string | undefined = units[probe.key]?.unit;
+
+            // Learned now: this read's points are written with it.
+            if (learned && learned !== before) {
+              for (const item of regionSeries) {
+                if (item.addedKey === probe.key) {
+                  item.keyMetric = { ...item.keyMetric, unit: learned };
+                }
+              }
+            }
+          }
+
           for (const result of outcome.value) {
+            // A unit query's answer is no series of the read's.
+            if (isAwsUnitProbeResult(result.id) || !result.id.startsWith("q")) {
+              continue;
+            }
+
             const item: AwsSeries | undefined =
               regionSeries[Number(result.id.slice(1))];
 
@@ -1355,6 +2159,7 @@ export default class AwsCloudConnector implements CloudConnector {
     }
 
     state.cursors = cursors;
+    state.awsAddedMetricUnits = units;
 
     // 4. Names for resources known by an id.
     const names: Map<string, string> = new Map();
@@ -2022,6 +2827,28 @@ export default class AwsCloudConnector implements CloudConnector {
       settings,
       options,
     );
+    const now: Date = options.now ? options.now() : new Date();
+    const resourceCostsOn: boolean = this.isResourceCostsOn(settings);
+    // Costs per resource, when due: the days they are read for.
+    const resourceWindow: { start: Date; end: Date } | null =
+      resourceCostsOn &&
+      isAwsResourceCostsDue({
+        now,
+        lastReadAt: options.state.resourceCostsReadAt,
+      })
+        ? getAwsResourceCostWindow({
+            now,
+            lastReadAt: options.state.resourceCostsReadAt,
+          })
+        : null;
+    /*
+     * The account's own figures cover every day the resources are read
+     * for: they are split into the resources' costs and the rest. A first
+     * read of the resources goes back further than a read of the costs.
+     */
+    const start: Date = resourceWindow
+      ? getEarlierCostDay(options.start, resourceWindow.start)
+      : options.start;
 
     try {
       const read: {
@@ -2032,7 +2859,7 @@ export default class AwsCloudConnector implements CloudConnector {
         region,
         accountId: accounts[0] || "",
         groupByAccount: isOrganization,
-        start: options.start,
+        start,
         end: options.end,
         options,
         budget: options.budget,
@@ -2059,7 +2886,7 @@ export default class AwsCloudConnector implements CloudConnector {
         seen.add(record.accountId);
       }
 
-      return {
+      const result: CloudCostsResult = {
         records: read.records,
         accounts: AwsCloudConnector.outcomesOf(
           Array.from(seen),
@@ -2067,7 +2894,25 @@ export default class AwsCloudConnector implements CloudConnector {
         ),
         warnings: [],
         complete: true,
+        ...(start.getTime() < options.start.getTime()
+          ? { window: { start, end: options.end } }
+          : {}),
       };
+
+      if (resourceCostsOn) {
+        await this.addResourceCosts({
+          result,
+          credentials,
+          region,
+          accounts: Array.from(seen),
+          isOrganization,
+          window: resourceWindow,
+          options,
+          now,
+        });
+      }
+
+      return result;
     } catch (error) {
       if (
         error instanceof LlmProviderError &&
@@ -2098,10 +2943,131 @@ export default class AwsCloudConnector implements CloudConnector {
     }
   }
 
+  // Whether the connection reads what each resource costs (its Costs per resource setting).
+  public isResourceCostsOn(settings: CloudConnectionSettings): boolean {
+    return isCloudConnectionResourceCostsOn(
+      readCloudSetting(settings.config, RESOURCE_COSTS_FIELD_KEY),
+    );
+  }
+
+  /*
+   * The organization's management account - the one the connection's role
+   * is in - whose Cost Explorer reads every account's commitments at once.
+   */
+  public getManagementAccountId(settings: CloudConnectionSettings): string {
+    const roleArn: string = readCloudSetting(settings.config, "roleArn");
+    const parts: Array<string> = roleArn.split(":");
+
+    return parts.length >= 6 && parts[0] === "arn" ? parts[4] || "" : "";
+  }
+
+  /*
+   * The resources' costs, laid over the account's own figures: read when
+   * due (once a day) - the days read are split into each resource's cost
+   * and the rest - and, on every other read, each day keeping what it was
+   * split into before (splitAwsCostsByResource). Whether they could be read
+   * goes on each account's summary; a refused credential fails the read.
+   */
+  private async addResourceCosts(data: {
+    result: CloudCostsResult;
+    credentials: AwsCredentials;
+    region: string;
+    accounts: Array<string>;
+    isOrganization: boolean;
+    window: { start: Date; end: Date } | null;
+    options: CloudCostsOptions;
+    now: Date;
+  }): Promise<void> {
+    const places: AwsResourcePlaces = new AwsResourcePlaces({
+      knownResources: data.options.knownResources || [],
+      onlyAccountId: data.isOrganization ? "" : data.accounts[0] || "",
+    });
+    const keepSplits: () => void = (): void => {
+      data.result.records = splitAwsCostsByResource({
+        records: data.result.records,
+        resourceCosts: [],
+        coveredDays: new Set<string>(),
+        places,
+      });
+    };
+
+    // Not due: every day keeps the resources it was split into.
+    if (!data.window) {
+      keepSplits();
+      return;
+    }
+
+    try {
+      const read: { costs: Array<AwsResourceCost>; complete: boolean } =
+        await readAwsResourceCosts({
+          credentials: data.credentials,
+          region: data.region,
+          services: getAwsResourceCostServices({
+            records: data.result.records,
+            start: data.window.start,
+            end: data.window.end,
+          }),
+          start: data.window.start,
+          end: data.window.end,
+          options: data.options,
+          budget: data.options.budget,
+        });
+
+      if (!read.complete) {
+        const message: string =
+          "The costs per resource had more pages than one read takes: the next read takes the last three days only.";
+
+        keepSplits();
+        data.result.warnings.push(message);
+        data.result.resourceCosts = AwsCloudConnector.outcomesOf(
+          data.accounts,
+          CloudCostState.Failed,
+          message,
+        );
+        // Read again tomorrow, over the last days only: it fits then.
+        data.result.resourceCostsReadAt = data.now.toISOString();
+        return;
+      }
+
+      data.result.records = splitAwsCostsByResource({
+        records: data.result.records,
+        resourceCosts: read.costs,
+        coveredDays: getCloudCostDays(data.window),
+        places,
+      });
+      data.result.resourceCosts = AwsCloudConnector.outcomesOf(
+        data.accounts,
+        CloudCostState.Reading,
+      );
+      data.result.resourceCostsReadAt = data.now.toISOString();
+    } catch (error) {
+      if (
+        error instanceof LlmProviderError &&
+        error.kind === CloudConnectionFailureKind.Authentication
+      ) {
+        throw error;
+      }
+
+      const failure: { state: CloudCostState; message: string } =
+        describeAwsResourceCostFailure(error);
+
+      keepSplits();
+      data.result.warnings.push(failure.message);
+      data.result.resourceCosts = AwsCloudConnector.outcomesOf(
+        data.accounts,
+        failure.state,
+        failure.message,
+      );
+    }
+  }
+
   /*
    * The ways to spend less in the connection's accounts, from Cost
-   * Optimization Hub: an organization's every account from its management
-   * account, else the one account's.
+   * Optimization Hub - an organization's every account from its management
+   * account, else the one account's - and how much of the spend their
+   * Savings Plans and Reserved Instances cover and how much of those is
+   * used (AwsCommitments): an organization's at once, on its management
+   * account.
    */
   public async readSavings(
     settings: CloudConnectionSettings,
@@ -2110,15 +3076,34 @@ export default class AwsCloudConnector implements CloudConnector {
     const region: string | null = getAwsCostRegion(this.getStsRegion(settings));
 
     if (!region) {
+      const accounts: Array<string> = this.getCostAccounts(
+        settings,
+        options.state,
+      );
+
       return {
         recommendations: [],
         accounts: AwsCloudConnector.outcomesOf(
-          this.getCostAccounts(settings, options.state),
+          accounts,
           CloudCostState.NotSetUp,
           "A GovCloud account's recommendations are read from the standard AWS account it is billed through.",
         ),
         warnings: [],
         complete: true,
+        commitments: accounts.slice(0, 1).map((accountId: string) => {
+          return {
+            accountId,
+            summary: {
+              state: CloudCostState.NotSetUp,
+              message:
+                "A GovCloud account's commitments are read from the standard AWS account it is billed through.",
+              currency: CLOUD_COST_DEFAULT_CURRENCY,
+              days: CLOUD_COMMITMENT_WINDOW_DAYS,
+              kinds: [],
+              readAt: (options.now ? options.now() : new Date()).toISOString(),
+            },
+          };
+        }),
       };
     }
 
@@ -2126,6 +3111,66 @@ export default class AwsCloudConnector implements CloudConnector {
       settings,
       options,
     );
+    const result: CloudSavingsResult = await this.readRecommendations({
+      settings,
+      options,
+      credentials,
+      region,
+      accounts,
+    });
+    const isOrganization: boolean = this.isOrganization(settings);
+    const commitments: CloudCommitmentSummary = await readAwsCommitments({
+      credentials,
+      region,
+      options,
+      budget: options.budget,
+      now: options.now ? options.now() : new Date(),
+      isOrganization,
+    });
+    const accountId: string =
+      (isOrganization ? this.getManagementAccountId(settings) : "") ||
+      accounts[0] ||
+      "";
+
+    if (accountId) {
+      result.commitments = [{ accountId, summary: commitments }];
+    }
+
+    if (commitments.state !== CloudCostState.Reading && commitments.message) {
+      result.warnings.push(commitments.message);
+    }
+
+    // Every plan and reservation, with its term, end and use (AwsCommitmentInventory).
+    result.commitmentInventory = await readAwsCommitmentInventory({
+      credentials,
+      region,
+      options,
+      budget: options.budget,
+      now: options.now ? options.now() : new Date(),
+      readAccountId: accountId,
+      isOrganization,
+    });
+
+    if (result.commitmentInventory.message) {
+      result.warnings.push(result.commitmentInventory.message);
+    }
+
+    return result;
+  }
+
+  // Cost Optimization Hub's recommendations for the accounts read.
+  private async readRecommendations(data: {
+    settings: CloudConnectionSettings;
+    options: CloudSavingsOptions;
+    credentials: AwsCredentials;
+    region: string;
+    accounts: Array<string>;
+  }): Promise<CloudSavingsResult> {
+    const settings: CloudConnectionSettings = data.settings;
+    const options: CloudSavingsOptions = data.options;
+    const credentials: AwsCredentials = data.credentials;
+    const region: string = data.region;
+    const accounts: Array<string> = data.accounts;
 
     try {
       const read: {
@@ -2293,6 +3338,70 @@ export default class AwsCloudConnector implements CloudConnector {
       warnings: outcome.warnings,
       complete: outcome.complete && !options.budget.isSpent(),
     };
+  }
+
+  /*
+   * A resource's own addition split by a dimension (#9808): the series
+   * CloudWatch lists of it on the resource's dimensions, lately active,
+   * that carry the split one more - a series per value, the first
+   * CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES by value.
+   */
+  private async listOwnSplitSeries(data: {
+    metric: CloudAddedMetric;
+    accountId: string;
+    credentials: AwsCredentials;
+    options: CloudReadOptions;
+    budget: CloudReadBudget;
+    learnedUnit?: string | undefined;
+  }): Promise<Array<AwsSeries>> {
+    const own: Array<CloudAddedMetricDimension> = (
+      data.metric.dimensions || []
+    ).map((dimension: CloudAddedMetricDimension) => {
+      return { name: dimension.name, value: dimension.value };
+    });
+    const listed: Array<AwsListedMetric> = await listMetrics(
+      {
+        transport: data.options.transport,
+        credentials: data.credentials,
+        region: data.metric.region!,
+        now: data.options.now,
+        timeoutInMs: data.options.requestTimeoutInMs,
+        sleep: data.options.sleep,
+        budget: data.budget,
+      },
+      {
+        namespace: data.metric.namespace!,
+        metricName: data.metric.name,
+        dimensions: own,
+      },
+    );
+    const resource: CloudMonitoredResource | null = this.resolveSeries({
+      metric: {
+        namespace: data.metric.namespace!,
+        metricName: data.metric.name,
+        dimensions: own,
+      },
+      accountId: data.accountId,
+      region: data.metric.region!,
+    });
+
+    if (!resource) {
+      return [];
+    }
+
+    return pickAwsSplitSeries({
+      listed,
+      own,
+      splitBy: data.metric.splitBy!,
+    }).map((metric: AwsListedMetric): AwsSeries => {
+      return {
+        metric,
+        keyMetric: toAwsAddedKeyMetric(data.metric, data.learnedUnit),
+        resource,
+        isAdded: true,
+        addedKey: data.metric.key,
+      };
+    });
   }
 
   private addToGroup(data: {

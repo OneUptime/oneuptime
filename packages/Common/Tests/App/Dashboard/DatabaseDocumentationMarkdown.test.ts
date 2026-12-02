@@ -439,7 +439,7 @@ describe("the .env file", () => {
     expect(env.split("\n")).toEqual([
       ENV_MARKER,
       `ONEUPTIME_URL=${URL}`,
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`,
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
       "DATABASE_SYSTEM=postgresql",
       "DATABASE_ENDPOINT=db.prod.internal:5432",
       "DATABASE_ENDPOINT_HOST=db.prod.internal",
@@ -623,8 +623,8 @@ describe("the product-level guide", () => {
 
   test("never ships a placeholder key or URL, and never prints env references unescaped", () => {
     expect(markdown).toContain(`ONEUPTIME_URL=${URL}`);
-    expect(markdown).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
-    expect(MARKDOWN_SOURCE).not.toContain("<YOUR_API_KEY>");
+    expect(markdown).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
+    expect(MARKDOWN_SOURCE).not.toContain("<YOUR_INGESTION_KEY>");
     expect(MARKDOWN_SOURCE).not.toContain("your-telemetry-ingestion-key");
     // The embedded config keeps its ${env:...} references literally.
     expect(markdown).toContain('endpoint: "${env:DATABASE_ENDPOINT}"');
@@ -1798,7 +1798,8 @@ describe("every catalog engine's Documentation tab", () => {
       serverAddress: "acme.prod.example.com",
     });
 
-    expect(markdown).toContain("OneUptime does not know AcmeDB's engine yet");
+    // Its name as the data reported it, in a code span (#8780).
+    expect(markdown).toContain("OneUptime does not know `AcmeDB`'s engine yet");
     expect(markdown).toContain("value: acmedb");
   });
 

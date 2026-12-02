@@ -1,11 +1,11 @@
 import { getCloudBreadcrumbs } from "../../../Utils/Breadcrumbs/CloudBreadcrumbs";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { RouteUtil } from "../../../Utils/RouteMap";
 import { getCloudResourceForwardRoute } from "../../../Utils/CloudResourceViewPages";
 import PageComponentProps from "../../PageComponentProps";
 import SideMenu from "./SideMenu";
 import ObjectID from "Common/Types/ObjectID";
 import ModelPage from "Common/UI/Components/Page/ModelPage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Navigation from "Common/UI/Utils/Navigation";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
@@ -14,6 +14,8 @@ import {
   isCloudResourceKindResource,
 } from "Common/Types/Cloud/CloudResourceKind";
 import { canCloudResourceHaveStreamedLogs } from "Common/Types/Cloud/CloudLogGroups";
+import { getCloudAlertTemplatesForType } from "Common/Types/Monitor/CloudAlertTemplates";
+import { canCloudResourceHaveSecurityEvents } from "Common/Utils/SecurityEvent/LogParsers/CloudAuditResources";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -50,11 +52,25 @@ const CloudResourceViewLayout: FunctionComponent<
     useState<CloudResourceKind | null>(null);
   // Whether its menu has Logs: a kind of resource a log group names.
   const [hasStreamedLogs, setHasStreamedLogs] = useState<boolean>(false);
+  /*
+   * Whether its menu has Recommendations: a type OneUptime recommends
+   * monitors for (CloudAlertTemplates). A VPC's or a bucket's would only
+   * ever say there are none.
+   */
+  const [hasRecommendations, setHasRecommendations] = useState<boolean>(false);
+  /*
+   * Whether its menu has Security Events: a resource an event can reach,
+   * by its own ID in its cloud's audit log, by logs of its own, or by a
+   * name or address it answers on (#9779).
+   */
+  const [hasSecurityEvents, setHasSecurityEvents] = useState<boolean>(false);
 
   useEffect(() => {
     let ignore: boolean = false;
     setCloudResourceKind(null);
     setHasStreamedLogs(false);
+    setHasRecommendations(false);
+    setHasSecurityEvents(false);
 
     ModelAPI.getItem({
       modelType: CloudResource,
@@ -63,6 +79,8 @@ const CloudResourceViewLayout: FunctionComponent<
         cloudResourceKind: true,
         cloudProvider: true,
         cloudResourceType: true,
+        providerResourceId: true,
+        cloudEndpoints: true,
       },
     })
       .then((item: CloudResource | null): void => {
@@ -72,6 +90,20 @@ const CloudResourceViewLayout: FunctionComponent<
               provider: item?.cloudProvider,
               type: item?.cloudResourceType,
             }),
+          );
+          setHasSecurityEvents(
+            canCloudResourceHaveSecurityEvents({
+              provider: item?.cloudProvider,
+              type: item?.cloudResourceType,
+              providerResourceId: item?.providerResourceId,
+              cloudEndpoints: item?.cloudEndpoints,
+            }),
+          );
+          setHasRecommendations(
+            getCloudAlertTemplatesForType({
+              provider: item?.cloudProvider,
+              resourceType: item?.cloudResourceType,
+            }).length > 0,
           );
           /*
            * A row that is not there is drawn as a resource, so its tabs say
@@ -118,10 +150,15 @@ const CloudResourceViewLayout: FunctionComponent<
       modelNameField="name"
       breadcrumbLinks={getCloudBreadcrumbs(path)}
       sideMenu={
-        <SideMenu modelId={modelId} hasStreamedLogs={hasStreamedLogs} />
+        <SideMenu
+          modelId={modelId}
+          hasStreamedLogs={hasStreamedLogs}
+          hasRecommendations={hasRecommendations}
+          hasSecurityEvents={hasSecurityEvents}
+        />
       }
     >
-      {cloudResourceKind ? <Outlet /> : <PageLoader isVisible={true} />}
+      {cloudResourceKind ? <Outlet /> : <PageSkeleton />}
     </ModelPage>
   );
 };

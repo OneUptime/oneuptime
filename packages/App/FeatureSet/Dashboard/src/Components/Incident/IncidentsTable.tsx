@@ -36,6 +36,7 @@ import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
 import useBulkAddToEpisodeActions from "../EpisodeMembers/BulkAddToEpisodeActions";
 import { INCIDENT_EPISODE_MEMBER_KIND } from "../EpisodeMembers/EpisodeMemberKinds";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import Query from "Common/Types/BaseDatabase/Query";
@@ -79,7 +80,7 @@ import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTim
 import LiveDuration from "../EventView/LiveDuration";
 import useEventTimelineEndDates from "../EventView/useEventTimelineEndDates";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import Dictionary from "Common/Types/Dictionary";
 import {
   CreateFromRecordAddress,
@@ -87,6 +88,7 @@ import {
   getCreateFromRecordQuery,
 } from "../CreateFromRecord/CreateFromRecord";
 import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   query?: Query<Incident> | undefined;
@@ -117,6 +119,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
   >([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in English (a key), said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [showIncidentTemplateModal, setShowIncidentTemplateModal] =
     useState<boolean>(false);
   const [incidentStates, setIncidentStates] = useState<IncidentState[]>([]);
@@ -461,6 +468,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
             });
           setIncidentStates(result.data);
         } catch (err) {
+          setErrorWhatFailed(
+            translationKey("The incident states could not be loaded."),
+          );
           setError(API.getFriendlyMessage(err));
         }
       };
@@ -489,6 +499,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
 
         setIncidentTemplates(listResult.data);
       } catch (err) {
+        setErrorWhatFailed(
+          translationKey("The incident templates could not be loaded."),
+        );
         setError(API.getFriendlyMessage(err));
       }
 
@@ -684,6 +697,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
             _id: true,
             projectId: true,
           },
+          xcpNgPools: {
+            name: true,
+            _id: true,
+            projectId: true,
+          },
           cephClusters: {
             name: true,
             _id: true,
@@ -742,7 +760,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Text,
             getElement: (item: Incident): ReactElement => {
               if (!item.incidentNumber) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
 
               const numberLabel: string =
@@ -770,7 +788,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                   {item.isPrivate === true && (
                     <span
                       title={translator.translateText(
-                        "Private incident — visible only to its owners, project admins, and project owners",
+                        "Private incident — visible only to its owners, Project Admins, and Project Owners",
                       )}
                       className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 rounded text-xs font-medium bg-red-50 text-red-700 border border-red-200 align-middle"
                     >
@@ -811,6 +829,10 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                     isMinimal={true}
                     color={item.currentIncidentState.color || Black}
                     text={item.currentIncidentState.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentState,
+                      item.currentIncidentState.name,
+                    )}
                   />
                 );
               }
@@ -829,8 +851,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
 
             title: "Severity",
             type: FieldType.Entity,
-            hideOnMobile: true,
             /*
+             * On a phone's card too, under the state, as the alerts list
+             * draws it: how bad an incident is decides who opens it first,
+             * and the card left it out (#9011).
+             *
              * Where the list does not fit its card - beside the side menu up
              * to about 1600px - the severity sits under the state, and the
              * duration under when it was declared, the labels and owners
@@ -847,6 +872,10 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                     isMinimal={true}
                     color={item.incidentSeverity.color || Black}
                     text={item.incidentSeverity.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentSeverity,
+                      item.incidentSeverity.name,
+                    )}
                   />
                 );
               }
@@ -909,6 +938,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 projectId: true,
               },
+              xcpNgPools: {
+                name: true,
+                _id: true,
+                projectId: true,
+              },
               cephClusters: {
                 name: true,
                 _id: true,
@@ -967,6 +1001,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                   proxmoxClusters={item.proxmoxClusters || []}
                   openStackClouds={item.openStackClouds || []}
                   vmwareVCenters={item.vmwareVCenters || []}
+                  xcpNgPools={item.xcpNgPools || []}
                   cephClusters={item.cephClusters || []}
                   storageArrays={item.storageArrays || []}
                   dockerSwarmClusters={item.dockerSwarmClusters || []}
@@ -1009,7 +1044,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                 !item.declaredAt ||
                 (isResolved && (isLoadingIncidentDurations || !resolvedAt))
               ) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
 
               return (
@@ -1066,9 +1101,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         !isLoading && (
           <NoTemplatesYetModal
             title="No Incident Templates"
-            description="This project has no incident templates yet. Create them in Incidents → Settings → Incident Templates."
+            description="This project has no incident templates yet. Create them in Incidents → Settings → Templates & Notes."
             templatesRoute={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] as Route,
             )}
             onClose={() => {
               setShowIncidentTemplateModal(false);
@@ -1080,6 +1115,11 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title={`Error`}
           description={`${error}`}
+          errorWhatFailed={
+            errorWhatFailed
+              ? translator.translateText(errorWhatFailed) || errorWhatFailed
+              : undefined
+          }
           submitButtonText={"Close"}
           onSubmit={() => {
             return setError("");

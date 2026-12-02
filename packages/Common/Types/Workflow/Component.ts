@@ -29,6 +29,8 @@ export enum ComponentInputType {
   Markdown = "Markdown",
   ValueType = "Value Type",
   WorkflowSelect = "Workflow Select",
+  // One of the project's runbooks, picked from a list (Components/Runbook).
+  RunbookSelect = "Runbook Select",
   /*
    * One of the project's incident templates, picked from a list: Create One
    * Incident's Incident Template (Types/Workflow/CreateFromTemplate).
@@ -65,6 +67,18 @@ export enum ComponentInputType {
    * severity each Huntress severity opens at (Components/Huntress).
    */
   IncidentSeveritySelect = "Incident Severity Select",
+  /*
+   * A kind of record whose Markdown can show pictures - Incident, Incident
+   * Public Note, Alert... - picked from a list, and stored as its table name:
+   * Get Files From Markdown's Record Type (Components/MarkdownFiles).
+   */
+  MarkdownRecordType = "Markdown Record Type",
+  /*
+   * A kind of record that holds files - Incident, Incident Internal Note,
+   * Alert... - picked from a list, and stored as its table name: Get
+   * Attachments From Record's Record Type (Components/RecordAttachments).
+   */
+  AttachmentRecordType = "Attachment Record Type",
 }
 
 /*
@@ -131,7 +145,6 @@ export interface NodeDataProp {
   error: string;
   id: string;
   nodeType: NodeType;
-  onClick?: (node: NodeDataProp) => void | undefined;
   isPreview?: boolean | undefined; // is this used to show in the components modal?
   metadata: ComponentMetadata;
   metadataId: string;
@@ -211,8 +224,8 @@ export interface Argument {
   /**
    * When true, the resolved value is replaced with a redaction marker in this
    * component's WorkflowLog argument entry. The real value is still passed to
-   * the component at runtime. If it is reused by another component, that
-   * component's own argument metadata controls its logging.
+   * the component at runtime. An argument is the step's own input: what a
+   * later step may be handed is what a step returns (ReturnValue.isSensitive).
    */
   isSensitive?: boolean | undefined;
   placeholder?: string | undefined;
@@ -282,11 +295,18 @@ export const isArgumentShown: IsArgumentShownFunction = (
     return true;
   }
 
-  const other: unknown = values ? values[rule.argumentId] : undefined;
+  const value: unknown = values ? values[rule.argumentId] : undefined;
 
-  if (other === undefined || other === null || other === "") {
+  if (value === undefined || value === null || value === "") {
     return Boolean(rule.includesEmpty);
   }
+
+  /*
+   * A switch (True or False) is read as the word it is stored as: an API
+   * step's CA certificate is shown while Allow self-signed certificates is
+   * "false" (#10440).
+   */
+  const other: unknown = typeof value === "boolean" ? String(value) : value;
 
   if (typeof other !== "string") {
     return false;
@@ -410,8 +430,11 @@ export interface ReturnValue {
   required: boolean;
   /**
    * When true, the returned value is available to downstream components but is
-   * redacted from this component's WorkflowLog return-value entry. A downstream
-   * component may still log the resolved value under its own metadata.
+   * redacted from this component's WorkflowLog return-value entry - and stays
+   * redacted for the rest of the run (#11476): a downstream component handed
+   * it logs the redaction marker in its place, and its text is taken out of
+   * every later line of the run's log and trace (RunWorkflow,
+   * SensitiveValues).
    */
   isSensitive?: boolean | undefined;
   placeholder?: string | undefined;

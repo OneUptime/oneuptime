@@ -36,8 +36,8 @@ Utforskeren har fem faner:
 
 ## Før du begynner
 
-- **Logger som kommer inn.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fanen **Oppsettveiledning** viser konfigurasjonen for språket eller collectoren din.
-- **En rolle som kan lese telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en egendefinert rolle med tillatelsen Read Telemetry Service Log. Omfanget avgjør hvem sine logger du ser: se [Telemetri](/docs/permissions/index#telemetri).
+- **Logger som kommer inn.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fanen **Oppsettveiledning** viser konfigurasjonen for språket eller collectoren din. Til de første dataene kommer, tilbyr denne siden **Veiledet oppsett**, som tar deg fra de første loggene, målingene og sporene dine til varsler på dem, ved siden av **Send de første loggene dine**, oppsettsguiden alene. For å sjekke endpointet og nøkkelen din før du setter opp en app, åpner du **Send en testlogg** i veiledningens første trinn: det sender én logg fra tjenesten `oneuptime-test`, som du kan slette etterpå.
+- **En rolle som kan lese telemetri.** Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser, Telemetriadministrator, Telemetrimedlem eller Telemetrileser, eller en egendefinert rolle med tillatelsen Read Logs. Omfanget avgjør hvem sine logger du ser: se [Telemetri](/docs/permissions/index#telemetri).
 
 ## Finn en logglinje
 
@@ -63,7 +63,7 @@ Klikk på en verdi i sidepanelet **Filtre** for å legge den til som en brikke: 
 Klikk på en rad. Detaljene åpnes ved siden av listen.
 :::
 
-Søket ditt, brikkene dine og tidsintervallet lagres i sidens adresse, så en ny innlasting, et bokmerke eller en delt lenke åpner de samme loggene.
+Søket ditt, brikkene dine og tidsintervallet lagres i sidens adresse, så en ny innlasting, et bokmerke eller en delt lenke åpner de samme loggene. En lenke til én logglinje, som **Vis logglinje** på en sikkerhetshendelse, åpner den linjen over listen, lest med dine egne tillatelser. **Kopier lenke** i en linjes detaljer kopierer en slik lenke, med listen du kopierte den fra under linjen, over det samme tidsintervallet. Hver rad i listen har også **Kopier lenke**, ved siden av meldingen, så du kan kopiere lenken til en linje uten å åpne den.
 
 ## Les en logg
 
@@ -112,13 +112,15 @@ Lagrede visninger hører til prosjektet, så alle i det ser de samme visningene,
 
 ## Vis loggene dine i diagrammer
 
-Bytt listen til **Analyser** for å telle logger i stedet for å lese dem. Velg en tidsserie, en toppliste eller en tabell; tell hver logg, eller de unike verdiene i ett felt; og grupper etter alvorlighetsgrad, tjeneste, spor, span eller et hvilket som helst attributt, deretter etter et felt til. En toppliste eller en tabell viser de øverste 5, 10, 25 eller 50 gruppene.
+Bytt listen til **Analyser** for å vise logger i diagrammer i stedet for å lese dem. Velg en tidsserie, en toppliste eller en tabell, og hva den måler: hver logg talt, de unike verdiene i ett felt, eller summen, gjennomsnittet, medianen, P90, P95, P99, minimum eller maksimum av et numerisk attributt, som P95 av `duration_ms`. Grupper etter alvorlighetsgrad, tjeneste, spor, span eller et hvilket som helst attributt, deretter etter et felt til. En toppliste eller en tabell viser de øverste 5, 10, 25 eller 50 gruppene.
+
+Et numerisk attributt leses bare der verdien er et tall: et heltall eller et desimaltall, med eller uten fortegn, i vitenskapelig notasjon eller ikke, som `42`, `-7`, `3.14` eller `1e3`. En logg uten attributtet, eller med noe annet i det, som `12ms` eller `n/a`, utelates i stedet for å leses som 0. En persentil regnes ut fra opptil 8 192 verdier per punkt, så et punkt med flere logger har et nært anslag i stedet for den nøyaktige verdien.
 
 Klikk på **Liste** for å gå tilbake til selve linjene.
 
 ## Åpne tilhørende spor og målinger
 
-Knappene **Spor** og **Målinger** ved siden av **Lagrede visninger** åpner [Sporutforsker](/docs/telemetry/traces-explorer) eller [Metrikkutforsker](/docs/telemetry/metrics-explorer) for det samme tidsvinduet, med så mye av filtreringen din som den utforskeren kan bruke. Pek på en knapp for å se hva den ikke kan ta med.
+Knappene **Spor** og **Målinger** ved siden av **Lagrede visninger** åpner [Sporutforsker](/docs/telemetry/traces-explorer) eller [Målingsutforsker](/docs/telemetry/metrics-explorer) for det samme tidsvinduet, med så mye av filtreringen din som den utforskeren kan bruke. Pek på en knapp for å se hva den ikke kan ta med.
 
 ## Innsikt i logger
 
@@ -141,7 +143,7 @@ OneUptime registrerer tre typer funn:
 
 | Funn | Når OneUptime registrerer det | Pull-forespørselen |
 | --- | --- | --- |
-| **Feillogg** | En tjeneste logget den samme meldingen med Error eller Fatal 20 ganger eller mer i timen, en melding med egne ord og uten unntak. En melding som logges med et unntak, eller med en stakksporing i seg, spores i stedet i [Unntakssporing](/docs/telemetry/exceptions). | Retter årsaken til at feilen logges, eller logger den på nivået den fortjener. |
+| **Feillogg** | En tjeneste logget den samme meldingen med Error eller Fatal 20 ganger eller mer i timen, en melding med egne ord og uten unntak. En melding som logges med et unntak, eller med en stakksporing i seg, spores i stedet i [Unntak](/docs/telemetry/exceptions). | Retter årsaken til at feilen logges, eller logger den på nivået den fortjener. |
 | **Manglende logging** | Minst 20 av en operasjons spans feilet i timen, 5 % eller flere av dem, mens minst 100 av tjenestens logger har en sporings-ID, og ingen av operasjonens 20 siste feilede forespørsler skrev en logglinje. Eller en tjeneste sendte 500 logger eller flere og 100 spans eller flere i timen, og under 1 % av loggene har en sporings-ID. | Logger feilen der den skjer, eller får tjenestens logger til å ha sporings-ID-en. |
 | **Støyende logg** | Én melding logget under Error utgjør 25 % eller mer av en tjenestes linjer i timen, rundt 10 000 linjer eller flere. | Logger linjen mindre: med Debug, én gang per bunt, eller ikke i det hele tatt. |
 
@@ -170,7 +172,7 @@ Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandø
 ### Se hva den gjorde
 
 - **Logger → KI → Innsikt** viser hva OneUptime fant, hvert funn med bevisene og **Åpne i Logger**, som åpner linjene det gjelder, fra timen det ble funnet i, i **Leser**. En feil som ikke skriver noen logglinje, har ingen linjer å åpne: **Åpne i Spor** åpner i stedet de feilede spansene. For en feillogg setter **Opprett monitor** opp en loggmonitor som teller meldingens linjer.
-- **Logger → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver. En fullført undersøkelse sier også hva OneUptime AI fant, for eksempel årsaken til en feil utenfor koden, og derfor fikk den feilloggen ingen pull-forespørsel av seg selv.
+- **Logger → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver. En fullført undersøkelse sier også hva OneUptime AI fant, for eksempel årsaken til en feil utenfor koden, og derfor fikk den feilloggen ingen pull-forespørsel av seg selv. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
 - I Kode sier oppgaven at OneUptime startet den, med en lenke til funnet, og pull-forespørselen sier hvorfor den ble åpnet.
 
 ## Hva som skjer med logger når de kommer inn
@@ -192,6 +194,7 @@ Trykk på `?` i Viser for å se dem.
 | --- | --- |
 | `j` / `k` | Gå til neste eller forrige logg. |
 | Enter | Åpne eller lukk den valgte loggen. |
+| `l` | Kopier en lenke til den valgte loggen. |
 | Esc | Lukk detaljpanelet. |
 | `/` | Hopp til søkefeltet. |
 | ⌘ + Enter eller Ctrl + Enter | Bruk søket. |
@@ -215,7 +218,7 @@ Direktemodus følger bare de nyeste loggene, så en endring av søket, et filter
 
 :::cards
 - [Søkesyntaks](/docs/telemetry/search-syntax): Hvert filter søkefeltet forstår.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Få varsel når loggene du søker etter, dukker opp.
+- [Logg-monitor](/docs/monitor/logs-monitor): Få varsel når loggene du søker etter, dukker opp.
 - [Loggpipelines](/docs/telemetry/log-pipelines): Gjør deler av en logglinje om til attributter du kan filtrere på.
 - [Sporutforsker](/docs/telemetry/traces-explorer): Følg forespørselen til en logg gjennom tjenestene dine.
 :::

@@ -14,6 +14,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -239,6 +240,7 @@ export default class RunbookExecution extends BaseModel {
     title: "Runbook Name Snapshot",
     description:
       "Name of the runbook at the time this execution was created (preserved even if the runbook is later renamed or deleted).",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: false,
@@ -320,6 +322,7 @@ export default class RunbookExecution extends BaseModel {
     title: "Step Executions",
     description:
       "Per-step execution state. Each entry mirrors a step from the runbook with status, output, and timestamps.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.JSON,
@@ -354,7 +357,7 @@ export default class RunbookExecution extends BaseModel {
     modelType: Incident,
     title: "Incident",
     description:
-      "Incident that this runbook execution is associated with (if any).",
+      "Incident that this runbook execution is associated with (if any). Deleting the incident deletes the execution.",
   })
   @ManyToOne(
     () => {
@@ -363,7 +366,7 @@ export default class RunbookExecution extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
+      onDelete: "CASCADE",
       orphanedRowAction: "nullify",
     },
   )
@@ -432,7 +435,7 @@ export default class RunbookExecution extends BaseModel {
     modelType: Alert,
     title: "Alert",
     description:
-      "Alert that this runbook execution is associated with (if any).",
+      "Alert that this runbook execution is associated with (if any). Deleting the alert deletes the execution.",
   })
   @ManyToOne(
     () => {
@@ -441,7 +444,7 @@ export default class RunbookExecution extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
+      onDelete: "CASCADE",
       orphanedRowAction: "nullify",
     },
   )
@@ -510,7 +513,7 @@ export default class RunbookExecution extends BaseModel {
     modelType: ScheduledMaintenance,
     title: "Scheduled Maintenance",
     description:
-      "Scheduled maintenance event that this runbook execution is associated with (if any).",
+      "Maintenance event that this runbook execution is associated with (if any).",
   })
   @ManyToOne(
     () => {
@@ -552,7 +555,7 @@ export default class RunbookExecution extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Scheduled Maintenance ID",
     description:
-      "ID of the scheduled maintenance event that triggered this runbook execution.",
+      "ID of the maintenance event that triggered this runbook execution.",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -750,6 +753,7 @@ export default class RunbookExecution extends BaseModel {
     type: TableColumnType.Date,
     title: "Started At",
     description: "Time at which this runbook execution started.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Date,
@@ -780,6 +784,7 @@ export default class RunbookExecution extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "Time at which this runbook execution completed.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Date,
@@ -811,6 +816,7 @@ export default class RunbookExecution extends BaseModel {
     type: TableColumnType.LongText,
     title: "Failure Reason",
     description: "Reason this runbook execution failed (if it did).",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -818,50 +824,4 @@ export default class RunbookExecution extends BaseModel {
     length: ColumnLength.LongText,
   })
   public failureReason?: string = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

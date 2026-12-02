@@ -419,6 +419,9 @@ describe("MonitorUptimeSummaryUtil.getWindowPresentation", () => {
     expect(describeWith("no-results")).toBe(
       "No downtime · no check has completed yet",
     );
+    expect(describeWith("monitoring-off")).toBe(
+      "No downtime · leaves out time with monitoring off",
+    );
     expect(describeWith(null)).toBe("No downtime");
 
     // isPausedNow is the older spelling of "paused"; a given caveat wins.
@@ -428,6 +431,34 @@ describe("MonitorUptimeSummaryUtil.getWindowPresentation", () => {
     expect(describeWith(null, true)).toBe("No downtime");
     expect(describeWith("not-checking", true)).toBe(
       "No downtime · includes time with no checks running",
+    );
+  });
+
+  /*
+   * Monitoring turned off a day into a thirty-day window (issue #6480): the
+   * day since is not covered, so the window is measured over the rest, and
+   * says why.
+   */
+  it("a window with monitoring off for part of it is measured over the rest, and says so", () => {
+    const DAY: number = 24 * 60 * 60;
+    const result: UptimeWindowPresentation =
+      MonitorUptimeSummaryUtil.getWindowPresentation({
+        window: windowTotal({
+          windowSeconds: THIRTY_DAYS,
+          coveredSeconds: THIRTY_DAYS - DAY,
+          durations: [
+            [OPERATIONAL_ID, THIRTY_DAYS - DAY - 3600],
+            [OFFLINE_ID, 3600],
+          ],
+        }),
+        downtimeStatusIds: DOWNTIME_IDS,
+        caveat: "monitoring-off",
+      })!;
+
+    expect(result.isPartial).toBe(true);
+    expect(result.coveredSeconds).toBe(THIRTY_DAYS - DAY);
+    expect(result.description).toBe(
+      "Down 1h · measured over 29d · leaves out time with monitoring off",
     );
   });
 
@@ -630,6 +661,44 @@ describe("MonitorUptimeSummaryUtil JSON", () => {
       "2026-07-01T00:00:00.000Z",
     );
     expect(parsed!.statuses[2]).toEqual(STATUSES[2]);
+  });
+
+  /*
+   * A day monitoring was off (issue #7112) carries how long, so the monitor
+   * page's strip says "monitoring off" for it rather than "no data"; a day
+   * monitoring was on carries nothing more than it always did.
+   */
+  it("carries a day's time with monitoring off, and only for a day it was off", () => {
+    const withOff: MonitorUptimeSummary = {
+      ...SUMMARY,
+      buckets: [
+        { ...SUMMARY.buckets[0]!, monitoringOffSeconds: 21600 },
+        SUMMARY.buckets[1]!,
+      ],
+    };
+
+    const json: JSONObject = MonitorUptimeSummaryUtil.toJSON(withOff);
+    const wireBuckets: Array<JSONObject> = json["buckets"] as Array<JSONObject>;
+
+    expect(wireBuckets[0]!["monitoringOffSeconds"]).toBe(21600);
+    expect(Object.keys(wireBuckets[1]!)).not.toContain("monitoringOffSeconds");
+
+    const parsed: MonitorUptimeSummary | null =
+      MonitorUptimeSummaryUtil.fromJSON(JSON.parse(JSON.stringify(json)));
+
+    expect(parsed!.buckets[0]!.monitoringOffSeconds).toBe(21600);
+    expect(parsed!.buckets[1]!.monitoringOffSeconds).toBeUndefined();
+    expect(MonitorUptimeSummaryUtil.toJSON(parsed!)).toEqual(json);
+
+    // Anything but a positive number reads as no time off.
+    for (const value of [-1, "nope", null, 0]) {
+      expect(
+        MonitorUptimeSummaryUtil.fromJSON({
+          ...json,
+          buckets: [{ ...wireBuckets[0]!, monitoringOffSeconds: value }],
+        })!.buckets[0]!.monitoringOffSeconds,
+      ).toBeUndefined();
+    }
   });
 
   it("fromJSON returns null for garbage", () => {

@@ -28,7 +28,7 @@ flowchart TB
 OneUptime antwoordt zodra het de berichten uit het request heeft gelezen, en leest en bewaart ze een moment later. De berichttekst blijft in de inhoud van de log; al het andere wordt een attribuut.
 
 > [!TIP]
-> Netwerkapparaten kunnen hun syslog via UDP of TCP rechtstreeks naar een OneUptime-probe sturen, zonder relay; OneUptime leest de berichten van elke leverancier dan als gebeurtenissen bij het apparaat. Zie [Netwerkgebeurtenissen](/docs/monitor/network-events).
+> Netwerkapparaten kunnen hun syslog via UDP of TCP rechtstreeks naar een OneUptime-sonde sturen, zonder relay; OneUptime leest de berichten van elke leverancier dan als gebeurtenissen bij het apparaat. Zie [Netwerkgebeurtenissen](/docs/monitor/network-events).
 
 ## Voordat je begint
 
@@ -206,8 +206,8 @@ Het bericht zelf blijft in de inhoud van de log. Een bericht in het formaat van 
 
 | Syslog-niveau | Code | Niveau in OneUptime |
 | --- | --- | --- |
-| Emergency, Alert | `0`, `1` | `Fatal` |
-| Critical, Error | `2`, `3` | `Error` |
+| Emergency | `0` | `Fatal` |
+| Alert, Critical, Error | `1`, `2`, `3` | `Error` |
 | Warning | `4` | `Warning` |
 | Notice, Informational | `5`, `6` | `Information` |
 | Debug | `7` | `Debug` |

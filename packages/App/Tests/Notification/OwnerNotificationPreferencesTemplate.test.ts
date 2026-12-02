@@ -49,6 +49,10 @@ function render(name: string, vars: Record<string, string> = {}): string {
 const ownerTemplates: Array<EmailTemplateType> = [
   EmailTemplateType.AIAgentOwnerAdded,
   EmailTemplateType.ProbeOwnerAdded,
+  EmailTemplateType.DataAssetOwnerAdded,
+  EmailTemplateType.DataPipelineOwnerAdded,
+  EmailTemplateType.DataStoreOwnerAdded,
+  EmailTemplateType.ResourceOwnerAdded,
   EmailTemplateType.MonitorOwnerAdded,
   EmailTemplateType.IncidentOwnerAdded,
   EmailTemplateType.IncidentMemberAdded,
@@ -78,6 +82,7 @@ const ownerTemplates: Array<EmailTemplateType> = [
   EmailTemplateType.MonitorProbesStatus,
   EmailTemplateType.MonitorsAffectedByProbeStatus,
   EmailTemplateType.ProbeConnectionStatusChange,
+  EmailTemplateType.ProbeMajorReleaseBehind,
   EmailTemplateType.ScheduledMaintenanceOwnerNotePosted,
   EmailTemplateType.ScheduledMaintenanceOwnerResourceCreated,
   EmailTemplateType.ScheduledMaintenanceOwnerStateChanged,

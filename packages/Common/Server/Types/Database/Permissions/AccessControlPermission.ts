@@ -16,14 +16,17 @@ import DatabaseCommonInteractionPropsUtil, {
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import NotFoundException from "../../../../Types/Exception/NotFoundException";
-import PermissionScope from "../../../../Types/Database/AccessControl/PermissionScope";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
 import OwnedScopePermission from "./OwnedScopePermission";
+import QueryColumnsCompared from "./QueryColumnsCompared";
 import ObjectID from "../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../Types/Permission";
+import LabelAccess, {
+  LabelGrant,
+  LabelRefusal,
+  LabelRuleRows,
+  LabelVerdict,
+} from "../../../../Types/LabelAccess/LabelAccess";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
@@ -31,6 +34,7 @@ import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import QueryHelper from "../QueryHelper";
 import QueryUtil from "../QueryUtil";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
+import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import Dictionary from "../../../../Types/Dictionary";
 
 /*
@@ -39,10 +43,8 @@ import Dictionary from "../../../../Types/Dictionary";
  * different per-tenant props and must rebuild fresh).
  */
 type AccessControlPermissionContext = {
-  nonAccessControlPermissions: Array<Permission>;
-  accessControlPermissions: Array<UserPermission>;
-  // The allow rows scoped to Owned, of roles that can be scoped.
-  ownedPermissions: Array<UserPermission>;
+  // The caller's rows as the label rule reads them (LabelAccess.readRows).
+  labelRows: LabelRuleRows;
   // What the caller holds, for the wildcards the grants count.
   held: HeldPermissions;
 };
@@ -62,10 +64,20 @@ type AccessControlPermissionContext = {
  * whole project, or only owned records (OwnedScopePermission), and
  * `ownedTeamIds` is null. `ownedTeamIds` null: no grant scoped to Owned
  * stands beside the labels.
+ *
+ * Worked out by the rule the Dashboard locks by too (Types/LabelAccess
+ * /LabelAccess, #11259).
  */
-export interface LabelGrant {
-  labelIds: Array<ObjectID>;
-  ownedTeamIds: Array<ObjectID> | null;
+export type { LabelGrant };
+
+/*
+ * A column a caller reads on fewer of a labelled model's records than they
+ * read the model itself (AccessControlPermission.getColumnsKeptToLabels),
+ * and the grant that says on which.
+ */
+export interface ColumnKeptToLabels {
+  column: string;
+  grant: LabelGrant;
 }
 
 export default class AccessControlPermission {
@@ -145,75 +157,54 @@ export default class AccessControlPermission {
       ) {
         /*
          * The rule weighs every one of these block rows at once, so the
-         * refusal names their permissions and says one of them holds for
-         * this record, not which.
+         * refusal names their permissions in plain titles (never raw enum
+         * keys) and names any blocking team(s) when known.
          */
-        const blockedPermissions: Array<string> = Array.from(
-          new Set<string>(
-            blockPermissionsBelongToThisModel.map(
-              (blockPermission: UserPermission): string => {
-                return blockPermission.permission.toString();
+        const clause: string =
+          HeldPermissionsUtil.formatMultipleBlockRefusalClause({
+            permissions: blockPermissionsBelongToThisModel.map(
+              (blockPermission: UserPermission): Permission => {
+                return blockPermission.permission;
               },
             ),
-          ),
-        );
+            teamNames: blockPermissionsBelongToThisModel
+              .map((blockPermission: UserPermission): string => {
+                return blockPermission.teamName || "";
+              })
+              .filter(Boolean),
+          });
 
         throw new NotAuthorizedException(
           `You are not authorized to ${type.toLowerCase()} this ${
             fetchedModel.singularName
-          } because ${
-            blockedPermissions.length === 1
-              ? blockedPermissions[0]
-              : `one of ${blockedPermissions.join(", ")}`
-          } is in your team's permission block list.`,
+          } because ${clause}.`,
         );
       }
 
       return;
     }
 
-    for (const blockPermissionBelongToThisModel of blockPermissionsBelongToThisModel) {
-      const blockPermissionLabelIds: Array<ObjectID> =
-        blockPermissionBelongToThisModel.labelIds || [];
+    /*
+     * The first block whose labels the record carries takes the operation
+     * away on it (LabelAccess.getBlockOnRecord): the rule the Dashboard
+     * locks the record's changes by too.
+     */
+    const blockOnRecord: UserPermission | null = LabelAccess.getBlockOnRecord(
+      this.getRecordLabelIds(fetchedModel),
+      blockPermissionsBelongToThisModel,
+    );
 
-      const blockPermissionLabelIdAsString: Array<string> =
-        blockPermissionLabelIds.map((id: ObjectID) => {
-          return id.toString();
-        });
+    if (blockOnRecord) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: blockOnRecord.permission,
+        teamName: blockOnRecord.teamName,
+      });
 
-      if (blockPermissionLabelIds.length === 0) {
-        continue;
-      }
-
-      const model: TBaseModel = fetchedModel;
-
-      const modelAccessControlColumnName: string | null =
-        model.getAccessControlColumn();
-
-      if (modelAccessControlColumnName) {
-        const modelAccessControl: Array<AccessControlModel> =
-          (model.getColumnValue(
-            modelAccessControlColumnName,
-          ) as Array<AccessControlModel>) || [];
-
-        for (const accessControl of modelAccessControl) {
-          if (!accessControl.id) {
-            continue;
-          }
-
-          if (
-            blockPermissionLabelIdAsString.includes(accessControl.id.toString())
-          ) {
-            throw new NotAuthorizedException(
-              `You are not authorized to ${type.toLowerCase()} this ${
-                model.singularName
-              } because ${
-                blockPermissionBelongToThisModel.permission
-              } is in your team's permission block list.`,
-            );
-          }
-        }
-      }
+      throw new NotAuthorizedException(
+        `You are not authorized to ${type.toLowerCase()} this ${
+          fetchedModel.singularName
+        } because ${clause}.`,
+      );
     }
   }
 
@@ -272,12 +263,20 @@ export default class AccessControlPermission {
         throw new NotFoundException(`${model.singularName} not found.`);
       }
 
-      const accessControlIdsWhichUserHasAccessToAsStrings: Array<string> =
-        accessControlIdsWhichUserHasAccessTo.map((id: ObjectID) => {
-          return id.toString();
-        }) || [];
+      /*
+       * The record carries one of the labels the grant is limited to, or it
+       * is refused (LabelAccess.carriesAny): the rule the Dashboard locks
+       * the record's changes by too.
+       */
+      if (
+        LabelAccess.carriesAny(
+          this.getRecordLabelIds(fetchedModel),
+          accessControlIdsWhichUserHasAccessTo,
+        )
+      ) {
+        return;
+      }
 
-      // Check if the object has any of these access control ids.  if not, then throw an error.
       const modelAccessControl: Array<AccessControlModel> =
         (fetchedModel.getColumnValue(
           modelAccessControlColumnName,
@@ -288,14 +287,6 @@ export default class AccessControlPermission {
       for (const accessControl of modelAccessControl) {
         if (!accessControl.id) {
           continue;
-        }
-
-        if (
-          accessControlIdsWhichUserHasAccessToAsStrings.includes(
-            accessControl.id.toString(),
-          )
-        ) {
-          return;
         }
 
         const accessControlName: string = accessControl.getColumnValue(
@@ -316,7 +307,7 @@ export default class AccessControlPermission {
           ", ",
         )}.`;
       } else {
-        errorString = ` You do not have permission to ${type.toLowerCase()} ${
+        errorString = `You do not have permission to ${type.toLowerCase()} ${
           model.singularName
         } without any labels.`;
       }
@@ -542,24 +533,43 @@ export default class AccessControlPermission {
     const readBlocks: Array<ObjectID> =
       blockedLabelIds[DatabaseRequestType.Read] || [];
 
-    // A record with labels of its own: weighed by them, with no lookup.
+    /*
+     * A record with labels of its own: weighed by them, with no lookup, by
+     * the rule the Dashboard locks the record's changes by
+     * (LabelAccess.weighLabelledRecord). The grants scoped to Owned beside
+     * the labels are left to the query the operation runs with: the labels
+     * here are the ones that decide alone (getLabelsNarrowingAlone).
+     */
     if (model.getAccessControlColumn()) {
-      const recordLabelIds: Array<string> = this.getRecordLabelIds(record);
+      const verdict: LabelVerdict = LabelAccess.weighLabelledRecord({
+        recordLabelIds: this.getRecordLabelIds(record),
+        read: {
+          grant: { labelIds: readGrants, ownedTeamIds: null },
+          blockedLabelIds: readBlocks,
+          blockRows: [],
+        },
+        operation:
+          type === DatabaseRequestType.Read
+            ? undefined
+            : {
+                grant: {
+                  labelIds: grantedLabelIds[operation] || [],
+                  ownedTeamIds: null,
+                },
+                blockedLabelIds: blockedLabelIds[operation] || [],
+                blockRows: [],
+              },
+      });
 
-      const isReadable: boolean =
-        (readGrants.length === 0 ||
-          readGrants.some((labelId: ObjectID): boolean => {
-            return recordLabelIds.includes(labelId.toString());
-          })) &&
-        !readBlocks.some((labelId: ObjectID): boolean => {
-          return recordLabelIds.includes(labelId.toString());
-        });
-
-      if (!isReadable) {
+      if (verdict.refusal === LabelRefusal.NotReadable) {
         throw new NotFoundException(`${model.singularName} not found.`);
       }
 
-      // The operation's own checks weigh the same labels, read already.
+      if (verdict.isAllowed) {
+        return true;
+      }
+
+      // The operation's own checks say why, from the same labels read already.
       return false;
     }
 
@@ -777,81 +787,130 @@ export default class AccessControlPermission {
    * (addAccessControlIdsToQuery). Nothing for no labels, a grant over the
    * whole project, or for a model that carries no labels. Asked again with
    * another list, the records must carry one label of each.
+   *
+   * THE CONDITION IS ON THE RECORD'S OWN ID (getCarriesLabelsCondition), as
+   * a block with labels is (ReadPermission.addBlockedLabelsToQuery) and as
+   * labels beside grants scoped to Owned are (addGrantToQuery): the records
+   * the label join table links to one of the labels, the label not deleted
+   * - the very records a filter through the labels relation matched. It
+   * used to be that filter, `labels: [permitted ids]`: a to-many join in
+   * the WHERE, which can decide which records match, so a page of a
+   * label-limited reader's list could not take its ids from the table
+   * alone (PagedFind) and was paged by TypeORM's SELECT DISTINCT over every
+   * matching record times its labels times every relation the list selects,
+   * on every live refresh; its count, by a DISTINCT over the same join. With
+   * the condition on the id, the read joins its labels only to select them,
+   * and pages and counts as an unrestricted reader's does.
+   *
+   * The filter also trimmed the labels a read returned: TypeORM joins a
+   * relation the read selects and filters through once, so each record came
+   * back with only the permitted labels it carries. A record is now read
+   * with every label it carries, as for any other reader - every member of
+   * a project may read its labels (ProjectUser) - and a form that saves the
+   * labels it read keeps the others on the record.
+   *
+   * The caller's own filter on the labels stays as sent, beside it: a
+   * record with labels {X, Y} matches "label X" for a reader limited to Y.
+   *
+   * Without the join table's names (no database: a test of the permission
+   * checks alone) the relation itself narrows the read, as it used to.
    */
   public static addLabelIdsToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
     accessControlIds: Array<ObjectID>,
   ): Query<TBaseModel> {
-    const model: BaseModel = new modelType();
+    const accessControlColumn: string | null =
+      new modelType().getAccessControlColumn();
 
-    // if the model has access control column, then add the access control labels to the query.
-    if (model.getAccessControlColumn()) {
-      if (accessControlIds.length > 0) {
-        const accessControlColumn: string =
-          model.getAccessControlColumn() as string;
-        const existingFilter: unknown = (query as any)[accessControlColumn];
+    if (!accessControlColumn || accessControlIds.length === 0) {
+      return query;
+    }
 
-        if (existingFilter === undefined || existingFilter === null) {
-          (query as any)[accessControlColumn] = accessControlIds;
-        } else {
-          /*
-           * The caller already filters on the access-control column (e.g.
-           * "show monitors with label X"). Overwriting that filter with the
-           * permitted set would silently widen it to "any permitted label".
-           * Both predicates must hold independently — a record with labels
-           * {X, Y} (X requested, Y permitted) must match even when X itself
-           * is not permitted — so keep the caller's filter on the relation
-           * key and AND the permitted-set predicate onto _id as a join-table
-           * subquery.
-           */
-          const manyToManyMeta: {
-            joinTableName: string;
-            ownerColumnName: string;
-            relationColumnName: string;
-          } | null = QueryUtil.getManyToManyRelationMetadata(
-            modelType,
-            accessControlColumn,
-          );
+    const carriesLabels: FindWhereProperty<any> | null =
+      AccessControlPermission.getCarriesLabelsCondition(
+        modelType,
+        accessControlIds,
+      );
 
-          if (manyToManyMeta) {
-            (query as any)._id = combineWithPrivacyClause(
-              (query as any)._id,
-              QueryHelper.anyOfEntitiesInManyToMany({
-                values: accessControlIds,
-                joinTableName: manyToManyMeta.joinTableName,
-                ownerColumnName: manyToManyMeta.ownerColumnName,
-                relationColumnName: manyToManyMeta.relationColumnName,
-              }),
-            );
-          } else {
-            /*
-             * Join metadata unavailable — fail closed to the permitted set.
-             * The caller's filter is dropped, but access never widens: a
-             * list already there (another grant's labels, asked first) keeps
-             * only the labels on both.
-             */
-            const permittedIds: Array<ObjectID> = Array.isArray(existingFilter)
-              ? AccessControlPermission.getLabelsOnBoth(
-                  existingFilter as Array<ObjectID>,
-                  accessControlIds,
-                )
-              : accessControlIds;
+    if (carriesLabels) {
+      /*
+       * The id's own filter serialized first, as the block rule does: what
+       * QueryUtil turns into an operator (an ObjectID, Includes, NotEqual)
+       * is not turned once it is inside And().
+       */
+      const idQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
+        _id: query._id,
+      } as Query<TBaseModel>);
 
-            if (permittedIds.length > 0) {
-              (query as any)[accessControlColumn] = permittedIds;
-            } else {
-              // No label on both: no record carries one of each.
-              (query as any)._id = QueryHelper.equalTo(
-                ObjectID.getZeroObjectID().toString(),
-              );
-            }
-          }
-        }
-      }
+      (query as any)._id = combineWithPrivacyClause(
+        ReadPermission.getSupportedFilter(idQuery._id),
+        carriesLabels,
+      );
+
+      return query;
+    }
+
+    const existingFilter: unknown = (query as any)[accessControlColumn];
+
+    if (existingFilter === undefined || existingFilter === null) {
+      (query as any)[accessControlColumn] = accessControlIds;
+      return query;
+    }
+
+    /*
+     * The caller filters on the labels too, and without the join table the
+     * two cannot both be asked: fail closed to the permitted set. The
+     * caller's filter is dropped, but access never widens: a list already
+     * there (another grant's labels, asked first) keeps only the labels on
+     * both.
+     */
+    const permittedIds: Array<ObjectID> = Array.isArray(existingFilter)
+      ? AccessControlPermission.getLabelsOnBoth(
+          existingFilter as Array<ObjectID>,
+          accessControlIds,
+        )
+      : accessControlIds;
+
+    if (permittedIds.length > 0) {
+      (query as any)[accessControlColumn] = permittedIds;
+    } else {
+      // No label on both: no record carries one of each.
+      (query as any)._id = QueryHelper.equalTo(
+        ObjectID.getZeroObjectID().toString(),
+      );
     }
 
     return query;
+  }
+
+  /*
+   * THE RECORDS OF A LABELLED MODEL CARRYING ONE OF `labelIds`, as a
+   * condition on the record's id: linked to one of them through the
+   * model's label join table, the label there and not deleted - the
+   * records a filter through the labels relation itself matches, since
+   * that join leaves deleted labels out (QueryUtil.getLinkedToAnyCondition).
+   * One uncorrelated subquery, so it reads the same in a SELECT, an UPDATE
+   * and a DELETE, and joins nothing into the read. Null for a model that
+   * carries no labels, or when the join table cannot be followed (no
+   * database).
+   */
+  public static getCarriesLabelsCondition(
+    modelType: { new (): BaseModel },
+    labelIds: Array<ObjectID>,
+  ): FindWhereProperty<any> | null {
+    const accessControlColumn: string | null =
+      new modelType().getAccessControlColumn();
+
+    if (!accessControlColumn) {
+      return null;
+    }
+
+    return QueryUtil.getLinkedToAnyCondition(
+      modelType,
+      accessControlColumn,
+      labelIds,
+    ) as FindWhereProperty<any> | null;
   }
 
   // The labels of `labelIds` that are also in `within`.
@@ -952,9 +1011,10 @@ export default class AccessControlPermission {
    * The permissions whose allow rows grant an operation on one column: the
    * column's own list for it and, for a column that lets in everyone its
    * table does, the table's wildcard (HeldPermissionsUtil.getColumnWildcard)
-   * - as the column check counts them (ColumnPermission).
+   * - as the column check counts them (ColumnPermission). A related
+   * record's column is weighed by them too (RelatedRecordReach).
    */
-  private static getColumnGrantingPermissions(
+  public static getColumnGrantingPermissions(
     modelType: DatabaseBaseModelType,
     type: DatabaseRequestType,
     columnPermissions: Array<Permission>,
@@ -985,7 +1045,14 @@ export default class AccessControlPermission {
   ): Array<Array<Permission>> {
     const model: BaseModel = new modelType();
 
-    let columns: Array<string> = Object.keys(query);
+    /*
+     * The columns the query compares - a free-text search's fields and a
+     * filter group's columns among them: a match on a column read only on
+     * some labels says what it holds on the others, as a filter by its name
+     * does (#11259).
+     */
+    let columns: Array<string> =
+      AccessControlPermission.getColumnsNamedByQuery(query);
 
     if (select) {
       columns = [...columns, ...Object.keys(select)];
@@ -1073,6 +1140,453 @@ export default class AccessControlPermission {
   }
 
   /*
+   * THE COLUMNS A CALLER READS ON FEWER OF A LABELLED MODEL'S RECORDS THAN
+   * THE MODEL ITSELF (#11259), of those `select` names: a column only those
+   * who may change the model read - a monitor's secret keys, a runner's key,
+   * a network device's SNMP credentials - for a caller whose grant to read
+   * it is limited to labels, and whose read of the model reaches further. A
+   * Viewer over the whole project who is a Project Member on the monitors
+   * labelled Payments reads every monitor, and the keys only of the
+   * Payments monitors.
+   *
+   * Selected, such a column used to narrow the whole read to its labels
+   * (getLabelGrantsForQuery): the Dashboard asks for the keys of every
+   * monitor it opens, so the reader could open none of the monitors outside
+   * Payments, and a list that selects a runner's key showed only the
+   * labelled runners - holding the Project Member role took away what the
+   * Viewer role let them read. A read by DatabaseService now reads every
+   * record its own grants reach and leaves such a column out of the records
+   * the column's grant does not reach (withholdColumnsKeptToLabels), as a
+   * column kept to its owners is left out of the records the caller does
+   * not own (OwnedScopePermission.withholdColumnsKeptToOwners).
+   *
+   * What the column holds is never read through another way: a filter on
+   * it still reaches only the records it is read on (the query's columns
+   * narrow as before), and an order by it is refused
+   * (checkSortOnColumnsKeptToLabels) - a match or an order is read one guess
+   * at a time.
+   *
+   * None for root and a master admin, a model that carries no labels, and a
+   * read across projects, whose rows are of several projects, each weighed
+   * by its own project's grants: getColumnsKeptToLabelsByProject works such
+   * a read out a project at a time (#11438).
+   */
+  public static getColumnsKeptToLabels<TBaseModel extends BaseModel>(
+    modelType: { new (): TBaseModel },
+    select: Select<TBaseModel> | null | undefined,
+    props: DatabaseCommonInteractionProps,
+  ): Array<ColumnKeptToLabels> {
+    if (
+      !select ||
+      props.isRoot ||
+      props.isMasterAdmin ||
+      !props.tenantId ||
+      props.isMultiTenantRequest ||
+      !new modelType().getAccessControlColumn()
+    ) {
+      return [];
+    }
+
+    const selected: Array<string> = Object.keys(select).filter(
+      (column: string): boolean => {
+        // A relation's columns are its own model's to weigh.
+        return (select as Dictionary<unknown>)[column] === true;
+      },
+    );
+
+    if (selected.length === 0) {
+      return [];
+    }
+
+    const context: AccessControlPermissionContext =
+      this.buildPermissionContext(props);
+
+    const readGrant: LabelGrant = this.getLabelGrantForModel(
+      modelType,
+      props,
+      DatabaseRequestType.Read,
+      context,
+    );
+
+    const columnAccessControl: Dictionary<ColumnAccessControl> =
+      new modelType().getColumnAccessControlForAllColumns();
+
+    const kept: Array<ColumnKeptToLabels> = [];
+
+    for (const column of selected) {
+      const readPermissions: Array<Permission> | undefined =
+        columnAccessControl[column]?.read;
+
+      if (!readPermissions || readPermissions.length === 0) {
+        continue;
+      }
+
+      const grant: LabelGrant = this.getGrantByPermissions(
+        modelType,
+        DatabaseRequestType.Read,
+        this.getColumnGrantingPermissions(
+          modelType,
+          DatabaseRequestType.Read,
+          readPermissions,
+          context.held,
+        ),
+        context,
+      );
+
+      // Read wherever the model is, or on no record the read does not keep to already.
+      if (
+        grant.labelIds.length === 0 ||
+        (readGrant.labelIds.length > 0 &&
+          AccessControlPermission.isGrantWithin(readGrant, grant))
+      ) {
+        continue;
+      }
+
+      kept.push({ column: column, grant: grant });
+    }
+
+    return kept;
+  }
+
+  /*
+   * THE COLUMNS KEPT TO LABELS OF A READ ACROSS PROJECTS (#11438), by
+   * project: getColumnsKeptToLabels with each of the caller's projects' own
+   * rows (CallerPlan.inProjectWithoutPlan), as TenantPermission narrows each
+   * project's query with them. Such a read no longer narrows a project's
+   * records by a column read there on some labels only: it reads every
+   * record each project's grants reach, and leaves the column out of the
+   * rows of that project its grant there does not reach
+   * (withholdColumnsKeptToLabelsByProject). Projects that keep no column
+   * are left out. Empty for anything but a read across projects of a
+   * labelled model by a person or a key.
+   */
+  public static getColumnsKeptToLabelsByProject<TBaseModel extends BaseModel>(
+    modelType: { new (): TBaseModel },
+    select: Select<TBaseModel> | null | undefined,
+    props: DatabaseCommonInteractionProps,
+  ): Map<string, Array<ColumnKeptToLabels>> {
+    const byProject: Map<string, Array<ColumnKeptToLabels>> = new Map<
+      string,
+      Array<ColumnKeptToLabels>
+    >();
+
+    if (
+      !select ||
+      props.isRoot ||
+      props.isMasterAdmin ||
+      !props.isMultiTenantRequest ||
+      !new modelType().getAccessControlColumn()
+    ) {
+      return byProject;
+    }
+
+    for (const projectId of props.userGlobalAccessPermission?.projectIds ||
+      []) {
+      const kept: Array<ColumnKeptToLabels> =
+        AccessControlPermission.getColumnsKeptToLabels(
+          modelType,
+          select,
+          CallerPlan.inProjectWithoutPlan(props, projectId),
+        );
+
+      if (kept.length > 0) {
+        byProject.set(LabelAccess.readId(projectId), kept);
+      }
+    }
+
+    return byProject;
+  }
+
+  /*
+   * withholdColumnsKeptToLabels for a read across projects (#11438): each
+   * row's columns kept to labels in its own project left out where that
+   * project's grant does not reach the row, a project at a time. A row read
+   * without its project - which cannot be told whose grants weigh it - is
+   * left without every column kept in any project: never more than the
+   * caller may read.
+   */
+  public static async withholdColumnsKeptToLabelsByProject<
+    TBaseModel extends BaseModel,
+  >(data: {
+    modelType: { new (): TBaseModel };
+    rows: Array<TBaseModel>;
+    keptByProject: ReadonlyMap<string, ReadonlyArray<ColumnKeptToLabels>>;
+    props: DatabaseCommonInteractionProps;
+    // The ids, in lower case, of the rows a query finds.
+    findIds: (query: Query<TBaseModel>) => Promise<Array<string>>;
+  }): Promise<Array<TBaseModel>> {
+    if (data.rows.length === 0 || data.keptByProject.size === 0) {
+      return data.rows;
+    }
+
+    const tenantColumn: string | null = new data.modelType().getTenantColumn();
+
+    const everyKept: Set<string> = new Set<string>();
+
+    for (const kept of data.keptByProject.values()) {
+      for (const column of kept) {
+        everyKept.add(column.column);
+      }
+    }
+
+    const rowsByProject: Map<string, Array<TBaseModel>> = new Map<
+      string,
+      Array<TBaseModel>
+    >();
+
+    for (const row of data.rows) {
+      const projectId: string = tenantColumn
+        ? LabelAccess.readId(
+            (row as unknown as Dictionary<unknown>)[tenantColumn],
+          )
+        : "";
+
+      if (!projectId) {
+        for (const column of everyKept) {
+          (row as unknown as Dictionary<unknown>)[column] = undefined;
+        }
+
+        continue;
+      }
+
+      const projectRows: Array<TBaseModel> = rowsByProject.get(projectId) || [];
+      projectRows.push(row);
+      rowsByProject.set(projectId, projectRows);
+    }
+
+    for (const [projectId, projectRows] of rowsByProject.entries()) {
+      const kept: ReadonlyArray<ColumnKeptToLabels> | undefined =
+        data.keptByProject.get(projectId);
+
+      if (!kept || kept.length === 0) {
+        continue;
+      }
+
+      await AccessControlPermission.withholdColumnsKeptToLabels({
+        modelType: data.modelType,
+        rows: projectRows,
+        kept: kept,
+        props: CallerPlan.inProjectWithoutPlan(
+          data.props,
+          new ObjectID(projectId),
+        ),
+        findIds: data.findIds,
+      });
+    }
+
+    return data.rows;
+  }
+
+  /*
+   * The select a read's record rule narrows by (BasePermission
+   * .addRecordScopeToQuery) when `withheldColumns` are left out of the
+   * records their grants do not reach rather than narrowing it
+   * (getColumnsKeptToLabels): the select without them - but for a column
+   * the query filters on too, which narrows the read whatever the select
+   * says. The select handed in is never changed.
+   */
+  public static getSelectNarrowingRead<TBaseModel extends BaseModel>(
+    select: Select<TBaseModel> | null,
+    query: Query<TBaseModel>,
+    withheldColumns: ReadonlyArray<string> | undefined,
+  ): Select<TBaseModel> | null {
+    if (!select || !withheldColumns || withheldColumns.length === 0) {
+      return select;
+    }
+
+    const filtered: Set<string> = new Set<string>(
+      AccessControlPermission.getColumnsNamedByQuery(query),
+    );
+
+    const narrowing: Dictionary<unknown> = {};
+
+    for (const [column, value] of Object.entries(
+      select as Dictionary<unknown>,
+    )) {
+      if (withheldColumns.includes(column) && !filtered.has(column)) {
+        continue;
+      }
+
+      narrowing[column] = value;
+    }
+
+    return narrowing as Select<TBaseModel>;
+  }
+
+  /*
+   * The columns a query compares: its own keys, and for a filter shape whose
+   * key is no column the columns it compares instead - a free-text search's
+   * fields, each group's columns, the relations a filter by linked records
+   * names (#11429) - by the one reading every rule that narrows by a
+   * filter's columns shares (QueryColumnsCompared), the columns kept to
+   * owners among them.
+   */
+  private static getColumnsNamedByQuery<TBaseModel extends BaseModel>(
+    query: Query<TBaseModel>,
+  ): Array<string> {
+    return QueryColumnsCompared.getColumns(query);
+  }
+
+  /*
+   * LEAVES THE COLUMNS KEPT TO LABELS (getColumnsKeptToLabels) OUT OF THE
+   * ROWS A READ HANDS BACK THAT THEIR GRANTS DO NOT REACH: the rest of each
+   * record is read as its own grants allow. Which rows a grant reaches is
+   * asked of the database by the very condition that narrowed such a read
+   * before (addGrantToQuery) - the rows carrying one of its labels, or that
+   * the caller or the teams of grants scoped to Owned beside them own - in
+   * one lookup of the rows' ids per grant (`findIds`, a read as OneUptime).
+   * A row read without its id is left without them too.
+   */
+  public static async withholdColumnsKeptToLabels<
+    TBaseModel extends BaseModel,
+  >(data: {
+    modelType: { new (): TBaseModel };
+    rows: Array<TBaseModel>;
+    kept: ReadonlyArray<ColumnKeptToLabels>;
+    props: DatabaseCommonInteractionProps;
+    // The ids, in lower case, of the rows a query finds.
+    findIds: (query: Query<TBaseModel>) => Promise<Array<string>>;
+  }): Promise<Array<TBaseModel>> {
+    if (data.rows.length === 0 || data.kept.length === 0) {
+      return data.rows;
+    }
+
+    const rowIds: Array<string> = [];
+
+    for (const row of data.rows) {
+      const id: string = LabelAccess.readId(row._id || row.id);
+
+      if (id && !rowIds.includes(id)) {
+        rowIds.push(id);
+      }
+    }
+
+    // Each grant's rows looked up once, whatever number of columns it keeps.
+    const groups: Map<string, { grant: LabelGrant; columns: Array<string> }> =
+      new Map<string, { grant: LabelGrant; columns: Array<string> }>();
+
+    for (const kept of data.kept) {
+      const key: string = AccessControlPermission.getGrantKey(kept.grant);
+      const group: { grant: LabelGrant; columns: Array<string> } = groups.get(
+        key,
+      ) || { grant: kept.grant, columns: [] };
+
+      group.columns.push(kept.column);
+      groups.set(key, group);
+    }
+
+    for (const group of groups.values()) {
+      let reached: Set<string> = new Set<string>();
+
+      if (rowIds.length > 0) {
+        const query: Query<TBaseModel> = await this.addGrantToQuery(
+          data.modelType,
+          { _id: QueryHelper.any(rowIds) } as Query<TBaseModel>,
+          group.grant,
+          data.props,
+        );
+
+        reached = new Set<string>(
+          (await data.findIds(query)).map((id: string): string => {
+            return LabelAccess.readId(id);
+          }),
+        );
+      }
+
+      for (const row of data.rows) {
+        if (reached.has(LabelAccess.readId(row._id || row.id))) {
+          continue;
+        }
+
+        for (const column of group.columns) {
+          (row as unknown as Dictionary<unknown>)[column] = undefined;
+        }
+      }
+    }
+
+    return data.rows;
+  }
+
+  // One key for a grant, whatever the order or case of its ids.
+  private static getGrantKey(grant: LabelGrant): string {
+    const ids: (values: ReadonlyArray<ObjectID>) => string = (
+      values: ReadonlyArray<ObjectID>,
+    ): string => {
+      return values
+        .map((value: ObjectID): string => {
+          return LabelAccess.readId(value);
+        })
+        .sort()
+        .join(",");
+    };
+
+    return `${ids(grant.labelIds)}|${
+      grant.ownedTeamIds ? ids(grant.ownedTeamIds) : "-"
+    }`;
+  }
+
+  /*
+   * Refuses an order by a column the caller reads on fewer records than the
+   * model (getColumnsKeptToLabels): where the other records fall in it says
+   * what they hold, one guess at a time - as an order by a column kept to its
+   * owners is refused (OwnedScopePermission.checkSortOnColumnsKeptToOwners).
+   * A read across projects leaves such a column out of the rows of each
+   * project its grant there does not reach, as one project's read does
+   * (#11438), and is refused the same order when one of its projects keeps
+   * the column so (getColumnsKeptToLabelsByProject).
+   */
+  public static checkSortOnColumnsKeptToLabels<TBaseModel extends BaseModel>(
+    modelType: { new (): TBaseModel },
+    sort: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (!sort || typeof sort !== "object") {
+      return;
+    }
+
+    const model: BaseModel = new modelType();
+    const ordered: Dictionary<boolean> = {};
+
+    for (const [column, order] of Object.entries(sort as Dictionary<unknown>)) {
+      // An order through a relation is by the related record's columns.
+      if (
+        order === undefined ||
+        order === null ||
+        model.getTableColumnMetadata(column)?.modelType
+      ) {
+        continue;
+      }
+
+      ordered[column] = true;
+    }
+
+    const kept: Array<ColumnKeptToLabels> = props.isMultiTenantRequest
+      ? Array.from(
+          AccessControlPermission.getColumnsKeptToLabelsByProject(
+            modelType,
+            ordered as Select<TBaseModel>,
+            props,
+          ).values(),
+        ).flat()
+      : AccessControlPermission.getColumnsKeptToLabels(
+          modelType,
+          ordered as Select<TBaseModel>,
+          props,
+        );
+
+    if (kept.length === 0) {
+      return;
+    }
+
+    const column: string = kept[0]!.column;
+    const title: string = model.getTableColumnMetadata(column)?.title || column;
+
+    throw new NotAuthorizedException(
+      `Your access lets you read the ${title} only of the ${model.pluralName} carrying some labels, so you cannot sort ${model.pluralName} by it.`,
+    );
+  }
+
+  /*
    * Every label the grants of getLabelGrantsForQuery are limited to, as one
    * list: whether the caller's grants are limited to labels at all, not the
    * records they reach.
@@ -1110,24 +1624,18 @@ export default class AccessControlPermission {
   private static buildPermissionContext(
     props: DatabaseCommonInteractionProps,
   ): AccessControlPermissionContext {
-    const userPermissions: Array<UserPermission> =
-      DatabaseCommonInteractionPropsUtil.getUserPermissions(
-        props,
-        PermissionType.Allow,
-      );
-
     return {
-      nonAccessControlPermissions:
-        PermissionHelper.getNonAccessControlPermissions(userPermissions),
-      accessControlPermissions:
-        PermissionHelper.getAccessControlPermissions(userPermissions),
-      ownedPermissions: userPermissions.filter(
-        (row: UserPermission): boolean => {
-          return (
-            row.scope === PermissionScope.Owned &&
-            PermissionHelper.isScopeApplicable(row.permission)
-          );
-        },
+      /*
+       * The allow rows the grants are read from (LabelAccess.readRows) -
+       * the caller's global permissions among them, as rows with no labels.
+       * A grant weighs no block: the blocks narrow in a step of their own
+       * (ReadPermission.getLabelledBlockRows).
+       */
+      labelRows: LabelAccess.readRows(
+        DatabaseCommonInteractionPropsUtil.getUserPermissions(
+          props,
+          PermissionType.Allow,
+        ),
       ),
       // What the table check holds the caller to, read the same way.
       held: TablePermission.getHeldPermissions(props),
@@ -1136,11 +1644,11 @@ export default class AccessControlPermission {
 
   /*
    * What the allow rows of `permissions` reach of a model's records, for
-   * `type` (see LabelGrant): nothing to narrow when one of them reaches the
-   * whole project, or when none is limited to labels; otherwise the labels
-   * of the rows limited to them and, when rows scoped to Owned stand beside
-   * them, those rows' teams (OwnedScopePermission.getTeamIdsOfRows) - or
-   * nothing to narrow, when the Owned scope narrows nothing here
+   * `type` (see LabelGrant), by the shared rule (LabelAccess.getGrant):
+   * nothing to narrow when one of them reaches the whole project, or when
+   * none is limited to labels; otherwise the labels of the rows limited to
+   * them and, when rows scoped to Owned stand beside them, those rows'
+   * teams - or nothing to narrow, when the Owned scope narrows nothing here
    * (OwnedScopePermission.narrowsRecords): such a row reaches every record,
    * as it does on its own.
    */
@@ -1150,55 +1658,13 @@ export default class AccessControlPermission {
     permissions: Array<Permission>,
     context: AccessControlPermissionContext,
   ): LabelGrant {
-    const reachesEverything: LabelGrant = { labelIds: [], ownedTeamIds: null };
-
-    if (
-      PermissionHelper.doesPermissionsIntersect(
-        permissions,
-        context.nonAccessControlPermissions,
-      )
-    ) {
-      return reachesEverything; // if this is intersecting, then return empty array. We dont need to check for access control.
-    }
-
-    let labelIds: Array<ObjectID> = [];
-
-    for (const permission of permissions) {
-      for (const accessControlPermission of context.accessControlPermissions) {
-        if (
-          accessControlPermission.permission === permission &&
-          accessControlPermission.labelIds.length > 0
-        ) {
-          labelIds = [...labelIds, ...accessControlPermission.labelIds];
-        }
-      }
-    }
-
-    // remove duplicates
-    labelIds = ArrayUtil.removeDuplicatesFromObjectIDArray(labelIds);
-
-    if (labelIds.length === 0) {
-      return reachesEverything;
-    }
-
-    const ownedRows: Array<UserPermission> = context.ownedPermissions.filter(
-      (row: UserPermission): boolean => {
-        return permissions.includes(row.permission);
+    return LabelAccess.getGrant({
+      rows: context.labelRows,
+      permissions: permissions,
+      ownedScopeNarrows: (): boolean => {
+        return OwnedScopePermission.narrowsRecords(modelType, type);
       },
-    );
-
-    if (ownedRows.length === 0) {
-      return { labelIds: labelIds, ownedTeamIds: null };
-    }
-
-    if (!OwnedScopePermission.narrowsRecords(modelType, type)) {
-      return reachesEverything;
-    }
-
-    return {
-      labelIds: labelIds,
-      ownedTeamIds: OwnedScopePermission.getTeamIdsOfRows(ownedRows),
-    };
+    });
   }
 
   /*
@@ -1237,31 +1703,13 @@ export default class AccessControlPermission {
     });
   }
 
-  // Whether every record `grant` reaches is one `within` reaches.
+  /*
+   * Whether every record `grant` reaches is one `within` reaches, by the
+   * rule the Dashboard tells a column kept to labels by too
+   * (LabelAccess.isGrantWithin, #11437).
+   */
   public static isGrantWithin(grant: LabelGrant, within: LabelGrant): boolean {
-    const withinLabels: Set<string> = new Set<string>(
-      within.labelIds.map((labelId: ObjectID): string => {
-        return labelId.toString().toLowerCase();
-      }),
-    );
-
-    const labelsWithin: boolean = grant.labelIds.every(
-      (labelId: ObjectID): boolean => {
-        return withinLabels.has(labelId.toString().toLowerCase());
-      },
-    );
-
-    if (!labelsWithin || grant.ownedTeamIds === null) {
-      return labelsWithin;
-    }
-
-    return (
-      within.ownedTeamIds !== null &&
-      OwnedScopePermission.isTeamListWithin(
-        grant.ownedTeamIds,
-        within.ownedTeamIds,
-      )
-    );
+    return LabelAccess.isGrantWithin(grant, within);
   }
 
   /*
@@ -1302,27 +1750,66 @@ export default class AccessControlPermission {
           );
     }
 
+    const reached: {
+      condition: FindWhereProperty<any>;
+    } | null = await AccessControlPermission.getGrantCondition(
+      modelType,
+      grant,
+      props,
+    );
+
+    if (!reached) {
+      return query;
+    }
+
+    const idQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
+      _id: query._id,
+    } as Query<TBaseModel>);
+
+    (query as any)._id = combineWithPrivacyClause(
+      ReadPermission.getSupportedFilter(idQuery._id),
+      reached.condition,
+    );
+
+    return query;
+  }
+
+  /*
+   * THE RECORDS `grant` REACHES, AS ONE CONDITION ON THE RECORD'S ID: those
+   * carrying one of its labels - for a model with no labels of its own,
+   * those of which a record they name carries one
+   * (ReadPermission.getGrantedLabelsCondition) - and, beside grants scoped
+   * to Owned, the records the caller or the grant's teams own
+   * (OwnedScopePermission.getOwnedRecordsCondition): what addGrantToQuery
+   * narrows a read to, for a rule that weighs records it does not query
+   * itself - a related record's column (RelatedRecordReach). Null when the
+   * grant narrows nothing: no labels, or a model whose rows name no
+   * labelled record. A model whose labels cannot be followed is refused.
+   */
+  public static async getGrantCondition(
+    modelType: { new (): BaseModel },
+    grant: LabelGrant,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<{ condition: FindWhereProperty<any> } | null> {
+    if (grant.labelIds.length === 0) {
+      return null;
+    }
+
     let labelCondition: FindWhereProperty<any> | null = null;
 
-    if (accessControlColumn) {
-      const labelsMeta: ReturnType<
-        typeof QueryUtil.getManyToManyRelationMetadata
-      > = QueryUtil.getManyToManyRelationMetadata(
+    if (new modelType().getAccessControlColumn()) {
+      // The records carrying one of the labels, as addLabelIdsToQuery keeps them.
+      labelCondition = AccessControlPermission.getCarriesLabelsCondition(
         modelType,
-        accessControlColumn,
+        grant.labelIds,
       );
 
       // A model whose labels cannot be followed is misconfigured: refused.
-      if (!labelsMeta) {
+      if (!labelCondition) {
         throw new BadDataException(
           "Cannot apply read label restrictions without access-control relation metadata.",
         );
       }
-
-      labelCondition = QueryHelper.anyOfEntitiesInManyToMany({
-        values: grant.labelIds,
-        ...labelsMeta,
-      });
     } else {
       labelCondition = ReadPermission.getGrantedLabelsCondition(
         modelType,
@@ -1330,8 +1817,12 @@ export default class AccessControlPermission {
       );
 
       if (!labelCondition) {
-        return query;
+        return null;
       }
+    }
+
+    if (!grant.ownedTeamIds) {
+      return { condition: labelCondition };
     }
 
     const owned: {
@@ -1343,21 +1834,14 @@ export default class AccessControlPermission {
       grant.ownedTeamIds,
     );
 
-    const idQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
-      _id: query._id,
-    } as Query<TBaseModel>);
-
-    (query as any)._id = combineWithPrivacyClause(
-      ReadPermission.getSupportedFilter(idQuery._id),
-      QueryHelper.anyOfConditions([
+    return {
+      condition: QueryHelper.anyOfConditions([
         { condition: labelCondition },
         {
           columnName: owned.columnName || undefined,
           condition: owned.condition,
         },
       ]),
-    );
-
-    return query;
+    };
   }
 }

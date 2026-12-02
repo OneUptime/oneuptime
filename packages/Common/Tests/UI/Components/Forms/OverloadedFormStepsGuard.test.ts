@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#steps
 import { describe, expect, test } from "@jest/globals";
 import path from "path";
 import {
@@ -66,18 +67,15 @@ const DASHBOARD: string = "packages/App/FeatureSet/Dashboard/src";
  */
 export const LONG_STEPS_ALLOWED: Array<ListedStep> = [
   /*
-   * Read since the form's fields stopped going through a wrapper the scan
-   * could not follow (the owner-user loader the owners picker replaced).
+   * An SLO burn rate rule's Alert and Incident steps left this list when
+   * their fields moved into the SLO record output helpers (Dashboard
+   * Pages/Slo/Utils/SloRecordOutputForm.ts), which an error budget policy
+   * tier's form shares: the helpers place a field on its step by an
+   * argument, which the scan leaves to the helpers' own tests. Those pin
+   * what this list said of the two steps - only the title and the severity
+   * open, the rest in four folded sections - in App's
+   * Tests/Dashboard/SloErrorBudgetPolicyTierForm.test.ts.
    */
-  ...["alert-details", "incident-details"].map((step: string): ListedStep => {
-    return {
-      file: `${DASHBOARD}/Pages/Slo/View/BurnRateRules.tsx`,
-      form: "ModelTable: SLO > Burn Rate Rules",
-      step,
-      reason:
-        "Only the title and the severity are open: everything else on the step sits in four collapsed sections (Description, Ownership & Labels, On-Call, Advanced Options) that open one at a time, so the step reads as two fields and four headings.",
-    };
-  }),
   {
     file: `${DASHBOARD}/Components/SecurityPlaybook/SecurityPlaybookStepDialog.tsx`,
     form: "BasicFormModal #1",
@@ -100,6 +98,17 @@ export const LONG_STEPS_ALLOWED: Array<ListedStep> = [
       "Only what the check picked on the step before reads ever shows: the column, with the accepted values of an Invalid Percent check, the pattern of a Format Mismatch Percent check, or the table and column an Orphan Count check refers to; a Custom SQL check's query in place of a column; then Segment By. Four rows at most (an Orphan Count check's); the others are alternatives, never on screen together.",
   },
   /*
+   * A scheduled cost report (#11009): what it covers is one question, and
+   * the record it names is one picker of three.
+   */
+  {
+    file: `${DASHBOARD}/Pages/Cloud/Reports.tsx`,
+    form: "ModelTable: Cloud > Reports",
+    step: "report",
+    reason:
+      "Covers picks every account, one account, a cost group or a cost view, and only the one picker that answer names - Account, Cost Group or Cost View - ever shows under it: the three are alternatives, never on screen together. The step shows five rows at most - the name, Covers, that picker, the period and the More fields line that folds the cost basis - and four for every account.",
+  },
+  /*
    * A Twilio config asks what the account is used for on its Basic step
    * (Dashboard Components/CallSMS/TwilioConfigUseCopy), and this step then
    * shows the fields of that answer alone.
@@ -112,17 +121,61 @@ export const LONG_STEPS_ALLOWED: Array<ListedStep> = [
       "Every field after the token is written once for each answer to Use This Account For (calls and SMS, SMS only, calls only) with a showIf for that answer alone: the one number the answer takes, the default switch whose help names what goes through the default, and the folded extra numbers. The step shows five rows at most - the account SID, the token, one number, the switch and the More fields line - and four for SMS only.",
   },
   /*
-   * The mail server forms (Common/UI/Components/SmtpConfig): Server, then
-   * Sender. The Admin Dashboard's instance server is the same step without
-   * the Name, five rows; SmtpConfigFormsGuard pins both.
+   * A workspace summary names the team of its channels next to them, as a
+   * notification rule does: Microsoft Teams by the team's name, Mattermost
+   * by picking one of its bot's teams (#6776).
    */
   {
-    file: `${DASHBOARD}/Components/CustomSMTP/CustomSMTPTable.tsx`,
-    form: "ModelTable: Settings > Custom SMTP Config",
-    step: "server",
+    file: `${DASHBOARD}/Components/Workspace/WorkspaceSummaryTable.tsx`,
+    form: "ModelTable #1",
+    step: "basic",
     reason:
-      "The config's name over the four values every provider's SMTP settings page lists together - hostname, port, username and password, copied across in one go and changed together when a password is rotated - and one folded Advanced header (transport, TLS, sign-in type, OAuth). Moving the sign-in to the Sender step would split that copy-and-paste across a Next, and moving the name would set 'Name' beside 'From Name'.",
+      "The team of the summary's channels is written once for each workspace that has teams, each only on that workspace's summaries: Mattermost's team picker, shown when its bot is in two or more teams, and Microsoft Teams' Team Name. Slack's summaries show neither. The step shows five rows at most - the name, the description, the channel names, the team and Enabled - and four for Slack.",
   },
+  /*
+   * A grouping rule's Group By step shows only for a Custom mix: each named
+   * answer - Monitor, Everything Together, Connected Services, Severity,
+   * Title - is a card on the Grouping step and never reaches it.
+   */
+  ...[
+    ["Alerts/Settings/AlertGroupingRules.tsx", "Alert"],
+    ["Incidents/Settings/IncidentGroupingRules.tsx", "Incident"],
+  ].map(([file, kind]: Array<string>): ListedStep => {
+    return {
+      file: `${DASHBOARD}/Pages/${file}`,
+      form: `ModelTable: Settings > ${kind} Grouping Rules`,
+      step: "group-by",
+      reason:
+        "Six checkboxes that answer one question - which of these split the rule's episodes - in two columns of three rows: monitor, severity, title, the two label sets and connected services. The step shows only for a Custom mix; a split would ask one question on two pages.",
+    };
+  }),
+  /*
+   * Create Ingestion Key, from Settings and from every setup guide's key
+   * picker: one list of fields for every door (Dashboard Components/
+   * Telemetry/IngestionKeyForm), each door's own under a condition on the
+   * key type it pins, which the scan reads all at once. A Mobile key's
+   * required app name came in with the Mobile key (#6457).
+   */
+  ...(
+    [
+      [
+        `${DASHBOARD}/Components/Telemetry/IngestionKeySelector.tsx`,
+        "ModelFormModal: Create Ingestion Key",
+      ],
+      [
+        `${DASHBOARD}/Pages/Settings/TelemetryIngestionKeys.tsx`,
+        "ModelTable: Settings > Telemetry Ingestion Keys",
+      ],
+    ] as Array<[string, string]>
+  ).map(([file, form]: [string, string]): ListedStep => {
+    return {
+      file: file,
+      form: form,
+      step: "key",
+      reason:
+        "Each door's fields in one list, under the key type it pins, so a door shows four rows at most: Settings shows Name, Key Type, the app's Pinned Service Name once Mobile is picked, and More fields; a Browser guide Name, Allowed Origins and More fields (Description, Pinned Service Name); a Mobile guide Name, the app's Pinned Service Name and More fields; a Server guide Name and More fields. The three Pinned Service Names are one door's each, never two on screen together - Common Tests/App/Dashboard/IngestionKeyForm.test.ts pins every door's fields.",
+    };
+  }),
 ];
 
 const VIRTUAL_ROOT: string = "/repo";
@@ -436,6 +489,7 @@ describe("the project's stepped forms", () => {
         "list",
         "taxii-server",
         "google-secops",
+        "crowdsec",
         "sign-in",
         "on-match",
       ],
@@ -464,13 +518,14 @@ describe("the project's stepped forms", () => {
     /*
      * Its one Rules step drew the whole rule (its own form, so the scan sees
      * one field there - see LongFormStepsGuard for that form). A rule for
-     * incidents or alerts also asks, on a step of its own, whether it starts
-     * a video call for the event, and where.
+     * incidents, alerts, episodes or scheduled maintenance asks which
+     * updates it posts on a step of its own (#7581), and one for incidents
+     * or alerts whether it starts a video call for the event, and where.
      */
     [
       `${DASHBOARD}/Components/Workspace/WorkspaceNotificationRulesTable.tsx`,
       "ModelTable: Settings > Workspace Notification Rules",
-      ["basic", "conditions", "destination", "videoCall"],
+      ["basic", "conditions", "destination", "updates", "videoCall"],
     ],
     /*
      * Grouping rules ask two questions and then create: Grouping (how to
@@ -524,24 +579,18 @@ describe("the project's stepped forms", () => {
         ["match-criteria", "labels"],
       ];
     }),
-    ...[
-      ["EmailSubscribers.tsx", "Email Subscribers"],
-      ["SMSSubscribers.tsx", "SMS Subscribers"],
-      ["SlackSubscribers.tsx", "Slack Subscribers"],
-      ["MicrosoftTeamsSubscribers.tsx", "Microsoft Teams Subscribers"],
-      ["WebhookSubscribers.tsx", "Webhook Subscribers"],
-    ].map(([file, name]: Array<string>): [string, string, Array<string>] => {
-      /*
-       * The scan reads the larger branch of the conditional step list: the
-       * one a page that lets subscribers choose gets. The internal note is
-       * no step of its own any more: it is folded under More fields.
-       */
-      return [
-        `${DASHBOARD}/Pages/StatusPages/View/${file}`,
-        `ModelTable: Status Page > ${name}`,
-        ["subscriber-info", "notifications"],
-      ];
-    }),
+    /*
+     * Every channel's subscriber list is one component since #9125, its
+     * table named per channel (SubscriberListChannels), so the scanner
+     * numbers it. The scan reads the larger branch of the conditional step
+     * list: the one a page that lets subscribers choose gets. The internal
+     * note is no step of its own any more: it is folded under More fields.
+     */
+    [
+      `${DASHBOARD}/Components/StatusPage/StatusPageSubscriberList.tsx`,
+      "ModelTable #1",
+      ["subscriber-info", "notifications"],
+    ],
   ])(
     "%s %s walks its split steps",
     (file: string, label: string, steps: Array<string>) => {

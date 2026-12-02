@@ -17,7 +17,8 @@
  *
  * Every read is recorded on window.__appPlatformsFixture: listRequests,
  * countRequests, itemRequests, apiRequests and unhandled - anything the
- * fixture does not model. The spec asserts `unhandled` is empty.
+ * fixture does not model - and every monitor an app's Recommendations tab
+ * makes, on creates. The spec asserts `unhandled` is empty.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -31,8 +32,9 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import AppPlatformsRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/AppPlatformsRoutes";
 import CloudResourceViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Cloud/View/Layout";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
@@ -44,7 +46,10 @@ import EqualToOrNull from "Common/Types/BaseDatabase/EqualToOrNull";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "Common/Types/BaseDatabase/IncludesNoneOrNull";
 import { Amber500, Indigo500 } from "Common/Types/BrandColors";
+import Color from "Common/Types/Color";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
 import ObjectID from "Common/Types/ObjectID";
@@ -73,14 +78,30 @@ const LANGUAGE = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
-  fallbackLng: LANGUAGE,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -583,6 +604,61 @@ const SERVICES = EMPTY
   ? []
   : [{ _id: uuid("77000000", 1), projectId: PROJECT_ID, name: "checkout-api" }];
 
+/*
+ * What an app's recommended monitors are made with: the project's monitor
+ * statuses and severities. No monitor exists yet; the ones the
+ * Recommendations tab makes are kept, as the server keeps them.
+ */
+const MONITOR_STATUSES = [
+  {
+    _id: uuid("79100000", 1),
+    name: "Operational",
+    isOperationalState: true,
+    isOfflineState: false,
+    priority: 1,
+    color: new Color("#10b981"),
+    isArchived: false,
+  },
+  {
+    _id: uuid("79100000", 2),
+    name: "Offline",
+    isOperationalState: false,
+    isOfflineState: true,
+    priority: 2,
+    color: new Color("#ef4444"),
+    isArchived: false,
+  },
+];
+
+const INCIDENT_SEVERITIES = [
+  {
+    _id: uuid("79200000", 1),
+    name: "Critical",
+    order: 1,
+    color: new Color("#dc2626"),
+    isArchived: false,
+  },
+  {
+    _id: uuid("79200000", 2),
+    name: "Minor",
+    order: 2,
+    color: new Color("#f59e0b"),
+    isArchived: false,
+  },
+];
+
+const ALERT_SEVERITIES = [
+  {
+    _id: uuid("79300000", 1),
+    name: "High",
+    order: 1,
+    color: new Color("#dc2626"),
+    isArchived: false,
+  },
+];
+
+const MONITORS = [];
+
 const TABLES = {
   CloudResource: [...ENVIRONMENTS, RESOURCE],
   Service: SERVICES,
@@ -592,6 +668,13 @@ const TABLES = {
   CloudResourceOwnerRule: OWNER_RULES,
   CloudResourceLabelRule: LABEL_RULES,
   CloudResourceFeed: FEED,
+  // An app's Recommendations tab: what it reads, and the monitors it makes.
+  Monitor: MONITORS,
+  MonitorStatus: MONITOR_STATUSES,
+  IncidentSeverity: INCIDENT_SEVERITIES,
+  AlertSeverity: ALERT_SEVERITIES,
+  RecommendationDismissal: [],
+  OnCallDutyPolicy: [],
 };
 
 /*
@@ -606,6 +689,7 @@ const fixture = {
   aggregateRequests: [],
   apiRequests: [],
   analyticsRequests: [],
+  creates: [],
   unhandled: [],
 };
 window.__appPlatformsFixture = fixture;
@@ -622,6 +706,10 @@ function serialize(query) {
       plain[field] = { equalToOrNull: String(value.value) };
     } else if (value instanceof Includes) {
       plain[field] = { includes: value.values.map(String) };
+    } else if (value instanceof IncludesNone) {
+      plain[field] = { includesNone: value.values.map(String) };
+    } else if (value instanceof IncludesNoneOrNull) {
+      plain[field] = { includesNoneOrNull: value.values.map(String) };
     } else if (value && typeof value === "object" && value._type) {
       plain[field] = { [value._type]: String(value.value ?? "") };
     } else if (value instanceof ObjectID) {
@@ -663,6 +751,39 @@ function rowMatches(row, query) {
       if (
         !idsOf(row[field]).some((entry) => {
           return allowed.includes(entry);
+        })
+      ) {
+        return false;
+      }
+      continue;
+    }
+    /*
+     * None of those values - and, as the server's NOT IN reads it, never a
+     * column that holds nothing.
+     */
+    if (wanted instanceof IncludesNone) {
+      const refused = wanted.values.map(String);
+      const held = idsOf(row[field]);
+      if (
+        held.length === 0 ||
+        held.some((entry) => {
+          return refused.includes(entry);
+        })
+      ) {
+        return false;
+      }
+      continue;
+    }
+    /*
+     * A chip set to "is not" (Cloud Account): none of those values, a
+     * column that holds nothing included - the server's (NOT IN ... OR IS
+     * NULL), as every list's "is not" reads since #10581.
+     */
+    if (wanted instanceof IncludesNoneOrNull) {
+      const refused = wanted.values.map(String);
+      if (
+        idsOf(row[field]).some((entry) => {
+          return refused.includes(entry);
         })
       ) {
         return false;
@@ -746,11 +867,20 @@ const EMPTY_TABLES = [
   "KubernetesCluster",
   "LogSavedView",
   "MetricType",
+  // A cloud resource's side menu counts the maintenance that holds it.
+  "ScheduledMaintenance",
+  "ScheduledMaintenanceState",
   // The Incidents and Alerts tabs' create forms.
   "IncidentCustomField",
   "IncidentNoteTemplate",
   "AlertCustomField",
   "AlertNoteTemplate",
+  /*
+   * The environments report through the collector, and no cloud account is
+   * connected: an app off App Service that no Cloud Resource is found for
+   * counts its cloud's connections to say which Setup check row it is.
+   */
+  "CloudConnection",
 ];
 
 function isModelled(modelType) {
@@ -841,6 +971,56 @@ ModelAPI.getItem = async (options) => {
 
   return found ? Object.assign(new options.modelType(), found) : null;
 };
+
+/*
+ * A monitor an app's Recommendations tab makes: kept, so what covers a
+ * recommendation is read back as the server answers it, and recorded with
+ * what it reads by - its span or metric filter - and what it is linked to.
+ */
+async function createModel(options) {
+  const name = tableName(options.modelType);
+  const model = options.model;
+  const step =
+    model.monitorSteps?.data?.monitorStepsInstanceArray?.[0]?.data || {};
+  const scope =
+    step.traceMonitor?.attributes ||
+    step.metricMonitor?.metricViewConfig?.queryConfigs?.[0]?.metricQueryData
+      ?.filterData?.attributes ||
+    null;
+
+  fixture.creates.push({
+    modelName: name,
+    name: model.name,
+    monitorType: model.monitorType,
+    scope: scope ? { ...scope } : null,
+    metricName:
+      step.metricMonitor?.metricViewConfig?.queryConfigs?.[0]?.metricQueryData
+        ?.filterData?.metricName || null,
+    spanStatuses: step.traceMonitor?.spanStatuses || null,
+    serviceIds: (step.traceMonitor?.telemetryServiceIds || []).map(String),
+    cloudResourceIds: (model.cloudResources || []).map((item) => {
+      return String(item.id || item._id);
+    }),
+  });
+
+  if (name !== "Monitor") {
+    fixture.unhandled.push({ kind: "create", modelName: name });
+    return new HTTPResponse(200, {}, {});
+  }
+
+  const created = {
+    _id: uuid("79000000", MONITORS.length + 1),
+    projectId: PROJECT_ID,
+    name: model.name,
+    monitorType: model.monitorType,
+    monitorSteps: model.monitorSteps,
+  };
+  MONITORS.push(created);
+  return new HTTPResponse(200, created, {});
+}
+
+ModelAPI.create = createModel;
+ModelAPI.createOrUpdate = createModel;
 
 /*
  * Telemetry: an environment's spans and metrics, as aggregates - a smooth
@@ -982,6 +1162,20 @@ async function handleApi(method, options) {
   }
   if (/\/telemetry\/(logs|traces)\/facets$/.test(url.pathname)) {
     return ok({ facets: {}, timedOutFacets: [] });
+  }
+
+  /*
+   * What covers each of an app's recommended monitors, from the monitors
+   * kept so far - none, until its Recommendations tab makes them.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body: options.data,
+    monitors: MONITORS,
+  });
+  if (coverage) {
+    return coverage;
   }
 
   fixture.unhandled.push({ kind: "api", method, url: url.pathname });

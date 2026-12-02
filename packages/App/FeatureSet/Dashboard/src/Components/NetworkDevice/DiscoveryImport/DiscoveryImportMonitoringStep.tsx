@@ -5,6 +5,7 @@ import {
   DISCOVERY_IMPORT_POLLING_INTERVALS_IN_MINUTES,
   DiscoveryImportAlerting,
   DiscoveryImportSettings,
+  DiscoveryImportSource,
 } from "Common/Types/NetworkDevice/DiscoveryImport";
 import ActiveMonitorLimitUtil from "Common/Types/Monitor/ActiveMonitorLimit";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -42,7 +43,11 @@ import {
   DiscoveryImportAlertReach,
   DiscoveryImportOutcome,
   DiscoveryImportTemplateChoice,
+  EXISTING_DEVICES_NEED_A_TEMPLATE,
+  EXISTING_DISCOVERED_DEVICES_NEED_A_TEMPLATE,
   checksDeviceAddress,
+  checksDeviceUrl,
+  checksFromProbe,
   getDiscoveryImportOutcome,
   getTemplateChoiceValue,
 } from "./DiscoveryImportOutcome";
@@ -54,8 +59,11 @@ import {
   ADDRESS_TEMPLATES_GROUP_TITLE,
   LISTED_TEMPLATE_KINDS_RULE,
   MANAGE_TEMPLATES_LINK_TITLE,
+  NO_DEVICE_MONITOR_TEMPLATE_REASON,
   POLL_TEMPLATES_GROUP_TITLE,
   UNNAMED_TEMPLATE_NAME,
+  WEB_TEMPLATES_GROUP_TITLE,
+  describeDeviceTemplate,
 } from "./DiscoveryImportTemplateCopy";
 
 /*
@@ -70,11 +78,15 @@ import {
  *   - Who hears about a problem: nobody but the device's own status, or a
  *     monitor per device from a template - the recommended alert pack, or
  *     any of the project's templates a device's monitor can be made from: a
- *     Network Device one, whose monitor reads each device's polls, or a
- *     Ping, IP, Port or NTP one, whose monitor checks each device's address
- *     from the scan's probe (#5145: a customer's own Ping template never
- *     showed). One line under the list says which kinds are listed, beside
- *     a link to the templates. The picked one is previewed check by check:
+ *     Network Device one, whose monitor reads each device's polls, a Ping,
+ *     IP, Port or NTP one, whose monitor checks each device's address from
+ *     the scan's probe (#5145: a customer's own Ping template never showed),
+ *     or a Website, API or SSL Certificate one, whose monitor checks the
+ *     template's URL with each device's address as the host (#9546). A
+ *     device already added with no monitor, picked to get one (#9544), is
+ *     counted apart. One line under the list says which kinds are listed,
+ *     beside a link to the templates. The picked one is previewed check by
+ *     check:
  *     what each device gets, when it is checked, what each check raises and
  *     at what severity, and, for a Network Device template, which checks
  *     need an SNMP walk a device that only answers ping does not get.
@@ -82,11 +94,30 @@ import {
  * The account on the right ("What this import does") is worked out from the
  * same choices the import is sent with (getDiscoveryImportOutcome), so it can
  * never promise something the import will not do.
+ *
+ * The Discovered Devices list imports through this step too (issue #5775):
+ * its devices answered nothing yet - a switch saw them - so it says who
+ * checks them (the probe of the switch that saw each one), names the
+ * devices in a section of the list's own above these questions
+ * (leadSection), and asks what they are and the SNMP credentials they are
+ * walked with in a fold after them (trailingSection).
  */
 
 export interface DiscoveryImportMonitoringStepProps {
+  // The hosts the import brings in as new devices.
   hosts: Array<DiscoveredNetworkDevice>;
+  /*
+   * Hosts that are devices already, with no monitor, picked to get one
+   * (issue #9544): given the template's monitor, never imported again.
+   */
+  existingHosts?: Array<DiscoveredNetworkDevice> | undefined;
   probeName?: string | undefined;
+  // Where the hosts come from: a scan (left out), or the Discovered Devices list.
+  source?: DiscoveryImportSource | undefined;
+  // Drawn first, above how often the devices are checked.
+  leadSection?: ReactElement | undefined;
+  // Drawn last, under who hears about a problem: a fold of fields, say.
+  trailingSection?: ReactElement | undefined;
   settings: DiscoveryImportSettings;
   onSettingsChange: (settings: DiscoveryImportSettings) => void;
   facts: DiscoveryImportProjectFacts | null;
@@ -114,9 +145,20 @@ function names(
 /*
  * The probe an address monitor runs from, as a sentence names it: the
  * scan's probe by name, or - when the dialog does not know its name - the
- * probe that ran the scan, translated with the sentence it sits in.
+ * probe that ran the scan, translated with the sentence it sits in. A
+ * device from the Discovered Devices list is checked from the probe of the
+ * switch that saw it, which differs from device to device.
  */
-function probeValue(probeName: string | undefined): TemplateValue {
+function probeValue(
+  probeName: string | undefined,
+  source?: DiscoveryImportSource | undefined,
+): TemplateValue {
+  if (source === DiscoveryImportSource.DiscoveredDevices) {
+    return translatableTerm("the probe of the switch that saw it", {
+      inSentence: true,
+    });
+  }
+
   return (
     probeName ||
     translatableTerm("the probe that ran the scan", { inSentence: true })
@@ -134,53 +176,15 @@ export function getTemplateChoiceName(
 }
 
 /*
- * What a Ping, IP, Port or NTP template's monitor does, in the words its
- * option in the list carries under its name.
- */
-export function describeAddressTemplate(
-  translator: Translator,
-  choice: DiscoveryImportTemplateChoice,
-): string {
-  if (choice.monitorType === MonitorType.IP) {
-    return translator.translateText("Pings each device's IP address") as string;
-  }
-
-  if (choice.monitorType === MonitorType.Port) {
-    const ports: Array<number> = choice.ports || [];
-
-    if (ports.length === 1) {
-      return translator.translateTemplate(
-        "Checks port {{port}} on each device",
-        { port: String(ports[0]) },
-      );
-    }
-
-    if (ports.length > 1) {
-      return translator.translateTemplate(
-        "Checks ports {{ports}} on each device",
-        { ports: ports.join(", ") },
-      );
-    }
-
-    return translator.translateText("Checks a port on each device") as string;
-  }
-
-  if (choice.monitorType === MonitorType.NTP) {
-    return translator.translateText("Asks each device for the time") as string;
-  }
-
-  return translator.translateText("Pings each device") as string;
-}
-
-/*
  * The first line of the picked template's preview: what each device gets.
  */
 export function getTemplateLead(
   translator: Translator,
   choice: DiscoveryImportTemplateChoice,
   probeName: string | undefined,
+  source?: DiscoveryImportSource | undefined,
 ): string {
-  const probe: TemplateValue = probeValue(probeName);
+  const probe: TemplateValue = probeValue(probeName, source);
 
   if (choice.monitorType === MonitorType.Ping) {
     return translator.translateTemplate(
@@ -223,6 +227,33 @@ export function getTemplateLead(
     return translator.translateTemplate(
       "Each device gets an NTP monitor that asks its own address for the time from {{probe}}.",
       { probe: probe },
+    );
+  }
+
+  /*
+   * A web template's monitor (issue #9546): the template's URL, as written,
+   * with each device's own address as the host.
+   */
+  const url: string = choice.templateUrl || "";
+
+  if (choice.monitorType === MonitorType.Website && url) {
+    return translator.translateTemplate(
+      "Each device gets a Website monitor of {{url}} from {{probe}}, with its own address as the host.",
+      { url: url, probe: probe },
+    );
+  }
+
+  if (choice.monitorType === MonitorType.API && url) {
+    return translator.translateTemplate(
+      "Each device gets an API monitor that calls {{url}} from {{probe}}, with its own address as the host.",
+      { url: url, probe: probe },
+    );
+  }
+
+  if (choice.monitorType === MonitorType.SSLCertificate && url) {
+    return translator.translateTemplate(
+      "Each device gets an SSL Certificate monitor of {{url}} from {{probe}}, with its own address as the host. The certificate must name that address.",
+      { url: url, probe: probe },
     );
   }
 
@@ -340,17 +371,20 @@ const TemplatePreview: FunctionComponent<{
   outcome: DiscoveryImportOutcome;
   pollingIntervalInMinutes: number;
   probeName?: string | undefined;
+  source?: DiscoveryImportSource | undefined;
 }> = (props: {
   template: DiscoveryImportTemplateChoice;
   facts: DiscoveryImportProjectFacts | null;
   outcome: DiscoveryImportOutcome;
   pollingIntervalInMinutes: number;
   probeName?: string | undefined;
+  source?: DiscoveryImportSource | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const [showWalkChecks, setShowWalkChecks] = useState<boolean>(false);
   const template: DiscoveryImportTemplateChoice = props.template;
-  const isAddressTemplate: boolean = checksDeviceAddress(template);
+  // Checked from a probe on its own schedule: its address, or a URL on it.
+  const isAddressTemplate: boolean = checksFromProbe(template);
 
   const enabledChecks: Array<MonitorCriteriaAlertSummary> =
     template.summary.criteria.filter(
@@ -423,7 +457,7 @@ const TemplatePreview: FunctionComponent<{
           className="text-sm text-gray-900"
           data-testid="discovery-import-template-lead"
         >
-          {getTemplateLead(translator, template, props.probeName)}
+          {getTemplateLead(translator, template, props.probeName, props.source)}
         </p>
         <p
           className="mt-0.5 text-xs text-gray-500"
@@ -569,11 +603,20 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
 
   const outcome: DiscoveryImportOutcome = getDiscoveryImportOutcome({
     hosts: props.hosts,
+    existingHosts: props.existingHosts,
     settings: settings,
     template: props.template,
     policies: facts?.policies || [],
     monitorRoom: facts?.monitorRoom ?? null,
   });
+
+  /*
+   * Only devices already added, picked to get a monitor (issue #9544): the
+   * import creates no device, so how often devices are checked is not its
+   * to ask - each keeps the schedule it has.
+   */
+  const isOnlyExistingDevices: boolean =
+    outcome.hostCount === 0 && outcome.existingDeviceCount > 0;
 
   const isAtMonitorLimit: boolean = Boolean(
     facts?.monitorLimitStatus &&
@@ -594,9 +637,17 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
           "You may not create monitors in this project, so the import cannot give the devices one.",
         ) as string)
       : facts.templates.length === 0
-        ? facts.templatesUnavailableReason ||
+        ? /*
+           * Why there is no template, in the reader's words: a permission
+           * check's reason, or the server's message, as they came; the
+           * English one of the facts, looked up here (#8586).
+           */
+          (facts.templatesUnavailableReason ===
+          NO_DEVICE_MONITOR_TEMPLATE_REASON
+            ? translator.translateText(NO_DEVICE_MONITOR_TEMPLATE_REASON)
+            : facts.templatesUnavailableReason) ||
           (translator.translateText(
-            "This project has no Network Device, Ping, IP, Port or NTP monitor template to monitor the devices with.",
+            "This project has no Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template to monitor the devices with.",
           ) as string)
         : undefined;
 
@@ -618,6 +669,11 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
   ) => DropdownOption = (
     choice: DiscoveryImportTemplateChoice,
   ): DropdownOption => {
+    const description: string | undefined = describeDeviceTemplate(
+      translator,
+      choice,
+    );
+
     return {
       value: getTemplateChoiceValue(choice),
       label: choice.isCreatedOnImport
@@ -627,8 +683,12 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
         : getTemplateChoiceName(translator, choice),
       // Drawn as named: a template called "Labels" is not translated.
       isUserContent: true,
-      ...(checksDeviceAddress(choice)
-        ? { description: describeAddressTemplate(translator, choice) }
+      ...(description
+        ? {
+            description: description,
+            // Worded above, in the reader's language, a URL as written.
+            isDescriptionUserContent: true,
+          }
         : {}),
     };
   };
@@ -637,39 +697,46 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
     facts?.templates || [];
   const pollTemplateOptions: Array<DropdownOption> = templates
     .filter((choice: DiscoveryImportTemplateChoice): boolean => {
-      return !checksDeviceAddress(choice);
+      return !checksFromProbe(choice);
     })
     .map(toTemplateOption);
   const addressTemplateOptions: Array<DropdownOption> = templates
     .filter(checksDeviceAddress)
     .map(toTemplateOption);
+  const webTemplateOptions: Array<DropdownOption> = templates
+    .filter(checksDeviceUrl)
+    .map(toTemplateOption);
   const templateOptions: Array<DropdownOption> = [
     ...pollTemplateOptions,
     ...addressTemplateOptions,
+    ...webTemplateOptions,
   ];
 
   /*
-   * Both kinds in one list are told apart under a heading each: the ones
-   * that read each device's polls, then the ones that check its address.
-   * One kind alone needs no heading.
+   * Two kinds or more in one list are told apart under a heading each: the
+   * ones that read each device's polls, the ones that check its address,
+   * then the ones that check a URL on it (issue #9546). One kind alone
+   * needs no heading.
    */
+  const templateGroups: Array<DropdownOptionGroup> = [
+    {
+      label: translator.translateText(POLL_TEMPLATES_GROUP_TITLE) as string,
+      options: pollTemplateOptions,
+    },
+    {
+      label: translator.translateText(ADDRESS_TEMPLATES_GROUP_TITLE) as string,
+      options: addressTemplateOptions,
+    },
+    {
+      label: translator.translateText(WEB_TEMPLATES_GROUP_TITLE) as string,
+      options: webTemplateOptions,
+    },
+  ].filter((group: DropdownOptionGroup): boolean => {
+    return group.options.length > 0;
+  });
+
   const groupedTemplateOptions: Array<DropdownOption | DropdownOptionGroup> =
-    pollTemplateOptions.length > 0 && addressTemplateOptions.length > 0
-      ? [
-          {
-            label: translator.translateText(
-              POLL_TEMPLATES_GROUP_TITLE,
-            ) as string,
-            options: pollTemplateOptions,
-          },
-          {
-            label: translator.translateText(
-              ADDRESS_TEMPLATES_GROUP_TITLE,
-            ) as string,
-            options: addressTemplateOptions,
-          },
-        ]
-      : templateOptions;
+    templateGroups.length > 1 ? templateGroups : templateOptions;
 
   const selectedTemplateOption: DropdownOption | undefined = props.template
     ? templateOptions.find((option: DropdownOption): boolean => {
@@ -719,7 +786,7 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
         <Dropdown
           id="discovery-import-template"
           dataTestId="discovery-import-template"
-          ariaLabel={translator.translateText("Monitor template")}
+          ariaLabel="Monitor template"
           options={groupedTemplateOptions}
           value={selectedTemplateOption}
           isClearable={false}
@@ -737,15 +804,29 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
           }}
         />
       </div>
-      {props.template && (
-        <TemplatePreview
-          key={getTemplateChoiceValue(props.template)}
-          template={props.template}
-          facts={facts}
-          outcome={outcome}
-          pollingIntervalInMinutes={settings.pollingIntervalInMinutes}
-          probeName={props.probeName}
+      {/*
+       * A template no device's monitor can be made from - a web template
+       * whose URL has no host an address can take - says what to change
+       * in place of what it would raise; Import waits until it is changed.
+       */}
+      {props.template?.unusableReason ? (
+        <Alert
+          type={AlertType.DANGER}
+          title={props.template.unusableReason}
+          dataTestId="discovery-import-template-unusable"
         />
+      ) : (
+        props.template && (
+          <TemplatePreview
+            key={getTemplateChoiceValue(props.template)}
+            template={props.template}
+            facts={facts}
+            outcome={outcome}
+            pollingIntervalInMinutes={settings.pollingIntervalInMinutes}
+            probeName={props.probeName}
+            source={props.source}
+          />
+        )
       )}
     </div>
   );
@@ -756,20 +837,28 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
       data-testid="discovery-import-monitoring-step"
     >
       <div className="space-y-6">
-        <section className="space-y-4">
+        {props.leadSection}
+        <section
+          className={`space-y-4 ${isOnlyExistingDevices ? "hidden" : ""}`}
+          data-testid="discovery-import-polling"
+        >
           <div>
             <h4 className="text-sm font-semibold text-gray-900">
               {translator.translateText("How often they are checked")}
             </h4>
             <p className="mt-0.5 text-sm text-gray-500">
-              {props.probeName
-                ? translator.translateTemplate(
-                    "{{probe}}, the probe that ran the scan, pings every device on this schedule and walks the ones that answered SNMP for interfaces, inventory and health. You can change it on each device later.",
-                    { probe: props.probeName },
+              {props.source === DiscoveryImportSource.DiscoveredDevices
+                ? translator.translateText(
+                    "The probe of the switch that saw each device pings it on this schedule, and walks it for interfaces, inventory and health when it has SNMP credentials. You can change it on each device later.",
                   )
-                : translator.translateText(
-                    "The probe that ran the scan pings every device on this schedule and walks the ones that answered SNMP for interfaces, inventory and health. You can change it on each device later.",
-                  )}
+                : props.probeName
+                  ? translator.translateTemplate(
+                      "{{probe}}, the probe that ran the scan, pings every device on this schedule and walks the ones that answered SNMP for interfaces, inventory and health. You can change it on each device later.",
+                      { probe: props.probeName },
+                    )
+                  : translator.translateText(
+                      "The probe that ran the scan pings every device on this schedule and walks the ones that answered SNMP for interfaces, inventory and health. You can change it on each device later.",
+                    )}
             </p>
           </div>
           <div className="max-w-xs">
@@ -781,7 +870,7 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
             <Dropdown
               id="discovery-import-interval"
               dataTestId="discovery-import-interval"
-              ariaLabel={translator.translateText("Check every")}
+              ariaLabel="Check every"
               isClearable={false}
               disabled={props.isDisabled}
               options={getPollingIntervalOptions()}
@@ -877,6 +966,8 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
                   }
                   isLocked={props.isDisabled}
                   lockedReason={choiceLockedReason}
+                  // Each of its reasons is worded above, in the reader's words.
+                  isLockedReasonTranslated={true}
                   options={[
                     {
                       value: DiscoveryImportAlerting.None,
@@ -921,16 +1012,74 @@ const DiscoveryImportMonitoringStep: FunctionComponent<
             </>
           )}
         </section>
+        {props.trailingSection}
       </div>
 
       <OutcomeSummary
         outcome={outcome}
         monitorRoom={facts?.monitorRoom ?? null}
         canPickMonitors={!choiceLockedReason}
+        source={props.source}
       />
     </div>
   );
 };
+
+/*
+ * What the summary says about the devices already added that were picked to
+ * get a monitor (issues #9544, #9675): that each gets the template's monitor
+ * - or, with no monitor asked for, that there is nothing to give them. The
+ * Discovered Devices list has no step to go back to for new hosts, so it is
+ * told only to pick a template.
+ */
+export function getExistingDeviceOutcomeLine(
+  translator: Translator,
+  outcome: DiscoveryImportOutcome,
+  source?: DiscoveryImportSource | undefined,
+): { key: string; text: string; tone?: "warning" } | null {
+  if (outcome.existingDeviceCount === 0) {
+    return null;
+  }
+
+  if (outcome.template) {
+    return {
+      key: "existing",
+      text: translator.translatePlural(
+        {
+          one: "{{count}} device already added gets a monitor from “{{template}}”. Nothing else about it changes.",
+          other:
+            "{{count}} devices already added each get a monitor from “{{template}}”. Nothing else about them changes.",
+        },
+        outcome.existingDeviceCount,
+        {
+          count: translator.formatNumber(outcome.existingDeviceCount),
+          template: getTemplateChoiceName(translator, outcome.template),
+        },
+      ),
+    };
+  }
+
+  return {
+    key: "existing",
+    tone: "warning",
+    text:
+      outcome.hostCount === 0
+        ? (translator.translateText(
+            source === DiscoveryImportSource.DiscoveredDevices
+              ? EXISTING_DISCOVERED_DEVICES_NEED_A_TEMPLATE
+              : EXISTING_DEVICES_NEED_A_TEMPLATE,
+          ) as string)
+        : translator.translatePlural(
+            {
+              one: "{{count}} device you picked is already added, and gets nothing without a monitor template.",
+              other:
+                "{{count}} devices you picked are already added, and get nothing without a monitor template.",
+            },
+            outcome.existingDeviceCount,
+            { count: translator.formatNumber(outcome.existingDeviceCount) },
+          ),
+  };
+}
 
 const PolicyNote: FunctionComponent<{
   coveringPolicyNames: Array<string>;
@@ -977,33 +1126,26 @@ const PolicyNote: FunctionComponent<{
  * "What this import does": the outcome, in sentences, from the same data
  * the import is sent with.
  */
-export const OutcomeSummary: FunctionComponent<{
-  outcome: DiscoveryImportOutcome;
-  monitorRoom: number | null;
-  /*
-   * Whether "A monitor for each device" can be picked at all. When it
-   * cannot - the plan has no room, or the reader may not create monitors -
-   * the summary does not suggest picking a template.
-   */
-  canPickMonitors?: boolean | undefined;
-}> = (props: {
-  outcome: DiscoveryImportOutcome;
-  monitorRoom: number | null;
-  canPickMonitors?: boolean | undefined;
-}): ReactElement => {
-  const translator: Translator = useTranslator();
-  const outcome: DiscoveryImportOutcome = props.outcome;
-
-  const lines: Array<{ key: string; text: string; tone?: "warning" }> = [];
+/*
+ * The summary's lines for devices from the Discovered Devices list (issue
+ * #5775). They answered nothing yet - a switch saw them - so they are
+ * walked with the credentials picked for them, or pinged, and walked with
+ * their site's credentials where the site has some.
+ */
+export function getDiscoveredDeviceOutcomeLines(
+  translator: Translator,
+  outcome: DiscoveryImportOutcome,
+): Array<{ key: string; text: string }> {
+  const lines: Array<{ key: string; text: string }> = [];
 
   if (outcome.snmpHostCount > 0) {
     lines.push({
       key: "snmp",
       text: translator.translatePlural(
         {
-          one: "{{count}} device answered SNMP: it is walked every {{minutes}} min for interfaces, inventory and health, with the credentials that answered it.",
+          one: "{{count}} device is walked every {{minutes}} min for interfaces, inventory and health, with the SNMP credentials you picked.",
           other:
-            "{{count}} devices answered SNMP: they are walked every {{minutes}} min for interfaces, inventory and health, with the credentials that answered them.",
+            "{{count}} devices are walked every {{minutes}} min for interfaces, inventory and health, with the SNMP credentials you picked.",
         },
         outcome.snmpHostCount,
         {
@@ -1019,9 +1161,9 @@ export const OutcomeSummary: FunctionComponent<{
       key: "ping",
       text: translator.translatePlural(
         {
-          one: "{{count}} device answered ping only: it is pinged every {{minutes}} min. Add SNMP credentials later to walk it too.",
+          one: "{{count}} device is pinged every {{minutes}} min. In a site with SNMP credentials, it is walked with them too.",
           other:
-            "{{count}} devices answered ping only: they are pinged every {{minutes}} min. Add SNMP credentials later to walk them too.",
+            "{{count}} devices are pinged every {{minutes}} min. Those in a site with SNMP credentials are walked with them too.",
         },
         outcome.pingOnlyHostCount,
         {
@@ -1032,6 +1174,71 @@ export const OutcomeSummary: FunctionComponent<{
     });
   }
 
+  return lines;
+}
+
+export const OutcomeSummary: FunctionComponent<{
+  outcome: DiscoveryImportOutcome;
+  monitorRoom: number | null;
+  /*
+   * Whether "A monitor for each device" can be picked at all. When it
+   * cannot - the plan has no room, or the reader may not create monitors -
+   * the summary does not suggest picking a template.
+   */
+  canPickMonitors?: boolean | undefined;
+  source?: DiscoveryImportSource | undefined;
+}> = (props: {
+  outcome: DiscoveryImportOutcome;
+  monitorRoom: number | null;
+  canPickMonitors?: boolean | undefined;
+  source?: DiscoveryImportSource | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const outcome: DiscoveryImportOutcome = props.outcome;
+
+  const lines: Array<{ key: string; text: string; tone?: "warning" }> = [];
+
+  // The Discovered Devices list's devices answered nothing yet.
+  if (props.source === DiscoveryImportSource.DiscoveredDevices) {
+    lines.push(...getDiscoveredDeviceOutcomeLines(translator, outcome));
+  } else {
+    if (outcome.snmpHostCount > 0) {
+      lines.push({
+        key: "snmp",
+        text: translator.translatePlural(
+          {
+            one: "{{count}} device answered SNMP: it is walked every {{minutes}} min for interfaces, inventory and health, with the credentials that answered it.",
+            other:
+              "{{count}} devices answered SNMP: they are walked every {{minutes}} min for interfaces, inventory and health, with the credentials that answered them.",
+          },
+          outcome.snmpHostCount,
+          {
+            count: translator.formatNumber(outcome.snmpHostCount),
+            minutes: outcome.pollingIntervalInMinutes,
+          },
+        ),
+      });
+    }
+
+    if (outcome.pingOnlyHostCount > 0) {
+      lines.push({
+        key: "ping",
+        text: translator.translatePlural(
+          {
+            one: "{{count}} device answered ping only: it is pinged every {{minutes}} min. Add SNMP credentials later to walk it too.",
+            other:
+              "{{count}} devices answered ping only: they are pinged every {{minutes}} min. Add SNMP credentials later to walk them too.",
+          },
+          outcome.pingOnlyHostCount,
+          {
+            count: translator.formatNumber(outcome.pingOnlyHostCount),
+            minutes: outcome.pollingIntervalInMinutes,
+          },
+        ),
+      });
+    }
+  }
+
   if (outcome.appliesVendorTemplates) {
     lines.push({
       key: "vendor",
@@ -1039,6 +1246,14 @@ export const OutcomeSummary: FunctionComponent<{
         "SNMP devices get their vendor's health template on their first poll.",
       ) as string,
     });
+  }
+
+  // The devices already added that were picked to get a monitor (#9544).
+  const existingLine: { key: string; text: string; tone?: "warning" } | null =
+    getExistingDeviceOutcomeLine(translator, outcome, props.source);
+
+  if (existingLine) {
+    lines.push(existingLine);
   }
 
   if (outcome.template && outcome.monitorCount > 0) {
@@ -1135,7 +1350,11 @@ export const OutcomeSummary: FunctionComponent<{
         },
       ),
     });
-  } else {
+  } else if (outcome.hostCount > 0) {
+    /*
+     * Said of the new devices: devices already added that get nothing have
+     * their own line above.
+     */
     lines.push({
       key: "nobody",
       tone: "warning",
@@ -1163,11 +1382,33 @@ export const OutcomeSummary: FunctionComponent<{
         className="mt-1 text-2xl font-semibold text-gray-900"
         data-testid="discovery-import-outcome-count"
       >
-        {translator.translatePlural(
-          { one: "{{count}} device", other: "{{count}} devices" },
-          outcome.hostCount,
-          { count: translator.formatNumber(outcome.hostCount) },
-        )}
+        {/*
+         * New devices, and - when devices already added were picked to get
+         * a monitor (#9544) - told apart from them: "3 new devices", or
+         * "2 devices already added" when there are no new ones.
+         */}
+        {outcome.existingDeviceCount === 0
+          ? translator.translatePlural(
+              { one: "{{count}} device", other: "{{count}} devices" },
+              outcome.hostCount,
+              { count: translator.formatNumber(outcome.hostCount) },
+            )
+          : outcome.hostCount > 0
+            ? translator.translatePlural(
+                { one: "{{count}} new device", other: "{{count}} new devices" },
+                outcome.hostCount,
+                { count: translator.formatNumber(outcome.hostCount) },
+              )
+            : translator.translatePlural(
+                {
+                  one: "{{count}} device already added",
+                  other: "{{count}} devices already added",
+                },
+                outcome.existingDeviceCount,
+                {
+                  count: translator.formatNumber(outcome.existingDeviceCount),
+                },
+              )}
       </p>
       <ul className="mt-3 space-y-2.5">
         {lines.map((line: { key: string; text: string; tone?: "warning" }) => {

@@ -40,6 +40,12 @@ import WorkspaceCommands, {
 import SlackProjectChoice, {
   SlackProjectChoiceKind,
 } from "../SlackProjectChoice";
+import WorkspacePublicNoteApproval from "../../WorkspacePublicNoteApproval";
+import WorkspaceSecurityPlaybookApproval from "../../WorkspaceSecurityPlaybookApproval";
+import SlackOrganization from "../SlackOrganization";
+import SlackRequestWorkspaceUtil, {
+  SlackRequestWorkspace,
+} from "../SlackRequestWorkspace";
 
 // The forms whose value is the channel they were opened in.
 const NEW_RECORD_FORMS: ReadonlyArray<SlackActionType> = [
@@ -109,10 +115,27 @@ export interface SlackRequest {
   // The Slack workspace the press was made in.
   slackTeamId?: string | undefined;
   /*
+   * The workspace and, in a Slack Enterprise organization, the organization
+   * (SlackRequestWorkspace): what the projects it can be about are connected
+   * under.
+   */
+  slackWorkspace?: SlackRequestWorkspace | undefined;
+  /*
    * The channel the press was made in - for a form's submission, the one
    * the form was opened from (SlackModalMetadata).
    */
   slackChannelId?: string | undefined;
+  /*
+   * The workspace that channel is in, when the project's connection to a
+   * whole Slack Enterprise organization knows the channel
+   * (SlackOrganization.getWorkspaceIdOfKnownChannel). A press made for that
+   * installation names the person's own workspace (user.team_id), which
+   * need not be the channel's: "Back to Slack" opens the channel in this one.
+   * For a channel OneUptime does not know, Slack is asked for its workspace
+   * once the person has connected their account, never while the press
+   * waits for its answer (SlackOrganization.getWorkspaceIdToOpenChannelIn).
+   */
+  slackChannelTeamId?: string | undefined;
   // The thread the press was made in, when it was in one.
   slackThreadTs?: string | undefined;
   slackMessageId?: string | undefined;
@@ -294,9 +317,17 @@ export default class SlackAuthAction {
     let slackUserId: string | undefined = (
       (payload as JSONObject)["user"] as JSONObject
     )?.["id"] as string;
-    let slackTeamId: string | undefined = (
-      (payload as JSONObject)["team"] as JSONObject
-    )?.["id"] as string;
+
+    /*
+     * The workspace it was made in and, in a Slack Enterprise organization,
+     * the organization: a project connected to the whole organization is
+     * connected under the organization's id, and Slack leaves `team` empty
+     * on a press made for that installation (SlackRequestWorkspace).
+     */
+    const slackWorkspace: SlackRequestWorkspace =
+      SlackRequestWorkspaceUtil.read(payload);
+
+    const slackTeamId: string | undefined = slackWorkspace.teamId || undefined;
 
     /*
      * if there are no actions then return. A form's select that asks for
@@ -410,10 +441,6 @@ export default class SlackAuthAction {
       slackUsername = payload["user_name"] as string;
     }
 
-    if (payload["team_id"]) {
-      slackTeamId = payload["team_id"] as string;
-    }
-
     const triggerId: string | undefined = payload?.["trigger_id"] as string;
 
     const view: JSONObject | undefined =
@@ -492,6 +519,29 @@ export default class SlackAuthAction {
     }
 
     /*
+     * Approve or Reject on a public note's approval message names the
+     * project its message was signed for (WorkspacePublicNoteApproval), as a
+     * form names the project it was drawn for: in a workspace connected to
+     * more than one, the press is read there. Its direct message is no
+     * record's channel, and the person may be in several of the projects.
+     */
+    if (!drawnForProjectId) {
+      drawnForProjectId =
+        WorkspacePublicNoteApproval.getSignedProjectId(actions);
+    }
+
+    /*
+     * The same for Approve, Approve Some… and Reject on a playbook step's
+     * approval message (WorkspaceSecurityPlaybookApproval): in a channel
+     * of no one project, or a direct message, its value names the project
+     * it was signed for.
+     */
+    if (!drawnForProjectId) {
+      drawnForProjectId =
+        WorkspaceSecurityPlaybookApproval.getSignedProjectId(actions);
+    }
+
+    /*
      * A slash command: /oneuptime and its words, or an older app's
      * /incident or /maintenance (SlackCommandParser), as the action it asks
      * for - the New Incident form with its title, say.
@@ -543,7 +593,7 @@ export default class SlackAuthAction {
     const resolution: WorkspaceProjectResolution =
       await WorkspaceProjectResolver.resolve({
         workspaceType: WorkspaceType.Slack,
-        workspaceId: slackTeamId || "",
+        workspaceId: SlackRequestWorkspaceUtil.getConnectionIds(slackWorkspace),
         clues: {
           recordIds: actions.map((action: SlackAction): string | undefined => {
             return action.actionValue;
@@ -580,6 +630,7 @@ export default class SlackAuthAction {
             : undefined,
         projectAuthToken: firstConnection.authToken || undefined,
         slackTeamId: slackTeamId,
+        slackWorkspace: slackWorkspace,
         slackChannelId: slackChannelId,
         slackThreadTs: slackThreadTs,
         slackUsername: slackUsername,
@@ -650,6 +701,12 @@ export default class SlackAuthAction {
       projectAuth.miscData as SlackMiscData
     )?.botUserId;
 
+    const slackChannelTeamId: string | undefined =
+      SlackOrganization.getWorkspaceIdOfKnownChannel({
+        projectAuth: projectAuth,
+        channelId: slackChannelId,
+      });
+
     let userId: ObjectID | undefined = userAuth?.userId;
 
     /*
@@ -690,7 +747,9 @@ export default class SlackAuthAction {
       userAuthToken: userId ? userAuth?.authToken : undefined,
       botUserId: botUserId,
       slackTeamId: slackTeamId,
+      slackWorkspace: slackWorkspace,
       slackChannelId: slackChannelId,
+      ...(slackChannelTeamId ? { slackChannelTeamId: slackChannelTeamId } : {}),
       slackThreadTs: slackThreadTs,
       slackUsername: slackUsername,
       slackMessageId: slackMessageId,
@@ -789,7 +848,7 @@ export default class SlackAuthAction {
           const delivery: SlackAnswerDelivery | null =
             await SlackProjectChoice.offer({
               place: place,
-              teamId: slackRequest.slackTeamId,
+              teamId: SlackRequestWorkspaceUtil.getScopeIdOf(slackRequest),
               slackUserId: slackRequest.slackUserId,
               resolution: refusal.resolution,
               request: {
@@ -836,6 +895,8 @@ export default class SlackAuthAction {
         projectId: refusal.projectId,
         place: place,
         slackTeamId: slackRequest.slackTeamId,
+        slackChannelTeamId: slackRequest.slackChannelTeamId,
+        slackWorkspace: slackRequest.slackWorkspace,
         description: SlackConnectPrompt.describe({
           actionType: refusal.action.actionType,
           actionValue: refusal.action.actionValue,

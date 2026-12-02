@@ -112,9 +112,9 @@ jest.mock(
   },
 );
 jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MetricMonitor/MetricMonitorPreview",
+  "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MetricMonitor/MonitorMetricsCard",
   () => {
-    return stubModule("MetricMonitorPreview");
+    return stubModule("MonitorMetricsCard");
   },
 );
 jest.mock(
@@ -622,6 +622,35 @@ function itemRequests(): Array<ItemRequest> {
   });
 }
 
+/*
+ * The page's reads of the monitor's row, without the one-off reads its cards
+ * make beside it: an Incoming Request monitor's connection and setup cards
+ * read whether the project requires a secret and when this monitor last got
+ * a request without one (useIncomingRequestSecretStatus, #8498).
+ */
+function rowRequests(): Array<ItemRequest> {
+  return itemRequests().filter((request: ItemRequest): boolean => {
+    return request.modelType === Monitor && "monitorType" in request.select;
+  });
+}
+
+// The cards' read of when this monitor last got a request without a secret.
+function withoutSecretRequests(): Array<ItemRequest> {
+  return itemRequests().filter((request: ItemRequest): boolean => {
+    return "incomingRequestWithoutSecretAt" in request.select;
+  });
+}
+
+/*
+ * The hero's read of why a status that is not operational holds: the
+ * current status event's root cause (useMonitorStatusCause, #9592).
+ */
+function statusCauseRequests(): Array<ItemRequest> {
+  return itemRequests().filter((request: ItemRequest): boolean => {
+    return request.modelType === MonitorStatusTimeline;
+  });
+}
+
 function apiGetUrls(route: string): Array<string> {
   return apiGetSpy.mock.calls
     .map((call: Array<unknown>) => {
@@ -1109,6 +1138,76 @@ describe("Monitor overview page: layout", () => {
     );
   });
 
+  /*
+   * Issue #5759: a metric monitor's readers came for its metrics and found
+   * them below the summary, or, on an infrastructure monitor, nowhere.
+   */
+  test("a metric monitor's metrics come first in the main column, and Refresh reads them again", async () => {
+    setUpServer({
+      id: MONITOR_A,
+      type: MonitorType.Metrics,
+      statusId: OPERATIONAL_ID,
+      stepData: {
+        metricMonitor: {
+          rollingTime: "Past 5 Minutes",
+          metricViewConfig: {
+            queryConfigs: [
+              {
+                metricAliasData: { metricVariable: "a" },
+                metricQueryData: {
+                  filterData: { metricName: "system.cpu.utilization" },
+                },
+              },
+            ],
+            formulaConfigs: [],
+          },
+        },
+      },
+      overrides: {
+        telemetryMonitorLastMonitorAt: secondsAgo(30),
+        telemetryMonitorNextMonitorAt: secondsAgo(-30),
+      },
+    });
+    server.probes = [];
+
+    await renderPage();
+
+    const card: HTMLElement = screen.getByTestId("stub-MonitorMetricsCard");
+
+    expect(isInMainColumn(card)).toBe(true);
+    expectDocumentOrder([
+      card,
+      heading("Uptime history"),
+      screen.getByTestId("stub-Summary"),
+      screen.getByTestId("stub-MonitorFeed"),
+    ]);
+    // The preview below the summary is not drawn as well.
+    expect(screen.queryByTestId("stub-MetricMonitorPreview")).toBeNull();
+
+    const props: {
+      monitorType: MonitorType;
+      monitorSteps: { data?: unknown } | undefined;
+      refreshToken: number;
+    } = latestProps("MonitorMetricsCard");
+
+    expect(props.monitorType).toBe(MonitorType.Metrics);
+    expect(props.monitorSteps?.data).toBeDefined();
+    expect(props.refreshToken).toBe(0);
+
+    const mountsBefore: Record<string, number> = { ...mountCounts };
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("monitor-overview-refresh"));
+    });
+    await flush();
+
+    // Read again in place: a new token, the same card.
+    expect(
+      latestProps<{ refreshToken: number }>("MonitorMetricsCard").refreshToken,
+    ).toBe(1);
+    expect(mountCounts).toEqual(mountsBefore);
+  });
+
   test("the stat bar sits between the hero and the grid", async () => {
     await renderPage();
 
@@ -1388,6 +1487,7 @@ const FAMILY_CASES: Array<FamilyCase> = [
     extraStub: "LogMonitorPreview",
   },
   {
+    // Issue #5759: it charts the metrics it checks, which it used not to.
     name: "an infrastructure monitor",
     monitor: {
       id: MONITOR_A,
@@ -1406,7 +1506,7 @@ const FAMILY_CASES: Array<FamilyCase> = [
     hasResponseTime: false,
     sideCard: null,
     setup: null,
-    extraStub: null,
+    extraStub: "MonitorMetricsCard",
   },
   {
     name: "a network device monitor",
@@ -1508,6 +1608,11 @@ describe.each(FAMILY_CASES)(
         ).toBe(true);
       }
 
+      // Only a metric-backed monitor charts its metrics.
+      expect(screen.queryByTestId("stub-MonitorMetricsCard") !== null).toBe(
+        familyCase.extraStub === "MonitorMetricsCard",
+      );
+
       // Every family gets the feed, open work, recent changes and details.
       expect(screen.getByTestId("stub-MonitorFeed")).toBeInTheDocument();
       expect(heading("Open incidents & alerts")).toBeInTheDocument();
@@ -1561,7 +1666,7 @@ describe("Monitor overview page: roles", () => {
 
     const rendered: RenderResult = await renderPage();
 
-    expect(itemRequests().pop()!.select).toMatchObject({
+    expect(rowRequests().pop()!.select).toMatchObject({
       incomingRequestSecretKey: true,
     });
     expect(rendered.container.innerHTML).toContain(HEARTBEAT_SECRET);
@@ -2129,7 +2234,10 @@ describe("Monitor overview page: Change status in the hero", () => {
     const feedTokenBefore: number = latestProps<{ refreshToken: number }>(
       "MonitorFeed",
     ).refreshToken;
-    const readsBefore: number = itemRequests().length;
+    const readsBefore: number = rowRequests().length;
+
+    // Operational needs no why, so the hero has read none.
+    expect(statusCauseRequests()).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(
@@ -2159,7 +2267,13 @@ describe("Monitor overview page: Change status in the hero", () => {
      * brings the new status (a status change), which catches the feed item
      * the server writes after it records the change.
      */
-    expect(itemRequests()).toHaveLength(readsBefore + 1);
+    expect(rowRequests()).toHaveLength(readsBefore + 1);
+    // And the hero reads why it is Offline: the new status event's cause, once.
+    expect(
+      statusCauseRequests().map((request: ItemRequest): string => {
+        return request.id.toString();
+      }),
+    ).toEqual([STATUS_ROW_ID]);
     expect(refreshHeaderMock).toHaveBeenCalledTimes(1);
     expect(
       latestProps<{ refreshToken: number }>("MonitorFeed").refreshToken,
@@ -2248,7 +2362,9 @@ describe("Monitor overview page: the uptime caveat", () => {
   test("a paused probe check's windows include paused time", async () => {
     setUpServer({
       ...API_MONITOR,
-      overrides: { disableActiveMonitoring: true },
+      overrides: {
+        disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
+      },
     });
 
     await renderPage();
@@ -2259,6 +2375,30 @@ describe("Monitor overview page: the uptime caveat", () => {
       "monitor-uptime-30d",
     ]) {
       expect(tile(id)).toHaveTextContent("No downtime · includes paused time");
+    }
+  });
+
+  /*
+   * Monitoring turned off: the windows leave that time out rather than
+   * count the status it was left at (issue #6480), and say so.
+   */
+  test("a probe check with monitoring off: its windows leave that time out", async () => {
+    setUpServer({
+      ...API_MONITOR,
+      overrides: { disableActiveMonitoring: true },
+    });
+
+    await renderPage();
+
+    for (const id of [
+      "monitor-uptime-24h",
+      "monitor-uptime-7d",
+      "monitor-uptime-30d",
+    ]) {
+      expect(tile(id)).toHaveTextContent(
+        "No downtime · leaves out time with monitoring off",
+      );
+      expect(tile(id)).not.toHaveTextContent("includes paused time");
     }
   });
 });
@@ -2293,7 +2433,10 @@ describe("Monitor overview page: a history the page hides", () => {
     });
     await flush();
 
-    expect(itemRequests()).toHaveLength(7);
+    // The row on the first load, each of five polls and the Refresh.
+    expect(rowRequests()).toHaveLength(7);
+    // What the heartbeat URL says of secrets is read once for the page, not per poll.
+    expect(withoutSecretRequests()).toHaveLength(1);
     expect(apiGetUrls("/monitor/uptime-summary/")).toHaveLength(1);
 
     // The first heartbeat arrives: the history shows, and is read once.

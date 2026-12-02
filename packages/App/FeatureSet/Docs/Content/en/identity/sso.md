@@ -3,7 +3,7 @@
 Single sign-on (SSO) lets the people in your project sign in to OneUptime with your organization's identity provider (IdP), over SAML 2.0 or OpenID Connect. You manage access, passwords and multi-factor authentication in one place, and you can require SSO for everyone in the project.
 
 > [!NOTE]
-> **Edition:** SSO, including "Require SSO for login", is part of every OneUptime edition: self-hosted installations get it in the Community Edition, with no license needed. On OneUptime Cloud it is available on the **Scale** plan and above. See [Enterprise Edition](/docs/self-hosted/enterprise) for what each edition includes.
+> **Edition:** SSO, including "Require SSO to sign in", is part of every OneUptime edition: self-hosted installations get it in the Community Edition, with no license needed. On OneUptime Cloud it is available on the **Scale** plan and above. See [Enterprise Edition](/docs/self-hosted/enterprise) for what each edition includes.
 
 :::cards
 - [Set up a SAML provider](#setting-up-sso): Create it in OneUptime and give your IdP two URLs.
@@ -48,7 +48,7 @@ Each response signs someone in once. Sent again, for example by going back in th
 People who sign in for the first time join the provider's **Teams**, which decide what they can do: see [Roles and teams for SSO users](#roles-and-teams-for-sso-users).
 
 > [!NOTE]
-> On OneUptime Cloud, the first time someone signs in to the project with one of its SAML or OIDC providers, OneUptime emails them a link instead of signing them in. They open it, confirm that the project's single sign-on may sign them in, and continue to sign in. The link works for 24 hours. This happens once per project, and again if they leave the project and come back. Self-hosted installations sign people in straight away.
+> On OneUptime Cloud, the first time someone signs in to the project with one of its SAML or OIDC providers, OneUptime emails them a link instead of signing them in. They open it, confirm that the project's single sign-on may sign them in, and continue to sign in. The link works for 24 hours. This happens once per project, and again if they leave the project and come back. Someone you invite whose sign-in is managed by SSO gets no such email, whether or not they already have a OneUptime account: picking one of the project's providers on the page their invitation opens signs them in straight away, because their invitation's link has already proved the mailbox is theirs. Self-hosted installations sign people in straight away. Every sign-in that does not go straight through gets this same answer on OneUptime Cloud, whether or not the address has an account: someone with no account yet gets the email too, and their account is made when they confirm, while a blocked account or a OneUptime administrator gets no email. A self-hosted installation refuses those two with one message instead.
 
 On OneUptime Cloud, someone who joins the project through SSO takes a seat, just like someone you invite. If your plan includes a fixed number of seats and all of them are taken, new people cannot join through SSO until a seat is free.
 
@@ -79,7 +79,7 @@ You need permission to add SSO providers — **Project Owner**, **Project Admin*
    - A new provider starts switched off. Once your IdP has these two values, edit the provider and turn **Enabled** on
 
 4. **Test the provider**
-   - Open the link in the **Test Single Sign On (SSO)** card and pick the provider on the page it opens. You are sent to your identity provider's sign-in page, then back to OneUptime, signed in
+   - Open the link in the **SSO Sign-in Link** card and pick the provider on the page it opens. You are sent to your identity provider's sign-in page, then back to OneUptime, signed in
    - Once it works, you can [require SSO](#requiring-sso-for-your-project) for the project
 :::
 
@@ -127,11 +127,11 @@ Keycloak is a popular open-source identity and access management solution. You n
 4. **Adjust the client settings**
 
    - Set **Name ID Format** to `email`, and turn on **Force Name ID Format**, so Keycloak always sends the email as the Name ID
-   - On the client's **Keys** tab, turn off **Client signature required** (in **Signing keys config**): OneUptime does not sign its requests
+   - On the client's **Keys** tab, turn off **Client signature required** (in **Signing keys config**): OneUptime does not sign its sign-in requests
 
 5. **Turn the provider on and test it**
 
-   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **Test Single Sign On (SSO)** card and pick the provider. You should be sent to your Keycloak sign-in page and back to OneUptime.
+   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **SSO Sign-in Link** card and pick the provider. You should be sent to your Keycloak sign-in page and back to OneUptime.
 :::
 @tab Microsoft Entra ID
 Microsoft Entra ID (formerly Azure AD / Active Directory) is Microsoft's cloud identity service. You need a tenant that supports enterprise applications with SAML SSO, and admin access to both Entra ID and OneUptime. On OneUptime Cloud, if the Microsoft Entra application gallery lists OneUptime, add it from there: it comes with the claims OneUptime reads, and the patterns of its URLs.
@@ -182,7 +182,7 @@ Microsoft Entra ID (formerly Azure AD / Active Directory) is Microsoft's cloud i
 
 7. **Turn the provider on and test it**
 
-   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **Test Single Sign On (SSO)** card and pick the provider. You should be sent to the Microsoft sign-in page and back to OneUptime.
+   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **SSO Sign-in Link** card and pick the provider. You should be sent to the Microsoft sign-in page and back to OneUptime.
 :::
 @tab Okta
 Okta is a widely used identity platform with SAML SSO. You need an Okta organization with admin access, and admin access to OneUptime. On OneUptime Cloud, if the Okta Integration Network lists OneUptime, add it from there: it signs people in from OneUptime's **Sign in with SSO** page and from their Okta dashboard, gives them an account at their first sign-in, and asks for two IDs instead of OneUptime's URLs.
@@ -232,7 +232,7 @@ Okta is a widely used identity platform with SAML SSO. You need an Okta organiza
 
 6. **Turn the provider on and test it**
 
-   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **Test Single Sign On (SSO)** card and pick the provider. You should be sent to the Okta sign-in page and back to OneUptime.
+   In OneUptime, edit the provider and turn **Enabled** on, then open the link in the **SSO Sign-in Link** card and pick the provider. You should be sent to the Okta sign-in page and back to OneUptime.
 :::
 @tab Other
 OneUptime's SSO uses SAML 2.0 and works with any compliant identity provider:
@@ -242,7 +242,7 @@ OneUptime's SSO uses SAML 2.0 and works with any compliant identity provider:
 2. In OneUptime, create the provider with those values, and copy the **Identifier (Entity ID)** and **Reply URL (Assertion Consumer Service URL)** from the **SSO Configuration** dialog (or **View SSO Config**).
 3. In your identity provider's SAML application, set the **Assertion Consumer Service URL / Reply URL** and the **Entity ID / Audience URI** to OneUptime's values, and the **Name ID Format** to email address.
 4. The **Signature Method** (`RSA-SHA256`) and **Digest Method** (`SHA256`) are already set under **More fields**; change them only if your identity provider signs differently
-5. Turn **Enabled** on for the provider, and test it with the link in the **Test Single Sign On (SSO)** card.
+5. Turn **Enabled** on for the provider, and test it with the link in the **SSO Sign-in Link** card.
 :::
 :::
 
@@ -256,37 +256,169 @@ A project can also sign in through an OpenID Connect provider, such as Google Wo
 3. Enter a **Name** (what people see on the sign-in page), the **Issuer URL**, the **Client ID** and the **Client Secret**. You can paste the provider's discovery URL into **Issuer URL** instead.
 4. On the **Sign-in** step, **Teams** starts on your project's members team: people who sign in for the first time join these teams. Everything else is filled in under **More fields**: the **Discovery URL** (the issuer followed by `/.well-known/openid-configuration`), the **Scopes** (`openid email profile`), the `email` and `name` claim names, and a description ("Sign in with" and the name). Change them only if your provider needs it. Only teams you could invite someone to are accepted: a team that gives more access than you have is named under **Teams**.
 5. Save. The **OIDC Configuration** dialog opens with the **Redirect URI**: add it to your app's allowed redirect URIs. A new provider starts switched off, so then edit it and turn **Enabled** on.
-6. Open the link in the **Test Single Sign On (SSO)** card and pick the provider, to sign in through it before you require SSO for the project.
+6. Open the link in the **SSO Sign-in Link** card and pick the provider, to sign in through it before you require SSO for the project.
+:::
+
+## Email addresses your identity provider has not verified
+
+An OpenID Connect sign-in finds the person's OneUptime account by the email address your identity provider sends, and can create an account with that address. Some providers let people put an address on their own account without proving that it is theirs, and say so in the standard `email_verified` claim. So OneUptime signs nobody in with an address your provider says it has not verified: someone could have put another person's address on their account to sign in as them.
+
+| `email_verified` | The sign-in |
+| --- | --- |
+| `true`, or `"true"` and `1` | Goes ahead |
+| Not sent, as Microsoft Entra ID and AD FS do | Goes ahead |
+| `false`, or `"false"` and `0` | Is refused |
+| Anything else, such as `"yes"` | Is refused: OneUptime cannot tell |
+
+- The rule holds for every account, on the web and in the mobile app: one that exists, an administrator's included, and one the sign-in would create. A refused sign-in creates no account, adds nobody to a team, accepts no invitation and sends no email.
+- OneUptime reads `email_verified` where the address came from, the ID token or the userinfo endpoint, and only when the address is the `email` claim. A provider set up to send the address in another claim, such as `preferred_username` or `upn`, signs people in as before, so use a claim your people cannot change themselves.
+- The person sees "Your identity provider did not confirm your email address.", and is asked to verify their address with your identity provider, or to ask you to mark it verified there, then sign in again. The mobile app shows `provider_email_not_verified` with the same advice. When an account has the address, its projects' audit logs record the attempt as a failed sign-in.
+- SAML providers do not read `email_verified`, and nor do the OpenID Connect providers of status pages, dashboards and forms, which sign people in as their own private users.
+
+Providers that verify the addresses they send, such as Google and Okta, sign people in as before. authentik and Keycloak may need a change:
+
+:::tabs
+@tab authentik
+authentik 2025.10 and later sends `email_verified` as `false` for everyone with its default `email` scope mapping, so nobody signs in through it until you replace that mapping, as authentik's guide [Verify email addresses](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/) describes:
+
+1. In **Customization** > **Property Mappings**, click **New Property Mapping**, select **Scope Mapping** and click **Next**.
+2. Name the mapping, set **Scope name** to `email`, enter the **Expression** from the guide that matches how your people's addresses are verified, and click **Finish**.
+3. Open your application's provider, replace the default `email` mapping in **Scopes** with yours, and save the provider.
+
+Do not send `true` for every address while people can change their own address in authentik: the mapping would vouch for whatever address someone puts on their account. Releases before 2025.10 send `true` for every address, so do not let people change their own address there.
+@tab Keycloak
+Keycloak sends `email_verified` as `false` for people whose address it has not verified: people an administrator created with **Email verified** off, and people who registered or changed their address while **Verify email** was off.
+
+- To have them verify it, turn on **Verify email** in **Realm settings** > **Login** > **Email settings**. Keycloak then asks each of them to verify their address with an email the next time they sign in, so the realm needs its email server set up.
+- To vouch for one person's address yourself, turn on **Email verified** on their page in Keycloak and click **Save**.
+- For people from LDAP or Active Directory, turn on **Trust Email** in the **Advanced settings** of the provider in **User federation**. Keycloak then marks an address verified when it imports the person: turn on **Email verified** for the people it imported before.
+:::
+
+## Signing out of the identity provider too
+
+Signing out of OneUptime leaves the person signed in at the identity provider, so on a shared computer, such as a NOC screen or a kiosk, the next person who picks the provider on the sign-in page gets in as the one who left. Turn on **Sign Out of the Identity Provider Too** under **More fields**, on a SAML or an OIDC provider, to end the provider's session as well when someone signs out of OneUptime. It is off by default: on a personal laptop it would also sign the person out of every other app that uses the provider. It applies to people who sign in with a browser after it is turned on; the mobile app signs out of OneUptime alone.
+
+:::tabs
+@tab SAML
+Enter your identity provider's sign-out URL as the provider's **Sign Out URL**, under **More fields**: the switch cannot be turned on without it. Then give your identity provider the **Single Logout URL** from the **SSO Configuration** dialog, and the certificate OneUptime signs its sign-out requests with, from **Download Signing Certificate** in the same dialog.
+
+| Identity provider | Sign Out URL | Where the Single Logout URL and the certificate go |
+| --- | --- | --- |
+| Okta | **Identity Provider Single Logout URL**, in **View SAML setup instructions** on the **Sign On** tab | On the **General** tab, edit **SAML Settings**, click **Show Advanced Settings** and select **Allow application to initiate Single Logout**. Set **Single Logout URL** to the Single Logout URL and **SP Issuer** to the Identifier (Entity ID), and upload the certificate as the **Signature Certificate**. |
+| Microsoft Entra ID | **Logout URL**, in **Set up OneUptime** | In **Basic SAML Configuration**, set **Logout Url (Optional)** to the Single Logout URL. Entra ID needs no certificate. |
+| Keycloak | The realm's SAML endpoint, the same as the Sign On URL | On the client's **Advanced** tab, set **Logout Service Redirect Binding URL** to the Single Logout URL. Keep **Front channel logout** on. Keycloak needs no certificate while **Client signature required** is off, as set up above. |
+
+After a sign-out there, the identity provider sends the browser back to the Single Logout URL, which opens the sign-in page, or says that the identity provider did not confirm the sign-out. When the person signs out at the identity provider, or of another app that uses it, an identity provider that sends sign-out requests to its apps, as Keycloak and Microsoft Entra ID do, signs them out of OneUptime too. OneUptime takes only a request the identity provider signed.
+@tab OpenID Connect
+The browser goes to the provider's own sign-out once OneUptime has signed it out, and the provider sends it back to the OneUptime sign-in page. Register that page with your provider: the **OIDC Configuration** dialog shows it as the sign-out redirect URI, which providers call a post-logout redirect URI. A provider whose discovery document names no `end_session_endpoint`, such as Google, cannot turn it on.
+
+| Identity provider | Where to register the sign-out redirect URI |
+| --- | --- |
+| Okta | On the app integration's **General** tab, click **Edit** in **General Settings** and add it to **Sign-out redirect URIs**. |
+| Microsoft Entra ID | In the app registration's **Authentication**, add it to the **Redirect URIs** of the **Web** platform. The **Front-channel logout URL** is another setting, which OneUptime does not use. |
+| Auth0 | In the application's **Settings**, add it to **Allowed Logout URLs**. A tenant created before 14 November 2023 also needs **RP-Initiated Logout End Session Endpoint Discovery** on, in its **Advanced** settings, for its discovery document to name an `end_session_endpoint`. |
+| Keycloak | In the client's settings, add it to **Valid post logout redirect URIs** (Keycloak 19 and later). |
+
+A provider that does not have it registered shows its own error page after someone signs out of OneUptime, instead of sending them back; they are signed out of OneUptime all the same.
+:::
+
+## Signing in again to confirm it's you
+
+Before someone changes how they sign in or deletes their account, OneUptime asks them to [confirm it's them](/docs/introduction/your-account#confirm-its-you). Someone who signs in only through your identity provider, with no password or passkey in OneUptime, confirms with **Sign In Again**: OneUptime sends them to the provider and asks it to have them sign in again. It counts only when the provider says they signed in at or after that moment, give or take a minute for the two clocks. A provider that signs them straight back in with a session it already has, or does not say when they signed in, confirms nothing, and they are told to ask you to change it.
+
+:::tabs
+@tab SAML
+OneUptime sends `ForceAuthn="true"`, and reads when the person signed in from the assertion's `AuthnInstant`.
+
+| Identity provider | What to set |
+| --- | --- |
+| Okta | On the **General** tab, edit **SAML Settings**, click **Show Advanced Settings** and set **Honor Force Authentication** to **Yes**. Set to **No**, Okta ignores the request. OneUptime reminds you of this beside an Okta provider. |
+| Microsoft Entra ID | Nothing: Entra ID honors the request, and its `AuthnInstant` is when the person signed in. |
+| Keycloak | Nothing: Keycloak honors the request, though 26.8.2 and earlier can skip it when the sign-in is restarted on Keycloak's sign-in page, which 26.8.3 and 27.0.0 fix. Its `AuthnInstant` is when it answers, not when the person signed in, so OneUptime cannot check that Keycloak asked them again, and says so beside the provider. Connect Keycloak through OpenID Connect for a check OneUptime makes itself. |
+| Google Workspace | Nothing to set. Google does not say whether it honors the request. Its `AuthnInstant` is when the person last signed in to Google, so someone still signed in to Google signs out of Google first. |
+@tab OpenID Connect
+OneUptime sends `prompt=login` and `max_age=0`, or `prompt=login` alone to Microsoft Entra ID, and reads when the person signed in from the ID token's `auth_time`.
+
+| Identity provider | What to set |
+| --- | --- |
+| Okta | Nothing: Okta honors both, and always sends `auth_time`. |
+| Microsoft Entra ID | In the app registration's **Token configuration**, click **Add optional claim**, choose **ID** and add `auth_time`: Entra ID sends it only as an optional claim. It honors `prompt=login`. OneUptime sends it no `max_age`, which Microsoft does not document and which was reported to make Entra ID answer with an ID token that had already expired. |
+| Keycloak | Keep the `basic` client scope on the client: it carries `auth_time`. Keycloak 25 and later give every client this scope. |
+| Google Workspace | Turn on **Session age claims** for the OAuth client, under **Google Auth Platform** > **Settings** > **Advanced Settings**; the app must be published and verified. Google takes neither request, so OneUptime asks it for `auth_time` instead, and someone still signed in to Google signs out of Google first. |
 :::
 
 ## Roles and teams for SSO users
 
-OneUptime does not map roles or groups from your identity provider. What someone can do comes from the teams they are in: a provider adds newcomers to its **Teams**, and you manage teams and their permissions in OneUptime, as [Users, Teams & Permissions](/docs/permissions/index) describes. To keep team membership in step with your identity provider, use [SCIM](/docs/identity/scim).
+OneUptime does not map roles or groups from your identity provider. What someone can do comes from the teams they are in: a provider adds newcomers to its **Teams**, and you manage teams and their permissions in OneUptime, as [Users, Teams & Permissions](/docs/permissions/index) describes. To keep team membership in step with your identity provider, use [SCIM](/docs/identity/scim). Each team someone joins when they sign in is recorded on that team's **Audit Logs** page, as a change made by the person who signed in.
 
-A provider's teams decide what people who sign in with it can do, so a provider is saved only with teams the person saving it could invite someone to. Every save checks them again: a provider whose teams give more access than you have can only be changed by someone whose access covers them, such as a project owner. Providers saved before this check keep signing people in to their teams. Anyone who may edit a provider can still switch it off, so it can be stopped at once.
+A provider's teams decide what people who sign in with it can do, so a provider is saved only with teams the person saving it could invite someone to. Every save checks them again: a provider whose teams give more access than you have can only be changed by someone whose access covers them, such as a Project Owner. Providers saved before this check keep signing people in to their teams. Anyone who may edit a provider can still switch it off, so it can be stopped at once.
+
+## Domains
+
+**Sign in with SSO** asks for an email address and offers the providers that serve the address's domain. It reads no account: an address with an account in your project and one with no account at all get the same answer, so the page says nothing about who has an account. To be offered there, a provider lists the domains it serves:
+
+1. Add your domain under **Project Settings** > **Advanced** > **Domains**, click **Verify Domain** on its row, and add the TXT record it shows to the domain's DNS. Once the record is found, the domain is verified.
+2. Edit the provider, and pick the domain under **Domains** on the **Sign-in** step. Only the project's verified domains are listed.
+
+**Sign in with SSO** then offers the provider to every address on that domain, whoever types it. The domain must match exactly: `acme.com` does not cover `eu.acme.com`, so add each domain people sign in with.
+
+Providers set up before domains existed were given their project's verified domains when OneUptime was upgraded: every domain the project had verified, unless another project had verified it too. Pick such a domain yourself if it is yours. A domain that was added but never verified was given to no provider.
+
+A provider that lists no verified domain is offered to nobody there. Its **Domains** column says **No verified domain**, and a notice above your providers names it and says what to do. While the project has no verified domain, the notice's **Verify a Domain** opens **Domains**.
+
+Someone whose email is on another domain, such as a contractor, finds no provider there either. Share your project's SSO sign-in link with them: copy it from the **SSO Sign-in Link** card under your providers. It lists the project's providers and asks for no email address, so it says nothing about who has an account. Sign-in started from your identity provider works whatever the domain, too.
 
 ## Requiring SSO for Your Project
 
-Setting up a provider does not stop anyone signing in with a password. To make SSO the only way into the project, use the **Require SSO for Login** switch on **Project Settings** > **Security** > **SSO**, under your providers:
+Setting up a provider does not stop anyone signing in with a password. To make SSO the only way into the project, use the **Require SSO to Sign In** switch on **Project Settings** > **Security** > **SSO**, under your providers:
 
 :::steps
-1. Test your provider first, with the link in the **Test Single Sign On (SSO)** card.
-2. Turn on **Require SSO for Login**. OneUptime asks before it saves anything: from then on everyone in the project, you included, has to sign in with SSO to open it, and anyone signed in with a password is locked out of the project until they sign in with SSO.
+1. Test your provider first, with the link in the **SSO Sign-in Link** card.
+2. Turn on **Require SSO to Sign In**. OneUptime asks before it saves anything: from then on everyone in the project, you included, has to sign in with SSO to open it, and anyone signed in with a password is locked out of the project until they sign in with SSO.
 3. Click **Require SSO** to confirm. The switch saves straight away; there is no separate Save button.
 :::
 
-Turning **Require SSO for Login** on needs a provider that signs people in to the project: one of its own SAML or OIDC providers that is on, or a global provider that is on and signs people in to it. Without one, OneUptime refuses, and says to turn on a provider for the project and test it first. If you pick a provider the project requires, it has to be one of those, and the same is asked when you require another provider later.
+Turning **Require SSO to Sign In** on needs a provider that signs people in to the project: one of its own SAML or OIDC providers that is on, or a global provider that is on and signs people in to it. Without one, OneUptime refuses, and says to turn on a provider for the project and test it first. If you pick a provider the project requires, it has to be one of those, and the same is asked when you require another provider later.
 
-A save that sends **Require SSO for Login** on while it is on already, or names the provider the project requires already, is checked the same way - the API, Terraform and other tools often send every setting with each save. So while the project has no provider that signs people in, or the provider it requires was turned off since, such a save is refused in the same words, whatever else it changes: turn a provider on, require another one, or turn **Require SSO for Login** off, first.
+A save that sends **Require SSO to Sign In** on while it is on already, or names the provider the project requires already, is checked the same way - the API, Terraform and other tools often send every setting with each save. So while the project has no provider that signs people in, or the provider it requires was turned off since, such a save is refused in the same words, whatever else it changes: turn a provider on, require another one, or turn **Require SSO to Sign In** off, first.
 
-A new project is held to the same rule. It has no provider of its own yet, so creating one with **Require SSO for Login** already on - only a master admin can - needs a global provider that is on and signs people in to every project, and is refused in the same words without one. Create the project, set up and test its provider, then turn the switch on.
+A new project is held to the same rule. It has no provider of its own yet, so creating one with **Require SSO to Sign In** already on - only a master admin can - needs a global provider that is on and signs people in to every project, and is refused in the same words without one. Create the project, set up and test its provider, then turn the switch on.
 
-While the whole server requires SSO (**Admin** > **Settings** > **Single Sign-On** > **Require SSO for Login**), creating any project needs such a global provider too, or nobody, its creator included, could open the project. Without one, creating a project is refused, and the message asks a server admin to turn one on. Master admins can still create projects.
+While the whole server requires SSO (**Admin** > **Settings** > **Single Sign-On** > **Require SSO to Sign In**), creating any project needs such a global provider too, or nobody, its creator included, could open the project. Without one, creating a project is refused, and the message asks a server admin to turn one on. Master admins can still create projects.
 
-Turning **Require SSO for Login** off saves as soon as you flip it and lets members back in with their password straight away - unless someone turns it on again at that very moment, when an app server can take up to a minute to follow. Project owners, project admins and members with the **Edit Project** permission can change it; anyone else sees the switch locked, with the permission they would need.
+Turning **Require SSO to Sign In** off saves as soon as you flip it and lets members back in with their password straight away - unless someone turns it on again at that very moment, when an app server can take up to a minute to follow. Project Owners, Project Admins and members with the **Edit Project** permission can change it; anyone else sees the switch locked, with the permission they would need.
 
 > [!NOTE]
-> On OneUptime Cloud, requiring SSO needs the **Scale** plan, and turning it off works on every plan. Below Scale, **Project Settings** > **Security** > **SSO** shows the plan's upsell; a project a Scale trial left requiring SSO also finds **Require SSO for Login** there, under the upsell, so it can be turned off. Turning it on again needs **Scale**.
+> On OneUptime Cloud, requiring SSO needs the **Scale** plan, and turning it off works on every plan. Below Scale, **Project Settings** > **Security** > **SSO** shows the plan's upsell; a project a Scale trial left requiring SSO also finds **Require SSO to Sign In** there, under the upsell, so it can be turned off. Turning it on again needs **Scale**.
+
+### Managing your people's sign-in with SSO
+
+Requiring SSO keeps your project's data behind your identity provider, but your people can still set a password, passkeys and two-factor authentication in OneUptime, which your project never asks for. While **Require SSO to Sign In** is on, a second switch under it, **Manage Sign-In with SSO**, stops that.
+
+Someone's sign-in is managed by SSO when every project they belong to, including any project they are invited to, requires SSO and has **Manage Sign-In with SSO** on. They then cannot set a password, a passkey, a security key, an authenticator app, backup codes or two-factor authentication, **Forgot password?** emails them no link, and their **User Profile** names their identity provider instead of offering those settings. Nothing about signing in changes: their password still signs them in to OneUptime, and your project asks for SSO as before.
+
+The rule is checked every time, so:
+
+- **Someone in a project that does not manage sign-in**: as soon as they are a member of, or invited to, a project that does not require SSO, or does not have **Manage Sign-In with SSO** on, they get their settings back, and their **User Profile** names that project as the reason. Leaving it manages their sign-in again. An account can belong to many organizations, so one organization never decides for another's projects.
+- **Projects with different providers**: someone in two projects that both manage sign-in, each with its own identity provider, is managed, and their profile names both providers.
+- **Master admins** always keep their own settings.
+- **What people set up before** is kept, unused by your project, until it is cleared: by the Project Owners (see below), or by a server admin on the person's **Authentication** page in the Admin Dashboard, with **Clear Sign-In Settings**.
+
+**Manage Sign-In with SSO** saves as soon as you flip it, deletes nothing, and turning it off gives everyone their settings back at once. Whoever can change **Require SSO to Sign In** can change it, on the same plans. With **Require SSO to Sign In** off, it is hidden and changes nothing.
+
+### Clearing what your people saved before
+
+While **Manage Sign-In with SSO** is on, the Project Owners see under it how many of the project's people still have a password or two-factor authentication saved in OneUptime. **Clear Sign-In Settings** deletes their passwords with any reset or sign-in links, passkeys, security keys, authenticator apps and backup codes, turns two-factor authentication off and ends the sessions they signed in to without SSO, after asking. It cannot be undone.
+
+An account can belong to many organizations, so you can clear only the people your organization is responsible for. Your organization is the projects you own: someone is cleared only when every project they belong to, including any project they are invited to, is one you are a **Project Owner** of and has **Manage Sign-In with SSO** on. Everyone else keeps their settings:
+
+- someone in, or invited to, a project you do not own, or one that does not manage sign-in with SSO;
+- someone only invited to your project, who has not joined it yet;
+- master admins, and you: change your own in your **User Profile**.
+
+To clear one person, open **Users**: the row of each person you may clear says **Sign-In Settings Saved**, and **Clear Sign-In Settings** in its menu clears that person alone, under the same rule, after a question that lists what goes.
+
+Each person cleared is emailed what was removed and that they sign in with SSO now, and your projects' audit logs record the clear as yours. Only a **Project Owner** can clear, signed in to the Dashboard: never with an API key. Clearing asks you to [confirm it's you](/docs/introduction/your-account#confirm-its-you) first.
 
 ## Turning a provider off or deleting it
 
@@ -304,11 +436,11 @@ Turning a SAML or OIDC provider off, or deleting it, ends the sign-ins it gave. 
 
 Changing anything else about a provider keeps everyone signed in: a new certificate or client secret, other URLs, a new name or other teams. Their sign-ins were checked when they were made, and the next sign-in uses the new settings.
 
-While the project requires SSO, OneUptime keeps a way in: you cannot turn off or delete the last provider people can sign in to the project with, counting global providers that sign people in to it, or the provider the project requires. Turn off **Require SSO for Login** first.
+While the project requires SSO, OneUptime keeps a way in: you cannot turn off or delete the last provider people can sign in to the project with, counting global providers that sign people in to it, or the provider the project requires. Turn off **Require SSO to Sign In** first.
 
 Turning a provider on lets people sign in with it straight away.
 
-When the whole server requires SSO (**Admin** > **Settings** > **Single Sign-On** > **Require SSO for Login**), every project keeps a way in the same way, even one that does not require SSO itself: turn on another provider for it first.
+When the whole server requires SSO (**Admin** > **Settings** > **Single Sign-On** > **Require SSO to Sign In**), every project keeps a way in the same way, even one that does not require SSO itself: turn on another provider for it first.
 
 Global providers are held to the same rule: a change to one, or to its attached projects, that would leave a project that requires SSO with no provider is refused, naming the project. See [Global SSO](/docs/identity/global-sso#turning-a-provider-off-or-deleting-it).
 
@@ -323,9 +455,9 @@ A SAML or OIDC provider a project still has keeps signing people in after a Scal
 
 Adding a provider, changing one or turning it on again needs **Scale**. The people who can do each are the same as on Scale: turning a provider off needs permission to edit it, deleting it permission to delete it.
 
-While the project still requires SSO, its **SSO** page also shows **Require SSO for Login**: turn it off before you turn the last provider off. Until then the last provider people can sign in with cannot be turned off or deleted, so nobody is locked out of the project.
+While the project still requires SSO, its **SSO** page also shows **Require SSO to Sign In**: turn it off before you turn the last provider off. Until then the last provider people can sign in with cannot be turned off or deleted, so nobody is locked out of the project.
 
-A status page's **SSO** and **OIDC** pages list its own providers the same way. While the status page still requires SSO, both pages also show **Require SSO for Login**: turn it off before you turn its providers off, or its private users cannot sign in at all.
+A status page's **Single Sign-On** page lists its own providers the same way, on its **SAML** and **OIDC** tabs. While the status page still requires SSO, both tabs also show **Require SSO to Sign In**: turn it off before you turn its providers off, or its private users cannot sign in at all.
 
 ## Troubleshooting
 
@@ -359,6 +491,10 @@ Each response from your IdP signs someone in once. Going back in the browser aft
 
 :::details "This account is linked to someone else."
 Microsoft Entra ID signed someone in with the email address of an account that is linked, through this provider, to another object ID: another person holds the address in Entra ID now, or the person's Entra ID account was created again. OneUptime refuses the sign-in, so whoever holds the address next cannot use the account. If the account is the person's, remove them from the project and add them back: their next sign-in links the account to their new object ID.
+:::
+
+:::details "Your identity provider did not confirm your email address."
+Your OpenID Connect provider sent `email_verified` as `false`, or as something that is neither true nor false, so OneUptime signed nobody in. Have the address verified at your identity provider, or mark it verified there, and sign in again. [Email addresses your identity provider has not verified](#email-addresses-your-identity-provider-has-not-verified) says what to change in authentik and Keycloak.
 :::
 
 :::details Sign-in fails with a signature or certificate error

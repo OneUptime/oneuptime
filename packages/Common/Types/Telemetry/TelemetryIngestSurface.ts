@@ -19,6 +19,11 @@ enum TelemetryIngestSurface {
   OtelProfiles = "otel-profiles",
   SessionReplay = "session-replay",
   SourceMap = "source-map",
+  /*
+   * An iOS app's dSYMs, uploaded after a build by CI or the CLI (POST
+   * /dsyms/v1/upload, #9922). Server keys only: a build's, never a page's.
+   */
+  Dsym = "dsym",
   Syslog = "syslog",
   Fluent = "fluent",
   /*
@@ -44,6 +49,32 @@ enum TelemetryIngestSurface {
    */
   SyncWebhooks = "sync-webhooks",
   SecurityEvents = "security-events",
+  /*
+   * The compatible endpoints (Types/Telemetry/CompatibleIngest): other
+   * tools' protocols, turned into OTLP. Prometheus remote write
+   * (POST /prometheus/api/v1/write): a Prometheus server's or an agent's
+   * metrics. Server keys only.
+   */
+  PrometheusRemoteWrite = "prometheus-remote-write",
+  // Loki's push API (POST /loki/api/v1/push): log shippers. Server keys only.
+  Loki = "loki",
+  /*
+   * Splunk's HTTP Event Collector (POST /services/collector/...): log
+   * shippers and Splunk forwarders, logs and metric events. Server keys
+   * only.
+   */
+  SplunkHec = "splunk-hec",
+  /*
+   * The Datadog Agent's and Datadog HTTP API's intake (/datadog/api/...):
+   * logs and metrics from hosts. Server keys only.
+   */
+  Datadog = "datadog",
+  /*
+   * Sentry SDKs' envelopes and events (/sentry/api/<n>/envelope/): errors,
+   * transactions and logs. A browser key may write here - see the
+   * allowlist below.
+   */
+  Sentry = "sentry",
   Grpc = "grpc",
   Mqtt = "mqtt",
   /*
@@ -70,15 +101,24 @@ enum TelemetryIngestSurface {
   ResourceAiAgent = "resource-ai-agent",
   /*
    * The OpAMP supervisor OneUptime's host installer puts on a host
-   * (POST /opamp/v1): it reports the collector's state and receives the
-   * config the host runs. Server keys only - a page never manages a
-   * collector - and a key pinned to one service is refused there: a host's
-   * collector sends the host's telemetry, not one service's. Not an
-   * identity registration surface (below): one key serves a whole fleet,
+   * (POST /telemetry/opamp/v1, or /opamp/v1 from a host installed before
+   * the installers moved to /telemetry): it reports the collector's state
+   * and receives the config the host runs. Server keys only - a page never
+   * manages a collector - and a key pinned to one service is refused there:
+   * a host's collector sends the host's telemetry, not one service's. Not
+   * an identity registration surface (below): one key serves a whole fleet,
    * each host polling every 30 seconds, which that surfaces' default
    * requests-per-minute ceiling would refuse.
    */
   HostCollectorManagement = "host-collector-management",
+  /*
+   * The OneUptime Android agent asks for the log sessions open for its
+   * device and says what became of the ones it has, every minute
+   * (POST /telemetry/android-agent/v1/log-sessions, #9806). Server keys
+   * only: a device's agent holds a server key, and no page asks for a
+   * device's logs.
+   */
+  AndroidAgentLogSessions = "android-agent-log-sessions",
 }
 
 /*
@@ -109,15 +149,60 @@ export const IDENTITY_REGISTRATION_SURFACES: ReadonlySet<TelemetryIngestSurface>
  * "browser keys cannot reach a new endpoint" rather than "a key scraped off a
  * public page can reach it".
  *
- * The four members are exactly what a real browser agent emits: OTLP traces,
- * logs and metrics from the web SDKs, plus session replay chunks. Everything
- * else is a server-side or infrastructure pipe that no page has any business
- * calling - profiles, syslog, Fluent, Pyroscope, Kubernetes cost, gRPC, MQTT -
- * or is a build-time artifact upload (source maps) that belongs in CI with a
- * server key, not in the browser bundle, which would otherwise be able to
- * overwrite the maps used to de-obfuscate everyone else's stack traces.
+ * The members are exactly what a real browser agent emits: OTLP traces,
+ * logs and metrics from the web SDKs, session replay chunks, and Sentry's
+ * browser SDK's envelopes. Everything else is a server-side or
+ * infrastructure pipe that no page has any business calling - profiles,
+ * syslog, Fluent, Pyroscope, Kubernetes cost, gRPC, MQTT, remote write,
+ * Loki, HEC, Datadog - or is a build-time artifact upload (source maps)
+ * that belongs in CI with a server key, not in the browser bundle, which
+ * would otherwise be able to overwrite the maps used to de-obfuscate
+ * everyone else's stack traces.
+ *
+ * Sentry is here because a Sentry DSN is published by design: @sentry/browser
+ * and @sentry/react are given one in page JavaScript, exactly as the web
+ * OTLP SDKs are given a browser key. Refusing browser keys there would push
+ * teams to paste a SERVER key into their bundle instead. What an envelope
+ * can write is what a browser OTLP exporter can - errors and transactions as
+ * traces, and logs - with the key's origin allowlist and rate limit.
  */
 export const BROWSER_ALLOWED_INGEST_SURFACES: ReadonlySet<TelemetryIngestSurface> =
+  new Set<TelemetryIngestSurface>([
+    TelemetryIngestSurface.OtelTraces,
+    TelemetryIngestSurface.OtelLogs,
+    TelemetryIngestSurface.OtelMetrics,
+    TelemetryIngestSurface.SessionReplay,
+    TelemetryIngestSurface.Sentry,
+  ]);
+
+/*
+ * The only surfaces a Mobile key may write to (issue #6457): what a mobile
+ * app's OpenTelemetry SDK exports over OTLP/HTTP, and its own session
+ * replays (issue #10540), and nothing else. An ALLOWLIST for the same
+ * reason as the browser one above.
+ *
+ * Session replay is here so a React Native app ships one key, not a Mobile
+ * key for its OTLP beside a Browser key for its recordings. Only its own:
+ * the HTTP guard admits a Mobile key there only from the React Native
+ * recorder, and only for the RUM application its pinned service name names
+ * (getMobileKeySessionReplayRefusalMessage), under that application's
+ * replay policy, the key's rate limit and the Mobile key's refusals.
+ *
+ * Narrower than a Browser key's on purpose:
+ *
+ *   - OTLP over gRPC and MQTT are not here. Neither runs the per-key rate
+ *     limit (it is an HTTP guard's), and a public key without its limit is
+ *     what this key type exists to avoid. The mobile SDKs export over HTTP.
+ *   - Sentry is not here: the mobile SDKs the guides set up export OTLP,
+ *     and an envelope carries profiles too, which a Mobile key does not
+ *     send. (What a key's envelopes do write is pinned like its OTLP: they
+ *     are queued as OTLP jobs, TelemetryQueueService.addTelemetryIngestJob.)
+ *
+ * Everything else - profiles, source maps, dSYMs, syslog, security events,
+ * every agent registration and collector management surface - is a
+ * server's, and a key copied out of an app must not reach it.
+ */
+export const MOBILE_ALLOWED_INGEST_SURFACES: ReadonlySet<TelemetryIngestSurface> =
   new Set<TelemetryIngestSurface>([
     TelemetryIngestSurface.OtelTraces,
     TelemetryIngestSurface.OtelLogs,
@@ -137,6 +222,7 @@ const INGEST_SURFACE_READABLE_NAMES: Record<TelemetryIngestSurface, string> = {
   [TelemetryIngestSurface.OtelProfiles]: "OTLP profile ingest",
   [TelemetryIngestSurface.SessionReplay]: "session replay ingest",
   [TelemetryIngestSurface.SourceMap]: "source map upload",
+  [TelemetryIngestSurface.Dsym]: "dSYM upload",
   [TelemetryIngestSurface.Syslog]: "syslog ingest",
   [TelemetryIngestSurface.Fluent]: "Fluentd / Fluent Bit ingest",
   [TelemetryIngestSurface.VercelLogDrain]: "Vercel log drain ingest",
@@ -147,6 +233,11 @@ const INGEST_SURFACE_READABLE_NAMES: Record<TelemetryIngestSurface, string> = {
   [TelemetryIngestSurface.DbtArtifacts]: "dbt artifacts upload",
   [TelemetryIngestSurface.SyncWebhooks]: "Fivetran and Airbyte sync webhooks",
   [TelemetryIngestSurface.SecurityEvents]: "security event ingest",
+  [TelemetryIngestSurface.PrometheusRemoteWrite]: "Prometheus remote write",
+  [TelemetryIngestSurface.Loki]: "Loki push",
+  [TelemetryIngestSurface.SplunkHec]: "Splunk HTTP Event Collector",
+  [TelemetryIngestSurface.Datadog]: "Datadog intake",
+  [TelemetryIngestSurface.Sentry]: "Sentry ingest",
   [TelemetryIngestSurface.Grpc]: "gRPC ingest",
   [TelemetryIngestSurface.Mqtt]: "MQTT ingest",
   [TelemetryIngestSurface.KubernetesAgentRunner]:
@@ -157,6 +248,8 @@ const INGEST_SURFACE_READABLE_NAMES: Record<TelemetryIngestSurface, string> = {
     "infrastructure AI agent registration",
   [TelemetryIngestSurface.HostCollectorManagement]:
     "host collector management (OpAMP)",
+  [TelemetryIngestSurface.AndroidAgentLogSessions]:
+    "Android agent log sessions",
 };
 
 type GetIngestSurfaceReadableNameFunction = (

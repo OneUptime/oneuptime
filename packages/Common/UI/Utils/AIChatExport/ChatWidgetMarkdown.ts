@@ -6,13 +6,12 @@ import {
   AIChatWidgetSpan,
   AIChatWidgetStat,
   AIChatWidgetType,
+  isAIChatReadResourceCard,
 } from "../../../Types/AI/AIChatTypes";
-import {
-  getFactsNotInHeading,
-  ResourceCardFact,
-} from "../../../Types/AI/ResourceCardFacts";
+import { ResourceCardFact } from "../../../Types/AI/ResourceCardFacts";
 import { JSONObject } from "../../../Types/JSON";
 import { markdownTableCell } from "../../../Utils/Markdown/MarkdownTableCell";
+import { mdText } from "../../../Utils/Markdown/FeedMarkdown";
 import {
   ExportChartPoint,
   ExportChartSeries,
@@ -23,16 +22,22 @@ import {
   buildParentBySpanId,
   chartHasData,
   computeSpanDepth,
+  describeExportBucketTimezone,
   formatChartValue,
+  formatExportPointTime,
   formatStatValue,
   formatTableCell,
   formatToolArguments,
+  getExportChartBucketTimezone,
+  getExportedResourceCardFacts,
   isChartWidget,
   isEntityListWidget,
   toEntityListEntry,
   toExportChartSeries,
   totalTraceDuration,
 } from "./ChatWidgetData";
+import { getReaderNumberLocale } from "../../../Types/DateLanguage";
+import Timezone from "../../../Types/Timezone";
 
 /*
  * Renders the inline artifacts of an assistant message — widgets, tool actions
@@ -80,6 +85,9 @@ function chartToMarkdown(widget: AIChatWidget): Array<string> {
   const kind: string =
     widget.type === AIChatWidgetType.BarChart ? "Bar chart" : "Line chart";
   const lines: Array<string> = [`_${kind}_`, ""];
+  // Day buckets are named by their day where they were cut (issue #8206).
+  const bucketTimezone: Timezone | undefined =
+    getExportChartBucketTimezone(widget);
 
   /*
    * One table per series rather than a single wide table keyed by x: series
@@ -104,13 +112,19 @@ function chartToMarkdown(widget: AIChatWidget): Array<string> {
         ["left", "right"],
         item.points.map((point: ExportChartPoint) => {
           return [
-            point.date ? point.date.toLocaleString() : point.x,
+            point.date
+              ? formatExportPointTime(point.date, bucketTimezone)
+              : point.x,
             formatChartValue(point.y, widget.data.unit),
           ];
         }),
       ),
       "",
     );
+  }
+
+  if (bucketTimezone) {
+    lines.push(`_${describeExportBucketTimezone(bucketTimezone)}_`, "");
   }
 
   return lines;
@@ -167,15 +181,15 @@ function waterfallToMarkdown(widget: AIChatWidget): Array<string> {
       const indent: string = "  ".repeat(Math.min(depth, 8));
       return [
         `${indent}${span.isError ? "● " : ""}${span.name}`,
-        `${span.startOffsetMs.toLocaleString()} ms`,
-        `${span.durationMs.toLocaleString()} ms`,
+        `${span.startOffsetMs.toLocaleString(getReaderNumberLocale())} ms`,
+        `${span.durationMs.toLocaleString(getReaderNumberLocale())} ms`,
       ];
     }),
   );
 
   lines.push(
     "",
-    `_Total trace duration: ${totalDurationMs.toLocaleString()} ms._`,
+    `_Total trace duration: ${totalDurationMs.toLocaleString(getReaderNumberLocale())} ms._`,
   );
 
   if (spans.length > shown.length) {
@@ -234,7 +248,8 @@ function statCardsToMarkdown(widget: AIChatWidget): Array<string> {
 
 /*
  * A card's facts, each once: what its heading or subheading already says is
- * left out, as the card itself draws it (Types/AI/ResourceCardFacts).
+ * left out, as the card itself draws it (Types/AI/ResourceCardFacts) - and
+ * a moment written as the export writes its dates, not as ISO text.
  */
 function resourceCardToMarkdown(widget: AIChatWidget): Array<string> {
   const lines: Array<string> = [];
@@ -249,11 +264,7 @@ function resourceCardToMarkdown(widget: AIChatWidget): Array<string> {
     lines.push(widget.data.subheading);
   }
 
-  const fields: Array<ResourceCardFact> = getFactsNotInHeading({
-    heading: widget.data.heading,
-    subheading: widget.data.subheading,
-    fields: widget.data.fields,
-  });
+  const fields: Array<ResourceCardFact> = getExportedResourceCardFacts(widget);
 
   if (fields.length > 0) {
     lines.push("");
@@ -263,6 +274,65 @@ function resourceCardToMarkdown(widget: AIChatWidget): Array<string> {
   }
 
   return lines;
+}
+
+/*
+ * Whether a widget is a card a read left, with a name to head it (issue
+ * #7395). The chat draws no title over such a card - its kind and its name
+ * are its title ("MONITOR", "payments-api") - so the export heads it with
+ * its name, once, rather than "Monitor payments-api" over the same two
+ * again, as the PDF does since PR #7322 (PdfWidgets' hasHeader). A write's
+ * card, and a card saved before cards said which, keep their title: it
+ * says what was done ("Alert created").
+ */
+function isNamedReadCard(widget: AIChatWidget): boolean {
+  return (
+    widget.type === AIChatWidgetType.ResourceCard &&
+    isAIChatReadResourceCard(widget.data) &&
+    Boolean(widget.data.heading?.trim())
+  );
+}
+
+/*
+ * A read's card: its name as the heading, so the document's outline lists
+ * every card once, by what it is; its kind in italics beside its line, as
+ * the card draws the kind above the name; then its facts. The name and the
+ * line are data - a monitor's name, a status the project named - placed
+ * with mdText, so nothing in them reads as Markdown it is not, a heading
+ * least of all.
+ */
+function readCardToMarkdown(widget: AIChatWidget): string {
+  const lines: Array<string> = [
+    mdText`#### ${widget.data.heading!.trim()}`.toString(),
+    "",
+  ];
+
+  if (widget.description) {
+    lines.push(`_${widget.description}_`, "");
+  }
+
+  const kindAndLine: Array<string> = [];
+
+  if (widget.data.resourceType) {
+    kindAndLine.push(`_${widget.data.resourceType.toUpperCase()}_`);
+  }
+  if (widget.data.subheading) {
+    kindAndLine.push(mdText`${widget.data.subheading}`.toString());
+  }
+  if (kindAndLine.length > 0) {
+    lines.push(kindAndLine.join(" · "));
+  }
+
+  const fields: Array<ResourceCardFact> = getExportedResourceCardFacts(widget);
+
+  if (fields.length > 0) {
+    lines.push("");
+    for (const field of fields) {
+      lines.push(`- **${field.label}:** ${field.value}`);
+    }
+  }
+
+  return lines.join("\n").trim();
 }
 
 function widgetBodyToMarkdown(widget: AIChatWidget): Array<string> {
@@ -287,6 +357,10 @@ function widgetBodyToMarkdown(widget: AIChatWidget): Array<string> {
 }
 
 export function widgetToMarkdown(widget: AIChatWidget): string {
+  if (isNamedReadCard(widget)) {
+    return readCardToMarkdown(widget);
+  }
+
   const lines: Array<string> = [`#### ${widget.title}`, ""];
 
   if (widget.description) {
@@ -315,17 +389,22 @@ export function toolActionsToMarkdown(
 
   const lines: Array<string> = ["#### Actions", ""];
 
+  /*
+   * An action's title, line and outcome are text - a pull request's title,
+   * the files a commit names (src/__init__.py, pages/[slug].tsx) - placed
+   * with mdText, so nothing in them reads as Markdown it is not.
+   */
   for (const action of toolActions) {
-    lines.push(`- **${action.status}** — ${action.title}`);
+    lines.push(mdText`- **${action.status}** — ${action.title}`.toString());
     if (action.description) {
-      lines.push(`  - ${action.description}`);
+      lines.push(mdText`  - ${action.description}`.toString());
     }
     const args: string = formatToolArguments(action.arguments || {});
     if (args) {
       lines.push(`  - \`${args.replace(/`/g, "'")}\``);
     }
     if (action.resultSummary) {
-      lines.push(`  - _${action.resultSummary}_`);
+      lines.push(mdText`  - _${action.resultSummary}_`.toString());
     }
   }
 

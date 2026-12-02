@@ -252,6 +252,9 @@ Jede Zeile trägt einen stabilen `code`. Schlagen Sie Ihren hier nach.
 | `session-ended-idle` | 30 Minuten lang passierte auf der Seite nichts, daher endete die Sitzung — datiert auf die letzte Aktivität, nicht auf den Moment, in dem der Recorder es bemerkte (`idleForMs` sagt, wie lange das her war). Bis der Benutzer zurückkommt, wird nichts mehr hochgeladen, und Anfragen an Ihren eigenen Ursprung tragen keine Sitzungs-ID; ein offen gelassener Tab, an dem niemand sitzt, beginnt nicht jede halbe Stunde eine neue Sitzung. |
 | `recording-paused-idle` | 5 Minuten lang hat niemand eine Taste gedrückt, geklickt, die Maus bewegt, mit dem Mausrad gescrollt oder die Seite berührt, daher wurde die Aufzeichnung pausiert (`idleForMs` sagt, wie lange es her war). Bis die nächste Eingabe dieselbe Sitzung fortsetzt, wird nichts erfasst oder hochgeladen, und Anfragen an Ihren eigenen Ursprung tragen keine Sitzungs-ID — siehe [Leerlaufzeit](/docs/telemetry/session-replay#leerlaufzeit). Normal bei jedem unbeachteten Tab. |
 | `recording-resumed` | Der Benutzer kam zurück, während die Aufzeichnung pausiert war, daher wurde sie in derselben Sitzung auf einem frischen Snapshot fortgesetzt (`pausedForMs` sagt, wie lange sie pausiert war). Der Player überspringt den Abschnitt dazwischen. |
+| `recording-paused-page` | Die Seite hat die Aufzeichnung mit `OneUptimeReplay.pause()` pausiert. Bis die Seite `OneUptimeReplay.resume()` aufruft, wird nichts erfasst; Eingaben des Besuchers halten die Sitzung offen, setzen die Aufzeichnung aber nicht fort. Wenn diese Seite aufgezeichnet werden soll, suchen Sie die Stelle, an der sie `OneUptimeReplay.pause()` aufruft. |
+| `recording-resumed-page` | Die Seite hat die Aufzeichnung mit `OneUptimeReplay.resume()` fortgesetzt. Die Aufzeichnung läuft in derselben Sitzung mit einer neuen Momentaufnahme weiter oder in einer neuen Sitzung, falls die alte während der Pause geendet hat. |
+| `recording-paused-page-rule` | Die Wiedergaberichtlinie dieser Anwendung zeichnet diese Seite nicht auf (**Nur diese Seiten aufzeichnen** oder **Diese Seiten nie aufzeichnen** auf ihrer Seite **Wiedergaberichtlinie**), daher wurde die Aufzeichnung pausiert, und nichts von der Seite oder ihrer Adresse wird aufgezeichnet. Die Aufzeichnung geht in derselben Sitzung auf der nächsten Seite weiter, die die Richtlinie aufzeichnet. Wenn diese Seite aufgezeichnet werden soll, prüfen Sie diese beiden Listen. |
 | `session-rotated` | Eine neue Sitzung begann (der Benutzer kam nach 30 Minuten Inaktivität zurück, die Sitzung erreichte 4 Stunden, `identify()` nannte einen anderen Benutzer als den, dem die Sitzung gehörte — `rotationReason: "identity-change"` — oder ein anderer Tab desselben Besuchers hat zuerst eine begonnen — `rotationReason: "adopted"`). Die Aufzeichnung geht unter einer neuen ID weiter, `onSessionChange`-Listener werden informiert, und Anfragen an Ihren eigenen Ursprung tragen ab dann die neue ID. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` ist kein Array, daher wurde jeder darin eingereihte Befehl ignoriert. Es muss ein Array aus Einträgen `[command, ...arguments]` sein. |
 | `command-queue-unknown-command` | Ein eingereihter Befehlsname wurde nicht erkannt — prüfen Sie die Schreibweise anhand der [JavaScript-API](/docs/telemetry/session-replay#javascript-api). |
@@ -284,6 +287,18 @@ Diese halten fest, was Ihr eigener Code vom Recorder verlangt hat. Sie sind nüt
 | `api-revoke-consent` | `revokeConsent()` wurde aufgerufen. Alles Gepufferte wurde verworfen und das Hochladen gestoppt; der Recorder läuft nur noch in den Speicher weiter, daher setzt ein späteres `grantConsent()` mit einer neuen Sitzung fort. |
 | `api-stop` | `stop()` wurde aufgerufen. Das letzte Chunk wurde hochgeladen und die Sitzung abgeschlossen; für den Rest des Lebens der Seite wird nichts aufgezeichnet. |
 | `api-no-recorder` | Einer der obigen Aufrufe lief, während kein Recorder aktiv war — meist weil er lief, bevor das Recorder-Artefakt geladen war. Legen Sie stattdessen Einträge `[command, ...arguments]` in `window.OneUptimeReplayQueue` ab; sie werden angewendet, sobald es da ist. |
+
+### Produktanalyse-Ereignisse
+
+Diese stammen von den Ereignissen, die der Recorder neben der Aufzeichnung für die [Produktanalyse](/docs/rum/product-analytics#ereignisse-und-metriken-senden) sendet.
+
+| Code | Was er bedeutet |
+| --- | --- |
+| `analytics-started` | Die Anwendung hat Produktanalyse-Ereignisse eingeschaltet, daher sendet der Recorder den Start jeder Sitzung, ihre Seitenaufrufe und Ihre Aufrufe von `track()` und `metric()`. `userPropertyKeys` sagt, wie viele Benutzereigenschaften er aufbewahrt. |
+| `analytics-stopped` | Der Server nimmt die Ereignisse dieser Seite nicht an, daher werden von ihr keine mehr gesendet. `status` 204 bedeutet, dass die Anwendung sie oder die Sitzungswiedergabe ausgeschaltet hat, 403, dass der Ursprung der Seite nicht zugelassen ist, und 400, dass dieser Recorder einen Stapel gesendet hat, den der Server nicht lesen kann; `reason` sagt, was zutrifft. |
+| `metric-analytics-off` | `metric()` wurde aufgerufen, während die Anwendung Produktanalyse-Ereignisse ausgeschaltet hat. Nichts wurde gesendet: Schalten Sie sie unter **Analyseeinstellungen** ein. |
+| `metric-name-refused` | `metric()` hat einen Namen erhalten, den es nicht senden kann. Ein Name beginnt mit einem Buchstaben, enthält nur Buchstaben, Ziffern, `_`, `.`, `-` und `/`, ist höchstens 100 Zeichen lang und beginnt nicht mit `oneuptime.`. |
+| `metric-value-refused` | `metric()` hat einen Wert erhalten, der keine endliche Zahl ist. Nichts wurde gesendet. |
 
 ## Gar keine Anfrage im Tab „Netzwerk“
 
@@ -402,11 +417,11 @@ Eine Aufzeichnung behält die Adresse jedes Bildes und jedes Stylesheets, das de
 
 Aufzeichnungen eines Portals, die entstanden, bevor OneUptime diese Dateien bei der Wiedergabe lud — die, die die Offline-Leiste in jeder Wiedergabe zeigten —, werden jetzt ebenfalls mit ausgeblendeter Leiste abgespielt, solange das Stylesheet, das sie nennen, noch ausgeliefert wird: An einer Aufzeichnung muss sich nichts ändern.
 
-## Die RUM-Anwendung zeigt „Getrennt“
+## Die RUM-Anwendung zeigt „Kein aktueller Datenverkehr“
 
-Die Status-Pille und **Zuletzt gesehen** auf der Seite der Anwendung zeigen, wann zuletzt Telemetrie für diese Anwendung ankam. Die Sitzungswiedergabe zählt mit: Sowohl ein Recorder, der seine Richtlinie abruft, als auch ein angenommenes Chunk aktualisieren sie, daher bleibt eine nur mit dem Wiedergabe-Snippet instrumentierte Anwendung verbunden. In älteren Versionen zählte nur OpenTelemetry-RUM-Telemetrie, daher zeigte eine reine Wiedergabe-Anwendung „Getrennt“ mit einem Tage alten Zuletzt-gesehen-Wert, während ihre Recorder einwandfrei arbeiteten.
+Die Status-Pille und **Zuletzt gesehen** auf der Seite der Anwendung zeigen, wann zuletzt Telemetrie für diese Anwendung ankam. Die Sitzungswiedergabe zählt mit: Sowohl ein Recorder, der seine Richtlinie abruft, als auch ein angenommenes Chunk aktualisieren sie, daher zeigt eine nur mit dem Wiedergabe-Snippet instrumentierte Anwendung **Empfängt Daten**, solange Menschen die Website nutzen. In älteren Versionen zählte nur OpenTelemetry-RUM-Telemetrie, daher wirkte eine reine Wiedergabe-Anwendung untätig, mit einem Tage alten Zuletzt-gesehen-Wert, während ihre Recorder einwandfrei arbeiteten.
 
-„Verbunden“ bedeutet also, dass *etwas* meldet — nicht, dass alles meldet. Seitenaufrufe, Fehlerrate, p95-Dauer und Clients stammen vom OpenTelemetry-Browser-SDK, einer separaten Installation; stehen diese auf null, während Aufzeichnungen ankommen, sagt die Übersichtsseite der Anwendung das direkt.
+**Empfängt Daten** bedeutet also, dass *etwas* meldet — nicht, dass alles meldet. Seitenaufrufe, Fehlerrate, p95-Dauer und Clients stammen vom OpenTelemetry-Browser-SDK, einer separaten Installation; stehen diese auf null, während Aufzeichnungen ankommen, sagt die Übersichtsseite der Anwendung das direkt.
 
 ## RUM-Telemetrie ist getrennt
 

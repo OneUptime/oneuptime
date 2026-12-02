@@ -1,11 +1,13 @@
 # Vejledninger pr. netværksleverandør (Sophos, Extreme, Cambium)
 
-Sådan overvåger du tre almindelige miljøer fra start til slut med OneUptime: en Sophos Firewall (XGS, SFOS) med dens IPsec-tunneler, WAN-forbindelser og SD-WAN; Extreme Networks-switches (EXOS / Switch Engine og Fabric Engine / VOSS) med deres fabric; og Cambium Networks cnMatrix-switches og Enterprise Wi-Fi-access points, helt ned til hver radios kanal og sendestyrke.
+Sådan overvåger du tre almindelige miljøer fra start til slut med OneUptime: en Sophos Firewall (XGS, SFOS) med dens IPsec-tunneler, WAN-forbindelser og SD-WAN; Extreme Networks-switches (EXOS / Switch Engine og Fabric Engine / VOSS) med deres fabric; og Cambium Networks cnMatrix-switches og Enterprise Wi-Fi-access points, helt ned til hver radios kanal og sendestyrke. De dækker også SAN-switche, Brocade Fabric OS og Cisco MDS 9000, helt ned til fejlene på hver Fibre Channel-port.
 
 :::cards
 - [Sophos Firewall](#sophos-firewall-xgs-sfos): Tunneler, WAN-forbindelser, gateways og SD-WAN.
 - [Extreme Networks](#extreme-networks-exos-switch-engine-og-fabric-engine-voss): Switches, fabricen og dens hardware.
 - [Cambium Networks](#cambium-networks-enterprise-wi-fi-og-cnmatrix): Access points ned til hver radio, og cnMatrix-switches.
+- [Brocade Fabric OS](#brocade-fabric-os): Fibre Channel-porte, optikker, sensorer og fabric-hændelser.
+- [Cisco MDS 9000](#cisco-mds-9000): Fibre Channel-grænseflader, VSAN'er, slow drain og port-monitor-alarmer.
 :::
 
 ## Sådan virker det
@@ -58,13 +60,13 @@ Efter næste polling viser enhedens side **SNMP-tabeller** hver IPsec-forbindels
 
 ### Advar om hver IPsec-tunnel
 
-Klik på **Opret monitor** på enhedens side. De anbefalede advarsler omfatter **IPsec Tunnels: row unhealthy**, et kriterie **SNMP Table Row Is Unhealthy** på tabellen `ipsec_tunnels` med Row `*`: det opretter én hændelse pr. tunnel, der ikke er aktiv, opkaldt efter tunnelen, og løser hver af dem, når dens tunnel kommer tilbage.
+Klik på **Opret monitor** på enhedens side. De anbefalede advarsler omfatter **IPsec Tunnels: row unhealthy**, et kriterie **SNMP-tabelrække er usund** på tabellen `ipsec_tunnels` med Row `*`: det opretter én hændelse pr. tunnel, der ikke er aktiv, opkaldt efter tunnelen, og løser hver af dem, når dens tunnel kommer tilbage.
 
 En tunnel, som Sophos rapporterer som aktiv, har kun sine security associations oppe. For at bevise, at trafik krydser den, tilføjer du en [Ping-monitor](/docs/monitor/ping-monitor) fra en sonde på én lokation til en vært på den anden side af hver tunnel og tegner tunnelen som en lokationsforbindelse under **Netværk → Topologi → Lokationslinks** mellem de to [lokationer](/docs/monitor/network-sites), bundet til den monitor: forbindelsen på kortet får så monitorens farve.
 
 ### WAN-forbindelser
 
-- **Porttilstand.** Interface-walket måler allerede hver WAN-ports status, bits ind og ud, udnyttelse og fejl. På firewallens monitor advarer et kriterie **SNMP Interface Is Down** eller **SNMP Interface Utilization (in %)** med **Interface** sat til WAN-portens navn, eller `*` for hver port, pr. forbindelse.
+- **Porttilstand.** Interface-walket måler allerede hver WAN-ports status, bits ind og ud, udnyttelse og fejl. På firewallens monitor advarer et kriterie **SNMP-interface er nede** eller **SNMP-interfaceudnyttelse (i %)** med **Interface** sat til WAN-portens navn, eller `*` for hver port, pr. forbindelse.
 - **Stiens kvalitet.** Hver forbindelses latens, pakketab og jitter måles uden for firewallen: en Ping-monitor fra OneUptimes cloud-sonder til hver WAN-forbindelses offentlige adresse, og en Ping-monitor fra en sonde på lokationen til hver udbyders gateway. Kriterier for pakketab og jitter på de monitorer advarer pr. forbindelse, og **Netværk → Topologi → Latensmatrix** viser hver sonde mod hver monitor med ét blik.
 - **Trafik.** SFOS eksporterer NetFlow v5. Send det til sonden på UDP 2055, hvor sondens flow-collector lytter som standard, så viser enhedens side **Trafik**, hvem der taler med hvem over hver WAN-forbindelse; [Netværkstrafik](/docs/monitor/network-traffic) har detaljerne.
 
@@ -88,7 +90,7 @@ De to første står på listen under **Opret advarsel**; til den tredje åbner d
 
 ### Traps
 
-Hver Sophos-meddelelse er den samme trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), med begivenheden som tekst i `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). For at advare om én slags begivenhed kombinerer du **SNMP Trap Received (Trap OID)** Lig med `1.3.6.1.4.1.2604.5.1.8.1.1` med **SNMP Trap Varbind Value** på den varbind, Indeholder `IPSec` for eksempel. Sæt firewallens trapdestination til SNMP v2c: sondens trapmodtager tager imod v1- og v2c-traps.
+Hver Sophos-meddelelse er den samme trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), med begivenheden som tekst i `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). For at advare om én slags begivenhed kombinerer du **SNMP-trap modtaget (trap-OID)** Lig med `1.3.6.1.4.1.2604.5.1.8.1.1` med **Varbind-værdi for SNMP-trap** på den varbind, Indeholder `IPSec` for eksempel. Sæt firewallens trapdestination til SNMP v2c: sondens trapmodtager tager imod v1- og v2c-traps.
 
 ## Extreme Networks (EXOS / Switch Engine og Fabric Engine / VOSS)
 
@@ -105,7 +107,7 @@ Fabric Engine på Extremes universelle hardware (5000- og 7000-serierne) rapport
 
 ### Advarsler for fabric og hardware
 
-De anbefalede advarsler på en Fabric Engine-switch omfatter **Fabric Adjacencies (IS-IS): row unhealthy**, en hændelse pr. nabo, hvis adjacency ikke er oppe. Fabric Engine sender også en trap, når en adjacency ændres, `rcnIsisPlsbAdjStateTrap` (`1.3.6.1.4.1.2272.1.21.0.281`), og et kriterie **SNMP Trap Received (Trap OID)** på den advarer inden for sekunder, før næste polling.
+De anbefalede advarsler på en Fabric Engine-switch omfatter **Fabric Adjacencies (IS-IS): row unhealthy**, en hændelse pr. nabo, hvis adjacency ikke er oppe. Fabric Engine sender også en trap, når en adjacency ændres, `rcnIsisPlsbAdjStateTrap` (`1.3.6.1.4.1.2272.1.21.0.281`), og et kriterie **SNMP-trap modtaget (trap-OID)** på den advarer inden for sekunder, før næste polling.
 
 Strømforsyninger, blæsere, temperatursensorer og stakmedlemmer er tabeller, der erklærer deres sunde værdier, så hver får en advarsel pr. række i de anbefalede advarsler.
 
@@ -129,10 +131,10 @@ Nyttige advarsler, alle på tabellen `wifi_radios` med Row `*`, så hver radio a
 
 | Advarsel | Kriterie |
 | --- | --- |
-| En radio slukket | **SNMP Table Row Is Unhealthy**, en del af de anbefalede advarsler |
-| Sendestyrken ændret | **SNMP Table Value**, kolonnen TX Power, Ikke lig med din planlagte styrke |
-| En overfyldt radio | **SNMP Table Value**, kolonnen Clients, Større end din grænse |
-| En støjende kanal | **SNMP Table Value**, kolonnen Noise Floor, Større end `-80` |
+| En radio slukket | **SNMP-tabelrække er usund**, en del af de anbefalede advarsler |
+| Sendestyrken ændret | **SNMP-tabelværdi**, kolonnen TX Power, Ikke lig med din planlagte styrke |
+| En overfyldt radio | **SNMP-tabelværdi**, kolonnen Clients, Større end din grænse |
+| En støjende kanal | **SNMP-tabelværdi**, kolonnen Noise Floor, Større end `-80` |
 
 Hver numerisk radioværdi er også en metrik (`oneuptime.monitor.snmp.table.value`, én serie pr. radio og kolonne), så kanal, styrke og klienter kan vises i grafer over tid på et dashboard; en kanal, der bliver ved med at skifte, er DFS på arbejde.
 
@@ -145,6 +147,76 @@ Skabelonen **Cambium Networks cnMatrix** indsamler CPU, RAM, flash, temperatur o
 ### cnMaestro-alarmer
 
 cnMaestro kan sende sine alarmer, såsom et access point, der går offline, til en HTTPS-webhook. Peg den mod en [monitor for indgående forespørgsler](/docs/monitor/incoming-request-monitor) for at gøre de alarmer til OneUptime-hændelser ved siden af SNMP-dataene.
+
+## Brocade Fabric OS
+
+| Hvad du vil se | Hvor det kommer fra |
+| --- | --- |
+| Switchens tilstand, firmware, CPU og hukommelse | SNMP, med leverandørskabelonen **Brocade Fabric OS (SAN switches)** |
+| Switchens status, dens sensorer og dens udskiftelige enheder (FRU'er), række for række | Skabelonens tabeller `switch_status`, `sensors` og `frus` |
+| Hver Fibre Channel-ports type, hvorfor en nede port er nede, og dens fejl, kasserede rammer og kreditventetider pr. sekund | SW-MIB og FCMGMT-MIB, på enhedens side **Interfaces** |
+| Hver optiks modtagne og udsendte effekt, temperatur, spænding og bias-strøm | FA-EXT-MIB, på kortet **Transceivere** |
+| En nede forbindelse mellem switche, en opdelt eller omkonfigureret fabric, en zoning-ændring, en MAPS-advarsel, en ændret FRU | SNMPv3-traps |
+
+Hver switch og director med Fabric OS rapporterer et systemobjekt-ID under `1.3.6.1.4.1.1588.2.1.1`, så skabelonen gælder for dem alle og for intet andet fra Brocade: VDX- og SLX-switche beholder deres skabelon.
+
+### Opsæt SNMP på Fabric OS
+
+:::steps
+1. Tilføj en SNMPv3-bruger med godkendelse og kryptering, SHA og AES: `snmpconfig --set snmpv3` spørger om brugeren, dens protokoller og dens adgangssætninger.
+2. Slå FA-MIB til med `snmpconfig --set mibCapability`. Den indeholder hver ports 64-bit fejltællere og dens optik; uden den rapporterer en port kun sine CRC-fejl, kodningsfejl, kasserede klasse 3-rammer og kreditventetider, som 32-bit tællere.
+3. Tilføj i OneUptime switchen med dens administrationsadresse og den bruger. Med **Auto-Apply Vendor Health Template** slået til anvender den første forespørgsel skabelonen **Brocade Fabric OS (SAN switches)**; ellers anvend den fra **Vendor Health Template** på enhedens side **Indstillinger**.
+:::
+
+Enhedens side **Interfaces** markerer derefter hver Fibre Channel-port med dens type, som E-Port eller F-Port, og siger, hvorfor en nede port er nede, som `switchshow` siger det: No light, No module, Disabled. Dens kort **Fibre Channel-porte** viser pr. sekund hver ports fejl, kasserede rammer og kredittællere.
+
+En ports CRC-fejl, ugyldige transmissionsord, forbindelsesfejl og tab af synkronisering og af signal er dens fejl: **SNMP-interfacefejl (pr. sekund)** advarer om dem, og de anbefalede advarsler omfatter **Fibre Channel port errors**, ved mere end én fejl på ti sekunder. Kasserede rammer og kreditventetider er ikke fejl; advar om en af dem med **SNMP Fibre Channel-tæller (pr. sekund)**.
+
+### Virtual Fabrics
+
+Et chassis med Virtual Fabrics svarer for hver logisk switch i sin egen SNMPv3-kontekst: `VF:` og den logiske switchs fabric-ID. Tilføj én enhed pr. logisk switch, alle på chassisets administrationsadresse, og angiv for hver sin **SNMP v3-kontekst** (`VF:128`, `VF:20`); en enhed uden kontekst læser den logiske standardswitch.
+
+### Brocade-traps
+
+Fabric OS sender sine traps over SNMPv3. Tilføj med `snmpconfig --set snmpv3` sonden som trap-modtager for den bruger, OneUptime forespørger med, på UDP-port 162: sonden tager imod SNMPv3-traps fra brugerne af de enheder, den forespørger (se [SNMPv3-traps og informs](/docs/monitor/network-device-monitor#snmpv3-traps-og-informs)), og hver logisk switchs traps nævner dens kontekst, så de kun udløses på dens enhed. En opgradering af Fabric OS kan slå enkelte traps fra igen: tjek dem med `snmpconfig --show mibCapability` efter en opgradering, og slå en til igen med `snmpconfig --enable mibCapability -mib_name SW-MIB -trap_name swFCPortScn`.
+
+De anbefalede advarsler på en Brocade-switch omfatter én for hver fabric-hændelse, der betyder noget: **Inter-switch link down** (en E-Port, der går offline), **Fabric segmented**, **Fabric reconfigured**, **Zone configuration changed**, **MAPS alert** og **Field-replaceable unit changed**.
+
+## Cisco MDS 9000
+
+| Hvad du vil se | Hvor det kommer fra |
+| --- | --- |
+| CPU og hukommelse | SNMP, med leverandørskabelonen **Cisco MDS 9000 (SAN switches)** |
+| Strømforsyninger, moduler og blæserbakker, række for række | Skabelonens tabeller `power_supplies`, `modules` og `fan_trays` |
+| Hvert VSAN med dets tilstand | Skabelonens tabel `vsans` |
+| Hver fc-grænseflades type, hvorfor en nede grænseflade er nede, og dens fejl, kasserede rammer, kredittab og kreditventetider pr. sekund | CISCO-FC-FE-MIB, på enhedens side **Interfaces** |
+| Hver optiks målinger og alarmtærskler | CISCO-ENTITY-SENSOR-MIB, på kortet **Transceivere** |
+| Port-monitor-alarmer, nede forbindelser, ændringer i zoner, VSAN'er, fabric og FRU'er | Traps |
+
+En MDS deler Ciscos enterprise-nummer med alle andre Cisco-enheder, så OneUptime genkender den på dens model eller på en systembeskrivelse, der begynder med `Cisco NX-OS(tm) m9`: IOS-, IOS-XE- og Nexus-switche beholder deres Cisco-skabelon.
+
+### Opsæt SNMP på NX-OS
+
+:::steps
+1. Tilføj en SNMPv3-bruger med kun læseadgang: `snmp-server user oneuptime network-operator auth sha <auth-passphrase> priv aes-128 <priv-passphrase>`. Rollen `network-operator` læser og kan ikke ændre noget.
+2. Send traps til sonden som den bruger: `snmp-server host <probe-address> traps version 3 priv oneuptime`.
+3. Slå de traps til, der som standard er slået fra: `snmp-server enable traps zone`, `snmp-server enable traps vsan`, `snmp-server enable traps fcdomain`, `snmp-server enable traps fspf` og, for optikkerne, `snmp-server enable traps link cisco-xcvr-mon-status-chg`.
+4. Tilføj i OneUptime switchen med dens administrationsadresse og den bruger: skabelonen **Cisco MDS 9000 (SAN switches)** anvendes på samme måde.
+:::
+
+De anbefalede advarsler på en MDS omfatter **Credit loss (slow drain)** og **Timeout discards (slow drain)**, én gang pr. grænseflade: en vært eller et array, der holder op med at returnere bufferkredit, sinker hvert flow bag sig, og disse tællere viser det først.
+
+### Port-monitor-alarmer
+
+En port-monitor-politik på en MDS udløser en RMON-alarm, når en ports tæller krydser sin tærskel. De anbefalede advarsler omfatter **Port monitor alarm**, hvis advarsel nævner tælleren og grænsefladen, som "Port monitor: Credit loss rising on fc1/5". En politik, der holder øje med slow drain:
+
+```text
+port-monitor name slow-drain
+  logical-type edge
+  counter credit-loss-reco poll-interval 1 delta rising-threshold 1 event 4 falling-threshold 0 event 4
+  counter timeout-discards poll-interval 60 delta rising-threshold 200 event 4 falling-threshold 10 event 4
+port-monitor activate slow-drain
+```
 
 ## Fejlfinding
 

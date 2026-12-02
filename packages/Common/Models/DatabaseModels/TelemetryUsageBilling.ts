@@ -18,21 +18,30 @@ import ProductType from "../../Types/MeteredPlan/ProductType";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
+import {
+  PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS,
+  PROJECT_USAGE_READ_PERMISSIONS,
+} from "../../Utils/Project/ProjectBilling";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 export const DEFAULT_RETENTION_IN_DAYS: number = 15;
 
+/*
+ * Who reads a usage row: how much telemetry a resource sent on a day, and
+ * how long it is kept, are read by everyone who reads the project's
+ * telemetry; what it cost only by those who read billing (both lists:
+ * Utils/Project/ProjectBilling). A server without billing counts usage too,
+ * at no cost, so the rows are not billing data alone.
+ */
+const USAGE_READ_PERMISSIONS: ReadonlyArray<Permission> =
+  PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS;
+const COST_READ_PERMISSIONS: ReadonlyArray<Permission> =
+  PROJECT_USAGE_READ_PERMISSIONS;
+
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [],
-  read: [
-    Permission.ProjectOwner,
-    Permission.ProjectAdmin,
-    Permission.ManageProjectBilling,
-    Permission.BillingAdmin,
-    Permission.BillingMember,
-    Permission.BillingViewer,
-  ],
+  read: [...USAGE_READ_PERMISSIONS],
   delete: [],
   update: [],
 })
@@ -43,22 +52,22 @@ export const DEFAULT_RETENTION_IN_DAYS: number = 15;
   pluralName: "Telemetry Usage Billings",
   icon: IconProp.Billing,
   tableDescription:
-    "Stores historical usage billing data for your telemetry data like Logs, Metrics, Traces, and Exceptions.",
+    "How much telemetry (logs, metrics, traces and exceptions, profiles, session replays and security events) each resource of a project sent on each UTC day, how long it is kept and, where billing is on, what it cost.",
 })
+/*
+ * The usage pages read a range of days (Project Settings > Telemetry & APM >
+ * Usage, and every project at once in the Admin Dashboard), and the daily
+ * cleanup deletes the days past their retention: all by createdAt, which is
+ * the UTC day the usage is for.
+ */
+@Index(["createdAt"])
 @Entity({
   name: "TelemetryUsageBilling",
 })
 export default class TelemetryUsageBilling extends BaseModel {
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -85,14 +94,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @Index()
@@ -113,14 +115,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -140,14 +135,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -172,14 +160,7 @@ export default class TelemetryUsageBilling extends BaseModel {
       Permission.ProjectAdmin,
       Permission.ManageProjectBilling,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -199,14 +180,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -224,16 +198,44 @@ export default class TelemetryUsageBilling extends BaseModel {
   })
   public dataIngestedInGB?: Decimal = undefined;
 
+  /*
+   * How much of a Traces or Logs row's data was exceptions (issues #6356,
+   * #6590). An exception is billed with the product it was found in
+   * (ExceptionSource): Traces sum the span rows and the exceptions found in
+   * spans, Logs the log rows and the exceptions found in logs. So
+   * dataIngestedInGB keeps that sum - what the row is billed for, and the
+   * only figure its cost is worked out from - and this says how much of it
+   * the exceptions were, for the usage pages to show apart. It is never
+   * billed and never adds to anything: the exceptions are inside
+   * dataIngestedInGB already.
+   *
+   * Empty on every other product's row, and on a row counted before the
+   * exceptions were counted apart: its exceptions stay inside Traces.
+   */
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Exceptions Ingested (in GB)",
+    description:
+      "How much of the data ingested was exceptions. Set on a Traces row, which is billed for its spans and the exceptions found in them, and on a Logs row, which is billed for its log records and the exceptions found in them; empty on a row counted before exceptions were counted apart.",
+    example: 2.5,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: Decimal.getDatabaseTransformer(),
+  })
+  public exceptionDataIngestedInGB?: Decimal = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [...COST_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -274,14 +276,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -316,14 +311,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @Index()
@@ -343,14 +331,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -391,14 +372,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -426,14 +400,7 @@ export default class TelemetryUsageBilling extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
+    read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
   @TableColumn({
@@ -449,66 +416,4 @@ export default class TelemetryUsageBilling extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ManageProjectBilling,
-      Permission.BillingAdmin,
-      Permission.BillingMember,
-      Permission.BillingViewer,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

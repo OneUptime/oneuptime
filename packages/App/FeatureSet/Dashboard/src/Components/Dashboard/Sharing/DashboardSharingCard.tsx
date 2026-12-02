@@ -1,4 +1,5 @@
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import Route from "Common/Types/API/Route";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import {
@@ -25,7 +26,6 @@ import ChoiceRows, {
   ChoiceRowOption,
   getChoicePlanLeftoverText,
 } from "Common/UI/Components/ChoiceRows/ChoiceRows";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -34,6 +34,7 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { getPlanNeededToWriteColumn } from "Common/UI/Components/ModelSwitch/ModelSwitchUtil";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
@@ -48,17 +49,21 @@ import React, {
   useRef,
   useState,
 } from "react";
-import DashboardSharingCopy, {
+import {
   DASHBOARD_ACCESS_CHOICE_COPY,
   DASHBOARD_ACCESS_GATED_COLUMNS,
   DASHBOARD_EXAMPLE_DOMAIN,
   DASHBOARD_PUBLIC_LINK_TEST_ID,
   DASHBOARD_SHARING_CARD_TEST_ID,
   DASHBOARD_SHARING_CHANGE_PASSWORD_TEST_ID,
+  DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID,
+  DASHBOARD_SHARING_DIALOG_COMPATIBILITY_WARNING_TEST_ID,
   DASHBOARD_SHARING_LOCKED_TEST_ID,
   DASHBOARD_SHARING_PLAN_LEFTOVER_TEST_ID,
   DASHBOARD_SHARING_SET_PASSWORD_TEST_ID,
+  DASHBOARD_SHARING_SIGN_IN_TEST_ID,
   DashboardAccessConfirmationCopy,
+  DashboardSharingCopy,
   getDashboardAccessChoiceTestId,
   getDashboardAccessConfirmationCopy,
   getDashboardAccessSelect,
@@ -67,6 +72,12 @@ import DashboardSharingCopy, {
   getPlanNeededToComeBackToDashboardAccess,
   isDashboardPasswordRequiredInDialog,
 } from "./DashboardSharingCopy";
+import {
+  PublicDashboardIncompatibilityReason,
+  PublicDashboardIncompatibleWidget,
+  getPublicDashboardIncompatibleWidgets,
+} from "Common/Utils/Dashboard/PublicDashboardCompatibility";
+import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
 import { getPublicDashboardUrl } from "./PublicDashboardUrl";
 import { DASHBOARD_CUSTOM_DOMAINS } from "../../CustomDomain/CustomDomainKinds";
 import PublicAddresses from "../../CustomDomain/PublicAddresses";
@@ -76,9 +87,12 @@ import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface
 
 /*
  * "Who can view this dashboard", on a dashboard's Sharing page: only people
- * in this project, anyone with the link, or anyone with the link and a
- * password - one choice (see DashboardSharingCopy for why, and
- * Common/Types/Dashboard/DashboardAccess for the rule the server enforces).
+ * in this project, anyone with the link, anyone with the link and a
+ * password, or only people who sign in - one choice (see
+ * DashboardSharingCopy for why, and Common/Types/Dashboard/DashboardAccess
+ * for the rule the server enforces). Under Only people who sign in, while
+ * it is the choice: the ways to its Private Users and Single Sign-On
+ * (#10250).
  *
  * - The checked choice is what the server enforces now, read from the
  *   dashboard.
@@ -166,6 +180,9 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
   };
 
   const [state, setState] = useState<DashboardAccessState | null>(null);
+  const [incompatibleWidgets, setIncompatibleWidgets] = useState<
+    Array<PublicDashboardIncompatibleWidget>
+  >([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -210,7 +227,10 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
       const item: Dashboard | null = await ModelAPI.getItem<Dashboard>({
         modelType: Dashboard,
         id: props.dashboardId,
-        select: getDashboardAccessSelect(),
+        select: {
+          ...getDashboardAccessSelect(),
+          dashboardViewConfig: true,
+        },
       });
 
       if (read !== readRef.current) {
@@ -219,9 +239,13 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
 
       if (!item) {
         setState(null);
+        setIncompatibleWidgets([]);
         setError(translate(DashboardSharingCopy.notFound));
       } else {
         setState(getDashboardAccessState(item));
+        setIncompatibleWidgets(
+          getPublicDashboardIncompatibleWidgets(item.dashboardViewConfig),
+        );
       }
     } catch (err) {
       if (read !== readRef.current) {
@@ -229,6 +253,7 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
       }
 
       setState(null);
+      setIncompatibleWidgets([]);
       setError(API.getFriendlyMessage(err));
     }
 
@@ -332,6 +357,53 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * Under Only people who sign in, while it is the choice: the ways to who
+   * signs in - the dashboard's private users, and its single sign-on.
+   */
+  const getSignInDetails: () => ReactElement = (): ReactElement => {
+    return (
+      <div
+        className="space-y-2"
+        data-testid={DASHBOARD_SHARING_SIGN_IN_TEST_ID}
+      >
+        <p>{translate(DashboardSharingCopy.signInManage)}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            title={DashboardSharingCopy.privateUsers}
+            buttonStyle={ButtonStyleType.NORMAL}
+            buttonSize={ButtonSize.Small}
+            icon={IconProp.User}
+            dataTestId={`${DASHBOARD_SHARING_SIGN_IN_TEST_ID}-private-users`}
+            onClick={() => {
+              Navigation.navigate(
+                RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.DASHBOARD_VIEW_PRIVATE_USERS] as Route,
+                  { modelId: props.dashboardId },
+                ),
+              );
+            }}
+          />
+          <Button
+            title={DashboardSharingCopy.singleSignOn}
+            buttonStyle={ButtonStyleType.NORMAL}
+            buttonSize={ButtonSize.Small}
+            icon={IconProp.Lock}
+            dataTestId={`${DASHBOARD_SHARING_SIGN_IN_TEST_ID}-single-sign-on`}
+            onClick={() => {
+              Navigation.navigate(
+                RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.DASHBOARD_VIEW_SINGLE_SIGN_ON] as Route,
+                  { modelId: props.dashboardId },
+                ),
+              );
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
+
   // Under the password choice, while it is the choice.
   const getPasswordDetails: (data: {
     gate: PermissionGateResult;
@@ -355,7 +427,7 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
             />
             <p>{translate(DashboardSharingCopy.lockedWithoutPassword)}</p>
           </div>
-          <div className="[&_button]:ml-0 [&_button]:md:ml-0">
+          <div>
             <Button
               title={DashboardSharingCopy.setPassword}
               buttonStyle={ButtonStyleType.PRIMARY}
@@ -376,7 +448,7 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
     }
 
     return (
-      <div className="[&_button]:ml-0 [&_button]:md:ml-0">
+      <div>
         <Button
           title={DashboardSharingCopy.changePassword}
           buttonStyle={ButtonStyleType.NORMAL}
@@ -395,9 +467,79 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const getCompatibilityReasonText: (
+    reason: PublicDashboardIncompatibilityReason,
+  ) => string = (reason: PublicDashboardIncompatibilityReason): string => {
+    if (reason === "external_data_source") {
+      return translate(
+        DashboardSharingCopy.compatibilityReasonExternalDataSource,
+      );
+    }
+
+    if (reason === "unknown_widget_type") {
+      return translate(DashboardSharingCopy.compatibilityReasonUnknown);
+    }
+
+    return translate(DashboardSharingCopy.compatibilityReasonUndrawn);
+  };
+
+  const getCompatibilityWarning: (testId: string) => ReactElement | null = (
+    testId: string,
+  ): ReactElement | null => {
+    if (incompatibleWidgets.length === 0) {
+      return null;
+    }
+
+    return (
+      <div
+        className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-amber-900"
+        data-testid={testId}
+        role="status"
+      >
+        <div className="flex items-start gap-2.5">
+          <Icon
+            icon={IconProp.Alert}
+            className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-700"
+          />
+          <div className="min-w-0 space-y-1.5 text-xs">
+            <p className="font-semibold text-amber-900">
+              {translate(DashboardSharingCopy.compatibilityWarningTitle)}
+            </p>
+            <p className="text-amber-800">
+              {translate(DashboardSharingCopy.compatibilityWarningDescription)}
+            </p>
+            <ul className="list-disc space-y-1 ps-4 text-amber-900">
+              {incompatibleWidgets.map(
+                (widget: PublicDashboardIncompatibleWidget) => {
+                  const typeLabel: string =
+                    getWidgetTypeBadgeText(widget.componentType, translator) ||
+                    widget.componentType;
+                  const widgetLabel: string = widget.title
+                    ? `${widget.title} (${typeLabel})`
+                    : typeLabel;
+                  return (
+                    <li key={widget.componentId} className="break-words">
+                      <span className="font-medium" dir="auto">
+                        {widgetLabel}
+                      </span>
+                      {" — "}
+                      <span className="text-amber-800">
+                        {getCompatibilityReasonText(widget.reason)}
+                      </span>
+                    </li>
+                  );
+                },
+              )}
+            </ul>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={2} columns={1} />;
     }
 
     if (error || !state) {
@@ -447,6 +589,7 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
                 ) : (
                   <></>
                 )}
+                {access === DashboardAccess.SignIn ? getSignInDetails() : <></>}
               </div>
             );
           }
@@ -467,28 +610,34 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
        * Full-bleed rows, ruled like the card's own header rule, as on a
        * status page's "Who can see this status page" card.
        */
-      <div className={ruledBodyClassName}>
-        <ChoiceRows<DashboardAccess>
-          value={pending || current}
-          options={options}
-          onPick={(access: DashboardAccess) => {
-            setSaveError("");
-            setSaved(null);
-            setPending(access);
-          }}
-          isLocked={Boolean(pending) || Boolean(passwordDialog) || isSaving}
-          lockedReason={gate.isAllowed ? undefined : gate.disabledReason}
-          status={
-            saved === current && !pending && !passwordDialog ? (
-              <span className="inline-flex items-center gap-1 text-emerald-700">
-                <Icon icon={IconProp.Check} className="h-4 w-4" />
-                {translate("Saved")}
-              </span>
-            ) : undefined
-          }
-          ariaLabel={DashboardSharingCopy.cardTitle}
-          dataTestId={`${DASHBOARD_SHARING_CARD_TEST_ID}-choices`}
-        />
+      <div className="space-y-4">
+        {getCompatibilityWarning(
+          DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID,
+        )}
+        <div className={ruledBodyClassName}>
+          <ChoiceRows<DashboardAccess>
+            value={pending || current}
+            options={options}
+            onPick={(access: DashboardAccess) => {
+              setSaveError("");
+              setSaved(null);
+              setPending(access);
+            }}
+            isLocked={Boolean(pending) || Boolean(passwordDialog) || isSaving}
+            lockedReason={gate.isAllowed ? undefined : gate.disabledReason}
+            isLockedReasonTranslated={true}
+            status={
+              saved === current && !pending && !passwordDialog ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700">
+                  <Icon icon={IconProp.Check} className="h-4 w-4" />
+                  {translate("Saved")}
+                </span>
+              ) : undefined
+            }
+            ariaLabel={DashboardSharingCopy.cardTitle}
+            dataTestId={`${DASHBOARD_SHARING_CARD_TEST_ID}-choices`}
+          />
+        </div>
       </div>
     );
   };
@@ -618,8 +767,13 @@ const DashboardSharingCard: FunctionComponent<ComponentProps> = (
       <ConfirmModal
         title={copy.title}
         description={
-          <div className="space-y-2">
+          <div className="space-y-3">
             <p>{translate(copy.description)}</p>
+            {pending !== DashboardAccess.ProjectOnly
+              ? getCompatibilityWarning(
+                  DASHBOARD_SHARING_DIALOG_COMPATIBILITY_WARNING_TEST_ID,
+                )
+              : null}
             {planToComeBack ? (
               <p data-testid={DASHBOARD_SHARING_PLAN_LEFTOVER_TEST_ID}>
                 {getChoicePlanLeftoverText(translator, {

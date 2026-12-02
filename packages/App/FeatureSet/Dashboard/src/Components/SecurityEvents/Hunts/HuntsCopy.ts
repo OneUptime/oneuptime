@@ -94,7 +94,11 @@ export const FILTERS_FIELD_DESCRIPTION: string = translationKey(
   "Kept beside the search, as picked in the Events sidebar. Remove one here, or change them on the hunt's page.",
 );
 
-export const SEARCH_STEP_TITLE: string = translationKey("Search");
+/*
+ * The step and the field are named as nouns, as Schedule is beside them: the
+ * Search key is the button's verb in most languages ("Suchen", "Rechercher").
+ */
+export const SEARCH_STEP_TITLE: string = translationKey("Search query");
 export const SCHEDULE_STEP_TITLE: string = translationKey("Schedule");
 
 export const NAME_FIELD_TITLE: string = translationKey("Name");
@@ -102,7 +106,7 @@ export const NAME_FIELD_PLACEHOLDER: string = translationKey(
   "e.g. Encoded PowerShell",
 );
 
-export const SEARCH_FIELD_TITLE: string = translationKey("Search");
+export const SEARCH_FIELD_TITLE: string = translationKey("Search query");
 export const SEARCH_FIELD_DESCRIPTION: string = translationKey(
   "What to look for, as you type it on Events: words in a message, fields such as user:alice or host:web-01, and attributes such as @threat.matched:true.",
 );
@@ -270,9 +274,17 @@ export const RUN_SINGULAR: string = translationKey("Hunt Run");
 export const RUN_PLURAL: string = translationKey("Hunt Runs");
 export const RUN_COLUMN_TITLE: string = translationKey("Ran at");
 export const RUN_FOUND_COLUMN_TITLE: string = translationKey("Result");
-// Under when a run ran: the events it read.
+/*
+ * The chip a run's events open under on Events (SecurityEventsArrivalFilter):
+ * when they reached OneUptime, the events the run counted (#10488).
+ */
+export const ARRIVED_CHIP_KEY: string = translationKey("Arrived");
+/*
+ * Under when a run ran: the events it read, those that arrived in its
+ * window, whenever they happened (#10488).
+ */
 export const RUN_SEARCHED: string = translationKey(
-  "Searched {{start}} to {{end}}",
+  "Searched what arrived {{start}} to {{end}}",
 );
 export const RUN_NOTHING_FOUND: string = translationKey("Nothing found");
 // Its first sentence is the empty list's title, the rest its description.

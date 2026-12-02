@@ -31,6 +31,12 @@ import React, {
 import ServiceModel from "Common/Models/DatabaseModels/Service";
 import { getDeveloperSideMenuSection } from "../../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../../Components/DeveloperDocs/DeveloperDocsPages";
+import {
+  ResourceDataSecurityMenu,
+  useResourceDataSecurityMenu,
+  useResourceSecurityEventsMenu,
+} from "../../../Components/ResourceDataSecurity/UseResourceSecurityMenu";
+import { DataStoreResourceKind } from "Common/Types/DataSecurity/DataStoreResource";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -40,6 +46,14 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+  // Security Events inside the service (#9628).
+  const showSecurityEvents: boolean = useResourceSecurityEventsMenu();
+  const dataSecurityMenu: ResourceDataSecurityMenu | null =
+    useResourceDataSecurityMenu({
+      kind: DataStoreResourceKind.Service,
+      modelId: props.modelId,
+    });
 
   const [unresolvedIncidentStates, setUnresolvedIncidentStates] = useState<
     Array<IncidentState>
@@ -137,6 +151,51 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon={IconProp.Sparkles}
         />
 
+        {/*
+         * Monitors watching this service (#11677): link existing monitors or
+         * create a new monitor pre-linked to this service right from here.
+         */}
+        <SideMenuItem
+          link={{
+            title: "Monitors",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_MONITORS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.AltGlobe}
+        />
+
+        {/*
+         * Upstream callers and downstream dependencies (services, databases,
+         * queues) scoped to this service (#11677).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Dependencies",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_DEPENDENCIES] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Share}
+        />
+
+        {/*
+         * The SLOs that measure this service's requests (#8443), as a
+         * monitor's menu lists the SLOs that measure the monitor.
+         */}
+        <SideMenuItem
+          link={{
+            title: "SLOs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_SLOS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Gauge}
+        />
+
         <SideMenuItem
           link={{
             title: "Owners",
@@ -146,6 +205,16 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Team}
+        />
+        <SideMenuItem
+          link={{
+            title: "Custom Fields",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_CUSTOM_FIELDS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.TableCells}
         />
         <SideMenuItem
           link={{
@@ -170,6 +239,25 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Logs}
         />
+        {/*
+         * The security events about this service, beside the logs they are
+         * often read from (#9628): read from its own logs and traces, or naming it. Only
+         * in a project that uses Security Events, for whoever may read them.
+         */}
+        {showSecurityEvents ? (
+          <SideMenuItem
+            link={{
+              title: "Security Events",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.SERVICE_VIEW_SECURITY_EVENTS] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.ShieldCheck}
+          />
+        ) : (
+          <></>
+        )}
 
         <SideMenuItem
           link={{
@@ -195,7 +283,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
-            title: "Performance Profiles",
+            title: "Profiles",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SERVICE_VIEW_PROFILES] as Route,
               { modelId: props.modelId },
@@ -294,6 +382,34 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
         />
       </SideMenuSection>
+
+      {/*
+       * What Data Security says about this service's telemetry (#9547): the
+       * sensitive data its logs, traces and exceptions carry and what to fix,
+       * and how it stands against each framework (#9555) - only once Data
+       * Security has scanned it, in a project that uses Data Security.
+       * Folded by its title, and open by itself on its own pages.
+       */}
+      {dataSecurityMenu ? (
+        <SideMenuSection title="Security">
+          <SideMenuItem
+            link={{
+              title: "Data Security",
+              to: dataSecurityMenu.dataSecurityRoute,
+            }}
+            icon={IconProp.Fingerprint}
+          />
+          <SideMenuItem
+            link={{
+              title: "Compliance",
+              to: dataSecurityMenu.complianceRoute,
+            }}
+            icon={IconProp.ClipboardDocumentCheck}
+          />
+        </SideMenuSection>
+      ) : (
+        <></>
+      )}
 
       {getDeveloperSideMenuSection({
         modelType: ServiceModel,

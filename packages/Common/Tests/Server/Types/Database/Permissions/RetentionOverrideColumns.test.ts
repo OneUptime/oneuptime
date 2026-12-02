@@ -43,6 +43,7 @@ import Service from "../../../../../Models/DatabaseModels/Service";
 import StorageArray from "../../../../../Models/DatabaseModels/StorageArray";
 import TelemetryUsageBilling from "../../../../../Models/DatabaseModels/TelemetryUsageBilling";
 import VMwareVCenter from "../../../../../Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "../../../../../Models/DatabaseModels/XcpNgPool";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { PlanType } from "../../../../../Types/Billing/SubscriptionPlan";
 import PaymentRequiredException from "../../../../../Types/Exception/PaymentRequiredException";
@@ -115,6 +116,7 @@ const RESOURCE_MODELS: ReadonlyArray<[string, ModelType]> = [
   ["CephCluster", CephCluster],
   ["StorageArray", StorageArray],
   ["VMwareVCenter", VMwareVCenter],
+  ["XcpNgPool", XcpNgPool],
   ["IoTFleet", IoTFleet],
   ["CloudResource", CloudResource],
   ["ServerlessFunction", ServerlessFunction],
@@ -556,7 +558,7 @@ describe("through the real permission entry points", () => {
     }) as never);
   });
 
-  test("Community Edition: a project owner's update that sets a service's retention is refused", async () => {
+  test("Community Edition: a Project Owner's update that sets a service's retention is refused", async () => {
     await expect(
       UpdatePermission.checkUpdatePermissions(
         Service,
@@ -685,7 +687,7 @@ describe("OneUptime Cloud: the Scale plan", () => {
       "Enterprise,price_enterprise_month,price_enterprise_year,-1,-1,4,14",
   };
   const SCALE_REFUSAL: string =
-    "Please upgrade your plan to Scale to access this feature";
+    "This feature needs the Scale plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.";
   const savedPlanEnvironment: Record<string, string | undefined> = {};
 
   beforeAll(() => {

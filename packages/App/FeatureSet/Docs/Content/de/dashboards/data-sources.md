@@ -24,7 +24,7 @@ flowchart TB
 ## Bevor Sie beginnen
 
 - **Ein Tarif, der sie enthält.** In OneUptime Cloud braucht das Erstellen und Ändern von Datenquellen den Tarif **Growth**. Das Löschen funktioniert in jedem Tarif.
-- **Eine Berechtigung, sie hinzuzufügen.** Projektinhaber und -administratoren können Datenquellen hinzufügen; alle anderen brauchen `CreateDataSource`, dazu `EditDataSource` und `DeleteDataSource`, um sie zu ändern und zu entfernen. Alle, die die Datenquellen des Projekts lesen dürfen, Mitglieder und Betrachter eingeschlossen, sehen die Daten ihrer Widgets.
+- **Eine Berechtigung, sie hinzuzufügen.** Projektinhaber und Projektadministratoren können Datenquellen hinzufügen; alle anderen brauchen `CreateDataSource`, dazu `EditDataSource` und `DeleteDataSource`, um sie zu ändern und zu entfernen. Alle, die die Datenquellen des Projekts lesen dürfen, Mitglieder und Betrachter eingeschlossen, sehen die Daten ihrer Widgets.
 - **Ein reines Lesekonto.** Dashboards lesen immer nur. Verbinden Sie Datenbanken mit einem Konto, das nur lesen darf, und HTTP-Quellen mit einem Token, das nur abfragen darf.
 - **Ein Weg hinein.** Der API-Server von OneUptime verbindet sich mit Ihrem System, also muss er es erreichen können: Welche Adressen abgelehnt werden, steht unter [Sicherheit](#sicherheit).
 
@@ -75,9 +75,10 @@ Um eine Datenquelle später zu ändern, öffnen Sie sie aus der Liste. **Bearbei
 
 Bearbeiten Sie ein Dashboard, klicken Sie auf **Widget hinzufügen** und wählen Sie ein Widget der Gruppe External Data Sources: ein **Diagramm**, einen **Wert**, einen **Messwert** oder eine **Tabelle**. In seinen Einstellungen:
 
+- **Metriken dieses Projekts (PromQL)** ist die erste **Datenquelle** und die, mit der ein neues Widget beginnt: PromQL über die Metriken, die Ihr Projekt an OneUptime sendet, gelesen für die Dienste, die Sie lesen dürfen, wie auf der Seite [PromQL](/docs/telemetry/promql). Sie braucht keine eigene Datenquelle und funktioniert daher in jedem Tarif.
 - Wählen Sie die **Datenquelle** und schreiben Sie die **Abfrage**. Der Editor nennt die Abfragesprache und zeigt ein Beispiel für den Typ.
 - In einem Diagramm legt **Abfrage hinzufügen** weitere Abfragen auf dieselben Achsen, und **Legende (optional)** benennt jede Reihe nach ihren Labels: `{{instance}} — errors` schreibt das Label `instance` der Reihe nach vorn.
-- Bei einem Wert oder Messwert macht **Reduce** aus den Punkten eine Zahl: den letzten Wert (Standard), den ersten, den Durchschnitt, die Summe, das Minimum oder das Maximum. **Einheit** fügt ein Suffix hinzu und skaliert die bekannten: `Bytes` wird zu 1.5 MB, `ms` zu 2.4 s.
+- Bei einem Wert oder Messwert macht **Zusammenfassen** aus den Punkten eine Zahl: den letzten Wert (Standard), den ersten, den Durchschnitt, die Summe, das Minimum oder das Maximum. **Einheit** fügt ein Suffix hinzu und skaliert die bekannten: `Bytes` wird zu 1.5 MB, `ms` zu 2.4 s.
 - In einer Tabelle funktioniert jede reine Leseabfrage, und ihre Zeilen erscheinen so, wie sie zurückkommen.
 
 ## Eine Abfrage schreiben
@@ -142,7 +143,7 @@ SQL-Makros werden in UTC geschrieben, also lassen Sie Ihre Datenbanksitzungen in
 
 ### Dashboard-Variablen
 
-Schreiben Sie `{{name}}` an eine beliebige Stelle einer Abfrage, und das Widget setzt dort den Wert der Variablen ein, bevor es die Abfrage sendet. Mehrere Werte einer Variablen mit Mehrfachauswahl werden mit `|` verbunden, genau was ein regulärer Ausdruck als Matcher in PromQL oder LogQL braucht: `job=~"{{job}}"`. Eine Variable ohne Auswahl lässt den Platzhalter stehen, wie er geschrieben ist, sodass der Fehler ihn nennt. [Dashboard-Variablen & Filter](/docs/dashboards/variables) zeigt, wie Sie eine hinzufügen.
+Schreiben Sie `{{name}}` an eine beliebige Stelle einer Abfrage, und das Widget setzt dort den Wert der Variablen ein, bevor es die Abfrage sendet. Eine Abfrage auf die Metriken dieses Projekts oder auf ein Prometheus wird so gefüllt, wie die Prometheus-Datenquelle von Grafana sie füllt: In `job=~"{{job}}"` passen mehrere Werte einer Variablen mit Mehrfachauswahl auf jeden einzelnen dieser Werte, jeden so, wie er geschrieben ist, und eine Variable ohne Auswahl passt auf jeden Wert. In jeder anderen Abfrage werden mehrere Werte mit `|` verbunden, genau was ein regulärer Ausdruck als Matcher in LogQL braucht, und eine Variable ohne Auswahl lässt den Platzhalter stehen, wie er geschrieben ist, sodass der Fehler ihn nennt. [Dashboard-Variablen & Filter](/docs/dashboards/variables) zeigt, wie Sie eine hinzufügen.
 
 ## Grenzen
 
@@ -164,7 +165,7 @@ Bereichsabfragen an Prometheus und Loki fordern etwa 250 Punkte über den Zeitbe
 - **SQL bleibt rein lesend.** Eine Abfrage muss eine einzige Anweisung sein, die mit `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` oder `DESC` beginnt. Wörter, die schreiben oder eine Sitzung ändern, etwa `INSERT`, `UPDATE`, `DELETE`, `DROP`, `INTO` oder `SET`, werden überall außerhalb von Zeichenketten und zitierten Namen abgelehnt, also setzen Sie eine Spalte, die so heißt, in Anführungszeichen. Schreiben Sie ein Anführungszeichen in einer Zeichenkette als zwei (`''`): Ein Backslash vor einem Anführungszeichen wird abgelehnt. Sitzungen von PostgreSQL, MySQL und ClickHouse sind zusätzlich schreibgeschützt. SQL Server hat keine schreibgeschützte Sitzung, also verbinden Sie es mit einem Login, das nur lesen darf.
 - **Zugangsdaten werden nur geschrieben.** **Passwort**, **API-Token** und **Benutzerdefinierte HTTP-Header** werden verschlüsselt gespeichert, und die API gibt sie nie zurück, nicht einmal Ihnen.
 - **Adressen werden geprüft.** Loopback, Link-Local (wo Cloud-Metadaten liegen) und andere reservierte Adressen werden überall abgelehnt. Private Adressen werden in OneUptime Cloud abgelehnt und bei einer selbst gehosteten Installation erlaubt, es sei denn, `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` ist `true`: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
-- **Öffentliche Dashboards führen sie nie aus.** Die Widgets der Gruppe External Data Sources werden aus einem [öffentlichen Dashboard](/docs/dashboards/sharing) weggelassen, samt ihren Abfragen.
+- **Öffentliche Dashboards führen nur aus, was Sie gespeichert haben.** Ein Widget mit **Metriken dieses Projekts (PromQL)** zeigt auf einem [öffentlichen Dashboard](/docs/dashboards/sharing) seine Daten, nie seine Abfragen: OneUptime führt die im Widget gespeicherten Abfragen aus, nie eine, die ein Besucher sendet, über alle Dienste des Projekts und innerhalb der Grenzen oben. Eine Variable mit einer Werteliste füllt sie nur mit einem dieser Werte; eine, deren Werte eingetippt oder aus der Telemetrie gelesen werden, füllt sie nur innerhalb eines Label-Matchers wie `job="{{job}}"` und behält überall sonst ihren gespeicherten Wert. Widgets mit einer externen Datenquelle werden aus einem öffentlichen Dashboard weggelassen, samt ihren Abfragen.
 
 ## Fehlerbehebung
 

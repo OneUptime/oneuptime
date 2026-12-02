@@ -35,6 +35,7 @@ import {
   ConnectCallbackError,
   ConnectProvider,
 } from "Common/Types/Workspace/ConnectCallback";
+import { isRightToLeftLanguage } from "Common/Types/ReadingDirection";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -57,7 +58,8 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *     wording of its own (drawnDashboardLabel). A menu path written in one
  *     bold span ("Project Settings > Workspace > Slack") is drawn segment by
  *     segment, in one span or one span a segment, joined by ">" or "→"
- *     (Persian writes ">", which right-to-left text mirrors).
+ *     (Persian writes ">", which right-to-left text mirrors, or "←" beside
+ *     a Persian segment, #7611).
  *   - The Admin Dashboard, where a self-hosted installation turns sign-up
  *     off, sets its mail server and its Twilio account and sees its probes:
  *     its top bar, side menu, switch and status words are keys of its own
@@ -258,7 +260,7 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
 
 // What a script prints, quoted bold as it prints it.
 const SCRIPT_OUTPUT: Record<string, Array<string>> = {
-  [COMPOSE]: ["OneUptime is up!"],
+  [COMPOSE]: ["OneUptime is up!", "Everything looks right."],
 };
 
 // Microsoft Graph application and delegated permissions, and the Teams app's own.
@@ -292,7 +294,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Notifications: "sideMenu.settingsNotifications",
   Emails: "sideMenu.settingsEmails",
   "Call and SMS": "sideMenu.settingsCallSms",
-  Monitoring: "sideMenu.settingsMonitoring",
+  "Shared with All Projects": "sideMenu.settingsSharedWithProjects",
+  Server: "sideMenu.settingsServer",
   "Global Probes": "sideMenu.settingsGlobalProbes",
   "Let people sign up": "pages.settings.authentication.signUpSwitchTitle",
   "Let people sign in with an emailed link":
@@ -300,6 +303,18 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // Settings > Products: the products every project on the server offers (#6815).
+  Products: "sideMenu.settingsProducts",
+  "Monitoring and status pages": "Monitoring and status pages",
+  "Incident response": "Incident response",
+  "Choose products one by one": "Choose products one by one",
+  // Settings > Data Retention: the limit on resolved incidents and alerts (#6941).
+  "Data Retention": "sideMenu.settingsDataRetention",
+  "Keep for at most": "Keep for at most",
+  // Settings > Call and SMS: whether projects choose their call voice (#11065).
+  "Project Call Voices": "Project Call Voices",
+  "Let projects choose their call voice":
+    "Let projects choose their call voice",
 };
 
 // The bold words of a page that name the Admin Dashboard, paths included.
@@ -309,10 +324,22 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Let people sign up",
     "Let people sign in with an emailed link",
     "Settings > Notifications > Emails",
-    "Settings > Monitoring > Global Probes",
+    "Settings > Shared with All Projects > Global Probes",
     "OneUptime Health",
+    "Settings > Products",
+    "Monitoring and status pages",
+    "Incident response",
+    "Choose products one by one",
   ],
-  [TWILIO]: ["Admin Dashboard > Settings > Call and SMS"],
+  [TWILIO]: [
+    "Admin Dashboard > Settings > Call and SMS",
+    "Project Call Voices",
+    "Let projects choose their call voice",
+  ],
+  [SIZING]: [
+    "Keep for at most",
+    "Admin Dashboard → Settings → Server → Data Retention",
+  ],
 };
 
 /*
@@ -385,7 +412,11 @@ const PROSE: Record<string, Array<string>> = {
   [LOCAL]: ["Docker"],
   /*
    * Backups is the Proxmox Overview's card about guests' backups: here it
-   * heads the production checklist's row about OneUptime's own.
+   * heads the production checklist's row about OneUptime's own. Updates is
+   * a notification rule's step that picks which updates the rule posts
+   * (#7581): here it heads the row about updating OneUptime. Firewall is
+   * what reads a blocklist feed (#10596): here it heads the row about the
+   * ports the host opens, in every language as its Dashboard words it.
    */
   [COMPOSE]: [
     "Memory",
@@ -398,14 +429,22 @@ const PROSE: Record<string, Array<string>> = {
     "Secrets",
     "Email",
     "Backups",
+    "Updates",
+    "Firewall",
   ],
   [TEAMS]: ["No", "Yes"],
   [GITHUB]: ["Required"],
   /*
    * The databases, which a data store's kind names the same in every
-   * language (ClickHouse is one since Data Observability reads it).
+   * language (ClickHouse is one since Data Observability reads it, Valkey
+   * since the Databases pages name its engine).
    */
-  [SIZING]: ["PostgreSQL", "ClickHouse"],
+  [SIZING]: ["PostgreSQL", "ClickHouse", "Valkey"],
+  /*
+   * A lead-in of the Terraform section's list (#7737): the key Terraform
+   * signs in with, which a language writes in its own words.
+   */
+  [TWILIO]: ["API key."],
 };
 
 /*
@@ -431,13 +470,17 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "HTTPS",
     "Sign-ups",
     "Sign-in links",
-    "Firewall",
     "Visitor addresses",
-    "Updates",
     "High availability",
+    // Run only what you need (#6815): the Admin Dashboard's one-click presets.
+    "Presets",
+    // The Monitoring and status pages profile, as measured (#7477).
+    "What it needs.",
+    // ClickHouse backup modes alongside PostgreSQL (#11758).
+    "Small instances",
+    "Large telemetry volumes (native `BACKUP DATABASE`)",
   ],
   [SIZING]: [
-    "Valkey",
     "no CPU or memory requests or limits",
     "25 Gi",
     "ingest rate × retention",
@@ -527,25 +570,24 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Watch webhook deliveries.",
     "Keep private keys out of version control.",
   ],
+  // The Terraform section's list (#7737); its "API key." is in PROSE.
+  [TWILIO]: ["Project default.", "Phone numbers.", "References."],
 };
 
 /*
  * Bold leads that may read the same in a translation: names of products and
  * tools, sizes and status codes, and words several languages borrow from
- * English (Firewall, Updates; "clusters", "instances" and "nodes" after a
- * number in French, Portuguese and Dutch). Every other lead is the page's
- * own English, which a translation translates.
+ * English ("clusters", "instances" and "nodes" after a number in French,
+ * Portuguese and Dutch). Every other lead is the page's own English, which a
+ * translation translates.
  */
 const LEADS_THE_SAME_IN_EVERY_LANGUAGE: Array<string> = [
   "Git",
   "HTTPS",
   "Docker Compose v2",
-  "Firewall",
-  "Updates",
   "10 clusters",
   "3 instances",
   "3 nodes",
-  "Valkey",
   "25 Gi",
   "~0.4–1.2 TB",
   "~1.2–3.5 TB",
@@ -561,6 +603,8 @@ const LEADS_THE_SAME_IN_EVERY_LANGUAGE: Array<string> = [
 const SERVER_MESSAGES: Record<string, Array<string>> = {
   [COMPOSE]: [
     "**OneUptime is up!**",
+    // What npm run doctor ends with on a healthy server (#6826).
+    "**Everything looks right.**",
     '"permission denied"',
     '"Maximum retries reached"',
     '"Page not found"',
@@ -595,22 +639,61 @@ const NUMBERS: Record<string, Array<string>> = {
     "5400",
     "3874",
     "30",
-    "1000",
+    // Container log rotation cap (50 MB, 3 rotated files).
+    "50",
+    "3",
     "13",
     "14",
     // Docker Engine 27, which IPv6 for OneUptime's network needs.
     "27",
+    // Standalone quickstart 256-bit secrets and PgBouncer port 6432.
+    "256",
+    "6432",
   ],
-  [SIZING]: ["25", "95", "50", "500", "16", "15", "30", "90", "2", "8"],
+  /*
+   * ...and the Node.js heap: three quarters (75%) of a container's memory
+   * limit, between 256 MB and 8096 MB.
+   */
+  [SIZING]: [
+    "25",
+    "95",
+    "50",
+    "500",
+    "16",
+    "15",
+    "30",
+    "90",
+    "2",
+    "8",
+    "75",
+    "256",
+    "8096",
+    /*
+     * Running many monitors (#10819): the install measured, how much slower
+     * its database was, and what each setting gave.
+     */
+    "39700",
+    "28200",
+    "11500",
+    "100",
+    "19",
+    "44",
+    "57",
+    "150",
+    "313",
+    "659",
+    "763",
+  ],
   [SLACK]: ["443", "15"],
   // ...and the most projects the bot's question offers a button for.
   [TEAMS]: ["405", "404", "58", "24", "443", "15", "25"],
   /*
-   * Twilio's error for an SMS from a number that cannot send SMS. The
+   * Twilio's error for an SMS from a number that cannot send SMS, and the
+   * 403 a callback Twilio did not sign is refused with (#9979). The
    * separate-numbers section names no country, so no country's number
    * ranges either.
    */
-  [TWILIO]: ["443", "164", "21606"],
+  [TWILIO]: ["443", "164", "21606", "403"],
   [GITHUB]: ["15", "443"],
 };
 
@@ -786,15 +869,21 @@ function drawnSegments(
 
 /*
  * A path drawn in a translation: its segments in order, in one bold span or
- * one span a segment, joined by "→" or ">".
+ * one span a segment, joined by "→" or ">", and in a language read from the
+ * right by "←" as well, which a Persian page writes beside a Persian
+ * segment (#7611).
  */
-function pathPattern(segments: Array<string>): RegExp {
+function pathPattern(language: string, segments: Array<string>): RegExp {
+  const arrow: string = isRightToLeftLanguage(language)
+    ? "(?:→|←|>)"
+    : "(?:→|>)";
+
   return new RegExp(
     `\\*\\*${segments
       .map((segment: string): string => {
         return escapeRegExp(segment);
       })
-      .join("(?:\\*\\* | )(?:→|>)(?: \\*\\*| )")}\\*\\*`,
+      .join(`(?:\\*\\* | )${arrow}(?: \\*\\*| )`)}\\*\\*`,
   );
 }
 
@@ -1478,7 +1567,7 @@ describe.each(LANGUAGES)("%s translation", (language: string) => {
           return drawnSegments(language, entry.page, english);
         })
         .filter((segments: Array<string>): boolean => {
-          return !pathPattern(segments).test(translated);
+          return !pathPattern(language, segments).test(translated);
         })
         .map((segments: Array<string>): string => {
           return segments.join(" > ");
@@ -1605,7 +1694,7 @@ describe.each(LANGUAGES)("%s translation", (language: string) => {
  */
 describe("the helpers, on these pages' shapes", () => {
   it("draw a path in one span or a span a segment, joined by → or >", () => {
-    const pattern: RegExp = pathPattern([
+    const pattern: RegExp = pathPattern("de", [
       "Projekteinstellungen",
       "Arbeitsbereich",
       "Slack",
@@ -1620,6 +1709,23 @@ describe("the helpers, on these pages' shapes", () => {
     expect(
       pattern.test("**Arbeitsbereich > Projekteinstellungen > Slack**"),
     ).toBe(false);
+    // A page read from the left writes no "←" (#7611).
+    expect(
+      pattern.test("**Projekteinstellungen ← Arbeitsbereich ← Slack**"),
+    ).toBe(false);
+
+    // A Persian page writes "←" beside a Persian segment, or ">".
+    const persian: RegExp = pathPattern("fa", [
+      "تنظیمات پروژه",
+      "فضای کاری",
+      "Slack",
+    ]);
+
+    expect(persian.test("**تنظیمات پروژه ← فضای کاری ← Slack**")).toBe(true);
+    expect(persian.test("**تنظیمات پروژه** > **فضای کاری** > **Slack**")).toBe(
+      true,
+    );
+    expect(persian.test("**فضای کاری ← تنظیمات پروژه ← Slack**")).toBe(false);
   });
 
   it("draw the Admin Dashboard's paths from its own locale, and the Dashboard's from the Dashboard's", () => {

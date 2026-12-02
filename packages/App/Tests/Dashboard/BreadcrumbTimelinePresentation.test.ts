@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import Timezone from "Common/Types/Timezone";
+import { withoutIsolateMarks } from "Common/Tests/Helpers/IsolateMarks";
 import {
   BREADCRUMB_CATEGORY_LABELS,
   BREADCRUMB_CATEGORY_ORDER,
@@ -19,6 +20,7 @@ import {
   getBreadcrumbSummary,
   groupBreadcrumbEvents,
   sortBreadcrumbEvents,
+  UNNAMED_EVENT_TEXT,
 } from "../../FeatureSet/Dashboard/src/Utils/BreadcrumbTimelinePresentation";
 
 const EXCEPTION_TIME: Date = new Date("2026-09-14T11:56:00.000Z");
@@ -151,11 +153,12 @@ describe("getBreadcrumbSummary", () => {
     ).toBe("trimmed");
   });
 
-  test("falls back to the event name, then to 'Event'", () => {
+  test("falls back to the event name, then to nothing: the card draws 'Event' in the reader's language", () => {
     expect(getBreadcrumbSummary(event("cart.loaded", { items: 3 }))).toBe(
       "cart.loaded",
     );
-    expect(getBreadcrumbSummary(event(""))).toBe("Event");
+    expect(getBreadcrumbSummary(event(""))).toBe("");
+    expect(UNNAMED_EVENT_TEXT).toBe("Event");
   });
 
   test("truncates very long values", () => {
@@ -165,6 +168,38 @@ describe("getBreadcrumbSummary", () => {
 
     expect(summary).toHaveLength(161);
     expect(summary.endsWith("…")).toBe(true);
+  });
+
+  test("on a page read from the right, the status follows the request after the arrow that points on", () => {
+    expect(
+      withoutIsolateMarks(
+        getBreadcrumbSummary(
+          event("http.response", {
+            "http.method": "PUT",
+            "http.url": "https://warehouse/reservations",
+            "http.status_code": 409,
+          }),
+          "fa",
+        ),
+      ),
+    ).toBe("PUT https://warehouse/reservations ← 409");
+  });
+
+  test("a request too long for the line is cut short before its status, every isolate it opens closed", () => {
+    const request: BreadcrumbEventInput = event("http.response", {
+      "http.method": "GET",
+      "http.url": `https://warehouse/${"x".repeat(400)}`,
+      "http.status_code": 503,
+    });
+    const english: string = getBreadcrumbSummary(request, "en");
+    const persian: string = getBreadcrumbSummary(request, "fa");
+
+    expect(english).toHaveLength(161);
+    expect(english.endsWith("… → 503")).toBe(true);
+    expect(withoutIsolateMarks(persian).endsWith("… ← 503")).toBe(true);
+    expect((persian.match(/[\u2066-\u2068]/g) || []).length).toBe(
+      (persian.match(/\u2069/g) || []).length,
+    );
   });
 });
 
@@ -197,13 +232,13 @@ describe("formatBreadcrumbOffset", () => {
   test.each([
     [0, "at exception"],
     [-9, "at exception"],
-    [-880, "-880 ms"],
-    [40, "+40 ms"],
-    [-1234, "-1.2 s"],
-    [9999, "+10.0 s"],
-    [-12500, "-12 s"],
-    [-60000, "-1 m"],
-    [-125000, "-2 m 5 s"],
+    [-880, "-880\u00A0ms"],
+    [40, "+40\u00A0ms"],
+    [-1234, "-1.2\u00A0s"],
+    [9999, "+10.0\u00A0s"],
+    [-12500, "-12\u00A0s"],
+    [-60000, "-1\u00A0m"],
+    [-125000, "-2\u00A0m 5\u00A0s"],
   ])(
     "%d ms from the exception reads %s",
     (offset: number, expected: string) => {
@@ -243,12 +278,12 @@ describe("formatBreadcrumbClockTime and formatBreadcrumbSpan", () => {
   });
 
   test.each([
-    [-5, "0 ms"],
-    [880, "880 ms"],
-    [1500, "1.5 s"],
-    [45000, "45 s"],
-    [120000, "2 m"],
-    [200000, "3 m 20 s"],
+    [-5, "0\u00A0ms"],
+    [880, "880\u00A0ms"],
+    [1500, "1.5\u00A0s"],
+    [45000, "45\u00A0s"],
+    [120000, "2\u00A0m"],
+    [200000, "3\u00A0m 20\u00A0s"],
   ])("a %d ms window reads %s", (durationMs: number, expected: string) => {
     expect(formatBreadcrumbSpan(durationMs)).toBe(expected);
   });
@@ -315,6 +350,21 @@ describe("sorting and grouping", () => {
     expect(groups[3]!.detail).toBe("E");
   });
 
+  test("folds events that say nothing about themselves on their empty summary, apart from one named Event", () => {
+    const groups: Array<BreadcrumbGroup<BreadcrumbEventInput>> =
+      groupBreadcrumbEvents([
+        event("", {}, -300),
+        event("", {}, -200),
+        event("Event", {}, -100),
+      ]);
+
+    expect(
+      groups.map((group: BreadcrumbGroup<BreadcrumbEventInput>) => {
+        return `${group.category}:${group.summary}:x${group.count}`;
+      }),
+    ).toEqual(["EVENT::x2", "EVENT:Event:x1"]);
+  });
+
   test("counts categories", () => {
     const counts: Map<BreadcrumbCategory, number> =
       countBreadcrumbCategories(events);
@@ -335,7 +385,7 @@ describe("describeBreadcrumbWindow", () => {
         firstTime: new Date(EXCEPTION_TIME.getTime() - 880),
         exceptionTime: EXCEPTION_TIME,
       }),
-    ).toBe("8 events in the 880 ms before the exception");
+    ).toBe("8 events in the 880\u00A0ms before the exception");
   });
 
   test("handles a single event, events after the exception and no exception time", () => {
@@ -365,7 +415,7 @@ describe("describeBreadcrumbWindow", () => {
         firstTime: new Date(EXCEPTION_TIME.getTime() - 12000),
         exceptionTime: EXCEPTION_TIME,
       }),
-    ).toBe("50 events in the 12 s before the exception (latest 50 of 72)");
+    ).toBe("50 events in the 12\u00A0s before the exception (latest 50 of 72)");
   });
 
   test("describes an active filter", () => {

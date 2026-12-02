@@ -33,26 +33,31 @@ export const ALERT_PAGES: ReadonlyArray<AlertDocsPageEntry> = [
 export const ALERTS_NAV_GROUP: string = "Alerts";
 export const ALERTS_NAV_GROUP_AFTER: string = "Incidents";
 
-/*
- * Bold words every language writes as the English does: the names of the
- * workflow components (the builder names them in English, from the model's
- * name), the alert roles (named in English in the Dashboard), and the "⋯"
- * that opens a menu.
- */
+// Bold words every language writes as the English does: the "⋯" that opens a menu.
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [ALERTS_OVERVIEW]: ["Create One Alert", "On Create Alert", "⋯"],
+    [ALERTS_OVERVIEW]: ["⋯"],
     [ALERT_STATES]: ["⋯"],
     [ALERT_EPISODES]: ["⋯"],
-    [ALERT_SETTINGS]: [
-      "On Create Alert",
-      "On Update Alert",
-      "On Create or Update Alert",
-      "On Delete Alert",
-      "Create One Alert",
-      "Update One Alert",
-    ],
   };
+
+/*
+ * The workflow's record steps a page names, built from the model's name:
+ * the builder draws each as the sentence it was built from, in the
+ * reader's words (#8642), and every language names it so (drawnStepName,
+ * #8708).
+ */
+export const RECORD_STEPS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  [ALERTS_OVERVIEW]: ["Create One Alert", "On Create Alert"],
+  [ALERT_SETTINGS]: [
+    "On Create Alert",
+    "On Update Alert",
+    "On Create or Update Alert",
+    "On Delete Alert",
+    "Create One Alert",
+    "Update One Alert",
+  ],
+};
 
 /*
  * Text every translation keeps in English, word for word, because the
@@ -76,6 +81,11 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Rules shape it.",
     "On-call policies page people.",
     "Episodes group the noise.",
+    /*
+     * The comparison table's first row. A data store's compliance fact is
+     * titled by a key of its own, "What it is (store identity)", so the bare
+     * phrase is no label of the Dashboard and the row is worded freely.
+     */
     "What it is",
     "On status pages",
     "Starting states",
@@ -101,9 +111,10 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "On call.",
     "Its owners.",
     "Your chat tools.",
+    // The lead of the Who Was Told card's line (#7075).
+    "Who was told.",
   ],
   [ALERT_STATES]: [
-    "severity",
     "Backwards moves are refused",
     "Moving to the state it is already in is refused",
     "Pickers offer only the states after the current one",
@@ -118,7 +129,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Its episode can resolve.",
     "Its monitor can raise a new alert.",
     // Archiving a state or severity.
-    "People's own on-call rules stay.",
+    "People's own rules stay.",
     "Nobody can pick it again.",
     "Alerts keep it.",
     "Archived values are listed apart",
@@ -128,12 +139,24 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "The rule's conditions",
     "The grouping key",
     "The time window",
+    /*
+     * Wait for more alerts' sentence with its number box at 3: the
+     * Dashboard fills "Open an episode once {{count}} matching alerts are
+     * ongoing", so no label is the sentence with the number in it. A
+     * translation writes its locale's sentence, with the 3.
+     */
+    "Open an episode once 3 matching alerts are ongoing",
+    "Until then, each alert waits on its own.",
+    "Then one episode opens with all of them.",
+    "Only ongoing alerts count.",
+    "It counts per group.",
     "Its severity rises with its alerts.",
     "Its state moves its alerts.",
     "It resolves itself",
     "It can reopen.",
     "A new episode",
     "An alert joining an open episode",
+    "An alert waiting for more alerts",
     "Answering an episode's page",
   ],
   [ALERT_SETTINGS]: ["A rule can inherit.", "A new rule has to add something"],

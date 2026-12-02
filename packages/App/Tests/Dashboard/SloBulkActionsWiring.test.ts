@@ -150,12 +150,20 @@ describe("the shared hook module hands each bulk-action hook what it needs", () 
      */
     expect(HOOK_CODE).toContain(
       squash(
-        'useBulkArchiveActions<ServiceLevelObjective>({ modelType: ServiceLevelObjective, singularName: "SLO", pluralName: "SLOs", archiveConfirmMessage: SLO_BULK_ARCHIVE_CONFIRM_MESSAGE, unarchiveConfirmMessage: SLO_BULK_UNARCHIVE_CONFIRM_MESSAGE, })',
+        'useBulkArchiveActions<ServiceLevelObjective>({ modelType: ServiceLevelObjective, singularName: "SLO", pluralName: "SLOs", archiveConfirmMessage: SLO_BULK_ARCHIVE_CONFIRM_MESSAGE, unarchiveConfirmMessage: SLO_BULK_UNARCHIVE_CONFIRM_MESSAGE, archiveConfirmDetails: usedBy.archiveConfirmDetails, getArchiveConfirmationDetails: usedBy.getArchiveConfirmationDetails, })',
       ),
     );
 
     // Through the shared copy module, not a second spelling of it here.
     expect(HOOK_CODE).not.toContain('archiveConfirmMessage: "');
+  });
+
+  test("an Archive, a row's or the bulk one, says first what still uses the SLOs (#7435)", () => {
+    expect(HOOK_CODE).toContain(
+      squash(
+        "const usedBy: UsedByListActions<ServiceLevelObjective> = getUsedByListActions<ServiceLevelObjective>(UsedByRecordKind.Slo);",
+      ),
+    );
   });
 
   test("the switch hook turns SLOs on and off by their isEnabled, in the SLO's own names, in bulk and in each row", () => {
@@ -212,6 +220,109 @@ describe("the shared hook module hands each bulk-action hook what it needs", () 
       squash(
         "archiveBulkActions: archiveBulkActions, unarchiveBulkActions: unarchiveBulkActions,",
       ),
+    );
+  });
+});
+
+/*
+ * Add recommended rules: the burn rate rules OneUptime recommends, added to
+ * every selected SLO missing one (useSloRecommendedRulesBulkAction). Like
+ * Archive, it is handed back on its own - an archived SLO's rules never
+ * fire, and the monitor's SLOs tab is about the monitor - so only the live
+ * SLO list offers it.
+ */
+describe("Add recommended rules goes to the live SLO list alone", () => {
+  test("the shared hook builds it with its own hook and hands it back on its own, never folded into bulkActions", () => {
+    expect(HOOK_CODE).toContain(
+      'import useSloRecommendedRulesBulkAction from "./useSloRecommendedRulesBulkAction";',
+    );
+    expect(HOOK_CODE).toContain(
+      squash(
+        "recommendedRulesBulkActions: Array< BulkActionButtonSchema<ServiceLevelObjective> >;",
+      ),
+    );
+    expect(HOOK_CODE).toContain(
+      squash(
+        "const recommendedRulesBulkActions: Array< BulkActionButtonSchema<ServiceLevelObjective> > = useSloRecommendedRulesBulkAction();",
+      ),
+    );
+    expect(HOOK_CODE).toContain(
+      "recommendedRulesBulkActions: recommendedRulesBulkActions,",
+    );
+
+    const folded: string =
+      HOOK_CODE.split("bulkActions: [")[1]!.split("],")[0]!;
+
+    expect(folded).not.toContain("recommendedRulesBulkActions");
+  });
+
+  test("the SLO list offers it and Use the recommended policy, between the owners and Archive", () => {
+    expect(readCode(...SLOS_PAGE)).toContain(
+      squash(
+        "buttons: [ ...bulkActions, ...recommendedRulesBulkActions, ...recommendedPolicyBulkActions, ...archiveBulkActions, ],",
+      ),
+    );
+  });
+
+  test("the Archived page and the monitor's SLOs tab offer neither", () => {
+    for (const page of [ARCHIVED_SLOS_PAGE, MONITOR_SLOS_PAGE]) {
+      expect(readCode(...page)).not.toContain("recommendedRulesBulkActions");
+      expect(readCode(...page)).not.toContain("recommendedPolicyBulkActions");
+    }
+  });
+
+  /*
+   * Use the recommended policy (#6358) is handed back on its own too: an
+   * archived SLO's policy never applies.
+   */
+  test("the shared hook builds Use the recommended policy with its own hook and hands it back on its own", () => {
+    expect(HOOK_CODE).toContain(
+      'import useSloRecommendedPolicyBulkAction from "./useSloRecommendedPolicyBulkAction";',
+    );
+    expect(HOOK_CODE).toContain(
+      squash(
+        "const recommendedPolicyBulkActions: Array< BulkActionButtonSchema<ServiceLevelObjective> > = useSloRecommendedPolicyBulkAction();",
+      ),
+    );
+    expect(HOOK_CODE).toContain(
+      "recommendedPolicyBulkActions: recommendedPolicyBulkActions,",
+    );
+
+    const folded: string =
+      HOOK_CODE.split("bulkActions: [")[1]!.split("],")[0]!;
+
+    expect(folded).not.toContain("recommendedPolicyBulkActions");
+  });
+
+  test.each([
+    [
+      "useSloRecommendedRulesBulkAction.tsx",
+      "<SloBulkRecommendedRulesDetails",
+      "await runSloRecommendedRulesBulkAdd({",
+      "return await runSloBulkAdd<SloBulkRecommendedRulesResult>({",
+    ],
+    [
+      "useSloRecommendedPolicyBulkAction.tsx",
+      "<SloBulkRecommendedPolicyDetails",
+      "await runSloRecommendedPolicyBulkAdd({",
+      "return await runSloBulkAdd<SloBulkRecommendedPolicyResult>({",
+    ],
+  ])(
+    "%s asks before it adds, with what it would add read when its dialog opens",
+    (file: string, details: string, run: string, shared: string) => {
+      const action: string = readCode("Components", "Slo", file);
+
+      expect(action).toContain("confirmDetails: (");
+      expect(action).toContain(details);
+      expect(action).toContain(run);
+      expect(action).toContain(shared);
+    },
+  );
+
+  // Through the shared runner, so the progress and the result read as every bulk run's.
+  test("their one run goes through the shared runner", () => {
+    expect(readCode("Components", "Slo", "SloBulkAddRun.ts")).toContain(
+      "return await runBulkAction<ServiceLevelObjective>({",
     );
   });
 });
@@ -344,8 +455,9 @@ const CONSUMER_CASES: Array<ConsumerCase> = [
     "Pages/Slo/Slos.tsx",
     SLOS_PAGE,
     "../../Components/Slo/useSloBulkActions",
-    "const { bulkActions, archiveBulkActions, rowActions, archiveRowActions, modals, }: SloBulkActionsResult = useSloBulkActions();",
-    "bulkActions={{ buttons: [...bulkActions, ...archiveBulkActions], }}",
+    "const { bulkActions, archiveBulkActions, recommendedRulesBulkActions, recommendedPolicyBulkActions, rowActions, archiveRowActions, modals, }: SloBulkActionsResult = useSloBulkActions();",
+    // Bulk Delete says first what still uses the SLOs (#7435).
+    "bulkActions={{ buttons: [ ...bulkActions, ...recommendedRulesBulkActions, ...recommendedPolicyBulkActions, ...archiveBulkActions, ], deleteConfirmationDetails: usedBy.deleteConfirmationDetails, }}",
     "actionButtons={[...rowActions, ...archiveRowActions]}",
   ],
   [

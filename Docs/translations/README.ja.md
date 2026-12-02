@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime はオープンソースのオブザーバビリティプラットフ�
 [OneUptime Cloud](https://oneuptime.com) で使うことも、自分のサーバーで動かすこともできます。
 
 <p align="center">
-  <img alt="インシデント中の OneUptime: タイムライン、オンコール担当者、ステータスページ、OneUptime AI の調査" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="インシデント中の OneUptime: 対応が必要な項目、OneUptime AI が見つけた根本原因、AI が開いた修正のプルリクエスト" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## できること
@@ -47,19 +47,25 @@ OneUptime はオープンソースのオブザーバビリティプラットフ�
 - **[API、CLI、Terraform](https://oneuptime.com/docs/ja/api-reference/api-reference)**: スクリプトや CI から OneUptime を自動化し、モニター、ステータスページ、オンコールをコードとして管理します。
 - **[MCP サーバー](https://oneuptime.com/docs/ja/ai/mcp-server)** (`https://oneuptime.com/mcp`): Claude、Cursor、GitHub Copilot 付きの VS Code など、Model Context Protocol(MCP)の任意のクライアントを接続し、インシデントの調査、ログやトレースの照会、アラートの確認、モニターの設定を依頼できます。
 
+ステップバイステップのガイドは、OneUptime Cloud でも自分のサーバーでも、1 つの作業を最初から最後まで案内します: [ウェブサイトや API が落ちたときに知る](https://oneuptime.com/docs/ja/guides/website-down)、[電話、SMS、プッシュで呼び出しを受ける](https://oneuptime.com/docs/ja/guides/paging)、[ステータスページを公開する](https://oneuptime.com/docs/ja/guides/status-page)。
+
 そのほかのことはすべて[ドキュメント](https://oneuptime.com/docs/ja/introduction/getting-started)にあります。
 
 ## 使い始める
 
 ### OneUptime Cloud
 
-[サインアップ](https://oneuptime.com/accounts/register)してプロジェクトを作成します。無料プランにクレジットカードは不要です。
+[サインアップ](https://oneuptime.com/accounts/register)してプロジェクトを作成します。プロジェクトにクレジットカードは不要です。Free プランでは、Web サイトのチェックに支払い方法の登録が必要です。
 
 ### Docker Compose でセルフホストする
 
-8 GB 以上のメモリを持つ Linux サーバーと、Docker、Docker Compose、Git、Node.js が必要です。
+8 GB 以上のメモリを持つ Linux サーバーが必要です。新しい Ubuntu、Debian、RHEL 系のサーバーなら、1 つのコマンドで、足りない Docker、Git、Node.js をインストールし、アクセスに使うアドレスを尋ね、OneUptime を起動できます:
 
-手順 3 の前に、`config.env` の `HOST` に OneUptime へのアクセスに使うドメイン名または IP アドレスを `http://` なしで設定します。`localhost` のままにするのは、自分のコンピューターで OneUptime を試す場合だけにしてください。
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+手順を追って進める場合は、Docker、Docker Compose、Git、Node.js をインストールしておきます。手順 3 では、`<your-address>` を OneUptime へのアクセスに使うドメイン名または IP アドレスに `http://` なしで置き換えます。これが `config.env` の `HOST` になります。`localhost` のままにするのは、自分のコンピューターで OneUptime を試す場合だけにしてください。
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start` はサーバーを確認し、`config.env` のすべてのシークレットにそれぞれランダムな値を設定して、OneUptime を起動します。`npm start` が **OneUptime is up!** と表示したら、`http://localhost` またはサーバーのアドレスを開いてサインアップします。最初のアカウントがインスタンスの管理者になります。
 
-サーバーのサイズ、HTTPS、バックアップ、更新については [Docker Compose ガイド](https://oneuptime.com/docs/ja/installation/docker-compose)を参照してください。
+続いて [セルフホスティングガイド](https://oneuptime.com/docs/ja/installation/self-hosting-guide)に沿って、OneUptime から通知を受け取れるまで HTTPS、メール、SMS を設定します。サーバーのサイズ、バックアップ、更新については [Docker Compose ガイド](https://oneuptime.com/docs/ja/installation/docker-compose)を参照してください。
 
 ### Helm で Kubernetes にインストールする
 

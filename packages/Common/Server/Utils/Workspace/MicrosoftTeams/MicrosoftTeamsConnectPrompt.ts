@@ -37,6 +37,8 @@ import {
   RemediationPress,
 } from "../../AutoRemediation/RemediationChatWords";
 import MicrosoftTeamsServiceUrl from "./MicrosoftTeamsServiceUrl";
+import WorkspacePublicNoteApproval from "../WorkspacePublicNoteApproval";
+import WorkspaceSecurityPlaybookApprovalPress from "../WorkspaceSecurityPlaybookApprovalPress";
 
 /*
  * "CONNECT YOUR MICROSOFT TEAMS ACCOUNT TO ACKNOWLEDGE THIS INCIDENT."
@@ -380,14 +382,14 @@ const CREATE_PRESSES: ReadonlyMap<
   [
     MicrosoftTeamsScheduledMaintenanceActionType.NewScheduledMaintenance,
     {
-      purpose: "create a scheduled maintenance event",
+      purpose: "create a maintenance event",
       command: WorkspaceCommandName.Maintenance,
     },
   ],
   [
     MicrosoftTeamsScheduledMaintenanceActionType.SubmitNewScheduledMaintenance,
     {
-      purpose: "create a scheduled maintenance event",
+      purpose: "create a maintenance event",
       command: WorkspaceCommandName.Maintenance,
     },
   ],
@@ -437,6 +439,35 @@ export default class MicrosoftTeamsConnectPrompt {
       }
 
       return { purpose: purpose };
+    }
+
+    /*
+     * A public note waiting for approval: Approve is decided for them once
+     * they connect, only while the note is what its message showed; Reject
+     * asks why in a card, so it is pressed again.
+     */
+    const approvalPress: WorkspacePressDescription | null =
+      WorkspacePublicNoteApproval.describePress({
+        actionType: data.actionType,
+        actionValue: data.actionValue,
+      });
+
+    if (approvalPress) {
+      return approvalPress;
+    }
+
+    /*
+     * A playbook step waiting for approval: never decided for somebody
+     * once they connect - containment is decided by a press made knowing
+     * who they are, so they press again.
+     */
+    const stepPress: WorkspacePressDescription | null =
+      WorkspaceSecurityPlaybookApprovalPress.describe({
+        actionType: data.actionType,
+      });
+
+    if (stepPress) {
+      return stepPress;
     }
 
     const form: FormPress | undefined = FORM_PRESSES.get(data.actionType);

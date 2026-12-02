@@ -727,6 +727,9 @@ class AwsCatalogEksAddonTest(unittest.TestCase):
         self.assertIn("existingSecretName", properties["oneuptime"]["properties"])
         self.assertIn("eks-fargate", properties["preset"]["enum"])
         self.assertIn("enabled", properties["ebpf"]["properties"])
+        # Dropping nodes/proxy on EKS 1.34 and 1.35 (#9928), as the add-on's own value.
+        self.assertIn("nodesProxy", properties["kubeletstats"]["properties"])
+        self.assertIn('{"kubeletstats": {"nodesProxy": false}}', usage)
 
     def test_refuses_what_aws_would_refuse(self) -> None:
         delivery = self.delivery()
@@ -993,25 +996,93 @@ class FakePartnerCenter:
 
 PRODUCT = "product/1111"
 PLAN = "plan/1111/2222"
-TREE = {
-    "resources": [
-        {"$schema": f"{partner_center.SCHEMA}/product/2022-03-01-preview3", "id": PRODUCT},
+
+
+def bundle(tag: str, digest: str = "sha256:abc") -> Dict[str, str]:
+    """A bundle reference, as a plan's technical configuration lists one."""
+    return partner_center.cnab_reference(
+        READY_AZURE, tenant_id="tenant", subscription_id="subscription", tag=tag, digest=digest
+    )
+
+
+def tree(*bundles: Dict[str, str], reseller: Optional[str] = None) -> Dict[str, Any]:
+    """An offer's resource tree (its draft's, preview's or live's) whose plan lists these bundles,
+    as Partner Center answers it at $version=2026-11-01; with a reseller resource in that state,
+    if one is named."""
+    resources: List[Dict[str, Any]] = [
         {
-            "$schema": f"{partner_center.SCHEMA}/plan/2022-03-01-preview2",
+            "$schema": f"{partner_center.SCHEMA}/product/2026-11-01",
+            "id": PRODUCT,
+            "identity": {"externalId": "oneuptime-enterprise"},
+            "type": "azureContainer",
+        },
+        {
+            "$schema": f"{partner_center.SCHEMA}/plan/2026-11-01",
             "id": PLAN,
+            "product": PRODUCT,
             "identity": {"externalId": "enterprise"},
         },
         {
-            "$schema": f"{partner_center.SCHEMA}/container-plan-technical-configuration/2022-03-01-preview4",
+            "$schema": f"{partner_center.SCHEMA}/container-plan-technical-configuration/2026-11-01",
             "id": "container-plan-technical-configuration/1111/2222",
             "product": PRODUCT,
             "plan": PLAN,
-            "payloadType": "cnab",
             "clusterExtensionType": "HackerBay.OneUptimeEnterprise",
-            "cnabReferences": [{"tag": "14.0.65"}],
+            "cnabReferences": [dict(entry) for entry in bundles],
         },
     ]
-}
+
+    if reseller is not None:
+        resources.append(
+            {
+                "$schema": f"{partner_center.SCHEMA}/reseller/2026-11-01",
+                "id": "reseller/1111",
+                "product": PRODUCT,
+                "resellerChannelState": reseller,
+                "audiences": [],
+            }
+        )
+
+    return {"resources": resources}
+
+
+# The modules every publish of the offer names, each from its main branch.
+EVERY_MODULE = [
+    {"module": "property", "branch": "main"},
+    {"module": "listing", "branch": "main"},
+    {"module": "plans", "branch": "main"},
+    {"module": "availability", "branch": "main"},
+]
+
+
+def schemas_in(value: Any) -> List[str]:
+    """Every $schema a request body names, at any depth."""
+    if isinstance(value, dict):
+        found = [str(value["$schema"])] if "$schema" in value else []
+        return found + [schema for item in value.values() for schema in schemas_in(item)]
+
+    if isinstance(value, list):
+        return [schema for item in value for schema in schemas_in(item)]
+
+    return []
+
+
+def never_published(target: str) -> urllib.error.HTTPError:
+    """What Partner Center answers for a target the offer was never published to (2026-10-18)."""
+    said = {
+        "error": {
+            "code": "badRequest",
+            "message": f"Publisher 92156140 Product 1111 has no published submission in {target}.",
+            "details": [],
+        }
+    }
+    return urllib.error.HTTPError(
+        "https://graph.microsoft.com/rp/product-ingestion/resource-tree", 400, "Bad Request", {},
+        io.BytesIO(json.dumps(said).encode("utf-8")),
+    )
+
+
+TREE = tree(bundle("14.0.65", "sha256:published"))
 
 
 class PartnerCenterTest(unittest.TestCase):
@@ -1035,7 +1106,7 @@ class PartnerCenterTest(unittest.TestCase):
         )
 
         # Exactly the properties Microsoft's schema allows on a bundle reference
-        # (container-plan-technical-configuration/2022-03-01-preview3: all required, no others).
+        # (container-plan-technical-configuration/2026-11-01: all required, no others).
         self.assertEqual(
             sorted(self.reference()),
             sorted(["tenantId", "subscriptionId", "resourceGroupName", "registryName", "repositoryName", "tag", "digest"]),
@@ -1049,24 +1120,186 @@ class PartnerCenterTest(unittest.TestCase):
 
     def test_the_plan_s_technical_configuration_keeps_what_partner_center_has(self) -> None:
         existing = partner_center.find_technical_configuration(TREE["resources"], PLAN)
+        before = json.loads(json.dumps(existing))
         updated = partner_center.technical_configuration(
             existing,
             product_id=PRODUCT,
             plan_id=PLAN,
             cluster_extension_type="HackerBay.OneUptimeEnterprise",
             reference=self.reference(),
+            published=["14.0.65"],
         )
         self.assertEqual(updated["$schema"], existing["$schema"])
         self.assertEqual(updated["id"], existing["id"])
-        self.assertEqual(updated["cnabReferences"], [self.reference()])
-        self.assertEqual(existing["cnabReferences"], [{"tag": "14.0.65"}])
+        self.assertEqual(updated["cnabReferences"], [bundle("14.0.65", "sha256:published"), self.reference()])
+        self.assertEqual(updated, dict(existing, cnabReferences=updated["cnabReferences"]))
+        self.assertEqual(existing, before)
+
+    def test_a_technical_configuration_read_in_a_preview_schema_is_sent_in_2026_11_01_s(self) -> None:
+        # What a resource tree read at $version=2022-03-01-preview5 answered: the preview3 schema,
+        # which requires payloadType. 2026-11-01 has no payloadType, and Microsoft's container
+        # guide says not to send it.
+        existing = dict(
+            partner_center.find_technical_configuration(TREE["resources"], PLAN),
+            **{
+                "$schema": f"{partner_center.SCHEMA}/container-plan-technical-configuration/2022-03-01-preview3",
+                "payloadType": "cnab",
+            },
+        )
+        updated = partner_center.technical_configuration(
+            existing,
+            product_id=PRODUCT,
+            plan_id=PLAN,
+            cluster_extension_type="HackerBay.OneUptimeEnterprise",
+            reference=self.reference(),
+            published=["14.0.65"],
+        )
+        self.assertEqual(
+            updated["$schema"], "https://schema.mp.microsoft.com/schema/container-plan-technical-configuration/2026-11-01"
+        )
+        self.assertNotIn("payloadType", updated)
+        self.assertEqual(
+            {name: value for name, value in updated.items() if name not in ("$schema", "cnabReferences")},
+            {name: value for name, value in existing.items() if name not in ("$schema", "cnabReferences", "payloadType")},
+        )
+        self.assertEqual(existing["payloadType"], "cnab")
+
+    def updated_bundles(self, draft: List[Dict[str, str]], new: Dict[str, str], published: List[str]) -> List[Dict[str, str]]:
+        """The bundles the plan's technical configuration lists once the new one is added."""
+        existing = partner_center.find_technical_configuration(tree(*draft)["resources"], PLAN)
+        return partner_center.technical_configuration(
+            existing,
+            product_id=PRODUCT,
+            plan_id=PLAN,
+            cluster_extension_type="HackerBay.OneUptimeEnterprise",
+            reference=new,
+            published=published,
+        )["cnabReferences"]
+
+    def test_a_new_bundle_keeps_every_bundle_the_offer_has_published(self) -> None:
+        # 18.0.0, on 30 November 2026: the request listed only the new bundle, and Partner Center
+        # refused it ("Previously published bundles cannot be removed"). The list is the plan's
+        # whole list, so the published bundles stay, exactly as Partner Center lists them.
+        published = [bundle("14.0.65", "sha256:first"), bundle("17.2.0", "sha256:second")]
+        self.assertEqual(
+            self.updated_bundles(published, bundle("18.0.0", "sha256:new"), ["14.0.65", "17.2.0"]),
+            published + [bundle("18.0.0", "sha256:new")],
+        )
+
+    def test_a_bundle_only_the_draft_lists_makes_way_for_the_new_release(self) -> None:
+        # 18.0.0 is in the draft because a run added it, but its publishing did not go through.
+        draft = [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:never-published")]
+        self.assertEqual(
+            self.updated_bundles(draft, bundle("18.1.0", "sha256:new"), ["17.2.0"]),
+            [bundle("17.2.0", "sha256:published"), bundle("18.1.0", "sha256:new")],
+        )
+
+        # Before the offer has published anything, every bundle the draft lists stays.
+        self.assertEqual(
+            self.updated_bundles(draft, bundle("18.1.0", "sha256:new"), []),
+            draft + [bundle("18.1.0", "sha256:new")],
+        )
+
+    def test_a_run_again_replaces_the_draft_s_bundle_of_its_version(self) -> None:
+        draft = [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:earlier-run")]
+
+        for published in (["17.2.0"], []):
+            self.assertEqual(
+                self.updated_bundles(draft, bundle("18.0.0", "sha256:new"), published),
+                [bundle("17.2.0", "sha256:published"), bundle("18.0.0", "sha256:new")],
+            )
+
+    def test_the_bundles_the_offer_has_published_are_its_preview_s_and_live_s(self) -> None:
+        def published(preview: Any, live: Any) -> List[str]:
+            fake = FakePartnerCenter(
+                {f"resource-tree/{PRODUCT}?targetType=preview": preview, f"resource-tree/{PRODUCT}?targetType=live": live}
+            )
+            tags = partner_center.published_tags(partner_center.PartnerCenter("the-token", opener=fake), PRODUCT, "enterprise")
+            self.assertEqual([request["method"] for request in fake.requests], ["GET", "GET"])
+            return tags
+
+        self.assertEqual(
+            published(tree(bundle("17.2.0"), bundle("18.0.0")), tree(bundle("17.2.0"))), ["17.2.0", "18.0.0"]
+        )
+        self.assertEqual(published(tree(bundle("17.2.0")), never_published("Live")), ["17.2.0"])
+        self.assertEqual(published(never_published("Preview"), never_published("Live")), [])
+
+    def test_update_bundle_sends_the_plan_s_whole_list(self) -> None:
+        real = partner_center.PartnerCenter
+
+        def update_bundle(draft: List[Dict[str, str]], preview: List[Dict[str, str]], tag: str) -> Any:
+            fake = FakePartnerCenter(
+                {
+                    "product?": {"value": [{"id": PRODUCT}]},
+                    f"resource-tree/{PRODUCT}?targetType=preview": tree(*preview),
+                    f"resource-tree/{PRODUCT}?targetType=live": tree(*preview[:1]),
+                    f"resource-tree/{PRODUCT}?$version": tree(*draft),
+                    "configure/job-1/status": {"jobId": "job-1", "jobStatus": "completed", "jobResult": "succeeded"},
+                    "configure": {"jobId": "job-1", "jobStatus": "notStarted", "jobResult": "pending"},
+                }
+            )
+            result = run_cli(
+                partner_center.main,
+                ["update-bundle", "--tag", tag, "--digest", "sha256:new"],
+                environment={
+                    "PARTNER_CENTER_TOKEN": "the-token",
+                    "AZURE_TENANT_ID": "tenant",
+                    "AZURE_SUBSCRIPTION_ID": "subscription",
+                },
+                load_editions=ready_editions,
+                PartnerCenter=lambda token: real(token, opener=fake),
+            )
+            sent = [request for request in fake.requests if request["method"] == "POST"]
+            self.assertEqual(len(sent), 1)
+            (resource,) = sent[0]["body"]["resources"]
+            return result, resource, [request["path"].split("&", 1)[0] for request in fake.requests]
+
+        # What 18.0.0 met on 30 November 2026, with the published bundle kept.
+        published = bundle("17.2.0", "sha256:published")
+        result, resource, paths = update_bundle([published], [published], "18.0.0")
+        self.assertEqual(resource["cnabReferences"], [published, bundle("18.0.0", "sha256:new")])
+        self.assertEqual(resource["id"], "container-plan-technical-configuration/1111/2222")
+        self.assertEqual(resource["$schema"], partner_center.TECHNICAL_CONFIGURATION_SCHEMA)
+        self.assertNotIn("payloadType", resource)
+        self.assertEqual(result["code"], 0)
+        self.assertIn("The enterprise plan's bundles, as sent to Partner Center: 17.2.0, 18.0.0.", result["summary"])
+        self.assertNotIn("Left out", result["summary"])
+        self.assertIn("Partner Center took bundle 18.0.0 for the enterprise plan (job `job-1`).", result["summary"])
+
+        # It asks what the offer's preview and live have published before it sends anything.
+        self.assertEqual(
+            paths[2:5],
+            [
+                f"resource-tree/{PRODUCT}?targetType=preview",
+                f"resource-tree/{PRODUCT}?targetType=live",
+                f"configure?$version={partner_center.API_VERSION}",
+            ],
+        )
+
+        # A week later, with 18.0.0 never published: 18.1.0 takes its place.
+        result, resource, _ = update_bundle([published, bundle("18.0.0", "sha256:refused")], [published], "18.1.0")
+        self.assertEqual(resource["cnabReferences"], [published, bundle("18.1.0", "sha256:new")])
+        self.assertEqual(result["code"], 0)
+        self.assertIn(
+            "bundles, as sent to Partner Center: 17.2.0, 18.1.0. Left out, as the offer never published them: 18.0.0.",
+            result["summary"],
+        )
 
     def test_a_new_technical_configuration(self) -> None:
         created = partner_center.technical_configuration(
             None, product_id=PRODUCT, plan_id=PLAN, cluster_extension_type="HackerBay.OneUptimeEnterprise", reference=self.reference()
         )
-        self.assertEqual(created["$schema"], partner_center.TECHNICAL_CONFIGURATION_SCHEMA)
-        self.assertEqual((created["product"], created["plan"], created["payloadType"]), (PRODUCT, PLAN, "cnab"))
+        self.assertEqual(
+            created,
+            {
+                "$schema": "https://schema.mp.microsoft.com/schema/container-plan-technical-configuration/2026-11-01",
+                # What the 2026-11-01 schema requires: no payloadType.
+                "product": PRODUCT,
+                "plan": PLAN,
+                "clusterExtensionType": "HackerBay.OneUptimeEnterprise",
+                "cnabReferences": [self.reference()],
+            },
+        )
 
     def test_the_cluster_extension_type_never_changes(self) -> None:
         existing = dict(partner_center.find_technical_configuration(TREE["resources"], PLAN), clusterExtensionType="Other.Name")
@@ -1164,11 +1397,21 @@ class PartnerCenterTest(unittest.TestCase):
             partner_center.find_plan(TREE["resources"], "gold")
 
     def test_submissions(self) -> None:
+        # 2026-11-01 requires a publish's sources: the modules it publishes, from their branch.
         self.assertEqual(
-            partner_center.submission(PRODUCT, "preview"),
-            {"$schema": partner_center.SUBMISSION_SCHEMA, "product": PRODUCT, "target": {"targetType": "preview"}},
+            partner_center.submission(PRODUCT, "preview", EVERY_MODULE),
+            {
+                "$schema": "https://schema.mp.microsoft.com/schema/submission/2026-11-01",
+                "product": PRODUCT,
+                "target": {"targetType": "preview"},
+                "sources": EVERY_MODULE,
+            },
         )
-        self.assertEqual(partner_center.submission(PRODUCT, "live", "submission/1111/9")["id"], "submission/1111/9")
+        live = partner_center.submission(PRODUCT, "live", EVERY_MODULE, "submission/1111/9")
+        self.assertEqual((live["id"], live["target"], live["sources"]), ("submission/1111/9", {"targetType": "live"}, EVERY_MODULE))
+
+        with self.assertRaises(release_common.ReleaseError):
+            partner_center.submission(PRODUCT, "preview", [])
 
         newest = partner_center.newest_succeeded(
             [
@@ -1195,6 +1438,204 @@ class PartnerCenterTest(unittest.TestCase):
         self.assertEqual(state, "failed")
         self.assertEqual(errors, ["invalidResource: Bad bundle (no such tag)"])
 
+    def test_a_publish_names_every_module_the_offer_has(self) -> None:
+        # Microsoft's container guide (2026-11-01): property, listing, plans (the technical
+        # configuration publishes with it) and availability, plus resell if the offer has a
+        # reseller resource set.
+        self.assertEqual(partner_center.publish_sources(TREE["resources"]), EVERY_MODULE)
+        resell = [{"module": "resell", "branch": "main"}]
+
+        for state, modules in (
+            ("all", EVERY_MODULE + resell),
+            ("some", EVERY_MODULE + resell),
+            ("none", EVERY_MODULE + resell),
+            ("terminated", EVERY_MODULE + resell),
+            ("notSet", EVERY_MODULE),
+        ):
+            self.assertEqual(partner_center.publish_sources(tree(reseller=state)["resources"]), modules, state)
+
+    def publish(self, target: str, answers: Dict[str, Any]) -> Any:
+        """Runs publish --target against Partner Center's answers: its result and the requests."""
+        real = partner_center.PartnerCenter
+        fake = FakePartnerCenter(
+            {
+                "product?": {"value": [{"id": PRODUCT}]},
+                **answers,
+                "configure/job-1/status": {"jobId": "job-1", "jobStatus": "completed", "jobResult": "succeeded"},
+                "configure": {"jobId": "job-1", "jobStatus": "notStarted", "jobResult": "pending"},
+            }
+        )
+        result = run_cli(
+            partner_center.main,
+            ["publish", "--target", target],
+            environment={"PARTNER_CENTER_TOKEN": "the-token"},
+            load_editions=ready_editions,
+            PartnerCenter=lambda token: real(token, opener=fake),
+        )
+        return result, fake.requests
+
+    def test_publish_to_preview_publishes_the_whole_draft(self) -> None:
+        result, requests = self.publish("preview", {f"resource-tree/{PRODUCT}?$version": tree(bundle("18.0.0"))})
+        (sent,) = [request for request in requests if request["method"] == "POST"]
+        self.assertEqual(sent["path"], "configure?$version=2026-11-01")
+        self.assertEqual(
+            sent["body"],
+            {
+                "$schema": "https://schema.mp.microsoft.com/schema/configure/2026-11-01",
+                "resources": [
+                    {
+                        "$schema": "https://schema.mp.microsoft.com/schema/submission/2026-11-01",
+                        "product": PRODUCT,
+                        "target": {"targetType": "preview"},
+                        "sources": EVERY_MODULE,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(result["code"], 0)
+        self.assertIn(
+            "Partner Center took the draft (property, listing, plans, availability), published to preview (job `job-1`).",
+            result["summary"],
+        )
+
+        # The draft says which modules there are: one with a reseller resource set has resell.
+        result, requests = self.publish(
+            "preview", {f"resource-tree/{PRODUCT}?$version": tree(bundle("18.0.0"), reseller="all")}
+        )
+        (sent,) = [request for request in requests if request["method"] == "POST"]
+        self.assertEqual(sent["body"]["resources"][0]["sources"], EVERY_MODULE + [{"module": "resell", "branch": "main"}])
+        self.assertEqual(result["code"], 0)
+
+    def test_publish_to_live_publishes_the_newest_succeeded_preview_whole(self) -> None:
+        def preview(number: int, status: str, result: str, created: str) -> Dict[str, Any]:
+            """A preview submission, as Partner Center lists them at 2026-11-01 (with its sources)."""
+            return {
+                "$schema": "https://schema.mp.microsoft.com/schema/submission/2026-11-01",
+                "id": f"submission/1111/{number}",
+                "product": PRODUCT,
+                "sources": EVERY_MODULE,
+                "target": {"targetType": "preview"},
+                "status": status,
+                "result": result,
+                "created": created,
+            }
+
+        submissions = [
+            preview(8, "completed", "succeeded", "2026-11-30T09:00:00Z"),
+            preview(9, "completed", "succeeded", "2026-12-07T09:00:00Z"),
+            preview(10, "running", "pending", "2026-12-08T09:00:00Z"),
+        ]
+        result, requests = self.publish(
+            "live",
+            {
+                "submission/1111?": {"value": submissions},
+                f"resource-tree/{PRODUCT}?targetType=preview": tree(bundle("18.0.0")),
+            },
+        )
+        (sent,) = [request for request in requests if request["method"] == "POST"]
+        self.assertEqual(
+            sent["body"]["resources"],
+            [
+                {
+                    "$schema": "https://schema.mp.microsoft.com/schema/submission/2026-11-01",
+                    "product": PRODUCT,
+                    "target": {"targetType": "live"},
+                    # Partner Center publishes no single module to live: every module, always.
+                    "sources": EVERY_MODULE,
+                    "id": "submission/1111/9",
+                }
+            ],
+        )
+        self.assertEqual(
+            [request["path"] for request in requests],
+            [
+                "product?externalID=oneuptime-enterprise&$version=2026-11-01",
+                "submission/1111?targetType=preview&$version=2026-11-01",
+                f"resource-tree/{PRODUCT}?targetType=preview&$version=2026-11-01",
+                "configure?$version=2026-11-01",
+                "configure/job-1/status?$version=2026-11-01",
+            ],
+        )
+        self.assertEqual(result["code"], 0)
+        self.assertIn(
+            "Partner Center took preview submission/1111/9 (property, listing, plans, availability), published to live "
+            "(job `job-1`).",
+            result["summary"],
+        )
+
+        # With no succeeded preview yet, nothing is sent.
+        result, requests = self.publish("live", {"submission/1111?": {"value": submissions[2:]}})
+        self.assertEqual(result["code"], 1)
+        self.assertEqual([request["method"] for request in requests], ["GET", "GET"])
+
+    def test_every_request_names_the_generally_available_version(self) -> None:
+        # Microsoft's container guide documents 2026-11-01 alone: every request's $version, and
+        # every schema a request names, is it.
+        real = partner_center.PartnerCenter
+        fake = FakePartnerCenter(
+            {
+                "product?": {"value": [{"id": PRODUCT}]},
+                "submission/1111?": {
+                    "value": [
+                        {
+                            "id": "submission/1111/9",
+                            "target": {"targetType": "preview"},
+                            "status": "completed",
+                            "result": "succeeded",
+                            "created": "2026-12-07T09:00:00Z",
+                        }
+                    ]
+                },
+                "resource-tree/": tree(bundle("17.2.0", "sha256:published")),
+                "configure/job-1/status": {"jobId": "job-1", "jobStatus": "completed", "jobResult": "succeeded"},
+                "configure": {"jobId": "job-1", "jobStatus": "notStarted", "jobResult": "pending"},
+            }
+        )
+
+        for argv in (
+            ["shipped", "--tag", "18.0.0"],
+            ["update-bundle", "--tag", "18.0.0", "--digest", "sha256:new"],
+            ["publish", "--target", "preview"],
+            ["publish", "--target", "live"],
+        ):
+            result = run_cli(
+                partner_center.main,
+                argv,
+                environment={
+                    "PARTNER_CENTER_TOKEN": "the-token",
+                    "AZURE_TENANT_ID": "tenant",
+                    "AZURE_SUBSCRIPTION_ID": "subscription",
+                },
+                load_editions=ready_editions,
+                PartnerCenter=lambda token: real(token, opener=fake),
+            )
+            self.assertEqual(result["code"], 0, argv)
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "configure.json"
+            result = run_cli(
+                partner_center.main,
+                ["plan", "--tag", "18.0.0", "--digest", "sha256:new", "--out", str(out)],
+                load_editions=ready_editions,
+            )
+            self.assertEqual(result["code"], 0)
+            planned = json.loads(out.read_text(encoding="utf-8"))
+
+        for request in fake.requests:
+            self.assertEqual(request["path"].split("$version=", 1)[1], "2026-11-01", request["path"])
+
+        # The configure requests of update-bundle, publish to preview and to live, and plan's.
+        bodies = [request["body"] for request in fake.requests if request["body"] is not None] + [planned]
+        self.assertEqual(len(bodies), 4)
+
+        for body in bodies:
+            self.assertEqual(body["$schema"], "https://schema.mp.microsoft.com/schema/configure/2026-11-01")
+
+            for schema in schemas_in(body):
+                self.assertRegex(schema, r"^https://schema\.mp\.microsoft\.com/schema/[a-z-]+/2026-11-01$")
+
+            self.assertNotIn("payloadType", json.dumps(body))
+
     def test_requests_sign_in_and_name_the_api_version(self) -> None:
         fake = FakePartnerCenter(
             {
@@ -1207,17 +1648,18 @@ class PartnerCenterTest(unittest.TestCase):
         center = partner_center.PartnerCenter("the-token", opener=fake)
         self.assertEqual(center.product_id("oneuptime-enterprise"), PRODUCT)
         resources = center.resource_tree(PRODUCT)
-        job = center.configure([partner_center.submission(PRODUCT, "preview")])
+        job = center.configure([partner_center.submission(PRODUCT, "preview", EVERY_MODULE)])
         state = partner_center.follow(center, job, wait_minutes=5, sleep=lambda seconds: None)
         self.assertEqual(state, ("succeeded", [], "job-1"))
         self.assertEqual(len(resources), 3)
 
-        self.assertEqual(fake.requests[0]["path"], "product?externalID=oneuptime-enterprise&$version=2022-03-01-preview3")
-        self.assertTrue(fake.requests[1]["path"].startswith(f"resource-tree/{PRODUCT}?$version="))
+        self.assertEqual(fake.requests[0]["path"], "product?externalID=oneuptime-enterprise&$version=2026-11-01")
+        self.assertEqual(fake.requests[1]["path"], f"resource-tree/{PRODUCT}?$version=2026-11-01")
         configure = fake.requests[2]
         self.assertEqual(configure["method"], "POST")
-        self.assertEqual(configure["path"], "configure?$version=2022-03-01-preview2")
-        self.assertEqual(configure["body"]["$schema"], partner_center.CONFIGURE_SCHEMA)
+        self.assertEqual(configure["path"], "configure?$version=2026-11-01")
+        self.assertEqual(configure["body"]["$schema"], "https://schema.mp.microsoft.com/schema/configure/2026-11-01")
+        self.assertEqual(fake.requests[3]["path"], "configure/job-1/status?$version=2026-11-01")
 
         for request in fake.requests:
             self.assertEqual(request["headers"].get("Authorization"), "Bearer the-token")

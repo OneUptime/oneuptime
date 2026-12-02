@@ -1,4 +1,5 @@
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import IconProp from "Common/Types/Icon/IconProp";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import {
@@ -9,6 +10,11 @@ import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceK
 import { percentOf } from "Common/Types/OpenStack/OpenStackHealthRules";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  formatMilliseconds,
+  MillisecondsOptions,
+} from "../../../Utils/Milliseconds";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import React, { FunctionComponent, ReactElement } from "react";
 import { fetchOpenStackRow } from "../../../Pages/OpenStack/Utils/OpenStackPartData";
 import { getOpenStackFlavorExternalId } from "../../../Pages/OpenStack/Utils/OpenStackPartFacts";
@@ -31,7 +37,11 @@ import {
 } from "../../../Pages/OpenStack/Utils/OpenStackUsage";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import ResourceMetricsTab from "../../Infrastructure/ResourceMetricsTab";
-import { formatOpenStackBytes } from "../OpenStackResourceList";
+import {
+  formatOpenStackBytes,
+  formatOpenStackChartBytes,
+  formatOpenStackPercent,
+} from "../OpenStackResourceList";
 import {
   addOpenStackRates,
   formatOpenStackRate,
@@ -40,6 +50,7 @@ import { getOpenStackMetricQuery } from "./OpenStackMetricQueries";
 import OpenStackPartNotice from "./OpenStackPartNotice";
 import { OpenStackPart } from "./UseOpenStackPart";
 import useOpenStackRead, { OpenStackRead } from "./UseOpenStackRead";
+import { chartWordsInReadersLanguage } from "../../Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * What an instance is really doing, beside its flavor's size. A flavor says what it was
@@ -96,17 +107,24 @@ function useOpenStackInstanceUsageRead(data: {
   }, [part.externalId, part.cloudName, part.refreshToken]);
 }
 
+/*
+ * A chart's axis and tooltip write a figure as the tiles above them do, in
+ * the reader's digits, decimal sign and percent sign and a latency in their
+ * words: "۱٫۵ KiB/s", "۴۲٫۰٪", "۴٫۰ میلی‌ثانیه" (#8349).
+ */
 function formatBytesPerSecond(value: number): string {
-  return `${formatOpenStackBytes(value)}/s`;
+  return `${formatOpenStackChartBytes(value)}/s`;
 }
 
 function formatPercentValue(value: number): string {
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
-function formatMilliseconds(value: number): string {
-  return `${value.toFixed(1)} ms`;
-}
+// A latency to a tenth: "4.0 ms", "۴٫۰ میلی‌ثانیه".
+const ONE_DECIMAL: MillisecondsOptions = {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+};
 
 const OpenStackInstanceUsageTiles: FunctionComponent<{
   part: OpenStackPart;
@@ -166,7 +184,11 @@ const OpenStackInstanceUsageTiles: FunctionComponent<{
         icon={IconProp.CPUChip}
         iconColor="blue"
         value={
-          usage.cpuPercent === null ? "—" : `${Math.round(usage.cpuPercent)}%`
+          usage.cpuPercent === null
+            ? undefined
+            : formatOpenStackPercent(usage.cpuPercent, {
+                language: translator.language,
+              })
         }
         sublabel={
           flavor?.vcpuCapacity
@@ -191,15 +213,24 @@ const OpenStackInstanceUsageTiles: FunctionComponent<{
         title="Memory in use"
         icon={IconProp.SquareStack}
         iconColor="violet"
-        value={memory === null ? "—" : formatOpenStackBytes(memory)}
+        value={memory === null ? undefined : formatOpenStackBytes(memory)}
         sublabel={
           flavorMemory
-            ? translator.translateTemplate("of {{amount}} from its flavor", {
-                amount: formatOpenStackBytes(flavorMemory),
-              })
+            ? translator.translateTemplate(
+                "of {{amount}} from its flavor",
+                {
+                  amount: formatOpenStackBytes(flavorMemory, {
+                    language: translator.language,
+                  }),
+                },
+                /*
+                 * A sentence, read the page's way, the size set apart: "۴٫۰
+                 * GiB" keeps its number first in a Persian one (issue #7191).
+                 */
+                { setsValuesApart: true },
+              )
             : "Not reported"
         }
-        isSublabelAsWritten={Boolean(flavorMemory)}
         percent={percentOf(memory, flavorMemory)}
         description="What the guest says it is using, or without a balloon driver in the guest, what it holds on its hypervisor, which is more than its flavor because the process running it counts too. Its flavor says what it was promised."
       />
@@ -209,8 +240,10 @@ const OpenStackInstanceUsageTiles: FunctionComponent<{
         iconColor="amber"
         value={
           usage.contentionPercent === null
-            ? "—"
-            : `${Math.round(usage.contentionPercent)}%`
+            ? undefined
+            : formatOpenStackPercent(usage.contentionPercent, {
+                language: translator.language,
+              })
         }
         sublabel={
           usage.contentionPercent === null
@@ -243,17 +276,21 @@ const OpenStackInstanceUsageTiles: FunctionComponent<{
                   read: formatOpenStackRate(usage.diskReadBytesPerSecond),
                   written: formatOpenStackRate(usage.diskWriteBytesPerSecond),
                 },
+                { setsValuesApart: true },
               )
             : "Not reported"
         }
-        isSublabelAsWritten={hasDisk}
         description="What this instance's disks are really reading and writing, over the last quarter of an hour. Its flavor says how much disk it has, and this says how busy that is."
       />
       <GoldenMetricTile
         title="Disk latency"
         icon={IconProp.Clock}
         iconColor="sky"
-        value={diskLatency === null ? "—" : formatMilliseconds(diskLatency)}
+        value={
+          diskLatency === null
+            ? undefined
+            : formatMilliseconds(translator, diskLatency, ONE_DECIMAL)
+        }
         sublabel={
           diskLatency === null
             ? "No requests, or this source doesn't say"
@@ -284,10 +321,10 @@ const OpenStackInstanceUsageTiles: FunctionComponent<{
                     usage.networkTransmitBytesPerSecond,
                   ),
                 },
+                { setsValuesApart: true },
               )
             : "Not reported"
         }
-        isSublabelAsWritten={hasNetwork}
         description="What this instance's network interfaces are really moving, over the last quarter of an hour."
       />
     </div>
@@ -368,19 +405,21 @@ export const OpenStackInstanceUsageCharts: FunctionComponent<{
               vcpus:
                 flavor.vcpuCapacity === undefined ||
                 flavor.vcpuCapacity === null
-                  ? "—"
+                  ? EMPTY_VALUE_MARK
                   : translator.formatNumber(flavor.vcpuCapacity),
               memory:
                 flavor.memoryCapacityBytes === undefined ||
                 flavor.memoryCapacityBytes === null
-                  ? "—"
+                  ? EMPTY_VALUE_MARK
                   : formatOpenStackBytes(flavor.memoryCapacityBytes),
               disk:
                 flavor.diskCapacityBytes === undefined ||
                 flavor.diskCapacityBytes === null
-                  ? "—"
+                  ? EMPTY_VALUE_MARK
                   : formatOpenStackBytes(flavor.diskCapacityBytes),
             },
+            // Each value set apart: "۴٫۰ GiB" keeps its number first in a Persian sentence.
+            { setsValuesApart: true },
           )}
         </p>
       ) : (
@@ -388,106 +427,113 @@ export const OpenStackInstanceUsageCharts: FunctionComponent<{
       )}
       {isOpenStackUsageChartable(gap) ? (
         <ResourceMetricsTab
-          queryConfigs={[
-            chart({
-              variable: "instance_cpu",
-              title: translationKey("CPU in use"),
-              description: translationKey(
-                "This instance's CPU as a share of its own vCPUs. 100 is every vCPU busy.",
-              ),
-              metricName: OpenStackInstanceMetric.CpuUtilization,
-              legend: translationKey("CPU"),
-              format: formatPercentValue,
-            }),
-            chart({
-              variable: "instance_cpu_waiting",
-              title: translationKey("CPU waiting"),
-              description: translationKey(
-                "How much of the time its vCPUs wanted to run and the hypervisor made them wait.",
-              ),
-              metricName: OpenStackInstanceMetric.CpuContention,
-              legend: translationKey("Waiting"),
-              format: formatPercentValue,
-            }),
-            chart({
-              variable: "instance_memory",
-              title: translationKey("Memory in use"),
-              description: translationKey(
-                "What the guest says it is using. A guest with no balloon driver has no such reading.",
-              ),
-              metricName: OpenStackInstanceMetric.MemoryUsage,
-              legend: translationKey("In use"),
-              format: formatOpenStackBytes,
-            }),
-            chart({
-              variable: "instance_memory_held",
-              title: translationKey("Memory on its hypervisor"),
-              description: translationKey(
-                "What this instance really holds of its hypervisor's memory.",
-              ),
-              metricName: OpenStackInstanceMetric.MemoryResident,
-              legend: translationKey("Held"),
-              format: formatOpenStackBytes,
-            }),
-            chart({
-              variable: "instance_disk_read",
-              title: translationKey("Disk reads"),
-              description: translationKey("Bytes per second read, per disk."),
-              metricName: OpenStackInstanceMetric.DiskReadRate,
-              legend: translationKey("Read"),
-              format: formatBytesPerSecond,
-            }),
-            chart({
-              variable: "instance_disk_write",
-              title: translationKey("Disk writes"),
-              description: translationKey(
-                "Bytes per second written, per disk.",
-              ),
-              metricName: OpenStackInstanceMetric.DiskWriteRate,
-              legend: translationKey("Written"),
-              format: formatBytesPerSecond,
-            }),
-            chart({
-              variable: "instance_disk_read_latency",
-              title: translationKey("Disk read latency"),
-              description: translationKey(
-                "How long a read took, per disk. A disk with no reads has no reading.",
-              ),
-              metricName: OpenStackInstanceMetric.DiskReadLatency,
-              legend: translationKey("Read latency"),
-              format: formatMilliseconds,
-            }),
-            chart({
-              variable: "instance_disk_write_latency",
-              title: translationKey("Disk write latency"),
-              description: translationKey(
-                "How long a write took, per disk. A disk with no writes has no reading.",
-              ),
-              metricName: OpenStackInstanceMetric.DiskWriteLatency,
-              legend: translationKey("Write latency"),
-              format: formatMilliseconds,
-            }),
-            chart({
-              variable: "instance_network_receive",
-              title: translationKey("Network received"),
-              description: translationKey(
-                "Bytes per second reaching this instance, per interface.",
-              ),
-              metricName: OpenStackInstanceMetric.NetworkReceiveRate,
-              legend: translationKey("Received"),
-              format: formatBytesPerSecond,
-            }),
-            chart({
-              variable: "instance_network_transmit",
-              title: translationKey("Network sent"),
-              description: translationKey(
-                "Bytes per second leaving this instance, per interface.",
-              ),
-              metricName: OpenStackInstanceMetric.NetworkTransmitRate,
-              legend: translationKey("Sent"),
-              format: formatBytesPerSecond,
-            }),
-          ]}
+          queryConfigs={chartWordsInReadersLanguage(
+            [
+              chart({
+                variable: "instance_cpu",
+                title: translationKey("CPU in use"),
+                description: translationKey(
+                  "This instance's CPU as a share of its own vCPUs. 100 is every vCPU busy.",
+                ),
+                metricName: OpenStackInstanceMetric.CpuUtilization,
+                legend: translationKey("CPU"),
+                format: formatPercentValue,
+              }),
+              chart({
+                variable: "instance_cpu_waiting",
+                title: translationKey("CPU waiting"),
+                description: translationKey(
+                  "How much of the time its vCPUs wanted to run and the hypervisor made them wait.",
+                ),
+                metricName: OpenStackInstanceMetric.CpuContention,
+                legend: translationKey("Waiting"),
+                format: formatPercentValue,
+              }),
+              chart({
+                variable: "instance_memory",
+                title: translationKey("Memory in use"),
+                description: translationKey(
+                  "What the guest says it is using. A guest with no balloon driver has no such reading.",
+                ),
+                metricName: OpenStackInstanceMetric.MemoryUsage,
+                legend: translationKey("In use"),
+                format: formatOpenStackChartBytes,
+              }),
+              chart({
+                variable: "instance_memory_held",
+                title: translationKey("Memory on its hypervisor"),
+                description: translationKey(
+                  "What this instance really holds of its hypervisor's memory.",
+                ),
+                metricName: OpenStackInstanceMetric.MemoryResident,
+                legend: translationKey("Held"),
+                format: formatOpenStackChartBytes,
+              }),
+              chart({
+                variable: "instance_disk_read",
+                title: translationKey("Disk reads"),
+                description: translationKey("Bytes per second read, per disk."),
+                metricName: OpenStackInstanceMetric.DiskReadRate,
+                legend: translationKey("Read"),
+                format: formatBytesPerSecond,
+              }),
+              chart({
+                variable: "instance_disk_write",
+                title: translationKey("Disk writes"),
+                description: translationKey(
+                  "Bytes per second written, per disk.",
+                ),
+                metricName: OpenStackInstanceMetric.DiskWriteRate,
+                legend: translationKey("Written"),
+                format: formatBytesPerSecond,
+              }),
+              chart({
+                variable: "instance_disk_read_latency",
+                title: translationKey("Disk read latency"),
+                description: translationKey(
+                  "How long a read took, per disk. A disk with no reads has no reading.",
+                ),
+                metricName: OpenStackInstanceMetric.DiskReadLatency,
+                legend: translationKey("Read latency"),
+                format: (value: number): string => {
+                  return formatMilliseconds(translator, value, ONE_DECIMAL);
+                },
+              }),
+              chart({
+                variable: "instance_disk_write_latency",
+                title: translationKey("Disk write latency"),
+                description: translationKey(
+                  "How long a write took, per disk. A disk with no writes has no reading.",
+                ),
+                metricName: OpenStackInstanceMetric.DiskWriteLatency,
+                legend: translationKey("Write latency"),
+                format: (value: number): string => {
+                  return formatMilliseconds(translator, value, ONE_DECIMAL);
+                },
+              }),
+              chart({
+                variable: "instance_network_receive",
+                title: translationKey("Network received"),
+                description: translationKey(
+                  "Bytes per second reaching this instance, per interface.",
+                ),
+                metricName: OpenStackInstanceMetric.NetworkReceiveRate,
+                legend: translationKey("Received"),
+                format: formatBytesPerSecond,
+              }),
+              chart({
+                variable: "instance_network_transmit",
+                title: translationKey("Network sent"),
+                description: translationKey(
+                  "Bytes per second leaving this instance, per interface.",
+                ),
+                metricName: OpenStackInstanceMetric.NetworkTransmitRate,
+                legend: translationKey("Sent"),
+                format: formatBytesPerSecond,
+              }),
+            ],
+            translator,
+          )}
         />
       ) : (
         <></>

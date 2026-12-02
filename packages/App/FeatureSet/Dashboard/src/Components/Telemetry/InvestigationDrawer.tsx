@@ -1,4 +1,8 @@
-import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -22,6 +26,15 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import IconProp from "Common/Types/Icon/IconProp";
 import SideOver, { SideOverSize } from "Common/UI/Components/SideOver/SideOver";
 import { HistogramBucket } from "Common/UI/Components/LogsViewer/types";
@@ -76,10 +89,15 @@ import { TimeRangeZoom } from "Common/UI/Components/Charts/TimeRangeZoom/UseTime
 import TimeRangeZoomUtil from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomUtil";
 import ResetTimeRangeZoomButton from "Common/UI/Components/Charts/TimeRangeZoom/ResetTimeRangeZoomButton";
 import { computeBucketSizeInMinutes } from "../Dashboard/Components/LogChartData";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export interface ComponentProps {
   /** What the user is investigating, e.g. `CPU by host · 12:01–12:14`. */
   title?: string | undefined;
+  // The title is in the reader's words already, drawn as given (SideOver's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   /** The pinned window under investigation (a zoom, a bucket, a spike). */
   window: InBetween<Date>;
   /**
@@ -129,6 +147,7 @@ interface DrawerQueries {
 const InvestigationDrawer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   // "Explain with AI" opens Ask AI, so it is drawn only where AI can run.
   const isAiOffered: boolean = useAiOffered();
   const pinnedStartMs: number = props.window.startValue.getTime();
@@ -459,6 +478,7 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
 
   const droppedHint: string = formatDroppedScopeHint(
     extraction.droppedFilterKeys,
+    translator,
   );
 
   // -- Findings: deterministic "explain this spike" over the evidence --
@@ -537,6 +557,18 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
   const [recentIncidents, setRecentIncidents] =
     useState<Array<Incident> | null>(null);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>("");
+  // The incidents a note can be pinned to: a number and a title, as named.
+  const incidentOptions: Array<DropdownOption> = (recentIncidents || []).map(
+    (incident: Incident): DropdownOption => {
+      return getNamedDropdownOption(
+        incident.id?.toString() || "",
+        `${
+          incident.incidentNumberWithPrefix ||
+          `#${incident.incidentNumber || "?"}`
+        } — ${incident.title}`,
+      );
+    },
+  );
   const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
   /*
    * Saving the note either closes the picker (success) or leaves it open
@@ -606,7 +638,9 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
       })
       .catch(() => {
         setSaveNoteError(
-          "Could not save the note — the incident note API rejected the request.",
+          translator.translateText(
+            "Could not save the note — the incident note API rejected the request.",
+          ) || "",
         );
       })
       .finally(() => {
@@ -655,6 +689,7 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
   return (
     <SideOver
       title={props.title || "Investigate window"}
+      isTitleTranslated={Boolean(props.title) && props.isTitleTranslated}
       description={formatPinnedWindow()}
       size={SideOverSize.Large}
       onClose={props.onClose}
@@ -681,13 +716,15 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
               })
             ) : (
               <span className="text-xs text-gray-500">
-                Scoped by time window only — results cover the whole project.
+                {translator.translateText(
+                  "Scoped by time window only — results cover the whole project.",
+                )}
               </span>
             )}
             {droppedHint ? (
               <HintChip variant="amber">{droppedHint}</HintChip>
             ) : null}
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ms-auto flex items-center gap-1.5">
               {/*
                * The way back to the pinned window from anywhere in the
                * drawer — including the companion tabs, where no chart of the
@@ -701,7 +738,7 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                 onClick={openInExplorer}
               >
                 <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5" />
-                Open in Metric Explorer
+                {translator.translateText("Open in Metric Explorer")}
               </button>
             </div>
           </div>
@@ -716,22 +753,26 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                   <button
                     type="button"
                     className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                    title="Open Ask AI with this evidence as an editable prompt"
+                    title={translator.translateText(
+                      "Open Ask AI with this evidence as an editable prompt",
+                    )}
                     data-testid="investigation-explain-with-ai"
                     onClick={explainWithAi}
                   >
                     <Icon icon={IconProp.Sparkles} className="h-3.5 w-3.5" />
-                    Explain with AI
+                    {translator.translateText("Explain with AI")}
                   </button>
                 )}
                 <button
                   type="button"
                   className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                  title="Pin this investigation to an incident as a private note"
+                  title={translator.translateText(
+                    "Pin this investigation to an incident as a private note",
+                  )}
                   onClick={openIncidentPicker}
                 >
                   <Icon icon={IconProp.MapPin} className="h-3.5 w-3.5" />
-                  Save to incident
+                  {translator.translateText("Save to incident")}
                 </button>
               </div>
             }
@@ -765,11 +806,13 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5">
                   {recentIncidents === null ? (
                     <span className="text-xs text-gray-500">
-                      Loading incidents…
+                      {translator.translateText("Loading incidents…")}
                     </span>
                   ) : recentIncidents.length === 0 ? (
                     <span className="text-xs text-gray-500">
-                      No incidents found in this project.
+                      {translator.translateText(
+                        "No incidents found in this project.",
+                      )}
                     </span>
                   ) : (
                     <>
@@ -777,45 +820,43 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                         htmlFor="investigation-incident-picker"
                         className="text-xs font-medium text-gray-700"
                       >
-                        Pin to
+                        {translator.translateText("Pin to")}
                       </label>
-                      <select
-                        id="investigation-incident-picker"
-                        value={selectedIncidentId}
-                        onChange={(
-                          event: React.ChangeEvent<HTMLSelectElement>,
-                        ): void => {
-                          setSelectedIncidentId(event.target.value);
-                        }}
-                        className="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                      <div
+                        className="min-w-0 flex-1"
+                        data-testid="investigation-incident-picker"
                       >
-                        {recentIncidents.map((incident: Incident) => {
-                          return (
-                            <option
-                              key={incident.id?.toString()}
-                              value={incident.id?.toString()}
-                            >
-                              {incident.incidentNumberWithPrefix ||
-                                `#${incident.incidentNumber || "?"}`}{" "}
-                              — {incident.title}
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={isSavingNote || !selectedIncidentId}
-                        className={`rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
-                          {
-                            isLocked: !selectedIncidentId,
-                            isBusy: isSavingNote,
-                            hoverClassName: "hover:bg-indigo-500",
-                          },
-                        )}`}
+                        <Dropdown
+                          inputId="investigation-incident-picker"
+                          className="relative w-full overflow-visible"
+                          isCompact={true}
+                          options={incidentOptions}
+                          value={findDropdownOption(
+                            incidentOptions,
+                            selectedIncidentId,
+                          )}
+                          // A note is pinned to one incident.
+                          isClearable={false}
+                          onChange={(
+                            next: DropdownValue | Array<DropdownValue> | null,
+                          ): void => {
+                            const picked: string | null =
+                              readPickedDropdownValue(next);
+
+                            if (picked !== null) {
+                              setSelectedIncidentId(picked);
+                            }
+                          }}
+                        />
+                      </div>
+                      <Button
+                        title={isSavingNote ? "Saving…" : "Save note"}
+                        buttonStyle={ButtonStyleType.PRIMARY}
+                        buttonSize={ButtonSize.Small}
+                        disabled={!selectedIncidentId}
+                        isLoading={isSavingNote}
                         onClick={saveNoteToIncident}
-                      >
-                        {isSavingNote ? "Saving…" : "Save note"}
-                      </button>
+                      />
                     </>
                   )}
                   <button
@@ -825,7 +866,7 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                       setIsIncidentPickerOpen(false);
                     }}
                   >
-                    Cancel
+                    {translator.translateText("Cancel")}
                   </button>
                   {saveNoteError ? (
                     <p
@@ -849,19 +890,29 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
               <div className="grid grid-cols-3 gap-3">
                 {[
                   {
-                    label: "Log lines",
-                    value: logVolume ? logVolume.total.toLocaleString() : "…",
-                  },
-                  {
-                    label: "Errors",
+                    label: translator.translateText("Log lines") || "",
                     value: logVolume
-                      ? logVolume.errorCount.toLocaleString()
+                      ? logVolume.total.toLocaleString(getReaderNumberLocale())
                       : "…",
                   },
                   {
-                    label: "Error rate",
+                    label: translator.translateText("Errors") || "",
                     value: logVolume
-                      ? `${logVolume.errorRatePercent.toFixed(1)}%`
+                      ? logVolume.errorCount.toLocaleString(
+                          getReaderNumberLocale(),
+                        )
+                      : "…",
+                  },
+                  {
+                    label: translator.translateText("Error rate") || "",
+                    value: logVolume
+                      ? `${logVolume.errorRatePercent.toLocaleString(
+                          getReaderNumberLocale(),
+                          {
+                            minimumFractionDigits: 1,
+                            maximumFractionDigits: 1,
+                          },
+                        )}%`
                       : "…",
                   },
                 ].map((stat: { label: string; value: string }) => {
@@ -874,7 +925,7 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                         {stat.label}
                       </p>
                       <p className="mt-1 text-lg font-semibold tabular-nums text-gray-900">
-                        {stat.value}
+                        {getFigure(stat.value)}
                       </p>
                     </div>
                   );
@@ -891,13 +942,17 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
 
               <div>
                 <p className="text-xs font-medium text-gray-700">
-                  Top error patterns
+                  {translator.translateText("Top error patterns")}
                 </p>
                 {errorPatterns === null ? (
-                  <p className="mt-1 text-xs text-gray-400">Loading…</p>
+                  <p className="mt-1 text-xs text-gray-500">
+                    {translator.translateText("Loading…")}
+                  </p>
                 ) : errorPatterns.length === 0 ? (
                   <p className="mt-1 text-xs text-gray-500">
-                    No error-severity logs in this window.
+                    {translator.translateText(
+                      "No error-severity logs in this window.",
+                    )}
                   </p>
                 ) : (
                   <ul className="mt-1.5 space-y-1">
@@ -906,19 +961,23 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                         <li key={pattern.pattern}>
                           <button
                             type="button"
-                            className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                            title="Open these logs in the explorer"
+                            className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-start transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                            title={translator.translateText(
+                              "Open these logs in the explorer",
+                            )}
                             onClick={() => {
                               openPattern(pattern);
                             }}
                           >
                             <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-red-700">
-                              {pattern.count.toLocaleString()}
+                              {pattern.count.toLocaleString(
+                                getReaderNumberLocale(),
+                              )}
                             </span>
                             <span className="min-w-0 flex-1 truncate font-mono text-xs text-gray-700 group-hover:text-gray-900">
                               {pattern.sampleBody || pattern.pattern}
                             </span>
-                            <span className="max-sm:hidden shrink-0 text-[11px] text-gray-400 sm:inline">
+                            <span className="max-sm:hidden shrink-0 text-xs text-gray-500 sm:inline">
                               {describeOccurrenceCount(
                                 pattern.count,
                                 pinnedTimeRange,
@@ -932,9 +991,10 @@ const InvestigationDrawer: FunctionComponent<ComponentProps> = (
                 )}
                 {scopeChipsForEvidence.length > 0 &&
                 Object.keys(extraction.attributes).length > 0 ? (
-                  <p className="mt-1.5 text-[11px] text-gray-400">
-                    Patterns are scoped by service and window; attribute filters
-                    apply to the volume chart above.
+                  <p className="mt-1.5 text-xs text-gray-500">
+                    {translator.translateText(
+                      "Patterns are scoped by service and window; attribute filters apply to the volume chart above.",
+                    )}
                   </p>
                 ) : null}
               </div>

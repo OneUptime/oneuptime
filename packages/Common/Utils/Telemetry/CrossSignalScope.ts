@@ -1,4 +1,5 @@
 import Dictionary from "../../Types/Dictionary";
+import { normalizeLogSeverity as toLogSeverity } from "../../Types/Log/LogSeverity";
 import {
   RESOURCE_ENTITY_FACET_KEYS,
   ResourceEntityFacetSelections,
@@ -10,7 +11,10 @@ import MetricExplorerUrl, {
   MetricExplorerUrlParam,
   SerializedMetricQuery,
 } from "../Metrics/MetricExplorerUrl";
-import { buildSearchTokenValue } from "../../Types/Telemetry/TelemetrySearchQuery";
+import {
+  buildSearchContainsValue,
+  buildSearchTokenValue,
+} from "../../Types/Telemetry/TelemetrySearchQuery";
 
 /*
  * Matches any whitespace, double-quote, or colon — the characters that break a
@@ -49,7 +53,9 @@ const PERCENT: RegExp = /%/;
  *    compiles it, so it is escaped by that grammar's buildSearchTokenValue
  *    here, like the traces chips. `range` is a TimeRange enum value; a
  *    Custom range additionally needs `start` and `end` (parsed with
- *    `new Date(...)`). There is no `search` param.
+ *    `new Date(...)`). There is no `search` param. `log` opens one line by
+ *    its id above the list, and `logTime` says when it was written, so it is
+ *    read in the second around then (#9620).
  *
  *  - Traces explorer (App/FeatureSet/Dashboard/src/Components/Traces/
  *    TracesViewer.tsx, readInitialUrlState + TracesSearchCompile): `search`
@@ -96,6 +102,13 @@ export interface TelemetryCrossSignalScope {
   resourceFacetSelections?: ResourceEntityFacetSelections | undefined;
   /** Exact-match telemetry attribute filters. Keys may contain dots. */
   attributes?: Dictionary<string> | undefined;
+  /**
+   * Telemetry attribute filters whose value must CONTAIN the text, as the
+   * search grammar's `@key:~"text"` reads it (buildSearchContainsValue): a
+   * Hash rule's token found inside a longer value. Keys may contain dots.
+   * Metrics report it as dropped.
+   */
+  attributesContaining?: Dictionary<string> | undefined;
   traceIds?: Array<string> | undefined;
   spanIds?: Array<string> | undefined;
   /**
@@ -113,9 +126,21 @@ export interface TelemetryCrossSignalScope {
    * nothing. Traces and metrics report it as dropped.
    */
   bodyContains?: string | undefined;
+  /*
+   * One log line to open, by its id (a Log row's `_id`), and when it was
+   * written: the logs explorer opens it above its list, read with the
+   * reader's own permissions (#9620). Only the logs explorer opens a line;
+   * traces and metrics report it as dropped.
+   */
+  logId?: string | undefined;
+  logTime?: Date | undefined;
   startTime?: Date | undefined;
   endTime?: Date | undefined;
 }
+
+// The logs explorer's own params for the line it opens.
+export const LOGS_EXPLORER_LOG_PARAM: string = "log";
+export const LOGS_EXPLORER_LOG_TIME_PARAM: string = "logTime";
 
 /**
  * Result of a scope translation: the query params to append to the target
@@ -130,24 +155,14 @@ export interface CrossSignalQueryParams {
 }
 
 /*
- * Same canonicalization table as the logs search DSL
- * (Common/Types/Log/LogQueryToFilter.ts). Unknown values pass through
- * verbatim, matching that module's `|| value` fallback.
+ * A severity as the logs explorer's filter spells it: the LogSeverity
+ * member the word names, as the logs search DSL reads it
+ * (Common/Types/Log/LogQueryToFilter.ts) and as ingest reads a sender's
+ * level - one table of level words (normalizeLogSeverity, issue #8538).
+ * Unknown values pass through verbatim, matching that module.
  */
-const LOG_SEVERITY_CANONICAL: Dictionary<string> = {
-  fatal: "Fatal",
-  error: "Error",
-  warning: "Warning",
-  warn: "Warning",
-  information: "Information",
-  info: "Information",
-  debug: "Debug",
-  trace: "Trace",
-  unspecified: "Unspecified",
-};
-
 function normalizeLogSeverity(value: string): string {
-  return LOG_SEVERITY_CANONICAL[value.toLowerCase()] || value;
+  return toLogSeverity(value) || value;
 }
 
 /*
@@ -297,8 +312,10 @@ function resolveTimeWindow(
  * -> `severityText` (canonicalized casing), traceIds -> `traceId`, spanIds
  * -> `spanId`, attributes -> `attributes.<key>` tuples (values escaped with
  * the search grammar's buildSearchTokenValue, because the explorer re-parses
- * a chip value as grammar), bodyContains -> `body` (a contains-match chip),
- * startTime+endTime -> `range=Custom` + `start`/`end`. Every scope field is
+ * a chip value as grammar), attributesContaining -> the same tuples holding
+ * a contains value (`~"text"`), bodyContains -> `body` (a contains-match chip),
+ * startTime+endTime -> `range=Custom` + `start`/`end`, logId (+ logTime)
+ * -> `log` (+ `logTime`), the line it opens. Every scope field is
  * expressible in the logs grammar, so `dropped` only ever reports a lone
  * time endpoint.
  */
@@ -366,6 +383,13 @@ export function toLogsExplorerQueryParams(
     tuples.push([`attributes.${key}`, [buildSearchTokenValue(value)]]);
   }
 
+  // The same chip, read by the grammar as a contains-match of the literal text.
+  for (const [key, value] of sanitizeAttributeEntries(
+    scope.attributesContaining,
+  )) {
+    tuples.push([`attributes.${key}`, [buildSearchContainsValue(value)]]);
+  }
+
   const bodyContains: string = sanitizeBodyContains(scope.bodyContains);
 
   if (bodyContains.length > 0) {
@@ -382,6 +406,18 @@ export function toLogsExplorerQueryParams(
     params["range"] = TimeRange.CUSTOM;
     params["start"] = OneUptimeDate.toString(window.startTime);
     params["end"] = OneUptimeDate.toString(window.endTime);
+  }
+
+  const logId: string = (scope.logId || "").trim();
+
+  if (logId) {
+    params[LOGS_EXPLORER_LOG_PARAM] = logId;
+
+    if (isValidDate(scope.logTime)) {
+      params[LOGS_EXPLORER_LOG_TIME_PARAM] = OneUptimeDate.toString(
+        scope.logTime,
+      );
+    }
   }
 
   dropped.push(...window.dropped);
@@ -437,7 +473,8 @@ function buildTraceSearchTokenValue(value: string): string | null {
  *
  * Field support: traceIds/spanIds -> `trace:`/`span:` search tokens (chip
  * fallback for values the DSL cannot carry), attributes -> `@key:value`
- * search tokens (chip fallback likewise), serviceIds -> `primaryEntityId`
+ * search tokens (chip fallback likewise), attributesContaining ->
+ * `@key:~"text"` (chip fallback likewise), serviceIds -> `primaryEntityId`
  * filter chips (chips display the service NAME via the facet's
  * valueDisplayMap, where a `service:` token would show the raw ObjectID),
  * startTime+endTime -> `range=Custom` + `start`/`end`.
@@ -491,6 +528,17 @@ export function toTracesExplorerQueryParams(
     }
   }
 
+  // A contains-match: `@key:~"text"`, or the same value in a chip for a key no token can carry.
+  for (const [key, value] of sanitizeAttributeEntries(
+    scope.attributesContaining,
+  )) {
+    if (isTraceTokenSafeKey(key) && !PERCENT.test(value)) {
+      searchTokens.push(`@${key}:${buildSearchContainsValue(value)}`);
+    } else {
+      filterTuples.push([`attributes.${key}`, buildSearchContainsValue(value)]);
+    }
+  }
+
   for (const traceId of sanitizeValues(scope.traceIds)) {
     const tokenValue: string | null = buildTraceSearchTokenValue(traceId);
 
@@ -533,6 +581,10 @@ export function toTracesExplorerQueryParams(
 
   if (sanitizeBodyContains(scope.bodyContains).length > 0) {
     dropped.push("bodyContains");
+  }
+
+  if ((scope.logId || "").trim()) {
+    dropped.push("logId");
   }
 
   dropped.push(...window.dropped);
@@ -592,6 +644,11 @@ export function toMetricsExplorerQueryParams(
     params[MetricExplorerUrlParam.Services] = JSON.stringify(scopedServiceIds);
   }
 
+  // A metric's attribute filters compare whole values: none contains.
+  if (sanitizeAttributeEntries(scope.attributesContaining).length > 0) {
+    dropped.push("attributesContaining");
+  }
+
   const window: ResolvedTimeWindow = resolveTimeWindow(scope);
 
   if (window.startTime && window.endTime) {
@@ -623,6 +680,10 @@ export function toMetricsExplorerQueryParams(
 
   if (sanitizeBodyContains(scope.bodyContains).length > 0) {
     dropped.push("bodyContains");
+  }
+
+  if ((scope.logId || "").trim()) {
+    dropped.push("logId");
   }
 
   dropped.push(...window.dropped);

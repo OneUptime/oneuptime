@@ -24,8 +24,10 @@ Partez de la question à laquelle la tuile doit répondre :
 | Que se passe-t-il en ce moment ? | **Flux de journaux**, **Liste des traces**, **Liste des incidents** ou **Liste des alertes** |
 | Tous nos sites sont-ils en ligne ? | **Liste des moniteurs** |
 | Tenons-nous la fiabilité promise ? | **SLO** ou **Liste des SLO** |
+| Les gens vont-ils au bout d'un parcours, et reviennent-ils ? | **Entonnoir** ou **Rétention des utilisateurs** |
 | Dans quel état sont nos clusters et nos hôtes ? | Un widget du groupe Infrastructure |
 | Où est notre réseau dans le monde, et qu'est-ce qui est en panne ? | **Carte du réseau** |
+| Que coûtent nos clouds, et quelle équipe les dépense ? | **Coût cloud** |
 | Un titre, une note, l'heure dans un autre bureau ? | **Texte** ou **Horloge** |
 | Des données conservées hors de OneUptime ? | Un widget du groupe External Data Sources |
 | Quelque chose qu'aucun widget ne couvre ? | **HTML**, une fois sûr qu'aucun autre widget ne le fait |
@@ -48,25 +50,29 @@ Ces quatre widgets lisent une requête de métriques, construite comme dans l'ex
 
 ### Graphique
 
-Une série temporelle d'une ou plusieurs requêtes de métriques sur la plage temporelle du tableau de bord. **Chart Type** la dessine en lignes, en barres, en aires, en aires empilées ou en secteurs. **Additional Queries** superposent d'autres métriques sur les mêmes axes, et **Formules** les combinent avec `+`, `-`, `*`, `/`, `%`, `^` et des parenthèses, comme `(1 - a) * 100`. Les réglages d'affichage de chaque requête ajoutent une légende et une unité, une couleur, des lignes d'avertissement et critique, et un taux par seconde pour les compteurs qui ne font que croître.
+Une série temporelle d'une ou plusieurs requêtes de métriques sur la plage temporelle du tableau de bord. **Type de graphique** la dessine en lignes, en barres, en aires, en aires empilées ou en secteurs. **Ajouter une requête** ajoute une autre requête de métriques, et **Ajouter une formule** une formule qui les combine avec `+`, `-`, `*`, `/`, `%`, `^` et des parenthèses, comme `(1 - a) * 100`. Les **Paramètres d'affichage** de chaque requête ajoutent une légende et une unité, une couleur, des lignes d'avertissement et critique, et un taux par seconde pour les compteurs qui ne font que croître.
+
+Chaque requête dessine son propre graphique, les uns sous les autres dans le widget. Pour dessiner plutôt une requête sur le graphique de la requête qui la précède, comme d'autres courbes sur les mêmes axes, activez **Superposer à la requête précédente** dans ses **Paramètres d'affichage** : par exemple `mem_used` et `mem_total` sur un même graphique. Chaque requête après la première a cet interrupteur, et chaque requête où il est activé rejoint le même graphique, si bien que trois requêtes ou plus peuvent en partager un. Désactivez-le pour redonner à la requête son propre graphique.
+
+Un graphique superposé prend son titre, son type de graphique et son axe des valeurs de gauche à sa première requête, si bien qu'une requête y est lue dans l'unité de celle-ci quand c'est possible. Une requête dans une autre unité du même genre est dessinée dans l'unité du graphique, comme des mégaoctets sur un graphique en gigaoctets, ou des secondes sur un graphique en millisecondes. Une requête dans une unité d'un autre genre, comme des octets sur un graphique en pourcentage, est dessinée sur un second axe des valeurs à droite du graphique, dans sa propre unité, et l'interrupteur l'indique. La légende sous le graphique nomme l'unité de chaque axe et l'axe sur lequel chaque série est dessinée. Seul un troisième genre d'unité ne correspond à aucun des deux axes : il est dessiné sur une échelle propre, sans axe, et le graphique comme l'interrupteur l'indiquent. Lisez ses valeurs dans la légende et l'info-bulle, ou donnez à une telle requête son propre graphique pour la lire sur un axe.
 
 Utilisez-le quand la forme de la courbe raconte l'histoire : latence, erreurs, débit ou profondeur de file d'attente.
 
 ### Valeur
 
-Un grand nombre avec une sparkline : la valeur de la requête sur toute la plage temporelle, additionnée pour une somme ou un comptage, la plus haute pour un maximum, la plus basse pour un minimum, et la moyenne sinon. Une flèche compare la seconde moitié de la plage à la première, chaque moitié calculée de la même façon, colorée selon **Trend Direction** : si une valeur plus haute est meilleure ou pire, ou déduit du nom de la métrique. Pointez sur la flèche pour voir la valeur de chaque moitié, et sur la sparkline pour lire la valeur et l'heure de n'importe quel point. **Warning Threshold** colore le fond en jaune et **Seuil critique** en rouge dès que la valeur les atteint.
+Un grand nombre avec une sparkline : la valeur de la requête sur toute la plage temporelle, additionnée pour une somme ou un comptage, la plus haute pour un maximum, la plus basse pour un minimum, et la moyenne sinon. Une flèche compare la seconde moitié de la plage à la première, chaque moitié calculée de la même façon, colorée selon **Sens de la tendance** : si une valeur plus haute est meilleure ou pire, ou déduit du nom de la métrique. Pointez sur la flèche pour voir la valeur de chaque moitié, et sur la sparkline pour lire la valeur et l'heure de n'importe quel point. **Seuil d'avertissement** colore le fond en jaune et **Seuil critique** en rouge dès que la valeur les atteint.
 
 Utilisez-la quand un nombre répond à la question : le taux d'erreur, la latence P95 ou les requêtes servies aujourd'hui.
 
 ### Jauge
 
-Un cadran entre un minimum et un maximum, 0 et 100 sauf si vous les fixez, avec une zone jaune à partir de **Warning Threshold** et une zone rouge à partir de **Seuil critique**.
+Un cadran entre un minimum et un maximum, 0 et 100 sauf si vous les fixez, avec une zone jaune à partir de **Seuil d'avertissement** et une zone rouge à partir de **Seuil critique**.
 
 Utilisez-la quand la valeur se situe dans une plage connue : l'utilisation du CPU ou du disque en pourcentage, ou la capacité d'une file d'attente.
 
 ### Tableau
 
-Des valeurs de métriques en lignes. **Regrouper par attributs** donne une ligne par valeur, par exemple une par `host.name` ; sans regroupement, chaque ligne est un intervalle de temps. **Metrics & Columns** définit les colonnes : des métriques, et des formules sur elles, comme la disponibilité en pourcentage. Quand vous regroupez, **Reduce across time** ramène la série de chaque ligne à une valeur : la dernière valeur, la moyenne, la somme, le minimum ou le maximum.
+Des valeurs de métriques en lignes. **Regrouper par attributs** donne une ligne par valeur, par exemple une par `host.name` ; sans regroupement, chaque ligne est un intervalle de temps. **Métriques et colonnes** définit les colonnes : des métriques, et des formules sur elles, comme la disponibilité en pourcentage. Quand vous regroupez, **Réduire dans le temps** ramène la série de chaque ligne à une valeur : la dernière valeur, la moyenne, la somme, le minimum ou le maximum.
 
 Activez **Colorer selon les seuils** dans une colonne pour colorer ses valeurs : une valeur qui atteint le **Seuil d'avertissement** devient ambre, avec un triangle, et une valeur qui atteint le **Seuil critique** devient rouge et grasse, avec un cercle. Une colonne en pourcentage commence à 80 et 90. Pour une colonne où les valeurs basses posent problème, comme l'espace disque libre, choisissez **Plus bas est pire** sous **Direction**.
 
@@ -119,11 +125,11 @@ Le widget se recharge à chaque actualisation du tableau de bord, si bien qu'un 
 
 #### Autorisations
 
-**Run JavaScript** (activé par défaut) exécute votre script. Désactivez-le pour n'afficher que le balisage et les styles — le script est alors entièrement retiré du widget, et pas seulement bloqué.
+**Exécuter JavaScript** (activé par défaut) exécute votre script. Désactivez-le pour n'afficher que le balisage et les styles — le script est alors entièrement retiré du widget, et pas seulement bloqué.
 
-**Open links in a new tab** (activé par défaut) permet aux liens et à `window.open` d'ouvrir un onglet du navigateur. Les liens s'ouvrent toujours dans un nouvel onglet ; le widget ne peut jamais faire naviguer le tableau de bord lui-même.
+**Ouvrir les liens dans un nouvel onglet** (activé par défaut) permet aux liens et à `window.open` d'ouvrir un onglet du navigateur. Les liens s'ouvrent toujours dans un nouvel onglet ; le widget ne peut jamais faire naviguer le tableau de bord lui-même.
 
-**Allow forms to submit** (désactivé par défaut) permet à un `<form>` du widget d'être envoyé.
+**Autoriser l'envoi de formulaires** (désactivé par défaut) permet à un `<form>` du widget d'être envoyé.
 
 Quiconque peut modifier le tableau de bord décide de ce que ce widget exécute, et toute personne qui consulte le tableau de bord l'exécute — sur un tableau de bord public, cela inclut les visiteurs anonymes. Traitez l'accès en modification à un tableau de bord qui porte un widget HTML comme l'accès à n'importe quel autre code que vous livrez.
 
@@ -145,8 +151,8 @@ Les widgets de traces ne comptent que les spans racines, comme l'explorateur de 
 
 | Widget | Ce qu'il affiche | Filtres |
 | --- | --- | --- |
-| **Liste des incidents** | Les incidents avec leur état et leur gravité. | Non résolus, acquittés ou résolus ; gravité, état, moniteurs et étiquettes. |
-| **Liste des alertes** | Les alertes avec leur état et leur gravité. | Non résolues, acquittées ou résolues ; gravité, état, moniteurs et étiquettes. |
+| **Liste des incidents** | Les incidents avec leur état et leur gravité. | Non résolus, pris en compte ou résolus ; gravité, état, moniteurs et étiquettes. |
+| **Liste des alertes** | Les alertes avec leur état et leur gravité. | Non résolues, prises en compte ou résolues ; gravité, état, moniteurs et étiquettes. |
 | **Liste des moniteurs** | Les moniteurs avec leur statut actuel. | Opérationnel ou non, statut, type de moniteur et étiquettes, ou une **Variable d'étiquette** que les personnes choisissent dans la barre d'outils. |
 
 Comme la plupart des widgets de liste, ces trois-là peuvent dessiner un nid d'abeilles de cellules colorées selon le statut au lieu d'un tableau : choisissez-le sous **Mode d'affichage**. Ils montrent l'état actuel, quelle que soit la plage temporelle du tableau de bord.
@@ -159,7 +165,7 @@ Un objectif de niveau de service, dessiné soit comme un seul nombre, soit comme
 
 **Paramètres** : quel SLO, ou le SLO choisi dans une variable du tableau de bord ; lequel de ses trois nombres (SLI, Error Budget Remaining ou Burn Rate) ; l'affichage en Tile ou en Graphique ; et un titre facultatif.
 
-- **Tile** affiche le nombre actuel, plus une seconde ligne quand il y en a une — l'objectif sous le SLI, les minutes restantes sous le budget d'erreur. Une pastille de statut colore l'ensemble.
+- **Tuile** affiche le nombre actuel, plus une seconde ligne quand il y en a une — l'objectif sous le SLI, les minutes restantes sous le budget d'erreur. Une pastille de statut colore l'ensemble.
 - **Graphique** dessine le même nombre sur la plage temporelle du tableau de bord, avec l'objectif marqué en pointillés sur la série du SLI. L'historique est écrit toutes les quelques minutes par le worker d'évaluation, donc un SLO tout neuf apparaît vide jusqu'à sa première évaluation.
 
 Utilisez-le quand le tableau de bord répond à « tenons-nous ce que nous avons promis ? » plutôt qu'à « que se passe-t-il en ce moment ? ».
@@ -170,23 +176,34 @@ Le widget SLO fonctionne sur les [tableaux de bord publics](/docs/dashboards/sha
 
 Chaque SLO avec son statut, son SLI, son budget d'erreur et son burn rate, celui qui a le moins de budget en premier. Filtrez-la par statut ou par étiquettes, ou par une **Variable d'étiquette** que les personnes choisissent dans la barre d'outils. [Métriques et tableaux de bord des SLO](/docs/slo/metrics) montre les deux widgets SLO à l'œuvre.
 
+## Analyse produit
+
+| Widget | Ce qu'il affiche |
+| --- | --- |
+| **Entonnoir** | Un entonnoir enregistré sur la page **Entonnoirs** d'une application RUM : parmi les personnes qui ont fait sa première étape sur la plage temporelle du tableau de bord, combien sont passées à chaque étape suivante. |
+| **Rétention des utilisateurs** | Un tableau de rétention enregistré sur sa page **Rétention des utilisateurs** : les personnes regroupées selon le moment où elles ont fait pour la première fois son événement de départ, et la part de chaque groupe revenue à chaque période suivante, avec **Toutes les cohortes** au-dessus. |
+
+Enregistrez d'abord l'entonnoir ou le tableau de rétention sur sa page (voir [Entonnoirs et tableaux de rétention enregistrés](/docs/rum/product-analytics#entonnoirs-et-tableaux-de-rétention-enregistrés)), puis choisissez-le dans les paramètres du widget. Le widget prend son nom pour titre, sauf si vous lui en donnez un, et le relit à chaque actualisation, si bien qu'une modification enregistrée sur la page apparaît sur le tableau de bord. **Ouvrir dans Entonnoirs** ou **Ouvrir dans Rétention des utilisateurs** l'ouvre sur sa page, sur la plage temporelle du tableau de bord. Le voir demande ce que demande la page. Un tableau de bord public n'en affiche que le titre : ses chiffres comptent les utilisateurs finaux de votre application. Un widget trop étroit pour toutes les périodes de son tableau affiche les premières qui tiennent et indique sous le tableau combien il en reste ; cette ligne ouvre elle aussi le tableau sur sa page.
+
 ## Infrastructure
 
 Chacun de ces widgets liste les ressources qu'un agent ou un collecteur signale à OneUptime. Restreignez-les par cluster, hôte ou namespace dans leurs filtres, et affichez-les en liste ou en nid d'abeilles.
 
 | Groupe | Widgets | Alimentés par |
 | --- | --- | --- |
-| **Hôtes** | **Hôtes**, avec leur état de connexion, OS, CPU et mémoire | Tout collecteur OpenTelemetry qui envoie `host.name` |
+| **Hôtes** | **Hôtes**, avec leur état de connexion, OS, CPU et mémoire | Le collecteur de chaque hôte : voir [Ce qui compte comme hôte](/docs/telemetry/hosts#ce-qui-compte-comme-hôte) |
 | **Kubernetes** | **Pods**, **Nœuds**, **Espaces de noms**, **Déploiements**, **StatefulSets**, **DaemonSets**, **Tâches**, **CronJobs** | L'[agent Kubernetes](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Hôtes**, **Conteneurs**, **Images**, **Réseaux**, **Volumes** | L'agent Docker |
 | **Docker Swarm** | **Nœuds**, **Services** | L'agent Docker Swarm |
 | **Podman** | **Hôtes**, **Conteneurs**, **Images**, **Réseaux**, **Volumes** | L'agent Podman |
 | **Proxmox** | **Nœuds**, **Invités** | L'agent Proxmox |
 | **VMware** | **Hôtes**, **Machines virtuelles** | L'agent VMware, ou un vCenter que vous connectez |
+| **XCP-ng** | **Hôtes**, **VM** | L'agent XCP-ng |
 | **Ceph** | **OSDs**, en mur coloré selon l'état, et **Pools** | L'agent Ceph |
-| **Baies de stockage** | **Volumes**, et **Matériel** en mur coloré selon le statut | L'agent Storage Array |
+| **Baies de stockage** | **Volumes**, et **Matériel** en mur coloré selon le statut | L'agent Baie de stockage |
+| **Coûts cloud** | **Coût cloud**, un total, une répartition ou une tendance des dépenses | Les coûts que déclarent vos [comptes cloud](/docs/telemetry/cloud-accounts) |
 
-Utilisez-les pour une page qui réunit l'état de votre infrastructure et la télémétrie des charges de travail qui tournent dessus.
+Utilisez-les pour une page qui réunit l'état de votre infrastructure et la télémétrie des charges de travail qui tournent dessus. Le widget Coût cloud n'est pas une liste : voir [Coûts cloud](#coûts-cloud).
 
 ### Carte du réseau
 
@@ -199,6 +216,19 @@ Au-dessus de la carte s'affiche le nombre de sites en panne, car un point rouge 
 **Paramètres** : titre, vue carte ou liste, nombre maximal de sites dessinés, affichage ou non des noms de sites, et filtres par type de site et par statut. Les noms de sites disparaissent automatiquement quand la carte devient trop chargée pour qu'on les lise ; l'infobulle nomme toujours chaque marqueur.
 
 Un site n'apparaît que s'il a des coordonnées. Ajoutez une latitude et une longitude sur le site (ou importez-les par CSV) pour l'épingler.
+
+## Coûts cloud
+
+### Coût cloud
+
+Ce que coûtent vos clouds, à côté des services qui les dépensent, pour la période du tableau de bord. Il lit les mêmes chiffres que **Cloud → Dépenses → Coûts** et la page d'un groupe de coûts, sur les mêmes jours.
+
+- **Couvre** : tous les comptes, un **Compte**, un **Groupe de coûts** ou une **Vue de coûts**. Choisissez le compte, le groupe ou la vue dans le paramètre en dessous.
+- **Afficher** : un total face à la période précédente, une répartition de ses plus grandes parts, ou une tendance des dépenses de chaque jour.
+- **Répartir par** : services, régions, comptes ou ressources. La répartition d'une vue de coûts liste ses groupes, et ce qu'aucun groupe ne prend.
+- **Base de coût** : facturé, amorti ou net. Vide, c'est celle du projet, sur laquelle Coûts s'ouvre.
+
+Les chiffres sont dans la devise dans laquelle la plupart de vos comptes sont facturés. Le voir demande ce que demande de voir Coûts : chaque lecteur voit ce qu'il peut lire. Un tableau de bord public n'affiche que son titre. Voir [Coûts cloud et économies](/docs/telemetry/cloud-costs#rapports-et-exports) pour les rapports et exports des mêmes chiffres.
 
 ## Sources de données externes
 
@@ -235,8 +265,8 @@ Par l'API et Terraform, l'ordre est le `arguments.sort` du widget : une colonne 
 
 Un [tableau de bord public](/docs/dashboards/sharing) dessine la plupart des widgets pour ses visiteurs, chacun ne montrant que ce pour quoi il a été configuré. Quelques-uns ne peuvent pas s'afficher sans session connectée :
 
-- **Graphique de journaux**, **Graphique de traces**, **Tableau des traces**, **Événements de sécurité** et **Flux des événements de sécurité** indiquent à leur place qu'ils ne sont pas disponibles sur les tableaux de bord publics.
-- Les widgets du groupe External Data Sources sont entièrement retirés d'un tableau de bord public, car leurs paramètres sont la requête elle-même.
+- **Graphique de journaux**, **Graphique de traces**, **Tableau des traces**, **Événements de sécurité**, **Flux des événements de sécurité**, **Entonnoir**, **Rétention des utilisateurs** et **Coût cloud** indiquent à leur place qu'ils ne sont pas disponibles sur les tableaux de bord publics.
+- Les widgets du groupe External Data Sources montrent leurs données quand ils lisent **Métriques de ce projet (PromQL)**, jamais leurs requêtes. Un widget à source de données externe est entièrement retiré d'un tableau de bord public.
 
 ## Quand un widget ne peut pas être affiché
 

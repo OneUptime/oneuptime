@@ -6,8 +6,12 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import WorkspaceNotificationLog from "../../../../../Models/DatabaseModels/WorkspaceNotificationLog";
 import WorkspaceChannelMembers from "../../../../../Server/Utils/Workspace/WorkspaceChannelMembers";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../../../../../Server/Utils/TeamMember/PendingInviteeProfiles";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import NotFoundException from "../../../../../Types/Exception/NotFoundException";
@@ -303,6 +307,56 @@ describe("adding other people", () => {
     expect(world.slackRequestsOf("users.lookupByEmail")).toEqual([]);
   });
 
+  /*
+   * Someone invited to the project who has not accepted is not a member
+   * yet: the answer names them as the project knows them - the name typed
+   * for them, else their address - never their account's own name (#9823).
+   */
+  test("somebody only invited is not added, and is named by the name typed for them", async () => {
+    const withheldIn: SpyInstance<
+      typeof PendingInviteeProfiles.readWithheldProfilesInProject
+    > = jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [OSCAR.toString().toLowerCase(), { inviteeName: "Oscar (invited)" }],
+        ]),
+      );
+
+    const answer: WorkspaceChannelAddAnswer = await add({
+      userIds: [OSCAR, CAROL],
+    });
+
+    expect(answer.results).toEqual([
+      {
+        userId: OSCAR.toString(),
+        name: "Oscar (invited)",
+        outcome: WorkspaceChannelAddOutcome.NotProjectMember,
+      },
+      {
+        userId: CAROL.toString(),
+        name: "Carol Lee",
+        outcome: WorkspaceChannelAddOutcome.Added,
+      },
+    ]);
+    expect(JSON.stringify(answer)).not.toContain("Oscar Out");
+
+    // One read for everybody asked to be added, in the project.
+    expect(withheldIn).toHaveBeenCalledTimes(1);
+
+    withheldIn.mockResolvedValue(
+      new Map<string, WithheldProfile>([
+        [OSCAR.toString().toLowerCase(), { inviteeName: null }],
+      ]),
+    );
+
+    const unnamed: WorkspaceChannelAddAnswer = await add({
+      userIds: [OSCAR],
+    });
+
+    expect(unnamed.results[0]!.name).toBe("oscar@acme.test");
+  });
+
   test("a Slack guest Slack will not let into the channel", async () => {
     world.inviteRefusals["U0GINA"] = "user_is_restricted";
 
@@ -525,6 +579,58 @@ describe("a channel that can take nobody", () => {
     );
   });
 
+  /*
+   * #6749: Slack installed for a whole Enterprise organization, removed from
+   * the workspace the channel is in. Slack answers team_access_not_granted
+   * there, while the organization's other workspaces still work: the
+   * channel's workspace is said, not the project's connection.
+   */
+  test("the channel's workspace no longer has OneUptime (an Enterprise organization's): said so - not that Slack is not connected - and nobody is invited", async () => {
+    world.slackRefuses["conversations.info"] = "team_access_not_granted";
+
+    expect(await add({ userIds: [ALICE] })).toEqual({
+      channelState: WorkspaceChannelState.WorkspaceNotAdded,
+      results: [],
+    });
+    expect(world.invites()).toEqual([]);
+  });
+
+  test("removed from the channel's workspace between reading it and inviting: the people added before are kept, and the workspace is said", async () => {
+    world.inviteRefusals["U0CAROL"] = "team_access_not_granted";
+
+    const answer: WorkspaceChannelAddAnswer = await add({
+      userIds: [BOB, CAROL, ERIN],
+    });
+
+    expect(answer.channelState).toBe(WorkspaceChannelState.WorkspaceNotAdded);
+    expect(answer.results).toEqual([
+      {
+        userId: BOB.toString(),
+        name: "Bob Jones",
+        outcome: WorkspaceChannelAddOutcome.Added,
+      },
+    ]);
+    // Erin is not tried once the workspace refused.
+    expect(world.invites().length).toBe(2);
+  });
+
+  test("Slack answering a lookup by email so: the same, and nobody is invited", async () => {
+    world.slackRefuses["users.lookupByEmail"] = "team_access_not_granted";
+
+    expect((await add({ userIds: [CAROL] })).channelState).toBe(
+      WorkspaceChannelState.WorkspaceNotAdded,
+    );
+    expect(world.invites()).toEqual([]);
+  });
+
+  test("a revoked token at a lookup by email: not connected, as before", async () => {
+    world.slackRefuses["users.lookupByEmail"] = "invalid_auth";
+
+    expect((await add({ userIds: [CAROL] })).channelState).toBe(
+      WorkspaceChannelState.NotConnected,
+    );
+  });
+
   test("Slack down", async () => {
     world.slackHttpStatus["conversations.members"] = 500;
 
@@ -577,6 +683,35 @@ describe("who may add people, and to which channel", () => {
     await expect(
       add({ userIds: [ALICE], channelId: "C0GENERAL" }),
     ).rejects.toThrow("This channel is not one of this incident's channels.");
+    expect(world.slackRequests).toEqual([]);
+  });
+
+  // A record of Scheduled Maintenance is a maintenance event (#6817).
+  test("on a maintenance event, the refusal calls it one", async () => {
+    world.canEdit = false;
+
+    await expect(
+      add({
+        recordType: WorkspaceChannelRecordType.ScheduledMaintenance,
+        channelId: "C0SM5",
+        userIds: [ALICE],
+      }),
+    ).rejects.toThrow(
+      "You do not have permission to add people to this maintenance event's channel: it needs permission to edit the maintenance event.",
+    );
+    expect(world.slackRequests).toEqual([]);
+  });
+
+  test("on a maintenance event, another channel id is not one of its channels", async () => {
+    await expect(
+      add({
+        recordType: WorkspaceChannelRecordType.ScheduledMaintenance,
+        channelId: "C0GENERAL",
+        userIds: [ALICE],
+      }),
+    ).rejects.toThrow(
+      "This channel is not one of this maintenance event's channels.",
+    );
     expect(world.slackRequests).toEqual([]);
   });
 

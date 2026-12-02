@@ -2,10 +2,13 @@
 
 A Website monitor checks that a web page answers. On every check a probe requests the page's URL, and the monitor goes offline and declares an incident when the page does not answer or answers with an error. To call an endpoint with a method, headers or a body, use an [API monitor](/docs/monitor/api-monitor) instead.
 
+> [!TIP]
+> New here? Follow the guide first: [Know When Your Website or API Is Down](/docs/guides/website-down).
+
 :::cards
 - [Create the monitor](#create-a-website-monitor): Six steps in the dashboard.
 - [Configuration options](#configuration-options): URL placeholders, redirects, certificates, timeouts and retries.
-- [Monitoring criteria](#monitoring-criteria): What counts as up or down, out of the box.
+- [Criteria](#criteria): What counts as up or down, out of the box.
 - [Troubleshooting](#troubleshooting): When the monitor and your browser disagree.
 :::
 
@@ -27,6 +30,8 @@ flowchart TB
 
 When none of the monitor's criteria reads the response body (a **Response Body** or **JavaScript Expression** filter), the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`. Your server's access logs can show either.
 
+The probe checks the site's certificate as a browser does, including whether its issuer has revoked it. A revoked certificate fails the check like an expired one: the monitor goes offline, and the failure cause says the certificate was revoked. **Allow self-signed certificates** turns these checks off for the monitor's own host name.
+
 A probe that has lost its own network connection reports no result, so it cannot mark your site offline.
 
 ## Before you begin
@@ -41,21 +46,21 @@ A probe that has lost its own network connection reports no result, so it cannot
 
 Go to **Monitors** and click **Create Monitor**. Under **Monitor Type**, pick **Website**.
 
-### Name it
-
-Enter a **Name**, such as `Marketing site`, then click **Next**.
-
 ### Enter the URL
 
-In **Website URL**, enter the full address of the page, including `https://`, such as `https://example.com`. To change redirects, certificates, the timeout or retries, open **More fields** below it (see [Configuration options](#configuration-options)).
+In **Website URL**, enter the full address of the page, including `https://`, such as `https://example.com`.
+
+### Name it
+
+The **Name** fills in from what you entered, such as `example.com`. Keep it or enter your own, such as `Marketing site`, then click **Next**.
 
 ### Test it
 
-Click **Test Monitor**, pick a probe under **Select Probe** and click **Run Test**. **Monitor Test Result** shows what the probe got back.
+To change redirects, certificates, the timeout or retries, open **More fields** under **Monitor Target** (see [Configuration options](#configuration-options)). Click **Test Monitor**: the test starts on a probe the monitor is checked from. Pick another under **Select Probe** if you like, then click **Run Test**. **Monitor Test Result** shows what the probe got back. It also says which criteria the answer matches and what would follow: the status, the incident or alert, and who is told.
 
 ### Review the criteria
 
-**Monitor Criteria** starts with the [default criteria](#default-criteria): offline when the site does not answer or answers with an error, online on any `2xx` or `3xx` status. Change them if you need to, then click **Next**.
+The **Criteria** card starts with the [default criteria](#default-criteria): offline when the site does not answer or answers with an error, online on any `2xx` or `3xx` status. Change them if you need to, then click **Next**.
 
 ### Pick probes and create
 
@@ -66,7 +71,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 
 ### Website URL
 
-The page to check, as a full URL with its scheme: `https://example.com`, `https://example.com/pricing` or `http://example.com:8080/health`. You can put a [monitor secret](/docs/monitor/monitor-secrets) in the URL as `{{monitorSecrets.NAME}}`, for example a token in the query string.
+The page to check, as a full URL with its scheme: `https://example.com`, `https://example.com/pricing` or `http://example.com:8080/health`. You can put a [monitor secret](/docs/monitor/monitor-secrets) in the URL as `{{monitorSecrets.NAME}}`, for example a token in the query string. A failed check's error names the URL by its scheme, host and port alone, such as `https://example.com`, so the secret is never shown.
 
 ### Dynamic URL placeholders
 
@@ -94,7 +99,7 @@ Use `{{random}}` the same way: `https://example.com/health?nocache={{random}}`.
 
 ### More fields
 
-These settings are folded under **More fields**, below the URL. The folded header lists them and shows which ones you changed.
+These settings are folded under **More fields**, in **Monitor Target**. The folded header lists them and shows which ones you changed.
 
 | Field | Default | What it does |
 | --- | --- | --- |
@@ -136,7 +141,7 @@ The client certificate is only presented while the request stays on the monitor 
 
 These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB.
 
-## Monitoring Criteria
+## Criteria
 
 Criteria decide when the website counts as online, degraded or offline, and whether that declares an incident or creates an alert. Each criteria checks one or more filters:
 
@@ -162,7 +167,7 @@ A new website monitor starts with two criteria, so it works without changing any
 - **Offline** — the website does not answer, or answers with a status code of `400` or above (or below `200`). The monitor is marked **Offline** and an incident is created. The incident resolves itself when the website is back.
 - **Online** — the website answers with any `2xx` or `3xx` status code, such as `200`, `204` or `301`. The monitor is marked **Operational**.
 
-In the criteria list they are named after the monitor: _Check if (name) is offline_ and _Check if (name) is online_.
+In the criteria list they are named after the monitor: "Check if _monitor name_ is offline" and "Check if _monitor name_ is online".
 
 So a page that answers `204 No Content`, or a redirect you watch with **Do not follow redirects** turned on, counts as up. If only one status code means healthy for you, change both criteria on the monitor's **Configuration → Criteria** page: for example **Response Status Code** / **Equal To** / `200` in the online criteria and **Not Equal To** / `200` in the offline one, in place of the two status code filters each has.
 
@@ -174,17 +179,19 @@ Monitors created before OneUptime changed these defaults keep the criteria they 
 
 ### Evaluating over a period of time
 
-**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Response Status Code**, **Response Time (in ms)**, **Response Body**, **Response Header**, **Response Header Value**, **JavaScript Expression** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 to 60 minutes, under **For the last (in minutes)**.
+**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Response Status Code**, **Response Time (in ms)**, **Response Body**, **Response Header**, **Response Header Value**, **JavaScript Expression** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 minutes to 24 hours, under **For the last**.
 
 | Aggregate | Matches when |
 | --- | --- |
-| **Average**, **Sum**, **Maximum Value**, **Minimum Value** | That figure, over the window, meets the condition. Numeric filters only. |
+| **Average**, **Sum**, **Maximum Value**, **Minimum Value**, **Percentile** | That figure, over the window, meets the condition, such as the p95 response time. Numeric filters only. |
 | **All Values** | Every check in the window meets the condition. |
 | **Any Value** | At least one check in the window meets the condition. |
+| **Count**, **Percentage**, **Status Changes** | How many checks met the condition, their share, or how often they changed between meeting it and not, compares with the number set under it. |
+| **Previous Check** | This check compared with the probe's previous check, as set under **Change From the Previous Check**: a response time more than 50% above it, say. A filter that is true or false matches on the check that started to meet the condition. |
 
 **All Values** only matches once the window is genuinely covered by data. A monitor that has just been created, or one whose checks stopped being recorded, does not have enough history to say anything about the last N minutes, so the criteria waits rather than matching on the one reading it does have. **Any Value** is the setting for "tell me the moment a single check breaches" and still fires immediately.
 
-A body, a header, a header value or an expression is not a number OneUptime records, so for those filters and for **Is Request Timeout** it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**. That is how a monitor rides out a restart. An app that is starting may answer `200` with a placeholder such as `Application starting...`; with **All Values**, a **Response Body** filter that looks for the app's title takes the monitor offline only once the placeholder has lasted the whole window.
+A body, a header, a header value or an expression is not a number OneUptime records, so for those filters and for **Is Request Timeout** it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**, or counts it with **Count**, **Percentage** or **Status Changes**. That is how a monitor rides out a restart. An app that is starting may answer `200` with a placeholder such as `Application starting...`; with **All Values**, a **Response Body** filter that looks for the app's title takes the monitor offline only once the placeholder has lasted the whole window. With **Previous Check**, the filter matches on the check it started to match on.
 
 Make the window longer than the monitoring interval, so it holds several checks: a monitor checked every 5 minutes has a single check in any 5-minute window.
 

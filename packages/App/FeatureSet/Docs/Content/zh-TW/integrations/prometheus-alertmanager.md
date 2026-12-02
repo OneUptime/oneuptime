@@ -3,7 +3,7 @@
 把 [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) 警示傳送到 OneUptime，讓每個觸發的警示都成為一個呼叫待命團隊的事件，並在警示恢復時解決。Alertmanager 把通知發布到 Webhook 接收器，因此兩邊都無需安裝任何東西。
 
 :::cards
-- [選擇 OneUptime 接收警示的方式](#選擇-oneuptime-接收警示的方式): Incoming Request 監測器，或你自己的工作流程。
+- [選擇 OneUptime 接收警示的方式](#選擇-oneuptime-接收警示的方式): 傳入請求監測器，或你自己的工作流程。
 - [用監測器接收警示](#用監測器接收警示): 每個警示一個事件，恢復時自動解決。
 - [設定 Alertmanager](#設定-alertmanager): 一個 Webhook 接收器，以及使用它的路由。
 - [疑難排解](#疑難排解): 警示沒有到達，或事件一直未關閉時。
@@ -33,19 +33,19 @@ Prometheus 評估你的警示規則，並把觸發的警示傳送給 Alertmanage
 
 | 方式 | 適用情況 |
 | --- | --- |
-| Incoming Request 監測器（建議） | 你希望每個警示都成為一個呼叫待命人員的事件，並在警示恢復時解決。無需建置任何東西。 |
+| 傳入請求監測器（建議） | 你希望每個警示都成為一個呼叫待命人員的事件，並在警示恢復時解決。無需建置任何東西。 |
 | 帶 Webhook 觸發器的工作流程 | 你需要自己的邏輯：先篩選警示、轉換格式或呼叫其他系統。工作流程為每個通知（而不是每個警示）開啟一個事件，並且不會在恢復時解決它。 |
 
 兩者從同一個接收器收到相同的 JSON，所以你可以先用其中一種，之後只需修改 `alertmanager.yml` 中的一個 URL 就能切換。
 
 ## 用監測器接收警示
 
-[Incoming Request 監測器](/docs/monitor/incoming-request-monitor) 會給你一個 URL，它的條件決定每個通知做什麼。
+[傳入請求監測器](/docs/monitor/incoming-request-monitor) 會給你一個 URL，它的條件決定每個通知做什麼。
 
 :::steps
 ### 建立監測器
 
-前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下選擇 **Incoming Request**，將其命名為 `Alertmanager`，然後點選 **下一步**。
+前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下選擇 **傳入請求**，將其命名為 `Alertmanager`，然後點選 **下一步**。
 
 ### 為每個觸發的警示宣告事件
 
@@ -58,13 +58,13 @@ Prometheus 評估你的警示規則，並把觸發的警示傳送給 Alertmanage
 
 ### 每個警示一個事件
 
-在同一個條件中，開啟 **設定** 並開啟 **Group incidents and alerts by a payload field**。按下表填寫，讓每個警示都有自己的事件，並由它的恢復來解決：
+在同一個條件中，開啟 **設定** 並開啟 **依酬載欄位將事件和警示分組**。按下表填寫，讓每個警示都有自己的事件，並由它的恢復來解決：
 
 | 欄位 | 值 |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **為以下每個值分別開啟一個事件…** | `requestBody.alerts[*].fingerprint` |
+| **表示恢復的欄位** | `requestBody.alerts[*].status` |
+| **表示已恢復的值** | `resolved` |
 
 ### 讓監測器恢復線上
 
@@ -81,7 +81,7 @@ https://oneuptime.com/heartbeat/<secret key>
 自行託管安裝使用自己的主機來代替 `oneuptime.com`。
 :::
 
-`[*]` 會讀取通知中的每個警示，因此包含三個警示的通知可以開啟三個事件，數量最多為 **Max incidents per request**（不修改則為 `100`）。每個警示自己的 `status` 決定它的事件如何處理：當通知中的一個警示已解決、另外兩個仍在觸發時，只有已解決警示的事件會被關閉。每項設定的作用請參閱 [接收其他系統的警示](/docs/monitor/incoming-request-monitor#接收其他系統的警示)。
+`[*]` 會讀取通知中的每個警示，因此包含三個警示的通知可以開啟三個事件，數量最多為 **每個請求的最大事件數**（不修改則為 `100`）。每個警示自己的 `status` 決定它的事件如何處理：當通知中的一個警示已解決、另外兩個仍在觸發時，只有已解決警示的事件會被關閉。每項設定的作用請參閱 [接收其他系統的警示](/docs/monitor/incoming-request-monitor#接收其他系統的警示)。
 
 > [!WARNING]
 > 請按同一個通知內各警示之間互不相同的值分組。Alertmanager 的 `fingerprint` 是警示整個標籤集的雜湊，所以總是不同。路由 `group_by` 中的標籤則永遠相同：正是它們把警示放進了同一個通知。在下面的路由中按 `requestBody.alerts[*].labels.alertname` 分組，會把通知中的所有警示合併成一個事件，而該事件會跟隨第一個警示的狀態。
@@ -193,11 +193,11 @@ amtool alert add test_alert severity=warning \
 
 ### 檢查通知是否為觸發狀態
 
-點選 **新增元件**，新增一個 **If / Else** 區塊，並把觸發器的 **Out** 點連接到它。把 **Value to check** 設為 `{{local.components.webhook-1.returnValues.request-body.status}}`，**Comparison** 設為 **is equal to**，**Compare with** 設為 `firing`。
+點選 **新增元件**，新增一個 **如果 / 否則** 區塊，並把觸發器的 **出站** 點連接到它。把 **要檢查的值** 設為 `{{local.components.webhook-1.returnValues.request-body.status}}`，**比較** 設為 **等於**，**比較對象** 設為 `firing`。
 
 ### 宣告事件
 
-新增一個 **Create One Incident** 區塊，並把 **If / Else** 區塊的 **Yes** 一側連接到它。在 **Incident Template** 中選擇一個設定了嚴重程度和要呼叫的待命策略的範本（請參閱 [事件範本](/docs/incidents/settings#事件範本)）。在 **JSON Object** 中設定來自 Alertmanager 的內容：
+新增一個 **建立單個事件** 區塊，並把 **如果 / 否則** 區塊的 **是** 一側連接到它。在 **事件範本** 中選擇一個設定了嚴重程度和要呼叫的待命策略的範本（請參閱 [事件範本](/docs/incidents/settings#事件範本)）。在 **JSON 物件** 中設定來自 Alertmanager 的內容：
 
 ```json
 {
@@ -206,14 +206,14 @@ amtool alert add test_alert severity=warning \
 }
 ```
 
-如果不使用範本，**JSON Object** 中還需要 `incidentSeverityId`，即專案中某個事件嚴重程度的 ID。
+如果不使用範本，**JSON 物件** 中還需要 `incidentSeverityId`，即專案中某個事件嚴重程度的 ID。
 
 ### 啟用工作流程
 
 在 **建構器** 頂部開啟 **已啟用**。處於關閉狀態的工作流程會以 `400` 回應 Alertmanager。
 :::
 
-一次執行處理一個通知，所以無論通知包含多少個警示，它都只宣告一個事件。`resolved` 的通知會走向 **If / Else** 區塊的 **No** 一側，那裡沒有連接任何東西，因此執行到此結束。要讓每個警示一個事件並在恢復時解決，請使用監測器。
+一次執行處理一個通知，所以無論通知包含多少個警示，它都只宣告一個事件。`resolved` 的通知會走向 **如果 / 否則** 區塊的 **否** 一側，那裡沒有連接任何東西，因此執行到此結束。要讓每個警示一個事件並在恢復時解決，請使用監測器。
 
 ## 監控 Alertmanager 本身
 
@@ -222,7 +222,7 @@ amtool alert add test_alert severity=warning \
 :::steps
 ### 建立看門狗監測器
 
-建立第二個 Incoming Request 監測器，命名為 `Alertmanager watchdog`。把它第一個條件（把監測器標記為離線的那個）的篩選器設為 **Incoming Request**、**Not Recieved In Minutes**、`10`，把第二個條件的篩選器設為 **Incoming Request**、**Recieved In Minutes**、`10`。儀表板上這兩項就是這樣拼寫的。複製新監測器的 **Heartbeat URL**。
+建立第二個傳入請求監測器，命名為 `Alertmanager watchdog`。把它第一個條件（把監測器標記為離線的那個）的篩選器設為 **傳入請求**、**在指定分鐘內未收到**、`10`，把第二個條件的篩選器設為 **傳入請求**、**在指定分鐘內收到**、`10`。儀表板上這兩項就是這樣拼寫的。複製新監測器的 **Heartbeat URL**。
 
 ### 把看門狗警示路由到它
 
@@ -264,9 +264,9 @@ receivers:
 :::details 事件被建立但從未被解決
 - 檢查沒有接收器設定了 `send_resolved: false`：那樣 Alertmanager 永遠不會發送恢復。
 - 條件中的事件需要開啟 **更多欄位** 下的 **自動解決事件**。
-- **Field that signals recovery** 必須是 `requestBody.alerts[*].status`，**Value that means recovered** 必須恰好是 `resolved`。比較區分大小寫。
-- 通知中超出 **Max incidents per request** 的警示根本不會被讀取，所以它們的恢復也會遺失。
-- 在突發中被跳過的恢復（見下文）會讓它的事件永遠保持開啟：Alertmanager 會重複傳送觸發中的警示，但從不重複傳送恢復。請手動解決這樣的事件。
+- **表示恢復的欄位** 必須是 `requestBody.alerts[*].status`，**表示已恢復的值** 必須恰好是 `resolved`。比較區分大小寫。
+- 通知中超出 **每個請求的最大事件數** 的警示根本不會被讀取，所以它們的恢復也會遺失。
+- 因等待的通知過多而被跳過的恢復（見下文）會讓它的事件永遠保持開啟：Alertmanager 會重複傳送觸發中的警示，但從不重複傳送恢復。請手動解決這樣的事件。
 :::
 
 :::details 完全沒有開啟事件
@@ -282,11 +282,11 @@ receivers:
 :::
 
 :::details 事件太多
-讓路由按更少的標籤分組，或調大 `group_interval`，讓 Alertmanager 把相關警示一起傳送。調低 **Max incidents per request** 可以限制一個通知產生的事件數，但超出上限的警示不會被讀取，所以它們的恢復也會遺失。
+讓路由按更少的標籤分組，或調大 `group_interval`，讓 Alertmanager 把相關警示一起傳送。調低 **每個請求的最大事件數** 可以限制一個通知產生的事件數，但超出上限的警示不會被讀取，所以它們的恢復也會遺失。
 :::
 
-:::details 突發中有些通知被跳過
-當較新的請求在較早的請求被評估之前到達監測器時，OneUptime 只評估較新的那個，以免單一傳送方壓垮監測器。突發中的最後一個通知總會被評估，但關於其他警示的較早通知可能被跳過，因為 Alertmanager 把每個組都發送到同一個 URL。請調大 `group_wait` 和 `group_interval`，拉開通知之間的間隔。在自行託管安裝中，請在 OneUptime 應用程式的環境中設定 `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false`，以評估每個請求。
+:::details 一波突發的通知
+像本指南這樣依欄位分組的監測器，會依到達順序逐一評估它收到的每一則通知，因此一波突發的觸發中與已解決的警示會為每則警示開啟並解決各自的事件。最多有 1,000 則通知（或 16 MB）可以等待評估；超過之後，等待中最早的通知會被略過， **監測器摘要** 卡片會顯示略過了多少則。調大 `group_wait` 與 `group_interval`，可以傳送更少但更大的通知。沒有分組的監測器只評估等待中的最新通知。
 :::
 
 ## 安全

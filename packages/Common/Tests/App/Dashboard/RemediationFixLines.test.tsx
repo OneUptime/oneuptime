@@ -52,6 +52,14 @@ import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
 import { openRemediationFixes } from "./RemediationFixHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project/*/get-item"]);
 
 /*
  * A FIX ON THE AI CARD'S REMEDIATION STEP READS AS LINES (block 43's UI
@@ -483,10 +491,13 @@ describe("a fix on the Remediation step", () => {
       "remediation-fix-actions",
     );
     /*
-     * A Button fills its row below md: the row holds each one to its own
-     * width, so Approve & Run is not a bar of its own over Dismiss.
+     * Each Button is its own words' width at every width (#9128), so
+     * Approve & Run is not a bar of its own over Dismiss.
      */
-    expect(actions).toHaveClass("[&>button]:w-auto");
+    expect(actions).toHaveClass("flex", "flex-wrap", "gap-2");
+    for (const button of within(actions).getAllByRole("button")) {
+      expect(button).not.toHaveClass("w-full");
+    }
     expect(within(actions).getByText("Approve & Run")).toBeInTheDocument();
     expect(within(actions).getByText("Dismiss fix")).toBeInTheDocument();
 
@@ -546,7 +557,9 @@ describe("a fix on the Remediation step", () => {
     ).toBeTruthy();
     // Said once, and not under the other fix.
     expect(screen.getAllByTestId("remediation-action-error")).toHaveLength(1);
-    expect(fixWith("Restart checkout-api pods")).not.toContainElement(refusal);
+    expect(fixWith('Runbook "Restart checkout-api pods"')).not.toContainElement(
+      refusal,
+    );
 
     // Put away, it goes.
     fireEvent.click(within(refusal).getByRole("button"));

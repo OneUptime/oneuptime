@@ -50,6 +50,7 @@ export const REMEDIATION_ROUND_RESOURCE_NOUNS: Readonly<
   [AiResourceType.AzureSubscription]: translationKey("Azure subscription"),
   [AiResourceType.GoogleCloudProject]: translationKey("Google Cloud project"),
   [AiResourceType.OpenStackCloud]: translationKey("OpenStack cloud"),
+  [AiResourceType.XcpNgPool]: translationKey("XCP-ng pool"),
 };
 
 // A round's name for a type that has no noun of its own.
@@ -145,7 +146,11 @@ function toRound(text: string | undefined): number {
   return Number.isFinite(round) && round > 1 ? round : 1;
 }
 
-function parseClusterRoundName(name: unknown): ParsedRoundName | null {
+/*
+ * A cluster round's name read back: the cluster's name and which round,
+ * or null when the name is not a cluster round's.
+ */
+export function parseClusterRoundName(name: unknown): ParsedRoundName | null {
   if (typeof name !== "string") {
     return null;
   }

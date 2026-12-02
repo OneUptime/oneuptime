@@ -27,6 +27,13 @@ export const MIN_MINUTES_BEFORE_SHIFT: number = 15;
 export const MAX_MINUTES_BEFORE_SHIFT: number = 14 * 24 * 60;
 
 /*
+ * Default lead time seeded when a person joins a project (24 hours / 1 day):
+ * close enough to the shift to remember and arrange cover, without firing
+ * days or weeks early at the previous handoff (#11840).
+ */
+export const DEFAULT_MINUTES_BEFORE_SHIFT: number = 24 * 60;
+
+/*
  * "Remind me N minutes before my on-call shift starts."
  *
  * One row per lead time a user has configured in a project - the settings
@@ -181,51 +188,4 @@ export default class UserOnCallShiftReminder extends BaseModel {
     nullable: false,
   })
   public minutesBeforeShift?: number = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

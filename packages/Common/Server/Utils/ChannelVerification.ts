@@ -6,6 +6,7 @@ import ProjectMembership from "./TeamMember/ProjectMembership";
 import VerificationCode from "./VerificationCode";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import BadDataException from "../../Types/Exception/BadDataException";
+import { isEmptyErrorPhrase } from "../../Types/Exception/ErrorMessageRule";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../Types/JSON";
 import VerificationCodeStatusJSON, {
@@ -13,6 +14,7 @@ import VerificationCodeStatusJSON, {
   VerificationCodeStatus,
 } from "../../Types/UserNotification/VerificationCodeStatus";
 import ObjectID from "../../Types/ObjectID";
+import { ChannelVerificationMessages } from "../../Types/UserNotification/ChannelVerificationMessages";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 
 /*
@@ -119,6 +121,24 @@ export const RESEND_COOLDOWN_SECONDS: number = parsePositiveIntFromEnv(
   "NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS",
   60,
 );
+
+/*
+ * Why a code did not go out, when the service that should have sent it did
+ * not say why: it follows "The verification code was not sent to <number>."
+ */
+export const SEND_FAILURE_NOT_EXPLAINED: string =
+  "The message service did not say why. Try again in a moment.";
+
+/*
+ * What the verify dialog and its routes answer when a code cannot be
+ * checked or sent (#6836): what happened and what to do next, never "Item
+ * not found" or "Invalid code". A row that is not the caller's is answered
+ * exactly like one that does not exist, so the answer never says whether
+ * somebody else has the address or number. Kept in
+ * Types/UserNotification/ChannelVerificationMessages, where the Dashboard
+ * reads them in the reader's language too.
+ */
+export { ChannelVerificationMessages };
 
 /*
  * The verification-related columns every channel model carries. Structural
@@ -571,9 +591,12 @@ export default class ChannelVerification {
 
     reason = (reason || "").trim();
 
-    // What the server says about a failure it does not explain.
-    if (!reason || reason === "Server Error") {
-      return "Something went wrong while sending it. Please try again in a moment.";
+    /*
+     * What a server says about a failure it does not explain: "Server
+     * Error", "Internal Server Error", nothing (ErrorMessageRule).
+     */
+    if (isEmptyErrorPhrase(reason)) {
+      return SEND_FAILURE_NOT_EXPLAINED;
     }
 
     const endsAsSentence: RegExp = /[.!?]$/;
@@ -778,21 +801,20 @@ export default class ChannelVerification {
     switch (outcome) {
       case ChannelVerificationOutcome.NotFound:
       case ChannelVerificationOutcome.NotProjectMember:
-        return new BadDataException("Item not found");
       case ChannelVerificationOutcome.NotOwner:
-        return new BadDataException("Invalid user ID");
+        return new BadDataException(ChannelVerificationMessages.notFound);
       case ChannelVerificationOutcome.AlreadyVerified:
-        return new BadDataException("This is already verified");
-      case ChannelVerificationOutcome.Expired:
         return new BadDataException(
-          "This verification code has expired. Please request a new code.",
+          ChannelVerificationMessages.alreadyVerified,
         );
+      case ChannelVerificationOutcome.Expired:
+        return new BadDataException(ChannelVerificationMessages.expired);
       case ChannelVerificationOutcome.TooManyAttempts:
         return new BadDataException(
-          "Too many incorrect attempts. This verification code is no longer valid. Please request a new code.",
+          ChannelVerificationMessages.tooManyAttempts,
         );
       default:
-        return new BadDataException("Invalid code");
+        return new BadDataException(ChannelVerificationMessages.incorrectCode);
     }
   }
 

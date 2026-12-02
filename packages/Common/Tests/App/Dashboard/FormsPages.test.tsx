@@ -42,6 +42,10 @@ const recorded: Record<string, Array<Record<string, unknown>>> = {
 };
 
 let mockStoredForm: Record<string, unknown> | null = null;
+// How many forms the project has: one, unless a test says otherwise.
+let mockCountForms: () => Promise<number> = async (): Promise<number> => {
+  return 1;
+};
 
 jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   return {
@@ -201,11 +205,18 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
         Object.assign(form, mockStoredForm);
         return form;
       },
+      // Whether the project has a form yet (the list's first run).
+      count: (): Promise<number> => {
+        return mockCountForms();
+      },
     },
   };
 });
 
+import Alert from "../../../Models/DatabaseModels/Alert";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import Route_ from "../../../Types/API/Route";
 import { FormField, FormFieldSource } from "../../../Types/Form/FormField";
 import FormTargetType from "../../../Types/Form/FormTargetType";
@@ -213,6 +224,10 @@ import { CardSelectOption } from "../../../UI/Components/CardSelect/CardSelect";
 import Field from "../../../UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import Navigation from "../../../UI/Utils/Navigation";
+import PermissionGate, {
+  PermissionGateResult,
+} from "../../../UI/Utils/PermissionGate";
+import { getJestSpyOn } from "../../Spy";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import { getDeleteConsequence } from "../../../UI/Components/DeleteConfirmation/DeleteConsequences";
 import Forms from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/Forms";
@@ -295,6 +310,9 @@ beforeEach(() => {
   }
 
   mockStoredForm = null;
+  mockCountForms = async (): Promise<number> => {
+    return 1;
+  };
 });
 
 afterEach(() => {
@@ -344,6 +362,61 @@ describe("the list of forms", () => {
     );
   });
 
+  test("a project with forms: the list alone, its empty state with its own Create", async () => {
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    expect(screen.queryByTestId("product-showcase")).toBeNull();
+    expect(lastTable()["emptyState"]).not.toMatchObject({
+      hideCreateButton: true,
+    });
+    expect(lastTable()["showCreateForm"]).toBe(false);
+  });
+
+  test("a new project: Forms explains itself under the empty table, and its Create Form opens the table's own form", async () => {
+    getJestSpyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
+    mockCountForms = async (): Promise<number> => {
+      return 0;
+    };
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const showcase: HTMLElement = await screen.findByTestId("product-showcase");
+    expect(showcase).toHaveAttribute("data-product", "forms");
+    // The table's empty state says what forms are for; this does not again.
+    expect(
+      within(showcase).queryByTestId("resource-showcase-description"),
+    ).toBeNull();
+    // The explanation's button is the list's Create: the table drops its own.
+    expect(lastTable()["emptyState"]).toMatchObject({
+      hideCreateButton: true,
+    });
+    expect(lastTable()["showCreateForm"]).toBe(false);
+
+    const start: HTMLElement = within(showcase).getByTestId(
+      "resource-showcase-add-button",
+    );
+    expect(start).toHaveTextContent("Create Form");
+    await act(async () => {
+      fireEvent.click(start);
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(lastTable()["showCreateForm"]).toBe(true);
+  });
+
+  test("a count that fails leaves the list as it was", async () => {
+    mockCountForms = async (): Promise<number> => {
+      throw new Error("The count failed.");
+    };
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    expect(screen.queryByTestId("product-showcase")).toBeNull();
+    expect(lastTable()["emptyState"]).not.toMatchObject({
+      hideCreateButton: true,
+    });
+  });
+
   test("creating one asks a name, what it creates and a description - nothing more", async () => {
     await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
 
@@ -374,6 +447,8 @@ describe("the list of forms", () => {
       ),
     ).toEqual([
       "Incident:Incident",
+      // An alert, beside an incident (#10760): offered while not known refused.
+      "Alert:Alert",
       "ScheduledMaintenance:Scheduled Maintenance",
     ]);
     expect(fields[2]).toMatchObject({
@@ -383,6 +458,164 @@ describe("the list of forms", () => {
       // Shown on the public page, where a private image cannot load.
       allowImageUpload: false,
     });
+  });
+
+  test("Alert is left out for someone known to be unable to create alerts", async () => {
+    // Setting up a form that creates alerts takes permission to create them.
+    getJestSpyOn(PermissionGate, "check").mockImplementation(((
+      model: unknown,
+    ): PermissionGateResult => {
+      return model instanceof Alert
+        ? {
+            isAllowed: false,
+            disabledReason: "You need Create Alert to do this.",
+          }
+        : { isAllowed: true };
+    }) as never);
+
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const table: Record<string, unknown> = lastTable();
+    const targets: Field<Form> = fieldsOf(table)[1]!;
+
+    expect(
+      (targets.cardSelectOptions as Array<CardSelectOption>).map(
+        (option: CardSelectOption): string => {
+          return option.value;
+        },
+      ),
+    ).toEqual([FormTargetType.Incident, FormTargetType.ScheduledMaintenance]);
+    expect(targets.defaultValue).toBe(FormTargetType.Incident);
+    expect(table["createDisabledReason"]).toBeUndefined();
+  });
+
+  test("when Incident is refused, Incident is left out and Create Form defaults to the first allowed target", async () => {
+    getJestSpyOn(PermissionGate, "check").mockImplementation(((
+      model: unknown,
+    ): PermissionGateResult => {
+      return model instanceof Incident
+        ? {
+            isAllowed: false,
+            disabledReason: "You need Create Incident to do this.",
+          }
+        : { isAllowed: true };
+    }) as never);
+
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const table: Record<string, unknown> = lastTable();
+    const targets: Field<Form> = fieldsOf(table)[1]!;
+
+    expect(
+      (targets.cardSelectOptions as Array<CardSelectOption>).map(
+        (option: CardSelectOption): string => {
+          return option.value;
+        },
+      ),
+    ).toEqual([FormTargetType.Alert, FormTargetType.ScheduledMaintenance]);
+    expect(targets.defaultValue).toBe(FormTargetType.Alert);
+    expect(table["createInitialValues"]).toEqual({
+      targetType: FormTargetType.Alert,
+    });
+    expect(table["createDisabledReason"]).toBeUndefined();
+  });
+
+  test("someone who may create only maintenance events is offered and defaulted to Scheduled Maintenance", async () => {
+    getJestSpyOn(PermissionGate, "check").mockImplementation(((
+      model: unknown,
+    ): PermissionGateResult => {
+      if (model instanceof Incident || model instanceof Alert) {
+        return {
+          isAllowed: false,
+          disabledReason: "You need permission to create this record.",
+        };
+      }
+
+      return { isAllowed: true };
+    }) as never);
+
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const table: Record<string, unknown> = lastTable();
+    const targets: Field<Form> = fieldsOf(table)[1]!;
+
+    expect(
+      (targets.cardSelectOptions as Array<CardSelectOption>).map(
+        (option: CardSelectOption): string => {
+          return option.value;
+        },
+      ),
+    ).toEqual([FormTargetType.ScheduledMaintenance]);
+    expect(targets.defaultValue).toBe(FormTargetType.ScheduledMaintenance);
+    expect(table["createInitialValues"]).toEqual({
+      targetType: FormTargetType.ScheduledMaintenance,
+    });
+    expect(table["createDisabledReason"]).toBeUndefined();
+  });
+
+  test("when no target may be created, Create Form locks with the reason and the first-run showcase offers no button", async () => {
+    getJestSpyOn(PermissionGate, "check").mockImplementation(((
+      model: unknown,
+    ): PermissionGateResult => {
+      if (
+        model instanceof Incident ||
+        model instanceof Alert ||
+        model instanceof ScheduledMaintenance
+      ) {
+        return {
+          isAllowed: false,
+          disabledReason: "You need permission to create this record.",
+        };
+      }
+
+      return { isAllowed: true };
+    }) as never);
+    mockCountForms = async (): Promise<number> => {
+      return 0;
+    };
+
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const table: Record<string, unknown> = lastTable();
+    const targets: Field<Form> = fieldsOf(table)[1]!;
+
+    expect(targets.cardSelectOptions).toEqual([]);
+    expect(targets.defaultValue).toBeUndefined();
+    expect(table["createInitialValues"]).toBeUndefined();
+    expect(table["createDisabledReason"]).toBe(
+      FormsCopy.createFormNoTargetPermission,
+    );
+    expect(table["emptyState"]).toBeUndefined();
+
+    const showcase: HTMLElement = await screen.findByTestId("product-showcase");
+    expect(
+      within(showcase).queryByTestId("resource-showcase-add-button"),
+    ).toBeNull();
+  });
+
+  test("each choice has its product's icon and its own words", async () => {
+    await renderAt(<Forms {...PAGE_PROPS} />, "/dashboard/p/forms");
+
+    const options: Array<CardSelectOption> = fieldsOf(lastTable())[1]!
+      .cardSelectOptions as Array<CardSelectOption>;
+    const alert: CardSelectOption | undefined = options.find(
+      (option: CardSelectOption): boolean => {
+        return option.value === FormTargetType.Alert;
+      },
+    );
+
+    expect(alert).toMatchObject({
+      title: "Alert",
+      description:
+        "Each submission creates an alert, so its owners are told without declaring an incident. Use it for warnings and things to check.",
+    });
+    expect(
+      new Set(
+        options.map((option: CardSelectOption): unknown => {
+          return option.icon;
+        }),
+      ).size,
+    ).toBe(options.length);
   });
 
   test("a new form starts with its target's questions, in the dashboard's language", async () => {

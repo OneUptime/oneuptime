@@ -1,7 +1,9 @@
 import {
   executeApiRequest,
+  getAdminDoctorHealth,
   getServerVersion,
   ApiRequestOptions,
+  AdminDoctorResult,
 } from "../Core/ApiClient";
 import API from "Common/Utils/API";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -105,6 +107,42 @@ describe("ApiClient", () => {
       const callArgs: any = (mockPost as jest.Mock).mock.calls[0][0];
       expect(callArgs.data).toEqual({ data: { name: "Test Incident" } });
       expect(result).toEqual({ _id: "123" });
+    });
+
+    // A create names what it left out in a header (#10136): handed over as sent.
+    it("hands the answer's headers to onAnswerHeaders", async () => {
+      (mockPost as jest.Mock).mockResolvedValue({
+        ...createSuccessResponse({ _id: "123" }),
+        headers: { "x-oneuptime-fields-left-out": "lastRollupAt" },
+      });
+      const onAnswerHeaders: jest.Mock = jest.fn();
+
+      const result: JSONValue = await executeApiRequest({
+        ...baseOptions,
+        operation: "create",
+        data: { name: "Copied", lastRollupAt: "2026-11-19T10:00:00.000Z" },
+        onAnswerHeaders: onAnswerHeaders,
+      });
+
+      expect(result).toEqual({ _id: "123" });
+      expect(onAnswerHeaders).toHaveBeenCalledWith({
+        "x-oneuptime-fields-left-out": "lastRollupAt",
+      });
+    });
+
+    it("an answer without headers hands an empty set of them", async () => {
+      (mockPost as jest.Mock).mockResolvedValue(
+        createSuccessResponse({ _id: "123" }),
+      );
+      const onAnswerHeaders: jest.Mock = jest.fn();
+
+      await executeApiRequest({
+        ...baseOptions,
+        operation: "create",
+        onAnswerHeaders: onAnswerHeaders,
+      });
+
+      expect(onAnswerHeaders).toHaveBeenCalledWith({});
     });
 
     it("should use empty object when no data provided for create", async () => {
@@ -322,6 +360,78 @@ describe("ApiClient", () => {
       const callArgs: any = (mockDelete as jest.Mock).mock.calls[0][0];
       expect(callArgs.url.toString()).toContain("/api/incident");
     });
+
+    /*
+     * What a delete says besides the record (#9949): what the workflows
+     * that run as a deleted custom role run as instead, in the body the
+     * API reads it from.
+     */
+    it("sends what the delete says besides the record as miscDataProps", async () => {
+      (mockDelete as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+
+      await executeApiRequest({
+        ...baseOptions,
+        apiPath: "/custom-role",
+        operation: "delete",
+        id: "5a0e0000-0000-4000-8000-0000000000aa",
+        miscDataProps: {
+          workflowsRunAs: "CustomRole",
+          workflowsRunAsCustomRoleId: "5a0e0000-0000-4000-8000-0000000000bb",
+        },
+      });
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const callArgs: any = (mockDelete as jest.Mock).mock.calls[0][0];
+      expect(callArgs.url.toString()).toContain(
+        "/api/custom-role/5a0e0000-0000-4000-8000-0000000000aa/",
+      );
+      expect(callArgs.data).toEqual({
+        miscDataProps: {
+          workflowsRunAs: "CustomRole",
+          workflowsRunAsCustomRoleId: "5a0e0000-0000-4000-8000-0000000000bb",
+        },
+      });
+    });
+
+    it("sends no body for a delete that says nothing besides the record", async () => {
+      for (const miscDataProps of [{}, undefined]) {
+        (mockDelete as jest.Mock).mockReset();
+        (mockDelete as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+
+        await executeApiRequest({
+          ...baseOptions,
+          apiPath: "/custom-role",
+          operation: "delete",
+          id: "5a0e0000-0000-4000-8000-0000000000aa",
+          miscDataProps,
+        });
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const callArgs: any = (mockDelete as jest.Mock).mock.calls[0][0];
+        expect(callArgs.data).toBeUndefined();
+        expect("data" in callArgs).toBe(false);
+      }
+    });
+
+    it("shows a refused delete as the API's own words", async () => {
+      (mockDelete as jest.Mock).mockResolvedValue(
+        createErrorResponse(
+          400,
+          'The workflow "Close stale incidents" runs as the custom role "Incident Responder".',
+        ),
+      );
+
+      await expect(
+        executeApiRequest({
+          ...baseOptions,
+          apiPath: "/custom-role",
+          operation: "delete",
+          id: "5a0e0000-0000-4000-8000-0000000000aa",
+        }),
+      ).rejects.toThrow(
+        'API error (400): The workflow "Close stale incidents" runs as the custom role "Incident Responder".',
+      );
+    });
   });
 
   describe("error handling", () => {
@@ -444,6 +554,117 @@ describe("ApiClient", () => {
       mockGet.mockResolvedValue(createErrorResponse(404, "Not Found"));
 
       expect(await getServerVersion("https://oneuptime.com")).toBeNull();
+    });
+
+    it("passes sameServerRedirectsOnly: true on version requests", async () => {
+      mockGet.mockResolvedValue(createSuccessResponse({ version: "18.1.0" }));
+
+      await getServerVersion("https://oneuptime.com");
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const callArgs: any = mockGet.mock.calls[0][0];
+      expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });
+    });
+  });
+
+  describe("same-server redirect protection", () => {
+    it("passes sameServerRedirectsOnly: true on POST, PUT, and DELETE requests", async () => {
+      (mockPost as jest.Mock).mockResolvedValue(
+        createSuccessResponse({ data: [] }),
+      );
+      (mockPut as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+      (mockDelete as jest.Mock).mockResolvedValue(createSuccessResponse({}));
+
+      await executeApiRequest({ ...baseOptions, operation: "list" });
+      await executeApiRequest({
+        ...baseOptions,
+        operation: "update",
+        id: "123",
+        data: { title: "x" },
+      });
+      await executeApiRequest({
+        ...baseOptions,
+        operation: "delete",
+        id: "123",
+      });
+
+      expect((mockPost as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+      expect((mockPut as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+      expect((mockDelete as jest.Mock).mock.calls[0][0].options).toEqual({
+        sameServerRedirectsOnly: true,
+      });
+    });
+  });
+
+  describe("admin doctor health", () => {
+    let mockGet: jest.Mock;
+
+    beforeEach(() => {
+      mockGet = API.get as jest.Mock;
+      mockGet.mockReset();
+    });
+
+    it("queries /api/admin/health/doctor with APIKey and sameServerRedirectsOnly", async () => {
+      mockGet.mockResolvedValue(
+        createSuccessResponse({
+          status: "healthy",
+          checks: { database: "ok" },
+        }),
+      );
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com/",
+        apiKey: "secret-key",
+      });
+
+      expect(result).toEqual({
+        status: "ok",
+        statusCode: 200,
+        data: { status: "healthy", checks: { database: "ok" } },
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const callArgs: any = mockGet.mock.calls[0][0];
+      expect(callArgs.url.toString()).toBe(
+        "https://oneuptime.example.com/api/admin/health/doctor",
+      );
+      expect(callArgs.headers["APIKey"]).toBe("secret-key");
+      expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });
+    });
+
+    it("marks 401/403 responses as skipped without throwing", async () => {
+      mockGet.mockResolvedValue(createErrorResponse(403, "Forbidden"));
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com",
+        apiKey: "project-key",
+      });
+
+      expect(result).toEqual({
+        status: "skipped",
+        statusCode: 403,
+        message: "Forbidden",
+      });
+    });
+
+    it("returns error status on 500 server failures", async () => {
+      mockGet.mockResolvedValue(
+        createErrorResponse(500, "Internal Server Error"),
+      );
+
+      const result: AdminDoctorResult = await getAdminDoctorHealth({
+        apiUrl: "https://oneuptime.example.com",
+        apiKey: "project-key",
+      });
+
+      expect(result).toEqual({
+        status: "error",
+        statusCode: 500,
+        message: "Internal Server Error",
+      });
     });
   });
 

@@ -1,10 +1,28 @@
 import API from "../../Utils/API/API";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
-import Page, { PageRecordHeading } from "./Page";
+import Page, { PageRecordHeading, PageRecordTitle } from "./Page";
+import { PAGE_RECORD_TITLE_SENTENCE } from "./PageRecordTitle";
 import { subscribeToModelHeaderChanged } from "./ModelHeaderEvents";
 import { nameRecordInTrail } from "./RecordNameInTrail";
 import { translatableTerm, Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import RecordLocks, { ModelRecordLock } from "../../Utils/RecordLocks";
+import {
+  RecordAccessScope,
+  RecordAccessScopeContext,
+  useRecordAccessScope,
+} from "../../Utils/RecordAccessScope";
+import {
+  getRecordLabelAccessScope,
+  getRecordLabelIds,
+  mergeRecordAccessScopes,
+  useLabelNames,
+} from "../../Utils/RecordLabelLock";
+import {
+  isRecordOwnershipWanted,
+  RecordOwnershipState,
+  useRecordOwnership,
+} from "../../Utils/RecordOwnershipRead";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Label from "../../../Models/DatabaseModels/Label";
 import Link from "../../../Types/Link";
@@ -19,13 +37,22 @@ import React, {
   MutableRefObject,
   ReactElement,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import Select from "../../../Server/Types/Database/Select";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
+  // In English, looked up once - unless isTitleTranslated says otherwise.
   title?: string | undefined;
+  /*
+   * The title is in the reader's words already - the Admin Dashboard's
+   * "pages.users.title" key: drawn as given in the heading, the browser tab
+   * and the record's heading ("Usuarios - jane"), never looked up again
+   * (Page's isTitleTranslated, #8224).
+   */
+  isTitleTranslated?: boolean | undefined;
   breadcrumbLinks?: Array<Link> | undefined;
   children: Array<ReactElement> | ReactElement;
   sideMenu?: undefined | ReactElement;
@@ -61,7 +88,19 @@ interface LoadedModelHeader {
    */
   recordNumber?: string | undefined;
   labels: Array<Label>;
+  /*
+   * The ids of the labels the record was read with, or null when it was
+   * read without them: a model with no labels, or a reader the server
+   * leaves them out for. What its labels lock is said only of these.
+   */
+  labelIds?: Array<string> | null | undefined;
   error: string;
+}
+
+// The heading's text, and whether it is in the reader's words already.
+interface PageTitle {
+  title: string | undefined;
+  isTitleTranslated: boolean | undefined;
 }
 
 const ModelPage: <TBaseModel extends BaseModel>(
@@ -228,6 +267,7 @@ const ModelPage: <TBaseModel extends BaseModel>(
         header = {
           ...header,
           labels: loadedLabels,
+          labelIds: labelsColumn ? getRecordLabelIds(item, labelsColumn) : null,
           headingName: `${recordName as string}`,
           recordName: typeof recordName === "string" ? recordName : undefined,
           recordNumber: getRecordNumber(item, numberColumns),
@@ -296,23 +336,41 @@ const ModelPage: <TBaseModel extends BaseModel>(
    * into one English string that no locale could look up, so every record
    * page's heading read English in every language ("Network Device" in
    * German). Put together when drawn, so it follows a change of language.
+   *
+   * Looked up once (#8224): the title is looked up here, in the sentence -
+   * or put in it as given, when the page says it is in the reader's words
+   * already - and Page is told the sentence is translated, as it is the
+   * record's name alone, which is drawn as typed. Page looked the whole
+   * sentence up again, and a record's name with it.
    */
-  const getLoadedTitle: (header: LoadedModelHeader) => string | undefined = (
+  const getLoadedTitle: (header: LoadedModelHeader) => PageTitle = (
     header: LoadedModelHeader,
-  ): string | undefined => {
+  ): PageTitle => {
     if (header.headingName === undefined) {
-      return header.title;
+      return {
+        title: header.title,
+        isTitleTranslated: props.isTitleTranslated,
+      };
     }
 
     if (!props.title) {
-      return header.headingName;
+      return { title: header.headingName, isTitleTranslated: true };
     }
 
-    return translator.translateTemplate("{{title}} - {{name}}", {
-      title: translatableTerm(props.title),
-      name: header.headingName,
-    });
+    return {
+      title: translator.translateTemplate(PAGE_RECORD_TITLE_SENTENCE, {
+        title: props.isTitleTranslated
+          ? props.title
+          : translatableTerm(props.title),
+        name: header.headingName,
+      }),
+      isTitleTranslated: true,
+    };
   };
+
+  const pageTitle: PageTitle = isCurrentModelLoaded
+    ? getLoadedTitle(loadedHeader!)
+    : { title: props.title, isTitleTranslated: props.isTitleTranslated };
 
   const shownHeader: LoadedModelHeader | null =
     isCurrentModelLoaded && !loadedHeader!.error ? loadedHeader : null;
@@ -332,6 +390,24 @@ const ModelPage: <TBaseModel extends BaseModel>(
       : undefined;
 
   /*
+   * "Cloud Environment - prod-eu-1": drawn with the name set apart from
+   * the title around it (Page's recordTitle), so a Persian heading keeps
+   * the name's digits in their place. Its text is getLoadedTitle's.
+   */
+  const recordTitle: PageRecordTitle | undefined =
+    !recordHeading &&
+    shownHeader &&
+    props.title &&
+    shownHeader.headingName !== undefined &&
+    shownHeader.headingName.trim()
+      ? {
+          title: props.title,
+          isTitleTranslated: props.isTitleTranslated,
+          name: shownHeader.headingName,
+        }
+      : undefined;
+
+  /*
    * "Project > Monitors > Website: acme.com", not "> View Monitor": the crumb
    * that stands for this record, and the browser tab, name it once it is
    * read (RecordNameInTrail) - a numbered record by its number and its name,
@@ -344,6 +420,82 @@ const ModelPage: <TBaseModel extends BaseModel>(
     recordNumber: shownHeader ? shownHeader.recordNumber : undefined,
   });
 
+  /*
+   * WHAT THE RECORD'S LABELS, AND WHO OWNS IT, LOCK ON ITS PAGES (#11259,
+   * #11435, #11436): a reader whose permission to change or delete records
+   * of this kind is limited to some labels, blocked on some, or scoped to
+   * the records they or their teams own, sees the record's Edit and Delete -
+   * and every other gate on its pages that asks about the record or one of
+   * its parts, its owners' Add and Remove among them
+   * (usePrivateRecordGateOptions) - locked where the server would refuse
+   * them, with why (Utils/RecordLabelLock). The labels are read with the
+   * header; who owns the record is asked of the server once, for a reader
+   * with a grant scoped to Owned (RecordOwnershipRead), and while it is read
+   * what the owners decide is held back. Both are asked again when the
+   * record's labels or owners are saved (ModelHeaderEvents). An answer the
+   * server gave for the record (RecordAccessScopeProvider, around an
+   * incident's pages) stands for the tables it answers.
+   */
+  const pageModel: TBaseModel = new props.modelType();
+  const recordLock: ModelRecordLock | null =
+    RecordLocks.getRecordLock(pageModel);
+  const lockLabelNames: ReadonlyMap<string, string> = useLabelNames(
+    RecordLocks.getSnapshotLabelIds(),
+  );
+  const outerRecordAccess: RecordAccessScope | null = useRecordAccessScope();
+
+  const ownership: RecordOwnershipState = useRecordOwnership({
+    modelType: props.modelType,
+    ids: isCurrentModelLoaded && shownHeader ? [modelIdString] : [],
+    isWanted: isRecordOwnershipWanted(props.modelType),
+    refresh: headerChangeCount + (props.refreshToken || 0),
+  });
+
+  // The record's labels as it was read; a kind that carries none, none.
+  const recordLabelIds: Array<string> | null = shownHeader
+    ? pageModel.getAccessControlColumn()
+      ? shownHeader.labelIds || null
+      : []
+    : null;
+
+  const labelAccess: RecordAccessScope | null = getRecordLabelAccessScope({
+    tableName: pageModel.tableName,
+    recordId: modelIdString,
+    lock: recordLock,
+    recordLabelIds: recordLabelIds,
+    nouns: {
+      singularName: pageModel.singularName || "",
+      pluralName: pageModel.pluralName || "",
+    },
+    labelNames: lockLabelNames,
+    translator: translator,
+    recordModel: pageModel,
+    ownership: ownership,
+  });
+
+  /*
+   * The same object while what it says stays the same, so a gate that keeps
+   * what it worked out from it (usePrivateRecordGateOptions) keeps it: what
+   * the record's own gates are told, and what its parts' answers are worked
+   * out from - its labels, who owns it, the names, the reader's language and
+   * their permissions.
+   */
+  const labelAccessKey: string = labelAccess
+    ? JSON.stringify({
+        tables: labelAccess.tables,
+        labels: recordLabelIds,
+        ownership: ownership.result,
+        isOwnershipRead: ownership.isRead,
+        names: Array.from(lockLabelNames.entries()),
+        language: translator.language,
+        permissions: RecordLocks.getSnapshotKey(),
+      })
+    : "";
+
+  const recordAccess: RecordAccessScope | null = useMemo(() => {
+    return mergeRecordAccessScopes(outerRecordAccess, labelAccess);
+  }, [outerRecordAccess, labelAccessKey]);
+
   return (
     <Page
       {...props}
@@ -351,9 +503,15 @@ const ModelPage: <TBaseModel extends BaseModel>(
       labels={labels.length > 0 ? labels : undefined}
       isLoading={!isCurrentModelLoaded}
       error={isCurrentModelLoaded ? loadedHeader!.error : ""}
-      title={isCurrentModelLoaded ? getLoadedTitle(loadedHeader!) : props.title}
+      title={pageTitle.title}
+      isTitleTranslated={pageTitle.isTitleTranslated}
       recordHeading={recordHeading}
-    />
+      recordTitle={recordTitle}
+    >
+      <RecordAccessScopeContext.Provider value={recordAccess}>
+        {props.children}
+      </RecordAccessScopeContext.Provider>
+    </Page>
   );
 };
 

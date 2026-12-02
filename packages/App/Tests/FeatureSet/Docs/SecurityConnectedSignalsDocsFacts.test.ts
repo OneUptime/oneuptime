@@ -1,4 +1,6 @@
 import { DocsHeading, readPage, scanMarkdown } from "./DocsContentSupport";
+import fs from "fs";
+import path from "path";
 import { tables } from "./DocsPageShape";
 import { SECURITY_CONNECTED_SIGNALS } from "./AiObservabilityDocsPages";
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
@@ -35,6 +37,8 @@ import {
   SECURITY_CONNECTION_KINDS,
   SECURITY_CONNECTION_MAX_RESOURCES,
   SECURITY_CONNECTION_MAX_WINDOW_IN_HOURS,
+  SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY,
+  SECURITY_LOG_ROW_FUNCTION_KEY,
   SECURITY_TELEMETRY_MAX_VALUES,
   SecurityConnectionCertainty,
   SecurityConnectionKind,
@@ -42,12 +46,18 @@ import {
   SecurityTelemetrySignal,
 } from "Common/Types/SecurityCase/SecurityConnection";
 import { SecurityEntityType } from "Common/Types/SecurityCase/SecurityEntity";
+import { FaasCloudPlatform } from "Common/Types/Cloud/CloudPlatform";
+import {
+  canCloudResourceHaveSecurityEvents,
+  getServerlessFunctionCloudResourceId,
+} from "Common/Utils/SecurityEvent/LogParsers/CloudAuditResources";
 import {
   getCaseConnectionWindow,
   getEventConnectionWindow,
   getLookupKindsOf,
   getMonitorTargetHosts,
   getSecurityConnectionLookups,
+  isLogOfCloudResource,
   matchAddress,
   matchEmail,
   matchHostName,
@@ -219,6 +229,98 @@ describe("the Connected Signals page", () => {
     );
   });
 
+  /*
+   * The records with a Security Events page of their own (#9547, #9628,
+   * #9779, #9780): the ones whose Security card opens it, which the docs
+   * name in the Security card's order.
+   */
+  it("names every kind of record with a Security Events page of its own, and no other", () => {
+    const model: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../FeatureSet/Dashboard/src/Components/SecurityConnections/SecurityConnectionsModel.ts",
+      ),
+      "utf8",
+    );
+    const start: number = model.indexOf(
+      "export const RECORD_SECURITY_EVENTS_PAGES",
+    );
+    const pages: string = model.slice(start, model.indexOf("};", start));
+    const withPages: Array<SecurityConnectionKind> = Array.from(
+      pages.matchAll(/\[SecurityConnectionKind\.(\w+)\]:/g),
+    ).map((match: RegExpMatchArray): SecurityConnectionKind => {
+      return match[1] as SecurityConnectionKind;
+    });
+    const named: Array<SecurityConnectionKind> =
+      SECURITY_CONNECTION_KINDS.filter(
+        (kind: SecurityConnectionKind): boolean => {
+          return withPages.includes(kind);
+        },
+      );
+
+    expect([...withPages].sort()).toEqual([...named].sort());
+    expect(named).toEqual([
+      SecurityConnectionKind.Host,
+      SecurityConnectionKind.DockerHost,
+      SecurityConnectionKind.PodmanHost,
+      SecurityConnectionKind.KubernetesCluster,
+      SecurityConnectionKind.OpenStackCloud,
+      SecurityConnectionKind.NetworkDevice,
+      SecurityConnectionKind.CloudResource,
+      SecurityConnectionKind.ServerlessFunction,
+      SecurityConnectionKind.Service,
+    ]);
+    expect(flat(section("Where you see it"))).toContain(
+      `${bold("Security Events")} in the menu of a host, a Docker or Podman host, a Kubernetes cluster, an OpenStack cloud, a network device, a cloud resource, a serverless function and a service, beside its logs:`,
+    );
+    expect(flat(section("Where you see it"))).toContain(
+      "A Docker or Podman host's own logs are its containers' logs, and a service's events are those read from its logs and traces.",
+    );
+  });
+
+  /*
+   * Where a cloud resource's and a function's own events come from, and the
+   * ones left out (#9779, #9780): what canCloudResourceHaveSecurityEvents
+   * and getServerlessFunctionCloudResourceId decide.
+   */
+  it("says where a cloud resource's and a serverless function's events come from, and which have none", () => {
+    const where: string = flat(section("Where you see it"));
+
+    expect(where).toContain(
+      "A cloud resource's come from its cloud's audit log, which names it by its own ID - CloudTrail, the Azure Activity Log, Google Cloud's audit logs, read with **Cloud audit logs** or from your logs - and from the logs its account's stream sends;",
+    );
+    expect(where).toContain(
+      "one OneUptime knows only by a name its metrics give it, with no logs and no name or address of its own, has neither the entry nor a **Security** card: no event can name it.",
+    );
+    expect(where).toContain(
+      "A serverless function's come from its logs and traces, whatever service they are filed under, and from its cloud's audit log once its telemetry sets `cloud.account.id` and `cloud.region`; an Azure function's audit records reach its Function App's page instead.",
+    );
+
+    // The rules the sentences say.
+    expect(
+      canCloudResourceHaveSecurityEvents({
+        provider: "aws",
+        type: "AWS::AmazonMQ::Broker",
+        providerResourceId: "AWS/AmazonMQ Broker=orders",
+      }),
+    ).toBe(false);
+    expect(
+      getServerlessFunctionCloudResourceId({
+        functionIdentifier: "orders-func",
+        cloudPlatform: FaasCloudPlatform.AzureFunctions,
+        cloudRegion: "westeurope",
+        cloudAccountId: "00000000-0000-4000-8000-000000000000",
+      }),
+    ).toBeNull();
+    expect(
+      getServerlessFunctionCloudResourceId({
+        functionIdentifier: "checkout",
+        cloudPlatform: FaasCloudPlatform.AwsLambda,
+        cloudRegion: "us-east-1",
+      }),
+    ).toBeNull();
+  });
+
   it("says how sure each kind of match is, as the matching rules decide it", () => {
     const rows: Array<Array<string>> = rowsOf("How a value is matched");
     const sureness: Array<string> = rows.map((row: Array<string>): string => {
@@ -272,8 +374,62 @@ describe("the Connected Signals page", () => {
       })!.certainty,
       // The record a log line was sent under.
       SecurityConnectionCertainty.Exact,
+      // The cloud resource or the serverless function a log line came from.
+      SecurityConnectionCertainty.Exact,
       "-",
     ]);
+    // An ARN or a Google Cloud name only as written, an Azure ID whatever its case.
+    expect(
+      matchResourceId({
+        entityValue: "arn:aws:s3:::ACME-PROD-DATA",
+        providerResourceId: "arn:aws:s3:::acme-prod-data",
+      }),
+    ).toBeNull();
+    expect(
+      matchResourceId({
+        entityValue: "//storage.googleapis.com/projects/_/buckets/Acme-Prod",
+        providerResourceId:
+          "//storage.googleapis.com/projects/_/buckets/acme-prod",
+      }),
+    ).toBeNull();
+    expect(
+      matchResourceId({
+        entityValue: "//storage.googleapis.com/projects/_/buckets/acme-prod",
+        providerResourceId:
+          "//storage.googleapis.com/projects/_/buckets/acme-prod",
+      })!.certainty,
+    ).toBe(SecurityConnectionCertainty.Exact);
+    expect(
+      matchResourceId({
+        entityValue:
+          "/SUBSCRIPTIONS/0B1C2D3E-0000-4000-8000-000000000001/RESOURCEGROUPS/SHOP/PROVIDERS/MICROSOFT.KEYVAULT/VAULTS/SHOP-KV",
+        providerResourceId:
+          "/subscriptions/0b1c2d3e-0000-4000-8000-000000000001/resourceGroups/shop/providers/Microsoft.KeyVault/vaults/shop-kv",
+      })!.certainty,
+    ).toBe(SecurityConnectionCertainty.Exact);
+    // A log line's own cloud resource is told by the same rule, by the keys the row names.
+    expect(
+      isLogOfCloudResource({
+        stampedId:
+          "/subscriptions/0b1c2d3e-0000-4000-8000-000000000001/resourcegroups/shop/providers/microsoft.keyvault/vaults/shop-kv",
+        providerResourceId:
+          "/subscriptions/0b1c2d3e-0000-4000-8000-000000000001/resourceGroups/shop/providers/Microsoft.KeyVault/vaults/shop-kv",
+      }),
+    ).toBe(true);
+    expect(
+      isLogOfCloudResource({
+        stampedId: "arn:aws:lambda:us-east-1:123456789012:function:Orders",
+        providerResourceId:
+          "arn:aws:lambda:us-east-1:123456789012:function:orders",
+      }),
+    ).toBe(false);
+    expect([
+      SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY,
+      SECURITY_LOG_ROW_FUNCTION_KEY,
+    ]).toEqual(["resource.cloud.resource_id", "resource.faas.name"]);
+    expect(rows[rows.length - 2]![0]).toBe(
+      "The cloud resource or the serverless function a log line came from, by its `cloud.resource_id` or its `faas.name`, for the events read from your logs",
+    );
     expect(
       matchAddress({ address: "203.0.113.9", holderCount: 2 })!.certainty,
     ).toBe(SecurityConnectionCertainty.Possible);

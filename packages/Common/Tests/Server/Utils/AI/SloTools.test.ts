@@ -1,4 +1,8 @@
-import { QuerySlosTool } from "../../../../Server/Utils/AI/Toolbox/SloTools";
+import {
+  QuerySlosTool,
+  formatRequestBudgetForAssistant,
+} from "../../../../Server/Utils/AI/Toolbox/SloTools";
+import Service from "../../../../Models/DatabaseModels/Service";
 import {
   ToolContext,
   ToolExecutionResult,
@@ -6,6 +10,9 @@ import {
 import ServiceLevelObjectiveService from "../../../../Server/Services/ServiceLevelObjectiveService";
 import ServiceLevelObjectiveBurnRateRuleService from "../../../../Server/Services/ServiceLevelObjectiveBurnRateRuleService";
 import ServiceLevelObjectiveMonitorRuleService from "../../../../Server/Services/ServiceLevelObjectiveMonitorRuleService";
+import ServiceLevelObjectiveErrorBudgetPolicyTierService from "../../../../Server/Services/ServiceLevelObjectiveErrorBudgetPolicyTierService";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "../../../../Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
+import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import LabelService from "../../../../Server/Services/LabelService";
 import ServiceLevelObjectiveMonitorRule from "../../../../Models/DatabaseModels/ServiceLevelObjectiveMonitorRule";
 import Label from "../../../../Models/DatabaseModels/Label";
@@ -31,6 +38,12 @@ import SliType from "../../../../Types/ServiceLevelObjective/SliType";
 import SloStatus from "../../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../../Types/ServiceLevelObjective/SloWindowType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  AIActionCardWords,
+  describeAIActionCardWords,
+} from "../../../../Types/AI/AIActionWords";
+import { dashboardTranslator } from "../../../Helpers/DashboardLocales";
+import { expectReadCardWorded } from "../../../Helpers/ReadCardWords";
 
 /*
  * query_slos surfaces SLO definitions plus the worker-persisted compliance
@@ -151,6 +164,10 @@ function buildRule(data?: {
 beforeEach(() => {
   jest
     .spyOn(ServiceLevelObjectiveMonitorRuleService, "findBy")
+    .mockResolvedValue([] as never);
+  // And no error budget policy, unless a case below gives it one.
+  jest
+    .spyOn(ServiceLevelObjectiveErrorBudgetPolicyTierService, "findBy")
     .mockResolvedValue([] as never);
 });
 
@@ -924,4 +941,962 @@ describe("query_slos — monitor rules", () => {
     expect(sloIdDescription).toContain("monitor rules");
     expect(sloIdDescription).not.toContain("monitor labels");
   });
+});
+
+/*
+ * The burn-rate rules OneUptime recommends for every SLO - Fast burn, Slow
+ * burn and Slow leak - that this SLO does not have. An SLO created before
+ * Slow leak existed is missing it, and "is this SLO covered?" is a question
+ * the model is asked. They travel as a note, never as rows: they are not
+ * records of the SLO, and nothing about them fires.
+ */
+describe("query_slos — recommended burn-rate rules the SLO is missing", () => {
+  function ruleWith(
+    name: string,
+    longWindowInMinutes: number,
+  ): ServiceLevelObjectiveBurnRateRule {
+    const rule: ServiceLevelObjectiveBurnRateRule = buildRule({ name });
+    rule.longWindowInMinutes = longWindowInMinutes;
+    return rule;
+  }
+
+  async function detailWith(
+    rules: Array<ServiceLevelObjectiveBurnRateRule>,
+    slo: ServiceLevelObjective = buildSlo(),
+  ): Promise<ToolExecutionResult> {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(slo as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue(rules as never);
+
+    return await QuerySlosTool.execute({ sloId: SLO_ID.toString() }, ctx);
+  }
+
+  test("an SLO created before Slow leak existed is told it is missing it, scaled to its window, and where it is added", async () => {
+    const result: ToolExecutionResult = await detailWith([
+      ruleWith("Fast burn", 60),
+      ruleWith("Slow burn", 360),
+    ]);
+
+    expect(result.dataForLlm).toContain(
+      "Note: this SLO does not have this burn-rate rule OneUptime recommends for every SLO",
+    );
+    expect(result.dataForLlm).toContain(
+      "Slow leak (burn rate 1x over 4320 minutes, confirmed over 360 minutes; raises an alert at the project's least severe alert severity and declares no incident; waits 1440 minutes after an alert resolves before raising another)",
+    );
+    expect(result.dataForLlm).toContain(
+      "on the SLO's Burn Rate Rules page with Add recommended rules",
+    );
+    expect(result.dataForLlm).toContain("It is not set up and never fire");
+
+    // A note, not a record: the SLO row and its two rules.
+    expect(result.rowCount).toBe(3);
+    expect(result.dataForLlm).not.toContain("Fast burn (burn rate");
+  });
+
+  test("an SLO with every recommended rule carries no note", async () => {
+    const result: ToolExecutionResult = await detailWith([
+      ruleWith("Fast burn", 60),
+      ruleWith("Slow burn", 360),
+      ruleWith("Slow leak", 4320),
+    ]);
+
+    expect(result.dataForLlm).not.toContain("OneUptime recommends");
+    expect(result.rowCount).toBe(4);
+  });
+
+  test("a renamed or tuned default rule still counts as there", async () => {
+    const result: ToolExecutionResult = await detailWith([
+      ruleWith("Paging", 60),
+      ruleWith("Slow burn", 240),
+      ruleWith("Ticket", 4320),
+    ]);
+
+    expect(result.dataForLlm).not.toContain("OneUptime recommends");
+  });
+
+  test("an SLO with no rules is told about all three, the pages at the most severe severity", async () => {
+    const result: ToolExecutionResult = await detailWith([]);
+
+    expect(result.dataForLlm).toContain(
+      "Note: this SLO does not have these burn-rate rules OneUptime recommends for every SLO",
+    );
+    expect(result.dataForLlm).toContain(
+      "Fast burn (burn rate 14.4x over 60 minutes, confirmed over 5 minutes; raises an alert at the project's most severe alert severity and declares no incident; waits 60 minutes after an alert resolves before raising another)",
+    );
+    expect(result.dataForLlm).toContain(
+      "Slow burn (burn rate 6x over 360 minutes, confirmed over 30 minutes; raises an alert at the project's most severe alert severity",
+    );
+    expect(result.dataForLlm).toContain("Slow leak (burn rate 1x over 4320");
+    expect(result.dataForLlm).toContain("They are not set up and never fire");
+  });
+
+  test("a 7-day SLO's slow leak is described as it would be added: 16.8 hours over 84 minutes", async () => {
+    const slo: ServiceLevelObjective = buildSlo();
+    slo.windowDays = 7;
+
+    const result: ToolExecutionResult = await detailWith(
+      [ruleWith("Fast burn", 60), ruleWith("Slow burn", 360)],
+      slo,
+    );
+
+    expect(result.dataForLlm).toContain(
+      "Slow leak (burn rate 1x over 1008 minutes, confirmed over 84 minutes;",
+    );
+    expect(result.dataForLlm).toContain(
+      "waits 1008 minutes after an alert resolves",
+    );
+  });
+
+  test("a read the limit cut short says nothing: a rule that is there could read as missing", async () => {
+    const rules: Array<ServiceLevelObjectiveBurnRateRule> = Array.from(
+      { length: 25 },
+      (_value: unknown, index: number): ServiceLevelObjectiveBurnRateRule => {
+        return ruleWith(`Rule ${index + 1}`, 30);
+      },
+    );
+
+    const result: ToolExecutionResult = await detailWith(rules);
+
+    expect(result.dataForLlm).not.toContain("OneUptime recommends");
+  });
+
+  test("the tool description says it reports the recommended rules an SLO is missing", () => {
+    expect(QuerySlosTool.description).toContain(
+      "which of OneUptime's recommended burn-rate rules (Fast burn, Slow burn, Slow leak) the SLO is missing",
+    );
+  });
+
+  /*
+   * A team that wants Slow leak everywhere asks how to add it to all its
+   * SLOs: the model is told the SLO list's Bulk Actions do that, not only
+   * each SLO's own page.
+   */
+  test("says the missing rules can be added to many SLOs at once from the SLO list", async () => {
+    const result: ToolExecutionResult = await detailWith([
+      ruleWith("Fast burn", 60),
+      ruleWith("Slow burn", 360),
+    ]);
+
+    expect(result.dataForLlm).toContain(
+      "Anyone who can create SLO burn rate rules can add it on the SLO's Burn Rate Rules page with Add recommended rules, or add the missing recommended rules to many SLOs at once by selecting them on the SLO list and choosing Add recommended rules under Bulk Actions.",
+    );
+    expect(result.dataForLlm).not.toContain("unarchive the SLO first");
+  });
+
+  test("an archived SLO is told to be unarchived first: neither its page nor the SLO list offers the rules", async () => {
+    const slo: ServiceLevelObjective = buildSlo();
+    slo.isArchived = true;
+
+    const result: ToolExecutionResult = await detailWith(
+      [ruleWith("Fast burn", 60), ruleWith("Slow burn", 360)],
+      slo,
+    );
+
+    expect(result.dataForLlm).toContain(
+      "Note: this SLO does not have this burn-rate rule OneUptime recommends for every SLO",
+    );
+    expect(result.dataForLlm).toContain(
+      "This SLO is archived, so its rules never fire and neither its Burn Rate Rules page nor the SLO list offers it: unarchive the SLO first, then add it on its Burn Rate Rules page with Add recommended rules.",
+    );
+    expect(result.dataForLlm).not.toContain("under Bulk Actions");
+  });
+
+  test("speaks of every missing rule in the plural, live or archived", async () => {
+    const live: ToolExecutionResult = await detailWith([]);
+
+    expect(live.dataForLlm).toContain(
+      "Anyone who can create SLO burn rate rules can add them on the SLO's Burn Rate Rules page with Add recommended rules",
+    );
+
+    const slo: ServiceLevelObjective = buildSlo();
+    slo.isArchived = true;
+
+    const archived: ToolExecutionResult = await detailWith([], slo);
+
+    expect(archived.dataForLlm).toContain(
+      "neither its Burn Rate Rules page nor the SLO list offers them: unarchive the SLO first, then add them",
+    );
+  });
+});
+
+describe("query_slos — error budget policy", () => {
+  const CAUTION_ID: ObjectID = ObjectID.generate();
+  const RELIABILITY_FIRST_ID: ObjectID = ObjectID.generate();
+  const EXHAUSTED_ID: ObjectID = ObjectID.generate();
+
+  function buildTier(data: {
+    id: ObjectID;
+    name: string;
+    thresholdPercentage: number;
+    whatWeDo?: string;
+    isEnabled?: boolean;
+    freezesDeployments?: boolean;
+    shouldCreateAlert?: boolean;
+    shouldCreateIncident?: boolean;
+  }): ServiceLevelObjectiveErrorBudgetPolicyTier {
+    const tier: ServiceLevelObjectiveErrorBudgetPolicyTier =
+      new ServiceLevelObjectiveErrorBudgetPolicyTier();
+    tier._id = data.id.toString();
+    tier.name = data.name;
+    tier.thresholdPercentage = data.thresholdPercentage;
+    tier.whatWeDo = data.whatWeDo ?? `${data.name}: what the team does.`;
+    tier.isEnabled = data.isEnabled ?? true;
+
+    if (data.freezesDeployments !== undefined) {
+      tier.freezesDeployments = data.freezesDeployments;
+    }
+
+    if (data.shouldCreateAlert !== undefined) {
+      tier.shouldCreateAlert = data.shouldCreateAlert;
+    }
+
+    if (data.shouldCreateIncident !== undefined) {
+      tier.shouldCreateIncident = data.shouldCreateIncident;
+    }
+
+    return tier;
+  }
+
+  // The recommended policy, read back from the database in no useful order.
+  function policy(): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> {
+    return [
+      buildTier({
+        id: EXHAUSTED_ID,
+        name: "Budget exhausted",
+        thresholdPercentage: 0,
+        shouldCreateIncident: true,
+      }),
+      buildTier({
+        id: CAUTION_ID,
+        name: "Caution",
+        thresholdPercentage: 50,
+      }),
+      buildTier({
+        id: RELIABILITY_FIRST_ID,
+        name: "Reliability first",
+        thresholdPercentage: 25,
+        shouldCreateAlert: true,
+      }),
+    ];
+  }
+
+  function sloInTier(
+    tierId: ObjectID | null,
+    tierName: string | null,
+  ): ServiceLevelObjective {
+    const slo: ServiceLevelObjective = buildSlo();
+
+    if (tierId && tierName) {
+      slo.currentErrorBudgetPolicyTierId = tierId;
+      slo.currentErrorBudgetPolicyTierName = tierName;
+      slo.currentErrorBudgetPolicyTierEnteredAt = new Date(
+        "2026-08-13T10:00:00Z",
+      );
+    }
+
+    return slo;
+  }
+
+  async function detail(data: {
+    slo: ServiceLevelObjective;
+    tiers: Array<ServiceLevelObjectiveErrorBudgetPolicyTier> | "denied";
+  }): Promise<{ result: ToolExecutionResult; tiersSpy: jest.SpyInstance }> {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(data.slo as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const tiersSpy: jest.SpyInstance = jest.spyOn(
+      ServiceLevelObjectiveErrorBudgetPolicyTierService,
+      "findBy",
+    );
+
+    if (data.tiers === "denied") {
+      tiersSpy.mockRejectedValue(
+        new NotAuthorizedException(
+          "You do not have permission to read SLO Error Budget Policy Tiers.",
+        ) as never,
+      );
+    } else {
+      tiersSpy.mockResolvedValue(data.tiers as never);
+    }
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute(
+      { sloId: SLO_ID.toString() },
+      ctx,
+    );
+
+    return { result, tiersSpy };
+  }
+
+  function widgetField(
+    result: ToolExecutionResult,
+    label: string,
+  ): string | undefined {
+    const widget: {
+      data?: { fields?: Array<{ label: string; value: string }> };
+    } =
+      (result.widget as unknown as {
+        data?: { fields?: Array<{ label: string; value: string }> };
+      }) || {};
+    const fields: Array<{ label: string; value: string }> =
+      widget.data?.fields || [];
+
+    return fields.find((field: { label: string }): boolean => {
+      return field.label === label;
+    })?.value;
+  }
+
+  test("returns the tiers, most budget left first, and marks the one the SLO is in", async () => {
+    const { result } = await detail({
+      slo: sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+      tiers: policy(),
+    });
+
+    const text: string = result.dataForLlm;
+
+    // SLO row, then the three tiers in the order the budget reaches them.
+    expect(result.rowCount).toBe(4);
+    expect(text.indexOf("Caution")).toBeLessThan(
+      text.indexOf("Reliability first: what the team does."),
+    );
+    expect(text.indexOf("Reliability first: what the team does.")).toBeLessThan(
+      text.indexOf("Budget exhausted"),
+    );
+    expect(text).toContain("error budget left at or below 25%");
+    expect(text).toContain("error budget left at or below 0%");
+    expect(text).toContain("Reliability first: what the team does.");
+    // The SLO row names the tier it is in.
+    expect(text).toContain("currentErrorBudgetPolicyTier");
+    expect(text).toContain("isCurrentTier");
+    // The model is told how to read a tier.
+    expect(text).toContain(
+      "errorBudgetPolicyTier rows are the SLO's error budget policy",
+    );
+    expect(widgetField(result, "Error budget policy tier")).toBe(
+      "Reliability first",
+    );
+  });
+
+  test("reads the tiers as the caller, only for the SLO asked about", async () => {
+    const { tiersSpy } = await detail({
+      slo: sloInTier(null, null),
+      tiers: policy(),
+    });
+
+    const callArgs: JSONObject = tiersSpy.mock.calls[0]?.[0] as JSONObject;
+    expect(callArgs["props"]).toBe(ctx.props);
+    expect(
+      (callArgs["query"] as JSONObject)["serviceLevelObjectiveId"]?.toString(),
+    ).toBe(SLO_ID.toString());
+  });
+
+  test("a tier's outputs read with the tier's defaults: off unless switched on", async () => {
+    const { result } = await detail({
+      slo: sloInTier(null, null),
+      tiers: [
+        buildTier({
+          id: CAUTION_ID,
+          name: "Caution",
+          thresholdPercentage: 50,
+        }),
+      ],
+    });
+
+    const tierRow: string =
+      result.dataForLlm.split("\n").find((line: string): boolean => {
+        return (
+          line.includes("errorBudgetPolicyTier") && line.includes("Caution")
+        );
+      }) || result.dataForLlm;
+
+    expect(tierRow).toContain("createsAlert");
+    expect(result.dataForLlm).not.toMatch(/createsAlert[^,\n]*true/);
+    expect(result.dataForLlm).not.toMatch(/createsIncident[^,\n]*true/);
+  });
+
+  test("an SLO above every tier says so, and one without a policy says that", async () => {
+    const { result: aboveEveryTier } = await detail({
+      slo: sloInTier(null, null),
+      tiers: policy(),
+    });
+
+    expect(widgetField(aboveEveryTier, "Error budget policy tier")).toBe(
+      "None - the budget is above every tier",
+    );
+
+    jest.restoreAllMocks();
+    jest
+      .spyOn(ServiceLevelObjectiveMonitorRuleService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const { result: noPolicy } = await detail({
+      slo: sloInTier(null, null),
+      tiers: [],
+    });
+
+    expect(widgetField(noPolicy, "Error budget policy tier")).toBe(
+      "No error budget policy",
+    );
+    // No tiers, no note about reading them.
+    expect(noPolicy.dataForLlm).not.toContain("errorBudgetPolicyTier rows are");
+  });
+
+  test("a caller who may not read tiers still gets the SLO, and the tier it is in", async () => {
+    const { result } = await detail({
+      slo: sloInTier(EXHAUSTED_ID, "Budget exhausted"),
+      tiers: "denied",
+    });
+
+    expect(result.rowCount).toBe(1);
+    expect(result.dataForLlm).toContain(
+      "error budget policy tiers are left out because the current user does not have permission to read SLO Error Budget Policy Tiers (ReadServiceLevelObjectiveErrorBudgetPolicyTier)",
+    );
+    // The tier is SLO data: still there, on the SLO row and in the card.
+    expect(result.dataForLlm).toContain("Budget exhausted");
+    expect(widgetField(result, "Error budget policy tier")).toBe(
+      "Budget exhausted",
+    );
+  });
+
+  test("a caller who may not read tiers, for an SLO in none, is told it cannot see them", async () => {
+    const { result } = await detail({
+      slo: sloInTier(null, null),
+      tiers: "denied",
+    });
+
+    expect(widgetField(result, "Error budget policy tier")).toBe(
+      "Not visible to you",
+    );
+  });
+
+  test("a failure that is not a permission denial still fails the call", async () => {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(sloInTier(null, null) as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+    jest
+      .spyOn(ServiceLevelObjectiveErrorBudgetPolicyTierService, "findBy")
+      .mockRejectedValue(new Error("connection lost") as never);
+
+    await expect(
+      QuerySlosTool.execute({ sloId: SLO_ID.toString() }, ctx),
+    ).rejects.toThrow("connection lost");
+  });
+
+  test('a long "what we do" is cut, so one tier cannot crowd out the rest', async () => {
+    const { result } = await detail({
+      slo: sloInTier(null, null),
+      tiers: [
+        buildTier({
+          id: CAUTION_ID,
+          name: "Caution",
+          thresholdPercentage: 50,
+          whatWeDo: "x".repeat(5000),
+        }),
+      ],
+    });
+
+    expect(result.dataForLlm).toContain(`${"x".repeat(1000)}…`);
+    expect(result.dataForLlm).not.toContain("x".repeat(1001));
+  });
+
+  test("the tiers of an SLO the caller cannot see are never read", async () => {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(null as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+    const tiersSpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveErrorBudgetPolicyTierService, "findBy")
+      .mockResolvedValue(policy() as never);
+
+    await QuerySlosTool.execute({ sloId: SLO_ID.toString() }, ctx);
+
+    expect(tiersSpy).not.toHaveBeenCalled();
+  });
+
+  test("list mode names the tier each SLO is in", async () => {
+    const inTier: ServiceLevelObjective = sloInTier(CAUTION_ID, "Caution");
+    const findBySpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveService, "findBy")
+      .mockResolvedValue([
+        inTier,
+        buildSlo({ id: ObjectID.generate(), name: "Search latency" }),
+      ] as never);
+    jest
+      .spyOn(ServiceLevelObjectiveService, "countBy")
+      .mockResolvedValue(new PositiveNumber(2) as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute({}, ctx);
+
+    expect(result.dataForLlm).toContain("currentErrorBudgetPolicyTier");
+    expect(result.dataForLlm).toContain("Caution");
+
+    const select: JSONObject = (findBySpy.mock.calls[0]?.[0] as JSONObject)[
+      "select"
+    ] as JSONObject;
+    expect(select["currentErrorBudgetPolicyTierName"]).toBe(true);
+  });
+
+  test("the tool description says it reports the error budget policy", () => {
+    expect(QuerySlosTool.description).toContain("error budget policy");
+    expect(QuerySlosTool.description).toContain("the tier the SLO is in now");
+  });
+
+  /*
+   * The SLO's own row: the line that carries deploymentsAllowed and is not
+   * the note above the rows, which names the field to say how to read it.
+   */
+  const sloRowOf: (result: ToolExecutionResult) => string = (
+    result: ToolExecutionResult,
+  ): string => {
+    return (
+      result.dataForLlm.split("\n").find((line: string): boolean => {
+        return line.includes("deploymentsAllowed") && !line.startsWith("Note:");
+      }) || ""
+    );
+  };
+
+  test("an SLO's row answers the deploy gate: allowed, and the model is told how to read it", async () => {
+    const { result } = await detail({
+      slo: sloInTier(CAUTION_ID, "Caution"),
+      tiers: policy(),
+    });
+
+    const sloRow: string = sloRowOf(result);
+
+    expect(sloRow).toMatch(/deploymentsAllowed[^,\n]*true/);
+    // No freeze time on an allowed SLO's row.
+    expect(sloRow).not.toContain("deploymentsFrozenAt");
+    expect(result.dataForLlm).toContain(
+      "deploymentsAllowed on an SLO row is the deploy gate CI/CD pipelines read before they release",
+    );
+    expect(widgetField(result, "Deployments")).toBe("Allowed");
+  });
+
+  test("a frozen SLO's row says so, and since when", async () => {
+    const frozen: ServiceLevelObjective = sloInTier(
+      EXHAUSTED_ID,
+      "Budget exhausted",
+    );
+    frozen.deploymentsAllowed = false;
+    frozen.deploymentsFrozenAt = new Date("2026-08-13T10:05:00Z");
+
+    const { result } = await detail({
+      slo: frozen,
+      tiers: policy().map(
+        (
+          tier: ServiceLevelObjectiveErrorBudgetPolicyTier,
+        ): ServiceLevelObjectiveErrorBudgetPolicyTier => {
+          tier.freezesDeployments = tier.name === "Budget exhausted";
+          return tier;
+        },
+      ),
+    });
+
+    const sloRow: string = sloRowOf(result);
+
+    expect(sloRow).toMatch(/deploymentsAllowed[^,\n]*false/);
+    expect(sloRow).toContain("deploymentsFrozenAt");
+    expect(sloRow).toContain("2026-08-13");
+    expect(widgetField(result, "Deployments")).toBe(
+      "Frozen by the error budget policy",
+    );
+
+    // Each tier says whether it freezes deployments.
+    const exhaustedRow: string =
+      result.dataForLlm.split("\n").find((line: string): boolean => {
+        return (
+          line.includes("errorBudgetPolicyTier") &&
+          line.includes("Budget exhausted")
+        );
+      }) || "";
+
+    expect(exhaustedRow).toMatch(/freezesDeployments[^,\n]*true/);
+    expect(result.dataForLlm).toContain(
+      "freezesDeployments says whether being in the tier freezes deployments",
+    );
+  });
+
+  test("reads the deploy gate with the SLO, and each tier's switch with the tiers", async () => {
+    const findOneByIdSpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(sloInTier(null, null) as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+    const tiersSpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveErrorBudgetPolicyTierService, "findBy")
+      .mockResolvedValue(policy() as never);
+
+    await QuerySlosTool.execute({ sloId: SLO_ID.toString() }, ctx);
+
+    const sloSelect: JSONObject = (
+      findOneByIdSpy.mock.calls[0]?.[0] as JSONObject
+    )["select"] as JSONObject;
+    const tierSelect: JSONObject = (tiersSpy.mock.calls[0]?.[0] as JSONObject)[
+      "select"
+    ] as JSONObject;
+
+    expect(sloSelect["deploymentsAllowed"]).toBe(true);
+    expect(sloSelect["deploymentsFrozenAt"]).toBe(true);
+    expect(tierSelect["freezesDeployments"]).toBe(true);
+  });
+
+  test("a caller who may not read tiers still gets the deploy gate: it is SLO data", async () => {
+    const frozen: ServiceLevelObjective = sloInTier(
+      EXHAUSTED_ID,
+      "Budget exhausted",
+    );
+    frozen.deploymentsAllowed = false;
+
+    const { result } = await detail({ slo: frozen, tiers: "denied" });
+
+    expect(sloRowOf(result)).toMatch(/deploymentsAllowed[^,\n]*false/);
+    expect(widgetField(result, "Deployments")).toBe(
+      "Frozen by the error budget policy",
+    );
+  });
+
+  test("list mode answers the deploy gate on every row", async () => {
+    const frozen: ServiceLevelObjective = sloInTier(
+      EXHAUSTED_ID,
+      "Budget exhausted",
+    );
+    frozen.deploymentsAllowed = false;
+
+    const findBySpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveService, "findBy")
+      .mockResolvedValue([
+        frozen,
+        buildSlo({ id: ObjectID.generate(), name: "Search latency" }),
+      ] as never);
+    jest
+      .spyOn(ServiceLevelObjectiveService, "countBy")
+      .mockResolvedValue(new PositiveNumber(2) as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute({}, ctx);
+
+    const lines: Array<string> = result.dataForLlm.split("\n");
+
+    expect(
+      lines.find((line: string): boolean => {
+        return line.includes("Checkout availability");
+      }),
+    ).toMatch(/deploymentsAllowed[^,\n]*false/);
+    expect(
+      lines.find((line: string): boolean => {
+        return line.includes("Search latency");
+      }),
+    ).toMatch(/deploymentsAllowed[^,\n]*true/);
+    expect(result.dataForLlm).toContain(
+      "deploymentsAllowed on an SLO row is the deploy gate",
+    );
+
+    const select: JSONObject = (findBySpy.mock.calls[0]?.[0] as JSONObject)[
+      "select"
+    ] as JSONObject;
+    expect(select["deploymentsAllowed"]).toBe(true);
+  });
+
+  test("the tool description says how to read the deploy gate", () => {
+    expect(QuerySlosTool.description).toContain("deploymentsAllowed: false");
+    expect(QuerySlosTool.description).toContain(
+      "whether each freezes deployments",
+    );
+  });
+});
+
+/*
+ * Issue #7175: the SLO's card said "Target", "Rolling 30-day window" and
+ * "None - monitors are picked by hand" in English on a German page. Its
+ * words are OneUptime's own now, its figures written the reader's way, and
+ * the English it stores the same words in English.
+ */
+describe("query_slos — the card, in the reader's language", () => {
+  async function sloCardWords(
+    slo: ServiceLevelObjective,
+  ): Promise<AIActionCardWords> {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(slo as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([
+        buildRule({ name: "Fast burn", threshold: 14.4 }),
+        buildRule({ name: "Slow burn", threshold: 3 }),
+      ] as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute(
+      { sloId: SLO_ID.toString() },
+      ctx,
+    );
+
+    expect(result.widget!.data["heading"]).toBe("Checkout availability");
+
+    return expectReadCardWorded(result.widget);
+  }
+
+  test("every word worded in every language; its English the card's as before", async () => {
+    const words: AIActionCardWords = await sloCardWords(buildSlo());
+
+    expect(describeAIActionCardWords(words)).toEqual({
+      kind: "SLO",
+      line: "Checkout must stay reachable.",
+      facts: [
+        { label: "Target", value: "99.9%" },
+        { label: "Window", value: "Rolling 30-day window" },
+        { label: "SLI type", value: "Monitor uptime" },
+        { label: "Status", value: "Healthy" },
+        { label: "Current SLI", value: "99.95%" },
+        { label: "Error budget left", value: "47.3%" },
+        { label: "Burn rate", value: "0.8" },
+        { label: "Monitors", value: "Checkout API" },
+        { label: "Monitor rules", value: "None - monitors are picked by hand" },
+        { label: "Burn-rate rules", value: "2" },
+        { label: "Error budget policy tier", value: "No error budget policy" },
+        { label: "Deployments", value: "Allowed" },
+      ],
+    });
+  });
+
+  test("in German: German words, German figures; the SLO's description and monitors as written", async () => {
+    const words: AIActionCardWords = await sloCardWords(buildSlo());
+    const drawn: {
+      kind: string;
+      line?: string | undefined;
+      facts: Array<{ label: string; value: string }>;
+    } = describeAIActionCardWords(words, dashboardTranslator("de"));
+    const noBreakSpace: string = String.fromCharCode(0x00a0);
+
+    expect(drawn.line).toBe("Checkout must stay reachable.");
+    expect(drawn.facts).toEqual(
+      expect.arrayContaining([
+        { label: "Ziel", value: `99,9${noBreakSpace}%` },
+        {
+          label: "Zeitfenster",
+          value: "Rollierendes Zeitfenster von 30 Tagen",
+        },
+        { label: "Burn-Rate", value: "0,8" },
+        { label: "Monitore", value: "Checkout API" },
+      ]),
+    );
+
+    for (const english of [
+      "Target",
+      "Rolling",
+      "Monitor uptime",
+      "Healthy",
+      "None - monitors are picked by hand",
+      "No error budget policy",
+      "Allowed",
+    ]) {
+      expect(JSON.stringify(drawn)).not.toContain(english);
+    }
+  });
+
+  test("an SLO not evaluated yet says so in the reader's language, never 0%", async () => {
+    const words: AIActionCardWords = await sloCardWords(
+      buildSlo({ evaluated: false }),
+    );
+    const notEvaluated: Array<string> = describeAIActionCardWords(words)
+      .facts.filter((fact: { value: string }): boolean => {
+        return fact.value === "Not evaluated yet";
+      })
+      .map((fact: { label: string }): string => {
+        return fact.label;
+      });
+
+    expect(notEvaluated).toEqual([
+      "Current SLI",
+      "Error budget left",
+      "Burn rate",
+    ]);
+    expect(
+      JSON.stringify(
+        describeAIActionCardWords(words, dashboardTranslator("fa")),
+      ),
+    ).not.toContain("Not evaluated yet");
+  });
+});
+
+/*
+ * A request SLO (#8441) measures its services' requests: the assistant
+ * reads its services, its latency threshold, its counted requests and its
+ * budget in requests - "120 of 1,000 failed requests left" - since its
+ * budget in seconds is empty.
+ */
+describe("query_slos — a request SLO", () => {
+  function buildRequestSlo(): ServiceLevelObjective {
+    const slo: ServiceLevelObjective = buildSlo({ monitors: [] });
+    slo.sliType = SliType.RequestLatency;
+    slo.latencyThresholdInMilliseconds = 300;
+    slo.errorBudgetRemainingSeconds = undefined as unknown as number;
+    slo.errorBudgetTotalSeconds = undefined as unknown as number;
+    // Decimal columns: Postgres hands them over as text.
+    slo.goodEventCount = "998800" as unknown as number;
+    slo.totalEventCount = "1000000" as unknown as number;
+    slo.errorBudgetRemainingEvents = "-200.4" as unknown as number;
+    slo.errorBudgetTotalEvents = "1000" as unknown as number;
+    slo.services = ["checkout", "payments"].map((name: string): Service => {
+      const service: Service = new Service();
+      service.name = name;
+      return service;
+    });
+    return slo;
+  }
+
+  test("reads its services, threshold, counts and budget in requests", async () => {
+    const findSpy: jest.SpyInstance = jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(buildRequestSlo() as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute(
+      { sloId: SLO_ID.toString() },
+      ctx,
+    );
+
+    expect(result.dataForLlm).toContain("checkout, payments");
+    expect(result.dataForLlm).toContain("latencyThresholdInMilliseconds=300");
+    expect(result.dataForLlm).toContain("goodRequestCount=998800");
+    expect(result.dataForLlm).toContain("totalRequestCount=1000000");
+    expect(result.dataForLlm).toContain("errorBudgetRemainingRequests=-200");
+    expect(result.dataForLlm).toContain("errorBudgetTotalRequests=1000");
+    expect(result.dataForLlm).toContain("200 slow requests over budget");
+
+    // What it reads to say so.
+    const select: JSONObject = (findSpy.mock.calls[0]?.[0] as JSONObject)[
+      "select"
+    ] as JSONObject;
+
+    expect(select).toMatchObject({
+      sliType: true,
+      errorBudgetRemainingEvents: true,
+      errorBudgetTotalEvents: true,
+      goodEventCount: true,
+      totalEventCount: true,
+      latencyThresholdInMilliseconds: true,
+      requestFilter: true,
+      services: { _id: true, name: true },
+    });
+
+    // No filter: every request of its services counts, and nothing is said.
+    expect(result.dataForLlm).not.toContain("requestFilter");
+  });
+
+  test("reads which of its services' requests it counts (#8444)", async () => {
+    const slo: ServiceLevelObjective = buildRequestSlo();
+    slo.requestFilter = "@http.route:/checkout* -@http.route:/health";
+
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(slo as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute(
+      { sloId: SLO_ID.toString() },
+      ctx,
+    );
+
+    expect(result.dataForLlm).toContain(
+      "@http.route:/checkout* -@http.route:/health",
+    );
+  });
+
+  test("a monitor uptime SLO reads as it did, with no request fields", async () => {
+    jest
+      .spyOn(ServiceLevelObjectiveService, "findOneById")
+      .mockResolvedValue(buildSlo() as never);
+    jest
+      .spyOn(ServiceLevelObjectiveBurnRateRuleService, "findBy")
+      .mockResolvedValue([] as never);
+
+    const result: ToolExecutionResult = await QuerySlosTool.execute(
+      { sloId: SLO_ID.toString() },
+      ctx,
+    );
+
+    expect(result.dataForLlm).toContain("errorBudgetRemainingSeconds=20460");
+    expect(result.dataForLlm).not.toContain("errorBudgetRemainingRequests");
+    expect(result.dataForLlm).not.toContain("goodRequestCount");
+  });
+});
+
+describe("formatRequestBudgetForAssistant", () => {
+  test.each([
+    [SliType.RequestSuccess, 120, 1000, "120 of 1,000 failed requests left"],
+    [SliType.RequestSuccess, 1, 1, "1 of 1 failed request left"],
+    [
+      SliType.RequestLatency,
+      "600.4",
+      "2000",
+      "600 of 2,000 slow requests left",
+    ],
+    [SliType.RequestSuccess, -1, 1000, "1 failed request over budget"],
+    [SliType.RequestLatency, -1250, 1000, "1,250 slow requests over budget"],
+  ])(
+    "%s with %s of %s reads %s",
+    (
+      sliType: SliType,
+      remaining: number | string,
+      total: number | string,
+      expected: string,
+    ) => {
+      expect(
+        formatRequestBudgetForAssistant({
+          sliType: sliType,
+          remaining: remaining,
+          total: total,
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  test.each([undefined, null, "", "many"])(
+    "is empty before the first evaluation (%s)",
+    (remaining: unknown) => {
+      expect(
+        formatRequestBudgetForAssistant({
+          sliType: SliType.RequestSuccess,
+          remaining: remaining as number,
+          total: 1000,
+        }),
+      ).toBe("");
+    },
+  );
+});
+
+// A Metric SLO's budget, in its metric's events (#8445).
+describe("formatRequestBudgetForAssistant - a Metric SLO", () => {
+  test.each([
+    [120, 1000, "120 of 1,000 bad events left"],
+    [1, 1, "1 of 1 bad event left"],
+    [-3, 1000, "3 bad events over budget"],
+    [-1, 1000, "1 bad event over budget"],
+  ])(
+    "%s of %s reads %s",
+    (remaining: number, total: number, expected: string) => {
+      expect(
+        formatRequestBudgetForAssistant({
+          sliType: SliType.Metric,
+          remaining: remaining,
+          total: total,
+        }),
+      ).toBe(expected);
+    },
+  );
 });

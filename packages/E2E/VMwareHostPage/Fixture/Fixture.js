@@ -42,8 +42,9 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
 import VCenterLayout from "../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/Layout";
 import HostDetailPage from "../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/HostDetail";
 import RecommendationsPage from "../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/Recommendations";
@@ -735,6 +736,13 @@ const store = {
   AlertSeverity: [warningAlert],
   OnCallDutyPolicy: [],
   Label: [],
+  /*
+   * The project's VMware health rules (#11157): none, as the server answers
+   * for a project that has not opened VMware > Settings > Health Rules (it
+   * makes the row there), so the host's page judges by the defaults.
+   */
+  VMwareHealthSetting: [],
+  VMwareHealthRuleOverride: [],
 };
 
 /*
@@ -946,6 +954,21 @@ async function handleApi(method, options) {
     body: serialize(body),
   });
 
+  // Batched exemplar availability check (#11778): VMware metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   // The vCenter side menu's counts.
   if (
     method === "POST" &&
@@ -1010,6 +1033,22 @@ async function handleApi(method, options) {
     return ok({ attributes: [] });
   }
 
+  /*
+   * Which recommended alerts a monitor covers already, for the host's alerts
+   * card and the vCenter's Recommendations (#11074): answered from the
+   * project's monitors, and refused to a role that may not read them.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+    mayReadMonitors: ALERTS !== "denied",
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -1037,13 +1076,27 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

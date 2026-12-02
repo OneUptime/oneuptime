@@ -6,6 +6,58 @@ import React, {
   useState,
 } from "react";
 
+/*
+ * The shared Dropdown draws its open menu over the page, at the end of the
+ * document (menuPortalTarget), not inside the component that holds it. An
+ * option picked there is still a pick made inside that component - a filter
+ * chip's operator, say - so it never closes it.
+ */
+export const DROPDOWN_MENU_PORTAL_SELECTOR: string = ".ou-select__menu-portal";
+
+/*
+ * So does every tooltip (Tooltip's TooltipLayer), so that nothing its
+ * trigger is in can cut it off (#9769). A press in a tooltip whose trigger
+ * is inside the component - on a link in it, or selecting its words - is a
+ * press inside that component. Tippy keeps the tooltip's instance, and so
+ * its trigger, on the tooltip's own element.
+ */
+export const TOOLTIP_ROOT_SELECTOR: string = "[data-tippy-root]";
+
+type TooltipRootElement = Element & {
+  _tippy?: { reference?: Element | undefined } | undefined;
+};
+
+export function isInsideComponent(
+  component: Element | null | undefined,
+  target: EventTarget | null,
+): boolean {
+  if (!component || !(target instanceof Node)) {
+    return false;
+  }
+
+  if (component.contains(target)) {
+    return true;
+  }
+
+  const element: Element | null =
+    target instanceof Element ? target : target.parentElement;
+
+  if (element?.closest(DROPDOWN_MENU_PORTAL_SELECTOR)) {
+    return true;
+  }
+
+  const tooltipRoot: TooltipRootElement | null =
+    element?.closest<Element>(TOOLTIP_ROOT_SELECTOR) || null;
+  const tooltipTrigger: Element | undefined = tooltipRoot?._tippy?.reference;
+
+  return Boolean(
+    tooltipRoot &&
+      tooltipTrigger &&
+      !tooltipRoot.contains(tooltipTrigger) &&
+      isInsideComponent(component, tooltipTrigger),
+  );
+}
+
 type UseComponentOutsideClickFunction = (isVisible: boolean) => {
   ref: any;
   isComponentVisible: boolean;
@@ -44,9 +96,7 @@ const useComponentOutsideClick: UseComponentOutsideClickFunction = (
       return;
     }
 
-    didPointerDownInside.current = Boolean(
-      ref.current && ref.current.contains(event.target),
-    );
+    didPointerDownInside.current = isInsideComponent(ref.current, event.target);
   };
 
   const handleClickOutside: MouseEventHandler = (event: MouseEvent) => {
@@ -69,7 +119,7 @@ const useComponentOutsideClick: UseComponentOutsideClickFunction = (
       return;
     }
 
-    if (ref.current && !ref.current.contains(event.target)) {
+    if (ref.current && !isInsideComponent(ref.current, event.target)) {
       setIsComponentVisible(false);
     }
   };

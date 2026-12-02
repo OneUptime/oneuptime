@@ -4,6 +4,8 @@ import {
 } from "../../../Utils/ArchivableValues";
 import { splitCapitalRunsBeforeWords } from "../../../Utils/CapitalRuns";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import NameTakenException from "../../../Types/Exception/NameTakenException";
+import ValueTakenException from "../../../Types/Exception/ValueTakenException";
 import Exception from "../../../Types/Exception/Exception";
 
 /*
@@ -71,6 +73,13 @@ export interface TranslatedPostgresException extends Exception {
    * index tells it from any other (isUniqueViolationOf).
    */
   postgresConstraintName?: string | undefined;
+  /*
+   * For a write a unique index refused: the columns it holds, as Postgres
+   * named them (["projectId", "name"]), never their values. The service
+   * that ran the write finds the record that holds a taken name by them
+   * (DatabaseService, NameTakenBy, #11397).
+   */
+  postgresKeyColumns?: Array<string> | undefined;
 }
 
 /*
@@ -124,16 +133,59 @@ export default class PostgresErrorTranslator {
   }
 
   /*
+   * A translated exception's tags - its SQLSTATE, the constraint and the
+   * columns that refused the write - copied onto one said in its place: a
+   * taken name's refusal that names the record holding it (DatabaseService,
+   * #11397). isUniqueViolation and isUniqueViolationOf answer for it as for
+   * the one it replaces.
+   */
+  public static carryTags<T extends Exception>(to: T, from: unknown): T {
+    if (!from || typeof from !== "object") {
+      return to;
+    }
+
+    const source: TranslatedPostgresException =
+      from as TranslatedPostgresException;
+    const target: TranslatedPostgresException =
+      to as unknown as TranslatedPostgresException;
+
+    if (source.postgresErrorCode !== undefined) {
+      target.postgresErrorCode = source.postgresErrorCode;
+    }
+
+    if (source.postgresConstraintName !== undefined) {
+      target.postgresConstraintName = source.postgresConstraintName;
+    }
+
+    if (source.postgresKeyColumns !== undefined) {
+      target.postgresKeyColumns = [...source.postgresKeyColumns];
+    }
+
+    if (source.postgresMissingRowTable !== undefined) {
+      target.postgresMissingRowTable = source.postgresMissingRowTable;
+    }
+
+    return to;
+  }
+
+  /*
    * The exception for a duplicate the application found before the database
    * had to (see @UniqueColumnsTogether). It is tagged exactly like a
    * translated unique violation, so isUniqueViolation() answers the same way
-   * whichever layer caught the duplicate.
+   * whichever layer caught the duplicate. Given the unique index the
+   * duplicate would have broken, isUniqueViolationOf() answers for it the
+   * same way too: the responders of an escalation rule are refused before
+   * the write and by their index alike, and Ask AI tells both from any other
+   * refusal (#10411). It carries the code of a taken value, as the index's
+   * refusal does (ValueTakenException, #10319): nothing was written.
    */
   public static createUniqueViolationException(
     message: string,
+    constraintName?: string | undefined,
   ): BadDataException {
-    return this.tag(new BadDataException(message), {
+    return this.tag(new ValueTakenException(message), {
       code: UNIQUE_VIOLATION,
+      constraint: constraintName,
     });
   }
 
@@ -301,9 +353,10 @@ export default class PostgresErrorTranslator {
       ? `A ${this.humanizeTableName(driverError.table)}`
       : "A record";
 
+    // Taken values all the same, whichever (#10319, below).
     if (columns.length === 0) {
       return this.tag(
-        new BadDataException(
+        new ValueTakenException(
           `${subject} with these values already exists. Please use different values and try again.`,
         ),
         driverError,
@@ -316,12 +369,48 @@ export default class PostgresErrorTranslator {
       })
       .join(", ");
 
+    const refusal: string =
+      columns.length === 1
+        ? `${subject} with this ${fields} already exists. Please use a different value and try again.`
+        : `${subject} with the same ${fields} already exists. Please use different values and try again.`;
+
+    /*
+     * An index that holds a record's name one of its kind (a data
+     * product's, a Ceph cluster's in its project): the name is taken, and
+     * nothing was written. Said with the code a program tells a taken name
+     * by, as the checks before the write say it (NameTakenException,
+     * #10065), so a client may ask again once the other record gives the
+     * name up. The index's columns go with it, so the service that ran the
+     * write can name the record that holds the name to a caller who may
+     * read it (postgresKeyColumns, #11397).
+     */
+    if (columns.includes("name")) {
+      const nameTaken: BadDataException = this.tag(
+        new NameTakenException(refusal),
+        driverError,
+      );
+
+      (nameTaken as TranslatedPostgresException).postgresKeyColumns = columns;
+
+      return nameTaken;
+    }
+
+    /*
+     * Any other value the index holds: taken just the same, and nothing was
+     * written, so it carries the code of a taken value (ValueTakenException,
+     * #10319), naming the field when the index holds one beside the
+     * project.
+     */
+    const valueColumns: Array<string> = columns.filter(
+      (column: string): boolean => {
+        return column !== "projectId";
+      },
+    );
+
     return this.tag(
-      new BadDataException(
-        columns.length === 1
-          ? `${subject} with this ${fields} already exists. Please use a different value and try again.`
-          : `${subject} with the same ${fields} already exists. Please use different values and try again.`,
-      ),
+      new ValueTakenException(refusal, {
+        field: valueColumns.length === 1 ? valueColumns[0] : undefined,
+      }),
       driverError,
     );
   }

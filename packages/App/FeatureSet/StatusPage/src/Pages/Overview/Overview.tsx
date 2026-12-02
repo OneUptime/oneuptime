@@ -1,10 +1,18 @@
 import MonitorOverview from "../../Components/Monitor/MonitorOverview";
+import StatusHeroBanner, {
+  StatusHeroBannerKind,
+} from "../../Components/StatusHeroBanner/StatusHeroBanner";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import Page from "../../Components/Page/Page";
 import Section from "../../Components/Section/Section";
 import IncidentGroup from "../../Types/IncidentGroup";
 import ScheduledMaintenanceGroup from "../../Types/ScheduledMaintenanceGroup";
 import API from "../../Utils/API";
-import { STATUS_PAGE_API_URL } from "../../Utils/Config";
+import {
+  DASHBOARD_URL_OF_PREVIEW,
+  STATUS_PAGE_API_URL,
+} from "../../Utils/Config";
+import { getStatusPageResourcesByIdPath } from "Common/Types/StatusPage/StatusPageResourcesLink";
 import StatusPageUtil from "../../Utils/StatusPage";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
@@ -25,7 +33,6 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
-import Alert, { AlertSize } from "Common/UI/Components/Alerts/Alert";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -43,8 +50,12 @@ import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTim
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
-import { UptimeDailyAggregate } from "Common/Types/StatusPage/UptimeDailyAggregate";
+import {
+  MonitorGroupUptimeDailyAggregate,
+  UptimeDailyAggregate,
+} from "Common/Types/StatusPage/UptimeDailyAggregate";
 import UptimeDailyAggregateUtil from "Common/Utils/StatusPage/UptimeDailyAggregateUtil";
+import MonitorGroupUptimeDailyAggregateUtil from "Common/Utils/StatusPage/MonitorGroupUptimeDailyAggregateUtil";
 import { MergedDowntimeTotals } from "Common/Types/StatusPage/MergedDowntimeTotals";
 import MonitorGroupMergedDowntimeUtil from "Common/Utils/StatusPage/MonitorGroupMergedDowntimeUtil";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
@@ -66,18 +77,35 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { formatUptimePercentFigure } from "../../Utils/UptimeFigure";
 import { translateStatusName } from "../../Utils/StatusTranslation";
+import { StateListType } from "Common/Utils/StateOrder";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "Common/Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
   StatusPageGroupTreeNode,
 } from "Common/Utils/StatusPage/GroupTree";
+/*
+ * A grid's rows and columns, read as the Dashboard's Resources screen reads
+ * them - but not through that screen's model (ResourceExplorer), which this
+ * page does not draw and which its first load would then carry.
+ */
+import parseGridAxisValues from "Common/Utils/StatusPage/GridAxisValues";
 import StatusPageGroupNestingLayoutUtil, {
   StatusPageGroupRollupKind,
 } from "Common/Utils/StatusPage/GroupNestingLayout";
 import ResourceGroupSection from "Common/UI/Components/StatusPage/ResourceGroupSection";
+import {
+  getPublicResourceGridClassNames,
+  PUBLIC_RESOURCE_GRID_COLUMN_AXIS_CLASS_NAME,
+  PUBLIC_RESOURCE_GRID_CORNER_CLASS_NAME,
+  PUBLIC_RESOURCE_GRID_ROW_AXIS_CLASS_NAME,
+  PublicResourceGridClassNames,
+} from "Common/UI/Components/StatusPage/PublicResourceGridLayout";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import UptimeBarTooltipIncident from "Common/Types/Monitor/UptimeBarTooltipIncident";
 import UptimeBarTooltipMaintenance from "Common/Types/Monitor/UptimeBarTooltipMaintenance";
@@ -90,21 +118,46 @@ import StatusPageLiveRefreshUtil from "../../Utils/LiveRefresh";
 import LastUpdated from "../../Components/LiveStatus/LastUpdated";
 import ResourceSearchBox from "../../Components/Search/ResourceSearchBox";
 import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
+import FrozenMonitorResources, {
+  NOT_MONITORED_STATUS_COLOR,
+} from "Common/Utils/StatusPage/FrozenMonitorResources";
+import StatusPageIncidentGrouping, {
+  StatusPageIncidentListCards,
+  StatusPageIncidentListMode,
+} from "Common/Utils/StatusPage/IncidentGrouping";
+import StatusPageTimelineEpisodes, {
+  TIMELINE_EPISODES_RESPONSE_KEY,
+} from "Common/Utils/StatusPage/TimelineEpisodes";
+import {
+  getEpisodeIncidents,
+  readEpisodeIncidents,
+  readIncidentListMode,
+} from "../../Utils/IncidentGrouping";
 
-const parseAxisValues: (raw?: string) => Array<string> = (
-  raw?: string,
-): Array<string> => {
-  if (!raw) {
-    return [];
+// No resource is drawn as Not monitored until the overview says so.
+const NO_RESOURCE_IDS: ReadonlySet<string> = new Set<string>();
+
+/*
+ * The ids of the resources the overview says the page draws as Not
+ * monitored (notMonitoredResourceIds): nothing checks them right now. An
+ * answer without the list - an older server's - has none.
+ */
+const readNotMonitoredResourceIds: (value: unknown) => ReadonlySet<string> = (
+  value: unknown,
+): ReadonlySet<string> => {
+  const ids: Set<string> = new Set<string>();
+
+  if (!Array.isArray(value)) {
+    return ids;
   }
-  return raw
-    .split(",")
-    .map((value: string): string => {
-      return value.trim();
-    })
-    .filter((value: string): boolean => {
-      return value.length > 0;
-    });
+
+  for (const id of value) {
+    if (typeof id === "string" && id.trim()) {
+      ids.add(id.trim());
+    }
+  }
+
+  return ids;
 };
 
 const tintFromHex: (hex: string, alpha: number) => string = (
@@ -127,7 +180,9 @@ const tintFromHex: (hex: string, alpha: number) => string = (
 const Overview: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // The page's language, for the uptime figures it writes (#8292).
+  const pageLanguage: string = i18n.resolvedLanguage || i18n.language || "en";
   /*
    * Back from single sign-on: on to where the visitor was going on this
    * page, which the SSO page kept for this tab and this page alone.
@@ -182,6 +237,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   const [episodeStateTimelines, setEpisodeStateTimelines] = useState<
     Array<IncidentEpisodeStateTimeline>
   >([]);
+  /*
+   * How the page lists its incidents and episodes, and - grouped by
+   * episode - the incidents each active episode's card lists
+   * (Common/Utils/StatusPage/IncidentGrouping).
+   */
+  const [incidentListMode, setIncidentListMode] =
+    useState<StatusPageIncidentListMode>(StatusPageIncidentListMode.Separate);
+  const [activeEpisodeIncidents, setActiveEpisodeIncidents] = useState<
+    Dictionary<Array<Incident>>
+  >({});
   // The project's incident states: which timeline rows show the resolved check.
   const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
     [],
@@ -205,6 +270,17 @@ const Overview: FunctionComponent<PageComponentProps> = (
   const [monitorGroupMergedDowntime, setMonitorGroupMergedDowntime] = useState<
     Dictionary<MergedDowntimeTotals>
   >({});
+  /*
+   * Server-measured day buckets per monitor group: how long the GROUP spent
+   * in each status each day - the worst status among its monitors at each
+   * instant - so a group's day adds up to at most the day (issue #6697).
+   * What a group's bars and uptime percentage are painted from. Empty from
+   * a server that predates it, and a group then falls back to its rows.
+   */
+  const [
+    monitorGroupUptimeDailyAggregate,
+    setMonitorGroupUptimeDailyAggregate,
+  ] = useState<MonitorGroupUptimeDailyAggregate | null>(null);
   const [resourceGroups, setResourceGroups] = useState<Array<StatusPageGroup>>(
     [],
   );
@@ -262,15 +338,53 @@ const Overview: FunctionComponent<PageComponentProps> = (
    * that predates the aggregate) there is nothing to line up with, and the
    * strips keep the visitor's own days.
    */
-  const uptimeBucketWindow: { startDate: Date; endDate: Date } | null =
+  const monitorBucketWindow: { startDate: Date; endDate: Date } | null =
     useMemo(() => {
       return UptimeDailyAggregateUtil.getWindow(uptimeDailyAggregate);
     }, [uptimeDailyAggregate]);
+  const monitorGroupBucketWindow: { startDate: Date; endDate: Date } | null =
+    useMemo(() => {
+      return MonitorGroupUptimeDailyAggregateUtil.getWindow(
+        monitorGroupUptimeDailyAggregate,
+      );
+    }, [monitorGroupUptimeDailyAggregate]);
+  /*
+   * The monitors' and the monitor groups' buckets are cut together, in the
+   * zone the page asked for and on one grid, so one window serves every
+   * strip - from whichever has buckets, or the span of both.
+   */
+  const uptimeBucketWindow: { startDate: Date; endDate: Date } | null =
+    useMemo(() => {
+      if (!monitorBucketWindow || !monitorGroupBucketWindow) {
+        return monitorBucketWindow || monitorGroupBucketWindow;
+      }
+
+      return {
+        startDate: new Date(
+          Math.min(
+            monitorBucketWindow.startDate.getTime(),
+            monitorGroupBucketWindow.startDate.getTime(),
+          ),
+        ),
+        endDate: new Date(
+          Math.max(
+            monitorBucketWindow.endDate.getTime(),
+            monitorGroupBucketWindow.endDate.getTime(),
+          ),
+        ),
+      };
+    }, [monitorBucketWindow, monitorGroupBucketWindow]);
   const uptimeStripStartDate: Date = uptimeBucketWindow?.startDate || startDate;
   const uptimeStripEndDate: Date = uptimeBucketWindow?.endDate || endDate;
-  const uptimeStripTimezone: string | undefined = uptimeBucketWindow
+  /*
+   * The visitor's own zone, which the page asked for, unless the server
+   * could not cut days in it and said UTC instead.
+   */
+  const uptimeStripTimezone: string | undefined = monitorBucketWindow
     ? UptimeDailyAggregateUtil.getTimezone(uptimeDailyAggregate)
-    : undefined;
+    : monitorGroupBucketWindow
+      ? monitorGroupUptimeDailyAggregate?.timezone
+      : undefined;
   const [currentStatus, setCurrentStatus] = useState<MonitorStatus | null>(
     null,
   );
@@ -282,6 +396,23 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
   const [monitorGroupCurrentStatuses, setMonitorGroupCurrentStatuses] =
     useState<Dictionary<ObjectID>>({});
+
+  /*
+   * The resources drawn as Not monitored, in gray, in place of a status:
+   * a monitor whose monitoring is off or that nothing has checked yet, a
+   * monitor group whose monitors all are one or the other. Their status
+   * decides no other (FrozenMonitorResources).
+   */
+  const [notMonitoredResourceIds, setNotMonitoredResourceIds] =
+    useState<ReadonlySet<string>>(NO_RESOURCE_IDS);
+
+  /*
+   * Of those, the ones nothing has checked yet (issue #8899): they say Not
+   * monitored yet. The Operational they hold is only the status every
+   * monitor is created in.
+   */
+  const [notMonitoredYetResourceIds, setNotMonitoredYetResourceIds] =
+    useState<ReadonlySet<string>>(NO_RESOURCE_IDS);
 
   const [timelineIncidents, setTimelineIncidents] = useState<
     Array<UptimeBarTooltipIncident>
@@ -361,7 +492,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
         url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
           `/overview/${id.toString()}`,
         ),
-        data: {},
+        /*
+         * The zone the page shows every time in, so each bar of the uptime
+         * history is one of the visitor's own days, and the incidents and
+         * maintenance its tooltip lists - in that same zone - are the day's.
+         * The bars used to be UTC days for everyone (issue #6697).
+         */
+        data: {
+          timezone: OneUptimeDate.getCurrentTimezone(),
+        },
         headers: API.getDefaultHeaders(),
       });
 
@@ -454,6 +593,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
         MonitorGroupMergedDowntimeUtil.fromJSON(
           data["monitorGroupMergedDowntime"] as JSONObject,
         );
+      const monitorGroupUptimeDailyAggregate: MonitorGroupUptimeDailyAggregate =
+        MonitorGroupUptimeDailyAggregateUtil.fromJSON(
+          data["monitorGroupUptimeDailyAggregate"] as JSONObject,
+        );
       const resourceGroups: Array<StatusPageGroup> = BaseModel.fromJSONArray(
         (data["resourceGroups"] as JSONArray) || [],
         StatusPageGroup,
@@ -514,14 +657,20 @@ const Overview: FunctionComponent<PageComponentProps> = (
             declaredAt: incident.declaredAt || new Date(),
             incidentSeverity: incident.incidentSeverity
               ? {
-                  name: translateStatusName(incident.incidentSeverity.name),
+                  name: translateStatusName(
+                    StateListType.IncidentSeverity,
+                    incident.incidentSeverity.name,
+                  ),
                   color:
                     incident.incidentSeverity.color || new Color("#000000"),
                 }
               : undefined,
             currentIncidentState: incident.currentIncidentState
               ? {
-                  name: translateStatusName(incident.currentIncidentState.name),
+                  name: translateStatusName(
+                    StateListType.IncidentState,
+                    incident.currentIncidentState.name,
+                  ),
                   color:
                     incident.currentIncidentState.color || new Color("#000000"),
                 }
@@ -530,6 +679,29 @@ const Overview: FunctionComponent<PageComponentProps> = (
               return new ObjectID(m._id?.toString() || "");
             }),
           };
+        });
+
+      /*
+       * A page that shows episodes but not incidents names no incident: its
+       * days list, for each incident of the day, the episode it belongs to
+       * (#10767). It said "No incidents" on a day that had them. The server
+       * sends these only for such a page.
+       */
+      const parsedTimelineEpisodes: Array<UptimeBarTooltipIncident> =
+        StatusPageTimelineEpisodes.toTooltipIncidents({
+          timelineEpisodes: data[TIMELINE_EPISODES_RESPONSE_KEY],
+          translateSeverityName: (incidentSeverityName: string): string => {
+            return translateStatusName(
+              StateListType.IncidentSeverity,
+              incidentSeverityName,
+            );
+          },
+          translateStateName: (incidentStateName: string): string => {
+            return translateStatusName(
+              StateListType.IncidentState,
+              incidentStateName,
+            );
+          },
         });
 
       /*
@@ -543,13 +715,27 @@ const Overview: FunctionComponent<PageComponentProps> = (
             ScheduledMaintenance,
           ),
           states: scheduledMaintenanceStates,
-          translateStateName: translateStatusName,
+          translateStateName: (name: string): string => {
+            return translateStatusName(
+              StateListType.ScheduledMaintenanceState,
+              name,
+            );
+          },
         });
 
-      setTimelineIncidents(parsedTimelineIncidents);
+      setTimelineIncidents([
+        ...parsedTimelineIncidents,
+        ...parsedTimelineEpisodes,
+      ]);
       setTimelineMaintenance(parsedTimelineMaintenance);
       setMonitorsInGroup(monitorsInGroup);
       setMonitorGroupCurrentStatuses(monitorGroupCurrentStatuses);
+      setNotMonitoredResourceIds(
+        readNotMonitoredResourceIds(data["notMonitoredResourceIds"]),
+      );
+      setNotMonitoredYetResourceIds(
+        readNotMonitoredResourceIds(data["notMonitoredYetResourceIds"]),
+      );
 
       setStatusPageHistoryChartBarColorRules(
         statusPageHistoryChartBarColorRules,
@@ -564,12 +750,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setIncidentPublicNotes(incidentPublicNotes);
       setActiveIncidents(activeIncidents);
       setActiveEpisodes(activeEpisodes);
+      setIncidentListMode(readIncidentListMode(data));
+      setActiveEpisodeIncidents(readEpisodeIncidents(rawEpisodesArray));
       setEpisodePublicNotes(episodePublicNotes);
       setEpisodeStateTimelines(episodeStateTimelines);
       setIncidentStates(incidentStates);
       setMonitorStatusTimelines(monitorStatusTimelines);
       setUptimeDailyAggregate(uptimeDailyAggregate);
       setMonitorGroupMergedDowntime(monitorGroupMergedDowntime);
+      setMonitorGroupUptimeDailyAggregate(monitorGroupUptimeDailyAggregate);
       setResourceGroups(resourceGroups);
       setMonitorStatuses(monitorStatuses);
       setStatusPage(statusPage);
@@ -658,44 +847,100 @@ const Overview: FunctionComponent<PageComponentProps> = (
   };
 
   useEffect(() => {
+    let isActive: boolean = true;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let targetDelayInMs: number =
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs();
+
+    const clearPendingTimeout: () => void = (): void => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const scheduleNextCheck: (delayOverrideMs?: number) => void = (
+      delayOverrideMs?: number,
+    ): void => {
+      if (
+        !isActive ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+
+      clearPendingTimeout();
+
+      const remainingMs: number =
+        delayOverrideMs !== undefined
+          ? delayOverrideMs
+          : Math.max(
+              1000,
+              targetDelayInMs -
+                Math.max(
+                  0,
+                  OneUptimeDate.getCurrentDate().getTime() -
+                    lastRefreshedAtRef.current.getTime(),
+                ),
+            );
+
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        considerRefreshing();
+      }, remainingMs);
+    };
+
     const considerRefreshing: () => void = (): void => {
+      if (!isActive) {
+        return;
+      }
+
+      /*
+       * document.visibilityState is absent in some embedded webviews;
+       * treat "cannot tell" as visible rather than as a page that never
+       * updates.
+       */
+      const isDocumentVisible: boolean =
+        typeof document === "undefined" ||
+        document.visibilityState !== "hidden";
+
+      if (!isDocumentVisible) {
+        clearPendingTimeout();
+        return;
+      }
+
       const shouldRefresh: boolean = StatusPageLiveRefreshUtil.shouldRefreshNow(
         {
           secondsSinceLastRefresh: StatusPageLiveRefreshUtil.getSecondsSince({
             from: lastRefreshedAtRef.current,
             now: OneUptimeDate.getCurrentDate(),
           }),
-          /*
-           * document.visibilityState is absent in some embedded webviews;
-           * treat "cannot tell" as visible rather than as a page that never
-           * updates.
-           */
-          isDocumentVisible:
-            typeof document === "undefined" ||
-            document.visibilityState !== "hidden",
+          isDocumentVisible,
           isAlreadyRefreshing: isBusyRef.current,
+          intervalInSeconds: Math.floor(targetDelayInMs / 1000),
         },
       );
 
       if (shouldRefresh) {
+        // Re-roll jitter each cycle so large outage crowds stay spread out.
+        targetDelayInMs =
+          StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs();
         refreshNow({ isSilent: true });
+        scheduleNextCheck(targetDelayInMs);
+        return;
       }
+
+      scheduleNextCheck();
     };
 
-    /*
-     * Checked more often than the interval it enforces, so that a tab brought
-     * back after ten minutes refreshes on the way in rather than up to a
-     * minute later, and so that the readout is never a whole interval stale.
-     */
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      considerRefreshing,
-      15 * 1000,
-    );
+    scheduleNextCheck();
 
     document.addEventListener("visibilitychange", considerRefreshing);
 
     return () => {
-      clearInterval(timer);
+      isActive = false;
+      clearPendingTimeout();
       document.removeEventListener("visibilitychange", considerRefreshing);
     };
   }, []);
@@ -746,6 +991,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   }) => GroupRollup | null;
 
   const groupRollups: Map<StatusPageGroup, GroupRollup | null> = useMemo(() => {
+    const groupStatusesById: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: resourceGroups,
+        statusPageResources: statusPageResources,
+        monitorStatuses: monitorStatuses,
+        monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: groupTreeIndex,
+        notMonitoredResourceIds: notMonitoredResourceIds,
+      });
+
     const getGroupRollup: GetGroupRollupFunction = (data: {
       group: StatusPageGroup;
     }): GroupRollup | null => {
@@ -763,16 +1018,26 @@ const Overview: FunctionComponent<PageComponentProps> = (
           },
         );
 
-      const currentStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
-          statusPageGroup: data.group,
-          monitorStatusTimelines: monitorStatusTimelines,
-          statusPageResources: statusPageResources,
-          monitorStatuses: monitorStatuses,
-          monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
-          allStatusPageGroups: resourceGroups,
-          statusPageGroupTreeIndex: groupTreeIndex,
-        });
+      const groupId: string | undefined = data.group._id?.toString();
+      const computedGroupStatus: MonitorStatus | null = groupId
+        ? groupStatusesById.get(groupId) ?? null
+        : null;
+
+      let currentStatus: MonitorStatus;
+      if (computedGroupStatus) {
+        currentStatus = computedGroupStatus;
+      } else {
+        currentStatus = new MonitorStatus();
+        currentStatus.name = "Operational";
+        currentStatus.color = Green;
+      }
+
+      // Nothing beneath the group is checked: it has no status to give.
+      const isNotMonitored: boolean =
+        FrozenMonitorResources.isEveryResourceNotMonitored(
+          resourcesInSubtree,
+          notMonitoredResourceIds,
+        );
 
       const color: string =
         currentStatus?.color?.toString() || Green.toString();
@@ -804,6 +1069,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
               statusPageGroupTreeIndex: groupTreeIndex,
               uptimeDailyAggregate: uptimeDailyAggregate,
               monitorGroupMergedDowntime: monitorGroupMergedDowntime,
+              monitorGroupUptimeDailyAggregate:
+                monitorGroupUptimeDailyAggregate,
             },
           )
         : null;
@@ -815,11 +1082,31 @@ const Overview: FunctionComponent<PageComponentProps> = (
           isCurrentlyDown: isCurrentlyDown,
           uptimePercent: uptimePercent,
           resourceCountInSubtree: resourcesInSubtree.length,
+          isNotMonitored: isNotMonitored,
         });
+
+      if (kind === StatusPageGroupRollupKind.NotMonitored) {
+        return {
+          // Not monitored yet when nothing beneath it has been checked yet.
+          label: FrozenMonitorResources.isEveryResourceNotMonitored(
+            resourcesInSubtree,
+            notMonitoredYetResourceIds,
+          )
+            ? t("overview.notMonitoredYet")
+            : t("overview.notMonitored"),
+          color: NOT_MONITORED_STATUS_COLOR.toString(),
+        };
+      }
 
       if (kind === StatusPageGroupRollupKind.UptimePercent) {
         return {
-          label: `${uptimePercent}${t("overview.uptimeSuffix")}`,
+          // One phrase, the figure where the reader's language puts it (#8076).
+          label: t("overview.uptimePercent", {
+            percent:
+              uptimePercent === null
+                ? EMPTY_VALUE_MARK
+                : formatUptimePercentFigure(uptimePercent, pageLanguage),
+          }),
           color: color,
         };
       }
@@ -827,8 +1114,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
       if (kind === StatusPageGroupRollupKind.CurrentStatus) {
         return {
           label:
-            translateStatusName(currentStatus?.name) ||
-            t("overview.operational"),
+            translateStatusName(
+              StateListType.MonitorStatus,
+              currentStatus?.name,
+            ) || t("overview.operational"),
           color: color,
         };
       }
@@ -848,10 +1137,13 @@ const Overview: FunctionComponent<PageComponentProps> = (
     monitorStatusTimelines,
     monitorStatuses,
     monitorGroupCurrentStatuses,
+    notMonitoredResourceIds,
+    notMonitoredYetResourceIds,
     statusPage,
     monitorsInGroup,
     uptimeDailyAggregate,
     monitorGroupMergedDowntime,
+    monitorGroupUptimeDailyAggregate,
     startDate,
     endDate,
     t,
@@ -888,12 +1180,13 @@ const Overview: FunctionComponent<PageComponentProps> = (
         data-testid="uptime-time-axis"
         dir="ltr"
       >
-        <div>
+        <span className="shrink-0">
           {t("monitorOverview.daysAgo", {
             days: uptimeHistoryDays,
           })}
-        </div>
-        <div>{t("monitorOverview.today")}</div>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+        <span className="shrink-0">{t("monitorOverview.today")}</span>
       </div>
     );
   };
@@ -934,6 +1227,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
        */
       const resourceKey: string =
         resource._id?.toString() || `position-${overviews.size}`;
+
+      const isNotMonitored: boolean = FrozenMonitorResources.isNotMonitored(
+        resource,
+        notMonitoredResourceIds,
+      );
+
+      // Nothing has checked it yet: it says Not monitored yet.
+      const isNotMonitoredYet: boolean =
+        isNotMonitored &&
+        FrozenMonitorResources.isNotMonitored(
+          resource,
+          notMonitoredYetResourceIds,
+        );
 
       // if it's a monitor
 
@@ -980,23 +1286,20 @@ const Overview: FunctionComponent<PageComponentProps> = (
             downtimeMonitorStatuses={statusPage?.downtimeMonitorStatuses || []}
             /*
              * Single-monitor resource, so the monitor's own buckets are the
-             * resource's reading. A GROUP resource deliberately gets none:
-             * its status at any moment is the highest-priority status among
-             * its monitors, and summing per-monitor day buckets would count
-             * two monitors down at the same time as twice the downtime. A
-             * group's uptime percentage is read from the server's merged
-             * figure instead (below); its bars keep the old event-derived
-             * behaviour until there is a merged reading per day.
+             * resource's reading. A GROUP resource reads its own buckets
+             * instead (below): its status at any moment is the worst status
+             * among its monitors, and summing per-monitor day buckets would
+             * count two monitors down at the same time as twice the downtime.
              */
             uptimeBuckets={UptimeDailyAggregateUtil.getBucketsForMonitor(
               uptimeDailyAggregate,
               resource.monitorId || resource.monitor?.id || "",
             )}
             /*
-             * The buckets are UTC days (one cached payload serves every
-             * visitor), so the bars are drawn on UTC days too. Drawn on the
-             * visitor's local days instead, a bucket landed on the wrong bar
-             * west of UTC and today's bar had no bucket at all.
+             * The zone the buckets were cut in - the visitor's own, which the
+             * page asks for - so each bar is exactly one bucket. Drawn on any
+             * other days, a bucket lands on the wrong bar and today's bar has
+             * no bucket at all.
              */
             uptimeTimezone={uptimeStripTimezone}
             monitorStatuses={monitorStatuses}
@@ -1018,7 +1321,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
             endDate={uptimeStripEndDate}
             showHistoryChart={resource.showStatusHistoryChart}
             showCurrentStatus={resource.showCurrentStatus}
-            uptimeGraphHeight={10}
+            isNotMonitored={isNotMonitored}
+            isNotMonitoredYet={isNotMonitoredYet}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={monitorIncidents}
@@ -1103,9 +1408,23 @@ const Overview: FunctionComponent<PageComponentProps> = (
             )}
             downtimeMonitorStatuses={statusPage?.downtimeMonitorStatuses || []}
             /*
-             * The group's uptime percentage: the time at least one of its
-             * monitors was down, merged by the server from every row. Its
-             * rows are what the page-wide cap left, merged by priority.
+             * The group's own day buckets, measured by the server from every
+             * row: how long the GROUP spent in each status each day, the
+             * worst status among its monitors at each instant. Its bars and
+             * its uptime percentage are painted from them, so a finished day
+             * adds up to at most the day, and the percentage is the sum of
+             * the days. Its rows are what the page-wide cap left; they paint
+             * only a day these do not cover.
+             */
+            uptimeBuckets={MonitorGroupUptimeDailyAggregateUtil.getBucketsForMonitorGroup(
+              monitorGroupUptimeDailyAggregate,
+              resource.monitorGroupId?.toString() || "",
+            )}
+            monitorStatuses={monitorStatuses}
+            /*
+             * The group's uptime percentage from a server that sends no
+             * buckets for it: the time at least one of its monitors was
+             * down, merged from every row.
              */
             mergedDowntime={
               monitorGroupMergedDowntime[
@@ -1115,15 +1434,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
             startDate={uptimeStripStartDate}
             endDate={uptimeStripEndDate}
             /*
-             * A group has no buckets and is painted from its rows, but it
-             * shares the list's "N days ago ... Today" axis with the monitor
-             * strips, so it is drawn on their days. On the visitor's own days
-             * column i would be a different day on each row.
+             * Drawn on the same days as every monitor strip - the visitor's
+             * own - so column i is the same day on every row.
              */
             uptimeTimezone={uptimeStripTimezone}
             showHistoryChart={resource.showStatusHistoryChart}
             showCurrentStatus={resource.showCurrentStatus}
-            uptimeGraphHeight={10}
+            isNotMonitored={isNotMonitored}
+            isNotMonitoredYet={isNotMonitoredYet}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={groupIncidents}
@@ -1155,8 +1474,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
     monitorStatusTimelines,
     uptimeDailyAggregate,
     monitorGroupMergedDowntime,
+    monitorGroupUptimeDailyAggregate,
     monitorsInGroup,
     monitorGroupCurrentStatuses,
+    notMonitoredResourceIds,
+    notMonitoredYetResourceIds,
     uptimeStripStartDate,
     uptimeStripEndDate,
     uptimeStripTimezone,
@@ -1184,6 +1506,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
         uptimeWindow: { startDate, endDate },
         uptimeDailyAggregate,
         monitorGroupMergedDowntime,
+        monitorGroupUptimeDailyAggregate,
       },
     );
   }, [
@@ -1192,6 +1515,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
     monitorStatusTimelines,
     uptimeDailyAggregate,
     monitorGroupMergedDowntime,
+    monitorGroupUptimeDailyAggregate,
     statusPageResources,
     resourceGroups,
     monitorsInGroup,
@@ -1311,24 +1635,25 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
   type GetGridForGroupFunction = (group: StatusPageGroup) => ReactElement;
 
+  /*
+   * For a group drawn as a grid (StatusPageGroupNestingLayoutUtil.
+   * isDrawnAsGrid), which has a row and a column. A grid group with no rows
+   * or no columns yet is drawn as a list instead.
+   */
   const getGridForGroup: GetGridForGroupFunction = (
     group: StatusPageGroup,
   ): ReactElement => {
-    const rowValues: Array<string> = parseAxisValues(group.rowAxisValues);
-    const columnValues: Array<string> = parseAxisValues(group.columnAxisValues);
+    const rowValues: Array<string> = parseGridAxisValues(group.rowAxisValues);
+    const columnValues: Array<string> = parseGridAxisValues(
+      group.columnAxisValues,
+    );
 
-    if (rowValues.length === 0 || columnValues.length === 0) {
-      return (
-        <div className="mb-5">
-          <ErrorMessage
-            message={t("overview.gridAxesNotConfigured", {
-              defaultValue:
-                "This group is set to grid view but no row or column values are configured.",
-            })}
-          />
-        </div>
-      );
-    }
+    /*
+     * A matrix where this many columns fit the grid's box, a stack where
+     * they would scroll sideways (PublicResourceGridLayout).
+     */
+    const layout: PublicResourceGridClassNames =
+      getPublicResourceGridClassNames(columnValues.length);
 
     const resourcesInGroup: Array<StatusPageResource> =
       statusPageResources.filter((resource: StatusPageResource) => {
@@ -1390,19 +1715,56 @@ const Overview: FunctionComponent<PageComponentProps> = (
         };
       }
 
-      const statuses: Array<MonitorStatus> = cell.resources.map(
-        (resource: StatusPageResource) => {
-          return getCurrentStatusForResource(resource);
-        },
-      );
+      /*
+       * Nothing in the cell is checked: it reads Not monitored, in gray,
+       * with no uptime - a percentage would speak for a time nothing checks.
+       * Not monitored yet, when nothing in it has been checked yet.
+       */
+      if (
+        FrozenMonitorResources.isEveryResourceNotMonitored(
+          cell.resources,
+          notMonitoredResourceIds,
+        )
+      ) {
+        return {
+          isEmpty: false,
+          color: NOT_MONITORED_STATUS_COLOR.toString(),
+          statusName: FrozenMonitorResources.isEveryResourceNotMonitored(
+            cell.resources,
+            notMonitoredYetResourceIds,
+          )
+            ? t("overview.notMonitoredYet")
+            : t("overview.notMonitored"),
+          uptimeText: null,
+          labels: cell.resources.map((resource: StatusPageResource) => {
+            return resource.displayName || resource.monitor?.name || "";
+          }),
+          resourceCount: cell.resources.length,
+        };
+      }
 
-      const worstStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-          monitorStatuses: statuses,
+      // The cell's status comes from the resources in it that are checked.
+      const statuses: Array<MonitorStatus> = cell.resources
+        .filter((resource: StatusPageResource) => {
+          return !FrozenMonitorResources.isNotMonitored(
+            resource,
+            notMonitoredResourceIds,
+          );
+        })
+        .map((resource: StatusPageResource) => {
+          return getCurrentStatusForResource(resource);
+        });
+
+      const aggregatedStatus: MonitorStatus =
+        StatusPageGroupStatusAggregationUtil.aggregateMonitorStatuses({
+          statuses: statuses,
+          monitorStatuses: monitorStatuses,
+          statusAggregation: group.statusAggregation,
+          offlineThresholdPercent: group.offlineThresholdPercent,
         });
 
       const cellColor: string =
-        worstStatus.color?.toString() || Green.toString();
+        aggregatedStatus.color?.toString() || Green.toString();
 
       const showUptimePercent: boolean = cell.resources.some(
         (resource: StatusPageResource) => {
@@ -1426,6 +1788,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
               uptimeWindow: { startDate: startDate, endDate: endDate },
               uptimeDailyAggregate: uptimeDailyAggregate,
               monitorGroupMergedDowntime: monitorGroupMergedDowntime,
+              monitorGroupUptimeDailyAggregate:
+                monitorGroupUptimeDailyAggregate,
             });
           if (percent !== null) {
             uptimePercents.push(percent);
@@ -1436,7 +1800,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
             uptimePercents.reduce((a: number, b: number) => {
               return a + b;
             }, 0) / uptimePercents.length;
-          uptimePercentText = `${avg.toFixed(2)}${t("overview.uptimeSuffix")}`;
+          uptimePercentText = t("overview.uptimePercent", {
+            percent: formatUptimePercentFigure(avg, pageLanguage, {
+              decimals: 2,
+            }),
+          });
         }
       }
 
@@ -1447,7 +1815,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
 
       const statusName: string =
-        translateStatusName(worstStatus?.name) || t("overview.operational");
+        translateStatusName(
+          StateListType.MonitorStatus,
+          aggregatedStatus?.name,
+        ) || t("overview.operational");
 
       return {
         isEmpty: false,
@@ -1464,13 +1835,24 @@ const Overview: FunctionComponent<PageComponentProps> = (
     const renderCellContent: RenderCellContentFunction = (
       meta: CellMeta,
     ): ReactElement => {
+      /*
+       * A cell with nothing in it: a quiet dash for the eye, and for a
+       * screen reader the words the dash stands for. The dash is read as
+       * nothing, so a listener heard the column's name in the stack and
+       * then the next cell, and a blank cell in the matrix: nothing to tell
+       * an empty cell from a status that did not load (#7431).
+       */
       if (meta.isEmpty) {
         return (
           <div
-            className="flex items-center justify-center py-3.5"
-            aria-hidden="true"
+            className={layout.cellEmpty}
+            data-testid="status-page-grid-cell-empty"
           >
-            <span className="block w-3 h-0.5 bg-gray-200 rounded-full select-none" />
+            <span
+              className="block w-3 h-0.5 bg-gray-200 rounded-full select-none"
+              aria-hidden="true"
+            />
+            <span className="sr-only">{t("overview.gridCellEmpty")}</span>
           </div>
         );
       }
@@ -1479,8 +1861,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
       return (
         <div
-          className="flex flex-col items-center justify-center gap-1 px-2 py-3"
+          className={layout.cellStatus}
           title={meta.labels.join(", ")}
+          data-testid="status-page-grid-cell-status"
         >
           <div
             className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full transition-transform group-hover:scale-[1.03]"
@@ -1505,14 +1888,14 @@ const Overview: FunctionComponent<PageComponentProps> = (
               />
             </span>
             <span
-              className="text-[11px] font-semibold tracking-tight"
+              className="text-xs font-semibold tracking-tight"
               {...getStatusTextProps(color)}
             >
               {meta.statusName}
             </span>
             {meta.resourceCount > 1 && (
               <span
-                className="text-[10px] font-medium tabular-nums opacity-60"
+                className="text-xs font-medium tabular-nums opacity-60"
                 {...getStatusTextProps(color)}
               >
                 ×{meta.resourceCount}
@@ -1520,7 +1903,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             )}
           </div>
           {meta.uptimeText && (
-            <div className="text-[10.5px] text-gray-500 font-medium tabular-nums">
+            <div className="text-xs text-gray-500 font-medium tabular-nums">
               {meta.uptimeText}
             </div>
           )}
@@ -1529,10 +1912,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
     };
 
     const rowAxisDisplay: string =
-      group.rowAxisLabel ||
-      t("overview.gridRowAxisDefaultLabel", {
-        defaultValue: "Resource",
-      });
+      group.rowAxisLabel || t("overview.gridRowAxisDefaultLabel");
 
     type StatBucket = { color: string; count: number; label: string };
 
@@ -1585,56 +1965,59 @@ const Overview: FunctionComponent<PageComponentProps> = (
             })}
           </div>
         )}
-        <div className="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-[0_1px_2px_0_rgba(0,0,0,0.02)]">
+        {/*
+         * The grid's box, which its container query measures: a matrix
+         * where its columns fit, a stack where they would scroll sideways
+         * (PublicResourceGridLayout). The values are the page owner's
+         * words, each read the way it is written (IsolatedText).
+         */}
+        <div
+          className={`${layout.grid} rounded-xl border border-gray-200 bg-white overflow-hidden shadow-[0_1px_2px_0_rgba(0,0,0,0.02)]`}
+          data-testid="status-page-grid"
+        >
           <div className="overflow-x-auto">
-            <table className="min-w-full border-separate border-spacing-0">
-              <thead>
+            <table className={layout.table}>
+              <thead className={layout.head}>
                 {group.columnAxisLabel ? (
                   <tr>
-                    <th className="bg-gradient-to-b from-gray-50 to-gray-50/80 px-4 pt-3 pb-1.5 min-w-[160px] border-r border-gray-200" />
+                    <th className={PUBLIC_RESOURCE_GRID_CORNER_CLASS_NAME} />
                     <th
                       colSpan={columnValues.length}
-                      className="bg-gradient-to-b from-gray-50 to-gray-50/80 px-4 pt-3 pb-1.5 text-center text-[10px] uppercase tracking-[0.18em] text-gray-400 font-semibold"
+                      className={PUBLIC_RESOURCE_GRID_COLUMN_AXIS_CLASS_NAME}
                     >
-                      {group.columnAxisLabel}
+                      <IsolatedText text={group.columnAxisLabel} />
                     </th>
                   </tr>
                 ) : null}
                 <tr>
-                  <th className="sticky left-0 z-10 bg-gradient-to-b from-gray-50 to-gray-50/80 px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-[0.18em] text-gray-400 border-b border-r border-gray-200 min-w-[160px]">
-                    {rowAxisDisplay}
+                  <th className={PUBLIC_RESOURCE_GRID_ROW_AXIS_CLASS_NAME}>
+                    <IsolatedText text={rowAxisDisplay} />
                   </th>
                   {columnValues.map((col: string, i: number) => {
                     return (
                       <th
                         key={`col-${i}`}
-                        className={`bg-gradient-to-b from-gray-50 to-gray-50/80 px-3 py-3 text-center text-sm font-semibold text-gray-900 border-b border-gray-200 min-w-[140px] ${
-                          i < columnValues.length - 1
-                            ? "border-r border-gray-100"
-                            : ""
-                        }`}
+                        scope="col"
+                        className={layout.getColumnHeading({
+                          isLastColumn: i === columnValues.length - 1,
+                        })}
                       >
-                        {col}
+                        <IsolatedText text={col} />
                       </th>
                     );
                   })}
                 </tr>
               </thead>
-              <tbody>
+              <tbody className={layout.body}>
                 {rowValues.map((row: string, rowIdx: number) => {
                   const isLast: boolean = rowIdx === rowValues.length - 1;
                   return (
-                    <tr
-                      key={`row-${rowIdx}`}
-                      className="group transition-colors"
-                    >
+                    <tr key={`row-${rowIdx}`} className={layout.row}>
                       <th
                         scope="row"
-                        className={`sticky left-0 z-10 bg-white group-hover:bg-gray-50/80 px-4 py-3 text-left text-sm font-semibold text-gray-900 min-w-[140px] border-r border-gray-200 transition-colors ${
-                          isLast ? "" : "border-b border-gray-100"
-                        }`}
+                        className={layout.getRowHeading({ isLastRow: isLast })}
                       >
-                        {row}
+                        <IsolatedText text={row} />
                       </th>
                       {columnValues.map((col: string, colIdx: number) => {
                         const cell: CellContent = cellByRowCol[row]![col]!;
@@ -1645,11 +2028,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
                         return (
                           <td
                             key={`cell-${rowIdx}-${colIdx}`}
-                            className={`align-middle text-center transition-colors ${
-                              isLast ? "" : "border-b border-gray-100"
-                            } ${isLastCol ? "" : "border-r border-gray-100"} ${
-                              meta.isEmpty ? "group-hover:bg-gray-50/40" : ""
-                            }`}
+                            className={layout.getCell({
+                              isLastRow: isLast,
+                              isLastColumn: isLastCol,
+                              isEmpty: meta.isEmpty,
+                            })}
                             style={
                               meta.color
                                 ? {
@@ -1661,6 +2044,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
                                 : undefined
                             }
                           >
+                            {/*
+                             * The cell's column, at the start of its tile
+                             * when the grid is a stack and its column
+                             * heading is not drawn.
+                             */}
+                            <IsolatedText
+                              text={col}
+                              className={layout.cellLabel}
+                              dataTestId="status-page-grid-cell-label"
+                            />
                             {renderCellContent(meta)}
                           </td>
                         );
@@ -1727,7 +2120,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
         return isResourceVisible(resource);
       });
 
-    const isGrid: boolean = group.viewMode === StatusPageGroupViewMode.Grid;
+    /*
+     * A grid group with no rows or no columns yet is drawn as a list group
+     * is: its resources, or its empty line. Its visitors cannot add the
+     * axes, and an error in their place read as the page failing (#9476).
+     */
+    const isGrid: boolean =
+      StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(group);
+    const isGridWithoutAxes: boolean =
+      group.viewMode === StatusPageGroupViewMode.Grid && !isGrid;
 
     const showOwnResources: boolean =
       StatusPageGroupNestingLayoutUtil.shouldRenderOwnResources({
@@ -1779,7 +2180,29 @@ const Overview: FunctionComponent<PageComponentProps> = (
               <div
                 className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
               >
-                {getMonitorOverviewListInGroup(group)}
+                {isGridWithoutAxes && StatusPageUtil.isPreviewPage() ? (
+                  /*
+                   * For the page's owner, on the Dashboard's preview only:
+                   * why this grid group is drawn as a list. A quiet note,
+                   * not an error - nothing on the page failed, and its
+                   * visitors read the list without it.
+                   */
+                  <div
+                    className="flex items-start gap-2 text-sm text-gray-500"
+                    data-testid="status-page-grid-axes-not-configured"
+                  >
+                    <Icon
+                      icon={IconProp.Info}
+                      className="mt-0.5 h-4 w-4 flex-shrink-0 text-gray-400"
+                    />
+                    <span>{t("overview.gridAxesNotConfigured")}</span>
+                  </div>
+                ) : (
+                  <></>
+                )}
+                <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                  {getMonitorOverviewListInGroup(group)}
+                </div>
                 {getUptimeTimeAxis({ statusPageGroup: group })}
               </div>
             )
@@ -1798,20 +2221,47 @@ const Overview: FunctionComponent<PageComponentProps> = (
     );
   };
 
+  /*
+   * The active incidents and episodes the page draws, in its mode: grouped
+   * by episode, an active episode's card lists its incidents, which then
+   * have no card of their own, and an episode that lists none is not drawn
+   * (Common/Utils/StatusPage/IncidentGrouping).
+   */
+  const isGroupedByEpisode: boolean =
+    StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode);
+
+  const activeCards: StatusPageIncidentListCards<Incident, IncidentEpisode> =
+    StatusPageIncidentGrouping.getCards<Incident, IncidentEpisode>({
+      mode: incidentListMode,
+      incidents: activeIncidents,
+      episodes: activeEpisodes,
+      getIncidentId: (incident: Incident): string | undefined => {
+        return incident.id?.toString() || incident._id;
+      },
+      getEpisodeIncidentIds: (episode: IncidentEpisode): Array<string> => {
+        return getEpisodeIncidents(
+          activeEpisodeIncidents,
+          episode.id?.toString() || episode._id,
+        ).map((incident: Incident): string => {
+          return (incident.id?.toString() || incident._id || "").toString();
+        });
+      },
+    });
+
   type GetActiveIncidentsFunction = () => Array<IncidentGroup>;
 
   const getActiveIncidents: GetActiveIncidentsFunction =
     (): Array<IncidentGroup> => {
       const groups: Array<IncidentGroup> = [];
 
-      for (const activeIncident of activeIncidents) {
+      for (const activeIncident of activeCards.incidents) {
         if (!activeIncident.currentIncidentState) {
           //should not happen.
           continue;
         }
 
-        const timeline: IncidentStateTimeline | undefined =
-          incidentStateTimelines.find((timeline: IncidentStateTimeline) => {
+        const timelines: Array<IncidentStateTimeline> =
+          incidentStateTimelines.filter((timeline: IncidentStateTimeline) => {
             return timeline.incidentId?.toString() === activeIncident._id;
           });
 
@@ -1825,7 +2275,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeIncident.incidentSeverity!,
-          incidentStateTimelines: timeline ? [timeline] : [],
+          incidentStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
@@ -1841,14 +2291,14 @@ const Overview: FunctionComponent<PageComponentProps> = (
     (): Array<EpisodeGroup> => {
       const groups: Array<EpisodeGroup> = [];
 
-      for (const activeEpisode of activeEpisodes) {
+      for (const activeEpisode of activeCards.episodes) {
         if (!activeEpisode.currentIncidentState) {
           // should not happen.
           continue;
         }
 
-        const timeline: IncidentEpisodeStateTimeline | undefined =
-          episodeStateTimelines.find(
+        const timelines: Array<IncidentEpisodeStateTimeline> =
+          episodeStateTimelines.filter(
             (timeline: IncidentEpisodeStateTimeline) => {
               return (
                 timeline.incidentEpisodeId?.toString() === activeEpisode._id
@@ -1868,8 +2318,14 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeEpisode.incidentSeverity!,
-          episodeStateTimelines: timeline ? [timeline] : [],
+          episodeStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
+          incidents: isGroupedByEpisode
+            ? getEpisodeIncidents(
+                activeEpisodeIncidents,
+                activeEpisode.id?.toString() || activeEpisode._id,
+              )
+            : undefined,
         };
 
         groups.push(group);
@@ -1891,8 +2347,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: ScheduledMaintenanceStateTimeline | undefined =
-          scheduledMaintenanceStateTimelines.find(
+        const timelines: Array<ScheduledMaintenanceStateTimeline> =
+          scheduledMaintenanceStateTimelines.filter(
             (timeline: ScheduledMaintenanceStateTimeline) => {
               return (
                 timeline.scheduledMaintenanceId?.toString() === activeEvent._id
@@ -1913,7 +2369,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
               );
             },
           ),
-          scheduledMaintenanceStateTimelines: timeline ? [timeline] : [],
+          scheduledMaintenanceStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
@@ -1927,6 +2383,80 @@ const Overview: FunctionComponent<PageComponentProps> = (
     getActiveIncidents();
   const activeEpisodesInEpisodeGroup: Array<EpisodeGroup> =
     getActiveEpisodesGroups();
+
+  /*
+   * The active section's cards. Grouped by episode, newest first, an
+   * episode beside the incidents of no episode, as the Incidents tab lists
+   * them; otherwise the incidents and then the episodes, as before.
+   */
+  const activeIncidentCards: Array<{
+    key: string;
+    date: Date;
+    element: ReactElement;
+  }> = [
+    ...activeIncidentsInIncidentGroup.map(
+      (incidentGroup: IncidentGroup, i: number) => {
+        return {
+          key: `incident-${i}`,
+          date:
+            incidentGroup.incident.declaredAt ||
+            (incidentGroup.incident.createdAt as Date | undefined) ||
+            OneUptimeDate.getCurrentDate(),
+          element: (
+            <EventItem
+              {...getIncidentEventItem({
+                incident: incidentGroup.incident,
+                incidentPublicNotes: incidentGroup.publicNotes || [],
+                incidentStateTimelines: incidentGroup.incidentStateTimelines,
+                incidentStates: incidentStates,
+                statusPageResources: incidentGroup.incidentResources,
+                monitorsInGroup: incidentGroup.monitorsInGroup,
+                isPreviewPage: StatusPageUtil.isPreviewPage(),
+                isSummary: true,
+              })}
+              isDetailItem={false}
+              key={`incident-${i}`}
+            />
+          ),
+        };
+      },
+    ),
+    ...activeEpisodesInEpisodeGroup.map(
+      (episodeGroup: EpisodeGroup, i: number) => {
+        return {
+          key: `episode-${i}`,
+          date:
+            episodeGroup.episode.declaredAt ||
+            (episodeGroup.episode.createdAt as Date | undefined) ||
+            OneUptimeDate.getCurrentDate(),
+          element: (
+            <EventItem
+              {...getEpisodeEventItem({
+                episode: episodeGroup.episode,
+                episodePublicNotes: episodeGroup.publicNotes || [],
+                episodeStateTimelines: episodeGroup.episodeStateTimelines,
+                incidentStates: incidentStates,
+                statusPageResources: episodeGroup.episodeResources,
+                monitorsInGroup: episodeGroup.monitorsInGroup,
+                isPreviewPage: StatusPageUtil.isPreviewPage(),
+                isSummary: true,
+                statusPageId: statusPageId || undefined,
+                incidents: episodeGroup.incidents,
+              })}
+              isDetailItem={false}
+              key={`episode-${i}`}
+            />
+          ),
+        };
+      },
+    ),
+  ];
+
+  if (isGroupedByEpisode) {
+    activeIncidentCards.sort((a: { date: Date }, b: { date: Date }): number => {
+      return OneUptimeDate.isAfter(a.date, b.date) ? -1 : 1;
+    });
+  }
   const activeScheduledMaintenanceEventsInScheduledMaintenanceGroup: Array<ScheduledMaintenanceGroup> =
     getOngoingScheduledEvents();
 
@@ -1938,228 +2468,301 @@ const Overview: FunctionComponent<PageComponentProps> = (
           {statusPage && statusPage.overviewPageDescription && (
             <div
               id="status-page-description"
-              className="bg-white p-5 my-5 rounded-xl shadow"
+              className="my-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
             >
               <MarkdownViewer text={statusPage.overviewPageDescription} />
             </div>
           )}
 
-          {/* Load Active Announcement */}
-          <div id="announcements-list">
-            {activeAnnouncements.map(
-              (announcement: StatusPageAnnouncement, i: number) => {
-                return (
-                  <EventItem
-                    {...getAnnouncementEventItem({
-                      announcement,
-                      statusPageResources,
-                      monitorsInGroup,
-                      isPreviewPage: StatusPageUtil.isPreviewPage(),
-                      isSummary: true,
-                      statusPageId,
-                    })}
-                    isDetailItem={false}
-                    key={i}
-                  />
-                );
-              },
-            )}
-          </div>
-
           {/*
            * A polite live region so a background refresh that changes the
            * overall status announces itself. React leaves the DOM alone when
            * the sentence has not changed, so this stays quiet on the refreshes
-           * that change nothing.
+           * that change nothing. Kept directly at the top of the overview (above
+           * announcements and incidents) so visitors read overall health first.
            */}
           <div role="status" aria-live="polite">
-            {currentStatus && statusPageResources.length > 0 && (
-              <Alert
-                size={AlertSize.Large}
-                title={(() => {
-                  const rawStatusName: string = currentStatus.name || "";
-                  const statusName: string =
-                    translateStatusName(rawStatusName) || rawStatusName;
-                  const isMaintenance: boolean =
-                    rawStatusName.toLowerCase() === "maintenance";
-                  if (currentStatus.isOperationalState) {
-                    return t("overview.allResourcesAre", {
-                      status: statusName,
-                    });
-                  }
-                  if (isMaintenance) {
-                    return t("overview.someResourcesAreUnder", {
-                      status: statusName,
-                    });
-                  }
-                  return t("overview.someResourcesAre", {
+            {currentStatus &&
+              statusPageResources.length > 0 &&
+              (() => {
+                const rawStatusName: string = currentStatus.name || "";
+                const statusName: string =
+                  translateStatusName(
+                    StateListType.MonitorStatus,
+                    rawStatusName,
+                  ) || rawStatusName;
+                const isMaintenance: boolean =
+                  rawStatusName.toLowerCase() === "maintenance";
+                const bannerKind: StatusHeroBannerKind =
+                  currentStatus.isOperationalState
+                    ? StatusHeroBannerKind.Operational
+                    : isMaintenance
+                      ? StatusHeroBannerKind.Maintenance
+                      : StatusHeroBannerKind.Degraded;
+
+                let bannerTitle: string;
+
+                if (currentStatus.isOperationalState) {
+                  /*
+                   * A resource drawn as Not monitored has no status at
+                   * all, so the banner speaks for the monitored ones
+                   * rather than say all of them are Operational.
+                   */
+                  bannerTitle =
+                    FrozenMonitorResources.isSomeResourceNotMonitored(
+                      statusPageResources,
+                      notMonitoredResourceIds,
+                    )
+                      ? t("overview.allMonitoredResourcesAre", {
+                          status: statusName,
+                        })
+                      : t("overview.allResourcesAre", {
+                          status: statusName,
+                        });
+                } else if (isMaintenance) {
+                  bannerTitle = t("overview.someResourcesAreUnder", {
                     status: statusName,
                   });
-                })()}
-                color={currentStatus.color}
-                doNotShowIcon={true}
-                textOnRight={
-                  currentStatus.isOperationalState &&
-                  statusPage?.showOverallUptimePercentOnStatusPage
-                    ? (overallUptime?.toString() || "100") +
-                      t("overview.uptimeSuffix")
-                    : undefined
+                } else {
+                  bannerTitle = t("overview.someResourcesAre", {
+                    status: statusName,
+                  });
                 }
-                textClassName="text-white text-lg flex justify-between w-full"
-                id="overview-alert"
-              />
-            )}
+
+                /*
+                 * Live context beneath the headline: how many monitored
+                 * services are operating normally or currently impacted, plus
+                 * active incident / ongoing maintenance callouts so the hero
+                 * communicates real operational state at a glance.
+                 */
+                let monitoredServiceCount: number = 0;
+                let impactedServiceCount: number = 0;
+
+                for (const resource of statusPageResources) {
+                  if (!resource.monitor && !resource.monitorGroupId) {
+                    continue;
+                  }
+
+                  const resourceIdString: string =
+                    resource._id?.toString() || "";
+
+                  if (
+                    resourceIdString &&
+                    notMonitoredResourceIds.has(resourceIdString)
+                  ) {
+                    continue;
+                  }
+
+                  monitoredServiceCount += 1;
+
+                  const statusId: string | undefined = resource.monitor
+                    ? resource.monitor.currentMonitorStatusId?.toString()
+                    : resource.monitorGroupId
+                      ? monitorGroupCurrentStatuses[
+                          resource.monitorGroupId.toString()
+                        ]?.toString()
+                      : undefined;
+
+                  const resourceStatus: MonitorStatus | undefined = statusId
+                    ? monitorStatuses.find((status: MonitorStatus) => {
+                        return status._id?.toString() === statusId;
+                      })
+                    : undefined;
+
+                  if (resourceStatus && !resourceStatus.isOperationalState) {
+                    impactedServiceCount += 1;
+                  }
+                }
+
+                const activeIncidentCount: number = activeIncidentCards.length;
+                const ongoingMaintenanceCount: number =
+                  activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length;
+                const historyDays: number =
+                  statusPage?.showUptimeHistoryInDays || 90;
+
+                let heroSubtitle: string | undefined = undefined;
+                let heroBadgeText: string | undefined = undefined;
+
+                if (currentStatus.isOperationalState) {
+                  if (monitoredServiceCount === 1) {
+                    heroSubtitle = t("overview.heroOneServiceOperational", {
+                      defaultValue: "1 service operating normally",
+                    });
+                  } else if (monitoredServiceCount > 1) {
+                    heroSubtitle = t("overview.heroAllServicesOperational", {
+                      count: monitoredServiceCount,
+                      defaultValue: "All {{count}} services operating normally",
+                    });
+                  }
+                } else {
+                  const summaryParts: Array<string> = [];
+
+                  if (impactedServiceCount > 0 && monitoredServiceCount > 0) {
+                    summaryParts.push(
+                      t("overview.heroImpactedOfTotal", {
+                        impacted: impactedServiceCount,
+                        total: monitoredServiceCount,
+                        defaultValue:
+                          "{{impacted}} of {{total}} services impacted",
+                      }),
+                    );
+                  }
+
+                  if (ongoingMaintenanceCount === 1) {
+                    summaryParts.push(
+                      t("overview.heroOneOngoingMaintenance", {
+                        defaultValue: "1 ongoing maintenance",
+                      }),
+                    );
+                  } else if (ongoingMaintenanceCount > 1) {
+                    summaryParts.push(
+                      t("overview.heroOngoingMaintenanceCount", {
+                        count: ongoingMaintenanceCount,
+                        defaultValue: "{{count}} ongoing maintenances",
+                      }),
+                    );
+                  }
+
+                  if (summaryParts.length > 0) {
+                    heroSubtitle = summaryParts.join(" · ");
+                  }
+
+                  if (activeIncidentCount === 1) {
+                    heroBadgeText = t("overview.heroOneActiveIncident", {
+                      defaultValue: "1 active incident",
+                    });
+                  } else if (activeIncidentCount > 1) {
+                    heroBadgeText = t("overview.heroActiveIncidentsCount", {
+                      count: activeIncidentCount,
+                      defaultValue: "{{count}} active incidents",
+                    });
+                  } else if (ongoingMaintenanceCount === 1) {
+                    heroBadgeText = t("overview.heroOneOngoingMaintenance", {
+                      defaultValue: "1 ongoing maintenance",
+                    });
+                  } else if (ongoingMaintenanceCount > 1) {
+                    heroBadgeText = t("overview.heroOngoingMaintenanceCount", {
+                      count: ongoingMaintenanceCount,
+                      defaultValue: "{{count}} ongoing maintenances",
+                    });
+                  } else if (impactedServiceCount === 1) {
+                    heroBadgeText = t("overview.heroOneServiceImpacted", {
+                      defaultValue: "1 service impacted",
+                    });
+                  } else if (impactedServiceCount > 1) {
+                    heroBadgeText = t("overview.heroServicesImpactedCount", {
+                      count: impactedServiceCount,
+                      defaultValue: "{{count}} services impacted",
+                    });
+                  }
+                }
+
+                /*
+                 * No figure when nothing on the page was measured - its
+                 * resources not checked yet, say (issue #8960): the
+                 * banner used to say 100% then.
+                 */
+                const uptimeLabel: string | undefined =
+                  currentStatus.isOperationalState &&
+                  statusPage?.showOverallUptimePercentOnStatusPage &&
+                  overallUptime !== null
+                    ? t("overview.uptimePercent", {
+                        percent: formatUptimePercentFigure(
+                          overallUptime,
+                          pageLanguage,
+                        ),
+                      })
+                    : undefined;
+
+                const uptimeCaption: string | undefined = uptimeLabel
+                  ? t("overview.heroLastDays", {
+                      days: historyDays,
+                      defaultValue: "Last {{days}} days",
+                    })
+                  : undefined;
+
+                return (
+                  <StatusHeroBanner
+                    id="overview-alert"
+                    title={bannerTitle}
+                    subtitle={heroSubtitle}
+                    uptimeLabel={uptimeLabel}
+                    uptimeCaption={uptimeCaption}
+                    badgeText={heroBadgeText}
+                    color={currentStatus.color}
+                    kind={bannerKind}
+                  />
+                );
+              })()}
+            {/*
+             * Nothing on the page is checked right now: there is no overall
+             * status to give, so the banner says so, in gray, rather than
+             * leaving the page without one.
+             */}
+            {!currentStatus &&
+              FrozenMonitorResources.isEveryResourceNotMonitored(
+                statusPageResources,
+                notMonitoredResourceIds,
+              ) && (
+                <StatusHeroBanner
+                  id="overview-alert"
+                  dataTestId="overview-not-monitored-alert"
+                  title={
+                    // A page nothing on which has been checked yet says so.
+                    FrozenMonitorResources.isEveryResourceNotMonitored(
+                      statusPageResources,
+                      notMonitoredYetResourceIds,
+                    )
+                      ? t("overview.noResourcesAreMonitoredYet")
+                      : t("overview.noResourcesAreMonitored")
+                  }
+                  color={NOT_MONITORED_STATUS_COLOR}
+                  kind={StatusHeroBannerKind.NotMonitored}
+                />
+              )}
           </div>
 
-          {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
-            statusPageResourceCount: statusPageResources.length,
-            statusPageGroupCount: resourceGroups.length,
-          }) && (
-            <LastUpdated
-              lastRefreshedAt={lastRefreshedAt}
-              isRefreshing={isRefreshing}
-              refreshError={refreshError}
-              onRefreshClick={() => {
-                refreshNow({ isSilent: true });
-              }}
-            />
-          )}
-
-          {StatusPageResourceSearchUtil.shouldShowSearch({
-            resourceCount: statusPageResources.length,
-            groupCount: resourceGroups.length,
-          }) && (
-            <ResourceSearchBox
-              value={searchQuery}
-              onChange={setSearchQuery}
-              matchedCount={searchResult.matchedResourceCount}
-              totalCount={searchResult.totalResourceCount}
-              isPending={searchQuery !== deferredSearchQuery}
-            />
-          )}
-
-          {/*
-           * Groups on their own are enough to draw this block. Gating it on
-           * resources meant a page whose whole group hierarchy was built but
-           * whose first monitor had not been added yet rendered nothing.
-           */}
-          {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
-            statusPageResourceCount: statusPageResources.length,
-            statusPageGroupCount: resourceGroups.length,
-          }) && (
-            <div
-              className="mt-5 mb-6 space-y-3 sm:space-y-5"
-              aria-busy={searchQuery !== deferredSearchQuery}
-            >
-              {statusPageResources.filter((resource: StatusPageResource) => {
-                return (
-                  !resource.statusPageGroupId && isResourceVisible(resource)
-                );
-              }).length > 0 ? (
-                <div
-                  className={StatusPageGroupNestingLayoutUtil.getUngroupedResourcesCardClassName()}
-                  data-testid="status-page-ungrouped-resources"
-                >
-                  <div
-                    className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
-                  >
-                    {getMonitorOverviewListInGroup(null)}
-                    {getUptimeTimeAxis({ statusPageGroup: null })}
-                  </div>
-                </div>
-              ) : (
-                <></>
-              )}
-              {groupTree
-                .filter((node: StatusPageGroupTreeNode) => {
-                  return StatusPageResourceSearchUtil.isGroupVisible({
-                    statusPageGroup: node.group,
-                    result: searchResult,
-                  });
-                })
-                .map((node: StatusPageGroupTreeNode) => {
-                  return renderResourceGroup({ node: node });
-                })}
-
-              {/*
-               * A search that matched nothing must say so. Without this the
-               * page simply lost its resources section, which reads as a
-               * broken page rather than as an answer.
-               */}
-              {searchResult.isActive &&
-              searchResult.matchedResourceCount === 0 &&
-              searchResult.visibleGroupIds.size === 0 ? (
-                <EmptyState
-                  paddingClassName="py-10 sm:py-14"
-                  id="search-empty-state"
-                  icon={IconProp.Search}
-                  title={t("search.noResultsTitle", {
-                    defaultValue: "No matching resources",
-                  })}
-                  description={t("search.noResultsDescription", {
-                    query: deferredSearchQuery.trim(),
-                    defaultValue:
-                      'Nothing on this page matches "{{query}}". Try a shorter search.',
-                  })}
-                />
-              ) : (
-                <></>
+          {/* Load Active Announcements directly beneath the overall status hero */}
+          {activeAnnouncements.length > 0 && (
+            <div id="announcements-list">
+              {activeAnnouncements.map(
+                (announcement: StatusPageAnnouncement, i: number) => {
+                  return (
+                    <EventItem
+                      {...getAnnouncementEventItem({
+                        announcement,
+                        statusPageResources,
+                        monitorsInGroup,
+                        isPreviewPage: StatusPageUtil.isPreviewPage(),
+                        isSummary: true,
+                        statusPageId,
+                      })}
+                      isDetailItem={false}
+                      key={i}
+                    />
+                  );
+                },
               )}
             </div>
           )}
 
-          {/* Load Active Incidents and Episodes */}
+          {/*
+           * Surface active incidents and ongoing scheduled maintenance directly
+           * beneath the overall status banner so visitors immediately see what
+           * is impacted during an outage without scrolling past 90-day uptime bars.
+           */}
           {(activeIncidentsInIncidentGroup.length > 0 ||
             activeEpisodesInEpisodeGroup.length > 0) && (
             <div id="incidents-list">
               <Section title={t("overview.activeIncidents")} />
-              {activeIncidentsInIncidentGroup.map(
-                (incidentGroup: IncidentGroup, i: number) => {
-                  return (
-                    <EventItem
-                      {...getIncidentEventItem({
-                        incident: incidentGroup.incident,
-                        incidentPublicNotes: incidentGroup.publicNotes || [],
-                        incidentStateTimelines:
-                          incidentGroup.incidentStateTimelines,
-                        incidentStates: incidentStates,
-                        statusPageResources: incidentGroup.incidentResources,
-                        monitorsInGroup: incidentGroup.monitorsInGroup,
-                        isPreviewPage: StatusPageUtil.isPreviewPage(),
-                        isSummary: true,
-                      })}
-                      isDetailItem={false}
-                      key={`incident-${i}`}
-                    />
-                  );
-                },
-              )}
-              {activeEpisodesInEpisodeGroup.map(
-                (episodeGroup: EpisodeGroup, i: number) => {
-                  return (
-                    <EventItem
-                      {...getEpisodeEventItem({
-                        episode: episodeGroup.episode,
-                        episodePublicNotes: episodeGroup.publicNotes || [],
-                        episodeStateTimelines:
-                          episodeGroup.episodeStateTimelines,
-                        incidentStates: incidentStates,
-                        statusPageResources: episodeGroup.episodeResources,
-                        monitorsInGroup: episodeGroup.monitorsInGroup,
-                        isPreviewPage: StatusPageUtil.isPreviewPage(),
-                        isSummary: true,
-                        statusPageId: statusPageId || undefined,
-                      })}
-                      isDetailItem={false}
-                      key={`episode-${i}`}
-                    />
-                  );
+              {activeIncidentCards.map(
+                (card: { element: ReactElement }): ReactElement => {
+                  return card.element;
                 },
               )}
             </div>
           )}
 
-          {/* Load Active ScheduledEvent */}
           {activeScheduledMaintenanceEventsInScheduledMaintenanceGroup &&
             activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length >
               0 && (
@@ -2196,6 +2799,120 @@ const Overview: FunctionComponent<PageComponentProps> = (
               </div>
             )}
 
+          {(StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+            statusPageResourceCount: statusPageResources.length,
+            statusPageGroupCount: resourceGroups.length,
+          }) ||
+            StatusPageResourceSearchUtil.shouldShowSearch({
+              resourceCount: statusPageResources.length,
+              groupCount: resourceGroups.length,
+            })) && (
+            <div
+              data-testid="status-page-services-toolbar"
+              className="status-page-services-toolbar mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+            >
+              {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+                statusPageResourceCount: statusPageResources.length,
+                statusPageGroupCount: resourceGroups.length,
+              }) && (
+                <LastUpdated
+                  lastRefreshedAt={lastRefreshedAt}
+                  isRefreshing={isRefreshing}
+                  refreshError={refreshError}
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:justify-start"
+                  onRefreshClick={() => {
+                    refreshNow({ isSilent: true });
+                  }}
+                />
+              )}
+
+              {StatusPageResourceSearchUtil.shouldShowSearch({
+                resourceCount: statusPageResources.length,
+                groupCount: resourceGroups.length,
+              }) && (
+                <ResourceSearchBox
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  matchedCount={searchResult.matchedResourceCount}
+                  totalCount={searchResult.totalResourceCount}
+                  isPending={searchQuery !== deferredSearchQuery}
+                  className="w-full sm:w-72"
+                />
+              )}
+            </div>
+          )}
+
+          {/*
+           * Groups on their own are enough to draw this block. Gating it on
+           * resources meant a page whose whole group hierarchy was built but
+           * whose first monitor had not been added yet rendered nothing.
+           */}
+          {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+            statusPageResourceCount: statusPageResources.length,
+            statusPageGroupCount: resourceGroups.length,
+          }) && (
+            <div
+              className="status-page-resources-stack mt-5 mb-6 space-y-3 sm:space-y-5"
+              aria-busy={searchQuery !== deferredSearchQuery}
+            >
+              {statusPageResources.filter((resource: StatusPageResource) => {
+                return (
+                  !resource.statusPageGroupId && isResourceVisible(resource)
+                );
+              }).length > 0 ? (
+                <div
+                  className={StatusPageGroupNestingLayoutUtil.getUngroupedResourcesCardClassName()}
+                  data-testid="status-page-ungrouped-resources"
+                >
+                  <div
+                    className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
+                  >
+                    <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                      {getMonitorOverviewListInGroup(null)}
+                    </div>
+                    {getUptimeTimeAxis({ statusPageGroup: null })}
+                  </div>
+                </div>
+              ) : (
+                <></>
+              )}
+              {groupTree
+                .filter((node: StatusPageGroupTreeNode) => {
+                  return StatusPageResourceSearchUtil.isGroupVisible({
+                    statusPageGroup: node.group,
+                    result: searchResult,
+                  });
+                })
+                .map((node: StatusPageGroupTreeNode) => {
+                  return renderResourceGroup({ node: node });
+                })}
+
+              {/*
+               * A search that matched nothing must say so. Without this the
+               * page simply lost its resources section, which reads as a
+               * broken page rather than as an answer.
+               */}
+              {searchResult.isActive &&
+              searchResult.matchedResourceCount === 0 &&
+              searchResult.visibleGroupIds.size === 0 ? (
+                <EmptyState
+                  id="search-empty-state"
+                  icon={IconProp.Search}
+                  title={t("search.noResultsTitle", {
+                    defaultValue: "No matching resources",
+                  })}
+                  description={t("search.noResultsDescription", {
+                    query: deferredSearchQuery.trim(),
+                    defaultValue:
+                      'Nothing on this page matches "{{query}}". Try a shorter search.',
+                  })}
+                />
+              ) : (
+                <></>
+              )}
+            </div>
+          )}
+
           {StatusPageGroupNestingLayoutUtil.shouldRenderOverviewEmptyState({
             statusPageResourceCount: statusPageResources.length,
             statusPageGroupCount: resourceGroups.length,
@@ -2207,12 +2924,48 @@ const Overview: FunctionComponent<PageComponentProps> = (
           }) &&
             !isLoading &&
             !error && (
+              /*
+               * A page with nothing on it says so, without a check mark: it
+               * told every visitor "Everything looks great" over an
+               * instruction meant for its owner (#9122). The owner reads
+               * what to do in the Dashboard's preview, and only there,
+               * with a link to the page's Resources in the Dashboard
+               * (#9180): by the page's id alone, since the preview knows no
+               * project, and the Dashboard opens the page in its own.
+               */
               <EmptyState
-                paddingClassName="py-12 sm:py-16"
                 id="overview-empty-state"
-                icon={IconProp.CheckCircle}
-                title={t("overview.allClearTitle")}
-                description={t("overview.allClearDescription")}
+                icon={IconProp.Squares}
+                title={t("overview.noResourcesTitle")}
+                description={t("overview.noResourcesDescription")}
+                footer={
+                  StatusPageUtil.isPreviewPage() ? (
+                    <p
+                      id="overview-empty-state-owner-note"
+                      className="mx-auto max-w-xl rounded-md border border-dashed border-gray-300 px-4 py-3 text-balance text-sm leading-6 text-gray-600"
+                    >
+                      {t("overview.noResourcesPreviewDescription")}
+                      {statusPageId ? (
+                        <>
+                          {" "}
+                          <a
+                            id="overview-empty-state-resources-link"
+                            href={URL.fromURL(DASHBOARD_URL_OF_PREVIEW)
+                              .addRoute(
+                                getStatusPageResourcesByIdPath(statusPageId),
+                              )
+                              .toString()}
+                            className="rounded-sm font-medium text-gray-900 underline underline-offset-2 hover:text-gray-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
+                          >
+                            {t("overview.noResourcesPreviewLink")}
+                          </a>
+                        </>
+                      ) : (
+                        <></>
+                      )}
+                    </p>
+                  ) : undefined
+                }
               />
             )}
         </div>

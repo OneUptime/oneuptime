@@ -2,7 +2,9 @@ import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
-import OnCallDutyPolicyChildService from "./OnCallDutyPolicyChildService";
+import OnCallDutyPolicyEscalationRuleResponderService, {
+  EscalationRuleResponder,
+} from "./OnCallDutyPolicyEscalationRuleResponderService";
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import Dictionary from "../../Types/Dictionary";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
@@ -26,14 +28,84 @@ import OnCallDutyPolicyTimeLogService from "./OnCallDutyPolicyTimeLogService";
 import OneUptimeDate from "../../Types/Date";
 import logger, { LogAttributes } from "../Utils/Logger";
 import { OnCallShiftChangeReason } from "../Utils/OnCall/OnCallShiftChangeListeners";
+import OnCallChatText from "../Utils/OnCall/OnCallChatText";
 import FeedMarkdown, {
   mdText,
   MarkdownText,
 } from "../../Utils/Markdown/FeedMarkdown";
+import OnDutyPoliciesCache from "../Utils/OnCall/OnDutyPoliciesCache";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import EscalationRuleReach, {
+  EVERY_PATH,
+  EscalationRuleOfReach,
+  RulePath,
+  RuleReach,
+} from "../Utils/OnCall/EscalationRuleReach";
+import {
+  ESCALATION_RULE_SCHEDULE_INDEX,
+  EscalationRuleNames,
+  getScheduleOnRuleAlreadyRefusal,
+} from "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce";
 
-export class Service extends OnCallDutyPolicyChildService<Model> {
+export class Service extends OnCallDutyPolicyEscalationRuleResponderService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * One row per schedule on a rule for each way the rule pages it: whoever
+   * is on call in it, and the next person in its rotation, are two rows
+   * (EscalationRuleResponderOnce).
+   */
+  protected getResponderIndexName(): string {
+    return ESCALATION_RULE_SCHEDULE_INDEX;
+  }
+
+  protected readResponder(data: Model): EscalationRuleResponder | null {
+    const ruleId: ObjectID | null = this.readRuleId(data);
+    const scheduleId: ObjectID | null = RelationIdUtil.readConsistent(
+      data as unknown as Record<string, unknown>,
+      ["onCallDutyPolicyScheduleId", "onCallDutyPolicySchedule"],
+      "On-call schedule",
+    );
+
+    if (!ruleId || !scheduleId) {
+      return null;
+    }
+
+    return {
+      ruleId: ruleId,
+      columns: {
+        onCallDutyPolicyScheduleId: scheduleId,
+        // Left out, the column's own default: whoever is on call is paged.
+        pageNextInRotation: Boolean(data.pageNextInRotation),
+      },
+    };
+  }
+
+  // "... pages whoever is on call in the on-call schedule "Primary" already".
+  protected async getAlreadyOnRuleRefusal(data: {
+    responder: EscalationRuleResponder;
+    rule: EscalationRuleNames | null;
+    projectId: ObjectID | null;
+  }): Promise<string> {
+    const schedule: OnCallDutyPolicySchedule | null =
+      await OnCallDutyPolicyScheduleService.findOneById({
+        id: data.responder.columns["onCallDutyPolicyScheduleId"] as ObjectID,
+        select: {
+          name: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return getScheduleOnRuleAlreadyRefusal({
+      rule: data.rule,
+      schedule: schedule?.name?.toString() || "",
+      pagesNextInRotation:
+        data.responder.columns["pageNextInRotation"] === true,
+    });
   }
 
   /**
@@ -110,11 +182,18 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       throw new BadDataException("Created item does not have an ID");
     }
 
+    /*
+     * The row's ids are read from its own columns (getRuleOfRow), which
+     * every row holds: the schedule, the policy and the rule are joined for
+     * their names alone (#10970).
+     */
     const createdModel: Model | null = await this.findOneById({
       id: createdItemId,
       select: {
         projectId: true,
         onCallDutyPolicyScheduleId: true,
+        onCallDutyPolicyId: true,
+        onCallDutyPolicyEscalationRuleId: true,
         pageNextInRotation: true,
         onCallDutyPolicySchedule: {
           name: true,
@@ -156,13 +235,25 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       createdModel.projectId,
     );
 
+    /*
+     * Whoever is on call in the schedule is paged by the rule now - told once
+     * the roster the attachment changes is written, so nothing built before
+     * that is kept after it.
+     */
+    await OnDutyPoliciesCache.forgetProjects([
+      createdModel.projectId || createdItem.projectId,
+    ]);
+
+    const rule: EscalationRuleOfReach = this.getRuleOfRow(createdModel);
+
     // send notification to the new current user.
 
+    // Whoever is on call in it for this policy: its own overrides apply.
     const userOnSchedule: ObjectID | null =
       await OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule(
         createdModel.onCallDutyPolicyScheduleId,
         {
-          onCallDutyPolicyId: createdModel.onCallDutyPolicy?.id || undefined,
+          onCallDutyPolicyId: rule.policyId || undefined,
         },
       );
 
@@ -180,8 +271,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
      * When nobody is on call, the entry says so — attaching a schedule that
      * currently pages no one is exactly the thing an operator wants to see.
      */
-    const feedOnCallDutyPolicyId: ObjectID | undefined | null =
-      createdModel.onCallDutyPolicy?.id;
+    const feedOnCallDutyPolicyId: ObjectID | null = rule.policyId;
 
     /*
      * A rule that pages the next person in the schedule's rotation - the
@@ -198,6 +288,13 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         ? FeedMarkdown.empty()
         : mdText` ⚠️ **No one is currently on call in this schedule**, so alerts escalating to this rule will not notify anyone until coverage resumes.`;
 
+      const policyLink: string = (
+        await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+          createdModel.projectId!,
+          feedOnCallDutyPolicyId,
+        )
+      ).toString();
+
       await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
         onCallDutyPolicyId: feedOnCallDutyPolicyId,
         projectId: createdModel.projectId!,
@@ -205,7 +302,20 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           OnCallDutyPolicyFeedEventType.OnCallDutyScheduleAdded,
         displayColor: userOnSchedule ? Gray500 : Red500,
         feedInfoInMarkdown:
-          mdText`📅 Added on-call schedule **${createdModel.onCallDutyPolicySchedule?.name || ""}**${pagesNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()} from the [On-Call Policy ${createdModel.onCallDutyPolicy?.name || ""}](${(await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(createdModel.projectId!, feedOnCallDutyPolicyId)).toString()}) escalation rule **${createdModel.onCallDutyPolicyEscalationRule?.name}** with order **${createdModel.onCallDutyPolicyEscalationRule?.order}**.${noCoverageSuffix}`.toString(),
+          mdText`📅 Added on-call schedule **${createdModel.onCallDutyPolicySchedule?.name || ""}**${pagesNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()} from the [On-Call Policy ${createdModel.onCallDutyPolicy?.name || ""}](${policyLink}) escalation rule **${createdModel.onCallDutyPolicyEscalationRule?.name}** with order **${createdModel.onCallDutyPolicyEscalationRule?.order}**.${noCoverageSuffix}`.toString(),
+        // The channels hear which schedule and the policy (issue #7549).
+        chatInfoInMarkdown: OnCallChatText.policyChange({
+          emoji: "📅",
+          isAdded: true,
+          what: mdText`schedule **${createdModel.onCallDutyPolicySchedule?.name || ""}**${pagesNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()}`,
+          policy: OnCallChatText.policy({
+            name: createdModel.onCallDutyPolicy?.name || "",
+            link: policyLink,
+          }),
+          then: userOnSchedule
+            ? undefined
+            : mdText`⚠️ Nobody is on call in it right now.`,
+        }).toString(),
         userId: createdModel.createdByUserId || undefined,
         workspaceNotification: {
           sendWorkspaceNotification: true,
@@ -219,6 +329,36 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     }
 
     /*
+     * Who the rule pages now, and through what (EscalationRuleReach): the
+     * schedule pages whoever is on call in it while they are a member of the
+     * project - someone only invited is paged once they join, and nothing
+     * reaches them before, not this message nor an on-call time log. They
+     * hear "added" once for the rule: not when a row made before this one
+     * pages them already - by name, through one of its teams, or another of
+     * its schedules they are on call in. A read that fails tells and logs
+     * them as before.
+     */
+    const reach: RuleReach | null = await EscalationRuleReach.readOrNull({
+      ...rule,
+      withSchedules: true,
+    });
+    const paths: Array<RulePath> | null = reach
+      ? EscalationRuleReach.getPaths(reach, userOnSchedule)
+      : null;
+
+    if (paths && !EscalationRuleReach.isPagedByRow(paths, createdItemId)) {
+      return createdItem;
+    }
+
+    const isNewToRule: boolean =
+      !paths ||
+      !EscalationRuleReach.wasPagedBefore({
+        paths: paths,
+        rowId: createdItemId,
+        kinds: EVERY_PATH,
+      });
+
+    /*
      * Open the roster user's on-call time log for this schedule/rule/policy.
      * Mirrors onDeleteSuccess's endTimeLogForUser (detaching a schedule closes
      * the log, so attaching must open it). Without this, attaching a schedule
@@ -230,16 +370,15 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
      * no-op.
      */
     if (
-      createdModel.onCallDutyPolicy?.id &&
-      createdModel.onCallDutyPolicyEscalationRule?.id &&
+      rule.policyId &&
+      rule.ruleId &&
       createdModel.projectId &&
       createdModel.onCallDutyPolicyScheduleId
     ) {
       OnCallDutyPolicyTimeLogService.startTimeLogForUser({
         projectId: createdModel.projectId,
-        onCallDutyPolicyId: createdModel.onCallDutyPolicy.id,
-        onCallDutyPolicyEscalationRuleId:
-          createdModel.onCallDutyPolicyEscalationRule.id,
+        onCallDutyPolicyId: rule.policyId,
+        onCallDutyPolicyEscalationRuleId: rule.ruleId,
         userId: userOnSchedule,
         onCallDutyPolicyScheduleId: createdModel.onCallDutyPolicyScheduleId,
         startsAt: OneUptimeDate.getCurrentDate(),
@@ -255,12 +394,16 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       createdModel.onCallDutyPolicySchedule?.name || "No name provided";
 
     const sendEmailToUserId: ObjectID | undefined | null = userOnSchedule;
+    const projectId: ObjectID | undefined = createdModel.projectId;
+    const onCallDutyPolicyId: ObjectID | null = rule.policyId;
 
-    if (!sendEmailToUserId) {
-      return createdItem;
-    }
-
-    if (!createdModel) {
+    // The message names the policy: a row without one tells nobody.
+    if (
+      !sendEmailToUserId ||
+      !isNewToRule ||
+      !projectId ||
+      !onCallDutyPolicyId
+    ) {
       return createdItem;
     }
 
@@ -275,8 +418,8 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       reason: "You are currently on roster for schedule " + scheduleName,
       onCallPolicyViewLink: (
         await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-          createdModel!.projectId!,
-          createdModel.onCallDutyPolicy!.id!,
+          projectId,
+          onCallDutyPolicyId,
         )
       ).toString(),
     };
@@ -285,20 +428,20 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     const emailMessage: EmailEnvelope = {
       templateType: EmailTemplateType.UserAddedToOnCallPolicy,
       vars: vars,
-      subject: `You have been added to the on-call duty policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
+      subject: `You have been added to the on-call policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
       isSubjectLiteral: true,
     };
 
     const sms: SMSMessage = {
       message: buildNotificationSms(
-        `You have been added to the on-call duty policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${createdModel.onCallDutyPolicyEscalationRule?.name} with order ${createdModel.onCallDutyPolicyEscalationRule?.order}.`,
+        `You have been added to the on-call policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${createdModel.onCallDutyPolicyEscalationRule?.name} with order ${createdModel.onCallDutyPolicyEscalationRule?.order}.`,
       ),
     };
 
     const callMessage: CallRequestMessage = {
       data: [
         {
-          sayMessage: `This is a message from OneUptime. You have been added to the on-call duty policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${createdModel.onCallDutyPolicyEscalationRule?.name} with order ${createdModel.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification, go to User Settings in the OneUptime Dashboard. Goodbye.`,
+          sayMessage: `This is a message from OneUptime. You have been added to the on-call policy ${createdModel.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${createdModel.onCallDutyPolicyEscalationRule?.name} with order ${createdModel.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification, go to User Settings in the OneUptime Dashboard. Goodbye.`,
         },
       ],
     };
@@ -325,7 +468,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     await UserNotificationSettingService.sendUserNotification({
       userId: sendEmailToUserId,
-      projectId: createdModel!.projectId!,
+      projectId: projectId,
       emailEnvelope: emailMessage,
       smsMessage: sms,
       callRequestMessage: callMessage,
@@ -350,6 +493,9 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       await this.findRowsAndHoldDeleteToThem(deleteBy, {
         projectId: true,
         onCallDutyPolicyScheduleId: true,
+        // The ids from the row's own columns (getRuleOfRow, #10970).
+        onCallDutyPolicyId: true,
+        onCallDutyPolicyEscalationRuleId: true,
         pageNextInRotation: true,
         onCallDutyPolicySchedule: {
           name: true,
@@ -369,8 +515,8 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     const deleteByUserId: ObjectID | undefined =
       deleteBy.deletedByUser?.id || deleteBy.props.userId;
     for (const item of itemsToFetchBeforeDelete) {
-      const onCallDutyPolicyId: ObjectID | undefined =
-        item.onCallDutyPolicy!.id!;
+      const onCallDutyPolicyId: ObjectID | null =
+        this.getRuleOfRow(item).policyId;
       const projectId: ObjectID | undefined = item.projectId;
 
       if (onCallDutyPolicyId && projectId) {
@@ -384,14 +530,34 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           continue;
         }
 
+        const policyLink: string = (
+          await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+            projectId,
+            onCallDutyPolicyId,
+          )
+        ).toString();
+
         await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
           onCallDutyPolicyId: onCallDutyPolicyId,
           projectId: projectId,
+          /*
+           * A schedule taken out of an escalation rule, which it was filed
+           * as an owner team removed: a change to the policy (issue #7549).
+           */
           onCallDutyPolicyFeedEventType:
-            OnCallDutyPolicyFeedEventType.OwnerTeamRemoved,
+            OnCallDutyPolicyFeedEventType.OnCallDutyScheduleRemoved,
           displayColor: Red500,
           feedInfoInMarkdown:
-            mdText`📅 Removed on-call schedule **${onCallSchedule.name}**${item.pageNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()} from the [On-Call Policy ${onCallDutyPolicyName}](${(await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(projectId!, onCallDutyPolicyId!)).toString()}) escalation rule ${item.onCallDutyPolicyEscalationRule?.name} with order ${item.onCallDutyPolicyEscalationRule?.order}.`.toString(),
+            mdText`📅 Removed on-call schedule **${onCallSchedule.name}**${item.pageNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()} from the [On-Call Policy ${onCallDutyPolicyName}](${policyLink}) escalation rule ${item.onCallDutyPolicyEscalationRule?.name} with order ${item.onCallDutyPolicyEscalationRule?.order}.`.toString(),
+          chatInfoInMarkdown: OnCallChatText.policyChange({
+            emoji: "📅",
+            isAdded: false,
+            what: mdText`schedule **${onCallSchedule.name || ""}**${item.pageNextInRotation ? mdText` (next in rotation)` : FeedMarkdown.empty()}`,
+            policy: OnCallChatText.policy({
+              name: onCallDutyPolicyName || "",
+              link: policyLink,
+            }),
+          }).toString(),
           userId: deleteByUserId || undefined,
           workspaceNotification: {
             sendWorkspaceNotification: true,
@@ -436,6 +602,29 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       );
     }
 
+    // Nobody on call in the schedule is on duty for the rule any more.
+    await OnDutyPoliciesCache.forgetProjects(
+      deletedItems.map((deletedItem: Model) => {
+        return deletedItem.projectId;
+      }),
+    );
+
+    // Who each rule still pages, read after the rows went (EscalationRuleReach).
+    const reachByRule: Map<string, RuleReach | null> =
+      await EscalationRuleReach.readEach({
+        rules: deletedItems
+          .filter((deletedItem: Model): boolean => {
+            return !deletedItem.pageNextInRotation;
+          })
+          .map((deletedItem: Model): EscalationRuleOfReach => {
+            return this.getRuleOfRow(deletedItem);
+          }),
+        withSchedules: true,
+      });
+
+    // One message for one person on one rule, however many of its schedules went.
+    const told: Set<string> = new Set<string>();
+
     for (const deletedItem of deletedItems) {
       /*
        * A row that paged the next person in the rotation never paged the
@@ -446,11 +635,24 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         continue;
       }
 
+      const scheduleId: ObjectID | undefined =
+        deletedItem.onCallDutyPolicyScheduleId;
+      const projectId: ObjectID | undefined = deletedItem.projectId;
+      const rule: EscalationRuleOfReach = this.getRuleOfRow(deletedItem);
+      const onCallDutyPolicyId: ObjectID | null = rule.policyId;
+      const ruleId: ObjectID | undefined = rule.ruleId;
+
+      // Without them the row names no log to end and nobody to tell.
+      if (!scheduleId || !projectId || !ruleId || !onCallDutyPolicyId) {
+        continue;
+      }
+
+      // Whoever is on call in it for this policy: its own overrides apply.
       const userOnSchedule: ObjectID | null =
         await OnCallDutyPolicyScheduleService.getCurrentUserIdInSchedule(
-          deletedItem.onCallDutyPolicyScheduleId!,
+          scheduleId,
           {
-            onCallDutyPolicyId: deletedItem.onCallDutyPolicy?.id || undefined,
+            onCallDutyPolicyId: onCallDutyPolicyId,
           },
         );
 
@@ -466,32 +668,61 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
        * rule left the log open forever, so the roster user kept showing as
        * on-call in reporting (audit F18).
        */
-      if (
-        deletedItem.onCallDutyPolicy?.id &&
-        deletedItem.onCallDutyPolicyEscalationRule?.id &&
-        deletedItem.projectId
-      ) {
-        OnCallDutyPolicyTimeLogService.endTimeLogForUser({
-          projectId: deletedItem.projectId,
-          onCallDutyPolicyId: deletedItem.onCallDutyPolicy.id,
-          onCallDutyPolicyEscalationRuleId:
-            deletedItem.onCallDutyPolicyEscalationRule.id,
-          userId: userOnSchedule,
-          onCallDutyPolicyScheduleId: deletedItem.onCallDutyPolicyScheduleId!,
-          endsAt: OneUptimeDate.getCurrentDate(),
-        }).catch((error: Error) => {
-          logger.error(error, {
-            projectId: deletedItem.projectId?.toString(),
-            userId: userOnSchedule?.toString(),
-          } as LogAttributes);
+      OnCallDutyPolicyTimeLogService.endTimeLogForUser({
+        projectId: projectId,
+        onCallDutyPolicyId: onCallDutyPolicyId,
+        onCallDutyPolicyEscalationRuleId: ruleId,
+        userId: userOnSchedule,
+        onCallDutyPolicyScheduleId: scheduleId,
+        endsAt: OneUptimeDate.getCurrentDate(),
+      }).catch((error: Error) => {
+        logger.error(error, {
+          projectId: projectId.toString(),
+          userId: userOnSchedule.toString(),
+        } as LogAttributes);
+      });
+
+      const sendEmailToUserId: ObjectID = userOnSchedule;
+
+      /*
+       * They are told they were removed only when nothing on the rule pages
+       * them any more (EscalationRuleReach): not while they are named on it,
+       * in one of its teams, or on call or next in the rotation in another
+       * of its schedules - their time log stays open on those instead. A
+       * member of the project is told; someone only invited was told
+       * nothing when the schedule was added, and is told nothing now.
+       */
+      const reach: RuleReach | null | undefined = reachByRule.get(
+        EscalationRuleReach.getRuleKey(rule),
+      );
+      const paths: Array<RulePath> = reach
+        ? EscalationRuleReach.getPaths(reach, sendEmailToUserId)
+        : [];
+
+      if (paths.length > 0) {
+        EscalationRuleReach.keepTimeLogsOpen({
+          ...rule,
+          userId: sendEmailToUserId,
+          paths: paths,
         });
+
+        continue;
       }
 
-      const sendEmailToUserId: ObjectID | undefined | null = userOnSchedule;
+      const toldKey: string = `${EscalationRuleReach.getRuleKey(rule)}:${sendEmailToUserId.toString().toLowerCase()}`;
 
-      if (!sendEmailToUserId) {
-        return onDelete;
+      if (
+        told.has(toldKey) ||
+        !(
+          await EscalationRuleReach.readMembers([
+            { projectId: projectId, userId: sendEmailToUserId },
+          ])
+        ).isMember(projectId, sendEmailToUserId)
+      ) {
+        continue;
       }
+
+      told.add(toldKey);
 
       const scheduleName: string =
         deletedItem.onCallDutyPolicySchedule?.name || "No name provided";
@@ -505,11 +736,11 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         escalationRuleOrder:
           deletedItem.onCallDutyPolicyEscalationRule?.order?.toString() ||
           "No order provided",
-        reason: `You have been removed from the on-call duty policy escalation rule for schedule ${scheduleName}.`,
+        reason: `You have been removed from the on-call policy escalation rule for schedule ${scheduleName}.`,
         onCallPolicyViewLink: (
           await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-            deletedItem!.projectId!,
-            deletedItem.onCallDutyPolicy!.id!,
+            projectId,
+            onCallDutyPolicyId,
           )
         ).toString(),
       };
@@ -518,20 +749,20 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       const emailMessage: EmailEnvelope = {
         templateType: EmailTemplateType.UserRemovedFromOnCallPolicy,
         vars: vars,
-        subject: `You have been removed from the on-call duty policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
+        subject: `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName}`,
         isSubjectLiteral: true,
       };
 
       const sms: SMSMessage = {
         message: buildNotificationSms(
-          `You have been removed from the on-call duty policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
+          `You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}.`,
         ),
       };
 
       const callMessage: CallRequestMessage = {
         data: [
           {
-            sayMessage: `This is a message from OneUptime. You have been removed from the on-call duty policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
+            sayMessage: `This is a message from OneUptime. You have been removed from the on-call policy ${deletedItem.onCallDutyPolicy?.name} for schedule ${scheduleName} and escalation rule ${deletedItem.onCallDutyPolicyEscalationRule?.name} with order ${deletedItem.onCallDutyPolicyEscalationRule?.order}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good Bye`,
           },
         ],
       };
@@ -558,7 +789,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
       await UserNotificationSettingService.sendUserNotification({
         userId: sendEmailToUserId,
-        projectId: deletedItem!.projectId!,
+        projectId: projectId,
         emailEnvelope: emailMessage,
         smsMessage: sms,
         callRequestMessage: callMessage,

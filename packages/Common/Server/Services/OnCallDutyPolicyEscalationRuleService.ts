@@ -5,7 +5,17 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
-import UpdateBy from "../Types/Database/UpdateBy";
+import OnCallLevelsInFlight, {
+  OnCallLevelInFlight,
+} from "../Utils/OnCall/OnCallLevelsInFlight";
+import OnCallSendLag, {
+  OnCallScheduledSend,
+} from "../Utils/OnCall/OnCallSendLag";
+import OnCallPageTiming, {
+  OnCallPageStartMoment,
+} from "../Utils/OnCall/OnCallPageTiming";
+import UserOnCallLogService from "./UserOnCallLogService";
+import UserOnCallLog from "../../Models/DatabaseModels/UserOnCallLog";
 import OnCallDutyPolicyChildService from "./OnCallDutyPolicyChildService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyEscalationRuleTeamService from "./OnCallDutyPolicyEscalationRuleTeamService";
@@ -15,15 +25,20 @@ import OnCallDutyPolicyExecutionLogTimelineService from "./OnCallDutyPolicyExecu
 import OnCallDutyPolicyScheduleService, {
   CurrentOnCallInSchedule,
   NextInRotationInSchedule,
+  ScheduleLayerProps,
+  ScheduleLayerReads,
 } from "./OnCallDutyPolicyScheduleService";
 import TeamMemberService from "./TeamMemberService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import { MoveInListResult } from "../../Types/Database/MoveInList";
+import ColumnLength from "../../Types/Database/ColumnLength";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import ProjectCountLimit from "../Utils/Database/ProjectCountLimit";
 import OnCallDutyExecutionLogTimelineStatus from "../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
@@ -42,9 +57,9 @@ import OnCallDutyPolicyUserOverrideService from "./OnCallDutyPolicyUserOverrideS
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ContiguousOrder from "../Utils/Database/ContiguousOrder";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
-import UserOverrideUtil, {
-  UserOverrideRecord,
-} from "../../Types/OnCallDutyPolicy/UserOverrideUtil";
+import UserOverrideOverlap, {
+  UserOverrideTimes,
+} from "../../Types/OnCallDutyPolicy/UserOverrideOverlap";
 import { ALREADY_PAGED_TIMELINE_MESSAGE } from "../../Types/OnCallDutyPolicy/AlreadyPagedTimelineMessage";
 import { getAwayTimelineMessage } from "../../Types/OnCallDutyPolicy/AwayTimelineMessage";
 import {
@@ -64,14 +79,24 @@ import {
   getOnCallEmptyLevelTimelineMessage,
   isOnCallPageLineReached,
 } from "../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import {
+  NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE,
+  NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE,
+  SENDING_NOTIFICATION_TO_USER_TIMELINE_MESSAGE,
+} from "../../Types/OnCallDutyPolicy/OnCallPageLine";
+import OnDutyPoliciesCache from "../Utils/OnCall/OnDutyPoliciesCache";
+import OnCallPageMerge, {
+  OnCallPageCover,
+} from "../Utils/OnCall/OnCallPageMerge";
+import { getOnCallPageMergedLine } from "../../Types/OnCallDutyPolicy/OnCallPageMerge";
 
 /*
  * The escalation timeline's line for a recipient the rule would have paged
  * who is not a member of the project (they left, or never accepted their
- * invitation): nothing is sent to them.
+ * invitation): nothing is sent to them. Kept where it always was too
+ * (Types/OnCallDutyPolicy/OnCallPageLine), for whoever reads it from here.
  */
-export const NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE: string =
-  "Skipped because this user is not a member of the project.";
+export { NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE };
 
 /*
  * One person an escalation rule pages, or one schedule of the rule with
@@ -158,6 +183,14 @@ export interface PageContext {
   userNotificationEventType: UserNotificationEventType;
   onCallPolicyExecutionLogId: ObjectID;
   onCallPolicyId?: ObjectID | undefined;
+  /*
+   * The escalation rule's place and name as its level starts: written on
+   * each of the level's lines (escalationRuleOrder, escalationRuleName), so
+   * a line whose rule is deleted later still says which level it was
+   * (issue #9036). A direct page's lines have none.
+   */
+  escalationRuleOrder?: number | undefined;
+  escalationRuleName?: string | undefined;
 }
 
 // Why somebody, or some target, was not paged.
@@ -199,6 +232,13 @@ export interface OnCallPagedTarget {
    * as its on-call person. Absent otherwise.
    */
   isNextInRotation?: true;
+  /*
+   * Present when their page was merged into their open page from another
+   * run about the same record (OnCallPageMerge) - a policy's, or a direct
+   * page's (#8859): that run, whose page reaches them for this one. Absent
+   * when this run paged them itself.
+   */
+  alreadyPagedByExecutionLogId?: ObjectID;
 }
 
 // One person, team or schedule a set of targets did not page, and why.
@@ -242,20 +282,47 @@ export interface OnCallRuleExecutionOutcome extends OnCallPagingOutcome {
 interface PagedTargets {
   outcome: OnCallPagingOutcome;
   pagedLineIds: Array<ObjectID>;
+  // The lines a resumed level's earlier pass wrote (LevelPagedSoFar).
+  existingLineKeys: Set<string>;
 }
 
 /*
- * A rule moved to another place by a non-root update: where it was, where it
- * goes, and its policy. Read before the update (onBeforeUpdate) and acted on
- * after it (onUpdateSuccess), only if the update wrote that rule.
+ * What a level's earlier pass wrote before its paging stopped (issue #8406),
+ * read as the level is resumed (readLevelPagedSoFar).
  */
-interface RuleMove {
-  ruleId: ObjectID;
-  previousOrder: number;
-  newOrder: number;
-  onCallDutyPolicyId: ObjectID;
-  projectId: ObjectID;
+interface LevelPagedSoFar {
+  // Who this run paged for the rule since the level started.
+  pagedUserIds: Set<string>;
+  // The line of each of them.
+  lineIdByPagedUserId: Map<string, ObjectID>;
+  // The line it wrote for each person it never got to page.
+  unpagedLineIdByUserId: Map<string, ObjectID>;
+  // Every line it wrote, as getLineKey keys it.
+  lineKeys: Set<string>;
 }
+
+// How a policy run starts one of its escalation rules (startRuleExecution).
+export interface RuleExecutionOptions {
+  projectId: ObjectID;
+  triggeredByIncidentId?: ObjectID | undefined;
+  triggeredByAlertId?: ObjectID | undefined;
+  triggeredByAlertEpisodeId?: ObjectID | undefined;
+  triggeredByIncidentEpisodeId?: ObjectID | undefined;
+  userNotificationEventType: UserNotificationEventType;
+  onCallPolicyExecutionLogId: ObjectID;
+  onCallPolicyId: ObjectID;
+  passedOnUserIds?: Array<ObjectID> | undefined;
+  alsoPageUserIds?: Array<ObjectID> | undefined;
+  // The level's place and name, for its lines (PageContext).
+  escalationRuleOrder?: number | undefined;
+  escalationRuleName?: string | undefined;
+}
+
+/*
+ * The columns that name the list a rule is numbered in: its on-call policy,
+ * in its project.
+ */
+const ORDER_LIST_COLUMNS: Array<string> = ["onCallDutyPolicyId", "projectId"];
 
 // The two names of the policy a rule belongs to, ID column first.
 const ON_CALL_DUTY_POLICY_KEYS: Array<string> = [
@@ -286,6 +353,43 @@ export const FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE: string =
 
 export class Service extends OnCallDutyPolicyChildService<Model> {
   /*
+   * A POLICY'S FIRST ESCALATION RULE (#9369): the level a pass of it starts
+   * with - the lowest place, which need not be 1. Rules written through
+   * the API or by Terraform keep the place they are given, and a deleted
+   * rule leaves its gap (ContiguousOrder moves no other rule), so a
+   * policy's only rule can be at 2, and a run that looked for order 1
+   * found none and ended in "no escalation rules". Of two rules at the
+   * lowest place, the one read first (by id). A new run pages this rule, a
+   * page again with no place of its own starts over at it, and the test
+   * page, Readiness and When this goes down read who it reaches - by this
+   * rule, or, for levels already in hand, getOnCallPolicyFirstLevel, which
+   * picks the same one.
+   * Null when the policy has no escalation rules.
+   */
+  @CaptureSpan()
+  public async findFirstOfPolicy(data: {
+    projectId: ObjectID;
+    onCallDutyPolicyId: ObjectID;
+  }): Promise<Model | null> {
+    return await this.findOneBy({
+      query: {
+        projectId: data.projectId,
+        onCallDutyPolicyId: data.onCallDutyPolicyId,
+      },
+      select: {
+        _id: true,
+        order: true,
+      },
+      sort: {
+        order: SortOrder.Ascending,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
    * Who gets the pages of a person named on a rule, while a user override
    * names who covers them: the cover, or null when no override with a cover
    * decides for them now - nobody is away, or they are skipped
@@ -306,9 +410,11 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
    * The user override that decides, right now (or at `at`), what happens to
    * the pages of a person a rule names - the policy's own overrides and the
    * global ones, the winner chosen as the schedules choose it
-   * (UserOverrideUtil.getPrecedence): a policy's own override beats a global
-   * one, and within a scope one that names who covers beats a skip. Null
-   * when the person is not away.
+   * (UserOverrideOverlap.compareUse): a policy's own override beats a global
+   * one, and within a scope one that names who covers beats a skip; of two
+   * alike that overlap - saved before overlaps were refused (issue #7630) -
+   * the one that starts first, then the one added first. Null when the
+   * person is not away.
    *
    * With a cover, the cover is paged in their place. Without one - a skip -
    * nobody is: a person named directly, or as a member of a team, has no
@@ -353,10 +459,12 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {
+          _id: true,
           routeAlertsToUserId: true,
           onCallDutyPolicyId: true,
           startsAt: true,
           endsAt: true,
+          createdAt: true,
         },
       });
 
@@ -376,29 +484,33 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         return !overridePolicyId || overridePolicyId === policyId;
       })
       .map((override: OnCallDutyPolicyUserOverride) => {
-        const record: UserOverrideRecord = {
+        const record: UserOverrideTimes = {
+          id: override._id?.toString() || null,
           overrideUserId: data.userId.toString(),
           routeAlertsToUserId: override.routeAlertsToUserId?.toString() || null,
           startsAt: override.startsAt!,
           endsAt: override.endsAt!,
           onCallDutyPolicyId: override.onCallDutyPolicyId?.toString() || null,
+          createdAt: override.createdAt || null,
         };
 
         return {
           override,
-          precedence: UserOverrideUtil.getPrecedence(record),
+          record,
         };
       })
       .sort(
         (
-          a: { override: OnCallDutyPolicyUserOverride; precedence: number },
-          b: { override: OnCallDutyPolicyUserOverride; precedence: number },
+          a: {
+            override: OnCallDutyPolicyUserOverride;
+            record: UserOverrideTimes;
+          },
+          b: {
+            override: OnCallDutyPolicyUserOverride;
+            record: UserOverrideTimes;
+          },
         ) => {
-          return (
-            a.precedence - b.precedence ||
-            (a.override.startsAt?.getTime() || 0) -
-              (b.override.startsAt?.getTime() || 0)
-          );
+          return UserOverrideOverlap.compareUse(a.record, b.record);
         },
       )[0]?.override;
 
@@ -434,18 +546,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
   @CaptureSpan()
   public async startRuleExecution(
     ruleId: ObjectID,
-    options: {
-      projectId: ObjectID;
-      triggeredByIncidentId?: ObjectID | undefined;
-      triggeredByAlertId?: ObjectID | undefined;
-      triggeredByAlertEpisodeId?: ObjectID | undefined;
-      triggeredByIncidentEpisodeId?: ObjectID | undefined;
-      userNotificationEventType: UserNotificationEventType;
-      onCallPolicyExecutionLogId: ObjectID;
-      onCallPolicyId: ObjectID;
-      passedOnUserIds?: Array<ObjectID> | undefined;
-      alsoPageUserIds?: Array<ObjectID> | undefined;
-    },
+    options: RuleExecutionOptions,
   ): Promise<OnCallRuleExecutionOutcome> {
     logger.debug(`Starting rule execution for ruleId: ${ruleId.toString()}`, {
       projectId: options.projectId.toString(),
@@ -458,6 +559,8 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         _id: true,
         order: true,
         escalateAfterInMinutes: true,
+        // Recorded on the level's lines, for after the rule is deleted.
+        name: true,
       },
       props: {
         isRoot: true,
@@ -466,7 +569,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     if (!rule) {
       throw new BadDataException(
-        `On-Call Duty Policy Escalation Rule with id ${ruleId.toString()} not found`,
+        `The escalation rule ${ruleId.toString()} no longer exists. It may have been deleted.`,
       );
     }
 
@@ -475,10 +578,13 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       onCallDutyPolicyEscalationRuleId: ruleId.toString(),
     } as LogAttributes);
 
+    // When the level starts paging: recorded on the run, and kept with the level in flight.
+    const startedAt: Date = OneUptimeDate.getCurrentDate();
+
     await OnCallDutyPolicyExecutionLogService.updateOneById({
       id: options.onCallPolicyExecutionLogId,
       data: {
-        lastEscalationRuleExecutedAt: OneUptimeDate.getCurrentDate(),
+        lastEscalationRuleExecutedAt: startedAt,
         lastExecutedEscalationRuleId: ruleId,
         lastExecutedEscalationRuleOrder: rule.order!,
         executeNextEscalationRuleInMinutes: rule.escalateAfterInMinutes || 0,
@@ -494,6 +600,182 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     } as LogAttributes);
 
     Service.assertTriggerMatchesEventType(options);
+
+    /*
+     * How the level's pages are timed - a scheduled send's due moment, or a
+     * page's start - and who it pages first, kept with it in flight, so a
+     * resume pages and times them the same way (issue #8471).
+     */
+    const scheduledSend: OnCallScheduledSend | null =
+      OnCallSendLag.getScheduledSend();
+    const pageStart: OnCallPageStartMoment | null =
+      OnCallPageTiming.getPageStart();
+    const firstUserIds: Array<string> = (options.alsoPageUserIds || []).map(
+      (userId: ObjectID): string => {
+        return userId.toString();
+      },
+    );
+
+    return await this.pageRule({
+      ruleId: ruleId,
+      /*
+       * The level's place and name as it starts, on each of its lines: a
+       * line whose rule is deleted later still says which level it was
+       * (issue #9036).
+       */
+      options: {
+        ...options,
+        escalationRuleOrder:
+          typeof rule.order === "number" ? rule.order : undefined,
+        escalationRuleName: rule.name || undefined,
+      },
+      level: {
+        ruleId: ruleId.toString(),
+        startedAt: startedAt,
+        heartbeatAt: startedAt,
+        stopped: false,
+        ...(firstUserIds.length > 0 ? { firstUserIds: firstUserIds } : {}),
+        ...(scheduledSend
+          ? {
+              scheduledSend: {
+                dueAt: new Date(scheduledSend.dueAt),
+                schedule: scheduledSend.schedule,
+              },
+            }
+          : {}),
+        ...(pageStart
+          ? {
+              pageStart: {
+                startedAt: new Date(pageStart.startedAt),
+                start: pageStart.start,
+              },
+            }
+          : {}),
+      },
+      resumeSince: null,
+    });
+  }
+
+  /*
+   * RESUMES A LEVEL WHOSE PAGING STOPPED PART WAY (issue #8406).
+   *
+   * startRuleExecution records the rule on its run, then pages each person
+   * it names in turn. A database error in the middle - paging the second of
+   * five people - or a process that stopped there left the rest of the
+   * level unpaged: the rule was recorded, so the step tried again could not
+   * start it again without paging the first person twice. Its level was
+   * kept in flight (OnCallLevelsInFlight), and the policy-run worker asks
+   * for it to be resumed (OnCallEscalationAdvance.resumeLevel): the rule's
+   * people are read again and paged as the level pages them, but anybody
+   * this run paged for the rule since the level started (`since`) is not
+   * paged again, and a line the earlier pass wrote is not written twice -
+   * one it wrote for a person it never got to page is theirs now. The rule
+   * stays recorded as it was: its wait runs from when the level started.
+   */
+  @CaptureSpan()
+  public async resumeRuleExecution(
+    ruleId: ObjectID,
+    options: RuleExecutionOptions & {
+      // The level, as it was kept in flight (OnCallLevelsInFlight).
+      level: OnCallLevelInFlight;
+    },
+  ): Promise<OnCallRuleExecutionOutcome> {
+    Service.assertTriggerMatchesEventType(options);
+
+    // Who it paged first, it pages first again: a page again's acknowledger (issue #8471).
+    const alsoPageUserIds: Array<ObjectID> = (
+      options.level.firstUserIds || []
+    ).map((userId: string): ObjectID => {
+      return new ObjectID(userId);
+    });
+
+    return await this.pageRule({
+      ruleId: ruleId,
+      options: {
+        ...options,
+        ...(alsoPageUserIds.length > 0
+          ? { alsoPageUserIds: alsoPageUserIds }
+          : {}),
+      },
+      level: {
+        ...options.level,
+        heartbeatAt: OneUptimeDate.getCurrentDate(),
+        stopped: false,
+      },
+      resumeSince: options.level.startedAt,
+    });
+  }
+
+  /*
+   * Pages a recorded rule's people (startRuleExecution), or the ones a
+   * level that stopped did not get to (resumeRuleExecution). Kept in flight
+   * while it pages (OnCallLevelsInFlight): a sign of life after each person,
+   * stopped if it fails, forgotten once every person was handed a page.
+   */
+  private async pageRule(data: {
+    ruleId: ObjectID;
+    options: RuleExecutionOptions;
+    level: OnCallLevelInFlight;
+    // A level resumed: when it started.
+    resumeSince: Date | null;
+  }): Promise<OnCallRuleExecutionOutcome> {
+    const ruleId: ObjectID = data.ruleId;
+    const options: RuleExecutionOptions = data.options;
+    const runId: ObjectID = options.onCallPolicyExecutionLogId;
+
+    await OnCallLevelsInFlight.keep(runId, data.level);
+
+    let paging: PagedTargets;
+    let namesAnybody: boolean;
+
+    try {
+      const read: {
+        paging: PagedTargets;
+        namesAnybody: boolean;
+      } = await this.readAndPageRuleTargets({
+        ruleId: ruleId,
+        options: options,
+        resumeSince: data.resumeSince,
+        onTargetPaged: async (): Promise<void> => {
+          await OnCallLevelsInFlight.keep(runId, {
+            ...data.level,
+            heartbeatAt: OneUptimeDate.getCurrentDate(),
+          });
+        },
+      });
+
+      paging = read.paging;
+      namesAnybody = read.namesAnybody;
+    } catch (err) {
+      // It stopped part way: resumed at the run's next try.
+      await OnCallLevelsInFlight.keep(runId, {
+        ...data.level,
+        heartbeatAt: OneUptimeDate.getCurrentDate(),
+        stopped: true,
+      });
+
+      throw err;
+    }
+
+    await OnCallLevelsInFlight.forget(runId);
+
+    return await this.finishRulePaging({
+      ruleId: ruleId,
+      options: options,
+      paging: paging,
+      namesAnybody: namesAnybody,
+    });
+  }
+
+  // The rule's people, read, and paged (pageRule).
+  private async readAndPageRuleTargets(data: {
+    ruleId: ObjectID;
+    options: RuleExecutionOptions;
+    resumeSince: Date | null;
+    onTargetPaged: () => Promise<void>;
+  }): Promise<{ paging: PagedTargets; namesAnybody: boolean }> {
+    const ruleId: ObjectID = data.ruleId;
+    const options: RuleExecutionOptions = data.options;
 
     const usersInRule: Array<OnCallDutyPolicyEscalationRuleUser> =
       await OnCallDutyPolicyEscalationRuleUserService.findBy({
@@ -622,8 +904,32 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
        */
       notesEmptyTeams: true,
       passedOnUserIds: options.passedOnUserIds || [],
+      resume: data.resumeSince ? { since: data.resumeSince } : undefined,
+      onTargetPaged: data.onTargetPaged,
     });
 
+    return {
+      paging: paging,
+      namesAnybody:
+        firstUserIds.length +
+          teamIds.length +
+          userIds.length +
+          scheduleIds.length +
+          nextInRotationScheduleIds.length >
+        0,
+    };
+  }
+
+  // What a level that paged its people comes to, and its own line if it reached nobody (pageRule).
+  private async finishRulePaging(data: {
+    ruleId: ObjectID;
+    options: RuleExecutionOptions;
+    paging: PagedTargets;
+    namesAnybody: boolean;
+  }): Promise<OnCallRuleExecutionOutcome> {
+    const ruleId: ObjectID = data.ruleId;
+    const options: RuleExecutionOptions = data.options;
+    const paging: PagedTargets = data.paging;
     const outcome: OnCallPagingOutcome = paging.outcome;
 
     /*
@@ -653,22 +959,19 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           ruleId: ruleId,
         });
       log.statusMessage = getOnCallEmptyLevelTimelineMessage({
-        namesAnybody:
-          firstUserIds.length +
-            teamIds.length +
-            userIds.length +
-            scheduleIds.length +
-            nextInRotationScheduleIds.length >
-          0,
+        namesAnybody: data.namesAnybody,
       });
       log.status = OnCallDutyExecutionLogTimelineStatus.Skipped;
 
-      await OnCallDutyPolicyExecutionLogTimelineService.create({
-        data: log,
-        props: {
-          isRoot: true,
-        },
-      });
+      // A level resumed says so once (resumeRuleExecution).
+      if (!paging.existingLineKeys.has(Service.getLineKey(log))) {
+        await OnCallDutyPolicyExecutionLogTimelineService.create({
+          data: log,
+          props: {
+            isRoot: true,
+          },
+        });
+      }
 
       logger.debug(
         `Escalation rule ${ruleId.toString()} reached nobody; the run moves on from it at once.`,
@@ -704,10 +1007,20 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
   public async recordLevelSkippedByEscalation(
     ruleId: ObjectID,
     options: PageContext,
+    // The level's place and name now, recorded on its line (issue #9036).
+    level?: {
+      order?: number | null | undefined;
+      name?: string | null | undefined;
+    },
   ): Promise<void> {
     const log: OnCallDutyPolicyExecutionLogTimeline = Service.getNewTimelineLog(
       {
-        context: options,
+        context: {
+          ...options,
+          escalationRuleOrder:
+            typeof level?.order === "number" ? level.order : undefined,
+          escalationRuleName: level?.name || undefined,
+        },
         ruleId: ruleId,
       },
     );
@@ -831,7 +1144,10 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
    * somebody away with nobody named to cover (the global overrides only -
    * another policy's own never apply here); nobody who is not a member of
    * the project is paged; nobody is paged twice; and every target gets a
-   * line on the run's timeline, paged or not.
+   * line on the run's timeline, paged or not. A workflow's page of somebody
+   * another run is paging about the record already is merged into that
+   * page, as a policy's level is (OnCallPageMerge, #8859): its line says
+   * Already Paged, and they are among those paged.
    *
    * The run - an execution log with no policy - is written by its caller
    * (OnCallDutyPolicyExecutionLogService.startDirectPage), which is told who
@@ -936,7 +1252,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       !options.triggeredByIncidentId
     ) {
       throw new BadDataException(
-        "triggeredByIncidentId is required when userNotificationEventType is IncidentCreated",
+        "An on-call policy run for a new incident must name the incident.",
       );
     }
 
@@ -946,7 +1262,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       !options.triggeredByAlertId
     ) {
       throw new BadDataException(
-        "triggeredByAlertId is required when userNotificationEventType is AlertCreated",
+        "An on-call policy run for a new alert must name the alert.",
       );
     }
 
@@ -956,7 +1272,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       !options.triggeredByAlertEpisodeId
     ) {
       throw new BadDataException(
-        "triggeredByAlertEpisodeId is required when userNotificationEventType is AlertEpisodeCreated",
+        "An on-call policy run for a new alert episode must name the episode.",
       );
     }
 
@@ -966,15 +1282,17 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       !options.triggeredByIncidentEpisodeId
     ) {
       throw new BadDataException(
-        "triggeredByIncidentEpisodeId is required when userNotificationEventType is IncidentEpisodeCreated",
+        "An on-call policy run for a new incident episode must name the episode.",
       );
     }
   }
 
   /*
    * A new line of a run's timeline: the run, what it pages about, and - for
-   * an on-call policy's run - the policy and the escalation rule. A direct
-   * page's lines name neither.
+   * an on-call policy's run - the policy and the escalation rule, with the
+   * rule's place and name as the level started: a rule deleted later is
+   * cleared from the line (ON DELETE SET NULL), and these still say which
+   * level it was (issue #9036). A direct page's lines name none of them.
    */
   private static getNewTimelineLog(data: {
     context: PageContext;
@@ -994,6 +1312,19 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     if (data.ruleId) {
       log.onCallDutyPolicyEscalationRuleId = data.ruleId;
+
+      if (
+        typeof options.escalationRuleOrder === "number" &&
+        Number.isInteger(options.escalationRuleOrder)
+      ) {
+        log.escalationRuleOrder = options.escalationRuleOrder;
+      }
+
+      const ruleName: string = (options.escalationRuleName || "").trim();
+
+      if (ruleName) {
+        log.escalationRuleName = ruleName.substring(0, ColumnLength.ShortText);
+      }
     }
 
     log.userNotificationEventType = options.userNotificationEventType;
@@ -1058,6 +1389,14 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
      * again by it, whichever target names them.
      */
     passedOnUserIds: Array<ObjectID>;
+    /*
+     * A level whose paging stopped part way, paged again (issue #8406):
+     * when it started. Nobody this run paged for the rule since is paged
+     * again, and no line its earlier pass wrote is written twice.
+     */
+    resume?: { since: Date } | undefined;
+    // Told after each person is handed a page: the level's sign of life.
+    onTargetPaged?: (() => Promise<void>) | undefined;
   }): Promise<PagedTargets> {
     const options: PageContext = data.context;
     const ruleId: ObjectID | null = data.ruleId;
@@ -1089,12 +1428,46 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       hadScheduleGap: false,
     };
 
+    // What a resumed level's earlier pass wrote before it stopped (issue #8406).
+    const earlier: LevelPagedSoFar | null =
+      data.resume && ruleId
+        ? await Service.readLevelPagedSoFar({
+            runId: options.onCallPolicyExecutionLogId,
+            ruleId: ruleId,
+            since: data.resume.since,
+          })
+        : null;
+
+    // A line saying why somebody was not paged: once, also when the level is resumed.
+    const writeSkipLine: (
+      log: OnCallDutyPolicyExecutionLogTimeline,
+    ) => Promise<void> = async (
+      log: OnCallDutyPolicyExecutionLogTimeline,
+    ): Promise<void> => {
+      if (earlier?.lineKeys.has(Service.getLineKey(log))) {
+        return;
+      }
+
+      await OnCallDutyPolicyExecutionLogTimelineService.create({
+        data: log,
+        props: {
+          isRoot: true,
+        },
+      });
+    };
+
     type StartUserNotificationRuleExecutionFunction = (
       originalUserId: ObjectID,
       alertSentToUserId: ObjectID,
       teamId: ObjectID | null,
       scheduleId: ObjectID | null,
       isNextInRotation: boolean,
+      /*
+       * Their open page from another policy's run about the same record,
+       * which their page here is merged into (OnCallPageMerge): nothing is
+       * sent, and the line says who is paging them. None: they are paged.
+       */
+      cover: OnCallPageCover | null,
     ) => Promise<void>;
 
     /*
@@ -1147,6 +1520,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         teamId: ObjectID | null,
         scheduleId: ObjectID | null,
         isNextInRotation: boolean,
+        cover: OnCallPageCover | null,
       ): Promise<void> => {
         /*
          * This is where user is notified. alertSentToUserId is already resolved
@@ -1157,15 +1531,30 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           alertSentToUserId.toString() !== originalUserId.toString();
 
         logger.debug(
-          `Starting notification rule execution for userId: ${alertSentToUserId.toString()}`,
+          cover
+            ? `Merging the page of userId: ${alertSentToUserId.toString()} into their open page ${cover.userOnCallLogId.toString()} from execution log ${cover.executionLogId.toString()}.`
+            : `Starting notification rule execution for userId: ${alertSentToUserId.toString()}`,
           {
             ...logAttributes,
             userId: alertSentToUserId.toString(),
           } as LogAttributes,
         );
+
+        /*
+         * A merged page's line says who is paging them already
+         * (OnCallPageMerge): the policy, or who or which workflow paged them
+         * directly (#8859).
+         */
+        const mergedMessage: string | null = cover
+          ? getOnCallPageMergedLine(cover.by)
+          : null;
+
         let log: OnCallDutyPolicyExecutionLogTimeline = getNewLog();
-        log.statusMessage = "Sending notification to user.";
-        log.status = OnCallDutyExecutionLogTimelineStatus.Executing;
+        log.statusMessage =
+          mergedMessage || SENDING_NOTIFICATION_TO_USER_TIMELINE_MESSAGE;
+        log.status = mergedMessage
+          ? OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
+          : OnCallDutyExecutionLogTimelineStatus.Executing;
         log.alertSentToUserId = alertSentToUserId;
 
         if (wasOverridden) {
@@ -1189,15 +1578,73 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           log.isNextInRotation = true;
         }
 
-        log = await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        /*
+         * A level resumed (issue #8406): the line its earlier pass wrote for
+         * them just before it stopped - with no page behind it - is theirs.
+         */
+        const unpagedLineId: ObjectID | undefined =
+          earlier?.unpagedLineIdByUserId.get(
+            Service.getUserKey(alertSentToUserId),
+          );
+
+        if (unpagedLineId) {
+          log.id = unpagedLineId;
+
+          // A merged page says so on the line it takes up.
+          if (mergedMessage) {
+            await OnCallDutyPolicyExecutionLogTimelineService.updateOneById({
+              id: unpagedLineId,
+              data: {
+                status: OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
+                statusMessage: mergedMessage,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+        } else {
+          log = await OnCallDutyPolicyExecutionLogTimelineService.create({
+            data: log,
+            props: {
+              isRoot: true,
+            },
+          });
+        }
 
         if (log?.id) {
           pagedLineIds.push(log.id);
+        }
+
+        /*
+         * Merged: the person's log of this page says so, and sends nothing
+         * while the page it stands on is open (OnCallPageMerge).
+         */
+        if (cover && mergedMessage) {
+          await UserNotificationRuleService.recordMergedPage(
+            alertSentToUserId,
+            {
+              userNotificationEventType: options.userNotificationEventType!,
+              triggeredByIncidentId: options.triggeredByIncidentId || undefined,
+              triggeredByAlertId: options.triggeredByAlertId || undefined,
+              triggeredByAlertEpisodeId:
+                options.triggeredByAlertEpisodeId || undefined,
+              triggeredByIncidentEpisodeId:
+                options.triggeredByIncidentEpisodeId || undefined,
+              onCallPolicyExecutionLogId: options.onCallPolicyExecutionLogId,
+              onCallPolicyId: options.onCallPolicyId,
+              onCallPolicyEscalationRuleId: ruleId || undefined,
+              userBelongsToTeamId: teamId || undefined,
+              onCallDutyPolicyExecutionLogTimelineId: log.id!,
+              projectId: options.projectId,
+              onCallScheduleId: scheduleId || undefined,
+              overridedByUserId: wasOverridden ? originalUserId : undefined,
+              mergedIntoUserOnCallLogId: cover.userOnCallLogId,
+              statusMessage: mergedMessage,
+            },
+          );
+
+          return;
         }
 
         await UserNotificationRuleService.startUserNotificationRulesExecution(
@@ -1333,11 +1780,23 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       });
     }
 
+    /*
+     * Each schedule's layers and their people, read once for the level: a
+     * rule that pages a schedule's on-call person and the next in its
+     * rotation works both out from the same read, so a save of the layers
+     * landing between them cannot page one from the layers as they were
+     * and the other from the layers as saved (#9316).
+     */
+    const layerReads: ScheduleLayerReads = new Map<
+      string,
+      Promise<ScheduleLayerProps>
+    >();
+
     for (const scheduleId of data.scheduleIds) {
       const onCall: CurrentOnCallInSchedule | null =
         await OnCallDutyPolicyScheduleService.getCurrentOnCallInSchedule(
           scheduleId,
-          { onCallDutyPolicyId: options.onCallPolicyId },
+          { onCallDutyPolicyId: options.onCallPolicyId, layerReads },
         );
 
       if (!onCall) {
@@ -1385,7 +1844,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       const next: NextInRotationInSchedule | null =
         await OnCallDutyPolicyScheduleService.getNextInRotationInSchedule(
           scheduleId,
-          { onCallDutyPolicyId: options.onCallPolicyId },
+          { onCallDutyPolicyId: options.onCallPolicyId, layerReads },
         );
 
       if (!next) {
@@ -1504,22 +1963,41 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       return passedOnUserIds.has(userId.toString().toLowerCase());
     };
 
+    /*
+     * The open pages these people have from another run about the same
+     * record (OnCallPageMerge): their page here is merged into it, so they
+     * are told once. One read for the whole rule - or the whole direct page:
+     * a workflow's is merged too (#8859). Nobody for a run whose pages are
+     * never merged (a page again, a policy started by hand, a page sent from
+     * a chat, an observer's page, a test page), or a read that failed.
+     */
+    const covers: Map<string, OnCallPageCover> =
+      await OnCallPageMerge.findCovers({
+        projectId: options.projectId,
+        executionLogId: options.onCallPolicyExecutionLogId,
+        userNotificationEventType: options.userNotificationEventType,
+        record: options,
+        userIds: targets
+          .filter((target: RuleTarget): target is RecipientRuleTarget => {
+            return (
+              target.kind === RuleTargetKind.Recipient && !target.awayUntil
+            );
+          })
+          .flatMap((target: RecipientRuleTarget): Array<ObjectID> => {
+            return [target.recipientUserId, target.originalUserId];
+          }),
+      });
+
     for (const target of targets) {
       if (target.kind === RuleTargetKind.ScheduleGap) {
         hadScheduleGap = true;
 
         const log: OnCallDutyPolicyExecutionLogTimeline = getNewLog();
-        log.statusMessage =
-          "Skipped because no active users are found in this schedule.";
+        log.statusMessage = NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE;
         log.status = OnCallDutyExecutionLogTimelineStatus.Skipped;
         log.onCallDutyScheduleId = target.scheduleId;
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.NobodyOnCall,
@@ -1539,12 +2017,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         log.status = OnCallDutyExecutionLogTimelineStatus.Skipped;
         log.userBelongsToTeamId = target.teamId;
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.EmptyTeam,
@@ -1570,12 +2043,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         log.onCallDutyScheduleId = target.scheduleId;
         log.isNextInRotation = true;
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.NobodyNextInRotation,
@@ -1603,12 +2071,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           log.userBelongsToTeamId = target.teamId;
         }
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.Away,
@@ -1651,12 +2114,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           log.isNextInRotation = true;
         }
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.NotAProjectMember,
@@ -1711,12 +2169,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           log.isNextInRotation = true;
         }
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
 
         outcome.notPaged.push({
           reason: OnCallNotPagedReason.PassedOn,
@@ -1729,15 +2182,23 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         continue;
       }
 
-      if (!alreadyNotified(pagedUserId)) {
+      /*
+       * Paged by this level before its paging stopped (issue #8406): not
+       * paged again, and their page counts for the level as it did.
+       */
+      if (
+        earlier &&
+        !alreadyNotified(pagedUserId) &&
+        earlier.pagedUserIds.has(Service.getUserKey(pagedUserId))
+      ) {
         uniqueUserIds.push(pagedUserId);
-        await startUserNotificationRuleExecution(
-          onBehalfOfUserId,
-          pagedUserId,
-          target.teamId,
-          target.scheduleId,
-          target.isNextInRotation,
-        );
+
+        const earlierLineId: ObjectID | undefined =
+          earlier.lineIdByPagedUserId.get(Service.getUserKey(pagedUserId));
+
+        if (earlierLineId) {
+          pagedLineIds.push(earlierLineId);
+        }
 
         outcome.paged.push({
           userId: pagedUserId,
@@ -1749,6 +2210,45 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           scheduleId: target.scheduleId,
           ...(target.isNextInRotation
             ? { isNextInRotation: true as const }
+            : {}),
+        });
+
+        continue;
+      }
+
+      if (!alreadyNotified(pagedUserId)) {
+        uniqueUserIds.push(pagedUserId);
+
+        const cover: OnCallPageCover | null =
+          covers.get(OnCallPageMerge.getUserKey(pagedUserId)) || null;
+
+        await startUserNotificationRuleExecution(
+          onBehalfOfUserId,
+          pagedUserId,
+          target.teamId,
+          target.scheduleId,
+          target.isNextInRotation,
+          cover,
+        );
+
+        // A sign of life of the level, after each person it pages.
+        if (data.onTargetPaged) {
+          await data.onTargetPaged();
+        }
+
+        outcome.paged.push({
+          userId: pagedUserId,
+          coveringForUserId:
+            pagedUserId.toString() !== onBehalfOfUserId.toString()
+              ? onBehalfOfUserId
+              : null,
+          teamId: target.teamId,
+          scheduleId: target.scheduleId,
+          ...(target.isNextInRotation
+            ? { isNextInRotation: true as const }
+            : {}),
+          ...(cover
+            ? { alreadyPagedByExecutionLogId: cover.executionLogId }
             : {}),
         });
       } else {
@@ -1769,12 +2269,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
           log.isNextInRotation = true;
         }
 
-        await OnCallDutyPolicyExecutionLogTimelineService.create({
-          data: log,
-          props: {
-            isRoot: true,
-          },
-        });
+        await writeSkipLine(log);
       }
     }
 
@@ -1783,7 +2278,144 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     return {
       outcome: outcome,
       pagedLineIds: pagedLineIds,
+      existingLineKeys: earlier?.lineKeys || new Set<string>(),
     };
+  }
+
+  /*
+   * What a level's earlier pass wrote before its paging stopped
+   * (issue #8406): who this run paged for the rule since the level started
+   * - a person's log of it - and the line of each; the lines of people it
+   * never got to page; and every line it wrote. From a little before the
+   * level started: the rows' moments are the database's.
+   */
+  private static async readLevelPagedSoFar(data: {
+    runId: ObjectID;
+    ruleId: ObjectID;
+    since: Date;
+  }): Promise<LevelPagedSoFar> {
+    const since: Date = OneUptimeDate.addRemoveSeconds(data.since, -30);
+
+    const logs: Array<UserOnCallLog> = await UserOnCallLogService.findBy({
+      query: {
+        onCallDutyPolicyExecutionLogId: data.runId,
+        onCallDutyPolicyEscalationRuleId: data.ruleId,
+        createdAt: QueryHelper.greaterThanEqualTo(since),
+      },
+      select: {
+        userId: true,
+        onCallDutyPolicyExecutionLogTimelineId: true,
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const lines: Array<OnCallDutyPolicyExecutionLogTimeline> =
+      await OnCallDutyPolicyExecutionLogTimelineService.findBy({
+        query: {
+          onCallDutyPolicyExecutionLogId: data.runId,
+          onCallDutyPolicyEscalationRuleId: data.ruleId,
+          createdAt: QueryHelper.greaterThanEqualTo(since),
+        },
+        select: {
+          _id: true,
+          status: true,
+          statusMessage: true,
+          alertSentToUserId: true,
+          onCallDutyScheduleId: true,
+          userBelongsToTeamId: true,
+          isNextInRotation: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const soFar: LevelPagedSoFar = {
+      pagedUserIds: new Set<string>(),
+      lineIdByPagedUserId: new Map<string, ObjectID>(),
+      unpagedLineIdByUserId: new Map<string, ObjectID>(),
+      lineKeys: new Set<string>(),
+    };
+
+    for (const log of logs) {
+      if (!log.userId) {
+        continue;
+      }
+
+      soFar.pagedUserIds.add(Service.getUserKey(log.userId));
+
+      if (log.onCallDutyPolicyExecutionLogTimelineId) {
+        soFar.lineIdByPagedUserId.set(
+          Service.getUserKey(log.userId),
+          log.onCallDutyPolicyExecutionLogTimelineId,
+        );
+      }
+    }
+
+    for (const line of lines) {
+      soFar.lineKeys.add(Service.getLineKey(line));
+
+      const userKey: string | null = line.alertSentToUserId
+        ? Service.getUserKey(line.alertSentToUserId)
+        : null;
+
+      if (
+        userKey &&
+        line.id &&
+        line.status === OnCallDutyExecutionLogTimelineStatus.Executing &&
+        !soFar.pagedUserIds.has(userKey)
+      ) {
+        soFar.unpagedLineIdByUserId.set(userKey, line.id);
+      }
+    }
+
+    return soFar;
+  }
+
+  // A person's id as the level's reads key it.
+  private static getUserKey(userId: ObjectID): string {
+    return userId.toString().toLowerCase();
+  }
+
+  /*
+   * A list of ids with each once, in the order they were first named:
+   * compared without case or spaces, as Postgres compares uuids by value.
+   * A list from a request's miscDataProps holds strings as often as ids.
+   */
+  private static eachIdOnce(ids: Array<ObjectID>): Array<ObjectID> {
+    const named: Set<string> = new Set<string>();
+
+    return ids.filter((id: ObjectID): boolean => {
+      const key: string = String(id?.toString() ?? "")
+        .trim()
+        .toLowerCase();
+
+      if (named.has(key)) {
+        return false;
+      }
+
+      named.add(key);
+      return true;
+    });
+  }
+
+  // What makes two lines of a level the same line: what they say, and about whom.
+  private static getLineKey(
+    line: OnCallDutyPolicyExecutionLogTimeline,
+  ): string {
+    return [
+      line.statusMessage || "",
+      line.alertSentToUserId?.toString().toLowerCase() || "",
+      line.onCallDutyScheduleId?.toString().toLowerCase() || "",
+      line.userBelongsToTeamId?.toString().toLowerCase() || "",
+      line.isNextInRotation ? "next-in-rotation" : "",
+    ].join("|");
   }
 
   public constructor() {
@@ -1796,28 +2428,11 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     if (!createdItem.projectId) {
-      throw new BadDataException("projectId is required");
+      throw new BadDataException("The escalation rule has no project.");
     }
 
     if (!createdItem.id) {
-      throw new BadDataException("id is required");
-    }
-
-    /*
-     * The rules at the new rule's place and after it move one place down -
-     * now that it exists, so a create that is refused or fails leaves the
-     * policy's order as it was.
-     */
-    if (createdItem.onCallDutyPolicyId && createdItem.order) {
-      await ContiguousOrder.afterCreate({
-        service: this,
-        list: {
-          onCallDutyPolicyId: createdItem.onCallDutyPolicyId,
-          projectId: createdItem.projectId,
-        },
-        createdItemId: createdItem.id,
-        order: createdItem.order,
-      });
+      throw new BadDataException("The new escalation rule has no ID.");
     }
 
     // add people in escalation rule.
@@ -1862,6 +2477,13 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
    * The rule's responders, as join rows: the people, the teams, the
    * schedules whose on-call person it pages, and the schedules whose next
    * person in the rotation it pages (the backup after whoever is on call).
+   *
+   * Each once: a rule has one row per responder (EscalationRuleResponderOnce),
+   * and a second of a list would be refused, failing the rule's create after
+   * its row is written. An id named twice in one list - a create's
+   * miscDataProps, as the API takes them - is one responder, as the
+   * Dashboard's picker and the first responders of a new policy
+   * (readFirstResponderIds) count it.
    */
   @CaptureSpan()
   public async addUsersTeamsAndSchedules(
@@ -1874,6 +2496,11 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     props: DatabaseCommonInteractionProps,
     nextInRotationScheduleIds: Array<ObjectID> = [],
   ): Promise<void> {
+    usersIds = Service.eachIdOnce(usersIds);
+    teamIds = Service.eachIdOnce(teamIds);
+    onCallScheduleIds = Service.eachIdOnce(onCallScheduleIds);
+    nextInRotationScheduleIds = Service.eachIdOnce(nextInRotationScheduleIds);
+
     for (const userId of usersIds) {
       await this.addUser(
         projectId,
@@ -2018,7 +2645,7 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     if (!onCallDutyPolicyId) {
       throw new BadDataException(
-        "Status Page Resource onCallDutyPolicyId is required",
+        "Pick the on-call policy this escalation rule belongs to.",
       );
     }
 
@@ -2047,26 +2674,35 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
         },
       });
 
-      if (
-        count.toNumber() >= ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN
-      ) {
-        throw new BadDataException(FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE);
+      const refusal: string | null = this.getLevelsRefusal({
+        props: createBy.props,
+        existingLevels: count.toNumber(),
+        adding: 1,
+      });
+
+      if (refusal) {
+        throw new BadDataException(refusal);
       }
     }
 
+    /*
+     * A rule created at a number keeps it, and moves no other rule
+     * (ContiguousOrder): one created without a number is the policy's last
+     * level.
+     */
     if (!createBy.data.order) {
-      const query: Query<Model> = {
+      const projectId: ObjectID | undefined =
+        createBy.props.tenantId || createBy.data.projectId;
+
+      const list: Query<Model> = {
         onCallDutyPolicyId: onCallDutyPolicyId,
+        ...(projectId ? { projectId: projectId } : {}),
       };
 
-      const count: PositiveNumber = await this.countBy({
-        query: query,
-        props: {
-          isRoot: true,
-        },
+      createBy.data.order = await ContiguousOrder.getAppendOrder({
+        service: this,
+        list: list,
       });
-
-      createBy.data.order = count.toNumber() + 1;
     }
 
     /*
@@ -2090,6 +2726,29 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       createBy: createBy,
       carryForward: null,
     };
+  }
+
+  /*
+   * Why the plan refuses `adding` more escalation rules on a policy that
+   * has `existingLevels`, or null: the Free plan's one rule per policy, for
+   * a caller held to it. The early check of every create (onBeforeCreate),
+   * and the answer Ask AI gives before a card that adds a level (#7244:
+   * set_up_paging, add_to_on_call_policy), so the card and the create
+   * never disagree. The INSERT's own check is getCreateLimit's.
+   */
+  public getLevelsRefusal(data: {
+    props: DatabaseCommonInteractionProps;
+    existingLevels: number;
+    adding: number;
+  }): string | null {
+    if (data.adding <= 0 || !this.isHeldToFreePlanLimit(data.props)) {
+      return null;
+    }
+
+    return data.existingLevels + data.adding >
+      ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN
+      ? FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE
+      : null;
   }
 
   /*
@@ -2163,13 +2822,51 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     return rulesBefore.toNumber() + 1;
   }
 
+  /*
+   * The rule's place now, on the runs still on it, as it is about to be
+   * deleted (OnCallDutyPolicyExecutionLogService.recordPlaceOfRunsOnRule).
+   * Logged, never thrown: the delete goes on either way.
+   */
+  private async recordPlaceOfRunsOnRule(rule: Model): Promise<void> {
+    if (!rule.id || typeof rule.order !== "number") {
+      return;
+    }
+
+    try {
+      const runs: number =
+        await OnCallDutyPolicyExecutionLogService.recordPlaceOfRunsOnRule({
+          ruleId: rule.id,
+          order: rule.order,
+        });
+
+      if (runs > 0) {
+        logger.debug(
+          `Escalation rule ${rule.id.toString()} is being deleted with ${runs} on-call run(s) on it; they go on from its place, ${rule.order}.`,
+          {
+            projectId: rule.projectId?.toString(),
+            onCallDutyPolicyEscalationRuleId: rule.id.toString(),
+          } as LogAttributes,
+        );
+      }
+    } catch (err) {
+      logger.error(
+        `Could not write the place of escalation rule ${rule.id.toString()} on the on-call runs still on it; they go on from the place they recorded.`,
+        {
+          projectId: rule.projectId?.toString(),
+          onCallDutyPolicyEscalationRuleId: rule.id.toString(),
+        } as LogAttributes,
+      );
+      logger.error(err as Error);
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<Model>,
   ): Promise<OnDelete<Model>> {
     if (!deleteBy.query._id && !deleteBy.props.isRoot) {
       throw new BadDataException(
-        "_id should be present when deleting status page resource. Please try the delete with objectId",
+        "Name the escalation rule to delete by its ID.",
       );
     }
 
@@ -2177,9 +2874,10 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     if (!deleteBy.props.isRoot) {
       /*
-       * The one rule the delete removes, and the delete held to it:
-       * its users, teams and schedules go first, and the rules after
-       * it move up a place once it is gone.
+       * The one rule the delete removes, and the delete held to it: its
+       * users, teams and schedules go first. The rules after it keep their
+       * numbers (ContiguousOrder): the next level is the first after it,
+       * gap or none (OnCallRunLevel).
        */
       const found: { row: Model | null; deletesMore: boolean } =
         await this.findOneRowAndHoldDeleteToIt(deleteBy, {
@@ -2196,9 +2894,21 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
       if (!resource) {
         throw new BadDataException(
-          "OnCallDutyPolicyEscalationRule with this id not found",
+          "This escalation rule no longer exists. Reload the page to see the current rules.",
         );
       }
+
+      /*
+       * The runs still paging on this level keep paging once it is gone
+       * (issue #9036): the delete clears the rule from them (ON DELETE SET
+       * NULL), and each goes on from the place it recorded - to the first
+       * level at that place or after it - once the wait it started is over.
+       * That place is written again from the rule as it is now, in case it
+       * was given another number while they paged. Never in the way of the
+       * delete: a run whose place could not be written goes on from the
+       * place it recorded.
+       */
+      await this.recordPlaceOfRunsOnRule(resource);
 
       // delete users in escalation rule, teams in escalation rule and schedules in escalation rule.
       await OnCallDutyPolicyEscalationRuleScheduleService.deleteBy({
@@ -2249,38 +2959,19 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     };
   }
 
-  /*
-   * The rules after a deleted one close its gap - only when the rule was
-   * actually deleted, within its own policy and project.
-   */
   @CaptureSpan()
   protected override async onDeleteSuccess(
     onDelete: OnDelete<Model>,
-    itemIdsBeforeDelete: ObjectID[],
+    _itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<Model>> {
     const deleteBy: DeleteBy<Model> = onDelete.deleteBy;
     const resource: Model | null = onDelete.carryForward;
 
-    if (
-      !deleteBy.props.isRoot &&
-      resource &&
-      resource.id &&
-      resource.order &&
-      resource.onCallDutyPolicyId &&
-      resource.projectId &&
-      itemIdsBeforeDelete.some((id: ObjectID): boolean => {
-        return id.toString() === resource.id!.toString();
-      })
-    ) {
-      await ContiguousOrder.afterDelete({
-        service: this,
-        list: {
-          onCallDutyPolicyId: resource.onCallDutyPolicyId,
-          projectId: resource.projectId,
-        },
-        order: resource.order,
-      });
-    }
+    // Its people, teams and schedules went with it.
+    await OnDutyPoliciesCache.forgetProjects([
+      resource?.projectId,
+      deleteBy.props.tenantId,
+    ]);
 
     return {
       deleteBy: deleteBy,
@@ -2289,84 +2980,51 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
   }
 
   /*
-   * A rule moved to another place: where it is now is read here, and the
-   * rules it passes step aside once the update has moved it
-   * (onUpdateSuccess). Nothing is written before the update.
+   * A rule given another number takes it, and no other rule moves
+   * (ContiguousOrder): Terraform numbers a policy's rules one write each,
+   * all at once. Moving a rule past others is moveInList.
    */
-  @CaptureSpan()
-  protected override async onBeforeUpdate(
-    updateBy: UpdateBy<Model>,
-  ): Promise<OnUpdate<Model>> {
-    await super.onBeforeUpdate(updateBy);
-
-    let move: RuleMove | null = null;
-
-    // The one row an update names by its id is the one it moves.
-    const movedId: ObjectID | null = Service.getOneRowIdNamedBy(updateBy.query);
-
-    if (updateBy.data.order && !updateBy.props.isRoot && movedId) {
-      const resource: Model | null = await this.findOneBy({
-        query: {
-          _id: movedId,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          order: true,
-          onCallDutyPolicyId: true,
-          projectId: true,
-          _id: true,
-        },
-      });
-
-      if (
-        resource &&
-        resource.id &&
-        resource.order &&
-        resource.onCallDutyPolicyId &&
-        resource.projectId
-      ) {
-        move = {
-          ruleId: resource.id,
-          previousOrder: resource.order,
-          newOrder: updateBy.data.order as number,
-          onCallDutyPolicyId: resource.onCallDutyPolicyId,
-          projectId: resource.projectId,
-        };
-      }
-    }
-
-    return { updateBy, carryForward: move };
-  }
-
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    updatedItemIds: Array<ObjectID>,
+    _updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
-    const move: RuleMove | null = (onUpdate.carryForward as RuleMove) || null;
-
-    if (
-      move &&
-      move.ruleId &&
-      updatedItemIds.some((id: ObjectID): boolean => {
-        return id.toString() === move.ruleId.toString();
-      })
-    ) {
-      await ContiguousOrder.afterMove({
-        service: this,
-        list: {
-          onCallDutyPolicyId: move.onCallDutyPolicyId,
-          projectId: move.projectId,
-        },
-        movedItemId: move.ruleId,
-        previousOrder: move.previousOrder,
-        newOrder: move.newOrder,
-      });
-    }
+    // Its name or place, as the header shows them.
+    await OnDutyPoliciesCache.forgetProjects([
+      onUpdate.updateBy.props.tenantId,
+    ]);
 
     return onUpdate;
+  }
+
+  /*
+   * Moves a rule to the place another rule of its policy holds (POST
+   * /on-call-duty-policy-escalation-rule/:id/move,
+   * Types/Database/MoveInList): the rules between them step one place
+   * towards where it was, in one transaction holding the policy's rules.
+   * What the Dashboard's Move up and Move down send; a write of `order`
+   * places the rule alone. The levels the header shows change with it.
+   */
+  @CaptureSpan()
+  public override async moveInList(data: {
+    id: ObjectID;
+    placeOfId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<MoveInListResult> {
+    const moved: { changedRows: Array<{ id: string; order: number }> } =
+      await ContiguousOrder.move({
+        service: this,
+        rowId: data.id,
+        placeOfId: data.placeOfId,
+        listColumns: ORDER_LIST_COLUMNS,
+        props: data.props,
+      });
+
+    if (moved.changedRows.length > 0) {
+      await OnDutyPoliciesCache.forgetProjects([data.props.tenantId]);
+    }
+
+    return { changedRows: moved.changedRows };
   }
 }
 export default new Service();

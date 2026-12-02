@@ -30,6 +30,7 @@ import {
   toLatinDigits,
 } from "./DocsTranslationChecks";
 import { otherChangesItems } from "./UpgradingDocsNotes";
+import { isRightToLeftLanguage } from "Common/Types/ReadingDirection";
 import { APPROVAL_AFTER_LAST_STEP_TITLE } from "Common/Types/Runbook/RunbookStepApproval";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
 import { describe, expect, it } from "@jest/globals";
@@ -49,11 +50,12 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *
  *   - The Dashboard, Persian included: a label, a menu path segment by
  *     segment, a "Mark as <state>" button filled from its template.
- *   - The Admin Dashboard: its breadcrumbs, its OneUptime Health page and the
- *     way to its Authentication settings, and the names it draws in English
- *     in every language - "This installation" (no key of its locale) and the
- *     Health dashboards and the Query Console, which its own translated
- *     sentences keep in English.
+ *   - The Admin Dashboard: its breadcrumbs, its OneUptime Health page, the
+ *     ways to its Authentication and API Key settings, the edition label's "This
+ *     installation" card (worded as the Dashboard words it, #6470), and the
+ *     names it draws in English in every language - the Health dashboards
+ *     and the Query Console, which its own translated sentences keep in
+ *     English.
  *   - The sign-in page and the Admin Dashboard's switch, for the note on
  *     sign-in links (SIGN_IN_LINK_LABELS).
  *
@@ -97,7 +99,7 @@ const ROLES_AND_PERMISSIONS: Array<string> = [
   "Edit Incident",
   "Edit Alert",
   "Create Alert State Timeline",
-  "Execute On-Call Duty Policy",
+  "Execute On-Call Policies",
   "Create Runbook Execution",
   // The AI rules' permissions, which were the auto remediation rules'.
   "Create AI Rule",
@@ -129,9 +131,13 @@ const CHAT_AND_MOBILE_BUTTONS: Array<string> = [
 ];
 
 /*
- * The workflow builder's triggers, steps, settings and outputs. "Listen on"
- * and "Select Fields" are what "Fields to watch" and "Fields to pass on"
- * were called: the note on the rename names them as they were.
+ * The workflow builder's triggers, steps and settings that no Dashboard
+ * locale has a word for, so every language's builder draws them in
+ * English. "Listen on" and "Select Fields" are what "Fields to watch" and
+ * "Fields to pass on" were called: the note on the rename names them as
+ * they were. A step's names the builder does look up - Create One
+ * Incident's Incident Template, the Error output - are named as drawn
+ * (#7511, WorkflowStepNamesAsDrawnDocs).
  */
 const WORKFLOW_BUILDER: Array<string> = [
   "On Update",
@@ -142,8 +148,6 @@ const WORKFLOW_BUILDER: Array<string> = [
   "Text to JSON",
   "Create One Incident",
   "JSON Object",
-  "Incident Template",
-  "Error",
 ];
 
 // Example states a project might add: names people give.
@@ -193,14 +197,17 @@ const RULES_THE_UPGRADE_ADDS: Array<string> = [
 
 /*
  * Labels the Dashboard drew before and draws no more, named by the notes on
- * what changed: the tables of rules the AI rules replaced, and the step a
- * rule asked before fixing became a step of the AI rules. A translation
+ * what changed: the tables of rules the AI rules replaced. A translation
  * names them as its Dashboard drew them then.
+ *
+ * The Approval an auto remediation rule asked before fixing became a step
+ * of the AI rules, but the Dashboard draws Approval again - the column of
+ * a public note that waits for approval - so a translation names it as its
+ * Dashboard draws it now, as it names every other label.
  */
 const FORMER_DASHBOARD_LABELS: Array<string> = [
   "Auto Remediation Rules",
   "Investigation Rules",
-  "Approval",
 ];
 
 /*
@@ -222,16 +229,19 @@ const PRODUCT_NAMES: Array<string> = [
 const SCRIPT_OUTPUT: Array<string> = ["OneUptime is up!"];
 
 /*
- * Names the Admin Dashboard draws in English in every language: the edition
- * label's "This installation" has no key of its locale, and its own
+ * Names the Admin Dashboard draws in English in every language: its own
  * translated sentences keep the Health dashboards and the Query Console in
  * English (ADMIN_SENTENCE_KEEPING_THEM).
  */
-const ADMIN_DRAWN_IN_ENGLISH: Array<string> = [
-  "This installation",
-  "Health",
-  "Query Console",
-];
+const ADMIN_DRAWN_IN_ENGLISH: Array<string> = ["Health", "Query Console"];
+
+/*
+ * The edition label's card that shows the running version. The Admin
+ * Dashboard's header draws it in the reader's language, worded as the
+ * Dashboard's footer words it (#6470), so a translation names it as a
+ * Dashboard label.
+ */
+const EDITION_LABEL_CARD: string = "This installation";
 
 const ADMIN_SENTENCE_KEEPING_THEM: string =
   "The live OneUptime Health dashboards and the query console need an Enterprise license that includes instance health, and this installation's license is missing, expired or does not include it. Activate or renew the license from the Enterprise Edition badge at the top of the Admin Dashboard. While the license is missing or expired, SCIM provisioning and audit logging are off too; they come back with these screens as soon as a license is activated. ClickHouse capacity, the instance log, Global Probes, Migrations and the Support Bundle keep working without it; find them in the menu on the left.";
@@ -279,14 +289,15 @@ const MARK_AS_TEMPLATE: string = "Mark as {{state}}";
 
 /*
  * The Admin Dashboard's words: its breadcrumb, its OneUptime Health page and
- * the way to its Authentication settings, by the key each is drawn with
- * ("Valkey" is drawn as it is).
+ * the ways to its Authentication and API Key settings, by the key each is
+ * drawn with ("Valkey" is drawn as it is).
  */
 const ADMIN_KEYS: Record<string, string> = {
   "Admin Dashboard": "breadcrumbs.adminDashboard",
   "OneUptime Health": "OneUptime Health",
   Settings: "navbar.settings",
   Authentication: "sideMenu.settingsAuthentication",
+  "API Key": "sideMenu.settingsApiKey",
 };
 
 // The page's bold paths through the Admin Dashboard.
@@ -294,6 +305,7 @@ const ADMIN_PATHS: Array<string> = [
   "Admin Dashboard → OneUptime Health → Valkey",
   "Admin Dashboard → OneUptime Health",
   "Admin Dashboard > Settings > Authentication",
+  "Admin Dashboard > Settings > API Key",
 ];
 
 /*
@@ -306,8 +318,12 @@ const SIGN_IN_LINK_LABELS: Array<string> = [
   "Let people sign in with an emailed link",
 ];
 
-// Bold words that are Dashboard labels by coincidence: words of the page.
-const PROSE: Array<string> = ["teams"];
+/*
+ * Bold words that are Dashboard labels by coincidence: words of the page.
+ * "team" became one with Ask AI's read cards (#7175), which say what an
+ * escalation rule pages: team "SRE".
+ */
+const PROSE: Array<string> = ["teams", "team"];
 
 /*
  * The bold leads of the page's own lists, steps and sentences. They are
@@ -327,6 +343,25 @@ const PROSE_LEADS: Array<string> = [
   "An install with a license key",
   "An install with no license",
   "If you use SCIM or audit logging, activate a license before the trial ends.",
+  // What you need to do for 15.
+  "If you read the master API key from the Admin Dashboard, copy it before you upgrade.",
+  "If Terraform or OpenTofu manages OneUptime, upgrade the provider with the server",
+  "Take the credentials 15 no longer gives out of your API scripts' reads.",
+  "If the server reaches the internet through a proxy, let the proxy reach your identity provider, calendars, MCP servers and backup storage.",
+  "Check the criteria of Incoming Request monitors whose senders post plain text.",
+  "Give the teams that own private incidents, alerts and episodes the permissions their members page and run runbooks with, and move workflows off private records.",
+  "Replace every server of 14 soon.",
+  // What you need to do for 16, beside the Terraform step it shares with 15.
+  "Take the credentials 16 no longer gives out of your API scripts' reads.",
+  "Update your Runners with the server.",
+  "Replace every server of 15 soon, and roll back only within a day.",
+  // What you need to do for 18.
+  "If a synthetic monitor checks an app inside your network, let its probe reach private addresses.",
+  "If your OpenID Connect provider says an address is not verified, change it before you upgrade.",
+  "Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions those writes take now.",
+  // What you need to do for 17.
+  "If an API script moves a row by writing its `order`, have it send the move request instead.",
+  "If an API script adds a row in the middle of a list, have it create the row, then move it.",
   "Air-gapped installs",
   "Decide which edition this install runs.",
   "On Helm, set the edition in your values file:",
@@ -358,13 +393,13 @@ const PROSE_LEADS: Array<string> = [
   "Episodes move through their states by the rule incidents and alerts follow.",
   "A write of a record's current state follows the same rule.",
   "Change State in Slack and Microsoft Teams offers only the states a record may move into next.",
-  "The error for a scheduled maintenance event moved back up its list reads like the others:",
+  "The error for a maintenance event moved back up its list reads like the others:",
   "Resolving an incident gives back only the monitors it holds.",
   "An incident's or alert's episode is set by the episode's members only.",
   "New incoming call escalation rules ring for 20 seconds, not 30.",
   "Slack and Microsoft Teams summaries keep their time of day when the clocks change.",
   "An incident's or alert's \"updated\" feed entry records only what changed.",
-  "A scheduled maintenance event's or a monitor's \"updated\" feed entry records only what changed, too.",
+  "A maintenance event's or a monitor's \"updated\" feed entry records only what changed, too.",
   "A maintenance event in a state of your own before Ongoing starts at its time, and is listed as coming up.",
   "A maintenance event in a state of your own after Ongoing counts as in progress everywhere.",
   "Saving a secret back as it is changes nothing.",
@@ -374,10 +409,13 @@ const PROSE_LEADS: Array<string> = [
   "OneUptime AI fixes with any runbook, or only the ones a rule allows, and a rule picks its Runner.",
   "Live updates end with the sign-in that opened them, and ask what every request asks.",
   "Turning a project's SSO provider off, or deleting it, ends the sign-ins it gave.",
-  "Global and status page SSO providers end their sign-ins the same way, and turning on Require SSO for Login needs a provider.",
+  "Global and status page SSO providers end their sign-ins the same way, and turning on Require SSO to Sign In needs a provider.",
   "Creating a project follows the SSO rules too, and changes that let people sign in reach every app server at once.",
-  "Saving Require SSO for Login on again is checked as turning it on is.",
+  "Saving Require SSO to Sign In on again is checked as turning it on is.",
   "The sign-in page offers an emailed sign-in link, even with no working mail server.",
+  "The master API key is stored hashed, and shown only when it is made.",
+  "A project's API keys are stored hashed, and each is shown only when it is made.",
+  "The keys presented to OneUptime are encrypted, and SCIM bearer tokens are stored hashed and shown only when they are made.",
   "A record you may not read can no longer be changed or deleted, and a change by ID that reaches nothing says so.",
   "A record read through another one is created only under a record its creator may read.",
   "Owned",
@@ -431,6 +469,27 @@ const PROSE_LEADS: Array<string> = [
   "A team's permission limited to labels is limited to them again, whatever scope it is stored with.",
   "Deleting a label removes the permissions limited to it alone.",
   "A private incident, alert or episode is changed only through the teams that own it.",
+  "What is done about a private record follows its owners too, and workflows don't act on private records.",
+  "Runbook runs and fixes go with their incident or alert, and other records show a private one only to those who may read it.",
+  "OneUptime AI's code work about a private incident or alert follows its owners too.",
+  "Code work that carries a private incident or alert follows its owners too.",
+  "Production reviews, pull requests from chats and the fix panels follow private records too.",
+  "Webhook addresses and SNMP credentials are stored encrypted, and logs keep a webhook's address by its host.",
+  "From the release after 16.0.0, webhook addresses and SNMP credentials are encrypted a day after the upgrade, so a server of 15 keeps using them while it rolls out.",
+  "A new on-call rule made through the API or with Terraform starts on Key updates only.",
+  "The background check of Incoming Request monitors reads only the request as it came.",
+  // Other changes in 18.
+  "A synthetic monitor's browser reaches a private address only on a probe that allows it, and never loopback, link-local or cloud metadata addresses.",
+  "Creating a runbook with steps that run takes the permission to change a runbook's steps.",
+  "OpenID Connect sign-in refuses an email address the identity provider says it has not verified.",
+  "Workflows that run with the default permissions no longer change runbook variables, monitor secrets, BI tool connections or threat intel feeds.",
+  "Only those who may write a runbook's steps that run set a code repository's commands or pick its Runner, and only those who may read a Runner's key choose one.",
+  "A private image pasted into a record opens only for the person who added it and the people who may read a record that shows it.",
+  "From the release after 18.1.0, an image pasted while the upgrade rolls out opens for the people who may read its record a day later.",
+  // Other changes in 17.
+  "Rows that share a number are read in the order of their IDs, and a gap in the numbers changes nothing.",
+  "A recurring maintenance template keeps its events' time of day when the clocks change, and a monthly one keeps its day of the month.",
+  "Network sites have owners, and the `Owned` scope narrows them.",
   "re-open each IPv6 Ping, Port and SSL monitor after the upgrade and save it again",
   "Upgrade the OneUptime server before the chart.",
   "Mirror the image, or opt out, if your upgrades wait.",
@@ -469,7 +528,6 @@ const PROSE_LEADS: Array<string> = [
   "You installed Runbook Agents on your hosts:",
   "one security-relevant step",
   "API keys that were granted agent permissions directly:",
-  "team",
   "Runbook Agent containers you have not redeployed yet keep heartbeating and executing Bash and JavaScript steps",
   "SSH and Kubernetes steps (new in v12) fail on old agents.",
   "before",
@@ -539,8 +597,8 @@ const SERVER_MESSAGES: Array<string> = [
  * of every docs language name them (EnterpriseEditionDocs).
  */
 const QUOTED_SETTING_NAMES: Array<string> = [
-  "Require SSO for login",
-  "Require SSO for Login",
+  "Require SSO to sign in",
+  "Require SSO to Sign In",
 ];
 
 const PATH_SEPARATOR: RegExp = / (?:→|>) /;
@@ -701,15 +759,21 @@ function drawnSegments(language: string, english: string): Array<string> {
 
 /*
  * A path drawn in a translation: its segments in order, in one bold span or
- * one span a segment, joined by "→" or ">".
+ * one span a segment, joined by "→" or ">", and in a language read from the
+ * right by "←" as well, which a Persian page writes beside a Persian
+ * segment (#7611).
  */
-function pathPattern(segments: Array<string>): RegExp {
+function pathPattern(language: string, segments: Array<string>): RegExp {
+  const arrow: string = isRightToLeftLanguage(language)
+    ? "(?:→|←|>)"
+    : "(?:→|>)";
+
   return new RegExp(
     `\\*\\*${segments
       .map((segment: string): string => {
         return escapeRegExp(segment);
       })
-      .join("(?:\\*\\* | )(?:→|>)(?: \\*\\*| )")}\\*\\*`,
+      .join(`(?:\\*\\* | )${arrow}(?: \\*\\*| )`)}\\*\\*`,
   );
 }
 
@@ -949,15 +1013,26 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("draw the Admin Dashboard's English names as it draws them", () => {
-    // "This installation" is no key of any Admin Dashboard locale.
-    for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+  it("name the edition label's card as the Admin Dashboard draws it, the Dashboard's word", () => {
+    expect(isDashboardLabel(EDITION_LABEL_CARD)).toBe(true);
+    expect(drawnLabels()).toContain(EDITION_LABEL_CARD);
+
+    for (const language of LANGUAGES) {
+      const drawn: string | null = localeValue(
+        adminLocale(language),
+        EDITION_LABEL_CARD,
+      );
+
       expect({
         language,
-        key: localeValue(adminLocale(language), "This installation"),
-      }).toEqual({ language, key: null });
+        worded: drawn !== null && drawn !== EDITION_LABEL_CARD,
+        asTheDashboard:
+          drawn === localeValue(dashboardLocale(language), EDITION_LABEL_CARD),
+      }).toEqual({ language, worded: true, asTheDashboard: true });
     }
+  });
 
+  it("draw the Admin Dashboard's English names as it draws them", () => {
     // Its translated sentences keep the Health dashboards and the Query Console.
     for (const language of LANGUAGES) {
       const sentence: string =
@@ -1288,56 +1363,67 @@ describe.each(LANGUAGES)("the %s upgrade guide", (language: string) => {
   });
 
   /*
-   * Every note of "Other changes in 14", in the English order: the same
-   * code, the same pages linked and the same numbers, note by note, so no
-   * note is dropped, merged or cut short.
+   * Every note of "Other changes in 14", "Other changes in 15", "Other
+   * changes in 16", "Other changes in 17" and "Other changes in 18", in the
+   * English order: the same code, the same pages linked and the same
+   * numbers, note by note, so no note is dropped, merged or cut short.
    */
-  it("carries every note of the 13 → 14 changes, in order, with its code, links and numbers", () => {
-    const source: Array<string> = otherChangesItems("en");
-    const translated: Array<string> = otherChangesItems(language);
+  it.each([
+    [13, 14],
+    [14, 15],
+    [15, 16],
+    [16, 17],
+    [17, 18],
+  ])(
+    "carries every note of the %i → %i changes, in order, with its code, links and numbers",
+    (_from: number, to: number) => {
+      const source: Array<string> = otherChangesItems("en", to);
+      const translated: Array<string> = otherChangesItems(language, to);
 
-    expect(translated.length).toBe(source.length);
+      expect(translated.length).toBe(source.length);
 
-    const problems: Array<string> = [];
+      const problems: Array<string> = [];
 
-    source.forEach((wrapped: string, index: number) => {
-      // A note wraps in English: a code span or a link may span two lines.
-      const note: string = unwrapped(wrapped);
-      const other: string = unwrapped(translated[index] || "");
-      const missingCode: Array<string> = missingFrom(
-        inlineCode(note),
-        inlineCode(other),
-      );
-      const extraCode: Array<string> = missingFrom(
-        inlineCode(other),
-        inlineCode(note),
-      );
-      const missingNumbers: Array<string> = missingFrom(
-        statedNumbers(note),
-        statedNumbers(other),
-      );
-
-      if (missingCode.length > 0 || extraCode.length > 0) {
-        problems.push(
-          `note ${index}: code missing ${JSON.stringify(missingCode)}, extra ${JSON.stringify(extraCode)}`,
+      source.forEach((wrapped: string, index: number) => {
+        // A note wraps in English: a code span or a link may span two lines.
+        const note: string = unwrapped(wrapped);
+        const other: string = unwrapped(translated[index] || "");
+        const missingCode: Array<string> = missingFrom(
+          inlineCode(note),
+          inlineCode(other),
         );
-      }
-
-      if (
-        JSON.stringify(linkedPages(note)) !== JSON.stringify(linkedPages(other))
-      ) {
-        problems.push(`note ${index}: links ${linkedPages(other).join(" ")}`);
-      }
-
-      if (missingNumbers.length > 0) {
-        problems.push(
-          `note ${index}: numbers missing ${JSON.stringify(missingNumbers)}`,
+        const extraCode: Array<string> = missingFrom(
+          inlineCode(other),
+          inlineCode(note),
         );
-      }
-    });
+        const missingNumbers: Array<string> = missingFrom(
+          statedNumbers(note),
+          statedNumbers(other),
+        );
 
-    expect(problems).toEqual([]);
-  });
+        if (missingCode.length > 0 || extraCode.length > 0) {
+          problems.push(
+            `note ${index}: code missing ${JSON.stringify(missingCode)}, extra ${JSON.stringify(extraCode)}`,
+          );
+        }
+
+        if (
+          JSON.stringify(linkedPages(note)) !==
+          JSON.stringify(linkedPages(other))
+        ) {
+          problems.push(`note ${index}: links ${linkedPages(other).join(" ")}`);
+        }
+
+        if (missingNumbers.length > 0) {
+          problems.push(
+            `note ${index}: numbers missing ${JSON.stringify(missingNumbers)}`,
+          );
+        }
+      });
+
+      expect(problems).toEqual([]);
+    },
+  );
 
   it("writes its cards with an ASCII ': ' after the link, to the English cards' pages", () => {
     const translated: Array<string> = cardLines(translatedPage(language));
@@ -1498,7 +1584,7 @@ describe.each(LANGUAGES)("the %s upgrade guide", (language: string) => {
         return drawnSegments(language, path_);
       })
       .filter((segments: Array<string>): boolean => {
-        return !pathPattern(segments).test(translated);
+        return !pathPattern(language, segments).test(translated);
       })
       .map((segments: Array<string>): string => {
         return segments.join(" > ");
@@ -1590,11 +1676,20 @@ describe("the helpers, on this page's shapes", () => {
   });
 
   it("draw a path in one span or a span a segment, joined by → or >", () => {
-    const pattern: RegExp = pathPattern(["Runbooks", "Runbook-Agents"]);
+    const pattern: RegExp = pathPattern("de", ["Runbooks", "Runbook-Agents"]);
 
     expect(pattern.test("**Runbooks → Runbook-Agents**")).toBe(true);
     expect(pattern.test("**Runbooks** > **Runbook-Agents**")).toBe(true);
     expect(pattern.test("**Runbook-Agents → Runbooks**")).toBe(false);
+    // A page read from the left writes no "←" (#7611).
+    expect(pattern.test("**Runbooks ← Runbook-Agents**")).toBe(false);
+
+    // A Persian page writes "←" beside a Persian segment, or ">".
+    const persian: RegExp = pathPattern("fa", ["تنظیمات", "هوش مصنوعی"]);
+
+    expect(persian.test("**تنظیمات ← هوش مصنوعی**")).toBe(true);
+    expect(persian.test("**تنظیمات** > **هوش مصنوعی**")).toBe(true);
+    expect(persian.test("**هوش مصنوعی ← تنظیمات**")).toBe(false);
   });
 
   it("fill a Mark as button from the language's template and state", () => {

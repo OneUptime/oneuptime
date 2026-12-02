@@ -1,7 +1,14 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
+import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
@@ -24,6 +31,7 @@ import ProbeCapability, {
   ProbeCapabilityUtil,
 } from "Common/Types/Probe/ProbeCapability";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -34,31 +42,153 @@ import logger from "Common/Server/Utils/Logger";
 
 const router: ExpressRouter = Express.getRouter();
 
+export const MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE: number = 100;
+export const NETWORK_DEVICE_INGEST_RETRY_AFTER_SECONDS: number = 5;
+export const NETWORK_DEVICE_INGEST_QUEUE_UNAVAILABLE_MESSAGE: string =
+  "OneUptime's monitoring queue is temporarily unavailable. Retry this network device poll report shortly.";
+
 /*
- * How many devices one fetch hands to a probe, and therefore the CEILING on
- * how fast a probe's fleet can be polled: the probe fetches once a minute,
- * so a probe can never poll faster than this many devices per minute
- * however short the devices' configured intervals are.
+ * Backpressure answer when Redis/BullMQ cannot accept a batched device poll
+ * report: 503 with Retry-After so the probe backs off with jitter and retries
+ * instead of silently losing poll results behind a premature HTTP 200 (#11922).
+ */
+function sendQueueUnavailableResponse(
+  req: ExpressRequest,
+  res: ExpressResponse,
+): void {
+  if (typeof res.setHeader === "function") {
+    res.setHeader(
+      "Retry-After",
+      String(NETWORK_DEVICE_INGEST_RETRY_AFTER_SECONDS),
+    );
+  }
+
+  return Response.sendErrorResponse(
+    req,
+    res,
+    new ServiceUnavailableException(
+      NETWORK_DEVICE_INGEST_QUEUE_UNAVAILABLE_MESSAGE,
+    ),
+  );
+}
+
+/*
+ * Validates one device poll report and stamps the authenticated probeId onto
+ * it (never trusting a body-supplied probeId). Used by both the single-device
+ * and batched ingest endpoints so both enforce the exact same wire contract.
+ */
+function parseWalkRequestBody(data: {
+  probeId: ObjectID;
+  rawReport: JSONObject;
+  defaultProbeCapabilities: Array<string>;
+}): { walkRequestBody: JSONObject } | { errorMessage: string } {
+  const networkDeviceId: unknown = data.rawReport["networkDeviceId"];
+
+  if (typeof networkDeviceId !== "string" || !networkDeviceId) {
+    return {
+      errorMessage: getUnreadableProbeReport({
+        report: "a network device's poll",
+        problem: "networkDeviceId is missing",
+      }),
+    };
+  }
+
+  const rawSnmpResponse: unknown = data.rawReport["snmpResponse"];
+  const snmpResponse: JSONObject | undefined =
+    rawSnmpResponse &&
+    typeof rawSnmpResponse === "object" &&
+    !Array.isArray(rawSnmpResponse)
+      ? (rawSnmpResponse as JSONObject)
+      : undefined;
+  const isOnline: unknown = data.rawReport["isOnline"];
+
+  if (!snmpResponse && typeof isOnline !== "boolean") {
+    return {
+      errorMessage: getUnreadableProbeReport({
+        report: "a network device's poll",
+        problem: "it has neither snmpResponse nor isOnline",
+      }),
+    };
+  }
+
+  const pollMode: unknown = data.rawReport["pollMode"];
+  const rawPingResponse: unknown = data.rawReport["pingResponse"];
+  const pingResponse: JSONObject | undefined =
+    rawPingResponse &&
+    typeof rawPingResponse === "object" &&
+    !Array.isArray(rawPingResponse)
+      ? (rawPingResponse as JSONObject)
+      : undefined;
+  const monitoredAt: unknown = data.rawReport["monitoredAt"];
+  const probeCapabilities: Array<string> =
+    data.rawReport["probeCapabilities"] !== undefined
+      ? ProbeCapabilityUtil.parse(data.rawReport["probeCapabilities"])
+      : data.defaultProbeCapabilities;
+
+  return {
+    walkRequestBody: {
+      probeId: data.probeId.toString(),
+      networkDeviceId: networkDeviceId,
+      isOnline: typeof isOnline === "boolean" ? isOnline : undefined,
+      pollMode: typeof pollMode === "string" ? pollMode : undefined,
+      pingResponse: pingResponse,
+      snmpResponse: snmpResponse,
+      probeCapabilities: probeCapabilities,
+      monitoredAt:
+        typeof monitoredAt === "string" && monitoredAt
+          ? monitoredAt
+          : undefined,
+    },
+  };
+}
+
+/*
+ * The most devices one fetch hands to a probe.
  *
- * That ceiling used to be 50, silently. A probe with 980 devices could
- * therefore only get all the way round its fleet every ~20 minutes — long
- * enough that a large share of a perfectly healthy fleet was always outside
- * the freshness window the UI called "up", which is how devices answering
- * SNMP fine came to be listed as Down (issue #3220). Reachability no longer
- * depends on poll recency, so a bound here can no longer manufacture an
- * outage, but it still throttles how current the data is — so the default
- * is sized for a real fleet and operators can raise it.
+ * A probe of this release asks for as many as it has room to poll - up to
+ * its PROBE_NETWORK_DEVICE_POLL_CONCURRENCY - and asks again while the
+ * batch it is handed is full (Probe's Jobs/NetworkDevice/FetchList, issue
+ * #9499), so for it this bounds only the work of one request.
  *
- * Raise it together with PROBE_NETWORK_DEVICE_POLL_CONCURRENCY on the probe:
- * claiming advances nextPollAt whether or not the walk actually happens, so
- * handing a probe more devices than it can walk inside a cycle does not
- * poll them sooner, it skips them.
+ * A probe from before #9499 sends no limit and fetches once a minute, so
+ * for it this is still the CEILING on how fast its fleet can be polled: it
+ * can never poll faster than this many devices a minute, however short the
+ * devices' intervals are. That ceiling used to be 50, silently. A probe
+ * with 980 devices could therefore only get all the way round its fleet
+ * every ~20 minutes — long enough that a large share of a perfectly healthy
+ * fleet was always outside the freshness window the UI called "up", which
+ * is how devices answering SNMP fine came to be listed as Down (issue
+ * #3220). Reachability no longer depends on poll recency, so a bound here
+ * can no longer manufacture an outage, but it still throttles how current
+ * an older probe's data is — so the default is sized for a real fleet and
+ * operators can raise it.
  */
 const DEVICE_POLL_FETCH_LIMIT: number = NumberUtil.parseNumberWithDefault({
   value: process.env["NETWORK_DEVICE_POLL_FETCH_LIMIT"],
   defaultValue: 250,
   min: 1,
 });
+
+/*
+ * How many devices this request may be handed: what the probe asked for
+ * (the room it has to poll them), never more than DEVICE_POLL_FETCH_LIMIT.
+ * A probe from before #9499 asks for nothing, and is handed up to
+ * DEVICE_POLL_FETCH_LIMIT, as it always was; so is one whose limit is not a
+ * whole number of at least one.
+ */
+export const getDevicePollRequestLimit: (requested: unknown) => number = (
+  requested: unknown,
+): number => {
+  if (
+    typeof requested !== "number" ||
+    !Number.isFinite(requested) ||
+    requested < 1
+  ) {
+    return DEVICE_POLL_FETCH_LIMIT;
+  }
+
+  return Math.min(Math.floor(requested), DEVICE_POLL_FETCH_LIMIT);
+};
 
 /*
  * The capability a probe advertises (in `probeCapabilities` on its list
@@ -95,8 +225,18 @@ const NETWORK_DEVICE_PING_CAPABILITY: string =
  * such a probe those devices are dropped from the batch (with one warning
  * per batch) and stay Pending until the probe is upgraded.
  *
- * Claiming is atomic (FOR UPDATE SKIP LOCKED) and advances nextPollAt by
- * the device's own polling interval.
+ * Claiming is one self-committing statement (FOR NO KEY UPDATE SKIP
+ * LOCKED, see NetworkDeviceService.claimDevicesForPolling) that advances
+ * nextPollAt by the device's own polling interval, so no device stays
+ * locked past it and the writes of its last poll's results never wait.
+ *
+ * How many: the `limit` in the body - the room the probe has to poll them -
+ * up to DEVICE_POLL_FETCH_LIMIT (getDevicePollRequestLimit). The answer
+ * says `isFullBatch` when the claim filled that limit, so more devices may
+ * be due and the probe asks again (issue #9499): judged on what was
+ * claimed, not on what is handed out, since a claimed device can be kept
+ * back below. A probe from before #9499 sends no limit and reads no
+ * isFullBatch; it is handed up to DEVICE_POLL_FETCH_LIMIT once a minute.
  *
  * This is how devices get polled — monitors play no part in it. Network
  * Device monitors are evaluated server-side when the poll results come
@@ -105,6 +245,15 @@ const NETWORK_DEVICE_PING_CAPABILITY: string =
 router.post(
   "/probe/network-device/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  /*
+   * Under the probe scheduling limit; a refused request claims nothing and
+   * is answered busy (ProbeSchedulingMiddleware): devices stay due.
+   */
+  ProbeSchedulingMiddleware.limit(
+    (req: ExpressRequest, res: ExpressResponse): void => {
+      return Response.sendJsonObjectResponse(req, res, { devices: [] });
+    },
+  ),
   async (
     req: ProbeExpressRequest,
     res: ExpressResponse,
@@ -118,18 +267,31 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
+
+      /*
+       * Whether this probe asks again while devices are due (#9499): it
+       * says how many it has room for. One that does not is from before.
+       */
+      const asksAgainWhileDue: boolean = typeof req.body["limit"] === "number";
+      const limit: number = getDevicePollRequestLimit(req.body["limit"]);
 
       const claimedDeviceIds: Array<ObjectID> =
         await NetworkDeviceService.claimDevicesForPolling({
           probeId: probeId,
-          limit: DEVICE_POLL_FETCH_LIMIT,
+          limit: limit,
         });
 
+      // More may be due: the claim filled the batch.
+      const isFullBatch: boolean = claimedDeviceIds.length >= limit;
+
       if (claimedDeviceIds.length === 0) {
-        return Response.sendJsonObjectResponse(req, res, { devices: [] });
+        return Response.sendJsonObjectResponse(req, res, {
+          devices: [],
+          isFullBatch: false,
+        });
       }
 
       const devices: Array<NetworkDevice> = await NetworkDeviceService.findBy({
@@ -176,6 +338,18 @@ router.post(
       const probeSupportsPing: boolean =
         Array.isArray(probeCapabilities) &&
         probeCapabilities.includes(NETWORK_DEVICE_PING_CAPABILITY);
+
+      /*
+       * Whether this probe polls in the SNMPv3 context a device names. An
+       * older one ignores it and polls the agent's default context - on a
+       * Brocade chassis another logical switch altogether, whose ports
+       * would be stored as this one's - so a device that names a context is
+       * only pinged by it, until the probe is updated.
+       */
+      const probeSupportsV3Context: boolean = ProbeCapabilityUtil.has(
+        ProbeCapabilityUtil.parse(probeCapabilities),
+        ProbeCapability.SnmpV3Context,
+      );
 
       /*
        * This is where an OID Collection Template becomes real. Nothing is
@@ -271,6 +445,7 @@ router.post(
       const devicePollConfigs: Array<JSONObject> = [];
       let pingModeDevicesWithheld: number = 0;
       let credentialLookupDevicesSkipped: number = 0;
+      let contextDevicesNotWalked: number = 0;
 
       for (const device of devices) {
         if (!device.id || !device.hostname) {
@@ -294,7 +469,20 @@ router.post(
           continue;
         }
 
-        const pollMode: NetworkDevicePollMode = resolved.pollMode;
+        let pollMode: NetworkDevicePollMode = resolved.pollMode;
+
+        // A device in an SNMPv3 context, on a probe that would ignore it.
+        if (
+          pollMode === "snmp" &&
+          !probeSupportsV3Context &&
+          NetworkDeviceHydrationUtil.getSnmpV3ContextName({
+            snmpVersion: resolved.carrier.snmpVersion,
+            snmpV3ContextName: device.snmpV3ContextName,
+          })
+        ) {
+          contextDevicesNotWalked++;
+          pollMode = "ping";
+        }
 
         if (pollMode === "ping") {
           /*
@@ -440,6 +628,8 @@ router.post(
             oids: oids,
             monitorInterfaces: monitorInterfaces,
             tables: SnmpTableListUtil.toWalkRequests(effectiveTables.tables),
+            // So is which context on the agent: a logical switch, say.
+            snmpV3ContextName: device.snmpV3ContextName,
           }) as unknown as JSONObject,
         });
       }
@@ -447,6 +637,12 @@ router.post(
       if (credentialLookupDevicesSkipped > 0) {
         logger.warn(
           `Probe ${probeId.toString()}: ${credentialLookupDevicesSkipped} network device(s) in this batch use an SNMP Credential Profile that could not be read this cycle, so they were not handed out. Polling them without their credentials would report them as failing their walk. They are polled again next interval.`,
+        );
+      }
+
+      if (contextDevicesNotWalked > 0) {
+        logger.warn(
+          `Probe ${probeId.toString()} does not advertise the "${ProbeCapability.SnmpV3Context}" capability, so ${contextDevicesNotWalked} network device(s) polled in an SNMPv3 context in this batch were only pinged, not walked: an older probe would poll the agent's default context instead, which on a Brocade chassis is another logical switch. Update the probe to the latest version.`,
         );
       }
 
@@ -461,19 +657,23 @@ router.post(
       );
 
       /*
-       * A full batch means the cap, not the devices' own intervals, is
-       * deciding how often this fleet gets polled — the condition that used
-       * to be invisible while it quietly stretched a 5-minute interval into
-       * a 20-minute one. Say so, and name the knob.
+       * A full batch to a probe from before #9499, which asks once a
+       * minute, means the cap, not the devices' own intervals, is deciding
+       * how often its fleet gets polled — the condition that used to be
+       * invisible while it quietly stretched a 5-minute interval into a
+       * 20-minute one. Say so, and name the way out. A probe that asks
+       * again is handed full batches as a matter of course while it
+       * catches up: nothing to say.
        */
-      if (claimedDeviceIds.length >= DEVICE_POLL_FETCH_LIMIT) {
+      if (!asksAgainWhileDue && isFullBatch) {
         logger.warn(
-          `Probe ${probeId.toString()} claimed a full batch of ${DEVICE_POLL_FETCH_LIMIT} network device(s): more devices are due than one fetch can hand out, so this fleet is polling slower than its configured intervals. Raise NETWORK_DEVICE_POLL_FETCH_LIMIT (and the probe's PROBE_NETWORK_DEVICE_POLL_CONCURRENCY to match), or spread the devices across more probes.`,
+          `Probe ${probeId.toString()} claimed a full batch of ${limit} network device(s) and asks for devices only once a minute: more devices are due than one fetch can hand out, so this fleet is polling slower than its configured intervals. Update the probe: one of this release asks again while devices are due, polling up to its PROBE_NETWORK_DEVICE_POLL_CONCURRENCY at once. Or raise NETWORK_DEVICE_POLL_FETCH_LIMIT, or spread the devices across more probes.`,
         );
       }
 
       return Response.sendJsonObjectResponse(req, res, {
         devices: devicePollConfigs,
+        isFullBatch: isFullBatch,
       });
     } catch (err) {
       return next(err);
@@ -508,6 +708,12 @@ router.post(
     next: NextFunction,
   ): Promise<void> => {
     try {
+      /*
+       * The moment OneUptime received this poll, before any queueing: a page
+       * its evaluation starts is timed from it (OnCallPageTiming).
+       */
+      const receivedAt: Date = OneUptimeDate.getCurrentDate();
+
       const probeId: ObjectID | undefined =
         (req as ProbeExpressRequest).probe?.id || undefined;
 
@@ -515,39 +721,26 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
-      const networkDeviceId: string | undefined = req.body[
-        "networkDeviceId"
-      ] as string | undefined;
+      const parsed: { walkRequestBody: JSONObject } | { errorMessage: string } =
+        parseWalkRequestBody({
+          probeId: probeId,
+          rawReport: req.body as JSONObject,
+          defaultProbeCapabilities: ProbeCapabilityUtil.parse(
+            req.body["probeCapabilities"],
+          ),
+        });
 
-      if (!networkDeviceId) {
+      if ("errorMessage" in parsed) {
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("networkDeviceId not found"),
+          new BadDataException(parsed.errorMessage),
         );
       }
-
-      const snmpResponse: JSONObject | undefined = req.body["snmpResponse"] as
-        | JSONObject
-        | undefined;
-      const isOnline: unknown = req.body["isOnline"];
-
-      if (!snmpResponse && typeof isOnline !== "boolean") {
-        return Response.sendErrorResponse(
-          req,
-          res,
-          new BadDataException("Neither snmpResponse nor isOnline found"),
-        );
-      }
-
-      const pollMode: unknown = req.body["pollMode"];
-      const pingResponse: JSONObject | undefined = req.body["pingResponse"] as
-        | JSONObject
-        | undefined;
 
       /*
        * probeId comes from the authenticated request — never from the
@@ -558,20 +751,141 @@ router.post(
        */
       await TelemetryQueueService.addNetworkDeviceWalkJob({
         walkRequestBody: {
+          ...parsed.walkRequestBody,
           probeId: probeId.toString(),
-          networkDeviceId: networkDeviceId,
-          isOnline: typeof isOnline === "boolean" ? isOnline : undefined,
-          pollMode: typeof pollMode === "string" ? pollMode : undefined,
-          pingResponse: pingResponse || undefined,
-          snmpResponse: snmpResponse || undefined,
-          probeCapabilities: ProbeCapabilityUtil.parse(
-            req.body["probeCapabilities"],
-          ),
-          monitoredAt: (req.body["monitoredAt"] as string) || undefined,
         },
+        receivedAt: receivedAt,
       });
 
       return Response.sendJsonObjectResponse(req, res, { result: "ok" });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Batched device poll results from one authenticated probe (#11922).
+ * Reduces HTTP, auth, Redis latest-store, and BullMQ enqueue overhead by
+ * 25x-100x while preserving per-probe identity binding, per-device coalescing
+ * in NetworkDevicePollLatestStore, and await-before-200 backpressure (HTTP
+ * 503 with Retry-After on queue unavailability).
+ */
+router.post(
+  "/probe/network-device/response/ingest-batch",
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ProbeExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      /*
+       * Read receipt time before validation or queueing so on-call page timing
+       * reflects when OneUptime received the batch (#6647).
+       */
+      const receivedAt: Date = OneUptimeDate.getCurrentDate();
+
+      const probeId: ObjectID | undefined =
+        (req as ProbeExpressRequest).probe?.id || undefined;
+
+      if (!probeId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
+        );
+      }
+
+      const rawResponses: unknown = req.body?.["responses"];
+
+      if (!Array.isArray(rawResponses)) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a batch of network device polls",
+              problem: "responses must be an array",
+            }),
+          ),
+        );
+      }
+
+      if (rawResponses.length === 0) {
+        return Response.sendJsonObjectResponse(req, res, {
+          result: "ok",
+          accepted: 0,
+        });
+      }
+
+      if (rawResponses.length > MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            `A network device poll response batch may contain at most ${MAX_NETWORK_DEVICE_RESPONSE_BATCH_SIZE} items.`,
+          ),
+        );
+      }
+
+      const defaultProbeCapabilities: Array<string> = ProbeCapabilityUtil.parse(
+        req.body["probeCapabilities"],
+      );
+      const walkRequestBodies: Array<JSONObject> = [];
+
+      for (const item of rawResponses) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              getUnreadableProbeReport({
+                report: "a batch of network device polls",
+                problem: "each item in responses must be an object",
+              }),
+            ),
+          );
+        }
+
+        const parsed:
+          | { walkRequestBody: JSONObject }
+          | { errorMessage: string } = parseWalkRequestBody({
+          probeId: probeId,
+          rawReport: item as JSONObject,
+          defaultProbeCapabilities: defaultProbeCapabilities,
+        });
+
+        if ("errorMessage" in parsed) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(parsed.errorMessage),
+          );
+        }
+
+        walkRequestBodies.push(parsed.walkRequestBody);
+      }
+
+      // Enqueue BEFORE answering HTTP 200 so queue saturation triggers 503 backpressure.
+      try {
+        await TelemetryQueueService.addNetworkDeviceWalkJobBatch({
+          probeId: probeId,
+          walkRequestBodies: walkRequestBodies,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue network device poll batch (${walkRequestBodies.length} items) from probe ${probeId.toString()}; returning 503 for retry.`,
+        );
+        logger.error(enqueueErr);
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        result: "ok",
+        accepted: walkRequestBodies.length,
+      });
     } catch (err) {
       return next(err);
     }

@@ -85,7 +85,7 @@ provider "oneuptime" {
 
 इन पेजों पर सीक्रेट कभी नहीं दिखाए जाते। जब कॉन्फ़िगरेशन को किसी सीक्रेट की ज़रूरत होती है (उदाहरण के लिए किसी मॉनिटर का `Authorization` हेडर), तो वह उसे `sensitive` चिह्नित Terraform वेरिएबल से पढ़ता है। जिन सीक्रेट की ज़रूरत नहीं है, वे छोड़ दिए जाते हैं, और Terraform उन्हें OneUptime में जैसे हैं वैसे ही रहने देता है।
 
-उसी सेक्शन में संसाधन के लिए `curl` कमांड वाला एक **API** पेज है, वही अनुरोध `oneuptime` कमांड के रूप में देने वाला एक **CLI** पेज है, और एक **AI सहायक** पेज, जो Claude, GitHub Copilot या Cursor को [MCP सर्वर](/docs/ai/mcp-server) से जोड़ता है।
+उसी सेक्शन में संसाधन को [Crossplane प्रोवाइडर](/docs/crossplane/index) के मैनिफ़ेस्ट के रूप में दिखाने वाला एक **Crossplane** पेज है, संसाधन के लिए `curl` कमांड वाला एक **API** पेज है, वही अनुरोध `oneuptime` कमांड के रूप में देने वाला एक **CLI** पेज है, और एक **AI सहायक** पेज, जो Claude, GitHub Copilot या Cursor को [MCP सर्वर](/docs/ai/mcp-server) से जोड़ता है।
 
 ## आप क्या प्रबंधित कर सकते हैं
 
@@ -104,7 +104,7 @@ OneUptime API से जिस भी तरह का रिकॉर्ड ब
 | `oneuptime_on_call_policy`, `oneuptime_escalation_rule` | एक ऑन-कॉल नीति, और वे नियम जिन्हें वह क्रम से पेज करती है |
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | घटनाएँ, उनकी गंभीरताएँ और उनकी स्थितियाँ |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | अलर्ट, उनकी गंभीरताएँ और उनकी स्थितियाँ |
-| `oneuptime_scheduled_maintenance_event` | एक निर्धारित रखरखाव अवधि |
+| `oneuptime_scheduled_maintenance_event` | एक अनुसूचित रखरखाव अवधि |
 | `oneuptime_probe` | आपका अपना प्रोब, जो आपके नेटवर्क से जाँच करता है |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) हर संसाधन को उसके हर एट्रिब्यूट के साथ सूचीबद्ध करती है।

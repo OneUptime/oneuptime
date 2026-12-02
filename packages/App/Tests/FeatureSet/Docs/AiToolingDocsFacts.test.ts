@@ -170,6 +170,22 @@ function flat(text: string): string {
 }
 
 /*
+ * One `if` block of flattened source: from its opening to the end of the
+ * first statement that closes it ("); }").
+ */
+function branchOf(text: string, opening: string): string {
+  const start: number = text.indexOf(opening);
+
+  expect(start).toBeGreaterThanOrEqual(0);
+
+  const end: number = text.indexOf("); }", start);
+
+  expect(end).toBeGreaterThan(start);
+
+  return text.slice(start, end);
+}
+
+/*
  * A section of a page: from its heading to the next heading of the same
  * level or higher, without the heading line itself.
  */
@@ -383,11 +399,17 @@ describe("the Gemini CLI & GitHub Copilot page", () => {
     expect(middleware).toContain(
       "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
     );
-    expect(middleware).toContain(
-      "if (policy.isEnabled === false) { return Response.sendErrorResponse( req, res, new NotAuthorizedException(",
+    // Each branch may count the refusal first (issue #6378); its answer is what the page says.
+    expect(branchOf(middleware, "if (policy.isEnabled === false) {")).toContain(
+      "return Response.sendErrorResponse( req, res, new NotAuthorizedException(",
     );
-    expect(middleware).toContain(
-      "if (policy.expiresAt && policy.expiresAt.getTime() <= Date.now()) { return Response.sendErrorResponse( req, res, new NotAuthenticatedException(",
+    expect(
+      branchOf(
+        middleware,
+        "if (policy.expiresAt && policy.expiresAt.getTime() <= Date.now()) {",
+      ),
+    ).toContain(
+      "return Response.sendErrorResponse( req, res, new NotAuthenticatedException(",
     );
     expect(middleware).toContain(
       "`A browser ingestion key cannot be used for ${readableSurfaceName}. Use a server ingestion key.`",
@@ -685,7 +707,7 @@ describe("the AI Agent Circuit Breakers page", () => {
     for (const field of [
       "Span name contains",
       "Span Status",
-      "Filter by Telemetry Service",
+      "Filter by Service",
       "Filter by Attributes",
     ]) {
       expect(titles).toContain(field);
@@ -778,7 +800,27 @@ describe("the AI Agent Circuit Breakers page", () => {
       "URL",
       "Request Body",
       "Request Headers",
+      "Allow self-signed certificates",
+      "CA certificate",
+      "Retry Attempts",
+      "Retry Delay (ms)",
     ]);
+    /*
+     * A step's own certificate settings (#10440): folded under More fields
+     * and off unless set, so the endpoint's certificate is checked as ever
+     * and the page's steps leave them alone.
+     */
+    for (const argument of post.arguments.slice(3)) {
+      expect({ name: argument.name, isAdvanced: argument.isAdvanced }).toEqual({
+        name: argument.name,
+        isAdvanced: true,
+      });
+      expect({ name: argument.name, required: argument.required }).toEqual({
+        name: argument.name,
+        required: false,
+      });
+    }
+    expect(page).not.toContain("**Allow self-signed certificates**");
     expect(portTitles(post.outPorts)).toEqual(["Success", "Error"]);
     expect(post.outPorts[0]?.description).toContain("(2xx)");
     expect(page).toContain("Set its **URL** to your endpoint");
@@ -888,15 +930,21 @@ describe("the AI Agent Circuit Breakers page", () => {
     expect(page).toContain("type it again with **Update Content**");
   });
 
-  it("finds a run under Workflows → Logs → Runs", () => {
+  // Runs joined the menu's first section when its one-entry Logs section went (#9216).
+  it("finds a run under Workflows → Runs", () => {
     const menu: string = source("workflowSideMenu");
-    const logs: string = menu.slice(menu.indexOf('title: "Logs",'));
-
-    expect(logs.slice(0, 400)).toContain('title: "Runs",');
-    expect(page).toContain("The run appears under **Workflows → Logs → Runs**");
-    expect(page).toContain(
-      "Open the run under **Workflows → Logs → Runs** and the **API Post (JSON)** step",
+    const first: string = menu.slice(
+      menu.indexOf('title: "Workflows",'),
+      menu.indexOf('title: "Settings",'),
     );
+
+    expect(first).toContain('title: "Runs",');
+    expect(menu).not.toContain('title: "Logs",');
+    expect(page).toContain("The run appears under **Workflows → Runs**");
+    expect(page).toContain(
+      "Open the run under **Workflows → Runs** and the **API Post (JSON)** step",
+    );
+    expect(page).not.toContain("**Workflows → Logs → Runs**");
   });
 
   it("opens alerts by hand with the Alerts product's own Create Alert", () => {

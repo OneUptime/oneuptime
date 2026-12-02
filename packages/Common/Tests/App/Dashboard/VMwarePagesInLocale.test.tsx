@@ -37,6 +37,7 @@ import { VMwareHostReportState } from "../../../../App/FeatureSet/Dashboard/src/
 import VMwareResource from "../../../Models/DatabaseModels/VMwareResource";
 import { VMwareResourceKind } from "../../../Types/Monitor/MonitorStepVMwareMonitor";
 import Route from "../../../Types/API/Route";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * A vCenter's pages in every language the Dashboard ships - its Overview,
@@ -61,24 +62,7 @@ const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 const PROGRESS_DIR: string = path.resolve(DASHBOARD_SRC, "../i18n/Progress");
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 function readJson<T>(file: string): T {
   return JSON.parse(fs.readFileSync(file, "utf8")) as T;
@@ -230,6 +214,10 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "Memory at {{percent}}",
     "{{percent}} full",
     "{{amount}} of memory swapped by the host",
+    // Swapped memory is not swapping (#11157): which way it moves now.
+    "Host swapping memory out at {{rate}}",
+    "Reading swapped memory back at {{rate}}",
+    "{{amount}} swapped earlier, none swapping now",
     "{{amount}} of memory ballooned",
     "CPU ready {{percent}}",
     "Not enough memory to lose a host",
@@ -256,9 +244,21 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "{{count}} reporting no usage",
     "{{count}} off or in standby",
   ],
-  "Components/VMware/Part/VMwareVirtualMachineOverview.tsx": [
+  /*
+   * What needs attention on a part's page, read once for its Needs
+   * attention card and its hero's status (#9594).
+   */
+  "Pages/VMware/Utils/VMwarePartAttention.ts": [
+    "This host",
+    "What about this host and the VMs it runs is broken or needs a look.",
+    "This cluster",
+    "What in this cluster is broken or needs a look: the cluster, its hosts and the VMs on them.",
+    "This datastore",
+    "What about this datastore is broken or needs a look.",
     "This VM",
     "What about this virtual machine is broken or needs a look.",
+  ],
+  "Components/VMware/Part/VMwareVirtualMachineOverview.tsx": [
     "waits for a free CPU",
     "Open on this VM",
     "Unresolved incidents and alerts about this virtual machine, incidents first.",
@@ -271,8 +271,6 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "Last report",
   ],
   "Components/VMware/Part/VMwareDatastoreOverview.tsx": [
-    "This datastore",
-    "What about this datastore is broken or needs a look.",
     "Growth Forecast",
     "Full now",
     "Open on this datastore",
@@ -282,8 +280,6 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "What vCenter reports about this datastore.",
   ],
   "Components/VMware/Part/VMwareClusterOverview.tsx": [
-    "This cluster",
-    "What in this cluster is broken or needs a look: the cluster, its hosts and the VMs on them.",
     "Effective hosts",
     "Host failure",
     "Covered",
@@ -337,8 +333,6 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "vCenter stopped reporting this host",
   ],
   "Components/VMware/Host/VMwareHostOverviewTab.tsx": [
-    "This host",
-    "What about this host and the VMs it runs is broken or needs a look.",
     "As vCenter reports this host, over the selected time range",
     "Disk latency",
     "Slowest disk",
@@ -448,7 +442,7 @@ const PART_SENTENCES: Record<string, Array<string>> = {
     "Connected while vCenter reports the host's CPU and memory use, amber when something on it needs a look. Not responding when vCenter has lost contact with it; Powered off or In standby when someone or vSphere DPM turned it off; No usage reported when vCenter does not say which.",
     "Unhealthy when a host of the cluster is not responding; Degraded when hosts are not effective (often maintenance mode) or the cluster could not take the VMs of its largest host; Healthy otherwise.",
     "Running, Powered off or Template, inferred from whether the VM sent CPU data in the latest collection. Running turns amber or red, with why under it, while the host swaps, balloons or makes the VM wait for a CPU.",
-    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical alarm, a datastore more than 90% full, a VM the host swaps to disk), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while the vCenter is disconnected.",
+    "Unhealthy while something needs someone now (an ESXi host vCenter cannot reach, a critical alarm, a datastore more than 90% full, a VM the host swaps out now), Degraded while something needs a look. Needs attention lists each, the most urgent first; unknown while the vCenter is disconnected.",
     "Hosts in this cluster that vSphere can place VMs on (effective), out of all its hosts, from the latest report. A host in maintenance mode, not responding, powered off or in standby is not effective.",
     "CPU the cluster's running hosts use, against the CPU the cluster can give its VMs (effective), from their latest reports. Amber past 90%.",
     "Memory the cluster's running hosts use, against the memory the cluster can give its VMs (effective), from their latest reports. Amber past 90%.",

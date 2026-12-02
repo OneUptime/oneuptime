@@ -1,6 +1,7 @@
 import Label from "../../../../Models/DatabaseModels/Label";
 import ServiceLevelObjective from "../../../../Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "../../../../Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "../../../../Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import ServiceLevelObjectiveMonitorRule from "../../../../Models/DatabaseModels/ServiceLevelObjectiveMonitorRule";
 import {
   describeSloMonitorRuleCriteria,
@@ -19,10 +20,17 @@ import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { AIChatCitationTargetType } from "../../../../Types/AI/AIChatTypes";
 import ServiceLevelObjectiveService from "../../../Services/ServiceLevelObjectiveService";
 import ServiceLevelObjectiveBurnRateRuleService from "../../../Services/ServiceLevelObjectiveBurnRateRuleService";
+import ServiceLevelObjectiveErrorBudgetPolicyTierService from "../../../Services/ServiceLevelObjectiveErrorBudgetPolicyTierService";
+import {
+  formatSloPolicyTierThreshold,
+  isSameSloPolicyTier,
+  sortSloPolicyTiers,
+} from "../../../../Utils/Slo/SloErrorBudgetPolicy";
 import Query from "../../../Types/Database/Query";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
+import { getSloCardWords } from "./ReadCardWords";
 import {
   ObservabilityTool,
   ToolArgs,
@@ -30,6 +38,33 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  AI_READ_CARD_SLO_STATUSES,
+  AI_READ_CARD_VALUES,
+  AIActionSentenceValue,
+  AIActionTableCell,
+  aiActionSentence,
+  aiActionTerm,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_RECORD_TABLE_CELLS,
+  AI_READ_RECORD_TABLE_LINES,
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countFigure } from "./ReadTableWords";
+import {
+  SloRecommendedAlertSeverity,
+  SloRecommendedBurnRateRule,
+  getMissingSloRecommendedBurnRateRules,
+} from "../../../../Utils/Slo/SloRecommendedBurnRateRules";
+import {
+  formatRequestCount,
+  getBadRequestKind,
+  isEventSliType,
+} from "../../../../Utils/Slo/SloRequestSli";
+import SliType from "../../../../Types/ServiceLevelObjective/SliType";
 
 /*
  * Derived from the model ACL so the tool gate can never drift from RBAC.
@@ -55,7 +90,7 @@ const resolveReadPermissions: () => Array<Permission> =
  * lastEvaluatedAt and never recomputes them live, so the note below travels
  * with every non-empty result to keep the model honest about freshness.
  */
-const COMPLIANCE_NOTE: string =
+export const COMPLIANCE_NOTE: string =
   "Note: compliance figures (currentSliPercentage, errorBudgetRemaining*, currentBurnRate, sloStatus) are the platform's persisted values from the last worker evaluation (see lastEvaluatedAt) — not recomputed live. Rows without these fields have not been evaluated yet.\n";
 
 /*
@@ -67,25 +102,6 @@ const COMPLIANCE_NOTE: string =
 const ARCHIVED_NOTE: string =
   "Note: this SLO is archived — it is hidden from the SLO list and is no longer evaluated, so its compliance figures are frozen as of its last evaluation before it was archived (see archivedAt). Unarchive it in the dashboard to resume measuring.\n";
 
-/*
- * The one-word state a person sees in the SLO list, with the same precedence
- * the list's Status column uses: Archived, then Disabled, then the persisted
- * status. A disabled or archived SLO keeps its last status column, and
- * reporting that stale value would claim a live measurement that is not
- * happening.
- */
-function describeLifecycleStatus(slo: ServiceLevelObjective): string {
-  if (slo.isArchived === true) {
-    return "Archived";
-  }
-
-  if (slo.isEnabled === false) {
-    return "Disabled";
-  }
-
-  return slo.sloStatus || "";
-}
-
 function joinNames(items: Array<{ name?: string }> | undefined): string {
   return (items || [])
     .map((item: { name?: string }) => {
@@ -95,6 +111,59 @@ function joinNames(items: Array<{ name?: string }> | undefined): string {
       return value.length > 0;
     })
     .join(", ");
+}
+
+// A count from a decimal column, which can arrive as text; undefined if none.
+function toCount(
+  value: number | string | undefined | null,
+): number | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  const parsed: number = typeof value === "number" ? value : Number(value);
+
+  return Number.isFinite(parsed) ? Math.round(parsed) : undefined;
+}
+
+/*
+ * A request SLO's budget in words the assistant can repeat (#8441): "120 of
+ * 1,000 failed requests left", "50 slow requests over budget". Empty
+ * before the first evaluation.
+ */
+export function formatRequestBudgetForAssistant(data: {
+  sliType: SliType | string | undefined | null;
+  remaining: number | string | undefined | null;
+  total: number | string | undefined | null;
+}): string {
+  const remaining: number | undefined = toCount(data.remaining);
+
+  if (remaining === undefined) {
+    return "";
+  }
+
+  // A Metric SLO's events are whatever its metric counts (#8445).
+  const isMetric: boolean = data.sliType === SliType.Metric;
+  const kind: string = isMetric ? "bad" : getBadRequestKind(data.sliType);
+  const nounOf: (count: string) => string = (count: string): string => {
+    if (isMetric) {
+      return count === "1" ? "event" : "events";
+    }
+
+    return count === "1" ? "request" : "requests";
+  };
+
+  if (remaining < 0) {
+    const over: string = formatRequestCount(remaining);
+
+    return `${over} ${kind} ${nounOf(over)} over budget`;
+  }
+
+  const total: string = formatRequestCount(toCount(data.total) ?? 0);
+
+  return `${formatRequestCount(remaining)} of ${total} ${kind} ${nounOf(
+    total,
+  )} left`;
 }
 
 /*
@@ -118,12 +187,33 @@ function describeWindow(slo: ServiceLevelObjective): string {
   return `${SloWindowType.Rolling} ${slo.windowDays ?? 30}d`;
 }
 
-// Percentage formatting for widget fields only; LLM rows keep raw numbers.
-function formatPercent(value: number | undefined | null): string {
-  if (value === undefined || value === null) {
-    return "not evaluated yet";
-  }
-  return `${Math.round(value * 100) / 100}%`;
+/*
+ * An SLO's row's cells that are OneUptime's words (issue #7977): its window
+ * - "Calendar Month", "Rolling 30d", as describeWindow writes them - and
+ * its status, as the SLO list names it. A status the worker has not
+ * written yet is no cell of words.
+ */
+export function getSloTableCells(
+  slo: ServiceLevelObjective,
+): Record<string, AIActionTableCell> {
+  const status: unknown = slo.sloStatus;
+
+  return {
+    window:
+      slo.windowType === SloWindowType.CalendarMonth
+        ? aiActionTerm(AI_READ_CARD_VALUES.calendarMonth)
+        : aiActionSentence(AI_READ_RECORD_TABLE_CELLS.rollingWindow, {
+            days: countFigure(slo.windowDays ?? 30),
+          }),
+    ...(typeof status === "string" &&
+    Object.values(SloStatus).includes(status as SloStatus)
+      ? {
+          sloStatus: aiActionTerm(
+            AI_READ_CARD_SLO_STATUSES[status as SloStatus],
+          ),
+        }
+      : {}),
+  };
 }
 
 /*
@@ -177,7 +267,87 @@ const MONITOR_RULES_NOT_VISIBLE_NOTE: string =
 const BURN_RATE_RULES_NOT_VISIBLE_NOTE: string =
   "Note: this SLO's burn-rate rules are left out because the current user does not have permission to read SLO Burn Rate Rules (ReadServiceLevelObjectiveBurnRateRule). Do not conclude that the SLO has no burn-rate rules; say which permission is missing if the user asks about them.\n";
 
-const NOT_VISIBLE_WIDGET_VALUE: string = "not visible to you";
+const POLICY_TIERS_NOT_VISIBLE_NOTE: string =
+  "Note: this SLO's error budget policy tiers are left out because the current user does not have permission to read SLO Error Budget Policy Tiers (ReadServiceLevelObjectiveErrorBudgetPolicyTier). The SLO row still says which tier it is in. Do not conclude that the SLO has no error budget policy; say which permission is missing if the user asks about it.\n";
+
+/*
+ * How an SLO's error budget policy tiers are read: a tier applies while the
+ * budget left is at or below its threshold, the SLO is in the applying tier
+ * with the lowest threshold, and leaving one waits for a recovery margin.
+ * Travels with every result that has tiers in it, so the model explains a
+ * tier the way the product does.
+ */
+const POLICY_TIERS_NOTE: string =
+  "Note: errorBudgetPolicyTier rows are the SLO's error budget policy - what the team agreed to do as the budget runs down. A tier applies while the error budget left is at or below its threshold; the SLO is in the applying tier with the lowest threshold (currentErrorBudgetPolicyTier on the SLO row). It leaves a tier only once the budget is 5 points above its threshold (2% for a tier at 0%). whatWeDo is the team's agreement for that tier. freezesDeployments says whether being in the tier freezes deployments.\n";
+
+/*
+ * How the deploy gate is read. Travels with every result that has an SLO
+ * row, because every SLO row carries the answer: without it a model reads
+ * "deploymentsAllowed: true" on an SLO with no policy as a decision someone
+ * made.
+ */
+export const DEPLOYMENT_GATE_NOTE: string =
+  "Note: deploymentsAllowed on an SLO row is the deploy gate CI/CD pipelines read before they release: it is false while the SLO is in an error budget policy tier that freezes deployments (deploymentsFrozenAt says since when), and true otherwise - also for an SLO with no policy. A Paused or Misconfigured SLO keeps the answer it had.\n";
+
+// The most tiers one SLO read returns; a policy has a handful.
+const POLICY_TIERS_READ_LIMIT: number = 25;
+
+// "What we do" is free text: enough of it for the model, not a whole essay.
+const WHAT_WE_DO_MAX_CHARACTERS: number = 1000;
+
+function truncateWhatWeDo(whatWeDo: string | undefined): string | undefined {
+  if (!whatWeDo) {
+    return undefined;
+  }
+
+  const characters: Array<string> = Array.from(whatWeDo);
+
+  return characters.length <= WHAT_WE_DO_MAX_CHARACTERS
+    ? whatWeDo
+    : `${characters.slice(0, WHAT_WE_DO_MAX_CHARACTERS).join("")}…`;
+}
+
+// The most burn-rate rules one SLO read returns.
+const BURN_RATE_RULES_READ_LIMIT: number = 25;
+
+/*
+ * The recommended burn-rate rules (Fast burn, Slow burn, Slow leak) this SLO
+ * does not have, scaled to its window, as a note rather than rows: they are
+ * not records of the SLO, and the model must never report one as a rule that
+ * is set up. An SLO created before Slow leak existed is missing it.
+ *
+ * And where they are added: the SLO's Burn Rate Rules page, or the SLO
+ * list's Bulk Actions for many SLOs at once. Neither offers them on an
+ * archived SLO, whose rules never fire, so that one is told to unarchive
+ * the SLO first.
+ */
+function getMissingRecommendedRulesNote(
+  missing: Array<SloRecommendedBurnRateRule>,
+  isArchived: boolean,
+): string {
+  if (missing.length === 0) {
+    return "";
+  }
+
+  const rules: string = missing
+    .map((rule: SloRecommendedBurnRateRule): string => {
+      const severity: string =
+        rule.alertSeverity === SloRecommendedAlertSeverity.LeastSevere
+          ? "least"
+          : "most";
+
+      return `${rule.name} (burn rate ${rule.burnRateThreshold}x over ${rule.longWindowInMinutes} minutes, confirmed over ${rule.shortWindowInMinutes} minutes; raises an alert at the project's ${severity} severe alert severity and declares no incident; waits ${rule.refireSuppressionMinutes ?? rule.longWindowInMinutes} minutes after an alert resolves before raising another)`;
+    })
+    .join("; ");
+
+  const it: string = missing.length === 1 ? "it" : "them";
+
+  const where: string = isArchived
+    ? `This SLO is archived, so its rules never fire and neither its Burn Rate Rules page nor the SLO list offers ${it}: unarchive the SLO first, then add ${it} on its Burn Rate Rules page with Add recommended rules.`
+    : `Anyone who can create SLO burn rate rules can add ${it} on the SLO's Burn Rate Rules page with Add recommended rules, or add the missing recommended rules to many SLOs at once by selecting them on the SLO list and choosing Add recommended rules under Bulk Actions.`;
+
+  return `Note: this SLO does not have ${missing.length === 1 ? "this burn-rate rule" : "these burn-rate rules"} OneUptime recommends for every SLO (Fast burn and Slow burn page someone; Slow leak is a low-severity ticket for a slow, steady burn), scaled to its window: ${rules}. ${missing.length === 1 ? "It is" : "They are"} not set up and never fire. ${where}\n`;
+}
 
 /*
  * Label names for the monitor rule descriptions. Legacy rules carry their
@@ -240,7 +410,7 @@ async function resolveMonitorRuleLabelNames(data: {
 export const QuerySlosTool: ObservabilityTool = {
   name: "query_slos",
   description:
-    "List Service Level Objectives (SLOs) in this project: what each one measures (monitor uptime or a metric SLI), its target percentage, compliance window, attached monitors, and the latest persisted compliance status — current SLI %, error budget remaining and burn rate as computed by the platform at its last evaluation (this tool never recomputes compliance live). Pass sloId (an SLO ID from this tool's own list results) to get one SLO's full definition plus its burn-rate rules, their thresholds, whether each raises an alert, declares an incident, or both, and what each output is created with (custom title/description templates, label and owner counts, private and auto-resolve settings, and whether the SLO's owners are added). Use query_alerts to see alerts those burn-rate rules raised, query_incidents for the incidents they declared, and query_monitors for the current status of an SLO's monitors. Archived SLOs (retired: hidden from the SLO list and no longer evaluated) are left out of lists unless includeArchived is true; looking one up by sloId still works and says it is archived.",
+    "List Service Level Objectives (SLOs) in this project: what each one measures (monitor uptime or a metric SLI), its target percentage, compliance window, attached monitors, and the latest persisted compliance status — current SLI %, error budget remaining and burn rate as computed by the platform at its last evaluation (this tool never recomputes compliance live). Pass sloId (an SLO ID from this tool's own list results) to get one SLO's full definition plus its burn-rate rules, their thresholds, whether each raises an alert, declares an incident, or both, and what each output is created with (custom title/description templates, label and owner counts, private and auto-resolve settings, and whether the SLO's owners are added), and which of OneUptime's recommended burn-rate rules (Fast burn, Slow burn, Slow leak) the SLO is missing, plus its error budget policy: the tiers (name, budget-left threshold, what the team agreed to do, whether each freezes deployments, whether each raises an alert or declares an incident) and the tier the SLO is in now. Every SLO row says which error budget policy tier it is in, and whether deployments are allowed (deploymentsAllowed: false while the SLO is in a tier that freezes deployments - the deploy gate CI/CD pipelines check). Use query_alerts to see alerts those burn-rate rules raised, query_incidents for the incidents they declared, and query_monitors for the current status of an SLO's monitors. Archived SLOs (retired: hidden from the SLO list and no longer evaluated) are left out of lists unless includeArchived is true; looking one up by sloId still works and says it is archived.",
   inputSchema: {
     type: "object",
     properties: {
@@ -308,7 +478,24 @@ export const QuerySlosTool: ObservabilityTool = {
             errorBudgetRemainingPercentage: true,
             errorBudgetRemainingSeconds: true,
             errorBudgetTotalSeconds: true,
+            // A request SLO's budget, counted in requests (#8441).
+            errorBudgetRemainingEvents: true,
+            errorBudgetTotalEvents: true,
+            goodEventCount: true,
+            totalEventCount: true,
+            latencyThresholdInMilliseconds: true,
+            // Which of the services' requests it counts (#8444).
+            requestFilter: true,
+            services: {
+              _id: true,
+              name: true,
+            },
             currentBurnRate: true,
+            currentErrorBudgetPolicyTierId: true,
+            currentErrorBudgetPolicyTierName: true,
+            currentErrorBudgetPolicyTierEnteredAt: true,
+            deploymentsAllowed: true,
+            deploymentsFrozenAt: true,
             lastEvaluatedAt: true,
             monitors: {
               _id: true,
@@ -347,7 +534,50 @@ export const QuerySlosTool: ObservabilityTool = {
           errorBudgetRemainingPercentage: slo.errorBudgetRemainingPercentage,
           errorBudgetRemainingSeconds: slo.errorBudgetRemainingSeconds,
           errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
+          /*
+           * A request SLO (Request Success, Request Latency) measures its
+           * services' requests: its budget is bad requests, not seconds, so
+           * the assistant says "120 of 1,000 failed requests left" rather
+           * than an empty duration.
+           */
+          ...(isEventSliType(slo.sliType)
+            ? {
+                services: joinNames(slo.services) || undefined,
+                // Request SLOs only: a Metric SLO says what it counts in metricQueryConfig.
+                latencyThresholdInMilliseconds:
+                  slo.sliType === SliType.Metric
+                    ? undefined
+                    : slo.latencyThresholdInMilliseconds ?? undefined,
+                // Empty: every request of its services counts.
+                requestFilter:
+                  slo.sliType === SliType.Metric
+                    ? undefined
+                    : slo.requestFilter || undefined,
+                goodRequestCount: toCount(slo.goodEventCount),
+                totalRequestCount: toCount(slo.totalEventCount),
+                errorBudgetRemainingRequests: toCount(
+                  slo.errorBudgetRemainingEvents,
+                ),
+                errorBudgetTotalRequests: toCount(slo.errorBudgetTotalEvents),
+                errorBudgetRemaining:
+                  formatRequestBudgetForAssistant({
+                    sliType: slo.sliType,
+                    remaining: slo.errorBudgetRemainingEvents,
+                    total: slo.errorBudgetTotalEvents,
+                  }) || undefined,
+              }
+            : {}),
           currentBurnRate: slo.currentBurnRate,
+          currentErrorBudgetPolicyTier:
+            slo.currentErrorBudgetPolicyTierName || undefined,
+          currentErrorBudgetPolicyTierEnteredAt:
+            slo.currentErrorBudgetPolicyTierEnteredAt || undefined,
+          // A NOT NULL column that defaults to true: only false is a freeze.
+          deploymentsAllowed: slo.deploymentsAllowed !== false,
+          deploymentsFrozenAt:
+            slo.deploymentsAllowed === false
+              ? slo.deploymentsFrozenAt || undefined
+              : undefined,
           lastEvaluatedAt: slo.lastEvaluatedAt,
           monitors: joinNames(slo.monitors) || undefined,
           downtimeMonitorStatuses:
@@ -500,7 +730,7 @@ export const QuerySlosTool: ObservabilityTool = {
                 sort: {
                   burnRateThreshold: SortOrder.Descending,
                 },
-                limit: 25,
+                limit: BURN_RATE_RULES_READ_LIMIT,
                 skip: 0,
                 props: ctx.props,
               });
@@ -586,16 +816,107 @@ export const QuerySlosTool: ObservabilityTool = {
         rows.push(row);
       }
 
+      /*
+       * The error budget policy: its tiers, most budget left first (the order
+       * the budget reaches them), and which one the SLO is in. Read like the
+       * rule tables - only for an SLO the user can see, and a caller who may
+       * read the SLO but not its tiers still gets the SLO (and, on its row,
+       * the tier it is in, which is SLO data).
+       */
+      let policyTiers: Array<ServiceLevelObjectiveErrorBudgetPolicyTier> = [];
+      let arePolicyTiersVisible: boolean = true;
+
+      if (slo) {
+        const policyTiersRead: ChildRowsRead<ServiceLevelObjectiveErrorBudgetPolicyTier> =
+          await readChildRowsIfPermitted<ServiceLevelObjectiveErrorBudgetPolicyTier>(
+            (): Promise<Array<ServiceLevelObjectiveErrorBudgetPolicyTier>> => {
+              return ServiceLevelObjectiveErrorBudgetPolicyTierService.findBy({
+                query: {
+                  serviceLevelObjectiveId: sloId,
+                },
+                select: {
+                  _id: true,
+                  name: true,
+                  isEnabled: true,
+                  thresholdPercentage: true,
+                  whatWeDo: true,
+                  freezesDeployments: true,
+                  shouldCreateAlert: true,
+                  shouldCreateIncident: true,
+                  lastAlertCreatedAt: true,
+                  lastAlertResolvedAt: true,
+                  lastIncidentCreatedAt: true,
+                  lastIncidentResolvedAt: true,
+                },
+                limit: POLICY_TIERS_READ_LIMIT,
+                skip: 0,
+                props: ctx.props,
+              });
+            },
+          );
+
+        policyTiers = sortSloPolicyTiers(policyTiersRead.rows).reverse();
+        arePolicyTiersVisible = policyTiersRead.isPermitted;
+      }
+
+      for (const tier of policyTiers) {
+        rows.push({
+          record: "errorBudgetPolicyTier",
+          id: tier.id?.toString(),
+          name: tier.name,
+          // A NOT NULL column that defaults to true; absent reads as enabled.
+          isEnabled: tier.isEnabled !== false,
+          thresholdPercentage: tier.thresholdPercentage,
+          appliesWhen: `error budget left at or below ${formatSloPolicyTierThreshold(tier.thresholdPercentage)}`,
+          isCurrentTier: isSameSloPolicyTier(
+            tier.id,
+            slo?.currentErrorBudgetPolicyTierId,
+          ),
+          whatWeDo: truncateWhatWeDo(tier.whatWeDo),
+          // Defaults to false, like the two outputs.
+          freezesDeployments: tier.freezesDeployments === true,
+          // Both default to false on a tier.
+          createsAlert: tier.shouldCreateAlert === true,
+          createsIncident: tier.shouldCreateIncident === true,
+          lastAlertCreatedAt: tier.lastAlertCreatedAt,
+          lastAlertResolvedAt: tier.lastAlertResolvedAt,
+          lastIncidentCreatedAt: tier.lastIncidentCreatedAt,
+          lastIncidentResolvedAt: tier.lastIncidentResolvedAt,
+        });
+      }
+
+      /*
+       * The rules OneUptime recommends (Fast burn, Slow burn, Slow leak) that
+       * this SLO does not have, scaled to its window - an SLO created before
+       * Slow leak existed is missing it - so the model can say so, and where
+       * they are added. Worked out only from every rule of the SLO: from a
+       * read the limit cut short, a rule that is there could read as missing.
+       */
+      const missingRecommendedRules: Array<SloRecommendedBurnRateRule> =
+        slo &&
+        areBurnRateRulesVisible &&
+        rules.length < BURN_RATE_RULES_READ_LIMIT
+          ? getMissingSloRecommendedBurnRateRules({
+              window: {
+                windowType: slo.windowType,
+                windowDays: slo.windowDays,
+              },
+              existingRules: rules,
+            })
+          : [];
+
       const serialized: SerializedResult =
         ToolResultSerializer.serializeRows(rows);
 
       return {
         dataForLlm:
           rows.length > 0
-            ? `${slo?.isArchived === true ? ARCHIVED_NOTE : ""}${areMonitorRulesVisible ? "" : MONITOR_RULES_NOT_VISIBLE_NOTE}${areBurnRateRulesVisible ? "" : BURN_RATE_RULES_NOT_VISIBLE_NOTE}${COMPLIANCE_NOTE}${serialized.text}`
+            ? `${slo?.isArchived === true ? ARCHIVED_NOTE : ""}${areMonitorRulesVisible ? "" : MONITOR_RULES_NOT_VISIBLE_NOTE}${areBurnRateRulesVisible ? "" : BURN_RATE_RULES_NOT_VISIBLE_NOTE}${arePolicyTiersVisible ? "" : POLICY_TIERS_NOT_VISIBLE_NOTE}${policyTiers.length > 0 ? POLICY_TIERS_NOTE : ""}${slo ? DEPLOYMENT_GATE_NOTE : ""}${getMissingRecommendedRulesNote(missingRecommendedRules, slo?.isArchived === true)}${COMPLIANCE_NOTE}${serialized.text}`
             : serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `SLO ${slo?.name || sloId.toString()}`,
+        ...citationSentence(AI_READ_CITATIONS.slo, {
+          name: slo?.name || sloId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.SloView,
           params: { sloId: sloId.toString() },
@@ -605,60 +926,43 @@ export const QuerySlosTool: ObservabilityTool = {
         widget: slo
           ? WidgetBuilder.resourceCard({
               title: `SLO ${slo.name ?? ""}`.trim(),
-              resourceType: "Service Level Objective",
               heading: slo.name || sloId.toString(),
-              subheading: slo.description,
-              fields: [
-                {
-                  label: "Target",
-                  value: formatPercent(slo.targetPercentage),
+              // In the reader's language (issue #7175): figures the reader's way.
+              words: getSloCardWords({
+                description: slo.description || undefined,
+                targetPercentage: slo.targetPercentage,
+                windowType: slo.windowType,
+                windowDays: slo.windowDays,
+                sliType: slo.sliType,
+                isArchived: slo.isArchived === true,
+                isEnabled: slo.isEnabled !== false,
+                sloStatus: slo.sloStatus,
+                currentSliPercentage: slo.currentSliPercentage,
+                errorBudgetRemainingPercentage:
+                  slo.errorBudgetRemainingPercentage,
+                currentBurnRate: slo.currentBurnRate,
+                monitorNames: joinNames(slo.monitors),
+                monitorRules: {
+                  isVisible: areMonitorRulesVisible,
+                  count: monitorRules.length,
+                  enabledCount: monitorRules.filter(
+                    (monitorRule: ServiceLevelObjectiveMonitorRule) => {
+                      return monitorRule.isEnabled !== false;
+                    },
+                  ).length,
                 },
-                { label: "Window", value: describeWindow(slo) },
-                { label: "SLI type", value: slo.sliType || "" },
-                { label: "Status", value: describeLifecycleStatus(slo) },
-                {
-                  label: "Current SLI",
-                  value: formatPercent(slo.currentSliPercentage),
+                burnRateRules: {
+                  isVisible: areBurnRateRulesVisible,
+                  count: rules.length,
                 },
-                {
-                  label: "Error budget left",
-                  value: formatPercent(slo.errorBudgetRemainingPercentage),
+                policyTiers: {
+                  currentName:
+                    slo.currentErrorBudgetPolicyTierName || undefined,
+                  isVisible: arePolicyTiersVisible,
+                  count: policyTiers.length,
                 },
-                {
-                  label: "Burn rate",
-                  value:
-                    slo.currentBurnRate !== undefined &&
-                    slo.currentBurnRate !== null
-                      ? String(Math.round(slo.currentBurnRate * 100) / 100)
-                      : "not evaluated yet",
-                },
-                { label: "Monitors", value: joinNames(slo.monitors) || "none" },
-                {
-                  label: "Monitor rules",
-                  /*
-                   * Not "none" when the rules could not be read: that would
-                   * claim the monitors are picked by hand.
-                   */
-                  value: !areMonitorRulesVisible
-                    ? NOT_VISIBLE_WIDGET_VALUE
-                    : monitorRules.length === 0
-                      ? "none - monitors are picked by hand"
-                      : `${
-                          monitorRules.filter(
-                            (monitorRule: ServiceLevelObjectiveMonitorRule) => {
-                              return monitorRule.isEnabled !== false;
-                            },
-                          ).length
-                        } of ${monitorRules.length} enabled`,
-                },
-                {
-                  label: "Burn-rate rules",
-                  // Not "0" when the rules could not be read.
-                  value: areBurnRateRulesVisible
-                    ? String(rules.length)
-                    : NOT_VISIBLE_WIDGET_VALUE,
-                },
-              ],
+                deploymentsAllowed: slo.deploymentsAllowed,
+              }),
               link: {
                 type: AIChatCitationTargetType.SloView,
                 params: { sloId: sloId.toString() },
@@ -688,7 +992,8 @@ export const QuerySlosTool: ObservabilityTool = {
             SloStatus,
           ).join(", ")}.`,
           rowCount: 0,
-          citationLabel: "SLOs (invalid status filter)",
+          // In the reader's language (issue #8311).
+          ...citationSentence(AI_TOOL_CITATIONS.slosInvalidStatus),
           redactionCount: 0,
           isTruncated: false,
         };
@@ -747,6 +1052,8 @@ export const QuerySlosTool: ObservabilityTool = {
           currentSliPercentage: true,
           errorBudgetRemainingPercentage: true,
           currentBurnRate: true,
+          currentErrorBudgetPolicyTierName: true,
+          deploymentsAllowed: true,
           lastEvaluatedAt: true,
           monitors: {
             name: true,
@@ -782,6 +1089,11 @@ export const QuerySlosTool: ObservabilityTool = {
         currentSliPercentage: slo.currentSliPercentage,
         errorBudgetRemainingPercentage: slo.errorBudgetRemainingPercentage,
         currentBurnRate: slo.currentBurnRate,
+        // Only an SLO in a tier carries it; the serializer drops undefined.
+        currentErrorBudgetPolicyTier:
+          slo.currentErrorBudgetPolicyTierName || undefined,
+        // Every row answers: only false is a freeze.
+        deploymentsAllowed: slo.deploymentsAllowed !== false,
         lastEvaluatedAt: slo.lastEvaluatedAt,
       };
     });
@@ -794,15 +1106,26 @@ export const QuerySlosTool: ObservabilityTool = {
       if (total > rows.length) {
         prefix += `Showing rows ${skip + 1}–${skip + rows.length} of ${total} total. Pass skip to page further.\n`;
       }
+      prefix += DEPLOYMENT_GATE_NOTE;
       prefix += COMPLIANCE_NOTE;
     }
 
-    const filterLabel: string = statusFilter ? `${statusFilter} ` : "";
+    /*
+     * The status the list was filtered to, as the SLO list names it: the
+     * table's title and the chip say it in the reader's language (issues
+     * #7977, #7980) - "At Risk SLOs (2)" in English, as they always did.
+     */
+    const statusValue: Record<string, AIActionSentenceValue> = statusFilter
+      ? { status: aiActionTerm(AI_READ_CARD_SLO_STATUSES[statusFilter]) }
+      : {};
 
     return {
       dataForLlm: `${prefix}${serialized.text}`,
       rowCount: serialized.rowCount,
-      citationLabel: `${filterLabel}SLOs (${total} found)`,
+      ...citationSentence(
+        statusFilter ? AI_READ_CITATIONS.slosInStatus : AI_READ_CITATIONS.slos,
+        { ...statusValue, count: countFigure(total) },
+      ),
       citationTarget: {
         type: AIChatCitationTargetType.Slos,
       },
@@ -811,9 +1134,19 @@ export const QuerySlosTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `${filterLabel}SLOs (${total})`,
-              description:
-                "Compliance columns are as of each SLO's last evaluation.",
+              words: {
+                title: aiActionSentence(
+                  statusFilter
+                    ? AI_READ_RECORD_TABLE_TITLES.slosInStatus
+                    : AI_READ_RECORD_TABLE_TITLES.slos,
+                  { ...statusValue, count: countFigure(total) },
+                ),
+                description: aiActionSentence(
+                  AI_READ_RECORD_TABLE_LINES.sloCompliance,
+                ),
+                // Each SLO's window and status, as the SLO list says them.
+                cells: slos.map(getSloTableCells),
+              },
               columns: [
                 { key: "name", title: translationKey("Name"), type: "text" },
                 {

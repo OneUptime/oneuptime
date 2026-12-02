@@ -22,6 +22,19 @@ import { AllResourceIdentityLabelKeys } from "Common/Server/Utils/Monitor/Series
 import BrowserType from "Common/Types/BrowserType";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  EVENT_GRID_VALIDATION_VALID_FOR_MS,
+  SNS_CONFIRMATION_VALID_FOR_MS,
+} from "Common/Utils/Monitor/IncomingRequestSubscriptionConfirmation";
+import WebhookRequestBody, {
+  JSON_SUFFIX_CONTENT_TYPE,
+  TEXT_BODY_CONTENT_TYPE,
+} from "Common/Server/Middleware/WebhookRequestBody";
+import WebhookVerification, {
+  WebhookVerificationAnswer,
+  WebhookVerificationRequest,
+} from "Common/Server/Utils/WebhookVerification";
+import WebhookVerificationProvider from "Common/Types/Monitor/IncomingMonitor/WebhookVerificationProvider";
+import {
   CheckOn,
   CriteriaFilter,
   CriteriaFilterUtil as CommonCriteriaFilterUtil,
@@ -38,10 +51,13 @@ import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstanc
 import { MonitorStepExternalStatusPageMonitorUtil } from "Common/Types/Monitor/MonitorStepExternalStatusPageMonitor";
 import StatusPageSummaryUtil, {
   STATUS_PAGE_SUMMARY_GROUP_SEPARATOR,
+  StatusPageSummary,
 } from "Common/Types/StatusPage/StatusPageSummary";
 import ExternalStatusPageComponentStatusUtil from "Common/Utils/Monitor/ExternalStatusPageComponentStatusUtil";
 import ExternalStatusPageComponentNames from "Common/Utils/Monitor/ExternalStatusPageComponentNames";
-import ExternalStatusPageReading from "Common/Utils/Monitor/ExternalStatusPageReading";
+import ExternalStatusPageReading, {
+  ExternalStatusPageComponent,
+} from "Common/Utils/Monitor/ExternalStatusPageReading";
 import ExternalStatusPageScope, {
   ExternalStatusPageScopeResult,
 } from "Common/Utils/Monitor/ExternalStatusPageScope";
@@ -74,6 +90,10 @@ import {
 } from "Common/Utils/Monitor/IncomingEmailMonitorAddress";
 import { EVERY_THIRTY_SECONDS } from "Common/Utils/CronTime";
 import { describe, expect, it } from "@jest/globals";
+import {
+  DEFAULT_MAX_PENDING_BYTES_PER_MONITOR,
+  DEFAULT_MAX_PENDING_REQUESTS_PER_MONITOR,
+} from "../../../FeatureSet/Telemetry/Utils/IncomingRequestPendingStore";
 import fs from "fs";
 import path from "path";
 
@@ -115,6 +135,8 @@ const SYNTHETIC_BROKER_FILE: string =
 const SYNTHETIC_RPC_FILE: string =
   "Probe/Utils/Monitors/SyntheticRuntime/RpcProtocol.ts";
 const VM_RUNNER_FILE: string = "Common/Server/Utils/VM/VMRunner.ts";
+// The sandbox's HTTP, as the host makes it: VMRunner runs one per run.
+const VM_HTTP_BRIDGE_FILE: string = "Common/Server/Utils/VM/VMHttpBridge.ts";
 const METRIC_UTIL_FILE: string =
   "Common/Server/Utils/Monitor/MonitorMetricUtil.ts";
 const ATTRIBUTE_UTIL_FILE: string =
@@ -159,6 +181,9 @@ const CONNECTION_CARD_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorConnectionCard.tsx";
 const INCOMING_REQUEST_API_FILE: string =
   "App/FeatureSet/Telemetry/API/IncomingRequestIngest/IncomingRequest.ts";
+// The notice a subscription confirmation is offered in (#7723).
+const SUBSCRIPTION_CONFIRMATION_NOTICE_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/Monitor/IncomingRequestMonitor/SubscriptionConfirmationNotice.tsx";
 const HEARTBEAT_JOB_FILE: string =
   "App/FeatureSet/Workers/Jobs/IncomingRequestMonitor/CheckHeartbeat.ts";
 const EMAIL_JOB_FILE: string =
@@ -577,6 +602,7 @@ describe("the type picker, on every page that names it", () => {
 describe("Custom Code Monitor", () => {
   const page: string = englishPage(CUSTOM_CODE_PAGE);
   const vmRunner: string = readRepoFile(VM_RUNNER_FILE);
+  const vmHttpBridge: string = readRepoFile(VM_HTTP_BRIDGE_FILE);
 
   it("lists the criteria filters the form offers a custom code monitor", () => {
     const criteria: string = section(page, "## Criteria");
@@ -708,10 +734,10 @@ describe("Custom Code Monitor", () => {
     expect(numberConstant(vmRunner, "MAX_LOG_MESSAGES")).toBe(1000);
     expect(page).toContain("The **Log Messages**, up to 1,000 per run.");
 
-    expect(numberConstant(vmRunner, "MAX_HTTP_RESPONSE_BYTES")).toBe(
+    expect(numberConstant(vmHttpBridge, "MAX_HTTP_RESPONSE_BYTES")).toBe(
       10 * 1024 * 1024,
     );
-    expect(numberConstant(vmRunner, "MAX_HTTP_REQUEST_BYTES")).toBe(
+    expect(numberConstant(vmHttpBridge, "MAX_HTTP_REQUEST_BYTES")).toBe(
       10 * 1024 * 1024,
     );
     expect(page).toContain(
@@ -720,8 +746,8 @@ describe("Custom Code Monitor", () => {
   });
 
   it("says axios follows no redirect and uses no proxy, as the bridge forces", () => {
-    expect(vmRunner).toContain('safeConfig["maxRedirects"] = 0;');
-    expect(vmRunner).toContain('safeConfig["proxy"] = false;');
+    expect(vmHttpBridge).toContain('safeConfig["maxRedirects"] = 0;');
+    expect(vmHttpBridge).toContain('safeConfig["proxy"] = false;');
     expect(page).toContain(
       "`axios` in this sandbox does not follow redirects, and its requests do not go through a proxy configured on the probe.",
     );
@@ -821,6 +847,7 @@ describe("Custom Code Monitor", () => {
       "monitorName",
       "probeName",
       "probeId",
+      "monitorStepId",
       "isCustomMetric",
     ]);
 
@@ -1536,16 +1563,21 @@ describe("Incoming Request Monitor", () => {
       "Bodies up to 50 MB are accepted; a larger one is refused with a `413`.",
     );
 
-    // The reply is sent first; the request is queued afterwards.
-    const reply: number = api.indexOf(
-      "Response.sendEmptySuccessResponse(req, res);",
-    );
+    /*
+     * The request is queued, then answered (#10582: a request sent once this
+     * one was answered is evaluated after it). It is processed on the
+     * queue, after the reply: the route evaluates nothing itself.
+     */
     const queued: number = api.indexOf(
       "await TelemetryQueueService.addIncomingRequestIngestJob({",
     );
+    const reply: number = api.indexOf(
+      "Response.sendEmptySuccessResponse(req, res);",
+    );
 
-    expect(reply).toBeGreaterThan(0);
-    expect(queued).toBeGreaterThan(reply);
+    expect(queued).toBeGreaterThan(0);
+    expect(reply).toBeGreaterThan(queued);
+    expect(api).not.toContain("MonitorResourceUtil");
     expect(page).toContain(
       "OneUptime replies `200` with an empty JSON object (`{}`) immediately and processes the request on a queue.",
     );
@@ -1659,6 +1691,220 @@ describe("Incoming Request Monitor", () => {
       '"Safety cap so a high-cardinality field cannot open unbounded incidents. Defaults to 100."',
     );
     expect(page).toContain("| `100` (default)");
+  });
+
+  /*
+   * https://github.com/OneUptime/oneuptime/issues/7723: the page's table of
+   * the confirmations a monitor offers a button for - its buttons, and how
+   * long each link works - is the summary's (SubscriptionConfirmationNotice)
+   * and the detector's (IncomingRequestSubscriptionConfirmation).
+   */
+  it("names each subscription confirmation's button, and how long its link works, as the summary does", () => {
+    const rows: Array<Array<string>> = tableRows(
+      section(page, "## Subscribing to Amazon SNS or Azure Event Grid"),
+    );
+    const notice: string = readRepoFile(SUBSCRIPTION_CONFIRMATION_NOTICE_FILE);
+
+    expect(
+      rows.map((row: Array<string>): string => {
+        return [row[0], row[2], row[3]].join(" | ");
+      }),
+    ).toEqual([
+      "Amazon SNS | **Confirm Subscription** | Two days",
+      "Amazon SNS | **Restore Subscription** | Two days",
+      "Azure Event Grid | **Validate Subscription** | 10 minutes",
+    ]);
+
+    // Each action's button, as the notice draws it.
+    for (const [action, button] of [
+      ["ConfirmSubscription", "Confirm Subscription"],
+      ["RestoreSubscription", "Restore Subscription"],
+      ["ValidateSubscription", "Validate Subscription"],
+    ]) {
+      expect(notice).toMatch(
+        new RegExp(
+          `\\[SubscriptionConfirmationAction\\.${action}\\]: \\{[^}]*button: translationKey\\("${button}"\\)`,
+        ),
+      );
+    }
+
+    expect(SNS_CONFIRMATION_VALID_FOR_MS).toBe(2 * 24 * 60 * 60 * 1000);
+    expect(EVENT_GRID_VALIDATION_VALID_FOR_MS).toBe(10 * 60 * 1000);
+    expect(page).toContain(
+      "`SubscriptionConfirmation`, for a new HTTPS subscription",
+    );
+    expect(page).toContain(
+      "`SubscriptionValidationEvent`, for a new webhook event subscription",
+    );
+  });
+
+  it("reads JSON sent as text/plain, other text, and +json bodies, as the page's content type table says", () => {
+    const rows: Array<Array<string>> = tableRows(
+      section(page, "### Sending a request body"),
+    );
+
+    expect(TEXT_BODY_CONTENT_TYPE).toBe("text/plain");
+    expect(JSON_SUFFIX_CONTENT_TYPE).toBe("application/*+json");
+    expect(
+      rows.map((row: Array<string>): string => {
+        return row[0] as string;
+      }),
+    ).toEqual([
+      "`application/json`",
+      "`application/x-www-form-urlencoded`",
+      `\`${TEXT_BODY_CONTENT_TYPE}\``,
+      "`application/cloudevents+json`, or another `+json` type",
+      "Anything else, or none",
+    ]);
+    expect(readRepoFile(INCOMING_REQUEST_API_FILE)).toContain(
+      "WebhookRequestBody.getReader(TEXT_BODY_LIMIT)",
+    );
+
+    // The text row's example, run through the reader and the default criteria.
+    const example: string = "backup failed: error 42";
+
+    expect(WebhookRequestBody.fromText(example)).toBe(example);
+    expect(example).toContain(
+      MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
+    );
+    expect(rows[2]![1]).toContain(
+      `Any other text is the text itself, so \`${example}\` takes the monitor offline under the default criteria.`,
+    );
+  });
+
+  /*
+   * https://github.com/OneUptime/oneuptime/issues/8429: the page's table of
+   * the checks OneUptime answers, each run through the recognizer the
+   * endpoint answers with (WebhookVerification): what each answer holds is
+   * what the row names.
+   */
+  it("lists the checks OneUptime answers, and what it answers each with, as the endpoint answers them", () => {
+    const rows: Array<Array<string>> = tableRows(
+      section(page, "## Services that check the URL first"),
+    );
+    const byService: Map<string, Array<string>> = new Map(
+      rows.map((row: Array<string>): [string, Array<string>] => {
+        return [row[0] as string, row];
+      }),
+    );
+
+    const answers: Array<{
+      service: string;
+      request: WebhookVerificationRequest;
+      provider: WebhookVerificationProvider;
+      // What the answer holds, as the row's third cell names it.
+      answered: (answer: WebhookVerificationAnswer) => string;
+    }> = [
+      {
+        service: "Azure Event Grid, Event Grid schema",
+        request: {
+          method: "POST",
+          headers: { "aeg-event-type": "SubscriptionValidation" },
+          query: {},
+          body: [
+            {
+              eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
+              data: { validationCode: "512d38b6-c7b8-40c8-89fe-f46f9e9622b6" },
+            },
+          ],
+        },
+        provider: WebhookVerificationProvider.AzureEventGrid,
+        answered: (answer: WebhookVerificationAnswer): string => {
+          return Object.keys(answer.json || {}).join();
+        },
+      },
+      {
+        service: "Azure Event Grid, CloudEvents schema",
+        request: {
+          method: "OPTIONS",
+          headers: { "webhook-request-origin": "eventgrid.azure.net" },
+          query: {},
+          body: {},
+        },
+        provider: WebhookVerificationProvider.CloudEvents,
+        answered: (answer: WebhookVerificationAnswer): string => {
+          return Object.keys(answer.headers)[0] as string;
+        },
+      },
+      {
+        service: "Slack Events API",
+        request: {
+          method: "POST",
+          headers: {},
+          query: {},
+          body: { type: "url_verification", challenge: "3eZbrw1aBm2rZgRN" },
+        },
+        provider: WebhookVerificationProvider.Slack,
+        answered: (answer: WebhookVerificationAnswer): string => {
+          return Object.keys(answer.json || {}).join();
+        },
+      },
+      {
+        service: "Microsoft Graph change notifications",
+        request: {
+          method: "POST",
+          headers: {},
+          query: { validationToken: "Validation: Testing reachability" },
+          body: {},
+        },
+        provider: WebhookVerificationProvider.MicrosoftGraph,
+        answered: (answer: WebhookVerificationAnswer): string => {
+          return answer.text === "Validation: Testing reachability"
+            ? "text/plain"
+            : "";
+        },
+      },
+      {
+        service: "Okta event hooks",
+        request: {
+          method: "GET",
+          headers: { "x-okta-verification-challenge": "6NWv4uK3PE5xL3x" },
+          query: {},
+          body: {},
+        },
+        provider: WebhookVerificationProvider.Okta,
+        answered: (answer: WebhookVerificationAnswer): string => {
+          return Object.keys(answer.json || {}).join();
+        },
+      },
+    ];
+
+    expect(sorted(Array.from(byService.keys()))).toEqual(
+      sorted(
+        answers.map((entry: { service: string }): string => {
+          return entry.service;
+        }),
+      ),
+    );
+    expect(
+      answers.map((entry: { provider: WebhookVerificationProvider }) => {
+        return entry.provider;
+      }),
+    ).toEqual(Object.values(WebhookVerificationProvider));
+
+    for (const entry of answers) {
+      const answer: WebhookVerificationAnswer | null =
+        WebhookVerification.recognize(entry.request);
+
+      expect({ service: entry.service, provider: answer?.provider }).toEqual({
+        service: entry.service,
+        provider: entry.provider,
+      });
+      expect({
+        service: entry.service,
+        named: (byService.get(entry.service)![2] as string).includes(
+          `\`${entry.answered(answer!)}\``,
+        ),
+      }).toEqual({ service: entry.service, named: true });
+    }
+
+    // Answered at the edge only once the project's secret requirement decided.
+    const api: string = readRepoFile(INCOMING_REQUEST_API_FILE);
+
+    expect(api).toContain("placeUntrackedKey: Boolean(verification),");
+    expect(api.indexOf("throw new NotAuthenticatedException(")).toBeLessThan(
+      api.indexOf("WebhookVerification.send(res, answeredVerification);"),
+    );
   });
 
   describe("the path syntax, run against the grouping the server does", () => {
@@ -2022,10 +2268,15 @@ describe("Incoming Request Monitor", () => {
       );
 
       expect(evaluator).toContain('type: "grouping",');
-      // Every event but the criteria verdicts is listed among the Actions.
-      expect(logList).toContain(
-        'return event.type !== "criteria-met" && event.type !== "criteria-not-met";',
-      );
+      /*
+       * Every event but the criteria verdicts is listed among the Actions,
+       * grouping notes included - but requests skipped before the check,
+       * which are drawn as a warning above them (#10653).
+       */
+      expect(logList).toContain('event.type !== "criteria-met" &&');
+      expect(logList).toContain('event.type !== "criteria-not-met" &&');
+      expect(logList).toContain("!isSkippedRequestsEvent(event)");
+      expect(logList).toContain('return event.type === "requests-skipped";');
       expect(withoutField).toContain(
         "The **Monitor Summary** card on the monitor's **Overview** shows what each request did",
       );
@@ -2059,16 +2310,98 @@ describe("Incoming Request Monitor", () => {
     );
   });
 
-  it("names the switch that evaluates every request on its own", () => {
+  /*
+   * Every request of a grouped monitor is evaluated, in order, with a
+   * limit on how many wait (#10582): the page says so, with the limits
+   * the waiting-request store keeps, and no longer sends a reader to the
+   * operator's switch as a way round skipped requests.
+   */
+  /*
+   * A recovery resolves only the records of the criteria whose own fields
+   * read it (#10585): the page says so, and the recoveries are read per
+   * criteria - one that reads the payload's status files the value, one
+   * that reads the alert's own status, still firing, files nothing.
+   */
+  it("says a recovery resolves only the records of the criteria that reads it", () => {
+    function groupedBy(
+      id: string,
+      resolvedWhenJSONPath: string | undefined,
+    ): MonitorCriteriaInstance {
+      const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
+      instance.data!.id = id;
+      instance.data!.incidentGrouping = {
+        groupByJSONPath: "requestBody.alerts[*].labels.alertname",
+        ...(resolvedWhenJSONPath
+          ? {
+              resolvedWhenJSONPath: resolvedWhenJSONPath,
+              resolvedWhenValue: "resolved",
+            }
+          : {}),
+      };
+      return instance;
+    }
+
+    const recoveries: ReturnType<
+      typeof IncomingRequestIncidentGrouping.collectRecoveries
+    > = IncomingRequestIncidentGrouping.collectRecoveries({
+      dataToProcess: {
+        projectId: ObjectID.generate(),
+        monitorId: ObjectID.generate(),
+        requestBody: {
+          status: "resolved",
+          alerts: [{ status: "firing", labels: { alertname: "HighCPU" } }],
+        },
+        incomingRequestReceivedAt: new Date(),
+        checkedAt: new Date(),
+      } as unknown as Parameters<
+        typeof IncomingRequestIncidentGrouping.collectRecoveries
+      >[0]["dataToProcess"],
+      criteriaInstances: [
+        groupedBy("alert-status", "requestBody.alerts[*].status"),
+        groupedBy("payload-status", "requestBody.status"),
+        groupedBy("by-hand", undefined),
+      ],
+    });
+
+    expect(Object.keys(recoveries.fingerprintsByCriteriaId)).toEqual([
+      "payload-status",
+    ]);
     expect(
-      fs.existsSync(
-        path.join(PACKAGES_DIR, "App/FeatureSet/Telemetry/Config.ts"),
-      ) &&
-        readRepoFile("App/FeatureSet/Telemetry/Config.ts").includes(
-          "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
-        ),
-    ).toBe(true);
-    expect(page).toContain("`INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false`");
+      readRepoFile("Common/Server/Utils/Monitor/MonitorResource.ts"),
+    ).toContain(
+      "fingerprintsByCriteriaId: recoveries.fingerprintsByCriteriaId,",
+    );
+
+    expect(page).toContain(
+      "A recovery resolves only the incidents and alerts of the criteria that reads it: the one whose **Field that signals recovery** and **Value that means recovered** match the payload.",
+    );
+    expect(page).toContain(
+      "Another criteria's incidents and alerts for the same value stay open, and those of a criteria that leaves the fields blank are resolved by hand.",
+    );
+  });
+
+  it("says a grouped monitor evaluates every request in order, and how many may wait", () => {
+    // The defaults: a self-hosted install sets its own (#10652).
+    expect(DEFAULT_MAX_PENDING_REQUESTS_PER_MONITOR).toBe(1000);
+    expect(DEFAULT_MAX_PENDING_BYTES_PER_MONITOR).toBe(16 * 1024 * 1024);
+    expect(
+      readRepoFile(
+        "App/FeatureSet/Telemetry/Jobs/IncomingRequestIngest/ProcessIncomingRequestIngest.ts",
+      ),
+    ).toContain(
+      "IncomingRequestIncidentGrouping.isGroupingConfiguredOnMonitor(",
+    );
+
+    expect(page).toContain(
+      "A monitor with a criteria that groups by a payload field evaluates every request it receives, one at a time and in the order they arrived",
+    );
+    expect(page).toContain(
+      "Up to 1,000 requests, or 16 MB of them, wait to be evaluated; past that, the oldest waiting are skipped, and the **Monitor Summary** card says how many.",
+    );
+    expect(page).toContain(
+      "A monitor without grouping evaluates only the newest of the requests waiting for it.",
+    );
+    expect(page).not.toContain("INCOMING_REQUEST_INGEST_COALESCE_ENABLED");
   });
 });
 
@@ -2169,6 +2502,36 @@ describe("Incoming Email Monitor", () => {
     );
   });
 });
+
+/*
+ * A OneUptime page's summary with one resource nothing checks (#6478): its
+ * monitoring is off, so the page shows it as Not monitored - though the
+ * status its last check left was Offline.
+ */
+function notMonitoredSummary(): StatusPageSummary {
+  const offline: { name: string; color: string; isOperational: boolean } = {
+    name: "Offline",
+    color: "#ef4444",
+    isOperational: false,
+  };
+
+  return StatusPageSummaryUtil.fromJSON({
+    overallStatus: null,
+    resources: [
+      {
+        id: "5e000000-0000-4000-8000-000000000002",
+        name: "Checkout API",
+        groupName: null,
+        currentStatus: offline,
+        isMonitored: false,
+        isUnderMaintenance: false,
+      },
+    ],
+    activeIncidents: [],
+    ongoingScheduledMaintenance: [],
+    upcomingScheduledMaintenance: [],
+  }) as StatusPageSummary;
+}
 
 describe("External Status Page Monitor", () => {
   const page: string = englishPage(STATUS_PAGE_PAGE);
@@ -2369,12 +2732,26 @@ describe("External Status Page Monitor", () => {
       section(page, "## OneUptime status pages"),
     );
 
-    expect(rows.length).toBe(8);
+    expect(rows.length).toBe(9);
 
     for (const row of rows) {
       const [onThePage, componentStatus] = row as [string, string];
       const expected: string = codeItems(componentStatus)[0] as string;
       const names: Array<string> = codeItems(onThePage);
+
+      // Issue #6478: a resource nothing checks, whatever status it last had.
+      if (
+        onThePage.startsWith("A resource the page shows as **Not monitored**")
+      ) {
+        expect(
+          ExternalStatusPageReading.readOneUptimeSummary(
+            notMonitoredSummary(),
+          ).components.map((component: ExternalStatusPageComponent): string => {
+            return component.status;
+          }),
+        ).toEqual([expected]);
+        continue;
+      }
 
       if (onThePage === "The project's operational status") {
         expect(
@@ -2426,6 +2803,33 @@ describe("External Status Page Monitor", () => {
         }).toEqual({ name, status: expected });
       }
     }
+  });
+
+  it("leaves a resource the page shows as Not monitored out of the overall status, and reads unknown when nothing else is in scope (#6478)", () => {
+    const oneUptime: string = section(page, "## OneUptime status pages");
+    const read: Array<ExternalStatusPageComponent> =
+      ExternalStatusPageReading.readOneUptimeSummary(
+        notMonitoredSummary(),
+      ).components;
+
+    expect(read[0]?.isMonitored).toBe(false);
+    // Nothing else in scope, and no incident open: unknown.
+    expect(ExternalStatusPageScope.deriveOverallStatus(read, 0)).toBe(
+      "unknown",
+    );
+    // Beside a resource that is checked, it decides nothing.
+    expect(
+      ExternalStatusPageScope.deriveOverallStatus(
+        [...read, { name: "Web app", status: "operational", key: "web-app" }],
+        0,
+      ),
+    ).toBe("operational");
+    // The probe reads a OneUptime page's summary this way.
+    expect(probe).toContain("ExternalStatusPageReading.readOneUptimeSummary(");
+
+    expect(oneUptime).toContain(
+      "A resource the page shows as **Not monitored** is one nothing checks, so it counts toward no overall status, as on the page's own banner. When none of the components the monitor watches is monitored, and none has an incident open, the overall status is `unknown`.",
+    );
   });
 
   it("puts a resource under maintenance while an event in progress affects it, whatever its status", () => {
@@ -2644,9 +3048,7 @@ describe("External Status Page Monitor", () => {
   });
 
   it("lists the criteria filters and conditions the form offers", () => {
-    const rows: Array<Array<string>> = tableRows(
-      section(page, "## Monitoring Criteria"),
-    );
+    const rows: Array<Array<string>> = tableRows(section(page, "## Criteria"));
 
     expect(sorted(firstCells(rows))).toEqual(
       sorted(offeredFilters(MonitorType.ExternalStatusPage)),

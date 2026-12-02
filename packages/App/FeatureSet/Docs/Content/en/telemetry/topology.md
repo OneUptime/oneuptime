@@ -28,11 +28,11 @@ flowchart LR
 ## Before you begin
 
 - **Telemetry arriving.** The service map needs traces: see [OpenTelemetry](/docs/telemetry/open-telemetry). The infrastructure view needs a host or a cluster that reports: see the [Kubernetes Agent](/docs/telemetry/kubernetes-agent). The network view needs network devices: see [Network Device Monitor](/docs/monitor/network-device-monitor).
-- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Telemetry Service permission.
+- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Inventory Item permission.
 
 ## Open Topology
 
-Go to **Products → Observability → Topology**. **Inventory → Topology Map** opens the same page. It opens on the **Service Map**, for the **Past 1 Day**.
+Go to **Products → Observability → Topology**. **Inventory → Topology** opens the same page. It opens on the **Service Map**, for the **Past 1 Day**.
 
 | View | The question it answers |
 | --- | --- |
@@ -84,12 +84,12 @@ Click an arrow for its request rate, error rate and average latency. Between two
 
 ## Open a resource's own map
 
-A vCenter, a Kubernetes cluster, a host, a Docker or Podman host, a Docker Swarm, Proxmox or Ceph cluster, an OpenStack cloud and a storage array each have a **Topology** page of their own. It draws that one resource in depth, from its own inventory: what is inside what, each part coloured by how it is doing, and each open incident and alert on the part it is about.
+A vCenter, an XCP-ng pool, a Kubernetes cluster, a host, a Docker or Podman host, a Docker Swarm, Proxmox or Ceph cluster, an OpenStack cloud and a storage array each have a **Topology** page of their own. It draws that one resource in depth, from its own inventory: what is inside what, each part coloured by how it is doing, and each open incident and alert on the part it is about.
 
 - **Read it as a tree.** The resource is at the top, and each part's parts are drawn to its right, joined to it by a line that turns red or amber where something needs attention. Parts with trouble inside open by themselves, the round button on a part opens or closes it, and the arrow keys move through the map.
 - **Find what needs attention.** **Needs attention** keeps only the troubled parts and the path to each, and the search finds a part anywhere in the resource.
 - **Look closer.** Click a part for what it is and a link to its own page, and **Focus on this** to draw only that part, what is inside it and what it is related to.
-- **Go both ways.** **Open in Topology** opens the resource on **Infrastructure**, and its **Open vCenter topology**, **Open cluster topology**, **Open host topology** or **Open storage array topology** button leads back.
+- **Go both ways.** **Open in Topology** opens the resource on **Infrastructure**, and its **Open vCenter topology**, **Open pool topology**, **Open cluster topology**, **Open host topology** or **Open storage array topology** button leads back.
 
 ## See your network
 
@@ -114,7 +114,7 @@ A very large project reaches the map's limits, and a notice says how many resour
 ## Next steps
 
 :::cards
-- [Service Catalog](/docs/telemetry/services): Everything about one service.
+- [Services](/docs/telemetry/services): Everything about one service.
 - [Traces Explorer](/docs/telemetry/traces-explorer): The requests behind each arrow.
 - [Inventory Overview](/docs/inventory/overview): Every resource the map draws.
 - [Network Device Monitor](/docs/monitor/network-device-monitor): Put your network on the map.

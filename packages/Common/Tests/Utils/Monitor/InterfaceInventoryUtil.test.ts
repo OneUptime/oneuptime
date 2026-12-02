@@ -13,6 +13,10 @@ import SnmpInterface from "../../../Types/Monitor/SnmpMonitor/SnmpInterface";
  * two batched statements and nothing else, so every column-level rule the
  * inventory has lives here and is testable without a database.
  *
+ * The stored rows here carry no lastSeenAt, so the plan writes every known
+ * interface: these tests are about what a written row holds. Which known
+ * interfaces a walk writes at all is InterfaceInventoryWritePlan.test.ts.
+ *
  * The rules these tests exist to hold down, and what breaks in the product if
  * a future edit drops one:
  *
@@ -139,6 +143,7 @@ describe("InterfaceInventoryUtil.planWalkUpsert — routing", () => {
     expect(result).toEqual({
       inserts: [],
       updates: [],
+      unchangedInterfaceIndexes: [],
       unmonitoredInterfaceIndexes: [],
     });
   });
@@ -258,6 +263,9 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the update column set", () =
       outRateMbps: 7.654,
       utilizationPercent: 12.5,
       errorsPerSecond: 0.25,
+      // Not a Fibre Channel port: no port type, no reason.
+      fibreChannelPortType: null,
+      downReason: null,
       lastSeenAt: NOW,
     });
   });
@@ -288,6 +296,8 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the update column set", () =
       outRateMbps: null,
       utilizationPercent: null,
       errorsPerSecond: null,
+      fibreChannelPortType: null,
+      downReason: null,
       lastSeenAt: NOW,
     });
   });
@@ -390,6 +400,8 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the insert column set", () =
       isOperationallyUp: true,
       isAdministrativelyUp: false,
       speedInMbps: 1000,
+      fibreChannelPortType: null,
+      downReason: null,
       lastSeenAt: NOW,
     });
   });
@@ -409,6 +421,8 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the insert column set", () =
       isOperationallyUp: true,
       isAdministrativelyUp: true,
       speedInMbps: null,
+      fibreChannelPortType: null,
+      downReason: null,
       lastSeenAt: NOW,
     });
   });
@@ -427,6 +441,8 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the insert column set", () =
 
     expect(insertKeys).toEqual([
       "alias",
+      "downReason",
+      "fibreChannelPortType",
       "interfaceIndex",
       "interfaceType",
       "isAdministrativelyUp",
@@ -439,7 +455,9 @@ describe("InterfaceInventoryUtil.planWalkUpsert — the insert column set", () =
     ]);
     expect(updateKeys).toEqual([
       "alias",
+      "downReason",
       "errorsPerSecond",
+      "fibreChannelPortType",
       "inRateMbps",
       "interfaceIndex",
       "interfaceType",

@@ -61,9 +61,11 @@ jest.mock("Common/Server/Utils/Logger", () => {
  *
  * These routes send an email, an SMS, a call, a WhatsApp or Telegram message
  * or a webhook with the installation's own accounts, release its phone
- * numbers, run its workflows and write telemetry for any project. Only
- * OneUptime's own services may ask for that, they ask for it with POST
- * requests, and a value this repository ships is never their key.
+ * numbers, run its workflows, write telemetry for any project and say what
+ * is wrong with the installation (the doctor's, for `npm run doctor` and
+ * diagnose.sh). Only OneUptime's own services and tools may ask for that,
+ * they ask for it with POST requests, and a value this repository ships is
+ * never their key.
  *
  * Each installation here is a fresh copy of the product, loaded with the
  * ONEUPTIME_SECRET it names: the real EnvironmentConfig reads it, and the
@@ -279,6 +281,13 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       "INCOMING_EMAIL_TRIGGER_DELIVERY_PATH",
       ["/workflow/incoming-email/deliver"],
     ),
+    route("packages/App/API/AdminHealth.ts", "POST", '"/doctor"', [
+      "/api/admin/health/doctor",
+    ]),
+    // `npm run backup` says it ran (#7026).
+    route("packages/App/API/AdminHealth.ts", "POST", '"/backup-run"', [
+      "/api/admin/health/backup-run",
+    ]),
   ];
 }
 
@@ -483,6 +492,9 @@ async function startInstallation(
 
       app.use("/workflow", componentRouter);
 
+      // The OneUptime Health router, where App/Index.ts mounts it: the doctor's POST.
+      app.use("/api/admin/health", require_("../../API/AdminHealth").default);
+
       app.use(require_("Common/Server/Utils/StartServer").expressErrorHandler);
 
       http.on("request", app);
@@ -615,6 +627,16 @@ interface HttpResult {
   body: JSONObject | null;
 }
 
+/*
+ * Every request goes on a connection of its own. The servers run in this
+ * process, and a test can hold it for seconds while it loads another
+ * installation (startInstallation's isolateModules). A pooled keep-alive
+ * connection left idle across that pause has outlived the server's 5 s
+ * keep-alive, yet fetch can still hand it the next request, which the
+ * server's overdue timer then resets: "fetch failed" (ECONNRESET), always on
+ * a test's first request after such a pause. Which connection carries a
+ * request is nothing this suite checks.
+ */
 async function send(
   installation: RunningInstallation,
   method: "GET" | "POST",
@@ -626,7 +648,11 @@ async function send(
     `${installation.origin}${url}`,
     {
       method: method,
-      headers: { "content-type": "application/json", ...headers },
+      headers: {
+        "content-type": "application/json",
+        connection: "close",
+        ...headers,
+      },
       ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     },
   );
@@ -1122,7 +1148,7 @@ describe("an installation whose operator set ONEUPTIME_SECRET", () => {
 /*
  * A POST with these header lines exactly as given: a name with a list of
  * values is sent as that many lines, as a client that repeats a header
- * would.
+ * would. On a connection of its own, as send's requests are (see there).
  */
 async function sendHeaderLines(
   installation: RunningInstallation,
@@ -1140,6 +1166,7 @@ async function sendHeaderLines(
           path: `${target.pathname}${target.search}`,
           method: "POST",
           headers: { "content-type": "application/json", ...headers },
+          agent: false,
         },
         (response: IncomingMessage) => {
           let text: string = "";

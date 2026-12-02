@@ -41,7 +41,9 @@ import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
  *  - five reset emails to one address in an hour, from every caller
  *    together, and thirty from one caller in a quarter of an hour;
  *  - that a refused reset leaves the reset link of the latest email working;
- *  - an address with no account is answered as before, and not counted;
+ *  - that every address is answered alike, and counted alike, whether it has
+ *    an account with a password, one with none yet - which is sent the link
+ *    to set its first one - or none at all (#9260);
  *  - sixty sign-ups that send an email from one caller in a quarter of an
  *    hour, and five registration emails to one invited address in an hour;
  *  - that a refused sign-up creates no account, and that claiming an
@@ -75,6 +77,21 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
       "./SsoNotRequiredStandIn",
     ) as typeof import("./SsoNotRequiredStandIn")
   ).ssoNotRequired();
+});
+
+/*
+ * Single sign-on manages nobody's sign-in here: setting up a second step at
+ * sign-in, claiming an invited account with a password and a password reset
+ * link each ask SsoManagedSignIn first, which reads the server's rule and,
+ * since #9763, every project the person is in. Driven for real in
+ * SignInMatrixSsoAndTwoFactor.test.ts and ForgotPasswordSsoManaged.test.ts.
+ */
+jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
+  return (
+    jest.requireActual(
+      "./SsoManagedSignInStandIn",
+    ) as typeof import("./SsoManagedSignInStandIn")
+  ).ssoManagesNobody();
 });
 
 jest.mock("Common/Server/EnvironmentConfig", () => {
@@ -163,6 +180,7 @@ const ACCOUNT_PASSWORD: string = "violet river lantern";
 const userUpdateOneBy: jest.Mock = jest.fn();
 const userCreateUserOnSignup: jest.Mock = jest.fn();
 const userUpdateOneByIdAndFetch: jest.Mock = jest.fn();
+const sendPasswordResetLink: jest.Mock = jest.fn();
 
 function asUser(row: UserRow): Record<string, unknown> {
   return {
@@ -210,6 +228,9 @@ jest.mock("Common/Server/Services/UserService", () => {
         return Promise.resolve(data.plainValue === ACCOUNT_PASSWORD);
       },
       countBy: jest.fn(),
+      sendPasswordResetLink: (...args: Array<unknown>): unknown => {
+        return sendPasswordResetLink(...args);
+      },
     },
   };
 });
@@ -327,6 +348,7 @@ jest.mock("Common/Server/Utils/JsonWebToken", () => {
 
 const sendCompleteRegistrationEmail: jest.Mock = jest.fn();
 const sendVerificationEmail: jest.Mock = jest.fn();
+const sendAccountAlreadyExistsEmail: jest.Mock = jest.fn();
 
 jest.mock("../../../FeatureSet/Identity/Utils/AuthenticationEmail", () => {
   return {
@@ -338,6 +360,10 @@ jest.mock("../../../FeatureSet/Identity/Utils/AuthenticationEmail", () => {
       },
       sendCompleteRegistrationEmail: (...args: Array<unknown>): unknown => {
         sendCompleteRegistrationEmail(...args);
+        return Promise.resolve();
+      },
+      sendAccountAlreadyExistsEmail: (...args: Array<unknown>): unknown => {
+        sendAccountAlreadyExistsEmail(...args);
         return Promise.resolve();
       },
     },
@@ -532,6 +558,10 @@ beforeEach(() => {
 
   register(VICTIM_EMAIL, "$scrypt$stored-hash").id = VICTIM_ID;
 
+  sendPasswordResetLink.mockImplementation(async (): Promise<unknown> => {
+    return undefined;
+  });
+
   consumeRegistrationToken.mockImplementation(
     async (data: { token: ObjectID }): Promise<boolean> => {
       return data.token.toString() === INVITATION_TOKEN;
@@ -621,14 +651,76 @@ describe("POST /forgot-password", () => {
     expectRefused(refusals[0], RESET_FROM_NETWORK);
   });
 
-  it("an address with no account is answered as before, and counts against nobody", async () => {
+  it("an address with no account is answered as one with an account is, and sent nothing", async () => {
     const answer: Answer = await forgotPassword("nobody@example.com", CALLER);
 
-    expect(answer.error?.code).toBe(ExceptionCode.BadDataException);
-    expect(answer.error?.message).toBe(
-      "No user is registered with nobody@example.com. Please sign up for a new account.",
-    );
-    expect(redisClient.keys()).toEqual([]);
+    // It used to say "No user is registered with nobody@example.com".
+    expect(answer.error).toBeNull();
+    expect(sendErrorResponse).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(sendPasswordResetLink).not.toHaveBeenCalled();
+    expect(userUpdateOneBy).not.toHaveBeenCalled();
+  });
+
+  it("an address with no account is counted as one with an account is, so its sixth request in the hour is refused alike", async () => {
+    const forNobody: { accepted: number; refusals: Array<Answer> } =
+      await acceptedOf(6, () => {
+        return forgotPassword("nobody@example.com", CALLER);
+      });
+    const forVictim: { accepted: number; refusals: Array<Answer> } =
+      await acceptedOf(6, () => {
+        return forgotPassword(VICTIM_EMAIL, "198.51.100.9");
+      });
+
+    expect(forNobody.accepted).toBe(5);
+    expect(forVictim.accepted).toBe(5);
+    expectRefused(forNobody.refusals[0], RESET_FOR_ADDRESS);
+    expectRefused(forVictim.refusals[0], RESET_FOR_ADDRESS);
+  });
+
+  it("an account with no password yet is sent the link to set its first one, saying where the request came from", async () => {
+    const created: UserRow = register("created@example.com", null);
+
+    const answer: Answer = await forgotPassword("created@example.com", CALLER);
+
+    expect(answer.error).toBeNull();
+    expect(sendPasswordResetLink).toHaveBeenCalledTimes(1);
+
+    const sent: Record<string, any> = sendPasswordResetLink.mock
+      .calls[0]![0] as Record<string, any>;
+
+    expect(sent["userId"]).toBe(created.id);
+    // Asked for by the account's owner, not by a master admin.
+    expect(sent["requestOrigin"]["requestedAt"]).toBeTruthy();
+    expect(sent["requestOrigin"]["requestIpAddress"]).toBe(CALLER);
+
+    // Not a reset link: the account has no password to reset.
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(userUpdateOneBy).not.toHaveBeenCalled();
+  });
+
+  it("an account with no password yet is counted like any other: five links in the hour, then refused", async () => {
+    register("created@example.com", null);
+
+    const { accepted, refusals } = await acceptedOf(6, () => {
+      return forgotPassword("created@example.com", CALLER);
+    });
+
+    expect(accepted).toBe(5);
+    expect(sendPasswordResetLink).toHaveBeenCalledTimes(5);
+    expectRefused(refusals[0], RESET_FOR_ADDRESS);
+  });
+
+  it("a set-password link that cannot be sent still gets the answer every address gets", async () => {
+    register("created@example.com", null);
+    sendPasswordResetLink.mockImplementation(async (): Promise<unknown> => {
+      throw new BadDataException("The mail server refused the message.");
+    });
+
+    const answer: Answer = await forgotPassword("created@example.com", CALLER);
+
+    expect(answer.error).toBeNull();
+    expect(sendPasswordResetLink).toHaveBeenCalledTimes(1);
   });
 
   it("the hosts of one IPv6 /64 ask for ten addresses' worth of resets", async () => {
@@ -736,13 +828,41 @@ describe.each([
     expect(redisClient.keys()).toEqual(keysBefore);
   });
 
-  it("an address that already has an account is answered as before, and counts against nobody", async () => {
+  it("an address that already has an account: where the server emails it, answered as every address is and counted as an email to its owner; elsewhere refused as taken, counting against nobody", async () => {
     const answer: Answer = await signUp(VICTIM_EMAIL, CALLER);
 
+    if (billingEnabled) {
+      /*
+       * The answer every address gets (#9816), and its owner is emailed
+       * instead - counted, per caller and per address, as any sign-up's
+       * email is, before the address is looked at.
+       */
+      expect(answer.error).toBeNull();
+      expect(sendAccountAlreadyExistsEmail).toHaveBeenCalledTimes(1);
+      expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+      expect(redisClient.keys().length).toBeGreaterThan(0);
+      return;
+    }
+
+    // Says what to do next (#6836): sign in, or reset the password.
     expect(answer.error?.message).toBe(
-      `User with email ${VICTIM_EMAIL} already exists.`,
+      `An account with ${VICTIM_EMAIL} already exists. Sign in instead, or reset your password if you have forgotten it.`,
     );
     expect(redisClient.keys()).toEqual([]);
+  });
+
+  it("an address that already has an account is held to the same five sign-up emails an hour as a new one", async () => {
+    if (!billingEnabled) {
+      return;
+    }
+
+    const { accepted, refusals } = await acceptedOf(8, (index: number) => {
+      return signUp(VICTIM_EMAIL, `192.0.2.${index + 1}`);
+    });
+
+    expect(accepted).toBe(5);
+    expect(sendAccountAlreadyExistsEmail).toHaveBeenCalledTimes(5);
+    expectRefused(refusals[0], SIGN_UP_FOR_ADDRESS);
   });
 
   it("a list of addresses is refused, and no account is created or emailed", async () => {
@@ -811,8 +931,15 @@ describe.each([
           `192.0.2.${index + 1}`,
         );
 
+        /*
+         * Where the server emails the address, the account is made after
+         * the answer every address gets (#9816), so a create that fails is
+         * not the answer: it is logged, and the address gets its count back.
+         */
         expect(answer.error?.message).toBe(
-          "companyName length cannot be more than 100 characters",
+          billingEnabled
+            ? undefined
+            : "companyName length cannot be more than 100 characters",
         );
       }
 
@@ -909,9 +1036,7 @@ describe("POST /login to an address not verified yet", () => {
         "a wrong guess",
       );
 
-      expect(answer.error?.message).toBe(
-        "Invalid login: Email or password does not match.",
-      );
+      expect(answer.error?.message).toBe("Email or password does not match.");
     }
 
     expect(sendVerificationEmail).not.toHaveBeenCalled();

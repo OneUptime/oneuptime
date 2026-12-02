@@ -156,7 +156,12 @@ describe("payment gate: the count fetch no longer blanks the app", () => {
     // Header renders its add-card nag only once the count arrives; the fetch must survive.
     expect(APP_SOURCE).toMatch(/BillingPaymentMethod/);
     expect(APP_SOURCE).toMatch(/ModelAPI\.count/);
-    expect(APP_SOURCE).toMatch(/setPaymentMethodsCount\(/);
+    /*
+     * Kept where every page reads it, and read back from there (#11053):
+     * Add to Balance asks for a payment method first on a project with none.
+     */
+    expect(APP_SOURCE).toMatch(/ProjectPaymentMethods\.setCount\(/);
+    expect(APP_SOURCE).toMatch(/useProjectPaymentMethodCount\(/);
   });
 });
 
@@ -291,6 +296,14 @@ describe("SSO redirect: navigates from an effect, never during render", () => {
     // The handler must set the error back to "", not merely call setError.
     expect(APP_SOURCE).toMatch(
       /<MasterPage[\s\S]*?onSsoErrorHandled=\{[\s\S]{0,300}?setError\([\s\S]{0,300}?\?\s*""\s*:/,
+    );
+  });
+
+  test("App syncs selectedProject from the URL project id on cross-project SPA navigation", () => {
+    expect(APP_SOURCE).toMatch(/getProjectToSyncFromUrl\(/);
+    expect(APP_SOURCE).toMatch(/ProjectUtil\.getProjectIdFromUrl\(\)/);
+    expect(APP_SOURCE).toMatch(
+      /<MasterPage[\s\S]*?selectedProject=\{effectiveSelectedProject\}/,
     );
   });
 });

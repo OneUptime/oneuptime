@@ -253,7 +253,7 @@ De [instellingen voor toegang tot privénetwerken](/docs/self-hosted/private-net
 
 ### Uitgaande toegang en IP-beperkingen
 
-Sta DNS-resolutie en uitgaand HTTPS toe vanaf de OneUptime-app. Gebruik `graph.microsoft.com`, `login.microsoftonline.com`, de authenticatie- en kanaal-endpoints van Bot Framework, en de connectorservice-URL die voor een gesprek wordt meegegeven. De fallback-connector van de commerciële cloud is `https://smba.trafficmanager.net/teams/`; de service-URL's van gesprekken kunnen afwijken. Volg de [firewallrichtlijnen van Microsoft](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) en bekijk geblokkeerd verkeer tijdens het testen; dit is geen volledige lijst van hostnamen. In een [cloud van de Amerikaanse overheid](#clouds-van-de-amerikaanse-overheid) zijn dat de eigen hosts van die cloud.
+Sta DNS-resolutie en uitgaand HTTPS toe vanaf de OneUptime-app. Gebruik `graph.microsoft.com`, `login.microsoftonline.com`, de authenticatie- en kanaal-endpoints van Bot Framework, en de connectorservice-URL die voor een gesprek wordt meegegeven. De fallback-connector van de commerciële cloud is `https://smba.trafficmanager.net/teams/`; de service-URL's van gesprekken kunnen afwijken. Volg de [firewallrichtlijnen van Microsoft](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) en bekijk geblokkeerd verkeer tijdens het testen; dit is geen volledige lijst van hostnamen. In een [cloud van de Amerikaanse overheid](#clouds-van-de-amerikaanse-overheid) zijn dat de eigen hosts van die cloud. Achter een uitgaande proxy bereikt de bot ze allemaal via die proxy, behalve de hosts in `NO_PROXY`, net als de rest van de server: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 
 Microsoft ondersteunt geen vaste IP-toestaanlijsten voor inkomend Bot Framework-verkeer, omdat de bronadressen ervan veranderen. De IP-bereiken voor media van Teams-clients beschrijven niet waar botwebhooks vandaan komen. Houd de Bot Framework-verificatie ingeschakeld in plaats van een bron-IP als bewijs van identiteit te behandelen.
 
@@ -361,7 +361,7 @@ Verleen **TeamsAppInstallation.ReadForTeam.All** (stap 2), zodat OneUptime je ve
 
 Installatie gebeurt per team. OneUptime aan één team toevoegen doet niets voor een ander team, en de integratie verbinden ook niet: dat verleent tenantbrede Graph-*leestoegang*, en daarom kan de kanaalkiezer je kanalen tonen uit teams waarin de bot niet kan posten. Voer **stap 9** uit in elk team waarin je meldingen wilt.
 
-### "Testregel" werkt, maar echte meldingen komen nooit aan
+### "Regel testen" werkt, maar echte meldingen komen nooit aan
 
 Controleer welke bestemmingen de regel werkelijk heeft ingeschakeld. Een regel test alleen waarvoor hij is ingesteld: met **Een kanaal aanmaken voor elk incident** aan maakt de test een kanaal en post daarin, wat bewijst dat de bot kan posten *in het team waarin dat kanaal is gemaakt*, en niets over enig ander team. **Projectinstellingen > Meldingen > Meldingslogboeken** legt elke testverzending vast, inclusief de exacte fout van Microsoft als er een mislukt.
 

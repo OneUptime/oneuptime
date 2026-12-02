@@ -1,6 +1,9 @@
 import { Moment } from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "../../Types/JSON";
+import MonitorPausedBy, {
+  MonitorPausedByUtil,
+} from "../../Types/Monitor/MonitorPausedBy";
 import {
   MonitorUptimeSummary,
   MonitorUptimeSummaryStatus,
@@ -38,10 +41,22 @@ export type UptimeWindowKind = "Measured" | "NoData";
  * Why the time in a window may not have been measured, even though the
  * status timeline covers it: the open timeline row keeps the last status
  * while monitoring is paused, while nothing is checking, and before the
- * first check has completed. See
+ * first check has completed. Or why a window may be measured over less than
+ * its length: time with the monitor's monitoring turned off is left out of
+ * it (MonitorStatusTimeline.isMonitoringOff, issue #6480). See
  * MonitorOverviewPresentationUtil.getUptimeCaveat.
  */
-export type MonitorUptimeCaveat = "paused" | "not-checking" | "no-results";
+export type MonitorUptimeCaveat =
+  | "paused"
+  | "not-checking"
+  | "no-results"
+  | "monitoring-off"
+  /*
+   * Paused by an incident declared by hand or by scheduled maintenance that
+   * put the monitor in no status: that time is left out, as with monitoring
+   * off (issues #11141 and #11301).
+   */
+  | "paused-left-out";
 
 /*
  * What each caveat adds to a window's description, as a phrase of its own
@@ -51,6 +66,8 @@ const CAVEAT_TEXT: Record<MonitorUptimeCaveat, string> = {
   paused: translationKey("includes paused time"),
   "not-checking": translationKey("includes time with no checks running"),
   "no-results": translationKey("no check has completed yet"),
+  "monitoring-off": translationKey("leaves out time with monitoring off"),
+  "paused-left-out": translationKey("leaves out paused time"),
 };
 
 // English, word for word as the windows always read: no lookup.
@@ -395,13 +412,30 @@ export default class MonitorUptimeSummaryUtil {
       startDate: summary.startDate.toISOString(),
       endDate: summary.endDate.toISOString(),
       buckets: summary.buckets.map((bucket: UptimeDayBucket): JSONObject => {
-        return {
+        const json: JSONObject = {
           bucketStart: bucket.bucketStart.toISOString(),
           bucketEnd: bucket.bucketEnd.toISOString(),
           daySeconds: bucket.daySeconds,
           coveredSeconds: bucket.coveredSeconds,
           statusDurations: durationsToJSON(bucket.statusDurations),
         };
+
+        // Only for a day monitoring was off in (issue #7112).
+        if (bucket.monitoringOffSeconds && bucket.monitoringOffSeconds > 0) {
+          json["monitoringOffSeconds"] = bucket.monitoringOffSeconds;
+        }
+
+        // And, of it, the time a pause left out, with what paused it (#11433).
+        if (
+          bucket.pausedSeconds &&
+          bucket.pausedSeconds > 0 &&
+          bucket.pausedBy
+        ) {
+          json["pausedSeconds"] = bucket.pausedSeconds;
+          json["pausedBy"] = bucket.pausedBy;
+        }
+
+        return json;
       }),
       windows: summary.windows.map(
         (window: MonitorUptimeWindowTotal): JSONObject => {
@@ -481,13 +515,38 @@ export default class MonitorUptimeSummaryUtil {
         continue;
       }
 
-      buckets.push({
+      const parsed: UptimeDayBucket = {
         bucketStart: bucketStart,
         bucketEnd: bucketEnd,
         daySeconds: toSeconds(bucket["daySeconds"]),
         coveredSeconds: toSeconds(bucket["coveredSeconds"]),
         statusDurations: durationsFromJSON(bucket["statusDurations"]),
-      });
+      };
+
+      // A day monitoring was off in (issue #7112); absent reads as none.
+      const monitoringOffSeconds: number = toSeconds(
+        bucket["monitoringOffSeconds"],
+      );
+
+      if (monitoringOffSeconds > 0) {
+        parsed.monitoringOffSeconds = monitoringOffSeconds;
+
+        // Of it, the time a pause left out, never more (#11433).
+        const pausedSeconds: number = Math.min(
+          toSeconds(bucket["pausedSeconds"]),
+          monitoringOffSeconds,
+        );
+        const pausedBy: MonitorPausedBy | null = MonitorPausedByUtil.fromValue(
+          bucket["pausedBy"],
+        );
+
+        if (pausedSeconds > 0 && pausedBy) {
+          parsed.pausedSeconds = pausedSeconds;
+          parsed.pausedBy = pausedBy;
+        }
+      }
+
+      buckets.push(parsed);
     }
 
     const windows: Array<MonitorUptimeWindowTotal> = [];
@@ -584,13 +643,13 @@ export default class MonitorUptimeSummaryUtil {
    * a caller who sent "Europe/Lodnon" would otherwise get bars that are off
    * by an hour and no hint why.
    *
-   * The current name is returned, so the value handed to the database is
-   * always one it knows. moment answers a legacy name with that same name
-   * (its zone for "Asia/Calcutta" is called "Asia/Calcutta"), and Chromium
-   * reports Asia/Calcutta for India, but the Postgres in the shipped images
-   * has no legacy tzdata links and rejects several of them in AT TIME ZONE.
-   * So TimezoneAlias translates first — which also lets through
-   * US/Pacific-New, a name tzdata removed and moment no longer resolves.
+   * The current name is returned, the one the summary says its days were
+   * cut in. moment answers a legacy name with that same name (its zone for
+   * "Asia/Calcutta" is called "Asia/Calcutta"), and Chromium reports
+   * Asia/Calcutta for India, so TimezoneAlias translates first — which also
+   * lets through US/Pacific-New, a name tzdata removed and moment no longer
+   * resolves. The days themselves are cut with moment's data too
+   * (UptimeDayGrid): no zone reaches the database (issue #10039).
    */
   public static parseTimezone(raw: unknown): string {
     if (typeof raw !== "string") {
@@ -624,12 +683,13 @@ export default class MonitorUptimeSummaryUtil {
 
   /*
    * The zone to cut day buckets in, as one parseTimezone accepts. A browser
-   * can carry newer zone data than the bundled moment-timezone (for example
-   * America/Coyhaique, added in tzdata 2025b); the server would refuse such
-   * a zone on every load, so it is swapped for moment's own guess, which
-   * matches the browser's offsets from the data it has. The page labels
-   * days with moment too, so both cut days on the same boundaries. UTC is
-   * the last resort.
+   * can carry newer zone data than the bundled moment-timezone (as it did
+   * America/Coyhaique, added in tzdata 2025b, until moment-timezone 0.6.6
+   * brought tzdata 2026f); the server would refuse such a zone on every
+   * load, so it is swapped for moment's own guess, which matches the
+   * browser's offsets from the data it has. The page labels days with
+   * moment too, so both cut days on the same boundaries. UTC is the last
+   * resort.
    */
   public static getBrowserTimezone(): string {
     let zone: string | undefined = undefined;

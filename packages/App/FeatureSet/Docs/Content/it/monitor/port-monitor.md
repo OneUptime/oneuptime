@@ -27,11 +27,11 @@ sequenceDiagram
 
 La sonda apre solo connessioni TCP: un servizio che ascolta soltanto in UDP, come un agente SNMP, non può essere controllato con un monitor porta.
 
-Quando un controllo fallisce, la sonda traccia anche il percorso verso l'host e ne cerca il nome, e allega quanto trovato al risultato come **Network Path at Time of Failure**, così potete vedere dove il percorso si è interrotto. Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il vostro servizio come offline.
+Quando un controllo fallisce, la sonda traccia anche il percorso verso l'host e ne cerca il nome, e allega quanto trovato al risultato come **Percorso di rete al momento dell'errore**, così potete vedere dove il percorso si è interrotto. Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il vostro servizio come offline.
 
 ## Prima di iniziare
 
-- **Un ruolo che può creare monitor**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, oppure un ruolo personalizzato con il permesso Create Monitor.
+- **Un ruolo che può creare monitor**: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore dei monitor o Membro dei monitor, oppure un ruolo personalizzato con il permesso Create Monitor.
 - **Una sonda che raggiunga la porta.** Le sonde predefinite del vostro progetto vengono scelte per ogni nuovo monitor. Se un firewall protegge il servizio, consentite agli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses) di connettersi alla porta. Un servizio su una rete privata, come un database, ha bisogno di una [sonda personalizzata](/docs/probe/custom-probe) in quella rete.
 
 ## Creare un monitor porta
@@ -41,21 +41,21 @@ Quando un controllo fallisce, la sonda traccia anche il percorso verso l'host e 
 
 Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, scegliete **Porta**.
 
-### Dargli un nome
-
-Inserite un **Nome**, come `Orders database`, poi fate clic su **Avanti**.
-
 ### Inserire l'host e la porta
 
 In **Hostname o indirizzo IP**, inserite l'host su cui si trova la porta, come `db.example.com` o `10.0.0.12`. In **Porta**, inserite il numero di porta, come `5432`.
 
+### Dargli un nome
+
+Il **Nome** si compila con ciò che avete inserito, ad esempio `db.example.com:5432`. Tenetelo o inseritene uno vostro, come `Orders database`, poi fate clic su **Avanti**.
+
 ### Testarlo
 
-Fate clic su **Testa il monitor**, scegliete una sonda in **Seleziona sonda** e fate clic su **Esegui test**. **Risultato del test del monitor** mostra se la connessione si è aperta, e quanto è durata ogni parte.
+Fate clic su **Testa il monitor**: il test parte da una sonda che controlla il monitor. Se volete, sceglietene un'altra in **Seleziona sonda**, poi fate clic su **Esegui test**. **Risultato del test del monitor** mostra se la connessione si è aperta, e quanto è durata ogni parte. Dice anche quale criterio soddisfa la risposta e cosa ne seguirebbe: lo stato, l'incidente o l'avviso, e chi viene avvisato.
 
 ### Rivedere i criteri
 
-**Criteri del monitor** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando la porta non accetta una connessione, online quando la accetta. Modificateli se serve, poi fate clic su **Avanti**.
+**Criteri** parte dai [criteri predefiniti](#criteri-predefiniti): offline quando la porta non accetta una connessione, online quando la accetta. Modificateli se serve, poi fate clic su **Avanti**.
 
 ### Scegliere le sonde e creare
 
@@ -98,7 +98,7 @@ Per un nome host, la sonda misura il controllo in due fasi:
 | **Risoluzione DNS** | L'inizio del controllo | Il primo tentativo di connessione TCP |
 | **Connessione TCP** | Il primo tentativo di connessione TCP | L'accettazione della connessione, compreso il tempo trascorso a passare tra indirizzi IPv6 e IPv4 |
 
-**Total Connection Time (DNS + TCP)** va dall'inizio del controllo fino all'accettazione della connessione. È anche il tempo di risposta del monitor porta, quindi i criteri, gli avvisi e i grafici esistenti che usano il tempo di risposta continuano a funzionare.
+**Tempo di connessione totale (DNS + TCP)** va dall'inizio del controllo fino all'accettazione della connessione. È anche il tempo di risposta del monitor porta, quindi i criteri, gli avvisi e i grafici esistenti che usano il tempo di risposta continuano a funzionare.
 
 Quando la destinazione è un indirizzo IP, non c'è risoluzione DNS, quindi quella fase viene omessa. I risultati dei controlli precedenti alla misurazione per fasi mostrano solo il tempo di connessione totale.
 
@@ -108,11 +108,11 @@ I criteri decidono quando la porta conta come online, degradata o offline, e se 
 
 | Filtro | Condizioni | Cosa controlla |
 | --- | --- | --- |
-| **Is Online** | **Vero**, **Falso** | Se la porta ha accettato una connessione. |
+| **Online** | **Vero**, **Falso** | Se la porta ha accettato una connessione. |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | L'intero tempo di connessione, compresa la risoluzione DNS per un nome host. |
-| **Port DNS Lookup Time (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La risoluzione DNS prima del primo tentativo TCP. Non ha valore quando la destinazione è un indirizzo IP. |
-| **Port TCP Connect Time (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Dal primo tentativo TCP fino all'accettazione della connessione, compreso il passaggio tra IPv6 e IPv4. |
-| **Is Request Timeout** | **Vero**, **Falso** | Se la risoluzione DNS o la connessione TCP ha superato il timeout, a ogni tentativo. |
+| **Tempo di risoluzione DNS della porta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La risoluzione DNS prima del primo tentativo TCP. Non ha valore quando la destinazione è un indirizzo IP. |
+| **Tempo di connessione TCP della porta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Dal primo tentativo TCP fino all'accettazione della connessione, compreso il passaggio tra IPv6 e IPv4. |
+| **Timeout della richiesta** | **Vero**, **Falso** | Se la risoluzione DNS o la connessione TCP ha superato il timeout, a ogni tentativo. |
 
 Un criterio sulla risoluzione DNS non ha nulla da valutare quando la destinazione è un indirizzo IP. Per criteri che devono funzionare allo stesso modo con nomi host e indirizzi IP, usate il tempo totale o il tempo di connessione TCP.
 
@@ -122,24 +122,26 @@ Con due o più filtri, **Condizione di corrispondenza** decide se devono corrisp
 
 Un nuovo monitor porta parte con due criteri:
 
-- **Offline** — la porta non accetta una connessione, dopo tutti i nuovi tentativi. Il monitor viene segnato **Offline** e viene creato un incidente chiamato «_monitor name_ is offline». L'incidente si risolve da solo quando la porta accetta di nuovo connessioni.
+- **Offline** — la porta non accetta una connessione, dopo tutti i nuovi tentativi. Il monitor viene segnato **Offline** e viene creato un incidente chiamato «_nome del monitor_ è offline». L'incidente si risolve da solo quando la porta accetta di nuovo connessioni.
 - **Online** — la porta accetta una connessione. Il monitor viene segnato **Operativo**.
 
 I criteri vengono controllati dall'alto verso il basso, e il primo che corrisponde decide cosa succede. Quando nessuno corrisponde, il monitor mostra il suo stato predefinito: **Operativo**, a meno che non ne scegliate un altro sotto **Altri campi**, sotto i criteri.
 
 ### Valutare su un periodo di tempo
 
-**Valuta questo criterio su un periodo di tempo** è una casella sotto un filtro, offerta per **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** e **Is Request Timeout**. Attivatela per valutare una finestra di controlli passati invece dell'ultimo: scegliete un'aggregazione in **Valuta** e una finestra, da 2 a 60 minuti, in **Per gli ultimi (in minuti)**.
+**Valuta questo criterio su un periodo di tempo** è una casella sotto un filtro, offerta per **Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Tempo di risoluzione DNS della porta (in ms)**, **Tempo di connessione TCP della porta (in ms)** e **Timeout della richiesta**. Attivatela per valutare una finestra di controlli passati invece dell'ultimo: scegliete un'aggregazione in **Valuta** e una finestra, da 2 minuti a 24 ore, in **Nell'ultimo periodo di**.
 
 | Aggregazione | Corrisponde quando |
 | --- | --- |
-| **Media**, **Somma**, **Maximum Value**, **Minimum Value** | Quel valore, sulla finestra, soddisfa la condizione. Solo filtri numerici. |
-| **All Values** | Ogni controllo nella finestra soddisfa la condizione. |
-| **Any Value** | Almeno un controllo nella finestra soddisfa la condizione. |
+| **Media**, **Somma**, **Valore massimo**, **Valore minimo**, **Percentile** | Quel valore, sulla finestra, soddisfa la condizione, come il tempo di risposta p95. Solo filtri numerici. |
+| **Tutti i valori** | Ogni controllo nella finestra soddisfa la condizione. |
+| **Qualsiasi valore** | Almeno un controllo nella finestra soddisfa la condizione. |
+| **Conteggio**, **Percentuale**, **Cambi di stato** | Quanti controlli hanno soddisfatto la condizione, la loro quota o quante volte sono passati dal soddisfarla al non soddisfarla viene confrontato con il numero impostato sotto. |
+| **Controllo precedente** | Questo controllo, confrontato con il controllo precedente della sonda come impostato in **Variazione rispetto al controllo precedente**: un tempo di risposta superiore di oltre il 50%, per esempio. Un filtro vero o falso corrisponde al controllo che ha iniziato a soddisfare la condizione. |
 
-**All Values** corrisponde solo quando la finestra è davvero coperta da dati. Un monitor appena creato, o uno i cui controlli hanno smesso di essere registrati, non ha abbastanza storico per dire qualcosa sugli ultimi N minuti, quindi il criterio attende invece di corrispondere sull'unica lettura che ha. **Any Value** è l'impostazione per «avvisami appena un singolo controllo supera la soglia» e scatta comunque subito.
+L'opzione **Tutti i valori** corrisponde solo quando la finestra è davvero coperta da dati. Un monitor appena creato, o uno i cui controlli hanno smesso di essere registrati, non ha abbastanza storico per dire qualcosa sugli ultimi N minuti, quindi il criterio attende invece di corrispondere sull'unica lettura che ha. **Qualsiasi valore** è l'impostazione per «avvisami appena un singolo controllo supera la soglia» e scatta comunque subito.
 
-**Is Request Timeout** non è un numero che OneUptime registra, quindi registra se il filtro ha corrisposto a ogni controllo, e valuta la finestra da quella registrazione con **All Values** o **Any Value**.
+**Timeout della richiesta** non è un numero che OneUptime registra, quindi registra se il filtro ha corrisposto a ogni controllo, e valuta la finestra da quella registrazione con **Tutti i valori** o **Qualsiasi valore**. Può anche contarla con **Conteggio**, **Percentuale** o **Cambi di stato**. Con **Controllo precedente**, il filtro corrisponde al controllo in cui ha iniziato a corrispondere.
 
 Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che contenga più controlli: un monitor controllato ogni 5 minuti ha un solo controllo in qualsiasi finestra di 5 minuti.
 
@@ -155,20 +157,20 @@ Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che con
 
 | Obiettivo | Filtro | Condizione | Valore |
 | --- | --- | --- | --- |
-| Offline quando la porta è chiusa | **Is Online** | **Falso** | — |
+| Offline quando la porta è chiusa | **Online** | **Falso** | — |
 | Avvisare quando la connessione è lenta | **Total Connection Time (DNS + TCP) (in ms)** | **Maggiore di** | `500` |
 | Segnare il servizio degradato quando è lento a connettersi | **Total Connection Time (DNS + TCP) (in ms)** | **Maggiore di** | `200` |
-| Avvisare quando il DNS è lento | **Port DNS Lookup Time (in ms)** | **Maggiore di** | `100` |
-| Avvisare quando l'handshake TCP è lento | **Port TCP Connect Time (in ms)** | **Maggiore di** | `250` |
+| Avvisare quando il DNS è lento | **Tempo di risoluzione DNS della porta (in ms)** | **Maggiore di** | `100` |
+| Avvisare quando l'handshake TCP è lento | **Tempo di connessione TCP della porta (in ms)** | **Maggiore di** | `250` |
 
 ## Risoluzione dei problemi
 
 :::details Il servizio è attivo, ma il monitor lo dà offline
-La sonda non è riuscita ad aprire una connessione: un firewall la scarta, il servizio ascolta solo su un'interfaccia privata, oppure la porta è sbagliata. La causa principale dell'incidente, e **Registri di monitoraggio** sul monitor, mostrano l'errore, e **Network Path at Time of Failure** mostra fin dove è arrivato il percorso. Fate passare le sonde attraverso il firewall, oppure usate una [sonda personalizzata](/docs/probe/custom-probe) all'interno della rete.
+La sonda non è riuscita ad aprire una connessione: un firewall la scarta, il servizio ascolta solo su un'interfaccia privata, oppure la porta è sbagliata. La causa principale dell'incidente, e **Log di monitoraggio** sul monitor, mostrano l'errore, e **Percorso di rete al momento dell'errore** mostra fin dove è arrivato il percorso. Fate passare le sonde attraverso il firewall, oppure usate una [sonda personalizzata](/docs/probe/custom-probe) all'interno della rete.
 :::
 
 :::details Il tempo di risoluzione DNS è sempre vuoto
-La destinazione è un indirizzo IP, quindi non c'è nulla da risolvere. Usate invece **Total Connection Time (DNS + TCP) (in ms)** o **Port TCP Connect Time (in ms)**.
+La destinazione è un indirizzo IP, quindi non c'è nulla da risolvere. Usate invece **Total Connection Time (DNS + TCP) (in ms)** o **Tempo di connessione TCP della porta (in ms)**.
 :::
 
 :::details Devo controllare un servizio UDP

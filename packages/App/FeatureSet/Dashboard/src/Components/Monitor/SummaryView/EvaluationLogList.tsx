@@ -33,18 +33,73 @@ import EvaluationGroupingNote, {
   getGroupingNoteTitle,
   isWordableGroupingNote,
 } from "./EvaluationGroupingNote";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { wordEvaluationText } from "../../../Utils/EvaluationText";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import MonitorEvaluationTime from "Common/Utils/Monitor/MonitorEvaluationTime";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import {
+  getSeriesJudged,
+  getSlowEvaluationWords,
+  SlowEvaluationWords,
+} from "./SlowEvaluationWords";
+import { getJudgedWindowEnds } from "./JudgedWindowWords";
 
 interface FilterGroup {
   message: string;
+  // The sentence the message was filled from, when the engine wrote one.
+  messageSentence?: unknown;
   firstIndex: number;
   occurrences: Array<MonitorEvaluationFilterResult>;
 }
 
 const disabledCriteriaReasonPattern: RegExp = /\bdisabled\b/i;
+
+/*
+ * Why a criteria judged only during its active hours was skipped (#10355),
+ * as the server writes it (MonitorCriteriaEvaluator), worded in the reader's
+ * language from here.
+ */
+export const OUTSIDE_ACTIVE_HOURS_REASON: string = translationKey(
+  "This criteria is judged only during its active hours, and this check was outside them.",
+);
 const earlierCriteriaMatchedReasonPattern: RegExp =
   /\b(?:earlier|previous)\b.*\bcriteri(?:a|on)\b.*\bmatched\b/i;
 const stoppedAtFirstMatchReasonPattern: RegExp =
   /\bstopped at the first match\b/i;
+
+/*
+ * Why a criteria was not evaluated once an earlier one matched, by why the
+ * server passed it over (MonitorEvaluationCriteriaSkipCause), and the line
+ * under it that says how the monitor judges its criteria. A first match that
+ * changes no status decides no status (#11238): the criteria after it that
+ * change the status are evaluated until one matches, so the monitor stops at
+ * the first match that changes its status, and the criteria between that
+ * change none are passed over.
+ */
+export const NOT_EVALUATED_AFTER_MATCH_WORDS: Readonly<{
+  earlierMatched: string;
+  statusAlreadySet: string;
+  changesNoStatus: string;
+  stopsAfterFirstMatch: string;
+  stopsAtFirstStatusMatch: string;
+}> = {
+  earlierMatched: translationKey(
+    "Not evaluated because {{criteria}} matched first.",
+  ),
+  statusAlreadySet: translationKey(
+    "Not evaluated because {{criteria}} matched and set the monitor's status.",
+  ),
+  changesNoStatus: translationKey(
+    "Not evaluated because {{criteria}} matched first, and this criteria changes no status.",
+  ),
+  stopsAfterFirstMatch: translationKey(
+    "Criteria are evaluated in order; this monitor stops after the first match.",
+  ),
+  stopsAtFirstStatusMatch: translationKey(
+    "Criteria are evaluated in order; this monitor stops at the first match that changes its status.",
+  ),
+};
 
 // Group identical filter messages so we can surface helpful metadata once per row.
 const groupFiltersByMessage: (
@@ -67,6 +122,10 @@ const groupFiltersByMessage: (
 
         if (existingGroup) {
           existingGroup.occurrences.push(filter);
+
+          if (existingGroup.messageSentence === undefined) {
+            existingGroup.messageSentence = filter.messageSentence;
+          }
         }
         return;
       }
@@ -74,6 +133,7 @@ const groupFiltersByMessage: (
       messageToIndex.set(filter.message, groups.length);
       groups.push({
         message: filter.message,
+        messageSentence: filter.messageSentence,
         firstIndex: position,
         occurrences: [filter],
       });
@@ -86,7 +146,35 @@ const groupFiltersByMessage: (
 export interface ComponentProps {
   evaluationSummary?: MonitorEvaluationSummary | undefined;
   title?: string | undefined;
+  /*
+   * The monitor the summary is of, where the page knows it: a warning that
+   * an incident or alert may be missing or still open links to its
+   * incidents and alerts.
+   */
+  monitorId?: ObjectID | undefined;
 }
+
+/*
+ * Requests to an Incoming Request monitor skipped before this evaluation
+ * (#10582): a warning that an incident or alert may be missing or still
+ * open, drawn apart from the evaluation's own actions (#10653).
+ */
+export const isSkippedRequestsEvent: (
+  event: MonitorEvaluationEvent,
+) => boolean = (event: MonitorEvaluationEvent): boolean => {
+  return event.type === "requests-skipped";
+};
+
+/*
+ * A request, an email or an agent's report that reached the monitor while
+ * it was not being checked (#11141): listed, not evaluated, and why - drawn
+ * apart from the evaluation's own actions, since there was none.
+ */
+export const isNotEvaluatedEvent: (event: MonitorEvaluationEvent) => boolean = (
+  event: MonitorEvaluationEvent,
+): boolean => {
+  return event.type === "not-evaluated";
+};
 
 const EvaluationLogList: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -103,13 +191,31 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
     evaluationSummary.criteriaResults &&
     evaluationSummary.criteriaResults.length > 0;
 
+  const skippedRequestsEvents: Array<MonitorEvaluationEvent> = (
+    evaluationSummary.events || []
+  ).filter(isSkippedRequestsEvent);
+
+  const notEvaluatedEvents: Array<MonitorEvaluationEvent> = (
+    evaluationSummary.events || []
+  ).filter(isNotEvaluatedEvent);
+
   const actionEvents: Array<MonitorEvaluationEvent> = (
     evaluationSummary.events || []
   ).filter((event: MonitorEvaluationEvent) => {
-    return event.type !== "criteria-met" && event.type !== "criteria-not-met";
+    return (
+      event.type !== "criteria-met" &&
+      event.type !== "criteria-not-met" &&
+      !isSkippedRequestsEvent(event) &&
+      !isNotEvaluatedEvent(event)
+    );
   });
 
-  if (!hasCriteriaResults && actionEvents.length === 0) {
+  if (
+    !hasCriteriaResults &&
+    actionEvents.length === 0 &&
+    skippedRequestsEvents.length === 0 &&
+    notEvaluatedEvents.length === 0
+  ) {
     return <></>;
   }
 
@@ -169,9 +275,23 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
         (!criteria.skipCause && disabledCriteriaReasonPattern.test(skipReason));
       const isEarlierCriterionMatch: boolean =
         criteria.skipCause === "earlier-criterion-matched" ||
+        criteria.skipCause === "status-already-set" ||
+        criteria.skipCause === "changes-no-status" ||
         (!criteria.skipCause &&
           (earlierCriteriaMatchedReasonPattern.test(skipReason) ||
             stoppedAtFirstMatchReasonPattern.test(skipReason)));
+
+      // The evaluation went on past a first match that changes no status.
+      const isJudgedPastFirstMatch: boolean =
+        criteria.skipCause === "status-already-set" ||
+        criteria.skipCause === "changes-no-status";
+
+      const notEvaluatedSentence: string =
+        criteria.skipCause === "status-already-set"
+          ? NOT_EVALUATED_AFTER_MATCH_WORDS.statusAlreadySet
+          : criteria.skipCause === "changes-no-status"
+            ? NOT_EVALUATED_AFTER_MATCH_WORDS.changesNoStatus
+            : NOT_EVALUATED_AFTER_MATCH_WORDS.earlierMatched;
 
       let previousMatchingCriteriaName: string | undefined = undefined;
 
@@ -245,7 +365,7 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
                 <div className="text-sm text-gray-600">
                   {previousMatchingCriteriaName ? (
                     <TranslatedSentence
-                      template="Not evaluated because {{criteria}} matched first."
+                      template={notEvaluatedSentence}
                       slots={{
                         criteria: (
                           <span className="font-medium text-gray-800">
@@ -261,7 +381,9 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
                 {previousMatchingCriteriaName && (
                   <div className="mt-1 text-xs text-gray-500">
                     {translator.translateText(
-                      "Criteria are evaluated in order; this monitor stops after the first match.",
+                      isJudgedPastFirstMatch
+                        ? NOT_EVALUATED_AFTER_MATCH_WORDS.stopsAtFirstStatusMatch
+                        : NOT_EVALUATED_AFTER_MATCH_WORDS.stopsAfterFirstMatch,
                     )}
                   </div>
                 )}
@@ -400,11 +522,11 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
                 const listTerms: (values: Array<string>) => string = (
                   values: Array<string>,
                 ): string => {
-                  return values
-                    .map((value: string): string => {
+                  return joinList(
+                    values.map((value: string): string => {
                       return translator.translateTerm(value);
-                    })
-                    .join(", ");
+                    }),
+                  );
                 };
 
                 if (uniqueCheckOnLabels.length > 0) {
@@ -459,8 +581,10 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
                  * On a phone the status sits above the message, which then
                  * has the row's whole width: beside it, a waiting series'
                  * message ran a dozen lines of three or four words. The
-                 * message is the server's sentence, in English: dir="auto"
-                 * keeps its full stop at its end on a Persian page.
+                 * message is the server's sentence, in the reader's
+                 * language when the engine wrote it as one their language
+                 * words, else in English: dir="auto" keeps its full stop at
+                 * its end on a Persian page either way.
                  */
                 return (
                   <li
@@ -478,7 +602,11 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
                         dir="auto"
                         className="break-words text-sm text-gray-700"
                       >
-                        {filterGroup.message}
+                        {wordEvaluationText(
+                          translator,
+                          filterGroup.message,
+                          filterGroup.messageSentence,
+                        )}
                       </div>
                       {metadataParts.length > 0 && (
                         <div className="text-xs text-gray-500">
@@ -520,7 +648,6 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
             title="View Incident"
             buttonStyle={ButtonStyleType.NORMAL}
             buttonSize={ButtonSize.Small}
-            className="w-auto"
             onClick={() => {
               Navigation.navigate(incidentRoute);
             }}
@@ -544,7 +671,6 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
             title="View Alert"
             buttonStyle={ButtonStyleType.NORMAL}
             buttonSize={ButtonSize.Small}
-            className="w-auto"
             onClick={() => {
               Navigation.navigate(alertRoute);
             }}
@@ -630,8 +756,19 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
       return null;
     })();
 
-    const decorate: (text: string) => string = (text: string): string => {
-      if (!eventNumber || text.includes(eventNumber.englishLabel)) {
+    /*
+     * The title or the message in the reader's language - from the
+     * sentence the engine stored beside its English, when it stored one -
+     * with the incident or alert it is about named after it, unless the
+     * English already names it.
+     */
+    const decorate: (english: string, sentence: unknown) => string = (
+      english: string,
+      sentence: unknown,
+    ): string => {
+      const text: string = wordEvaluationText(translator, english, sentence);
+
+      if (!eventNumber || english.includes(eventNumber.englishLabel)) {
         return text;
       }
 
@@ -641,10 +778,10 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
       });
     };
 
-    const decoratedTitle: string = decorate(event.title);
+    const decoratedTitle: string = decorate(event.title, event.titleSentence);
 
     const decoratedMessage: string | undefined = event.message
-      ? decorate(event.message)
+      ? decorate(event.message, event.messageSentence)
       : event.message;
 
     /*
@@ -707,7 +844,7 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
             </div>
           )}
           {relatedCreatedAt && (
-            <div className="text-xs text-gray-400">
+            <div className="text-xs text-gray-500">
               {translator.translateTemplate(
                 isExistingAlert
                   ? "Alert created at {{time}}"
@@ -721,7 +858,7 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
             </div>
           )}
           {event.at && (
-            <div className="text-xs text-gray-400">
+            <div className="text-xs text-gray-500">
               {translator.translateTemplate(eventTimeLabel, {
                 time: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   event.at,
@@ -729,14 +866,250 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
               })}
             </div>
           )}
-          {/*
-           * md:-ml-3 takes back the button's own md:ml-3. The button and
-           * this box both pulled left by 12px, so on a phone it sat 24px
-           * left of the text above it.
-           */}
-          {actionButton && <div className="mt-3 md:-ml-3">{actionButton}</div>}
+          {actionButton && <div className="mt-3">{actionButton}</div>}
         </div>
       </div>
+    );
+  };
+
+  /*
+   * What the evaluation was, set apart by " · ": when it ran, how long it
+   * took, how many series it judged (#10317) and, for a telemetry check,
+   * the window of data it judged - the one it was due to, however late it
+   * ran (#11248). An evaluation logged before it said how long it took says
+   * when it ran only.
+   */
+  const durationInMs: number | undefined =
+    typeof evaluationSummary.durationInMs === "number" &&
+    Number.isFinite(evaluationSummary.durationInMs)
+      ? evaluationSummary.durationInMs
+      : undefined;
+  const seriesJudged: number | undefined = getSeriesJudged(evaluationSummary);
+  const evaluationFacts: Array<{ key: string; text: string }> = [];
+
+  if (evaluationSummary.evaluatedAt) {
+    evaluationFacts.push({
+      key: "evaluated-at",
+      text: translator.translateTemplate("Evaluated at {{time}}", {
+        time: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+          evaluationSummary.evaluatedAt,
+        ),
+      }),
+    });
+  }
+
+  if (durationInMs !== undefined) {
+    evaluationFacts.push({
+      key: "took",
+      text: translator.translateTemplate("Took {{duration}}", {
+        duration: MonitorEvaluationTime.formatDuration(
+          translator,
+          durationInMs,
+        ),
+      }),
+    });
+  }
+
+  if (seriesJudged !== undefined) {
+    evaluationFacts.push({
+      key: "series-judged",
+      text: translator.translatePlural(
+        { one: "Judged {{count}} series", other: "Judged {{count}} series" },
+        seriesJudged,
+      ),
+    });
+  }
+
+  /*
+   * A check's window holds its start and not its end (#11334), and says so:
+   * a record stamped on its end was judged by the next check. One judged
+   * before then held both ends.
+   */
+  const judgedWindow: {
+    start: string;
+    end: string;
+    includesEnd: boolean;
+  } | null = getJudgedWindowEnds(evaluationSummary);
+
+  if (judgedWindow) {
+    evaluationFacts.push({
+      key: "judged-window",
+      text: judgedWindow.includesEnd
+        ? translator.translateTemplate("Data from {{start}} to {{end}}", {
+            start: judgedWindow.start,
+            end: judgedWindow.end,
+          })
+        : translator.translateTemplate(
+            "Data from {{start}} up to, but not including, {{end}}",
+            {
+              start: judgedWindow.start,
+              end: judgedWindow.end,
+            },
+          ),
+    });
+  }
+
+  /*
+   * Too long for its monitor: a tenth of its interval, at least 5 seconds,
+   * at most a minute (MonitorEvaluationTime). Said where the summary is
+   * read - this check's View Summary, and the latest one on the monitor's
+   * Overview - so a monitor that grows past what its interval allows is
+   * noticed before its checks fall behind. The Monitoring Logs mark the
+   * check slow in the same words (SlowEvaluationWords).
+   */
+  const isSlow: boolean =
+    durationInMs !== undefined &&
+    MonitorEvaluationTime.isSlow(evaluationSummary);
+  const slowEvaluationWords: SlowEvaluationWords | undefined = isSlow
+    ? getSlowEvaluationWords(translator, evaluationSummary)
+    : undefined;
+
+  /*
+   * Requests skipped before this evaluation, each as a warning: how many,
+   * why, and that an incident or alert one of them would have opened or
+   * resolved may be missing or still open - with where to look, when the
+   * page knows the monitor. The time is the evaluation's, already said
+   * above, not when they were skipped, so it is not said again.
+   */
+  const renderSkippedRequests: (
+    event: MonitorEvaluationEvent,
+    index: number,
+  ) => ReactElement = (
+    event: MonitorEvaluationEvent,
+    index: number,
+  ): ReactElement => {
+    const monitorId: ObjectID | undefined = props.monitorId;
+
+    return (
+      <Alert
+        key={`requests-skipped-${index}`}
+        type={AlertType.WARNING}
+        dataTestId="requests-skipped"
+        title={
+          <span className="block space-y-1">
+            <span
+              dir="auto"
+              className="block font-semibold"
+              data-testid="requests-skipped-title"
+            >
+              {wordEvaluationText(translator, event.title, event.titleSentence)}
+            </span>
+            {event.message && (
+              <span
+                dir="auto"
+                className="block"
+                data-testid="requests-skipped-message"
+              >
+                {wordEvaluationText(
+                  translator,
+                  event.message,
+                  event.messageSentence,
+                )}
+              </span>
+            )}
+            {monitorId && (
+              <span className="flex flex-wrap gap-2 pt-2">
+                <Button
+                  title="View Incidents"
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  buttonSize={ButtonSize.Small}
+                  icon={IconProp.Alert}
+                  onClick={() => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.MONITOR_VIEW_INCIDENTS] as Route,
+                        { modelId: monitorId },
+                      ),
+                    );
+                  }}
+                />
+                <Button
+                  title="View Alerts"
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  buttonSize={ButtonSize.Small}
+                  icon={IconProp.ExclaimationCircle}
+                  onClick={() => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.MONITOR_VIEW_ALERTS] as Route,
+                        { modelId: monitorId },
+                      ),
+                    );
+                  }}
+                />
+              </span>
+            )}
+          </span>
+        }
+      />
+    );
+  };
+
+  /*
+   * What reached the monitor while it was not being checked, as a notice:
+   * not evaluated, why, and - paused by an incident declared by hand, when
+   * the page knows the monitor - the way to the switch that keeps it
+   * checked during incidents (#11141).
+   */
+  const renderNotEvaluated: (
+    event: MonitorEvaluationEvent,
+    index: number,
+  ) => ReactElement = (
+    event: MonitorEvaluationEvent,
+    index: number,
+  ): ReactElement => {
+    const monitorId: ObjectID | undefined = props.monitorId;
+
+    return (
+      <Alert
+        key={`not-evaluated-${index}`}
+        type={AlertType.INFO}
+        icon={IconProp.PauseCircle}
+        dataTestId="not-evaluated"
+        title={
+          <span className="block space-y-1">
+            <span
+              dir="auto"
+              className="block font-semibold"
+              data-testid="not-evaluated-title"
+            >
+              {wordEvaluationText(translator, event.title, event.titleSentence)}
+            </span>
+            {event.message && (
+              <span
+                dir="auto"
+                className="block"
+                data-testid="not-evaluated-message"
+              >
+                {wordEvaluationText(
+                  translator,
+                  event.message,
+                  event.messageSentence,
+                )}
+              </span>
+            )}
+            {monitorId && event.notEvaluatedReason === "ManualIncident" && (
+              <span className="flex flex-wrap gap-2 pt-2">
+                <Button
+                  title="Open Settings"
+                  buttonStyle={ButtonStyleType.NORMAL}
+                  buttonSize={ButtonSize.Small}
+                  icon={IconProp.Settings}
+                  dataTestId="not-evaluated-open-settings"
+                  onClick={() => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.MONITOR_VIEW_SETTINGS] as Route,
+                        { modelId: monitorId },
+                      ),
+                    );
+                  }}
+                />
+              </span>
+            )}
+          </span>
+        }
+      />
     );
   };
 
@@ -745,14 +1118,64 @@ const EvaluationLogList: FunctionComponent<ComponentProps> = (
       <div className="text-base font-semibold text-gray-900">
         {getSummaryTitle}
       </div>
-      {evaluationSummary.evaluatedAt && (
-        <div className="text-xs text-gray-500">
-          {translator.translateTemplate("Evaluated at {{time}}", {
-            time: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-              evaluationSummary.evaluatedAt,
-            ),
-          })}
+      {notEvaluatedEvents.length > 0 && (
+        <div className="space-y-3">
+          {notEvaluatedEvents.map(renderNotEvaluated)}
         </div>
+      )}
+      {evaluationFacts.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500"
+          data-testid="evaluation-facts"
+        >
+          {evaluationFacts.map(
+            (fact: { key: string; text: string }, index: number) => {
+              return (
+                <React.Fragment key={fact.key}>
+                  {index > 0 && (
+                    <span aria-hidden="true">
+                      <InlineSeparator markOnly />
+                    </span>
+                  )}
+                  <span>{fact.text}</span>
+                </React.Fragment>
+              );
+            },
+          )}
+        </div>
+      )}
+      {skippedRequestsEvents.length > 0 && (
+        <div className="space-y-3">
+          {skippedRequestsEvents.map(renderSkippedRequests)}
+        </div>
+      )}
+      {isSlow && durationInMs !== undefined && slowEvaluationWords && (
+        <Alert
+          type={AlertType.WARNING}
+          icon={IconProp.Clock}
+          dataTestId="slow-evaluation"
+          title={
+            <span className="block space-y-1">
+              <span className="block font-semibold">
+                {translator.translateTemplate(
+                  "This evaluation took {{duration}}",
+                  {
+                    duration: MonitorEvaluationTime.formatDuration(
+                      translator,
+                      durationInMs,
+                    ),
+                  },
+                )}
+              </span>
+              <span className="block">{slowEvaluationWords.why}</span>
+              {slowEvaluationWords.howToSpeedUp && (
+                <span className="block">
+                  {slowEvaluationWords.howToSpeedUp}
+                </span>
+              )}
+            </span>
+          }
+        />
       )}
 
       {hasCriteriaResults && (

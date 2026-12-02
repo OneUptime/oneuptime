@@ -21,6 +21,9 @@ import ObjectID from "Common/Types/ObjectID";
 import AuthenticationEmail from "App/FeatureSet/Identity/Utils/AuthenticationEmail";
 import VercelSignInRouter from "../../../../Server/CloudMarketplace/API/VercelSignIn";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import { SignInMethod } from "Common/Types/UserSession/SessionSignIn";
+import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
+import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "Common/Types/SSO/SignInMethods";
 
 /*
  * Sign-in from Vercel (/identity/vercel/sso): the code Vercel sends the
@@ -176,6 +179,7 @@ const request: (query: Record<string, string>) => ExpressRequest = (
 let redirect: jest.Mock;
 let exchange: jest.SpyInstance;
 let verify: jest.SpyInstance;
+let ssoRequired: jest.SpyInstance;
 
 const signIn: (query: Record<string, string>) => Promise<void> = async (
   query: Record<string, string>,
@@ -217,6 +221,10 @@ beforeEach(() => {
     refreshTokenExpiresAt: new Date(),
   });
   mocked(DatabaseConfig.shouldDisableSignup).mockResolvedValue(false);
+  // A server that does not require single sign-on, unless a test says.
+  ssoRequired = jest
+    .spyOn(SsoRequiredSignIn, "isSsoRequired")
+    .mockResolvedValue(false);
 });
 
 afterEach(() => {
@@ -244,12 +252,75 @@ describe("GET /identity/vercel/sso", () => {
     expect(UserSessionService.createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         isGlobalLogin: true,
-        additionalInfo: { signInMethod: "Vercel" },
+        // The audit log names how they signed in (SessionSignIn).
+        signIn: { method: SignInMethod.Vercel },
       }),
     );
     expect(CookieUtil.setUserCookie).toHaveBeenCalled();
     expect(redirect).toHaveBeenCalledWith(
       `/dashboard/${PROJECT_ID.toString()}/home/`,
+    );
+  });
+
+  /*
+   * Never a Sign In Again (#10331): OneUptime cannot ask Vercel to have the
+   * person sign in again - Vercel starts the sign-in, and its SSO takes no
+   * prompt=login or max_age - and Vercel's ID token says nothing of when
+   * they signed in. So a sign-in from Vercel, with or without Sign In
+   * Again's query, keeps only that it was Vercel's: the session it makes is
+   * never confirmed by it (Common/Server/Utils/Reauthentication), and the
+   * prompt says so.
+   */
+  it.each([
+    ["without Sign In Again", {}],
+    ["asked as a Sign In Again", { reauthenticate: "true" }],
+  ] as Array<[string, Record<string, string>]>)(
+    "keeps only that the session signed in with Vercel, %s",
+    async (_name: string, query: Record<string, string>) => {
+      await signIn({ mode: "sso", code: "code-1", ...query });
+
+      const created: { signIn: unknown } = mocked(
+        UserSessionService.createSession,
+      ).mock.calls[0]![0] as { signIn: unknown };
+
+      expect(created.signIn).toEqual({ method: SignInMethod.Vercel });
+      expect(created.signIn).not.toHaveProperty("signInAgain");
+      expect(redirect).toHaveBeenCalled();
+    },
+  );
+
+  it("reads nothing from Vercel's ID token as when the person signed in, however fresh it is", async () => {
+    const now: number = Math.floor(Date.now() / 1000);
+
+    const caller: VercelMarketplaceCaller = VercelMarketplaceAuth.readCaller(
+      {
+        type: "id_token",
+        sub: "account:1a2b3c:user:4d5e6f",
+        account_id: "team_acme",
+        installation_id: "icfg_acme",
+        user_id: "user_ada",
+        user_role: "USER",
+        user_email: "ada@example.com",
+        user_email_verified: true,
+        // When the token was made, not when the person signed in to Vercel.
+        iat: now,
+        // Not a claim Vercel sends; read as nothing were it ever there.
+        auth_time: now,
+      },
+      "id_token",
+    );
+
+    expect(Object.keys(caller).sort()).toEqual(
+      [
+        "accountId",
+        "installationId",
+        "isUserEmailVerified",
+        "kind",
+        "userEmail",
+        "userId",
+        "userName",
+        "userRole",
+      ].sort(),
     );
   });
 
@@ -392,5 +463,39 @@ describe("GET /identity/vercel/sso", () => {
 
     await signIn({ code: "code-1" });
     expect(renderedTitle()).toBe("Vercel Marketplace is not available.");
+  });
+
+  /*
+   * While the whole server requires single sign-on (#6116), Vercel signs
+   * nobody in: its sign-in is not SSO, as Sign in with Microsoft is not.
+   * Refused before Vercel is asked anything, so nobody is joined to a
+   * project, no account is made and no code is spent.
+   */
+  it("signs nobody in while the server requires SSO, and says to sign in with SSO", async () => {
+    ssoRequired.mockResolvedValue(true);
+
+    await signIn({ code: "code-1", resource_id: "res_1" });
+
+    expect(renderedTitle()).toBe("Sign in with SSO instead.");
+    expect(
+      (mocked(Response.render).mock.calls[0]![3] as { message: string })
+        .message,
+    ).toBe(SSO_REQUIRED_SIGN_IN_MESSAGE);
+    expect(exchange).not.toHaveBeenCalled();
+    expect(VercelMarketplaceSignIn.ensureMemberships).not.toHaveBeenCalled();
+    expect(UserService.createByEmail).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).not.toHaveBeenCalled();
+    expect(CookieUtil.setUserCookie).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("signs nobody in when whether SSO is required cannot be read", async () => {
+    ssoRequired.mockRejectedValue(new Error("connection terminated"));
+
+    await signIn({ code: "code-1" });
+
+    expect(renderedTitle()).toBe("We could not sign you in from Vercel.");
+    expect(exchange).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).not.toHaveBeenCalled();
   });
 });

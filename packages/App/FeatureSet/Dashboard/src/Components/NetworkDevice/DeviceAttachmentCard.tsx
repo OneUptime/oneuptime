@@ -3,6 +3,7 @@ import {
   DeviceAttachmentLookupResult,
   getDeviceAttachment,
 } from "./DeviceAttachmentLookupUtil";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import {
   DeviceNeighbourNames,
   getDeviceNeighbourNames,
@@ -15,6 +16,7 @@ import {
   isPortNamedAsPort,
 } from "./DeviceNeighbours";
 import PageMap from "../../Utils/PageMap";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import AppLink from "../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
@@ -26,7 +28,6 @@ import {
 } from "Common/Types/NetworkDevice/NetworkDeviceDiscoveredDetails";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -37,6 +38,10 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -187,7 +192,7 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
       });
     }
 
-    return "—";
+    return EMPTY_VALUE_MARK;
   };
 
   type GetEmptyStateFunction = () => ReactElement;
@@ -259,7 +264,7 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
                 data-testid="device-neighbour"
               >
                 <span className="min-w-0 break-words text-gray-500">
-                  {localPort || "—"}
+                  {localPort || <EmptyValue />}
                 </span>
                 <span className="min-w-0 break-words sm:text-right">
                   {neighbourId ? (
@@ -279,7 +284,7 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
                   )}
                   {neighbour.remotePort ? (
                     <span className="text-gray-500">
-                      {" · "}
+                      <InlineSeparator />
                       {isPortNamedAsPort(neighbour.remotePort)
                         ? neighbour.remotePort
                         : translator.translateTemplate("port {{port}}", {
@@ -327,7 +332,7 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
 
   const getContent: GetContentFunction = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton />;
     }
 
     if (error) {
@@ -364,7 +369,7 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
               className="mt-0.5 text-gray-900"
               data-testid="device-attachment-port"
             >
-              {getPortLabel(attachment)}
+              {getValueOrQuietDash(getPortLabel(attachment))}
             </dd>
           </div>
           <div>
@@ -375,9 +380,11 @@ const DeviceAttachmentCard: FunctionComponent<ComponentProps> = (
               className="mt-0.5 text-gray-900"
               data-testid="device-attachment-vlan"
             >
-              {attachment.vlanId !== undefined && attachment.vlanId !== null
-                ? String(attachment.vlanId)
-                : "—"}
+              {attachment.vlanId !== undefined && attachment.vlanId !== null ? (
+                String(attachment.vlanId)
+              ) : (
+                <EmptyValue />
+              )}
             </dd>
           </div>
           <div>

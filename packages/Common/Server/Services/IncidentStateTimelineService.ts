@@ -1,3 +1,5 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import CreateBy from "../Types/Database/CreateBy";
 import IncidentMeasurementValueService from "./IncidentMeasurementValueService";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -15,6 +17,7 @@ import CreatedByUser from "../Utils/Database/CreatedByUser";
 import IncidentMemberService from "./IncidentMemberService";
 import IncidentRoleService from "./IncidentRoleService";
 import TeamMemberService from "./TeamMemberService";
+import OnCallPolicyIncidentRole from "../Utils/OnCall/OnCallPolicyIncidentRole";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -40,8 +43,10 @@ import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger, { LogAttributes } from "../Utils/Logger";
 import IncidentFeedService from "./IncidentFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
+import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import AIIncidentPostmortemRunner from "../Utils/AI/SRE/IncidentPostmortemRunner";
 import InvestigationGrader from "../Utils/AI/SRE/InvestigationGrader";
+import StateChangeRootCause from "../Utils/StateChangeRootCause";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import SubscriberNotificationResendAccess from "../Utils/StatusPage/SubscriberNotificationResendAccess";
@@ -59,6 +64,7 @@ import IncidentAlertService from "./IncidentAlertService";
 import ResolvedStateUtil from "../../Utils/ResolvedState";
 import AcknowledgedStateUtil from "../../Utils/AcknowledgedState";
 import { StateListType } from "../../Utils/StateOrder";
+import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
 import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
@@ -69,6 +75,8 @@ import IncidentRoleFeedText from "../Utils/Incident/IncidentRoleFeedText";
 import FindBy from "../Types/Database/FindBy";
 import CountBy from "../Types/Database/CountBy";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
+import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
+import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
 
 export class Service extends ProjectReferencesService<IncidentStateTimeline> {
   public constructor() {
@@ -153,6 +161,17 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
     await super.onBeforeCreate(createBy);
 
     /*
+     * The check that caused the change, without a Synthetic monitor's
+     * screenshots: the log is read as JSON text, and they are megabytes a
+     * row. See StateChangeLogScreenshots.
+     */
+    if (createBy.data.stateChangeLog) {
+      createBy.data.stateChangeLog = StateChangeLogScreenshots.leaveOut(
+        createBy.data.stateChangeLog,
+      );
+    }
+
+    /*
      * The private note that can come with the change (`privateNote`): what a
      * private incident's state change dialog offers in place of the public
      * one - a private incident takes no public notes - and what the Change
@@ -175,6 +194,29 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
     try {
       if (!createBy.data.incidentId) {
         throw new BadDataException("incidentId is null");
+      }
+
+      /*
+       * The root cause that can come with the change - the Resolve dialog's
+       * "Add the root cause", under writtenRootCause (#7765). It becomes the
+       * incident's root cause once the change is saved, written as the
+       * person changing the state, and whether they may write it is asked
+       * now, before the incident is locked, with the incident's own update
+       * check: a change whose root cause they may not write is refused
+       * whole (StateChangeRootCause).
+       */
+      const writtenRootCause: string | undefined =
+        StateChangeRootCause.getRootCause(
+          createBy.miscDataProps as JSONObject | undefined,
+        );
+
+      if (writtenRootCause) {
+        await StateChangeRootCause.assertCallerMayWrite({
+          modelType: Incident,
+          recordId: createBy.data.incidentId,
+          rootCause: writtenRootCause,
+          props: createBy.props,
+        });
       }
 
       // The incident's lock: given back in onCreateSuccess or onCreateError.
@@ -406,11 +448,28 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       /*
        * The change's own notification, decided once: when it notifies
        * subscribers and a note comes with it, the note is the one message
-       * they get (StateChangeSubscriberNotification).
+       * they get (StateChangeSubscriberNotification) - unless the note
+       * waits for approval. A held note tells nobody until it is approved,
+       * and never if it is rejected, so the change tells subscribers
+       * itself, now, and the note follows once it is published
+       * (PublicNoteApproval).
        */
+      const noteTellsSubscribers: boolean =
+        Boolean(publicNote) &&
+        !(await StateChangeSubscriberNotification.isPublicNoteHeldForApproval({
+          projectId: createBy.data.projectId || createBy.props.tenantId,
+          isApprovalRequired: (query: {
+            projectId: ObjectID;
+            eventType: PublicNoteApprovalEventType;
+          }): Promise<boolean> => {
+            return PublicNoteApprovalPolicy.isRequired(query);
+          },
+          eventType: PublicNoteApprovalEventType.Incident,
+        }));
+
       StateChangeSubscriberNotification.applyToStateChange({
         stateChange: createBy.data,
-        hasPublicNote: Boolean(publicNote),
+        hasPublicNote: noteTellsSubscribers,
         skippedMessage:
           "Notifications skipped as subscribers are not to be notified for this incident state change.",
       });
@@ -423,6 +482,7 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
           publicNote: publicNote,
           publicNoteToPost: publicNoteToPost,
           privateNotesToPost: privateNotesToPost,
+          writtenRootCause: writtenRootCause,
           mutex: mutex,
         },
       };
@@ -650,6 +710,22 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
     });
 
     /*
+     * The project's first incident or alert a person answered (issue
+     * #6830): acknowledged by the rule above, on a row a person made - in
+     * the Dashboard, Slack, Microsoft Teams, or by answering an on-call page
+     * (acknowledgedByUserId). Not a monitor or a workflow moving it.
+     */
+    if (
+      isAcknowledged &&
+      (createdItem.createdByUserId || onCreate.createBy.props.userId)
+    ) {
+      ProjectMilestoneService.reachInBackground({
+        projectId: createdItem.projectId,
+        milestone: ActivationMilestone.FirstIncidentOrAlertAcknowledged,
+      });
+    }
+
+    /*
      * This change resolves the incident: it moves the incident's current
      * state - not a row dated before it - from a state that is not resolved,
      * or from none, into one that is. Moving on from one resolved state to
@@ -713,6 +789,16 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
           },
         ),
         leadWithAuthor: true,
+        /*
+         * Resolving it, or reopening it, is an update of its own for the
+         * rules that choose their updates: a quiet channel hears of it.
+         */
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: isResolved,
+            wasResolved: previousStateWasResolved,
+          }),
+        ],
       },
     });
 
@@ -737,6 +823,33 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         } as LogAttributes);
       });
     }
+
+    /*
+     * The root cause that came with the change (#7765): the incident's own
+     * now, written as the person who changed the state, so the incident's
+     * feed says who changed its root cause, as for any edit of it - before
+     * the resolve below grades the investigation against it. Never fails
+     * the change, which is saved (StateChangeRootCause.save).
+     */
+    const writtenRootCause: string | undefined =
+      onCreate.carryForward.writtenRootCause;
+    const isRootCauseWritten: boolean = writtenRootCause
+      ? await StateChangeRootCause.save({
+          write: (): Promise<unknown> => {
+            return IncidentService.updateOneById({
+              id: createdItem.incidentId!,
+              data: {
+                rootCause: writtenRootCause,
+              },
+              props: onCreate.createBy.props,
+            });
+          },
+          logAttributes: {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.incidentId?.toString(),
+          } as LogAttributes,
+        })
+      : false;
 
     if (resolvesIncident) {
       const incident: Incident | null = await IncidentService.findOneBy({
@@ -798,12 +911,15 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
 
       /*
        * AI measurement layer: grade the completed investigation (if
-       * any) against the human-recorded root cause. Fire-and-forget like
-       * the postmortem draft above — must never block or fail the resolve.
+       * any) against the root cause people wrote - the one written with
+       * this resolve, or the one a person-declared incident holds.
+       * Fire-and-forget like the postmortem draft above — must never block
+       * or fail the resolve.
        */
       InvestigationGrader.gradeInvestigationOnResolve({
         incidentId: createdItem.incidentId!,
         projectId: createdItem.projectId!,
+        writtenRootCause: isRootCauseWritten ? writtenRootCause : undefined,
       }).catch((error: Error) => {
         logger.error(`AI investigation grading failed on resolve:`, {
           projectId: createdItem.projectId?.toString(),
@@ -1202,24 +1318,50 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
       return;
     }
 
-    // Check if this user is already assigned to the incident (with any role)
-    const existingMembership: IncidentMember | null =
-      await IncidentMemberService.findOneBy({
+    /*
+     * Somebody who holds a role on the incident already keeps it, and is
+     * not made its commander too: a Scribe who resolves it stays its Scribe.
+     * Except a role an on-call policy gave them when it paged them about it
+     * (OnCallPolicyIncidentRole): being paged is not taking a part, so the
+     * Responder their page made them who acknowledges first takes command,
+     * as anybody who acknowledges first does.
+     */
+    const existingMemberships: Array<IncidentMember> =
+      await IncidentMemberService.findBy({
         query: {
           incidentId: data.incidentId,
           userId: data.userId,
         },
         select: {
           _id: true,
+          incidentRoleId: true,
         },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
         props: {
           isRoot: true,
         },
       });
 
-    if (existingMembership) {
-      // User is already assigned to this incident, don't assign again
-      return;
+    if (existingMemberships.length > 0) {
+      const roleIdsGivenByPages: Set<string> =
+        await OnCallPolicyIncidentRole.getRoleIdsGivenByPages({
+          projectId: data.projectId,
+          incidentId: data.incidentId,
+          userId: data.userId,
+        });
+
+      const holdsRoleOfTheirOwn: boolean = existingMemberships.some(
+        (membership: IncidentMember): boolean => {
+          return !roleIdsGivenByPages.has(
+            membership.incidentRoleId?.toString().toLowerCase() || "",
+          );
+        },
+      );
+
+      if (holdsRoleOfTheirOwn) {
+        return;
+      }
     }
 
     /*

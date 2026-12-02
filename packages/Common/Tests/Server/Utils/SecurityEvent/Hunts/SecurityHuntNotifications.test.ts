@@ -31,6 +31,7 @@ import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/Da
 import Email from "../../../../../Types/Email";
 import EmailTemplateType from "../../../../../Types/Email/EmailTemplateType";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
+import { JSONObject } from "../../../../../Types/JSON";
 import Name from "../../../../../Types/Name";
 import NotificationSettingEventType from "../../../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../../../Types/ObjectID";
@@ -39,7 +40,15 @@ import PositiveNumber from "../../../../../Types/PositiveNumber";
 import {
   SecurityHuntRunWindow,
   SecurityHuntSchedule,
+  getSecurityHuntRunArrival,
 } from "../../../../../Types/SecurityEvent/SecurityHunt";
+import {
+  SECURITY_EVENTS_ARRIVED_AFTER_PARAM,
+  SECURITY_EVENTS_ARRIVED_UNTIL_PARAM,
+  getArrivalEventTimeBounds,
+  readSecurityEventArrivalRangeFromSearch,
+} from "../../../../../Types/SecurityEvent/SecurityEventArrival";
+import { DETECTION_LATE_EVENT_WINDOW_IN_MINUTES } from "../../../../../Types/SecurityEvent/DetectionFindingConstants";
 import Timezone from "../../../../../Types/Timezone";
 import { getJestSpyOn } from "../../../../Spy";
 import {
@@ -80,7 +89,12 @@ const WINDOW: SecurityHuntRunWindow = {
   endTime: new Date("2026-10-29T10:00:00.000Z"),
 };
 
-function person(id: ObjectID, name: string, timezone?: Timezone): User {
+function person(
+  id: ObjectID,
+  name: string,
+  timezone?: Timezone,
+  clockFormat?: string,
+): User {
   const model: User = new User();
   model._id = id.toString();
   model.name = new Name(name);
@@ -89,6 +103,10 @@ function person(id: ObjectID, name: string, timezone?: Timezone): User {
   );
   if (timezone) {
     model.timezone = timezone;
+  }
+  // The clock they chose (#11595): none for Automatic.
+  if (clockFormat) {
+    model.clockFormat = clockFormat;
   }
   return model;
 }
@@ -169,12 +187,43 @@ describe("what a message says", () => {
 
   test("says a moment in the person's time zone, else UTC", () => {
     expect(formatHuntTime(WINDOW.startTime)).toContain("UTC");
-    expect(formatHuntTime(WINDOW.startTime, Timezone.AsiaKolkata)).not.toBe(
-      formatHuntTime(WINDOW.startTime),
-    );
+    expect(
+      formatHuntTime(WINDOW.startTime, { timezone: Timezone.AsiaKolkata }),
+    ).not.toBe(formatHuntTime(WINDOW.startTime));
   });
 
-  test("links to the hunt's page, on the run's window when there is one", async () => {
+  /*
+   * #11595: a moment on the clock the person chose, in their zone. 11:44
+   * UTC is 17:14 in Kolkata: 17:14 on 24-hour, 5:14 PM on 12-hour, and on
+   * Automatic as every message always wrote it, 12-hour.
+   */
+  test.each<[string, string | undefined, string, string]>([
+    ["24-hour", "24-hour", "17:14", "5:14 PM"],
+    ["12-hour", "12-hour", "5:14 PM", "17:14"],
+    ["Automatic", undefined, "5:14 PM", "17:14"],
+  ])(
+    "says a moment on a person's %s clock, in their own zone",
+    (
+      _: string,
+      clockFormat: string | undefined,
+      reads: string,
+      never: string,
+    ) => {
+      const written: string = formatHuntTime(
+        new Date("2026-10-28T11:44:00.000Z"),
+        {
+          timezone: Timezone.AsiaKolkata,
+          ...(clockFormat ? { clockFormat } : {}),
+        },
+      );
+
+      expect(written).toContain(reads);
+      expect(written).not.toContain(never);
+      expect(written).toContain("IST");
+    },
+  );
+
+  test("links to the hunt's page, on exactly the events its run counted when there is one", async () => {
     getJestSpyOn(DatabaseConfig, "getDashboardUrl").mockImplementation(
       (async (): Promise<URL> => {
         return URL.fromString(DASHBOARD);
@@ -194,13 +243,69 @@ describe("what a message says", () => {
       `${DASHBOARD}/${PROJECT_ID.toString()}/security-events/hunts/${HUNT_ID.toString()}`,
     );
     expect(onWindow.toString().startsWith(plain)).toBe(true);
-    // The Events page's own range params: a custom window, both ends as ISO.
+
     const query: URLSearchParams = new URLSearchParams(
       onWindow.toString().split("?")[1] || "",
     );
+
+    // What the run counted: the events that arrived in its window, as the page's chip.
+    expect(query.get(SECURITY_EVENTS_ARRIVED_AFTER_PARAM)).toBe(
+      "2026-10-28T10:00:00.000Z",
+    );
+    expect(query.get(SECURITY_EVENTS_ARRIVED_UNTIL_PARAM)).toBe(
+      "2026-10-29T10:00:00.000Z",
+    );
+    expect(readSecurityEventArrivalRangeFromSearch(query.toString())).toEqual(
+      getSecurityHuntRunArrival(WINDOW),
+    );
+
+    /*
+     * The page's own range params: every time those events can have
+     * happened - a day before the first arrived, to the most a source's
+     * clock runs ahead of the last - so one that arrived late is listed too.
+     */
     expect(query.get("range")).toBe("Custom");
-    expect(query.get("start")).toBe("2026-10-28T10:00:00.000Z");
-    expect(query.get("end")).toBe("2026-10-29T10:00:00.000Z");
+    expect(query.get("start")).toBe("2026-10-27T10:00:00.000Z");
+    expect(query.get("end")).toBe("2026-10-29T11:01:00.000Z");
+  });
+
+  test("its time range holds every event its run can have counted, the latest arrival's skew too", async () => {
+    getJestSpyOn(DatabaseConfig, "getDashboardUrl").mockImplementation(
+      (async (): Promise<URL> => {
+        return URL.fromString(DASHBOARD);
+      }) as never,
+    );
+
+    const query: URLSearchParams = new URLSearchParams(
+      (
+        await getHuntLinkInDashboard({
+          projectId: PROJECT_ID,
+          huntId: HUNT_ID,
+          window: WINDOW,
+        })
+      )
+        .toString()
+        .split("?")[1] || "",
+    );
+    const shown: { start: number; end: number } = {
+      start: new Date(query.get("start") || "").getTime(),
+      end: new Date(query.get("end") || "").getTime(),
+    };
+    const bounds: { happenedAfter: Date; happenedBefore: Date } =
+      getArrivalEventTimeBounds(getSecurityHuntRunArrival(WINDOW));
+
+    // The same bounds the run's own read is held to.
+    expect(shown.start).toBe(bounds.happenedAfter.getTime());
+    expect(shown.end).toBe(bounds.happenedBefore.getTime());
+
+    // An event that arrived in the window a day after it happened is inside.
+    const lateEvent: number =
+      WINDOW.startTime.getTime() +
+      1000 -
+      DETECTION_LATE_EVENT_WINDOW_IN_MINUTES * 60 * 1000;
+    expect(lateEvent).toBeGreaterThanOrEqual(shown.start);
+    // And so is one whose source's clock ran an hour ahead of when it arrived.
+    expect(WINDOW.endTime.getTime() + 60 * 60 * 1000).toBeLessThan(shown.end);
   });
 
   test("is the hunt, what it found and when, in every form, and the event type people chose to hear", () => {
@@ -260,15 +365,42 @@ describe("what a message says", () => {
     const utc: SecurityHuntMessage = buildHuntFoundMessage({ facts: FACTS });
     const kolkata: SecurityHuntMessage = buildHuntFoundMessage({
       facts: FACTS,
-      timezone: Timezone.AsiaKolkata,
+      reader: { timezone: Timezone.AsiaKolkata },
     });
 
     expect(kolkata.emailVars["windowText"]).toBe(
-      `${formatHuntTime(WINDOW.startTime, Timezone.AsiaKolkata)} to ${formatHuntTime(WINDOW.endTime, Timezone.AsiaKolkata)}`,
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.AsiaKolkata })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.AsiaKolkata })}`,
     );
     expect(kolkata.emailVars["windowText"]).not.toBe(
       utc.emailVars["windowText"],
     );
+  });
+
+  test("says the window on the reader's clock, in their zone (#11595)", () => {
+    const facts: typeof FACTS = {
+      ...FACTS,
+      startTime: new Date("2026-10-28T11:44:00.000Z"),
+      endTime: new Date("2026-10-29T11:44:00.000Z"),
+    };
+    const windowOn: (clockFormat?: string) => string = (
+      clockFormat?: string,
+    ): string => {
+      return String(
+        buildHuntFoundMessage({
+          facts,
+          reader: {
+            timezone: Timezone.AsiaKolkata,
+            ...(clockFormat ? { clockFormat } : {}),
+          },
+        }).emailVars["windowText"],
+      );
+    };
+
+    expect(windowOn("24-hour")).toMatch(/17:14.* to .*17:14/);
+    expect(windowOn("24-hour")).not.toContain("PM");
+    expect(windowOn("12-hour")).toMatch(/5:14 PM.* to .*5:14 PM/);
+    // Automatic: as it always was, 12-hour.
+    expect(windowOn()).toBe(windowOn("12-hour"));
   });
 });
 
@@ -500,7 +632,7 @@ describe("who is told", () => {
     expect(envelope["templateType"]).toBe(EmailTemplateType.SecurityHuntFound);
     expect(envelope["isSubjectLiteral"]).toBe(true);
     expect(vars["windowText"]).toBe(
-      `${formatHuntTime(WINDOW.startTime, Timezone.EuropeLondon)} to ${formatHuntTime(WINDOW.endTime, Timezone.EuropeLondon)}`,
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.EuropeLondon })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.EuropeLondon })}`,
     );
     expect(vars["projectName"]).toBe("Acme Commerce");
     expect(vars["huntViewLink"]).toContain(
@@ -516,6 +648,52 @@ describe("who is told", () => {
       "security-hunt",
     );
     expect(seed).toHaveBeenCalledWith(MAYA, PROJECT_ID);
+  });
+
+  test("each on the clock they chose, in their own zone (#11595)", async () => {
+    findHunt.mockResolvedValue(
+      storedHunt({
+        notifyUsers: [
+          person(MAYA, "Maya Chen", Timezone.EuropeLondon, "24-hour"),
+          person(DIEGO, "Diego Alvarez", undefined, "12-hour"),
+        ],
+      }) as never,
+    );
+
+    const told: Array<SecurityHuntRecipient> = await notify();
+    const windowOf: (call: number) => string = (call: number): string => {
+      const args: Record<string, unknown> = send.mock.calls[call]![0] as Record<
+        string,
+        unknown
+      >;
+
+      return (
+        (args["emailEnvelope"] as Record<string, unknown>)["vars"] as Record<
+          string,
+          string
+        >
+      )["windowText"]!;
+    };
+
+    expect(
+      told.map((recipient: SecurityHuntRecipient): Record<string, unknown> => {
+        return { ...recipient, userId: recipient.userId.toString() };
+      }),
+    ).toEqual([
+      {
+        userId: MAYA.toString(),
+        timezone: Timezone.EuropeLondon,
+        clockFormat: "24-hour",
+      },
+      { userId: DIEGO.toString(), clockFormat: "12-hour" },
+    ]);
+    expect(windowOf(0)).toBe(
+      `${formatHuntTime(WINDOW.startTime, { timezone: Timezone.EuropeLondon, clockFormat: "24-hour" })} to ${formatHuntTime(WINDOW.endTime, { timezone: Timezone.EuropeLondon, clockFormat: "24-hour" })}`,
+    );
+    // 10:00 UTC is 10:00 in London on Oct 28 and 29, after its clocks went back.
+    expect(windowOf(0)).toMatch(/10:00.* to .*10:00/);
+    expect(windowOf(0)).not.toContain("AM");
+    expect(windowOf(1)).toMatch(/10:00 AM.* to .*10:00 AM/);
   });
 
   test("one person's failure is nobody else's", async () => {
@@ -542,6 +720,42 @@ describe("who is told", () => {
     expect(send).not.toHaveBeenCalled();
     // Nor its channels: nobody is waiting to hear.
     expect(post).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Nothing a hunt posts or sends names who was told (#10681). The people
+   * it tells kept their name, else their address - a member with no name by
+   * their address, one line away from a channel. They keep whom to tell and
+   * their time zone now, and neither a name nor an address is read.
+   */
+  test("the people told keep no name or address, none is read, and nothing sent or posted holds one", async () => {
+    const teamRead: Spy = getJestSpyOn(TeamMemberService, "findBy");
+
+    const told: Array<SecurityHuntRecipient> = await notify();
+
+    // Maya, with her time zone; Diego, who set none.
+    expect(
+      told.map((recipient: SecurityHuntRecipient): Array<string> => {
+        return Object.keys(recipient).sort();
+      }),
+    ).toEqual([["timezone", "userId"], ["userId"]]);
+
+    const huntRead: { select: JSONObject } = findHunt.mock.calls[0]![0] as {
+      select: JSONObject;
+    };
+
+    // Each person's zone and the clock they chose (#11595), and nothing else of theirs.
+    expect(huntRead.select["notifyUsers"]).toEqual({
+      _id: true,
+      timezone: true,
+      clockFormat: true,
+    });
+    expect(
+      (teamRead.mock.calls[0]![0] as { select: JSONObject }).select,
+    ).toEqual({ userId: true, user: { timezone: true, clockFormat: true } });
+
+    expect(JSON.stringify(send.mock.calls)).not.toContain("@");
+    expect(JSON.stringify(post.mock.calls)).not.toContain("@");
   });
 
   test("nobody, when no one it names can read it - but its channels still hear", async () => {

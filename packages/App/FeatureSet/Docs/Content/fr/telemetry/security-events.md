@@ -51,7 +51,10 @@ Ouvrez **Produits → Événements de sécurité**, sous **Sécurité**. Son men
 | **Playbooks** | Playbooks | Des étapes qui s'exécutent sur les dossiers, d'elles-mêmes ou à la main |
 | **Approbations** | Playbooks | Les étapes de playbook qui attendent que quelqu'un les approuve ou les rejette |
 | **Exécutions** | Playbooks | Ce que chaque playbook a fait, étape par étape |
-| **Entités protégées** | Playbooks | Les utilisateurs et les hôtes qu'aucun playbook ne confine |
+| **Réponse automatique** | Playbooks | Les politiques qui soumettent à un défi ou bloquent une adresse qui attaque dès la détection, chacune avec sa période d'essai et ses garde-fous |
+| **Liste de blocage** | Playbooks | Les adresses que votre projet bloque, jusqu'à quand, et où chaque blocage est appliqué |
+| **Flux de liste de blocage** | Playbooks | Les URL secrètes depuis lesquelles vos pare-feu et proxies lisent la liste de blocage, et leurs récupérations |
+| **Entités protégées** | Playbooks | Les utilisateurs, les hôtes et les adresses qu'aucun playbook ne confine et qu'aucun blocage ne touche |
 | **Paramètres** | IA | Si OneUptime AI qualifie chaque nouveau dossier |
 | **Connexions** | Connexions | Vos journaux, les produits de sécurité qu'interroge OneUptime et les SIEM auxquels il envoie |
 | **Guide de configuration** | Connexions | Des extraits pour envoyer des événements, remplis avec votre clé d'ingestion |
@@ -62,18 +65,19 @@ Ouvrez **Produits → Événements de sécurité**, sous **Sécurité**. Son men
 | **Modèles de notes** | Paramètres | Du texte prêt à l'emploi pour les notes que votre équipe rédige sur ses dossiers |
 | **Numérotation** | Paramètres | Le texte placé devant les numéros de dossier, et le numéro que reçoit le prochain dossier |
 | **Notation du risque** | Paramètres | Si le risque d'une entité ouvre un dossier, à quel risque, et l'importance de chaque entité |
+| **Demandes d'effacement** | Paramètres | Les personnes effacées sur demande, et ce que chaque effacement a changé |
 
-**Détections**, **IA**, **Connexions** et **Paramètres**, qu'on configure une fois, restent repliées jusqu'à ce que vous les ouvriez. Nouveau dans la sécurité ? [Bien démarrer avec la sécurité](/docs/telemetry/security-getting-started) la met en place en deux clics.
+**Détections**, **Playbooks**, **IA**, **Connexions** et **Paramètres**, qu'on configure une fois, restent repliées jusqu'à ce que vous les ouvriez. Nouveau dans la sécurité ? [Bien démarrer avec la sécurité](/docs/telemetry/security-getting-started) la met en place en deux clics.
 
 ## Avant de commencer
 
-Seuls les rôles Project Owner et Project Admin, ainsi que les trois rôles de sécurité, lisent les données de sécurité ; les autres rôles ne voient rien dans Événements de sécurité. Voir [Rôles](/docs/permissions/reference#rôles).
+Seuls les rôles Propriétaire du projet et Administrateur du projet, ainsi que les trois rôles de sécurité, lisent les données de sécurité ; les autres rôles ne voient rien dans Événements de sécurité. Voir [Rôles](/docs/permissions/reference#rôles).
 
 | Rôle | Ce qu'il peut faire |
 | --- | --- |
-| Security Admin | Tout : événements, dossiers, playbooks, règles de détection, flux de renseignement et connexions |
-| Security Member | Lire les événements et le renseignement, traiter les dossiers, exécuter des playbooks et approuver leurs étapes, et créer, modifier et supprimer des règles de détection et des flux. Il ne peut ni configurer de playbooks ou de connexions, ni supprimer de données de sécurité. |
-| Security Viewer | Lire les événements, les dossiers, les playbooks, les règles, les flux, les indicateurs et les connexions |
+| Administrateur de la sécurité | Tout : événements, dossiers, playbooks, règles de détection, flux de renseignement et connexions |
+| Membre de la sécurité | Lire les événements et le renseignement, traiter les dossiers, exécuter des playbooks et approuver leurs étapes, bloquer des adresses, et créer, modifier et supprimer des règles de détection et des flux. Il ne peut ni configurer de playbooks ou de connexions, ni supprimer de données de sécurité. |
+| Lecteur de la sécurité | Lire les événements, les dossiers, les playbooks, la liste de blocage, les règles, les flux, les indicateurs et les connexions |
 
 ## Envoyer des événements de sécurité
 
@@ -125,11 +129,14 @@ Ouvrez **Produits → Événements de sécurité → Événements**. Les événe
 | `ocsf` | JSON d'événement OCSF (`class_uid`, `severity_id` et ainsi de suite) | Aucun |
 | `udm` | Événements UDM de Google SecOps (Chronicle) (`metadata.event_type` et ainsi de suite) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Détections et alertes de Google SecOps : webhooks SOAR et flux de détections | `secops-alert`, `detection` |
+| `crowdsec` | Alertes de CrowdSec, telles que son plugin de notification `http` les envoie (voir [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | Charges utiles de webhook JSON et syslog de NeuVector (SUSE Security) : menaces à l'exécution, incidents, violations, rapports d'analyse CVE et constats de conformité (voir [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Tout autre JSON, lu d'après des noms de champs courants | Aucun |
 
 Indiquez le format avec `?format=`, avec l'en-tête `x-oneuptime-security-event-format` ou avec un champ `"format"` de premier niveau. Si vous l'omettez, le format de chaque événement est déterminé séparément, si bien qu'un même webhook peut mêler détections et événements bruts.
 
 - Le corps peut être un événement, un tableau d'événements ou `{ "events": [...] }`.
+- Un lot peut être compressé avec gzip et envoyé avec `Content-Encoding: gzip` : il est lu comme le même lot non compressé. La sortie `http` de Fluent Bit compresse avec `compress gzip`, le sink `http` de Vector avec `compression = "gzip"` et la sortie `http` de Logstash avec `http_compression => true`. Seul le JSON est lu compressé : un corps compressé de tout autre type est refusé avec `400`.
 - L'en-tête `x-oneuptime-service-name` nomme le service de télémétrie auquel appartiennent les événements. Sans lui, ils appartiennent au service nommé d'après le produit ou le fournisseur du premier événement, ou à `Security Events`.
 - Rien n'est écarté faute de correspondance : chaque champ de la source arrive dans les attributs de l'événement.
 
@@ -171,6 +178,7 @@ Pour envoyer des journaux de sécurité que vous collectez déjà, par exemple c
     tls              On
     URI              /security-events/v1/ingest
     Format           json
+    compress         gzip
     Json_date_key    timestamp
     Json_date_format iso8601
     Header           x-oneuptime-token YOUR_INGESTION_TOKEN
@@ -182,7 +190,7 @@ La page **Guide de configuration**, sous **Connexions**, contient ces extraits a
 
 ### Trouver des événements de sécurité dans vos journaux
 
-La carte **Vos journaux**, en haut de **Connexions**, fait des journaux que vous envoyez déjà à OneUptime une source. Avec **Trouver des événements de sécurité dans vos journaux** activé, les nouveaux journaux du projet sont lus chaque minute, et chaque connexion SSH ou Windows, commande sudo, entrée d'audit d'un cloud, enregistrement CEF ou LEEF d'un produit de sécurité, enregistrement d'un pare-feu Palo Alto Networks, FortiGate ou Cisco ASA, entrée d'audit Kubernetes et attaque web qu'ils contiennent est stocké comme événement de sécurité. Voir [Bien démarrer avec la sécurité](/docs/telemetry/security-getting-started#trouver-des-événements-de-sécurité-dans-vos-journaux) pour ce que couvre chaque type.
+La carte **Vos journaux**, en haut de **Connexions**, fait des journaux que vous envoyez déjà à OneUptime une source. Avec **Trouver des événements de sécurité dans vos journaux** activé, les nouveaux journaux du projet sont lus chaque minute, et chaque connexion SSH ou Windows, commande sudo, entrée d'audit d'un cloud, enregistrement CEF ou LEEF d'un produit de sécurité, enregistrement d'un pare-feu Palo Alto Networks, FortiGate ou Cisco ASA, entrée d'audit Kubernetes, attaque web et requête visant un fichier sensible qu'ils contiennent est stocké comme événement de sécurité. Voir [Bien démarrer avec la sécurité](/docs/telemetry/security-getting-started#trouver-des-événements-de-sécurité-dans-vos-journaux) pour ce que couvre chaque type.
 
 Chaque type parvient à OneUptime sous forme de journaux ordinaires :
 
@@ -191,19 +199,32 @@ Chaque type parvient à OneUptime sous forme de journaux ordinaires :
 | Connexions SSH, sudo | Le journal système ou le journal d'authentification d'une machine Linux, avec l'[OpenTelemetry Collector](/docs/telemetry/host-otel-collector) |
 | Événements Windows | Le récepteur `windowseventlog` du collecteur sur la machine, ou un transmetteur qui écrit chaque événement en JSON, comme NXLog ou Winlogbeat. Un [hôte](/docs/telemetry/hosts) ajouté à OneUptime lit aussi Sysmon, Microsoft Defender et PowerShell là où il en a |
 | AWS CloudTrail | Un trail livré à CloudWatch Logs, lu par le récepteur `awscloudwatch` du collecteur, ou, pour un compte connecté sous **Cloud**, [Journaux d'audit cloud](#lire-les-journaux-daudit-de-vos-comptes-cloud) |
-| Journaux d'audit Google Cloud | Un récepteur de journaux vers Pub/Sub, lu par le récepteur `googlecloudpubsub` du collecteur avec `encoding: raw_text`, ou, pour un projet connecté sous **Cloud**, [Journaux d'audit cloud](#lire-les-journaux-daudit-de-vos-comptes-cloud) |
-| Journaux d'activité Azure et d'Entra ID | Un paramètre de diagnostic qui diffuse vers un Event Hub, lu par le récepteur `azureeventhub` du collecteur avec `format: raw`, ou, pour le journal d'activité d'un abonnement connecté sous **Cloud**, [Journaux d'audit cloud](#lire-les-journaux-daudit-de-vos-comptes-cloud) |
+| Journaux d'audit Google Cloud | Un récepteur de journaux vers Pub/Sub, lu par le récepteur `googlecloudpubsub` du collecteur avec `encoding: raw_text`, ou, pour un projet connecté sous **Cloud**, son [flux](/docs/telemetry/cloud-streaming-google-cloud) ou [Journaux d'audit cloud](#lire-les-journaux-daudit-de-vos-comptes-cloud) |
+| Journaux d'activité Azure et d'Entra ID | Un paramètre de diagnostic qui diffuse vers un Event Hub, lu par le récepteur `azureeventhub` du collecteur avec `format: raw`, ou vers le hub d'événements du [flux](/docs/telemetry/cloud-streaming-azure) d'un abonnement connecté, ou, pour le journal d'activité d'un abonnement connecté sous **Cloud**, [Journaux d'audit cloud](#lire-les-journaux-daudit-de-vos-comptes-cloud) |
+| Journaux Azure Key Vault, Storage et SQL | Le paramètre de diagnostic d'une ressource, diffusant vers un Event Hub et lu par le récepteur `azureeventhub` du collecteur avec `format: raw`, ou les paramètres de diagnostic du [flux](/docs/telemetry/cloud-streaming-azure) d'un abonnement connecté, quand il diffuse les journaux. Voir [Journaux d'audit propres aux ressources Azure](#journaux-daudit-propres-aux-ressources-azure) |
 | Piste d'audit OpenStack | Les notifications et le filtre d'audit d'un cloud envoyés vers ses journaux avec `driver = log`, lus par le [profil de journaux](/docs/telemetry/openstack#qui-a-fait-quoi) de l'agent |
 | CEF, LEEF | Le syslog du produit, relayé par [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Le syslog propre au pare-feu, relayé par [rsyslog](/docs/telemetry/syslog) |
 | Journaux d'audit Kubernetes | Le fichier de journal d'audit du serveur d'API, lu par le récepteur `filelog` du collecteur |
 | Attaques web | Le journal d'accès d'un serveur web, lu par le récepteur `filelog` du collecteur |
 
-Sur **Vos journaux**, chaque type indique quand il a été trouvé pour la dernière fois, et **Vérifier une ligne de journal** montre ce que devient une ligne que vous collez, avant qu'il en arrive une.
+Sur **Vos journaux**, chaque type indique quand il a été trouvé pour la dernière fois, et **Vérifier une ligne de journal** montre ce que devient une ligne que vous collez, avant qu'il en arrive une. OneUptime lit la ligne comme les analyses lisent vos journaux, avec vos [proxys de confiance](#proxys-de-confiance) et les paramètres de vos journaux d'accès, pour désigner le client que désignera l'événement enregistré, et n'enregistre rien.
 
 Une menace qu'un produit de sécurité écrit dans vos journaux, comme une détection CEF ou LEEF ou une menace Palo Alto Networks, FortiGate ou Cisco ASA, ouvre un [dossier](/docs/telemetry/security-cases) comme le fait l'alerte d'un produit connecté, et accroît le risque de l'utilisateur, de l'hôte ou de l'adresse qu'elle nomme. **Ouvrir des dossiers à partir de**, sur **Vos journaux**, indique à partir de quelle gravité : **Élevé et au-dessus** sauf si vous en choisissez une autre, ou **Jamais**. Les authentifications du produit et les connexions qu'il bloque restent des événements, que vos règles lisent.
 
-Un enregistrement qui parvient à OneUptime par deux voies est stocké une seule fois : une authentification Microsoft Entra ID lue par sa connexion et exportée par Azure dans vos journaux, ou un enregistrement CloudTrail présent dans vos journaux et dans le journal d'audit d'un compte AWS connecté.
+Un enregistrement qui parvient à OneUptime par deux voies est stocké une seule fois : une authentification Microsoft Entra ID lue par sa connexion et exportée par Azure dans vos journaux, un enregistrement CloudTrail présent dans vos journaux et dans le journal d'audit d'un compte AWS connecté, ou un enregistrement d'audit qu'envoie le flux d'un compte cloud et que **Journaux d'audit cloud** lit aussi.
+
+#### Journaux d'audit propres aux ressources Azure
+
+Un Key Vault, un compte de stockage et une base de données Azure SQL tiennent chacun leur propre journal d'audit, qui consigne chaque requête. Seul ce qu'une équipe de sécurité examine devient un événement de sécurité :
+
+| Ressource | Ce qui devient un événement de sécurité |
+| --- | --- |
+| Key Vault (`AuditEvent`) | Une requête que le coffre a refusée ; un secret délivré ; un secret, une clé, un certificat ou le coffre lui-même supprimé, purgé ou sauvegardé ; sa stratégie d'accès modifiée ; et une modification de ce qu'il contient. Pas la réponse 401 que reçoit tout client d'un SDK Azure à son premier appel, fait sans jeton pour connaître le locataire : Key Vault l'enregistre sous son opération `Authentication` |
+| Compte de stockage (`StorageRead`, `StorageWrite`, `StorageDelete`) | Une requête refusée faute de droit ; une requête servie sans aucune information d'identification, hormis les pages d'un site web statique et une requête préliminaire CORS ; la liste d'accès d'un conteneur, d'un partage, d'une file d'attente ou d'une table modifiée, ou l'un d'eux supprimé en entier ; et une écriture ou une suppression signée par une signature d'accès partagé (SAS). Pas une lecture réussie, même par SAS |
+| Azure SQL (`SQLSecurityAuditEvents`) | Une authentification échouée ; une authentification sur une nouvelle connexion, et non la réutilisation d'une connexion d'un pool ; une autorisation accordée, refusée ou révoquée, un membre d'un rôle ou un mot de passe modifié, un emprunt d'identité, et un login, un utilisateur ou un rôle créé, modifié ou supprimé ; et une action dont la vérification d'autorisation a échoué. Pas un lot, qui fait l'essentiel d'un audit |
+
+Les lectures réussies d'un compte de stockage sont l'essentiel de ce qu'il journalise : une SAS est la façon dont la plupart des applications remettent des fichiers aux navigateurs. Elles restent dans les journaux, entières, sur l'onglet **Journaux** du compte : cherchez-y `"type":"SAS"` pour voir ce qu'une signature d'accès partagé a lu. Chaque événement nomme sa ressource par son ID, et celui d'un service de stockage aussi son compte, il apparaît donc sur la page **Événements de sécurité** de cette ressource, et un enregistrement qui arrive deux fois est stocké une seule fois.
 
 ### Lire les journaux d'audit de vos comptes cloud
 
@@ -218,6 +239,17 @@ Un compte AWS, un projet Google Cloud ou un abonnement Azure [connecté sous **C
 - Chaque enregistrement est lu comme **Vos journaux** le lit depuis un pipeline, si bien que les règles CloudTrail, Google Cloud et Azure de la bibliothèque de règles le reconnaissent.
 - Un événement est horodaté au moment où il est stocké, l'heure propre de l'enregistrement étant dans `oneuptime.cloud.record_time` : un journal d'audit arrive dans OneUptime avec quelques minutes de retard, et une règle lit les événements selon leur heure.
 - La lecture du compte n'apporte rien de plus : les événements de données, les journaux Data Access et les journaux de Microsoft Entra ID passent toujours par **Vos journaux** ou par une [connexion](/docs/integrations/microsoft-entra-id).
+- Chaque événement nomme les ressources cloud dont parle son enregistrement par leurs propres identifiants - un ARN, un ID de ressource Azure, un nom de ressource Google Cloud -, il apparaît donc sur la page **Événements de sécurité** de chacune, et sur celle d'une fonction serverless dès que sa télémétrie définit `cloud.account.id` et `cloud.region`.
+
+### Les propres sondes de OneUptime dans vos flux réseau
+
+Activez **Flux réseau**, sous **Vos données OneUptime** sur **Connexions**, et les flux que vos appareils réseau exportent sont lus pour y trouver des scans de ports, des balayages réseau, du trafic avec des adresses malveillantes connues et de gros transferts sortants. Le travail d'une sonde y ressemble à un scan : interroger 40 appareils en SNMP atteint le port 161 sur 40 hôtes toutes les cinq minutes. Le trafic de l'une des propres sondes de OneUptime qui correspond exactement à ce que la sonde est configurée pour faire est donc mis de côté :
+
+- les appareils réseau qu'elle interroge, par ping et en SNMP sur leur port ;
+- la plage de chacune de ses découvertes, pendant que le scan tourne ;
+- les hôtes et les ports que ses moniteurs vérifient.
+
+Il est conservé comme un événement informatif, `oneuptime-probe-traffic`, qui nomme la sonde, et aucune règle ne le lit. **Flux réseau** indique combien a été mis de côté au cours du dernier jour, avec **Les voir**. Tout le reste venant de l'adresse d'une sonde est compté comme le trafic de n'importe qui, et un balayage ou un scan au-delà du travail de la sonde est signalé, en nommant la sonde. Une sonde est reconnue à l'adresse depuis laquelle elle se signale et aux adresses de ses propres interfaces réseau, qu'elle liste à chaque fois qu'elle se signale. Une sonde personnalisée sans réseau de l'hôte, comme un pod Kubernetes ou un conteneur sur un réseau bridge Docker, est aussi reconnue aux adresses de son hôte, que lui indique `PROBE_HOST_IP_ADDRESSES` : tant qu'elle ne les a pas, ses interrogations partent d'une adresse à laquelle elle n'est pas reconnue et sont signalées comme des balayages. Voir [Ce qu'une sonde envoie quand elle se signale](/docs/probe/custom-probe#ce-quune-sonde-envoie-quand-elle-se-signale).
 
 ### Connecter un produit de sécurité
 
@@ -235,10 +267,14 @@ Un compte AWS, un projet Google Cloud ou un abonnement Azure [connecté sous **C
 | Okta System Log | Événements de connexion, de MFA, de compte et de stratégie | [Okta System Log](/docs/integrations/okta) |
 | Microsoft Entra ID | Connexions, modifications d'annuaire et détections de risque, si vous le choisissez les connexions en arrière-plan et d'applications qui ont échoué, et, du journal d'audit Microsoft 365, les transferts de courrier, les partages et les verdicts d'hameçonnage | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) |
 | Google Workspace | Connexions, détections propres à Google, modifications d'administration et accès accordés aux applications, et partages Drive | [Google Workspace](/docs/integrations/google-workspace) |
+| Cloudflare | Ce que son pare-feu a bloqué, soumis à un challenge et journalisé en périphérie, en HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
+| CrowdSec | Les alertes que son plugin de notification envoie, comme Detection Findings, et le bannissement des adresses que vous bloquez | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Alertes d'exécution de conteneurs et rapports d'analyse CVE poussés par webhook JSON, ainsi que la mise en quarantaine de conteneurs depuis les playbooks | [NeuVector](/docs/integrations/neuvector) |
 
-- Les alertes propres au produit d'un niveau égal ou supérieur à **Open Cases From** (**Élevé et au-dessus** sauf si vous choisissez un autre niveau, ou **Jamais**) ouvrent des [dossiers](/docs/telemetry/security-cases), regroupées selon l'utilisateur, l'hôte ou l'adresse qu'elles concernent.
+- Les alertes propres au produit d'un niveau égal ou supérieur à **Ouvrir des dossiers à partir de** (**Élevé et au-dessus** sauf si vous choisissez un autre niveau, ou **Jamais**) ouvrent des [dossiers](/docs/telemetry/security-cases), regroupées selon l'utilisateur, l'hôte ou l'adresse qu'elles concernent.
 - Une connexion lit les enregistrements selon le moment où le produit les a créés, pas selon le moment de l'activité qu'ils décrivent. Une règle SIEM qui s'exécute toutes les heures crée des détections bien après les événements correspondants, et elles sont tout de même importées.
 - La première interrogation remonte 24 heures en arrière, donc une nouvelle connexion montre tout de suite des enregistrements récents.
+- Une connexion CrowdSec n'est jamais interrogée : CrowdSec envoie chaque alerte dès qu'il la déclenche, par la notification que donne **Envoyer les alertes**, dans la ligne de la connexion.
 - **Tester la connexion**, dans la ligne de la connexion, vérifie l'accès au produit et que les workers de OneUptime tournent, sans rien importer. **Exécuter maintenant** interroge immédiatement.
 
 ## Ce que contient un événement
@@ -257,6 +293,123 @@ Chaque événement est stocké avec des champs typés et son payload source :
 | Attributs | Tout le payload source, aplati en clés à points |
 
 Les événements stockés avant OneUptime 14.0.84 laissent vides les champs de processus et ne nomment leur processus que par `principalProcess`, le processus qui a agi. Ils ne sont pas complétés après coup : ils gardent ce avec quoi ils ont été stockés jusqu'à la fin de leur rétention.
+
+### Quelle adresse un événement désigne
+
+Un événement ne désigne l'adresse d'où vient une requête que lorsque l'expéditeur de la requête n'a pas pu l'écrire lui-même. Cette adresse est vérifiée et devient l'**IP source** de l'événement : les règles de détection la comptent, le renseignement sur les menaces la compare à ses listes, et le **Plan de réponse** d'un dossier propose de la bloquer. Toute autre adresse qu'une requête désigne n'est que déclarée : l'événement la garde comme **IP déclarée**, et rien ne la compte ni ne la bloque.
+
+- L'adresse propre de la connexion est vérifiée : la `network.peer.address` d'un span serveur, ou le premier champ d'une ligne du journal d'accès d'un serveur web. Personne ne peut l'écrire dans une requête.
+- Derrière un proxy auquel vous faites confiance, l'adresse de la connexion est celle du proxy, et le client est l'adresse que le proxy a transmise dans `X-Forwarded-For`. Chaque proxy ajoute l'adresse d'où il a reçu la connexion, donc OneUptime lit l'en-tête depuis la droite et prend la première adresse qui n'est pas un proxy auquel vous faites confiance. Ce qu'un expéditeur écrit dans l'en-tête se retrouve à sa gauche et reste une déclaration.
+- Une adresse qu'une requête donne sur elle-même est déclarée : `client.address`, que l'instrumentation remplit depuis la gauche de l'en-tête, le reste de `X-Forwarded-For`, et `Forwarded`.
+
+Une adresse déclarée n'est jamais bloquée depuis un dossier : n'importe qui peut envoyer `X-Forwarded-For: 192.0.2.44`, et un blocage couperait quiconque possède 192.0.2.44. Un événement qui n'a qu'une adresse déclarée a un **Plan de réponse** qui vous demande de trouver la vraie dans les journaux de votre répartiteur de charge ou de votre pare-feu.
+
+Un événement dont un proxy de confiance a transmis le client indique par quels proxys il est passé, dans **Transmis par** : dans l'ordre où `X-Forwarded-For` les liste, l'adresse propre de la connexion en dernier. Ils figurent dans `oneuptime.request.forwarded_by`, et **Vérifier une ligne de journal** indique pourquoi chacun est fiable.
+
+Enregistrez deux choses sur les spans serveur de votre application pour que ses adresses soient vérifiées : l'adresse propre de la connexion, `network.peer.address`, que définissent les instrumentations HTTP d'OpenTelemetry, et, derrière un proxy, l'en-tête `X-Forwarded-For`, qu'elles enregistrent comme `http.request.header.x-forwarded-for` dès que vous l'indiquez dans `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST`. Un journal d'accès JSON se lit de la même façon : son champ client, comme `remote_addr`, est l'adresse de la connexion, et son champ `http_x_forwarded_for` est l'en-tête.
+
+#### Proxys de confiance
+
+Les Événements de sécurité font confiance à un proxy pour dire qui était son client quand son adresse est :
+
+| De confiance | Pourquoi |
+| --- | --- |
+| Listée sous **Proxys de confiance** | Vous l'avez listée |
+| Dans les plages publiées d'un service en périphérie que vous avez connecté, comme [Cloudflare](/docs/integrations/cloudflare) | Tant que la connexion existe |
+| L'un de vos propres répartiteurs de charge d'application : ses adresses publiques, les propres adresses privées d'un répartiteur de charge AWS, le sous-réseau d'un Azure Application Gateway, ou un sous-réseau proxy réservé de Google Cloud depuis lequel seuls vos Application Load Balancers se connectent | Sauf si vous désactivez **Vos répartiteurs de charge** |
+| L'un des front-ends de Google, derrière votre Google Cloud Application Load Balancer | Avec vos répartiteurs de charge, sauf si l'un de vos répartiteurs de charge proxy TCP ou SSL se connecte aussi depuis ces front-ends |
+| Privée, de bouclage ou lien-local, comme `10.0.0.5` | Tant que **Adresses privées** est activé |
+
+Les adresses depuis lesquelles se connecte l'un de vos répartiteurs de charge qui travaillent au niveau TCP ne sont jamais fiables, même listées : voir [Les proxys qui travaillent au niveau TCP](#les-proxys-qui-travaillent-au-niveau-tcp).
+
+**Événements de sécurité → Connexions → Plus de paramètres** contient **Proxys de confiance**, la liste que vous écrivez, et **Fiables automatiquement**, qui montre le reste et pourquoi. Listez un proxy sous **Proxys de confiance**, une adresse ou une plage par ligne, quand rien d'autre ne lui fait confiance : un CDN que vous n'avez pas connecté, un répartiteur de charge qui atteint votre application par Internet, un proxy inverse comme nginx sur un serveur à adresse publique devant votre application, ou, tant que **Adresses privées** est désactivé, un proxy HTTP au sein de votre réseau, comme votre ingress. Tant que vous ne le faites pas, chaque attaque qui passe par lui est attribuée au proxy. Une plage plus large que celle d'un proxy, comme `0.0.0.0/0`, est refusée : elle ferait confiance à toutes les adresses, et n'importe qui pourrait choisir l'adresse à laquelle une attaque est attribuée. Un Propriétaire du projet, un Administrateur du projet ou un Administrateur de la sécurité modifie la liste, et chaque modification figure dans le [journal d'audit](/docs/configuration/audit-logs) du projet.
+
+Vos propres répartiteurs de charge d'application sont ceux que listent vos [comptes cloud connectés](/docs/telemetry/cloud-accounts) : les AWS Application Load Balancers, les AWS Classic Load Balancers dont chaque écouteur est HTTP ou HTTPS, les Google Cloud Application Load Balancers et les Azure Application Gateways. Chacun ajoute à `X-Forwarded-For` le client qu'il transmet, et chacun est considéré comme fiable d'après les adresses depuis lesquelles il atteint votre application, pour qu'une attaque passant par lui ne soit jamais attribuée au répartiteur de charge :
+
+- Ses adresses publiques. Un répartiteur de charge Google Cloud ajoute sa propre adresse après celle du client, et un Application Gateway atteint un backend public depuis sa propre adresse.
+- Les propres adresses privées d'un répartiteur de charge AWS, depuis lesquelles il atteint votre application : ses interfaces réseau dans ses sous-réseaux. Rien d'autre dans ces sous-réseaux n'est considéré comme fiable. OneUptime les lit avec `ec2:DescribeNetworkInterfaces` ; si **Fiables automatiquement** indique que les adresses privées d'un répartiteur de charge n'ont pas pu être lues, relancez la commande de configuration de votre connexion AWS. Les nouvelles adresses d'un répartiteur de charge sont fiables après la prochaine lecture de son compte cloud.
+- Le sous-réseau d'un Azure Application Gateway, qui ne peut contenir que des Application Gateways, tant que chaque gateway qui s'y trouve transmet du HTTP. Un gateway doté d'un écouteur TCP ou TLS fait suivre ce qu'un client a écrit, donc ni son sous-réseau ni son adresse publique ne sont fiables.
+
+**Vos répartiteurs de charge**, sur **Fiables automatiquement**, les liste, et un Propriétaire du projet, un Administrateur du projet ou un Administrateur de la sécurité peut le désactiver.
+
+Derrière un Application Load Balancer externe global de Google Cloud, ou un classique, les connexions de votre application viennent des front-ends de Google, et non de l'adresse propre du répartiteur de charge. Tant qu'un projet Google Cloud connecté en a un, les Événements de sécurité font donc aussi confiance aux plages des front-ends : `35.191.0.0/16`, `130.211.0.0/22` et `2600:2d00:1:1::/64`, comme les listent les [règles de pare-feu de l'équilibrage de charge](https://cloud.google.com/load-balancing/docs/firewall-rules) de Google. **Vos répartiteurs de charge** les montre sur la dernière ligne de la liste, avec les répartiteurs de charge qui les amènent, et son interrupteur les désactive aussi. Personne en dehors de Google ne se connecte depuis ces plages, et leur faire confiance ne permet jamais à quiconque de désigner un client : une requête qui passe par le répartiteur de charge de quelqu'un d'autre termine son `X-Forwarded-For` par l'adresse de ce répartiteur de charge, qui n'est pas le vôtre, donc l'événement désigne celle-ci. Mais les répartiteurs de charge proxy TCP et SSL de Google se connectent depuis les mêmes plages et font suivre une requête telle que le client l'a envoyée : tant que l'un des vôtres existe, ou que tous les répartiteurs de charge n'ont pas pu être listés, les plages ne sont pas fiables, et la ligne dit pourquoi. Si un tel répartiteur de charge se trouve dans un projet Google Cloud que vous n'avez pas connecté, connectez-le, ou désactivez **Vos répartiteurs de charge**. Les anciennes versions de cette documentation disaient de lister `35.191.0.0/16` et `130.211.0.0/22` sous **Proxys de confiance** : tant que l'un de vos répartiteurs de charge proxy TCP ou SSL se connecte depuis ces plages, elles ne sont pas fiables même listées, et **Proxys de confiance** signale chacune de vos plages qui les contient. Vous pouvez les retirer de la liste : **Vos répartiteurs de charge** leur fait confiance quand c'est sans risque.
+
+Rien d'autre chez vous n'est fiable automatiquement : ni vos hôtes, nœuds Kubernetes, sondes ou machines virtuelles, ni une passerelle NAT, ni un Network, Gateway ou Azure Load Balancer. Ils ne transmettent personne, ou font suivre une requête telle qu'elle est arrivée, donc ce qui s'exécute sur eux pourrait désigner n'importe quel client : une requête qu'un moniteur envoie avec ses propres en-têtes, un pod, un ordinateur portable derrière la passerelle. Si l'un d'eux est votre proxy, ajoutez-le à **Proxys de confiance**. Un ingress Kubernetes est fiable comme le répartiteur de charge qu'il est : un ingress GKE est un Google Cloud Application Load Balancer, un ingress Application Gateway d'AKS un Application Gateway, et un ingress EKS de classe `alb` un AWS Application Load Balancer. Un contrôleur d'ingress dans votre cluster transmet depuis une adresse privée, fiable tant que **Adresses privées** est activé ; tant qu'il est désactivé, listez ses adresses.
+
+Une modification de l'un de ces éléments prend effet en moins d'une minute, et un nouveau répartiteur de charge devient fiable en moins de cinq.
+
+#### Les proxys qui travaillent au niveau TCP
+
+Un proxy qui travaille au niveau TCP n'ajoute rien à `X-Forwarded-For` : il fait suivre l'en-tête que le client a écrit, et votre application voit la connexion venir du proxy. Considéré comme fiable, il laisserait un client choisir l'adresse à laquelle une attaque est attribuée, et faire bloquer l'adresse de quelqu'un d'autre. C'est le cas d'un AWS Network Load Balancer sans conservation de l'adresse IP du client, des proxy Network Load Balancers de Google Cloud, de HAProxy en `mode tcp`, du module `stream` de nginx et d'un Service Kubernetes avec `externalTrafficPolicy: Cluster`, qui remet à votre ingress chaque connexion depuis l'adresse d'un nœud.
+
+OneUptime trouve ceux que listent vos [comptes cloud connectés](/docs/telemetry/cloud-accounts), et ne fait jamais confiance aux adresses depuis lesquelles ils se connectent, même quand **Proxys de confiance** les liste :
+
+- Un proxy Network Load Balancer régional ou interrégional de Google Cloud : le sous-réseau proxy réservé de sa région et de son réseau VPC, que partagent tous les répartiteurs de charge qui s'y trouvent, par sa plage IPv4 et, quand le sous-réseau est en double pile, par sa plage IPv6. Tant que seuls vos Application Load Balancers utilisent un sous-réseau proxy réservé, rien d'autre ne peut s'y trouver, et il est fiable comme le leur.
+- Un proxy Network Load Balancer externe global ou classique de Google Cloud : les front-ends de Google.
+- Un AWS Network Load Balancer qui ne conserve pas l'adresse du client lui-même, depuis ses propres adresses, une dans chacun de ses sous-réseaux, si bien que tout autre proxy à vous dans ces sous-réseaux reste fiable : un avec un groupe cible d'instances ou d'adresses IP, en TCP ou TLS, dont la conservation de l'adresse IP du client est désactivée (les cibles IP l'ont désactivée tant que vous ne l'activez pas) ; un en double pile, qui remet un client IPv6 à des cibles IPv4 depuis sa propre adresse ; ou un dont OneUptime n'a pas pu lire les groupes cibles. Tant que ses propres adresses ne peuvent pas être lues, aucun de ses sous-réseaux n'est fiable.
+- Un AWS Classic Load Balancer avec un écouteur TCP ou SSL, depuis les sous-réseaux où il se trouve.
+- Un Azure Application Gateway doté d'un écouteur TCP ou TLS : son sous-réseau et son adresse publique.
+
+**Fiables automatiquement** les liste sous **Pas considérées comme fiables, même listées**, chacun avec la raison. Derrière l'un d'eux, gardez l'adresse du client lui-même sur la connexion : activez la conservation de l'adresse IP du client, ou placez un Application Load Balancer devant. Les répartiteurs de charge AWS sont lus avec l'inventaire de votre compte cloud, donc une modification apparaît après sa prochaine lecture.
+
+Pour un proxy que OneUptime ne peut pas voir, désactivez **Adresses privées**, sur **Fiables automatiquement**. Désactivé, une adresse privée n'est fiable que si elle est listée sous **Proxys de confiance** ou appartient à l'un de vos répartiteurs de charge ; listez donc d'abord vos proxys HTTP au sein de votre réseau : tant que vous ne le faites pas, chaque attaque qui passe par l'un d'eux lui est attribuée. Un nouveau projet commence avec **Adresses privées** désactivé. Un projet d'avant continue de faire confiance aux adresses privées comme avant : **Fiables automatiquement** dit ce que cela risque, et la **Vue d'ensemble** des Événements de sécurité aussi, une seule fois, à qui peut le changer, jusqu'à ce qu'il soit désactivé ou que quelqu'un masque l'avis. Un Propriétaire du projet, un Administrateur du projet ou un Administrateur de la sécurité le change, et chaque modification figure dans le journal d'audit du projet.
+
+Quel que soit votre choix, une adresse n'est jamais bloquée automatiquement quand elle est passée par une adresse privée qui n'est ni listée ni l'un de vos répartiteurs de charge : la [réponse automatique](/docs/telemetry/security-automatic-response) la laisse à une personne, et l'étape **Bloquer une adresse** d'un playbook attend une approbation, même celle dont l'approbation est désactivée, en nommant le proxy par lequel elle est passée. Le **Plan de réponse** d'un dossier le dit à côté du blocage de l'adresse : par quel proxy elle est passée, pourquoi OneUptime ne fait pas confiance à ce proxy, et comment le lister. Une personne qui la bloque depuis là décide elle-même. Derrière un proxy HTTP privé à vous, listez-le sous **Proxys de confiance**, et la réponse automatique agit sur ce qu'il transmet.
+
+#### Journaux d'accès qui se terminent par X-Forwarded-For
+
+Derrière un répartiteur de charge, beaucoup de serveurs web journalisent l'adresse transmise en dernier, comme le fait le format `main` de nginx lui-même :
+
+```nginx
+log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                '$status $body_bytes_sent "$http_referer" '
+                '"$http_user_agent" "$http_x_forwarded_for"';
+```
+
+Une ligne ne dit jamais ce que sont ses champs, donc son dernier champ n'est lu comme `X-Forwarded-For` qu'une fois que vous avez activé **Journaux terminés par X-Forwarded-For**, sur **Journaux d'accès** sous **Plus de paramètres**, et seulement :
+
+- quand le premier champ de la ligne est un proxy auquel vous faites confiance : une ligne d'un client qui a atteint votre serveur web directement est celle de ce client ;
+- au format combined, avec exactement un champ entre guillemets après l'agent utilisateur et rien après ;
+- quand ce champ vaut `-` ou une liste d'adresses dont la dernière n'a pas de port.
+
+Laissez-le désactivé quand votre format se termine par un autre en-tête qui contient une adresse, comme `X-Real-IP`, ou quand votre serveur web écrit les en-têtes sans échapper leurs guillemets, comme le fait `morgan` d'Express : l'agent utilisateur d'une requête pourrait alors ajouter un champ. Un journal d'accès JSON n'a besoin d'aucun interrupteur, puisque ses champs sont nommés.
+
+#### Votre propre format de journal
+
+Si vos serveurs web placent `X-Forwarded-For` ailleurs qu'en dernier, indiquez leur format : **Format de journal**, sur **Journaux d'accès** sous **Plus de paramètres**. Collez votre `log_format` nginx tel que votre `nginx.conf` l'écrit, ou partez d'un format connu, le format `main` de nginx ou `upstreaminfo` d'ingress-nginx. Par exemple, un format qui journalise après l'en-tête la durée de chaque requête :
+
+```nginx
+log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
+                 '$status $body_bytes_sent "$http_referer" '
+                 '"$http_user_agent" "$http_x_forwarded_for" $request_time';
+```
+
+Chaque ligne dans votre format est lue champ par champ : l'adresse qui s'est connectée dans `$remote_addr`, et `X-Forwarded-For` dans `$http_x_forwarded_for`, où que le format le place. Il est lu comme tout `X-Forwarded-For` : seulement quand `$remote_addr` est un proxy de confiance, et en partant de la droite. Aucun autre champ n'est jamais pris pour l'un ou l'autre, et une ligne qui n'est pas dans votre format est lue comme avant, **Journaux terminés par X-Forwarded-For** décidant de son dernier champ.
+
+- nginx échappe les guillemets qu'un client envoie, en `\x22`, donc chaque guillemet d'une ligne appartient à votre format. Une ligne qui a plus de guillemets que votre format, comme en écrit un serveur qui ne les échappe pas (`escape=none`, `morgan` d'Express), n'est pas une ligne de votre format, et rien n'y est lu comme tel.
+- **Format de journal** refuse un format dont le `X-Forwarded-For` ou le `$remote_addr` ne peut pas être distingué des champs voisins, comme un en-tête sans guillemets entre deux champs qu'écrit un client, et demande de le mettre entre guillemets, ainsi : `"$http_x_forwarded_for"`.
+- `upstreaminfo` d'ingress-nginx ne journalise pas `X-Forwarded-For`, donc le client de chaque ligne est son `$remote_addr`. Si un Application Load Balancer ou un autre proxy HTTP se trouve devant, ajoutez `"$http_x_forwarded_for"` à votre `log-format-upstream` pour lire le client qu'il a transmis. Derrière un Network Load Balancer, qui fait suivre l'en-tête que le client a écrit, ne le faites pas.
+- Quand nginx définit lui-même `$remote_addr` à partir de `X-Forwarded-For`, avec son module realip ou `use-forwarded-headers` d'ingress-nginx, il croit quiconque `set_real_ip_from` ou `proxy-real-ip-cidr` désigne, et la valeur par défaut d'ingress-nginx désigne tout le monde. Journalisez l'adresse qui s'est réellement connectée, `$realip_remote_addr`, à côté de `$http_x_forwarded_for` : les Événements de sécurité lisent alors `$realip_remote_addr` comme la connexion, `$remote_addr` seulement comme une déclaration, et décident avec vos proxys de confiance.
+
+Un Propriétaire du projet, un Administrateur du projet ou un Administrateur de la sécurité l'indique, et chaque modification figure dans le journal d'audit du projet.
+
+### Masquée par une règle de nettoyage
+
+Une règle d'adresse IP qui efface ou masque vos journaux ou vos traces cache l'adresse d'où vient une attaque avant que les Événements de sécurité ne les lisent. L'événement est tout de même stocké, sans adresse, et partout où il nommerait l'adresse, il dit qu'une règle de masquage l'a cachée :
+
+- Le champ **IP source**, dans le panneau de l'événement, nomme la règle qui l'a cachée quand c'est possible, sous forme de lien vers les **Règles de masquage** des journaux ou des traces. Le filtre à côté affiche chaque événement dont une règle de masquage a caché l'adresse.
+- Le champ **IP cible** dit la même chose quand une règle a caché où allait une connexion : la destination d'un pare-feu, ou l'endroit où des données ont été envoyées. Le filtre à côté affiche chaque événement dont une règle de masquage a caché l'adresse cible.
+- **Ce qui s'est passé ensuite** dit que la requête venait d'une adresse cachée par une règle de masquage, et **Campagnes** regroupe ces requêtes sur une ligne à part.
+- Un dossier dont tous les événements ont perdu leur adresse le dit dans son **Plan de réponse** : au lieu de bloquer l'adresse, il vous demande de la trouver dans les journaux de votre répartiteur de charge ou de votre pare-feu et de la bloquer là, avec **Ouvrir les règles de masquage**.
+- La **Vue d'ensemble** nomme la règle qui cache les adresses que lisent les Événements de sécurité, avec **Ouvrir les règles de masquage** aussi.
+
+Une règle qui hache garde l'adresse pour les Événements de sécurité, donc l'événement la nomme, sauf si son jeton a plus de 30 jours ou a été créé avant que les jetons aient une clé : voir [Masquer les données sensibles](/docs/telemetry/drop-filters-and-scrub-rules#masquer-les-données-sensibles). Pour trouver ces événements, recherchez `@oneuptime.request.client_address_hidden:scrub-rule`. Ce que la règle a laissé à la place de l'adresse, comme `[REDACTED]`, se trouve dans `oneuptime.request.client_address_scrubbed`. Pour une destination, recherchez `@oneuptime.target_address_hidden:scrub-rule`.
+
+Une règle de détection qui compte par adresse devrait compter par `principalIp` ou `targetIp`, comme le font les règles de la Bibliothèque de règles : ces champs nomment l'adresse derrière le jeton d'une règle qui hache. Le champ d'adresse propre à un format, comme `openstack.audit.initiator_address` ou `asa.src_ip`, ne contient qu'une adresse que le journal a écrite : il reste donc vide partout où une règle de masquage en a caché une.
+
+Une règle qui efface ou masque un utilisateur le cache de la même façon : là où l'événement nommerait l'utilisateur, **Utilisateur source** ou **Utilisateur cible** dit qu'une règle de masquage l'a caché. Là où les Événements de sécurité lisent un utilisateur, une règle qui hache leur garde l'utilisateur : le `enduser.id` ou le `user.id` d'une requête, l'utilisateur d'un appel d'IA et l'utilisateur que nomme une ligne de journal, comme le principal d'un journal d'audit cloud. Ainsi, l'événement nomme l'utilisateur derrière le jeton, un dossier le concernant nomme le compte, et un playbook peut agir sur lui comme sur tout autre utilisateur. Ce que la règle a laissé se trouve dans `oneuptime.principal_user_hashed_as` ou `oneuptime.target_user_hashed_as`, pour retrouver l'utilisateur dans vos journaux et vos traces, qui ne contiennent que le jeton. Un jeton pour lequel aucun utilisateur n'est gardé, comme un jeton créé avant que les jetons aient une clé, reste l'utilisateur de l'événement : les règles le comptent comme un seul compte, et aucun playbook n'agit sur lui. Un dossier dont tous les événements ont eu leur utilisateur masqué le dit dans son **Plan de réponse** : au lieu de suspendre le compte, il vous demande de le trouver dans les journaux de votre fournisseur d'identité ou de votre propre application, avec **Ouvrir les règles de masquage**.
+
+Le panneau de l'événement le dit sous l'utilisateur qu'il nomme dans **Utilisateur source** et **Utilisateur cible** : « Haché dans vos journaux sous la forme … », ou « Haché dans vos traces sous la forme … » pour un utilisateur lu dans vos traces, où … est le jeton. Le jeton est un lien qui le recherche dans vos journaux ou vos traces, d'un jour avant l'événement à un jour après, dans le champ d'où l'utilisateur a été lu : le corps d'une ligne de journal ou l'un de ses attributs, ou un attribut d'un span, comme `user.id` ou l'utilisateur d'un appel d'IA. Ce champ se trouve dans `oneuptime.principal_user_hashed_field` ou `oneuptime.target_user_hashed_field`. Un utilisateur effacé sur demande affiche **Effacée sur demande** à la place, et l'événement montre son jeton : voir [Effacer une personne](#effacer-une-personne).
 
 ## Explorer les événements de sécurité
 
@@ -283,15 +436,35 @@ Un champ est soit un nom court (`severity`, `class`, `category`, `activity`, `st
 
 ### Facettes
 
-La barre latérale compte les événements de la fenêtre par **Source**, **Gravité**, **Request Outcome**, **Classe d'événements**, **Catégorie**, **Activité**, **Statut**, **Fournisseur**, **Produit**, **Règle de détection**, **Utilisateur source**, **Hôte source**, **Processus** et **Processus parent**. Cliquez sur une valeur pour ne garder que ses événements, ou sur le signe moins à côté pour les exclure. Cliquez à nouveau pour annuler. Le graphique et chaque comptage décrivent exactement les événements de la liste.
+La barre latérale compte les événements de la fenêtre par **Source**, **Gravité**, **Résultat de la requête**, **Classe d'événements**, **Catégorie**, **Activité**, **Statut**, **Fournisseur**, **Produit**, **Règle de détection**, **Utilisateur source**, **Hôte source**, **Processus** et **Processus parent**. Cliquez sur une valeur pour ne garder que ses événements, ou sur le signe moins à côté pour les exclure. Cliquez à nouveau pour annuler. Le graphique et chaque comptage décrivent exactement les événements de la liste.
 
 ### Ce qui s'est passé ensuite
 
 Un événement lu dans une ligne de journal écrite au sein d'une requête tracée est suivi jusque dans cette requête. Son panneau indique jusqu'où la requête est allée (**Rejeté**, **Application atteinte**, **En erreur** ou **Base de données atteinte**), qui l'a envoyée, et renvoie vers sa trace, son exception, son replay de session et la ligne de journal elle-même. Une ligne de journal, une trace et une exception qui font partie d'une attaque le signalent aussi sur leurs propres pages.
 
+### Un fichier sensible que votre site a servi
+
+Une requête visant un fichier qui contient des secrets, comme `/.env`, `/.git/config`, `/.aws/credentials` ou une copie de `wp-config.php`, est une fuite quand votre site y a répondu par le fichier lui-même : quiconque l'a demandé détient ses mots de passe, ses clés et ses jetons. Une application monopage répond à chaque chemin qu'elle n'a pas par sa propre page et un 200, si bien qu'un 200 seul ne l'indique jamais. OneUptime lit ce que contenait la réponse :
+
+- Un type qui n'est pas une page web, comme `text/plain` ou `application/octet-stream` : le fichier lui-même.
+- Une page web, ou du JSON pour un fichier qui n'est pas du JSON : la propre page de votre site.
+- Rien dedans : rien n'a été pris.
+- Une taille sans type, telle que l'enregistre le journal d'accès d'un serveur web : le fichier lui-même quand aucun autre chemin n'a reçu cette taille et que votre site répond 404 pour les chemins qu'il n'a pas, et la propre page de votre site quand deux chemins différents ont reçu une réponse de la même taille. Une requête sans rien à côté, comme le `/.env` isolé d'un scanner, est jugée d'après ce que votre site a répondu au cours de la dernière journée. Quand rien ne permet de le dire, la requête n'est pas un événement.
+
+Un fichier servi est Critique, et la règle **Sensitive file served** de la Bibliothèque de règles ouvre un dossier à son sujet, avec des étapes pour retirer le fichier et renouveler ce qu'il contient. Chacune de ces requêtes compte aussi pour **Scanning for sensitive files**, y compris celles auxquelles une application monopage a répondu. Une page d'administration que votre site sert, comme celle de WordPress, n'en est jamais une, et un `wp-config.php` que WordPress a exécuté est la propre page de votre site. Les événements de pare-feu de Cloudflare ne disent pas ce que votre serveur d'origine a envoyé : une requête que Cloudflare a laissée passer ne compte donc que comme un scan. Le panneau d'un événement indique ce que votre site a envoyé sous **Ce qui s'est passé ensuite**. Un projet qui avait activé les règles recommandées avant que **Sensitive file served** en fasse partie, et qui exécute toutes les autres, l'a reçue lors de la mise à niveau, et **Vue d'ensemble** le signale.
+
 ### Campaigns
 
-**Campagnes** liste chaque adresse qui a envoyé des requêtes d'attaque sur une seule ligne, avec les types d'attaque, les outils et les requêtes qu'elle a envoyés, et combien sont passées. Les adresses dont les requêtes ont atteint votre application viennent en premier.
+**Campagnes** liste chaque adresse qui a envoyé des requêtes d'attaque sur une seule ligne, avec les types d'attaque, les outils et les requêtes qu'elle a envoyés, et combien sont passées. Les adresses dont les requêtes ont atteint votre application viennent en premier. Une ligne que votre liste de blocage contient déjà indique jusqu'à quand elle est bloquée ou soumise à un défi, et nomme la plage ou le réseau qui la contient.
+
+Pour bloquer plusieurs attaquants à la fois, sélectionnez leurs lignes et cliquez sur **Bloquer des adresses**. Une seule boîte de dialogue liste chaque adresse qu'elle bloque et chaque adresse qu'elle exclut, avec la raison : déjà bloquée, l'une des vôtres ou une adresse protégée, une adresse qu'un utilisateur connecté a utilisée au cours des 30 derniers jours, ou une adresse que OneUptime n'a pas pu vérifier. Elle bloque pendant 24 heures sauf si vous choisissez une autre durée, ou soumet à un défi avec **Défi à la place**, et chaque blocage rejoint votre [liste de blocage](/docs/telemetry/security-cases#liste-de-blocage) en votre nom.
+
+**Regrouper par réseau** place les adresses d'un même réseau sur une seule ligne : par son ASN quand les événements de votre connexion [Cloudflare](/docs/integrations/cloudflare) en nomment un, et sinon par son /24 en IPv4 ou son /48 en IPv6. La ligne d'un ASN liste les plages depuis lesquelles ses adresses ont envoyé des requêtes. **Soumettre ce réseau à un défi** indique ce qu'il va faire, où et pendant combien de temps avant de le faire : 24 heures sauf si vous choisissez une autre durée, et l'échelon suivant de l'échelle pour un réseau déjà soumis à un défi. Cloudflare garde une plage dans sa liste de défis, et un ASN sous forme d'IP Access Rule, que chaque forfait possède. **Voir les requêtes** sur la ligne d'un réseau ouvre ce qu'il a envoyé dans **Événements** : pour un ASN, par l'ASN que portent ses événements Cloudflare, et pour une plage, sous forme de recherche de ses adresses, comme `ip:203.0.113.*`, que vous pouvez modifier.
+
+- Un réseau qui contient une adresse qu'un utilisateur connecté a utilisée au cours des 30 derniers jours, ou l'une des vôtres, n'est jamais soumis à un défi, et la boîte de dialogue nomme qui ou quoi.
+- Une plage plus large qu'un /24 (un /48 en IPv6), et un ASN entier, demandent un Administrateur de la sécurité, un Administrateur du projet ou un Propriétaire du projet. La ligne d'un ASN propose aussi chacune de ses plages, que toute personne qui peut bloquer peut soumettre à un défi.
+- Quand OneUptime ne peut pas savoir qui utilise un réseau, parce que c'est un ASN entier ou qu'une règle de masquage cache les adresses des clients, seul un Administrateur de la sécurité, un Administrateur du projet ou un Propriétaire du projet peut le soumettre à un défi, après avoir coché qu'il le sait.
+- Rien n'est bloqué ni soumis à un défi tant que les Événements de sécurité sont désactivés sur le serveur.
 
 ### Corréler
 
@@ -305,7 +478,7 @@ Une chasse est une recherche sur vos événements de sécurité enregistrée sou
 
 Sur **Événements**, recherchez et filtrez jusqu'à ce que la liste montre ce que vous cherchez, puis ouvrez **Chasses** dans la barre d'outils et choisissez **Enregistrer comme chasse**. Nommez-la, choisissez si elle s'exécute selon une planification, et sa page s'ouvre. **Événements → Chasses** liste les chasses du projet, chacune avec sa recherche, sa fréquence, qui elle prévient et ce que sa dernière exécution a trouvé ; **Créer : Chasse** y prend la recherche telle que vous la taperiez sur **Événements**. Un projet conserve jusqu'à 200 chasses. Une recherche peut lire une [liste de surveillance](#listes-de-surveillance), comme le fait `user:%vip_users%`, et une chasse qui lit une liste que le projet n'a pas est refusée à l'enregistrement.
 
-La page d'une chasse est sa recherche, ouverte dans l'explorateur des événements. Modifiez-y la recherche ou les filtres, et l'en-tête de la chasse propose **Enregistrer les modifications** et **Annuler les modifications**. **Modifier** change son nom, sa recherche, jusqu'où elle remonte, sa planification et qui elle prévient, et **Supprimer la chasse** se trouve dans son menu. À partir de Security Member, on peut enregistrer, modifier et supprimer des chasses, et un Security Viewer peut les ouvrir.
+La page d'une chasse est sa recherche, ouverte dans l'explorateur des événements. Modifiez-y la recherche ou les filtres, et l'en-tête de la chasse propose **Enregistrer les modifications** et **Annuler les modifications**. **Modifier** change son nom, sa recherche, jusqu'où elle remonte, sa planification et qui elle prévient, et **Supprimer la chasse** se trouve dans son menu. À partir de Membre de la sécurité, on peut enregistrer, modifier et supprimer des chasses, et un Lecteur de la sécurité peut les ouvrir.
 
 Une chasse enregistrée avec des filtres de la barre latérale d'Événements les affiche dans **Modifier** sous **Filtres**, comme Événements les dessine, chacun avec un x pour le retirer. Ajoutez des filtres sur la page de la chasse, depuis la barre latérale.
 
@@ -324,7 +497,7 @@ Une chasse enregistrée avec des filtres de la barre latérale d'Événements le
 
 Une chasse planifiée prévient les personnes et les équipes que vous choisissez sous **Notifier** : au moins une, et 50 au plus en tout. Chaque exécution :
 
-- lit les événements dont l'heure suit l'exécution précédente, jusqu'à il y a deux minutes, si bien que chaque événement est parcouru une fois. La première exécution lit à partir du moment où la planification a été définie ou la recherche modifiée pour la dernière fois, et après une panne une exécution rattrape au plus un jour de plus que son intervalle.
+- lit les événements arrivés après l'exécution précédente, jusqu'à il y a deux minutes, quel que soit le moment où ils se sont produits, si bien que chaque événement est parcouru une fois, même celui qui arrive en retard. La première exécution lit à partir du moment où la planification a été définie ou la recherche modifiée pour la dernière fois, et après une panne une exécution rattrape au plus un jour de plus que son intervalle. Un événement qui arrive plus d'un jour après s'être produit est stocké et consultable, mais aucune exécution ne le compte.
 - compte les événements que sa recherche y trouve, exactement comme **Événements** les listerait, en ne lisant que ce que peut lire la personne sous laquelle elle s'exécute.
 - quand elle trouve des événements, prévient les personnes que la chasse nomme, et les membres des équipes qu'elle nomme, qui peuvent lire les chasses et les événements de sécurité.
 
@@ -334,13 +507,13 @@ Une chasse planifiée s'exécute sous la personne qui a défini sa planification
 
 ### Historique des exécutions
 
-Chaque exécution planifiée est conservée 90 jours. **Historique des exécutions**, au bout de la ligne qui dit ce que les exécutions d'une chasse ont trouvé, les liste de la plus récente à la plus ancienne : quand chacune s'est exécutée et les événements qu'elle a parcourus, puis combien elle en a trouvé, avec **Les afficher** pour ouvrir ces événements sur la page de la chasse ; qu'elle n'a rien trouvé ; ou pourquoi elle n'a pas pu s'exécuter. Quiconque peut ouvrir une chasse peut lire ses exécutions.
+Chaque exécution planifiée est conservée 90 jours. **Historique des exécutions**, au bout de la ligne qui dit ce que les exécutions d'une chasse ont trouvé, les liste de la plus récente à la plus ancienne : quand chacune s'est exécutée et quand sont arrivés les événements qu'elle a parcourus, puis combien elle en a trouvé, avec **Les afficher** pour ouvrir exactement ces événements sur la page de la chasse ; qu'elle n'a rien trouvé ; ou pourquoi elle n'a pas pu s'exécuter. Quiconque peut ouvrir une chasse peut lire ses exécutions.
 
 ### Qui est prévenu
 
-La notification **Une chasse a trouvé des événements de sécurité** nomme la chasse et sa recherche, le nombre d'événements trouvés par son exécution et la fenêtre qu'elle a lue, et renvoie vers la page de la chasse sur ces événements ; aucun mot d'un événement n'y figure. Tout le monde la reçoit par e-mail et push, et choisit ses canaux sous **Paramètres utilisateur → Paramètres de notification**. Comme les autres e-mails de routine, elle peut être retenue dans un [récapitulatif d'e-mails](/docs/emails/notification-rollup).
+La notification **Une chasse a trouvé des événements de sécurité** nomme la chasse et sa recherche, le nombre d'événements trouvés par son exécution et quand ils sont arrivés, dans votre fuseau horaire et au format de l'heure que vous avez choisi dans [votre profil](/docs/introduction/your-account#modifier-vos-informations), et renvoie vers la page de la chasse sur exactement ces événements : le filtre **Arrivés** sur la journée qui les précède, que vous pouvez retirer pour voir tout le reste de cette période ; aucun mot d'un événement n'y figure. Tout le monde la reçoit par e-mail et push, et choisit ses canaux sous **Paramètres utilisateur → Paramètres de notification**. Comme les autres e-mails de routine, elle peut être retenue dans un [récapitulatif d'e-mails](/docs/emails/notification-rollup).
 
-Pour publier dans Slack, Microsoft Teams ou Mattermost ce que trouvent les chasses, ajoutez une règle à **Règles des chasses** sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams** ou **Mattermost**), sous les règles qui publient les [dossiers de sécurité](/docs/telemetry/security-cases#publier-dans-des-canaux-slack-microsoft-teams-et-mattermost). Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les chasses auxquelles elle s'applique, par **Nom de la chasse** : un nom qui est votre texte, le contient, commence par lui ou se termine par lui. Chaque fois qu'une exécution planifiée trouve des événements, elle publie la chasse, sa recherche, combien d'événements et quand, avec un lien vers eux, et aucun des mots propres à un événement. Une règle de chasse est mise en place par un rôle qui peut configurer des playbooks de sécurité, comme Project Owner, Project Admin ou Security Admin.
+Pour publier dans Slack, Microsoft Teams ou Mattermost ce que trouvent les chasses, ajoutez une règle à **Règles des chasses** sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams** ou **Mattermost**), sous les règles qui publient les [dossiers de sécurité](/docs/telemetry/security-cases#publier-dans-des-canaux-slack-microsoft-teams-et-mattermost). Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les chasses auxquelles elle s'applique, par **Nom de la chasse** : un nom qui est votre texte, le contient, commence par lui ou se termine par lui. Chaque fois qu'une exécution planifiée trouve des événements, elle publie la chasse, sa recherche, combien d'événements et quand, avec un lien vers eux, et aucun des mots propres à un événement. Une règle de chasse est mise en place par un rôle qui peut configurer des playbooks de sécurité, comme Propriétaire du projet, Administrateur du projet ou Administrateur de la sécurité.
 
 ### Conserver des événements sur un dossier
 
@@ -371,7 +544,7 @@ flowchart TB
 3. Le **Nom** se remplit avec le `title` de la règle : remplacez-le pour l'appeler autrement. Une nouvelle règle s'exécute ; **Activé** se trouve dans son formulaire de modification.
 4. Dans **En cas de correspondance**, laissez **Ouvrir un dossier en cas de correspondance** activé pour regrouper ses correspondances en dossiers, selon la valeur par laquelle la règle regroupe.
 5. Sous **Alertes et incidents**, choisissez ce qu'une correspondance déclenche d'autre : **Créer une alerte** (par défaut), **Déclarer un incident**, **Les deux** ou **Aucun des deux**, avec une **Gravité de l'alerte** ou une **Gravité de l'incident** optionnelle.
-6. **Plus de champs** contient la **Description**, **Écrire un Detection Finding en cas de correspondance** (activé), **Exécuter en temps réel** (désactivé) et la façon de compter les correspondances ; voir [Paramètres d'évaluation](#paramètres-dévaluation).
+6. **Plus de champs** contient la **Description**, **Écrire un Detection Finding en cas de correspondance** (activé), **Exécuter en temps réel** (désactivé), la façon de compter les correspondances, et les **Étapes de réponse** : que faire quand la règle ouvre un dossier, chaque étape sous la partie de votre choix du Plan de réponse du dossier, 10 au plus. Faites glisser une étape par sa poignée, ou utilisez **Monter** et **Descendre** : le plan du dossier montre les étapes de chaque partie dans l'ordre que vous leur donnez. Voir [Paramètres d'évaluation](#paramètres-dévaluation).
 :::
 
 Une première règle, qui correspond aux échecs de connexion venant de l'extérieur de `10.x.x.x` :
@@ -466,13 +639,13 @@ detection:
 
 | Champ | Ce qu'il fait |
 | --- | --- |
-| **Intervalle d'évaluation (minutes)** | La fréquence d'exécution de la règle : des minutes entières, de 1 à 1440. Le formulaire d'une nouvelle règle commence à 5. |
+| **Intervalle d'évaluation (minutes)** | La fréquence d'exécution de la règle : des minutes entières, de 1 à 1440. Le formulaire d'une nouvelle règle commence à 5. En temps réel, la durée des fenêtres que lit une règle qui compte. |
 | **Exécuter en temps réel** | Désactivé sur une nouvelle règle. Activé, la règle vérifie chaque événement à son arrivée au lieu de le faire à chaque intervalle ; voir [Règles en temps réel](#règles-en-temps-réel). |
 | **Champ de regroupement** | Facultatif. Les correspondances qui partagent la valeur de ce champ, comme `principalHost`, sont comptées, alertées et dédupliquées ensemble : une alerte par hôte au lieu de centaines. |
 | **Champ de comptage distinct** | Facultatif. Compter les valeurs différentes de ce champ au lieu des événements correspondants. Les valeurs vides ne comptent pas. |
-| **Seuil de nombre de correspondances** | Un groupe ne se déclenche que lorsque son comptage atteint ce nombre en une exécution : de 1 à 1000000, et 1 se déclenche à la moindre correspondance. |
+| **Seuil de nombre de correspondances** | Un groupe ne se déclenche que lorsque son comptage atteint ce nombre en une fenêtre de l'intervalle de la règle : de 1 à 1000000, et 1 se déclenche à la moindre correspondance. |
 
-Le regroupement et le comptage distinct prennent les mêmes noms de champs que la règle. Avec eux, le seuil dit « autant, de la même chose, en une exécution », sans moniteur par-dessus :
+Le regroupement et le comptage distinct prennent les mêmes noms de champs que la règle. Avec eux, le seuil dit « autant, de la même chose, en une fenêtre », sans moniteur par-dessus :
 
 | Objectif | Champ de regroupement | Champ de comptage distinct | Seuil |
 | --- | --- | --- | --- |
@@ -482,23 +655,28 @@ Le regroupement et le comptage distinct prennent les mêmes noms de champs que l
 | Password spraying : une IP qui échoue sur 5 comptes différents | `principalIp` | `principalUser` | 5 |
 | Scan de ports : une IP qui atteint 20 ports différents | `principalIp` | `targetPort` | 20 |
 
+Une règle avec un **Champ de regroupement** qui a besoin de plus d'un événement dans un groupe, par un seuil supérieur à 1 ou un **Champ de comptage distinct**, laisse de côté les événements qui n'ont pas de valeur pour son champ : comptés, ils s'additionneraient tous en une seule valeur, chaque échec de connexion sans adresse en une seule adresse IP. Une règle qui se déclenche sur chaque événement continue de se déclencher pour eux. **Règles de détection** indique sous le nom d'une règle combien d'événements correspondants du dernier jour elle n'a pas pu compter, et la ligne ouvre la raison : combien n'avaient pas de valeur, et combien d'entre eux une règle de masquage a cachés, avec **Ouvrir les règles de masquage**. Une règle qui n'a rien pu compter de ce qu'elle a trouvé ne peut pas se déclencher, et son **Statut** indique **Attention requise**. **Exécuter sur les événements passés** dit la même chose pour la période qu'il lit.
+
 ### Quand une règle s'exécute
 
-OneUptime vérifie chaque minute quelles règles activées ont dépassé leur intervalle depuis leur dernière exécution. Chaque exécution lit les événements dont l'heure d'événement tombe entre l'exécution précédente et il y a deux minutes, puis avance. Ces deux minutes laissent le temps aux événements encore en route, comme une ligne de journal lue une minute après avoir été écrite :
+OneUptime vérifie chaque minute quelles règles activées ont dépassé leur intervalle depuis leur dernière exécution. Chaque exécution lit les événements arrivés dans OneUptime entre l'exécution précédente et il y a deux minutes, quel que soit le moment où ils se sont produits, puis avance. Ces deux minutes laissent le temps aux événements encore en cours d'écriture :
 
-- Les fenêtres se suivent bout à bout, elles ne glissent pas. Avec un intervalle de 10 minutes, des échecs à 09:58 et à 10:01 peuvent tomber dans des exécutions différentes et sont comptés séparément, donc gardez une marge en choisissant un seuil.
+- Une règle qui compte et une corrélation comptent dans des fenêtres aussi longues que l'intervalle, bout à bout sur l'horloge : avec un intervalle de 10 minutes, des échecs à 09:58 et à 10:01 tombent dans des fenêtres différentes et sont comptés séparément, donc gardez une marge en choisissant un seuil.
 - Après une interruption, comme une panne du worker ou une règle réactivée, l'exécution suivante couvre toute l'interruption, jusqu'aux 24 dernières heures.
-- Un événement qui arrive avec plus de deux minutes de retard, une fois qu'une exécution a couvert son heure, est stocké et consultable, mais cette règle ne le lit jamais.
+- Une exécution qui échoue, par exemple parce qu'elle prend trop de temps, laisse la règle là où elle en était : son **Statut** indique **Échec de l'exécution**, et elle est relancée à son prochain intervalle, ou dans l'heure si celui-ci est plus long. L'exécution qui réussit lit tout ce qui est arrivé depuis la dernière qui a réussi, si ancienne soit-elle, une journée à la fois. Une exécution arrêtée après avoir agi sur ses correspondances est refaite sans les ajouter deux fois à leur dossier.
+- Un événement qui arrive en retard est quand même lu, une fois, par l'exécution suivante, et compté dans la fenêtre où il s'est produit : un groupe se déclenche quand sa fenêtre atteint le comptage, et au plus une fois par fenêtre. Un événement qui arrive plus d'un jour après s'être produit est stocké et consultable, mais les exécutions de la règle ne le lisent pas ; **Exécuter sur les événements passés** le fait. C'est voulu, pour qu'un import d'historique n'ouvre pas d'alertes sur le passé : quand des événements sont arrivés aussi tard au cours des 7 derniers jours, une notice au-dessus des règles indique combien, de quelles sources et quand ils se sont produits, et ouvre **Exécuter sur les événements passés** sur cette période.
 - Chaque groupe qui atteint le seuil devient un Detection Finding, jusqu'à 10 000 par exécution. Des alertes, des incidents et des dossiers s'ouvrent pour les 100 aux comptages les plus élevés ; les autres partagent un dossier sur la règle, et la **Dernière erreur** de la règle indique combien de groupes ont correspondu.
 
 ### Règles en temps réel
 
-Une règle qui se déclenche sur un seul événement peut s'exécuter en temps réel au lieu de suivre son intervalle : activez **Exécuter en temps réel**, sous **Plus de champs** à l'étape **En cas de correspondance**. Chaque événement que OneUptime reçoit, de toute source, est alors vérifié par la règle dès son arrivée, et une correspondance ouvre son dossier, son alerte et son résultat en quelques secondes.
+Toute règle, sauf une avec le modificateur `re`, peut s'exécuter en temps réel au lieu de suivre son intervalle : activez **Exécuter en temps réel**, sous **Plus de champs** à l'étape **En cas de correspondance**. Chaque événement que OneUptime reçoit, de toute source, est alors vérifié par la règle dès son arrivée :
 
-- Cela convient à une règle avec un **Seuil de nombre de correspondances** de 1, sans **Champ de comptage distinct** et sans le modificateur `re`. Une corrélation compte les événements ensemble, elle suit donc son intervalle. Le formulaire indique quoi changer quand une règle ne convient pas.
+- Une règle qui se déclenche sur un seul événement, avec un **Seuil de nombre de correspondances** de 1 et sans **Champ de comptage distinct**, ouvre son dossier, son alerte et son résultat en quelques secondes à chaque correspondance, et n'a pas d'intervalle.
+- Une règle qui compte et une corrélation comptent dans les fenêtres que lit leur calendrier : bout à bout sur l'horloge, chacune aussi longue que l'**Intervalle d'évaluation (minutes)**. Un groupe se déclenche dès que sa fenêtre atteint le comptage, même quand l'événement qui le complète arrive en retard, et au plus une fois par fenêtre, si bien qu'une rafale qui continue se déclenche à nouveau dans la suivante. Le `timespan` d'une corrélation continue de glisser d'une fenêtre à l'autre.
 - Un projet exécute au plus 50 règles en temps réel, puisque chaque événement est vérifié par chacune.
-- Dans **Règles de détection**, le **Statut** d'une règle en temps réel indique **Temps réel**, tout comme sa colonne d'intervalle. Une vérification qui échoue apparaît dans sa **Dernière erreur**, comme pour une exécution.
+- Dans **Règles de détection**, le **Statut** d'une règle en temps réel indique **Temps réel**, tout comme sa colonne d'intervalle, après l'intervalle pour une règle qui compte. Une vérification qui échoue apparaît dans sa **Dernière erreur**, comme pour une exécution.
 - Une fois activée, la règle lit d'abord ce qui est arrivé depuis sa dernière exécution, si bien que rien ne passe entre son calendrier et le temps réel. Désactivée, elle revient à son intervalle, à partir de deux minutes plus tôt.
+- Désactivée puis réactivée, une règle en temps réel lit d'abord la période où elle était arrêtée, jusqu'aux dernières 24 heures, comme le fait une règle planifiée.
 - Les exceptions et les listes de surveillance s'y appliquent comme à toute règle, et **Exécuter sur les événements passés** la lit comme n'importe quelle autre.
 
 ### Gravité
@@ -540,6 +718,7 @@ Une exception est une chose qu'une règle ignore parce que vous vous y attendez,
 | **Une fenêtre de temps** | Chaque événement de **Commence le** à **Se termine le**, à 30 jours d'écart au plus |
 
 - Les valeurs correspondent quelle que soit la casse, et `*` remplace n'importe quelle suite de caractères : `svc-*` ignore chaque compte de service, et `*.lab.example.com` chaque hôte d'un domaine. Une adresse IP peut être une plage, comme `10.20.0.0/16`. Une valeur faite seulement de `*` est refusée : pour arrêter une règle, désactivez-la.
+- Les événements du propre journal d'audit de OneUptime nomment une clé d'API de projet dans `principalUser` par `api-key:` suivi de son ID : deux clés portant le même nom sont donc deux acteurs, et aucun playbook ne propose une clé comme un utilisateur à suspendre. Le nom de la clé reste dans le message de l'événement et dans `audit.api_key_name`. Une exception pour le nom d'une clé, comme utilisateur ou comme valeur de `principalUser`, ignore toujours chaque clé de ce nom, et une exception pour `api-key:` suivi de l'ID de la clé n'ignore que cette clé.
 - Chaque exception dit pourquoi dans son **Motif**, que voit quiconque lit la liste, et garde qui l'a ajoutée et quand. Une entité ou une valeur peut avoir une date dans **Expire le**, après laquelle la règle la voit de nouveau ; une fenêtre de temps se termine d'elle-même.
 - **Statut** dit où chacune en est : **Actif**, **À venir** pour une fenêtre qui n'a pas commencé, **Expiré** ou **Terminé**. Sous le nom d'une règle dans **Règles de détection**, une ligne compte ses exceptions actives, et **Voir les exceptions** dans la ligne de la règle ouvre la liste filtrée sur elle.
 - Les événements ignorés sont écartés avant que la règle ne compte quoi que ce soit : ils ne comptent jamais pour son **Seuil de nombre de correspondances** et n'ouvrent ni dossier, ni alerte, ni incident, ni constat. Les exceptions s'appliquent à chaque exécution de la règle, corrélations comprises, et à **Exécuter sur les événements passés**, mais jamais à une attaque de test, qui vérifie que les événements arrivent.
@@ -589,7 +768,7 @@ level: high
 
 Un moniteur d'événements de sécurité compte les événements qui correspondent à ses filtres sur une fenêtre glissante et applique au comptage les critères habituels des moniteurs : il change le statut du moniteur, ouvre des alertes ou des incidents, et alerte l'astreinte. Créez-en un sous **Moniteurs → Créer un moniteur**, avec **Événements de sécurité** comme type ; il y est listé avec vos autres moniteurs.
 
-Son formulaire affiche **Surveiller les événements contenant ce texte**, **Surveiller les événements de sécurité pendant (durée)**, **Gravité de l'événement** et **Classe d'événements**. **Filtrer par service de télémétrie**, **Filtrer par attributs** et **Filtrer par listes de surveillance** attendent sous **Plus de champs**, dont l'en-tête montre ceux qu'un moniteur utilise. **Filtrer par listes de surveillance** garde les événements dont le champ est, ou n'est pas, sur l'une de vos [listes de surveillance](#listes-de-surveillance). Ses critères vérifient **Security Event Count**.
+Son formulaire affiche **Surveiller les événements contenant ce texte**, **Surveiller les événements de sécurité pendant (durée)**, **Gravité de l'événement** et **Classe d'événements**. **Filtrer par service**, **Filtrer par attributs** et **Filtrer par listes de surveillance** attendent sous **Plus de champs**, dont l'en-tête montre ceux qu'un moniteur utilise. **Filtrer par listes de surveillance** garde les événements dont le champ est, ou n'est pas, sur l'une de vos [listes de surveillance](#listes-de-surveillance). Ses critères vérifient **Nombre d'événements de sécurité**.
 
 | | Règle de détection | Moniteur d'événements de sécurité |
 | --- | --- | --- |
@@ -619,6 +798,43 @@ L'action **Créer un moniteur** dans la ligne d'une règle ouvre un nouveau moni
 
 Les événements de sécurité sont facturés par Go ingéré, comme le reste de votre télémétrie, et conservés selon votre conservation de télémétrie : la **Conservation par défaut (jours)** du projet, sous **Paramètres du projet → Télémétrie & APM → Rétention des données**, ou une conservation réglée sur le service de télémétrie auquel ils appartiennent. Quand la conservation d'un événement prend fin, il est supprimé.
 
+Tout ce qui, dans Événements de sécurité, lit des événements passés ne lit que les événements encore conservés, et dit quand il lui en faudrait davantage :
+
+- Une règle **Vu pour la première fois** dont la durée dépasse la conservation des événements juge qu'une valeur est nouvelle d'après les jours conservés : avec une durée de 30 jours et 15 jours conservés, ses alertes et ses dossiers disent `First awsRegion in 15 days`, et une valeur vue pour la dernière fois il y a 20 jours est considérée comme nouvelle. Sa ligne affiche **Attention requise**, et **Voir l'erreur** dit quoi changer. Le formulaire de la règle et le détail d'une règle dans la bibliothèque de règles le disent avant qu'elle soit enregistrée ou ajoutée. Un comptage ou une séquence dont la fenêtre dépasse la conservation des événements ne compte que ceux-là.
+- **Exécuter sur les événements passés** sur une période qui commence avant les événements conservés dit que les événements de sécurité sont conservés 15 jours, donc qu'il a remonté 15 jours, et ce qu'il n'a pas trouvé ne vaut que pour ces jours-là. Un événement survenu plus tôt mais arrivé en retard reste conservé, et reste lu. Une règle **Vu pour la première fois** dit quelle part des 30 jours précédant la période elle a pu voir.
+- Une chasse dont la **Plage temporelle** dépasse la conservation des événements ne trouve rien de plus ancien, et son formulaire le dit.
+
+**Paramètres du projet → Télémétrie & APM → Rétention des données** liste les règles activées qui remontent plus loin que sa **Conservation par défaut (jours)**. Pour les couvrir, conservez les événements plus longtemps, avec **Modifier la rétention** sous une règle, ou raccourcissez la durée d'une règle à ce qui est conservé. OneUptime conserve 15 jours sauf si vous le changez, car la conservation fixe ce que coûte votre télémétrie et combien de temps les données personnelles des événements, comme les adresses et les noms d'utilisateur, sont gardées. Une nouvelle conservation s'applique aux événements qui arrivent à partir de ce moment, donc les règles voient plus loin à mesure que ces événements vieillissent.
+
+## Effacer une personne
+
+Quand quelqu'un vous demande d'effacer ses données, par exemple au titre de l'article 17 du RGPD, effacez-le dans **Événements de sécurité → Paramètres → Demandes d'effacement**. Sélectionnez **Effacer la personne** et saisissez son ID utilisateur ou son adresse e-mail tels que vos journaux les contenaient avant que votre règle de nettoyage Hash ne les masque, ou le jeton qu'un événement affiche à leur place. Une adresse e-mail est aussi effacée en minuscules. Indiquez votre propre référence dans **Référence**, comme le numéro de ticket de la demande, jamais le nom de la personne.
+
+Ce que fait la demande :
+
+- En moins d'une minute, la personne n'est plus nommée. Le coffre des utilisateurs refuse désormais ses jetons, si bien qu'aucun événement, cas ou playbook ne la nomme plus, même quand un événement ultérieur porte le même jeton : cet événement garde le jeton comme utilisateur, comme pour tout jeton sans utilisateur conservé. Conserver un jeton qui revient nommerait de nouveau la personne, ce qu'elle vous a justement demandé de cesser.
+- En quelques minutes, la demande supprime les entrées du coffre la concernant et remet le jeton à sa place dans les événements qui la nommaient via le coffre : **Utilisateur source**, **Utilisateur cible**, les observables et les attributs. Elle fait de même dans les Detection Findings qu'une règle de détection ou un flux de renseignement a écrits à son sujet, dans leur message, leurs observables et leurs attributs, et marque chacun de ces résultats avec `oneuptime.finding_user_erased`. Elle la retire des titres, entités et événements conservés des cas et des détections, ainsi que du risque des entités, y compris là où une corrélation l'associe à une autre valeur, comme `alice@example.com / 203.0.113.7`.
+- Les empreintes de ce qui la nommait changent aussi. Une règle de détection ou un flux de renseignement calcule l'empreinte de la valeur qui sert à regrouper, comme un utilisateur, avec une clé de votre projet, de sorte que personne ne peut déduire une empreinte d'une supposition. Les empreintes de la personne, dans l'ID d'événement d'un Detection Finding, dans les détections et dans les alertes et incidents qu'une détection a ouverts, deviennent celles du jeton : l'empreinte qu'une règle calcule à sa prochaine correspondance pour la personne, si bien qu'une alerte ouverte continue de regrouper ces correspondances. Cela vaut aussi pour une corrélation qui n'écrit aucun Detection Finding et n'ouvre aucun cas : l'effacement lit ses valeurs dans les titres des alertes et des incidents qu'elle a ouverts, et dans le risque des autres entités de son groupe, et ne garde que celles que leurs empreintes confirment.
+- Quand un flux de renseignement liste l'adresse e-mail de la personne, plus rien de ce qu'OneUptime a écrit sur la correspondance ne pointe vers l'indicateur du flux. Dans le Detection Finding, les événements qui correspondaient au flux, la détection et le cas, ainsi que l'alerte ou l'incident que la correspondance a ouvert, l'ID de l'indicateur devient `[INDICATOR:…]`, une empreinte du jeton, et le nom et la confiance de l'indicateur disparaissent : `(email-addr, confidence 80)` devient `(email-addr)`. Dans un petit flux dont les quelques adresses ont chacune leur propre confiance, la confiance seule pourrait ramener à une adresse, et une tranche de celle-ci aussi, donc aucune n'est conservée. Pour la même raison, le Detection Finding et la détection prennent la gravité qu'a une correspondance sur un indicateur sans confiance, **Moyen**, quelle que soit celle que la confiance de l'indicateur leur avait donnée. Le flux et le type de l'indicateur restent. Les événements perdent aussi l'adresse qui correspondait au flux, `threat.indicator_value`, qui reçoit le jeton.
+- Ce que cette confiance décidait est recalculé comme si l'indicateur n'en avait aucune, là où personne ne l'a fixé à la main. Un cas que la correspondance a ouvert prend la priorité la plus urgente que donnent maintenant ses détections, la priorité à laquelle les personnes en ont été averties n'est jamais plus urgente que celle-ci, et ses objectifs de réponse ni atteints ni manqués encore se déplacent comme un changement de priorité les déplace. Une alerte ou un incident que la correspondance a ouvert prend la gravité qu'obtient une correspondance sans confiance, la ligne qui l'a annoncé dit celle-ci, et ses rappels et les échéances SLA d'un incident suivent. Personne n'est alerté ni prévenu de nouveau : aucune politique d'astreinte ne s'exécute et rien n'est publié. Une ligne dans la chronologie du cas, ou dans le fil d'activité de l'alerte ou de l'incident, dit que la valeur a été recalculée pour un effacement, jamais ce qu'elle était. Un cas qu'une personne a ouvert, ou dont une personne, un playbook ou OneUptime AI a changé la priorité, garde sa priorité, et une alerte ou un incident dont la gravité a été changée, ou n'est pas celle que donnait la confiance, garde sa gravité.
+- Une exécution de playbook ou une action d'OneUptime AI qui attend une approbation pour agir sur elle est retirée, et dit pourquoi.
+
+Chaque demande affiche son statut, **En file d'attente**, **Effacement en cours**, **Effacée** ou **Échec**, et ce qu'elle a changé : les entrées du coffre supprimées, les événements et cas qui ne la nomment plus et les propositions retirées. Tant qu'elle affiche **Effacement en cours**, une ligne en dessous dit où elle en est : le retrait de la personne des cas et des événements, l'attente de l'application de ces changements, la lecture des Detection Findings (quelle passe, et jusqu'à l'heure de quel résultat), le moment où commence la vérification finale, et la vérification finale elle-même. L'effacement commence deux minutes après le dépôt de la demande, une fois qu'aucun serveur OneUptime ne nomme plus la personne, et une demande n'affiche **Effacée** que lorsque chaque changement a été appliqué et qu'une dernière lecture des Detection Findings du projet ne trouve plus rien à changer. Cette lecture attend qu'aucune détection ayant lu le nom de la personne ne puisse encore être en cours, si bien qu'une demande affiche généralement **Effacée** environ 15 minutes après son dépôt. Un projet qui a plus de Detection Findings qu'une exécution ne peut en lire est lu en plusieurs exécutions, chacune reprenant là où la précédente s'est arrêtée. Une demande qui échoue est retentée ; après cinq tentatives, elle affiche **Échec** avec la raison, et les propriétaires du projet reçoivent un e-mail. La personne n'est toujours pas nommée, et déposer de nouveau la demande la relance.
+
+Ce qu'elle laisse :
+
+- Ce que des personnes ont écrit : notes, notes de clôture, tâches, preuves, champs personnalisés et ce qu'OneUptime AI a écrit sur un cas.
+- Les événements qui nommaient la personne parce que vos journaux, ou un produit que vous avez connecté, la contenaient en clair, ainsi que vos journaux et traces eux-mêmes, qui ne contiennent que le jeton.
+- Les notifications déjà envoyées, les titres et descriptions des incidents et alertes qu'une détection a ouverts (sauf l'ID d'indicateur et la confiance d'un flux de renseignement), l'activité d'un cas, les exports, les sauvegardes et le journal d'audit.
+- La priorité d'un cas, ou la gravité d'une alerte ou d'un incident, fixée à la main, comme ci-dessus. Et la gravité d'un épisode que l'alerte ou l'incident a rejoint : la gravité d'un épisode ne fait que monter avec celle de ses membres, et reste telle quelle.
+- Les propres indicateurs d'un flux de renseignement. Le flux continue de lister l'adresse, et ses indicateurs restent tels que le flux les a. Le flux qui a correspondu, le type de l'indicateur et le moment restent aussi, si bien qu'un flux qui liste une seule adresse e-mail, ou chacune de ses quelques adresses à un moment différent, peut encore désigner la personne.
+- Le risque qu'une corrélation a attribué aux autres entités de son groupe, quand la corrélation regroupe aussi par une valeur qui ne porte aucun risque, comme un processus, et n'ouvre aucune alerte, aucun incident ni aucun cas. Plus rien ne dit quelle était cette valeur, si bien que l'empreinte du groupe reste telle qu'elle était.
+- Sur un OneUptime auto-hébergé dont le `ENCRYPTION_SECRET` a changé, les jetons créés avant le changement : effacez chacun par le jeton qu'un événement affiche.
+
+La demande conserve qui l'a déposée et quand, votre référence et les jetons de la personne, grâce auxquels le coffre continue de les refuser. L'ID utilisateur ou l'adresse e-mail, et les noms sous lesquels l'effacement trouve la personne, sont stockés chiffrés, là où aucune page, aucun export ni aucune API ne peut les lire, et effacés une fois l'effacement terminé ; ClickHouse ne reçoit jamais que les jetons. Les demandes ne peuvent être ni modifiées ni supprimées : elles sont votre trace de l'effacement.
+
+Les Propriétaires du projet, les Administrateurs du projet, les Administrateurs de la sécurité et toute personne disposant de Create Security Erasure Request, comme votre délégué à la protection des données, peuvent déposer une demande, depuis la page ou via `/security-user-erasure-request` de l'API. Chaque rôle de sécurité peut les lire.
+
 ## Dépannage
 
 :::details Les événements n'apparaissent pas
@@ -626,11 +842,15 @@ Vérifiez la clé dans `x-oneuptime-token` et le chemin, `/security-events/v1/in
 :::
 
 :::details Une règle ne correspond jamais
-Vérifiez son **Statut** : avec **Désactivé**, la règle ne s'exécute pas, et avec **Échec de l'exécution**, **Voir l'erreur** dans sa ligne en donne la raison. Ouvrez un événement auquel elle aurait dû correspondre et comparez-le à la règle, champ par champ : une valeur simple doit égaler tout le champ, donc utilisez `contains` ou `*` pour une partie. Un attribut se nomme comme dans l'événement (`threat.matched`, pas `attributes.threat.matched`). Avec un seuil supérieur à 1, les correspondances doivent tomber dans une seule exécution.
+Vérifiez son **Statut** : avec **Désactivé**, la règle ne s'exécute pas, et avec **Échec de l'exécution**, **Voir l'erreur** dans sa ligne en donne la raison. Ouvrez un événement auquel elle aurait dû correspondre et comparez-le à la règle, champ par champ : une valeur simple doit égaler tout le champ, donc utilisez `contains` ou `*` pour une partie. Un attribut se nomme comme dans l'événement (`threat.matched`, pas `attributes.threat.matched`). Avec un seuil supérieur à 1, les correspondances doivent tomber dans une seule exécution, ou dans une seule fenêtre pour une règle en temps réel.
 :::
 
 :::details Impossible d'activer Exécuter en temps réel
-La règle compte des correspondances, compte des valeurs distinctes, lit une expression régulière ou est une corrélation, et le formulaire indique laquelle de ces raisons : réglez **Seuil de nombre de correspondances** sur 1, videz **Champ de comptage distinct**, ou utilisez `contains`, `startswith` ou `endswith` à la place de `re`. Un projet exécute au plus 50 règles en temps réel : désactivez-le d'abord sur une autre règle.
+La règle lit une expression régulière, elle-même ou dans une règle que lit sa corrélation, et le formulaire l'indique : utilisez `contains`, `startswith` ou `endswith` à la place de `re`. Un projet exécute au plus 50 règles en temps réel : désactivez-le d'abord sur une autre règle.
+:::
+
+:::details Une règle en temps réel qui compte ne s'est déclenchée qu'une fois pour une longue rafale
+Elle se déclenche dès qu'un groupe atteint son comptage dans une fenêtre, et au plus une fois par fenêtre : les événements qui suivent dans la même fenêtre ne donnent pas de nouvelle détection. Si la rafale continue, la fenêtre suivante se déclenche à nouveau. Selon son calendrier, elle se serait aussi déclenchée une fois pour cette fenêtre, quelques minutes plus tard.
 :::
 
 :::details Une règle a correspondu, mais aucune alerte ne s'est ouverte

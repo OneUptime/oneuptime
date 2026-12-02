@@ -12,6 +12,12 @@ import {
 } from "Common/UI/Components/Feed/FeedTime";
 import OneUptimeDate from "Common/Types/Date";
 import {
+  ReaderDateTimeFormat,
+  formatRelativeAmount,
+  getDateTimeFormat,
+  getHourOption,
+} from "Common/Types/DateLanguage";
+import {
   RUNBOOK_SCHEDULE_DAY_ORDER,
   RUNBOOK_SCHEDULE_HOUR_INTERVALS,
   RUNBOOK_SCHEDULE_MINUTE_INTERVALS,
@@ -24,6 +30,7 @@ import {
   RunbookScheduleRepeat,
 } from "Common/Types/Runbook/RunbookSchedule";
 import RunbookTriggerType from "Common/Types/Runbook/RunbookTriggerType";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * A RUNBOOK'S TRIGGERS PAGE, in words: a schedule card, a webhook card, and
@@ -495,21 +502,16 @@ const pad: (value: number) => string = (value: number): string => {
 
 /*
  * A wall-clock time the way the reader reads times: 09:00, or 9:00 AM for
- * someone who prefers a 12-hour clock.
+ * someone who prefers a 12-hour clock - in their language, as
+ * OneUptimeDate writes a clock of the day: "09.00" in Danish, "오전 9:00"
+ * in Korean. It wrote English's "AM" and a colon on every page.
  */
 export function formatScheduleTime(
   hour: number,
   minute: number,
   use12HourFormat: boolean = OneUptimeDate.getUserPrefers12HourFormat(),
 ): string {
-  if (!use12HourFormat) {
-    return `${pad(hour)}:${pad(minute)}`;
-  }
-
-  const suffix: string = hour < 12 ? "AM" : "PM";
-  const twelve: number = hour % 12 === 0 ? 12 : hour % 12;
-
-  return `${twelve}:${pad(minute)} ${suffix}`;
+  return OneUptimeDate.getClockTimeString(hour, minute, { use12HourFormat });
 }
 
 function sameDays(
@@ -673,6 +675,7 @@ export const TRIGGER_NAMES: Readonly<Record<RunbookTriggerType, string>> = {
   [RunbookTriggerType.Schedule]: translationKey("Schedule"),
   [RunbookTriggerType.Webhook]: translationKey("Webhook"),
   [RunbookTriggerType.SecurityPlaybook]: translationKey("Security playbook"),
+  [RunbookTriggerType.Workflow]: translationKey("Workflow"),
 };
 
 export const TriggerDetailCopy: {
@@ -682,9 +685,11 @@ export const TriggerDetailCopy: {
   readonly fromAddress: string;
   readonly forSecurityCase: string;
   readonly byPlaybook: string;
+  readonly byWorkflow: string;
   readonly inputsCardTitle: string;
   readonly inputsCardDescription: string;
   readonly playbookInputsCardDescription: string;
+  readonly workflowInputsCardDescription: string;
   readonly copyInputsTitle: string;
 } = {
   scheduledFor: translationKey("Due at {{time}}"),
@@ -693,6 +698,7 @@ export const TriggerDetailCopy: {
   fromAddress: translationKey("From {{address}}"),
   forSecurityCase: translationKey("For security case {{caseNumber}}"),
   byPlaybook: translationKey("Playbook {{playbookName}}"),
+  byWorkflow: translationKey("Workflow {{workflowId}}"),
   inputsCardTitle: translationKey("Inputs"),
   // {{bash}} and {{javascript}} are drawn as code.
   inputsCardDescription: translationKey(
@@ -701,6 +707,10 @@ export const TriggerDetailCopy: {
   // {{bash}} and {{javascript}} are drawn as code.
   playbookInputsCardDescription: translationKey(
     "The security case the playbook ran it for. The steps read it as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
+  ),
+  // {{bash}} and {{javascript}} are drawn as code.
+  workflowInputsCardDescription: translationKey(
+    "The values the workflow passed in. The steps read them as data: a Bash step as environment variables such as {{bash}}, a JavaScript step as {{javascript}}.",
   ),
   copyInputsTitle: translationKey("Copy the inputs"),
 };
@@ -719,17 +729,8 @@ export interface RunTimeText {
   relative: string;
 }
 
-/*
- * The parts of Intl.RelativeTimeFormat used here, typed structurally:
- * Common's test programs compile against the ES2017 library, which does not
- * declare it (FeedTime does the same).
- */
+// The units a run's time is counted in.
 type RelativeUnit = "second" | "minute" | "hour" | "day" | "month" | "year";
-
-type RelativeTimeFormatConstructor = new (
-  locale: string,
-  options: { numeric: "auto" | "always" },
-) => { format: (value: number, unit: RelativeUnit) => string };
 
 const MINUTE_IN_MS: number = 60 * 1000;
 const HOUR_IN_MS: number = 60 * MINUTE_IN_MS;
@@ -796,29 +797,29 @@ export function formatRunRelativeTime(data: {
     unit = "minute";
   }
 
-  const RelativeTimeFormat: RelativeTimeFormatConstructor | undefined = (
-    Intl as unknown as {
-      RelativeTimeFormat?: RelativeTimeFormatConstructor | undefined;
-    }
-  ).RelativeTimeFormat;
+  // The number held to its unit: "in 23\u00A0hours" (#8456).
+  const relative: string | null = formatRelativeAmount({
+    count: value,
+    unit: unit,
+    isFuture: sign > 0,
+    locale: getFeedLocale(data.language),
+    numeric: value === 0 ? "auto" : "always",
+  });
 
-  try {
-    if (RelativeTimeFormat) {
-      return new RelativeTimeFormat(getFeedLocale(data.language), {
-        numeric: value === 0 ? "auto" : "always",
-      }).format(sign * value, unit);
-    }
-  } catch {
-    // An unknown language: English, below.
+  if (relative) {
+    return relative;
   }
 
+  // An unknown language, or no Intl.RelativeTimeFormat: English.
   if (value === 0) {
     return "now";
   }
 
   const units: string = value === 1 ? unit : `${unit}s`;
 
-  return sign < 0 ? `${value} ${units} ago` : `in ${value} ${units}`;
+  return sign < 0
+    ? `${value}${NO_BREAK_SPACE}${units} ago`
+    : `in ${value}${NO_BREAK_SPACE}${units}`;
 }
 
 export function formatRunTime(data: {
@@ -831,38 +832,35 @@ export function formatRunTime(data: {
   const use12HourClock: boolean =
     data.use12HourClock ?? OneUptimeDate.getUserPrefers12HourFormat();
 
-  const yearIn: (date: Date) => string = (date: Date): string => {
-    try {
-      return new Intl.DateTimeFormat("en", {
-        year: "numeric",
-        timeZone: data.timezone,
-      }).format(date);
-    } catch {
-      return String(date.getUTCFullYear());
-    }
-  };
-
-  let when: string;
-
-  try {
-    when = new Intl.DateTimeFormat(getFeedLocale(data.language), {
+  // The wall clock from OneUptime's own zone data, as every date (#10038).
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getFeedLocale(data.language),
+    timezones: [data.timezone],
+    options: {
       weekday: "short",
       month: "short",
       day: "numeric",
-      ...(yearIn(data.date) !== yearIn(data.now) ? { year: "numeric" } : {}),
-      hour: use12HourClock ? "numeric" : "2-digit",
+      ...(OneUptimeDate.isSameYearInTimezone(data.date, data.now, data.timezone)
+        ? {}
+        : { year: "numeric" }),
+      hour: getHourOption(use12HourClock),
       minute: "2-digit",
       hour12: use12HourClock,
-      timeZone: data.timezone,
-    }).format(data.date);
+    },
+  });
+
+  let when: string;
+
+  if (format) {
+    when = format.format(data.date);
 
     const zone: string = getFeedZoneName(data.date, data.timezone);
 
     if (zone) {
       when = `${when} ${zone}`;
     }
-  } catch {
-    // A zone Intl does not know: the product's own English format.
+  } else {
+    // A zone nothing knows: the product's own English format.
     when = OneUptimeDate.getDateAsFormattedStringInTimezone({
       date: data.date,
       timezone: data.timezone,

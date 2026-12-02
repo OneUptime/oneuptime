@@ -25,7 +25,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
+- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en Projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
 - **Een bestand uit Uptime Kuma.** In Uptime Kuma 1 bevat de JSON-back-up elke monitor met zijn instellingen. Uptime Kuma 2 heeft geen back-up, dus sla in plaats daarvan de metriekpagina op: die noemt de naam, het type en het adres van elke monitor, maar niet hoe vaak hij wordt gecontroleerd of waar hij naar zoekt.
 - **Een betaalmethode, in OneUptime Cloud.** Monitoren die controles uitvoeren, worden naar gebruik gefactureerd, ook met het Free-abonnement. Voeg er daarom vóór de import een toe onder **Projectinstellingen** > **Facturering en facturen** > **Facturering**. Zonder betaalmethode worden die monitoren getoond als niet overgenomen.
 
@@ -56,7 +56,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 | --- | --- | --- |
 | Monitors | Monitoren | Uit een back-up wordt elke monitor een monitor van hetzelfde soort, met hetzelfde adres, interval, dezelfde time-out en dezelfde statuscodes die als beschikbaar gelden. Uit de metriekpagina wordt elke monitor overgenomen met een controle om de vijf minuten: controleer ze na de import een voor een. |
 
-- **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een JSON-body sturen, met het trefwoord waar het hoort.
+- **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een body sturen, met het trefwoord waar het hoort.
 - **JSON-querymonitoren** worden API-monitoren, zonder de query: voeg die in OneUptime toe als criterium.
 - **Ping-, poort- en DNS-monitoren** worden ping-, poort- en DNS-monitoren.
 - **Pushmonitoren** worden inkomende-verzoekmonitoren, die uitvallen als er gedurende het interval en de nieuwe pogingen geen verzoek is gekomen. Elk heeft een nieuw adres in OneUptime.
@@ -80,7 +80,7 @@ Eén import maakt hooguit 2.000 records aan, en hooguit 1.000 monitoren. Een bes
 
 In OneUptime Cloud hebben monitoren die controles uitvoeren een betaalmethode nodig, en wat niet meer in uw abonnement past, wordt getoond als niet overgenomen, met wat het nodig heeft.
 
-Een voorbeeld wordt een dag bewaard. Alleen wie het bestand heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en projectbeheerders zien de voortgang en het rapport van elke import.
+Een voorbeeld wordt een dag bewaard. Alleen wie het bestand heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en Projectbeheerders zien de voortgang en het rapport van elke import.
 
 ## Rond de overstap af
 
@@ -89,7 +89,7 @@ Een voorbeeld wordt een dag bewaard. Alleen wie het bestand heeft uitgelezen, ka
 Open elke monitor onder **Monitoren** en controleer de eerste resultaten. Een heartbeatmonitor heeft een nieuw adres: laat de taak die hem aanroept daarnaar wijzen.
 
 ### Kies wie er bericht krijgt
-Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheidsdienst** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
+Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheid** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
 
 ### Schakel de controles in Uptime Kuma uit
 Zodra OneUptime hetzelfde controleert, pauzeert u de controles in Uptime Kuma, zodat niemand twee keer bericht krijgt.

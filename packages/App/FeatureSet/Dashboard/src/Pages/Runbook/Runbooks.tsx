@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -21,8 +22,9 @@ import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookOwnerTeam from "Common/Models/DatabaseModels/RunbookOwnerTeam";
 import RunbookOwnerUser from "Common/Models/DatabaseModels/RunbookOwnerUser";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Green500, Red500 } from "Common/Types/BrandColors";
+import { Green500 } from "Common/Types/BrandColors";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners, {
   ResourceFacet,
@@ -30,8 +32,17 @@ import useResourceOwners, {
 } from "../../Components/ResourceOwners/useResourceOwners";
 import { FilterOperator } from "../../Components/ResourceOwners/FilterChipDropdown";
 import IconProp from "Common/Types/Icon/IconProp";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<Runbook>({
+    modelType: Runbook,
+  });
   const { bulkActions: ownerBulkActions, modals: ownerBulkActionModals } =
     useBulkOwnerActions<Runbook>({
       ownerUserModelType: RunbookOwnerUser,
@@ -105,12 +116,14 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
     <Fragment>
       <ModelTable<Runbook>
         modelType={Runbook}
+        refreshToggle={firstRun.refreshToken}
+        showCreateForm={firstRun.showCreateForm}
         // Enable or Disable in each row's ⋯ menu: the one that changes the row.
         actionButtons={[...switchRowActions]}
         id="runbooks-table"
         userPreferencesKey="runbooks-table"
-        topContent={filterBar}
-        emptyState={facetEmptyState}
+        topContent={firstRun.getTopContent(filterBar)}
+        emptyState={firstRun.getEmptyState(facetEmptyState)}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(undefined)}
@@ -123,6 +136,7 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         /*
          * A new runbook has no steps, and steps are what it runs: land on
          * its Steps page, which asks for the first one, as a new workflow
@@ -133,6 +147,7 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
           item: Runbook,
           modalType?: ModalType,
         ): Promise<Runbook> => {
+          firstRun.onRecordCreated();
           if (modalType === ModalType.Create && item._id) {
             Navigation.navigate(
               RouteUtil.populateRouteParams(
@@ -162,6 +177,7 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
           title: "Runbooks",
           description:
             "Reusable response procedures: ordered checklists of manual or automated steps.",
+          titleGlossaryTerm: GlossaryTerm.Runbook,
         }}
         formFields={[
           {
@@ -227,7 +243,9 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   <Pill text="Enabled" color={Green500} isMinimal={true} />
                 );
               }
-              return <Pill text="Disabled" color={Red500} isMinimal={true} />;
+              return (
+                <Pill text="Disabled" tone={PillTone.Paused} isMinimal={true} />
+              );
             },
           },
           {
@@ -261,6 +279,14 @@ const Runbooks: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
         ]}
       />
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.Runbooks}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={firstRun.startButton}
+        />
+      )}
       {labelBulkActionModals}
       {ownerBulkActionModals}
     </Fragment>

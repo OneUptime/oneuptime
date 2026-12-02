@@ -2,8 +2,12 @@ import dns from "dns";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import DataSourceEgressGuard, {
   AddressVerdict,
+  AsyncDnsResolution,
   DEFAULT_DNS_RESOLVE_ATTEMPTS,
   DEFAULT_DNS_RESOLVE_BUDGET_IN_MS,
+  DNS_CACHE_FALLBACK_TTL_IN_MS,
+  DNS_CACHE_MAX_TTL_IN_MS,
+  DNS_CACHE_MIN_TTL_IN_MS,
   EgressGuardOptions,
   EgressLookupFunction,
   EgressResolveFunction,
@@ -1059,7 +1063,7 @@ describe("DataSourceEgressGuard.shouldBlockPrivateAddresses - BILLING_ENABLED is
  * Callers downstream of the guard used to have nothing but its message string
  * to reason about. A shared probe suppresses that string down to one sanitized
  * sentence (see the security block further down), so
- * API.getRequestFailedDetails matched none of its patterns and reported the
+ * RequestFailedDetailsUtil.getRequestFailedDetails matched none of its patterns and reported the
  * customer's monitor failure as phase "Unknown" with no actionable detail.
  *
  * Every throw site now carries an EgressFailureReason. These tests pin the
@@ -2131,5 +2135,161 @@ describe("DataSourceEgressGuard - DNS resolution retries", () => {
     });
 
     expect(lookupMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("DataSourceEgressGuard - bounded TTL async DNS cache (#11745)", () => {
+  beforeEach(() => {
+    DataSourceEgressGuard.clearDnsCache();
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(null);
+  });
+
+  afterEach(() => {
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(null);
+    DataSourceEgressGuard.clearDnsCache();
+    jest.restoreAllMocks();
+  });
+
+  test("caches async DNS resolution for its TTL, deduplicates concurrent calls, and refreshes on expiry", async () => {
+    let nowMs: number = 1_000_000;
+    jest.spyOn(Date, "now").mockImplementation(() => {
+      return nowMs;
+    });
+
+    let resolverCalls: number = 0;
+    let releaseFirst!: () => void;
+    const firstGate: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        releaseFirst = resolve;
+      },
+    );
+
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(
+      async (): Promise<AsyncDnsResolution> => {
+        resolverCalls++;
+        if (resolverCalls === 1) {
+          await firstGate;
+        }
+        return {
+          addresses: [{ address: "93.184.216.34", family: 4 }],
+          ttlMs: 10_000,
+        };
+      },
+    );
+
+    const concurrent: Promise<Array<Array<ResolvedAddress>>> = Promise.all([
+      DataSourceEgressGuard.assertHostnameAllowed("api.example.com", {
+        blockPrivateAddresses: true,
+      }),
+      DataSourceEgressGuard.assertHostnameAllowed("API.EXAMPLE.COM", {
+        blockPrivateAddresses: true,
+      }),
+      DataSourceEgressGuard.assertHostnameAllowed("api.example.com", {
+        blockPrivateAddresses: true,
+      }),
+    ]);
+
+    releaseFirst();
+    const results: Array<Array<ResolvedAddress>> = await concurrent;
+    expect(resolverCalls).toBe(1);
+    expect(results[0]).toEqual([{ address: "93.184.216.34", family: 4 }]);
+
+    // Within 10s TTL: served from cache with 0 extra resolver calls.
+    nowMs += 9_999;
+    await DataSourceEgressGuard.assertHostnameAllowed("api.example.com", {
+      blockPrivateAddresses: true,
+    });
+    expect(resolverCalls).toBe(1);
+
+    // After TTL expires: refreshes via async resolver.
+    nowMs += 2;
+    await DataSourceEgressGuard.assertHostnameAllowed("api.example.com", {
+      blockPrivateAddresses: true,
+    });
+    expect(resolverCalls).toBe(2);
+  });
+
+  test("does not cache explicit 0-TTL responses or resolver errors", async () => {
+    let calls: number = 0;
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(
+      async (): Promise<AsyncDnsResolution> => {
+        calls++;
+        if (calls === 1) {
+          throw new Error("SERVFAIL");
+        }
+        return {
+          addresses: [{ address: "93.184.216.34", family: 4 }],
+          ttlMs: 0,
+        };
+      },
+    );
+
+    await expect(
+      DataSourceEgressGuard.assertHostnameAllowed("zero-ttl.example.com", {
+        blockPrivateAddresses: true,
+        resolveAttempts: 1,
+      }),
+    ).rejects.toThrow();
+    expect(DataSourceEgressGuard.getDnsCacheSize()).toBe(0);
+
+    await DataSourceEgressGuard.assertHostnameAllowed("zero-ttl.example.com", {
+      blockPrivateAddresses: true,
+    });
+    await DataSourceEgressGuard.assertHostnameAllowed("zero-ttl.example.com", {
+      blockPrivateAddresses: true,
+    });
+    expect(calls).toBe(3);
+    expect(DataSourceEgressGuard.getDnsCacheSize()).toBe(0);
+  });
+
+  test("falls back to dns.promises.lookup when c-ares returns null (e.g. /etc/hosts or local domain)", async () => {
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(async () => {
+      return null;
+    });
+
+    const lookupSpy: jest.SpyInstance = jest
+      .spyOn(dns.promises, "lookup")
+      .mockResolvedValue([{ address: "93.184.216.34", family: 4 }] as never);
+
+    const first: Array<ResolvedAddress> =
+      await DataSourceEgressGuard.assertHostnameAllowed("internal-svc", {
+        blockPrivateAddresses: true,
+      });
+    const second: Array<ResolvedAddress> =
+      await DataSourceEgressGuard.assertHostnameAllowed("internal-svc", {
+        blockPrivateAddresses: true,
+      });
+
+    expect(first).toEqual([{ address: "93.184.216.34", family: 4 }]);
+    expect(second).toEqual([{ address: "93.184.216.34", family: 4 }]);
+    expect(lookupSpy).toHaveBeenCalledTimes(1);
+    expect(DNS_CACHE_MIN_TTL_IN_MS).toBe(5000);
+    expect(DNS_CACHE_MAX_TTL_IN_MS).toBe(60000);
+    expect(DNS_CACHE_FALLBACK_TTL_IN_MS).toBe(15000);
+  });
+
+  test("cached private IP is still blocked when a stricter caller enforces blockPrivateAddresses=true", async () => {
+    DataSourceEgressGuard.setAsyncDnsResolverForTests(
+      async (): Promise<AsyncDnsResolution> => {
+        return {
+          addresses: [{ address: "10.0.0.42", family: 4 }],
+          ttlMs: 30_000,
+        };
+      },
+    );
+
+    // Self-hosted / private-allowed caller populates cache.
+    const allowed: Array<ResolvedAddress> =
+      await DataSourceEgressGuard.assertHostnameAllowed("db.internal.test", {
+        blockPrivateAddresses: false,
+      });
+    expect(allowed).toEqual([{ address: "10.0.0.42", family: 4 }]);
+
+    // Multi-tenant / strict caller MUST STILL block the cached private address!
+    await expect(
+      DataSourceEgressGuard.assertHostnameAllowed("db.internal.test", {
+        blockPrivateAddresses: true,
+      }),
+    ).rejects.toThrow(/private network address|could not be reached/i);
   });
 });

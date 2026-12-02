@@ -39,7 +39,10 @@ OneUptime release (linux/amd64, on Docker Hub) by digest. Each Dockerfile
 copies what that image adds onto an Iron Bank base image of the same
 distribution. It then installs the same Alpine or Debian packages and sets the
 release's environment, user, entrypoint and start command again. Because the
-distributions match, what the release compiled runs unchanged.
+distributions match, what the release compiled runs unchanged: its native
+modules, and the JavaScript its build compiled from OneUptime's TypeScript
+(the start command runs `Index.js` after Common's `PrecompiledSourceMaps.js`;
+no Iron Bank image loads TypeScript or ts-node).
 
 `/usr/src` is copied from a `shipped` stage: the release with its test
 directories (`/usr/src/Common/Tests`, `/usr/src/app/Tests`) removed, so that no
@@ -52,7 +55,12 @@ Dockerfile to the Dockerfile its release is built from
 sets, those suites say what to change here.
 
 - **App.** It copies `/usr/src` and installs `bash`, `curl` and the PostgreSQL
-  clients that backups use. Only the Enterprise Edition is on Iron Bank, as a
+  clients that backups use. Data Security's names-and-addresses model, which
+  the workers run inside the scanner, comes from the manifest's resources
+  instead of the release: the files of the revision
+  `packages/Common/Server/Utils/DataSecurity/Model/NameAddressModel.json` pins,
+  by URL and sha256, copied to `/usr/src/DataSecurityModel`. The shipped stage
+  leaves the release's copy out, so no layer carries it twice. Only the Enterprise Edition is on Iron Bank, as a
   "commercial" image. Production use of it needs an Enterprise license
   (`ee/LICENSE`). Without one it runs a 14-day trial, for evaluation. After
   that, SCIM and audit logging stop and enterprise configuration becomes
@@ -63,14 +71,19 @@ sets, those suites say what to change here.
   nginx 1.30's modules, `njs` included, so this adds only `libxml2`, which
   `njs` links.
 - **Runner.** It copies `/usr/src`, kubectl (which the release downloads and
-  checks against its sha256) and the release's CA certificates.
+  checks against its sha256), the release's CA certificates and the JavaScript
+  sandbox in `/usr/lib/oneuptime-runner`: the launcher that starts each of a
+  global Runner's JavaScript steps as a user of its own (setuid root, run by
+  the `node` group alone, which the Dockerfile sets again) and the bundle that
+  step's process runs.
 - **Probe.** It copies `/usr/src`, the Node.js that runs it, the Chromium and
   Firefox that Playwright downloaded, and the synthetic monitors' native
   helpers. Playwright's own `install-deps` installs the browsers' libraries.
   It leaves out the release's `curl`, which only the release's build uses.
   Microsoft's ODBC Driver 18 for SQL Server comes from Microsoft's repository,
   which Iron Bank's pipeline cannot reach. So the manifest pins its package by
-  URL and sha256. Update both values from Microsoft's
+  URL and sha256, and Data Security's names-and-addresses model the same way,
+  as the App's does. Update both values from Microsoft's
   [package index](https://packages.microsoft.com/debian/12/prod/dists/bookworm/main/binary-amd64/Packages).
 
 ### Running as root
@@ -93,8 +106,17 @@ updates the tag, the version label, the resource's digest, the release stage,
 image on Docker Hub:
 
 ```bash
-node Scripts/IronBank/PinRelease.js --project Probe --version 14.0.102
+node Scripts/IronBank/PinRelease.js --project Probe --version 16.0.0
 ```
+
+It refuses, pinning and with `--check`, a release whose own start command
+runs another file than the project's Dockerfile does. The App's, the Probe's
+and the Runner's Dockerfiles start `Index.js`, which releases ship from 16.0.0
+on, since the images compile their JavaScript; earlier releases started
+`Index.ts` through ts-node, so they cannot be pinned under these Dockerfiles.
+A pull request's preflight checks and builds the committed pins, so when a
+change to the Dockerfiles needs a newer release than they name, move all four
+projects to it as soon as it is published.
 
 ## What CI does: the Iron Bank Preflight workflow
 
@@ -215,6 +237,14 @@ For each project:
 Each base image's tag (`BASE_TAG`) moves on Repo1 through Renovate (each
 project's `renovate.json`). When Renovate moves it, update it here too:
 `IronBankProjects.test.js` expects the Dockerfile and the manifest to agree.
+
+The ingress's `BASE_TAG` is also the nginx the Iron Bank ingress runs, because
+the image is built on Iron Bank's nginx-alpine, not on the release's nginx.
+`NginxVersion.test.js` holds it to the release's nginx line, and to the first
+nginx release that fixes nginx's published vulnerabilities. Until Iron Bank
+publishes that release, `IRON_BANK_NGINX_WAITING` in that test names the tag
+the ingress stays on and the issue that tracks it. For example, Iron Bank's
+nginx-alpine was still at 1.30.3 when the release moved to 1.30.7 (#9844).
 
 ## Onboarding, once
 

@@ -52,6 +52,9 @@ const COMPONENT_RECORD_IMPORT: RegExp =
   /import \{ PROXMOX_METRIC_DESCRIPTIONS \} from "(\.\.\/)+MetricDescriptions\/ProxmoxMetricDescriptions";/;
 const TOOLTIP_IMPORT: string =
   'import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";';
+// A title's words with its (i) after the last of them (#7348, #8044).
+const WORDS_IMPORT: string =
+  'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";';
 
 /*
  * A tile as the parts and the Overview write it: its English title, which
@@ -114,12 +117,21 @@ function tooltipPattern(
 }
 
 /*
- * A heading as the page draws it: its English text, looked up in the
- * reader's language. The (i) beside it keeps the English text as its label,
- * which InfoTooltip translates for the screen reader itself.
+ * A title's words and its (i) after the last of them (WordsWithInfoTooltip,
+ * #8044): `<WordsWithInfoTooltip [className="..."] text={translator.
+ * translateText("X") || "X"} label="X" description={PROXMOX_METRIC_
+ * DESCRIPTIONS.key} />`, with `before` right in front of it and `after`
+ * right behind it. Prettier sets a long attribute's braces apart.
  */
-function shown(text: string): string {
-  return `{translator.translateText("${text}")}`;
+function wordsPattern(
+  label: string,
+  key: ProxmoxMetric,
+  before: string = "",
+  after: string = "",
+): RegExp {
+  return new RegExp(
+    `${escapeRegExp(before)}<WordsWithInfoTooltip (?:className="[^"]*" )?text=\\{ ?translator\\.translateText\\("${escapeRegExp(label)}"\\) \\|\\| "${escapeRegExp(label)}" ?\\} label="${escapeRegExp(label)}" description=\\{ ?PROXMOX_METRIC_DESCRIPTIONS\\.${key} ?\\} />${escapeRegExp(after)}`,
+  );
 }
 
 function referencedKeys(source: string): Array<string> {
@@ -166,6 +178,16 @@ const STORAGE: string = view("Storage.tsx");
 const INSIGHTS: string = view("Insights.tsx");
 
 const BACKUPS_CARD: string = component("ProxmoxBackupsCard.tsx");
+// The inventory read every Proxmox page makes.
+const RESOURCE_UTILS: string = readCode(
+  path.join(
+    DASHBOARD_SRC,
+    "Pages",
+    "Proxmox",
+    "Utils",
+    "ProxmoxResourceUtils.ts",
+  ),
+);
 const COLUMNS: string = component("ProxmoxResourceColumns.ts");
 const PART_HERO: string = component(path.join("Part", "ProxmoxPartHero.tsx"));
 const NODE_OVERVIEW: string = component(
@@ -318,10 +340,11 @@ describe("cluster overview: chart cards", () => {
     expect(count(definition, "description?: string | undefined;")).toBe(2);
   });
 
-  test("its (i) sits in one header, beside the title", () => {
+  test("its (i) sits in one header, after the title's last word", () => {
     expect(definition).toContain(
-      "<InfoTooltip label={params.title} text={params.description} />",
+      '<WordsWithInfoTooltip className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider" text={translator.translateText(params.title) || params.title} label={params.title} description={params.description} />',
     );
+    expect(definition).not.toContain("<InfoTooltip");
     /*
      * The title is rendered once, in the header, in the reader's language,
      * and nowhere else. The (i) is named after the English title, which it
@@ -330,7 +353,7 @@ describe("cluster overview: chart cards", () => {
     expect(
       count(
         definition,
-        "> {translator.translateText(params.title) || params.title} <",
+        "text={translator.translateText(params.title) || params.title}",
       ),
     ).toBe(1);
     expect(count(definition, "> {params.title} <")).toBe(0);
@@ -388,15 +411,16 @@ describe("cluster overview: hero, cards and tables", () => {
     const connection: string = between(
       OVERVIEW,
       'data-testid="proxmox-hero-connection"',
-      'data-testid="proxmox-hero-health"',
+      'testId="proxmox-hero-health"',
     );
 
     expect(connection).toMatch(tooltipPattern("Agent Status", "agentStatus"));
     expect(count(connection, "<InfoTooltip")).toBe(1);
 
+    // The shared pill (ResourceHealthPill), which opens why when it is not Healthy.
     const health: string = between(
       OVERVIEW,
-      'data-testid="proxmox-hero-health"',
+      'testId="proxmox-hero-health"',
       "<ResourceHeroDescription",
     );
 
@@ -466,11 +490,18 @@ describe("cluster overview: hero, cards and tables", () => {
     ]);
   });
 
-  test("the Backups card draws each stat's (i) beside its label", () => {
-    expect(BACKUPS_CARD).toContain(TOOLTIP_IMPORT);
+  /*
+   * After the label's last word, inside the label's own line of text (issue
+   * #7348): a label that wraps keeps its (i) after the word it ends on.
+   */
+  test("the Backups card draws each stat's (i) after its label's last word", () => {
     expect(BACKUPS_CARD).toContain(
-      "<span>{tx(stat.label)}</span> <InfoTooltip label={stat.label} text={stat.description} />",
+      'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";',
     );
+    expect(BACKUPS_CARD).toContain(
+      '<dt className="text-xs font-medium text-gray-500"> <WordsWithInfoTooltip text={tx(stat.label)} label={stat.label} description={stat.description} /> </dt>',
+    );
+    expect(BACKUPS_CARD).not.toContain("<InfoTooltip");
   });
 
   test.each([
@@ -521,26 +552,29 @@ describe("cluster overview: hero, cards and tables", () => {
       "const renderTopGuestList:",
     );
 
-    expect(ceph).toMatch(
-      tooltipPattern(
-        "Capacity used",
-        "cephCapacityUsed",
-        `${shown("Capacity used")} `,
-      ),
-    );
+    expect(ceph).toMatch(wordsPattern("Capacity used", "cephCapacityUsed"));
   });
 
   test.each([
     ["CPU Usage", "topGuestsByCpu"],
     ["Memory Usage", "topGuestsByMemory"],
   ] as Array<[string, ProxmoxMetric]>)(
-    "the top consumers heading %s carries %s",
+    "the top consumers heading %s carries %s after its last word",
     (heading: string, key: ProxmoxMetric) => {
       expect(OVERVIEW).toMatch(
-        tooltipPattern(heading, key, `${shown(heading)} </h4> `),
+        wordsPattern(
+          heading,
+          key,
+          '<h4 className="text-sm font-semibold text-gray-900"> ',
+          " </h4>",
+        ),
       );
     },
   );
+
+  test("the overview imports the (i) after words", () => {
+    expect(OVERVIEW).toContain(WORDS_IMPORT);
+  });
 });
 
 /*
@@ -557,14 +591,16 @@ function expectThroughputHeaders(
   const extra: string = between(source, "renderExtraCharts={", "</div> ); }}");
 
   expect(count(extra, "<ProxmoxRateChart")).toBe(headers.length);
-  expect(count(extra, "<InfoTooltip")).toBe(headers.length);
+  // Each header's (i) after its title's last word (#8044).
+  expect(count(extra, "<WordsWithInfoTooltip")).toBe(headers.length);
+  expect(count(extra, "<InfoTooltip")).toBe(0);
 
   for (const [header, key] of headers) {
     expect(extra).toMatch(
-      tooltipPattern(
+      wordsPattern(
         header,
         key,
-        `${shown(header)} `,
+        "",
         ` ${RATE_CHART_HINT} </div> <ProxmoxRateChart`,
       ),
     );
@@ -606,7 +642,7 @@ describe("a node's page", () => {
       ["Network Throughput", "nodeNetworkThroughput"],
       ["Disk Throughput", "nodeDiskThroughput"],
     ]);
-    expect(NODE_DETAIL).toContain(TOOLTIP_IMPORT);
+    expect(NODE_DETAIL).toContain(WORDS_IMPORT);
   });
 
   test("its Guests and Storage tabs explain their columns as the lists do", () => {
@@ -645,7 +681,7 @@ describe("a guest's page", () => {
       ["Network Throughput", "guestNetworkThroughput"],
       ["Disk Throughput", "guestDiskThroughput"],
     ]);
-    expect(GUEST_DETAIL).toContain(TOOLTIP_IMPORT);
+    expect(GUEST_DETAIL).toContain(WORDS_IMPORT);
   });
 });
 
@@ -710,9 +746,18 @@ describe("list pages", () => {
     expect(COLUMNS).toContain(
       'title: "Shared", key: "shared", description: PROXMOX_METRIC_DESCRIPTIONS.storageShared,',
     );
+    /*
+     * How full each storage is: the table's shared Used and Free columns
+     * (#9539), explained by the storage page's own Used and Free tiles' words,
+     * in place of a "Used / Total" text written in English digits.
+     */
     expect(COLUMNS).toContain(
-      'title: "Used / Total", key: "diskBytes", description: PROXMOX_METRIC_DESCRIPTIONS.storageTableUsage,',
+      "usedDescription: PROXMOX_METRIC_DESCRIPTIONS.storageUsedPercent, freeDescription: PROXMOX_METRIC_DESCRIPTIONS.storageFree,",
     );
+    expect(STORAGE).toContain(
+      "storageUsageColumns={PROXMOX_STORAGE_USAGE_COLUMNS}",
+    );
+    expect(COLUMNS).not.toContain('title: "Used / Total"');
     // Storage has no CPU or memory columns, so it must not describe them.
     expect(STORAGE).toContain("showResourceMetrics={false}");
     expect(STORAGE).not.toMatch(/\b(cpu|memory): PROXMOX_METRIC/);
@@ -728,14 +773,14 @@ describe("insights", () => {
     );
 
     expect(extra).toMatch(
-      tooltipPattern(
+      wordsPattern(
         "Disk Throughput",
         "insightsDiskThroughput",
-        `${shown("Disk Throughput")} `,
+        "",
         ` ${RATE_CHART_HINT} </div> <ProxmoxRateChart`,
       ),
     );
-    expect(INSIGHTS).toContain(TOOLTIP_IMPORT);
+    expect(INSIGHTS).toContain(WORDS_IMPORT);
   });
 
   test("the network rate chart is explained by its card's visible description instead", () => {
@@ -749,5 +794,151 @@ describe("insights", () => {
       'description="Per-second inbound and outbound network throughput summed across all guests."',
     );
     expect(network).toContain("<ProxmoxRateChart");
+  });
+});
+
+/*
+ * "2/3 nodes online", "1 HA error", "Last backup failed 1" said something
+ * was wrong, never which part or why (#9594). Each count of what is wrong
+ * opens exactly the parts it counts, through the shared pill and the
+ * cluster's own rules (ProxmoxHealth.getProxmoxProblemItems).
+ */
+describe("cluster overview: counts of what is wrong open which, and why", () => {
+  const PILL_IMPORT: RegExp =
+    /import ResourceAttentionPill, \{ ComponentProps as ResourceAttentionPillProps, \} from "(\.\.\/)+(Components\/)?ResourcePart\/ResourceAttentionPill";/;
+
+  test("the Overview and the Backups card draw the shared pill, from the cluster's rules", () => {
+    expect(OVERVIEW).toMatch(PILL_IMPORT);
+    expect(BACKUPS_CARD).toMatch(PILL_IMPORT);
+    expect(OVERVIEW).toContain("getProxmoxProblemItems({");
+    expect(BACKUPS_CARD).toContain("getProxmoxProblemItems({");
+  });
+
+  test("the nodes chip and the Node Availability tile open the nodes offline, and the quorum lost", () => {
+    expect(OVERVIEW).toContain(
+      'const nodesOfflineItems: Array<ResourceAttentionItem> = problemItemsOf({ kind: "nodesOffline", });',
+    );
+    const problem: string = between(
+      OVERVIEW,
+      "const nodesProblem:",
+      "const getGuestRoute",
+    );
+    expect(problem).toContain("...quorumItems, ...nodesOfflineItems,");
+    expect(problem).toContain('hint: "Show which nodes and why"');
+
+    const chip: string = between(
+      OVERVIEW,
+      'testId: "proxmox-hero-nodes",',
+      "if (guestsTotal > 0)",
+    );
+    expect(chip).toContain("problem: nodesProblem");
+
+    const tile: string = between(
+      OVERVIEW,
+      '<GoldenMetricTile title="Node Availability"',
+      "/>",
+    );
+    expect(tile).toContain("attention={nodesProblem}");
+    // Its figure in the reader's digits, as the hero's chips write it.
+    expect(tile).toContain(
+      "`${translator.formatNumber(nodesOnline)}/${translator.formatNumber(nodesTotal)}`",
+    );
+  });
+
+  /*
+   * "8/10 guests running" opened the whole list while a guest that starts
+   * on boot was stopped (#9729): after the chip and under the Guests tile's
+   * figure, the guests that should be running open, by the rules, while
+   * the agent reports.
+   */
+  test("the guests chip and the Guests tile open the guests that should be running", () => {
+    expect(OVERVIEW).toContain(
+      'const guestsStoppedItems: Array<ResourceAttentionItem> = problemItemsOf({ kind: "guestsStopped", });',
+    );
+    // problemItemsOf reads nothing while the agent is disconnected.
+    expect(OVERVIEW).toContain(
+      "return inventory && isClusterConnected ? getProxmoxProblemItems({",
+    );
+
+    const chip: string = between(
+      OVERVIEW,
+      'testId: "proxmox-hero-guests",',
+      "if (templatesTotal > 0)",
+    );
+    expect(chip).toContain(
+      'problem: getProxmoxGuestsStoppedPill({ testId: "proxmox-hero-guests-stopped", items: guestsStoppedItems, translator: translator, }),',
+    );
+
+    const tile: string = between(
+      OVERVIEW,
+      '<GoldenMetricTile title="Guests"',
+      "/>",
+    );
+    expect(tile).toContain(
+      'attention={getProxmoxGuestsStoppedPill({ testId: "proxmox-tile-guests-stopped", items: guestsStoppedItems, translator: translator, })}',
+    );
+
+    // Its tone is the shared rule: red while HA gave up on one, amber otherwise.
+    const pill: string = between(
+      OVERVIEW,
+      "export function getProxmoxGuestsStoppedPill(",
+      "showKind: false,",
+    );
+    expect(pill).toContain("tone: getResourceAttentionTone(data.items),");
+    expect(pill).toContain("hint: PROXMOX_GUESTS_HINT,");
+  });
+
+  /*
+   * #10017: each guest that should be running says who or what stopped it,
+   * and when, from the task log the Proxmox AI agent reads: the Overview
+   * reads the columns it is kept in, and words the rows' explanations in
+   * the reader's language.
+   */
+  test("the guests that should be running say who or what stopped them: the columns are read, the explanations worded", () => {
+    const call: string = between(
+      OVERVIEW,
+      "return inventory && isClusterConnected ? getProxmoxProblemItems({",
+      "})",
+    );
+    expect(call).toContain("translator: translator,");
+
+    const select: string = between(
+      RESOURCE_UTILS,
+      "const INVENTORY_SELECT: Record<string, boolean> = {",
+      "};",
+    );
+    for (const column of [
+      "lastPowerTaskType",
+      "lastPowerTaskUser",
+      "lastPowerTaskStatus",
+      "lastPowerTaskAt",
+      "powerTaskReadAt",
+    ]) {
+      expect(select).toContain(`${column}: true,`);
+    }
+  });
+
+  test("an HA chip in error or fence opens its resources; the calm states stay words", () => {
+    const chips: string = between(
+      OVERVIEW,
+      "{haChips.length > 0 && (",
+      "</div> )}",
+    );
+    expect(chips).toContain(
+      'chip.state === "error" || chip.state === "fence" ? problemItemsOf({ kind: "haState", state: chip.state })',
+    );
+    expect(chips).toContain("<ResourceAttentionPill");
+    // A count in the reader's digits on every chip.
+    expect(chips).toContain("{translator.formatNumber(chip.value)}");
+    expect(chips).not.toContain("{chip.value}");
+  });
+
+  test("the Backups card's failed and in-no-job counts open their guests, each a step from its page", () => {
+    expect(BACKUPS_CARD).toContain('guestsOf({ kind: "backupFailed" })');
+    expect(BACKUPS_CARD).toContain('guestsOf({ kind: "noBackupJob" })');
+    expect(BACKUPS_CARD).toContain(
+      "<ResourceAttentionPill {...stat.problem} />",
+    );
+    expect(OVERVIEW).toContain("routeFor={getPartRoute}");
   });
 });

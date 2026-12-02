@@ -8,6 +8,9 @@ import ProjectService from "../../Services/ProjectService";
 import UserService from "../../Services/UserService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../TeamMember/PendingInviteeProfiles";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import OnCallDutyPolicyUserOverride from "../../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
@@ -28,8 +31,8 @@ import MaterializedShiftUtil, {
 import OnCallCalendarFeedUtil from "../../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
 import ScheduleShiftUtil, {
   OnCallShift,
+  TimelineShift,
 } from "../../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
-import ShiftSeamUtil from "../../../Types/OnCallDutyPolicy/ShiftSeamUtil";
 import { UserOverrideRecord } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 
 /*
@@ -50,7 +53,8 @@ import { UserOverrideRecord } from "../../../Types/OnCallDutyPolicy/UserOverride
  *      with the base one and every interval where a DIFFERENT person is
  *      paged becomes an extra shift tagged policyVariantOf.
  *   4. One user lookup for display names and timezones, one project lookup
- *      for project names.
+ *      for project names. Each project names someone only invited to it by
+ *      the name typed for them, else their address (#9823).
  *
  * The public entry points differ only in how they choose schedules:
  *   - materializeForSchedule(s): everything on those schedules (shared feeds,
@@ -68,6 +72,8 @@ export interface MaterializedUserInfo {
   userName: string;
   email?: string;
   timezone?: string;
+  // Their 12- or 24-hour clock (Types/UserClock), when they chose one.
+  clockFormat?: string;
 }
 
 export interface MaterializedScheduleInfo {
@@ -187,6 +193,14 @@ export default class OnCallShiftMaterializer {
         OnCallShiftMaterializer.collectUserIds(resolved),
       );
 
+    const usersByProject: Map<
+      string,
+      Map<string, MaterializedUserInfo>
+    > = await OnCallShiftMaterializer.nameUsersAsEachProjectKnowsThem({
+      resolved: resolved,
+      users: users,
+    });
+
     const projectNames: Map<string, string> =
       await OnCallShiftMaterializer.loadProjectNames(
         resolved.map((item: ResolvedShiftSegments) => {
@@ -206,7 +220,7 @@ export default class OnCallShiftMaterializer {
       shifts.push(
         ...OnCallShiftMaterializer.materializeResolved(item, {
           now,
-          users,
+          users: usersByProject.get(item.schedule.projectId) || users,
           projectName,
         }),
       );
@@ -638,33 +652,18 @@ export default class OnCallShiftMaterializer {
    * the coverage-gap logic can reproduce exactly what the feed sees.
    */
   public static toShifts(segments: Array<CalendarEvent>): Array<OnCallShift> {
-    const grouped: Array<OnCallShift> = ScheduleShiftUtil.groupEventsIntoShifts(
-      segments,
-      {
-        mergeAcrossGaps: false,
-        groupKey: ScheduleShiftUtil.groupKeyByUserOverrideAndLayer,
+    /*
+     * The one calculation the timeline and the roster share
+     * (ScheduleShiftUtil.getTimelineShifts, #11268). A feed's shift does not
+     * carry the turn key the roster reads.
+     */
+    return ScheduleShiftUtil.getTimelineShifts(segments).map(
+      (shift: TimelineShift): OnCallShift => {
+        const onCallShift: OnCallShift & { turnKey?: string } = { ...shift };
+        delete onCallShift.turnKey;
+        return onCallShift;
       },
     );
-
-    /*
-     * Seam normalisation widens a shift by the engine's one-second seams;
-     * with mergeAcrossGaps = false every shift is one contiguous block, so
-     * its honest active time is exactly its span. Recompute rather than
-     * carry the pre-normalisation sum, which would read 28799 for an 8-hour
-     * block.
-     */
-    return ShiftSeamUtil.normalizeSeams(grouped)
-      .filter((shift: OnCallShift) => {
-        return shift.end.getTime() > shift.start.getTime();
-      })
-      .map((shift: OnCallShift) => {
-        return {
-          ...shift,
-          coverageSeconds: Math.round(
-            (shift.end.getTime() - shift.start.getTime()) / 1000,
-          ),
-        };
-      });
   }
 
   /*
@@ -1019,6 +1018,7 @@ export default class OnCallShiftMaterializer {
         name: true,
         email: true,
         timezone: true,
+        clockFormat: true,
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -1036,6 +1036,7 @@ export default class OnCallShiftMaterializer {
       const name: string = row.name?.toString().trim() || "";
       const email: string = row.email?.toString().trim() || "";
       const timezone: string = row.timezone?.toString() || "";
+      const clockFormat: string = row.clockFormat?.toString() || "";
 
       const info: MaterializedUserInfo = {
         userId,
@@ -1050,10 +1051,89 @@ export default class OnCallShiftMaterializer {
         info.timezone = timezone;
       }
 
+      if (clockFormat) {
+        info.clockFormat = clockFormat;
+      }
+
       users.set(userId, info);
     }
 
     return users;
+  }
+
+  /*
+   * The people of each project's schedules, by project id, as that project
+   * names them on its calendars, feeds and shift lists: someone only
+   * invited to it by the name typed for them, else their address - never
+   * their account's own name, which it does not see until they join
+   * (#9823, PendingInviteeProfiles). A feed can span projects, and the
+   * same person can have joined one and only be invited to another, so
+   * each project is asked about its own people: one read per project.
+   */
+  private static async nameUsersAsEachProjectKnowsThem(data: {
+    resolved: Array<ResolvedShiftSegments>;
+    users: Map<string, MaterializedUserInfo>;
+  }): Promise<Map<string, Map<string, MaterializedUserInfo>>> {
+    const resolvedByProject: Map<
+      string,
+      Array<ResolvedShiftSegments>
+    > = new Map<string, Array<ResolvedShiftSegments>>();
+
+    for (const item of data.resolved) {
+      const list: Array<ResolvedShiftSegments> =
+        resolvedByProject.get(item.schedule.projectId) || [];
+      list.push(item);
+      resolvedByProject.set(item.schedule.projectId, list);
+    }
+
+    const usersByProject: Map<
+      string,
+      Map<string, MaterializedUserInfo>
+    > = new Map<string, Map<string, MaterializedUserInfo>>();
+
+    for (const [projectId, items] of resolvedByProject.entries()) {
+      const withheld: Map<string, WithheldProfile> =
+        await PendingInviteeProfiles.readWithheldProfilesInProject({
+          userIds: OnCallShiftMaterializer.collectUserIds(items),
+          projectId: new ObjectID(projectId),
+        });
+
+      if (withheld.size === 0) {
+        usersByProject.set(projectId, data.users);
+        continue;
+      }
+
+      const users: Map<string, MaterializedUserInfo> = new Map<
+        string,
+        MaterializedUserInfo
+      >(data.users);
+
+      for (const [userId, info] of data.users.entries()) {
+        if (
+          !PendingInviteeProfiles.getWithheldProfile({
+            userId: userId,
+            withheld: withheld,
+          })
+        ) {
+          continue;
+        }
+
+        users.set(userId, {
+          ...info,
+          userName:
+            PendingInviteeProfiles.getNameInProject({
+              userId: userId,
+              name: null,
+              email: info.email,
+              withheld: withheld,
+            }) || OnCallCalendarFeedUtil.FALLBACK_USER_NAME,
+        });
+      }
+
+      usersByProject.set(projectId, users);
+    }
+
+    return usersByProject;
   }
 
   private static async loadProjectNames(

@@ -48,7 +48,7 @@ Browserne er Chromium og Firefox.
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Under **Monitortype** skal du klikke på **Flere monitortyper** og vælge **Synthetic Monitor** under **Syntetisk overvågning** eller skrive `playwright` i søgefeltet. Angiv et **Navn**, og klik derefter på **Næste**.
+Gå til **Monitorer**, og klik på **Opret monitor**. Under **Monitortype** skal du klikke på **Flere monitortyper** og vælge **Syntetisk monitor** under **Syntetisk overvågning** eller skrive `playwright` i søgefeltet. Angiv et **Navn**, og klik derefter på **Næste**.
 
 ### Tilføj scriptet
 
@@ -128,7 +128,7 @@ Data, der returneres fra scriptet, serialiseres til JSON, før de gemmes: i almi
 
 ### Advarsler på de returnerede data
 
-Det, scriptet returnerer som `data`, er monitorens **Result Value**, som et kriterium kan sammenligne. Når `data` er et objekt eller et array, skal du udfylde **Feltsti (valgfri)** på Result Value-filteret for at sammenligne ét felt — for eksempel `status`, `timings.loadTime` eller `errors[0].message`. Filteret tjekkes mod dataene fra hver browser og skærmstørrelse, monitoren kører på, og matcher, når en af dem gør. Se [Advarsler på de returnerede data](/docs/monitor/custom-code-monitor#advarsler-på-de-returnerede-data) for, hvordan stier og betingelser virker.
+Det, scriptet returnerer som `data`, er monitorens **Resultatværdi**, som et kriterium kan sammenligne. Når `data` er et objekt eller et array, skal du udfylde **Feltsti (valgfri)** på Resultatværdi-filteret for at sammenligne ét felt — for eksempel `status`, `timings.loadTime` eller `errors[0].message`. Filteret tjekkes mod dataene fra hver browser og skærmstørrelse, monitoren kører på, og matcher, når en af dem gør. Se [Advarsler på de returnerede data](/docs/monitor/custom-code-monitor#advarsler-på-de-returnerede-data) for, hvordan stier og betingelser virker.
 
 ## Skærmbilleder
 
@@ -156,8 +156,15 @@ return {
 
 En kørsel gemmer op til 20 skærmbilleder, hvert på op til 10 MB og 50 MB i alt. Et skærmbillede kan også vises i den hændelse eller advarsel, en mislykket kørsel åbner — på dens side og i e-mailene om den — ved at placere det i monitorens hændelses- eller advarselsbeskrivelse. Se [Vis et skærmbillede](/docs/monitor/incident-alert-templating#vis-et-skærmbillede).
 
+Når en kørsel får timeout, tager sonden også et skærmbillede af hver side, scriptet stadig har åben, så du kan se, hvor det stoppede. Skærmbilledet af den første side hedder `timed-out-page`, og de andres `timed-out-page-2`, `timed-out-page-3` og så videre, i den rækkefølge siderne blev åbnet. Monitorens resumé viser dem som »Side, da scriptet fik timeout« og »Side 2, da scriptet fik timeout«, og en hændelses eller advarsels beskrivelse kan vise dem som ethvert andet skærmbillede. De tæller med i grænserne ovenfor, efter scriptets egne skærmbilleder.
+
+En kontrols skærmbilleder gemmes i monitorens egne logfiler, ikke i en hændelses eller en advarsels logfiler eller i en monitors statusændringer: de gemmer resten af kontrollen, og hver kørsel, hvis skærmbilleder er udeladt, siger det (`areScreenshotsOmitted`). Skærmbilleder, der allerede er gemt der, ryddes efter opgraderingen af et job, der kører hver time, lidt ad gangen, indtil der ikke er nogen tilbage.
+
+> [!NOTE]
+> På en selvhostet installation genbruger PostgreSQL den plads, de ryddede skærmbilleder efterlader, men giver den ikke tilbage til disken. For at gøre databasen mindre, når de er ryddet, skal du køre `VACUUM FULL` på de største tabeller i et vedligeholdelsesvindue, da den låser hver tabel, mens den skriver den om, eller bruge `pg_repack`, som ikke gør det.
+
 :::details Returnering af skærmbilleder (legacy)
-Af hensyn til bagudkompatibilitet kan du også returnere skærmbilleder fra scriptet som en del af returværdien. Skærmbilleder, der returneres på denne måde, gemmes **kun**, når scriptet afsluttes normalt — de går tabt, hvis scriptet kaster en fejl. Foretræk sidekanalmønstret ovenfor, når du vil have bevis på fejl.
+Af hensyn til bagudkompatibilitet kan du også returnere skærmbilleder fra scriptet som en del af returværdien. Skærmbilleder, der returneres på denne måde, gemmes **kun**, når scriptet afsluttes normalt — de går tabt, hvis scriptet kaster en fejl eller får timeout. Foretræk sidekanalmønstret ovenfor, når du vil have bevis på fejl.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Se [Monitorhemmeligheder](/docs/monitor/monitor-secrets) for at oprette en hemmelighed og vælge, hvilke monitorer der må bruge den.
+
+En engangskodehemmelighed indeholder et websteds opsætningsnøgle til tofaktorgodkendelse i stedet for en værdi. Dens `{{monitorSecrets.NAME}}` er den kode, der gælder, når scriptet starter, og `await oneuptime.getTotpCode("NAME")` genererer en ny kode, når scriptet beder om den, hvilket passer til et login, der først beder om koden et par sider inde. Se [Log ind med en engangskode](/docs/monitor/monitor-secrets#log-ind-med-en-engangskode).
 
 ## Brugerdefinerede metrikker
 
@@ -232,10 +241,10 @@ En kørsel kan indsamle højst 100 metrikker, kun med numeriske værdier, og One
 | Filtertype | Hvad den tjekker |
 | --- | --- |
 | **Fejl** | Den fejl, en kørsel kastede, hvis nogen. |
-| **Result Value** | De `data`, en kørsel returnerede. |
+| **Resultatværdi** | De `data`, en kørsel returnerede. |
 | **Udførelsestid (i ms)** | Hvor længe en kørsel tog. |
 | **Browsertype** | Den browser, en kørsel brugte: **Lig med** eller **Ikke lig med**. |
-| **Screen Size** | Den skærmstørrelse, en kørsel brugte: **Lig med** eller **Ikke lig med**. |
+| **Skærmstørrelse** | Den skærmstørrelse, en kørsel brugte: **Lig med** eller **Ikke lig med**. |
 
 Hvert filter tjekkes mod hver kørsel og matcher, når blot én kørsel matcher det. Filtrene tjekkes hver for sig, ikke kørsel for kørsel: **Fejl** Er ikke tom sammen med **Browsertype** Lig med `Firefox` matcher, når en kørsel mislykkedes, og en af kørslerne brugte Firefox — ikke kun når Firefox-kørslen mislykkedes. Vil du holde øje med én browser for sig, så giv den sin egen monitor.
 
@@ -253,6 +262,7 @@ I hændelses- og advarselsskabeloner findes hver kørsel i `{{syntheticResponses
 | `crypto` | En implementering i en browser-worker af SHA-256-hashes, HMAC-SHA-256, `randomBytes`, `randomInt` og `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` og `error`. Meddelelserne gemmes med hver kørsel. |
 | `oneuptime.captureMetric` | Indsamler en brugerdefineret metrik. Se [Brugerdefinerede metrikker](#brugerdefinerede-metrikker). |
+| `oneuptime.getTotpCode` | Genererer den aktuelle kode for en engangskodehemmelighed: `await oneuptime.getTotpCode("NAME")`. Se [Brug af monitorhemmeligheder](#brug-af-monitorhemmeligheder). |
 | `http` | En bufferet kompatibilitetsfacade kun til klienter, der understøtter `request`, `get` og `Agent`. |
 | `https` | HTTPS-modstykket til facaden `http`, der kun er til klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Og deres `clear`-funktioner. |
@@ -284,7 +294,7 @@ Event listeners kan ikke krydse isolationsgrænsen. Brug `page.waitForEvent(...)
 :::
 
 :::details Kørslen får timeout
-Vent på bestemte elementer med `page.waitForSelector(...)` og en `timeout`, der er kortere end scriptets egen grænse, så kørslen mislykkes på det trin, der er langsomt, med en tydelig fejl.
+**Vis flere detaljer** i monitorens resumé viser »Side, da scriptet fik timeout«: den side, scriptet var på, da tiden løb ud. Vent på bestemte elementer med `page.waitForSelector(...)` og en `timeout`, der er kortere end scriptets egen grænse, så kørslen mislykkes på det trin, der er langsomt, med en tydelig fejl.
 :::
 
 :::details En selvhostet sonde siger, at browserens eksekverbare fil ikke blev fundet

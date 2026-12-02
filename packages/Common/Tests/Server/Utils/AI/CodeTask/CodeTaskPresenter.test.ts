@@ -8,6 +8,9 @@ import AlertService from "../../../../../Server/Services/AlertService";
 import IncidentService from "../../../../../Server/Services/IncidentService";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
 import UserService from "../../../../../Server/Services/UserService";
+import CodeTaskListRows, {
+  CODE_TASK_NEWEST_REPLY_SELECT,
+} from "../../../../../Server/Utils/AI/CodeTask/CodeTaskListRows";
 import CodeTaskOrigin from "../../../../../Server/Utils/AI/CodeTask/CodeTaskOrigin";
 import CodeTaskPresenter from "../../../../../Server/Utils/AI/CodeTask/CodeTaskPresenter";
 import AIAgentTaskPullRequest from "../../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
@@ -24,6 +27,7 @@ import AIRunType from "../../../../../Types/AI/AIRunType";
 import CodeFixTaskType from "../../../../../Types/AI/CodeFixTaskType";
 import {
   CodeTaskContextType,
+  CodeTaskConversationJSON,
   CodeTaskFileStatus,
   CodeTaskOriginJSON,
   CodeTaskOriginType,
@@ -32,6 +36,7 @@ import {
   CodeTaskTurnJSON,
 } from "../../../../../Types/AI/CodeTask";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import PullRequestState from "../../../../../Types/CodeRepository/PullRequestState";
 import CodeRepositoryType from "../../../../../Types/CodeRepository/CodeRepositoryType";
 import Name from "../../../../../Types/Name";
@@ -40,6 +45,15 @@ import {
   ProductionReviewPosting,
   ProductionReviewReport,
 } from "../../../../../Types/CodeRepository/ProductionReview";
+import {
+  ProductionReviewLeakJSON,
+  ProductionReviewSensitiveDataJSON,
+  SENSITIVE_DATA_IN_TELEMETRY_CHECK_ID,
+  SensitiveDataLeakKind,
+  SensitiveDataSink,
+} from "../../../../../Types/CodeRepository/ProductionReviewSensitiveData";
+import DataSensitivity from "../../../../../Types/DataSecurity/DataSensitivity";
+import SecuritySeverity from "../../../../../Types/SecuritySeverity";
 import {
   emptyReport,
   fullReport,
@@ -151,7 +165,37 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+/*
+ * A list row is read per task by Postgres (CodeTaskListRows): how many
+ * replies and the newest, what the turns changed and what AI last said, and
+ * the pull request it shows - however many turns the task has (issue #7131).
+ * These run summarize on what those reads answer; the reads' own SQL runs on
+ * Postgres in CodeTaskLongThreadPostgres.test.ts.
+ */
 describe("CodeTaskPresenter.summarize", () => {
+  let readReplies: jest.SpiedFunction<typeof CodeTaskListRows.readReplies>;
+  let readOutcomes: jest.SpiedFunction<typeof CodeTaskListRows.readOutcomes>;
+  let readPullRequests: jest.SpiedFunction<
+    typeof CodeTaskListRows.readPullRequests
+  >;
+
+  beforeEach(() => {
+    readReplies = jest
+      .spyOn(CodeTaskListRows, "readReplies")
+      .mockResolvedValue(new Map());
+    readOutcomes = jest
+      .spyOn(CodeTaskListRows, "readOutcomes")
+      .mockResolvedValue(new Map());
+    readPullRequests = jest
+      .spyOn(CodeTaskListRows, "readPullRequests")
+      .mockResolvedValue(new Map());
+  });
+
+  // A read's answer for one task, keyed as the reads key it.
+  function ofTask<T>(value: T, taskId: ObjectID = TASK_ID): Map<string, T> {
+    return new Map<string, T>([[CodeTaskListRows.key(taskId), value]]);
+  }
+
   test("a task's state is its latest turn's, and its activity the latest moment of any", async () => {
     const task: AIRun = requestTurn({
       id: TASK_ID,
@@ -168,10 +212,16 @@ describe("CodeTaskPresenter.summarize", () => {
       message: "Use exponential backoff",
     });
 
-    jest.spyOn(AIRunService, "findBy").mockResolvedValue([reply]);
-    jest
-      .spyOn(AIAgentTaskPullRequestService, "findBy")
-      .mockResolvedValue([openPullRequest(TASK_ID, PullRequestState.Open)]);
+    readReplies.mockResolvedValue(
+      ofTask({
+        count: 1,
+        newest: reply,
+        lastActivityAt: new Date("2026-10-19T09:30:00.000Z"),
+      }),
+    );
+    readPullRequests.mockResolvedValue(
+      ofTask(openPullRequest(TASK_ID, PullRequestState.Open)),
+    );
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -185,6 +235,8 @@ describe("CodeTaskPresenter.summarize", () => {
       taskNumber: 42,
       title: "Add retries to the users API",
       recipe: CodeFixTaskType.CodeRequest,
+      // The reply's recipe: what Try again would ask again (#6509).
+      latestRecipe: CodeFixTaskType.CodeRequest,
       // The first turn asked a question; the reply now being worked on wins.
       state: CodeTaskState.Working,
       isQueued: true,
@@ -202,12 +254,213 @@ describe("CodeTaskPresenter.summarize", () => {
       turnCount: 2,
       codeRepositoryId: REPOSITORY_ID.toString(),
     });
+
+    // Each read is asked once for the page, by the project and its tasks.
+    for (const read of [readReplies, readOutcomes, readPullRequests]) {
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read.mock.calls[0]![0]).toEqual({
+        projectId: PROJECT_ID,
+        taskIds: [TASK_ID],
+      });
+    }
+  });
+
+  /*
+   * What Try again asks again is the latest turn's recipe (#6509): a fix
+   * asked again is a turn of its fix's recipe; a task of one turn says
+   * none - its first turn's recipe is the one.
+   */
+  test("a row names its latest turn's recipe when a later turn is the latest - a fix asked again too", async () => {
+    const task: AIRun = requestTurn({
+      id: TASK_ID,
+      status: AIRunStatus.Error,
+      createdAt: "2026-10-19T08:00:00.000Z",
+      message: "Fix it",
+    });
+    task.codeFixTaskType = CodeFixTaskType.FixException;
+    const again: AIRun = requestTurn({
+      id: REPLY_ID,
+      codeTaskId: TASK_ID,
+      status: AIRunStatus.Error,
+      createdAt: "2026-10-19T09:30:00.000Z",
+      message: "",
+    });
+    again.codeFixTaskType = CodeFixTaskType.FixException;
+
+    readReplies.mockResolvedValue(ofTask({ count: 1, newest: again }));
+    // What started a fix is read from its context: none here.
+    jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
+
+    const [asked]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [task],
+        props: READER,
+      });
+
+    expect(asked!.recipe).toBe(CodeFixTaskType.FixException);
+    expect(asked!.latestRecipe).toBe(CodeFixTaskType.FixException);
+    expect(asked!.state).toBe(CodeTaskState.Failed);
+
+    readReplies.mockResolvedValue(new Map());
+
+    const [alone]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [task],
+        props: READER,
+      });
+
+    expect(alone).not.toHaveProperty("latestRecipe");
+  });
+
+  test("a row's newest reply is read with its recipe", () => {
+    expect(CODE_TASK_NEWEST_REPLY_SELECT).toHaveProperty(
+      "codeFixTaskType",
+      true,
+    );
+  });
+
+  /*
+   * A task kept open as a working thread for months: its row counts every
+   * turn, and stands as its newest - never as it stood at its 10,000th.
+   */
+  test("a task of 12,000 turns: its row counts every one, and stands as its newest", async () => {
+    const task: AIRun = requestTurn({
+      id: TASK_ID,
+      status: AIRunStatus.Completed,
+      createdAt: "2026-01-05T08:00:00.000Z",
+      message: "Keep the users API fast",
+    });
+    task.completedAt = new Date("2026-01-05T08:20:00.000Z");
+    const newest: AIRun = requestTurn({
+      id: REPLY_ID,
+      codeTaskId: TASK_ID,
+      status: AIRunStatus.Running,
+      createdAt: "2026-11-12T07:00:00.000Z",
+      message: "And the orders API",
+    });
+    newest.startedAt = new Date("2026-11-12T07:00:10.000Z");
+
+    readReplies.mockResolvedValue(
+      ofTask({
+        count: 11999,
+        newest,
+        lastActivityAt: new Date("2026-11-12T07:00:00.000Z"),
+      }),
+    );
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [task],
+        props: READER,
+      });
+
+    expect(summary!.turnCount).toBe(12000);
+    expect(summary!.state).toBe(CodeTaskState.Working);
+    expect(summary!.isQueued).toBe(false);
+    expect(summary!.lastActivityAt).toBe("2026-11-12T07:00:00.000Z");
+    expect(summary!.startedAt).toBe("2026-11-12T07:00:10.000Z");
+    // Still working: no end, not the first turn's.
+    expect(summary).not.toHaveProperty("completedAt");
+  });
+
+  test("a task's activity is never before the task itself: its own end counts when nothing came after", async () => {
+    const task: AIRun = requestTurn({
+      id: TASK_ID,
+      status: AIRunStatus.Completed,
+      createdAt: "2026-10-19T08:00:00.000Z",
+      message: "Add retries",
+    });
+    task.completedAt = new Date("2026-10-19T08:30:00.000Z");
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [task],
+        props: READER,
+      });
+
+    expect(summary!.lastActivityAt).toBe("2026-10-19T08:30:00.000Z");
+    expect(summary!.turnCount).toBe(1);
+    expect(summary!.state).toBe(CodeTaskState.Done);
+  });
+
+  test("each task on a page reads its own facts - never another task's", async () => {
+    const other: ObjectID = new ObjectID(
+      "0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a",
+    );
+    const first: AIRun = requestTurn({
+      id: TASK_ID,
+      status: AIRunStatus.Completed,
+      createdAt: "2026-10-19T08:00:00.000Z",
+      message: "Add retries",
+    });
+    const second: AIRun = requestTurn({
+      id: other,
+      status: AIRunStatus.Error,
+      createdAt: "2026-10-19T08:05:00.000Z",
+      message: "Fix the flaky test",
+    });
+    const reply: AIRun = requestTurn({
+      id: REPLY_ID,
+      codeTaskId: other,
+      status: AIRunStatus.Running,
+      createdAt: "2026-10-19T09:00:00.000Z",
+      message: "Try again",
+    });
+
+    readReplies.mockResolvedValue(
+      ofTask(
+        {
+          count: 1,
+          newest: reply,
+          lastActivityAt: new Date("2026-10-19T09:00:00.000Z"),
+        },
+        other,
+      ),
+    );
+    readOutcomes.mockResolvedValue(
+      ofTask(
+        {
+          changes: { files: 3, additions: 30, deletions: 4 },
+          lastReply: "Rewrote the test.",
+        },
+        other,
+      ),
+    );
+    readPullRequests.mockResolvedValue(
+      ofTask(openPullRequest(REPLY_ID, PullRequestState.Open), other),
+    );
+
+    const [firstRow, secondRow]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [first, second],
+        props: READER,
+      });
+
+    expect(firstRow!.id).toBe(TASK_ID.toString());
+    expect(firstRow!.state).toBe(CodeTaskState.Done);
+    expect(firstRow!.turnCount).toBe(1);
+    expect(firstRow).not.toHaveProperty("pullRequest");
+    expect(firstRow).not.toHaveProperty("changes");
+    expect(firstRow).not.toHaveProperty("latestReply");
+
+    expect(secondRow!.id).toBe(other.toString());
+    expect(secondRow!.state).toBe(CodeTaskState.Working);
+    expect(secondRow!.turnCount).toBe(2);
+    expect(secondRow!.pullRequest?.number).toBe(17);
+    expect(secondRow!.changes).toEqual({
+      files: 3,
+      additions: 30,
+      deletions: 4,
+    });
+    expect(secondRow!.latestReply).toBe("Rewrote the test.");
   });
 
   test("a task whose latest turn asked something waits for its person", async () => {
-    jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
-
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
         projectId: PROJECT_ID,
@@ -243,7 +496,6 @@ describe("CodeTaskPresenter.summarize", () => {
     exception.message = "x is undefined";
 
     jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
     const findExceptions: jest.SpiedFunction<
       typeof TelemetryExceptionService.findBy
     > = jest
@@ -269,73 +521,29 @@ describe("CodeTaskPresenter.summarize", () => {
     expect(summary!.state).toBe(CodeTaskState.Failed);
   });
 
-  test("a row says how much its task changed over its turns: each file once, every turn's lines", async () => {
-    const task: AIRun = requestTurn({
-      id: TASK_ID,
-      status: AIRunStatus.Completed,
-      createdAt: "2026-10-19T08:00:00.000Z",
-      message: "Add retries",
-    });
-    const reply: AIRun = requestTurn({
-      id: REPLY_ID,
-      codeTaskId: TASK_ID,
-      status: AIRunStatus.Completed,
-      createdAt: "2026-10-19T09:00:00.000Z",
-      message: "Log each retry",
-    });
-    const outcomes: Record<string, AIRun["taskOutcome"]> = {
-      [TASK_ID.toString()]: {
-        summary: "Retries.",
-        filesChanged: [
-          {
-            path: "src/payments/client.ts",
-            status: CodeTaskFileStatus.Modified,
-            additions: 9,
-            deletions: 1,
-          },
-          {
-            path: "test/payments/retries.test.ts",
-            status: CodeTaskFileStatus.Added,
-            additions: 14,
-            deletions: 0,
-          },
-        ],
-      },
-      [REPLY_ID.toString()]: {
-        summary: "Logged.",
-        filesChanged: [
-          {
-            path: "src/payments/client.ts",
-            status: CodeTaskFileStatus.Modified,
-            additions: 4,
-            deletions: 0,
-          },
-        ],
-      },
-    };
-
+  test("a row says how much its task changed over its turns, and what AI last said - as Postgres added them up", async () => {
     const findRuns: jest.SpiedFunction<typeof AIRunService.findBy> = jest
       .spyOn(AIRunService, "findBy")
-      .mockImplementation((async (data: {
-        select?: Record<string, unknown>;
-      }): Promise<Array<AIRun>> => {
-        // The outcomes read; otherwise the task's replies.
-        if (data.select?.["taskOutcome"]) {
-          return [TASK_ID, REPLY_ID].map((id: ObjectID): AIRun => {
-            const run: AIRun = new AIRun();
-            run._id = id.toString();
-            run.taskOutcome = outcomes[id.toString()]!;
-            return run;
-          });
-        }
-        return [reply];
-      }) as never);
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
+      .mockResolvedValue([]);
+
+    readOutcomes.mockResolvedValue(
+      ofTask({
+        changes: { files: 2, additions: 27, deletions: 1 },
+        lastReply: "  Logged each retry.\n",
+      }),
+    );
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
         projectId: PROJECT_ID,
-        tasks: [task],
+        tasks: [
+          requestTurn({
+            id: TASK_ID,
+            status: AIRunStatus.Completed,
+            createdAt: "2026-10-19T08:00:00.000Z",
+            message: "Add retries",
+          }),
+        ],
         props: READER,
       });
 
@@ -344,26 +552,44 @@ describe("CodeTaskPresenter.summarize", () => {
       additions: 27,
       deletions: 1,
     });
+    expect(summary!.latestReply).toBe("Logged each retry.");
 
-    // Only the ids and outcomes are read, as OneUptime: the rows are the reader's already.
-    const read: {
-      select: Record<string, unknown>;
-      props: unknown;
-      query: Record<string, unknown>;
-    } = findRuns.mock.calls.find((call: Array<unknown>): boolean => {
-      return Boolean(
+    // No turn's outcome is read one by one: a task of any kind but a review.
+    for (const call of findRuns.mock.calls) {
+      expect(
         (call[0] as { select?: Record<string, unknown> }).select?.[
           "taskOutcome"
         ],
-      );
-    })![0] as never;
-    expect(read.select).toEqual({ _id: true, taskOutcome: true });
-    expect(read.props).toEqual({ isRoot: true });
+      ).toBeUndefined();
+    }
+  });
+
+  test("what AI last said is cut to fit a row, with an ellipsis", async () => {
+    readOutcomes.mockResolvedValue(
+      ofTask({ changes: null, lastReply: "a".repeat(700) }),
+    );
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [
+          requestTurn({
+            id: TASK_ID,
+            status: AIRunStatus.Completed,
+            createdAt: "2026-10-19T08:00:00.000Z",
+            message: "Explain the code",
+          }),
+        ],
+        props: READER,
+      });
+
+    expect(summary!.latestReply).toHaveLength(600);
+    expect(summary!.latestReply!.endsWith("…")).toBe(true);
+    expect(summary).not.toHaveProperty("changes");
   });
 
   test("a task that changed no file says nothing about lines", async () => {
-    jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
+    readOutcomes.mockResolvedValue(ofTask({ changes: null }));
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -380,6 +606,7 @@ describe("CodeTaskPresenter.summarize", () => {
       });
 
     expect(summary).not.toHaveProperty("changes");
+    expect(summary).not.toHaveProperty("latestReply");
   });
 
   /*
@@ -401,13 +628,34 @@ describe("CodeTaskPresenter.summarize", () => {
     return task;
   }
 
+  /*
+   * IncidentService.findBy as the reader: the review's incidents it is
+   * asked about, but `hidden` - the ones the reader may not read now.
+   */
+  function readableIncidents(
+    report: ProductionReviewReport,
+    hidden: Array<string> = [],
+  ): (data: { query: Record<string, unknown> }) => Promise<Array<Incident>> {
+    return async (): Promise<Array<Incident>> => {
+      return report.incidents.items
+        .filter((item: { incidentId: string }): boolean => {
+          return !hidden.includes(item.incidentId);
+        })
+        .map((item: { incidentId: string }): Incident => {
+          const incident: Incident = new Incident();
+          incident._id = item.incidentId;
+          return incident;
+        });
+    };
+  }
+
   function outcomesRead(
     outcome: AIRun["taskOutcome"],
   ): (data: { select?: Record<string, unknown> }) => Promise<Array<AIRun>> {
     return async (data: {
       select?: Record<string, unknown>;
     }): Promise<Array<AIRun>> => {
-      // The outcomes read; a review has no replies.
+      // The review's own outcome.
       if (data.select?.["taskOutcome"]) {
         const run: AIRun = new AIRun();
         run._id = TASK_ID.toString();
@@ -423,14 +671,19 @@ describe("CodeTaskPresenter.summarize", () => {
       posting: ProductionReviewPosting.Link,
     });
 
-    jest.spyOn(AIRunService, "findBy").mockImplementation(
-      outcomesRead({
-        summary: "",
-        filesChanged: [],
-        productionReview: report,
-      }) as never,
-    );
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
+    const findRuns: jest.SpiedFunction<typeof AIRunService.findBy> = jest
+      .spyOn(AIRunService, "findBy")
+      .mockImplementation(
+        outcomesRead({
+          summary: "",
+          filesChanged: [],
+          productionReview: report,
+        }) as never,
+      );
+    // The reader may read both of the review's incidents.
+    jest
+      .spyOn(IncidentService, "findBy")
+      .mockImplementation(readableIncidents(report) as never);
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -450,12 +703,177 @@ describe("CodeTaskPresenter.summarize", () => {
       incidentCount: 2,
       suspectDeployCount: report.suspectDeploys.length,
       dataImpactCount: 0,
+      // No Sensitive data section: nothing in the diff, and no check failed.
+      sensitiveDataCount: 0,
+      failsCheck: false,
       headSha: report.pullRequest.headSha,
       reviewedAt: report.reviewedAt,
       posting: ProductionReviewPosting.Link,
     });
     // Its numbers, never the report itself: the row is a glance.
     expect(JSON.stringify(summary)).not.toContain("TypeError");
+
+    // Only the review's own outcome is read, as OneUptime: the row is the reader's already.
+    const read: {
+      select: Record<string, unknown>;
+      props: unknown;
+      query: Record<string, unknown>;
+    } = findRuns.mock.calls.find((call: Array<unknown>): boolean => {
+      return Boolean(
+        (call[0] as { select?: Record<string, unknown> }).select?.[
+          "taskOutcome"
+        ],
+      );
+    })![0] as never;
+    expect(read.select).toEqual({
+      _id: true,
+      taskOutcome: true,
+      taskContext: true,
+    });
+    expect(read.props).toEqual({ isRoot: true });
+  });
+
+  /*
+   * The Sensitive data section (#10376, PR #10757) is read from the pull
+   * request's diff, not from production: the row counts its points and
+   * says when the repository's check failed on one, so the list shows
+   * which pull requests would leak data before anyone opens them.
+   */
+  function leakPoint(
+    change: Partial<ProductionReviewLeakJSON> = {},
+  ): ProductionReviewLeakJSON {
+    return {
+      key: "3f2a9c1b0d4e5f60",
+      kind: SensitiveDataLeakKind.Telemetry,
+      checkId: SENSITIVE_DATA_IN_TELEMETRY_CHECK_ID,
+      sink: SensitiveDataSink.Log,
+      path: "src/billing/charge.ts",
+      line: 44,
+      subject: "email",
+      where: "logger.info",
+      dataTypeIds: ["email-address"],
+      dataTypeNames: ["Email address"],
+      sensitivity: DataSensitivity.Confidential,
+      severity: SecuritySeverity.High,
+      isBlocking: false,
+      failsCheck: false,
+      text: "Writes an email address to a log: `email`, in `logger.info`.",
+      fix: "Leave `email` out, or write a hash of it when you need to tell values apart.",
+      isAiWorded: false,
+      ...change,
+    };
+  }
+
+  // A bucket made public in Terraform: blocking, so it fails a check that asked to.
+  function publicBucketPoint(failsCheck: boolean): ProductionReviewLeakJSON {
+    return leakPoint({
+      key: "9e8d7c6b5a4f3e2d",
+      kind: SensitiveDataLeakKind.Infrastructure,
+      checkId: "public-read",
+      sink: undefined,
+      path: "infra/s3.tf",
+      line: 3,
+      subject: "acl",
+      where: "aws_s3_bucket.exports",
+      value: "public-read",
+      dataTypeIds: [],
+      dataTypeNames: [],
+      severity: SecuritySeverity.Critical,
+      isBlocking: true,
+      failsCheck,
+      text: "Sets `acl` to `public-read`.",
+      fix: "Set it to `private`.",
+    });
+  }
+
+  function sensitiveDataOf(
+    points: Array<ProductionReviewLeakJSON>,
+    isFailOn: boolean,
+  ): ProductionReviewSensitiveDataJSON {
+    return {
+      points,
+      moreCount: 0,
+      droppedCount: 0,
+      isFailOn,
+      isAiRead: false,
+    };
+  }
+
+  // The row a reader who may read every incident of the review sees for it.
+  async function glanceOf(
+    report: ProductionReviewReport,
+  ): Promise<CodeTaskSummaryJSON["productionReview"]> {
+    jest.spyOn(AIRunService, "findBy").mockImplementation(
+      outcomesRead({
+        summary: "",
+        filesChanged: [],
+        productionReview: report,
+      }) as never,
+    );
+    jest
+      .spyOn(IncidentService, "findBy")
+      .mockImplementation(readableIncidents(report) as never);
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [reviewTask()],
+        props: READER,
+      });
+
+    return summary!.productionReview;
+  }
+
+  test("a production review's row counts its Sensitive data points, and says when the check failed on one", async () => {
+    const failed: CodeTaskSummaryJSON["productionReview"] = await glanceOf(
+      fullReport({
+        sensitiveData: sensitiveDataOf(
+          [leakPoint(), publicBucketPoint(true)],
+          true,
+        ),
+      }),
+    );
+
+    expect(failed!.sensitiveDataCount).toBe(2);
+    expect(failed!.failsCheck).toBe(true);
+    // Production's own numbers stay as they were.
+    expect(failed!.exceptionCount).toBe(1);
+    expect(failed!.incidentCount).toBe(2);
+  });
+
+  test("the same points on a repository whose check does not fail on them are counted, and nothing failed", async () => {
+    const counted: CodeTaskSummaryJSON["productionReview"] = await glanceOf(
+      fullReport({
+        sensitiveData: sensitiveDataOf(
+          [leakPoint(), publicBucketPoint(false)],
+          false,
+        ),
+      }),
+    );
+
+    expect(counted!.sensitiveDataCount).toBe(2);
+    expect(counted!.failsCheck).toBe(false);
+  });
+
+  test("a review whose only finding is sensitive data in the diff has something to say", async () => {
+    const report: ProductionReviewReport = emptyReport({
+      sensitiveData: sensitiveDataOf([leakPoint()], true),
+    });
+
+    expect(await glanceOf(report)).toEqual({
+      hasSignal: true,
+      exceptionCount: 0,
+      operationCount: 0,
+      hotFunctionCount: 0,
+      incidentCount: 0,
+      suspectDeployCount: 0,
+      dataImpactCount: 0,
+      sensitiveDataCount: 1,
+      failsCheck: false,
+      headSha: report.pullRequest.headSha,
+      reviewedAt: report.reviewedAt,
+      posting: report.posting,
+    });
   });
 
   test("a production review that found nothing says so", async () => {
@@ -466,7 +884,6 @@ describe("CodeTaskPresenter.summarize", () => {
         productionReview: emptyReport(),
       }) as never,
     );
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -477,13 +894,14 @@ describe("CodeTaskPresenter.summarize", () => {
 
     expect(summary!.productionReview!.hasSignal).toBe(false);
     expect(summary!.productionReview!.exceptionCount).toBe(0);
+    expect(summary!.productionReview!.sensitiveDataCount).toBe(0);
+    expect(summary!.productionReview!.failsCheck).toBe(false);
   });
 
   test("a production review not yet reviewed has no glance", async () => {
     jest
       .spyOn(AIRunService, "findBy")
       .mockImplementation(outcomesRead(undefined) as never);
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -495,18 +913,158 @@ describe("CodeTaskPresenter.summarize", () => {
     expect(summary).not.toHaveProperty("productionReview");
   });
 
-  test("a task of another kind never shows a production review", async () => {
-    const task: AIRun = reviewTask();
-    task.codeFixTaskType = CodeFixTaskType.CodeRequest;
+  /*
+   * An incident made private after the review was worked out, which the
+   * reader does not see (#9241): the row neither counts nor names it, and
+   * what AI last said - the review's own sentence - is written again from
+   * what is left.
+   */
+  test("a review's row leaves out an incident the reader may no longer read", async () => {
+    const report: ProductionReviewReport = fullReport();
+    const openIncidentId: string = report.incidents.items[0]!.incidentId;
+
+    jest.spyOn(AIRunService, "findBy").mockImplementation(
+      outcomesRead({
+        summary:
+          "Production review: 1 exception, 1 operation, 1 hot function, 2 incidents and 1 suspect deploy in or around the changed code.",
+        filesChanged: [],
+        productionReview: report,
+      }) as never,
+    );
+    const readIncidents: jest.SpiedFunction<typeof IncidentService.findBy> =
+      jest
+        .spyOn(IncidentService, "findBy")
+        .mockImplementation(
+          readableIncidents(report, [openIncidentId]) as never,
+        );
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [reviewTask()],
+        props: READER,
+      });
+
+    expect(summary!.productionReview!.incidentCount).toBe(1);
+    expect(summary!.latestReply).toBe(
+      "Production review: 1 exception, 1 operation, 1 hot function, 1 incident and 1 suspect deploy in or around the changed code.",
+    );
+
+    // Asked of the incidents themselves, as the reader, in one read.
+    expect(readIncidents).toHaveBeenCalledTimes(1);
+    const asked: {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+      props: DatabaseCommonInteractionProps;
+    } = readIncidents.mock.calls[0]![0] as never;
+    expect(asked.props).toBe(READER);
+    expect(asked.select).toEqual({ _id: true });
+    expect(asked.query["projectId"]).toBe(PROJECT_ID);
+    expect(JSON.stringify(asked.query["_id"])).toContain(openIncidentId);
+  });
+
+  test("a review whose only signal is an incident the reader may not read says nothing was found", async () => {
+    const report: ProductionReviewReport = fullReport({
+      exceptions: [],
+      operations: [],
+      hotFunctions: [],
+      suspectDeploys: [],
+    });
+
+    jest.spyOn(AIRunService, "findBy").mockImplementation(
+      outcomesRead({
+        summary:
+          "Production review: 2 incidents in or around the changed code.",
+        filesChanged: [],
+        productionReview: report,
+      }) as never,
+    );
+    jest.spyOn(IncidentService, "findBy").mockImplementation(
+      readableIncidents(
+        report,
+        report.incidents.items.map((item: { incidentId: string }) => {
+          return item.incidentId;
+        }),
+      ) as never,
+    );
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [reviewTask()],
+        props: READER,
+      });
+
+    expect(summary!.productionReview!.hasSignal).toBe(false);
+    expect(summary!.productionReview!.incidentCount).toBe(0);
+    expect(summary!.latestReply).toBe(
+      "Nothing in production runs through this pull request's changes.",
+    );
+  });
+
+  test("a reader who may read no incident reads a review without any", async () => {
+    const report: ProductionReviewReport = fullReport();
 
     jest.spyOn(AIRunService, "findBy").mockImplementation(
       outcomesRead({
         summary: "",
         filesChanged: [],
-        productionReview: fullReport(),
+        productionReview: report,
       }) as never,
     );
-    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(IncidentService, "findBy")
+      .mockRejectedValue(
+        new NotAuthorizedException("You do not have permissions to read."),
+      );
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [reviewTask()],
+        props: READER,
+      });
+
+    expect(summary!.productionReview!.incidentCount).toBe(0);
+  });
+
+  test("root reads every incident of a review, with no read of them", async () => {
+    const report: ProductionReviewReport = fullReport();
+
+    jest.spyOn(AIRunService, "findBy").mockImplementation(
+      outcomesRead({
+        summary: "",
+        filesChanged: [],
+        productionReview: report,
+      }) as never,
+    );
+    const readIncidents: jest.SpiedFunction<typeof IncidentService.findBy> =
+      jest.spyOn(IncidentService, "findBy");
+
+    const [summary]: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({
+        projectId: PROJECT_ID,
+        tasks: [reviewTask()],
+        props: { isRoot: true },
+      });
+
+    expect(summary!.productionReview!.incidentCount).toBe(2);
+    expect(readIncidents).not.toHaveBeenCalled();
+  });
+
+  test("a task of another kind never shows a production review - its outcome is not even read", async () => {
+    const task: AIRun = reviewTask();
+    task.codeFixTaskType = CodeFixTaskType.CodeRequest;
+
+    const findRuns: jest.SpiedFunction<typeof AIRunService.findBy> = jest
+      .spyOn(AIRunService, "findBy")
+      .mockImplementation(
+        outcomesRead({
+          summary: "",
+          filesChanged: [],
+          productionReview: fullReport(),
+        }) as never,
+      );
 
     const [summary]: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({
@@ -516,6 +1074,15 @@ describe("CodeTaskPresenter.summarize", () => {
       });
 
     expect(summary).not.toHaveProperty("productionReview");
+    expect(
+      findRuns.mock.calls.some((call: Array<unknown>): boolean => {
+        return Boolean(
+          (call[0] as { select?: Record<string, unknown> }).select?.[
+            "taskOutcome"
+          ],
+        );
+      }),
+    ).toBe(false);
   });
 
   test("a list reads nothing for no tasks", async () => {
@@ -532,6 +1099,9 @@ describe("CodeTaskPresenter.summarize", () => {
       }),
     ).toEqual([]);
     expect(findRuns).not.toHaveBeenCalled();
+    expect(readReplies).not.toHaveBeenCalled();
+    expect(readOutcomes).not.toHaveBeenCalled();
+    expect(readPullRequests).not.toHaveBeenCalled();
   });
 });
 
@@ -621,6 +1191,21 @@ describe("CodeTaskPresenter.toPullRequest: what production showed", () => {
       .spyOn(AIAgentTaskPullRequestService, "findBy")
       .mockResolvedValue([]);
     jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
+    // Postgres names the pull request the row shows; the rest say nothing.
+    jest.spyOn(AIRunService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (sql: string): Promise<Array<Record<string, unknown>>> => {
+          return sql.includes('"pullRequestId"')
+            ? [
+                {
+                  taskId: TASK_ID.toString(),
+                  pullRequestId: "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a",
+                },
+              ]
+            : [];
+        },
+      },
+    } as never);
 
     await CodeTaskPresenter.summarize({
       projectId: PROJECT_ID,
@@ -910,6 +1495,146 @@ describe("CodeTaskPresenter.getConversation", () => {
 
     expect(conversation.turns[0]!.needsInput).toBe(false);
     expect(conversation.turns[0]!.state).toBe(CodeTaskState.Failed);
+  });
+
+  /*
+   * A link to a turn (the Log page's ?turn=) is sent back on its own only
+   * for a turn the conversation does not show: one it shows - the first
+   * one too - is in its turns already, and nothing more is read.
+   */
+  test.each([
+    ["a turn it shows", REPLY_ID],
+    ["its first turn", TASK_ID],
+    [
+      "a turn it shows, named in capitals",
+      new ObjectID(REPLY_ID.toString().toUpperCase()),
+    ],
+  ])(
+    "a link to %s sends nothing more and reads nothing more",
+    async (_name: string, linkedTurnId: ObjectID) => {
+      const { task } = setUp();
+      const findOne: jest.SpiedFunction<typeof AIRunService.findOneBy> = jest
+        .spyOn(AIRunService, "findOneBy")
+        .mockResolvedValue(null);
+      const repository: jest.SpiedFunction<typeof AIRunService.getRepository> =
+        jest.spyOn(AIRunService, "getRepository");
+
+      const conversation: CodeTaskConversationJSON =
+        await CodeTaskPresenter.getConversation({
+          projectId: PROJECT_ID,
+          task,
+          canSeeChanges: true,
+          props: READER,
+          linkedTurnId,
+        });
+
+      expect(conversation.turns).toHaveLength(2);
+      expect(conversation).not.toHaveProperty("linkedTurn");
+      expect(findOne).not.toHaveBeenCalled();
+      expect(repository).not.toHaveBeenCalled();
+    },
+  );
+
+  /*
+   * A pull request's production review, on its own page: the review its
+   * turn kept is held to the incidents the reader may read now (#9241) -
+   * the turn the page draws the review from, and the task at the top.
+   */
+  test("a review's page leaves out an incident made private after it was reviewed", async () => {
+    const report: ProductionReviewReport = fullReport({
+      points: [
+        {
+          text: "INC-45 is open, and this edits the line it names.",
+          incidentIds: [],
+        },
+        // Kept before the incidents a point rests on were recorded.
+        { text: "INC-45's code path is the one this changes." },
+        {
+          text: "`chargeCard` throws at the line this edits.",
+          incidentIds: [],
+        },
+      ],
+    });
+    const hiddenIncidentId: string = report.incidents.items[0]!.incidentId;
+
+    // The first point rests on the incident it names.
+    report.points[0]!.incidentIds = [hiddenIncidentId];
+
+    const task: AIRun = new AIRun();
+    task._id = TASK_ID.toString();
+    task.projectId = PROJECT_ID;
+    task.runType = AIRunType.CodeFix;
+    task.codeFixTaskType = CodeFixTaskType.GitHubPullRequestProductionReview;
+    task.codeRepositoryId = REPOSITORY_ID;
+    task.status = AIRunStatus.Completed;
+    task.createdAt = new Date("2026-10-22T09:00:00.000Z");
+    task.taskContext = {};
+    task.taskOutcome = {
+      summary: "Production review: 2 incidents in or around the changed code.",
+      filesChanged: [],
+      productionReview: report,
+    };
+
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValue(task);
+    jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
+    jest.spyOn(AIAgentTaskPullRequestService, "findBy").mockResolvedValue([]);
+    const readIncidents: jest.SpiedFunction<typeof IncidentService.findBy> =
+      jest.spyOn(IncidentService, "findBy").mockImplementation((async () => {
+        const named: Incident = new Incident();
+        named._id = report.incidents.items[1]!.incidentId;
+        return [named];
+      }) as never);
+
+    const conversation: CodeTaskConversationJSON =
+      await CodeTaskPresenter.getConversation({
+        projectId: PROJECT_ID,
+        task,
+        canSeeChanges: false,
+        props: READER,
+      });
+
+    const shown: ProductionReviewReport =
+      conversation.turns[0]!.outcome!.productionReview!;
+
+    expect(
+      shown.incidents.items.map((item: { incidentId: string }) => {
+        return item.incidentId;
+      }),
+    ).toEqual([report.incidents.items[1]!.incidentId]);
+    expect(shown.incidents.total).toBe(report.incidents.total - 1);
+    expect(shown.incidents.open).toBe(0);
+    expect(
+      shown.points.map((point: { text: string }) => {
+        return point.text;
+      }),
+    ).toEqual(["`chargeCard` throws at the line this edits."]);
+    expect(JSON.stringify(conversation)).not.toContain(hiddenIncidentId);
+    expect(JSON.stringify(conversation)).not.toContain("INC-45");
+    expect(conversation.task.productionReview!.incidentCount).toBe(1);
+    expect(conversation.turns[0]!.outcome!.summary).toBe(
+      "Production review: 1 exception, 1 operation, 1 hot function, 1 incident and 1 suspect deploy in or around the changed code.",
+    );
+
+    // One read of the incidents, as the reader, for the whole conversation.
+    expect(readIncidents).toHaveBeenCalledTimes(1);
+    expect((readIncidents.mock.calls[0]![0] as { props: unknown }).props).toBe(
+      READER,
+    );
+  });
+
+  test("a task that holds no review reads no incident", async () => {
+    const { task } = setUp();
+    const readIncidents: jest.SpiedFunction<typeof IncidentService.findBy> =
+      jest.spyOn(IncidentService, "findBy");
+
+    await CodeTaskPresenter.getConversation({
+      projectId: PROJECT_ID,
+      task,
+      canSeeChanges: true,
+      props: READER,
+    });
+
+    expect(readIncidents).not.toHaveBeenCalled();
   });
 });
 

@@ -1,7 +1,10 @@
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
+import Span from "../../../Models/AnalyticsModels/Span";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import TelemetryCheckWindow from "../../../Types/Monitor/TelemetryCheckWindow";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import Search from "../../../Types/BaseDatabase/Search";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
@@ -13,14 +16,18 @@ import {
   ExceptionMonitorNeeds,
   getExceptionIncreasePercent,
   getExceptionMonitorNeeds,
+  getInstallsWithExceptionsPercent,
+  getSessionsWithExceptionsPercent,
   getUsualExceptionCount,
 } from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
+import { STORED_APP_INSTALL_SQL } from "../../../Types/Rum/MobileAppTelemetry";
 import { ExceptionLearnedBaseline } from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorResponse";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepExceptionMonitor";
 import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
+import SpanService from "../../Services/SpanService";
 import TelemetryExceptionService from "../../Services/TelemetryExceptionService";
 import AnalyticsQuery from "../../Types/AnalyticsDatabase/Query";
 import DatabaseQuery from "../../Types/Database/Query";
@@ -62,6 +69,26 @@ export interface ExceptionMonitorMeasures {
   exceptionCountBaseline?: number | undefined;
   exceptionCountIncreasePercent?: number | undefined;
   exceptionLearnedBaselines?: Array<ExceptionLearnedBaseline> | undefined;
+  sessionCount?: number | undefined;
+  sessionsWithExceptionsCount?: number | undefined;
+  sessionsWithExceptionsPercent?: number | null | undefined;
+  installCount?: number | undefined;
+  installsWithExceptionsCount?: number | undefined;
+  installsWithExceptionsPercent?: number | null | undefined;
+}
+
+export interface ExceptionMonitorSessions {
+  // The distinct session ids of the window's spans of the monitor's services.
+  sessions: number;
+  // The distinct session ids of the occurrences the monitor counts.
+  sessionsWithExceptions: number;
+}
+
+export interface ExceptionMonitorInstalls {
+  // The distinct installs of the window's spans of the monitor's services.
+  installs: number;
+  // The distinct installs of the occurrences the monitor counts.
+  installsWithExceptions: number;
 }
 
 export default class ExceptionMonitorMeasureReader {
@@ -82,6 +109,8 @@ export default class ExceptionMonitorMeasureReader {
       !needs.newExceptions &&
       !needs.regressedExceptions &&
       !needs.baseline &&
+      !needs.sessions &&
+      !needs.installs &&
       needs.learnedBaselineWindowDays.length === 0
     ) {
       return {};
@@ -92,12 +121,17 @@ export default class ExceptionMonitorMeasureReader {
       data.config.lastXSecondsOfExceptions > 0
         ? data.config.lastXSecondsOfExceptions
         : 60;
-    const windowEnd: Date =
-      data.evaluateUntil || OneUptimeDate.getCurrentDate();
-    const windowStart: Date = OneUptimeDate.addRemoveSeconds(
-      windowEnd,
-      -windowSeconds,
+    /*
+     * The check's window, as its count reads it: its start and not its end
+     * (TelemetryCheckWindow), so a group first seen, or back, on the edge
+     * between two windows is new or regressed in one check, the later one.
+     */
+    const window: InBetween<Date> = TelemetryCheckWindow.ofSeconds(
+      windowSeconds,
+      data.evaluateUntil,
     );
+    const windowStart: Date = window.startValue;
+    const windowEnd: Date = window.endValue;
 
     const measures: ExceptionMonitorMeasures = {};
 
@@ -110,8 +144,7 @@ export default class ExceptionMonitorMeasureReader {
       MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config)
         ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({
             countQuery: data.countQuery,
-            windowStart,
-            windowEnd,
+            window,
           })
         : Promise.resolve(undefined);
 
@@ -120,6 +153,11 @@ export default class ExceptionMonitorMeasureReader {
     ) => Promise<number> = async (
       condition: DatabaseQuery<TelemetryException>,
     ): Promise<number> => {
+      // Every type it keeps is one it leaves out: no group can match.
+      if (MonitorStepExceptionMonitorUtil.keepsNoType(data.config)) {
+        return 0;
+      }
+
       const groupFingerprints: Array<string> | undefined = await fingerprints;
 
       // No matching occurrence in the window: no group to count.
@@ -139,36 +177,62 @@ export default class ExceptionMonitorMeasureReader {
       });
     };
 
-    const [newCount, regressedCount, previousCount, learnedBaselines] =
-      await Promise.all([
-        needs.newExceptions
-          ? countGroupsWhere({
-              firstSeenAt: QueryHelper.inBetween(windowStart, windowEnd),
-            })
-          : Promise.resolve(undefined),
-        needs.regressedExceptions
-          ? countGroupsWhere({
-              regressedAt: QueryHelper.inBetween(windowStart, windowEnd),
-              // Came back and still open: resolved again since, it is fixed.
-              isResolved: false,
-            })
-          : Promise.resolve(undefined),
-        needs.baseline
-          ? ExceptionMonitorMeasureReader.countPreviousOccurrences({
-              countQuery: data.countQuery,
-              windowStart,
-            })
-          : Promise.resolve(undefined),
-        ExceptionMonitorMeasureReader.readLearnedBaselines({
-          projectId: data.projectId,
-          config: data.config,
-          countQuery: data.countQuery,
-          windowStart,
-          windowEnd,
-          windowSeconds,
-          windowDays: needs.learnedBaselineWindowDays,
-        }),
-      ]);
+    const [
+      newCount,
+      regressedCount,
+      previousCount,
+      learnedBaselines,
+      sessions,
+      installs,
+    ] = await Promise.all([
+      needs.newExceptions
+        ? countGroupsWhere({
+            firstSeenAt: QueryHelper.inBetween(windowStart, windowEnd, {
+              includesEnd: window.includesEnd,
+            }),
+          })
+        : Promise.resolve(undefined),
+      needs.regressedExceptions
+        ? countGroupsWhere({
+            regressedAt: QueryHelper.inBetween(windowStart, windowEnd, {
+              includesEnd: window.includesEnd,
+            }),
+            // Came back and still open: resolved again since, it is fixed.
+            isResolved: false,
+          })
+        : Promise.resolve(undefined),
+      needs.baseline
+        ? ExceptionMonitorMeasureReader.countPreviousOccurrences({
+            countQuery: data.countQuery,
+            windowStart,
+          })
+        : Promise.resolve(undefined),
+      ExceptionMonitorMeasureReader.readLearnedBaselines({
+        projectId: data.projectId,
+        config: data.config,
+        countQuery: data.countQuery,
+        windowStart,
+        windowEnd,
+        windowSeconds,
+        windowDays: needs.learnedBaselineWindowDays,
+      }),
+      needs.sessions
+        ? ExceptionMonitorMeasureReader.readSessions({
+            projectId: data.projectId,
+            config: data.config,
+            countQuery: data.countQuery,
+            window,
+          })
+        : Promise.resolve(undefined),
+      needs.installs
+        ? ExceptionMonitorMeasureReader.readInstalls({
+            projectId: data.projectId,
+            config: data.config,
+            countQuery: data.countQuery,
+            window,
+          })
+        : Promise.resolve(undefined),
+    ]);
 
     if (newCount !== undefined) {
       measures.newExceptionCount = newCount;
@@ -196,7 +260,134 @@ export default class ExceptionMonitorMeasureReader {
       measures.exceptionLearnedBaselines = learnedBaselines;
     }
 
+    if (sessions !== undefined) {
+      measures.sessionCount = sessions.sessions;
+      measures.sessionsWithExceptionsCount = Math.min(
+        sessions.sessionsWithExceptions,
+        sessions.sessions,
+      );
+      measures.sessionsWithExceptionsPercent =
+        getSessionsWithExceptionsPercent(sessions);
+    }
+
+    if (installs !== undefined) {
+      measures.installCount = installs.installs;
+      measures.installsWithExceptionsCount = Math.min(
+        installs.installsWithExceptions,
+        installs.installs,
+      );
+      measures.installsWithExceptionsPercent =
+        getInstallsWithExceptionsPercent(installs);
+    }
+
     return measures;
+  }
+
+  /*
+   * The window's installs, and those the occurrences the monitor counts
+   * happened on (#9924): the distinct install - app.installation.id, else
+   * device.id (MobileAppTelemetry) - of the spans of the monitor's services
+   * and entities, as a mobile app's Crash-free installs reads them, and of
+   * its own count's occurrences, every filter with them, over the same
+   * window. A row that names no install is no install. A read the time
+   * limit stops fails the check with a QueryTimeoutException
+   * (countDistinctNonEmpty), so the check changes nothing rather than judge
+   * a share taken of part of the installs.
+   */
+  public static async readInstalls(data: {
+    projectId: ObjectID;
+    config: MonitorStepExceptionMonitor;
+    countQuery: AnalyticsQuery<ExceptionInstance>;
+    window: InBetween<Date>;
+  }): Promise<ExceptionMonitorInstalls> {
+    const spanQuery: AnalyticsQuery<Span> = {
+      projectId: data.projectId,
+      startTime: data.window,
+    };
+
+    if (data.config.telemetryServiceIds?.length > 0) {
+      spanQuery.primaryEntityId = new Includes(data.config.telemetryServiceIds);
+    }
+
+    if (MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config)) {
+      spanQuery.entityKeys = new Includes(data.config.entityKeys!);
+    }
+
+    const [installs, installsWithExceptions]: [number, number] =
+      await Promise.all([
+        SpanService.countDistinctNonEmpty({
+          query: spanQuery,
+          expression: STORED_APP_INSTALL_SQL,
+          props: { isRoot: true },
+        }),
+        ExceptionInstanceService.countDistinctNonEmpty({
+          query: {
+            ...data.countQuery,
+            time: data.window,
+          },
+          expression: STORED_APP_INSTALL_SQL,
+          props: { isRoot: true },
+        }),
+      ]);
+
+    return { installs, installsWithExceptions };
+  }
+
+  /*
+   * The window's sessions, and those the occurrences the monitor counts
+   * happened in, each a grouped count - the distinct session ids - over the
+   * same window. The sessions are the spans' of the monitor's services and
+   * entities, as a mobile app's Sessions tile counts them; the exceptions'
+   * are its own count's occurrences, every filter with them. A session id
+   * of '' is no session. A read the time limit stops reads 0 (countBy), so
+   * a slow read alerts on nothing rather than on a rate it never knew.
+   */
+  public static async readSessions(data: {
+    projectId: ObjectID;
+    config: MonitorStepExceptionMonitor;
+    countQuery: AnalyticsQuery<ExceptionInstance>;
+    window: InBetween<Date>;
+  }): Promise<ExceptionMonitorSessions> {
+    const spanQuery: AnalyticsQuery<Span> = {
+      projectId: data.projectId,
+      startTime: data.window,
+      sessionId: new NotEqual(""),
+    };
+
+    if (data.config.telemetryServiceIds?.length > 0) {
+      spanQuery.primaryEntityId = new Includes(data.config.telemetryServiceIds);
+    }
+
+    if (MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config)) {
+      spanQuery.entityKeys = new Includes(data.config.entityKeys!);
+    }
+
+    const [sessions, sessionsWithExceptions]: [PositiveNumber, PositiveNumber] =
+      await Promise.all([
+        SpanService.countBy({
+          query: spanQuery,
+          groupBy: { sessionId: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: { isRoot: true },
+        }),
+        ExceptionInstanceService.countBy({
+          query: {
+            ...data.countQuery,
+            time: data.window,
+            sessionId: new NotEqual(""),
+          },
+          groupBy: { sessionId: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: { isRoot: true },
+        }),
+      ]);
+
+    return {
+      sessions: sessions.toNumber(),
+      sessionsWithExceptions: sessionsWithExceptions.toNumber(),
+    };
   }
 
   /*
@@ -267,8 +458,28 @@ export default class ExceptionMonitorMeasureReader {
       query.primaryEntityId = new Includes(data.config.telemetryServiceIds);
     }
 
-    if (data.config.exceptionTypes?.length > 0) {
-      query.exceptionType = new Includes(data.config.exceptionTypes);
+    /*
+     * The types the occurrence query keeps (MonitorStepExceptionMonitorUtil
+     * .toAnalyticsQuery), as the group's type: the kept ones, else every
+     * type but the ones left out. A group with no type is no type left out.
+     * A step that keeps no type at all counts no group: read() never asks.
+     */
+    const keptTypes: Array<string> =
+      MonitorStepExceptionMonitorUtil.getKeptExceptionTypes(data.config);
+    const excludedTypes: Array<string> =
+      MonitorStepExceptionMonitorUtil.normalizeExceptionTypes(
+        data.config.excludedExceptionTypes,
+      );
+
+    if (keptTypes.length > 0) {
+      query.exceptionType = new Includes(keptTypes);
+    } else if (excludedTypes.length > 0) {
+      query.exceptionType = QueryHelper.notInOrNull(excludedTypes);
+    }
+
+    // The group's flag: at least one of its occurrences was unhandled.
+    if (MonitorStepExceptionMonitorUtil.isUnhandledOnly(data.config)) {
+      query.unhandled = true;
     }
 
     const environments: Array<string> =
@@ -306,14 +517,13 @@ export default class ExceptionMonitorMeasureReader {
    */
   public static async readOccurrenceFingerprints(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
-    windowStart: Date;
-    windowEnd: Date;
+    window: InBetween<Date>;
   }): Promise<Array<string>> {
     const rows: Array<ExceptionInstance> =
       await ExceptionInstanceService.findBy({
         query: {
           ...data.countQuery,
-          time: new InBetween(data.windowStart, data.windowEnd),
+          time: data.window,
         },
         groupBy: { fingerprint: true },
         select: { fingerprint: true },
@@ -366,7 +576,8 @@ export default class ExceptionMonitorMeasureReader {
     const count: PositiveNumber = await ExceptionInstanceService.countBy({
       query: {
         ...data.countQuery,
-        time: new InBetween(previousStart, data.windowStart),
+        // Up to the window's start, which the window holds itself.
+        time: TelemetryCheckWindow.from(previousStart, data.windowStart),
       },
       // As the window's own count is read (MonitorTelemetryMonitor).
       skip: 0,

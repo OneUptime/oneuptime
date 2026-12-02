@@ -44,6 +44,7 @@ import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
+  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
@@ -2333,8 +2334,60 @@ describe("Session replay playback API", () => {
        * too: raw columns would sum across ReplacingMergeTree versions.
        */
       expect(statement.query).toContain(
-        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount) > 0",
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) > 0",
       );
+    });
+
+    /*
+     * Issue #6443: "sessions where Payment failed fired". The name is bound
+     * as a parameter into exact membership over the argMax'd names, and a
+     * value that is not a string is no filter rather than a 500.
+     */
+    test("filters.customSignalName is bound into exact membership over the names alias", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ProjectAdmin],
+      });
+
+      mockProps(principal.databaseProps);
+      mockApplication({ id: applicationAId, labelIds: [] });
+
+      await callRoute({
+        uri: LIST_ROUTE,
+        request: principal.request,
+        body: {
+          rumApplicationId: applicationAId.toString(),
+          filters: { customSignalName: "Payment failed" },
+        },
+      });
+
+      const statement: Statement = headerQuerySpy.mock
+        .calls[0]![0] as Statement;
+
+      expect(statement.query).toMatch(
+        /AND has\(aggCustomSignalNames, \{p\d+:String\}\)/,
+      );
+      expect(statement.query).not.toContain("Payment failed");
+      expect(Object.values(statement.query_params)).toContain("Payment failed");
+
+      headerQuerySpy.mockClear();
+
+      await callRoute({
+        uri: LIST_ROUTE,
+        request: principal.request,
+        body: {
+          rumApplicationId: applicationAId.toString(),
+          filters: { customSignalName: 42 },
+        },
+      });
+
+      const ignored: Statement = headerQuerySpy.mock.calls[0]![0] as Statement;
+
+      expect(ignored.query).not.toContain("has(aggCustomSignalNames");
     });
 
     /*
@@ -2371,10 +2424,10 @@ describe("Session replay playback API", () => {
         .calls[0]![0] as Statement;
 
       expect(statement.query).toContain(
-        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount) = 0",
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) = 0",
       );
       expect(statement.query).not.toContain(
-        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount) > 0",
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) > 0",
       );
     });
 
@@ -4602,6 +4655,28 @@ describe("Session replay playback API", () => {
     });
 
     /*
+     * The refusal names the grant as the roles screen titles it (#6635),
+     * never a "session replay identity permission" no screen lists.
+     */
+    test("that refusal names the permission the roles screen shows", async () => {
+      const result: CallResult = await readBody(
+        principalWith([Permission.ReadRumSessionReplay]),
+        { identifiedUserRef: "jane@example.com" },
+      );
+      const message: string = String(
+        (result.thrownToNext as Exception).message,
+      );
+
+      expect(
+        PermissionHelper.getTitle(Permission.ReadRumSessionReplayPayload),
+      ).toBe("Watch Session Replays");
+      expect(message).toBe(
+        'Your role cannot read end-user identity, so it cannot look a user up by their reference. Pick them from the list of users instead. Ask a Project Admin for the "Watch Session Replays" permission.',
+      );
+      expect(message).not.toContain("identity permission");
+    });
+
+    /*
      * Not a 403. The Dashboard's API layer takes a 403 for "no access to
      * this page" and sends the whole app to the Forbidden screen, which is
      * no answer to having typed a reference into a filter.
@@ -4942,6 +5017,9 @@ describe("Session replay playback API", () => {
         "errorClickCount",
         "refreshRageCount",
         "routeCount",
+        /* The application's own signals (issue #6443). */
+        "customSignalCount",
+        "customSignalFrustrationCount",
       ]) {
         expect(statement.query).toContain(counterColumn);
       }

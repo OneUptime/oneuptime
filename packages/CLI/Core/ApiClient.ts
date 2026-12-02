@@ -31,9 +31,18 @@ export interface ApiRequestOptions {
   /*
    * What a create sends beside its data: a team member named by an
    * address nobody in the project has is invited by it (`email`), as the
-   * dashboard's Invite does.
+   * dashboard's Invite does. And what a delete says besides the record:
+   * what the workflows that run as a deleted custom role run as instead
+   * (Utils/DeleteChoiceFlags, #9949).
    */
   miscDataProps?: JSONObject | undefined;
+  /*
+   * Handed the headers of a successful answer, as the server sent them: a
+   * create says in X-OneUptime-Fields-Left-Out which fields it left out
+   * because only OneUptime writes them (Common/Types/API/FieldsLeftOut,
+   * #10136).
+   */
+  onAnswerHeaders?: ((headers: Headers) => void) | undefined;
 }
 
 function buildApiRoute(
@@ -103,7 +112,15 @@ function buildRequestData(options: ApiRequestOptions): JSONObject | undefined {
       return {
         select: options.select || {},
       } as JSONObject;
+    /*
+     * A delete sends a body only when it says something besides the
+     * record; one that says nothing is the delete it always was.
+     */
     case "delete":
+      return options.miscDataProps &&
+        Object.keys(options.miscDataProps).length > 0
+        ? ({ miscDataProps: options.miscDataProps } as JSONObject)
+        : undefined;
     default:
       return undefined;
   }
@@ -111,6 +128,8 @@ function buildRequestData(options: ApiRequestOptions): JSONObject | undefined {
 
 // Where OneUptime says which release it is, for anyone: no key needed.
 export const SERVER_VERSION_PATH: string = "/api/version";
+// Admin installation health endpoint (requires a master-admin API key).
+export const ADMIN_DOCTOR_PATH: string = "/api/admin/health/doctor";
 
 /*
  * A release's version: three numbers. A OneUptime built without one (from
@@ -132,6 +151,7 @@ export async function getServerVersion(apiUrl: string): Promise<string | null> {
     await API.get<JSONObject>({
       url: new URL(url.protocol, url.hostname, new Route(SERVER_VERSION_PATH)),
       headers: { Accept: "application/json" },
+      options: { sameServerRedirectsOnly: true },
     });
 
   if (response instanceof HTTPErrorResponse) {
@@ -143,6 +163,58 @@ export async function getServerVersion(apiUrl: string): Promise<string | null> {
   return typeof version === "string" && RELEASE_VERSION.test(version.trim())
     ? version.trim()
     : null;
+}
+
+export interface AdminDoctorResult {
+  status: "ok" | "skipped" | "error";
+  statusCode: number;
+  data?: JSONObject | undefined;
+  message?: string | undefined;
+}
+
+/*
+ * Query the installation health doctor endpoint when authenticated with an
+ * admin key. Regular project API keys receive 401/403/422 (or 404 on older
+ * instances), which callers treat as skipped rather than a failure.
+ */
+export async function getAdminDoctorHealth(options: {
+  apiUrl: string;
+  apiKey: string;
+}): Promise<AdminDoctorResult> {
+  const url: URL = URL.fromString(options.apiUrl);
+  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+    await API.get<JSONObject>({
+      url: new URL(url.protocol, url.hostname, new Route(ADMIN_DOCTOR_PATH)),
+      headers: buildHeaders(options.apiKey),
+      options: { sameServerRedirectsOnly: true },
+    });
+
+  if (response instanceof HTTPErrorResponse) {
+    if (
+      response.statusCode === 401 ||
+      response.statusCode === 403 ||
+      response.statusCode === 404 ||
+      response.statusCode === 422
+    ) {
+      return {
+        status: "skipped",
+        statusCode: response.statusCode,
+        message: response.message || "Admin access required",
+      };
+    }
+
+    return {
+      status: "error",
+      statusCode: response.statusCode,
+      message: response.message || `HTTP ${response.statusCode}`,
+    };
+  }
+
+  return {
+    status: "ok",
+    statusCode: response.statusCode,
+    data: response.data,
+  };
 }
 
 export async function executeApiRequest(
@@ -162,9 +234,14 @@ export async function executeApiRequest(
   const data: JSONObject | undefined = buildRequestData(options);
 
   const requestUrl: URL = new URL(api.protocol, api.hostname, route);
-  const baseOptions: { url: URL; headers: Headers } = {
+  const baseOptions: {
+    url: URL;
+    headers: Headers;
+    options: { sameServerRedirectsOnly: boolean };
+  } = {
     url: requestUrl,
     headers,
+    options: { sameServerRedirectsOnly: true },
   };
 
   let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
@@ -193,6 +270,8 @@ export async function executeApiRequest(
       `API error (${response.statusCode}): ${response.message || "Unknown error"}`,
     );
   }
+
+  options.onAnswerHeaders?.(response.headers || {});
 
   return response.data;
 }

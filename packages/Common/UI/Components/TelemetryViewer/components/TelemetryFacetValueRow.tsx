@@ -11,6 +11,7 @@ import {
   formatFacetCount,
   isFacetCountShortened,
 } from "../FacetCount";
+import { FACET_SIDEBAR_NAME_ATTRIBUTE } from "../FacetSidebarMeasure";
 
 // Every row, so a page or a test can find one and read its state.
 export const FACET_VALUE_ROW_TEST_ID: string = "facet-value-row";
@@ -26,7 +27,7 @@ export const FACET_VALUE_BAR_TEST_ID: string = "facet-value-bar";
  * fits, so the bars and counts of a section line up whatever they hold.
  */
 export const FACET_COUNT_COLUMN_CLASS: string =
-  "w-7 flex-none text-right font-mono text-[10px]";
+  "w-8 flex-none text-right font-mono text-xs";
 
 export interface TelemetryFacetValueRowProps {
   value: string;
@@ -157,10 +158,14 @@ const TelemetryFacetValueRow: FunctionComponent<TelemetryFacetValueRowProps> = (
    * In a row as narrow as the sidebar beside the list (a tablet), the bar
    * gives it its place, so the name keeps at least the width it has under
    * a mouse; a phone's full-width sidebar has room for both.
+   *
+   * The bar is 36px: the count's column grew by 4px for a shortened count
+   * at 12px (FACET_COUNT_COLUMN_CLASS), and the bar gives them back, so the
+   * name keeps the width it had - 132 of a 224px sidebar's 214px row.
    */
   const barClassName: string = hasExcludeButton
-    ? "w-10 [@media(hover:none)]:[@container(max-width:18rem)]:hidden"
-    : "w-10";
+    ? "w-9 [@media(hover:none)]:[@container(max-width:18rem)]:hidden"
+    : "w-9";
 
   const title: string = isRadio
     ? isIncluded
@@ -287,6 +292,8 @@ const TelemetryFacetValueRow: FunctionComponent<TelemetryFacetValueRowProps> = (
                   : "text-gray-700"
         }`}
         text={displayLabel}
+        // The filters sidebar fits itself to these (a double-click on its edge).
+        dataAttributes={{ [FACET_SIDEBAR_NAME_ATTRIBUTE]: "true" }}
       />
       {isExcluded && (
         <span className="sr-only">{translator.translateText("Excluded")}</span>
@@ -366,8 +373,8 @@ const TelemetryFacetValueRow: FunctionComponent<TelemetryFacetValueRowProps> = (
                      * stand out over the real counts beside it.
                      */
                     isZeroCount || isExcluded
-                    ? "text-gray-400 opacity-60"
-                    : "text-gray-400"
+                    ? "text-gray-500 opacity-60"
+                    : "text-gray-500"
             }${countVisibility}`}
             title={isShortened ? exactCount : undefined}
             data-testid={FACET_VALUE_COUNT_TEST_ID}

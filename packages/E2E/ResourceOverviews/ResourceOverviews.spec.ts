@@ -3,6 +3,13 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  dashboardWord,
+  describePageLanguages,
+} from "../SuiteHelpers/LocaleChunks";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { dropdownControlOf } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A resource's Overview drawn with ResourceOverview - a service's, a
@@ -719,10 +726,10 @@ test.describe("the labels: the header's from 640px, a card of their own on a pho
     await expect(headerLabels(page)).toBeHidden();
 
     // Under the Details card, inside the page.
-    const cardBox: Box = await boxOf(card);
-    const details: Box = await boxOf(
+    const [cardBox, details] = (await boxesInOneFrame([
+      card,
       page.getByTestId("resource-overview-details-body"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(cardBox.y).toBeGreaterThan(details.y + details.height);
     expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width);
     await expectNoSidewaysScroll(page);
@@ -858,8 +865,10 @@ test.describe("the hero: the description under the name, the controls at the row
       (await description.getAttribute("id")) || "",
     );
     // Under the words, its own words starting where theirs do.
-    const closed: Box = await boxOf(description);
-    const toggleBox: Box = await boxOf(toggle);
+    const [closed, toggleBox] = (await boxesInOneFrame([
+      description,
+      toggle,
+    ])) as [FrameBox, FrameBox];
     expect(toggleBox.y).toBeGreaterThanOrEqual(closed.y + closed.height - 0.5);
     expect(Math.abs(toggleBox.x + 6 - closed.x)).toBeLessThanOrEqual(1);
     await screenshot(page, "resource-overview-service-description-phone");
@@ -924,17 +933,15 @@ test.describe("the hero: the description under the name, the controls at the row
       }),
     ).toBe(false);
 
-    const row: Box = await boxOf(
+    const [row, title, select] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const title: Box = await boxOf(
       page.getByTestId("resource-overview-title-block"),
-    );
-    const select: Box = await boxOf(
-      page
-        .getByTestId("resource-overview-controls")
-        .getByRole("combobox", { name: "Auto-refresh" }),
-    );
+      dropdownControlOf(
+        page
+          .getByTestId("resource-overview-controls")
+          .getByRole("combobox", { name: "Auto-refresh" }),
+      ),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(select.y).toBeGreaterThanOrEqual(title.y + title.height);
     expect(row.x + row.width - (select.x + select.width)).toBeLessThanOrEqual(
       1,
@@ -952,17 +959,15 @@ test.describe("the hero: the description under the name, the controls at the row
       await page.setViewportSize({ width, height: 900 });
       await openOverview(page, SERVICE_PAGE);
 
-      const row: Box = await boxOf(
+      const [row, title, select] = (await boxesInOneFrame([
         page.getByTestId("resource-overview-header-row"),
-      );
-      const title: Box = await boxOf(
         page.getByTestId("resource-overview-title-block"),
-      );
-      const select: Box = await boxOf(
-        page
-          .getByTestId("resource-overview-controls")
-          .getByRole("combobox", { name: "Auto-refresh" }),
-      );
+        dropdownControlOf(
+          page
+            .getByTestId("resource-overview-controls")
+            .getByRole("combobox", { name: "Auto-refresh" }),
+        ),
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       // Under the title, ending where the row ends.
       expect(select.y).toBeGreaterThanOrEqual(title.y + title.height);
@@ -976,15 +981,13 @@ test.describe("the hero: the description under the name, the controls at the row
 
     await page.setViewportSize(PHONE);
     await openOverview(page, SERVICE_PAGE);
-    const row: Box = await boxOf(
+    const [row, picker] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const picker: Box = await boxOf(
       page
         .getByTestId("resource-overview-controls")
         .getByRole("button")
         .first(),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(picker.x - row.x)).toBeLessThanOrEqual(1);
   });
 
@@ -996,12 +999,10 @@ test.describe("the hero: the description under the name, the controls at the row
     await page.setViewportSize(LAPTOP);
     await openOverview(page, SERVICE_PAGE);
 
-    const title: Box = await boxOf(
+    const [title, controls] = (await boxesInOneFrame([
       page.getByRole("heading", { level: 1 }).last(),
-    );
-    const controls: Box = await boxOf(
       page.getByTestId("resource-overview-controls"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(controls.x).toBeGreaterThan(title.x + title.width);
     expect(controls.y).toBeLessThan(title.y + title.height);
     await expect(page.getByTestId("resource-hero-description")).toHaveText(
@@ -1017,14 +1018,14 @@ test.describe("the hero: the description under the name, the controls at the row
     await page.setViewportSize(TABLET);
     await openOverview(page, DATABASE_PAGE, "dir=rtl");
 
-    const row: Box = await boxOf(
+    const [row, select] = (await boxesInOneFrame([
       page.getByTestId("resource-overview-header-row"),
-    );
-    const select: Box = await boxOf(
-      page
-        .getByTestId("resource-overview-controls")
-        .getByRole("combobox", { name: "Auto-refresh" }),
-    );
+      dropdownControlOf(
+        page
+          .getByTestId("resource-overview-controls")
+          .getByRole("combobox", { name: "Auto-refresh" }),
+      ),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(select.x - row.x)).toBeLessThanOrEqual(1);
 
     const description: Locator = page.getByTestId("resource-hero-description");
@@ -1230,12 +1231,10 @@ test.describe("the services tables fit their cards", () => {
     await openOverview(page, QUEUE_PAGE, "callers=busy");
 
     // The two cards share the row.
-    const producers: Box = await boxOf(
+    const [producers, consumers] = (await boxesInOneFrame([
       page.getByTestId("message-queue-producers"),
-    );
-    const consumers: Box = await boxOf(
       page.getByTestId("message-queue-consumers"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(producers.y - consumers.y)).toBeLessThanOrEqual(1);
     expect(consumers.x).toBeGreaterThan(producers.x + producers.width);
 
@@ -1286,8 +1285,10 @@ test.describe("the services tables fit their cards", () => {
     const row: Locator = table
       .getByTestId("message-queue-consumers-row")
       .first();
-    const name: Box = await boxOf(row.getByRole("rowheader"));
-    const tableBox: Box = await boxOf(table);
+    const [name, tableBox] = (await boxesInOneFrame([
+      row.getByRole("rowheader"),
+      table,
+    ])) as [FrameBox, FrameBox];
 
     // Its name has the table's width, less its padding.
     expect(name.width).toBeGreaterThan(tableBox.width - 40);
@@ -1484,6 +1485,12 @@ test.describe("the services tables fit their cards", () => {
     }
   });
 
+  // Persian's own unit for milliseconds, as its locale writes "{{value}} ms".
+  const PERSIAN_MILLISECONDS: string = dashboardWord(
+    "fa",
+    "{{value}} ms",
+  ).replace("{{value}} ", "");
+
   test("Persian, right to left: every figure reads the way it is written - a duration's unit after its number, at the end of its column", async ({
     page,
   }: {
@@ -1528,12 +1535,28 @@ test.describe("the services tables fit their cards", () => {
                   range.setEnd(node, text.length);
                   const last: DOMRect = range.getBoundingClientRect();
                   const cellBox: DOMRect = cell.getBoundingClientRect();
+                  /*
+                   * The way the figure itself is written: "7.5 ms" left to
+                   * right, "۷٫۵ میلی‌ثانیه" right to left (#8748).
+                   */
+                  const isRightToLeft: boolean =
+                    getComputedStyle(node.parentElement || cell).direction ===
+                    "rtl";
                   return {
                     text,
-                    // Its first character, a digit, is drawn left of its last.
-                    numberFirst: first.left < last.left,
+                    /*
+                     * Its first character, a digit, is drawn where the
+                     * figure starts: left of its last in "7.5 ms", right of
+                     * it in "۷٫۵ میلی‌ثانیه".
+                     */
+                    numberFirst: isRightToLeft
+                      ? first.right > last.right
+                      : first.left < last.left,
                     // Right to left, a column's end is its left edge.
-                    atEnd: Math.abs(first.left - cellBox.left) <= 1,
+                    atEnd:
+                      Math.abs(
+                        Math.min(first.left, last.left) - cellBox.left,
+                      ) <= 1,
                   };
                 },
               )
@@ -1558,12 +1581,15 @@ test.describe("the services tables fit their cards", () => {
           atEnd: true,
         });
       }
-      // What a person reads: "7.5 ms", not "ms 7.5".
+      /*
+       * What a person reads: the duration in Persian, its unit after its
+       * number and held to it (#8348, #8302), never "ms 7.5".
+       */
       expect(
-        figures.some((figure: { text: string }): boolean => {
-          return figure.text === "7.5 ms";
+        figures.map((figure: { text: string }): string => {
+          return figure.text;
         }),
-      ).toBe(true);
+      ).toContain(withUnit("۷٫۵", PERSIAN_MILLISECONDS));
     }
     await screenshot(page, "resource-overview-queue-services-phone-rtl");
   });
@@ -1649,7 +1675,7 @@ test.describe("dark, and what the pages read", () => {
  * A service and a serverless function have no name or address an event
  * would name them by: Security Events tells about them by the events read
  * from their own logs, so their card counts those events and findings,
- * opens Security Events on their logs, and has no open cases or risk to
+ * opens their own Security Events page, and has no open cases or risk to
  * show (Components/SecurityConnections, ?security=). The service's card was
  * drawn here first; the serverless function's is the same card on its own
  * Overview (Pages/Serverless/View/Overview.tsx), and is drawn and measured
@@ -1782,16 +1808,23 @@ for (const source of LOG_SOURCES) {
       await expect(card).toHaveAttribute("data-state", "news");
       await expect(card).toContainText(SECURITY_NEWS);
 
+      /*
+       * Its own Security Events page, beside its Logs (#9628, #9780), over
+       * the card's week: the page reads its logs itself, so no search.
+       */
       const events: Locator = card.getByTestId("resource-security-open");
       await expect(events).toHaveText("312");
-      const search: URL = new URL(
+      const week: URL = new URL(
         (await events.getAttribute("href"))!,
         "http://127.0.0.1",
       );
-      expect(search.pathname).toBe(`/dashboard/${PROJECT_ID}/security-events`);
-      expect(decodeURIComponent(search.searchParams.get("search") || "")).toBe(
-        `@oneuptime.log.resource.id:${source.id}`,
-      );
+      expect(week.pathname).toBe(`${source.page}/security-events`);
+      expect(week.searchParams.get("range")).toBe("Custom");
+      expect(
+        new Date(week.searchParams.get("end")!).getTime() -
+          new Date(week.searchParams.get("start")!).getTime(),
+      ).toBe(7 * 24 * 60 * 60 * 1000);
+      expect(week.searchParams.get("search")).toBeNull();
       await expect(card).toContainText("Last seen 40 minutes ago");
       await expect(card).toContainText("Critical");
 
@@ -1803,7 +1836,7 @@ for (const source of LOG_SOURCES) {
       await expect(figures).not.toContainText("Risk");
       await expect(card.getByTestId("resource-security-cases")).toHaveCount(0);
 
-      // Open in Security Events opens its logs' events too: it has no page there.
+      // Open in Security Events opens its own page too: no entity there names it.
       expect(
         await card
           .getByRole("link", { name: "Open in Security Events" })
@@ -1945,10 +1978,10 @@ test.describe("the serverless function's Security card in German and in Persian"
 
         if (isRightToLeft) {
           // Right to left, the header's link sits at its end: the card's left.
-          const cardBox: Box = await boxOf(card);
-          const linkBox: Box = await boxOf(
+          const [cardBox, linkBox] = (await boxesInOneFrame([
+            card,
             card.getByTestId("resource-security-open-in-security-events"),
-          );
+          ])) as [FrameBox, FrameBox];
           expect(linkBox.x - cardBox.x).toBeLessThan(
             cardBox.x + cardBox.width - (linkBox.x + linkBox.width),
           );
@@ -1956,4 +1989,20 @@ test.describe("the serverless function's Security card in German and in Persian"
       }
     });
   }
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? SERVICE_PAGE
+      : `${SERVICE_PAGE}?lang=${language}`;
+  },
 });

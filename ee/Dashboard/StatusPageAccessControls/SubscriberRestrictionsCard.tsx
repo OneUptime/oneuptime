@@ -1,4 +1,5 @@
 import EnterpriseSettingLicenseNotice from "../EnterpriseSettings/EnterpriseSettingLicenseNotice";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import {
   EnterpriseLicenseMode,
   LicensedFeature,
@@ -18,7 +19,6 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { getPlanNeededToChangeColumn } from "Common/UI/Components/ModelSwitch/ModelSwitchUtil";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -65,6 +65,7 @@ import SubscriberRestrictionsCopy, {
   SubscriberRestrictionsState,
   toAllowedEmailDomainsText,
 } from "@oneuptime/dashboard/Components/StatusPage/SubscriberRestrictionsCopy";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The Who Can Subscribe card on Subscribers -> Subscriber Settings (see
@@ -250,6 +251,7 @@ const AllowedEmailDomainsSetting: FunctionComponent<
               text={translator.translateTemplate("{{planName}} Plan", {
                 planName: planNeeded,
               })}
+              isUserContent={true}
               color={Yellow}
             />
           </div>
@@ -268,7 +270,9 @@ const AllowedEmailDomainsSetting: FunctionComponent<
       {updateGate.isAllowed ? (
         editor
       ) : (
-        <Tooltip text={updateGate.disabledReason}>{editor}</Tooltip>
+        <Tooltip text={updateGate.disabledReason} isTextTranslated={true}>
+          {editor}
+        </Tooltip>
       )}
       {setting.error ? (
         <p
@@ -276,7 +280,7 @@ const AllowedEmailDomainsSetting: FunctionComponent<
           role="alert"
           data-testid={`${ALLOWED_EMAIL_DOMAINS_SETTING_TEST_ID}-error`}
         >
-          {setting.error}
+          <ErrorInSentence message={setting.error} showWhereToLook={true} />
         </p>
       ) : (
         <></>
@@ -367,7 +371,7 @@ const SubscriberRestrictionsCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={3} columns={1} />;
     }
 
     if (error || !settings) {

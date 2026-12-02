@@ -5,6 +5,7 @@ import PageComponentProps from "../PageComponentProps";
 import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { isOnCallDirectPage } from "Common/Types/OnCallDutyPolicy/OnCallDirectPage";
+import { isOnCallTestPage } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -12,10 +13,11 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import DirectPageLabel from "Common/UI/Components/OnCallDirectPage/DirectPageLabel";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { PASS_ON_PAGE_TEXT } from "../../Components/OnCallPolicy/PassOn/PassOnPage";
-import { withEscalatedStatusLabel } from "../../Components/OnCallPolicy/PassOn/PassedOnStatus";
+import {
+  getUserOnCallLogStatusFilterOptions,
+  USER_ON_CALL_LOG_STATUS_LABELS,
+} from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
@@ -29,12 +31,24 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import ResultLine from "../../Components/OnCallTestPage/ResultLine";
+import {
+  getOnCallLogStepWords,
+  ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
+} from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import { DELETED_ESCALATION_RULE_LABEL } from "../../Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable";
 
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [showViewStatusMessageModal, setShowViewStatusMessageModal] =
     useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>("");
+  /*
+   * The page whose message the dialog shows: its line is worded from the
+   * code read from it, in the reader's language - the person it names is
+   * you - or drawn as written (OnCallLogLineWords, #8330).
+   */
+  const [statusPage, setStatusPage] = useState<UserOnCallLog | null>(null);
 
   return (
     <Fragment>
@@ -68,6 +82,13 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
           statusMessage: true,
           // Read with every row: a row with none is a direct page.
           onCallDutyPolicyId: true,
+          /*
+           * A policy's page with no rule had its rule deleted (issue
+           * #9036); one whose rule the reader may not read still names it.
+           */
+          onCallDutyPolicyEscalationRuleId: true,
+          // A test page (OnCallTestPage) says so in place of a policy.
+          userNotificationEventType: true,
         }}
         noItemsMessage={"No notifications sent out so far."}
         viewPageRoute={Navigation.getCurrentRoute()}
@@ -85,7 +106,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               onError: ErrorFunction,
             ) => {
               try {
-                setStatusMessage(item["statusMessage"] as string);
+                setStatusPage(item);
                 setShowViewStatusMessageModal(true);
 
                 onCompleteAction();
@@ -139,11 +160,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Status",
             type: FieldType.Dropdown,
             // A page you escalated is stored "Passed On" and offered as Escalated.
-            filterDropdownOptions: withEscalatedStatusLabel(
-              DropdownUtil.getDropdownOptionsFromEnum(
-                UserNotificationExecutionStatus,
-              ),
-            ),
+            filterDropdownOptions: getUserOnCallLogStatusFilterOptions(),
           },
           {
             field: {
@@ -169,6 +186,15 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   <OnCallDutyPolicyView
                     onCallPolicy={item["onCallDutyPolicy"] as OnCallDutyPolicy}
                   />
+                );
+              }
+
+              // A test page sent to this person: no incident, no policy.
+              if (isOnCallTestPage(item)) {
+                return (
+                  <p data-testid="on-call-log-test-page">
+                    {translator.translateText("Test page")}
+                  </p>
                 );
               }
 
@@ -203,7 +229,22 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               }
               // A direct page has no rules to name.
               if (isOnCallDirectPage(item)) {
-                return <p>-</p>;
+                return <TableEmptyValue />;
+              }
+
+              /*
+               * Paged by a level whose rule was deleted since (issue #9036):
+               * the page stays, its rule cleared.
+               */
+              if (!item["onCallDutyPolicyEscalationRuleId"]) {
+                return (
+                  <span
+                    data-testid="on-call-log-deleted-escalation-rule"
+                    className="text-sm text-gray-500"
+                  >
+                    {translator.translateText(DELETED_ESCALATION_RULE_LABEL)}
+                  </span>
+                );
               }
 
               return <p>{translator.translateText("No escalation rule.")}</p>;
@@ -231,7 +272,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 return (
                   <Pill
                     color={Green}
-                    text={UserNotificationExecutionStatus.Completed}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.Completed
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -240,7 +285,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 return (
                   <Pill
                     color={Yellow}
-                    text={UserNotificationExecutionStatus.Started}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.Started
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -249,7 +298,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 return (
                   <Pill
                     color={Yellow}
-                    text={UserNotificationExecutionStatus.Scheduled}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.Scheduled
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -258,7 +311,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 return (
                   <Pill
                     color={Yellow}
-                    text={UserNotificationExecutionStatus.Executing}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.Executing
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -268,7 +325,28 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 return (
                   <Pill
                     color={Yellow}
-                    text={PASS_ON_PAGE_TEXT.passedOnStatus}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.PassedOn
+                      ]
+                    }
+                  />
+                );
+              } else if (
+                /*
+                 * Another policy is paging you about this already, and its
+                 * page stands for this one (OnCallPageMerge).
+                 */
+                item["status"] === UserNotificationExecutionStatus.AlreadyPaged
+              ) {
+                return (
+                  <Pill
+                    color={Green}
+                    text={
+                      USER_ON_CALL_LOG_STATUS_LABELS[
+                        UserNotificationExecutionStatus.AlreadyPaged
+                      ]
+                    }
                   />
                 );
               }
@@ -276,7 +354,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               return (
                 <Pill
                   color={Red}
-                  text={UserNotificationExecutionStatus.Error}
+                  text={
+                    USER_ON_CALL_LOG_STATUS_LABELS[
+                      UserNotificationExecutionStatus.Error
+                    ]
+                  }
                 />
               );
             },
@@ -287,7 +369,25 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       {showViewStatusMessageModal ? (
         <ConfirmModal
           title={"Status Message"}
-          description={statusMessage}
+          description={
+            <ResultLine
+              statusMessage={statusPage?.statusMessage || ""}
+              words={
+                statusPage
+                  ? getOnCallLogStepWords(translator, {
+                      statusMessage: statusPage.statusMessage,
+                      userNotificationEventType:
+                        statusPage.userNotificationEventType,
+                      userName:
+                        User.getName()?.toString() ||
+                        User.getEmail()?.toString(),
+                    })
+                  : null
+              }
+              className={ON_CALL_LOG_DIALOG_LINE_CLASS_NAME}
+              dataTestId="user-on-call-log-status-message"
+            />
+          }
           submitButtonText={"Close"}
           onSubmit={async () => {
             setShowViewStatusMessageModal(false);

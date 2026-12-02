@@ -131,6 +131,11 @@ const accessControlFor: AccessControlForFunction = (
   return model.getColumnAccessControlForAllColumns()[column];
 };
 
+/*
+ * The SLO lists below end with SLOs' levels (#10289), which follow the
+ * project-wide roles on SLOs' records: SLO Admin where Project Admin is, and
+ * every level where Viewer is.
+ */
 describe("SLO overhaul models are registered and routable", () => {
   test.each([
     ["ServiceLevelObjectiveMonitorRule", ServiceLevelObjectiveMonitorRule],
@@ -230,7 +235,6 @@ describe("ServiceLevelObjectiveMonitorRule", () => {
       "monitorNamePattern",
       "monitorDescriptionPattern",
       "createdByUserId",
-      "deletedByUserId",
     ]) {
       expect(columns).toContain(column);
     }
@@ -247,11 +251,12 @@ describe("ServiceLevelObjectiveMonitorRule", () => {
     ]);
   });
 
-  test("gates CRUD on its own granular permissions plus the project admins", () => {
+  test("gates CRUD on its own granular permissions plus the Project Admins", () => {
     expect(model.getCreatePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateServiceLevelObjectiveMonitorRule,
+      Permission.SloAdmin,
     ]);
     expect(model.getReadPermissions()).toEqual([
       Permission.ProjectOwner,
@@ -259,16 +264,21 @@ describe("ServiceLevelObjectiveMonitorRule", () => {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadServiceLevelObjectiveMonitorRule,
+      Permission.SloAdmin,
+      Permission.SloMember,
+      Permission.SloViewer,
     ]);
     expect(model.getUpdatePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditServiceLevelObjectiveMonitorRule,
+      Permission.SloAdmin,
     ]);
     expect(model.getDeletePermissions()).toEqual([
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.DeleteServiceLevelObjectiveMonitorRule,
+      Permission.SloAdmin,
     ]);
   });
 
@@ -446,6 +456,13 @@ describe("ServiceLevelObjectiveFeed", () => {
         "OwnerTeamRemoved",
         "LabelRuleExecuted",
         "OwnerRuleExecuted",
+        "ErrorBudgetPolicyTierChanged",
+        "ErrorBudgetPolicyAlertRaised",
+        "ErrorBudgetPolicyAlertResolved",
+        "ErrorBudgetPolicyIncidentDeclared",
+        "ErrorBudgetPolicyIncidentResolved",
+        "ErrorBudgetPolicyDeploymentsFrozen",
+        "ErrorBudgetPolicyDeploymentsAllowed",
       ].sort(),
     );
 
@@ -474,6 +491,7 @@ describe("ServiceLevelObjective archive columns", () => {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateServiceLevelObjective,
+      Permission.SloAdmin,
     ]);
     expect(accessControl?.read).toContain(Permission.ReadServiceLevelObjective);
     expect(accessControl?.read).toContain(Permission.Viewer);
@@ -481,6 +499,7 @@ describe("ServiceLevelObjective archive columns", () => {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.EditServiceLevelObjective,
+      Permission.SloAdmin,
     ]);
   });
 
@@ -708,6 +727,7 @@ describe("ServiceLevelObjectiveBurnRateRule output options", () => {
           Permission.ProjectOwner,
           Permission.ProjectAdmin,
           Permission.CreateServiceLevelObjectiveBurnRateRule,
+          Permission.SloAdmin,
         ],
       });
       expect({ column, update: accessControl?.update }).toEqual({
@@ -716,6 +736,7 @@ describe("ServiceLevelObjectiveBurnRateRule output options", () => {
           Permission.ProjectOwner,
           Permission.ProjectAdmin,
           Permission.EditServiceLevelObjectiveBurnRateRule,
+          Permission.SloAdmin,
         ],
       });
       expect(accessControl?.read).toContain(
@@ -796,7 +817,6 @@ describe("SLO overhaul permissions", () => {
     Permission.DeleteServiceLevelObjectiveMonitorRule,
     Permission.CreateServiceLevelObjectiveFeed,
     Permission.ReadServiceLevelObjectiveFeed,
-    Permission.EditServiceLevelObjectiveFeed,
   ])(
     "%s is in the catalogue under SLO, so it can be granted",
     (permission: Permission) => {
@@ -809,6 +829,18 @@ describe("SLO overhaul permissions", () => {
       expect(props!.title.length).toBeGreaterThan(0);
     },
   );
+
+  test("EditServiceLevelObjectiveFeed is in the catalogue under SLO, but never granted: a feed's entries are never edited (#8275)", () => {
+    const props: PermissionProps | undefined = permissionPropsFor(
+      Permission.EditServiceLevelObjectiveFeed,
+    );
+
+    expect(props).toBeDefined();
+    expect(props!.group).toBe(PermissionGroup.SLO);
+    expect(props!.isAssignableToTenant).toBe(false);
+    expect(props!.isRolePermission).toBe(false);
+    expect(props!.title).toBe("Edit SLO Feed");
+  });
 
   test.each([
     "CreateServiceLevelObjectiveMonitorRule",

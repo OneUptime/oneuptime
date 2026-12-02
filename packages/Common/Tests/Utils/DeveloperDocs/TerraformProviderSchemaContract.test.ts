@@ -6,15 +6,18 @@ import TableColumnType from "../../../Types/Database/TableColumnType";
 import { JSONObject } from "../../../Types/JSON";
 import {
   getTerraformAttributes,
+  getTerraformDeleteChoiceAttributes,
   getTerraformModelOperations,
   getTerraformTypeName,
   isRequiredInTerraform,
   TerraformAttributeDescriptor,
+  TerraformDeleteChoiceAttribute,
   TerraformValueKind,
 } from "../../../Utils/DeveloperDocs/TerraformSchema";
 import { OpenAPIParser } from "../../../../../Scripts/TerraformProvider/Core/OpenAPIParser";
 import {
   TerraformAttribute,
+  TerraformDataSource,
   TerraformResource,
 } from "../../../../../Scripts/TerraformProvider/Core/Types";
 
@@ -67,11 +70,15 @@ const PROVIDER_TYPES_BY_KIND: Readonly<
  * "#ff0000"}). The provider keeps them as JSON strings it unwraps on read, and
  * configuration gives them as their plain value (`color = "#ff0000"`), which
  * is why the dashboard treats them as strings.
+ *
+ * A phone number's API value is a wrapper too, but the provider no longer
+ * keeps it as JSON: it is a string of its own (isPhone), sent as the number
+ * and compared as OneUptime keeps it, as written or as its digits (#7777).
+ * Configuration gives it as the plain number all the same.
  */
 const WRAPPER_COLUMN_TYPES: ReadonlyArray<TableColumnType> = [
   TableColumnType.Color,
   TableColumnType.Email,
-  TableColumnType.Phone,
   TableColumnType.Name,
   TableColumnType.Domain,
   TableColumnType.IP,
@@ -86,6 +93,7 @@ interface ProviderAttribute {
   default: unknown;
   isComplexObject: boolean;
   isDateTime: boolean;
+  isPhone: boolean;
   forceNew: boolean;
 }
 
@@ -96,10 +104,12 @@ interface MirroredAttribute {
   default: unknown;
   isComplexObject: boolean;
   isDateTime: boolean;
+  isPhone: boolean;
   forceNew: boolean;
 }
 
 let providerResources: Map<string, TerraformResource>;
+let providerDataSources: Map<string, TerraformDataSource>;
 
 beforeAll(() => {
   const parser: OpenAPIParser = new OpenAPIParser();
@@ -109,6 +119,12 @@ beforeAll(() => {
 
   for (const resource of parser.getResources()) {
     providerResources.set(`oneuptime_${resource.name}`, resource);
+  }
+
+  providerDataSources = new Map<string, TerraformDataSource>();
+
+  for (const dataSource of parser.getDataSources()) {
+    providerDataSources.set(`oneuptime_${dataSource.name}`, dataSource);
   }
 });
 
@@ -140,6 +156,7 @@ function providerAttributes(
           default: attribute.default ?? null,
           isComplexObject: Boolean(attribute.isComplexObject),
           isDateTime: Boolean(attribute.isDateTime),
+          isPhone: Boolean(attribute.isPhone),
           forceNew: Boolean(attribute.forceNew),
         };
       },
@@ -170,9 +187,27 @@ function mirroredAttributes(
         default: null,
         isComplexObject: false,
         isDateTime: false,
+        isPhone: false,
         forceNew: false,
       };
     });
+
+  // What the delete takes (workflows_run_as_on_delete): never sent but by it.
+  const deleteChoices: Array<MirroredAttribute> =
+    getTerraformDeleteChoiceAttributes(modelType).map(
+      (choice: TerraformDeleteChoiceAttribute): MirroredAttribute => {
+        return {
+          name: choice.attributeName,
+          type: "string",
+          required: false,
+          default: null,
+          isComplexObject: false,
+          isDateTime: false,
+          isPhone: false,
+          forceNew: false,
+        };
+      },
+    );
 
   return descriptors
     .map((descriptor: TerraformAttributeDescriptor): MirroredAttribute => {
@@ -196,11 +231,17 @@ function mirroredAttributes(
           descriptor.kind === TerraformValueKind.Json ||
           WRAPPER_COLUMN_TYPES.includes(descriptor.columnType),
         isDateTime: descriptor.kind === TerraformValueKind.DateTime,
+        isPhone: descriptor.columnType === TableColumnType.Phone,
+        // A value a create starts and OneUptime keeps replaces nothing (#9985).
         forceNew:
-          descriptor.inCreateSchema && !descriptor.inUpdateSchema && hasUpdate,
+          descriptor.inCreateSchema &&
+          !descriptor.inUpdateSchema &&
+          hasUpdate &&
+          !descriptor.startsAtCreate,
       };
     })
     .concat(personEmails)
+    .concat(deleteChoices)
     .sort((a: MirroredAttribute, b: MirroredAttribute): number => {
       return a.name.localeCompare(b.name);
     });
@@ -267,5 +308,62 @@ describe("the provider has no resource the dashboard does not know", () => {
       ]),
     );
     expect(checked.length).toBeGreaterThan(300);
+  });
+});
+
+/*
+ * A status page's subscriber notification template had the template's own
+ * name until #10664, and its tag says so (x-former-names). Named anew on
+ * screen, the link keeps its resource and the move of its state from the
+ * template's name - never an alias of it, which is the template's.
+ */
+describe("a resource whose model was renamed from another model's name", () => {
+  test("the link keeps its resource, moved from the template's name, and the template keeps its own", () => {
+    const link: TerraformResource | undefined = providerResources.get(
+      "oneuptime_status_page_subscriber_notification_template",
+    );
+    const template: TerraformResource | undefined = providerResources.get(
+      "oneuptime_subscriber_notification_template",
+    );
+
+    expect(link?.tableName).toBe(
+      "StatusPageSubscriberNotificationTemplateStatusPage",
+    );
+    expect(link?.movedFrom).toBe("subscriber_notification_template");
+    expect(link?.legacyName).toBeUndefined();
+
+    expect(template?.tableName).toBe(
+      "StatusPageSubscriberNotificationTemplate",
+    );
+    expect(template?.movedFrom).toBeUndefined();
+    expect(template?.legacyName).toBeUndefined();
+  });
+
+  test("no resource or data source is an alias of either name", () => {
+    const aliases: Array<string | undefined> = [
+      ...[...providerResources.values()].map(
+        (resource: TerraformResource): string | undefined => {
+          return resource.legacyName;
+        },
+      ),
+      ...[...providerDataSources.values()].map(
+        (dataSource: TerraformDataSource): string | undefined => {
+          return dataSource.legacyName;
+        },
+      ),
+    ];
+
+    expect(aliases).not.toContain("subscriber_notification_template");
+    expect(aliases).not.toContain(
+      "status_page_subscriber_notification_template",
+    );
+    expect(
+      providerDataSources.has(
+        "oneuptime_status_page_subscriber_notification_template",
+      ),
+    ).toBe(true);
+    expect(
+      providerDataSources.has("oneuptime_subscriber_notification_template"),
+    ).toBe(true);
   });
 });

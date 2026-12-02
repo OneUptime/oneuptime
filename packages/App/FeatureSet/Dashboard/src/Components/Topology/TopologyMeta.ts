@@ -1,5 +1,24 @@
 import EntityRelationshipType from "Common/Types/Telemetry/EntityRelationshipType";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import EntityType from "Common/Types/Telemetry/EntityType";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "Common/Types/Translator";
+import {
+  formatReaderFigure,
+  isEnglishDateLanguage,
+} from "Common/Types/DateLanguage";
+import {
+  formatDurationInUnit,
+  formatMilliseconds,
+} from "../../Utils/Milliseconds";
+
+// English: a caller with no translator.
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
 
 /*
  * Shared presentation metadata for the topology views: raw enum values
@@ -62,6 +81,8 @@ const META_BY_TYPE: Record<EntityType, EntityTypeMeta> = {
   },
   [EntityType.CephCluster]: { label: "Ceph Cluster", color: "#dc2626" },
   [EntityType.StorageArray]: { label: "Storage Array", color: "#ea580c" },
+  // XCP-ng in fuchsia, as its own pool topology draws it.
+  [EntityType.XcpNgPool]: { label: "XCP-ng Pool", color: "#a21caf" },
   [EntityType.DockerSwarmCluster]: {
     label: "Swarm Cluster",
     color: "#0e7490",
@@ -138,25 +159,65 @@ export function metaForEntityType(
   return META_BY_TYPE[entityType as EntityType] || DEFAULT_META;
 }
 
-const RELATIONSHIP_LABELS: Record<EntityRelationshipType, string> = {
-  [EntityRelationshipType.RunsOn]: "runs on",
-  [EntityRelationshipType.MemberOf]: "member of",
-  [EntityRelationshipType.HostedOn]: "hosted on",
-  [EntityRelationshipType.PartOf]: "part of",
-  [EntityRelationshipType.InstanceOf]: "instance of",
-  [EntityRelationshipType.DependsOn]: "depends on",
+/*
+ * A relationship as one sentence naming both ends, read the way the stored
+ * edge points: {{from}} is its source, {{to}} its target, whichever of them
+ * the drawer is about. The drawer used to glue "{{from}} " + t(verb) + "
+ * {{to}}" together: English word order in every language, and only "runs
+ * on" and "depends on" were keys at all, so "member of", "hosted on",
+ * "part of" and "instance of" read in English everywhere (#7326). Each
+ * sentence is a key of its own, which a language words with both ends
+ * where its grammar puts them.
+ */
+export const RELATIONSHIP_SENTENCES: Readonly<
+  Record<EntityRelationshipType, string>
+> = {
+  [EntityRelationshipType.RunsOn]: translationKey("{{from}} runs on {{to}}"),
+  [EntityRelationshipType.MemberOf]: translationKey(
+    "{{from}} is a member of {{to}}",
+  ),
+  [EntityRelationshipType.HostedOn]: translationKey(
+    "{{from}} is hosted on {{to}}",
+  ),
+  [EntityRelationshipType.PartOf]: translationKey("{{from}} is part of {{to}}"),
+  [EntityRelationshipType.InstanceOf]: translationKey(
+    "{{from}} is an instance of {{to}}",
+  ),
+  [EntityRelationshipType.DependsOn]: translationKey(
+    "{{from}} depends on {{to}}",
+  ),
 };
 
-export function labelForRelationship(
+// An edge with no type.
+export const RELATED_TO_RELATIONSHIP_SENTENCE: string = translationKey(
+  "{{from}} is related to {{to}}",
+);
+
+// A type's hyphens, and braces that could be read as a placeholder.
+const RELATIONSHIP_HYPHENS: RegExp = /-/g;
+const RELATIONSHIP_BRACES: RegExp = /[{}]/g;
+
+/**
+ * The sentence for an edge, with {{from}} and {{to}} for its two ends. A type
+ * this Dashboard does not know (a newer server's) reads as its raw words
+ * between the two ends: no key, so English, and never the hyphenated value.
+ */
+export function sentenceForRelationship(
   relationshipType: EntityRelationshipType | string | undefined,
 ): string {
   if (!relationshipType) {
-    return "related to";
+    return RELATED_TO_RELATIONSHIP_SENTENCE;
   }
-  return (
-    RELATIONSHIP_LABELS[relationshipType as EntityRelationshipType] ||
-    String(relationshipType)
-  );
+  const known: string | undefined =
+    RELATIONSHIP_SENTENCES[relationshipType as EntityRelationshipType];
+  if (known) {
+    return known;
+  }
+  const words: string = String(relationshipType)
+    .replace(RELATIONSHIP_HYPHENS, " ")
+    .replace(RELATIONSHIP_BRACES, "")
+    .trim();
+  return words ? `{{from}} ${words} {{to}}` : RELATED_TO_RELATIONSHIP_SENTENCE;
 }
 
 /*
@@ -196,39 +257,85 @@ export const HEALTH_COLORS: Record<TrafficHealth, string> = {
   unknown: "#94a3b8",
 };
 
+/*
+ * A RATE OF CALLS AND A SHARE OF ERRORS, IN THE READER'S LANGUAGE (#7725).
+ *
+ * The service map's cards, its connections and its list wrote "600/min"
+ * and "10.0%" in Latin digits with an English unit, beside a Persian card's
+ * "۱۲ پاد" and a German one's "Fehler". Handed the reader's translator,
+ * each is written the way the reader's language writes figures - "600/Min.",
+ * "۶۰۰/دقیقه", "10,0 %", "۱۰٫۰٪", Latin digits in Arabic - and the rate's
+ * unit is a sentence of the locale ("{{rate}}/min"). English reads exactly
+ * as it always did ("1.2k/min", "45/min", "0.4/min", "10.0%", "<0.1%"), and
+ * so does every caller that hands no translator.
+ */
+const CALLS: PluralTemplate = {
+  one: "{{count}} call",
+  other: "{{count}} calls",
+};
+
+export const CALL_RATE_PER_MINUTE: string = translationKey("{{rate}}/min");
+
+// A per-minute figure as `language` writes it; English shortens thousands.
+function writePerMinute(perMinute: number, language: string): string {
+  if (isEnglishDateLanguage(language)) {
+    if (perMinute >= 1000) {
+      return `${(perMinute / 1000).toFixed(1)}k`;
+    }
+    if (perMinute >= 10) {
+      return `${Math.round(perMinute)}`;
+    }
+    return perMinute.toFixed(1);
+  }
+  // Every digit of a large rate, grouped the reader's way: "12.345", "۱۲٬۳۴۵".
+  return perMinute >= 10
+    ? formatReaderFigure(Math.round(perMinute), { decimals: 0, language })
+    : formatReaderFigure(perMinute, { decimals: 1, language });
+}
+
 /** "1.2k/min", "45/min", "0.4/min" — human call-rate over a window. */
 export function formatCallRate(
   callCount: number,
   windowSeconds: number,
+  translator?: Translator | undefined,
 ): string {
+  if (!translator) {
+    if (windowSeconds <= 0) {
+      return `${callCount} calls`;
+    }
+    return `${writePerMinute((callCount / windowSeconds) * 60, "en")}/min`;
+  }
   if (windowSeconds <= 0) {
-    return `${callCount} calls`;
+    return translator.translatePlural(CALLS, callCount);
   }
-  const perMinute: number = (callCount / windowSeconds) * 60;
-  if (perMinute >= 1000) {
-    return `${(perMinute / 1000).toFixed(1)}k/min`;
-  }
-  if (perMinute >= 10) {
-    return `${Math.round(perMinute)}/min`;
-  }
-  return `${perMinute.toFixed(1)}/min`;
+  return translator.translateTemplate(CALL_RATE_PER_MINUTE, {
+    rate: writePerMinute((callCount / windowSeconds) * 60, translator.language),
+  });
 }
 
+/** "10.0%", "<0.1%", "0%"; "—" when there are no calls to divide. */
 export function formatErrorRate(
   callCount: number | undefined,
   errorCount: number | undefined,
+  translator?: Translator | undefined,
 ): string {
   if (!callCount || callCount <= 0) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   const percent: number = ((errorCount || 0) / callCount) * 100;
+  // Without a translator, as English writes it whatever the page's language.
+  const language: string = translator?.language || "en";
   if (percent === 0) {
-    return "0%";
+    return formatReaderFigure(0, { decimals: 0, isPercent: true, language });
   }
   if (percent < 0.1) {
-    return "<0.1%";
+    return `<${formatReaderFigure(0.1, { decimals: 1, isPercent: true, language })}`;
   }
-  return `${percent.toFixed(1)}%`;
+  return formatReaderFigure(percent, {
+    decimals: 1,
+    isPercent: true,
+    language,
+  });
 }
 
 /** Edge stroke width scaled by call volume (log so heavy edges stay sane). */
@@ -239,12 +346,28 @@ export function edgeWidthForCalls(callCount: number | undefined): number {
   return Math.min(6, 1.5 + Math.log10(callCount + 1) * 1.2);
 }
 
-export function formatDurationMs(avgDurationMs: number | undefined): string {
+/*
+ * A call's average duration: "1.25s" from a second up, and under it the
+ * reader's milliseconds ("42 ms", "۴۲ میلی‌ثانیه"; issue #7418) - from a
+ * second up their seconds too ("1,25 Sek.", "۱٫۲۵ ثانیه"). On a card, in a
+ * drawer and on the edge's latency chart alike, whose value axis writes a
+ * figure as the drawer beside it does (#8349). Without a translator it
+ * writes English.
+ */
+export function formatDurationMs(
+  avgDurationMs: number | undefined,
+  translator: Translator = ENGLISH,
+): string {
   if (avgDurationMs === undefined || avgDurationMs === null) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (avgDurationMs >= 1000) {
-    return `${(avgDurationMs / 1000).toFixed(2)}s`;
+    return formatDurationInUnit(translator, avgDurationMs / 1000, "second", {
+      decimals: 2,
+      english: `${(avgDurationMs / 1000).toFixed(2)}s`,
+    });
   }
-  return `${Math.round(avgDurationMs)}ms`;
+  return formatMilliseconds(translator, avgDurationMs, {
+    maximumFractionDigits: 0,
+  });
 }

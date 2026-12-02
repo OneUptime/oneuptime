@@ -1,7 +1,8 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import RangeStartAndEndDateTime from "../../../../Types/Time/RangeStartAndEndDateTime";
-import TimeRangePickerDropdown from "../../Date/TimeRangePickerDropdown";
-import ResetTimeRangeZoomButton from "../../Charts/TimeRangeZoom/ResetTimeRangeZoomButton";
+import TelemetryTimeRangePicker, {
+  TIME_RANGE_DROPDOWN_WIDTH_IN_PX,
+} from "../../TelemetryViewer/components/TelemetryTimeRangePicker";
 
 export interface LogTimeRangePickerProps {
   value: RangeStartAndEndDateTime;
@@ -15,30 +16,26 @@ export interface LogTimeRangePickerProps {
 }
 
 // Matches the Tailwind `w-72` on the rendered dropdown (18rem).
-export const LOG_TIME_RANGE_DROPDOWN_WIDTH_IN_PX: number = 288;
+export const LOG_TIME_RANGE_DROPDOWN_WIDTH_IN_PX: number =
+  TIME_RANGE_DROPDOWN_WIDTH_IN_PX;
 
 export const LOG_TIME_RANGE_PICKER_TEST_ID_PREFIX: string =
   "log-time-range-picker";
 
+/*
+ * Shares TelemetryViewer's TelemetryTimeRangePicker (#11684) while preserving
+ * the log-time-range-picker test ID prefix for existing callers and tests.
+ */
 const LogTimeRangePicker: FunctionComponent<LogTimeRangePickerProps> = (
   props: LogTimeRangePickerProps,
 ): ReactElement => {
-  /*
-   * Once a drag on the log volume or analytics chart has zoomed the viewer,
-   * the picker only reads "Custom". The reset button beside it is the way
-   * back for anyone who does not know to double-click a chart, and the only
-   * one for keyboard users. It renders nothing unless the viewer is zoomed.
-   */
   return (
-    <div className="inline-flex items-center gap-1.5">
-      <TimeRangePickerDropdown
-        value={props.value}
-        onChange={props.onChange}
-        dataTestIdPrefix={LOG_TIME_RANGE_PICKER_TEST_ID_PREFIX}
-        dropdownWidthInPx={LOG_TIME_RANGE_DROPDOWN_WIDTH_IN_PX}
-      />
-      {props.showResetZoom === false ? null : <ResetTimeRangeZoomButton />}
-    </div>
+    <TelemetryTimeRangePicker
+      value={props.value}
+      onChange={props.onChange}
+      showResetZoom={props.showResetZoom}
+      dataTestIdPrefix={LOG_TIME_RANGE_PICKER_TEST_ID_PREFIX}
+    />
   );
 };
 

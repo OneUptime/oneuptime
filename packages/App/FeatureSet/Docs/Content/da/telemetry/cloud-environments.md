@@ -4,6 +4,8 @@ Et **Cloud-miljø** er stedet, hvor dine containere kører på en administreret 
 
 Miljøer vises i App-platforme, et produkt for sig: **App-platforme → Oversigt** grupperer dem efter platform og viser dem, der er blevet stille, først, **App-platforme → Alle apps** viser hver app, der kører i dem, og **App-platforme → Alle miljøer** viser dem alle. Ressourcerne i dine cloudkonti, såsom virtuelle maskiner, buckets og administrerede databaser, findes i Cloud: se [Cloud-ressourcer](/docs/telemetry/cloud-resources).
 
+Vil du se et cloudkontos miljøer eller apps, så filtrer **Alle miljøer** eller **Alle apps** med filterchippen **Cloud-konto**: Den viser hver konto, miljøerne ligger i, under sin cloud, og beholder de konti, du vælger, eller alle de andre. På **Cloud → Oversigt** tæller kortet **App-platforme** miljøerne og apps i dine forbundne cloudkonti, og hvert tal åbner sin liste med chippen allerede sat til de konti. Fjern chippen for at se hele listen.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Opgaver på Fargate eller EC2, med CPU og hukommelse pr. opgave.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Tjenester og jobs, også vist som serverløse funktioner.
@@ -32,6 +34,7 @@ flowchart TB
 - **Miljøet samler det hele.** Hver workload med samme platform, konto og region havner i ét miljø. Tjenesterne beholder deres egne rækker under **Tjenester**.
 - **Hver kørende opgave er en instans.** Miljøets fane **Instanser** viser de kørende opgaver, instanser eller replikaer, med live CPU og hukommelse, hvor platformen kan levere dem.
 - **Hver tjeneste er en app.** En ECS-service, en Cloud Run-tjeneste eller en Container App er en app i sit miljø, og OneUptime gemmer de revisioner, den kører: se [Apps og udrulninger](#apps-og-udrulninger).
+- **Streamede CloudWatch-logge tæller også.** En AWS-konto, der [streamer sine CloudWatch-logge](/docs/telemetry/cloud-streaming), lægger loggene fra sine App Runner-tjenester, Elastic Beanstalk-miljøer samt ECS-opgaver og -klynger på fanen **Protokoller** i deres miljø, og miljøet dukker op med dem, hvis ingen app har rapporteret til det endnu. De laver ingen app: en app navngives efter sin egen telemetri.
 
 ## Før du begynder
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | ressourcedetektor | `faas.instance` | [Andre cloud-platforme](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | ressourcedetektor | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | sat i hånden | `host.name` | [Andre cloud-platforme](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | ressourcedetektor | `host.id` | [Andre cloud-platforme](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | ressourcedetektor | `azure.app_service.instance.id` | [Andre cloud-platforme](/docs/telemetry/cloud-other-platforms) |
 
 - **Ressourcedetektor:** en OpenTelemetry-ressourcedetektor, i SDK'et eller i Collectorens processor `resourcedetection`, sætter attributterne `cloud.*` for dig.
 - **Sat i hånden:** der findes ingen detektor, så du sætter attributterne i `OTEL_RESOURCE_ATTRIBUTES`. Platformens side viser den præcise linje.
-- **Azure-detektorerne ved mindre.** Container Apps-detektorerne kender hverken regionen eller abonnementet, og App Service-detektorerne kender ikke abonnementet: sæt selv det, der mangler.
+- **Azure-detektorerne ved mindre.** Container Apps-detektorerne kender hverken regionen eller abonnementet, og App Service-detektorerne til Node.js og .NET kender ikke abonnementet (Collectorens gør): sæt selv det, der mangler.
 - **Azure-stavemåder med punktum virker.** Azure-detektorerne til Node.js og .NET skriver `azure.container_apps` og `azure.app_service`. OneUptime omskriver dem til værdierne med understregning ovenfor, når de modtages.
 
 ## Sådan identificerer OneUptime et miljø
@@ -85,10 +88,11 @@ Inden for et miljø får hver kørende opgave, instans eller replika én række 
 2. `aws.ecs.task.arn` (forkortet til opgave-ID'et)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 Platformens egen identitet kommer først med vilje. En sidecar-collector og applikationens SDK ser den begge, og den overlever genstarter. Et SDK finder som regel på et nyt `service.instance.id` for hver proces (Node.js-SDK'et gør det som standard), så hvis det var nøglen først, ville én ECS-opgave blive delt i to rækker. `service.instance.id` bruges, når platformen ikke selv sætter en identitet. Kolonnen **Instansidentitet** i [Understøttede platforme](#understøttede-platforme) nævner den attribut, en typisk opsætning bruger på hver platform.
 
@@ -98,7 +102,7 @@ Indtagelsen opretter miljøer for dig, så der er intet at indtaste. Åbn **App-
 
 ## Apps og udrulninger
 
-Hver tjeneste, et miljø kører, er en app i det, navngivet sådan som platformens konsol navngiver den. **App-platforme → Alle apps** viser hver app med den revision, den kører, og dens anmodninger, fejlrate og p95-latens den seneste time, og et miljøs fane **Apps** viser dets egne.
+Hver tjeneste, et miljø kører, er en app i det, navngivet sådan som platformens konsol navngiver den. **App-platforme → Alle apps** viser hver app med den revision, den kører, og dens anmodninger, fejlrate og p95-latens den seneste time, og et miljøs fane **Apps** viser dets egne. En App Service-app, der ikke sender spor, viser dér i stedet sitets tal fra Azure Monitor: de anmodninger, Azure talte, andelen besvaret med en 5xx-status og den gennemsnitlige svartid. Det samme gør en app på Container Apps, Cloud Run, App Engine eller App Runner, med de tal, dens cloud måler; en ECS-apps anmodninger kommer kun fra dens spor.
 
 | Platform | App | Holdt adskilt af | Revision |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ Den første attribut, telemetrien bærer, navngiver appen, så en app på en pla
 - **Begge er ændringer.** Hver er en stiplet linje i appens og miljøets grafer, en linje i miljøets **Feed** og en [ændringshændelse](/docs/telemetry/change-events), som OneUptime AI læser, når den undersøger en hændelse i miljøet. **Seneste udrulninger** under **App-platforme → Oversigt** viser de nyeste.
 - **Der registreres højst 12 nye revisioner af en app i timen.** En `service.version`, der ændrer sig med hvert build, ville ellers være en udrulning i minuttet.
 
-En apps side har en **Oversigt** med dens anmodninger, fejl, latens, instanser og de revisioner, der kører nu, en fane **Revisioner** med hver revisions tal og fanerne **Instanser**, **Protokoller** og **Spor**, filtreret til appen. **Opsæt advarsler** åbner de anbefalede monitorer for appens tjeneste under **Tjenester**.
+En apps side har en **Oversigt** med dens anmodninger, fejl, latens, instanser og de revisioner, der kører nu, en fane **Revisioner** med hver revisions tal, fanerne **Instanser**, **Protokoller** og **Spor**, filtreret til appen, og en fane **Anbefalinger** med de monitorer, OneUptime anbefaler til den: mislykkede handlinger, fejlbølger, trafik, der stopper, og langsomme anmodninger, læst fra appens egne spans og dens `http.server.request.duration`, hver knyttet til appens miljø. **Opsæt advarsler** åbner den; for en app, hvis navn er for langt til at filtrere dens telemetri efter, åbner den i stedet de anbefalede monitorer for appens tjeneste under **Tjenester**.
+
+Et tal, appen aldrig har sendt, vises ikke som 0. Felterne for anmodninger, fejlrate og latens for en app, der ikke har sendt spor, viser **Ingen spor modtaget**, og feltet **Instanser** for en kørende app, hvis telemetri ikke nævner nogen instans, viser **Ikke rapporteret**. Indtil appen sender spor, logs, en instans og en version, åbner dens **Oversigt** med et **Opsætningstjek**: en række for hver slags telemetri, **Modtaget**, **Ikke modtaget** eller **Kræver opsætning**, og hvad der skal tilføjes.
 
 En app, der ikke sender noget i 30 dage, fjernes med sine revisioner, og det samme gør en revision, som ingen instans rapporterer i 30 dage, medmindre appen stadig kører den. På en selvhostet OneUptime sætter `CLOUD_APP_RETENTION_DAYS` de 30.
 

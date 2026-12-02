@@ -3,7 +3,18 @@ import { boldSpans, escapeRegExp } from "./DocsTranslationChecks";
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import WorkspaceProjectAuthToken from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
+import ServerTwilioEnvironment, {
+  SERVER_TWILIO_CALL_VOICE_VARIABLE,
+  SERVER_TWILIO_ENVIRONMENT_VARIABLES,
+  SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
+  SERVER_TWILIO_USED_FOR_VALUES,
+  ServerTwilioEnvironmentVariable,
+} from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
+import { CALL_VOICE_VALUES } from "Common/Types/Call/CallVoice";
+import TwilioConfigDefaults, {
+  TwilioConfigDefaultFlags,
+} from "Common/Types/CallAndSMS/TwilioConfigDefaults";
 import TwilioConfigUses, {
   DEFAULT_TWILIO_CONFIG_USE,
   PRIMARY_PHONE_NUMBER_TITLE,
@@ -18,12 +29,16 @@ import {
   TwilioMessageKind,
   getNoTwilioAccountMessage,
 } from "Common/Utils/Project/TwilioAccount";
+import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
+import logger from "Common/Server/Utils/Logger";
+import ResponseUtil from "Common/Server/Utils/Response";
 import { LEGACY_SLACK_COMMANDS } from "Common/Server/Utils/Workspace/Slack/SlackCommandParser";
 import WorkspaceCommands from "Common/Server/Utils/Workspace/WorkspaceCommands";
 import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "Common/Types/AnalyticsDatabase/RetentionTtl";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { getTableColumns } from "Common/Types/Database/TableColumn";
 import Domain from "Common/Types/Domain";
+import NotFoundException from "Common/Types/Exception/NotFoundException";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -35,13 +50,21 @@ import MicrosoftTeamsCloudUtil, {
   MicrosoftTeamsCloud,
   MicrosoftTeamsCloudHosts,
 } from "Common/Types/Workspace/MicrosoftTeamsCloud";
-import { describe, expect, it } from "@jest/globals";
+import {
+  ConnectionShares,
+  computeConnectionShares,
+} from "Common/Server/Utils/Database/ConnectionShares";
+import { aggregateProbeScheduling } from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import { describe, expect, it, jest } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import {
   SMS_NUMBER_HINT,
   TWILIO_FROM_NUMBER_CANNOT_SEND_SMS_CODE,
 } from "../../../FeatureSet/Notification/Utils/TwilioSendError";
+import TwilioConfigDefaultCopy, {
+  getSetDefaultTitle,
+} from "../../../FeatureSet/Dashboard/src/Components/CallSMS/TwilioConfigDefaultCopy";
 import TwilioConfigUseCopy, {
   TwilioConfigUseOption,
   getTwilioConfigUseOptions,
@@ -101,6 +124,7 @@ const SOURCES: Record<string, string> = {
   configure: "Scripts/Install/configure.sh",
   mergeEnvTemplate: "Scripts/Install/MergeEnvTemplate.js",
   installModules: "Scripts/Dev/install-node-modules.sh",
+  lintByProject: "Scripts/Lint/LintByProject.js",
   devCompose: "Scripts/Dev/docker-compose.dev.yml",
   baseCompose: "docker-compose.base.yml",
   compose: "docker-compose.yml",
@@ -123,7 +147,6 @@ const SOURCES: Record<string, string> = {
     "packages/App/FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain.ts",
   environmentConfig: `${COMMON_SERVER}/EnvironmentConfig.ts`,
   userService: `${COMMON_SERVER}/Services/UserService.ts`,
-  response: `${COMMON_SERVER}/Utils/Response.ts`,
   startServer: `${COMMON_SERVER}/Utils/StartServer.ts`,
   serviceRoute: "packages/Common/ServiceRoute.ts",
   accountsApiPaths: "packages/App/FeatureSet/Accounts/src/Utils/ApiPaths.ts",
@@ -131,6 +154,9 @@ const SOURCES: Record<string, string> = {
   postgresDataSource: `${COMMON_SERVER}/Infrastructure/Postgres/DataSourceOptions.ts`,
   chartValues: `${CHART}/values.yaml`,
   chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
+  chartApp: `${CHART}/templates/app.yaml`,
+  chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
   logModel: "packages/Common/Models/AnalyticsModels/Log.ts",
@@ -145,6 +171,7 @@ const SOURCES: Record<string, string> = {
   slackApi: `${COMMON_SERVER}/API/SlackAPI.ts`,
   slackAuthorization: `${COMMON_SERVER}/Middleware/SlackAuthorization.ts`,
   slackManifest: `${COMMON_SERVER}/Utils/Workspace/Slack/app-manifest.json`,
+  slackOrganization: `${COMMON_SERVER}/Utils/Workspace/Slack/SlackOrganization.ts`,
   slackIntegration: `${DASHBOARD}/Components/Slack/SlackIntegration.tsx`,
   slackDocumentation: `${DASHBOARD}/Components/Slack/SlackIntegrationDocumentation.tsx`,
   teamsApi: `${COMMON_SERVER}/API/MicrosoftTeamsAPI.ts`,
@@ -159,10 +186,13 @@ const SOURCES: Record<string, string> = {
   teamsChatsCard: `${DASHBOARD}/Components/MicrosoftTeams/MicrosoftTeamsChatsCard.tsx`,
   twilioMigration:
     "packages/App/FeatureSet/Workers/DataMigrations/UpdateGlobalCongfigFromEnv.ts",
+  twilioHttpClient: `${NOTIFICATION}/Utils/TwilioHttpClient.ts`,
   notificationIndex: `${NOTIFICATION}/Index.ts`,
   smsApi: `${NOTIFICATION}/API/SMS.ts`,
+  callApi: `${NOTIFICATION}/API/Call.ts`,
   incomingCallApi: `${NOTIFICATION}/API/IncomingCall.ts`,
   callTimelineApi: `${COMMON_SERVER}/API/UserOnCallLogTimelineAPI.ts`,
+  twilioWebhookSignature: `${COMMON_SERVER}/Utils/TwilioWebhookSignature.ts`,
   callTimelineModel:
     "packages/Common/Models/DatabaseModels/UserOnCallLogTimeline.ts",
   callSmsConfigTable: `${DASHBOARD}/Components/CallSMS/CallSMSConfigTable.tsx`,
@@ -173,6 +203,7 @@ const SOURCES: Record<string, string> = {
   adminSettingsSideMenu: `${ADMIN_DASHBOARD}/Pages/Settings/SideMenu.tsx`,
   adminAuthentication: `${ADMIN_DASHBOARD}/Pages/Settings/Authentication/Index.tsx`,
   adminProbes: `${ADMIN_DASHBOARD}/Pages/Settings/Probes/Index.tsx`,
+  adminGlobalProbeStatus: `${ADMIN_DASHBOARD}/Components/Probe/GlobalProbeStatus.tsx`,
   adminCallSms: `${ADMIN_DASHBOARD}/Pages/Settings/CallSMS/Index.tsx`,
   githubApi: `${COMMON_SERVER}/API/GitHubAPI.ts`,
   githubUtil: `${COMMON_SERVER}/Utils/CodeRepository/GitHub/GitHub.ts`,
@@ -226,6 +257,10 @@ const followIngressScript: {
     url: string | null;
   };
   describeMoved: (moved: Array<string>, url: string) => string;
+  ingressUrlOf: (value: string) => { url: string; port: number } | null;
+  ingressRequestOf: (
+    value: string,
+  ) => { url: string; host: string; port: number } | null;
 } = require(path.join(REPO_DIR, "Scripts", "Install", "FollowIngressPort.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
@@ -342,6 +377,47 @@ function readSource(key: string): string {
   expect({ key, known: Boolean(relativePath) }).toEqual({ key, known: true });
 
   return fs.readFileSync(path.join(REPO_DIR, relativePath as string), "utf8");
+}
+
+// What an error answer sent: its status and its body, as the route handed them over.
+interface SentAnswer {
+  status: number | null;
+  body: unknown;
+}
+
+/*
+ * An error answered as the server's catch-all answers it
+ * (Response.sendErrorResponse), drawn into a response that keeps what it
+ * was sent. The log line it writes is left out of the test's output.
+ */
+function sendErrorAnswer(error: NotFoundException): SentAnswer {
+  const answer: SentAnswer = { status: null, body: undefined };
+  const response: ExpressResponse = {
+    status: (code: number): ExpressResponse => {
+      answer.status = code;
+      return response;
+    },
+    send: (body: unknown): ExpressResponse => {
+      answer.body = body;
+      return response;
+    },
+  } as unknown as ExpressResponse;
+
+  const logged: ReturnType<typeof jest.spyOn> = jest
+    .spyOn(logger, "error")
+    .mockImplementation((): void => {});
+
+  try {
+    ResponseUtil.sendErrorResponse(
+      { headers: {}, socket: {} } as unknown as ExpressRequest,
+      response,
+      error,
+    );
+  } finally {
+    logged.mockRestore();
+  }
+
+  return answer;
 }
 
 function sourceExists(relativePath: string): boolean {
@@ -586,6 +662,19 @@ function valueAt(root: unknown, dottedPath: string): unknown {
   }
 
   return node;
+}
+
+// The dotted path of every value a parsed YAML document sets.
+function leafPaths(node: unknown, prefix: string = ""): Array<string> {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    return prefix ? [prefix] : [];
+  }
+
+  return Object.entries(node as Record<string, unknown>).flatMap(
+    ([key, child]: [string, unknown]): Array<string> => {
+      return leafPaths(child, prefix ? `${prefix}.${key}` : key);
+    },
+  );
 }
 
 // A step of a GitHub Actions job, as far as the Node.js check reads it.
@@ -1071,9 +1160,10 @@ describe("Local Development, against the scripts it runs", () => {
         }
       )["service"],
     ).toBe("ingress");
+    // Ports 80 and 443 even where config.env leaves them empty (#10170).
     expect(ingress["ports"]).toEqual([
-      "${ONEUPTIME_HTTP_PORT}:7849",
-      "${STATUS_PAGE_HTTPS_PORT}:7850",
+      "${ONEUPTIME_HTTP_PORT:-80}:7849",
+      "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
     ]);
     expect(config.get("ONEUPTIME_HTTP_PORT")).toBe("80");
     expect(config.get("STATUS_PAGE_HTTPS_PORT")).toBe("443");
@@ -1137,12 +1227,36 @@ describe("Local Development, against the scripts it runs", () => {
 
     for (const script of ["lint", "fix-lint"]) {
       expect(scripts[script]).toContain("node ./Scripts/Lint/LintByProject.js");
+      expect(scripts[script]).not.toContain("--changed");
     }
 
     expect(page).toContain(
       "Avoid `npm run lint` and `npm run fix-lint`: they lint the whole repository.",
     );
-    expect(page).toContain("npx eslint --fix packages/App/path/to/File.ts");
+  });
+
+  it("fix-lint:changed lints and fixes what the branch changed since origin/main, one ESLint process per project, as the page says", () => {
+    const scripts: Record<string, string> = scriptsOf("rootPackage");
+    const lintByProject: string = readSource("lintByProject");
+
+    // One `npx eslint` over several packages' files ran out of memory (#6848).
+    expect(scripts["fix-lint:changed"]).toContain(
+      "node ./Scripts/Lint/LintByProject.js --changed --fix",
+    );
+    expect(lintByProject).toContain('const DEFAULT_BASE = "origin/main";');
+    expect(page).toContain("```bash\nnpm run fix-lint:changed\n```");
+    expect(page).toContain(
+      "It takes every file that differs from `origin/main`, committed or not, and runs ESLint once for each TypeScript project they belong to",
+    );
+
+    // Paths after --: the files of your choice, grouped the same way.
+    expect(lintByProject).toContain(
+      "node Scripts/Lint/LintByProject.js [eslint options...] -- <path>...",
+    );
+    expect(page).toContain(
+      "```bash\nnode Scripts/Lint/LintByProject.js --fix -- packages/App/path/to/File.ts\n```",
+    );
+    expect(page).not.toContain("npx eslint --fix");
   });
 
   it("a PostgreSQL migration is generated into the folder the page names, and runs once Index.ts lists it", () => {
@@ -1336,12 +1450,14 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
   });
 
-  it("probe-1 runs by default, and probe-2 only when asked for", () => {
+  it("probe-1 runs by default; probe-2 is only in the base file, for an override that adds it", () => {
     expect(composeServices("compose")["probe-1"]).toBeDefined();
     expect(composeServices("compose")["probe-2"]).toBeUndefined();
     expect(composeServices("baseCompose")["probe-2"]).toBeDefined();
+    // run-probes named probe-2 too, which the stock compose file does not define (#6826).
+    expect(scriptsOf("rootPackage")["run-probes"]).toMatch(/-d probe-1$/);
     expect(scriptsOf("rootPackage")["run-probes"]).toContain(
-      "docker compose up --remove-orphans -d probe-1 probe-2",
+      "docker compose up --remove-orphans -d probe-1",
     );
     expect(page).toContain("(`probe-1` runs by default)");
   });
@@ -1403,6 +1519,17 @@ describe("Docker Compose, against the compose files and scripts", () => {
         expect(inlineCodes(row[3] as string)).toContain("127.0.0.1");
       }
 
+      if (unwrap(row[1] as string) === "ingress") {
+        // The row's port even where config.env leaves the setting empty (#10170).
+        expect(
+          (base["ingress"]?.["ports"] as Array<string>).filter(
+            (entry: string): boolean => {
+              return entry.startsWith(`\${${settings[0]}:-${row[0]}}:`);
+            },
+          ),
+        ).toHaveLength(1);
+      }
+
       expect({
         port: row[0],
         setting: config.get(settings[0] as string),
@@ -1410,8 +1537,8 @@ describe("Docker Compose, against the compose files and scripts", () => {
     }
 
     expect(base["ingress"]?.["ports"]).toEqual([
-      "${ONEUPTIME_HTTP_PORT}:7849",
-      "${STATUS_PAGE_HTTPS_PORT}:7850",
+      "${ONEUPTIME_HTTP_PORT:-80}:7849",
+      "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
     ]);
     expect(valueAt(base, "probe-1.environment.PORT")).toBe(
       "${GLOBAL_PROBE_1_PORT}",
@@ -1571,7 +1698,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(scripts["start"]).toContain(
       "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d",
     );
-    expect(scripts["start"]).toMatch(/&& npm run status-check$/);
+    // Then the doctor's quiet run (#6826).
+    expect(scripts["start"]).toMatch(
+      /&& npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
+    );
     expect(scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
     );
@@ -1586,8 +1716,15 @@ describe("Docker Compose, against the compose files and scripts", () => {
     const check: string = readSource("statusCheck");
 
     expect(check).toContain('HOST_TO_CHECK="${1-}"');
-    expect(check).toContain("HOST_TO_CHECK=$(ingress_address)");
-    expect(check).toContain("setting=$(read_setting ONEUPTIME_HTTP_PORT)");
+    // Under localhost, at the address the ingress is published on (#10024).
+    expect(check).toContain(
+      'HOST_TO_CHECK=$(with_port localhost "$INGRESS_PORT")',
+    );
+    expect(check).toContain(
+      'RESOLVE="localhost:${INGRESS_PORT}:${resolved_address}"',
+    );
+    // ONEUPTIME_HTTP_PORT, 80 when it names no port, as Compose publishes it.
+    expect(check).toContain("read_published ONEUPTIME_HTTP_PORT 80");
     expect(check).toContain('echo "🚀 OneUptime is up! 🚀"');
     expect(readSource("endpointStatus")).toContain("Maximum retries reached");
 
@@ -1596,13 +1733,74 @@ describe("Docker Compose, against the compose files and scripts", () => {
       ':::details npm start ends with "Maximum retries reached"',
     );
     expect(page).toContain(
-      "It checks the ingress on the port `ONEUPTIME_HTTP_PORT` sets.",
+      "It checks the ingress where `ONEUPTIME_HTTP_PORT` publishes it, address and port, such as `127.0.0.1:8080`, with the host name `localhost`, as a browser on the server would.",
     );
     expect(page).toContain(
-      "`npm start` checks OneUptime on its new port, `localhost:8080`, and ends with **OneUptime is up!**",
+      "`npm start` checks OneUptime where the ingress now listens, `127.0.0.1:8080`, and ends with **OneUptime is up!**",
     );
     // The proxy steps restart with npm start; nobody runs the check by hand.
     expect(page).not.toContain("bash Tests/Scripts/status-check.sh");
+  });
+
+  // #10169: and HOST over HTTPS, where the ingress serves it itself.
+  it("with PROVISION_SSL=true the status check also checks HOST over HTTPS where STATUS_PAGE_HTTPS_PORT publishes the ingress, as the page says", () => {
+    const check: string = readSource("statusCheck");
+
+    expect(page).toContain(
+      "With `PROVISION_SSL=true` it also checks `HOST` over HTTPS, where `STATUS_PAGE_HTTPS_PORT` publishes the ingress.",
+    );
+    expect(check).toContain(
+      'if [ "$(read_setting PROVISION_SSL)" = "true" ] && [ -n "$https_name" ]; then',
+    );
+    expect(check).toContain(
+      'https_name=$(https_name_of "$(read_setting HOST)")',
+    );
+    expect(check).toContain("read_published STATUS_PAGE_HTTPS_PORT 443");
+    expect(check).toContain(
+      'HTTPS_URL="https://$(with_port "$https_name" "$PUBLISHED_PORT" 443)/status/ready"',
+    );
+    expect(check).toContain(
+      'bash "$scriptDir/endpoint-status.sh" "App (HTTPS)" "$HTTPS_URL" "$HTTPS_RESOLVE" "$HTTPS_CHECKED_AT" STATUS_PAGE_HTTPS_PORT',
+    );
+  });
+
+  /*
+   * Behind a proxy of one's own, the ingress listens on 127.0.0.1 alone, and
+   * routes by host name (#10024): the page says what each caller sends it,
+   * and each sends that.
+   */
+  it("with the ingress on 127.0.0.1, each caller sends the host name the page says, one the ingress serves OneUptime under", () => {
+    const restartStep: string = page.slice(
+      page.indexOf("#### Restart OneUptime on the new ports"),
+      page.indexOf("#### Configure the proxy"),
+    );
+    const check: string = readSource("statusCheck");
+
+    expect(restartStep).toContain(
+      "The ingress routes requests by host name: only `HOST` and `localhost` reach the whole application, and any other name, the address `127.0.0.1` included, is treated as a status page domain.",
+    );
+    expect(restartStep).toContain(
+      "So your proxy passes on `HOST`, the name the browser asked for, the probe calls `http://localhost:8080`, and the check that ends `npm start`, like `npm run doctor`, connects to `127.0.0.1:8080` with the host name `localhost:8080`.",
+    );
+
+    // The ingress's primary server: localhost, ingress and HOST, nothing else.
+    expect(readSource("ingressConfig")).toContain(
+      "server_name localhost ingress ${HOST_SERVER_NAME};",
+    );
+
+    // The probe's URL, the doctor's request, and the check's.
+    expect(followIngressScript.ingressUrlOf("127.0.0.1:8080")?.url).toBe(
+      "http://localhost:8080",
+    );
+    expect(followIngressScript.ingressRequestOf("127.0.0.1:8080")).toEqual({
+      url: "http://127.0.0.1:8080",
+      host: "localhost:8080",
+      port: 8080,
+    });
+    expect(check).toContain('CURL_TARGET=(--resolve "$RESOLVE")');
+    expect(check).toContain(
+      '"${CURL_TARGET[@]}" "$HOST_TO_CHECK/status/ready"',
+    );
   });
 
   it("HTTPS settings ship as plain HTTP behind the ingress alone, and the proxy adds one hop", () => {
@@ -1640,12 +1838,15 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_HOUR",
     );
     expect(job).toContain("runOnStartup: true");
+    // 30 days of 24 hours, on a server in any zone (8876c082b44, #8473).
     expect(job).toMatch(
-      /addRemoveDays\(\s*OneUptimeDate\.getCurrentDate\(\),\s*30,\s*\)/,
+      /addRemoveDurationInDays\(\s*OneUptimeDate\.getCurrentDate\(\),\s*30,\s*\)/,
     );
     expect(job).toContain("if (!ProvisionSsl) {");
     expect(job).toContain("if (!Domain.isValidDomain(hostnameOnly)) {");
-    expect(job).toContain("logger.error(`${JOB_NAME}: failed to provision SSL");
+    expect(job).toMatch(
+      /logger\.error\(\s*`\$\{JOB_NAME\}: failed to provision SSL/,
+    );
     expect(Domain.isValidDomain("localhost")).toBe(false);
     expect(Domain.isValidDomain("203.0.113.10")).toBe(false);
     expect(Domain.isValidDomain("oneuptime.example.com")).toBe(true);
@@ -1673,18 +1874,45 @@ describe("Docker Compose, against the compose files and scripts", () => {
   it("the Nginx example keeps the limits of OneUptime's own ingress, and keeps MCP streams open", () => {
     const ingress: string = readSource("ingressConfig");
     const api: string = blockFrom(ingress, "location /api {", "\n    }\n");
+    const aiApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(ai-chat/',
+      "\n    }\n",
+    );
+    const customDomainApi: string = blockFrom(
+      ingress,
+      'location ~ "^/api/(status-page-domain|',
+      "\n    }\n",
+    );
     const mcp: string = blockFrom(ingress, "location /mcp {", "\n    }\n");
     const example: string = fencedBlocks(
       page,
       'nginx title="/etc/nginx/conf.d/oneuptime.conf"',
     )[0] as string;
 
+    expect({
+      limit: "client_max_body_size 50M;",
+      ingress: api.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      ingress: true,
+    });
+    expect({
+      limit: "client_max_body_size 50M;",
+      example: example.includes("client_max_body_size 50M;"),
+    }).toEqual({
+      limit: "client_max_body_size 50M;",
+      example: true,
+    });
+
     for (const limit of [
-      "client_max_body_size 50M;",
       "proxy_read_timeout 300s;",
       "proxy_send_timeout 300s;",
     ]) {
-      expect({ limit, ingress: api.includes(limit) }).toEqual({
+      expect({
+        limit,
+        ingress: aiApi.includes(limit) && customDomainApi.includes(limit),
+      }).toEqual({
         limit,
         ingress: true,
       });
@@ -1696,8 +1924,8 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
     for (const stream of [
       "proxy_buffering off;",
-      "proxy_read_timeout 86400s;",
-      "proxy_send_timeout 86400s;",
+      "proxy_read_timeout 120s;",
+      "proxy_send_timeout 120s;",
     ]) {
       expect(mcp).toContain(stream);
       expect(blockFrom(example, "location /mcp {", "}")).toContain(stream);
@@ -1707,12 +1935,18 @@ describe("Docker Compose, against the compose files and scripts", () => {
   it("the ingress serves the whole application only on HOST and localhost", () => {
     const ingress: string = readSource("ingressConfig");
 
-    // HOST without its port: nginx compares a server name with the Host minus its port.
+    /*
+     * HOST without its port: nginx compares a server name with the Host minus
+     * its port. Left out when HOST is localhost or ingress, named already.
+     */
     expect(ingress).toContain(
-      "server_name localhost ingress ${HOST_WITHOUT_PORT};",
+      "server_name localhost ingress ${HOST_SERVER_NAME};",
     );
     expect(readSource("ingressTemplates")).toContain(
-      'export HOST_WITHOUT_PORT="${HOST%%:*}"',
+      '*) export HOST_WITHOUT_PORT="${HOST%:*}" ;;',
+    );
+    expect(readSource("ingressTemplates")).toContain(
+      '*) export HOST_SERVER_NAME="${HOST_WITHOUT_PORT}" ;;',
     );
     expect(ingress).toContain("server_name  _; # All domains.");
     expect(page).toContain(
@@ -1745,7 +1979,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(
       blockFrom(
         ingress,
-        "server_name localhost ingress ${HOST_WITHOUT_PORT};",
+        "server_name localhost ingress ${HOST_SERVER_NAME};",
         "\n}\n",
       ),
     ).toContain("rewrite ^/identity(.*)$ /api/identity$1 break;");
@@ -1835,7 +2069,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
     }
   });
 
-  it("every container's log is capped at 1000 MB", () => {
+  it("every container's log is capped at 50 MB with 3 rotated files", () => {
     const base: Record<string, ComposeService> = composeServices("baseCompose");
 
     expect(Object.keys(base).length).toBeGreaterThan(8);
@@ -1844,33 +2078,59 @@ describe("Docker Compose, against the compose files and scripts", () => {
       expect({
         service,
         cap: valueAt(definition, "logging.options.max-size"),
-      }).toEqual({ service, cap: "1000m" });
+        maxFile: valueAt(definition, "logging.options.max-file"),
+      }).toEqual({ service, cap: "50m", maxFile: "3" });
     }
 
-    expect(page).toContain("each container's log is capped at 1000 MB");
+    expect(page).toContain(
+      "each container's log is capped at 50 MB (3 rotated files)",
+    );
   });
 
-  it("the backup reads config.env as text, asks for sudo and writes one file per day of the month", () => {
+  it("the backup reads config.env as text, runs docker without sudo, reuses DATABASE_PASSWORD when blank, and writes one file per day of the month", () => {
     const backup: string = readSource("backup");
     const config: Map<string, string> = configExample();
 
     expect(scriptsOf("rootPackage")["backup"]).toBe("bash backup.sh");
+    expect(scriptsOf("rootPackage")["restore"]).toBe("bash ./restore.sh");
     // config.env read as text, value by value (Scripts/Install/WithConfig.sh).
     expect(backup).toContain(
       'exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
     );
-    expect(backup).toContain("sudo docker run");
+    expect(backup).not.toContain("sudo docker run");
+    expect(backup).toContain("docker run --net=host --rm");
+    // One name a run, worked out once: a backup past midnight is reported under the name it wrote.
+    expect(backup).toContain('BACKUP_FILE_NAME="db-$(date +%d).backup"');
     expect(backup).toContain(
-      "--file=/var/lib/postgresql/data/db-$(date +%d).backup",
+      '--file="/var/lib/postgresql/data/$BACKUP_FILE_NAME"',
     );
-    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("/Backups");
-    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("${DATABASE_PASSWORD}");
+    expect(config.get("DATABASE_BACKUP_DIRECTORY")).toBe("./Backups");
+    expect(config.get("DATABASE_BACKUP_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "The script reads `config.env` as plain text, so the `${DATABASE_PASSWORD}` it ships with is never filled in.",
+      "Leave `DATABASE_BACKUP_PASSWORD` empty in `config.env` to reuse `DATABASE_PASSWORD` automatically",
     );
     expect(page).toContain(
-      "It asks for your sudo password and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+      "It runs Docker directly without `sudo` and writes `Backups/db-<day of the month>.backup`, so daily backups replace the ones from a month earlier.",
+    );
+  });
+
+  /*
+   * #7026: each run tells the server how it went, so Server Setup reads
+   * the backups; a failed dump fails the command. The page says both, as
+   * the script does them.
+   */
+  it("the backup tells OneUptime how it went, and a failed dump ends with an error", () => {
+    const backup: string = readSource("backup");
+
+    expect(backup).toContain(
+      'node ./Scripts/Install/BackupScriptRun.js "$BACKUP_STATUS" "$BACKUP_FOLDER/$BACKUP_FILE_NAME" || true',
+    );
+    expect(backup).toContain('exit "$BACKUP_EXIT"');
+    expect(backup).toContain("BACKUP_EXIT=1");
+
+    expect(page).toContain(
+      "Each run tells OneUptime how it went, so Server Setup in the Admin Dashboard shows when the last backup finished, and says so when a backup failed or the last one is more than a week old. A run whose dump failed says so and ends with an error, so a cron job can tell.",
     );
   });
 
@@ -1885,12 +2145,10 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(command).toContain("--clean --if-exists");
     expect(command).not.toContain("--create");
     expect(config.get("DATABASE_RESTORE_FILENAME")).toBe("db-31.backup");
-    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe(
-      "${DATABASE_PASSWORD}",
-    );
+    expect(config.get("DATABASE_RESTORE_PASSWORD")).toBe("");
 
     expect(page).toContain(
-      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `bash restore.sh`. The database it restores into has to exist already",
+      "`DATABASE_RESTORE_FILENAME` to the backup to restore, such as `db-31.backup`. Then run `npm run restore` (or `bash restore.sh`). The database it restores into has to exist already",
     );
     expect(page).toContain(
       "`restore.sh` drops every object in the backup from the target database before recreating it. It asks before it starts; check the database name it shows.",
@@ -1961,7 +2219,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       }),
     ).toBe(true);
     expect(menuSection(sections, "Notifications").items).toContain("Emails");
-    expect(menuSection(sections, "Monitoring").items).toContain(
+    expect(menuSection(sections, "Shared with All Projects").items).toContain(
       "Global Probes",
     );
     expect(readSource("adminAuthentication")).toContain(
@@ -1976,15 +2234,21 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(
       adminText("pages.settings.authentication.magicLinkSwitchTitle"),
     ).toBe("Let people sign in with an emailed link");
-    expect(readSource("adminProbes")).toContain('t("common.disconnected")');
-    expect(adminText("common.disconnected")).toBe("Disconnected");
+    // The Status column is GlobalProbeStatus's, as on OneUptime Health (#9488).
+    expect(readSource("adminProbes")).toContain(
+      "<GlobalProbeStatusElement probe={item} />",
+    );
+    expect(readSource("adminGlobalProbeStatus")).toContain(
+      '[GlobalProbeStatus.Disconnected]: translationKey("Disconnected")',
+    );
+    expect(adminText("Disconnected")).toBe("Disconnected");
 
     for (const words of [
       "**Settings > Authentication**",
       "**Let people sign up**",
       "**Let people sign in with an emailed link**",
       "**Settings > Notifications > Emails**",
-      "**Settings > Monitoring > Global Probes**",
+      "**Settings > Shared with All Projects > Global Probes**",
     ]) {
       expect({ words, onPage: page.includes(words) }).toEqual({
         words,
@@ -2002,7 +2266,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
   const page: string = english(SIZING);
   const values: Record<string, unknown> = yamlOf("chartValues");
 
-  it("the services the chart runs by default set no resources, and PostgreSQL and ClickHouse get 25 Gi", () => {
+  it("the services the chart runs by default set no resources but Valkey, and PostgreSQL and ClickHouse get 25 Gi", () => {
     const runByDefault: Array<[string, string]> = [
       ["app", "app.resources"],
       ["nginx", "nginx.resources"],
@@ -2010,7 +2274,6 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       ["probes.one", "probes.one.resources"],
       ["postgresql", "postgresql.primary.resources"],
       ["clickhouse", "clickhouse.resources"],
-      ["valkey", "valkey.master.resources"],
     ];
 
     for (const [service, resources] of runByDefault) {
@@ -2021,10 +2284,19 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       }).toEqual({ service, enabled: true, noResources: true });
     }
 
+    /*
+     * Valkey ships its resources since #11421: a limit its maxmemory is
+     * derived from, and no CPU limit (the Valkey test below holds the cap).
+     */
+    expect(valueAt(values, "valkey.enabled")).toBe(true);
+    expect(isEmptySetting(valueAt(values, "valkey.master.resources"))).toBe(
+      false,
+    );
+
     expect(valueAt(values, "postgresql.primary.persistence.size")).toBe("25Gi");
     expect(valueAt(values, "clickhouse.persistence.size")).toBe("25Gi");
     expect(page).toContain(
-      "The services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
+      "Except for Valkey, the services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
     );
   });
 
@@ -2064,6 +2336,44 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
+  it("each workload sizes its Node.js heap to its container's memory limit as its start script does, and NODE_OPTIONS in extraEnv still wins", () => {
+    const start: string = scriptsOf("appPackage")["start"] as string;
+
+    /*
+     * The rule every image's start script opens with (Tests/Ops/
+     * NodeImageHeapLimit runs it): 8096 MB without a limit, three quarters of
+     * one, between 256 MB and 8096 MB.
+     */
+    expect(start).toMatch(/^heap=8096; /);
+    expect(start).toContain("/sys/fs/cgroup/memory.max");
+    expect(start).toContain("heap=$((limit / 1048576 * 3 / 4))");
+    expect(start).toContain("[ $heap -ge 256 ] || heap=256");
+    expect(start).toContain("[ $heap -le 8096 ] || heap=8096");
+    // An operator's NODE_OPTIONS comes after the rule's heap: node takes the last.
+    expect(start).toContain(
+      'export NODE_OPTIONS="--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}"',
+    );
+    // Each workload of the compute table takes extraEnv of its own.
+    for (const key of [
+      "app",
+      "worker",
+      "probes.one",
+      "nginx",
+      "telemetryWriter",
+    ]) {
+      expect({ key, extraEnv: valueAt(values, `${key}.extraEnv`) }).toEqual({
+        key,
+        extraEnv: [],
+      });
+    }
+    expect(page).toContain(
+      "sizes its heap to the memory limit of its container (`resources.limits.memory`): 75% of the limit, at least 256 MB and at most 8096 MB. Without a limit, the heap can grow to 8096 MB.",
+    );
+    expect(page).toContain(
+      "set `NODE_OPTIONS` to `--max-old-space-size=` followed by a size in MB, in the service's `extraEnv`",
+    );
+  });
+
   it("each pod opens up to 50 connections, and the bundled PostgreSQL allows 500", () => {
     expect(valueAt(values, "postgresql.primary.configuration")).toMatch(
       /^max_connections = 500$/m,
@@ -2083,13 +2393,50 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("Valkey keeps nothing on disk by default, and never evicts", () => {
-    expect(valueAt(values, "valkey.master.persistence.enabled")).toBe(false);
-    expect(valueAt(values, "valkey.commonConfiguration")).toMatch(
-      /^maxmemory-policy noeviction$/m,
+  it("Valkey keeps nothing on disk by default, never evicts, and refuses writes at its cap", () => {
+    /*
+     * The chart writes these valkey.conf lines itself, from the values
+     * (#11421); valkey.commonConfiguration only adds lines after them.
+     */
+    const valkeyConf: string = readSource("chartValkeyConfig");
+    const persistence: string = valkeyConf.slice(
+      valkeyConf.indexOf("{{- if (($valkey.master).persistence).enabled }}"),
+      valkeyConf.indexOf("{{- with $valkey.commonConfiguration }}"),
     );
+
+    // Off by default: no append-only file, and no RDB snapshot either way.
+    const [withoutPersistence, afterPersistence] = (
+      persistence.split("{{- else }}")[1] || ""
+    ).split("{{- end }}");
+
+    expect(valueAt(values, "valkey.master.persistence.enabled")).toBe(false);
+    expect(withoutPersistence).toMatch(/^\s*appendonly no$/m);
+    expect(afterPersistence).toMatch(/^\s*save ""$/m);
+    expect(valkeyConf).toMatch(/^\s*maxmemory-policy noeviction$/m);
     expect(page).toContain("persistence is **off by default**");
     expect(page).toContain("Its eviction policy is `noeviction`");
+
+    /*
+     * The cap: valkey.maxmemory, or by default 75% of the memory limit (60%
+     * with persistence on) - 3 GiB of the 4Gi the chart ships.
+     */
+    expect(valueAt(values, "valkey.master.resources.limits.memory")).toBe(
+      "4Gi",
+    );
+    expect(valueAt(values, "valkey.master.resources.limits.cpu")).toBe(
+      undefined,
+    );
+    expect(valueAt(values, "valkey.maxmemory")).toBe("");
+    expect(valueAt(values, "valkey.maxmemoryPercentOfMemoryLimit")).toBe(null);
+    expect(readSource("chartHelpers")).toContain(
+      "{{- $percent = ternary 60 75 (not (not ((($valkey).master).persistence).enabled)) -}}",
+    );
+    expect(valkeyConf).toContain(
+      '{{- with (include "oneuptime.valkey.maxmemory" .) }}\n    maxmemory {{ . }}',
+    );
+    expect(page).toContain(
+      "The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes.",
+    );
   });
 
   it("the chart bundles KEDA, and each service that scales on its queue has its own switch", () => {
@@ -2119,7 +2466,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example).",
     );
     expect(page).toContain(
-      "https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/Keda.md",
+      "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md",
     );
   });
 
@@ -2197,7 +2544,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
         exists: sourceExists(`HelmChart/Docs/${guide}`),
       }).toEqual({ guide, exists: true });
       expect(page).toContain(
-        `https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/${guide}`,
+        `https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/${guide}`,
       );
     }
   });
@@ -2259,6 +2606,76 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     expect(page).toContain(
       "(16 GB of memory, 8 cores and 400 GB of disk recommended)",
     );
+  });
+
+  /*
+   * Running many monitors (#10819): the settings it names are the chart's,
+   * the defaults it moves from or keeps are the chart's and the app's, and
+   * its table is what /metrics/probe-scheduling answers with.
+   */
+  it("for many monitors, names the chart's settings and defaults, and the fields /metrics/probe-scheduling answers with", () => {
+    const section: string = sectionOf(page, "## Running many monitors");
+
+    // The fetch limit it raises, and the workers it multiplies.
+    expect(valueAt(values, "probes.one.monitorFetchLimit")).toBe(10);
+    expect(valueAt(values, "probes.one.monitoringWorkers")).toBe(3);
+    expect(readSource("chartProbe")).toMatch(
+      /- name: PROBE_MONITOR_FETCH_LIMIT\s+value: \{\{ \$val\.monitorFetchLimit \| squote \}\}/,
+    );
+    expect(section).toContain(
+      "(`monitorFetchLimit` in the Helm chart, `PROBE_MONITOR_FETCH_LIMIT` elsewhere) from 10 to 50",
+    );
+    expect(section).toContain("150 with 3 workers");
+
+    // The limit it keeps: a fifth of a pod's pool of 50; the Test Monitor lane's 2.
+    const shares: ConnectionShares = computeConnectionShares({
+      poolSize: 50,
+      receivesIngressTraffic: true,
+    });
+
+    expect(shares.probeSchedulingMaxConcurrentRequests).toBe(10);
+    expect(shares.probeSchedulingMaxConcurrentMonitorTestRequests).toBe(2);
+    expect(readSource("chartApp")).toMatch(
+      /- name: PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS\s+value: \{\{ \$\.Values\.app\.probeSchedulingMaxConcurrentRequests \| squote \}\}/,
+    );
+    expect(section).toContain(
+      "`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` (`app.probeSchedulingMaxConcurrentRequests`)",
+    );
+    expect(section).toContain("a fifth of its database pool, 10 of 50");
+    expect(section).toContain("Test Monitor runs have 2 slots of their own");
+
+    // Every value its YAML sets is one the chart has.
+    const blocks: Array<string> = fencedBlocks(section, "yaml");
+
+    expect(blocks).toHaveLength(2);
+
+    for (const block of blocks) {
+      for (const valuePath of leafPaths(jsYaml.load(block))) {
+        expect({
+          valuePath,
+          inChart: valueAt(values, valuePath) !== undefined,
+        }).toEqual({ valuePath, inChart: true });
+      }
+    }
+
+    // Each field of its table is one the endpoint answers with.
+    const answered: Array<string> = Object.keys(
+      aggregateProbeScheduling([], true),
+    );
+    const fields: Array<string> = tableRows(section)
+      .slice(1)
+      .map((cells: Array<string>): string => {
+        return unwrap(cells[0] as string);
+      });
+
+    expect(fields).toHaveLength(7);
+
+    for (const field of fields) {
+      expect({ field, answered: answered.includes(field) }).toEqual({
+        field,
+        answered: true,
+      });
+    }
   });
 });
 
@@ -2492,6 +2909,35 @@ describe("Slack Integration, against the manifest and the server", () => {
     );
   });
 
+  /*
+   * #6748: an app installed for a whole Slack Enterprise organization hears
+   * when an admin adds OneUptime to a workspace or removes it once its
+   * manifest subscribes to the two events, and the events route reads the
+   * workspaces again then. Until an app is updated, the list is read again
+   * when it is older than the 10 minutes the page names, or on Refresh.
+   */
+  it("an organization's app hears its workspaces change once it is updated, and the page says what happens until then", () => {
+    const events: Array<string> = valueAt(
+      manifest,
+      "settings.event_subscriptions.bot_events",
+    ) as Array<string>;
+    const route: string = readSource("slackApi");
+
+    expect(events).toContain("team_access_granted");
+    expect(events).toContain("team_access_revoked");
+    expect(route).toContain('event["type"] === "team_access_granted"');
+    expect(route).toContain('event["type"] === "team_access_revoked"');
+    expect(route).toContain("SlackOrganization.refreshOrganization(");
+    expect(readSource("slackOrganization")).toContain(
+      "WORKSPACES_FRESH_FOR_SECONDS: number = 10 * 60;",
+    );
+    expect(
+      sectionOf(page, "### Apps created from an older manifest"),
+    ).toContain(
+      "The update subscribes the app to the `team_access_granted` and `team_access_revoked` events, and OneUptime then reads the workspaces again at once. Until then, it reads them again when they are needed and were last read more than 10 minutes ago, or when someone clicks **Refresh** on the **Slack workspaces** card. It adds no scope, so nothing needs connecting again.",
+    );
+  });
+
   it("the manifest's URLs are built from HOST and HTTP_PROTOCOL", () => {
     const handler: string = blockFrom(
       readSource("slackApi"),
@@ -2625,20 +3071,20 @@ describe("the workspace pages and their connect links", () => {
     }
   });
 
-  it("the Notifications section holds the settings and logs the Teams and Twilio pages open", () => {
+  it("the Notifications section holds the channels and logs the Teams and Twilio pages open", () => {
     const notifications: MenuSection = menuSection(
       objectMenuSections(readSource("settingsSideMenu")),
       "Notifications",
     );
 
     expect(notifications.items).toEqual(
-      expect.arrayContaining(["Notification Settings", "Notification Logs"]),
+      expect.arrayContaining(["Notification Channels", "Notification Logs"]),
     );
     expect(english(TEAMS)).toContain(
       "**Project Settings > Notifications > Notification Logs**",
     );
     expect(english(TWILIO)).toContain(
-      "**Project Settings > Notifications > Notification Settings**",
+      "**Project Settings > Notifications > Notification Channels**",
     );
   });
 
@@ -2718,16 +3164,29 @@ describe("Microsoft Teams Integration, against the server and the Teams card", (
     );
   });
 
+  /*
+   * The bytes are the answer's, so the answer is drawn here, by the
+   * function the catch-all answers with, rather than read off its source:
+   * the lines this case quoted moved into getErrorDetails (#10049) while
+   * the body stayed byte for byte what it was, and a refactor that changed
+   * the body (a field beside the message, the unexplained-error body) is
+   * what this case must catch.
+   */
   it("OneUptime's own 404 for that path is the 58-byte body the page quotes", () => {
-    const body: string = JSON.stringify({
-      message: "Page not found - /api/microsoft-bot/messages",
-    });
-
-    expect(readSource("startServer")).toContain(
-      "new NotFoundException(`Page not found - ${req.url}`)",
+    // An unmatched GET is answered through Response.sendErrorResponse.
+    expect(readSource("startServer")).toMatch(
+      /app\.get\("\*", \(req: ExpressRequest, res: ExpressResponse\) => \{\s*return Response\.sendErrorResponse\(\s*req,\s*res,\s*new NotFoundException\(`Page not found - \$\{req\.url\}`\),\s*\);/,
     );
-    expect(readSource("response")).toContain(
-      "oneUptimeResponse.status(status).send({ message });",
+
+    const answer: SentAnswer = sendErrorAnswer(
+      new NotFoundException("Page not found - /api/microsoft-bot/messages"),
+    );
+    // Express sends an object as JSON.stringify writes it.
+    const body: string = JSON.stringify(answer.body);
+
+    expect(answer.status).toBe(404);
+    expect(body).toBe(
+      '{"message":"Page not found - /api/microsoft-bot/messages"}',
     );
     expect(Buffer.byteLength(body)).toBe(58);
     expect(page).toContain(`\`${body}\``);
@@ -3187,7 +3646,7 @@ describe("Microsoft Teams Integration, against the server and the Teams card", (
 describe("Twilio Integration, against the notification server and the forms", () => {
   const page: string = english(TWILIO);
 
-  it("only the legacy import reads the old variables, and the chart has no Twilio values", () => {
+  it("only the legacy import reads the old variables, once", () => {
     const readers: Array<string> = [
       ...serverSourcesUnder("packages/App/FeatureSet"),
       ...serverSourcesUnder(COMMON_SERVER),
@@ -3198,7 +3657,25 @@ describe("Twilio Integration, against the notification server and the forms", ()
     });
     const migration: string = readSource("twilioMigration");
 
-    expect(readers).toEqual([SOURCES["twilioMigration"]]);
+    /*
+     * The one other reader is the HTTP client Twilio's SMS and calls go
+     * through, past the outbound proxy (#10758), and only for
+     * TWILIO_CA_BUNDLE: the Twilio library's own variable for a CA bundle,
+     * which the library's client read itself before. No old credential is
+     * read there.
+     */
+    expect(readers.sort()).toEqual(
+      [SOURCES["twilioHttpClient"]!, SOURCES["twilioMigration"]!].sort(),
+    );
+    expect(
+      Array.from(
+        new Set(
+          readSource("twilioHttpClient").match(
+            /process\.env\["TWILIO_[A-Z_]+"\]/g,
+          ),
+        ),
+      ),
+    ).toEqual(['process.env["TWILIO_CA_BUNDLE"]']);
 
     for (const variable of [
       "TWILIO_ACCOUNT_SID",
@@ -3209,8 +3686,269 @@ describe("Twilio Integration, against the notification server and the forms", ()
       expect(page).toContain(`\`${variable}\``);
     }
 
-    expect(readSource("chartValues")).not.toMatch(/twilio/i);
-    expect(page).toContain("the Helm chart has no Twilio credential values");
+    // The old wording, from before the chart and Compose passed the account on.
+    expect(page).not.toContain(
+      "the Helm chart has no Twilio credential values",
+    );
+    expect(page).toContain(
+      "changing those variables does not update an existing installation's credentials. The `GLOBAL_TWILIO_` variables below do.",
+    );
+  });
+
+  /*
+   * #7515: the installation-wide account from environment variables. The
+   * page's table is the server's list of them, each set by the chart from
+   * the Helm value its row names, passed on by Docker Compose and listed in
+   * config.env, and every rule the page states is one the chart or the
+   * server keeps.
+   */
+  describe("the installation-wide account from environment variables", () => {
+    const section: string = sectionOf(
+      page,
+      "### Set the installation-wide account from environment variables",
+    );
+    const rows: Array<Array<string>> = tableRows(section).slice(1);
+
+    it("the intro links to the section", () => {
+      expect(page.split("\n")[2]).toContain(
+        "[Set the installation-wide account from environment variables](#set-the-installation-wide-account-from-environment-variables)",
+      );
+    });
+
+    /*
+     * The account's, in their order, then the call voice's of its own
+     * (#11064), then the switch's that lets projects choose theirs (#11462).
+     */
+    it("lists every variable the server reads, in its order, and no other", () => {
+      expect(
+        rows.map((row: Array<string>): string => {
+          return unwrap(row[0] as string);
+        }),
+      ).toEqual([
+        ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
+        SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
+      ]);
+    });
+
+    it("each variable is set by the chart from the Helm value its row names, which ships empty", () => {
+      const values: unknown = yamlOf("chartValues")["twilio"];
+
+      for (const row of rows) {
+        const variable: string = unwrap(row[0] as string);
+        const helmValue: string = inlineCodes(row[1] as string)[0] as string;
+        const key: string = helmValue.replace(/^twilio\./, "");
+
+        expect({
+          variable,
+          helmValue,
+          setByChart: chartEnvBlock(variable).includes(`$twilio.${key}`),
+          shipsEmpty: valueAt(values, key) === null,
+        }).toEqual({ variable, helmValue, setByChart: true, shipsEmpty: true });
+      }
+
+      // The token from a Secret instead, under the key the values name.
+      const token: Array<string> = rowOf(
+        section,
+        `\`${ServerTwilioEnvironmentVariable.AuthToken}\``,
+      );
+
+      expect(inlineCodes(token[1] as string)).toEqual([
+        "twilio.authToken",
+        "twilio.existingSecret.name",
+      ]);
+      expect(valueAt(values, "existingSecret.authTokenKey")).toBe("authToken");
+      expect(
+        chartEnvBlock(ServerTwilioEnvironmentVariable.AuthToken),
+      ).toContain("secretKeyRef:");
+      expect(readSource("chartHelpers")).toContain(
+        "{{- $existing := $twilio.existingSecret | default dict }}",
+      );
+    });
+
+    it("Docker Compose passes every one on, defaulted, and config.env lists each empty", () => {
+      const compose: string = readSource("baseCompose");
+      const settings: Map<string, string> = configExample();
+
+      for (const variable of [
+        ...SERVER_TWILIO_ENVIRONMENT_VARIABLES,
+        SERVER_TWILIO_CALL_VOICE_VARIABLE,
+        SERVER_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE_VARIABLE,
+      ]) {
+        expect({
+          variable,
+          passedOn: compose.includes(`  ${variable}: \${${variable}:-}\n`),
+          setting: settings.get(variable),
+        }).toEqual({ variable, passedOn: true, setting: "" });
+      }
+
+      expect(section).toContain(
+        "set the `GLOBAL_TWILIO_` settings in `config.env`, then run `npm run start` to recreate the containers.",
+      );
+    });
+
+    it("names the uses the server reads, as the chart's schema allows them", () => {
+      const uses: Array<string> = Object.values(SERVER_TWILIO_USED_FOR_VALUES);
+      const schema: unknown = JSON.parse(
+        fs.readFileSync(
+          path.join(REPO_DIR, CHART, "values.schema.json"),
+          "utf8",
+        ),
+      );
+
+      expect(
+        inlineCodes(
+          rowOf(
+            section,
+            `\`${ServerTwilioEnvironmentVariable.UsedFor}\``,
+          )[2] as string,
+        ),
+      ).toEqual(uses);
+      expect(
+        valueAt(schema, "properties.twilio.properties.usedFor.enum"),
+      ).toEqual([null, "", ...uses]);
+
+      for (const use of uses) {
+        expect({
+          use,
+          read: ServerTwilioEnvironment.readUse(use) !== null,
+        }).toEqual({ use, read: true });
+      }
+
+      // Empty is calls and SMS, as the row says.
+      expect(ServerTwilioEnvironment.readUse("")).toBe(
+        TwilioConfigUse.CallsAndSms,
+      );
+      expect(
+        rowOf(section, `\`${ServerTwilioEnvironmentVariable.UsedFor}\``)[2],
+      ).toContain("`calls-and-sms` (also when empty)");
+    });
+
+    it("the refusals it names are the chart's", () => {
+      const helpers: string = readSource("chartHelpers");
+
+      expect(section).toContain(
+        "The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice` and `twilio.letProjectsChooseCallVoice`, which apply whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, a `twilio.callVoice` that is not one of the voices, and a `twilio.letProjectsChooseCallVoice` that is not `true` or `false`.",
+      );
+      /*
+       * Neither the voice (#11064) nor the switch (#11462) is counted among
+       * the values nothing reads...
+       */
+      expect(helpers).toContain(
+        '{{- range $key := list "authToken" "usedFor" "primaryPhoneNumber" "secondaryPhoneNumbers" "smsPhoneNumbers" }}',
+      );
+      // ...and the schema takes only true, false or nothing for the switch.
+      expect(
+        valueAt(
+          JSON.parse(
+            fs.readFileSync(
+              path.join(REPO_DIR, CHART, "values.schema.json"),
+              "utf8",
+            ),
+          ),
+          "properties.twilio.properties.letProjectsChooseCallVoice.enum",
+        ),
+      ).toEqual([null, "", true, false, "true", "false"]);
+      // ...and the schema takes only OneUptime's voices.
+      expect(
+        valueAt(
+          JSON.parse(
+            fs.readFileSync(
+              path.join(REPO_DIR, CHART, "values.schema.json"),
+              "utf8",
+            ),
+          ),
+          "properties.twilio.properties.callVoice.enum",
+        ),
+      ).toEqual([null, "", ...CALL_VOICE_VALUES]);
+
+      for (const refusal of [
+        "twilio.accountSid is empty, so OneUptime reads none of the other twilio values",
+        "twilio.accountSid is set, but twilio.authToken and twilio.existingSecret.name are empty",
+        "twilio.authToken and twilio.existingSecret.name are both set.",
+      ]) {
+        expect(helpers).toContain(refusal);
+      }
+
+      // A phone number YAML reads as a number is refused by the schema's string type.
+      expect(section).toContain(
+        "unquoted, `+14155550100` is a number, which the chart refuses",
+      );
+      expect(readSource("chartValues")).toContain(
+        "pass it with --set-string, not --set",
+      );
+    });
+
+    it("the account SID is the switch, and an account with a problem sends nothing", () => {
+      const sid: string = ServerTwilioEnvironmentVariable.AccountSid;
+      const authToken: string = "twilio-auth-token-sentinel";
+      const usable: Record<string, string> = {
+        [sid]: "AC00000000000000000000000000000001",
+        [ServerTwilioEnvironmentVariable.AuthToken]: authToken,
+        [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
+      };
+
+      expect(section).toContain(
+        "Once `GLOBAL_TWILIO_ACCOUNT_SID` is set, the account is the one the variables describe.",
+      );
+      expect(ServerTwilioEnvironment.read({}).isSet).toBe(false);
+      expect(
+        ServerTwilioEnvironment.isUsable(ServerTwilioEnvironment.read(usable)),
+      ).toBe(true);
+
+      /*
+       * The page's examples of a wrong value are ones the server refuses. A
+       * number without its country code is not one of them: Phone takes
+       * 4155550100, so the page must not say it stops the account.
+       */
+      expect(section).toContain(
+        "such as a phone number OneUptime cannot read or a missing auth token, the account sends no SMS and makes no calls until it is fixed",
+      );
+      expect(section).not.toContain("without its country code");
+      expect(
+        ServerTwilioEnvironment.isUsable(
+          ServerTwilioEnvironment.read({
+            ...usable,
+            [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]:
+              "+1 415 555 CALL",
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        ServerTwilioEnvironment.isUsable(
+          ServerTwilioEnvironment.read({
+            ...usable,
+            [ServerTwilioEnvironmentVariable.AuthToken]: "",
+          }),
+        ),
+      ).toBe(false);
+
+      // Never the token: the answer the Admin Dashboard reads has none.
+      expect(section).toContain("The auth token is never shown.");
+      expect(
+        JSON.stringify(
+          ServerTwilioEnvironment.toAnswer(
+            ServerTwilioEnvironment.read(usable),
+          ),
+        ),
+      ).not.toContain(authToken);
+    });
+
+    it("no server code reads the variables but through the one reader", () => {
+      // process.env["GLOBAL_TWILIO_..."] or process.env.GLOBAL_TWILIO_...
+      const DIRECT_READ: RegExp =
+        /process\.env\[\s*["'`]GLOBAL_TWILIO_|process\.env\.GLOBAL_TWILIO_/;
+      const readers: Array<string> = [
+        ...serverSourcesUnder("packages/App"),
+        ...serverSourcesUnder(COMMON_SERVER),
+      ].filter((file: string): boolean => {
+        return DIRECT_READ.test(
+          fs.readFileSync(path.join(REPO_DIR, file), "utf8"),
+        );
+      });
+
+      expect(readers).toEqual([]);
+    });
   });
 
   it("each callback path is the notification server's route, behind the ingress's /notification prefix", () => {
@@ -3228,12 +3966,18 @@ describe("Twilio Integration, against the notification server and the forms", ()
 
     expect(paths).toEqual([
       "/notification/sms/status-callback/:smsLogId/:token",
+      "/notification/call/status-callback/:callLogId/:token",
+      // Who answered an on-call call, a person or voicemail (#6594).
+      "/notification/call/amd-callback/:callLogId/:token",
       "/api/user-notification-log-timeline/call/gather-input/:itemId?token=...",
       "/notification/incoming-call/voice",
       "/notification/incoming-call/dial-status/:callLogId/:callLogItemId",
     ]);
     expect(index).toContain('const APP_NAME: string = "api/notification";');
     expect(index).toContain('app.use([`/${APP_NAME}/sms`, "/sms"], SmsAPI);');
+    expect(index).toContain(
+      'app.use([`/${APP_NAME}/call`, "/call"], CallAPI);',
+    );
     expect(index).toContain(
       'app.use([`/${APP_NAME}/incoming-call`, "/incoming-call"], IncomingCallAPI);',
     );
@@ -3242,6 +3986,20 @@ describe("Twilio Integration, against the notification server and the forms", ()
         readSource("smsApi"),
         "post",
         "/status-callback/:smsLogId/:token",
+      ),
+    ).toBe(true);
+    expect(
+      registersRoute(
+        readSource("callApi"),
+        "post",
+        "/status-callback/:callLogId/:token",
+      ),
+    ).toBe(true);
+    expect(
+      registersRoute(
+        readSource("callApi"),
+        "post",
+        "/amd-callback/:callLogId/:token",
       ),
     ).toBe(true);
     expect(registersRoute(incoming, "post", "/voice")).toBe(true);
@@ -3271,10 +4029,45 @@ describe("Twilio Integration, against the notification server and the forms", ()
       "NotificationMiddleware.isValidCallNotificationRequest",
     );
     expect(page).toContain("Keep `/api` on the keypad route.");
-    expect(page).toContain("keypad acknowledgement uses a signed query token");
+    expect(page).toContain(
+      "and keypad acknowledgement the signed token in its query",
+    );
   });
 
-  it("the incoming-call handlers check Twilio's signature", () => {
+  it("the SMS delivery, call outcome and voicemail callbacks check their URL token and Twilio's signature, as the page says (#6594, #9979)", () => {
+    const smsApi: string = readSource("smsApi");
+    const callApi: string = readSource("callApi");
+    const signature: string = readSource("twilioWebhookSignature");
+
+    expect(smsApi).toContain(
+      "isStatusCallbackTokenValid(token, smsLog.statusCallbackToken)",
+    );
+    expect(callApi).toContain(
+      "isStatusCallbackTokenValid(token, callLog.statusCallbackToken)",
+    );
+    // The SMS's status callback, and the call's status and voicemail callbacks.
+    expect(smsApi.split("await findTwilioAccountThatSigned({").length - 1).toBe(
+      1,
+    );
+    expect(
+      callApi.split("await findTwilioAccountThatSigned({").length - 1,
+    ).toBe(2);
+    expect(signature).toContain(
+      'export const TWILIO_SIGNATURE_HEADER: string = "x-twilio-signature";',
+    );
+    expect(signature).toContain(
+      "return validateRequest(data.authToken, signature, url, parameters);",
+    );
+    expect(page).toContain(
+      "The SMS delivery, call outcome and voicemail callbacks also check the token in their URL",
+    );
+    expect(page).toContain(
+      "| POST | `/notification/call/amd-callback/:callLogId/:token` | Whether a person or voicemail answered an on-call call |",
+    );
+  });
+
+  it("every callback in the table checks Twilio's signature, with the account that sent the SMS or placed the call (#9979)", () => {
+    // The incoming-call handlers, with the config of the number called.
     expect(
       (
         readSource("incomingCallApi").match(
@@ -3282,8 +4075,59 @@ describe("Twilio Integration, against the notification server and the forms", ()
         ) || []
       ).length,
     ).toBeGreaterThanOrEqual(2);
-    expect(page).toContain("Incoming-call handlers validate Twilio signatures");
+    // The keypad route, with the account that placed the call.
+    expect(readSource("callTimelineApi")).toContain(
+      "await findTwilioAccountThatSigned({",
+    );
+    // The project's own Twilio configs and the server's own account.
+    const signature: string = readSource("twilioWebhookSignature");
+    expect(signature).toContain("ProjectCallSMSConfigService.findBy({");
+    expect(signature).toContain("toServerTwilioConfig(globalConfig)");
+
+    expect(page).toContain(
+      "Every callback in the table checks Twilio's signature, made with the auth token of the Twilio account that sent the SMS or placed the call: the project's Twilio configuration or the installation-wide account.",
+    );
     expect(page).toContain("`X-Twilio-Signature` header through proxies");
+  });
+
+  it("a callback whose signature does not match is refused with a 403, changes nothing, and is logged as the page quotes it (#9979)", () => {
+    const signature: string = readSource("twilioWebhookSignature");
+
+    for (const source of [
+      readSource("smsApi"),
+      readSource("callApi"),
+      readSource("callTimelineApi"),
+    ]) {
+      // Refused before anything is written: right after the check.
+      expect(source).toMatch(
+        /if \(!signed\.account\) \{\s*logger\.warn\(\s*getTwilioCallbackRefusedMessage\(\{[\s\S]*?\}\),\s*\);\s*res\.status\(403\)\.send\("Forbidden"\);\s*return;\s*\}/,
+      );
+    }
+
+    expect(signature).toContain(
+      'export const TWILIO_CALLBACK_REFUSED: string = "Twilio callback refused";',
+    );
+    expect(page).toContain(
+      "A callback whose signature does not match is refused with a 403 and changes nothing.",
+    );
+    expect(page).toContain(
+      "the server's log has a line that starts with `Twilio callback refused`",
+    );
+    expect(page).toContain(
+      "A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`.",
+    );
+  });
+
+  it("the signature is checked at the URL HOST and HTTP_PROTOCOL generate, and at the one the request's headers name, as the page says (#9979)", () => {
+    const signature: string = readSource("twilioWebhookSignature");
+
+    expect(signature).toContain('request.get?.("x-forwarded-proto")');
+    expect(signature).toContain('request.get?.("x-forwarded-host")');
+    expect(signature).toContain('request.get?.("host")');
+    expect(signature).toContain("urls.push(`${HttpProtocol}${Host}${path}`);");
+    expect(page).toContain(
+      "OneUptime checks the signature against the URL that `HOST` and `HTTP_PROTOCOL` generate, and against the one that the request's `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` headers name",
+    );
   });
 
   it("the Auth Token is read back by the roles the column names, and stored encrypted", () => {
@@ -3817,9 +4661,145 @@ describe("Twilio Integration, against the notification server and the forms", ()
       }
     });
 
-    it("what a config does not send goes as without it, and the log says why and who can change that", () => {
+    /*
+     * A project has a default for SMS and one for calls (#6574): a config
+     * for SMS only and one for calls only are the default together, each
+     * for what it sends, as the rule the server settles defaults by says.
+     */
+    it("a project has a default for SMS and one for calls, and the row menu sets each", () => {
       expect(section).toContain(
-        "What a configuration does not send goes as it would without the configuration: when the project default is used for **SMS only**, calls to the project's members go through the installation-wide configuration.",
+        "A project has a default for SMS and a default for calls, and a configuration is the default for what it sends.",
+      );
+
+      // A column for each, which the senders read for what they send.
+      const columns: Record<string, unknown> = getTableColumns(
+        new ProjectCallSMSConfig(),
+      ) as Record<string, unknown>;
+
+      for (const kind of [TwilioMessageKind.SMS, TwilioMessageKind.Call]) {
+        const column: string = TwilioConfigDefaults.getDefaultColumn(kind);
+
+        expect({ kind, column, defined: Boolean(columns[column]) }).toEqual({
+          kind,
+          column,
+          defined: true,
+        });
+      }
+
+      // The row menu's actions, in the words the section quotes.
+      expect(TwilioConfigDefaultCopy.setSmsDefaultTitle).toBe(
+        "Set as Project Default for SMS",
+      );
+      expect(TwilioConfigDefaultCopy.setCallsDefaultTitle).toBe(
+        "Set as Project Default for Calls",
+      );
+      expect(table).toContain(
+        "getSetDefaultAction(TwilioConfigDefaultCopy.setSmsDefaultTitle)",
+      );
+      expect(table).toContain(
+        "getSetDefaultAction(TwilioConfigDefaultCopy.setCallsDefaultTitle)",
+      );
+      expect(section).toContain(
+        "In a configuration's row menu, **Set as Project Default for SMS** or **Set as Project Default for Calls** makes it the default for what it sends and leaves the other default as it is, so an **SMS only** configuration and a **Calls only** configuration can both be the default.",
+      );
+
+      const only: (
+        flags: Partial<TwilioConfigDefaultFlags>,
+      ) => TwilioConfigDefaultFlags = (
+        flags: Partial<TwilioConfigDefaultFlags>,
+      ): TwilioConfigDefaultFlags => {
+        return {
+          isProjectDefault: false,
+          isProjectDefaultForSms: false,
+          isProjectDefaultForCalls: false,
+          ...flags,
+        };
+      };
+
+      // An SMS only config made the default leaves the calls where they are.
+      const smsMadeDefault: Map<string, TwilioConfigDefaultFlags> =
+        TwilioConfigDefaults.getProjectDefaults({
+          configs: [
+            {
+              id: "calls",
+              use: TwilioConfigUse.CallsOnly,
+              isProjectDefault: true,
+              isProjectDefaultForCalls: true,
+            },
+            { id: "sms", use: TwilioConfigUse.SmsOnly, isProjectDefault: true },
+          ],
+          madeDefaultIds: ["sms"],
+        });
+
+      expect(smsMadeDefault.get("calls")).toEqual(
+        only({ isProjectDefault: true, isProjectDefaultForCalls: true }),
+      );
+      expect(smsMadeDefault.get("sms")).toEqual(
+        only({ isProjectDefault: true, isProjectDefaultForSms: true }),
+      );
+      expect(getSetDefaultTitle({ usedFor: TwilioConfigUse.SmsOnly })).toBe(
+        TwilioConfigDefaultCopy.setSmsDefaultTitle,
+      );
+      expect(getSetDefaultTitle({ usedFor: TwilioConfigUse.CallsOnly })).toBe(
+        TwilioConfigDefaultCopy.setCallsDefaultTitle,
+      );
+
+      // One for calls and SMS takes both, from the two that had them.
+      expect(section).toContain(
+        "A configuration used for **Calls and SMS** takes both.",
+      );
+
+      const bothMadeDefault: Map<string, TwilioConfigDefaultFlags> =
+        TwilioConfigDefaults.getProjectDefaults({
+          configs: [
+            {
+              id: "calls",
+              use: TwilioConfigUse.CallsOnly,
+              isProjectDefault: true,
+              isProjectDefaultForCalls: true,
+            },
+            {
+              id: "sms",
+              use: TwilioConfigUse.SmsOnly,
+              isProjectDefault: true,
+              isProjectDefaultForSms: true,
+            },
+            {
+              id: "both",
+              use: TwilioConfigUse.CallsAndSms,
+              isProjectDefault: true,
+            },
+          ],
+          madeDefaultIds: ["both"],
+        });
+
+      expect(bothMadeDefault.get("both")).toEqual(
+        only({
+          isProjectDefault: true,
+          isProjectDefaultForSms: true,
+          isProjectDefaultForCalls: true,
+        }),
+      );
+      expect(bothMadeDefault.get("calls")).toEqual(only({}));
+      expect(bothMadeDefault.get("sms")).toEqual(only({}));
+
+      // The column that says what each is the default for, and the way out.
+      expect(TwilioConfigDefaultCopy.stopDefaultTitle).toBe(
+        "Stop Using as Project Default",
+      );
+      expect(table).toContain('title: "Project Default"');
+      expect(table).toContain("getProjectDefaultPillText(item)");
+      expect(table).toContain(
+        "title: TwilioConfigDefaultCopy.stopDefaultTitle",
+      );
+      expect(section).toContain(
+        "The **Project Default** column says what each configuration is the default for, and **Stop Using as Project Default** in the row menu ends that.",
+      );
+    });
+
+    it("what no default sends goes as without a config, and the log says why and who can change that", () => {
+      expect(section).toContain(
+        "What no default sends goes as it would without a configuration: while the only default is used for **SMS only**, calls to the project's members go through the installation-wide configuration.",
       );
 
       /*
@@ -3855,17 +4835,24 @@ describe("Twilio Integration, against the notification server and the forms", ()
         projectConfigUse: TwilioConfigUse.CallsOnly,
       });
 
+      // Only the project's default for the message was read (#6603).
       expect(call).toContain(
-        "This project's Twilio config is used for SMS only",
+        "This project's default Twilio config is used for SMS only",
       );
       expect(sms).toContain(
-        "This project's Twilio config is used for calls only",
+        "This project's default Twilio config is used for calls only",
+      );
+
+      // A config for that kind only made the default for it, in the table's words - or this one used for both.
+      expect(call).toContain(
+        `make a config used for calls only the project default for calls (${TwilioConfigDefaultCopy.setCallsDefaultTitle} in its row's menu)`,
+      );
+      expect(sms).toContain(
+        `make a config used for SMS only the project default for SMS (${TwilioConfigDefaultCopy.setSmsDefaultTitle} in its row's menu)`,
       );
 
       for (const message of [call, sms]) {
-        expect(message).toContain(
-          "can use this project's config for calls and SMS",
-        );
+        expect(message).toContain("or use this config for calls and SMS");
       }
     });
 
@@ -3961,7 +4948,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
           "Calls or SMS go through another account than the project's",
         )[1],
       ).toBe(
-        "The project default is used for **SMS only** or **Calls only**: see [An account for SMS only, or calls only](#an-account-for-sms-only-or-calls-only).",
+        "No configuration is the project default for them: the **Project Default** column says what each configuration is the default for. See [An account for SMS only, or calls only](#an-account-for-sms-only-or-calls-only).",
       );
     });
   });

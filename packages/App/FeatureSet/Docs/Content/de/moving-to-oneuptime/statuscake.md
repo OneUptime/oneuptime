@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein StatusCake-API-Schlüssel.** Der Import schreibt nie in StatusCake.
 - **Eine Zahlungsmethode, in OneUptime Cloud.** Monitore, die Prüfungen ausführen, werden nach Nutzung abgerechnet, auch im Free-Tarif. Fügen Sie daher vor dem Import unter **Projekteinstellungen** > **Abrechnung und Rechnungen** > **Abrechnung** eine hinzu. Ohne sie werden diese Monitore als nicht übernommen angezeigt.
 
@@ -56,10 +56,10 @@ Der Bericht zählt, was erstellt und nicht übernommen wurde, und listet jedes E
 | --- | --- | --- |
 | Uptime, SSL and heartbeat checks | Monitore | Jede Prüfung wird zu einem Monitor derselben Art, mit derselben Adresse, demselben Intervall und Timeout und dem Text, den eine Seite enthalten soll oder nicht enthalten darf. |
 
-- **HTTP- und HEAD-Prüfungen** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie Daten senden oder Header mitschicken. StatusCake nennt die Statuscodes, die einen Alarm auslösen: Jeder andere Code gilt auch in OneUptime als verfügbar.
+- **HTTP- und HEAD-Prüfungen** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie Daten senden oder Header mitschicken. StatusCake nennt die Statuscodes, die eine Warnung auslösen: Jeder andere Code gilt auch in OneUptime als verfügbar.
 - **Ping- und TCP-Prüfungen** werden zu Ping- und Port-Monitoren. **SMTP- und SSH-Prüfungen** werden zu Port-Monitoren auf ihrem Port: OneUptime prüft, ob der Port antwortet, nicht die Kommunikation darauf.
 - **DNS-Prüfungen** werden zu DNS-Monitoren, die denselben Server fragen.
-- **SSL-Prüfungen** werden zu SSL-Zertifikat-Monitoren, die so weit im Voraus warnen wie der erste Alarm. Eine Uptime-Prüfung mit SSL-Alarmen erhält ebenfalls einen.
+- **SSL-Prüfungen** werden zu SSL-Zertifikat-Monitoren, die so weit im Voraus warnen wie die erste Warnung. Eine Uptime-Prüfung mit SSL-Warnungen erhält ebenfalls einen.
 - **Heartbeat-Prüfungen** werden zu Monitoren für eingehende Anfragen, die ausfallen, wenn für den Zeitraum keine Anfrage gekommen ist. Jeder hat in OneUptime eine neue Adresse.
 
 Jeder Monitor wird von den Sonden Ihres Projekts geprüft, so wie einer, den Sie selbst erstellen. Ein Intervall, das OneUptime nicht anbietet, wird zum nächstgelegenen, das es anbietet, und ein Timeout über einer Minute zu einer Minute. Die Vorschau sagt, wenn sich eines davon ändert.
@@ -67,7 +67,7 @@ Jeder Monitor wird von den Sonden Ihres Projekts geprüft, so wie einer, den Sie
 ## Was nicht übernommen wird
 
 - **Verfügbarkeitsverlauf, Antwortzeiten und Vorfälle.** OneUptime beginnt mit den Prüfungen, wenn der Import fertig ist.
-- **Alarmkontakte und Integrationen.** Legen Sie in OneUptime fest, wer benachrichtigt wird, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Warnungskontakte und Integrationen.** Legen Sie in OneUptime fest, wer benachrichtigt wird, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Passwörter und Header, die ein Geheimnis enthalten können.** Ein Monitor, der sich anmeldet oder einen `Authorization`-, Cookie- oder Token-Header sendet, wird ohne ihn übernommen: Fügen Sie ihn mit einem [Monitor-Geheimnis](/docs/monitor/monitor-secrets) hinzu.
 - **Die Adressen, die eine DNS-Prüfung erwartet.** Fügen Sie sie in OneUptime als Kriterien hinzu.
 - **Page-Speed-, Domain- und Server-Prüfungen.** OneUptime hat eine eigene [Domain-Überwachung](/docs/monitor/domain-monitor) und Server-Überwachung, die Sie stattdessen einrichten.
@@ -79,7 +79,7 @@ Ein Import erstellt höchstens 2.000 Datensätze und höchstens 1.000 Monitore. 
 
 In OneUptime Cloud brauchen Monitore, die Prüfungen ausführen, eine Zahlungsmethode, und alles, wofür Ihr Tarif keinen Platz hat, wird als nicht übernommen angezeigt, mit dem, was es braucht.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
@@ -88,7 +88,7 @@ Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eing
 Öffnen Sie jeden unter **Monitore** und prüfen Sie seine ersten Ergebnisse. Ein Heartbeat-Monitor hat eine neue Adresse: Richten Sie den Job, der ihn anpingt, darauf aus.
 
 ### Festlegen, wer benachrichtigt wird
-Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaftsdienst** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
+Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaft** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
 
 ### Die Prüfungen in StatusCake ausschalten
 Sobald OneUptime dasselbe prüft, pausieren Sie die Prüfungen in StatusCake, damit niemand doppelt benachrichtigt wird.

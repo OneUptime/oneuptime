@@ -29,7 +29,7 @@ Sandlådan är inte Node.js: det finns ingen `require`, `process`, `fetch` eller
 
 ## Innan du börjar
 
-- En **probe** som når alla slutpunkter som skriptet anropar. Använd en [anpassad sond](/docs/probe/custom-probe) för slutpunkter i ditt nätverk.
+- En **sond** som når alla slutpunkter som skriptet anropar. Använd en [anpassad sond](/docs/probe/custom-probe) för slutpunkter i ditt nätverk.
 - För att anropa en privat adress (som `10.0.0.5`) måste sonden tillåta det: ange `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` på den sonden. Loopback-, link-local- och molnmetadataadresser avvisas alltid. Se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
 - Alla lösenord, API-nycklar och token som skriptet behöver, sparade som [övervakningshemligheter](/docs/monitor/monitor-secrets).
 
@@ -38,7 +38,7 @@ Sandlådan är inte Node.js: det finns ingen `require`, `process`, `fetch` eller
 :::steps
 ### Starta en ny monitor
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **Custom JavaScript Code** under **Syntetisk övervakning**, eller skriver `script` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **Anpassad JavaScript-kod** under **Syntetisk övervakning**, eller skriver `script` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
 
 ### Lägg till skriptet
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 Ett hemligt värde som innehåller ett citattecken förstör strängen runt det. En hänvisning som monitorn inte kan använda blir kvar i skriptet som den skrevs. Se [Övervakningshemligheter](/docs/monitor/monitor-secrets) för att skapa en hemlighet och välja vilka monitorer som kan använda den.
 
+En engångskodshemlighet innehåller en webbplats inställningsnyckel för tvåfaktorsautentisering i stället för ett värde. Dess `{{monitorSecrets.NAME}}` är den kod som gäller när skriptet startar, och `await oneuptime.getTotpCode("NAME")` genererar en ny kod när skriptet ber om den. Se [Logga in med en engångskod](/docs/monitor/monitor-secrets#logga-in-med-en-engångskod).
+
 ## Anpassade mätvärden
 
 Du kan samla in anpassade mätvärden från ditt skript med funktionen `oneuptime.captureMetric()`. Mätvärdena lagras i OneUptime och kan visas i diagram på instrumentpaneler med Metric Explorer.
@@ -165,9 +167,9 @@ När de har samlats in visas mätvärdena i Metric Explorer under namn som `cust
 
 Vissa attributnamn tillhör OneUptime självt, och ett skript kan inte skriva dem. Om ditt skript anger ett av dem tas attributet bort — själva mätvärdet registreras ändå — och en varning med nyckelns namn skrivs till OneUptimes serverloggar. Det gäller:
 
-- Monitorns identitet: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- Monitorns identitet: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Allt i namnrymderna `oneuptime.` eller `resource.` — de bär de identifierare som OneUptime sätter vid inmatning.
-- Attribut för resursidentitet: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` och `docker.swarm.cluster.name`.
+- Attribut för resursidentitet: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` och `docker.swarm.cluster.name`.
 
 De här namnen är inte bara etiketter — OneUptime läser tillbaka dem som ett påstående om vilken resurs en datapunkt tillhör. Ett mätvärde märkt `service.name: payments-api` skulle dyka upp på den tjänstens flik Mätvärden, och om du senare byggde en mätvärdesmonitor grupperad på `service.name` skulle dess larm kopplas till den tjänsten, kalla in tjänstens ägare och tystna under ett underhållsfönster för den. Använd i stället monitorns egna etiketter för att koppla en monitor till en tjänst eller en värd.
 
@@ -178,16 +180,16 @@ Kriterierna för en monitor med anpassad kod kan kontrollera:
 | Filtertyp | Vad den kontrollerar | Filtervillkor |
 | --- | --- | --- |
 | **Fel** | Felet som skriptet kastade, om något. | Innehåller, Innehåller inte, Lika med, Inte lika med, Är tom, Är inte tom |
-| **Result Value** | `data` som skriptet returnerade. Jämförs som ett tal när det är ett tal. | Samma, plus Större än, Mindre än, Större än eller lika med, Mindre än eller lika med, Sant och Falskt |
+| **Resultatvärde** | `data` som skriptet returnerade. Jämförs som ett tal när det är ett tal. | Samma, plus Större än, Mindre än, Större än eller lika med, Mindre än eller lika med, Sant och Falskt |
 | **Körningstid (i ms)** | Hur länge skriptet körde. | Numeriska jämförelser |
 
 Standardkriterierna markerar monitorn som online när **Fel** är tomt, och som offline — med en incident som löser sig själv när skriptet lyckas igen — när det inte är det. I incident- och larmmallar finns körningen tillgänglig som `{{result}}`, `{{scriptError}}`, `{{logMessages}}` och `{{executionTimeInMs}}`: se [Incident- och larmmallar](/docs/monitor/incident-alert-templating).
 
 ### Larma på returnerade data
 
-Det som skriptet returnerar som `data` är monitorns **Result Value**, och ett kriterium kan jämföra det — till exempel _Result Value är Lika med `UP`_.
+Det som skriptet returnerar som `data` är monitorns **Resultatvärde**, och ett kriterium kan jämföra det — till exempel _Resultatvärde är Lika med `UP`_.
 
-När `data` är ett objekt eller en matris fyller du i **Fältsökväg (valfritt)** på Result Value-filtret för att jämföra ett fält i stället för hela värdet. Använd punkter för nästlade fält och `[n]` för element i en matris:
+När `data` är ett objekt eller en matris fyller du i **Fältsökväg (valfritt)** på Resultatvärde-filtret för att jämföra ett fält i stället för hela värdet. Använd punkter för nästlade fält och `[n]` för element i en matris:
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Lägg till ett filter per fält som du vill kontrollera; varje filter kan ha sit
 | `http`, `https` | Bara deras klass `Agent`, att skicka till `axios` — till exempel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Det finns ingen `request` eller `get`. |
 | `console.log` | Loggar data för felsökning. Bara `console.log` finns; `console.error` och de andra finns inte. |
 | `oneuptime.captureMetric` | Samlar in ett anpassat mätvärde. Se [Anpassade mätvärden](#anpassade-mätvärden). |
+| `oneuptime.getTotpCode` | Genererar den aktuella koden för en engångskodshemlighet: `await oneuptime.getTotpCode("NAME")`. Se [Använda övervakningshemligheter](#använda-övervakningshemligheter). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vänta inne i skriptet. En fördröjning varar aldrig längre än skriptets tidsgräns. |
 
 ## Saker att tänka på

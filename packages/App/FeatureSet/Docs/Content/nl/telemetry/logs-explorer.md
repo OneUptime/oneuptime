@@ -36,8 +36,8 @@ De verkenner heeft vijf tabbladen:
 
 ## Voordat u begint
 
-- **Binnenkomende logboeken.** Stuur ze met [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) of [Syslog](/docs/telemetry/syslog). Het tabblad **Installatiegids** toont de configuratie voor uw taal of collector.
-- **Een rol die telemetrie mag lezen.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member of Telemetry Viewer, of een aangepaste rol met de machtiging Read Telemetry Service Log. Het bereik ervan bepaalt van wie u de logboeken ziet: zie [Telemetrie](/docs/permissions/index#telemetrie).
+- **Binnenkomende logboeken.** Stuur ze met [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) of [Syslog](/docs/telemetry/syslog). Het tabblad **Installatiegids** toont de configuratie voor uw taal of collector. Tot de eerste gegevens binnenkomen, biedt deze pagina **Begeleide installatie** aan, dat u van uw eerste logboeken, metrieken en traces naar waarschuwingen daarop leidt, naast **Je eerste logboeken sturen**, de installatiegids alleen. Om het endpoint en uw sleutel te controleren voordat u een app instelt, opent u **Een testlogboek sturen** in de eerste stap van de gids: het stuurt één logboek van de service `oneuptime-test`, die u daarna kunt verwijderen.
+- **Een rol die telemetrie mag lezen.** Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Telemetriebeheerder, Telemetrielid of Telemetriekijker, of een aangepaste rol met de machtiging Read Logs. Het bereik ervan bepaalt van wie u de logboeken ziet: zie [Telemetrie](/docs/permissions/index#telemetrie).
 
 ## Een logregel vinden
 
@@ -63,7 +63,7 @@ Klik op een waarde in de zijbalk **Filters** om die als chip toe te voegen: een 
 Klik op een rij. De details openen naast de lijst.
 :::
 
-Uw zoekopdracht, uw chips en het tijdsbereik staan in het adres van de pagina, dus een vernieuwing, een bladwijzer of een gedeelde link opent dezelfde logboeken.
+Uw zoekopdracht, uw chips en het tijdsbereik staan in het adres van de pagina, dus een vernieuwing, een bladwijzer of een gedeelde link opent dezelfde logboeken. Een link naar één logregel, zoals **Logboekregel bekijken** bij een beveiligingsgebeurtenis, opent die regel boven de lijst, gelezen met uw eigen machtigingen. **Link kopiëren** in de details van een regel kopieert zo'n link, met de lijst waaruit u hem kopieerde eronder, over hetzelfde tijdsbereik. Ook elke rij van de lijst heeft **Link kopiëren**, naast het bericht, zodat u de link van een regel kopieert zonder hem te openen.
 
 ## Een logboek lezen
 
@@ -112,7 +112,9 @@ Opgeslagen weergaven horen bij het project, dus iedereen erin ziet dezelfde weer
 
 ## Uw logboeken in grafieken zetten
 
-Zet de lijst op **Analyses** om logboeken te tellen in plaats van te lezen. Kies een tijdreeks, een toplijst of een tabel; tel elk logboek, of de unieke waarden van één veld; en groepeer op ernst, service, trace, span of een willekeurig attribuut, en daarna op een tweede veld. Een toplijst of een tabel toont de bovenste 5, 10, 25 of 50 groepen.
+Zet de lijst op **Analyses** om logboeken in grafieken te zetten in plaats van te lezen. Kies een tijdreeks, een toplijst of een tabel, en wat die meet: elk logboek geteld, de unieke waarden van één veld, of de som, het gemiddelde, de mediaan, P90, P95, P99, het minimum of het maximum van een numeriek attribuut, zoals de P95 van `duration_ms`. Groepeer op ernst, service, trace, span of een willekeurig attribuut, en daarna op een tweede veld. Een toplijst of een tabel toont de bovenste 5, 10, 25 of 50 groepen.
+
+Een numeriek attribuut wordt alleen gelezen waar de waarde een getal is: een geheel getal of een decimaal getal, met of zonder teken, in wetenschappelijke notatie of niet, zoals `42`, `-7`, `3.14` of `1e3`. Een logboek zonder het attribuut, of met iets anders erin, zoals `12ms` of `n/a`, wordt weggelaten in plaats van als 0 gelezen. Een percentiel wordt berekend uit maximaal 8.192 waarden per punt, dus een punt met meer logboeken heeft een nauwe schatting in plaats van de exacte waarde.
 
 Klik op **Lijst** om terug te gaan naar de regels zelf.
 
@@ -141,7 +143,7 @@ OneUptime legt drie soorten bevindingen vast:
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
-| **Foutlog** | Een service logde in het uur één bericht 20 keer of vaker op Error of Fatal, een bericht met eigen woorden en zonder uitzondering. Een bericht dat met een uitzondering, of met een stacktrace erin, wordt gelogd, wordt in plaats daarvan gevolgd in [Uitzonderingen volgen](/docs/telemetry/exceptions). | Lost op waarom de fout wordt gelogd, of logt hem op het niveau dat hij verdient. |
+| **Foutlog** | Een service logde in het uur één bericht 20 keer of vaker op Error of Fatal, een bericht met eigen woorden en zonder uitzondering. Een bericht dat met een uitzondering, of met een stacktrace erin, wordt gelogd, wordt in plaats daarvan gevolgd in [Uitzonderingen](/docs/telemetry/exceptions). | Lost op waarom de fout wordt gelogd, of logt hem op het niveau dat hij verdient. |
 | **Ontbrekende logging** | Minstens 20 spans van een bewerking zijn in het uur mislukt, 5% of meer ervan, terwijl minstens 100 logs van de service een trace-ID dragen, en geen van de 20 meest recente mislukte verzoeken van de bewerking heeft een logregel geschreven. Of een service stuurde in het uur 500 of meer logs en 100 of meer spans, en minder dan 1% van haar logs draagt een trace-ID. | Logt de storing waar die gebeurt, of laat de logs van de service de trace-ID dragen. |
 | **Luidruchtige log** | Eén bericht dat onder Error wordt gelogd, is in het uur 25% of meer van de regels van een service, zo'n 10.000 regels of meer. | Logt de regel minder: op Debug, eenmaal per batch, of helemaal niet. |
 
@@ -170,7 +172,7 @@ Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de 
 ### Zien wat het deed
 
 - **Logboeken → AI → Inzichten** toont wat OneUptime vond, elke bevinding met haar bewijs en **Openen in Logboeken**, dat de regels waar het om gaat, uit het uur waarin ze werd gevonden, in de **Kijker** opent. Een storing die geen logregel schrijft, heeft geen regels om te openen: **Openen in Traces** opent in plaats daarvan haar mislukte spans. Bij een foutlog stelt **Monitor maken** een logmonitor in die de regels van het bericht telt.
-- **Logboeken → AI → Activiteit** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat. Een afgerond onderzoek zegt ook wat OneUptime AI vond, zoals de oorzaak van een fout buiten de code, en daarom kreeg die foutlog niet vanzelf een pull request.
+- **Logboeken → AI → Activiteit** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat. Een afgerond onderzoek zegt ook wat OneUptime AI vond, zoals de oorzaak van een fout buiten de code, en daarom kreeg die foutlog niet vanzelf een pull request. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
 - In Code zegt de taak dat OneUptime haar startte, met een link naar haar bevinding, en de pull request zegt waarom hij werd geopend.
 
 ## Wat er met logboeken gebeurt als ze binnenkomen
@@ -192,6 +194,7 @@ Druk in de Kijker op `?` om ze te zien.
 | --- | --- |
 | `j` / `k` | Naar het volgende of vorige logboek gaan. |
 | Enter | Het geselecteerde logboek openen of sluiten. |
+| `l` | Een link naar het geselecteerde logboek kopiëren. |
 | Esc | Het detailpaneel sluiten. |
 | `/` | Naar het zoekvak springen. |
 | ⌘ + Enter of Ctrl + Enter | De zoekopdracht toepassen. |

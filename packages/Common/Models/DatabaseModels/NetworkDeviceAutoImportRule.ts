@@ -534,7 +534,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     modelType: MonitorTemplate,
     title: "Monitor Template",
     description:
-      "Optional Network Device monitor template to apply to devices imported by this rule",
+      "Optional monitor template each device this rule imports gets a monitor from: a Network Device template, whose monitor reads the device's polls, or a Ping, IP, Port or NTP template, whose monitor checks the device's address",
   })
   @ManyToOne(
     () => {
@@ -579,7 +579,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     canReadOnRelationQuery: true,
     title: "Monitor Template ID",
     description:
-      "ID of the optional Network Device monitor template to apply to devices imported by this rule",
+      "ID of the optional monitor template (Network Device, Ping, IP, Port or NTP) each device this rule imports gets a monitor from",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -742,53 +742,4 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "deletedByUserId",
-    foreignKeyConstraintName: "FK_nd_auto_import_rule_deletedByUserId",
-  })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -65,6 +65,11 @@ export const TOPOLOGY_DRAWING_STYLE: {
   // A node or a link the reader is not focused on is drawn see-through.
   dimmedNodeOpacity: number;
   dimmedEdgeOpacity: number;
+  /*
+   * A leaf block's shared wiring - trunk, bus and spines (issue #6606) -
+   * a touch lighter than a link, since it belongs to no one link.
+   */
+  combStrokeWidth: number;
   // Glyph fills: a little translucent, so a link under a node still shows.
   deviceFillOpacity: number;
   endpointFillOpacity: number;
@@ -88,12 +93,15 @@ export const TOPOLOGY_DRAWING_STYLE: {
   badgeFontSize: number;
   deviceBadgeColor: string;
   labelColor: string;
+  // The line under a name - an address, or a maker - a shade lighter.
+  labelSecondaryColor: string;
   // The paper-coloured outline that keeps a name readable across a link.
   labelHaloColor: string;
   labelHaloWidth: number;
 } = {
   dimmedNodeOpacity: 0.2,
   dimmedEdgeOpacity: 0.15,
+  combStrokeWidth: 1.25,
   deviceFillOpacity: 0.9,
   endpointFillOpacity: 0.85,
   deviceStrokeWidth: 2,
@@ -114,6 +122,7 @@ export const TOPOLOGY_DRAWING_STYLE: {
   badgeFontSize: 9,
   deviceBadgeColor: "#ffffff",
   labelColor: "var(--ou-text-secondary, #374151)",
+  labelSecondaryColor: "var(--ou-text-muted, #6b7280)",
   labelHaloColor: "var(--ou-surface-primary, #ffffff)",
   labelHaloWidth: 3,
 };
@@ -157,6 +166,16 @@ export function attentionHaloRadiusFor(
   );
 }
 
+/** What a layout is asked for beyond the graph itself. */
+export interface TopologyLayoutOptions {
+  /*
+   * Branches the reader folded away (issue #6606). Only the parent-child
+   * layout draws a hierarchy, so only it honours them; every other mode
+   * ignores the set.
+   */
+  collapsedNodeIds?: ReadonlySet<string> | undefined;
+}
+
 /**
  * The layout one mode draws, for one graph.
  *
@@ -168,10 +187,12 @@ export const computeTopologyLayoutModel: (
   layoutMode: TopologyLayoutMode,
   nodes: Array<NetworkTopologyNode>,
   edges: Array<NetworkTopologyEdge>,
+  options?: TopologyLayoutOptions | undefined,
 ) => TopologyLayoutModel = (
   layoutMode: TopologyLayoutMode,
   nodes: Array<NetworkTopologyNode>,
   edges: Array<NetworkTopologyEdge>,
+  options?: TopologyLayoutOptions | undefined,
 ): TopologyLayoutModel => {
   if (layoutMode === "tiered") {
     return computeTieredTopologyLayoutModel(
@@ -203,6 +224,8 @@ export const computeTopologyLayoutModel: (
       edges,
       TOPOLOGY_VIEW_WIDTH,
       TOPOLOGY_VIEW_HEIGHT,
+      undefined,
+      { collapsedNodeIds: options?.collapsedNodeIds },
     );
   }
   return computeForceTopologyModel(
@@ -212,6 +235,29 @@ export const computeTopologyLayoutModel: (
     TOPOLOGY_VIEW_HEIGHT,
   );
 };
+
+/**
+ * One leaf block's comb as a single SVG path: every segment its own
+ * "M x1 y1 L x2 y2" run, so a comb is one element however many columns it
+ * has.
+ */
+export function combPathData(
+  segments: ReadonlyArray<{ x1: number; y1: number; x2: number; y2: number }>,
+): string {
+  const parts: Array<string> = [];
+  for (const segment of segments) {
+    if (
+      !Number.isFinite(segment.x1) ||
+      !Number.isFinite(segment.y1) ||
+      !Number.isFinite(segment.x2) ||
+      !Number.isFinite(segment.y2)
+    ) {
+      continue;
+    }
+    parts.push(`M ${segment.x1} ${segment.y1} L ${segment.x2} ${segment.y2}`);
+  }
+  return parts.join(" ");
+}
 
 /** One soft hull behind the graph, in world (layout) coordinates. */
 export interface TopologyHullView {

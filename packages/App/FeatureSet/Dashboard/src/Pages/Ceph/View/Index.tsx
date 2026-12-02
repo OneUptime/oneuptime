@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
@@ -13,9 +14,11 @@ import CardGrid from "Common/UI/Components/Card/CardGrid";
 import { CARD_GRID_CENTERED_STATE_CLASS_NAME } from "Common/UI/Components/Card/CardGridLayout";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -62,16 +65,25 @@ import {
   RESOURCE_HERO_TOP_ROW_CLASS_NAME,
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
-import {
-  getResourceConnectionLabel,
-  getResourceHealthLabel,
-} from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import { getResourceConnectionLabel } from "../../../Components/TelemetryResource/ResourceHeroStatus";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
+import ResourceHealthPill, {
+  RESOURCE_HEALTH_HINT,
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
+import ResourceAttentionDialog, {
+  ResourceAttentionDialogRead,
+} from "../../../Components/ResourcePart/ResourceAttentionDialog";
 import { formatRelativeTime } from "../../../Components/Home/HomeRelativeTime";
 import {
   ResourceAttentionItem,
   ResourceHealth,
+  getResourceAttentionTone,
 } from "../../../Components/ResourcePart/ResourceAttention";
+import { ResourcePartTone } from "../../../Components/ResourcePart/ResourcePartTypes";
 import {
   CephPartRoutes,
   getCephPartRoutes,
@@ -80,21 +92,33 @@ import {
   CEPH_CLUSTER_FULL_PERCENT,
   CEPH_CLUSTER_NEARFULL_PERCENT,
   CephHealthCheck,
+  CephOsdQuadrant,
+  CephPgProblemState,
+  CephPgReasonStates,
   CephPoolPgStates,
   getCephAttentionItems,
+  getCephClusterPgStateItems,
+  getCephDownOsdItems,
   getCephHealth,
+  getCephOsdAttentionItems,
+  getCephOsdQuadrant,
+  getCephPgStatePoolItems,
   getCephPoolReadings,
+  getCephProblemPgPoolItems,
 } from "../Utils/CephHealth";
 import {
   CephHealthCheckReadings,
   CephLatestPerLabel,
   CephPgStateReadings,
+  loadCephClusterPgReasonStates,
   loadCephHealthChecks,
   loadCephLatestPerLabel,
+  loadCephPgReasonStates,
   loadCephPgStates,
 } from "../Utils/CephReadings";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { CEPH_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/CephMetricDescriptions";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -107,7 +131,154 @@ import React, {
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+
+// What a Degraded or Unhealthy Ceph cluster's pill opens (ResourceHealthPill).
+export const CEPH_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this cluster is Degraded"),
+  unhealthyTitle: translationKey("Why this cluster is Unhealthy"),
+};
+
+/*
+ * What a count of OSDs or pools that are not well says, and the list it
+ * opens (#9594): "1 down" beside "5/6 OSDs up", "Show why" in a state of
+ * the OSD States card, "2 pools" under Problem PGs.
+ */
+export const CEPH_OSD_HINT: string = translationKey("Show which OSDs and why");
+export const CEPH_POOL_HINT: string = translationKey(
+  "Show which pools and why",
+);
+export const CEPH_OSDS_DOWN: PluralTemplate = {
+  one: "{{count}} down",
+  other: "{{count}} down",
+};
+export const CEPH_OSDS_DOWN_TITLE: PluralTemplate = {
+  one: "{{count}} OSD down",
+  other: "{{count}} OSDs down",
+};
+export const CEPH_NO_OSD_DOWN: string = translationKey("Every OSD is up now.");
+export const CEPH_OSD_QUADRANT_TITLES: Record<
+  Exclude<CephOsdQuadrant, "upIn">,
+  PluralTemplate
+> = {
+  upOut: {
+    one: "{{count}} OSD up but out of the cluster",
+    other: "{{count}} OSDs up but out of the cluster",
+  },
+  downIn: {
+    one: "{{count}} OSD down, still in the cluster",
+    other: "{{count}} OSDs down, still in the cluster",
+  },
+  downOut: {
+    one: "{{count}} OSD down and out of the cluster",
+    other: "{{count}} OSDs down and out of the cluster",
+  },
+};
+export const CEPH_NO_OSD_IN_STATE: string = translationKey(
+  "No OSD is in this state now.",
+);
+export const CEPH_PROBLEM_PG_POOLS: PluralTemplate = {
+  one: "{{count}} pool",
+  other: "{{count}} pools",
+};
+export const CEPH_PROBLEM_PG_POOLS_TITLE: PluralTemplate = {
+  one: "{{count}} pool with problem placement groups",
+  other: "{{count}} pools with problem placement groups",
+};
+export const CEPH_NO_PROBLEM_PG_POOL: string = translationKey(
+  "No pool has problem placement groups now.",
+);
+
+/*
+ * What the Placement Group States bar's Degraded and Undersized open
+ * (#9727): the pools that hold them, how many each, and Ceph's reason.
+ */
+export const CEPH_PG_STATE_TITLES: Record<CephPgProblemState, PluralTemplate> =
+  {
+    degraded: {
+      one: "{{count}} degraded placement group",
+      other: "{{count}} degraded placement groups",
+    },
+    undersized: {
+      one: "{{count}} undersized placement group",
+      other: "{{count}} undersized placement groups",
+    },
+  };
+export const CEPH_PG_STATE_DESCRIPTIONS: Record<CephPgProblemState, string> = {
+  degraded: translationKey(
+    "A degraded placement group is missing a copy of some of its objects. These pools hold them, with what Ceph is doing about it.",
+  ),
+  undersized: translationKey(
+    "An undersized placement group has fewer copies than its pool keeps. These pools hold them, with what Ceph is doing about it.",
+  ),
+};
+export const CEPH_NO_PG_STATE_POOL: Record<CephPgProblemState, string> = {
+  degraded: translationKey("No pool has degraded placement groups now."),
+  undersized: translationKey("No pool has undersized placement groups now."),
+};
+export const CEPH_PG_POOLS_READ_FAILED: string = translationKey(
+  "Couldn't read which pools hold them.",
+);
+
+/*
+ * The same segments on a Ceph that counts placement groups for the whole
+ * cluster only (#10016): they open the cluster's own row, with Ceph's
+ * reason for the cluster, and the OSDs that are down - and say plainly that
+ * which pools hold them is not known.
+ */
+export const CEPH_PG_CLUSTER_HINT: string = translationKey("Show why");
+export const CEPH_PG_STATE_CLUSTER_DESCRIPTIONS: Record<
+  CephPgProblemState,
+  string
+> = {
+  degraded: translationKey(
+    "A degraded placement group is missing a copy of some of its objects. This Ceph counts them for the whole cluster only, so which pools hold them is not known.",
+  ),
+  undersized: translationKey(
+    "An undersized placement group has fewer copies than its pool keeps. This Ceph counts them for the whole cluster only, so which pools hold them is not known.",
+  ),
+};
+export const CEPH_NO_PG_STATE_CLUSTER: Record<CephPgProblemState, string> = {
+  degraded: translationKey("No placement group is degraded now."),
+  undersized: translationKey("No placement group is undersized now."),
+};
+
+/*
+ * The pill a count of OSDs or pools that are not well opens, or none while
+ * there is nothing to list: red while anything in it is broken, amber
+ * otherwise, its words in the reader's language.
+ */
+export function getCephCountPill(data: {
+  testId: string;
+  items: Array<ResourceAttentionItem>;
+  label: string;
+  hint: string;
+  title: string;
+  description?: string | undefined;
+  emptyMessage: string;
+}): ResourceAttentionPillProps | undefined {
+  if (data.items.length === 0) {
+    return undefined;
+  }
+  const tone: ResourcePartTone = getResourceAttentionTone(data.items);
+  return {
+    testId: data.testId,
+    label: data.label,
+    tone: tone,
+    hint: data.hint,
+    dialog: {
+      title: data.title,
+      description: data.description,
+      items: data.items,
+      emptyMessage: data.emptyMessage,
+      showKind: false,
+    },
+  };
+}
 
 /*
  * A Ceph cluster's Overview, what `ceph status` and `ceph health detail`
@@ -186,7 +357,7 @@ const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${value.toFixed(1)}%`;
 };
@@ -195,7 +366,7 @@ const formatInt: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return Math.round(value).toString();
 };
@@ -215,14 +386,17 @@ export const CephMetricTitle: FunctionComponent<CephMetricTitleProps> = (
   // A Card translates a title it is given as text, not one inside an element.
   const translator: Translator = useTranslator();
   return (
-    <span className="inline-flex items-center gap-1.5">
-      {translator.translateText(props.title) || props.title}
-      <InfoTooltip label={props.title} text={props.description} />
-    </span>
+    <WordsWithInfoTooltip
+      text={translator.translateText(props.title) || props.title}
+      label={props.title}
+      description={props.description}
+    />
   );
 };
 
 export interface OsdStateCell {
+  // Which OSDs it counts (getCephOsdQuadrant), for the list it opens.
+  quadrant: CephOsdQuadrant;
   label: string;
   sublabel: string;
   count: number;
@@ -237,6 +411,7 @@ export interface OsdStateCell {
 export function buildOsdStateCells(matrix: OsdMatrix): Array<OsdStateCell> {
   return [
     {
+      quadrant: "upIn",
       label: "Up + In",
       sublabel: "healthy",
       count: matrix.upIn,
@@ -244,6 +419,7 @@ export function buildOsdStateCells(matrix: OsdMatrix): Array<OsdStateCell> {
       description: CEPH_METRIC_DESCRIPTIONS.osdUpIn,
     },
     {
+      quadrant: "upOut",
       label: "Up + Out",
       sublabel: "draining / rebalancing",
       count: matrix.upOut,
@@ -251,6 +427,7 @@ export function buildOsdStateCells(matrix: OsdMatrix): Array<OsdStateCell> {
       description: CEPH_METRIC_DESCRIPTIONS.osdUpOut,
     },
     {
+      quadrant: "downIn",
       label: "Down + In",
       sublabel: "failed but still mapped",
       count: matrix.downIn,
@@ -258,6 +435,7 @@ export function buildOsdStateCells(matrix: OsdMatrix): Array<OsdStateCell> {
       description: CEPH_METRIC_DESCRIPTIONS.osdDownIn,
     },
     {
+      quadrant: "downOut",
       label: "Down + Out",
       sublabel: "removed from placement",
       count: matrix.downOut,
@@ -267,24 +445,80 @@ export function buildOsdStateCells(matrix: OsdMatrix): Array<OsdStateCell> {
   ];
 }
 
+/*
+ * A state of the OSD States card that says something is wrong ("1 Down +
+ * In") opens those OSDs and why, under its words (#9594): the cell stays a
+ * card, so its (i) is never inside another control.
+ */
+export function getOsdStateCellPill(data: {
+  cell: OsdStateCell;
+  items: Array<ResourceAttentionItem>;
+  rows: Array<CephResourceModel>;
+  translator: Translator;
+}): ResourceAttentionPillProps | undefined {
+  const quadrant: CephOsdQuadrant = data.cell.quadrant;
+  if (quadrant === "upIn") {
+    return undefined;
+  }
+  const items: Array<ResourceAttentionItem> = getCephOsdAttentionItems({
+    items: data.items,
+    rows: data.rows,
+    isCounted: (row: CephResourceModel): boolean => {
+      return getCephOsdQuadrant(row) === quadrant;
+    },
+  });
+  return getCephCountPill({
+    testId: `ceph-osd-state-${quadrant}`,
+    items: items,
+    label:
+      data.translator.translateText(RESOURCE_HEALTH_HINT) ||
+      RESOURCE_HEALTH_HINT,
+    hint: CEPH_OSD_HINT,
+    title: data.translator.translatePlural(
+      CEPH_OSD_QUADRANT_TITLES[quadrant],
+      items.length,
+    ),
+    description: data.cell.description,
+    emptyMessage: CEPH_NO_OSD_IN_STATE,
+  });
+}
+
 export const OsdStateCellView: FunctionComponent<{
   cell: OsdStateCell;
-}> = (props: { cell: OsdStateCell }): ReactElement => {
+  // Which OSDs it counts and why, for a state that says something is wrong.
+  attention?: ResourceAttentionPillProps | undefined;
+}> = (props: {
+  cell: OsdStateCell;
+  attention?: ResourceAttentionPillProps | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
   return (
-    <div className={`rounded-lg p-4 ring-1 ring-inset ${props.cell.className}`}>
+    <div
+      data-testid="ceph-osd-state-cell"
+      data-quadrant={props.cell.quadrant}
+      className={`rounded-lg p-4 ring-1 ring-inset ${props.cell.className}`}
+    >
       <div className="text-2xl font-semibold leading-none">
         {props.cell.count}
       </div>
-      <div className="mt-1 flex items-center gap-1 text-sm font-medium">
-        <span>
-          {translator.translateText(props.cell.label) || props.cell.label}
-        </span>
-        <InfoTooltip label={props.cell.label} text={props.cell.description} />
+      <div className="mt-1 flex text-sm font-medium">
+        <WordsWithInfoTooltip
+          className="min-w-0"
+          text={translator.translateText(props.cell.label) || props.cell.label}
+          label={props.cell.label}
+          description={props.cell.description}
+        />
       </div>
       <div className="text-xs opacity-75">
         {translator.translateText(props.cell.sublabel) || props.cell.sublabel}
       </div>
+      {props.attention ? (
+        <div className="mt-2">
+          <ResourceAttentionPill {...props.attention} />
+        </div>
+      ) : (
+        <></>
+      )}
     </div>
   );
 };
@@ -301,7 +535,7 @@ const CephClusterOverview: FunctionComponent<
     value: number | null,
   ): string => {
     if (value === null || !isFinite(value)) {
-      return "—";
+      return EMPTY_VALUE_MARK;
     }
     return translator.formatNumber(Math.round(value));
   };
@@ -347,6 +581,10 @@ const CephClusterOverview: FunctionComponent<
     string,
     CephPoolPgStates
   > | null>(null);
+  // The bar's segment whose pools are open (#9727), while one is.
+  const [openPgState, setOpenPgState] = useState<CephPgProblemState | null>(
+    null,
+  );
   const [capacity, setCapacity] = useState<CapacityStats | null>(null);
 
   // Shared time range for the golden charts.
@@ -445,15 +683,8 @@ const CephClusterOverview: FunctionComponent<
     for (const row of rows) {
       if (row.kind === "Osd") {
         matrix.total++;
-        if (row.isUp && row.isIn) {
-          matrix.upIn++;
-        } else if (row.isUp && !row.isIn) {
-          matrix.upOut++;
-        } else if (!row.isUp && row.isIn) {
-          matrix.downIn++;
-        } else {
-          matrix.downOut++;
-        }
+        // One rule for the count and for the OSDs its state opens.
+        matrix[getCephOsdQuadrant(row)]++;
       } else if (row.kind === "Mon") {
         monTotal++;
         if (row.inQuorum) {
@@ -734,6 +965,132 @@ const CephClusterOverview: FunctionComponent<
     : [];
   const clusterHealth: ResourceHealth = getCephHealth(attentionItems);
 
+  /*
+   * What the counts of OSDs and pools that are not well open (#9594), while
+   * the agent reports - a disconnected cluster's last picture is no longer
+   * the truth, as Needs attention says: the items they count, each with
+   * why, a step from its page.
+   */
+  const isAttentionCurrent: boolean =
+    isConnected && !isInventoryLoading && !inventoryError;
+  const downOsdItems: Array<ResourceAttentionItem> = isAttentionCurrent
+    ? getCephDownOsdItems({ items: attentionItems, rows: inventoryRows })
+    : [];
+  const getDownOsdsPill: (
+    testId: string,
+  ) => ResourceAttentionPillProps | undefined = (
+    testId: string,
+  ): ResourceAttentionPillProps | undefined => {
+    return getCephCountPill({
+      testId: testId,
+      items: downOsdItems,
+      label: translator.translatePlural(CEPH_OSDS_DOWN, downOsdItems.length),
+      hint: CEPH_OSD_HINT,
+      title: translator.translatePlural(
+        CEPH_OSDS_DOWN_TITLE,
+        downOsdItems.length,
+      ),
+      description: CEPH_METRIC_DESCRIPTIONS.osdsUp,
+      emptyMessage: CEPH_NO_OSD_DOWN,
+    });
+  };
+  const problemPgPoolItems: Array<ResourceAttentionItem> = isAttentionCurrent
+    ? getCephProblemPgPoolItems({
+        items: attentionItems,
+        rows: inventoryRows,
+        pgStatesByPool: pgStatesByPool,
+      })
+    : [];
+
+  /*
+   * Whether the bar's Degraded and Undersized can say which pools (#9727):
+   * while the agent reports, on a Ceph that counts placement groups per
+   * pool.
+   */
+  const canOpenPgPools: boolean =
+    isAttentionCurrent && Boolean(pgStatesByPool && pgStatesByPool.size > 0);
+
+  /*
+   * A Ceph that counts its placement groups for the whole cluster only
+   * (Luminous, the first Mimic releases) never says which pools hold them,
+   * but does say what it is doing about them for the cluster (#10016):
+   * there the segments open the cluster's own row and its OSDs that are
+   * down, and say which pools is not known.
+   */
+  const isPgCountClusterWide: boolean =
+    isAttentionCurrent &&
+    pgStats !== null &&
+    !(pgStatesByPool && pgStatesByPool.size > 0);
+
+  /*
+   * What a segment opens on such a Ceph, read when it is pressed: Ceph's
+   * other states for the cluster's placement groups say what it is doing
+   * about them. A failed read of those says so, and never hides the OSDs
+   * that are down.
+   */
+  const loadPgStateCluster: (
+    state: CephPgProblemState,
+  ) => Promise<ResourceAttentionDialogRead> = async (
+    state: CephPgProblemState,
+  ): Promise<ResourceAttentionDialogRead> => {
+    let reasonStates: CephPgReasonStates | null = null;
+    let isReasonUnread: boolean = false;
+    const clusterName: string = (cluster?.name as string | undefined) || "";
+    if (clusterName) {
+      try {
+        reasonStates = await loadCephClusterPgReasonStates(clusterName);
+      } catch {
+        isReasonUnread = true;
+      }
+    }
+    if (!pgStats) {
+      return { items: [] };
+    }
+    return {
+      items: getCephClusterPgStateItems({
+        state: state,
+        cluster: { name: clusterName },
+        totals: pgStats,
+        items: attentionItems,
+        rows: inventoryRows,
+        reasonStates: reasonStates,
+        isReasonUnread: isReasonUnread,
+        translator: translator,
+      }),
+    };
+  };
+
+  /*
+   * The pools a segment counts, read when it is pressed: Ceph's other
+   * states for their placement groups say what it is doing about them. A
+   * failed read of those never hides the pools: they show without it.
+   */
+  const loadPgStatePools: (
+    state: CephPgProblemState,
+  ) => Promise<ResourceAttentionDialogRead> = async (
+    state: CephPgProblemState,
+  ): Promise<ResourceAttentionDialogRead> => {
+    let reasonsByPool: Map<string, CephPgReasonStates> | null = null;
+    const clusterName: string = (cluster?.name as string | undefined) || "";
+    if (clusterName) {
+      try {
+        reasonsByPool = await loadCephPgReasonStates(clusterName);
+      } catch {
+        // The pools and their counts still say which; Ceph's reason waits.
+      }
+    }
+    return {
+      items: getCephPgStatePoolItems({
+        items: attentionItems,
+        rows: inventoryRows,
+        pgStatesByPool: pgStatesByPool,
+        state: state,
+        reasonsByPool: reasonsByPool,
+        translator: translator,
+      }),
+    };
+  };
+
   const renderHero: () => ReactElement | null = (): ReactElement | null => {
     if (!cluster) {
       return null;
@@ -771,35 +1128,18 @@ const CephClusterOverview: FunctionComponent<
       !inventoryError &&
       (inventoryRows.length > 0 ||
         (cluster.healthStatus !== null && cluster.healthStatus !== undefined));
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: clusterHealth,
-      isConnected: isConnected,
-    });
-    const healthBadgeClass: string = !isConnected
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !isConnected
-      ? "bg-gray-400"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-500"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
 
     /*
      * The count chips open their list: the Overview's one step to the
-     * OSDs, the monitors (the Daemons list) and the pools.
+     * OSDs, the monitors (the Daemons list) and the pools. Beside "5/6 OSDs
+     * up", "1 down" opens the OSDs that are down and why.
      */
     const specChips: Array<{
       icon: IconProp;
       label: string;
       route?: Route | undefined;
       testId?: string | undefined;
+      attention?: ResourceAttentionPillProps | undefined;
     }> = [];
 
     if (cluster.osdCount) {
@@ -812,6 +1152,7 @@ const CephClusterOverview: FunctionComponent<
           cluster.osdCount,
           { up: formatCount(cluster.osdUpCount || 0) },
         ),
+        attention: getDownOsdsPill("ceph-hero-osds-down"),
       });
     }
     if (monsTotal !== null) {
@@ -916,16 +1257,14 @@ const CephClusterOverview: FunctionComponent<
                     </span>
                     {showsHealth ? (
                       <span className="inline-flex items-center gap-1">
-                        <span
-                          data-testid="ceph-hero-health"
-                          data-health={isConnected ? clusterHealth : "Unknown"}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                          />
-                          {healthLabel}
-                        </span>
+                        {/* Degraded or Unhealthy opens why (ResourceHealthPill). */}
+                        <ResourceHealthPill
+                          health={clusterHealth}
+                          isConnected={isConnected}
+                          items={attentionItems}
+                          testId="ceph-hero-health"
+                          words={CEPH_HEALTH_WORDS}
+                        />
                         <InfoTooltip
                           label="Cluster health"
                           text={CEPH_METRIC_DESCRIPTIONS.health}
@@ -948,7 +1287,7 @@ const CephClusterOverview: FunctionComponent<
                       {String(cluster.fsid)}
                     </div>
                   )}
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -978,6 +1317,7 @@ const CephClusterOverview: FunctionComponent<
                       label: string;
                       route?: Route | undefined;
                       testId?: string | undefined;
+                      attention?: ResourceAttentionPillProps | undefined;
                     },
                     idx: number,
                   ): ReactElement => {
@@ -990,22 +1330,32 @@ const CephClusterOverview: FunctionComponent<
                         <span className="font-medium">{chip.label}</span>
                       </>
                     );
-                    return chip.route ? (
-                      <Link
-                        key={`spec-${idx}`}
-                        to={chip.route}
-                        dataTestId={chip.testId}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-gray-300 hover:bg-gray-100"
-                      >
-                        {content}
-                      </Link>
-                    ) : (
-                      <span
-                        key={`spec-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        {content}
-                      </span>
+                    return (
+                      <Fragment key={`spec-${idx}`}>
+                        {chip.route ? (
+                          <Link
+                            to={chip.route}
+                            dataTestId={chip.testId}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-gray-300 hover:bg-gray-100"
+                          >
+                            {content}
+                          </Link>
+                        ) : (
+                          <Pill
+                            text={chip.label}
+                            isUserContent={true}
+                            tone={PillTone.Neutral}
+                            icon={chip.icon}
+                            dataTestId={chip.testId}
+                          />
+                        )}
+                        {/* What the count leaves out, and why. */}
+                        {chip.attention ? (
+                          <ResourceAttentionPill {...chip.attention} />
+                        ) : (
+                          <></>
+                        )}
+                      </Fragment>
                     );
                   },
                 )}
@@ -1117,7 +1467,7 @@ const CephClusterOverview: FunctionComponent<
           description={CEPH_METRIC_DESCRIPTIONS.osdsUp}
           icon={IconProp.Database}
           iconColor="emerald"
-          value={osdTotal > 0 ? `${osdUp}/${osdTotal}` : "—"}
+          value={osdTotal > 0 ? `${osdUp}/${osdTotal}` : undefined}
           sublabel={
             osdTotal > 0
               ? translator.translateTemplate("{{in}} in", {
@@ -1128,6 +1478,7 @@ const CephClusterOverview: FunctionComponent<
           percent={osdTotal > 0 ? (osdUp / osdTotal) * 100 : null}
           thresholds={{ warn: 100, danger: 90 }}
           higherIsBetter={true}
+          attention={getDownOsdsPill("ceph-tile-osds-down")}
         />
         <GoldenMetricTile
           title="Mons In Quorum"
@@ -1139,7 +1490,7 @@ const CephClusterOverview: FunctionComponent<
               ? `${monsInQuorum || 0}/${monsTotal}`
               : cluster.monCount
                 ? String(cluster.monCount)
-                : "—"
+                : undefined
           }
           sublabel="monitor daemons"
         />
@@ -1160,6 +1511,25 @@ const CephClusterOverview: FunctionComponent<
                 )
               : tx("degraded + undersized")
           }
+          /*
+           * The pools that hold them, and why - on a Ceph that reports its
+           * placement groups per pool (older ones report the cluster's).
+           */
+          attention={getCephCountPill({
+            testId: "ceph-tile-problem-pg-pools",
+            items: problemPgPoolItems,
+            label: translator.translatePlural(
+              CEPH_PROBLEM_PG_POOLS,
+              problemPgPoolItems.length,
+            ),
+            hint: CEPH_POOL_HINT,
+            title: translator.translatePlural(
+              CEPH_PROBLEM_PG_POOLS_TITLE,
+              problemPgPoolItems.length,
+            ),
+            description: CEPH_METRIC_DESCRIPTIONS.problemPgs,
+            emptyMessage: CEPH_NO_PROBLEM_PG_POOL,
+          })}
         />
       </div>
     );
@@ -1205,7 +1575,22 @@ const CephClusterOverview: FunctionComponent<
         >
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {cells.map((cell: OsdStateCell): ReactElement => {
-              return <OsdStateCellView key={cell.label} cell={cell} />;
+              return (
+                <OsdStateCellView
+                  key={cell.label}
+                  cell={cell}
+                  attention={
+                    isAttentionCurrent
+                      ? getOsdStateCellPill({
+                          cell: cell,
+                          items: attentionItems,
+                          rows: inventoryRows,
+                          translator: translator,
+                        })
+                      : undefined
+                  }
+                />
+              );
             })}
           </div>
         </Card>
@@ -1225,6 +1610,29 @@ const CephClusterOverview: FunctionComponent<
     const other: number = Math.max(0, total - clean - degraded - undersized);
 
     /*
+     * Degraded and Undersized open the pools that hold them, and Ceph's
+     * reason (#9727): while the agent reports, on a Ceph that counts its
+     * placement groups per pool. One that counts them for the whole
+     * cluster only never says which pools: there they open the cluster's
+     * own reason and its OSDs that are down (#10016).
+     */
+    const pressToOpenPools: (
+      state: CephPgProblemState,
+    ) => Pick<StackedProgressBarSegment, "onClick" | "clickHint"> = (
+      state: CephPgProblemState,
+    ): Pick<StackedProgressBarSegment, "onClick" | "clickHint"> => {
+      if (!canOpenPgPools && !isPgCountClusterWide) {
+        return {};
+      }
+      return {
+        onClick: (): void => {
+          setOpenPgState(state);
+        },
+        clickHint: tx(canOpenPgPools ? CEPH_POOL_HINT : CEPH_PG_CLUSTER_HINT),
+      };
+    };
+
+    /*
      * The bar draws its legend as it is given: the reader's words, and
      * placement groups' words - a degraded group is missing copies, which
      * the word on its own says of a slow service in some languages.
@@ -1239,11 +1647,13 @@ const CephClusterOverview: FunctionComponent<
         value: degraded,
         color: "bg-amber-500",
         label: tx("Degraded PGs"),
+        ...pressToOpenPools("degraded"),
       },
       {
         value: undersized,
         color: "bg-orange-500",
         label: tx("Undersized PGs"),
+        ...pressToOpenPools("undersized"),
       },
       {
         value: other,
@@ -1363,10 +1773,13 @@ const CephClusterOverview: FunctionComponent<
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="group/zoomhint">
               <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-                {translator.translateText("Client IOPS")}
-                <InfoTooltip
+                <WordsWithInfoTooltip
+                  className="min-w-0"
+                  text={
+                    translator.translateText("Client IOPS") || "Client IOPS"
+                  }
                   label="Client IOPS"
-                  text={CEPH_METRIC_DESCRIPTIONS.clientIops}
+                  description={CEPH_METRIC_DESCRIPTIONS.clientIops}
                 />
                 <TimeRangeZoomHint
                   revealOnHover={true}
@@ -1389,10 +1802,14 @@ const CephClusterOverview: FunctionComponent<
             </div>
             <div className="group/zoomhint">
               <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-                {translator.translateText("Client Throughput")}
-                <InfoTooltip
+                <WordsWithInfoTooltip
+                  className="min-w-0"
+                  text={
+                    translator.translateText("Client Throughput") ||
+                    "Client Throughput"
+                  }
                   label="Client Throughput"
-                  text={CEPH_METRIC_DESCRIPTIONS.clientThroughput}
+                  description={CEPH_METRIC_DESCRIPTIONS.clientThroughput}
                 />
                 <TimeRangeZoomHint
                   revealOnHover={true}
@@ -1508,7 +1925,7 @@ const CephClusterOverview: FunctionComponent<
   };
 
   if (isInitialLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (pageError) {
@@ -1575,6 +1992,54 @@ const CephClusterOverview: FunctionComponent<
       {renderGoldenTiles()}
       {renderOsdMatrix()}
       {renderPgDistribution()}
+      {/*
+       * The pools the bar's Degraded or Undersized counts, and why, once
+       * pressed: read when it opens.
+       */}
+      {openPgState && canOpenPgPools ? (
+        <ResourceAttentionDialog
+          testId={`ceph-pg-${openPgState}-dialog`}
+          title={translator.translatePlural(
+            CEPH_PG_STATE_TITLES[openPgState],
+            Math.round(pgStats?.[openPgState] || 0),
+          )}
+          description={CEPH_PG_STATE_DESCRIPTIONS[openPgState]}
+          load={(): Promise<ResourceAttentionDialogRead> => {
+            return loadPgStatePools(openPgState);
+          }}
+          emptyMessage={CEPH_NO_PG_STATE_POOL[openPgState]}
+          whatFailed={CEPH_PG_POOLS_READ_FAILED}
+          showKind={false}
+          onClose={(): void => {
+            setOpenPgState(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+      {/*
+       * On a Ceph that counts them for the whole cluster only: the
+       * cluster's own reason, then its OSDs that are down (#10016).
+       */}
+      {openPgState && !canOpenPgPools && isPgCountClusterWide ? (
+        <ResourceAttentionDialog
+          testId={`ceph-pg-${openPgState}-dialog`}
+          title={translator.translatePlural(
+            CEPH_PG_STATE_TITLES[openPgState],
+            Math.round(pgStats?.[openPgState] || 0),
+          )}
+          description={CEPH_PG_STATE_CLUSTER_DESCRIPTIONS[openPgState]}
+          load={(): Promise<ResourceAttentionDialogRead> => {
+            return loadPgStateCluster(openPgState);
+          }}
+          emptyMessage={CEPH_NO_PG_STATE_CLUSTER[openPgState]}
+          onClose={(): void => {
+            setOpenPgState(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
       {renderGoldenCharts()}
       {renderTopPools()}
       {/*

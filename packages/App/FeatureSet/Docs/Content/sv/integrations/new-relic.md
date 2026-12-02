@@ -43,7 +43,7 @@ Sedan [konfigurerar du New Relic](#konfigurera-new-relic) att skicka sina ärend
 
 ### Vad arbetsflödet gör
 
-Efter utlösaren **Webhook** läser steget **Check With JavaScript** `read-event-1` den `state` som New Relic skickar, och **Incident From Another Tool**, eller **Alert From Another Tool** i larmmallen, gör det den betyder, utifrån ärendets ID. Incidenten behåller ID:t i sitt anpassade fält `newRelicIssueId`.
+Efter utlösaren **Webhook** läser steget **Kontrollera med JavaScript** `read-event-1` den `state` som New Relic skickar, och **Incident från ett annat verktyg**, eller **Larm från ett annat verktyg** i larmmallen, gör det den betyder, utifrån ärendets ID. Incidenten behåller ID:t i sitt anpassade fält `newRelicIssueId`.
 
 | Vad New Relic skickar | Vad arbetsflödet gör |
 | --- | --- |
@@ -51,7 +51,7 @@ Efter utlösaren **Webhook** läser steget **Check With JavaScript** `read-event
 | `state` är `ACTIVATED` och `isAcknowledged` är `true` | Bekräftar ärendets incident, vilket stoppar jourens eskalering. Varför står på dess tidslinje. |
 | `state` är `CLOSED` | Löser ärendets incident, om den inte redan är löst. Varför står på dess tidslinje. |
 
-En bekräftelse eller en stängning för ett ärende utan incident ändrar ingenting. Allt annat, till exempel en begäran från ett annat verktyg, lämnas orört: `read-event-1` tar **No**, och körningens **Steg** säger varför. Inget går tillbaka till New Relic: det stänger sina egna ärenden när signalen återhämtar sig, och det är det som löser incidenten.
+En bekräftelse eller en stängning för ett ärende utan incident ändrar ingenting. Allt annat, till exempel en begäran från ett annat verktyg, lämnas orört: `read-event-1` tar **Nej**, och körningens **Steg** säger varför. Inget går tillbaka till New Relic: det stänger sina egna ärenden när signalen återhämtar sig, och det är det som löser incidenten.
 
 ### Prioriteter och larmning
 
@@ -151,7 +151,7 @@ curl -X POST "<url>" \
 
 En incident öppnas med titeln `New Relic: High CPU on checkout-service`, och de jourpolicyer du valde larmas. Skicka samma begäran med `isAcknowledged` inställd på `true`, så bekräftas incidenten. Skicka den med `state` inställd på `CLOSED`, så löses incidenten.
 
-Testa sedan från New Relic: öppna arbetsflödets webhook-meddelande och klicka på **Send test notification**. För att se att det kom fram öppnar du OneUptime-arbetsflödets **Loggar → Körningar**.
+Testa sedan från New Relic: öppna arbetsflödets webhook-meddelande och klicka på **Send test notification**. För att se att det kom fram öppnar du OneUptime-arbetsflödets **Körningar**.
 
 ## Felsökning
 
@@ -162,7 +162,7 @@ Testa sedan från New Relic: öppna arbetsflödets webhook-meddelande och klicka
 :::
 
 :::details Arbetsflödet körs, men öppnar ingenting
-Öppna körningen i **Loggar → Körningar**. Posten `read-event-1` under dess **Steg** säger varför den tog **No**.
+Öppna körningen i **Körningar**. Posten `read-event-1` under dess **Steg** säger varför den tog **Nej**.
 
 - `New Relic named no issue ID`: behåll raden `"id": {{ json issueId }},` i nyttolasten.
 - `is in no state`: behåll raden `"state": {{ json state }},` i nyttolasten.
@@ -175,7 +175,7 @@ Testa sedan från New Relic: öppna arbetsflödets webhook-meddelande och klicka
 
 :::details Incidenter skapas men löses aldrig
 - Arbetsflödet i New Relic måste ha **Closed** påslaget under **Notify when**.
-- Öppna stängningens körning i **Loggar → Körningar**: dess sista steg säger varför. Stängningens `id` måste vara ärendets, så behåll `"id": {{ json issueId }},` som den är i nyttolasten.
+- Öppna stängningens körning i **Körningar**: dess sista steg säger varför. Stängningens `id` måste vara ärendets, så behåll `"id": {{ json issueId }},` som den är i nyttolasten.
 :::
 
 :::details Jouren larmas för för många ärenden

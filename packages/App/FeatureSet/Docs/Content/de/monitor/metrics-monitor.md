@@ -97,7 +97,7 @@ Je länger das Fenster, desto breiter jedes Zeitintervall, sodass ein Datenpunkt
 ## Wie er ausgewertet wird
 
 - **Jede Minute.** Ein Metriken-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
-- **Erst die Abfragen, dann die Formeln.** Jede Abfrage liefert mit ihrem **Aggregieren nach** einen Datenpunkt pro Zeitintervall des Zeitbereichs. Formeln werden für jedes Intervall aus den Datenpunkten der Abfragen berechnet.
+- **Erst die Abfragen, dann die Formeln.** Jede Abfrage liefert mit ihrem **Aggregieren nach** einen Datenpunkt pro Zeitintervall des Zeitbereichs. Formeln werden für jedes Intervall aus den Datenpunkten der Abfragen berechnet. Eine Abfrage, die zählt, was geschah, die Summe oder die Anzahl eines Zählers oder eines Histogramms, zählt in einem Intervall ohne Datenpunkt 0, sobald das Intervall seit einer Minute vorbei ist, sodass ein Fehleranteil 0% beträgt, wo nichts fehlschlug. Ein Messwert, ein Durchschnitt oder ein Perzentil ohne Datenpunkt ist unbekannt, und die Formel lässt dieses Intervall aus.
 - **Dann das Maß der Regel.** Die Regel reduziert die Datenpunkte ihrer Metrik auf das, was sie mit ihrem Wert vergleicht, wie **Gemessen als** sagt:
 
 | Gemessen als | In den eigenen Kriterien | Die Bedingung wird geprüft gegen … |
@@ -111,12 +111,13 @@ Je länger das Fenster, desto breiter jedes Zeitintervall, sodass ein Datenpunkt
 
 - **Kriterien von oben nach unten.** Bei einem Monitor ohne Group By entscheidet das erste passende Kriterium; stellen Sie also das schwerwiegendste nach oben. Ein gruppierter Monitor prüft jedes Kriterium für jede Reihe – siehe [Die Auswertung der Kriterien unterscheidet sich](#die-auswertung-der-kriterien-unterscheidet-sich).
 - **Keine Daten sind nicht null.** Liefert die Abfrage im Zeitbereich keine Datenpunkte, tut die Regel, was **Wenn keine Daten vorliegen** unter **Weitere Felder** in **Wann alarmieren** sagt: **Nichts** (der Standard – die Regel trifft nicht zu), **Als null zählen** oder **Alarmieren, als ob sie zuträfe**.
+- **Endet eine Reihe, liegen keine Daten vor.** Kann der Prometheus-Receiver eines Collectors eine Reihe nicht mehr lesen, weil der Scrape fehlschlug oder die Reihe verschwunden ist, sendet er einen Staleness-Marker: einen Datenpunkt ohne Wert. Dort endet die Reihe. Ein Marker ist nie ein Wert von 0: Ein Intervall, das nur Marker enthält, hat keinen Datenpunkt, und ein Marker neben echten Werten ändert keinen von ihnen. Ein fehlgeschlagener Scrape löst also nie eine Regel aus, die unter einem Schwellenwert warnt, und eine Regel, die bei Stille warnt, löst aus, sobald der Zeitbereich nur noch Marker enthält.
 - **Jeder Wert braucht den ganzen Zeitbereich.** Eine Reihe erfüllt eine Regel, die als **Jeder Wert (das ganze Zeitfenster)** gemessen wird, erst, wenn ihre Datenpunkte den Zeitbereich abdecken – von seinem Anfang bis jetzt, ohne eine Lücke von mehr als einem fehlenden Datenpunkt. Daten, die weiterhin verspätet ankommen – die von CloudWatch oder die eines Collectors, dessen Uhr nachgeht –, zählen so weit, wie sie reichen, und die Warnung oder der Vorfall zeigt, wie verspätet sie ankommen. Ein Host, ein Container oder ein Deployment, das gerade erst Daten sendet oder eine Weile still war, wartet, bis es Daten für einen ganzen Zeitbereich hat, und das Auswertungsprotokoll zeigt, wie weit es ist: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Eine Reihe, deren Warnung oder Vorfall schon offen ist, wird allein nach ihren Datenpunkten beurteilt, sodass eine kurze Lücke in ihren Daten die Warnung oder den Vorfall nicht behebt. Sendet die Metrik seltener, als der Zeitbereich lang ist, zählt ein einzelner Datenpunkt für den ganzen Bereich, sobald er ein paar Minuten alt ist; um zu beurteilen, wie lange ein Wert anhält, sollte der Zeitbereich mindestens zwei Meldeintervalle lang sein.
 - **Die eigene Ausfallzeit von OneUptime ist keine Stille.** Solange der Zeitbereich Zeit enthält, in der OneUptime selbst keine Daten empfangen hat – weil es neu startete, aktualisiert wurde oder einen Rückstand aufholte –, wartet die Prüfung: Der Status ändert sich nicht, und kein Vorfall und keine Warnung wird eröffnet oder behoben, was auch immer **Wenn keine Daten vorliegen** sagt. Siehe [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Kriterien
 
-Diese Monitore werten immer den **Metric Value** aus – den aggregierten Wert der konfigurierten Metrikabfrage oder Formel. **Wann alarmieren** richtet ein Kriterium aus **Gemessen als**, **Zeitfenster**, **Bedingung** und **Wert** ein. Hat die Metrik eine Einheit, wählen Sie die Einheit des Werts daneben. Seine **Bedingung** lautet **Über**, **Mindestens**, **Unter**, **Höchstens**, **Genau**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig**, **Ungewöhnlich hoch oder niedrig**, **Steigt voraussichtlich über** oder **Fällt voraussichtlich unter**. Für mehrere Kriterien, etwa Schweregradstufen, klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Metrik**, eine **Aggregation**, eine **Bedingung** und einen **Schwellenwert**.
+Diese Monitore werten immer den **Metrikwert** aus – den aggregierten Wert der konfigurierten Metrikabfrage oder Formel. **Wann alarmieren** richtet ein Kriterium aus **Gemessen als**, **Zeitfenster**, **Bedingung** und **Wert** ein. Hat die Metrik eine Einheit, wählen Sie die Einheit des Werts daneben. Seine **Bedingung** lautet **Über**, **Mindestens**, **Unter**, **Höchstens**, **Genau**, **Alles außer**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig**, **Ungewöhnlich hoch oder niedrig**, **Steigt voraussichtlich über** oder **Fällt voraussichtlich unter**. Für mehrere Kriterien, etwa Schweregradstufen, klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Metrik**, eine **Aggregation**, eine **Bedingung** und einen **Schwellenwert**.
 
 | Bedingung | Passt, wenn der Wert … |
 | --- | --- |
@@ -125,9 +126,10 @@ Diese Monitore werten immer den **Metric Value** aus – den aggregierten Wert d
 | **Kleiner als** | unter dem Schwellenwert liegt |
 | **Kleiner als oder gleich** | den Schwellenwert erreicht oder darunter liegt |
 | **Gleich** | genau dem Schwellenwert entspricht |
-| **Anomalously High** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
-| **Anomalously Low** | unter diesem Bereich liegt |
-| **Anomalous** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
+| **Ungleich** | nicht dem Schwellenwert entspricht |
+| **Anomal hoch** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
+| **Anomal niedrig** | unter diesem Bereich liegt |
+| **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 | **Steigt voraussichtlich über** | laut seinem Trend über den Schwellenwert steigt, innerhalb der unter **Prognosezeitraum** gewählten Zeit |
 | **Fällt voraussichtlich unter** | laut seinem Trend unter den Schwellenwert fällt, innerhalb der unter **Prognosezeitraum** gewählten Zeit |
 | **Keine Daten** | fehlt: Die Abfrage hat im Zeitfenster nichts gesendet |
@@ -148,7 +150,7 @@ Eine Summe oder eine Anzahl gilt nur bei einem vollständigen Datenpunkt als nie
 
 Ein in „Monitor erstellen“ angelegter Metriken-Monitor beginnt mit einer Regel auf seiner ersten Abfrage: **Der Durchschnitt** über **Letzte 5 Minuten**, **Über** dem **Wert**, den Sie eingeben, und **Warnung erstellen**.
 
-Ein neuer, über die API oder Terraform ohne Kriterien angelegter Metriken-Monitor beginnt mit zwei Kriterien auf seiner ersten Abfrage, beide mit der Aggregation **Any Value**:
+Ein neuer, über die API oder Terraform ohne Kriterien angelegter Metriken-Monitor beginnt mit zwei Kriterien auf seiner ersten Abfrage, beide mit der Aggregation **Beliebiger Wert**:
 
 | Kriterium | Bedingung | Wirkung |
 | --- | --- | --- |
@@ -193,10 +195,24 @@ Ohne Group By ist derselbe Monitor ein einzelner Skalar: Die Abfrage fasst alle 
 
 Jede Warnung pro Gruppe verfolgt ihre eigene Gruppe. Fällt Host A wieder unter den Schwellenwert, wird seine Warnung für sich behoben, und die Warnung von Host B bleibt offen, bis sich Host B erholt. Die Erholung einer Gruppe schließt nie die Warnung einer anderen.
 
+### Jede Reihe in der Übersicht
+
+Die **Übersicht** des Monitors listet in **Serie** jede Reihe, die seine letzte Prüfung gelesen hat: die Labels der Reihe, so wie ihre Warnungen sie nennen, ihren letzten Wert, die Kriterien, die sie erfüllt, und ihren offenen Vorfall oder ihre offene Warnung. Eine Reihe, die den Status des Monitors hält, zeigt **Hält den Status**. Ein Monitor mit vielen Reihen listet 50 davon, zuerst die, die den Status halten oder ein Kriterium erfüllen, und sagt, wie viele es sind.
+
+### Was jede Warnung speichert
+
+Jede Warnung und jeder Vorfall, die für eine Gruppe geöffnet werden, speichern die Prüfung, die sie geöffnet hat, nur für diese Gruppe: ihre Serie, ihre Datenpunkte und die Auswertungsübersicht. Keine gespeicherte Prüfung ist größer als 256 KB, und die Protokolle einer Prüfung, die gekürzt werden musste, sagen das.
+
+Warnungen und Vorfälle, die vorher geöffnet wurden, speicherten jede Gruppe der Auswertung, bis zu mehrere zehn Megabyte pro Datensatz, am Datensatz und noch einmal an jeder seiner Statusänderungen. Nach dem Upgrade kürzt ein Job, der stündlich läuft, sie nach und nach und behält die eigene Gruppe jedes Datensatzes, bis keine mehr übrig sind.
+
+> [!NOTE]
+> Bei einer selbst gehosteten Installation verwendet PostgreSQL den Platz der gekürzten Prüfungen wieder, gibt ihn aber nicht an die Festplatte zurück. Um die Datenbank zu verkleinern, sobald sie gekürzt sind, führen Sie in einem Wartungsfenster `VACUUM FULL` für die größten Tabellen aus, das jede Tabelle sperrt, während es sie neu schreibt, oder verwenden Sie `pg_repack`, das das nicht tut.
+
 ### Die Auswertung der Kriterien unterscheidet sich
 
-- **Gruppierte Monitore werten jedes Kriterium aus.** Schweregradstufen können daher zugleich bei verschiedenen Gruppen auslösen: Mit „Critical – größer als 95“ über „Warning – größer als 80“ eröffnet ein Host bei 96 % bei derselben Prüfung eine kritische Warnung und ein Host bei 85 % eine Warnungsstufe. Ein Host, der beide Stufen überschreitet, erhält trotzdem genau eine Warnung – vom ersten passenden Kriterium; **ordnen Sie die Kriterien also mit dem schwerwiegendsten zuerst**.
+- **Gruppierte Monitore werten jedes Kriterium aus.** Schweregradstufen können daher zugleich bei verschiedenen Gruppen auslösen: Mit „Critical – größer als 95“ über „Warning – größer als 80“ eröffnet ein Host bei 96 % bei derselben Prüfung eine kritische Warnung und ein Host bei 85 % eine Warnungsstufe. Ein Host, der beide Stufen überschreitet, erhält trotzdem genau eine Warnung – vom ersten passenden Kriterium; **ordnen Sie die Kriterien also mit dem schwerwiegendsten zuerst**. Stufen sind Kriterien zu derselben Metrik, die sich nur in ihren Schwellenwerten unterscheiden. Kriterien zu verschiedenen Metriken eröffnen jeweils ihre eigene Warnung: Ein Host, der bei einer Prüfung seinen CPU-Schwellenwert und seinen Speicher-Schwellenwert überschreitet, erhält zwei Warnungen.
 - **Ungruppierte Monitore halten beim ersten passenden Kriterium an.** Nur dieses eine Kriterium löst aus – ein weiterer Grund, das warnende Kriterium über das gesunde zu stellen: Ein breites gesundes Kriterium an erster Stelle passt bei fast jeder Prüfung und verhindert, dass das warnende darunter je ausgewertet wird.
+- **Der Status eines gruppierten Monitors kehrt mit den Reihen zurück, die ihn geändert haben.** Der Monitor hat einen einzigen Status, den das erste passende Kriterium unter denen festlegt, die den Status ändern: Eines, das nur warnt, setzt keinen. Ein Kriterium, das ihn nur auf seinen **Standard-Überwachungsstatus** zurückbringt und keine Warnung und keinen Vorfall eröffnet, wartet auf die Reihen, die ein Kriterium erfüllt haben, das einen anderen Status setzt, und greift, sobald jede von ihnen es erfüllt: Ein Host, der nie in der Nähe des Schwellenwerts war, bringt den Monitor nicht zurück. Bis dahin behält der Monitor seinen Status, auch wenn kein Kriterium passt, das den Status ändert, sodass ein gesundes Kriterium knapp unter dem Schwellenwert verhindert, dass eine Reihe, die um ihn schwankt, den Status ständig umschlagen lässt. Die Warnung jeder Reihe wird weiterhin für sich aufgelöst.
 
 | Host | Belegte Festplatte | Critical (> 95) | Warning (> 80) | Ausgelöste Warnung |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Gruppieren Sie nach einem Attribut, das wirklich ein eigenes Ding bezeichnet, f�
 Gruppieren Sie keine Metrik, die schon ein einzelner Skalar für das ganze System ist – ein clusterweites Leader-Flag, ein Scheduler-Rückstau oder die CPU eines einzelnen Hosts in einem Monitor für einen einzelnen Host. Ein solches Gruppieren erzeugt genau eine Reihe und ändert nichts außer den Titeln der Warnungen.
 
 Die Werte des Gruppierungsattributs stehen auch als [Vorlagenvariablen](/docs/monitor/incident-alert-templating) im Titel, in der Beschreibung und in den Hinweisen zur Behebung der Warnung oder des Vorfalls bereit – Gruppieren nach `host.name` lässt den Titel `Disk almost full on {{host.name}}` lauten.
+
+## Bei einem PromQL-Ausdruck warnen
+
+Ein Schritt kann statt Metrikabfragen einen PromQL-Ausdruck überwachen: die Abfragesprache von Prometheus, über die Metriken Ihres Projekts, wie auf der Seite [PromQL](/docs/telemetry/promql). Jede Reihe, die der Ausdruck liefert, wird für sich beurteilt, wie die einer gruppierten Abfrage: Sie öffnet ihre eigene Warnung oder ihren eigenen Vorfall, die sich auflösen, wenn sich diese Reihe erholt oder nicht mehr geliefert wird.
+
+:::steps
+### Zu PromQL wechseln
+
+Klicken Sie in **Zu überwachende Metrik** auf **PromQL**. **Abfrage-Builder** führt zurück zu den Metrikabfragen.
+
+### Den Ausdruck schreiben
+
+Tippen Sie ihn ein, etwa `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oder beginnen Sie mit **Metriknamen einfügen**. Das Diagramm darunter zeichnet jede Reihe über das Zeitfenster und sagt, was an einem Ausdruck falsch ist, der nicht läuft.
+
+### Die Regel festlegen
+
+Wählen Sie in **Wann alarmieren**, wie jede Reihe **Gemessen als** wird, ein **Zeitfenster**, eine **Bedingung** und einen **Wert**, wie bei Metrikabfragen. Der Ausdruck wird zu jeder Minute des Zeitfensters ausgewertet, daher verlangt **Jeder Wert (das ganze Zeitfenster)** über **Letzte 5 Minuten**, dass eine Reihe fünf Minuten lang überschreitet, wie `for: 5m` in einer Alerting-Regel von Prometheus.
+:::
+
+- **Ein Vergleich im Ausdruck** behält nur die Reihen, für die er zutrifft: `rate(errors_total[5m]) > 0.1` liefert die Reihen über 0.1 und keine andere. Klicken Sie auf **Nach „Wann alarmieren“ verschieben**, um ihn zum Vergleich der Regel zu machen; dann zeigt das Diagramm jede Reihe, und die Regel beurteilt jede einzeln.
+- **Höchstens 100 Reihen pro Prüfung.** Liefert der Ausdruck mehr, beurteilt eine Prüfung 100: zuerst die Reihen mit einer offenen Warnung oder einem offenen Vorfall, dann die übrigen in der Reihenfolge ihrer Labels. Der Rest wird in dieser Prüfung nicht beurteilt, sodass sich für ihn nichts öffnet oder auflöst, und der Editor sagt, dass der Ausdruck zu viele liefert. Fassen Sie ihn mit `sum by (...)` zusammen oder fügen Sie Label-Matcher hinzu.
+- **Es gelten die Grenzen jeder PromQL-Abfrage**, über die Metriken der Dienste, die die Überwachung nennt, oder des ganzen Projekts, wenn sie keine nennt.
+- **Seine Diagramme zeichnen den Ausdruck.** Die Karte oben auf der Seite **Übersicht** des Monitors zeichnet jede Reihe, die der Ausdruck liefert, und ein Vorfall oder eine Warnung, die er öffnet, zeichnet die eine Reihe, die sie ausgelöst hat, mit dem Wert der Kriterien als Linie und der Seite, die alarmiert, schattiert. Sie lesen ihn so, wie Sie ihn lesen dürfen, mit denselben Grenzen wie die Seite [PromQL](/docs/telemetry/promql).
+- **Seine Statusänderungen verlinken auf die Logs und Traces der Reihe.** **Ursache anzeigen** in der **Status-Zeitachse** des Monitors und die Benachrichtigung über die Änderung enden mit Links zu den Logs und den Traces der Reihe, die den Status gesetzt hat. Die Links filtern nach den Attributen, aus denen die Labels der Reihe stammen, so wie Logs und Spans sie speichern: `resource_host_name` ist `resource.host.name`, und `job` ist der Name ihres Dienstes. Ein Label, das nicht aus genau einem Attribut stammt, wird weggelassen: eines, das der Ausdruck erzeugt hat, wie es `label_replace` tut, eines, das nur Metriken haben, etwa `le` und `quantile`, und eines, das aus zwei verschieden benannten Attributen entstanden ist. Jeder Link sagt, wonach er filtert und was er weglässt.
+- **Die Anomalie-Bedingungen werden nicht angeboten**: Ein Ausdruck hat keine eigene Historie, mit der er sich vergleichen ließe. Die Prognose-Bedingungen schon.
 
 ## Fehlerbehebung
 

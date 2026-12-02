@@ -1,7 +1,22 @@
 import IconProp from "../../Icon/IconProp";
 import ProviderLogo from "../../ProviderLogo/ProviderLogo";
+import {
+  CROWDSEC_CA_CERTIFICATE_KEY,
+  CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY,
+  CROWDSEC_CLIENT_CERTIFICATE_KEY,
+  CROWDSEC_CLIENT_KEY_KEY,
+} from "../CrowdSec/CrowdSecConnectionSettings";
+import {
+  NEUVECTOR_API_KEY_KEY,
+  NEUVECTOR_CA_CERTIFICATE_KEY,
+  NEUVECTOR_CONTROLLER_URL_KEY,
+  NEUVECTOR_PASSWORD_KEY,
+  NEUVECTOR_USERNAME_KEY,
+} from "../NeuVector/NeuVectorConnectionSettings";
 import { GOOGLE_SECOPS_SUPPORTED_REGIONS } from "../GoogleSecOpsRegion";
+import { ConnectorFieldChoicesFromProvider } from "./ConnectorFieldChoices";
 import SecurityEventConnectorProvider from "./SecurityEventConnectorProvider";
+import { translationKey } from "../../Translator";
 
 /*
  * Everything the product needs to know about a provider that is NOT code:
@@ -15,22 +30,46 @@ import SecurityEventConnectorProvider from "./SecurityEventConnectorProvider";
  * Field keys are the keys stored in SecurityEventConnection.config
  * (non-secret, readable) and SecurityEventConnection.secrets (encrypted,
  * write-only) respectively. Connectors read their settings by these keys.
+ *
+ * Words a reader sees in the connection form - a provider's description, a
+ * field's title, description and choices, a placeholder written as words -
+ * are wrapped in translationKey(), so the Dashboard's extractor reads them
+ * into its locales and the form draws them in the reader's language. Names
+ * (Microsoft Sentinel, CrowdStrike Falcon) and placeholders that show a
+ * value to type (a GUID, an address, a query) stay as written.
  */
 
 export type SecurityEventConnectorCategory =
   | "SIEM"
   | "EDR / XDR"
   | "Cloud security"
+  | "Network security"
   | "Identity";
 
+/*
+ * In the order the connection form groups the products. Each is a key: the
+ * form, the provider tiles and the Events card draw it in the reader's
+ * language.
+ */
 export const SecurityEventConnectorCategories: Array<SecurityEventConnectorCategory> =
-  ["SIEM", "EDR / XDR", "Cloud security", "Identity"];
+  [
+    translationKey("SIEM"),
+    translationKey("EDR / XDR"),
+    translationKey("Cloud security"),
+    translationKey("Network security"),
+    translationKey("Identity"),
+  ];
 
 /*
  * "json" is a multi-line JSON document edited in a code editor, such as a
  * Google Cloud service-account key. It is stored as the pasted text, never
  * parsed into an object: the connector parses it, and the secrets blob only
  * holds scalar values.
+ *
+ * "pem" is a certificate or a private key in PEM, pasted whole into a box
+ * of several lines (CrowdSec's CA certificate, a machine's client
+ * certificate and key, #11517). Stored as the text, lines and all; the
+ * connector checks it.
  */
 export type ConnectorFieldType =
   | "text"
@@ -39,7 +78,8 @@ export type ConnectorFieldType =
   | "number"
   | "toggle"
   | "dropdown"
-  | "json";
+  | "json"
+  | "pem";
 
 export interface ConnectorFieldOption {
   label: string;
@@ -66,7 +106,23 @@ export interface ConnectorField {
    * description names: the form folds it under More fields.
    */
   isAdvanced?: boolean | undefined;
+  /*
+   * The choices are the product's own, read with the credentials on the
+   * form: a Cloudflare token's accounts and zones (ConnectorFieldChoices).
+   * The form asks such a field after the credentials, as a picker of what
+   * they can read, never as a box to type an ID into.
+   */
+  choicesFromProvider?: ConnectorFieldChoicesFromProvider | undefined;
 }
+
+/*
+ * What a "pem" field shows while it is empty: PEM's own first line, the
+ * same in every language, so never a key of the locales (#11517).
+ */
+export const CROWDSEC_CERTIFICATE_PLACEHOLDER: string =
+  "-----BEGIN CERTIFICATE-----";
+export const CROWDSEC_PRIVATE_KEY_PLACEHOLDER: string =
+  "-----BEGIN PRIVATE KEY-----";
 
 /*
  * The connection setting that closes a product's alerts when the security
@@ -91,6 +147,23 @@ export const ENTRA_BACKGROUND_SIGN_INS_KEY: string = "includeBackgroundSignIns";
 
 // The Google Workspace connection's option that also reads Drive activity.
 export const GOOGLE_WORKSPACE_DRIVE_KEY: string = "includeDrive";
+
+/*
+ * The setting that lets OneUptime enforce the project's blocklist through
+ * a connection (#10346): Microsoft Defender's indicators block domains,
+ * URLs, addresses and files on every machine, CrowdStrike Falcon's custom
+ * IOCs block files. Off until someone turns it on, with the permission it
+ * takes, and checked before every call that changes anything there: no
+ * connection may change what it was only allowed to read.
+ */
+export const BLOCK_INDICATORS_KEY: string = "blockIndicators";
+
+// Whether a connection's settings let OneUptime block through it.
+export function isBlockingTurnedOn(
+  config: Record<string, unknown> | null | undefined,
+): boolean {
+  return Boolean(config) && config![BLOCK_INDICATORS_KEY] === true;
+}
 
 /*
  * A two-option presentation of alertingOnly: the alerting records are
@@ -160,11 +233,49 @@ export interface SecurityEventConnectorDefinition {
    * generous overlap costs requests, never duplicates.
    */
   cursorOverlapInMinutes: number;
+  /*
+   * None of what the provider imports is an alert (OCSF Detection or
+   * Incident Finding, IMPORTED_ALERT_CLASS_UIDS): Cloudflare's firewall
+   * events are requests. So none opens a case on its own, the form does not
+   * ask Open Cases From, and cases come from the detection rules that read
+   * the events. Absent means the provider imports alerts.
+   */
+  importsNoAlerts?: boolean | undefined;
+  /*
+   * The product sends its alerts to OneUptime, rather than OneUptime
+   * polling it for them: CrowdSec's http notification plugin posts each
+   * alert to the ingest endpoint, naming the connection (#11158). Such a
+   * connection is never polled - it has no poll interval, no Run now, no
+   * preview or import of a time range - and its alerts open cases as a
+   * polled product's do, at its Open Cases From. Absent means it is polled.
+   */
+  alertsArePushed?: boolean | undefined;
+  /*
+   * For a product that sends its alerts: how to send one now, in the
+   * product's own words, for a connection none has arrived through yet.
+   */
+  howToSendTestAlert?: string | undefined;
+  /*
+   * What the form says of the product's settings, above them, where they
+   * are not values from its console: CrowdSec's are for blocking alone,
+   * and left empty for a connection that only receives alerts. Absent
+   * means "Values from your {{vendor}} console. ...".
+   */
+  settingsDescription?: string | undefined;
 }
 
+/*
+ * The most zones one Cloudflare connection reads. Each zone is its own query
+ * on every poll, and Cloudflare's GraphQL Analytics API allows 300 queries
+ * in five minutes: fifty zones read every five minutes leave room for the
+ * rest of what reads the account. An account with more zones takes a second
+ * connection for the rest.
+ */
+export const CLOUDFLARE_MAX_ZONES_PER_CONNECTION: number = 50;
+
 const MICROSOFT_CLOUD_OPTIONS: Array<ConnectorFieldOption> = [
-  { label: "Azure public cloud", value: "public" },
-  { label: "Azure Government (US)", value: "usgov" },
+  { label: translationKey("Azure public cloud"), value: "public" },
+  { label: translationKey("Azure Government (US)"), value: "usgov" },
 ];
 
 /*
@@ -173,10 +284,13 @@ const MICROSOFT_CLOUD_OPTIONS: Array<ConnectorFieldOption> = [
  * address, and DoD has addresses of its own (MicrosoftEntraIdClient).
  */
 const MICROSOFT_ENTRA_ID_CLOUD_OPTIONS: Array<ConnectorFieldOption> = [
-  { label: "Azure public cloud", value: "public" },
-  { label: "Azure public cloud, Microsoft 365 GCC", value: "gcc" },
-  { label: "Azure Government (US), GCC High", value: "usgov" },
-  { label: "Azure Government (US), DoD", value: "dod" },
+  { label: translationKey("Azure public cloud"), value: "public" },
+  {
+    label: translationKey("Azure public cloud, Microsoft 365 GCC"),
+    value: "gcc",
+  },
+  { label: translationKey("Azure Government (US), GCC High"), value: "usgov" },
+  { label: translationKey("Azure Government (US), DoD"), value: "dod" },
 ];
 
 export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefinition> =
@@ -186,8 +300,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Microsoft Sentinel",
       vendorName: "Microsoft",
       productName: "Microsoft Sentinel",
-      description:
+      description: translationKey(
         "Import Sentinel incidents from a Log Analytics workspace as Incident Finding events.",
+      ),
       category: "SIEM",
       icon: IconProp.ShieldCheck,
       logo: ProviderLogo.MicrosoftSentinel,
@@ -199,48 +314,57 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "tenantId",
-          title: "Directory (tenant) ID",
-          description:
+          title: translationKey("Directory (tenant) ID"),
+          description: translationKey(
             "The Microsoft Entra tenant that owns the app registration.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "clientId",
-          title: "Application (client) ID",
-          description:
+          title: translationKey("Application (client) ID"),
+          description: translationKey(
             "The app registration granted the Microsoft Sentinel Reader role on the workspace.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "subscriptionId",
-          title: "Subscription ID",
-          description: "The Azure subscription that contains the workspace.",
+          title: translationKey("Subscription ID"),
+          description: translationKey(
+            "The Azure subscription that contains the workspace.",
+          ),
           type: "text",
           required: true,
         },
         {
           key: "resourceGroup",
-          title: "Resource group",
-          description: "The resource group of the Log Analytics workspace.",
+          title: translationKey("Resource group"),
+          description: translationKey(
+            "The resource group of the Log Analytics workspace.",
+          ),
           type: "text",
           required: true,
         },
         {
           key: "workspaceName",
-          title: "Workspace name",
-          description:
+          title: translationKey("Workspace name"),
+          description: translationKey(
             "The Log Analytics workspace Microsoft Sentinel is enabled on.",
+          ),
           type: "text",
           required: true,
         },
         {
           key: "cloud",
-          title: "Cloud",
-          description: "Which Azure cloud hosts the tenant and workspace.",
+          title: translationKey("Cloud"),
+          description: translationKey(
+            "Which Azure cloud hosts the tenant and workspace.",
+          ),
           type: "dropdown",
           // Left out, the connector reads the public cloud (defaultValue).
           required: false,
@@ -252,8 +376,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "clientSecret",
-          title: "Client secret",
-          description: "A client secret of the app registration.",
+          title: translationKey("Client secret"),
+          description: translationKey(
+            "A client secret of the app registration.",
+          ),
           type: "password",
           required: true,
         },
@@ -264,8 +390,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Microsoft Defender XDR",
       vendorName: "Microsoft",
       productName: "Microsoft Defender XDR",
-      description:
+      description: translationKey(
         "Import Defender XDR alerts through the Microsoft Graph security API as Detection Finding events.",
+      ),
       category: "EDR / XDR",
       icon: IconProp.ShieldExclamation,
       logo: ProviderLogo.MicrosoftDefender,
@@ -277,26 +404,28 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "tenantId",
-          title: "Directory (tenant) ID",
-          description:
+          title: translationKey("Directory (tenant) ID"),
+          description: translationKey(
             "The Microsoft Entra tenant that owns the app registration.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "clientId",
-          title: "Application (client) ID",
-          description:
+          title: translationKey("Application (client) ID"),
+          description: translationKey(
             "The app registration granted the SecurityAlert.Read.All application permission.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "cloud",
-          title: "Cloud",
-          description: "Which Azure cloud hosts the tenant.",
+          title: translationKey("Cloud"),
+          description: translationKey("Which Azure cloud hosts the tenant."),
           type: "dropdown",
           // Left out, the connector reads the public cloud (defaultValue).
           required: false,
@@ -304,12 +433,27 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           defaultValue: "public",
           isAdvanced: true,
         },
+        {
+          key: BLOCK_INDICATORS_KEY,
+          title: translationKey(
+            "Block domains, addresses and files with Defender",
+          ),
+          description: translationKey(
+            "OneUptime adds Defender indicators for what you block. Needs the WindowsDefenderATP permission Ti.ReadWrite.All, with admin consent.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
       ],
       secretFields: [
         {
           key: "clientSecret",
-          title: "Client secret",
-          description: "A client secret of the app registration.",
+          title: translationKey("Client secret"),
+          description: translationKey(
+            "A client secret of the app registration.",
+          ),
           type: "password",
           required: true,
         },
@@ -320,8 +464,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "CrowdStrike Falcon",
       vendorName: "CrowdStrike",
       productName: "Falcon",
-      description:
+      description: translationKey(
         "Import Falcon alerts (endpoint, identity and cloud detections) as Detection Finding events.",
+      ),
       category: "EDR / XDR",
       icon: IconProp.Bolt,
       logo: ProviderLogo.CrowdStrike,
@@ -333,17 +478,19 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "clientId",
-          title: "Client ID",
-          description:
+          title: translationKey("Client ID"),
+          description: translationKey(
             "The Falcon API client ID. The client needs the Alerts: Read scope.",
+          ),
           type: "text",
           required: true,
         },
         {
           key: "cloud",
-          title: "Falcon cloud",
-          description:
+          title: translationKey("Falcon cloud"),
+          description: translationKey(
             "The CrowdStrike cloud your customer ID (CID) is hosted in; it decides the API hostname.",
+          ),
           type: "dropdown",
           required: true,
           options: [
@@ -357,12 +504,27 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           ],
           defaultValue: "us-1",
         },
+        /*
+         * Files only: Falcon prevents a file's hash on Windows, Mac and
+         * Linux, and only detects a domain or an address there.
+         */
+        {
+          key: BLOCK_INDICATORS_KEY,
+          title: translationKey("Block files with CrowdStrike"),
+          description: translationKey(
+            "OneUptime adds custom IOCs that stop a file running on every computer. Needs the IOC Management: Read and Write scopes.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
       ],
       secretFields: [
         {
           key: "clientSecret",
-          title: "Client secret",
-          description: "The Falcon API client secret.",
+          title: translationKey("Client secret"),
+          description: translationKey("The Falcon API client secret."),
           type: "password",
           required: true,
         },
@@ -373,8 +535,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Splunk Enterprise Security",
       vendorName: "Splunk",
       productName: "Splunk Enterprise Security",
-      description:
+      description: translationKey(
         "Import notable events from Splunk Enterprise Security (or any saved search) as Detection Finding events.",
+      ),
       category: "SIEM",
       icon: IconProp.Search,
       logo: ProviderLogo.Splunk,
@@ -386,18 +549,24 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "url",
-          title: "Splunk management URL",
-          description:
+          title: translationKey("Splunk management URL"),
+          description: translationKey(
             "The REST API base URL of the search head, usually on port 8089.",
+          ),
           type: "url",
           required: true,
           placeholder: "https://splunk.example.com:8089",
         },
         {
           key: "searchString",
-          title: "Search",
-          description:
+          /*
+           * A noun, as every other setting's title is: "Search" is the
+           * button's verb ("Suchen", "Rechercher") in most languages.
+           */
+          title: translationKey("Search query"),
+          description: translationKey(
             "The SPL that selects the events to import. The connector adds the time range itself; do not include earliest or latest.",
+          ),
           type: "text",
           required: false,
           placeholder: "index=notable",
@@ -405,9 +574,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
         },
         {
           key: "username",
-          title: "Username",
-          description:
+          title: translationKey("Username"),
+          description: translationKey(
             "Only when authenticating with a password instead of an authentication token.",
+          ),
           type: "text",
           required: false,
         },
@@ -415,17 +585,19 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "apiToken",
-          title: "Authentication token",
-          description:
+          title: translationKey("Authentication token"),
+          description: translationKey(
             "A Splunk authentication token (Settings > Tokens). Leave empty when using username and password.",
+          ),
           type: "password",
           required: false,
         },
         {
           key: "password",
-          title: "Password",
-          description:
+          title: translationKey("Password"),
+          description: translationKey(
             "The password for the username above. Leave empty when using an authentication token.",
+          ),
           type: "password",
           required: false,
         },
@@ -436,8 +608,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Elastic Security",
       vendorName: "Elastic",
       productName: "Elastic Security",
-      description:
+      description: translationKey(
         "Import detection alerts from Elastic Security through the Kibana detections API as Detection Finding events.",
+      ),
       category: "SIEM",
       icon: IconProp.Database,
       logo: ProviderLogo.Elastic,
@@ -449,17 +622,20 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "kibanaUrl",
-          title: "Kibana URL",
-          description: "The base URL of Kibana, without a trailing path.",
+          title: translationKey("Kibana URL"),
+          description: translationKey(
+            "The base URL of Kibana, without a trailing path.",
+          ),
           type: "url",
           required: true,
           placeholder: "https://kibana.example.com",
         },
         {
           key: "space",
-          title: "Kibana space",
-          description:
+          title: translationKey("Kibana space"),
+          description: translationKey(
             "The space that holds the detection rules. Leave empty for the default space.",
+          ),
           type: "text",
           required: false,
         },
@@ -467,9 +643,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "apiKey",
-          title: "API key",
-          description:
+          title: translationKey("API key"),
+          description: translationKey(
             "A Kibana API key (the base64 encoded id:key value) with read access to detection alerts.",
+          ),
           type: "password",
           required: true,
         },
@@ -480,8 +657,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "AWS Security Hub",
       vendorName: "Amazon Web Services",
       productName: "AWS Security Hub",
-      description:
+      description: translationKey(
         "Import Security Hub findings (GuardDuty, Inspector, Macie, IAM Access Analyzer and partner products) as Detection and Compliance Finding events.",
+      ),
       category: "Cloud security",
       icon: IconProp.Cloud,
       logo: ProviderLogo.AwsSecurityHub,
@@ -493,18 +671,20 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "region",
-          title: "Region",
-          description:
+          title: translationKey("Region"),
+          description: translationKey(
             "The AWS region of the Security Hub administrator or aggregation account.",
+          ),
           type: "text",
           required: true,
           placeholder: "us-east-1",
         },
         {
           key: "accessKeyId",
-          title: "Access key ID",
-          description:
+          title: translationKey("Access key ID"),
+          description: translationKey(
             "An IAM access key with the securityhub:GetFindings permission.",
+          ),
           type: "text",
           required: true,
           placeholder: "AKIA...",
@@ -513,16 +693,19 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "secretAccessKey",
-          title: "Secret access key",
-          description: "The secret access key for the access key ID above.",
+          title: translationKey("Secret access key"),
+          description: translationKey(
+            "The secret access key for the access key ID above.",
+          ),
           type: "password",
           required: true,
         },
         {
           key: "sessionToken",
-          title: "Session token",
-          description:
+          title: translationKey("Session token"),
+          description: translationKey(
             "Only for temporary credentials. Leave empty for a long-lived access key.",
+          ),
           type: "password",
           required: false,
         },
@@ -533,8 +716,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Okta System Log",
       vendorName: "Okta",
       productName: "Okta System Log",
-      description:
+      description: translationKey(
         "Import authentication, MFA, account and policy events from the Okta System Log as OCSF identity events.",
+      ),
       category: "Identity",
       icon: IconProp.Key,
       logo: ProviderLogo.Okta,
@@ -546,17 +730,20 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "orgUrl",
-          title: "Okta organization URL",
-          description: "Your Okta org URL, without a trailing path.",
+          title: translationKey("Okta organization URL"),
+          description: translationKey(
+            "Your Okta org URL, without a trailing path.",
+          ),
           type: "url",
           required: true,
           placeholder: "https://acme.okta.com",
         },
         {
           key: "filter",
-          title: "Event filter",
-          description:
+          title: translationKey("Event filter"),
+          description: translationKey(
             "Optional Okta System Log filter expression. Leave empty to import the security-relevant event families the connector selects by default.",
+          ),
           type: "text",
           required: false,
           placeholder: 'eventType sw "user.session" or eventType sw "security"',
@@ -565,9 +752,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "apiToken",
-          title: "API token",
-          description:
+          title: translationKey("API token"),
+          description: translationKey(
             "An Okta API token (SSWS) for a read-only administrator.",
+          ),
           type: "password",
           required: true,
         },
@@ -578,8 +766,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Microsoft Entra ID",
       vendorName: "Microsoft",
       productName: "Microsoft Entra ID",
-      description:
+      description: translationKey(
         "Import sign-ins, directory changes and Identity Protection's risk detections from Microsoft Entra ID, and the Microsoft 365 audit log if you choose, as OCSF identity events.",
+      ),
       category: "Identity",
       icon: IconProp.Identification,
       logo: ProviderLogo.MicrosoftEntraId,
@@ -596,27 +785,30 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "tenantId",
-          title: "Directory (tenant) ID",
-          description:
+          title: translationKey("Directory (tenant) ID"),
+          description: translationKey(
             "The Microsoft Entra tenant to read sign-ins and directory changes from.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "clientId",
-          title: "Application (client) ID",
-          description:
+          title: translationKey("Application (client) ID"),
+          description: translationKey(
             "The app registration granted the AuditLog.Read.All and IdentityRiskEvent.Read.All application permissions.",
+          ),
           type: "text",
           required: true,
           placeholder: "00000000-0000-0000-0000-000000000000",
         },
         {
           key: "cloud",
-          title: "Cloud",
-          description:
+          title: translationKey("Cloud"),
+          description: translationKey(
             "Which Microsoft cloud hosts the tenant, by its Microsoft 365 plan.",
+          ),
           type: "dropdown",
           // Left out, the connector reads the public cloud (defaultValue).
           required: false,
@@ -626,13 +818,14 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
         },
         {
           key: ENTRA_BACKGROUND_SIGN_INS_KEY,
-          title: "Background and app sign-ins",
+          title: translationKey("Background and app sign-ins"),
           /*
            * Plain words first, then the names the Entra admin center's
            * Sign-in logs give the two lists.
            */
-          description:
+          description: translationKey(
             "Also import failed sign-ins apps make in the background: non-interactive user sign-ins and service principal sign-ins.",
+          ),
           type: "toggle",
           required: false,
           defaultValue: false,
@@ -640,9 +833,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
         },
         {
           key: MICROSOFT_365_AUDIT_KEY,
-          title: "Microsoft 365 audit log",
-          description:
+          title: translationKey("Microsoft 365 audit log"),
+          description: translationKey(
             "Also import Exchange, SharePoint, OneDrive and Teams activity. The app registration needs the ActivityFeed.Read permission of the Office 365 Management APIs.",
+          ),
           type: "toggle",
           required: false,
           defaultValue: false,
@@ -652,8 +846,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "clientSecret",
-          title: "Client secret",
-          description: "A client secret of the app registration.",
+          title: translationKey("Client secret"),
+          description: translationKey(
+            "A client secret of the app registration.",
+          ),
           type: "password",
           required: true,
         },
@@ -664,8 +860,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       title: "Google Workspace",
       vendorName: "Google",
       productName: "Google Workspace",
-      description:
+      description: translationKey(
         "Import sign-ins, admin changes, OAuth grants and account security events from Google Workspace's audit logs as OCSF identity events.",
+      ),
       category: "Identity",
       icon: IconProp.BuildingOffice,
       logo: ProviderLogo.GoogleWorkspace,
@@ -683,18 +880,20 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       configFields: [
         {
           key: "adminEmail",
-          title: "Administrator email",
-          description:
+          title: translationKey("Administrator email"),
+          description: translationKey(
             "A Google Workspace administrator who may read the audit logs. The service account reads them as this person, through domain-wide delegation.",
+          ),
           type: "text",
           required: true,
           placeholder: "admin@example.com",
         },
         {
           key: GOOGLE_WORKSPACE_DRIVE_KEY,
-          title: "Drive activity",
-          description:
+          title: translationKey("Drive activity"),
+          description: translationKey(
             "Also import files shared outside the organization, made public or downloaded in Google Drive.",
+          ),
           type: "toggle",
           required: false,
           defaultValue: false,
@@ -704,12 +903,270 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "serviceAccountJson",
-          title: "Service account JSON",
-          description:
-            "A Google Cloud service-account key (JSON) whose client ID has domain-wide delegation for the admin.reports.audit.readonly scope.",
+          title: translationKey("Service account JSON"),
+          /*
+           * The scopes its client ID is delegated: the audit scope polling
+           * reads with, and the group member scope a security case reads
+           * a group's member back with (#10901) - optional, and asked for
+           * here, where the delegation is set up.
+           */
+          description: translationKey(
+            "A service-account key (JSON) delegated admin.reports.audit.readonly. Add admin.directory.group.member.readonly so security cases can read groups.",
+          ),
           type: "json",
           required: true,
           placeholder: '{ "client_email": "...", "private_key": "..." }',
+        },
+      ],
+    },
+    {
+      provider: SecurityEventConnectorProvider.Cloudflare,
+      title: "Cloudflare",
+      vendorName: "Cloudflare",
+      productName: "Cloudflare WAF",
+      description: translationKey(
+        "Import what Cloudflare's firewall did with the requests it blocked, challenged or logged, as HTTP Activity events with each request's Ray ID.",
+      ),
+      category: "Cloud security",
+      icon: IconProp.Globe,
+      logo: ProviderLogo.Cloudflare,
+      docsPath: "/docs/integrations/cloudflare",
+      defaultPollIntervalInMinutes: 5,
+      supportsAlertingOnlyToggle: false,
+      // Drawn plural with an "s": Preview firewall events, Read firewall events.
+      importedRecordName: "firewall event",
+      /*
+       * Cloudflare's analytics are queryable a minute or two after the
+       * request, later when the edge is busy: each poll re-reads the ten
+       * minutes before its cursor, and the Ray ID dedupe drops what it has.
+       */
+      cursorOverlapInMinutes: 10,
+      importsNoAlerts: true,
+      configFields: [
+        {
+          key: "accountId",
+          title: translationKey("Account"),
+          description: translationKey(
+            "The Cloudflare account to read, from the accounts your API token can read.",
+          ),
+          type: "text",
+          required: true,
+          placeholder: translationKey("Select an account"),
+          choicesFromProvider: { isMultiple: false },
+        },
+        {
+          key: "zoneIds",
+          title: translationKey("Zones"),
+          description: translationKey(
+            "Leave empty to read every zone in the account, including zones added later.",
+          ),
+          type: "text",
+          required: false,
+          // Nothing picked is every zone: the placeholder says so.
+          placeholder: translationKey("All zones"),
+          choicesFromProvider: { isMultiple: true, parentKey: "accountId" },
+        },
+      ],
+      secretFields: [
+        {
+          key: "apiToken",
+          title: translationKey("API token"),
+          description: translationKey(
+            "A Cloudflare API token that can only read: Zone > Analytics > Read and Zone > Zone > Read, on the zones to import.",
+          ),
+          type: "password",
+          required: true,
+        },
+      ],
+    },
+    {
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      title: "CrowdSec",
+      vendorName: "CrowdSec",
+      productName: "CrowdSec",
+      description: translationKey(
+        "Receive the alerts CrowdSec's notification plugin sends as Detection Finding events, and ban the addresses you block through its Local API.",
+      ),
+      category: "Network security",
+      icon: IconProp.UserGroup,
+      logo: ProviderLogo.CrowdSec,
+      docsPath: "/docs/integrations/crowdsec",
+      // Never polled (alertsArePushed): the interval is never read.
+      defaultPollIntervalInMinutes: 5,
+      supportsAlertingOnlyToggle: false,
+      importedRecordName: "alert",
+      cursorOverlapInMinutes: 0,
+      alertsArePushed: true,
+      howToSendTestAlert:
+        "Add the connection's notification to CrowdSec as its Send alerts says, then send a test alert on the CrowdSec host: sudo cscli notifications test oneuptime",
+      settingsDescription: translationKey(
+        "Only to block addresses in CrowdSec. Leave them empty to receive its alerts alone.",
+      ),
+      configFields: [
+        {
+          key: "lapiUrl",
+          title: translationKey("Local API URL"),
+          description: translationKey(
+            "Where OneUptime reaches CrowdSec's Local API, over https wherever it crosses a network.",
+          ),
+          type: "url",
+          required: false,
+          placeholder: "https://crowdsec.example.com:8080",
+        },
+        {
+          key: "machineId",
+          title: translationKey("Machine ID"),
+          description: translationKey(
+            "The machine OneUptime signs in as with a password. Add one on the CrowdSec host with sudo cscli machines add oneuptime --auto -f -",
+          ),
+          type: "text",
+          required: false,
+          placeholder: "oneuptime",
+        },
+        {
+          key: BLOCK_INDICATORS_KEY,
+          title: translationKey("Block addresses with CrowdSec"),
+          description: translationKey(
+            "OneUptime bans each address, range and AS you block in CrowdSec, until the block ends. Needs the Local API URL and a machine.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
+        {
+          key: CROWDSEC_CHALLENGE_WITH_CAPTCHA_KEY,
+          title: translationKey("Challenge with a captcha"),
+          description: translationKey(
+            "Your bouncers can show a captcha: OneUptime challenges with a captcha decision. A firewall bouncer cannot, and lets the address through.",
+          ),
+          type: "toggle",
+          required: false,
+          defaultValue: false,
+          isOption: true,
+        },
+      ],
+      secretFields: [
+        {
+          key: "password",
+          title: translationKey("Machine password"),
+          description: translationKey(
+            "Only to block addresses in CrowdSec: the password cscli printed for the machine. Leave it empty for a machine with a client certificate.",
+          ),
+          type: "password",
+          required: false,
+        },
+        {
+          key: CROWDSEC_CA_CERTIFICATE_KEY,
+          title: translationKey("CA certificate"),
+          description: translationKey(
+            "Your own CA's certificate, in PEM, when it signed the Local API's: OneUptime checks the Local API's certificate against it.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
+        },
+        {
+          key: CROWDSEC_CLIENT_CERTIFICATE_KEY,
+          title: translationKey("Client certificate"),
+          description: translationKey(
+            "For a machine that signs in with a TLS certificate in place of a password: its certificate, in PEM, signed by the CA the Local API trusts.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
+        },
+        {
+          key: CROWDSEC_CLIENT_KEY_KEY,
+          title: translationKey("Client key"),
+          description: translationKey(
+            "The client certificate's private key, in PEM, without a passphrase.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_PRIVATE_KEY_PLACEHOLDER,
+        },
+      ],
+    },
+    {
+      provider: SecurityEventConnectorProvider.NeuVector,
+      title: "NeuVector",
+      vendorName: "NeuVector",
+      productName: "NeuVector",
+      description: translationKey(
+        "Receive NeuVector container runtime alerts and CVE scan reports, and quarantine compromised containers through its REST API.",
+      ),
+      category: "EDR / XDR",
+      icon: IconProp.Cube,
+      logo: ProviderLogo.NeuVector,
+      docsPath: "/docs/integrations/neuvector",
+      // Never polled (alertsArePushed): the interval is never read.
+      defaultPollIntervalInMinutes: 5,
+      supportsAlertingOnlyToggle: false,
+      importedRecordName: "alert",
+      cursorOverlapInMinutes: 0,
+      alertsArePushed: true,
+      howToSendTestAlert:
+        "Add the connection's JSON webhook and a Response Rule in NeuVector as its Send alerts says, then trigger a matching event in the cluster.",
+      settingsDescription: translationKey(
+        "Only to quarantine containers in NeuVector. Leave them empty to receive alerts and CVE reports alone.",
+      ),
+      configFields: [
+        {
+          key: NEUVECTOR_CONTROLLER_URL_KEY,
+          title: translationKey("Controller URL"),
+          description: translationKey(
+            "Where OneUptime reaches the NeuVector controller REST API, over https (typically port 10443).",
+          ),
+          type: "url",
+          required: false,
+          placeholder: "https://neuvector-controller.example.com:10443",
+        },
+        {
+          key: NEUVECTOR_USERNAME_KEY,
+          title: translationKey("Username"),
+          description: translationKey(
+            "Only when signing in with a NeuVector user account instead of an API key. Needs a role allowed to quarantine workloads.",
+          ),
+          type: "text",
+          required: false,
+          isAdvanced: true,
+          placeholder: "oneuptime",
+        },
+      ],
+      secretFields: [
+        {
+          key: NEUVECTOR_API_KEY_KEY,
+          title: translationKey("API key"),
+          description: translationKey(
+            "A NeuVector API key (name:secret) with permission to view and quarantine workloads. Recommended over username and password.",
+          ),
+          type: "password",
+          required: false,
+        },
+        {
+          key: NEUVECTOR_PASSWORD_KEY,
+          title: translationKey("Password"),
+          description: translationKey(
+            "The password for the NeuVector user account above, when not using an API key.",
+          ),
+          type: "password",
+          required: false,
+          isAdvanced: true,
+        },
+        {
+          key: NEUVECTOR_CA_CERTIFICATE_KEY,
+          title: translationKey("CA certificate"),
+          description: translationKey(
+            "Your cluster or private CA's certificate, in PEM, when it signed the controller's certificate: OneUptime verifies against it.",
+          ),
+          type: "pem",
+          required: false,
+          isAdvanced: true,
+          placeholder: CROWDSEC_CERTIFICATE_PLACEHOLDER,
         },
       ],
     },
@@ -724,8 +1181,9 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
        */
       vendorName: "Google",
       productName: "Google SecOps",
-      description:
+      description: translationKey(
         "Import Google SecOps (Chronicle) alerts and rule detections as Detection Finding events.",
+      ),
       category: "SIEM",
       icon: IconProp.ViewfinderCircle,
       logo: ProviderLogo.GoogleSecurityOperations,
@@ -733,26 +1191,30 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       defaultPollIntervalInMinutes: 5,
       supportsAlertingOnlyToggle: true,
       alertingOnlyControl: {
-        title: "Data to import",
-        description:
+        title: translationKey("Data to import"),
+        description: translationKey(
           "Alerts are always imported because Google's API always returns them. Select Detections to also import rule matches that did not generate an alert.",
-        alertingLabel: "Alerts",
-        alertingHint: "Google's alerts API always includes alerts.",
-        nonAlertingLabel: "Detections",
-        alertingOnlySummary: "Alerts only",
-        withNonAlertingSummary: "Alerts and detections",
+        ),
+        alertingLabel: translationKey("Alerts"),
+        alertingHint: translationKey(
+          "Google's alerts API always includes alerts.",
+        ),
+        nonAlertingLabel: translationKey("Detections"),
+        alertingOnlySummary: translationKey("Alerts only"),
+        withNonAlertingSummary: translationKey("Alerts and detections"),
       },
       importedRecordName: "detection",
       cursorOverlapInMinutes: 1,
       configFields: [
         {
           key: "region",
-          title: "Region",
-          description:
+          title: translationKey("Region"),
+          description: translationKey(
             "The Google SecOps regional endpoint that matches the location in your instance resource name.",
+          ),
           type: "dropdown",
           required: true,
-          placeholder: "Select a region",
+          placeholder: translationKey("Select a region"),
           /*
            * No default on purpose: a preselected "us" would let a tenant in
            * Europe or Asia save the wrong regional endpoint without noticing.
@@ -765,9 +1227,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
         },
         {
           key: "instanceResourceName",
-          title: "Instance resource name",
-          description:
+          title: translationKey("Instance resource name"),
+          description: translationKey(
             "The Chronicle instance resource name, from your SecOps SIEM Settings > Profile.",
+          ),
           type: "text",
           required: true,
           placeholder:
@@ -775,9 +1238,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
         },
         {
           key: CLOSE_ALERTS_WHEN_CASE_CLOSES_KEY,
-          title: "Close alerts when their case closes",
-          description:
+          title: translationKey("Close alerts when their case closes"),
+          description: translationKey(
             "Closing a security case closes its Google SecOps alerts too, with the case's verdict and closing note. The connection's service account needs the Chronicle API Editor role.",
+          ),
           type: "toggle",
           required: false,
           defaultValue: false,
@@ -787,9 +1251,10 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
       secretFields: [
         {
           key: "serviceAccountJson",
-          title: "Service account JSON",
-          description:
+          title: translationKey("Service account JSON"),
+          description: translationKey(
             "A Google Cloud service-account key (JSON) with the Chronicle API Viewer role.",
+          ),
           type: "json",
           required: true,
           placeholder: '{ "client_email": "...", "private_key": "..." }',
@@ -807,6 +1272,23 @@ export function getSecurityEventConnectorDefinition(
     },
   );
 }
+
+/*
+ * Whether a provider sends its alerts to OneUptime rather than being
+ * polled (alertsArePushed): such a connection has no poll, preview or
+ * import of a time range to run.
+ */
+export function areSecurityEventConnectorAlertsPushed(
+  provider: string | undefined,
+): boolean {
+  return (
+    getSecurityEventConnectorDefinition(provider)?.alertsArePushed === true
+  );
+}
+
+// What a pushed provider's connection says when asked to poll, preview or import.
+export const PUSHED_ALERTS_NOTHING_TO_POLL: string =
+  "This connection's alerts are sent to OneUptime as they happen, so there is nothing to poll, preview or import.";
 
 export function getSecurityEventConnectorTitle(
   provider: string | undefined,

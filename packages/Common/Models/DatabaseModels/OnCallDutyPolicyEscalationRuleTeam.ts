@@ -17,6 +17,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import { ESCALATION_RULE_TEAM_INDEX } from "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -67,11 +68,30 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TableMetadata({
   tableName: "OnCallDutyPolicyEscalationRuleTeam",
-  singularName: "Team On-Call Duty Escalation Rule",
-  pluralName: "Team On-Call Duty Escalation Rules",
+  singularName: "Escalation Rule Team",
+  pluralName: "Escalation Rule Teams",
+  // Its names before #6817, which the API, the CLI and MCP keep.
+  apiSingularName: "Team On-Call Duty Escalation Rule",
+  apiPluralName: "Team On-Call Duty Escalation Rules",
   icon: IconProp.Call,
   tableDescription: "Add teams to your escalation rules.",
 })
+/*
+ * ONE ROW PER TEAM ON A RULE (#10411): a second row of the same team told
+ * each of its people again that they were added
+ * (Types/OnCallDutyPolicy/EscalationRuleResponderOnce). The service refuses
+ * it in words that name the team and the rule; this index holds it for two
+ * adds at the same moment. Of the rows not deleted only. Built online
+ * (1809187100000-MakeEscalationRuleRespondersUnique).
+ */
+@Index(
+  ESCALATION_RULE_TEAM_INDEX,
+  ["onCallDutyPolicyEscalationRuleId", "teamId"],
+  {
+    unique: true,
+    where: '"deletedAt" IS NULL',
+  },
+)
 export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -461,50 +481,4 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -106,6 +106,8 @@ import { PublicForm } from "../../../Types/Form/FormPublic";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
+import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import { stubRowsCallerMayWrite } from "../TestingUtils/RowsCallerMayWrite";
 
 type MockedFn = ReturnType<typeof jest.fn>;
@@ -150,7 +152,22 @@ const ICO_BYTES: Buffer = Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
 const ADMIN_PROPS: DatabaseCommonInteractionProps = {
   userId: new ObjectID("5d7f3c0a-4c55-4d3e-9a3e-2d4a7d1c9f03"),
   tenantId: PROJECT_ID,
-};
+  ...ON_HIGHEST_PLAN,
+  userTenantAccessPermission: {
+    [PROJECT_ID.toString()]: {
+      projectId: PROJECT_ID,
+      permissions: [
+        {
+          permission: Permission.ProjectAdmin,
+          labelIds: [],
+          isBlockPermission: false,
+          _type: "UserPermission",
+        },
+      ],
+      _type: "UserTenantAccessPermission",
+    },
+  },
+} as DatabaseCommonInteractionProps;
 
 function file(
   id: string,

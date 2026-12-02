@@ -33,6 +33,7 @@ import {
   TraceServiceInfo,
   TraceSummary,
   buildServiceInfoMap,
+  formatDurationNano,
   getServiceInfo,
   getSpanLoadState,
   readSpanPage,
@@ -63,6 +64,14 @@ import {
 } from "../../Utils/TraceWaterfall";
 import Span from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import AddTelemetryToDashboardModal, {
+  buildTraceChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -107,6 +116,12 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import {
+  TelemetryServicesOnPage,
+  useTelemetryServicesOnPage,
+} from "../Telemetry/TelemetryServicesOnPage";
 
 export type TraceViewMode =
   | "waterfall"
@@ -119,6 +134,15 @@ export const SPAN_PAGE_SIZE: number = 500;
 const MAX_SPAN_FETCH_BATCH: number = LIMIT_PER_PROJECT;
 
 const EMPTY_ID_SET: Set<string> = new Set();
+
+// The ids of the services a page of spans is attributed to.
+const getSpanServiceIds: (spans: Array<Span>) => Array<string> = (
+  spans: Array<Span>,
+): Array<string> => {
+  return spans.map((span: Span): string => {
+    return span.primaryEntityId?.toString() || "";
+  });
+};
 
 const SPAN_SELECT: Select<Span> = {
   startTime: true,
@@ -188,6 +212,15 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
   const traceId: string = props.traceId;
   const translator: Translator = useTranslator();
 
+  /*
+   * The services the trace's spans are attributed to, read by their ids as
+   * each page of spans lands (TelemetryServicesOnPage): never the project's
+   * first 10,000 services by name, past which a span's service read as
+   * "Unknown Service" (#10921).
+   */
+  const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
+  const readServicesOf: TelemetryServicesOnPage["readServicesOf"] =
+    servicesOnPage.readServicesOf;
   const [services, setServices] = useState<Array<Service>>([]);
   const [spans, setSpans] = useState<Array<Span>>([]);
   /*
@@ -226,6 +259,16 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
   const [perfFixRunId, setPerfFixRunId] = useState<string | null>(null);
   const [perfFixError, setPerfFixError] = useState<string | null>(null);
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
 
   // Responses from a previous trace (or an older refresh) never land.
   const loadGenerationRef: React.MutableRefObject<number> = useRef<number>(0);
@@ -369,25 +412,20 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
             );
 
       try {
-        const [servicesResult, spanResult] = await Promise.all([
-          ModelAPI.getList<Service>({
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            modelType: Service,
-            sort: {
-              name: SortOrder.Ascending,
-            },
-            select: {
-              name: true,
-              _id: true,
-              serviceColor: true,
-            },
-          }),
-          fetchSpanPage(0, limit),
-        ]);
+        const spanResult: ListResult<Span> = await fetchSpanPage(0, limit);
+
+        if (generation !== loadGenerationRef.current) {
+          return;
+        }
+
+        /*
+         * The services these spans name, by their ids, before the spans are
+         * drawn: a span never shows a stand-in name a moment before its own.
+         * A read that fails leaves them unnamed; the spans still show.
+         */
+        const knownServices: Map<string, Service> = await readServicesOf(
+          getSpanServiceIds(spanResult.data),
+        );
 
         if (generation !== loadGenerationRef.current) {
           return;
@@ -401,7 +439,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
           hasMore: spanResult.hasMore,
         });
 
-        setServices(servicesResult.data);
+        setServices(Array.from(knownServices.values()));
         setSpans(spanResult.data);
         setHasMoreSpans(page.hasMore);
 
@@ -422,7 +460,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
         }
       }
     },
-    [fetchSpanPage, countTraceSpans, loadPerfFixSuggestion],
+    [fetchSpanPage, countTraceSpans, loadPerfFixSuggestion, readServicesOf],
   );
 
   // A new trace starts from a clean slate.
@@ -492,6 +530,17 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
         }
 
         const fetched: Array<Span> = result.data;
+        // The services the batch adds, read before its spans are drawn.
+        const knownServices: Map<string, Service> = await readServicesOf(
+          getSpanServiceIds(fetched),
+        );
+
+        if (generation !== loadGenerationRef.current) {
+          return;
+        }
+
+        setServices(Array.from(knownServices.values()));
+
         const loaded: number = state.loadedSpanCount + fetched.length;
         const page: SpanPage = readSpanPage({
           loadedSpanCount: loaded,
@@ -1042,7 +1091,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
     {
       value: "operations",
       label: "Operations",
-      hint: operations.length.toLocaleString(),
+      hint: operations.length.toLocaleString(getReaderNumberLocale()),
     },
   ];
 
@@ -1158,6 +1207,57 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
             void loadTrace("refresh");
           }}
           shareUrl={shareUrl}
+          onAddToDashboard={
+            canAddToDashboard
+              ? () => {
+                  setShowAddToDashboardModal(true);
+                }
+              : undefined
+          }
+          onDeclareIncident={
+            canDeclareIncident
+              ? () => {
+                  const rootServiceId: string | undefined =
+                    tree.roots[0]?.span.serviceId || undefined;
+                  const rootServiceName: string | undefined = rootServiceId
+                    ? serviceNameById.get(rootServiceId)
+                    : undefined;
+                  const rootSpanName: string =
+                    summary.rootSpan?.name || "Trace";
+                  const durationText: string = formatDurationNano(
+                    summary.durationUnixNano,
+                  );
+
+                  const summaryLines: Array<string> = [
+                    `**Trace ID:** \`${traceId}\``,
+                    `**Operation:** \`${rootSpanName}\``,
+                    `**Duration:** ${durationText}`,
+                    `**Errors:** ${summary.errorCount}`,
+                  ];
+
+                  const title: string = summary.isError
+                    ? rootServiceName
+                      ? `Trace error: ${rootSpanName} (${rootServiceName})`
+                      : `Trace error: ${rootSpanName}`
+                    : rootServiceName
+                      ? `Trace issue: ${rootSpanName} (${rootServiceName}, ${durationText})`
+                      : `Trace issue: ${rootSpanName} (${durationText})`;
+
+                  const targetUrl: URL = buildTelemetryIncidentUrl({
+                    context: {
+                      signal: "trace",
+                      title,
+                      serviceId: rootServiceId,
+                      serviceName: rootServiceName,
+                      summaryLines,
+                      explorerUrl: shareUrl,
+                    },
+                    currentUrl: Navigation.getCurrentURL(),
+                  });
+                  Navigation.navigate(targetUrl);
+                }
+              : undefined
+          }
           performanceSuggestion={
             perfFixSuggestion.offer !== SuggestionOffer.None ? (
               <TracePerformanceSuggestion
@@ -1192,7 +1292,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
               "Spans usually arrive within a minute of the request finishing. Refresh to check again, or look for its logs below.",
             )}
           </p>
-          <p className="mt-2 font-mono text-xs text-gray-400">{traceId}</p>
+          <p className="mt-2 font-mono text-xs text-gray-500">{traceId}</p>
           <div className="mt-4 flex justify-center">
             <Button
               title="Refresh"
@@ -1371,7 +1471,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
                 <span
                   className={`rounded-full px-1.5 text-xs tabular-nums ${errorsOnly ? "bg-red-100" : "bg-gray-100 text-gray-600"}`}
                 >
-                  {summary.errorCount.toLocaleString()}
+                  {summary.errorCount.toLocaleString(getReaderNumberLocale())}
                 </span>
               </button>
               {viewMode === "waterfall" && (
@@ -1523,7 +1623,7 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
             >
               {error && spans.length > 0 ? (
                 <span className="text-red-700" role="alert">
-                  {error}
+                  <ErrorInSentence message={error} showWhereToLook={true} />
                 </span>
               ) : (
                 <span>
@@ -1694,6 +1794,37 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
         podEntityKeys={tracePods.keys}
         podCount={tracePods.totalCount}
       />
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={() => {
+            const rootServiceId: string | undefined =
+              tree.roots[0]?.span.serviceId || undefined;
+            const rootServiceName: string | undefined = rootServiceId
+              ? serviceNameById.get(rootServiceId)
+              : undefined;
+            const rootSpanName: string = summary.rootSpan?.name || "";
+
+            return buildTraceChartWidget({
+              title: rootSpanName
+                ? `${rootSpanName} · ${summary.isError ? "Errors" : "p95 Latency"}`
+                : "Trace Latency",
+              metric: summary.isError ? "errorCount" : "p95Duration",
+              spanNameContains: rootSpanName || undefined,
+              ...(rootServiceName
+                ? {
+                    attributeFilters: {
+                      "resource.service.name": rootServiceName,
+                    },
+                  }
+                : {}),
+            });
+          }}
+          defaultNewDashboardName="Traces Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 };

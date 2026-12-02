@@ -29,14 +29,23 @@ import SlackActionAuthorization, {
   SlackAuthorizedEvent,
 } from "./Authorization";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
+import SlackUtil from "../Slack";
 import WorkspaceMemberActions, {
+  WorkspaceEventStanding,
   WorkspaceEventStateOption,
   WorkspaceEventStateOptions,
   WorkspaceEventType,
 } from "../../WorkspaceMemberActions";
+import OnCallPersonPageAnswer from "../../../OnCall/OnCallPersonPageAnswer";
 import SlackActionAnswer from "./Answer";
 import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
 
 export default class SlackAlertEpisodeActions {
   // Changing an alert episode's state, as a refusal names it.
@@ -45,7 +54,7 @@ export default class SlackAlertEpisodeActions {
 
   // What a change-state form says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No alert states are available to you in this project. Ask a project admin for access to them.";
+    "No alert states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static isAlertEpisodeAction(data: {
@@ -139,12 +148,27 @@ export default class SlackAlertEpisodeActions {
 
       const { props, event: episode } = authorized;
 
-      // Somebody got there first: who and when, where the press was.
-      if ((await WorkspaceMemberActions.getStanding(episode)).isAcknowledged) {
+      /*
+       * Somebody got there first: who and when, where the press was. Paged
+       * into it by a policy a person started by hand, the presser answered
+       * that page by pressing (OnCallPersonPageAnswer): it stops, and is
+       * said first.
+       */
+      const standing: WorkspaceEventStanding =
+        await WorkspaceMemberActions.getStanding(episode);
+
+      if (standing.isAcknowledged) {
         await SlackActionAnswer.answerAlready({
           source: slackRequest,
           event: episode,
           press: WorkspaceLatePress.Acknowledge,
+          answeredPageCount: await OnCallPersonPageAnswer.onAcknowledgePressed({
+            kind: "alert episode",
+            recordId: episode.id,
+            projectId: episode.projectId,
+            pressedByUserId: props.userId,
+            isResolved: standing.isResolved,
+          }),
         });
 
         return;
@@ -371,16 +395,21 @@ export default class SlackAlertEpisodeActions {
         },
         select: {
           name: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: LIMIT_PER_PROJECT,
       });
 
-    const dropdownOption: Array<DropdownOption> = onCallPolicies
-      .map((policy: OnCallDutyPolicy) => {
-        return {
-          label: policy.name || "",
-          value: policy._id?.toString() || "",
-        };
+    const dropdownOption: Array<DropdownOption> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+      })
+    )
+      .map((option: WorkspaceNamedOption): DropdownOption => {
+        return { label: option.label, value: option.value };
       })
       .filter((option: DropdownOption) => {
         return option.label !== "" || option.value !== "";
@@ -400,6 +429,10 @@ export default class SlackAlertEpisodeActions {
       label: "On-Call Policy",
       blockId: "onCallPolicy",
       placeholder: "Select On-Call Policy",
+      // How long the policy pages, as the Dashboard's form says (#9006).
+      description: getExecuteOnCallPolicyFormDescription(
+        OnCallPageRecordType.AlertEpisode,
+      ),
       options: dropdownOption,
     };
 

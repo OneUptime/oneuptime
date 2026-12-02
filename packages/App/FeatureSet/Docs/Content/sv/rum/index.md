@@ -36,20 +36,20 @@ flowchart TB
 - **Inställningar**: **Ägarregler**, **Etikettregler** och projektets gemensamma **Sessionsuppspelning**-reglage.
 - **Avancerad**: **Arkiverad**, de applikationer du har arkiverat.
 
-En applikations egen sidomeny grupperar dess sidor så här; **Inställningar**, **Utvecklare** och **Avancerad** är hopfällda från början:
+En applikations egen sidomeny grupperar dess sidor så här; **Utvecklare** och **Avancerad** är hopfällda från början:
 
 | Avsnitt | Sidor |
 | --- | --- |
 | **Grundläggande** | **Översikt**, **Rekommendationer**, **Dokumentation** |
 | **Observerbarhet** | **Mätvärden**, **Loggar**, **Spår**, **Klienter** |
-| **Sessionsuppspelning** | **Sessionsuppspelning**, **Användarflöden**, **Användare i uppspelningar**, **Hälsa**, **Uppspelningspolicy**, **Åtkomstlogg för uppspelningar**, **Dokumentation** |
-| **Inställningar** | **Inställningar** |
-| **Utvecklare** | **Terraform**, **API**, **CLI**, **AI-assistenter** |
-| **Avancerad** | **Radera applikation** |
+| **Produktanalys** | **Användare**, **Sessioner**, **Händelser**, **Trattar**, **Kvarhållning av användare**, **Användarflöden**, **Analysinställningar** |
+| **Sessionsuppspelning** | **Sessionsuppspelning**, **Användare i uppspelningar**, **Hälsa**, **Uppspelningspolicy**, **Frustrationssignaler**, **Åtkomstlogg för uppspelningar**, **Dokumentation** |
+| **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
+| **Avancerad** | **Inställningar**, **Granskningsloggar**, **Radera applikation** |
 
 ## Så känner OneUptime igen RUM
 
-De flesta frågor av typen ”min app dyker inte upp” slutar här. OneUptime avgör för varje telemetribatch när den kommer in, utifrån batchens **resursattribut**:
+De flesta frågor av typen ”min app dyker inte upp” slutar här. Allt som en **Webbläsare**-nyckel skickar är webbläsar-RUM, och allt som en **Mobil**-nyckel skickar är mobil-RUM, oavsett vad dess resurs säger. Med vilken annan nyckel som helst avgör OneUptime för varje telemetribatch när den kommer in, utifrån batchens **resursattribut**:
 
 1. En batch vars resurs har `browser.platform`, `browser.language` eller ett icke-tomt `browser.brands` är **webbläsar**-RUM.
 2. Annars är en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
@@ -71,29 +71,30 @@ Backend-SDK:er sätter aldrig `browser.*`, `device.id` eller `device.model.ident
 OneUptime hittar applikationen utifrån `service.name`, utan hänsyn till skiftläge, och skapar den när projektet inte har någon. Ett nytt `service.name` startar en ny applikation, så håll det stabilt och skilj på miljöer med en etikett i stället för med ett nytt namn. [Hantera applikationer](/docs/rum/applications) tar upp namn, etiketter, ägare och lagring.
 
 > [!IMPORTANT]
-> OpenTelemetry-SDK:t för webbläsare lägger inte till några `browser.*`-attribut om du inte lägger till webbläsarens resursdetektor eller sätter dem själv. Med bara `service.name` blir telemetrin en backend-tjänst, inte en RUM-applikation. [Webbläsarkonfiguration](/docs/rum/browser-setup) visar båda sätten.
+> OpenTelemetry-SDK:t för webbläsare lägger inte till några `browser.*`-attribut om du inte lägger till webbläsarens resursdetektor eller sätter dem själv. Skickad med en Webbläsare-nyckel är telemetrin fortfarande en RUM-applikation, men sidan **Klienter** listar inga plattformar; med vilken annan nyckel som helst och bara `service.name` blir den en backend-tjänst, inte en RUM-applikation. [Webbläsarkonfiguration](/docs/rum/browser-setup) visar båda sätten.
 
 ## Det här får du
 
 | Var | Vad det visar |
 | --- | --- |
-| **Översikt** | Rutor för **Sidladdningar**, **Sidladdningstid (p95)**, **Händelser**, **Felfrekvens**, **Event duration (p95)**, **Undantag**, **Klienter** och **Sessions recorded**, och trenddiagram över det tidsintervall du väljer. |
-| **Core Web Vitals** | Ett kort i översikten med LCP, INP, CLS, FCP och TTFB, var och en bedömd mot Googles gränser, och INP för varje route i en ensidesapp. Se [Core Web Vitals](/docs/rum/web-vitals) och [Ensidesappar](/docs/rum/web-vitals#ensidesappar). |
+| **Översikt** | En webbapps rutor för **Sidladdningar**, **Sidladdningstid (p95)**, **Händelser**, **Felfrekvens**, **Händelsevaraktighet (p95)**, **Undantag**, **Klienter** och **Inspelade sessioner**, eller en mobilapps för **Sessioner**, **Kraschfria sessioner** med de kraschfria installationerna, **Krascher**, **ANR:er**, **Appstarter**, **Kallstart (p95)**, **Frusna bildrutor** och **Felfrekvens**, och trenddiagram över det tidsintervall du väljer. |
+| **Core Web Vitals** | Ett kort i en webbapps översikt med LCP, INP, CLS, FCP och TTFB, var och en bedömd mot Googles gränser, och INP för varje route i en ensidesapp. Se [Core Web Vitals](/docs/rum/web-vitals) och [Ensidesappar](/docs/rum/web-vitals#ensidesappar). |
 | **Mätvärden**, **Loggar**, **Spår** | Telemetriutforskarna, begränsade till den här applikationen. |
 | **Klienter** | De webbläsarplattformar och enhetsmodeller som applikationen har använts på: en kort lista per plattform, aldrig en rad per användare. |
+| **Produktanalys** | Aktiva, nya, återkommande och inaktiva användare och sessioner per enhet, webbläsare, land och sida, räknade från de inspelade sessionerna, och de händelser din app skickar, som trender, trattar och kvarhållning: se [Produktanalys](/docs/rum/product-analytics). |
 | **Sessionsuppspelning** | Inspelningar av riktiga sessioner, bredvid deras fel, spår och loggar: se [Sessionsuppspelning](/docs/telemetry/session-replay). |
-| **Rekommendationer** | Färdiga övervakare för applikationen: dåliga Core Web Vitals, misslyckade förfrågningar, webbläsarundantag och, så snart den spelar in, budgetar för Session Replay. |
+| **Rekommendationer** | Färdiga monitorer som passar applikationen: dåliga Core Web Vitals och webbläsarundantag för en webbapp; krascher, ANR:er, långsamma kallstarter, frusna bildrutor och en app som slutar rapportera för en mobilapp; misslyckade förfrågningar för båda; och, så snart den spelar in, budgetar för Session Replay. |
 
-Siffrorna kommer från de spans som din instrumentering skickar. **Sidladdningar** räknar det `documentLoad`-span som instrumenteringen för sidladdning registrerar vid varje fullständig laddning, så ett routebyte i en ensidesapp är ingen sidladdning.
+Siffrorna kommer från de spans som din instrumentering skickar. **Sidladdningar** räknar det `documentLoad`-span som instrumenteringen för sidladdning registrerar vid varje fullständig laddning, så ett routebyte i en ensidesapp är ingen sidladdning. En mobilapps rutor räknar det som [OpenTelemetry Android](/docs/rum/android-setup) skickar av sig självt: appens sessioner, krascher, ANR:er, appstarter och långsamma och frusna bildrutor.
 
-En applikation visar **Ansluten** så länge telemetri kommer in och **Frånkopplad** efter 15 minuter utan. Tid då OneUptime självt var nere eller betade av sin intagningskö räknas inte in i de 15 minuterna.
+En applikation visar **Tar emot data** så länge telemetri kommer in och **Ingen trafik nyligen** efter 15 minuter utan, vilket är normalt medan ingen använder appen. En applikation som lagts till för hand visar **Väntar på data** tills dess första data kommer. Tid då OneUptime självt var nere eller betade av sin intagningskö räknas inte in i de 15 minuterna.
 
 ## Kom igång
 
 :::steps
 ### Skapa en intagningsnyckel
 
-Öppna **Projektinställningar → Telemetri och APM → Intagningsnycklar** och klicka på **Skapa ingestion-nyckel**. En webbapp behöver en **Webbläsare**-nyckel, som bara fungerar från de ursprung du anger. En mobilapp behöver en **Server**-nyckel, eftersom ett mobil-SDK inte skickar någon `Origin`-header.
+Öppna **Projektinställningar → Telemetri och APM → Intagningsnycklar** och klicka på **Skapa intagningsnyckel**. En webbapp behöver en **Webbläsare**-nyckel, som bara fungerar från de ursprung du anger. En mobilapp behöver en **Mobil**-nyckel, fäst vid appens `service.name`: Den följer med i appen och kan därför bara skicka den appens spår, loggar, mätvärden och sessionsuppspelningar.
 
 ### Instrumentera din app
 

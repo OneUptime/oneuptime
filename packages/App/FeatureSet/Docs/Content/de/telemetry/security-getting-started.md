@@ -11,7 +11,7 @@ OneUptime findet Bedrohungen in Daten, die Sie bereits haben - Ihren Logs, den S
 
 ## Bevor Sie beginnen
 
-Zum Einrichten von Sicherheit braucht es die Rolle Project Owner, Project Admin oder Security Admin. Die Rollen Security Member und Security Viewer lesen, was gefunden wird; siehe [Rollen](/docs/permissions/reference#rollen).
+Zum Einrichten von Sicherheit braucht es die Rolle Projektinhaber, Projektadministrator oder Sicherheits-Administrator. Die Rollen Sicherheits-Mitglied und Sicherheits-Betrachter lesen, was gefunden wird; siehe [Rollen](/docs/permissions/reference#rollen).
 
 ## Einrichten
 
@@ -50,6 +50,8 @@ flowchart LR
 
 Oben auf **Übersicht**, unter dem, was jemanden braucht, zeigt jeder Teil seine Zahlen: die Quellen und ihre Ereignisse der letzten 24 Stunden, die eingeschalteten Regeln, die offenen Fälle und die Playbooks, die reagieren. Ein Teil, der nicht eingerichtet ist, sagt das und öffnet die Seite, auf der Sie ihn einrichten.
 
+Darunter nennt **Übersicht** jede empfohlene Regel, die Ihr Projekt noch nicht hat, mit dem, was sie erkennt, und **Einschalten**, das sie so hinzufügt, wie es die Regelbibliothek tut. Eine Regel, die später empfohlen wird, erscheint dort ebenfalls. Bei einem Projekt, in dem jede andere empfohlene Regel eingeschaltet war, hat das Upgrade **Sensitive file served** eingeschaltet, und **Übersicht** sagt das einen Monat lang, mit **Ausschalten**.
+
 ## Sicherheitsereignisse in Ihren Logs finden
 
 Die Karte **Ihre Protokolle** oben auf **Verbindungen** braucht keine Installation. Ist **Sicherheitsereignisse in Ihren Protokollen finden** eingeschaltet, liest OneUptime jede Minute die neuen Logs des Projekts und macht aus den Zeilen, die es erkennt, Sicherheitsereignisse:
@@ -62,6 +64,7 @@ Die Karte **Ihre Protokolle** oben auf **Verbindungen** braucht keine Installati
 | AWS CloudTrail | Anmeldungen an der Konsole, Änderungen in Ihren AWS-Konten und Aufrufe, die AWS abgelehnt hat |
 | Google Cloud-Audit-Logs | Änderungen in Ihren Google Cloud-Projekten, von Google abgelehnte Aufrufe und mit Google Cloud geteilte Anmeldungen in Google Workspace |
 | Azure-Aktivitäts- und Entra-ID-Logs | Änderungen in Ihren Azure-Abonnements, Warnungen von Defender for Cloud sowie Anmeldungen und Verzeichnisänderungen in Microsoft Entra ID |
+| Azure Key Vault-, Storage- und SQL-Protokolle | Gelesene und geänderte Key-Vault-Secrets, abgelehnte oder anonyme Speicheranfragen und solche, die mit einer SAS Daten ändern, sowie Anmeldungen, Ablehnungen und Berechtigungsänderungen in Azure SQL |
 | OpenStack-Audit-Trail | Fehlgeschlagene Anmeldungen, Rollenzuweisungen und Änderungen in Keystone, was der Audit-Filter von jeder API gesehen hat, für die ganze Welt geöffnete Sicherheitsgruppen und öffentlich gemachte Images |
 | CEF | Bedrohungen, blockierte Verbindungen und Anmeldungen von Firewalls, IDS, WAFs und anderen Sicherheitsprodukten, die Common Event Format senden |
 | LEEF | Dasselbe von Produkten, die Log Event Extended Format senden, wie viele es für IBM QRadar tun |
@@ -69,9 +72,11 @@ Die Karte **Ihre Protokolle** oben auf **Verbindungen** braucht keine Installati
 | Fortinet FortiGate | IPS- und Antivirenfunde, abgelehnter Datenverkehr, VPN- und Administratoranmeldungen sowie Konfigurationsänderungen aus dem eigenen Syslog von FortiGate |
 | Cisco ASA | Abgelehnte Verbindungen, Funde der Bedrohungserkennung und des IPS, VPN- und Administratoranmeldungen sowie Befehle von Cisco ASA und Firepower Threat Defense |
 | Kubernetes-Audit-Logs | Änderungen am Cluster, in Pods geöffnete Shells, gelesene Secrets und abgelehnte Anfragen |
-| Webangriffe | Anfragen im Zugriffslog eines Webservers, die SQL-Injection, Path Traversal oder Log4Shell versuchen |
+| Webangriffe | Anfragen im Zugriffslog eines Webservers, die SQL-Injection, Path Traversal oder Log4Shell versuchen, Anfragen nach sensiblen Dateien wie `/.env` oder `/.git/config`, die Ihre Website abgelehnt hat oder gar nicht hat, sowie eine Datei mit Geheimnissen, die Ihre Website ausgeliefert hat |
 
 Ihre Logs bleiben, wie sie sind. Nur die Zeilen, die für die Sicherheit zählen, werden zu Ereignissen: nie jede Seite, die ein Webserver ausgeliefert hat, oder jeder Lesezugriff auf eine API.
+
+Eine Datei mit Geheimnissen, die Ihre Website ausgeliefert hat, etwa `/.env`, ist ein Leck, und die Regel **Sensitive file served** der Regelbibliothek eröffnet dazu einen kritischen Fall. Die eigene Seite einer Single-Page-App für einen Pfad, den sie nicht hat, ist nie ein Leck. Siehe [Eine sensible Datei, die Ihre Website ausgeliefert hat](/docs/telemetry/security-events#eine-sensible-datei-die-ihre-website-ausgeliefert-hat).
 
 Eine Bedrohung, die ein Sicherheitsprodukt in Ihre Logs schreibt, etwa ein CEF- oder LEEF-Fund oder ein IPS-Fund einer FortiGate, eröffnet einen Fall, wie es die Warnung eines verbundenen Produkts tut. **Fälle eröffnen ab** auf **Ihre Protokolle** legt fest, ab welchem Schweregrad: **Hoch und höher**, sofern Sie keinen anderen wählen, oder **Nie**.
 
@@ -84,7 +89,7 @@ Arbeitet Ihr Team bereits in einem SIEM, sendet OneUptime seine Funde auch dorth
 ## Fehlerbehebung
 
 :::details Turn on recommended ist ausgegraut
-Ihre Rolle darf keine Erkennungsregeln, Playbooks oder die Log-Quelle hinzufügen. Wenden Sie sich an einen Project Owner, einen Project Admin oder einen Security Admin, oder lassen Sie sich von ihnen die Rolle Security Admin geben.
+Ihre Rolle darf keine Erkennungsregeln, Playbooks oder die Log-Quelle hinzufügen. Wenden Sie sich an einen Projektinhaber, einen Projektadministrator oder einen Sicherheits-Administrator, oder lassen Sie sich von ihnen die Rolle Sicherheits-Administrator geben.
 :::
 
 :::details Turn on recommended konnte nicht alles einschalten

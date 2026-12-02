@@ -12,13 +12,13 @@ import CodeTaskAccess from "../../../../../Server/Utils/AI/CodeTask/CodeTaskAcce
 import CodeTaskContextBuilder from "../../../../../Server/Utils/AI/CodeTask/CodeTaskContextBuilder";
 import CodeTaskGate from "../../../../../Server/Utils/AI/CodeTask/CodeTaskGate";
 import CodeTaskRuns from "../../../../../Server/Utils/AI/CodeTask/CodeTaskRuns";
+import CodeTaskThread from "../../../../../Server/Utils/AI/CodeTask/CodeTaskThread";
 import SourceLocator, {
   LocatableRepository,
   SourceLink,
 } from "../../../../../Server/Utils/CodeRepository/SourceLocator";
 import { ProfileFunctionEvidence } from "../../../../../Server/Utils/Profile/ProfileEvidence";
 import AIInsightService from "../../../../../Server/Services/AIInsightService";
-import AIRunService from "../../../../../Server/Services/AIRunService";
 import AIService, {
   AI_DISABLED_MESSAGE,
 } from "../../../../../Server/Services/AIService";
@@ -35,8 +35,14 @@ import {
   CodeTaskContextType,
 } from "../../../../../Types/AI/CodeTask";
 import CodeFixTaskContext from "../../../../../Types/AI/CodeFixTaskContext";
+import AIRunStatus from "../../../../../Types/AI/AIRunStatus";
+import AIRunType from "../../../../../Types/AI/AIRunType";
+import CodeFixTaskType from "../../../../../Types/AI/CodeFixTaskType";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
+import { JSONObject } from "../../../../../Types/JSON";
+import FixTurnsTable, { FixTurnRow } from "../CodeFix/FixTurnsTable";
+import CodeFixOnItsWay from "../../../../../Server/Utils/AI/CodeFix/CodeFixOnItsWay";
 import ObjectID from "../../../../../Types/ObjectID";
 import { ProfileFrameOrigin } from "../../../../../Utils/Profiles/ProfileFrames";
 import {
@@ -48,6 +54,7 @@ import {
   PROFILE_NOT_WORTH_FIXING_MESSAGE,
   ProfileFixReason,
   ProfileFixSuggestion,
+  profileFixSuggestionToJSON,
 } from "../../../../../Utils/Suggestions/ProfileFixSuggestion";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -170,13 +177,18 @@ function aiSwitch(isOn: boolean): void {
 
 interface World {
   readEvidence: jest.SpiedFunction<typeof ProfileFixTaskTrigger.readEvidence>;
-  findActive: jest.SpiedFunction<typeof AIRunService.findBy>;
+  // The project's runs the fix on its way is read from (CodeFixOnItsWay).
+  runs: FixTurnsTable;
   locatable: jest.SpiedFunction<typeof SourceLocator.getLocatableRepositories>;
   matchFrames: jest.SpiedFunction<typeof SourceLocator.matchFrames>;
   canAsk: jest.SpiedFunction<typeof CodeTaskAccess.canAskInRepository>;
+  listAskable: jest.SpiedFunction<
+    typeof CodeTaskAccess.listAskableRepositoryIds
+  >;
   blocker: jest.SpiedFunction<typeof CodeTaskGate.getBlocker>;
   start: jest.SpiedFunction<typeof CodeTaskRuns.start>;
   buildItem: jest.SpiedFunction<typeof CodeTaskContextBuilder.buildItem>;
+  hiddenFrom: jest.SpiedFunction<typeof CodeTaskThread.findTasksHiddenFrom>;
 }
 
 /*
@@ -192,6 +204,8 @@ function world(change?: {
   connected?: boolean;
   canAsk?: boolean;
   blocker?: { type: CodeTaskBlockerType; message: string } | null;
+  // The tasks the person may not read (CodeTaskThread.findTasksHiddenFrom).
+  hidden?: Array<string>;
 }): World {
   const located: LocatableRepository | null =
     change && "located" in change ? change.located! : CHECKOUT_REPOSITORY;
@@ -200,9 +214,7 @@ function world(change?: {
     readEvidence: jest
       .spyOn(ProfileFixTaskTrigger, "readEvidence")
       .mockResolvedValue(change && "read" in change ? change.read! : read()),
-    findActive: jest
-      .spyOn(AIRunService, "findBy")
-      .mockResolvedValue(change?.activeRuns || []),
+    runs: runsWorking(change?.activeRuns || []),
     locatable: jest
       .spyOn(SourceLocator, "getLocatableRepositories")
       .mockResolvedValue(
@@ -225,6 +237,25 @@ function world(change?: {
     canAsk: jest
       .spyOn(CodeTaskAccess, "canAskInRepository")
       .mockResolvedValue(change?.canAsk ?? true),
+    /*
+     * The same rule, asked of many repositories in one read a batch: what
+     * the function panel's choices are weighed with (#11076).
+     */
+    listAskable: jest
+      .spyOn(CodeTaskAccess, "listAskableRepositoryIds")
+      .mockImplementation(
+        async (data: {
+          repositoryIds: Array<ObjectID | string>;
+        }): Promise<Set<string>> => {
+          return change?.canAsk === false
+            ? new Set<string>()
+            : new Set<string>(
+                data.repositoryIds.map((id: ObjectID | string): string => {
+                  return id.toString().toLowerCase();
+                }),
+              );
+        },
+      ),
     blocker: jest
       .spyOn(CodeTaskGate, "getBlocker")
       .mockResolvedValue(change?.blocker || null),
@@ -238,6 +269,9 @@ function world(change?: {
         label: "Profile: parseOrder in checkout",
         functionName: "parseOrder",
       } as CodeTaskContextItem),
+    hiddenFrom: jest
+      .spyOn(CodeTaskThread, "findTasksHiddenFrom")
+      .mockResolvedValue(new Set<string>(change?.hidden || [])),
   };
 
   jest
@@ -257,6 +291,39 @@ function world(change?: {
     );
 
   return world;
+}
+
+/*
+ * The project's runs: each a Code request still working, as it was asked -
+ * its own context, and the task it is a turn of.
+ */
+function runsWorking(activeRuns: Array<AIRun>): FixTurnsTable {
+  const table: FixTurnsTable = new FixTurnsTable(projectId);
+
+  for (const run of activeRuns) {
+    table.rows.push({
+      _id: run.id!.toString(),
+      projectId: projectId.toString(),
+      runType: AIRunType.CodeFix,
+      codeFixTaskType: CodeFixTaskType.CodeRequest,
+      status: AIRunStatus.Running,
+      codeTaskId: run.codeTaskId?.toString() || null,
+      userId: null,
+      triggeredByTelemetryExceptionId: null,
+      triggeredByIncidentId: null,
+      triggeredByAlertId: null,
+      triggeredByAiInsightId: null,
+      taskContext: (run.taskContext || null) as JSONObject | null,
+      codeFixRecommendation: null,
+      completedAt: null,
+      createdAt: new Date("2026-11-19T08:00:00.000Z"),
+      deletedAt: null,
+    });
+  }
+
+  table.install();
+
+  return table;
 }
 
 function activeFixRun(): AIRun {
@@ -337,8 +404,75 @@ describe("what the function panel is offered", () => {
 
     expect(suggestion.offer).toBe(SuggestionOffer.InProgress);
     expect(suggestion.taskId).toBe("70000000-0000-4000-8000-0000000000f3");
+    expect(suggestion.isHidden).toBeUndefined();
     // No repository is read for a fix that is already under way.
     expect(spies.locatable).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A task a reply carried a private incident or alert into, which the
+   * person may not open, is read as its own page reads it: a fix is there,
+   * so none is offered, and nothing of it - not even the link.
+   */
+  test("a fix on its way, in a task hidden from the person: there, and nothing of it", async () => {
+    const spies: World = world({
+      activeRuns: [activeFixRun()],
+      hidden: ["70000000-0000-4000-8000-0000000000f3"],
+    });
+
+    const suggestion: ProfileFixSuggestion =
+      await ProfileFixTaskTrigger.getSuggestion(REQUEST);
+
+    expect(suggestion.offer).toBe(SuggestionOffer.InProgress);
+    expect(suggestion.isHidden).toBe(true);
+    expect(suggestion.taskId).toBeNull();
+    // What the profile shows is the person's to read, as before.
+    expect(suggestion.evidence!.ownShare).toBe(42);
+    expect(
+      JSON.stringify(profileFixSuggestionToJSON(suggestion)),
+    ).not.toContain("70000000-0000-4000-8000-0000000000f3");
+    // Asked of that task, for the person, in the project.
+    expect(spies.hiddenFrom).toHaveBeenCalledWith({
+      projectId,
+      taskIds: ["70000000-0000-4000-8000-0000000000f3"],
+      reader: props,
+    });
+    expect(spies.locatable).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A reply someone sent in Code asks in its own words, with its own
+   * context: the task is the function's by its first turn, which failed,
+   * and the reply working keeps it on its way (#9882).
+   */
+  test("a reply working in Code in the function's task whose first turn failed: a link to its task, no second fix", async () => {
+    const spies: World = world({ activeRuns: [activeFixRun()] });
+    const asked: FixTurnRow = spies.runs.rows[0]!;
+
+    // The function's task: its first turn failed...
+    asked._id = "70000000-0000-4000-8000-0000000000f3";
+    asked.codeTaskId = null;
+    asked.status = AIRunStatus.Error;
+
+    // ...and a reply in its own words is working.
+    spies.runs.rows.push({
+      ...asked,
+      _id: "70000000-0000-4000-8000-0000000000f4",
+      codeTaskId: asked._id,
+      status: AIRunStatus.Running,
+      taskContext: { request: { message: "Try a cache.", context: [] } },
+      createdAt: new Date("2026-11-19T08:30:00.000Z"),
+    });
+
+    const suggestion: ProfileFixSuggestion =
+      await ProfileFixTaskTrigger.getSuggestion(REQUEST);
+
+    expect(suggestion.offer).toBe(SuggestionOffer.InProgress);
+    expect(suggestion.taskId).toBe("70000000-0000-4000-8000-0000000000f3");
+    await expect(ProfileFixTaskTrigger.createFixTask(REQUEST)).rejects.toThrow(
+      PROFILE_FIX_ALREADY_RUNNING_MESSAGE,
+    );
+    expect(spies.start).not.toHaveBeenCalled();
   });
 
   test("a fix on its way for another function does not count", async () => {
@@ -398,6 +532,53 @@ describe("what the function panel is offered", () => {
     );
   });
 
+  /*
+   * #11076: each repository was asked about in turn - three reads a
+   * repository - so a project of many repositories paid for each one. The
+   * choices are weighed in one read a batch, the rule every other Fix with
+   * AI asks it by.
+   */
+  test("the repositories to pick from are weighed in one read, never one repository at a time", async () => {
+    const spies: World = world({ located: null });
+
+    await ProfileFixTaskTrigger.getSuggestion(REQUEST);
+
+    expect(spies.listAskable).toHaveBeenCalledTimes(1);
+    expect(spies.listAskable.mock.calls[0]![0]).toMatchObject({
+      props,
+      projectId,
+      repositoryIds: [CHECKOUT_REPOSITORY.id, PLATFORM_REPOSITORY.id],
+    });
+    expect(spies.canAsk).not.toHaveBeenCalled();
+  });
+
+  test("of several, only the ones the person may ask in are offered - in their order", async () => {
+    const spies: World = world({ located: null });
+    spies.listAskable.mockResolvedValue(
+      new Set<string>([PLATFORM_REPOSITORY.id.toLowerCase()]),
+    );
+
+    const suggestion: ProfileFixSuggestion =
+      await ProfileFixTaskTrigger.getSuggestion(REQUEST);
+
+    expect(
+      suggestion.repositories.map((repository: { id: string }) => {
+        return repository.id;
+      }),
+    ).toEqual([PLATFORM_REPOSITORY.id]);
+  });
+
+  test("the repository found to hold the code is weighed alone", async () => {
+    const spies: World = world();
+
+    await ProfileFixTaskTrigger.getSuggestion(REQUEST);
+
+    expect(spies.listAskable).toHaveBeenCalledTimes(1);
+    expect(spies.listAskable.mock.calls[0]![0].repositoryIds).toEqual([
+      CHECKOUT_REPOSITORY.id,
+    ]);
+  });
+
   test("Code's gate says no: the step it names", async () => {
     world({
       blocker: {
@@ -447,6 +628,18 @@ describe("starting the fix", () => {
       "Make parseOrder in src/orders/parse.ts faster",
     );
     expect(started.message).toContain("It takes 42% of checkout's CPU time");
+    /*
+     * A fix of the function, decided with its INSERT: two asked at once
+     * start one (CodeFixOnItsWay.createHeldTo).
+     */
+    expect(started.holdsTo).toEqual([
+      CodeFixOnItsWay.ofProfileFunction({
+        projectId,
+        serviceId,
+        functionName: "parseOrder",
+        fileName: "src/orders/parse.ts",
+      }),
+    ]);
   });
 
   test("the person's own words, when they edited the ask", async () => {

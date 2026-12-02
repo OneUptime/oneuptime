@@ -39,11 +39,11 @@ flowchart TB
 | Виртуальные машины с установленным OpenTelemetry Collector | **Хосты** | Собственные метрики и логи хоста. См. [OpenTelemetry-коллектор на хосте](/docs/telemetry/host-otel-collector) |
 | Очереди и топики, которые используют ваши приложения | **Очереди** | Спаны и те же облачные метрики. См. [Очереди](/docs/telemetry/queues) |
 
-Ресурс может появляться в нескольких местах. Виртуальная машина с установленным коллектором — это **Хост**, а благодаря метрикам платформы (кредиты CPU, диск и сеть с точки зрения гипервизора) она одновременно и **Облачный ресурс**. Очередь SQS — это **Queue** и **Облачный ресурс**. Каждое представление показывает то, что знает его источник.
+Ресурс может появляться в нескольких местах. Виртуальная машина с установленным коллектором — это **Хост**, а благодаря метрикам платформы (кредиты CPU, диск и сеть с точки зрения гипервизора) она одновременно и **Облачный ресурс**. Очередь SQS — это **Очередь** и **Облачный ресурс**. Каждое представление показывает то, что знает его источник.
 
 ## Перед началом
 
-- **Ключ приёма.** Создайте ключ типа **Сервер** в разделе **Настройки проекта → Телеметрия и APM → Ключи приема**. Коллекторы ниже читают его из переменной окружения `ONEUPTIME_TOKEN`, а не из файла конфигурации.
+- **Ключ приёма.** Создайте ключ типа **Сервер** в разделе **Настройки проекта → Телеметрия и APM → Ключи приёма**. Коллекторы ниже читают его из переменной окружения `ONEUPTIME_TOKEN`, а не из файла конфигурации.
 - **Где запустить OpenTelemetry Collector**: дистрибутив `otelcol-contrib`, образ `otel/opentelemetry-collector-contrib`, с исходящим доступом к вашему облачному поставщику и к OneUptime. Подойдёт небольшая ВМ, контейнер или ваш кластер Kubernetes, и один коллектор может читать несколько учётных записей и поставщиков.
 - **Доступ на чтение к API мониторинга поставщика.** Его создаёт первый шаг для каждого поставщика ниже.
 
@@ -345,7 +345,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 3. Повторите в каждом регионе: metric stream передаёт метрики только своего региона.
 :::
 
-AWS тарифицирует metric stream за каждое доставленное обновление метрики, плюс плата за данные Firehose, поэтому включайте только нужные пространства имён. Поток в формате **JSON** (`format: json` в расширении кодирования) называет те же ресурсы, но также записывает каждое пространство имён в `service.name`, поэтому каждое пространство имён появляется ещё и в разделе **Службы**: предпочитайте **OpenTelemetry 1.0**.
+AWS тарифицирует metric stream за каждое доставленное обновление метрики, плюс плата за данные Firehose, поэтому включайте только нужные пространства имён. Поток в формате **JSON** (`format: json` в расширении кодирования) называет те же ресурсы, но также записывает каждое пространство имён в `service.name`, поэтому каждое пространство имён появляется ещё и в разделе **Сервисы**: предпочитайте **OpenTelemetry 1.0**.
 
 ## Подключение Google Cloud
 
@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## Оповещения по ресурсу
 
+Ресурсу [подключённого аккаунта](/docs/telemetry/cloud-accounts) на вкладке **Рекомендации** предлагаются мониторы, которые OneUptime рекомендует для его типа, каждый создаётся за один шаг. Чтобы настроить оповещение по любой другой метрике, которую он передаёт:
+
 :::steps
 1. Откройте ресурс и его вкладку **Метрики**, где перечислены все метрики, которые поставщик сообщает о нём.
 2. Откройте метрику, чтобы построить её график в обозревателе метрик, уже отфильтрованный по ресурсу.
 3. Нажмите **Создать монитор из этого представления**: монитор будет следить за этой метрикой для этого ресурса.
 :::
+
+Пространство имён Service Bus сообщает свои метрики по одному разу на каждую очередь и тему, а пространство имён Event Hubs — по одному разу на каждый концентратор событий. Там, где они складываются, строка на вкладке **Метрики** пространства имён показывает их сумму, а под ней написано **сумма рядов**. Монитор, созданный из этой строки, тоже читает сумму, как и монитор, созданный через API или Terraform без агрегации. Остальные строки показывают **среднее по рядам**, то есть среднюю очередь или концентратор событий: задержку, а на диапазоне длиннее 3 часов — объём, который удерживает пространство имён, например ожидающие сообщения.
+
+Подключение читает запросы Container App по одному разу на каждую категорию кода состояния, чтобы отличать ответы 5xx, и строка его запросов складывает их так же: она показывает их сумму, как и монитор, созданный из этой строки.
 
 > [!IMPORTANT]
 > Облачный мониторинг публикует каждое значение через несколько минут после измеряемого момента: через 10–20 минут для CloudWatch при опросе, как описано выше, и через несколько минут для Azure Monitor и Cloud Monitoring. Значение сохраняется с меткой измеряемого момента. Задайте монитору по этим метрикам окно длиннее этой задержки (30 минут для CloudWatch, 15 для остальных), иначе он не увидит данных и никогда не сработает.

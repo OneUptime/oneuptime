@@ -36,6 +36,28 @@ import {
 } from "../../../../../Types/SecurityEvent/SecurityTelemetrySource";
 import ServiceType from "../../../../../Types/Telemetry/ServiceType";
 import { buildTelemetrySecurityEvent } from "../../../../../Utils/SecurityEvent/TelemetryScan/TelemetrySecurityEvent";
+import Redis from "../../../../../Server/Infrastructure/Redis";
+import RefusedTelemetryReader from "../../../../../Server/Utils/SecurityEvent/RefusedTelemetryReader";
+import SecurityAddressVaultLookup from "../../../../../Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultLookup";
+import SecurityRequestTrace from "../../../../../Server/Utils/SecurityEvent/RequestTrace/SecurityRequestTrace";
+import ScrubbedClientAddresses from "../../../../../Server/Utils/SecurityEvent/ScrubbedClientAddresses";
+import SensitiveFileSiteMemoryStore, {
+  SensitiveFileMemoryScan,
+} from "../../../../../Server/Utils/SecurityEvent/SensitiveFileSiteMemoryStore";
+import SecurityUserVaultLookup from "../../../../../Server/Utils/SecurityEvent/UserVault/SecurityUserVaultLookup";
+import { buildTraceWebAttackEvent } from "../../../../../Utils/SecurityEvent/TelemetryScan/TraceSignals";
+import TelemetryIngestionBudgetStatusReader from "../../../../../Server/Utils/Telemetry/TelemetryIngestionBudgetStatusReader";
+import ProductType from "../../../../../Types/MeteredPlan/ProductType";
+import {
+  TelemetryIngestionBudgetScope,
+  TelemetryIngestionBudgetSignalStatus,
+  TelemetryIngestionBudgetState,
+  TelemetryIngestionBudgetStatus,
+} from "../../../../../Types/Telemetry/TelemetryIngestionBudget";
+import {
+  RefusedTelemetryKind,
+  readRefusedTelemetryRecord,
+} from "../../../../../Utils/SecurityEvent/RefusedTelemetry";
 
 /*
  * "Your OneUptime data", end to end with the databases stood in for: which
@@ -392,6 +414,91 @@ describe("what a scan stores", () => {
     );
   });
 
+  /*
+   * OneUptime's own probes doing what they are set to do (#10429): their
+   * traffic is stored, so it stays visible, but it is set aside - never a
+   * security event found, and the source never says it found one for it.
+   */
+  test("OneUptime's own probe traffic is stored and counted apart, never as found", async () => {
+    const probeTraffic: (eventUid: string) => NormalizedSecurityEvent = (
+      eventUid: string,
+    ): NormalizedSecurityEvent => {
+      return buildTelemetrySecurityEvent({
+        kind: SecurityTelemetrySourceKind.NetworkFlows,
+        signal: SecurityTelemetrySignal.OneUptimeProbeTraffic,
+        time: new Date("2026-10-27T11:50:00.000Z"),
+        eventUid,
+        classUid: 4001,
+        activityName: "Traffic",
+        statusName: "",
+        severity: OcsfSeverity.Informational,
+        message: "OneUptime's own probe traffic",
+        principalIp: "10.0.0.250",
+        attributes: {},
+      });
+    };
+    const plan: { settleInSeconds: number; windowInSeconds: number } =
+      TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.NetworkFlows];
+    const cursor: string = new Date(
+      NOW.getTime() - plan.settleInSeconds * 1000 - plan.windowInSeconds * 1000,
+    ).toISOString();
+
+    const onlyOwn: Harness = stand({
+      reads: [
+        {
+          events: [probeTraffic("own-1"), probeTraffic("own-2")],
+          recordsRead: 2,
+          pageRows: 0,
+          hasMore: false,
+        },
+      ],
+    });
+
+    const setAside: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.NetworkFlows, cursor),
+      );
+
+    expect(
+      onlyOwn.inserted.map((row: JSONObject): unknown => {
+        return row["eventUid"];
+      }),
+    ).toEqual(["own-1", "own-2"]);
+    expect(setAside.eventsFound).toBe(0);
+    expect(setAside.bySignal).toEqual({});
+    expect(setAside.setAsideBySignal).toEqual({
+      "oneuptime-probe-traffic": 2,
+    });
+    // The source does not say it found a security event.
+    expect(onlyOwn.updates[0]!["lastEventFoundAt"]).toBeUndefined();
+    expect(
+      (onlyOwn.updates[0]!["lastScanResult"] as JSONObject)["setAsideBySignal"],
+    ).toEqual({ "oneuptime-probe-traffic": 2 });
+
+    jest.restoreAllMocks();
+
+    const both: Harness = stand({
+      reads: [
+        {
+          events: [probeTraffic("own-3"), event("scan-1")],
+          recordsRead: 2,
+          pageRows: 0,
+          hasMore: false,
+        },
+      ],
+    });
+
+    const mixed: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.NetworkFlows, cursor),
+      );
+
+    expect(mixed.eventsFound).toBe(1);
+    expect(mixed.bySignal).toEqual({ "port-scan": 1 });
+    expect(mixed.setAsideBySignal).toEqual({ "oneuptime-probe-traffic": 1 });
+    expect(both.updates[0]!["lastEventFoundAt"]).toEqual(NOW);
+  });
+
   test("a window that finds nothing stores nothing, and asks for no service", async () => {
     const harness: Harness = stand({});
     const plan: { settleInSeconds: number; windowInSeconds: number } =
@@ -444,6 +551,207 @@ describe("what a scan stores", () => {
     );
 
     expect(prepare).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * A TRACE'S LONE REQUEST FOR /.env, JUDGED BY WHAT ITS APP ANSWERED BEFORE
+ * (#11036): the trace scan hands every page one memory, and keeps it once at
+ * its end; a span that recorded only its body's size is judged by it.
+ */
+describe("what each app answered before, in the trace scan", () => {
+  const APP: string = "0192f1a0-0000-7000-8000-0000000d1036";
+  let spanNumber: number = 0;
+
+  function span(
+    url: string,
+    status: string,
+    size: string,
+  ): NormalizedSecurityEvent {
+    spanNumber++;
+
+    return buildTraceWebAttackEvent({
+      traceId: `4bf92f3577b34da6a3ce929d0e0e${String(spanNumber).padStart(4, "0")}`,
+      spanId: `00f067aa0ba9${String(spanNumber).padStart(4, "0")}`,
+      parentSpanId: "",
+      sessionId: "",
+      name: "GET",
+      kind: "SPAN_KIND_SERVER",
+      durationMs: 2,
+      startTime: new Date(NOW.getTime() - 5 * 60 * 1000),
+      serviceId: APP,
+      serviceType: "Service",
+      isLlmSpan: false,
+      llmUserMessagePreview: "",
+      llmUserId: "",
+      llmSystem: "",
+      llmRequestModel: "",
+      llmOperation: "",
+      attributes: {
+        "url.full": url,
+        "http.request.method": "GET",
+        "http.response.status_code": status,
+        "network.peer.address": "198.51.100.23",
+        "http.response.body.size": size,
+      },
+    })!;
+  }
+
+  // What prepareEvents does beside the judging, stood in for.
+  function standFollowUps(): void {
+    jest
+      .spyOn(TraceSecurityScan, "leaveRequestsToTheirLogs")
+      .mockImplementation(
+        async (data: {
+          events: Array<NormalizedSecurityEvent>;
+        }): Promise<Array<NormalizedSecurityEvent>> => {
+          return data.events;
+        },
+      );
+    jest
+      .spyOn(SecurityRequestTrace, "followEvents")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(SecurityAddressVaultLookup, "nameHashedAddresses")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(SecurityUserVaultLookup, "nameHashedUsers")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(ScrubbedClientAddresses, "nameScrubRules")
+      .mockResolvedValue(undefined as never);
+  }
+
+  test("one memory for every page of a trace scan, kept once at its end", async () => {
+    stand({
+      reads: [
+        {
+          events: [span("https://shop.example/.git/config", "404", "153")],
+          recordsRead: TELEMETRY_SCAN_PAGE_SIZE,
+          pageRows: TELEMETRY_SCAN_PAGE_SIZE,
+          hasMore: true,
+        },
+        {
+          events: [span("https://shop.example/.env", "200", "412")],
+          recordsRead: 1,
+          pageRows: 1,
+          hasMore: false,
+        },
+      ],
+    });
+    standFollowUps();
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    const prepare: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      TraceSecurityScan,
+      "prepareEvents",
+    );
+    const save: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SensitiveFileSiteMemoryStore.prototype,
+      "save",
+    );
+    const settle: number =
+      TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.Traces].settleInSeconds;
+
+    const result: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(
+          SecurityTelemetrySourceKind.Traces,
+          new Date(NOW.getTime() - settle * 1000 - 60 * 1000).toISOString(),
+        ),
+      );
+
+    expect(prepare).toHaveBeenCalledTimes(2);
+
+    const memories: Array<unknown> = prepare.mock.calls.map(
+      (call: Array<unknown>): unknown => {
+        return (call[0] as { siteMemory?: unknown }).siteMemory;
+      },
+    );
+
+    expect(memories[0]).toBeInstanceOf(SensitiveFileSiteMemoryStore);
+    expect(memories[1]).toBe(memories[0]);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // The 404 of the first page decided the .env alone on the second: the file.
+    expect(result.eventsFound).toBe(2);
+    expect(result.bySignal).toEqual({ [SecurityTelemetrySignal.WebAttack]: 2 });
+  });
+
+  test("a scan of another kind keeps no memory of sites", async () => {
+    stand({
+      reads: [
+        {
+          events: [event("f1")],
+          recordsRead: 1,
+          pageRows: 1,
+          hasMore: false,
+        },
+      ],
+    });
+
+    const save: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      SensitiveFileSiteMemoryStore.prototype,
+      "save",
+    );
+    const plan: { settleInSeconds: number; windowInSeconds: number } =
+      TELEMETRY_SCAN_PLANS[SecurityTelemetrySourceKind.NetworkFlows];
+
+    await SecurityTelemetryScanner.scanSource(
+      source(
+        SecurityTelemetrySourceKind.NetworkFlows,
+        new Date(
+          NOW.getTime() -
+            plan.settleInSeconds * 1000 -
+            plan.windowInSeconds * 1000,
+        ).toISOString(),
+      ),
+    );
+
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  test("prepareEvents judges a lone span by what the app answered before - and by its page alone without a memory", async () => {
+    standFollowUps();
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    const memory: SensitiveFileSiteMemoryStore =
+      SensitiveFileSiteMemoryStore.forScan({
+        projectId: PROJECT_ID,
+        scan: SensitiveFileMemoryScan.Traces,
+        now: NOW,
+      });
+
+    await TraceSecurityScan.prepareEvents({
+      projectId: PROJECT_ID,
+      events: [span("https://shop.example/.git/config", "404", "153")],
+      siteMemory: memory,
+    });
+
+    const lone: () => Array<NormalizedSecurityEvent> =
+      (): Array<NormalizedSecurityEvent> => {
+        return [span("https://shop.example/.env", "200", "412")];
+      };
+
+    expect(
+      await TraceSecurityScan.prepareEvents({
+        projectId: PROJECT_ID,
+        events: lone(),
+      }),
+    ).toEqual([]);
+
+    const stored: Array<NormalizedSecurityEvent> =
+      await TraceSecurityScan.prepareEvents({
+        projectId: PROJECT_ID,
+        events: lone(),
+        siteMemory: memory,
+      });
+
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.severityName).toBe(OcsfSeverity.Critical);
+    expect(stored[0]!.message).toBe(
+      "Sensitive file served: GET https://shop.example/.env → 200",
+    );
   });
 });
 
@@ -623,4 +931,138 @@ describe("cloud audit logs, read with each cloud account's own read", () => {
       ].sort(),
     );
   });
+});
+
+/*
+ * #10431: the traces a used-up traces budget refused never reach the Span
+ * table. The traces' scan reads the budget's counters each turn and keeps
+ * what was refused on its result; the kinds that read nothing a telemetry
+ * budget refuses keep nothing of it.
+ */
+describe("what a budget refused of the traces", () => {
+  afterEach(() => {
+    RefusedTelemetryReader.clearCache();
+  });
+
+  const tracesSignal: (
+    data: Partial<TelemetryIngestionBudgetSignalStatus>,
+  ) => TelemetryIngestionBudgetSignalStatus = (
+    data: Partial<TelemetryIngestionBudgetSignalStatus>,
+  ): TelemetryIngestionBudgetSignalStatus => {
+    return {
+      signal: ProductType.Traces,
+      dailyBudgetBytes: 5_000_000,
+      dailyBudgetSource: null,
+      rateLimitBytesPerSecond: null,
+      rateLimitSource: null,
+      usedBytes: 5_000_000,
+      droppedBytes: 2_048,
+      droppedRequests: 12,
+      throttledRequests: 0,
+      percentUsed: 100,
+      state: TelemetryIngestionBudgetState.Exhausted,
+      warningCrossedAt: null,
+      exhaustedAt: "2026-10-27T11:40:00.000Z",
+      ...data,
+    };
+  };
+
+  const tracesUsedUp: TelemetryIngestionBudgetStatus = {
+    dayStartsAt: "2026-10-27T00:00:00.000Z",
+    resetsAt: "2026-10-28T00:00:00.000Z",
+    resetTime: "00:00",
+    timezone: "UTC",
+    warningPercent: 80,
+    countersAvailable: true,
+    project: {
+      scope: TelemetryIngestionBudgetScope.Project,
+      signals: [tracesSignal({})],
+    },
+    ingestionKeys: [],
+    // A team whose own traces budget is used up too.
+    teamsAndLabels: [
+      {
+        scope: TelemetryIngestionBudgetScope.Team,
+        teamId: "0192f1a0-0000-7000-8000-00000000t301",
+        teamName: "Payments",
+        signals: [
+          tracesSignal({
+            exhaustedAt: "2026-10-27T11:10:00.000Z",
+            droppedBytes: 900,
+            droppedRequests: 3,
+          }),
+        ],
+      },
+    ],
+  };
+
+  test("the traces' scan keeps when, whose and how much on its result", async () => {
+    const harness: Harness = stand({});
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(TelemetryIngestionBudgetStatusReader, "getProjectStatus")
+      .mockResolvedValue(tracesUsedUp);
+
+    const result: SecurityTelemetryScanResult =
+      await SecurityTelemetryScanner.scanSource(
+        source(SecurityTelemetrySourceKind.Traces, "2026-10-27T11:55:00.000Z"),
+      );
+
+    expect(result.refusedTelemetry).toEqual([
+      {
+        signal: ProductType.Traces,
+        kind: RefusedTelemetryKind.BudgetUsedUp,
+        scope: TelemetryIngestionBudgetScope.Team,
+        scopeId: "0192f1a0-0000-7000-8000-00000000t301",
+        scopeName: "Payments",
+        from: "2026-10-27T11:10:00.000Z",
+        to: null,
+        refusedBytes: 900,
+        refusedRequests: 3,
+      },
+      {
+        signal: ProductType.Traces,
+        kind: RefusedTelemetryKind.BudgetUsedUp,
+        scope: TelemetryIngestionBudgetScope.Project,
+        scopeId: PROJECT_ID.toString(),
+        scopeName: "",
+        from: "2026-10-27T11:40:00.000Z",
+        to: null,
+        refusedBytes: 2_048,
+        refusedRequests: 12,
+      },
+    ]);
+
+    expect(
+      readRefusedTelemetryRecord(
+        harness.updates[0]!["lastScanResult"] as JSONObject,
+      ).refusals,
+    ).toEqual(result.refusedTelemetry);
+  });
+
+  test.each([
+    SecurityTelemetrySourceKind.NetworkFlows,
+    SecurityTelemetrySourceKind.AuditLog,
+    SecurityTelemetrySourceKind.RumSessions,
+  ])(
+    "%s reads nothing a telemetry budget refuses, and keeps nothing of it",
+    async (kind: SecurityTelemetrySourceKind) => {
+      const harness: Harness = stand({});
+      jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+      const read: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(TelemetryIngestionBudgetStatusReader, "getProjectStatus")
+        .mockResolvedValue(tracesUsedUp);
+
+      const result: SecurityTelemetryScanResult =
+        await SecurityTelemetryScanner.scanSource(
+          source(kind, "2026-10-27T11:50:00.000Z"),
+        );
+
+      expect(read).not.toHaveBeenCalled();
+      expect(result.refusedTelemetry).toBeUndefined();
+      expect(
+        Object.keys(harness.updates[0]!["lastScanResult"] as JSONObject),
+      ).not.toContain("refusedTelemetry");
+    },
+  );
 });

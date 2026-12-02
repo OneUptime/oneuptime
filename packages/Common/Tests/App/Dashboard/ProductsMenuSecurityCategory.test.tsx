@@ -41,6 +41,15 @@ import useDashboardNavigationItems, {
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/NavigationItems";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests leave that read unanswered: refused at
+ * once, as the network refused it, and the menu lists every product
+ * (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project-products"]);
 
 /*
  * Issue #5550: "Move Data Security and Security Events into different
@@ -356,18 +365,17 @@ describe("the Security category, in the catalog", () => {
     expect(itemTitled(catalog, "Data Security").category).toBe("Security");
   });
 
-  test("comes right after Observability and before AI", () => {
+  test("comes right after Observability and before AI & Code", () => {
     const names: Array<string> = categoryNames(readCatalog());
 
     expect(names.indexOf("Security")).toBeGreaterThan(0);
     expect(names.indexOf("Security")).toBe(names.indexOf("Observability") + 1);
-    expect(names[names.indexOf("Security") + 1]).toBe("AI");
+    expect(names[names.indexOf("Security") + 1]).toBe("AI & Code");
     expect(names).toEqual([
       "Essentials",
       "Observability",
       "Security",
-      "AI",
-      "Code",
+      "AI & Code",
       "Resources",
       "Infrastructure",
       "Cloud",
@@ -398,9 +406,9 @@ describe("the Security category, in the catalog", () => {
       "Logs",
       "Metrics",
       "Traces",
-      "Performance Profiles",
+      "Profiles",
       "Exceptions",
-      "AI / LLM",
+      "LLM Observability",
       "Data Observability",
       "Topology",
     ]);
@@ -408,16 +416,22 @@ describe("the Security category, in the catalog", () => {
     expect(titlesIn(catalog, "Observability")).not.toContain("Data Security");
   });
 
-  test("moved the two products and lost none: 47 products, each listed once", () => {
-    const titles: Array<string> = readCatalog().moreMenuItems.map(
+  test("moved the two products and lost none: 47 products, each listed once, XCP-ng the newest", () => {
+    const catalog: DashboardNavigationItems = readCatalog();
+    const titles: Array<string> = catalog.moreMenuItems.map(
       (item: MoreMenuItem): string => {
         return item.title;
       },
     );
 
-    // 45 when #5592 moved them; Data Observability (#5647) is the 46th, OpenStack (#5676) the 47th.
+    /*
+     * 45 when #5592 moved them; Data Observability (#5647) is the 46th,
+     * OpenStack (#5676) the 47th, XCP-ng (#11093) the 48th, and Ask AI left
+     * the Products menu for the header (#11667) leaving 47 menu entries.
+     */
     expect(titles).toHaveLength(47);
     expect(new Set(titles).size).toBe(47);
+    expect(titlesIn(catalog, "Infrastructure")).toContain("XCP-ng");
   });
 
   test("folds like every category but Essentials: the menu does not open on it", () => {
@@ -496,7 +510,7 @@ describe("the Security category, in the products menu", () => {
       "2 products Security Events, Data Security",
     );
     expect(categoryRow("Observability")).toHaveAccessibleDescription(
-      "8 products Logs, Metrics, Traces, Performance Profiles, Exceptions, AI / LLM, Data Observability, Topology",
+      "8 products Logs, Metrics, Traces, Profiles, Exceptions, LLM Observability, Data Observability, Topology",
     );
   });
 
@@ -562,9 +576,9 @@ describe("the Security category, in the products menu", () => {
       "Logs",
       "Metrics",
       "Traces",
-      "Performance Profiles",
+      "Profiles",
       "Exceptions",
-      "AI / LLM",
+      "LLM Observability",
       "Data Observability",
       "Topology",
     ]);

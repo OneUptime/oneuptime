@@ -1,8 +1,9 @@
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import { CodeEditorActions } from "../CodeEditor/CodeEditor";
+import DetailListSkeleton from "../Skeleton/DetailListSkeleton";
 import DictionaryForm, { ValueType } from "../Dictionary/Dictionary";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import BasicForm, { FormProps } from "../Forms/BasicForm";
+import Validation from "../Forms/Validation";
 import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import {
   CustomElementProps,
@@ -20,6 +21,10 @@ import { getRecordListKind } from "./RecordList/RecordListKinds";
 import SwitchEditor from "./Switch/SwitchEditor";
 import { OutputConnections } from "./Switch/SwitchModel";
 import CronScheduleField from "./CronScheduleField";
+import JsonBodyEditor from "./JsonBodyEditor";
+import WorkspaceChannelPicker, {
+  WorkspacePickerKind,
+} from "./WorkspaceChannelPicker";
 import ModelColumnEditor, {
   ModelColumnEditorMode,
   RecordIntent,
@@ -67,8 +72,10 @@ import { isCreateOrUpdateTrigger } from "../../../Types/Workflow/CreateOrUpdateT
 import { DropdownOption } from "../Dropdown/Dropdown";
 import { PeoplePickerKind } from "../PeoplePicker/PeoplePickerTypes";
 import {
+  RecordChoiceDropdownModal,
+  getRecordChoiceDropdownModal,
   getRecordChoiceSource,
-  getRecordChoiceTypes,
+  getRecordChoiceTypesReadWhole,
   loadRecordChoices,
 } from "./RecordChoices";
 import React, {
@@ -310,15 +317,14 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
   ];
 
   /*
-   * The project's records that settings picked from a list offer: the
-   * workflows of Execute Workflow's Workflow (the one being edited left
-   * out), the incident templates of Create One Incident's Incident Template
-   * (RecordChoices). Keyed by the setting's type; empty until the fetch
-   * completes.
+   * The project's records that settings picked from a list read whole: a
+   * Page step's severities, the Huntress trigger's (RecordChoices). Keyed by
+   * the setting's type; empty until the fetch completes. Execute Workflow's
+   * Workflow and Create One Incident's Incident Template search the server
+   * as they are typed in instead (getRecordChoiceDropdownModal, #10764).
    */
-  const recordChoiceTypes: Array<ComponentInputType> = getRecordChoiceTypes(
-    component.metadata.arguments,
-  );
+  const recordChoiceTypes: Array<ComponentInputType> =
+    getRecordChoiceTypesReadWhole(component.metadata.arguments);
   const recordChoiceTypesKey: string = recordChoiceTypes.join("|");
 
   const [recordChoices, setRecordChoices] = useState<
@@ -675,6 +681,88 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
      */
     const autoFocus: boolean = argIndex === 0 && !isViewOnly;
 
+    /*
+     * Connected workspace pickers for Slack and Microsoft Teams steps: when
+     * the project already has Slack or Microsoft Teams connected, offer a
+     * dropdown of channels / teams while still allowing typed values or
+     * {{...}} expressions.
+     */
+    const workspacePickerKind: WorkspacePickerKind | null =
+      component.metadata.id === ComponentID.SlackSendMessageToChannel &&
+      arg.id === "channel-name"
+        ? WorkspacePickerKind.SlackChannel
+        : component.metadata.id ===
+              ComponentID.MicrosoftTeamsSendMessageToChannel &&
+            arg.id === "team-id"
+          ? WorkspacePickerKind.MicrosoftTeamsTeam
+          : component.metadata.id ===
+                ComponentID.MicrosoftTeamsSendMessageToChannel &&
+              arg.id === "channel-name"
+            ? WorkspacePickerKind.MicrosoftTeamsChannel
+            : null;
+
+    if (workspacePickerKind) {
+      return {
+        fieldType: FormFieldSchemaType.CustomComponent,
+        getCustomElement: (
+          values: FormValues<JSONObject>,
+          customProps: CustomElementProps,
+        ): ReactElement => {
+          const teamIdValue: unknown = (values as JSONObject)["team-id"];
+
+          return (
+            <WorkspaceChannelPicker
+              kind={workspacePickerKind}
+              value={(values as JSONObject)[arg.id]}
+              teamId={typeof teamIdValue === "string" ? teamIdValue : undefined}
+              onChange={(value: string) => {
+                void customProps.onChange?.(value);
+              }}
+              placeholder={customProps.placeholder}
+              ariaLabelledby={customProps.ariaLabelledby}
+              error={customProps.error}
+              autoFocus={autoFocus}
+              tabIndex={customProps.tabIndex}
+              dataTestId={`workflow-argument-${arg.id}`}
+              onBlur={customProps.onBlur}
+            />
+          );
+        },
+      };
+    }
+
+    /*
+     * Key-Value JSON Body builder for JSON arguments on non-database steps
+     * (such as API request-body, Execute Workflow arguments, Run Runbook
+     * inputs), with a one-click toggle to Raw JSON.
+     */
+    if (arg.type === ComponentInputType.JSON && !component.metadata.tableName) {
+      return {
+        fieldType: FormFieldSchemaType.CustomComponent,
+        getCustomElement: (
+          _values: FormValues<JSONObject>,
+          customProps: CustomElementProps,
+        ): ReactElement => {
+          return (
+            <JsonBodyEditor
+              argumentId={arg.id}
+              argumentName={arg.name}
+              allowJSON5={isJSON5ToleratedInputType(arg.type)}
+              initialValue={customProps.initialValue}
+              onChange={(value: string) => {
+                void customProps.onChange?.(value);
+              }}
+              onBlur={customProps.onBlur}
+              ariaLabelledby={customProps.ariaLabelledby}
+              placeholder={customProps.placeholder}
+              error={customProps.error}
+              tabIndex={customProps.tabIndex}
+            />
+          );
+        },
+      };
+    }
+
     if (
       control === ArgumentControl.Text ||
       control === ArgumentControl.MultiLineText
@@ -867,6 +955,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                           number: row.rowIndex + 1,
                         },
                       )}
+                      isAriaLabelTranslated={true}
                       dataTestId={`workflow-argument-${arg.id}-value-${row.rowIndex}`}
                     />
                   );
@@ -1033,7 +1122,9 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
           (RecordChoices), show a loader instead of the form. Otherwise the
           user briefly sees an empty dropdown, which is confusing.
         */}
-        {isWaitingForRecordChoices && <ComponentLoader />}
+        {isWaitingForRecordChoices && (
+          <DetailListSkeleton fields={3} columns={1} />
+        )}
         {component.metadata.arguments &&
           component.metadata.arguments.length > 0 &&
           !isWaitingForRecordChoices && (
@@ -1084,14 +1175,32 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                     ) => ReactElement | undefined;
                     customElementDrawsOwnLabel?: boolean | undefined;
                     description?: string | undefined;
+                    dropdownModal?: RecordChoiceDropdownModal | undefined;
+                    dataTestId?: string | undefined;
                   } = fieldForArgument(arg, argIndex);
 
                   /*
-                   * A setting picked from the project's records gets the
-                   * records fetched above as its options.
+                   * A setting picked from the project's records searches
+                   * the server for them, or gets the records fetched above
+                   * as its options.
                    */
                   if (getRecordChoiceSource(arg.type)) {
-                    baseField.dropdownOptions = recordChoices[arg.type] || [];
+                    const dropdownModal: RecordChoiceDropdownModal | null =
+                      getRecordChoiceDropdownModal({
+                        type: arg.type,
+                        workflowId: props.workflowId,
+                      });
+
+                    // Not one holding a reference: it is shown as text.
+                    if (
+                      dropdownModal &&
+                      baseField.fieldType === FormFieldSchemaType.Dropdown
+                    ) {
+                      baseField.dropdownModal = dropdownModal;
+                      baseField.dataTestId = `workflow-argument-${arg.id}`;
+                    } else {
+                      baseField.dropdownOptions = recordChoices[arg.type] || [];
+                    }
                   }
 
                   const isAdvanced: boolean = isCollapsibleAdvanced(arg);
@@ -1165,7 +1274,22 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                               (values as JSONObject)[arg.id],
                             );
                           }
-                        : undefined,
+                        : arg.type === ComponentInputType.JSON &&
+                            !component.metadata.tableName
+                          ? (values: FormValues<JSONObject>): string | null => {
+                              return Validation.validateJSONSyntax(
+                                (values as JSONObject)[arg.id],
+                                {
+                                  field: { [arg.id]: true },
+                                  title: arg.name,
+                                  fieldType: FormFieldSchemaType.JSON,
+                                  allowJSON5: isJSON5ToleratedInputType(
+                                    arg.type,
+                                  ),
+                                },
+                              );
+                            }
+                          : undefined,
                     ...baseField,
                   };
                 })

@@ -20,11 +20,14 @@ import PodmanHostAiInsights from "../Pages/Podman/View/AI/Insights";
 import PodmanHostAiLogs from "../Pages/Podman/View/AI/Logs";
 import PodmanHostAiAgent from "../Pages/Podman/View/AI/Agent";
 import PodmanHostLogs from "../Pages/Podman/View/Logs";
+import PodmanHostSecurityEvents from "../Pages/Podman/View/SecurityEvents";
 import PodmanHostTraces from "../Pages/Podman/View/Traces";
 import PodmanHostProfiles from "../Pages/Podman/View/Profiles";
 import PodmanHostIncidents from "../Pages/Podman/View/Incidents";
 import PodmanHostAlerts from "../Pages/Podman/View/Alerts";
 import PodmanHostScheduledMaintenance from "../Pages/Podman/View/ScheduledMaintenance";
+import PodmanHostDataSecurity from "../Pages/Podman/View/DataSecurity";
+import PodmanHostCompliance from "../Pages/Podman/View/Compliance";
 import PodmanHostOwners from "../Pages/Podman/View/Owners";
 import PodmanHostFeed from "../Pages/Podman/View/Feed";
 import PodmanHostAuditLogs from "../Pages/Podman/View/AuditLogs";
@@ -33,6 +36,7 @@ import PodmanHostDelete from "../Pages/Podman/View/Delete";
 import PodmanHostDocumentation from "../Pages/Podman/View/Documentation";
 import PodmanSettingsOwnerRules from "../Pages/Podman/Settings/OwnerRules";
 import PodmanSettingsLabelRules from "../Pages/Podman/Settings/LabelRules";
+import PodmanRulesAuditLogs from "../Pages/Podman/Settings/RulesAuditLogs";
 import PodmanArchived from "../Pages/Podman/Archived";
 import PodmanHostLabelRule from "Common/Models/DatabaseModels/PodmanHostLabelRule";
 import PodmanHostOwnerRule from "Common/Models/DatabaseModels/PodmanHostOwnerRule";
@@ -91,6 +95,18 @@ const PodmanRoutes: FunctionComponent<ComponentProps> = (
             <PodmanSettingsLabelRules
               {...props}
               pageRoute={RouteMap[PageMap.PODMAN_SETTINGS_LABEL_RULES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={PodmanRoutePath[PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS] || ""}
+          element={
+            <PodmanRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS] as Route
+              }
             />
           }
         />
@@ -256,6 +272,20 @@ const PodmanRoutes: FunctionComponent<ComponentProps> = (
           }
         />
 
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS,
+          )}
+          element={
+            <PodmanHostSecurityEvents
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS] as Route
+              }
+            />
+          }
+        />
+
         {/* Traces */}
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.PODMAN_HOST_VIEW_TRACES)}
@@ -313,6 +343,34 @@ const PodmanRoutes: FunctionComponent<ComponentProps> = (
                   PageMap.PODMAN_HOST_VIEW_SCHEDULED_MAINTENANCE
                 ] as Route
               }
+            />
+          }
+        />
+
+        {/* Data Security: the databases running on this host, and what to fix on them */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.PODMAN_HOST_VIEW_DATA_SECURITY,
+          )}
+          element={
+            <PodmanHostDataSecurity
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.PODMAN_HOST_VIEW_DATA_SECURITY] as Route
+              }
+            />
+          }
+        />
+
+        {/* Compliance: how those databases stand, and what is turned off for the host */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.PODMAN_HOST_VIEW_COMPLIANCE,
+          )}
+          element={
+            <PodmanHostCompliance
+              {...props}
+              pageRoute={RouteMap[PageMap.PODMAN_HOST_VIEW_COMPLIANCE] as Route}
             />
           }
         />

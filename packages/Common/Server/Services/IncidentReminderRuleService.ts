@@ -9,6 +9,7 @@ import IncidentService from "./IncidentService";
 import IncidentStateService from "./IncidentStateService";
 import QueryHelper from "../Types/Database/QueryHelper";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../Types/ObjectID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
@@ -17,6 +18,9 @@ import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLim
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleCriteriaMatcher from "../../Utils/Rules/RuleCriteriaMatcher";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
+import CreateBy from "../Types/Database/CreateBy";
+import UpdateBy from "../Types/Database/UpdateBy";
+import ReminderIntervalCheck from "../Utils/Rules/ReminderIntervalCheck";
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -24,6 +28,24 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 3 * 365); // 3 years
     }
+  }
+
+  /*
+   * The interval is a whole number of minutes from 1 to a year
+   * (Types/Reminder/ReminderInterval), however the rule is saved - the
+   * Dashboard, the API, Terraform, MCP or a workflow. Checked before
+   * anything the rule names is looked up: the value alone decides.
+   */
+  protected override async checkCreateBeforeReferences(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    ReminderIntervalCheck.check(createBy.data);
+  }
+
+  protected override async checkUpdateBeforeReferences(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    ReminderIntervalCheck.check(updateBy.data);
   }
 
   @CaptureSpan()
@@ -52,6 +74,22 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return onUpdate;
+  }
+
+  /*
+   * A rule moved in its list: the first rule that matches an incident may
+   * be another one now, so the open incidents' reminders are worked out
+   * again, as after any change of a rule.
+   */
+  @CaptureSpan()
+  protected override async onMoveInListSuccess(data: {
+    row: Model;
+    changedRows: Array<{ id: string; order: number }>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    if (data.row.projectId) {
+      await this.refreshSchedulesForOpenIncidents(data.row.projectId);
+    }
   }
 
   @CaptureSpan()

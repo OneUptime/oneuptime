@@ -147,9 +147,8 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
-import OnCallRulesTable, {
-  NotificationMethodChoice,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
+import { NotificationMethodChoice } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/NotificationMethodChoice";
+import OnCallRulesTable from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import UserEmail from "../../../Models/DatabaseModels/UserEmail";
 import UserNotificationRule from "../../../Models/DatabaseModels/UserNotificationRule";
@@ -162,6 +161,18 @@ import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import Validation from "../../../UI/Components/Forms/Validation";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+import { stubDashboardCustomNotificationChannels } from "./CustomNotificationChannelsStub";
+
+// The custom channels that are on, answered here rather than over the network: none.
+beforeEach((): void => {
+  stubDashboardCustomNotificationChannels();
+});
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
 
 const PROJECT_ID: ObjectID = new ObjectID(PROJECT_ID_STRING);
 const currentUserId: ObjectID = new ObjectID(CURRENT_USER_ID_STRING);

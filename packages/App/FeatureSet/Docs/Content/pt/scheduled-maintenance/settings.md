@@ -19,10 +19,11 @@ Abra **Manutenção programada** no menu **Produtos** da barra superior. As seç
 | **Regras de runbook** | Inicia runbooks para os eventos que correspondem.                |
 | **Regras de Rótulos** | Adiciona rótulos aos eventos que correspondem.                   |
 | **Regras de lembrete** | Lembra os proprietários em intervalos até um evento ser concluído.  |
+| **Registros de auditoria** | Mostra quem criou, alterou ou excluiu qualquer uma destas regras, e quando. |
 
-A seção **Configurações** reúne **Estado do evento**, tratado em [Estados da manutenção](/docs/scheduled-maintenance/states), **Modelos de eventos**, tratado em [Modelos e eventos recorrentes](/docs/scheduled-maintenance/templates), e depois **Modelos de notas**, **Campos personalizados**, **Medições**, **Configurações do calendário** e **Numeração**. **Configurações do calendário** é tratado em [Calendário de manutenção](/docs/scheduled-maintenance/calendar#calendários-externos), e o resto abaixo.
+A seção **Configurações** reúne **Estado da manutenção**, tratado em [Estados da manutenção](/docs/scheduled-maintenance/states), **Modelos de manutenção**, tratado em [Modelos e eventos recorrentes](/docs/scheduled-maintenance/templates), e depois **Modelos de notas**, **Aprovação de notas públicas**, **Campos personalizados**, **Medições**, **Configurações do calendário** e **Numeração**. **Configurações do calendário** é tratado em [Calendário de manutenção](/docs/scheduled-maintenance/calendar#calendários-externos), e o resto abaixo.
 
-A seção **Espaço de trabalho** reúne as regras do Slack e do Microsoft Teams que publicam eventos em canais. Veja [Slack](/docs/workspace-connections/slack#regras-de-notificação) e [Microsoft Teams](/docs/workspace-connections/microsoft-teams#regras-de-notificação).
+A seção **Espaço de trabalho** reúne as regras do Slack e do Microsoft Teams que publicam eventos em canais: cada evento quando é criado, depois suas mudanças de estado, notas, proprietários adicionados e removidos, e lembretes, conforme o que cada regra escolhe na sua etapa **Atualizações**. Veja [Slack](/docs/workspace-connections/slack#regras-de-notificação) e [Microsoft Teams](/docs/workspace-connections/microsoft-teams#regras-de-notificação).
 
 ## As regras pelas quais um evento novo passa
 
@@ -39,18 +40,18 @@ As regras se diferenciam em como resolvem várias correspondências:
 - **Regras de proprietário**, **Regras de Rótulos** e **Regras de runbook** agem todas quando correspondem. Proprietários e rótulos que várias regras adicionam são adicionados uma só vez.
 - **Regras de lembrete** são verificadas de cima para baixo na lista, e vence a primeira que corresponde. Arraste uma regra para mudar o lugar dela; uma regra nova vai para o final.
 
-Uma regra nova começa habilitada; desative **Habilitado** no formulário de edição dela para pausá-la, e a lista mostra para cada regra um **Habilitado** verde ou um **Desabilitado** vermelho. As regras de proprietário, de rótulos e de runbook agem sobre os eventos criados depois que você as salva. Para aplicar uma regra de proprietário ou de rótulos aos eventos que você já tem, use **Executar agora**: veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now).
+Uma regra nova começa habilitada; desative **Habilitado** no formulário de edição dela para pausá-la, e a lista mostra para cada regra um **Habilitado** verde ou um **Desabilitado** cinza. As regras de proprietário, de rótulos e de runbook agem sobre os eventos criados depois que você as salva. Para aplicar uma regra de proprietário ou de rótulos aos eventos que você já tem, use **Executar agora**: veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now).
 
 ## Regras de proprietário e de rótulos
 
 As **Regras de proprietário** adicionam usuários e equipes proprietários aos eventos novos que correspondem, e as **Regras de Rótulos** adicionam rótulos. Criar uma leva dois passos: **Corresponder**, as condições, e depois **Proprietários** ou **Rótulos**, o que a regra adiciona.
 
-| Condição                                                        | Corresponde a                                                              |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitores**, **Rótulos do evento**, **Rótulos do Monitor**    | Eventos com qualquer um dos monitores ou rótulos que você escolher.        |
-| **Título do evento**, **Descrição do evento**, **Nome do Monitor**, **Descrição do Monitor** | Um padrão, como expressão regular, sem diferenciar maiúsculas e minúsculas. |
+Na etapa **Corresponder**, **Aplica-se a** começa em **Todos os eventos de manutenção**: a regra age sobre cada evento novo. Para restringi-la, escolha **Somente os eventos de manutenção que atendem às condições**, preencha a condição que se abre e clique em **Adicionar condição** para cada uma das outras. Com duas ou mais condições, escolha **Corresponder a todas**, em que todas precisam valer, ou **Corresponder a qualquer**, em que uma basta.
 
-Uma regra só corresponde quando todas as condições que você preencheu se cumprem; uma condição deixada vazia é ignorada.
+| Condição                                                        | Compara com                                                                |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitores**, **Rótulos do evento**, **Rótulos do Monitor**    | **Tem algum de**, **Tem todos os** ou **Não tem nenhum de** os monitores ou rótulos que você escolher. |
+| **Título do evento**, **Descrição do evento**, **Nome do Monitor**, **Descrição do Monitor** | **Contém**, **Não contém**, **Igual a**, **Diferente de**, **Começa com**, **Termina com**, sem diferenciar maiúsculas, ou **Corresponde ao padrão** e **Não corresponde ao padrão**, para uma expressão regular ou um curinga `*`. |
 
 - **Uma regra pode herdar.** Recolhidas em **Herdar Proprietários** ou **Herdar Rótulos**, seis chaves repassam os proprietários ou os rótulos dos monitores, hosts, clusters Kubernetes, hosts Docker, hosts Podman e serviços do evento.
 - **Uma regra nova precisa adicionar algo**: escolha pelo menos um proprietário ou um rótulo, ou ative uma chave.
@@ -69,7 +70,7 @@ As **Regras de runbook** iniciam um runbook quando um evento novo corresponde, c
 :::steps
 ### Escolher sobre quais eventos lembrar
 
-Clique em **Criar: Scheduled Maintenance Reminder Rule**. Em **Corresponder**, deixe **Todos os eventos de manutenção programada** selecionado para lembrar de todos os eventos, ou escolha **Somente os eventos de manutenção programada que atendem às condições** e depois os **Rótulos** a que ela se aplica.
+Clique em **Criar: Scheduled Maintenance Reminder Rule**. Em **Corresponder**, deixe **Todos os eventos de manutenção** selecionado para lembrar de todos os eventos, ou escolha **Somente os eventos de manutenção que atendem às condições** e depois os **Rótulos** a que ela se aplica.
 
 ### Definir o intervalo
 
@@ -92,7 +93,11 @@ Esses lembretes são para a sua equipe. Os lembretes que os assinantes das suas 
 
 ### Modelos de notas
 
-**Manutenção programada → Configurações → Modelos de notas** guarda textos prontos para atualizações de manutenção. O cartão **Modelos de nota pública ou privada para eventos de manutenção programada** os lista; **Criar: Agendado Manutenção Nota Modelo** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota pública ou privada em um evento e quando muda o estado dele, e o texto pode ser editado antes de ser publicado. Ao contrário dos modelos de nota de incidentes, os modelos de nota de manutenção não preenchem variáveis.
+**Manutenção programada → Configurações → Modelos de notas** guarda textos prontos para atualizações de manutenção. O cartão **Modelos de notas públicas ou privadas para eventos de manutenção** os lista; **Criar: Modelo de nota de manutenção programada** pede um **Nome do modelo**, uma **Descrição do modelo** e a **Nota**. Um modelo é oferecido quando alguém escreve uma nota pública ou privada em um evento e quando muda o estado dele, e o texto pode ser editado antes de ser publicado. Ao contrário dos modelos de nota de incidentes, os modelos de nota de manutenção não preenchem variáveis.
+
+### Aprovação de notas públicas
+
+**Manutenção programada → Configurações → Aprovação de notas públicas** faz com que as notas públicas de eventos de manutenção sejam aprovadas antes de serem publicadas. Ela funciona como a página dos incidentes, com interruptor e etapas próprios: ative **Exigir aprovação antes de publicar notas públicas** e escolha quem aprova em **Quem aprova**. Assim, as notas de manutenção podem precisar de aprovação enquanto as de incidentes não, ou ser aprovadas por outras pessoas. Só **Proprietário do projeto** e **Administrador do projeto** podem mudá-la. Veja [Aprovação de notas públicas](/docs/incidents/settings#aprovação-de-notas-públicas) para as etapas, e [Aprovação de notas públicas](/docs/incidents/notes-owners-and-feed#aprovação-de-notas-públicas) para o que uma nota faz enquanto aguarda.
 
 ### Campos personalizados
 
@@ -113,7 +118,7 @@ O cartão **Próximo número** abaixo define o número que o próximo evento rec
 
 ## Workflows
 
-Cada modelo de manutenção tem gatilhos e ações de workflow com o nome dele: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** e **On Delete Scheduled Maintenance Event**, o mesmo para **Scheduled Maintenance State Timeline** e os outros, e ações como **Create One Scheduled Maintenance Event** e **Update One Scheduled Maintenance Event**. As definições de campos personalizados e os valores das medições são as exceções: não têm etapas de workflow. Veja [Visão geral dos workflows](/docs/workflows/index).
+Cada modelo de manutenção tem gatilhos e ações de workflow com o nome dele: **Ao criar: Evento de manutenção**, **Ao atualizar: Evento de manutenção**, **Ao criar ou atualizar: Evento de manutenção** e **Ao excluir: Evento de manutenção**, o mesmo para **Scheduled Maintenance State Timeline** e os outros, e ações como **Criar: Evento de manutenção (um registro)** e **Atualizar: Evento de manutenção (um registro)**. As definições de campos personalizados e os valores das medições são as exceções: não têm etapas de workflow. Veja [Visão geral dos workflows](/docs/workflows/index).
 
 ## Quem pode alterá-las
 
@@ -128,7 +133,7 @@ Regras, campos personalizados e medições exigem **Proprietário do projeto** o
 ## Solução de problemas
 
 :::details Uma regra de proprietário não adicionou ninguém a um evento novo
-Abra a regra e confira as condições: todas as condições preenchidas precisam se cumprir. Um padrão de título é uma expressão regular, então `db upgrade` não corresponde a «DB-Upgrade»; escreva `db.upgrade`. Além disso, uma regra só age sobre os eventos criados depois que ela foi salva: use **Executar agora** para os que você já tem.
+Abra a regra e confira as condições: com **Corresponder a todas**, todas precisam se cumprir. O texto é comparado como está escrito, exceto por maiúsculas e minúsculas, então **Contém** `db upgrade` não corresponde a «DB-Upgrade»; escolha **Corresponde ao padrão** e escreva `db.upgrade`. Além disso, uma regra só age sobre os eventos criados depois que ela foi salva: use **Executar agora** para os que você já tem.
 :::
 
 :::details Os proprietários não receberam nenhum lembrete
@@ -138,8 +143,8 @@ Confira se uma regra de lembrete corresponde aos rótulos do evento, se **Enviar
 ## Próximos passos
 
 :::cards
-- [Estados da manutenção](/docs/scheduled-maintenance/states): A página Estado do evento, e o que cada estado faz.
-- [Modelos e eventos recorrentes](/docs/scheduled-maintenance/templates): A página Modelos de eventos, em detalhe.
+- [Estados da manutenção](/docs/scheduled-maintenance/states): A página Estado da manutenção, e o que cada estado faz.
+- [Modelos e eventos recorrentes](/docs/scheduled-maintenance/templates): A página Modelos de manutenção, em detalhe.
 - [Regras de rótulos e proprietários](/docs/configuration/label-and-owner-rules): O formulário de regra, passo a passo.
 - [Configurações de notificação](/docs/notifications/notification-settings): Como cada proprietário escolhe o que chega até ele.
 :::

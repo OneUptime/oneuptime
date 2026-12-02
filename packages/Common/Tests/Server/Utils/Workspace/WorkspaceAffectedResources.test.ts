@@ -185,6 +185,7 @@ describe("the kinds a chat's Declare Incident form offers", () => {
       "ProxmoxCluster",
       "OpenStackCloud",
       "VMwareVCenter",
+      "XcpNgPool",
       "CephCluster",
       "StorageArray",
       "DockerSwarmCluster",
@@ -264,7 +265,7 @@ describe("the form's words", () => {
 
   test("the Monitors field says what a pick there does", () => {
     expect(WORKSPACE_AFFECTED_RESOURCES_TEXT.monitorsHint).toBe(
-      "A monitor you pick here pauses its checks until the incident is resolved.",
+      "A monitor you pick here pauses its checks until the incident is resolved, unless it is set to keep monitoring during incidents.",
     );
   });
 
@@ -541,7 +542,7 @@ describe("one list across the kinds, for a chat that lists them together", () =>
 
 describe("whose kinds a member may read: from their permissions alone", () => {
   test.each([
-    ["a project owner", [Permission.ProjectOwner]],
+    ["a Project Owner", [Permission.ProjectOwner]],
     ["a project member", [Permission.ProjectMember]],
     ["a viewer", [Permission.Viewer]],
   ])("%s reads every kind", (_who: string, permissions: Array<Permission>) => {

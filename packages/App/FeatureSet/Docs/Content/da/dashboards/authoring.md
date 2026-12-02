@@ -11,7 +11,7 @@ For at oprette et dashboard åbner du **Produkter → Dashboards** og klikker p�
 
 ## Før du begynder
 
-Projektejere og -administratorer kan oprette og redigere alle dashboards. Alle andre skal have en teamtilladelse: `CreateDashboard` for at oprette dashboards og `EditDashboard` for at ændre dem. Projektmedlemmer og seere kan læse dashboards uden nogen af dem. Den, der ikke må redigere et dashboard, kan stadig åbne dets menu **⋯**, hvor **Rediger dashboard** er låst og fortæller, hvilken tilladelse der kræves.
+Projektejere og Projektadministratorer kan oprette og redigere alle dashboards. Alle andre skal have en teamtilladelse: `CreateDashboard` for at oprette dashboards og `EditDashboard` for at ændre dem. Projektmedlemmer og Seere kan læse dashboards uden nogen af dem. Den, der ikke må redigere et dashboard, kan stadig åbne dets menu **⋯**, hvor **Rediger dashboard** er låst og fortæller, hvilken tilladelse der kræves.
 
 ## Opret dashboardet
 
@@ -37,11 +37,13 @@ Skabelonerne, efter den kategori, vælgeren viser dem under:
 
 | Kategori | Skabeloner |
 | --- | --- |
-| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hændelseshåndtering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Anbefalet** rummer Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard og Metrics Dashboard. En skabelon er et udgangspunkt, ikke et link: når dashboardet er oprettet, ændrer du det, som du vil. Skabelonen opdaterer det ikke senere.
+
+Hver infrastrukturskabelon viser kun sin egen slags ressource gennem sin variabels [Ressourcetype](/docs/dashboards/variables#telemetry-attribute): et Docker Swarm Dashboard i et projekt uden swarm forbliver tomt og siger det i stedet for at vise containere og logs fra alt andet.
 
 ## Rediger og gem
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Dine ændringer er kun dine, indtil du gemmer dem. Intet gemmes, mens du redigerer, så andre ser stadig dashboardet, som det var.
+Dine ændringer er kun dine, indtil du gemmer dem. Intet gemmes, mens du redigerer, så andre ser stadig dashboardet, som det var. Så snart du ændrer noget, viser værktøjslinjen **Ikke-gemte ændringer**, hvor der stod **Redigerer**.
 
 - **Gem ændringer** gemmer widgets, deres placeringer og størrelser, variablerne samt standardtidsrummet og den automatiske standardopdatering på én gang og går tilbage til visningstilstand. Hvis gemningen afvises, for eksempel fordi du har mistet tilladelsen i mellemtiden, bliver du i redigeringstilstand med dine ændringer, og årsagen står over gitteret.
-- **Annuller** spørger først, fordi den smider dine ændringer væk: **Kassér ændringer** går tilbage til dashboardet, som det blev gemt, og **Fortsæt med at redigere** fører dig tilbage til dit arbejde.
+- **Annuller** går tilbage til visningstilstand. Hvis du har ændret noget, spørger den først, fordi den smider dine ændringer væk: **Kassér ændringer** går tilbage til dashboardet, som det blev gemt, og **Fortsæt med at redigere** fører dig tilbage til dit arbejde.
+
+At forlade dashboardet med ikke-gemte ændringer spørger også først. Et link i sidemenuen, brødkrummestien eller topbjælken, eller browserens Tilbage- og Frem-knapper, åbner **Forlad uden at gemme?** med tre valg: **Gem ændringer** gemmer dashboardet og fortsætter derefter til den side, du var ved at åbne, **Fortsæt med at redigere** bliver på dashboardet med dine ændringer, og **Kassér ændringer** fortsætter uden at gemme. Bliver gemningen afvist, bliver du på dashboardet, og spørgsmålet fortæller hvorfor. Lukker eller genindlæser du fanen, spørger browseren med sin egen dialog. Et dashboard, du åbnede til redigering og ikke ændrede, spørger ikke om noget, og det gør et, du lige har gemt, heller ikke.
 
 Mens du redigerer, holder den automatiske opdatering pause, og et zoomet tidsinterval går tilbage til det interval, du valgte.
 
@@ -76,7 +80,7 @@ Klik på den. Widgetten lander på det første ledige sted i gitteret, hvor den 
 
 ### Angiv, hvad den viser
 
-Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Færdig**.
+Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Anvend** for at beholde dine ændringer eller **Annuller** for at kassere redigeringer af den widget.
 
 ### Sæt den på plads
 
@@ -102,7 +106,7 @@ For at ændre en widget senere klikker du på den, mens du redigerer. Dens indst
 
 I visningstilstand angiver værktøjslinjens tidsintervalvælger det vindue, som alle diagram-, tal-, log- og trace-widgets læser. Vælg en forudindstilling fra de seneste 5 minutter til de seneste 3 måneder, eller en brugerdefineret start og slutning. Dashboardet åbner på sit standardtidsrum: den seneste time, medmindre en, der redigerer det, vælger et andet.
 
-Lister over hændelser, advarsler, overvågninger og ressourcer viser deres aktuelle tilstand, uanset tidsintervallet.
+Lister over hændelser, advarsler, monitorer og ressourcer viser deres aktuelle tilstand, uanset tidsintervallet.
 
 Ved siden af tidsintervallet læser menuen for automatisk opdatering hver widget igen med 5 sekunders, 10 sekunders, 30 sekunders, 1 minuts, 5 minutters eller 15 minutters mellemrum og viser en nedtælling til næste opdatering. Lad den være slået fra, mens du undersøger noget, så visningen holder sig stille. Dashboardet åbner med sin automatiske standardopdatering: slået fra, medmindre en, der redigerer det, vælger en anden.
 
@@ -132,7 +136,13 @@ Zoom virker kun i visningstilstand; i redigeringstilstand flytter og tilpasser t
 
 ## Fuld skærm
 
-**⋯ → Fuld skærm** viser dashboardets widgets på hele skærmen, til en vægskærm eller et møde. Tryk på Esc for at forlade den.
+Fuld skærm viser kun dashboardet, på hele skærmen: dets værktøjslinje og dets widgets, uden topbjælke, sidemenu eller brødkrummesti omkring. Alt virker som på dashboardets side, og for de samme personer: redigering, tilføjelse og fjernelse af widgets, tidsintervallet, automatisk opdatering og variablerne.
+
+- **Fuld skærm**, den firkantede knap for enden af dashboardets værktøjslinje, eller **⋯ → Fuld skærm** viser dashboardet i fuld skærm. Din browser går også i fuld skærm, hvor den tillader det.
+- **Åbn i ny fane**, i dashboardets menu **⋯** eller i en rækkes menu **⋯** på listen **Dashboards**, åbner dashboardet i fuld skærm i sin egen fane. I den fane sætter **Fyld skærmen** også din browser i fuld skærm.
+- **Afslut fuld skærm**, eller Esc, går tilbage til dashboardets side og tager også din browser ud af fuld skærm. Efter **Fyld skærmen** tager det første Esc kun din browser ud af fuld skærm.
+
+Et dashboard i fuld skærm har sin egen adresse, som slutter med `?view=full-screen`: gem den som bogmærke eller åbn den på en vægskærm, og dashboardet åbner i fuld skærm. Brug en [playliste](/docs/dashboards/playlists) for at vise flere dashboards efter hinanden på en skærm.
 
 ## Tips til dashboards, der ældes godt
 

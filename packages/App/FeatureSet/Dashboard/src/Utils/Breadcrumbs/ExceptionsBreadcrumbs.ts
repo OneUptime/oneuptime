@@ -14,7 +14,7 @@ export function getExceptionsBreadcrumbs(
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_OVERVIEW, [
       "Project",
       "Exceptions",
-      "Insights",
+      "Insights (explorer analytics)",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_UNRESOLVED, [
       "Project",
@@ -65,7 +65,7 @@ export function getExceptionsBreadcrumbs(
       "Project",
       "Exceptions",
       "Exception",
-      "AI Assistance",
+      "Fix with AI",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_VIEW_SETTINGS, [
       "Project",
@@ -73,10 +73,22 @@ export function getExceptionsBreadcrumbs(
       "Exception",
       "Settings",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Exceptions",
+      "Exception",
+      "Audit Logs",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_DOCUMENTATION, [
       "Project",
       "Exceptions",
       "Setup Guide",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS, [
+      "Project",
+      "Exceptions",
+      "Settings",
+      "Source Maps",
     ]),
     // The AI section's pages name the tab and the menu section they live in.
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_AI_INSIGHTS, [
@@ -96,7 +108,7 @@ export function getExceptionsBreadcrumbs(
       "Project",
       "Exceptions",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_AI_SETTINGS, [
       "Project",

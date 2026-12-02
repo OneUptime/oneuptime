@@ -527,7 +527,9 @@ describe("Runner", () => {
     const PRUNE_COPY =
       "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
     const PRUNE_RUN =
-      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"require('ts-node'); require('typescript')\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
+      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
+    const PRECOMPILE =
+      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
 
     function indexOf(stageLines, line) {
       const index = stageLines.indexOf(line);
@@ -535,7 +537,7 @@ describe("Runner", () => {
       return index;
     }
 
-    test("the image installs nothing with npm, and takes only /usr/src from the build stage", () => {
+    test("the image installs nothing with npm, and takes only /usr/src and the JavaScript sandbox from the build stage", () => {
       expect(
         final.instructions.filter((line) => {
           return NPM_INSTALLS.test(line);
@@ -545,7 +547,74 @@ describe("Runner", () => {
         final.instructions.filter((line) => {
           return /^COPY/.test(line);
         }),
-      ).toEqual(["COPY --from=build /usr/src /usr/src"]);
+      ).toEqual([
+        "COPY --from=build /usr/src /usr/src",
+        "COPY --from=build /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner",
+      ]);
+    });
+
+    /*
+     * A global Runner runs each JavaScript step in a process of its own, as a
+     * user of its own and off the network (packages/Runner/Utils/
+     * JavaScriptSandbox): the build stage compiles the launcher, which
+     * switches the step's process to that user, the no-network filter, which
+     * sets a seccomp filter that keeps it off every socket, and bundles the
+     * worker it runs; the image owns the launcher as root, setuid, runnable
+     * by the node group alone, the no-network filter as root, runnable by
+     * all, never setuid, and runs all three once.
+     * RunnerJavaScriptSandboxImage.test.ts in the Runner holds the flags and
+     * the source; RunnerImageRuntime.test.js has the built image run a step
+     * as its own user and off the network.
+     */
+    test("the build stage compiles the JavaScript sandbox's launcher, its no-network filter and bundles its worker; the image owns, sets and runs them as root", () => {
+      const compile = build.instructions.find((line) => {
+        return line.includes(
+          "-o /usr/lib/oneuptime-runner/javascript-sandbox /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox.c",
+        );
+      });
+      expect(compile).toBeDefined();
+      expect(compile).toContain("gcc -O2 -Wall -Wextra -Werror");
+      expect(compile).toContain(
+        "-o /usr/lib/oneuptime-runner/javascript-sandbox-no-network /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox-no-network.c",
+      );
+      expect(compile).toContain(
+        "--outfile=/usr/lib/oneuptime-runner/javascript-sandbox-worker.js",
+      );
+      // Bundled before the prune, which may remove what the bundle holds.
+      expect(build.instructions.indexOf(compile)).toBeLessThan(
+        build.instructions.length - 1,
+      );
+
+      const setUp = final.instructions.find((line) => {
+        return line.includes(
+          "chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox",
+        );
+      });
+      expect(setUp).toBeDefined();
+      expect(setUp).toContain(
+        "chown root:node /usr/lib/oneuptime-runner/javascript-sandbox",
+      );
+      // The no-network filter: root's, runnable by all, never setuid.
+      expect(setUp).toContain(
+        "chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network",
+      );
+      expect(setUp).toContain(
+        "{ /usr/lib/oneuptime-runner/javascript-sandbox 2>/dev/null; test $? -eq 64; }",
+      );
+      expect(setUp).toContain(
+        "{ /usr/lib/oneuptime-runner/javascript-sandbox-no-network check; test $? -eq 0; }",
+      );
+      expect(setUp).toContain(
+        "node --no-node-snapshot /usr/lib/oneuptime-runner/javascript-sandbox-worker.js 3>/dev/null 4>/dev/null; test $? -eq 2; }",
+      );
+      // Never setuid: the no-network filter needs no privilege.
+      expect(setUp).not.toMatch(
+        /chmod [0-7]*[4567][0-7][0-7][0-7] \/usr\/lib\/oneuptime-runner\/javascript-sandbox-no-network/,
+      );
+      // Set as root, before the image becomes the node user's.
+      expect(final.instructions.indexOf(setUp)).toBeLessThan(
+        final.instructions.indexOf("USER node"),
+      );
     });
 
     test("the build stage installs Common and the Runner, type-checks, then prunes both", () => {
@@ -564,6 +633,7 @@ describe("Runner", () => {
         "COPY ./packages/Common /usr/src/Common",
       );
       const typeCheck = indexOf(stageLines, "RUN npm run compile");
+      const compile = indexOf(stageLines, PRECOMPILE);
       const copy = indexOf(stageLines, PRUNE_COPY);
       const prune = indexOf(stageLines, PRUNE_RUN);
       expect(runnerInstall).toBeLessThan(typeCheck);
@@ -571,28 +641,33 @@ describe("Runner", () => {
       expect(stageLines.slice(runnerInstall, typeCheck)).toContain(
         "COPY --chown=1000:1000 ./packages/Runner /usr/src/app",
       );
+      // The JavaScript is compiled once the types are checked, with the
+      // TypeScript and ts-node the prune then takes away.
+      expect(typeCheck).toBeLessThan(compile);
       // The prune comes last: the development packages the type-check
       // read (@types, typescript's peers) go with it.
-      expect(typeCheck).toBeLessThan(copy);
+      expect(compile).toBeLessThan(copy);
       expect(prune).toBe(copy + 1);
       expect(prune).toBe(stageLines.length - 1);
     });
 
-    test("the prune walks the file the Runner's start command runs, from the folder it is copied to", () => {
+    test("the prune walks the TypeScript of the file the Runner's start command runs, from the folder it is copied to", () => {
       const runnerPackage = readJson("packages/Runner/package.json");
       expect(runnerPackage.scripts.start).toMatch(
-        /exec node --no-node-snapshot --require ts-node\/register Index\.ts$/,
+        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
       );
       expect(
         fs.existsSync(path.join(REPO_ROOT, "packages/Runner/Index.ts")),
       ).toBe(true);
       expect(runnerPackage.dependencies.Common).toBe("file:../Common");
-      // ts-node runs it, so ts-node and the TypeScript it runs on stay.
-      expect(runnerPackage.dependencies["ts-node"]).toBeDefined();
+      // The image runs JavaScript: ts-node is a development package, and
+      // goes with the prune.
+      expect(runnerPackage.dependencies["ts-node"]).toBeUndefined();
+      expect(runnerPackage.devDependencies["ts-node"]).toBeDefined();
       expect(final.instructions).toContain("WORKDIR /usr/src/app");
       expect(final.instructions).toContain("USER node");
       expect(final.instructions[final.instructions.length - 1]).toMatch(
-        /exec node --no-node-snapshot --require ts-node\/register Index\.ts"\s*\]$/,
+        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js"\s*\]$/,
       );
     });
 
@@ -775,22 +850,83 @@ describe("Kubernetes AI agent", () => {
  * Swarm, Proxmox, VMware, Ceph, database and host agent, and for the socket
  * and host kinds as root, with the engine socket or the host's namespaces.
  * So it ships only node, tini, the CA store and the programs its executors
- * spawn, each from Alpine's own signed packages: the docker CLI, govc, the
- * ceph CLI and nsenter. No download stage and no download tool; Proxmox and
- * the databases are reached from Node itself.
+ * spawn: the ceph CLI and nsenter from Alpine's own signed packages, and the
+ * docker CLI and govc from their own releases, each checked against a digest
+ * pinned per architecture in a stage that does not ship. Alpine's builds of
+ * those two had high vulnerabilities their upstream releases did not: govc's
+ * x/text (#9830), and the Go that built docker-cli (#10383). No download
+ * tool ships; Proxmox and the databases are reached from Node itself.
  */
 describe("Resource AI agent", () => {
   const template = "agents/ResourceAIAgent/Dockerfile.tpl";
+  const DOCKER_COPY =
+    /^COPY --from=(\S+) \/usr\/bin\/docker \/usr\/bin\/docker$/;
+  const GOVC_COPY = /^COPY --from=(\S+) \/usr\/bin\/govc \/usr\/bin\/govc$/;
+
+  /*
+   * The first Docker release built with a Go that fixes CVE-2026-97033 to
+   * CVE-2026-97043 (Go 1.26.11 and 1.27.4, 2026-11-10): 29.10.0, built with
+   * 1.27.4 (read with go version -m). Alpine 3.24's docker-cli 29.9.3-r1,
+   * and Docker's own 29.9.3, are built before it. So that a revert, a merge
+   * or a "pin what worked" cannot take the image back to one of them.
+   */
+  const FIRST_FIXED_DOCKER = "29.10.0";
 
   function shippedLines(environment) {
     const stages = stagesOf(template, environment);
     const [chain] = shippedStages(stages);
     return {
       stages,
+      chain,
       lines: [...chain].reverse().flatMap((stage) => {
         return stage.instructions;
       }),
     };
+  }
+
+  // The stage a binary is copied in from, by the COPY that names it.
+  function donorStage(environment, copyPattern) {
+    const { stages, lines } = shippedLines(environment);
+    const copy = lines.find((line) => {
+      return copyPattern.test(line);
+    });
+    expect(copy).toBeDefined();
+    const donorName = copyPattern.exec(copy)[1].toLowerCase();
+    return stages.find((stage) => {
+      return stage.name === donorName;
+    });
+  }
+
+  // Compares two major.minor.patch releases part by part, as numbers.
+  function compareReleases(left, right) {
+    const a = left.split(".").map(Number);
+    const b = right.split(".").map(Number);
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+      const difference = (a[index] || 0) - (b[index] || 0);
+      if (difference !== 0) {
+        return difference;
+      }
+    }
+    return 0;
+  }
+
+  // The value of an ARG a stage declares with a default.
+  function argOf(stage, name) {
+    const pattern = new RegExp(`^ARG ${name}=(\\S+)$`);
+    const line = stage.instructions.find((instruction) => {
+      return pattern.test(instruction);
+    });
+    return line ? pattern.exec(line)[1] : undefined;
+  }
+
+  // Where an executor runs its program: its exported *_BINARY constant.
+  function executorBinary(file, constant) {
+    const match = new RegExp(
+      `^export const ${constant}: string = "([^"]+)";$`,
+      "m",
+    ).exec(read(file));
+    expect(match).not.toBeNull();
+    return match[1];
   }
 
   test("is a template the repository builds", () => {
@@ -798,14 +934,12 @@ describe("Resource AI agent", () => {
   });
 
   test.each(ENVIRONMENTS)(
-    "%s: installs nothing from the OS beyond the CA store, tini and the four programs its executors run",
+    "%s: installs nothing from the OS beyond the CA store, tini and the two programs its executors run from Alpine",
     (environment) => {
       const { lines } = shippedLines(environment);
       expect(lines.flatMap(installedPackagesIn).sort()).toEqual([
         "ca-certificates",
         "ceph19-common",
-        "docker-cli",
-        "govc",
         "tini",
         "util-linux-misc",
       ]);
@@ -813,17 +947,156 @@ describe("Resource AI agent", () => {
   );
 
   test.each(ENVIRONMENTS)(
-    "%s: is one stage, and copies nothing in from another image",
+    "%s: copies in the docker CLI and govc alone, each from a stage that does not ship",
     (environment) => {
-      const { stages, lines } = shippedLines(environment);
-      expect(stages).toHaveLength(1);
-      expect(
-        lines.filter((line) => {
-          return /^COPY --from=/.test(line);
-        }),
-      ).toEqual([]);
+      const { stages, chain, lines } = shippedLines(environment);
+      const copies = lines.filter((line) => {
+        return /^COPY --from=/.test(line);
+      });
+      expect(copies).toHaveLength(2);
+      expect(copies).toEqual([
+        expect.stringMatching(DOCKER_COPY),
+        expect.stringMatching(GOVC_COPY),
+      ]);
+
+      const donorNames = [
+        DOCKER_COPY.exec(copies[0])[1].toLowerCase(),
+        GOVC_COPY.exec(copies[1])[1].toLowerCase(),
+      ];
+      // Two stages of their own: neither download rides on the other's.
+      expect(new Set(donorNames).size).toBe(2);
+      for (const donorName of donorNames) {
+        expect(
+          stages.map((stage) => {
+            return stage.name;
+          }),
+        ).toContain(donorName);
+        expect(
+          chain.map((stage) => {
+            return stage.name;
+          }),
+        ).not.toContain(donorName);
+      }
     },
   );
+
+  test.each(ENVIRONMENTS)(
+    "%s: puts the docker CLI and govc where DockerExecutor and GovcExecutor run them",
+    (environment) => {
+      const { lines } = shippedLines(environment);
+      const destinations = lines
+        .filter((line) => {
+          return /^COPY --from=/.test(line);
+        })
+        .map((line) => {
+          return line.split(/\s+/).pop();
+        });
+
+      expect(destinations).toEqual([
+        executorBinary(
+          "agents/ResourceAIAgent/Executors/DockerExecutor.ts",
+          "DOCKER_BINARY",
+        ),
+        executorBinary(
+          "agents/ResourceAIAgent/Executors/GovcExecutor.ts",
+          "GOVC_BINARY",
+        ),
+      ]);
+    },
+  );
+
+  test("the govc stage checks VMware's release against its pinned sha256 before installing it", () => {
+    const donor = donorStage("production", GOVC_COPY);
+
+    // One instruction downloads, verifies and installs, so a failed check
+    // fails the build before anything reaches /usr/bin.
+    const download = donor.instructions.filter((line) => {
+      return /https:\/\/github\.com\/vmware\/govmomi\/releases\/download\//.test(
+        line,
+      );
+    });
+    expect(download).toHaveLength(1);
+    const verify = download[0].search(/\bsha256sum -c\b/);
+    const install = download[0].search(
+      /\binstall\b[^&|;]*\s\/usr\/bin\/govc\b/,
+    );
+    expect(verify).toBeGreaterThan(-1);
+    expect(install).toBeGreaterThan(verify);
+
+    // A release, and both architectures pinned to a full digest.
+    expect(donor.instructions).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ARG GOVC_VERSION=v\d+\.\d+\.\d+$/),
+        expect.stringMatching(/^ARG GOVC_SHA256_AMD64=[0-9a-f]{64}$/),
+        expect.stringMatching(/^ARG GOVC_SHA256_ARM64=[0-9a-f]{64}$/),
+      ]),
+    );
+  });
+
+  test("the docker stage checks Docker's static release against its pinned sha256 before installing the CLI out of it", () => {
+    const donor = donorStage("production", DOCKER_COPY);
+
+    // One instruction downloads, verifies, unpacks and installs, so a failed
+    // check fails the build before anything is unpacked or reaches /usr/bin.
+    const download = donor.instructions.filter((line) => {
+      return /https:\/\/download\.docker\.com\/linux\/static\/stable\//.test(
+        line,
+      );
+    });
+    expect(download).toHaveLength(1);
+    const verify = download[0].search(/\bsha256sum -c\b/);
+    const unpack = download[0].search(/\btar\b/);
+    const install = download[0].search(
+      /\binstall\b[^&|;]*\s\/usr\/bin\/docker\b/,
+    );
+    expect(verify).toBeGreaterThan(-1);
+    expect(unpack).toBeGreaterThan(verify);
+    expect(install).toBeGreaterThan(unpack);
+
+    // Only the CLI comes out of the archive: not dockerd, containerd or runc.
+    expect(download[0]).toMatch(/\btar -xzf \S+ -C \S+ docker\/docker &&/);
+
+    // Docker's names for the two architectures the image is built for.
+    expect(download[0]).toMatch(
+      /\bamd64\) platform=x86_64; sha256="\$\{DOCKER_SHA256_AMD64\}"/,
+    );
+    expect(download[0]).toMatch(
+      /\barm64\) platform=aarch64; sha256="\$\{DOCKER_SHA256_ARM64\}"/,
+    );
+
+    // A release, and both architectures pinned to a full digest.
+    expect(donor.instructions).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ARG DOCKER_VERSION=\d+\.\d+\.\d+$/),
+        expect.stringMatching(/^ARG DOCKER_SHA256_AMD64=[0-9a-f]{64}$/),
+        expect.stringMatching(/^ARG DOCKER_SHA256_ARM64=[0-9a-f]{64}$/),
+      ]),
+    );
+    expect(argOf(donor, "DOCKER_SHA256_AMD64")).not.toBe(
+      argOf(donor, "DOCKER_SHA256_ARM64"),
+    );
+  });
+
+  test("releases compare part by part, as numbers (29.10.0 is newer than 29.9.3)", () => {
+    expect(compareReleases("29.9.3", "29.10.0")).toBeLessThan(0);
+    expect(compareReleases("29.10.0", "29.10.0")).toBe(0);
+    expect(compareReleases("29.10.1", "29.10.0")).toBeGreaterThan(0);
+    expect(compareReleases("30.0.0", "29.10.0")).toBeGreaterThan(0);
+    expect(compareReleases("28.99.99", "29.10.0")).toBeLessThan(0);
+  });
+
+  test(`the docker CLI is ${FIRST_FIXED_DOCKER} or later, the first Docker release built with a Go that fixes CVE-2026-97033 to CVE-2026-97043`, () => {
+    const version = argOf(
+      donorStage("production", DOCKER_COPY),
+      "DOCKER_VERSION",
+    );
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    if (compareReleases(version, FIRST_FIXED_DOCKER) < 0) {
+      throw new Error(
+        `${template} pins DOCKER_VERSION=${version}, a Docker release built with a Go that has CVE-2026-97033 to CVE-2026-97043. Move it, and both digests, to ${FIRST_FIXED_DOCKER} or later.`,
+      );
+    }
+  });
 
   test.each(ENVIRONMENTS)(
     "%s: runs as the image's non-root node user by default (UID 1000; the compose files run the socket and host kinds as root)",
@@ -1095,20 +1368,25 @@ describe("App", () => {
       "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
     const CALENDAR =
       "/usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar";
+    // Data Security's names-and-addresses model, whose worker thread alone requires ONNX Runtime.
+    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
     const pruneLine = (extraEntries) => {
       return [
         "RUN node /tmp/PruneUnreachablePackages.js",
         "--entry /usr/src/app/Index.ts",
         "--entry /usr/src/app/Migrate.ts",
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
+        `--entry ${MODEL}/NameAddressModelWorker.cjs`,
+        "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
         ...extraEntries.map((entry) => {
           return `--entry ${entry}`;
         }),
         "--entry-loader /usr/src/app/Utils/EnterpriseLoader.ts",
         `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
+        `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
-        "&& node -e \"require('ts-node'); require('typescript')\"",
+        "&& node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\"",
         "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules",
       ].join(" ");
     };
@@ -1135,12 +1413,26 @@ describe("App", () => {
       expect(runtime.instructions).toContain("WORKDIR /usr/src/app");
     });
 
+    const precompileLine = (extraRoots) => {
+      return [
+        "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common",
+        ...extraRoots.map((root) => {
+          return `--root ${root}`;
+        }),
+      ].join(" ");
+    };
+
     test.each([
-      ["community", "community-build", []],
-      ["enterprise", "enterprise-build", ["/usr/src/ee/Server/Index.ts"]],
+      ["community", "community-build", [], []],
+      [
+        "enterprise",
+        "enterprise-build",
+        ["/usr/src/ee/Server/Index.ts"],
+        ["/usr/src/ee"],
+      ],
     ])(
-      "the %s image copies only /usr/src out of a build pruned from %s",
-      (edition, build, extraEntries) => {
+      "the %s image copies only /usr/src out of a build compiled and pruned from %s",
+      (edition, build, extraEntries, extraRoots) => {
         const image = byName(edition);
         const pruned = byName(`${edition}-pruned`);
 
@@ -1152,6 +1444,7 @@ describe("App", () => {
           }),
         ).toEqual([`COPY --from=${edition}-pruned /usr/src /usr/src`]);
         expect(pruned.instructions).toEqual([
+          precompileLine(extraRoots),
           PRUNE_COPY,
           pruneLine(extraEntries),
         ]);
@@ -1165,14 +1458,14 @@ describe("App", () => {
         ["/usr/src/ee/", "ee/"],
       ];
       const files = [
-        ...byName("enterprise-pruned").instructions[1].matchAll(
+        ...byName("enterprise-pruned").instructions[2].matchAll(
           /--(?:entry|entry-loader) (\S+)/g,
         ),
       ].map((match) => {
         return match[1];
       });
 
-      expect(files).toHaveLength(6);
+      expect(files).toHaveLength(9);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);
@@ -1186,24 +1479,27 @@ describe("App", () => {
       }
     });
 
-    test("the App's start command and its migrate command run the two entries the prune starts from", () => {
+    test("the App's start command and its migrate command run the JavaScript of the two entries the prune starts from", () => {
       const appPackage = readJson("packages/App/package.json");
       expect(appPackage.scripts.start).toMatch(
-        /exec node --no-node-snapshot --require ts-node\/register Index\.ts$/,
+        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
       );
       // The Helm chart's migrate job runs `npm run migrate` in this image.
       expect(appPackage.scripts.migrate).toMatch(
-        /exec node --no-node-snapshot --require ts-node\/register Migrate\.ts$/,
+        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Migrate\.js$/,
       );
       expect(
         read("HelmChart/Public/oneuptime/templates/migrate-job.yaml"),
       ).toContain('command: ["npm", "run", "migrate"]');
-      expect(appPackage.dependencies["ts-node"]).toBeDefined();
+      // The image runs JavaScript: ts-node is a development package, and
+      // goes with the prune.
+      expect(appPackage.dependencies["ts-node"]).toBeUndefined();
+      expect(appPackage.devDependencies["ts-node"]).toBeDefined();
     });
 
     test("the build's other files under /usr/src stay: the licence files, the agents, the mermaid build and the features whose tests go", () => {
       const removed = byName("community-pruned")
-        .instructions[1].split("rm -rf ")[1]
+        .instructions[2].split("rm -rf ")[1]
         .split(" ");
       expect(removed).toEqual([
         "/tmp/PruneUnreachablePackages.js",
@@ -1329,8 +1625,21 @@ describe("Nginx", () => {
   describe("ships only what the certificate sidecar runs", () => {
     const PRUNE_COPY =
       "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-    const PRUNE_RUN =
-      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --package /usr/src/Common && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh";
+    /*
+     * Data Security's names-and-addresses model, whose worker thread alone
+     * requires ONNX Runtime. The sidecar reaches, through Common, the code
+     * that starts it, so the prune walks the worker as an entry and lets its
+     * starter through as an entry loader, as the App's image does.
+     */
+    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
+    // What the prune keeps of ONNX Runtime: what the model's thread loads.
+    const SLIM_COPY =
+      "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
+    const SLIM_RUN =
+      "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
+    const PRECOMPILE =
+      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
 
     function indexOf(lines, line) {
       const index = lines.indexOf(line);
@@ -1364,24 +1673,84 @@ describe("Nginx", () => {
         "COPY ./packages/Common /usr/src/Common",
       );
       const typeCheck = indexOf(lines, "RUN npm run compile");
+      const compile = indexOf(lines, PRECOMPILE);
       const copy = indexOf(lines, PRUNE_COPY);
       const prune = indexOf(lines, PRUNE_RUN);
       expect(sidecarInstall).toBeLessThan(typeCheck);
       expect(lines.slice(sidecarInstall, typeCheck)).toContain(
         "COPY ./packages/Nginx /usr/src/app",
       );
-      // The prune comes last: Common's development packages (the @types the
-      // type-check reads) go with it.
-      expect(typeCheck).toBeLessThan(copy);
+      // The JavaScript is compiled once the types are checked, with the
+      // TypeScript and ts-node the prune then takes away.
+      expect(typeCheck).toBeLessThan(compile);
+      // The prune comes last: the development packages (the @types the
+      // type-check reads, ts-node and TypeScript) go with it.
+      expect(compile).toBeLessThan(copy);
       expect(prune).toBe(copy + 1);
       expect(prune).toBe(lines.length - 1);
     });
 
-    test("the prune walks the file the sidecar's start script runs, from the folder it is copied to", () => {
+    /*
+     * The prune keeps ONNX Runtime's WebAssembly package, which the model's
+     * worker requires: 146 MB, of which the thread loads 15 in Node.js. The
+     * App's image slims it as it fetches the model; this one fetches no
+     * model, since the sidecar never scans.
+     */
+    test("the build stage keeps of ONNX Runtime only what the model's thread loads, and fetches none of the model", () => {
+      const lines = build.instructions;
+      const commonInstall = indexOf(lines, "RUN npm ci --no-audit --no-fund");
+      const slim = indexOf(lines, SLIM_RUN);
+
+      expect(lines[slim - 1]).toBe(SLIM_COPY);
+      // After the install that puts the package there, before Common's
+      // sources, so a change to them does not slim it again.
+      expect(slim - 1).toBe(commonInstall + 1);
+      expect(lines[slim + 1]).toBe("COPY ./packages/Common /usr/src/Common");
+      expect(
+        stages
+          .flatMap((stage) => {
+            return stage.instructions;
+          })
+          .filter((line) => {
+            return /NameAddressModel\.json|--manifest|huggingface/.test(line);
+          }),
+      ).toEqual([]);
+    });
+
+    test("every file the prune walks or lets load is where the build stage copies it", () => {
+      const inImage = [
+        ["/usr/src/app/", "packages/Nginx/"],
+        ["/usr/src/Common/", "packages/Common/"],
+      ];
+      const prune = build.instructions.find((line) => {
+        return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js");
+      });
+      const files = [...prune.matchAll(/--(?:entry|entry-loader) (\S+)/g)].map(
+        (match) => {
+          return match[1];
+        },
+      );
+
+      expect(files).toHaveLength(4);
+      for (const file of files) {
+        const [prefix, repository] = inImage.find(([candidate]) => {
+          return file.startsWith(candidate);
+        });
+        expect({
+          file,
+          exists: fs.existsSync(
+            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
+          ),
+        }).toEqual({ file, exists: true });
+      }
+    });
+
+    test("the prune walks the TypeScript of the file the sidecar's start script runs, from the folder it is copied to", () => {
       const nginxPackage = readJson("packages/Nginx/package.json");
       expect(nginxPackage.scripts.start).toMatch(
-        /exec node --require ts-node\/register Index\.ts$/,
+        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
       );
+      expect(nginxPackage.dependencies["ts-node"]).toBeUndefined();
       expect(
         fs.existsSync(path.join(REPO_ROOT, "packages/Nginx/Index.ts")),
       ).toBe(true);
@@ -1389,19 +1758,21 @@ describe("Nginx", () => {
       expect(nginxPackage.dependencies.Common).toBe("file:../Common");
       expect(final.instructions).toContain("WORKDIR /usr/src/app");
       expect(final.instructions[final.instructions.length - 1]).toBe(
-        "CMD ./run.sh",
+        'CMD ["./run.sh"]',
       );
     });
 
-    test("the build context lets the prune script in", () => {
-      expect(dockerignored("Scripts/Docker/PruneUnreachablePackages.js")).toBe(
-        false,
-      );
-      expect(
-        fs.existsSync(
-          path.join(REPO_ROOT, "Scripts/Docker/PruneUnreachablePackages.js"),
-        ),
-      ).toBe(true);
+    test("the build context lets the prune script and the runtime's slimmer in", () => {
+      for (const script of [
+        "Scripts/Docker/PruneUnreachablePackages.js",
+        "Scripts/Docker/FetchDataSecurityModel.js",
+      ]) {
+        expect({ script, ignored: dockerignored(script) }).toEqual({
+          script,
+          ignored: false,
+        });
+        expect(fs.existsSync(path.join(REPO_ROOT, script))).toBe(true);
+      }
     });
   });
 });
@@ -1978,6 +2349,7 @@ describe("the OpenTelemetry collector pin", () => {
     "agents/OpenStackAgent/docker-compose.yml",
     "agents/OpenStackAgent/docker-compose.traces.yml",
     "agents/OpenStackAgent/docker-compose.logs.yml",
+    "agents/XcpNgAgent/docker-compose.yml",
     // The journald wrapper image the Proxmox README and guide build.
     "agents/ProxmoxAgent/README.md",
     "packages/App/FeatureSet/Dashboard/src/Pages/Proxmox/Utils/DocumentationMarkdown.ts",
@@ -2068,30 +2440,75 @@ describe("the OpenTelemetry collector pin", () => {
     expect(isFilesVersionOf("0.161", "0.161.0")).toBe(false);
   });
 
-  test("the Swarm, VMware, Database, Proxmox, Ceph, OpenStack and Storage Array compose files run the pinned collector", () => {
-    for (const file of [
-      "agents/DockerSwarmAgent/docker-compose.yml",
-      "agents/VMwareAgent/docker-compose.yml",
-      "agents/DatabaseAgent/docker-compose.yml",
-      "agents/ProxmoxAgent/docker-compose.yml",
-      "agents/CephAgent/docker-compose.yml",
-      "agents/OpenStackAgent/docker-compose.yml",
-      "agents/OpenStackAgent/docker-compose.traces.yml",
-      "agents/OpenStackAgent/docker-compose.logs.yml",
-      "agents/StorageArrayAgent/docker-compose.yml",
-    ]) {
+  /*
+   * Each file's collector services, by name, so a new one is named here, and each
+   * runs the pin. The Storage Array Agent runs two: the agent, and PowerStore's
+   * syslog receiver (powerstore-syslog), which runs the agent's own image through
+   * the *collector-image alias so the two cannot drift apart. The Docker Swarm
+   * agent runs two too: the agent, and the check of its config with your log
+   * operators (#11225), the collector's own validate, which runs once first.
+   */
+  test("the Swarm, VMware, Database, Proxmox, Ceph, OpenStack, Storage Array and XCP-ng compose files run the pinned collector", () => {
+    const pinned = `otel/opentelemetry-collector-contrib:${pinsIn("agents/DockerAgent/Dockerfile.tpl")[0]}`;
+    const collectorServicesOf = {
+      "agents/DockerSwarmAgent/docker-compose.yml": [
+        "oneuptime-docker-swarm-agent",
+        "oneuptime-docker-swarm-agent-config-check",
+      ],
+      "agents/VMwareAgent/docker-compose.yml": ["oneuptime-vmware-agent"],
+      "agents/DatabaseAgent/docker-compose.yml": ["oneuptime-database-agent"],
+      "agents/ProxmoxAgent/docker-compose.yml": ["oneuptime-proxmox-agent"],
+      "agents/CephAgent/docker-compose.yml": ["oneuptime-ceph-agent"],
+      "agents/OpenStackAgent/docker-compose.yml": ["oneuptime-openstack-agent"],
+      "agents/OpenStackAgent/docker-compose.traces.yml": [
+        "oneuptime-openstack-traces",
+      ],
+      "agents/OpenStackAgent/docker-compose.logs.yml": [
+        "oneuptime-openstack-logs",
+      ],
+      "agents/StorageArrayAgent/docker-compose.yml": [
+        "oneuptime-storage-array-agent",
+        "powerstore-syslog",
+      ],
+      "agents/XcpNgAgent/docker-compose.yml": ["oneuptime-xcp-ng-agent"],
+    };
+    for (const [file, services] of Object.entries(collectorServicesOf)) {
       const compose = yaml.load(read(file));
-      const images = Object.values(compose.services)
-        .map((service) => {
-          return service.image;
-        })
-        .filter((image) => {
-          return /opentelemetry-collector-contrib/.test(image || "");
-        });
-      expect(images).toEqual([
-        `otel/opentelemetry-collector-contrib:${pinsIn("agents/DockerAgent/Dockerfile.tpl")[0]}`,
-      ]);
+      const collectors = Object.entries(compose.services).filter(
+        ([, service]) => {
+          return /opentelemetry-collector-contrib/.test(service.image || "");
+        },
+      );
+      expect({
+        file,
+        collectors: Object.fromEntries(
+          collectors.map(([name, service]) => {
+            return [name, service.image];
+          }),
+        ),
+      }).toEqual({
+        file,
+        collectors: Object.fromEntries(
+          services.map((name) => {
+            return [name, pinned];
+          }),
+        ),
+      });
     }
+  });
+
+  test("PowerStore's syslog receiver runs the Storage Array Agent's own collector image, through the alias", () => {
+    const text = read("agents/StorageArrayAgent/docker-compose.yml");
+    const compose = yaml.load(text);
+    expect(compose.services["powerstore-syslog"].image).toBe(
+      compose.services["oneuptime-storage-array-agent"].image,
+    );
+    // Written once: the agent anchors it and the syslog receiver aliases it.
+    expect(text.match(/opentelemetry-collector-contrib:/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /\n {4}image: &collector-image otel\/opentelemetry-collector-contrib:/,
+    );
+    expect(text).toMatch(/\n {2}powerstore-syslog:\n {4}image: \*collector-image\n/);
   });
 
   /*
@@ -2256,7 +2673,8 @@ describe("the OpenTelemetry collector pin", () => {
    * what tells OneUptime the agent's version: it must stamp exactly the pin
    * the compose file beside it runs, or the version sign on the resource's
    * page compares the wrong number. The Storage Array agent runs one of
-   * three configs (the kind of array decides which), so each stamps it.
+   * three configs (the kind of array decides which), so each stamps it. The
+   * XCP-ng agent's stamps it on every pool it reports.
    */
   test.each([
     ["ProxmoxAgent", "otel-collector-config.yaml"],
@@ -2269,6 +2687,7 @@ describe("the OpenTelemetry collector pin", () => {
     ["StorageArrayAgent", "otel-collector-config.yaml"],
     ["StorageArrayAgent", "otel-collector-config.flasharray-exporter.yaml"],
     ["StorageArrayAgent", "otel-collector-config.flashblade.yaml"],
+    ["XcpNgAgent", "otel-collector-config.yaml"],
   ])(
     "agents/%s/%s stamps the pin as oneuptime.agent.version",
     (agent, file) => {

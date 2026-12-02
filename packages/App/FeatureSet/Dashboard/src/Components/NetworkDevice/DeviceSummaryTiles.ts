@@ -1,6 +1,7 @@
 import {
   DEVICES_WITH_INTERFACES_DOWN_SELECTION,
   DEVICE_STATUS_FACET_KEY,
+  DOWN_DEVICES_FACET_SELECTION,
   DeviceStatusFacetValue,
 } from "./DeviceFacets";
 import { FacetTileSelection } from "../ResourceOwners/FacetTileSelection";
@@ -67,11 +68,7 @@ export const DEVICE_SUMMARY_TILES: Array<DeviceSummaryTile> = [
     caption:
       "The last poll (ping or SNMP), or the bound monitor, could not reach the device.",
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.devicesDown,
-    selection: {
-      facetKey: DEVICE_STATUS_FACET_KEY,
-      values: [DeviceStatusFacetValue.Down],
-      operator: "is",
-    },
+    selection: DOWN_DEVICES_FACET_SELECTION,
   },
   {
     key: "devices-pending",
@@ -80,7 +77,7 @@ export const DEVICE_SUMMARY_TILES: Array<DeviceSummaryTile> = [
     attentionClassName: "text-gray-500",
     allClearClassName: "text-gray-900",
     caption:
-      "No verdict yet — never polled, no probe assigned, or no monitor bound.",
+      "No verdict yet — never polled, no probe assigned, no monitor bound, or the bound monitor is turned off or archived.",
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.devicesPending,
     selection: {
       facetKey: DEVICE_STATUS_FACET_KEY,

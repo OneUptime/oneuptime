@@ -17,6 +17,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import { ESCALATION_RULE_SCHEDULE_INDEX } from "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -67,11 +68,38 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TableMetadata({
   tableName: "OnCallDutyPolicyEscalationRuleSchedule",
-  singularName: "Schedule's On-Call Duty Escalation Rule",
-  pluralName: "Schedule's On-Call Duty Escalation Rules",
+  singularName: "Escalation Rule Schedule",
+  pluralName: "Escalation Rule Schedules",
+  // Its names before #6817, which the API, the CLI and MCP keep.
+  apiSingularName: "Schedule's On-Call Duty Escalation Rule",
+  apiPluralName: "Schedule's On-Call Duty Escalation Rules",
   icon: IconProp.Calendar,
   tableDescription: "Add on-call schedules to your escalation rules.",
 })
+/*
+ * ONE ROW PER SCHEDULE ON A RULE, FOR EACH WAY THE RULE PAGES IT (#10411).
+ * A second row of the same schedule paging the same way told whoever is on
+ * call in it again that they were added, and taking either row out told
+ * them they were removed while the other still paged them
+ * (Types/OnCallDutyPolicy/EscalationRuleResponderOnce). Whoever is on call
+ * in a schedule and the next person in its rotation (pageNextInRotation)
+ * are two responders, so a rule may page both. The service refuses a second
+ * row in words that name the schedule and the rule; this index holds it for
+ * two adds at the same moment. Of the rows not deleted only. Built online
+ * (1809187100000-MakeEscalationRuleRespondersUnique).
+ */
+@Index(
+  ESCALATION_RULE_SCHEDULE_INDEX,
+  [
+    "onCallDutyPolicyEscalationRuleId",
+    "onCallDutyPolicyScheduleId",
+    "pageNextInRotation",
+  ],
+  {
+    unique: true,
+    where: '"deletedAt" IS NULL',
+  },
+)
 export default class OnCallDutyPolicyEscalationRuleSchedule extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -255,9 +283,8 @@ export default class OnCallDutyPolicyEscalationRuleSchedule extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On Call Policy Schedule",
-    description:
-      "Relation to On Call Policy Schedule who is in this escalation rule.",
+    title: "On-Call Schedule",
+    description: "Relation to On-Call Schedule who is in this escalation rule.",
   })
   @ManyToOne(
     () => {
@@ -296,7 +323,7 @@ export default class OnCallDutyPolicyEscalationRuleSchedule extends BaseModel {
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
-    title: "On Call Duty Policy Schedule ID",
+    title: "On-Call Schedule ID",
     description:
       "ID of the on-call schedule the escalation rule pages: whoever is on call in it",
   })
@@ -507,50 +534,4 @@ export default class OnCallDutyPolicyEscalationRuleSchedule extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

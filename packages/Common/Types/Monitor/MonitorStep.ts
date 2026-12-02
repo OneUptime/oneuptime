@@ -7,8 +7,10 @@ import BadDataException from "../Exception/BadDataException";
 import IP from "../IP/IP";
 import { JSONObject, ObjectType } from "../JSON";
 import JSONFunctions from "../JSONFunctions";
+import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
 import Port from "../Port";
+import { Translator } from "../Translator";
 import MonitorCriteria from "./MonitorCriteria";
 import MonitorStepLogMonitor, {
   MonitorStepLogMonitorUtil,
@@ -20,6 +22,7 @@ import MonitorStepLlmMonitor, {
   MonitorStepLlmMonitorUtil,
 } from "./MonitorStepLlmMonitor";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
+import { isFleetScopedInfrastructureStepData } from "./FleetMonitorScope";
 import BrowserType from "./SyntheticMonitors//BrowserType";
 import ScreenSizeType from "./SyntheticMonitors/ScreenSizeType";
 import { FindOperator } from "typeorm";
@@ -52,6 +55,7 @@ import MonitorStepTraceMonitor, {
 import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "./MonitorStepMetricMonitor";
+import MonitorStepRollingTime from "./MonitorStepRollingTime";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "./MonitorStepExceptionMonitor";
@@ -116,6 +120,9 @@ import MonitorStepCephMonitor, {
 import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "./MonitorStepStorageArrayMonitor";
+import MonitorStepXcpNgMonitor, {
+  MonitorStepXcpNgMonitorUtil,
+} from "./MonitorStepXcpNgMonitor";
 import MonitorStepIoTMonitor, {
   MonitorStepIoTMonitorUtil,
 } from "./MonitorStepIoTMonitor";
@@ -126,6 +133,13 @@ import {
   getSecurityWatchlistFiltersProblem,
   readSecurityWatchlistFilters,
 } from "../SecurityEvent/SecurityWatchlistFilter";
+import { TotpSecrets, readTotpSecrets } from "../../Utils/Totp/TotpParameters";
+import { readSecretValuesToHide } from "../../Utils/Monitor/MonitorSecretValuesToHide";
+import { getPromQLMonitorExpressionProblem } from "../../Utils/PromQL/PromQLMonitorExpression";
+import MonitorRequestBody from "../../Utils/Monitor/MonitorRequestBody";
+import MonitorRequestBodyFormat, {
+  MonitorRequestBodyFormatUtil,
+} from "./MonitorRequestBodyFormat";
 
 /*
  * Caps and defaults for per-step request timeout and retry settings.
@@ -174,6 +188,12 @@ export interface MonitorStepType {
   requestType: HTTPMethod;
   requestHeaders?: Dictionary<string> | undefined;
   requestBody?: string | undefined;
+  /*
+   * How the body is sent (#10736): JSON when unset - as every step saved
+   * before the format existed is - or text, sent exactly as written
+   * (MonitorRequestBodyFormat).
+   */
+  requestBodyFormat?: MonitorRequestBodyFormat | undefined;
 
   // this is used for API and Website monitor
   doNotFollowRedirects?: boolean | undefined;
@@ -284,6 +304,9 @@ export interface MonitorStepType {
   // VMware monitor
   vmwareMonitor?: MonitorStepVMwareMonitor | undefined;
 
+  // XCP-ng monitor
+  xcpNgMonitor?: MonitorStepXcpNgMonitor | undefined;
+
   // Docker Swarm monitor
   dockerSwarmMonitor?: MonitorStepDockerSwarmMonitor | undefined;
 
@@ -298,7 +321,53 @@ export interface MonitorStepType {
 
   // Probe Status monitor: the probes it watches.
   probeStatusMonitor?: MonitorStepProbeStatusMonitor | undefined;
+
+  /*
+   * The one-time code (TOTP) monitor secrets this step references, by
+   * name, as the server hands the step to a probe (issue #9703): what the
+   * probe makes each {{monitorSecrets.NAME}} code from at the moment the
+   * check uses it (Common/Utils/Monitor/MonitorSecretTotp). Never set by
+   * users and never stored: a write to the database leaves it out
+   * (MonitorStep.toDatabaseJSON).
+   */
+  totpSecrets?: TotpSecrets | undefined;
+
+  /*
+   * The values of the Text monitor secrets the server filled into this
+   * step, as it hands the step to a probe (issue #10875): what the probe
+   * hides in every line it logs while it runs the step
+   * (Common/Utils/Monitor/MonitorSecretValuesToHide). Never set by users,
+   * never stored (MonitorStep.toDatabaseJSON), and handed only to a probe
+   * that declares it hides them (ProbeCapability.HideSecretValuesInLogs).
+   */
+  secretValuesToHide?: Array<string> | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so Website probes still know whether a
+   * GET check can safely use HEAD. Never set by users or stored in Postgres.
+   */
+  useHeadRequest?: boolean | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so DNS probes only fork `dig +dnssec`
+   * when a DNSSEC criterion actually inspects it. Never stored in Postgres.
+   */
+  checkDnssec?: boolean | undefined;
 }
+
+/*
+ * What a step carries only on its way to a probe, filled in by the server
+ * as it hands the step over: never written to the database
+ * (MonitorStep.toDatabaseJSON).
+ */
+const PROBE_ONLY_FIELDS: ReadonlyArray<string> = [
+  "totpSecrets",
+  "secretValuesToHide",
+  "useHeadRequest",
+  "checkDnssec",
+];
 
 export default class MonitorStep extends DatabaseProperty {
   public data: MonitorStepType | undefined = undefined;
@@ -319,6 +388,7 @@ export default class MonitorStep extends DatabaseProperty {
       requestType: HTTPMethod.GET,
       requestHeaders: undefined,
       requestBody: undefined,
+      requestBodyFormat: undefined,
       customCode: undefined,
       screenSizeTypes: undefined,
       browserTypes: undefined,
@@ -347,6 +417,7 @@ export default class MonitorStep extends DatabaseProperty {
       proxmoxMonitor: undefined,
       openstackMonitor: undefined,
       vmwareMonitor: undefined,
+      xcpNgMonitor: undefined,
       dockerSwarmMonitor: undefined,
       cephMonitor: undefined,
       storageArrayMonitor: undefined,
@@ -364,6 +435,8 @@ export default class MonitorStep extends DatabaseProperty {
     defaultAlertSeverityId: ObjectID;
     // See MonitorCriteria.getDefaultMonitorCriteria.
     warningAlertSeverityId?: ObjectID | undefined;
+    // The reader's: see MonitorCriteria.getDefaultMonitorCriteria.
+    translator?: Translator | undefined;
   }): MonitorStep {
     const monitorStep: MonitorStep = new MonitorStep();
 
@@ -380,6 +453,7 @@ export default class MonitorStep extends DatabaseProperty {
       requestType: HTTPMethod.GET,
       requestHeaders: undefined,
       requestBody: undefined,
+      requestBodyFormat: undefined,
       customCode: undefined,
       /*
        * A new Synthetic monitor starts in Chromium at a desktop size, so
@@ -454,6 +528,7 @@ export default class MonitorStep extends DatabaseProperty {
       proxmoxMonitor: undefined,
       openstackMonitor: undefined,
       vmwareMonitor: undefined,
+      xcpNgMonitor: undefined,
       dockerSwarmMonitor: undefined,
       cephMonitor: undefined,
       storageArrayMonitor: undefined,
@@ -491,6 +566,16 @@ export default class MonitorStep extends DatabaseProperty {
       return undefined;
     }
 
+    /*
+     * A PromQL step is judged as its one expression (issue #7712), whatever
+     * builder queries it keeps from before.
+     */
+    if (MonitorStepMetricMonitorUtil.isPromQL(data.metricMonitor)) {
+      return MonitorStepMetricMonitorUtil.getEvaluatedViewConfig(
+        data.metricMonitor,
+      );
+    }
+
     return (
       data.metricMonitor?.metricViewConfig ||
       data.iotMonitor?.metricViewConfig ||
@@ -502,6 +587,7 @@ export default class MonitorStep extends DatabaseProperty {
       data.proxmoxMonitor?.metricViewConfig ||
       data.openstackMonitor?.metricViewConfig ||
       data.vmwareMonitor?.metricViewConfig ||
+      data.xcpNgMonitor?.metricViewConfig ||
       data.cephMonitor?.metricViewConfig ||
       data.storageArrayMonitor?.metricViewConfig
     );
@@ -526,6 +612,21 @@ export default class MonitorStep extends DatabaseProperty {
   ): Array<string> {
     return MonitorStep.getGroupByAttributeKeysFromQueryConfigs(
       MonitorStep.getMetricsViewConfig(monitorStep)?.queryConfigs || [],
+    );
+  }
+
+  /*
+   * Whether a metric-backed step is judged series by series, each opening
+   * its own incident or alert: a step grouped by attributes, or a PromQL
+   * step, every series of whose expression is its own (issue #7712).
+   * Answered from configuration only, as getGroupByAttributeKeys is.
+   */
+  public static isJudgedPerSeries(
+    monitorStep: MonitorStep | undefined,
+  ): boolean {
+    return (
+      MonitorStepMetricMonitorUtil.isPromQL(monitorStep?.data?.metricMonitor) ||
+      MonitorStep.getGroupByAttributeKeys(monitorStep).length > 0
     );
   }
 
@@ -579,6 +680,13 @@ export default class MonitorStep extends DatabaseProperty {
 
   public setRequestBody(requestBody: string): MonitorStep {
     this.data!.requestBody = requestBody;
+    return this;
+  }
+
+  public setRequestBodyFormat(
+    requestBodyFormat: MonitorRequestBodyFormat | undefined,
+  ): MonitorStep {
+    this.data!.requestBodyFormat = requestBodyFormat;
     return this;
   }
 
@@ -820,6 +928,11 @@ export default class MonitorStep extends DatabaseProperty {
     return this;
   }
 
+  public setXcpNgMonitor(xcpNgMonitor: MonitorStepXcpNgMonitor): MonitorStep {
+    this.data!.xcpNgMonitor = xcpNgMonitor;
+    return this;
+  }
+
   public setDockerSwarmMonitor(
     dockerSwarmMonitor: MonitorStepDockerSwarmMonitor,
   ): MonitorStep {
@@ -870,6 +983,7 @@ export default class MonitorStep extends DatabaseProperty {
         requestType: HTTPMethod.GET,
         requestHeaders: undefined,
         requestBody: undefined,
+        requestBodyFormat: undefined,
         customCode: undefined,
         screenSizeTypes: undefined,
         browserTypes: undefined,
@@ -887,6 +1001,7 @@ export default class MonitorStep extends DatabaseProperty {
         proxmoxMonitor: undefined,
         openstackMonitor: undefined,
         vmwareMonitor: undefined,
+        xcpNgMonitor: undefined,
         dockerSwarmMonitor: undefined,
         cephMonitor: undefined,
         storageArrayMonitor: undefined,
@@ -955,8 +1070,26 @@ export default class MonitorStep extends DatabaseProperty {
       }
     }
 
+    /*
+     * A Metrics step written in PromQL needs an expression that runs at
+     * each step of its window (issue #7712): one that does not parse, or
+     * is a range vector, would never be judged.
+     */
+    if (
+      monitorType === MonitorType.Metrics &&
+      MonitorStepMetricMonitorUtil.isPromQL(value.data.metricMonitor)
+    ) {
+      const promQLProblem: string | null = getPromQLMonitorExpressionProblem(
+        MonitorStepMetricMonitorUtil.getPromQLQuery(value.data.metricMonitor),
+      );
+
+      if (promQLProblem) {
+        return promQLProblem;
+      }
+    }
+
     if (!value.data.monitorCriteria) {
-      return "Monitor Criteria is required";
+      return "Criteria are required";
     }
 
     if (
@@ -973,6 +1106,23 @@ export default class MonitorStep extends DatabaseProperty {
 
     if (!value.data.requestType && monitorType === MonitorType.API) {
       return "Request Type is required";
+    }
+
+    /*
+     * An API monitor sends any JSON value as its body: an object, an array
+     * or a single value. One that is not JSON, whatever its placeholders
+     * hold, no check could send (MonitorRequestBody, #9737) - unless the
+     * step sends its body as text, as written (#10736).
+     */
+    const requestBodyError: string | null =
+      MonitorRequestBody.getUnreadableError({
+        monitorType: monitorType,
+        requestBody: value.data.requestBody,
+        requestBodyFormat: value.data.requestBodyFormat,
+      });
+
+    if (requestBodyError) {
+      return requestBodyError;
     }
 
     if (
@@ -1162,12 +1312,17 @@ export default class MonitorStep extends DatabaseProperty {
       }
     }
 
+    const isFleetScoped: boolean = isFleetScopedInfrastructureStepData(
+      value.data as unknown as Record<string, unknown>,
+      monitorType,
+    );
+
     if (monitorType === MonitorType.Kubernetes) {
       if (!value.data.kubernetesMonitor) {
         return "Kubernetes monitor configuration is required";
       }
 
-      if (!value.data.kubernetesMonitor.clusterIdentifier) {
+      if (!value.data.kubernetesMonitor.clusterIdentifier && !isFleetScoped) {
         return "Kubernetes cluster is required";
       }
     }
@@ -1177,7 +1332,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker monitor configuration is required";
       }
 
-      if (!value.data.dockerMonitor.hostIdentifier) {
+      if (!value.data.dockerMonitor.hostIdentifier && !isFleetScoped) {
         return "Docker host is required";
       }
     }
@@ -1187,7 +1342,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Host monitor configuration is required";
       }
 
-      if (!value.data.hostMonitor.hostIdentifier) {
+      if (!value.data.hostMonitor.hostIdentifier && !isFleetScoped) {
         return "Host is required";
       }
     }
@@ -1197,7 +1352,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Podman monitor configuration is required";
       }
 
-      if (!value.data.podmanMonitor.hostIdentifier) {
+      if (!value.data.podmanMonitor.hostIdentifier && !isFleetScoped) {
         return "Podman host is required";
       }
     }
@@ -1207,7 +1362,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Proxmox monitor configuration is required";
       }
 
-      if (!value.data.proxmoxMonitor.clusterIdentifier) {
+      if (!value.data.proxmoxMonitor.clusterIdentifier && !isFleetScoped) {
         return "Proxmox cluster is required";
       }
     }
@@ -1217,7 +1372,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "OpenStack monitor configuration is required";
       }
 
-      if (!value.data.openstackMonitor.cloudIdentifier) {
+      if (!value.data.openstackMonitor.cloudIdentifier && !isFleetScoped) {
         return "OpenStack cloud is required";
       }
     }
@@ -1227,8 +1382,18 @@ export default class MonitorStep extends DatabaseProperty {
         return "VMware monitor configuration is required";
       }
 
-      if (!value.data.vmwareMonitor.vcenterIdentifier) {
+      if (!value.data.vmwareMonitor.vcenterIdentifier && !isFleetScoped) {
         return "vCenter is required";
+      }
+    }
+
+    if (monitorType === MonitorType.XcpNg) {
+      if (!value.data.xcpNgMonitor) {
+        return "XCP-ng monitor configuration is required";
+      }
+
+      if (!value.data.xcpNgMonitor.poolIdentifier && !isFleetScoped) {
+        return "XCP-ng pool is required";
       }
     }
 
@@ -1237,7 +1402,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker Swarm monitor configuration is required";
       }
 
-      if (!value.data.dockerSwarmMonitor.clusterIdentifier) {
+      if (!value.data.dockerSwarmMonitor.clusterIdentifier && !isFleetScoped) {
         return "Docker Swarm cluster is required";
       }
     }
@@ -1247,7 +1412,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Ceph monitor configuration is required";
       }
 
-      if (!value.data.cephMonitor.clusterIdentifier) {
+      if (!value.data.cephMonitor.clusterIdentifier && !isFleetScoped) {
         return "Ceph cluster is required";
       }
     }
@@ -1257,7 +1422,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Storage array monitor configuration is required";
       }
 
-      if (!value.data.storageArrayMonitor.arrayIdentifier) {
+      if (!value.data.storageArrayMonitor.arrayIdentifier && !isFleetScoped) {
         return "Storage array is required";
       }
     }
@@ -1267,9 +1432,23 @@ export default class MonitorStep extends DatabaseProperty {
         return "IoT monitor configuration is required";
       }
 
-      if (!value.data.iotMonitor.fleetIdentifier) {
+      if (!value.data.iotMonitor.fleetIdentifier && !isFleetScoped) {
         return "IoT fleet is required";
       }
+    }
+
+    /*
+     * A rolling time that means none read a window of no length: every
+     * check found no data (MonitorStepRollingTime).
+     */
+    const rollingTimeError: string | null =
+      MonitorStepRollingTime.getUnreadableError({
+        monitorType: monitorType,
+        stepData: value.data,
+      });
+
+    if (rollingTimeError) {
+      return rollingTimeError;
     }
 
     /*
@@ -1333,6 +1512,7 @@ export default class MonitorStep extends DatabaseProperty {
           requestType: this.data.requestType,
           requestHeaders: this.data.requestHeaders || undefined,
           requestBody: this.data.requestBody,
+          requestBodyFormat: this.data.requestBodyFormat,
           customCode: this.data.customCode,
           screenSizeTypes: this.data.screenSizeTypes || undefined,
           browserTypes: this.data.browserTypes || undefined,
@@ -1427,6 +1607,9 @@ export default class MonitorStep extends DatabaseProperty {
           vmwareMonitor: this.data.vmwareMonitor
             ? MonitorStepVMwareMonitorUtil.toJSON(this.data.vmwareMonitor)
             : undefined,
+          xcpNgMonitor: this.data.xcpNgMonitor
+            ? MonitorStepXcpNgMonitorUtil.toJSON(this.data.xcpNgMonitor)
+            : undefined,
           dockerSwarmMonitor: this.data.dockerSwarmMonitor
             ? MonitorStepDockerSwarmMonitorUtil.toJSON(
                 this.data.dockerSwarmMonitor,
@@ -1448,11 +1631,72 @@ export default class MonitorStep extends DatabaseProperty {
                 this.data.probeStatusMonitor,
               )
             : undefined,
+          totpSecrets: MonitorStep.getTotpSecretsJSON(this.data.totpSecrets),
+          secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
+            this.data.secretValuesToHide,
+          ),
+          useHeadRequest:
+            typeof this.data.useHeadRequest === "boolean"
+              ? this.data.useHeadRequest
+              : undefined,
+          checkDnssec:
+            typeof this.data.checkDnssec === "boolean"
+              ? this.data.checkDnssec
+              : undefined,
         },
       });
     }
 
     return MonitorStep.getNewMonitorStepAsJSON();
+  }
+
+  // The step's TOTP secrets as they travel, or nothing when it has none.
+  private static getTotpSecretsJSON(
+    totpSecrets: unknown,
+  ): JSONObject | undefined {
+    const read: TotpSecrets = readTotpSecrets(totpSecrets);
+
+    return Object.keys(read).length > 0
+      ? (read as unknown as JSONObject)
+      : undefined;
+  }
+
+  // The secret values a step hides in a probe's log as they travel, or nothing.
+  private static getSecretValuesToHideJSON(
+    secretValuesToHide: unknown,
+  ): Array<string> | undefined {
+    const read: Array<string> = readSecretValuesToHide(secretValuesToHide);
+
+    return read.length > 0 ? read : undefined;
+  }
+
+  /*
+   * A step as it is written to the database: what toJSON writes, without
+   * what only ever travels to a probe (PROBE_ONLY_FIELDS) - the TOTP
+   * parameters the server hands it, which would put a seed into the
+   * monitor's own record, and the values of the Text secrets filled into
+   * it, which the probe hides in its log (#10875).
+   */
+  public static toDatabaseJSON(json: JSONObject): JSONObject {
+    const value: unknown = json["value"];
+
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !PROBE_ONLY_FIELDS.some((field: string): boolean => {
+        return Object.prototype.hasOwnProperty.call(value, field);
+      })
+    ) {
+      return json;
+    }
+
+    const stored: JSONObject = { ...(value as JSONObject) };
+
+    for (const field of PROBE_ONLY_FIELDS) {
+      delete stored[field];
+    }
+
+    return { ...json, value: stored };
   }
 
   public static override fromJSON(json: JSONObject): MonitorStep {
@@ -1542,7 +1786,19 @@ export default class MonitorStep extends DatabaseProperty {
       requestType: (json["requestType"] as HTTPMethod) || HTTPMethod.GET,
       requestHeaders:
         (json["requestHeaders"] as Dictionary<string>) || undefined,
-      requestBody: (json["requestBody"] as string) ?? undefined,
+      /*
+       * Text, as the probe sends it: a body an API client wrote as a JSON
+       * value is read as that value's JSON (MonitorRequestBody).
+       */
+      requestBody: MonitorRequestBody.readWritten(json["requestBody"]),
+      /*
+       * As written, when it names a format, so an API client or Terraform
+       * reads back what it sent; none, which is JSON, otherwise - as every
+       * step saved before #10736 has.
+       */
+      requestBodyFormat: MonitorRequestBodyFormatUtil.readWritten(
+        json["requestBodyFormat"],
+      ),
       customCode: (json["customCode"] as string) ?? undefined,
       screenSizeTypes:
         (json["screenSizeTypes"] as Array<ScreenSizeType>) || undefined,
@@ -1646,38 +1902,64 @@ export default class MonitorStep extends DatabaseProperty {
       externalStatusPageMonitor: json["externalStatusPageMonitor"]
         ? (json["externalStatusPageMonitor"] as JSONObject)
         : undefined,
+      /*
+       * Each infrastructure type's settings with a rolling time written
+       * another way ("15 minutes") read as the one it means, like
+       * metricMonitor's (MonitorStepRollingTime).
+       */
       kubernetesMonitor: json["kubernetesMonitor"]
-        ? (json["kubernetesMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["kubernetesMonitor"] as JSONObject,
+          )
         : undefined,
       dockerMonitor: json["dockerMonitor"]
-        ? (json["dockerMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["dockerMonitor"] as JSONObject,
+          )
         : undefined,
       hostMonitor: json["hostMonitor"]
-        ? (json["hostMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(json["hostMonitor"] as JSONObject)
         : undefined,
       podmanMonitor: json["podmanMonitor"]
-        ? (json["podmanMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["podmanMonitor"] as JSONObject,
+          )
         : undefined,
       proxmoxMonitor: json["proxmoxMonitor"]
-        ? (json["proxmoxMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["proxmoxMonitor"] as JSONObject,
+          )
         : undefined,
       openstackMonitor: json["openstackMonitor"]
-        ? (json["openstackMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["openstackMonitor"] as JSONObject,
+          )
         : undefined,
       vmwareMonitor: json["vmwareMonitor"]
-        ? (json["vmwareMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["vmwareMonitor"] as JSONObject,
+          )
+        : undefined,
+      xcpNgMonitor: json["xcpNgMonitor"]
+        ? MonitorStepRollingTime.readSettings(
+            json["xcpNgMonitor"] as JSONObject,
+          )
         : undefined,
       dockerSwarmMonitor: json["dockerSwarmMonitor"]
-        ? (json["dockerSwarmMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["dockerSwarmMonitor"] as JSONObject,
+          )
         : undefined,
       cephMonitor: json["cephMonitor"]
-        ? (json["cephMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(json["cephMonitor"] as JSONObject)
         : undefined,
       storageArrayMonitor: json["storageArrayMonitor"]
-        ? (json["storageArrayMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(
+            json["storageArrayMonitor"] as JSONObject,
+          )
         : undefined,
       iotMonitor: json["iotMonitor"]
-        ? (json["iotMonitor"] as JSONObject)
+        ? MonitorStepRollingTime.readSettings(json["iotMonitor"] as JSONObject)
         : undefined,
       /*
        * Normalized on the way in: each probe once, and nothing that is not
@@ -1690,6 +1972,18 @@ export default class MonitorStep extends DatabaseProperty {
             ),
           )
         : undefined,
+      totpSecrets: MonitorStep.getTotpSecretsJSON(json["totpSecrets"]),
+      secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
+        json["secretValuesToHide"],
+      ),
+      useHeadRequest:
+        typeof json["useHeadRequest"] === "boolean"
+          ? json["useHeadRequest"]
+          : undefined,
+      checkDnssec:
+        typeof json["checkDnssec"] === "boolean"
+          ? json["checkDnssec"]
+          : undefined,
     }) as any;
 
     return monitorStep;
@@ -1703,7 +1997,7 @@ export default class MonitorStep extends DatabaseProperty {
     value: MonitorStep | FindOperator<MonitorStep>,
   ): JSONObject | null {
     if (value && value instanceof MonitorStep) {
-      return (value as MonitorStep).toJSON();
+      return MonitorStep.toDatabaseJSON((value as MonitorStep).toJSON());
     } else if (value) {
       return JSONFunctions.serialize(value as any);
     }
@@ -1725,3 +2019,11 @@ export default class MonitorStep extends DatabaseProperty {
     return JSON.stringify(this.toJSON());
   }
 }
+
+/*
+ * JSON naming a step reads back as one wherever this module is loaded: it
+ * joins SerializableObjectDictionary here rather than being imported by it,
+ * so a page that never reads a monitor does not download every monitor type
+ * (JoinedSerializableObjects).
+ */
+joinSerializableObjectDictionary(ObjectType.MonitorStep, MonitorStep);

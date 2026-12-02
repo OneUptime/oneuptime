@@ -24,6 +24,7 @@ import IncidentService from "./IncidentService";
 import IncidentStateService from "./IncidentStateService";
 import ProjectService from "./ProjectService";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import type { OwnersAdded } from "../Utils/Rules/OwnerRuleAssignment";
 import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
 import AlertStateChangeAuthorization from "../Utils/Alert/AlertStateChangeAuthorization";
@@ -57,6 +58,7 @@ import {
   INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY,
   INCIDENT_ALERT_ALREADY_LINKED_MESSAGE,
   INCIDENT_ALERT_IDS_TO_LINK_KEY,
+  INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
   MAX_ALERTS_PER_INCIDENT_LINK_ACTION,
 } from "../../Types/Incident/IncidentAlertLink";
 import ObjectID from "../../Types/ObjectID";
@@ -995,9 +997,12 @@ export class Service extends ProjectReferencesService<Model> {
    * posted to its Slack / Microsoft Teams channels. The links themselves are
    * written without incident-side entries (INCIDENT_ALERT_DECLARED_WITH_
    * INCIDENT_KEY), so the incident's channels get one message instead of one
-   * per alert. IncidentService calls this from its create chain once the
-   * "Incident Created" entry is out, which is also when the incident's own
-   * channels exist. Nothing is written when none of the alerts can be found.
+   * per alert. IncidentService calls this first thing in its create chain,
+   * filed (postedAt) ahead of "Incident Created": declaring the incident
+   * from the alerts is what made it, so it is the first line of its feed
+   * (#10911). Its message waits for "Incident Created" and follows it in the
+   * incident's channels (WorkspaceCreatedMessageFirst). Nothing is written
+   * when none of the alerts can be found.
    */
   @CaptureSpan()
   public async createDeclaredFromAlertsFeedItem(data: {
@@ -1009,6 +1014,12 @@ export class Service extends ProjectReferencesService<Model> {
     apiKeyActor?: FeedApiKeyActor | undefined;
     // The alert incident rule that declared it, when one did, by name.
     declaredByRuleName?: string | undefined;
+    /*
+     * When the entry is filed: as the incident's feed starts, ahead of
+     * "Incident Created" - declaring the incident from the alerts is what
+     * made it (#10911). Now, when not given.
+     */
+    postedAt?: Date | undefined;
   }): Promise<void> {
     const markdown: string | null = await this.buildDeclaredFromAlertsMarkdown({
       projectId: data.projectId,
@@ -1028,6 +1039,7 @@ export class Service extends ProjectReferencesService<Model> {
       feedInfoInMarkdown: markdown,
       userId: data.actorUserId,
       apiKeyActor: data.apiKeyActor,
+      ...(data.postedAt ? { postedAt: data.postedAt } : {}),
       workspaceNotification: {
         sendWorkspaceNotification: true,
         leadWithAuthor: true,
@@ -1120,15 +1132,26 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * Declaring a PRIVATE incident from alerts: the people who work those
-   * alerts become its owners too. A private incident is visible only to its
-   * owners (and project admins), and a private alert only to its owners, so
-   * without this the owners of the private alert an incident was declared
-   * from - the only non-admins who could see that alert - could not see the
-   * incident. The declaring user is already made an owner by
-   * DatabaseService.autoOwnerOnCreate. Owners are added as root, without
-   * notifying them (they were notified about their alerts), and owners the
-   * incident already has are skipped.
+   * Declaring an incident from alerts: the people who work those alerts
+   * own the incident too (#10867, INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY).
+   * They are the people responsible for what it is about, and for a
+   * private incident - visible only to its owners and project admins - the
+   * only non-admins who could see the private alert it was declared from.
+   *
+   * Every user and team that owns one of the alerts is added, each once, as
+   * root: the declaration asked for it, as an owner rule asks for its
+   * owners, whoever declared it. The declaring user is already an owner
+   * (DatabaseService.autoOwnerOnCreate), and owners the incident already
+   * has are skipped. Not one who may not own the incident: a user who has
+   * left the project or never accepted its invitation, a team that is not
+   * one of its teams (OwnerRuleAssignment.createOwner).
+   *
+   * They are added as owners added at creation are - marked as told of it
+   * (notifyOwners false) - and before the incident's "Incident Created"
+   * notification is let go (IncidentService's create chain), so they hear
+   * of it once, from that notification, under the same notification rules
+   * as every other owner it starts with: no "added as an owner" notice on
+   * top of it. Resolves to the owners added (#9933).
    */
   @CaptureSpan()
   public async copyAlertOwnersToIncident(data: {
@@ -1188,7 +1211,7 @@ export class Service extends ProjectReferencesService<Model> {
       return { userIds, teamIds };
     }
 
-    await IncidentService.addOwners(
+    const added: OwnersAdded = await IncidentService.addOwners(
       data.projectId,
       data.incidentId,
       userIds,
@@ -1199,7 +1222,7 @@ export class Service extends ProjectReferencesService<Model> {
       },
     );
 
-    return { userIds, teamIds };
+    return { userIds: added.userIds, teamIds: added.teamIds };
   }
 
   /*
@@ -1430,6 +1453,36 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Reads miscDataProps[INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY] on an
+   * incident create: whether the owners of the alerts it is declared from
+   * become its owners (copyAlertOwnersToIncident). True for an incident
+   * declared from alerts unless the caller sent false - the dashboard does,
+   * once its Owners field holds them - and false for one declared from
+   * none. Refuses anything other than true or false, and true without
+   * alerts, before the incident number is taken.
+   */
+  public readCarryOverAlertOwnersForNewIncident(data: {
+    carryOverAlertOwners: unknown;
+    alertIds: Array<ObjectID>;
+  }): boolean {
+    const value: unknown = data.carryOverAlertOwners;
+
+    if (value !== undefined && value !== null && typeof value !== "boolean") {
+      throw new BadDataException(
+        `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} must be true or false.`,
+      );
+    }
+
+    if (value === true && data.alertIds.length === 0) {
+      throw new BadDataException(
+        `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} only applies when the incident is declared from alerts: send the alert ids in ${INCIDENT_ALERT_IDS_TO_LINK_KEY}.`,
+      );
+    }
+
+    return data.alertIds.length > 0 && value !== false;
+  }
+
+  /*
    * Reads miscDataProps[INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY] on an
    * incident create: whether to acknowledge the alerts the incident is
    * declared from once they are linked, and which. Null when not asked to
@@ -1570,7 +1623,7 @@ export class Service extends ProjectReferencesService<Model> {
           error instanceof BadDataException
         ) {
           throw new BadDataException(
-            "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a project admin for permission.",
+            "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a Project Admin for permission.",
           );
         }
 

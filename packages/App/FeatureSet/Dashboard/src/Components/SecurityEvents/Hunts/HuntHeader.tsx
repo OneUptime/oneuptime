@@ -17,6 +17,9 @@ import {
   SEARCH_CHANGED,
   SHOW_THEM,
 } from "./HuntsCopy";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   HuntRecipients,
   HuntSearchLine,
@@ -62,6 +65,8 @@ import PermissionGate, {
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   hunt: SecurityHunt;
@@ -195,7 +200,7 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
             <React.Fragment key={link.key || index}>
               {index > 0 ? (
                 <span aria-hidden="true" className="text-gray-400">
-                  ·
+                  <InlineSeparator markOnly />
                 </span>
               ) : (
                 <></>
@@ -228,6 +233,8 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
     icon: IconProp.Edit,
     isDisabled: !updateGate.isAllowed,
     tooltip: updateGate.isAllowed ? undefined : updateGate.disabledReason,
+    // The permission check words its reason in the reader's language.
+    isTooltipTranslated: true,
     dataTestId: HUNTS_TEST_IDS.edit,
     onClick: props.onEdit,
   };
@@ -249,9 +256,14 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
         !updateGate.isAllowed ||
         props.isSaving ||
         Boolean(props.saveDisabledReason),
+      /*
+       * In the reader's words, both of them: the permission check words its
+       * reason, and why there is nothing to save is looked up here.
+       */
       tooltip: updateGate.isAllowed
-        ? props.saveDisabledReason
+        ? translator.translateText(props.saveDisabledReason)
         : updateGate.disabledReason,
+      isTooltipTranslated: true,
       dataTestId: HUNTS_TEST_IDS.saveChanges,
       onClick: props.onSaveChanges,
     },
@@ -267,27 +279,17 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
       <div className="px-4 py-4 sm:px-5">
         <div className={SECURITY_CASE_HEADER_TOP_ROW_CLASS_NAME}>
           <div className={SECURITY_CASE_HEADER_CHIPS_CLASS_NAME}>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700">
-              <Icon
-                icon={IconProp.ViewfinderCircle}
-                className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
-              />
-              {translator.translateText(HUNT_SINGULAR) || HUNT_SINGULAR}
-            </span>
-            <span
-              className={
-                isScheduled
-                  ? "inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700"
-                  : "inline-flex items-center gap-1 rounded-md bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-500 ring-1 ring-inset ring-gray-200"
-              }
-            >
-              {isScheduled ? (
-                <Icon icon={IconProp.Clock} className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <></>
-              )}
-              {translator.translateText(scheduleLabel) || scheduleLabel}
-            </span>
+            <Pill
+              text={HUNT_SINGULAR}
+              tone={PillTone.Neutral}
+              icon={IconProp.ViewfinderCircle}
+            />
+            <Pill
+              text={scheduleLabel}
+              tone={isScheduled ? PillTone.Info : PillTone.Neutral}
+              icon={isScheduled ? IconProp.Clock : undefined}
+              isDotHidden={!isScheduled}
+            />
           </div>
 
           {/* Before the actions, as it is read; drawn under them on a wide header. */}
@@ -308,7 +310,7 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
             </div>
             <div className={SECURITY_CASE_HEADER_MORE_PLACE_CLASS_NAME}>
               <MoreMenu
-                ariaLabel={translator.translateText(MORE_ACTIONS)}
+                ariaLabel={MORE_ACTIONS}
                 dataTestId={HUNTS_TEST_IDS.more}
                 elementToBeShownInsteadOfButton={
                   <Icon
@@ -331,6 +333,7 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
                         ? undefined
                         : deleteGate.disabledReason
                     }
+                    isTooltipTranslated={true}
                     dataTestId={HUNTS_TEST_IDS.delete}
                     onClick={props.onDelete}
                   />,
@@ -384,7 +387,7 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
                         aria-hidden="true"
                         className={HUNT_FACT_DOT_CLASS_NAME}
                       >
-                        ·
+                        <InlineSeparator markOnly />
                       </span>
                       <TranslatedSentence
                         template={NEXT_RUN}
@@ -476,12 +479,10 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
                 />
                 <p className="min-w-0">
                   <span className="text-red-700" role="alert">
-                    {translator.translateTemplate(LAST_RUN_FAILED, {
-                      error:
-                        translator.translateText(hunt.lastRunError || "") ||
-                        hunt.lastRunError ||
-                        "",
-                    })}
+                    <ErrorSentence
+                      template={LAST_RUN_FAILED}
+                      error={hunt.lastRunError}
+                    />
                   </span>
                   {runHistoryLink ? <> {runHistoryLink}</> : <></>}
                 </p>
@@ -490,6 +491,21 @@ const HuntHeader: FunctionComponent<ComponentProps> = (
               <></>
             )}
           </div>
+        ) : (
+          <></>
+        )}
+
+        {/*
+         * The hunt's line - its ID, who saved it and who last changed it
+         * (#10461) - under what it says, and above the notice of a changed
+         * search, which stays right over the search bar it was made in.
+         */}
+        {hunt.id ? (
+          <RecordActivityLine
+            modelType={SecurityHunt}
+            recordId={hunt.id}
+            className="mt-3 border-t border-gray-100 pt-3"
+          />
         ) : (
           <></>
         )}

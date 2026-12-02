@@ -2,6 +2,29 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
 import CallAndSmsGatewayCard from "./CallAndSmsGatewayCard";
+import CallVoiceCard from "./CallVoiceCard";
+import ProjectCallVoicesCard from "./ProjectCallVoicesCard";
+import UnverifiedAdminPhonePolicyCard, {
+  UNVERIFIED_ADMIN_PHONE_POLICY_COPY,
+} from "./UnverifiedAdminPhonePolicyCard";
+import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
+import { BILLING_ENABLED } from "Common/UI/Config";
+import ServerTwilioEnvironmentCard, {
+  ServerTwilioEnvironmentLoadingCard,
+  ServerTwilioEnvironmentUnusedAlert,
+  useServerTwilioEnvironment,
+  UseServerTwilioEnvironmentResult,
+} from "./ServerTwilioEnvironmentCard";
+import ServerTestCard, {
+  SERVER_TEST_CARD_COPY,
+} from "../../../Components/ServerSetup/ServerTestCard";
+import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import { ServerSetupCheckId } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  useServerSetupChecklist,
+  UseServerSetupChecklistResult,
+} from "Common/UI/Utils/ServerSetupChecklist";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -17,7 +40,7 @@ import { PHONE_NUMBER_LIST_EXAMPLE } from "Common/Types/CallAndSMS/TwilioPhoneNu
 import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 /*
@@ -65,34 +88,33 @@ const usedFor: (
 
 const Settings: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
-  return (
-    <Page
-      title={t("pages.settings.title")}
-      breadcrumbLinks={[
-        {
-          title: t("breadcrumbs.adminDashboard"),
-          to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
-        },
-        {
-          title: t("breadcrumbs.settings"),
-          to: RouteUtil.populateRouteParams(
-            RouteMap[PageMap.SETTINGS] as Route,
-          ),
-        },
-        {
-          title: t("breadcrumbs.callsAndSms"),
-          to: RouteUtil.populateRouteParams(
-            RouteMap[PageMap.SETTINGS_CALL_AND_SMS] as Route,
-          ),
-        },
-      ]}
-      sideMenu={<DashboardSideMenu />}
-    >
-      {/* What carries the server's SMS and calls: Twilio, or a gateway. */}
-      <CallAndSmsGatewayCard />
+  const [
+    allowUnverifiedAdminPhoneNotifications,
+    setAllowUnverifiedAdminPhoneNotifications,
+  ] = useState<boolean>(false);
+  // Where SMS and calls stand, for the test card, read again after a save.
+  const checklist: UseServerSetupChecklistResult = useServerSetupChecklist();
+  /*
+   * Whether the GLOBAL_TWILIO_ environment variables set the server's
+   * account (#7515): it is then shown in place of the saved one, read-only.
+   */
+  const twilioEnvironment: UseServerTwilioEnvironmentResult =
+    useServerTwilioEnvironment();
 
+  const onSettingsSaved: () => void = (): void => {
+    // Saving the settings starts SMS and calls again at "not tested yet".
+    void checklist.reload();
+  };
+
+  /*
+   * The account saved on this page: the one the server sends through
+   * unless the GLOBAL_TWILIO_ environment variables set one.
+   */
+  const getSavedAccountCard: () => ReactElement = (): ReactElement => {
+    return (
       <CardModelDetail
         name="Call and SMS Settings"
+        onSaveSuccess={onSettingsSaved}
         cardProps={{
           title: t("pages.settings.callSms.cardTitle"),
           description: t("pages.settings.callSms.cardDescription"),
@@ -210,6 +232,12 @@ const Settings: FunctionComponent = (): ReactElement => {
               "Every SMS goes out from one of these: the one in the recipient's country, or else the first.",
             // The list the error under the field gives: no one country's.
             placeholder: PHONE_NUMBER_LIST_EXAMPLE,
+            /*
+             * A list of numbers reads left to right in every language, its
+             * example with it: on a Persian or Arabic page the example's
+             * "+" went after its digits (#7180).
+             */
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<GlobalConfig>,
             ): string | null => {
@@ -232,6 +260,12 @@ const Settings: FunctionComponent = (): ReactElement => {
               "Numbers to send SMS from if yours can only make calls. Each SMS uses the one in the recipient's country, or the first.",
             // The list the error under the field gives: no one country's.
             placeholder: PHONE_NUMBER_LIST_EXAMPLE,
+            /*
+             * A list of numbers reads left to right in every language, its
+             * example with it: on a Persian or Arabic page the example's
+             * "+" went after its digits (#7180).
+             */
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<GlobalConfig>,
             ): string | null => {
@@ -255,6 +289,8 @@ const Settings: FunctionComponent = (): ReactElement => {
             description:
               "Numbers to use instead of the primary one when they match the recipient's country code.",
             placeholder: "+441234567890, +461234567890",
+            // A list of numbers reads left to right, as the ones above.
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<GlobalConfig>,
             ): string | null => {
@@ -297,6 +333,7 @@ const Settings: FunctionComponent = (): ReactElement => {
               },
               title: "Twilio Account SID",
               placeholder: t("common.none"),
+              isPlaceholderTranslated: true,
             },
             {
               field: {
@@ -305,6 +342,7 @@ const Settings: FunctionComponent = (): ReactElement => {
               title: "Twilio Primary Phone Number",
               fieldType: FieldType.Phone,
               placeholder: t("common.none"),
+              isPlaceholderTranslated: true,
               // An account used for SMS only makes no calls, from any number.
               showIf: (item: GlobalConfig): boolean => {
                 return TwilioConfigUses.makesCalls(item.twilioUsedFor);
@@ -315,9 +353,14 @@ const Settings: FunctionComponent = (): ReactElement => {
                 twilioSmsPhoneNumbers: true,
               },
               title: "Twilio SMS Phone Numbers",
-              fieldType: FieldType.LongText,
+              /*
+               * Each number of the list read +447700900123 in every
+               * language, separated the reader's way (Detail's Phone).
+               */
+              fieldType: FieldType.Phone,
               // Without them, SMS go out from the numbers calls do.
               placeholder: t("pages.settings.callSms.smsSameAsCalls"),
+              isPlaceholderTranslated: true,
               // An account used for calls only sends no SMS, from any number.
               showIf: (item: GlobalConfig): boolean => {
                 return TwilioConfigUses.sendsSms(item.twilioUsedFor);
@@ -328,8 +371,9 @@ const Settings: FunctionComponent = (): ReactElement => {
                 twilioSecondaryPhoneNumbers: true,
               },
               title: "Twilio Secondary Phone Numbers",
-              fieldType: FieldType.LongText,
+              fieldType: FieldType.Phone,
               placeholder: t("common.none"),
+              isPlaceholderTranslated: true,
               showIf: (item: GlobalConfig): boolean => {
                 return TwilioConfigUses.makesCalls(item.twilioUsedFor);
               },
@@ -338,6 +382,103 @@ const Settings: FunctionComponent = (): ReactElement => {
           modelId: ObjectID.getZeroObjectID(),
         }}
       />
+    );
+  };
+
+  return (
+    <Page
+      title={t("pages.settings.title")}
+      isTitleTranslated={true}
+      breadcrumbLinks={[
+        {
+          title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
+          to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
+        },
+        {
+          title: t("breadcrumbs.settings"),
+          isTitleTranslated: true,
+          to: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.SETTINGS] as Route,
+          ),
+        },
+        {
+          title: t("breadcrumbs.callsAndSms"),
+          isTitleTranslated: true,
+          to: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.SETTINGS_CALL_AND_SMS] as Route,
+          ),
+        },
+      ]}
+      sideMenu={<DashboardSideMenu />}
+    >
+      {/*
+       * Does it work? Where SMS and calls stand, and their test sends -
+       * through Twilio or the gateway, whichever the server sends through.
+       */}
+      <ServerTestCard
+        check={ServerSetupCheckId.SmsAndCalls}
+        title={t(SERVER_TEST_CARD_COPY.callAndSmsTitle)}
+        description={t(SERVER_TEST_CARD_COPY.callAndSmsDescription)}
+        channels={[ServerSendingChannel.SMS, ServerSendingChannel.Call]}
+        checklist={checklist}
+      />
+
+      {/* What carries the server's SMS and calls: Twilio, or a gateway. */}
+      <CallAndSmsGatewayCard onSaveSuccess={onSettingsSaved} />
+
+      {twilioEnvironment.isLoading ? (
+        <ServerTwilioEnvironmentLoadingCard />
+      ) : twilioEnvironment.answer?.isSetByEnvironment ? (
+        <ServerTwilioEnvironmentCard answer={twilioEnvironment.answer} />
+      ) : (
+        <>
+          <ServerTwilioEnvironmentUnusedAlert
+            answer={twilioEnvironment.answer}
+          />
+          {getSavedAccountCard()}
+        </>
+      )}
+
+      {/*
+       * The voice the account's calls speak with (#10948): chosen here
+       * however the account is set, by this page or by the environment -
+       * unless GLOBAL_TWILIO_CALL_VOICE sets the voice too (#11064).
+       */}
+      <CallVoiceCard
+        onSaveSuccess={onSettingsSaved}
+        environment={twilioEnvironment}
+      />
+
+      {/*
+       * Whether projects choose their own voice through this account
+       * (#11065): the owner's consent to pay for it - unless
+       * GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE gives it (#11462), when
+       * the switch is drawn locked. Not on OneUptime Cloud.
+       */}
+      <ProjectCallVoicesCard environment={twilioEnvironment} />
+
+      {!BILLING_ENABLED ? (
+        <AdvancedPageSection
+          dataTestId="call-sms-more-settings"
+          description="Optional self-hosted delivery policies for administrator-entered phone numbers."
+          items={[
+            foldedSectionItem(UNVERIFIED_ADMIN_PHONE_POLICY_COPY.cardTitle, {
+              isSet: allowUnverifiedAdminPhoneNotifications,
+              value: "On",
+              translateValue: true,
+            }),
+          ]}
+        >
+          <UnverifiedAdminPhonePolicyCard
+            onChange={(isOn: boolean): void => {
+              setAllowUnverifiedAdminPhoneNotifications(isOn);
+            }}
+          />
+        </AdvancedPageSection>
+      ) : (
+        <></>
+      )}
     </Page>
   );
 };

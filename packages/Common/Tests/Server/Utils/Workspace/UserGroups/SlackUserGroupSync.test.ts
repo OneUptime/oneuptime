@@ -223,6 +223,59 @@ describe("who an on-call user group holds", () => {
   });
 });
 
+/*
+ * Someone only invited can be in a schedule's rotation (#10412), and
+ * nothing of the project reaches them until they join: a group pings
+ * whoever is in it, and Slack would find them by their account's address.
+ */
+describe("someone only invited to the project is never in the group (#10616)", () => {
+  let ivy: WorldPerson;
+
+  beforeEach(() => {
+    ivy = world.addPerson("Ivy Hart", "ivy@acme.test");
+    ivy.isInvitedOnly = true;
+    world.slack.addUser({ id: "U0IVY", email: "ivy@acme.test", name: "ivy" });
+  });
+
+  test("REGRESSION: on call beside a member - Slack is not asked for her, and only the member is in", async () => {
+    world.handOff(secondary, ivy);
+    const row: WorldGroupRow = groupFor([primary, secondary]);
+
+    const state: WorkspaceUserGroupSyncState = await world.sync(row);
+
+    expect(paymentsOnCall.users).toEqual(["U0ANA"]);
+    expect(world.slack.calls("users.lookupByEmail")).toEqual([]);
+    expect(JSON.stringify(world.slack.requests)).not.toContain("ivy@acme.test");
+    // Not a person the group could not find: nobody a group may hold.
+    expect(state.leftOut).toEqual([]);
+  });
+
+  test("REGRESSION: the only one on call - the group holds nobody, and is turned off as for nobody on call", async () => {
+    const row: WorldGroupRow = groupFor([primary]);
+    await world.sync(row);
+
+    world.handOff(primary, ivy);
+    const state: WorkspaceUserGroupSyncState = await world.sync(row);
+
+    expect(world.slack.methods()).toContain("usergroups.disable");
+    expect(world.slack.calls("users.lookupByEmail")).toEqual([]);
+    expect(state.isTurnedOff).toBe(true);
+    expect(state.members).toEqual([]);
+  });
+
+  test("once she joins, she is in at the next look, as anyone on call", async () => {
+    world.handOff(primary, ivy);
+    const row: WorldGroupRow = groupFor([primary]);
+    await world.sync(row);
+
+    ivy.isInvitedOnly = false;
+    world.minutesPass(WORKSPACE_USER_GROUP_CHECK_EVERY_MINUTES + 1);
+    await world.sync(row);
+
+    expect(paymentsOnCall.users).toEqual(["U0IVY"]);
+  });
+});
+
 describe("whoever cannot be in the group is left out, and the card says why", () => {
   test("nobody Slack knows: left out, the others still in", async () => {
     world.slack.users.delete("U0BOB");
@@ -626,6 +679,36 @@ describe("when Slack refuses, the admin is told plainly, and OneUptime tries aga
 
     expect(paymentsOnCall.users).toEqual(["U0BOB"]);
     expect(world.state(row).problem).toBeNull();
+  });
+
+  /*
+   * Issue #8928: Retry-After is read as RFC 9110 writes it. A date is
+   * waited for (Number() read it as nothing), and no answer puts the next
+   * look more than an hour away (99999 seconds put it 28 hours away).
+   */
+  test("Slack's Retry-After as a date is waited for, and a huge one an hour at most", async () => {
+    const row: WorldGroupRow = groupFor([primary]);
+    await world.sync(row);
+    world.handOff(primary, bob);
+    jest.spyOn(Date, "now").mockReturnValue(Date.parse(START));
+    world.slack.rateLimitOnce.set(
+      "usergroups.users.update",
+      new Date(Date.parse(START) + 10 * 60 * 1000).toUTCString(),
+    );
+
+    await world.sync(row);
+
+    expect(world.groups.get(row.id.toString())!.nextSyncAt).toEqual(
+      new Date(Date.parse(START) + 10 * 60 * 1000),
+    );
+
+    world.slack.rateLimitOnce.set("usergroups.users.update", 99999);
+
+    await world.sync(row);
+
+    expect(world.groups.get(row.id.toString())!.nextSyncAt).toEqual(
+      new Date(Date.parse(START) + 60 * 60 * 1000),
+    );
   });
 
   test("Slack cannot be reached: tried again two minutes later", async () => {

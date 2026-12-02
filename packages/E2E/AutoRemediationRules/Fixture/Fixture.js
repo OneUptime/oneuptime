@@ -86,7 +86,7 @@
  *   - ruleContext=1   the saved rule "Fix database incidents" carries notes
  *                     for OneUptime AI, its AI context; none by default
  *   - lang=de         the Dashboard's German words (fa: Persian, right to
- *                     left)
+ *                     left; ru: Russian, loaded only when asked for)
  *   - theme=dark      dark mode (set before the bundle by server.js)
  *
  * What the page sends is recorded on window.__fixture: `creates` (each
@@ -138,8 +138,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000a1";
 const USER_ID = "30000000-0000-4000-8000-0000000000c1";
@@ -170,7 +170,7 @@ const hasHiddenRepository = params.get("hiddenRepository") === "1";
 const runbookCount = params.get("runbooks") === "0" ? 0 : 3;
 const hasMcpServers = params.get("mcpServers") !== "0";
 const role = params.get("role") === "viewer" ? "viewer" : "owner";
-const language = ["de", "fa"].includes(params.get("lang"))
+const language = ["de", "fa", "ru"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 const providerSet = ["project", "none", "denied"].includes(
@@ -867,7 +867,7 @@ ModelAPI.getList = async (options) => {
   // A plan without Code: the repositories are refused (402).
   if (name === "CodeRepository" && repositorySet === "denied") {
     throw new Error(
-      "Please upgrade your plan to Growth to access this feature.",
+      "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
     );
   }
 
@@ -1047,14 +1047,36 @@ API.get = async () => new HTTPResponse(200, {}, {});
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German, Persian and Russian are
+ * each a chunk of their own, loaded only by a page drawn in that language,
+ * as the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built
+ * as the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * A locale is some six megabytes of JSON, which every other page of the
+ * suite parsed while German and Persian were bundled into the entry
+ * (#8366). Russian's words are among the Dashboard's longest (a fix pill's
+ * "Спрашивает перед исправлением", #7111).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+  ru: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ru.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,

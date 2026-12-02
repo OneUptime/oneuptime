@@ -105,12 +105,15 @@ export const createTelemetryIngestionKey: CreateTelemetryIngestionKeyFunction =
     );
     await expect(page).toHaveURL(keyDetailUrlRegex, { timeout: 60000 });
 
-    // Reveal the secret key (HiddenText renders "Click to reveal" first).
-    const revealTrigger: Locator = page.locator('[role="hidden-text"]');
+    /*
+     * Reveal the secret key: HiddenText draws a "Click to reveal" button
+     * first, and the secret once it is pressed, each with a test id (#7964).
+     */
+    const revealTrigger: Locator = page.getByTestId("hidden-text-reveal");
     await revealTrigger.first().waitFor({ state: "visible", timeout: 60000 });
     await revealTrigger.first().click();
 
-    const revealed: Locator = page.locator('[role="revealed-text"]');
+    const revealed: Locator = page.getByTestId("hidden-text-value");
     await revealed.first().waitFor({ state: "visible", timeout: 30000 });
 
     const secretKey: string = (await revealed.first().innerText()).trim();
@@ -649,6 +652,11 @@ export const postOtlpMetrics: PostOtlpMetricsFunction = async (data: {
  * telemetry dashboards do not always live-refresh, so poll by re-navigating to
  * the page until the expected text shows up. Generous timeout because CI runs
  * the whole stack on one box.
+ *
+ * `target`, when given, is the element the text must show up in: for a page
+ * that also keeps the text where it is hidden (the rows of a folded
+ * section), whose first match would be that hidden one and never turn
+ * visible. Without it, the first element with the text is waited for.
  */
 type WaitForTelemetryTextFunction = (data: {
   page: Page;
@@ -656,6 +664,7 @@ type WaitForTelemetryTextFunction = (data: {
   url: string;
   ready: Locator;
   text: string;
+  target?: Locator | undefined;
   timeoutMs?: number;
 }) => Promise<void>;
 
@@ -665,11 +674,14 @@ export const waitForTelemetryText: WaitForTelemetryTextFunction = async (data: {
   url: string;
   ready: Locator;
   text: string;
+  target?: Locator | undefined;
   timeoutMs?: number;
 }): Promise<void> => {
   const timeoutMs: number = data.timeoutMs ?? 180000;
   const deadline: number = Date.now() + timeoutMs;
-  const target: Locator = data.page.getByText(data.text).first();
+  const target: Locator = data.target
+    ? data.target.getByText(data.text).first()
+    : data.page.getByText(data.text).first();
 
   let lastError: Error | null = null;
   let attempt: number = 0;

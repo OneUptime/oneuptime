@@ -76,8 +76,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @CrudApiEndpoint(new Route("/onCallDutyPolicy-owner-user"))
 @TableMetadata({
   tableName: "OnCallDutyPolicyOwnerUser",
-  singularName: "OnCallDutyPolicy User Owner",
-  pluralName: "OnCallDutyPolicy User Owners",
+  singularName: "On-Call Policy User Owner",
+  pluralName: "On-Call Policy User Owners",
+  // Its names before #6817, which the API, the CLI and MCP keep.
+  apiSingularName: "OnCallDutyPolicy User Owner",
+  apiPluralName: "OnCallDutyPolicy User Owners",
   icon: IconProp.Signal,
   tableDescription: "Add users as owners to your on-call policies.",
 })
@@ -273,8 +276,7 @@ export default class OnCallDutyPolicyOwnerUser extends BaseModel {
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
     title: "OnCallDutyPolicy",
-    description:
-      "Relation to OnCallDutyPolicy Resource in which this object belongs",
+    description: "Relation to the on-call policy this object belongs to",
   })
   @ManyToOne(
     () => {
@@ -316,7 +318,7 @@ export default class OnCallDutyPolicyOwnerUser extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
-    title: "OnCallDutyPolicy ID",
+    title: "On-Call Policy ID",
     description: "ID of the on-call policy the user owns",
   })
   @Column({
@@ -402,70 +404,6 @@ export default class OnCallDutyPolicyOwnerUser extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyOwnerUser,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.OnCallAdmin,
-      Permission.OnCallMember,
-      Permission.OnCallViewer,
-      Permission.ReadOnCallDutyPolicyOwnerUser,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

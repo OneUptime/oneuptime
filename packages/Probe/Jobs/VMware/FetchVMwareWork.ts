@@ -4,6 +4,12 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ServerBusy from "../../Utils/ServerBusy";
 import VMwareCollector from "../../Utils/VMware/VMwareCollector";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -43,6 +49,9 @@ import zlib from "zlib";
 
 // How long one report upload may take: megabytes over a slow site link.
 export const REPORT_UPLOAD_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
+
+// The work the work request hands out, as a busy answer names it (ServerBusy).
+const VMWARE_WORK: string = "VMware collections";
 
 const runningCollections: Map<string, Promise<void>> = new Map();
 const runningTests: Set<string> = new Set();
@@ -98,6 +107,11 @@ export async function fetchVMwareWork(): Promise<VMwareProbeWorkResponse> {
 
   const empty: VMwareProbeWorkResponse = { collections: [], tests: [] };
 
+  // The server asked this probe to wait (ServerBusy): it asks later.
+  if (ServerBusy.isBackingOff(VMWARE_WORK)) {
+    return empty;
+  }
+
   try {
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
@@ -110,6 +124,16 @@ export async function fetchVMwareWork(): Promise<VMwareProbeWorkResponse> {
         headers: {},
         options: ProbeAPIRequest.getDefaultRequestOptions(url),
       });
+
+    /*
+     * Too busy to hand out work now (issue #8051): nothing was claimed, the
+     * vCenters and tests stay due, and this probe asks again once the
+     * server's Retry-After has passed. The collections running carry on.
+     */
+    if (ServerBusy.isBusyAnswer(result)) {
+      ServerBusy.note(VMWARE_WORK, result);
+      return empty;
+    }
 
     if (result instanceof HTTPErrorResponse) {
       logger.warn(
@@ -143,7 +167,10 @@ export async function fetchVMwareWork(): Promise<VMwareProbeWorkResponse> {
 
 /*
  * Posts a collection report, gzip-compressed: a large vCenter's metrics are
- * megabytes of JSON. Returns whether the server accepted it.
+ * megabytes of JSON. The probe's id and key travel in headers as well as in
+ * the body, so the server checks the key before it reads the report
+ * (ProbeAPIRequest.getProbeKeyHeaders). Returns whether the server accepted
+ * it.
  */
 export async function postCollectionReport(
   report: VMwareCollectionReport,
@@ -170,6 +197,7 @@ export async function postCollectionReport(
         headers: {
           "Content-Type": "application/json",
           "Content-Encoding": "gzip",
+          ...ProbeAPIRequest.getProbeKeyHeaders(),
         },
         options: {
           ...ProbeAPIRequest.getDefaultRequestOptions(url, {
@@ -398,8 +426,22 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:VMwareWork",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.VMware, {
+          hasLocalWork: runningCollections.size > 0 || runningTests.size > 0,
+        })
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.VMware);
+
       try {
         await runVMwareWorkTick();
       } catch (err) {

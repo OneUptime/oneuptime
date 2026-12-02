@@ -59,7 +59,7 @@ const REAL_TOOLS = [
 ];
 
 function realPathOf(tool) {
-  const result = spawnSync("bash", ["-c", `command -v ${tool}`], {
+  const result = spawnSync("bash", ["--norc", "-c", `command -v ${tool}`], {
     encoding: "utf8",
   });
 
@@ -378,6 +378,9 @@ describe("a server with everything installed", () => {
     ["  oneuptime.example.com  ", "oneuptime.example.com"],
     ["localhost", "localhost"],
     ["[2001:db8::5]", "[2001:db8::5]"],
+    ["[2001:db8::5]:8080", "[2001:db8::5]:8080"],
+    ["http://[2001:db8::5]:8080/", "[2001:db8::5]:8080"],
+    ["203.0.113.5:8080", "203.0.113.5:8080"],
   ])("an answer of %p is written as HOST=%s", (answer, host) => {
     const result = run({ answers: `${answer}\n` });
 
@@ -391,6 +394,58 @@ describe("a server with everything installed", () => {
     expect(result.status).toBe(1);
     expect(result.output).toContain(
       '"myserver!" is not an address people can open.',
+    );
+    expect(callsOf(result, "npm")).toEqual([]);
+  });
+
+  test("the question says an IPv6 address goes in brackets", () => {
+    const result = run({ answers: "\n" });
+
+    expect(result.output).toContain(
+      "A domain name (oneuptime.example.com) or this server's IP address, an IPv6 one in brackets ([2001:db8::1]).",
+    );
+  });
+
+  /*
+   * An IPv6 address without brackets never worked as HOST (#8022). The
+   * installer does not bracket it either: 2001:db8::5:8080 is an address of
+   * its own, and also 2001:db8::5 on port 8080.
+   */
+  test.each(["2001:db8::5", "::1", "2001:db8::5:8080", "fd00::7"])(
+    "an IPv6 answer of %p without brackets stops before anything starts, and says to bracket it",
+    (answer) => {
+      const result = run({ answers: `${answer}\n` });
+
+      expect(result.status).toBe(1);
+      expect(result.output).toContain(
+        `"${answer}" is an IPv6 address without brackets, which no browser can open. Run this again with it in brackets, such as ONEUPTIME_HOST=[${answer}], and any port after them, such as [2001:db8::1]:8080.`,
+      );
+      expect(hostIn(result.config)).toBe("HOST=localhost");
+      expect(callsOf(result, "npm")).toEqual([]);
+    },
+  );
+
+  test("ONEUPTIME_HOST without brackets stops the same way, without a question", () => {
+    const result = run(
+      { answers: "should-not-be-read\n" },
+      { ONEUPTIME_HOST: "2001:db8::5" },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.output).not.toContain("Which address");
+    expect(result.output).toContain(
+      '"2001:db8::5" is an IPv6 address without brackets',
+    );
+    expect(hostIn(result.config)).toBe("HOST=localhost");
+    expect(callsOf(result, "npm")).toEqual([]);
+  });
+
+  test("a name with two colons is no address: only an IPv6 address has two", () => {
+    const result = run({ answers: "oneuptime.example.com:8080:9090\n" });
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      '"oneuptime.example.com:8080:9090" is not an address people can open: only an IPv6 address has two colons, and it goes in brackets.',
     );
     expect(callsOf(result, "npm")).toEqual([]);
   });
@@ -622,7 +677,7 @@ describe("the script", () => {
     expect(result.status).toBe(0);
   });
 
-  test("fetches the release, never master, and leaves the secrets to npm start", () => {
+  test("fetches the release, never main, and leaves the secrets to npm start", () => {
     expect(source).toContain('BRANCH="${ONEUPTIME_BRANCH:-release}"');
     expect(source).toContain(
       'git clone --depth 1 --single-branch --branch "$BRANCH" "$REPOSITORY" "$INSTALL_DIR"',
@@ -642,5 +697,48 @@ describe("the script", () => {
     ).toContain(
       'export const InstallScriptPath: string = "/usr/src/app/Scripts/Install.sh";',
     );
+  });
+});
+
+describe("interactive HTTPS and product profile wizard (#11687)", () => {
+  test("multi-line answers configure built-in Let's Encrypt HTTPS, notification email, and monitoring-and-status-pages profile", () => {
+    const result = run({
+      answers: [
+        "oneuptime.mycompany.io",
+        "2",
+        "ops@mycompany.io",
+        "2",
+        "",
+      ].join("\n"),
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.config).toContain("HOST=oneuptime.mycompany.io\n");
+    expect(result.config).toContain("HTTP_PROTOCOL=https\n");
+    expect(result.config).toContain("PROVISION_SSL=true\n");
+    expect(result.config).toContain(
+      "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io\n",
+    );
+    expect(result.config).toContain(
+      "SERVER_PRODUCTS=monitoring-and-status-pages\n",
+    );
+  });
+
+  test("environment overrides ONEUPTIME_HTTPS_MODE and ONEUPTIME_PROFILE work non-interactively", () => {
+    const result = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "status.mycompany.io",
+        ONEUPTIME_HTTPS_MODE: "proxy",
+        ONEUPTIME_PROFILE: "incidents-and-on-call",
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.config).toContain("HOST=status.mycompany.io\n");
+    expect(result.config).toContain("HTTP_PROTOCOL=https\n");
+    expect(result.config).toContain("PROVISION_SSL=false\n");
+    expect(result.config).toContain("TRUSTED_PROXY_HOPS=2\n");
+    expect(result.config).toContain("SERVER_PRODUCTS=incident-response\n");
   });
 });

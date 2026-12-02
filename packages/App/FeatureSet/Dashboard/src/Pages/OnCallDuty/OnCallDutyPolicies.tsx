@@ -1,4 +1,16 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import {
+  ON_CALL_POLICIES_IMPORT_OFFER,
+  withToolImportOffer,
+} from "../../Components/ToolImport/ToolImportOffer";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import PageComponentProps from "../PageComponentProps";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -36,6 +48,22 @@ import useEveryNewEventRulesOffer, {
   EveryNewEventRulesOffer,
 } from "../../Components/OnCallPolicy/UseEveryNewEventRulesOffer";
 import { JSONObject } from "Common/Types/JSON";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import usePagedFirst, {
+  PagedFirstOfPolicies,
+} from "../../Components/OnCallPolicy/PagedFirst/UsePagedFirst";
+import PagedFirstCell, {
+  PAGED_FIRST_COLUMN_TITLE,
+  getPagedFirstExportText,
+} from "../../Components/OnCallPolicy/PagedFirst/PagedFirstCell";
+import useSharedNames, {
+  SharedNamesOfList,
+} from "../../Components/SharedName/UseSharedNames";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
 
 /*
  * Whether the user may add escalation rules, which "Who gets paged first?"
@@ -51,6 +79,12 @@ const canAddEscalationRules: () => boolean = (): boolean => {
 const OnCallDutyPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<OnCallDutyPolicy>({
+    modelType: OnCallDutyPolicy,
+    query: { isArchived: false },
+  });
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<OnCallDutyPolicy>({ modelType: OnCallDutyPolicy });
 
@@ -61,9 +95,31 @@ const OnCallDutyPage: FunctionComponent<
       resourceIdField: "onCallDutyPolicyId",
     });
 
+  /*
+   * A row's Delete and Archive, and the bulk ones, say what still uses
+   * the records first (#7435).
+   */
+  const usedBy: UsedByListActions<OnCallDutyPolicy> =
+    getUsedByListActions<OnCallDutyPolicy>(UsedByRecordKind.OnCallPolicy);
+
+  /*
+   * Policies that share a name with another policy (#9746): made before a
+   * policy's name was one policy's (#9742), they keep it, and every picker
+   * draws them alike. Marked beside their name, counted above the list with
+   * how to tell them apart, and each given Rename. The other may be
+   * archived: an archived policy keeps its name.
+   */
+  const sharedNames: SharedNamesOfList<OnCallDutyPolicy> =
+    useSharedNames<OnCallDutyPolicy>({
+      kind: SharedNameKind.OnCallPolicy,
+      modelType: OnCallDutyPolicy,
+    });
+
   // Archived policies leave this list; they are on the Archived page.
   const { archiveBulkActions, archiveRowActions } =
     useBulkArchiveActions<OnCallDutyPolicy>({
+      archiveConfirmDetails: usedBy.archiveConfirmDetails,
+      getArchiveConfirmationDetails: usedBy.getArchiveConfirmationDetails,
       modelType: OnCallDutyPolicy,
       singularName: ON_CALL_POLICY_ARCHIVE_COPY.singularName,
       pluralName: ON_CALL_POLICY_ARCHIVE_COPY.pluralName,
@@ -103,54 +159,92 @@ const OnCallDutyPage: FunctionComponent<
   });
 
   /*
-   * A project's first policy is offered "Page this policy for every new
-   * incident and alert" (UseEveryNewEventRulesOffer): the list's first page
-   * says whether there is a policy yet.
+   * "Page this policy for every new incident and alert" is offered on for a
+   * project's first policy and off for a later one (#7371,
+   * UseEveryNewEventRulesOffer): the list's first page says whether there is
+   * a policy yet.
    */
   const everyNewEventRules: EveryNewEventRulesOffer =
     useEveryNewEventRulesOffer();
 
   /*
+   * Who each policy pages first - its first escalation rule's schedules,
+   * teams and people, a schedule with who is on call in it now - read for
+   * each page the list shows (#9701, Components/OnCallPolicy/PagedFirst), so
+   * nobody opens every policy to find out.
+   */
+  const pagedFirst: PagedFirstOfPolicies = usePagedFirst();
+
+  /*
    * Name, who gets paged first, and the description and labels folded under
    * Advanced (OnCallPolicyCreateForm.ts). Built once, not on every render of
-   * the page.
+   * the page - and again only when the switch's start changes: on while the
+   * project could be on its first policy, off once it is known to be a
+   * later one.
    */
+  const everyNewEventRulesStartsOn: boolean = everyNewEventRules.startsOn();
+
   const createFormFields: Array<ModelField<OnCallDutyPolicy>> =
     useMemo((): Array<ModelField<OnCallDutyPolicy>> => {
       return getOnCallPolicyCreateFormFields({
         canAddEscalationRules: canAddEscalationRules,
         offerEveryNewEventRules: everyNewEventRules.isOffered,
+        everyNewEventRulesStartsOn: everyNewEventRulesStartsOn,
       });
-    }, []);
+    }, [everyNewEventRulesStartsOn]);
 
   return (
     <Fragment>
+      {/*
+       * Above the list while records share a name (#9746): how many, and
+       * how to tell them apart. Nothing otherwise.
+       */}
+      {sharedNames.note}
       <ModelTable<OnCallDutyPolicy>
         modelType={OnCallDutyPolicy}
+        refreshToggle={`${firstRun.refreshToken}-${sharedNames.refreshToken}`}
+        showCreateForm={firstRun.showCreateForm}
+        /*
+         * Search's Create On-Call Policy opens this list with ?create=1, and the table
+         * opens its create form from it (#7035).
+         */
+        opensCreateFormFromAddress={true}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
-        actionButtons={[...archiveRowActions]}
+        actionButtons={[sharedNames.renameAction, ...archiveRowActions]}
         enableJsonImportExport={true}
         id="on-call-duty-table"
         userPreferencesKey="on-call-duty-table"
         customFieldsModelType={OnCallDutyPolicyCustomField}
-        topContent={filterBar}
-        emptyState={facetEmptyState}
+        topContent={firstRun.getTopContent(filterBar)}
+        /*
+         * Beside the empty list's Create, a link to bring the policies over
+         * from PagerDuty, Opsgenie and the rest (ToolImportOffer).
+         */
+        emptyState={withToolImportOffer({
+          emptyState: firstRun.getEmptyState(facetEmptyState),
+          offer: ON_CALL_POLICIES_IMPORT_OFFER,
+          translator: translator,
+        })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery({ isArchived: false })}
         onFetchSuccess={(data: Array<OnCallDutyPolicy>) => {
           onResourcesFetched(data);
           everyNewEventRules.onPoliciesListed(data.length);
+          pagedFirst.onPoliciesFetched(data);
+          sharedNames.onListFetched();
         }}
         saveFilterProps={{
           tableId: "on-call-policies-table",
         }}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         name="On-Call > Policies"
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={true}
         bulkActions={{
           buttons: [
@@ -158,11 +252,13 @@ const OnCallDutyPage: FunctionComponent<
             ...ownerBulkActions,
             ...archiveBulkActions,
           ],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
         cardProps={{
-          title: "On-Call Duty Policies",
+          title: "On-Call Policies",
           description:
             "On-call policies decide who is notified when an incident or alert opens, and who is next if nobody acknowledges it.",
+          titleGlossaryTerm: GlossaryTerm.OnCallPolicy,
         }}
         videoLink={URL.fromString("https://youtu.be/HzhKmCryYdc")}
         formFields={createFormFields}
@@ -176,6 +272,7 @@ const OnCallDutyPage: FunctionComponent<
         onCreateSuccess={(
           item: OnCallDutyPolicy,
         ): Promise<OnCallDutyPolicy> => {
+          firstRun.onRecordCreated();
           /*
            * A new policy opens on its Escalation Rules: Level 1 is there when
            * someone was picked to be paged first, and adding the first rule
@@ -213,18 +310,39 @@ const OnCallDutyPage: FunctionComponent<
           },
         ]}
         columns={[
+          // The policy's name, marked when another policy shares it (#9746).
+          sharedNames.nameColumn,
+          /*
+           * Right after the name: who gets paged first is what the list is
+           * opened for, on a phone's card too. Drawn from the policy's id,
+           * so it does not sort (a column of several people would not), and
+           * exported as the names it shows.
+           */
           {
             field: {
-              name: true,
+              _id: true,
             },
-            title: "Name",
-            type: FieldType.Text,
+            title: PAGED_FIRST_COLUMN_TITLE,
+            type: FieldType.Element,
+            getExportValue: (item: OnCallDutyPolicy): string => {
+              return getPagedFirstExportText(
+                pagedFirst.getPagedFirst(item),
+                translator,
+              );
+            },
+            getElement: (item: OnCallDutyPolicy): ReactElement => {
+              return (
+                <PagedFirstCell
+                  pagedFirst={pagedFirst.getPagedFirst(item)}
+                  isLoading={pagedFirst.isLoading}
+                />
+              );
+            },
           },
           {
             field: {
               description: true,
             },
-            noValueMessage: "-",
             title: "Description",
             type: FieldType.LongText,
           },
@@ -260,8 +378,17 @@ const OnCallDutyPage: FunctionComponent<
           },
         ]}
       />
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.OnCall}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={firstRun.startButton}
+        />
+      )}
       {labelBulkActionModals}
       {ownerBulkActionModals}
+      {sharedNames.renameModal}
     </Fragment>
   );
 };

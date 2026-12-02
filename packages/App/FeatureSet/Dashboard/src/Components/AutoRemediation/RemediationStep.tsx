@@ -9,11 +9,6 @@ import AutoRemediationDecision from "Common/Models/DatabaseModels/AutoRemediatio
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import AutoRemediationVerificationStatus from "Common/Types/AutoRemediation/AutoRemediationVerificationStatus";
 import AutoRemediationSuggestionType from "Common/Types/AutoRemediation/AutoRemediationSuggestionType";
-import { isProjectRunbookPick } from "Common/Types/AutoRemediation/AutoRemediationFix";
-import {
-  describeRemediationRoundName,
-  parseClusterRoundNameSnapshot,
-} from "Common/Types/AutoRemediation/RemediationRoundName";
 import {
   AutoRemediationDecisionEntry,
   AutoRemediationDecisionReason,
@@ -22,7 +17,6 @@ import {
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import {
-  AiRemediationCommand,
   AiRemediationCommandPlan,
   AiRemediationCommandPlanUtil,
   AiRemediationPlanExecutionStatus,
@@ -35,7 +29,6 @@ import {
 } from "Common/Types/AutoRemediation/ExternalMcpToolCallPlan";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -53,14 +46,21 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import { usePrivateRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
+import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import {
   InvestigationCodeFixSuggestion,
   parseInvestigationCodeFixSuggestion,
 } from "Common/Utils/Suggestions/InvestigationCodeFixSuggestion";
 import SuggestionOffer from "Common/Utils/Suggestions/SuggestionOffer";
+import { getVerifiedFixRunbookOffer } from "Common/Utils/Suggestions/VerifiedFixRunbookSuggestion";
+import Runbook from "Common/Models/DatabaseModels/Runbook";
+import Link from "Common/UI/Components/Link/Link";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { useAiSwitchState } from "../../Utils/UseAiOffered";
 import AiCardStep from "../AI/AiCardStep";
 import InvestigationNotice, {
+  noticeDoneIcon,
   noticeFailedIcon,
 } from "../AI/InvestigationNotice";
 import { InvestigationStatusIndicator } from "../AI/InvestigationStatusBadge";
@@ -71,6 +71,10 @@ import useAiLaneSwitchStates, {
 import RemediationCodeFix from "./RemediationCodeFix";
 import RemediationTrackRecordLine from "./RemediationTrackRecordLine";
 import {
+  getRemediationFixActGate,
+  getRemediationFixWhoMayAct,
+} from "./RemediationFixActGate";
+import {
   parseRemediationTrackRecord,
   RemediationTrackRecord,
 } from "Common/Types/AutoRemediation/RemediationTrackRecord";
@@ -78,22 +82,50 @@ import RemediationFixFact, {
   RemediationFixFactVisual,
 } from "./RemediationFixFact";
 import {
+  getRemediationFixApprovals,
   getRemediationFixFailedCount,
   getRemediationFixStepKey,
   getRemediationFixSteps,
+  RemediationFixApprovals,
   RemediationFixStep,
   RemediationFixStepKind,
   sortRemediationFixesOldestFirst,
 } from "./RemediationFixSteps";
+import useTwoApprovalsRule from "./useTwoApprovalsRule";
+import useRemediationRounds, {
+  RemediationRounds,
+} from "./useRemediationRounds";
+import {
+  getCurrentRemediationRound,
+  isRemediationRoundUnfinished,
+  RemediationRoundView,
+} from "./RemediationRoundView";
+import {
+  RemediationRoundEvidence,
+  RemediationRoundLead,
+} from "./RemediationRoundDetails";
+import {
+  REMEDIATION_ROUND_TRY_AGAIN_PATH,
+  RemediationRoundTryAgainRefusal,
+} from "Common/Types/AutoRemediation/RemediationRound";
+import {
+  encodeRemediationApprovalStep,
+  getRiskierRemediationCommands,
+  isRiskierWhateverItChanges,
+  RemediationApprovalStepKind,
+} from "Common/Types/AutoRemediation/RemediationApprovals";
+import { getRemediationPlanFingerprint } from "Common/Types/AutoRemediation/RemediationPlanFingerprint";
+import UserUtil from "Common/UI/Utils/User";
 import RemediationFixStepList, {
   getRemediationFixStepDetailsId,
+  getRemediationFixStepTitleId,
 } from "./RemediationFixStepList";
+import AiRunTryAgainButton from "../AI/AiRunTryAgainButton";
 import {
   hasRemovedSshCommand,
   RemediationCommandPlanList,
   RemediationCommandRollbackList,
   RemediationCommandRunList,
-  RemediationFixReasoning,
   REMOVED_SSH_PLAN_NOTE,
 } from "./RemediationFixStepDetails";
 import {
@@ -108,6 +140,9 @@ import {
   REMEDIATION_TRY_AGAIN_BUTTON,
   REMEDIATION_TRY_AGAIN_FAILED,
   REMEDIATION_TRY_AGAIN_HINT,
+  REMEDIATION_ALREADY_APPROVED_FIRST_REFUSED,
+  REMEDIATION_ROUND_TRY_AGAIN_REFUSAL_KEYS,
+  REMEDIATION_TWO_APPROVALS_COPY,
 } from "./RemediationStepCopy";
 import {
   canOfferRemediationTryAgain,
@@ -121,6 +156,15 @@ import {
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RemediationDecisionList from "./RemediationDecisionList";
+import {
+  getRemediationFixSource,
+  getRemediationFixTitle,
+} from "./RemediationFixHeader";
+import {
+  describeRemediationStepSummary,
+  getRemediationStepSummary,
+  RemediationStepSummary,
+} from "./RemediationStepSummary";
 import McpToolCallList from "./McpToolCallList";
 import {
   getRemediationDecisionLines,
@@ -194,6 +238,31 @@ export interface RemediationStepCodeFix {
   investigationRunId: string | null;
 }
 
+// A round Try again started again: whose, and how many times so far.
+interface RoundTriedAgain {
+  suggestionId: string;
+  count: number;
+}
+
+// A press on a fix that has its answer: whose fix, which press, how many so far.
+interface ActionAnswered {
+  suggestionId: string;
+  action: RemediationSuggestionAction;
+  count: number;
+}
+
+/*
+ * The id of a fix's action button (Approve, Approve & Run, its dry run,
+ * Dismiss fix, Save as Runbook): where the keyboard goes back to when a
+ * press is answered and the button is still offered.
+ */
+export function getRemediationFixActionButtonId(
+  idPrefix: string,
+  action: RemediationSuggestionAction,
+): string {
+  return `${idPrefix}-${action}-button`;
+}
+
 /*
  * Where a fix stands, as the fact beside its title says it
  * (RemediationFixFact): a dot and its words, not a pill.
@@ -238,15 +307,40 @@ const UNAPPROVABLE_PLAN_VISUAL: RemediationFixFactVisual = {
   dot: "bg-gray-400",
 };
 
+/*
+ * A fix whose round stopped before it found one (issue #6436): it did not
+ * find that no fix is safe - it did not finish.
+ */
+const UNFINISHED_ROUND_VISUAL: RemediationFixFactVisual = {
+  label: translationKey("Did not finish"),
+  dot: "bg-rose-500",
+};
+
 function StatusFact({
   status,
   isCommandPlan,
   isUnapprovable,
+  isWaitingForSecondApproval,
+  isUnfinished,
 }: {
   status: AutoRemediationSuggestionStatus;
   isCommandPlan?: boolean | undefined;
   isUnapprovable?: boolean | undefined;
+  // A riskier fix whose first of two approvals is in (RemediationFixSteps).
+  isWaitingForSecondApproval?: boolean | undefined;
+  // Its round stopped before it found a fix (RemediationRoundView).
+  isUnfinished?: boolean | undefined;
 }): ReactElement {
+  if (isUnfinished) {
+    return (
+      <RemediationFixFact
+        visual={UNFINISHED_ROUND_VISUAL}
+        label={UNFINISHED_ROUND_VISUAL.label}
+        testId="remediation-fix-status"
+      />
+    );
+  }
+
   const visual: RemediationFixFactVisual = isUnapprovable
     ? UNAPPROVABLE_PLAN_VISUAL
     : STATUS_VISUAL[status] ||
@@ -258,7 +352,10 @@ function StatusFact({
       : isCommandPlan &&
           status === AutoRemediationSuggestionStatus.NoneApplicable
         ? translationKey("No safe fix found")
-        : visual.label;
+        : isWaitingForSecondApproval &&
+            status === AutoRemediationSuggestionStatus.Suggested
+          ? REMEDIATION_TWO_APPROVALS_COPY.waitingForSecondApproval
+          : visual.label;
   return (
     <RemediationFixFact
       visual={visual}
@@ -305,6 +402,14 @@ const FIX_FAILED_VISUAL: RemediationFixFactVisual = {
  * fixes it read "exactly what is shown" while every fix was folded to its
  * sentence and nothing was shown.
  */
+/*
+ * A verified fix saved as a runbook (#6801): the runbook, linked to its
+ * steps, where it is reviewed and turned on.
+ */
+export const VERIFIED_FIX_SAVED_AS_RUNBOOK: string = translationKey(
+  "This fix worked and is saved as the runbook {{runbook}}. It stays off until someone reviews its steps and turns it on.",
+);
+
 export const REMEDIATION_APPROVAL_NOTE: string = translationKey(
   "Approving runs exactly what is shown, under your name.",
 );
@@ -409,7 +514,47 @@ function VerificationFact({
 
 const POLL_INTERVAL_MS: number = 15 * 1000;
 
-export type RemediationSuggestionAction = "approve" | "dismiss" | "dry-run";
+// Who is reading the card, or "" when it cannot be told.
+function readReaderUserId(): string {
+  try {
+    return UserUtil.getUserId()?.toString() || "";
+  } catch {
+    return "";
+  }
+}
+
+/*
+ * A riskier fix that waits for approval - a command plan holding a riskier
+ * change, a fix through MCP servers, or one somebody approved first - for
+ * which the project's two-approvals rule is worth reading.
+ */
+function isRiskierFixWaiting(suggestion: AutoRemediationSuggestion): boolean {
+  if (suggestion.status !== AutoRemediationSuggestionStatus.Suggested) {
+    return false;
+  }
+
+  if (isRiskierWhateverItChanges(suggestion.suggestionType)) {
+    return true;
+  }
+
+  if (suggestion.suggestionType !== AutoRemediationSuggestionType.CommandPlan) {
+    return false;
+  }
+
+  return (
+    Boolean(suggestion.firstApprovedByUserId) ||
+    getRiskierRemediationCommands(
+      AiRemediationCommandPlanUtil.parse(suggestion.commandPlan || null),
+    ).length > 0
+  );
+}
+
+export type RemediationSuggestionAction =
+  | "approve"
+  | "dismiss"
+  | "dry-run"
+  // A verified fix written down as a runbook (VerifiedFixRunbookSave, #6801).
+  | "save-as-runbook";
 
 // The suggestion has left "waiting": someone approved it, or it ran unattended.
 function isAlreadyStarted(
@@ -455,6 +600,9 @@ export function getActionErrorTitle(
   if (action === "dry-run") {
     return CLOUD_DRY_RUN_COPY.dryRunActionError;
   }
+  if (action === "save-as-runbook") {
+    return translationKey("The fix was not saved as a runbook");
+  }
   /*
    * "fix", as Dismiss fix and every other line of the step say it - never
    * "suggestion", the model's name for it.
@@ -470,6 +618,27 @@ export function getActionErrorTitle(
     );
   }
   return translationKey("Could not save your action");
+}
+
+/*
+ * Whether a refused Approve is the person who gave a riskier fix its first
+ * approval pressing again (two people must approve it, and RemediationApproval
+ * refuses the same person's second press with ALREADY_APPROVED_FIRST_MESSAGE)
+ * - from a tab opened before their approval, or after they approved in a
+ * chat. Their approval stands and nothing went wrong, so the card says so
+ * in one calm line instead of a refusal (#6148's follow-up, UI review: the
+ * red headline and the server's sentence repeated the step above twice).
+ * Told apart by the server's own words, so a refusal for any other reason -
+ * the cluster's remediation turned off meanwhile - still reads as one.
+ */
+export function isAlreadyApprovedFirstRefusal(
+  action: RemediationSuggestionAction | null,
+  refusal: string,
+): boolean {
+  return (
+    action === "approve" &&
+    refusal.trim() === REMEDIATION_ALREADY_APPROVED_FIRST_REFUSED
+  );
 }
 
 // How each step status's tone is marked: with the investigation's marks.
@@ -509,6 +678,12 @@ const CODE_FIX_POLL_INTERVAL_MS: number = 15 * 1000;
 // What Try again's gate asks about: the record itself.
 const PRIVATE_RECORD_INCIDENT: Incident = new Incident();
 const PRIVATE_RECORD_ALERT: Alert = new Alert();
+/*
+ * What a fix's Approve, Dry run again and Dismiss start - a runbook
+ * execution, as the server asks it (RemediationApproval) - which on a
+ * private incident or alert only the teams that own it may (#8913).
+ */
+const PRIVATE_RECORD_FIX_RUN: RunbookExecution = new RunbookExecution();
 
 const RemediationStep: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -557,9 +732,58 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
    * step's title (useEffect below).
    */
   const [tryAgainAnswerCount, setTryAgainAnswerCount] = useState<number>(0);
+  // The last press on a fix that has its answer, for where the keyboard goes.
+  const [actionAnswered, setActionAnswered] = useState<ActionAnswered | null>(
+    null,
+  );
   const tryAgainButtonId: string = useId();
   // What each folded fix's Review and approve opens is named after this.
   const fixDetailsIdPrefix: string = useId();
+  /*
+   * On a private incident's or alert's page, what the reader holds on it
+   * for a fix's buttons (PrivateRecordScope): approving, dry-running or
+   * dismissing a fix for it is allowed only through a team of theirs that
+   * owns it (#8913), and is locked here saying why otherwise.
+   */
+  const fixPrivateRecordOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_FIX_RUN);
+  /*
+   * Whether the reader may approve a fix that waits, as the server asks
+   * (RemediationFixActGate): someone it certainly refuses reads that a
+   * fix needs approval - never their approval - on the pill and on the
+   * fix. Until the permission snapshot lands, theirs: the buttons stay.
+   */
+  const mayApproveFixes: boolean = !getRemediationFixWhoMayAct(
+    getRemediationFixActGate("approveOrDismiss", fixPrivateRecordOptions),
+  );
+  /*
+   * A riskier fix two people must approve (Project
+   * .requireTwoApprovalsForRiskierFixes): who is reading - the one who
+   * approved it first is told why approving again does nothing - and the
+   * project's rule, read only while a riskier fix waits, so the first
+   * approver's press says "Approve" rather than "Approve & Run".
+   */
+  const readerUserId: string = readReaderUserId();
+  /*
+   * Moved after every Approve, so the rule is read again with the fixes
+   * (useTwoApprovalsRule): the server read it as it is now.
+   */
+  const [twoApprovalsRuleReadCount, setTwoApprovalsRuleReadCount] =
+    useState<number>(0);
+  const isTwoApprovalsRuleOn: boolean | undefined = useTwoApprovalsRule(
+    suggestions.some((suggestion: AutoRemediationSuggestion): boolean => {
+      return isRiskierFixWaiting(suggestion);
+    }),
+    twoApprovalsRuleReadCount,
+  );
+  /*
+   * The fix whose Approve this reader just pressed turned out to be the
+   * first of two approvals: its button is gone and nothing ran, so a screen
+   * reader is told what happened (each fix's status line, below), as the
+   * steps show it on screen.
+   */
+  const [firstApprovalPressedId, setFirstApprovalPressedId] =
+    useState<string>("");
   const stepHeadingRef: React.RefObject<HTMLHeadingElement> =
     useRef<HTMLHeadingElement>(null);
   // The fix in the code the investigation recommends, once read.
@@ -671,7 +895,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               _id: true,
               status: true,
               ruleNameSnapshot: true,
-              // No rule: the project's own pick, named as it is (not "Rule: ...").
+              // No rule: the project's own pick, "From OneUptime AI".
               autoRemediationRuleId: true,
               runbookNameSnapshot: true,
               // How the proposed runbook went the last times it ran.
@@ -679,6 +903,12 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               rationaleMarkdown: true,
               runbookId: true,
               runbookExecutionId: true,
+              // The runbook a verified fix was saved as, when it was (#6801).
+              savedAsRunbookId: true,
+              savedAsRunbook: {
+                _id: true,
+                name: true,
+              },
               suggestionType: true,
               commandPlan: true,
               mcpToolCallPlan: true,
@@ -693,6 +923,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
                * dismissed it (RemediationFixSteps).
                */
               approvedAt: true,
+              approvedByUserId: true,
               approvedByUser: {
                 _id: true,
                 name: true,
@@ -700,6 +931,18 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               },
               // The card, Slack or Microsoft Teams: said beside who approved it.
               approvedFrom: true,
+              /*
+               * The first of two approvals, where a riskier fix needs two:
+               * who gave it, when and where.
+               */
+              firstApprovedAt: true,
+              firstApprovedByUserId: true,
+              firstApprovedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+              },
+              firstApprovedFrom: true,
               dismissedAt: true,
               dismissedByUser: {
                 _id: true,
@@ -708,6 +951,12 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               },
               verificationCompletedAt: true,
               verificationWindowMinutes: true,
+              /*
+               * The run that worked it out: the step reads its round
+               * (useRemediationRounds) - how it went, what it checked,
+               * why it found no fix.
+               */
+              aiRunId: true,
             },
             sort: {
               createdAt: SortOrder.Descending,
@@ -765,6 +1014,96 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
       // handled inside load
     });
   }, [load]);
+
+  /*
+   * How each fix's round went (issue #6436): read beside the fixes, again
+   * when one moves on, and while one is at work.
+   */
+  const remediationRounds: RemediationRounds = useRemediationRounds({
+    suggestions,
+    subjectKey: subjectIdString,
+  });
+  // The fix whose round a Try again last started again (see below).
+  const [roundTriedAgain, setRoundTriedAgain] =
+    useState<RoundTriedAgain | null>(null);
+
+  /*
+   * Try again on a fix whose round stopped before it found one (issue
+   * #6487): the round starts again with a new run (POST
+   * /auto-remediation/round-try-again). The fix is read again either way -
+   * a refusal may say it moved on - and a refusal is said in the reader's
+   * language, under the button.
+   */
+  const tryAgainRound: (
+    suggestion: AutoRemediationSuggestion,
+  ) => Promise<void> = async (
+    suggestion: AutoRemediationSuggestion,
+  ): Promise<void> => {
+    let refusal: string = "";
+
+    try {
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post<JSONObject>({
+          url: URL.fromString(
+            APP_API_URL.toString() + REMEDIATION_ROUND_TRY_AGAIN_PATH,
+          ),
+          data: { suggestionId: suggestion.id?.toString() || "" },
+          headers: ModelAPI.getCommonHeaders(),
+        });
+
+      if (response instanceof HTTPErrorResponse) {
+        throw response;
+      }
+    } catch (err) {
+      refusal =
+        API.getFriendlyMessage(err) ||
+        REMEDIATION_ROUND_TRY_AGAIN_REFUSAL_KEYS[
+          RemediationRoundTryAgainRefusal.NotStarted
+        ];
+    }
+
+    await load();
+
+    if (refusal) {
+      await remediationRounds.reloadRound(suggestion);
+      throw new Error(translator.translateText(refusal) as string);
+    }
+
+    setRoundTriedAgain((previous: RoundTriedAgain | null): RoundTriedAgain => {
+      return {
+        suggestionId: suggestion.id?.toString() || "",
+        count: (previous?.count || 0) + 1,
+      };
+    });
+  };
+
+  /*
+   * Once a round started again, the keyboard stays on its fix. The Try
+   * again that was pressed goes with the step that offered it - the step
+   * is "Working out a fix…" now - and the focus fell to the top of the
+   * page. It goes to that step's title, so the new line is read from
+   * there. A reader who has moved on meanwhile keeps their place.
+   */
+  useEffect(() => {
+    if (!roundTriedAgain) {
+      return;
+    }
+
+    const active: Element | null = document.activeElement;
+
+    if (active && active !== document.body) {
+      return;
+    }
+
+    document
+      .getElementById(
+        getRemediationFixStepTitleId(
+          `${fixDetailsIdPrefix}-${roundTriedAgain.suggestionId}`,
+          "plan",
+        ),
+      )
+      ?.focus();
+  }, [roundTriedAgain, fixDetailsIdPrefix]);
 
   /*
    * While the investigation runs, remediation waits for it. The moment it
@@ -934,13 +1273,41 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
   const performAction: (
     suggestion: AutoRemediationSuggestion,
     action: RemediationSuggestionAction,
+    options?: { isFirstOfTwoApprovals?: boolean | undefined },
   ) => Promise<void> = async (
     suggestion: AutoRemediationSuggestion,
     action: RemediationSuggestionAction,
+    options?: { isFirstOfTwoApprovals?: boolean | undefined },
   ): Promise<void> => {
     const suggestionId: string | undefined = suggestion.id?.toString();
     if (!suggestionId) {
       return;
+    }
+
+    /*
+     * An approval names what it approves (RemediationApproval): the
+     * fingerprint of the fix this card shows - a fix that changed since is
+     * not approved - and, where its press only records the first of two
+     * approvals ("Approve"), that it does: if someone else approved first
+     * meanwhile, or the rule was turned off, the press would run the fix,
+     * and the server does nothing instead. Every other press runs the fix
+     * or records a first approval, which the answer says.
+     */
+    const body: JSONObject = { suggestionId };
+
+    if (action === "approve") {
+      body["expectedPlanFingerprint"] = getRemediationPlanFingerprint({
+        suggestionType: suggestion.suggestionType,
+        commandPlan: suggestion.commandPlan || null,
+        mcpToolCallPlan: suggestion.mcpToolCallPlan || null,
+        runbookId: suggestion.runbookId || null,
+      });
+
+      if (options?.isFirstOfTwoApprovals) {
+        body["expectedApprovalStep"] = encodeRemediationApprovalStep({
+          kind: RemediationApprovalStepKind.First,
+        });
+      }
     }
 
     /*
@@ -956,6 +1323,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
     setActionError("");
     setFailedAction(null);
     setFailedSuggestionId("");
+    setFirstApprovalPressedId("");
     setBusySuggestionId(suggestionId);
     setBusyAction(action);
 
@@ -967,7 +1335,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
           url: URL.fromString(APP_API_URL.toString()).addRoute(
             `/auto-remediation/${action}`,
           ),
-          data: { suggestionId },
+          data: body,
           headers: ModelAPI.getCommonHeaders(),
         });
 
@@ -975,17 +1343,25 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         throw response;
       }
 
-      /*
-       * Approved: the fix's run step opens as it appears, so the reader who
-       * pressed Approve & Run watches its commands run and their output
-       * come in, without a second press.
-       */
       if (action === "approve") {
-        setExpandedIds((previous: Set<string>): Set<string> => {
-          const next: Set<string> = new Set<string>(previous);
-          next.add(getRemediationFixStepKey(suggestionId, "run"));
-          return next;
-        });
+        if (response.data?.["isWaitingForSecondApproval"] === true) {
+          /*
+           * The first of two approvals: recorded, and nothing runs until
+           * someone else approves it too (RemediationApproval).
+           */
+          setFirstApprovalPressedId(suggestionId);
+        } else {
+          /*
+           * Approved: the fix's run step opens as it appears, so the reader
+           * who pressed Approve & Run watches its commands run and their
+           * output come in, without a second press.
+           */
+          setExpandedIds((previous: Set<string>): Set<string> => {
+            const next: Set<string> = new Set<string>(previous);
+            next.add(getRemediationFixStepKey(suggestionId, "run"));
+            return next;
+          });
+        }
       }
     } catch (err) {
       /*
@@ -1014,11 +1390,88 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         setFailedAction(action);
         setFailedSuggestionId(suggestionId);
       }
+      /*
+       * The server read the project's two-approvals rule as it is now: the
+       * card reads it again too, so a rule flipped on another screen since
+       * this page opened shows the fix as the server counts its approvals.
+       */
+      if (action === "approve") {
+        setTwoApprovalsRuleReadCount((count: number): number => {
+          return count + 1;
+        });
+      }
       setBusySuggestionId("");
       setBusyAction(null);
       isActionInFlightRef.current = false;
+      // Where the keyboard goes now that the press is answered (below).
+      setActionAnswered((previous: ActionAnswered | null): ActionAnswered => {
+        return {
+          suggestionId,
+          action,
+          count: (previous?.count || 0) + 1,
+        };
+      });
     }
   };
+
+  /*
+   * Once a press of Approve, Approve & Run, Dismiss fix or a dry run has its
+   * answer, the keyboard stays on its fix, as it does after Try again. The
+   * pressed button goes away (an approved or dismissed fix offers none) or is
+   * locked while it works, and the focus fell to the top of the page with
+   * nothing said of what changed (#6422). It goes to the title of the step
+   * the press made - the run of an approved fix, the first of two approvals,
+   * the dismissal - or else to the fix's plan, so the new lines are read
+   * from there. A button still offered keeps it, and a reader who has moved
+   * on meanwhile keeps their place.
+   */
+  useEffect(() => {
+    if (!actionAnswered) {
+      return;
+    }
+
+    const active: Element | null = document.activeElement;
+
+    if (active && active !== document.body) {
+      return;
+    }
+
+    // The pressed button, while it is still offered (a refused press, a dry run).
+    const pressed: HTMLElement | null = document.getElementById(
+      getRemediationFixActionButtonId(
+        `${fixDetailsIdPrefix}-${actionAnswered.suggestionId}`,
+        actionAnswered.action,
+      ),
+    );
+
+    if (pressed && !(pressed as HTMLButtonElement).disabled) {
+      pressed.focus();
+      return;
+    }
+
+    const stepKinds: Array<RemediationFixStepKind> =
+      actionAnswered.action === "approve"
+        ? ["run", "firstApproval", "approval", "plan"]
+        : actionAnswered.action === "dismiss"
+          ? ["approval", "plan"]
+          : ["plan"];
+
+    for (const kind of stepKinds) {
+      const title: HTMLElement | null = document.getElementById(
+        getRemediationFixStepTitleId(
+          `${fixDetailsIdPrefix}-${actionAnswered.suggestionId}`,
+          kind,
+        ),
+      );
+
+      if (title) {
+        title.focus();
+        return;
+      }
+    }
+
+    stepHeadingRef.current?.focus();
+  }, [actionAnswered, fixDetailsIdPrefix]);
 
   /*
    * Try again: OneUptime AI decides again, now, with the project's settings
@@ -1134,6 +1587,8 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         translator,
         switchesNow,
         isRecordResolved: Boolean(props.isRecordResolved),
+        // A line a fix below tells is marked, and not drawn (issue #6860).
+        fixes: suggestions,
       })
     : [];
 
@@ -1192,9 +1647,36 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
    */
   const renderActionError: (
     statusAfterReload: AutoRemediationSuggestionStatus | undefined,
+    isFirstApprovedByReader?: boolean | undefined,
   ) => ReactElement = (
     statusAfterReload: AutoRemediationSuggestionStatus | undefined,
+    isFirstApprovedByReader?: boolean | undefined,
   ): ReactElement => {
+    /*
+     * The first approver pressing again: their approval stands, so one calm
+     * line says so (isAlreadyApprovedFirstRefusal). The steps above say the
+     * rest - "You approved it first. It runs once someone else approves it
+     * too." - so the server's sentence is added only where they cannot
+     * (the fix is gone from the step, or not read as the reader's yet).
+     */
+    if (isAlreadyApprovedFirstRefusal(failedAction, actionError)) {
+      return (
+        <InvestigationNotice
+          role="status"
+          testId="remediation-already-approved"
+          indicator={noticeDoneIcon}
+          title={REMEDIATION_TWO_APPROVALS_COPY.alreadyApprovedTitle}
+          onDismiss={() => {
+            setActionError("");
+          }}
+        >
+          {isFirstApprovedByReader
+            ? undefined
+            : translator.translateText(actionError)}
+        </InvestigationNotice>
+      );
+    }
+
     return (
       <InvestigationNotice
         role="alert"
@@ -1249,107 +1731,66 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
     const dryRunTitle: string | null = isUnapprovablePlan
       ? null
       : getCloudDryRunButtonTitle({ status, plan });
-    const runbookTitle: string =
-      suggestion.runbookNameSnapshot ||
-      (translator.translateText(
-        status === AutoRemediationSuggestionStatus.Planning
-          ? "Picking the best runbook…"
-          : "No runbook",
-      ) as string);
-    const isClusterFix: boolean = Boolean(
-      suggestion.kubernetesClusterId ||
-        plan?.commands.some((command: AiRemediationCommand) => {
-          return command.stepType === RunbookStepType.Kubectl;
-        }),
-    );
-    // A resource round, or a plan of commands on a resource's AI agent.
-    const isResourceFix: boolean =
-      !isClusterFix &&
-      Boolean(
-        suggestion.resourceId ||
-          plan?.commands.some((command: AiRemediationCommand) => {
-            return command.stepType === RunbookStepType.ResourceCommand;
-          }),
-      );
-    const title: string = isMcpFix
-      ? (translator.translateText("AI fix through MCP servers") as string)
-      : isCommandPlan
-        ? (translator.translateText(
-            isClusterFix
-              ? "AI kubectl fix"
-              : isResourceFix
-                ? "AI infrastructure fix"
-                : "AI Command Plan",
-          ) as string)
-        : runbookTitle;
-    let sourceLabel: string = translator.translateTemplate("Rule: {{name}}", {
-      name:
-        suggestion.ruleNameSnapshot ||
-        (translator.translateText("Unknown") as string),
+    /*
+     * What the fix is and where it works - 'Fix on cluster "prod"',
+     * 'Runbook "Restart checkout"' - and why OneUptime AI tried it: the AI
+     * rule it came from, or OneUptime AI itself (RemediationFixHeader,
+     * issue #6860). A cluster's or resource's round is named for the rule
+     * that matched there, as the decision wrote it down.
+     */
+    const title: string = getRemediationFixTitle({
+      suggestion,
+      translator,
+      entries: decision?.entries,
     });
-
-    if (isProjectRunbookPick(suggestion)) {
-      /*
-       * The project's own pick, made while no rule is set up: it is
-       * OneUptime AI's, and no rule's.
-       */
-      sourceLabel = translator.translateText("OneUptime AI") as string;
-    } else if (suggestion.kubernetesClusterId) {
-      /*
-       * A round OneUptime AI ran on the cluster, in the reader's words
-       * with the cluster's name as data (RemediationRoundName) - its
-       * stored name is the server's English.
-       */
-      sourceLabel =
-        describeRemediationRoundName(
-          {
-            ruleNameSnapshot: suggestion.ruleNameSnapshot,
-            isClusterRound: true,
-          },
-          translator,
-        ) ||
-        suggestion.ruleNameSnapshot ||
-        (translator.translateText("AI remediation for cluster") as string);
-    } else if (suggestion.resourceId) {
-      sourceLabel =
-        describeRemediationRoundName(
-          {
-            ruleNameSnapshot: suggestion.ruleNameSnapshot,
-            isClusterRound: false,
-            resourceType: suggestion.resourceType,
-          },
-          translator,
-        ) ||
-        suggestion.ruleNameSnapshot ||
-        (translator.translateText("AI remediation") as string);
-    } else if (
-      !suggestion.autoRemediationRuleId &&
-      parseClusterRoundNameSnapshot(suggestion.ruleNameSnapshot)
-    ) {
-      /*
-       * A round on a cluster deleted since (its link is gone, ON DELETE SET
-       * NULL), with no rule behind it: its name is all that says it was a
-       * cluster's, so it reads as one - never "Rule: AI remediation for
-       * cluster ...".
-       */
-      sourceLabel =
-        describeRemediationRoundName(
-          {
-            ruleNameSnapshot: suggestion.ruleNameSnapshot,
-            isClusterRound: true,
-          },
-          translator,
-        ) || sourceLabel;
-    }
+    const sourceLabel: string = getRemediationFixSource({
+      suggestion,
+      translator,
+      entries: decision?.entries,
+    });
 
     const failedCount: number = getRemediationFixFailedCount({
       plan,
       mcpPlan,
     });
+    // How its round went, once read (issue #6436).
+    const round: RemediationRoundView | undefined = getCurrentRemediationRound(
+      remediationRounds.rounds,
+      suggestion,
+    );
+    const isUnfinishedRound: boolean = isRemediationRoundUnfinished({
+      status,
+      round,
+    });
     const steps: Array<RemediationFixStep> = getRemediationFixSteps({
       suggestion,
       translator,
+      mayApprove: mayApproveFixes,
+      isTwoApprovalsRuleOn,
+      readerUserId,
+      round,
     });
+    /*
+     * A riskier fix two people must approve: the first approval runs
+     * nothing, so its press says "Approve"; the person who gave it is
+     * offered no Approve at all, and the step above says why.
+     */
+    const approvals: RemediationFixApprovals = getRemediationFixApprovals({
+      suggestion,
+      isTwoApprovalsRuleOn,
+      readerUserId,
+    });
+    const isFirstOfTwoApprovals: boolean =
+      approvals.needsTwoApprovals && !approvals.isWaitingForSecondApproval;
+    /*
+     * Where the fix stands, beside its name - unless its one step says it:
+     * a fix being worked out, one that found no fix and one that stopped
+     * read "Working out a fix…", "Found no safe fix" or "Stopped before it
+     * found a fix" right under the name, and the fact beside it said the
+     * same again ("No safe fix found"), with the step's pill a third time
+     * (issue #6860).
+     */
+    const isStatusFactShown: boolean = steps.length > 1;
     const stepsIdPrefix: string = `${fixDetailsIdPrefix}-${suggestionId}`;
     const getStepKey: (kind: RemediationFixStepKind) => string = (
       kind: RemediationFixStepKind,
@@ -1361,9 +1802,18 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
     ): boolean => {
       return expandedIds.has(getStepKey(kind));
     };
+    // The fix ran, or is running: its commands are read where they ran.
+    const hasRunStep: boolean = steps.some(
+      (step: RemediationFixStep): boolean => {
+        return step.kind === "run";
+      },
+    );
 
     // What can be done with the fix now.
     const canApprove: boolean = isRemediationFixApprovable(suggestion);
+    // The reader's own approval would add nothing: theirs is the first of two.
+    const canApproveNow: boolean =
+      canApprove && !approvals.isFirstApprovedByReader;
     const canDismiss: boolean =
       status === AutoRemediationSuggestionStatus.Suggested ||
       status === AutoRemediationSuggestionStatus.Planning;
@@ -1390,12 +1840,64 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         (mcpPlan && mcpPlan.calls.length > 0),
     );
     const isReviewed: boolean = !hasPlanToReview || isStepOpen("plan");
-    const isReviewToggleShown: boolean = canApprove && hasPlanToReview;
-    const isApproveShown: boolean = canApprove && isReviewed;
-    const isDryRunShown: boolean = Boolean(dryRunTitle) && isReviewed;
-    const isDismissShown: boolean = canDismiss && (!canApprove || isReviewed);
+    /*
+     * Approve & Run, its dry run and Dismiss fix are for someone who may
+     * start runbook executions, as the server asks (RemediationFixActGate).
+     * A reader the permission snapshot certainly refuses sees none of them -
+     * nor Review and approve, which leads to them: the plan step still opens
+     * on its own line - and a quiet line in their place saying who may act.
+     */
+    const whoMayAct: string | undefined =
+      canApprove || canDismiss
+        ? getRemediationFixWhoMayAct(
+            getRemediationFixActGate(
+              canApprove ? "approveOrDismiss" : "dismiss",
+              fixPrivateRecordOptions,
+            ),
+          )
+        : undefined;
+    const mayAct: boolean = !whoMayAct;
+    const isReviewToggleShown: boolean =
+      mayAct && canApproveNow && hasPlanToReview;
+    const isApproveShown: boolean = mayAct && canApproveNow && isReviewed;
+    const isDryRunShown: boolean = mayAct && Boolean(dryRunTitle) && isReviewed;
+    const isDismissShown: boolean =
+      mayAct && canDismiss && (!canApproveNow || isReviewed);
+    /*
+     * Try again for a round that stopped, in sight while its step is
+     * folded (issue #6487): the notice its step opens to offers it there
+     * instead, with why it stopped.
+     */
+    const isRoundTryAgainShown: boolean =
+      isUnfinishedRound && Boolean(round?.mayTryAgain) && !isStepOpen("plan");
+    /*
+     * A fix that worked, written down as a runbook (#6801): offered once it
+     * is verified, to someone who may create runbooks; once saved, the
+     * runbook it was saved as, linked.
+     */
+    const saveAsRunbookOffer: SuggestionOffer = getVerifiedFixRunbookOffer({
+      suggestionType: suggestion.suggestionType,
+      verificationStatus: suggestion.verificationStatus,
+      commandPlan: plan,
+      mcpToolCallPlan: mcpPlan,
+      savedAsRunbookId: suggestion.savedAsRunbookId?.toString(),
+      subject: { kind: "incident", handle: "", title: "" },
+      mayCreateRunbook: PermissionGate.check(new Runbook(), ModelAction.Create)
+        .isAllowed,
+    });
+    const isSaveAsRunbookShown: boolean =
+      saveAsRunbookOffer === SuggestionOffer.Act;
+    // Saved already: the runbook it was saved as, where the button would be.
+    const isSavedAsRunbookShown: boolean =
+      saveAsRunbookOffer === SuggestionOffer.Done &&
+      Boolean(suggestion.savedAsRunbookId);
     const hasButtons: boolean =
-      isApproveShown || isDryRunShown || isDismissShown || canViewExecution;
+      isRoundTryAgainShown ||
+      isApproveShown ||
+      isDryRunShown ||
+      isDismissShown ||
+      canViewExecution ||
+      isSaveAsRunbookShown;
     const planDetailsId: string = getRemediationFixStepDetailsId(
       stepsIdPrefix,
       "plan",
@@ -1437,23 +1939,35 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
     ): ReactElement => {
       if (kind === "plan") {
         /*
-         * Why OneUptime AI proposes it first, then what it runs: the
-         * reasoning is part of what is reviewed.
+         * The answer first, then what it runs, then how its round got
+         * there (issue #6436): why it stopped (with Try again), why it
+         * found no fix (the AI's whole answer folded under it) or why
+         * OneUptime AI proposes the fix - the reasoning is part of what is
+         * reviewed; the commands or changes it runs; then the fixes it
+         * ruled out, what it checked, and that nothing was asked.
          */
         return (
           <>
-            {suggestion.rationaleMarkdown ? (
-              <RemediationFixReasoning
-                markdown={suggestion.rationaleMarkdown}
-              />
-            ) : (
-              <></>
-            )}
+            <RemediationRoundLead
+              round={round}
+              status={status}
+              isUnfinished={isUnfinishedRound}
+              onTryAgain={() => {
+                return tryAgainRound(suggestion);
+              }}
+              reasoningMarkdown={suggestion.rationaleMarkdown || undefined}
+            />
             {plan ? (
               <RemediationCommandPlanList
                 plan={plan}
                 suggestionStatus={status}
                 isUnapprovable={isUnapprovablePlan}
+                /*
+                 * A step's pull request to the code is under the step as it
+                 * ran once the fix has a run step, and only there: with both
+                 * steps open, it was said twice.
+                 */
+                suggestionId={hasRunStep ? undefined : suggestionId}
               />
             ) : (
               <></>
@@ -1463,13 +1977,29 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            {round ||
+            status === AutoRemediationSuggestionStatus.NoneApplicable ? (
+              <RemediationRoundEvidence
+                round={round}
+                status={status}
+                isRunbook={!isCommandPlan && !isMcpFix}
+                isUnfinished={isUnfinishedRound}
+              />
+            ) : (
+              <></>
+            )}
           </>
         );
       }
 
       if (kind === "run") {
         if (plan) {
-          return <RemediationCommandRunList plan={plan} />;
+          return (
+            <RemediationCommandRunList
+              plan={plan}
+              suggestionId={suggestionId}
+            />
+          );
         }
 
         if (mcpPlan) {
@@ -1494,7 +2024,9 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         (!isUnapprovablePlan &&
           !isReviewToggleShown &&
           !hasButtons &&
-          !isActionErrorOnThisFix)
+          !whoMayAct &&
+          !isActionErrorOnThisFix &&
+          !isSavedAsRunbookShown)
       ) {
         return null;
       }
@@ -1514,11 +2046,23 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         return (
           <div
             data-testid="remediation-fix-actions"
-            className={`${className} flex flex-wrap items-center gap-2 [&>button]:ml-0 [&>button]:w-auto [&>button]:md:ml-0`}
+            className={`${className} flex flex-wrap items-center gap-2`}
           >
+            {isRoundTryAgainShown ? (
+              <AiRunTryAgainButton
+                testId="remediation-round-try-again"
+                onTryAgain={() => {
+                  return tryAgainRound(suggestion);
+                }}
+              />
+            ) : (
+              <></>
+            )}
+
             {isApproveShown ? (
               <Button
-                title="Approve & Run"
+                id={getRemediationFixActionButtonId(stepsIdPrefix, "approve")}
+                title={isFirstOfTwoApprovals ? "Approve" : "Approve & Run"}
                 icon={IconProp.Check}
                 buttonStyle={ButtonStyleType.SUCCESS_OUTLINE}
                 buttonSize={ButtonSize.Small}
@@ -1526,7 +2070,9 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
                 isLoading={isBusy && busyAction === "approve"}
                 dataTestId="remediation-approve-button"
                 onClick={() => {
-                  performAction(suggestion, "approve").catch(() => {
+                  performAction(suggestion, "approve", {
+                    isFirstOfTwoApprovals,
+                  }).catch(() => {
                     // handled inside performAction
                   });
                 }}
@@ -1537,6 +2083,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
 
             {isDryRunShown && dryRunTitle ? (
               <Button
+                id={getRemediationFixActionButtonId(stepsIdPrefix, "dry-run")}
                 title={dryRunTitle}
                 icon={IconProp.Search}
                 buttonStyle={ButtonStyleType.OUTLINE}
@@ -1563,6 +2110,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
             */}
             {isDismissShown ? (
               <Button
+                id={getRemediationFixActionButtonId(stepsIdPrefix, "dismiss")}
                 title={REMEDIATION_FIX_DISMISS}
                 icon={IconProp.Close}
                 dataTestId="remediation-dismiss-button"
@@ -1571,6 +2119,29 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
                 disabled={isBusy}
                 onClick={() => {
                   performAction(suggestion, "dismiss").catch(() => {
+                    // handled inside performAction
+                  });
+                }}
+              />
+            ) : (
+              <></>
+            )}
+
+            {isSaveAsRunbookShown ? (
+              <Button
+                id={getRemediationFixActionButtonId(
+                  stepsIdPrefix,
+                  "save-as-runbook",
+                )}
+                title="Save as Runbook"
+                icon={IconProp.BookOpen}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                disabled={isBusy}
+                isLoading={isBusy && busyAction === "save-as-runbook"}
+                dataTestId="remediation-save-as-runbook-button"
+                onClick={() => {
+                  performAction(suggestion, "save-as-runbook").catch(() => {
                     // handled inside performAction
                   });
                 }}
@@ -1606,6 +2177,43 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
 
       return (
         <div className="space-y-3">
+          {isSavedAsRunbookShown && suggestion.savedAsRunbookId ? (
+            <p
+              className="text-sm leading-6 text-gray-700"
+              data-testid="remediation-saved-as-runbook"
+            >
+              <TranslatedSentence
+                template={VERIFIED_FIX_SAVED_AS_RUNBOOK}
+                slots={{
+                  runbook: (
+                    <Link
+                      to={RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.RUNBOOK_VIEW_STEPS] as Route,
+                        {
+                          modelId: new ObjectID(
+                            suggestion.savedAsRunbookId.toString(),
+                          ),
+                        },
+                      )}
+                      className="font-medium text-indigo-600 hover:text-indigo-500 hover:underline"
+                      dataTestId="remediation-saved-as-runbook-link"
+                    >
+                      <IsolatedText
+                        text={
+                          suggestion.savedAsRunbook?.name?.toString() ||
+                          translator.translateText("Runbook") ||
+                          "Runbook"
+                        }
+                      />
+                    </Link>
+                  ),
+                }}
+              />
+            </p>
+          ) : (
+            <></>
+          )}
+
           {isUnapprovablePlan ? (
             <p
               className="text-xs leading-5 text-gray-600"
@@ -1663,6 +2271,31 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
           )}
 
           {/*
+            Who may approve or dismiss the fix, in place of the buttons the
+            reader may not press: a mark, the sentence, and what would let
+            them, quiet, like the note over Approve & Run.
+          */}
+          {whoMayAct ? (
+            <div
+              data-testid="remediation-fix-who-may-act"
+              className="flex items-start gap-1.5 text-xs leading-5 text-gray-500"
+            >
+              <Icon
+                icon={IconProp.Lock}
+                className="mt-0.5 h-3.5 w-3.5 flex-none text-gray-400"
+              />
+              <span
+                data-testid="remediation-fix-who-may-act-words"
+                className="min-w-0"
+              >
+                {whoMayAct}
+              </span>
+            </div>
+          ) : (
+            <></>
+          )}
+
+          {/*
             What approving does, right over Approve & Run: it runs exactly
             what the opened plan step shows, under the reader's name.
           */}
@@ -1672,7 +2305,11 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
                 data-testid="remediation-approval-note"
                 className="text-xs leading-5 text-gray-500"
               >
-                {translator.translateText(REMEDIATION_APPROVAL_NOTE)}
+                {translator.translateText(
+                  isFirstOfTwoApprovals
+                    ? REMEDIATION_TWO_APPROVALS_COPY.firstApprovalNote
+                    : REMEDIATION_APPROVAL_NOTE,
+                )}
               </p>
               {renderButtons("mt-2")}
             </div>
@@ -1684,7 +2321,11 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
             A refused press says why right under the buttons that were
             pressed, headed by what really happened to the fix.
           */}
-          {isActionErrorOnThisFix ? renderActionError(status) : <></>}
+          {isActionErrorOnThisFix ? (
+            renderActionError(status, approvals.isFirstApprovedByReader)
+          ) : (
+            <></>
+          )}
         </div>
       );
     };
@@ -1710,10 +2351,11 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               {title}
             </span>
             {/*
-              The rule or round that proposed it - a round in the reader's
-              words, a rule by the name it was given: set apart (bdi) so it
-              reads its own way and keeps its quotes in place on a
-              right-to-left page, where it still sits under the title.
+              Why OneUptime AI tried it - 'From AI rule "All alerts"', or
+              "From OneUptime AI" - in the reader's words, the rule by the
+              name it was given: set apart (bdi) so it reads its own way and
+              keeps its quotes in place on a right-to-left page, where it
+              still sits under the title.
             */}
             <span
               data-testid="remediation-fix-source"
@@ -1722,37 +2364,51 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
               <bdi>{sourceLabel}</bdi>
             </span>
           </div>
-          <div
-            data-testid="remediation-fix-facts"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:pt-0.5"
-          >
-            <StatusFact
-              status={status}
-              isCommandPlan={isCommandPlan || isMcpFix}
-              isUnapprovable={isUnapprovablePlan}
-            />
-            {suggestion.verificationStatus ? (
-              <VerificationFact
-                status={
-                  suggestion.verificationStatus as AutoRemediationVerificationStatus
-                }
-              />
-            ) : (
-              <></>
-            )}
-            {failedCount > 0 ? (
-              <RemediationFixFact
-                visual={FIX_FAILED_VISUAL}
-                words={translator.translatePlural(
-                  REMEDIATION_FIX_FAILED_COUNT,
-                  failedCount,
-                )}
-                testId="remediation-fix-failed-count"
-              />
-            ) : (
-              <></>
-            )}
-          </div>
+          {isStatusFactShown ||
+          suggestion.verificationStatus ||
+          failedCount > 0 ? (
+            <div
+              data-testid="remediation-fix-facts"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:pt-0.5"
+            >
+              {isStatusFactShown ? (
+                <StatusFact
+                  status={status}
+                  isCommandPlan={isCommandPlan || isMcpFix}
+                  isUnapprovable={isUnapprovablePlan}
+                  isWaitingForSecondApproval={
+                    approvals.isWaitingForSecondApproval
+                  }
+                  isUnfinished={isUnfinishedRound}
+                />
+              ) : (
+                <></>
+              )}
+              {suggestion.verificationStatus ? (
+                <VerificationFact
+                  status={
+                    suggestion.verificationStatus as AutoRemediationVerificationStatus
+                  }
+                />
+              ) : (
+                <></>
+              )}
+              {failedCount > 0 ? (
+                <RemediationFixFact
+                  visual={FIX_FAILED_VISUAL}
+                  words={translator.translatePlural(
+                    REMEDIATION_FIX_FAILED_COUNT,
+                    failedCount,
+                  )}
+                  testId="remediation-fix-failed-count"
+                />
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
         </div>
 
         <RemediationFixStepList
@@ -1765,6 +2421,27 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
           renderDetails={renderStepDetails}
           renderActions={renderStepActions}
         />
+
+        {/*
+          Said to a screen reader when this reader's Approve was the first
+          of two: the button it pressed is gone and nothing ran, while the
+          steps above say so on screen. Always in the page, so what it
+          says is announced the moment it changes; empty once the fix moves
+          on (approved a second time, or dismissed).
+        */}
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          data-testid="remediation-fix-announcement"
+        >
+          {firstApprovalPressedId === suggestionId &&
+          approvals.isFirstApprovedByReader
+            ? translator.translateText(
+                REMEDIATION_TWO_APPROVALS_COPY.youApprovedFirst,
+              )
+            : ""}
+        </div>
       </div>
     );
   };
@@ -1794,7 +2471,11 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
   );
   const fixes: Array<RemediationFixFacts> = suggestions.map(
     (suggestion: AutoRemediationSuggestion): RemediationFixFacts => {
-      return getRemediationFixFacts(suggestion);
+      return getRemediationFixFacts(suggestion, {
+        isTwoApprovalsRuleOn,
+        readerUserId,
+        round: getCurrentRemediationRound(remediationRounds.rounds, suggestion),
+      });
     },
   );
   const isWaiting: boolean =
@@ -1811,6 +2492,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
     investigationStage: props.investigationStage,
     codeFix,
     isOffByChoice: foldState.kind === "off",
+    mayApprove: mayApproveFixes,
   });
   const updateGate: PermissionGateResult = PermissionGate.check(
     incidentIdString ? new Incident() : new Alert(),
@@ -1847,9 +2529,30 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
         },
       ]
     : [];
+  /*
+   * A line a fix tells is not drawn: the cluster round it says started is
+   * the fix named for that cluster, the rule it says matched is the one the
+   * fix says it came from (issue #6860). The pill and Try again read them
+   * all.
+   */
   const linesToDraw: Array<RemediationDecisionLine> = isWaiting
     ? waitingLines
-    : decisionLines;
+    : decisionLines.filter((line: RemediationDecisionLine): boolean => {
+        return !line.isToldByFix;
+      });
+  /*
+   * What came of fixing, in one sentence, first (issue #6860): set like the
+   * investigation's answer, as the pill reads it - a fix that waits for the
+   * reader, one at work, how the fixes that ran went, or why none ran.
+   */
+  const stepSummary: RemediationStepSummary | null =
+    isLoadedForSubject && !isWaiting
+      ? getRemediationStepSummary({
+          fixes,
+          mayApprove: mayApproveFixes,
+          codeFix,
+        })
+      : null;
   /*
    * Nothing was ever decided about the record, no fix was proposed, and
    * there is no fix in the code to speak of: a pull request being written
@@ -1892,6 +2595,18 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
           {translator.translateText(
             "Checking what OneUptime AI did to fix this…",
           )}
+        </p>
+      ) : (
+        <></>
+      )}
+
+      {stepSummary ? (
+        <p
+          data-testid="remediation-step-summary"
+          data-summary={stepSummary.kind}
+          className="break-words text-base font-semibold leading-7 text-gray-900"
+        >
+          {describeRemediationStepSummary(stepSummary, { translator, signal })}
         </p>
       ) : (
         <></>
@@ -1951,7 +2666,7 @@ const RemediationStep: FunctionComponent<ComponentProps> = (
           data-testid="remediation-try-again"
           className="flex flex-wrap items-center gap-x-4 gap-y-2"
         >
-          <div className="flex-none [&>button]:ml-0 [&>button]:md:ml-0">
+          <div className="flex-none">
             <Button
               id={tryAgainButtonId}
               title={REMEDIATION_TRY_AGAIN_BUTTON}

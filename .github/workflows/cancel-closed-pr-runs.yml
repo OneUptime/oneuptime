@@ -19,7 +19,7 @@ name: Cancel Closed PR Runs
 # are scarce exactly when cancelling matters. Joining a group needs no token.
 #
 # Runs that already finished keep their result. The merge commit's own push
-# runs are in "<workflow name>-refs/heads/master", a different group, and are
+# runs are in "<workflow name>-refs/heads/main", a different group, and are
 # not touched. Tests/Ops/CancelClosedPrRuns.test.js holds the matrix to the
 # workflows that run on pull_request, and each of their groups to
 # "<name>-<PR number>".
@@ -47,6 +47,8 @@ jobs:
       matrix:
         # The name of every workflow that runs on pull_request.
         workflow:
+          - AI Benchmark
+          - Android Agent Test
           - App Test
           - Browser Recorder Test
           - Build
@@ -55,6 +57,8 @@ jobs:
           - Common Jobs
           - Common Test
           - Compile
+          - Crossplane Provider
+          - Data Security AI Eval
           - Dependency Audit
           - Enterprise Edition Test
           - GitOps Revert Suite
@@ -80,6 +84,7 @@ jobs:
           - Terraform Provider E2E Tests
           - Terraform Provider Generation
           - Tests
+          - Time Zone Data
     # The cancelling happens here, when the job is queued. No `needs` and no
     # `if`: a job waiting on another one would not be queued until that one had
     # a runner, and a skipped job joins no group.

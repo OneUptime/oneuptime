@@ -2,6 +2,8 @@ import AdminModelAPI from "../../../Utils/ModelAPI";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import SavedSignInSettings from "./SavedSignInSettings";
+import SessionsWithoutSso from "./SessionsWithoutSso";
 import {
   MASTER_ADMIN_SIGN_IN_TEST_ID,
   OIDC_PROVIDERS_TABLE_ID,
@@ -26,6 +28,10 @@ import { ModelSwitchConfirmation } from "Common/UI/Components/ModelSwitch/ModelS
 import Page from "Common/UI/Components/Page/Page";
 import { getOidcProviderFormFields } from "Common/UI/Components/Sso/OidcProviderFormFields";
 import { getSamlProviderFormFields } from "Common/UI/Components/Sso/SamlProviderFormFields";
+import {
+  SAML_SIGN_IN_AGAIN_SELECT,
+  getSamlProviderNameColumn,
+} from "Common/UI/Components/Sso/SamlSignInAgainNote";
 import { getSsoProviderFormSteps } from "Common/UI/Components/Sso/SsoProviderFormFields";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { HOST, HTTP_PROTOCOL, IDENTITY_URL } from "Common/UI/Config";
@@ -41,8 +47,8 @@ import { useTranslation } from "react-i18next";
 /*
  * Settings > Single Sign-On: everything about signing in to this server with
  * an identity provider, on one page, in the order it is set up - the
- * instance-wide SAML providers, the OpenID Connect ones, and Require SSO for
- * Login under them.
+ * instance-wide SAML providers, the OpenID Connect ones, and Require SSO to
+ * Sign In under them.
  *
  * They were three pages: "Global SSO" (the SAML providers) and "Global OIDC"
  * in a folded menu section that was also called Authentication, and the
@@ -59,6 +65,10 @@ import { useTranslation } from "react-i18next";
  * The card also names the master admins' way in, /accounts/admin-login:
  * while SSO is required the sign-in page offers only SSO, and only master
  * admins sign in with a password (SsoRequiredSignIn).
+ *
+ * Under a Keycloak or an Okta SAML provider's name, one line says what Sign
+ * In Again needs of it, as on a project's SSO page (#10530,
+ * Common/UI/Components/Sso/SamlSignInAgainNote).
  */
 
 // A provider's sign-in, started on the identity server (its test link).
@@ -101,22 +111,43 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
 
   const globalConfigId: ObjectID = ObjectID.getZeroObjectID();
 
+  // Under the switch whichever way it is set: the master admins' way in.
+  const masterAdminSignIn: ReactElement = (
+    <div className="space-y-3" data-testid={MASTER_ADMIN_SIGN_IN_TEST_ID}>
+      <p className="text-sm text-gray-600">
+        {translator.translateText(REQUIRE_SSO_COPY.masterAdminSentence)}
+      </p>
+      <CopyableValueList
+        values={[
+          {
+            label: REQUIRE_SSO_COPY.masterAdminAddressLabel,
+            value: getMasterAdminSignInUrl(),
+          },
+        ]}
+      />
+    </div>
+  );
+
   return (
     <Page
       title={t("pages.settings.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.settings"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS] as Route,
           ),
         },
         {
           title: t("breadcrumbs.singleSignOn"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS_SSO] as Route,
           ),
@@ -158,9 +189,12 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
         viewPageRoute={RouteUtil.populateRouteParams(
           RouteMap[PageMap.SETTINGS_GLOBAL_SSO] as Route,
         )}
+        // What the Name column's Sign In Again line reads (#10530).
+        selectMoreFields={SAML_SIGN_IN_AGAIN_SELECT}
         formSteps={getSsoProviderFormSteps<GlobalSSO>()}
         formFields={getSamlProviderFormFields<GlobalSSO>({
           withGlobalAccessSwitches: true,
+          withIdentityProviderSignOut: true,
         })}
         /*
          * A provider is added to be used, and what using it takes - the ACS
@@ -238,13 +272,8 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
           },
         ]}
         columns={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            type: FieldType.Text,
-          },
+          // The name, and under it what Sign In Again needs of the provider.
+          getSamlProviderNameColumn<GlobalSSO>(),
           {
             field: {
               isEnabled: true,
@@ -279,6 +308,7 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
         formSteps={getSsoProviderFormSteps<GlobalOIDC>()}
         formFields={getOidcProviderFormFields<GlobalOIDC>({
           withGlobalAccessSwitches: true,
+          withIdentityProviderSignOut: true,
         })}
         /*
          * As for SAML: the new provider's page holds its redirect URI, the
@@ -366,7 +396,7 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
       />
 
       {/*
-       * Require SSO for Login, for the whole server: one switch that saves
+       * Require SSO to Sign In, for the whole server: one switch that saves
        * when flipped, and asks - with a red button - before everyone but
        * master admins has to sign in with SSO. Under it, whichever way it is
        * set, the master admins' way in: the address to keep.
@@ -385,23 +415,20 @@ const SsoSettings: FunctionComponent = (): ReactElement => {
             : REQUIRE_SSO_COPY.switchOffDescription;
         }}
         getConfirmation={getRequireSsoConfirmation}
-        getDetails={(): ReactElement => {
+        getDetails={(_item: GlobalConfig, isOn: boolean): ReactElement => {
           return (
-            <div
-              className="space-y-3"
-              data-testid={MASTER_ADMIN_SIGN_IN_TEST_ID}
-            >
-              <p className="text-sm text-gray-600">
-                {translator.translateText(REQUIRE_SSO_COPY.masterAdminSentence)}
-              </p>
-              <CopyableValueList
-                values={[
-                  {
-                    label: REQUIRE_SSO_COPY.masterAdminAddressLabel,
-                    value: getMasterAdminSignInUrl(),
-                  },
-                ]}
-              />
+            <div className="space-y-3">
+              {/*
+               * While SSO is required: the people still signed in without
+               * it, and a way to sign them out (#6116); then the people who
+               * still have a password or a second step saved, kept for the
+               * day SSO stops being required, and a way to clear them
+               * (#9762). Drawn as the switch turns on, so the offers come
+               * with the change.
+               */}
+              {isOn ? <SessionsWithoutSso /> : <></>}
+              {isOn ? <SavedSignInSettings /> : <></>}
+              {masterAdminSignIn}
             </div>
           );
         }}

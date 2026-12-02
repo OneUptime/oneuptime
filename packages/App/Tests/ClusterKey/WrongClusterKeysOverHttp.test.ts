@@ -191,6 +191,17 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       "INCOMING_EMAIL_TRIGGER_DELIVERY_PATH",
       "/workflow/incoming-email/deliver",
     ),
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/doctor"',
+      "/api/admin/health/doctor",
+    ),
+    // `npm run backup` says it ran (#7026): no guessing the key to mark a server backed up.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/backup-run"',
+      "/api/admin/health/backup-run",
+    ),
   ];
 }
 
@@ -300,6 +311,9 @@ async function startInstallation(): Promise<RunningInstallation> {
       }
 
       app.use("/workflow", componentRouter);
+
+      // The OneUptime Health router, where App/Index.ts mounts it: the doctor's POST.
+      app.use("/api/admin/health", require_("../../API/AdminHealth").default);
 
       app.use(require_("Common/Server/Utils/StartServer").expressErrorHandler);
 
@@ -496,6 +510,8 @@ describe("on each route, one client's different wrong keys", () => {
     `/workflow/update/${WORKFLOW_ID}`,
     "model trigger",
     "/workflow/incoming-email/deliver",
+    "/api/admin/health/doctor",
+    "/api/admin/health/backup-run",
   ])(
     "%s: ten are answered as wrong, the next is refused with Retry-After, and so is the right key after it",
     async (name: string) => {
@@ -567,12 +583,39 @@ describe("one client, every route", () => {
       }).toEqual({ url: routeUnderTest.url, status: 429 });
     }
 
-    // Said once, with the address, and no key.
-    expect(mockWarnings).toEqual([
+    /*
+     * Said once, with the address, and no key. Beside it, each route writes
+     * its count of the requests it refused, a line a minute a route
+     * (ClientRefusalLog, #10768): those name the route and the refusal's
+     * words, and no key either.
+     */
+    expect(
+      mockWarnings.filter((line: string): boolean => {
+        return !line.startsWith("Refused ");
+      }),
+    ).toEqual([
       `ClusterKeyAuthorization: ${from} sent more than ${WRONG_CLUSTER_KEYS_PER_ADDRESS} different wrong cluster keys in ${
         WRONG_CLUSTER_KEY_WINDOW_SECONDS / 60
       } minutes, so its requests are refused until the window ends (wrong cluster key limit)`,
     ]);
+
+    const keysSent: Array<string> = ["one-too-many", installation.rightKey];
+
+    for (
+      let guess: number = 1;
+      guess <= WRONG_CLUSTER_KEYS_PER_ADDRESS;
+      guess++
+    ) {
+      keysSent.push(`guess-${guess}`);
+    }
+
+    expect(
+      mockWarnings.filter((line: string): boolean => {
+        return keysSent.some((key: string): boolean => {
+          return line.includes(key);
+        });
+      }),
+    ).toEqual([]);
   });
 });
 

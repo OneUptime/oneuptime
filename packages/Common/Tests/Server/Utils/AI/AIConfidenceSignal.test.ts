@@ -1,12 +1,13 @@
 import AIConfidenceSignal, {
   CONFIDENCE_CLASSIFICATION_DEADLINE_MS,
+  CONFIDENCE_CLASSIFICATION_MAX_TOKENS,
   CONFIDENCE_CLASSIFICATION_TIMEOUT_MS,
-  CONFIDENCE_CLASSIFICATION_FEATURE,
   ConfidenceSignal,
   EvidenceInput,
 } from "../../../../Server/Utils/AI/SRE/ConfidenceSignal";
 import AIService, {
   AILogResponse,
+  AI_CONFIDENCE_CLASSIFICATION_FEATURE,
   AUTONOMOUS_AI_FEATURES,
 } from "../../../../Server/Services/AIService";
 import { AIChatCitation } from "../../../../Types/AI/AIChatTypes";
@@ -434,7 +435,7 @@ describe("AIConfidenceSignal.computeConfidenceSignal", () => {
         incidentId,
         alertId: undefined,
         // Budget coverage: must be an AUTONOMOUS_AI_FEATURES member.
-        feature: CONFIDENCE_CLASSIFICATION_FEATURE,
+        feature: AI_CONFIDENCE_CLASSIFICATION_FEATURE,
         // The verdict drives control flow — no prompt previews in LlmLog.
         storeContentPreviews: false,
         temperature: 0,
@@ -444,6 +445,39 @@ describe("AIConfidenceSignal.computeConfidenceSignal", () => {
         protectRequestParameters: true,
       }),
     );
+  });
+
+  /*
+   * The benchmark's judge reads an answer whose scenario names no cause
+   * with getClassificationMessages (Eval/EvalJudge, #7766): it is what the
+   * live classification sends, word for word, so the two cannot drift.
+   */
+  test("the call sends getClassificationMessages' messages for the analysis, and its token cap", async () => {
+    const executeWithLogging: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValue(fakeLlmResponse("INCONCLUSIVE"));
+    const analysisMarkdown: string = `Inconclusive [C1]. ${"x".repeat(9000)}`;
+
+    await AIConfidenceSignal.computeConfidenceSignal({
+      projectId,
+      aiRunId,
+      analysisMarkdown,
+      evidence: evidence({ citationCount: 1 }),
+    });
+
+    expect(executeWithLogging.mock.calls[0]![0].messages).toEqual(
+      AIConfidenceSignal.getClassificationMessages({ analysisMarkdown }),
+    );
+    expect(executeWithLogging.mock.calls[0]![0].maxTokens).toBe(
+      CONFIDENCE_CLASSIFICATION_MAX_TOKENS,
+    );
+    // The analysis travels as JSON data, cut to 8,000 characters.
+    expect(
+      JSON.parse(
+        AIConfidenceSignal.getClassificationMessages({ analysisMarkdown })[1]!
+          .content,
+      ),
+    ).toEqual({ analysisMarkdown: analysisMarkdown.substring(0, 8000) });
   });
 
   test("NO_CODE_FIX token → confident RCA without a repository fix recommendation", async () => {
@@ -702,6 +736,8 @@ describe("AIConfidenceSignal.computeConfidenceSignal", () => {
   });
 
   test("the feature is covered by the G4 daily autonomous budget", () => {
-    expect(AUTONOMOUS_AI_FEATURES).toContain(CONFIDENCE_CLASSIFICATION_FEATURE);
+    expect(AUTONOMOUS_AI_FEATURES).toContain(
+      AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    );
   });
 });

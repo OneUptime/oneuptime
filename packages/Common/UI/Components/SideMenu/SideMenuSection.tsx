@@ -1,7 +1,11 @@
 import Icon from "../Icon/Icon";
 import useTranslateValue from "../../Utils/Translation";
 import IconProp from "../../../Types/Icon/IconProp";
-import { startsCollapsed } from "./SideMenuSectionState";
+import {
+  readRememberedSectionFold,
+  rememberSectionFold,
+  startsCollapsed,
+} from "./SideMenuSectionState";
 import {
   getDrawnLanguage,
   getMenuWordsBreakClassName,
@@ -20,7 +24,16 @@ import React, {
 } from "react";
 
 export interface ComponentProps {
+  // In English, looked up here - unless isTitleTranslated says otherwise.
   title: string;
+  /*
+   * The title is in the reader's words already - the Admin Dashboard's
+   * "sideMenu.basic" key: drawn as given, in the menu and in the phone's
+   * summary, never looked up again. Looked up again, a translation that is
+   * itself an English key reads as another word, as the Spanish "Red"
+   * (Network) read "Rojo" (#8225). Left out, the title is English.
+   */
+  isTitleTranslated?: boolean | undefined;
   children: ReactElement | Array<ReactElement>;
   /*
    * Leave unset to follow the product rule: a section whose title names a
@@ -47,6 +60,13 @@ export interface ComponentProps {
    * section the reader folded by hand stays folded until then.
    */
   currentPath?: string | undefined;
+  /*
+   * The menu this section is in, as remembered folds name it
+   * (getSideMenuFoldMemoryKey). SideMenu passes it in. With it, a section
+   * the reader folds or opens by hand stays that way on their next visit to
+   * this menu (#6816); without it, every visit starts from the defaults.
+   */
+  foldMemoryKey?: string | undefined;
 }
 
 /*
@@ -70,14 +90,17 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ) => {
   const { translateString, language } = useTranslateValue();
-  const [isCollapsed, setIsCollapsed] = useState<boolean>(
-    startsCollapsed({
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
+    return startsCollapsed({
       title: props.title,
       defaultCollapsed: props.defaultCollapsed,
       collapsible: props.collapsible,
       isActive: props.isActive,
-    }),
-  );
+      rememberedOpen: props.foldMemoryKey
+        ? readRememberedSectionFold(props.foldMemoryKey, props.title)
+        : undefined,
+    });
+  });
   /*
    * Whether the section last opened by itself, for the page the reader
    * arrived on (below), rather than at the reader's press. Opened for the
@@ -88,9 +111,13 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
    */
   const [isOpenedForPage, setIsOpenedForPage] = useState<boolean>(false);
   const bodyRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
-  const translatedTitle: string = translateString(props.title) || props.title;
+  // Looked up once: English here, a title in the reader's words as given.
+  const translatedTitle: string = props.isTitleTranslated
+    ? props.title
+    : translateString(props.title) || props.title;
   const titleLanguage: string | undefined = getDrawnLanguage({
-    english: props.title,
+    // Words in the reader's language were drawn from no English.
+    english: props.isTitleTranslated ? undefined : props.title,
     drawn: translatedTitle,
     language: language,
   });
@@ -128,10 +155,20 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
     }
   }, [props.currentPath]);
 
+  /*
+   * Only a toggle by hand is remembered: the section opening by itself for
+   * the page (above) is not, so a section opened for one visit to a page in
+   * it folds again on the next visit elsewhere.
+   */
   const handleToggle: () => void = (): void => {
     if (isCollapsible) {
       setIsOpenedForPage(false);
       setIsCollapsed(!isCollapsed);
+
+      if (props.foldMemoryKey) {
+        // Folded now means it opens, and the other way round.
+        rememberSectionFold(props.foldMemoryKey, props.title, isCollapsed);
+      }
     }
   };
 

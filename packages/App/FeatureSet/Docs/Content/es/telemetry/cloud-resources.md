@@ -459,6 +459,7 @@ Cada punto de datos lleva el ID de recurso de Azure de su recurso (`azuremonitor
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Cada recurso se muestra con su ARN cuando sus métricas lo nombran completo; cua
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Cada recurso se muestra con su ARN cuando sus métricas lo nombran completo; cua
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ Las instalaciones autoalojadas pueden cambiar estos valores con variables de ent
 
 ## Alertar sobre un recurso
 
+A un recurso de una [cuenta conectada](/docs/telemetry/cloud-accounts) se le ofrecen, en su pestaña **Recomendaciones**, los monitores que OneUptime recomienda para su tipo, cada uno creado en un paso. Para alertar sobre cualquier otra métrica que informe:
+
 :::steps
 1. Abra el recurso y su pestaña **Métricas**, que lista cada métrica que su proveedor informa sobre él.
 2. Abra una métrica para representarla en el explorador de métricas, ya filtrada al recurso.
 3. Haga clic en **Crear monitor a partir de esta vista**: el monitor vigila esa métrica para ese recurso.
 :::
+
+Un espacio de nombres de Service Bus informa sus métricas una vez por cola y tema, y uno de Event Hubs una vez por event hub. Donde se pueden sumar, una fila de la pestaña **Métricas** del espacio de nombres muestra su total e indica **total de las series** debajo. Un monitor creado a partir de esa fila también lee el total, igual que uno creado mediante la API o Terraform sin una agregación. Las demás filas indican **promedio de las series** y muestran la cola o el event hub promedio: una latencia y, en un rango de más de 3 horas, una cantidad que retiene el espacio de nombres, como los mensajes en espera.
+
+La conexión lee las solicitudes de una Container App una vez por categoría de código de estado, para distinguir sus respuestas 5xx, y la fila de sus solicitudes las suma del mismo modo: muestra su total, igual que un monitor creado a partir de esa fila.
 
 > [!IMPORTANT]
 > La supervisión de la nube publica cada valor unos minutos después del momento que mide: de 10 a 20 minutos para CloudWatch consultado como arriba, unos minutos para Azure Monitor y Cloud Monitoring. Se guarda en el momento que mide. Dé a un monitor sobre estas métricas una ventana más larga que eso (30 minutos para CloudWatch, 15 para los demás), o no verá datos y nunca se disparará.

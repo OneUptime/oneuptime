@@ -16,6 +16,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
+import MonitorStepsColumnTransformer from "../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -80,6 +81,18 @@ import Monitor from "./Monitor";
   icon: IconProp.AltGlobe,
   tableDescription:
     "Monitor Test allows you to test monitor configurations before you save them.",
+})
+/*
+ * The tests a probe has not answered yet - in the queue, or handed out and
+ * never answered - oldest first: what every replica of every probe claims
+ * every ten seconds (MonitorTestService.claimMonitorTestsForProbing,
+ * #10819). Answered tests are kept two days and are almost all of a
+ * probe's rows, so the claim read every one of them to find the few
+ * waiting - 2,501 pages for 3 tests among 20,000 answered ones. The index
+ * holds only the unanswered ones, and the claim reads it in its order.
+ */
+@Index(["probeId", "createdAt"], {
+  where: '"monitorStepProbeResponse" IS NULL AND "deletedAt" IS NULL',
 })
 export default class MonitorTest extends BaseModel {
   @ColumnAccessControl({
@@ -242,54 +255,6 @@ export default class MonitorTest extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -362,7 +327,8 @@ export default class MonitorTest extends BaseModel {
   @Column({
     type: ColumnType.JSON,
     nullable: true,
-    transformer: MonitorSteps.getDatabaseTransformer(),
+    // A browser build declares it without the monitor types (issue #8821).
+    transformer: MonitorStepsColumnTransformer,
   })
   public monitorSteps?: MonitorSteps = undefined;
 

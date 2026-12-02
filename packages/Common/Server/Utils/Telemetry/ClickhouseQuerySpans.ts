@@ -42,6 +42,7 @@ interface InstrumentableClickhouseClient {
 export interface ClickhouseConnection {
   url?: string | URL | undefined;
   database?: string | undefined;
+  poolRole?: "read" | "ingest" | "migration" | undefined;
 }
 
 // Where a pool's requests go, from the options it was created with.
@@ -81,6 +82,7 @@ export function describeClickhouseCall(
   method: "query" | "insert" | "exec" | "command",
   params: unknown,
   server: DatabaseServer,
+  poolRole?: "read" | "ingest" | "migration" | undefined,
 ): DatabaseCall {
   if (method === "insert") {
     const table: unknown = (params as { table?: unknown } | undefined)?.table;
@@ -98,6 +100,7 @@ export function describeClickhouseCall(
       queryText: tableName
         ? `INSERT INTO ${tableName} FORMAT ${typeof format === "string" ? format : "JSONCompactEachRow"}`
         : undefined,
+      ...(poolRole ? { poolRole } : {}),
     };
   }
 
@@ -112,6 +115,7 @@ export function describeClickhouseCall(
     operation: summary.operation,
     collection: summary.collection,
     queryText: statement,
+    ...(poolRole ? { poolRole } : {}),
   };
 }
 
@@ -159,7 +163,12 @@ export default class ClickhouseQuerySpans {
       ): Promise<unknown> {
         return traceDatabaseCall(
           () => {
-            return describeClickhouseCall(method, params, server);
+            return describeClickhouseCall(
+              method,
+              params,
+              server,
+              connection.poolRole,
+            );
           },
           () => {
             return original.call(this, params, ...rest) as Promise<unknown>;

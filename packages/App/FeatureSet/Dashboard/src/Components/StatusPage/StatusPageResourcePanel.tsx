@@ -1,13 +1,28 @@
-import MonitorElement from "../Monitor/Monitor";
-import MonitorGroupElement from "../MonitorGroup/MonitorGroupElement";
+import StatusPageResourceName from "./StatusPageResourceName";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import BulkAddStatusPageMonitorsModal from "./BulkAddStatusPageMonitorsModal";
-import { insertBeforeFoldedFields } from "./StatusPageResourceFormFields";
+import {
+  StatusPageResourceTargetType,
+  getStatusPageResourceFormFields,
+  getStatusPageResourceTargetName,
+  getStatusPageResourceTargetType,
+  insertBeforeFoldedFields,
+} from "./StatusPageResourceFormFields";
+import StatusPageResourceTargetSwitch from "./StatusPageResourceTargetSwitch";
+import {
+  getResourcePanelSubtitle,
+  gridAxisNameInSentence,
+} from "./StatusPageResourcePanelText";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageGroupStatusAggregation, {
+  parseStatusPageGroupStatusAggregation,
+  resolveOfflineThresholdPercent,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import Button, {
   ButtonSize,
@@ -18,7 +33,6 @@ import BulkUpdateForm, {
   BulkActionOnClickProps,
 } from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
 import { runBulkAction } from "Common/UI/Components/BulkUpdate/BulkActionRunner";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -32,10 +46,14 @@ import { getApiReferencePagePath } from "Common/Utils/ApiReferencePage";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ResourceGrid from "Common/UI/Components/StatusPage/ResourceGrid";
 import ResourceList from "Common/UI/Components/StatusPage/ResourceList";
 import API from "Common/UI/Utils/API/API";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
@@ -106,10 +124,14 @@ export interface ComponentProps {
   onShowGroupId: () => void;
 
   /*
-   * The resource form, minus anything a grid group adds to it. One page:
-   * the monitor and its display name, then a folded Advanced section.
+   * Which picker Add Monitor opens on: the monitor one, or - on projects
+   * with monitor groups, after "Add a Monitor Group instead." - the monitor
+   * group one. The page keeps it, so the next Add, in any group, opens on
+   * the same picker. Edit never reads it: an Edit form opens on what the
+   * resource shows (issue #6540).
    */
-  baseFormFields: Array<ModelField<StatusPageResource>>;
+  isAddingMonitorGroup: boolean;
+  onIsAddingMonitorGroupChange: (isAddingMonitorGroup: boolean) => void;
 
   /*
    * How many resources this selection turned out to hold, reported on every
@@ -140,6 +162,31 @@ const MENU_TRIGGER_CLASS_NAME: string =
   "inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
 
 /*
+ * The resource an Edit form is open on, and the picker it shows. The picker
+ * starts on what the resource shows - its monitor, or its monitor group -
+ * read off the row that was clicked, and the form's own link swaps it from
+ * there; nothing the Add form chose reaches it.
+ */
+interface StatusPageResourceEdit {
+  resourceId: ObjectID;
+  targetType: StatusPageResourceTargetType;
+  // The name of what the resource showed, as its row read it.
+  savedTargetName: string | undefined;
+}
+
+type GetOtherTargetTypeFunction = (
+  targetType: StatusPageResourceTargetType,
+) => StatusPageResourceTargetType;
+
+const getOtherTargetType: GetOtherTargetTypeFunction = (
+  targetType: StatusPageResourceTargetType,
+): StatusPageResourceTargetType => {
+  return targetType === StatusPageResourceTargetType.MonitorGroup
+    ? StatusPageResourceTargetType.Monitor
+    : StatusPageResourceTargetType.MonitorGroup;
+};
+
+/*
  * The right hand side of the Resources explorer: everything in one group, and
  * every way to change it.
  *
@@ -155,6 +202,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   // The group chips below are in the reader's language.
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
 
   const statusPageGroupId: ObjectID | null = props.selection.statusPageGroupId
     ? new ObjectID(props.selection.statusPageGroupId)
@@ -200,9 +248,8 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
     columnValue: string | null;
   }>({ rowValue: null, columnValue: null });
 
-  const [resourceIdToEdit, setResourceIdToEdit] = useState<ObjectID | null>(
-    null,
-  );
+  const [resourceEdit, setResourceEdit] =
+    useState<StatusPageResourceEdit | null>(null);
   const [resourceToDelete, setResourceToDelete] =
     useState<StatusPageResource | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -210,7 +257,12 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
   const [resourceToShowIdFor, setResourceToShowIdFor] =
     useState<StatusPageResource | null>(null);
 
-  const [isBulkAddModalOpen, setIsBulkAddModalOpen] = useState<boolean>(false);
+  /*
+   * The bulk add on screen, by the picker it opened on: Add Multiple
+   * Monitors, or Add Multiple Monitor Groups (issue #6544). Null when closed.
+   */
+  const [bulkAddTargetType, setBulkAddTargetType] =
+    useState<StatusPageResourceTargetType | null>(null);
 
   /*
    * Which rows are ticked, as ids rather than as resources: every write on this
@@ -458,11 +510,12 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
   type OnReorderFunction = (fromIndex: number, toIndex: number) => void;
 
   /*
-   * A drag (or a "move up") writes the order of whichever resource is standing
-   * in the destination, and the server renumbers the rest of the group around
-   * it. The list is re-drawn in its new order straight away so the row stays
-   * where it was dropped, and the refetch afterwards is what makes that
-   * optimism true or takes it back.
+   * A drag (or a "move up") moves the resource to the place of whichever
+   * resource is standing in the destination, and the server steps the rest
+   * of the group aside, in one transaction (ModelAPI.moveInList). The list
+   * is re-drawn in its new order straight away so the row stays where it
+   * was dropped, and the refetch afterwards is what makes that optimism true
+   * or takes it back.
    */
   const onReorder: OnReorderFunction = (
     fromIndex: number,
@@ -471,14 +524,14 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
     const moved: StatusPageResource | undefined =
       statusPageResources[fromIndex];
 
-    const targetOrder: number | null =
-      StatusPageResourceExplorerUtil.getReorderTargetOrder({
+    const placeOfId: string | null =
+      StatusPageResourceExplorerUtil.getReorderTargetId({
         statusPageResources: statusPageResources,
         fromIndex: fromIndex,
         toIndex: toIndex,
       });
 
-    if (!moved || !moved.id || targetOrder === null) {
+    if (!moved || !moved.id || placeOfId === null) {
       return;
     }
 
@@ -494,12 +547,10 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
     setBusyResourceId(moved.id.toString());
     setActionError("");
 
-    ModelAPI.updateById<StatusPageResource>({
+    ModelAPI.moveInList<StatusPageResource>({
       modelType: StatusPageResource,
       id: moved.id,
-      data: {
-        order: targetOrder,
-      },
+      placeOfId: new ObjectID(placeOfId),
     })
       .then(() => {
         setBusyResourceId(null);
@@ -621,33 +672,32 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
    * it is never folded away under Advanced. Everything else about the form is
    * the same wherever it is opened from.
    */
-  const formFields: Array<ModelField<StatusPageResource>> = useMemo((): Array<
-    ModelField<StatusPageResource>
-  > => {
-    if (!isGrid) {
-      return props.baseFormFields;
-    }
+  const gridCellFields: Array<ModelField<StatusPageResource>> =
+    useMemo((): Array<ModelField<StatusPageResource>> => {
+      if (!isGrid) {
+        return [];
+      }
 
-    type ToOptionsFunction = (
-      values: Array<string>,
-    ) => Array<{ label: string; value: string }>;
+      type ToOptionsFunction = (
+        values: Array<string>,
+      ) => Array<{ label: string; value: string }>;
 
-    const toOptions: ToOptionsFunction = (
-      values: Array<string>,
-    ): Array<{ label: string; value: string }> => {
-      return values.map((value: string) => {
-        return { label: value, value: value };
-      });
-    };
+      const toOptions: ToOptionsFunction = (
+        values: Array<string>,
+      ): Array<{ label: string; value: string }> => {
+        return values.map((value: string) => {
+          return { label: value, value: value };
+        });
+      };
 
-    return insertBeforeFoldedFields<ModelField<StatusPageResource>>(
-      props.baseFormFields,
-      [
+      return [
         {
           field: {
             rowAxisValue: true,
           },
-          title: `${rowLabel} (Row)`,
+          title: translator.translateTemplate("{{axis}} (Row)", {
+            axis: rowLabel,
+          }),
           description: "Row this resource belongs to in the grid.",
           fieldType:
             rowValues.length > 0
@@ -658,14 +708,20 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           required: true,
           placeholder:
             rowValues.length > 0
-              ? `Select ${rowLabel.toLowerCase()}`
+              ? translator.translateTemplate("Select {{axis}}", {
+                  axis: gridAxisNameInSentence(rowLabel),
+                })
               : "Define rows on the group first",
+          // A sentence around the axis's own name is worded here (#7682).
+          isPlaceholderTranslated: rowValues.length > 0,
         },
         {
           field: {
             columnAxisValue: true,
           },
-          title: `${columnLabel} (Column)`,
+          title: translator.translateTemplate("{{axis}} (Column)", {
+            axis: columnLabel,
+          }),
           description: "Column this resource belongs to in the grid.",
           fieldType:
             columnValues.length > 0
@@ -676,19 +732,129 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           required: true,
           placeholder:
             columnValues.length > 0
-              ? `Select ${columnLabel.toLowerCase()}`
+              ? translator.translateTemplate("Select {{axis}}", {
+                  axis: gridAxisNameInSentence(columnLabel),
+                })
               : "Define columns on the group first",
+          // A sentence around the axis's own name is worded here (#7682).
+          isPlaceholderTranslated: columnValues.length > 0,
         },
-      ],
+      ];
+    }, [
+      isGrid,
+      rowValues,
+      columnValues,
+      rowLabel,
+      columnLabel,
+      translator.language,
+    ]);
+
+  type GetResourceFormFieldsFunction = (data: {
+    targetType: StatusPageResourceTargetType;
+    isEditForm: boolean;
+    onSwitchTarget: () => void;
+    savedTargetName?: string | undefined;
+  }) => Array<ModelField<StatusPageResource>>;
+
+  /*
+   * One page: the monitor (or monitor group), its display name, a grid
+   * group's cell, then a folded Advanced section (StatusPageResourceFormFields).
+   * On projects with monitor groups a link under the picker swaps it for the
+   * other one.
+   */
+  const getResourceFormFields: GetResourceFormFieldsFunction = (data: {
+    targetType: StatusPageResourceTargetType;
+    isEditForm: boolean;
+    onSwitchTarget: () => void;
+    savedTargetName?: string | undefined;
+  }): Array<ModelField<StatusPageResource>> => {
+    return insertBeforeFoldedFields<ModelField<StatusPageResource>>(
+      getStatusPageResourceFormFields({
+        targetType: data.targetType,
+        savedTargetName: data.savedTargetName,
+        targetFooterElement: props.isMonitorGroupsFeatureEnabled ? (
+          <StatusPageResourceTargetSwitch
+            targetType={data.targetType}
+            isEditForm={data.isEditForm}
+            onSwitch={data.onSwitchTarget}
+          />
+        ) : undefined,
+      }),
+      gridCellFields,
     );
-  }, [
-    props.baseFormFields,
-    isGrid,
-    rowValues,
-    columnValues,
-    rowLabel,
-    columnLabel,
-  ]);
+  };
+
+  const createTargetType: StatusPageResourceTargetType =
+    props.isAddingMonitorGroup
+      ? StatusPageResourceTargetType.MonitorGroup
+      : StatusPageResourceTargetType.Monitor;
+
+  // Add Monitor: the picker is the page's choice (isAddingMonitorGroup).
+  const createFormFields: Array<ModelField<StatusPageResource>> =
+    useMemo((): Array<ModelField<StatusPageResource>> => {
+      return getResourceFormFields({
+        targetType: createTargetType,
+        isEditForm: false,
+        onSwitchTarget: () => {
+          props.onIsAddingMonitorGroupChange(!props.isAddingMonitorGroup);
+        },
+      });
+    }, [createTargetType, props.isMonitorGroupsFeatureEnabled, gridCellFields]);
+
+  /*
+   * Edit resource: the picker is the resource's own, and its link swaps it
+   * for this form alone. The name of what the resource showed goes with it,
+   * so a display name never changed from that name follows a pick from
+   * either picker.
+   */
+  const editFormFields: Array<ModelField<StatusPageResource>> =
+    useMemo((): Array<ModelField<StatusPageResource>> => {
+      if (!resourceEdit) {
+        return [];
+      }
+
+      return getResourceFormFields({
+        targetType: resourceEdit.targetType,
+        isEditForm: true,
+        savedTargetName: resourceEdit.savedTargetName,
+        onSwitchTarget: () => {
+          setResourceEdit(
+            (
+              current: StatusPageResourceEdit | null,
+            ): StatusPageResourceEdit | null => {
+              return current
+                ? {
+                    ...current,
+                    targetType: getOtherTargetType(current.targetType),
+                  }
+                : current;
+            },
+          );
+        },
+      });
+    }, [
+      resourceEdit?.targetType,
+      resourceEdit?.savedTargetName,
+      props.isMonitorGroupsFeatureEnabled,
+      gridCellFields,
+    ]);
+
+  type OpenEditFunction = (statusPageResource: StatusPageResource) => void;
+
+  // Opens Edit resource on the picker for what the clicked row shows.
+  const openEdit: OpenEditFunction = (
+    statusPageResource: StatusPageResource,
+  ): void => {
+    if (!statusPageResource.id) {
+      return;
+    }
+
+    setResourceEdit({
+      resourceId: statusPageResource.id,
+      targetType: getStatusPageResourceTargetType(statusPageResource),
+      savedTargetName: getStatusPageResourceTargetName(statusPageResource),
+    });
+  };
 
   const initialValuesForCreate: FormValues<StatusPageResource> =
     useMemo((): FormValues<StatusPageResource> => {
@@ -725,12 +891,14 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
   /* Rendering                                                           */
   /* ------------------------------------------------------------------ */
 
+  // The group's name as typed, or OneUptime's own name in the reader's words.
   const title: string =
-    props.selection.type === StatusPageResourceSelectionType.Ungrouped
+    (props.selection.type === StatusPageResourceSelectionType.Ungrouped
       ? props.hasGroups
-        ? "Top of page"
-        : "All resources"
-      : props.statusPageGroup?.name || "Untitled group";
+        ? translator.translateText("Top of page")
+        : translator.translateText("All resources")
+      : props.statusPageGroup?.name ||
+        translator.translateText("Untitled group")) || "";
 
   const titleIcon: IconProp =
     props.selection.type === StatusPageResourceSelectionType.Ungrouped
@@ -743,36 +911,19 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
     statusPageResource: StatusPageResource,
   ) => ReactElement;
 
+  /*
+   * Its monitor's or monitor group's link, beside its kind's icon when
+   * monitor groups are on; a bare name is a line of its own, read the way
+   * it is written (StatusPageResourceName).
+   */
   const getResourceElement: GetResourceElementFunction = (
     statusPageResource: StatusPageResource,
   ): ReactElement => {
-    if (statusPageResource.monitor) {
-      return (
-        <MonitorElement
-          monitor={statusPageResource.monitor}
-          showIcon={props.isMonitorGroupsFeatureEnabled}
-        />
-      );
-    }
-
-    if (statusPageResource.monitorGroup) {
-      return (
-        <MonitorGroupElement
-          monitorGroup={statusPageResource.monitorGroup}
-          showIcon={props.isMonitorGroupsFeatureEnabled}
-        />
-      );
-    }
-
-    /*
-     * A resource whose monitor was deleted still has to be identifiable - its
-     * display name is the only handle left on it, and this row exists to be
-     * acted on.
-     */
     return (
-      <span className="text-gray-500">
-        {statusPageResource.displayName || "Unknown resource"}
-      </span>
+      <StatusPageResourceName
+        statusPageResource={statusPageResource}
+        showIcon={props.isMonitorGroupsFeatureEnabled}
+      />
     );
   };
 
@@ -795,7 +946,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
       chips.push(
         <span
           key="grid"
-          className="flex-shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-600"
+          className="flex-shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-indigo-600"
           data-testid="status-page-resource-panel-grid-badge"
         >
           {translateString("Grid")}
@@ -833,6 +984,65 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
       );
     }
 
+    const aggregationMethod: StatusPageGroupStatusAggregation =
+      parseStatusPageGroupStatusAggregation(
+        props.statusPageGroup?.statusAggregation,
+      );
+
+    if (aggregationMethod !== StatusPageGroupStatusAggregation.WorstStatus) {
+      let chipLabel: string;
+      let chipTooltip: string;
+      let isTranslatedLabel: boolean = false;
+      let isTranslatedTooltip: boolean = false;
+
+      if (
+        aggregationMethod === StatusPageGroupStatusAggregation.PartialOutage
+      ) {
+        chipLabel = "Partial outage";
+        chipTooltip =
+          "Shows Degraded when some are offline, and Offline only when all are offline.";
+      } else if (
+        aggregationMethod === StatusPageGroupStatusAggregation.Threshold
+      ) {
+        const thresholdPercent: number = resolveOfflineThresholdPercent(
+          props.statusPageGroup?.offlineThresholdPercent,
+        );
+        chipLabel = translator.translateTemplate("Offline at {{percent}}%", {
+          percent: translator.formatNumber(thresholdPercent),
+        });
+        chipTooltip = translator.translateTemplate(
+          "Shows Offline once at least {{percent}}% are offline, and Degraded below that.",
+          {
+            percent: translator.formatNumber(thresholdPercent),
+          },
+        );
+        isTranslatedLabel = true;
+        isTranslatedTooltip = true;
+      } else {
+        chipLabel = "Best status";
+        chipTooltip =
+          "Matches the healthiest status, for redundant services with automatic failover.";
+      }
+
+      chips.push(
+        <span
+          key="status-aggregation"
+          className="flex-shrink-0"
+          data-testid="status-page-resource-panel-status-aggregation"
+        >
+          <Pill
+            size={PillSize.Small}
+            tone={PillTone.Neutral}
+            isDotHidden={true}
+            text={chipLabel}
+            isUserContent={isTranslatedLabel}
+            tooltip={chipTooltip}
+            isTooltipUserContent={isTranslatedTooltip}
+          />
+        </span>,
+      );
+    }
+
     if (chips.length === 0) {
       return <></>;
     }
@@ -864,10 +1074,28 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
             text="Add multiple monitors"
             icon={IconProp.Add}
             onClick={() => {
-              setIsBulkAddModalOpen(true);
+              setBulkAddTargetType(StatusPageResourceTargetType.Monitor);
             }}
           />,
         );
+
+        /*
+         * Its twin for monitor groups, on projects that have them (issue
+         * #6544): one group at a time is still Add Monitor's "Add a Monitor
+         * Group instead.", and several are one dialog, as monitors are.
+         */
+        if (props.isMonitorGroupsFeatureEnabled) {
+          items.push(
+            <MoreMenuItem
+              key="bulk-add-monitor-groups"
+              text="Add multiple monitor groups"
+              icon={IconProp.Add}
+              onClick={() => {
+                setBulkAddTargetType(StatusPageResourceTargetType.MonitorGroup);
+              }}
+            />,
+          );
+        }
       }
 
       if (isGroupSelected && props.canEditGroup) {
@@ -970,31 +1198,16 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
      * groups are edited by selecting those - so a group with sub groups has to
      * say so, or its list looks like the whole of it.
      */
-    const subtitleParts: Array<string> = [];
-
-    if (!isLoading) {
-      subtitleParts.push(
-        StatusPageResourceExplorerUtil.getResourceCountLabel({
-          count: totalResourceCount,
-        }),
-      );
-    }
-
-    const subGroupCountLabel: string | null =
-      StatusPageResourceExplorerUtil.getSubGroupCountLabel({
+    const subtitle: string = getResourcePanelSubtitle(
+      {
+        resourceCount: isLoading ? null : totalResourceCount,
         subGroupCount: props.subGroups.length,
-      });
-
-    if (subGroupCountLabel) {
-      subtitleParts.push(subGroupCountLabel);
-    }
-
-    if (
-      props.selection.type === StatusPageResourceSelectionType.Ungrouped &&
-      props.hasGroups
-    ) {
-      subtitleParts.push("visitors see these first, above every group");
-    }
+        isUngroupedOnPageWithGroups:
+          props.selection.type === StatusPageResourceSelectionType.Ungrouped &&
+          props.hasGroups,
+      },
+      translator,
+    );
 
     return (
       <div className="flex flex-col gap-4 pb-5 sm:flex-row sm:items-start sm:justify-between">
@@ -1007,7 +1220,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
               onClick={props.onBack}
             >
               <Icon icon={IconProp.ChevronLeft} className="h-3.5 w-3.5" />
-              All groups
+              {translator.translateText("All groups")}
             </button>
           ) : (
             <></>
@@ -1035,8 +1248,8 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
                */}
               {props.breadcrumbSteps.length > 0 ? (
                 <nav
-                  className="mb-0.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-gray-400"
-                  aria-label="Group path"
+                  className="mb-0.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-gray-500"
+                  aria-label={translator.translateText("Group path")}
                   data-testid="status-page-resource-panel-breadcrumb"
                 >
                   {props.breadcrumbSteps.map(
@@ -1084,7 +1297,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
                 className="mt-1 text-sm text-gray-500"
                 data-testid="status-page-resource-panel-subtitle"
               >
-                {subtitleParts.join(" · ")}
+                {subtitle}
               </p>
 
               {isGroupSelected && props.statusPageGroup?.description ? (
@@ -1106,7 +1319,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
          * dialog stacks them - and this is a toolbar, where two of them stacked
          * across the pane is not a toolbar at all.
          */}
-        <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-2 [&_button]:w-auto [&_button]:md:ml-0">
+        <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-2">
           {/*
            * Editing the group is the second thing anybody does to it, after
            * putting monitors in it - everything a visitor sees about a group
@@ -1152,7 +1365,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
             elementToBeShownInsteadOfButton={
               <button
                 type="button"
-                aria-label="More actions"
+                aria-label={translator.translateText("More actions")}
                 data-testid="status-page-resource-panel-more"
                 className={MENU_TRIGGER_CLASS_NAME}
               >
@@ -1185,7 +1398,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
         data-testid="status-page-resource-panel-sub-groups"
       >
         <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-          Sub groups
+          {translator.translateText("Sub groups")}
         </p>
         <div className="flex flex-wrap gap-1.5">
           {props.subGroups.map((subGroup: StatusPageGroup) => {
@@ -1210,7 +1423,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
                   className="h-3.5 w-3.5 flex-shrink-0 text-gray-400"
                 />
                 <span className="truncate">
-                  {subGroup.name || "Untitled group"}
+                  {subGroup.name || translator.translateText("Untitled group")}
                 </span>
               </button>
             );
@@ -1238,21 +1451,26 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
         data-testid="status-page-resource-panel-grid-setup"
       >
         <p className="text-xs font-medium text-amber-900">
-          This group is laid out as a grid, but it has no{" "}
           {rowValues.length === 0 && columnValues.length === 0
-            ? "rows or columns"
+            ? translator.translateText(
+                "This group is laid out as a grid, but it has no rows or columns yet.",
+              )
             : rowValues.length === 0
-              ? "rows"
-              : "columns"}{" "}
-          yet.
+              ? translator.translateText(
+                  "This group is laid out as a grid, but it has no rows yet.",
+                )
+              : translator.translateText(
+                  "This group is laid out as a grid, but it has no columns yet.",
+                )}
         </p>
         <p className="mt-0.5 text-xs text-amber-800">
-          Monitors are placed in a cell of the grid, so there is nowhere to put
-          one until the axes exist.
+          {translator.translateText(
+            "Monitors are placed in a cell of the grid, so there is nowhere to put one until the axes exist.",
+          )}
         </p>
 
         {props.canEditGroup ? (
-          <div className="mt-2 [&_button]:md:ml-0">
+          <div className="mt-2">
             <Button
               title="Set up the grid"
               icon={IconProp.Settings}
@@ -1285,7 +1503,10 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           <Input
             isSearchOrFilter={true}
             type={InputType.TEXT}
-            placeholder={`Search in ${title}...`}
+            placeholder={translator.translateTemplate("Search in {{name}}...", {
+              name: title,
+            })}
+            isPlaceholderTranslated={true}
             value={searchText}
             dataTestId="status-page-resource-panel-search"
             outerDivClassName="relative w-full"
@@ -1302,16 +1523,20 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
             role="status"
             data-testid="status-page-resource-panel-filter-count"
           >
-            {filteredResources.length.toLocaleString()} of{" "}
-            {statusPageResources.length.toLocaleString()} shown
             {/*
-             * Said only where it is true. A filtered list's neighbours are not
-             * the real neighbours, so the reorder is withheld rather than
-             * allowed to write the wrong order.
+             * The reorder note is said only where it is true. A filtered
+             * list's neighbours are not the real neighbours, so the reorder
+             * is withheld rather than allowed to write the wrong order.
              */}
-            {props.canEdit && !isGrid
-              ? " · drag to reorder is off while filtering"
-              : ""}
+            {translator.translateTemplate(
+              props.canEdit && !isGrid
+                ? "{{shown}} of {{total}} shown · drag to reorder is off while filtering"
+                : "{{shown}} of {{total}} shown",
+              {
+                shown: translator.formatNumber(filteredResources.length),
+                total: translator.formatNumber(statusPageResources.length),
+              },
+            )}
           </span>
         ) : (
           <>
@@ -1322,10 +1547,12 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
              */}
             {props.canEdit && !isGrid && filteredResources.length > 1 ? (
               <span
-                className="max-sm:hidden text-xs text-gray-400 sm:inline"
+                className="max-sm:hidden text-xs text-gray-500 sm:inline"
                 data-testid="status-page-resource-panel-reorder-hint"
               >
-                Drag a row to change the order visitors see
+                {translator.translateText(
+                  "Drag a row to change the order visitors see",
+                )}
               </span>
             ) : (
               <></>
@@ -1339,7 +1566,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
   type GetEmptyStateFunction = () => ReactElement;
 
   /*
-   * Written out rather than handed to EmptyState, which pads itself by 13rem
+   * Written out rather than handed to EmptyState, which padded itself by 13rem
    * top and bottom for a page it owns the whole of. Inside a pane it left a
    * hole the height of a screen, and the page had been pulling it back with
    * negative margins deeper than the padding it was cancelling.
@@ -1366,22 +1593,31 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
 
         <h3 className="mt-4 text-sm font-semibold text-gray-900">
           {isNoMatch
-            ? "No resources match your search"
-            : "No monitors here yet"}
+            ? translator.translateText("No resources match your search")
+            : translator.translateText("No monitors here yet")}
         </h3>
 
         <p className="mx-auto mt-1 max-w-md text-sm text-gray-500">
           {isNoMatch
-            ? `Nothing in ${title} matches “${searchText}”.`
+            ? translator.translateTemplate(
+                "Nothing in {{name}} matches “{{search}}”.",
+                { name: title, search: searchText },
+              )
             : canAddToSelection
-              ? `Add a monitor to ${title} and visitors will see its status here.`
-              : `Nothing has been added to ${title} yet.`}
+              ? translator.translateTemplate(
+                  "Add a monitor to {{name}} and visitors will see its status here.",
+                  { name: title },
+                )
+              : translator.translateTemplate(
+                  "Nothing has been added to {{name}} yet.",
+                  { name: title },
+                )}
         </p>
 
         {isNoMatch ? (
           <></>
         ) : (
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2 [&_button]:md:ml-0">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             {canAddToSelection ? (
               /*
                * Repeats the header's primary "Add Monitor", drawn plain the
@@ -1403,7 +1639,9 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
             {/*
              * Adding a screenful at once is a setup move, and an empty group is
              * exactly when it is worth making: it is otherwise only reachable
-             * from the overflow menu.
+             * from the overflow menu. It opens on the picker Add Monitor beside
+             * it opens on - monitors, or monitor groups once Add Monitor was
+             * switched to them - and its own link swaps it.
              */}
             {canAddToSelection ? (
               <Button
@@ -1412,7 +1650,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
                 buttonStyle={ButtonStyleType.NORMAL}
                 dataTestId="status-page-resource-panel-empty-bulk-add"
                 onClick={() => {
-                  setIsBulkAddModalOpen(true);
+                  setBulkAddTargetType(createTargetType);
                 }}
               />
             ) : (
@@ -1446,7 +1684,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
 
   const getBody: GetBodyFunction = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <TableSkeleton />;
     }
 
     if (error) {
@@ -1469,9 +1707,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           selectedResourceIds={selectedResourceIds}
           onToggleResourceSelected={toggleResourceSelected}
           onAddToCell={openCreate}
-          onEdit={(statusPageResource: StatusPageResource) => {
-            setResourceIdToEdit(statusPageResource.id || null);
-          }}
+          onEdit={openEdit}
           onDelete={(statusPageResource: StatusPageResource) => {
             setDeleteError("");
             setResourceToDelete(statusPageResource);
@@ -1504,9 +1740,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
             visibleCount + StatusPageResourceExplorerUtil.ResourceRowsPerPage,
           );
         }}
-        onEdit={(statusPageResource: StatusPageResource) => {
-          setResourceIdToEdit(statusPageResource.id || null);
-        }}
+        onEdit={openEdit}
         onDelete={(statusPageResource: StatusPageResource) => {
           setDeleteError("");
           setResourceToDelete(statusPageResource);
@@ -1592,8 +1826,13 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
           data-testid="status-page-resource-panel-truncated"
         >
-          Showing the first {statusPageResources.length.toLocaleString()} of{" "}
-          {totalResourceCount.toLocaleString()} resources in this group.
+          {translator.translateTemplate(
+            "Showing the first {{shown}} of {{total}} resources in this group.",
+            {
+              shown: translator.formatNumber(statusPageResources.length),
+              total: translator.formatNumber(totalResourceCount),
+            },
+          )}
         </div>
       ) : (
         <></>
@@ -1605,7 +1844,10 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
         <ModelFormModal<StatusPageResource>
           modelType={StatusPageResource}
           name="Status Page > Resources"
-          title={`Add a monitor to ${title}`}
+          title={translator.translateTemplate("Add a monitor to {{name}}", {
+            name: title,
+          })}
+          isTitleTranslated={true}
           description="Pick the monitor visitors will see the status of here."
           submitButtonText="Add Monitor"
           initialValues={initialValuesForCreate}
@@ -1613,7 +1855,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
           formProps={{
             modelType: StatusPageResource,
             id: `create-status-page-resource-${selectionKey}`,
-            fields: formFields,
+            fields: createFormFields,
             formType: FormType.Create,
           }}
           onClose={() => {
@@ -1628,24 +1870,24 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
-      {resourceIdToEdit ? (
+      {resourceEdit ? (
         <ModelFormModal<StatusPageResource>
           modelType={StatusPageResource}
           name="Status Page > Resources"
           title="Edit resource"
           description="Update how this resource shows up on the status page."
-          modelIdToEdit={resourceIdToEdit}
+          modelIdToEdit={resourceEdit.resourceId}
           formProps={{
             modelType: StatusPageResource,
             id: `edit-status-page-resource-${selectionKey}`,
-            fields: formFields,
+            fields: editFormFields,
             formType: FormType.Update,
           }}
           onClose={() => {
-            setResourceIdToEdit(null);
+            setResourceEdit(null);
           }}
           onSuccess={() => {
-            setResourceIdToEdit(null);
+            setResourceEdit(null);
             reload();
           }}
         />
@@ -1656,9 +1898,14 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
       {resourceToDelete ? (
         <ConfirmModal
           title="Remove resource from status page"
-          description={`Are you sure you want to remove "${StatusPageResourceExplorerUtil.getResourceName(
-            resourceToDelete,
-          )}" from this status page? The monitor itself is not deleted.`}
+          description={translator.translateTemplate(
+            'Are you sure you want to remove "{{name}}" from this status page? The monitor itself is not deleted.',
+            {
+              name: StatusPageResourceExplorerUtil.getResourceName(
+                resourceToDelete,
+              ),
+            },
+          )}
           submitButtonText="Remove"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isDeleting}
@@ -1698,9 +1945,11 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
-      {isBulkAddModalOpen ? (
+      {bulkAddTargetType ? (
         <BulkAddStatusPageMonitorsModal
           projectId={props.projectId}
+          targetType={bulkAddTargetType}
+          canSwitchTarget={props.isMonitorGroupsFeatureEnabled}
           statusPageId={props.statusPageId}
           statusPageGroupId={statusPageGroupId || undefined}
           gridPlacement={
@@ -1714,7 +1963,7 @@ const StatusPageResourcePanel: FunctionComponent<ComponentProps> = (
               : undefined
           }
           onClose={() => {
-            setIsBulkAddModalOpen(false);
+            setBulkAddTargetType(null);
           }}
           onComplete={() => {
             reload();

@@ -13,6 +13,8 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Input from "Common/UI/Components/Input/Input";
 import Link from "Common/UI/Components/Link/Link";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
@@ -31,6 +33,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * What a walk of a device read (issue #5184), one OID a row: its name from
@@ -127,7 +130,7 @@ const SnmpWalkRowName: FunctionComponent<NameProps> = (
           {labels.title}
         </span>
         {labels.titleModule ? (
-          <span className="text-xs text-gray-400">{labels.titleModule}</span>
+          <span className="text-xs text-gray-500">{labels.titleModule}</span>
         ) : (
           <></>
         )}
@@ -137,13 +140,12 @@ const SnmpWalkRowName: FunctionComponent<NameProps> = (
          * looks - and the action column keeps only the next step.
          */}
         {props.isCollected ? (
-          <span
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700"
-            data-testid="snmp-walk-row-collected"
-          >
-            <Icon icon={IconProp.Check} className="h-3 w-3" />
-            {props.translator.translateText("Collected")}
-          </span>
+          <Pill
+            dataTestId="snmp-walk-row-collected"
+            text="Collected"
+            tone={PillTone.Success}
+            icon={IconProp.Check}
+          />
         ) : (
           <></>
         )}
@@ -213,8 +215,8 @@ export const SnmpWalkRowValue: FunctionComponent<PartProps> = (
 
   if (view.isNull) {
     return (
-      <span className="text-sm text-gray-400" data-testid="snmp-walk-row-value">
-        —
+      <span data-testid="snmp-walk-row-value">
+        <TableEmptyValue />
       </span>
     );
   }
@@ -222,7 +224,7 @@ export const SnmpWalkRowValue: FunctionComponent<PartProps> = (
   if (view.valueText === "") {
     return (
       <span
-        className="text-sm italic text-gray-400"
+        className="text-sm italic text-gray-500"
         data-testid="snmp-walk-row-value"
       >
         {props.translator.translateText("Empty")}
@@ -344,6 +346,8 @@ const SnmpWalkResultRow: FunctionComponent<RowProps> = (
             ? translator.translateText("Copy failed")!
             : translator.translateText("Copy OID")!
       }
+      // Translated here: drawn as given, never looked up again (#8067).
+      isUserContent={true}
       onClick={() => {
         clipboard.copy(view.oid).catch(() => {
           // useClipboardCopy says itself when the browser refused.
@@ -358,6 +362,7 @@ const SnmpWalkResultRow: FunctionComponent<RowProps> = (
         key="compare-with-other-devices"
         icon={IconProp.Search}
         text={translator.translateText("Compare with other devices")!}
+        isUserContent={true}
         onClick={() => {
           actions.onCompareWithOtherDevices?.(row);
         }}
@@ -374,6 +379,8 @@ const SnmpWalkResultRow: FunctionComponent<RowProps> = (
           "Collect on every device using {{template}}",
           { template: actions.templateName },
         )}
+        // In the reader's words already, the template's name as written.
+        isUserContent={true}
         isDisabled={Boolean(actions.collectingOid)}
         onClick={() => {
           actions.onCollectOnTemplate(row);
@@ -390,7 +397,7 @@ const SnmpWalkResultRow: FunctionComponent<RowProps> = (
           buttonSize={ButtonSize.Small}
           buttonStyle={ButtonStyleType.NORMAL}
           dataTestId="snmp-walk-row-collect"
-          className="!ml-0 !w-auto whitespace-nowrap !text-sm"
+          className="whitespace-nowrap !text-sm"
           isLoading={isCollecting}
           disabled={Boolean(actions.collectingOid) && !isCollecting}
           tooltip="Collect this OID on every poll, so it is charted and can be alerted on."
@@ -456,6 +463,7 @@ const SnmpWalkResultRow: FunctionComponent<RowProps> = (
           ariaLabel={translator.translateTemplate("More actions for {{oid}}", {
             oid: view.oid,
           })}
+          isAriaLabelTranslated={true}
           menuIcon={IconProp.EllipsisHorizontal}
           isMenuPortaled={true}
           dataTestId="snmp-walk-row-more"
@@ -626,9 +634,10 @@ const SnmpWalkResults: FunctionComponent<ComponentProps> = (
                 ),
               ),
             })}
+            isTitleTranslated={true}
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.NORMAL}
-            className="!ml-0 !w-auto !text-sm"
+            className="!text-sm"
             dataTestId="snmp-walk-show-more"
             onClick={() => {
               setShownCount((count: number) => {

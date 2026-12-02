@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,29 +12,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import HostLabelRule from "Common/Models/DatabaseModels/HostLabelRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
-const hostLabelDocumentation: string = `
-### How Host Label Rules Work
-
-Host Label Rules attach labels to a host automatically when it matches your criteria — so you don't have to remember to tag new hosts.
-
-### Match Criteria
-
-A rule matches a host only when **all** specified criteria pass. Empty criteria are skipped.
-
-- **Host Labels** (prerequisite) — any-of
-- **Name / Description Pattern** — case-insensitive regex
-
-### Action
-
-When a rule matches, every label listed in \`Labels to Add\` is attached to the host. Already-attached labels are not duplicated. Multiple matching rules all fire — the union of their labels ends up attached.
-`;
+const hostLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "host", plural: "hosts" },
+});
 
 const HostLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
@@ -92,11 +79,7 @@ const HostLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: HostLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

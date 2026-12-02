@@ -70,6 +70,15 @@ const OCSF_CLASSES_BY_PROVIDER: Record<
     "User Access Management",
     "File Hosting Activity",
   ],
+  [SecurityEventConnectorProvider.Cloudflare]: ["HTTP Activity"],
+  // What CrowdSec's notification plugin sends it (#11158).
+  [SecurityEventConnectorProvider.CrowdSec]: ["Detection Finding"],
+  // NeuVector runtime alerts, CVE scan reports and compliance findings (#11811).
+  [SecurityEventConnectorProvider.NeuVector]: [
+    "Detection Finding",
+    "Vulnerability Finding",
+    "Compliance Finding",
+  ],
   [SecurityEventConnectorProvider.GoogleSecOps]: ["Detection Finding"],
 };
 

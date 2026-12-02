@@ -53,6 +53,9 @@ import {
   doesRunnerTakeCodeFixes,
   getGlobalRunnerCodeFixAvailability,
 } from "../../Types/Runner/RunnerCodeFixes";
+import Redis, { ClientType } from "../Infrastructure/Redis";
+import logger from "../Utils/Logger";
+import { Service as RunnerJobServiceClass } from "./RunnerJobService";
 
 /*
  * What a global Runner row is, in the words every refusal about one uses.
@@ -101,24 +104,28 @@ export const GLOBAL_RUNNER_PUBLIC_SELECT: Select<Model> = {
 };
 
 /*
- * What findGlobalRunners reads: the public columns, and the release, which
- * judges whether one that does not say takes AI code fixes - read on the
+ * What findGlobalRunners reads: the public columns, the release, which
+ * judges whether one that does not say takes AI code fixes, and the
+ * server's switch for its code fixes (Runner.canRunCodeFixes) - read on the
  * server, never handed on.
  */
 export const GLOBAL_RUNNER_LIST_READ_SELECT: Select<Model> = {
   ...GLOBAL_RUNNER_PUBLIC_SELECT,
   agentVersion: true,
+  canRunCodeFixes: true,
 };
 
 /*
  * What the code-fix rule reads off a global Runner (Types/Runner/
- * RunnerCodeFixes): what it said on its last heartbeat, and - for one of a
- * release that does not say - that release. Read as OneUptime, for the
- * server's own answer; the release never leaves the server.
+ * RunnerCodeFixes): the server's switch for its code fixes, what it said on
+ * its last heartbeat, and - for one of a release that does not say - that
+ * release. Read as OneUptime, for the server's own answer; the release
+ * never leaves the server.
  */
 export const GLOBAL_RUNNER_CODE_FIX_SELECT: Select<Model> = {
   _id: true,
   isGlobalRunner: true,
+  canRunCodeFixes: true,
   takesCodeFixes: true,
   agentVersion: true,
   lastAlive: true,
@@ -192,9 +199,122 @@ export interface KubernetesAgentRunnerMarkers {
   hostInfo?: unknown;
 }
 
+export const RUNNER_AUTH_CACHE_TTL_SECONDS: number = 30;
+
+interface CachedRunnerAuthEntry {
+  keyHash: string;
+  runner: {
+    _id: string;
+    projectId?: string | undefined;
+    name?: string | undefined;
+    canRunRunbooks?: boolean | undefined;
+    canRunAiCommands?: boolean | undefined;
+    hostInfo?: JSONObject | undefined;
+    isGlobalRunner?: boolean | undefined;
+    canRunCodeFixes?: boolean | undefined;
+  };
+}
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  public static getAuthCacheKey(agentId: string): string {
+    return `runner:auth:${agentId}`;
+  }
+
+  private static hashPresentedKey(agentKey: string): string {
+    return crypto.createHash("sha256").update(agentKey, "utf8").digest("hex");
+  }
+
+  private static doesPresentedKeyMatchHash(
+    presentedKey: string,
+    storedHash: string,
+  ): boolean {
+    if (!presentedKey || typeof storedHash !== "string") {
+      return false;
+    }
+
+    const presentedBuf: Buffer = Buffer.from(
+      Service.hashPresentedKey(presentedKey),
+      "hex",
+    );
+    const storedBuf: Buffer = Buffer.from(storedHash, "hex");
+
+    return (
+      presentedBuf.length === storedBuf.length &&
+      presentedBuf.length === 32 &&
+      crypto.timingSafeEqual(presentedBuf, storedBuf)
+    );
+  }
+
+  public static async invalidateAuthCache(
+    agentId: ObjectID | string,
+  ): Promise<void> {
+    if (!Redis.isConnected()) {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.del(Service.getAuthCacheKey(agentId.toString()));
+    } catch (err) {
+      logger.debug(
+        `RunnerService auth cache invalidation skipped: ${String(err)}`,
+      );
+    }
+  }
+
+  /*
+   * A create hands back the row it saved, with the key on it - the one the
+   * caller chose or the one OneUptime generated - and BaseAPI serializes
+   * the row whole into the answer of POST /runner, without a column read
+   * check. So a Project Member, or Create Runner, who may not read a
+   * Runner's key was handed one with every Runner they created. The key is
+   * taken off the answer for anyone who may not read it (mayReadKey);
+   * they set the Runner up with someone who may, as the Runners page says.
+   * OneUptime's own creates - a Kubernetes agent's registration, the
+   * bundled global Runner - keep it.
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    const created: Model = await super.create(createBy);
+
+    if (!Service.mayReadKey(createBy.props)) {
+      /*
+       * Cleared rather than deleted, as BaseAPI.createItem clears a model's
+       * `_id`: an unset column holds undefined, which serializes as nothing.
+       */
+      (created as unknown as Record<string, unknown>)["key"] = undefined;
+    }
+
+    return created;
+  }
+
+  /*
+   * Whether the caller may read a Runner's key: the column's read list
+   * (Runner.key), which is who may choose one too (assertMayChooseKey).
+   * OneUptime and a master admin may.
+   */
+  public static mayReadKey(props: DatabaseCommonInteractionProps): boolean {
+    if (props.isRoot || props.isMasterAdmin) {
+      return true;
+    }
+
+    return CallerPermission.holdsAnyOf(props, Service.getKeyReaders(), {
+      projectId: props.tenantId,
+    });
+  }
+
+  // Runner.key's read list: who may read, and so choose, a Runner's key.
+  public static getKeyReaders(): Array<Permission> {
+    return new Model().getColumnAccessControlFor("key")?.read || [];
   }
 
   /*
@@ -303,6 +423,9 @@ export class Service extends ProjectReferencesService<Model> {
     // And only by someone who may make a Runner the default.
     Service.assertMayCreateAsProjectDefault(createBy.data, createBy.props);
 
+    // A key the caller chose, only from someone who may read one.
+    Service.assertMayChooseKey(createBy.data, createBy.props);
+
     if (!createBy.data.key) {
       createBy.data.key = ObjectID.generate().toString();
     }
@@ -409,6 +532,34 @@ export class Service extends ProjectReferencesService<Model> {
       columnName: "isProjectDefault",
       modelName: model.singularName,
       permissions: mayMakeDefault,
+    });
+  }
+
+  /*
+   * A Runner created with a key its creator chose is created by someone who
+   * may read a Runner's key: the column's read list, which is its update
+   * list too (Runner.key). Choosing a key is knowing it, and the key is the
+   * Runner: whoever knows it runs a Runner of their own as this one, on a
+   * host of their choosing, and is sent every job and secret this Runner
+   * is. Every creator of a Runner may leave the key out - OneUptime then
+   * generates one, which the column check after the hooks weighs as the
+   * caller's, so the column's create list is the table's - and this refuses
+   * the key a caller sent, in the words the column check uses. An empty key
+   * is no key: one is generated. OneUptime and a master admin may.
+   */
+  public static assertMayChooseKey(
+    data: { key?: string | undefined },
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (!data.key || Service.mayReadKey(props)) {
+      return;
+    }
+
+    throw new ColumnWriteRefusedException({
+      requestType: DatabaseRequestType.Create,
+      columnName: "key",
+      modelName: new Model().singularName,
+      permissions: Service.getKeyReaders(),
     });
   }
 
@@ -678,7 +829,35 @@ export class Service extends ProjectReferencesService<Model> {
       updatedItemIds: updatedItemIds,
     });
 
+    const updatedData: Record<string, unknown> = (onUpdate.updateBy.data ||
+      {}) as unknown as Record<string, unknown>;
+    const capabilitiesChanged: boolean =
+      updatedData["canRunRunbooks"] !== undefined ||
+      updatedData["canRunAiCommands"] !== undefined;
+
+    for (const id of updatedItemIds) {
+      await Service.invalidateAuthCache(id);
+      if (capabilitiesChanged) {
+        await RunnerJobServiceClass.notifyPendingJobHint({
+          kind: "runner",
+          agentId: id.toString(),
+        });
+      }
+    }
+
     return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    for (const id of itemIdsBeforeDelete) {
+      await Service.invalidateAuthCache(id);
+    }
+
+    return await super.onDeleteSuccess(onDelete, itemIdsBeforeDelete);
   }
 
   /*
@@ -763,8 +942,9 @@ export class Service extends ProjectReferencesService<Model> {
    * GLOBAL_RUNNER_PUBLIC_SELECT only - never a key, a host or a version.
    * Read as OneUptime: no project owns them, so no project's read reaches
    * them. Whether each takes AI code fixes is said as OneUptime counts it
-   * (Types/Runner/RunnerCodeFixes): one of a release that does not say is
-   * judged by that release, read here and left out of what is handed on.
+   * (Types/Runner/RunnerCodeFixes): one a master admin turned code fixes off
+   * for takes none, and one of a release that does not say is judged by that
+   * release - both read here and left out of what is handed on.
    */
   @CaptureSpan()
   public async findGlobalRunners(): Promise<Array<Model>> {
@@ -780,12 +960,14 @@ export class Service extends ProjectReferencesService<Model> {
     for (const runner of runners) {
       runner.takesCodeFixes = doesRunnerTakeCodeFixes({
         isGlobalRunner: true,
+        canRunCodeFixes: runner.canRunCodeFixes,
         takesCodeFixes: runner.takesCodeFixes,
         agentVersion: runner.agentVersion,
         lastAlive: runner.lastAlive,
       });
 
       delete runner.agentVersion;
+      delete runner.canRunCodeFixes;
     }
 
     return runners;
@@ -795,11 +977,11 @@ export class Service extends ProjectReferencesService<Model> {
    * Whether a global Runner that takes AI code fixes is online - what a
    * repository on the Global Runner waits for - or, when none is, whether
    * any global Runner is online at all, so the repository can say which:
-   * global Runners that are online but take no code fixes (a release
-   * from before global Runners took them, or a host that turned them off,
-   * Types/Runner/RunnerCodeFixes) are not counted as there to take its
-   * work. lastAlive is a query predicate, as for every other Runner
-   * liveness check.
+   * global Runners that are online but take no code fixes (one a master
+   * admin turned them off for, a release from before global Runners took
+   * them, or a host that turned them off, Types/Runner/RunnerCodeFixes) are
+   * not counted as there to take its work. lastAlive is a query predicate,
+   * as for every other Runner liveness check.
    */
   @CaptureSpan()
   public async getGlobalRunnerCodeFixAvailability(): Promise<GlobalRunnerCodeFixAvailability> {
@@ -868,10 +1050,68 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
-    return this.findOneBy({
+    const agentIdStr: string = data.agentId.toString();
+
+    if (Redis.isConnected()) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const rawCached: string | null = await client.get(
+            Service.getAuthCacheKey(agentIdStr),
+          );
+
+          if (rawCached) {
+            const parsed: CachedRunnerAuthEntry = JSON.parse(
+              rawCached,
+            ) as CachedRunnerAuthEntry;
+
+            if (
+              parsed &&
+              parsed.runner &&
+              Service.doesPresentedKeyMatchHash(data.agentKey, parsed.keyHash)
+            ) {
+              const cachedRunner: Model = new Model();
+              cachedRunner._id = parsed.runner._id;
+              if (parsed.runner.projectId) {
+                cachedRunner.projectId = new ObjectID(parsed.runner.projectId);
+              }
+              if (parsed.runner.name !== undefined) {
+                cachedRunner.name = parsed.runner.name;
+              }
+              if (parsed.runner.canRunRunbooks !== undefined) {
+                cachedRunner.canRunRunbooks = parsed.runner.canRunRunbooks;
+              }
+              if (parsed.runner.canRunAiCommands !== undefined) {
+                cachedRunner.canRunAiCommands = parsed.runner.canRunAiCommands;
+              }
+              if (parsed.runner.hostInfo !== undefined) {
+                cachedRunner.hostInfo = parsed.runner.hostInfo;
+              }
+              if (parsed.runner.isGlobalRunner !== undefined) {
+                cachedRunner.isGlobalRunner = parsed.runner.isGlobalRunner;
+              }
+              if (parsed.runner.canRunCodeFixes !== undefined) {
+                cachedRunner.canRunCodeFixes = parsed.runner.canRunCodeFixes;
+              }
+              return cachedRunner;
+            }
+          }
+        } catch (err) {
+          logger.debug(`RunnerService auth cache read skipped: ${String(err)}`);
+        }
+      }
+    }
+
+    /*
+     * The key is kept encrypted (#9012): the Runner is read by its id, and
+     * its key compared with the one presented, in constant time.
+     */
+    const runner: Model | null = await this.findOneByPresentedKey({
+      column: "key",
+      presentedKey: data.agentKey,
       query: {
-        _id: data.agentId.toString(),
-        key: data.agentKey,
+        _id: agentIdStr,
       },
       select: {
         _id: true,
@@ -886,9 +1126,49 @@ export class Service extends ProjectReferencesService<Model> {
         hostInfo: true,
         // A global Runner is served the global jobs, and nothing else.
         isGlobalRunner: true,
+        /*
+         * Whether its heartbeat grants a global Runner AI code fixes: the
+         * server's switch, a master admin's (RunnerIngress).
+         */
+        canRunCodeFixes: true,
       },
       props: { isRoot: true },
     });
+
+    if (runner && Redis.isConnected()) {
+      const client: ClientType | null = Redis.getClient();
+
+      if (client) {
+        try {
+          const entry: CachedRunnerAuthEntry = {
+            keyHash: Service.hashPresentedKey(data.agentKey),
+            runner: {
+              _id: runner._id?.toString() || agentIdStr,
+              projectId: runner.projectId?.toString(),
+              name: runner.name,
+              canRunRunbooks: runner.canRunRunbooks,
+              canRunAiCommands: runner.canRunAiCommands,
+              hostInfo: runner.hostInfo,
+              isGlobalRunner: runner.isGlobalRunner,
+              canRunCodeFixes: runner.canRunCodeFixes,
+            },
+          };
+
+          await client.set(
+            Service.getAuthCacheKey(agentIdStr),
+            JSON.stringify(entry),
+            "EX",
+            RUNNER_AUTH_CACHE_TTL_SECONDS,
+          );
+        } catch (err) {
+          logger.debug(
+            `RunnerService auth cache write skipped: ${String(err)}`,
+          );
+        }
+      }
+    }
+
+    return runner;
   }
 
   /*

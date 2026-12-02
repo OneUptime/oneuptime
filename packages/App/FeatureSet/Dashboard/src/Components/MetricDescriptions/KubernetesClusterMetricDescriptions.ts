@@ -38,8 +38,10 @@ export type KubernetesClusterMetric =
   | "networkChart"
   | "inventoryCounts"
   | "podsRunning"
+  | "podsCannotRun"
   | "podsPending"
   | "podsFailed"
+  | "podsUnknown"
   | "nodesNotReady"
   | "clusterHealth"
   | "clusterHealthOpenShift"
@@ -65,7 +67,7 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
     "CPU in use across all nodes as a share of allocatable CPU - the CPU Kubernetes can hand out to pods. Averaged over the last 5 minutes of the selected range (often the whole range on ranges over 12 hours or without recent data).",
   ),
   memory: translationKey(
-    "Memory in use on all nodes added together, averaged over the last 5 minutes of the selected range (often the whole range on ranges over 12 hours or without recent data). It includes file cache the system can free, so it reads higher than what apps need.",
+    "Memory apps hold on all nodes as a share of allocatable memory (what pods can use), file cache left out. Averaged over the last 5 minutes of the selected range (often the whole range on ranges over 12 hours or without recent data). No bar if none is reported.",
   ),
   filesystem: translationKey(
     "Used space divided by used plus free space on each node's disk, averaged across nodes over the last 5 minutes of the selected range (often the whole range on ranges over 12 hours or without recent data). One nearly full node can hide behind emptier ones.",
@@ -82,7 +84,7 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
     "Cluster CPU in use as a share of total allocatable CPU (what Kubernetes can hand out to pods) in each interval. Stays empty when the nodes do not report allocatable CPU.",
   ),
   memoryChart: translationKey(
-    "Memory in use on all nodes added together in each interval, in bytes. Includes file cache the system can free when apps need the memory.",
+    "Memory apps hold on all nodes added together in each interval, in bytes. File cache the system can free when apps need the memory is left out.",
   ),
   filesystemChart: translationKey(
     "Average disk fullness in each interval: for every node, used space divided by used plus free space on its disk, then averaged across the nodes.",
@@ -96,13 +98,19 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
     "Counts from the latest inventory the Kubernetes agent sent: nodes, pods in any phase, namespaces, deployments, and containers defined in pod specs (init containers are not counted). They ignore the time range picker.",
   ),
   podsRunning: translationKey(
-    "Pods placed on a node with at least one container running, starting or restarting. Running does not mean healthy - a container can still be failing its readiness check.",
+    "Pods placed on a node with their containers running or starting. A pod whose container cannot run is counted under that problem instead, such as CrashLoopBackOff. Running does not mean healthy - a container can still be failing its readiness check.",
+  ),
+  podsCannotRun: translationKey(
+    "Pods with a container that cannot run: it keeps crashing (CrashLoopBackOff), its image cannot be pulled (ImagePullBackOff) or its configuration is wrong. Retrying changes nothing until the cause is fixed. Any such pod marks the cluster Unhealthy.",
   ),
   podsPending: translationKey(
     "Pods the cluster has accepted but not started yet - usually waiting for a node with enough free CPU or memory, for an image to download, or for a volume. A pod pending for more than five minutes marks the cluster Degraded.",
   ),
   podsFailed: translationKey(
     "Pods whose containers have all stopped, with at least one ending in an error; they will not be restarted. One that failed in the last hour marks the cluster Degraded; older ones, and a finished job's, are history.",
+  ),
+  podsUnknown: translationKey(
+    "Pods whose state Kubernetes cannot tell, usually because the node they run on stopped reporting. Any such pod marks the cluster Degraded.",
   ),
   nodesNotReady: translationKey(
     "Nodes whose Ready check is not passing - the node agent (kubelet) is unhealthy, cannot run pods or has stopped reporting - so no new pods are placed on them. Any such node marks the cluster Unhealthy.",
@@ -132,7 +140,7 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
   ),
 
   podHealth: translationKey(
-    "Pods by phase in the latest inventory: Running, Succeeded (all containers finished without error, such as completed jobs), Pending (not started yet) and Failed (stopped with an error). Not tied to the time range.",
+    "Pods in the latest inventory, each counted once as kubectl shows it: Running, Can't run (a container keeps crashing or cannot start), Pending (not started yet), Failed (stopped with an error) and Succeeded (finished without error). Not tied to the time range.",
   ),
 
   // Top consumers - each pod's latest minute from the past hour.
@@ -146,6 +154,34 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
   // Insights page network card.
   networkThroughput: translationKey(
     "Bytes per second received and transmitted in each interval, added up across every node and network interface the agent reports. Worked out from the nodes' running byte counters rather than sampled directly.",
+  ),
+};
+
+/*
+ * The cluster overview's Cost card (Pages/Kubernetes/View/
+ * KubernetesCostOverviewCard): fixed windows, not the page's range.
+ */
+export type KubernetesCostOverviewMetric =
+  | "lastDaySpend"
+  | "monthlyRunRate"
+  | "idleSpend"
+  | "efficiency";
+
+export const KUBERNETES_COST_OVERVIEW_DESCRIPTIONS: Record<
+  KubernetesCostOverviewMetric,
+  string
+> = {
+  lastDaySpend: translationKey(
+    "Everything this cluster cost in the last 24 hours, idle capacity included, as its cost engine priced it. Each hour's cost arrives about an hour after it closes, so this holds about 23 hours. Ignores the time range picker.",
+  ),
+  monthlyRunRate: translationKey(
+    "A month at the average hourly spend of the last 7 days: that average times 730, the hours in a month. Hours with no cost data are left out, not counted as free. An estimate at list prices or your rate card, not your cloud bill.",
+  ),
+  idleSpend: translationKey(
+    "What the cluster paid in the last 24 hours for node capacity no workload requested or used, plus cost the engine could not allocate, and its share of the spend. Amber from 25%, red from 40%.",
+  ),
+  efficiency: translationKey(
+    "How much of their requested CPU and memory the workloads used in the last 24 hours, weighted by what that CPU and memory cost, as the Costs page counts it; above 100% means more than requested. Green from 70%, red below 40%.",
   ),
 };
 
@@ -212,7 +248,7 @@ export const KUBERNETES_COST_METRIC_DESCRIPTIONS: Record<
     "All costs for this workload (a Deployment, StatefulSet, Job and so on) in the selected range. The percentage and bar show its share of workload spend, which leaves idle capacity out.",
   ),
   efficiency: translationKey(
-    "How much of the requested CPU and memory was actually used, averaged over the cost records in the range; above 100% means more was used than requested. Green from 70%, red below 40% - low values mean paying for unused requests.",
+    "How much of the requested CPU and memory was used in the selected range, weighted by what that CPU and memory cost; above 100% means more was used than requested. Green from 70%, red below 40%: low means paying for unused requests.",
   ),
 
   fleetTotalSpend: translationKey(
@@ -240,7 +276,7 @@ export const KUBERNETES_COST_METRIC_DESCRIPTIONS: Record<
     "Everything this cluster cost in the selected range. The percentage and bar show its share of spend across all clusters.",
   ),
   clusterEfficiency: translationKey(
-    "Average share of requested CPU and memory that was actually used, over all of this cluster's cost records in the range, idle-capacity records included. Green from 70%, red below 40%.",
+    "How much of the requested CPU and memory this cluster's workloads used in the selected range, weighted by what that CPU and memory cost. Idle capacity is not counted. Green from 70%, red below 40%.",
   ),
 };
 

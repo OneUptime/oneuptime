@@ -39,7 +39,7 @@ Le risorse cloud sono uno dei vari posti in cui compare il tuo cloud:
 | Macchine virtuali con un OpenTelemetry Collector installato | **Host** | Le metriche e i log propri dell'host. Vedi [Collector OpenTelemetry sull'host](/docs/telemetry/host-otel-collector) |
 | Code e topic usati dalle tue applicazioni | **Code** | Span, e le stesse metriche cloud. Vedi [Code](/docs/telemetry/queues) |
 
-Una risorsa può comparire in più di un posto. Una macchina virtuale con il collector installato è un **Host**, e le sue metriche di piattaforma (crediti CPU, disco e rete come li vede l'hypervisor) la rendono anche una **Risorsa cloud**. Una coda SQS è una **Queue** e una **Risorsa cloud**. Ogni vista mostra ciò che sa la sua fonte.
+Una risorsa può comparire in più di un posto. Una macchina virtuale con il collector installato è un **Host**, e le sue metriche di piattaforma (crediti CPU, disco e rete come li vede l'hypervisor) la rendono anche una **Risorsa cloud**. Una coda SQS è una **Coda** e una **Risorsa cloud**. Ogni vista mostra ciò che sa la sua fonte.
 
 ## Prima di iniziare
 
@@ -459,6 +459,7 @@ Ogni punto dati porta l'ID risorsa Azure della sua risorsa (`azuremonitor.resour
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Ogni risorsa è mostrata con il suo ARN quando le sue metriche lo nominano per i
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Ogni risorsa è mostrata con il suo ARN quando le sue metriche lo nominano per i
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,18 +630,24 @@ Le installazioni ospitate in autonomia possono cambiare questi valori con variab
 
 ## Avvisi su una risorsa
 
+A una risorsa di un [account connesso](/docs/telemetry/cloud-accounts) vengono proposti, nella sua scheda **Raccomandazioni**, i monitor che OneUptime consiglia per il suo tipo, ognuno creato in un passaggio. Per ricevere avvisi su qualsiasi altra metrica che riporta:
+
 :::steps
 1. Apri la risorsa e la sua scheda **Metriche**, che elenca ogni metrica che il suo provider riporta su di essa.
 2. Apri una metrica per rappresentarla nell'esploratore delle metriche, già filtrata sulla risorsa.
 3. Fai clic su **Crea monitor da questa vista**: il monitor osserva quella metrica per quella risorsa.
 :::
 
+Un namespace di Service Bus riporta le sue metriche una volta per coda e topic, e un namespace di Event Hubs una volta per event hub. Dove si sommano, una riga della scheda **Metriche** del namespace ne mostra il totale e sotto riporta **totale delle serie**. Anche un monitor creato da quella riga legge il totale, come uno creato tramite l'API o Terraform senza un'aggregazione. Le altre righe riportano **media delle serie** e mostrano la coda o l'event hub medio: una latenza e, su un intervallo di oltre 3 ore, una quantità che il namespace trattiene, come i messaggi in attesa.
+
+La connessione legge le richieste di una Container App una volta per categoria di codice di stato, per distinguere le sue risposte 5xx, e la riga delle sue richieste le somma allo stesso modo: ne mostra il totale, come un monitor creato da quella riga.
+
 > [!IMPORTANT]
 > Il monitoraggio cloud pubblica ogni valore alcuni minuti dopo il momento che misura: da 10 a 20 minuti per CloudWatch interrogato come sopra, pochi minuti per Azure Monitor e Cloud Monitoring. Viene salvato al momento che misura. Dai a un monitor su queste metriche una finestra più lunga di quel ritardo (30 minuti per CloudWatch, 15 per gli altri), altrimenti non vede dati e non scatta mai.
 
 ## Inventario e regole
 
-- **Inventario:** le risorse cloud sono elencate nell'[Inventario](/docs/inventory/overview) come elementi di tipo **Risorsa cloud**, con l'ID del provider come `cloud.resource.id` e il tipo come `cloud.resource.type`. Anche gli strumenti delle risorse dell'agente AI le elencano.
+- **Inventario:** le risorse cloud sono elencate nell'[Inventario](/docs/inventory/overview) come elementi di tipo **Risorsa cloud**, con l'ID del provider come `cloud.resource.id` e il tipo come `cloud.resource.type`. Anche gli strumenti delle risorse dell'agente IA le elencano.
 - **Regole:** **Cloud → Impostazioni → Regole etichette** e **Regole del proprietario** si applicano a esse. Piattaforme applicative ha le sue per gli ambienti cloud, e una regola creata prima che i due venissero separati vale per entrambi.
 
 ## Risoluzione dei problemi

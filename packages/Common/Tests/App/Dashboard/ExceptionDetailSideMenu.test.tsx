@@ -62,7 +62,7 @@ const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
     path: `${EXCEPTION_PATH}/logs`,
   },
   {
-    title: "AI Assistance",
+    title: "Fix with AI",
     section: "Resolve",
     path: `${EXCEPTION_PATH}/ai-assistance`,
   },
@@ -70,6 +70,11 @@ const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
     title: "Settings",
     section: "Manage",
     path: `${EXCEPTION_PATH}/settings`,
+  },
+  {
+    title: "Audit Logs",
+    section: "Manage",
+    path: `${EXCEPTION_PATH}/audit-logs`,
   },
 ];
 
@@ -89,7 +94,7 @@ describe("exception detail side menu", () => {
     cleanup();
   });
 
-  test("with the project's AI switched off, AI Assistance is not in the menu (nothing on it could start)", async () => {
+  test("with the project's AI switched off, Fix with AI is not in the menu (nothing on it could start)", async () => {
     const spy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ProjectUtil, "getCurrentProject")
       .mockReturnValue(
@@ -100,14 +105,14 @@ describe("exception detail side menu", () => {
       await renderExceptionMenu();
 
       expect(sectionTitlesInOrder()).toEqual(["Investigate", "Manage"]);
-      expect(titlesInMenu()).not.toContain("AI Assistance");
+      expect(titlesInMenu()).not.toContain("Fix with AI");
       expect(hrefsInMenu()).not.toContain(`${EXCEPTION_PATH}/ai-assistance`);
     } finally {
       spy.mockRestore();
     }
   });
 
-  test("with AI on, AI Assistance is under Resolve", async () => {
+  test("with AI on, Fix with AI is under Resolve", async () => {
     const spy: ReturnType<typeof jest.spyOn> = jest
       .spyOn(ProjectUtil, "getCurrentProject")
       .mockReturnValue(
@@ -119,7 +124,7 @@ describe("exception detail side menu", () => {
 
       expect(linksIn("Resolve")).toEqual([
         {
-          title: "AI Assistance",
+          title: "Fix with AI",
           href: `${EXCEPTION_PATH}/ai-assistance`,
         },
       ]);
@@ -150,16 +155,17 @@ describe("exception detail side menu", () => {
     ]);
     expect(linksIn("Resolve")).toEqual([
       {
-        title: "AI Assistance",
+        title: "Fix with AI",
         href: `${EXCEPTION_PATH}/ai-assistance`,
       },
     ]);
     expect(linksIn("Manage")).toEqual([
       { title: "Settings", href: `${EXCEPTION_PATH}/settings` },
+      { title: "Audit Logs", href: `${EXCEPTION_PATH}/audit-logs` },
     ]);
   });
 
-  test("lists seven unique, fully populated destinations", async () => {
+  test("lists eight unique, fully populated destinations", async () => {
     await renderExceptionMenu();
 
     const hrefs: Array<string> = hrefsInMenu();

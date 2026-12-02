@@ -104,7 +104,7 @@ const NetworkSiteViewSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Endpoints",
+            title: "Discovered Devices",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.NETWORK_SITE_VIEW_ENDPOINTS] as Route,
               { modelId: props.modelId },
@@ -164,6 +164,16 @@ const NetworkSiteViewSideMenu: FunctionComponent<ComponentProps> = (
       <SideMenuSection title="Manage">
         <SideMenuItem
           link={{
+            title: "Owners",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.NETWORK_SITE_VIEW_OWNERS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Team}
+        />
+        <SideMenuItem
+          link={{
             title: "Settings",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.NETWORK_SITE_VIEW_SETTINGS] as Route,
@@ -171,6 +181,16 @@ const NetworkSiteViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Settings}
+        />
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.List}
         />
         <SideMenuItem
           link={{

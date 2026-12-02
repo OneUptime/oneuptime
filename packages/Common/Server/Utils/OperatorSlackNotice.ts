@@ -1,5 +1,6 @@
 import logger, { LogAttributes } from "./Logger";
 import SlackUtil from "./Workspace/Slack/Slack";
+import { NotificationProviderConfig } from "./Telemetry/NotificationDeliveryMetrics";
 import Project from "../../Models/DatabaseModels/Project";
 import User from "../../Models/DatabaseModels/User";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
@@ -202,7 +203,9 @@ export default class OperatorSlackNotice {
 
   /*
    * An amount in USD as the messages show it: "$20 USD", "$20.50 USD", and
-   * "-$1.50 USD" for a balance that messages sent together took below zero.
+   * "-$1.50 USD" for a balance that messages sent together took below zero,
+   * the figure held to its unit by a no-break space, as a page holds it
+   * (#8826): a person reads the notice in Slack.
    */
   public static formatUsd(amountInUSD: number): string {
     if (typeof amountInUSD !== "number" || !Number.isFinite(amountInUSD)) {
@@ -215,7 +218,7 @@ export default class OperatorSlackNotice {
       ? absoluteAmount.toString()
       : absoluteAmount.toFixed(2);
 
-    return `${sign}$${digits} USD`;
+    return `${sign}$${digits}\u00A0USD`;
   }
 
   /*
@@ -555,6 +558,8 @@ export default class OperatorSlackNotice {
         await SlackUtil.sendMessageToChannelViaIncomingWebhook({
           url: URL.fromString(data.webhookUrl),
           text: data.text,
+          // The installation's own webhook, set in its configuration.
+          providerConfig: NotificationProviderConfig.Global,
         });
 
       if (response instanceof HTTPErrorResponse) {

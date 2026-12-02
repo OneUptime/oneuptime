@@ -4,16 +4,19 @@ import {
   forgetRememberedDateTexts,
   getDateDisplayLanguage,
 } from "../../../Types/DateLanguage";
+import { describeOnCallAcknowledgementTimeout } from "../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { READER_LANGUAGE_CODES } from "../../../Types/ReaderLanguage";
 import {
   FIRST_STRONG_ISOLATE,
   getEveryWordingOf,
+  getRecordWordsTranslator,
   getServerTranslator,
   POP_DIRECTIONAL_ISOLATE,
   SERVER_LOCALES,
   writeInLanguage,
 } from "../../../Server/Utils/ServerTranslation";
 import { composedValue, Translator } from "../../../UI/Utils/TranslateTemplate";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 
 /*
  * TEXT THE SERVER WRITES, IN ITS READER'S LANGUAGE.
@@ -93,6 +96,45 @@ describe("getServerTranslator", () => {
   test("is built once per language", () => {
     expect(getServerTranslator("ja")).toBe(getServerTranslator("ja"));
     expect(getServerTranslator("ja-JP")).toBe(getServerTranslator("ja"));
+  });
+
+  /*
+   * French words "{{count}} minute" as English does, and counts 0 as one: its
+   * one form is French's own, by SameAsEnglish.json, so 0 reads "0 minute" -
+   * not English's "0 minutes", as an English one form left in a locale reads
+   * (#7788). An acknowledgement timeout is written that way.
+   */
+  test("a one form a language words as English does is its own: French says 0 minute", () => {
+    const MINUTES: { one: string; other: string } = {
+      one: "{{count}} minute",
+      other: "{{count}} minutes",
+    };
+
+    expect(SERVER_LOCALES["fr"]?.["{{count}} minutes_one"]).toBe(MINUTES.one);
+    expect(getServerTranslator("fr").translatePlural(MINUTES, 0)).toBe(
+      "0\u00A0minute",
+    );
+    expect(getServerTranslator("fr").translatePlural(MINUTES, 1)).toBe(
+      "1 minute",
+    );
+    expect(getServerTranslator("fr").translatePlural(MINUTES, 30)).toBe(
+      "30 minutes",
+    );
+    expect(
+      describeOnCallAcknowledgementTimeout(0, getServerTranslator("fr")),
+    ).toBe("0\u00A0minute");
+    expect(getRecordWordsTranslator("fr")?.translatePlural(MINUTES, 0)).toBe(
+      "0\u00A0minute",
+    );
+  });
+
+  // German words its own "{{count}} Minute", and lists nothing of it.
+  test("the mark of a one form is answered only where the language lists it", () => {
+    const MARK: string = "{{count}} minutes_one_sameAsEnglish";
+
+    expect(getServerTranslator("fr").hasTranslation(MARK)).toBe(true);
+    expect(getServerTranslator("de").hasTranslation(MARK)).toBe(false);
+    expect(getServerTranslator("en").hasTranslation(MARK)).toBe(false);
   });
 });
 
@@ -177,6 +219,82 @@ describe("a value in a sentence read from the right", () => {
       ).not.toContain(FIRST_STRONG_ISOLATE);
     }
   });
+});
+
+/*
+ * WORDS ONEUPTIME SUGGESTS FOR A RECORD (#7247): a new monitor's criteria,
+ * which Ask AI writes in the language the person reads the Dashboard in,
+ * worded and put together exactly as the Dashboard's translator does it -
+ * never with a message's isolate marks, which a record would keep.
+ */
+describe("getRecordWordsTranslator", () => {
+  const ONLINE: string = "Check if {{monitorName}} is online";
+
+  test("English, and a language OneUptime does not write in, are the builders' own English", () => {
+    for (const language of [
+      undefined,
+      null,
+      "",
+      "en",
+      "en-GB",
+      "xx",
+      "klingon",
+      "<script>",
+    ]) {
+      expect([language, getRecordWordsTranslator(language)]).toEqual([
+        language,
+        undefined,
+      ]);
+    }
+  });
+
+  test("a language OneUptime writes in words a criteria in it, the value as it is", () => {
+    const german: Translator = getRecordWordsTranslator("de")!;
+
+    expect(german.language).toBe("de");
+    expect(
+      german.translateTemplate(ONLINE, { monitorName: "acme.example" }),
+    ).toBe(
+      dashboardTranslator("de").translateTemplate(ONLINE, {
+        monitorName: "acme.example",
+      }),
+    );
+    expect(
+      german.translateTemplate(ONLINE, { monitorName: "acme.example" }),
+    ).not.toBe("Check if acme.example is online");
+    expect(
+      german.translateTemplate(ONLINE, { monitorName: "acme.example" }),
+    ).toContain("acme.example");
+  });
+
+  test("reads a regional tag as its language", () => {
+    expect(getRecordWordsTranslator("de-AT")?.language).toBe("de");
+    expect(getRecordWordsTranslator("zh-HK")?.language).toBe("zh-TW");
+  });
+
+  test.each(["ar", "fa"])(
+    "in %s, read from the right, the value goes in with no isolate marks, as the Dashboard puts it",
+    (language: string) => {
+      const words: Translator = getRecordWordsTranslator(language)!;
+      const written: string = words.translateTemplate(ONLINE, {
+        monitorName: "api.acme.example/health",
+      });
+
+      expect(written).not.toContain(FIRST_STRONG_ISOLATE);
+      expect(written).not.toContain(POP_DIRECTIONAL_ISOLATE);
+      expect(written).toBe(
+        dashboardTranslator(language).translateTemplate(ONLINE, {
+          monitorName: "api.acme.example/health",
+        }),
+      );
+      // Where a message to a reader of the language sets it apart.
+      expect(
+        getServerTranslator(language).translateTemplate(ONLINE, {
+          monitorName: "api.acme.example/health",
+        }),
+      ).toContain(FIRST_STRONG_ISOLATE);
+    },
+  );
 });
 
 describe("getEveryWordingOf", () => {

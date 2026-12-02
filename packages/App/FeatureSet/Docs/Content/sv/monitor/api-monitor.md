@@ -2,6 +2,9 @@
 
 En API-monitor anropar en HTTP-slutpunkt enligt ett schema, med den metod, de huvuden och den kropp du väljer, och kontrollerar vad som kommer tillbaka: statuskoden, svarstiden, huvudena och kroppen. Använd den för REST-, JSON- och GraphQL-slutpunkter, hälsokontroller och alla anrop dina användare är beroende av.
 
+> [!TIP]
+> Ny här? Följ guiden först: [Få veta när din webbplats eller ditt API går ner](/docs/guides/website-down).
+
 :::cards
 - [Skapa monitorn](#skapa-en-api-monitor): Sex steg i instrumentpanelen.
 - [Konfigurationsalternativ](#konfigurationsalternativ): Metod, huvuden, kropp, omdirigeringar, certifikat, tidsgränser och återförsök.
@@ -25,11 +28,13 @@ sequenceDiagram
     O->>O: Kontrollera kriterierna<br/>uppifrån och ned
 ```
 
+Sonden kontrollerar API:ets certifikat som en webbläsare gör, även om utfärdaren har återkallat det. Ett återkallat certifikat får kontrollen att misslyckas precis som ett utgånget: monitorn går offline, och felorsaken säger att certifikatet har återkallats. **Tillåt självsignerade certifikat** stänger av de här kontrollerna för monitorns eget värdnamn.
+
 En sond som har förlorat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera ditt API som offline.
 
 ## Innan du börjar
 
-- **En roll som kan skapa monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en anpassad roll med behörigheten Create Monitor.
+- **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
 - **En sond som når API:et.** Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför API:et tillåter du [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Ett API i ett privat nätverk behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, som får nå privata adresser: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
 - **Inloggningsuppgifter som övervakningshemligheter.** Om API:et behöver en nyckel eller en token sparar du den först som en [övervakningshemlighet](/docs/monitor/monitor-secrets), så att monitorn bara har en referens till den.
 
@@ -40,21 +45,21 @@ En sond som har förlorat sin egen nätverksanslutning rapporterar inget resulta
 
 Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **API** under **Monitortyp**.
 
-### Namnge den
-
-Ange ett **Namn**, som `Orders API`, och klicka sedan på **Nästa**.
-
 ### Ange begäran
 
-Ange slutpunktens fullständiga URL under **API-URL**, som `https://api.example.com/health`. Välj **API-begärantyp** (**GET** om du inte ändrar den). För att lägga till huvuden eller en kropp öppnar du **Fler fält** och fyller i **Begärandehuvuden** och **Begärandekropp (i JSON)**.
+Ange slutpunktens fullständiga URL under **API-URL**, som `https://api.example.com/health`.
+
+### Namnge den
+
+**Namn** fylls i utifrån det du angav, som `api.example.com/health`. Behåll det eller ange ett eget, som `Orders API`, och klicka sedan på **Nästa**.
 
 ### Testa den
 
-Klicka på **Testa monitor**, välj en sond under **Välj sond** och klicka på **Kör test**. **Resultat av övervakningstest** visar vad API:et svarade.
+Välj **API-begärantyp** under **Monitor-mål** (**GET** om du inte ändrar den). För att lägga till huvuden eller en kropp öppnar du **Fler fält** och fyller i **Begärandehuvuden** och **Begärandekropp**. Klicka på **Testa monitor**: testet börjar på en sond som kontrollerar monitorn. Välj en annan under **Välj sond** om du vill, och klicka sedan på **Kör test**. **Resultat av övervakningstest** visar vad API:et svarade. Det säger också vilket kriterium svaret uppfyller och vad som skulle följa: statusen, incidenten eller larmet, och vem som får besked.
 
 ### Gå igenom kriterierna
 
-**Monitorkriterier** börjar med [standardkriterierna](#standardkriterier): offline när API:et inte svarar eller svarar med ett fel, online vid varje status `2xx` eller `3xx`. För att även kontrollera vad API:et returnerar lägger du till ett filter och klickar sedan på **Nästa**.
+**Kriterier** börjar med [standardkriterierna](#standardkriterier): offline när API:et inte svarar eller svarar med ett fel, online vid varje status `2xx` eller `3xx`. För att även kontrollera vad API:et returnerar lägger du till ett filter och klickar sedan på **Nästa**.
 
 ### Välj sonder och skapa
 
@@ -65,7 +70,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 
 ### API-URL
 
-Slutpunkten som anropas, som fullständig URL med schema, som `https://api.example.com/v1/health`. Du kan lägga in en [övervakningshemlighet](/docs/monitor/monitor-secrets) i URL:en som `{{monitorSecrets.NAME}}`.
+Slutpunkten som anropas, som fullständig URL med schema, som `https://api.example.com/v1/health`. Du kan lägga in en [övervakningshemlighet](/docs/monitor/monitor-secrets) i URL:en som `{{monitorSecrets.NAME}}`. Felet från en misslyckad kontroll nämner bara URL:ens schema, värd och port, som `https://api.example.com`, så hemligheten visas aldrig.
 
 ### Dynamiska URL-platshållare
 
@@ -101,15 +106,16 @@ De här inställningarna är hopfällda under **Fler fält**. Den hopfällda rub
 
 | Fält | Standard | Vad det gör |
 | --- | --- | --- |
-| **Begärandehuvuden** | Inga | Huvuden som skickas, som par av namn och värde. Klicka på **Lägg till Request Header** för vart och ett. |
-| **Begärandekropp (i JSON)** | Ingen | Ett JSON-objekt som skickas som kropp, oftast med **POST**, **PUT** eller **PATCH**. Det måste vara giltig JSON. |
+| **Begärandehuvuden** | Inga | Huvuden som skickas, som par av namn och värde. Klicka på **Lägg till Begärandehuvud** för vart och ett. |
+| **Format för begärandekropp** | **JSON** | Hur kroppen läses. **JSON** tar vilket JSON-värde som helst, till exempel ett objekt, en array, en sträng eller ett tal. **Text** tar allt annat, till exempel XML för en SOAP-slutpunkt, vanlig text eller formulärfält skrivna som `a=1&b=2`, och läses aldrig som JSON. |
+| **Begärandekropp** | Ingen | Kroppen som skickas, oftast med **POST**, **PUT** eller **PATCH**. Den skickas exakt som du skriver den: i formatet **JSON** som `application/json`, i formatet **Text** som `text/plain`, om du inte anger en `Content-Type` under **Begärandehuvuden**. Med `application/x-www-form-urlencoded` eller `multipart/form-data` skickas ett objekt i formatet **JSON** som formulärfält. |
 | **Följ inte omdirigeringar** | Av | Bedöm det första svaret i stället för att följa omdirigeringar. Se [nedan](#följ-inte-omdirigeringar). |
 | **Tillåt självsignerade certifikat** | Av | Hoppa över valideringen av TLS-certifikatet för monitorns eget värdnamn. |
 | **Använd klientcertifikat (mTLS)** | Av | Visa upp ett klientcertifikat och en privat nyckel. Se [Klientcertifikat (mTLS)](#klientcertifikat-mtls). |
 | **Begärandetimeout (sekunder)** | `60` | Hur länge varje försök får vänta. Maxvärdet är 60 sekunder. |
 | **Återförsök vid misslyckande** | Sondens standard, oftast `3` | Hur många gånger ett misslyckat försök görs om. Maxvärdet är 3. Se [Återförsök och tidsgränser](#återförsök-och-tidsgränser). |
 
-Begärandehuvuden och begärandekroppen kan använda [övervakningshemligheter](/docs/monitor/monitor-secrets), till exempel ett huvud `Authorization` med värdet `Bearer {{monitorSecrets.ApiKey}}`.
+Begärandehuvuden och begärandekroppen kan använda [övervakningshemligheter](/docs/monitor/monitor-secrets), till exempel ett huvud `Authorization` med värdet `Bearer {{monitorSecrets.ApiKey}}`. I en kropp i formatet **JSON** escapas en hemlighet inom citattecken, som i `{"password": "{{monitorSecrets.Password}}"}`, för sin sträng, så att ett värde med ett `"`, ett `\` eller en radbrytning förblir en enda sträng. En hemlighet utanför citattecken, som i `[{{monitorSecrets.Ids}}]`, fylls i som den är, och det gör varje hemlighet i en kropp i formatet **Text** också.
 
 #### Följ inte omdirigeringar
 
@@ -154,14 +160,14 @@ Kriterier avgör när API:et räknas som online, försämrat eller offline, och 
 
 | Filter | Villkor | Vad det kontrollerar |
 | --- | --- | --- |
-| **Is Online** | **Sant**, **Falskt** | Om API:et svarade alls, oavsett statuskod. |
+| **Är online** | **Sant**, **Falskt** | Om API:et svarade alls, oavsett statuskod. |
 | **Statuskod för svar** | **Lika med**, **Inte lika med**, **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | HTTP-statuskoden. |
 | **Svarstid (i ms)** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Hur lång tid begäran tog, omdirigeringar inräknade. |
 | **Svarstext** | **Innehåller**, **Innehåller inte** | Text i svarets kropp. Jämförelsen skiljer på versaler och gemener. |
-| **Response Header** | **Innehåller**, **Innehåller inte** | Om svaret har ett huvud med det här namnet. Ange namnet med gemener, som `x-request-id`. |
-| **Response Header Value** | **Innehåller**, **Innehåller inte** | Om ett huvud har exakt det här värdet, jämfört med gemener, som `application/json`. |
-| **JavaScript Expression** | **Evaluates To True** | Ett uttryck över svaret. Se [JavaScript-uttryck](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Sant**, **Falskt** | Om begäran nådde tidsgränsen vid varje försök. |
+| **Svarshuvud** | **Innehåller**, **Innehåller inte** | Om svaret har ett huvud med det här namnet. Ange namnet med gemener, som `x-request-id`. |
+| **Värde för svarshuvud** | **Innehåller**, **Innehåller inte** | Om ett huvud har exakt det här värdet, jämfört med gemener, som `application/json`. |
+| **JavaScript-uttryck** | **Utvärderas till sant** | Ett uttryck över svaret. Se [JavaScript-uttryck](/docs/monitor/javascript-expression). |
+| **Är begärandetimeout** | **Sant**, **Falskt** | Om begäran nådde tidsgränsen vid varje försök. |
 
 Ett JSON-svar kontrolleras i sin kompakta form, utan mellanslag mellan nycklar och värden. För att hitta `"status": "ok"` med **Svarstext** anger du `"status":"ok"`.
 
@@ -176,9 +182,9 @@ En ny API-monitor börjar med två kriterier, så den fungerar utan att du ändr
 - **Offline** — API:et svarar inte, eller svarar med en statuskod på `400` eller högre (eller under `200`). Monitorn markeras som **Offline** och en incident skapas. Incidenten löser sig själv när API:et är tillbaka.
 - **Uppe** — API:et svarar med valfri statuskod `2xx` eller `3xx`, som `200`, `201`, `202` eller `204`. Monitorn markeras som **Fungerar**.
 
-I listan över kriterier är de namngivna efter monitorn: _Check if (name) is offline_ och _Check if (name) is online_.
+I listan över kriterier är de namngivna efter monitorn: "Kontrollera om _monitornamn_ är offline" och "Kontrollera om _monitornamn_ är online".
 
-En slutpunkt som svarar `201 Created` eller `204 No Content` räknas alltså som uppe. Om bara en statuskod betyder frisk för dig ändrar du båda kriterierna på monitorns sida **Konfiguration → Kriterier**: till exempel **Statuskod för svar** / **Lika med** / `200` i online-kriteriet och **Inte lika med** / `200` i offline-kriteriet, i stället för de två statuskodsfilter som vart och ett har. För att även kontrollera vad API:et returnerar lägger du till ett filter **Svarstext** eller **JavaScript Expression** i offline-kriteriet.
+En slutpunkt som svarar `201 Created` eller `204 No Content` räknas alltså som uppe. Om bara en statuskod betyder frisk för dig ändrar du båda kriterierna på monitorns sida **Konfiguration → Kriterier**: till exempel **Statuskod för svar** / **Lika med** / `200` i online-kriteriet och **Inte lika med** / `200` i offline-kriteriet, i stället för de två statuskodsfilter som vart och ett har. För att även kontrollera vad API:et returnerar lägger du till ett filter **Svarstext** eller **JavaScript-uttryck** i offline-kriteriet.
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer.
 
@@ -188,17 +194,19 @@ Monitorer som skapades innan OneUptime ändrade dessa standarder behåller de kr
 
 ### Utvärdering över en tidsperiod
 
-**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under ett filter, som erbjuds för **Is Online**, **Statuskod för svar**, **Svarstid (i ms)**, **Svarstext**, **Response Header**, **Response Header Value**, **JavaScript Expression** och **Is Request Timeout**. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för bara den senaste: välj en aggregering under **Utvärdera** och ett fönster från 2 till 60 minuter under **Under de senaste (i minuter)**.
+**Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under ett filter, som erbjuds för **Är online**, **Statuskod för svar**, **Svarstid (i ms)**, **Svarstext**, **Svarshuvud**, **Värde för svarshuvud**, **JavaScript-uttryck** och **Är begärandetimeout**. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för bara den senaste: välj en aggregering under **Utvärdera** och ett fönster från 2 minuter till 24 timmar under **Under de senaste**.
 
 | Aggregering | Matchar när |
 | --- | --- |
-| **Genomsnitt**, **Summa**, **Maximum Value**, **Minimum Value** | Det värdet över fönstret uppfyller villkoret. Bara numeriska filter. |
-| **All Values** | Varje kontroll i fönstret uppfyller villkoret. |
-| **Any Value** | Minst en kontroll i fönstret uppfyller villkoret. |
+| **Genomsnitt**, **Summa**, **Maxvärde**, **Minvärde**, **Percentil** | Det värdet över fönstret uppfyller villkoret, till exempel p95-svarstiden. Bara numeriska filter. |
+| **Alla värden** | Varje kontroll i fönstret uppfyller villkoret. |
+| **Minst ett värde** | Minst en kontroll i fönstret uppfyller villkoret. |
+| **Antal**, **Procentandel**, **Statusbyten** | Hur många kontroller som uppfyllde villkoret, deras andel eller hur ofta de växlade mellan att uppfylla det och inte, jämförs med talet som anges under. |
+| **Föregående kontroll** | Den här kontrollen jämförd med sondens föregående kontroll, som angivet under **Förändring från föregående kontroll**: till exempel en svarstid som ligger mer än 50 % över den. Ett filter som är sant eller falskt matchar vid den kontroll som började uppfylla villkoret. |
 
-**All Values** matchar först när fönstret verkligen täcks av data. En monitor som just skapats, eller en vars kontroller slutade registreras, har inte tillräcklig historik för att säga något om de senaste N minuterna, så kriteriet väntar i stället för att matcha på den enda mätning det har. **Any Value** är inställningen för "säg till direkt när en enda kontroll går över gränsen" och utlöses fortfarande omedelbart.
+**Alla värden** matchar först när fönstret verkligen täcks av data. En monitor som just skapats, eller en vars kontroller slutade registreras, har inte tillräcklig historik för att säga något om de senaste N minuterna, så kriteriet väntar i stället för att matcha på den enda mätning det har. **Minst ett värde** är inställningen för "säg till direkt när en enda kontroll går över gränsen" och utlöses fortfarande omedelbart.
 
-En body, en header, ett headervärde eller ett uttryck är inte ett tal som OneUptime registrerar. För de filtren och för **Is Request Timeout** registrerar OneUptime därför om filtret matchade vid varje kontroll, och bedömer fönstret utifrån den registreringen med **All Values** eller **Any Value**. Så tar sig en monitor igenom en omstart. En app som startar kan svara `200` med en tillfällig sida som `Application starting...`; med **All Values** sätter ett filter **Svarstext** som letar efter appens titel monitorn offline först när den tillfälliga sidan har varat hela fönstret.
+En body, en header, ett headervärde eller ett uttryck är inte ett tal som OneUptime registrerar. För de filtren och för **Är begärandetimeout** registrerar OneUptime därför om filtret matchade vid varje kontroll, och bedömer fönstret utifrån den registreringen med **Alla värden** eller **Minst ett värde**. Eller så räknar OneUptime den med **Antal**, **Procentandel** eller **Statusbyten**. Så tar sig en monitor igenom en omstart. En app som startar kan svara `200` med en tillfällig sida som `Application starting...`; med **Alla värden** sätter ett filter **Svarstext** som letar efter appens titel monitorn offline först när den tillfälliga sidan har varat hela fönstret. Med **Föregående kontroll** matchar filtret vid den kontroll då det började matcha.
 
 Gör fönstret längre än övervakningsintervallet så att det rymmer flera kontroller: en monitor som kontrolleras var 5:e minut har bara en kontroll i varje fönster på 5 minuter.
 
@@ -216,10 +224,10 @@ Gör fönstret längre än övervakningsintervallet så att det rymmer flera kon
 | --- | --- | --- | --- |
 | Markera API:et som försämrat när det är långsamt | **Svarstid (i ms)** | **Större än** | `1000` |
 | Offline när hälsokontrollen rapporterar ett problem | **Svarstext** | **Innehåller inte** | `"status":"ok"` |
-| Samma sak, läst ur den tolkade JSON:en | **JavaScript Expression** | **Evaluates To True** | `"{{responseBody.status}}" !== "ok"` |
+| Samma sak, läst ur den tolkade JSON:en | **JavaScript-uttryck** | **Utvärderas till sant** | `"{{responseBody.status}}" !== "ok"` |
 | Godta bara `201` från en `POST` | **Statuskod för svar** | **Lika med** | `201` |
 
-För att ta dig igenom en omstart slår du på **Utvärdera dessa kriterier över en tidsperiod** för filtret på svarstexten och väljer **All Values** över 15 minuter.
+För att ta dig igenom en omstart slår du på **Utvärdera dessa kriterier över en tidsperiod** för filtret på svarstexten och väljer **Alla värden** över 15 minuter.
 
 ## Felsökning
 
@@ -237,6 +245,14 @@ API:et omdirigerade en begäran med en kropp, eller med en annan metod än `GET`
 
 :::details Kontrollen misslyckas med "Remote response exceeded the allowed size."
 Sonden läser högst 512 KiB av ett svar, och det här är större. Anropa en slutpunkt som returnerar mindre, till exempel med en mindre sidstorlek.
+:::
+
+:::details Kontrollen misslyckas med "Begärandetexten är inte giltig JSON, så begäran skickades inte."
+Kroppen är inte JSON när dess [övervakningshemligheter](/docs/monitor/monitor-secrets) har fyllts i, så sonden skickade inte begäran. Rätta kroppen under **Fler fält**, eller värdet av en hemlighet utanför citattecken i den, som fylls i som den är. För att skicka en kropp som inte är JSON, till exempel XML eller formulärfält, sätter du **Format för begärandekropp** till **Text**.
+:::
+
+:::details Kontrollen säger att sonden är för gammal för att skicka kroppen
+Monitorns kropp är en JSON-array, ett enda värde eller **Text**, och den anpassade sonden som kontrollerar den kör en äldre version, som bara skickar ett JSON-objekt, så kontrollen kördes inte på den. Monitorns formulär och sondens sida nämner en sådan sond. [Uppdatera sonden](/docs/probe/custom-probe#uppdatera-en-sond) till den senaste versionen eller kontrollera monitorn från en annan sond.
 :::
 
 ## Nästa steg

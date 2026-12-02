@@ -15,7 +15,9 @@ import {
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import ErrorExplanation from "Common/UI/Components/ErrorMessage/ErrorExplanation";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { UNEXPLAINED_ERROR_MESSAGES } from "Common/Types/Exception/UnexplainedError";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -48,7 +50,9 @@ export interface ComponentProps {
 /*
  * The one primary button on Home, and only before anything is monitored: the
  * headline says to create a monitor, so it offers to. The Button component's
- * PRIMARY look, as a link so it opens in a new tab too.
+ * PRIMARY look, as a link so it opens in a new tab too. It opens the guided
+ * setup (#6804) - an address, who is told and a test page on one page -
+ * whose first step links to Create Monitor for every other type.
  */
 export const CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME: string =
   "mt-4 inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
@@ -158,10 +162,14 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                 data-testid="home-health-error"
                 className="mt-1 max-w-2xl break-words text-sm text-gray-600"
               >
-                {props.error ||
-                  translator.translateText(
-                    "Something went wrong. Please try again.",
-                  )}
+                {/*
+                 * What failed is the heading above; nobody's explanation
+                 * says what to do next, with the reference to give (#6836).
+                 */}
+                <ErrorExplanation
+                  message={props.error || UNEXPLAINED_ERROR_MESSAGES.server}
+                  hideWhatFailed={true}
+                />
               </p>
               <button
                 type="button"
@@ -189,20 +197,20 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
     >
       <div
-        className={`flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
+        className={`flex flex-col gap-4 px-5 py-5 transition-colors duration-300 ease-out motion-reduce:transition-none sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
       >
         <div className="flex min-w-0 items-start gap-4">
           {health ? (
             <span
-              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full ${TONE_CLASS_NAMES[tone].disc}`}
+              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full transition-colors duration-300 ease-out motion-reduce:transition-none ${TONE_CLASS_NAMES[tone].disc}`}
               aria-hidden="true"
             >
               {/*
-               * A ring ripples out of the disc while an incident is open:
+               * A calm ring ripples out of the disc while an incident is open:
                * "this is happening right now". Never under reduced motion.
                */}
               {health.kind === ProjectHealthKind.Incidents ? (
-                <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-40 motion-safe:animate-ping"></span>
+                <span className="ou-status-ring absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-0"></span>
               ) : null}
               <Icon
                 icon={health.icon}
@@ -214,7 +222,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
           )}
           <div className="min-w-0">
             {health ? (
-              <>
+              <div className="ou-animate-fade-in">
                 <h2
                   data-testid="home-health-headline"
                   className="text-lg font-semibold text-gray-900 sm:text-xl"
@@ -231,7 +239,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                 props.canCreateMonitor ? (
                   <AppLink
                     to={RouteUtil.populateRouteParams(
-                      RouteMap[PageMap.MONITOR_CREATE] as Route,
+                      RouteMap[PageMap.MONITOR_GUIDED_SETUP] as Route,
                     )}
                     className={CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME}
                   >
@@ -246,7 +254,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                     </span>
                   </AppLink>
                 ) : null}
-              </>
+              </div>
             ) : (
               <div data-testid="home-health-loading" className="space-y-2">
                 <div className="h-6 w-56 animate-pulse rounded bg-gray-200"></div>

@@ -7,6 +7,7 @@ import {
   getEndedSessionsKey,
   removeActivityMembersIfNotNewer,
 } from "./FinalizeSessions";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
 import logger from "Common/Server/Utils/Logger";
@@ -20,14 +21,18 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * belong to the RUM application lifecycle:
  *
  *   1. Flip RUM applications to "disconnected" when telemetry has stopped
- *      arriving. RumApplicationService.markDisconnectedApplications() was
+ *      arriving - the stored value the Dashboard words "No recent
+ *      traffic", in grey, because a RUM application goes quiet whenever
+ *      nobody uses the app (RumApplicationStatus, issue #6191).
+ *      RumApplicationService.markDisconnectedApplications() was
  *      written but never scheduled — verified: this cron is its only
- *      caller in the repo — so until now every RUM application's status
+ *      caller in the repo — so until then every RUM application's status
  *      pill read "Connected" forever, including applications whose script
- *      tag had been removed months earlier. The 15-minute threshold and
- *      the reason it must stay well above the 5-minute OTel ingest
- *      maintenance fence both live in that service, so this cron carries
- *      no duplicate policy. Every other pillar has the identical sweeper
+ *      tag had been removed months earlier. The 15-minute threshold
+ *      (RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES) and the reason it
+ *      must stay well above the 5-minute OTel ingest maintenance fence
+ *      both live in that service, so this cron carries no duplicate
+ *      policy. Every other pillar has the identical sweeper
  *      (Ceph / Proxmox / DockerSwarm / IoT / Host).
  *
  *   2. Reap abandoned session-replay activity entries. The finalizer
@@ -119,9 +124,31 @@ export async function pruneAbandonedSessionActivity(): Promise<number> {
     SESSION_REPLAY_ACTIVE_PROJECTS_KEY,
   );
 
+  /*
+   * Check existence of every active session key in a single pipelined
+   * round trip instead of one EXISTS per project. If the batch fails (e.g.
+   * a single key errors), fall back to per-project checks below so one
+   * failing project cannot stop the others from being pruned.
+   */
+  let activeKeyExistsBatch: Array<boolean> | null = null;
+
+  if (projectIds.length > 0) {
+    try {
+      activeKeyExistsBatch = await GlobalCache.existsMany(
+        "",
+        projectIds.map((projectId: string): string => {
+          return getActiveSessionsKey(projectId);
+        }),
+      );
+    } catch {
+      activeKeyExistsBatch = null;
+    }
+  }
+
   let removed: number = 0;
 
-  for (const projectId of projectIds) {
+  for (let index: number = 0; index < projectIds.length; index++) {
+    const projectId: string = projectIds[index]!;
     const activeKey: string = getActiveSessionsKey(projectId);
 
     try {
@@ -139,9 +166,12 @@ export async function pruneAbandonedSessionActivity(): Promise<number> {
        * pointed at. So the index entry is dropped quietly; the sweep's
        * own counters are where a stuck finalizer shows up.
        */
-      const activeKeyExists: number = await client.exists(activeKey);
+      const activeKeyExists: boolean =
+        activeKeyExistsBatch !== null
+          ? Boolean(activeKeyExistsBatch[index])
+          : (await client.exists(activeKey)) === 1;
 
-      if (activeKeyExists === 0) {
+      if (!activeKeyExists) {
         logger.debug(
           `${JOB_NAME}: project ${projectId} has no activity key (drained or expired); dropping it from the index. Any session left unfinalized is sealed by the finalizer's sweep.`,
         );

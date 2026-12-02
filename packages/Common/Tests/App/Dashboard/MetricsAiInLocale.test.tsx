@@ -5,7 +5,6 @@ import {
   configure,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -20,6 +19,10 @@ import fs from "fs";
 import i18next from "i18next";
 import path from "path";
 import React from "react";
+import {
+  getShownDropdownPlaceholder,
+  readDropdownOptions,
+} from "../../DropdownPicks";
 import { initReactI18next } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
 
@@ -355,25 +358,30 @@ describe("Metrics → AI → Insights in German", () => {
     }
 
     // Each status where the list says it, and on the status strip.
-    for (const status of ["Handlungsbedarf", "PR geöffnet", "Erkannt"]) {
+    for (const status of ["Handlungsbedarf", "Korrekturaufgabe", "Erkannt"]) {
       expect(screen.getAllByText(status).length).toBeGreaterThan(0);
     }
 
     expect(
-      within(
+      readDropdownOptions(
         screen.getByRole("combobox", { name: "Einblicke sortieren" }),
-      ).getByRole("option", { name: "Zuletzt gesehen: neueste zuerst" }),
-    ).toBeInTheDocument();
+      ),
+    ).toContain("Zuletzt gesehen: neueste zuerst");
+    // Any time is the when-seen filter's placeholder: it narrows nothing.
     expect(
-      screen.getByRole("option", { name: "Jederzeit gesehen" }),
-    ).toBeInTheDocument();
+      getShownDropdownPlaceholder(
+        screen.getByRole("combobox", {
+          name: "Nach „Zuletzt gesehen“ filtern",
+        }),
+      ),
+    ).toBe("Jederzeit gesehen");
     // The counts are drawn apart from the sentence: read it whole.
     expect(document.body.textContent).toContain("3 von 3 Einblicken");
 
     // Not one of the inbox's own words is left in English.
     for (const english of [
       "Needs Attention",
-      "Fix Opened",
+      "Fix task",
       "Detected",
       "Seen any time",
       "Last seen: newest first",
@@ -393,7 +401,7 @@ describe("Metrics → AI → Insights in German", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getAllByText("Needs Attention").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Fix Opened").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Fix task").length).toBeGreaterThan(0);
     expect(document.body.textContent).toContain("Showing 3 of 3 insights");
   });
 });

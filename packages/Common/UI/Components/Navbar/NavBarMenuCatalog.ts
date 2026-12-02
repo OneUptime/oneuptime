@@ -1,6 +1,6 @@
 import Route from "../../../Types/API/Route";
 import Navigation from "../../Utils/Navigation";
-import type { MoreMenuItem } from "./NavBar";
+import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import { useState } from "react";
 
 /*
@@ -37,6 +37,149 @@ export function categoryOf(item: MoreMenuItem): string {
 export interface MenuCategory {
   title: string;
   items: Array<MoreMenuItem>;
+}
+
+export interface MenuHub {
+  hub: MoreMenuHub;
+  items: Array<MoreMenuItem>;
+}
+
+// Looks an English text up in the reader's language.
+export type MenuWordLookup = (text: string) => string;
+
+/*
+ * THE WORDS A PRODUCT IS DRAWN WITH, LOOKED UP ONCE (#8075).
+ *
+ * An item's title, description and category are English, looked up where
+ * they are drawn - the Admin Dashboard hands its menu over so ("Users",
+ * "Management") - unless the item says each is in the reader's words
+ * already (isTitleTranslated, isDescriptionTranslated,
+ * isCategoryTranslated), as the Dashboard's keyed ones are: those are
+ * drawn as given. The products menu drew all three as given, so the Admin
+ * Dashboard's menu read English in every language; the bar, its
+ * breadcrumb, a pin and the phone's rows already followed the rule
+ * (#7790).
+ */
+export function getItemTitle(
+  item: MoreMenuItem,
+  lookUp: MenuWordLookup,
+): string {
+  return item.isTitleTranslated ? item.title : lookUp(item.title);
+}
+
+export function getItemDescription(
+  item: MoreMenuItem,
+  lookUp: MenuWordLookup,
+): string {
+  return item.isDescriptionTranslated
+    ? item.description
+    : lookUp(item.description);
+}
+
+/*
+ * A category's heading. The items of one category share its words, and
+ * say alike whether they are translated. A product without a category is
+ * under the menu's own "Other", looked up.
+ */
+export function getCategoryHeading(
+  category: MenuCategory,
+  lookUp: MenuWordLookup,
+): string {
+  const first: MoreMenuItem | undefined = category.items[0];
+
+  if (!first?.category) {
+    return lookUp(UNCATEGORIZED_TITLE);
+  }
+
+  return first.isCategoryTranslated ? category.title : lookUp(category.title);
+}
+
+export function getHubTitle(hub: MoreMenuHub, lookUp: MenuWordLookup): string {
+  return hub.isTitleTranslated ? hub.title : lookUp(hub.title);
+}
+
+export function getHubDescription(
+  hub: MoreMenuHub,
+  lookUp: MenuWordLookup,
+): string | undefined {
+  if (!hub.description) {
+    return undefined;
+  }
+
+  return hub.isDescriptionTranslated
+    ? hub.description
+    : lookUp(hub.description);
+}
+
+export function categoryHasHubs(items: ReadonlyArray<MoreMenuItem>): boolean {
+  return items.some((item: MoreMenuItem): boolean => {
+    return Boolean(item.hub);
+  });
+}
+
+/*
+ * Products within a category grouped by their hub, in the order each hub
+ * first appears: when products in use float to the top of a category, their
+ * hub floats first too, with the active runtime leading it.
+ */
+export function groupItemsByHub(
+  items: ReadonlyArray<MoreMenuItem>,
+): Array<MenuHub> {
+  const hubs: Array<MenuHub> = [];
+  const byId: Map<string, MenuHub> = new Map();
+
+  for (const item of items) {
+    if (!item.hub) {
+      continue;
+    }
+
+    let group: MenuHub | undefined = byId.get(item.hub.id);
+
+    if (!group) {
+      group = { hub: item.hub, items: [] };
+      byId.set(item.hub.id, group);
+      hubs.push(group);
+    }
+
+    group.items.push(item);
+  }
+
+  return hubs;
+}
+
+/*
+ * Whether a product matches what was typed into the menu's search: its
+ * words as drawn - so a German admin finds Users by typing "Benutzer" - and
+ * as handed over, with its hub title and keywords, so both hub names
+ * ("containers", "virtualization", "storage") and familiar product acronyms
+ * find it whatever the language.
+ */
+export function doesItemMatchSearch(
+  item: MoreMenuItem,
+  query: string,
+  lookUp: MenuWordLookup,
+): boolean {
+  const normalizedQuery: string = query.trim().toLowerCase();
+
+  if (!normalizedQuery) {
+    return true;
+  }
+
+  const values: Array<string> = [
+    getItemTitle(item, lookUp),
+    getItemDescription(item, lookUp),
+    item.title,
+    item.description,
+    ...(item.keywords || []),
+  ];
+
+  if (item.hub) {
+    values.push(getHubTitle(item.hub, lookUp), item.hub.title);
+  }
+
+  return values.some((value: string): boolean => {
+    return value.toLowerCase().includes(normalizedQuery);
+  });
 }
 
 /*
@@ -286,3 +429,35 @@ export function useCategoryFolds(
 
   return { isEnabled, isOpen, toggle };
 }
+
+// The heading of the hidden products' row when the caller names none.
+export const DEFAULT_HIDDEN_PRODUCTS_TITLE: string = "More products";
+
+/*
+ * The hidden products as the list holds them: each under the hidden row's
+ * title in place of its own category, after every listed product, so the
+ * row is the list's last one and folds, opens, searches and moves the
+ * keyboard cursor the way a category does. The row's title is English
+ * (NavBar's moreMenuHiddenTitle), looked up where it is drawn, whatever
+ * the product's own category said of its words.
+ */
+export const getMenuItemsWithHidden: (data: {
+  items: ReadonlyArray<MoreMenuItem>;
+  hiddenItems?: ReadonlyArray<MoreMenuItem> | undefined;
+  hiddenTitle: string;
+}) => Array<MoreMenuItem> = (data: {
+  items: ReadonlyArray<MoreMenuItem>;
+  hiddenItems?: ReadonlyArray<MoreMenuItem> | undefined;
+  hiddenTitle: string;
+}): Array<MoreMenuItem> => {
+  return [
+    ...data.items,
+    ...(data.hiddenItems || []).map((item: MoreMenuItem): MoreMenuItem => {
+      return {
+        ...item,
+        category: data.hiddenTitle,
+        isCategoryTranslated: false,
+      };
+    }),
+  ];
+};

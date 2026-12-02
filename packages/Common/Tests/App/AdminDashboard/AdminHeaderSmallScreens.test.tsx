@@ -114,7 +114,10 @@ jest.mock("../../../UI/Utils/User", () => {
   };
 });
 
-import AdminDashboardHeader from "../../../../App/FeatureSet/AdminDashboard/src/Components/Header/Header";
+import AdminDashboardHeader, {
+  ADMIN_DASHBOARD_LABEL_CLASS_NAME,
+  ADMIN_DASHBOARD_LABEL_TEST_ID,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Components/Header/Header";
 
 type RenderHeaderFunction = () => Promise<void>;
 
@@ -176,7 +179,7 @@ describe("admin dashboard header on small screens", () => {
 
     expect(
       describeVisibility(
-        screen.getByRole("link", { name: "Log out" }),
+        screen.getByRole("menuitem", { name: "Sign Out" }),
         PHONE_WIDTH_IN_PX,
       ),
     ).toBe("visible at 375px");
@@ -188,11 +191,11 @@ describe("admin dashboard header on small screens", () => {
       ),
     ).toBe("visible at 375px");
 
-    fireEvent.click(screen.getByRole("button", { name: "Dark" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
 
     expect(document.documentElement).toHaveClass("dark");
 
-    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "System" }));
 
     expect(window.localStorage.getItem("oneuptime-dashboard-theme")).toBe(
       "system",
@@ -211,16 +214,17 @@ describe("admin dashboard header on small screens", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /User Profile/ }));
 
-    const exitEntries: Array<HTMLElement> = screen.getAllByRole("button", {
-      name: "Exit Admin",
-    });
+    // The menu's copy, a menu item (#7237), is the one a phone can reach.
+    const exitEntries: Array<HTMLElement> = [
+      ...screen.getAllByRole("button", { name: "Exit Admin" }),
+      ...screen.getAllByRole("menuitem", { name: "Exit Admin" }),
+    ];
 
-    // The menu copy is the one a phone can actually reach.
     expect(
       exitEntries.filter((entry: HTMLElement) => {
         return isVisibleAtWidth(entry, PHONE_WIDTH_IN_PX);
       }),
-    ).toHaveLength(1);
+    ).toEqual([screen.getByRole("menuitem", { name: "Exit Admin" })]);
   });
 
   test("someone who is not a master admin still gets log out on a phone", async () => {
@@ -232,7 +236,7 @@ describe("admin dashboard header on small screens", () => {
 
     expect(
       describeVisibility(
-        screen.getByRole("link", { name: "Log out" }),
+        screen.getByRole("menuitem", { name: "Sign Out" }),
         PHONE_WIDTH_IN_PX,
       ),
     ).toBe("visible at 375px");
@@ -309,6 +313,63 @@ const getEditionPill: GetElementFunction = (): HTMLElement => {
 const getStandaloneExitAdmin: GetElementFunction = (): HTMLElement => {
   return screen.getByRole("button", { name: "Exit Admin" });
 };
+
+/*
+ * Which dashboard this is, beside the logo (#9041). Every Admin page opened
+ * on a purple banner that said "OneUptime Admin Dashboard - You can perform
+ * your OneUptime server related tasks on this dashboard."; the header says
+ * it in the trail's own words instead, from 640px up. Below that the logo,
+ * help and the profile button fill the header ("Panel de administración"
+ * ran under help), and the trail every page starts with says it.
+ */
+describe("the header says which dashboard this is", () => {
+  const SM_WIDTH_IN_PX: number = TAILWIND_BREAKPOINTS_IN_PX["sm"]!;
+
+  beforeEach(() => {
+    resetHeaderState();
+  });
+
+  test("in the trail's own words, from the locale", async () => {
+    await renderHeader();
+
+    const label: HTMLElement = screen.getByTestId(
+      ADMIN_DASHBOARD_LABEL_TEST_ID,
+    );
+
+    expect(label).toHaveTextContent(englishLocale.breadcrumbs.adminDashboard);
+    expect(label).toHaveTextContent("Admin Dashboard");
+  });
+
+  test("on screen from 640px up, with or without a foreign .hidden rule, and left to the trail below", async () => {
+    await renderHeader();
+
+    const label: HTMLElement = screen.getByTestId(
+      ADMIN_DASHBOARD_LABEL_TEST_ID,
+    );
+
+    for (const width of [SM_WIDTH_IN_PX, ...widthsFrom(SM_WIDTH_IN_PX)]) {
+      expect(describeVisibility(label, width)).toBe(`visible at ${width}px`);
+      expect(describeVisibility(label, width, WITH_FOREIGN_HIDDEN_RULE)).toBe(
+        `visible at ${width}px with a foreign .hidden rule on the page`,
+      );
+    }
+
+    expect(isVisibleAtWidth(label, PHONE_WIDTH_IN_PX)).toBe(false);
+    expect(isVisibleAtWidth(label, SM_WIDTH_IN_PX - 1)).toBe(false);
+  });
+
+  test("it is a label, not a control: nothing to press", async () => {
+    await renderHeader();
+
+    const label: HTMLElement = screen.getByTestId(
+      ADMIN_DASHBOARD_LABEL_TEST_ID,
+    );
+
+    expect(label.tagName).toBe("SPAN");
+    expect(label.closest("a, button")).toBeNull();
+    expect(ADMIN_DASHBOARD_LABEL_CLASS_NAME).not.toMatch(/(^|\s)hidden(\s|$)/);
+  });
+});
 
 describe("admin dashboard header with a foreign .hidden rule on the page", () => {
   beforeEach(() => {
@@ -428,5 +489,37 @@ describe("admin dashboard header with a foreign .hidden rule on the page", () =>
     // On a clean page the old markup was fine, which is why nobody saw it.
     expect(isVisibleAtWidth(exitAdmin, WIDE_DESKTOP_WIDTH_IN_PX)).toBe(true);
     expect(isVisibleAtWidth(pill, WIDE_DESKTOP_WIDTH_IN_PX)).toBe(true);
+  });
+});
+
+/*
+ * From md to lg the header holds the logo, the edition pill, help and the
+ * profile button. A long state in a long language ("Enterprise Edition
+ * (Marketplace-Berichte schlagen fehl) Abrechnung prüfen") ran the pill over
+ * the logo at 768px. Below lg the pill is held to a width and wraps its
+ * action onto a second line; from lg up, with the whole rail beside it,
+ * nothing holds it but the header itself.
+ */
+describe("admin dashboard header: the edition pill beside the logo", () => {
+  beforeEach(() => {
+    resetHeaderState();
+  });
+
+  test("is held to a width below lg, and wraps between its parts there", async () => {
+    await renderHeader();
+
+    const pill: HTMLElement = getEditionPill();
+
+    expect(pill).toHaveClass("max-lg:max-w-[26rem]", "flex-wrap");
+
+    const widthLimit: RegExp = /(^|:)max-w-/;
+    const widthLimits: Array<string> = Array.from(pill.classList).filter(
+      (token: string): boolean => {
+        return widthLimit.test(token);
+      },
+    );
+
+    // max-w-full keeps it inside the header at every width; only below lg more.
+    expect(widthLimits.sort()).toEqual(["max-lg:max-w-[26rem]", "max-w-full"]);
   });
 });

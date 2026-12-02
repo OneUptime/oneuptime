@@ -6,7 +6,10 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import DatabaseService from "./DatabaseService";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
-import { BUILT_IN_TEAM_DELETE_MESSAGE } from "../../Types/Team/BuiltInTeam";
+import {
+  BUILT_IN_TEAM_DELETE_MESSAGE,
+  BUILT_IN_TEAM_OWNERS_MESSAGE,
+} from "../../Types/Team/BuiltInTeam";
 import Model from "../../Models/DatabaseModels/Team";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ObjectID from "../../Types/ObjectID";
@@ -15,20 +18,107 @@ import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import TeamMemberService from "./TeamMemberService";
 import ProjectSCIMService from "./ProjectSCIMService";
 import EditionEnforcement from "../Utils/EditionEnforcement";
+import UniqueNameInProject, {
+  UniqueNameRules,
+} from "../Utils/Database/UniqueNameInProject";
+import {
+  TEAM_NAME_TAKEN_REFUSAL,
+  TEAMS_RENAMED_TOGETHER_REFUSAL,
+} from "../../Types/Database/UniqueName";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
   }
 
+  /*
+   * A TEAM'S NAME IS ONE TEAM'S IN ITS PROJECT (#9674): it is all every
+   * picker shows of a team - Invite User's Team, an escalation rule's
+   * teams, an owner, a permission's teams - so two teams called "Tenants"
+   * could not be told apart anywhere they were picked. Compared as it
+   * reads, whatever its case or spacing (Types/Database/UniqueName).
+   *
+   * Asked of a person's or an API key's create and rename, once they may
+   * make it (UniqueNameInProject). OneUptime's own are trusted: a new
+   * project's Owners, Admin and Members, and SCIM's groups, which the
+   * identity provider names. Teams that already share a name keep it, and
+   * can still be edited and renamed apart.
+   */
+  private getUniqueNameRules(): UniqueNameRules<Model> {
+    return {
+      service: this,
+      takenRefusal: TEAM_NAME_TAKEN_REFUSAL,
+      renamedTogetherRefusal: TEAMS_RENAMED_TOGETHER_REFUSAL,
+    };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeCreateUniqueCheck(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseCreateClash({
+      rules: this.getUniqueNameRules(),
+      createBy: createBy,
+    });
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdateUniqueCheck(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseRenameClash({
+      rules: this.getUniqueNameRules(),
+      updateBy: updateBy,
+    });
+  }
+
+  /*
+   * Owners and Admin come with every project and have no owners: their
+   * members are the project's owners and admins, whom no team permission
+   * scoped to Owned may change (BuiltInTeam). Every other team may have
+   * owners, Members included. Asked by the team owner services before an
+   * owner is added, by anyone - OneUptime's own writes too.
+   */
+  public async assertTeamCanHaveOwners(
+    teamId: ObjectID | string | null | undefined,
+  ): Promise<void> {
+    if (!teamId) {
+      return;
+    }
+
+    const team: Model | null = await this.findOneById({
+      id: new ObjectID(teamId.toString()),
+      select: {
+        isTeamEditable: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    // A team that is not there is the reference check's to answer.
+    if (team && team.isTeamEditable === false) {
+      throw new BadDataException(BUILT_IN_TEAM_OWNERS_MESSAGE);
+    }
+  }
+
+  /*
+   * The teams the user is a member of in any of the projects: one read
+   * however many projects (OnCallDutyPolicyService's on-duty answer asks it
+   * for every project My On-Call Policies shows, #8124).
+   */
   public async getTeamsUserIsAPartOf(data: {
     userId: ObjectID;
-    projectId: ObjectID;
+    projectIds: Array<ObjectID>;
   }): Promise<Array<Model>> {
+    if (data.projectIds.length === 0) {
+      return [];
+    }
+
     const teamMembers: Array<TeamMember> = await TeamMemberService.findBy({
       query: {
         userId: data.userId,
-        projectId: data.projectId,
+        projectId: QueryHelper.any(data.projectIds),
       },
       select: {
         team: {

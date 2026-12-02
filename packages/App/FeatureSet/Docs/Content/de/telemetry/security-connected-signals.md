@@ -33,6 +33,7 @@ OneUptime sucht jeden Wert unter den Datensätzen des Projekts, sagt, wie sicher
 - **Verbunden**, ein Tab jedes Sicherheitsereignisses: Öffnen Sie ein Ereignis unter **Produkte → Sicherheitsereignisse → Ereignisse**. Er listet, was das Ereignis nennt, in der Stunde rund um das Ereignis.
 - Die Seite einer Entität unter **Produkte → Sicherheitsereignisse → Entitätsrisiko**: wo OneUptime den Benutzer, den Host oder die Adresse kennt, rund um sein letztes Sicherheitsereignis.
 - Eine Karte **Sicherheit** auf der Seite jedes Hosts, Docker-Hosts, Podman-Hosts, Kubernetes-Clusters, jeder OpenStack-Cloud, Netzwerkgeräts, jeder Cloud-Ressource, jeder Serverless-Funktion, jedes Dienstes, Monitors, Mitglieds und Inventarelements: die offenen Sicherheitsfälle, die ihn nennen, wie viele Sicherheitsereignisse und Befunde ihn in den letzten 7 Tagen genannt haben, der schwerste davon und sein Risiko. **In Sicherheitsereignissen öffnen** öffnet ihn dort. Die Karte eines Monitors handelt von den Hosts und Adressen, die er prüft.
+- **Sicherheitsereignisse** im Menü eines Hosts, eines Docker- oder Podman-Hosts, eines Kubernetes-Clusters, einer OpenStack-Cloud, eines Netzwerkgeräts, einer Cloud-Ressource, einer Serverless-Funktion und eines Dienstes, neben seinen Protokollen: die Sicherheitsereignisse, die aus seinen eigenen Protokollen gelesen wurden oder ihn nennen, auf einer eigenen Seite, zu der auch seine Karte **Sicherheit** führt. Die eigenen Protokolle eines Docker- oder Podman-Hosts sind die Protokolle seiner Container, und die Ereignisse eines Dienstes sind die aus seinen Protokollen und Traces gelesenen. Die eigenen Ereignisse eines Clusters stammen aus seinem Audit-Log - eine in einem Pod geöffnete Shell, ein gelesenes Secret, eine geänderte Rolle -, das der OneUptime-Kubernetes-Agent mit `auditLogs.enabled` sendet oder das Sie aus EKS, GKE oder AKS anbinden, die einer OpenStack-Cloud aus ihrem Audit-Trail. Die einer Cloud-Ressource stammen aus dem Audit-Log ihrer Cloud, das sie mit ihrer eigenen ID nennt - CloudTrail, das Azure-Aktivitätsprotokoll, die Audit-Logs von Google Cloud, gelesen mit **Cloud-Audit-Protokolle** oder aus Ihren Protokollen -, und aus den Protokollen, die der Stream ihres Kontos sendet; eine, die OneUptime nur unter einem Namen aus ihren Metriken kennt, ohne eigene Protokolle und ohne eigenen Namen oder eigene Adresse, hat weder den Eintrag noch eine Karte **Sicherheit**: Kein Ereignis kann sie nennen. Die einer Serverless-Funktion stammen aus ihren Protokollen und Traces, unter welchem Dienst sie auch abgelegt sind, und aus dem Audit-Log ihrer Cloud, sobald ihre Telemetrie `cloud.account.id` und `cloud.region` setzt; die Audit-Einträge einer Azure-Funktion erscheinen stattdessen auf der Seite ihrer Funktions-App. Der Menüeintrag erscheint in einem Projekt, das Sicherheitsereignisse nutzt, für jeden, der Sicherheitsereignisse lesen darf.
 - Eine Karte **Sicherheit** auf der Seite eines Vorfalls, wenn ein Sicherheitsfall den Vorfall gemeldet hat (**Gemeldet aus**) oder offene Fälle einen Host oder Cluster nennen, den er betrifft (**Offene Fälle, die nennen, was der Vorfall betrifft**).
 
 ## Wie ein Wert zugeordnet wird
@@ -46,11 +47,12 @@ Jeder Benutzer, jeder Host und jede Adresse, die ein Fall oder ein Ereignis nenn
 | Eine Kurz- oder Langform des Namens eines Datensatzes, etwa `web-1` und `web-1.acme.internal` | Diesem Datensatz | Möglich |
 | Eine öffentliche IP-Adresse, die nur ein Host oder Netzwerkgerät hat oder unter der nur eine Cloud-Ressource antwortet | Diesem Datensatz | Exakt |
 | Eine private IP-Adresse oder eine, die mehr als ein Datensatz hat | Jedem Datensatz, der sie hat | Möglich |
-| Die eigene ID einer Cloud-Ressource: eine AWS-ARN, eine Azure-Ressourcen-ID oder ein Google-Cloud-Ressourcenname | Dieser Cloud-Ressource | Exakt |
+| Die eigene ID einer Cloud-Ressource: eine AWS-ARN oder ein Google-Cloud-Ressourcenname so, wie er geschrieben ist, oder eine Azure-Ressourcen-ID in beliebiger Groß- und Kleinschreibung | Dieser Cloud-Ressource | Exakt |
 | Ein Host, eine öffentliche IP-Adresse oder der Host einer URL, die ein Monitor prüft | Diesem Monitor | Exakt |
 | Eine private IP-Adresse, die ein Monitor prüft | Diesem Monitor | Möglich |
 | Die E-Mail-Adresse eines Mitglieds | Diesem Mitglied | Exakt |
 | Der Datensatz, unter dem eine Protokollzeile gesendet wurde, für die Ereignisse aus Ihren Protokollen | Diesem Host, Cluster, dieser OpenStack-Cloud, dieser Cloud-Ressource, Serverless-Funktion oder diesem Dienst | Exakt |
+| Die Cloud-Ressource oder die Serverless-Funktion, von der eine Protokollzeile kam, über ihre `cloud.resource_id` oder ihren `faas.name`, für die Ereignisse aus Ihren Protokollen | Dieser Cloud-Ressource oder Serverless-Funktion | Exakt |
 | Ein bloßer Benutzername, ein Datei-Hash oder ein Prozess | Nichts: Kein Datensatz ist danach geschlüsselt | - |
 
 - Eine mögliche Übereinstimmung zeigt **Mögliche Übereinstimmung** neben ihrem Namen und sagt, warum. Sie wird auf der Seite des Datensatzes nie gezählt, und ein Vorfall, den der Fall meldet, wird nie mit ihr verknüpft.
@@ -87,7 +89,7 @@ Unter den Datensätzen durchsucht Verbundene Signale Ihre Protokolle und Traces 
 
 ## Wer was sieht
 
-- Verbundene Signale und die Karte **Sicherheit** eines Datensatzes erfordern eine Rolle, die Sicherheitsereignisse lesen darf: Security Admin, Security Member, Security Viewer, Project Owner oder Project Admin. Alle anderen sehen auf keiner Seite Sicherheitsdaten. Siehe [Rollen](/docs/permissions/reference#rollen).
+- Verbundene Signale und die Karte **Sicherheit** eines Datensatzes erfordern eine Rolle, die Sicherheitsereignisse lesen darf: Sicherheits-Administrator, Sicherheits-Mitglied, Sicherheits-Betrachter, Projektinhaber oder Projektadministrator. Alle anderen sehen auf keiner Seite Sicherheitsdaten. Siehe [Rollen](/docs/permissions/reference#rollen).
 - Die Karte **Sicherheit** eines Vorfalls erfordert eine Rolle, die Sicherheitsfälle lesen darf.
 - Jeder Datensatz wird mit Ihrer eigenen Rolle gelesen, und ebenso, was darauf ist: Eine Rolle, die keine Bereitschaftspläne lesen darf, sieht die eines Mitglieds nicht. Eine Art von Datensatz, die Ihre Rolle nicht lesen darf, wird weggelassen, und die Seite sagt das; eine, die gerade nicht gelesen werden konnte, sagt das ebenfalls, mit **Erneut versuchen**.
 - Die Seite eines Datensatzes zeigt ihre Karte **Sicherheit** nur in einem Projekt, das Sicherheitsereignisse nutzt: einem, das in den letzten 7 Tagen ein Sicherheitsereignis erhalten hat.
@@ -123,7 +125,7 @@ Die Karte erscheint für einen Monitor, der einen Host, eine Adresse oder eine U
 :::
 
 :::details Die Seite sagt, dass Ihre Rolle eine Art von Datensatz nicht sehen kann
-Jeder Datensatz wird mit Ihrer eigenen Rolle gelesen. Bitten Sie einen Project Owner oder Project Admin um eine Rolle, die diese Art von Datensatz lesen darf.
+Jeder Datensatz wird mit Ihrer eigenen Rolle gelesen. Bitten Sie einen Projektinhaber oder Projektadministrator um eine Rolle, die diese Art von Datensatz lesen darf.
 :::
 
 ## Nächste Schritte

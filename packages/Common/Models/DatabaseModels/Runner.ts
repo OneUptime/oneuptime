@@ -12,6 +12,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -280,6 +281,28 @@ export default class Runner extends BaseModel {
   })
   public slug?: string = undefined;
 
+  /*
+   * This key IS the Runner's whole identity: presenting it to
+   * /runner-ingest/claim-next-job returns claimed work with every runbook
+   * secret and credential already substituted in. So reading it is
+   * equivalent to reading every secret assigned to that Runner, and it is
+   * held to the same bar as administering the Runner itself — Member and
+   * Viewer used to be able to read it, which made "Viewer" a path to the
+   * project's SSH keys and kubeconfigs.
+   *
+   * Choosing a key is knowing it, so only those who may read a key may give
+   * a Runner one. A Project Member and Create Runner used to be able to
+   * create a Runner with a key of their own choosing, and Edit Runner to
+   * change a Runner's key to one - and then run a Runner of their own as it,
+   * on a host of their choosing, with every job and secret sent to it, the
+   * key they may not read notwithstanding.
+   *
+   * So the update list is the read list. The create list is the table's,
+   * because a create that chooses no key is given one OneUptime generates
+   * (RunnerService.onBeforeCreate), which the column check after the hooks
+   * weighs as the caller's; a create that chooses one is refused for anyone
+   * not on the read list (RunnerService.assertMayChooseKey).
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -288,15 +311,6 @@ export default class Runner extends BaseModel {
       Permission.RunbookAdmin,
       Permission.CreateRunner,
     ],
-    /*
-     * This key IS the Runner's whole identity: presenting it to
-     * /runner-ingest/claim-next-job returns claimed work with every runbook
-     * secret and credential already substituted in. So reading it is
-     * equivalent to reading every secret assigned to that Runner, and it is
-     * held to the same bar as administering the Runner itself — Member and
-     * Viewer used to be able to read it, which made "Viewer" a path to the
-     * project's SSH keys and kubeconfigs.
-     */
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -306,11 +320,12 @@ export default class Runner extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.RunbookAdmin,
-      Permission.EditRunner,
     ],
   })
   @TableColumn({
     secret: true,
+    encrypted: true,
+    presentedKey: true,
     required: false,
     unique: true,
     type: TableColumnType.ShortText,
@@ -351,6 +366,7 @@ export default class Runner extends BaseModel {
     title: "Runner Version",
     description:
       "Self-reported version of the Runner binary. Updated on each heartbeat.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -424,6 +440,7 @@ export default class Runner extends BaseModel {
     title: "Connection Status",
     description: "Connected if the agent has heartbeated recently.",
     canReadOnRelationQuery: true,
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -568,6 +585,55 @@ export default class Runner extends BaseModel {
     nullable: true,
   })
   public takesCodeFixes?: boolean = undefined;
+
+  /*
+   * Whether a global Runner takes OneUptime AI's code fixes - the server's
+   * switch, set by a master admin on the Admin Dashboard's Global Runners
+   * page. On by default, as every global Runner has taken them since
+   * 14.0.94. Off, the server never grants it code fixes (its heartbeat's
+   * capability), its key proves no code-fix identity (CodeFixAgentAuth), so
+   * it is handed no run and no repository token, and it is not counted for
+   * a repository's work (Types/Runner/RunnerCodeFixes): it runs JavaScript
+   * steps only. Its host's ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false only
+   * stops that host from asking; this is what a multi-tenant install keeps
+   * repository tokens off the hosts that run every project's JavaScript
+   * with.
+   *
+   * Read for a global Runner alone: a project's Runner takes code work
+   * while a code repository picks it (Types/Runner/CodeRepositoryRunner).
+   * Written by no one in a project (create and update are OneUptime's and a
+   * master admin's), so no project can turn a global Runner's code fixes on
+   * or off.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.RunbookAdmin,
+      Permission.RunbookMember,
+      Permission.RunbookViewer,
+      Permission.ReadRunner,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Runs AI Code Fixes",
+    description:
+      "For a global Runner: whether it takes OneUptime AI's code fixes, with a token for each repository. On by default; a master admin turns it off.",
+    defaultValue: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public canRunCodeFixes?: boolean = undefined;
 
   /*
    * A global Runner: one the OneUptime server runs for every project, with
@@ -778,52 +844,6 @@ export default class Runner extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

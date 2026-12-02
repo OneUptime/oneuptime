@@ -1,8 +1,10 @@
+import EmailVerificationToken from "../../../Models/DatabaseModels/EmailVerificationToken";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import User from "../../../Models/DatabaseModels/User";
 import Project from "../../../Models/DatabaseModels/Project";
 import Team from "../../../Models/DatabaseModels/Team";
 import DatabaseConfig from "../../../Server/DatabaseConfig";
+import EmailVerificationTokenService from "../../../Server/Services/EmailVerificationTokenService";
 import MailService from "../../../Server/Services/MailService";
 import ProjectSCIMService from "../../../Server/Services/ProjectSCIMService";
 import ProjectService from "../../../Server/Services/ProjectService";
@@ -11,6 +13,7 @@ import TeamPermissionService from "../../../Server/Services/TeamPermissionServic
 import TeamService from "../../../Server/Services/TeamService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
+import UserOnCallShiftReminderService from "../../../Server/Services/UserOnCallShiftReminderService";
 import UserService from "../../../Server/Services/UserService";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
@@ -27,6 +30,8 @@ import EmailMessage from "../../../Types/Email/EmailMessage";
 import HashedString from "../../../Types/HashedString";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import InvitationInviterUtil from "../../../Server/Utils/TeamMember/InvitationInviter";
+import { callTeamMemberHook } from "../TestingUtils/TeamMemberInvitations";
 
 /*
  * The records these tests name are their project's own: the services check
@@ -34,6 +39,12 @@ import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
  */
 beforeEach(() => {
   stubProjectDirectory({});
+
+  /*
+   * Who invited them is read as its own account (InvitationInviter), held
+   * in TeamMemberInvitationEmailById: here the invitation names nobody.
+   */
+  jest.spyOn(InvitationInviterUtil, "read").mockResolvedValue(null);
 });
 
 /*
@@ -71,21 +82,17 @@ const MEMBER_EMAIL: Email = new Email("member@company.com");
 // A date the server could never have produced for "now".
 const FORGED_ACCEPTED_AT: Date = new Date("2001-01-01T00:00:00.000Z");
 
-// Calls a protected/private hook without widening the service's public surface.
+/*
+ * Calls a protected hook without widening the service's public surface -
+ * a membership's onBeforeCreate with the invitation it plans, which its
+ * create sends once the membership is made (runInvitationHooks, #10180).
+ */
 function callHook(
   service: unknown,
   name: string,
   ...args: Array<unknown>
 ): Promise<unknown> {
-  const hooks: Record<
-    string,
-    (...hookArgs: Array<unknown>) => Promise<unknown>
-  > = service as Record<
-    string,
-    (...hookArgs: Array<unknown>) => Promise<unknown>
-  >;
-
-  return hooks[name]!.apply(service, args);
+  return callTeamMemberHook(service, name, ...args);
 }
 
 /* The props a master admin's Admin Dashboard request arrives with. */
@@ -221,6 +228,24 @@ beforeEach(() => {
     .spyOn(TeamMemberService, "acceptPendingInvitationsInProject")
     .mockResolvedValue(0);
 
+  /*
+   * Nor invited to it: this is their first membership in the project, so a
+   * membership made for their id emails them too (#8421,
+   * TeamMemberInvitationEmailById.test.ts), with the sign-up link and its
+   * token for an account with no password.
+   */
+  jest
+    .spyOn(
+      TeamMemberService as unknown as {
+        hasMembershipInProject: (data: unknown) => Promise<boolean>;
+      },
+      "hasMembershipInProject",
+    )
+    .mockResolvedValue(false);
+  jest
+    .spyOn(EmailVerificationTokenService, "create")
+    .mockResolvedValue(new EmailVerificationToken());
+
   jest
     .spyOn(ProjectService, "findOneById")
     .mockResolvedValue({ name: "Acme Production" } as Project);
@@ -255,6 +280,9 @@ beforeEach(() => {
   addRuleSpy = jest
     .spyOn(UserNotificationRuleService, "addDefaultNotificationRuleForUser")
     .mockResolvedValue(undefined as never);
+  jest
+    .spyOn(UserOnCallShiftReminderService, "addDefaultReminderForUser")
+    .mockResolvedValue(true);
 
   jest
     .spyOn(TeamMemberService, "refreshTokens")

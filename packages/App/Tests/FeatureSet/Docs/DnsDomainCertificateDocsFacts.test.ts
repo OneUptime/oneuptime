@@ -97,6 +97,9 @@ const DOMAIN_CRITERIA_FILE: string =
   "Common/Server/Utils/Monitor/Criteria/DomainMonitorCriteria.ts";
 const SSL_CRITERIA_FILE: string =
   "Common/Server/Utils/Monitor/Criteria/SSLMonitorCriteria.ts";
+// The one reading of a certificate's days left, the criteria's and its series' (#10905).
+const SSL_EXPIRY_FILE: string =
+  "Common/Types/Monitor/SSLMonitor/SslCertificateExpiry.ts";
 const DASHBOARD_FORMS_DIR: string =
   "App/FeatureSet/Dashboard/src/Components/Form/Monitor";
 const DNS_FORM_FILE: string = `${DASHBOARD_FORMS_DIR}/DnsMonitor/DnsMonitorStepForm.tsx`;
@@ -428,7 +431,7 @@ describe.each(CHECK_PAGES)("$page", (checkPage: CheckPage) => {
 
   it("lists exactly the filters the criteria form offers", () => {
     const documented: Array<string> = tableRows(
-      section(page, "## Monitoring Criteria"),
+      section(page, "## Criteria"),
     ).map((row: Array<string>): string => {
       return boldItems(row[0] as string)[0] as string;
     });
@@ -445,7 +448,7 @@ describe.each(CHECK_PAGES)("$page", (checkPage: CheckPage) => {
   });
 
   it("lists, for every filter, exactly the conditions the form offers", () => {
-    for (const row of tableRows(section(page, "## Monitoring Criteria"))) {
+    for (const row of tableRows(section(page, "## Criteria"))) {
       const label: string = boldItems(row[0] as string)[0] as string;
       const filter: DropdownOption | undefined = offeredFilter(
         checkPage.monitorType,
@@ -851,7 +854,7 @@ describe("DNS monitor", () => {
     );
 
     expect(evaluating).toContain(
-      `from ${Math.min(...minutes)} to ${Math.max(...minutes)} minutes, under **For the last (in minutes)**`,
+      `from ${Math.min(...minutes)} minutes to ${Math.max(...minutes) / 60} hours, under **For the last**`,
     );
 
     const noData: Array<Array<string>> = tableRows(
@@ -1073,7 +1076,7 @@ describe("DNSSEC monitor", () => {
     );
     expect(
       rowFor(
-        tableRows(section(page, "## Monitoring Criteria")),
+        tableRows(section(page, "## Criteria")),
         CheckOn.DnssecNameserverConsistent,
       )![2],
     ).toContain(
@@ -1181,11 +1184,17 @@ describe("SSL Certificate monitor", () => {
       now.getTime() + (14 * 24 + 20) * 60 * 60 * 1000,
     );
 
-    // "a certificate that expires in 14 days and 20 hours has 14 days left"
-    expect(OneUptimeDate.getDaysBetweenTwoDates(now, expiresAt)).toBe(14);
+    /*
+     * "a certificate that expires in 14 days and 20 hours has 14 days left":
+     * whole days of 24 hours, on any server's clock (issue #8473).
+     */
+    expect(OneUptimeDate.getWholeDaysOfTimeBetween(now, expiresAt)).toBe(14);
     expect(OneUptimeDate.getHoursBetweenTwoDates(now, expiresAt)).toBe(356);
     expect(readRepoFile(SSL_CRITERIA_FILE)).toContain(
-      "OneUptimeDate.getDaysBetweenTwoDates(",
+      "SslCertificateExpiry.getDaysLeft(",
+    );
+    expect(readRepoFile(SSL_EXPIRY_FILE)).toContain(
+      "OneUptimeDate.getWholeDaysOfTimeBetween(",
     );
     expect(page).toContain(
       "a certificate that expires in 14 days and 20 hours has 14 days left",
@@ -1205,17 +1214,46 @@ describe("SSL Certificate monitor", () => {
   it("counts a certificate the probe could not reach as not valid", () => {
     const valid: string = sourceBetween(
       readRepoFile(SSL_CRITERIA_FILE),
-      "private static isValidCertificate(",
-      "private static invalidCertificateReason(",
+      "public static isValidCertificate(",
+      "public static invalidCertificateReason(",
     );
 
     expect(valid).toContain("if (!sslResponse || !dataToProcess.isOnline) {");
     expect(
       rowFor(
-        tableRows(section(page, "## Monitoring Criteria")),
+        tableRows(section(page, "## Criteria")),
         CheckOn.IsValidCertificate,
       )![2],
     ).toContain("**False** when the endpoint did not answer.");
+  });
+
+  it("counts only the issuer's revocation, and a certificate it could not check as not revoked", () => {
+    const revoked: string = sourceBetween(
+      readRepoFile(SSL_CRITERIA_FILE),
+      "public static isRevokedCertificate(",
+      "public static revokedCertificateReason(",
+    );
+
+    expect(revoked).toContain(
+      "sslResponse?.revocationStatus === CertificateRevocationStatus.Revoked",
+    );
+    expect(
+      rowFor(
+        tableRows(section(page, "## Criteria")),
+        CheckOn.IsRevokedCertificate,
+      )![2],
+    ).toContain(
+      "**False** when the issuer says it is not revoked, and when that could not be checked.",
+    );
+  });
+
+  it("names the probe setting that stops the revocation check, on unless set to false", () => {
+    expect(readRepoFile(PROBE_CONFIG_FILE)).toContain(
+      'process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false"',
+    );
+    expect(page).toContain(
+      "set `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` to `false` on the probe",
+    );
   });
 });
 
@@ -1415,7 +1453,7 @@ describe("Domain monitor", () => {
     );
     expect(
       rowFor(
-        tableRows(section(page, "## Monitoring Criteria")),
+        tableRows(section(page, "## Criteria")),
         CheckOn.DomainExpiresDaysIn,
       )![2],
     ).toContain("rounded up to a whole day");

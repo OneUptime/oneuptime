@@ -569,6 +569,13 @@ test.describe("Fix with AI", () => {
 });
 
 test.describe("first steps and empty windows", () => {
+  /*
+   * No service has reported to the fixture's project (it counts none), so
+   * the Profiles explanation stands over the empty page, and its button,
+   * Send your first profiles, is the one way to set up: the first steps
+   * under it leave their own Set up profiling out (TelemetryFirstRunHost).
+   * The button opens the setup guide in a dialog.
+   */
   test("no profile anywhere: the Profiler's first steps and the setup guide", async ({
     page,
   }: {
@@ -580,10 +587,24 @@ test.describe("first steps and empty windows", () => {
       timeout: 60000,
     });
     await expect(page.getByTestId("profiles-scope-bar")).toHaveCount(0);
+
+    const explanation: Locator = page.getByTestId("product-showcase");
+    await expect(explanation).toHaveAttribute("data-product", "profiles");
+    // One way to set up, not two.
+    await expect(
+      page.getByRole("button", { name: "Set up profiling" }),
+    ).toHaveCount(0);
     await screenshot(page, testInfo, "first-steps");
 
-    await page.getByRole("button", { name: "Set up profiling" }).click();
-    await expect(page.getByTestId("setup-guide-page")).toBeVisible();
+    await explanation
+      .getByRole("button", { name: "Send your first profiles" })
+      .click();
+    const guide: Locator = page.getByTestId("telemetry-setup-dialog");
+    await expect(guide).toBeVisible();
+    // The profiling guide, which starts with the eBPF profiler.
+    await expect(
+      guide.getByRole("button", { name: /^Grafana Alloy \(eBPF\)/ }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   test("profiles came in lately, none in this window: the past week, one click away", async ({
@@ -648,13 +669,88 @@ test.describe("a service's own Profiles tab", () => {
       0,
     );
     await expect(
-      page.getByText("No profiles found for this service."),
+      page.getByText("No profiles for this service yet."),
     ).toHaveCount(0);
 
     if (isPhone(testInfo)) {
       await expectNoSidewaysScroll(page);
     }
     await screenshot(page, testInfo, "service-tab-empty");
+  });
+});
+
+test.describe("a flame graph a newcomer can read", () => {
+  const SEARCH: string = "60000000-0000-4000-8000-0000000000a2";
+
+  test("code without symbols is one frame with its share, and names read short", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openLoaded(page, `?serviceId=${SEARCH}`);
+
+    const frames: Locator = page.getByTestId("flamegraph-frames");
+
+    // The stripped library's four addresses are one frame, named for what it is.
+    await expect(frames.getByText("No symbols", { exact: true })).toHaveCount(
+      1,
+    );
+    await expect(frames).not.toContainText("0x7f3a");
+    await expect(page.getByTestId("profiles-flame")).toContainText(
+      "No symbols",
+    );
+    await expect(page.getByTestId("flamegraph-unnamed-note")).toContainText(
+      "of this graph is code without symbols",
+    );
+
+    // The caller's Go import path is left to its tooltip.
+    await expect(
+      frames.getByText("index.(*Segment).Lookup", { exact: true }),
+    ).toBeVisible();
+    await expect(frames).not.toContainText("github.com/acme");
+
+    // How a search shows its matches waits for a search.
+    await expect(page.getByTestId("flamegraph-search-mode")).toHaveCount(0);
+
+    if (!isPhone(testInfo)) {
+      await frames.getByText("No symbols", { exact: true }).hover();
+      await expect(page.getByTestId("flamegraph-tooltip")).toContainText(
+        "Code built without symbols",
+      );
+    }
+
+    await screenshot(page, testInfo, "flame-no-symbols");
+  });
+
+  test("every service first, each with where its own time goes; how to read the graph one click away", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openLoaded(page);
+
+    // The services come before the merged answer.
+    const services: Locator = page.getByTestId("profiles-services");
+    const [servicesBox, headlineBox] = await boxesInOneFrame([
+      services,
+      page.getByTestId("profiles-headline-text"),
+    ]);
+    expect(servicesBox!.y).toBeLessThan(headlineBox!.y);
+
+    await expect(
+      page.getByTestId("profiles-service-row").first(),
+    ).toContainText("Your code: parseOrder");
+
+    await page.getByTestId("profiles-flame-help").click();
+    const help: Locator = page.getByTestId("help-modal");
+    await expect(
+      page.getByText("How to read a flame graph", { exact: true }),
+    ).toBeVisible();
+    await expect(help).toContainText("Find what to fix first");
+    if (isPhone(testInfo)) {
+      await expectNoSidewaysScroll(page);
+    }
+    await screenshot(page, testInfo, "flame-help");
   });
 });
 

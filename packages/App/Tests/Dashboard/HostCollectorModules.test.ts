@@ -19,6 +19,7 @@ import {
   getCurrentHostCollectorConfigChoice,
   getHostCollectorConfigChoiceUpdate,
   getPickableHostCollectorConfigs,
+  toHostCollectorConfigChoiceOption,
 } from "../../FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorConfigChoice";
 import {
   canPutHostCollectorConfigVersionBack,
@@ -27,9 +28,12 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorConfigVersions";
 import {
   DEFAULT_HOST_ADD_OPTION,
+  HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+  HOST_ADD_AI_AGENT_STEP_TITLE,
   HOST_ADD_OPTIONS,
   HOST_ADD_PLACEHOLDER_NOTE,
   HostAddOption,
+  getHostAddAiAgentCommand,
   getHostAddCommand,
   getHostAddGuide,
   getHostAddOptionForOsType,
@@ -50,6 +54,7 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/SetupGuide/CommandDisplay";
 import { SETUP_GUIDE_API_KEY_PLACEHOLDER } from "../../FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import {
+  HOST_COLLECTOR_OPAMP_PATH,
   HostCollectorConfigStatus,
   HostCollectorOsType,
   getHostCollectorConfigRestoredNote,
@@ -59,6 +64,8 @@ import {
   getHostCollectorServiceCommands,
 } from "Common/Utils/HostCollector/HostCollectorInstallCommand";
 import { fastestRun } from "Common/Tests/Helpers/FastestRun";
+import HostCollectorConfig from "Common/Models/DatabaseModels/HostCollectorConfig";
+import Label from "Common/Models/DatabaseModels/Label";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -421,6 +428,60 @@ describe("Change config", () => {
     ).toEqual(["every-host"]);
   });
 
+  /*
+   * Issue #9655: the picker read a config without a place as 0, so it was
+   * the first config that applied - above every numbered one - while the
+   * server put it after them. Both now follow the one rule (Utils/ListOrder).
+   */
+  test("reads a config without a place as having none, after every config that has one, as the server does", () => {
+    const unplaced: HostCollectorConfig = new HostCollectorConfig();
+    unplaced._id = "unplaced";
+    unplaced.name = "Unplaced";
+    unplaced.osType = HostCollectorOsType.Linux;
+    const tenth: HostCollectorConfig = new HostCollectorConfig();
+    tenth._id = "tenth";
+    tenth.name = "Tenth";
+    tenth.osType = HostCollectorOsType.Linux;
+    tenth.order = 10;
+    const label: Label = new Label();
+    label._id = "production";
+    tenth.labels = [label];
+
+    expect(toHostCollectorConfigChoiceOption(unplaced)).toEqual({
+      id: "unplaced",
+      name: "Unplaced",
+      osType: HostCollectorOsType.Linux,
+      labelIds: [],
+      order: null,
+    });
+    expect(toHostCollectorConfigChoiceOption(tenth).order).toBe(10);
+    expect(toHostCollectorConfigChoiceOption(tenth).labelIds).toEqual([
+      "production",
+    ]);
+
+    // Read in the list's order, the one without a place comes last.
+    expect(
+      getAutomaticHostCollectorConfigId({
+        configs: [tenth, unplaced].map(toHostCollectorConfigChoiceOption),
+        host: { ...linuxHost, collectorConfigId: null },
+      }),
+    ).toBe("tenth");
+    // Even read first, as a list read in another order would put it.
+    expect(
+      getAutomaticHostCollectorConfigId({
+        configs: [unplaced, tenth].map(toHostCollectorConfigChoiceOption),
+        host: { ...linuxHost, collectorConfigId: null },
+      }),
+    ).toBe("tenth");
+    // And it is still the one a host gets when nothing else applies.
+    expect(
+      getAutomaticHostCollectorConfigId({
+        configs: [tenth, unplaced].map(toHostCollectorConfigChoiceOption),
+        host: { ...linuxHost, labelIds: [], collectorConfigId: null },
+      }),
+    ).toBe("unplaced");
+  });
+
   test("starts on the picked config, or Automatic", () => {
     expect(getCurrentHostCollectorConfigChoice(linuxHost)).toBe(
       AUTOMATIC_HOST_COLLECTOR_CONFIG,
@@ -726,6 +787,51 @@ describe("the Add Host guide", () => {
     }
   });
 
+  test("explains each way the command can be turned away, as the installers word it", () => {
+    for (const option of [
+      "linux",
+      "windows",
+      "darwin",
+    ] as Array<HostAddOption>) {
+      const topics: Array<{ title: string; markdown: string }> =
+        getHostAddGuide({
+          oneuptimeUrl: `${URL}/`,
+          apiKey: KEY,
+          option,
+        }).troubleshooting || [];
+      const titles: Array<string> = topics.map(
+        (topic: { title: string }): string => {
+          return topic.title;
+        },
+      );
+
+      expect(titles.slice(0, 2)).toEqual([
+        "The command says OneUptime refused the key",
+        "The command says OneUptime was not found",
+      ]);
+
+      // Every title is shown in the reader's language.
+      for (const title of titles) {
+        expect(DASHBOARD_EN[title]).toBe(title);
+      }
+
+      const notFound: string = topics[1]!.markdown;
+
+      // The address the collector asks, as this OneUptime's command writes it.
+      expect(notFound).toContain(
+        `HTTP 404: the address the collector asks for its config, \`${URL}${HOST_COLLECTOR_OPAMP_PATH}\`, does not reach OneUptime.`,
+      );
+      expect(notFound).toContain(
+        `have it send \`${HOST_COLLECTOR_OPAMP_PATH}\` to OneUptime, as it sends \`/otlp\`.`,
+      );
+      expect(notFound).toContain(
+        "The collector keeps asking every 30 seconds, so the host connects as soon as the address works.",
+      );
+      // The URL's trailing slash is not doubled into the address.
+      expect(notFound).not.toContain(`${URL}//`);
+    }
+  });
+
   test("points to the manual guide, except where the page shows it or the collector is OneUptime's already", () => {
     const titles: (
       hideManualInstallTopic: boolean | undefined,
@@ -867,6 +973,59 @@ describe("the Add Host guide", () => {
     expect(guide.steps[0]!.description).toContain(
       "It also stops the collector installed by hand (otelcol-contrib)",
     );
+  });
+
+  test("optional Host AI agent toggle adds a Linux install step using ONEUPTIME_INGESTION_KEY", () => {
+    const linuxGuide: ReturnType<typeof getHostAddGuide> = getHostAddGuide({
+      oneuptimeUrl: `${URL}/`,
+      apiKey: KEY,
+      option: "linux",
+      includeAiAgent: true,
+    });
+
+    expect(linuxGuide.steps).toHaveLength(2);
+    expect(linuxGuide.steps[1]!.title).toBe(HOST_ADD_AI_AGENT_STEP_TITLE);
+    expect(linuxGuide.steps[1]!.description).toBe(
+      HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+    );
+    expect(DASHBOARD_EN[HOST_ADD_AI_AGENT_STEP_TITLE]).toBe(
+      HOST_ADD_AI_AGENT_STEP_TITLE,
+    );
+    expect(DASHBOARD_EN[HOST_ADD_AI_AGENT_STEP_DESCRIPTION]).toBe(
+      HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      getHostAddAiAgentCommand({ oneuptimeUrl: URL, apiKey: KEY }),
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      `curl -fsSL ${URL}/install/host-ai-agent -o install.sh`,
+    );
+    expect(linuxGuide.steps[1]!.markdown).toContain(
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
+    );
+    expect(linuxGuide.steps[1]!.note).toBeUndefined();
+
+    // Without a selected key, the AI agent step also shows the placeholder note.
+    const placeholderGuide: ReturnType<typeof getHostAddGuide> =
+      getHostAddGuide({
+        oneuptimeUrl: URL,
+        apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
+        option: "linux",
+        includeAiAgent: true,
+      });
+    expect(placeholderGuide.steps[1]!.note).toBe(HOST_ADD_PLACEHOLDER_NOTE);
+
+    // Non-Linux options never append the Linux-only Host AI agent step.
+    for (const option of ["windows", "darwin"] as Array<HostAddOption>) {
+      expect(
+        getHostAddGuide({
+          oneuptimeUrl: URL,
+          apiKey: KEY,
+          option,
+          includeAiAgent: true,
+        }).steps,
+      ).toHaveLength(1);
+    }
   });
 });
 

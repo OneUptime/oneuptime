@@ -6,7 +6,11 @@ import {
 import MonitorTypeUtil from "../../Utils/MonitorType";
 import ProjectUtil from "Common/UI/Utils/Project";
 
-import { Black, Gray500, Red500 } from "Common/Types/BrandColors";
+import { Black } from "Common/Types/BrandColors";
+import MonitorRowStatusUtil, {
+  MonitorRowStatus,
+} from "Common/Utils/Monitor/MonitorRowStatus";
+import { STARTING_STATUS_SELECT } from "Common/Utils/Monitor/MonitorFirstCheck";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -31,6 +35,11 @@ import useCustomFieldFacets from "../CustomFields/useCustomFieldFacets";
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import {
   DISABLE_SWITCH_ACTION,
   ENABLE_SWITCH_ACTION,
   SwitchActionsResult,
@@ -44,6 +53,8 @@ import {
 } from "../Archive/ResourceArchiveCopy";
 import { getArchivedColumns } from "../Archive/ArchivedColumns";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -64,6 +75,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import MonitorElement from "./Monitor";
 import MonitorTemplateElement from "./MonitorTemplateElement";
+import MonitorTypeTitle from "./MonitorTypeTitle";
 import {
   MONITOR_TEMPLATE_FACET_KEY,
   MONITOR_TEMPLATE_FACET_QUERY_FIELD,
@@ -92,12 +104,15 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
+import DuplicateModelModal from "Common/UI/Components/DuplicateModel/DuplicateModelModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ObjectID from "Common/Types/ObjectID";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProbeUtil from "../../Utils/Probe";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useMonitorTemplateBulkActions from "./TemplateChange/useMonitorTemplateBulkActions";
+import { MonitorTemplateChangeDialogTemplate } from "./TemplateChange/MonitorTemplateChangeDialog";
 
 export interface ComponentProps {
   query?: Query<Monitor> | undefined;
@@ -132,6 +147,18 @@ export interface ComponentProps {
    * status page and SLO it is on, not only out of this one.
    */
   isDeleteable?: boolean | undefined;
+  /*
+   * The template this list is of - its Linked Monitors - for its bulk
+   * actions: Move to Another Template and Unlink from Template. Every other
+   * list offers Link to Template and Unlink from Template (issues #11260,
+   * #11266).
+   */
+  linkedToTemplate?: MonitorTemplateChangeDialogTemplate | undefined;
+  /*
+   * A dialog of the template bulk actions closed: a change it started may
+   * still run, and the page shows it (MonitorTemplateChangesNotice, #11454).
+   */
+  onTemplateChangeDialogClosed?: (() => void) | undefined;
 }
 
 const MonitorsTable: FunctionComponent<ComponentProps> = (
@@ -144,6 +171,9 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
   const [bulkActionProps, setBulkActionProps] =
     useState<BulkActionOnClickProps<Monitor> | null>(null);
+  const [monitorToDuplicate, setMonitorToDuplicate] = useState<Monitor | null>(
+    null,
+  );
 
   /*
    * The template page's own Linked Monitors table is this table, scoped by
@@ -167,6 +197,14 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     isArchived: isArchivedView,
   } as Query<Monitor>;
 
+  /*
+   * A row's Delete and Archive, and the bulk ones, say what still uses the
+   * monitors first: status pages, SLOs, rules that name them (#7435).
+   */
+  const usedBy: UsedByListActions<Monitor> = getUsedByListActions<Monitor>(
+    UsedByRecordKind.Monitor,
+  );
+
   const {
     archiveBulkActions,
     unarchiveBulkActions,
@@ -178,6 +216,8 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     pluralName: MONITOR_ARCHIVE_COPY.pluralName,
     archiveConfirmMessage: MONITOR_ARCHIVE_COPY.bulkArchiveConfirmMessage,
     unarchiveConfirmMessage: MONITOR_ARCHIVE_COPY.bulkUnarchiveConfirmMessage,
+    archiveConfirmDetails: usedBy.archiveConfirmDetails,
+    getArchiveConfirmationDetails: usedBy.getArchiveConfirmationDetails,
   });
 
   /*
@@ -447,9 +487,10 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
       searchPlaceholder: "Search monitor types...",
       options: MonitorTypeUtil.monitorTypesAsDropdownOptions().map(
         (o: DropdownOption): FilterChipDropdownOption => {
+          // Named as the Monitor Type column and the type picker name it.
           return {
             value: o.value.toString(),
-            label: o.label,
+            label: translator.translateText(o.label) || o.label,
           };
         },
       ),
@@ -500,6 +541,23 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
 
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<Monitor>({ modelType: Monitor });
+
+  /*
+   * A change of the monitors' template, once it is done, reads the list
+   * again: their Template column, and on a template's page which are left.
+   */
+  const [templateChangeToggle, setTemplateChangeToggle] = useState<number>(0);
+
+  const { bulkActions: templateBulkActions, modals: templateBulkActionModals } =
+    useMonitorTemplateBulkActions({
+      template: props.linkedToTemplate,
+      onChanged: (): void => {
+        setTemplateChangeToggle((toggle: number): number => {
+          return toggle + 1;
+        });
+      },
+      onDialogClosed: props.onTemplateChangeDialogClosed,
+    });
 
   const { bulkActions: ownerBulkActions, modals: ownerBulkActionModals } =
     useBulkOwnerActions<Monitor>({
@@ -684,10 +742,13 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 getBulkRemoveProbesAction(),
                 ...labelBulkActions,
                 ...ownerBulkActions,
+                ...templateBulkActions,
                 ...archiveBulkActions,
                 ModalTableBulkDefaultActions.Delete,
               ],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         /*
          * Each row's ⋯ menu: Enable or Disable (the one that changes the
          * row), the page's own actions, then Archive - or, on the Archived
@@ -710,8 +771,16 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         showViewIdButton={true}
         isEditable={false}
         isCreateable={false}
+        showDuplicateButton={!isArchivedView}
+        onDuplicate={
+          isArchivedView
+            ? undefined
+            : (item: Monitor) => {
+                setMonitorToDuplicate(item);
+              }
+        }
         isViewable={true}
-        refreshToggle={props.refreshToggle}
+        refreshToggle={`${props.refreshToggle || ""}-${templateChangeToggle}`}
         topContent={filterBar}
         emptyState={{ ...props.emptyState, ...facetEmptyState }}
         currentFacetState={facetSaveState}
@@ -729,12 +798,23 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           buttons: cardbuttons,
         }}
         videoLink={props.videoLink}
+        /*
+         * Everything the status column's rule reads (MonitorRowStatus): the
+         * flags that say nothing checks a monitor, and whether anything has
+         * measured it yet, with when it was created and how often it is
+         * checked, which say whether its first result is overdue.
+         */
         selectMoreFields={{
+          isArchived: true,
           disableActiveMonitoring: true,
+          disableActiveMonitoringBecauseOfManualIncident: true,
+          disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
           isNoProbeEnabledOnThisMonitor: true,
           isAllProbesDisconnectedFromThisMonitor: true,
           monitorType: true,
-          isArchived: true,
+          firstMeasuredAt: true,
+          createdAt: true,
+          monitoringInterval: true,
         }}
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
@@ -775,6 +855,10 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
             getElement: (item: Monitor): ReactElement => {
               return <MonitorElement monitor={item} />;
             },
+            // An English name on an Arabic page is cut short at its own end.
+            getLineText: (item: Monitor): string | undefined => {
+              return item.name;
+            },
           },
           {
             field: {
@@ -783,72 +867,59 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
             title: "Monitor Type",
             type: FieldType.Text,
             hideOnMobile: true,
+            // The type's name in the reader's language, not its stored English.
+            getElement: (item: Monitor): ReactElement => {
+              return <MonitorTypeTitle monitorType={item.monitorType} />;
+            },
           },
           {
             field: {
               currentMonitorStatus: {
                 color: true,
                 name: true,
+                // What tells the status every monitor starts in (#8899).
+                ...STARTING_STATUS_SELECT,
               },
             },
 
             title: "Monitor Status",
             type: FieldType.Entity,
 
+            /*
+             * What the monitor's own page says of it, from the rule the
+             * Monitor List widget reads too (MonitorRowStatus): why nothing
+             * checks it (Archived, Disabled, no probes), why nothing has yet
+             * (Paused, No results yet, Waiting for data - the operational
+             * status it was created in is not one a check stands behind),
+             * and otherwise its status, pulsing as a live status does.
+             */
             getElement: (item: Monitor): ReactElement => {
               if (!item["currentMonitorStatus"]) {
                 throw new BadDataException("Monitor Status not found");
               }
 
-              /*
-               * An archived monitor is not checked, so its last status is
-               * frozen: say why instead of showing it as if it were live.
-               */
-              if (item && item.isArchived) {
-                return (
-                  <Statusbubble
-                    shouldAnimate={false}
-                    color={Gray500}
-                    text={"Archived"}
-                  />
-                );
-              }
+              const status: MonitorRowStatus =
+                MonitorRowStatusUtil.getRowStatus(item);
 
-              if (item && item["disableActiveMonitoring"]) {
+              if (status.isProductWords) {
                 return (
                   <Statusbubble
                     shouldAnimate={false}
-                    color={Gray500}
-                    text={"Disabled"}
-                  />
-                );
-              }
-
-              if (item && item.isNoProbeEnabledOnThisMonitor) {
-                return (
-                  <Statusbubble
-                    shouldAnimate={false}
-                    color={Red500}
-                    text={"Probes Not Enabled"}
-                  />
-                );
-              }
-
-              if (item && item.isAllProbesDisconnectedFromThisMonitor) {
-                return (
-                  <Statusbubble
-                    shouldAnimate={false}
-                    color={Red500}
-                    text={"Probes Disconnected"}
+                    color={status.color || Black}
+                    text={status.text}
                   />
                 );
               }
 
               return (
                 <Statusbubble
-                  color={item.currentMonitorStatus.color || Black}
-                  shouldAnimate={true}
-                  text={item.currentMonitorStatus.name || "Unknown"}
+                  color={status.color || Black}
+                  shouldAnimate={status.shouldAnimate}
+                  text={status.text}
+                  isUserContent={isRecordNameAsWritten(
+                    StateListType.MonitorStatus,
+                    status.text,
+                  )}
                 />
               );
             },
@@ -913,6 +984,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 dropdownOptions: probes.map((probe: Probe) => {
                   return {
                     label: probe.name || "",
+                    isUserContent: true,
                     value: probe.id?.toString() || "",
                   };
                 }),
@@ -922,8 +994,57 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         />
       )}
 
+      {monitorToDuplicate?.id && (
+        <DuplicateModelModal<Monitor>
+          modelId={monitorToDuplicate.id}
+          modelType={Monitor}
+          fieldsToDuplicate={{
+            description: true,
+            monitorType: true,
+            monitorSteps: true,
+            monitoringInterval: true,
+            labels: true,
+            customFields: true,
+            keepResponseContent: true,
+          }}
+          navigateToOnSuccess={RouteUtil.populateRouteParams(
+            RouteMap[PageMap.MONITORS] as Route,
+          )}
+          fieldsToChange={[
+            {
+              field: {
+                name: true,
+              },
+              title: "New Monitor Name",
+              fieldType: FormFieldSchemaType.Text,
+              required: true,
+              placeholder: "New Monitor Name",
+              hideColumnDescription: true,
+              validation: {
+                minLength: 2,
+              },
+            },
+            {
+              field: {
+                disableActiveMonitoring: true,
+              },
+              title: "Start with monitoring off",
+              description:
+                "So the copy does not alert twice for the same problem. Turn monitoring on later from its Settings.",
+              fieldType: FormFieldSchemaType.Toggle,
+              defaultValue: true,
+              required: false,
+            },
+          ]}
+          onClose={() => {
+            setMonitorToDuplicate(null);
+          }}
+        />
+      )}
+
       {labelBulkActionModals}
       {ownerBulkActionModals}
+      {templateBulkActionModals}
 
       {showRemoveProbesModal && (
         <BasicFormModal
@@ -950,6 +1071,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 dropdownOptions: probes.map((probe: Probe) => {
                   return {
                     label: probe.name || "",
+                    isUserContent: true,
                     value: probe.id?.toString() || "",
                   };
                 }),

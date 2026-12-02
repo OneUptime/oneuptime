@@ -53,6 +53,13 @@ export interface CloudStreamSighting {
   region: string;
   namespaces?: Array<string> | undefined;
   logGroups?: Array<string> | undefined;
+  /*
+   * AWS: what the stack that delivered the metrics streams
+   * (CloudStreamStack): its template's version, and every metric or the
+   * key ones.
+   */
+  templateVersion?: number | undefined;
+  everyMetric?: boolean | undefined;
 }
 
 export default class CloudStreamActivity {
@@ -153,6 +160,12 @@ export default class CloudStreamActivity {
               CLOUD_STREAM_MAX_NAMESPACES_PER_SOURCE,
             ),
             lastAt: at,
+            ...(sighting.templateVersion !== undefined
+              ? {
+                  templateVersion: sighting.templateVersion,
+                  everyMetric: sighting.everyMetric === true,
+                }
+              : {}),
           });
         }
 
@@ -175,6 +188,32 @@ export default class CloudStreamActivity {
           lastDeliveryAt: at,
           metricSources: metricSources.slice(0, CLOUD_STREAM_MAX_SOURCES),
           logSources: logSources.slice(0, CLOUD_STREAM_MAX_SOURCES),
+        },
+        now: data.now,
+      });
+
+      CloudStreamActivity.writeWhenDue(data.connectionId, tracked, data.now);
+    } catch (error) {
+      CloudStreamActivity.logFailure(data.connectionId, error);
+    }
+  }
+
+  /*
+   * Azure: a read of the connection's event hubs that went well, events or
+   * none - after one that failed, the stream is no longer refused.
+   */
+  public static noteRead(data: { connectionId: ObjectID; now: Date }): void {
+    try {
+      const tracked: TrackedConnection = CloudStreamActivity.track(
+        data.connectionId,
+      );
+
+      tracked.seen = mergeCloudStreamSummary({
+        stored: tracked.seen,
+        seen: {
+          lastReadAt: data.now.toISOString(),
+          metricSources: [],
+          logSources: [],
         },
         now: data.now,
       });

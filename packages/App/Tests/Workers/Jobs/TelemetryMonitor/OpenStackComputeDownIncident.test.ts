@@ -126,6 +126,7 @@ import MetricService from "Common/Server/Services/MetricService";
 import MetricTypeService from "Common/Server/Services/MetricTypeService";
 import { monitorOpenStack } from "../../../../FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor";
 import { FoldedReadArgs, foldRowsAsSqlRead } from "./SqlGroupedFold";
+import OwnerRuleAssignment from "Common/Server/Utils/Rules/OwnerRuleAssignment";
 
 const metricAggregateBy: jest.Mock =
   MetricService.aggregateBy as unknown as jest.Mock;
@@ -462,6 +463,13 @@ describe("a stopped nova-compute, replayed from what real clouds' exporters said
     jest
       .spyOn(MonitorService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
+    /*
+     * A monitor's first result stamps when it was first measured, a write
+     * that never waits for the row (MonitorFirstMeasured): taken here.
+     */
+    jest
+      .spyOn(MonitorService, "updateColumnsByIdIfUnlockedWithoutHooks")
+      .mockResolvedValue(true as never);
     jest.spyOn(MonitorProbeService, "findBy").mockResolvedValue([] as never);
     jest
       .spyOn(MonitorStatusService, "findOneBy")
@@ -531,10 +539,10 @@ describe("a stopped nova-compute, replayed from what real clouds' exporters said
     jest.spyOn(TeamService, "findBy").mockResolvedValue([TEAM_OF_THE_PROJECT]);
     addIncidentOwners = jest
       .spyOn(IncidentService, "addOwners")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(OwnerRuleAssignment.noOwnersAdded());
     addAlertOwners = jest
       .spyOn(AlertService, "addOwners")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(OwnerRuleAssignment.noOwnersAdded());
     jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")
       .mockResolvedValue(undefined as never);

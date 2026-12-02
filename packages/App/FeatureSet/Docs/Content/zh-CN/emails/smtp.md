@@ -6,6 +6,8 @@
 - **OAuth 2.0**：适用于通常已关闭基本认证的 Microsoft 365 和 Google Workspace。
 - **无**：适用于不需要认证的中继服务器。
 
+要通过 Amazon SES、SendGrid、Mailgun、Postmark 或 Resend 而不是邮件服务器发送，请参阅 [电子邮件提供商](/docs/emails/email-providers)。
+
 ```mermaid title="哪个邮件服务器发送什么"
 flowchart TB
     SP["状态页面的邮件"] --> Q{"页面是否选择了<br/>自定义 SMTP 配置？"}
@@ -17,7 +19,7 @@ flowchart TB
 在自托管安装中，OneUptime 自己的邮件服务器就是您在 Admin Dashboard 中设置的服务器。状态页面在其 **订阅者设置** 页面的 **自定义 SMTP** 卡片中选择 SMTP 配置。
 
 :::cards
-- [添加邮件服务器](#添加-smtp-服务器): 两个步骤，其余内容都已折叠。
+- [添加邮件服务器](#添加-smtp-服务器): 几个步骤，其余内容都已折叠。
 - [Microsoft 365](#microsoft-365-配置): 使用 Entra 应用注册的 OAuth。
 - [Google Workspace](#google-workspace-配置): 使用服务账号的 OAuth。
 - [故障排查](#故障排查): 常见错误及其含义。
@@ -25,25 +27,29 @@ flowchart TB
 
 ## 添加 SMTP 服务器
 
-在 **项目设置 > 通知 > 通知设置** 页面 **更多设置** 中的 **自定义 SMTP 配置** 卡片里添加项目的邮件服务器。在自托管安装中，OneUptime 自身用于发信的服务器在 **Admin Dashboard > 设置 > 通知 > 电子邮件** 的 **自定义电子邮件和 SMTP 设置** 卡片中设置。两个表单分两步询问相同的内容。
+在 **项目设置 > 通知 > 通知渠道** 页面 **更多设置** 中的 **自定义 SMTP 配置** 卡片里添加项目的邮件服务器。在自托管安装中，OneUptime 自身用于发信的服务器在 **Admin Dashboard > 设置 > 通知 > 电子邮件** 的 **自定义电子邮件和 SMTP 设置** 卡片中设置。两个表单都会询问服务器和发件人；项目的表单会先询问其 **提供商**。
 
 :::steps
 ### 打开表单
 
 :::tabs
 @tab 项目
-在 **项目设置 > 通知 > 通知设置** 中展开 **更多设置**，在 **自定义 SMTP 配置** 卡片中点击 **创建SMTP 配置**。
+在 **项目设置 > 通知 > 通知渠道** 中展开 **更多设置**，在 **自定义 SMTP 配置** 卡片中点击 **创建SMTP 配置**。
 @tab 自托管实例
 在 Admin Dashboard 中打开 **设置**，然后打开侧边菜单中的 **通知 > 电子邮件**（**通知** 默认折叠）。在 **电子邮件服务器设置** 卡片中点击 **编辑服务器**，并将 **邮件服务器类型** 设置为 `Custom SMTP`。然后在其下方出现的 **自定义电子邮件和 SMTP 设置** 卡片中点击 **编辑 SMTP 配置**。
 :::
 
+### 选择提供商
+
+项目的表单从 **提供商** 步骤开始：输入 **名称**，如果要通过邮件服务器发送，请保持选中 **SMTP 服务器**。要改为通过 Microsoft Graph 或 [电子邮件提供商](/docs/emails/email-providers) 发送，请在此处选择。**描述**（给团队的备注）折叠在 **更多字段** 中。实例的表单没有 **提供商** 步骤。
+
 ### 填写服务器步骤
 
-在 **服务器** 步骤中，输入 **名称**（仅项目配置）、**主机名**、**端口**（新项目配置从 `587` 开始）、**用户名** 和 **密码**。
+在 **服务器** 步骤中，输入 **主机名**、**端口**（新项目配置从 `587` 开始）、**用户名** 和 **密码**。
 
 ### 检查更多字段
 
-其余所有选项都折叠在 **服务器** 步骤末尾的 **更多字段** 中。折叠时，其标题会说明邮件的发送方式，例如：“通过 SMTP 发送邮件，使用用户名和密码登录。需要 TLS。”只有在需要更改下表中的某项设置时才展开它。
+服务器的其他设置都折叠在 **服务器** 步骤末尾的 **更多字段** 中。折叠时，其标题会说明邮件的发送方式，例如：“通过 SMTP 发送邮件，使用用户名和密码登录。需要 TLS。”只有在需要更改下表中的某项设置时才展开它。在项目的表单中，OAuth 字段位于 **服务器** 之后单独的 **OAuth** 步骤中。
 
 ### 填写发件人步骤
 
@@ -60,13 +66,15 @@ flowchart TB
 
 | 字段 | 作用 |
 | --- | --- |
-| **传输** | `SMTP`（默认），或用于已关闭 SMTP AUTH 的 Microsoft 365 租户的 `Microsoft Graph`。选择 Microsoft Graph 会隐藏主机名、端口、用户名和密码，并显示 OAuth 字段。 |
+| **传输** | `SMTP`（默认），或用于已关闭 SMTP AUTH 的 Microsoft 365 租户的 `Microsoft Graph`。选择 Microsoft Graph 会隐藏主机名、端口、用户名和密码，并显示 OAuth 字段。仅在实例的表单中提供：项目改为选择其 **提供商**。 |
 | **要求 TLS** | 在新项目配置中默认开启。仅通过带有效证书的加密连接发送邮件。关闭后不检查证书。465 端口始终加密。关闭后，其他端口仅在服务器支持时才加密邮件。 |
 | **认证类型** | `Username and Password`（默认）、`OAuth`，或用于无需登录的中继的 `None`。 |
-| **OAuth 字段** | **OAuth 提供商类型**、**OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，在选择 OAuth 或 Microsoft Graph 后显示。 |
-| **描述** | 给团队的备注（仅项目配置）。 |
+| **OAuth 字段** | **OAuth 提供商类型**、**OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，在选择 OAuth 或 Microsoft Graph 后显示。项目的表单在其 **OAuth** 步骤中询问这些字段。 |
+| **描述** | 给团队的备注（仅项目配置），位于 **提供商** 步骤中。 |
 
-**Microsoft Graph.** 打开 **更多字段**，将 **传输** 设置为 `Microsoft Graph`，然后填写具有 **Mail.Send** 应用程序权限的 Azure 应用的信息：其客户端 ID 和客户端密钥、令牌 URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` 以及范围 `https://graph.microsoft.com/.default`。邮件从 **发件人邮箱** 对应的邮箱发送，该邮箱必须是您租户中已获得许可的邮箱。
+**Microsoft Graph.** 在项目的表单中，选择 `Microsoft Graph` 作为 **提供商**；在实例的表单中，打开 **更多字段**，将 **传输** 设置为 `Microsoft Graph`。然后填写具有 **Mail.Send** 应用程序权限的 Azure 应用的信息：其客户端 ID 和客户端密钥、令牌 URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` 以及范围 `https://graph.microsoft.com/.default`。邮件从 **发件人邮箱** 对应的邮箱发送，该邮箱必须是您租户中已获得许可的邮箱。
+
+**Terraform.** 项目的 SMTP 配置也是 [Terraform 提供程序](/docs/terraform/index) 的 `oneuptime_smtp_config` 资源。密码、OAuth 客户端密钥和电子邮件提供商的密钥都是敏感值，因此计划、日志和输出中从不显示它们。它们也是只写的：OneUptime 将其加密保存，从不返回，因此 Terraform 保留您配置的值，在 Terraform 之外更改的密钥不会出现在计划中。旧版提供程序在读取配置时仍会请求它们，并会被拒绝：请运行 `terraform init -upgrade`。状态页的 `smtp_config_id` 取配置的 `id`。
 
 > [!NOTE]
 > 在 OneUptime Cloud 上，项目的邮件服务器必须能够通过互联网访问：解析为私有地址或内部地址的主机会被拒绝。在自托管安装中，除非 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` 为 `true`，否则允许私有地址，但环回地址和链路本地地址始终会被拒绝。实例自己的邮件服务器不会经过这种检查。
@@ -90,7 +98,7 @@ sequenceDiagram
     O->>M: 发送电子邮件
 ```
 
-**认证类型** 和 OAuth 字段位于表单服务器步骤的 **更多字段** 中。要通过 OAuth 登录，请填写：
+**认证类型** 位于表单服务器步骤的 **更多字段** 中。在实例的表单中，OAuth 字段也在那里；在项目的表单中，它们位于 **OAuth** 步骤。要通过 OAuth 登录，请填写：
 
 | 字段 | 描述 |
 | --- | --- |
@@ -270,20 +278,20 @@ Google Workspace 需要一个具有域范围委派权限的 **服务账号**，�
 
 ### 其他问题
 
-:::details "Cannot send email. Please check your SMTP config."
-使用用户名和密码登录或无需登录的服务器不接收邮件时，**发送测试电子邮件** 会显示此消息。请检查 **主机名**、**端口**、**用户名** 和 **密码**。如果您的服务器不提供 TLS，或其证书对其主机名无效，请在 **更多字段** 中关闭 **要求 TLS** 并重试。服务器自己的回复会随测试一起保存：打开 **项目设置 > 通知 > 通知日志** 的 **电子邮件** 选项卡，然后在对应行上选择 **查看状态消息**。
+:::details "The SMTP server did not take the test email."
+使用用户名和密码登录或无需登录的服务器不接收邮件时，**发送测试电子邮件** 会显示此消息。请检查 **主机名**、**端口**、**用户名** 和 **密码**。如果您的服务器不提供 TLS，或其证书对其主机名无效，请在 **更多字段** 中关闭 **要求 TLS** 并重试。服务器自己的回复在消息下方的 **详情** 中。
 :::
 
-:::details "Cannot send email with OAuth authentication"
-OAuth 登录失败，消息末尾附有提供商返回的错误。请检查 **OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，确认应用程序具有上述权限，并且已授予管理员同意。如果您的 Microsoft 365 租户已关闭 SMTP AUTH，请改为将 **传输** 设置为 `Microsoft Graph`。
+:::details "The OAuth sign-in to the mail server failed, so the test email was not sent."
+OAuth 登录失败，提供商返回的错误在消息下方的 **详情** 中。请检查 **OAuth 客户端 ID**、**OAuth 客户端密钥**、**OAuth 令牌 URL** 和 **OAuth 范围**，确认应用程序具有上述权限，并且已授予管理员同意。如果您的 Microsoft 365 租户已关闭 SMTP AUTH，请改为将 **传输** 设置为 `Microsoft Graph`。
 :::
 
-:::details "Microsoft Graph send failed"
-**传输** 为 `Microsoft Graph` 的配置在 Graph 不接收邮件时会显示此消息，后面跟着 Microsoft 自己的错误。请确认应用具有已授予管理员同意的 **Mail.Send** 应用程序权限、**OAuth 范围** 为 `https://graph.microsoft.com/.default`，并且 **发件人邮箱** 是您租户中已获得许可的邮箱。
+:::details "Microsoft Graph did not take the test email."
+**传输** 为 `Microsoft Graph` 的配置在 Graph 不接收邮件时会显示此消息，Microsoft 自己的错误在 **详情** 中。请确认应用具有已授予管理员同意的 **Mail.Send** 应用程序权限、**OAuth 范围** 为 `https://graph.microsoft.com/.default`，并且 **发件人邮箱** 是您租户中已获得许可的邮箱。
 :::
 
 :::details "SMTP server host … could not be reached"
-OneUptime 拒绝连接项目的邮件服务器。在 OneUptime Cloud 上，无法解析的主机名，或解析为私有、环回或链路本地地址的主机名，都会以此消息被拒绝，而且消息不会说明属于哪种情况：请使用邮件服务器的公共主机名。在自托管安装中，以及对于以 IP 地址指定的邮件服务器，消息会改为说明原因。**发送测试电子邮件** 只会对 OAuth 配置显示此消息；对于其他配置，请在通知日志的 **电子邮件** 选项卡中通过 **查看状态消息** 查找。
+OneUptime 拒绝连接项目的邮件服务器。在 OneUptime Cloud 上，无法解析的主机名，或解析为私有、环回或链路本地地址的主机名，都会以此消息被拒绝，而且消息不会说明属于哪种情况：请使用邮件服务器的公共主机名。在自托管安装中，以及对于以 IP 地址指定的邮件服务器，消息会改为说明原因。**发送测试电子邮件** 会在其消息下方的 **详情** 中显示此消息。
 :::
 
 :::details 测试邮件没有送达
@@ -309,6 +317,7 @@ OneUptime 拒绝连接项目的邮件服务器。在 OneUptime Cloud 上，无�
 ## 后续步骤
 
 :::cards
+- [电子邮件提供商](/docs/emails/email-providers): 改为通过 Amazon SES、SendGrid、Mailgun、Postmark 或 Resend 发送。
 - [通知汇总](/docs/emails/notification-rollup): OneUptime 如何合并一连串发给所有者的邮件。
 - [订阅者与公告](/docs/status-pages/subscribers): 使用项目的 SMTP 配置向状态页面订阅者发送邮件。
 :::

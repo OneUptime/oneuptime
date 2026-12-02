@@ -36,8 +36,8 @@ Udforskeren har fem faner:
 
 ## Før du begynder
 
-- **Spor, der ankommer.** Instrumentér dine tjenester med [OpenTelemetry](/docs/telemetry/open-telemetry). Fanen **Opsætningsvejledning** viser koden til dit sprog.
-- **En rolle, der må læse telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en brugerdefineret rolle med tilladelsen Read Telemetry Service Traces. Dens omfang afgør, hvis spans du ser: se [Telemetri](/docs/permissions/index#telemetri).
+- **Spor, der ankommer.** Instrumentér dine tjenester med [OpenTelemetry](/docs/telemetry/open-telemetry). Fanen **Opsætningsvejledning** viser koden til dit sprog. Indtil de første data kommer, tilbyder denne side **Guidet opsætning**, som fører dig fra dine første protokoller, metrikker og spor til advarsler om dem, ved siden af **Send dine første spor**, opsætningsguiden alene.
+- **En rolle, der må læse telemetri.** Projektejer, Projektadministrator, Projektmedlem, Seer, Telemetriadministrator, Telemetrimedlem eller Telemetriseer, eller en brugerdefineret rolle med tilladelsen Read Traces. Dens omfang afgør, hvis spans du ser: se [Telemetri](/docs/permissions/index#telemetri).
 
 ## Find en forespørgsel
 
@@ -150,7 +150,7 @@ Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den 
 ### Se, hvad den gjorde
 
 - **Spor → AI → Indsigter** viser, hvad OneUptime fandt, hvert fund med sine beviser og **Åbn i Spor**, som åbner de spans, det handler om, fra den time, det blev fundet i, i **Seer**. For en fejlende operation opretter **Opret monitor** en spormonitor på dens fejlede spans.
-- **Spor → AI → Protokoller** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt.
+- **Spor → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
 - I Kode siger opgaven, at OneUptime startede den, med et link til dens fund, og pull requesten siger, hvorfor den blev åbnet.
 
 ## Hvad der sker med spans, når de ankommer
@@ -183,6 +183,6 @@ Hver række er et span, ikke en forespørgsel: med **Entry spans**, som er stand
 :::cards
 - [Søgesyntaks](/docs/telemetry/search-syntax): Hvert filter, søgefeltet forstår.
 - [Trace-monitor](/docs/monitor/traces-monitor): Få besked om fejlede eller langsomme forespørgsler.
-- [Undtagelsessporing](/docs/telemetry/exceptions): Gennemgå de fejl, dine spans registrerer.
+- [Undtagelser](/docs/telemetry/exceptions): Gennemgå de fejl, dine spans registrerer.
 - [Protokoludforsker](/docs/telemetry/logs-explorer): Læs de protokollinjer, en forespørgsel skrev.
 :::

@@ -32,7 +32,7 @@ Elke minuut telt OneUptime de spans die aan de filters van de monitor voldoen en
 :::steps
 ### Een nieuwe monitor beginnen
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Of filter in de traceverkenner de spans waarover u geïnformeerd wilt worden en klik in de werkbalk op **Monitor maken** (de bel): de nieuwe monitor bewaakt vanaf het begin de services, de statussen, de spannaam en de attributen van de verkenner.
+Ga naar **Monitoren** en klik op **Monitor maken**. Of filter in de traceverkenner de spans waarover u geïnformeerd wilt worden en klik in de werkbalk op **Monitor maken** (de bel): de nieuwe monitor bewaakt vanaf het begin de services, de statussen, de spannaam en de attributen van de verkenner. Het tabblad **Traces** van een service heeft dezelfde knop, en de monitor ervan bewaakt die service.
 
 ### Traces kiezen
 
@@ -48,7 +48,7 @@ Stel in **Te bewaken spans** de velden **Span-status** en **Spannaam bevat** in.
 
 ### Verder verfijnen (optioneel)
 
-Open **Meer velden** om te filteren op telemetrieservice, infrastructuurentiteit of attribuut.
+Open **Meer velden** om te filteren op telemetrieservice, infrastructuurentiteit of attribuut, om alleen de spans te tellen die minstens een bepaalde tijd duurden, of om met **Groeperen op attributen** één waarschuwing per waarde van een attribuut te geven.
 
 ### Zeggen wanneer er gewaarschuwd wordt
 
@@ -73,11 +73,13 @@ Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zij
 | **Span-status** | Spans met een van de gekozen statussen: **Niet ingesteld**, **Ok** of **Fout**. | Leeg: elke status |
 | **Spannaam bevat** | Spans waarvan de naam deze tekst bevat, zonder onderscheid tussen hoofd- en kleine letters. | Leeg: elke span |
 | **Tijdvenster** (in **Wanneer waarschuwen**) | Spans die zijn begonnen in de laatste 5 seconden tot de laatste 24 uur. | **Laatste 5 minuten** |
-| **Filteren op telemetrieservice** (onder **Meer velden**) | Spans van een van de gekozen services. | Leeg: elke service |
+| **Filteren op service** (onder **Meer velden**) | Spans van een van de gekozen services. | Leeg: elke service |
 | **Filteren op infrastructuurentiteit** (onder **Meer velden**) | Spans van een van de gekozen hosts, pods, containers en andere entiteiten. | Leeg: elke entiteit |
 | **Filteren op attributen** (onder **Meer velden**) | Spans waarvan de attributen aan elke voorwaarde voldoen. Elke voorwaarde heeft een eigen operator, zoals "is gelijk aan" of "bevat". | Leeg: geen voorwaarde |
+| **Duurt minstens (ms)** (onder **Meer velden**) | Spans die zo lang of langer duurden, in milliseconden, zoals 5000 voor een koude start van vijf seconden. | Leeg: elke duur |
+| **Groeperen op attributen** (onder **Meer velden**) | Geen filter: één telling, en één waarschuwing of incident, per combinatie van de waarden van deze attributen. Zie [Eén waarschuwing per groep](#eén-waarschuwing-per-groep). | Leeg: alle overeenkomende spans worden samen geteld |
 
-Alle filters die u instelt, moeten overeenkomen voordat een span wordt geteld.
+Alle filters die u instelt, moeten overeenkomen voordat een span wordt geteld. De spans achter een waarschuwing of incident dat de monitor opent, worden met dezelfde filters getoond, **Duurt minstens (ms)** inbegrepen als filter **Duur**, zodat het precies de spans zijn die hij heeft geteld.
 
 ### Span-statuscodes
 
@@ -99,9 +101,17 @@ Als u wilt dat geslaagde verzoeken als OK worden weergegeven, voeg dan onder **T
 
 Elke statuswijziging wordt, met de reden ervan, vastgelegd op de **Statustijdlijn** van de monitor.
 
+## Eén waarschuwing per groep
+
+Met **Groeperen op attributen** ingesteld telt de monitor de overeenkomende spans per combinatie van de waarden van de attributen, en elke groep geeft haar eigen waarschuwing of incident en lost die zelf op. De aanbeveling **Device Stopped Reporting** van een mobiele app groepeert op `resource.app.installation.id`, één groep per installatie van de app.
+
+Een apparaat dat geen spans meer verstuurt, laat in het venster geen span achter om een groep van te maken. Daarom telt een gegroepeerde monitor waarvan de regel ook bij nul spans kan overeenkomen, zoals **Minder dan** `1`, ook elke groep die in de week voor het venster spans verstuurde en erin geen, als 0. Een groep die langer dan die week stil is, valt weg, en haar waarschuwing wordt opgelost.
+
+Als geen van de groepen een span verstuurt, is de hele app stil geworden, niet één apparaat: geen enkele groep waarschuwt, en de open waarschuwingen blijven open tot er spans binnenkomen. Een niet-gegroepeerde monitor, zoals **App Stopped Reporting**, waarschuwt daarvoor. Per controle worden hoogstens 100 groepen beoordeeld, de stille eerst.
+
 ## Criteria
 
-De criteria van een traces-monitor hebben één **Filtertype**: **Span Count**, het aantal spans dat in het venster overeenkwam. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en, bij een drempelvoorwaarde, een **Waarde**.
+De criteria van een traces-monitor hebben één **Filtertype**: **Aantal spans**, het aantal spans dat in het venster overeenkwam. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en, bij een drempelvoorwaarde, een **Waarde**.
 
 | Filtervoorwaarde | Komt overeen wanneer het aantal spans… |
 | --- | --- |
@@ -110,9 +120,9 @@ De criteria van een traces-monitor hebben één **Filtertype**: **Span Count**, 
 | **Kleiner dan** | onder de waarde ligt |
 | **Kleiner dan of gelijk aan** | gelijk is aan de waarde of lager |
 | **Gelijk aan** | precies de waarde is |
-| **Anomalously High** | boven het verwachte bereik voor dit uur van de week ligt |
-| **Anomalously Low** | onder dat bereik ligt |
-| **Anomalous** | buiten dat bereik ligt, in welke richting ook |
+| **Afwijkend hoog** | boven het verwachte bereik voor dit uur van de week ligt |
+| **Afwijkend laag** | onder dat bereik ligt |
+| **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 
 De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline omvat alleen de services en span-statussen van de monitor: de filters op spannaam en attributen horen er niet bij. Minuten zonder spans tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met spans, en alleen met minstens 20, 10 of 5 spans bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar spans van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
 
@@ -127,8 +137,8 @@ Een traces-monitor die via de API of Terraform zonder criteria is aangemaakt, be
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … is offline | **Span Count** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … is online | **Span Count** **Groter dan** `0` | Zet de monitor online |
+| Check if … is offline | **Aantal spans** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Check if … is online | **Aantal spans** **Groter dan** `0` | Zet de monitor online |
 
 ## Uitgewerkt voorbeeld: mislukte checkout-verzoeken
 
@@ -154,7 +164,7 @@ Met 30 mislukte verzoeken komt de regel overeen en wordt het incident gemeld. Zo
 ## Problemen oplossen
 
 :::details De monitor telt geen spans voor mijn endpoint
-**Spannaam bevat** wordt vergeleken met de naam van de span, en instrumentatie noemt server-spans vaak naar de route (`POST /api/checkout`) of alleen naar de methode (`GET`). Zoek de exacte naam op in de traceverkenner. Open daarna de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Edit Monitoring Criteria**: **Overeenkomende spans** toont waarmee de filters nu overeenkomen.
+**Spannaam bevat** wordt vergeleken met de naam van de span, en instrumentatie noemt server-spans vaak naar de route (`POST /api/checkout`) of alleen naar de methode (`GET`). Zoek de exacte naam op in de traceverkenner. Open daarna de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Criteria bewerken**: **Overeenkomende spans** toont waarmee de filters nu overeenkomen.
 :::
 
 :::details Geslaagde verzoeken worden niet geteld wanneer ik op Ok filter

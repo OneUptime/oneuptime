@@ -5,7 +5,7 @@ A Port monitor checks that a host accepts TCP connections on a port, and measure
 :::cards
 - [Create the monitor](#create-a-port-monitor): Six steps in the dashboard.
 - [Connection timing](#connection-timing): What the DNS, TCP and total times measure.
-- [Monitoring criteria](#monitoring-criteria): Reachability and connection times.
+- [Criteria](#criteria): Reachability and connection times.
 - [Troubleshooting](#troubleshooting): When the service is up but the monitor says offline.
 :::
 
@@ -41,21 +41,21 @@ When a check fails, the probe also traces the route to the host and looks up its
 
 Go to **Monitors** and click **Create Monitor**. Under **Monitor Type**, pick **Port**.
 
-### Name it
-
-Enter a **Name**, such as `Orders database`, then click **Next**.
-
 ### Enter the host and the port
 
 In **Hostname or IP Address**, enter the host the port is on, such as `db.example.com` or `10.0.0.12`. In **Port**, enter the port number, such as `5432`.
 
+### Name it
+
+The **Name** fills in from what you entered, such as `db.example.com:5432`. Keep it or enter your own, such as `Orders database`, then click **Next**.
+
 ### Test it
 
-Click **Test Monitor**, pick a probe under **Select Probe** and click **Run Test**. **Monitor Test Result** shows whether the connection opened, and how long each part took.
+Click **Test Monitor**: the test starts on a probe the monitor is checked from. Pick another under **Select Probe** if you like, then click **Run Test**. **Monitor Test Result** shows whether the connection opened, and how long each part took. It also says which criteria the answer matches and what would follow: the status, the incident or alert, and who is told.
 
 ### Review the criteria
 
-**Monitor Criteria** starts with the [default criteria](#default-criteria): offline when the port does not accept a connection, online when it does. Change them if you need to, then click **Next**.
+The **Criteria** card starts with the [default criteria](#default-criteria): offline when the port does not accept a connection, online when it does. Change them if you need to, then click **Next**.
 
 ### Pick probes and create
 
@@ -102,7 +102,7 @@ For a host name, the probe measures the check in two phases:
 
 When the target is an IP address, there is no DNS lookup, so that phase is left out. Check results from before phase timing existed show only the total connection time.
 
-## Monitoring Criteria
+## Criteria
 
 Criteria decide when the port counts as online, degraded or offline, and whether that declares an incident or creates an alert. Each criteria checks one or more filters:
 
@@ -129,17 +129,19 @@ Criteria are checked from top to bottom, and the first one that matches decides 
 
 ### Evaluating over a period of time
 
-**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 to 60 minutes, under **For the last (in minutes)**.
+**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 minutes to 24 hours, under **For the last**.
 
 | Aggregate | Matches when |
 | --- | --- |
-| **Average**, **Sum**, **Maximum Value**, **Minimum Value** | That figure, over the window, meets the condition. Numeric filters only. |
+| **Average**, **Sum**, **Maximum Value**, **Minimum Value**, **Percentile** | That figure, over the window, meets the condition, such as the p95 response time. Numeric filters only. |
 | **All Values** | Every check in the window meets the condition. |
 | **Any Value** | At least one check in the window meets the condition. |
+| **Count**, **Percentage**, **Status Changes** | How many checks met the condition, their share, or how often they changed between meeting it and not, compares with the number set under it. |
+| **Previous Check** | This check compared with the probe's previous check, as set under **Change From the Previous Check**: a response time more than 50% above it, say. A filter that is true or false matches on the check that started to meet the condition. |
 
 **All Values** only matches once the window is genuinely covered by data. A monitor that has just been created, or one whose checks stopped being recorded, does not have enough history to say anything about the last N minutes, so the criteria waits rather than matching on the one reading it does have. **Any Value** is the setting for "tell me the moment a single check breaches" and still fires immediately.
 
-**Is Request Timeout** is not a number OneUptime records, so it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**.
+**Is Request Timeout** is not a number OneUptime records, so it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**, or counts it with **Count**, **Percentage** or **Status Changes**. With **Previous Check**, the filter matches on the check it started to match on.
 
 Make the window longer than the monitoring interval, so it holds several checks: a monitor checked every 5 minutes has a single check in any 5-minute window.
 

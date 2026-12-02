@@ -28,10 +28,15 @@ import ModelPermission from "../../../../../Server/Types/Database/Permissions/In
 import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import logger from "../../../../../Server/Utils/Logger";
 import SecurityCaseImpact, {
+  IMPACT_CHANGE_LOOKBACK_IN_DAYS,
+  IMPACT_MAX_CLOUD_RESOURCES_READ,
+  IMPACT_MAX_EDGE_ROWS,
+  buildEdgeActivityStatement,
   buildFlowPeersStatement,
   buildReachedRequestsStatement,
   getCaseAddresses,
 } from "../../../../../Server/Utils/SecurityCase/Context/SecurityCaseImpact";
+import InBetween from "../../../../../Types/BaseDatabase/InBetween";
 import SecurityCaseDataAtRisk from "../../../../../Server/Utils/SecurityCase/Context/SecurityCaseDataAtRisk";
 import SecurityConnections from "../../../../../Server/Utils/SecurityEvent/Connections/SecurityConnections";
 import TelemetryReadAccess from "../../../../../Server/Utils/Telemetry/TelemetryReadAccess";
@@ -60,6 +65,7 @@ import {
   TopologyEntityResponseJSON,
 } from "../../../../../Types/Topology/TopologyApi";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 
 /*
  * What a case puts at risk: what its records call and what calls them, the
@@ -571,6 +577,321 @@ describe("SecurityCaseImpact.build", () => {
     });
   });
 
+  test("a cloud resource's changes are read by the attribute that names it, as its Changes page reads them", async () => {
+    const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-alb",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    // As the recorder writes it: no primary record, the resource by its attribute.
+    const cloud: ChangeEvent = new ChangeEvent();
+    cloud._id = new ObjectID("abababab-abab-4bab-8bab-abababababad");
+    cloud.time = at(-45);
+    cloud.title = "Failed: DeleteLoadBalancer on checkout-alb";
+    cloud.eventType = "cloud-change";
+    cloud.attributes = {
+      "oneuptime.change.source": "cloud",
+      "oneuptime.cloud.operation": "DeleteLoadBalancer",
+      "oneuptime.change.status": "failed",
+      "oneuptime.cloud.resource_name": "checkout-alb",
+      "oneuptime.resource.type": "CloudResource",
+      "oneuptime.resource.id": CLOUD_ID,
+    } as never;
+
+    const reads: jest.SpyInstance = jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(
+        async (data: unknown): Promise<Array<ChangeEvent>> => {
+          const query: JSONObject = (data as { query: JSONObject }).query;
+
+          // Only the read by the attribute finds it: its primary record is none.
+          return query["attributes"] ? [cloud] : [];
+        },
+      );
+
+    expect(
+      recordOf(await impact(), SecurityConnectionKind.CloudResource).lastChange,
+    ).toEqual({
+      id: "abababab-abab-4bab-8bab-abababababad",
+      time: at(-45).toISOString(),
+      title: "Failed: DeleteLoadBalancer on checkout-alb",
+      eventType: "cloud-change",
+      cloudChange: {
+        operation: "DeleteLoadBalancer",
+        resource: "checkout-alb",
+        failed: true,
+      },
+      // 45 minutes before the case's first detection.
+      isBeforeFirstDetection: true,
+    });
+
+    const byAttribute: { query: JSONObject; props: unknown } = reads.mock.calls
+      .map((call: Array<unknown>) => {
+        return call[0] as { query: JSONObject; props: unknown };
+      })
+      .find((call: { query: JSONObject }): boolean => {
+        return Boolean(call.query["attributes"]);
+      })!;
+
+    expect(byAttribute.query["attributes"]).toEqual({
+      "oneuptime.resource.id": CLOUD_ID,
+    });
+    expect(byAttribute.query["projectId"]).toBe(PROJECT_ID);
+    // In the case's window, as the case's reader may read.
+    expect(byAttribute.query["time"]).toBeInstanceOf(InBetween);
+    expect(byAttribute.props).toBe(CALLER);
+  });
+
+  test("a cloud resource's health event is its last change, with the facts its title is worded from", async () => {
+    const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-vm",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    // As the recorder writes Azure Resource Health's: the resource by its attribute.
+    const health: ChangeEvent = new ChangeEvent();
+    health._id = new ObjectID("abababab-abab-4bab-8bab-abababababae");
+    health.time = at(-30);
+    health.title = "Azure Resource Health: Available → Degraded";
+    health.eventType = "provider-event";
+    health.attributes = {
+      "oneuptime.change.source": "cloud-health",
+      "oneuptime.cloud.operation": "ResourceHealth Degraded",
+      "oneuptime.resource.type": "CloudResource",
+      "oneuptime.resource.id": CLOUD_ID,
+    } as never;
+
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(
+        async (data: unknown): Promise<Array<ChangeEvent>> => {
+          const query: JSONObject = (data as { query: JSONObject }).query;
+
+          return query["attributes"] ? [health] : [];
+        },
+      );
+
+    expect(
+      recordOf(await impact(), SecurityConnectionKind.CloudResource).lastChange,
+    ).toEqual({
+      id: "abababab-abab-4bab-8bab-abababababae",
+      time: at(-30).toISOString(),
+      title: "Azure Resource Health: Available → Degraded",
+      eventType: "provider-event",
+      cloudHealth: {
+        source: "azure-resource",
+        event: "Degraded",
+        status: "Available",
+      },
+      isBeforeFirstDetection: true,
+    });
+  });
+
+  test("a change both reads find is listed once, and the latest of all is the last change", async () => {
+    const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-alb",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    function change(id: string, minutes: number): ChangeEvent {
+      const row: ChangeEvent = new ChangeEvent();
+      row._id = new ObjectID(id);
+      row.time = at(minutes);
+      row.title = `change ${id.slice(-2)}`;
+      row.eventType = "cloud-change";
+      row.primaryEntityId = new ObjectID(CLOUD_ID);
+      row.attributes = { "oneuptime.resource.id": CLOUD_ID } as never;
+      return row;
+    }
+
+    const older: ChangeEvent = change(
+      "abababab-abab-4bab-8bab-ababababab01",
+      -300,
+    );
+    const latest: ChangeEvent = change(
+      "abababab-abab-4bab-8bab-ababababab02",
+      -10,
+    );
+
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(
+        async (data: unknown): Promise<Array<ChangeEvent>> => {
+          const query: JSONObject = (data as { query: JSONObject }).query;
+
+          return query["attributes"] ? [latest, older] : [older];
+        },
+      );
+
+    const json: SecurityCaseImpactJson = await impact();
+
+    expect(
+      recordOf(json, SecurityConnectionKind.CloudResource).lastChange?.id,
+    ).toBe("abababab-abab-4bab-8bab-ababababab02");
+  });
+
+  /*
+   * Only what the case's reader may read, from a week before the case's
+   * window to its end: the read by the attribute asks with the reader's own
+   * permissions and the very window the records' own read asks for, so a
+   * change outside it is never found, and a reader who may not read changes
+   * is told so rather than shown none.
+   */
+  test("a cloud resource's changes are read in the case's own window, as the records' are", async () => {
+    const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-alb",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    const reads: jest.SpyInstance = jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockResolvedValue([]);
+
+    const json: SecurityCaseImpactJson = await impact();
+    const queries: Array<JSONObject> = reads.mock.calls.map(
+      (call: Array<unknown>): JSONObject => {
+        return (call[0] as { query: JSONObject }).query;
+      },
+    );
+    const byRecord: JSONObject = queries.find((query: JSONObject) => {
+      return !query["attributes"];
+    })!;
+    const byAttribute: JSONObject = queries.find((query: JSONObject) => {
+      return Boolean(query["attributes"]);
+    })!;
+    const window: InBetween<Date> = byAttribute[
+      "time"
+    ] as unknown as InBetween<Date>;
+
+    expect(window).toEqual(byRecord["time"]);
+    expect(new Date(window.startValue).toISOString()).toBe(
+      new Date(
+        new Date(json.windowStart).getTime() -
+          IMPACT_CHANGE_LOOKBACK_IN_DAYS * 24 * 60 * 60 * 1000,
+      ).toISOString(),
+    );
+    expect(new Date(window.endValue).toISOString()).toBe(json.windowEnd);
+    // Every read asks as the case's reader, in the case's project.
+    for (const call of reads.mock.calls) {
+      expect((call[0] as { props: unknown }).props).toBe(CALLER);
+      expect((call[0] as { query: JSONObject }).query["projectId"]).toBe(
+        PROJECT_ID,
+      );
+    }
+  });
+
+  test("a reader who may not read changes is told so, and no cloud change is shown", async () => {
+    const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-alb",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockRejectedValue(new NotAuthorizedException("no"));
+
+    const json: SecurityCaseImpactJson = await impact();
+
+    expect(json.unreadableSources).toContain(SecurityCaseImpactSource.Changes);
+    expect(
+      recordOf(json, SecurityConnectionKind.CloudResource).lastChange,
+    ).toBeNull();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  test(`at most ${IMPACT_MAX_CLOUD_RESOURCES_READ} cloud resources' changes are read`, async () => {
+    const many: Array<SecurityConnectedResourceJson> = Array.from({
+      length: IMPACT_MAX_CLOUD_RESOURCES_READ + 5,
+    }).map((_value: unknown, index: number): SecurityConnectedResourceJson => {
+      return connectedResource(
+        SecurityConnectionKind.CloudResource,
+        `efefefef-efef-4fef-8fef-${String(index).padStart(12, "0")}`,
+        `resource-${index}`,
+      );
+    });
+
+    jest
+      .spyOn(SecurityConnections, "forCase")
+      .mockResolvedValue(connections({ resources: many }));
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    const reads: jest.SpyInstance = jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockResolvedValue([]);
+
+    await impact();
+
+    // The records' own read, then one a cloud resource.
+    expect(reads).toHaveBeenCalledTimes(1 + IMPACT_MAX_CLOUD_RESOURCES_READ);
+  });
+
+  test("a case with no cloud resource reads its records' own changes only", async () => {
+    // The default case: a service and a host.
+    const reads: jest.SpyInstance = jest.spyOn(ChangeEventService, "findBy");
+
+    await impact();
+
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(
+      (reads.mock.calls[0]![0] as { query: JSONObject }).query["attributes"],
+    ).toBeUndefined();
+  });
+
   test("lists the machines the case's addresses talked to, the busiest first", async () => {
     const json: SecurityCaseImpactJson = await impact();
 
@@ -587,9 +908,7 @@ describe("SecurityCaseImpact.build", () => {
 
     const statement: Statement = flowQuery.mock.calls[0]![0] as Statement;
 
-    expect(Object.values(statement.query_params)).toContainEqual([
-      "203.0.113.7",
-    ]);
+    expect(readStatementValues(statement)).toContainEqual(["203.0.113.7"]);
   });
 
   test("says the records are reachable from the internet, on evidence: a public request that reached the app, then a public address", async () => {
@@ -613,7 +932,134 @@ describe("SecurityCaseImpact.build", () => {
     });
     expect(json.unreadableSources).toEqual([]);
     expect(json.failedSources).toEqual([]);
-    expect(eventQuery).toHaveBeenCalledTimes(1);
+    // One read for the requests that reached the app, one for what the edge did.
+    expect(eventQuery).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * The security events read for the edge: the requests from the case's
+   * addresses that Cloudflare (or another edge) acted on, grouped by what it
+   * did, beside the app's own requests from the same addresses.
+   */
+  function eventsWithEdge(edge: Array<JSONObject> | Error): void {
+    eventQuery.mockImplementation(async (statement: Statement) => {
+      if (statement.query.includes("AS edgeAction")) {
+        if (edge instanceof Error) {
+          throw edge;
+        }
+
+        return queryResult(edge);
+      }
+
+      return queryResult([
+        {
+          principalIp: "203.0.113.7",
+          requestOutcome: "Reached App",
+          firstSeen: "2026-10-27 06:05:00.000000000",
+        },
+      ]);
+    });
+  }
+
+  test("says what the edge did with the case's addresses, beside how far their requests got in the app", async () => {
+    eventsWithEdge([
+      {
+        principalIp: "203.0.113.7",
+        vendorName: "Cloudflare",
+        edgeAction: "blocked",
+        requestOutcome: "Rejected",
+        requests: "380",
+        maxSampleInterval: "10",
+      },
+      {
+        principalIp: "203.0.113.7",
+        vendorName: "Cloudflare",
+        edgeAction: "challenged",
+        requestOutcome: "Rejected",
+        requests: "20",
+        maxSampleInterval: "10",
+      },
+      {
+        principalIp: "203.0.113.7",
+        vendorName: "Cloudflare",
+        edgeAction: "logged",
+        requestOutcome: "Reached App",
+        requests: "3",
+        maxSampleInterval: "1",
+      },
+      // The app's own logs and traces: no edge action, an outcome of their own.
+      {
+        principalIp: "203.0.113.7",
+        vendorName: "OneUptime",
+        edgeAction: "",
+        requestOutcome: "Reached App",
+        requests: "7",
+        maxSampleInterval: "0",
+      },
+      {
+        principalIp: "203.0.113.7",
+        vendorName: "OneUptime",
+        edgeAction: "",
+        requestOutcome: "Reached Database",
+        requests: "2",
+        maxSampleInterval: "0",
+      },
+    ]);
+
+    const json: SecurityCaseImpactJson = await impact();
+
+    expect(json.edge).toEqual({
+      addresses: [
+        {
+          address: "203.0.113.7",
+          edges: [
+            {
+              edge: "Cloudflare",
+              blocked: 380,
+              challenged: 20,
+              passedChallenge: 0,
+              logged: 3,
+              letThrough: 0,
+              other: 0,
+              isEstimate: true,
+            },
+          ],
+          app: { rejected: 0, reachedApp: 7, errored: 0, reachedDatabase: 2 },
+        },
+      ],
+    });
+    expect(json.failedSources).toEqual([]);
+
+    // For the case's addresses only, in the case's project.
+    const statement: Statement = eventQuery.mock.calls
+      .map((call: Array<unknown>): Statement => {
+        return call[0] as Statement;
+      })
+      .find((candidate: Statement): boolean => {
+        return candidate.query.includes("AS edgeAction");
+      })!;
+
+    expect(readStatementValues(statement)).toContainEqual(["203.0.113.7"]);
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
+      PROJECT_ID.toString(),
+    );
+  });
+
+  test("an edge no event names says nothing at the edge", async () => {
+    eventsWithEdge([]);
+
+    expect((await impact()).edge).toEqual({ addresses: [] });
+  });
+
+  test("an edge read that fails is said, and the rest of the impact is still told", async () => {
+    eventsWithEdge(new Error("ClickHouse timed out"));
+
+    const json: SecurityCaseImpactJson = await impact();
+
+    expect(json.edge).toBeNull();
+    expect(json.failedSources).toEqual([SecurityCaseImpactSource.Events]);
+    expect(json.internet.exposure).toBe(SecurityCaseInternetExposure.Yes);
+    expect(logger.error).toHaveBeenCalled();
   });
 
   test("a case naming no address reads no flows and no requests, and knows nothing to say about the internet but its records' own addresses", async () => {
@@ -825,10 +1271,42 @@ describe("the reads an impact is made of", () => {
     });
 
     expect(statement.query).toContain("requestOutcome IN (");
-    expect(JSON.stringify(statement.query_params)).toContain("Reached App");
-    expect(JSON.stringify(statement.query_params)).toContain(
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
+      "Reached App",
+    );
+    expect(JSON.stringify(readStatementValues(statement))).toContain(
       "Reached Database",
     );
-    expect(JSON.stringify(statement.query_params)).not.toContain("Rejected");
+    expect(JSON.stringify(readStatementValues(statement))).not.toContain(
+      "Rejected",
+    );
+  });
+
+  test("the edge's SQL counts each event as the requests it stands for, by address, product, edge action and outcome", () => {
+    const statement: Statement = buildEdgeActivityStatement({
+      projectId: PROJECT_ID,
+      addresses: ["203.0.113.7'); DROP TABLE x; --"],
+      start: at(0),
+      end: at(60),
+      serviceFilter: {},
+      limit: IMPACT_MAX_EDGE_ROWS,
+    });
+    const params: string = JSON.stringify(readStatementValues(statement));
+
+    expect(statement.query).not.toContain("DROP TABLE");
+    expect(statement.query).toContain("principalIp IN (");
+    // An event Cloudflare sampled stands for its sample interval's requests.
+    expect(statement.query).toContain(
+      "sum(greatest(toUInt64(1), toUInt64OrZero(attributes[",
+    );
+    expect(statement.query).toContain("AS maxSampleInterval");
+    expect(statement.query).toContain(
+      "GROUP BY principalIp, vendorName, edgeAction, requestOutcome",
+    );
+    expect(params).toContain("oneuptime.edge.action");
+    expect(params).toContain("oneuptime.edge.sample_interval");
+    // Web requests only: what an edge acts on, and what the app answered.
+    expect(readStatementValues(statement)).toContain(4002);
+    expect(readStatementValues(statement)).toContain(IMPACT_MAX_EDGE_ROWS);
   });
 });

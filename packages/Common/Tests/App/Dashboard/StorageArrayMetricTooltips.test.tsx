@@ -309,11 +309,15 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationMarkdown";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import StorageSystem from "../../../Types/StorageArray/StorageSystem";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 import StorageArrayResourceKind from "../../../Types/StorageArray/StorageArrayResourceKind";
 import {
   expectReadableDescriptionRecord,
   expectTitleExplained,
 } from "./MetricDescriptionRules";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
+// What a page draws holds a duration's figure to its word (#8811).
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 
 const PAGE_PROPS: PageComponentProps = {} as PageComponentProps;
 
@@ -704,7 +708,7 @@ async function expectExplained(
   key: StorageArrayMetric,
 ): Promise<void> {
   expect(await tooltipTextOf(infoButton(title))).toBe(
-    STORAGE_ARRAY_METRIC_DESCRIPTIONS[key],
+    withDurationWordsHeld(STORAGE_ARRAY_METRIC_DESCRIPTIONS[key]),
   );
 }
 
@@ -838,6 +842,14 @@ async function renderPage(
 }
 
 beforeEach(() => {
+  /*
+   * Which of the array's alerts watch a part is the server's answer
+   * (POST /monitor/recommendation-coverage, #11074): this project has no
+   * monitors, so none does.
+   */
+  serveCoverageFrom(() => {
+    return [];
+  });
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
   mockLastParam = "";
@@ -968,7 +980,8 @@ const CONTROLLERS_COLUMNS: ColumnPairs = [
   ["Name", null],
   ["Mode", "controllerModeColumn"],
   ["Status", "controllerStatusColumn"],
-  ["Model", null],
+  // A controller's model, never an AI model's (#9838).
+  ["Model (hardware model)", null],
   ["Version", null],
   ["Type", null],
   ["Last Seen", null],
@@ -993,6 +1006,15 @@ const FLASHBLADE_HARDWARE_COLUMNS: ColumnPairs = [
   ["Last Seen", null],
 ];
 
+// A PowerScale node's fans and sensors: each reading in its own unit.
+const POWERSCALE_SENSORS_COLUMNS: ColumnPairs = [
+  ["Name", null],
+  ["Type", null],
+  ["Reading", "hardwareReadingColumn"],
+  ["Node", null],
+  ["Last Seen", null],
+];
+
 const DIRECTORIES_COLUMNS: ColumnPairs = [
   ["Name", null],
   ["Physical", "directorySpaceColumn"],
@@ -1005,6 +1027,8 @@ const FILE_SYSTEMS_COLUMNS: ColumnPairs = [
   ["Name", null],
   ["Status", "fileSystemStatusColumn"],
   ["Protocols", "fileSystemProtocolsColumn"],
+  // How full it is, with the shared bar (#9647).
+  ["Used", "fileSystemUsedColumn"],
   ["Provisioned", "fileSystemProvisionedColumn"],
   ["Physical", "physicalColumn"],
   ["Data Reduction", "dataReductionColumn"],
@@ -1015,8 +1039,10 @@ const FILE_SYSTEMS_COLUMNS: ColumnPairs = [
 const BUCKETS_COLUMNS: ColumnPairs = [
   ["Name", null],
   ["Account", "bucketAccountColumn"],
-  ["Quota", "bucketQuotaColumn"],
+  // What it stores against its quota, with the shared bar (#9647).
   ["Used", "bucketUsedColumn"],
+  ["Quota", "bucketQuotaColumn"],
+  ["Physical", "physicalColumn"],
   ["Objects", "bucketObjectsColumn"],
   ["Data Reduction", "dataReductionColumn"],
   ...PERFORMANCE_COLUMNS,
@@ -1063,7 +1089,8 @@ const FILE_SYSTEM_DETAIL_FIELDS: Array<[string, StorageArrayMetric]> = [
 const BUCKET_DETAIL_FIELDS: Array<[string, StorageArrayMetric]> = [
   ["Account", "bucketAccountColumn"],
   ["Quota", "bucketQuotaColumn"],
-  ["Used", "bucketUsedColumn"],
+  // The flash it takes; how full it is against its quota is its Storage card.
+  ["Physical", "physicalColumn"],
   ["Objects", "bucketObjectsColumn"],
   ["Data Reduction", "dataReductionColumn"],
   ["Read Latency", "readLatencyColumn"],
@@ -1118,6 +1145,7 @@ describe("STORAGE_ARRAY_METRIC_DESCRIPTIONS", () => {
       ...keysOf(CONTROLLERS_COLUMNS),
       ...keysOf(NETWORK_INTERFACES_COLUMNS),
       ...keysOf(FLASHBLADE_HARDWARE_COLUMNS),
+      ...keysOf(POWERSCALE_SENSORS_COLUMNS),
       ...keysOf(DIRECTORIES_COLUMNS),
       ...keysOf(FILE_SYSTEMS_COLUMNS),
       ...keysOf(BUCKETS_COLUMNS),
@@ -1250,9 +1278,9 @@ describe("STORAGE_ARRAY_METRIC_DESCRIPTIONS", () => {
     expect(STORAGE_ARRAY_METRIC_DESCRIPTIONS.readLatencyColumn).toMatch(
       /microseconds \(µs\) below a millisecond/,
     );
-    expect(formatLatencyUsec(250)).toBe("250 µs");
-    expect(formatLatencyUsec(999)).toBe("999 µs");
-    expect(formatLatencyUsec(1500)).toBe("1.50 ms");
+    expect(formatLatencyUsec(250)).toBe("250\u00A0µs");
+    expect(formatLatencyUsec(999)).toBe("999\u00A0µs");
+    expect(formatLatencyUsec(1500)).toBe("1.50\u00A0ms");
   });
 
   test("the active alerts text names the 10-minute window the card reads", () => {
@@ -1583,7 +1611,15 @@ describe("Storage Arrays list", () => {
         cellHtml(capacity, { capacityUsedPercent: percent }),
       ]).toEqual([percent, expect.stringContaining(colour)]);
     }
-    expect(cellText(capacity, {})).toBe("—");
+    expect(cellText(capacity, {})).toBe(QUIET_DASH_TEXT);
+    // With its capacity, the bar says how much of it is used (#9647).
+    expect(
+      cellText(capacity, {
+        capacityUsedPercent: 50,
+        capacityBytes: 100 * 1024 ** 4,
+        usedBytes: 50 * 1024 ** 4,
+      }),
+    ).toBe("50%50\u00A0TiB");
   });
 
   test("Open Alerts counts the open alerts and how many are critical", async () => {
@@ -1697,6 +1733,31 @@ describe("Inventory tables: column headers", () => {
     ).toEqual(FLASHBLADE_HARDWARE_COLUMNS);
   });
 
+  test("Hardware on a PowerScale: drives, sensors with their readings, and ports", async () => {
+    mockArray = arrayFixture({
+      name: "ps-prod",
+      storageSystem: StorageSystem.DellPowerScale,
+      osName: "OneFS",
+      osVersion: "9.5.0.0",
+    });
+    await renderPage(StorageArrayHardware);
+
+    expect(Array.from(recordedTables().keys())).toEqual([
+      "storage-array-powerscale-drives-table",
+      "storage-array-powerscale-sensors-table",
+      "storage-array-powerscale-ports-table",
+    ]);
+    expect(
+      columnPairs(recordedTable("storage-array-powerscale-drives-table")),
+    ).toEqual(DRIVES_COLUMNS);
+    expect(
+      columnPairs(recordedTable("storage-array-powerscale-sensors-table")),
+    ).toEqual(POWERSCALE_SENSORS_COLUMNS);
+    expect(
+      columnPairs(recordedTable("storage-array-powerscale-ports-table")),
+    ).toEqual(NETWORK_INTERFACES_COLUMNS);
+  });
+
   test("Directories", async () => {
     await renderPage(StorageArrayDirectories);
     expect(
@@ -1749,10 +1810,10 @@ describe("Inventory tables: the cells keep the promises the texts make", () => {
     };
     const stale: Row = { ...fresh, metricsUpdatedAt: minutesAgo(16) };
 
-    expect(cellText(latency, fresh)).toBe("250 µs");
-    expect(cellText(physical, fresh)).toBe("2.0 TiB");
-    expect(cellText(latency, stale)).toBe("—");
-    expect(cellText(physical, stale)).toBe("—");
+    expect(cellText(latency, fresh)).toBe("250\u00A0µs");
+    expect(cellText(physical, fresh)).toBe("2.0\u00A0TiB");
+    expect(cellText(latency, stale)).toBe(QUIET_DASH_TEXT);
+    expect(cellText(physical, stale)).toBe(QUIET_DASH_TEXT);
     expect(STORAGE_ARRAY_METRIC_DESCRIPTIONS.readLatencyColumn).toMatch(
       /Shows a dash if it has not reported recently/,
     );
@@ -1771,13 +1832,13 @@ describe("Inventory tables: the cells keep the promises the texts make", () => {
       metricsUpdatedAt: minutesAgo(60),
     };
 
-    expect(cellText(space, directory)).toBe("10.0 GiB");
+    expect(cellText(space, directory)).toBe("10.0\u00A0GiB");
     expect(
       cellText(space, { ...directory, metricsUpdatedAt: minutesAgo(89) }),
-    ).toBe("10.0 GiB");
+    ).toBe("10.0\u00A0GiB");
     expect(
       cellText(space, { ...directory, metricsUpdatedAt: minutesAgo(91) }),
-    ).toBe("—");
+    ).toBe(QUIET_DASH_TEXT);
   });
 
   test("Link Status says a link more than a minute behind, in amber, with how far; the lag turns amber past the line", async () => {

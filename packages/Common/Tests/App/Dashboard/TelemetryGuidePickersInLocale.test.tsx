@@ -36,6 +36,8 @@ import {
   OpenTelemetryGuideEntry,
   getGuidesForTelemetryGuideLanguage,
 } from "../../../Types/Telemetry/OpenTelemetryGuides";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 /*
  * The telemetry guide's two pickers in the reader's language.
@@ -54,24 +56,7 @@ const LOCALES_DIR: string = path.resolve(
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const LABELS: Array<string> = ["Select Language", "Integration Method"];
 
@@ -189,18 +174,31 @@ describe("the telemetry guide's picker labels", () => {
       // The logs guide offers several ways to send logs, so both pickers show.
       renderGuide("logs");
 
-      // The ways to send come first in the logs guide, then the languages.
-      expect(pickerCaptions()).toEqual([
-        locale["Integration Method"],
-        locale["Select Language"],
-      ]);
+      /*
+       * The ways to send come first in the logs guide, then the tools a team
+       * may already run (#6797), then the languages.
+       */
+      // As the guide draws them: French's question mark kept with its word.
+      expect(pickerCaptions()).toEqual(
+        [
+          "Integration Method",
+          "Already using another tool?",
+          "Select Language",
+        ].map((key: string): string => {
+          return withNoBreakSpaces(locale[key]!, key, language);
+        }),
+      );
     },
   );
 
   test("are English for an English reader", () => {
     renderGuide("logs");
 
-    expect(pickerCaptions()).toEqual(["Integration Method", "Select Language"]);
+    expect(pickerCaptions()).toEqual([
+      "Integration Method",
+      "Already using another tool?",
+      "Select Language",
+    ]);
   });
 
   test("name their buttons as a group, so a screen reader says which choice it is", async () => {

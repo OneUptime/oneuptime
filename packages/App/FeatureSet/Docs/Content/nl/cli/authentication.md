@@ -20,14 +20,16 @@ Op OneUptime Cloud werken API-sleutels alleen zolang het project het **Growth**-
 `oneuptime login` slaat een API-sleutel en het adres van je OneUptime op als context, en maakt die de huidige context:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument of optie | Wat het is |
 | --- | --- |
-| `<api-key>` | Een API-sleutel van je project |
-| `<instance-url>` | Het adres van je OneUptime: `https://oneuptime.com`, of dat van je eigen server, zoals `https://oneuptime.example.com` |
+| `[api-key]` | Een API-sleutel van je project (laat weg voor veilige invoer, gebruik `--api-key-stdin` of stel `ONEUPTIME_API_KEY` in) |
+| `[instance-url]` | Het adres van je OneUptime: `https://oneuptime.com`, of dat van je eigen server, zoals `https://oneuptime.example.com` |
 | `--context-name <name>` | De naam waaronder de context wordt opgeslagen. Standaard: `default` |
+| `--api-key-stdin` | Lees de API-sleutel van standaardinvoer |
+| `--skip-verify` | Sla inloggegevens op zonder ze bij OneUptime te valideren |
 
 Bijvoorbeeld een context met de naam `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Hij antwoordt `Logged in successfully. Context "production" is now active.` Een schuine streep aan het eind van het adres wordt verwijderd, en opnieuw inloggen onder dezelfde naam vervangt die context.
 
 > [!NOTE]
-> `login` slaat de sleutel op zonder OneUptime ernaar te vragen. Voer `oneuptime whoami --check` uit om te zien dat OneUptime hem aanneemt.
+> `login` controleert de sleutel bij OneUptime voordat deze wordt opgeslagen, tenzij `--skip-verify` wordt meegegeven. Laat `[api-key]` weg in een terminal om deze verborgen in te voeren, of geef deze door via `--api-key-stdin`.
 
 ## Contexten
 
@@ -199,7 +201,7 @@ Uitvoerformaten en lijstgroottes worden hier niet opgeslagen: geef `-o` en `--li
 :::
 
 :::details De melding "API error (400): Invalid API Key"
-De sleutel is geen API-sleutel van OneUptime, is verlopen of is opnieuw ingesteld. Kopieer hem opnieuw van zijn pagina in **Projectinstellingen → Geavanceerd → API-sleutels**, waar ook zijn datum onder **Verloopt** staat, en log opnieuw in onder dezelfde contextnaam. De opdracht eindigt met code `2`.
+De sleutel is geen API-sleutel van OneUptime, is verlopen of is opnieuw ingesteld. Zoek hem in **Projectinstellingen → Geavanceerd → API-sleutels** op hoe hij eindigt, en controleer zijn datum onder **Verloopt**. Een sleutel die je niet meer hebt, kan niet opnieuw worden getoond: stel hem op zijn pagina opnieuw in, en log met de nieuwe opnieuw in onder dezelfde contextnaam. De opdracht eindigt met code `2`.
 :::
 
 :::details De melding "API error (402): API keys need the Growth plan"

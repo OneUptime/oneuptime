@@ -24,6 +24,15 @@ import FakeEnterpriseModule, {
   uninstallEnterpriseModule,
 } from "../Enterprise/FakeEnterpriseModule";
 import { setTestBillingEnabled } from "../Enterprise/TestBillingFlag";
+import AuditLogAction from "../../../Types/AuditLog/AuditLogAction";
+import { SessionAuditEvent } from "../../../Types/AuditLog/AuditLogSessionEvent";
+import {
+  SignInFailureAuditEvent,
+  SignInFailureReason,
+} from "../../../Types/AuditLog/AuditLogSignInFailure";
+import { StatusPageSessionAuditEvent } from "../../../Types/AuditLog/AuditLogStatusPageSession";
+import { SignInSettingsClearedAuditEvent } from "../../../Types/AuditLog/AuditLogSignInSettingsCleared";
+import { SignInMethod } from "../../../Types/UserSession/SessionSignIn";
 
 /*
  * Core's AuditLogService after the Community / Enterprise split.
@@ -144,9 +153,87 @@ const downloadData: () => DownloadData = (): DownloadData => {
 
 // The record entry points, each driven the way its caller drives it.
 type EntryPoint = {
-  name: "recordCreate" | "recordUpdate" | "recordDelete" | "recordDownload";
+  name:
+    | "recordCreate"
+    | "recordUpdate"
+    | "recordDelete"
+    | "recordDownload"
+    | "recordSessionEvents"
+    | "recordSignInFailures"
+    | "recordSignInSettingsCleared"
+    | "recordStatusPageSessionEvents";
   call: (service: AuditLogService) => Promise<void>;
 };
+
+/*
+ * A master admin clearing someone's sign-in settings, as LocalSignInClearing
+ * hands it over (issue #9762).
+ */
+const signInSettingsCleared: () => Array<SignInSettingsClearedAuditEvent> =
+  (): Array<SignInSettingsClearedAuditEvent> => {
+    return [
+      {
+        userId: new ObjectID("12121212-1212-4212-8212-121212121212"),
+        clearedByUserId: new ObjectID("17171717-1717-4717-8717-171717171717"),
+        cleared: {
+          hasPassword: true,
+          hasPasswordResetLink: false,
+          isTwoFactorAuthEnabled: true,
+          authenticatorAppCount: 1,
+          passkeyAndSecurityKeyCount: 2,
+          backupCodeCount: 8,
+        },
+      },
+    ];
+  };
+
+// A failed sign-in, as FailedSignInAuditLog hands it over (issue #6788).
+const signInFailures: () => Array<SignInFailureAuditEvent> =
+  (): Array<SignInFailureAuditEvent> => {
+    return [
+      {
+        userId: new ObjectID("12121212-1212-4212-8212-121212121212"),
+        attemptId: new ObjectID("14141414-1414-4414-8414-141414141414"),
+        reason: SignInFailureReason.WrongPassword,
+        signIn: { method: SignInMethod.Password },
+        device: "Chrome 130 on macOS",
+        ipAddress: "203.0.113.7",
+        failedAttempts: 1,
+      },
+    ];
+  };
+
+// A status page reader's sign-in (issue #6790).
+const statusPageSessionEvents: () => Array<StatusPageSessionAuditEvent> =
+  (): Array<StatusPageSessionAuditEvent> => {
+    return [
+      {
+        action: AuditLogAction.SignIn,
+        sessionId: new ObjectID("15151515-1515-4515-8515-151515151515"),
+        projectId: PROJECT_ID,
+        statusPageId: new ObjectID("16161616-1616-4616-8616-161616161616"),
+        readerEmail: "customer@example.com",
+        signIn: { method: SignInMethod.Password },
+        device: "Chrome 130 on macOS",
+        ipAddress: "203.0.113.7",
+      },
+    ];
+  };
+
+// A sign-in, as UserSessionService hands it over (issue #6762).
+const sessionEvents: () => Array<SessionAuditEvent> =
+  (): Array<SessionAuditEvent> => {
+    return [
+      {
+        action: AuditLogAction.SignIn,
+        userId: new ObjectID("12121212-1212-4212-8212-121212121212"),
+        sessionId: new ObjectID("13131313-1313-4313-8313-131313131313"),
+        signIn: { method: SignInMethod.Password },
+        device: "Chrome 130 on macOS",
+        ipAddress: "203.0.113.7",
+      },
+    ];
+  };
 
 const RECORD_ENTRY_POINTS: Array<EntryPoint> = [
   {
@@ -171,6 +258,30 @@ const RECORD_ENTRY_POINTS: Array<EntryPoint> = [
     name: "recordDownload",
     call: (service: AuditLogService): Promise<void> => {
       return service.recordDownload(downloadData());
+    },
+  },
+  {
+    name: "recordSessionEvents",
+    call: (service: AuditLogService): Promise<void> => {
+      return service.recordSessionEvents(sessionEvents());
+    },
+  },
+  {
+    name: "recordSignInFailures",
+    call: (service: AuditLogService): Promise<void> => {
+      return service.recordSignInFailures(signInFailures());
+    },
+  },
+  {
+    name: "recordSignInSettingsCleared",
+    call: (service: AuditLogService): Promise<void> => {
+      return service.recordSignInSettingsCleared(signInSettingsCleared());
+    },
+  },
+  {
+    name: "recordStatusPageSessionEvents",
+    call: (service: AuditLogService): Promise<void> => {
+      return service.recordStatusPageSessionEvents(statusPageSessionEvents());
     },
   },
 ];
@@ -218,6 +329,11 @@ describe("on the Community Edition (no enterprise module)", () => {
       expect(warnSpy).not.toHaveBeenCalled();
     },
   );
+
+  // A failed sign-in is not even counted where nothing could record it.
+  test("nothing records here", () => {
+    expect(AuditLogServiceInstance.hasRecorder()).toBe(false);
+  });
 
   test("invalidating a project's settings is a harmless no-op", () => {
     expect(() => {
@@ -294,6 +410,127 @@ describe("with the Enterprise Edition loaded", () => {
     expect(recorder.recordCreate).not.toHaveBeenCalled();
     expect(recorder.recordUpdate).not.toHaveBeenCalled();
     expect(recorder.recordDelete).not.toHaveBeenCalled();
+  });
+
+  test("recordSessionEvents hands the recorder the very events it was given", async () => {
+    const events: Array<SessionAuditEvent> = sessionEvents();
+
+    await AuditLogServiceInstance.recordSessionEvents(events);
+
+    expect(recorder.recordSessionEvents).toHaveBeenCalledTimes(1);
+    expect(recorder.recordSessionEvents.mock.calls[0]![0]).toBe(events);
+    expect(recorder.recordCreate).not.toHaveBeenCalled();
+  });
+
+  test("no events are not handed over at all", async () => {
+    await AuditLogServiceInstance.recordSessionEvents([]);
+
+    expect(recorder.recordSessionEvents).not.toHaveBeenCalled();
+  });
+
+  test("recordSessionEvents never throws when the recorder does: the sign-in goes ahead", async () => {
+    recorder.recordSessionEvents.mockRejectedValue(
+      new Error("recorder broke its promise") as never,
+    );
+
+    await expect(
+      AuditLogServiceInstance.recordSessionEvents(sessionEvents()),
+    ).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "AuditLog: failed to record session events",
+    );
+  });
+
+  test("recordSignInFailures hands the recorder the very failed sign-ins it was given", async () => {
+    const events: Array<SignInFailureAuditEvent> = signInFailures();
+
+    await AuditLogServiceInstance.recordSignInFailures(events);
+
+    expect(recorder.recordSignInFailures).toHaveBeenCalledTimes(1);
+    expect(recorder.recordSignInFailures.mock.calls[0]![0]).toBe(events);
+  });
+
+  test("recordSignInFailures with none asks the recorder nothing, and never throws when it fails", async () => {
+    await AuditLogServiceInstance.recordSignInFailures([]);
+
+    expect(recorder.recordSignInFailures).not.toHaveBeenCalled();
+
+    recorder.recordSignInFailures.mockRejectedValue(
+      new Error("recorder broke its promise") as never,
+    );
+
+    await expect(
+      AuditLogServiceInstance.recordSignInFailures(signInFailures()),
+    ).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "AuditLog: failed to record failed sign-ins",
+    );
+  });
+
+  test("recordSignInSettingsCleared hands the recorder the very clears it was given", async () => {
+    const events: Array<SignInSettingsClearedAuditEvent> =
+      signInSettingsCleared();
+
+    await AuditLogServiceInstance.recordSignInSettingsCleared(events);
+
+    expect(recorder.recordSignInSettingsCleared).toHaveBeenCalledTimes(1);
+    expect(recorder.recordSignInSettingsCleared.mock.calls[0]![0]).toBe(events);
+    expect(recorder.recordUpdate).not.toHaveBeenCalled();
+    expect(recorder.recordSessionEvents).not.toHaveBeenCalled();
+  });
+
+  test("recordSignInSettingsCleared with none asks the recorder nothing, and never throws when it fails: the settings are gone", async () => {
+    await AuditLogServiceInstance.recordSignInSettingsCleared([]);
+
+    expect(recorder.recordSignInSettingsCleared).not.toHaveBeenCalled();
+
+    recorder.recordSignInSettingsCleared.mockRejectedValue(
+      new Error("recorder broke its promise") as never,
+    );
+
+    await expect(
+      AuditLogServiceInstance.recordSignInSettingsCleared(
+        signInSettingsCleared(),
+      ),
+    ).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "AuditLog: failed to record cleared sign-in settings",
+    );
+  });
+
+  test("recordStatusPageSessionEvents hands the recorder the very events it was given", async () => {
+    const events: Array<StatusPageSessionAuditEvent> =
+      statusPageSessionEvents();
+
+    await AuditLogServiceInstance.recordStatusPageSessionEvents(events);
+
+    expect(recorder.recordStatusPageSessionEvents).toHaveBeenCalledTimes(1);
+    expect(recorder.recordStatusPageSessionEvents.mock.calls[0]![0]).toBe(
+      events,
+    );
+  });
+
+  test("recordStatusPageSessionEvents with none asks the recorder nothing, and never throws when it fails", async () => {
+    await AuditLogServiceInstance.recordStatusPageSessionEvents([]);
+
+    expect(recorder.recordStatusPageSessionEvents).not.toHaveBeenCalled();
+
+    recorder.recordStatusPageSessionEvents.mockRejectedValue(
+      new Error("recorder broke its promise") as never,
+    );
+
+    await expect(
+      AuditLogServiceInstance.recordStatusPageSessionEvents(
+        statusPageSessionEvents(),
+      ),
+    ).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      "AuditLog: failed to record status page session events",
+    );
+  });
+
+  test("hasRecorder says the Enterprise Edition records here", () => {
+    expect(AuditLogServiceInstance.hasRecorder()).toBe(true);
   });
 
   test("invalidateProjectSettings reaches the recorder's cache", () => {
@@ -432,6 +669,10 @@ describe("what core's AuditLogService still is", () => {
       "recordUpdate",
       "recordDelete",
       "recordDownload",
+      "recordSessionEvents",
+      "recordSignInFailures",
+      "recordSignInSettingsCleared",
+      "recordStatusPageSessionEvents",
       "invalidateProjectSettings",
     ]) {
       expect(methods).toContain(entryPoint);
@@ -482,8 +723,8 @@ const projectMemberProps: (
 };
 
 const NON_ROOT_CALLERS: Array<[string, DatabaseCommonInteractionProps]> = [
-  ["a project owner", projectMemberProps([Permission.ProjectOwner])],
-  ["a project admin", projectMemberProps([Permission.ProjectAdmin])],
+  ["a Project Owner", projectMemberProps([Permission.ProjectOwner])],
+  ["a Project Admin", projectMemberProps([Permission.ProjectAdmin])],
   [
     "a master admin",
     {
@@ -503,7 +744,7 @@ const NON_ROOT_CALLERS: Array<[string, DatabaseCommonInteractionProps]> = [
   ],
   ["a caller with no identity", {}],
   [
-    "a project admin skipping hooks",
+    "a Project Admin skipping hooks",
     {
       ...projectMemberProps([Permission.ProjectAdmin]),
       ignoreHooks: true,
@@ -613,8 +854,8 @@ describe("the AuditLog model grants create to nobody", () => {
    * before AuditLogService is even reached.
    */
   test.each([
-    ["a project owner", Permission.ProjectOwner],
-    ["a project admin", Permission.ProjectAdmin],
+    ["a Project Owner", Permission.ProjectOwner],
+    ["a Project Admin", Permission.ProjectAdmin],
   ])(
     "the analytics create check refuses %s",
     (_caller: string, permission: Permission) => {

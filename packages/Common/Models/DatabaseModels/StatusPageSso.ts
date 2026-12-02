@@ -252,7 +252,7 @@ export default class StatusPageSSO extends BaseModel {
     type: ColumnType.ShortText,
     length: ColumnLength.ShortText,
   })
-  @UniqueColumnBy("projectId")
+  @UniqueColumnBy("statusPageId")
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -383,12 +383,17 @@ export default class StatusPageSSO extends BaseModel {
     description:
       "Your identity provider's single sign-on URL, where visitors are sent to sign in.",
   })
+  /*
+   * Not unique: tenant-wide SAML identity providers (such as Microsoft Entra
+   * ID, Keycloak and ADFS) share one sign-on URL across every application in
+   * the tenant. Each provider is already scoped by its own Entity ID and
+   * Reply URL (/:statusPageId/:statusPageSsoId).
+   */
   @Column({
     nullable: false,
     type: ColumnType.LongURL,
     transformer: URL.getDatabaseTransformer(),
   })
-  @UniqueColumnBy("projectId")
   public signOnURL?: URL = undefined;
 
   @ColumnAccessControl({
@@ -519,63 +524,6 @@ export default class StatusPageSSO extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-
-      Permission.ReadStatusPageSSO,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-
-      Permission.ReadStatusPageSSO,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "c3d4e5f6-a7b8-9012-c3d4-e5f6a7b89012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

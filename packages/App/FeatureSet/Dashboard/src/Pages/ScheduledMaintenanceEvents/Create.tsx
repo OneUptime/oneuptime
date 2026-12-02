@@ -1,4 +1,5 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
@@ -22,11 +23,13 @@ import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
 import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -54,7 +57,6 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ScheduledMaintenanceTemplateOwnerUser from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplateOwnerUser";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -67,9 +69,7 @@ import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/Advance
 import RecurringArrayFieldElement from "Common/UI/Components/Events/RecurringArrayFieldElement";
 import Recurring from "Common/Types/Events/Recurring";
 import FetchMonitorStatuses from "../../Components/MonitorStatus/FetchMonitorStatuses";
-import FetchStatusPages from "../../Components/StatusPage/FetchStatusPages";
-import { getStatusPageSuggestionsFooter } from "../../Components/StatusPage/StatusPageSuggestions";
-import StatusPageEventType from "Common/Types/StatusPage/StatusPageEventType";
+import { getMaintenanceStatusPagesFormField } from "../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import RecurringArrayViewElement from "Common/UI/Components/Events/RecurringArrayViewElement";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
@@ -78,10 +78,15 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   getDefaultMaintenanceEndsAt,
   getDefaultMaintenanceStartsAt,
-  getEventSubscriberNotificationsSection,
   getMaintenanceEndsAtError,
   moveMaintenanceEndWithStart,
 } from "../../Components/ScheduledMaintenance/ScheduledMaintenanceForm";
+import {
+  MaintenanceNotifyOptionsReason,
+  MaintenanceRemindersReason,
+  getEventSubscriberNotificationsSection,
+} from "../../Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
+import { MaintenanceReachRecord } from "../../Components/ScheduledMaintenance/ScheduledMaintenanceReach";
 import {
   hasPickedMonitors,
   omitMonitorStatusWithoutMonitors,
@@ -114,7 +119,8 @@ const advancedSection: FormFieldCollapsibleSection<ScheduledMaintenance> =
 /*
  * Subscriber Notifications, as an event asks it: first when the event is
  * published on its status pages - right away, unless a time is picked -
- * then who is told, and when.
+ * then who is told, and when. Its line says what is true for the status
+ * pages picked and the event's own settings (#9920).
  */
 const eventSubscriberNotificationsSection: FormFieldCollapsibleSection<ScheduledMaintenance> =
   getEventSubscriberNotificationsSection<ScheduledMaintenance>();
@@ -132,11 +138,11 @@ const eventSubscriberNotificationsSection: FormFieldCollapsibleSection<Scheduled
  * Together the two pickers offer what the event's own Edit offers, split the
  * same way (Components/ScheduledMaintenance/
  * ScheduledMaintenanceAffectedResourcesFormFields), so an event created from
- * a Proxmox cluster's, a vCenter's, a Ceph or Docker Swarm cluster's, a
- * storage array's, an IoT fleet's or a network site's Scheduled Maintenance
- * tab keeps it picked (Components/CreateFromRecord). Each editor and its
- * review step's read-only picker take the same list, so the summary names
- * every type the editor lets the user pick.
+ * a Proxmox cluster's, a vCenter's, an XCP-ng pool's, a Ceph or Docker Swarm
+ * cluster's, a storage array's, an IoT fleet's or a network site's Scheduled
+ * Maintenance tab keeps it picked (Components/CreateFromRecord). Each editor
+ * and its review step's read-only picker take the same list, so the summary
+ * names every type the editor lets the user pick.
  */
 const MONITOR_RESOURCE_TYPES: Array<AffectedResourceType> = ["Monitor"];
 
@@ -148,11 +154,13 @@ const OTHER_AFFECTED_RESOURCE_TYPES: Array<AffectedResourceType> = [
   "ProxmoxCluster",
   "OpenStackCloud",
   "VMwareVCenter",
+  "XcpNgPool",
   "CephCluster",
   "StorageArray",
   "DockerSwarmCluster",
   "IoTFleet",
   "DatabaseServer",
+  "CloudResource",
   "NetworkSite",
   "Service",
 ];
@@ -241,6 +249,17 @@ const ScheduledMaintenanceCreate: FunctionComponent<
             kubernetesClusters: { _id: true, name: true },
             dockerHosts: { _id: true, name: true },
             podmanHosts: { _id: true, name: true },
+            proxmoxClusters: { _id: true, name: true },
+            openStackClouds: { _id: true, name: true },
+            vmwareVCenters: { _id: true, name: true },
+            xcpNgPools: { _id: true, name: true },
+            cephClusters: { _id: true, name: true },
+            storageArrays: { _id: true, name: true },
+            dockerSwarmClusters: { _id: true, name: true },
+            iotFleets: { _id: true, name: true },
+            databaseServers: { _id: true, name: true },
+            cloudResources: { _id: true, name: true },
+            networkSites: { _id: true, name: true },
             services: { _id: true, name: true },
             statusPages: true,
             /*
@@ -339,6 +358,95 @@ const ScheduledMaintenanceCreate: FunctionComponent<
               };
             },
           ),
+          proxmoxClusters: scheduledMaintenanceTemplate.proxmoxClusters?.map(
+            (cluster: ProxmoxCluster) => {
+              return {
+                _id: cluster.id!.toString(),
+                name: cluster.name || "",
+              };
+            },
+          ),
+          openStackClouds: scheduledMaintenanceTemplate.openStackClouds?.map(
+            (cloud: OpenStackCloud) => {
+              return {
+                _id: cloud.id!.toString(),
+                name: cloud.name || "",
+              };
+            },
+          ),
+          vmwareVCenters: scheduledMaintenanceTemplate.vmwareVCenters?.map(
+            (vcenter: VMwareVCenter) => {
+              return {
+                _id: vcenter.id!.toString(),
+                name: vcenter.name || "",
+              };
+            },
+          ),
+          xcpNgPools: scheduledMaintenanceTemplate.xcpNgPools?.map(
+            (pool: XcpNgPool) => {
+              return {
+                _id: pool.id!.toString(),
+                name: pool.name || "",
+              };
+            },
+          ),
+          cephClusters: scheduledMaintenanceTemplate.cephClusters?.map(
+            (cluster: CephCluster) => {
+              return {
+                _id: cluster.id!.toString(),
+                name: cluster.name || "",
+              };
+            },
+          ),
+          storageArrays: scheduledMaintenanceTemplate.storageArrays?.map(
+            (storageArray: StorageArray) => {
+              return {
+                _id: storageArray.id!.toString(),
+                name: storageArray.name || "",
+              };
+            },
+          ),
+          dockerSwarmClusters:
+            scheduledMaintenanceTemplate.dockerSwarmClusters?.map(
+              (cluster: DockerSwarmCluster) => {
+                return {
+                  _id: cluster.id!.toString(),
+                  name: cluster.name || "",
+                };
+              },
+            ),
+          iotFleets: scheduledMaintenanceTemplate.iotFleets?.map(
+            (fleet: IoTFleet) => {
+              return {
+                _id: fleet.id!.toString(),
+                name: fleet.name || "",
+              };
+            },
+          ),
+          databaseServers: scheduledMaintenanceTemplate.databaseServers?.map(
+            (databaseServer: DatabaseServer) => {
+              return {
+                _id: databaseServer.id!.toString(),
+                name: databaseServer.name || "",
+              };
+            },
+          ),
+          cloudResources: scheduledMaintenanceTemplate.cloudResources?.map(
+            (cloudResource: CloudResource) => {
+              return {
+                _id: cloudResource.id!.toString(),
+                name: cloudResource.name || "",
+              };
+            },
+          ),
+          networkSites: scheduledMaintenanceTemplate.networkSites?.map(
+            (networkSite: NetworkSite) => {
+              return {
+                _id: networkSite.id!.toString(),
+                name: networkSite.name || "",
+              };
+            },
+          ),
           services: scheduledMaintenanceTemplate.services?.map(
             (service: Service) => {
               return {
@@ -393,7 +501,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
         className="mb-10"
       >
         <div>
-          {isPageLoading && <PageLoader isVisible={true} />}
+          {isPageLoading && <DetailListSkeleton fields={4} columns={1} />}
           {error && <ErrorMessage message={error} />}
           {!isPageLoading && !error && (
             <ModelForm<ScheduledMaintenance>
@@ -420,7 +528,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
               }}
               steps={[
                 {
-                  title: "Event",
+                  title: "Maintenance Details",
                   id: "event",
                 },
                 {
@@ -452,7 +560,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   stepId: "event",
                   fieldType: FormFieldSchemaType.Markdown,
                   required: false,
-                  description: "Describe the scheduled maintenance event here.",
+                  description: "Describe the maintenance event here.",
                 },
                 /*
                  * The next full hour, for an hour: change them only when
@@ -631,7 +739,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                       return (
                         <p>
                           {translator.translateText(
-                            "No monitors affected by this scheduled maintenance event.",
+                            "No monitors affected by this maintenance event.",
                           )}
                         </p>
                       );
@@ -685,7 +793,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                       return (
                         <p>
                           {translator.translateText(
-                            "Status of the monitors will not be changed when this scheduled maintenance event starts.",
+                            "Status of the monitors will not be changed when this maintenance event starts.",
                           )}
                         </p>
                       );
@@ -714,7 +822,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   title: "Other Affected Resources",
                   stepId: "resources-affected",
                   description:
-                    "Hosts, clusters, databases, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
+                    "Hosts, clusters, databases, cloud resources, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
                   fieldType: FormFieldSchemaType.CustomComponent,
                   required: false,
                   getCustomElement: (
@@ -738,6 +846,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                         vmwareVCenters={
                           values.vmwareVCenters as Array<VMwareVCenter>
                         }
+                        xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
                         cephClusters={values.cephClusters as Array<CephCluster>}
                         storageArrays={
                           values.storageArrays as Array<StorageArray>
@@ -748,6 +857,9 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                         iotFleets={values.iotFleets as Array<IoTFleet>}
                         databaseServers={
                           values.databaseServers as Array<DatabaseServer>
+                        }
+                        cloudResources={
+                          values.cloudResources as Array<CloudResource>
                         }
                         networkSites={values.networkSites as Array<NetworkSite>}
                         services={values.services as Array<Service>}
@@ -782,11 +894,13 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                           proxmoxClusters: payload.proxmoxClusters,
                           openStackClouds: payload.openStackClouds,
                           vmwareVCenters: payload.vmwareVCenters,
+                          xcpNgPools: payload.xcpNgPools,
                           cephClusters: payload.cephClusters,
                           storageArrays: payload.storageArrays,
                           dockerSwarmClusters: payload.dockerSwarmClusters,
                           iotFleets: payload.iotFleets,
                           databaseServers: payload.databaseServers,
+                          cloudResources: payload.cloudResources,
                           networkSites: payload.networkSites,
                           services: payload.services,
                         } as FormValues<ScheduledMaintenance>);
@@ -831,11 +945,13 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                       item.proxmoxClusters,
                       item.openStackClouds,
                       item.vmwareVCenters,
+                      item.xcpNgPools,
                       item.cephClusters,
                       item.storageArrays,
                       item.dockerSwarmClusters,
                       item.iotFleets,
                       item.databaseServers,
+                      item.cloudResources,
                       item.networkSites,
                       item.services,
                     ].some((resources: unknown): boolean => {
@@ -845,7 +961,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                       return (
                         <p>
                           {translator.translateText(
-                            "No other resources affected by this scheduled maintenance event.",
+                            "No other resources affected by this maintenance event.",
                           )}
                         </p>
                       );
@@ -868,6 +984,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                         vmwareVCenters={
                           item.vmwareVCenters as Array<VMwareVCenter>
                         }
+                        xcpNgPools={item.xcpNgPools as Array<XcpNgPool>}
                         cephClusters={item.cephClusters as Array<CephCluster>}
                         storageArrays={
                           item.storageArrays as Array<StorageArray>
@@ -878,6 +995,9 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                         iotFleets={item.iotFleets as Array<IoTFleet>}
                         databaseServers={
                           item.databaseServers as Array<DatabaseServer>
+                        }
+                        cloudResources={
+                          item.cloudResources as Array<CloudResource>
                         }
                         networkSites={item.networkSites as Array<NetworkSite>}
                         services={item.services as Array<Service>}
@@ -892,9 +1012,9 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                 /*
                  * Hidden registrations so ModelForm.getSelectFields includes
                  * kubernetesClusters/dockerHosts/podmanHosts/proxmoxClusters/
-                 * vmwareVCenters/cephClusters/storageArrays/
-                 * dockerSwarmClusters/iotFleets/databaseServers/networkSites/
-                 * services on load and submit
+                 * vmwareVCenters/xcpNgPools/cephClusters/storageArrays/
+                 * dockerSwarmClusters/iotFleets/databaseServers/
+                 * cloudResources/networkSites/services on load and submit
                  * (hosts is the second picker's anchor above).
                  */
                 {
@@ -958,6 +1078,16 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   },
                 },
                 {
+                  field: { xcpNgPools: true },
+                  stepId: "resources-affected",
+                  title: "",
+                  fieldType: FormFieldSchemaType.Text,
+                  required: false,
+                  showIf: () => {
+                    return false;
+                  },
+                },
+                {
                   field: { cephClusters: true },
                   stepId: "resources-affected",
                   title: "",
@@ -1008,6 +1138,16 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   },
                 },
                 {
+                  field: { cloudResources: true },
+                  stepId: "resources-affected",
+                  title: "",
+                  fieldType: FormFieldSchemaType.Text,
+                  required: false,
+                  showIf: () => {
+                    return false;
+                  },
+                },
+                {
                   field: { networkSites: true },
                   stepId: "resources-affected",
                   title: "",
@@ -1028,70 +1168,14 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   },
                 },
                 /*
-                 * Starts empty: picking a page publishes the event there and
-                 * tells its subscribers. Under it, the pages that show the
-                 * affected monitors, one click to add.
+                 * Starts empty, and says so: an event shows only on the
+                 * pages picked here, and tells their subscribers. Under it,
+                 * the pages that show the affected monitors, one click to
+                 * add; the review step warns when none is picked.
                  */
-                {
-                  field: {
-                    statusPages: true,
-                  },
-                  title: "Show event on these status pages ",
+                getMaintenanceStatusPagesFormField<ScheduledMaintenance>({
                   stepId: "resources-affected",
-                  description: "Select status pages to show this event on",
-                  fieldType: FormFieldSchemaType.MultiSelectDropdown,
-                  dropdownModal: {
-                    type: StatusPage,
-                    labelField: "name",
-                    valueField: "_id",
-                  },
-                  required: false,
-                  placeholder: "Select Status Pages",
-                  getFooterElement:
-                    getStatusPageSuggestionsFooter<ScheduledMaintenance>({
-                      eventType: StatusPageEventType.ScheduledEvent,
-                    }),
-                  getSummaryElement: (
-                    item: FormValues<ScheduledMaintenance>,
-                  ) => {
-                    if (!item.statusPages || !Array.isArray(item.statusPages)) {
-                      return (
-                        <p>
-                          {translator.translateText(
-                            "No status pages selected for this scheduled maintenance event.",
-                          )}
-                        </p>
-                      );
-                    }
-
-                    const statusPageIds: Array<ObjectID> = [];
-
-                    for (const statusPage of item.statusPages) {
-                      if (typeof statusPage === "string") {
-                        statusPageIds.push(new ObjectID(statusPage));
-                        continue;
-                      }
-
-                      if (statusPage instanceof ObjectID) {
-                        statusPageIds.push(statusPage);
-                        continue;
-                      }
-
-                      if (statusPage instanceof StatusPage) {
-                        statusPageIds.push(
-                          new ObjectID(statusPage._id?.toString() || ""),
-                        );
-                        continue;
-                      }
-                    }
-
-                    return (
-                      <div>
-                        <FetchStatusPages statusPageIds={statusPageIds} />
-                      </div>
-                    );
-                  },
-                },
+                }),
                 /*
                  * Folded to one line that says what happens. The event is
                  * published right away - for one planned long before
@@ -1099,7 +1183,8 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                  * off the pages, and its subscribers told nothing, until
                  * then. All three switches are on, as on the model:
                  * subscribers hear when the event is scheduled, starts and
-                 * ends.
+                 * ends - as far as the status pages picked show maintenance
+                 * events and notify, which the line says (#9920).
                  */
                 getColumnChoiceField<ScheduledMaintenance, PublishChoice>({
                   config: PUBLISH_CHOICE,
@@ -1155,6 +1240,21 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   fieldType: FormFieldSchemaType.Checkbox,
                   defaultValue: true,
                   required: false,
+                  /*
+                   * Under the three moments: why nobody would be told of
+                   * any of them - no status page picked, the pages picked
+                   * hide maintenance events or send nothing (#9920).
+                   */
+                  getFooterElement: (
+                    values: FormValues<ScheduledMaintenance>,
+                  ) => {
+                    return (
+                      <MaintenanceNotifyOptionsReason
+                        values={values}
+                        record={MaintenanceReachRecord.Event}
+                      />
+                    );
+                  },
                 },
                 {
                   field: {
@@ -1178,6 +1278,15 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                         }
                       />
                     );
+                  },
+                  /*
+                   * Which reminders are not sent: due before the event is
+                   * published, or whose time has passed (#9920).
+                   */
+                  getFooterElement: (
+                    values: FormValues<ScheduledMaintenance>,
+                  ) => {
+                    return <MaintenanceRemindersReason values={values} />;
                   },
                   getSummaryElement: (
                     item: FormValues<ScheduledMaintenance>,
@@ -1223,7 +1332,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                   ),
                 );
               }}
-              submitButtonText={"Create Scheduled Maintenance Event"}
+              submitButtonText={"Create Maintenance Event"}
               formType={FormType.Create}
               summary={{
                 enabled: true,

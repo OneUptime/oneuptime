@@ -81,6 +81,11 @@ function templateVariables(
     unsubscribeUrl: SUBSCRIPTION_URL,
     hasResources: "true",
     report: {
+      /*
+       * A cloud cost report's heading is the report's name (#11009), which
+       * its sender always sends; the rest is the uptime report's.
+       */
+      title: "Weekly cloud costs",
       reportPeriodName: "August 2026",
       averageUptimePercent: "99.95%",
       reportStartDate: "Aug 1, 2026",
@@ -307,6 +312,7 @@ describe("the complete built-in email design", () => {
 describe("email actions", () => {
   test.each([
     [EmailTemplateType.ForgotPassword, "tokenVerifyUrl", "Reset Password"],
+    [EmailTemplateType.SetPassword, "tokenVerifyUrl", "Set Your Password"],
     [
       EmailTemplateType.CompleteRegistration,
       "registrationLink",
@@ -332,7 +338,7 @@ describe("email actions", () => {
     [
       EmailTemplateType.UserOnCallShiftReminder,
       "scheduleViewLink",
-      "View on Dashboard",
+      "View Schedule",
     ],
   ])(
     "%s retains its action destination and label",

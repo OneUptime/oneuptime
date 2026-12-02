@@ -36,6 +36,7 @@
  * 400,000 characters of each rule's worst case).
  */
 
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
 
 export const REDACTED: string = "[REDACTED]";
@@ -144,6 +145,13 @@ const NON_SENSITIVE_KEYS: Set<string> = new Set<string>([
   "isauthorized",
   "authorizationurl",
   "authorizationendpoint",
+  /*
+   * Which signature scheme a message or a request uses, never a signature:
+   * an Amazon SNS message's SignatureVersion ("1" or "2"), and an AWS query
+   * request's SignatureVersion=2 and SignatureMethod=HmacSHA256 (#7723).
+   */
+  "signatureversion",
+  "signaturemethod",
   // Which ingestion key a request came with: an id, never the key itself.
   "ingestionkeyid",
   "telemetryingestionkeyid",
@@ -225,31 +233,55 @@ export type IsSensitiveLogKeyFunction = (
   value?: unknown,
 ) => boolean;
 
+// 0 = non-sensitive, 1 = always sensitive, 2 = value-dependent (check value).
+const KEY_SENSITIVITY_CACHE_MAX: number = 4_096;
+const keySensitivityCache: OldestKeyMap<string, 0 | 1 | 2> = new OldestKeyMap<
+  string,
+  0 | 1 | 2
+>();
+
 export const isSensitiveLogKey: IsSensitiveLogKeyFunction = (
   key: string,
   value?: unknown,
 ): boolean => {
-  const normalized: string = normalizeLogKey(key);
+  let classification: 0 | 1 | 2 | undefined = keySensitivityCache.get(key);
 
-  if (!normalized) {
+  if (classification === undefined) {
+    const normalized: string = normalizeLogKey(key);
+
+    if (!normalized || NON_SENSITIVE_KEYS.has(normalized)) {
+      classification = 0;
+    } else if (SENSITIVE_EXACT_KEYS.has(normalized)) {
+      classification = 1;
+    } else if (VALUE_DEPENDENT_KEYS.has(normalized)) {
+      classification = 2;
+    } else {
+      classification = SENSITIVE_KEY_FRAGMENTS.some((fragment: string) => {
+        return normalized.includes(fragment);
+      })
+        ? 1
+        : 0;
+    }
+
+    if (keySensitivityCache.size >= KEY_SENSITIVITY_CACHE_MAX) {
+      const oldest: string | undefined = keySensitivityCache.oldestKey();
+      if (oldest !== undefined) {
+        keySensitivityCache.delete(oldest);
+      }
+    }
+
+    keySensitivityCache.set(key, classification);
+  }
+
+  if (classification === 0) {
     return false;
   }
 
-  if (NON_SENSITIVE_KEYS.has(normalized)) {
-    return false;
-  }
-
-  if (SENSITIVE_EXACT_KEYS.has(normalized)) {
+  if (classification === 1) {
     return true;
   }
 
-  if (VALUE_DEPENDENT_KEYS.has(normalized)) {
-    return looksLikeSecretCode(value);
-  }
-
-  return SENSITIVE_KEY_FRAGMENTS.some((fragment: string) => {
-    return normalized.includes(fragment);
-  });
+  return looksLikeSecretCode(value);
 };
 
 /*
@@ -297,6 +329,9 @@ type StringRedactionRule =
       name: string;
       redact: (text: string) => string;
     };
+
+const JSON_CODE_MEMBER_REGEX: RegExp =
+  /"(code|pin|otp|totp)"(\s*:\s*)"((?:[^"\\]|\\.)*)"/gi;
 
 const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
   {
@@ -430,10 +465,34 @@ const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
     replacement: `$1$2${REDACTED}`,
   },
   {
-    // {"code":"..."} in flattened JSON.
+    /*
+     * {"code":"..."} / {"otp":"..."} in flattened JSON. `pin`, `otp` and
+     * `totp` are always redacted; `code` is value-dependent just like
+     * structural redaction (VALUE_DEPENDENT_KEYS / looksLikeSecretCode), so
+     * provider error codes such as "AuthorizationFailed" or "BadRequest"
+     * remain readable while OAuth authorization codes, TOTPs and other
+     * non-identifier values are still redacted (#10391).
+     */
     name: "json-code-member",
-    regex: /"(code|pin|otp|totp)"(\s*:\s*)"(?:[^"\\]|\\.)*"/gi,
-    replacement: `"$1"$2"${REDACTED}"`,
+    redact: (text: string): string => {
+      JSON_CODE_MEMBER_REGEX.lastIndex = 0;
+
+      return text.replace(
+        JSON_CODE_MEMBER_REGEX,
+        (
+          match: string,
+          key: string,
+          separator: string,
+          value: string,
+        ): string => {
+          if (key.toLowerCase() === "code" && !looksLikeSecretCode(value)) {
+            return match;
+          }
+
+          return `"${key}"${separator}"${REDACTED}"`;
+        },
+      );
+    },
   },
   {
     /*
@@ -476,6 +535,18 @@ const STRING_REDACTION_RULES: Array<StringRedactionRule> = [
     name: "google-api-key",
     regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
     replacement: REDACTED,
+  },
+  {
+    /*
+     * A Cloud AI agent's own key (Types/CloudConnection/CloudAiAgentKey):
+     * ouca_, its cloud account's id, then 64 hex digits - the secret. The
+     * account's id stays, which says whose agent it was. A run of fixed
+     * length from each ouca_, so read in time in line with the text.
+     */
+    name: "cloud-ai-agent-key",
+    regex:
+      /\b(ouca_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_)[0-9a-f]{64}\b/gi,
+    replacement: `$1${REDACTED}`,
   },
   {
     /*
@@ -540,9 +611,10 @@ const SENSITIVE_TEXT_HINT_REGEX: RegExp = new RegExp(
     "github_pat_",
     "AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA",
     "AIza",
+    "ouca_",
     "/bot[0-9]{5,}:",
     "-----BEGIN",
-    "://",
+    "://[^\\s/@]+@",
   ].join("|"),
   "i",
 );

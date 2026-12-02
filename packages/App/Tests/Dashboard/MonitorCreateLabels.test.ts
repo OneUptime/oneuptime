@@ -86,10 +86,13 @@ const LABELS_FIELD_CALL: string = squash(`
 `);
 
 // The monitor type picker the step opens on (Utils/Form/Monitor/MonitorTypeFormField).
+/*
+ * The field's call, by its start: Create Monitor also hands it the footer
+ * that offers the guided setup for Website and API (#7054).
+ */
 const MONITOR_TYPE_FIELD_CALL: string = squash(`
   getMonitorTypeFormField<Monitor>({
     stepId: "monitor-info",
-  }),
 `);
 
 function sourceBetween(startMarker: string, endMarker: string): string {
@@ -249,7 +252,9 @@ describe("Monitor create labels", () => {
     );
     /*
      * The page hands it the one More fields section it builds once, shared
-     * with the description, so both fold under a single header.
+     * with the description and, for a monitor that checks a host, the
+     * network device it checks (#9545), so all of them fold under a single
+     * header.
      */
     expect(source).toContain(
       squash(
@@ -258,24 +263,26 @@ describe("Monitor create labels", () => {
     );
     expect(
       source.split("collapsibleSection: MONITOR_INFO_MORE_FIELDS").length - 1,
-    ).toBe(2);
+    ).toBe(3);
   });
 
   test("keeps Labels on the step every monitor type walks, with no step of their own", () => {
     const steps: string = sourceBetween("steps={[", "]} onBeforeCreate=");
     const monitorInfoStep: string = squash(`
       {
-        title: "Monitor Info",
+        title: "What to Monitor",
         id: "monitor-info",
-      },
     `);
 
     /*
-     * Monitor Info comes first and has no showIf, so Manual, criteria-only
-     * and probeable monitor types all walk it; the steps after it are the
-     * conditional ones.
+     * What to Monitor (it was Monitor Info, #7463) comes first and has no
+     * showIf, so Manual, criteria-only and probeable monitor types all walk
+     * it; the steps after it are the conditional ones.
      */
     expect(steps.trim().startsWith(monitorInfoStep)).toBe(true);
+    expect(sourceBetween('title: "What to Monitor",', "{")).not.toContain(
+      "showIf",
+    );
     expect(steps).toContain(
       squash(`
         showIf: (values: FormValues<Monitor>) => {

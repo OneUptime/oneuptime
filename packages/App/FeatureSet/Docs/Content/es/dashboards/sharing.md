@@ -1,10 +1,11 @@
 # Compartir y paneles públicos
 
-De forma predeterminada, un panel es privado para tu proyecto: solo pueden verlo las personas que inician sesión en tu proyecto. También puedes compartirlo mediante un enlace público, proteger ese enlace con una contraseña, limitarlo a ciertas direcciones IP y alojarlo en tu propio dominio. Esta página cubre las cuatro cosas.
+De forma predeterminada, un panel es privado para tu proyecto: solo pueden verlo las personas que inician sesión en tu proyecto. También puedes compartirlo mediante un enlace público, proteger ese enlace con una contraseña o pedir a sus visitantes que inicien sesión, limitarlo a ciertas direcciones IP y alojarlo en tu propio dominio. Esta página lo cubre todo.
 
 :::cards
-- [Quién puede ver un panel](#quién-puede-ver-un-panel): Una opción entre tres, con el plan que necesita cada una.
+- [Quién puede ver un panel](#quién-puede-ver-un-panel): Una opción entre cuatro, con el plan que necesita cada una.
 - [Compartir con una contraseña](#compartir-con-una-contraseña): Comparte el enlace, y luego la contraseña, con quienes deben verlo.
+- [Solo quienes inician sesión](#solo-quienes-inician-sesión): Invita a las personas que pueden abrirlo, o deja que tu inicio de sesión único las autentique.
 - [Lista de IP permitidas](#lista-de-ip-permitidas): Abre el enlace público solo a tu oficina o tu VPN.
 - [Dominios personalizados](#dominios-personalizados): Sirve el panel en tu propio dominio, con un certificado gratuito.
 :::
@@ -18,10 +19,13 @@ flowchart TB
     visit["Un visitante abre<br/>el enlace público"] --> shared("¿Se comparte el panel<br/>públicamente?")
     shared -->|"No"| missing["Una página de<br/>no encontrado"]
     shared -->|"Sí"| allowed("¿Está su dirección<br/>en la lista de<br/>IP permitidas?")
-    allowed -->|"Sí, o<br/>sin lista"| locked("¿Hace falta una<br/>contraseña?")
+    allowed -->|"Sí, o<br/>sin lista"| signin("¿Deben iniciar<br/>sesión los visitantes?")
     allowed -->|"No"| denied["Una página<br/>Access Denied"]
+    signin -->|"Sí"| signinpage["La página de<br/>inicio de sesión"]
+    signinpage --> board["El panel"]
+    signin -->|"No"| locked("¿Hace falta una<br/>contraseña?")
     locked -->|"Sí"| prompt["La petición de<br/>la contraseña"]
-    prompt --> board["El panel"]
+    prompt --> board
     locked -->|"No"| board
 ```
 
@@ -32,14 +36,15 @@ Abre el panel y elige **⋯ → Compartir**, o abre **Uso compartido** en el men
 - **Solo las personas de este proyecto** (la opción predeterminada): los miembros ven el panel cuando inician sesión en OneUptime. No tiene enlace público: su dirección pública muestra la misma página de no encontrado que una dirección sin panel, y nada del panel, ni siquiera su nombre.
 - **Cualquiera con el enlace**: el panel es público. Cualquiera que tenga su enlace puede verlo, sin iniciar sesión.
 - **Cualquiera con el enlace y una contraseña**: los visitantes abren el enlace y luego introducen una contraseña que tú compartes con ellos. Nadie necesita una cuenta.
+- **Solo quienes inician sesión**: el panel tiene un enlace público, y solo lo abren las personas que eliges, una vez que inician sesión allí: los usuarios privados que invitas y las personas que tu inicio de sesión único deja entrar. Consulta [Solo quienes inician sesión](#solo-quienes-inician-sesión).
 
-Elegir una opción te pide confirmación, explicando qué cambia para los visitantes, y luego se aplica de inmediato. Elegir **Cualquiera con el enlace y una contraseña** pide la contraseña en el mismo cuadro de diálogo cuando el panel no tiene ninguna; mientras sea la opción elegida, **Cambiar contraseña** la sustituye. Mientras el panel es público, las direcciones en las que los visitantes lo abren aparecen bajo la elección: primero sus dominios personalizados y después su enlace público, cada una con **Copiar enlace**. Un dominio personalizado que aún no está activo aparece marcado como **Aún no activo**, con el motivo.
+Elegir una opción te pide confirmación, explicando qué cambia para los visitantes, y luego se aplica de inmediato. Elegir **Cualquiera con el enlace y una contraseña** pide la contraseña en el mismo cuadro de diálogo cuando el panel no tiene ninguna; mientras sea la opción elegida, **Cambiar contraseña** la sustituye. Mientras el panel es público, las direcciones en las que los visitantes lo abren aparecen bajo la elección: primero sus dominios personalizados y después su enlace público, cada una con **Copiar enlace**. Un dominio personalizado que aún no está activo aparece marcado como **Aún no activo**, con el motivo. Mientras **Solo quienes inician sesión** sea la opción elegida, **Usuarios privados** e **Inicio de sesión único** quedan a un clic, debajo de ella.
 
 Dentro del proyecto, los propietarios y las etiquetas controlan quién ve qué: consulta [Configuración y permisos del panel](/docs/dashboards/configuration). Quien puede ver el panel pero no editarlo ve la elección y puede copiar el enlace público, pero no puede cambiarla.
 
-En OneUptime Cloud, compartir un panel requiere el plan **Growth**: en un plan inferior, las dos opciones públicas muestran el plan que necesitan y no se pueden elegir. Volver a hacer privado un panel (**Solo las personas de este proyecto**) funciona en todos los planes, así que un panel que quedó público cuando terminó una prueba, o tras pasar a un plan inferior, siempre puede dejar de compartirse; el cuadro de diálogo indica que volver a compartirlo requiere **Growth**. Pasar de **Cualquiera con el enlace** a **Cualquiera con el enlace y una contraseña**, y cambiar la contraseña, funciona en todos los planes. Un panel creado mediante la API o Terraform está sujeto a los mismos planes: si se crea público necesita **Growth**, y si se crea con una lista de IP permitidas, **Scale**.
+En OneUptime Cloud, compartir un panel requiere el plan **Growth**: en un plan inferior, las opciones públicas muestran el plan que necesitan y no se pueden elegir. Volver a hacer privado un panel (**Solo las personas de este proyecto**) funciona en todos los planes, así que un panel que quedó público cuando terminó una prueba, o tras pasar a un plan inferior, siempre puede dejar de compartirse; el cuadro de diálogo indica que volver a compartirlo requiere **Growth**. Pasar de **Cualquiera con el enlace** a **Cualquiera con el enlace y una contraseña**, y cambiar la contraseña, funciona en todos los planes. **Solo quienes inician sesión** también requiere **Growth**, como sus usuarios privados, y su inicio de sesión único requiere **Scale**; dejarla funciona en todos los planes, y el cuadro de diálogo indica que volver a elegirla requiere **Growth**. Un panel creado mediante la API o Terraform está sujeto a los mismos planes: si se crea público necesita **Growth**, y si se crea con una lista de IP permitidas, **Scale**.
 
-La elección se guarda en tres columnas, que la API y Terraform leen y escriben como antes: `isPublicDashboard`, `enableMasterPassword` y `masterPassword`. Solo un panel público tiene enlace público, y a sus visitantes se les pide la contraseña siempre que `enableMasterPassword` está activado. Un panel público con `enableMasterPassword` activado pero sin contraseña definida no deja entrar a nadie por su enlace público: la página **Uso compartido** lo muestra como **Cualquiera con el enlace y una contraseña**, indica que nadie puede abrir todavía el enlace y ofrece **Definir contraseña**. Elegir **Solo las personas de este proyecto** también desactiva `enableMasterPassword` y conserva la contraseña, para que volver a compartir con contraseña pueda reutilizarla.
+La elección se guarda en cuatro columnas, que la API y Terraform leen y escriben: `isPublicDashboard`, `enableMasterPassword`, `masterPassword` y `requireSignIn`. Solo un panel público tiene enlace público, y a sus visitantes se les pide la contraseña siempre que `enableMasterPassword` está activado. Un panel público con `enableMasterPassword` activado pero sin contraseña definida no deja entrar a nadie por su enlace público: la página **Uso compartido** lo muestra como **Cualquiera con el enlace y una contraseña**, indica que nadie puede abrir todavía el enlace y ofrece **Definir contraseña**. Elegir **Solo las personas de este proyecto** también desactiva `enableMasterPassword` y conserva la contraseña, para que volver a compartir con contraseña pueda reutilizarla. Un panel público con `requireSignIn` activado pide a sus visitantes que inicien sesión, y nunca la contraseña: elegir **Solo quienes inician sesión** desactiva `enableMasterPassword` y también conserva la contraseña.
 
 ## Paneles públicos
 
@@ -53,7 +58,7 @@ Un panel público:
 
 Trata el compartir un panel como publicar una página web. Cada widget que contiene pasa a ser legible por cualquiera que tenga el enlace. Mira lo que hay en el lienzo antes de compartirlo.
 
-Cada widget publica solo lo que dibuja, y solo de los recursos a los que se apuntó. Un widget SLO, por ejemplo, publica las cifras principales de ese SLO pero nunca su definición: consulta [SLO](/docs/dashboards/widgets#slo). Los widgets de **Fuente de datos** externa son la excepción: se quitan por completo de un panel público en lugar de renderizarse, porque su configuración es la propia consulta. Algunos widgets más no pueden mostrarse sin una sesión iniciada, y lo indican en su lugar: [En un panel público](/docs/dashboards/widgets#en-un-panel-público) los enumera.
+Cada widget publica solo lo que dibuja, y solo de los recursos a los que se apuntó. Un widget SLO, por ejemplo, publica las cifras principales de ese SLO pero nunca su definición: consulta [SLO](/docs/dashboards/widgets#slo). Los widgets de **Fuente de datos** publican sus datos, nunca sus consultas: un widget sobre **Métricas de este proyecto (PromQL)** dibuja lo que devuelven las consultas guardadas en él, ejecutadas sobre todos los servicios del proyecto, y un widget de fuente de datos externa se quita por completo de un panel público en lugar de renderizarse. Algunos widgets más no pueden mostrarse sin una sesión iniciada, y lo indican en su lugar: [En un panel público](/docs/dashboards/widgets#en-un-panel-público) los enumera. Solo publican su título, nunca las búsquedas ni los filtros con los que leen sus datos. Las variables, igualmente, solo publican lo que muestran sus selectores: la consulta de una variable de consulta antigua nunca se publica.
 
 ## Compartir con una contraseña
 
@@ -64,7 +69,19 @@ Usa una contraseña cuando:
 - Quieres compartir con un socio o un cliente, pero no quieres que la URL sirva de algo si se filtra.
 - El panel es "semipúblico": lo bastante abierto como para no querer invitar a cada espectador como miembro del equipo, pero no tanto como para ponerlo en internet abierto.
 
-Para un control más estricto (cuentas separadas para cada espectador, un registro de auditoría de quién vio qué), deja el panel en **Solo las personas de este proyecto** e invita a los espectadores como miembros del equipo de solo lectura.
+Para un control más estricto (cuentas separadas para cada espectador, un registro de auditoría de quién vio qué), deja el panel en **Solo las personas de este proyecto** e invita a los espectadores como miembros del equipo de solo lectura, o elige **Solo quienes inician sesión**.
+
+## Solo quienes inician sesión
+
+Elige **Solo quienes inician sesión** para que solo las personas que eliges abran el enlace público. Cada visitante encuentra primero una página de inicio de sesión, en el enlace público y en cada dominio personalizado. Muestra el nombre, el título de página y el favicon del panel, con su tema, y nada más: ni sus widgets ni quién puede iniciar sesión. Una vez iniciada la sesión, el panel indica quién la inició, con un botón para cerrarla.
+
+Abre **Enlace público → Usuarios privados** en el menú lateral del panel para añadir por correo electrónico a las personas que pueden iniciar sesión. Cada una recibe por correo una invitación cuyo enlace le permite elegir una contraseña. El enlace funciona durante 24 horas, y el enlace de contraseña olvidada de la página de inicio de sesión envía uno nuevo. La tabla muestra quién está **Registrado**, qué invitación está en **Invitación enviada** y el **Último inicio de sesión** de cada uno. Quitar a alguien, o una contraseña nueva, cierra su sesión en todas partes en su siguiente solicitud.
+
+Abre **Enlace público → Inicio de sesión único** para que tu proveedor de identidad inicie la sesión de las personas, con SAML u OpenID Connect. Cada proveedor muestra los valores que debes pegar en tu proveedor de identidad. Quien tu proveedor de identidad deje entrar se convierte en usuario privado la primera vez que inicia sesión. Desactivar un proveedor, o eliminarlo, cierra la sesión de todos los que inició. **Requerir SSO para iniciar sesión** desactiva el inicio de sesión con contraseña: entonces todos inician sesión con inicio de sesión único, y a quien haya iniciado sesión con contraseña se le cierra en su siguiente solicitud.
+
+Una sesión dura hasta que pasa 30 días sin usarse. Sus cookies solo se envían a la dirección propia del panel, así que ningún otro sitio puede leer el panel con ellas ni cerrar la sesión de nadie. Los intentos de inicio de sesión están limitados para cada dirección y cada cuenta, y las páginas de inicio de sesión y de contraseña olvidada responden igual tanto si una dirección puede iniciar sesión como si no.
+
+En la API, los usuarios privados y los proveedores de inicio de sesión único son registros propios: `/dashboard-private-user`, `/dashboard-sso` y `/dashboard-oidc`, cada uno con permisos que llevan su nombre.
 
 ## Lista de IP permitidas
 
@@ -80,35 +97,34 @@ Las peticiones desde cualquier otra IP se rechazan con una página **Access Deni
 
 ## Dominios personalizados
 
-De entrada, un panel público se sirve en su enlace público, en la propia dirección de OneUptime. Para alojarlo en tu propio subdominio, como `dashboard.acme.com`, abre **Marca → Dominios personalizados** en el menú lateral del panel. Funciona exactamente igual que la página **Dominios personalizados** de una página de estado.
+De entrada, un panel público se sirve en su enlace público, en la propia dirección de OneUptime. Para alojarlo en tu propio subdominio, como `dashboard.acme.com`, abre **Enlace público → Dominios personalizados** en el menú lateral del panel. Funciona exactamente igual que la página **Dominios personalizados** de una página de estado.
 
 La tarjeta se titula **Dominios personalizados** y explica qué hacer: apunta el registro CNAME de cada dominio al registro CNAME de paneles de tu instalación, y OneUptime emite el certificado SSL del dominio y lo renueva por ti. La tabla tiene dos columnas, **Dominio** y **Estado**.
 
 Poner el panel en tu propio dominio lleva tres pasos, y solo los dos primeros son cosa tuya:
 
-1. **Añadir el dominio**: un subdominio y uno de tus dominios verificados.
-2. **Añadir su registro CNAME** en tu proveedor de DNS. El cuadro de diálogo **Configuración de DNS** se abre con el registro en cuanto añades el dominio.
+1. **Añadir el dominio**: escribe la dirección que la gente abrirá, como `dashboard.acme.com`.
+2. **Añadir sus registros DNS** en tu proveedor de DNS. El cuadro de diálogo **Configuración de DNS** los muestra: un registro CNAME para la dirección y, la primera vez que el proyecto usa un dominio, un registro TXT que demuestra que el dominio es del proyecto.
 3. **El certificado SSL gratuito se emite automáticamente** en cuanto se encuentra el registro. No hay ningún botón que pulsar.
 
 Una vez verificado, el panel es accesible tanto en tu dominio personalizado como en la URL original.
 
 ### Añadir el dominio
 
-Haz clic en **Crear Dominio del panel**. El cuadro de diálogo es una sola página:
+Haz clic en **Añadir dominio personalizado**. El cuadro de diálogo pide una sola cosa:
 
-- **Subdominio**: solo la etiqueta, con el texto de ejemplo `dashboard (leave blank for root)`. Introduce solo `dashboard`, no el nombre de host completo. Déjalo vacío o introduce `@` para usar el dominio raíz (apex).
-- **Dominio**: los dominios verificados en **Ajustes del proyecto → Avanzado → Dominios**, donde demuestras con un registro TXT que un dominio es tuyo. Un dominio que no has verificado no aparece en la lista, porque se rechazaría. El enlace **Añadir un dominio** junto al campo abre esa página en una pestaña nueva.
+- **Dominio**: la dirección completa que la gente abrirá, con el texto de ejemplo `dashboard.example.com`. Un enlace pegado también funciona: solo se conserva su nombre de host. Para usar la raíz de un dominio, escribe el propio dominio.
 - **Más campos**: plegado. Mientras está plegado, su encabezado indica qué certificado usará el dominio: "Emitimos un certificado SSL gratuito para este dominio y lo renovamos automáticamente." Ábrelo solo para usar un certificado propio (consulta más abajo).
 
-Haz clic en **Crear Dominio del panel**. El cuadro de diálogo se cierra y se abre la **Configuración de DNS** del nuevo dominio. El nombre completo de un dominio queda fijado al añadirlo, así que **Editar** solo cambia su certificado. Para usar otro subdominio, añade ese dominio y elimina el anterior.
+Haz clic en **Continuar**. Si el proyecto ha verificado el dominio en el que está la dirección, en **Ajustes del proyecto → Avanzado → Dominios**, el dominio se añade y se abre su **Configuración de DNS**. Si no, OneUptime añade ese dominio al proyecto y la **Configuración de DNS** se abre también con su registro TXT, para que lo verifiques ahí mismo. El nombre completo de un dominio queda fijado al añadirlo, así que **Editar** solo cambia su certificado. Para usar otra dirección, añádela y elimina la anterior.
 
 ### Configuración de DNS y Comprobar ahora
 
-El cuadro de diálogo **Configuración de DNS** muestra el registro que debes añadir en tu proveedor de DNS, un campo por fila, cada uno con un botón de copiar: **Tipo** `CNAME`, **Nombre** el dominio completo que añadiste, y **Valor** el registro CNAME de paneles de tu instalación. Para un dominio raíz, sin subdominio, el cuadro de diálogo añade una nota: muchos proveedores de DNS no permiten ahí un registro CNAME, así que usa en su lugar el registro ALIAS, ANAME o de aplanamiento de CNAME de tu proveedor, con el mismo valor.
+El cuadro de diálogo **Configuración de DNS** muestra cada registro que debes añadir en tu proveedor de DNS, un campo por fila, cada uno con un botón de copiar: **Tipo** `CNAME`, **Nombre** el dominio completo que añadiste, y **Valor** el registro CNAME de paneles de tu instalación, después del registro TXT del dominio mientras el proyecto no lo haya verificado. Para un dominio raíz, sin subdominio, el cuadro de diálogo añade una nota: muchos proveedores de DNS no permiten ahí un registro CNAME, así que usa en su lugar el registro ALIAS, ANAME o de aplanamiento de CNAME de tu proveedor, con el mismo valor.
 
 OneUptime comprueba cada dominio sin verificar cada 15 minutos, y cuando la comprobación encuentra el registro, solicita el certificado gratuito de Let's Encrypt del dominio en esa misma comprobación, vuelvas o no. Para comprobarlo en el momento, haz clic en **Comprobar ahora**:
 
-- **El registro aún no se encuentra.** El cuadro de diálogo sigue abierto e indica qué registro buscó. Un registro DNS nuevo puede tardar un rato en aparecer. Vuelve a hacer clic en **Comprobar ahora** más tarde, o deja que lo haga la comprobación de cada 15 minutos.
+- **El registro aún no se encuentra.** El cuadro de diálogo sigue abierto y, debajo de cada registro, indica lo que OneUptime buscó y lo que obtuvo: nada, otro valor, o una dirección donde se esperaba un registro CNAME. Un registro DNS nuevo puede tardar un rato en aparecer. Vuelve a hacer clic en **Comprobar ahora** más tarde, o deja que lo haga la comprobación de cada 15 minutos.
 - **El registro se encuentra.** El cuadro de diálogo dice "Tu registro CNAME está verificado." y qué pasa después con el certificado. El certificado gratuito se solicita en ese momento, y normalmente está activo en menos de 15 minutos.
 
 Hasta que un dominio está verificado y su certificado está en su sitio, su fila tiene una acción **Configuración de DNS** que abre el mismo cuadro de diálogo. En un dominio verificado cuya solicitud de certificado sigue fallando, o cuyo certificado ha caducado, **Comprobar ahora** vuelve a solicitarlo desde ahí y muestra por qué falló la última solicitud. Solicita como máximo una vez por dominio cada 15 minutos; entre medias, OneUptime sigue reintentándolo por su cuenta, esperando un poco más después de cada fallo consecutivo. La renovación es automática, mucho antes de que caduque el certificado, y una comprobación de DNS fallida nunca quita un certificado que sigue siendo válido.
@@ -132,7 +148,7 @@ Si una solicitud falla, las causas habituales son un registro CAA en tu dominio 
 
 ### Tu propio certificado, y volver a emitirlo
 
-Para usar en su lugar tu propio certificado, abre **Más campos** al añadir el dominio, activa **Subir certificado personalizado** y pega el **Certificado** y su **Clave privada del certificado**. OneUptime lo sirve en menos de 15 minutos en lugar de solicitar un certificado de Let's Encrypt, y sustituye cualquier certificado de Let's Encrypt que tuviera antes el dominio. Renovar un certificado subido es cosa tuya: edita el dominio y pega el nuevo. Si el dominio tenía antes un certificado gratuito, OneUptime sigue renovándolo mientras se usa el tuyo, así que volver atrás es inmediato.
+Para usar en su lugar tu propio certificado, abre **Más campos** al añadir el dominio, activa **Subir certificado personalizado** y pega el **Certificado** y su **Clave privada del certificado**. OneUptime lo sirve en menos de 15 minutos en lugar de solicitar un certificado de Let's Encrypt, y sustituye cualquier certificado de Let's Encrypt que tuviera antes el dominio. Renovar un certificado subido es cosa tuya: edita el dominio y pega el nuevo. La clave se guarda cifrada y no se vuelve a mostrar. En un dominio que sirve tu propio certificado, **Clave privada del certificado** aparece vacía en el diálogo **Editar**: déjala en blanco para conservar la clave guardada, que es todo lo que necesita un certificado renovado con la misma clave, o pega una clave nueva. En un dominio con el certificado gratuito, activar **Subir certificado personalizado** pide la clave. Un certificado y una clave que no se corresponden se rechazan, con el motivo bajo el campo que falla. Si el dominio tenía antes un certificado gratuito, OneUptime sigue renovándolo mientras se usa el tuyo, así que volver atrás es inmediato.
 
 Una vez que se ha solicitado un certificado gratuito para un dominio, la fila muestra **Volver a emitir SSL**, que pide a Let's Encrypt un certificado totalmente nuevo cuando quieres uno antes de la renovación automática. Cada dominio puede volver a emitirse una vez cada 24 horas.
 
@@ -140,9 +156,9 @@ En una instalación autoalojada, los dominios personalizados de los paneles se a
 
 ### Quién puede comprobar y volver a emitir
 
-**Comprobar ahora**, la solicitud del certificado de un dominio y **Volver a emitir SSL** cambian el dominio, así que necesitan permiso para editarlo: **Edit Dashboard Domain**, o un rol que lo incluya (Project Owner, Project Admin, Project Member, Settings Admin o Settings Member).
+**Comprobar ahora**, la solicitud del certificado de un dominio y **Volver a emitir SSL** cambian el dominio, así que necesitan permiso para editarlo: **Edit Dashboard Domain**, o un rol que lo incluya (Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de ajustes o Miembro de ajustes).
 
-Quien solo puede leer el dominio, como un Viewer o un Settings Viewer, sigue viendo la columna **Estado** y el registro que hay que añadir en **Configuración de DNS**. Para esa persona, **Comprobar ahora** y **Volver a emitir SSL** están bloqueados, e indican qué permiso necesitan. OneUptime sigue comprobando cada dominio y solicitando su certificado por su cuenta en cualquier caso.
+Quien solo puede leer el dominio, como un Visor o un Visor de ajustes, sigue viendo la columna **Estado** y el registro que hay que añadir en **Configuración de DNS**. Para esa persona, **Comprobar ahora** y **Volver a emitir SSL** están bloqueados, e indican qué permiso necesitan. OneUptime sigue comprobando cada dominio y solicitando su certificado por su cuenta en cualquier caso.
 
 Lo mismo vale para las claves de API. Una clave que solo puede leer los dominios de paneles no puede llamar a `verify-cname`, `order-ssl` ni `reissue-ssl` en `/dashboard-domain`. Dale **Read Dashboard Domain** y **Edit Dashboard Domain** si lo necesita.
 
@@ -200,7 +216,7 @@ Para dar a un panel incrustado el aspecto de tu sitio, añade `?theme=light` o `
 
 ## Enviar un enlace
 
-El enlace público abre el panel con sus valores predeterminados guardados. Para enviar un enlace que se abra en un valor concreto, añádele la variable como `?var-<name>=<value>`, igual que hace la barra de direcciones cuando un visitante elige un valor; los distintos valores se separan con comas. Para que se abra con un intervalo de tiempo o una actualización automática propios, añade del mismo modo `range` y `refresh`: `?range=1d&refresh=1m` se abre en el último día, actualizándose cada minuto, como lo haría una pantalla mural. `range` admite `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` o `3mo`, y `refresh` admite `off`, `5s`, `10s`, `30s`, `1m`, `5m` o `15m`. Prevalecen sobre los valores predeterminados del panel y las elecciones del visitante, que aun así puede cambiarlos. Para abrir el panel con un tema, añade `theme=light`, `theme=dark` o `theme=system`, como describe [Incrustar](#incrustar).
+El enlace público abre el panel con sus valores predeterminados guardados. Para enviar un enlace que se abra en un valor concreto, añádele la variable como `?var-<name>=<value>`, igual que hace la barra de direcciones cuando un visitante elige un valor; los distintos valores se separan con comas. Para que se abra con un intervalo de tiempo o una actualización automática propios, añade del mismo modo `range` y `refresh`: `?range=1d&refresh=1m` se abre en el último día, actualizándose cada minuto, como lo haría una pantalla mural. `range` admite `5m`, `15m`, `30m`, `1h`, `2h`, `3h`, `1d`, `2d`, `7d`, `14d`, `1mo` o `3mo`, y `refresh` admite `off`, `5s`, `10s`, `30s`, `1m`, `5m` o `15m`. Prevalecen sobre los valores predeterminados del panel y las elecciones del visitante, que aun así puede cambiarlos. Para abrir el panel con un tema, añade `theme=light`, `theme=dark` o `theme=system`, como describe [Incrustar](#incrustar). Para abrirlo en un widget, añade `widget=` con el identificador del widget, su `componentId` en el JSON del panel: el panel se desplaza hasta ese widget y lo resalta con un contorno un momento, por su enlace público igual que dentro de OneUptime. Un widget que el panel ya no tiene lo abre arriba, y lo dice. Los enlaces que OneUptime crea a un widget, como en un aviso que nombra lo que lee una métrica, ya lo llevan.
 
 ## Próximos pasos
 

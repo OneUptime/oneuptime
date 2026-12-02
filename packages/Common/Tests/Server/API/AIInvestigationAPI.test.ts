@@ -42,11 +42,15 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import Response from "../../../Server/Utils/Response";
+import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
+import { OPEN_CODE_FIX_PULL_REQUEST_ACTION } from "../../../Server/Utils/AutoRemediation/RemediationApproval";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import AIRun from "../../../Models/DatabaseModels/AIRun";
 import AIRunEvent from "../../../Models/DatabaseModels/AIRunEvent";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { AIChatCitationTargetType } from "../../../Types/AI/AIChatTypes";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
 import AIRunHumanVerdict from "../../../Types/AI/AIRunHumanVerdict";
@@ -264,7 +268,13 @@ async function callIncidentRoute(data?: {
   jest
     .spyOn(PostedRootCause, "getForInvestigation")
     .mockResolvedValue(data?.analysisMarkdown ?? null);
-  jest.spyOn(AIRunEventService, "findBy").mockResolvedValue(data?.events || []);
+  /*
+   * The route reads a run's newest events first, so a long run shows its
+   * latest steps and how it ended (issue #6437): the read answers so.
+   */
+  jest
+    .spyOn(AIRunEventService, "findBy")
+    .mockResolvedValue([...(data?.events || [])].reverse());
 
   const req: ExpressRequest = requestFor({
     incidentId: INCIDENT_ID.toString(),
@@ -316,6 +326,8 @@ describe("AIInvestigationAPI latest-investigation payload", () => {
       run: null,
       notInvestigatedReason: reason,
       events: [],
+      // No run, so no steps were left out (issue #6489).
+      hasEarlierEvents: false,
       analysisMarkdown: null,
       analysisTldr: null,
       isAnalysisPending: false,
@@ -324,8 +336,42 @@ describe("AIInvestigationAPI latest-investigation payload", () => {
       clusterAccess: [],
       // Nothing waits (issue #5074): the reason stands.
       waitingInvestigation: null,
+      // No run, so nothing to try again (issue #6438).
+      mayTryAgain: false,
     });
     expect(PostedRootCause.getForInvestigation).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The Dashboard words the reason in its reader's language from its code
+   * and these facts (#6656); the English sentences stay for API readers.
+   */
+  it("sends the facts a reason was worded from beside its English", async () => {
+    const reason: InvestigationNotStartedReason =
+      InvestigationEligibility.reason(
+        "severity_below_threshold",
+        { projectId: PROJECT_ID, incidentId: INCIDENT_ID },
+        undefined,
+        { severityName: "Minor", minimumSeverityName: "Critical" },
+      );
+    jest
+      .spyOn(InvestigationEligibility, "getNotStartedReason")
+      .mockResolvedValue(reason);
+    await callIncidentRoute();
+
+    const sent: InvestigationNotStartedReason = (
+      sentPayload() as unknown as {
+        notInvestigatedReason: InvestigationNotStartedReason;
+      }
+    ).notInvestigatedReason;
+
+    expect(sent.facts).toEqual({
+      severityName: "Minor",
+      minimumSeverityName: "Critical",
+    });
+    expect(sent.code).toBe("severity_below_threshold");
+    expect(sent.description).toContain("Minor");
+    expect(sent.description).toContain("Critical");
   });
 
   it.each([
@@ -883,6 +929,77 @@ describe("AIInvestigationAPI latest-investigation evidence and references", () =
     );
   });
 
+  it("reads the newest events, and sends them in the order they happened", async () => {
+    await callIncidentRoute({
+      run: completedRun(),
+      events: trailEvents(),
+      analysisMarkdown: REPORT,
+    });
+
+    expect(AIRunEventService.findBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sort: { sequence: SortOrder.Descending },
+      }),
+    );
+    expect(
+      (sentPayload()["events"] as Array<JSONObject>).map(
+        (event: JSONObject): unknown => {
+          return event["eventType"];
+        },
+      ),
+    ).toEqual([
+      AIRunEventType.RunStarted,
+      AIRunEventType.ToolCallStarted,
+      AIRunEventType.ToolCallCompleted,
+      AIRunEventType.RunCompleted,
+    ]);
+  });
+
+  /*
+   * Issue #6489: a run with more events than the panel reads keeps its
+   * newest (issue #6437), and says its first ones were left out - one row
+   * past the cap is read, and dropped - so the panel can say so.
+   */
+  function manyEvents(count: number): Array<AIRunEvent> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      const item: AIRunEvent = new AIRunEvent(ObjectID.generate());
+      item.sequence = index;
+      item.eventType = AIRunEventType.ToolCallStarted;
+      item.toolName = "search_logs";
+      return item;
+    });
+  }
+
+  it("a run with 501 events sends its newest 500, in order, and says earlier ones were left out", async () => {
+    await callIncidentRoute({ run: completedRun(), events: manyEvents(501) });
+
+    expect(AIRunEventService.findBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sort: { sequence: SortOrder.Descending },
+        limit: 501,
+      }),
+    );
+    const sent: Array<JSONObject> = sentPayload()[
+      "events"
+    ] as Array<JSONObject>;
+    expect(sent).toHaveLength(500);
+    // The oldest, sequence 0, is the one left out.
+    expect(sent[0]!["sequence"]).toBe(1);
+    expect(sent[499]!["sequence"]).toBe(500);
+    expect(sentPayload()["hasEarlierEvents"]).toBe(true);
+  });
+
+  it("a run with exactly 500 events sends all of them, and none were left out", async () => {
+    await callIncidentRoute({ run: completedRun(), events: manyEvents(500) });
+
+    const sent: Array<JSONObject> = sentPayload()[
+      "events"
+    ] as Array<JSONObject>;
+    expect(sent).toHaveLength(500);
+    expect(sent[0]!["sequence"]).toBe(0);
+    expect(sentPayload()["hasEarlierEvents"]).toBe(false);
+  });
+
   it("selects citation ids and tool arguments to build evidence", async () => {
     await callIncidentRoute({
       run: completedRun(),
@@ -1281,7 +1398,10 @@ describe("AIInvestigationAPI latest-investigation tenant pinning", () => {
         "clusterAccess",
         "events",
         "evidence",
+        // Whether the run's first steps were left out (issue #6489).
+        "hasEarlierEvents",
         "isAnalysisPending",
+        "mayTryAgain",
         "notInvestigatedReason",
         "references",
         "run",
@@ -1945,6 +2065,11 @@ describe("AIInvestigationAPI run-scoped actions", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    /*
+     * The incidents and alerts here are not private, or the person reaches
+     * them; the refusal is asked of its own below.
+     */
+    jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(true);
     jest
       .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
       .mockResolvedValue(props);
@@ -2044,8 +2169,171 @@ describe("AIInvestigationAPI run-scoped actions", () => {
       alertId: ALERT_ID,
       investigationRunId,
       userId: USER_ID,
+      // Whose repositories the fix may use: the caller's own, in this project.
+      props: { ...props, isMultiTenantRequest: false },
+      repositoryId: undefined,
     });
     expect(sentPayload()).toEqual({ aiRunId: fixRunId.toString() });
+  });
+
+  it("hands the trigger the repository the person picked, read before the record", async () => {
+    const repositoryId: ObjectID = ObjectID.generate();
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+
+    await mockRouter
+      .match("post", "/ai-investigation/create-fix-task")
+      .handlerFunction(
+        requestFor({
+          subjectType: "incident",
+          subjectId: INCIDENT_ID.toString(),
+          aiRunId: investigationRunId.toString(),
+          repositoryId: repositoryId.toString(),
+        }),
+        response(),
+        next as unknown as NextFunction,
+      );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(
+      (
+        (
+          FixFromIncidentTaskTrigger.createFixTaskFromInvestigation as unknown as jest.Mock
+        ).mock.calls[0]![0] as { repositoryId?: ObjectID }
+      ).repositoryId?.toString(),
+    ).toBe(repositoryId.toString());
+  });
+
+  it.each([
+    ["a name", "billing-api"],
+    ["a number", 7],
+    ["an id that is no uuid", "repo-1"],
+  ])(
+    "refuses a pick that is %s before the record is read, and starts nothing",
+    async (_label: string, repositoryId: string | number) => {
+      const next: ReturnType<typeof jest.fn> = jest.fn();
+
+      await mockRouter
+        .match("post", "/ai-investigation/create-fix-task")
+        .handlerFunction(
+          requestFor({
+            subjectType: "incident",
+            subjectId: INCIDENT_ID.toString(),
+            aiRunId: investigationRunId.toString(),
+            repositoryId,
+          }),
+          response(),
+          next as unknown as NextFunction,
+        );
+
+      expect(next).toHaveBeenCalledWith(expect.any(BadDataException));
+      expect((next.mock.calls[0]![0] as Error).message).toBe(
+        "repositoryId must be a repository's ID.",
+      );
+      expect(IncidentService.findOneById).not.toHaveBeenCalled();
+      expect(
+        FixFromIncidentTaskTrigger.createFixTaskFromInvestigation,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a record of another project the person reads across projects, and starts nothing", async () => {
+    const incident: Incident = new Incident(INCIDENT_ID);
+    incident.projectId = ObjectID.generate();
+    jest.spyOn(IncidentService, "findOneById").mockResolvedValue(incident);
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+
+    await mockRouter
+      .match("post", "/ai-investigation/create-fix-task")
+      .handlerFunction(
+        requestFor({
+          subjectType: "incident",
+          subjectId: INCIDENT_ID.toString(),
+          aiRunId: investigationRunId.toString(),
+        }),
+        response(),
+        next as unknown as NextFunction,
+      );
+
+    expect(next).toHaveBeenCalledWith(expect.any(NotAuthorizedException));
+    expect(
+      FixFromIncidentTaskTrigger.createFixTaskFromInvestigation,
+    ).not.toHaveBeenCalled();
+  });
+
+  /*
+   * On a private incident or alert, opening its fix pull request takes what
+   * approving one of its fixes takes, through a team that owns it (#9165):
+   * asked of the record the person read, with the action in the refusal.
+   */
+  it.each([
+    ["incident", INCIDENT_ID, "Incident"],
+    ["alert", ALERT_ID, "Alert"],
+  ])(
+    "asks whether the person's permission reaches the %s, before anything starts",
+    async (subjectType: string, subjectId: ObjectID, tableName: string) => {
+      const reaches: SpyInstance<typeof PrivateRecordWriteCheck.reaches> = jest
+        .spyOn(PrivateRecordWriteCheck, "reaches")
+        .mockResolvedValue(true);
+
+      const next: ReturnType<typeof jest.fn> = jest.fn();
+
+      await mockRouter
+        .match("post", "/ai-investigation/create-fix-task")
+        .handlerFunction(
+          requestFor({
+            subjectType,
+            subjectId: subjectId.toString(),
+            aiRunId: investigationRunId.toString(),
+          }),
+          response(),
+          next as unknown as NextFunction,
+        );
+
+      expect(next).not.toHaveBeenCalled();
+
+      const asked: {
+        modelType: { name: string };
+        type: DatabaseRequestType;
+        recordService: { modelType: { new (): { tableName?: string } } };
+        recordId: ObjectID;
+        props: unknown;
+      } = reaches.mock.calls[0]![0] as never;
+
+      // What approving a fix asks: a runbook run about the record.
+      expect(asked.modelType.name).toBe("RunbookExecution");
+      expect(asked.type).toBe(DatabaseRequestType.Create);
+      expect(new asked.recordService.modelType().tableName).toBe(tableName);
+      expect(asked.recordId.toString()).toBe(subjectId.toString());
+      expect(asked.props).toBe(props);
+    },
+  );
+
+  it("refuses a person the private record's owners do not let, saying why, and starts nothing", async () => {
+    jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(false);
+
+    const next: ReturnType<typeof jest.fn> = jest.fn();
+
+    await mockRouter
+      .match("post", "/ai-investigation/create-fix-task")
+      .handlerFunction(
+        requestFor({
+          subjectType: "incident",
+          subjectId: INCIDENT_ID.toString(),
+          aiRunId: investigationRunId.toString(),
+        }),
+        response(),
+        next as unknown as NextFunction,
+      );
+
+    const refusal: unknown = next.mock.calls[0]![0];
+
+    expect(refusal).toBeInstanceOf(NotAuthorizedException);
+    expect((refusal as Error).message).toBe(
+      `You do not have permission to ${OPEN_CODE_FIX_PULL_REQUEST_ACTION}. This incident is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.`,
+    );
+    expect(
+      FixFromIncidentTaskTrigger.createFixTaskFromInvestigation,
+    ).not.toHaveBeenCalled();
   });
 });
 
@@ -2396,7 +2684,7 @@ describe("toPanelClusterAccess gap next steps", () => {
       AI_BALANCE_INSUFFICIENT_NEXT_STEP,
     );
     expect(AI_BALANCE_INSUFFICIENT_NEXT_STEP).toBe(
-      "A project owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.",
+      "A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.",
     );
     expect(AI_BALANCE_INSUFFICIENT_NEXT_STEP).not.toContain("Runner");
     expect(AI_BALANCE_INSUFFICIENT_NEXT_STEP).not.toContain("credential");

@@ -59,7 +59,16 @@ import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingSe
 import ProjectService from "Common/Server/Services/ProjectService";
 import CloudStreamActivity from "Common/Server/Utils/CloudConnection/CloudStreamActivity";
 import CloudStreamAuthenticator from "Common/Server/Utils/CloudConnection/CloudStreamAuthentication";
+import CloudStreamKeyedConnections from "Common/Server/Utils/CloudConnection/CloudStreamKeyedConnections";
 import CloudStreamKeys from "Common/Server/Utils/CloudConnection/CloudStreamKeys";
+import CloudStreamReadings, {
+  REDIS_STREAM_READINGS_STORE,
+  getStreamedReadingsPeriodKey,
+} from "Common/Server/Utils/CloudConnection/CloudStreamReadings";
+import {
+  MemoryStreamReadingsStore,
+  createMemoryStreamReadingsStore,
+} from "Common/Tests/Helpers/MemoryStreamReadingsStore";
 import {
   createExpressApp,
   ExpressApplication,
@@ -213,6 +222,9 @@ function connectionRow(data: {
 }
 
 let rows: Map<string, CloudConnection>;
+// Reads of one connection, and of every connection that holds a stream key.
+let connectionReads: number;
+let keyedReads: number;
 
 function nextRequestId(): string {
   requestCounter++;
@@ -227,6 +239,7 @@ async function deliver(data: {
   sourceArn?: string;
   gzip?: boolean;
   chunked?: boolean;
+  headers?: Record<string, string>;
 }): Promise<FirehoseReply> {
   const requestId: string = data.requestId || nextRequestId();
 
@@ -239,6 +252,7 @@ async function deliver(data: {
     body: firehoseEnvelope({ requestId, records: data.records }),
     gzip: data.gzip,
     chunked: data.chunked,
+    headers: data.headers,
   });
 }
 
@@ -345,6 +359,8 @@ beforeEach(() => {
   ledger = new Map();
 
   rows = new Map();
+  connectionReads = 0;
+  keyedReads = 0;
   rows.set(
     CONNECTION_A.toString(),
     connectionRow({
@@ -369,12 +385,29 @@ beforeEach(() => {
   CloudStreamActivity.reset();
   // What earlier tests' deliveries carried never decides this one's.
   STREAMED_SERIES_MEMORY.clear();
+  // What deliveries keep for the read, held here rather than in Redis.
+  CloudStreamReadings.store = createMemoryStreamReadingsStore();
 
   jest
     .spyOn(CloudConnectionService, "findOneById")
     .mockImplementation((async (data: { id: ObjectID }) => {
+      connectionReads++;
       return rows.get(data.id.toString()) || null;
     }) as never);
+  // Every connection that holds a stream key: the rows with hashes.
+  CloudStreamKeyedConnections.reset();
+  jest
+    .spyOn(CloudStreamKeyedConnections, "readIds")
+    .mockImplementation(async (): Promise<Array<string>> => {
+      keyedReads++;
+      return Array.from(rows.values())
+        .filter((connection: CloudConnection): boolean => {
+          return Boolean(connection.streamKeyHashes);
+        })
+        .map((connection: CloudConnection): string => {
+          return connection.id!.toString();
+        });
+    });
   jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
   jest
     .spyOn(PayAsYouGoBillingService, "requirePayAsYouGo")
@@ -457,6 +490,7 @@ afterEach(() => {
   jest.restoreAllMocks();
   (MetricsQueueService.addMetricIngestJob as jest.Mock).mockReset();
   (LogsQueueService.addLogIngestJob as jest.Mock).mockReset();
+  CloudStreamReadings.store = REDIS_STREAM_READINGS_STORE;
 });
 
 async function settle(): Promise<void> {
@@ -704,7 +738,7 @@ describe("a metric stream in JSON", () => {
         jsonMetricRecord([
           jsonMetricUpdate({
             namespace: "AWS/EC2",
-            metricName: "CPUCreditBalance",
+            metricName: "MetadataNoToken",
             dimensions: { InstanceId: "i-0abc123def" },
             unit: "Count",
             value: { max: 80, min: 76, sum: 390, count: 5, p99: 79.5 },
@@ -951,6 +985,404 @@ describe("the key metrics, as the connection's read writes them", () => {
         })
         .sort(),
     ).toEqual([20, 40]);
+  });
+});
+
+/*
+ * A key metric added since streams began (AwsKeyMetric.streamedSince 2):
+ * a stack that says no template was made before it, so the connection's
+ * read writes it as if the account did not stream, and a stream of every
+ * metric that brings it leaves it to the read - one series, of one shape.
+ */
+describe("a key metric the read writes, in a stream of every metric", () => {
+  test("is left to the read: the delivery queues the rest and none of it", async () => {
+    const reply: FirehoseReply = await deliver({
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            openTelemetryMetric({
+              namespace: "AWS/EC2",
+              metricName: "CPUCreditBalance",
+              dimensions: { InstanceId: "i-0abc123def" },
+              unit: "1",
+              count: 5,
+              sum: 390,
+              min: 76,
+              max: 80,
+            }),
+            openTelemetryMetric({
+              namespace: "AWS/EC2",
+              metricName: "CPUUtilization",
+              dimensions: { InstanceId: "i-0abc123def" },
+              count: 1,
+              sum: 12.5,
+              min: 12.5,
+              max: 12.5,
+            }),
+          ]),
+        ]),
+      ],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+
+    const points: Map<string, Array<JSONObject>> = queuedPoints();
+
+    expect(points.has("amazonaws.com/AWS/EC2/CPUCreditBalance")).toBe(false);
+    expect(points.get("amazonaws.com/AWS/EC2/CPUUtilization")).toHaveLength(1);
+  });
+});
+
+/*
+ * #9564: the template's metrics Firehose stream says, with every delivery,
+ * the template its stack was made from (Firehose's common attributes). A
+ * stack of template 2 carries every key metric read every five minutes:
+ * the stream writes the newer ones too, in the read's shape, and the
+ * connection keeps what the stack carries, which the reads leave to it.
+ */
+describe("a delivery from a stack of template 2", () => {
+  const TEMPLATE_2: Record<string, string> = {
+    "X-Amz-Firehose-Common-Attributes": JSON.stringify({
+      commonAttributes: {
+        "oneuptime-stream-template": "2",
+        "oneuptime-stream-metrics": "key",
+      },
+    }),
+  };
+
+  test("has its newer key metrics written as the read's gauge, and its stack kept on the connection", async () => {
+    const reply: FirehoseReply = await deliver({
+      headers: TEMPLATE_2,
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            openTelemetryMetric({
+              namespace: "AWS/EC2",
+              metricName: "CPUCreditBalance",
+              dimensions: { InstanceId: "i-0abc123def" },
+              unit: "1",
+              count: 5,
+              sum: 390,
+              min: 76,
+              max: 80,
+            }),
+          ]),
+        ]),
+      ],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+
+    const points: Map<string, Array<JSONObject>> = queuedPoints();
+    const credits: Array<JSONObject> | undefined = points.get(
+      "amazonaws.com/AWS/EC2/CPUCreditBalance",
+    );
+
+    expect(credits).toHaveLength(1);
+    // The read's statistic, the Average: 390 over 5.
+    expect(credits![0]!["asDouble"]).toBe(78);
+
+    await settle();
+
+    const summary: CloudStreamSummary | undefined = summaries.get(
+      CONNECTION_A.toString(),
+    );
+
+    expect(summary?.metricSources[0]).toMatchObject({
+      namespaces: ["AWS/EC2"],
+      templateVersion: 2,
+      everyMetric: false,
+    });
+  });
+
+  test("a stack that says no template is kept as one of template 1", async () => {
+    await deliver({
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+    await settle();
+
+    expect(
+      summaries.get(CONNECTION_A.toString())?.metricSources[0],
+    ).toMatchObject({ templateVersion: 1, everyMetric: false });
+  });
+});
+
+/*
+ * #9690: a delivery keeps, for its connection's read, each minute of a
+ * metric its resources' health and headlines read (CloudStreamReadings),
+ * so the read judges them from the stream rather than read them again.
+ */
+describe("what a delivery keeps for its connection's read", () => {
+  let store: MemoryStreamReadingsStore;
+
+  beforeEach(() => {
+    store = createMemoryStreamReadingsStore();
+    CloudStreamReadings.store = store;
+  });
+
+  test("its instance's CPU, which the read takes as its five-minute reading, its account and Region fresh", async () => {
+    const reply: FirehoseReply = await deliver({
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+
+    // 09:59 is the last minute of 09:55 to 10:00, which has settled by 10:06.
+    const loaded: Awaited<ReturnType<typeof CloudStreamReadings.load>> =
+      await CloudStreamReadings.load({
+        connectionId: CONNECTION_A.toString(),
+        now: new Date(MINUTE_START_MS + 7 * 60 * 1000),
+      });
+
+    expect(Array.from(loaded.freshSources)).toEqual([
+      `${ACCOUNT_ID}|${REGION}`.toLowerCase(),
+    ]);
+    expect(Array.from(loaded.readings.values())).toEqual([
+      {
+        provider: CloudProvider.AWS,
+        resourceType: "AWS::EC2::Instance",
+        readings: {
+          "aws/ec2/cpuutilization": {
+            value: 12.5,
+            time: new Date(MINUTE_START_MS - 4 * 60 * 1000).toISOString(),
+          },
+        },
+      },
+    ]);
+  });
+
+  test("nothing of a delivery Firehose must send again; sent again and taken, its minute counted once", async () => {
+    const requestId: string = nextRequestId();
+    queueFails = true;
+
+    await deliver({
+      requestId,
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expect(store.hashes.size).toBe(0);
+
+    queueFails = false;
+
+    for (let attempt: number = 0; attempt < 2; attempt++) {
+      expectFirehoseAnswer(
+        await deliver({
+          requestId,
+          records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+        }),
+        { status: 200, requestId },
+      );
+    }
+
+    const period: Record<string, string> | undefined = store.hashes.get(
+      getStreamedReadingsPeriodKey(
+        CONNECTION_A.toString(),
+        MINUTE_START_MS - 4 * 60 * 1000,
+      ),
+    );
+
+    expect(Object.values(period || {})).toEqual(["00001,1,12.5,12.5,12.5"]);
+  });
+});
+
+describe("Every metric: a resource's chart without a group-by", () => {
+  const FUNCTION: Record<string, string> = { FunctionName: "checkout" };
+  const ALIAS: Record<string, string> = {
+    FunctionName: "checkout",
+    Resource: "checkout:live",
+  };
+  const VERSION: Record<string, string> = {
+    FunctionName: "checkout",
+    Resource: "checkout:live",
+    ExecutedVersion: "7",
+  };
+
+  function lambda(
+    metricName: string,
+    dimensions: Record<string, string>,
+    sum: number,
+  ): JSONObject {
+    return openTelemetryMetric({
+      namespace: "AWS/Lambda",
+      metricName,
+      dimensions,
+      unit: "1",
+      count: 1,
+      sum,
+      min: sum,
+      max: sum,
+    });
+  }
+
+  // The filter the function's Metrics page charts it by (CloudMonitoredResourceScope).
+  function functionFilter(): Record<string, string> {
+    const resource: CloudMonitoredResource | null =
+      resolveCloudMonitoredResource({
+        metricName: "amazonaws.com/AWS/Lambda/Invocations",
+        attributes: {
+          Namespace: "AWS/Lambda",
+          "Dimensions.FunctionName": "checkout",
+          "resource.cloud.account.id": ACCOUNT_ID,
+          "resource.cloud.region": REGION,
+        },
+      });
+
+    expect(resource?.resourceType).toBe("AWS::Lambda::Function");
+
+    return resource!.telemetryAttributes;
+  }
+
+  // What a chart of the resource sums with no group-by: every queued point its filter matches.
+  function chartOf(
+    filter: Record<string, string>,
+    metricName: string,
+  ): { total: number; series: number } {
+    let total: number = 0;
+    let series: number = 0;
+
+    for (const job of metricJobs) {
+      for (const resource of job.body["resourceMetrics"] as Array<JSONObject>) {
+        const resourceAttributes: Record<string, unknown> =
+          TelemetryUtil.getAttributes({
+            prefixKeysWithString: "resource",
+            items: (resource["resource"] as JSONObject)[
+              "attributes"
+            ] as JSONArray,
+          });
+
+        for (const scope of resource["scopeMetrics"] as Array<JSONObject>) {
+          for (const metric of scope["metrics"] as Array<JSONObject>) {
+            if (metric["name"] !== metricName) {
+              continue;
+            }
+
+            const points: Array<JSONObject> = ((
+              (metric["gauge"] || metric["summary"]) as JSONObject
+            )["dataPoints"] || []) as Array<JSONObject>;
+
+            for (const point of points) {
+              const stored: Record<string, unknown> = {
+                ...resourceAttributes,
+                ...TelemetryUtil.getAttributes({
+                  prefixKeysWithString: "",
+                  items: point["attributes"] as JSONArray,
+                }),
+              };
+              const isMatched: boolean = Object.entries(filter).every(
+                ([key, value]: [string, string]): boolean => {
+                  return stored[key] === value;
+                },
+              );
+
+              if (isMatched) {
+                total += (point["asDouble"] ?? point["sum"]) as number;
+                series++;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return { total, series };
+  }
+
+  test("is the resource's own series once - never its aggregate and its splits summed - for a key metric and for any other", async () => {
+    const reply: FirehoseReply = await deliver({
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            // A key metric: the read writes the function's own 120.
+            lambda("Invocations", FUNCTION, 120),
+            lambda("Invocations", ALIAS, 100),
+            lambda("Invocations", VERSION, 100),
+            // Not a key one (Every metric): CloudWatch says the function ran 8 at once.
+            lambda("ProvisionedConcurrentExecutions", ALIAS, 6),
+            lambda("ProvisionedConcurrentExecutions", FUNCTION, 8),
+            lambda("ProvisionedConcurrentExecutions", VERSION, 6),
+          ]),
+        ]),
+      ],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+
+    const filter: Record<string, string> = functionFilter();
+
+    expect(chartOf(filter, "amazonaws.com/AWS/Lambda/Invocations")).toEqual({
+      total: 120,
+      series: 1,
+    });
+    expect(
+      chartOf(
+        filter,
+        "amazonaws.com/AWS/Lambda/ProvisionedConcurrentExecutions",
+      ),
+    ).toEqual({ total: 8, series: 1 });
+  });
+
+  test("a split that comes in a later delivery than its resource's aggregate is left out, for any metric", async () => {
+    await deliver({
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            lambda("ProvisionedConcurrentExecutions", FUNCTION, 8),
+          ]),
+        ]),
+      ],
+    });
+    await deliver({
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            lambda("ProvisionedConcurrentExecutions", ALIAS, 6),
+            lambda("ProvisionedConcurrentExecutions", VERSION, 6),
+          ]),
+        ]),
+      ],
+    });
+
+    expect(
+      chartOf(
+        functionFilter(),
+        "amazonaws.com/AWS/Lambda/ProvisionedConcurrentExecutions",
+      ),
+    ).toEqual({ total: 8, series: 1 });
+  });
+
+  test("the account's own metrics, in its own namespaces too, are kept whole: no resource's chart reads them", async () => {
+    await deliver({
+      records: [
+        openTelemetryRecord([
+          openTelemetryRequest([
+            openTelemetryMetric({
+              namespace: "Checkout/Orders",
+              metricName: "Placed",
+              dimensions: { Stage: "prod" },
+              unit: "1",
+              count: 3,
+              sum: 42,
+              min: 10,
+              max: 20,
+            }),
+            lambda("ProvisionedConcurrentExecutions", {}, 9),
+          ]),
+        ]),
+      ],
+    });
+
+    const points: Map<string, Array<JSONObject>> = queuedPoints();
+
+    expect(points.get("amazonaws.com/Checkout/Orders/Placed")).toHaveLength(1);
+    expect(
+      points.get("amazonaws.com/AWS/Lambda/ProvisionedConcurrentExecutions"),
+    ).toHaveLength(1);
+    expect(
+      chartOf(
+        functionFilter(),
+        "amazonaws.com/AWS/Lambda/ProvisionedConcurrentExecutions",
+      ),
+    ).toEqual({ total: 0, series: 0 });
   });
 });
 
@@ -1570,6 +2002,146 @@ describe("who a delivery is from", () => {
 
     expect(reply.status).toBe(403);
     expect(metricJobs).toHaveLength(0);
+  });
+});
+
+describe("refused deliveries cost nothing and say nothing", () => {
+  // A connection nobody made, new on every call.
+  let inventedSoFar: number = 0;
+
+  function inventedKey(): string {
+    inventedSoFar++;
+
+    return keyOf(
+      new ObjectID(
+        `99999999-9999-4999-8999-${inventedSoFar.toString(16).padStart(12, "0")}`,
+      ),
+      "c3",
+    );
+  }
+
+  test("a hundred deliveries naming connections nobody made: each refused alike, not one connection read, nothing noted", async () => {
+    const replies: Array<FirehoseReply> = [];
+
+    for (let index: number = 0; index < 100; index++) {
+      replies.push(
+        await deliver({
+          key: inventedKey(),
+          records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+        }),
+      );
+    }
+
+    for (const reply of replies) {
+      expectFirehoseAnswer(reply, { status: 401 });
+      expect(reply.body["errorMessage"]).toBe(replies[0]!.body["errorMessage"]);
+    }
+
+    await settle();
+
+    // One read of the connections that hold a key, and none of a connection.
+    expect(keyedReads).toBe(1);
+    expect(connectionReads).toBe(0);
+    expect(summaries.size).toBe(0);
+    expect(metricJobs).toHaveLength(0);
+
+    // The streams of a real key are taken as before, into the key's project.
+    const reply: FirehoseReply = await deliver({
+      key: KEY_A,
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+    expect(metricJobs).toHaveLength(1);
+    expect(metricJobs[0]!.projectId).toBe(PROJECT_A.toString());
+  });
+
+  test("a wrong key on a connection that streams nothing - never set up, or stopped - is refused, and noted nowhere", async () => {
+    rows.get(CONNECTION_A.toString())!.streamKeyHashes =
+      undefined as unknown as JSONObject;
+
+    const reply: FirehoseReply = await deliver({
+      key: keyOf(CONNECTION_A, "ff"),
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expectFirehoseAnswer(reply, { status: 401 });
+
+    await settle();
+
+    expect(summaries.size).toBe(0);
+    expect(connectionReads).toBe(0);
+  });
+
+  test("a wrong key on a connection that holds a key is noted on it, so the person setting the stream up sees why", async () => {
+    const reply: FirehoseReply = await deliver({
+      key: keyOf(CONNECTION_A, "ff"),
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expectFirehoseAnswer(reply, { status: 401 });
+
+    await settle();
+
+    expect(summaries.get(CONNECTION_A.toString())?.lastRefusal?.reason).toBe(
+      CloudStreamRefusalReason.WrongKey,
+    );
+    // The other project's connection hears nothing of it.
+    expect(summaries.has(CONNECTION_B.toString())).toBe(false);
+  });
+
+  test("Stop streaming: the stacks' next delivery is refused at once, without a read, and noted nowhere", async () => {
+    expectFirehoseAnswer(
+      await deliver({
+        key: KEY_A,
+        records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+      }),
+      { status: 200 },
+    );
+    expect(connectionReads).toBe(1);
+
+    jest
+      .spyOn(CloudConnectionService, "updateColumnsByIdWithoutHooks")
+      .mockImplementation((async () => {
+        rows.get(CONNECTION_A.toString())!.streamKeyHashes =
+          undefined as unknown as JSONObject;
+      }) as never);
+    await CloudConnectionService.stopStreaming(CONNECTION_A);
+    await settle();
+    summaries.clear();
+
+    const reply: FirehoseReply = await deliver({
+      key: KEY_A,
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expectFirehoseAnswer(reply, { status: 401 });
+
+    await settle();
+
+    expect(connectionReads).toBe(1);
+    expect(summaries.size).toBe(0);
+    expect(metricJobs).toHaveLength(1);
+  });
+
+  test("the project is the key's alone, among refused deliveries too: B's key keeps writing into B", async () => {
+    for (let index: number = 0; index < 20; index++) {
+      await deliver({
+        key: inventedKey(),
+        records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+      });
+    }
+
+    await deliver({
+      key: KEY_B,
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+
+    expect(
+      metricJobs.map((job: { projectId: string }) => {
+        return job.projectId;
+      }),
+    ).toEqual([PROJECT_B.toString()]);
   });
 });
 

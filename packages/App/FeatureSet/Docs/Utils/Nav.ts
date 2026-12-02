@@ -2,6 +2,13 @@ export interface NavLink {
   // Stable English title — also used as a translation key.
   title: string;
   url: string;
+  /*
+   * A guide: a page written to be followed from its first line to its last
+   * to get one job done (the Quickstart, the Self-Hosting Guide, and the
+   * guides of #6821). Docs search ranks a guide above a reference page for
+   * the same words (Utils/DocsSearch.ts).
+   */
+  isGuide?: boolean | undefined;
 }
 
 export interface NavGroup {
@@ -70,10 +77,19 @@ const DocsNav: NavGroup[] = [
       {
         title: "Quickstart",
         url: "/docs/introduction/quickstart",
+        isGuide: true,
       },
       {
         title: "Core Concepts",
         url: "/docs/introduction/core-concepts",
+      },
+      {
+        title: "Glossary",
+        url: "/docs/introduction/glossary",
+      },
+      {
+        title: "Which One Do I Use?",
+        url: "/docs/introduction/which-one",
       },
       {
         title: "Home Page & Shortcuts",
@@ -82,6 +98,35 @@ const DocsNav: NavGroup[] = [
       {
         title: "Your Account",
         url: "/docs/introduction/your-account",
+      },
+    ],
+  },
+  /*
+   * One page per job people come to OneUptime with (#6821), each followed
+   * from its first line to its last: what you will have, what you need,
+   * the steps (walking the product's guided setup where there is one),
+   * how to check it worked, what can go wrong and what to do next.
+   * Getting Started's "What do you want to do?" opens them, and the
+   * reference pages they replace for a newcomer point to them first.
+   */
+  {
+    title: "Guides",
+    section: "Get Started",
+    links: [
+      {
+        title: "Know When Your Website or API Is Down",
+        url: "/docs/guides/website-down",
+        isGuide: true,
+      },
+      {
+        title: "Get Paged by Phone, SMS or Push",
+        url: "/docs/guides/paging",
+        isGuide: true,
+      },
+      {
+        title: "Publish a Status Page",
+        url: "/docs/guides/status-page",
+        isGuide: true,
       },
     ],
   },
@@ -153,7 +198,7 @@ const DocsNav: NavGroup[] = [
         url: "/docs/monitor/monitor-templates",
       },
       {
-        title: "Monitor Criteria & Statuses",
+        title: "Criteria & Statuses",
         url: "/docs/monitor/criteria-and-statuses",
       },
       {
@@ -312,6 +357,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/monitor/proxmox-monitor",
       },
       {
+        title: "XCP-ng Monitor",
+        url: "/docs/monitor/xcp-ng-monitor",
+      },
+      {
         title: "Docker Swarm Monitor",
         url: "/docs/monitor/docker-swarm-monitor",
       },
@@ -377,12 +426,24 @@ const DocsNav: NavGroup[] = [
         url: "/docs/slo/monitor-rules",
       },
       {
+        title: "Request and Latency SLOs",
+        url: "/docs/slo/request-slos",
+      },
+      {
         title: "Error Budgets",
         url: "/docs/slo/error-budget",
       },
       {
         title: "Burn Rate Alerts and Incidents",
         url: "/docs/slo/burn-rate-alerts",
+      },
+      {
+        title: "Error Budget Policy",
+        url: "/docs/slo/error-budget-policy",
+      },
+      {
+        title: "Release Checks",
+        url: "/docs/slo/release-checks",
       },
       {
         title: "SLO Metrics and Dashboards",
@@ -477,7 +538,7 @@ const DocsNav: NavGroup[] = [
     ],
   },
   {
-    title: "On Call",
+    title: "On-Call",
     section: "Incident Response",
     links: [
       {
@@ -535,12 +596,16 @@ const DocsNav: NavGroup[] = [
         url: "/docs/notifications/notification-methods",
       },
       {
-        title: "Personal On-Call Rules",
+        title: "How to Reach Me",
         url: "/docs/notifications/on-call-rules",
       },
       {
         title: "Notification Settings",
         url: "/docs/notifications/notification-settings",
+      },
+      {
+        title: "Notification Logs",
+        url: "/docs/notifications/notification-logs",
       },
     ],
   },
@@ -650,7 +715,7 @@ const DocsNav: NavGroup[] = [
        * explorers share.
        */
       {
-        title: "Service Catalog",
+        title: "Services",
         url: "/docs/telemetry/services",
       },
       {
@@ -666,7 +731,7 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/metrics-explorer",
       },
       {
-        title: "Exception Tracking",
+        title: "Exceptions",
         url: "/docs/telemetry/exceptions",
       },
       {
@@ -680,6 +745,16 @@ const DocsNav: NavGroup[] = [
       {
         title: "Zooming Into a Time Range",
         url: "/docs/telemetry/charts-and-time-ranges",
+      },
+      // Querying metrics with PromQL, and reading them from Grafana (#6796).
+      {
+        title: "PromQL",
+        url: "/docs/telemetry/promql",
+      },
+      // Querying logs with LogQL, and reading them from Grafana (#7700).
+      {
+        title: "LogQL",
+        url: "/docs/telemetry/logql",
       },
       {
         title: "Deploys and Changes",
@@ -701,13 +776,31 @@ const DocsNav: NavGroup[] = [
         title: "Data Retention",
         url: "/docs/telemetry/data-retention",
       },
+      // How much of it each project and service sends, on every install.
       {
-        title: "Continuous Profiling",
+        title: "Telemetry Usage",
+        url: "/docs/telemetry/usage",
+      },
+      // How much of it each project and ingestion key may send in a day.
+      {
+        title: "Ingestion Budgets",
+        url: "/docs/telemetry/ingestion-budgets",
+      },
+      {
+        title: "Profiles",
         url: "/docs/telemetry/profiles",
       },
       {
         title: "Source Maps",
         url: "/docs/telemetry/source-maps",
+      },
+      /*
+       * The agents and SDKs a team moving from another tool already runs,
+       * sending unchanged (#6797), before the log shippers OneUptime sets up.
+       */
+      {
+        title: "Prometheus, Loki, Splunk, Datadog & Sentry",
+        url: "/docs/telemetry/compatible-endpoints",
       },
       {
         title: "Serilog (.NET)",
@@ -764,6 +857,11 @@ const DocsNav: NavGroup[] = [
         title: "IoT Devices",
         url: "/docs/telemetry/iot-devices",
       },
+      // Kiosks, POS terminals and other Android devices an organization owns.
+      {
+        title: "Android Agent",
+        url: "/docs/telemetry/android-agent",
+      },
       {
         title: "Podman Agent",
         url: "/docs/telemetry/podman-host",
@@ -771,6 +869,14 @@ const DocsNav: NavGroup[] = [
       {
         title: "Proxmox Agent",
         url: "/docs/telemetry/proxmox",
+      },
+      {
+        title: "XCP-ng Agent",
+        url: "/docs/telemetry/xcp-ng",
+      },
+      {
+        title: "XCP-ng Without an Agent",
+        url: "/docs/telemetry/xcp-ng-agentless",
       },
       {
         title: "Ceph Agent",
@@ -879,8 +985,32 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/cloud-costs",
       },
       {
+        title: "Cloud Cost Allocation",
+        url: "/docs/telemetry/cloud-cost-allocation",
+      },
+      {
         title: "Stream CloudWatch Metrics and Logs",
         url: "/docs/telemetry/cloud-streaming",
+      },
+      {
+        title: "Stream Azure Monitor Metrics and Logs",
+        url: "/docs/telemetry/cloud-streaming-azure",
+      },
+      {
+        title: "Stream Google Cloud Logs",
+        url: "/docs/telemetry/cloud-streaming-google-cloud",
+      },
+      {
+        title: "Block Addresses in AWS WAF",
+        url: "/docs/telemetry/cloud-aws-waf-blocklist",
+      },
+      {
+        title: "Block Addresses in Azure WAF",
+        url: "/docs/telemetry/cloud-azure-waf-blocklist",
+      },
+      {
+        title: "Block Addresses in Cloud Armor",
+        url: "/docs/telemetry/cloud-armor-blocklist",
       },
     ],
   },
@@ -947,6 +1077,14 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/security-cases",
       },
       {
+        title: "Automatic Response",
+        url: "/docs/telemetry/security-automatic-response",
+      },
+      {
+        title: "Blocklist Feeds for Firewalls and Proxies",
+        url: "/docs/telemetry/blocklist-feeds",
+      },
+      {
         title: "Entity Risk (Risk-Based Alerting)",
         url: "/docs/telemetry/security-entity-risk",
       },
@@ -1005,6 +1143,10 @@ const DocsNav: NavGroup[] = [
       {
         title: "Data Security Integrations",
         url: "/docs/data-security/integrations",
+      },
+      {
+        title: "OneUptime AI in Data Security",
+        url: "/docs/data-security/ai",
       },
     ],
   },
@@ -1073,8 +1215,16 @@ const DocsNav: NavGroup[] = [
         url: "/docs/rum/mobile-setup",
       },
       {
+        title: "Android Setup",
+        url: "/docs/rum/android-setup",
+      },
+      {
         title: "Core Web Vitals",
         url: "/docs/rum/web-vitals",
+      },
+      {
+        title: "Product Analytics",
+        url: "/docs/rum/product-analytics",
       },
       {
         title: "Managing Applications",
@@ -1117,6 +1267,10 @@ const DocsNav: NavGroup[] = [
       {
         title: "External Data Sources",
         url: "/docs/dashboards/data-sources",
+      },
+      {
+        title: "Import from Grafana and Datadog",
+        url: "/docs/dashboards/import",
       },
       {
         title: "Sharing & Public Dashboards",
@@ -1179,7 +1333,7 @@ const DocsNav: NavGroup[] = [
         url: "/docs/runbooks/variables",
       },
       {
-        title: "Runbook Agents",
+        title: "Runners",
         url: "/docs/runbooks/agents",
       },
       {
@@ -1203,6 +1357,10 @@ const DocsNav: NavGroup[] = [
       {
         title: "What a Submission Creates",
         url: "/docs/forms/on-submit",
+      },
+      {
+        title: "Following Up on a Submission",
+        url: "/docs/forms/follow-ups",
       },
       {
         title: "Sharing & Security",
@@ -1384,6 +1542,18 @@ const DocsNav: NavGroup[] = [
         url: "/docs/integrations/google-workspace",
       },
       {
+        title: "Cloudflare",
+        url: "/docs/integrations/cloudflare",
+      },
+      {
+        title: "CrowdSec",
+        url: "/docs/integrations/crowdsec",
+      },
+      {
+        title: "NeuVector",
+        url: "/docs/integrations/neuvector",
+      },
+      {
         title: "GitHub",
         url: "/docs/integrations/github",
       },
@@ -1504,6 +1674,20 @@ const DocsNav: NavGroup[] = [
     ],
   },
   {
+    title: "Crossplane Provider",
+    section: "Developers",
+    links: [
+      {
+        title: "Crossplane Overview",
+        url: "/docs/crossplane/index",
+      },
+      {
+        title: "Managing Resources",
+        url: "/docs/crossplane/managing-resources",
+      },
+    ],
+  },
+  {
     title: "Users & Permissions",
     section: "Administration",
     links: [
@@ -1586,6 +1770,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/emails/smtp",
       },
       {
+        title: "Email Providers",
+        url: "/docs/emails/email-providers",
+      },
+      {
         title: "Notification Rollup",
         url: "/docs/emails/notification-rollup",
       },
@@ -1630,10 +1818,17 @@ const DocsNav: NavGroup[] = [
     section: "Self-Hosting",
     links: [
       /*
-       * Docker Compose first: /docs/installation opens a category's first
-       * page, and people who type it want to install OneUptime. Running it
-       * from source, to work on it, comes last.
+       * The Self-Hosting Guide first: /docs/installation opens a category's
+       * first page, and people who type it want to install OneUptime. It
+       * goes from an empty server to one that has sent a test email and can
+       * page, and leads to Docker Compose and the chart's docs for detail.
+       * Running OneUptime from source, to work on it, comes last.
        */
+      {
+        title: "Self-Hosting Guide",
+        url: "/docs/installation/self-hosting-guide",
+        isGuide: true,
+      },
       {
         title: "Docker Compose",
         url: "/docs/installation/docker-compose",
@@ -1647,9 +1842,14 @@ const DocsNav: NavGroup[] = [
         title: "Backups",
         url: "/docs/installation/backups",
       },
+      /*
+       * The server's own page for a Kubernetes install: the chart, and how
+       * to back up its data (#9438), which Server Setup opens on Kubernetes.
+       * It links the chart's own docs on Artifact Hub, where this link went.
+       */
       {
         title: "Kubernetes and Helm",
-        url: "https://artifacthub.io/packages/helm/oneuptime/oneuptime",
+        url: "/docs/installation/kubernetes",
       },
       // A cluster with no route to the internet: a release's images and signed chart, carried across.
       {
@@ -1702,6 +1902,11 @@ const DocsNav: NavGroup[] = [
         title: "Custom Notification Channels",
         url: "/docs/self-hosted/custom-notification-channels",
       },
+      // What OneUptime records about the notifications it sends, and the SLOs to set on it.
+      {
+        title: "Notification Delivery Metrics",
+        url: "/docs/self-hosted/notification-delivery-metrics",
+      },
       {
         title: "SendGrid Inbound Email",
         url: "/docs/self-hosted/sendgrid-inbound-email",
@@ -1718,6 +1923,11 @@ const DocsNav: NavGroup[] = [
       {
         title: "Session Length",
         url: "/docs/self-hosted/session-length",
+      },
+      // Where the server sends its people for help, and what it hides (#10864-#10866).
+      {
+        title: "Help and Support",
+        url: "/docs/self-hosted/help-and-support",
       },
       // What the daily update and security advisory check sends, and how to turn it off.
       {

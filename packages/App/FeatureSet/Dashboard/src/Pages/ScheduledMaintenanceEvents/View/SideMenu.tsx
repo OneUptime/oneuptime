@@ -22,8 +22,12 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
     <SideMenu>
       {/*
        * The sections an incident's own menu has, where an event has
-       * pages for them (Overview, Team, Notifications, Notes, Developer,
-       * Advanced), so a page is in the same place on every record.
+       * pages for them (Overview, Notes, Developer, Advanced), so a page is
+       * in the same place on every record. An event has no roles or on-call
+       * executions, so its Owners are in Overview rather than in a Team
+       * section of one entry (#9216); and it has no AI rules or remediation,
+       * so it has no AI Logs and its Notification Logs live in Advanced
+       * rather than in a one-entry Notifications section (#11676).
        */}
       <SideMenuSection title="Overview">
         <SideMenuItem
@@ -71,9 +75,9 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.BookOpen}
         />
-      </SideMenuSection>
-
-      <SideMenuSection title="Team">
+        {/*
+         * Who owns this event. It was a section of its own, "Team" (#9216).
+         */}
         <SideMenuItem
           link={{
             title: "Owners",
@@ -83,32 +87,6 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Team}
-        />
-      </SideMenuSection>
-
-      <SideMenuSection title="Notifications">
-        <SideMenuItem
-          link={{
-            title: "Notification Logs",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[
-                PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS
-              ] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Bell}
-        />
-
-        <SideMenuItem
-          link={{
-            title: "AI Logs",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS] as Route,
-              { modelId: props.modelId },
-            ),
-          }}
-          icon={IconProp.Bolt}
         />
       </SideMenuSection>
 
@@ -169,6 +147,19 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
+            title: "Notification Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Bell}
+        />
+
+        <SideMenuItem
+          link={{
             title: "Audit Logs",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW_AUDIT_LOGS] as Route,
@@ -180,7 +171,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
-            title: "Delete Event",
+            title: "Delete Maintenance Event",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW_DELETE] as Route,
               { modelId: props.modelId },

@@ -45,7 +45,7 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       "Podman",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_AI_AGENT, [
       "Project",
@@ -59,6 +59,12 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       "Podman",
       "View Host",
       "Logs",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS, [
+      "Project",
+      "Podman",
+      "View Host",
+      "Security Events",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_INCIDENTS, [
       "Project",
@@ -76,6 +82,18 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.PODMAN_HOST_VIEW_SCHEDULED_MAINTENANCE,
       ["Project", "Podman", "View Host", "Scheduled Maintenance"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_DATA_SECURITY, [
+      "Project",
+      "Podman",
+      "View Host",
+      "Data Security",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_COMPLIANCE, [
+      "Project",
+      "Podman",
+      "View Host",
+      "Compliance",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_SETTINGS, [
       "Project",
       "Podman",
@@ -127,7 +145,7 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Podman",
       "View Host",
-      "Performance Profiles",
+      "Profiles",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_HOST_VIEW_OWNERS, [
       "Project",
@@ -165,6 +183,12 @@ export function getPodmanBreadcrumbs(path: string): Array<Link> | undefined {
       "Podman",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Podman",
+      "Settings",
+      "Rule Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PODMAN_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

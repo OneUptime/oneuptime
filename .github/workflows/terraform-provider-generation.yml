@@ -7,12 +7,12 @@ concurrency:
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-      - master
-      - develop
-  workflow_dispatch: # Allow manual trigger
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
 
 # Read-only: the job checks out the code, generates from it and uploads the
 # result as an artifact, nothing more.
@@ -24,6 +24,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      # Go's soft memory limit, for every step that compiles the provider. A
+      # guard rail: compiled as one package the provider took the compiler
+      # ~15 GB of the runner's 16 without it, and the job lost its runner;
+      # split into packages, a compile holds under 1 GiB
+      # (Scripts/TerraformProvider/Core/GoCommand.ts).
+      GOMEMLIMIT: 10GiB
     
     steps:
       - name: Checkout code
@@ -35,11 +41,17 @@ jobs:
           node-version: 26
           cache: 'npm'
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-          cache: true
+      # Go and GoReleaser at the versions every release build uses
+      # (.github/actions/setup-release-toolchain), so the provider is
+      # generated, vetted and built twice here as a release builds it
+      # (#11464). No Go cache. setup-go keys it on a go.sum, and the
+      # repository has none at its root: the provider's is generated, after
+      # this step, with the newest modules each time. So the cache restored
+      # nothing and only warned "Dependencies file is not found". A cache that
+      # worked would come to several GB, in the cache space the npm caches
+      # share (crossplane-provider.yml says the same).
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
 
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install
@@ -59,13 +71,21 @@ jobs:
         with:
           working-directory: Scripts/TerraformProvider
 
+      # The unit tests build a provider twice with the generator's
+      # .goreleaser.yml and hold the zips to being the same bytes
+      # (Tests/GoReleaserConfig.test.ts, #11016), with the Go and GoReleaser
+      # the release builds with, set up above.
+
       # Type-checks the generator - Core/, Tests/, GenerateProvider.ts - and
       # all it imports: ../OpenAPI/GenerateSpec.ts and, through the Common/*
       # alias, Common's sources, with Common's own compiler options (its
       # tsconfig.json extends packages/Common's). Nothing else checks that
       # whole program: ts-jest checks the files a test loads, and generation
-      # below compiles only what it runs, under the root's tsconfig. It needs
-      # the three installs above: Common's for Common's imports, Scripts' for
+      # below checks no types, here or in any job that generates the
+      # provider. It runs the generator transpile-only, which keeps ~1 GiB of
+      # Node.js out of the runner's memory while Go compiles the provider
+      # (Tests/Ops/TerraformProviderGeneratorTypeCheck.test.js). It needs the
+      # three installs above: Common's for Common's imports, Scripts' for
       # GenerateSpec's @readme/openapi-parser, the generator's for TypeScript.
       - name: Type-check the generator
         run: cd Scripts/TerraformProvider && npm run compile

@@ -32,7 +32,7 @@ flowchart TB
 
 Åbn **Projektindstillinger → Avanceret → API-nøgler** i OneUptime-dashboardet, og klik på **Opret API-nøgle**. Giv den et **Navn**, såsom `terraform`, og vælg **Projektadministrator** under **Adgang**: Terraform opretter, læser, ændrer og sletter alle slags poster, den administrerer, og **Projektadministrator** må gøre alt det. Til en mere begrænset nøgle vælger du **Vælg tilladelser senere** og tilføjer kun de tilladelser, du har brug for, på nøglens side.
 
-Nøglen udløber om et år. For at vælge en anden dato åbner du **Flere felter**, før du opretter den, eller ændrer datoen senere på nøglens side. Når nøglen er oprettet, åbner dens side: kopiér **API-nøgle** fra kortet **API-nøgledetaljer**.
+Nøglen udløber om et år. For at vælge en anden dato åbner du **Flere felter**, før du opretter den, eller ændrer datoen senere på nøglens side. Når nøglen er oprettet, viser OneUptime den én gang, i dialogen **Kopiér din API-nøgle**: kopiér den, før du trykker på **Færdig**.
 
 ### Gør nøglen tilgængelig for Terraform
 
@@ -158,7 +158,7 @@ output "monitor_id" {
 }
 ```
 
-Monitorens `monitor_steps` siger, hvad den tjekker, og hvad hvert resultat betyder: efter hvert tjek sætter det første kriterium, der passer, dens status. [Monitortrin](/docs/terraform/monitor-steps) forklarer hver del.
+Monitorens `monitor_steps` siger, hvad den tjekker, og hvad hvert resultat betyder: efter hvert tjek sætter det første kriterium, der passer og ændrer status, dens status. [Monitortrin](/docs/terraform/monitor-steps) forklarer hver del.
 
 ### Planlæg og anvend
 
@@ -218,19 +218,19 @@ Provideren fandt ingen API-nøgle. Eksportér `ONEUPTIME_API_KEY` i den shell, d
 :::
 
 :::details Meddelelsen “the OneUptime API returned status 400: Invalid API Key”
-Nøglen er tastet forkert, udløbet eller slettet, eller den hører til en anden OneUptime end den, `oneuptime_url` peger på. Kopiér nøglen igen fra dens side, eller opret en ny.
+Nøglen er tastet forkert, udløbet eller slettet, eller den hører til en anden OneUptime end den, `oneuptime_url` peger på. Tjek den mod, hvordan nøglen ender på dens side, eller nulstil den dér for at få en ny.
 :::
 
 :::details Meddelelsen “the OneUptime API returned status 402: API keys need the Growth plan”
 På OneUptime Cloud virker et projekts API-nøgler kun på abonnementet Growth eller højere. Opgradér projektet under **Projektindstillinger → Fakturering og fakturaer → Fakturering**, så virker den samme nøgle igen.
 :::
 
-:::details Meddelelsen “the OneUptime API returned status 422: You do not have permissions to create Monitor”
+:::details Meddelelsen “the OneUptime API returned status 422: You do not have permission to create monitors”
 Nøglen har ingen tilladelse til den slags post. Giv den **Projektadministrator** på nøglens side, eller den tilladelse, meddelelsen nævner.
 :::
 
 :::details Meddelelsen “No monitor status matches {name = "Offline"}”
-Dit projekts monitorstatusser har andre navne. Brug de navne, du ser under **Overvågninger → Indstillinger → Monitorstatus**, eller slå i stedet statussen op med `is_offline_state = true`.
+Dit projekts monitorstatusser har andre navne. Brug de navne, du ser under **Monitorer → Indstillinger → Monitorstatus**, eller slå i stedet statussen op med `is_offline_state = true`.
 :::
 
 ## Næste skridt

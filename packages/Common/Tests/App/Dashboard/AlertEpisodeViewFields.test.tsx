@@ -158,11 +158,26 @@ import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import UserUtil from "../../../UI/Utils/User";
 import ProjectUtil from "../../../UI/Utils/Project";
+import {
+  EMPTY_VALUE_MARK,
+  EMPTY_VALUE_TEST_ID,
+} from "../../../UI/Components/Detail/EmptyValue";
 import AlertEpisodeOwnerTeam from "../../../Models/DatabaseModels/AlertEpisodeOwnerTeam";
 import AlertEpisodeOwnerUser from "../../../Models/DatabaseModels/AlertEpisodeOwnerUser";
 import Team from "../../../Models/DatabaseModels/Team";
 import { EventStatusFact } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import { getEventStartTileText } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventOverview";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo([
+  "/on-call-page/pass-on/alert-episode/*",
+  "/workspace-channel-link/alert-episode/*",
+]);
 
 const pageProps: PageComponentProps = {
   pageRoute: new Route("/alerts"),
@@ -290,9 +305,11 @@ const renderPage: RenderPageFunction = async (
  * from the label and taking the sibling is what a person reading the row does.
  * The compact style the overview uses keeps exactly that shape.
  */
-type FieldValueFunction = (title: string) => string;
+type FieldValueElementFunction = (title: string) => HTMLElement;
 
-const fieldValue: FieldValueFunction = (title: string): string => {
+const fieldValueElement: FieldValueElementFunction = (
+  title: string,
+): HTMLElement => {
   const label: HTMLElement = screen.getByText(title);
   const labelRoot: Element | null = label.closest("div.space-y-1");
   const container: HTMLElement | null | undefined = labelRoot?.parentElement;
@@ -307,7 +324,33 @@ const fieldValue: FieldValueFunction = (title: string): string => {
     throw new Error(`The field "${title}" rendered no value element`);
   }
 
-  return (value.textContent || "").trim();
+  return value as HTMLElement;
+};
+
+type FieldValueFunction = (title: string) => string;
+
+const fieldValue: FieldValueFunction = (title: string): string => {
+  return (fieldValueElement(title).textContent || "").trim();
+};
+
+/*
+ * A field the episode has no value for. The page draws a bare "-" for it,
+ * and since 3e034e6b7f2 the card draws that as its own empty value: the
+ * dash every empty field is, read out as "Not set" (Detail/EmptyValue).
+ * It is all that field's row says.
+ */
+type ExpectEmptyFieldFunction = (title: string) => void;
+
+const expectEmptyField: ExpectEmptyFieldFunction = (title: string): void => {
+  const empty: HTMLElement = within(fieldValueElement(title)).getByTestId(
+    EMPTY_VALUE_TEST_ID,
+  );
+
+  expect(within(empty).getByText(EMPTY_VALUE_MARK)).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  expect(fieldValue(title)).toEqual((empty.textContent || "").trim());
 };
 
 type PillForFunction = (title: string) => HTMLElement;
@@ -370,8 +413,8 @@ type ExpectNoCrashFunction = () => void;
  *    rather than being rescued by the framework guard.
  */
 const expectNoCrash: ExpectNoCrashFunction = (): void => {
-  expect(screen.queryByText("Something went wrong")).toBeNull();
-  expect(screen.queryByText(/An unexpected error has occurred/)).toBeNull();
+  expect(screen.queryByText("This page stopped working")).toBeNull();
+  expect(screen.queryByText(/Part of this page ran into a problem/)).toBeNull();
 
   const swallowed: Array<unknown> = loggerErrorMock.mock.calls.filter(
     (call: Array<unknown>): boolean => {
@@ -489,7 +532,7 @@ describe("Alert Episode detail page: severity (issue #3374)", () => {
     await renderPage({ state: buildState("Created", new Color("#4b5563")) });
 
     expect(screen.getByText("Episode Severity")).toBeInTheDocument();
-    expect(fieldValue("Episode Severity")).toEqual("-");
+    expectEmptyField("Episode Severity");
     expectNoCrash();
   });
 
@@ -507,7 +550,7 @@ describe("Alert Episode detail page: severity (issue #3374)", () => {
       expect(screen.getByText("Episode Severity")).toBeInTheDocument();
     });
 
-    expect(fieldValue("Episode Severity")).toEqual("-");
+    expectEmptyField("Episode Severity");
     expectNoCrash();
   });
 
@@ -588,7 +631,7 @@ describe("Alert Episode detail page: current state", () => {
     });
 
     expect(screen.getByText("Current State")).toBeInTheDocument();
-    expect(fieldValue("Current State")).toEqual("-");
+    expectEmptyField("Current State");
     expectNoCrash();
   });
 
@@ -630,8 +673,8 @@ describe("Alert Episode detail page: both relations missing", () => {
   test("renders both placeholders when state and severity are absent", async () => {
     await renderPage({});
 
-    expect(fieldValue("Episode Severity")).toEqual("-");
-    expect(fieldValue("Current State")).toEqual("-");
+    expectEmptyField("Episode Severity");
+    expectEmptyField("Current State");
     expect(fieldValue("Episode Number")).toContain("#7");
     expectNoCrash();
   });
@@ -663,7 +706,7 @@ describe("Alert Episode overview: details column", () => {
       "Episode Severity",
       "Alert Count",
       "Grouping Rule",
-      "On-Call Duty Policies",
+      "On-Call Policies",
       "Labels",
     ]);
 
@@ -995,8 +1038,8 @@ describe("Alert Episode overview: loading and layout", () => {
       expect(screen.getByText("Triaged in")).toBeInTheDocument();
     });
 
-    expect(statValue("Triaged in")).toBe("42 minutes");
-    expect(statValue("Fixed in")).toBe("2 hours, 5 minutes");
+    expect(statValue("Triaged in")).toBe("42\u00A0minutes");
+    expect(statValue("Fixed in")).toBe("2\u00A0hours, 5\u00A0minutes");
     expect(statValue("Created")).toBe(getEventStartTileText(startedAt));
     expect(statValue("Alerts")).toBe("3");
   });

@@ -627,13 +627,22 @@ describe("a webhook call to a workflow that is off", () => {
 
   type FakeRouterFunction = () => ExpressRouter;
 
+  /*
+   * The route's own handler: the last one it registers, after the
+   * middleware that reads a text/plain or +json body (WebhookRequestBody,
+   * #7723), which the calls here - JSON, already parsed - pass straight
+   * through.
+   */
   const fakeRouter: FakeRouterFunction = (): ExpressRouter => {
     return {
-      get: (uri: string, handler: Handler): void => {
-        routes[`GET ${uri}`] = handler;
+      get: (uri: string, ...handlers: Array<Handler>): void => {
+        routes[`GET ${uri}`] = handlers[handlers.length - 1] as Handler;
       },
-      post: (uri: string, handler: Handler): void => {
-        routes[`POST ${uri}`] = handler;
+      post: (uri: string, ...handlers: Array<Handler>): void => {
+        routes[`POST ${uri}`] = handlers[handlers.length - 1] as Handler;
+      },
+      options: (uri: string, ...handlers: Array<Handler>): void => {
+        routes[`OPTIONS ${uri}`] = handlers[handlers.length - 1] as Handler;
       },
     } as unknown as ExpressRouter;
   };
@@ -713,13 +722,26 @@ describe("a webhook call to a workflow that is off", () => {
   beforeEach(async () => {
     routes = {};
 
-    // The trigger looks the workflow up by the secret key in the URL.
+    /*
+     * The trigger looks the workflow up by the secret key in the URL: by the
+     * key's lookup hash, as the key is kept encrypted (#9012:
+     * WorkflowService.findOneByPresentedKey).
+     */
     const keyedWorkflow: Workflow = new Workflow();
     keyedWorkflow._id = WORKFLOW_ID.toString();
 
     jest
-      .spyOn(WorkflowService as never, "findOneBy")
-      .mockResolvedValue(keyedWorkflow as never);
+      .spyOn(WorkflowService as never, "findOneByPresentedKey")
+      .mockImplementation((async (findBy: {
+        column: string;
+        presentedKey: string;
+      }): Promise<Workflow | null> => {
+        // The key callWebhook puts in the URL.
+        return findBy.column === "webhookSecretKey" &&
+          findBy.presentedKey === "a-secret-key"
+          ? keyedWorkflow
+          : null;
+      }) as never);
 
     const api: ComponentCodeAPI = new ComponentCodeAPI();
     const props: InitProps = {

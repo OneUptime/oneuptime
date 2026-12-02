@@ -1,8 +1,10 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import DashboardStorageArrayVolumeListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardStorageArrayVolumeListComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -23,20 +25,26 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
-import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import {
   StorageArrayWidgetState,
   VOLUME_LATENCY_COLORS,
   formatIops,
   formatLatencyUsec,
-  formatStorageBytes,
+  formatReadWriteIops,
+  formatReadWriteLatencyUsec,
+  formatUsedOfProvisioned,
   getTotalIops,
   getVolumeLatencyState,
 } from "./StorageArrayWidgetData";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 /*
- * `name` is the datapoint label every per-volume series carries
- * (purefa_volume_performance_*, purefa_volume_space_*) and is stored verbatim
+ * `name` is the datapoint label every per-volume series carries (a
+ * FlashArray volume's performance and space series) and is stored verbatim
  * as StorageArrayResource.externalId, so a dashboard variable bound to `name`
  * narrows this list too. This map must stay byte-identical to
  * STORAGE_ARRAY_VOLUME_ATTRIBUTE_TO_COLUMN in
@@ -51,12 +59,18 @@ export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardStorageArrayVolumeListComponent;
 }
 
+/*
+ * The last column names the storage array a volume is in: "Array (storage
+ * array)", a key of its own (Common/Types/MeaningKeys), which English reads
+ * as "Array". The bare "Array" read as a programming array in six
+ * languages - 配列, Matriz, Tableau, 배열, 数组, Matrise (#7522).
+ */
 const COLUMNS: Array<ResourceListColumn> = [
   { label: "Volume", widthPct: "26%", sortKey: "name" },
   { label: "Used / Provisioned", widthPct: "22%", sortKey: "used" },
   { label: "Latency (R / W)", widthPct: "20%" },
   { label: "IOPS", widthPct: "12%" },
-  { label: "Array", widthPct: "20%", sortKey: "array" },
+  { label: "Array (storage array)", widthPct: "20%", sortKey: "array" },
 ];
 
 /*
@@ -126,26 +140,20 @@ function getVolumeRoute(r: StorageArrayResource): Route | undefined {
 }
 
 function getVolumeDisplayName(r: StorageArrayResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
-function formatUsedOfProvisioned(r: StorageArrayResource): string {
-  return translateTemplate("{{used}} of {{provisioned}}", {
-    used: formatStorageBytes(r.usedBytes),
-    provisioned: formatStorageBytes(r.capacityBytes),
-  });
-}
-
-function formatReadWriteLatency(r: StorageArrayResource): string {
-  return `${formatLatencyUsec(r.readLatencyUsec)} / ${formatLatencyUsec(
-    r.writeLatencyUsec,
-  )}`;
-}
-
+/*
+ * A volume's sizes, latencies and IOPS are written in the reader's digits
+ * and decimal sign (#7521): a Persian board read "3.5 TiB" and "0.42 ms"
+ * beside Persian words, and a drive's size in the hardware list beside it
+ * was already "۳٫۵ TiB".
+ */
 function renderVolumeRow(r: StorageArrayResource): ReactElement {
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getVolumeDisplayName(r);
-  const arrayName: string = (r.storageArray?.name as string) || "—";
+  const arrayName: string | undefined = r.storageArray?.name as string;
   const latency: StorageArrayWidgetState = getVolumeLatencyState(
     r.readLatencyUsec,
     r.writeLatencyUsec,
@@ -169,33 +177,42 @@ function renderVolumeRow(r: StorageArrayResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td
+      <ResourceListNameCell
+        name={name}
         className="px-3 py-2 text-xs text-gray-700 truncate"
         title={(r.groupName as string) || undefined}
       >
         {detailLink}
-      </td>
+      </ResourceListNameCell>
       <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {formatUsedOfProvisioned(r)}
+        {formatUsedOfProvisioned(r.usedBytes, r.capacityBytes, translator)}
       </td>
       <td className="px-3 py-2 text-xs" style={{ color: latency.textColor }}>
-        {formatReadWriteLatency(r)}
+        {formatReadWriteLatencyUsec(
+          r.readLatencyUsec,
+          r.writeLatencyUsec,
+          translator,
+        )}
       </td>
       <td
         className="px-3 py-2 text-xs text-gray-500"
-        title={translateTemplate("Read {{read}} · Write {{write}}", {
-          read: formatIops(r.readIops),
-          write: formatIops(r.writeIops),
-        })}
+        title={formatReadWriteIops(r.readIops, r.writeIops, translator)}
       >
-        {formatIops(getTotalIops(r.readIops, r.writeIops))}
+        {getValueOrQuietDash(
+          formatIops(getTotalIops(r.readIops, r.writeIops), translator),
+          { isSmall: true },
+        )}
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">{arrayName}</td>
+      <ResourceListNameCell
+        name={arrayName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
 
 function buildVolumeTile(r: StorageArrayResource): HoneycombTile {
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getVolumeDisplayName(r);
   const latency: StorageArrayWidgetState = getVolumeLatencyState(
@@ -211,19 +228,29 @@ function buildVolumeTile(r: StorageArrayResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "Array", value: (r.storageArray?.name as string) || "—" },
-        { label: "Group", value: (r.groupName as string) || "—" },
-        { label: "Used / Provisioned", value: formatUsedOfProvisioned(r) },
+        {
+          label: "Array (storage array)",
+          value: r.storageArray?.name as string,
+        },
+        { label: "Group", value: r.groupName as string },
+        {
+          label: "Used / Provisioned",
+          value: formatUsedOfProvisioned(
+            r.usedBytes,
+            r.capacityBytes,
+            translator,
+          ),
+        },
         {
           label: "Read Latency",
-          value: formatLatencyUsec(r.readLatencyUsec),
+          value: formatLatencyUsec(r.readLatencyUsec, translator),
         },
         {
           label: "Write Latency",
-          value: formatLatencyUsec(r.writeLatencyUsec),
+          value: formatLatencyUsec(r.writeLatencyUsec, translator),
         },
-        { label: "Read IOPS", value: formatIops(r.readIops) },
-        { label: "Write IOPS", value: formatIops(r.writeIops) },
+        { label: "Read IOPS", value: formatIops(r.readIops, translator) },
+        { label: "Write IOPS", value: formatIops(r.writeIops, translator) },
       ],
     },
   };
@@ -254,7 +281,10 @@ const DashboardStorageArrayVolumeListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="storage-array-resource"
       title={args.title}
-      pluralLabel="volumes"
+      countLabel={{
+        one: "{{count}} volume",
+        other: "{{count}} volumes",
+      }}
       emptyMessage="No storage array volumes found"
       emptyIcon={IconProp.Database}
       columns={COLUMNS}

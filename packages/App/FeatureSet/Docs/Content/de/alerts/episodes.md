@@ -20,12 +20,15 @@ flowchart TB
     open -->|Ja| join["Tritt ihr bei"]
     open -->|Nein| reopen(["Eine behobene im<br/>Wiederöffnungsfenster?"])
     reopen -->|Ja| reopened["Öffnet sie wieder"]
-    reopen -->|Nein| created["Öffnet eine<br/>neue Episode"]
+    reopen -->|Nein| enough(["Genug passende<br/>Warnungen laufen?"])
+    enough -->|Ja| created["Öffnet eine neue Episode<br/>mit ihnen allen"]
+    enough -->|Noch nicht| waits["Wartet für sich"]
 ```
 
 - **Die Bedingungen der Regel** entscheiden, für welche Warnungen sie gilt. Eine Regel ohne Bedingungen gilt für jede neue Warnung.
-- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, demselben Schweregrad, demselben Titel oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
+- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, demselben Schweregrad, demselben Titel, die bei Diensten, die sich auf der Dienstkarte gegenseitig aufrufen, oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
 - **Das Zeitfenster** entscheidet, wie lange eine Episode Warnungen aufnimmt. Ist es eingeschaltet, tritt eine Warnung nur bei, wenn sie innerhalb des Fensters nach der letzten Warnung der Episode eintrifft. Ist es ausgeschaltet, treten passende Warnungen bei, bis die Episode behoben ist.
+- **Auf weitere Warnungen warten** entscheidet, wann eine neue Episode geöffnet wird. Ist es ausgeschaltet, womit eine neue Regel beginnt, öffnet die erste passende Warnung eine. Ist es eingeschaltet, wartet eine Warnung für sich, bis die von Ihnen eingestellte Anzahl passender Warnungen ihrer Gruppe läuft, und dann öffnet sich eine Episode mit ihnen allen. Siehe [Eine Episode nur für mehrere Warnungen öffnen](#eine-episode-nur-für-mehrere-warnungen-öffnen).
 
 Gruppiert wird, wenn eine Warnung erstellt wird. Eine Regel, die Sie heute hinzufügen, gruppiert die danach erstellten Warnungen; die bereits vorhandenen gruppiert sie nicht neu.
 
@@ -38,12 +41,13 @@ Gehen Sie zu **Warnungen → Regeln → Gruppierungsregeln**. Der Bereich **Rege
 
 ### Mit einer Vorlage beginnen
 
-Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste vier fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
+Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste fünf fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
 
 | Vorlage                                         | Gruppiert                                                                    | Zeitfenster |
 | ----------------------------------------------- | ---------------------------------------------------------------------------- | ----------- |
 | **Warnungen desselben Monitors gruppieren**     | Eine Episode pro Monitor                                                     | 30 Minuten  |
 | **Gleichzeitige Warnungen gruppieren**          | Eine gemeinsame Episode, egal welcher Monitor                                | 10 Minuten  |
+| **Warnungen verbundener Dienste gruppieren** | Eine Episode für Dienste, die sich auf der Dienstkarte gegenseitig aufrufen | 30 Minuten  |
 | **Warnungen nach Schweregrad gruppieren**       | Eine Episode pro Schweregrad                                                 | 30 Minuten  |
 | **Wiederholungen derselben Warnung gruppieren** | Eine Episode pro Warnungstitel, Zahlen und Groß-/Kleinschreibung ignoriert   | 1 Stunde    |
 
@@ -52,7 +56,7 @@ Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste vier fertige 
 :::steps
 #### Festlegen, wie gruppiert wird
 
-Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Überwachung**, **Alles zusammen**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
+Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Monitor**, **Alles zusammen**, **Verbundene Dienste**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
 
 #### Das Zeitfenster festlegen
 
@@ -60,7 +64,7 @@ Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie R
 
 #### Felder kombinieren, für Benutzerdefiniert
 
-**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit fünf Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen** und **Gruppieren nach Überwachungsbeschriftungen**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
+**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit sechs Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen** und **Gruppieren nach verbundenen Diensten**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
 
 #### Eingrenzen
 
@@ -72,10 +76,32 @@ Alles Weitere, was eine Regel kann, ist unter **Weitere Felder** am Ende des Sch
 | Gruppe                                | Einstellungen                                                                                              |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | **Bereitschaft & Eigentümerschaft**   | **Bereitschaftsrichtlinien**, die laufen, wenn die Regel eine Episode öffnet, und **Episoden-Eigentümer**. |
-| **Episodenlebenszyklus**              | **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, jeweils ein Schalter mit seinen Minuten. |
+| **Episodenlebenszyklus**              | **Auf weitere Warnungen warten**, ein Schalter mit einer Anzahl, dann **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, jeweils ein Schalter mit seinen Minuten. |
 | **Details**                           | Die **Beschreibung** der Regel, die **Episodentitelvorlage**, die **Episodenbeschreibungsvorlage** und **Episoden-Beschriftungen**. |
 
 Regeln werden von oben nach unten geprüft, und der erste Treffer gewinnt: Ziehen Sie eine Regel, um ihren Platz zu ändern. Setzen Sie spezifische Regeln über allgemeine. Die Spalte **Gruppierung** der Liste sagt in einem Satz, was jede Regel tut, etwa „Eine Episode pro Monitor“.
+
+### Eine Episode nur für mehrere Warnungen öffnen
+
+**Auf weitere Warnungen warten** unter **Episodenlebenszyklus** hält eine einzelne Warnung aus einer Episode heraus. Schalten Sie es ein und legen Sie fest, wie viele: **Episode öffnen, sobald 3 passende Warnungen laufen**, von 2 bis 100.
+
+- **Bis dahin wartet jede Warnung für sich.** Eine Warnung, die keine offene Episode ihrer Gruppe zum Beitreten und keine behobene zum Wiederöffnen findet, öffnet nichts und führt nur ihre eigenen Bereitschaftsrichtlinien aus, wie eine Warnung, auf die keine Regel zutrifft.
+- **Dann öffnet sich eine Episode mit ihnen allen.** Die Warnung, mit der die Anzahl erreicht ist, öffnet die Episode mit jeder Warnung, die gewartet hat. Die Episode übernimmt Titel, Monitor und Schweregrad von der ersten von ihnen und steigt auf den schwersten Schweregrad, und die Warnungen danach treten ihr wie gewohnt bei.
+- **Nur laufende Warnungen zählen.** Eine zwischendurch behobene ist vorbei, sodass ein Monitor, der immer wieder ausfällt und sich erholt, nie von sich aus eine Episode öffnet. Solange **Nur Warnungen gruppieren, die kurz nacheinander eintreffen** eingeschaltet ist, müssen die Warnungen außerdem innerhalb seines Fensters zueinander eingetroffen sein.
+- **Es zählt pro Gruppe.** Mit **Alles zusammen** zählen alle passenden Warnungen, sodass sich eine Episode nur bei einem Ausfall öffnet, der mehrere Monitore zugleich auslöst. Mit **Monitor** öffnet sich die Episode eines Monitors, sobald dieser Monitor mehrere laufende Warnungen hat.
+
+Die Spalte **Gruppierung** der Liste sagt „Öffnet eine Episode, sobald 3 passende Warnungen laufen“. Über die API und Terraform heißt es `enableMinimumAlertCount` und `minimumAlertCount`.
+
+### Warnungen verbundener Dienste gruppieren
+
+Wenn ein Dienst ausfällt, fallen auch die Dienste aus, die ihn aufrufen, und jeder löst auf seinem eigenen Monitor eine Warnung aus. **Verbundene Dienste** legt diese Warnungen in eine Episode und nutzt dafür die [Dienstkarte](/docs/telemetry/topology), die OneUptime aus Ihren Traces zeichnet.
+
+- Die Dienste einer Warnung sind die, die unter **Betroffene Ressourcen** mit ihr verknüpft sind, und die, die mit ihrem Monitor verknüpft sind.
+- Eine Warnung tritt einer offenen Episode der Regel bei, wenn einer ihrer Dienste ein Dienst einer Warnung in der Episode ist, ihn aufruft oder von ihm aufgerufen wird. So bleibt ein Fehler, der sich ausbreitet, in einer Episode.
+- Verbunden heißt einen Aufruf entfernt: Zwei Dienste, die nur dieselbe Datenbank oder dieselbe externe API aufrufen, sind nicht verbunden. Sonst würde eine Abhängigkeit, die die Hälfte Ihrer Dienste aufruft, jede Warnung in eine Episode legen.
+- Eine Warnung ohne Dienst wird nach ihrem Monitor gruppiert, so wie **Monitor** gruppiert.
+
+Ein Aufruf, der 30 Tage lang nicht gesehen wurde, verschwindet von der Dienstkarte und mit ihm die Verbindung. Die Spalte **Gruppierung** der Liste sagt „Warnungen verbundener Dienste teilen sich eine Episode“. Über die API und Terraform heißt es `groupByConnectedServices`.
 
 ## Episodentitel
 
@@ -117,12 +143,13 @@ flowchart TB
 
 - **Eine neue Episode** führt die **Bereitschaftsrichtlinien** der Regel aus, dazu die jeder passenden Regel auf dem Tab **Episodenregeln** unter **Warnungen → Regeln → Bereitschaftsregeln**.
 - **Eine Warnung, die einer offenen Episode beitritt,** führt nur ihre eigenen Richtlinien aus. Die der Episode laufen nicht noch einmal.
+- **Eine Warnung, die auf weitere Warnungen wartet,** führt ebenfalls nur ihre eigenen Richtlinien aus. Ist **Auf weitere Warnungen warten** eingeschaltet und sind die Richtlinien der Regel die einzigen, die alarmieren, alarmiert eine einzelne Warnung niemanden, bis genug von ihnen laufen.
 - **Wer auf die Alarmierung einer Episode antwortet,** bestätigt die Episode und damit jede Warnung in ihr.
 
 > [!TIP]
 > Um einmal pro Problem statt einmal pro Warnung zu alarmieren, legen Sie Bereitschaftsrichtlinien auf Ihre Gruppierungsregeln und lassen Sie sie bei den Warnungen weg: in den Kriterien des Monitors, im Erstellformular und in Ihren Bereitschaftsregeln für Warnungen.
 
-Auch die Eigentümer der Episode erfahren davon: **Warnungs-Episode erstellt**, **Status der Warnungs-Episode geändert** und **Warnung zur Warnungs-Episode hinzugefügt** sind standardmäßig per E-Mail eingeschaltet, unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Warnungen**. Die **Episoden-Eigentümer** der Regel werden Eigentümer jeder Episode, die sie öffnet, und werden wie jeder andere Eigentümer benachrichtigt.
+Auch die Eigentümer der Episode erfahren davon: **Warnungs-Episode erstellt**, **Status der Warnungs-Episode geändert** und **Warnung zur Warnungs-Episode hinzugefügt** sind standardmäßig per E-Mail eingeschaltet, unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Warnungen**. Die **Episoden-Eigentümer** der Regel werden Eigentümer jeder Episode, die sie öffnet, und werden wie jeder andere Eigentümer benachrichtigt. Sie werden hinzugefügt, bevor Slack und Microsoft Teams von der Episode erfahren, sodass eine Benachrichtigungsregel, die nach den Eigentümern einer Episode fragt, deren Erstellungsnachricht postet.
 
 ## Eine Episode von Hand erstellen
 
@@ -139,7 +166,7 @@ Füllen Sie unter **Episodendetails** den **Titel** aus und, wenn Sie möchten, 
 
 Wählen Sie unter **Bereitschaft & Eigentümer** eine **Bereitschaftsrichtlinie**, die beim Erstellen der Episode läuft, und ihre **Eigentümer**. Klicken Sie dann auf **Episode erstellen**.
 
-Jedes Team, in dem Sie Mitglied sind, ist unter **Eigentümer** nur einen Klick entfernt, und die Zusammenfassung nennt die Eigentümerregeln, die weitere hinzufügen.
+Jedes Team, in dem Sie Mitglied sind, ist unter **Eigentümer** nur einen Klick entfernt, und die Zusammenfassung nennt die Eigentümerregeln, die weitere hinzufügen. Die Eigentümer, die Sie wählen, die der Eigentümerregeln und die Beschriftungen der passenden Beschriftungsregeln werden hinzugefügt, bevor Slack und Microsoft Teams von der Episode erfahren, sodass auch eine Benachrichtigungsregel, die nach den Eigentümern oder Beschriftungen einer Episode fragt, sie postet.
 
 ### Die Warnungen hinzufügen
 
@@ -152,15 +179,14 @@ Eine Episode, die Sie erstellen, hat keine Gruppierungsregel, deshalb zeigt die 
 
 | Bereich im Seitenmenü | Seiten                                                                         |
 | --------------------- | ------------------------------------------------------------------------------ |
-| **Übersicht** | **Übersicht**, **Zustands-Zeitachse** |
-| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebungs-Notizen** |
-| **Team** | **Eigentümer** |
-| **Warnungen** | **Mitglieder-Warnungen** |
-| **Notizen** | **Private Notizen** |
-| **Entwickler** | **Terraform**, **API**, **CLI**, **KI-Assistenten** |
+| **Übersicht** | **Übersicht**, **Zustands-Zeitachse**, **Mitglieder-Warnungen**, **Eigentümer** |
+| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Private Notizen** |
+| **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** |
 | **Erweitert** | **Audit-Protokolle**, **Episode löschen** |
 
 **Entwickler** und **Erweitert** sind zunächst eingeklappt. In der **Übersicht** nennt die Kopfzeile die **Eigentümer** der Episode, Teams zuerst, und die erste Kachel, **Erstellt**, sagt, wann die Episode entstand – **Automatisch**, wenn eine Gruppierungsregel sie eröffnet hat. Die Karte **Hergang** führt die Seite an – die Beschreibung der Episode und ihre **Grundursache** –, dann folgen **Warnungen in dieser Episode** und der **Episoden-Feed**, neben der Karte **Episodendetails**: Nummer, Status, Schweregrad, Anzahl der Warnungen, Gruppierungsregel und Bereitschaftsrichtlinien. Ihr Kopfbereich hat **Bestätigen** und **Beheben**, und **Episode verschieben nach** im Menü **⋯**.
+
+Die Seite **Grundursache** zeigt neben der Grundursache die Metriken hinter der Episode: die ihrer ersten Warnung, der am frühesten erstellten, so wie die Telemetriekarte ihrer **Übersicht** sie zeigt, rund um den Beginn der Episode und mit ihren Zeitpunkten markiert, sodass Sie sie über jeden Zeitraum rund um die Episode lesen können, während Sie festhalten, warum sie eingetreten ist. Hat diese Warnung keine Momentaufnahme einer Metrikprüfung behalten (etwa eine, die von Hand für einen Metrik-Monitor erstellt wurde), zeigt die Seite die Metriken dieses Monitors so, wie der Monitor sie jetzt liest, und sagt das.
 
 **Warnungen → Aktive Episoden** listet die Episoden, die noch nicht behoben sind, und das Abzeichen daneben zählt sie.
 

@@ -40,6 +40,7 @@ import VideoCallOAuthConnectModal from "../../Components/VideoCall/VideoCallOAut
 import VideoCallProviderGallery from "../../Components/VideoCall/VideoCallProviderGallery";
 import VideoCallProviderLogo from "../../Components/VideoCall/VideoCallProviderLogo";
 import VideoCallTestPanel from "../../Components/VideoCall/VideoCallTestPanel";
+import ZoomTranscriptReconnectNotice from "../../Components/VideoCall/ZoomTranscriptReconnectNotice";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 
@@ -57,7 +58,11 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
  * three), Connect signs in to the provider (VideoCallOAuthConnectModal) and
  * comes back here with the connection made (VideoCallConnectNotice).
  * Otherwise, and for anyone who asks to use their own app, it opens the
- * connection form.
+ * connection form. OneUptime added from the Zoom App Marketplace comes back
+ * here with no connection made, and the notice offers the same Connect. A
+ * Zoom connection signed in before the server's Zoom app could read call
+ * transcripts is asked to reconnect, once it can
+ * (ZoomTranscriptReconnectNotice).
  */
 
 interface FormState {
@@ -118,7 +123,7 @@ const HowItWorks: FunctionComponent = (): ReactElement => {
               </span>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-gray-900">
-                  <span className="mr-1 text-gray-400">{index + 1}.</span>
+                  <span className="mr-1 text-gray-500">{index + 1}.</span>
                   {step.title}
                 </p>
                 <p className="mt-1 text-sm text-gray-500">{step.body}</p>
@@ -182,6 +187,19 @@ const VideoCallsPage: FunctionComponent<PageComponentProps> = (
         onStartTest={(connection: VideoCallConnection): void => {
           setTestConnection(connection);
         }}
+        onConnect={openConnect}
+        canConnect={createGate.isAllowed}
+        connectDisabledReason={createGate.disabledReason}
+      />
+
+      <ZoomTranscriptReconnectNotice
+        refreshToggle={String(refreshCounter)}
+        updateGate={updateGate}
+        onReconnect={(connection: VideoCallConnection): void => {
+          if (connection.provider) {
+            setSignInState({ provider: connection.provider, connection });
+          }
+        }}
       />
 
       <Card
@@ -190,7 +208,7 @@ const VideoCallsPage: FunctionComponent<PageComponentProps> = (
         rightElement={
           <Link
             to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK] as Route,
+              RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,
             )}
             className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-700"
           >
@@ -316,6 +334,7 @@ const VideoCallsPage: FunctionComponent<PageComponentProps> = (
               testConnection.name ||
               getVideoCallProviderDisplayName(testConnection.provider),
           })}
+          isTitleTranslated={true}
           description="OneUptime starts a real test meeting with this connection. If it works, the connection is ready to use."
           modalWidth={ModalWidth.Medium}
           closeButtonText="Close"

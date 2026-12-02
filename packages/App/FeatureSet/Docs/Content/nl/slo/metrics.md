@@ -36,7 +36,7 @@ Voor een SLO in de modus **Gemiddelde monitorseconden** telt `oneuptime.slo.erro
 ### Wanneer er geen punt wordt geschreven
 
 - Een uitgeschakelde of gearchiveerde SLO wordt niet geëvalueerd, dus hij stuurt niets.
-- Een SLO die **Gepauzeerd** of **Verkeerd geconfigureerd** is, meet niets, dus hij stuurt alleen `oneuptime.slo.target.percent`, wat configuratie is en geen meting. Zijn grafieken voor SLI, budget, verbruikssnelheid en status tonen een gat.
+- Een SLO met de status **Wachten**, **Gepauzeerd** of **Verkeerd geconfigureerd** meet niets, dus hij stuurt alleen `oneuptime.slo.target.percent`, wat configuratie is en geen meting. Zijn grafieken voor SLI, budget, verbruikssnelheid en status tonen een gat.
 - Een waarde die geen echt getal is, zoals een verbruikssnelheid over een venster zonder gegevens, wordt overgeslagen en nooit als 0 geschreven.
 
 ### Attributen
@@ -58,7 +58,7 @@ Incident- en waarschuwingsmetrics dragen twee bijbehorende attributen, `serviceL
 
 `oneuptime.slo.*`-metrics worden even lang bewaard als monitormetrics: standaard **30 dagen**. Op een zelfgehoste installatie kan een hoofdbeheerder dat wijzigen met **Monitor Metric Retention (Days)** in de instellingen voor **Gegevensbewaring** van het Admin Dashboard.
 
-Dit beperkt het tabblad **Error Budget History** van de pagina **Metrieken** van de SLO niet. Die geschiedenis wordt apart opgeslagen en 400 dagen bewaard.
+Dit beperkt het tabblad **Geschiedenis van het foutbudget** van de pagina **Metrieken** van de SLO niet. Die geschiedenis wordt apart opgeslagen en 400 dagen bewaard.
 
 ## De pagina Metrieken
 
@@ -66,12 +66,12 @@ De pagina **Metrieken** van een SLO heeft vier tabbladen:
 
 | Tabblad | Wat het toont |
 | --- | --- |
-| **SLO Metrics** | De `oneuptime.slo.*`-reeksen in drie kaarten die één tijdsbereik delen, standaard de afgelopen dag: **Doelstelling** (de SLI met het doel erover, en het resterende budget), **Verbruik** (verbruikssnelheid en resterende budgettijd) en **Status**. |
-| **Error Budget History** | De SLI, het resterende budget en de verbruikssnelheid over de geschiedenis op lange termijn, met lijnen op het doel, op de grenzen voor risico en uitputting, en op de drempel van elke ingeschakelde regel voor verbruikssnelheid. |
+| **SLO-metrics** | De `oneuptime.slo.*`-reeksen in drie kaarten die één tijdsbereik delen, standaard de afgelopen dag: **Doelstelling** (de SLI met het doel erover, en het resterende budget), **Verbruik** (verbruikssnelheid en resterende budgettijd) en **Status**. |
+| **Geschiedenis van het foutbudget** | De SLI, het resterende budget en de verbruikssnelheid over de geschiedenis op lange termijn, met lijnen op het doel, op de grenzen voor risico en uitputting, en op de drempel van elke ingeschakelde regel voor verbruikssnelheid. |
 | **Incidentmetrieken** | Het aantal, de tijd tot bevestiging, de tijd tot oplossing en de duur van de incidenten die deze SLO raken, standaard de afgelopen week. Incidenten die zijn regels voor verbruikssnelheid hebben gemeld, tellen mee. |
 | **Waarschuwingsmetrieken** | Hetzelfde voor waarschuwingen. Waarschuwingen die zijn regels voor verbruikssnelheid hebben gegeven, tellen mee. |
 
-De tabbladen **SLO Metrics**, **Incidentmetrieken** en **Waarschuwingsmetrieken** lezen de metricopslag, waarvoor toestemming nodig is om telemetrie te lezen. Een aangepaste rol die SLO's maar geen telemetrie mag lezen, ziet die tabbladen leeg, terwijl **Error Budget History** blijft werken.
+De tabbladen **SLO-metrics**, **Incidentmetrieken** en **Waarschuwingsmetrieken** lezen de metricopslag, waarvoor toestemming nodig is om telemetrie te lezen. Een aangepaste rol die SLO's maar geen telemetrie mag lezen, ziet die tabbladen leeg, terwijl **Geschiedenis van het foutbudget** blijft werken.
 
 ## SLO's op dashboards
 
@@ -97,8 +97,8 @@ De [SLO-widget](/docs/dashboards/widgets#slo) toont de SLI, het resterende budge
 
 | Instelling | Hoe hij zich gedraagt |
 | --- | --- |
-| **Service Level Objective** | Zet de widget vast op één SLO. De kiezer toont SLO's die niet gearchiveerd zijn. |
-| **Follow SLO Variable** | Toont de SLO die in een dashboardvariabele is gekozen: een variabele **Telemetrie-attribuut** op de sleutel `sloName`. Wordt genegeerd zolang een SLO is vastgezet. |
+| **Serviceniveaudoelstelling** | Zet de widget vast op één SLO. De kiezer toont SLO's die niet gearchiveerd zijn. |
+| **SLO-variabele volgen** | Toont de SLO die in een dashboardvariabele is gekozen: een variabele **Telemetrie-attribuut** op de sleutel `sloName`. Wordt genegeerd zolang een SLO is vastgezet. |
 
 Op een [openbaar dashboard](/docs/dashboards/sharing) laat een widget die een variabele volgt kijkers elke niet-gearchiveerde SLO van het project op naam kiezen. Een vastgezette widget toont alleen zijn eigen SLO, en blijft de laatste cijfers tonen van een SLO die later wordt gearchiveerd.
 
@@ -115,7 +115,7 @@ Eén SLO-variabele in de werkbalk bepaalt de reikwijdte van het hele bord. Het i
 ## Problemen oplossen
 
 :::details Een SLO ontbreekt in de SLO-kiezer van de werkbalk
-De kiezer toont de SLO-namen die de afgelopen dag zijn verstuurd. Een nieuwe SLO verschijnt na zijn eerste evaluatie; een SLO die **Gepauzeerd** of **Verkeerd geconfigureerd** is, blijft kiesbaar omdat hij zijn doel nog verstuurt; een uitgeschakelde of gearchiveerde SLO verdwijnt ongeveer een dag na zijn laatste punt.
+De kiezer toont de SLO-namen die de afgelopen dag zijn verstuurd. Een nieuwe SLO verschijnt na zijn eerste evaluatie; een SLO met de status **Wachten**, **Gepauzeerd** of **Verkeerd geconfigureerd** blijft kiesbaar omdat hij zijn doel nog verstuurt; een uitgeschakelde of gearchiveerde SLO verdwijnt ongeveer een dag na zijn laatste punt.
 :::
 
 :::details Een naam kiezen toont twee SLO's
@@ -123,7 +123,7 @@ Twee SLO's hebben die naam. De lijst en de grafieken tonen ze allebei, en de wid
 :::
 
 :::details Het tabblad SLO Metrics is leeg
-Uw rol mag geen telemetrie lezen, of de SLO is nog niet geëvalueerd. **Error Budget History** leest de SLO zelf en blijft werken.
+Uw rol mag geen telemetrie lezen, of de SLO is nog niet geëvalueerd. **Geschiedenis van het foutbudget** leest de SLO zelf en blijft werken.
 :::
 
 ## Volgende stappen

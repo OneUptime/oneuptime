@@ -11,7 +11,7 @@ Para crear un panel, abre **Productos → Paneles** y haz clic en **Crear panel*
 
 ## Antes de empezar
 
-Los propietarios y administradores del proyecto pueden crear y editar todos los paneles. Los demás necesitan un permiso de equipo: `CreateDashboard` para crear paneles y `EditDashboard` para cambiarlos. Los miembros y observadores del proyecto pueden leer los paneles sin ninguno de los dos. Quien no puede editar un panel sigue abriendo su menú **⋯**, donde **Editar panel** está bloqueado e indica qué permiso necesita.
+Los Propietarios del proyecto y Administradores del proyecto pueden crear y editar todos los paneles. Los demás necesitan un permiso de equipo: `CreateDashboard` para crear paneles y `EditDashboard` para cambiarlos. Los Miembros del proyecto y los Visores del proyecto pueden leer los paneles sin ninguno de los dos. Quien no puede editar un panel sigue abriendo su menú **⋯**, donde **Editar panel** está bloqueado e indica qué permiso necesita.
 
 ## Crear el panel
 
@@ -37,11 +37,13 @@ Las plantillas, según la categoría en la que las muestra el selector:
 
 | Categoría | Plantillas |
 | --- | --- |
-| Monitoreo y APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoreo y APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Respuesta a incidentes | Incident Dashboard, Alert Dashboard |
-| Infraestructura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infraestructura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recomendadas** reúne Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard y Metrics Dashboard. Una plantilla es un punto de partida, no un vínculo: una vez creado el panel, cámbialo como quieras. La plantilla no vuelve a actualizarlo después.
+
+Cada plantilla de infraestructura muestra solo su propia clase de recurso, a través del [Tipo de recurso](/docs/dashboards/variables#telemetry-attribute) de su variable: un Docker Swarm Dashboard en un proyecto sin swarm se queda vacío, y lo dice, en lugar de mostrar los contenedores y los registros de todo lo demás.
 
 ## Editar y guardar
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Tus cambios son solo tuyos hasta que los guardas. Nada se guarda mientras editas, así que los demás siguen viendo el panel tal como estaba.
+Tus cambios son solo tuyos hasta que los guardas. Nada se guarda mientras editas, así que los demás siguen viendo el panel tal como estaba. En cuanto cambias algo, la barra de herramientas muestra **Cambios sin guardar** donde decía **Editando**.
 
 - **Guardar cambios** guarda los widgets, sus posiciones y tamaños, las variables, y el intervalo de tiempo y la actualización automática predeterminados, todo a la vez, y vuelve al modo de lectura. Si el guardado se rechaza, por ejemplo porque has perdido el permiso entretanto, sigues en modo de edición con tus cambios, y el motivo aparece encima de la cuadrícula.
-- **Cancelar** pregunta primero, porque descarta tus cambios: **Descartar cambios** vuelve al panel tal como se guardó, y **Seguir editando** te devuelve a tu trabajo.
+- **Cancelar** vuelve al modo de lectura. Si cambiaste algo, pregunta primero, porque descarta tus cambios: **Descartar cambios** vuelve al panel tal como se guardó, y **Seguir editando** te devuelve a tu trabajo.
+
+Salir del panel con cambios sin guardar también pregunta primero. Un enlace del menú lateral, de la ruta de navegación o de la barra superior, o los botones Atrás y Adelante de tu navegador, abren **¿Salir sin guardar?** con tres opciones: **Guardar cambios** guarda el panel y luego sigue hacia la página que estabas abriendo, **Seguir editando** se queda en el panel con tus cambios, y **Descartar cambios** sigue sin guardar. Si el guardado se rechaza, te quedas en el panel y la pregunta dice por qué. Cerrar o recargar la pestaña pregunta con el propio diálogo de tu navegador. Un panel que abriste para editar y no cambiaste no pregunta nada, ni tampoco uno que acabas de guardar.
 
 Mientras editas, la actualización automática se pausa, y un intervalo de tiempo con zoom vuelve al intervalo que elegiste.
 
@@ -76,7 +80,7 @@ Haz clic en él. El widget se coloca en el primer hueco libre de la cuadrícula 
 
 ### Definir lo que muestra
 
-El cuadro de diálogo de ajustes muestra una **Vista previa en vivo** del widget encima de sus ajustes, y la vista previa sigue cada cambio que haces. Elige lo que lee el widget (una consulta de métricas, un filtro, un texto) y su aspecto, y haz clic en **Hecho**.
+El cuadro de diálogo de ajustes muestra una **Vista previa en vivo** del widget encima de sus ajustes, y la vista previa sigue cada cambio que haces. Elige lo que lee el widget (una consulta de métricas, un filtro, un texto) y su aspecto, y luego haz clic en **Aplicar** para conservar los cambios o en **Cancelar** para descartar las ediciones de ese widget.
 
 ### Colocarlo
 
@@ -132,7 +136,13 @@ El zoom solo funciona en modo de lectura; en modo de edición, arrastrar mueve y
 
 ## Pantalla completa
 
-**⋯ → Pantalla completa** muestra los widgets del panel en toda la pantalla, para una pantalla mural o una reunión. Pulsa Esc para salir.
+La pantalla completa muestra solo el panel, en toda la pantalla: su barra de herramientas y sus widgets, sin la barra superior, el menú lateral ni la ruta de navegación alrededor. Todo funciona como en la página del panel, y para las mismas personas: editar, añadir y quitar widgets, el intervalo de tiempo, la actualización automática y las variables.
+
+- **Pantalla completa**, el botón cuadrado al final de la barra de herramientas del panel, o **⋯ → Pantalla completa** muestra el panel en pantalla completa. Tu navegador también pasa a pantalla completa, donde lo permite.
+- **Abrir en una pestaña nueva**, en el menú **⋯** del panel o en el menú **⋯** de una fila de la lista **Paneles**, abre el panel en pantalla completa en una pestaña propia. En esa pestaña, **Llenar la pantalla** pone también tu navegador en pantalla completa.
+- **Salir de pantalla completa**, o Esc, vuelve a la página del panel y saca también tu navegador de la pantalla completa. Después de **Llenar la pantalla**, el primer Esc solo saca tu navegador de la pantalla completa.
+
+Un panel en pantalla completa tiene su propia dirección, que termina en `?view=full-screen`: guárdala en marcadores o ábrela en una pantalla mural, y el panel se abre en pantalla completa. Para mostrar varios paneles uno tras otro en una pantalla, usa una [lista de reproducción](/docs/dashboards/playlists).
 
 ## Consejos para paneles que envejecen bien
 

@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GET | `/l/*` | SMS, WhatsApp और Telegram संदेशों के छोटे लिंक |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | वह पेज जो बताता है कि किस बारे में पेज किया गया, और उसका **Acknowledge** बटन |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** बटन |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** बटन |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | वैकल्पिक: वह पेज जिससे पेज को अगले व्यक्ति तक आगे बढ़ाया जाता है |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | वैकल्पिक: उसका बटन |
 | GET | `/oneuptime-assets/*` | उन पेजों के फ़ॉन्ट, स्टाइल और लोगो |
@@ -73,7 +73,7 @@
 
 ### Twilio
 
-जब जवाब देने वाला कॉल पर पेज स्वीकार करने के लिए 1 दबाता है, तो Twilio वह कुंजी `POST /api/user-notification-log-timeline/call/gather-input/*` पर भेजता है। Twilio के वेबहुक पते बदलते रहते हैं, जब तक कि आपके Twilio संस्करण में [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) शामिल न हो। SMS डिलीवरी अपडेट और आने वाली कॉल के बारे में [Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration) में बताया गया है।
+जब जवाब देने वाला कॉल पर पेज स्वीकार करने के लिए 1 दबाता है, तो Twilio वह कुंजी `POST /api/user-notification-log-timeline/call/gather-input/*` पर भेजता है। Twilio के वेबहुक पते बदलते रहते हैं, जब तक कि आपके Twilio संस्करण में [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) शामिल न हो। SMS डिलीवरी अपडेट, कॉल के नतीजों और आने वाली कॉल के बारे में [Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration) में बताया गया है।
 
 ### WhatsApp
 

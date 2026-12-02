@@ -3,7 +3,7 @@
 Plan de CPU, het geheugen en de schijf voor een zelf gehoste OneUptime op Kubernetes met de [Helm-chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensioneer de drie gegevensopslagen – **ClickHouse**, **PostgreSQL** en **Valkey** – en de applicatie apart, begin bij een van de niveaus hieronder en stel bij zodra u echte cijfers hebt.
 
 > [!IMPORTANT]
-> De standaardwaarden van de chart zijn geen productiedimensionering. De diensten die hij standaard draait, stellen **geen CPU- of geheugenrequests of -limieten** in, en PostgreSQL en ClickHouse krijgen kleine volumes van **25 Gi**, zodat de chart op elk cluster te installeren is. Stel voor alles wat verder gaat dan een proef zelf resources en opslag in, met de cijfers op deze pagina.
+> De standaardwaarden van de chart zijn geen productiedimensionering. Op Valkey na stellen de diensten die hij standaard draait **geen CPU- of geheugenrequests of -limieten** in, en PostgreSQL en ClickHouse krijgen kleine volumes van **25 Gi**, zodat de chart op elk cluster te installeren is. Stel voor alles wat verder gaat dan een proef zelf resources en opslag in, met de cijfers op deze pagina.
 
 Gebruikt u in plaats daarvan de Docker Compose-installatie op één server? Die is eenvoudiger te dimensioneren: zie de [vereisten](/docs/installation/docker-compose#vereisten) (aanbevolen: 16 GB geheugen, 8 cores en 400 GB schijf).
 
@@ -82,11 +82,13 @@ De opslag groeit **lineair met de bewaartermijn**: een venster van 90 dagen kost
 
 PostgreSQL slaat uw configuratie en operationele status op, geen telemetrie, dus het groeit langzaam en blijft klein naast ClickHouse. Zelfs grote installaties blijven meestal in de tientallen GB. Het standaardvolume van **25 Gi** volstaat voor kleine installaties; reken op 50–100 GB voor grotere, met ruimte voor de geschiedenis van incidenten en alerts.
 
-Met veel replica's van app, workers en probes kunnen de databaseverbindingen opraken vóór de opslag. Elke pod opent standaard tot 50 verbindingen, en de meegeleverde PostgreSQL staat er 500 toe. Precies daarvoor bevat de chart een optionele connection pooler **PgBouncer** (`pgbouncer.enabled`): zet die aan voor installaties met veel replica's.
+Opgeloste incidenten en waarschuwingen blijven tot elk project kiest hoelang het ze bewaart. Om alle projecten aan een limiet te houden, stelt u **Maximaal bewaren** in onder **Admin Dashboard → Instellingen → Server → Gegevensbewaring**: zie [Een limiet voor de hele server](/docs/incidents/settings#een-limiet-voor-de-hele-server).
+
+Met veel replica's van app, workers en sondes kunnen de databaseverbindingen opraken vóór de opslag. Elke pod opent standaard tot 50 verbindingen, en de meegeleverde PostgreSQL staat er 500 toe. Precies daarvoor bevat de chart een optionele connection pooler **PgBouncer** (`pgbouncer.enabled`): zet die aan voor installaties met veel replica's.
 
 ## Valkey – cache, wachtrijen en sessies
 
-De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, als cache, werkwachtrij en sessieopslag. Elke server met het Redis-protocol kan het vervangen, en de dimensionering hieronder geldt in beide gevallen. Het is **geheugengebonden**, en persistentie staat **standaard uit**: het is geen bron van waarheid en kan opnieuw worden opgebouwd. Dimensioneer het op wachtrijdiepte en gelijktijdige sessies; 2–8 GB geheugen volstaat voor de meeste installaties. Het evictiebeleid is `noeviction`, dus houd het geheugen in de gaten als wachtrijen onder aanhoudende belasting vollopen.
+De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, als cache, werkwachtrij en sessieopslag. Elke server met het Redis-protocol kan het vervangen, en de dimensionering hieronder geldt in beide gevallen. Het is **geheugengebonden**, en persistentie staat **standaard uit**: het is geen bron van waarheid en kan opnieuw worden opgebouwd. Dimensioneer het op wachtrijdiepte en gelijktijdige sessies; 2–8 GB geheugen volstaat voor de meeste installaties. De chart geeft het een geheugenlimiet van 4 Gi en begrenst de gegevens op 75% daarvan, 3 GiB (`valkey.maxmemory`), waarna het schrijfacties weigert. Het evictiebeleid is `noeviction`, dus houd het geheugen in de gaten als wachtrijen onder aanhoudende belasting vollopen.
 
 ## Rekenkracht van de applicatie
 
@@ -96,11 +98,59 @@ Dimensioneer naast de gegevensopslagen ook de stateless workloads. Elk draait **
 | --- | --- | --- |
 | App: dashboard, API en ingestie | `app` | Gebruikers, API-aanroepen en binnenkomende telemetrie |
 | Workers, wanneer los van de app | `worker` | Telemetrie en de verwerking van achtergrondjobs |
-| Probes | `probes` | Het aantal actieve monitors |
+| Sondes | `probes` | Het aantal actieve monitors |
 | Ingress-gateway | `nginx` | Het aantal verzoeken |
 | Telemetry writer, wanneer aangezet | `telemetryWriter` | Niet met de belasting: hij bundelt elke telemetrie-insert in ClickHouse, dus hij wordt gedimensioneerd op wat ClickHouse aankan |
 
-De chart levert **KEDA** mee, zodat de app, workers, probes en de globale Runner kunnen schalen op hun wachtrijachterstand. Zet `keda.enabled` aan samen met de eigen `keda.enabled` van elke dienst (bijvoorbeeld `app.keda.enabled`). Op een cluster zonder KEDA heeft de eerste installatie een extra ronde nodig: zie de [KEDA-handleiding](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/Keda.md) van de chart. Diensten die KEDA niet beheert, kunnen in plaats daarvan een autoscaler op CPU of geheugen gebruiken (`autoscaling`).
+Elk daarvan draait op Node.js, dat zijn heap afstemt op de geheugenlimiet van zijn container (`resources.limits.memory`): 75% van de limiet, minstens 256 MB en hoogstens 8096 MB. Zonder limiet kan de heap groeien tot 8096 MB. De rest van de limiet is voor het geheugen dat Node.js buiten zijn heap gebruikt. Wilt u de heap zelf kiezen, zet `NODE_OPTIONS` dan op `--max-old-space-size=` gevolgd door een grootte in MB, in de `extraEnv` van de service (met Docker Compose in de `environment` van de service, in een override-bestand). Dat gaat voor op de grootte die de limiet geeft.
+
+De chart levert **KEDA** mee, zodat de app, workers, sondes en de globale Runner kunnen schalen op hun wachtrijachterstand. Zet `keda.enabled` aan samen met de eigen `keda.enabled` van elke dienst (bijvoorbeeld `app.keda.enabled`). Op een cluster zonder KEDA heeft de eerste installatie een extra ronde nodig: zie de [KEDA-handleiding](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) van de chart. Diensten die KEDA niet beheert, kunnen in plaats daarvan een autoscaler op CPU of geheugen gebruiken (`autoscaling`).
+
+## Veel monitors draaien
+
+Elke worker van elke sonde vraagt de app-pods per batch om de monitors die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitors die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitors van een hele minuut worden uitgedeeld. De getallen hieronder zijn gemeten met 39.700 monitors (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
+
+### Monitors in grotere batches uitdelen
+
+Verhoog de ophaallimiet van elke sonde (`monitorFetchLimit` in de Helm-chart, anders `PROBE_MONITOR_FETCH_LIMIT`) van 10 naar 50. Elk verzoek deelt dan vijf keer zoveel monitors uit voor ongeveer dezelfde kosten. Met drie app-pods en opdrachten die 50 ms trager waren, werden de 28.200 monitors van elke minuut binnen 19 seconden uitgedeeld, tegenover 44 met een limiet van 10, en de 39.700 die elke vijf minuten aan de beurt zijn binnen 19 seconden, tegenover 57. Een replica van de sonde voert dan tot workers × ophaallimiet controles tegelijk uit, 150 met 3 workers: geef hem daar het geheugen voor, of voeg replica's toe.
+
+```yaml
+probes:
+  one:
+    monitoringWorkers: 3
+    monitorFetchLimit: 50
+```
+
+### De planningslimiet op de standaardwaarde laten
+
+`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` (`app.probeSchedulingMaxConcurrentRequests`) is hoeveel sondeverzoeken elke app-pod tegelijk afhandelt: een vijfde van zijn databasepool, 10 van 50. Elke pod heeft er een eigen, dus app-pods die u toevoegt, brengen de hunne mee. Met alle 39.700 tegelijk aan de beurt en opdrachten die 100 ms trager waren, kreeg één sonde 313 monitors per seconde van één app-pod, 659 van drie en 763 van zes, en de limiet verhogen naar 20 leverde 7% op. Een sonde alleen mag elke plek van een pod gebruiken, en sondes die concurreren, delen ze eerlijk. Test Monitor-runs hebben 2 eigen plekken, zodat een test een sonde binnen zijn tik van tien seconden bereikt, hoe druk de monitors ook zijn. Verhoog de limiet alleen als sondeverzoeken steeds op een plek wachten terwijl de database nog ruimte heeft, en verhoog de databasepool van de pod mee.
+
+### Eén sonde of veel
+
+Zet elke monitor op de sondes van waaruit hij moet controleren. Elke monitor die aan de beurt is gaat naar één replica van zijn sonde, hoeveel replica's er ook tegelijk vragen, dus één sonde met veel replica's houdt het net zo goed bij als veel sondes. Als monitors te laat zijn en geen verzoek op een plek wacht, zijn er te weinig sondes: voeg replica's toe, of laat KEDA elke sonde schalen op de monitors die aan de beurt zijn.
+
+### Automatisch schalen op waar sondes op wachten
+
+`/metrics/probe-scheduling`, op de poort van de app, telt het beeld van elke app-pod over de laatste minuut op. Schaal de app-pods met KEDA op de `queueDepth` ervan, naast CPU en geheugen, en geef een melding als monitors te laat worden uitgedeeld:
+
+```yaml
+keda:
+  enabled: true
+app:
+  keda:
+    enabled: true
+    probeSchedulingQueueDepthThreshold: 5
+```
+
+| Veld | Wat het zegt |
+| --- | --- |
+| `queueDepth` | Sondeverzoeken die nu op een plek wachten, op alle app-pods. Minutenlang boven 0: voeg app-pods toe. |
+| `slotWaitP95Ms` | Hoe lang verzoeken op een plek wachtten, op de drukste app-pod. |
+| `refusalsPerMinute` | Sondeverzoeken die als bezet zijn beantwoord. |
+| `reconnectsAskedPerMinute` | Antwoorden die de verbinding van een sonde vroegen opnieuw te verbinden, zodat haar volgende verzoek naar een andere app-pod kan gaan: een paar per seconde zolang een app-pod achterloopt. Minutenlang boven 0: voeg app-pods toe. |
+| `dispatchLagP95Seconds` | Hoe laat monitors werden uitgedeeld, na het moment waarop hun interval ze aan de beurt maakte. Dicht bij uw kortste interval terwijl geen verzoek wacht: voeg sondereplica's toe. |
+| `monitorsLateByAnIntervalPerMinute` | Monitors die een heel interval te laat werden uitgedeeld: controles die zijn overgeslagen. |
+| `monitorTestWaitP95Seconds` | Hoe lang Test Monitor-runs op een sonde wachtten. |
 
 ## Startniveaus
 
@@ -130,7 +180,7 @@ De ingebouwde gegevensopslagen van de chart draaien standaard als **enkele insta
 | **Valkey** | De chart repliceert het niet. Laat OneUptime naar een externe beheerde Redis of Valkey met automatische failover wijzen (`externalValkey`). OneUptime verbindt met één host en poort, dus gebruik het primaire endpoint van de dienst, geen endpoint in clustermodus. |
 
 > [!WARNING]
-> Als u een van beide operators aanzet voor een bestaande installatie, start er een nieuwe, lege database: geen van beide kopieert de gegevens van de database met één instantie die hij vervangt. Migreer uw gegevens zoals de handleidingen van de chart beschrijven – voor [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) en voor [ClickHouse](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> Als u een van beide operators aanzet voor een bestaande installatie, start er een nieuwe, lege database: geen van beide kopieert de gegevens van de database met één instantie die hij vervangt. Migreer uw gegevens zoals de handleidingen van de chart beschrijven – voor [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) en voor [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
 
 ## De bewaartermijn en het effect op opslag
 

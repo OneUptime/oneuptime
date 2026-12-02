@@ -41,7 +41,7 @@ Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **Mätvär
 
 ### Lägg till metrikfrågorna
 
-I **Mätvärde att bevaka** väljer du ett **Mätvärde** och hur det ska aggregeras med **Aggregate by**. Öppna **Filters & grouping** för att filtrera efter attribut eller gruppera med **Gruppera efter**. Klicka på **Lägg till mätvärde** för ännu en fråga, eller på **Lägg till formel** för att kombinera dem. Diagrammet under frågorna visar de senaste timmarna, med regelns värde som en röd linje, så att du ser de värden som regeln kommer att kontrollera.
+I **Mätvärde att bevaka** väljer du ett **Mätvärde** och hur det ska aggregeras med **Aggregera efter**. Öppna **Filter och gruppering** för att filtrera efter attribut eller gruppera med **Gruppera efter**. Klicka på **Lägg till mätvärde** för ännu en fråga, eller på **Lägg till formel** för att kombinera dem. Diagrammet under frågorna visar de senaste timmarna, med regelns värde som en röd linje, så att du ser de värden som regeln kommer att kontrollera.
 
 ### Säg när det ska larmas
 
@@ -63,9 +63,9 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |
 | **Mätvärde** | Det mätvärde som frågas efter. | Obligatoriskt |
-| **Aggregate by** | Hur värdena i varje tidsintervall kombineras till en datapunkt: Genomsn., Summa, Min, Max, Antal eller en percentil (P50, P75, P90, P95 eller P99). | Genomsn. |
-| **Filter by attributes** (under **Filters & grouping**) | Bara serier vars attribut uppfyller dessa villkor. | Inget filter |
-| **Gruppera efter** (under **Filters & grouping**) | En serie per unikt värde av dessa attribut (se [Larm per serie](#larm-per-serie-group-by)). | En serie |
+| **Aggregera efter** | Hur värdena i varje tidsintervall kombineras till en datapunkt: Genomsn., Summa, Min, Max, Antal eller en percentil (P50, P75, P90, P95 eller P99). | Genomsn. |
+| **Filtrera på attribut** (under **Filter och gruppering**) | Bara serier vars attribut uppfyller dessa villkor. | Inget filter |
+| **Gruppera efter** (under **Filter och gruppering**) | En serie per unikt värde av dessa attribut (se [Larm per serie](#larm-per-serie-group-by)). | En serie |
 
 Varje fråga och formel får en variabel (`a`, `b`, `c` och så vidare) i den ordning du lägger till dem.
 
@@ -97,7 +97,7 @@ Ju längre fönstret är, desto bredare är varje tidsintervall, så en datapunk
 ## Så utvärderas den
 
 - **Varje minut.** En metrikmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
-- **Först frågor, sedan formler.** Varje fråga returnerar en datapunkt per tidsintervall i tidsintervallet, med sin **Aggregate by**. Formler räknas ut för varje intervall från frågornas datapunkter.
+- **Först frågor, sedan formler.** Varje fråga returnerar en datapunkt per tidsintervall i tidsintervallet, med sin **Aggregera efter**. Formler räknas ut för varje intervall från frågornas datapunkter. En fråga som räknar det som hände, summan eller antalet av en räknare eller ett histogram, räknar 0 i ett intervall där den inte har någon datapunkt, när intervallet har varit slut i en minut, så en andel misslyckanden är 0% där inget misslyckades. En mätare, ett medelvärde eller en percentil utan datapunkt är okänd, och formeln utelämnar det intervallet.
 - **Sedan regelns mått.** Regeln reducerar datapunkterna för sitt mätvärde till det som den jämför med sitt värde, som **Mätt som** säger:
 
 | Mätt som | I de egna kriterierna | Villkoret kontrolleras mot… |
@@ -111,12 +111,13 @@ Ju längre fönstret är, desto bredare är varje tidsintervall, så en datapunk
 
 - **Kriterier uppifrån och ned.** På en monitor utan Group By avgör det första kriteriet som matchar, så lägg det allvarligaste överst. En grupperad monitor kontrollerar alla kriterier för varje serie (se [Utvärderingen av kriterier skiljer sig](#utvärderingen-av-kriterier-skiljer-sig)).
 - **Ingen data är inte noll.** När frågan inte returnerar några datapunkter i tidsintervallet gör regeln det som **Om det inte finns några data** säger, under **Fler fält** i **När det ska larmas**: **Ingenting** (standard: regeln matchar inte), **Räkna det som noll** eller **Larma, som om den matchade**.
+- **En serie som tar slut är ingen data.** När Prometheus-mottagaren i en collector inte längre kan läsa en serie, eftersom skrapningen misslyckades eller serien har försvunnit, skickar den en staleness-markör: en datapunkt utan värde. Serien slutar där. En markör är aldrig ett värde på 0: ett intervall som bara innehåller markörer har ingen datapunkt, och en markör bredvid verkliga värden ändrar inget av dem. Därför utlöser en misslyckad skrapning aldrig en regel som larmar under ett tröskelvärde, och en regel som larmar om tystnad utlöses så snart tidsintervallet inte innehåller något annat än markörer.
 - **Varje värde behöver hela tidsintervallet.** En serie uppfyller en regel mätt som **Varje värde (hela fönstret)** först när dess datapunkter täcker tidsintervallet, från början till nu, utan en lucka på mer än en saknad datapunkt. Data som fortsätter att komma fram försenade – CloudWatchs, eller data från en collector vars klocka går efter – räknas så långt de räcker, och larmet eller incidenten visar hur försenade de kommer fram. En värd, container eller deployment som just har börjat skicka data, eller som har varit tyst en stund, väntar tills den har data för ett helt tidsintervall, och utvärderingsloggen visar hur långt den har kommit: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. En serie vars larm eller incident redan är öppen bedöms bara på sina datapunkter, så en kort lucka i dess data löser den inte. När mätvärdet rapporteras mer sällan än tidsintervallet är långt, räknas en enstaka datapunkt för hela intervallet när den är några minuter gammal; för att bedöma hur länge ett värde varar bör tidsintervallet vara minst två rapporteringsintervall långt.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsintervallet innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses, oavsett vad **Om det inte finns några data** säger. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Kriterier
 
-Dessa monitorer utvärderar alltid **Metric Value**: det aggregerade värdet av den konfigurerade metrikfrågan eller formeln. **När det ska larmas** ställer in ett kriterium utifrån **Mätt som**, **Tidsfönster**, **Villkor** och **Värde**. När mätvärdet har en enhet väljer du värdets enhet bredvid det. Dess **Villkor** är **Över**, **På eller över**, **Under**, **På eller under**, **Exakt**, **Ovanligt hög**, **Ovanligt låg**, **Ovanligt hög eller låg**, **Väntas stiga över** eller **Väntas sjunka under**. För flera kriterier, till exempel allvarlighetsband, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Mätvärde**, en **Aggregering**, ett **Villkor** och en **Tröskel**.
+Dessa monitorer utvärderar alltid **Mätvärde**: det aggregerade värdet av den konfigurerade metrikfrågan eller formeln. **När det ska larmas** ställer in ett kriterium utifrån **Mätt som**, **Tidsfönster**, **Villkor** och **Värde**. När mätvärdet har en enhet väljer du värdets enhet bredvid det. Dess **Villkor** är **Över**, **På eller över**, **Under**, **På eller under**, **Exakt**, **Allt utom**, **Ovanligt hög**, **Ovanligt låg**, **Ovanligt hög eller låg**, **Väntas stiga över** eller **Väntas sjunka under**. För flera kriterier, till exempel allvarlighetsband, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Mätvärde**, en **Aggregering**, ett **Villkor** och en **Tröskel**.
 
 | Villkor | Matchar när värdet är… |
 | --- | --- |
@@ -125,9 +126,10 @@ Dessa monitorer utvärderar alltid **Metric Value**: det aggregerade värdet av 
 | **Mindre än** | under tröskelvärdet |
 | **Mindre än eller lika med** | lika med tröskelvärdet eller lägre |
 | **Lika med** | exakt tröskelvärdet |
-| **Anomalously High** | över det förväntade intervallet för den här timmen i veckan |
-| **Anomalously Low** | under det intervallet |
-| **Anomalous** | utanför det intervallet, åt vilket håll som helst |
+| **Inte lika med** | allt utom tröskelvärdet |
+| **Onormalt hög** | över det förväntade intervallet för den här timmen i veckan |
+| **Onormalt låg** | under det intervallet |
+| **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 | **Väntas stiga över** | är på väg över tröskeln: trenden ligger över den vid slutet av **Tidshorisont** |
 | **Väntas sjunka under** | är på väg under tröskeln, vid slutet av **Tidshorisont** |
 | **Inga data** | frånvarande: frågan skickade ingenting i fönstret |
@@ -148,7 +150,7 @@ En summa eller ett antal räknas bara som lågt på en fullständig datapunkt me
 
 En metrikmonitor som skapats i Skapa monitor börjar med en regel på sin första fråga: **Genomsnittet** över **Senaste 5 minuterna**, **Över** det **Värde** du anger, och **Skapa ett larm**.
 
-En ny metrikmonitor som skapats via API:et eller Terraform utan kriterier börjar med två kriterier på sin första fråga, båda med aggregeringen **Any Value**:
+En ny metrikmonitor som skapats via API:et eller Terraform utan kriterier börjar med två kriterier på sin första fråga, båda med aggregeringen **Minst ett värde**:
 
 | Kriterium | Villkor | Effekt |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ En ny metrikmonitor som skapats via API:et eller Terraform utan kriterier börja
 
 ## Genomgånget exempel: en kö som växer
 
-Du vill ha en incident när checkout-kön förblir djup. Fråga `a` är mätaren `checkout.queue.depth`, med **Aggregate by** Max, och **Tidsfönster** är **Senaste 5 minuterna**. En utvärdering ser dessa fem datapunkter på en minut vardera:
+Du vill ha en incident när checkout-kön förblir djup. Fråga `a` är mätaren `checkout.queue.depth`, med **Aggregera efter** Max, och **Tidsfönster** är **Senaste 5 minuterna**. En utvärdering ser dessa fem datapunkter på en minut vardera:
 
 | Minut | 10:01 | 10:02 | 10:03 | 10:04 | 10:05 |
 | --- | --- | --- | --- | --- | --- |
@@ -193,10 +195,24 @@ Utan Group By är samma monitor en enda skalär: frågan slår ihop alla värdar
 
 Varje larm per grupp följer sin egen grupp. När värd A sjunker under tröskelvärdet igen löses dess larm av sig själv, och larmet för värd B förblir öppen tills värd B återhämtar sig. Att en grupp återhämtar sig stänger aldrig en annan grupps larm.
 
+### Varje serie i översikten
+
+Monitorns **Översikt** listar i **Serier** varje serie som den senaste kontrollen läste: seriens etiketter, så som dess larm namnger dem, dess senaste värde, de kriterier den uppfyller och dess öppna incident eller larm. En serie som håller monitorns status visar **Håller statusen**. En monitor med många serier listar 50 av dem, de som håller statusen eller uppfyller ett kriterium först, och säger hur många det finns.
+
+### Vad varje larm sparar
+
+Varje larm eller incident som öppnas för en grupp sparar kontrollen som öppnade det bara för den gruppen: dess serie, dess punkter och sammanfattningen av utvärderingen. Ingen sparad kontroll är större än 256 KB, och loggarna för en kontroll som behövde kortas för att få plats säger det.
+
+Larm och incidenter som öppnades före detta sparade alla grupper i utvärderingen, upp till tiotals megabyte vardera, på posten och igen på var och en av dess tillståndsändringar. Efter uppgraderingen kortar ett jobb som körs varje timme ned dem lite i taget och behåller varje posts egen grupp, tills inga finns kvar.
+
+> [!NOTE]
+> På en egen installation återanvänder PostgreSQL utrymmet som de nedkortade kontrollerna lämnar, men lämnar inte tillbaka det till disken. För att krympa databasen när de är nedkortade kör du `VACUUM FULL` på de största tabellerna i ett underhållsfönster, eftersom det låser varje tabell medan det skriver om den, eller använder `pg_repack`, som inte gör det.
+
 ### Utvärderingen av kriterier skiljer sig
 
-- **Grupperade monitorer utvärderar alla kriterier.** Allvarlighetsnivåer kan därför utlösas för olika grupper samtidigt: med "Critical: större än 95" ovanför "Warning: större än 80" öppnar en värd på 96 % en kritisk varning medan en värd på 85 % öppnar en vanlig varning i samma kontroll. En värd som överskrider båda nivåerna får ändå exakt en varning, från det första kriteriet som matchar, så **sortera kriterierna med det allvarligaste först**.
+- **Grupperade monitorer utvärderar alla kriterier.** Allvarlighetsnivåer kan därför utlösas för olika grupper samtidigt: med "Critical: större än 95" ovanför "Warning: större än 80" öppnar en värd på 96 % en kritisk varning medan en värd på 85 % öppnar en vanlig varning i samma kontroll. En värd som överskrider båda nivåerna får ändå exakt en varning, från det första kriteriet som matchar, så **sortera kriterierna med det allvarligaste först**. Nivåer är kriterier på samma mätvärde som bara skiljer sig i sina trösklar. Kriterier på olika mätvärden öppnar var sin egen varning: en värd som överskrider både sin CPU-tröskel och sin minneströskel i samma kontroll får två varningar.
 - **Ogrupperade monitorer stannar vid det första kriteriet som matchar.** Bara det kriteriet utlöses, ännu ett skäl att lägga larmkriteriet ovanför det friska: ett brett friskt kriterium överst matchar i nästan varje kontroll och hindrar att larmkriteriet under det någonsin utvärderas.
+- **En grupperad monitors status kommer tillbaka med de serier som ändrade den.** Monitorn har en enda status, som sätts av det första kriterium som matchar bland dem som ändrar statusen: ett kriterium som bara larmar sätter ingen. Ett kriterium som bara tar tillbaka den till dess **Standardstatus för övervakning** och inte öppnar något larm eller någon incident väntar på de serier som uppfyllde ett kriterium som sätter en annan status, och matchar när var och en av dem uppfyller det: en värd som aldrig var nära tröskeln tar inte tillbaka monitorn. Tills dess behåller monitorn sin status, även när inget kriterium som ändrar statusen matchar, så ett friskt kriterium en bit under tröskeln hindrar en serie som pendlar kring den från att växla statusen hela tiden. Varje series larm löses fortfarande var för sig.
 
 | Värd | Disk använd | Critical (> 95) | Warning (> 80) | Varning som ges |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Gruppera efter ett attribut som verkligen identifierar en separat sak som du sku
 Gruppera inte ett mätvärde som redan är en enda skalär för hela systemet (en ledarflagga för hela klustret, en eftersläpning i schemaläggaren eller CPU:n på en enda värd i en monitor för en värd). Att gruppera sådana mätvärden ger exakt en serie och ändrar ingenting utom larmens titlar.
 
 Grupperingsattributets värden finns också som [mallvariabler](/docs/monitor/incident-alert-templating) i titeln, beskrivningen och åtgärdsanteckningarna för larmet eller incidenten: gruppering efter `host.name` låter titeln lyda `Disk almost full on {{host.name}}`.
+
+## Larma om ett PromQL-uttryck
+
+Ett steg kan bevaka ett PromQL-uttryck i stället för mätvärdesfrågor: Prometheus frågespråk, över ditt projekts mätvärden, som på sidan [PromQL](/docs/telemetry/promql). Varje serie som uttrycket returnerar bedöms för sig, som serierna i en grupperad fråga: den öppnar sitt eget larm eller sin egen incident, som löses när serien återhämtar sig eller inte längre returneras.
+
+:::steps
+### Byt till PromQL
+
+I **Mätvärde att bevaka** klickar du på **PromQL**. **Frågebyggare** tar dig tillbaka till mätvärdesfrågorna.
+
+### Skriv uttrycket
+
+Skriv det, till exempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller börja från **Lägg till ett mätvärdesnamn**. Diagrammet under ritar varje serie över tidsfönstret och säger vad som är fel med ett uttryck som inte körs.
+
+### Bestäm regeln
+
+I **När det ska larmas** väljer du under **Mätt som** hur varje serie mäts, och sedan ett **Tidsfönster**, ett **Villkor** och ett **Värde**, som för mätvärdesfrågor. Uttrycket utvärderas varje minut i fönstret, så **Varje värde (hela fönstret)** över **Senaste 5 minuterna** kräver att en serie överskrider i fem minuter, som `for: 5m` gör i en larmregel i Prometheus.
+:::
+
+- **En jämförelse i uttrycket** behåller bara de serier den stämmer för: `rate(errors_total[5m]) > 0.1` returnerar serierna över 0.1 och inga andra. Klicka på **Flytta till När det ska larmas** för att göra den till regelns jämförelse, så att diagrammet visar varje serie och regeln bedömer var och en.
+- **Högst 100 serier per kontroll.** När uttrycket returnerar fler bedömer en kontroll 100: först serierna med ett öppet larm eller en öppen incident, sedan de andra i ordningen på deras etiketter. Resten bedöms inte vid den kontrollen, så inget öppnas eller löses för dem, och redigeraren säger att uttrycket returnerar för många. Aggregera det med `sum by (...)`, eller lägg till etikettmatchare.
+- **Gränserna för alla PromQL-frågor gäller**, över mätvärdena för de tjänster som monitorn nämner, eller för hela projektet när den inte nämner någon.
+- **Dess diagram ritar uttrycket.** Kortet överst på monitorns sida **Översikt** ritar varje serie som uttrycket returnerar, och en incident eller ett larm som den öppnar ritar den enda serie som öppnade det, med kriteriets värde som en linje och sidan som larmar skuggad. De läser uttrycket som du får läsa det, med samma gränser som sidan [PromQL](/docs/telemetry/promql).
+- **Dess statusändringar länkar till seriens loggar och spårningar.** **Visa orsak** på monitorns **Statustidslinje** och aviseringen om ändringen slutar med länkar till loggarna och spårningarna för den serie som satte statusen. Länkarna filtrerar efter de attribut som seriens etiketter kom från, så som loggar och spans sparar dem: `resource_host_name` är `resource.host.name`, och `job` är namnet på dess tjänst. En etikett som inte kommer från exakt ett attribut utelämnas: en som uttrycket skapade, som `label_replace` gör, en som bara mätvärden har, till exempel `le` och `quantile`, och en som två attribut med olika namn skapade. Varje länk säger vad den filtrerar efter och vad den utelämnar.
+- **Avvikelsevillkoren erbjuds inte**: ett uttryck har ingen egen historik att jämföra med. Det har prognosvillkoren.
 
 ## Felsökning
 

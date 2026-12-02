@@ -1,3 +1,4 @@
+import ServerOwned from "../../Types/Database/ServerOwned";
 import CloudAccount from "./CloudAccount";
 import CloudConnection from "./CloudConnection";
 import CloudResource from "./CloudResource";
@@ -27,6 +28,7 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import { DataStoreKind } from "../../Types/DataSecurity/DataStoreKind";
 import DataStoreEnvironment from "../../Types/DataSecurity/DataStoreEnvironment";
 import DataSensitivity from "../../Types/DataSecurity/DataSensitivity";
@@ -35,6 +37,10 @@ import {
   DataStoreExposure,
   DataStorePostureFacts,
 } from "../../Types/DataSecurity/DataStorePosture";
+import {
+  RecordLegalBasis,
+  RecordPeople,
+} from "../../Types/DataSecurity/RecordOfProcessing";
 import SecuritySeverity from "../../Types/SecuritySeverity";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import { JSONArray, JSONObject } from "../../Types/JSON";
@@ -63,6 +69,19 @@ import {
  *
  * It is security data, so the Security tiers read it and nobody else - which
  * buckets hold card numbers is exactly what an attacker wants to know.
+ *
+ * Through a relation too (#10281). A data asset, a data alert and a data
+ * warehouse job name their store, and Data Observability's readers - Viewer,
+ * Project Member, the Telemetry tiers - read them: of the store, they read
+ * what says which store it is - its name, its kind, its environment, whether
+ * it is archived - and nothing it holds, how exposed it is, what its issues
+ * are or where it lives in a cloud. Every other column a relation reads is
+ * held to the store's own read (RelationReaders.ColumnReaders): the Security
+ * tiers read it on the issues, findings, accesses, flows and scans that name
+ * the store, and a custom role that reads those but not stores does not.
+ * Before, every column was read by every reader of the relation, and a
+ * Viewer read every store's sensitivity, exposure, risk score, open issues
+ * and cloud account through the data assets in it.
  */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -213,6 +232,28 @@ const bigNumberTransformer: {
 @Index(["projectId", "sensitivity"])
 @Index(["projectId", "kind"])
 @Index(["projectId", "isArchived"])
+/*
+ * A probe asks for the stores whose tables it collects and whose content it
+ * scans every five minutes (DataObservabilityProbeClaim,
+ * DataSecurityProbeClaim): each a range of one of these, oldest first, that
+ * stops at the claim's limit.
+ */
+@Index(["scanProbeId", "nextTableHealthCollectionAt"])
+@Index(["scanProbeId", "nextContentScanAt"])
+/*
+ * A Database Agent asks for the databases it reads for Data Observability
+ * every minute (DataObservabilityAgentClaim): a range of its database
+ * server's, oldest first, that stops at the claim's limit.
+ */
+@Index(["tableHealthDatabaseServerId", "nextTableHealthCollectionAt"])
+/*
+ * OneUptime's workers ask for the due stores no probe scans, of the kinds
+ * they sample, every five minutes (DataSecurityWorkerClaim): a range of
+ * each of those kinds, due ones only, so the stores of every other kind -
+ * most of the table - are never read (OneUptime issue #8450). Partial on
+ * the one condition no switch moves a store in or out of.
+ */
+@Index(["kind", "nextContentScanAt"], { where: `"scanProbeId" IS NULL` })
 export default class DataStore extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -260,6 +301,7 @@ export default class DataStore extends BaseModel {
     title: "Name",
     description:
       "The store's name: a bucket, database, dataset or service name.",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.LongText,
@@ -273,6 +315,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.LongText,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Description",
     description: "What the store is for, in your team's words.",
   })
@@ -289,6 +332,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Store Key",
     description:
       "What identifies the store within the project: its provider, kind and native id. One row per store, however often it is discovered.",
@@ -323,6 +367,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Provider",
     description:
       "Where the store lives: aws, azure, gcp, self-managed or oneuptime.",
@@ -340,6 +385,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Family",
     description:
       "The store's family: object storage, database, warehouse, search, cache, file system, snapshot or telemetry.",
@@ -357,6 +403,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Discovered From",
     description:
       "How OneUptime found the store: cloud inventory, the Database product, telemetry, the service map, or added by hand.",
@@ -397,6 +444,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Account ID",
     description: "The cloud account the store belongs to, for a cloud store.",
   })
@@ -437,6 +485,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Resource ID",
     description: "The cloud resource the store was discovered from, if any.",
   })
@@ -476,6 +525,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Connection ID",
     description:
       "The cloud connection that reads the store's configuration, if any.",
@@ -516,6 +566,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Database Server ID",
     description:
       "The Database product server the store is, for a self-managed database.",
@@ -556,6 +607,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Service ID",
     description:
       "The telemetry service whose logs, traces, exceptions, replays or AI conversations the store is.",
@@ -573,6 +625,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Provider Resource ID",
     description:
       "The store's id in its cloud: an ARN, an Azure resource id or a Google Cloud resource name.",
@@ -590,6 +643,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Account",
     description:
       "The cloud's own id for the account: an AWS account id, an Azure subscription id or a Google Cloud project id.",
@@ -607,6 +661,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Region",
     description: "The region the store lives in.",
   })
@@ -628,6 +683,7 @@ export default class DataStore extends BaseModel {
       "Which environment the store serves: Production, Staging, Development, Test or Unknown. Read from its tags and name; people may set it.",
     defaultValue: "Unknown",
     isDefaultValueColumn: true,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -644,6 +700,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Sensitivity",
     description:
       "How sensitive the store is: Restricted, Confidential, Internal or Public, from the most sensitive data type found in it.",
@@ -664,6 +721,7 @@ export default class DataStore extends BaseModel {
     allowedValues: Object.values(DataSensitivity),
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Sensitivity Override",
     description:
       "A sensitivity people set by hand, which the store is treated as instead of what the scans found.",
@@ -680,6 +738,18 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.JSON,
     required: false,
     computed: true,
+    /*
+     * Never readable through a relation, as the store's data categories and
+     * subject countries are not (#10238). A label read on a relation query
+     * skips every permission check (QueryPermission), and a Data Asset, a
+     * Data Alert and a Data Warehouse Job join their store for every
+     * member, viewer and Telemetry role who reads them: through any of them,
+     * which kinds of data each store holds - what only the Security roles
+     * read - was anyone's to read. A data security issue's page reads its
+     * store's data types from the store itself (StoreDataTypes.ts), by the
+     * store's own read permissions. The store's other security facts are
+     * read through a relation by the store's own readers alone (#10281).
+     */
     title: "Data Types",
     description:
       "The data types found in the store with at least Medium confidence.",
@@ -726,6 +796,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Exposure",
     description:
       "Where the store sits relative to the internet and other organizations: Public, Other accounts, Internet reachable, Private or Unknown.",
@@ -790,6 +861,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Size (Bytes)",
     description:
       "How much data the store holds, from the metrics already collected.",
@@ -807,6 +879,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Objects",
     description:
       "How many objects, rows or documents the store holds, when known.",
@@ -824,6 +897,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Estimated Sensitive Records",
     description:
       "An estimate of how many records with sensitive data the store holds, from its samples.",
@@ -841,6 +915,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Last Activity At",
     description:
       "When the store was last read or written, when its metrics or traces say.",
@@ -856,6 +931,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.Boolean,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Public By Design",
     description:
       "The store is meant to be public, such as a website's assets. Public access checks pass for it.",
@@ -874,6 +950,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.Boolean,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Used For AI",
     description: "The store holds data used to train or ground an AI model.",
     defaultValue: false,
@@ -891,6 +968,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.Boolean,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Scan Content",
     description:
       "Whether Data Security samples the store's content. Configuration checks run either way.",
@@ -932,6 +1010,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Scan From Probe ID",
     description:
       "A probe that scans the store's content from inside your network instead of OneUptime's workers.",
@@ -948,6 +1027,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.ShortText,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Probe Connection Variable",
     description:
       "For a database scanned from a probe: the environment variable on that probe that holds its connection string. The connection string itself never reaches OneUptime.",
@@ -1007,6 +1087,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.LongText,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Purpose",
     description:
       "Why the store holds personal data, for the GDPR record of processing.",
@@ -1023,6 +1104,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.ShortText,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Retention",
     description:
       "How long data is kept in the store, for the GDPR record of processing.",
@@ -1034,12 +1116,97 @@ export default class DataStore extends BaseModel {
   })
   public retention?: string = undefined;
 
+  /*
+   * The rest of what GDPR Article 30 asks of the store (#10375), written or
+   * confirmed by a person: its lawful basis under Article 6, and the
+   * categories of people its data is about. OneUptime AI's drafts of them,
+   * and of Purpose and Retention, never land here: they are kept beside the
+   * record (recordDrafts) until a person confirms one.
+   */
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    allowedValues: Object.values(RecordLegalBasis),
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Legal Basis",
+    description:
+      "The store's lawful basis under GDPR Article 6, for the record of processing: Consent, Contract, Legal obligation, Vital interests, Public task or Legitimate interests.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public legalBasis?: RecordLegalBasis = undefined;
+
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "People It Is About",
+    description:
+      "The categories of people the store's data is about, for the record of processing: Customers, Users, Prospects, Website visitors, Employees, Job applicants, Contractors, Business contacts, Patients, Students, Children or Members of the public.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public dataSubjects?: Array<RecordPeople> = undefined;
+
+  /*
+   * OneUptime AI's drafts of the store's record (#10375), each with the
+   * facts it rests on, and how a person confirmed one
+   * (Types/DataSecurity/RecordOfProcessing). Never read through the API:
+   * the record of processing's route serves them, each fact to who may
+   * read the record.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Record Drafts",
+    description:
+      "OneUptime AI's drafts of the store's record of processing, with the facts each rests on, until a person confirms one.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public recordDrafts?: JSONObject = undefined;
+
+  /*
+   * The store's data protection impact assessment (#10375): its parts, as
+   * OneUptime AI drafted them or a person edited them, and the facts the
+   * drafted parts rest on (Types/DataSecurity/ImpactAssessment). Served by
+   * its own route, which holds a reader to the store's issues too.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Impact Assessment",
+    description:
+      "The store's data protection impact assessment, as OneUptime AI drafted it and people edited it.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public impactAssessment?: JSONObject = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Configuration Read At",
     description: "When the store's configuration and access were last read.",
   })
@@ -1055,6 +1222,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Content Scanned At",
     description: "When the store's content was last sampled.",
   })
@@ -1070,6 +1238,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Content Scan Status",
     description: "How the last content scan ended, or why it could not run.",
   })
@@ -1087,6 +1256,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Next Content Scan At",
     description: "When the store's content is next sampled.",
   })
@@ -1122,6 +1292,7 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.Boolean,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Watch Table Health",
     description:
       "Data Observability collects the store's tables every few minutes: their columns, row counts, sizes and when they last changed. Only the catalog is read, never a row.",
@@ -1141,6 +1312,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Table Health Collected At",
     description: "When Data Observability last collected the store's tables.",
   })
@@ -1152,10 +1324,28 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Table Health Attempted At",
+    description:
+      "When the last collection of the store's tables ended, whether it collected them or failed.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public tableHealthAttemptedAt?: Date = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Table Health Status",
     description:
       "How the last collection of the store's tables ended: Collected, or Failed.",
@@ -1188,6 +1378,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Tables Watched",
     description: "How many tables and views the last collection found.",
   })
@@ -1211,6 +1402,29 @@ export default class DataStore extends BaseModel {
     nullable: true,
   })
   public tableHealthTarget?: JSONObject = undefined;
+
+  /*
+   * The tables the database keeps refusing (Types/DataObservability/
+   * SkippedTables, #9541): a Dataverse table the app's role may not read,
+   * or one Dataverse cannot count or describe. Collections skip each until
+   * its next try instead of finding it again every five minutes, and the
+   * database's page lists them. Collect Now clears it, so every table is
+   * asked again at once.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Skipped Tables",
+    description:
+      "The tables the database keeps refusing, skipped until their next try: what is not read of each, why, and when it is asked again.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public tableHealthSkippedTables?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -1242,6 +1456,91 @@ export default class DataStore extends BaseModel {
   })
   public nextTableHealthCollectionAt?: Date = undefined;
 
+  /*
+   * When someone removed the database from Data Observability (#11147).
+   * While it is set, Data Observability neither reads nor lists the
+   * database, and offers it again among the databases the project knows
+   * of; Data Security keeps the store, its connection and what its scans
+   * found. Connecting the database again from Data Observability clears
+   * it. Only Data Observability's own routes write it, as OneUptime.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Removed From Data Observability At",
+    description:
+      "When the database was removed from Data Observability. Data Security keeps it, with its connection and what its scans found.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public tableHealthRemovedAt?: Date = undefined;
+
+  /*
+   * A Database Agent that already reaches the database (#11148): the
+   * database server it reports as, whose agent reads this database's
+   * catalog and runs its checks for Data Observability with the logins of
+   * its own environment. Data Security's scans never use it: they keep the
+   * store's connection string or probe. Only Data Observability's own
+   * routes write it, as OneUptime; a server deleted leaves the database
+   * with no way in, which its page says.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    manyToOneRelationColumn: "tableHealthDatabaseServerId",
+    type: TableColumnType.Entity,
+    modelType: DatabaseServer,
+    title: "Database Agent's Database Server",
+    description:
+      "The database server whose Database Agent reads this database for Data Observability.",
+  })
+  @ManyToOne(
+    () => {
+      return DatabaseServer;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "tableHealthDatabaseServerId" })
+  public tableHealthDatabaseServer?: DatabaseServer = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Database Agent's Database Server ID",
+    description:
+      "The database server whose Database Agent reads this database for Data Observability.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public tableHealthDatabaseServerId?: ObjectID = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Database Agent's Database",
+    description:
+      "The database on that server the Database Agent reads for Data Observability.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public tableHealthDatabaseName?: string = undefined;
+
   @ColumnAccessControl(hiddenColumnAccess)
   @TableColumn({
     type: TableColumnType.JSON,
@@ -1263,6 +1562,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Findings",
     description: "How many data types were found at how many locations.",
     defaultValue: 0,
@@ -1281,6 +1581,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Open Issues",
     description: "How many of the store's issues are open.",
     defaultValue: 0,
@@ -1300,6 +1601,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Highest Issue Severity",
     description: "The severity of the store's worst open issue.",
   })
@@ -1317,6 +1619,7 @@ export default class DataStore extends BaseModel {
     required: true,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Risk Score",
     description:
       "The risk score of the store's worst open issue, from 0 to 100.",
@@ -1355,6 +1658,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "First Seen At",
     description: "When OneUptime first found the store.",
   })
@@ -1370,6 +1674,7 @@ export default class DataStore extends BaseModel {
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Last Seen At",
     description: "When OneUptime last found the store.",
   })
@@ -1386,6 +1691,7 @@ export default class DataStore extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1440,39 +1746,4 @@ export default class DataStore extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl(serverWrittenColumnAccess)
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this data store.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl(serverWrittenColumnAccess)
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this data store.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

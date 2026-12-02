@@ -317,6 +317,18 @@ describe("the undo every persona recommends is a safe change the policy accepts"
       AiResourceType.OpenStackCloud,
       "openstack network agent set --enable f1fe06bd-337d-4ee0-b1df-3284823c1490",
     ],
+    [
+      AiResourceType.XcpNgPool,
+      "xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/start",
+    ],
+    [
+      AiResourceType.XcpNgPool,
+      "xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/resume",
+    ],
+    [
+      AiResourceType.XcpNgPool,
+      "xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/unpause",
+    ],
   ];
 
   it.each(SAMPLE_UNDOS)(
@@ -435,7 +447,9 @@ describe("the resource round's question", () => {
       resource: readyResource(AiResourceType.Host),
       mode: "FullAuto",
     });
-    expect(automatic).toContain('Host "web-1"');
+    expect(automatic).toContain(
+      'A signal has been declared on host "web-1" and',
+    );
     expect(automatic).toContain("systemctl");
     expect(automatic).toContain(
       "a riskier fix never runs without a human's one-click approval",

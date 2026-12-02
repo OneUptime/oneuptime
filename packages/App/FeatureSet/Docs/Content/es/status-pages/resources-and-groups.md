@@ -2,6 +2,9 @@
 
 Un recurso es una fila de tu página de estado: un monitor o un grupo de monitores, con un nombre que tus clientes entienden, su estado actual y, si quieres, su tiempo de actividad y su historial. Los grupos son secciones que contienen recursos, de modo que una página con cuarenta monitores se lee como «API», «Aplicación web» y «Canalización de datos» en lugar de como una lista interminable. Construyes ambos en una sola pantalla: abre una página de estado y elige **Recursos** en su menú lateral.
 
+> [!TIP]
+> ¿Eres nuevo? Sigue primero la guía: [Publicar una página de estado](/docs/guides/status-page).
+
 :::cards
 - [Añadir un monitor](#añadir-un-monitor): Pon un monitor en la página, con el nombre que leen los visitantes.
 - [Grupos](#grupos): Divide la página en secciones y anídalas.
@@ -30,8 +33,10 @@ flowchart TB
 Un recurso decide más que el color de su fila:
 
 - **Los monitores archivados no se muestran.** Un monitor archivado ya no se comprueba, así que su último estado queda congelado; la página omite su fila (y lo deja fuera del estado de un grupo de monitores) en lugar de mostrar ese estado congelado como si fuera actual. La fila se conserva, así que desarchivar el monitor la recupera al instante.
+- **Un monitor con el monitoreo desactivado muestra No monitoreado.** Nada lo comprueba, así que el último estado que tuvo no dice nada ahora: su fila muestra **No monitoreado** en gris y no cuenta ni para el grupo que la contiene ni para el banner del estado general. Sus barras de historial conservan su historial hasta que se desactivó su monitoreo y dejan fuera el tiempo posterior: un día con el monitoreo desactivado indica **No monitoreado**, no falta de datos, y un día en que lo estuvo en parte dice durante cuánto tiempo. Un grupo de monitores cuenta solo sus monitores con el monitoreo activado, y muestra **No monitoreado** cuando está desactivado para todos ellos; sus barras y su tiempo de actividad dejan fuera, de cada monitor, el tiempo con el monitoreo desactivado, y un día en que estuvo desactivado para todos indica también **No monitoreado**. Cuando no se monitorea nada de la página, el banner lo dice. Las barras y la disponibilidad excluyen del mismo modo el tiempo en que un incidente declarado a mano o un evento de mantenimiento pausó un monitor sin ponerlo en un estado: su estado era solo lo que vio su última comprobación, y un día que una pausa así dejó fuera indica **Pausado por un incidente** o **Pausado por mantenimiento programado**, no **No monitoreado**. Una pausa de un incidente o de un evento que puso el monitor en un estado cuenta como ese estado. Consulta [Monitoreo mientras un incidente está abierto](/docs/incidents/declaring-incidents#monitoreo-mientras-un-incidente-está-abierto) y [Qué afecta un evento](/docs/scheduled-maintenance/index#qué-afecta-un-evento).
+- **Un monitor que nada ha comprobado todavía muestra Aún no monitoreado.** Todo monitor empieza en un estado operativo, así que hasta que vuelve su primera comprobación, su fila muestra **Aún no monitoreado** en gris en lugar de ese estado, y no cuenta ni para el grupo que la contiene ni para el banner del estado general. Un grupo de monitores deja fuera de su estado los monitores que nada ha comprobado todavía, y muestra **Aún no monitoreado** cuando no se ha comprobado ninguno de ellos. Sus barras de historial y su tiempo de actividad empiezan también en la primera comprobación: un día anterior indica falta de datos, no un día en funcionamiento, y un recurso que nada ha comprobado todavía muestra un guion como tiempo de actividad y queda fuera del tiempo de actividad del grupo que lo contiene y del porcentaje de tiempo de actividad general. Un estado que un incidente o una persona fijó antes de la primera comprobación se muestra, y cuenta en el tiempo de actividad, tal cual. Cuando todavía no se ha comprobado nada de la página, el banner lo dice.
 - **Los recursos deciden qué incidentes muestra la página.** Un incidente aparece aquí, y los suscriptores de la página se enteran, cuando uno de los monitores del incidente es un recurso de la página, directamente o a través de un grupo de monitores. Pon el mismo monitor en varias páginas y sus incidentes llegan a todas, salvo que un incidente se limite a algunas de ellas. Consulta [Una página de estado por audiencia](/docs/status-pages/one-status-page-per-audience).
-- **La fila de un grupo de monitores representa a cada monitor que contiene, también para los suscriptores.** En una página que permite a los suscriptores elegir recursos, quien se suscribe a un grupo de monitores se entera de los incidentes, los mantenimientos programados y los anuncios de cualquier monitor del grupo, como si hubiera elegido ese monitor. Consulta [Suscriptores y anuncios](/docs/status-pages/subscribers#dejar-que-los-suscriptores-elijan-recursos-y-tipos-de-eventos).
+- **La fila de un grupo de monitores representa a cada monitor que contiene, también para los suscriptores.** En una página que permite a los suscriptores elegir recursos, quien se suscribe a un grupo de monitores se entera de los incidentes, los eventos de mantenimiento y los anuncios de cualquier monitor del grupo, como si hubiera elegido ese monitor. Consulta [Suscriptores y anuncios](/docs/status-pages/subscribers#dejar-que-los-suscriptores-elijan-recursos-y-tipos-de-eventos).
 
 ## La pantalla Recursos
 
@@ -75,7 +80,9 @@ Haz clic en **Añadir monitor**. La fila aparece en el grupo y en la página de 
 En un grupo de cuadrícula, el cuadro de diálogo también pide la fila y la columna donde va el monitor, por encima de **Más campos**; consulta [Diseño de lista o de cuadrícula](#diseño-de-lista-o-de-cuadrícula).
 
 > [!TIP]
-> Para mostrar varias comprobaciones como una sola fila, añade un [grupo de monitores](/docs/monitor/monitor-groups). Con el interruptor **Grupos de monitores** activado (**Ajustes del proyecto** > **Avanzado** > **Feature flags**, que se guarda en cuanto lo cambias), un enlace bajo la lista desplegable dice **Añade un grupo de monitores en su lugar.** Haz clic en él y **Monitor** pasa a ser **Grupo de monitores** (**Seleccionar grupo de monitores**); **Añade un monitor en su lugar.** vuelve atrás.
+> Para mostrar varias comprobaciones como una sola fila, añade un [grupo de monitores](/docs/monitor/monitor-groups). Con el interruptor **Grupos de monitores** activado (**Ajustes del proyecto** > **Básico** > **Productos**, que se guarda en cuanto lo cambias), un enlace bajo la lista desplegable dice **Añade un grupo de monitores en su lugar.** Haz clic en él y **Monitor** pasa a ser **Grupo de monitores** (**Seleccionar grupo de monitores**); **Añade un monitor en su lugar.** vuelve atrás.
+
+**Editar recurso**, el lápiz de una fila, se abre en lo que muestra la fila: la fila de un grupo de monitores en **Grupo de monitores**, con el grupo elegido, y la de un monitor en **Monitor**. Con el interruptor **Grupos de monitores** activado, el enlace bajo la lista desplegable dice **Muestra un monitor en su lugar.** en la fila de un grupo y **Muestra un grupo de monitores en su lugar.** en la de un monitor. Cambia la lista desplegable solo en ese diálogo, y al guardar la fila pasa a mostrar lo que elegiste. **Nombre para mostrar** sigue la nueva elección mientras siga siendo el nombre de lo que mostraba la fila, y se queda como está si cambiaste el nombre de la fila. En la lista, la fila de un grupo cuyo nombre para mostrar es el del propio grupo dice **Igual que el nombre del grupo de monitores**.
 
 ### Añadir varios a la vez
 
@@ -83,13 +90,17 @@ En un grupo de cuadrícula, el cuadro de diálogo también pide la fila y la col
 
 La selección múltiple tiene una pestaña **Etiquetas**: haz clic en una etiqueta y se seleccionan a la vez todos los monitores que la llevan.
 
+Los grupos de monitores se añaden de la misma forma. Con el interruptor **Grupos de monitores** activado, **Más acciones** también tiene **Añadir varios grupos de monitores**, que abre **Añadir varios grupos de monitores**: una selección múltiple **Grupos de monitores** y luego los mismos **Más campos** plegados. Cada recurso toma el nombre para mostrar y la descripción de su grupo de monitores, y **Añadir grupos de monitores** los añade todos; un grupo de monitores que ya está en la página se deja como está y aparece en **Ya añadidos**. El enlace bajo la selección múltiple, **Añade grupos de monitores en su lugar.** o **Añade monitores en su lugar.**, cambia entre los dos diálogos y conserva las opciones de visualización que hayas elegido. En un grupo vacío, **Añadir varios** se abre con grupos de monitores cuando **Añadir monitor** se ha cambiado a ellos.
+
 ### Añadir dos veces por etiqueta es seguro
 
 Una página de estado lista un monitor una sola vez. Añadir es idempotente, así que elegir de nuevo la misma etiqueta después de etiquetar unos cuantos monitores nuevos solo añade los nuevos: los monitores que ya estaban en la página se quedan exactamente como están, con el nombre para mostrar y las opciones que les diste.
 
-El resumen al final de la adición masiva lo dice: los monitores añadidos aparecen en **Añadido**, y los que ya estaban en **Already Added**. Nada se notifica como fallo y no se escribe nada para ellos.
+El resumen al final de la adición masiva lo dice: los monitores añadidos aparecen en **Añadido**, y los que ya estaban en **Ya añadidos**. Nada se notifica como fallo y no se escribe nada para ellos.
 
 La misma regla se aplica en cualquier otro lugar donde se crea un recurso. Añadir un monitor que ya está en la página desde el formulario de adición individual, o apuntar a él un recurso existente desde el formulario de edición, se rechaza con *«This monitor is already added to this status page»*, también cuando el recurso existente está en otro grupo, porque un visitante seguiría viendo el monitor dos veces. Para mostrar un monitor en otro grupo, elimina el recurso que ya tiene y añádelo donde lo quieras.
+
+Un recurso muestra un monitor o un grupo de monitores, nunca los dos y nunca ninguno. Apuntar un recurso a uno vacía el otro, así que pasar una fila de un monitor a un grupo de monitores es un solo cambio. Desde la API, un recurso que nombra los dos se rechaza con *«A status page resource shows a monitor or a monitor group, not both. Send one of them.»*, y uno que no nombra ninguno, o un cambio que lo dejaría sin ninguno, con *«A status page resource needs a monitor or a monitor group to show»*.
 
 ## Opciones de visualización de un recurso
 
@@ -107,15 +118,17 @@ La sección **Más campos** es la misma en el formulario de adición individual 
 
 ## Porcentajes de tiempo de actividad y gráficos de historial
 
-**Mostrar % de tiempo de actividad** y **Mostrar gráfico de historial de estado** leen un mismo ajuste de toda la página: cuántos días abarcan. Es **Historial de tiempo de actividad** en la tarjeta **Lo que muestra tu página de estado** de **Páginas de estado → tu página → Avanzado → Ajustes avanzados**. Acepta de 1 a 90 días y su valor predeterminado es 90. Así que activa los interruptores recurso por recurso y define la ventana una sola vez para toda la página.
+**Mostrar % de tiempo de actividad** y **Mostrar gráfico de historial de estado** leen un mismo ajuste de toda la página: cuántos días abarcan. Es **Historial de tiempo de actividad** en la tarjeta **Lo que muestra tu página de estado** de **Páginas de estado → tu página → Avanzado → Ajustes**. Acepta de 1 a 90 días y su valor predeterminado es 90. Así que activa los interruptores recurso por recurso y define la ventana una sola vez para toda la página.
 
 **La precisión es cuestión de criterio.** **Seleccionar precisión de tiempo de actividad** ofrece `99% (No Decimal)`, `99.9% (One Decimal)`, `99.99% (Two Decimal)` y `99.999% (Three Decimal)`. Más decimales parecen precisos e invitan a discutir el tercero; si publicas un SLA de tres nueves, ajústate a él y no más.
 
 Los grupos tienen sus propias copias de estos interruptores (ver más abajo), así que un grupo puede mostrar un porcentaje acumulado mientras los monitores que contiene no muestran nada, o al revés.
 
-Los colores de las barras del gráfico de historial se definen en **Más ajustes** de la página **Marca**, y qué estados de monitor cuentan como «caído», en **Cuenta como tiempo de inactividad**, en la tarjeta **Lo que muestra tu página de estado** de **Ajustes avanzados**; ambos se explican en [Marca y dominios de la página de estado](/docs/status-pages/branding-and-domains).
+Los colores de las barras del gráfico de historial se definen en **Más ajustes** de la página **Marca**, y qué estados de monitor cuentan como «caído», en **Cuenta como tiempo de inactividad**, en la tarjeta **Lo que muestra tu página de estado** de **Ajustes**; ambos se explican en [Marca y dominios de la página de estado](/docs/status-pages/branding-and-domains).
 
-Cada barra es un día. Pasa el puntero sobre una barra o haz clic en ella (tócala en un teléfono, o pulsa Intro con el teclado) para leer el día: su tiempo de actividad, cuánto duró cada estado, los incidentes declarados ese día y el mantenimiento programado que hubo en él, cada uno con un enlace a su propia página. Un día con mantenimiento programado lleva una franja azul en la parte superior de su barra y, mientras un evento está en curso, cada recurso de sus monitores muestra «En mantenimiento» junto a su nombre. El mantenimiento no cambia ni el color de una barra ni el tiempo de actividad, que salen de los estados del monitor: para que el trabajo planificado no cuente en el tiempo de actividad, elige para el evento en **Cambiar el estado del monitor a** un estado que no sea uno de los de **Cuenta como tiempo de inactividad** de la página. Consulta [Qué afecta un evento](/docs/scheduled-maintenance/index#qué-afecta-un-evento).
+Cada barra es un día. Pasa el puntero sobre una barra o haz clic en ella (tócala en un teléfono, o pulsa Intro con el teclado) para leer el día: su tiempo de actividad, cuánto duró cada estado, los incidentes declarados ese día y el mantenimiento programado que hubo en él, cada uno con un enlace a su propia página. En una página que muestra episodios pero no incidentes, el día enumera en su lugar el episodio al que pertenece cada uno de sus incidentes, una sola vez, con un enlace a la página del episodio. Un día con mantenimiento programado lleva una franja azul en la parte superior de su barra y, mientras un evento está en curso, cada recurso de sus monitores muestra «En mantenimiento» junto a su nombre. El mantenimiento no cambia ni el color de una barra ni el tiempo de actividad, que salen de los estados del monitor. Un evento con un **Cambiar el estado del monitor a** cuenta su tiempo como ese estado: para que el trabajo planificado cuente como tiempo de actividad, dale un estado que no sea uno de los de **Cuenta como tiempo de inactividad** de la página. Un evento sin ninguno excluye su tiempo de las barras y del tiempo de actividad, como se excluye el tiempo con el monitoreo desactivado: nada comprobó el monitor, así que el estado en que quedó no dice nada del trabajo. Un día que ese tiempo ocupa por completo indica **Pausado por mantenimiento programado**, no **No monitoreado**. Consulta [Qué afecta un evento](/docs/scheduled-maintenance/index#qué-afecta-un-evento).
+
+Cada barra es un día en la zona horaria del propio lector, la misma en la que la página muestra todas las demás horas, así que la última barra es su hoy. La barra de un grupo de monitores muestra cuánto tiempo pasó el propio grupo en cada estado ese día: en cada momento el grupo tiene el peor estado de sus monitores, así que los estados de un día suman el tiempo en que se comprobó al menos uno de sus monitores, y nunca más que el día.
 
 ## Grupos
 
@@ -146,6 +159,7 @@ Los dos campos son **Nombre del grupo** (`name`) y **Grupo padre** (`parentStatu
   - **Descripción del grupo** (`description`): Markdown opcional que se muestra bajo el encabezado. Una imagen incluida se muestra a todos los visitantes.
   - **Expandir en la página de estado de forma predeterminada** (`isExpandedByDefault`): activado de forma predeterminada; indica si la sección empieza abierta o plegada para los visitantes.
   - **Mostrar estado actual del grupo** (`showCurrentStatus`): activado de forma predeterminada. Muestra un estado junto al encabezado del grupo.
+  - **Agregación de estado** (`statusAggregation`): **Peor estado** de forma predeterminada; cómo agrupa el estado de sus recursos (**Peor estado**, **Interrupción parcial**, **Umbral de desconexión** o **Mejor estado**), con **Umbral de desconexión (%)** (`offlineThresholdPercent`) cuando se elige **Umbral de desconexión**.
   - **Mostrar % de tiempo de actividad** (`showUptimePercent`): desactivado de forma predeterminada, con **Seleccionar precisión de tiempo de actividad** cuando está activado.
 
 Para cambiar un grupo, usa **Editar grupo** en la cabecera del panel, o **Editar grupo** en el menú de fila del navegador: se abre **Editar grupo de la página de estado**, con un botón **Guardar cambios**. La cabecera del panel muestra etiquetas para los ajustes activados (**Cuadrícula**, **Contraído de forma predeterminada**, **% de tiempo de actividad**), para que veas cómo está configurado un grupo sin abrir el formulario.
@@ -264,6 +278,8 @@ Ejecuta la importación. Una tabla **Resultados de la importación** lista cada 
 | `rowAxisValues` | Los valores de las filas, para un grupo de cuadrícula. |
 | `columnAxisLabel` | El nombre de la dimensión de las columnas, para un grupo de cuadrícula. |
 | `columnAxisValues` | Los valores de las columnas, para un grupo de cuadrícula. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` o `Best Status`. |
+| `offlineThresholdPercent` | Porcentaje sin conexión (de 1 a 100), cuando `statusAggregation` es `Threshold`. |
 
 La importación crea grupos, no recursos: añade después los monitores con **Añadir monitor**, **Añadir varios** o una regla de monitores.
 
@@ -271,6 +287,10 @@ La importación crea grupos, no recursos: añade después los monitores con **A�
 
 :::details «This monitor is already added to this status page»
 Una página lista cada monitor una sola vez, también entre grupos. El monitor ya tiene un recurso, quizá en otro grupo o añadido por una regla de monitores. Búscalo en el navegador, elimina ese recurso y añade el monitor donde lo quieras.
+:::
+
+:::details «A status page resource needs a monitor or a monitor group to show»
+La API, Terraform o un script envió un recurso sin monitor ni grupo de monitores, o un cambio que vacía lo que muestra. Envía `monitorId` o `monitorGroupId`, uno de los dos. Para apuntar un recurso al otro tipo, envía el nuevo en el mismo cambio: el anterior se vacía. Los recursos que no mostraban ninguno antes de esta regla nunca se mostraron a los visitantes, y una actualización los elimina.
 :::
 
 :::details Un monitor que añadí no aparece en la página de estado

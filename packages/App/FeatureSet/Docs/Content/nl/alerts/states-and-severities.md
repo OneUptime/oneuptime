@@ -65,7 +65,7 @@ Een status die je toevoegt, is een stap die je team doorloopt en die de drie voo
 :::steps
 ### De statuslijst openen
 
-Ga naar **Waarschuwingen → Instellingen → Status waarschuwing**. De kaart **Waarschuwing Statussen** toont je statussen in hun volgorde. Elke rij toont haar kleur en naam, waarvoor een waarschuwing erin **Telt als**, en haar beschrijving.
+Ga naar **Waarschuwingen → Instellingen → Status waarschuwing**. De kaart **Waarschuwingsstatussen** toont je statussen in hun volgorde. Elke rij toont haar kleur en naam, waarvoor een waarschuwing erin **Telt als**, en haar beschrijving.
 
 ### De status aanmaken
 
@@ -106,21 +106,21 @@ Incidenten beginnen met drie ernstniveaus en waarschuwingen met twee. Wanneer he
 
 ## Ernstniveaus bewerken
 
-Ga naar **Waarschuwingen → Instellingen → Ernst van waarschuwing**. De kaart **Waarschuwing Ernsten** toont ze met de ernstigste eerst; sleep een rij om haar rang te wijzigen. **Ernst van waarschuwing aanmaken** voegt er een toe aan het einde van de lijst, als minst ernstige, met dezelfde **Naam**, **Beschrijving** en **Kleur** als een status.
+Ga naar **Waarschuwingen → Instellingen → Ernst van waarschuwing**. De kaart **Ernstniveaus van waarschuwingen** toont ze met de ernstigste eerst; sleep een rij om haar rang te wijzigen. **Ernst van waarschuwing aanmaken** voegt er een toe aan het einde van de lijst, als minst ernstige, met dezelfde **Naam**, **Beschrijving** en **Kleur** als een status.
 
 De rang bepaalt welk ernstniveau wint waar OneUptime ze vergelijkt: de ernst van een episode stijgt tot die van de ernstigste waarschuwing die zich erbij voegt. Ernstniveaus hebben geen vlaggen en geen verwijderslot: elk ernstniveau kan worden verwijderd, ook de twee vooraf aangemaakte.
 
-Een ernstniveau roept op zichzelf niemand op. Om op ernst op te roepen, voeg je een bereikbaarheidsregel toe waarvan de **Waarschuwing Ernsten** erop overeenkomen: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings). Een wijziging van de ernst van een waarschuwing schrijft een vermelding in haar feed en matcht haar herinneringsregel opnieuw.
+Een ernstniveau roept op zichzelf niemand op. Om op ernst op te roepen, voeg je een bereikbaarheidsregel toe waarvan de **Ernstniveaus van waarschuwingen** erop overeenkomen: zie [Waarschuwingsregels en instellingen](/docs/alerts/settings). Een wijziging van de ernst van een waarschuwing schrijft een vermelding in haar feed en matcht haar herinneringsregel opnieuw.
 
 ## Een status of ernst archiveren
 
 Archiveer een status of ernst die uw team niet meer moet gebruiken, in plaats van die te verwijderen. Archiveren wijzigt geen enkele waarschuwing. Een status verwijderen haalt zijn rijen uit de geschiedenis van elke waarschuwing, en een ernst kan niet worden verwijderd zolang waarschuwingen die hebben.
 
 - **Archiveren** staat in het menu **⋯** van de rij. Het vraagt eerst om bevestiging en toont de regels, metingen, monitorcriteria en workflows die zijn ingesteld om de waarde te gebruiken: die blijven hem gebruiken tot u ze wijzigt.
-- **De eigen bereikbaarheidsregels van mensen blijven.** Bij een ernst zegt het dialoogvenster ook hoeveel personen er bereikbaarheidsregels voor hebben. Die regels blijven zoals ze zijn, dus waarschuwingen met deze ernst roepen die personen nog steeds op. Op de pagina **Bereikbaarheidsregels** van elke persoon staat de gearchiveerde ernst als laatste, gemarkeerd met **Gearchiveerd**: de regels ervan kunnen worden gewijzigd of verwijderd, maar er kunnen geen nieuwe bij.
+- **De eigen bereikbaarheidsregels van mensen blijven.** Bij een ernst zegt het dialoogvenster ook hoeveel personen er bereikbaarheidsregels voor hebben. Die regels blijven zoals ze zijn, dus waarschuwingen met deze ernst roepen die personen nog steeds op. Op de pagina **Hoe ik bereikbaar ben** van elke persoon staat de gearchiveerde ernst als laatste, gemarkeerd met **Gearchiveerd**: de regels ervan kunnen worden gewijzigd of verwijderd, maar er kunnen geen nieuwe bij.
 - **Niemand kan hem nog kiezen.** **Status wijzigen**, de kop van de waarschuwing, Slack, Microsoft Teams, regels en monitorcriteria laten hem weg. De API, Terraform en MCP weigeren hem, met de naam van de waarde en waar u hem uit het archief haalt.
 - **Waarschuwingen behouden hem.** Een waarschuwing die hem heeft, behoudt hem bij elke latere bewerking, de statustijdlijn toont hem nog, en u kunt er nog steeds op filteren.
-- **Gearchiveerde waarden staan apart**, in de ingeklapte sectie **Gearchiveerde statussen van waarschuwingen** of **Gearchiveerde ernstniveaus van waarschuwingen** onder de tabel, met wie elke waarde heeft gearchiveerd en wanneer. **Uit archief halen** zet er een terug zoals hij was.
+- **Gearchiveerde waarden staan apart**, in de ingeklapte sectie **Gearchiveerde statussen van waarschuwingen** of **Gearchiveerde ernstniveaus van waarschuwingen** onder de tabel, met wie elke waarde heeft gearchiveerd en wanneer. **Uit het archief halen** zet er een terug zoals hij was.
 - **Sommige kunnen niet worden gearchiveerd.** De aangemaakte, bevestigde en opgeloste status, en de laatste niet-gearchiveerde ernst van het project. Hun **Archiveren** is vergrendeld, met de reden.
 
 **Verwijderen** zegt eerst wat het zou doen. Zolang waarschuwingen of episodes de waarde hebben, wordt het verwijderen geweigerd en toont het dialoogvenster ze. Anders toont het wat het verwijderen zou wijzigen en biedt het **In plaats daarvan archiveren** aan. Om er meerdere tegelijk te verwijderen, selecteert u ze en kiest u **Verwijderen** onder **Bulkacties**: het dialoogvenster zegt eerst hetzelfde voor allemaal, de waarden die niet kunnen worden verwijderd, blijven zoals ze zijn, en de rest wordt verwijderd.
@@ -129,9 +129,9 @@ Archiveer een status of ernst die uw team niet meer moet gebruiken, in plaats va
 
 | Manier               | Waar                                                                                      | Wat er wordt gevraagd                                                                                                                |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knoppen in de kop** | De kop van de waarschuwing: **Bevestigen**, **Oplossen** en **Status wijzigen naar** in het menu **⋯** | Een korte bevestiging, **Waarschuwing bevestigen**, **Waarschuwing oplossen** of **Waarschuwing markeren als {{state}}**, met een optionele notitie onder **Privénotitie toevoegen**. |
-| **State timeline**   | **Statustijdlijn** in het zijmenu van de waarschuwing                                     | Een rij die je met de hand toevoegt, met **Waarschuwingsstatus** en **Begint op**.                                                    |
-| **Rij in de lijst** | Het menu **⋯** op de rij van een waarschuwing in de lijst met waarschuwingen: **Bevestigen**, **Oplossen** en **Status wijzigen** | De bevestiging uit de kop, met de naam van de waarschuwing. Een waarschuwing die een andere wijziging intussen verder heeft gezet, blijft zoals ze is, en het venster zegt waarom. |
+| **Knoppen in de kop** | De kop van de waarschuwing: **Bevestigen**, **Oplossen** en **Status wijzigen naar** in het menu **⋯** | Een korte bevestiging, **Waarschuwing bevestigen**, **Waarschuwing oplossen** of **Waarschuwing markeren als {{state}}**, met een optionele notitie onder **Privénotitie toevoegen**. Bij oplossen is ook een optionele hoofdoorzaak ingeklapt onder **Hoofdoorzaak toevoegen**. |
+| **Statustijdlijn**   | **Statustijdlijn** in het zijmenu van de waarschuwing                                     | Een rij die je met de hand toevoegt, met **Waarschuwingsstatus** en **Begint op**.                                                    |
+| **Rij in de lijst** | Het menu **⋯** op de rij van een waarschuwing in de lijst met waarschuwingen: **Bevestigen**, **Oplossen** en **Status wijzigen** | De bevestiging uit de kop, met de naam van de waarschuwing. Een waarschuwing die een andere wijziging intussen verder heeft gezet, blijft zoals ze is, en het venster zegt waarom. Die vraagt niet om de hoofdoorzaak. |
 | **Bulkwijziging**    | **Bevestigen**, **Oplossen** of **Status wijzigen** op een selectie in de lijst met waarschuwingen                        | De status, en één privénotitie die aan elke waarschuwing wordt toegevoegd. Waarschuwingen die al in of na die status staan, worden overgeslagen. |
 | **Automatisch**      | Een monitor, een episode, een gekoppeld incident of je eigen code                         | **Waarschuwing automatisch oplossen** in de criteria van een monitor, een statuswijziging van een episode, de incidentschakelaars op [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts) of een rij die wordt aangemaakt via `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ Een waarschuwing is opgelost wanneer ze naar je opgeloste status gaat, of naar e
 - **Haar monitor kan een nieuwe waarschuwing aanmaken.** Een criterium houdt één open waarschuwing tegelijk aan; zodra die is opgelost, opent de volgende overeenkomst een nieuwe.
 
 Doorgaan van **Opgelost** naar een status daarna, "Gesloten" bijvoorbeeld, verandert hier niets aan: de waarschuwing was al opgelost.
+
+## De hoofdoorzaak invullen bij het oplossen
+
+Wanneer de kop van de waarschuwing haar oplost, met **Oplossen** of met **Status wijzigen naar** een opgeloste status, klapt de bevestiging een optionele **Hoofdoorzaak** in onder **Hoofdoorzaak toevoegen**: waarom het gebeurde. Wat je daar schrijft, wordt de hoofdoorzaak van de waarschuwing, alsof je het op haar pagina **Hoofdoorzaak** had ingevuld, en het onderzoek van OneUptime AI naar de waarschuwing wordt eraan getoetst (zie [Hoe goed OneUptime AI het doet](/docs/ai/ai-sre#hoe-goed-oneuptime-ai-het-doet)). Laat je het leeg, dan wordt de waarschuwing opgelost zoals voorheen en houdt ze de hoofdoorzaak die ze heeft.
+
+Om hem in te vullen heb je toestemming nodig om de waarschuwing te bewerken, naast die om haar status te wijzigen: wie die niet heeft, krijgt **Hoofdoorzaak toevoegen** niet aangeboden, en een statuswijziging die zo iemand met een hoofdoorzaak verstuurt, wordt helemaal geweigerd, zodat de waarschuwing haar status houdt. Via de API stuur je hem mee met de rij die je aanmaakt op `/api/alert-state-timeline`, als `writtenRootCause` in `miscDataProps`.
 
 ## De statustijdlijn
 

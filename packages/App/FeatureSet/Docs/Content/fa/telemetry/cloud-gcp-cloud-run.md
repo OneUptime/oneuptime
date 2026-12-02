@@ -164,7 +164,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 
 ## YAML سرویس با یک sidecar
 
-Collector کل پیکربندی خود را از `OTEL_COLLECTOR_CONFIG` (`--config=env:OTEL_COLLECTOR_CONFIG`) و توکن را از راز با `${env:ONEUPTIME_TOKEN}` می‌خواند. حاشیه‌نویسی `run.googleapis.com/container-dependencies` باعث می‌شود Cloud Run اول Collector را آغاز کند و پیش از آغاز برنامه منتظر کاوشگر آغاز آن بماند:
+Collector کل پیکربندی خود را از `OTEL_COLLECTOR_CONFIG` (`--config=env:OTEL_COLLECTOR_CONFIG`) و توکن را از راز با `${env:ONEUPTIME_TOKEN}` می‌خواند. حاشیه‌نویسی `run.googleapis.com/container-dependencies` باعث می‌شود Cloud Run اول Collector را آغاز کند و پیش از آغاز برنامه منتظر پروب راه‌اندازی آن بماند:
 
 ```yaml title="service.yaml"
 apiVersion: serving.knative.dev/v1
@@ -270,7 +270,7 @@ gcloud run services replace service.yaml --region us-central1
 
 ## چه چیزی به دست می‌آورید
 
-- **نمای کلی**: درخواست‌ها، نرخ خطا و تأخیر p95 از ترِیس‌های شما.
+- **نمای کلی**: درخواست‌ها، نرخ خطا و تأخیر p95 از ترِیس‌های شما. پروژه را در **ابر** > **اتصال** وصل کنید تا این زبانه یک بخش **Google Cloud Monitoring** بگیرد: درخواست‌های سرویس، سهم پاسخ‌های با وضعیت 5xx، تأخیر p95، و CPU و حافظهٔ کانتینرهایش، آن‌طور که Cloud Run اندازه می‌گیرد، هرچه برنامه بفرستد. تا وقتی هیچ سرویسی خوانده نشده، ردیف **اتصال Google Cloud Monitoring** در **بررسی راه‌اندازی** سرویسی را که به دنبالش است نام می‌برد.
 - **نمونه‌ها**: یک ردیف برای هر نمونهٔ Cloud Run، با نام `faas.instance`. Cloud Run مصرف منابع یک کانتینر را به sidecar نشان نمی‌دهد، پس کاشی‌های **CPU** و **حافظه** خالی می‌مانند مگر آن‌که خودتان متریک‌های `container.cpu.utilization` و `container.memory.usage` را با همان `faas.instance` بفرستید. کاشی‌های درخواست را اینجا بخوانید، و CPU و حافظهٔ نمونه‌ها را به Cloud Monitoring بسپارید.
 - **لاگ‌ها**، **ترِیس‌ها** و **متریک‌ها**، فیلترشده روی محیط.
 - همان سرویس در **توابع بدون سرور** (بر اساس `faas.name`) و در **سرویس‌ها** (بر اساس `service.name`).
@@ -282,7 +282,7 @@ gcloud run services replace service.yaml --region us-central1
 :::
 
 :::details Cloud Run مقدار container-dependencies را رد می‌کند
-حاشیه‌نویسی کانتینری را نام می‌برد که وجود ندارد، یا Collector کاوشگر آغاز ندارد، پس Cloud Run نمی‌تواند بفهمد کی آماده است.
+حاشیه‌نویسی کانتینری را نام می‌برد که وجود ندارد، یا Collector پروب راه‌اندازی ندارد، پس Cloud Run نمی‌تواند بفهمد کی آماده است.
 :::
 
 :::details سرویس در توابع بدون سرور هست، اما هیچ محیطی وجود ندارد

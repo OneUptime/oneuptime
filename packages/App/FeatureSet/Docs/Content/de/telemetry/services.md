@@ -1,6 +1,6 @@
-# Dienstkatalog
+# Dienste
 
-Der Dienstkatalog listet die Anwendungen und Microservices, die Sie betreiben. OneUptime legt einen Dienst an, sobald seine Telemetrie zum ersten Mal eintrifft, und führt dann seine Protokolle, Traces, Metriken, Ausnahmen, Vorfälle und Eigentümer auf einer Seite zusammen, sodass jeder sieht, was ein Dienst tut, wem er gehört und wie es ihm geht.
+Unter Dienste finden Sie die Anwendungen und Microservices, die Sie betreiben. OneUptime legt einen Dienst an, sobald seine Telemetrie zum ersten Mal eintrifft, und führt dann seine Protokolle, Traces, Metriken, Ausnahmen, Vorfälle und Eigentümer auf einer Seite zusammen, sodass jeder sieht, was ein Dienst tut, wem er gehört und wie es ihm geht. Um zwischen einem Dienst, einer Monitor-Gruppe und einer Beschriftung zu wählen, lesen Sie [Was nehme ich wann?](/docs/introduction/which-one#monitor-gruppe-dienst-oder-beschriftung).
 
 :::cards
 - [Wie ein Dienst in den Katalog kommt](#wie-ein-dienst-in-den-katalog-kommt): Sein `service.name`, bei seiner ersten Telemetrie.
@@ -26,7 +26,7 @@ flowchart TB
 - **Der Name ist die Identität des Dienstes.** Groß- und Kleinschreibung spielen beim Vergleich keine Rolle, `Checkout-API` und `checkout-api` sind also ein Dienst. Ein neuer `service.name` beginnt einen neuen Dienst.
 - **Container benennen sich selbst.** Telemetrie der Docker- und Podman-Agenten benennt einen Dienst nach seinem Container, wenn sie keinen `service.name` hat.
 - **Ein Ingestion-Schlüssel kann den Dienst festlegen.** OpenTelemetry-Daten, die mit einem Schlüssel gesendet werden, dessen **Festgelegter Dienstname** gesetzt ist, landen unter diesem Namen, egal was ihr `service.name` sagt. Siehe [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys#einen-browser-schlüssel-absichern).
-- **Browser und Telefone sind keine Dienste.** Telemetrie aus einem Browser oder einer mobilen App gehört stattdessen zu einer [RUM-Anwendung](/docs/rum/applications).
+- **Browser und Telefone sind keine Dienste.** Telemetrie aus einem Browser oder einer mobilen App, und alles, was mit einem Browser- oder Mobil-Schlüssel gesendet wird, gehört stattdessen zu einer [RUM-Anwendung](/docs/rum/applications).
 - **Beschriftungen können mit der Telemetrie kommen.** Ein Ressourcenattribut namens `oneuptime.label.<name>` gibt dem Dienst die Beschriftung `<name>:<value>`, etwa `oneuptime.label.team=payments` für `team:payments`.
 
 Jedes Mal, wenn Telemetrie eintrifft, rückt **Zuletzt gesehen** des Dienstes vor, und seine Details werden aus den mitgelieferten Ressourcenattributen aufgefrischt:
@@ -43,7 +43,7 @@ Jedes Mal, wenn Telemetrie eintrifft, rückt **Zuletzt gesehen** des Dienstes vo
 ## Bevor Sie beginnen
 
 - **Eintreffende Telemetrie** mit einem `service.name`. Siehe [OpenTelemetry](/docs/telemetry/open-telemetry): `OTEL_SERVICE_NAME` setzt ihn.
-- **Eine Rolle, die Dienste lesen darf.** Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member oder Settings Viewer, oder eine eigene Rolle mit der Berechtigung Read Service. Dienste anlegen, ändern und löschen dürfen Project Owner, Project Admin, Project Member, Settings Admin oder Settings Member, oder Rollen mit den passenden Dienst-Berechtigungen.
+- **Eine Rolle, die Dienste lesen darf.** Projektinhaber, Projektadministrator, Projektmitglied, Betrachter, Einstellungs-Administrator, Einstellungs-Mitglied oder Einstellungs-Betrachter, oder eine eigene Rolle mit der Berechtigung Read Service. Dienste anlegen, ändern und löschen dürfen Projektinhaber, Projektadministrator, Projektmitglied, Einstellungs-Administrator oder Einstellungs-Mitglied, oder Rollen mit den passenden Dienst-Berechtigungen.
 
 ## Einen Dienst finden
 
@@ -57,17 +57,22 @@ Um einen Dienst anzulegen, bevor seine Telemetrie eintrifft, etwa um zuerst sein
 
 ## Die Seiten eines Dienstes
 
-Das Seitenmenü eines Dienstes hat fünf Abschnitte:
+Das Seitenmenü eines Dienstes hat sechs Abschnitte:
 
 | Abschnitt | Seiten |
 | --- | --- |
-| **Grundlegend** | **Übersicht**: Anfragen, Fehlerrate und p95-Latenz aus seinen Spans, Diagramme und seine Details. **Empfehlungen**: fertige Monitore für den Dienst, passend zu seiner Sprache. **Eigentümer**: die Personen und Teams, die für ihn verantwortlich sind. **Feed**: alles, was ihm passiert ist, von seiner Entstehung bis zu jeder Änderung seitdem. |
-| **Telemetrie** | Seine **Protokolle**, **Traces**, **Metriken**, **Leistungsprofile**, **Ausnahmen** und **Source Maps**, bereits auf diesen Dienst gefiltert. |
+| **Grundlegend** | **Übersicht**: Anfragen, Fehlerrate und p95-Latenz aus seinen Spans, Diagramme, Laufzeit-Deployments, Katalog-Metadaten und Details. **Empfehlungen**: fertige Monitore für den Dienst, passend zu seiner Sprache. **Monitore**: die Monitore, die diesen Dienst überwachen, wo Sie bestehende Monitore verknüpfen oder einen neuen bereits verknüpften anlegen können. **Abhängigkeiten**: vorgelagerte Aufrufer sowie nachgelagerte Dienste, Datenbanken und Warteschlangen aus der Telemetrie. **SLOs**: die SLOs, die seine Anfragen messen, und wo Sie eines erstellen können, das den Dienst bereits misst. **Eigentümer**: die Personen und Teams, die für ihn verantwortlich sind. **Benutzerdefinierte Felder**: die eigenen benutzerdefinierten Metadatenfelder Ihres Projekts für den Dienst. **Feed**: alles, was ihm passiert ist, von seiner Entstehung bis zu jeder Änderung seitdem. |
+| **Telemetrie** | Seine **Protokolle**, **Sicherheitsereignisse**, **Traces**, **Metriken**, **Profile**, **Ausnahmen** und **Source Maps**, bereits auf diesen Dienst gefiltert. |
 | **Aktivität** | Die **Vorfälle**, **Warnungen** und Ereignisse der **Geplante Wartung**, die ihn betreffen. |
-| **Entwickler** | **Terraform**, **API**, **CLI** und **KI-Assistenten**: der Dienst, aus Code verwaltet. Der Abschnitt ist zunächst eingeklappt. |
+| **Sicherheit** | **Datensicherheit**: die sensiblen Daten in den Logs, Traces und Ausnahmen des Dienstes und was zu beheben ist ([Sensible Daten in der Telemetrie](/docs/data-security/telemetry)). **Compliance**: wie diese Daten vor jedem Rahmenwerk dastehen, mit einem Schalter, der ein Rahmenwerk oder eine Anforderung für diesen Dienst ausschaltet ([Compliance der Datensicherheit](/docs/data-security/compliance#auf-der-seite-einer-ressource)). Der Abschnitt erscheint, sobald Datensicherheit die Telemetrie des Dienstes gescannt hat, und ist zunächst eingeklappt. |
+| **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten**: der Dienst, aus Code verwaltet. Der Abschnitt ist zunächst eingeklappt. |
 | **Erweitert** | **Einstellungen**, **Audit-Protokolle** und **Dienst löschen**. **Erweitert** ist anfangs eingeklappt: Klappen Sie es zuerst auf. |
 
+Neben seinem Namen zeigt die **Übersicht** eines Dienstes, ob seine Telemetrie eintrifft: **Empfängt Daten**, solange in den letzten 30 Minuten etwas eingetroffen ist, **Keine aktuellen Daten**, sobald nichts mehr eintrifft, und **Warten auf Daten** vor seiner ersten Telemetrie. Ein Dienst, der nur Spans sendet, während er Anfragen bearbeitet, zeigt **Keine aktuellen Daten**, sobald ihn niemand aufruft; das allein ist also kein Fehler.
+
 Eigentümer zählen auch über die Seite hinaus: Eine Rolle mit dem Bereich Owned liest die Telemetrie der Dienste, die Ihnen oder Ihren Teams gehören. Siehe [Telemetrie](/docs/permissions/index#telemetrie).
+
+Die **Übersicht** eines Dienstes hat eine Karte **Verwendet von**: die Monitore, die den Dienst überwachen, und die SLOs, die sie messen. Wer den Dienst archiviert oder löscht, auf seinen Seiten oder aus der Liste, sieht sie zuerst. Was Sie nicht öffnen dürfen, wird gezählt, aber nicht genannt.
 
 ## Einen Dienst ändern
 
@@ -78,11 +83,15 @@ Eigentümer zählen auch über die Seite hinaus: Eine Rolle mit dem Bereich Owne
 
 ### Umbenennen oder beschreiben
 
-Klicken Sie bei **Dienstdetails** auf **Details bearbeiten**, um **Name**, **Beschreibung** oder **Beschriftungen** zu ändern. Der Name muss weiterhin zum `service.name` passen, den seine Telemetrie meldet: Ändern Sie ihn auch in Ihrer OpenTelemetry-Einrichtung, sonst legt die nächste Telemetrie einen neuen Dienst an.
+Klicken Sie bei **Dienstdetails** auf **Details bearbeiten**, um **Anzeigename**, **Beschreibung**, **Dienstname (service.name)** oder **Beschriftungen** zu ändern. Telemetrie wird anhand von **Dienstname (service.name)** zugeordnet, sodass das Umbenennen des Anzeigenamens sicher ist und vorhandene Telemetrie mit demselben Dienst verknüpft bleibt.
 
 ### Farbe und Technologie-Stack wählen
 
 Klicken Sie bei **Diensteinstellungen** auf **Einstellungen bearbeiten**. Die **Dienstfarbe** kennzeichnet den Dienst in Diagrammen und Listen; ein neuer Dienst bekommt eine eigene. **Technologie-Stack** ist optional: Lassen Sie ihn leer, um die aus seiner Telemetrie erkannte Sprache zu zeigen.
+
+### Betriebsmetadaten festlegen
+
+Klicken Sie bei **Betriebsmetadaten** auf **Betriebsmetadaten bearbeiten**, um **Dienststufe**, **Lebenszyklus**, **Standard-Bereitschaftsrichtlinie**, **Repository-URL** und **Primäre Runbook-URL** des Dienstes festzulegen.
 :::
 
 Dieselbe Seite enthält die Aufbewahrung des Dienstes, eingeklappt unter **Weitere Einstellungen**. Die Karten **Aufbewahrung von Telemetriedaten** und **Aufbewahrung nach Telemetrietyp** bewahren seine Telemetrie länger oder kürzer auf als die Standardaufbewahrung des Projekts. Sie gehören zur [Enterprise Edition](/docs/self-hosted/enterprise) und auf OneUptime Cloud zum Scale-Tarif; ohne sie zeigt die Seite, was sie hinzufügen, und der Dienst behält die Aufbewahrung des Projekts.
@@ -112,11 +121,15 @@ Prüfen Sie, ob seine Telemetrie einen `service.name` trägt. Telemetrie aus ein
 **Zuletzt gesehen** wird etwa einmal pro Minute aktualisiert, nicht bei jedem Batch, und kann der laufenden Telemetrie daher um etwa eine Minute hinterherhinken.
 :::
 
+:::details Ein Dienst zeigt „Keine aktuellen Daten“
+In den letzten 30 Minuten ist nichts von ihm eingetroffen. Bei einem Dienst, der nur Telemetrie sendet, während er Anfragen bearbeitet, ist das zu erwarten, wenn ihn niemand aufruft. Sollte er Anfragen bearbeiten, prüfen Sie, ob er läuft, ob sein OpenTelemetry-Exporter OneUptime erreicht und ob er noch denselben `service.name` meldet: Ein neuer Name beginnt einen neuen Dienst.
+:::
+
 ## Nächste Schritte
 
 :::cards
 - [Protokoll-Explorer](/docs/telemetry/logs-explorer): Die Protokolle eines Dienstes durchsuchen.
 - [Trace-Explorer](/docs/telemetry/traces-explorer): Seinen Anfragen folgen.
-- [Ausnahmenverfolgung](/docs/telemetry/exceptions): Die Fehler sichten, die er wirft.
+- [Ausnahmen](/docs/telemetry/exceptions): Die Fehler sichten, die er wirft.
 - [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules): Neuen Diensten Beschriftungen und Eigentümer geben.
 :::

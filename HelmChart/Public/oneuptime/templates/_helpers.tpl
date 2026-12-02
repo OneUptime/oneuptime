@@ -12,6 +12,245 @@ Usage:
 {{- end -}}
 
 {{/*
+A setting handed to a pod as an env value, for an env entry's value line:
+  value: {{ include "oneuptime.envValue" $.Values.<the setting> }}
+It is written as a double-quoted string, which YAML reads back exactly. Written
+unquoted, YAML read the value by its own rules: ': ' failed the render, ' #'
+started a comment that silently dropped the rest of a credential, and a
+leading '*', '&' or '!' was an alias, an anchor or a tag (#7163). The
+whitespace around the value is left out, as YAML always left it out of an
+unquoted value, so a key read from a file with its final newline (helm
+--set-file, Terraform's file()) is still the key the pods had before. An
+unset value renders nothing - an empty env value - as it always did.
+Tests/Ops/HelmEnvValuesQuoted.test.js holds every env value of the chart to it.
+*/}}
+{{- define "oneuptime.envValue" -}}
+{{- if not (kindIs "invalid" .) -}}
+{{- toString . | trim | quote -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app.kubernetes.io/name label of a resource the chart names after its own
+app (ClickHouse's), for that resource's metadata.labels:
+  app.kubernetes.io/name: {{ include "oneuptime.appNameLabel" (dict "name" "clickhouse" "root" $) }}
+It is that name, except in the Google Cloud Marketplace edition
+(enterpriseMarketplace.provider "google-cloud"), where it is the app's name,
+quoted so that a name of digits stays a string. Google's deployer labels
+every resource without an app.kubernetes.io/name with the app's name, and
+the console's Applications page lists an app's components by that label: a
+resource labelled "clickhouse" was left out of the list and of the app's
+status (#10989). Selectors and pod labels keep the name, so Services and
+StatefulSets select the same pods, and a StatefulSet's selector, which
+cannot change, stays as it was.
+*/}}
+{{- define "oneuptime.appNameLabel" -}}
+{{- if eq ((.root.Values.enterpriseMarketplace).provider | default "") "google-cloud" -}}
+{{- .root.Release.Name | quote -}}
+{{- else -}}
+{{- .name -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The password of a database you run yourself (externalPostgres.password,
+externalValkey.password, externalClickhouse.password), as the chart stores it
+in the Secret the pods read it from:
+  password: {{ include "oneuptime.passwordValue" $.Values.externalPostgres.password }}
+It is written without the line ending at the end of the file it was read from
+(helm --set-file, Terraform's file()), one "\n" or "\r\n", and otherwise
+exactly as set (#7911). Stored with that line ending, the app and pgbouncer
+presented "password\n", which no database takes for "password", while the
+username beside it, read through oneuptime.envValue, worked. Only that one line
+ending goes, unlike the whitespace oneuptime.envValue leaves out of a key: a
+password may begin or end with a space on purpose, and the database knows it
+with that space. The passwords of the built-in databases are not written
+through this: their server and the pods read the same Secret, so a password
+kept with a newline works, and the server keeps the one it started with.
+Double-quoted, as YAML reads it back exactly. An unset value renders nothing.
+*/}}
+{{- define "oneuptime.passwordValue" -}}
+{{- if not (kindIs "invalid" .) -}}
+{{- regexReplaceAll `\r?\n\z` (toString .) "" | quote -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses a host OneUptime cannot be opened at, with the value to set, and
+renders nothing:
+  {{- include "oneuptime.validateHost" $ }}
+host is a domain name or an IPv4 address, with or without :port, or an IPv6
+address in brackets, with or without :port after them: [2001:db8::1],
+[2001:db8::1]:8080. A web address writes an IPv6 host so, a browser names it
+so in the Host of every request, and the app builds every link from host.
+Without brackets it never worked (#8022): nginx answers 400 to a Host of
+2001:db8::1 and never takes a request for a server of that name, and every
+link read http://2001:db8::1/..., which no browser opens. Nor are the
+brackets put in here: 2001:db8::1:8080 is an address of its own, and also
+2001:db8::1 on port 8080, so both are said.
+
+The rest of the shape is refused too, as Scripts/Install/Preflight.js stops
+`npm start` on it (#8877), since every pod stops at its start on it with
+"Hostname ... is not in valid format" or "Port is not in valid format": a web
+address instead of the address alone; brackets around anything but an IPv6
+address; two colons and no IPv6 address either way; a port that is not a
+number from 1 to 65535, or one with no address before it; and a name that is
+not a domain name by the rule the app reads host by (HOST_REGEX in
+packages/Common/Types/API/Hostname.ts, which oneuptime.hostProblem holds as
+$nameRule). An empty host renders as it always did. tests/host_test.yaml
+holds it template by template, and Tests/Ops/HelmHost.test.js renders it with
+helm, holds it to npm start's checks host by host, and holds $nameRule to the
+app's.
+*/}}
+{{- define "oneuptime.validateHost" -}}
+{{- $problem := include "oneuptime.hostProblem" . -}}
+{{- if $problem -}}
+{{- fail $problem -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+What is wrong with host, as the sentence oneuptime.validateHost fails with,
+or nothing (see there).
+*/}}
+{{- define "oneuptime.hostProblem" -}}
+{{- $host := trim (toString (default "" .Values.host)) -}}
+{{- $nameRule := `^[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?(?:\.[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?)*\.?$` -}}
+{{- $inQuotes := "in a values file, in quotes so YAML reads it as text" -}}
+{{- $colons := sub (len (splitList ":" $host)) 1 -}}
+{{- if not $host -}}
+{{- else if regexMatch `://|[/?#\s]` $host -}}
+{{- $address := regexReplaceAll `\s+` (regexReplaceAll `(?s)[/?#].*$` (regexReplaceAll `(?s)^.*?://` $host "") "") "" -}}
+{{- $readings := list -}}
+{{- if not (hasPrefix "[" $address) -}}
+{{- $readings = include "oneuptime.hostReadings" $address | fromJsonArray -}}
+{{- end -}}
+{{- $value := printf "--set host=%s" ($address | default "oneuptime.example.com") -}}
+{{- if eq (len $readings) 2 -}}
+{{- $value = printf "--set host=%s, or --set host=%s if %s is the port people open it on" (index $readings 0).host (index $readings 1).host (index $readings 1).port -}}
+{{- else if $readings -}}
+{{- $value = printf "--set host=%s" (index $readings 0).host -}}
+{{- end -}}
+{{- printf "host is %s. Write the address alone, without http:// or a path: %s. httpProtocol says whether people use http or https." $host $value -}}
+{{- else if hasPrefix "[" $host -}}
+{{- $inside := regexReplaceAll `^\[([^\]]*)\].*$` $host "${1}" -}}
+{{- if not (and (regexMatch `^\[[^\]]*\](?::[^:]*)?$` $host) (include "oneuptime.isIpv6Address" $inside)) -}}
+{{- printf "host is %s. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as [2001:db8::1] or [2001:db8::1]:8080. A domain name or an IPv4 address goes without them." $host -}}
+{{- else if not (hasSuffix "]" $host) -}}
+{{- $port := regexReplaceAll `^\[[^\]]*\]:` $host "" -}}
+{{- if not (include "oneuptime.isPort" $port) -}}
+{{- printf "host is %s, but %s. A port is a number from 1 to 65535, such as --set host=[%s]:8080; without one, --set host=[%s]." $host (ternary (printf "%s is not a port" $port) "no port follows its last colon" (ne $port "")) $inside $inside -}}
+{{- end -}}
+{{- end -}}
+{{- else if ge $colons 2 -}}
+{{- $readings := include "oneuptime.hostReadings" $host | fromJsonArray -}}
+{{- if not $readings -}}
+{{- printf "host is %s, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as [2001:db8::1]." $host -}}
+{{- else if eq (len $readings) 2 -}}
+{{- $whole := (index $readings 0).host -}}
+{{- $split := index $readings 1 -}}
+{{- printf "host is %s, an IPv6 address without brackets, so no browser can open OneUptime at it. Write it in brackets, with any port after them: --set host=%s, or --set host=%s if %s is the port people open it on, and %s, host: \"%s\" or host: \"%s\"." $host $whole $split.host $split.port $inQuotes $whole $split.host -}}
+{{- else if (index $readings 0).port -}}
+{{- $split := (index $readings 0).host -}}
+{{- printf "host is %s, an IPv6 address and a port, without brackets around the address, so no browser can open OneUptime at it. Write the address in brackets, with the port after them: --set host=%s, or %s, host: \"%s\"." $host $split $inQuotes $split -}}
+{{- else -}}
+{{- printf "host is %s, an IPv6 address without brackets, so no browser can open OneUptime at it. Write it in brackets, with any port after them, such as [2001:db8::1]:8080: --set host=[%s], or %s, host: \"[%s]\"." $host $host $inQuotes $host -}}
+{{- end -}}
+{{- else -}}
+{{- $name := index (splitList ":" $host) 0 -}}
+{{- $port := "" -}}
+{{- if eq $colons 1 -}}
+{{- $port = index (splitList ":" $host) 1 -}}
+{{- end -}}
+{{- if and (eq $colons 1) (not $name) -}}
+{{- printf "host is %s, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as --set host=oneuptime.example.com:%s." $host (ternary $port "8080" (ne (include "oneuptime.isPort" $port) "")) -}}
+{{- else if and (eq $colons 1) (not (include "oneuptime.isPort" $port)) -}}
+{{- printf "host is %s, but %s. A port is a number from 1 to 65535, such as --set host=%s:8080; without one, --set host=%s." $host (ternary (printf "%s is not a port" $port) "no port follows its colon" (ne $port "")) $name $name -}}
+{{- else if not (regexMatch $nameRule $name) -}}
+{{- $what := ternary (printf "host is %s, and %s" $host $name) (printf "host is %s, which" $host) (eq $colons 1) -}}
+{{- $strangers := regexFindAll `[^a-zA-Z0-9_.-]` $name -1 | uniq -}}
+{{- $parts := splitList "." (trimSuffix "." $name) -}}
+{{- $hyphened := "" -}}
+{{- $long := "" -}}
+{{- range $part := $parts -}}
+{{- if and (not $hyphened) (or (hasPrefix "-" $part) (hasSuffix "-" $part)) -}}
+{{- $hyphened = $part -}}
+{{- end -}}
+{{- if and (not $long) (gt (len $part) 63) -}}
+{{- $long = $part -}}
+{{- end -}}
+{{- end -}}
+{{- if $strangers -}}
+{{- $quoted := list -}}
+{{- range $stranger := $strangers -}}
+{{- $quoted = append $quoted (printf "\"%s\"" $stranger) -}}
+{{- end -}}
+{{- $listed := last $quoted -}}
+{{- if gt (len $quoted) 1 -}}
+{{- $listed = printf "%s and %s" (join ", " (initial $quoted)) (last $quoted) -}}
+{{- end -}}
+{{- $beyondAscii := ternary " Write a name with letters beyond a to z in the ASCII form DNS writes it in, whose parts with such letters start with xn--." "" (regexMatch `[^\x00-\x7F]` $name) -}}
+{{- printf "%s is not a domain name: a domain name has the letters a to z, digits, hyphens and dots only, and %s %s none of them.%s" $what $listed (ternary "is" "are" (eq (len $quoted) 1)) $beyondAscii -}}
+{{- else if hasPrefix "." $name -}}
+{{- printf "%s is not a domain name: it starts with a dot." $what -}}
+{{- else if contains ".." $name -}}
+{{- printf "%s is not a domain name: it has two dots in a row." $what -}}
+{{- else if $hyphened -}}
+{{- printf "%s is not a domain name: no part of a domain name starts or ends with a hyphen, and \"%s\" does." $what $hyphened -}}
+{{- else if $long -}}
+{{- printf "%s is not a domain name: a part of a domain name between its dots is 63 characters at most, and \"%s\" has %d." $what $long (len $long) -}}
+{{- else -}}
+{{- printf "%s is not a domain name by the rule the app reads host by." $what -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The ways to write an IPv6 address given without brackets in brackets, as a
+JSON list of {host, port}: the whole as the address ({"host": "[2001:db8::1]"});
+and, when its last group is a port and the rest is an address, the rest with
+that port ({"host": "[2001:db8::1]:8080", "port": "8080"}). Empty when it is
+no IPv6 address either way. Preflight.js's bracketedReadingsOf, here.
+*/}}
+{{- define "oneuptime.hostReadings" -}}
+{{- $text := toString . -}}
+{{- $readings := list -}}
+{{- if include "oneuptime.isIpv6Address" $text -}}
+{{- $readings = append $readings (dict "host" (printf "[%s]" $text) "port" "") -}}
+{{- end -}}
+{{- $groups := splitList ":" $text -}}
+{{- $port := last $groups -}}
+{{- $address := join ":" (initial $groups) -}}
+{{- if and (gt (len $groups) 1) $address (include "oneuptime.isPort" $port) (include "oneuptime.isIpv6Address" $address) -}}
+{{- $readings = append $readings (dict "host" (printf "[%s]:%s" $address $port) "port" $port) -}}
+{{- end -}}
+{{- toJson $readings -}}
+{{- end -}}
+
+{{/*
+"true" for an IPv6 address as a web address holds one (hex digits, colons and
+dots, no zone), or nothing: the rule the app reads host's brackets by as it
+starts (isIPv6 in packages/Common/Types/IP/IP.ts, case-insensitive there too),
+which Preflight.js holds HOST to. Every text form of RFC 4291, an IPv4 address
+at the end included (2001:db8::1:192.0.2.1). Tests/Ops/HelmHost.test.js holds
+$ipv6Rule to the app's.
+*/}}
+{{- define "oneuptime.isIpv6Address" -}}
+{{- $text := toString . -}}
+{{- $ipv6Rule := `^(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|:(?:(?::[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(?::[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|(?:(?:[0-9a-fA-F]{1,4}:){6}|::(?:[0-9a-fA-F]{1,4}:){0,5}|[0-9a-fA-F]{1,4}::(?:[0-9a-fA-F]{1,4}:){0,4}|(?:[0-9a-fA-F]{1,4}:){2}:(?:[0-9a-fA-F]{1,4}:){0,3}|(?:[0-9a-fA-F]{1,4}:){3}:(?:[0-9a-fA-F]{1,4}:){0,2}|(?:[0-9a-fA-F]{1,4}:){4}:(?:[0-9a-fA-F]{1,4}:)?|(?:[0-9a-fA-F]{1,4}:){5}:)(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))$` -}}
+{{- if and (regexMatch `^[0-9A-Fa-f:.]+$` $text) (regexMatch (printf "(?i)%s" $ipv6Rule) $text) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" for a port, a number from 1 to 65535 in digits only, or nothing.
+*/}}
+{{- define "oneuptime.isPort" -}}
+{{- $text := toString . -}}
+{{- if and (regexMatch `^[0-9]{1,5}$` $text) (ge (atoi $text) 1) (le (atoi $text) 65535) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 The name the bundled Altinity operator chart gives its resources (its own
 "altinity-clickhouse-operator.fullname"), worked out from its values: the
 operator reads its credentials Secret by that name (its config.yaml's
@@ -122,13 +361,1318 @@ limit so the two never drift apart. Unsuffixed input is treated as bytes.
 */}}
 {{- define "oneuptime.memoryToBytes" -}}
 {{- $q := . | toString -}}
-{{- if hasSuffix "Gi" $q -}}{{ trimSuffix "Gi" $q | float64 | mulf 1073741824 | int64 }}
+{{- if hasSuffix "Ti" $q -}}{{ trimSuffix "Ti" $q | float64 | mulf 1099511627776 | int64 }}
+{{- else if hasSuffix "Gi" $q -}}{{ trimSuffix "Gi" $q | float64 | mulf 1073741824 | int64 }}
 {{- else if hasSuffix "Mi" $q -}}{{ trimSuffix "Mi" $q | float64 | mulf 1048576 | int64 }}
 {{- else if hasSuffix "Ki" $q -}}{{ trimSuffix "Ki" $q | float64 | mulf 1024 | int64 }}
+{{- else if hasSuffix "T" $q -}}{{ trimSuffix "T" $q | float64 | mulf 1000000000000 | int64 }}
 {{- else if hasSuffix "G" $q -}}{{ trimSuffix "G" $q | float64 | mulf 1000000000 | int64 }}
 {{- else if hasSuffix "M" $q -}}{{ trimSuffix "M" $q | float64 | mulf 1000000 | int64 }}
 {{- else if hasSuffix "k" $q -}}{{ trimSuffix "k" $q | float64 | mulf 1000 | int64 }}
 {{- else -}}{{ $q | float64 | int64 }}{{- end -}}
+{{- end -}}
+
+{{/*
+Convert a Kubernetes CPU quantity ("250m", "0.5", "2") to millicores.
+*/}}
+{{- define "oneuptime.cpuToMillicores" -}}
+{{- $q := . | toString -}}
+{{- if hasSuffix "m" $q -}}{{ trimSuffix "m" $q | float64 | int64 }}
+{{- else -}}{{ $q | float64 | mulf 1000 | int64 }}{{- end -}}
+{{- end -}}
+
+{{/*
+The bundled Valkey's container resources: `valkey.master.resources`, with the
+one repair a shipped request AND a shipped limit make necessary. The API server
+refuses a request above its limit, and Helm merges what an install sets into
+the chart's defaults key by key, so an install that set only one side of a pair
+could otherwise get a pod spec that fails its next upgrade:
+
+  - memory: a request above the limit lifts the limit to the request. The way
+    there is an install that reserved more for its cache than the limit the
+    chart ships; its cap is then what it reserved, never less.
+  - cpu: a request above the limit comes down to the limit. The chart ships no
+    CPU limit, so the way there is an install that set one below the request
+    the chart ships.
+
+Usage:
+{{- $resources := include "oneuptime.valkey.resources" . | fromYaml }}
+*/}}
+{{- define "oneuptime.valkey.resources" -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- $rawResources := (($valkey).master).resources -}}
+{{- if not $rawResources -}}
+{{- else -}}
+{{- $resources := deepCopy $rawResources -}}
+{{- $requests := $resources.requests | default dict -}}
+{{- $limits := $resources.limits | default dict -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $scaleCfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- $scaleValkey := (($scaleCfg.resources).valkey) | default dict -}}
+{{- if and (hasKey $requests "cpu") (eq (toString $requests.cpu) "250m") (($scaleValkey.requests).cpu) -}}
+{{- $_ := set $requests "cpu" $scaleValkey.requests.cpu -}}
+{{- end -}}
+{{- if and (hasKey $requests "memory") (eq (toString $requests.memory) "512Mi") (($scaleValkey.requests).memory) -}}
+{{- $_ := set $requests "memory" $scaleValkey.requests.memory -}}
+{{- end -}}
+{{- if and (hasKey $limits "memory") (eq (toString $limits.memory) "4Gi") (($scaleValkey.limits).memory) -}}
+{{- $_ := set $limits "memory" $scaleValkey.limits.memory -}}
+{{- end -}}
+{{- if $requests -}}{{- $_ := set $resources "requests" $requests -}}{{- end -}}
+{{- if $limits -}}{{- $_ := set $resources "limits" $limits -}}{{- end -}}
+{{- end -}}
+{{- range $side, $quantities := (dict "requests" $requests "limits" $limits) -}}
+{{- if and $quantities.memory (le (include "oneuptime.memoryToBytes" $quantities.memory | int64) 0) -}}
+{{- fail (printf "valkey.master.resources.%s.memory is %q, which is not a memory quantity. Use one such as \"512Mi\" or \"4Gi\"." $side (toString $quantities.memory)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $requests.memory $limits.memory -}}
+{{- if gt (include "oneuptime.memoryToBytes" $requests.memory | int64) (include "oneuptime.memoryToBytes" $limits.memory | int64) -}}
+{{- $_ := set $limits "memory" $requests.memory -}}
+{{- end -}}
+{{- end -}}
+{{- if and $requests.cpu $limits.cpu -}}
+{{- if gt (include "oneuptime.cpuToMillicores" $requests.cpu | int64) (include "oneuptime.cpuToMillicores" $limits.cpu | int64) -}}
+{{- $_ := set $requests "cpu" $limits.cpu -}}
+{{- end -}}
+{{- end -}}
+{{- if $resources -}}
+{{- toYaml $resources -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Effective Valkey I/O thread count: explicit valkey.ioThreads wins, otherwise
+the active scale profile's recommendation (empty / 0 = single-threaded default).
+*/}}
+{{- define "oneuptime.valkey.ioThreads" -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- if and (not (kindIs "invalid" $valkey.ioThreads)) (ne (toString $valkey.ioThreads) "") -}}
+{{- int $valkey.ioThreads -}}
+{{- else -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $scaleCfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if gt (int ($scaleCfg.valkeyIoThreads | default 0)) 1 -}}
+{{- int $scaleCfg.valkeyIoThreads -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+=============================================================================
+One-flag sizing profiles (`scale: "" | small | medium | large | petabyte`).
+
+Empty ("") preserves every stock chart default unchanged. Setting `scale:`
+derives coherent replicas, tier splitting (worker, telemetryWriter, ingest),
+PgBouncer pool math, PostgreSQL memory parameters, ClickHouse mark caches,
+PodDisruptionBudgets, and HPA defaults — while ANY explicit override set by
+the operator in values.yaml or --set always wins.
+=============================================================================
+*/}}
+{{- define "oneuptime.scale" -}}
+{{- $scale := trim (toString (default "" (.Values).scale)) | lower -}}
+{{- if and $scale (not (has $scale (list "small" "medium" "large" "petabyte"))) -}}
+{{- fail (printf "scale is %q, which is not a supported sizing profile. Use \"\" (default), \"small\", \"medium\", \"large\", or \"petabyte\"." $scale) -}}
+{{- end -}}
+{{- $scale -}}
+{{- end -}}
+
+{{- define "oneuptime.scale.config" -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if eq $scale "small" }}
+workerEnabled: true
+telemetryWriterEnabled: true
+ingestEnabled: false
+pgbouncerEnabled: false
+pdbEnabled: false
+autoscalingEnabled: false
+databaseMaxOpenConnections: 25
+postgresMaxConnections: 500
+valkeyIoThreads: 0
+autoscaling:
+  minReplicas: 1
+  maxReplicas: 10
+pgbouncer:
+  defaultPoolSize: 200
+  maxDbConnections: 225
+clickhouse:
+  markCacheSize: "536870912"
+  indexMarkCacheSize: "268435456"
+replicas:
+  nginx: 1
+  app: 1
+  worker: 1
+  telemetryWriter: 1
+  ingest: 1
+  home: 1
+  probe: 1
+  globalRunner: 1
+  pgbouncer: 1
+persistence:
+  postgresql: 25Gi
+  clickhouse: 50Gi
+  valkey: 8Gi
+resources:
+  nginx:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  app:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  worker:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1536Mi
+  telemetryWriter:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1536Mi
+  ingest:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  home:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  probe:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  globalRunner:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  migrate:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1536Mi
+  pgbouncer:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  postgresql:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  clickhouse:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  valkey:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+{{- else if eq $scale "medium" }}
+workerEnabled: true
+telemetryWriterEnabled: true
+ingestEnabled: false
+pgbouncerEnabled: true
+pdbEnabled: true
+autoscalingEnabled: true
+databaseMaxOpenConnections: 25
+postgresMaxConnections: 500
+valkeyIoThreads: 2
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 20
+pgbouncer:
+  defaultPoolSize: 180
+  maxDbConnections: 200
+clickhouse:
+  markCacheSize: "2147483648"
+  indexMarkCacheSize: "536870912"
+replicas:
+  nginx: 2
+  app: 2
+  worker: 2
+  telemetryWriter: 2
+  ingest: 2
+  home: 2
+  probe: 2
+  globalRunner: 2
+  pgbouncer: 2
+persistence:
+  postgresql: 100Gi
+  clickhouse: 200Gi
+  valkey: 20Gi
+resources:
+  nginx:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  app:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  worker:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+  telemetryWriter:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 3Gi
+  ingest:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  home:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  probe:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  globalRunner:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  migrate:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  pgbouncer:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  postgresql:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  clickhouse:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 16Gi
+  valkey:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      memory: 4Gi
+{{- else if eq $scale "large" }}
+workerEnabled: true
+telemetryWriterEnabled: true
+ingestEnabled: true
+pgbouncerEnabled: true
+pdbEnabled: true
+autoscalingEnabled: true
+databaseMaxOpenConnections: 20
+postgresMaxConnections: 1000
+valkeyIoThreads: 4
+autoscaling:
+  minReplicas: 3
+  maxReplicas: 50
+pgbouncer:
+  defaultPoolSize: 250
+  maxDbConnections: 280
+clickhouse:
+  markCacheSize: "5368709120"
+  indexMarkCacheSize: "1073741824"
+replicas:
+  nginx: 3
+  app: 3
+  worker: 4
+  telemetryWriter: 4
+  ingest: 3
+  home: 2
+  probe: 3
+  globalRunner: 2
+  pgbouncer: 3
+persistence:
+  postgresql: 500Gi
+  clickhouse: 1Ti
+  valkey: 50Gi
+resources:
+  nginx:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  app:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "6"
+      memory: 8Gi
+  worker:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  telemetryWriter:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  ingest:
+    requests:
+      cpu: "2"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  home:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  probe:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  globalRunner:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  migrate:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  pgbouncer:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  postgresql:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+    limits:
+      cpu: "8"
+      memory: 32Gi
+  clickhouse:
+    requests:
+      cpu: "4"
+      memory: 16Gi
+    limits:
+      cpu: "8"
+      memory: 32Gi
+  valkey:
+    requests:
+      cpu: "1"
+      memory: 4Gi
+    limits:
+      memory: 16Gi
+{{- else if eq $scale "petabyte" }}
+workerEnabled: true
+telemetryWriterEnabled: true
+ingestEnabled: true
+pgbouncerEnabled: true
+pdbEnabled: true
+autoscalingEnabled: true
+databaseMaxOpenConnections: 15
+postgresMaxConnections: 1500
+valkeyIoThreads: 4
+autoscaling:
+  minReplicas: 4
+  maxReplicas: 100
+pgbouncer:
+  defaultPoolSize: 280
+  maxDbConnections: 320
+clickhouse:
+  markCacheSize: "10737418240"
+  indexMarkCacheSize: "2147483648"
+replicas:
+  nginx: 4
+  app: 4
+  worker: 8
+  telemetryWriter: 8
+  ingest: 6
+  home: 3
+  probe: 4
+  globalRunner: 3
+  pgbouncer: 4
+persistence:
+  postgresql: 2Ti
+  clickhouse: 4Ti
+  valkey: 100Gi
+resources:
+  nginx:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  app:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+    limits:
+      cpu: "8"
+      memory: 16Gi
+  worker:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+    limits:
+      cpu: "8"
+      memory: 16Gi
+  telemetryWriter:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+    limits:
+      cpu: "8"
+      memory: 16Gi
+  ingest:
+    requests:
+      cpu: "4"
+      memory: 4Gi
+    limits:
+      cpu: "8"
+      memory: 8Gi
+  home:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  probe:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 6Gi
+  globalRunner:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  migrate:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  pgbouncer:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  postgresql:
+    requests:
+      cpu: "8"
+      memory: 16Gi
+    limits:
+      cpu: "16"
+      memory: 64Gi
+  clickhouse:
+    requests:
+      cpu: "8"
+      memory: 32Gi
+    limits:
+      cpu: "16"
+      memory: 64Gi
+  valkey:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      memory: 32Gi
+{{- else }}
+{}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.worker.enabled" -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if (.Values.worker).enabled -}}
+true
+{{- else if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.workerEnabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.telemetryWriter.enabled" -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if (.Values.telemetryWriter).enabled -}}
+true
+{{- else if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.telemetryWriterEnabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.ingest.enabled" -}}
+{{- $ingest := .Values.ingest | default dict -}}
+{{- if kindIs "bool" $ingest.enabled -}}
+{{- if $ingest.enabled -}}true{{- end -}}
+{{- else -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.ingestEnabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.pgbouncer.enabled" -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if (.Values.pgbouncer).enabled -}}
+true
+{{- else if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.pgbouncerEnabled -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Effective replica count for a service, combining explicit per-service
+replicaCount, deployment.replicaCount, and the active `scale:` profile.
+Explicit user overrides always win over `scale:`.
+*/}}
+{{- define "oneuptime.effectiveReplicaCount" -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- $configured := .Configured -}}
+{{- $hasConfigured := not (kindIs "invalid" $configured) -}}
+{{- $fallback := .Fallback -}}
+{{- $hasFallback := not (kindIs "invalid" $fallback) -}}
+{{- if not $scale -}}
+{{- if $hasConfigured -}}
+{{- int $configured -}}
+{{- else if $hasFallback -}}
+{{- int $fallback -}}
+{{- else -}}
+1
+{{- end -}}
+{{- else -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- $stock := int (.StockDefault | default 1) -}}
+{{- $scaleVal := index ($cfg.replicas | default dict) .Service -}}
+{{- if and $hasConfigured (ne (int $configured) $stock) -}}
+{{- int $configured -}}
+{{- else if and $hasFallback (ne (int $fallback) 1) -}}
+{{- int $fallback -}}
+{{- else if not (kindIs "invalid" $scaleVal) -}}
+{{- int $scaleVal -}}
+{{- else if $hasConfigured -}}
+{{- int $configured -}}
+{{- else -}}
+1
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Effective container resources for a service. When `scale:` is active, supplies
+the profile's requests/limits unless the operator overrode them (merging
+partial user overrides on top of the profile and keeping request <= limit).
+*/}}
+{{- define "oneuptime.effectiveResources" -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- $configured := .Configured | default dict -}}
+{{- if not $scale -}}
+{{- if $configured -}}
+{{- toYaml $configured -}}
+{{- end -}}
+{{- else -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- $scaleRes := index ($cfg.resources | default dict) .Service | default dict -}}
+{{- $isStock := empty $configured -}}
+{{- if and (not $isStock) .StockDefault -}}
+{{- if eq (toJson $configured) (toJson .StockDefault) -}}
+{{- $isStock = true -}}
+{{- end -}}
+{{- end -}}
+{{- $effective := dict -}}
+{{- if $isStock -}}
+{{- $effective = deepCopy $scaleRes -}}
+{{- else -}}
+{{- $effective = mergeOverwrite (deepCopy $scaleRes) (deepCopy $configured) -}}
+{{- end -}}
+{{- $requests := $effective.requests | default dict -}}
+{{- $limits := $effective.limits | default dict -}}
+{{- if and $requests.memory $limits.memory -}}
+{{- $reqMem := include "oneuptime.memoryToBytes" $requests.memory | int64 -}}
+{{- $limMem := include "oneuptime.memoryToBytes" $limits.memory | int64 -}}
+{{- if and (gt $reqMem 0) (gt $limMem 0) (gt $reqMem $limMem) -}}
+{{- $_ := set $limits "memory" $requests.memory -}}
+{{- end -}}
+{{- end -}}
+{{- if and $requests.cpu $limits.cpu -}}
+{{- $reqCpu := include "oneuptime.cpuToMillicores" $requests.cpu | int64 -}}
+{{- $limCpu := include "oneuptime.cpuToMillicores" $limits.cpu | int64 -}}
+{{- if and (gt $reqCpu 0) (gt $limCpu 0) (gt $reqCpu $limCpu) -}}
+{{- $_ := set $requests "cpu" $limits.cpu -}}
+{{- end -}}
+{{- end -}}
+{{- if $effective -}}
+{{- toYaml $effective -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.effectivePersistenceSize" -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- if and $scale (eq (toString .Configured) (toString .StockDefault)) -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- index ($cfg.persistence | default dict) .Service | default .Configured -}}
+{{- else -}}
+{{- .Configured -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.deployment.databaseMaxOpenConnections" -}}
+{{- $val := .ServiceOverride | default (.Values.deployment).databaseMaxOpenConnections -}}
+{{- if $val -}}
+{{- $val -}}
+{{- else -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- $cfg.databaseMaxOpenConnections -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.pgbouncer.effectiveDefaultPoolSize" -}}
+{{- $configured := int .Values.pgbouncer.defaultPoolSize -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if and $scale (eq $configured 400) -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- int (($cfg.pgbouncer).defaultPoolSize | default $configured) -}}
+{{- else -}}
+{{- $configured -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.pgbouncer.effectiveMaxDbConnections" -}}
+{{- $configured := int .Values.pgbouncer.maxDbConnections -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if and $scale (eq $configured 450) -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- int (($cfg.pgbouncer).maxDbConnections | default $configured) -}}
+{{- else -}}
+{{- $configured -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Format a MiB count cleanly for postgresql.conf (whole GiB -> "XGB", else "XMB").
+*/}}
+{{- define "oneuptime.formatPostgresMemoryMb" -}}
+{{- $mb := int64 . -}}
+{{- if and (ge $mb 1024) (eq (mod $mb 1024) 0) -}}
+{{- printf "%dGB" (div $mb 1024) -}}
+{{- else -}}
+{{- printf "%dMB" $mb -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Derive PostgreSQL shared_buffers (25% RAM), effective_cache_size (60% RAM), and
+/dev/shm sizeLimit (>= 1.25x shared_buffers) from a container memory limit.
+*/}}
+{{- define "oneuptime.postgres.derivedMemoryParams" -}}
+{{- $bytes := include "oneuptime.memoryToBytes" . | int64 -}}
+{{- if gt $bytes 0 -}}
+{{- $memMb := div $bytes 1048576 -}}
+{{- $sbMb := div (mul $memMb 25) 100 -}}
+{{- if lt $sbMb 256 -}}{{- $sbMb = 256 -}}{{- end -}}
+{{- $ecsMb := div (mul $memMb 60) 100 -}}
+{{- if lt $ecsMb 512 -}}{{- $ecsMb = 512 -}}{{- end -}}
+{{- $shmMb := div (mul $sbMb 125) 100 -}}
+{{- $shmGi := div (add $shmMb 1023) 1024 -}}
+{{- if lt $shmGi 1 -}}{{- $shmGi = 1 -}}{{- end }}
+shared_buffers: {{ include "oneuptime.formatPostgresMemoryMb" $sbMb | quote }}
+effective_cache_size: {{ include "oneuptime.formatPostgresMemoryMb" $ecsMb | quote }}
+shm_size_limit: {{ printf "%dGi" $shmGi | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Effective postgresql.conf for the built-in StatefulSet. When a container memory
+limit is in effect (explicitly or via `scale:`) and the stock defaults for
+shared_buffers / effective_cache_size / max_connections have not been replaced
+by a custom postgresql.primary.configuration, substitutes memory-derived values.
+*/}}
+{{- define "oneuptime.postgresql.configuration" -}}
+{{- $conf := .Values.postgresql.primary.configuration -}}
+{{- $effRes := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.resources) | fromYaml -}}
+{{- $memLimit := (($effRes).limits).memory -}}
+{{- if $memLimit -}}
+{{- $derived := include "oneuptime.postgres.derivedMemoryParams" $memLimit | fromYaml -}}
+{{- if $derived.shared_buffers -}}
+{{- $conf = regexReplaceAll `(?m)^shared_buffers = 256MB$` $conf (printf "shared_buffers = %s" $derived.shared_buffers) -}}
+{{- end -}}
+{{- if $derived.effective_cache_size -}}
+{{- $conf = regexReplaceAll `(?m)^effective_cache_size = 3GB$` $conf (printf "effective_cache_size = %s" $derived.effective_cache_size) -}}
+{{- end -}}
+{{- end -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- $maxConn := int ($cfg.postgresMaxConnections | default 500) -}}
+{{- if gt $maxConn 500 -}}
+{{- $conf = regexReplaceAll `(?m)^max_connections = 500$` $conf (printf "max_connections = %d" $maxConn) -}}
+{{- end -}}
+{{- end -}}
+{{- $conf -}}
+{{- end -}}
+
+{{- define "oneuptime.postgresql.shmSizeLimit" -}}
+{{- $configured := ((.Values.postgresql.primary).shmVolume).sizeLimit | default "1Gi" -}}
+{{- if ne (toString $configured) "1Gi" -}}
+{{- $configured -}}
+{{- else -}}
+{{- $effRes := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.resources) | fromYaml -}}
+{{- $memLimit := (($effRes).limits).memory -}}
+{{- if $memLimit -}}
+{{- $derived := include "oneuptime.postgres.derivedMemoryParams" $memLimit | fromYaml -}}
+{{- $derived.shm_size_limit | default "1Gi" -}}
+{{- else -}}
+1Gi
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Effective ClickHouse config.xml for the built-in StatefulSet. Scales
+mark_cache_size and index_mark_cache_size under `scale:` when those lines still
+hold the stock defaults.
+*/}}
+{{- define "oneuptime.clickhouse.configuration" -}}
+{{- $conf := .Values.clickhouse.configuration -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if ($cfg.clickhouse).markCacheSize -}}
+{{- $conf = regexReplaceAll `<mark_cache_size>536870912</mark_cache_size>` $conf (printf "<mark_cache_size>%s</mark_cache_size>" $cfg.clickhouse.markCacheSize) -}}
+{{- end -}}
+{{- if ($cfg.clickhouse).indexMarkCacheSize -}}
+{{- $conf = regexReplaceAll `<index_mark_cache_size>268435456</index_mark_cache_size>` $conf (printf "<index_mark_cache_size>%s</index_mark_cache_size>" $cfg.clickhouse.indexMarkCacheSize) -}}
+{{- end -}}
+{{- end -}}
+{{- $conf -}}
+{{- end -}}
+
+{{/*
+Merge chart-wide and per-service extraEnv / extraVolumes / extraVolumeMounts.
+Distinct entries from both lists are preserved; when both lists define an entry
+with the same key (`name` for env/volumes, `mountPath` for volumeMounts), the
+per-service entry wins and no duplicate is emitted.
+*/}}
+{{- define "oneuptime.mergeExtraEnv" -}}
+{{- $global := .Global | default list -}}
+{{- $service := .Service | default list -}}
+{{- $serviceKeys := dict -}}
+{{- range $service -}}
+{{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
+{{- end -}}
+{{- $merged := list -}}
+{{- range $global -}}
+{{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- end -}}
+{{- range $service -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- if $merged -}}
+{{- toYaml $merged -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.mergeExtraVolumes" -}}
+{{- $global := .Global | default list -}}
+{{- $service := .Service | default list -}}
+{{- $serviceKeys := dict -}}
+{{- range $service -}}
+{{- if .name -}}{{- $_ := set $serviceKeys (toString .name) true -}}{{- end -}}
+{{- end -}}
+{{- $merged := list -}}
+{{- range $global -}}
+{{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- end -}}
+{{- range $service -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- if $merged -}}
+{{- toYaml $merged -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.mergeExtraVolumeMounts" -}}
+{{- $global := .Global | default list -}}
+{{- $service := .Service | default list -}}
+{{- $serviceKeys := dict -}}
+{{- range $service -}}
+{{- if .mountPath -}}{{- $_ := set $serviceKeys (toString .mountPath) true -}}{{- end -}}
+{{- end -}}
+{{- $merged := list -}}
+{{- range $global -}}
+{{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- end -}}
+{{- range $service -}}
+{{- $merged = append $merged . -}}
+{{- end -}}
+{{- if $merged -}}
+{{- toYaml $merged -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod terminationGracePeriodSeconds with explicit 0 preserved.
+*/}}
+{{- define "oneuptime.terminationGracePeriodSeconds" -}}
+{{- if not (kindIs "invalid" .ServiceValue) -}}
+{{- int .ServiceValue -}}
+{{- else -}}
+{{- int .Default -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Container lifecycle preStop hook (`sleep <N>`) so kube-proxy / cloud load
+balancers drain endpoints before the process stops accepting connections.
+Set preStopSleepSeconds: 0 to omit.
+*/}}
+{{- define "oneuptime.preStopLifecycle" -}}
+{{- $secs := int (.DefaultSeconds | default 0) -}}
+{{- if not (kindIs "invalid" .ServiceSeconds) -}}
+{{- $secs = int .ServiceSeconds -}}
+{{- end -}}
+{{- if gt $secs 0 }}
+lifecycle:
+  preStop:
+    exec:
+      command:
+        - /bin/sh
+        - -c
+        - {{ printf "sleep %d" $secs | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Emit NODE_MAX_HEAP_MB when explicitly configured on a service or when 75% of
+the container's effective memory limit exceeds the image's default 8096 MB cap
+(e.g. 16-64 GiB pods).
+*/}}
+{{- define "oneuptime.env.nodeMaxHeapMb" -}}
+{{- $heapMb := int64 0 -}}
+{{- if and (not (kindIs "invalid" .NodeMaxHeapMb)) (gt (int64 .NodeMaxHeapMb) 0) -}}
+{{- $heapMb = int64 .NodeMaxHeapMb -}}
+{{- else if ((.Resources).limits).memory -}}
+{{- $bytes := include "oneuptime.memoryToBytes" .Resources.limits.memory | int64 -}}
+{{- $target := div (mul (div $bytes 1048576) 75) 100 -}}
+{{- if gt $target 8096 -}}
+{{- $heapMb = $target -}}
+{{- end -}}
+{{- end -}}
+{{- if gt $heapMb 0 }}
+- name: NODE_MAX_HEAP_MB
+  value: {{ $heapMb | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+ClickHouse tiered storage XML (`<storage_configuration>`) for S3, GCS, or Azure
+Blob Storage cold tiering. Shared by standalone ClickHouse (`clickhouse.tieredStorage`)
+and the Altinity ClickHouse operator (`clickhouseOperator.altinity.storage`).
+Credentials are injected via ClickHouse `from_env` so secrets are never written
+into ConfigMaps or ClickHouseInstallation CRDs.
+*/}}
+{{- define "oneuptime.clickhouse.tieredStorageXml" -}}
+{{- $storage := .Storage | default dict -}}
+{{- $prefix := .ValuePrefix | default "clickhouse.tieredStorage" -}}
+{{- if $storage.enabled -}}
+{{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
+{{- if not (has $type (list "s3" "gcs" "azure")) -}}
+{{- fail (printf "%s.type is %q; supported values are \"s3\", \"gcs\", and \"azure\"." $prefix $type) -}}
+{{- end -}}
+{{- $diskName := trim (toString ($storage.diskName | default "cold_object_storage")) -}}
+{{- $policyName := trim (toString ($storage.policyName | default "hot_to_cold")) -}}
+{{- $moveFactor := toString ($storage.moveFactor | default "0.2") -}}
+{{- $cache := $storage.cache | default dict -}}
+{{- $cacheEnabled := true -}}
+{{- if kindIs "bool" $cache.enabled -}}{{- $cacheEnabled = $cache.enabled -}}{{- end -}}
+{{- $cachePath := $cache.path | default (printf "/var/lib/clickhouse/disks/%s_cache/" $diskName) -}}
+{{- $cacheMaxSize := $cache.maxSize | default "10Gi" -}}
+{{- $cacheBytes := include "oneuptime.memoryToBytes" $cacheMaxSize | int64 -}}
+{{- if and $cacheEnabled (le $cacheBytes 0) -}}
+{{- fail (printf "%s.cache.maxSize is %q, which is not a valid byte quantity (e.g. \"10Gi\")." $prefix (toString $cacheMaxSize)) -}}
+{{- end -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $gcs := $storage.gcs | default dict -}}
+{{- $azure := $storage.azure | default dict -}}
+{{- if eq $type "s3" -}}
+{{- if not (trim (toString (default "" $s3.endpoint))) -}}
+{{- fail (printf "%s.s3.endpoint is required when %s.enabled is true and type is \"s3\"." $prefix $prefix) -}}
+{{- end -}}
+{{- $useEnvCreds := true -}}
+{{- if kindIs "bool" $s3.useEnvironmentCredentials -}}{{- $useEnvCreds = $s3.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($s3.existingSecret).name)) (not (and $s3.accessKeyId $s3.secretAccessKey)) -}}
+{{- fail (printf "%s.s3.useEnvironmentCredentials is false; set %s.s3.existingSecret.name or both accessKeyId and secretAccessKey." $prefix $prefix) -}}
+{{- end -}}
+{{- else if eq $type "gcs" -}}
+{{- if not (trim (toString (default "" $gcs.endpoint))) -}}
+{{- fail (printf "%s.gcs.endpoint is required when %s.enabled is true and type is \"gcs\"." $prefix $prefix) -}}
+{{- end -}}
+{{- $useEnvCreds := false -}}
+{{- if kindIs "bool" $gcs.useEnvironmentCredentials -}}{{- $useEnvCreds = $gcs.useEnvironmentCredentials -}}{{- end -}}
+{{- if and (not $useEnvCreds) (not (($gcs.existingSecret).name)) (not (and $gcs.accessKeyId $gcs.secretAccessKey)) -}}
+{{- fail (printf "%s.gcs.useEnvironmentCredentials is false; set %s.gcs.existingSecret.name or both accessKeyId and secretAccessKey (GCS HMAC keys)." $prefix $prefix) -}}
+{{- end -}}
+{{- else if eq $type "azure" -}}
+{{- if not (trim (toString (default "" $azure.containerName))) -}}
+{{- fail (printf "%s.azure.containerName is required when %s.enabled is true and type is \"azure\"." $prefix $prefix) -}}
+{{- end -}}
+{{- $useWi := false -}}
+{{- if kindIs "bool" $azure.useWorkloadIdentity -}}{{- $useWi = $azure.useWorkloadIdentity -}}{{- end -}}
+{{- $hasConnStr := or (trim (toString (default "" $azure.connectionString))) (and (($azure.existingSecret).name) (($azure.existingSecret).connectionStringKey)) -}}
+{{- if and (not $hasConnStr) (not (trim (toString (default "" $azure.storageAccountUrl)))) -}}
+{{- fail (printf "%s.azure.storageAccountUrl is required when %s.enabled is true and type is \"azure\" without a connectionString." $prefix $prefix) -}}
+{{- end -}}
+{{- if and (not $useWi) (not $hasConnStr) (not (($azure.existingSecret).name)) (not (and $azure.accountName $azure.accountKey)) -}}
+{{- fail (printf "%s.azure.useWorkloadIdentity is false; set %s.azure.existingSecret.name, connectionString, or both accountName and accountKey." $prefix $prefix) -}}
+{{- end -}}
+{{- end }}
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <{{ $diskName }}>
+                {{- if eq $type "s3" }}
+                {{- $useEnvCreds := true }}
+                {{- if kindIs "bool" $s3.useEnvironmentCredentials -}}{{- $useEnvCreds = $s3.useEnvironmentCredentials -}}{{- end }}
+                <type>s3</type>
+                <endpoint>{{ trim (toString $s3.endpoint) }}</endpoint>
+                {{- if $useEnvCreds }}
+                <use_environment_credentials>true</use_environment_credentials>
+                {{- else }}
+                <access_key_id from_env="CLICKHOUSE_S3_ACCESS_KEY_ID" />
+                <secret_access_key from_env="CLICKHOUSE_S3_SECRET_ACCESS_KEY" />
+                {{- end }}
+                {{- else if eq $type "gcs" }}
+                {{- $useEnvCreds := false }}
+                {{- if kindIs "bool" $gcs.useEnvironmentCredentials -}}{{- $useEnvCreds = $gcs.useEnvironmentCredentials -}}{{- end }}
+                <type>s3</type>
+                <endpoint>{{ trim (toString $gcs.endpoint) }}</endpoint>
+                {{- if $useEnvCreds }}
+                <use_environment_credentials>true</use_environment_credentials>
+                {{- else }}
+                <access_key_id from_env="CLICKHOUSE_GCS_ACCESS_KEY_ID" />
+                <secret_access_key from_env="CLICKHOUSE_GCS_SECRET_ACCESS_KEY" />
+                {{- end }}
+                {{- else if eq $type "azure" }}
+                {{- $useWi := false }}
+                {{- if kindIs "bool" $azure.useWorkloadIdentity -}}{{- $useWi = $azure.useWorkloadIdentity -}}{{- end }}
+                {{- $hasConnStr := or (trim (toString (default "" $azure.connectionString))) (and (($azure.existingSecret).name) (($azure.existingSecret).connectionStringKey)) }}
+                <type>azure_blob_storage</type>
+                {{- if $useWi }}
+                <storage_account_url>{{ trim (toString $azure.storageAccountUrl) }}</storage_account_url>
+                <container_name>{{ trim (toString $azure.containerName) }}</container_name>
+                <use_workload_identity>true</use_workload_identity>
+                {{- else if $hasConnStr }}
+                <connection_string from_env="CLICKHOUSE_AZURE_CONNECTION_STRING" />
+                <container_name>{{ trim (toString $azure.containerName) }}</container_name>
+                {{- else }}
+                <storage_account_url>{{ trim (toString $azure.storageAccountUrl) }}</storage_account_url>
+                <container_name>{{ trim (toString $azure.containerName) }}</container_name>
+                <account_name from_env="CLICKHOUSE_AZURE_ACCOUNT_NAME" />
+                <account_key from_env="CLICKHOUSE_AZURE_ACCOUNT_KEY" />
+                {{- end }}
+                {{- end }}
+                <metadata_path>/var/lib/clickhouse/disks/{{ $diskName }}/</metadata_path>
+            </{{ $diskName }}>
+            {{- if $cacheEnabled }}
+            <{{ $diskName }}_cache>
+                <type>cache</type>
+                <disk>{{ $diskName }}</disk>
+                <path>{{ $cachePath }}</path>
+                <max_size>{{ $cacheBytes }}</max_size>
+            </{{ $diskName }}_cache>
+            {{- end }}
+        </disks>
+        <policies>
+            <{{ $policyName }}>
+                <volumes>
+                    <hot>
+                        <disk>default</disk>
+                    </hot>
+                    <cold>
+                        <disk>{{ if $cacheEnabled }}{{ $diskName }}_cache{{ else }}{{ $diskName }}{{ end }}</disk>
+                        <prefer_not_to_merge>true</prefer_not_to_merge>
+                    </cold>
+                </volumes>
+                <move_factor>{{ $moveFactor }}</move_factor>
+            </{{ $policyName }}>
+        </policies>
+    </storage_configuration>
+    {{- if $storage.setAsDefaultPolicy }}
+    <merge_tree>
+        <storage_policy>{{ $policyName }}</storage_policy>
+    </merge_tree>
+    {{- end }}
+</clickhouse>
+{{- end -}}
+{{- end -}}
+
+{{/*
+Env entries supplying ClickHouse cold-tier credentials referenced via `from_env`
+in `oneuptime.clickhouse.tieredStorageXml`.
+*/}}
+{{- define "oneuptime.clickhouse.tieredStorageEnv" -}}
+{{- $storage := .Storage | default dict -}}
+{{- if $storage.enabled -}}
+{{- $type := trim (toString ($storage.type | default "s3")) | lower -}}
+{{- if eq $type "s3" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $useEnvCreds := true -}}
+{{- if kindIs "bool" $s3.useEnvironmentCredentials -}}{{- $useEnvCreds = $s3.useEnvironmentCredentials -}}{{- end -}}
+{{- if not $useEnvCreds }}
+- name: CLICKHOUSE_S3_ACCESS_KEY_ID
+  {{- if ($s3.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $s3.existingSecret.name | quote }}
+      key: {{ ($s3.existingSecret.accessKeyIdKey | default "access-key-id") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $s3.accessKeyId }}
+  {{- end }}
+- name: CLICKHOUSE_S3_SECRET_ACCESS_KEY
+  {{- if ($s3.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $s3.existingSecret.name | quote }}
+      key: {{ ($s3.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $s3.secretAccessKey }}
+  {{- end }}
+{{- end -}}
+{{- else if eq $type "gcs" -}}
+{{- $gcs := $storage.gcs | default dict -}}
+{{- $useEnvCreds := false -}}
+{{- if kindIs "bool" $gcs.useEnvironmentCredentials -}}{{- $useEnvCreds = $gcs.useEnvironmentCredentials -}}{{- end -}}
+{{- if not $useEnvCreds }}
+- name: CLICKHOUSE_GCS_ACCESS_KEY_ID
+  {{- if ($gcs.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $gcs.existingSecret.name | quote }}
+      key: {{ ($gcs.existingSecret.accessKeyIdKey | default "access-key-id") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $gcs.accessKeyId }}
+  {{- end }}
+- name: CLICKHOUSE_GCS_SECRET_ACCESS_KEY
+  {{- if ($gcs.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $gcs.existingSecret.name | quote }}
+      key: {{ ($gcs.existingSecret.secretAccessKeyKey | default "secret-access-key") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $gcs.secretAccessKey }}
+  {{- end }}
+{{- end -}}
+{{- else if eq $type "azure" -}}
+{{- $azure := $storage.azure | default dict -}}
+{{- $useWi := false -}}
+{{- if kindIs "bool" $azure.useWorkloadIdentity -}}{{- $useWi = $azure.useWorkloadIdentity -}}{{- end -}}
+{{- if not $useWi -}}
+{{- $hasConnStr := or (trim (toString (default "" $azure.connectionString))) (and (($azure.existingSecret).name) (($azure.existingSecret).connectionStringKey)) -}}
+{{- if $hasConnStr }}
+- name: CLICKHOUSE_AZURE_CONNECTION_STRING
+  {{- if ($azure.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $azure.existingSecret.name | quote }}
+      key: {{ ($azure.existingSecret.connectionStringKey | default "connection-string") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $azure.connectionString }}
+  {{- end }}
+{{- else }}
+- name: CLICKHOUSE_AZURE_ACCOUNT_NAME
+  {{- if ($azure.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $azure.existingSecret.name | quote }}
+      key: {{ ($azure.existingSecret.accountNameKey | default "account-name") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $azure.accountName }}
+  {{- end }}
+- name: CLICKHOUSE_AZURE_ACCOUNT_KEY
+  {{- if ($azure.existingSecret).name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $azure.existingSecret.name | quote }}
+      key: {{ ($azure.existingSecret.accountKeyKey | default "account-key") | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $azure.accountKey }}
+  {{- end }}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The `maxmemory` the bundled Valkey runs with, as valkey.conf takes it, or
+nothing at all when there is no cap to set.
+
+  - `valkey.maxmemory`, when set, wins. It takes valkey.conf's own forms
+    ("3gb", "512mb", a byte count) or a Kubernetes quantity ("3Gi"), which
+    valkey.conf does not read and is written out as bytes.
+  - Otherwise it is a share of the container's memory limit,
+    `valkey.maxmemoryPercentOfMemoryLimit`: 75% by default, 60% with
+    persistence on, because an AOF rewrite forks the server and the fork's
+    copy-on-write pages count against the same limit. The rest is headroom for
+    what maxmemory does not count: allocator fragmentation, client buffers and
+    the fork. A cap at the limit itself would have the kernel OOM-kill the
+    server before Valkey ever refused a write.
+  - No limit and no `valkey.maxmemory`: nothing, and Valkey grows without
+    bound until the node runs out of memory.
+
+Usage:
+{{- include "oneuptime.valkey.maxmemory" . }}
+*/}}
+{{- define "oneuptime.valkey.maxmemory" -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- $explicit := $valkey.maxmemory -}}
+{{- if and (not (kindIs "invalid" $explicit)) (ne (toString $explicit) "") -}}
+{{- if or (kindIs "float64" $explicit) (kindIs "int64" $explicit) (kindIs "int" $explicit) -}}
+{{- printf "%d" (int64 $explicit) -}}
+{{- else -}}
+{{- $value := trim (toString $explicit) -}}
+{{- if regexMatch `^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)$` $value -}}
+{{- include "oneuptime.memoryToBytes" $value -}}
+{{- else if regexMatch `^[0-9]+([kKmMgG][bB]?|[bB])?$` $value -}}
+{{- $value -}}
+{{- else -}}
+{{- fail (printf "valkey.maxmemory is %q, which is not a memory size. Use valkey.conf's own form (\"3gb\", \"512mb\", or a number of bytes) or a Kubernetes quantity (\"3Gi\")." $value) -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- $resources := include "oneuptime.valkey.resources" . | fromYaml -}}
+{{- $limit := (($resources).limits).memory -}}
+{{- if $limit -}}
+{{- $percent := $valkey.maxmemoryPercentOfMemoryLimit -}}
+{{- if or (kindIs "invalid" $percent) (eq (toString $percent) "") -}}
+{{- $percent = ternary 60 75 (not (not ((($valkey).master).persistence).enabled)) -}}
+{{- end -}}
+{{- if or (lt (int64 $percent) 1) (gt (int64 $percent) 100) -}}
+{{- fail (printf "valkey.maxmemoryPercentOfMemoryLimit is %v; it is a percentage of the container's memory limit, from 1 to 100." $percent) -}}
+{{- end -}}
+{{- $bytes := div (mul (include "oneuptime.memoryToBytes" $limit | int64) (int64 $percent)) 100 -}}
+{{- if le (int64 $bytes) 0 -}}
+{{- fail (printf "valkey.master.resources.limits.memory is %q, which this chart cannot read as a memory size to derive Valkey's maxmemory from. Use a Kubernetes quantity such as \"4Gi\", or set valkey.maxmemory." (toString $limit)) -}}
+{{- end -}}
+{{- $bytes -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "oneuptime.image.tag" -}}
@@ -336,10 +1880,16 @@ its userlist at startup.
       name: {{ printf "%s-postgresql-cnpg-superuser" .Release.Name }}
       key: password
   {{- else if .Values.postgresql.enabled }}
+  {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . }}
   valueFrom:
     secretKeyRef:
+      {{- if $pgExistingSecret }}
+      name: {{ $pgExistingSecret }}
+      key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" . }}
+      {{- else }}
       name: {{ printf "%s-postgresql" .Release.Name }}
       key: postgres-password
+      {{- end }}
   {{- else if .Values.externalPostgres.existingSecret.name }}
   valueFrom:
     secretKeyRef:
@@ -351,6 +1901,78 @@ its userlist at startup.
       name: {{ printf "%s-external-postgres" .Release.Name }}
       key: password
   {{- end }}
+{{- end -}}
+
+{{/*
+An init container that holds a runtime pod until the PostgreSQL backend accepts
+connections: the app's, the worker's, the telemetry writer's and the ingress's,
+whose processes connect to PostgreSQL as they start.
+
+Those processes try four times, five seconds apart, and then exit
+(PostgresDatabase.connect()). On a fresh install the bundled PostgreSQL, or a
+CloudNativePG cluster, is still pulling its image and initializing then. The
+images run JavaScript compiled when they are built, and reach that connect
+within seconds of starting, so each of those pods exited and was restarted at
+least once. Here the pod waits for PostgreSQL first, not started, and its
+process then waits, not ready, for the schema migrations its code needs
+(SchemaMigrationWait). It waits for the backend, never the pooler, which
+accepts connections before PostgreSQL does.
+
+Unlike the migrate Job's own wait, it never holds a pod for good:
+
+  - A service mesh whose sidecar starts after the init containers (Istio's or
+    Linkerd's, when they do not run it as a native sidecar) sends every
+    connection they open to a proxy that is not running yet, so they reach
+    nothing. When the Kubernetes API does not answer either, that is where
+    this pod is, and it starts the process, which connects through the proxy
+    once it runs. The Job's pod can leave the mesh (migrate.podAnnotations);
+    these pods are what the mesh is for.
+  - After PG_WAIT_SECONDS it starts the process anyway, which tries again
+    itself, as before this wait.
+
+It runs the pod's own image, which has bash, so the node pulls nothing more,
+under the security context of the pod's own container.
+
+  initContainers:
+    {{`{{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "app" "SecurityContext" $.Values.containerSecurityContext) | nindent 8 }}`}}
+
+ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
+*/}}
+{{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
+- name: wait-for-postgres
+  image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" .ServiceName "ImageName" .ImageName) }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  {{- with .SecurityContext }}
+  securityContext:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  command:
+    - bash
+    - -c
+    - |
+      reachable() {
+        (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
+      }
+      until reachable "$PGHOST" "$PGPORT"; do
+        if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && ! reachable "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}"; then
+          echo "Neither postgres at $PGHOST:$PGPORT nor the Kubernetes API answers: this pod's connections go through a proxy that starts after this container, such as a service mesh's sidecar. Starting the process, which connects through it."
+          exit 0
+        fi
+        if [ "$SECONDS" -ge "$PG_WAIT_SECONDS" ]; then
+          echo "postgres at $PGHOST:$PGPORT did not answer in $PG_WAIT_SECONDS s. Starting the process, which tries again itself."
+          exit 0
+        fi
+        echo "waiting for postgres at $PGHOST:$PGPORT ..."
+        sleep 3
+      done
+      echo "postgres reachable at $PGHOST:$PGPORT"
+  env:
+    - name: PGHOST
+      value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
+    - name: PGPORT
+      value: {{ include "oneuptime.postgres.backendPort" . | quote }}
+    - name: PG_WAIT_SECONDS
+      value: "300"
 {{- end -}}
 
 {{- define "oneuptime.env.common" }}
@@ -377,7 +1999,7 @@ here would override the image's own marker.
       name: {{ $.Values.microsoftTeamsApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftTeamsApp.existingSecret.clientIdKey | quote }}
   {{- else }}
-  value: {{ $.Values.microsoftTeamsApp.clientId }}
+  value: {{ include "oneuptime.envValue" $.Values.microsoftTeamsApp.clientId }}
   {{- end }}
 - name: MICROSOFT_TEAMS_APP_TENANT_ID
   {{- if $.Values.microsoftTeamsApp.existingSecret }}
@@ -386,7 +2008,7 @@ here would override the image's own marker.
       name: {{ $.Values.microsoftTeamsApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftTeamsApp.existingSecret.tenantIdKey | quote }}
   {{- else }}
-  value: {{ $.Values.microsoftTeamsApp.tenantId }}
+  value: {{ include "oneuptime.envValue" $.Values.microsoftTeamsApp.tenantId }}
   {{- end }}
 {{- /*
 The Microsoft cloud the server's Microsoft Teams runs in, for the Teams bot and
@@ -398,11 +2020,22 @@ or dod. Not a secret: the Dashboard reads it too, for its links to Teams.
 
 {{- if $.Values.openTelemetryExporter.endpoint }}
 - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
-  value: {{ $.Values.openTelemetryExporter.endpoint }}
+  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
 {{- end }}
 {{- if $.Values.openTelemetryExporter.headers }}
 - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-  value: {{ $.Values.openTelemetryExporter.headers }}
+  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+{{- end }}
+{{- /*
+How OneUptime's own metrics are sent: the OTLP metric exporter reads the
+variable itself, and without it sends running totals (cumulative). delta is
+what a OneUptime project reads exactly (#6760). The probes and the global
+Runner, which take their exporter settings from their own templates, get it
+there.
+*/}}
+{{- if $.Values.openTelemetryExporter.metricsTemporality }}
+- name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
 {{- end }}
 {{- if $.Values.openTelemetryExporter.captureAiMessageContent }}
 - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
@@ -410,11 +2043,11 @@ or dod. Not a secret: the Dashboard reads it too, for its links to Teams.
 {{- end }}
 {{- if $.Values.browserOpenTelemetryExporter.endpoint }}
 - name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
-  value: {{ $.Values.browserOpenTelemetryExporter.endpoint }}
+  value: {{ include "oneuptime.envValue" $.Values.browserOpenTelemetryExporter.endpoint }}
 {{- end }}
 {{- if $.Values.browserOpenTelemetryExporter.browserIngestionKey }}
 - name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY
-  value: {{ $.Values.browserOpenTelemetryExporter.browserIngestionKey }}
+  value: {{ include "oneuptime.envValue" $.Values.browserOpenTelemetryExporter.browserIngestionKey }}
 {{- end }}
 - name: SLACK_APP_CLIENT_ID
   {{- if $.Values.slackApp.existingSecret }}
@@ -489,14 +2122,15 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.gitHubApp.name | quote }}
 - name: GITHUB_APP_CLIENT_ID
   value: {{ $.Values.gitHubApp.clientId | quote }}
+{{- include "oneuptime.validateHost" $ }}
 - name: HOST
-  value: {{ $.Values.host }}
+  value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
   value: {{ ternary "true" "false" $provisionSSL | quote }}
 - name: STATUS_PAGE_CNAME_RECORD
-  value: {{ $.Values.statusPage.cnameRecord }}
+  value: {{ include "oneuptime.envValue" $.Values.statusPage.cnameRecord }}
 - name: DASHBOARD_CNAME_RECORD
-  value: {{ $.Values.dashboard.cnameRecord | default "" }}
+  value: {{ include "oneuptime.envValue" $.Values.dashboard.cnameRecord }}
 - name: ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN
   value: {{ $.Values.billing.allowedActiveMonitorCountInFreePlan | quote }}
 - name: WATCHED_TABLES_INCLUDED_PER_PROJECT
@@ -510,11 +2144,11 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: WATCHED_TABLE_STRIPE_PRICE_ID
   value: {{ $.Values.billing.watchedTables.stripePriceId | default "" | quote }}
 - name: LOG_LEVEL
-  value: {{ $.Values.logLevel }}
+  value: {{ include "oneuptime.envValue" $.Values.logLevel }}
 - name: HTTP_PROTOCOL
-  value: {{ $.Values.httpProtocol }}
+  value: {{ include "oneuptime.envValue" $.Values.httpProtocol }}
 - name: NODE_ENV
-  value: {{ $.Values.nodeEnvironment }}
+  value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
 {{- if $.Values.ssl.skipVerification }}
 - name: NODE_TLS_REJECT_UNAUTHORIZED
   value: "0"
@@ -522,19 +2156,19 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: BILLING_ENABLED
   value: {{ $.Values.billing.enabled | squote }}
 - name: BILLING_PUBLIC_KEY
-  value: {{ $.Values.billing.publicKey }}
+  value: {{ include "oneuptime.envValue" $.Values.billing.publicKey }}
 - name: SUBSCRIPTION_PLAN_BASIC
-  value: {{ $.Values.subscriptionPlan.basic }}
+  value: {{ include "oneuptime.envValue" $.Values.subscriptionPlan.basic }}
 - name: SUBSCRIPTION_PLAN_GROWTH
-  value: {{ $.Values.subscriptionPlan.growth }}
+  value: {{ include "oneuptime.envValue" $.Values.subscriptionPlan.growth }}
 - name: SUBSCRIPTION_PLAN_SCALE
-  value: {{ $.Values.subscriptionPlan.scale }}
+  value: {{ include "oneuptime.envValue" $.Values.subscriptionPlan.scale }}
 - name: SUBSCRIPTION_PLAN_ENTERPRISE
-  value: {{ $.Values.subscriptionPlan.enterprise }}
+  value: {{ include "oneuptime.envValue" $.Values.subscriptionPlan.enterprise }}
 - name: ANALYTICS_KEY
-  value: {{ $.Values.analytics.key }}
+  value: {{ include "oneuptime.envValue" $.Values.analytics.key }}
 - name: ANALYTICS_HOST
-  value: {{ $.Values.analytics.host }}
+  value: {{ include "oneuptime.envValue" $.Values.analytics.host }}
 - name: MARKETING_WEBHOOK_URL
   value: {{ default "" ((($.Values.marketing).webhook).url) | quote }}
 - name: MARKETING_WEBHOOK_SECRET
@@ -560,9 +2194,9 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES
   value: {{ ternary "true" "false" (default false (($.Values.outboundConnections).blockPrivateNetwork)) | quote }}
 - name: VAPID_PUBLIC_KEY
-  value: {{ $.Values.vapid.publicKey }}
+  value: {{ include "oneuptime.envValue" $.Values.vapid.publicKey }}
 - name: VAPID_SUBJECT
-  value: {{ $.Values.vapid.subject }}
+  value: {{ include "oneuptime.envValue" $.Values.vapid.subject }}
 - name: INBOUND_EMAIL_PROVIDER
   value: {{ default "SendGrid" $.Values.inboundEmail.provider | quote }}
 - name: INBOUND_EMAIL_DOMAIN
@@ -578,13 +2212,14 @@ the button when it is set; the secret is in oneuptime.env.runtime.
 - name: HOME_PORT
   value: {{ $.Values.home.ports.http | squote }}
 - name: WORKER_CONCURRENCY
-  value: {{ $.Values.app.workerConcurrency | default 100 | squote }}
-# Ack mode for telemetry ClickHouse inserts. Default false = fire-and-forget
-# async inserts (ClickHouse owns flushing; acks mean "accepted into the
-# async-insert buffer"). Set true to make acks wait for the durable flush —
-# each waiting insert then holds a ClickHouse query slot until flushed.
+  value: {{ .WorkerConcurrency | default $.Values.app.workerConcurrency | default 100 | squote }}
+# Ack mode for telemetry ClickHouse inserts. Default true = an ack waits for
+# ClickHouse to write its async-insert buffer to disk, so an ack means the
+# rows are stored and a write that fails is retried. false = fire-and-forget
+# (acks mean "accepted into the async-insert buffer"). Only an explicit false
+# turns it off: `default` would read false as unset.
 - name: TELEMETRY_WAIT_FOR_ASYNC_INSERT
-  value: {{ $.Values.telemetryWaitForAsyncInsert | default false | quote }}
+  value: {{ ternary "false" "true" (eq (toString $.Values.telemetryWaitForAsyncInsert) "false") | quote }}
 - name: IP_WHITELIST
   value: {{ default "" $.Values.ipWhitelist | quote }}
 {{- include "oneuptime.env.globalLlmProvider" $ }}
@@ -612,11 +2247,15 @@ the next boot removes the row, so no project lists a global Runner nobody runs.
 Where the bundled global Runner's key comes from, as an env var's value: the
 literal globalRunner.key, a Secret the user manages
 (globalRunner.existingSecret), or the release Secret's global-runner-key,
-which templates/secrets.yaml generates once and keeps.
+which templates/secrets.yaml generates once and keeps. The literal key goes
+through oneuptime.envValue, without the whitespace around it: the server trims
+GLOBAL_RUNNER_KEY before it keeps the Runner's row, so a key read from a file
+with its final newline left the Runner presenting a key the server refused
+(#7337).
 */}}
 {{- define "oneuptime.globalRunnerKeyValue" }}
 {{- if $.Values.globalRunner.key }}
-value: {{ $.Values.globalRunner.key | quote }}
+value: {{ include "oneuptime.envValue" $.Values.globalRunner.key }}
 {{- else if (($.Values.globalRunner.existingSecret).name) }}
 valueFrom:
   secretKeyRef:
@@ -677,7 +2316,7 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- define "oneuptime.env.oneuptimeSecret" }}
 - name: ONEUPTIME_SECRET
   {{- if $.Values.oneuptimeSecret }}
-  value: {{ $.Values.oneuptimeSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.oneuptimeSecret }}
   {{- else }}
   {{- if ((($.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
   valueFrom:
@@ -696,7 +2335,7 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
 {{- define "oneuptime.env.registerProbeKey" }}
 - name: REGISTER_PROBE_KEY
   {{- if $.Values.registerProbeKey }}
-  value: {{ $.Values.registerProbeKey }}
+  value: {{ include "oneuptime.envValue" $.Values.registerProbeKey }}
   {{- else }}
   {{- if ((($.Values.externalSecrets).registerProbeKey).existingSecret).name }}
   valueFrom:
@@ -745,6 +2384,397 @@ that is empty.
 {{- trim (toString (default "" ($vapid.existingSecret).privateKeyKey)) | default "privateKey" -}}
 {{- end }}
 
+{{/*
+postgresql.auth.existingSecret.name, or nothing when the bundled PostgreSQL
+password comes from postgresql.auth.postgresPassword / chart-generated Secret.
+Refuses setting both an inline password and existingSecret.name so secrets
+never linger in plain text in Helm release values.
+*/}}
+{{- define "oneuptime.postgresql.existingSecretName" -}}
+{{- $auth := (.Values.postgresql | default dict).auth | default dict -}}
+{{- $existing := trim (toString (default "" ($auth.existingSecret).name)) -}}
+{{- $inline := trim (toString (default "" ($auth.postgresPassword | default $auth.password))) -}}
+{{- if and $existing $inline -}}
+{{- fail (printf "postgresql.auth.postgresPassword and postgresql.auth.existingSecret.name are both set. Set one of them: to read the PostgreSQL password from the Secret %s, clear postgresPassword (--set postgresql.auth.postgresPassword=\"\")." $existing) -}}
+{{- end -}}
+{{- $existing -}}
+{{- end }}
+
+{{- define "oneuptime.postgresql.existingSecretPasswordKey" -}}
+{{- $auth := (.Values.postgresql | default dict).auth | default dict -}}
+{{- trim (toString (default "" ($auth.existingSecret).passwordKey)) | default "postgres-password" -}}
+{{- end }}
+
+{{/*
+letsEncrypt.existingSecret.name, or nothing when letsEncrypt.accountKey is set
+inline (or left empty). Refuses setting both so the account private key stays
+out of plain-text Helm values and GitOps repositories.
+*/}}
+{{- define "oneuptime.letsEncrypt.existingSecretName" -}}
+{{- $le := .Values.letsEncrypt | default dict -}}
+{{- $existing := trim (toString (default "" ($le.existingSecret).name)) -}}
+{{- if and $existing (trim (toString (default "" $le.accountKey))) -}}
+{{- fail (printf "letsEncrypt.accountKey and letsEncrypt.existingSecret.name are both set. Set one of them: to read the Let's Encrypt account key from the Secret %s, clear accountKey (--set letsEncrypt.accountKey=\"\")." $existing) -}}
+{{- end -}}
+{{- $existing -}}
+{{- end }}
+
+{{- define "oneuptime.letsEncrypt.accountKeyKey" -}}
+{{- $le := .Values.letsEncrypt | default dict -}}
+{{- trim (toString (default "" ($le.existingSecret).accountKeyKey)) | default "accountKey" -}}
+{{- end }}
+
+{{/*
+The server's own Twilio account, set by twilio in the values (#7515): handed
+to every workload that runs the server's env helper as the GLOBAL_TWILIO_
+variables, which packages/Common/Types/CallAndSMS/ServerTwilioEnvironment.ts
+reads. Once GLOBAL_TWILIO_ACCOUNT_SID is set, the account is the one they
+describe, and the one saved in the Admin Dashboard is not used.
+
+They are rendered only when twilio.accountSid is set: an install that leaves
+the block empty renders exactly as before, and hides no GLOBAL_TWILIO_
+variable an operator sets with extraEnv. The auth token comes from
+twilio.authToken, or from the Secret twilio.existingSecret names, under
+authToken unless authTokenKey names another key.
+
+Refused rather than rendered, each saying what to change:
+  - another twilio value without accountSid, which nothing would read;
+  - accountSid with neither authToken nor existingSecret.name: Twilio refuses
+    the account without its auth token;
+  - authToken and existingSecret.name together, as vapid.privateKey and
+    vapid.existingSecret are: the Secret is there to keep the token out of
+    the values Helm stores with every revision.
+Whether the numbers are phone numbers, and are the ones what the account is
+used for needs, the app says - in its log, in Admin Dashboard > Settings >
+Call and SMS and in the server's sending status - and the account sends
+nothing until they are. Values are read through parentheses and defaults, so
+values from before twilio existed (helm upgrade --reuse-values) still render.
+
+twilio.callVoice, the voice the server's calls speak with (#11064), is a
+setting of its own, not one of the account's: rendered as
+GLOBAL_TWILIO_CALL_VOICE whenever it is set, with twilio.accountSid or
+without it - the voice applies whoever sets the account, the values or the
+Admin Dashboard - and never refused for an empty accountSid. Left empty, it
+renders nothing, as before, and the voice is chosen in the Admin Dashboard.
+Only a voice OneUptime offers gets through: values.schema.json lists them,
+as packages/Common/Types/Call/CallVoice.ts writes them.
+
+twilio.letProjectsChooseCallVoice, whether each project chooses the voice of
+its own calls through the account (#11462), is a setting of its own too:
+rendered as GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE whenever it is true
+or false - false included, which says no as surely as true says yes - with
+twilio.accountSid or without it, and never counted among the values nothing
+reads - and so is "true" or "false" quoted, as a values file may write it.
+Left empty, it renders nothing, and the switch is flipped in the Admin
+Dashboard. It is read as it is, never through default, which would take false
+for empty. values.schema.json takes only those or nothing, so a typo is
+refused at install rather than read by the server as no.
+*/}}
+{{- define "oneuptime.env.twilio" }}
+{{- $twilio := .Values.twilio | default dict }}
+{{- $existing := $twilio.existingSecret | default dict }}
+{{- $accountSid := trim (toString (default "" $twilio.accountSid)) }}
+{{- $authToken := trim (toString (default "" $twilio.authToken)) }}
+{{- $secretName := trim (toString (default "" $existing.name)) }}
+{{- $secretKey := trim (toString (default "" $existing.authTokenKey)) | default "authToken" }}
+{{- if not $accountSid }}
+{{- $unread := list }}
+{{- range $key := list "authToken" "usedFor" "primaryPhoneNumber" "secondaryPhoneNumbers" "smsPhoneNumbers" }}
+{{- if trim (toString (default "" (index $twilio $key))) }}
+{{- $unread = append $unread (printf "twilio.%s" $key) }}
+{{- end }}
+{{- end }}
+{{- if $secretName }}
+{{- $unread = append $unread "twilio.existingSecret.name" }}
+{{- end }}
+{{- if $unread }}
+{{- fail (printf "twilio.accountSid is empty, so OneUptime reads none of the other twilio values, and these are set: %s. Set twilio.accountSid to send through that Twilio account, or clear them to set the account up in the Admin Dashboard." (join ", " $unread)) }}
+{{- end }}
+{{- else }}
+{{- if and (not $authToken) (not $secretName) }}
+{{- fail "twilio.accountSid is set, but twilio.authToken and twilio.existingSecret.name are empty: Twilio refuses the account without its auth token. Set twilio.authToken, or name the Secret that holds it in twilio.existingSecret.name." }}
+{{- end }}
+{{- if and $authToken $secretName }}
+{{- fail (printf "twilio.authToken and twilio.existingSecret.name are both set. Set one of them: to read the Twilio auth token from the Secret %s, clear authToken (--set twilio.authToken=\"\")." $secretName) }}
+{{- end }}
+
+- name: GLOBAL_TWILIO_ACCOUNT_SID
+  value: {{ include "oneuptime.envValue" $twilio.accountSid }}
+
+- name: GLOBAL_TWILIO_AUTH_TOKEN
+  {{- if $secretName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ $secretKey | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $twilio.authToken }}
+  {{- end }}
+
+- name: GLOBAL_TWILIO_USED_FOR
+  value: {{ include "oneuptime.envValue" $twilio.usedFor }}
+
+- name: GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER
+  value: {{ include "oneuptime.envValue" $twilio.primaryPhoneNumber }}
+
+- name: GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS
+  value: {{ include "oneuptime.envValue" $twilio.secondaryPhoneNumbers }}
+
+- name: GLOBAL_TWILIO_SMS_PHONE_NUMBERS
+  value: {{ include "oneuptime.envValue" $twilio.smsPhoneNumbers }}
+{{- end }}
+{{- $callVoice := trim (toString (default "" $twilio.callVoice)) }}
+{{- if $callVoice }}
+
+- name: GLOBAL_TWILIO_CALL_VOICE
+  value: {{ include "oneuptime.envValue" $twilio.callVoice }}
+{{- end }}
+{{- $letProjectsChooseCallVoice := $twilio.letProjectsChooseCallVoice }}
+{{- if or (kindIs "bool" $letProjectsChooseCallVoice) (has (toString $letProjectsChooseCallVoice) (list "true" "false")) }}
+
+- name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+  value: {{ include "oneuptime.envValue" $twilio.letProjectsChooseCallVoice }}
+{{- end }}
+{{- end }}
+
+{{/*
+The server's own email settings, set by email in the values (#7738): handed
+to every workload that runs the server's env helper as the GLOBAL_EMAIL_
+variables, which packages/Common/Types/Email/ServerEmailEnvironment.ts reads.
+Once GLOBAL_EMAIL_SERVER_TYPE is set, the settings are the ones they
+describe, and the ones saved in the Admin Dashboard are not used.
+
+They are rendered only when email.serverType is set: an install that leaves
+the block empty renders exactly as before, and hides no GLOBAL_EMAIL_
+variable an operator sets with extraEnv. The settings read at most one
+password or key: the SMTP password (with a username), the OAuth client
+secret (oauth, or microsoft-graph), or the provider's API key, server token
+or secret access key (not with the server's IAM role). It comes from its
+value, or from the Secret email.existingSecret names, under
+email.existingSecret.key, or else under the name of its value
+(oneuptime.env.emailSecretRead).
+
+Refused rather than rendered, each saying what to change:
+  - another email value without serverType, which nothing would read;
+  - settings without the password or key they read, in neither its value
+    nor existingSecret.name;
+  - a password or key and existingSecret.name together, as twilio.authToken
+    and twilio.existingSecret are: the Secret is there to keep it out of the
+    values Helm stores with every revision;
+  - existingSecret.name with settings that read no password or key.
+Whether the rest is right - an address, a port, a Region - the app says, in
+its log, in Admin Dashboard > Settings > Emails and in the server's sending
+status, and sends no email until it is. Values are read through parentheses
+and defaults, so values from before email existed (helm upgrade
+--reuse-values) still render.
+*/}}
+{{- define "oneuptime.env.email" }}
+{{- $email := .Values.email | default dict }}
+{{- $smtp := $email.smtp | default dict }}
+{{- $oauth := $smtp.oauth | default dict }}
+{{- $sendgrid := $email.sendgrid | default dict }}
+{{- $ses := $email.amazonSes | default dict }}
+{{- $mailgun := $email.mailgun | default dict }}
+{{- $postmark := $email.postmark | default dict }}
+{{- $resend := $email.resend | default dict }}
+{{- $existing := $email.existingSecret | default dict }}
+{{- $serverType := trim (toString (default "" $email.serverType)) }}
+{{- $secretName := trim (toString (default "" $existing.name)) }}
+{{- /* Each value, by the path an operator sets it at. */}}
+{{- $settings := list }}
+{{- $settings = append $settings (list "email.fromEmail" $email.fromEmail) }}
+{{- $settings = append $settings (list "email.fromName" $email.fromName) }}
+{{- $settings = append $settings (list "email.smtp.transport" $smtp.transport) }}
+{{- $settings = append $settings (list "email.smtp.host" $smtp.host) }}
+{{- $settings = append $settings (list "email.smtp.port" $smtp.port) }}
+{{- $settings = append $settings (list "email.smtp.requireTls" $smtp.requireTls) }}
+{{- $settings = append $settings (list "email.smtp.authType" $smtp.authType) }}
+{{- $settings = append $settings (list "email.smtp.username" $smtp.username) }}
+{{- $settings = append $settings (list "email.smtp.password" $smtp.password) }}
+{{- $settings = append $settings (list "email.smtp.oauth.providerType" $oauth.providerType) }}
+{{- $settings = append $settings (list "email.smtp.oauth.clientId" $oauth.clientId) }}
+{{- $settings = append $settings (list "email.smtp.oauth.clientSecret" $oauth.clientSecret) }}
+{{- $settings = append $settings (list "email.smtp.oauth.tokenUrl" $oauth.tokenUrl) }}
+{{- $settings = append $settings (list "email.smtp.oauth.scope" $oauth.scope) }}
+{{- $settings = append $settings (list "email.sendgrid.apiKey" $sendgrid.apiKey) }}
+{{- $settings = append $settings (list "email.amazonSes.authenticationType" $ses.authenticationType) }}
+{{- $settings = append $settings (list "email.amazonSes.accessKeyId" $ses.accessKeyId) }}
+{{- $settings = append $settings (list "email.amazonSes.secretAccessKey" $ses.secretAccessKey) }}
+{{- $settings = append $settings (list "email.amazonSes.region" $ses.region) }}
+{{- $settings = append $settings (list "email.mailgun.apiKey" $mailgun.apiKey) }}
+{{- $settings = append $settings (list "email.mailgun.domain" $mailgun.domain) }}
+{{- $settings = append $settings (list "email.mailgun.region" $mailgun.region) }}
+{{- $settings = append $settings (list "email.postmark.serverToken" $postmark.serverToken) }}
+{{- $settings = append $settings (list "email.resend.apiKey" $resend.apiKey) }}
+{{- if not $serverType }}
+{{- $unread := list }}
+{{- range $setting := $settings }}
+{{- if trim (toString (default "" (index $setting 1))) }}
+{{- $unread = append $unread (index $setting 0) }}
+{{- end }}
+{{- end }}
+{{- if $secretName }}
+{{- $unread = append $unread "email.existingSecret.name" }}
+{{- end }}
+{{- if $unread }}
+{{- fail (printf "email.serverType is empty, so OneUptime reads none of the other email values, and these are set: %s. Set email.serverType to send the server's email with them, or clear them to set email up in the Admin Dashboard." (join ", " $unread)) }}
+{{- end }}
+{{- else }}
+{{- $read := include "oneuptime.env.emailSecretRead" . | fromYaml }}
+{{- $readPath := toString (default "" $read.path) }}
+{{- /* The passwords and keys, by path, each with its variable. */}}
+{{- $secrets := list }}
+{{- $secrets = append $secrets (list "email.smtp.password" "GLOBAL_EMAIL_SMTP_PASSWORD" $smtp.password) }}
+{{- $secrets = append $secrets (list "email.smtp.oauth.clientSecret" "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET" $oauth.clientSecret) }}
+{{- $secrets = append $secrets (list "email.sendgrid.apiKey" "GLOBAL_EMAIL_SENDGRID_API_KEY" $sendgrid.apiKey) }}
+{{- $secrets = append $secrets (list "email.amazonSes.secretAccessKey" "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY" $ses.secretAccessKey) }}
+{{- $secrets = append $secrets (list "email.mailgun.apiKey" "GLOBAL_EMAIL_MAILGUN_API_KEY" $mailgun.apiKey) }}
+{{- $secrets = append $secrets (list "email.postmark.serverToken" "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN" $postmark.serverToken) }}
+{{- $secrets = append $secrets (list "email.resend.apiKey" "GLOBAL_EMAIL_RESEND_API_KEY" $resend.apiKey) }}
+{{- if $secretName }}
+{{- range $secret := $secrets }}
+{{- if trim (toString (default "" (index $secret 2))) }}
+{{- fail (printf "%s and email.existingSecret.name are both set. Set one of them: to read the password or key from the Secret %s, clear %s (--set %s=\"\")." (index $secret 0) $secretName (index $secret 0) (index $secret 0)) }}
+{{- end }}
+{{- end }}
+{{- if not $readPath }}
+{{- fail (printf "email.existingSecret.name is set, but the email settings these values describe read no password or key, so nothing would read the Secret %s. Clear email.existingSecret.name.%s" $secretName (toString (default "" $read.unread))) }}
+{{- end }}
+{{- else if $readPath }}
+{{- range $secret := $secrets }}
+{{- if and (eq (index $secret 0) $readPath) (not (trim (toString (default "" (index $secret 2))))) }}
+{{- fail (printf "%s is empty, and so is email.existingSecret.name: %s Set %s, or name the Secret that holds it in email.existingSecret.name." $readPath $read.why $readPath) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $secretKey := trim (toString (default "" $existing.key)) | default (toString (default "" $read.key)) }}
+
+- name: GLOBAL_EMAIL_SERVER_TYPE
+  value: {{ include "oneuptime.envValue" $email.serverType }}
+
+- name: GLOBAL_EMAIL_FROM_EMAIL
+  value: {{ include "oneuptime.envValue" $email.fromEmail }}
+
+- name: GLOBAL_EMAIL_FROM_NAME
+  value: {{ include "oneuptime.envValue" $email.fromName }}
+
+- name: GLOBAL_EMAIL_SMTP_TRANSPORT
+  value: {{ include "oneuptime.envValue" $smtp.transport }}
+
+- name: GLOBAL_EMAIL_SMTP_HOST
+  value: {{ include "oneuptime.envValue" $smtp.host }}
+
+- name: GLOBAL_EMAIL_SMTP_PORT
+  value: {{ include "oneuptime.envValue" $smtp.port }}
+
+- name: GLOBAL_EMAIL_SMTP_REQUIRE_TLS
+  value: {{ include "oneuptime.envValue" $smtp.requireTls }}
+
+- name: GLOBAL_EMAIL_SMTP_AUTH_TYPE
+  value: {{ include "oneuptime.envValue" $smtp.authType }}
+
+- name: GLOBAL_EMAIL_SMTP_USERNAME
+  value: {{ include "oneuptime.envValue" $smtp.username }}
+
+- name: GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE
+  value: {{ include "oneuptime.envValue" $oauth.providerType }}
+
+- name: GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID
+  value: {{ include "oneuptime.envValue" $oauth.clientId }}
+
+- name: GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL
+  value: {{ include "oneuptime.envValue" $oauth.tokenUrl }}
+
+- name: GLOBAL_EMAIL_SMTP_OAUTH_SCOPE
+  value: {{ include "oneuptime.envValue" $oauth.scope }}
+
+- name: GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE
+  value: {{ include "oneuptime.envValue" $ses.authenticationType }}
+
+- name: GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID
+  value: {{ include "oneuptime.envValue" $ses.accessKeyId }}
+
+- name: GLOBAL_EMAIL_AMAZON_SES_REGION
+  value: {{ include "oneuptime.envValue" $ses.region }}
+
+- name: GLOBAL_EMAIL_MAILGUN_DOMAIN
+  value: {{ include "oneuptime.envValue" $mailgun.domain }}
+
+- name: GLOBAL_EMAIL_MAILGUN_REGION
+  value: {{ include "oneuptime.envValue" $mailgun.region }}
+{{- range $secret := $secrets }}
+
+- name: {{ index $secret 1 }}
+  {{- if and $secretName (eq (index $secret 0) $readPath) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ $secretKey | quote }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" (index $secret 2) }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+The password or key the email settings in the values read, as YAML: its
+path, the key it is read under from email.existingSecret by default, and why
+the settings need it. All empty when they read none: an SMTP server signed
+in to with no username, or without signing in; Amazon SES signed in as the
+server's IAM role. As the app reads them (ServerEmailEnvironment.read). For
+an SMTP server with no username, unread says how to sign in with the
+password a Secret holds: the username left out is the likelier mistake.
+*/}}
+{{- define "oneuptime.env.emailSecretRead" -}}
+{{- $email := .Values.email | default dict }}
+{{- $smtp := $email.smtp | default dict }}
+{{- $ses := $email.amazonSes | default dict }}
+{{- $serverType := trim (toString (default "" $email.serverType)) }}
+{{- $transport := trim (toString (default "" $smtp.transport)) }}
+{{- $authType := trim (toString (default "" $smtp.authType)) }}
+{{- $username := trim (toString (default "" $smtp.username)) }}
+{{- $sesAuthentication := trim (toString (default "" $ses.authenticationType)) }}
+{{- if and (eq $serverType "custom-smtp") (or (eq $transport "microsoft-graph") (eq $authType "oauth")) }}
+path: email.smtp.oauth.clientSecret
+key: smtpOAuthClientSecret
+why: "the OAuth app signs in with its client secret (for jwt-bearer, its private key)."
+{{- else if and (eq $serverType "custom-smtp") (ne $authType "none") $username }}
+path: email.smtp.password
+key: smtpPassword
+why: "the mail server is signed in to with email.smtp.username and a password. To send without signing in, set email.smtp.authType to none."
+{{- else if eq $serverType "sendgrid" }}
+path: email.sendgrid.apiKey
+key: sendgridApiKey
+why: "SendGrid sends nothing without it."
+{{- else if and (eq $serverType "amazon-ses") (ne $sesAuthentication "server-iam-role") }}
+path: email.amazonSes.secretAccessKey
+key: amazonSesSecretAccessKey
+why: "Amazon SES is signed in to with an access key, unless email.amazonSes.authenticationType is server-iam-role."
+{{- else if eq $serverType "mailgun" }}
+path: email.mailgun.apiKey
+key: mailgunApiKey
+why: "Mailgun sends nothing without it."
+{{- else if eq $serverType "postmark" }}
+path: email.postmark.serverToken
+key: postmarkServerToken
+why: "Postmark sends nothing without it."
+{{- else if eq $serverType "resend" }}
+path: email.resend.apiKey
+key: resendApiKey
+why: "Resend sends nothing without it."
+{{- else if and (eq $serverType "custom-smtp") (ne $authType "none") }}
+path: ""
+key: ""
+why: ""
+unread: " To sign in to the mail server with the password the Secret holds, set email.smtp.username too."
+{{- else }}
+path: ""
+key: ""
+why: ""
+{{- end }}
+{{- end }}
+
 {{- define "oneuptime.env.runtime" }}
 {{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}
 
@@ -755,8 +2785,18 @@ that is empty.
       name: {{ $vapidPrivateKeySecret | quote }}
       key: {{ include "oneuptime.vapid.privateKeyKey" $ | quote }}
   {{- else }}
-  value: {{ $.Values.vapid.privateKey }}
+  value: {{ include "oneuptime.envValue" $.Values.vapid.privateKey }}
   {{- end }}
+
+{{- /*
+Malware scanning (clamav): the in-cluster ClamAV when clamav.enabled, else a
+clamd of your own at clamav.host, else none - and then nothing is scanned.
+*/}}
+- name: CLAMAV_HOST
+  value: {{ ternary (printf "%s-clamav" $.Release.Name) (default "" ($.Values.clamav).host) (($.Values.clamav).enabled | default false) | quote }}
+
+- name: CLAMAV_PORT
+  value: {{ ternary 3310 (($.Values.clamav).port | default 3310) (($.Values.clamav).enabled | default false) | toString | quote }}
 
 - name: EXPO_ACCESS_TOKEN
   value: {{ default "" $.Values.expo.accessToken | quote }}
@@ -771,6 +2811,8 @@ to `default`, and would render as unset - a relay again where billing is on.
 */}}
 - name: PUSH_NOTIFICATION_RELAY_SERVER_ENABLED
   value: {{ if kindIs "bool" ($.Values.pushNotification).relayServerEnabled }}{{ ternary "true" "false" ($.Values.pushNotification).relayServerEnabled | quote }}{{ else }}""{{ end }}
+{{- include "oneuptime.env.twilio" $ }}
+{{- include "oneuptime.env.email" $ }}
 
 - name: SLACK_APP_CLIENT_SECRET
   {{- if $.Values.slackApp.existingSecret }}
@@ -779,7 +2821,7 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.slackApp.existingSecret.name }}
       key: {{ $.Values.slackApp.existingSecret.clientSecretKey }}
   {{- else }}
-  value: {{ $.Values.slackApp.clientSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.slackApp.clientSecret }}
   {{- end }}
 
 - name: SLACK_APP_SIGNING_SECRET
@@ -799,7 +2841,7 @@ to `default`, and would render as unset - a relay again where billing is on.
       name: {{ $.Values.microsoftTeamsApp.existingSecret.name | quote }}
       key: {{ $.Values.microsoftTeamsApp.existingSecret.clientSecretKey | quote }}
   {{- else }}
-  value: {{ $.Values.microsoftTeamsApp.clientSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.microsoftTeamsApp.clientSecret }}
   {{- end }}
 
 - name: ZOOM_APP_CLIENT_SECRET
@@ -863,7 +2905,8 @@ working.
 Cloud > Connect: the AWS identity that signs in to customers' read-only IAM
 roles. The app reads it for a test and for the role setup the form shows, and
 the worker for every read, so it is part of the runtime env. Unset, both are
-empty and AWS accounts connect with an access key instead.
+empty, and OneUptime signs in as the pods' own IAM role (serviceAccount) when
+they have one; without one either, AWS accounts connect with an access key.
 */}}
 - name: CLOUD_CONNECT_AWS_ACCESS_KEY_ID
   {{- if (($.Values.cloudConnect).aws).existingSecret }}
@@ -886,13 +2929,13 @@ empty and AWS accounts connect with an access key instead.
   {{- end }}
 
 - name: GITHUB_APP_CLIENT_SECRET
-  value: {{ $.Values.gitHubApp.clientSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.gitHubApp.clientSecret }}
 
 - name: GITHUB_APP_PRIVATE_KEY
   value: {{ $.Values.gitHubApp.privateKey | quote }}
 
 - name: GITHUB_APP_WEBHOOK_SECRET
-  value: {{ $.Values.gitHubApp.webhookSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.gitHubApp.webhookSecret }}
 
 - name: MICROSOFT_SIGN_IN_CLIENT_SECRET
   {{- if ($.Values.microsoftSignInApp).existingSecret }}
@@ -994,29 +3037,37 @@ values are set. Secrets can come from an existing Kubernetes secret.
   value: {{ default "" $.Values.openSourceDeployment.webhookUrl | quote }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER
-  value: {{ $.Values.notifications.webhooks.slack.onCreateUser }}
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateUser }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT
-  value: {{ $.Values.notifications.webhooks.slack.onCreateProject }}
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateProject }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT
-  value: {{ $.Values.notifications.webhooks.slack.onDeleteProject }}
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onDeleteProject }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE
-  value: {{ $.Values.notifications.webhooks.slack.onSubscriptionUpdate }}
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onSubscriptionUpdate }}
 
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK
-  value: {{ $.Values.notifications.webhooks.slack.onAiFeedback }}
+  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onAiFeedback }}
 
 - name: LETS_ENCRYPT_NOTIFICATION_EMAIL
-  value: {{ $.Values.letsEncrypt.email }}
+  value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}
 
 - name: LETS_ENCRYPT_ACCOUNT_KEY
-  value: {{ $.Values.letsEncrypt.accountKey }}
+  {{- $leExistingSecret := include "oneuptime.letsEncrypt.existingSecretName" $ }}
+  {{- if $leExistingSecret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $leExistingSecret }}
+      key: {{ include "oneuptime.letsEncrypt.accountKeyKey" $ }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.accountKey }}
+  {{- end }}
 
 - name: ENCRYPTION_SECRET
   {{- if $.Values.encryptionSecret }}
-  value: {{ $.Values.encryptionSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.encryptionSecret }}
   {{- else }}
   {{- if ((($.Values.externalSecrets).encryptionSecret).existingSecret).name }}
   valueFrom:
@@ -1034,11 +3085,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- $chAltinity := $.Values.clickhouseOperator.altinity }}
 - name: CLICKHOUSE_USER
   {{- if $chAltinity.enabled }}
-  value: {{ $chAltinity.auth.username | default "oneuptime" }}
+  value: {{ include "oneuptime.envValue" ($chAltinity.auth.username | default "oneuptime") }}
   {{- else if $.Values.clickhouse.enabled }}
-  value: {{ $.Values.clickhouse.auth.username }}
+  value: {{ include "oneuptime.envValue" $.Values.clickhouse.auth.username }}
   {{- else }}
-  value: {{ $.Values.externalClickhouse.username }}
+  value: {{ include "oneuptime.envValue" $.Values.externalClickhouse.username }}
   {{- end }}
 
 - name: CLICKHOUSE_IS_HOST_HTTPS
@@ -1083,7 +3134,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- else if $.Values.clickhouse.enabled }}
   value: {{ $.Release.Name }}-clickhouse.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
   {{- else }}
-  value: {{ $.Values.externalClickhouse.host }}
+  value: {{ include "oneuptime.envValue" $.Values.externalClickhouse.host }}
   {{- end }}
 - name: CLICKHOUSE_PORT
   {{- if $chAltinity.enabled }}
@@ -1099,7 +3150,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- else if $.Values.clickhouse.enabled }}
   value: {{ printf "oneuptime" | squote}}
   {{- else }}
-  value: {{ $.Values.externalClickhouse.database }}
+  value: {{ include "oneuptime.envValue" $.Values.externalClickhouse.database }}
   {{- end }}
 # Cluster name. OneUptime's analytics schema ALWAYS runs as a sharded +
 # replicated cluster (Distributed over local ReplicatedMergeTree, ON CLUSTER).
@@ -1124,6 +3175,50 @@ values are set. Secrets can come from an existing Kubernetes secret.
 # each model's own key — cityHash64(traceId) for spans, the series for metrics).
 - name: CLICKHOUSE_SHARDING_KEY
   value: {{ . | squote }}
+{{- end }}
+{{- end }}
+{{- $chReadHost := "" }}
+{{- $chReadPort := "" }}
+{{- $chReadUsername := "" }}
+{{- $chReadPassword := "" }}
+{{- $chReadExistingSecret := dict }}
+{{- if $chAltinity.enabled }}
+{{- $altRead := $chAltinity.readReplica | default dict }}
+{{- if $altRead.host }}
+{{- $chReadHost = $altRead.host }}
+{{- $chReadPort = $altRead.port | default "8123" }}
+{{- end }}
+{{- else if not $.Values.clickhouse.enabled }}
+{{- $extChRead := ($.Values.externalClickhouse).readReplica | default dict }}
+{{- if $extChRead.host }}
+{{- $chReadHost = $extChRead.host }}
+{{- $chReadPort = $extChRead.port | default $.Values.externalClickhouse.port | default "8123" }}
+{{- $chReadUsername = $extChRead.username | default "" }}
+{{- $chReadPassword = $extChRead.password | default "" }}
+{{- $chReadExistingSecret = $extChRead.existingSecret | default dict }}
+{{- end }}
+{{- end }}
+{{- if $chReadHost }}
+- name: CLICKHOUSE_READ_HOST
+  value: {{ include "oneuptime.envValue" $chReadHost }}
+- name: CLICKHOUSE_READ_PORT
+  value: {{ $chReadPort | quote }}
+{{- if $chReadUsername }}
+- name: CLICKHOUSE_READ_USERNAME
+  value: {{ include "oneuptime.envValue" $chReadUsername }}
+{{- end }}
+{{- if $chReadExistingSecret.name }}
+- name: CLICKHOUSE_READ_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $chReadExistingSecret.name | quote }}
+      key: {{ ($chReadExistingSecret.passwordKey | default "password") | quote }}
+{{- else if $chReadPassword }}
+- name: CLICKHOUSE_READ_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ printf "%s-%s" $.Release.Name "external-clickhouse" }}
+      key: read-password
 {{- end }}
 {{- end }}
 
@@ -1185,7 +3280,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 {{- range $name := (list "VALKEY" "REDIS") }}
 - name: {{ $name }}_HOST
-  value: {{ $valkeyHost | quote }}
+  value: {{ include "oneuptime.envValue" $valkeyHost }}
 - name: {{ $name }}_PORT
   value: {{ $valkeyPort | quote }}
 - name: {{ $name }}_PASSWORD
@@ -1218,7 +3313,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: {{ $name }}_DB
   value: {{ $valkeyDb | quote }}
 - name: {{ $name }}_USERNAME
-  value: {{ $valkeyUsername | quote }}
+  value: {{ include "oneuptime.envValue" $valkeyUsername }}
 
 ## CACHE TLS BLOCK -- only an external cache can carry certificates.
 {{- if not $valkey.enabled }}
@@ -1248,24 +3343,63 @@ values are set. Secrets can come from an existing Kubernetes secret.
         key: tls-key
 {{- end }}
 {{- end }}
+{{- $sentinel := $externalValkey.sentinel | default dict }}
+{{- if $sentinel.enabled }}
+{{- $sentinelNodes := $sentinel.nodes }}
+{{- $sentinelList := "" }}
+{{- if kindIs "slice" $sentinelNodes }}
+{{- $sentinelList = join "," $sentinelNodes }}
+{{- else }}
+{{- $sentinelList = trim (toString (default "" $sentinelNodes)) }}
+{{- end }}
+{{- $sentinelMaster := trim (toString (default "" $sentinel.masterName)) }}
+{{- if not $sentinelList }}
+{{- fail "externalValkey.sentinel.enabled is true, but externalValkey.sentinel.nodes is empty. Set externalValkey.sentinel.nodes to your Sentinel endpoints (e.g. [\"sentinel-0:26379\", \"sentinel-1:26379\", \"sentinel-2:26379\"])." }}
+{{- end }}
+{{- if not $sentinelMaster }}
+{{- fail "externalValkey.sentinel.enabled is true, but externalValkey.sentinel.masterName is empty. Set externalValkey.sentinel.masterName to the Sentinel primary group name (e.g. \"mymaster\")." }}
+{{- end }}
+- name: {{ $name }}_SENTINELS
+  value: {{ include "oneuptime.envValue" $sentinelList }}
+- name: {{ $name }}_SENTINEL_NAME
+  value: {{ include "oneuptime.envValue" $sentinelMaster }}
+{{- if (($sentinel.existingSecret).name) }}
+- name: {{ $name }}_SENTINEL_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $sentinel.existingSecret.name | quote }}
+      key: {{ ($sentinel.existingSecret.passwordKey | default "sentinel-password") | quote }}
+{{- else if $sentinel.password }}
+- name: {{ $name }}_SENTINEL_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ printf "%s-%s" $.Release.Name "external-valkey" }}
+      key: sentinel-password
+{{- end }}
+{{- if and ($externalValkey.tls).enabled ($externalValkey.tls).sentinelMode }}
+- name: {{ $name }}_TLS_SENTINEL_MODE
+  value: "true"
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 
 # Postgres configuration
 {{- $cnpg := $.Values.postgresOperator.cnpg }}
+{{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
 
 - name: DATABASE_HOST
-  {{- if and $.Values.pgbouncer.enabled (not $.DirectPostgres) }}
+  {{- if and $pgbouncerEnabled (not $.DirectPostgres) }}
   value: {{ $.Release.Name }}-pgbouncer.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
   {{- else if $cnpg.enabled }}
   value: {{ $.Release.Name }}-postgresql-cnpg-rw.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
   {{- else if $.Values.postgresql.enabled }}
   value: {{ $.Release.Name }}-postgresql.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
   {{- else }}
-  value: {{ $.Values.externalPostgres.host }}
+  value: {{ include "oneuptime.envValue" $.Values.externalPostgres.host }}
   {{- end }}
 - name: DATABASE_PORT
-  {{- if and $.Values.pgbouncer.enabled (not $.DirectPostgres) }}
+  {{- if and $pgbouncerEnabled (not $.DirectPostgres) }}
   value: {{ $.Values.pgbouncer.service.port | quote }}
   {{- else if $cnpg.enabled }}
   value: '5432'
@@ -1274,11 +3408,34 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- else }}
   value: {{ $.Values.externalPostgres.port | quote }}
   {{- end }}
+{{- if not $.DirectPostgres }}
+{{- if $cnpg.enabled }}
+{{- $cnpgReadReplica := $cnpg.readReplica | default dict }}
+{{- $cnpgReadEnabled := gt (int ($cnpg.instances | default 1)) 1 }}
+{{- if kindIs "bool" $cnpgReadReplica.enabled }}
+{{- $cnpgReadEnabled = $cnpgReadReplica.enabled }}
+{{- end }}
+{{- if $cnpgReadEnabled }}
+- name: DATABASE_READ_REPLICA_HOST
+  value: {{ $.Release.Name }}-postgresql-cnpg-ro.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
+- name: DATABASE_READ_REPLICA_PORT
+  value: '5432'
+{{- end }}
+{{- else if not $.Values.postgresql.enabled }}
+{{- $extPgRead := ($.Values.externalPostgres).readReplica | default dict }}
+{{- if $extPgRead.host }}
+- name: DATABASE_READ_REPLICA_HOST
+  value: {{ include "oneuptime.envValue" $extPgRead.host }}
+- name: DATABASE_READ_REPLICA_PORT
+  value: {{ ($extPgRead.port | default $.Values.externalPostgres.port | default "5432") | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
 - name: DATABASE_USERNAME
   {{- if or $cnpg.enabled $.Values.postgresql.enabled }}
   value: postgres
   {{- else }}
-  value: {{ $.Values.externalPostgres.username }}
+  value: {{ include "oneuptime.envValue" $.Values.externalPostgres.username }}
   {{- end }}
 - name: DATABASE_PASSWORD
   {{- if $cnpg.enabled }}
@@ -1287,10 +3444,16 @@ values are set. Secrets can come from an existing Kubernetes secret.
         name: {{ printf "%s-postgresql-cnpg-superuser" $.Release.Name }}
         key: password
   {{- else if $.Values.postgresql.enabled }}
+  {{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" $ }}
   valueFrom:
     secretKeyRef:
+        {{- if $pgExistingSecret }}
+        name: {{ $pgExistingSecret }}
+        key: {{ include "oneuptime.postgresql.existingSecretPasswordKey" $ }}
+        {{- else }}
         name: {{ printf "%s-%s" $.Release.Name "postgresql"  }}
         key: postgres-password
+        {{- end }}
   {{- else }}
   {{- if $.Values.externalPostgres.password }}
   valueFrom:
@@ -1307,11 +3470,11 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 - name: DATABASE_NAME
   {{- if $cnpg.enabled }}
-  value: {{ $cnpg.database | default "oneuptimedb" }}
+  value: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}
   {{- else if $.Values.postgresql.enabled }}
-  value: {{ $.Values.postgresql.auth.database }}
+  value: {{ include "oneuptime.envValue" $.Values.postgresql.auth.database }}
   {{- else }}
-  value: {{ $.Values.externalPostgres.database }}
+  value: {{ include "oneuptime.envValue" $.Values.externalPostgres.database }}
   {{- end }}
 {{- if .DatabaseMaxOpenConnections }}
 # Per-pod node-postgres pool ceiling. Resolved per service at the call site
@@ -1346,7 +3509,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 
 ## DATABASE SSL BLOCK
-{{- if or $cnpg.enabled $.Values.postgresql.enabled (and $.Values.pgbouncer.enabled (not $.DirectPostgres)) }}
+{{- if or $cnpg.enabled $.Values.postgresql.enabled (and $pgbouncerEnabled (not $.DirectPostgres)) }}
 # do nothing here. (With pgbouncer in front, the app -> pgbouncer hop is
 # in-cluster plaintext; pgbouncer originates TLS to the backend instead. A
 # DirectPostgres consumer — the migrate Job — falls through to the external
@@ -1384,10 +3547,10 @@ values are set. Secrets can come from an existing Kubernetes secret.
 ## DATABASE SSL ENDS HERE
 
 - name: BILLING_PRIVATE_KEY
-  value: {{ $.Values.billing.privateKey }}
+  value: {{ include "oneuptime.envValue" $.Values.billing.privateKey }}
 
 - name: BILLING_WEBHOOK_SECRET
-  value: {{ $.Values.billing.webhookSecret }}
+  value: {{ include "oneuptime.envValue" $.Values.billing.webhookSecret }}
 
 - name: DISABLE_AUTOMATIC_INCIDENT_CREATION
   value: {{ $.Values.incidents.disableAutomaticCreation | squote }}
@@ -1397,6 +3560,51 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 - name: DISABLE_TELEMETRY_INGESTION
   value: {{ default false $.Values.telemetry.disableIngestion | squote }}
+
+{{- /*
+  When a project's telemetry, or everyone's, is answered 429 for the queue's
+  sake (TelemetryIngestShedding): every pod that takes telemetry decides it,
+  so every pod reads the same block. Read through `dig` so a values file
+  written before these keys existed still renders, and `int64` so a large
+  number is not written in exponent form.
+*/}}
+- name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
+  value: {{ dig "projectQueueLimit" 10000 ($.Values.telemetry | default dict) | int64 | squote }}
+
+- name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
+  value: {{ dig "valkeyMemoryLimitPercent" 85 ($.Values.telemetry | default dict) | int64 | squote }}
+
+{{- /*
+  The products every project offers as the server starts (#6815): a starting
+  value for Admin Dashboard > Settings > Products, which wins once saved.
+*/}}
+- name: SERVER_PRODUCTS
+  value: {{ default "everything" (($.Values.products | default dict).onThisServer) | squote }}
+
+{{- /*
+  Where the server sends its people for help (#10938): each seeds Admin
+  Dashboard > Settings > Help and Support while nothing is saved there yet,
+  checked as the page checks it. The page holds the settings from then on,
+  and a restart never overwrites a change made there. Empty leaves a setting
+  on OneUptime's default; true and false read as shown and hidden.
+*/}}
+{{- $helpAndSupport := ($.Values.helpAndSupport | default dict) }}
+- name: HELP_AND_SUPPORT_SUPPORT_EMAIL
+  value: {{ include "oneuptime.envValue" $helpAndSupport.supportEmail }}
+- name: HELP_AND_SUPPORT_CHAT
+  value: {{ include "oneuptime.envValue" $helpAndSupport.chat }}
+- name: HELP_AND_SUPPORT_REQUEST_DEMO
+  value: {{ include "oneuptime.envValue" $helpAndSupport.requestDemo }}
+- name: HELP_AND_SUPPORT_GIVE_FEEDBACK
+  value: {{ include "oneuptime.envValue" $helpAndSupport.giveFeedback }}
+- name: HELP_AND_SUPPORT_HELP_LINK
+  value: {{ include "oneuptime.envValue" $helpAndSupport.helpLink }}
+- name: HELP_AND_SUPPORT_GITHUB
+  value: {{ include "oneuptime.envValue" $helpAndSupport.gitHub }}
+- name: HELP_AND_SUPPORT_MOBILE_APP
+  value: {{ include "oneuptime.envValue" $helpAndSupport.mobileApp }}
+- name: HELP_AND_SUPPORT_INVITE_MESSAGE
+  value: {{ include "oneuptime.envValue" $helpAndSupport.inviteMessage }}
 
 - name: DISABLE_UPDATE_CHECK
   value: {{ default false $.Values.updateCheck.disabled | squote }}
@@ -1409,6 +3617,16 @@ values are set. Secrets can come from an existing Kubernetes secret.
 
 - name: DISABLE_INSTANCE_CHECK_IN
   value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}
+
+{{/*
+  Keep Forgejo, Gitea and Git repositories off global Runners (as OneUptime
+  Cloud does), and the GitLab ones GitLab makes no short-lived token for, for a
+  self-hosted install that serves several tenants whose code must stay apart.
+  Their AI code fixes then need one of the project's own Runners
+  (Types/Runner/GlobalRunnerRepositoryTokens).
+*/}}
+- name: GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY
+  value: {{ ternary "true" "false" (default false (($.Values.globalRunner).codeFixGitHubOnly)) | squote }}
 
 {{/*
   Not `default 1 ...`: Helm's default treats 0 as empty, and 0 is a meaningful
@@ -1493,6 +3711,24 @@ values are set. Secrets can come from an existing Kubernetes secret.
 - name: SOURCE_MAP_RETENTION_DAYS
   value: {{ default 90 $.Values.sourceMaps.retentionDays | int64 | squote }}
 
+{{/*
+  What a grouped Incoming Request monitor keeps waiting to be evaluated, and
+  how many requests one job evaluates (#10652). The endpoint applies the
+  first two as it keeps each request, and the queue's workers the third, so
+  every pod reads the same block. Read through `dig` so a values file written
+  before these keys existed still renders, and `int64` for the reason above.
+  The schema holds each to its bounds; the app refuses a value outside them
+  too, and uses its default.
+*/}}
+- name: INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR
+  value: {{ dig "maxPendingRequestsPerMonitor" 1000 ($.Values.incomingRequests | default dict) | int64 | squote }}
+
+- name: INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR
+  value: {{ dig "maxPendingMegabytesPerMonitor" 16 ($.Values.incomingRequests | default dict) | int64 | squote }}
+
+- name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
+  value: {{ dig "maxRequestsPerJob" 100 ($.Values.incomingRequests | default dict) | int64 | squote }}
+
 - name: WORKFLOW_SCRIPT_TIMEOUT_IN_MS
   value: {{ $.Values.script.workflowScriptTimeoutInMs | squote }}
 
@@ -1562,6 +3798,40 @@ catalogued as a separate "host". Usage:
 - name: K8S_CLUSTER_NAME
   value: {{ .Values.openTelemetryExporter.kubernetesClusterName | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+The pod annotations of a pod that runs OneUptime's code: oneuptime.com/pod-logs:
+"false" while it exports its own logs, as Telemetry.init decides it: the
+exporter's endpoint set and a header to send - openTelemetryExporter.headers, or
+OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_LOGS_HEADERS (or OneUptime's
+own OPENTELEMETRY_EXPORTER_OTLP_HEADERS) in the pod's extraEnv, a Secret's
+included (hasOtlpHeadersFor: nothing is exported without one) - the service's
+disableTelemetryCollection not true, and openTelemetryExporter.skipAgentPodLogs
+not false. The OneUptime Kubernetes agent then leaves the pod's stdout and
+stderr alone: the exporter already sends every line OneUptime logs, with its
+trace and attributes, at its own severity. Renders nothing otherwise, so a pod
+template writes its annotations block only when this is not empty. ExtraEnv is
+the pod's merged extraEnv, as a list or as oneuptime.mergeExtraEnv renders it.
+Usage:
+  include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection "ExtraEnv" $appExtraEnv)
+*/}}
+{{- define "oneuptime.selfTelemetryPodAnnotations" -}}
+{{- $exporter := .Values.openTelemetryExporter | default dict -}}
+{{- $endpoint := trim (toString (default "" $exporter.endpoint)) -}}
+{{- $hasHeaders := ne (trim (toString (default "" $exporter.headers))) "" -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) (has (toString .name) (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_LOGS_HEADERS")) (or .valueFrom (ne (trim (toString (default "" .value))) "")) -}}
+{{- $hasHeaders = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and $endpoint $hasHeaders (ne (toString $exporter.skipAgentPodLogs) "false") (ne (toString .DisableTelemetry) "true") -}}
+oneuptime.com/pod-logs: "false"
+{{- end -}}
 {{- end }}
 
 
@@ -1714,16 +3984,24 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-  {{- if $.ReplicaCount }}
+  {{- $hpaActive := and (not $.DisableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.AutoscalingOverride)) "true") }}
+  {{- if not $hpaActive }}
+  {{- if not (kindIs "invalid" $.ReplicaCount) }}
   replicas: {{ $.ReplicaCount }}
   {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.AutoscalingOverride)) "true")) ($.DisableAutoscaler) }}
   replicas: {{ $.Values.deployment.replicaCount }}
   {{- end }}
-  strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   {{- end }}
+  strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- /* ExportsTelemetry: the service runs OneUptime's code, which calls Telemetry.init. */}}
+      {{- if $.ExportsTelemetry }}
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" (get ($.Env | default dict) "DISABLE_TELEMETRY") "ExtraEnv" $.ExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
         {{- if $.Values.deployment.includeTimestampLabel }}
@@ -1731,6 +4009,7 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.TerminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
       {{- if $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
@@ -1831,16 +4110,24 @@ Usage: {{- if eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values
 {{- $g := .Values.autoscaling | default dict -}}
 {{- $o := .Override | default dict -}}
 {{- $enabled := $g.enabled -}}
+{{- if not $enabled -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- if $cfg.autoscalingEnabled -}}{{- $enabled = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if hasKey $o "enabled" -}}{{- $enabled = $o.enabled -}}{{- end -}}
 {{- if $enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/*
 oneuptime.autoscaler renders a HorizontalPodAutoscaler. Each field falls back to
-the global .Values.autoscaling block, but a per-service Override block (passed as
-.Override, e.g. .Values.nginx.autoscaling) can override any subset of
-enabled / minReplicas / maxReplicas / targetCPUUtilizationPercentage /
-targetMemoryUtilizationPercentage. Keys absent from Override inherit the global.
+the global .Values.autoscaling block (or active `scale:` profile defaults), but
+a per-service Override block (passed as .Override, e.g. .Values.nginx.autoscaling)
+can override any subset of enabled / minReplicas / maxReplicas /
+targetCPUUtilizationPercentage / targetMemoryUtilizationPercentage. Keys absent
+from Override inherit the global/scale defaults.
 
 The block below intentionally preserves the newline immediately before
 "apiVersion" (the last override `{{- end }}` is NOT right-trimmed). Callers place
@@ -1852,17 +4139,20 @@ not set" on upgrade. Mirrors the leading newline that oneuptime.service relies o
 {{- define "oneuptime.autoscaler" }}
 {{- $g := .Values.autoscaling | default dict -}}
 {{- $o := .Override | default dict -}}
-{{- $enabled := $g.enabled -}}
-{{- if hasKey $o "enabled" -}}{{- $enabled = $o.enabled -}}{{- end -}}
+{{- $enabled := eq (include "oneuptime.autoscalingEnabled" (dict "Values" .Values "Override" $o)) "true" -}}
 {{- if and $enabled (not .DisableAutoscaler) }}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- $scaleCfg := dict -}}
+{{- if $scale -}}{{- $scaleCfg = include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}{{- end -}}
 {{- $minReplicas := $g.minReplicas -}}
+{{- if and $scale (eq (int $g.minReplicas) 1) (($scaleCfg.autoscaling).minReplicas) -}}{{- $minReplicas = $scaleCfg.autoscaling.minReplicas -}}{{- end -}}
 {{- if hasKey $o "minReplicas" -}}{{- $minReplicas = $o.minReplicas -}}{{- end -}}
 {{- $maxReplicas := $g.maxReplicas -}}
+{{- if and $scale (eq (int $g.maxReplicas) 100) (($scaleCfg.autoscaling).maxReplicas) -}}{{- $maxReplicas = $scaleCfg.autoscaling.maxReplicas -}}{{- end -}}
 {{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
-{{- $targetCPU := $g.targetCPUUtilizationPercentage -}}
-{{- if hasKey $o "targetCPUUtilizationPercentage" -}}{{- $targetCPU = $o.targetCPUUtilizationPercentage -}}{{- end -}}
-{{- $targetMemory := $g.targetMemoryUtilizationPercentage -}}
-{{- if hasKey $o "targetMemoryUtilizationPercentage" -}}{{- $targetMemory = $o.targetMemoryUtilizationPercentage -}}{{- end }}
+{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
+{{- $targetCPU := $targets.cpu -}}
+{{- $targetMemory := $targets.memory }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -1897,6 +4187,129 @@ spec:
 {{- end }}
 {{- end }}
 
+{{/*
+oneuptime.autoscalerTargets returns, as YAML, the utilization targets of the
+HorizontalPodAutoscaler oneuptime.autoscaler renders: `cpu` and `memory`, each
+a percentage, present only when set and not 0. Each falls back from the
+per-service Override to the global .Values.autoscaling block.
+
+Usage: include "oneuptime.autoscalerTargets" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling) | fromYaml
+*/}}
+{{- define "oneuptime.autoscalerTargets" -}}
+{{- $g := .Values.autoscaling | default dict -}}
+{{- $o := .Override | default dict -}}
+{{- $targetCPU := $g.targetCPUUtilizationPercentage -}}
+{{- if hasKey $o "targetCPUUtilizationPercentage" -}}{{- $targetCPU = $o.targetCPUUtilizationPercentage -}}{{- end -}}
+{{- $targetMemory := $g.targetMemoryUtilizationPercentage -}}
+{{- if hasKey $o "targetMemoryUtilizationPercentage" -}}{{- $targetMemory = $o.targetMemoryUtilizationPercentage -}}{{- end -}}
+{{- if $targetCPU }}
+cpu: {{ $targetCPU }}
+{{- end }}
+{{- if $targetMemory }}
+memory: {{ $targetMemory }}
+{{- end }}
+{{- end -}}
+
+{{/*
+oneuptime.autoscalerUnmeasurable returns, comma-separated, the resources
+("cpu", "memory") the HorizontalPodAutoscaler from oneuptime.autoscaler
+targets for one service while its pods request none of them. An HPA measures
+utilization against the pods' requests: it cannot use a target its pods do
+not request, and then never scales the service down (nor at all, when it can
+use no target). A limit counts, because Kubernetes copies a container's limit
+to its unset request. Empty when the service gets no HPA, or when every
+target can be measured.
+
+The chart cannot see requests a cluster adds by itself (a LimitRange, GKE
+Autopilot), so NOTES.txt only warns about these instead of leaving the HPA
+out, which would end autoscaling that works on such clusters.
+
+Pass the same Values, Override and DisableAutoscaler as the service's
+oneuptime.autoscaler include, and the effective resources of the pod's only
+container as Resources.
+*/}}
+{{- define "oneuptime.autoscalerUnmeasurable" -}}
+{{- $o := .Override | default dict -}}
+{{- if and (eq (include "oneuptime.autoscalingEnabled" (dict "Values" .Values "Override" $o)) "true") (not .DisableAutoscaler) -}}
+{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
+{{- /* An HPA without metrics gets the API server's default: 80% CPU. */ -}}
+{{- if not $targets -}}{{- $targets = dict "cpu" 80 -}}{{- end -}}
+{{- $resources := .Resources | default dict -}}
+{{- $requests := $resources.requests | default dict -}}
+{{- $limits := $resources.limits | default dict -}}
+{{- $missing := list -}}
+{{- range $resource := list "cpu" "memory" -}}
+{{- if and (hasKey $targets $resource) (not (get $requests $resource)) (not (get $limits $resource)) -}}
+{{- $missing = append $missing $resource -}}
+{{- end -}}
+{{- end -}}
+{{- join ", " $missing -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+oneuptime.autoscalerRequestWarnings returns one line per service whose
+HorizontalPodAutoscaler cannot measure its pods
+(oneuptime.autoscalerUnmeasurable), naming the requests to set, for
+NOTES.txt. Each service's conditions mirror where its template includes
+oneuptime.autoscaler, and its resources what its Deployment's container gets;
+tests/hpa-request-warning_test.yaml checks the two agree.
+*/}}
+{{- define "oneuptime.autoscalerRequestWarnings" -}}
+{{- $V := .Values -}}
+{{- $services := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- /* templates/nginx.yaml */ -}}
+{{- if and $V.nginx.enabled (not $V.nginx.disableAutoscaler) -}}
+{{- $services = append $services (dict "Key" "nginx" "Override" $V.nginx.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "nginx" "Configured" $V.nginx.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/app.yaml: KEDA replaces the HPA when it scales the app */ -}}
+{{- if and $V.app.enabled (not $V.app.disableAutoscaler) (not (and $V.keda.enabled (($V.app.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "app" "Override" $V.app.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/home.yaml, with its stock resources */ -}}
+{{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
+{{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
+{{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true") (not $V.worker.disableAutoscaler) (not (and $V.keda.enabled (($V.worker.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/probe.yaml: one Deployment and HPA per enabled probe */ -}}
+{{- range $key, $val := $V.probes -}}
+{{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* templates/ingest.yaml: KEDA replaces the HPA when it scales ingest */ -}}
+{{- if and (eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true") (not $V.ingest.disableAutoscaler) (not (and $V.keda.enabled (($V.ingest.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/telemetry-writer.yaml: explicit opt-in only, and KEDA replaces the HPA */ -}}
+{{- if and (eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true") (($V.telemetryWriter.autoscaling | default dict).enabled) (not (and $V.keda.enabled (($V.telemetryWriter.keda).enabled))) -}}
+{{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
+{{- end -}}
+{{- /* templates/test-server.yaml: its Deployment takes testServer.resources as they are */ -}}
+{{- if $V.testServer.enabled -}}
+{{- $services = append $services (dict "Key" "testServer" "Override" $V.testServer.autoscaling "DisableAutoscaler" $V.testServer.disableAutoscaler "Resources" $V.testServer.resources) -}}
+{{- end -}}
+{{- end -}}
+{{- $lines := list -}}
+{{- range $services -}}
+{{- $missing := include "oneuptime.autoscalerUnmeasurable" (dict "Values" $V "Override" .Override "DisableAutoscaler" .DisableAutoscaler "Resources" .Resources) -}}
+{{- if $missing -}}
+{{- $key := .Key -}}
+{{- $requests := list -}}
+{{- range splitList ", " $missing -}}
+{{- $requests = append $requests (printf "%s.resources.requests.%s" $key .) -}}
+{{- end -}}
+{{- $lines = append $lines (printf "  - %s: set %s" $key (join " and " $requests)) -}}
+{{- end -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+
 
 {{/*
 PodDisruptionBudget template for a stateless deployment.
@@ -1922,6 +4335,13 @@ Usage:
 {{- $g := .Values.podDisruptionBudget | default dict -}}
 {{- $o := .Override | default dict -}}
 {{- $enabled := $g.enabled -}}
+{{- if not $enabled -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- if $cfg.pdbEnabled -}}{{- $enabled = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if hasKey $o "enabled" -}}{{- $enabled = $o.enabled -}}{{- end -}}
 {{- if $enabled -}}
 {{- $minAvailable := $g.minAvailable -}}
@@ -2031,36 +4451,64 @@ spec:
     name: {{ printf "%s-%s" .Release.Name .ServiceName }}
   minReplicaCount: {{ .MetricsConfig.minReplicas }}
   maxReplicaCount: {{ .MetricsConfig.maxReplicas }}
+  {{- /*
+    KEDA reads pollingInterval and cooldownPeriod only to take a tier to and
+    from zero replicas. Above zero the HPA asks KEDA for the metric itself and
+    behavior.scaleDown below paces scaling down, so KEDA ignores both fields,
+    and its admission webhook warns about them on every upgrade. Write them
+    only when the tier can scale to zero. An unset minReplicas leaves
+    minReplicaCount to KEDA's default, which is zero.
+  */}}
+  {{- if eq (int .MetricsConfig.minReplicas) 0 }}
   pollingInterval: {{ .MetricsConfig.pollingInterval }}
   cooldownPeriod: {{ .MetricsConfig.cooldownPeriod }}
+  {{- end }}
   {{- if and .MetricsConfig.fallback (gt (int .MetricsConfig.fallback.replicas) 0) }}
   fallback:
     failureThreshold: {{ .MetricsConfig.fallback.failureThreshold | default 3 }}
     replicas: {{ .MetricsConfig.fallback.replicas }}
   {{- end }}
+  {{- $globalBehavior := ((.Values.keda).behavior) | default dict }}
+  {{- $tierBehavior := (.MetricsConfig.behavior) | default dict }}
+  {{- $gUp := $globalBehavior.scaleUp | default dict }}
+  {{- $tUp := $tierBehavior.scaleUp | default dict }}
+  {{- $upStabilization := 30 }}
+  {{- if not (kindIs "invalid" $gUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $gUp.stabilizationWindowSeconds -}}{{- end }}
+  {{- if not (kindIs "invalid" $tUp.stabilizationWindowSeconds) -}}{{- $upStabilization = int $tUp.stabilizationWindowSeconds -}}{{- end }}
+  {{- $upSelectPolicy := $tUp.selectPolicy | default $gUp.selectPolicy | default "Max" }}
+  {{- $upPolicies := list (dict "type" "Percent" "value" 100 "periodSeconds" 60) (dict "type" "Pods" "value" 4 "periodSeconds" 60) }}
+  {{- if $gUp.policies -}}{{- $upPolicies = $gUp.policies -}}{{- end }}
+  {{- if $tUp.policies -}}{{- $upPolicies = $tUp.policies -}}{{- end }}
+  {{- $gDown := $globalBehavior.scaleDown | default dict }}
+  {{- $tDown := $tierBehavior.scaleDown | default dict }}
+  {{- $downStabilization := 300 }}
+  {{- if not (kindIs "invalid" $gDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $gDown.stabilizationWindowSeconds -}}{{- end }}
+  {{- if not (kindIs "invalid" $tDown.stabilizationWindowSeconds) -}}{{- $downStabilization = int $tDown.stabilizationWindowSeconds -}}{{- end }}
+  {{- $downSelectPolicy := $tDown.selectPolicy | default $gDown.selectPolicy | default "Max" }}
+  {{- $downPolicies := list (dict "type" "Percent" "value" 15 "periodSeconds" 120) }}
+  {{- if $gDown.policies -}}{{- $downPolicies = $gDown.policies -}}{{- end }}
+  {{- if $tDown.policies -}}{{- $downPolicies = $tDown.policies -}}{{- end }}
+  {{- $upPolicyList := list }}
+  {{- range $upPolicies }}
+    {{- $upPolicyList = append $upPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) }}
+  {{- end }}
+  {{- $downPolicyList := list }}
+  {{- range $downPolicies }}
+    {{- $downPolicyList = append $downPolicyList (dict "type" .type "value" (int .value) "periodSeconds" (int .periodSeconds)) }}
+  {{- end }}
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
         scaleUp:
-          stabilizationWindowSeconds: 300
+          stabilizationWindowSeconds: {{ $upStabilization }}
           policies:
-          - type: Percent
-            value: 50
-            periodSeconds: 120
-          - type: Pods
-            value: 2
-            periodSeconds: 120
-          selectPolicy: Min
+            {{- toYaml $upPolicyList | nindent 10 }}
+          selectPolicy: {{ $upSelectPolicy }}
         scaleDown:
-          stabilizationWindowSeconds: 600
+          stabilizationWindowSeconds: {{ $downStabilization }}
           policies:
-          - type: Percent
-            value: 10
-            periodSeconds: 180
-          - type: Pods
-            value: 1
-            periodSeconds: 180
-          selectPolicy: Min
+            {{- toYaml $downPolicyList | nindent 10 }}
+          selectPolicy: {{ $downSelectPolicy }}
   triggers:
     {{- range .MetricsConfig.triggers }}
     - type: metrics-api
@@ -2098,8 +4546,14 @@ metadata:
     meta.helm.sh/release-name: {{ .Release.Name }}
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 spec:
+  {{- /*
+    The cluster key the app compares (its ONEUPTIME_SECRET), from where the app
+    gets it: an inline oneuptimeSecret wins over a Secret of the user's, as in
+    oneuptime.env.oneuptimeSecret, and templates/secrets.yaml stores it in the
+    release Secret exactly as the pods get it (#7337).
+  */}}
   secretTargetRef:
-    {{- if (((.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
+    {{- if and (not .Values.oneuptimeSecret) (((.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
     - parameter: clusterkey
       name: {{ (((.Values.externalSecrets).oneuptimeSecret).existingSecret).name }}
       key: {{ (((.Values.externalSecrets).oneuptimeSecret).existingSecret).passwordKey }}
@@ -2122,7 +4576,7 @@ var — its absence is what makes them insert directly (and they refuse to
 serve inserts when it is set, to prevent forwarding loops).
 */}}
 {{- define "oneuptime.env.telemetryWriterUrl" }}
-{{- if $.Values.telemetryWriter.enabled }}
+{{- if eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $.Values)) "true" }}
 - name: TELEMETRY_WRITER_URL
   value: http://{{ $.Release.Name }}-telemetry-writer.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.telemetryWriter.ports.http }}
 {{- end }}

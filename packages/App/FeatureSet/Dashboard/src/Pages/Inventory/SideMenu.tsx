@@ -8,6 +8,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import SideMenu, {
   SideMenuSectionProps,
 } from "Common/UI/Components/SideMenu/SideMenu";
+import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
 import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import { addDeveloperSideMenuSection } from "../../Components/DeveloperDocs/DeveloperDocsMenuSection";
@@ -64,6 +65,19 @@ const getScopedItemsRoute: ScopedItemsRouteFunction = (
 };
 
 const InventorySideMenu: FunctionComponent = (): ReactElement => {
+  /*
+   * An Esper connection's recommended monitors keep Managed Devices marked:
+   * the connection is one of those listed there, and its row opens them.
+   */
+  const connectionRecommendationsRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[
+      PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS
+    ] as Route,
+  );
+  const isOnConnectionRecommendations: boolean = Navigation.isOnThisPage(
+    connectionRecommendationsRoute,
+  );
+
   const sections: SideMenuSectionProps[] = [
     {
       title: "Inventory",
@@ -86,9 +100,43 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
           },
           icon: IconProp.List,
         },
+        /*
+         * Unified Fleet console (#11670): every connected collector, agent,
+         * custom probe, runner, and cloud/security/data connection in one view.
+         */
         {
           link: {
-            title: "Topology Map",
+            title: "Fleet",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INVENTORY_FLEET] as Route,
+            ),
+          },
+          icon: IconProp.Signal,
+        },
+        /*
+         * The fleet a device management service such as Esper enrolls:
+         * where it is connected, and every device it imports.
+         */
+        {
+          link: {
+            title: "Managed Devices",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INVENTORY_MANAGED_DEVICES] as Route,
+            ),
+          },
+          activeRoute: isOnConnectionRecommendations
+            ? connectionRecommendationsRoute
+            : undefined,
+          icon: IconProp.DevicePhoneMobile,
+        },
+        {
+          /*
+           * Topology, as the products menu and the page's title name it:
+           * this entry said "Topology Map", a second name for the page it
+           * opens (#7474).
+           */
+          link: {
+            title: "Topology",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.TOPOLOGY] as Route,
             ),
@@ -98,11 +146,12 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
         {
           link: {
             title: "Gone Quiet",
+            /*
+             * Discovered items and managed devices alike: only items with
+             * a heartbeat can go quiet (getInventoryLivenessSql).
+             */
             to: getScopedItemsRoute(
-              buildInventoryScopeQueryString({
-                source: EntitySource.Discovered,
-                staleOnly: true,
-              }),
+              buildInventoryScopeQueryString({ staleOnly: true }),
             ),
           },
           icon: IconProp.ExclaimationCircle,

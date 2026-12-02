@@ -35,6 +35,7 @@ import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
 import OwnerRuleAssignment from "../../../Server/Utils/Rules/OwnerRuleAssignment";
+import UserPermissionUtil from "../../../Server/Utils/UserPermission/UserPermission";
 import WorkflowPrincipal from "../../../Server/Utils/Workflow/WorkflowPrincipal";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
@@ -365,9 +366,17 @@ const SWEPT_KINDS: Array<OwningKind> = Array.from(OwnerTableRegistry.entries())
     return { name: name, modelType: modelType, pair: pair };
   });
 
-// A JSON column whose rows are read through a shape of their own.
-const JSON_COLUMN_VALUES: Dictionary<unknown> = {
+/*
+ * A column whose rows are read through a shape of their own: a JSON column
+ * read as its type, and a probe's and an AI agent's version, read as a
+ * Version - 1.0.0, what ProbeService and AIAgentService write when a create
+ * leaves it out. A delete reads every column of an audited record for the
+ * audit log, so these are read back as the app reads them.
+ */
+const SHAPED_COLUMN_VALUES: Dictionary<unknown> = {
   dashboardViewConfig: { _type: "DashboardViewConfig", components: [] },
+  probeVersion: "1.0.0",
+  aiAgentVersion: "1.0.0",
 };
 
 // A kind's own read and delete permissions (Read Monitor, Delete Monitor).
@@ -376,8 +385,14 @@ const OWN_READ_OR_DELETE_PERMISSION: RegExp = /^(Read|Delete)/;
 // A kind's own read permission (Read Monitor).
 const OWN_READ_PERMISSION: RegExp = /^Read/;
 
-// An owner table's own permissions to add, read and remove owners.
-const OWN_OWNER_PERMISSION: RegExp = /^(Create|Read|Delete)/;
+/*
+ * An owner table's own permissions to add, read and remove owners: Create,
+ * Read and Delete <Kind>Owner<User|Team>. A team's owner tables have none of
+ * their own - whoever may edit a team adds and removes its owners (Edit
+ * Team), and whoever may read it reads them (Read Team) - so Edit counts
+ * too, which no other owner table's create, read or delete names.
+ */
+const OWN_OWNER_PERMISSION: RegExp = /^(Create|Read|Delete|Edit)/;
 
 // A kind's own read and edit permissions (Read Monitor, Edit Monitor).
 const OWN_READ_OR_EDIT_PERMISSION: RegExp = /^(Read|Edit)/;
@@ -573,8 +588,8 @@ describePostgres(
           continue;
         }
 
-        if (column.name in JSON_COLUMN_VALUES) {
-          filled[column.name] = JSON_COLUMN_VALUES[column.name];
+        if (column.name in SHAPED_COLUMN_VALUES) {
+          filled[column.name] = SHAPED_COLUMN_VALUES[column.name];
         } else if (column.udt === "uuid") {
           filled[column.name] = ObjectID.generate();
         } else if (
@@ -765,6 +780,8 @@ describePostgres(
           });
         }
       }
+
+      UserPermissionUtil.clearL1Cache();
     };
 
     /*
@@ -818,6 +835,8 @@ describePostgres(
         projectId: projectId,
         customRoleIds: [roleId],
       });
+
+      UserPermissionUtil.clearL1Cache();
 
       // The team holds the role's permissions as its copies, and only them.
       const copies: Array<Dictionary<string>> = await database.query(
@@ -1440,9 +1459,23 @@ describePostgres(
         } as JSONWebTokenData;
       }) as never);
 
-      // Permissions are read from the tables every time: nothing is cached.
+      /*
+       * Permissions are read from the tables every time: nothing is cached,
+       * neither one project's set nor the sets a request across projects
+       * reads at once (AccessTokenService.getUserTenantAccessPermissions).
+       */
       getJestSpyOn(GlobalCache, "getJSONObject").mockResolvedValue(
         null as never,
+      );
+      getJestSpyOn(GlobalCache, "getJSONObjects").mockImplementation(
+        async (
+          _namespace: string,
+          keys: Array<string>,
+        ): Promise<Array<JSONObject | null>> => {
+          return keys.map((): null => {
+            return null;
+          });
+        },
       );
       getJestSpyOn(GlobalCache, "setJSON").mockResolvedValue(
         undefined as never,
@@ -3969,8 +4002,11 @@ describePostgres(
           });
 
           expect(reads.length).toBeGreaterThan(0);
-          // Add, read and remove, for people and for teams.
-          expect(ownerPermissions).toHaveLength(6);
+          /*
+           * Add, read and remove, for people and for teams - or, for a team,
+           * Edit Team and Read Team, which guard both of its owner tables.
+           */
+          expect(ownerPermissions).toHaveLength(kind.name === "Team" ? 2 : 6);
 
           await setGrants([
             ...reads.map((permission: Permission): PermissionRow => {

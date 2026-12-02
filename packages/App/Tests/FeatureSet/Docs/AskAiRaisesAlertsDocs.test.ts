@@ -37,9 +37,11 @@ import { describe, expect, test } from "@jest/globals";
  *     every time memory goes over 75% is a Host monitor, built from its
  *     memory template - one that exists, with a threshold the page says
  *     is a starting point;
- *   - that Ask AI cannot create monitors, and asked for one, says so,
+ *   - that Ask AI sets up website and API monitors (#6829) and a service's
+ *     recommended monitors (#7243), and asked for another kind, says so,
  *     checks the value now and offers an alert - what the prompt tells it,
- *     and true of the toolbox, which writes no monitor.
+ *     and true of the toolbox, whose monitor writers are
+ *     set_up_website_monitoring and set_up_service_monitor.
  *
  * Every language says it on the English paragraph's line, linking the Host
  * monitor's templates under that language's own heading.
@@ -89,9 +91,27 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
   test("the paragraph follows the actions Ask AI can take, before the section on whose actions they are", () => {
     expect(PARAGRAPH_LINE).toBeGreaterThan(-1);
     expect(ENGLISH_LINES[PARAGRAPH_LINE - 1]).toBe("");
-    expect(ENGLISH_LINES[PARAGRAPH_LINE - 2]).toMatch(
-      /^- Propose a code change:/,
-    );
+    /*
+     * Right after the list of actions, whose last ones are Propose a code
+     * change and the note on who reads a pull request opened from a private
+     * incident or alert (#9249).
+     */
+    const listAbove: Array<string> = [];
+
+    for (
+      let line: number = PARAGRAPH_LINE - 2;
+      line >= 0 && ENGLISH_LINES[line]!.startsWith("- ");
+      line--
+    ) {
+      listAbove.push(ENGLISH_LINES[line]!);
+    }
+
+    expect(listAbove.length).toBeGreaterThan(0);
+    expect(
+      listAbove.some((item: string): boolean => {
+        return item.startsWith("- Propose a code change:");
+      }),
+    ).toBe(true);
     expect(ENGLISH_LINES[PARAGRAPH_LINE + 1]).toBe("");
     expect(ENGLISH_LINES[PARAGRAPH_LINE + 2]).toBe(
       "## Actions are made as you",
@@ -128,28 +148,80 @@ describe("the Ask AI page says which to ask for, and what an alert rule is", () 
     );
   });
 
-  test("Ask AI cannot create monitors: no tool of its toolbox writes one", () => {
+  /*
+   * Issue #6829: Ask AI sets up website and API monitors, as the website
+   * guided setup does, and (#7243) a service's recommended monitors, as the
+   * telemetry guided setup does, and no other kind - so a memory threshold
+   * is still a monitor a person creates, as the page and the prompt both
+   * say.
+   */
+  test("Ask AI sets up website and API monitors, SSL/port/ping/metric/log monitors, and a service's recommended ones", () => {
     const monitorWriters: Array<string> = AIToolbox.getTools()
       .filter((tool: ObservabilityTool): boolean => {
-        return Boolean(tool.isMutation) && tool.name.includes("monitor");
+        return (
+          Boolean(tool.isMutation) &&
+          tool.name.includes("monitor") &&
+          // It puts monitors on a status page, and creates none.
+          tool.name !== "add_monitors_to_status_page"
+        );
       })
       .map((tool: ObservabilityTool): string => {
         return tool.name;
       });
 
-    expect(PARAGRAPH).toContain("Ask AI cannot create monitors.");
-    expect(monitorWriters).toEqual([]);
+    expect(PARAGRAPH).toContain(
+      "Ask AI sets up website and API monitors, SSL certificate, TCP port, ping, metric, and log monitors, and a service's recommended monitors (see [Set things up](#set-things-up)).",
+    );
+    expect(monitorWriters).toEqual([
+      "set_up_website_monitoring",
+      "set_up_monitor",
+      "set_up_service_monitor",
+    ]);
+    expect(
+      AIToolbox.getToolByName("set_up_website_monitoring")?.inputSchema,
+    ).toEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          address: expect.anything(),
+          isApi: expect.anything(),
+        }),
+      }),
+    );
+    expect(AIToolbox.getToolByName("set_up_monitor")?.inputSchema).toEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          kind: expect.objectContaining({
+            enum: ["ssl", "port", "ping", "metric", "log"],
+          }),
+        }),
+      }),
+    );
+    // Only the monitors a service's Recommendations recommend: no threshold of its own.
+    expect(
+      AIToolbox.getToolByName("set_up_service_monitor")?.inputSchema,
+    ).toEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          monitor: expect.objectContaining({
+            enum: ["errors", "slow_requests", "exceptions", "error_logs"],
+          }),
+        }),
+      }),
+    );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      "asks for a monitor, and no tool here creates one",
+      "The monitors a tool here sets up watch a website or API address (set_up_website_monitoring), an SSL certificate, TCP port, ping target, metric threshold, or log filter (set_up_monitor), and a service that sends telemetry, with the monitors its Recommendations recommend",
+    );
+    expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
+      "For any other specialized monitor type (such as Synthetic, Host, Kubernetes, or DNS) no tool here creates one",
     );
   });
 
-  test("asked for one, it says so, checks the value now and offers an alert: what the prompt tells it to do", () => {
+  test("asked for another kind, it says so, checks the value now and offers an alert: what the prompt tells it to do", () => {
     expect(PARAGRAPH).toContain(
-      "Asked for one, it says so, checks the value now, and offers to raise an alert if it is already over.",
+      "Asked for another kind, it says so, checks the value now, and offers to raise an alert if it is already over.",
     );
     expect(INCIDENTS_ALERTS_AND_MONITORS_SECTION).toContain(
-      "say so plainly, read the condition now with the metric tools, and if it holds now, offer to raise an alert about it",
+      "say so plainly, read the condition now with the relevant telemetry tools, and if it holds now, offer to raise an alert about it",
     );
   });
 

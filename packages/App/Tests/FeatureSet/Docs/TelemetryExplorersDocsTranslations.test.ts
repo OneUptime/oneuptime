@@ -61,7 +61,7 @@ import { anchorInLanguage } from "./NetworkDocsLabels";
 import { describe, expect, it } from "@jest/globals";
 
 /*
- * Docs overhaul task 37: the Service Catalog and the Logs, Traces, Metrics
+ * Docs overhaul task 37: the Services page and the Logs, Traces, Metrics
  * and Exceptions explorers in every docs language.
  * TelemetryExplorersDocsFacts holds the English pages to the product; this
  * suite holds each translation to its English page:
@@ -116,6 +116,35 @@ const WIDEST_DIAGRAM_LINE: Record<string, ReadonlyArray<number>> = {
   [METRICS_EXPLORER]: [26],
   [EXCEPTIONS]: [26],
 };
+
+/*
+ * The key a bold label on a page is drawn from, where the page's word is
+ * also another key's. An explorer's Insights tab is "Insights (explorer
+ * analytics)", which English reads as "Insights": the bare "Insights" is
+ * OneUptime AI's findings, which Spanish names "Hallazgos" beside the tab's
+ * "Análisis" and Italian "Insight" beside "Analisi" (#8629).
+ */
+const EXPLORER_INSIGHTS_TAB: string = "Insights (explorer analytics)";
+
+const LABEL_KEYS_ON_PAGE: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  [LOGS_EXPLORER]: { Insights: EXPLORER_INSIGHTS_TAB },
+  [TRACES_EXPLORER]: { Insights: EXPLORER_INSIGHTS_TAB },
+  [METRICS_EXPLORER]: { Insights: EXPLORER_INSIGHTS_TAB },
+  [EXCEPTIONS]: { Insights: EXPLORER_INSIGHTS_TAB },
+};
+
+// A bold label of `page` as `language`'s Dashboard draws it there.
+function drawnOnPage(language: string, page: string, label: string): string {
+  const key: string | undefined = LABEL_KEYS_ON_PAGE[page]?.[label];
+
+  if (!key || language === "en") {
+    return drawnActionLabel(language, label);
+  }
+
+  return drawnActionLabel(language, key);
+}
 
 /*
  * The names, longest first: "OneUptime Cloud" goes before "OneUptime" takes
@@ -195,7 +224,7 @@ function englishBoldDrawings(
 ): Array<[string, string]> {
   return [
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      return [`**${label}**`, `**${drawnOnPage(language, page, label)}**`];
     }),
     ...dashboardPaths(page).map((segments: Array<string>): [string, string] => {
       return [drawnPath("en", segments), drawnPath(language, segments)];
@@ -474,7 +503,7 @@ function labelsMissingFromTheirLines(
         continue;
       }
 
-      const drawn: string = drawnActionLabel(language, span);
+      const drawn: string = drawnOnPage(language, page, span);
 
       expected.set(drawn, (expected.get(drawn) || 0) + boldCount(line, span));
     }
@@ -738,6 +767,17 @@ describe("the English pages", () => {
   });
 });
 
+/*
+ * Titles a language spells as English does: French "Exceptions" and
+ * "Services", Dutch "Services". The pages are named after their products
+ * (#6817), and each of these is that language's own word for the product,
+ * as its products menu draws it - not an English word left untranslated.
+ */
+const SPELLED_AS_IN_ENGLISH: Readonly<Record<string, ReadonlyArray<string>>> = {
+  fr: ["Exceptions", "Services"],
+  nl: ["Services"],
+};
+
 describe.each(LANGUAGES)("%s", (language: string) => {
   describe.each(TELEMETRY_EXPLORERS_PAGES)(
     "$page",
@@ -752,7 +792,13 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
         expect(translated).not.toEqual(english);
         expect(typeof title).toBe("string");
-        expect(title).not.toBe(entry.navTitle);
+
+        if ((SPELLED_AS_IN_ENGLISH[language] || []).includes(entry.navTitle)) {
+          expect(drawnPathSegment(language, [entry.navTitle], 0)).toBe(title);
+        } else {
+          expect(title).not.toBe(entry.navTitle);
+        }
+
         expect(translated.split("\n")[0]).toBe(`# ${title}`);
       });
 

@@ -1,6 +1,8 @@
 # Dashboard translations
 
-The Dashboard is translated into 16 languages: `de fr es it pt nl da no sv ru ja ko zh-CN zh-TW hi fa`.
+The Dashboard is translated into 17 languages: `de fr es it pt nl da no sv ru ja ko zh-CN zh-TW hi fa ar`.
+Arabic (`ar`) is the newest. Its glossary and its choices for plurals,
+digits, punctuation and direction are in [ARABIC.md](./ARABIC.md).
 This file explains how a string gets from the source code to the screen in the
 reader's language, how to route new strings through translation, how to fill in
 a language, and the rules the guard test enforces.
@@ -33,11 +35,32 @@ a language, and the rules the guard test enforces.
   `"Мониторов: {{count}}"`. Japanese, Korean and Chinese have no "one" form, so
   their `_one` key is never shown and may stay English. Locale files hold
   exactly `en.json`'s keys. Never add `_few`, `_many` or other suffixes.
+  A `_one` form that reads exactly as English's is English left in the file,
+  and reads as English: French at 0 would say "0 monitors". When your
+  language words its one form as English does on purpose (French
+  `"{{count}} signal"` beside `"{{count}} signaux"`), put the English text on
+  the locale's same-as-English list (`i18n/Progress/<code>.json`). The build
+  then ships the form with a mark that tells the lookup it is your
+  language's own, and French says "0 signal". The Admin Dashboard keeps
+  lists of its own for its locale files, in the same place
+  (`AdminDashboard/i18n/Progress/<code>.json`), and its build marks those
+  forms too: Portuguese says "0 monitor" there.
 - **Model names in sentences.** A model's `singularName`/`pluralName` goes into
   a sentence as `translatableTerm(name, { inSentence: true })`. It is translated
   along with the sentence and cased for mid-sentence use in the reader's
   language: "No incidents yet." in English, "Noch keine Vorfälle." in German,
   whose nouns keep their capital. Acronyms and brand names keep their casing.
+  In a language whose script has no letter case (Japanese, Chinese, Korean,
+  Hindi, Persian, Arabic), a term in the middle of a sentence reads exactly
+  as your file writes it, Latin words included: write "Kubernetes Pod" or
+  "pod" as the sentence should read it, because nothing lowers it for you.
+  Where the reader's sentence starts with it, it takes a capital there
+  ("Overvågning kan ikke indlæses."), so a locale words such a key for the
+  middle of a sentence: "le collecteur OneUptime", never "Le collecteur".
+  A full stop ends a sentence, except an abbreviation's ("z.B.") and that of
+  a word shortened before a value ("pr. {{signal}}", "kl. {{time}}"). A
+  locale that shortens another word before a value adds it to
+  `SHORTENED_BEFORE_A_VALUE` in `Common/Types/Translator.ts`.
 - **Values built from translated pieces.** Clauses joined into one sentence,
   or names joined with "or", go into a sentence as
   `composedValue((translator) => ...)`, built with the `translator` they are
@@ -47,6 +70,13 @@ a language, and the rules the guard test enforces.
   are keys of their own (`"{{first}}, {{second}} or {{third}}"`). A list with
   no "and" or "or", such as what a hint leaves out, goes through `formatList`,
   which writes each language's own separator ("a, b", "a、b").
+- **Values joined with marks.** A template with no words of its own that joins
+  its values with marks (`"{{label}}, {{maintenance}}"`, `"{{label}}:
+  {{value}}"`) is a key too, once a translation call asks for it: word its
+  marks as your language writes them, "{{label}}، {{maintenance}}" in Arabic
+  and Persian, "{{label}}，{{maintenance}}" and "{{label}}：{{value}}" in
+  Chinese, "{{label}} : {{value}}" in French. A template that is only values
+  and spaces (`"{{first}} {{second}}"`) is none.
 - **Numbers** in a plural `{{count}}` are written the reader's way (`1.234` in
   German). Pass your own `count` value to override.
 - **Dates, times and durations** are written in the reader's language too:
@@ -76,6 +106,20 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   sentence's subject takes ("3 Tage"). Word a translation so the duration
   stands where that case is right: German "{{headline}} · {{duration}}",
   never "seit {{duration}}", which needs "3 Tagen".
+- **A moment in a sentence.** A security case's sentence names a moment
+  with no preposition ("Blocked {{until}}"), and the moment brings its own
+  words, from keys of its own (`Common/Utils/MomentPhrases.ts`): "at
+  {{clock}}" today, "on {{day}} at {{clock}}" on another day, and the same
+  for since and until. Each is a plural counted by the hour its clock
+  starts with, so its `_one` form is the one o'clock form: Spanish "a la
+  {{clock}}" beside "a las {{clock}}", Portuguese "à {{clock}}" (and at
+  0:25, "à zero hora"), Italian "all'{{clock}}". "on {{vowelDay}} at
+  {{clock}}" is read for a day your language reads with a vowel first,
+  where its article changes: Italian "l'{{vowelDay}} alle {{clock}}" for
+  the 8th and the 11th (`DAYS_READ_WITH_A_VOWEL`). A language whose words
+  never change words each form as its general one, `{{vowelDay}}` for
+  `{{day}}`. Every form of a phrase ends alike after `{{clock}}`
+  (`StepCheckMomentsReadRight`).
 - **What ships.** The files here keep every key, so the tooling can track
   what is left to translate. The bundle carries only what a reader can tell
   apart (`Common/UI/esbuild-locales.js`, wired in the Dashboard's
@@ -88,12 +132,18 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   same-as-English strings: i18next falls back to English, which the entry
   chunk always holds. A language with a "one" form also ships every `_one`
   form, translated or still English, since `en.json` no longer carries them;
-  Japanese, Korean and Chinese never read one. So `en.json` adds about 10 KB
+  Japanese, Korean and Chinese never read one. A `_one` form that reads as
+  English's and whose English is on the language's same-as-English lists
+  ships with its mark: one more entry, its key plus `_sameAsEnglish`, holding
+  the same text (`SAME_AS_ENGLISH_MARK` in `Common/Types/Translator.ts`). The
+  page never reads the lists themselves. So `en.json` adds about 10 KB
   to the entry chunk instead of 1.8 MB, however many plurals there are, and a
   locale's chunk holds its translations and the `_one` forms it reads. Read
   strings through the lookups above only, and a `_one` key only as the plural
   it belongs to. `i18n.exists()` or `getResourceBundle()` would see the
-  shipped copy, not these files.
+  shipped copy, not these files. The Admin Dashboard ships its locale files
+  the same way (its `esbuild.config.js`, `Utils/I18nLocaleLoader.ts`): English
+  in the entry chunk, the reader's language fetched when it is needed.
 
 Everything above lives in `Common/UI/Utils/TranslateTemplate.ts`, which has a
 `Translator` with `translateText`, `translateTemplate`, `translatePlural`,
@@ -222,6 +272,16 @@ it takes the sentence's language. A duration that goes into a sentence is
 written with `formatDurationCompactInLanguage(seconds, translator.language)`
 ("12 Min." in German), which an English sentence turns back into "12m".
 
+The words of a new monitor's default criteria
+(`Common/Types/Monitor/MonitorCriteriaInstance.ts`) and the name a guided
+setup's status page starts with (`Common/Utils/GuidedSetup/StatusPageRecords.ts`)
+are written by the server too, when Ask AI sets a monitor up or publishes a
+status page for a person, and must read as the Dashboard reads them: the server's locale set keeps a copy of their wording
+in every language (`Common/Server/Locales`, its README's "Sentences the
+Dashboard words"). After adding, changing or translating one of them here,
+run `npm run i18n:server-sync` from the repository's root as well, or
+Common's `ServerLocales` test fails.
+
 ### What to leave alone
 
 - Data the user typed: names, descriptions, label values.
@@ -302,8 +362,177 @@ Translation guidelines:
 - Keep what `en.json` ends with: a sentence's full stop, a question mark, a
   colon, `…`.
 - Plural keys: translate the general key so it reads right for any count, and
-  translate `<key>_one` for your "one" form. In ja/ko/zh-CN/zh-TW, `_one` is
-  never shown, so translate it the same as the general form or leave it.
+  translate `<key>_one` for your "one" form. Check it at every count your
+  language reads it at (`Intl.PluralRules`): 0 and 1 in French, Portuguese,
+  Hindi and Persian, 1, 21, 31 and 101 in Russian. If it reads exactly as
+  English's on purpose, list its English as same-as-English (see Plurals
+  above). In ja/ko/zh-CN/zh-TW, `_one` is never shown, so translate it the
+  same as the general form or leave it.
+- A state on its own ("Active", "Inactive", "Drained") is worded once for
+  every page that draws it, and a page draws several states of one thing
+  together, row after row. Word it as your locale words the others: Russian
+  in the neuter ("Активно", "Неактивно", "Выведено из работы"), Arabic in the
+  masculine (نشط, مُفرَّغ). A state of another gender beside them reads as a
+  word about something else: Russian's list said "Активно" over "Неактивен"
+  (#8588). `Common/Tests/App/StatesDrawnTogetherAgree` holds the sets.
+  Where a shared word cannot agree with every page that draws it, a page
+  words its state with a key of its own (`Common/Types/MeaningKeys`), which
+  English reads as the bare word: a threat indicator's "Expired (threat
+  indicator)" is Russian "Истекло" while a token's Expired stays "Истёк"
+  (#8659). Word such a key as your bare word unless that disagrees there.
+- Give each of OneUptime's things a word no other thing has in your language:
+  Arabic had called both the collector and a Ceph pool المجمّع (#8581).
+
+### Spaces in Chinese and Japanese (zh-CN, zh-TW, ja)
+
+Chinese and Japanese put no space between their own words. These three files
+put one between their words and:
+
+- Latin text: `Docker 主机`, `Docker AI エージェント`;
+- a number: `最近 5 分钟`, `1 分以内`;
+- a `{{placeholder}}`, on each side: `请设置 {{agentName}}，只需几分钟。`,
+  `{{agentName}} 已不再上报数据`, `{{agentName}} は報告を停止しています`.
+
+Write that space even where the value you expect starts or ends in your own
+script. Some values are OneUptime's own words (a `translatableTerm` in the
+code: an agent's name, a kind of resource), and one key can take words of
+either kind: a host's collector is `OpenTelemetry Collector` or
+`OneUptime 收集器`. The Translator (`Common/Types/Translator.ts`) drops the
+space between such a term and a Chinese or Japanese character where the term
+starts or ends in Chinese or Japanese on that side:
+
+- `请设置 {{agentName}}，` reads `请设置设备或网关上的 OpenTelemetry 导出器，`;
+- `{{agentName}} 已不再上报数据` reads `OneUptime 收集器已不再上报数据`;
+- `撤销 {{agentName}} 的密钥` reads `撤销数据库 AI 代理的密钥`.
+
+It keeps the space beside a Latin letter or a digit
+(`OpenTelemetry Collector 已不再上报数据`), and beside a name someone typed, a
+number or a date, which the space sets apart. It never adds one: the key
+`{{agentName}}已不再上报数据` read `OpenTelemetry Collector已不再上报数据`
+(issue #7864). A space beside punctuation (`。`, `：`, `？`) is yours to write
+or leave out.
+
+A value can be a sentence of its own inside yours (a `composedValue` in the
+code): a criteria filter's summary is a comparison, `{{subject}} 大于
+{{value}}`, around `{{measure}} 的平均值`. Write the space beside it too. The
+Translator drops it the same way where the inner sentence's letter on that
+side is OneUptime's words, and keeps it where that letter is a name someone
+typed: `过去 5 分钟内的 /dev/sda 上的 "磁盘使用率（%）" 的平均值大于 90%`
+(issue #8532).
+
+Korean writes a space between its words anyway, so none of this applies to
+`ko`.
+
+### Code in a sentence read from the right (ar, fa)
+
+In Arabic, Persian and any language read from the right that is added later:
+
+- Write code exactly as `en.json` writes it: `.env`, `--help`,
+  `/.well-known/openid-configuration`, `grantConsent()`, `0 9 * * 1-5`. Do not
+  reword it, and put no direction mark (LRM, RLM) beside it.
+- The page draws it as written. Every frontend's i18next runs a translated
+  sentence through `Common/UI/Utils/CodeReadsAsWritten` as it hands it to
+  the page. That sets each piece of code the bidi algorithm would draw wrong
+  (a function's brackets, a path's slash, a flag's dashes, a file's dot, a
+  cron line) apart in a left-to-right isolate (`Common/Types/CodeInSentence`).
+  Copying the sentence leaves the marks out.
+- A help line, an empty state's sentence or an error in the page's language
+  is laid out from the right however much code and however many product
+  names it gives in Latin letters (`Common/UI/Utils/LineDirection`'s
+  `getTranslatedLineDirection`). An English line, such as the server's answer
+  that quotes a name typed in Arabic or Persian, still reads left to right:
+  its small English words (`is`, `the`, `already`) tell it apart, unless they
+  are quoted, in code or inside a Title Case name.
+- The only mark a locale file keeps is an LRM on each side of a lone key's
+  sign in brackets, such as the `}` of "Newer session by this user (})", so
+  the sign is not drawn mirrored.
+- Quote a label, a state or a button as the page draws it: its translation
+  where the page translates it, the English where the page shows English (a
+  vendor's column, a template's name, a permission title).
+
+Two guards in `packages/Common/Tests/App` hold this:
+`CodeInRightToLeftSentences.test.ts` lays every Arabic and Persian sentence
+of the five frontends out with a copy of the bidi algorithm, and
+`QuotedWordsInRightToLeftSentences.test.ts` fails on a quoted Latin phrase
+the Dashboard translates, unless its allowlist says why the page shows it in
+English. `ARABIC.md` has the Arabic details. Texts the server sends
+(`Common/Server/Locales`: emails, chat messages) are not set apart.
+
+### A path in a sentence read from the right (ar, fa)
+
+A browser draws `→` and `←` as they are written: neither turns round in a
+line read from the right, as `>` and `›` do. Written `→`, each arrow of a
+Persian path points back at the step before it. So between two steps:
+
+- `←` beside a step in the language: `تنظیمات پروژه ← پیشرفته ← کلیدهای API`,
+  `Services ← سرویس شما ← Configuration`.
+- `→` between two steps left in Latin letters, which the page draws from the
+  left as English does: `**AWS Console → App Runner → Services ← سرویس شما**`.
+
+An arrow at either end of a text leads a link on or back, as its English
+says: a link that leads on ends with `←` (`All metrics →` is
+`همهٔ متریک‌ها ←`), and one that leads back starts with `→` (`← Back` is
+`→ بازگشت`). A text whose English has no such arrow is not held to one.
+
+`PathArrowsInRightToLeftSentences.test.ts` in `packages/Common/Tests/App`
+lays out every Arabic and Persian text of every app's locale files (the
+frontends', the server's, the API Reference's and the docs') with the same
+copy of the bidi algorithm, and fails on an arrow between two steps that
+points back, and on a link's arrow that does not lead the way its English
+does.
+
+An arrow between two values (`{{start}} → {{end}}`) turns with what fills
+them, so the page sets each value apart (`translateTemplate`'s
+`setsValuesApart`) and the arrow is the sentence's own: `←` in Arabic and
+Persian. `OnCallOverrideArrowsInRightToLeft.test.ts` in
+`packages/Common/Tests/App/Dashboard` holds the on-call calendar's hover
+text to that, whatever names and dates fill it.
+
+### Persian glossary (fa)
+
+Persian words the English alone does not settle. Use them, so a new key
+reads like the rest: `packages/App/Tests/Dashboard/DashboardWordsInPersian.test.ts`
+fails on a key worded otherwise, and the Persian docs name a label in bold
+as `fa.json` draws it.
+
+- **Timeout** is `مهلت`, a time limit: `مهلت درخواست` for Request Timeout.
+  A timeout that happens is `پایان مهلت` ("including timeouts":
+  `از جمله پایان مهلت`), and "before timing out" is
+  `پیش از آنکه مهلت به پایان برسد`. Never `وقفه`, which is a pause.
+- **Cooldown**, a wait before something may run again, is `وقفه`:
+  `وقفه پیش از بررسی دوباره (دقیقه)` for Re-investigation Cooldown
+  (Minutes). It is the only `وقفه` in `fa.json`.
+- **Zone**, a DNS zone or a cloud's, is `زُن`: `زُن DNS` for DNS zone,
+  `زُن دسترس‌پذیری` for Availability zone. Never `ناحیه`, an area of a
+  page, or `منطقه`, a region: a time zone is `منطقه زمانی`, with no `ٔ`,
+  and a settings page's Danger Zone `منطقه خطر`. The Persian docs write a
+  zone `زُن` too, outside code, and a time zone `منطقه زمانی`.
+- **Recordset** is `مجموعه‌رکورد`: `مجموعه‌رکورد DNS` for DNS recordset,
+  in the docs too.
+- **Load balancer** is `متعادل‌کننده بار`, with no `ٔ`, and load balancers
+  `متعادل‌کننده‌های بار`, in the docs too. Never `توزیع‌کننده بار`, a
+  distributor.
+- **Floating IP** is `IP شناور`, and floating IPs `IPهای شناور`.
+- **Pool**, whatever it pools, is `استخر`: a Ceph or an Octavia pool,
+  `استخر ذخیره‌سازی` for a storage pool, `استخر ساب‌نت` for a subnet
+  pool, `استخر آدرس` for an address pool, `استخر اتصال` for a
+  connection pool, `استخر منابع` for a vSphere resource pool, `استخر نخ`
+  for a thread pool, `استخر بافر` for InnoDB's buffer pool. Never `مخزن`,
+  which is a repository, or `پول`, which is money.
+- **Share**, a file share such as Manila's, is `اشتراک فایل`, and shares
+  `اشتراک‌های فایل`. `اشتراک` alone is a subscription, and the Share
+  button is `اشتراک‌گذاری`.
+- **Amphora** stays in Latin letters: it is the name Octavia gives the
+  virtual machine a load balancer runs in, as Arabic and most languages
+  keep it. It is on `i18n/Progress/fa.json`'s same-as-English list for
+  that reason, and so is `amphora`.
+- The Persian docs say these four the same way, outside code. A name a
+  page draws in English stays as written: an alert template's (**Pool
+  Near Full**), a cloud's product name (Application Load Balancer), a
+  console's or an app's menu item (**Share snapshot** in the RDS console,
+  **Share link** in the mobile app), a metric label's name (the pool
+  label, `label مربوط به pool`), a CLI command
+  (`openstack share message list`).
 
 ## What "untranslated" means
 
@@ -340,6 +569,10 @@ fails when any of these breaks:
   refuses to record a higher one without `--force`.
 - The same-as-English lists are sorted, have no repeats, and name only English
   that `en.json` has.
+- A plural's `_one` form is worded wherever its general form is: it differs
+  from the English, reads as the language's general form, has no letters, or
+  is on the language's same-as-English lists. Checked in every language with
+  a "one" form.
 - Every nested key a `t("a.b")` call reads in the Dashboard's code or
   `Common/UI` is in `en.json`. i18next shows a missing nested key as the key
   itself. Give the call its English (`t("a.b", "English")`) and run
@@ -353,11 +586,16 @@ What ships is tested apart from the files.
 with the Dashboard's `esbuild.config.js`. It checks that each language ships
 exactly what the plugin keeps, that only English is in the entry chunk, that
 the `_one` forms ship with the languages that read them and not with English,
-and that `en.json`'s share of the entry stays under 32 KB.
+that the forms a language words as English does ship with their marks, and
+that `en.json`'s share of the entry stays under 32 KB.
 `packages/Common/Tests/App/Dashboard/DashboardRuntimeLocales.test.tsx` checks
-that every string in all seventeen languages reads the same from the shipped
+that every string in all eighteen languages reads the same from the shipped
 copies as from these files, every plural at counts that pick each form, and
-that no source looks a `_one` key up on its own.
+that no source looks a `_one` key up on its own. The Admin Dashboard's are
+held the same way, by the Admin Dashboard block of `EsbuildLocales.test.ts`,
+`Common/Tests/App/AdminDashboard/AdminRuntimeLocales.test.tsx` and
+`AdminLazyLocalesInTheBrowser.test.tsx` (only the reader's language is
+fetched, and a switch fetches the next).
 
 ## Merging and conflicts
 
@@ -371,7 +609,7 @@ every locale file, and git reports a conflict. To resolve it, run extract during
 the merge:
 
 ```sh
-git fetch origin master && git merge origin/master    # conflicts in src/Locales/*.json
+git fetch origin main && git merge origin/main    # conflicts in src/Locales/*.json
 cd packages/App/FeatureSet/Dashboard
 npm run i18n:extract    # reads git's merge stages (or the conflict markers) and merges both sides
 npm run i18n:check
@@ -412,10 +650,27 @@ translated the same locale. Take either side, then run
   (UTC)") read in English in every language (`Common/Utils/CronScheduleText`).
 - The monitor metric charts' own titles, units and descriptions
   (`MonitorMetricTypeUtil.getTitleByMonitorMetricType` and its siblings) are
-  not keys yet; the metric groups' titles and descriptions are. Nor are the
-  database monitor's metric names
-  (`Common/Types/Monitor/DatabaseMetricCatalog`), which its criteria draw as
-  written, so the docs' metric table keeps them in English.
+  not keys yet, except a Database monitor's titles and descriptions, which
+  are its catalog's; the metric groups' titles and descriptions are. Every
+  monitor metric catalog's descriptions are keys that every language words
+  (`Common/Types/Monitor/*MetricCatalog`, #8014), and so are the database
+  catalog's metric names and its groups' headings (#8354), which the
+  criteria's metric dropdown, the summary and the charts look up once, and
+  the translated Database Health pages name as each language draws them.
+  The VMware, Kubernetes, Docker, Docker Swarm, Podman, host and IoT
+  catalogs' metric names are keys too, and so are their pickers' group
+  headings (`get*MetricCategoryLabel`: a category is an identifier, so
+  "ControlPlane" is headed Control Plane and the host's Load is headed Load
+  Average), each looked up once by its picker (#8353); the translated
+  Kubernetes Monitor pages name the metrics as the picker draws them. The
+  storage array, Proxmox, Ceph and OpenStack pickers head their groups the
+  same way (#8653), and the translated Storage Array and Proxmox Monitor
+  pages head their metric tables as the picker heads its groups. A Database
+  monitor's
+  summary names a collection group it could not collect as the form's
+  Metric Groups switch does, says why in the reader's words and keeps the
+  database's own error as written (`Common/Utils/Monitor/DatabaseCollectionIssueReading`,
+  #8609); the translated docs name the groups the same way.
 - "Up", "Down", "Manual", "Not evaluated yet", "Interfaces" and "Security
   Events" are still English in some languages, the monitor overview's
   verdicts among them. The translated docs quote each label as that

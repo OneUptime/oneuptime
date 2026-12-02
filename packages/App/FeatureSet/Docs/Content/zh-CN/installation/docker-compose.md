@@ -11,7 +11,7 @@
 
 ## 工作原理
 
-Docker Compose 把 OneUptime 的每个部分作为容器运行在你的服务器上。所有流量都从 `ingress` 容器进入，再由它路由到 `app`。应用把数据保存在 PostgreSQL、ClickHouse 和 Valkey 中。内置的探针执行监控器的检查，并通过 ingress 回报结果。
+Docker Compose 把 OneUptime 的每个部分作为容器运行在你的服务器上。所有流量都从 `ingress` 容器进入，再由它路由到 `app`。应用把数据保存在 PostgreSQL、ClickHouse 和 Valkey 中。内置的探测器执行监视器的检查，并通过 ingress 回报结果。
 
 ```mermaid title="Docker Compose 部署"
 flowchart TB
@@ -48,10 +48,10 @@ flowchart TB
 | --- | --- | --- |
 | `ingress` | `oneuptime/nginx` | 接收端口 80 和 443 上的所有流量，并路由到应用。当 OneUptime 管理证书时提供 HTTPS。 |
 | `app` | `oneuptime/app` | 仪表板、API、状态页面、遥测数据接收和后台任务进程。 |
-| `probe-1` | `oneuptime/probe` | 执行监控器检查的全局探针。它使用主机网络。 |
+| `probe-1` | `oneuptime/probe` | 执行监视器检查的全局探测器。它使用主机网络。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
-| `postgres` | `postgres:15` | 配置和状态：监控器、事件、用户。保存在 `postgres` 卷中。 |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
+| `postgres` | `postgres:15` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
 | `valkey` | `valkey/valkey:9.1-alpine` | 缓存和队列。它不在磁盘上保存任何数据。 |
 
 > [!NOTE]
@@ -85,7 +85,7 @@ flowchart TB
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | 仪表板、API、遥测数据接收和 Let's Encrypt 验证。 |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | 当 OneUptime 管理证书时为实例提供 HTTPS，并为自定义域名上的状态页面和仪表板提供 HTTPS。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 让 `npm run backup` 和 `restore.sh` 从服务器本机访问 PostgreSQL。它只发布在 `127.0.0.1` 上。 |
-| 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探针自身的服务器。服务器之外不需要访问它。 |
+| 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探测器自身的服务器。服务器之外不需要访问它。 |
 
 另有一个安装过程的 [视频演示](https://youtu.be/j1SWmMW2oL4)。
 
@@ -96,6 +96,19 @@ flowchart TB
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
+
+### 独立快速开始（无需克隆，无需 Node.js）
+
+如果你已经安装了带 Compose v2 插件的 Docker，并希望在不克隆仓库或不在主机上安装 Node.js 的情况下启动 OneUptime，可以直接下载独立的 `compose.quickstart.yml` 文件并启动：
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+首次启动时，`init-secrets` 会在持久化 Docker 卷中生成随机 256 位密钥，重启后会自动复用；ClickHouse 配置也已直接内置在 Compose 文件中。如需自定义 `HOST`、HTTPS、端口或你自己的密钥，只需在 `compose.quickstart.yml` 同级目录放置标准 `.env` 文件，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
+
+### 完整仓库安装
 
 :::steps
 ### 克隆 release 分支
@@ -117,7 +130,7 @@ cp config.example.env config.env
 
 ### 设置主机名
 
-打开 `config.env`，把 `HOST` 设为人们访问 OneUptime 时使用的域名或 IP 地址，不要带 `http://`。只有在自己的电脑上试用 OneUptime 时才保留 `localhost`。
+打开 `config.env`，把 `HOST` 设为人们访问 OneUptime 时使用的域名或 IP 地址，不要带 `http://`。只有在自己的电脑上试用 OneUptime 时才保留 `localhost`。 IPv6 地址要像网址里那样写在方括号中，如有端口，写在方括号之后：`HOST=[2001:db8::1]:8080`。
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -144,6 +157,8 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 打开 `http://` 加上你的 `HOST`（例如 `http://localhost`）并注册。新实例上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。
 
 在你之后，任何能访问该页面的人都可以注册。要阻止这一点，请打开 Admin Dashboard，前往 **设置 > 认证**，然后关闭 **允许注册**。你邀请加入项目的人仍然可以创建账号。
+
+然后在 `/admin/setup` 完成服务器设置，在那里设置并测试邮件、短信和电话：参见[完成服务器设置](/docs/installation/self-hosting-guide#完成服务器设置)。
 :::
 
 ### 生成随机密钥
@@ -155,8 +170,8 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 | `ONEUPTIME_SECRET` | OneUptime 自身服务之间的调用。 |
 | `ENCRYPTION_SECRET` | OneUptime 存储的密钥（如集成令牌和 SMTP 密码），以及它签发的登录令牌。 |
 | `DATABASE_PASSWORD`、`CLICKHOUSE_PASSWORD`、`VALKEY_PASSWORD` | 三个数据存储。 |
-| `REGISTER_PROBE_KEY` | 向你的实例注册探针。 |
-| `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` | Docker Compose 可以运行的全局探针（默认运行 `probe-1`）。 |
+| `REGISTER_PROBE_KEY` | 向你的实例注册探测器。 |
+| `GLOBAL_PROBE_1_KEY`、`GLOBAL_PROBE_2_KEY` | Docker Compose 可以运行的全局探测器（默认运行 `probe-1`）。 |
 | `GLOBAL_RUNNER_KEY` | 内置的全局 Runner，运行所有项目的 JavaScript 步骤和 AI 代码修复。 |
 
 > [!IMPORTANT]
@@ -203,9 +218,10 @@ grep -c "please-change-this" config.env
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。
+`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 留空时 `npm start` 会自动生成 `LETS_ENCRYPT_ACCOUNT_KEY`，`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
 
 #### 使用新设置重新启动
 
@@ -232,7 +248,7 @@ ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ```
 
-探针使用主机网络，通过 `http://localhost` 访问 OneUptime。`npm start` 会把它改到 ingress 的新端口 `http://localhost:8080`，并加以说明。
+探测器使用主机网络，通过 `http://localhost` 访问 OneUptime。`npm start` 会把它改到 ingress 的新端口 `http://localhost:8080`，并加以说明。
 
 #### 告诉 OneUptime 它位于代理之后
 
@@ -251,7 +267,9 @@ TRUSTED_PROXY_HOPS=2
 npm start
 ```
 
-`npm start` 会在新端口 `localhost:8080` 上检查 OneUptime，最后输出 **OneUptime is up!**
+`npm start` 会在 ingress 现在监听的地址 `127.0.0.1:8080` 上检查 OneUptime，最后输出 **OneUptime is up!**
+
+现在只有这台服务器能访问 ingress。ingress 按主机名路由请求：只有 `HOST` 和 `localhost` 能访问整个应用，其他任何名称（包括地址 `127.0.0.1`）都会被当作状态页面的域名。所以你的代理会把浏览器请求的名称 `HOST` 原样传过去，探测器调用 `http://localhost:8080`，而 `npm start` 结尾的检查和 `npm run doctor` 一样，会用主机名 `localhost:8080` 连接到 `127.0.0.1:8080`。
 
 #### 配置代理
 
@@ -303,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -377,7 +395,7 @@ Docker Compose 在一台服务器上为每个服务只运行一个副本，适�
 | **访问者地址** | Admin Dashboard 的 **OneUptime 健康状况** 页面没有提示多人从同一个地址登录。参见[访问者地址](#访问者地址)。 |
 | **备份** | 每天备份 PostgreSQL，并把副本移出服务器。请参阅 [备份与恢复](#备份与恢复)。 |
 | **电子邮件** | 已在 Admin Dashboard 的 **设置 > 通知 > 电子邮件** 下设置邮件服务器，以便 OneUptime 发送邀请和通知。请参阅 [SMTP](/docs/emails/smtp)。 |
-| **磁盘** | 持续关注剩余空间。ClickHouse 会随保留的遥测数据增长（请参阅 [规模与容量规划](/docs/installation/sizing)）；每个容器的日志上限为 1000 MB。 |
+| **磁盘** | 持续关注剩余空间。ClickHouse 会随保留的遥测数据增长（请参阅 [规模与容量规划](/docs/installation/sizing)）；每个容器的日志上限为 50 MB（3 个轮转文件）。 |
 | **更新** | 至少每周更新一次 OneUptime。新版本发布频繁。请参阅 [更新 OneUptime](#更新-oneuptime)。 |
 | **高可用性** | 如果需要，请迁移到 Kubernetes 上的 [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime)。 |
 
@@ -396,12 +414,12 @@ npm start
 
 ## 备份与恢复
 
-PostgreSQL 保存你配置的一切：监控器、事件、状态页面、用户。`npm run backup` 会把它转储到 `Backups` 文件夹中的一个文件里。Enterprise Edition 还可以在 Admin Dashboard 中按计划将 PostgreSQL 和 ClickHouse 备份到你自己的存储：请参阅[备份](/docs/installation/backups)。
+PostgreSQL 保存你配置的一切：监视器、事件、状态页面、用户。`npm run backup` 会把它转储到 `Backups` 文件夹中的一个文件里。Enterprise Edition 还可以在 Admin Dashboard 中按计划将 PostgreSQL 和 ClickHouse 备份到你自己的存储：请参阅[备份](/docs/installation/backups)。
 
 :::steps
 ### 为备份脚本提供数据库密码
 
-在 `config.env` 中，把 `DATABASE_BACKUP_PASSWORD` 设为 `DATABASE_PASSWORD` 的值。脚本把 `config.env` 当作纯文本读取，因此它自带的 `${DATABASE_PASSWORD}` 永远不会被替换。
+在 `config.env` 中将 `DATABASE_BACKUP_PASSWORD` 留空即可自动复用 `DATABASE_PASSWORD`（若使用外部 PostgreSQL，可单独设置备份密码）。
 
 ### 运行备份
 
@@ -409,7 +427,9 @@ PostgreSQL 保存你配置的一切：监控器、事件、状态页面、用户
 npm run backup
 ```
 
-它会询问你的 sudo 密码，并写入 `Backups/db-<day of the month>.backup`，因此每天的备份会覆盖一个月前的备份。请至少每天运行一次。
+它会直接运行 Docker（无需 `sudo`）并写入 `Backups/db-<day of the month>.backup`，因此每天的备份会覆盖一个月前的备份。请至少每天运行一次，并单独备份 `config.env`（尤其是 `ENCRYPTION_SECRET`）。
+
+每次运行都会把结果告诉 OneUptime，因此 Admin Dashboard 中的服务器设置会显示上一次备份何时完成，并在备份失败或上一次备份已超过一周时提示。转储失败的运行会说明这一点并以错误结束，这样 cron 任务也能察觉。
 
 ### 把备份复制到服务器之外
 
@@ -435,12 +455,97 @@ services:
 把 `10.0.0.5` 换成服务器自己的私有地址，绝不要使用公网地址，并先为 PostgreSQL 设置专属密码（请参阅 [更改数据库密码](#更改数据库密码)）。然后运行 `npm start`，PostgreSQL 也会在该地址的端口 5401 上应答。
 :::
 
-ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中，没有任何脚本会备份它。如果需要保留这些遥测数据，请使用 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) 等 ClickHouse 工具备份该卷，或在 OneUptime 停止时复制它。
+ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如需随 PostgreSQL 一并备份 ClickHouse：
 
-要恢复 PostgreSQL，请在 `config.env` 中设置 `DATABASE_RESTORE_*` 值：与备份时一样，把 `DATABASE_RESTORE_PASSWORD` 设为 `DATABASE_PASSWORD` 的值，并把 `DATABASE_RESTORE_FILENAME` 设为要恢复的备份，例如 `db-31.backup`。然后运行 `bash restore.sh`。它恢复到的数据库必须已经存在；在运行中的安装上，它是存在的。
+- **小型实例**：传入 `--with-clickhouse`（运行 `npm run backup -- --with-clickhouse`，或在 `config.env` 中设置 `BACKUP_CLICKHOUSE=true`），将每个 ClickHouse 表导出到 `Backups/clickhouse-<day>/`。
+- **大流量遥测（原生 `BACKUP DATABASE`）**：在 `config.env` 中将 `CLICKHOUSE_BACKUP_DESTINATION` 设为 ClickHouse 备份目标，例如 `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` 或 `Disk('backups', 'clickhouse-{DAY}')`，然后运行 `npm run backup -- --clickhouse-native-backup`（或设置 `CLICKHOUSE_NATIVE_BACKUP=true`）。ClickHouse 会直接写入对象存储或备份磁盘，而不会经由 stdout 流式传输数据行；`{DAY}` 和 `{TIMESTAMP}` 占位符会自动展开。
+
+要恢复 PostgreSQL，请保持 PostgreSQL 运行，在 `config.env` 中配置 `DATABASE_RESTORE_*`（`DATABASE_RESTORE_PASSWORD` 留空会自动复用 `DATABASE_PASSWORD`），并将 `DATABASE_RESTORE_FILENAME` 设为要恢复的备份，例如 `db-31.backup`。然后运行 `npm run restore`（或 `bash restore.sh`）。目标数据库必须已经存在；在运行中的安装上，它是存在的。
 
 > [!CAUTION]
 > `restore.sh` 会先从目标数据库中删除备份里的每个对象，再重新创建它们。它在开始前会进行确认；请核对它显示的数据库名称。
+
+## 只运行你需要的部分
+
+许多服务器运行 OneUptime 只为一项工作，例如监控网站并发布状态页面。主管理员可以在 Admin Dashboard 的 **设置 > 产品** 中，为服务器上的所有项目一次性关闭没人使用的产品。
+
+- **预设** 一键设置所有开关：**监控与状态页面** 保留监视器、事件、值班、状态页面和计划维护；**事件响应** 再加上警报、SLOs、工作流和运行手册；**全部** 保留所有产品。**逐个选择产品** 可切换单个产品。用户、团队和项目设置始终开启。
+- 已关闭的产品会从每个项目的 **产品** 菜单、首页和搜索中消失，**项目设置 > 产品** 会将其显示为已关闭。指向其某个页面的链接会说明该产品已在此服务器上关闭，以及谁可以开启它。
+- API、工作流以及 Slack、Microsoft Teams 和 Mattermost 应用拒绝创建、更改或删除该产品的记录，询问 AI 也会将其排除在外。读取仍然有效，因为保持开启的产品会显示其他产品的记录：事件会列出它的监视器。
+- OneUptime AI 不会对该产品启动任何工作：不会进行调查、起草事后分析、修复、代码修复或洞察。在运行手册关闭期间，运行手册仍会按其自身的计划、Webhook 和规则运行，其他任何东西都不会启动它：无论是人、自动修复、OneUptime AI 还是安全剧本。
+- 不会删除任何内容，已经在运行的内容会继续运行：监视器继续检查，已发布的状态页面保持在线，遥测数据也会继续到达，除非你同时停止数据接收。重新开启的产品会恢复原样。
+
+要以代码方式设置产品，请在 `config.env` 中把 `SERVER_PRODUCTS`（Helm：`products.onThisServer`）设为 `everything`、`monitoring-and-status-pages`、`incident-response`，或按键名列出要保持开启的产品，例如 `monitors,incidents,on-call,status-pages`。这是一个初始值：一旦管理员保存了 **设置 > 产品**，就以其保存的内容为准。
+
+### 监控与状态页面配置方案
+
+对于只监控网站和 API 并发布状态页面的服务器，请在 `config.env` 中设置以下值，然后运行 `npm start`：
+
+```bash
+SERVER_PRODUCTS=monitoring-and-status-pages
+DISABLE_TELEMETRY_INGESTION=true
+GLOBAL_RUNNER_REPLICAS=0
+MQTT_INGEST_ENABLED=false
+```
+
+| 设置 | 作用 |
+| --- | --- |
+| `SERVER_PRODUCTS=monitoring-and-status-pages` | 每个项目提供监视器、事件、值班、状态页面和计划维护。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存发送给它的任何日志、指标、追踪或性能剖析数据。日志、指标、追踪、性能配置文件和异常显示为已关闭。 |
+| `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 服务不会启动。只有运行手册和 OneUptime AI 的代码修复会用到它。 |
+| `MQTT_INGEST_ENABLED=false` | 关闭 IoT 设备发送数据所用的 MQTT 监听器。 |
+
+仍有六个服务在运行：`ingress`、`app`、`probe-1`、`postgres`、`clickhouse` 和 `valkey`。ClickHouse 会保留，因为监视器把结果和日志保存在其中。在 Kubernetes 上，请在 Helm values 中设置 `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true` 和 `globalRunner.enabled: false`。
+
+**所需资源。** 在 15.0.0 版本上用 Docker Compose 测量，每个服务都限制在相同的 4 个 CPU 核心上，与 4 核服务器相同。内存为 `docker stats` 报告的值，取间隔 30 秒的五次读数的平均值：
+
+| 服务 | 空闲时 | 100 个监视器 |
+| --- | --- | --- |
+| `ingress` | 304 MiB | 302 MiB |
+| `app` | 782 MiB | 849 MiB |
+| `probe-1` | 286 MiB | 231 MiB |
+| `postgres` | 228 MiB | 269 MiB |
+| `clickhouse` | 661 MiB | 818 MiB |
+| `valkey` | 13 MiB | 17 MiB |
+| 合计 | 2,274 MiB | 2,486 MiB |
+
+空闲时是指 OneUptime 就绪 10 分钟后、没有任何监视器时。100 个监视器是指添加 100 个每分钟检查一次的 Website 监视器和一个显示它们的公开状态页面 30 分钟后。OneUptime 启动期间，各服务会在一两分钟内用得更多：合计最多 3,584 MiB。空闲时，没有哪个服务使用超过十分之一个 CPU 核心。
+
+这 30 分钟后，PostgreSQL 的数据占用 163 MiB，ClickHouse 的数据占用 452 MiB，几乎全是 ClickHouse 自己的日志：监视器的检查结果占用不到 2 MiB。
+
+因此，这个配置方案可以运行在 4 个 CPU 核心、6 GB 内存的服务器上，还为系统、Docker 和更新留有余量。`ingress` 中的 nginx 为每个核心启动一个 worker，因此在核心更多的服务器上会用得更多：32 核时约 510 MiB。
+
+在默认设置下，一个探测器一次最多检查 50 个监视器：5 个 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每个检查 10 个监视器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就请求更多，因此每分钟不限于 50 个监视器：用 252 个每分钟检查一次的网站、API 和端口监视器测量时，它每分钟都检查了其中每一个。版本 15.0.0 的探测器每分钟只请求一次，所以每分钟最多检查 50 个监视器：为了让 100 个监视器每分钟都被检查，上面的测量在 `config.env` 中设置了 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`。落后的探测器会在管理员仪表板的 OneUptime 健康状况中提示：在 `config.env` 中调高其中任一设置，让它一次检查更多。
+
+## 低内存与扩展配置档
+
+除 `docker-compose.yml` 外，还随附两个 Compose 覆盖文件，无需修改基础文件即可为资源受限主机或多核服务器调整 OneUptime 规模。
+
+### 低内存覆盖配置（4–8 GB 服务器）
+
+叠加 `docker-compose.low-ram.yml` 可限制容器内存、调优 PostgreSQL（`shared_buffers=128MB`、`effective_cache_size=384MB`、`max_connections=100`）、限制 Valkey（`VALKEY_MAX_MEMORY=256mb`）与 ClickHouse 标记缓存（`64 MiB` / `32 MiB`）、关闭遥测采集并跳过 `global-runner`：
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### 扩展覆盖配置与可选配置档（16+ GB 服务器）
+
+叠加 `docker-compose.scale.yml` 可提高 PostgreSQL、ClickHouse 和 Valkey 的内存上限，并可按需使用 Docker Compose 配置档隔离独立的 `worker`、`telemetry-writer` 和 `pgbouncer` 层：
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| 配置档 | 新增内容 | 对应的 `config.env` 设置 |
+| --- | --- | --- |
+| `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
+| `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
+| `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
+
+你也可以通过 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 和 `VALKEY_MAX_MEMORY` 在 `config.env` 中直接微调数据存储限制。
 
 ## 更新 OneUptime
 
@@ -475,9 +580,29 @@ sh Scripts/Install/WithConfig.sh docker compose down --volumes --remove-orphans
 然后删除 `oneuptime` 文件夹。
 
 > [!CAUTION]
-> `--volumes` 会永久删除所有监控器、事件、用户和全部遥测数据。如果你可能还需要其中任何内容，请先备份。
+> `--volumes` 会永久删除所有监视器、事件、用户和全部遥测数据。如果你可能还需要其中任何内容，请先备份。
+
+## 检查你的安装
+
+遇到问题时，在 `oneuptime` 文件夹中运行 doctor：
+
+```bash
+npm run doctor
+```
+
+它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、版本，以及服务器的设置步骤，例如电子邮件和探测器。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品，以及是在哪里设置的。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。
+
+如需同时查看每个服务最近的错误（每条都标明服务名称）：
+
+```bash
+npm run doctor -- --logs
+```
+
+当有标记为 ✗ 的问题需要修复时，它以退出码 `1` 结束，因此可以在脚本中运行。Admin Dashboard 会在 **OneUptime 健康状况** 页面顶部显示 OneUptime 对自身的了解，在 Kubernetes 上则由 `HelmChart/Public/diagnose.sh` 输出，它还会检查用户打开的地址及其证书。
 
 ## 故障排除
+
+先运行 `npm run doctor`：它会指出下面大多数问题，并给出修复方法。
 
 :::details npm start 在启动 OneUptime 之前停止
 `npm start` 会先检查服务器，遇到任何会让 OneUptime 无法工作的问题都会停下来：缺少 Docker 或其 Compose 插件、Docker 未运行或你的用户无权使用、某个端口被其他程序占用，或者 `HOST` 是任何浏览器都打不开的地址。每一行标有 ✗ 的内容都说明了要改什么。改好后再次运行 `npm start`。如果某项检查对你的服务器判断有误，可以跳过检查启动：
@@ -507,7 +632,7 @@ npm run ps
 npm run logs
 ```
 
-所有容器都运行后，用 `npm run status-check` 再次运行检查。它会在 `ONEUPTIME_HTTP_PORT` 设定的端口上检查 ingress。
+所有容器都运行后，用 `npm run status-check` 再次运行检查。它会在 `ONEUPTIME_HTTP_PORT` 发布 ingress 的地址和端口（例如 `127.0.0.1:8080`）上，像服务器上的浏览器那样用主机名 `localhost` 检查 ingress。如果 `PROVISION_SSL=true`，它还会在 `STATUS_PAGE_HTTPS_PORT` 发布 ingress 的地方，通过 HTTPS 检查 `HOST`。
 :::
 
 :::details 浏览器显示 "此地址未设置 OneUptime"
@@ -539,15 +664,15 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 ```
 :::
 
-:::details 移动 ingress 端口后，内置探针显示已断开
-Admin Dashboard 在 **设置 > 监控 > 全局探针** 下列出该探针。它通过 `GLOBAL_PROBE_1_ONEUPTIME_URL` 访问 OneUptime，默认值为 `http://localhost`（端口 80）。只要它指向 `localhost`，`npm start` 就会把它改到 ingress 的端口。如果你把它设成了其他地址，或者是用 Docker CLI 启动的 OneUptime，请把它设为 ingress 的新端口，例如 `http://localhost:8080`，然后重启 OneUptime。
+:::details 移动 ingress 端口后，内置探测器显示已断开
+Admin Dashboard 在 **设置 > 所有项目共享 > 全局探测器** 下列出该探测器。它通过 `GLOBAL_PROBE_1_ONEUPTIME_URL` 访问 OneUptime，默认值为 `http://localhost`（端口 80）。只要它指向 `localhost`，`npm start` 就会把它改到 ingress 的端口。如果你把它设成了其他地址，或者是用 Docker CLI 启动的 OneUptime，请把它设为 ingress 的新端口，例如 `http://localhost:8080`，然后重启 OneUptime。
 :::
 
 ## 后续步骤
 
 :::cards
+- [完成服务器设置](/docs/installation/self-hosting-guide#完成服务器设置): 先是邮件，然后是短信和电话，每一项都带测试。
+- [快速开始](/docs/introduction/quickstart): 你的第一个监视器、第一个值班策略和第一个状态页。
 - [升级 OneUptime](/docs/installation/upgrading): 每个主版本需要你做的事。
-- [规模与容量规划](/docs/installation/sizing): 为你的遥测数据规划内存和磁盘。
 - [自托管架构](/docs/self-hosted/architecture): 各组件如何协同工作。
-- [企业版](/docs/self-hosted/enterprise): Enterprise 镜像增加了什么，以及它的许可证。
 :::

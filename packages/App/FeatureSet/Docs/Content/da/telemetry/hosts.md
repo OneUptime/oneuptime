@@ -23,7 +23,7 @@ flowchart TB
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-Supervisoren beder OneUptime om værtens konfiguration cirka hvert 30. sekund med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens målinger og logs ankommer.
+Supervisoren beder OneUptime om værtens konfiguration cirka hvert 30. sekund med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens metrikker og logs ankommer.
 
 Hver vært kører én konfiguration, valgt i denne rækkefølge:
 
@@ -76,8 +76,18 @@ Hver OneUptime leverer sine egne installationsprogrammer, så en selvhostet OneU
 
 ### Vent på værten
 
-Dialogens sidste trin viser, når værten forbinder, med et link til den. På listen vises den som **Starter**, indtil dens første målinger ankommer, normalt inden for et minut, og derefter med sin tilstand, **Sund**, når intet på den bør ses på, og sin collector **Kører**. Værtens side **Topologi** tegner på ét kort, hvad der kører på den, hvad der kalder den, og hvad den kalder: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort).
+Dialogens sidste trin viser, når værten forbinder, med et link til den. På listen vises den som **Starter**, indtil dens første metrikker ankommer, normalt inden for et minut, og derefter med sin tilstand, **Sund**, når intet på den bør ses på, og sin collector **Kører**. Værtens side **Topologi** tegner på ét kort, hvad der kører på den, hvad der kalder den, og hvad den kalder: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort).
 :::
+
+## Hvad der tæller som en vært
+
+Listen **Værter** viser de maskiner, der sender deres egen telemetri fra en collector på maskinen. Anden telemetri nævner også en maskine i `host.name`, men tilføjer aldrig en vært:
+
+- telemetri fra en Docker- eller Podman-vært, som har `container.runtime`: Den hører under **Docker** eller **Podman**;
+- telemetri fra en Kubernetes-klynge, -node eller -pod, som har `k8s.cluster.name`, `k8s.node.name` eller `k8s.pod.name`: Den hører under **Kubernetes**;
+- en containers egen telemetri, som har `container.id`, og en applikations, som har `telemetry.sdk.name`: Den hører under applikationens tjeneste.
+
+Tidligere udgivelser tilføjede nogle af disse maskiner som værter: Docker- og Podman-værter, Kubernetes-noder og -pods og en vært for hver pod i en app, der eksporterer direkte til OneUptime, med én mere for hver udrulning. Opgraderingen arkiverede dem, hver med en post i dens feed, der siger hvorfor. Den beholdt alle værter, du selv har tilføjet, alle værter, hvis collector OneUptime administrerer, og alle værter, der har sendt en værts egne målinger. De arkiverede ligger under **Avanceret → Arkiveret** på listen **Værter**, hvor **Fjern fra arkivet** henter en tilbage.
 
 ## Se, hvilke værter der kræver opmærksomhed
 
@@ -91,7 +101,7 @@ Nedenunder siger hver værts **Status** med ét ord, hvordan den har det, med å
 | **Forringet** | Noget bør ses på: et filsystem eller dets inodes mere end 85 % fuldt, hukommelse mere end 90 % brugt, swap mere end 80 % brugt, et 15-minutters belastningsgennemsnit over det dobbelte af dens kerner, en mislykket systemd-unit eller en collector-konfiguration, der ikke startede. |
 | **Usund** | Noget er kritisk: et filsystem eller dets inodes mere end 95 % fuldt, eller hukommelse mere end 95 % brugt. |
 | **Rapporterer ikke** | Der er ikke kommet noget fra den i 15 minutter. Dens seneste målinger er ikke længere sande, så dens række viser ingen tal og siger, hvornår den sidst rapporterede. |
-| **Starter** | Dens collector registrerede sig inden for de seneste ti minutter, og dens første målinger er på vej. En vært, der ikke har sendt noget derefter, viser **Ingen data endnu**. |
+| **Starter** | Dens collector registrerede sig inden for de seneste ti minutter, og dens første metrikker er på vej. En vært, der ikke har sendt noget derefter, viser **Ingen data endnu**. |
 | **Rapporterer** | Den rapporterer, men sender ingen af de målinger, disse regler bedømmer, som en vært, hvis collector er konfigureret uden `hostmetrics`. |
 
 Målingerne er værtens seneste rapport, som OneUptime gemmer på værten cirka én gang i minuttet, så listen har intet tidsrum at vælge. En bjælke bliver gul, hvor en vært bør ses på, og rød, hvor den er kritisk. **CPU** er optaget tid på tværs af alle kerner og bliver gul over 90 %, aldrig rød: en travl CPU er en vært i arbejde, og belastningsgennemsnittet siger, hvornår arbejde hober sig op. **Disk** er det mest fyldte filsystem med dets monteringspunkt nedenunder, som `df` viser sin `Use%`: plads reserveret til root tæller ikke med.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Opret en collector-konfiguration
 
-Åbn **Produkter → Infrastruktur → Værter → Collector-konfigurationer**, og vælg **Opret Collector-konfiguration**. Giv den et navn, systemet for de værter, den er til, og deres etiketter, hvis den kun skal nå nogle af dem. Dens konfiguration starter som OneUptimes standard for det system.
+Åbn **Produkter → Infrastruktur → Værter → Konfiguration → Collector-konfigurationer**, og vælg **Opret Collector-konfiguration**. Giv den et navn, systemet for de værter, den er til, og deres etiketter, hvis den kun skal nå nogle af dem. Dens konfiguration starter som OneUptimes standard for det system.
 
 ### Rediger dens config.yaml
 
-Vælg **Rediger konfiguration** på konfigurationens side, ændr YAML-koden, og gem. OneUptime kontrollerer den først og afviser en konfiguration, den ikke kan sende, med en begrundelse: se [Hvad en konfiguration må](#hvad-en-konfiguration-må).
+Vælg **Rediger konfiguration** på konfigurationens side, ændr YAML-koden, og gem. OneUptime kontrollerer den først og afviser en konfiguration, den ikke kan sende, med en begrundelse: se [Hvad en konfiguration må](#hvad-en-konfiguration-må). I en Linux-konfiguration skal du beholde `operators` i receiveren `journald`: de arkiverer hver journallinje under dens systemd-enhed, og en fejlet enheds side siger ud fra dem, hvorfor den fejlede. En konfiguration skrevet uden dem kan hente dem fra Linux-standardens **Vis konfiguration**.
 
 ### Se den nå værterne
 
-Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for et minut. Konfigurationens liste **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
+Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for et minut. Konfigurationens fane **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
 :::
 
-En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder.
+En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Hver række viser, hvor mange værter der kører konfigurationen, og på hvor mange den fejlede. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder, og hvor mange værter der kører det. For at ændre det for et system skal du vælge **Vis konfiguration** ved dets standard og derefter **Opret en konfiguration ud fra den**.
 
 ### Versioner og gendannelse
 
-En konfigurations liste **Versioner** gemmer hver gemt ændring, nyeste først, med hvem der gemte den og hvornår. Vælg **Vis** for at læse en version og **Gendan** for at sende den til værterne igen: Den gemmes som en ny version, der siger, hvilken den gendannede, så listen altid fortæller, hvad hver vært fik sendt.
+En konfigurations fane **Versioner** gemmer hver gemt ændring, nyeste først, med hvem der gemte den og hvornår. Vælg **Vis** for at læse en version og **Gendan** for at sende den til værterne igen: Den gemmes som en ny version, der siger, hvilken den gendannede, så listen altid fortæller, hvad hver vært fik sendt.
 
 ### Vælg en konfiguration til én vært
 
@@ -205,7 +215,7 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | `--key KEY` | `-Key KEY` | En telemetri-indtagelsesnøgle fra dit projekt. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Sætter en etiket på værten. Gentag den for flere etiketter; på Windows angives de med kommaer. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Giver collectoren en miljøvariabel til konfigurationer, der læser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.161.0. |
+| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Henter udgivelserne fra et spejl med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender overførslerne og al collectorens trafik gennem en HTTP-proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en manuelt installeret collector. |
@@ -228,12 +238,16 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 ```
 :::
 
-Værten bliver i OneUptime med sin historik: Arkivér eller slet den på listen **Værter**.
+Værten bliver i OneUptime med sin historik: Arkiver eller slet den på listen **Værter**.
 
 ## Fejlfinding
 
 :::details Kommandoen siger, at OneUptime afviste nøglen
 HTTP `401`: Nøglen er forkert, er udløbet eller blev slettet. HTTP `422`: Den er deaktiveret, er en browsernøgle eller er låst til én tjeneste. Vælg en aktiveret servernøgle i **Tilføj vært**, og kør kommandoen igen: Den erstatter nøglen på værten.
+:::
+
+:::details Kommandoen siger, at OneUptime ikke blev fundet
+HTTP `404`: Adressen, hvor collectoren beder om sin konfiguration, din OneUptime-URL efterfulgt af `/telemetry/opamp/v1`, når ikke frem til OneUptime. Tjek, at `--url` (`-Url` på Windows) er den adresse, du åbner OneUptime på, uden noget efter den. Hvis jeres egen proxy eller load balancer står foran OneUptime, så lad den sende `/telemetry/opamp/v1` til OneUptime, ligesom den sender `/otlp`. Collectoren bliver ved med at spørge hvert 30. sekund, så værten forbinder, så snart adressen virker.
 :::
 
 :::details Værten dukker ikke op

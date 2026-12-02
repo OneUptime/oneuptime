@@ -1,9 +1,9 @@
 # Integração do Twilio
 
-O OneUptime auto-hospedado envia alertas por SMS e por voz pela sua própria conta do Twilio, e você paga o Twilio diretamente. As credenciais do Twilio ficam salvas no painel do OneUptime, não em variáveis de ambiente: o envio de notificações lê a configuração salva, e o chart do Helm não tem valores para as credenciais do Twilio.
+O OneUptime auto-hospedado envia alertas por SMS e por voz pela sua própria conta do Twilio, e você paga o Twilio diretamente. As credenciais do Twilio ficam salvas no painel do OneUptime, para um projeto ou para a instalação inteira. Uma instalação implantada a partir de código pode, em vez disso, definir a conta da instalação inteira com variáveis de ambiente, que o chart do Helm e o Docker Compose repassam: veja [Definir a conta da instalação inteira com variáveis de ambiente](#definir-a-conta-da-instalação-inteira-com-variáveis-de-ambiente).
 
 > [!NOTE]
-> Uma migração antiga importou `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` e `TWILIO_PHONE_NUMBER`; alterar essas variáveis não é a forma de atualizar as credenciais de uma instalação existente.
+> Uma migração antiga importou uma vez `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` e `TWILIO_PHONE_NUMBER`; alterar essas variáveis não atualiza as credenciais de uma instalação existente. As variáveis `GLOBAL_TWILIO_` abaixo atualizam.
 
 :::cards
 - [Prepare sua conta Twilio](#1-prepare-sua-conta-twilio): As credenciais, um número de telefone e os limites da conta.
@@ -34,25 +34,87 @@ Salve as credenciais para um projeto, ou uma única vez para a instalação inte
 
 | | Configuração do projeto | Configuração da instalação |
 | --- | --- | --- |
-| Onde | O cartão **Configuração do Twilio**, em **Mais configurações** de **Configurações do projeto > Notificações > Configurações de notificação** | **Admin Dashboard > Configurações > Chamadas e SMS** |
+| Onde | O cartão **Configuração do Twilio**, em **Mais configurações** de **Configurações do projeto > Notificações > Canais de notificação** | **Admin Dashboard > Configurações > Chamadas e SMS** |
 | Quem pode definir | **Proprietário do projeto**, **Administrador do projeto**, ou **Create Call and SMS** em uma função personalizada | Um administrador mestre |
 | Quem pode ler o Auth Token | **Proprietário do projeto**, **Administrador do projeto**, ou **Read Call and SMS** em uma função personalizada. Os demais que veem a configuração veem o restante dela; o token é armazenado criptografado | Um administrador mestre |
-| Usada para | SMS e chamadas aos membros do projeto enquanto ela for a padrão do projeto, as páginas de status às quais está atribuída e as políticas de chamadas recebidas que a usam | SMS e chamadas aos membros de qualquer projeto que não tenha configuração padrão |
+| Usada para | SMS aos membros do projeto enquanto ela for a padrão do projeto para SMS, chamadas a eles enquanto ela for a padrão para chamadas, as páginas de status às quais está atribuída e as políticas de chamadas recebidas que a usam | SMS e chamadas aos membros de qualquer projeto que não tenha configuração padrão para eles |
 
 Para adicionar uma configuração de projeto:
 
 :::steps
-1. Vá para **Configurações do projeto > Notificações > Configurações de notificação** e abra **Mais configurações**.
+1. Vá para **Configurações do projeto > Notificações > Canais de notificação** e abra **Mais configurações**.
 2. Em **Configuração do Twilio**, selecione **Criar configuração do Twilio**.
 3. Informe um nome e escolha em **Usar esta conta para** o que a conta envia: **Chamadas e SMS**, **Somente SMS** ou **Somente chamadas**. Depois informe **SID da Conta Twilio**, **Token de Autenticação Twilio** e o número que a escolha pede: **Número de Telefone Principal do Twilio** para chamadas, ou **Números de Telefone SMS do Twilio** para **Somente SMS**. Em **Mais campos**, se quiser, informe **Números de Telefone Secundários do Twilio** separados por vírgulas para outros países, e **Números de Telefone SMS do Twilio** se os seus números não puderem enviar SMS.
-4. **Definir como padrão do projeto** começa ligado na primeira configuração do projeto, então os SMS e as chamadas aos membros do projeto, inclusive as notificações de plantão, passam por ela assim que você salva. Desligue se essa conta for só para páginas de status ou chamadas recebidas. Uma configuração posterior começa com a chave desligada: ligue-a, ou escolha **Definir como padrão do projeto** no menu da linha da configuração, para levar essas mensagens para ela. Uma requisição à API que omite `isProjectDefault` é tratada da mesma forma.
-5. Salve. Só uma configuração pode ser a padrão do projeto. As páginas de status usam a configuração atribuída explicitamente a cada uma.
+4. **Definir como padrão do projeto** começa ligado na primeira configuração do projeto, então os SMS e as chamadas aos membros do projeto, inclusive as notificações de plantão, passam por ela assim que você salva. Desligue se essa conta for só para páginas de status ou chamadas recebidas. Uma configuração posterior começa com a chave desligada: ligue-a, ou escolha **Definir como padrão do projeto** no menu da linha da configuração, para levar essas mensagens para ela. Uma requisição à API que omite `isProjectDefault` é tratada da mesma forma. Para uma configuração que ficaria só com os SMS ou só com as chamadas, o menu diz quais: **Definir como padrão do projeto para SMS** ou **Definir como padrão do projeto para chamadas**.
+5. Salve. Um projeto tem uma configuração padrão para SMS e outra para chamadas, então uma configuração em **Somente SMS** e outra em **Somente chamadas** podem ser padrão ao mesmo tempo: veja [Uma conta só para SMS, ou só para chamadas](#uma-conta-só-para-sms-ou-só-para-chamadas). As páginas de status usam a configuração atribuída explicitamente a cada uma.
 
 > [!IMPORTANT]
-> **SMS** e **Chamadas telefônicas** começam desligados em todos os projetos, e enquanto não estiverem ligados ninguém no projeto pode adicionar um número de telefone para eles. Um proprietário do projeto, um **Administrador de cobrança** ou alguém com **Manage Billing** os liga no cartão **Canais de notificação** da mesma página.
+> **SMS** e **Chamadas telefônicas** começam desligados em todos os projetos, e enquanto não estiverem ligados ninguém no projeto pode adicionar um número de telefone para eles. Um Proprietário do projeto, um **Administrador de cobrança** ou alguém com **Manage Billing** os liga no cartão **Canais de notificação** da mesma página.
 :::
 
 Para um padrão que valha para a instalação inteira, um administrador pode abrir **Admin Dashboard > Configurações > Chamadas e SMS**, escolher o que a conta envia, editar as credenciais e os números de telefone do Twilio e salvar. As notificações dos membros usam essa configuração global quando o projeto deles não tem um padrão. Mantenha o Auth Token em sigilo.
+
+### Definir a conta da instalação inteira com variáveis de ambiente
+
+Uma instalação nova pode subir com SMS e chamadas funcionando, sem nada para configurar à mão: defina a conta da instalação inteira com variáveis de ambiente, pelo Terraform ou pelo que implanta o OneUptime. Assim que `GLOBAL_TWILIO_ACCOUNT_SID` está definida, a conta é a que as variáveis descrevem. A conta salva em **Admin Dashboard > Configurações > Chamadas e SMS** não é usada, e essa página mostra esta em modo somente leitura, cada campo com a variável que o define. Deixe `GLOBAL_TWILIO_ACCOUNT_SID` vazia para configurar a conta no Admin Dashboard. As configurações dos projetos não mudam.
+
+| Variável | Valor do Helm | O que contém |
+| --- | --- | --- |
+| `GLOBAL_TWILIO_ACCOUNT_SID` | `twilio.accountSid` | O Account SID. É defini-la que faz o OneUptime ler as outras variáveis |
+| `GLOBAL_TWILIO_AUTH_TOKEN` | `twilio.authToken`, ou um Secret indicado em `twilio.existingSecret.name` | O Auth Token |
+| `GLOBAL_TWILIO_USED_FOR` | `twilio.usedFor` | `calls-and-sms` (também quando vazia), `sms-only` ou `calls-only` |
+| `GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER` | `twilio.primaryPhoneNumber` | O número de onde saem as chamadas, com o código do país. Não é necessário para `sms-only` |
+| `GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS` | `twilio.secondaryPhoneNumbers` | Opcional, separados por vírgulas: números usados no lugar do principal para os destinatários do país deles |
+| `GLOBAL_TWILIO_SMS_PHONE_NUMBERS` | `twilio.smsPhoneNumbers` | Números separados por vírgulas de onde sai cada SMS. Obrigatório para `sms-only` |
+| `GLOBAL_TWILIO_CALL_VOICE` | `twilio.callVoice` | Opcional: a voz com que as chamadas falam, uma das vozes de [A voz com que as chamadas falam](#a-voz-com-que-as-chamadas-falam). É lida com ou sem `GLOBAL_TWILIO_ACCOUNT_SID`, e enquanto está definida, **Voz das chamadas** no Admin Dashboard a mostra em modo somente leitura |
+| `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` | `twilio.letProjectsChooseCallVoice` | Opcional: `true` ou `false`, se cada projeto escolhe a própria voz, como em [Projetos que escolhem a própria voz](#projetos-que-escolhem-a-própria-voz). É lida com ou sem `GLOBAL_TWILIO_ACCOUNT_SID`, e enquanto está definida, **Deixar os projetos escolherem a voz das suas chamadas** aparece bloqueado no Admin Dashboard |
+
+Com o Helm, defina-as em `twilio` nos seus values. Para manter o auth token fora dos values que o Helm salva a cada release, coloque-o em um Secret seu e indique esse Secret em `twilio.existingSecret.name`:
+
+```bash
+kubectl create secret generic oneuptime-twilio --namespace oneuptime \
+  --from-literal=authToken=YOUR_TWILIO_AUTH_TOKEN
+```
+
+```yaml
+twilio:
+  accountSid: ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+  usedFor: calls-and-sms
+  primaryPhoneNumber: "+14155550100"
+  existingSecret:
+    name: oneuptime-twilio
+```
+
+Coloque os números de telefone entre aspas em um arquivo de values, e passe-os com `--set-string` em vez de `--set`: sem aspas, `+14155550100` é um número, que o chart recusa. O chart também recusa outros valores de `twilio` sem `twilio.accountSid` (todos menos `twilio.callVoice` e `twilio.letProjectsChooseCallVoice`, que valem seja quem for que defina a conta), um Account SID sem auth token, um auth token informado tanto em `twilio.authToken` quanto em um Secret, um `twilio.callVoice` que não seja uma das vozes, e um `twilio.letProjectsChooseCallVoice` que não seja `true` nem `false`. Com o Terraform, defina os mesmos valores em um `helm_release`, com o auth token como valor sensível.
+
+Com o Docker Compose, defina as configurações `GLOBAL_TWILIO_` no `config.env` e depois execute `npm run start` para recriar os contêineres.
+
+O OneUptime lê as variáveis ao iniciar. Se alguma estiver errada, como um número de telefone que o OneUptime não consegue ler ou um auth token ausente, a conta não envia SMS nem faz chamadas até que isso seja corrigido; o log do servidor, **Admin Dashboard > Configurações > Chamadas e SMS** e a lista de verificação em `/admin/setup` indicam a variável. Uma `GLOBAL_TWILIO_CALL_VOICE` que não indica nenhuma voz oferecida pelo OneUptime não impede nenhuma chamada: as chamadas falam com a voz padrão da conta até que ela seja corrigida, e os mesmos três lugares a indicam. Uma `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` que não seja `true` nem `false` não deixa nenhum projeto escolher a sua voz até que seja corrigida, e os mesmos três lugares também a indicam. O auth token nunca é exibido. Para mudar a conta, altere as variáveis e reinicie o OneUptime: o Admin Dashboard não a altera.
+
+### Gerenciar configurações de projeto com o Terraform
+
+Uma configuração de projeto também é o recurso `oneuptime_call_and_sms_config` do [provider do Terraform](/docs/terraform/index), e uma fonte de dados com o mesmo nome lê uma. O Auth Token é sensível, então planos, logs e saídas nunca o exibem. Passe-o em uma variável sensível:
+
+```hcl
+variable "twilio_auth_token" {
+  type      = string
+  sensitive = true
+}
+
+resource "oneuptime_call_and_sms_config" "production" {
+  name                        = "Production Twilio"
+  used_for                    = "Calls and SMS"
+  twilio_account_sid          = "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  twilio_auth_token           = var.twilio_auth_token
+  twilio_primary_phone_number = "+14155550100"
+  is_project_default          = true
+}
+```
+
+- **Configuração padrão.** O Terraform só torna uma configuração a padrão do projeto com `is_project_default = true`. Quando o atributo é omitido, o Terraform envia `false`, então a primeira configuração de um projeto não se torna a padrão como acontece no painel. Defina-o em uma única configuração para cada tipo de mensagem: duas com o mesmo `used_for` que o definem tomam a padrão uma da outra a cada apply. O OneUptime define `is_project_default_for_sms` e `is_project_default_for_calls`, que o Terraform apenas lê.
+- **Números de telefone.** Escreva cada número com `+` e o código do país. Espaços, hífens, pontos e parênteses entre os dígitos são aceitos: o OneUptime guarda `+1 415 555 0100` como `+14155550100`, e o Terraform o reconhece como o número que você escreveu, então um plan não mostra alterações.
+- **Chave de API.** A chave que o Terraform usa precisa poder ler o Auth Token: **Proprietário do projeto**, **Administrador do projeto**, ou **Read Call and SMS** em uma função personalizada, além de criar e editar configurações. Com uma chave que não pode, a leitura da configuração falha, e o erro informa quem pode ler o token.
+- **Referências.** O `call_sms_config_id` de uma página de status e o `project_call_sms_config_id` de uma política de chamadas recebidas recebem o `id` da configuração.
 
 ### Números separados para chamadas e SMS
 
@@ -81,13 +143,66 @@ Uma conta que você usa só para SMS, ou só para chamadas, não precisa de núm
 | **Somente SMS** | **Números de Telefone SMS do Twilio** | Chamadas |
 | **Somente chamadas** | **Número de Telefone Principal do Twilio** | SMS |
 
-O que uma configuração não envia sai como sairia sem ela: quando o padrão do projeto está em **Somente SMS**, as chamadas para os membros do projeto passam pela configuração da instalação inteira. Se nenhuma configuração puder enviar uma mensagem, o log da mensagem diz que a configuração do projeto não é usada para isso e quem pode mudar essa escolha.
+Um projeto tem uma configuração padrão para SMS e outra para chamadas, e uma configuração é a padrão do que ela envia. No menu da linha de uma configuração, **Definir como padrão do projeto para SMS** ou **Definir como padrão do projeto para chamadas** a torna a padrão do que ela envia e deixa a outra como está, então uma configuração em **Somente SMS** e outra em **Somente chamadas** podem ser padrão ao mesmo tempo. Uma configuração em **Chamadas e SMS** fica com as duas coisas. A coluna **Padrão do projeto** mostra de que cada configuração é padrão, e **Deixar de usar como padrão do projeto** no menu da linha encerra isso.
+
+O que nenhuma configuração padrão envia sai como sairia sem configuração: enquanto a única padrão estiver em **Somente SMS**, as chamadas para os membros do projeto passam pela configuração da instalação inteira. Se nenhuma configuração puder enviar uma mensagem, o log da mensagem diz que a configuração do projeto não é usada para isso e quem pode mudar essa escolha.
 
 As páginas de status oferecem só as configurações que enviam SMS, e **Enviar SMS de teste** e **Enviar chamada de teste** aparecem só para o que uma configuração envia. Toda configuração existente fica em **Chamadas e SMS**, como antes. Pela API e pelo Terraform, a escolha é o campo `usedFor`, e uma configuração sem os números de que sua escolha precisa é recusada.
 
+### A voz com que as chamadas falam
+
+As chamadas falam com a voz que a sua conta do Twilio usa por padrão: a voz Basic gratuita do Twilio, a menos que você tenha escolhido outra no Twilio Console. Segundo o Twilio, as vozes Basic não são feitas para produção, por isso cada conta pode, em vez disso, falar com uma destas vozes neurais. Escolha a da conta da instalação inteira no cartão **Voz das chamadas** de **Admin Dashboard > Configurações > Chamadas e SMS**, e a de uma configuração de projeto no campo **Voz das chamadas**, em **Mais campos**. Para definir a da conta da instalação inteira por código, use `GLOBAL_TWILIO_CALL_VOICE` (`twilio.callVoice` com o Helm): veja [Definir a conta da instalação inteira com variáveis de ambiente](#definir-a-conta-da-instalação-inteira-com-variáveis-de-ambiente).
+
+| Voz | Feita por | Como soa |
+| --- | --- | --- |
+| `Polly.Joanna-Neural` | Amazon Polly | Inglês americano, voz feminina |
+| `Polly.Matthew-Neural` | Amazon Polly | Inglês americano, voz masculina |
+| `Polly.Amy-Neural` | Amazon Polly | Inglês britânico, voz feminina |
+| `Polly.Brian-Neural` | Amazon Polly | Inglês britânico, voz masculina |
+| `Google.en-US-Neural2-F` | Google | Inglês americano, voz feminina |
+| `Google.en-US-Neural2-J` | Google | Inglês americano, voz masculina |
+
+Toda chamada feita pela conta fala com essa voz: os acionamentos de plantão e a resposta à tecla que você pressiona, a mensagem deixada na caixa postal, os códigos de verificação, **Enviar chamada de teste** e as saudações de uma política de chamadas recebidas. Nessas vozes, um número como `INC-42` é soletrado com SSML, o que soa mais natural do que as letras espaçadas que as outras vozes recebem. O Twilio cobra essas vozes na conta que faz a chamada: $0.0032 a cada 100 caracteres em novembro de 2026, menos de 3 centavos de dólar americano pela chamada de um acionamento, em qualquer idioma. Veja [os preços de voz do Twilio](https://www.twilio.com/en-us/voice/pricing/us). Deixe o campo **Voz das chamadas** vazio para manter a voz padrão da conta. Pela API e pelo Terraform, a voz é o campo `twilioCallVoice`, e uma voz que não está na tabela é recusada.
+
+#### Chamadas em outros idiomas
+
+A chamada de um acionamento de plantão para quem usa o OneUptime em outro idioma é nesse idioma quando a conta fala com uma das vozes acima: as palavras dela são escritas nesse idioma, e uma voz desse idioma as diz, uma voz feminina se a da conta for feminina e uma masculina se for masculina. O pedido para pressionar uma tecla, os detalhes repetidos quando nenhuma tecla é pressionada, a resposta a uma tecla errada e as respostas às teclas ficam todos nesse idioma, e as teclas continuam sendo 1 e 2. Estas são as vozes, da lista de vozes neurais do Twilio, verificadas em 27 de novembro de 2026; elas custam o mesmo que as vozes acima:
+
+| Idioma | Voz feminina | Voz masculina |
+| --- | --- | --- |
+| Alemão | `Polly.Vicki-Neural` | `Polly.Daniel-Neural` |
+| Francês | `Polly.Lea-Neural` | `Polly.Remi-Neural` |
+| Espanhol | `Polly.Lucia-Neural` | `Polly.Sergio-Neural` |
+| Italiano | `Polly.Bianca-Neural` | `Polly.Adriano-Neural` |
+| Português | `Polly.Camila-Neural` | `Polly.Thiago-Neural` |
+| Holandês | `Polly.Laura-Neural` | `Google.nl-NL-Wavenet-G` |
+| Dinamarquês | `Polly.Sofie-Neural` | `Google.da-DK-Wavenet-G` |
+| Norueguês | `Polly.Ida-Neural` | `Google.nb-NO-Wavenet-G` |
+| Sueco | `Polly.Elin-Neural` | `Google.sv-SE-Wavenet-G` |
+| Russo | `Google.ru-RU-Wavenet-A` | `Google.ru-RU-Wavenet-B` |
+| Japonês | `Polly.Kazuha-Neural` | `Polly.Takumi-Neural` |
+| Coreano | `Polly.Seoyeon-Neural` | `Google.ko-KR-Neural2-C` |
+| Chinês simplificado | `Polly.Zhiyu-Neural` | `Google.cmn-CN-Wavenet-B` |
+| Chinês tradicional | `Google.cmn-TW-Wavenet-A` | `Google.cmn-TW-Wavenet-B` |
+| Hindi | `Polly.Kajal-Neural` | `Google.hi-IN-Neural2-B` |
+| Árabe | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
+| Persa | Nenhuma: as chamadas são em inglês | Nenhuma: as chamadas são em inglês |
+
+Nem o Amazon Polly nem o Google têm uma voz em persa, então uma chamada para quem usa o OneUptime em persa é em inglês, como toda chamada por uma conta que mantém a voz padrão, que só fala inglês. O log de uma chamada guarda o que a chamada disse, no idioma em que disse. A chamada que verifica um número de telefone também é no idioma da pessoa dona do número: ela diz o código um dígito de cada vez, com uma pausa entre os dígitos, três vezes. O mesmo vale para **Enviar chamada de teste** e para a chamada de teste de **Admin Dashboard > Configurações > Chamadas e SMS**, no idioma da pessoa que as envia. As saudações de uma política de chamadas recebidas são ditas no idioma em que a equipe dela diz que estão escritas, pela voz desse idioma do mesmo tipo que a da conta: veja [Mensagens no seu idioma](/docs/on-call/incoming-call-policy#mensagens-no-seu-idioma). Pelo seu próprio [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway), uma chamada recebe as palavras dela em inglês e no idioma da pessoa, persa incluído, e o seu gateway escolhe a voz.
+
+#### Projetos que escolhem a própria voz
+
+Em uma instalação auto-hospedada, um administrador master pode deixar cada projeto escolher a voz das suas chamadas pela conta da instalação inteira: ative **Deixar os projetos escolherem a voz das suas chamadas** no cartão **Vozes dos projetos** de **Admin Dashboard > Configurações > Chamadas e SMS**. Um **Proprietário do projeto** ou **Administrador do projeto** então a escolhe no cartão **Voz das chamadas** em **Mais configurações** de **Configurações do projeto > Notificações > Canais de notificação**, e um projeto que não escolhe nenhuma fala com a voz da instalação. O Twilio cobra a voz de cada projeto na conta da instalação inteira, por isso a chave começa desligada, e desligá-la faz todos os projetos voltarem à voz da instalação. O OneUptime Cloud não oferece isso: escolha uma voz com uma configuração de projeto própria. Pela API, a voz é o campo `callVoice` do projeto, que é recusado enquanto a chave estiver desligada. Para definir a chave por código, defina `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (`twilio.letProjectsChooseCallVoice` com o Helm) como `true` ou `false`: enquanto ela estiver definida, a chave aparece bloqueada, com o nome da variável, e só muda ali.
+
+### Caixa postal nas chamadas de plantão
+
+Para o Twilio, uma chamada atendida pela caixa postal foi atendida, como uma atendida por uma pessoa. Por isso cada chamada de plantão pergunta ao Twilio, em segundo plano, se uma pessoa ou a caixa postal atendeu, com a [detecção de secretária eletrônica](https://www.twilio.com/docs/voice/answering-machine-detection): quem atende ouve o acionamento na hora. Uma chamada atendida pela caixa postal conta como não atendida, como uma que toca até cair, e o acionamento continua como para uma chamada perdida. Assim que a saudação termina, o OneUptime deixa uma mensagem curta com o que a chamada dizia. O log da chamada diz se uma mensagem foi deixada, assim como o feed do incidente: "Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3. It went to voicemail, and a message was left."
+
+O Twilio cobra a detecção de secretária eletrônica por cada chamada atendida que verifica, na conta que faz a chamada: a conta de toda a instalação ou a configuração própria do projeto. Ela vem ativada em todos os projetos. Para desativá-la, desative **Caixa postal nas chamadas de plantão** em **Mais configurações** de **Configurações do projeto > Notificações > Canais de notificação**: uma chamada atendida pela caixa postal volta a contar como atendida, como antes. **Enviar chamada de teste** e as chamadas recebidas nunca são verificadas. Assim como o resultado das chamadas, ela precisa que o Twilio alcance o seu servidor: veja a próxima seção.
+
 ## 3. Configure o acesso à rede
 
-O envio funciona só com acesso de saída. As atualizações de entrega, a confirmação pelo teclado e as chamadas recebidas precisam que o Twilio alcance o seu servidor.
+O envio funciona só com acesso de saída. As atualizações de entrega, o resultado das chamadas, a confirmação pelo teclado e as chamadas recebidas precisam que o Twilio alcance o seu servidor.
 
 ```mermaid title="Envios de saída, callbacks de entrada"
 sequenceDiagram
@@ -109,6 +224,7 @@ O acesso de entrada depende do recurso:
 | --- | --- |
 | Envio de SMS | Não. As atualizações do status de entrega, porém, precisam de um callback. |
 | Uma chamada de voz de teste simples | Não. O OneUptime envia as instruções faladas junto com a requisição de saída à API. |
+| Saber se uma chamada de plantão foi atendida | Sim. O Twilio informa como cada chamada terminou, e se uma pessoa ou a caixa postal atendeu, para que o feed do incidente possa dizer quando alguém não atendeu. As chamadas saem mesmo sem isso. |
 | Pressionar 1 para confirmar um alerta de plantão | Sim. O Twilio envia a entrada do teclado ao OneUptime. |
 | Políticas de chamadas recebidas | Sim. O Twilio pede as instruções da chamada e informa os resultados da discagem. |
 
@@ -117,13 +233,18 @@ Estes são os caminhos externos, pelo gateway Nginx do OneUptime. Os marcadores 
 | Método | Caminho | Finalidade |
 | --- | --- | --- |
 | POST | `/notification/sms/status-callback/:smsLogId/:token` | Status de entrega do SMS |
+| POST | `/notification/call/status-callback/:callLogId/:token` | Resultado da chamada |
+| POST | `/notification/call/amd-callback/:callLogId/:token` | Se uma pessoa ou a caixa postal atendeu uma chamada de plantão |
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Confirmação pelo teclado |
 | POST | `/notification/incoming-call/voice` | Instruções opcionais de chamadas recebidas |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Resultados opcionais do roteamento de chamadas recebidas |
 
-O OneUptime gera automaticamente as URLs dos SMS e da confirmação. Não substitua os tokens delas por uma URL de webhook fixa. Para chamadas recebidas, siga [as políticas de chamadas recebidas](/docs/on-call/incoming-call-policy), que configuram o webhook do número quando você o associa.
+O OneUptime gera automaticamente as URLs dos SMS, do resultado das chamadas e da confirmação. Não substitua os tokens delas por uma URL de webhook fixa. Para chamadas recebidas, siga [as políticas de chamadas recebidas](/docs/on-call/incoming-call-policy), que configuram o webhook do número quando você o associa.
 
-O Twilio exige [URLs de webhook acessíveis publicamente](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Use um certificado TLS de confiança pública e preserve, através dos proxies, o host, o protocolo, o caminho, os parâmetros de consulta, o corpo e o cabeçalho `X-Twilio-Signature` originais. Os handlers de chamadas recebidas validam as assinaturas do Twilio; a entrega de SMS usa um token de URL por mensagem, e a confirmação pelo teclado, um token de consulta assinado. Não exponha os tokens em logs compartilhados nem em capturas de tela. Veja [a segurança dos webhooks do Twilio](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+O Twilio exige [URLs de webhook acessíveis publicamente](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Use um certificado TLS de confiança pública e preserve, através dos proxies, o host, o protocolo, o caminho, os parâmetros de consulta, o corpo e o cabeçalho `X-Twilio-Signature` originais. Cada callback da tabela verifica a assinatura do Twilio, feita com o Auth Token da conta do Twilio que enviou o SMS ou fez a chamada: a configuração do Twilio do projeto ou a conta da instalação inteira. Os callbacks de entrega de SMS, de resultado da chamada e da caixa postal também verificam o token da sua URL, e a confirmação pelo teclado, o token assinado da sua consulta: a assinatura mostra que uma solicitação vem do Twilio, e o token, de qual SMS ou chamada se trata. Um callback cuja assinatura não confere é recusado com um 403 e não muda nada. Não exponha os tokens em logs compartilhados nem em capturas de tela. Veja [a segurança dos webhooks do Twilio](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+
+> [!IMPORTANT]
+> O Twilio assina a URL exata que chama e cada parâmetro que envia, então o OneUptime recusa um callback que um proxy alterou no caminho, e os status de entrega de SMS, os resultados das chamadas e a confirmação pelo teclado param de ser atualizados. Verifique se cada proxy entre o Twilio e o OneUptime repassa o caminho, a query string, o corpo e o cabeçalho `X-Twilio-Signature` sem alterações e sem redirecionar. O OneUptime verifica a assinatura com a URL que `HOST` e `HTTP_PROTOCOL` geram e com a que os cabeçalhos `Host`, `X-Forwarded-Host` e `X-Forwarded-Proto` da solicitação indicam, então basta que uma delas seja a URL pública que o Twilio chamou. Para cada callback recusado, o log do servidor tem uma linha que começa com `Twilio callback refused` e diz por quê, sem os tokens nem o Auth Token.
 
 ### Publicar callbacks a partir de uma implantação privada
 
@@ -142,7 +263,7 @@ O painel pode ficar num ingress privado: com DNS dividido, os funcionários reso
 Os endereços de origem comuns dos webhooks do Twilio mudam, então não use faixas de IP de SIP ou de mídia como lista de permissões dos callbacks. As edições do Twilio elegíveis oferecem [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Confirme a elegibilidade da sua edição e os produtos compatíveis, e configure o seu firewall com as faixas publicadas atualmente pelo Twilio; continue validando os callbacks mesmo ao usá-lo.
 
 > [!WARNING]
-> Se uma política proíbe conexões de entrada, o envio de SMS e a reprodução de voz simples embutida podem funcionar com HTTPS de saída. As atualizações de entrega de SMS, a confirmação pelo teclado e o roteamento de chamadas recebidas não funcionam sem callbacks acessíveis. Uma instalação totalmente desconectada não pode usar o Twilio.
+> Se uma política proíbe conexões de entrada, o envio de SMS e a reprodução de voz simples embutida podem funcionar com HTTPS de saída. As atualizações de entrega de SMS, o resultado das chamadas, a confirmação pelo teclado e o roteamento de chamadas recebidas não funcionam sem callbacks acessíveis. Uma instalação totalmente desconectada não pode usar o Twilio.
 
 Para desenvolvimento, o [guia de testes de webhooks](https://www.twilio.com/docs/usage/webhooks/webhook-testing) do Twilio descreve o uso de um túnel público: encaminhe-o para um proxy que permita só as rotas necessárias, configure o nome de host resultante como acima e encerre-o depois dos testes. Um túnel ainda assim abre um acesso de entrada.
 
@@ -152,15 +273,15 @@ Para desenvolvimento, o [guia de testes de webhooks](https://www.twilio.com/docs
 1. De fora da rede corporativa e da VPN, verifique se o nome de host dos callbacks resolve para o gateway público e apresenta um certificado TLS válido. Um GET no navegador não testa esses callbacks POST.
 2. Use **Enviar SMS de teste** e **Enviar chamada de teste** na configuração do Twilio do projeto. Confirme o recebimento no telefone de destino. As duas ações exigem permissão para adicionar configurações do Twilio: **Proprietário do projeto**, **Administrador do projeto**, ou **Create Call and SMS** e **Read Call and SMS** em uma função personalizada.
 3. Configure o contato de SMS ou chamada verificado do usuário e as regras de notificação, e então dispare um alerta de plantão controlado. Pressione 1 e confirme o reconhecimento no OneUptime. Se você usa políticas de chamadas recebidas, ligue para o número configurado e verifique o roteamento e o registro de chamadas.
-4. Confirme o status de entrega dos SMS no OneUptime e nos logs de mensagens do Twilio. Um envio aceito não prova a entrega; [o Twilio informa mudanças de status posteriores por callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
+4. Confirme o status de entrega dos SMS no OneUptime, em [Logs de notificação](/docs/notifications/notification-logs), e nos logs de mensagens do Twilio. Um envio aceito não prova a entrega; [o Twilio informa mudanças de status posteriores por callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
 | Sintoma | Onde olhar |
 | --- | --- |
 | Nada é enviado | As credenciais, os recursos do número, as restrições da conta e a conectividade de saída. |
 | O Twilio recusa SMS com o erro 21606 | O número não pode enviar SMS. Adicione um que possa em **Números de Telefone SMS do Twilio**: veja [Números separados para chamadas e SMS](#números-separados-para-chamadas-e-sms). |
-| Chamadas ou SMS saem por outra conta que não a do projeto | O padrão do projeto está em **Somente SMS** ou **Somente chamadas**: veja [Uma conta só para SMS, ou só para chamadas](#uma-conta-só-para-sms-ou-só-para-chamadas). |
-| O SMS ou a chamada chega, mas o status ou a confirmação não é atualizado | A URL do callback e os logs do ingress público. O [guia do Twilio sobre falhas de obtenção HTTP](https://www.twilio.com/docs/api/errors/11200) ajuda a diagnosticar callbacks inacessíveis, problemas de TLS e erros HTTP. |
+| Chamadas ou SMS saem por outra conta que não a do projeto | Nenhuma configuração é a padrão do projeto para elas: a coluna **Padrão do projeto** mostra de que cada configuração é padrão. Veja [Uma conta só para SMS, ou só para chamadas](#uma-conta-só-para-sms-ou-só-para-chamadas). |
+| O SMS ou a chamada chega, mas o status ou a confirmação não é atualizado | A URL do callback e os logs do ingress público. O [guia do Twilio sobre falhas de obtenção HTTP](https://www.twilio.com/docs/api/errors/11200) ajuda a diagnosticar callbacks inacessíveis, problemas de TLS e erros HTTP. Um 403 significa que o OneUptime recusou o callback: o log do servidor diz por quê, em uma linha que começa com `Twilio callback refused`. |
 
 Uma chamada de teste bem-sucedida, sozinha, não prova que os callbacks são acessíveis.
 
@@ -172,6 +293,8 @@ Quando nenhum código pode ser enviado, o diálogo diz por quê, em vez de afirm
 
 Um número verificado para SMS também fica verificado para chamadas, sem um segundo código. A verificação por chamada não verifica o SMS, porque um número que recebe chamadas, como um telefone fixo, nem sempre consegue receber mensagens de texto. Se o Twilio aceitar um código que nunca chega, o log de SMS do projeto mostra o status de entrega dele.
 
+O SMS com o código fica no idioma em que a pessoa usa o OneUptime, como a chamada, com o código no final em dígitos simples. Ele cabe em um único SMS em todos os idiomas: um escrito em letras latinas sai no alfabeto GSM-7, então alguns acentos, como o ó do espanhol, são omitidos, e um em outra escrita, como russo ou japonês, em Unicode.
+
 ## Próximos passos
 
 :::cards
@@ -180,4 +303,5 @@ Um número verificado para SMS também fica verificado para chamadas, sem um seg
 - [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway): Enviar SMS e chamadas pelo seu próprio provedor em vez do Twilio.
 - [SMTP](/docs/emails/smtp): Enviar também os e-mails pelo seu próprio servidor de e-mail.
 - [Acesso a redes privadas](/docs/self-hosted/private-network-access): Deixar workflows e webhooks alcançarem ferramentas internas.
+- [Métricas de entrega de notificações](/docs/self-hosted/notification-delivery-metrics): Medir quantos SMS e chamadas chegam ao Twilio e ao telefone.
 :::

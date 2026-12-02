@@ -23,7 +23,7 @@ import {
  * Resources Affected - the shape of Declare Incident. The four forms of a
  * scheduled maintenance event put each field they hold on the same step:
  *
- *   - Create Scheduled Maintenance Event (Pages/ScheduledMaintenanceEvents/
+ *   - Create Maintenance Event (Pages/ScheduledMaintenanceEvents/
  *     Create.tsx), and the review step after them;
  *   - the event's details card Edit (View/Index.tsx) - its resources,
  *     description and owners are edited elsewhere on the page, so its
@@ -137,6 +137,7 @@ const STEP_OF_THE_EVENT: Record<string, string> = {
   "resources-affected": "what it affects and who hears",
   "status-pages": "what it affects and who hears",
   recurring: "the schedule",
+  "first-event": "the schedule's first event",
 };
 
 // A field as this test compares it: where it is and what it is folded in.
@@ -323,14 +324,14 @@ describe("the scheduled maintenance forms", () => {
     }
   });
 
-  test("Create walks Event and Resources Affected, then the review", () => {
+  test("Create walks Maintenance Details and Resources Affected, then the review", () => {
     const form: FormFacts = scannedForm(
       CREATE_FILE,
       "ModelForm: Create New Scheduled Maintenance Event",
     );
 
     expect(CREATE.steps).toEqual([
-      "event: Event",
+      "event: Maintenance Details",
       "resources-affected: Resources Affected",
     ]);
     expect(readSource(CREATE_FILE)).toContain("summary={{");
@@ -382,8 +383,11 @@ describe("the scheduled maintenance forms", () => {
     expect(source).toContain("return getMaintenanceEndsAtError(values);");
   });
 
-  test("the details card Edit walks Event and Status Pages", () => {
-    expect(EDIT.steps).toEqual(["event: Event", "status-pages: Status Pages"]);
+  test("the details card Edit walks Maintenance Details and Status Pages", () => {
+    expect(EDIT.steps).toEqual([
+      "event: Maintenance Details",
+      "status-pages: Status Pages",
+    ]);
     expect(rowsByStep(EDIT)).toEqual({
       event: ["title", "startsAt", "endsAt", `${ADVANCED}: labels`],
       "status-pages": ["statusPages", PUBLISH_CHOICE, PUBLISH_AT, REMINDERS],
@@ -396,12 +400,19 @@ describe("the scheduled maintenance forms", () => {
     expect(source).not.toContain("getDefaultMaintenanceStartsAt");
   });
 
+  /*
+   * The schedule takes two steps once Recurring Event is on (#10037): how
+   * often and on which clock, then the first event's times - six fields on
+   * one step would overload it. The second step shows only for a template
+   * that recurs.
+   */
   test("a template's create form adds its name in front and its schedule at the end", () => {
     expect(TEMPLATE_CREATE.steps).toEqual([
       "template-info: Template Info",
-      "event: Event",
+      "event: Maintenance Details",
       "resources-affected: Resources Affected",
       "recurring: Recurring",
+      "first-event: First Event",
     ]);
     expect(rowsByStep(TEMPLATE_CREATE)).toEqual({
       "template-info": ["templateName", "templateDescription"],
@@ -411,22 +422,41 @@ describe("the scheduled maintenance forms", () => {
         "statusPages",
         NOTIFY_SECTION_ROW,
       ],
-      recurring: [
-        "isRecurringEvent",
+      recurring: ["isRecurringEvent", "recurringInterval", "timezone"],
+      "first-event": [
         "firstEventScheduledAt",
         "firstEventStartsAt",
         "firstEventEndsAt",
-        "recurringInterval",
       ],
     });
+
+    const firstEvent: FormStep<ScheduledMaintenanceTemplate> | undefined =
+      getFormSteps({ isViewPage: false }).find(
+        (step: FormStep<ScheduledMaintenanceTemplate>): boolean => {
+          return step.id === "first-event";
+        },
+      );
+
+    expect(firstEvent?.showIf).toBeDefined();
+    expect(
+      firstEvent!.showIf!({
+        isRecurringEvent: true,
+      } as FormValues<ScheduledMaintenanceTemplate>),
+    ).toBe(true);
+    expect(
+      firstEvent!.showIf!({
+        isRecurringEvent: false,
+      } as FormValues<ScheduledMaintenanceTemplate>),
+    ).toBe(false);
   });
 
   test("a template's Edit leaves out the resources and owners its page has cards for", () => {
     expect(TEMPLATE_EDIT.steps).toEqual([
       "template-info: Template Info",
-      "event: Event",
+      "event: Maintenance Details",
       "resources-affected: Status Pages",
       "recurring: Recurring",
+      "first-event: First Event",
     ]);
 
     const rows: Record<string, Array<string>> = rowsByStep(TEMPLATE_EDIT);

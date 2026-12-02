@@ -180,7 +180,7 @@ const KubernetesEnvVarsTab: FunctionComponent<ComponentProps> = (
         return (
           <span className="font-mono text-gray-600">
             {item.value || (
-              <span className="text-gray-400 italic">
+              <span className="text-gray-500 italic">
                 {translator.translateText("empty")}
               </span>
             )}
@@ -230,8 +230,8 @@ const KubernetesEnvVarsTab: FunctionComponent<ComponentProps> = (
             <div className="flex items-center gap-2 flex-shrink-0">
               <span className="text-sm text-gray-500 tabular-nums">
                 {translator.translateTemplate("{{shown}} of {{total}}", {
-                  shown: totalMatchCount,
-                  total: totalEnvCount,
+                  shown: translator.formatNumber(totalMatchCount),
+                  total: translator.formatNumber(totalEnvCount),
                 })}
               </span>
               <button

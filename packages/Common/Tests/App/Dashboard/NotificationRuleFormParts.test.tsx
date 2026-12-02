@@ -140,8 +140,6 @@ async function renderPart(data: {
           onChange(value);
         }}
         eventType={data.eventType || NotificationRuleEventType.Incident}
-        monitors={[]}
-        labels={[]}
         alertStates={[]}
         alertSeverities={[]}
         incidentSeverities={[]}
@@ -479,8 +477,11 @@ describe("who joins the channel a rule creates", () => {
       boxes[1]!.compareDocumentPosition(boxes[2]!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // Paged to respond: someone paged as an observer is kept informed, not added.
     expect(
-      screen.getByText("Everyone paged by an on-call policy."),
+      screen.getByText(
+        "Everyone paged by an on-call policy to respond. People paged as observers are not added.",
+      ),
     ).toBeVisible();
     expect(
       screen.getByText(

@@ -13,14 +13,22 @@ import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCasePriority from "Common/Models/DatabaseModels/SecurityCasePriority";
 import SecurityCaseStatus from "Common/Models/DatabaseModels/SecurityCaseStatus";
+import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import Team from "Common/Models/DatabaseModels/Team";
+import User from "Common/Models/DatabaseModels/User";
 
 export interface ComponentProps {
   criteriaFilters: Array<NotificationRuleCondition>;
   filterCondition: FilterCondition;
-  monitors: Array<Monitor>;
-  labels: Array<Label>;
+  /*
+   * The monitors, labels, SLOs, policies, people and teams the rules hold,
+   * read by their ids: each undefined until read (#10646, #10689).
+   */
+  monitors?: Array<Monitor> | undefined;
+  labels?: Array<Label> | undefined;
   alertStates: Array<AlertState>;
   alertSeverities: Array<AlertSeverity>;
   incidentSeverities: Array<IncidentSeverity>;
@@ -29,7 +37,16 @@ export interface ComponentProps {
   // A security case rule's: the project's own case priorities and statuses.
   securityCasePriorities?: Array<SecurityCasePriority> | undefined;
   securityCaseStatuses?: Array<SecurityCaseStatus> | undefined;
+  // An SLO rule's: the project's SLOs, to name the ones it picks.
+  serviceLevelObjectives?: Array<ServiceLevelObjective> | undefined;
+  // An on-call rule's: the project's policies, to name the ones it picks.
+  onCallDutyPolicies?: Array<OnCallDutyPolicy> | undefined;
+  // The project's people and teams, to name the owners a condition picks.
+  users?: Array<User> | undefined;
+  teams?: Array<Team> | undefined;
   monitorStatus: Array<MonitorStatus>;
+  // Whether they are being read: a value not read yet is a placeholder.
+  isNamingValues?: boolean | undefined;
 }
 
 /*
@@ -97,7 +114,12 @@ const NotificationRuleConditions: FunctionComponent<ComponentProps> = (
         scheduledMaintenanceStates={props.scheduledMaintenanceStates}
         securityCasePriorities={props.securityCasePriorities}
         securityCaseStatuses={props.securityCaseStatuses}
+        serviceLevelObjectives={props.serviceLevelObjectives}
+        onCallDutyPolicies={props.onCallDutyPolicies}
+        users={props.users}
+        teams={props.teams}
         monitorStatus={props.monitorStatus}
+        isNamingValues={props.isNamingValues}
       />
     );
   };

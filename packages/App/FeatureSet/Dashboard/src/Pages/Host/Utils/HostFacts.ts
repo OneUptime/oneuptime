@@ -1,3 +1,6 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import {
   HOST_DISK_FULL_PERCENT,
   HOST_DISK_NEAR_FULL_PERCENT,
@@ -96,11 +99,16 @@ export function getHostUsage(data: {
   return { percent: percent, tone: getHostUsageTone(data.kind, percent) };
 }
 
-// A percent as a cell writes it: whole from 10, one decimal below ("4.2%").
+/*
+ * A percent as a cell writes it: whole from 10, one decimal below ("4.2%"),
+ * in the reader's digits and percent sign ("۴٫۲٪" in Persian, "4,2 %" in
+ * German; issue #7106).
+ */
 export function formatHostUsagePercent(percent: number): string {
-  return percent >= 10 || percent === 0
-    ? `${Math.round(percent)}%`
-    : `${percent.toFixed(1)}%`;
+  return formatReaderFigure(percent, {
+    decimals: percent >= 10 || percent === 0 ? 0 : 1,
+    isPercent: true,
+  });
 }
 
 export interface HostStatusFacts {
@@ -191,10 +199,32 @@ export function getHostUptimeSeconds(data: {
   return seconds >= 0 ? seconds : null;
 }
 
-// Bytes as the host pages write them: 1024-based, 16 GiB.
+/*
+ * How long a host has been up, as its hero's chip says it: "Up 12d 4h",
+ * "Up 41d" - the largest unit and the one right below it, in `language`
+ * ("41 Tg." in German, "۴۱ روز" in Persian). Never a day count with
+ * seconds beside it: a host booted 41 days and a second ago read "41d 1s",
+ * noise next to a day count that changed every second.
+ */
+export function formatHostUptime(
+  seconds: number,
+  language?: string | undefined,
+): string {
+  return formatDurationCompactInLanguage(seconds, language, {
+    adjacentUnitsOnly: true,
+  });
+}
+
+/*
+ * Bytes as the host pages write them: 1024-based, "16 GiB", one decimal
+ * under ten from KiB up ("8.0 GiB"). A count of bytes is a whole number,
+ * so plain bytes keep none: "0 B", "512 B", never "0.0 B" (issue #7417).
+ * Every host page - the Overview, the process list and a process's page -
+ * writes its sizes with this one.
+ */
 export function formatHostBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes;
@@ -203,5 +233,8 @@ export function formatHostBytes(bytes: number | null | undefined): string {
     value /= 1024;
     index++;
   }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[index]}`;
+  // The number in the reader's digits, the unit as written: "۱۶ GiB".
+  return `${formatReaderFigure(value, {
+    decimals: index > 0 && value < 10 ? 1 : 0,
+  })}\u00A0${units[index]}`;
 }

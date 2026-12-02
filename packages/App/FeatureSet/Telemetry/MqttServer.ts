@@ -1,6 +1,5 @@
 import net from "net";
 import http from "http";
-import { timingSafeEqual } from "crypto";
 import { Duplex } from "stream";
 import {
   Aedes,
@@ -12,6 +11,20 @@ import {
 import WebSocket, { WebSocketServer } from "ws";
 import Express from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, {
+  Span,
+  SpanKind,
+  SpanStatusCode,
+} from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
+import {
+  COMPONENT_ATTRIBUTE_KEY,
+  TelemetryComponent,
+  UNIT_OF_WORK_ATTRIBUTE_KEY,
+  UnitOfWork,
+} from "Common/Types/Telemetry/UnitOfWork";
+import IngestRequestMetrics from "./Middleware/IngestRequestMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
@@ -19,11 +32,18 @@ import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingSe
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import ProjectBlockedException from "Common/Types/Exception/ProjectBlockedException";
 import ProjectService from "Common/Server/Services/ProjectService";
+import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import TelemetryIngestionKeySecretDigest from "Common/Server/Utils/Telemetry/TelemetryIngestionKeySecretDigest";
+import SecretDigest from "Common/Server/Utils/Telemetry/SecretDigest";
 import TelemetryIngestionKeyGuard, {
+  TELEMETRY_INGEST_REFUSAL_REASON_FOR_KEY_REFUSAL,
   TelemetryIngestionKeyRefusal,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyGuard";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
+import TelemetryIngestRefusalRecorder, {
+  recordTelemetryIngestBillingRefusal,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
 import IoTDeviceCredentialService, {
   IoTDeviceCredentialContext,
 } from "Common/Server/Services/IoTDeviceCredentialService";
@@ -31,6 +51,11 @@ import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import { JSONObject } from "Common/Types/JSON";
 import MetricsQueueService from "./Services/Queue/MetricsQueueService";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
+import {
+  QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
+  getTelemetryIngestRefusalReasonForBudget,
+} from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import {
   MQTT_INGEST_ENABLED,
   MQTT_INGEST_PORT,
@@ -68,7 +93,11 @@ import {
  * explicitly (CONNACK rc=4) so a misconfigured device fails loudly
  * instead of silently dropping data. An MQTT 3.1.1 CONNACK carries no
  * reason, so unlike gRPC's status details the device is not told why;
- * the broker logs it. On success the MQTT clientId is namespaced
+ * the broker logs it. The key is checked again on every publish, so
+ * one switched off, expired, deleted or given a new secret closes a
+ * session that is already open within a few seconds (issue #8147).
+ *
+ * On success the MQTT clientId is namespaced
  * by projectId: aedes keys its session/takeover map on clientId
  * globally, so without the prefix a client in one project could evict
  * (and fire the Last Will of) another project's device that happens
@@ -113,18 +142,58 @@ const MQTT_MAX_PACKET_BYTES: number = MQTT_MAX_PAYLOAD_BYTES + 8 * 1024;
 interface MqttAuthContext {
   projectId: ObjectID;
   /*
+   * Present when the client authenticated with a project-wide ingestion
+   * key. Absent for a device credential, which is not an ingestion key.
+   */
+  ingestionKey?: MqttIngestionKeyContext;
+  /*
    * Present when the client authenticated with a per-device credential
    * (username = credential id, password = device secret) instead of a
    * project-wide ingestion key. Device-authenticated clients may only
    * publish under their own oneuptime/<fleet>/<device>/... topics, and
    * every publish re-validates the credential through the service's
-   * cache so revocation cuts a connected device off within ~60s.
+   * cache, so a credential switched off or deleted cuts a connected device
+   * off within about a second on every server (issue #8371).
    */
-  device?: {
-    credentialId: string;
-    fleetName: string;
-    externalId: string;
-  };
+  device?: MqttDeviceContext;
+}
+
+/*
+ * The device credential a client connected with. The secret it presented is
+ * kept as its digest, never the secret (SecretDigest): a heap snapshot of a
+ * broker with a fleet on it holds no device's live password. Each publish
+ * compares it with the credential's current digest, so a credential whose
+ * secret is no longer the one the device holds stops the session too.
+ */
+interface MqttDeviceContext {
+  credentialId: string;
+  projectId: string;
+  fleetName: string;
+  externalId: string;
+  secretKeyDigest: string;
+}
+
+/*
+ * The ingestion key a client connected with, and how it proved it held it.
+ *
+ * Every publish checks the key again (issue #8147): a key switched off,
+ * past its expiry, deleted or given a new secret stops a session that is
+ * already open within CURRENT_STATE_FRESH_MS (TelemetryIngestionKeyService),
+ * not when the device next reconnects - which, for a gateway with a
+ * keep-alive, can be weeks. A new secret is caught by comparing digests:
+ * the session keeps the digest of the secret it presented at CONNECT, never
+ * the secret, so a heap snapshot of a broker with a thousand gateways on it
+ * holds no live credential (TelemetryIngestionKeySecretDigest).
+ */
+interface MqttIngestionKeyContext {
+  ingestionKeyId: ObjectID;
+  secretKeyDigest: string;
+  /*
+   * Set once a publish found the key stopped and the client was closed:
+   * nothing it publishes after - the Last Will aedes publishes as it closes
+   * the client - is ingested, checked or counted again.
+   */
+  isStopped: boolean;
 }
 
 const clientAuthContexts: WeakMap<Client, MqttAuthContext> = new WeakMap();
@@ -149,18 +218,18 @@ const UUID_REGEX: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /*
- * Constant-time-ish secret comparison; both sides are fixed-length
- * UUIDs so timingSafeEqual applies cleanly.
+ * Whether a device credential, as it is now, is still the one a session
+ * proved it held: the same project, and the secret whose digest the session
+ * kept. Digests compare in constant time (SecretDigest.matches); both sides
+ * are digests of lower-cased UUIDs, as Postgres compares them.
  */
-function secretsMatch(presented: string, expected: string): boolean {
-  const presentedBuffer: Buffer = Buffer.from(presented.toLowerCase(), "utf8");
-  const expectedBuffer: Buffer = Buffer.from(expected.toLowerCase(), "utf8");
-  if (presentedBuffer.length !== expectedBuffer.length) {
-    return false;
-  }
-  return timingSafeEqual(
-    presentedBuffer as unknown as NodeJS.ArrayBufferView,
-    expectedBuffer as unknown as NodeJS.ArrayBufferView,
+function isSameDeviceCredential(
+  context: IoTDeviceCredentialContext,
+  device: MqttDeviceContext,
+): boolean {
+  return (
+    context.projectId.toLowerCase() === device.projectId.toLowerCase() &&
+    SecretDigest.matches(context.secretKeyDigest, device.secretKeyDigest)
   );
 }
 
@@ -186,7 +255,10 @@ async function resolveAuthContext(
       if (
         !passwordText ||
         !UUID_REGEX.test(passwordText) ||
-        !secretsMatch(passwordText, context.secretKey)
+        !SecretDigest.matches(
+          SecretDigest.of(passwordText),
+          context.secretKeyDigest,
+        )
       ) {
         return null;
       }
@@ -206,8 +278,10 @@ async function resolveAuthContext(
         projectId: new ObjectID(context.projectId),
         device: {
           credentialId: context.credentialId,
+          projectId: context.projectId,
           fleetName: context.fleetName,
           externalId: context.externalId,
+          secretKeyDigest: SecretDigest.of(passwordText),
         },
       };
     }
@@ -245,31 +319,123 @@ async function resolveAuthContext(
    * replayed into MQTT ingest by the same script that scraped it, from any
    * origin, with no Origin check to fail (a WebSocket handshake's Origin is
    * not something this broker inspects). No OneUptime browser SDK publishes
-   * MQTT; browser keys exist for OTLP and session replay. So a Browser key
-   * presented at CONNECT has no honest explanation, and is refused.
+   * MQTT; browser keys exist for OTLP, session replay and Sentry's browser
+   * SDKs. So a Browser key presented at CONNECT has no honest explanation,
+   * and is refused.
    */
+  if (isIngestionKeyRefused(policy)) {
+    return null;
+  }
+
+  const ingestionKey: MqttIngestionKeyContext = {
+    ingestionKeyId: policy.ingestionKeyId,
+    secretKeyDigest: TelemetryIngestionKeySecretDigest.of(projectSecretKey),
+    isStopped: false,
+  };
+
+  /*
+   * And the key as it is now, as every publish asks it. The lookup by
+   * secret above can be a second behind on servers that did not make a
+   * change, and up to a minute while Redis is down (issue #8370), so a key
+   * stopped moments ago could still pass it - and a gateway thrown off on
+   * its publish would reconnect straight into a session it may not use.
+   * Asked here, it is refused with rc=4 instead, within the same few
+   * seconds as the publish.
+   */
+  const current: TelemetryIngestionKeyPolicy | null =
+    await getCurrentIngestionKeyPolicy({
+      projectId: policy.projectId,
+      ingestionKey: ingestionKey,
+    });
+
+  if (!current) {
+    return null;
+  }
+
+  return { projectId: policy.projectId, ingestionKey: ingestionKey };
+}
+
+/*
+ * Whether this key may not send over MQTT - switched off, past its expiry,
+ * or a Browser key - and if so, says why in the log and counts it against
+ * the key.
+ */
+function isIngestionKeyRefused(policy: TelemetryIngestionKeyPolicy): boolean {
   const refusal: TelemetryIngestionKeyRefusal | null =
     TelemetryIngestionKeyGuard.getRefusal({
       policy: policy,
       surface: TelemetryIngestSurface.Mqtt,
     });
 
-  if (refusal) {
-    /*
-     * CONNACK rc=4 carries no reason string on the wire — MQTT 3.1.1 has no
-     * field for one — so this log line is the only place the WHY exists.
-     * It names the key id and the refusal reason and never the credential:
-     * on this transport the password IS the ingestion key, which is why
-     * nothing in this file ever logs it.
-     */
+  if (!refusal) {
+    return false;
+  }
+
+  /*
+   * CONNACK rc=4 carries no reason string on the wire — MQTT 3.1.1 has no
+   * field for one — and a client closed on its publish is told nothing at
+   * all, so this log line is the only place the WHY exists. It names the
+   * key id and the refusal reason and never the credential: on this
+   * transport the password IS the ingestion key, which is why nothing in
+   * this file ever logs it.
+   */
+  logger.warn(
+    `MQTT: ingestion key ${policy.ingestionKeyId.toString()} refused — ${refusal.reason}.`,
+    { service: "telemetry" },
+  );
+
+  // Counted against the key, for its page (issue #6378).
+  TelemetryIngestRefusalRecorder.record({
+    projectId: policy.projectId,
+    ingestionKeyId: policy.ingestionKeyId,
+    reason: TELEMETRY_INGEST_REFUSAL_REASON_FOR_KEY_REFUSAL[refusal.reason],
+    surface: TelemetryIngestSurface.Mqtt,
+  });
+
+  return true;
+}
+
+/*
+ * The key a client connected with, as it is now (issue #8147) - or null
+ * when it may no longer send: deleted, given a new secret, switched off or
+ * past its expiry (TelemetryIngestionKeyService.getCurrentPolicyById, kept
+ * for a few seconds, so publishes do not read Postgres). A key that is
+ * gone, or has a new secret, is not counted: like a token no key has at
+ * CONNECT, the secret the client holds opens no key. Anything the lookup
+ * throws is infrastructural and propagates.
+ */
+async function getCurrentIngestionKeyPolicy(data: {
+  projectId: ObjectID;
+  ingestionKey: MqttIngestionKeyContext;
+}): Promise<TelemetryIngestionKeyPolicy | null> {
+  const current: TelemetryIngestionKeyPolicy | null =
+    await TelemetryIngestionKeyService.getCurrentPolicyById({
+      ingestionKeyId: data.ingestionKey.ingestionKeyId,
+      secretKeyDigest: data.ingestionKey.secretKeyDigest,
+    });
+
+  /*
+   * A key never moves between projects; a different project on the row
+   * would mean the id now names something else, and is no key of this
+   * session's.
+   */
+  if (
+    !current ||
+    current.projectId.toString().toLowerCase() !==
+      data.projectId.toString().toLowerCase()
+  ) {
     logger.warn(
-      `MQTT: ingestion key ${policy.ingestionKeyId.toString()} refused — ${refusal.reason}.`,
+      `MQTT: ingestion key ${data.ingestionKey.ingestionKeyId.toString()} refused — it was deleted, or its secret was reset.`,
       { service: "telemetry" },
     );
     return null;
   }
 
-  return { projectId: policy.projectId };
+  if (isIngestionKeyRefused(current)) {
+    return null;
+  }
+
+  return current;
 }
 
 async function handleAuthorizePublish(
@@ -304,19 +470,55 @@ async function handleAuthorizePublish(
 
   if (authContext.device) {
     /*
-     * Revocation check on every publish, served from the service's
-     * short-TTL cache: disabling or deleting the credential cuts a
-     * connected device off within one cache window instead of
-     * lingering for the life of its session.
+     * Revocation check on every publish, served from the service's cache
+     * (no Postgres read per publish): a credential switched off or deleted
+     * through any server cuts a connected device off within about a second
+     * (the credential's generation, issue #8371), or within a minute while
+     * Redis is down, instead of lingering for the life of its session. A
+     * credential whose secret is no longer the one the device connected
+     * with stops it too.
      */
     const liveContext: IoTDeviceCredentialContext | null =
       await IoTDeviceCredentialService.getCredentialContext(
         authContext.device.credentialId,
       );
 
-    if (!liveContext) {
+    if (
+      !liveContext ||
+      !isSameDeviceCredential(liveContext, authContext.device)
+    ) {
       logger.warn(
         `MQTT: closing client "${client.id}" — device credential was revoked or deleted.`,
+        { service: "telemetry" },
+      );
+      client.close();
+      return;
+    }
+  }
+
+  /*
+   * The ingestion key it connected with, as it is now (issue #8147): a key
+   * switched off, past its expiry, deleted or given a new secret since
+   * CONNECT closes the client, so it reconnects and is refused with rc=4.
+   * Nothing it sent is ingested or stamped - its Last Will, which aedes
+   * publishes as the client closes, included.
+   */
+  let currentIngestionKey: TelemetryIngestionKeyPolicy | null = null;
+
+  if (authContext.ingestionKey) {
+    if (authContext.ingestionKey.isStopped) {
+      return;
+    }
+
+    currentIngestionKey = await getCurrentIngestionKeyPolicy({
+      projectId: projectId,
+      ingestionKey: authContext.ingestionKey,
+    });
+
+    if (!currentIngestionKey) {
+      authContext.ingestionKey.isStopped = true;
+      logger.warn(
+        `MQTT: closing client "${client.id}" — the ingestion key it connected with can no longer send.`,
         { service: "telemetry" },
       );
       client.close();
@@ -359,6 +561,8 @@ async function handleAuthorizePublish(
   const payload: Buffer = Buffer.isBuffer(packet.payload)
     ? packet.payload
     : Buffer.from(packet.payload || "", "utf8");
+  const startNs: bigint = process.hrtime.bigint();
+  const payloadBytes: number = payload.byteLength;
 
   const parsed: MqttPublishParseResult = parseMqttPublish({
     topic: packet.topic,
@@ -378,6 +582,18 @@ async function handleAuthorizePublish(
       `MQTT: dropped publish to "${packet.topic}" — ${parsed.error}`,
       { service: "telemetry" },
     );
+    IngestRequestMetrics.recordProtocolIngest({
+      signal: "metrics",
+      surface: TelemetryIngestSurface.Mqtt,
+      outcome: "rejected",
+      durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+      payloadBytes: payloadBytes,
+    });
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal": "metrics",
+      "telemetry.surface": TelemetryIngestSurface.Mqtt,
+      reason: "malformed_payload",
+    });
     return;
   }
 
@@ -400,6 +616,18 @@ async function handleAuthorizePublish(
         `MQTT: dropped publish to "${packet.topic}" — device credential "${authContext.device.credentialId}" is scoped to fleet "${authContext.device.fleetName}", device "${authContext.device.externalId}".`,
         { service: "telemetry" },
       );
+      IngestRequestMetrics.recordProtocolIngest({
+        signal: "metrics",
+        surface: TelemetryIngestSurface.Mqtt,
+        outcome: "rejected",
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        payloadBytes: payloadBytes,
+      });
+      AppMetrics.getIngestRejectedCounter().add(1, {
+        "telemetry.signal": "metrics",
+        "telemetry.surface": TelemetryIngestSurface.Mqtt,
+        reason: "device_scope_violation",
+      });
       return;
     }
 
@@ -407,6 +635,11 @@ async function handleAuthorizePublish(
   }
 
   if (TelemetryIngestionDisabled.isDisabled()) {
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal": "metrics",
+      "telemetry.surface": TelemetryIngestSurface.Mqtt,
+      reason: "disabled",
+    });
     // Same contract as the other ingest paths: accept and drop.
     return;
   }
@@ -427,7 +660,103 @@ async function handleAuthorizePublish(
     url: "/mqtt/v1/metrics",
   };
 
-  await MetricsQueueService.addMetricIngestJob(req as TelemetryRequest);
+  let outcome: "accepted" | "rejected" | "error" = "error";
+  const enqueuePublish: () => Promise<void> = async (): Promise<void> => {
+    try {
+      await MetricsQueueService.addMetricIngestJob(req as TelemetryRequest);
+      outcome = "accepted";
+    } catch (err) {
+      /*
+       * Refused while OneUptime catches up (TelemetryIngestShedding): counted
+       * against the key the client connected with, as the HTTP and gRPC
+       * ports count theirs (#11440), so the project's pages say so. A device
+       * credential names no key, and is counted nowhere.
+       */
+      if (err instanceof TelemetryIngestShedError) {
+        outcome = "rejected";
+        AppMetrics.getIngestRejectedCounter().add(1, {
+          "telemetry.signal": "metrics",
+          "telemetry.surface": TelemetryIngestSurface.Mqtt,
+          reason: "queue_shed",
+        });
+        if (currentIngestionKey) {
+          TelemetryIngestRefusalRecorder.record({
+            projectId: currentIngestionKey.projectId,
+            ingestionKeyId: currentIngestionKey.ingestionKeyId,
+            reason: getTelemetryIngestRefusalReasonForBudget(err.refusal),
+            surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[err.refusal.signal],
+          });
+        }
+      }
+
+      throw err;
+    } finally {
+      IngestRequestMetrics.recordProtocolIngest({
+        signal: "metrics",
+        surface: TelemetryIngestSurface.Mqtt,
+        outcome: outcome,
+        durationMs: Number(process.hrtime.bigint() - startNs) / 1e6,
+        payloadBytes: payloadBytes,
+      });
+    }
+  };
+
+  await TelemetryContext.runWithContext(
+    {
+      projectId: projectId.toString(),
+      [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.HttpRequest,
+      [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Api,
+      telemetryIngestSurface: TelemetryIngestSurface.Mqtt,
+    },
+    async (): Promise<void> => {
+      if (!Telemetry.isSpanExportEnabled()) {
+        await enqueuePublish();
+        return;
+      }
+
+      await Telemetry.startActiveSpan({
+        name: "mqtt.publish",
+        options: {
+          kind: SpanKind.SERVER,
+          attributes: {
+            "messaging.system": "mqtt",
+            "telemetry.signal": "metrics",
+            "telemetry.surface": TelemetryIngestSurface.Mqtt,
+            "telemetry.payload.bytes": payloadBytes,
+          },
+        },
+        fn: async (span: Span): Promise<void> => {
+          try {
+            await enqueuePublish();
+          } catch (err) {
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          } finally {
+            span.end();
+          }
+        },
+      });
+    },
+  );
+
+  /*
+   * The key is now in use, so "Last Used At" and the guides' first-data
+   * wait see a key that sends only over MQTT (issue #8020). Stamped through
+   * the helper the HTTP and gRPC paths use, and only here, once the queue
+   * has taken the publish: a CONNECT refused for its key never gets a
+   * publish, and a key stopped since CONNECT, a blocked or unpaid project,
+   * a dropped payload (malformed, off its device's topics, or ingest
+   * switched off), a skipped will replay and a failed enqueue all return or
+   * throw before this line. A device credential names no ingestion key, so
+   * nothing is stamped for it. Fire and forget, so the publish is never held
+   * up by it.
+   */
+  if (currentIngestionKey) {
+    TelemetryIngestionKeyLastUsed.stamp(currentIngestionKey);
+  }
 }
 
 async function createMqttBroker(): Promise<Aedes> {
@@ -509,6 +838,15 @@ async function createMqttBroker(): Promise<Aedes> {
           err instanceof ProjectBlockedException
         ) {
           logger.warn(err.message, { service: "telemetry" });
+
+          /*
+           * Counted against the project-wide key it was thrown for, when
+           * one was (issue #6378); a device credential names no key.
+           */
+          recordTelemetryIngestBillingRefusal({
+            err,
+            surface: TelemetryIngestSurface.Mqtt,
+          });
           done(
             makeAuthenticateError(
               err.message,
@@ -565,6 +903,22 @@ async function createMqttBroker(): Promise<Aedes> {
     );
     callback(null, null);
   };
+
+  broker.on("clientReady", (): void => {
+    try {
+      AppMetrics.getMqttConnectionsActive().add(1);
+    } catch {
+      // Metrics must never disrupt client lifecycle.
+    }
+  });
+
+  broker.on("clientDisconnect", (): void => {
+    try {
+      AppMetrics.getMqttConnectionsActive().add(-1);
+    } catch {
+      // Metrics must never disrupt client lifecycle.
+    }
+  });
 
   broker.on("clientError", (client: Client, err: Error): void => {
     logger.debug(

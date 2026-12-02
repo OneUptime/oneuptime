@@ -3,7 +3,8 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * Runbook variables, and SSH and kubectl steps that take a script, in a
@@ -172,6 +173,18 @@ async function openSecretPicker(
   return options;
 }
 
+/*
+ * "Changes saved", said in the corner where the Dashboard says a change
+ * worked: a toast, not a "Saved" dialog to click away (#9120).
+ */
+function changesSavedToast(page: Page): Locator {
+  return page.getByTestId("toast").filter({
+    has: page
+      .getByTestId("toast-title")
+      .getByText("Changes saved", { exact: true }),
+  });
+}
+
 async function saveSteps(page: Page): Promise<Array<SavedStep>> {
   const before: number = (await recorded(page)).updates.length;
   await page.getByRole("button", { name: "Save Steps" }).click();
@@ -180,9 +193,14 @@ async function saveSteps(page: Page): Promise<Array<SavedStep>> {
       return (await recorded(page)).updates.length;
     })
     .toBe(before + 1);
-  const saved: Locator = page.getByTestId("modal");
-  await expect(saved).toContainText("Runbook steps saved successfully.");
-  await saved.getByRole("button", { name: "Got it" }).click();
+  // The page says it saved, without a dialog over the steps.
+  const saved: Locator = changesSavedToast(page);
+  await expect(saved).toBeVisible();
+  await expect(saved).toHaveAttribute("data-toast-type", "success");
+  await expect(page.getByTestId("modal")).toHaveCount(0);
+  // Closed, so the next save's toast is its own.
+  await saved.getByTestId("toast-dismiss").click();
+  await expect(saved).toHaveCount(0);
   const updates: Recorded["updates"] = (await recorded(page)).updates;
   const last: Recorded["updates"][number] = updates[updates.length - 1]!;
   expect({ model: last.model, id: last.id }).toEqual({
@@ -810,10 +828,10 @@ test.describe("steps written with a credential", () => {
       0,
     );
     // The sign sits on the title's line, after the title.
-    const titleBox: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("runbook-step-2-title-text").boundingBox())!;
-    const signBox: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("runbook-step-2-no-longer-runs").boundingBox())!;
+    const [titleBox, signBox] = (await boxesInOneFrame([
+      page.getByTestId("runbook-step-2-title-text"),
+      page.getByTestId("runbook-step-2-no-longer-runs"),
+    ])) as [FrameBox, FrameBox];
     expect(signBox.x).toBeGreaterThan(titleBox.x + titleBox.width - 1);
     // At a laptop's width it says it in words.
     expect(signBox.width).toBeGreaterThan(60);
@@ -999,4 +1017,20 @@ test.describe("on every screen", () => {
       ).replace("{{runner}}", "prod-bastion"),
     );
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return language === "en"
+      ? VARIABLES_PAGE
+      : `${VARIABLES_PAGE}?lang=${language}`;
+  },
 });

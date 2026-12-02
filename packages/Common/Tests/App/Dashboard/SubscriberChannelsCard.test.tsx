@@ -514,7 +514,9 @@ describe("flipping a switch", () => {
 
   test("a refused save moves the switch back, and says why under it", async () => {
     updateByIdMock.mockRejectedValue(
-      new Error("Please upgrade your plan to Scale to access this feature"),
+      new Error(
+        "This feature needs the Scale plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+      ),
     );
 
     await renderCard();
@@ -528,7 +530,7 @@ describe("flipping a switch", () => {
       expect(
         within(rowFor("enableWebhookSubscribers")).getByRole("alert"),
       ).toHaveTextContent(
-        "Please upgrade your plan to Scale to access this feature",
+        "This feature needs the Scale plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
       );
     });
     await waitFor(() => {
@@ -577,7 +579,7 @@ describe("flipping a switch", () => {
       expect(
         within(rowFor("enableSmsSubscribers")).getByRole("alert"),
       ).toHaveTextContent(
-        "Visitors can't subscribe by SMS while SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Settings.",
+        "Visitors can't subscribe by SMS while SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.",
       );
     });
     expect(switchFor("enableSmsSubscribers")).toHaveAttribute(

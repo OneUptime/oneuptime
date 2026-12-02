@@ -2,6 +2,7 @@ import React, { ReactElement } from "react";
 import Detail from "../Detail/Detail";
 import FormValues from "./Types/FormValues";
 import GenericObject from "../../../Types/GenericObject";
+import { JSONValue } from "../../../Types/JSON";
 import Fields from "./Types/Fields";
 import FormFieldSchemaTypeUtil from "./Utils/FormFieldSchemaTypeUtil";
 import FormFieldSchemaType from "./Types/FormFieldSchemaType";
@@ -11,8 +12,9 @@ import FieldType from "../Types/FieldType";
 import { FormStep } from "./Types/FormStep";
 import HorizontalRule from "../HorizontalRule/HorizontalRule";
 import {
-  translateTemplate,
+  getGlobalTranslator,
   translateText,
+  Translator,
 } from "../../Utils/TranslateTemplate";
 import { PeopleListFromIds } from "../PeoplePicker/PeopleList";
 import {
@@ -68,12 +70,26 @@ const getFileSummaryElement: <T extends GenericObject>(
     return undefined;
   }
 
+  /*
+   * "File 2" for a file with no name of its own, counted in the reader's
+   * digits: "فایل ۲" in Persian, as BasicForm's "Step 1 of 2" (#7933).
+   */
+  const nameFileByNumber: (index: number) => string = (
+    index: number,
+  ): string => {
+    const translator: Translator = getGlobalTranslator();
+
+    return translator.translateTemplate("File {{number}}", {
+      number: translator.formatNumber(index + 1),
+    });
+  };
+
   const formatFileName: (
     file: FileSummaryItem | string,
     index: number,
   ) => string = (file: FileSummaryItem | string, index: number): string => {
     if (!file) {
-      return translateTemplate("File {{number}}", { number: index + 1 });
+      return nameFileByNumber(index);
     }
 
     if (typeof file === "string") {
@@ -87,7 +103,7 @@ const getFileSummaryElement: <T extends GenericObject>(
       fileObject.fileName ||
       fileObject.slug ||
       fileObject._id ||
-      translateTemplate("File {{number}}", { number: index + 1 })
+      nameFileByNumber(index)
     );
   };
 
@@ -328,6 +344,10 @@ export const getFormSummaryFields: <T extends GenericObject>(
     if (section && sentences.length > 0) {
       summarisedSectionId = section.id;
 
+      // The line a component works out, where the section has one.
+      const summaryElement: ReactElement | undefined =
+        section.getSummaryElement?.(formValues);
+
       rows.push({
         // Detail draws a row only under a key; the section's own id is one.
         field: { [section.id]: true } as unknown as Field<T>["field"],
@@ -335,11 +355,12 @@ export const getFormSummaryFields: <T extends GenericObject>(
         getSummaryElement: (): ReactElement => {
           return (
             <span data-testid="form-summary-section-summary">
-              {sentences
-                .map((sentence: string): string => {
-                  return translateText(sentence) ?? sentence;
-                })
-                .join(" ")}
+              {summaryElement ||
+                sentences
+                  .map((sentence: string): string => {
+                    return translateText(sentence) ?? sentence;
+                  })
+                  .join(" ")}
             </span>
           );
         },
@@ -360,6 +381,12 @@ export interface ComponentProps<T> {
   formValues: FormValues<T>;
   formFields: Fields<T>;
   formSteps: FormStep<T>[] | undefined;
+  /*
+   * Sets a field's value as its footer would (FieldFooterProps), for a
+   * field's review row that offers a one-click fix. Left out, review rows
+   * are handed nothing to set it with.
+   */
+  setFieldValue?: ((field: Field<T>, value: JSONValue) => void) | undefined;
 }
 
 const FormSummary: <T extends GenericObject>(
@@ -368,6 +395,36 @@ const FormSummary: <T extends GenericObject>(
   props: ComponentProps<T>,
 ): ReactElement => {
   const { formValues, formFields } = props;
+
+  // A field's own review row, handed what it can do to its field.
+  const getFieldSummaryElement: (
+    field: Field<T>,
+  ) => SummaryElementFn<T> | undefined = (
+    field: Field<T>,
+  ): SummaryElementFn<T> | undefined => {
+    const getSummaryElement: Field<T>["getSummaryElement"] =
+      field.getSummaryElement;
+
+    if (!getSummaryElement) {
+      return undefined;
+    }
+
+    const setFieldValue: ComponentProps<T>["setFieldValue"] =
+      props.setFieldValue;
+
+    return (item: FormValues<T>): ReactElement | undefined => {
+      return getSummaryElement(
+        item,
+        setFieldValue
+          ? {
+              setValue: (value: JSONValue): void => {
+                setFieldValue(field, value);
+              },
+            }
+          : undefined,
+      );
+    };
+  };
 
   const getDetailForFormFields: <T extends GenericObject>(
     formValues: FormValues<T>,
@@ -395,7 +452,7 @@ const FormSummary: <T extends GenericObject>(
                       field.fieldType || FormFieldSchemaType.Text,
                     ),
                 description: field.description || "",
-                getElement: (field.getSummaryElement ||
+                getElement: (getFieldSummaryElement(field as Field<any>) ||
                   defaultSummaryElement) as any,
                 /*
                  * A dropdown's form value is only the chosen ID. The options
@@ -424,11 +481,16 @@ const FormSummary: <T extends GenericObject>(
   const getFormStepTitle: (formStep: FormStep<T>) => ReactElement = (
     formStep: FormStep<T>,
   ): ReactElement => {
-    return (
-      <h2 className="text-md font-medium text-gray-900 mb-3">
-        {formStep.title}
-      </h2>
-    );
+    /*
+     * In the reader's language, looked up as the step list and the narrow
+     * "Step 2 of 3" title look it up, so the summary names each step as the
+     * step list beside it does. A product's name is shown as given.
+     */
+    const title: string = formStep.isTitleProductName
+      ? formStep.title
+      : translateText(formStep.title) ?? formStep.title;
+
+    return <h2 className="text-md font-medium text-gray-900 mb-3">{title}</h2>;
   };
 
   const getDetailForFormStep: (formStep: FormStep<T>) => ReactElement = (

@@ -11,7 +11,7 @@ Der er en Begivenheder-side to steder:
 
 - Tidsrummets begivenheder, de nyeste først. Hver række fortæller, hvad der skete, på hvilken enhed, med hvad - interfacet, tunnelen, gatewayen - og med enhedens egne ord.
 - **Problemer**, **Genopretninger** og **Til orientering**, hver med antallet i tidsrummet. Klik på en af dem for kun at se dem.
-- Vælgeren **Alle begivenheder** og, på netværkets side, vælgeren **All devices** indsnævrer listen yderligere. Tidsrummet og filtrene gemmes i sidens adresse, så et link åbner præcis den samme visning.
+- Vælgeren **Alle begivenheder** og, på netværkets side, vælgeren **Alle enheder** indsnævrer listen yderligere. Tidsrummet og filtrene gemmes i sidens adresse, så et link åbner præcis den samme visning.
 - Klik på en begivenhed for at åbne den: hvornår den skete, hvad den handler om, beskeden, som enheden sendte den, og alle attributter, OneUptime læste ud af den.
 - **Opret advarsel** tilbyder de advarsler, de fleste netværk vil have, og **Opret advarsel for denne begivenhed** laver en for den begivenhed, du har åbnet. Se [Advarsler](#advarsler).
 
@@ -97,7 +97,7 @@ Alle sonder lytter efter syslog på port 5140, over UDP og over TCP. Over TCP er
 
 1. en enhed, som sonden poller, hvis værtsnavn er den adresse (eller slås op til den), eller som har den under **Andre adresser** på sin **Indstillinger**-side;
 2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med den adresse, eller med det værtsnavn, beskeden bærer, når præcis én enhed har det navn;
-3. ellers gemmes beskeden på din egen sonde til netværkets Begivenheder-side under **Sender syslog, endnu ikke en enhed**, indtil du siger, hvilken enhed den hører til. En global sonde smider den væk.
+3. ellers gemmes beskeden på din egen sonde til netværkets Begivenheder-side under **Sender syslog eller SNMP-traps, endnu ikke en enhed**, indtil du siger, hvilken enhed den hører til. En global sonde smider den væk.
 
 En linje fra en ukendt adresse, som ikke har nogen syslog-prioritet og ikke er en begivenhed, regnes for støj og smides væk.
 
@@ -219,14 +219,14 @@ Tilføj en ekstern syslog-server på enheden: sondens IP-adresse, port 5140, ove
 
 Hver af dem er en [log-monitor](/docs/monitor/logs-monitor), der tæller begivenheden over de seneste 5 minutter, med **Gruppér efter attributter** sat, så hver tunnel, gateway eller hvert interface får sin egen advarsel, og med **Løst af attributter** sat til den begivenhed, der siger, at problemet er ovre. Sådan en advarsel forbliver åben, indtil den begivenhed ankommer for den samme enhed og den samme tunnel, uanset hvor længe det varer; se [Løst af en log](/docs/monitor/logs-monitor#løst-af-en-log). OneUptime læser ingen begivenhed, der siger, at en temperatur er normal igen, så en temperaturadvarsel forbliver åben, indtil du løser den.
 
-Fra en enheds **Begivenheder**-fane overvåger monitorerne kun den enhed. For enhver anden begivenhed åbner du en på Begivenheder-siden og klikker på **Opret advarsel for denne begivenhed**. For at sende en advarsel et sted hen, eller for at tilkalde nogen, føjer du en vagtpolitik eller et workflow til monitoren som til enhver anden.
+Fra en enheds **Begivenheder**-fane overvåger monitorerne kun den enhed. For enhver anden begivenhed åbner du en på Begivenheder-siden og klikker på **Opret advarsel for denne begivenhed**. For at sende en advarsel et sted hen, eller for at tilkalde nogen, føjer du en vagtpolitik eller en arbejdsgang til monitoren som til enhver anden.
 
 ## Adresser, der ikke er enheder endnu
 
-Syslog kan ankomme, før den enhed, der sender det, er føjet til OneUptime. På din egen sonde gemmes det, dets begivenheder står på netværkets Begivenheder-side med det navn, enheden giver sig selv, og adressen står under **Sender syslog, endnu ikke en enhed**:
+Syslog og SNMP-traps kan ankomme, før den enhed, der sender dem, er føjet til OneUptime. På din egen sonde gemmes de, og på en global sonde gælder det også en SNMPv3-trap, der er signeret med dit projekts egne loginoplysninger. Deres begivenheder står på netværkets Begivenheder-side med det navn, enheden giver sig selv, og adressen står under **Sender syslog eller SNMP-traps, endnu ikke en enhed** med det, den sender: syslog, SNMP-traps eller begge dele. En leverandørs egen trap, der ikke er en begivenhed, er kun i Protokoller, og dens afsender står der alligevel:
 
-- **Tilføj som enhed** åbner **Tilføj enhed** med adressen og sonden udfyldt. De beskeder, der allerede er ankommet, bliver på netværkets side; nye går til enheden.
-- **Det er en af mine enheder** føjer adressen til en enheds **Andre adresser**: brug den, når en enhed, du allerede har tilføjet, sender fra en anden adresse, f.eks. en loopback. Dens beskeder går til den enhed fra det næste minut.
+- **Tilføj som enhed** åbner **Tilføj enhed** med adressen og sonden udfyldt og også lokationen, når dens traps blev signeret med lokationens standard-SNMPv3-loginoplysninger. Det, der allerede er ankommet, bliver, hvor det er; det, der kommer bagefter, går til enheden.
+- **Det er en af mine enheder** føjer adressen til en enheds **Andre adresser**: brug den, når en enhed, du allerede har tilføjet, sender fra en anden adresse, f.eks. en loopback. Dens syslog og SNMP-traps går til den enhed fra det næste minut.
 
 Flere enheder bag én NAT-adresse deler den adresse, så deres beskeder går til den ene enhed, der har den, medmindre en besked nævner sin egen enhed.
 
@@ -246,7 +246,7 @@ En pipeline hører til sit projekt. For at bruge en i et andet projekt opretter 
 
 - **Syslog over TLS** (RFC 5425). Sonden tager imod almindelig UDP og TCP; hold vejen mellem enhederne og sonden på et netværk, du stoler på.
 - **Deling af parsere mellem projekter.** En pipeline kan endnu ikke eksporteres og importeres.
-- **Begivenheder fra andre SNMP-traps end de fire standard-traps.** En leverandørs egne traps gemmes som logs, og advarsler på dem laves med kriteriet **SNMP Trap Received (Trap OID)** i [netværksenheds-monitoren](/docs/monitor/network-device-monitor).
+- **Begivenheder fra andre SNMP-traps end de fire standard-traps.** En leverandørs egne traps gemmes som logs, og advarsler på dem laves med kriteriet **SNMP-trap modtaget (trap-OID)** i [netværksenheds-monitoren](/docs/monitor/network-device-monitor).
 - **Cambium cnMatrix-switche, Aruba mobility controllere og FortiGate i CEF-tilstand.** Deres beskeder gemmes og kan søges i; der læses endnu ingen begivenheder ud af dem.
 - **En livevisning.** Begivenheder-siden viser det, der var ankommet, da den blev åbnet; brug dens opdateringsknap eller livevisningen i **Protokoller**.
 
@@ -254,7 +254,7 @@ En pipeline hører til sit projekt. For at bruge en i et andet projekt opretter 
 
 Hvis en Begivenheder-side stadig viser sine opsætningstrin:
 
-- **Modtager sonden overhovedet noget?** Netværkets Begivenheder-side viser under **Sender syslog, endnu ikke en enhed** alle adresser, der har sendt syslog i tidsrummet. Står enheden der, sender den fra en adresse, der ikke er dens værtsnavn: føj den adresse til dens **Andre adresser**.
+- **Modtager sonden overhovedet noget?** Netværkets Begivenheder-side viser under **Sender syslog eller SNMP-traps, endnu ikke en enhed** alle adresser, der har sendt syslog eller SNMP-traps i tidsrummet. Står enheden der, sender den fra en adresse, der ikke er dens værtsnavn: føj den adresse til dens **Andre adresser**.
 - **Firewalls og Docker.** Tillad port 5140 fra enheden til sonden, og publicer porten, hvis sonden kører i Docker. Mange enheder sender til port 514, medmindre de får andet at vide.
 - **Sondens log.** Ved opstart logger sonden den port, den lytter på, eller at den ikke kunne åbne den. Når den smider beskeder væk over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logger den hvor mange, én gang i minuttet.
 - **En global sonde.** En enhed, der polles af en global sonde, kan ikke sende syslog til den fra et privat netværk. Kør en brugerdefineret sonde på enhedens netværk, og vælg den i enhedens indstillinger.

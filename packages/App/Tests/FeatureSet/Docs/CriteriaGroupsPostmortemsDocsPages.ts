@@ -1,5 +1,5 @@
 /*
- * The three pages docs overhaul task 36 added - Monitor Criteria & Statuses
+ * The three pages docs overhaul task 36 added - Criteria & Statuses
  * and Monitor Groups in the Monitor group, Postmortems in the Incidents
  * group - by the paths their suites name them with, where each sits in the
  * nav, and the words a translation keeps as written or words freely.
@@ -34,7 +34,7 @@ export const CRITERIA_GROUPS_POSTMORTEMS_PAGES: ReadonlyArray<CriteriaGroupsPost
   [
     {
       page: CRITERIA_AND_STATUSES,
-      navTitle: "Monitor Criteria & Statuses",
+      navTitle: "Criteria & Statuses",
       navGroup: "Monitor",
       after: "Monitor Templates",
     },
@@ -42,7 +42,7 @@ export const CRITERIA_GROUPS_POSTMORTEMS_PAGES: ReadonlyArray<CriteriaGroupsPost
       page: MONITOR_GROUPS,
       navTitle: "Monitor Groups",
       navGroup: "Monitor",
-      after: "Monitor Criteria & Statuses",
+      after: "Criteria & Statuses",
     },
     {
       page: POSTMORTEMS,
@@ -53,16 +53,22 @@ export const CRITERIA_GROUPS_POSTMORTEMS_PAGES: ReadonlyArray<CriteriaGroupsPost
   ];
 
 /*
- * Bold words every language writes as the English does, by page: the
- * criteria editor's filter and window names that no Dashboard locale has a
- * wording for (the dropdowns draw them as they are), and the built-in
- * outlines of Generate Postmortem with AI, which the dialog lists by their
- * English names in every language.
+ * Bold words every language writes as the English does, by page: the "⋯"
+ * that opens a row's menu, and the built-in outlines of Generate Postmortem
+ * with AI, which the dialog lists by their English names in every language.
+ * (The criteria editor's filter and window names - Is Online, All Values,
+ * Response Header Value, JavaScript Expression - were kept too until
+ * 31eadaee92e gave them keys, worded in every language in f155e8e0998: the
+ * dropdowns draw them translated, so the pages name them as drawn.)
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    // The "⋯" that opens a row's menu, drawn the same in every language.
-    [CRITERIA_AND_STATUSES]: ["Is Online", "All Values", "⋯"],
+    /*
+     * The "⋯" that opens a row's menu, drawn the same in every language, and
+     * the If No Data options the criteria form offers without a locale key
+     * (NoDataPolicy values), as every probe check page names them.
+     */
+    [CRITERIA_AND_STATUSES]: ["⋯", "Ignore", "Treat As Zero"],
     [POSTMORTEMS]: [
       "Standard Postmortem",
       "Detailed Technical Postmortem",
@@ -79,9 +85,19 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [CRITERIA_AND_STATUSES]: [
     "One at a time.",
     "Closing.",
+    // Which criteria opens what on a check that stops at the first match (#11238).
+    "The criteria that acts.",
     "Several probes.",
     "A parent monitor that is down.",
     "Scheduled maintenance.",
+    // Judging a window of checks (#10355).
+    "Each probe on its own.",
+    "A window that is not full yet.",
+    "A window with no checks.",
+    // What an incident or alert keeps of the check.
+    "The field.",
+    "The values.",
+    "An excerpt.",
     // Archiving a monitor status.
     "Nobody can pick it again.",
     "Archived statuses are listed apart",
@@ -89,7 +105,9 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   [MONITOR_GROUPS]: [
     "Archived monitors do not count.",
+    "Monitors with monitoring off do not count.",
     "An empty group is operational.",
+    "Monitoring off shows Disabled.",
     "The order is yours.",
     "Your plan.",
     "The switch.",
@@ -123,6 +141,7 @@ export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "OneUptime AI",
   "OneUptime",
   "Microsoft Teams",
+  "Mattermost",
   "Slack",
   "Terraform",
   "Markdown",

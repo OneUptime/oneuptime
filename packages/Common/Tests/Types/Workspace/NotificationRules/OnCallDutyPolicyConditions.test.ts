@@ -1,3 +1,4 @@
+import { SharedNameKind } from "../../../../Types/Database/SharedNames";
 import FilterCondition from "../../../../Types/Filter/FilterCondition";
 import NotificationRuleEventType from "../../../../Types/Workspace/NotificationRules/EventType";
 import {
@@ -18,6 +19,8 @@ import MonitorStatus from "../../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenanceState from "../../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCasePriority from "../../../../Models/DatabaseModels/SecurityCasePriority";
 import SecurityCaseStatus from "../../../../Models/DatabaseModels/SecurityCaseStatus";
+import ServiceLevelObjective from "../../../../Models/DatabaseModels/ServiceLevelObjective";
+import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import { DropdownOption } from "../../../../UI/Components/Dropdown/Dropdown";
 import {
   buildDefaultTestPriorities,
@@ -77,6 +80,8 @@ function dropdownData(): {
   monitors: Array<Monitor>;
   securityCasePriorities: Array<SecurityCasePriority>;
   securityCaseStatuses: Array<SecurityCaseStatus>;
+  serviceLevelObjectives: Array<ServiceLevelObjective>;
+  onCallDutyPolicies: Array<OnCallDutyPolicy>;
 } {
   return {
     alertSeverities: [
@@ -109,6 +114,25 @@ function dropdownData(): {
     // A security case rule's: a new project's case priorities and statuses.
     securityCasePriorities: buildDefaultTestPriorities(),
     securityCaseStatuses: buildDefaultTestStatuses(),
+    /*
+     * A Service Level Objective rule's SLOs condition (ff8cd72861f): the
+     * project's SLOs, which the rules table fetches for that event type.
+     */
+    serviceLevelObjectives: [
+      named(
+        new ServiceLevelObjective(),
+        "c8c8c8c8c8c8c8c8c8c8c8c8",
+        "Checkout availability",
+      ),
+    ],
+    // An on-call rule's On-Call Policy condition (#7554): the project's policies.
+    onCallDutyPolicies: [
+      named(
+        new OnCallDutyPolicy(),
+        "c9c9c9c9c9c9c9c9c9c9c9c9",
+        "Payments Escalation",
+      ),
+    ],
   };
 }
 
@@ -159,15 +183,17 @@ function onCallValues(overrides: Partial<CheckOnValues> = {}): CheckOnValues {
 
 describe("On-Call Duty Policy notification rule conditions (#3459)", () => {
   describe("the Filter Type dropdown", () => {
-    it("lists the three on-call check-ons instead of nothing", () => {
+    it("lists the on-call check-ons instead of nothing: the policies first, then words, labels and owners", () => {
       expect(
         NotificationRuleConditionUtil.getCheckOnByEventType(
           NotificationRuleEventType.OnCallDutyPolicy,
         ),
       ).toEqual([
+        NotificationRuleConditionCheckOn.OnCallDutyPolicies,
         NotificationRuleConditionCheckOn.OnCallDutyPolicyName,
         NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription,
         NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        NotificationRuleConditionCheckOn.OnCallDutyPolicyOwners,
       ]);
     });
 
@@ -306,9 +332,23 @@ describe("On-Call Duty Policy notification rule conditions (#3459)", () => {
           checkOn: NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
         });
 
+      /*
+       * A label's name is its owner's, drawn as written (#7782), with what
+       * tells it apart from a label that shares its name (#10064).
+       */
       expect(options).toEqual([
-        { value: POLICY_LABEL_ID, label: "Payments" },
-        { value: OTHER_LABEL_ID, label: "Search" },
+        {
+          value: POLICY_LABEL_ID,
+          label: "Payments",
+          isUserContent: true,
+          sharedName: { kind: SharedNameKind.Label },
+        },
+        {
+          value: OTHER_LABEL_ID,
+          label: "Search",
+          isUserContent: true,
+          sharedName: { kind: SharedNameKind.Label },
+        },
       ]);
     });
 

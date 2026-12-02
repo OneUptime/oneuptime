@@ -4,6 +4,12 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_5M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ServerBusy from "../../Utils/ServerBusy";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -53,6 +59,9 @@ import {
 // How long one result upload may take.
 export const RESULT_UPLOAD_TIMEOUT_IN_MS: number = 2 * 60 * 1000;
 
+// The work the work request hands out, as a busy answer names it (ServerBusy).
+const TABLE_HEALTH_WORK: string = "Data Observability collections";
+
 // What a collection needs; replaced in tests.
 export interface CollectTableHealthDependencies {
   collect: (
@@ -93,6 +102,11 @@ export async function fetchTableHealthWork(): Promise<
     DATA_OBSERVABILITY_PROBE_WORK_ROUTE,
   );
 
+  // The server asked this probe to wait (ServerBusy): it asks later.
+  if (ServerBusy.isBackingOff(TABLE_HEALTH_WORK)) {
+    return [];
+  }
+
   try {
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
@@ -102,6 +116,15 @@ export async function fetchTableHealthWork(): Promise<
         headers: {},
         options: ProbeAPIRequest.getDefaultRequestOptions(url),
       });
+
+    /*
+     * Too busy to hand out stores now (issue #8051): nothing was claimed,
+     * they stay due, and this probe asks again at a later tick.
+     */
+    if (ServerBusy.isBusyAnswer(result)) {
+      ServerBusy.note(TABLE_HEALTH_WORK, result);
+      return [];
+    }
 
     if (result instanceof HTTPErrorResponse) {
       logger.warn(
@@ -283,8 +306,24 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_FIVE_MINUTE,
       runOnStartup: false,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:DataObservabilityCollectTableHealth",
+        PROBE_CRON_JITTER_5M_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.DataObservability,
+        )
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(
+        ProbePendingWorkFeature.DataObservability,
+      );
+
       try {
         await runTableHealthCollectTick();
       } catch (err) {

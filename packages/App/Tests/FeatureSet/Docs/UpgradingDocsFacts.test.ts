@@ -267,7 +267,13 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     expect(scripts["update"]).toContain("docker compose pull");
     expect(scripts["update"]).toMatch(/npm run start$/);
     expect(scripts["start"]).toContain("docker compose up --remove-orphans");
-    expect(scripts["start"]).toMatch(/npm run status-check$/);
+    /*
+     * The status check prints "OneUptime is up!"; only the doctor's quiet
+     * run, which names what still needs attention, follows it (#6826).
+     */
+    expect(scripts["start"]).toMatch(
+      /npm run status-check && node \.\/Scripts\/Install\/Doctor\.js --after-start$/,
+    );
     // Update.js merges config.env with the template before the images are pulled.
     expect(source("Scripts/Install/Update.js")).toContain(
       '} = require("./MergeEnvTemplate");',
@@ -395,7 +401,7 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
     const compose: string = source("docker-compose.base.yml");
 
     expect(compose).toContain("image: valkey/valkey:9.1-alpine");
-    expect(compose).toContain('--save "" --appendonly no');
+    expect(compose.replace(/\s+/g, " ")).toContain('--save "" --appendonly no');
 
     const valkey: Record<string, unknown> = objectAt(
       yamlOf(`${CHART}/values.yaml`),
@@ -406,8 +412,21 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
     expect(`${image["repository"]}:${image["tag"]}`).toBe(
       "valkey/valkey:9.1-alpine",
     );
-    expect(String(valkey["commonConfiguration"])).toContain("appendonly no");
-    expect(String(valkey["commonConfiguration"])).toContain('save ""');
+
+    /*
+     * The chart writes these lines itself, from valkey.master.persistence
+     * (#11421): with persistence off, the default, no append-only file, and
+     * no RDB snapshots either way.
+     */
+    const [withoutPersistence, afterPersistence] = (
+      source(`${CHART}/templates/valkey-configmap.yaml`)
+        .split("{{- if (($valkey.master).persistence).enabled }}")[1]
+        ?.split("{{- else }}")[1] || ""
+    ).split("{{- end }}");
+
+    expect(objectAt(valkey, "master", "persistence")["enabled"]).toBe(false);
+    expect(withoutPersistence).toMatch(/^\s*appendonly no$/m);
+    expect(afterPersistence).toMatch(/^\s*save ""$/m);
   });
 
   it("names the ten settings the update merge knows as renames, and keeps your old values where they are", () => {

@@ -35,6 +35,11 @@ import {
   formatFeedTime,
   FeedClock,
 } from "../Feed/FeedTime";
+import OneUptimeDate from "../../../Types/Date";
+import {
+  ReaderDateTimeFormat,
+  getDateTimeFormat,
+} from "../../../Types/DateLanguage";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -59,6 +64,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 
 // How long typing has to pause before the list is asked for again.
 export const RUN_RECORD_SEARCH_DELAY_MS: number = 250;
@@ -226,14 +232,17 @@ export const formatRunRecordCreatedAt: FormatCreatedAtFunction = (
   const time: string = formatFeedTime(date, clock);
   const relativeDay: string | undefined = getFeedRelativeDay(date, clock);
 
+  /*
+   * Joined as the day is written: "Today, 3:25 PM", "اليوم، 03:25 م" - the
+   * Arabic script's own comma, never English's (getDateTimeSeparator).
+   */
   if (relativeDay) {
-    return `${relativeDay}, ${time}`;
+    return OneUptimeDate.joinDateAndTime(relativeDay, time);
   }
 
   const options: Intl.DateTimeFormatOptions = {
     month: "short",
     day: "numeric",
-    timeZone: clock.timezone,
   };
 
   // The year only when it is not this one, in the reader's zone.
@@ -244,11 +253,16 @@ export const formatRunRecordCreatedAt: FormatCreatedAtFunction = (
     options.year = "numeric";
   }
 
-  try {
-    return `${new Intl.DateTimeFormat(getFeedLocale(clock.language), options).format(date)}, ${time}`;
-  } catch {
-    return time;
-  }
+  // The day from OneUptimeDate's own zone data, as the time's (#10038).
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getFeedLocale(clock.language),
+    timezones: [clock.timezone],
+    options: options,
+  });
+
+  return format
+    ? OneUptimeDate.joinDateAndTime(format.format(date), time)
+    : time;
 };
 
 interface ListState {
@@ -770,7 +784,7 @@ const RunRecordField: FunctionComponent<ComponentProps> = (
             role="alert"
             data-testid={`${testId}-failed`}
           >
-            {list.error}
+            <ErrorInSentence message={list.error} showWhereToLook={true} />
           </p>
         ) : null}
       </div>

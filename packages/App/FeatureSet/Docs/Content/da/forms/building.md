@@ -39,7 +39,7 @@ Træk et kort i dets håndtag for at flytte det, eller brug **Flyt op** og **Fly
 
 ### Gem formularen
 
-**Gem ændringer** gemmer alle ændringer på én gang. Indtil du gemmer, siger byggeren **Ikke-gemte ændringer** og tilbyder **Kassér ændringer**, og browseren spørger, før du forlader siden.
+**Gem ændringer** gemmer alle ændringer på én gang. Indtil du gemmer, siger byggeren **Ikke-gemte ændringer** og tilbyder **Kassér ændringer**. At forlade byggeren, før du har gemt, spørger først. Et link i sidemenuen, brødkrummestien eller topbjælken, eller browserens Tilbage- og Frem-knapper, åbner **Forlad uden at gemme?** med tre valg: **Gem ændringer** gemmer spørgsmålene og fortsætter derefter til den side, du var ved at åbne, **Fortsæt med at redigere** bliver i byggeren med dine ændringer, og **Kassér ændringer** fortsætter uden at gemme. Lukker eller genindlæser du fanen, spørger browseren med sin egen dialog.
 :::
 
 - **Formularens overskrift** viser dens navn og beskrivelse, som den offentlige side vil gøre. **Rediger navn og beskrivelse** ændrer dem.
@@ -57,7 +57,7 @@ Sammenfoldet viser sektionen **Logo** og **Favicon** — vist som angivet, så s
 | Felt | Hvad det er |
 | --- | --- |
 | **Logo** | Vises øverst på formularens side, over dens navn, i stedet for OneUptimes logo. Et PNG-, JPEG-, GIF-, WebP- eller SVG-billede på højst 512 KB. Fjern det for at gå tilbage til OneUptimes logo. |
-| **Logo Alt Text** | Hvad logoet siger, læst op af skærmlæsere: som regel din organisations navn. Spørges om, så snart der er et logo. Lad det være tomt, så springer skærmlæsere logoet over — formularens navn følger alligevel efter det. At fjerne logoet rydder det også. |
+| **Alternativ tekst til logo** | Hvad logoet siger, læst op af skærmlæsere: som regel din organisations navn. Spørges om, så snart der er et logo. Lad det være tomt, så springer skærmlæsere logoet over — formularens navn følger alligevel efter det. At fjerne logoet rydder det også. |
 | **Favicon** | Ikonet i browserfanen, mens formularen er åben, i stedet for OneUptimes favicon. Et PNG-, JPEG-, GIF-, WebP-, SVG- eller ICO-billede på højst 128 KB; et kvadratisk PNG, SVG eller ICO virker bedst. Fjern det for at gå tilbage til OneUptimes favicon. |
 
 Logoet beholder højden på det OneUptime-logo, det erstatter, og et bredt logo tilpasses sidens bredde. Hvert billede tjekkes, når det gemmes — fra dashboardet, API'en, Terraform eller en arbejdsgang: det skal være uploadet i formularens eget projekt, være af en af typerne ovenfor og ikke være større end sin grænse. Et logo, der ikke er et af de billeder, afvises med "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", et for stort et med "The logo must be 512 KB or smaller.", og et, hvis upload er væk — eller som blev uploadet i et andet projekt — med "The logo's file could not be found. Upload the logo again." Et favicon afvises på samme måde, med "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." og "The favicon's file could not be found. Upload the favicon again."
@@ -66,7 +66,7 @@ Logoet beholder højden på det OneUptime-logo, det erstatter, og et bredt logo 
 
 ## Hvad du kan tilføje
 
-**Tilføj et spørgsmål** viser fire grupper: formularens egne **Spørgsmål**, **Hændelsesfelter** eller **Felter for planlagt vedligeholdelse** for det, formularen opretter, **Brugerdefinerede felter** og **Indsender**.
+**Tilføj et spørgsmål** viser fire grupper: formularens egne **Spørgsmål**, **Hændelsesfelter**, **Advarselsfelter** eller **Felter for planlagt vedligeholdelse** for det, formularen opretter, **Brugerdefinerede felter** og **Indsender**.
 
 ### Formularens egne spørgsmål
 
@@ -92,7 +92,7 @@ Et spørgsmål af typen **Fil** eller **Flere filer** tager filer fra indsendere
 
 ### Felter på det, formularen opretter
 
-Felterne på en hændelse, eller på en planlagt vedligeholdelsesbegivenhed, som en indsender kan besvare. Svaret bliver feltets værdi.
+Felterne på en hændelse, en advarsel eller en vedligeholdelseshændelse, som en indsender kan besvare. Svaret bliver feltets værdi.
 
 | Hændelsesfelt | Besvares med |
 | --- | --- |
@@ -100,6 +100,15 @@ Felterne på en hændelse, eller på en planlagt vedligeholdelsesbegivenhed, som
 | **Beskrivelse** | Formateret tekst, op til 20.000 tegn. |
 | **Alvorlighed** | En af dine hændelsesalvorligheder. |
 | **Monitorer** | Enhver af de monitorer, du tilbyder — hændelsens berørte monitorer. |
+| **Etiketter** | Enhver af de etiketter, du tilbyder. |
+| **Påvirkning startede** | En dato og et klokkeslæt: hvornår problemet startede, som indsenderen husker det. |
+
+| Advarselsfelt | Besvares med |
+| --- | --- |
+| **Titel** | Én linje, op til 500 tegn. |
+| **Beskrivelse** | Formateret tekst, op til 20.000 tegn. |
+| **Alvorlighed** | En af dine advarselsalvorligheder. |
+| **Monitor** | En af de monitorer, du tilbyder — advarslens monitor. En advarsel handler om én monitor. |
 | **Etiketter** | Enhver af de etiketter, du tilbyder. |
 | **Påvirkning startede** | En dato og et klokkeslæt: hvornår problemet startede, som indsenderen husker det. |
 
@@ -115,11 +124,11 @@ Felterne på en hændelse, eller på en planlagt vedligeholdelsesbegivenhed, som
 
 Hvert felt kan kun spørges om én gang; listen markerer dem, der allerede er på formularen, med **Tilføjet**. Et felt, formularen ikke spørger om — eller som efterlades tomt — udfyldes fra formularens [indstillinger Ved indsendelse](/docs/forms/on-submit).
 
-**Tilbudte valg.** En offentlig side må ikke vise hele dit projekt for fremmede, så et felt, der besvares ved at vælge poster, tilbyder kun dem, du vælger. **Monitorer**, **Etiketter** og **Statussider** viser præcis de valg, du tilbyder, og spørges ikke om, før du tilbyder mindst ét. **Alvorlighed** tilbyder alle hændelsesalvorligheder, medmindre du indsnævrer den, da alvorligheder ikke er hemmelige. Svar uden for de tilbudte valg afvises.
+**Tilbudte valg.** En offentlig side må ikke vise hele dit projekt for fremmede, så et felt, der besvares ved at vælge poster, tilbyder kun dem, du vælger. **Monitorer**, **Monitor**, **Etiketter** og **Statussider** viser præcis de valg, du tilbyder, og spørges ikke om, før du tilbyder mindst ét. **Alvorlighed** tilbyder alle hændelsesalvorligheder, eller alle advarselsalvorligheder på en advarselsformular, medmindre du indsnævrer den, da alvorligheder ikke er hemmelige. Svar uden for de tilbudte valg afvises.
 
 ### Brugerdefinerede felter
 
-Dine brugerdefinerede felter for hændelser — eller for planlagt vedligeholdelse, på en vedligeholdelsesformular — hvert et spørgsmål, hvis svar bliver feltets værdi. Spørgsmålet tager sin type og sine muligheder fra det brugerdefinerede felt og starter med dets navn som spørgsmål og dets beskrivelse som hjælpetekst, som du kan ændre. Et brugerdefineret felt af typen **Fil** eller **Flere filer** stilles som et filspørgsmål, og dets filer havner i feltet.
+Dine brugerdefinerede felter for hændelser — eller for advarsler, på en advarselsformular, og for planlagt vedligeholdelse, på en vedligeholdelsesformular — hvert et spørgsmål, hvis svar bliver feltets værdi. Spørgsmålet tager sin type og sine muligheder fra det brugerdefinerede felt og starter med dets navn som spørgsmål og dets beskrivelse som hjælpetekst, som du kan ændre. Et brugerdefineret felt af typen **Fil** eller **Flere filer** stilles som et filspørgsmål, og dets filer havner i feltet.
 
 En formular spørger kun om de brugerdefinerede felter, du føjer til den, uanset hvad **Vis ved oprettelse** siger: hvert felt, en formular spørger om, viser sit navn, sin beskrivelse og sine muligheder for alle med linket. Når et brugerdefineret felt slettes, bliver dets spørgsmål på formularen, men spørges ikke længere om, og dets kort siger det — slet spørgsmålet. Et felt, der oprettes igen med samme navn, er et nyt felt: tilføj det igen.
 
@@ -133,7 +142,7 @@ E-mailen skal være én almindelig adresse, som `ada@example.com` — ikke et na
 
 ## En ny formulars spørgsmål
 
-En ny formular starter med de spørgsmål, den næsten altid bør stille, så den virker i det øjeblik, den oprettes: **Titel**, påkrævet; **Beskrivelse**; for en vedligeholdelsesformular **Begynder den** og **Slutter den**; og **Dit navn** og **Din e-mail**, påkrævet. Deres ordlyd er på dit dashboards sprog. Ændr, skjul eller fjern dem, som du vil — undtagen en vedligeholdelsesbegivenheds start og slut, uden hvilke ingen begivenhed kan planlægges. Når dine egne spørgsmål siger det hele, så skjul **Beskrivelse** i stedet for at efterlade en boks, ingen burde skrive i: se [Skjulte spørgsmål](#skjulte-spørgsmål).
+En ny formular starter med de spørgsmål, den næsten altid bør stille, så den virker i det øjeblik, den oprettes: **Titel**, påkrævet; **Beskrivelse**; for en vedligeholdelsesformular **Begynder den** og **Slutter den**; og **Dit navn** og **Din e-mail**, påkrævet. Deres ordlyd er på dit dashboards sprog. Ændr, skjul eller fjern dem, som du vil — undtagen en vedligeholdelseshændelses start og slut, uden hvilke ingen begivenhed kan planlægges. Når dine egne spørgsmål siger det hele, så skjul **Beskrivelse** i stedet for at efterlade en boks, ingen burde skrive i: se [Skjulte spørgsmål](#skjulte-spørgsmål).
 
 ## Påkrævede spørgsmål
 
@@ -151,7 +160,7 @@ Skjul et spørgsmål, når svaret er dit teams at bestemme, ikke indsenderens:
 - **Et brugerdefineret felt, som dine arbejdsgange eller regler læser**, som en notifikationstype, sat af hver skabelon.
 - **Et af formularens egne spørgsmål**, hvis svar kun dit team har brug for i den private note.
 
-Et skjult spørgsmål beholder sin plads, sin etiket og sine indstillinger, så du kan vise det igen når som helst. Et felt, uden hvilket formularens mål ikke kan oprettes — en vedligeholdelsesbegivenheds **Begynder den** og **Slutter den** — kan ikke skjules. Et skjult spørgsmåls svar tjekkes og gemmes præcis, som et indtastet svar ville blive, og gemmes med indsendelsen.
+Et skjult spørgsmål beholder sin plads, sin etiket og sine indstillinger, så du kan vise det igen når som helst. Et felt, uden hvilket formularens mål ikke kan oprettes — en vedligeholdelseshændelses **Begynder den** og **Slutter den** — kan ikke skjules. Et skjult spørgsmåls svar tjekkes og gemmes præcis, som et indtastet svar ville blive, og gemmes med indsendelsen.
 
 ## Skabeloner
 
@@ -199,7 +208,7 @@ Forskellige tilfælde kræver forskellige spørgsmål: et nedbrud kræver den be
 | Berørte faciliteter | Påkrævet | Valgfrit |
 | Dato for planlagt vedligeholdelse | Skjult | Påkrævet |
 
-Hvert spørgsmål starter på **Formularens standard**, og det gør hvert spørgsmål, du senere føjer til formularen, også, i hver skabelon. En vedligeholdelsesbegivenheds **Begynder den** og **Slutter den** spørges altid om og er altid påkrævede: ingen skabelon kan ændre dem. En skabelon kan skjule alle andre spørgsmål og selv besvare dem: dens link er så en formular med én knap, **Indsend** — praktisk til et tilfælde som **Tjeneste gendannet**.
+Hvert spørgsmål starter på **Formularens standard**, og det gør hvert spørgsmål, du senere føjer til formularen, også, i hver skabelon. En vedligeholdelseshændelses **Begynder den** og **Slutter den** spørges altid om og er altid påkrævede: ingen skabelon kan ændre dem. En skabelon kan skjule alle andre spørgsmål og selv besvare dem: dens link er så en formular med én knap, **Indsend** — praktisk til et tilfælde som **Tjeneste gendannet**.
 
 Siden følger den skabelon, indsenderen vælger: at vælge en anden tegner formularen igen med den skabelons spørgsmål, og **Forhåndsvisning** gør det samme. Serveren holder hver indsendelse op mod de spørgsmål, den skabelon, den nævner, stiller, uanset hvad der sendte den: et spørgsmål, skabelonen kræver, skal besvares, og et, den skjuler, læses ikke fra anmodningen — skabelonens eget svar bruges. En indsendelse, der ikke nævner nogen skabelon, eller en skabelon, der siden er slettet, holdes op mod formularens egne indstillinger. Et spørgsmål, formularen skjuler, vises kun for den offentlige side, når en skabelon spørger om det.
 
@@ -231,7 +240,8 @@ Efter indsendelsen siger siden "Tak — dit svar er sendt." og giver nummeret p�
 | Svar | Grænse |
 | --- | --- |
 | En hændelses **Titel** | 500 tegn, uden at tælle mellemrum i hver ende. |
-| En vedligeholdelsesbegivenheds **Titel** | 100 tegn. |
+| En advarsels **Titel** | 500 tegn, uden at tælle mellemrum i hver ende. |
+| En vedligeholdelseshændelses **Titel** | 100 tegn. |
 | **Beskrivelse** | 20.000 tegn. |
 | Ethvert andet tekstsvar | 10.000 tegn. |
 | Et flervalgssvar | 100 valg. |
@@ -245,7 +255,8 @@ En indsendelse, der overskrider en grænse, udelader et påkrævet svar eller gi
 ## Næste trin
 
 :::cards
-- [Hvad en indsendelse opretter](/docs/forms/on-submit): Hvordan svarene og indstillingerne Ved indsendelse bliver til en hændelse eller en vedligeholdelsesbegivenhed.
+- [Hvad en indsendelse opretter](/docs/forms/on-submit): Hvordan svarene og indstillingerne Ved indsendelse bliver til en hændelse eller en vedligeholdelseshændelse.
+- [Opfølgning på en indsendelse](/docs/forms/follow-ups): Den, der sender, følger sin anmodning, skriver til dit team og tilføjer andre.
 - [Deling & sikkerhed](/docs/forms/sharing-and-security): Del linket, et link til hver skabelon, og hvad der beskytter dem.
 - [Hændelsesindstillinger og automatisering](/docs/incidents/settings): Brugerdefinerede felter og skabeloner for hændelser.
 :::

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import Host from "Common/Models/DatabaseModels/Host";
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
 import Route from "Common/Types/API/Route";
@@ -29,7 +30,9 @@ import { OpenStackInstanceList } from "../../../Components/OpenStack/OpenStackLi
 import {
   formatOpenStackAmount,
   formatOpenStackBytes,
+  formatOpenStackChartBytes,
   formatOpenStackCount,
+  formatOpenStackPercent,
 } from "../../../Components/OpenStack/OpenStackResourceList";
 import OpenStackBlastRadiusCard from "../../../Components/OpenStack/Part/OpenStackBlastRadiusCard";
 import OpenStackPlannedWorkCard from "../../../Components/OpenStack/Part/OpenStackPlannedWorkCard";
@@ -51,14 +54,16 @@ import useOpenStackRead, {
   OpenStackRead,
 } from "../../../Components/OpenStack/Part/UseOpenStackRead";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
 } from "../../../Components/ResourcePart/ResourcePartDetailsCard";
-import { ResourcePartBadge } from "../../../Components/ResourcePart/ResourcePartTypes";
+import {
+  ResourcePartAttention,
+  ResourcePartBadge,
+} from "../../../Components/ResourcePart/ResourcePartTypes";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
-import { getOpenStackAttentionItems } from "../Utils/OpenStackHealth";
+import { getOpenStackPartAttention } from "../Utils/OpenStackPartAttention";
 import {
   OpenStackHostUsage,
   fetchOpenStackComputeServiceOf,
@@ -78,6 +83,7 @@ import {
   parseOpenStackAggregates,
 } from "../Utils/OpenStackPartFacts";
 import { fetchOpenStackHypervisorReports } from "../Utils/OpenStackUsageReads";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * A compute host: whether Nova can reach it, what is promised on it out of what Placement
@@ -96,7 +102,8 @@ const LOST_NOTICE: string = translationKey(
 const NOT_REPORTED: string = translationKey("Not reported");
 
 function formatPercentage(value: number): string {
-  return `${value.toFixed(1)}%`;
+  // In the reader's digits and percent sign, on a chart as on a tile (#8349).
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
 function formatLine(line: OpenStackAllocationLine, value: number): string {
@@ -105,24 +112,21 @@ function formatLine(line: OpenStackAllocationLine, value: number): string {
     : formatOpenStackBytes(value);
 }
 
-const HypervisorOverview: FunctionComponent<{
-  part: OpenStackPart;
-  row: OpenStackResource;
-}> = (props: { part: OpenStackPart; row: OpenStackResource }): ReactElement => {
-  const translator: Translator = useTranslator();
-  const { part, row } = props;
-  const hypervisorName: string = row.hypervisorName || row.name || "";
-  const isLost: boolean = isOpenStackHypervisorLost(row);
-  const now: Date = OneUptimeDate.getCurrentDate();
-
-  /*
-   * Its nova-compute, which is what says it is down, and the instances on it that may need
-   * someone. Asked for by the words the rules read, so a host with thousands of instances
-   * answers as quickly as one with none.
-   */
-  const around: OpenStackRead<Array<OpenStackResource>> = useOpenStackRead<
-    Array<OpenStackResource>
-  >(async () => {
+/*
+ * Its nova-compute, which is what says it is down, and the instances on it that may need
+ * someone. Asked for by the words the rules read, so a host with thousands of instances
+ * answers as quickly as one with none. The page reads it once its row is in: it is what
+ * the hero's status opens, as well as the Overview's Needs attention (#9594).
+ */
+function useHypervisorSurroundings(
+  part: OpenStackPart,
+): OpenStackRead<Array<OpenStackResource>> {
+  const row: OpenStackResource | null = part.row;
+  return useOpenStackRead<Array<OpenStackResource>>(async () => {
+    if (!row) {
+      return [];
+    }
+    const hypervisorName: string = row.hypervisorName || row.name || "";
     const [service, instances]: [
       OpenStackResource | null,
       Array<OpenStackResource>,
@@ -147,7 +151,26 @@ const HypervisorOverview: FunctionComponent<{
       }),
     ]);
     return [...(service ? [service] : []), ...instances];
-  }, [part.externalId, part.refreshToken]);
+  }, [part.externalId, part.refreshToken, Boolean(row)]);
+}
+
+interface HypervisorOverviewProps {
+  part: OpenStackPart;
+  row: OpenStackResource;
+  // What the page read around it (useHypervisorSurroundings).
+  around: OpenStackRead<Array<OpenStackResource>>;
+  // What needs attention on it, read once for its card and its hero.
+  attention: ResourcePartAttention;
+}
+
+const HypervisorOverview: FunctionComponent<HypervisorOverviewProps> = (
+  props: HypervisorOverviewProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const { part, row, around } = props;
+  const hypervisorName: string = row.hypervisorName || row.name || "";
+  const isLost: boolean = isOpenStackHypervisorLost(row);
+  const now: Date = OneUptimeDate.getCurrentDate();
 
   const host: OpenStackRead<{
     host: Host;
@@ -165,12 +188,6 @@ const HypervisorOverview: FunctionComponent<{
       usage: await fetchOpenStackHostUsage(found.hostIdentifier),
     };
   }, [part.openStackCloudId.toString(), hypervisorName]);
-
-  const attention: Array<ResourceAttentionItem> = getOpenStackAttentionItems({
-    rows: [row, ...(around.data || [])],
-    now,
-    routeFor: part.routes.routeFor,
-  });
 
   const lines: Array<OpenStackAllocationLine> =
     getOpenStackAllocationLines(row);
@@ -193,26 +210,45 @@ const HypervisorOverview: FunctionComponent<{
         return candidate.key === key;
       },
     ) as OpenStackAllocationLine;
+    /*
+     * Drawn in the page's direction with each value set apart: a Persian
+     * tile reads "۴۸۰ GiB از ۱٫۰ TiB" from the right, each size with its
+     * number before its unit (issue #7191).
+     */
     const amount: string = formatOpenStackAmount({
       taken: line.taken,
       capacity: line.capacity,
       format: (value: number): string => {
         return formatLine(line, value);
       },
+      setsValuesApart: true,
     });
     const ratio: string = formatOpenStackAllocationRatio(line.ratio);
 
     return {
-      value: line.percent === null ? "—" : `${Math.round(line.percent)}%`,
+      value:
+        line.percent === null
+          ? undefined
+          : formatOpenStackPercent(line.percent, {
+              language: translator.language,
+            }),
       sublabel: !amount
         ? NOT_REPORTED
         : line.isLastKnown
-          ? translator.translateTemplate("{{amount}}, last known", { amount })
+          ? translator.translateTemplate(
+              "{{amount}}, last known",
+              { amount },
+              { setsValuesApart: true },
+            )
           : ratio
-            ? translator.translateTemplate("{{amount}}, ratio {{ratio}}", {
-                amount,
-                ratio,
-              })
+            ? translator.translateTemplate(
+                "{{amount}}, ratio {{ratio}}",
+                {
+                  amount,
+                  ratio,
+                },
+                { setsValuesApart: true },
+              )
             : amount,
       // A last known number is not a gauge of what is left: no bar.
       percent: line.isLastKnown ? null : line.percent,
@@ -335,12 +371,9 @@ const HypervisorOverview: FunctionComponent<{
 
       <NeedsAttentionCard
         testId="openstack-hypervisor-attention"
-        items={attention}
-        current={{
-          key: `${OpenStackResourceKind.Hypervisor}/${part.externalId}`,
-          label: translationKey("This hypervisor"),
-        }}
-        description="What on this hypervisor is broken or needs a look, the most urgent first."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
         error={around.error}
         onRetry={around.reload}
       />
@@ -376,7 +409,7 @@ const HypervisorOverview: FunctionComponent<{
           iconColor="sky"
           value={
             row.instanceCount === null || row.instanceCount === undefined
-              ? "—"
+              ? undefined
               : translator.formatNumber(row.instanceCount)
           }
           sublabel={
@@ -401,7 +434,7 @@ const HypervisorOverview: FunctionComponent<{
             iconColor="blue"
             value={
               host.data.usage.cpuPercent === null
-                ? "—"
+                ? undefined
                 : `${Math.round(host.data.usage.cpuPercent)}%`
             }
             sublabel={
@@ -418,7 +451,7 @@ const HypervisorOverview: FunctionComponent<{
             iconColor="violet"
             value={
               host.data.usage.memoryPercent === null
-                ? "—"
+                ? undefined
                 : `${Math.round(host.data.usage.memoryPercent)}%`
             }
             sublabel={
@@ -532,6 +565,7 @@ const HypervisorMetrics: FunctionComponent<{
   part: OpenStackPart;
   hypervisorName: string;
 }> = (props: { part: OpenStackPart; hypervisorName: string }): ReactElement => {
+  const translator: Translator = useTranslator();
   const { part, hypervisorName } = props;
   const reports: OpenStackRead<boolean> = useOpenStackRead<boolean>(() => {
     return fetchOpenStackHypervisorReports({
@@ -550,91 +584,95 @@ const HypervisorMetrics: FunctionComponent<{
 
   return (
     <ResourceMetricsTab
-      queryConfigs={[
-        ...(reports.data
-          ? [
-              getOpenStackMetricQuery({
-                part,
-                variable: "hypervisor_cpu_used",
-                title: "CPU used by instances",
-                description:
-                  "What its instances really use, against the CPU threads it has before any allocation ratio. The host's own processes aren't in this.",
-                metricName: OpenStackHypervisorMetric.InstancesCpuUtilization,
-                legend: "CPU used",
-                attributes: hostnameOnly,
-                format: formatPercentage,
-              }),
-              getOpenStackMetricQuery({
-                part,
-                variable: "hypervisor_memory_held",
-                title: "Memory held by instances",
-                description:
-                  "What its instances really hold of its memory, whatever they have been promised, against what it has before any allocation ratio.",
-                metricName:
-                  OpenStackHypervisorMetric.InstancesMemoryUtilization,
-                legend: "Memory held",
-                attributes: hostnameOnly,
-                format: formatPercentage,
-              }),
-            ]
-          : []),
-        getOpenStackMetricQuery({
-          part,
-          variable: "hypervisor_vcpus_allocated",
-          title: "vCPUs allocated",
-          description:
-            "vCPUs Placement has promised on this hypervisor. This is what is promised, not how busy it is.",
-          metricName: "openstack_placement_resource_usage",
-          legend: "vCPUs allocated",
-          attributes: {
-            hostname: hypervisorName,
-            resourcetype: "VCPU",
-          },
-        }),
-        getOpenStackMetricQuery({
-          part,
-          variable: "hypervisor_memory_allocated",
-          title: "Memory allocated",
-          description:
-            "Memory Placement has promised on this hypervisor. This is what is promised, not what is in use.",
-          metricName: "openstack_placement_resource_usage",
-          legend: "Memory allocated",
-          attributes: {
-            hostname: hypervisorName,
-            resourcetype: "MEMORY_MB",
-          },
-          transformValue: (value: number): number => {
-            return value * 1024 * 1024;
-          },
-          format: formatOpenStackBytes,
-        }),
-        getOpenStackMetricQuery({
-          part,
-          variable: "hypervisor_disk_allocated",
-          title: "Local disk allocated",
-          description:
-            "Local disk Placement has promised on this hypervisor. This is what is promised, not what is in use.",
-          metricName: "openstack_placement_resource_usage",
-          legend: "Local disk allocated",
-          attributes: {
-            hostname: hypervisorName,
-            resourcetype: "DISK_GB",
-          },
-          transformValue: (value: number): number => {
-            return value * 1024 * 1024 * 1024;
-          },
-          format: formatOpenStackBytes,
-        }),
-        getOpenStackMetricQuery({
-          part,
-          variable: "hypervisor_running_instances",
-          title: "Running instances",
-          description: "How many instances Nova says this host runs.",
-          metricName: "openstack_nova_running_vms",
-          legend: "Instances",
-          attributes: { hostname: hypervisorName },
-        }),
-      ]}
+      queryConfigs={chartWordsInReadersLanguage(
+        [
+          ...(reports.data
+            ? [
+                getOpenStackMetricQuery({
+                  part,
+                  variable: "hypervisor_cpu_used",
+                  title: "CPU used by instances",
+                  description:
+                    "What its instances really use, against the CPU threads it has before any allocation ratio. The host's own processes aren't in this.",
+                  metricName: OpenStackHypervisorMetric.InstancesCpuUtilization,
+                  legend: "CPU used",
+                  attributes: hostnameOnly,
+                  format: formatPercentage,
+                }),
+                getOpenStackMetricQuery({
+                  part,
+                  variable: "hypervisor_memory_held",
+                  title: "Memory held by instances",
+                  description:
+                    "What its instances really hold of its memory, whatever they have been promised, against what it has before any allocation ratio.",
+                  metricName:
+                    OpenStackHypervisorMetric.InstancesMemoryUtilization,
+                  legend: "Memory held",
+                  attributes: hostnameOnly,
+                  format: formatPercentage,
+                }),
+              ]
+            : []),
+          getOpenStackMetricQuery({
+            part,
+            variable: "hypervisor_vcpus_allocated",
+            title: "vCPUs allocated",
+            description:
+              "vCPUs Placement has promised on this hypervisor. This is what is promised, not how busy it is.",
+            metricName: "openstack_placement_resource_usage",
+            legend: "vCPUs allocated",
+            attributes: {
+              hostname: hypervisorName,
+              resourcetype: "VCPU",
+            },
+          }),
+          getOpenStackMetricQuery({
+            part,
+            variable: "hypervisor_memory_allocated",
+            title: "Memory allocated",
+            description:
+              "Memory Placement has promised on this hypervisor. This is what is promised, not what is in use.",
+            metricName: "openstack_placement_resource_usage",
+            legend: "Memory allocated",
+            attributes: {
+              hostname: hypervisorName,
+              resourcetype: "MEMORY_MB",
+            },
+            transformValue: (value: number): number => {
+              return value * 1024 * 1024;
+            },
+            // A chart's axis and tooltip keep Latin digits, as every chart does.
+            format: formatOpenStackChartBytes,
+          }),
+          getOpenStackMetricQuery({
+            part,
+            variable: "hypervisor_disk_allocated",
+            title: "Local disk allocated",
+            description:
+              "Local disk Placement has promised on this hypervisor. This is what is promised, not what is in use.",
+            metricName: "openstack_placement_resource_usage",
+            legend: "Local disk allocated",
+            attributes: {
+              hostname: hypervisorName,
+              resourcetype: "DISK_GB",
+            },
+            transformValue: (value: number): number => {
+              return value * 1024 * 1024 * 1024;
+            },
+            format: formatOpenStackChartBytes,
+          }),
+          getOpenStackMetricQuery({
+            part,
+            variable: "hypervisor_running_instances",
+            title: "Running instances",
+            description: "How many instances Nova says this host runs.",
+            metricName: "openstack_nova_running_vms",
+            legend: "Instances",
+            attributes: { hostname: hypervisorName },
+          }),
+        ],
+        translator,
+      )}
     />
   );
 };
@@ -647,6 +685,20 @@ const OpenStackCloudHypervisorDetail: FunctionComponent<
     OpenStackResourceKind.Hypervisor,
   );
   const row: OpenStackResource | null = part.row;
+  const around: OpenStackRead<Array<OpenStackResource>> =
+    useHypervisorSurroundings(part);
+  /*
+   * What needs attention on it, its nova-compute and the instances on it,
+   * read once: the Overview's card lists it, the hero's status opens it.
+   */
+  const attention: ResourcePartAttention = getOpenStackPartAttention({
+    kind: OpenStackResourceKind.Hypervisor,
+    externalId: part.externalId,
+    row: row,
+    aroundRows: around.data || [],
+    now: OneUptimeDate.getCurrentDate(),
+    routeFor: part.routes.routeFor,
+  });
 
   const badges: Array<ResourcePartBadge> = [];
   if (row && isOpenStackHypervisorLost(row)) {
@@ -661,6 +713,7 @@ const OpenStackCloudHypervisorDetail: FunctionComponent<
       part={part}
       hero={{
         badges,
+        attention,
         location: row?.availabilityZone ? (
           <TranslatedSentence
             template="In zone {{zone}} of region {{region}} of cloud {{cloud}}"
@@ -692,7 +745,14 @@ const OpenStackCloudHypervisorDetail: FunctionComponent<
         ) : undefined,
       }}
       overview={(overviewRow: OpenStackResource): ReactElement => {
-        return <HypervisorOverview part={part} row={overviewRow} />;
+        return (
+          <HypervisorOverview
+            part={part}
+            row={overviewRow}
+            around={around}
+            attention={attention}
+          />
+        );
       }}
       tabs={(tabRow: OpenStackResource): Array<Tab> => {
         return [

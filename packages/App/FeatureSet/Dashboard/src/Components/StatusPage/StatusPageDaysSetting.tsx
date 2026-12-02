@@ -226,7 +226,12 @@ const StatusPageDaysSetting: FunctionComponent<ComponentProps> = (
               count: updateGate.isAllowed ? (
                 box
               ) : (
-                <Tooltip text={updateGate.disabledReason}>{box}</Tooltip>
+                <Tooltip
+                  text={updateGate.disabledReason}
+                  isTextTranslated={true}
+                >
+                  {box}
+                </Tooltip>
               ),
             }}
             /*
@@ -250,7 +255,7 @@ const StatusPageDaysSetting: FunctionComponent<ComponentProps> = (
           <FieldError
             id={errorId}
             message={error}
-            className="mt-1 text-sm text-red-600"
+            className="mt-1 text-sm"
             dataTestId={`${props.dataTestId}-error`}
           />
         ) : (
@@ -263,6 +268,7 @@ const StatusPageDaysSetting: FunctionComponent<ComponentProps> = (
             text={translator.translateTemplate("{{planName}} Plan", {
               planName: planNeeded,
             })}
+            isUserContent={true}
             color={Yellow}
           />
         </div>

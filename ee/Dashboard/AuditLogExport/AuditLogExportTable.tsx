@@ -13,6 +13,7 @@ import {
   getAuditLogExportHealth,
   getAuditLogExportHealthColor,
 } from "./AuditLogExportForm";
+import { AuditLogExportEntriesLostLine } from "./AuditLogExportEntriesLost";
 import AuditLogExportFormModal from "./AuditLogExportFormModal";
 import { AuditLogExportTestModal } from "./AuditLogExportTest";
 import AuditLogExport from "Common/Models/DatabaseModels/AuditLogExport";
@@ -60,6 +61,9 @@ import React, {
   ReactElement,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 export interface ComponentProps {
   scope: AuditLogExportScope;
@@ -233,6 +237,8 @@ const AuditLogExportTable: FunctionComponent<ComponentProps> = (
           config: true,
           isEnabled: true,
           startsAt: true,
+          // The edit form shows the version the export sends, and keeps it.
+          schemaVersion: true,
           lastAttemptAt: true,
           lastExportedAt: true,
           lastError: true,
@@ -376,6 +382,8 @@ const AuditLogExportTable: FunctionComponent<ComponentProps> = (
             },
             title: "Name",
             type: FieldType.Text,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: AuditLogExport): ReactElement => {
               /*
                * What it is and where it sends read under its name: "Amazon
@@ -424,12 +432,11 @@ const AuditLogExportTable: FunctionComponent<ComponentProps> = (
                       pointer): a block of its own, since an ellipsis does
                       not reach into a box inside the cell's line.
                     */}
-                    <div
+                    <IsolatedLine
+                      text={item.name || ""}
                       className="truncate"
-                      data-testid="audit-log-export-name"
-                    >
-                      {item.name}
-                    </div>
+                      dataTestId="audit-log-export-name"
+                    />
                     <div
                       className="whitespace-normal break-words text-xs text-gray-500"
                       data-testid="audit-log-export-detail"
@@ -448,7 +455,12 @@ const AuditLogExportTable: FunctionComponent<ComponentProps> = (
                                 {index === 0
                                   ? translator.translateText(part)
                                   : part}
-                                {isLast ? "" : " ·"}
+                                {isLast ? null : (
+                                  <>
+                                    {" "}
+                                    <InlineSeparator markOnly />
+                                  </>
+                                )}
                               </span>
                               {isLast ? "" : " "}
                             </Fragment>
@@ -596,6 +608,22 @@ const AuditLogExportTable: FunctionComponent<ComponentProps> = (
                   ),
                 })}
               </p>
+            ) : (
+              <></>
+            )}
+            {/*
+              From when the entries waiting start to be deleted (#7186): for
+              an export that is failing and on, as the server reads it.
+            */}
+            {viewingError.id &&
+            viewingError.failingSince &&
+            viewingError.isEnabled !== false ? (
+              <AuditLogExportEntriesLostLine
+                key={viewingError.id.toString()}
+                route={copy.entriesLostAtRoute}
+                modelAPI={props.modelAPI}
+                exportId={viewingError.id.toString()}
+              />
             ) : (
               <></>
             )}

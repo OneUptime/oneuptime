@@ -13,13 +13,19 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import KubernetesResourceModel from "Common/Models/DatabaseModels/KubernetesResource";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  KubernetesNodeDiskCells,
+  getKubernetesNodeDisk,
+  getKubernetesNodeDiskCells,
+} from "../Utils/KubernetesNodeDisk";
 
 const KubernetesClusterNodes: FunctionComponent<
   PageComponentProps
@@ -38,6 +44,8 @@ const KubernetesClusterNodes: FunctionComponent<
           kubernetesClusterId: modelId,
           kind: "Node",
           selectFullSpec: true,
+          // Its disks (#9645), which its status reads too: "Disk nearly full".
+          selectVolumeUsage: true,
           transform: (
             resource: KubernetesResource,
             row: KubernetesResourceModel,
@@ -64,6 +72,24 @@ const KubernetesClusterNodes: FunctionComponent<
             if (bytes > 0) {
               resource.memoryLimitBytes = bytes;
             }
+
+            /*
+             * Its root disk's used and free, and its image disk's when its
+             * container images have a disk of their own (KubernetesNodeDisk).
+             */
+            const cells: KubernetesNodeDiskCells = getKubernetesNodeDiskCells(
+              getKubernetesNodeDisk({
+                latestVolumeCapacityBytes: row.latestVolumeCapacityBytes,
+                latestVolumeAvailableBytes: row.latestVolumeAvailableBytes,
+                latestImageFsCapacityBytes: row.latestImageFsCapacityBytes,
+                latestImageFsAvailableBytes: row.latestImageFsAvailableBytes,
+                latestVolumeMeasuredAt: row.latestVolumeMeasuredAt,
+              }),
+            );
+            resource.storageUsage = cells.storageUsage;
+            if (cells.secondaryStorageUsage) {
+              resource.secondaryStorageUsage = cells.secondaryStorageUsage;
+            }
           },
         });
 
@@ -81,7 +107,7 @@ const KubernetesClusterNodes: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -94,11 +120,32 @@ const KubernetesClusterNodes: FunctionComponent<
         fetchData().catch(() => {});
       }}
       title="Nodes"
-      description="All nodes in this cluster with their current resource usage."
+      description="All nodes in this cluster with their CPU, memory and disk use."
       resources={resources}
       builtInColumnDescriptions={{
         cpu: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeCpu,
         memory: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeMemory,
+      }}
+      /*
+       * Its disk beside its CPU and memory (#9645): the fullest node is a
+       * click on Disk away, amber from 80% and red where the kubelet starts
+       * evicting pods from it (#10057): 85% on a disk that holds the
+       * container images, 90% on a root filesystem that holds none.
+       */
+      storageUsageColumns={{
+        usedTitle: translationKey("Disk"),
+        freeTitle: translationKey("Disk Free"),
+        usedDescription: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeDiskUsed,
+        freeDescription: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeDiskFree,
+        capacity: {
+          title: translationKey("Disk Capacity"),
+          description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeDiskCapacity,
+        },
+        secondary: {
+          title: translationKey("Image Disk"),
+          description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeImageDisk,
+        },
+        isAfterResourceMetrics: true,
       }}
       showNamespace={false}
       getViewRoute={(resource: KubernetesResource) => {

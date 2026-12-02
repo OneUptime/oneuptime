@@ -1,4 +1,6 @@
 import PageComponentProps from "../../Pages/PageComponentProps";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import {
@@ -36,6 +38,8 @@ import {
   getResourceAiAttention,
   getResourceAiRefusedRegistrationWarning,
   getResourceAutomaticRemediation,
+  RESOURCE_ACCESS_TEST_VERDICT_TITLES,
+  getResourceAccessTestVerdict,
   parseResourceAccessTestResult,
   parseResourceAiAccessStatus,
   shouldShowResourceWriteAccessCommands,
@@ -173,7 +177,6 @@ import ButtonType from "Common/UI/Components/Button/ButtonTypes";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import Field from "Common/UI/Components/Forms/Types/Field";
@@ -182,7 +185,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -212,6 +214,8 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * A resource's AI agent page (AI → AI agent): whether OneUptime AI can reach
@@ -640,7 +644,7 @@ const ResourceAiAccessSettingsModal: FunctionComponent<SettingsModalProps> = (
           {loadError ? (
             <ErrorMessage message={loadError} />
           ) : isLoading || !saved || !offered ? (
-            <ComponentLoader />
+            <DetailListSkeleton fields={3} columns={1} />
           ) : (
             <BasicForm
               ref={formRef}
@@ -1273,7 +1277,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
     return (
       <Fragment>
         {heading}
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       </Fragment>
     );
   }
@@ -1497,6 +1501,25 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
         ) : (
           renderAsk()
         );
+      case "show_cloud_agent_setup":
+        /*
+         * The setup dialog, with the command to run again: offered to
+         * everyone who can see the page, as Change is; the dialog makes
+         * its key only for someone who may set the agent up.
+         */
+        return cloudProvider ? (
+          <Button
+            title="Show how"
+            buttonStyle={ButtonStyleType.NORMAL}
+            buttonSize={ButtonSize.Small}
+            dataTestId="ai-agent-gap-show-cloud-agent-setup"
+            onClick={() => {
+              setIsCloudSetupOpen(true);
+            }}
+          />
+        ) : (
+          <></>
+        );
       default:
         return <></>;
     }
@@ -1605,10 +1628,12 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
         <Alert
           type={AlertType.WARNING}
           strongTitle="Could not refresh the AI agent status"
-          title={translator.translateTemplate(
-            "{{error}} Showing the last known status; this page retries on its own.",
-            { error: error },
-          )}
+          title={
+            <ErrorSentence
+              template="{{error}} Showing the last known status; this page retries on its own."
+              error={error}
+            />
+          }
           dataTestId="ai-access-refresh-warning"
         />
       ) : (
@@ -1662,10 +1687,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
               isInvestigationEnabled={status.isAiInvestigationEnabled}
             />
           ) : command === "install" && cloudProvider ? (
-            <div
-              className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0"
-              data-testid="ai-agent-cloud-setup"
-            >
+            <div data-testid="ai-agent-cloud-setup">
               <Button
                 title="Let AI fix problems"
                 icon={IconProp.Automation}
@@ -1694,6 +1716,12 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
                           posture: agent?.posture,
                         }).gcpHost,
                         props.cloudAccount?.accountId || undefined,
+                        // An Azure agent on its own VM: Run Command's docker logs.
+                        getCloudAiAgentReportedChoices({
+                          provider: cloudProvider,
+                          accountId: props.cloudAccount?.accountId || "",
+                          posture: agent?.posture,
+                        }).azureHost,
                       )
                     : getResourceAiAgentLogsCommand(descriptor.resourceType)
                 }
@@ -1738,7 +1766,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
               ].map((part: ReactElement, index: number): ReactElement => {
                 return (
                   <Fragment key={`meta-${index}`}>
-                    {index > 0 ? " · " : ""}
+                    {index > 0 ? <InlineSeparator /> : null}
                     {part}
                   </Fragment>
                 );
@@ -1770,20 +1798,18 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
               className="text-xs text-rose-600"
               data-testid="ai-agent-last-error"
             >
-              {lastVerifiedAt
-                ? translator.translateTemplate(
-                    "Last command error (last worked {{lastVerifiedAt}}): {{error}}",
-                    {
-                      lastVerifiedAt: lastVerifiedAt,
-                      error: status.aiAccessLastError,
-                    },
-                  )
-                : translator.translateTemplate(
-                    "Last command error: {{error}}",
-                    {
-                      error: status.aiAccessLastError,
-                    },
-                  )}
+              {lastVerifiedAt ? (
+                <ErrorSentence
+                  template="Last command error (last worked {{lastVerifiedAt}}): {{error}}"
+                  error={status.aiAccessLastError}
+                  values={{ lastVerifiedAt: lastVerifiedAt }}
+                />
+              ) : (
+                <ErrorSentence
+                  template="Last command error: {{error}}"
+                  error={status.aiAccessLastError}
+                />
+              )}
             </p>
           ) : (
             <></>
@@ -1825,14 +1851,24 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
 
           {testResult ? (
             <div className="space-y-3" data-testid="ai-agent-test-results">
+              {/*
+               * A cloud account's agent that reads but whose every change
+               * would fail as it is set up (its write role, identity or
+               * account): amber, with what fixes it, never "works".
+               */}
               <Alert
-                type={testResult.ok ? AlertType.SUCCESS : AlertType.WARNING}
+                type={
+                  getResourceAccessTestVerdict(testResult) === "works"
+                    ? AlertType.SUCCESS
+                    : AlertType.WARNING
+                }
                 strongTitle={
-                  testResult.ok
-                    ? "The connection works"
-                    : "The connection is not working yet"
+                  RESOURCE_ACCESS_TEST_VERDICT_TITLES[
+                    getResourceAccessTestVerdict(testResult)
+                  ]
                 }
                 title={testResult.message}
+                dataTestId="ai-agent-test-verdict"
               />
               {testResult.results.map(
                 (
@@ -1850,16 +1886,19 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
                           {row.command}
                         </span>
                         <Pill
+                          // Worded here either way: drawn as given (#8067).
                           text={
                             row.succeeded
-                              ? "succeeded"
+                              ? translator.translateText("succeeded") ||
+                                "succeeded"
                               : row.exitCode !== null
                                 ? translator.translateTemplate(
                                     "failed (exit {{exitCode}})",
                                     { exitCode: row.exitCode },
                                   )
-                                : "failed"
+                                : translator.translateText("failed") || "failed"
                           }
+                          isUserContent={true}
                           color={row.succeeded ? Green500 : Red500}
                         />
                       </div>
@@ -1871,7 +1910,24 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
                         <></>
                       )}
                       {row.output ? (
-                        <pre className="mt-2 max-h-72 overflow-auto rounded border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-800">
+                        /*
+                         * A cloud account's agent answers cloud whoami with
+                         * a sentence a line ("Write identity: ..., (the
+                         * agent can NOT sign in as it, so every change
+                         * fails: ...)"), whose verdict comes at its end:
+                         * wrapped, so it is read without scrolling sideways.
+                         * Other agents' test commands print tables (docker
+                         * node ls, pvesh), which keep their columns and
+                         * scroll.
+                         */
+                        <pre
+                          className={`mt-2 max-h-72 overflow-auto rounded border border-gray-200 bg-white px-3 py-2 font-mono text-xs text-gray-800${
+                            descriptor.isCloudAccount
+                              ? " whitespace-pre-wrap break-words"
+                              : ""
+                          }`}
+                          data-testid="ai-agent-test-result-output"
+                        >
                           {row.output}
                         </pre>
                       ) : (
@@ -2148,10 +2204,21 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
       {isConfirmingReset ? (
         <ConfirmModal
           title="Reset the AI agent?"
-          description={translator.translateTemplate(
-            "This revokes the {{agentName}}'s key. The agent registers again on its own within a few minutes. Use it if the agent moved or its key may have leaked.",
-            { agentName: translatableTerm(descriptor.agentName) },
-          )}
+          description={
+            /*
+             * A Cloud AI agent comes back only with a new key of its
+             * account's, which its setup command carries: say so before.
+             */
+            descriptor.isCloudAccount
+              ? translator.translateTemplate(
+                  "This revokes the {{agentName}}'s key at once. It stays disconnected until you run its setup command again: Change shows it, with a new key.",
+                  { agentName: translatableTerm(descriptor.agentName) },
+                )
+              : translator.translateTemplate(
+                  "This revokes the {{agentName}}'s key. The agent registers again on its own within a few minutes. Use it if the agent moved or its key may have leaked.",
+                  { agentName: translatableTerm(descriptor.agentName) },
+                )
+          }
           submitButtonText="Reset agent"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isActing}
@@ -2168,10 +2235,15 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
                   resourceId: modelId,
                 });
               },
-              notice: translator.translateTemplate(
-                "The {{agent}} was reset. It reconnects on its own within a few minutes.",
-                { agent: translatableTerm(descriptor.agentName) },
-              ),
+              notice: descriptor.isCloudAccount
+                ? translator.translateTemplate(
+                    "The {{agent}} was reset, and its key no longer works. Run its setup command again to connect it: Change shows it.",
+                    { agent: translatableTerm(descriptor.agentName) },
+                  )
+                : translator.translateTemplate(
+                    "The {{agent}} was reset. It reconnects on its own within a few minutes.",
+                    { agent: translatableTerm(descriptor.agentName) },
+                  ),
               isConfirmed: true,
             }).catch(() => {
               // handled inside runPageAction

@@ -22,6 +22,7 @@ import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import Probe from "./Probe";
 import Project from "./Project";
 import ProxmoxCluster from "./ProxmoxCluster";
+import XcpNgPool from "./XcpNgPool";
 import OpenStackCloud from "./OpenStackCloud";
 import VMwareVCenter from "./VMwareVCenter";
 import IoTFleet from "./IoTFleet";
@@ -48,6 +49,7 @@ import MultiTenentQueryAllowed from "../../Types/Database/MultiTenentQueryAllowe
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -135,6 +137,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
   },
 })
 @Index(["projectId", "currentIncidentStateId"]) // Active-incident counters on dashboard
+/*
+ * The Incidents list, newest first - the order every read of incidents takes
+ * when it asks for none (DatabaseService.getReadSort): the page's ids are
+ * read in this index's order, ten at a time, instead of sorting every
+ * incident of the project. It also serves every read by project and
+ * the ON DELETE CASCADE of a project, which is why the column has no bare
+ * index of its own.
+ */
+@Index(["projectId", "createdAt"])
 // The Postmortems list: its status chips and the count of each status.
 @Index(["projectId", "postmortemStatusId"])
 /*
@@ -144,6 +155,25 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  */
 @Index(["aiInvestigationWaitUntil"], {
   where: '"aiInvestigationWaitUntil" IS NOT NULL AND "deletedAt" IS NULL',
+})
+/*
+ * The incidents a grouping rule holds back until enough matching incidents
+ * are ongoing to open an episode (issue #5374), newest first by group: what
+ * the grouping engine reads when the next incident of the group arrives.
+ * Only incidents that waited are in it.
+ */
+@Index(["groupingWaitKey", "createdAt"], {
+  where: '"groupingWaitKey" IS NOT NULL AND "deletedAt" IS NULL',
+})
+/*
+ * The incidents whose owners' "Incident Created" notification is held for
+ * their owners (CreatedNotificationHold): the few being created at any
+ * moment, so the index holds only them, and the Created job's read of a
+ * hold nobody let go (createdNotificationHeldAt <= then) implies its
+ * predicate.
+ */
+@Index(["createdNotificationHeldAt"], {
+  where: '"createdNotificationHeldAt" IS NOT NULL AND "deletedAt" IS NULL',
 })
 export default class Incident extends BaseModel {
   @ColumnAccessControl({
@@ -209,7 +239,12 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
+  /*
+   * No bare @Index() here on purpose: the composites on the class lead with
+   * this column ("projectId", "createdAt" first), and serve every read by it
+   * and the ON DELETE CASCADE of a project. Another would cost every insert
+   * and every state change one more index write for nothing.
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -541,52 +576,6 @@ export default class Incident extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -1083,6 +1072,60 @@ export default class Incident extends BaseModel {
     },
   })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.CreateProjectIncident,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditProjectIncident,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: XcpNgPool,
+    title: "XCP-ng Pools",
+    description: "List of XCP-ng pools affected by this incident.",
+  })
+  @ManyToMany(
+    () => {
+      return XcpNgPool;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "IncidentXcpNgPool",
+    inverseJoinColumn: {
+      name: "xcpNgPoolId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "incidentId",
+      referencedColumnName: "_id",
+    },
+  })
+  public xcpNgPools?: Array<XcpNgPool> = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -1777,8 +1820,9 @@ export default class Incident extends BaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policies",
-    description: "List of on-call duty policies affected by this incident.",
+    title: "On-Call Policies",
+    description: "List of on-call policies affected by this incident.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1833,6 +1877,7 @@ export default class Incident extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1853,6 +1898,15 @@ export default class Incident extends BaseModel {
   })
   public labels?: Array<Label> = undefined;
 
+  /*
+   * The state the incident is in now. OneUptime moves it as the incident's
+   * state changes, but the state a new incident starts in is its declarer's to
+   * pick: the declare form's Initial State sends it under this name, the API
+   * under currentIncidentStateId, and IncidentService.onBeforeCreate checks
+   * that it is one of the project's states before it stamps it under both. So
+   * whoever may declare an incident may create it, as they may its ID column:
+   * the two names of one reference take one create list (#8907).
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -1940,6 +1994,7 @@ export default class Incident extends BaseModel {
     title: "Current Incident State ID",
     description: "Current Incident State ID",
     example: "d4e5f6a7-b8c9-0123-defg-456789012345",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -2132,6 +2187,17 @@ export default class Incident extends BaseModel {
   })
   public changeMonitorStatusToId?: ObjectID = undefined;
 
+  /*
+   * Whether this incident, declared by hand, pauses the checks of its
+   * monitors while it is open (issue #11141): on by default, as every
+   * incident declared by hand always did, so the status it put them in
+   * stays. Declared with it off - or switched off while the incident is
+   * open - its monitors keep being checked, and their checks keep setting
+   * their status. A monitor set to keep monitoring during incidents
+   * (Monitor.keepMonitoringDuringIncidents) is never paused whatever this
+   * says, and an incident OneUptime declares never pauses its monitors
+   * (MonitorIncidentPause).
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -2141,6 +2207,54 @@ export default class Incident extends BaseModel {
       Permission.IncidentMember,
       Permission.CreateProjectIncident,
     ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditProjectIncident,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    required: true,
+    title: "Pause Monitoring",
+    description:
+      "Whether this incident, declared by hand, pauses the checks of its monitors until it is resolved. Monitors set to keep monitoring during incidents are never paused, and incidents OneUptime declares pause nothing.",
+    defaultValue: true,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public pauseMonitoring?: boolean = undefined;
+
+  /*
+   * Whether the subscribers of the incident's status pages were told it was
+   * declared, and how it went (subscriberNotificationStatusMessage below):
+   * OneUptime's record of the notification, so nobody may give a new incident
+   * either (#8907). The create decides it from
+   * shouldStatusPageSubscribersBeNotifiedOnIncidentCreated - queued, or
+   * skipped saying why - and the job that sends it writes the rest. Editors
+   * may still write it back to Pending: that is how the dashboard sends it
+   * again.
+   */
+  @ColumnAccessControl({
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2180,14 +2294,7 @@ export default class Incident extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateProjectIncident,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2252,15 +2359,15 @@ export default class Incident extends BaseModel {
   })
   public subscriberNotificationClaimedAtOnIncidentCreated?: Date = undefined;
 
+  /*
+   * Whether the subscribers were told the incident's postmortem was published,
+   * and how it went (subscriberNotificationStatusMessageOnPostmortemPublished
+   * below): OneUptime's record of the notification, which the job that sends
+   * it writes, so nobody may give a new incident either (#8907). Editors may
+   * still write it back to Pending: that is how the dashboard sends it again.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateProjectIncident,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2300,14 +2407,7 @@ export default class Incident extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateProjectIncident,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2444,6 +2544,7 @@ export default class Incident extends BaseModel {
     title: "Custom Fields",
     description:
       "The incident's custom field values, keyed by each incident custom field's name. When a user or an API key creates or updates an incident, each value it sets or changes must fit its field - a number for a Number field, true or false for a Boolean, one of the options for a Dropdown, and so on - or the request is refused. Values left as they were, keys that are not the name of a field and empty values are not checked. Required on Create is not enforced here: it applies to the dashboard's Declare Incident form only.",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.JSON,
@@ -2481,6 +2582,28 @@ export default class Incident extends BaseModel {
   @Column({ type: ColumnType.Date, nullable: true })
   public aiInvestigationWaitUntil?: Date = undefined;
 
+  /*
+   * While a grouping rule holds this incident back until enough matching
+   * incidents are ongoing to open an episode (issue #5374): the rule and the
+   * group it waits in, as one keyed hash (GroupingRuleEpisodeWait), so no
+   * title is kept in it. Cleared when the rule opens the episode with it.
+   * Null for every other incident. Read through the partial index above.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Grouping Wait Key",
+    description:
+      "Internal: while a grouping rule waits for more matching incidents before it opens an episode, the rule and group this incident waits in.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public groupingWaitKey?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -2512,6 +2635,29 @@ export default class Incident extends BaseModel {
     default: false,
   })
   public isOwnerNotifiedOfResourceCreation?: boolean = undefined;
+
+  /*
+   * While the owners' "Incident Created" notification is held for the
+   * incident's owners (CreatedNotificationHold): when the hold began, as
+   * the incident was written. Cleared when the hold is let go - every owner
+   * its create adds is in - and when the Created job takes it. A hold
+   * nobody lets go, because the process that made the incident stopped,
+   * ends by itself: the job takes it once it is old enough. Null for every
+   * other incident. Written by the create's hook - which is why it is
+   * computed: no caller's create is refused for it - and by nobody else.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Created Notification Held At",
+    description:
+      "Internal: while the owners' Incident Created notification waits for every owner the incident's create adds, when it started waiting.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public createdNotificationHeldAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -2588,6 +2734,7 @@ export default class Incident extends BaseModel {
     isDefaultValueColumn: false,
     title: "Postmortem Note",
     description: "Document the postmortem summary for this incident.",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Markdown,
@@ -2867,6 +3014,7 @@ export default class Incident extends BaseModel {
     description:
       "ID of the incident's postmortem status. Left out on create, the postmortem starts in the project's not started status - or its draft status when the incident is created with a postmortem note, its completed status when that note is published on a status page.",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -3045,6 +3193,42 @@ export default class Incident extends BaseModel {
     nullable: true,
   })
   public monitorSummary?: JSONObject = undefined;
+
+  /*
+   * Why the monitor opened this incident: the criteria that matched, each
+   * filter's condition with what the check found, and a short excerpt of
+   * the response around the match - redacted and bounded when it was
+   * captured (Common/Types/Monitor/MonitorEvaluationDetails). Absent for
+   * incidents opened by hand, and for those from before it was kept.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    computed: true,
+    title: "Evaluation Details",
+    description:
+      "Why the monitor opened this incident: the criteria and filters that matched, what the check found, and a redacted excerpt of the response.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public evaluationDetails?: JSONObject = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -3509,10 +3693,13 @@ export default class Incident extends BaseModel {
    * so it is hidden everywhere rather than widened to every page its monitors
    * reach.
    *
-   * Computed, so a client cannot set it on create. Its update access control
-   * matches statusPages all the same: the service writes it into the caller's
-   * own update, and the column check that runs after the hook exempts computed
-   * columns only on create.
+   * Nobody may create it (#8907): a create's value is dropped before the
+   * hooks run (refused, to a caller who may not even read it), and the
+   * value the service writes is the create's own, which the column check
+   * takes as such. Its update access control matches statusPages all the
+   * same: the service writes it into the caller's own update, and the
+   * column check that runs after the hook takes a computed column as the
+   * create's own only on create.
    *
    * Not indexed. It is false on nearly every row, so an index cannot help the
    * unscoped half of those queries, and the scoped half reaches its incidents
@@ -3521,14 +3708,7 @@ export default class Incident extends BaseModel {
    * Incident - reads included - for as long as it took on a large table.
    */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateProjectIncident,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -3655,8 +3835,9 @@ export default class Incident extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Private?",
     description:
-      "If true, this incident is only visible to its owners (users in 'owner users' and members of 'owner teams'), project admins, and project owners. Private incidents are hidden from status pages.",
+      "If true, this incident is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners. Private incidents are hidden from status pages.",
     defaultValue: false,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,

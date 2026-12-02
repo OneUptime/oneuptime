@@ -81,7 +81,7 @@ describe("buildPrivacySummary", () => {
       "Only a country code is stored",
     );
     expect(sentence(sentences, "retention").text).toContain(
-      "deleted after 7 days",
+      "deleted after 7\u00A0days",
     );
     expect(sentence(sentences, "consent").text).toContain(
       "does not wait for consent",
@@ -121,6 +121,73 @@ describe("buildPrivacySummary", () => {
         "page-text",
       ).text,
     ).toContain("least private mode");
+  });
+
+  /*
+   * The pages a recording may hold (#7502) and the readable event
+   * properties (#7501), said where a reviewer reads what a recording
+   * contains. A readable property is the one thing Mask all text then
+   * keeps as written, so it turns the wireframe sentence amber; in a mode
+   * that records page text it changes nothing, and is not mentioned.
+   */
+  it("page rules and readable event properties: named, and a readable property under Mask all text is flagged", () => {
+    const wireframe: PrivacySummarySentence = sentence(
+      buildPrivacySummary({
+        maskingMode: "MaskAllText",
+        recordOnlyPages: ["/checkout*"],
+        neverRecordPages: ["/checkout/card*", "/admin*", " "],
+        readableEventProperties: ["step"],
+      }),
+      "page-text",
+    );
+
+    expect(wireframe.text).toContain("the replay is a wireframe");
+    expect(wireframe.text).toContain(
+      "only the pages the policy names recorded",
+    );
+    expect(wireframe.text).toContain("2 page paths never recorded");
+    expect(wireframe.text).toContain(
+      "1 event property readable as a short code",
+    );
+    expect(wireframe.isSensitive).toBe(true);
+
+    // Page rules alone keep the wireframe calm: they only record less.
+    const pagesOnly: PrivacySummarySentence = sentence(
+      buildPrivacySummary({
+        maskingMode: "MaskAllText",
+        neverRecordPages: ["/admin*"],
+      }),
+      "page-text",
+    );
+
+    expect(pagesOnly.text).toContain("1 page path never recorded");
+    expect(pagesOnly.text).not.toContain("only the pages the policy names");
+    expect(pagesOnly.isSensitive).toBe(false);
+
+    // A mode that records text already: a readable property changes nothing.
+    const sensitiveOnly: PrivacySummarySentence = sentence(
+      buildPrivacySummary({
+        maskingMode: "MaskSensitiveInputsOnly",
+        readableEventProperties: ["step", "plan"],
+      }),
+      "page-text",
+    );
+
+    expect(sensitiveOnly.text).not.toContain("event propert");
+
+    // Nothing set: nothing said.
+    const none: PrivacySummarySentence = sentence(
+      buildPrivacySummary({
+        maskingMode: "MaskAllText",
+        recordOnlyPages: [],
+        neverRecordPages: [],
+        readableEventProperties: [],
+      }),
+      "page-text",
+    );
+
+    expect(none.text).not.toContain("Also:");
+    expect(none.isSensitive).toBe(false);
   });
 
   /*
@@ -244,7 +311,7 @@ describe("buildPrivacySummary", () => {
   it("retention quotes the days and flags long retention", () => {
     expect(
       sentence(buildPrivacySummary({ retentionInDays: 1 }), "retention").text,
-    ).toContain("deleted after 1 day");
+    ).toContain("deleted after 1\u00A0day");
     expect(
       sentence(buildPrivacySummary({ retentionInDays: 90 }), "retention")
         .isSensitive,

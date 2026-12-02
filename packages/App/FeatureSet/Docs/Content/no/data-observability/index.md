@@ -1,6 +1,6 @@
 # Dataobserverbarhet
 
-Dataobserverbarhet holder øye med tabellene bedriften din er avhengig av, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks og Athena, og sier fra når dataene er forsinket, mangler, er feil eller er ødelagt, før de som bruker dem, merker det. Den lærer seg rytmen til hver tabell på egen hånd, leser katalogen til hver database slik at ingen verdi forlater den, og knytter hvert dataproblem til pipeline-kjøringen, utrullingen eller oppstrømstabellen som ligger bak.
+Dataobserverbarhet holder øye med tabellene bedriften din er avhengig av, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena og Microsoft Dataverse, og sier fra når dataene er forsinket, mangler, er feil eller er ødelagt, før de som bruker dem, merker det. Den lærer seg rytmen til hver tabell på egen hånd, leser katalogen til hver database slik at ingen verdi forlater den, og knytter hvert dataproblem til pipeline-kjøringen, utrullingen eller oppstrømstabellen som ligger bak.
 
 Den svarer på fire spørsmål:
 
@@ -37,11 +37,11 @@ flowchart TB
 - **Ingenting å konfigurere per tabell.** Rytmer, tidsplaner og vanlige kjøretider læres av det hver tabell og pipeline gjør, og en monitor som anbefales for en database, dekker hver tabell i den, også de som opprettes senere.
 - **Én sak per årsak.** Et varsel der oppstrømstabellen, pipelinen eller databasen allerede har et åpent varsel, slutter seg til det varselet som en følge av det, allerede bekreftet, så en ødelagt lasting tilkaller vakten bare én gang.
 - **Hvert varsel forklarer seg selv.** Det rangerer den sannsynlige årsaken, sier hva som avhenger av tabellen og hvem som eier den, og lærer av det du sier om det: marker ett som **Ikke et problem**, så er det samme stille neste gang.
-- **OneUptime AI kjenner dataene dine.** Undersøkelser av datavarsler starter fra tabellens skrivere, kjøringer og oppstrømstabeller; Spør AI, Slack, Microsoft Teams og AI-agenter kan spørre om en tabell er fersk; og en sjekk kan skrives ut fra én setning. Se [OneUptime AI og API-et](/docs/data-observability/ai-and-api).
+- **OneUptime AI kjenner dataene dine.** Undersøkelser av datavarsler starter fra tabellens skrivere, kjøringer og opphav; Spør AI, Slack, Microsoft Teams og AI-agenter kan spørre om en tabell er fersk og hva den er bygget fra; og en sjekk kan skrives ut fra én setning. Se [OneUptime AI og API-et](/docs/data-observability/ai-and-api).
 
 ## Før du begynner
 
-- **En rolle som kan sette det opp.** Prosjekteiere, prosjektadministratorer og telemetriadministratorer kobler til databaser. Alle som kan redigere dataressurser, legger til sjekker, avstemminger og dataprodukter; de med rollen Leser ser det den har funnet. Se [Tillatelsesreferanse](/docs/permissions/reference).
+- **En rolle som kan sette det opp.** Prosjekteiere, Prosjektadministratorer og Telemetriadministratorer kobler til databaser. Alle som kan redigere dataressurser, legger til sjekker, avstemminger og dataprodukter; de med rollen Leser ser det den har funnet. Se [Tillatelsesreferanse](/docs/permissions/reference).
 - **En skrivebeskyttet bruker på hver database.** [Koble til en database](/docs/data-observability/connect) viser det minste hver databasemotor trenger. OneUptime foreslår databasene sporene dine, skykontoene dine og Databaseovervåking allerede kjenner til.
 
 ## Kom i gang
@@ -49,16 +49,22 @@ flowchart TB
 :::steps
 ### Koble til en database
 
-Åpne **Dataobserverbarhet**, gå til **Databaser** og velg **Koble til en database**. Velg databasemotoren, og oppgi en skrivebeskyttet tilkoblingsstreng, eller navnet på miljøvariabelen sonden din leser den fra. [Koble til en database](/docs/data-observability/connect) viser brukeren hver databasemotor trenger.
+Åpne **Dataobserverbarhet** og velg **Koble til en database**, på **Oversikt** eller på **Databaser**. Velg databasemotoren, og oppgi en skrivebeskyttet tilkoblingsstreng, eller navnet på miljøvariabelen sonden din leser den fra. [Koble til en database](/docs/data-observability/connect) viser brukeren hver databasemotor trenger.
 
-### Se tabellene
+### Slå på de anbefalte varslene
+
+En database du kobler til, åpner på siden **Anbefalte varsler**, for ingen hører om tabellene før noen av dem er slått på. Legg til dem du vil ha: en tabell som er forsinket, en der antall rader faller kraftig eller er uvanlig lavt, en der kolonnene endres, og en database som slutter å rapportere. Hver av dem er en vanlig monitor: vakt, eiere, vedlikeholdsvinduer og statussider fungerer som for alle andre.
+
+### Les oversikten
 
 Innen fem minutter vises tabellene under **Tabeller**, hver med rader, størrelse og når den sist ble endret. Aktualiteten til en tabell er kjent når den har endret seg to ganger: **Fersk** så lenge den holder rytmen, **Sen** når den bryter den.
 
-### Legg til de anbefalte varslene
-
-Under **Databaser** velger du **Anbefalte varsler** for databasen og legger til dem du vil ha: en tabell som er forsinket, en der antall rader faller kraftig eller er uvanlig lavt, en der kolonnene endres, og en database som slutter å rapportere. Hver av dem er en vanlig monitor: vakt, eiere, vedlikeholdsvinduer og statussider fungerer som for alle andre.
+**Oversikt** viser deretter hva som trenger noen nå, det verste først: en database som ikke kunne leses, en pipelinekjøring som feilet eller er forsinket, en sjekk som feiler eller ikke kunne kjøre, en avstemming som har drevet av, og et dataprodukt eller en tabell som er forsinket. Hvert punkt sier hvem som eier det og om varselet er åpent, eller at ingen får beskjed fordi databasen ikke har noen varsler slått på, og åpner siden der det rettes. Til prosjektet er satt opp, viser **Oversikt** stegene som gjenstår: varsler på hver database, eiere for tabellene, en sjekk og pipelinekjøringene dine. Tallet ved **Oversikt** i menyen teller det som krever noen, og **Problemer**, rett under, viser hvert av dem, én side om gangen, filtrert på type, database, eier (eller **Ingen eier**) og om et varsel er åpent. Hvert tall på **Oversikt** åpner sin liste: **Krever handling** åpner **Problemer**, **Sene tabeller** åpner **Tabeller** med bare de sene, og **Sjekker som feiler** åpner **Sjekker** med bare de som feiler.
 :::
+
+## Hvor du finner hva
+
+Menyen følger spørsmålene du stiller om dataene dine. Den første delen har sidene du bruker hver dag: **Oversikt**, **Problemer**, **Tabeller**, **Pipelines**, **Skjemaendringer**, **Databaser** og **Lagringsstier**. **Kvalitet** har reglene dataene må følge, **Sjekker** og **Avstemminger**, og **Forbruk** hvem som er avhengige av dem og hva de koster: **Dataprodukter**, **BI-dashbord**, **Lagerforbruk** og **Ubrukte tabeller**. **Regler** (**Eierregler** og **Etikettregler**), **Hjelp** og **Avansert** (**Innstillinger** og **Slettede tabeller**) er lukket til du åpner dem.
 
 ## Hva det koster
 
@@ -70,9 +76,9 @@ En selvhostet OneUptime betaler ingenting for tabeller.
 
 :::cards
 - [Koble til en database](/docs/data-observability/connect): Brukeren med minst mulig tilgang for hver databasemotor, og sonder for private nettverk.
-- [Tabellhelse](/docs/data-observability/table-health): Aktualitet, volum, skjemaendringer, ubrukte tabeller og metrikkene hver tabell skriver.
+- [Tabellhelse](/docs/data-observability/table-health): Aktualitet, volum, skjemaendringer, ubrukte tabeller og målingene hver tabell skriver.
 - [Kontroller og avstemminger](/docs/data-observability/checks): Regler for verdiene i en tabell, sammenligning av en tabell med kopien av den, og dbt-testene.
 - [Avstamning og pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran og Airbyte, og én sak per årsak.
 - [Dataprodukter](/docs/data-observability/data-products): Aktualitets-SLA-er for dem som bruker data, på statussider og som SLO-er.
-- [OneUptime AI og API-et](/docs/data-observability/ai-and-api): Undersøkelser, en sjekk ut fra én setning, aktualitet for AI-agenter, og hvert endepunkt.
+- [OneUptime AI og API-et](/docs/data-observability/ai-and-api): Undersøkelser, en sjekk ut fra én setning, aktualitet og opphav for AI-agenter, og hvert endepunkt.
 :::

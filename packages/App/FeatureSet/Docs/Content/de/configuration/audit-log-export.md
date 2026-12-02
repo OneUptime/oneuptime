@@ -1,6 +1,6 @@
 # Audit-Protokoll-Export
 
-Senden Sie das Audit-Protokoll, sobald es erfasst wird, an einen Speicher oder einen Dienst Ihrer Wahl: Amazon S3 oder S3-kompatiblen Speicher, Google Cloud Storage, Azure Blob Storage, einen Webhook oder Syslog. Bewahren Sie die Einträge dort so lange auf, wie Ihre Compliance-Prüfungen es verlangen, und durchsuchen Sie sie in Ihrem SIEM. Die Owner und Admins eines Projekts exportieren dessen Audit-Protokoll aus den Projekteinstellungen, und Master-Admins exportieren das aller Projekte aus dem Admin Dashboard. Es gehört in OneUptime Cloud zum Enterprise-Tarif und beim Selbsthosten zur Enterprise Edition.
+Senden Sie das Audit-Protokoll, sobald es erfasst wird, an einen Speicher oder einen Dienst Ihrer Wahl: Amazon S3 oder S3-kompatiblen Speicher, Google Cloud Storage, Azure Blob Storage, einen Webhook oder Syslog. Bewahren Sie die Einträge dort so lange auf, wie Ihre Compliance-Prüfungen es verlangen, und durchsuchen Sie sie in Ihrem SIEM. Die Projektinhaber und Projektadministratoren eines Projekts exportieren dessen Audit-Protokoll aus den Projekteinstellungen, und Master-Admins exportieren das aller Projekte aus dem Admin Dashboard. Es gehört in OneUptime Cloud zum Enterprise-Tarif und beim Selbsthosten zur Enterprise Edition.
 
 :::cards
 - [Einen Export einrichten](#einen-export-einrichten): Ein Ziel wählen, testen, speichern.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Die Exportseite öffnen
 
-Gehen Sie für ein Projekt zu **Projekteinstellungen → Audit-Protokolle → Export**. Für die ganze Instanz gehen Sie im Admin Dashboard zu **Einstellungen → Audit-Protokoll-Export**.
+Gehen Sie für ein Projekt zu **Projekteinstellungen → Sicherheit → Audit-Protokolle** und öffnen Sie den Tab **Export**. Für die ganze Instanz gehen Sie im Admin Dashboard zu **Einstellungen → Audit-Protokoll-Export**.
 
 ### Ein Ziel wählen
 
@@ -118,13 +118,17 @@ Die **Anmeldedaten**, etwa `Bearer <token>`, werden in dem Header gesendet, den 
 
 ### Syslog
 
-Jeder Eintrag ist eine Nachricht nach RFC 5424 an **Host** und **Port**, über TLS auf Port `6514`, sofern **Protokoll** nicht TCP festlegt, mit Facility 13 (log audit) und Severity 6 (informational):
+Jeder Eintrag ist eine Nachricht nach RFC 5424 an **Host** und **Port**, über TLS auf Port `6514`, sofern **Protokoll** nicht TCP oder UDP festlegt, mit Facility 13 (log audit) und Severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Nachrichten werden per Oktettzählung (RFC 5425) getrennt, sofern **Nachrichtentrennung** nicht eine Nachricht pro Zeile festlegt. Ein Empfänger, dessen Zertifikat eine private CA signiert hat, braucht das Zertifikat dieser CA unter **CA-Zertifikat**. Beide warten unter **Weitere Felder**.
+Über TLS und TCP werden Nachrichten per Oktettzählung (RFC 5425) getrennt, sofern **Nachrichtentrennung** nicht eine Nachricht pro Zeile festlegt. Ein Empfänger, dessen Zertifikat eine private CA signiert hat, braucht das Zertifikat dieser CA unter **CA-Zertifikat**. Beide warten unter **Weitere Felder**.
+
+Über UDP beginnt **Port** bei `514`, und jede Nachricht ist ein eigenes Datagramm (RFC 5426), daher wird keine getrennt. UDP sendet das Audit-Protokoll als Klartext, und nichts bestätigt, dass eine Nachricht angekommen ist: Antwortet der Host des Empfängers, dass sein Port geschlossen ist, schlägt der Batch fehl und wird erneut versucht, aber eine unterwegs verlorene Nachricht wird nicht erneut gesendet. Prüfen Sie nach einem Test über UDP, ob der Testeintrag angekommen ist. Wenn jeder Eintrag ankommen muss, wählen Sie TLS oder TCP.
+
+Über UDP ist eine Nachricht höchstens so lang wie **Maximale Nachrichtengröße**, in Bytes: `8192`, sofern Sie den Wert nicht unter **Weitere Felder** ändern, von `1024` bis `65507`. Ein längerer Eintrag wird passend gekürzt und bleibt ein JSON-Objekt: Zuerst werden seine Werte gekürzt, wie das Audit-Protokoll sie kürzt, etwa `[… 1,234 more characters]` oder `[12.3 KB of JSON]`, dann werden die Änderungen, die noch nicht passen, in einer gezählt, etwa `[… 12 more changes]`.
 
 ## Was gesendet wird
 
@@ -132,22 +136,36 @@ Jeder Eintrag ist ein JSON-Objekt, seine Schlüssel immer in dieser Reihenfolge:
 
 | Schlüssel | Was er enthält |
 | --- | --- |
-| `schemaVersion` | `1`. Eine Änderung am Schema kommt mit einer neuen Version. |
+| `schemaVersion` | `3` für einen neuen Export, `1` für einen, der vor Version 2 gespeichert wurde. Eine Version fügt immer nur Schlüssel hinzu. |
 | `id` | Die ID des Eintrags. Derselbe Eintrag hat auch zweimal gesendet dieselbe ID. |
 | `createdAt` | Wann die Änderung erfasst wurde, in UTC. |
 | `projectId` | Das Projekt, in dem die Änderung vorgenommen wurde. |
-| `action` | `Create`, `Update`, `Delete` oder `Download`. |
+| `action` | `Create`, `Update`, `Delete` oder `Download`, oder bei einer Anmeldung oder einer Sitzung `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` oder `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Was geändert wurde. |
 | `rootResourceType`, `rootResourceId` | Die Ressource, zu der es gehört, etwa ein SLO für seine Regel. |
 | `userId`, `userName`, `userEmail`, `userType` | Wer die Änderung vorgenommen hat. |
 | `apiKeyId`, `apiKeyName` | Der API-Schlüssel, mit dem sie vorgenommen wurde, falls vorhanden. |
 | `mcpOAuthGrantId`, `mcpClientName` | Der MCP-Client, über den sie vorgenommen wurde, falls vorhanden. |
 | `workflowId`, `workflowName` | Der Workflow, der sie vorgenommen hat, falls vorhanden. |
-| `changes` | Jedes geänderte Feld: `field`, mit `oldValue` und `newValue`. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | In Version 3, womit der Schritt des Workflows lief: `Default`, `ProjectOwner` oder `CustomRole`, und der damalige Name der Rolle. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | In Version 3, mit wessen Berechtigungen er lief: die ID der Person oder des API-Schlüssels des Projekts und ihr damaliger Name. Jeder dieser fünf Schlüssel ist `null`, wenn kein Workflow die Änderung vorgenommen hat. |
+| `changes` | Jedes geänderte Feld: `field`, mit `oldValue` und `newValue`, und in Version 2 `summary`. |
 
 Eine Datei enthält einen Eintrag pro Zeile, mit gzip komprimiert, und wird unter der Stunde ihres ersten Eintrags abgelegt: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Jeder `oldValue` und `newValue` ist der Wert des Felds: Text, eine Zahl, `true` oder `false` oder JSON für eine Einstellung aus mehreren Teilen. Eine Telefonnummer, eine E-Mail-Adresse oder eine URL ist ihr Text, etwa `+14155550100`, und ein Port ist seine Nummer.
+
 Schlüssel, Tokens und Passwörter gehen nie hinaus: Sie werden als `[REDACTED]` erfasst, und Felder, die niemand lesen darf, fehlen in jedem Eintrag.
+
+## Datensatzversionen
+
+| Version | Was sie sendet |
+| --- | --- |
+| `3` | Jeder Eintrag sagt zusätzlich, womit der Schritt des Workflows lief, der die Änderung vorgenommen hat, und mit wessen Berechtigungen, in fünf Schlüsseln nach `workflowName`. |
+| `2` | Jede Änderung enthält zusätzlich `summary`: was sich geändert hat, in den Zeilen, die das Audit-Protokoll zeigt, etwa `Added "Send Email" (send-email-1)` für einen Schritt eines Workflows oder der Pfad, der sich in JSON geändert hat, sonst `null`. Die Zeilen nennen Einstellungen und Pfade, nie Werte. |
+| `1` | Der Eintrag, wie er zuerst gesendet wurde, ohne `summary`. Die Schritte eines Workflows gehen als ihre Größe davor und danach hinaus, etwa `3 steps and 2 connections`. |
+
+Ein neuer Export sendet Version 3. Ein Export, der vor Version 2 gespeichert wurde, sendet weiter Version 1, und einer, der vor Version 3 gespeichert wurde, sendet weiter Version 2, sodass das, was ihn liest, nichts ändern muss: Ist es für das bereit, was eine neuere Version hinzufügt, klicken Sie beim Export auf **Bearbeiten** und wählen Sie unter **Weitere Felder** in **Datensatzversion** Version 3. Die Version gilt für die Einträge, die ab dann gesendet werden, und jeder Eintrag nennt seine eigene in `schemaVersion`.
 
 ## Wann Einträge gesendet werden
 
@@ -158,11 +176,11 @@ Schlüssel, Tokens und Passwörter gehen nie hinaus: Sie werden als `[REDACTED]`
 
 ## Wenn ein Ziel ausfällt
 
-Ein Batch wird dreimal im Abstand weniger Sekunden versucht, dann wartet der Export, bevor er es erneut versucht: eine Minute, dann zwei, vier und so weiter, bis zu einer Stunde. Seine Zeile sagt **Fehlerhaft**, und **Fehler anzeigen** zeigt, was das Ziel geantwortet hat und wann der nächste Versuch kommt.
+Ein Batch wird dreimal im Abstand weniger Sekunden versucht, dann wartet der Export, bevor er es erneut versucht: eine Minute, dann zwei, vier und so weiter, bis zu einer Stunde. Seine Zeile sagt **Fehlerhaft**, und **Fehler anzeigen** zeigt, was das Ziel geantwortet hat, wann der nächste Versuch kommt und ab wann die Einträge, die auf das Senden warten, gelöscht werden, oder, sobald dieser Zeitpunkt vorbei ist, seit wann sie gelöscht werden.
 
 Nichts wird übersprungen: Die Einträge warten im Audit-Protokoll, und die nächste Zustellung, die gelingt, holt ab dem ältesten auf. Jeder Eintrag wird dennoch gelöscht, sobald er älter ist als die Aufbewahrung, mit der er erfasst wurde, ob gesendet oder nicht, beheben Sie einen fehlerhaften Export also innerhalb dieser Zeit. Eine längere Aufbewahrung gilt nur für die Einträge, die nach der Änderung erfasst werden.
 
-Ein fehlerhafter Export schickt denen eine E-Mail, die ihn beheben können: den Ownern des Projekts beim Export eines Projekts und allen Master-Admins beim Export der Instanz. Die erste E-Mail kommt nach 30 Minuten mit Fehlern und nennt, was das Ziel geantwortet hat. Eine zweite kommt einen Tag, bevor der älteste noch nicht gesendete Eintrag gelöscht wird, und nennt, ab wann Einträge verloren gehen. Jede kommt einmal, solange die Fehler anhalten, und eine Zustellung, die gelingt, setzt beide zurück.
+Ein fehlerhafter Export schickt denen eine E-Mail, die ihn beheben können: den Projektinhabern beim Export eines Projekts und allen Master-Admins beim Export der Instanz. Die erste E-Mail kommt nach 30 Minuten mit Fehlern und nennt, was das Ziel geantwortet hat. Eine zweite kommt einen Tag, bevor der erste der noch nicht gesendeten Einträge gelöscht wird, und nennt, ab wann Einträge verloren gehen. Ist dieser Zeitpunkt schon vorbei, etwa wenn **Exportieren ab** weiter zurückreicht als die Aufbewahrung, kommt die zweite E-Mail nach 30 Minuten anstelle der ersten und meldet, dass Einträge jetzt verloren gehen. Jede kommt einmal, solange die Fehler anhalten, und eine Zustellung, die gelingt, setzt beide zurück.
 
 Um einen Export zu pausieren, wählen Sie im Menü seiner Zeile **Ausschalten**: Er behält seine Stelle, und **Einschalten** sendet, was in der Zwischenzeit erfasst wurde. In OneUptime Cloud hört ein Projekt, das den Enterprise-Tarif verlässt, mit dem Exportieren auf, und seine Exporte warten unter der Upgrade-Karte, wo sie ausgeschaltet oder gelöscht werden können. Beim Selbsthosten hört das Exportieren auf, solange die Lizenz keine Audit-Protokolle enthält, und macht dort weiter, wo es aufgehört hat, sobald eine Lizenz sie enthält.
 
@@ -177,7 +195,7 @@ Der Export eines Projekts in OneUptime Cloud kann keine private Netzwerkadresse 
 :::
 
 :::details Nichts kommt an
-Prüfen Sie, ob die Audit-Protokollierung im Projekt eingeschaltet ist und ob nach dem Speichern des Exports jemand etwas geändert hat. Ein Speicher erhält erst dann eine Datei, wenn ein Batch voll oder fünf Minuten alt ist.
+Prüfen Sie, ob die Audit-Protokollierung im Projekt eingeschaltet ist und ob nach dem Speichern des Exports jemand etwas geändert hat. Ein Speicher erhält erst dann eine Datei, wenn ein Batch voll oder fünf Minuten alt ist. Über UDP verwirft eine Firewall Nachrichten, ohne es zu melden: Prüfen Sie, ob UDP den Port des Empfängers erreichen darf.
 :::
 
 ## Nächste Schritte

@@ -8,6 +8,8 @@ import UserSessionService, {
 } from "Common/Server/Services/UserSessionService";
 import CookieUtil from "Common/Server/Utils/Cookie";
 import { getSessionCookieFields } from "Common/Server/Utils/SessionCookieFields";
+import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
+import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "Common/Types/SSO/SignInMethods";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -30,6 +32,8 @@ import VercelMarketplaceSignIn, {
   VercelSignInError,
 } from "../Vercel/VercelMarketplaceSignIn";
 import Response from "Common/Server/Utils/Response";
+import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
+import { SignInMethod } from "Common/Types/UserSession/SessionSignIn";
 import MarketplaceSubscription from "Common/Models/DatabaseModels/MarketplaceSubscription";
 import User from "Common/Models/DatabaseModels/User";
 import AuthenticationEmail from "App/FeatureSet/Identity/Utils/AuthenticationEmail";
@@ -109,6 +113,39 @@ router.get(
       );
     }
 
+    /*
+     * While the whole server requires single sign-on, Vercel signs nobody
+     * in (#6116): its sign-in is not SSO, as Sign in with Microsoft is not,
+     * and the account it would sign in to - or make - opens no project then
+     * (SsoRequiredSignIn). No master admin signs in this way (see below). A
+     * requirement that cannot be read signs nobody in either. Asked before
+     * Vercel is, so a refused sign-in joins nobody to a project, makes no
+     * account and spends no code.
+     */
+    let isSsoRequired: boolean;
+
+    try {
+      isSsoRequired = await SsoRequiredSignIn.isSsoRequired();
+    } catch (err) {
+      logger.error(err, getLogAttributesFromRequest(req as RequestLike));
+
+      return renderMessage(
+        req,
+        res,
+        "We could not sign you in from Vercel.",
+        "Something went wrong. Please open OneUptime from your Vercel dashboard again in a minute.",
+      );
+    }
+
+    if (isSsoRequired) {
+      return renderMessage(
+        req,
+        res,
+        "Sign in with SSO instead.",
+        SSO_REQUIRED_SIGN_IN_MESSAGE,
+      );
+    }
+
     let caller: VercelMarketplaceCaller;
 
     try {
@@ -173,6 +210,14 @@ router.get(
         );
       }
 
+      /*
+       * Never a Sign In Again (#10331, Common/Types/Accounts/Reauthentication,
+       * SignInAgainProvider.Vercel): OneUptime cannot ask Vercel to have the
+       * person sign in again, and Vercel's ID token does not say when they
+       * signed in, so a sign-in from Vercel - however recent, whatever the
+       * query says - confirms nobody's session. The prompt says so, and
+       * offers what does: an emailed sign-in link, or a password.
+       */
       const sessionMetadata: SessionMetadata =
         await UserSessionService.createSession({
           userId: user.id!,
@@ -180,7 +225,8 @@ router.get(
           ipAddress: getClientIp(req),
           userAgent: headerValueToString(req.headers["user-agent"]),
           ...extractDeviceInfo(req),
-          additionalInfo: { signInMethod: "Vercel" },
+          requestOrigin: RequestOriginUtil.fromRequest(req),
+          signIn: { method: SignInMethod.Vercel },
         });
 
       CookieUtil.setUserCookie({

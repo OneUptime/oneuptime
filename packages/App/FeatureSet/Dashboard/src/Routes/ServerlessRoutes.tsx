@@ -12,10 +12,13 @@ import ServerlessFunctionOverview from "../Pages/Serverless/View/Overview";
 import ServerlessFunctionSettings from "../Pages/Serverless/View/Settings";
 import ServerlessFunctionMetrics from "../Pages/Serverless/View/Metrics";
 import ServerlessFunctionLogs from "../Pages/Serverless/View/Logs";
+import ServerlessFunctionSecurityEvents from "../Pages/Serverless/View/SecurityEvents";
 import ServerlessFunctionTraces from "../Pages/Serverless/View/Traces";
 import ServerlessFunctionInstances from "../Pages/Serverless/View/Instances";
 import ServerlessFunctionDocumentation from "../Pages/Serverless/View/Documentation";
+import ServerlessFunctionRecommendations from "../Pages/Serverless/View/Recommendations";
 import ServerlessFunctionDelete from "../Pages/Serverless/View/Delete";
+import ServerlessFunctionAuditLogs from "../Pages/Serverless/View/AuditLogs";
 import ServerlessLabelRules from "../Pages/Serverless/Settings/LabelRules";
 import ServerlessOwnerRules from "../Pages/Serverless/Settings/OwnerRules";
 import ServerlessArchived from "../Pages/Serverless/Archived";
@@ -172,6 +175,22 @@ const ServerlessRoutes: FunctionComponent<ComponentProps> = (
 
         <PageRoute
           path={RouteUtil.getLastPathForKey(
+            PageMap.SERVERLESS_FUNCTION_VIEW_SECURITY_EVENTS,
+          )}
+          element={
+            <ServerlessFunctionSecurityEvents
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.SERVERLESS_FUNCTION_VIEW_SECURITY_EVENTS
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
             PageMap.SERVERLESS_FUNCTION_VIEW_TRACES,
           )}
           element={
@@ -198,6 +217,23 @@ const ServerlessRoutes: FunctionComponent<ComponentProps> = (
           }
         />
 
+        {/* Recommendations */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SERVERLESS_FUNCTION_VIEW_RECOMMENDATIONS,
+          )}
+          element={
+            <ServerlessFunctionRecommendations
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.SERVERLESS_FUNCTION_VIEW_RECOMMENDATIONS
+                ] as Route
+              }
+            />
+          }
+        />
+
         <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.SERVERLESS_FUNCTION_VIEW_DOCUMENTATION,
@@ -209,6 +245,20 @@ const ServerlessRoutes: FunctionComponent<ComponentProps> = (
                 RouteMap[
                   PageMap.SERVERLESS_FUNCTION_VIEW_DOCUMENTATION
                 ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SERVERLESS_FUNCTION_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <ServerlessFunctionAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SERVERLESS_FUNCTION_VIEW_AUDIT_LOGS] as Route
               }
             />
           }

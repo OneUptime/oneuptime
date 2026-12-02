@@ -52,6 +52,7 @@ import {
   matchResourceId,
   readCloudEndpointHosts,
   readRecordAddresses,
+  readSecurityEventLogResources,
   readSecurityLogResource,
   recordReportsAddress,
   wasLookedUpEverywhere,
@@ -636,16 +637,49 @@ describe("cloud resources: their own IDs, and the names and addresses they answe
     ).toBe(false);
   });
 
-  test("a resource's own ID, folded, is that resource whatever the value was typed as", () => {
+  test("an Azure resource's own ID is that resource whatever case it was typed in", () => {
     const verdict: SecurityConnectionVerdict | null = matchResourceId({
-      entityValue: " ARN:aws:s3:::Acme-Prod-Data ",
-      providerResourceId: "arn:aws:s3:::acme-prod-data",
+      entityValue:
+        " /SUBSCRIPTIONS/00000000-0000-0000-0000-000000000000/RESOURCEGROUPS/RG/PROVIDERS/MICROSOFT.COMPUTE/VIRTUALMACHINES/VM-1 ",
+      providerResourceId:
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
     });
 
     expect(verdict).toEqual({
       certainty: SecurityConnectionCertainty.Exact,
       reason: SecurityConnectionReason.ResourceId,
     });
+  });
+
+  /*
+   * #10034: an ARN is matched as written - IAM compares an ARN's resource
+   * case-sensitively, and two resources may differ by case alone - so one
+   * typed in another case is another resource, never a looser match.
+   */
+  test("an ARN or a Google Cloud name is that resource only as written: another case is another resource", () => {
+    expect(
+      matchResourceId({
+        entityValue: " arn:aws:s3:::acme-prod-data ",
+        providerResourceId: "arn:aws:s3:::acme-prod-data",
+      }),
+    ).toEqual({
+      certainty: SecurityConnectionCertainty.Exact,
+      reason: SecurityConnectionReason.ResourceId,
+    });
+    expect(
+      matchResourceId({
+        entityValue: "ARN:aws:s3:::Acme-Prod-Data",
+        providerResourceId: "arn:aws:s3:::acme-prod-data",
+      }),
+    ).toBeNull();
+    expect(
+      matchResourceId({
+        entityValue:
+          "//bigquery.googleapis.com/projects/acme/datasets/MyDataset",
+        providerResourceId:
+          "//bigquery.googleapis.com/projects/acme/datasets/mydataset",
+      }),
+    ).toBeNull();
   });
 
   test("another ID, a name or nothing is no resource's ID", () => {
@@ -1336,6 +1370,70 @@ describe("readSecurityLogResource", () => {
   });
 });
 
+/*
+ * An event read from a network device's syslog (issue #5769) is connected
+ * to the device itself, beside the service its syslog was sent under: the
+ * device's id is on every line ingest matched to it, and on every event the
+ * log scan read from one.
+ */
+describe("readSecurityEventLogResources", () => {
+  const DEVICE_ID: string = "55555555-5555-4555-8555-555555555555";
+  const SERVICE_ID: string = "33333333-3333-4333-8333-333333333333";
+
+  test("the record its line was sent under, then the device it came from", () => {
+    expect(
+      readSecurityEventLogResources({
+        [SECURITY_LOG_RESOURCE_ID_ATTRIBUTE]: SERVICE_ID,
+        [SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE]: "OpenTelemetry",
+        "networkDevice.id": DEVICE_ID,
+        "networkDevice.name": "core-fw-01",
+      }),
+    ).toEqual([
+      { type: "OpenTelemetry", id: SERVICE_ID },
+      { type: "NetworkDevice", id: DEVICE_ID },
+    ]);
+  });
+
+  test("a device's line without a record it was sent under is the device's alone", () => {
+    expect(
+      readSecurityEventLogResources({ "networkDevice.id": ` ${DEVICE_ID} ` }),
+    ).toEqual([{ type: "NetworkDevice", id: DEVICE_ID }]);
+  });
+
+  test("a line from no device is the record it was sent under, as before", () => {
+    expect(
+      readSecurityEventLogResources({
+        [SECURITY_LOG_RESOURCE_ID_ATTRIBUTE]: SERVICE_ID,
+        [SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE]: "Host",
+      }),
+    ).toEqual([{ type: "Host", id: SERVICE_ID }]);
+  });
+
+  test("the device is listed once, whichever way it was named", () => {
+    expect(
+      readSecurityEventLogResources({
+        [SECURITY_LOG_RESOURCE_ID_ATTRIBUTE]: DEVICE_ID,
+        [SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE]: "NetworkDevice",
+        "networkDevice.id": DEVICE_ID.toUpperCase(),
+      }),
+    ).toEqual([{ type: "NetworkDevice", id: DEVICE_ID }]);
+  });
+
+  test.each([
+    ["no attributes", undefined],
+    ["null", null],
+    ["another source's event", { "host.name": "web-01" }],
+    ["a device id that is not one", { "networkDevice.id": "router-1" }],
+    ["a number for a device id", { "networkDevice.id": 7 }],
+  ])("%s has none", (_case: string, attributes: unknown) => {
+    expect(
+      readSecurityEventLogResources(
+        attributes as Parameters<typeof readSecurityEventLogResources>[0],
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("the way back: what a record is searched for by", () => {
   test("its names folded, each once, and its public addresses - never a private or local one", () => {
     expect(
@@ -1350,18 +1448,38 @@ describe("the way back: what a record is searched for by", () => {
     expect(getRecordSecurityValues({ names: ["a".repeat(300)] })).toEqual([]);
   });
 
-  test("a cloud resource's own ID is kept, however long an Azure ID runs", () => {
+  test("a cloud resource's own ID is kept as its cloud wrote it, however long an Azure ID runs", () => {
     const azure: string = `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/${"rg".repeat(150)}/providers/Microsoft.Compute/virtualMachines/vm-1`;
 
     expect(azure.length).toBeGreaterThan(254);
-    expect(getRecordSecurityValues({ names: [azure] })).toEqual([
-      azure.toLowerCase(),
-    ]);
+    expect(getRecordSecurityValues({ names: [azure] })).toEqual([azure]);
     expect(
       getRecordSecurityValues({
         names: [`/subscriptions/${"x".repeat(2100)}`],
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * An ARN or a Google Cloud resource name is written in the case its
+   * resource was named in (#9779): folded, a Lambda function "Checkout"
+   * would never be found, and "checkout" is another function.
+   */
+  test("an ARN and a Google Cloud resource name keep their case, each once however spelled", () => {
+    expect(
+      getRecordSecurityValues({
+        names: [
+          " arn:aws:lambda:us-east-1:111122223333:function:Checkout ",
+          "arn:aws:lambda:us-east-1:111122223333:function:checkout",
+          "//pubsub.googleapis.com/projects/acme/topics/Orders",
+          "Web-1",
+        ],
+      }),
+    ).toEqual([
+      "arn:aws:lambda:us-east-1:111122223333:function:Checkout",
+      "//pubsub.googleapis.com/projects/acme/topics/Orders",
+      "web-1",
+    ]);
   });
 
   test("observables are searched in the usual spellings, each once, within a limit", () => {
@@ -1375,6 +1493,31 @@ describe("the way back: what a record is searched for by", () => {
       "A",
       "b",
       "B",
+    ]);
+  });
+
+  test("an ARN and a Google Cloud resource name are searched for exactly as written; an Azure ID in its casings", () => {
+    expect(
+      getObservableSearchValues([
+        "arn:aws:lambda:us-east-1:111122223333:function:Checkout",
+      ]),
+    ).toEqual(["arn:aws:lambda:us-east-1:111122223333:function:Checkout"]);
+    expect(
+      getObservableSearchValues([
+        "//compute.googleapis.com/projects/acme/zones/us-central1-a/instances/Web-1",
+      ]),
+    ).toEqual([
+      "//compute.googleapis.com/projects/acme/zones/us-central1-a/instances/Web-1",
+    ]);
+
+    const azure: string =
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-prod/providers/Microsoft.Web/sites/orders";
+
+    // Its key first - the lower case every event keeps it in (#10034) - then as written and in capitals.
+    expect(getObservableSearchValues([azure])).toEqual([
+      azure.toLowerCase(),
+      azure,
+      azure.toUpperCase(),
     ]);
   });
 });

@@ -7,13 +7,27 @@ import React, {
   useRef,
   useState,
 } from "react";
-import DashboardToolbar from "./Toolbar/DashboardToolbar";
+import DashboardResourceScopeNotice from "./DashboardResourceScopeNotice";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import DashboardToolbar, {
+  DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID,
+  DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID,
+} from "./Toolbar/DashboardToolbar";
 import { useUnsavedChanges } from "Common/UI/Utils/NewVersion/UnsavedChanges";
-import DashboardCanvas from "./Canvas/Index";
+import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
+import LeaveWithoutSavingQuestion from "../UnsavedChanges/LeaveWithoutSavingQuestion";
+import { getDashboardViewConfigSignature } from "Common/Utils/Dashboard/DashboardViewConfigSignature";
+import DashboardCanvas, { getDashboardWidgetBoxId } from "./Canvas/Index";
+import { getDashboardLinkWidgetIdFromSearch } from "Common/Utils/Dashboard/DashboardWidgetLink";
+import {
+  DASHBOARD_LINKED_WIDGET_MISSING,
+  DASHBOARD_LINKED_WIDGET_MISSING_TEST_ID,
+} from "Common/UI/Utils/DashboardWidgetLanding";
 import DashboardMode from "Common/Types/Dashboard/DashboardMode";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import DashboardViewConfig, {
   AutoRefreshInterval,
+  DashboardVersionSnapshot,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import TimeRange from "Common/Types/Time/TimeRange";
@@ -33,6 +47,9 @@ import DashboardLogStreamComponentUtil from "Common/Utils/Dashboard/Components/D
 import DashboardLogChartComponentUtil from "Common/Utils/Dashboard/Components/DashboardLogChartComponent";
 import DashboardSecurityEventsListComponentUtil from "Common/Utils/Dashboard/Components/DashboardSecurityEventsListComponent";
 import DashboardSecurityEventsFlowComponentUtil from "Common/Utils/Dashboard/Components/DashboardSecurityEventsFlowComponent";
+import DashboardProductAnalyticsFunnelComponentUtil from "Common/Utils/Dashboard/Components/DashboardProductAnalyticsFunnelComponent";
+import DashboardCloudCostComponentUtil from "Common/Utils/Dashboard/Components/DashboardCloudCostComponent";
+import DashboardProductAnalyticsRetentionComponentUtil from "Common/Utils/Dashboard/Components/DashboardProductAnalyticsRetentionComponent";
 import DashboardTraceListComponentUtil from "Common/Utils/Dashboard/Components/DashboardTraceListComponent";
 import DashboardTraceChartComponentUtil from "Common/Utils/Dashboard/Components/DashboardTraceChartComponent";
 import DashboardTraceTableComponentUtil from "Common/Utils/Dashboard/Components/DashboardTraceTableComponent";
@@ -64,6 +81,8 @@ import DashboardProxmoxNodeListComponentUtil from "Common/Utils/Dashboard/Compon
 import DashboardProxmoxGuestListComponentUtil from "Common/Utils/Dashboard/Components/DashboardProxmoxGuestListComponent";
 import DashboardVMwareHostListComponentUtil from "Common/Utils/Dashboard/Components/DashboardVMwareHostListComponent";
 import DashboardVMwareVirtualMachineListComponentUtil from "Common/Utils/Dashboard/Components/DashboardVMwareVirtualMachineListComponent";
+import DashboardXcpNgHostListComponentUtil from "Common/Utils/Dashboard/Components/DashboardXcpNgHostListComponent";
+import DashboardXcpNgVmListComponentUtil from "Common/Utils/Dashboard/Components/DashboardXcpNgVmListComponent";
 import DashboardDockerSwarmNodeListComponentUtil from "Common/Utils/Dashboard/Components/DashboardDockerSwarmNodeListComponent";
 import DashboardDockerSwarmServiceListComponentUtil from "Common/Utils/Dashboard/Components/DashboardDockerSwarmServiceListComponent";
 import DashboardCephOsdListComponentUtil from "Common/Utils/Dashboard/Components/DashboardCephOsdListComponent";
@@ -77,14 +96,22 @@ import ObjectID from "Common/Types/ObjectID";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
+import Toast, { CHANGES_SAVED } from "Common/UI/Utils/Toast";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import DashboardViewConfigUtil from "Common/Utils/Dashboard/DashboardViewConfig";
 import StoredDashboardViewConfig from "Common/Utils/Dashboard/StoredDashboardViewConfig";
 import DefaultDashboardSize from "Common/Types/Dashboard/DashboardSize";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MetricUtil from "../Metrics/Utils/Metrics";
+import ProjectUtil from "Common/UI/Utils/Project";
+import MetricTypeSearch, {
+  useMetricTypesHeldIn,
+} from "../Metrics/Utils/MetricTypeSearch";
+import { getPublicDashboardContext } from "./Utils/PublicDashboardContext";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import { DashboardTimeRangeZoom } from "Common/UI/Utils/UseDashboardTimeRangeZoom";
 import useDashboardViewerSettings, {
@@ -98,8 +125,50 @@ import DashboardVariable, {
 import DashboardVariableUrlState from "Common/Utils/Dashboard/VariableUrlState";
 import PermissionGate, {
   ModelAction,
+  PermissionGateOptions,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import IconProp from "Common/Types/Icon/IconProp";
+import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
+import useDashboardFullScreen, {
+  DashboardFullScreen,
+} from "./Utils/UseDashboardFullScreen";
+import DashboardSaveConflictModal from "./DashboardSaveConflictModal";
+import DashboardVersionHistoryPanel from "./DashboardVersionHistoryPanel";
+import {
+  DashboardEditHistoryState,
+  DashboardSaveConflict,
+  DashboardSaveConflictError,
+  appendDashboardVersionSnapshot,
+  canRedoDashboardEditHistory,
+  canUndoDashboardEditHistory,
+  createDashboardEditHistory,
+  isDashboardSaveConflictError,
+  pushDashboardEditHistory,
+  redoDashboardEditHistory,
+  restoreDashboardVersionSnapshot,
+  toTimestampMs,
+  undoDashboardEditHistory,
+} from "./Utils/DashboardEditHistory";
+import {
+  DashboardHistoryShortcutAction,
+  getDashboardHistoryShortcutAction,
+} from "./Utils/DashboardHistoryShortcuts";
+
+// The dashboard's own box: the page's column, or the whole window while it is full screen.
+export const DASHBOARD_VIEW_TEST_ID: string = "dashboard-view";
+
+/*
+ * Full screen (issue #10409): over the whole window, above the Dashboard's
+ * header and menus (z-40, below the menus and dialogs drawn over it),
+ * stopping short of Ask AI docked at the end of the window, and scrolling
+ * by itself while the page behind it stays still. Below md, where the
+ * toolbar and the board meet the page's edges, it keeps them off the
+ * window's.
+ */
+export const DASHBOARD_FULL_SCREEN_VIEW_CLASS_NAME: string = `fixed inset-0 ${PAGE_DOCK_END_CLASS_NAME} z-40 overflow-y-auto overscroll-contain max-md:px-3 focus:outline-none`;
 
 export interface ComponentProps {
   dashboardId: ObjectID;
@@ -108,6 +177,19 @@ export interface ComponentProps {
    * The page that shows the dashboard knows where that is.
    */
   onShareClick?: (() => void) | undefined;
+  /*
+   * Whether the dashboard is shown full screen (issue #10409): alone, over
+   * the whole window, as its address names it (?view=full-screen). The page
+   * keeps it in the address and is told of a change (onFullScreenChange).
+   * Left out, the board keeps it to itself, and its address says nothing.
+   */
+  isFullScreen?: boolean | undefined;
+  onFullScreenChange?: ((isFullScreen: boolean) => void) | undefined;
+  /*
+   * The toolbar's ⋯ -> Open in New Tab: this dashboard, full screen, in a
+   * tab of its own. Left out, the menu has no Open in New Tab.
+   */
+  onOpenInNewTab?: (() => void) | undefined;
   /*
    * The dashboard as one turn of a playlist on a screen (issue #5235,
    * Components/Dashboard/Playlist/PlaylistPlayer): the board alone, read
@@ -122,11 +204,37 @@ export interface ComponentProps {
 
 type SaveDashboardViewConfigFunction = (
   configToSave: DashboardViewConfig,
-) => Promise<boolean>;
+  options?: {
+    forceOverwrite?: boolean | undefined;
+    conflictTheirs?: DashboardViewConfig | undefined;
+  },
+) => Promise<void>;
+
+/*
+ * Session/project cache for the full MetricType catalog (#11751).
+ *
+ * View mode fetches only the MetricType rows actually charted on the
+ * dashboard (`MetricTypeSearch.readByNames(chartedNames)`). The full
+ * LIMIT_PER_PROJECT catalog is lazy-loaded only when entering Edit mode and
+ * reused across edits within the same project for the session.
+ */
+const fullMetricTypeCatalogByProject: Map<
+  string,
+  Array<MetricType>
+> = new Map();
+
+export function clearDashboardMetricTypeCatalogCache(): void {
+  fullMetricTypeCatalogByProject.clear();
+}
+
+const getMetricTypeCatalogCacheKey: () => string = (): string => {
+  return ProjectUtil.getCurrentProjectId()?.toString() || "__default__";
+};
 
 const DashboardViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [dashboardMode, setDashboardMode] = useState<DashboardMode>(
     DashboardMode.View,
   );
@@ -168,6 +276,18 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    * every unsaved widget the user had just placed with it.
    */
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] =
+    useState<DashboardSaveConflict | null>(null);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
+    useState<boolean>(false);
+
+  const loadedUpdatedAtRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+  const editStartConfigRef: React.MutableRefObject<DashboardViewConfig | null> =
+    useRef<DashboardViewConfig | null>(null);
+  const skipHistoryRecordRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
    * Whether this user may write to the dashboard at all.
@@ -182,9 +302,20 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    * TablePermission either way; what was broken is that the UI never said so,
    * and the work was lost when it finally did.
    */
+  /*
+   * On the dashboard's page, what its labels leave the reader (#11259): a
+   * role limited to some labels edits only the dashboards carrying one.
+   */
+  const dashboardOptions: PermissionGateOptions | undefined =
+    useRecordGateOptions(new Dashboard(), props.dashboardId);
+
   const editGate: PermissionGateResult = useMemo(() => {
-    return PermissionGate.check(new Dashboard(), ModelAction.Update);
-  }, []);
+    return PermissionGate.check(
+      new Dashboard(),
+      ModelAction.Update,
+      dashboardOptions,
+    );
+  }, [dashboardOptions]);
 
   // A playlist's turn is read only, whoever watches it.
   const canEditDashboard: boolean = editGate.isAllowed && !isPlayback;
@@ -195,15 +326,40 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<DashboardVariable>
   >([]);
 
-  const autoRefreshTimerRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef<ReturnType<typeof setInterval> | null>(null);
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
   // ref for dashboard div.
 
   const dashboardViewRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
+
+  /*
+   * Full screen (issue #10409): what the page's address names, or the
+   * board's own while no page keeps it. A playlist's turn never is: the
+   * player is over the whole window already.
+   */
+  const [ownIsFullScreen, setOwnIsFullScreen] = useState<boolean>(false);
+
+  const fullScreen: DashboardFullScreen = useDashboardFullScreen({
+    isFullScreen:
+      !isPlayback &&
+      (props.isFullScreen !== undefined ? props.isFullScreen : ownIsFullScreen),
+    onFullScreenChange: (isFullScreen: boolean): void => {
+      setOwnIsFullScreen(isFullScreen);
+      props.onFullScreenChange?.(isFullScreen);
+    },
+    viewRef: dashboardViewRef,
+    // Full Screen or Exit Full Screen, whichever the toolbar shows now.
+    getToggle: (): HTMLElement | null => {
+      return (
+        dashboardViewRef.current?.querySelector<HTMLElement>(
+          `[data-testid="${DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID}"], [data-testid="${DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID}"]`,
+        ) || null
+      );
+    },
+  });
+
+  const isFullScreen: boolean = fullScreen.isFullScreen;
 
   const [dashboardTotalWidth, setDashboardTotalWidth] = useState<number>(
     dashboardViewRef.current?.offsetWidth || 0,
@@ -213,19 +369,129 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
   const [metricTypes, setMetricTypes] = useState<MetricType[]>([]);
 
-  const loadAllMetricsTypes: PromiseVoidFunction = async (): Promise<void> => {
-    /*
-     * Telemetry attribute keys are only used by ArgumentsForm inside the edit
-     * Component Settings modal. Fetching them here would block the initial
-     * dashboard render on a 30-day DISTINCT-arrayJoin against the metrics
-     * table that can take 30s+ on busy projects. Load metric types only and
-     * lazy-load attributes in the background.
-     */
-    const { metricTypes }: { metricTypes: Array<MetricType> } =
-      await MetricUtil.loadAllMetricsTypes({ includeAttributes: false });
+  /*
+   * The metrics the board charted as it was read: read by their names with
+   * the list (#10691). Undefined until then.
+   */
+  const [namesReadWithList, setNamesReadWithList] = useState<
+    Array<string> | undefined
+  >(undefined);
 
-    setMetricTypes(metricTypes);
+  const loadScopedMetricsTypes: (
+    boardRead: Promise<DashboardViewConfig | null>,
+  ) => Promise<void> = async (
+    boardRead: Promise<DashboardViewConfig | null>,
+  ): Promise<void> => {
+    const config: DashboardViewConfig | null = await boardRead.catch(() => {
+      return null;
+    });
+    const chartedNames: Array<string> =
+      MetricTypeSearch.getMetricNamesIn(config);
+
+    if (getPublicDashboardContext()) {
+      const {
+        metricTypes: publicMetricTypes,
+      }: { metricTypes: Array<MetricType> } =
+        await MetricUtil.loadAllMetricsTypes({
+          includeAttributes: false,
+          metricNames: chartedNames,
+        });
+      setMetricTypes(publicMetricTypes);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cachedCatalog: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cachedCatalog) {
+      const knownNames: Set<string> = new Set(
+        cachedCatalog.map((m: MetricType): string => {
+          return m.name || "";
+        }),
+      );
+      const missingNames: Array<string> = chartedNames.filter(
+        (name: string): boolean => {
+          return !knownNames.has(name);
+        },
+      );
+      let resolved: Array<MetricType> = cachedCatalog;
+      if (missingNames.length > 0) {
+        try {
+          const extra: Array<MetricType> =
+            await MetricTypeSearch.readByNames(missingNames);
+          resolved = MetricTypeSearch.merge(cachedCatalog, extra);
+        } catch {
+          // Keep cached catalog if targeted read fails.
+        }
+      }
+      setMetricTypes(resolved);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    if (chartedNames.length === 0) {
+      setMetricTypes([]);
+      setNamesReadWithList([]);
+      return;
+    }
+
+    /*
+     * View mode (#11751): fetch only the MetricType rows actually charted by
+     * this dashboard instead of scanning LIMIT_PER_PROJECT (10,000) rows on
+     * every dashboard open. The full catalog lazy-loads when entering Edit
+     * mode.
+     */
+    try {
+      const scopedMetricTypes: Array<MetricType> =
+        await MetricTypeSearch.readByNames(chartedNames);
+      setMetricTypes(scopedMetricTypes);
+    } catch {
+      setMetricTypes([]);
+    }
+    setNamesReadWithList(chartedNames);
   };
+
+  const fullMetricTypesRequestedRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  const loadFullMetricTypeCatalogForEditMode: VoidFunction = useCallback(() => {
+    if (getPublicDashboardContext()) {
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cached: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cached) {
+      fullMetricTypesRequestedRef.current = true;
+      setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+        return MetricTypeSearch.merge(current, cached);
+      });
+      return;
+    }
+
+    if (fullMetricTypesRequestedRef.current) {
+      return;
+    }
+
+    fullMetricTypesRequestedRef.current = true;
+
+    MetricUtil.loadAllMetricsTypes({
+      includeAttributes: false,
+    })
+      .then((result: { metricTypes: Array<MetricType> }) => {
+        fullMetricTypeCatalogByProject.set(cacheKey, result.metricTypes);
+        setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+          return MetricTypeSearch.merge(current, result.metricTypes);
+        });
+      })
+      .catch(() => {
+        fullMetricTypesRequestedRef.current = false;
+      });
+  }, []);
 
   const telemetryAttributesRequestedRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -257,46 +523,149 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    * caller hands over - a setState is not visible to the closure that
    * scheduled it.
    *
-   * Returns whether the write actually happened, so the caller can keep the
-   * user in edit mode with their work intact when it did not.
+   * Rejects when the write did not happen, with why - which the board says
+   * above itself too - so the caller can keep the user in edit mode with
+   * their work intact.
    */
   const saveDashboardViewConfig: SaveDashboardViewConfigFunction = async (
     configToSave: DashboardViewConfig,
-  ): Promise<boolean> => {
+    options?: {
+      forceOverwrite?: boolean | undefined;
+      conflictTheirs?: DashboardViewConfig | undefined;
+    },
+  ): Promise<void> => {
     /*
      * Belt and braces: edit mode is already gated, but nothing should be able
      * to reach the write path without the permission the write needs.
      */
     if (!canEditDashboard) {
-      setSaveError(
+      const reason: string =
         editGate.disabledReason ||
-          PermissionGate.getMissingPermissionMessage(
-            new Dashboard(),
-            ModelAction.Update,
-          ),
-      );
-      return false;
+        PermissionGate.getMissingPermissionMessage(
+          new Dashboard(),
+          ModelAction.Update,
+        );
+
+      setSaveError(reason);
+      throw new BadDataException(reason);
     }
 
     try {
       setIsSaving(true);
       setSaveError(null);
+
+      /*
+       * Optimistic concurrency check: verify whether someone else saved this
+       * dashboard after we loaded it, so we never silently clobber a
+       * teammate's edits.
+       */
+      if (!options?.forceOverwrite && loadedUpdatedAtRef.current !== null) {
+        const latest: Dashboard | null = await ModelAPI.getItem({
+          modelType: Dashboard,
+          id: props.dashboardId,
+          select: {
+            updatedAt: true,
+            dashboardViewConfig: true,
+          },
+        });
+
+        const latestUpdatedAt: number | null = toTimestampMs(latest?.updatedAt);
+
+        if (
+          latest &&
+          latestUpdatedAt !== null &&
+          latestUpdatedAt !== loadedUpdatedAtRef.current
+        ) {
+          const latestConfig: DashboardViewConfig =
+            StoredDashboardViewConfig.read(latest.dashboardViewConfig);
+
+          if (
+            getDashboardViewConfigSignature(latestConfig) !==
+            getDashboardViewConfigSignature(configToSave)
+          ) {
+            setSaveConflict({
+              base: editStartConfigRef.current || configToSave,
+              theirs: latestConfig,
+              theirsUpdatedAt: latestUpdatedAt,
+              ours: configToSave,
+            });
+            setIsSaving(false);
+            throw new DashboardSaveConflictError();
+          }
+        }
+      }
+
+      /*
+       * Record a bounded version snapshot inside the existing JSONB config
+       * (zero DB migrations). On a conflict overwrite, preserve the other
+       * editor's saved version in history first so nothing is lost.
+       */
+      let baseForSnapshot: DashboardViewConfig = configToSave;
+      if (options?.conflictTheirs) {
+        const preservedTheirs: DashboardViewConfig =
+          appendDashboardVersionSnapshot({
+            previousConfig: editStartConfigRef.current,
+            nextConfig: options.conflictTheirs,
+            summary: "Saved by another editor",
+          });
+        baseForSnapshot = {
+          ...configToSave,
+          versionHistory: preservedTheirs.versionHistory,
+        };
+      }
+
+      const configWithSnapshot: DashboardViewConfig =
+        appendDashboardVersionSnapshot({
+          previousConfig: options?.conflictTheirs || editStartConfigRef.current,
+          nextConfig: baseForSnapshot,
+        });
+
       await ModelAPI.updateById({
         modelType: Dashboard,
         id: props.dashboardId,
         data: {
-          dashboardViewConfig: JSONFunctions.serializeValue(configToSave),
+          dashboardViewConfig: JSONFunctions.serializeValue(configWithSnapshot),
         },
       });
+
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(configWithSnapshot);
+      editStartConfigRef.current = configWithSnapshot;
+      setEditStartSignature(
+        getDashboardViewConfigSignature(configWithSnapshot),
+      );
+      setSaveConflict(null);
+
+      // Sync our local updatedAt baseline after a successful save.
+      if (loadedUpdatedAtRef.current !== null) {
+        try {
+          const refreshed: Dashboard | null = await ModelAPI.getItem({
+            modelType: Dashboard,
+            id: props.dashboardId,
+            select: {
+              updatedAt: true,
+            },
+          });
+          const refreshedUpdatedAt: number | null = toTimestampMs(
+            refreshed?.updatedAt,
+          );
+          if (refreshedUpdatedAt !== null) {
+            loadedUpdatedAtRef.current = refreshedUpdatedAt;
+          }
+        } catch {
+          // Non-fatal: save already succeeded.
+        }
+      }
     } catch (err) {
-      // A failed save leaves the board on screen, in edit mode, and says why.
-      setSaveError(API.getFriendlyErrorMessage(err as Error));
+      if (!isDashboardSaveConflictError(err)) {
+        // A failed save leaves the board on screen, in edit mode, and says why.
+        setSaveError(API.getFriendlyErrorMessage(err as Error));
+      }
       setIsSaving(false);
-      return false;
+      throw err;
     }
 
     setIsSaving(false);
-    return true;
   };
 
   useEffect(() => {
@@ -315,12 +684,52 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
   const [pendingScrollComponentId, setPendingScrollComponentId] =
     useState<ObjectID | null>(null);
 
+  /*
+   * The widget the link that opened the dashboard names (?widget=<id>,
+   * #10084): a warning that names a widget, a chart just added. Read once,
+   * as the page opens; the board lands on it once it is drawn. A
+   * playlist's turn reads nothing from the address, which is the
+   * playlist's.
+   */
+  const [linkedWidgetId] = useState<string>((): string => {
+    return isPlayback
+      ? ""
+      : getDashboardLinkWidgetIdFromSearch(window.location.search);
+  });
+
+  // The board has no such widget: it opens at its top, and says why.
+  const onLinkedWidgetMissing: () => void = useCallback((): void => {
+    Toast.info(
+      translator.translateText(DASHBOARD_LINKED_WIDGET_MISSING) ||
+        DASHBOARD_LINKED_WIDGET_MISSING,
+      { dataTestId: DASHBOARD_LINKED_WIDGET_MISSING_TEST_ID },
+    );
+  }, [translator]);
+
   const [dashboardViewConfig, setDashboardViewConfig] =
     useState<DashboardViewConfig>({
       _type: ObjectType.DashboardViewConfig,
       components: [],
       heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
     });
+
+  const [editHistory, setEditHistory] = useState<DashboardEditHistoryState>(
+    () => {
+      return createDashboardEditHistory({
+        _type: ObjectType.DashboardViewConfig,
+        components: [],
+        heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
+      });
+    },
+  );
+
+  /*
+   * The board editing started from, as Save Changes would write it
+   * (getDashboardViewConfigSignature): what the board is compared with to
+   * know whether anything is unsaved. Set as edit mode opens; Save Changes
+   * and Discard Changes both end edit mode, so after either nothing is.
+   */
+  const [editStartSignature, setEditStartSignature] = useState<string>("");
 
   const [error, setError] = useState<string | null>(null);
   /*
@@ -331,8 +740,28 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    */
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const fetchDashboardViewConfig: PromiseVoidFunction =
-    async (): Promise<void> => {
+  /*
+   * The metrics the board charts that the list does not have - a widget's
+   * metric picked from a search since, past the project's first 10,000 by
+   * name - read by their names as the board changes (#10691): their units
+   * and kinds of counter. Those it charted as it was read came with the
+   * list. A public dashboard's are read by its own route, by name.
+   */
+  useMetricTypesHeldIn({
+    holder: dashboardViewConfig,
+    known: metricTypes,
+    asked: namesReadWithList,
+    isEnabled: namesReadWithList !== undefined && !getPublicDashboardContext(),
+    onRead: (found: Array<MetricType>): void => {
+      setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+        return MetricTypeSearch.merge(current, found);
+      });
+    },
+  });
+
+  // The board as it was read, or null when there is none to draw.
+  const fetchDashboardViewConfig: () => Promise<DashboardViewConfig | null> =
+    async (): Promise<DashboardViewConfig | null> => {
       const dashboard: Dashboard | null = await ModelAPI.getItem({
         modelType: Dashboard,
         id: props.dashboardId,
@@ -342,12 +771,13 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           description: true,
           pageTitle: true,
           pageDescription: true,
+          updatedAt: true,
         },
       });
 
       if (!dashboard) {
         setError("Dashboard not found");
-        return;
+        return null;
       }
 
       /*
@@ -360,6 +790,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         dashboard.dashboardViewConfig,
       );
 
+      loadedUpdatedAtRef.current = toTimestampMs(dashboard.updatedAt);
+      editStartConfigRef.current = config;
+      skipHistoryRecordRef.current = true;
       setDashboardViewConfig(config);
       setDashboardName(
         dashboard.pageTitle || dashboard.name || "Untitled Dashboard",
@@ -391,7 +824,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       // A playlist's turn: the saved selection, and the address left alone.
       if (isPlayback) {
         setDashboardVariables(savedVariables);
-        return;
+        return config;
       }
 
       const urlSelections: ReturnType<
@@ -411,13 +844,19 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
        * otherwise the link keeps naming variables that no longer exist.
        */
       DashboardVariableUrlState.writeToBrowserUrl(restoredVariables);
+
+      return config;
     };
 
   const loadPage: PromiseVoidFunction = async (): Promise<void> => {
     setIsLoading(true);
     setError(null);
     try {
-      await Promise.all([loadAllMetricsTypes(), fetchDashboardViewConfig()]);
+      // Read the board, then load only the MetricTypes charted by it in view mode (#11751).
+      const boardRead: Promise<DashboardViewConfig | null> =
+        fetchDashboardViewConfig();
+
+      await Promise.all([loadScopedMetricsTypes(boardRead), boardRead]);
     } catch (err) {
       setError(API.getFriendlyErrorMessage(err as Error));
     }
@@ -453,34 +892,12 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     }, 500);
   }, []);
 
-  useEffect(() => {
-    // Clear existing timer
-    if (autoRefreshTimerRef.current) {
-      clearInterval(autoRefreshTimerRef.current);
-      autoRefreshTimerRef.current = null;
-    }
+  const autoRefreshIntervalMs: number | null =
+    dashboardMode === DashboardMode.Edit
+      ? null
+      : getAutoRefreshIntervalInMs(autoRefreshInterval);
 
-    // Don't auto-refresh in edit mode
-    if (dashboardMode === DashboardMode.Edit) {
-      return;
-    }
-
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (intervalMs !== null) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        triggerRefresh();
-      }, intervalMs);
-    }
-
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current);
-        autoRefreshTimerRef.current = null;
-      }
-    };
-  }, [autoRefreshInterval, dashboardMode, triggerRefresh]);
+  useVisibilityAwareInterval(triggerRefresh, autoRefreshIntervalMs);
 
   /*
    * `canEditDashboard` is ANDed in here rather than only at the point the
@@ -492,17 +909,72 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     dashboardMode === DashboardMode.Edit && canEditDashboard;
 
   /*
-   * A dashboard being edited holds its changes until Save: nothing reloads
+   * Whether the board being edited differs from the one editing started
+   * from: a widget added, moved, resized, removed or set up differently, a
+   * variable, a default. A board opened for editing and left as it was
+   * holds nothing unsaved, and nothing asks before it is left (issue #7173).
+   */
+  const hasUnsavedChanges: boolean = useMemo(() => {
+    if (!isEditMode) {
+      return false;
+    }
+
+    return (
+      getDashboardViewConfigSignature(dashboardViewConfig) !==
+      editStartSignature
+    );
+  }, [isEditMode, dashboardViewConfig, editStartSignature]);
+
+  /*
+   * A dashboard with unsaved changes holds them until Save: nothing reloads
    * the page under them, a new version of OneUptime included.
    */
-  useUnsavedChanges(isEditMode);
+  useUnsavedChanges(hasUnsavedChanges);
+
+  /*
+   * And leaving it asks first (LeaveGuard): a side menu entry, a crumb, the
+   * header, the browser's Back and Forward buttons, closing or reloading the
+   * tab. Leaving it used to drop every unsaved widget without a word.
+   */
+  const leavePrompt: LeavePrompt = useLeaveGuard(hasUnsavedChanges);
+
+  /*
+   * Save Changes, from the toolbar or from the question leaving asks: the
+   * board as it was edited, its defaults included - and only those. Save
+   * Changes used to stamp whatever auto-refresh the editor had last picked
+   * while viewing onto the dashboard, so an editor who had turned refresh
+   * off for a while turned it off for every viewer with an unrelated save
+   * (issue #5080). The defaults change only through the editing row
+   * (onDashboardDefaultsChange).
+   *
+   * Edit mode ends only once the board is actually persisted: dropping
+   * straight back to view mode meant a refused save looked exactly like a
+   * successful one. A refused save rejects with why, and the board says it
+   * above itself (saveError).
+   */
+  const saveChanges: PromiseVoidFunction = async (): Promise<void> => {
+    const configToSave: DashboardViewConfig = dashboardViewConfig;
+
+    await saveDashboardViewConfig(configToSave);
+
+    // An editor who changed a default sees it at once: their own pick of that setting gives way to it.
+    viewerSettings.applySavedDefaults(configToSave, {
+      followChangedDefaults: true,
+    });
+    setDashboardMode(DashboardMode.View);
+  };
 
   useEffect(() => {
     handleResize();
     if (dashboardMode === DashboardMode.Edit) {
       loadTelemetryAttributesInBackground();
+      loadFullMetricTypeCatalogForEditMode();
     }
-  }, [dashboardMode, loadTelemetryAttributesInBackground]);
+  }, [
+    dashboardMode,
+    loadTelemetryAttributesInBackground,
+    loadFullMetricTypeCatalogForEditMode,
+  ]);
 
   // Once the board is drawn, the width of the page it is drawn on.
   useEffect(() => {
@@ -515,7 +987,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     if (!pendingScrollComponentId) {
       return undefined;
     }
-    const id: string = `dashboard-component-${pendingScrollComponentId.toString()}`;
+    const id: string = getDashboardWidgetBoxId(
+      pendingScrollComponentId.toString(),
+    );
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
       const el: HTMLElement | null = document.getElementById(id);
       if (el) {
@@ -573,11 +1047,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       return;
     }
     setSaveError(null);
+    setSaveConflict(null);
     /*
-     * Editing hides the time-range picker and the reset button, so a
-     * board left zoomed would be stranded on a Custom window with no
-     * way out until the user leaves edit mode. Drop the zoom on the
-     * way in.
+     * Editing drops any transient drag-zoom so the board starts cleanly on
+     * its chosen range (and the editor can still change time ranges live
+     * from the toolbar).
      */
     timeRangeZoom.resetZoom();
     /*
@@ -585,10 +1059,184 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
      * widgets saved by older builds) before editing starts, so
      * every drag begins from a valid board.
      */
-    setDashboardViewConfig(
-      DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig),
-    );
+    const editStartConfig: DashboardViewConfig =
+      DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+
+    editStartConfigRef.current = editStartConfig;
+    skipHistoryRecordRef.current = true;
+    setEditHistory(createDashboardEditHistory(editStartConfig));
+    setDashboardViewConfig(editStartConfig);
+    /*
+     * The healed board is where editing starts: healing it is no change of
+     * the editor's, and leaving a board opened and left as it was asks
+     * nothing.
+     */
+    setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
     setDashboardMode(DashboardMode.Edit);
+  };
+
+  /*
+   * Record every distinct config edit onto the bounded undo/redo stack while
+   * editing so accidental deletions, moves, or widget edits can be undone
+   * immediately.
+   */
+  useEffect(() => {
+    if (!isEditMode) {
+      return;
+    }
+
+    if (skipHistoryRecordRef.current) {
+      skipHistoryRecordRef.current = false;
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      return pushDashboardEditHistory(previous, dashboardViewConfig);
+    });
+  }, [dashboardViewConfig, isEditMode]);
+
+  const syncVariablesFromConfig: (config: DashboardViewConfig) => void =
+    useCallback((config: DashboardViewConfig): void => {
+      const nextVariables: Array<DashboardVariable> = config.variables || [];
+      setDashboardVariables((current: Array<DashboardVariable>) => {
+        const currentById: Map<string, DashboardVariable> = new Map(
+          current.map((v: DashboardVariable): [string, DashboardVariable] => {
+            return [v.id, v];
+          }),
+        );
+        return nextVariables.map((v: DashboardVariable): DashboardVariable => {
+          const prior: DashboardVariable | undefined = currentById.get(v.id);
+          return {
+            ...v,
+            selectedValue: prior?.selectedValue ?? v.selectedValue,
+            selectedValues: prior?.selectedValues ?? v.selectedValues,
+          };
+        });
+      });
+    }, []);
+
+  const canUndo: boolean =
+    isEditMode && canUndoDashboardEditHistory(editHistory);
+  const canRedo: boolean =
+    isEditMode && canRedoDashboardEditHistory(editHistory);
+
+  const handleUndo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canUndoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const undone: DashboardEditHistoryState =
+        undoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(undone.present);
+      syncVariablesFromConfig(undone.present);
+
+      if (
+        selectedComponentId &&
+        !(undone.present.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return (
+              component.componentId.toString() ===
+              selectedComponentId.toString()
+            );
+          },
+        )
+      ) {
+        setSelectedComponentId(null);
+      }
+
+      return undone;
+    });
+  }, [isEditMode, selectedComponentId, syncVariablesFromConfig]);
+
+  const handleRedo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canRedoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const redone: DashboardEditHistoryState =
+        redoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(redone.present);
+      syncVariablesFromConfig(redone.present);
+      return redone;
+    });
+  }, [isEditMode, syncVariablesFromConfig]);
+
+  // Keyboard shortcuts (Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Ctrl+Y) while editing.
+  useEffect(() => {
+    if (!isEditMode) {
+      return undefined;
+    }
+
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      const action: DashboardHistoryShortcutAction | null =
+        getDashboardHistoryShortcutAction(event);
+
+      if (action === "undo") {
+        event.preventDefault();
+        handleUndo();
+      } else if (action === "redo") {
+        event.preventDefault();
+        handleRedo();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isEditMode, handleUndo, handleRedo]);
+
+  const handleRestoreSnapshot: (snapshot: DashboardVersionSnapshot) => void = (
+    snapshot: DashboardVersionSnapshot,
+  ): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const restored: DashboardViewConfig = restoreDashboardVersionSnapshot(
+      dashboardViewConfig,
+      snapshot,
+    );
+
+    if (!isEditMode) {
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          restored,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(restored);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      setDashboardViewConfig(restored);
+    }
+
+    syncVariablesFromConfig(restored);
+    setSelectedComponentId(null);
+    Toast.info(
+      translator.translateText(
+        "Version restored into edit mode. Click Save Changes to publish.",
+      ) || "Version restored into edit mode. Click Save Changes to publish.",
+    );
   };
 
   /*
@@ -621,12 +1269,56 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     setSelectedComponentId(componentId);
   };
 
-  if (error) {
-    return <ErrorMessage message={error} />;
-  }
+  // The full-screen view's name, for a screen reader: what the region is.
+  const fullScreenLabel: string =
+    translator.translateText("Full-screen dashboard") ||
+    "Full-screen dashboard";
 
-  if (isLoading) {
-    return <PageLoader isVisible={true} />;
+  if (error || isLoading) {
+    const status: ReactElement = error ? (
+      <ErrorMessage message={error} />
+    ) : (
+      <PageSkeleton />
+    );
+
+    if (!isFullScreen) {
+      return status;
+    }
+
+    /*
+     * Full screen from its address (a new tab, a bookmark) before the board
+     * is there: over the window from the first frame, and a board that
+     * could not be read says why above the way back.
+     */
+    return (
+      <div
+        ref={dashboardViewRef}
+        className={DASHBOARD_FULL_SCREEN_VIEW_CLASS_NAME}
+        style={{ background: "var(--ou-background-primary, #f8f9fb)" }}
+        role="region"
+        aria-label={fullScreenLabel}
+        tabIndex={-1}
+        data-testid={DASHBOARD_VIEW_TEST_ID}
+        data-full-screen="true"
+      >
+        <div className="mt-3 md:mx-3">
+          {status}
+          {error ? (
+            <div className="mt-3 flex justify-center">
+              <Button
+                title="Exit Full Screen"
+                icon={IconProp.Collapse}
+                buttonStyle={ButtonStyleType.NORMAL}
+                onClick={fullScreen.exit}
+                dataTestId={DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID}
+              />
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
+    );
   }
 
   /*
@@ -662,6 +1354,8 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onAddWidgetClick={canEditDashboard ? startWithFirstWidget : undefined}
         onEditWidgetClick={canEditDashboard ? editWidget : undefined}
         isPlayback={isPlayback}
+        landingWidgetId={linkedWidgetId || undefined}
+        onLandingWidgetMissing={onLinkedWidgetMissing}
       />
     </div>
   );
@@ -689,70 +1383,74 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     );
   }
 
+  /*
+   * One box, the page's column or the whole window: going full screen and
+   * back only changes how it is drawn, so the toolbar and the board keep
+   * everything they hold - a board being edited stays edited, and nothing
+   * is read again.
+   */
   return (
     <div
       ref={dashboardViewRef}
-      className="min-h-screen"
+      className={
+        isFullScreen ? DASHBOARD_FULL_SCREEN_VIEW_CLASS_NAME : "min-h-screen"
+      }
       style={{
         background: isEditMode
           ? "linear-gradient(135deg, var(--ou-background-primary, #f8fafc) 0%, var(--ou-surface-secondary, #f1f5f9) 100%)"
           : "var(--ou-background-primary, #f8f9fb)",
       }}
+      role={isFullScreen ? "region" : undefined}
+      aria-label={isFullScreen ? fullScreenLabel : undefined}
+      tabIndex={isFullScreen ? -1 : undefined}
+      data-testid={DASHBOARD_VIEW_TEST_ID}
+      data-full-screen={isFullScreen ? "true" : "false"}
     >
       <DashboardToolbar
         dashboardMode={isEditMode ? DashboardMode.Edit : DashboardMode.View}
-        onFullScreenClick={() => {
-          const canvasElement: HTMLDivElement | null =
-            dashboardCanvasRef.current;
-
-          if (!canvasElement) {
-            return;
-          }
-
-          if (canvasElement.requestFullscreen) {
-            canvasElement.requestFullscreen();
-          } else {
-            // full screen not supported by browser
-            alert(
-              "Full screen not supported by this browser. Please use a different browser.",
-            );
-          }
-        }}
+        /*
+         * Full screen: the dashboard alone, over the whole window - and the
+         * browser's own full screen, where it allows it. It used to be the
+         * board alone, in the browser's full screen: no time range, no
+         * auto-refresh, no editing, and an alert in English where the
+         * browser had none.
+         */
+        onFullScreenClick={fullScreen.enter}
+        isFullScreen={isFullScreen}
+        onExitFullScreenClick={fullScreen.exit}
+        canFillScreen={fullScreen.canFillScreen}
+        onFillScreenClick={fullScreen.fillScreen}
+        onOpenInNewTabClick={props.onOpenInNewTab}
         dashboardViewConfig={dashboardViewConfig}
         dashboardName={dashboardName}
         dashboardDescription={dashboardDescription}
+        hasUnsavedChanges={hasUnsavedChanges}
         isSaving={isSaving}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndoClick={handleUndo}
+        onRedoClick={handleRedo}
+        onVersionHistoryClick={() => {
+          setIsVersionHistoryOpen(true);
+        }}
+        versionCount={dashboardViewConfig.versionHistory?.length || 0}
         onSaveClick={() => {
-          /*
-           * The board as it was edited, its defaults included - and only
-           * those. Save Changes used to stamp whatever auto-refresh the
-           * editor had last picked while viewing onto the dashboard, so an
-           * editor who had turned refresh off for a while turned it off for
-           * every viewer with an unrelated save (issue #5080). The defaults
-           * change only through the editing row (onDashboardDefaultsChange).
-           */
-          const configToSave: DashboardViewConfig = dashboardViewConfig;
-
-          saveDashboardViewConfig(configToSave)
-            .then((didSave: boolean) => {
+          saveChanges()
+            .then(() => {
               /*
-               * Only leave edit mode once the board is actually persisted.
-               * Dropping straight back to view mode meant a refused save
-               * looked exactly like a successful one.
+               * Said in the corner as edit mode ends, as a save says it
+               * worked anywhere (#9120); the toolbar said Unsaved changes
+               * until now (#7403). The leave question says it itself.
                */
-              if (didSave) {
-                /*
-                 * An editor who changed a default sees it at once: their
-                 * own pick of that setting gives way to it.
-                 */
-                viewerSettings.applySavedDefaults(configToSave, {
-                  followChangedDefaults: true,
-                });
-                setDashboardMode(DashboardMode.View);
-              }
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
             })
             .catch((err: Error) => {
-              setSaveError(API.getFriendlyErrorMessage(err));
+              if (!isDashboardSaveConflictError(err)) {
+                // The board says why above itself, in edit mode, its work kept.
+                setSaveError(API.getFriendlyErrorMessage(err));
+              }
             });
         }}
         startAndEndDate={startAndEndDate}
@@ -773,6 +1471,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onCancelEditClick={async () => {
           // load the dashboard view config again
           setSaveError(null);
+          setSaveConflict(null);
           setDashboardMode(DashboardMode.View);
           await fetchDashboardViewConfig();
         }}
@@ -978,6 +1677,23 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
               DashboardSecurityEventsFlowComponentUtil.getDefaultComponent();
           }
 
+          if (componentType === DashboardComponentType.CloudCost) {
+            newComponent =
+              DashboardCloudCostComponentUtil.getDefaultComponent();
+          }
+
+          if (componentType === DashboardComponentType.ProductAnalyticsFunnel) {
+            newComponent =
+              DashboardProductAnalyticsFunnelComponentUtil.getDefaultComponent();
+          }
+
+          if (
+            componentType === DashboardComponentType.ProductAnalyticsRetention
+          ) {
+            newComponent =
+              DashboardProductAnalyticsRetentionComponentUtil.getDefaultComponent();
+          }
+
           if (componentType === DashboardComponentType.TraceList) {
             newComponent =
               DashboardTraceListComponentUtil.getDefaultComponent();
@@ -1140,6 +1856,16 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
               DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
           }
 
+          if (componentType === DashboardComponentType.XcpNgHostList) {
+            newComponent =
+              DashboardXcpNgHostListComponentUtil.getDefaultComponent();
+          }
+
+          if (componentType === DashboardComponentType.XcpNgVmList) {
+            newComponent =
+              DashboardXcpNgVmListComponentUtil.getDefaultComponent();
+          }
+
           if (componentType === DashboardComponentType.DockerSwarmNodeList) {
             newComponent =
               DashboardDockerSwarmNodeListComponentUtil.getDefaultComponent();
@@ -1207,7 +1933,82 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
+      {/*
+       * A board whose variable picks among a kind of resource the project
+       * has none of says so above its empty widgets (issue #11258).
+       */}
+      {isEditMode ? (
+        <></>
+      ) : (
+        <DashboardResourceScopeNotice variables={dashboardVariables} />
+      )}
       {canvas}
+      {/*
+       * Someone is leaving the board while it has unsaved changes: the
+       * toolbar's Cancel question, put for leaving. Save Changes saves the
+       * board as the toolbar's does, then goes where they were going; Keep
+       * Editing stays on the board, as it was; Discard Changes goes without
+       * saving. Last, so it opens above any dialog that is open on the
+       * board.
+       */}
+      <LeaveWithoutSavingQuestion
+        prompt={leavePrompt}
+        description="You have unsaved changes to this dashboard. If you leave now, they will be lost."
+        onSaveChanges={saveChanges}
+      />
+
+      {saveConflict ? (
+        <DashboardSaveConflictModal
+          conflict={saveConflict}
+          onReloadLatest={() => {
+            const latest: DashboardViewConfig = saveConflict.theirs;
+            loadedUpdatedAtRef.current = saveConflict.theirsUpdatedAt;
+            editStartConfigRef.current = latest;
+            setEditStartSignature(getDashboardViewConfigSignature(latest));
+            setDashboardViewConfig(latest);
+            syncVariablesFromConfig(latest);
+            setSaveConflict(null);
+          }}
+          onOverwriteWithMine={() => {
+            const conflictToOverwrite: DashboardSaveConflict = saveConflict;
+            setSaveConflict(null);
+            saveDashboardViewConfig(conflictToOverwrite.ours, {
+              forceOverwrite: true,
+              conflictTheirs: conflictToOverwrite.theirs,
+            })
+              .then(() => {
+                viewerSettings.applySavedDefaults(conflictToOverwrite.ours, {
+                  followChangedDefaults: true,
+                });
+                setDashboardMode(DashboardMode.View);
+                Toast.success(
+                  translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+                );
+              })
+              .catch((err: Error) => {
+                setSaveError(API.getFriendlyErrorMessage(err));
+              });
+          }}
+          onClose={() => {
+            setSaveConflict(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {isVersionHistoryOpen ? (
+        <DashboardVersionHistoryPanel
+          currentConfig={dashboardViewConfig}
+          canEditDashboard={canEditDashboard}
+          onRestoreSnapshot={handleRestoreSnapshot}
+          onClose={() => {
+            setIsVersionHistoryOpen(false);
+          }}
+        />
+      ) : (
+        <></>
+      )}
     </div>
   );
 };

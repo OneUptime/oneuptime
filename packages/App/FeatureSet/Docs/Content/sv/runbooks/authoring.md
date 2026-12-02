@@ -11,9 +11,9 @@ Du skriver ett runbook som en ordnad lista med steg på dess sida **Steg**. Den 
 
 ## Innan du börjar
 
-- **En roll som skriver runbooks.** Project Owner, Project Admin och Runbook Admin skapar runbooks och sparar deras steg. Med detaljerade behörigheter behöver du **Create Runbook** och **Edit Runbook**. Se [Behörigheter](/docs/runbooks/configuration#behörigheter).
+- **En roll som skriver runbooks.** Projektägare, Projektadministratör och Runbook-administratör skapar runbooks och sparar deras steg. Med detaljerade behörigheter behöver du **Create Runbook** och **Edit Runbook**. Se [Behörigheter](/docs/runbooks/configuration#behörigheter).
 - **En Runner, för Bash-, SSH- och kubectl-steg.** De här stegen körs på en [Runner](/docs/runbooks/agents) i din egen infrastruktur, aldrig på OneUptime Worker. Installera en först. Ett steg som inte väljer någon Runner körs på [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), om du har angett en; annars körs ett JavaScript-steg på en [global Runner](/docs/runbooks/agents#globala-runners).
-- **En hemlig variabel, för SSH- och kubectl-steg.** Den nyckel, det lösenord eller den kubeconfig som ett steg loggar in med är en hemlig [runbook-variabel](/docs/runbooks/variables). Project Owner och Project Admin skapar variabler, och Runbook Admin väljer dem i de steg den skriver. Ett kubectl-steg kan i stället använda Runnerns egen åtkomst.
+- **En hemlig variabel, för SSH- och kubectl-steg.** Den nyckel, det lösenord eller den kubeconfig som ett steg loggar in med är en hemlig [runbook-variabel](/docs/runbooks/variables). Projektägare och Projektadministratör skapar variabler, och Runbook-administratör väljer dem i de steg den skriver. Ett kubectl-steg kan i stället använda Runnerns egen åtkomst.
 - **En LLM-leverantör, för AI-steg.** Se [LLM-leverantörer](/docs/ai/llm-provider).
 
 ## Skapa ett runbook
@@ -37,7 +37,7 @@ Steg körs **i ordning**. Du ändrar ordningen genom att dra ett steg i handtage
 
 ### Spara stegen
 
-Klicka på **Spara steg**. Tills du gör det visar redigeraren **Osparade ändringar**. När de är sparade ser du **Sparad**, och runbooket är redo att [köras](/docs/runbooks/running).
+Klicka på **Spara steg**. Tills du gör det visar redigeraren **Osparade ändringar**. När de är sparade ser du **Sparad**, och runbooket är redo att [köras](/docs/runbooks/running). Att lämna stegen innan du har sparat frågar först. En länk i sidomenyn, brödsmulorna eller det övre fältet, eller webbläsarens bakåt- och framåtknappar, öppnar **Lämna utan att spara?** med tre val: **Spara ändringar** sparar stegen och går sedan vidare till sidan du var på väg till, **Fortsätt redigera** stannar vid stegen med dina ändringar, och **Kasta ändringar** går vidare utan att spara. Stänger eller laddar du om fliken frågar webbläsaren med sin egen dialogruta.
 :::
 
 ## Hur ett steg är uppbyggt
@@ -64,7 +64,7 @@ Varje steg har de här fälten. Ett automatiserat steg visar sin **Titel** och i
 | [kubectl](#kubectl) | En Runner | En Runner och en kubeconfig-variabel eller Runnerns egen åtkomst |
 | [AI](#ai) | OneUptime Worker | En LLM-leverantör |
 
-I varje automatiserat steg nedan innehåller stegets **Fler fält** först dess **Runner**, för ett steg som körs på en, sedan **Kräv godkännande** och **Fortsätt vid fel**, sedan stegets egna inställningar - ett HTTP-anrops headers, ett SSH-stegs port, nyckelns lösenfras och värdnyckel, ett AI-stegs leverantör och kontextbrytare - och sist **Beskrivning** och tidsgränserna. Hopfällt nämner det stegets Runner, så att du ser var ett steg körs utan att öppna det.
+I varje automatiserat steg nedan innehåller stegets **Fler fält** först dess **Runner**, för ett steg som körs på en, sedan **Kräv godkännande** och **Fortsätt vid fel**, sedan stegets egna inställningar - ett HTTP-anrops headers och certifikatinställningar, ett SSH-stegs port, nyckelns lösenfras och värdnyckel, ett AI-stegs leverantör och kontextbrytare - och sist **Beskrivning** och tidsgränserna. Hopfällt nämner det stegets Runner, så att du ser var ett steg körs utan att öppna det.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Ett utgående HTTP-anrop som görs av OneUptime Worker. Ingen Runner behövs.
 | **Metod** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` eller `HEAD`. | `GET` |
 | **URL** | Slutpunkten som ska anropas. | Tom |
 | **Rubriker (JSON)** | Under **Fler fält**. Ett JSON-objekt, till exempel `{ "Authorization": "Bearer ..." }`. Headers som inte är giltig JSON får steget att misslyckas. | Inga |
+| **Tillåt självsignerade certifikat** | Under **Fler fält**. När den är på tar steget vilket certifikat servern än visar, så ett självsignerat fungerar, men det kontrollerar varken värdnamnet eller giltighetsdatumen, och vem som helst på nätverksvägen kan läsa begäran, hemligheter inräknade, och ändra svaret. | Av |
+| **CA-certifikat** | Under **Fler fält**, så länge **Tillåt självsignerade certifikat** är av. Certifikatet, i PEM, från den CA som signerade serverns certifikat, eller serverns eget när det är självsignerat, eller en [runbook-variabel](/docs/runbooks/variables) som innehåller det. Steget litar då bara på det certifikatet, och kontrollerar fortfarande värdnamnet och giltighetsdatumen. | Inget |
 | **Brödtext** | Visas för `POST`, `PUT`, `PATCH` och `DELETE`. Skickas som JSON när den kan tolkas som JSON, annars som text. | Ingen |
 | **Tidsgräns för begäran** | Hur länge det väntas på slutpunktens svar innan steget misslyckas. | 30 sekunder |
 
@@ -114,6 +116,23 @@ Användbart för: att öppna en PagerDuty-incident, posta till en Slack-webhook,
 > [!TIP]
 > Håll tokens utanför steget. Spara dem som hemliga [runbook-variabler](/docs/runbooks/variables) och skriv `{{global.variables.NAME}}` där värdet ska stå, i URL:en, headers eller body. OneUptime skickar begäran själv, så det fyller även i hemligheter, och svaret som steget registrerar visar `[REDACTED]` i deras ställe. I JSON-headers eller en JSON-body hamnar ett värde inuti sin sträng, så ett citattecken eller en radbrytning i det förstör inte JSON:en.
 
+En server vars certifikat den själv har signerat, eller som din egen CA har signerat, avvisas tills steget litar på den, och inget skickas. Stegets fel säger vad du ska ändra: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Klistra in certifikatet som signerade det i **CA-certifikat**: CA:ns, eller serverns eget när det är självsignerat. Steget kontrollerar då serverns certifikat mot det, värdnamn och giltighetsdatum inräknade, så en server som bara utger sig för att vara din avvisas fortfarande. Slå på **Tillåt självsignerade certifikat** bara när du inte kan klistra in ett. Båda gäller bara det här stegets begäran, aldrig ett annat steg, en annan begäran från OneUptime eller anslutningen till en utgående proxy.
+
+När många steg anropar tjänster som din egen CA har signerat, spara dess certifikat i en [runbook-variabel](/docs/runbooks/variables) och skriv bara `{{global.variables.INTERNAL_CA}}` i **CA-certifikat**. Steget läser variabeln varje gång det körs, så när CA:n byts ändrar du variabeln en gång. En vanlig variabel räcker, eftersom ett certifikat inte är en hemlighet; en hemlig fungerar också, och döljs i det som steget registrerar. En variabel som inte finns, eller som inte innehåller något certifikat, får steget att misslyckas innan något skickas, och felet namnger variabeln. Så länge **Tillåt självsignerade certifikat** är på läser steget inte variabeln.
+
+> [!TIP]
+> För att i stället lita på din egen CA för alla begäranden på en gång, monitorer inräknade, sätter en självhostad installation `NODE_EXTRA_CA_CERTS` på sina containrar.
+
+Via API:et och Terraform är brytaren stegkonfigurationens `allowSelfSignedCertificates`, `true` eller `false`, och CA-certifikatet är dess `caCertificate`: PEM:en som text, eller en enda variabelreferens. En sparning avvisas när `caCertificate` är ingetdera, eller innehåller en privat nyckel.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Ett bash-skript som körs med `bash -c <script>` på en [runbook-agent](/docs/runbooks/agents) i din egen infrastruktur. Bash körs aldrig på OneUptime Worker.
@@ -121,7 +140,7 @@ Ett bash-skript som körs med `bash -c <script>` på en [runbook-agent](/docs/ru
 | Fält | Vad det gör | Standard |
 | --- | --- | --- |
 | **Runner** | Under **Fler fält**. Den Runner som kör steget. Bara den Runnern får ta jobbet. Globala Runners kör bara JavaScript-steg. | Projektets standard-Runner, om du har angett en |
-| **Bash-skript** | Skriptet. Output (stdout och stderr) registreras upp till 50 KB, och en slutkod som inte är noll får steget att misslyckas. | — |
+| **Bash-skript** | Skriptet. Output (stdout och stderr) registreras upp till 50 KB, och en slutkod som inte är noll får steget att misslyckas. Det körs med Runnerns miljö, utan Runnerns egna `ONEUPTIME_RUNNER_`-inställningar, nyckeln inräknad; en nyckel som ett skript ändå skriver ut sparas som `[REDACTED]`. | — |
 | **Tidsgräns för körning** | Hur länge Runnern låter skriptet köra innan den dödar det med `SIGKILL`. Höj den för steg som av goda skäl tar minuter. | 30 sekunder |
 | **Tidsgräns för övertagande** | Hur länge Workern väntar på att Runnern tar jobbet. | 2 minuter |
 
@@ -176,7 +195,7 @@ Kör kubectl-kommandon mot ett kluster. Skriptet körs med bash på Runnern, som
 | --- | --- |
 | **Runner** | Under **Fler fält**. Den Runner som kör kubectl. Den måste kunna nå klustrets API-server. Ett steg som inte väljer någon körs på projektets standard-Runner. |
 | **Kubeconfig** | Den hemliga variabel som innehåller klustrets kubeconfig, eller **Runnerns egen åtkomst**: Runnerns egen kubeconfig, eller dess tjänstkonto när den körs i klustret. Runnern skriver en kubeconfig till en fil som bara den kan läsa, och tar bort den när skriptet slutar. |
-| **Skript** | kubectl-kommandona. Utdata fångas upp till 50 KB, och en slutkod som inte är noll gör att steget misslyckas. |
+| **Skript** | kubectl-kommandona. Utdata fångas upp till 50 KB, och en slutkod som inte är noll gör att steget misslyckas. Precis som skriptet i ett Bash-steg körs det utan Runnerns egna `ONEUPTIME_RUNNER_`-inställningar. |
 | **Tidsgräns för körning** | Hur länge Runnern låter skriptet köras innan den stoppar det med `SIGKILL`. Standard 30 sekunder. |
 | **Tidsgräns för övertagande** | Hur länge Workern väntar på att Runnern tar jobbet. Standard 2 minuter. |
 
@@ -198,7 +217,7 @@ Be AI att analysera, sammanfatta eller besluta något mitt i körningen. Svaret 
 | **Prompt** | Vad AI:n ska göra. Till exempel: "Gå igenom outputen från de föregående stegen och säg om det är säkert att fortsätta med åtgärden." |
 | **LLM-leverantör** | Valfritt. **Projektstandard** använder projektets standardleverantör. Lås en leverantör när steget behöver en viss modell, till exempel en självhostad modell för data som inte får lämna ditt nätverk. Se [LLM-leverantörer](/docs/ai/llm-provider). |
 | **Ta med kontext från föregående steg** | När den är påslagen ser AI:n allt om de steg som kördes före det här: titel, typ, status, output och felmeddelanden. Den får upp till 4 000 tecken av varje stegs output. |
-| **Ta med utlösarkontext** | När den är påslagen ser AI:n vad som startade körningen: den kopplade incidenten, larmet eller den schemalagda underhållshändelsen (beskrivning, allvarlighetsgrad, aktuellt tillstånd, berörda monitorer, grundorsak, tillståndstidslinje och publika anteckningar), eller vem som körde runbooket manuellt. |
+| **Ta med utlösarkontext** | När den är påslagen ser AI:n vad som startade körningen: den kopplade incidenten, larmet eller underhållshändelsen (beskrivning, allvarlighetsgrad, aktuellt tillstånd, berörda monitorer, grundorsak, tillståndstidslinje och publika anteckningar), eller vem som körde runbooket manuellt. |
 
 För att hålla en människa i loopen slår du på **Kräv godkännande** på steget efter ett AI-steg: AI:n analyserar, en person läser svaret, och det åtgärdande steget körs först när personen godkänner det.
 

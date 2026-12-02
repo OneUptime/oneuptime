@@ -55,6 +55,34 @@ export const DURATION_PRESETS: Array<{ label: string; hours: number }> = [
   { label: "24 hours", hours: 24 },
 ];
 
+const THIRTY_MINUTES_MS: number = 30 * 60 * 1000;
+const FOUR_HOURS_MS: number = 4 * 60 * 60 * 1000;
+
+/**
+ * Default future override window when switching to "Schedule for later":
+ * starts at the next clean 30-minute boundary at least 1 hour from `now`
+ * (zero seconds) and lasts 4 hours.
+ */
+export function createDefaultScheduledWindow(now: number): OverrideWindow {
+  const minStart: number = now + 60 * 60 * 1000;
+  const roundedStart: number =
+    Math.ceil(minStart / THIRTY_MINUTES_MS) * THIRTY_MINUTES_MS;
+  return {
+    startsAt: new Date(roundedStart),
+    endsAt: new Date(roundedStart + FOUR_HOURS_MS),
+  };
+}
+
+/**
+ * Moves a scheduled override boundary by `deltaMinutes`, keeping seconds and
+ * milliseconds at zero so times stay clean and minute-granular.
+ */
+export function adjustScheduledDate(date: Date, deltaMinutes: number): Date {
+  const next: Date = new Date(date.getTime() + deltaMinutes * 60 * 1000);
+  next.setSeconds(0, 0);
+  return next;
+}
+
 function resolveWindow(
   draft: OverrideDraft,
   now: number,

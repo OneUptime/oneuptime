@@ -1,6 +1,6 @@
 # Tilkoblede signaler
 
-En sikkerhetssak sier hvilke brukere, verter og adresser den handler om. Tilkoblede signaler sier hvilke av dem OneUptime allerede kjenner - vertene, containervertene, Kubernetes-klyngene, OpenStack-skyene, nettverksenhetene, skyressursene, de serverløse funksjonene, tjenestene, monitorene som sjekker dem, og medlemmene dine - og hva som skjedde på hver av dem rundt saken: loggene, sporene og målingene, hendelsene og varslene som er åpne på den, monitorene som overvåker den, og hva som endret seg på den. Den søker også i selve loggene og sporene dine etter dem: en angripers adresse i en webservers tilgangslogg, en lekket e-post i en applikasjons feil. Andre veien sier siden til en vert, en klynge, en skyressurs, en tjeneste, en monitor eller et medlem hva Security Events har funnet om den.
+En sikkerhetssak sier hvilke brukere, verter og adresser den handler om. Tilkoblede signaler sier hvilke av dem OneUptime allerede kjenner - vertene, containervertene, Kubernetes-klyngene, OpenStack-skyene, nettverksenhetene, skyressursene, de serverløse funksjonene, tjenestene, monitorene som sjekker dem, og medlemmene dine - og hva som skjedde på hver av dem rundt saken: loggene, sporene og målingene, hendelsene og varslene som er åpne på den, monitorene som overvåker den, og hva som endret seg på den. Den søker også i selve loggene og sporene dine etter dem: en angripers adresse i en webservers tilgangslogg, en lekket e-post i en applikasjons feil. Andre veien sier siden til en vert, en klynge, en skyressurs, en tjeneste, en monitor eller et medlem hva Sikkerhetshendelser har funnet om den.
 
 :::cards
 - [Hvor du ser det](#hvor-du-ser-det): Siden til en sak, fanen til en hendelse, siden til en entitet og sidene til det de nevner.
@@ -33,6 +33,7 @@ OneUptime slår opp hver verdi blant prosjektets oppføringer, sier hvor sikkert
 - **Tilkoblet**, en fane i hver sikkerhetshendelse: åpne en hendelse under **Produkter → Sikkerhetshendelser → Hendelser**. Den viser hva hendelsen nevner, i timen rundt den.
 - Siden til en entitet under **Produkter → Sikkerhetshendelser → Entitetsrisiko**: hvor OneUptime kjenner brukeren, verten eller adressen, rundt den siste sikkerhetshendelsen.
 - Et **Sikkerhet**-kort på siden til hver vert, Docker-vert, Podman-vert, Kubernetes-klynge, OpenStack-sky, nettverksenhet, skyressurs, serverløs funksjon, tjeneste, monitor, hvert medlem og hvert inventarelement: de åpne sikkerhetssakene som nevner den, hvor mange sikkerhetshendelser og funn som nevnte den de siste 7 dagene, den alvorligste av dem og risikoen. **Åpne i Security Events** åpner den der. Kortet til en monitor handler om vertene og adressene den sjekker.
+- **Sikkerhetshendelser** i menyen til en vert, en Docker- eller Podman-vert, en Kubernetes-klynge, en OpenStack-sky, en nettverksenhet, en skyressurs, en serverløs funksjon og en tjeneste, ved siden av loggene: sikkerhetshendelsene som er lest fra dens egne logger eller nevner den, på en egen side, den samme siden som **Sikkerhet**-kortet åpner. En Docker- eller Podman-verts egne logger er loggene til containerne dens, og en tjenestes hendelser er de som er lest fra loggene og sporene dens. En klynges egne hendelser kommer fra revisjonsloggen dens - et skall som åpnes i en pod, en hemmelighet som leses, en rolle som endres - som OneUptime Kubernetes-agenten sender med `auditLogs.enabled`, eller som du kobler til fra EKS, GKE eller AKS, og en OpenStack-skys fra revisjonssporet dens. En skyressurs' hendelser kommer fra skyens revisjonslogg, som nevner den ved dens egen ID - CloudTrail, Azure-aktivitetsloggen, revisjonsloggene til Google Cloud, lest med **Skyrevisjonslogger** eller fra loggene dine - og fra loggene som kontoens strøm sender; en som OneUptime bare kjenner ved et navn fra målingene, uten egne logger og uten eget navn eller egen adresse, har verken menypunktet eller et **Sikkerhet**-kort: ingen hendelse kan nevne den. En serverløs funksjons hendelser kommer fra loggene og sporene dens, uansett hvilken tjeneste de er arkivert under, og fra skyens revisjonslogg så snart telemetrien setter `cloud.account.id` og `cloud.region`; revisjonspostene til en Azure-funksjon havner i stedet på siden til funksjonsappen. Menypunktet finnes i et prosjekt som bruker Sikkerhetshendelser, for den som kan lese sikkerhetshendelser.
 - Et **Sikkerhet**-kort på siden til en hendelse, når en sikkerhetssak erklærte hendelsen (**Erklært fra**), eller åpne saker nevner en vert eller klynge den berører (**Åpne saker som nevner det den berører**).
 
 ## Hvordan en verdi kobles
@@ -46,11 +47,12 @@ Hver bruker, vert og adresse en sak eller en hendelse nevner, slås opp blant pr
 | En kort eller full form av navnet til en oppføring, som `web-1` og `web-1.acme.internal` | Den oppføringen | Mulig |
 | En offentlig IP-adresse som bare én vert eller nettverksenhet har, eller som bare én skyressurs svarer på | Den oppføringen | Nøyaktig |
 | En privat IP-adresse, eller en som flere oppføringer har | Hver oppføring som har den | Mulig |
-| En skyressurs' egen ID: en AWS-ARN, en Azure-ressurs-ID eller et Google Cloud-ressursnavn | Den skyressursen | Nøyaktig |
+| En skyressurs' egen ID: en AWS-ARN eller et Google Cloud-ressursnavn slik det er skrevet, eller en Azure-ressurs-ID med store eller små bokstaver | Den skyressursen | Nøyaktig |
 | En vert, en offentlig IP-adresse eller verten til en URL som en monitor sjekker | Den monitoren | Nøyaktig |
 | En privat IP-adresse som en monitor sjekker | Den monitoren | Mulig |
 | E-posten til et medlem | Det medlemmet | Nøyaktig |
 | Oppføringen en logglinje ble sendt under, for hendelsene som leses fra loggene dine | Den verten, klyngen, OpenStack-skyen, skyressursen, serverløse funksjonen eller tjenesten | Nøyaktig |
+| Skyressursen eller den serverløse funksjonen en logglinje kom fra, etter dens `cloud.resource_id` eller dens `faas.name`, for hendelsene som leses fra loggene dine | Den skyressursen eller serverløse funksjonen | Nøyaktig |
 | Et rent brukernavn, en filhash eller en prosess | Ingenting: ingen oppføring er nøklet etter dem | - |
 
 - Et mulig treff viser **Mulig treff** ved siden av navnet og sier hvorfor. Det telles aldri på oppføringens side, og en hendelse saken erklærer, knyttes aldri til det.
@@ -87,10 +89,10 @@ Under oppføringene søker Tilkoblede signaler i loggene og sporene dine, i det 
 
 ## Hvem ser hva
 
-- Tilkoblede signaler og en oppførings **Sikkerhet**-kort krever en rolle som kan lese sikkerhetshendelser: Security Admin, Security Member, Security Viewer, Project Owner eller Project Admin. Ingen andre ser sikkerhetsdata på noen side. Se [Roller](/docs/permissions/reference#roller).
+- Tilkoblede signaler og en oppførings **Sikkerhet**-kort krever en rolle som kan lese sikkerhetshendelser: Sikkerhetsadministrator, Sikkerhetsmedlem, Sikkerhetsleser, Prosjekteier eller Prosjektadministrator. Ingen andre ser sikkerhetsdata på noen side. Se [Roller](/docs/permissions/reference#roller).
 - En hendelses **Sikkerhet**-kort krever en rolle som kan lese sikkerhetssaker.
 - Hver oppføring leses med din egen rolle, og det samme gjør det som er på den: en rolle som ikke kan lese vaktplaner, ser ikke et medlems. En type oppføring rollen din ikke kan lese, utelates, og siden sier det; en som ikke kunne leses akkurat nå, sier det også, med **Prøv igjen**.
-- Siden til en oppføring viser **Sikkerhet**-kortet bare i et prosjekt som bruker Security Events: et som har mottatt en sikkerhetshendelse de siste 7 dagene.
+- Siden til en oppføring viser **Sikkerhet**-kortet bare i et prosjekt som bruker Sikkerhetshendelser: et som har mottatt en sikkerhetshendelse de siste 7 dagene.
 
 ## Hendelser en sak erklærer
 
@@ -123,7 +125,7 @@ Kortet vises for en monitor som sjekker en vert, en adresse eller en URL: en mon
 :::
 
 :::details Siden sier at rollen din ikke kan se en type oppføring
-Hver oppføring leses med din egen rolle. Be en Project Owner eller Project Admin om en rolle som kan lese den typen oppføring.
+Hver oppføring leses med din egen rolle. Be en Prosjekteier eller Prosjektadministrator om en rolle som kan lese den typen oppføring.
 :::
 
 ## Neste steg

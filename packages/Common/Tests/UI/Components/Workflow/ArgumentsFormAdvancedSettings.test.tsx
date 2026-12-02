@@ -32,6 +32,7 @@ import Components from "../../../../Types/Workflow/Components";
 import ComponentID from "../../../../Types/Workflow/ComponentID";
 import ComponentMetadata, {
   Argument,
+  isArgumentShown,
   NodeDataProp,
   NodeType,
 } from "../../../../Types/Workflow/Component";
@@ -47,6 +48,22 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "@jest/globals";
+import { refuseRequestsTo } from "../../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo([
+  "/alert-severity/get-list",
+  "/incident-severity/get-list",
+  "/microsoft-teams/teams",
+  "/model-schema/Alert",
+  "/model-schema/Incident",
+  "/slack/channels",
+  "/workflow-variable/get-list",
+]);
 
 function step(
   metadata: ComponentMetadata,
@@ -77,10 +94,15 @@ function renderStep(node: NodeDataProp): void {
   );
 }
 
-// The arguments the disclosure folds away: advanced and not required.
-function foldedArgumentsOf(metadata: ComponentMetadata): Array<Argument> {
+// The arguments the disclosure folds away on a fresh step: advanced, optional, and shown for its default values.
+function foldedArgumentsOf(
+  metadata: ComponentMetadata,
+  values: JSONObject = {},
+): Array<Argument> {
   return metadata.arguments.filter((arg: Argument): boolean => {
-    return Boolean(arg.isAdvanced) && !arg.required;
+    return (
+      Boolean(arg.isAdvanced) && !arg.required && isArgumentShown(arg, values)
+    );
   });
 }
 

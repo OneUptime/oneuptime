@@ -29,7 +29,7 @@ En selvhostet server snakker direkte med disse leverandørene, aldri via OneUpti
 Koble telefonene til de vakthavende til VPN-et ditt, enten alltid på eller ved behov for OneUptime-vertsnavnet ditt, så ingen må koble til VPN-et først for å bekrefte en varsling klokken tre om natten. Uten at noe er publisert:
 
 - Bekreftelseslenkene i e-post-, SMS-, WhatsApp- og Telegram-meldinger åpnes, fordi telefonen når serveren din.
-- OneUptime On-Call-appen fungerer: pek den mot adressen til serveren din. Push-varsler trenger ingen innkommende tilgang, fordi serveren sender dem gjennom push-reléet.
+- OneUptime On-Call-appen fungerer: pek den mot adressen til serveren din. Push-varslinger trenger ingen innkommende tilgang, fordi serveren sender dem gjennom push-reléet.
 - Folk kan koble til Telegram-kontoene sine når du slår på polling (se [Telegram](#telegram)).
 
 En lenke i en meldingsapp åpnes i appens egen nettleser eller i telefonens standardnettleser, aldri i OneUptime-appen. Et VPN per app må derfor dekke meldingsappene og nettleseren, ikke bare OneUptime-appen.
@@ -44,7 +44,7 @@ Hvis telefonene til de vakthavende ikke kan bruke VPN-et ditt, publiserer du sid
 | --- | --- | --- |
 | GET | `/l/*` | De korte lenkene i SMS-, WhatsApp- og Telegram-meldinger |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | Siden som viser hva varslingen gjelder, med knappen **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | Knappen **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | Knappen **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Valgfritt: siden som sender varslingen videre til neste person |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Valgfritt: knappen på den siden |
 | GET | `/oneuptime-assets/*` | Skrifttypene, stilene og logoen til disse sidene |
@@ -73,7 +73,7 @@ Etter at en vakthavende har bekreftet, åpner siden varselet i dashbordet, som b
 
 ### Twilio
 
-Når en vakthavende trykker 1 under et anrop for å bekrefte varslingen, sender Twilio tasten til `POST /api/user-notification-log-timeline/call/gather-input/*`. Twilios webhook-adresser endres, med mindre Twilio-utgaven din inkluderer [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Oppdateringer om SMS-levering og innkommende anrop er beskrevet i [Twilio-integrasjon](/docs/self-hosted/twilio-integration).
+Når en vakthavende trykker 1 under et anrop for å bekrefte varslingen, sender Twilio tasten til `POST /api/user-notification-log-timeline/call/gather-input/*`. Twilios webhook-adresser endres, med mindre Twilio-utgaven din inkluderer [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Oppdateringer om SMS-levering, anropsresultater og innkommende anrop er beskrevet i [Twilio-integrasjon](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 
@@ -87,7 +87,7 @@ Knapper, menyer og kommandoer i meldingene deres kaller opp serveren din fra adr
 
 :::cards
 - [Twilio-integrasjon](/docs/self-hosted/twilio-integration): SMS og anrop gjennom din egen Twilio-konto.
-- [Push-varsler](/docs/self-hosted/push-notifications): Push-reléet, og hva serveren og telefonene dine når.
+- [Push-varslinger](/docs/self-hosted/push-notifications): Push-reléet, og hva serveren og telefonene dine når.
 - [Apper – Oversikt](/docs/mobile-desktop-apps/index): Koble OneUptime On-Call-appen til serveren din.
 - [Tilgang til privat nettverk](/docs/self-hosted/private-network-access): Andre veien: la OneUptime nå de interne verktøyene dine.
 :::

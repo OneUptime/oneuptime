@@ -14,25 +14,30 @@ Slå den meddelelse, Terraform skrev, eller det, du så ske, op i tabellen neden
 | Meddelelse eller symptom | Hvad du skal gøre |
 | --- | --- |
 | `Missing API Key` | Giv provideren dens nøgle: se [`Missing API Key` eller `Invalid API Key`](#missing-api-key-eller-invalid-api-key) |
-| `Invalid API Key` | Kopiér nøglen igen, eller opret en ny: se [`Missing API Key` eller `Invalid API Key`](#missing-api-key-eller-invalid-api-key) |
+| `Invalid API Key` | Tjek nøglen, eller nulstil den for at få en ny: se [`Missing API Key` eller `Invalid API Key`](#missing-api-key-eller-invalid-api-key) |
 | `ProjectId required` | Brug en API-nøgle til projektet, ikke en masternøgle: se [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | Giv nøglen den tilladelse, meddelelsen nævner: se [Nøglen mangler en tilladelse](#nøglen-mangler-en-tilladelse) |
+| `You do not have permission to create monitors` | Giv nøglen den tilladelse, meddelelsen nævner: se [Nøglen mangler en tilladelse](#nøglen-mangler-en-tilladelse) |
 | `API keys need the Growth plan` | Flyt projektet tilbage til abonnementet Growth: se [Betaling påkrævet](#betaling-påkrævet) |
 | `402` for én ressource eller én indstilling | Opgradér abonnementet, eller lad indstillingen stå på standardværdien: se [Betaling påkrævet](#betaling-påkrævet) |
 | `This project has been blocked` | Bed en masteradministrator om at fjerne blokeringen af projektet: se [Et blokeret projekt](#et-blokeret-projekt) |
 | `references records that are not in this project` | Brug ID'et på en post i dit eget projekt: se [ID'er fra et andet projekt](#ider-fra-et-andet-projekt) |
 | `Not Found` eller `Ambiguous Match` fra en datakilde | Ret opslagets argumenter: se [Opslag, der finder ingen eller flere](#opslag-der-finder-ingen-eller-flere) |
+| `and the project requires unique names` | Giv den et navn, som ingen anden af samme slags har, omdøb den anden først, eller importér den post, der har det: se [Navne, som en anden post allerede har](#navne-som-en-anden-post-allerede-har) |
+| `There is already a team called` (en etiket, en vagtpolitik, en vagtplan) | Giv den et navn, som ingen anden af samme slags har, eller omdøb den anden først: se [Navne, som en anden post allerede har](#navne-som-en-anden-post-allerede-har) |
+| `with the same name already exists` | Giv den et navn, som ingen anden af samme slags har, eller importér den post, der har det: se [Navne, som en anden post allerede har](#navne-som-en-anden-post-allerede-har) |
+| `already exists` for et domæne eller et værtsnavn | Giv den en værdi, som ingen anden post har, eller importér den post, der har den: se [Domæner og identifikatorer, som en anden post allerede har](#domæner-og-identifikatorer-som-en-anden-post-allerede-har) |
 | `Cannot import non-existent remote object` | Kontrollér ID'et og nøglens tilladelser: se [Import af ressourcer](/docs/terraform/importing-resources#fejlfinding) |
 | `Provider produced inconsistent result after apply` | Opgradér provideren: se [Inkonsistent resultat efter apply](#inkonsistent-resultat-efter-apply) |
 | En plan opretter en ressource, du ikke har tilføjet | Nøglen kan ikke længere læse den, og OneUptime svarede `404`: giv nøglen dens læseadgang tilbage, og importér derefter ressourcen med `terraform import`: se [En ressource forlader state, og næste apply opretter den igen](#en-ressource-forlader-state-og-næste-apply-opretter-den-igen) |
 | En `priority` eller `order` ændres efter apply | Giv hver enkelt et nummer, som ingen anden har: se [En prioritet eller rækkefølge, der flytter sig](#en-prioritet-eller-rækkefølge-der-flytter-sig) |
 | `Invalid Configuration for Read-Only Attribute` | Fjern attributten fra konfigurationen: se [Skrivebeskyttede attributter](#skrivebeskyttede-attributter) |
 | `has been renamed to` | Omdøb ressourcetypen med en `moved`-blok: se [En omdøbt ressourcetype](#en-omdøbt-ressourcetype) |
-| En overvågning, der er lavet med Terraform, viser aldrig sine tjek | Opgradér OneUptime: se [Overvågninger fra før trin-ID'er](#overvågninger-fra-før-trin-ider) |
+| En monitor, der er lavet med Terraform, viser aldrig sine tjek | Opgradér OneUptime: se [Monitorer fra før trin-ID'er](#monitorer-fra-før-trin-ider) |
 | `must contain at least 1 elements` | Udelad attributten i stedet for at lade den være tom: se [Tomme værdier](#tomme-værdier) |
 | `Not an ID` | Henvis til posten i stedet for at nævne den: se [Et navn, hvor et ID hører hjemme](#et-navn-hvor-et-id-hører-hjemme) |
 | JSON fra dashboardet i en `.tf`-fil | Skriv det som HCL: se [JSON fra dashboardet](#json-fra-dashboardet) |
 | `no available releases match the given constraints` | Brug et versionsinterval, ikke én præcis version: se [En version, der aldrig blev udgivet](#en-version-der-aldrig-blev-udgivet) |
+| `checksum list has unexpected SHA-256 hash` | Brug en anden version af provideren: se [En version, hvis checksums ikke passer](#en-version-hvis-checksums-ikke-passer) |
 | `x509: certificate signed by unknown authority` | Stol på din certifikatudsteder: se [Certifikater](#certifikater) |
 | `invalid character '<' looking for beginning of value` | Lad `oneuptime_url` pege på selve din OneUptime: se [En webside i stedet for API'et](#en-webside-i-stedet-for-apiet) |
 | `connection refused` eller `Client.Timeout exceeded` | Kontrollér adressen, netværket og en eventuel proxy: se [Forbindelser, der fejler](#forbindelser-der-fejler) |
@@ -60,7 +65,7 @@ Provideren nævner, hvad den var i gang med: `Unable to create monitor` og `Unab
 
 `Missing API Key` stopper provideren, før den sender nogen forespørgsel: hverken `api_key` i provider-blokken eller miljøvariablen `ONEUPTIME_API_KEY` er angivet. Eksportér variablen i den shell, du kører Terraform i, eller send nøglen i en variabel markeret `sensitive`.
 
-`Invalid API Key` er OneUptimes svar på en nøgle, den ikke kender: en, der er tastet forkert, udløbet eller slettet, eller en fra en anden OneUptime end den, `oneuptime_url` peger på. Kopiér nøglen igen fra dens side under **Projektindstillinger → Avanceret → API-nøgler**, eller opret en ny.
+`Invalid API Key` er OneUptimes svar på en nøgle, den ikke kender: en, der er tastet forkert, udløbet eller slettet, eller en fra en anden OneUptime end den, `oneuptime_url` peger på. Tjek den mod, hvordan nøglen ender på dens side under **Projektindstillinger → Avanceret → API-nøgler**, eller nulstil den dér for at få en ny.
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ Provideren har brug for en API-nøgle til det projekt, den styrer: det er derfra
 
 ### Nøglen mangler en tilladelse
 
-`You do not have permissions to create Monitor` og lignende meddelelser kommer med status `422`: nøglen må ikke gøre det med den slags post. De nævner de tilladelser, der ville give lov til det. Åbn nøglens side under **Projektindstillinger → Avanceret → API-nøgler**, og giv den en af dem, eller **Projektadministrator**. En import kræver kun tilladelsen til at læse.
+`You do not have permission to create monitors` og lignende meddelelser kommer med status `422`: nøglen må ikke gøre det med den slags post. De nævner de tilladelser, der ville give lov til det. Åbn nøglens side under **Projektindstillinger → Avanceret → API-nøgler**, og giv den en af dem, eller **Projektadministrator**. En import kræver kun tilladelsen til at læse.
 
 ### Betaling påkrævet
 
@@ -79,7 +84,7 @@ At sætte sådan en indstilling tilbage til standardværdien, hvilket slår funk
 
 Det samme gælder for de ressourcer, dit abonnement sælger, og som et projekt beholder, efter det er nedgraderet - SSO-udbydere, SCIM-forbindelser, API-nøgler, vagtplaner, og regler og opsummeringer for Slack og Microsoft Teams: under abonnementet (mens projektet stadig er på Growth, som providerens egen API-nøgle kræver) kan dem, projektet allerede har, stadig læses (så `terraform plan` og `import` virker), slettes (så det kan anvendes at fjerne dem fra konfigurationen, eller `terraform destroy`) og slås fra, hvor de har en attribut `is_enabled`. At oprette dem, ændre dem eller slå dem til igen svarer stadig 402.
 
-Andre ressourcer, dit abonnement sælger, som skabeloner, brugerdefinerede felter og overvågningsgrupper, kræver stadig abonnementet for at blive læst, så en plan, der genindlæser dem, svarer 402; de kan dog stadig slettes, for eksempel med `terraform destroy -refresh=false`.
+Andre ressourcer, dit abonnement sælger, som skabeloner, brugerdefinerede felter og monitorgrupper, kræver stadig abonnementet for at blive læst, så en plan, der genindlæser dem, svarer 402; de kan dog stadig slettes, for eksempel med `terraform destroy -refresh=false`.
 
 En API-nøgles tilladelser slettes ikke én ad gangen under Growth, da det at slette en blokerende tilladelse ville give nøglen mere adgang: kør `terraform state rm` på tilladelsesressourcerne, ødelæg derefter nøglen, og dens tilladelser forsvinder med den.
 
@@ -91,7 +96,7 @@ En API-nøgles tilladelser slettes ikke én ad gangen under Growth, da det at sl
 
 ### ID'er fra et andet projekt
 
-Hvert ID, en ressource nævner - en overvågnings etiketter, en statussidegruppes statusside, en netværksenheds site, en eskaleringsregels teams - skal være en post i det projekt, din API-nøgle hører til. Et ID på en post i et andet projekt, et ID, der ikke findes, og et ID på en post, nøglen ikke må læse, får alle det samme svar, som nævner feltet og ID'et:
+Hvert ID, en ressource nævner - en monitor etiketter, en statussidegruppes statusside, en netværksenheds site, en eskaleringsregels teams - skal være en post i det projekt, din API-nøgle hører til. Et ID på en post i et andet projekt, et ID, der ikke findes, og et ID på en post, nøglen ikke må læse, får alle det samme svar, som nævner feltet og ID'et:
 
 ```text
 This network device references records that are not in this project: Network Site "…". Please pick values from this project and try again.
@@ -103,11 +108,31 @@ Det betyder som regel, at et ID er kopieret fra et andet projekts konfiguration 
 
 En datakilde finder præcis én post, eller den stopper planen. `Not Found` siger, at ingen post har det `id`, eller at ingen passer til de argumenter, du har angivet; `Ambiguous Match` siger, at flere gør. Ret argumenterne, angiv flere af dem for at indsnævre opslaget til én, eller slå posten op via `id`. [Læs det, der allerede findes](/docs/terraform/complete-guide#læs-det-der-allerede-findes) har reglerne.
 
+### Navne, som en anden post allerede har
+
+Teams, etiketter, vagtpolitikker og vagtplaner har hver deres eget navn i et projekt, uanset store og små bogstaver og mellemrum, og det har mange andre slags også, fx hændelsesalvorligheder, monitorstatusser og statussider. En oprettelse eller en omdøbning til et navn, som en anden post af samme slags allerede har, besvares med `400`, fx `There is already an on-call policy called Primary in this project. Pick another name.` eller `Incident Severity with the same name already exists.` Poster, der allerede delte et navn, beholder det, og dashboardets lister over teams, etiketter, vagtpolitikker og vagtplaner markerer dem.
+
+Et projekt, der kræver unikke navne, som et nyt projekt gør, under **Projektindstillinger → Grundlæggende → Projekt → Unikke navne**, holder monitorer, skabeloner, API-nøgler og de fleste andre slags, du navngiver, til samme regel: `Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` Poster, der delte et navn, før projektet krævede det, beholder det, indtil de omdøbes: det kort viser dem, og deres egne lister markerer dem.
+
+Terraform foretager ændringerne i én apply side om side, så en oprettelse eller en omdøbning til et navn, som en anden ressource opgiver i samme apply ved en omdøbning eller en sletning, kan blive afvist, mens den anden stadig har det. Provideren spørger så igen i op til 30 sekunder, så en kæde af omdøbninger, fx A til B, mens B bliver til C, går igennem i én apply, og det gør en ressource, der tager navnet fra en ressource, som applyen sletter, også. Et bytte, A til B og B til A, eller en hvilken som helst kæde af omdøbninger, der ender, hvor den begyndte, går aldrig igennem, og det gør et navn, som en post uden for konfigurationen har, heller ikke, fx en alvorlighed, som OneUptime oprettede sammen med projektet: efter 30 sekunder mislykkes applyen med `The name was still taken after asking again for 30 seconds.` Giv ressourcen et navn, som ingen har, eller importér den post, der har navnet, med `terraform import`. Når din API-nøgle må læse den post, nævner fejlen den og giver linjen, du skal køre, fx `terraform import oneuptime_monitor.<name> <id>`: ind i den ressource, applyen var ved at oprette, eller ind i en ressource for sig, når applyen var ved at omdøbe en. Ved et bytte omdøber du én af dem til et navn, som ingen har, anvender og laver så resten af ændringen.
+
+En arkiveret post beholder sit navn, og intet, en apply gør ved posterne i drift, får den til at opgive det. En oprettelse eller en omdøbning til det navn mislykkes med det samme, og fejlen siger, hvor posten fjernes fra arkivet: fjern den fra arkivet, eller vælg et andet navn.
+
+Med en ældre provider eller en ældre OneUptime får allerede den første afvisning applyen til at mislykkes: anvend igen, eller tilføj en `depends_on` fra den ressource, der tager navnet, til den, der opgiver det.
+
+### Domæner og identifikatorer, som en anden post allerede har
+
+En statussides, et dashboards eller en formulars domæne, et projektdomæne og en værts eller en Kubernetes-klynges identifikator hører også til én post hver, uanset store og små bogstaver. En oprettelse eller en ændring til en af dem, som en anden post allerede har, besvares med `400`, fx `Status Page Domain with the same fullDomain already exists.`
+
+Provideren spørger også her igen i op til 30 sekunder, så det at flytte et domæne fra én ressource til en anden i én apply, som sletter den ene og opretter den anden side om side, går igennem i én apply. Et bytte af to værdier går aldrig igennem, og det gør en værdi, som en post uden for konfigurationen har, heller ikke: efter 30 sekunder mislykkes applyen med `The value was still taken after asking again for 30 seconds.` Giv ressourcen en værdi, som ingen har, eller importér den post, der har værdien, med `terraform import`. Ved et bytte giver du én af dem en midlertidig værdi, anvender og laver så resten af ændringen.
+
+En værdi, som kun en arkiveret post har, fx en arkiveret værts værtsnavn, mislykkes med det samme, og fejlen siger, hvad du skal gøre: fjern den post fra arkivet, eller vælg en anden værdi.
+
 ## Planer, der ikke falder til ro
 
 ### Inkonsistent resultat efter apply
 
-`Provider produced inconsistent result after apply` betyder, at provideren returnerede andre værdier, end den havde planlagt. Ældre providere gjorde det med værdier, som serveren beregner: standardværdier, som serveren tilføjer inde i `monitor_steps`, tidsstempler, som serveren skrev på en anden måde, indpakkede værdier som `probe_version`, og attributter, som serveren holder opdateret, som hvornår en overvågning af indgående forespørgsler sidst modtog sit heartbeat. De læste også et decimaltal som null, når API'et sendte det som tekst, så hver apply af en farveregel for statussidebjælker fejlede på `uptime_percent_greater_than_or_equal_to`. Nuværende providere håndterer alt dette: tidsstempler sammenlignes som tidspunkter, lister af etiketter er mængder, tal læses tilbage, som du skrev dem, og en attribut, du ikke har angivet, beholder sin planlagte værdi, indtil næste genindlæsning læser serverens.
+`Provider produced inconsistent result after apply` betyder, at provideren returnerede andre værdier, end den havde planlagt. Ældre providere gjorde det med værdier, som serveren beregner: standardværdier, som serveren tilføjer inde i `monitor_steps`, tidsstempler, som serveren skrev på en anden måde, indpakkede værdier som `probe_version`, og attributter, som serveren holder opdateret, som hvornår en monitor af indgående forespørgsler sidst modtog sit heartbeat. De læste også et decimaltal som null, når API'et sendte det som tekst, så hver apply af en farveregel for statussidebjælker fejlede på `uptime_percent_greater_than_or_equal_to`. Nuværende providere håndterer alt dette: tidsstempler sammenlignes som tidspunkter, lister af etiketter er mængder, tal læses tilbage, som du skrev dem, og en attribut, du ikke har angivet, beholder sin planlagte værdi, indtil næste genindlæsning læser serverens.
 
 :::steps
 1. Opgradér provideren: behold `version = "{{TERRAFORM_PROVIDER_VERSION}}"` i providerkravet, og kør `terraform init -upgrade`.
@@ -131,9 +156,13 @@ Det sker, når den nøgle, der styrer en ressource, ikke længere kan læse den:
 
 ### En prioritet eller rækkefølge, der flytter sig
 
-Monitorstatusser, hændelses- og alarmtilstande og -alvorligheder, og de andre lister, du sætter i rækkefølge i dashboardet, har hvert nummer én gang. Et nummer, som ingen anden har, beholdes, som det er skrevet. Et nummer, som en anden allerede har, overtages, og dem, der står i vejen, rykker én plads ned, som når du trækker i dashboardet. Så to af dem, der er konfigureret med det samme nummer, bytter plads ved hver apply.
+Hver liste, du sætter i rækkefølge i dashboardet, beholder det nummer, hver ressource får: monitorstatusser (`priority`), hændelses- og alarmtilstande og -alvorligheder, brugerdefinerede felter, logpipelines og drop-filtre (`sort_order`), statussidegrupper og -ressourcer, eskaleringsregler, vagtplanlag og resten. Et nummer, der sættes, placerer den ressource og flytter ingen anden, så en konfiguration, der nummererer en hel liste, som `order = index(local.severities, each.key) + 1` over en `for_each` af `local.severities`, anvendes præcis som skrevet, uanset i hvilken rækkefølge providerens skrivninger lander, og den næste plan er tom.
 
-Giv hver enkelt sit eget nummer med mellemrum imellem, som `101`, `102` og `103`, og ændr rækkefølgen af dem, Terraform styrer, i Terraform, ikke ved at trække dem i dashboardet.
+- Giv hver ressource sit eget nummer: to med samme nummer beholder det begge, side om side, i en rækkefølge, du ikke vælger.
+- En ressource, der oprettes uden nummer, kommer sidst i sin liste. En ny hændelses- eller alarmtilstand kommer i stedet lige over den løste tilstand, og en ny monitorstatus lige over offline-statussen.
+- Sletter du en ressource, efterlader det et hul i numrene, hvilket intet ændrer: en liste går efter sine numre, ikke efter optælling.
+- Trækker du en ressource i OneUptime-dashboardet, nummereres hele dens liste igen fra toppen, og den næste plan viser det som ændringer. Sæt de ressourcer, Terraform styrer, i rækkefølge i Terraform.
+- De indbyggede tilstande beholder deres rækkefølge: en ændring, der ville give to af dem samme nummer eller bringe dem ud af rækkefølge, afvises med en begrundelse. Når en apply flytter indbyggede tilstande forbi hinandens gamle numre, kan en af dens skrivninger lande først og møde den afvisning; kør apply igen, så bliver den færdig.
 
 ### Skrivebeskyttede attributter
 
@@ -156,11 +185,11 @@ moved {
 
 `terraform plan` viser så flytningen og ingen anden ændring. Flytning mellem ressourcetyper kræver Terraform 1.8 eller nyere, eller OpenTofu 1.12 eller nyere; på en ældre version skal du beholde det gamle navn, som fortsat virker. Datakilder er omdøbt på samme måde: ændr navnet, og intet andet.
 
-### Overvågninger fra før trin-ID'er
+### Monitorer fra før trin-ID'er
 
-ID'erne inde i en overvågnings trin - for hvert trin, kriterium og hver hændelses- og alarmskabelon - er serverens at give. Ældre OneUptime-versioner gav kun kriterier ID'er, og et nyt sæt ved hver skrivning, så en overvågning, der blev skrevet via API'et, som hver overvågning, provideren lavede, blev gemt med et trin uden ID. Dens prober tjekkede den stadig, og dens status ændrede sig stadig, men overvågningens side kunne ikke finde dens tjek, dens hændelser kunne ikke løse sig selv, og hver `terraform apply`, der ændrede `monitor_steps`, rev åbne hændelser løs fra deres kriterier.
+ID'erne inde i en monitor trin - for hvert trin, kriterium og hver hændelses- og alarmskabelon - er serverens at give. Ældre OneUptime-versioner gav kun kriterier ID'er, og et nyt sæt ved hver skrivning, så en monitor, der blev skrevet via API'et, som hver monitor, provideren lavede, blev gemt med et trin uden ID. Dens sonder tjekkede den stadig, og dens status ændrede sig stadig, men monitorens side kunne ikke finde dens tjek, dens hændelser kunne ikke løse sig selv, og hver `terraform apply`, der ændrede `monitor_steps`, rev åbne hændelser løs fra deres kriterier.
 
-Den nuværende OneUptime giver hver af dem et ID ved oprettelse, beholder dem ved hver apply, og udfylder de manglende på eksisterende overvågninger, når den opgraderes. Intet ændres i din konfiguration: der er stadig ingen ID'er at skrive. En hændelse, som den gamle opførsel efterlod åben, lukkes ved overvågningens næste gendannelse, så længe det kriterium, der åbnede den, stadig findes; en, hvis kriterium en tidligere apply erstattede, skal løses én gang i hånden.
+Den nuværende OneUptime giver hver af dem et ID ved oprettelse, beholder dem ved hver apply, og udfylder de manglende på eksisterende monitorer, når den opgraderes. Intet ændres i din konfiguration: der er stadig ingen ID'er at skrive. En hændelse, som den gamle opførsel efterlod åben, lukkes ved monitorens næste gendannelse, så længe det kriterium, der åbnede den, stadig findes; en, hvis kriterium en tidligere apply erstattede, skal løses én gang i hånden.
 
 ## Konfiguration, som provideren afviser
 
@@ -190,7 +219,7 @@ Den JSON, som dashboardet og API'et viser for en ressource, er det, API'et sende
 
 - For at overtage ressourcen skal du [importere den](/docs/terraform/importing-resources): dashboardets side **Terraform** skriver konfigurationen for dig.
 - For at skrive en ny skal du starte fra [Eksempler](/docs/terraform/examples).
-- For en overvågnings trin skal du skrive den typede attribut `monitor_steps`, som [Monitortrin](/docs/terraform/monitor-steps) beskriver: drop `{_type, value}`-indpakningerne, skriv camelCase-nøglerne i snake_case, og udelad hvert `id`.
+- For en monitor trin skal du skrive den typede attribut `monitor_steps`, som [Monitortrin](/docs/terraform/monitor-steps) beskriver: drop `{_type, value}`-indpakningerne, skriv camelCase-nøglerne i snake_case, og udelad hvert `id`.
 
 ## Versioner og registret
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 På en selv-hostet OneUptime skal intervallet stoppe ved din OneUptimes version, som [Selv-hostet opsætning](/docs/terraform/self-hosted#vælg-providerversionen) viser. [Registerbrug](/docs/terraform/registry#hvordan-versioner-nummereres) forklarer, hvordan versioner nummereres.
+
+### En version, hvis checksums ikke passer
+
+`checksum list has unexpected SHA-256 hash` betyder, at de filer, releasen leverer for den version, ikke er dem, registret læste, da versionen blev udgivet. Registret gemmer de checksums, det læste dengang, og `init` tjekker hver download mod dem. Filerne til 14.3.0, 16.0.0, 17.0.0, 17.1.0 og 17.2.0, og til nogle ældre versioner fra 11.x til 14.0.x, blev bygget og uploadet en gang til, efter registrene havde læst dem, så `init` afviser de versioner på alle platforme, under både Terraform og OpenTofu. En låsefil kommer ikke uden om det: `init` sammenligner registrets checksum med releasens, før den læser låsefilen.
+
+Brug en anden version: 17.3.0 eller nyere, eller 15.0.0. Et interval, der tillader en nyere version, tager den med `terraform init -upgrade`. Når sådan en version udgives igen, er det som den næste patchversion, for eksempel 17.2.1 for 17.2.0, med den samme provider i, og et interval, der tillader den patch, tager den.
+
+For at tjekke en version, før du bruger den, se [Kontrollér en versions checksums](/docs/terraform/registry#kontrollér-en-versions-checksums).
 
 ## Forbind til en selv-hostet OneUptime
 
@@ -245,5 +282,5 @@ Opret et issue på [github.com/OneUptime/oneuptime/issues](https://github.com/On
 - [Import af ressourcer](/docs/terraform/importing-resources): Overtag det, du har lavet i dashboardet, og ret importfejl.
 - [Selv-hostet opsætning](/docs/terraform/self-hosted): Adressen, versionen og certifikaterne for din egen OneUptime.
 - [Komplet vejledning](/docs/terraform/complete-guide): Godkendelse, datakilder, state og opgraderinger.
-- [Monitortrin](/docs/terraform/monitor-steps): Hver attribut i en overvågnings tjek.
+- [Monitortrin](/docs/terraform/monitor-steps): Hver attribut i en monitor tjek.
 :::

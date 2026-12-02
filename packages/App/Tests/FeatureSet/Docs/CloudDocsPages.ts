@@ -36,8 +36,17 @@ export const CLOUD_OTHER_PLATFORMS: string = "telemetry/cloud-other-platforms";
 export const CLOUD_TROUBLESHOOTING: string = "telemetry/cloud-troubleshooting";
 export const CLOUD_ACCOUNTS: string = "telemetry/cloud-accounts";
 export const CLOUD_COSTS: string = "telemetry/cloud-costs";
+export const CLOUD_COST_ALLOCATION: string = "telemetry/cloud-cost-allocation";
 export const CLOUD_RESOURCES: string = "telemetry/cloud-resources";
 export const CLOUD_STREAMING: string = "telemetry/cloud-streaming";
+export const CLOUD_STREAMING_AZURE: string = "telemetry/cloud-streaming-azure";
+export const CLOUD_STREAMING_GOOGLE_CLOUD: string =
+  "telemetry/cloud-streaming-google-cloud";
+export const CLOUD_AWS_WAF_BLOCKLIST: string =
+  "telemetry/cloud-aws-waf-blocklist";
+export const CLOUD_AZURE_WAF_BLOCKLIST: string =
+  "telemetry/cloud-azure-waf-blocklist";
+export const CLOUD_ARMOR_BLOCKLIST: string = "telemetry/cloud-armor-blocklist";
 
 export interface CloudDocsPage {
   page: string;
@@ -54,7 +63,19 @@ export const CLOUD_DOCS_PAGES: ReadonlyArray<CloudDocsPage> = [
   { page: CLOUD_TROUBLESHOOTING, navTitle: "Cloud Troubleshooting" },
   { page: CLOUD_ACCOUNTS, navTitle: "Connect a Cloud Account" },
   { page: CLOUD_STREAMING, navTitle: "Stream CloudWatch Metrics and Logs" },
+  {
+    page: CLOUD_STREAMING_AZURE,
+    navTitle: "Stream Azure Monitor Metrics and Logs",
+  },
+  { page: CLOUD_STREAMING_GOOGLE_CLOUD, navTitle: "Stream Google Cloud Logs" },
+  { page: CLOUD_AWS_WAF_BLOCKLIST, navTitle: "Block Addresses in AWS WAF" },
+  {
+    page: CLOUD_AZURE_WAF_BLOCKLIST,
+    navTitle: "Block Addresses in Azure WAF",
+  },
+  { page: CLOUD_ARMOR_BLOCKLIST, navTitle: "Block Addresses in Cloud Armor" },
   { page: CLOUD_COSTS, navTitle: "Cloud Costs and Savings" },
+  { page: CLOUD_COST_ALLOCATION, navTitle: "Cloud Cost Allocation" },
   { page: CLOUD_RESOURCES, navTitle: "Cloud Resources (IaaS & PaaS)" },
 ];
 
@@ -74,6 +95,7 @@ export const PRODUCTS_MENU_KEYS: Readonly<Record<string, string>> = {
   "App Platforms": "appPlatformsTitle",
   Cloud: "cloudTitle",
   "Project Settings": "projectSettingsTitle",
+  "Security Events": "securityEventsTitle",
 };
 
 // The paths through a cloud provider's console, kept as they are.
@@ -180,6 +202,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, Array<string>>> = {
     "Create",
   ],
   [CLOUD_TROUBLESHOOTING]: ["VPC egress: All traffic"],
+  // Azure WAF's mode that only logs, as the Azure portal names it.
+  [CLOUD_AZURE_WAF_BLOCKLIST]: ["Detection"],
   [CLOUD_ACCOUNTS]: [
     "Monitoring Reader",
     "Monitoring Viewer",
@@ -196,6 +220,11 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, Array<string>>> = {
      * each language's Dashboard draws them.
      */
     "Storage Blob Data Reader",
+    // The tenant's readers of its reservations and savings plans (#11011).
+    "Reservations Reader",
+    "Savings plan Reader",
+    // The Azure role the connection's Savings actions grant (#11010).
+    "OneUptime Savings Actions",
   ],
   [CLOUD_COSTS]: [
     "Cost Management Reader",
@@ -203,6 +232,10 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, Array<string>>> = {
     "BigQuery Data Viewer",
     "BigQuery Job User",
     "Compute Recommender Viewer",
+    "Reservations Reader",
+    "Savings plan Reader",
+    // What lists Compute Engine's commitments, which the command grants already.
+    "Cloud Asset Viewer",
   ],
   [CLOUD_RESOURCES]: [
     "Monitoring Reader",
@@ -214,6 +247,19 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, Array<string>>> = {
   ],
   // The streaming page names no console label: its bold words are the dialog's.
   [CLOUD_STREAMING]: [],
+  // The Azure roles the command needs, and the one it gives the connection's app.
+  [CLOUD_STREAMING_AZURE]: [
+    "Owner",
+    "Contributor",
+    "User Access Administrator",
+    "Azure Event Hubs Data Receiver",
+  ],
+  // The Google Cloud roles the command needs, and the two it grants.
+  [CLOUD_STREAMING_GOOGLE_CLOUD]: [
+    "Owner",
+    "Service Account OpenID Connect Identity Token Creator",
+    "Pub/Sub Publisher",
+  ],
 };
 
 /*
@@ -233,6 +279,7 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
     "The environment is the roll-up.",
     "Each running task is an instance.",
     "Each service is an app.",
+    "A stream's CloudWatch Logs count too.",
     "An ingestion key.",
     "OpenTelemetry in your application.",
     "Resource detector:",
@@ -282,7 +329,7 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
     "A self-hosted OneUptime inside the VNet",
     "No Azure role is needed for telemetry.",
   ],
-  [CLOUD_OTHER_PLATFORMS]: ["Networking:"],
+  [CLOUD_OTHER_PLATFORMS]: ["Networking:", "What the app's page shows:"],
   [CLOUD_TROUBLESHOOTING]: [
     "`cloud.platform` is missing, or is not a managed value.",
     "The token is wrong.",
@@ -306,12 +353,13 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
     "Each account has a page of its own.",
     "Cloud opens on its Overview.",
     "OneUptime AI reads what changed.",
-    "A project owner or admin.",
+    "A Project Owner or Project Admin.",
     "Your cloud's terminal",
     "An account's page.",
     "A resource's changes.",
     "Incidents and alerts.",
     "A resource's health.",
+    "Recommended monitors.",
     "What the accounts cost.",
   ],
   [CLOUD_COSTS]: [
@@ -322,8 +370,56 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
     "A connected account.",
     "Cloud's Overview.",
     "Every day's spend.",
+    "Every commitment.",
     "An account's costs.",
     "A resource's cost.",
+    // Right-sizing on the memory OneUptime's host collector reads (#11013).
+    "The VM and the host are one machine",
+    "Memory is the host's used memory, without cache and buffers",
+    "Where both read memory",
+    // Required tags (#11012).
+    "Keys match whatever their case.",
+    "An allowed value can be a pattern.",
+    "One account's own tags.",
+    "Nothing is changed in your cloud.",
+    "Who is told.",
+    "How often.",
+    "When it is tagged.",
+    "A team-like key",
+    "An environment-like key",
+    "Any key",
+    "A tag that allows one value",
+    "Required tags.",
+    "What was saved.",
+    // Budgets and forecasts (#11008): the list of what you see, and how a forecast is made.
+    "Every budget.",
+    "The months ahead.",
+    "This month",
+    "With fewer than 3 full months",
+    "From 3 full months",
+    "From 12 full months",
+    // The scheduled cost reports (#11009).
+    "Reports.",
+  ],
+  // Cost groups (#11006): an example group's name is a lead too.
+  [CLOUD_COST_ALLOCATION]: [
+    "cost view",
+    "cost groups",
+    "The first group that matches takes the cost.",
+    "Rules read everything a cost carries.",
+    "Everything is worked out when you look.",
+    "Several views can sort the same spend.",
+    "Costs that are read.",
+    "Tags or owners, if you want them.",
+    "any",
+    "all",
+    "or",
+    "Payments",
+    "Once or every month.",
+    "On an account or a group.",
+    "Always apart.",
+    "A view's page",
+    "A group's page",
   ],
   [CLOUD_RESOURCES]: [
     "The provider already measures your resources.",
@@ -357,10 +453,33 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
     "The reads leave streamed metrics to the stream.",
     "Nothing is lost while OneUptime cannot take it.",
     "A connected AWS account.",
-    "A project owner or admin.",
+    "A Project Owner or Project Admin.",
     "AWS CloudShell in that account",
     "An HTTPS address, on a self-hosted OneUptime.",
   ],
+  [CLOUD_STREAMING_AZURE]: [
+    "An event hub in each region.",
+    "OneUptime reads them.",
+    "The reads leave streamed metrics to the stream.",
+    "Nothing is lost while OneUptime cannot read.",
+    "A connected Azure subscription.",
+    "A Project Owner or Project Admin.",
+    "Azure Cloud Shell",
+    // Who runs Microsoft Entra ID's own command (#10111).
+    "For Microsoft Entra ID's logs, a Security Administrator",
+    "A way out to Azure, on a self-hosted OneUptime.",
+  ],
+  [CLOUD_STREAMING_GOOGLE_CLOUD]: [
+    "A log sink in each project.",
+    "Two checks on every push.",
+    "Nothing is lost while OneUptime cannot take it.",
+    "A connected Google Cloud project.",
+    "A Project Owner or Project Admin.",
+    "Google Cloud Shell",
+    "An HTTPS address, on a self-hosted OneUptime.",
+  ],
+  // The two ways a Cloud Armor policy holds the blocklist.
+  [CLOUD_ARMOR_BLOCKLIST]: ["Rules.", "Address groups."],
 };
 
 /*

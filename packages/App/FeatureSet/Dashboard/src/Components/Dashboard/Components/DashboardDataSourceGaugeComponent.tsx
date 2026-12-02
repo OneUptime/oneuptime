@@ -14,16 +14,21 @@ import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardDataSourceGaugeComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceGaugeComponent";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
 import DataSourceQueryUtil from "../../../Utils/DataSourceQuery";
-import DataSourceQueryText from "Common/Utils/DataSource/DataSourceQueryText";
+import { fillDataSourceVariables } from "../../../Utils/DataSourceVariables";
 import DataSourceValueReducer from "Common/Utils/DataSource/DataSourceValueReducer";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import GaugeWidgetView from "./GaugeWidgetView";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import IconProp from "Common/Types/Icon/IconProp";
-import { isDataSourceQueryConfigured } from "../Utils/DataSourceWidget";
+import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceGaugeComponentType;
@@ -35,8 +40,9 @@ export interface ComponentProps extends DashboardBaseComponentProps {
  * client-side (the widget's "Reduce" setting).
  *
  * Presentation is shared with the metric Gauge widget via GaugeWidgetView.
- * Public dashboards render a placeholder — the anonymous API has no
- * data-source surface, by design.
+ * On a public dashboard (issue #10226) it is drawn only when it reads this
+ * project's metrics: its stored query is run by the dashboard's public
+ * PromQL route, named by this widget, and drawn the same way.
  */
 const DashboardDataSourceGaugeComponentElement: FunctionComponent<
   ComponentProps
@@ -45,14 +51,12 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const rawQueryConfig: DataSourceQueryConfig | undefined =
-    props.component.arguments.query;
+  // The query it runs, signed in or on a public dashboard.
+  const queryConfig: DataSourceQueryConfig | undefined = useMemo(() => {
+    return getRunnableDataSourceQueries(props.component.arguments.query)[0];
+  }, [props.component.arguments.query]);
 
-  const isConfigured: boolean = isDataSourceQueryConfigured(rawQueryConfig);
-
-  const queryConfig: DataSourceQueryConfig | undefined = isConfigured
-    ? rawQueryConfig
-    : undefined;
+  const isConfigured: boolean = Boolean(queryConfig);
 
   const startAndEndDate: ReturnType<
     typeof RangeStartAndEndDateTimeUtil.getStartAndEndDate
@@ -63,17 +67,20 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
   }, [props.dashboardStartAndEndDate, props.refreshTick]);
 
   const fetchStateRef: React.MutableRefObject<{
+    componentId: string;
     queryConfig: DataSourceQueryConfig | undefined;
     variables: Array<DashboardVariable> | undefined;
     startDate: Date | undefined;
     endDate: Date | undefined;
   }> = useRef({
+    componentId: props.componentId.toString(),
     queryConfig: queryConfig,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
     endDate: startAndEndDate?.endValue,
   });
   fetchStateRef.current = {
+    componentId: props.componentId.toString(),
     queryConfig: queryConfig,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
@@ -99,16 +106,40 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
     }
 
     try {
-      const interpolatedQuery: string = DataSourceQueryText.applyVariables(
-        state.queryConfig.query,
-        state.variables,
-      );
-      const result: AggregatedResult =
-        await DataSourceQueryUtil.fetchTimeSeries({
-          queryConfig: { ...state.queryConfig, query: interpolatedQuery },
-          startDate: state.startDate,
-          endDate: state.endDate,
-        });
+      /*
+       * The query with the dashboard's variables filled the way its source
+       * reads them; a public dashboard's route fills its own.
+       */
+      const filledQuery: string | Promise<string> = isPublicDashboard()
+        ? ""
+        : fillDataSourceVariables({
+            queryConfig: state.queryConfig,
+            variables: state.variables,
+          });
+
+      // A public dashboard's stored query, by this widget.
+      const result: AggregatedResult = isPublicDashboard()
+        ? await DataSourceQueryUtil.fetchPublicTimeSeries({
+            target: {
+              componentId: state.componentId,
+              queryIndex: 0,
+              variables: state.variables,
+            },
+            startDate: state.startDate,
+            endDate: state.endDate,
+          })
+        : await DataSourceQueryUtil.fetchTimeSeries({
+            queryConfig: {
+              ...state.queryConfig,
+              // Sent at once unless the source's type must be read first.
+              query:
+                typeof filledQuery === "string"
+                  ? filledQuery
+                  : await filledQuery,
+            },
+            startDate: state.startDate,
+            endDate: state.endDate,
+          });
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
@@ -125,10 +156,6 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
   }, []);
 
   useEffect(() => {
-    if (isPublicDashboard()) {
-      setIsLoading(false);
-      return;
-    }
     fetchResults();
   }, [
     startAndEndDate,
@@ -143,7 +170,18 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
     props.component.arguments.reduce,
   );
 
-  if (isPublicDashboard()) {
+  /*
+   * Until a query is written: a click only where it opens the settings
+   * (issue #7160). Read before the public dashboard's placeholder below,
+   * as every hook is.
+   */
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.Query,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
+
+  // A public dashboard is served no query of it to run: nothing to draw.
+  if (isPublicDashboard() && !isConfigured) {
     return <DataSourceWidgetPlaceholder icon={IconProp.Gauge} />;
   }
 
@@ -162,7 +200,7 @@ const DashboardDataSourceGaugeComponentElement: FunctionComponent<
       }
       isConfigured={isConfigured}
       setupTitle={translationKey("Data Source Gauge")}
-      setupMessage={translationKey("Click to configure a query")}
+      setupMessage={setupMessage}
       title={props.component.arguments.gaugeTitle}
       rawUnit={props.component.arguments.unit || ""}
       /*

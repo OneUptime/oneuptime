@@ -7,6 +7,7 @@ import {
   sortListOrderItems,
   toListOrderNumber,
 } from "./ListOrder";
+import { StateListType } from "./StateListType";
 
 /*
  * What the order of a project's states, severities, monitor statuses,
@@ -62,17 +63,8 @@ import {
  *     moves things into, so a list keeps at least one of each kind.
  */
 
-export enum StateListType {
-  IncidentState = "IncidentState",
-  AlertState = "AlertState",
-  ScheduledMaintenanceState = "ScheduledMaintenanceState",
-  MonitorStatus = "MonitorStatus",
-  IncidentSeverity = "IncidentSeverity",
-  AlertSeverity = "AlertSeverity",
-  IncidentPostmortemStatus = "IncidentPostmortemStatus",
-  SecurityCaseStatus = "SecurityCaseStatus",
-  SecurityCasePriority = "SecurityCasePriority",
-}
+// Each list by its records' table, in a module of its own (Utils/StateListType).
+export { StateListType };
 
 export interface StateListBuiltIn {
   // The boolean column that marks a row as this built-in.
@@ -112,6 +104,22 @@ export interface StateListDefinition {
    * ever move down the list - true of every state, not of a postmortem.
    */
   orderReason?: string | undefined;
+  /*
+   * The end of the list that needs someone first: the top for a severity
+   * and a case priority (the most severe), a state (where an incident
+   * starts, before anyone has acknowledged it) and a postmortem or case
+   * status (not started, new); the bottom for a monitor status (offline).
+   * A list sorted by one of these runs worst first descending, the end
+   * that needs someone on top (ModelTable's ColumnSort), as the
+   * dashboard's list widgets run (Utils/Dashboard/DashboardWidgetSorts).
+   */
+  worstAt: StateListEnd;
+}
+
+// An end of a project's list: the top (1) or the bottom.
+export enum StateListEnd {
+  Top = "Top",
+  Bottom = "Bottom",
 }
 
 const INCIDENT_AND_ALERT_STATE_BUILT_INS: Array<StateListBuiltIn> = [
@@ -128,6 +136,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     builtIns: INCIDENT_AND_ALERT_STATE_BUILT_INS,
     keepsBuiltInOrder: true,
     insertAboveFlag: "isResolvedState",
+    worstAt: StateListEnd.Top,
   },
   [StateListType.AlertState]: {
     type: StateListType.AlertState,
@@ -136,14 +145,12 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     builtIns: INCIDENT_AND_ALERT_STATE_BUILT_INS,
     keepsBuiltInOrder: true,
     insertAboveFlag: "isResolvedState",
+    worstAt: StateListEnd.Top,
   },
   [StateListType.ScheduledMaintenanceState]: {
     type: StateListType.ScheduledMaintenanceState,
     orderColumn: "order",
-    subject: {
-      singular: "scheduled maintenance event",
-      plural: "scheduled maintenance events",
-    },
+    subject: { singular: "maintenance event", plural: "maintenance events" },
     builtIns: [
       { flag: "isScheduledState", role: "scheduled state" },
       { flag: "isOngoingState", role: "ongoing state" },
@@ -152,6 +159,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     ],
     keepsBuiltInOrder: true,
     insertAboveFlag: "isResolvedState",
+    worstAt: StateListEnd.Top,
   },
   [StateListType.MonitorStatus]: {
     type: StateListType.MonitorStatus,
@@ -163,6 +171,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     ],
     keepsBuiltInOrder: false,
     insertAboveFlag: "isOfflineState",
+    worstAt: StateListEnd.Bottom,
   },
   [StateListType.IncidentSeverity]: {
     type: StateListType.IncidentSeverity,
@@ -170,6 +179,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     subject: { singular: "incident", plural: "incidents" },
     builtIns: [],
     keepsBuiltInOrder: false,
+    worstAt: StateListEnd.Top,
   },
   [StateListType.AlertSeverity]: {
     type: StateListType.AlertSeverity,
@@ -177,6 +187,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     subject: { singular: "alert", plural: "alerts" },
     builtIns: [],
     keepsBuiltInOrder: false,
+    worstAt: StateListEnd.Top,
   },
   [StateListType.IncidentPostmortemStatus]: {
     type: StateListType.IncidentPostmortemStatus,
@@ -190,6 +201,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     keepsBuiltInOrder: true,
     insertAboveFlag: "isCompletedStatus",
     orderReason: "A postmortem is started, drafted and then completed",
+    worstAt: StateListEnd.Top,
   },
   [StateListType.SecurityCaseStatus]: {
     type: StateListType.SecurityCaseStatus,
@@ -204,6 +216,7 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     keepsBuiltInOrder: true,
     insertAboveFlag: "isClosedStatus",
     orderReason: "A case is opened, taken on, contained and then closed",
+    worstAt: StateListEnd.Top,
   },
   [StateListType.SecurityCasePriority]: {
     type: StateListType.SecurityCasePriority,
@@ -219,7 +232,28 @@ export const STATE_LISTS: Record<StateListType, StateListDefinition> = {
     keepsBuiltInOrder: true,
     orderReason:
       "Priorities are ranked most urgent first, and detections open their cases at the built-in priority of their severity",
+    worstAt: StateListEnd.Top,
   },
+};
+
+/*
+ * The list a model's records make up, when they are one of these: its
+ * tableName is the list's type (IncidentSeverity, MonitorStatus). Null for
+ * any other model.
+ */
+export const getStateListOfTable: (
+  tableName: string | null | undefined,
+) => StateListDefinition | null = (
+  tableName: string | null | undefined,
+): StateListDefinition | null => {
+  if (
+    !tableName ||
+    !Object.prototype.hasOwnProperty.call(STATE_LISTS, tableName)
+  ) {
+    return null;
+  }
+
+  return STATE_LISTS[tableName as StateListType];
 };
 
 // One row of such a list, as the rules read it.
@@ -532,9 +566,10 @@ const applyChanges: (
 };
 
 /**
- * The list as it will be once row `id` is given `requestedValue`, moved the
- * way the server moves it (Common/Utils/ListOrder): the rows in the way step
- * aside, and a cleared number sends the row to the end.
+ * The list as it will be once row `id` is given `requestedValue`, as the
+ * server writes it (Common/Utils/ListOrder, issue #9609): the row takes the
+ * number - beside any row that holds it already - and no other row moves;
+ * a cleared number sends the row to the end.
  */
 export const getStateListRowsAfterMove: (data: {
   rows: Array<StateListRow>;
@@ -570,30 +605,49 @@ export const getStateListRowsAfterMove: (data: {
     return applyChanges(data.rows, [{ id: data.id, value: appendValue }]);
   }
 
-  const changes: Array<ListOrderChange> = getListOrderCollisionChanges({
-    siblings: data.rows.map(toListOrderItem),
-    itemId: data.id,
-    previousValue: row.order,
-    requestedValue: requested,
-    sortOrder: SortOrder.Ascending,
-  });
-
-  return applyChanges(data.rows, [
-    ...changes,
-    { id: data.id, value: requested },
-  ]);
+  return applyChanges(data.rows, [{ id: data.id, value: requested }]);
 };
 
 /**
- * The list as it will be once `newRow` is created in it: at the number it
- * carries (the rows in the way stepping aside), or at the end without one.
+ * The list as it will be once a move gives the rows in `changedRows` their
+ * new numbers (POST <list>/:id/move, which renumbers the list in its new
+ * order: Common/Utils/ListOrder's getListOrderMoveChanges).
+ */
+export const getStateListRowsAfterRenumbering: (data: {
+  rows: Array<StateListRow>;
+  changedRows: Array<{ id: string; order: number }>;
+}) => Array<StateListRow> = (data: {
+  rows: Array<StateListRow>;
+  changedRows: Array<{ id: string; order: number }>;
+}): Array<StateListRow> => {
+  const byId: Map<string, number> = new Map();
+
+  for (const changed of data.changedRows) {
+    byId.set(changed.id.toLowerCase(), changed.order);
+  }
+
+  return data.rows.map((row: StateListRow): StateListRow => {
+    const order: number | undefined = byId.get(row.id.toLowerCase());
+
+    return order === undefined ? row : { ...row, order: order };
+  });
+};
+
+/**
+ * The list as it will be once `newRow` is created in it: at the end without
+ * a number; at the number it carries, beside any row that holds it, moving
+ * no other row; or - `makesRoom`, for a row whose place the server picked
+ * (getStateListInsertValue) - at that number, the row holding it and the
+ * run of rows behind it stepping down one.
  */
 export const getStateListRowsAfterCreate: (data: {
   rows: Array<StateListRow>;
   newRow: StateListRow;
+  makesRoom?: boolean | undefined;
 }) => Array<StateListRow> = (data: {
   rows: Array<StateListRow>;
   newRow: StateListRow;
+  makesRoom?: boolean | undefined;
 }): Array<StateListRow> => {
   if (data.newRow.order === null) {
     return [
@@ -606,6 +660,10 @@ export const getStateListRowsAfterCreate: (data: {
         }),
       },
     ];
+  }
+
+  if (!data.makesRoom) {
+    return [...data.rows, data.newRow];
   }
 
   const changes: Array<ListOrderChange> = getListOrderCollisionChanges({
@@ -622,8 +680,9 @@ export const getStateListRowsAfterCreate: (data: {
 /**
  * The number a row created without a place is given: the number of the
  * first row carrying the definition's insertAboveFlag, so the new row takes
- * its place and it steps down one. Null means the end of the list - the
- * definition has no such flag, or no row carries it.
+ * its place and it steps down one (the server makes room for a place it
+ * picked: ListOrderMaintainer.placeOnCreate). Null means the end of the
+ * list - the definition has no such flag, or no row carries it.
  */
 export const getStateListInsertValue: (
   definition: StateListDefinition,

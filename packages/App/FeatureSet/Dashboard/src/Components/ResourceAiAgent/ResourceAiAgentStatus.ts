@@ -1,6 +1,7 @@
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
   RESOURCE_AI_ACCESS_INSIGHTS_PATH,
   RESOURCE_AI_ACCESS_LOGS_PATH,
   RESOURCE_AI_ACCESS_RESET_AGENT_PATH,
@@ -42,6 +43,8 @@ import {
   AutomaticRemediationSettings,
   readAutomaticRemediation,
 } from "../AiAccess/AutomaticRemediationLine";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import { CloudWritePathProblem } from "Common/Utils/AiRemediation/Resource/CloudOperationCatalog";
 
 /*
  * What a resource's AI agent page (ResourceAiAgentPage) and its AI Insights
@@ -77,6 +80,9 @@ export const RESOURCE_AI_ACCESS_LOGS_ROUTE: string =
   RESOURCE_AI_ACCESS_LOGS_PATH;
 export const RESOURCE_AI_ACCESS_INSIGHTS_ROUTE: string =
   RESOURCE_AI_ACCESS_INSIGHTS_PATH;
+// A cloud account's: the key its Cloud AI agent's setup command carries.
+export const RESOURCE_AI_ACCESS_AGENT_KEY_ROUTE: string =
+  RESOURCE_AI_ACCESS_AGENT_KEY_PATH;
 
 export function getResourceAiAccessRequestBody(
   descriptor: ResourceAiAgentDescriptor,
@@ -106,7 +112,7 @@ export const RESOURCE_AI_REFUSED_REGISTRATION_WARNING_WINDOW_MS: number =
 export const RESOURCE_AI_AGENT_PAGE_TITLE: string = translationKey("AI agent");
 
 export const RESOURCE_AI_ASK_PROJECT_ADMIN_TEXT: string = translationKey(
-  "Ask a project owner or admin.",
+  "Ask a Project Owner or Project Admin.",
 );
 
 export function getResourceAiAgentPageSubtitle(
@@ -480,7 +486,10 @@ export function getResourceAiAgentStateSentence(
         return reachError
           ? translateTemplate(
               "The {{agent}} is running, but it could not reach this {{noun}} at its last check: {{error}} Check its logs:",
-              { ...getAgentAndNoun(descriptor), error: reachError },
+              {
+                ...getAgentAndNoun(descriptor),
+                error: errorInSentence(reachError),
+              },
             )
           : translateTemplate(
               "The {{agent}} is running, but it could not reach this {{noun}} at its last check. Check its logs:",
@@ -759,6 +768,33 @@ export function getResourceAiRefusedRegistrationWarning(
 export const RESOURCE_AI_CHOICE_GAP_CODES: ReadonlyArray<ResourceAiAccessGapCode> =
   ["remediation_disabled"];
 
+/*
+ * Gaps that are advice: OneUptime AI does all of its job, and running the
+ * agent's setup command again makes it safer. A Cloud AI agent that makes
+ * its changes as the identity it reads with is one (the server says so
+ * only while it is).
+ */
+export const RESOURCE_AI_ADVICE_GAP_CODES: ReadonlyArray<ResourceAiAccessGapCode> =
+  ["cloud_agent_changes_as_itself"];
+
+/*
+ * What "Run the setup command again" does on each cloud, as the step says
+ * it: the changes move to a write role, identity or account of their own.
+ */
+export const CLOUD_AGENT_CHANGES_AS_ITSELF_STEP_TEXTS: Readonly<
+  Partial<Record<AiResourceType, string>>
+> = {
+  [AiResourceType.AwsAccount]: translationKey(
+    "Run the setup command again. It moves the changes to a write role of their own, which the agent assumes for each change with a policy for that change alone.",
+  ),
+  [AiResourceType.AzureSubscription]: translationKey(
+    "Run the setup command again. It moves the changes to a write identity of their own, and the agent's own identity keeps only the reads.",
+  ),
+  [AiResourceType.GoogleCloudProject]: translationKey(
+    "Run the setup command again. It moves the changes to a write service account of their own, and the agent's own service account keeps only the reads.",
+  ),
+};
+
 export function getResourceAiAttentionGaps(
   status: ResourceAiAccessStatus,
 ): Array<ResourceAiAccessGap> {
@@ -792,7 +828,9 @@ export type ResourceAiAgentGapAction =
   | "open_ai_features"
   | "open_llm_providers"
   | "open_ai_credits"
-  | "test_connection";
+  | "test_connection"
+  // A cloud account's setup dialog, with the command to run again.
+  | "show_cloud_agent_setup";
 
 export function getResourceAiAgentGapAction(
   gap: ResourceAiAccessGap,
@@ -817,6 +855,8 @@ export function getResourceAiAgentGapAction(
     case "ai_agent_unreachable_resource":
       // Once the socket, address or credentials are fixed, prove it.
       return status.agent ? "test_connection" : null;
+    case "cloud_agent_changes_as_itself":
+      return "show_cloud_agent_setup";
     default:
       return null;
   }
@@ -852,6 +892,25 @@ export function getResourceAiAttentionTitle(
   const values: TemplateValues = {
     noun: translatableTerm(descriptor.noun, { inSentence: true }),
   };
+
+  /*
+   * Nothing is blocked, and all there is is advice: OneUptime AI does its
+   * job, so the headline says what the advice is about, never that it
+   * can't do all of it.
+   */
+  if (
+    !blocksInvestigation &&
+    !blocksFixes &&
+    gaps.length > 0 &&
+    gaps.every((gap: ResourceAiAccessGap): boolean => {
+      return RESOURCE_AI_ADVICE_GAP_CODES.includes(gap.code);
+    })
+  ) {
+    return translateTemplate(
+      "The {{agent}} makes its changes as the identity it reads with",
+      { agent: translatableTerm(descriptor.agentName) },
+    );
+  }
 
   if (blocksInvestigation && blocksFixes && areFixesOn) {
     return translateTemplate(
@@ -956,7 +1015,7 @@ export function getResourceAiAttentionStepText(
       return translateTemplate("Turn on AI for this project.");
     case "llm_provider_missing":
       return translateTemplate(
-        "Add an AI provider for this project, or use OneUptime AI credits.",
+        "Add an LLM provider for this project, or use OneUptime AI credits.",
       );
     /*
      * Adding credits, whatever Auto Recharge is doing: the server reports
@@ -966,6 +1025,13 @@ export function getResourceAiAttentionStepText(
      */
     case "ai_balance_insufficient":
       return translateTemplate(ADD_AI_CREDITS_STEP);
+    case "cloud_agent_changes_as_itself": {
+      // The command is the page's own (its Show how opens it).
+      const text: string | undefined =
+        CLOUD_AGENT_CHANGES_AS_ITSELF_STEP_TEXTS[descriptor.resourceType];
+
+      return text ? translateTemplate(text) : gap.nextStep || gap.title;
+    }
     default:
       return gap.nextStep || gap.title;
   }
@@ -1057,6 +1123,12 @@ export function getResourceAiAgentPageHint(
 export interface ResourceAccessTestResult {
   ok: boolean;
   message: string;
+  /*
+   * A cloud account's agent that reads but whose every change would fail
+   * as it is set up (CloudWritePathProblem): the page says so in amber,
+   * instead of that the connection works. Null when nothing says so.
+   */
+  writePathProblem: CloudWritePathProblem | null;
   results: Array<{
     command: string;
     succeeded: boolean;
@@ -1065,6 +1137,42 @@ export interface ResourceAccessTestResult {
     errorMessage: string | null;
   }>;
 }
+
+// The write-path problems this page knows: any other is read as none.
+const CLOUD_WRITE_PATH_PROBLEMS_READ: ReadonlyArray<CloudWritePathProblem> = [
+  "cannot-sign-in",
+  "unreadable-setting",
+  "another-account",
+];
+
+/*
+ * Test connection's verdict: whether the connection works, works for reads
+ * while every change would fail (a cloud account's write role, identity or
+ * account it cannot use: amber, with what to fix), or does not work yet.
+ */
+export type ResourceAccessTestVerdict =
+  | "works"
+  | "changes-will-fail"
+  | "not-working";
+
+export function getResourceAccessTestVerdict(
+  result: ResourceAccessTestResult,
+): ResourceAccessTestVerdict {
+  if (!result.ok) {
+    return "not-working";
+  }
+
+  return result.writePathProblem ? "changes-will-fail" : "works";
+}
+
+// Each verdict's headline, which the Alert drawing it translates.
+export const RESOURCE_ACCESS_TEST_VERDICT_TITLES: Readonly<
+  Record<ResourceAccessTestVerdict, string>
+> = {
+  works: translationKey("The connection works"),
+  "changes-will-fail": translationKey("Reads work, but changes will fail"),
+  "not-working": translationKey("The connection is not working yet"),
+};
 
 /*
  * The test's answer, read defensively: a missing message is empty, a
@@ -1082,6 +1190,11 @@ export function parseResourceAccessTestResult(
   return {
     ok: data["ok"] === true,
     message: typeof data["message"] === "string" ? data["message"] : "",
+    writePathProblem: (
+      CLOUD_WRITE_PATH_PROBLEMS_READ as ReadonlyArray<unknown>
+    ).includes(data["writePathProblem"])
+      ? (data["writePathProblem"] as CloudWritePathProblem)
+      : null,
     results: rows.map(
       (row: unknown): ResourceAccessTestResult["results"][number] => {
         const item: Record<string, unknown> = isObject(row) ? row : {};

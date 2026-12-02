@@ -1,6 +1,6 @@
 # 表單概覽
 
-表單是一個頁面，任何擁有其連結的人都可以填寫，不需要 OneUptime 帳號。每次提交都會在您的專案中建立一項內容：問題回報會建立一個 **事件**，變更和維護要求會建立一個 **排定維護事件**。您可以在拖放式建構器中設計表單的問題，決定答案如何變成紀錄，並將連結分享給應該使用它的人。
+表單是一個頁面，任何擁有其連結的人都可以填寫，不需要 OneUptime 帳號。每次提交都會在您的專案中建立一項內容：問題回報會建立一個 **事件**，警告和需要檢查的事項會建立一個 **警示**，變更和維護要求會建立一個 **維護事件**。您可以在拖放式建構器中設計表單的問題，決定答案如何變成紀錄，並將連結分享給應該使用它的人。
 
 當發現問題或需要變更的人，並不是負責處理事件和維護的人時，就可以使用表單：例如支援人員、其他部門的同事、門市經理或客戶的維運團隊。他們開啟連結、回答您的問題，然後按下 **提交**。您的團隊會收到一個一般的事件或維護事件，答案填在其欄位中，並附有一則記錄提交者身分的私人備註。
 
@@ -8,21 +8,25 @@
 - [建立您的第一個表單](#建立您的第一個表單): 從空白表單到可以分享的連結。
 - [建構表單](/docs/forms/building): 問題、答案類型、隱藏的問題、範本和品牌。
 - [提交會建立什麼](/docs/forms/on-submit): 答案和設定如何變成事件或維護事件。
+- [追蹤提交](/docs/forms/follow-ups): 提交者可追蹤自己的請求、寫信給您的團隊並新增其他人。
 - [分享與安全](/docs/forms/sharing-and-security): 連結、IP 允許清單、速率限制和疑難排解。
 :::
 
 ## 表單的運作方式
 
-```mermaid title="從填好的表單到事件或維護事件"
+```mermaid title="從填好的表單到事件、警示或維護事件"
 flowchart TB
     submitter["擁有連結的人<br/>（不需要帳號）"] --> page["表單的頁面"]
     page -->|提交| checks["保護措施和答案檢查"]
     checks --> submission["與表單一起<br/>保存的提交"]
     submission --> target{"每次提交建立"}
-    target -->|事件| incident["事件<br/>（在狀態頁面上隱藏）"]
-    target -->|排定維護| event["維護事件<br/>（除非另行設定，否則隱藏）"]
+    target -->|事件| incident["事件<br/>（在狀態頁面<br/>上隱藏）"]
+    target -->|警示| alert["警示<br/>（由其擁有者查看）"]
+    target -->|排定維護| event["維護事件<br/>（除非另行設定，<br/>否則隱藏）"]
     incident --> response["待命策略和<br/>規則開始執行"]
+    alert --> response
     incident --> note["私人備註：提交者<br/>和其他答案"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ flowchart TB
 | 每次提交建立 | 用途 | 會發生什麼 |
 | --- | --- | --- |
 | **事件** | 問題回報 | 會立即宣告一個事件，因此您的待命策略和規則會執行，待命人員會收到通知。在回應者發布之前，它不會出現在狀態頁面上。 |
+| **警示** | 警告和需要檢查的事項 | 會建立一個警示，因此不必宣告事件，其擁有者就會收到通知，其待命策略和規則也會執行。以較後的狀態（例如 **已確認**）開始的警示不會呼叫任何人。 |
 | **排定維護** | 變更和維護要求 | 會在提交者要求的時段內排定一個維護事件。除非表單另有設定，它不會出現在狀態頁面上，也不會通知任何訂閱者。 |
 
-表單目前支援這兩種，未來還會支援更多類型的紀錄。
+設定表單還需要建立每次提交所建立記錄的權限：請參閱 [權限](#權限)。
 
 ## 開始之前
 
 - **包含表單的方案。** 在 OneUptime Cloud 上，表單需要 **Growth** 或更高的方案。請參閱 [方案](#方案)。
-- **建立表單的權限。** **Create Form** 屬於專案擁有者和管理員，以及您授予該權限的角色。請參閱 [權限](#權限)。
+- **建立表單的權限。** **Create Form** 屬於專案擁有者和專案管理員，以及您授予該權限的角色。請參閱 [權限](#權限)。
 - **事件表單需要嚴重程度。** 每個事件都需要一個嚴重程度：來自某個問題、表單的設定或其事件範本。沒有嚴重程度時，每次提交都會被拒絕。請參閱 [提交會建立什麼](/docs/forms/on-submit#提交如何成為事件)。
+- **警示表單需要嚴重程度。** 每個警示也都需要一個嚴重程度：來自某個問題或表單的設定。請參閱 [提交如何成為警示](/docs/forms/on-submit#提交如何成為警示)。
 
 ## 建立您的第一個表單
 
@@ -93,10 +99,13 @@ flowchart TB
 | **建構** | 表單的名稱和描述、摺疊的 **品牌**（標誌和網站圖示），以及建構器：問題、問題面板和 **預覽**。 |
 | **範本** | 大家可以用來開始填寫表單的具名答案組、每個範本如何提問、表單開啟時使用的範本，以及每個範本自己的連結。 |
 | **提交時** | 每次提交建立什麼，以及其每個欄位如何填寫。**編輯設定** 用於變更預設值和一律套用的內容。 |
-| **分享** | **接受提交**、**分享連結**、提交後顯示的訊息，以及 **更多設定** 中的 **IP 允許清單**。 |
-| **自訂網域** | 表單自己的網域，例如 `report.acme.com`，以及它們的 DNS 記錄和憑證。請參閱 [自訂網域](/docs/forms/sharing-and-security#自訂網域)。 |
 | **提交紀錄** | 透過該表單進行的每一次提交，最新的在前，並顯示答案和所建立的內容。 |
+| **分享** | **接受提交**、**分享連結**、**誰可以開啟此表單**、提交後顯示的訊息，以及 **更多設定** 中的 **IP 允許清單**。 |
+| **自訂網域** | 表單自己的網域，例如 `report.acme.com`，以及它們的 DNS 記錄和憑證。請參閱 [自訂網域](/docs/forms/sharing-and-security#自訂網域)。 |
+| **私人使用者** | 當只有登入的人才能開啟表單時，可以登入以開啟表單的人。請參閱 [僅限登入的人](/docs/forms/sharing-and-security#僅限登入的人)。 |
+| **單一登入** | 為使用者登入表單的 SAML 和 OpenID Connect 身分提供者，以及 **登入時要求使用 SSO** 。 |
 | **複製表單** | 位於 **進階** 下：表單的副本，會自動命名，帶有原表單的問題、範本、提交時設定、品牌、感謝訊息和 IP 允許清單，以及它自己的連結。副本建立時為關閉狀態，並在其建構器中開啟。 |
+| **稽核日誌** | 位於 **進階** 下：對表單、其自訂網域和提交紀錄所做的每一項變更，以及由誰在何時變更。 |
 | **刪除表單** | 位於 **進階** 下，用於刪除表單。其提交紀錄會一併刪除，但它建立的事件和維護事件不會被刪除。 |
 
 與其他所有資源一樣，表單選單的 **開發者** 區段包含其 Terraform、API 和 AI 助理頁面。
@@ -113,7 +122,7 @@ flowchart TB
 | 能看到什麼 | 您的監測器、策略、擁有者和每個欄位 | 表單的名稱、描述和問題，以及您選擇提供的選項 |
 | 狀態頁面 | 由範本和宣告表單決定 | 在回應者發布事件之前保持隱藏 |
 
-它們可以搭配使用。在事件表單的 **提交時** 頁面上為其指定一個 **事件 範本**，它宣告的每個事件都會以該範本宣告：用範本準備您的團隊在事件上需要的內容，用表單詢問您想問提交者的問題。
+它們可以搭配使用。在事件表單的 **提交時** 頁面上為其指定一個 **事件範本**，它宣告的每個事件都會以該範本宣告：用範本準備您的團隊在事件上需要的內容，用表單詢問您想問提交者的問題。
 
 ## 提交紀錄
 
@@ -126,22 +135,24 @@ flowchart TB
 
 ## 權限
 
-表單讓團隊以外的人可以在您的專案中建立事件和維護事件，因此表單由專案擁有者和管理員，以及您授予 **Form** 權限的角色來管理。這些權限位於 [權限參考](/docs/permissions/reference) 的 **Form** 群組中：
+表單讓團隊以外的人可以在您的專案中建立事件和維護事件，因此表單由專案擁有者和專案管理員，以及您授予 **Form** 權限的角色來管理。這些權限位於 [權限參考](/docs/permissions/reference) 的 **Form** 群組中：
 
 | 權限 | 允許的操作 | 預設擁有者 |
 | --- | --- | --- |
-| **Create Form** | 建立表單以及複製表單。 | Project Owner, Project Admin |
-| **Edit Form** | 變更表單：其問題、品牌、範本、提交時設定、**接受提交**、連結和 **IP 允許清單**。 | Project Owner, Project Admin |
-| **Delete Form** | 刪除表單，其提交紀錄也會隨之刪除。 | Project Owner, Project Admin |
-| **Read Form** | 檢視表單及其問題、設定和連結。 | 以上角色，以及 Project Member、Viewer，和事件與排定維護相關的角色 |
-| **Read Form Submission** | 檢視提交及其答案。 | Project Owner, Project Admin |
-| **Delete Form Submission** | 刪除提交。 | Project Owner, Project Admin |
-| **Create Form Domain** | 為表單新增 [自訂網域](/docs/forms/sharing-and-security#自訂網域)。 | Project Owner, Project Admin 和 **Edit Form** |
-| **Edit Form Domain** | 檢查表單的自訂網域，以及訂購、重新核發或更換它們的憑證。 | Project Owner, Project Admin 和 **Edit Form** |
-| **Delete Form Domain** | 移除表單的自訂網域。 | Project Owner, Project Admin 和 **Edit Form** |
+| **Create Form** | 建立表單以及複製表單。 | 專案擁有者、專案管理員 |
+| **Edit Form** | 變更表單：其問題、品牌、範本、提交時設定、**接受提交**、連結和 **IP 允許清單**。 | 專案擁有者、專案管理員 |
+| **Delete Form** | 刪除表單，其提交紀錄也會隨之刪除。 | 專案擁有者、專案管理員 |
+| **Read Form** | 檢視表單及其問題、設定和連結。 | 以上角色，以及專案成員、檢視者，和事件與排定維護相關的角色 |
+| **Read Form Submission** | 檢視提交及其答案。 | 專案擁有者、專案管理員 |
+| **Delete Form Submission** | 刪除提交。 | 專案擁有者、專案管理員 |
+| **Create Form Domain** | 為表單新增 [自訂網域](/docs/forms/sharing-and-security#自訂網域)。 | 專案擁有者、專案管理員和 **Edit Form** |
+| **Edit Form Domain** | 檢查表單的自訂網域，以及訂購、重新核發或更換它們的憑證。 | 專案擁有者、專案管理員和 **Edit Form** |
+| **Delete Form Domain** | 移除表單的自訂網域。 | 專案擁有者、專案管理員和 **Edit Form** |
 | **Read Form Domain** | 檢視表單的自訂網域、它們的 DNS 記錄，以及每個網域在通往 HTTPS 的路上走到了哪一步。 | 擁有 **Read Form** 的任何人 |
 
-提交中包含陌生人輸入的內容（姓名、電子郵件地址，以及可能永遠不會進入紀錄的答案），因此除非您授予 **Read Form Submission**，否則只有專案擁有者和管理員能看到它們。任何能讀取表單的人都能看到並分享其連結。提交表單不需要任何權限。關於角色和細部權限如何組合，請參閱 [使用者、團隊與權限](/docs/permissions/index)。
+**設定表單需要建立其所建立記錄的權限。** 任何擁有表單連結的人都可以在您的專案中建立記錄、通知其擁有者並呼叫待命人員，因此建立表單、變更表單建立的記錄類型，以及變更表單的問題、範本或 **提交時** 設定，都需要具備建立該類型記錄的權限：專案擁有者、專案管理員或專案成員，以及針對事件的事件管理員、事件成員或 **Create Incident**，針對警示的警示管理員、警示成員或 **Create Alert**，針對維護事件的排定維護管理員、排定維護成員或 **Create Scheduled Maintenance**。表單的名稱、連結、**接受提交**、品牌和 **IP 允許清單** 只需要 **Form** 權限。沒有建立某個目標的權限時，建立表單時不會提供該選項（若對所有目標都沒有建立權限，**建立表單** 按鈕將被鎖定），在表單的 **提交時** 頁面上該選項也會被鎖定並在提示中說明所需權限；仍然嘗試的請求會被以 "Only people who may create incidents can set up a form that creates them."、"Only people who may create alerts can set up a form that creates them." 或 "Only people who may create maintenance events can set up a form that creates them." 拒絕。
+
+提交中包含陌生人輸入的內容（姓名、電子郵件地址，以及可能永遠不會進入紀錄的答案），因此除非您授予 **Read Form Submission**，否則只有專案擁有者和專案管理員能看到它們。任何能讀取表單的人都能看到並分享其連結。提交表單不需要任何權限。關於角色和細部權限如何組合，請參閱 [使用者、團隊與權限](/docs/permissions/index)。
 
 ## 方案
 
@@ -153,7 +164,7 @@ flowchart TB
 
 ### 問題和設定
 
-表單的問題在其 `fields` 欄中，這是一個依表單提問順序排列的 JSON 清單；其提交時設定在 `targetSettings` 中：
+表單的 `targetType` 是每次提交建立的內容：`Incident`、`Alert` 或 `ScheduledMaintenance`。表單的問題在其 `fields` 欄中，這是一個依表單提問順序排列的 JSON 清單；其提交時設定在 `targetSettings` 中——對於警示表單，為 `defaultTitle`、`alertSeverityId`、`alertStateId`、`monitorId`、`labelIds`、`onCallDutyPolicyIds`、`ownerUserIds` 和 `ownerTeamIds`：
 
 ```json
 {
@@ -196,8 +207,8 @@ flowchart TB
 | `source` | 詢問的內容 |
 | --- | --- |
 | `Question` | 表單自己的問題，依 `type` 作答：`Text`、`LongText`、`Markdown`、`Number`、`Dropdown`、`MultiSelectDropdown`、`Boolean`、`Date`、`DateTime`、`File` 或 `MultipleFiles`。下拉式選單會列出其 `dropdownOptions`，每行一個。 |
-| `TargetField` | 表單所建立內容的一個欄位，由 `targetField` 指定：事件為 `title`、`description`、`incidentSeverityId`、`monitors`、`labels` 和 `impactStartedAt`；維護事件為 `title`、`description`、`startsAt`、`endsAt`、`monitors`、`statusPages` 和 `labels`。透過選擇作答的欄位會在 `allowedOptionIds` 中列出其提供的紀錄。 |
-| `TargetCustomField` | 事件或維護事件的某個自訂欄位，由 `customFieldId` 指定。 |
+| `TargetField` | 表單所建立內容的一個欄位，由 `targetField` 指定：事件為 `title`、`description`、`incidentSeverityId`、`monitors`、`labels` 和 `impactStartedAt`；警示為 `title`、`description`、`alertSeverityId`、`monitor`、`labels` 和 `impactStartedAt`；維護事件為 `title`、`description`、`startsAt`、`endsAt`、`monitors`、`statusPages` 和 `labels`。透過選擇作答的欄位會在 `allowedOptionIds` 中列出其提供的紀錄。 |
+| `TargetCustomField` | 事件、警示或維護事件的某個自訂欄位，由 `customFieldId` 指定。 |
 | `Submitter` | 提交者的 `Name` 或 `Email`，由 `submitterField` 指定。 |
 
 `isHidden` 設為 `true` 的問題不會顯示在公開頁面上，永遠不是必填，只能由提交所指定的範本來回答，除非該範本會提出這個問題。`isRequired` 和 `isHidden` 是表單的預設值；每個範本都可以用自己的方式提出問題。
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
 
 ### 工作流程
 
-表單擁有自動產生的工作流程元件，例如 **On Create Form**、**On Update Form** 等。若要對表單建立的內容執行動作，請使用 **On Create Incident** 或 **On Create Scheduled Maintenance Event**。
+表單擁有自動產生的工作流程元件，例如 **建立表單時**、**更新表單時** 等。若要對表單建立的內容執行動作，請使用 **建立事件時**、**建立警示時** 或 **建立維護事件時**。
 
 ### 公開頁面自己的端點
 
 公開頁面會與兩個不需要 API 金鑰的路由通訊：`GET /api/form/public/<shareKey>` 會傳回表單的名稱、描述和問題，如果有的話，還會傳回其標誌、標誌的替代文字和網站圖示（圖片為 base64），以及其範本和這些範本對頁面所問問題的答案；`POST /api/form/public/<shareKey>/submit` 用於提交表單，並在 `templateId` 中指明提交者所使用的範本。它們是頁面自己的端點，而不是供您在其上建構的 API：每次呼叫都要經過表單的保護措施（請參閱 [分享與安全](/docs/forms/sharing-and-security)），且會隨頁面一起變更。若要從您自己的程式碼建立事件，請使用 API 金鑰呼叫 `POST /api/incident`，請參閱 [宣告事件](/docs/incidents/declaring-incidents)。 在表單的 [自訂網域](/docs/forms/sharing-and-security#自訂網域) 上，頁面改為使用該網域上的 `GET /api/form/custom-domain` 和 `POST /api/form/custom-domain/submit`，它們不含任何金鑰：由網域指明表單。
+
+在只有登入的人才能開啟的表單上，這些路由會向任何未以其私人使用者身分登入的人回傳 `401`。頁面會先讀取 `GET /api/form/public/<shareKey>/sign-in-state` (在自訂網域上是 `GET /api/form/custom-domain/sign-in-state`)，它只說明表單是否要求訪客登入，以及在要求時表單的 ID、名稱和誰已登入。
 
 ## 您的事件表單去了哪裡
 
@@ -278,6 +291,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
 :::cards
 - [建構表單](/docs/forms/building): 問題、答案類型、連結的欄位、自訂欄位和預覽。
 - [提交會建立什麼](/docs/forms/on-submit): 答案和提交時設定如何變成事件或維護事件。
+- [追蹤提交](/docs/forms/follow-ups): 提交者可追蹤自己的請求、寫信給您的團隊並新增其他人。
 - [分享與安全](/docs/forms/sharing-and-security): 連結、IP 允許清單、速率限制、驗證碼和疑難排解。
 - [宣告事件](/docs/incidents/declaring-incidents): 宣告事件的其他方式。
 :::

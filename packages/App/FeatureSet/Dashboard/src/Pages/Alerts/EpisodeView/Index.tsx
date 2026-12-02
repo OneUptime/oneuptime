@@ -14,6 +14,10 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import Pill from "Common/UI/Components/Pill/Pill";
+import {
+  isRecordNameAsWritten,
+  recordNameInSentence,
+} from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import BaseAPI from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -28,6 +32,7 @@ import React, {
   MutableRefObject,
   ReactElement,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -35,9 +40,12 @@ import ChangeEpisodeState from "../../../Components/AlertEpisode/ChangeState";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertEpisodeMember from "Common/Models/DatabaseModels/AlertEpisodeMember";
 import TelemetrySnapshotPanel from "../../../Components/Telemetry/TelemetrySnapshotPanel";
+import { EventMetricSubject } from "../../../Utils/EventMetricInvestigation";
+import { EventStateTimelineDate } from "../../../Utils/EventDuration";
 import {
   DerivedTelemetrySnapshot,
   EMPTY_TELEMETRY_SNAPSHOT,
+  TelemetrySnapshotSource,
   deriveTelemetrySnapshot,
 } from "../../../Utils/TelemetrySnapshot";
 import { JSONObject } from "Common/Types/JSON";
@@ -62,9 +70,9 @@ import {
   getAlertEpisodeMemberRow,
 } from "../../../Components/EpisodeView/EpisodeMembers";
 import {
-  FetchedEpisodeMembers,
-  fetchEpisodeMembers,
-} from "../../../Components/EpisodeView/FetchEpisodeMembers";
+  ALERT_EPISODE_FIRST_MEMBER,
+  fetchFirstEpisodeMember,
+} from "../../../Components/EpisodeView/EpisodeFirstMember";
 import {
   EpisodeTiming,
   getEpisodeTiming,
@@ -72,10 +80,8 @@ import {
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import {
-  translatableTerm,
-  Translator,
-} from "Common/UI/Utils/TranslateTemplate";
+import { getUnsetText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
@@ -88,6 +94,8 @@ import {
   WorkspaceChannelLink,
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 const AlertEpisodeView: FunctionComponent<
   PageComponentProps
@@ -129,8 +137,29 @@ const AlertEpisodeView: FunctionComponent<
    * card: an alert that joined this episode and then a later one is still
    * this one's.
    */
-  const [telemetrySnapshot, setTelemetrySnapshot] =
-    useState<DerivedTelemetrySnapshot>(EMPTY_TELEMETRY_SNAPSHOT);
+  const [snapshotSource, setSnapshotSource] =
+    useState<TelemetrySnapshotSource | null>(null);
+
+  /*
+   * Worked out as the page is drawn, so the line saying which series the
+   * charts were narrowed to is in the reader's words, and follows the
+   * language when it changes after the episode was read: "(nicht gesetzt)"
+   * for a group whose attribute held nothing, on a German page (#8269).
+   */
+  const unsetLabel: string = getUnsetText(translator);
+  const telemetrySnapshot: DerivedTelemetrySnapshot = useMemo(() => {
+    return snapshotSource
+      ? deriveTelemetrySnapshot({
+          ...snapshotSource,
+          unsetLabel: unsetLabel,
+        })
+      : EMPTY_TELEMETRY_SNAPSHOT;
+  }, [snapshotSource, unsetLabel]);
+
+  // The member whose telemetry the snapshot shows: its monitor's rule is drawn.
+  const [snapshotMemberId, setSnapshotMemberId] = useState<string | undefined>(
+    undefined,
+  );
 
   const requestIdRef: MutableRefObject<number> = useRef<number>(0);
   const hasLoadedRef: MutableRefObject<boolean> = useRef<boolean>(false);
@@ -163,8 +192,8 @@ const AlertEpisodeView: FunctionComponent<
     requestIdRef.current = requestId;
 
     try {
-      const [firstMembers, episodeTimelines, stateList, loaded]: [
-        FetchedEpisodeMembers<Alert> | null,
+      const [firstMember, episodeTimelines, stateList, loaded]: [
+        Alert | null,
         ListResult<AlertEpisodeStateTimeline>,
         ListResult<AlertState>,
         AlertEpisode | null,
@@ -173,20 +202,17 @@ const AlertEpisodeView: FunctionComponent<
          * The one read here the page can do without: it takes the episode's
          * membership as well as its alerts, and a reader who may not read
          * the membership (a custom role) still gets the overview, without
-         * the panel.
+         * the panel. Its first member is the one the episode's Root Cause
+         * page charts the metrics of, picked by the same rule.
          */
-        fetchEpisodeMembers<Alert, AlertEpisodeMember>({
+        fetchFirstEpisodeMember<Alert, AlertEpisodeMember>({
           episodeId: modelId,
-          membership: ALERT_EPISODE_MEMBERSHIP,
-          modelType: Alert,
+          kind: ALERT_EPISODE_FIRST_MEMBER,
           select: {
             _id: true,
             telemetryQuery: true,
             seriesLabels: true,
           },
-          sortField: "createdAt",
-          sortOrder: SortOrder.Ascending,
-          limit: 1,
         }).catch((): null => {
           return null;
         }),
@@ -245,14 +271,11 @@ const AlertEpisodeView: FunctionComponent<
         return;
       }
 
-      const firstMember: Alert | undefined = firstMembers?.members[0];
-
-      setTelemetrySnapshot(
-        deriveTelemetrySnapshot({
-          storedTelemetryQuery: firstMember?.telemetryQuery,
-          seriesLabels: firstMember?.seriesLabels as JSONObject | undefined,
-        }),
-      );
+      setSnapshotSource({
+        storedTelemetryQuery: firstMember?.telemetryQuery,
+        seriesLabels: firstMember?.seriesLabels as JSONObject | undefined,
+      });
+      setSnapshotMemberId(firstMember?.id?.toString() || undefined);
 
       setEpisode(loaded);
       setAlertStates(stateList.data as AlertState[]);
@@ -361,6 +384,16 @@ const AlertEpisodeView: FunctionComponent<
     );
   }
 
+  const episodeTimelineDates: Array<EventStateTimelineDate> =
+    episodeStateTimeline.map(
+      (timeline: AlertEpisodeStateTimeline): EventStateTimelineDate => {
+        return {
+          stateId: timeline.alertStateId?.toString(),
+          startsAt: timeline.startsAt,
+        };
+      },
+    );
+
   const timing: EpisodeTiming = getEpisodeTiming({
     // Alert episodes have no declaredAt: they start when they are created.
     startedAt: episode?.createdAt || undefined,
@@ -375,14 +408,7 @@ const AlertEpisodeView: FunctionComponent<
         isResolvedState: state.isResolvedState,
       };
     }),
-    timelines: episodeStateTimeline.map(
-      (timeline: AlertEpisodeStateTimeline) => {
-        return {
-          stateId: timeline.alertStateId?.toString(),
-          startsAt: timeline.startsAt,
-        };
-      },
-    ),
+    timelines: episodeTimelineDates,
   });
 
   const alertCount: number | undefined =
@@ -452,10 +478,10 @@ const AlertEpisodeView: FunctionComponent<
           className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-inset ring-red-100"
         >
           <span className="min-w-0 break-words">
-            {translator.translateTemplate(
-              "Couldn't refresh episode timings: {{error}}",
-              { error: refreshError },
-            )}
+            <ErrorSentence
+              template="Couldn't refresh episode timings: {{error}}"
+              error={refreshError}
+            />
           </span>
           <button
             type="button"
@@ -480,9 +506,7 @@ const AlertEpisodeView: FunctionComponent<
           value={
             timing.durationStartsAt ? (
               <EventStartTileValue startedAt={timing.durationStartsAt} />
-            ) : (
-              "-"
-            )
+            ) : undefined
           }
           description={getEventStartedByText(
             {
@@ -499,7 +523,10 @@ const AlertEpisodeView: FunctionComponent<
         <EventStatTile
           variant="segment"
           label={translator.translateTemplate("{{stateName}} in", {
-            stateName: translatableTerm(timing.acknowledgedStateName),
+            stateName: recordNameInSentence(
+              StateListType.AlertState,
+              timing.acknowledgedStateName,
+            ),
           })}
           icon={IconProp.Check}
           value={timing.timeToAcknowledge}
@@ -507,7 +534,10 @@ const AlertEpisodeView: FunctionComponent<
         <EventStatTile
           variant="segment"
           label={translator.translateTemplate("{{stateName}} in", {
-            stateName: translatableTerm(timing.resolvedStateName),
+            stateName: recordNameInSentence(
+              StateListType.AlertState,
+              timing.resolvedStateName,
+            ),
           })}
           icon={IconProp.CheckCircle}
           value={timing.timeToResolve}
@@ -516,7 +546,7 @@ const AlertEpisodeView: FunctionComponent<
           variant="segment"
           label="Alerts"
           icon={IconProp.Alert}
-          value={alertCount === undefined ? "-" : alertCount.toString()}
+          value={alertCount === undefined ? undefined : alertCount.toString()}
         />
       </EventStatBar>
 
@@ -550,6 +580,10 @@ const AlertEpisodeView: FunctionComponent<
             title="Alerts in this episode"
             singularNoun="alert"
             pluralNoun="alerts"
+            countTemplate={{
+              one: "{{count}} alert",
+              other: "{{count}} alerts",
+            }}
             viewAllRoute={RouteUtil.populateRouteParams(
               RouteMap[PageMap.ALERT_EPISODE_VIEW_ALERTS] as Route,
               { modelId: modelId },
@@ -569,7 +603,19 @@ const AlertEpisodeView: FunctionComponent<
                 telemetryQuery={telemetrySnapshot.telemetryQuery}
                 snapshotWindow={telemetrySnapshot.snapshotWindow}
                 seriesSummary={telemetrySnapshot.seriesSummary}
+                seriesLabels={telemetrySnapshot.seriesLabels}
                 eventNoun="alert"
+                metricRuleEventId={snapshotMemberId}
+                /*
+                 * Anchored on the episode: a metric snapshot's investigation,
+                 * and the time ranges of a logs, traces or exceptions one.
+                 */
+                subject={EventMetricSubject.AlertEpisode}
+                startedAt={timing.durationStartsAt}
+                endedAt={timing.durationEndsAt}
+                stateTimeline={episodeTimelineDates}
+                states={alertStates}
+                stateList={StateListType.AlertState}
               />
             </div>
           )}
@@ -577,6 +623,8 @@ const AlertEpisodeView: FunctionComponent<
           <AlertEpisodeFeedElement
             alertEpisodeId={modelId}
             refreshToken={contentRefreshToken}
+            // Execute On-Call Policy follows where the episode stands.
+            standing={timing.standing}
           />
         </div>
 
@@ -665,7 +713,7 @@ const AlertEpisodeView: FunctionComponent<
                   fieldType: FieldType.Element,
                   getElement: (item: AlertEpisode): ReactElement => {
                     if (!item.episodeNumber) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
@@ -687,13 +735,17 @@ const AlertEpisodeView: FunctionComponent<
                   fieldType: FieldType.Entity,
                   getElement: (item: AlertEpisode): ReactElement => {
                     if (!item["currentAlertState"]) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
                       <Pill
                         color={item.currentAlertState.color || Black}
                         text={item.currentAlertState.name || "Unknown"}
+                        isUserContent={isRecordNameAsWritten(
+                          StateListType.AlertState,
+                          item.currentAlertState.name,
+                        )}
                       />
                     );
                   },
@@ -709,13 +761,17 @@ const AlertEpisodeView: FunctionComponent<
                   fieldType: FieldType.Entity,
                   getElement: (item: AlertEpisode): ReactElement => {
                     if (!item["alertSeverity"]) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
                       <Pill
                         color={item.alertSeverity.color || Black}
                         text={item.alertSeverity.name || "Unknown"}
+                        isUserContent={isRecordNameAsWritten(
+                          StateListType.AlertSeverity,
+                          item.alertSeverity.name,
+                        )}
                       />
                     );
                   },
@@ -753,7 +809,7 @@ const AlertEpisodeView: FunctionComponent<
                       _id: true,
                     },
                   },
-                  title: "On-Call Duty Policies",
+                  title: "On-Call Policies",
                   fieldType: FieldType.Element,
                   getElement: (item: AlertEpisode): ReactElement => {
                     return (

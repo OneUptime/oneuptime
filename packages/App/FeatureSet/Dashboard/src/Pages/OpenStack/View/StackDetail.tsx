@@ -32,7 +32,8 @@ import { ResourceAttentionItem } from "../../../Components/ResourcePart/Resource
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
 } from "../../../Components/ResourcePart/ResourcePartDetailsCard";
-import { getOpenStackAttentionItems } from "../Utils/OpenStackHealth";
+import { getOpenStackPartAttention } from "../Utils/OpenStackPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import {
   fetchOpenStackBlastRadius,
   fetchOpenStackNames,
@@ -64,10 +65,16 @@ const NO_PROJECT_DESCRIPTION: string = translationKey(
   "Heat only says whose a stack is to an admin. This credential sees its own project's stacks with no project on them.",
 );
 
-const StackOverview: FunctionComponent<{
+interface StackOverviewProps {
   part: OpenStackPart;
   row: OpenStackResource;
-}> = (props: { part: OpenStackPart; row: OpenStackResource }): ReactElement => {
+  // What needs attention on it, read once for its card and its hero.
+  attention: ResourcePartAttention;
+}
+
+const StackOverview: FunctionComponent<StackOverviewProps> = (
+  props: StackOverviewProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const listClassName: string = useCardRuledListClassName();
   const { part, row } = props;
@@ -128,11 +135,7 @@ const StackOverview: FunctionComponent<{
     return { instances, volumes };
   }, [listedInstances.join(","), listedVolumes.join(","), part.refreshToken]);
 
-  const attention: Array<ResourceAttentionItem> = getOpenStackAttentionItems({
-    rows: [row],
-    now,
-    routeFor: part.routes.routeFor,
-  });
+  const attention: Array<ResourceAttentionItem> = props.attention.items;
 
   const explanation: string | null = getOpenStackPartExplanation(row, now);
   const reason: string = getOpenStackFactText(row, "statusReason");
@@ -202,7 +205,7 @@ const StackOverview: FunctionComponent<{
       : {
           key: "project",
           label: "Project",
-          value: "—",
+          value: undefined,
           description: NO_PROJECT_DESCRIPTION,
         },
   );
@@ -255,11 +258,8 @@ const StackOverview: FunctionComponent<{
       <NeedsAttentionCard
         testId="openstack-stack-attention"
         items={attention}
-        current={{
-          key: `${OpenStackResourceKind.Stack}/${part.externalId}`,
-          label: translationKey("This stack"),
-        }}
-        description="What about this stack is broken or needs a look."
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -270,7 +270,7 @@ const StackOverview: FunctionComponent<{
           title="In state for"
           icon={IconProp.Clock}
           iconColor="slate"
-          value={getOpenStackTimeInState(row, now) || "—"}
+          value={getOpenStackTimeInState(row, now)}
           description="How long since OneUptime saw this stack's status change. One already in this state when OneUptime first saw it counts from then."
         />
       </div>
@@ -340,20 +340,28 @@ const StackOverview: FunctionComponent<{
                     name: owned.data?.volumes[id],
                   });
                 })}
-              </ul>
-            )}
-            {notListed > 0 ? (
-              <p
-                className="px-5 py-3 text-xs text-gray-500 md:px-6"
-                data-testid="openstack-stack-owns-more"
-              >
-                {translator.translatePlural(
-                  { one: "and {{count}} more", other: "and {{count}} more" },
-                  notListed,
+                {/*
+                 * The list's last row: the list runs to the card's edges
+                 * and its bottom, so a line drawn under it would sit in
+                 * the card's padding, over the last row.
+                 */}
+                {notListed > 0 ? (
+                  <li
+                    className="px-5 py-3 text-xs text-gray-500 md:px-6"
+                    data-testid="openstack-stack-owns-more"
+                  >
+                    {translator.translatePlural(
+                      {
+                        one: "and {{count}} more",
+                        other: "and {{count}} more",
+                      },
+                      notListed,
+                    )}
+                  </li>
+                ) : (
+                  <></>
                 )}
-              </p>
-            ) : (
-              <></>
+              </ul>
             )}
           </Card>
         </div>
@@ -371,12 +379,21 @@ const OpenStackCloudStackDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const part: OpenStackPart = useOpenStackPart(OpenStackResourceKind.Stack);
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getOpenStackPartAttention({
+    kind: OpenStackResourceKind.Stack,
+    externalId: part.externalId,
+    row: part.row,
+    now: OneUptimeDate.getCurrentDate(),
+    routeFor: part.routes.routeFor,
+  });
 
   return (
     <OpenStackPartPage
       part={part}
+      hero={{ attention }}
       overview={(row: OpenStackResource): ReactElement => {
-        return <StackOverview part={part} row={row} />;
+        return <StackOverview part={part} row={row} attention={attention} />;
       }}
     />
   );

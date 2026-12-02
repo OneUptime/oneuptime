@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime은 오픈 소스 옵저버빌리티 플랫폼입니다. 웹사이트, 
 [OneUptime Cloud](https://oneuptime.com)에서 사용하거나 자체 서버에서 실행할 수 있습니다.
 
 <p align="center">
-  <img alt="인시던트 중의 OneUptime: 타임라인, 온콜 담당자, 상태 페이지, OneUptime AI의 조사" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="인시던트 중의 OneUptime: 주의가 필요한 항목, OneUptime AI가 찾은 근본 원인, AI가 연 수정 풀 리퀘스트" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## 하는 일
@@ -47,19 +47,25 @@ OneUptime은 오픈 소스 옵저버빌리티 플랫폼입니다. 웹사이트, 
 - **[API, CLI, Terraform](https://oneuptime.com/docs/ko/api-reference/api-reference)**: 스크립트와 CI에서 OneUptime을 자동화하고, 모니터, 상태 페이지, 온콜을 코드로 관리합니다.
 - **[MCP 서버](https://oneuptime.com/docs/ko/ai/mcp-server)** (`https://oneuptime.com/mcp`): Claude, Cursor, GitHub Copilot이 있는 VS Code 또는 Model Context Protocol(MCP)의 다른 클라이언트를 연결한 뒤, 인시던트를 살펴보고, 로그와 트레이스를 조회하고, 알림을 확인하고, 모니터를 설정해 달라고 요청하세요.
 
+단계별 가이드는 OneUptime Cloud에서든 자체 서버에서든 한 가지 작업을 처음부터 끝까지 안내합니다: [웹사이트나 API가 다운되면 알기](https://oneuptime.com/docs/ko/guides/website-down), [전화, SMS, 푸시로 호출 받기](https://oneuptime.com/docs/ko/guides/paging), [상태 페이지 게시하기](https://oneuptime.com/docs/ko/guides/status-page).
+
 나머지는 모두 [문서](https://oneuptime.com/docs/ko/introduction/getting-started)에 있습니다.
 
 ## 시작하기
 
 ### OneUptime Cloud
 
-[가입](https://oneuptime.com/accounts/register)하고 프로젝트를 만듭니다. 무료 요금제에는 신용카드가 필요하지 않습니다.
+[가입](https://oneuptime.com/accounts/register)하고 프로젝트를 만듭니다. 프로젝트에는 신용카드가 필요 없습니다. Free 요금제에서는 웹사이트를 확인하려면 결제 수단이 필요합니다.
 
 ### Docker Compose로 자체 호스팅
 
-메모리가 8 GB 이상인 Linux 서버와 Docker, Docker Compose, Git, Node.js가 필요합니다.
+메모리가 8 GB 이상인 Linux 서버가 필요합니다. 새 Ubuntu, Debian 또는 RHEL 계열 서버에서는 명령 하나로 없는 Docker, Git, Node.js를 설치하고, 사람들이 쓸 주소를 묻고, OneUptime을 시작합니다:
 
-3단계 전에 `config.env`의 `HOST`를 사람들이 OneUptime에 접근할 때 쓸 도메인 이름이나 IP 주소로 설정합니다. `http://`는 붙이지 않습니다. `localhost`는 자신의 컴퓨터에서 OneUptime을 시험해 볼 때만 그대로 두세요.
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+단계별로 하려면 Docker, Docker Compose, Git, Node.js를 설치해 두세요. 3단계에서 `<your-address>` 대신 사람들이 OneUptime에 접근할 때 쓸 도메인 이름이나 IP 주소를 `http://` 없이 넣습니다. 이것이 `config.env`의 `HOST`입니다. `localhost`는 자신의 컴퓨터에서 OneUptime을 시험해 볼 때만 그대로 두세요.
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start`는 서버를 확인하고, `config.env`의 모든 시크릿에 각자의 무작위 값을 넣은 다음 OneUptime을 시작합니다. `npm start`에서 **OneUptime is up!** 메시지가 나오면 `http://localhost`나 서버 주소를 열고 가입합니다. 첫 계정이 인스턴스의 관리자가 됩니다.
 
-서버 크기, HTTPS, 백업, 업데이트는 [Docker Compose 가이드](https://oneuptime.com/docs/ko/installation/docker-compose)에서 다룹니다.
+그런 다음 [자체 호스팅 가이드](https://oneuptime.com/docs/ko/installation/self-hosting-guide)를 따라 OneUptime이 알림을 보낼 수 있을 때까지 HTTPS, 이메일, SMS를 설정하세요. 서버 크기, 백업, 업데이트는 [Docker Compose 가이드](https://oneuptime.com/docs/ko/installation/docker-compose)에서 다룹니다.
 
 ### Helm으로 Kubernetes에 설치
 

@@ -21,6 +21,7 @@ import Select from "../../Types/Database/Select";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import MonitorResourceUtil from "./MonitorResource";
+import { logMonitorEvaluationError } from "./NonActionableIngestError";
 
 /*
  * Evaluates Probe Status monitors: for each step, the probes it watches as
@@ -40,6 +41,12 @@ import MonitorResourceUtil from "./MonitorResource";
  * waits out OneUptime's own downtime (ProbeConnectionDowntimeGrace,
  * ReceivingCoverage). A restart shorter than that, or an upgrade of
  * OneUptime itself, never opens an incident.
+ *
+ * Whether a connected probe is behind - its monitors checked, or its
+ * network devices polled, later than their interval - is what
+ * Probe:UpdateBehind keeps on it (Types/Probe/ProbeBehind, #9501), read
+ * here as the probe's page reads it; a probe that falls behind or catches
+ * up has its watchers evaluated at once too.
  */
 export default class ProbeStatusMonitorEvaluator {
   // A page of monitors read at a time when looking for watchers.
@@ -83,6 +90,11 @@ export default class ProbeStatusMonitorEvaluator {
       isGlobalProbe: true,
       connectionStatus: true,
       lastAlive: true,
+      // Whether it is behind (#9501).
+      checksLateSince: true,
+      checksLastLateAt: true,
+      devicePollsLateSince: true,
+      devicePollsLastLateAt: true,
     };
 
     const [globalProbes, projectProbes]: [Array<Probe>, Array<Probe>] =
@@ -170,6 +182,10 @@ export default class ProbeStatusMonitorEvaluator {
               isGlobalProbe: probe.isGlobalProbe,
               connectionStatus: probe.connectionStatus,
               lastAlive: probe.lastAlive,
+              checksLateSince: probe.checksLateSince,
+              checksLastLateAt: probe.checksLastLateAt,
+              devicePollsLateSince: probe.devicePollsLateSince,
+              devicePollsLastLateAt: probe.devicePollsLastLateAt,
             };
           }),
           checkedAt: data.checkedAt || OneUptimeDate.getCurrentDate(),
@@ -349,13 +365,19 @@ export default class ProbeStatusMonitorEvaluator {
         });
 
       for (const monitor of monitors) {
+        /*
+         * A monitor paused, archived or disabled since it was read above is
+         * refused, as expected: logged at debug, and the next monitor is
+         * evaluated (logMonitorEvaluationError, issue #8069).
+         */
         try {
           await ProbeStatusMonitorEvaluator.evaluateMonitor(monitor);
         } catch (err) {
-          logger.error(
-            `Error evaluating Probe Status monitor ${monitor.id?.toString()} after probe ${probeId.toString()} changed status`,
-          );
-          logger.error(err);
+          logMonitorEvaluationError({
+            error: err,
+            message: `Error evaluating Probe Status monitor ${monitor.id?.toString()} after probe ${probeId.toString()} changed status`,
+            attributes: { projectId: monitor.projectId?.toString() },
+          });
         }
       }
     } catch (err) {

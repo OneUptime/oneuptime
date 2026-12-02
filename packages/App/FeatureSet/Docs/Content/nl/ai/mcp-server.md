@@ -41,7 +41,7 @@ De server is stateless: hij geeft geen sessie-id's uit en elk verzoek staat op z
 - **Gepland onderhoud**: onderhoudsgebeurtenissen aanmaken en beheren.
 - **Telemetrie**: logs, metrieken, traces, uitzonderingen, monitorlogs, beveiligingsgebeurtenissen en meer opvragen, alleen lezen.
 
-Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 52 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Alleen-lezen-tools hebben `readOnlyHint`, elke tool die iets wijzigt heeft `destructiveHint`, en alleen de tools voor openbare statuspagina's hebben `openWorldHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren.
+Er zijn tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen voor 66 soorten records, tools om op te sommen en te tellen voor 9 soorten telemetrie, en tools speciaal voor incidentrespons. Een soort record zonder veld dat je na het aanmaken kunt wijzigen, zoals de koppeling van een incident aan een waarschuwing, heeft geen tool om bij te werken. Alleen-lezen-tools hebben `readOnlyHint` en elke tool die iets wijzigt heeft `destructiveHint`, zodat een client alleen-lezen-aanroepen zelf kan uitvoeren en je vóór elke wijziging iets kan vragen. `openWorldHint` markeert de tools die verder reiken dan je project: de tools voor openbare statuspagina's; de wijzigingen die op een statuspagina worden getoond en naar de abonnees ervan worden gestuurd, zoals een nieuw incident, een wijziging van de toestand ervan of een openbare notitie; uitnodigingen, die worden gemaild naar mensen die nog niet in je project hoeven te zitten; en de tools die een monitor, een datastore of een BI-tool aanmaken of wijzigen, omdat OneUptime daarna het adres benadert dat je opgeeft. Een mislukte toolaanroep komt terug als toolresultaat (`isError: true`) met een `statusCode`, de details en een suggestie, niet als MCP-protocolfout, zodat de agent de fout kan lezen en zichzelf kan corrigeren. Standaard geeft `tools/list` de geselecteerde `core`-toolset terug (minder dan 60 tools) zodat IDE-clients binnen hun toollimiet blijven; voeg `?toolsets=core,incidents,monitors,telemetry` of `?toolsets=all` toe om te kiezen welke toolgroepen worden getoond. Datum- en kleurvelden accepteren naast getypeerde objecten ook gewone ISO-8601-tekenreeksen (`"2026-07-04T00:00:00Z"`) en hex-kleuren (`"#ff0000"`).
 
 ## Voordat je begint
 
@@ -88,7 +88,7 @@ Voeg dit toe aan je MCP-configuratie (zie [VS Code met GitHub Copilot](#vs-code-
 
 Elke andere client die MCP-autorisatie ondersteunt, werkt op dezelfde manier: geef hem het adres en hij ontdekt de rest zelf. Zie [Aanmelden (OAuth 2.1)](#aanmelden-oauth-21) voor het protocol.
 
-Het dashboard heeft deze stappen ook, met het adres van je instantie al ingevuld: **Projectinstellingen → AI → MCP-server**. En vanuit elke resource (een monitor, een incident, een statuspagina enzovoort) klap je **Ontwikkelaars** uit in het zijmenu en kies je **AI-assistenten**: die pagina stelt ook prompts voor die de resource en de ID ervan noemen, zodat de assistent hem meteen vindt. Voor een resource waarvoor de MCP-server nog geen tools heeft, zoals een workflow, laat de pagina zien hoe een assistent die opdrachten kan uitvoeren er in plaats daarvan via de REST API mee kan werken.
+Het dashboard heeft deze stappen ook, met het adres van je instantie al ingevuld: **Projectinstellingen → AI → MCP-server**. En vanuit elke resource (een monitor, een incident, een statuspagina enzovoort) klap je **Ontwikkelaars** uit in het zijmenu en kies je **AI-assistenten**: die pagina stelt ook prompts voor die de resource en de ID ervan noemen, zodat de assistent hem meteen vindt. Voor een resource waarvoor de MCP-server nog geen tools heeft, zoals een monitorgroep, laat de pagina zien hoe een assistent die opdrachten kan uitvoeren er in plaats daarvan via de REST API mee kan werken.
 
 ## Aanmelden met OneUptime
 
@@ -113,7 +113,7 @@ Wat een gekoppelde client kan:
 
 ### Gekoppelde clients beheren
 
-Elke client die door aanmelden is gekoppeld, staat op **Projectinstellingen → AI → MCP-server**, onder **Verbonden MCP-clients**, met wie hem heeft gekoppeld, wat hij mag en wanneer hij voor het laatst is gebruikt. Je ziet de clients die je zelf hebt gekoppeld; eigenaren en beheerders van het project zien die van iedereen.
+Elke client die door aanmelden is gekoppeld, staat op **Projectinstellingen → AI → MCP-server**, onder **Verbonden MCP-clients**, met wie hem heeft gekoppeld, wat hij mag en wanneer hij voor het laatst is gebruikt. Je ziet de clients die je zelf hebt gekoppeld; Projecteigenaren en Projectbeheerders zien die van iedereen.
 
 Klik op **Verbinding verbreken** om een client af te melden. Hij werkt meteen niet meer.
 
@@ -144,7 +144,7 @@ Kies onder **Toegang** **Kijker** voor een agent die alleen leest, of **Projectb
 
 ### Kopieer de sleutel
 
-Klik op **API-sleutel aanmaken**: de pagina van de sleutel opent. Kopieer de sleutel daar.
+Klik op **API-sleutel aanmaken**. OneUptime toont de sleutel één keer, in het dialoogvenster **Kopieer uw API-sleutel**: kopieer hem voordat je op **Klaar** drukt.
 :::
 
 API-sleutels horen bij één project: de MCP-server haalt het project uit de sleutel, zodat aanmaaktools nooit een argument `projectId` nodig hebben.
@@ -251,9 +251,11 @@ Zonder API-sleutel of aanmelding kan een client de openbare tools gebruiken:
 - **`oneuptime_help`**: hulp en uitleg over de MCP-tools van OneUptime
 - **`oneuptime_list_resources`**: de resources en wat je met elk kunt doen
 - **`oneuptime_describe_resource`**: de velden van een resource en hoe je erop filtert, sorteert en selecteert
+- **`search_docs`**: zoek in de ingebouwde documentatie van OneUptime
+- **`read_docs`**: lees een documentatiepagina volledig in Markdown
 - **`get_public_status_page_overview`**: het overzicht van een openbare statuspagina
 - **`get_public_status_page_incidents`**: de incidenten van een openbare statuspagina
-- **`get_public_status_page_scheduled_maintenance`**: de geplande onderhoudsgebeurtenissen ervan
+- **`get_public_status_page_scheduled_maintenance`**: de onderhoudsgebeurtenissen ervan
 - **`get_public_status_page_announcements`**: de aankondigingen ervan
 
 De tools voor openbare statuspagina's nemen de ID van een statuspagina (een UUID) of de domeinnaam ervan. Om alleen deze te gebruiken, koppel je met het adres en zonder inloggegevens:
@@ -269,7 +271,7 @@ De tools voor openbare statuspagina's nemen de ID van een statuspagina (een UUID
 }
 ```
 
-De eigenaren van een statuspagina kunnen MCP-toegang voor die pagina uitzetten: open op de statuspagina **MCP** in de sectie **AI** van het zijmenu en zet **MCP-server inschakelen** uit. De schakelaar slaat op zodra hij wordt omgezet. MCP-toegang staat standaard aan. Zolang die uit staat, geven de vier tools `get_public_status_page_*` een fout voor die statuspagina; de website van de statuspagina, de RSS-feed en de openbare JSON-API ervan worden niet geraakt, en de statuspaginatools die aanmelding vereisen (`get_status_page`, `list_status_pages` enzovoort) blijven werken voor het eigen project van de pagina.
+De eigenaren van een statuspagina kunnen MCP-toegang voor die pagina uitzetten: open op de statuspagina **Delen & rapporten** in de sectie **Geavanceerd** van het zijmenu, open het tabblad **MCP** en zet **MCP-server inschakelen** uit. De schakelaar slaat op zodra hij wordt omgezet. MCP-toegang staat standaard aan. Zolang die uit staat, geven de vier tools `get_public_status_page_*` een fout voor die statuspagina; de website van de statuspagina, de RSS-feed en de openbare JSON-API ervan worden niet geraakt, en de statuspaginatools die aanmelding vereisen (`get_status_page`, `list_status_pages` enzovoort) blijven werken voor het eigen project van de pagina.
 
 ### Aanmelden (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Naast de tools voor elk soort record heeft de server tools speciaal voor het rea
 
 - **`acknowledge_incident`** / **`resolve_incident`**: een incident naar de toestand Acknowledged of Resolved van het project zetten, zoals de knop in het dashboard doet
 - **`acknowledge_alert`** / **`resolve_alert`**: hetzelfde voor waarschuwingen
-- **`add_incident_note`**: een notitie aan een incident toevoegen met `visibility: "internal"` (alleen het team, de standaard) of `visibility: "public"` (geplaatst op de statuspagina). Markdown wordt ondersteund
+- **`add_incident_note`**: een notitie aan een incident toevoegen met `visibility: "internal"` (alleen wie het incident kan zien, de standaard) of `visibility: "public"` (geplaatst op de statuspagina). Markdown wordt ondersteund
 - **`add_alert_note`**: een interne notitie aan een waarschuwing toevoegen
 
 Een typische lus: `list_incidents` → `acknowledge_incident` → onderzoeken met `list_logs` → `add_incident_note` (openbaar) → `resolve_incident`.
 
 De tool **`oneuptime_whoami`** geeft het project terug waartoe je inloggegevens behoren (de ID en de naam). Voor een client die zich heeft aangemeld, zegt hij ook als wie hij is aangemeld en of hij wijzigingen mag aanbrengen. Het is een goede eerste aanroep voor een agent om zich te oriënteren, en omdat aanmaaktools `projectId` uit de inloggegevens halen, hoeft de agent nooit een project-ID mee te geven.
 
+De tool **`get_setup_health`** controleert wat er in het project verkeerd is geconfigureerd of ontbreekt (monitors zonder oproepbeleid, niet-geverifieerde meldingsmethoden, losgekoppelde sondes, statuspagina's zonder monitors) en geeft voor elke bevinding de aanbevolen oplossing terug. Deze tool wijzigt niets.
+
 De tool **`get_data_table_freshness`** vertelt een agent of een tabel die Data Observability bewaakt actueel is voordat hij de gegevens gebruikt: actueel of te laat volgens het eigen ritme van de tabel, wanneer die voor het laatst veranderde, de open waarschuwingen, en hoe de laatste run ging van elke pipeline die de tabel schrijft. Geef `table` op als `schema.table`, alleen de naam van de tabel of de ID. Hij verandert niets.
+
+De tool **`get_data_table_lineage`** vertelt een agent waaruit een bewaakte tabel is opgebouwd en wat er uit haar is opgebouwd, voordat hij de tabel wijzigt of op de gegevens vertrouwt: de stroomopwaartse en stroomafwaartse tabellen die te laat zijn, verwijderd zijn, open waarschuwingen hebben of waarvan de pipeline bij de laatste run mislukte, de dichtstbijzijnde eerst, elk met hoeveel stappen ze verwijderd is, dan de overige, de pipelines die haar bronnen van buiten laden en de BI-dashboards die erop zijn gebouwd. Hij gaat drie stappen in elke richting, of tot vijf met `depth`. Geef `table` op zoals voor `get_data_table_freshness`. Hij verandert niets.
+
+De tool **`oneuptime_move_in_list`** verplaatst een rij van een geordende lijst, zoals een ernstniveau, een incidentstatus of een monitorstatus, naar de plaats van een andere rij, zoals slepen in het dashboard doet: de rijen ertussen schuiven één plaats op, en hij antwoordt met elke rij waarvan het nummer veranderde. Geef `resource` op (zoals `Incident Severity`), de `id` van de rij en `placeOfId`, de ID van de rij waarvan hij de plaats inneemt. Het nummer van een rij schrijven met zijn `update_`-tool plaatst alleen die rij, naast elke rij die dat nummer al heeft.
+
+## Tools om dingen in te stellen
+
+De server heeft ook de instelacties van AI vragen, één aanroep per actie: wat je instelt, in plaats van één record tegelijk. Elke actie maakt de records die AI vragen en de begeleide instellingen voor dezelfde antwoorden maken, met dezelfde controles:
+
+- **`set_up_website_monitoring`**: een website- of API-monitor voor een adres, die een incident opent als het adres niet antwoordt of met een fout antwoordt. Hij is van jou, en een adres dat een monitor al controleert krijgt geen tweede
+- **`set_up_service_monitor`**: een van de monitoren die de begeleide telemetrie-instelling aanbeveelt voor een service die telemetrie stuurt: voor mislukte verzoeken, trage verzoeken, onafgehandelde uitzonderingen of een piek in foutlogs. Hij opent een waarschuwing voor je team, en een monitor die de service al heeft krijgt geen tweede
+- **`set_up_paging`**: in een project dat nog niemand oproept, het eerste bereikbaarheidsbeleid, dat jou en de mensen en teams die je noemt oproept bij elk nieuw incident en elke nieuwe waarschuwing
+- **`add_to_on_call_policy`**: leden en teams toegevoegd aan een bereikbaarheidsbeleid dat het project al heeft, op een van de niveaus of als nieuw niveau dat hen oproept als niemand bevestigt. Wie een niveau al oproept, wordt niet twee keer toegevoegd. Wie is uitgenodigd en nog geen lid is, wordt toegevoegd met het adres waarop de uitnodiging kwam, en opgeroepen zodra die lid is. Een adres zonder uitnodiging voor het project wordt niet toegevoegd
+- **`invite_people`**: mensen die per e-mail voor het project worden uitgenodigd. Elk van hen krijgt een uitnodigingsmail op jouw naam, en een adres dat al in het project zit wordt niet opnieuw uitgenodigd. Ze worden pas opgeroepen zodra ze lid zijn, en `add_to_on_call_policy` kan ze al eerder met hun adres aan een bereikbaarheidsbeleid toevoegen
+- **`set_how_to_reach_me`**: hoe oproepen je bereiken, bijvoorbeeld meteen een sms en na vijf minuten een telefoontje. Het vervangt je instellingen in Hoe ik bereikbaar ben en gebruikt alleen de methoden die je hebt geverifieerd
+- **`publish_status_page`**: een openbare statuspagina die de monitoren toont die je noemt
+- **`add_monitors_to_status_page`**: monitoren op een statuspagina die het project al heeft
+- **`who_is_told`**: wie wordt ingelicht als een monitor plat ligt, en wat zou verhinderen dat iemand wordt bereikt. Het verandert niets
+
+Ze handelen als jij, aangemeld met OAuth: een API-sleutel van een project kan de acht die iets maken niet gebruiken. Je client vraagt het je voor elk ervan, en het antwoord zegt wat er is gemaakt. Wat ontbreekt, zoals een recht, een adres of ruimte in het abonnement, wordt gezegd voordat er iets wordt gemaakt.
+
+## Hulpmiddelen voor Gegevensbeveiliging
+
+De server heeft ook [de Gegevensbeveiligingsacties van AI vragen](/docs/data-security/integrations#ai-vragen), elk één aanroep. Elk voert precies de wijziging door die zijn knop in Gegevensbeveiliging doorvoert, als u en met uw rechten, na dezelfde controles:
+
+- **`query_data_security_proposals`**: wat OneUptime AI voorstelt en op een persoon wacht, de riskantste eerst. Met `which: "data-types"` de gegevenstypen die het heeft gevonden en waar scans nog niet naar zoeken: van elk de naam, de categorie en de gevoeligheid, hoe het is aangetoond, en de gegevensopslagen en velden waarin het staat, nooit een waarde. Het verandert niets
+- **`draft_data_security_rule`**: een uit een zin opgestelde residentie-, eigenaars- of labelregel, zoals ‘persoonsgegevens uit de EU moeten in de EU blijven’, met de gegevensopslagen die hij vandaag dekt. Het verandert niets
+- **`scrub_data_security_finding`**: **Opschonen** voor een bevinding in de telemetrie
+- **`judge_data_security_finding`**: **Bevestigen**, of **Niet gevoelig** met een reden, en hetzelfde voor vergelijkbare bevindingen
+- **`change_data_security_issue`**: **Heropenen**, **Toewijzen**, **Risico accepteren** of **Geen probleem**
+- **`set_data_store_owners`**: de eigenaren van een gegevensopslag, toegevoegd of verwijderd
+- **`save_data_security_rule`**: een regel die `draft_data_security_rule` heeft opgesteld
+- **`respond_on_data_store`**: een reactieactie via de cloudverbinding van de gegevensopslag, zoals **Openbare toegang blokkeren**
+- **`fix_data_security_issue_with_ai`**: **Oplossen met AI**, een pull request die iemand beoordeelt en samenvoegt
+- **`decide_data_security_proposal`**: **Goedkeuren** of **Verbergen** voor een voorstel
+
+AI vragen vraagt een persoon vóór sommige hiervan in elke modus, op een kaart die zegt wat er verandert, wat niet meer werkt en wat het kost: reageren op een gegevensopslag, **Niet gevoelig**, **Risico accepteren**, **Geen probleem**, de eigenaren van een gegevensopslag wijzigen, een regel opslaan, over een voorstel beslissen, een opschoning die iets leest, en **Bevestigen** in een project dat iemand alarmeert bij een kritiek probleem. Deze server kan u die kaart niet tonen, dus weigert hij die, zegt waarom en noemt de pagina in OneUptime waar u de wijziging doorvoert. Niets draait ooit zonder die kaart.
+
+Voor de aanmaak-, bijwerk- en verwijdertools geldt hetzelfde, voor een client die met OAuth is aangemeld net zo goed als voor een API-sleutel, welke rechten die ook heeft: een schrijfactie die een van die wijzigingen doorvoert, wordt met dezelfde woorden geweigerd, en het antwoord noemt dezelfde pagina. `update_data_security_issue` zet `status` niet op `Accepted` of `Not an issue`, `update_data_store_finding` zet `isSuppressed` niet aan, en ook `isConfirmed` niet waar iemand wordt gealarmeerd bij een kritiek probleem, en `create_residency_rule` slaat geen regel op. Evenmin voeren ze door wat OneUptime AI pas doet nadat het een persoon heeft gevraagd, wat zijn regels ook zeggen: een gegevenstype dat in `disabledDataTypeIds` wordt uitgezet, een plek die in `scanExclusions` buiten de scans van een gegevensopslag wordt gelaten, of een stap van een beveiligingsplaybook die een dreiging indamt of op een gegevensopslag reageert zonder dat iemand hem goedkeurt. En `update_label` hernoemt een label dat productie zegt, zoals `Production` of `env: prod`, niet naar een naam die dat niet zegt, en `delete_label` verwijdert er geen: zo'n label houdt de cloudresources waarop het staat buiten bereik van buiten-kantoortijdschema's en van AI-regels die zonder te vragen handelen, en de weigering noemt **Projectinstellingen → Basis → Labels**, waar je de wijziging doorvoert.
+
+Elke andere schrijfactie wordt doorgevoerd zoals voorheen: een probleem dat wordt heropend, toegewezen of opgelost, een bevinding die weer als gevoelig wordt gemarkeerd, een regel die wordt hernoemd of uitgezet, een gegevenstype dat weer wordt aangezet, elk ander label dat wordt hernoemd of verwijderd. `oneuptime_describe_resource` zegt welke schrijfacties van een resource worden geweigerd, en de agent krijgt te horen er geen opnieuw te proberen en die ook niet op een andere manier door te voeren.
+
+De andere handelen als u, aangemeld met OAuth: een API-sleutel van een project kan ze niet gebruiken en gebruikt alleen de twee die niets veranderen. Op een zelf gehoste server laat `MCP_READ_ONLY=true` alleen de hulpmiddelen over die niets veranderen, en weigert `MCP_ALLOW_DESTRUCTIVE=false` het verwijderen van de eigenaren van een gegevensopslag, wat ze wist.
 
 ## Telemetrie opvragen
 
@@ -358,6 +405,8 @@ Vraag telemetrie altijd op met een tijdsbereik. Een queryveld neemt een waarde o
 De operatoren zijn `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` en `Includes`. Sorteerwaarden zijn `"ASC"` of `"DESC"`.
 
 De tools `list_` en `count_` nemen elk veld, waardoor de lijst met tools klein genoeg blijft om in één keer door een client te worden geladen. Om de velden van een resource te zien, wat elk veld betekent en welke operatoren het neemt, roept een agent `oneuptime_describe_resource` aan met de resource of een van de tools ervan, zoals `Incident` of `list_incidents`.
+
+De andere `list_`-tools, voor incidenten, monitors en elk ander soort record, sorteren zoals de API dat doet: een veld krijgt een richting, of `{ "direction": "DESC", "nulls": "LAST" }` om de records zonder waarde erin achteraan te zetten, en een relatie met één record sorteert op een veld van het record dat ze noemt, zoals in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markeert elke zulke relatie met `sort` en noemt de velden waarop ze sorteert onder `sortBy`.
 
 ## Veldselectie en paginering
 
@@ -412,7 +461,7 @@ Deze werken zonder inloggegevens, met alleen de tools voor openbare statuspagina
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ Deze werken zonder inloggegevens, met alleen de tools voor openbare statuspagina
 | Wat de agent doet | Kies onder **Toegang** |
 | --- | --- |
 | Leest alleen | **Kijker**, of voeg leesmachtigingen toe op de pagina van de sleutel |
-| Maakt ook aan, werkt bij en verwijdert | **Projectbeheerder**, of voeg de rol Project Admin toe op de pagina van de sleutel |
+| Maakt ook aan, werkt bij en verwijdert | **Projectbeheerder**, of voeg de rol Projectbeheerder toe op de pagina van de sleutel |
 
 Geef elke sleutel het minimum dat hij nodig heeft, roteer sleutels regelmatig, gebruik een aparte sleutel voor elke omgeving en houd in OneUptime in de gaten wat elke sleutel doet.
 
@@ -478,15 +527,18 @@ De MCP-server is stateless: hij geeft geen sessie-id's uit en houdt ze niet bij,
 | Gebied | Records met tools om aan te maken, op te halen, op te sommen, bij te werken, te verwijderen en te tellen |
 | --- | --- |
 | Bewaking | Monitor, Monitor Status, Monitor Status Event |
-| Incidenten | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Incidenten | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Waarschuwingen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statuspagina's | Status Page, Status Page Announcement |
-| Gepland onderhoud | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams en bereikbaarheid | Team, On-Call Policy |
+| Gepland onderhoud | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Teams en bereikbaarheid | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Services, SLO's en hosts | Service, Service Level Objective, Host |
+| Workflows en runbooks | Workflow, Runbook |
 | Beveiliging | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Gegevensbeveiliging | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Gegevensbeveiliging | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Gegevensobserveerbaarheid | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Cloud | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Gebied | Telemetrie met alleen tools om op te sommen en te tellen |
 | --- | --- |
@@ -494,7 +546,7 @@ De MCP-server is stateless: hij geeft geen sessie-id's uit en houdt ze niet bij,
 | Beveiliging | Security Event, Threat Intel Indicator |
 | Wijzigingen en kosten | Change Event, Kubernetes Cost Allocation |
 
-De tools heten in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` en `count_incidents`, of `list_logs` en `count_spans` voor telemetrie.
+De tools heten in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` en `count_incidents`, of `list_logs` en `count_spans` voor telemetrie. `create_incident` en `create_alert` nemen ook `ownerUsers` en `ownerTeams`: de id's van de gebruikers en teams die het record vanaf het begin bezitten en die horen dat het is gemaakt.
 
 ## Volgende stappen
 

@@ -185,7 +185,7 @@ Chaque ligne porte un `code` stable. Cherchez le vôtre ici.
 | `disabled-by-default` | `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` sur ce déploiement. Passez-le à `true` — et définissez d'abord `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` si vous êtes auto-hébergé, car la relecture est votre plus grosse table. |
 | `ingest-disabled` | `SESSION_REPLAY_INGEST_ENABLED=false` sur ce déploiement. |
 | `policy-unavailable` | Le serveur n'a pas pu résoudre la politique — en général Redis ou Postgres. Il échoue en position fermée à dessein. Consultez les journaux de l'application OneUptime. |
-| `not-reported` | Le serveur est plus ancien que ce champ. Utilisez plutôt le panneau **Test your installation** du tableau de bord, sur la page **Politique de relecture**. |
+| `not-reported` | Le serveur est plus ancien que ce champ. Utilisez plutôt le panneau **Testez votre installation** du tableau de bord, sur la page **Politique de relecture**. |
 
 ### L'artefact
 
@@ -252,6 +252,9 @@ Chaque ligne porte un `code` stable. Cherchez le vôtre ici.
 | `session-ended-idle` | Rien ne s'est passé sur la page pendant 30 minutes, donc la session s'est terminée — datée de la dernière activité, pas du moment où l'enregistreur s'en est aperçu (`idleForMs` indique il y a combien de temps). Plus rien n'est envoyé, et les requêtes vers votre propre origine ne portent aucun id de session, jusqu'au retour de l'utilisateur ; un onglet laissé ouvert sans personne devant ne démarre pas une nouvelle session toutes les demi-heures. |
 | `recording-paused-idle` | Personne n'a appuyé sur une touche, cliqué, bougé la souris, fait défiler avec la molette ni touché la page pendant 5 minutes, donc l'enregistrement s'est mis en pause (`idleForMs` indique depuis combien de temps). Rien n'est capturé ni envoyé, et les requêtes vers votre propre origine ne portent aucun id de session, jusqu'à ce que la saisie suivante reprenne la même session — voir [Temps d'inactivité](/docs/telemetry/session-replay#temps-dinactivité). Normal sur tout onglet laissé seul. |
 | `recording-resumed` | L'utilisateur est revenu pendant que l'enregistrement était en pause, donc il a repris dans la même session sur un instantané neuf (`pausedForMs` indique pendant combien de temps il était en pause). Le lecteur saute l'intervalle entre les deux. |
+| `recording-paused-page` | La page a mis l'enregistrement en pause avec `OneUptimeReplay.pause()`. Rien n'est capturé tant que la page n'appelle pas `OneUptimeReplay.resume()` ; les actions du visiteur gardent la session ouverte, mais ne relancent pas l'enregistrement. Si cette page doit être enregistrée, cherchez où elle appelle `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | La page a repris l'enregistrement avec `OneUptimeReplay.resume()`. L'enregistrement continue dans la même session sur un nouvel instantané, ou dans une nouvelle session si la précédente s'est terminée pendant la pause. |
+| `recording-paused-page-rule` | La politique de relecture de cette application n'enregistre pas cette page (**Enregistrer uniquement ces pages** ou **Ne jamais enregistrer ces pages** sur sa page **Politique de relecture**), l'enregistrement est donc en pause, et rien de la page ni de son adresse n'est enregistré. L'enregistrement reprend dans la même session sur la prochaine page que la politique enregistre. Si cette page doit être enregistrée, vérifiez ces deux listes. |
 | `session-rotated` | Une nouvelle session a démarré (l'utilisateur est revenu après 30 minutes d'inactivité, la session a atteint 4 heures, `identify()` a nommé un autre utilisateur que celui à qui la session appartenait — `rotationReason: "identity-change"` — ou un autre onglet du même visiteur en a démarré une d'abord — `rotationReason: "adopted"`). L'enregistrement continue sous un nouvel id, les écouteurs `onSessionChange` en sont avertis, et les requêtes vers votre propre origine portent le nouvel id à partir de là. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` n'est pas un tableau, donc chaque commande mise en file dessus a été ignorée. Ce doit être un tableau d'entrées `[command, ...arguments]`. |
 | `command-queue-unknown-command` | Un nom de commande en file n'a pas été reconnu — vérifiez l'orthographe dans l'[API JavaScript](/docs/telemetry/session-replay#api-javascript). |
@@ -284,6 +287,18 @@ Ces lignes consignent ce que votre propre code a demandé à l'enregistreur. Ell
 | `api-revoke-consent` | `revokeConsent()` a été appelé. Tout ce qui était en tampon a été jeté et l'envoi s'est arrêté ; l'enregistreur continue de tourner en mémoire seulement, donc un `grantConsent()` ultérieur continue sur une session neuve. |
 | `api-stop` | `stop()` a été appelé. Le dernier fragment a été envoyé et la session scellée ; plus rien n'est enregistré pour le reste de la vie de la page. |
 | `api-no-recorder` | L'un des appels ci-dessus s'est exécuté alors qu'aucun enregistreur n'était actif — en général parce qu'il s'est exécuté avant le chargement de l'artefact de l'enregistreur. Poussez plutôt des entrées `[command, ...arguments]` dans `window.OneUptimeReplayQueue`, et elles sont appliquées dès son arrivée. |
+
+### Événements d'analyse produit
+
+Ces codes viennent des événements que l'enregistreur envoie pour l'[Analyse produit](/docs/rum/product-analytics#envoyer-des-événements-et-des-métriques), à côté de l'enregistrement.
+
+| code | signification |
+| --- | --- |
+| `analytics-started` | L'application a les événements d'analyse produit activés : l'enregistreur envoie donc le début de chaque session, ses pages vues et vos appels à `track()` et `metric()`. `userPropertyKeys` indique combien de propriétés utilisateur il garde. |
+| `analytics-stopped` | Le serveur n'accepte pas les événements de cette page, donc elle n'en envoie plus. `status` 204 signifie que l'application les a désactivés, ou a désactivé la Relecture de session, 403 que l'origine de la page n'est pas autorisée, et 400 que cet enregistreur a envoyé un lot que le serveur ne sait pas lire ; `reason` précise lequel. |
+| `metric-analytics-off` | `metric()` a été appelé alors que l'application a les événements d'analyse produit désactivés. Rien n'a été envoyé : activez-les dans **Paramètres d'analyse**. |
+| `metric-name-refused` | `metric()` a reçu un nom qu'il ne peut pas envoyer. Un nom commence par une lettre, ne contient que des lettres, des chiffres, `_`, `.`, `-` et `/`, fait 100 caractères au plus et ne commence pas par `oneuptime.`. |
+| `metric-value-refused` | `metric()` a reçu une valeur qui n'est pas un nombre fini. Rien n'a été envoyé. |
 
 ## Aucune requête dans l'onglet Réseau
 
@@ -402,11 +417,11 @@ Ouvrez les outils de développement de votre navigateur sur l'onglet du tableau 
 
 Les enregistrements d'un portail faits avant que OneUptime ne charge ces fichiers pendant la lecture, ceux qui affichaient la barre hors ligne à chaque relecture, se lisent désormais eux aussi avec la barre masquée, tant que la feuille de style qu'ils nomment est encore servie : rien dans un enregistrement n'a à changer.
 
-## L'application RUM indique « Déconnecté »
+## L'application RUM indique « Aucun trafic récent »
 
-La pastille d'état et **Dernière fois vu** sur la page de l'application indiquent quand de la télémétrie est arrivée pour la dernière fois pour cette application. La relecture de session compte : un enregistreur qui récupère sa politique comme un fragment accepté les actualisent, si bien qu'une application instrumentée avec le seul extrait de relecture reste Connecté. Dans les anciennes versions, seule la télémétrie RUM OpenTelemetry le faisait, si bien qu'une application avec la seule relecture affichait « Déconnecté » avec un Dernière fois vu vieux de plusieurs jours alors que ses enregistreurs fonctionnaient parfaitement.
+La pastille d'état et **Dernière fois vu** sur la page de l'application indiquent quand de la télémétrie est arrivée pour la dernière fois pour cette application. La relecture de session compte : un enregistreur qui récupère sa politique comme un fragment accepté les actualisent, si bien qu'une application instrumentée avec le seul extrait de relecture affiche **Reçoit des données** tant que des personnes utilisent le site. Dans les anciennes versions, seule la télémétrie RUM OpenTelemetry le faisait, si bien qu'une application avec la seule relecture semblait inactive, avec un Dernière fois vu vieux de plusieurs jours, alors que ses enregistreurs fonctionnaient parfaitement.
 
-« Connecté » signifie donc que *quelque chose* rend compte — pas que tout le fait. Les pages vues, le taux d'erreurs, la durée p95 et les clients viennent du SDK navigateur OpenTelemetry, qui s'installe à part ; quand ils sont à zéro alors que des enregistrements arrivent, la page Vue d'ensemble de l'application le dit directement.
+**Reçoit des données** signifie donc que *quelque chose* rend compte — pas que tout le fait. Les pages vues, le taux d'erreurs, la durée p95 et les clients viennent du SDK navigateur OpenTelemetry, qui s'installe à part ; quand ils sont à zéro alors que des enregistrements arrivent, la page Vue d'ensemble de l'application le dit directement.
 
 ## La télémétrie RUM est à part
 
@@ -467,7 +482,7 @@ Rassemblez ces éléments avant de demander de l'aide :
 
 - La sortie de `OneUptimeReplay.getDiagnostics()`.
 - Le statut de la requête `session-replay/v1/config`.
-- Ce que disent la page **Santé** de l'application et le panneau **Test your installation** de **Politique de relecture**. Ils répondent côté serveur, c'est-à-dire la moitié qu'un navigateur ne peut pas voir.
+- Ce que disent la page **Santé** de l'application et le panneau **Testez votre installation** de **Politique de relecture**. Ils répondent côté serveur, c'est-à-dire la moitié qu'un navigateur ne peut pas voir.
 - Pour des images, icônes ou styles manquants : l'adresse d'un fichier qui ne s'est pas chargé (**Ressources manquantes** les liste) et la ligne que la console du navigateur a affichée pour lui.
 
 Contactez ensuite support@oneuptime.com, ou ouvrez un ticket sur [GitHub](https://github.com/OneUptime/oneuptime).

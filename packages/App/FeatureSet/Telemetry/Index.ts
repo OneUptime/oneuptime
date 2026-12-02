@@ -5,6 +5,7 @@ import SyslogAPI from "./API/Syslog";
 import FluentAPI from "./API/Fluent";
 import VercelLogDrainAPI from "./API/VercelLogDrain";
 import AwsFirehoseAPI from "./API/AwsFirehose";
+import GcpPubSubAPI from "./API/GcpPubSub";
 import SecurityEventsIngestAPI from "./API/SecurityEventsIngest";
 import ChangeEventsIngestAPI from "./API/ChangeEventsIngest";
 import OpenLineageIngestAPI from "./API/OpenLineageIngest";
@@ -12,10 +13,19 @@ import DbtArtifactsIngestAPI from "./API/DbtArtifactsIngest";
 import SyncWebhooksIngestAPI from "./API/SyncWebhooksIngest";
 import PyroscopeAPI from "./API/Pyroscope";
 import SourceMapIngestAPI from "./API/SourceMapIngest";
+import DsymIngestAPI from "./API/DsymIngest";
 import SessionReplayIngestAPI from "./API/SessionReplayIngest";
+import ProductAnalyticsEventIngestAPI from "./API/ProductAnalyticsEventIngest";
 import TelemetryWriterAPI from "./API/TelemetryWriter";
+// Compatible endpoints: other tools' protocols, turned into OTLP.
+import PrometheusRemoteWriteAPI from "./API/PrometheusRemoteWrite";
+import LokiAPI from "./API/Loki";
+import SplunkHecAPI from "./API/SplunkHec";
+import DatadogAPI from "./API/Datadog";
+import SentryAPI from "./API/Sentry";
 // OpAMP: the hosts OneUptime installs and configures (HostCollectorAgent)
 import HostCollectorOpAmpAPI from "./API/HostCollectorOpAmp";
+import AndroidAgentLogSessionsAPI from "./API/AndroidAgentLogSessions";
 // ProbeIngest routes
 import ProbeIngestRegisterAPI from "./API/ProbeIngest/Register";
 import ProbeIngestMonitorAPI from "./API/ProbeIngest/Monitor";
@@ -23,10 +33,13 @@ import ProbeIngestDiscoveryScanAPI from "./API/ProbeIngest/DiscoveryScan";
 import ProbeIngestNetworkDevicePollAPI from "./API/ProbeIngest/NetworkDevicePoll";
 import ProbeIngestNetworkDeviceDiagnosticAPI from "./API/ProbeIngest/NetworkDeviceDiagnostic";
 import ProbeIngestPacketCaptureAPI from "./API/ProbeIngest/PacketCapture";
+import ProbeIngestSnmpTrapReceiverAPI from "./API/ProbeIngest/SnmpTrapReceiver";
 import ProbeIngestAPI from "./API/ProbeIngest/Probe";
 import ProbeIngestSyslogAPI from "./API/ProbeIngest/Syslog";
 import ProbeIngestNetworkFlowAPI from "./API/ProbeIngest/NetworkFlow";
 import ProbeIngestVMwareCollectionAPI from "./API/ProbeIngest/VMwareCollection";
+import ProbeIngestXcpNgCollectionAPI from "./API/ProbeIngest/XcpNgCollection";
+import ProbeIngestStorageArrayCollectionAPI from "./API/ProbeIngest/StorageArrayCollection";
 import ProbeIngestOpenStackCollectionAPI from "./API/ProbeIngest/OpenStackCollection";
 import ProbeIngestOpenStackChecksAPI from "./API/ProbeIngest/OpenStackChecks";
 import ProbeIngestDataSecurityAPI from "./API/ProbeIngest/DataSecurity";
@@ -38,7 +51,12 @@ import ServerMonitorAPI from "./API/ServerMonitorIngest/ServerMonitor";
 import IncomingRequestAPI from "./API/IncomingRequestIngest/IncomingRequest";
 
 import "./Jobs/TelemetryIngest/ProcessTelemetry";
-import { TELEMETRY_CONCURRENCY } from "./Config";
+import {
+  MONITOR_INGEST_CONCURRENCY,
+  SESSION_REPLAY_WORKER_CONCURRENCY,
+  TELEMETRY_CONCURRENCY,
+  TELEMETRY_MONITOR_EVALUATION_CONCURRENCY,
+} from "./Config";
 import { startGrpcServer } from "./GrpcServer";
 import { startMqttServer } from "./MqttServer";
 
@@ -97,6 +115,11 @@ const TelemetryFeatureSet: FeatureSet = {
        * CloudWatch Logs subscriptions (/aws-firehose/v1/metrics, /logs).
        */
       app.use(TELEMETRY_PREFIXES, AwsFirehoseAPI);
+      /*
+       * Pub/Sub: a Google Cloud connection's log sinks, pushed by their
+       * topic's push subscription (/gcp-pubsub/v1/logs).
+       */
+      app.use(TELEMETRY_PREFIXES, GcpPubSubAPI);
       app.use(TELEMETRY_PREFIXES, SecurityEventsIngestAPI);
       app.use(TELEMETRY_PREFIXES, ChangeEventsIngestAPI);
       app.use(TELEMETRY_PREFIXES, OpenLineageIngestAPI);
@@ -104,12 +127,35 @@ const TelemetryFeatureSet: FeatureSet = {
       app.use(TELEMETRY_PREFIXES, SyncWebhooksIngestAPI);
       app.use(TELEMETRY_PREFIXES, PyroscopeAPI);
       app.use(TELEMETRY_PREFIXES, SourceMapIngestAPI);
+      // An iOS app's dSYMs (/dsyms/v1/upload, #9922).
+      app.use(TELEMETRY_PREFIXES, DsymIngestAPI);
+      /*
+       * The compatible endpoints (Common/Types/Telemetry/CompatibleIngest):
+       * the agents and SDKs a team already runs - Prometheus, Loki's
+       * clients, Splunk forwarders, the Datadog Agent, Sentry SDKs - send
+       * here unchanged, and what they send is stored as OTLP. Datadog's logs
+       * route at the root (/api/v2/logs) only answers a request with a
+       * DD-API-KEY header and steps aside for anything else.
+       */
+      app.use(TELEMETRY_PREFIXES, PrometheusRemoteWriteAPI);
+      app.use(TELEMETRY_PREFIXES, LokiAPI);
+      app.use(TELEMETRY_PREFIXES, SplunkHecAPI);
+      app.use(TELEMETRY_PREFIXES, DatadogAPI);
+      app.use(TELEMETRY_PREFIXES, SentryAPI);
       /*
        * The supervisor on every host OneUptime manages polls here for the
-       * config the host runs: /opamp/v1, and /telemetry/opamp/v1 behind an
-       * ingress that routes only /telemetry to the App.
+       * config the host runs: at /telemetry/opamp/v1, where the installers
+       * point it (every OneUptime ingress sends /telemetry to the App), and
+       * at /opamp/v1 from the hosts installed before they did, which the
+       * ingress has a location of its own for (Nginx/default.conf.template).
        */
       app.use(TELEMETRY_PREFIXES, HostCollectorOpAmpAPI);
+      /*
+       * The OneUptime Android agent asks for the log sessions open for its
+       * device here, every minute, beside OTLP (#9806):
+       * /telemetry/android-agent/v1/log-sessions.
+       */
+      app.use(TELEMETRY_PREFIXES, AndroidAgentLogSessionsAPI);
       /*
        * Session replay ingest. Mounted on both prefixes like the rest, which
        * is why StartServer's body-parser bypass predicates must match with
@@ -119,6 +165,11 @@ const TelemetryFeatureSet: FeatureSet = {
        * router's byte cap.
        */
       app.use(TELEMETRY_PREFIXES, SessionReplayIngestAPI);
+      /*
+       * Product analytics events from the same recorders (issue #6444):
+       * /session-replay/v1/events, under the same body-parser bypass.
+       */
+      app.use(TELEMETRY_PREFIXES, ProductAnalyticsEventIngestAPI);
 
       /*
        * Internal cluster-key-protected insert endpoint for the
@@ -131,7 +182,7 @@ const TelemetryFeatureSet: FeatureSet = {
       // Transport itself is installed at module scope above (boot-race note there).
       if (isTelemetryWriterForwardingEnabled()) {
         logger.info(
-          `Telemetry Service - forwarding ClickHouse inserts to telemetry-writer tier at ${getTelemetryWriterUrl()}`,
+          `Telemetry ingest - forwarding ClickHouse inserts to telemetry-writer tier at ${getTelemetryWriterUrl()}`,
           { service: "telemetry" },
         );
       }
@@ -146,10 +197,13 @@ const TelemetryFeatureSet: FeatureSet = {
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestNetworkDevicePollAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestNetworkDeviceDiagnosticAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestPacketCaptureAPI);
+      app.use(PROBE_INGEST_PREFIXES, ProbeIngestSnmpTrapReceiverAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestSyslogAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestNetworkFlowAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestVMwareCollectionAPI);
+      app.use(PROBE_INGEST_PREFIXES, ProbeIngestXcpNgCollectionAPI);
+      app.use(PROBE_INGEST_PREFIXES, ProbeIngestStorageArrayCollectionAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestOpenStackCollectionAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestOpenStackChecksAPI);
       app.use(PROBE_INGEST_PREFIXES, ProbeIngestDataSecurityAPI);
@@ -163,7 +217,7 @@ const TelemetryFeatureSet: FeatureSet = {
       app.use(INCOMING_REQUEST_PREFIXES, IncomingRequestAPI);
 
       logger.info(
-        `Telemetry Service - Queue concurrency: ${TELEMETRY_CONCURRENCY}`,
+        `Telemetry ingest - Queue concurrencies: Telemetry=${TELEMETRY_CONCURRENCY}, MonitorIngest=${MONITOR_INGEST_CONCURRENCY}, TelemetryMonitorEvaluation=${TELEMETRY_MONITOR_EVALUATION_CONCURRENCY}, SessionReplay=${SESSION_REPLAY_WORKER_CONCURRENCY}`,
         { service: "telemetry" },
       );
 

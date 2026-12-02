@@ -11,14 +11,16 @@ Start is de eerste pagina die u in een project ziet. Ze laat in één oogopslag 
 
 ## Wat Start toont
 
-Open **Start** in de balk bovenaan, of druk vanaf elke plek op `g` en dan `h`. Start is het overzicht van uw project. Van boven naar beneden toont Start:
+Open **Start** in de balk bovenaan, of druk vanaf elke plek op `g` en dan `h`. Start is het overzicht van uw project, één pagina zonder zijmenu. Van boven naar beneden toont Start:
 
 1. Een zoekvak, met **Incident melden** en **Aanmaken** ernaast.
 2. Eén regel die zegt of er iets mis is, boven vijf getallen die tellen wat aandacht nodig heeft.
-3. **Welkom bij OneUptime 👋**, een checklist voor een nieuw project, tot die klaar is.
+3. **Welkom bij OneUptime 👋**, een checklist voor een nieuw project, tot die klaar is, en daarna **Meer om in te stellen** zolang er nog iets over is.
 4. **Vraagt aandacht**, elk probleem dat nu openstaat, bij naam.
 5. **Je project**, waaruit het project bestaat, en **Aankomend onderhoud** als er onderhoud gepland is.
 6. **Verken OneUptime**, elk product, één categorie tegelijk.
+
+Zolang de checklist **Welkom bij OneUptime 👋** van een nieuw project wordt getoond, is die heel Home: het eerste wat je ziet, is wat je eerst doet. Een open incident, of iets anders waarvoor iemand nodig is, verschijnt er nog steeds boven. Verberg de checklist, of rond hem af, en de rest van Home komt terug.
 
 ### Zoeken en aanmaken
 
@@ -36,51 +38,78 @@ De regel bovenaan noemt het dringendste dat openstaat, in een bijpassende kleur:
 | Er draaien monitoren en er staat niets open | **Alle systemen operationeel** |
 | Het project heeft nog geen monitoren | **Er wordt nog niets gemonitord** |
 
-Ernaast staat wanneer Start het project voor het laatst heeft gelezen, en **Vernieuwen** leest het opnieuw. Komt u na een minuut of langer terug op een tabblad met Start, dan vernieuwt Start zich vanzelf.
+Ernaast staat wanneer Start het project voor het laatst heeft gelezen, en **Vernieuwen** leest het opnieuw. Start volgt ook wat het telt terwijl het verandert: wanneer een incident, waarschuwing, monitor, onderhoudsgebeurtenis of SLO wordt aangemaakt, gewijzigd of verwijderd, lopen de regel, de getallen, **Vraagt aandacht** en **Aankomend onderhoud** binnen enkele seconden bij, zonder te vernieuwen. Komt u na een minuut of langer terug op een tabblad met Start, dan vernieuwt Start zich vanzelf.
 
-Zolang er nog niets wordt gemonitord, eindigt de regel met de knop **Maak je eerste monitor**, die het formulier opent waarmee je er een maakt. Alleen wie monitoren mag maken, ziet hem.
+Zolang er nog niets wordt gemonitord, eindigt de regel met de knop **Maak je eerste monitor**, die de begeleide installatie **Weten wanneer mijn website of API plat ligt** opent, tenzij de checklist eronder die stap al aanbiedt. Alleen wie monitoren mag maken, ziet hem.
 
 ### De vijf getallen
 
-Elk getal telt iets, zegt of dat uw aandacht nodig heeft, en opent de lijst erachter.
+Elk getal telt iets, zegt of dat uw aandacht nodig heeft, en opent de lijst erachter, in het product waar die bij hoort.
 
-| Getal | Wat het telt | Als het getal nul is |
-| --- | --- | --- |
-| **Actieve incidenten** | Incidenten die niet zijn opgelost | **Alles in orde** |
-| **Actieve waarschuwingen** | Waarschuwingen die niet zijn opgelost | **Alles in orde** |
-| **Niet-operationele monitoren** | Monitoren waarvan de status geen operationele status is. Gearchiveerde monitoren tellen niet mee. | **Alle operationeel** |
-| **Lopend onderhoud** | Geplande onderhoudsgebeurtenissen die nu lopen | **Geen lopend** |
-| **SLO's in gevaar** | Ingeschakelde SLO's die in gevaar zijn of hun foutbudget hebben opgebruikt | **Budgetten gezond** |
+| Getal | Wat het telt | Als het getal nul is | Opent |
+| --- | --- | --- | --- |
+| **Actieve incidenten** | Incidenten die niet zijn opgelost | **Alles in orde** | **Incidenten → Actieve incidenten** |
+| **Actieve waarschuwingen** | Waarschuwingen die niet zijn opgelost | **Alles in orde** | **Waarschuwingen → Actieve waarschuwingen** |
+| **Niet-operationele monitoren** | Monitoren waarvan de status geen operationele status is. Gearchiveerde monitoren, en monitoren waarvan de bewaking uit staat, tellen niet mee. | **Alle operationeel** | **Monitoren → Niet operationeel** |
+| **Lopend onderhoud** | Onderhoudsgebeurtenissen die nu lopen | **Geen lopend** | **Gepland onderhoud → Lopende onderhoudsgebeurtenissen** |
+| **SLO's in gevaar** | Ingeschakelde SLO's die in gevaar zijn of hun foutbudget hebben opgebruikt | **Budgetten gezond** | **SLOs** |
 
-Een getal boven nul toont **Vraagt aandacht**, of **Bezig** en **Budget raakt op** voor onderhoud en SLO's. Een project zonder monitoren ziet **Nog geen monitoren**, en een project zonder SLO's ziet **Nog geen SLO's**: een leeg project is niet hetzelfde als een gezond project. Die twee openen dan de lijsten **Monitoren** en **SLOs**, waar u er een aanmaakt.
+Een getal boven nul toont **Vraagt aandacht**, of **Bezig** en **Budget raakt op** voor onderhoud en SLO's. Zolang er een SLO in gevaar is, opent **SLO's in gevaar** de lijst **SLOs**, gefilterd op die SLO's. Een project zonder monitoren ziet **Nog geen monitoren**, en een project zonder SLO's ziet **Nog geen SLO's**: een leeg project is niet hetzelfde als een gezond project. Die twee openen dan de lijsten **Monitoren** en **SLOs**, waar u er een aanmaakt.
 
 ### De welkomstchecklist
 
-De checklist leidt u langs de vier dingen die een project nodig heeft voordat het nuttig is. Elke stap opent de pagina waar u hem uitvoert, en vinkt zichzelf af zodra het project heeft wat erom wordt gevraagd.
+De eerste keer dat een Projecteigenaar of Projectbeheerder Home van een nieuw project opent, begroet de kaart hem bij zijn voornaam en vraagt **Wat wil je eerst doen?** Kies een of meer doelen, zoals **Weten wanneer mijn website of API plat ligt**, en klik op **Doorgaan**: de checklist bevat dan de stappen die die doelen nodig hebben. Terwijl je kiest, zegt hij hoeveel stappen dat zijn en hoe lang ze ongeveer duren. **Ik kijk alleen even rond** brengt je in plaats daarvan meteen naar de rest van Home en laat een regel staan om de checklist weer te tonen. Om later opnieuw te antwoorden, klik je in de checklist op **Wijzigen**. Een project dat al monitors, telemetrie of bereikbaarheid gebruikt, krijgt de vraag niet.
+
+Elke stap vinkt zichzelf af zodra het werkt, niet zodra er een record bestaat, en iedereen die het project inricht ziet dezelfde lijst, op elk apparaat:
 
 | Stap | Klaar wanneer | Opent |
 | --- | --- | --- |
-| **Maak je eerste monitor** | Het project een monitor heeft. | Het formulier **Monitor maken**, of de lijst **Monitoren** voor iemand die geen monitoren mag aanmaken. |
-| **Publiceer een statuspagina** | Het project een statuspagina heeft. | **Statuspagina's** |
-| **Nodig je team uit** | Iemand anders dan u in het project zit, of is uitgenodigd. | **Gebruikers** |
-| **Stel een bereikbaarheidsbeleid in** | Het project een bereikbaarheidsbeleid heeft. | **Bereikbaarheidsdienst** |
+| **Importeer uit je huidige tool** | Een import uit een andere tool is afgerond. | **Importeren uit een andere tool** |
+| **Maak je eerste monitor** | De eerste controle komt binnen. | De begeleide installatie **Weten wanneer mijn website of API plat ligt**, of de lijst **Monitoren** voor wie geen monitors mag maken. |
+| **Verbind een server of cluster** | De eerste metrics komen binnen. | De begeleide installatie **Verbind je servers, Kubernetes of cloud** |
+| **Stuur je eerste logs, metrics of traces** | De eerste logs, metrics, traces, uitzonderingen of profielen van het project komen binnen. | De begeleide installatie **Logboeken, metrieken en traces versturen en daarna waarschuwingen ontvangen** |
+| **Stel een bereikbaarheidsbeleid in** | Een testoproep wordt bevestigd, een oproep bereikt iemand, of een bereikbaarheidsregel of een monitor voert een beleid uit dat iemand kan bereiken. | De begeleide installatie **De juiste persoon oproepen als er iets kapotgaat** |
+| **Publiceer een statuspagina** | Een statuspagina toont een monitor. | De begeleide installatie **Publiceer een statuspagina**, of de lijst **Statuspagina's** voor wie geen statuspagina's mag maken. |
+| **Nodig je team uit** | Iemand accepteert je uitnodiging. | **Gebruikers** |
 
-Onder de stappen toont **Hoe OneUptime werkt** de vier kernproducten in de volgorde waarin een probleem ze doorloopt: **Monitoren**, **Incidenten & waarschuwingen**, **Bereikbaarheidsdienst** en **Statuspagina's**. Klik op een ervan om het te openen.
+De stap die je eerst doet, is gemarkeerd met **Volgende stap**. In het Free-abonnement van OneUptime Cloud, met één persoon, zegt **Nodig je team uit** dat het het Growth-abonnement nodig heeft, en opent het **Facturering**. Op een zelfgehoste server die nog niet is ingericht, zien de beheerders in plaats daarvan de eigen kaart van de server boven de checklist, met **Instellen afronden**, dat het beheerdashboard opent.
 
-```mermaid title="Wanneer de welkomstchecklist verdwijnt"
+Elke stap zegt hoe lang hij ongeveer duurt, de checklist hoeveel tijd er ongeveer over is, en de volgende stap heeft een eigen knop **Starten**.
+
+Een stap waarvan het record bestaat maar nog niet werkt, zegt eronder waarom, in de woorden van **Inrichtingsstatus**: een statuspagina die geen monitor toont, een monitor die door niets wordt gecontroleerd, een bereikbaarheidsbeleid dat door niets wordt uitgevoerd of dat niemand bereikt, een uitnodiging die niemand heeft geaccepteerd. De stap opent dan de pagina die het oplost, en als het de volgende stap is, noemt de knop de oplossing, zoals **Monitoren toevoegen**.
+
+Zodra **Stel een bereikbaarheidsbeleid in** is afgevinkt, en zolang alleen e-mail je kan oproepen, blijft **Opgeroepen worden via SMS of telefoontje** eronder staan: het opent de begeleide installatie **De juiste persoon oproepen als er iets kapotgaat**, om je telefoon of de mobiele app toe te voegen. Alleen wie bereikbaarheidsbeleid mag maken, ziet het.
+
+Een begeleide installatie doet het hele werk op één pagina, stap voor stap, en eindigt met wat ze heeft ingesteld en wat je daarna doet. Zoek later op de naam om er een opnieuw te openen.
+
+Naast haar stappen somt een begeleide installatie op wat ze instelt, afgevinkt terwijl je vordert, en zegt ze hoe lang ze ongeveer duurt.
+
+Onder de stappen opent een regel **Hoe OneUptime werkt**: alles wat OneUptime doet, en hoe het in elkaar grijpt.
+
+```mermaid title="Wanneer de welkomstchecklist verschijnt"
 flowchart TB
-    open["Start opent"] --> dismissed{"In deze browser<br/>gesloten?"}
-    dismissed -->|"Nee"| done{"Alle vier stappen<br/>klaar?"}
-    dismissed -->|"Ja"| hidden["Geen checklist"]
-    done -->|"Ja"| hidden
-    done -->|"Nee"| shown["De checklist met de<br/>overgebleven stappen"]
+    open["Home opent"] --> answered{"Doelen gekozen<br/>of overgeslagen?"}
+    answered -->|"Nee"| question["Wat wil je<br/>eerst doen?"]
+    answered -->|"Ja"| hidden{"Door jou<br/>verborgen?"}
+    hidden -->|"Ja"| line["Een regel om hem<br/>weer te tonen"]
+    hidden -->|"Nee"| done{"Alle stappen<br/>klaar?"}
+    done -->|"Ja"| gone["Meer om in te stellen,<br/>zolang er iets over is"]
+    done -->|"Nee"| shown["De checklist, met<br/>de resterende stappen"]
 ```
 
-De checklist verdwijnt zodra alle vier stappen klaar zijn. Om hem eerder te verbergen, klikt u op **Verbergen**. Dat wordt onthouden in deze browser, voor dit project; alles wat de stappen openen, staat nog steeds in het menu **Producten**.
+De checklist verdwijnt voor iedereen zodra elke stap klaar is. Om hem eerder te verbergen, klik je op **Verbergen**: hij is dan alleen voor jou verborgen, op elk apparaat, en er blijft een regel met **Tonen** en **Hoe OneUptime werkt**. Wie als lid in het project is uitgenodigd, ziet de checklist niet. **Hoe OneUptime werkt** blijft in elk project één klik verwijderd: open het via **Hulp** of met de knop naast **Verken OneUptime**.
+
+Is de checklist klaar, dan neemt **Meer om in te stellen** zijn plaats in onder de kop, als een kaart tussen de andere: de basisstappen die je doelen niet meebrachten, zoals een statuspagina en je team, elk tot hij werkt, met **Opgeroepen worden via SMS of telefoontje** voorop zolang alleen e-mail je kan oproepen. Met **Verbergen** verberg je hem voor jezelf, zonder dat er een regel achterblijft.
+
+**Hoe OneUptime werkt** opent op **Hoe het in elkaar grijpt**: de vier stappen die een probleem doorloopt, **Detecteren**, **Reageren**, **Communiceren** en **Verbeteren**, elk met de producten die die stap doen. Daarna volgen de categorieën van het menu **Producten**, elk met zijn producten en waarvoor elk dient: kies er een, of ga naar de volgende met de pijltjestoetsen of **Volgende**. Klik op een product om het te openen. Producten die je project verbergt, staan er niet in.
 
 ### Vraagt aandacht
 
-**Vraagt aandacht** toont bij naam wat de getallen tellen: de open incidenten, de open waarschuwingen, de monitoren die niet operationeel zijn, de SLO's in gevaar en het lopende onderhoud, het dringendste eerst. Elke rij toont de ernst of status, zegt wanneer een incident of waarschuwing begon en wanneer het onderhoud eindigt, en opent het item. Van elke soort staan er hooguit vijf, met **Alle tonen** voor de rest. Als er niets openstaat, staat er **Niets vraagt je aandacht**.
+**Vraagt aandacht** toont bij naam wat de getallen tellen: de open incidenten, de open waarschuwingen, de monitoren die niet operationeel zijn, de SLO's in gevaar en het lopende onderhoud, het dringendste eerst. Elke rij toont de ernst of status, zegt wanneer een incident of waarschuwing begon en wanneer het onderhoud eindigt, en opent het item. Van elke soort staan er hooguit vijf, met **Alle tonen** voor de rest, dat dezelfde lijst opent als het getal ervan. Als er niets openstaat, staat er **Niets vraagt je aandacht**.
+
+### Inrichtingsstatus
+
+Als iets in de inrichting van het project zou verhinderen dat mensen een melding krijgen, eindigt **Vraagt aandacht** met **Instellen**: hoeveel dingen een blik nodig hebben. Die regel opent **Inrichtingsstatus**, dat begint met één regel in de kleur van de ernstigste bevinding: hoeveel problemen zouden voorkomen dat mensen worden gewaarschuwd, hoeveel punten het oplossen waard zijn, of **Niets op te lossen**. Daaronder toont de pagina wat er verkeerd is ingericht, het ergste eerst, onder **Oproepen komen niet aan**, **Het oplossen waard** en **Suggesties**: een monitor die niemand oproept, een bereikbaarheidsbeleid dat door niets wordt uitgevoerd, iemand die niet kan worden opgeroepen, sms uitgeschakeld, een bereikbaarheidsschema zonder iemand van dienst, een statuspagina die geen monitor toont, een aangepast domein waarvan het SSL-certificaat niet kon worden uitgegeven, een ingestiesleutel waarmee nooit gegevens zijn binnengekomen. Elke bevinding zegt in één zin wat er mis is, met de namen van je monitors, beleidsregels en mensen vetgedrukt, de monitors of beleidsregels die ze raakt na **Betreft**, en er direct onder de knop die de oplossing opent. Twee los je daar meteen op, nadat een venster precies heeft gezegd wat er verandert: **SMS inschakelen** (of telefoonoproepen, WhatsApp of Telegram), voor wie het mag aanzetten, en **Bereikbaarheidsregel aanmaken**, die het bereikbaarheidsbeleid dat je kiest oproept voor een monitor die niemand opriep. De bevindingen van een monitor zijn de onderbrekingen die zijn kaart **Als dit uitvalt** noemt, en een bereikbaarheidsbeleid dat door niets wordt uitgevoerd, of een aangepast domein dat zijn statuspagina niet opent, zegt het ook bovenaan de eigen pagina van het beleid of de statuspagina. Elke eigenaar die de e-mail bij het aanmaken volgens de kaart nooit bereikt, is ook een bevinding die het oplossen waard is, met dezelfde pagina om het op te lossen. Een bevinding die je team bewust zo laat, kun je met een reden voor iedereen verbergen en terugzetten vanuit **Genegeerd**. Zoeken vindt de pagina als **Inrichtingsstatus**, en AI vragen beantwoordt "is mijn inrichting in orde?" op basis ervan.
 
 ### Je project
 
@@ -90,30 +119,19 @@ De checklist verdwijnt zodra alle vier stappen klaar zijn. Om hem eerder te verb
 
 ### Verken OneUptime
 
-**Verken OneUptime** toont de producten van het menu **Producten** één categorie tegelijk, te beginnen met de essenties. Elk product zegt waarvoor het dient en opent als u erop klikt.
-
-### Het zijmenu van Start
-
-Start zelf heeft geen zijmenu: het toont al alles wat het menu zou tonen. De lijsten die het opent, delen er een dat elke lijst met zijn teller toont en via **Overzicht** terugleidt naar Start:
-
-| Sectie | Pagina's |
-| --- | --- |
-| **Start** | **Overzicht** |
-| **Incidenten** | **Actieve incidenten** en **Actieve episodes** |
-| **Waarschuwingen** | **Actieve waarschuwingen** en **Actieve episodes** |
-| **Monitoren** | **Niet operationeel** |
-| **Geplande gebeurtenissen** | **Lopend** |
-
-Een episode groepeert gerelateerde incidenten of waarschuwingen, zodat u ze als één geheel afhandelt. Zie [Kernbegrippen](/docs/introduction/core-concepts#incidenten-en-waarschuwingen).
+**Verken OneUptime** toont de producten van het menu **Producten** één categorie tegelijk, te beginnen met de essenties. Elk product zegt waarvoor het dient en opent als u erop klikt. De producten die uw project verbergt, staan onder het laatste tabblad, **Meer producten**, met een opmerking dat ze blijven werken.
 
 ## Uw weg vinden
 
-Alles in OneUptime staat onder **Producten** in de bovenste balk. Het menu toont zijn groepen als de rijen van één lijst, en opent altijd met de eerste ervan, de essenties, uitgeklapt: Monitoren, Incidenten, Waarschuwingen, Bereikbaarheidsdienst, Statuspagina's, Geplande onderhoud en SLOs. Elke andere groep (Observability, Beveiliging, AI, Code, Bronnen, Infrastructuur, Cloud, Dashboards & automatisering en Instellingen) is ingeklapt tot een rij van dezelfde lijst. Elke rij noemt de producten van de groep en zegt hoeveel het er zijn. Klik op een rij om hem uit of in te klappen, of ga er met de pijltjestoetsen naartoe en druk op **Enter**.
+Alles in OneUptime staat onder **Producten** in de bovenste balk. Het menu toont zijn groepen als de rijen van één lijst, en opent altijd met de eerste ervan, de essenties, uitgeklapt: Monitoren, Incidenten, Waarschuwingen, Bereikbaarheid, Statuspagina's, Gepland onderhoud en SLOs. Elke andere groep (Observability, Beveiliging, AI & code, Bronnen, Infrastructuur, Cloud, Dashboards & automatisering en Instellingen) is ingeklapt tot een rij van dezelfde lijst. Elke rij noemt de producten van de groep en zegt hoeveel het er zijn. Klik op een rij om hem uit of in te klappen, of ga er met de pijltjestoetsen naartoe en druk op **Enter**.
 
 - **Zoeken vindt alles.** Typ in het zoekvak van het menu om elk product te vinden op naam, op wat het doet, of op een bekend woord zoals `k8s` of `RUM`. Zoeken kijkt ook in de ingeklapte groepen.
 - **U begint waar u bent.** De groep van de pagina waarop u bent, klapt vanzelf uit, en de producten die u onlangs hebt geopend, staan bovenaan.
 - **Uw keuzes blijven.** Het menu onthoudt in uw browser welke van de andere groepen u hebt uit- of ingeklapt. De essenties zijn elke keer dat u het menu opent weer uitgeklapt, ook als u ze had ingeklapt.
 - **Op een telefoon** toont de menuknop de producten op dezelfde manier: de essenties uitgeklapt bovenaan, en elke andere groep als één rij die met een tik opent.
+- **Producten die het project niet gebruikt.** Een Projecteigenaar of Projectbeheerder kan ze verbergen onder **Projectinstellingen → Basis → Producten**. Een verborgen product verhuist naar **Meer producten**, de laatste rij van het menu: Zoeken vindt het nog steeds, de pagina's blijven werken en de gegevens blijven binnenkomen. Zodra er een gegevens ontvangt, meldt Start dat aan wie het weer kan tonen.
+- **Vastzetten.** Houd een product in de bovenbalk, naast **Start** en **Producten**: druk op de punaise op zijn kaart in het menu, of op **Vastzetten** naast de titel van zijn pagina. U kunt er vijf vastzetten, en ze volgen u in elke browser. Op een telefoon staan uw vastgezette producten bovenaan in het menu.
+- **Wat in gebruik is.** In elke groep behalve de essenties en de instellingen staan de producten die uw project gebruikt vooraan, en een product dat u nog niet hebt ingesteld zegt **Niet ingesteld**. In OneUptime Cloud noemt een product dat uw abonnement niet bevat het abonnement dat het wel bevat.
 
 ### De balken bovenaan
 
@@ -125,29 +143,37 @@ Twee balken lopen bovenaan over elke pagina.
 | Rechtsboven | **Zoeken** en **AI vragen**, de meldingenbel met wat u nu nodig heeft (actieve incidenten en waarschuwingen, het bereikbaarheidsbeleid waarin u dienst hebt, openstaande uitnodigingen), **Hulp**, en uw foto, die het menu van uw [account](/docs/introduction/your-account) opent. |
 | Daaronder | **Start** en **Producten** links, **Gebruikersinstellingen** rechts: hoe OneUptime u in dit project bereikt. |
 
-**Hulp** opent deze documentatie (**Documentatie**) en de lijst **Keyboard shortcuts**, en biedt ondersteuning per e-mail en op Slack. Op een smal scherm, zoals een telefoon, verdwijnen **Zoeken**, **AI vragen** en **Hulp** om ruimte te besparen; de bel en uw foto blijven.
+**Hulp** begint met wat u helpt leren: **Snelstart**, **Hoe OneUptime werkt**, **Woordenlijst** en deze documentatie (**Documentatie**). Daaronder staan de lijst **Sneltoetsen** en ondersteuning per e-mail en op Slack. Op een tablet of in een smal venster verdwijnt **AI vragen** om ruimte te besparen: u vindt het tussen de acties in **Zoeken**. Op een telefoon staan **Zoeken** en **Hulp** helemaal bovenaan in de lijst van de menuknop, **Hulp** direct onder **Zoeken**; de bel en uw foto blijven.
+
+Een woord met een stippellijn eronder, zoals **Sondes** in het formulier van een nieuwe monitor, zegt wat het betekent als u ernaar wijst, er met Tab naartoe gaat of erop tikt. Met **Lees meer** opent u het woord in de [Woordenlijst](/docs/introduction/glossary).
 
 ### Pagina's en lijsten
 
 Boven de titel van elke pagina toont een pad zoals *Project › Docker › Instellingen › Eigenaarsregels* waar de pagina staat. Elke stap vóór de laatste opent zijn pagina.
 
-- **Lijsten houden zichzelf bij.** Wanneer ergens een incident of waarschuwing wordt aangemaakt, bevestigd of opgelost, tonen de lijsten met incidenten, waarschuwingen en episodes dat binnen enkele seconden, zonder te vernieuwen. Terwijl u op een lijst midden in iets zit, zoals aangevinkte rijen of een open dialoogvenster, wacht de lijst en haalt ze alles in zodra u klaar bent.
+- **Lijsten houden zichzelf bij.** Wanneer ergens een incident, waarschuwing, monitor of onderhoudsgebeurtenis wordt aangemaakt, gewijzigd of verwijderd, tonen de lijsten met incidenten, waarschuwingen, episodes, monitoren en onderhoudsgebeurtenissen dat binnen enkele seconden, zonder te vernieuwen, en de aantallen ernaast in de zijmenu's ook. De aantallen van de bel, en de lijsten **Actieve incidenten**, **Actieve waarschuwingen**, **Actieve incidentepisodes** en **Actieve waarschuwingsepisodes**, volgen elk project waar u lid van bent, niet alleen het project dat open is. Terwijl u op een lijst midden in iets zit, zoals aangevinkte rijen of een open dialoogvenster, wacht de lijst en haalt ze alles in zodra u klaar bent.
 - **Op een telefoon klappen de filterchips weg** achter **Filter**, zodat de lijst hoger begint. De chips die u hebt ingesteld blijven in beeld, met **Alles wissen**. Druk op **Filter** om alle chips te zien, en nogmaals om ze weer in te klappen.
-- **De pagina's van een incident beginnen met zijn nummer.** De kop, zijn stap in het pad en het browsertabblad tonen `INC-42 Checkout is down`, net als de dialoogvensters die het noemen, zodat incidenten met dezelfde titel uit elkaar te houden zijn. Waarschuwingen, geplande onderhoudsgebeurtenissen en episodes doen hetzelfde.
+- Het item **Kolommen** in het menu **⋯** van een lijst kiest welke kolommen de lijst toont en in welke volgorde, en bewaart ze voor u in deze browser. Een Projecteigenaar of Projectbeheerder kan daar ook **Deze kolommen aan iedereen in dit project tonen** aanvinken: wie voor die lijst geen eigen kolommen heeft gekozen, ziet dan deze, en **Terugzetten naar projectstandaard** zet uw eigen kolommen weer op deze terug.
+- Het item **Compacte rijen** in hetzelfde menu tekent de rijen van elke lijst lager, zodat een lange lijst er ongeveer een vijfde meer toont. De keuze blijft bewaard in deze browser.
+- **Op een telefoon, of in een kaart die te smal is voor haar rijen, wordt een lijst als kaarten getoond, één per rij.** De band erboven zegt in welke volgorde ze staan, zoals **Gesorteerd op Naam**: druk erop om de kolom te kiezen waarop gesorteerd wordt, en **Oplopend** of **Aflopend**.
+- **De pagina's van een incident beginnen met zijn nummer.** De kop, zijn stap in het pad en het browsertabblad tonen `INC-42 Checkout is down`, net als de dialoogvensters die het noemen, zodat incidenten met dezelfde titel uit elkaar te houden zijn. Waarschuwingen, onderhoudsgebeurtenissen en episodes doen hetzelfde.
 
 ## Zoeken naar een pagina, een instelling of een actie
 
 Druk op **Cmd+K** (Mac) of **Ctrl+K** (Windows en Linux), of klik op het zoekpictogram in de bovenste balk, en begin te typen. Zoeken vindt:
 
-- **Elke pagina in de menu's**, onder de naam die het menu haar geeft: API-sleutels, Gevarenzone, Bereikbaarheidsschema's, Ernst van incident, uw eigen Meldingsmethoden. Elk resultaat zegt waar het staat, zoals *Projectinstellingen › Geavanceerd*, zodat pagina's met dezelfde naam (Aangepaste velden bij Incidenten, Waarschuwingen en Monitoren) makkelijk uit elkaar te houden zijn.
-- **De instellingen op een pagina**, onder de naam die hun kaart of schakelaar toont: *SSO vereisen voor inloggen* vindt SSO, en *Meldingskanalen* vindt Meldingsinstellingen. Typ de naam in het Engels of in uw eigen taal.
-- **Acties**, naar wat u wilt doen: Incident melden, Monitor maken of Delete Project, dat de Gevarenzone opent. Een actie die iets verandert, wordt alleen aangeboden aan wie die mag uitvoeren.
+- **Elke pagina in de menu's**, onder de naam die het menu haar geeft: API-sleutels, Project verwijderen, Bereikbaarheidsschema's, Ernst van incident, uw eigen Meldingsmethoden. Elk resultaat zegt waar het staat, zoals *Projectinstellingen › Geavanceerd*, zodat pagina's met dezelfde naam (Aangepaste velden bij Incidenten, Waarschuwingen en Monitoren) makkelijk uit elkaar te houden zijn.
+- **De instellingen op een pagina**, onder de naam die hun kaart of schakelaar toont: *SSO vereisen om aan te melden* vindt SSO, en *Aangepaste SMTP-configuraties* vindt Meldingskanalen. Typ de naam in het Engels of in uw eigen taal.
+- **Acties**, naar wat u wilt doen: Incident melden, Monitor maken of Delete Project, dat de Gevarenzone opent. Statuspagina maken, Bereikbaarheidsbeleid aanmaken, Bereikbaarheidsschema maken, Dashboard aanmaken, Workflow maken en Gebruiker uitnodigen openen het formulier op hun lijst. Een actie die iets verandert, wordt alleen aangeboden aan wie die mag uitvoeren.
 - **Uw monitoren, incidenten, waarschuwingen, statuspagina's en bereikbaarheidsbeleid**, op naam, en incidenten en waarschuwingen ook op nummer, zoals `INC-42`. Elk resultaat van een incident of waarschuwing begint met zijn nummer, zodat twee met dezelfde titel uit elkaar te houden zijn.
+- **De mensen in uw project**, op naam of e-mail, onder Gebruikers: elk opent de pagina van die persoon. U vindt de mensen die de pagina Gebruikers u toont.
+- **De eigen pagina's van een record**: op een statuspagina opent *sso* de pagina Single Sign-On ervan. Elders voegt u de naam van het record of de soort toe: *status page sso*, of *acme subscribers* voor de abonnees van een statuspagina met de naam Acme. Alleen records die u mag zien worden aangeboden, en een hernoemde pagina wordt nog gevonden onder de oude naam, zoals *advanced settings*.
+- **De documentatie**, in een groep *Documentatie* onder al het andere: de pagina's en secties waarvan de woorden overeenkomen met wat u typt, in uw taal, ook met een typfout. Elke opent in een nieuw tabblad, zodat u uw plek houdt.
 
 Zoeken leest wat u typt zoals u het bedoelt:
 
 - Hoofdletters, accenten, spaties en koppeltekens maken niet uit: *on-call*, *on call* en *oncall* vinden dezelfde pagina's, en woorden mogen in elke volgorde staan.
-- Het kent voor veel pagina's andere woorden, in het Engels: *pager* of *escalation* voor Bereikbaarheidsbeleid, *rota* voor Bereikbaarheidsschema's, *2fa* voor tweestapsverificatie, *delete project* voor de Gevarenzone.
+- Het kent voor veel pagina's andere woorden, in het Engels: *pager* of *escalation* voor Bereikbaarheidsbeleid, *rota* voor Bereikbaarheidsschema's, *2fa* voor tweefactorauthenticatie, *remove project* voor Project verwijderen.
 - Voeg de naam van het product toe om een zoekopdracht te verfijnen: *incident custom fields* vindt de pagina Aangepaste velden van Incidenten.
 - Een kleine tikfout, zoals *incidnet*, vindt nog steeds wat u bedoelde als niets exact overeenkomt.
 
@@ -155,7 +181,7 @@ Met een leeg zoekvak toont Zoeken de pagina's die u onlangs hebt geopend, de act
 
 ## Sneltoetsen
 
-Druk overal in het dashboard op `?` om alle sneltoetsen te zien, of open **Hulp** en kies **Keyboard shortcuts**. Op een Mac is `Mod` de Command-toets; op Windows en Linux is het Ctrl.
+Druk overal in het dashboard op `?` om alle sneltoetsen te zien, of open **Hulp** en kies **Sneltoetsen**. Op een Mac is `Mod` de Command-toets; op Windows en Linux is het Ctrl.
 
 | Toetsen | Wat ze doen |
 | --- | --- |
@@ -175,9 +201,9 @@ Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de let
 | `g` dan `m` | Monitoren |
 | `g` dan `i` | Incidenten |
 | `g` dan `a` | Waarschuwingen |
-| `g` dan `o` | Bereikbaarheidsdienst |
+| `g` dan `o` | Bereikbaarheid |
 | `g` dan `s` | Statuspagina's |
-| `g` dan `e` | Geplande onderhoud |
+| `g` dan `e` | Gepland onderhoud |
 | `g` dan `d` | Dashboards |
 | `g` dan `l` | Logboeken |
 | `g` dan `t` | Traces |

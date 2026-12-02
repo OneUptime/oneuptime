@@ -1,6 +1,6 @@
-# Catalogue de services
+# Services
 
-Le catalogue de services liste les applications et les microservices que vous exploitez. OneUptime ajoute un service dès que sa télémétrie arrive pour la première fois, puis réunit ses journaux, ses traces, ses métriques, ses exceptions, ses incidents et ses propriétaires sur une seule page, pour que chacun sache ce que fait un service, à qui il appartient et comment il se porte.
+Services liste les applications et les microservices que vous exploitez. OneUptime ajoute un service dès que sa télémétrie arrive pour la première fois, puis réunit ses journaux, ses traces, ses métriques, ses exceptions, ses incidents et ses propriétaires sur une seule page, pour que chacun sache ce que fait un service, à qui il appartient et comment il se porte. Pour choisir entre un service, un groupe de moniteurs et une étiquette, consultez [Lequel choisir ?](/docs/introduction/which-one#groupe-de-moniteurs-service-ou-étiquette).
 
 :::cards
 - [Comment un service entre dans le catalogue](#comment-un-service-entre-dans-le-catalogue): Son `service.name`, dès sa première télémétrie.
@@ -26,7 +26,7 @@ flowchart TB
 - **Le nom fait l'identité du service.** La comparaison ignore la casse : `Checkout-API` et `checkout-api` sont un seul service. Un nouveau `service.name` crée un nouveau service.
 - **Les conteneurs se nomment eux-mêmes.** La télémétrie des agents Docker et Podman nomme un service d'après son conteneur quand elle n'a pas de `service.name`.
 - **Une clé d'ingestion peut nommer le service.** Les données OpenTelemetry envoyées avec une clé qui a un **Nom du service épinglé** sont rangées sous ce nom, quel que soit leur `service.name`. Voir [Clés d'ingestion](/docs/telemetry/ingestion-keys#verrouiller-une-clé-de-navigateur).
-- **Les navigateurs et les téléphones ne sont pas des services.** La télémétrie d'un navigateur ou d'une application mobile appartient plutôt à une [application RUM](/docs/rum/applications).
+- **Les navigateurs et les téléphones ne sont pas des services.** La télémétrie d'un navigateur ou d'une application mobile, et tout ce qui est envoyé avec une clé Navigateur ou Mobile, appartient plutôt à une [application RUM](/docs/rum/applications).
 - **Les étiquettes peuvent venir avec la télémétrie.** Un attribut de ressource nommé `oneuptime.label.<name>` ajoute l'étiquette `<name>:<value>` au service, par exemple `oneuptime.label.team=payments` pour `team:payments`.
 
 À chaque arrivée de télémétrie, **Dernière fois vu** du service avance, et ses détails sont rafraîchis à partir des attributs de ressource qui l'accompagnent :
@@ -43,7 +43,7 @@ flowchart TB
 ## Avant de commencer
 
 - **Une télémétrie qui arrive** avec un `service.name`. Voir [OpenTelemetry](/docs/telemetry/open-telemetry) : `OTEL_SERVICE_NAME` le définit.
-- **Un rôle qui peut lire les services.** Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member ou Settings Viewer, ou un rôle personnalisé avec la permission Read Service. Créer, modifier et supprimer des services demande Project Owner, Project Admin, Project Member, Settings Admin ou Settings Member, ou les permissions de service correspondantes.
+- **Un rôle qui peut lire les services.** Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, Administrateur des paramètres, Membre des paramètres ou Lecteur des paramètres, ou un rôle personnalisé avec la permission Read Service. Créer, modifier et supprimer des services demande Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des paramètres ou Membre des paramètres, ou les permissions de service correspondantes.
 
 ## Trouver un service
 
@@ -57,17 +57,22 @@ Pour ajouter un service avant l'arrivée de sa télémétrie, par exemple pour d
 
 ## Les pages d'un service
 
-Le menu latéral d'un service compte cinq sections :
+Le menu latéral d'un service compte six sections :
 
 | Section | Pages |
 | --- | --- |
-| **Basique** | **Vue d'ensemble** : requêtes, taux d'erreur et latence p95 tirés de ses spans, graphiques et détails. **Recommandations** : des moniteurs prêts à l'emploi pour le service, choisis selon son langage. **Propriétaires** : les personnes et les équipes qui en sont responsables. **Fil d'activité** : tout ce qui lui est arrivé, de sa création à chaque modification depuis. |
-| **Télémétrie** | Ses **Journaux**, **Traces**, **Métriques**, **Profils de performance**, **Exceptions** et **Source Maps**, déjà filtrés sur ce service. |
+| **Basique** | **Vue d'ensemble** : requêtes, taux d'erreur et latence p95 à partir de ses spans, graphiques, déploiements d'exécution, métadonnées du catalogue et détails. **Recommandations** : moniteurs prêts à l'emploi pour le service, choisis selon son langage. **Moniteurs** : les moniteurs qui surveillent ce service, où vous pouvez lier des moniteurs existants ou en créer un nouveau déjà lié ici. **Dépendances** : appelants en amont et services, bases de données et files en aval découverts via la télémétrie. **SLO** : les SLO qui mesurent ses requêtes, où vous pouvez en créer un qui mesure déjà le service. **Propriétaires** : les personnes et les équipes qui en sont responsables. **Champs personnalisés** : les champs de métadonnées personnalisés de votre projet sur le service. **Fil d'activité** : tout ce qui lui est arrivé, de sa création à chaque modification depuis. |
+| **Télémétrie** | Ses **Journaux**, **Événements de sécurité**, **Traces**, **Métriques**, **Profils**, **Exceptions** et **Source Maps**, déjà filtrés sur ce service. |
 | **Activité** | Les **Incidents**, les **Alertes** et les événements de **Maintenance planifiée** qui le concernent. |
-| **Développeurs** | **Terraform**, **API**, **CLI** et **Assistants IA** : le service géré depuis du code. Cette section est d'abord repliée. |
+| **Sécurité** | **Sécurité des données** : les données sensibles que contiennent ses journaux, traces et exceptions, et ce qu'il faut corriger ([Données sensibles dans la télémétrie](/docs/data-security/telemetry)). **Conformité** : la situation de ces données face à chaque référentiel, avec un interrupteur qui désactive un référentiel ou une exigence pour ce service ([Conformité de Sécurité des données](/docs/data-security/compliance#sur-la-page-dune-ressource)). Cette section apparaît dès que Sécurité des données a analysé la télémétrie du service, et elle est d'abord repliée. |
+| **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI** et **Assistants IA** : le service géré depuis du code. Cette section est d'abord repliée. |
 | **Avancé** | **Paramètres**, **Journaux d'audit** et **Supprimer le service**. **Avancé** est replié au départ : dépliez-le d'abord. |
 
+À côté de son nom, la **Vue d'ensemble** d'un service indique si sa télémétrie arrive : **Reçoit des données** tant que quelque chose est arrivé au cours des 30 dernières minutes, **Aucune donnée récente** dès que plus rien n'arrive, et **En attente de données** avant sa première télémétrie. Un service qui n'envoie des spans que lorsqu'il traite des requêtes affiche **Aucune donnée récente** dès que personne ne l'appelle : à lui seul, ce n'est donc pas une panne.
+
 Les propriétaires comptent au-delà de la page : un rôle dont la portée est Owned lit la télémétrie des services qui vous appartiennent, à vous ou à vos équipes. Voir [Télémétrie](/docs/permissions/index#télémétrie).
+
+La **Vue d'ensemble** d'un service a une carte **Utilisé par** : les moniteurs qui surveillent le service, et les SLOs qui les mesurent. Archiver ou supprimer le service, sur ses pages ou depuis la liste, les dit d'abord. Ce que vous ne pouvez pas ouvrir est compté, pas nommé.
 
 ## Modifier un service
 
@@ -78,11 +83,15 @@ Ouvrez le service, dépliez **Avancé** dans son menu latéral et cliquez sur **
 
 ### Le renommer ou le décrire
 
-Dans **Détails du service**, cliquez sur **Modifier les détails** pour changer son **Nom**, sa **Description** ou ses **Étiquettes**. Le nom doit toujours correspondre au `service.name` que sa télémétrie rapporte : changez-le aussi dans votre configuration OpenTelemetry, sinon la prochaine télémétrie crée un nouveau service.
+Sur **Détails du service**, cliquez sur **Modifier les détails** pour modifier son **Nom d'affichage**, sa **Description**, son **Nom du service (service.name)** ou ses **Étiquettes**. La télémétrie est associée par **Nom du service (service.name)**, donc renommer le nom d'affichage est sans risque et conserve la télémétrie existante rattachée au même service.
 
 ### Choisir sa couleur et sa pile technologique
 
 Dans **Paramètres du service**, cliquez sur **Modifier les paramètres**. La **Couleur du service** repère le service dans les graphiques et les listes ; un nouveau service reçoit la sienne. **Pile technologique** est facultative : laissez-la vide pour afficher le langage détecté dans sa télémétrie.
+
+### Définir les métadonnées opérationnelles
+
+Sur **Métadonnées opérationnelles**, cliquez sur **Modifier les métadonnées opérationnelles** pour définir **Niveau de service**, **Cycle de vie**, **Politique d'astreinte par défaut**, **URL du dépôt** et **URL du runbook principal** du service.
 :::
 
 La même page contient la conservation du service, repliée sous **Plus de paramètres**. Les cartes **Conservation des données de télémétrie** et **Rétention par type de télémétrie** conservent sa télémétrie plus ou moins longtemps que la conservation par défaut du projet. Elles font partie de l'[Enterprise Edition](/docs/self-hosted/enterprise), et du forfait Scale sur OneUptime Cloud ; sans elles, la page montre ce qu'elles apportent, et le service garde la conservation du projet.
@@ -112,11 +121,15 @@ Vérifiez que sa télémétrie porte un `service.name`. La télémétrie d'un na
 **Dernière fois vu** est mis à jour environ une fois par minute, pas à chaque lot, et peut donc avoir une minute environ de retard sur la télémétrie en direct.
 :::
 
+:::details Un service affiche « Aucune donnée récente »
+Rien n'est arrivé de ce service au cours des 30 dernières minutes. C'est normal pour un service qui n'envoie de la télémétrie que lorsqu'il traite des requêtes, quand personne ne l'appelle. S'il devrait traiter des requêtes, vérifiez qu'il tourne, que son exportateur OpenTelemetry atteint OneUptime et qu'il envoie toujours le même `service.name` : un nouveau nom crée un nouveau service.
+:::
+
 ## Étapes suivantes
 
 :::cards
 - [Explorateur de journaux](/docs/telemetry/logs-explorer): Chercher dans les journaux d'un service.
 - [Explorateur de traces](/docs/telemetry/traces-explorer): Suivre ses requêtes.
-- [Suivi des exceptions](/docs/telemetry/exceptions): Trier les erreurs qu'il lève.
+- [Exceptions](/docs/telemetry/exceptions): Trier les erreurs qu'il lève.
 - [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules): Donner étiquettes et propriétaires aux nouveaux services.
 :::

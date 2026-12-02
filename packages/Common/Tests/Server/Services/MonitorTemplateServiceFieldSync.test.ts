@@ -25,6 +25,10 @@ import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  MONITOR_NOT_LINKED_REFUSAL,
+  SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL,
+} from "../../../Utils/Monitor/MonitorTemplateLinkRefusal";
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { stubRowsCallerMayWriteLikeFindBy } from "../TestingUtils/RowsCallerMayWrite";
@@ -163,6 +167,14 @@ function mockSync(
   jest
     .spyOn(MonitorTemplateService, "countLinkedMonitors")
     .mockResolvedValue(monitors.length);
+  /*
+   * None of the linked monitors was made for a network device by an import:
+   * an API template's monitors made that way would each keep their
+   * device's host, row by row (#9546, MonitorTemplateServiceDeviceAddressSync).
+   */
+  jest
+    .spyOn(MonitorTemplateService, "hasMonitorsMadeForDevices")
+    .mockResolvedValue(false);
 
   return {
     updateOne: jest.spyOn(MonitorService, "updateOneById").mockResolvedValue(1),
@@ -309,7 +321,7 @@ describe("MonitorTemplateService validates saved field exclusions", () => {
 
     await expect(
       service.beforeCreate({ data: template, props: { tenantId: PROJECT_ID } }),
-    ).rejects.toThrow("Monitor type is required");
+    ).rejects.toThrow(SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL);
   });
 
   it("continues accepting unfinished templates without exclusions", async () => {
@@ -845,7 +857,7 @@ describe("MonitorTemplateService field exclusions", () => {
         fields: ["monitorSteps"],
         props,
       }),
-    ).rejects.toThrow("Monitor is not linked to this template");
+    ).rejects.toThrow(MONITOR_NOT_LINKED_REFUSAL);
     expect(mocks.updateOne).not.toHaveBeenCalled();
   });
 

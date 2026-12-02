@@ -1,12 +1,13 @@
-# Persoonlijke bereikbaarheidsregels
+# Hoe ik bereikbaar ben
 
-Je bereikbaarheidsregels bepalen hoe een oproep je bereikt: welke van je meldingsmethoden OneUptime probeert, en hoe lang na het begin van de oproep. Elk soort oproep heeft eigen regels, één set per ernst, zodat een kritiek incident je meteen kan bellen terwijl een lichte waarschuwing op een e-mail wacht. Je stelt ze in onder **Gebruikersinstellingen → Bereikbaarheidsregels**.
+Je bereikbaarheidsregels bepalen hoe een oproep je bereikt: welke van je meldingsmethoden OneUptime probeert, en hoe lang na het begin van de oproep. Elk soort oproep heeft eigen regels, één set per ernst, zodat een kritiek incident je meteen kan bellen terwijl een lichte waarschuwing op een e-mail wacht. Je stelt ze in onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 
 > [!NOTE]
 > Deze regels zijn alleen van jou. De **Bereikbaarheidsregels** onder **Incidenten → Regels** en **Waarschuwingen → Regels** zijn iets anders: die bepalen welk bereikbaarheidsbeleid een nieuw incident of een nieuwe waarschuwing uitvoert.
 
 :::cards
 - [Hoe een oproep je bereikt](#hoe-een-oproep-je-bereikt): Je regels voor één oproep, stap voor stap.
+- [Eén reeks voor alles](#eén-reeks-voor-alles): De stappen die elke oproep probeert, één keer ingesteld.
 - [De regels waarmee je begint](#de-regels-waarmee-je-begint): Wat elke geverifieerde methode toevoegt, en hoe je het inkort.
 - [Een regel toevoegen](#een-regel-toevoegen): Een methode en een wachttijd voor één ernst.
 - [Pushregels](#pushregels): Door de stille modus heen klinken, en herhalen tot iemand bevestigt.
@@ -24,18 +25,69 @@ flowchart TB
     ack["Je bevestigt"] -.->|"stopt de rest"| third
 ```
 
-De meeste berichten kunnen de oproep bevestigen: e-mails, sms'jes en berichten via WhatsApp, Telegram, Slack, Microsoft Teams en Mattermost bevatten een bevestigingslink, en een telefoongesprek vraagt je op 1 te drukken. Kun je een oproep niet aannemen, dan kun je hem via dezelfde berichten escaleren, en een telefoongesprek vraagt je op 2 te drukken: het beleid roept meteen het volgende niveau op, en je wordt er niet meer over opgeroepen. Zie [Een oproep escaleren](/docs/on-call/escalation-rules#een-oproep-escaleren). Elke oproep die je krijgt, staat onder **Gebruikersinstellingen → Bereikbaarheidslogboeken**, waar **Tijdlijn bekijken** elk verzonden bericht toont en of het is afgeleverd.
+De meeste berichten kunnen de oproep bevestigen: e-mails, sms'jes en berichten via WhatsApp, Telegram, Slack, Microsoft Teams en Mattermost bevatten een bevestigingslink, en een telefoongesprek vraagt je op 1 te drukken. Kun je een oproep niet aannemen, dan kun je hem via dezelfde berichten escaleren, en een telefoongesprek vraagt je op 2 te drukken: het beleid roept meteen het volgende niveau op, en je wordt er niet meer over opgeroepen. Zie [Een oproep escaleren](/docs/on-call/escalation-rules#een-oproep-escaleren). Elke oproep die je krijgt, staat onder **Gebruikersinstellingen → Bereikbaarheidslogboeken**, waar **Tijdlijn bekijken** elk verzonden bericht toont en wat ervan is geworden, zoals het meldingslogboek het zegt: **Afgeleverd** voor een sms die de provider heeft afgeleverd, **Gelezen** voor een WhatsApp-bericht dat je hebt geopend, en **Bezig met bellen** zolang een gesprek nog overgaat.
+
+### Wat een telefoongesprek zegt
+
+Een telefoongesprek zegt van wie het komt, wat er is gebeurd, hoe ernstig het is en welk nummer het heeft, daarna welke toets wat doet en ten slotte de titel. Je kunt op elk moment een toets indrukken, ook terwijl het gesprek nog praat. Druk je niets in, dan zegt het gesprek de details en de toetsen nog één keer, wacht het 10 seconden en hangt het op, en blijft de oproep onbevestigd:
+
+```text
+This is a call from Acme Production.
+A new Critical Incident has been created: I N C 42.
+Press 1 to acknowledge, or 2 to escalate.
+Checkout API is down for customers in Europe.
+(5 seconds)
+A new Critical Incident has been created: I N C 42.
+Checkout API is down for customers in Europe.
+Press 1 to acknowledge, or 2 to escalate.
+(10 seconds)
+You did not press a key, so this incident is not acknowledged. Good bye.
+```
+
+Druk je op een toets die het gesprek niet aanbood, zoals 3, # of *, dan zegt het gesprek "That key does nothing." en vraagt het opnieuw om een toets. Het vraagt hooguit twee keer opnieuw, even vaak als het de toetsen zegt wanneer je niets indrukt; daarna beëindigt een verkeerde toets het gesprek en blijft de oproep onbevestigd. De toetsen 1 en 2 werken zoals ze altijd hebben gedaan.
+
+Het gesprek noemt je project. Een gesprek dat niet bij een project hoort, zoals een verificatiecode, noemt OneUptime of de naam waaronder je zelf gehoste installatie bekendstaat. Een titel van meer dan ongeveer 100 tekens wordt na een heel woord afgekapt, en OneUptime bewaart de volledige titel. De letters van een nummer als `INC-42` worden één voor één uitgesproken, zodat de stem ze nooit als een woord leest.
+
+Een gesprek is in de taal waarin je OneUptime gebruikt wanneer het Twilio-account waarlangs het gaat met een van de stemmen van OneUptime spreekt: alles wat het zegt, de antwoorden op je toetsen inbegrepen, met een stem van jouw taal, een vrouwenstem als de stem van het account een vrouwenstem is en een mannenstem als het een mannenstem is. De toetsen blijven hetzelfde: 1 om te bevestigen, 2 om te escaleren. Een gesprek via een account dat zijn standaardstem houdt, is in het Engels, net als een gesprek met iemand die OneUptime in het Perzisch gebruikt, dat geen enkele stem spreekt: zie [De stem waarmee oproepen spreken](/docs/self-hosted/twilio-integration#de-stem-waarmee-oproepen-spreken).
+
+Ook het gesprek dat je telefoonnummer verifieert, is in jouw taal: het zegt zijn code cijfer voor cijfer, met een pauze tussen de cijfers, drie keer. Dat geldt ook voor de sms met je verificatiecode: de code staat aan het eind als gewone cijfers, en hij past in één sms, welke taal je ook gebruikt. Een gesprek via de eigen [Sms- en belgateway](/docs/self-hosted/sms-and-call-gateway) van je installatie krijgt zijn woorden in jouw taal, en de gateway kiest de stem.
+
+## Eén reeks voor alles
+
+**Gebruikersinstellingen → Hoe ik bereikbaar ben** opent met uw reeks: genummerde stappen die elke oproep op volgorde probeert, voor incidenten, waarschuwingen en episodes van elk ernstniveau. Elke stap is een moment, zoals meteen of na 5 minuten, met de geverifieerde methoden die dan samen uitgaan. Een latere stap gaat alleen uit als niemand de oproep tegen die tijd heeft bevestigd.
+
+:::steps
+### Een manier toevoegen om u te bereiken
+
+Klik bij een stap op **Toevoegen** om een van uw geverifieerde methoden op het moment van die stap te sturen, of op **Stap toevoegen** om na de laatste stap een nieuwe te beginnen. Een nummer of adres dat nog op zijn code wacht, staat onder **Nog niet geverifieerd**, met **Verifiëren**. Zonder de pagina te verlaten stuurt **Je telefoon toevoegen** onder de stappen een code naar uw nummer, en zodra het geverifieerd is, roept het nummer u op per sms en per telefoongesprek; **Deze browser gebruiken** en **Download de app** voegen push op dezelfde manier toe.
+
+### Kiezen wanneer die wordt gebruikt
+
+Klik op het moment van een stap, zoals **Meteen**, en kies een ander, tot een uur: de hele stap verschuift. Een push-stap zegt ook hoe die klinkt en of die herhaalt: zie [Pushregels](#pushregels).
+
+### Opslaan
+
+Klik op **Wijzigingen opslaan**, dat verschijnt zodra er iets is veranderd. Dat schrijft dezelfde regels in elke kaart van elk tabblad: de regels die u met de hand aan elke kaart zou toevoegen.
+:::
+
+**Test uw oproepen**, onderaan de pagina, stuurt u een testoproep via deze regels.
+
+Als je server nu geen e-mail, sms of telefoonoproepen kan versturen, is een stap van die soort gemarkeerd met **Wordt nu niet verstuurd**, en de pagina zegt één keer wie het kan inrichten.
+
+Verdient een ernstniveau iets anders, dan opent **Anders voor sommige ernstniveaus**, de knop naast de titel, de tabbladen en kaarten die hieronder staan beschreven. Een kaart die van uw reeks afwijkt, is gemarkeerd met **Wijkt af van de reeks**. De pagina opent nog steeds op uw stappen en vermeldt daaronder elke kaart die afwijkt en wat die in plaats daarvan doet. **Wijzigingen opslaan** laat die kaarten zoals ze zijn; **Deze reeks voor elk ernstniveau gebruiken**, aan het eind van die lijst, geeft ook hun uw reeks, nadat het de kaarten heeft genoemd die hun afwijking verliezen. Een ernstniveau dat uw project heeft gearchiveerd, houdt zijn eigen regels.
+
+Een dienstbeleid bepaalt wie wordt opgeroepen en wanneer het volgende niveau komt. Hoe u wordt bereikt, is deze reeks, voor elk beleid dat u oproept.
 
 ## De vier tabbladen
 
-**Gebruikersinstellingen → Bereikbaarheidsregels** heeft een tabblad voor elk soort oproep. Elk tabblad heeft een kaart per ernst, met de naam en de kleur die je project eraan gaf:
+**Gebruikersinstellingen → Hoe ik bereikbaar ben** heeft een tabblad voor elk soort oproep. Elk tabblad heeft een kaart per ernst, met de naam en de kleur die je project eraan gaf:
 
 | Tabblad | Oproepen voor | Kaarten voor |
 | --- | --- | --- |
 | **Incidenten** | Incidenten | Ernstniveaus van incidenten |
 | **Incidentepisodes** | Episodes die incidenten bundelen | Ernstniveaus van incidenten |
 | **Waarschuwingen** | Waarschuwingen | Ernstniveaus van waarschuwingen |
-| **Waarschuwing Episodes** | Episodes die waarschuwingen bundelen | Ernstniveaus van waarschuwingen |
+| **Waarschuwingsepisodes** | Episodes die waarschuwingen bundelen | Ernstniveaus van waarschuwingen |
 
 Een episode roept je op via zijn eigen bereikbaarheidsbeleid, los van de incidenten of waarschuwingen erin, daarom staan zijn regels op een eigen tabblad. Het adres van de pagina noemt het geopende tabblad, bijvoorbeeld `/dashboard/{projectId}/user-settings/on-call-rules?type=alerts`; de andere waarden zijn `incident-episodes` en `alert-episodes`, en zonder `type` opent de pagina op **Incidenten**.
 
@@ -43,7 +95,7 @@ Een ernst die uw project heeft gearchiveerd, staat na de andere, gemarkeerd met 
 
 ## De regels waarmee je begint
 
-Elke methode die je verifieert, krijgt een regel op elke kaart van elk tabblad, verstuurd zodra je wordt opgeroepen. Je aanmeld-e-mailadres heeft ze sinds de dag dat je lid werd, zodat een oproep je altijd bereikt. Verifieer een telefoonnummer voor sms, en elke oproep stuurt je ook een sms.
+Elke methode die je verifieert, krijgt een regel op elke kaart van elk tabblad, verstuurd zodra je wordt opgeroepen. Je aanmeld-e-mailadres heeft ze sinds de dag dat je lid werd, zodat een oproep je altijd bereikt. Verifieer een telefoonnummer voor sms, en elke oproep stuurt je ook een sms. Als je project een standaardreeks heeft, volgt een methode die je verifieert die in plaats daarvan: zie [De standaardreeks](#de-standaardreeks).
 
 Dat is een veilig begin, en meestal te veel. Kort het in tot wat elke ernst verdient:
 
@@ -55,16 +107,28 @@ Dat is een veilig begin, en meestal te veel. Kort het in tot wat elke ernst verd
 
 Je eigen regels hebben geen stille uren: houd lage ernstniveaus op e-mail, of op een pushregel ingesteld op **Normaal**, zodat ze je nooit wakker maken. Om de oproep voor een laag ernstniveau voor iedereen op werktijden te laten wachten, zet je de bereikbaarheidsregel die oproept op **Alleen tijdens werktijden**: zie [Bereikbaarheidsregels](/docs/alerts/settings#bereikbaarheidsregels).
 
+## De standaardreeks
+
+Een project kan een standaardreeks hebben: hoe een lid wordt opgeroepen zodra het een manier verifieert om bereikt te worden. Een Projecteigenaar of Projectbeheerder stelt die in bij **Standaardreeks voor nieuwe leden**, ingeklapt onder **Meer instellingen** op **Projectinstellingen → Meldingen → Meldingskanalen**, met kanalen in plaats van iemands eigen apparaten: bijvoorbeeld meteen een push en na 5 minuten een telefoongesprek.
+
+Met een standaardreeks krijgt een methode die je verifieert een regel bij elke stap van haar kanaal, op elke kaart van elk tabblad, en een kanaal dat de reeks weglaat krijgt er geen. Regels die je al hebt, veranderen nooit, en een oproep die geen regel vindt, valt nog steeds terug op je geverifieerde methoden.
+
+Om hem te geven aan leden die al regels hebben, gebruikt een beheerder **Standaardreeks toepassen** op de pagina Gereedheid: zie [De standaardreeks toepassen](/docs/on-call/readiness#de-standaardreeks-toepassen). Ieder van hen krijgt één e-mail.
+
+Om hem zelf te volgen, klik je op **Beginnen met de standaardreeks**, naast **Anders voor sommige ernstniveaus**. Je stappen worden die van de reeks, met je eigen geverifieerde methoden: een manier die je niet hebt geverifieerd, wordt weggelaten en genoemd, en je houdt in plaats daarvan je eigen stappen. Er verandert niets tot je op **Wijzigingen opslaan** klikt.
+
+**Telefoon voor mensen met dienst**, ernaast, vraagt iedereen met dienst om een geverifieerd nummer voor sms, telefoongesprekken of WhatsApp. Zolang je er geen hebt, zegt deze pagina dat boven **Je telefoon toevoegen**, en Gereedheid en Inrichtingsstatus noemen je. Niemand wordt buitengesloten.
+
 ## Een regel toevoegen
 
 :::steps
 ### De kaart openen
 
-Ga naar **Gebruikersinstellingen → Bereikbaarheidsregels**, open het tabblad voor het soort oproep en zoek de kaart van de ernst.
+Ga naar **Gebruikersinstellingen → Hoe ik bereikbaar ben**, open het tabblad voor het soort oproep en zoek de kaart van de ernst.
 
 ### De methode kiezen
 
-Klik op **Melding Regel toevoegen**. Kies bij **Meldingsmethode** een van je geverifieerde methoden; een methode die je niet hebt geverifieerd, wordt niet aangeboden.
+Klik op **Meldingsregel toevoegen**. Kies bij **Meldingsmethode** een van je geverifieerde methoden; een methode die je niet hebt geverifieerd, wordt niet aangeboden.
 
 ### Kiezen hoe een push klinkt
 
@@ -72,7 +136,7 @@ Kies voor een telefoon bij **Pushmelding** **Kritieke waarschuwing** of **Normaa
 
 ### De wachttijd instellen
 
-Kies **Stel mij op de hoogte na**: **Onmiddellijk**, **5 minuten**, **10 minuten**, **15 minuten**, **30 minuten** of **1 uur**. Klik dan in het venster op **Melding Regel toevoegen**.
+Kies **Stel mij op de hoogte na**: **Onmiddellijk**, **5 minuten**, **10 minuten**, **15 minuten**, **30 minuten** of **1 uur**. Klik dan in het venster op **Meldingsregel toevoegen**.
 :::
 
 De kaart toont haar regels in volgorde van wachttijd, met **Meldingsmethode** en **Op de hoogte stellen na** voor elke regel.
@@ -92,11 +156,11 @@ Een regel die een telefoon oproept, bepaalt hoe zijn push klinkt:
 | **Kritieke waarschuwing** | Gaat af, ook als de telefoon op stil staat of Niet storen aan is, zodra Critical On-Call Alerts in de app OneUptime On-Call aanstaat. Een nieuwe telefoonregel begint hier. |
 | **Normaal** | Volgt de geluids-, stilte- en Niet storen-instellingen van de telefoon. |
 
-Een pushregel, voor een telefoon of een browser, kan zijn push ook herhalen tot iemand bevestigt: **Niet herhalen**, de standaard, of **Elke minuut**, **Elke 2 minuten**, **Elke 3 minuten**, **Elke 5 minuten**, **Elke 10 minuten**, **Elke 15 minuten** of **Elke 30 minuten**. Hij herhaalt tot 10 keer extra, en stopt zodra het incident, de waarschuwing of de episode is bevestigd. Zie [Kritieke bereikbaarheidswaarschuwingen](/docs/self-hosted/push-notifications#kritieke-dienstmeldingen-stille-modus-doorbreken).
+Een pushregel, voor een telefoon of een browser, kan zijn push ook herhalen tot iemand bevestigt: **Niet herhalen**, de standaard, of **Elke minuut**, **Elke 2 minuten**, **Elke 3 minuten**, **Elke 5 minuten**, **Elke 10 minuten**, **Elke 15 minuten** of **Elke 30 minuten**. Hij herhaalt tot 10 keer extra, en stopt zodra het incident, de waarschuwing of de episode is bevestigd. Een oproep die na een bevestiging doorgaat, zoals een nieuwe oproep, herhaalt tot iemand die hij opriep antwoordt of het incident, de waarschuwing of de episode is opgelost: [Als meerdere beleidsregels oproepen](/docs/on-call/policies#als-meerdere-beleidsregels-oproepen) noemt ze. Zie [Kritieke bereikbaarheidswaarschuwingen](/docs/self-hosted/push-notifications#kritieke-dienstmeldingen-stille-modus-doorbreken).
 
 ## Als een ernst geen regel heeft
 
-Een ernst die je project later toevoegt, krijgt binnen een paar minuten regels, gemaakt uit de keuzes die je op dat tabblad al hebt gemaakt: dezelfde methoden, na dezelfde wachttijden. Had je op dat tabblad geen regels, dan krijgt hij je geverifieerde e-mailadres, meteen.
+Een ernst die je project later toevoegt, krijgt binnen een paar minuten regels, gemaakt uit de keuzes die je op dat tabblad al hebt gemaakt: dezelfde methoden, na dezelfde wachttijden, en een push die net zo klinkt en net zo herhaalt. Had je op dat tabblad geen regels, dan krijgt hij je geverifieerde e-mailadres, meteen. Als je project een standaardreeks heeft, volgt je e-mailadres die in plaats daarvan: zie [De standaardreeks](#de-standaardreeks).
 
 Een oproep die toch geen regel vindt, gaat alsnog naar je geverifieerde methoden, en je krijgt er een e-mail over; zie [Als geen regel past](/docs/notifications/index#als-geen-regel-past).
 
@@ -105,12 +169,12 @@ De API kan een afmeldregel opslaan, met `isOptOut` ingesteld en zonder methode: 
 :::
 
 :::details De terugval voor een heel project uitzetten
-Een projecteigenaar, of iemand met **Manage Billing**, kan via de API `disableOnCallNotificationFallback` van het project instellen. Een oproep die geen regel vindt, wordt dan niet afgeleverd, en het logboek ervan zegt dat de gebruiker regels moet toevoegen onder **Gebruikersinstellingen → Bereikbaarheidsregels**.
+Een Projecteigenaar, of iemand met **Manage Billing**, kan via de API `disableOnCallNotificationFallback` van het project instellen. Een oproep die geen regel vindt, wordt dan niet afgeleverd, en het logboek ervan zegt dat de gebruiker regels moet toevoegen onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 :::
 
 ## Regels van een teamgenoot
 
-Projecteigenaren en -beheerders kunnen dezelfde pagina voor iedereen in het project bekijken en wijzigen: onder **Gebruikers** openen ze de persoon, en dan **Bereikbaarheidsregels** in de sectie **Bereikbaarheid**. **Gereedheid**, ernaast, toont of elke ernst die persoon bereikt. Wanneer iemand anders je regels toevoegt, wijzigt of verwijdert, krijg je daarover een e-mail, en elke wijziging staat in het auditlogboek van het project.
+Projecteigenaren en Projectbeheerders kunnen dezelfde pagina voor iedereen in het project bekijken en wijzigen: onder **Gebruikers** openen ze de persoon, en dan **Hoe ik bereikbaar ben** in de sectie **Bereikbaarheid**. **Gereedheid**, ernaast, toont of elke ernst die persoon bereikt. Wanneer iemand anders je regels toevoegt, wijzigt of verwijdert, krijg je daarover een e-mail, en elke wijziging staat in het auditlogboek van het project.
 
 ## Probleemoplossing
 

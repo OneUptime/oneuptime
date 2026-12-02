@@ -39,6 +39,7 @@ function readLocale(code: string): LocaleData {
 
 const EN: LocaleData = readLocale("en");
 const DE: LocaleData = readLocale("de");
+const AR: LocaleData = readLocale("ar");
 
 let activeLocale: LocaleData = EN;
 
@@ -57,7 +58,8 @@ jest.mock("react-i18next", () => {
           );
         },
         i18n: {
-          language: activeLocale === DE ? "de" : "en",
+          language:
+            activeLocale === DE ? "de" : activeLocale === AR ? "ar" : "en",
         },
       };
     },
@@ -81,6 +83,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeRowCard";
 import NeedsAttention, {
+  ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION,
   ALL_CLEAR_DESCRIPTION,
   ALL_CLEAR_TITLE,
   AttentionGroup,
@@ -96,6 +99,7 @@ import {
   toHeadline,
 } from "../../../UI/Components/Table/EmptyTableMessage";
 import IconProp from "../../../Types/Icon/IconProp";
+import { LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME } from "../../../UI/Utils/LineDirection";
 import { resolveFlex } from "../../ResponsiveFlexLayout";
 import {
   describeHeightFill,
@@ -109,9 +113,11 @@ import {
 } from "../../ResponsiveVisibility";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
+import DataSecurityIssue from "../../../Models/DatabaseModels/DataSecurityIssue";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -119,10 +125,19 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
+import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
+import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePriority";
+import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
+import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
+import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import Color from "../../../Types/Color";
+import { DataAttentionKind } from "../../../Types/DataObservability/DataObservabilityAttention";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SecuritySeverity from "../../../Types/SecuritySeverity";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import { createTranslator } from "../../../UI/Utils/TranslateTemplate";
 
@@ -314,6 +329,37 @@ function linkOf(element: HTMLElement): string {
   return element.closest("a")?.getAttribute("href") || "";
 }
 
+/*
+ * The query of an address, read the way the list it opens reads it: each
+ * parameter's value decoded and parsed. Nothing, when there is none.
+ */
+function listStateIn(href: string): Record<string, unknown> | null {
+  const query: string = href.includes("?") ? href.split("?")[1]! : "";
+  const params: URLSearchParams = new URLSearchParams(query);
+  const names: Array<string> = Array.from(params.keys());
+
+  if (names.length === 0) {
+    return null;
+  }
+
+  return Object.fromEntries(
+    names.map((name: string): [string, unknown] => {
+      return [name, JSON.parse(params.get(name) || "null")];
+    }),
+  );
+}
+
+// The SLOs list's chips that show the SLOs at risk, as its bar reads them.
+const SLOS_AT_RISK_STATE: Record<string, unknown> = {
+  "slos-table-facets": {
+    facetSelections: {
+      sloEnabled: ["true"],
+      sloStatus: ["At Risk", "Budget Exhausted"],
+    },
+    facetOperators: { sloEnabled: "is", sloStatus: "is" },
+  },
+};
+
 beforeEach(() => {
   activeLocale = EN;
   currentProjectId = new ObjectID(PROJECT_ID);
@@ -359,22 +405,44 @@ describe("the groups", () => {
     expect(screen.queryByTestId("home-attention-group-maintenance")).toBeNull();
   });
 
-  test("each kind says its total and opens its full list", () => {
+  /*
+   * In the product the kind belongs to, with that product's side menu: Home
+   * keeps no lists of its own (#6857), so Active alerts' View all is Alerts >
+   * Active Alerts, never a page under Home. The SLOs list holds every SLO, so
+   * the SLOs' View all opens it with its chips set to the SLOs at risk.
+   */
+  test("each kind says its total and opens its full list, in its own product", () => {
     renderCard(busy());
 
-    const expected: Array<[AttentionGroupKey, string, PageMap]> = [
-      [AttentionGroupKey.Incidents, "2", PageMap.HOME_ACTIVE_INCIDENTS],
-      [AttentionGroupKey.Alerts, "1", PageMap.HOME_ACTIVE_ALERTS],
-      [AttentionGroupKey.Monitors, "1", PageMap.HOME_NOT_OPERATIONAL_MONITORS],
-      [AttentionGroupKey.Slos, "2", PageMap.SLOS],
+    const expected: Array<[AttentionGroupKey, string, PageMap, string]> = [
+      [
+        AttentionGroupKey.Incidents,
+        "2",
+        PageMap.UNRESOLVED_INCIDENTS,
+        "incidents/unresolved",
+      ],
+      [
+        AttentionGroupKey.Alerts,
+        "1",
+        PageMap.UNRESOLVED_ALERTS,
+        "alerts/unresolved",
+      ],
+      [
+        AttentionGroupKey.Monitors,
+        "1",
+        PageMap.MONITORS_INOPERATIONAL,
+        "monitors/inoperational",
+      ],
+      [AttentionGroupKey.Slos, "2", PageMap.SLOS, "slos"],
       [
         AttentionGroupKey.Maintenance,
         "1",
-        PageMap.HOME_ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
+        PageMap.ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
+        "scheduled-maintenance-events/ongoing",
       ],
     ];
 
-    for (const [key, count, pageMap] of expected) {
+    for (const [key, count, pageMap, address] of expected) {
       expect(
         screen.getByTestId(`home-attention-group-${key}-count`),
       ).toHaveTextContent(count);
@@ -382,7 +450,16 @@ describe("the groups", () => {
         `home-attention-group-${key}-view-all`,
       );
       expect(viewAll).toHaveTextContent("View all");
-      expect(linkOf(viewAll)).toBe(routeOf(pageMap));
+
+      const href: string = linkOf(viewAll);
+
+      expect(href.split("?")[0]).toBe(routeOf(pageMap));
+      expect(href.split("?")[0]).toBe(`/dashboard/${PROJECT_ID}/${address}`);
+      expect(href).not.toContain("/home");
+      expect({ key, state: listStateIn(href) }).toEqual({
+        key,
+        state: key === AttentionGroupKey.Slos ? SLOS_AT_RISK_STATE : null,
+      });
     }
   });
 
@@ -845,5 +922,401 @@ describe("in German", () => {
         "home-attention-unavailable-state-description",
       ),
     ).toHaveTextContent(german(UNAVAILABLE_DESCRIPTION));
+  });
+});
+
+/*
+ * A title cut short in a line read right to left lost its start: on an
+ * Arabic page an English incident title ended in "...returning 503 errors"
+ * with its first words gone. A title that reads the other way from the page
+ * gets a line of its own direction, so it is cut at its own end, and stands
+ * where the page's lines start, under the rows' other titles
+ * (LineDirection). A title that reads as the page does is drawn as before.
+ */
+describe("a title that reads the other way from the page", () => {
+  const ARABIC_TITLE: string = "تعطل واجهة الدفع";
+
+  function titleOf(row: HTMLElement, title: string): HTMLElement {
+    return within(row).getByText(title);
+  }
+
+  test("an English title on an Arabic page reads left to right, standing where the page's lines start", () => {
+    activeLocale = AR;
+    renderCard(busy());
+
+    const title: HTMLElement = titleOf(
+      rowsOf(AttentionGroupKey.Incidents)[0]!,
+      "Checkout API returning 503 errors",
+    );
+
+    expect(title).toHaveAttribute("dir", "ltr");
+    expect(title).toHaveClass(
+      "block",
+      "truncate",
+      LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
+    );
+  });
+
+  test("so does every kind's: an alert, a monitor, an SLO and maintenance", () => {
+    activeLocale = AR;
+    renderCard(busy());
+
+    const titles: Array<[AttentionGroupKey, string]> = [
+      [AttentionGroupKey.Alerts, "CPU above 90% on orders-db-1"],
+      [AttentionGroupKey.Monitors, "Checkout API"],
+      [AttentionGroupKey.Slos, "Checkout availability"],
+      [AttentionGroupKey.Maintenance, "Database failover drill"],
+    ];
+
+    for (const [groupKey, text] of titles) {
+      const title: HTMLElement = titleOf(rowsOf(groupKey)[0]!, text);
+
+      expect([text, title.getAttribute("dir")]).toEqual([text, "ltr"]);
+      expect([
+        text,
+        title.classList.contains(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME),
+      ]).toEqual([text, true]);
+    }
+  });
+
+  test("an Arabic title on an Arabic page is drawn as it always was", () => {
+    activeLocale = AR;
+    renderCard(
+      overview({
+        activeIncidents: list([
+          incident({ number: 9, title: ARABIC_TITLE, state: "Investigating" }),
+        ]),
+      }),
+    );
+
+    const title: HTMLElement = titleOf(
+      rowsOf(AttentionGroupKey.Incidents)[0]!,
+      ARABIC_TITLE,
+    );
+
+    expect(title).not.toHaveAttribute("dir");
+    expect(title).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+    expect(title).toHaveClass("block", "truncate");
+  });
+
+  test("on an English page an English title is drawn as it always was, and an Arabic one reads right to left", () => {
+    renderCard(
+      overview({
+        activeIncidents: list([
+          incident({ number: 9, title: ARABIC_TITLE, state: "Investigating" }),
+          incident({
+            number: 8,
+            title: "Checkout API returning 503 errors",
+            state: "Investigating",
+          }),
+        ]),
+      }),
+    );
+
+    const [arabicRow, englishRow]: Array<HTMLElement> = rowsOf(
+      AttentionGroupKey.Incidents,
+    );
+    const arabic: HTMLElement = titleOf(arabicRow!, ARABIC_TITLE);
+    const english: HTMLElement = titleOf(
+      englishRow!,
+      "Checkout API returning 503 errors",
+    );
+
+    expect(arabic).toHaveAttribute("dir", "rtl");
+    expect(arabic).toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+    expect(english).not.toHaveAttribute("dir");
+    expect(english).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+  });
+
+  test("a row without a title says so in the page's words, as a line of the page", () => {
+    activeLocale = AR;
+    renderCard(overview({ activeIncidents: list([incident({ number: 7 })]) }));
+
+    const untitled: unknown = AR["Untitled"];
+    expect(typeof untitled).toBe("string");
+    expect(untitled).not.toBe("Untitled");
+
+    const title: HTMLElement = titleOf(
+      rowsOf(AttentionGroupKey.Incidents)[0]!,
+      untitled as string,
+    );
+
+    expect(title).not.toHaveAttribute("dir");
+    expect(title).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+  });
+
+  test("a title of numbers alone reads as the page does", () => {
+    activeLocale = AR;
+    renderCard(
+      overview({
+        activeIncidents: list([incident({ number: 6, title: "503 / 504" })]),
+      }),
+    );
+
+    const title: HTMLElement = titleOf(
+      rowsOf(AttentionGroupKey.Incidents)[0]!,
+      "503 / 504",
+    );
+
+    expect(title).not.toHaveAttribute("dir");
+  });
+});
+
+describe("the project's setup (Setup health, #6812)", () => {
+  function renderWithSetup(
+    data: HomeOverviewData | null,
+    setupHealthCount: number | null | undefined,
+  ): void {
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={data}
+          isLoading={false}
+          now={NOW}
+          setupHealthCount={setupHealthCount}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  beforeEach(() => {
+    activeLocale = EN;
+  });
+
+  test("things that need a look end the card with Setup, opening Setup health from Home", () => {
+    renderWithSetup(
+      overview({
+        activeIncidents: list([incident({ number: 1, title: "Down" })]),
+      }),
+      3,
+    );
+
+    const setup: HTMLElement = screen.getByTestId("home-attention-group-setup");
+
+    expect(setup).toHaveTextContent("Setup");
+    expect(
+      screen.getByTestId("home-attention-group-setup-count"),
+    ).toHaveTextContent("3");
+
+    const row: HTMLElement = screen.getByTestId("home-attention-row-setup");
+
+    expect(row).toHaveTextContent("3 things in your setup need a look.");
+    expect(linkOf(row)).toBe(
+      `/dashboard/${PROJECT_ID}/home/setup-health?from=home`,
+    );
+
+    // After what is open now.
+    const incidents: HTMLElement = screen.getByTestId(
+      `home-attention-group-${AttentionGroupKey.Incidents}`,
+    );
+
+    expect(
+      incidents.compareDocumentPosition(setup) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The open count counts problems, never the setup.
+    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
+      "1 open",
+    );
+  });
+
+  test("one thing is said in the singular", () => {
+    renderWithSetup(overview(), 1);
+
+    expect(screen.getByTestId("home-attention-row-setup")).toHaveTextContent(
+      "1 thing in your setup needs a look.",
+    );
+  });
+
+  test("nothing open and something in the setup: the card is the Setup section, never all clear", () => {
+    renderWithSetup(overview(), 2);
+
+    expect(screen.getByTestId("home-attention-groups")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("home-attention-group-setup"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("home-attention-empty")).toBeNull();
+    expect(screen.queryByText(ALL_CLEAR_TITLE)).toBeNull();
+    expect(screen.queryByTestId("home-attention-total")).toBeNull();
+  });
+
+  test.each([
+    ["nothing in the setup", 0],
+    ["no count read", null],
+    ["no count asked for", undefined],
+  ])(
+    "%s: no Setup section, and the card is as it always was",
+    (_label: string, count: number | null | undefined) => {
+      renderWithSetup(overview(), count);
+
+      expect(screen.queryByTestId("home-attention-group-setup")).toBeNull();
+      expect(screen.getByTestId("home-attention-empty")).toHaveAttribute(
+        "data-state",
+        "all-clear",
+      );
+    },
+  );
+
+  test("in German, the section and its line are in the reader's words", () => {
+    activeLocale = DE;
+    renderWithSetup(overview(), 3);
+
+    const row: HTMLElement = screen.getByTestId("home-attention-row-setup");
+
+    expect(row).not.toHaveTextContent("things in your setup need a look");
+    expect(row).toHaveTextContent("3");
+  });
+});
+
+describe("product-aware empty state and non-monitor signals (#11668)", () => {
+  test("zero synthetic monitors with active products shows All Clear instead of Nothing Monitored", () => {
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview({ totalMonitors: 0 })}
+          isLoading={false}
+          now={NOW}
+          activeProductsCount={2}
+        />
+      </MemoryRouter>,
+    );
+
+    const empty: HTMLElement = screen.getByTestId("home-attention-empty");
+    expect(empty).toHaveAttribute("data-state", "all-clear");
+    expect(empty).toHaveTextContent(ALL_CLEAR_TITLE);
+    expect(empty).toHaveTextContent(ALL_CLEAR_ACTIVE_PRODUCTS_DESCRIPTION);
+    expect(empty).not.toHaveTextContent(NOTHING_MONITORED_TITLE);
+  });
+
+  test("renders open security cases, pending playbook approvals, data security issues, data observability issues, unresolved exceptions, and new AI insights", () => {
+    const secCase: SecurityCase = Object.assign(new SecurityCase(), {
+      _id: id(101),
+      title: "Suspicious root login",
+      caseNumber: 12,
+      caseNumberWithPrefix: "SEC-12",
+      lastDetectedAt: ago(15 * MINUTE),
+      securityCasePriority: Object.assign(new SecurityCasePriority(), {
+        name: "Critical",
+        color: new Color("#dc2626"),
+      }),
+      securityCaseStatus: Object.assign(new SecurityCaseStatus(), {
+        name: "New",
+        color: new Color("#ef4444"),
+      }),
+    });
+
+    const approval: SecurityPlaybookRun = Object.assign(
+      new SecurityPlaybookRun(),
+      {
+        _id: id(102),
+        playbookName: "Block Compromised IP",
+        securityCaseId: new ObjectID(id(101)),
+        createdAt: ago(10 * MINUTE),
+        securityCase: secCase,
+      },
+    );
+
+    const dataSecIssue: DataSecurityIssue = Object.assign(
+      new DataSecurityIssue(),
+      {
+        _id: id(103),
+        title: "Unencrypted PII bucket",
+        severity: SecuritySeverity.Critical,
+        riskScore: 92,
+        lastDetectedAt: ago(30 * MINUTE),
+      },
+    );
+
+    const exception: TelemetryException = Object.assign(
+      new TelemetryException(),
+      {
+        _id: id(104),
+        exceptionType: "TypeError",
+        message: "Cannot read properties of undefined",
+        occuranceCount: 42,
+        unhandled: true,
+        lastSeenAt: ago(5 * MINUTE),
+      },
+    );
+
+    const aiInsight: AIInsight = Object.assign(new AIInsight(), {
+      _id: id(105),
+      title: "Checkout latency regression detected",
+      severity: AIInsightSeverity.High,
+      status: AIInsightStatus.ActionRequired,
+      createdAt: ago(20 * MINUTE),
+    });
+
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview({
+            totalMonitors: 0,
+            openSecurityCases: { items: [secCase], count: 1 },
+            pendingSecurityApprovals: { items: [approval], count: 1 },
+            openDataSecurityIssues: { items: [dataSecIssue], count: 1 },
+            openDataObservabilityIssues: {
+              items: [
+                {
+                  kind: DataAttentionKind.TableLate,
+                  name: "analytics.orders",
+                  where: "prod-warehouse",
+                  message: null,
+                  overdueBySeconds: 3600,
+                  since: ago(HOUR).toISOString(),
+                  dataStoreId: id(201),
+                  dataAssetId: id(202),
+                  dataPipelineId: null,
+                  dataCheckId: null,
+                  dataProductId: null,
+                  dataReconciliationId: null,
+                  alert: null,
+                },
+              ],
+              count: 1,
+            },
+            unresolvedExceptions: { items: [exception], count: 1 },
+            newAiInsights: { items: [aiInsight], count: 1 },
+          })}
+          isLoading={false}
+          now={NOW}
+          activeProductsCount={5}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.SecurityCases}`,
+      ),
+    ).toHaveTextContent("Suspicious root login");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.SecurityApprovals}`,
+      ),
+    ).toHaveTextContent("Block Compromised IP");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.DataSecurityIssues}`,
+      ),
+    ).toHaveTextContent("Unencrypted PII bucket");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.DataObservabilityIssues}`,
+      ),
+    ).toHaveTextContent("analytics.orders");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.Exceptions}`,
+      ),
+    ).toHaveTextContent("TypeError");
+    expect(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.AiInsights}`,
+      ),
+    ).toHaveTextContent("Checkout latency regression detected");
+    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
+      "6 open",
+    );
   });
 });

@@ -1,19 +1,19 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { StateListType } from "Common/Utils/StateOrder";
 import OnCallDutyPoliciesView from "../../../Components/OnCallPolicy/OnCallPolicies";
 import IncidentEpisodeFeedElement from "../../../Components/IncidentEpisode/IncidentEpisodeFeed";
 import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/PublicNoteSubscriberNotificationDefault";
 import PrivateRecordPublicNotes from "Common/Types/StatusPage/PrivateRecordPublicNotes";
 import IncidentEpisodeMemberRoleAssignment from "../../../Components/IncidentEpisode/IncidentEpisodeMemberRoleAssignment";
-import { assignIncidentEpisodeRole } from "../../../Utils/EventRoleAssignment";
-import IncidentEpisodeRoleMember from "Common/Models/DatabaseModels/IncidentEpisodeRoleMember";
+import {
+  EventRoleGates,
+  useEpisodeRoleGates,
+} from "../../../Utils/EventRoleGates";
+import {
+  assignIncidentEpisodeRole,
+  reassignIncidentEpisodeRole,
+} from "../../../Utils/EventRoleAssignment";
 import { PeoplePickerOption } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
-import PermissionGate, {
-  ModelAction,
-  PermissionGateOptions,
-} from "Common/UI/Utils/PermissionGate";
-import { usePrivateRecordGate } from "Common/UI/Utils/PrivateRecordScope";
 import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
@@ -27,6 +27,10 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import Pill from "Common/UI/Components/Pill/Pill";
+import {
+  isRecordNameAsWritten,
+  recordNameInSentence,
+} from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import BaseAPI from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -42,6 +46,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -49,9 +54,11 @@ import ChangeEpisodeState from "../../../Components/IncidentEpisode/ChangeState"
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentEpisodeMember from "Common/Models/DatabaseModels/IncidentEpisodeMember";
 import TelemetrySnapshotPanel from "../../../Components/Telemetry/TelemetrySnapshotPanel";
+import { EventMetricSubject } from "../../../Utils/EventMetricInvestigation";
 import {
   DerivedTelemetrySnapshot,
   EMPTY_TELEMETRY_SNAPSHOT,
+  TelemetrySnapshotSource,
   deriveTelemetrySnapshot,
 } from "../../../Utils/TelemetrySnapshot";
 import { JSONObject } from "Common/Types/JSON";
@@ -70,10 +77,12 @@ import {
   getOwnersFact,
 } from "../../../Components/EventView/EventPeopleFacts";
 import {
+  EventRoleMember,
   EventRolesSnapshot,
   PrimaryRoleHolding,
   getPrimaryRoleHolding,
   withRoleGiven,
+  withRoleReassigned,
 } from "../../../Utils/EventPeople";
 import IncidentEpisodeOwnerTeam from "Common/Models/DatabaseModels/IncidentEpisodeOwnerTeam";
 import IncidentEpisodeOwnerUser from "Common/Models/DatabaseModels/IncidentEpisodeOwnerUser";
@@ -84,20 +93,19 @@ import {
   getIncidentEpisodeMemberRow,
 } from "../../../Components/EpisodeView/EpisodeMembers";
 import {
-  FetchedEpisodeMembers,
-  fetchEpisodeMembers,
-} from "../../../Components/EpisodeView/FetchEpisodeMembers";
+  INCIDENT_EPISODE_FIRST_MEMBER,
+  fetchFirstEpisodeMember,
+} from "../../../Components/EpisodeView/EpisodeFirstMember";
 import {
   EpisodeTiming,
   getEpisodeTiming,
 } from "../../../Components/EpisodeView/EpisodeTiming";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import { EventStateTimelineDate } from "../../../Utils/EventDuration";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import {
-  translatableTerm,
-  Translator,
-} from "Common/UI/Utils/TranslateTemplate";
+import { getUnsetText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
@@ -110,18 +118,19 @@ import {
   WorkspaceChannelLink,
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 const IncidentEpisodeView: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   /*
-   * On a private record's page, what the reader holds on it: a change of it
-   * or of a part of it - a link, a member, a role - is offered only when a
-   * team of theirs that owns it may make it (PrivateRecordScope).
+   * What the header offers of the commander's role - Assign and the name
+   * that hands it on - as the roles card asks it: with what the reader
+   * holds on a private episode, and what the server says they may do on
+   * this one (EventRoleGates, #10272).
    */
-  const privateRecordGate: (
-    model: BaseModel,
-  ) => PermissionGateOptions | undefined = usePrivateRecordGate();
+  const roleGates: EventRoleGates = useEpisodeRoleGates();
   const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
   const modelIdString: string = modelId.toString();
@@ -159,8 +168,29 @@ const IncidentEpisodeView: FunctionComponent<
    * Members are the episode's membership, as on the member card: an incident
    * that joined this episode and then a later one is still this one's.
    */
-  const [telemetrySnapshot, setTelemetrySnapshot] =
-    useState<DerivedTelemetrySnapshot>(EMPTY_TELEMETRY_SNAPSHOT);
+  const [snapshotSource, setSnapshotSource] =
+    useState<TelemetrySnapshotSource | null>(null);
+
+  /*
+   * Worked out as the page is drawn, so the line saying which series the
+   * charts were narrowed to is in the reader's words, and follows the
+   * language when it changes after the episode was read: "(nicht gesetzt)"
+   * for a group whose attribute held nothing, on a German page (#8269).
+   */
+  const unsetLabel: string = getUnsetText(translator);
+  const telemetrySnapshot: DerivedTelemetrySnapshot = useMemo(() => {
+    return snapshotSource
+      ? deriveTelemetrySnapshot({
+          ...snapshotSource,
+          unsetLabel: unsetLabel,
+        })
+      : EMPTY_TELEMETRY_SNAPSHOT;
+  }, [snapshotSource, unsetLabel]);
+
+  // The member whose telemetry the snapshot shows: its monitor's rule is drawn.
+  const [snapshotMemberId, setSnapshotMemberId] = useState<string | undefined>(
+    undefined,
+  );
 
   const requestIdRef: MutableRefObject<number> = useRef<number>(0);
   const hasLoadedRef: MutableRefObject<boolean> = useRef<boolean>(false);
@@ -215,8 +245,8 @@ const IncidentEpisodeView: FunctionComponent<
     requestIdRef.current = requestId;
 
     try {
-      const [firstMembers, episodeTimelines, stateList, loaded]: [
-        FetchedEpisodeMembers<Incident> | null,
+      const [firstMember, episodeTimelines, stateList, loaded]: [
+        Incident | null,
         ListResult<IncidentEpisodeStateTimeline>,
         ListResult<IncidentState>,
         IncidentEpisode | null,
@@ -225,20 +255,17 @@ const IncidentEpisodeView: FunctionComponent<
          * The one read here the page can do without: it takes the episode's
          * membership as well as its incidents, and a reader who may not read
          * the membership (a custom role) still gets the overview, without
-         * the panel.
+         * the panel. Its first member is the one the episode's Root Cause
+         * page charts the metrics of, picked by the same rule.
          */
-        fetchEpisodeMembers<Incident, IncidentEpisodeMember>({
+        fetchFirstEpisodeMember<Incident, IncidentEpisodeMember>({
           episodeId: modelId,
-          membership: INCIDENT_EPISODE_MEMBERSHIP,
-          modelType: Incident,
+          kind: INCIDENT_EPISODE_FIRST_MEMBER,
           select: {
             _id: true,
             telemetryQuery: true,
             seriesLabels: true,
           },
-          sortField: "declaredAt",
-          sortOrder: SortOrder.Ascending,
-          limit: 1,
         }).catch((): null => {
           return null;
         }),
@@ -301,14 +328,11 @@ const IncidentEpisodeView: FunctionComponent<
         return;
       }
 
-      const firstMember: Incident | undefined = firstMembers?.members[0];
-
-      setTelemetrySnapshot(
-        deriveTelemetrySnapshot({
-          storedTelemetryQuery: firstMember?.telemetryQuery,
-          seriesLabels: firstMember?.seriesLabels as JSONObject | undefined,
-        }),
-      );
+      setSnapshotSource({
+        storedTelemetryQuery: firstMember?.telemetryQuery,
+        seriesLabels: firstMember?.seriesLabels as JSONObject | undefined,
+      });
+      setSnapshotMemberId(firstMember?.id?.toString() || undefined);
 
       setEpisode(loaded);
       setIncidentStates(stateList.data as IncidentState[]);
@@ -417,6 +441,16 @@ const IncidentEpisodeView: FunctionComponent<
     );
   }
 
+  const episodeTimelineDates: Array<EventStateTimelineDate> =
+    episodeStateTimeline.map(
+      (timeline: IncidentEpisodeStateTimeline): EventStateTimelineDate => {
+        return {
+          stateId: timeline.incidentStateId?.toString(),
+          startsAt: timeline.startsAt,
+        };
+      },
+    );
+
   const timing: EpisodeTiming = getEpisodeTiming({
     // Older episodes predate declaredAt; they started when they were created.
     startedAt: episode?.declaredAt || episode?.createdAt || undefined,
@@ -431,14 +465,7 @@ const IncidentEpisodeView: FunctionComponent<
         isResolvedState: state.isResolvedState,
       };
     }),
-    timelines: episodeStateTimeline.map(
-      (timeline: IncidentEpisodeStateTimeline) => {
-        return {
-          stateId: timeline.incidentStateId?.toString(),
-          startsAt: timeline.startsAt,
-        };
-      },
-    ),
+    timelines: episodeTimelineDates,
   });
 
   const incidentCount: number | undefined =
@@ -461,8 +488,9 @@ const IncidentEpisodeView: FunctionComponent<
   /*
    * Who runs the episode, first in its header: the commander (the
    * project's primary incident role) and the owners, teams first, each
-   * filled right there - Assign and Add - while the episode is open, by a
-   * reader who may give a role or add an owner.
+   * filled right there - Assign, the commander's name that hands the role
+   * on (#10195), and Add - while the episode is open, by a reader who may
+   * give a role, hand one on or add an owner.
    */
   const peopleFacts: Array<EventStatusFact> = [];
   const primaryRole: PrimaryRoleHolding | null = getPrimaryRoleHolding(
@@ -470,11 +498,9 @@ const IncidentEpisodeView: FunctionComponent<
       ? rolesSnapshot.value
       : undefined,
   );
-  const mayAssignRoles: boolean = PermissionGate.check(
-    new IncidentEpisodeRoleMember(),
-    ModelAction.Create,
-    privateRecordGate(new IncidentEpisodeRoleMember()),
-  ).isAllowed;
+  // Handing it on is the role row's update, as the roles card's Reassign is.
+  const mayReassignRoles: boolean = roleGates.mayReassign;
+  const mayAssignRoles: boolean = roleGates.mayAssign;
   const commanderFact: EventStatusFact | null = getCommanderFact({
     holding: primaryRole,
     onAssign:
@@ -510,6 +536,54 @@ const IncidentEpisodeView: FunctionComponent<
                     withRoleGiven({
                       snapshot: current.value,
                       roleId: primaryRole.role.id,
+                      person: person,
+                    }) || current.value,
+                };
+              },
+            );
+            setRolesRefreshToken((token: number): number => {
+              return token + 1;
+            });
+            // Role changes are recorded on the episode feed.
+            setContentRefreshToken((token: number): number => {
+              return token + 1;
+            });
+          },
+    onReassign:
+      timing.isResolved || !primaryRole || !mayReassignRoles
+        ? undefined
+        : async (
+            member: EventRoleMember,
+            person: PeoplePickerOption,
+          ): Promise<void> => {
+            const episodeId: string = modelIdString;
+
+            await reassignIncidentEpisodeRole({
+              memberId: new ObjectID(member.memberId!),
+              userId: new ObjectID(person.id),
+            });
+
+            // Named at once; the roles card's read says the same a moment later.
+            setRolesSnapshot(
+              (
+                current: {
+                  subjectId: string;
+                  value: EventRolesSnapshot;
+                } | null,
+              ): {
+                subjectId: string;
+                value: EventRolesSnapshot;
+              } | null => {
+                if (!current || current.subjectId !== episodeId) {
+                  return current;
+                }
+
+                return {
+                  subjectId: episodeId,
+                  value:
+                    withRoleReassigned({
+                      snapshot: current.value,
+                      member: member,
                       person: person,
                     }) || current.value,
                 };
@@ -587,10 +661,10 @@ const IncidentEpisodeView: FunctionComponent<
           className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-inset ring-red-100"
         >
           <span className="min-w-0 break-words">
-            {translator.translateTemplate(
-              "Couldn't refresh episode timings: {{error}}",
-              { error: refreshError },
-            )}
+            <ErrorSentence
+              template="Couldn't refresh episode timings: {{error}}"
+              error={refreshError}
+            />
           </span>
           <button
             type="button"
@@ -615,9 +689,7 @@ const IncidentEpisodeView: FunctionComponent<
           value={
             timing.durationStartsAt ? (
               <EventStartTileValue startedAt={timing.durationStartsAt} />
-            ) : (
-              "-"
-            )
+            ) : undefined
           }
           description={getEventStartedByText(
             {
@@ -634,7 +706,10 @@ const IncidentEpisodeView: FunctionComponent<
         <EventStatTile
           variant="segment"
           label={translator.translateTemplate("{{stateName}} in", {
-            stateName: translatableTerm(timing.acknowledgedStateName),
+            stateName: recordNameInSentence(
+              StateListType.IncidentState,
+              timing.acknowledgedStateName,
+            ),
           })}
           icon={IconProp.Check}
           value={timing.timeToAcknowledge}
@@ -642,7 +717,10 @@ const IncidentEpisodeView: FunctionComponent<
         <EventStatTile
           variant="segment"
           label={translator.translateTemplate("{{stateName}} in", {
-            stateName: translatableTerm(timing.resolvedStateName),
+            stateName: recordNameInSentence(
+              StateListType.IncidentState,
+              timing.resolvedStateName,
+            ),
           })}
           icon={IconProp.CheckCircle}
           value={timing.timeToResolve}
@@ -651,7 +729,9 @@ const IncidentEpisodeView: FunctionComponent<
           variant="segment"
           label="Incidents"
           icon={IconProp.Alert}
-          value={incidentCount === undefined ? "-" : incidentCount.toString()}
+          value={
+            incidentCount === undefined ? undefined : incidentCount.toString()
+          }
         />
       </EventStatBar>
 
@@ -687,6 +767,10 @@ const IncidentEpisodeView: FunctionComponent<
             title="Incidents in this episode"
             singularNoun="incident"
             pluralNoun="incidents"
+            countTemplate={{
+              one: "{{count}} incident",
+              other: "{{count}} incidents",
+            }}
             viewAllRoute={RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENT_EPISODE_VIEW_INCIDENTS] as Route,
               { modelId: modelId },
@@ -706,7 +790,19 @@ const IncidentEpisodeView: FunctionComponent<
                 telemetryQuery={telemetrySnapshot.telemetryQuery}
                 snapshotWindow={telemetrySnapshot.snapshotWindow}
                 seriesSummary={telemetrySnapshot.seriesSummary}
+                seriesLabels={telemetrySnapshot.seriesLabels}
                 eventNoun="incident"
+                metricRuleEventId={snapshotMemberId}
+                /*
+                 * Anchored on the episode: a metric snapshot's investigation,
+                 * and the time ranges of a logs, traces or exceptions one.
+                 */
+                subject={EventMetricSubject.IncidentEpisode}
+                startedAt={timing.durationStartsAt}
+                endedAt={timing.durationEndsAt}
+                stateTimeline={episodeTimelineDates}
+                states={incidentStates}
+                stateList={StateListType.IncidentState}
               />
             </div>
           )}
@@ -718,6 +814,8 @@ const IncidentEpisodeView: FunctionComponent<
               notifyStatusPageSubscribersByDefault
             }
             isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)}
+            // Execute On-Call Policy follows where the episode stands.
+            standing={timing.standing}
           />
         </div>
 
@@ -806,7 +904,7 @@ const IncidentEpisodeView: FunctionComponent<
                   fieldType: FieldType.Element,
                   getElement: (item: IncidentEpisode): ReactElement => {
                     if (!item.episodeNumber) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
@@ -828,13 +926,17 @@ const IncidentEpisodeView: FunctionComponent<
                   fieldType: FieldType.Entity,
                   getElement: (item: IncidentEpisode): ReactElement => {
                     if (!item["currentIncidentState"]) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
                       <Pill
                         color={item.currentIncidentState.color || Black}
                         text={item.currentIncidentState.name || "Unknown"}
+                        isUserContent={isRecordNameAsWritten(
+                          StateListType.IncidentState,
+                          item.currentIncidentState.name,
+                        )}
                       />
                     );
                   },
@@ -850,13 +952,17 @@ const IncidentEpisodeView: FunctionComponent<
                   fieldType: FieldType.Entity,
                   getElement: (item: IncidentEpisode): ReactElement => {
                     if (!item["incidentSeverity"]) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
                       <Pill
                         color={item.incidentSeverity.color || Black}
                         text={item.incidentSeverity.name || "Unknown"}
+                        isUserContent={isRecordNameAsWritten(
+                          StateListType.IncidentSeverity,
+                          item.incidentSeverity.name,
+                        )}
                       />
                     );
                   },
@@ -894,7 +1000,7 @@ const IncidentEpisodeView: FunctionComponent<
                       _id: true,
                     },
                   },
-                  title: "On-Call Duty Policies",
+                  title: "On-Call Policies",
                   fieldType: FieldType.Element,
                   getElement: (item: IncidentEpisode): ReactElement => {
                     return (

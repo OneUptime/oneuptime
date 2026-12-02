@@ -14,14 +14,18 @@ Look up the message Terraform printed, or what you saw happen, in the table belo
 | Message or symptom | What to do |
 | --- | --- |
 | `Missing API Key` | Give the provider its key: see [`Missing API Key` or `Invalid API Key`](#missing-api-key-or-invalid-api-key) |
-| `Invalid API Key` | Copy the key again, or create a new one: see [`Missing API Key` or `Invalid API Key`](#missing-api-key-or-invalid-api-key) |
+| `Invalid API Key` | Check the key, or reset it for a new one: see [`Missing API Key` or `Invalid API Key`](#missing-api-key-or-invalid-api-key) |
 | `ProjectId required` | Use an API key of the project, not a master key: see [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | Give the key the permission the message names: see [The key lacks a permission](#the-key-lacks-a-permission) |
+| `You do not have permission to create monitors` | Give the key the permission the message names: see [The key lacks a permission](#the-key-lacks-a-permission) |
 | `API keys need the Growth plan` | Move the project back to the Growth plan: see [Payment required](#payment-required) |
 | `402` for one resource or one setting | Upgrade the plan, or leave the setting at its default: see [Payment required](#payment-required) |
 | `This project has been blocked` | Ask a master admin to unblock the project: see [A blocked project](#a-blocked-project) |
 | `references records that are not in this project` | Use an ID of your project's own record: see [IDs from another project](#ids-from-another-project) |
 | `Not Found` or `Ambiguous Match` from a data source | Fix the lookup's arguments: see [Lookups that find none or several](#lookups-that-find-none-or-several) |
+| `and the project requires unique names` | Give it a name no other one of its kind has, rename the other first, or import the record that has it: see [Names another record has](#names-another-record-has) |
+| `There is already a team called` (a label, an on-call policy, an on-call schedule) | Give it a name no other one of its kind has, or rename the other first: see [Names another record has](#names-another-record-has) |
+| `with the same name already exists` | Give it a name no other one of its kind has, or import the record that has it: see [Names another record has](#names-another-record-has) |
+| `already exists` for a domain or a host name | Give it a value no other record has, or import the record that has it: see [Domains and identifiers another record has](#domains-and-identifiers-another-record-has) |
 | `Cannot import non-existent remote object` | Check the ID and the key's permissions: see [Importing Resources](/docs/terraform/importing-resources#troubleshooting) |
 | `Provider produced inconsistent result after apply` | Upgrade the provider: see [Inconsistent result after apply](#inconsistent-result-after-apply) |
 | A plan creates a resource you did not add | The key can no longer read it, and OneUptime answered `404`: give the key read access back, then `terraform import` the resource: see [A resource leaves the state, and the next apply creates it again](#a-resource-leaves-the-state-and-the-next-apply-creates-it-again) |
@@ -33,6 +37,7 @@ Look up the message Terraform printed, or what you saw happen, in the table belo
 | `Not an ID` | Refer to the record instead of naming it: see [A name where an ID goes](#a-name-where-an-id-goes) |
 | JSON from the dashboard in a `.tf` file | Write it as HCL: see [JSON from the dashboard](#json-from-the-dashboard) |
 | `no available releases match the given constraints` | Use a version range, not one exact version: see [A version that was never published](#a-version-that-was-never-published) |
+| `checksum list has unexpected SHA-256 hash` | Use another version of the provider: see [A version whose checksums do not match](#a-version-whose-checksums-do-not-match) |
 | `x509: certificate signed by unknown authority` | Trust your certificate authority: see [Certificates](#certificates) |
 | `invalid character '<' looking for beginning of value` | Point `oneuptime_url` at your OneUptime itself: see [A web page instead of the API](#a-web-page-instead-of-the-api) |
 | `connection refused` or `Client.Timeout exceeded` | Check the address, the network and any proxy: see [Connections that fail](#connections-that-fail) |
@@ -60,7 +65,7 @@ The provider names what it was doing: `Unable to create monitor` and `Unable to 
 
 `Missing API Key` stops the provider before it makes any request: neither `api_key` in the provider block nor the `ONEUPTIME_API_KEY` environment variable is set. Export the variable in the shell you run Terraform in, or pass the key in a variable marked `sensitive`.
 
-`Invalid API Key` is OneUptime's answer to a key it does not know: one that is mistyped, expired or deleted, or one of another OneUptime than the one `oneuptime_url` points at. Copy the key again from its page under **Project Settings → Advanced → API Keys**, or create a new one.
+`Invalid API Key` is OneUptime's answer to a key it does not know: one that is mistyped, expired or deleted, or one of another OneUptime than the one `oneuptime_url` points at. Check it against how the key ends on its page under **Project Settings → Advanced → API Keys**, or reset it there for a new one.
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ The provider needs an API key of the project it manages: that is where the proje
 
 ### The key lacks a permission
 
-`You do not have permissions to create Monitor` and messages like it come with status `422`: the key may not do that with that kind of record. They name the permissions that would allow it. Open the key's page under **Project Settings → Advanced → API Keys** and give it one of them, or **Project Admin**. An import needs only the permission to read.
+`You do not have permission to create monitors` and messages like it come with status `422`: the key may not do that with that kind of record. They name the permissions that would allow it. Open the key's page under **Project Settings → Advanced → API Keys** and give it one of them, or **Project Admin**. An import needs only the permission to read.
 
 ### Payment required
 
@@ -103,6 +108,26 @@ It usually means an ID was copied from another project's configuration or state,
 
 A data source finds exactly one record, or stops the plan. `Not Found` says no record has the `id`, or none matches the arguments you set; `Ambiguous Match` says several do. Fix the arguments, set more of them to narrow the lookup down to one, or look the record up by `id`. [Read what already exists](/docs/terraform/complete-guide#read-what-already-exists) has the rules.
 
+### Names another record has
+
+Teams, labels, on-call policies and on-call schedules each have a name of their own in a project, whatever its case or spacing, and so do many other kinds, such as incident severities, monitor statuses and status pages. A create, or a rename, onto a name another one of its kind has answers `400`, such as `There is already an on-call policy called Primary in this project. Pick another name.` or `Incident Severity with the same name already exists.` Records that shared a name before keep it, and the dashboard's lists of teams, labels, on-call policies and on-call schedules mark them.
+
+A project that requires unique names, as a new project does, under **Project Settings → Basic → Project → Unique Names**, holds monitors, templates, API keys and most other kinds you name to the same rule: `Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` Records that shared a name before the project required it keep it until they are renamed: that card lists them, and their own lists mark them.
+
+Terraform makes the changes of one apply side by side, so a create or a rename onto a name another resource gives up in the same apply, by a rename or a delete, can be refused while that one still has it. The provider then asks again for up to 30 seconds, so a chain of renames, such as A to B while B goes to C, goes through in one apply, and so does a resource that takes the name of one the apply deletes. A swap, A to B and B to A, or any chain of renames that ends where it started, never does, and neither does a name a record outside the configuration has, such as a severity OneUptime made with the project: after 30 seconds the apply fails with `The name was still taken after asking again for 30 seconds.` Give the resource a name nobody has, or `terraform import` the record that has the name. When your API key may read that record, the error names it and gives the line to run, such as `terraform import oneuptime_monitor.<name> <id>`: into the resource the apply was creating, or into a resource of its own when the apply was renaming one. For a swap, rename one of them to a name nobody has, apply, then make the rest of the change.
+
+An archived record keeps its name, and nothing an apply does to the records in service gives it up. A create or a rename onto it fails at once, with where to unarchive it: unarchive it, or pick another name.
+
+With an older provider or an older OneUptime, the first refusal fails the apply: apply again, or add a `depends_on` from the resource that takes the name to the one that gives it up.
+
+### Domains and identifiers another record has
+
+A status page's, a dashboard's or a form's domain, a project domain and a host's or a Kubernetes cluster's identifier belong to one record each too, whatever their case. A create, or a change, onto one another record has answers `400`, such as `Status Page Domain with the same fullDomain already exists.`
+
+The provider asks again for up to 30 seconds here as well, so moving a domain from one resource to another in one apply, which deletes the one and creates the other side by side, goes through in one apply. A swap of two values never does, and neither does a value a record outside the configuration has: after 30 seconds the apply fails with `The value was still taken after asking again for 30 seconds.` Give the resource a value nobody has, or `terraform import` the record that has it. For a swap, give one of them a temporary value, apply, then make the rest of the change.
+
+A value only an archived record has, such as an archived host's host name, fails at once, with what to do: unarchive that record, or choose another value.
+
 ## Plans that do not settle
 
 ### Inconsistent result after apply
@@ -131,9 +156,13 @@ That happens when the key that manages a resource can no longer read it: its rea
 
 ### A priority or order that moves
 
-Monitor statuses, incident and alert states and severities, and the other lists you put in order in the dashboard hold each number once. A number nobody else holds is kept as written. A number another one already holds is taken over, and the ones in the way step down one place, as a drag in the dashboard does. So two of them configured with the same number trade places on every apply.
+Every list you put in order in the dashboard keeps the number each resource is given: monitor statuses (`priority`), incident and alert states and severities, custom fields, log pipelines and drop filters (`sort_order`), status page groups and resources, escalation rules, schedule layers and the rest. Setting a number places that resource and moves no other, so a configuration that numbers a whole list, such as `order = index(local.severities, each.key) + 1` over a `for_each` of `local.severities`, is applied exactly as written, whatever order the provider's writes land in, and the next plan is empty.
 
-Give each one its own number with gaps between them, such as `101`, `102` and `103`, and reorder the ones Terraform manages in Terraform, not by dragging them in the dashboard.
+- Give each resource a number of its own: two at one number both keep it, side by side, in an order you do not choose.
+- A resource created without a number goes to the end of its list. A new incident or alert state goes just above the resolved state instead, and a new monitor status just above the offline status.
+- Deleting a resource leaves a gap in the numbers, which changes nothing: a list goes by its numbers, not by counting.
+- Dragging a resource in the OneUptime dashboard numbers its whole list again from the top, and the next plan shows that as changes. Put the resources Terraform manages in order in Terraform.
+- The built-in states keep their order: a change that would put two of them at one number, or out of order, is refused, with why. When an apply moves built-in states past each other's old numbers, one of its writes can land first and meet that refusal; apply again and it finishes.
 
 ### Read-only attributes
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 On a self-hosted OneUptime, cap the range at your OneUptime's version, as [Self-Hosted Setup](/docs/terraform/self-hosted#pick-the-provider-version) shows. [Registry Usage](/docs/terraform/registry#how-versions-are-numbered) explains how versions are numbered.
+
+### A version whose checksums do not match
+
+`checksum list has unexpected SHA-256 hash` means the files the release serves for that version are not the ones the registry read when the version was published. The registry keeps the checksums it read then, and `init` checks every download against them. The files of 14.3.0, 16.0.0, 17.0.0, 17.1.0 and 17.2.0, and of some older 11.x to 14.0.x versions, were built and uploaded a second time after the registries read them, so `init` refuses those versions on every platform, under Terraform and OpenTofu alike. A lock file does not get past it: `init` compares the registry's checksum with the release's before it reads the lock file.
+
+Use another version: 17.3.0 or newer, or 15.0.0. A range that allows a newer version takes it with `terraform init -upgrade`. When such a version is published again, it is as the next patch version, such as 17.2.1 for 17.2.0, with the same provider in it, and a range that allows that patch takes it.
+
+To check a version before you use it, see [Verify a version's checksums](/docs/terraform/registry#verify-a-versions-checksums).
 
 ## Connecting to a self-hosted OneUptime
 

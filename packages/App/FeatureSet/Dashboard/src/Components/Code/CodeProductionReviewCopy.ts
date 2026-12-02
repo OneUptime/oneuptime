@@ -12,6 +12,10 @@ import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import { env } from "Common/UI/Config";
 import {
+  formatDurationInUnit,
+  formatMilliseconds,
+} from "../../Utils/Milliseconds";
+import {
   PRODUCTION_REVIEW_WINDOWS,
   ProductionReviewAiNoteCode,
   ProductionReviewDataChange,
@@ -23,6 +27,8 @@ import {
   ProductionReviewSummaryJSON,
   ProductionReviewWhere,
 } from "Common/Types/CodeRepository/ProductionReview";
+import { SensitiveDataAiNoteCode } from "Common/Types/CodeRepository/ProductionReviewSensitiveData";
+import { DataStoreExposure } from "Common/Types/DataSecurity/DataStorePosture";
 import {
   PluralTemplate,
   Translator,
@@ -318,7 +324,7 @@ export const PRODUCTION_REVIEW_COPY: {
     "Its author cannot write to this repository, so it is reviewed again only when someone asks.",
   ),
   cannotReviewAgain: translationKey(
-    "You can read this review. Reviewing it again takes permission to edit the repository - ask a project admin for it.",
+    "You can read this review. Reviewing it again takes permission to edit the repository - ask a Project Admin for it.",
   ),
   notConnected: translationKey(
     "This repository is no longer connected through the GitHub App, so its pull requests cannot be reviewed again.",
@@ -450,6 +456,112 @@ export const PRODUCTION_REVIEW_SECTION_LABELS: Record<
   [ProductionReviewSection.Incidents]: translationKey("Incidents"),
   [ProductionReviewSection.Deploys]: translationKey("Deployments"),
   [ProductionReviewSection.Data]: translationKey("Data"),
+  [ProductionReviewSection.SensitiveData]: translationKey("Sensitive data"),
+};
+
+/*
+ * The Sensitive data section of a review (#10376): what the change writes
+ * of sensitive data to telemetry, leaves open in a store or adds a column
+ * for, read from the diff - each point named by the Data Security check it
+ * is the early form of, in the reader's language, with the rules' or
+ * OneUptime AI's own sentence under it.
+ */
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_COPY: {
+  title: string;
+  window: string;
+  failsCheck: string;
+  atLine: string;
+  heldBefore: string;
+  maskedBy: string;
+  masked: string;
+  store: string;
+  tableStore: string;
+  sameData: string;
+  tableHolds: string;
+  notEncrypted: string;
+  fix: string;
+  suggestedChange: string;
+  byRules: string;
+  byAi: string;
+} = {
+  title: translationKey("Sensitive data in these changes"),
+  window: translationKey("Read from the diff"),
+  failsCheck: translationKey("Fails the check"),
+  atLine: translationKey("{{path}}, line {{line}}"),
+  heldBefore: translationKey("Production has held this before"),
+  maskedBy: translationKey(
+    "Masked at ingest by {{rule}}, but written by the code.",
+  ),
+  masked: translationKey("Masked at ingest, but written by the code."),
+  store: translationKey(
+    "It is the store {{store}}, which holds {{sensitivity}} data.",
+  ),
+  // A migration's table, as Data Security knows it (#10779).
+  tableStore: translationKey(
+    "The table {{table}} is in the store {{store}}, which holds {{sensitivity}} data.",
+  ),
+  sameData: translationKey("The table already holds the same data"),
+  tableHolds: translationKey("Data Security found {{types}} in its columns."),
+  notEncrypted: translationKey(
+    "That store is not encrypted at rest, so the new column would not be either.",
+  ),
+  fix: translationKey("Fix"),
+  suggestedChange: translationKey("Suggested change"),
+  byRules: translationKey("Found and worded by OneUptime's own rules."),
+  byAi: translationKey(
+    "Found by OneUptime's rules, and worded by OneUptime AI.",
+  ),
+};
+
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_DROPPED: PluralTemplate = {
+  one: "OneUptime AI read {{count}} more point as no leak, and left it out.",
+  other:
+    "OneUptime AI read {{count}} more points as no leak, and left them out.",
+};
+
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_MORE: PluralTemplate = {
+  one: "{{count}} more point the rules found is not listed.",
+  other: "{{count}} more points the rules found are not listed.",
+};
+
+/*
+ * What a migration's new column inherits of the store its table is in
+ * (#10779): who outside the project's own accounts reaches the store.
+ */
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_EXPOSURE: Partial<
+  Record<DataStoreExposure, string>
+> = {
+  [DataStoreExposure.Public]: translationKey(
+    "Anyone on the internet can read that store, so they could read the new column too.",
+  ),
+  [DataStoreExposure.OtherAccounts]: translationKey(
+    "Accounts outside yours can reach that store, so they could reach the new column too.",
+  ),
+  [DataStoreExposure.InternetReachable]: translationKey(
+    "That store accepts connections from the internet, and the new column would be in it.",
+  ),
+};
+
+// The project's other stores that hold a table of the migration's table's name.
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_OTHER_STORES: PluralTemplate = {
+  one: "{{count}} more store of the project holds a table of this name.",
+  other: "{{count}} more stores of the project hold a table of this name.",
+};
+
+// Why OneUptime AI did not word the section: its own note, in a sentence.
+export const PRODUCTION_REVIEW_SENSITIVE_DATA_AI_NOTES: Record<
+  SensitiveDataAiNoteCode,
+  string
+> = {
+  [SensitiveDataAiNoteCode.AiOff]: translationKey(
+    "OneUptime AI did not read these points: AI is turned off for this project.",
+  ),
+  [SensitiveDataAiNoteCode.DailyLimit]: translationKey(
+    "OneUptime AI already read this pull request, or this repository, as often as it may today.",
+  ),
+  [SensitiveDataAiNoteCode.Failed]: translationKey(
+    "OneUptime AI could not read these points this time.",
+  ),
 };
 
 // What a migration or dbt model does to a watched table: {{table}}, {{column}}, {{newName}}.
@@ -695,6 +807,9 @@ export const PRODUCTION_REVIEW_SETTINGS_COPY: {
   cardTitle: string;
   switchTitle: string;
   switchDescription: string;
+  failOnLeakCardTitle: string;
+  failOnLeakSwitchTitle: string;
+  failOnLeakSwitchDescription: string;
   contentCardTitle: string;
   contentCardDescription: string;
   contentFieldTitle: string;
@@ -706,6 +821,15 @@ export const PRODUCTION_REVIEW_SETTINGS_COPY: {
   switchTitle: translationKey("Review Pull Requests Against Production"),
   switchDescription: translationKey(
     "When someone with write access opens or updates a pull request, OneUptime comments with what production shows of the code it changes.",
+  ),
+  /*
+   * Whether the review's check fails on a leak (#10376): what "on" does,
+   * in the order a reader weighs it - what fails, then what it is about.
+   */
+  failOnLeakCardTitle: translationKey("Sensitive Data Check"),
+  failOnLeakSwitchTitle: translationKey("Fail the Check on a Leak"),
+  failOnLeakSwitchDescription: translationKey(
+    "Fail a pull request's check when it puts secrets or Restricted data in telemetry, makes a sensitive store public, or stores plain passwords or CVVs.",
   ),
   contentCardTitle: translationKey("Production Review Comment"),
   contentCardDescription: translationKey(
@@ -940,7 +1064,7 @@ export function getProductionReviewNothingSentence(
   );
 }
 
-// A duration in milliseconds, short: "840 ms", "1.2 s".
+// A duration in milliseconds, short, in the reader's units: "840 ms", "1.2 s" (#8348).
 export function formatReviewDuration(
   milliseconds: number,
   translator: Translator,
@@ -950,10 +1074,15 @@ export function formatReviewDuration(
   }
 
   if (milliseconds < 1000) {
-    return `${translator.formatNumber(Math.round(milliseconds))} ms`;
+    return formatMilliseconds(translator, milliseconds, {
+      maximumFractionDigits: 0,
+    });
   }
 
-  return `${translator.formatNumber(Math.round(milliseconds / 100) / 10)} s`;
+  return formatDurationInUnit(translator, milliseconds / 1000, "second", {
+    decimals: 1,
+    dropTrailingZeros: true,
+  });
 }
 
 // A share, short: "12%", "0.4%".
@@ -1136,6 +1265,14 @@ export const PRODUCTION_REVIEW_MERGE_REQUEST_COPY: Record<string, string> = {
   ),
   [PRODUCTION_REVIEW_SETTINGS_COPY.contentCardDescription]: translationKey(
     "What a production review posts on a merge request.",
+  ),
+  [PRODUCTION_REVIEW_SETTINGS_COPY.failOnLeakSwitchDescription]: translationKey(
+    "Fail a merge request's check when it puts secrets or Restricted data in telemetry, makes a sensitive store public, or stores plain passwords or CVVs.",
+  ),
+  [PRODUCTION_REVIEW_SENSITIVE_DATA_AI_NOTES[
+    SensitiveDataAiNoteCode.DailyLimit
+  ]]: translationKey(
+    "OneUptime AI already read this merge request, or this repository, as often as it may today.",
   ),
   [PRODUCTION_REVIEW_CONTENT_COPY[ProductionReviewPullRequestContent.Link]
     .description]: translationKey(

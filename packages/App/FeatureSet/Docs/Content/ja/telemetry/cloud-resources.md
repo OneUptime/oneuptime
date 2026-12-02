@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ CloudWatch のメトリクスは、名前空間によって異なるディメン
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ CloudWatch のメトリクスは、名前空間によって異なるディメン
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## リソースのアラート
 
+[接続済みアカウント](/docs/telemetry/cloud-accounts)のリソースには、その **推奨事項** タブに、OneUptime がそのタイプに推奨するモニターが表示され、それぞれワンステップで作成できます。それ以外のメトリクスでアラートを出すには:
+
 :::steps
 1. リソースを開き、その **メトリクス** タブを開きます。プロバイダーがそのリソースについて報告するすべてのメトリクスが一覧表示されます。
 2. メトリクスを開くと、メトリクスエクスプローラーで、そのリソースに絞り込まれたグラフが表示されます。
 3. **このビューからモニターを作成** をクリックします。モニターは、そのリソースのそのメトリクスを監視します。
 :::
+
+Service Bus の名前空間はメトリクスをキューとトピックごとに 1 回ずつ、Event Hubs の名前空間はイベントハブごとに 1 回ずつ報告します。合計できるメトリクスでは、名前空間の **メトリクス** タブの行にその合計が表示され、その下に **系列の合計** と表示されます。その行から作成したモニターも合計を読み取り、API や Terraform で集計方法を指定せずに作成したモニターも同じです。それ以外の行には **系列の平均**、つまり平均的なキューまたはイベントハブが表示されます。レイテンシーと、3 時間を超える範囲では待機中のメッセージなど名前空間が保持する量が、これに当たります。
+
+接続は Container App のリクエストをステータス コードのカテゴリごとに読み取り、5xx の応答を区別します。そのリクエストの行も同じように合計を表示し、その行から作成したモニターも同じです。
 
 > [!IMPORTANT]
 > クラウドの監視は、各値を計測した時刻の数分後に公開します。上記のようにポーリングする CloudWatch では 10〜20 分、Azure Monitor と Cloud Monitoring では数分です。値は計測した時刻で保存されます。これらのメトリクスを監視するモニターには、その遅れより長いウィンドウ (CloudWatch では 30 分、ほかは 15 分) を設定してください。そうしないとデータが見えず、アラートが発生しません。

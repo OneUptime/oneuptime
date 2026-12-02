@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
+- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og Projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
 - **Dit Splunk On-Call-API-ID og en skrivebeskyttet API-nøgle.** Begge findes under **Integrations** > **API** i Splunk On-Call. Importen skriver aldrig til Splunk On-Call, så en skrivebeskyttet nøgle er nok.
 
 ## Importér din Splunk On-Call-konto
@@ -54,9 +54,9 @@ Rapporten tæller, hvad der blev oprettet, inviteret og ikke overført, og viser
 | I Splunk On-Call | I OneUptime | Hvordan |
 | --- | --- | --- |
 | Brugere | Projektmedlemmer | Matches på e-mailadresse. Alle, der ikke er i projektet endnu, inviteres til det team, du vælger. |
-| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. |
-| Rotationer | Vagtplaner | Hver rotation bliver en vagtplan ejet af dens team, og hver af dens vagter et lag med de samme personer, den samme start, den samme overdragelse og de samme vagtdage og -timer. Den, der har vagt i Splunk On-Call nu, har også vagt i OneUptime. |
-| Eskaleringspolitikker | Vagtpolitikker | Ejet af politikkens team. Hvert trin bliver en eskaleringsregel, der tilkalder de samme rotationer og brugere. Et trins timeout bliver ventetiden før det, og trin uden timeout imellem tilkalder sammen. |
+| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. Har to teams samme navn, overføres det andet element med et nummer, fx `Platform 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Rotationer | Vagtplaner | Hver rotation bliver en vagtplan ejet af dens team, og hver af dens vagter et lag med de samme personer, den samme start, den samme overdragelse og de samme vagtdage og -timer. Den, der har vagt i Splunk On-Call nu, har også vagt i OneUptime. Har to rotationer samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Eskaleringspolitikker | Vagtpolitikker | Ejet af politikkens team. Hvert trin bliver en eskaleringsregel, der tilkalder de samme rotationer og brugere. Et trins timeout bliver ventetiden før det, og trin uden timeout imellem tilkalder sammen. Har to eskaleringspolitikker samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
 
 Vagter i én rotation, der har vagt samtidig, bliver hver deres egen OneUptime-vagtplan, fordi en OneUptime-vagtplan har én person på vagt ad gangen. Hver vagtpolitik, der tilkaldte rotationen, tilkalder dem alle. Vagtplanen beholder tidszonen fra rotationens første vagt, og en vagt i en anden tidszone får sine timer omregnet til den.
 
@@ -74,16 +74,19 @@ Vagter i én rotation, der har vagt samtidig, bliver hver deres egen OneUptime-v
 
 I OneUptime Cloud vises poster, som dit abonnement ikke omfatter, som ikke overført, med det abonnement, de kræver.
 
-En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og projektadministratorer ser forløbet og rapporten for hver import.
+En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og Projektadministratorer ser forløbet og rapporten for hver import.
 
 ## Gør skiftet færdigt
 
 :::steps
 ### Tjek vagtplanerne
-Åbn hver vagtplan under **Vagtordning** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
+Åbn hver vagtplan under **Vagt** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
 
 ### Sørg for, at alle kan tilkaldes
-Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagtordning** > **Parathed** viser, hvem der endnu ikke kan nås.
+Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagt** > **Parathed** viser, hvem der endnu ikke kan nås.
+
+### Send et testkald
+Vælg **Test denne politik** i rapporten for at tilkalde en overført politik én gang uden en hændelse: Hver besked siger TEST. Er der flere politikker, så vælg først én.
 
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i Splunk On-Call: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.

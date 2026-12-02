@@ -70,7 +70,7 @@ Every meeting is created as the account you sign in with, which hosts it. Sign i
 
 A connection made by signing in still has the settings that decide who waits: **Who can join** for Google Meet and **Who skips the lobby** for Microsoft Teams. Change them with **Edit** on the connection's row.
 
-A Zoom connection signed in before OneUptime read call transcripts starts calls as before, but cannot read their transcripts until it is signed in again: **Reconnect** on its row asks Zoom for the transcript permissions.
+A Zoom connection signed in before OneUptime read call transcripts cannot read them. Once OneUptime's Zoom app is updated to read them, Zoom stops accepting such a connection's sign-in 90 days later, and it stops starting calls. From then on, OneUptime asks you to sign it in again: **Reconnect** on its row asks Zoom for the transcript permissions.
 
 A Microsoft Teams connection signed in while **Record and transcribe incident calls** was off starts calls as before, unrecorded. Once the switch is on, **Reconnect** on its row asks Microsoft for the calendar and transcript permissions too.
 
@@ -86,6 +86,8 @@ Connections signed in as the same account share one sign-in, in every project: Z
 
 Deleting a connection withdraws OneUptime's access at Zoom and Google once no other connection uses the sign-in. For Microsoft, remove OneUptime under **My Apps** (myapps.microsoft.com) of the account. Removing OneUptime from your Zoom account in the Zoom App Marketplace deletes its sign-in from every connection signed in as that account, and they show **Not working** until reconnected.
 
+Removing OneUptime from your Zoom account also deletes, within minutes, the call transcripts OneUptime read through its sign-in, and what OneUptime AI read in them: from their calls, from the incidents' feeds and from the messages OneUptime posted in the incidents' Slack, Microsoft Teams and Mattermost channels. Each incident's feed says so, and a transcript someone added stays. Deleting a connection keeps the calls it started, with their transcripts, and so does removing OneUptime from a Google or Microsoft account. **Remove transcript** on a call deletes its transcript and what OneUptime AI read in it from the same places. If OneUptime can no longer delete a message there, because its workspace was disconnected or the app was removed from the channel, it says where the message stays. A root cause or a postmortem someone wrote from the call stays. Deleting an incident deletes its calls and their transcripts.
+
 ### If Microsoft asks for an administrator
 
 Some Microsoft 365 organizations only let administrators approve apps. If Microsoft says you need admin approval, ask a Microsoft 365 administrator to connect Microsoft Teams, or to approve OneUptime in the [Microsoft Entra admin center](https://entra.microsoft.com/) under **Enterprise applications** > **Admin consent requests**. A project that records its Teams calls needs this approval in every organization, once: only an administrator can let an app read meeting transcripts.
@@ -98,7 +100,7 @@ To connect with a service identity rather than a person's sign-in — a Zoom Ser
 
 The **Video Call** card on an incident's or alert's page has **Start call** (or **Start another** once there is one). Pick one of the project's connections, the huddle of the incident's Slack channel, or paste a meeting link of your own. The call is posted to the incident's channels and feed like one a rule starts.
 
-**Remove** on the card takes a call off the incident's page. The meeting itself is not deleted, and anyone with the link can still join it.
+**Remove** on the card takes a call off the incident's page, with its transcript and what OneUptime AI read in it. The meeting itself is not deleted, and anyone with the link can still join it.
 
 Starting and removing calls needs permission to work on incidents (or alerts): **Project Owner**, **Project Admin**, **Project Member**, **Incident Admin** or **Incident Member**, or **Create Incident Video Call** and **Delete Incident Video Call** in a custom role. Everyone who can read the incident sees its calls.
 
@@ -150,7 +152,7 @@ Getting, adding, replacing and removing a transcript, having it read again and d
 
 ### What OneUptime AI reads
 
-Reading a transcript is AI work like an investigation: it runs only while AI is on for the project, and counts toward the project's AI usage and daily limits (see [Cost controls](/docs/ai/ai-sre#cost-controls)). A long transcript is read in parts. When AI is off, the transcript is kept and the card says it was not read. Removing a transcript removes what OneUptime AI read in it, and keeps the incident's root cause. An AI postmortem draft reads what the incident's calls said too (see [Postmortems](/docs/incidents/postmortems)).
+Reading a transcript is AI work like an investigation: it runs only while AI is on for the project, and counts toward the project's AI usage and daily limits (see [Cost controls](/docs/ai/ai-sre#cost-controls)). A long transcript is read in parts. When AI is off, the transcript is kept and the card says it was not read. Removing a transcript removes what OneUptime AI read in it, from the call, the incident's feed and its channels, and keeps the incident's root cause. An AI postmortem draft reads what the incident's calls said too (see [Postmortems](/docs/incidents/postmortems)).
 
 ## Providers
 
@@ -309,7 +311,7 @@ OneUptime could not put the meeting on its organizer's calendar, so it started t
 :::
 
 :::details OneUptime AI could not read a transcript
-The card says why: AI is off for the project, the project reached a daily AI limit, or the AI provider refused. Once that is fixed, **Try again** on the card reads it again.
+The card says why: AI is off for the project, the project reached a daily AI limit, or the project's [LLM provider](/docs/ai/llm-provider) refused. Once that is fixed, **Try again** on the card reads it again.
 :::
 
 ## Next steps

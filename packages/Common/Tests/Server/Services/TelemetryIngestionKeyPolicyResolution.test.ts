@@ -97,6 +97,27 @@ jest.mock("../../../Server/Services/DatabaseService", () => {
       );
     }
 
+    /*
+     * A key looked up by its secret: here by its value, through the test's
+     * findOneBy, as the real lookup finds it by the secret's lookup hash
+     * (DatabaseService.findOneByPresentedKey, #9012).
+     */
+    public async findOneByPresentedKey(data: {
+      column: string;
+      presentedKey: unknown;
+      query?: Record<string, unknown>;
+      select: unknown;
+      props: unknown;
+    }): Promise<unknown> {
+      return await (
+        this as unknown as { findOneBy: (findBy: unknown) => Promise<unknown> }
+      ).findOneBy({
+        query: { ...(data.query || {}), [data.column]: data.presentedKey },
+        select: data.select,
+        props: data.props,
+      });
+    }
+
     public async updateColumnsByIdWithoutHooks(): Promise<unknown> {
       throw new Error(
         "updateColumnsByIdWithoutHooks stub was not replaced - the test must install its own implementation.",
@@ -303,6 +324,39 @@ describe("TelemetryIngestionKeyService policy resolution", () => {
       expect(browserKey.keyType).toBe(TelemetryIngestionKeyType.Browser);
     });
 
+    /*
+     * A Mobile key (issue #6457) read back as a Server key would be a key
+     * copied out of an app with every surface and no limit - the one
+     * failure this type exists to rule out.
+     */
+    test("the exact string Mobile is a Mobile key, with its pin, never a Server key", async () => {
+      const mobileKey: TelemetryIngestionKeyPolicy = await resolveRow({
+        _id: ObjectID.generate(),
+        projectId: ObjectID.generate(),
+        keyType: TelemetryIngestionKeyType.Mobile,
+        pinnedServiceName: "  storefront-mobile  ",
+      });
+
+      expect(mobileKey.keyType).toBe(TelemetryIngestionKeyType.Mobile);
+      expect(mobileKey.pinnedServiceName).toBe("storefront-mobile");
+      expect(mobileKey.allowedOrigins).toEqual([]);
+    });
+
+    test("a keyType that only looks like Mobile is a Server key, as every unrecognised value is", async () => {
+      for (const value of ["mobile", "MOBILE", "Mobile ", "App"]) {
+        const policy: TelemetryIngestionKeyPolicy = await resolveRow({
+          _id: ObjectID.generate(),
+          projectId: ObjectID.generate(),
+          keyType: value,
+        });
+
+        expect({ value, keyType: policy.keyType }).toEqual({
+          value,
+          keyType: TelemetryIngestionKeyType.Server,
+        });
+      }
+    });
+
     test("a NULL or absent isEnabled leaves the key enabled", async () => {
       const nullIsEnabled: TelemetryIngestionKeyPolicy = await resolveRow({
         _id: ObjectID.generate(),
@@ -442,6 +496,8 @@ describe("TelemetryIngestionKeyService policy resolution", () => {
         isEnabled: true,
         expiresAt: null,
         requestsPerMinuteLimit: null,
+        // No ingestion budget of its own: only the project's applies (#5917).
+        ingestionBudgets: null,
       });
 
       expect(policy.ingestionKeyId.toString()).toBe(ingestionKeyId.toString());

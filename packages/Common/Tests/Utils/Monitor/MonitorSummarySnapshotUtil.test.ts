@@ -133,6 +133,7 @@ const EXPECTED_PAYLOAD_KIND: Record<MonitorType, PayloadKind> = {
   [MonitorType.Proxmox]: PayloadKind.Telemetry,
   [MonitorType.OpenStack]: PayloadKind.Telemetry,
   [MonitorType.VMware]: PayloadKind.Telemetry,
+  [MonitorType.XcpNg]: PayloadKind.Telemetry,
   [MonitorType.Ceph]: PayloadKind.Telemetry,
   [MonitorType.StorageArray]: PayloadKind.Telemetry,
   [MonitorType.IoTDevice]: PayloadKind.Telemetry,
@@ -487,6 +488,8 @@ describe("MonitorSummarySnapshotUtil - every monitor type is covered", () => {
          * check time on a closed incident is a lie.
          */
         expect(props.telemetryMonitorSummary?.nextCheckAt).toBeUndefined();
+        // So the card leaves the field out rather than drawing "-".
+        expect(props.telemetryMonitorSummary?.isPastCheck).toBe(true);
       }
 
       if (kind === PayloadKind.ProbeStatus) {

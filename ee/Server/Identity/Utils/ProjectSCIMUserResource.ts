@@ -4,6 +4,7 @@ import ColumnLength from "Common/Types/Database/ColumnLength";
 import Email from "Common/Types/Email";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import Phone from "Common/Types/Phone";
 
 /*
  * ---------------------------------------------------------------------------
@@ -22,9 +23,17 @@ import ObjectID from "Common/Types/ObjectID";
  * ProjectSCIMAccountPolicy allows. getAccountEmail and getAccountName say what
  * the identity provider would have the account be.
  *
- * In a ScimUserResource an attribute that is absent was never sent, and the
- * answer falls back to the account's own value; one that is null was
- * cleared, and is left out of the answer. "" is a value like any other.
+ * The answer never shows the account's own name or dates for a user the
+ * connection keeps a record of (#9825). An identity provider can create a
+ * user for an address that already had an account, elsewhere on the
+ * server; the account's name and dates would tell whoever holds the
+ * connection's token that it did. Only the account's id is answered with:
+ * identity providers keep it.
+ *
+ * In a ScimUserResource an attribute that is absent was never sent, and is
+ * left out of the answer (the userName, which SCIM requires, and the emails
+ * fall back to an address the identity provider sent); one that is null was
+ * cleared, and is left out too. "" is a value like any other.
  * ---------------------------------------------------------------------------
  */
 
@@ -37,7 +46,10 @@ export const MAX_SCIM_USER_TEXT_LENGTH: number = ColumnLength.LongText;
 // More emails than this are not kept.
 export const MAX_SCIM_USER_EMAILS: number = 10;
 
-// An email's type ("work", "home") is short.
+// More phone numbers than this are not kept.
+export const MAX_SCIM_USER_PHONES: number = 10;
+
+// An email or phone number's type ("work", "mobile", "home") is short.
 const MAX_SCIM_EMAIL_TYPE_LENGTH: number = 50;
 
 // Longer than any address (RFC 5321 allows 254 characters).
@@ -60,22 +72,42 @@ export interface ScimUserEmail {
   primary?: boolean | undefined;
 }
 
+export interface ScimUserPhoneNumber {
+  value: string;
+  type?: string | undefined;
+  primary?: boolean | undefined;
+}
+
 export interface ScimUserResource {
   userName?: string | null;
   externalId?: string | null;
   displayName?: string | null;
   name?: ScimUserNameParts | null;
   emails?: Array<ScimUserEmail> | null;
+  phoneNumbers?: Array<ScimUserPhoneNumber> | null;
   active?: boolean;
+}
+
+// The account's own name and dates.
+export interface ScimUserAccountProfile {
+  name: string;
+  phoneNumber?: string | undefined;
+  createdAt?: Date | undefined;
+  updatedAt?: Date | undefined;
 }
 
 // The account a SCIM user is, as the answer reads it.
 export interface ScimUserAccount {
   id: ObjectID;
   email: string;
-  name: string;
-  createdAt?: Date | undefined;
-  updatedAt?: Date | undefined;
+  /*
+   * The account's own name and dates, given only where an answer may show
+   * them: for a member of the project the identity provider has not written
+   * (no record), who has joined the project - the project sees its members'
+   * profiles anyway. An account that is only invited, or that the
+   * connection keeps a record of, is answered without them (#9825).
+   */
+  profile?: ScimUserAccountProfile | undefined;
 }
 
 const isObject: (value: unknown) => value is JSONObject = (
@@ -255,10 +287,79 @@ const readEmails: (
   return emails;
 };
 
+const readPhoneNumber: (value: unknown) => ScimUserPhoneNumber | null = (
+  value: unknown,
+): ScimUserPhoneNumber | null => {
+  if (!isObject(value)) {
+    return null;
+  }
+
+  const numberValue: unknown = getAttribute(value, "value");
+
+  if (typeof numberValue !== "string") {
+    return null;
+  }
+
+  const phoneNumber: ScimUserPhoneNumber = {
+    value: numberValue.substring(0, MAX_SCIM_USER_TEXT_LENGTH),
+  };
+
+  const type: unknown = getAttribute(value, "type");
+
+  if (typeof type === "string") {
+    phoneNumber.type = type.substring(0, MAX_SCIM_EMAIL_TYPE_LENGTH);
+  }
+
+  const primary: boolean | undefined = readScimActive(
+    getAttribute(value, "primary"),
+  );
+
+  if (primary !== undefined) {
+    phoneNumber.primary = primary;
+  }
+
+  return phoneNumber;
+};
+
+const readPhoneNumbers: (
+  value: unknown,
+) => Array<ScimUserPhoneNumber> | null | undefined = (
+  value: unknown,
+): Array<ScimUserPhoneNumber> | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+
+  const entries: Array<unknown> | null = Array.isArray(value)
+    ? value
+    : isObject(value)
+      ? [value]
+      : null;
+
+  if (!entries) {
+    return undefined;
+  }
+
+  const phoneNumbers: Array<ScimUserPhoneNumber> = [];
+
+  for (const entry of entries) {
+    const phoneNumber: ScimUserPhoneNumber | null = readPhoneNumber(entry);
+
+    if (phoneNumber) {
+      phoneNumbers.push(phoneNumber);
+    }
+
+    if (phoneNumbers.length >= MAX_SCIM_USER_PHONES) {
+      break;
+    }
+  }
+
+  return phoneNumbers;
+};
+
 /*
  * What a whole user (POST, PUT) asks the connection to keep. Attributes
- * OneUptime does not keep - a title, a phone number, a password - are left
- * out.
+ * OneUptime does not keep - a title, a password - are left out.
  */
 export const readScimUserResource: (body: unknown) => ScimUserResource = (
   body: unknown,
@@ -537,6 +638,204 @@ const applyEmailsPath: (
   resource.emails = [...kept, ...withSelector].slice(0, MAX_SCIM_USER_EMAILS);
 };
 
+const readPhoneNumbersPath: (path: string) => {
+  selector: EmailSelector | null;
+  subAttribute: "value" | null;
+} | null = (
+  path: string,
+): {
+  selector: EmailSelector | null;
+  subAttribute: "value" | null;
+} | null => {
+  const lowerCasePath: string = path.toLowerCase();
+
+  if (!lowerCasePath.startsWith("phonenumbers")) {
+    return null;
+  }
+
+  let rest: string = path.substring("phonenumbers".length).trim();
+  let selector: EmailSelector | null = null;
+
+  if (rest.startsWith("[")) {
+    const end: number = rest.indexOf("]");
+
+    if (end < 0) {
+      return null;
+    }
+
+    const filter: string = rest.substring(1, end).trim();
+    rest = rest.substring(end + 1).trim();
+
+    const parts: Array<string> = filter.split(/\s+/);
+
+    if (parts.length < 3 || parts[1]!.toLowerCase() !== "eq") {
+      return null;
+    }
+
+    const attribute: string = parts[0]!.toLowerCase();
+    const rawValue: string = parts.slice(2).join(" ");
+
+    if (
+      attribute !== "type" &&
+      attribute !== "primary" &&
+      attribute !== "value"
+    ) {
+      return null;
+    }
+
+    let value: string | boolean;
+
+    if (rawValue.length >= 2 && rawValue.startsWith('"')) {
+      if (!rawValue.endsWith('"')) {
+        return null;
+      }
+
+      value = rawValue.substring(1, rawValue.length - 1);
+    } else if (readScimActive(rawValue) !== undefined) {
+      value = readScimActive(rawValue)!;
+    } else {
+      return null;
+    }
+
+    selector = { attribute: attribute, value: value };
+  }
+
+  if (rest === "") {
+    return { selector: selector, subAttribute: null };
+  }
+
+  if (rest.toLowerCase() === ".value") {
+    return { selector: selector, subAttribute: "value" };
+  }
+
+  return null;
+};
+
+const applyPhoneNumbersPath: (
+  resource: ScimUserResource,
+  op: string,
+  path: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  },
+  value: unknown,
+) => void = (
+  resource: ScimUserResource,
+  op: string,
+  path: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  },
+  value: unknown,
+): void => {
+  const current: Array<ScimUserPhoneNumber> = resource.phoneNumbers
+    ? resource.phoneNumbers.map(
+        (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+          return { ...phone };
+        },
+      )
+    : [];
+
+  if (!path.selector && !path.subAttribute) {
+    if (op === "remove") {
+      resource.phoneNumbers = null;
+      return;
+    }
+
+    const phoneNumbers: Array<ScimUserPhoneNumber> | null | undefined =
+      readPhoneNumbers(value);
+
+    if (phoneNumbers === undefined) {
+      return;
+    }
+
+    resource.phoneNumbers =
+      op === "add" && phoneNumbers
+        ? [...current, ...phoneNumbers].slice(0, MAX_SCIM_USER_PHONES)
+        : phoneNumbers;
+    return;
+  }
+
+  if (op === "remove") {
+    if (path.subAttribute && !path.selector) {
+      resource.phoneNumbers = null;
+      return;
+    }
+
+    const remaining: Array<ScimUserPhoneNumber> = current.filter(
+      (phone: ScimUserPhoneNumber): boolean => {
+        return !emailMatches(phone, path.selector);
+      },
+    );
+
+    resource.phoneNumbers = remaining.length > 0 ? remaining : null;
+    return;
+  }
+
+  if (path.subAttribute) {
+    const numberValue: string | null | undefined = readText(value);
+
+    if (numberValue === undefined) {
+      return;
+    }
+
+    if (numberValue === null) {
+      const remaining: Array<ScimUserPhoneNumber> = current.filter(
+        (phone: ScimUserPhoneNumber): boolean => {
+          return !emailMatches(phone, path.selector);
+        },
+      );
+
+      resource.phoneNumbers = remaining.length > 0 ? remaining : null;
+      return;
+    }
+
+    let matched: boolean = false;
+
+    const phoneNumbers: Array<ScimUserPhoneNumber> = current.map(
+      (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+        if (!emailMatches(phone, path.selector)) {
+          return phone;
+        }
+
+        matched = true;
+        return { ...phone, value: numberValue };
+      },
+    );
+
+    if (!matched) {
+      phoneNumbers.push(newEmailFor(numberValue, path.selector));
+    }
+
+    resource.phoneNumbers = phoneNumbers.slice(0, MAX_SCIM_USER_PHONES);
+    return;
+  }
+
+  const sent: Array<ScimUserPhoneNumber> | null | undefined =
+    readPhoneNumbers(value);
+
+  if (!sent) {
+    return;
+  }
+
+  const withSelector: Array<ScimUserPhoneNumber> = sent.map(
+    (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+      return { ...newEmailFor(phone.value, path.selector), ...phone };
+    },
+  );
+
+  const kept: Array<ScimUserPhoneNumber> = current.filter(
+    (phone: ScimUserPhoneNumber): boolean => {
+      return !emailMatches(phone, path.selector);
+    },
+  );
+
+  resource.phoneNumbers = [...kept, ...withSelector].slice(
+    0,
+    MAX_SCIM_USER_PHONES,
+  );
+};
+
 /*
  * Applies one attribute a request names - by a PATCH path, or as a key of a
  * whole user or of a PATCH value - to `resource`.
@@ -645,6 +944,16 @@ const applyPath: (
 
   if (emailsPath) {
     applyEmailsPath(resource, op, emailsPath, value);
+    return;
+  }
+
+  const phoneNumbersPath: {
+    selector: EmailSelector | null;
+    subAttribute: "value" | null;
+  } | null = readPhoneNumbersPath(path);
+
+  if (phoneNumbersPath) {
+    applyPhoneNumbersPath(resource, op, phoneNumbersPath, value);
   }
 
   // Anything else is an attribute OneUptime does not keep.
@@ -678,6 +987,14 @@ const cloneResource: (resource: ScimUserResource) => ScimUserResource = (
     clone.emails = resource.emails.map(
       (email: ScimUserEmail): ScimUserEmail => {
         return { ...email };
+      },
+    );
+  }
+
+  if (resource.phoneNumbers) {
+    clone.phoneNumbers = resource.phoneNumbers.map(
+      (phone: ScimUserPhoneNumber): ScimUserPhoneNumber => {
+        return { ...phone };
       },
     );
   }
@@ -787,6 +1104,15 @@ export const getScimUserResourceOfRecord: (
         resource.emails = emails;
       }
     }
+
+    if ("phoneNumbers" in attributes) {
+      const phoneNumbers: Array<ScimUserPhoneNumber> | null | undefined =
+        readPhoneNumbers(attributes["phoneNumbers"]);
+
+      if (phoneNumbers !== undefined) {
+        resource.phoneNumbers = phoneNumbers;
+      }
+    }
   }
 
   return resource;
@@ -795,21 +1121,105 @@ export const getScimUserResourceOfRecord: (
 /*
  * The SCIM user an account is before its connection keeps anything of it -
  * a member of the project the identity provider has not written - as the
- * answer shows it: what a PATCH to such a user starts from.
+ * answer shows it: what a PATCH to such a user starts from. Its name only
+ * when the account's profile is given (ScimUserAccount): an invitee is the
+ * address the project invited, and nothing of its own.
  */
 export const getScimUserResourceOfAccount: (
   account: ScimUserAccount,
 ) => ScimUserResource = (account: ScimUserAccount): ScimUserResource => {
-  const name: { givenName: string; familyName: string; formatted: string } =
-    splitName(getDisplayName(account));
-
-  return {
+  const resource: ScimUserResource = {
     userName: account.email,
-    displayName: name.formatted,
-    name: name,
     emails: [{ value: account.email, type: "work", primary: true }],
     active: true,
   };
+
+  if (account.profile) {
+    const name: { givenName: string; familyName: string; formatted: string } =
+      splitName(getDisplayName(account, account.profile));
+
+    resource.displayName = name.formatted;
+    resource.name = name;
+
+    if (account.profile.phoneNumber) {
+      resource.phoneNumbers = [
+        { value: account.profile.phoneNumber, type: "work", primary: true },
+      ];
+    }
+  }
+
+  return resource;
+};
+
+// The SCIM user's attributes, by name, in the order a log lists them.
+const SCIM_USER_ATTRIBUTES: ReadonlyArray<keyof ScimUserResource> = [
+  "userName",
+  "externalId",
+  "displayName",
+  "name",
+  "emails",
+  "phoneNumbers",
+  "active",
+];
+
+// An attribute's value, to compare: never sent and cleared alike, keys in one order.
+const toComparable: (
+  attribute: keyof ScimUserResource,
+  resource: ScimUserResource,
+) => string = (
+  attribute: keyof ScimUserResource,
+  resource: ScimUserResource,
+): string => {
+  const value: unknown = resource[attribute];
+
+  if (value === undefined || value === null) {
+    return "null";
+  }
+
+  if (attribute === "name") {
+    const name: ScimUserNameParts = value as ScimUserNameParts;
+
+    return JSON.stringify(
+      NAME_PARTS.map((part: keyof ScimUserNameParts): unknown => {
+        return name[part] === undefined ? null : name[part];
+      }),
+    );
+  }
+
+  if (attribute === "emails" || attribute === "phoneNumbers") {
+    return JSON.stringify(
+      (value as Array<ScimUserEmail>).map(
+        (entry: ScimUserEmail): Array<unknown> => {
+          return [entry.value, entry.type ?? null, entry.primary ?? null];
+        },
+      ),
+    );
+  }
+
+  return JSON.stringify(value);
+};
+
+/*
+ * The attributes of a SCIM user that differ between `before` and `after`, by
+ * their SCIM names: what an update changed, as the connection's log lists
+ * it. Of the SCIM user, not the account: the log never says whether the
+ * account took a change (#9825).
+ */
+export const getChangedScimUserAttributes: (data: {
+  before: ScimUserResource;
+  after: ScimUserResource;
+}) => Array<string> = (data: {
+  before: ScimUserResource;
+  after: ScimUserResource;
+}): Array<string> => {
+  return SCIM_USER_ATTRIBUTES.filter(
+    (attribute: keyof ScimUserResource): boolean => {
+      return (
+        toComparable(attribute, data.before) !==
+        toComparable(attribute, data.after)
+      );
+    },
+  );
 };
 
 // What a record of `resource` holds.
@@ -838,6 +1248,11 @@ export const getRecordDataOfScimUserResource: (data: {
 
   if (data.resource.emails !== undefined) {
     scimAttributes["emails"] = data.resource.emails as unknown as JSONObject;
+  }
+
+  if (data.resource.phoneNumbers !== undefined) {
+    scimAttributes["phoneNumbers"] = data.resource
+      .phoneNumbers as unknown as JSONObject;
   }
 
   return {
@@ -928,10 +1343,59 @@ export const getAccountName: (resource: ScimUserResource) => string = (
     : "";
 };
 
-const getDisplayName: (account: ScimUserAccount) => string = (
+/*
+ * The phone number the identity provider would have the account carry:
+ * primary first, then work, then mobile, then first valid entry. Non-phone
+ * strings are skipped gracefully so IdP provisioning never fails on free-text
+ * extensions or notes.
+ */
+export const getAccountPhone: (resource: ScimUserResource) => Phone | null = (
+  resource: ScimUserResource,
+): Phone | null => {
+  const phoneNumbers: Array<ScimUserPhoneNumber> = resource.phoneNumbers || [];
+
+  if (phoneNumbers.length === 0) {
+    return null;
+  }
+
+  const ordered: Array<ScimUserPhoneNumber> = [
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary === true;
+    }),
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary !== true && entry.type?.toLowerCase() === "work";
+    }),
+    ...phoneNumbers.filter((entry: ScimUserPhoneNumber): boolean => {
+      return entry.primary !== true && entry.type?.toLowerCase() === "mobile";
+    }),
+    ...phoneNumbers,
+  ];
+
+  for (const candidate of ordered) {
+    const trimmed: string = candidate.value.trim();
+
+    if (!trimmed) {
+      continue;
+    }
+
+    try {
+      return new Phone(trimmed);
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+};
+
+const getDisplayName: (
   account: ScimUserAccount,
+  profile: ScimUserAccountProfile,
+) => string = (
+  account: ScimUserAccount,
+  profile: ScimUserAccountProfile,
 ): string => {
-  return account.name || account.email.split("@")[0] || "Unknown User";
+  return profile.name || account.email.split("@")[0] || "Unknown User";
 };
 
 const splitName: (fullName: string) => {
@@ -951,9 +1415,19 @@ const splitName: (fullName: string) => {
 };
 
 /*
- * The SCIM user to answer with: what the identity provider sent, where it
- * sent something, and the account's own values where it did not. A user the
- * connection keeps no record of is active.
+ * The SCIM user to answer with (#9825):
+ *
+ *   - a user the connection keeps a record of is what the identity provider
+ *     sent, and nothing of the account's own: a name, display name or date
+ *     the record does not hold is left out, whatever the account has. The
+ *     userName, which SCIM requires (RFC 7643, section 4.1), is the one sent,
+ *     else an address sent; the emails, when none were sent, the address its
+ *     userName is. Only a record whose userName was cleared, with no address
+ *     left in it, falls back to the account's address.
+ *   - a member of the project the identity provider has not written is the
+ *     account as the project sees it, active: with its name and dates when
+ *     it has joined the project (the account's profile is given), and only
+ *     the address the project invited when it has not.
  */
 export const renderScimUser: (data: {
   account: ScimUserAccount;
@@ -967,9 +1441,12 @@ export const renderScimUser: (data: {
 }): JSONObject => {
   const sent: ScimUserResource = data.record
     ? getScimUserResourceOfRecord(data.record)
-    : {};
-  const derived: { givenName: string; familyName: string; formatted: string } =
-    splitName(getDisplayName(data.account));
+    : getScimUserResourceOfAccount(data.account);
+
+  // Never the account's own dates for a user the connection keeps a record of.
+  const profile: ScimUserAccountProfile | undefined = data.record
+    ? undefined
+    : data.account.profile;
 
   const user: JSONObject = {
     schemas: [SCIM_USER_SCHEMA],
@@ -980,11 +1457,10 @@ export const renderScimUser: (data: {
     user["externalId"] = sent.externalId;
   }
 
-  user["userName"] = sent.userName ? sent.userName : data.account.email;
+  user["userName"] =
+    sent.userName || getAccountEmail(sent) || data.account.email;
 
-  if (sent.name === undefined) {
-    user["name"] = { ...derived };
-  } else if (sent.name !== null) {
+  if (sent.name) {
     const name: JSONObject = {};
 
     for (const part of NAME_PARTS) {
@@ -1010,16 +1486,17 @@ export const renderScimUser: (data: {
     user["name"] = name;
   }
 
-  if (sent.displayName === undefined) {
-    user["displayName"] = derived.formatted;
-  } else if (sent.displayName !== null) {
+  if (typeof sent.displayName === "string") {
     user["displayName"] = sent.displayName;
   }
 
   if (sent.emails === undefined) {
-    user["emails"] = [
-      { value: data.account.email, type: "work", primary: true },
-    ];
+    // No emails sent: the address the userName is, when it is one.
+    const address: string | null = getAccountEmail(sent);
+
+    if (address) {
+      user["emails"] = [{ value: address, type: "work", primary: true }];
+    }
   } else if (sent.emails !== null && sent.emails.length > 0) {
     user["emails"] = sent.emails.map((email: ScimUserEmail): JSONObject => {
       const entry: JSONObject = { value: email.value };
@@ -1036,12 +1513,32 @@ export const renderScimUser: (data: {
     });
   }
 
+  if (sent.phoneNumbers && sent.phoneNumbers.length > 0) {
+    user["phoneNumbers"] = sent.phoneNumbers.map(
+      (phone: ScimUserPhoneNumber): JSONObject => {
+        const entry: JSONObject = { value: phone.value };
+
+        if (phone.type !== undefined) {
+          entry["type"] = phone.type;
+        }
+
+        if (phone.primary !== undefined) {
+          entry["primary"] = phone.primary;
+        }
+
+        return entry;
+      },
+    );
+  }
+
   user["active"] = data.record ? data.record.isActive !== false : true;
 
-  const created: Date | undefined =
-    data.record?.createdAt || data.account.createdAt;
-  const lastModified: Date | undefined =
-    data.record?.updatedAt || data.account.updatedAt;
+  const created: Date | undefined = data.record
+    ? data.record.createdAt
+    : profile?.createdAt;
+  const lastModified: Date | undefined = data.record
+    ? data.record.updatedAt
+    : profile?.updatedAt;
 
   user["meta"] = {
     resourceType: "User",

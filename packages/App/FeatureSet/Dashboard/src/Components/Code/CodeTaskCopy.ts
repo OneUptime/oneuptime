@@ -123,6 +123,13 @@ export const CODE_TASK_RECIPE_LABELS: Record<string, string> = {
   [CodeFixTaskType.GitHubPullRequestProductionReview]:
     translationKey("Production Review"),
   [CodeFixTaskType.CodeRequest]: translationKey("Request"),
+  [CodeFixTaskType.FixInfrastructureCode]: translationKey(
+    "Fix Infrastructure Code",
+  ),
+  // A service's telemetry leaks, fixed in its code (#10367).
+  [CodeFixTaskType.FixSensitiveDataInTelemetry]: translationKey(
+    "Fix Sensitive Data in Telemetry",
+  ),
 };
 
 export function getRecipeLabel(recipe: string | undefined): string {
@@ -175,7 +182,49 @@ export const CODE_TASK_ORIGIN_SENTENCES: Record<CodeTaskOriginType, string> = {
   [CodeTaskOriginType.CodeHostPullRequest]: translationKey(
     "Started from pull request {{label}}",
   ),
+  // A fix Fix With AI asked for from a security case's playbook (#10347).
+  [CodeTaskOriginType.SecurityCase]: translationKey(
+    "OneUptime started this task from security case {{label}}",
+  ),
+  // The fix of Data Security issues one mistake made (#10370): their cause.
+  [CodeTaskOriginType.DataSecurityIssueGroup]: translationKey(
+    "Started to fix the cause of Data Security issues: {{label}}",
+  ),
+  // A service's telemetry leaks, fixed in its code (#10367): the service.
+  [CodeTaskOriginType.DataSecurityTelemetryLeaks]: translationKey(
+    "Started to stop {{label}} writing sensitive data to its telemetry",
+  ),
   [CodeTaskOriginType.Unknown]: translationKey("OneUptime started this task"),
+};
+
+/*
+ * What kind of thing started a task, over its name in the task's Details
+ * ("Exception", then "TypeError: x is undefined"). Empty for a person's
+ * request and for an origin OneUptime cannot name: Details then says
+ * nothing of where it started.
+ */
+export const CODE_TASK_ORIGIN_KINDS: Record<CodeTaskOriginType, string> = {
+  [CodeTaskOriginType.Request]: "",
+  [CodeTaskOriginType.Exception]: translationKey("Exception"),
+  [CodeTaskOriginType.Incident]: translationKey("Incident"),
+  [CodeTaskOriginType.Alert]: translationKey("Alert"),
+  [CodeTaskOriginType.Trace]: translationKey("Slow Trace"),
+  [CodeTaskOriginType.Service]: translationKey("Service"),
+  [CodeTaskOriginType.Insight]: translationKey("AI Insight"),
+  [CodeTaskOriginType.GitHubIssue]: translationKey("GitHub Issue"),
+  [CodeTaskOriginType.GitHubPullRequest]: translationKey("GitHub Pull Request"),
+  [CodeTaskOriginType.GitLabMergeRequest]: translationKey(
+    "GitLab Merge Request",
+  ),
+  [CodeTaskOriginType.CodeHostPullRequest]: translationKey("Pull Request"),
+  [CodeTaskOriginType.SecurityCase]: translationKey("Security Case"),
+  [CodeTaskOriginType.DataSecurityIssueGroup]: translationKey(
+    "Data Security Issues",
+  ),
+  [CodeTaskOriginType.DataSecurityTelemetryLeaks]: translationKey(
+    "Data Security Issues",
+  ),
+  [CodeTaskOriginType.Unknown]: "",
 };
 
 /*
@@ -344,7 +393,7 @@ export const CODE_TASK_BLOCKER_SENTENCES: Partial<
   Record<CodeTaskBlockerType, string>
 > = {
   [CodeTaskBlockerType.NoPermission]: translationKey(
-    "You can read this repository's tasks. Asking AI to work in it takes permission to edit the repository - ask a project admin for it.",
+    "You can read this repository's tasks. Asking AI to work in it takes permission to edit the repository - ask a Project Admin for it.",
   ),
   [CodeTaskBlockerType.PlanRequired]: translationKey(
     "AI in Code needs the Growth plan or above.",
@@ -363,6 +412,9 @@ export const CODE_TASK_BLOCKER_SENTENCES: Partial<
   ),
   [CodeTaskBlockerType.RepositoryNeedsOwnRunner]: translationKey(
     "This repository's Git server is on a network OneUptime does not reach, so a global Runner cannot work in it. Pick one of your own Runners on that network.",
+  ),
+  [CodeTaskBlockerType.RepositoryTokenNeedsOwnRunner]: translationKey(
+    "AI works in a Forgejo, Gitea or Git repository on one of your own Runners: its access token is never handed to a global Runner. Pick one of your Runners.",
   ),
   [CodeTaskBlockerType.NoLlmProvider]: translationKey(
     "AI needs an LLM provider for this project.",
@@ -398,6 +450,16 @@ export const CODE_TASK_BLOCKER_SENTENCES: Partial<
  */
 export const CODE_TASK_REPOSITORY_CONNECTION_GONE: string = translationKey(
   "This repository is no longer connected to its Git server, so AI cannot work in it. Connect it again from Code's Repositories.",
+);
+
+/*
+ * What a GitLab repository on the Global Runner is told when GitLab did not
+ * let OneUptime make the short-lived token a fix pushes with
+ * (RepositoryTokenNeedsOwnRunner for GitLab): the same sentence as the one
+ * under its Runner picker.
+ */
+export const CODE_TASK_GITLAB_TOKEN_NOT_MINTED: string = translationKey(
+  "GitLab did not let OneUptime make a short-lived token for this repository, so AI works in it on one of your own Runners. Give its connection a Maintainer's token with the api scope, or pick one of your Runners.",
 );
 
 // The fix that goes with it: Repositories, where any host connects.
@@ -492,6 +554,11 @@ export const CODE_TASK_BLOCKER_FIXES: Partial<
     title: translationKey("Pick a Runner"),
     setting: CodeRepositorySetting.Runner,
   },
+  [CodeTaskBlockerType.RepositoryTokenNeedsOwnRunner]: {
+    pageMap: PageMap.CODE_REPOSITORY_VIEW_SETTINGS,
+    title: translationKey("Pick a Runner"),
+    setting: CodeRepositorySetting.Runner,
+  },
   [CodeTaskBlockerType.NoLlmProvider]: {
     pageMap: PageMap.SETTINGS_AI_LLM_PROVIDERS,
     title: translationKey("Add an LLM provider"),
@@ -532,6 +599,7 @@ export const CODE_TASK_BLOCKER_FIXES: Partial<
 export const CODE_TASK_REPOSITORY_SETTINGS_FIXES: Array<CodeTaskBlockerType> = [
   CodeTaskBlockerType.RepositoryTokenRefused,
   CodeTaskBlockerType.RepositoryNeedsOwnRunner,
+  CodeTaskBlockerType.RepositoryTokenNeedsOwnRunner,
   CodeTaskBlockerType.NoAgent,
   CodeTaskBlockerType.RunnerNotOnline,
   CodeTaskBlockerType.GlobalRunnersOff,
@@ -548,31 +616,34 @@ export const CODE_TASK_BLOCKER_WHO_CAN_FIX: Partial<
   Record<CodeTaskBlockerType, string>
 > = {
   [CodeTaskBlockerType.AiDisabled]: translationKey(
-    "A project owner or someone with Manage Billing can turn AI on in Project Settings → AI → AI Features.",
+    "A Project Owner or someone with Manage Billing can turn AI on in Project Settings → AI → AI Features.",
   ),
   [CodeTaskBlockerType.NoLlmProvider]: translationKey(
-    "A project admin can add an LLM provider in Project Settings → AI → LLM Providers.",
+    "A Project Admin can add an LLM provider in Project Settings → AI → LLM Providers.",
   ),
   [CodeTaskBlockerType.RepositoryTokenRefused]: translationKey(
-    "A project admin can replace the access token in this repository's settings.",
+    "A Project Admin can replace the access token in this repository's settings.",
   ),
   [CodeTaskBlockerType.RepositoryNeedsOwnRunner]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
+  ),
+  [CodeTaskBlockerType.RepositoryTokenNeedsOwnRunner]: translationKey(
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
   [CodeTaskBlockerType.NoAgent]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
   [CodeTaskBlockerType.RunnerNotOnline]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
   [CodeTaskBlockerType.GlobalRunnersOff]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
   [CodeTaskBlockerType.GlobalRunnersTakeNoCodeFixes]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
   [CodeTaskBlockerType.RunnerTakesNoCodeFixes]: translationKey(
-    "A project admin can pick this repository's Runner in its settings.",
+    "A Project Admin can pick this repository's Runner in its settings.",
   ),
 };
 
@@ -599,6 +670,45 @@ export const CODE_CONTEXT_REFUSALS: Array<string> = [
 export const CODE_TURN_FAILED: string = translationKey("AI could not finish.");
 
 /*
+ * A fix OneUptime started, asked again (#6509): it has no words of its
+ * own, so its turn says who asked for it again.
+ */
+export const CODE_TASK_ASKED_AGAIN: string = translationKey(
+  "{{name}} asked OneUptime AI to try again.",
+);
+
+/*
+ * Why the server does not ask a task again (Types/AI/CodeTaskTryAgain):
+ * drawn under Try again, in a list's Retry selected and on a fix's page,
+ * each looked up in the reader's language (ErrorInSentence). Kept here as
+ * keys, word for word as the server writes them - a test holds them to it.
+ */
+export const CODE_TASK_TRY_AGAIN_REFUSAL_KEYS: Array<string> = [
+  translationKey("Only a turn that failed or was stopped can be tried again."),
+  translationKey(
+    "This turn was not asked for in Code, so it cannot be asked again. Reply with what you want AI to do instead.",
+  ),
+  translationKey(
+    "OneUptime AI may already have pushed a branch or opened a pull request for this task, so it does not start it again: that could open a second one. Reply with what you want AI to do instead.",
+  ),
+  translationKey(
+    "OneUptime AI is already working on another fix for the same problem. Wait for it to finish, then try again if you still need to.",
+  ),
+  translationKey(
+    "This exception is resolved, so OneUptime AI does not fix it again. Unresolve it first, then try again.",
+  ),
+  translationKey(
+    "This exception is archived, so OneUptime AI does not fix it again. Unarchive it first, then try again.",
+  ),
+  translationKey(
+    "The exception this fix was for is gone, so OneUptime AI cannot fix it again.",
+  ),
+  translationKey(
+    "This fix came from an investigation that is no longer the latest one. Start a fix from the latest investigation instead.",
+  ),
+];
+
+/*
  * The request box's pickers (CodeRepositoryPicker, CodeBranchPicker): what
  * they are called, how they search, and what they say when there is
  * nothing to pick or the branches cannot be read.
@@ -618,6 +728,7 @@ export const CODE_PICKER_COPY: {
   branchesUnreadableAnyHost: string;
   branchesNotRead: string;
   branchesSearchToFindMore: string;
+  repositoriesSearchToFindMore: string;
 } = {
   repositoryLabel: translationKey("Repository"),
   repositoryNone: translationKey("Pick a repository"),
@@ -646,6 +757,13 @@ export const CODE_PICKER_COPY: {
   ),
   branchesSearchToFindMore: translationKey(
     "Type a branch's name to find one that is not listed.",
+  ),
+  /*
+   * Under a picker's first repositories, when the project has more than it
+   * lists: the server finds the rest by name (#10764).
+   */
+  repositoriesSearchToFindMore: translationKey(
+    "Type a repository's name to find one that is not listed.",
   ),
 };
 

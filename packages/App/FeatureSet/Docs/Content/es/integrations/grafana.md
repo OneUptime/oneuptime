@@ -54,7 +54,7 @@ En el paso **Criterios**, abre el primer criterio, el que marca el monitor como 
 - **Título del incidente**: `{{requestBody.commonLabels.alertname}}`.
 - **Descripción del incidente**, en **Descripción**: `{{requestBody.message}}`, el texto que Grafana escribe para la notificación.
 - **Gravedad**: la gravedad de incidente que deben tener estas alertas.
-- **Políticas de guardia**, en **De guardia**: las políticas a las que avisar.
+- **Políticas de guardia**, en **Guardia**: las políticas a las que avisar.
 - **Resolver incidente automáticamente**, en **Más campos**: déjalo activado, como viene. Sin él, las recuperaciones se ignoran y los incidentes siguen abiertos.
 
 ### Abrir un incidente por alerta
@@ -125,11 +125,11 @@ Haz clic en el bloque discontinuo **Elige qué inicia este flujo de trabajo** y 
 
 ### Comprobar que la notificación se dispara
 
-Haz clic en **Añadir componente**, añade un bloque **If / Else** y conecta a él el punto **Out** del disparador. Configura **Value to check** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** como **is equal to** y **Compare with** como `firing`.
+Haz clic en **Añadir componente**, añade un bloque **Si / Si no** y conecta a él el punto **Salida** del disparador. Configura **Valor que comprobar** como `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparación** como **es igual a** y **Comparar con** como `firing`.
 
 ### Declarar el incidente
 
-Añade un bloque **Create One Incident** y conecta a él el lado **Yes** del bloque **If / Else**. En **Incident Template**, elige una plantilla que fije la gravedad y las políticas de guardia a las que avisar (consulta [Plantillas de incidente](/docs/incidents/settings#plantillas-de-incidente)). En **JSON Object**, indica lo que viene de Grafana:
+Añade un bloque **Crear Incidente (individual)** y conecta a él el lado **Sí** del bloque **Si / Si no**. En **Plantilla de incidente**, elige una plantilla que fije la gravedad y las políticas de guardia a las que avisar (consulta [Plantillas de incidente](/docs/incidents/settings#plantillas-de-incidente)). En **Objeto JSON**, indica lo que viene de Grafana:
 
 ```json
 {
@@ -138,14 +138,14 @@ Añade un bloque **Create One Incident** y conecta a él el lado **Yes** del blo
 }
 ```
 
-Sin plantilla, **JSON Object** también debe contener `incidentSeverityId`, el ID de una de las gravedades de incidente del proyecto.
+Sin plantilla, **Objeto JSON** también debe contener `incidentSeverityId`, el ID de una de las gravedades de incidente del proyecto.
 
 ### Activar el flujo de trabajo
 
 Activa **Habilitado** en la parte superior del **Constructor**. Un flujo de trabajo desactivado responde a Grafana con `400`.
 :::
 
-Una ejecución gestiona una notificación, así que declara un solo incidente, sea cual sea el número de alertas de la notificación. Una notificación `resolved` toma el lado **No** del bloque **If / Else**, donde no hay nada conectado, así que la ejecución termina ahí. Para un incidente por alerta, resuelto con la recuperación, usa el monitor.
+Una ejecución gestiona una notificación, así que declara un solo incidente, sea cual sea el número de alertas de la notificación. Una notificación `resolved` toma el lado **No** del bloque **Si / Si no**, donde no hay nada conectado, así que la ejecución termina ahí. Para un incidente por alerta, resuelto con la recuperación, usa el monitor.
 
 ## Solución de problemas
 
@@ -166,7 +166,7 @@ Agrupaste por una etiqueta que es igual para todas las alertas de una notificaci
 :::
 
 :::details El incidente muestra una referencia en lugar de un valor
-Una referencia a un campo que la notificación no tiene se deja tal como está escrita, llaves incluidas. Compara el nombre del campo con lo que envió Grafana: para un flujo de trabajo, abre la ejecución en **Registros → Ejecuciones** y compárala con lo que recibió el disparador.
+Una referencia a un campo que la notificación no tiene se deja tal como está escrita, llaves incluidas. Compara el nombre del campo con lo que envió Grafana: para un flujo de trabajo, abre la ejecución en **Ejecuciones** y compárala con lo que recibió el disparador.
 :::
 
 La guía de [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager#solución-de-problemas) cubre más casos, y también se aplican a las notificaciones de Grafana.

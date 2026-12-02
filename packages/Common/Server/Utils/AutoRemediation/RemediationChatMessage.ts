@@ -21,11 +21,9 @@ import {
 } from "../../../Types/AutoRemediation/RemediationTrackRecord";
 import { KubectlCommandTier } from "../../../Types/Kubernetes/KubernetesClusterAiAccess";
 import ObjectID from "../../../Types/ObjectID";
-import AiResourceType, {
-  AI_RESOURCE_TYPE_INFO,
-  isAiResourceType,
-} from "../../../Types/ResourceAiAgent/AiResourceType";
+import { isAiResourceType } from "../../../Types/ResourceAiAgent/AiResourceType";
 import { ResourceCommandTier } from "../../../Types/ResourceAiAgent/ResourceAiAccess";
+import { getResourceSentenceName } from "../../../Types/AI/ResourceAiAccessPermissions";
 import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
 import {
   WorkspaceMessageBlock,
@@ -43,6 +41,7 @@ import FeedMarkdown, {
   MarkdownText,
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
+import { getLastingCloudChange } from "../../../Utils/AiRemediation/DeclaredCodeChange";
 import {
   OpenStackChangeReach,
   OpenStackReachInstance,
@@ -55,13 +54,32 @@ import IncidentService from "../../Services/IncidentService";
 import { describeRemediationTrackRecord } from "../../../Types/AutoRemediation/RemediationTrackRecordWords";
 import logger from "../Logger";
 import SlackActionType from "../Workspace/Slack/Actions/ActionTypes";
-import { getRemediationPlanFingerprint } from "./RemediationPlanFingerprint";
+import { getRemediationPlanFingerprint } from "../../../Types/AutoRemediation/RemediationPlanFingerprint";
 import {
   getApprovalMessageNote,
   getViewInProductTitle,
   REMEDIATION_CHAT_WORDS,
 } from "./RemediationChatWords";
 import ProductBrandingText from "../ProductBrandingText";
+import {
+  getCountedFirstApproverId,
+  getFixApprovalsNeeded,
+  readTwoApprovalsRule,
+} from "./RemediationApprovalsNeeded";
+import AutoRemediationSuggestionStatus from "../../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
+import User from "../../../Models/DatabaseModels/User";
+import UserService from "../../Services/UserService";
+import WorkspaceNotificationText from "../Workspace/WorkspaceNotificationText";
+import {
+  decodeRemediationApprovalStep,
+  RemediationApprovalStep,
+} from "../../../Types/AutoRemediation/RemediationApprovals";
+import WorkspaceLiveMessageKey from "../../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceLiveMessage from "../../../Models/DatabaseModels/WorkspaceLiveMessage";
+import WorkspaceLiveMessageService from "../../Services/WorkspaceLiveMessageService";
+import AutoRemediationSuggestionService from "../../Services/AutoRemediationSuggestionService";
+import WorkspaceLiveMessages from "../Workspace/LiveMessages/WorkspaceLiveMessages";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
 
 /*
  * A FIX THAT WAITS FOR APPROVAL, WHERE THE TEAM IS.
@@ -106,7 +124,74 @@ export interface RemediationChatFix {
    */
   runbookTrackRecord?: RemediationTrackRecord | undefined;
   verificationWindowMinutes?: number | undefined;
+  /*
+   * How many people must approve it, as known when the message is made:
+   * two for a riskier fix where the project asks two people to approve one
+   * (Project.requireTwoApprovalsForRiskierFixes), else one. Left out, one.
+   */
+  approvalsNeeded?: number | undefined;
 }
+
+/*
+ * Where a fix stands with the approvals it needs, for its approval dialog:
+ * how many it needs and, for one that needs two, whether someone approved
+ * it first, and who - their name, when it could be read.
+ */
+export interface RemediationChatApprovals {
+  needed: number;
+  hasFirstApproval: boolean;
+  firstApproverName?: string | undefined;
+  /*
+   * What a press of the dialog's Approve does as it is shown: its button
+   * carries it, and does nothing once that is no longer so.
+   */
+  step?: RemediationApprovalStep | undefined;
+}
+
+/*
+ * Who someone is, as a fix's message names them: as every channel line
+ * names a member (FeedPersonName), by their name, else the part of their
+ * address before the "@" - never the address (#10669). Null when it cannot
+ * be read - the message then says "Someone".
+ */
+async function readPersonName(userId: ObjectID): Promise<string | null> {
+  try {
+    const user: User | null = await UserService.findOneById({
+      id: userId,
+      select: { name: true, email: true },
+      props: { isRoot: true },
+    });
+
+    return (
+      FeedPersonNameRule.getMemberName({
+        name: user?.name,
+        email: user?.email,
+      }) || null
+    );
+  } catch (error) {
+    logger.debug(
+      `RemediationChatMessage: could not read the name of who acted on a fix: ${error}`,
+    );
+    return null;
+  }
+}
+
+/*
+ * How a fix stands, as its message in the chats says it (refreshKeptMessages):
+ * it waits for approval; the first of the two a riskier fix needs is in,
+ * from someone it names; someone approved it (after whose first, where it
+ * needed two); someone dismissed it. A name is left out when it could not
+ * be read.
+ */
+export type RemediationFixMessageState =
+  | { kind: "waiting" }
+  | { kind: "firstApproved"; firstApproverName?: string | undefined }
+  | {
+      kind: "approved";
+      approverName?: string | undefined;
+      firstApproverName?: string | undefined;
+    }
+  | { kind: "dismissed"; dismisserName?: string | undefined };
 
 /*
  * The pages of the incidents and alerts a fix's track records name, by
@@ -121,10 +206,17 @@ export function getTrackRecordRunKey(run: RemediationTrackRecordRun): string {
   return `${run.subjectKind}:${run.subjectId.toLowerCase()}`;
 }
 
-// A button's value: the fix, and the fingerprint of what it ran then.
+/*
+ * A button's value: the fix, the fingerprint of what it ran then and - on
+ * an approval dialog's Approve - the step that press was offered as
+ * (RemediationApprovalStep, encoded): the first of two approvals, the
+ * second after someone's, or the only one. A dialog left open while that
+ * changed does nothing when pressed (RemediationApproval).
+ */
 export interface RemediationActionValue {
   suggestionId: ObjectID;
   fingerprint: string;
+  approvalStep?: string | undefined;
 }
 
 // What a message shows of a change's reasoning and answers, at most.
@@ -243,10 +335,8 @@ export function describeChangeTarget(
     command.stepType === RunbookStepType.ResourceCommand &&
     isAiResourceType(command.resourceType)
   ) {
-    const noun: string =
-      command.resourceType === AiResourceType.Host
-        ? "host"
-        : AI_RESOURCE_TYPE_INFO[command.resourceType].displayName;
+    // After "on", mid-sentence: "host", "database server", "Docker host".
+    const noun: string = getResourceSentenceName(command.resourceType);
     const name: string = command.resourceNameSnapshot || "";
 
     return name ? `${noun} "${capped(name, 120)}"` : noun;
@@ -256,8 +346,48 @@ export function describeChangeTarget(
 }
 
 export default class RemediationChatMessage {
+  // The key a fix's messages are kept under, wherever they were posted.
+  public static getLiveMessageKey(suggestionId: ObjectID): string {
+    return WorkspaceLiveMessageKey.forRemediationFix(suggestionId);
+  }
+
+  /*
+   * What a feed entry that carries a fix's message posts with
+   * (FeedWorkspaceNotification): the fix's blocks, appended to the entry,
+   * and the key the posts are kept under, so a person approving or
+   * dismissing the fix edits them in place (refreshKeptMessages). Nothing
+   * when there are no blocks to append.
+   */
+  public static withFixMessage(data: {
+    suggestionId?: ObjectID | null | undefined;
+    appendMessageBlocks?: Array<MessageBlocksByWorkspaceType> | undefined;
+  }): {
+    appendMessageBlocks?: Array<MessageBlocksByWorkspaceType> | undefined;
+    keepPostsAs?: string | undefined;
+  } {
+    if (!data.appendMessageBlocks || data.appendMessageBlocks.length === 0) {
+      return {};
+    }
+
+    return {
+      appendMessageBlocks: data.appendMessageBlocks,
+      ...(data.suggestionId
+        ? {
+            keepPostsAs: RemediationChatMessage.getLiveMessageKey(
+              data.suggestionId,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  // "<fix id>:<fingerprint>", and ":<step>" on a dialog's Approve.
   public static encodeActionValue(value: RemediationActionValue): string {
-    return `${value.suggestionId.toString()}${ACTION_VALUE_SEPARATOR}${value.fingerprint}`;
+    const fix: string = `${value.suggestionId.toString()}${ACTION_VALUE_SEPARATOR}${value.fingerprint}`;
+
+    return value.approvalStep
+      ? `${fix}${ACTION_VALUE_SEPARATOR}${value.approvalStep}`
+      : fix;
   }
 
   // A button's value, or null when it is not one this message wrote.
@@ -275,13 +405,27 @@ export default class RemediationChatMessage {
     }
 
     const suggestionId: string = value.slice(0, separator);
-    const fingerprint: string = value.slice(separator + 1);
+    const rest: string = value.slice(separator + 1);
+    // A fingerprint is hex digits: what follows its separator is the step.
+    const stepSeparator: number = rest.indexOf(ACTION_VALUE_SEPARATOR);
+    const fingerprint: string =
+      stepSeparator < 0 ? rest : rest.slice(0, stepSeparator);
+    const approvalStep: string =
+      stepSeparator < 0 ? "" : rest.slice(stepSeparator + 1);
 
     if (!ObjectID.isValidUUID(suggestionId) || !fingerprint) {
       return null;
     }
 
-    return { suggestionId: new ObjectID(suggestionId), fingerprint };
+    if (stepSeparator >= 0 && !decodeRemediationApprovalStep(approvalStep)) {
+      return null;
+    }
+
+    return {
+      suggestionId: new ObjectID(suggestionId),
+      fingerprint,
+      ...(approvalStep ? { approvalStep } : {}),
+    };
   }
 
   // The fix a suggestion row holds, as its message and dialog read it.
@@ -550,6 +694,26 @@ export default class RemediationChatMessage {
       lines.push(RemediationChatMessage.describeReach(command.reach));
     }
 
+    /*
+     * A change the code declares - a scale, a concurrency, a roll back - is
+     * put back by the next apply, and can be a pull request to that code
+     * too, asked for from the fix in OneUptime (DeclaredCodeChanges). A
+     * restart, a reboot, a start or a fail over sets nothing the code
+     * declares, so the next apply undoes none of them: the message says
+     * nothing of the code there.
+     */
+    if (
+      command.managedAsCode &&
+      getLastingCloudChange({
+        resourceType: command.resourceType,
+        command: command.command,
+      })
+    ) {
+      lines.push(
+        mdText`Declared as code by ${command.managedAsCode}: the next apply may put the old value back. Open the fix in ${ProductBrandingText.getProductName()} to ask for a pull request to that code with the same change.`,
+      );
+    }
+
     const record: RemediationTrackRecord | undefined = command.trackRecord;
 
     if (record) {
@@ -650,6 +814,8 @@ export default class RemediationChatMessage {
     workspaceType?: WorkspaceType | undefined;
     // The pages a track record's names link to (getTrackRecordRunLinks).
     runLinks?: TrackRecordRunLinks | undefined;
+    // The approvals it needs, and the first one (a riskier fix's second).
+    approvals?: RemediationChatApprovals | undefined;
   }): Array<MarkdownText> {
     const window: number = data.fix.verificationWindowMinutes || 15;
     const product: string = ProductBrandingText.getProductName();
@@ -669,8 +835,36 @@ export default class RemediationChatMessage {
         workspaceType: data.workspaceType,
         runLinks: data.runLinks,
       }),
-      mdText`Approving runs exactly what is shown, under your name. ${watched}`,
+      RemediationChatMessage.describeWhatApprovingDoes({
+        approvals: data.approvals,
+        watched,
+      }),
     ];
+  }
+
+  /*
+   * The dialog's last part: what pressing its button does. Approving runs
+   * the fix, under the person's name, watched - unless it is the first of
+   * the two approvals a riskier fix needs, which runs nothing; the second
+   * names whose approval came first.
+   */
+  public static describeWhatApprovingDoes(data: {
+    approvals?: RemediationChatApprovals | undefined;
+    watched: MarkdownText;
+  }): MarkdownText {
+    const approvals: RemediationChatApprovals | undefined = data.approvals;
+
+    if (!approvals || approvals.needed < 2) {
+      return mdText`Approving runs exactly what is shown, under your name. ${data.watched}`;
+    }
+
+    if (!approvals.hasFirstApproval) {
+      return mdText`This fix holds a riskier change, so two people must approve it, and yours is the first. It runs once someone else approves it too.`;
+    }
+
+    return approvals.firstApproverName
+      ? mdText`**${capped(approvals.firstApproverName, 120)}** approved this fix first. Approving it too runs exactly what is shown, under your name. ${data.watched}`
+      : mdText`Someone else approved this fix first. Approving it too runs exactly what is shown, under your name. ${data.watched}`;
   }
 
   // The approval dialog as one Slack Markdown text: a part a paragraph.
@@ -680,6 +874,7 @@ export default class RemediationChatMessage {
     subjectName: string;
     subjectTitle?: string | undefined;
     runLinks?: TrackRecordRunLinks | undefined;
+    approvals?: RemediationChatApprovals | undefined;
   }): MarkdownText {
     return FeedMarkdown.join(
       RemediationChatMessage.describeApprovalParts({
@@ -751,6 +946,8 @@ export default class RemediationChatMessage {
    */
   public static async getApprovalBlocks(
     fix: RemediationChatFix,
+    // How it stands, once someone acted on it; left out, it waits.
+    state: RemediationFixMessageState = { kind: "waiting" },
   ): Promise<Array<MessageBlocksByWorkspaceType>> {
     try {
       const value: string = RemediationChatMessage.encodeActionValue({
@@ -763,21 +960,31 @@ export default class RemediationChatMessage {
       const runLinks: TrackRecordRunLinks =
         await RemediationChatMessage.getTrackRecordRunLinks(fix);
 
-      const buttons: Array<WorkspaceMessagePayloadButton> = [
-        {
-          _type: "WorkspaceMessagePayloadButton",
-          title: REMEDIATION_CHAT_WORDS.reviewAndApprove,
-          value,
-          actionId: SlackActionType.ViewApproveRemediation,
-          isPrimary: true,
-        },
-        {
-          _type: "WorkspaceMessagePayloadButton",
-          title: REMEDIATION_CHAT_WORDS.dismiss,
-          value,
-          actionId: SlackActionType.DismissRemediation,
-        },
-      ];
+      /*
+       * A fix that waits - for its first approval, or its second - keeps
+       * Review and approve and Dismiss; one that was approved or dismissed
+       * keeps only View in OneUptime: its buttons would do nothing now.
+       */
+      const isWaiting: boolean =
+        state.kind === "waiting" || state.kind === "firstApproved";
+
+      const buttons: Array<WorkspaceMessagePayloadButton> = isWaiting
+        ? [
+            {
+              _type: "WorkspaceMessagePayloadButton",
+              title: REMEDIATION_CHAT_WORDS.reviewAndApprove,
+              value,
+              actionId: SlackActionType.ViewApproveRemediation,
+              isPrimary: true,
+            },
+            {
+              _type: "WorkspaceMessagePayloadButton",
+              title: REMEDIATION_CHAT_WORDS.dismiss,
+              value,
+              actionId: SlackActionType.DismissRemediation,
+            },
+          ]
+        : [];
 
       if (viewUrl) {
         buttons.push({
@@ -789,14 +996,21 @@ export default class RemediationChatMessage {
         });
       }
 
-      const buttonsBlock: WorkspacePayloadButtons = {
-        _type: "WorkspacePayloadButtons",
-        buttons,
-      };
+      const buttonsBlock: WorkspacePayloadButtons | null =
+        buttons.length > 0
+          ? {
+              _type: "WorkspacePayloadButtons",
+              buttons,
+            }
+          : null;
 
+      // What pressing does now, or what came of the fix.
       const note: WorkspacePayloadContext = {
         _type: "WorkspacePayloadContext",
-        text: getApprovalMessageNote(),
+        text: RemediationChatMessage.describeMessageNote({
+          approvalsNeeded: fix.approvalsNeeded || 1,
+          state,
+        }).toString(),
       };
 
       return [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams].map(
@@ -807,7 +1021,7 @@ export default class RemediationChatMessage {
               workspaceType,
               runLinks,
             ),
-            buttonsBlock,
+            ...(buttonsBlock ? [buttonsBlock] : []),
             note,
           ];
 
@@ -820,6 +1034,244 @@ export default class RemediationChatMessage {
       );
       return [];
     }
+  }
+
+  /*
+   * The quiet line under a fix's buttons, as the fix stands: what pressing
+   * Review and approve does while it waits (two people where it needs two);
+   * once the first of two approvals is in, whose it was and that someone
+   * else's runs it - so the message never reads as if one more press from
+   * anyone runs it; once it was approved or dismissed, who did. Names are
+   * text, never markdown (mdText).
+   */
+  public static describeMessageNote(data: {
+    approvalsNeeded: number;
+    state: RemediationFixMessageState;
+  }): MarkdownText {
+    const state: RemediationFixMessageState = data.state;
+
+    switch (state.kind) {
+      case "firstApproved":
+        return state.firstApproverName
+          ? mdText`**${capped(state.firstApproverName, 120)}** approved this fix first. It runs once someone else approves it too. Review and approve shows the whole fix before you do.`
+          : mdText`Someone approved this fix first. It runs once someone else approves it too. Review and approve shows the whole fix before you do.`;
+      case "approved":
+        if (!state.approverName) {
+          return mdText`✅ This fix was approved.`;
+        }
+
+        return state.firstApproverName
+          ? mdText`✅ **${capped(state.approverName, 120)}** approved this fix, after **${capped(state.firstApproverName, 120)}** approved it first.`
+          : mdText`✅ **${capped(state.approverName, 120)}** approved this fix.`;
+      case "dismissed":
+        return state.dismisserName
+          ? mdText`**${capped(state.dismisserName, 120)}** dismissed this fix.`
+          : mdText`This fix was dismissed.`;
+      default:
+        return mdText`${getApprovalMessageNote(data.approvalsNeeded)}`;
+    }
+  }
+
+  /*
+   * How a fix stands, as its message says it, from its row as it is now:
+   * the first of two approvals that counts (for the plan it holds) names
+   * who gave it; an approval names who gave it, and whose came first; a
+   * dismissal names who dismissed it. Null for a fix its message has
+   * nothing new to say of: still being planned, run without asking, or
+   * found to have nothing that applies.
+   */
+  public static async getMessageState(
+    suggestion: Pick<
+      AutoRemediationSuggestion,
+      | "status"
+      | "approvedByUserId"
+      | "dismissedByUserId"
+      | "firstApprovedByUserId"
+      | "firstApprovedPlanFingerprint"
+      | "suggestionType"
+      | "commandPlan"
+      | "mcpToolCallPlan"
+      | "runbookId"
+    >,
+  ): Promise<RemediationFixMessageState | null> {
+    const firstApproverId: ObjectID | undefined =
+      getCountedFirstApproverId(suggestion);
+
+    switch (suggestion.status) {
+      case AutoRemediationSuggestionStatus.Suggested:
+        return firstApproverId
+          ? {
+              kind: "firstApproved",
+              firstApproverName:
+                (await readPersonName(firstApproverId)) || undefined,
+            }
+          : { kind: "waiting" };
+      case AutoRemediationSuggestionStatus.Approved: {
+        const approverId: ObjectID | undefined =
+          suggestion.approvedByUserId || undefined;
+        const isSomeoneElseFirst: boolean = Boolean(
+          firstApproverId &&
+            approverId &&
+            firstApproverId.toString().toLowerCase() !==
+              approverId.toString().toLowerCase(),
+        );
+
+        return {
+          kind: "approved",
+          approverName: approverId
+            ? (await readPersonName(approverId)) || undefined
+            : undefined,
+          firstApproverName:
+            isSomeoneElseFirst && firstApproverId
+              ? (await readPersonName(firstApproverId)) || undefined
+              : undefined,
+        };
+      }
+      case AutoRemediationSuggestionStatus.Dismissed:
+        return {
+          kind: "dismissed",
+          dismisserName: suggestion.dismissedByUserId
+            ? (await readPersonName(suggestion.dismissedByUserId)) || undefined
+            : undefined,
+        };
+      default:
+        return null;
+    }
+  }
+
+  /*
+   * Edits a fix's message in every place it was posted and kept (its feed
+   * entry's blocks as they were, then the fix's, as it now stands): the
+   * first of two approvals names who gave it, so its buttons never read as
+   * if one press runs it; an approval or a dismissal takes Review and
+   * approve and Dismiss away and says who acted. How it stands is read
+   * from the fix's row with its messages held, so two edits racing (a
+   * first approval, then the second) always end on the newer. Best effort
+   * and never throws: a message that cannot be edited still says what it
+   * said, and the record's feed says the rest.
+   */
+  public static async refreshKeptMessages(data: {
+    suggestionId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<void> {
+    const messageKey: string = RemediationChatMessage.getLiveMessageKey(
+      data.suggestionId,
+    );
+
+    try {
+      await WorkspaceLiveMessages.withLock(
+        messageKey,
+        async (): Promise<void> => {
+          const kept: Array<WorkspaceLiveMessage> =
+            await WorkspaceLiveMessageService.findByMessageKey({
+              projectId: data.projectId,
+              messageKey,
+            });
+
+          if (kept.length === 0) {
+            return;
+          }
+
+          const suggestion: AutoRemediationSuggestion | null =
+            await AutoRemediationSuggestionService.findOneBy({
+              query: { _id: data.suggestionId, projectId: data.projectId },
+              select: {
+                _id: true,
+                projectId: true,
+                incidentId: true,
+                alertId: true,
+                status: true,
+                approvedByUserId: true,
+                dismissedByUserId: true,
+                firstApprovedByUserId: true,
+                firstApprovedPlanFingerprint: true,
+                suggestionType: true,
+                commandPlan: true,
+                mcpToolCallPlan: true,
+                runbookId: true,
+                runbookNameSnapshot: true,
+                runbookTrackRecord: true,
+                verificationWindowMinutes: true,
+              },
+              props: { isRoot: true },
+            });
+
+          const fix: RemediationChatFix | null = suggestion
+            ? RemediationChatMessage.fromSuggestion(suggestion)
+            : null;
+
+          const state: RemediationFixMessageState | null = suggestion
+            ? await RemediationChatMessage.getMessageState(suggestion)
+            : null;
+
+          if (!fix || !state) {
+            return;
+          }
+
+          // A fix that still waits says what a press does now, as its post did.
+          if (state.kind === "waiting") {
+            fix.approvalsNeeded =
+              await RemediationChatMessage.readApprovalsNeeded(fix);
+          }
+
+          const blocksByWorkspaceType: Array<MessageBlocksByWorkspaceType> =
+            await RemediationChatMessage.getApprovalBlocks(fix, state);
+
+          for (const keptMessage of kept) {
+            const appended: Array<WorkspaceMessageBlock> | undefined =
+              blocksByWorkspaceType.find(
+                (blocks: MessageBlocksByWorkspaceType): boolean => {
+                  return blocks.workspaceType === keptMessage.workspaceType;
+                },
+              )?.messageBlocks;
+
+            if (!appended) {
+              continue;
+            }
+
+            const messageBlocks: Array<WorkspaceMessageBlock> = [
+              ...(keptMessage.messageData?.leadBlocks || []),
+              ...appended,
+            ];
+
+            await WorkspaceLiveMessages.updateKept({
+              keptMessage,
+              messageBlocks,
+              text: WorkspaceNotificationText.fromBlocks(messageBlocks),
+            });
+          }
+        },
+      );
+    } catch (error) {
+      logger.error(
+        `RemediationChatMessage: could not update the messages of suggestion ${data.suggestionId.toString()} in place: ${error}`,
+      );
+    }
+  }
+
+  /*
+   * How many approvals a fix needs now, as its proposal's message says it:
+   * two for a riskier command plan or a fix through MCP servers where the
+   * project asks for two (read now; unknown, one), one otherwise.
+   */
+  public static async readApprovalsNeeded(
+    fix: Pick<
+      RemediationChatFix,
+      "projectId" | "suggestionType" | "commandPlan"
+    >,
+  ): Promise<number> {
+    if (fix.suggestionType === AutoRemediationSuggestionType.Runbook) {
+      return 1;
+    }
+
+    return getFixApprovalsNeeded({
+      project: {
+        requireTwoApprovalsForRiskierFixes:
+          (await readTwoApprovalsRule(fix.projectId)) === true,
+      },
+      suggestionType: fix.suggestionType,
+      plan: fix.commandPlan,
+    });
   }
 
   /*
@@ -846,6 +1298,25 @@ export default class RemediationChatMessage {
         ? AutoRemediationSuggestionType.McpToolCalls
         : AutoRemediationSuggestionType.Runbook;
 
+    /*
+     * Whether two people must approve it: a riskier command plan, or a
+     * fix through MCP servers, in a project that asks for two (read now;
+     * unknown, the message says what it says of one approval, and the
+     * approval itself decides).
+     */
+    const approvalsNeeded: number =
+      suggestionType !== AutoRemediationSuggestionType.Runbook
+        ? getFixApprovalsNeeded({
+            project: {
+              requireTwoApprovalsForRiskierFixes:
+                (await readTwoApprovalsRule(data.suggestion.projectId)) ===
+                true,
+            },
+            suggestionType,
+            plan: data.commandPlan,
+          })
+        : 1;
+
     return await RemediationChatMessage.getApprovalBlocks({
       suggestionId: data.suggestion.id,
       projectId: data.suggestion.projectId,
@@ -858,6 +1329,7 @@ export default class RemediationChatMessage {
       runbookName: data.runbook?.name,
       runbookTrackRecord: data.runbookTrackRecord,
       verificationWindowMinutes: data.suggestion.verificationWindowMinutes,
+      approvalsNeeded,
     });
   }
 

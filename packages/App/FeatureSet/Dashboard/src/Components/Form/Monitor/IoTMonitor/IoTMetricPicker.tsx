@@ -9,6 +9,7 @@ import {
   getAllIoTMetricCategories,
   IoTMetricDefinition,
   IoTMetricCategory,
+  getIoTMetricCategoryLabel,
 } from "Common/Types/Monitor/IotMetricCatalog";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -34,11 +35,17 @@ const IoTMetricPicker: FunctionComponent<ComponentProps> = (
         },
       );
 
+      // The group's heading, a key of the catalog's (#8353).
+      const heading: string = getIoTMetricCategoryLabel(category);
+
       return {
-        label: category,
+        label: translator.translateText(heading) || heading,
         options: categoryMetrics.map((m: IoTMetricDefinition) => {
           return {
             label: `${translator.translateText(m.friendlyName)}${m.unit ? ` (${m.unit})` : ""}`,
+            // In the reader's words already: never looked up again.
+            isUserContent: true,
+            isInPageDirection: true,
             value: m.id,
           };
         }),
@@ -55,6 +62,9 @@ const IoTMetricPicker: FunctionComponent<ComponentProps> = (
   const selectedOption: DropdownOption | undefined = selectedMetric
     ? {
         label: `${translator.translateText(selectedMetric.friendlyName)}${selectedMetric.unit ? ` (${selectedMetric.unit})` : ""}`,
+        // In the reader's words already: never looked up again.
+        isUserContent: true,
+        isInPageDirection: true,
         value: selectedMetric.id,
       }
     : undefined;

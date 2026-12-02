@@ -29,7 +29,6 @@ const INTER_FILE = "InterVariable.woff2";
 const KNOWN_WITHOUT_INTER = [
   "Alerts/server.js",
   "Discovery/server.js",
-  "EventNotes/Fixture/server.js",
   "ExceptionDetail/Fixture/server.js",
   "HomeOverview/Fixture/server.js",
   "IncomingCallPolicies/Fixture/server.js",
@@ -41,7 +40,6 @@ const KNOWN_WITHOUT_INTER = [
   "SessionReplay/Fixture/server.js",
   "SloBurnRate/Fixture/server.js",
   "StatusPageSearch/server.js",
-  "Topology/server.js",
   "TraceDetail/Fixture/server.js",
   "UserFlows/Fixture/server.js",
   "WorkflowBuilder/Fixture/server.js",

@@ -72,7 +72,7 @@ const OWNED_PARAGRAPH_LEAD: Record<string, string> = {
 const OWNED_PARAGRAPH_SAYS: Record<string, Array<string>> = {
   en: [
     "It narrows every resource that can have owners — monitors, incidents, dashboards, services, monitor groups, on-call schedules and the like — and what belongs to them, such as a schedule's layers.",
-    "Probes, Runners, AI agents, on-call schedules and incident and maintenance templates are what other resources are set up with, so a permission scoped to Owned still reads all of them, and you can pick any of them; it changes and deletes only the ones you or your teams own.",
+    "Probes, Runners, AI agents, on-call schedules, network sites and incident and maintenance templates are what other resources are set up with, so a permission scoped to Owned still reads all of them, and you can pick any of them; it changes and deletes only the ones you or your teams own.",
     "A Runner's key, which lets whoever holds it act as the Runner, shows only on the Runners you or your teams own.",
   ],
   da: [
@@ -215,6 +215,17 @@ const READ_IN_FULL: Array<string> = [
   "OnCallDutyPolicySchedule",
   "IncidentTemplate",
   "ScheduledMaintenanceTemplate",
+  /*
+   * A team is picked as an owner, a responder and a recipient everywhere:
+   * the permissions page's Team owners section says reading teams is never
+   * narrowed (#6561).
+   */
+  "Team",
+  /*
+   * A device is put in a site and a site under another, and the Sites page
+   * draws every site's parents (#10188): reading sites is never narrowed.
+   */
+  "NetworkSite",
 ];
 
 function read(language: string, page: string): string {
@@ -481,6 +492,20 @@ describe("what the docs say holds in the product", () => {
         kind,
         OwnedScopePermission.leavesReadsAlone(modelNamed(kind)),
       ]).toEqual([kind, false]);
+    }
+
+    // What belongs to a team goes with it, and is read in full with it.
+    for (const part of [
+      "TeamMember",
+      "TeamPermission",
+      "TeamCustomRole",
+      "TeamComplianceSetting",
+    ]) {
+      expect([
+        part,
+        OwnedScopePermission.getOwnedThrough(modelNamed(part))?.parentModels,
+        OwnedScopePermission.leavesReadsAlone(modelNamed(part)),
+      ]).toEqual([part, [modelNamed("Team")], true]);
     }
 
     // What belongs to one goes with it: a schedule's layers and shared link.

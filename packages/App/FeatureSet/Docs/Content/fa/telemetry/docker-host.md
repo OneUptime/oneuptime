@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_SERVICE_TOKEN` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `DOCKER_HOST_NAME` | خیر | نام میزبان در OneUptime. پیش‌فرض آن `docker-host` است، پس به هر میزبان نام خودش را بدهید. |
 | `DOCKER_API_VERSION` | خیر | نسخه Docker Engine API که عامل با آن سخن می‌گوید. به‌طور پیش‌فرض خالی است: عامل با daemon بر سر آن مذاکره می‌کند، پس هر Docker Engine از 20.10 به بعد کار می‌کند. فقط برای ثابت کردن یک نسخه آن را تنظیم کنید (ببینید [رفع اشکال](#رفع-اشکال)). |
+| `ONEUPTIME_LOG_OPERATOR_1` تا `ONEUPTIME_LOG_OPERATOR_5` | خیر | عملگرهای کالکتور خودتان، هر کدام یکی و به‌صورت JSON، برای قالب لاگی که عامل نمی‌خواند. [خواندن قالب لاگ خودتان](#خواندن-قالب-لاگ-خودتان) را ببینید. |
 
 برای تغییر یک مقدار، عامل را بردارید و فرمانش را دوباره اجرا کنید (Docker CLI)، یا `docker-compose.yml` را ویرایش کنید و `docker compose up -d` را اجرا کنید (Docker Compose).
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | متریک‌های کانتینر | CPU (مصرف، درصد، محدودسازی)، حافظه (مصرف، حد، درصد)، ورودی/خروجی شبکه و بلوک، مدت کارکرد، راه‌اندازی‌های دوباره و شمار فرایندها، برای هر کانتینر، هر ۳۰ ثانیه. |
 | لاگ‌های کانتینر | stdout و stderr هر کانتینر، از فایل لاگ `json-file` آن. |
 
-متریک‌ها و لاگ‌های هر کانتینر زیر سرویسی به نام همان کانتینر ثبت می‌شوند. هر خط لاگ شدتی را از سطحی که نام می‌برد می‌گیرد، مانند `[ERROR]`، `level=warn` یا `{"level":"info"}`؛ خطی که هیچ سطحی نام نبرد شدت جریانش را می‌گیرد: stderr برابر `ERROR` و stdout برابر `INFO` است. خط‌هایی که با فاصله یا یک کروشه بسته آغاز شوند به خط پیشین می‌پیوندند، پس یک رد پشته به‌صورت یک رکورد می‌رسد. لاگ‌های خود عامل کنار گذاشته می‌شوند.
+متریک‌ها و لاگ‌های هر کانتینر زیر سرویسی به نام همان کانتینر ثبت می‌شوند. هر خط لاگ شدتی را از سطحی که نام می‌برد می‌گیرد، مانند `[ERROR]`، `level=warn` یا `{"level":"info"}`، و traceback یک استثنا به‌عنوان `ERROR` شمرده می‌شود. خطی که هیچ سطحی نام نبرد در stdout برابر `INFO` است و در stderr، جایی که برنامه‌ها عیب‌یابی‌های هر سطحی را می‌نویسند، هیچ شدتی ندارد. خط‌هایی که با فاصله یا یک کروشه بسته آغاز شوند به خط پیشین می‌پیوندند، پس یک رد پشته به‌صورت یک رکورد می‌رسد. لاگ‌های خود عامل کنار گذاشته می‌شوند.
 
 [مانیتور Docker](/docs/monitor/docker-monitor#متریکهای-جمعآوریشده) هر متریک و معنایش را فهرست می‌کند.
 
@@ -202,6 +203,33 @@ services:
 
 سپس Docker را دوباره راه‌اندازی کنید و کانتینرها را دوباره بسازید. یک کانتینر درایور لاگی را که با آن ساخته شده نگه می‌دارد، پس راه‌اندازی دوباره‌اش کافی نیست.
 
+## خواندن قالب لاگ خودتان
+
+عامل سطح‌های قالب‌هایی را می‌خواند که بیشتر برنامه‌ها می‌نویسند. برای قالبی که نمی‌خواند، مانند یک قالب درون‌سازمانی، تا پنج عملگر کالکتور خودتان را به آن بدهید، هر کدام به‌صورت JSON در `ONEUPTIME_LOG_OPERATOR_1` تا `ONEUPTIME_LOG_OPERATOR_5`. این عملگرها روی هر خط لاگ کانتینر اجرا می‌شوند، پس از آنکه عامل کانتینر و جریان آن را خوانده است، و پیش از آنکه سطح خط را بخواند. برای تعیین سطح یک خط، آن را در `attributes.severity_text` به‌صورت واژه‌ای بنویسید که عامل می‌خواند، مانند `ERROR`، `warn` یا `critical`، و خط را به `severity-router`، نخستین گام عامل، بسپارید. عملگری که خودش شدت را تعیین می‌کند، مانند یک `severity_parser`، بازنویسی می‌شود: عامل سطح هر خط را پس از عملگرهای شما می‌خواند.
+
+برای خط‌هایی مانند `<<E>> payment failed` که حرفشان همان سطح است:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+کالکتور با عملگری که نمی‌تواند بسازد راه‌اندازی نمی‌شود، پس پیش از آنکه عامل آن‌ها را اجرا کند بررسی‌شان کنید:
+
+- `install.sh`، اگر با این متغیرها اجرا شود، پیش از دست زدن به عامل کنونی‌تان آن‌ها را با `validate` خودِ کالکتور بررسی می‌کند. اگر کالکتور آن‌ها را نپذیرد، اسکریپت با پیام کالکتور متوقف می‌شود و عاملتان به کار ادامه می‌دهد.
+- با Docker Compose، آن‌ها را در `.env` کنار `docker-compose.yml` بگذارید، هر مقدار میان تک‌نقل‌قول، و `docker compose up -d` را اجرا کنید. سرویس `oneuptime-docker-agent-config-check` نخست همان بررسی را انجام می‌دهد و عامل تنها اگر از آن بگذرد راه‌اندازی می‌شود.
+- با Docker CLI، بررسی را خودتان با دیگر متغیرهای عامل اجرا کنید و سپس عامل را با همان پرچم‌های `-e` راه‌اندازی کنید:
+
+```bash
+docker run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e DOCKER_HOST_NAME="my-docker-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[عامل Kubernetes](/docs/telemetry/kubernetes-agent#خواندن-قالب-لاگ-خودتان) عملگرهای این نمونه را توضیح می‌دهد که عامل Kubernetes هم آن‌ها را می‌پذیرد.
+
 ## به‌روزرسانی عامل
 
 وقتی عامل از OneUptime شما قدیمی‌تر باشد، یک نشانه هشدار کنار **نسخه عامل** در **نمای کلی** میزبان دیده می‌شود. آن را برگزینید تا این فرمان‌ها را ببینید.
@@ -243,7 +271,7 @@ docker compose down
 
 ## عامل هوش مصنوعی
 
-فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/docker-agent) عامل Docker و [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Docker** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-docker-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`) که فرمان‌های فقط‌خواندنی `docker` را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web`، `docker stats --no-stream` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_SERVICE_TOKEN` و `DOCKER_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
+فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/docker-agent) عامل Docker و [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Docker** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-docker-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`) که فرمان‌های فقط‌خواندنی `docker` را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web`، `docker stats --no-stream` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `DOCKER_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این میزبان را با آن بررسی می‌کند و **نمای کلی** میزبان وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - فقط‌خواندنی است مگر آنکه آن را با `ONEUPTIME_AI_ALLOW_WRITES=true` اجرا کنید؛ `ONEUPTIME_AI_WRITE_TARGETS` (برای نمونه `web-*,api-*`) محدود می‌کند که یک اصلاح به کدام کانتینرها دست بزند. آن را با `ONEUPTIME_AI_FIXES` هم اجرا کنید تا بگویید اصلاح‌ها چگونه اجرا شوند — `ask-for-approval` (یک نفر هر کدام را تأیید می‌کند)، `automatic` یا `bypass-approval` — و صفحه عامل هوش مصنوعی آن را فقط‌خواندنی نشان می‌دهد ([کارهای مجاز هوش مصنوعی، تنظیم‌شده به دست عامل](/docs/ai/infrastructure-ai-agents#کارهای-مجاز-هوش-مصنوعی-تعیینشده-بهدست-عامل)).
@@ -281,7 +309,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details میزبان قطع‌شده نشان داده می‌شود
 1. بررسی کنید که عامل اجرا می‌شود: `docker ps --filter name=oneuptime-docker-agent`
 2. در لاگ‌هایش دنبال خطا بگردید: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. `ONEUPTIME_URL` و `ONEUPTIME_SERVICE_TOKEN` را بررسی کنید: کلید باید یک کلید دریافت داده معتبر باشد که غیرفعال نشده است.
+3. `ONEUPTIME_URL` و `ONEUPTIME_INGESTION_KEY` را بررسی کنید: کلید باید یک کلید دریافت داده معتبر باشد که غیرفعال نشده است.
 4. بررسی کنید که میزبان از راه شبکه به نشانی OneUptime شما می‌رسد.
 :::
 

@@ -11,10 +11,12 @@ import CopyableValueList from "Common/UI/Components/CopyableValueList/CopyableVa
 import Link from "Common/UI/Components/Link/Link";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
-import { getOidcProviderFormFields } from "Common/UI/Components/Sso/OidcProviderFormFields";
 import {
-  getSsoGlobalReachAnswerTitle,
-  getSsoGlobalSignUpAnswerTitle,
+  getOidcProviderFormFields,
+  OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE,
+} from "Common/UI/Components/Sso/OidcProviderFormFields";
+import { getPostLogoutRedirectUri } from "Common/Types/SSO/IdentityProviderSignOut";
+import {
   getSsoProviderFormSteps,
   SSO_GLOBAL_REACH_TITLE,
   SSO_GLOBAL_SIGN_UP_TITLE,
@@ -34,14 +36,40 @@ import ProjectScopedTeamsPicker, {
   resolveProjectIdFromFormValue,
   selectedTeamIdsFromFormValue,
 } from "../../../Components/GlobalProvider/ProjectScopedTeamsPicker";
-import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import {
+  GlobalProviderReachAnswer,
+  GlobalProviderSignUpAnswer,
+  canAttachmentsTakeNewcomers,
+} from "../../../Components/GlobalProvider/GlobalProviderAnswers";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const GlobalOIDCView: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
 
+  /*
+   * Whether an attached project takes people who sign in for the first
+   * time, as the Attached Projects table below last read it: null until it
+   * has (GlobalProviderAnswers).
+   */
+  const [attachmentsTakeNewcomers, setAttachmentsTakeNewcomers] = useState<
+    boolean | null
+  >(null);
+
   const redirectURI: string = `${HTTP_PROTOCOL}${HOST}/identity/global-oidc-callback/${modelId.toString()}`;
+
+  // Where the provider sends people once it has signed them out: the sign-in page.
+  const postLogoutRedirectURI: string = getPostLogoutRedirectUri({
+    httpProtocol: HTTP_PROTOCOL.toString(),
+    host: HOST,
+  });
 
   /*
    * Service-provider initiated login endpoint (same base the Accounts login
@@ -62,13 +90,16 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
       modelType={GlobalOIDC}
       modelAPI={AdminModelAPI}
       title={t("pages.settings.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.settings"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS] as Route,
           ),
@@ -76,6 +107,7 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
         {
           // The page that lists it, with the SAML providers and Require SSO.
           title: t("breadcrumbs.singleSignOn"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS_SSO] as Route,
           ),
@@ -103,6 +135,7 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
           formSteps={getSsoProviderFormSteps<GlobalOIDC>()}
           formFields={getOidcProviderFormFields<GlobalOIDC>({
             withGlobalAccessSwitches: true,
+            withIdentityProviderSignOut: true,
           })}
           modelDetailProps={{
             modelType: GlobalOIDC,
@@ -167,7 +200,9 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
               /*
                * The two questions the edit form asks, answered in its
                * words (SSO_GLOBAL_SIGN_UP_CHOICES, SSO_GLOBAL_REACH_CHOICES)
-               * rather than as two Yes/No switches.
+               * rather than as two Yes/No switches, each with the line
+               * that says what it does - and, while nobody new can get an
+               * account, the line that says so (#11149).
                */
               {
                 field: {
@@ -176,7 +211,12 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
                 title: SSO_GLOBAL_SIGN_UP_TITLE,
                 fieldType: FieldType.Element,
                 getElement: (item: GlobalOIDC): ReactElement => {
-                  return <span>{t(getSsoGlobalSignUpAnswerTitle(item))}</span>;
+                  return (
+                    <GlobalProviderSignUpAnswer
+                      provider={item}
+                      attachmentsTakeNewcomers={attachmentsTakeNewcomers}
+                    />
+                  );
                 },
               },
               {
@@ -186,8 +226,17 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
                 title: SSO_GLOBAL_REACH_TITLE,
                 fieldType: FieldType.Element,
                 getElement: (item: GlobalOIDC): ReactElement => {
-                  return <span>{t(getSsoGlobalReachAnswerTitle(item))}</span>;
+                  return <GlobalProviderReachAnswer provider={item} />;
                 },
+              },
+              {
+                field: {
+                  signOutOfIdentityProvider: true,
+                },
+                title: OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE,
+                fieldType: FieldType.Boolean,
+                placeholder: t("common.no"),
+                isPlaceholderTranslated: true,
               },
               {
                 field: {
@@ -196,6 +245,7 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
                 title: "Enabled",
                 fieldType: FieldType.Boolean,
                 placeholder: t("common.no"),
+                isPlaceholderTranslated: true,
               },
             ],
             modelId: modelId,
@@ -210,16 +260,24 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
         <Card
           title={"Identity Provider URL"}
           description={
-            "Register this redirect URI (callback URL) with your OIDC identity provider."
+            "Register the redirect URI with your OIDC identity provider, and the sign-out redirect URI too when Sign Out of the Identity Provider Too is on."
           }
         >
-          {/* The value, with a button that copies it. */}
+          {/*
+           * The values, each with a button that copies it. The provider
+           * sends people back to the sign-out redirect URI - the sign-in
+           * page - once it has signed them out (#9535).
+           */}
           <CopyableValueList
             dataTestId="global-oidc-values"
             values={[
               {
                 label: "Redirect URI (Callback URL):",
                 value: redirectURI,
+              },
+              {
+                label: "Sign-out Redirect URI:",
+                value: postLogoutRedirectURI,
               },
             ]}
           />
@@ -237,9 +295,9 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
             data-testid="global-oidc-test-link"
           >
             <p>
-              Open this link to test the provider. It must be enabled, which
-              only adds a &quot;Sign in with SSO&quot; option and locks no one
-              out.
+              {t(
+                'Open this link to test the provider. It must be enabled, which only adds a "Sign in with SSO" option and locks no one out.',
+              )}
             </p>
             <p>
               <Link
@@ -283,9 +341,18 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
           cardProps={{
             title: "Attached Projects",
             description:
-              "The projects this provider signs people in to, and the teams newcomers join. With none attached, it works for every project a person already belongs to.",
+              "People who sign in with this provider join these projects, in the teams picked for each. With none attached, nobody new can sign in.",
           }}
           noItemsMessage={"No projects attached to this provider."}
+          // Whether nobody new can sign in, for the answer above.
+          onFetchSuccess={(
+            rows: Array<GlobalOIDCProject>,
+            totalCount: number,
+          ): void => {
+            setAttachmentsTakeNewcomers(
+              canAttachmentsTakeNewcomers(rows, totalCount),
+            );
+          }}
           showRefreshButton={true}
           filters={[]}
           /*
@@ -364,7 +431,7 @@ const GlobalOIDCView: FunctionComponent = (): ReactElement => {
                       .map((team: Team) => {
                         return team.name;
                       })
-                      .join(", ") || "-"}
+                      .join(", ") || <TableEmptyValue />}
                   </span>
                 );
               },

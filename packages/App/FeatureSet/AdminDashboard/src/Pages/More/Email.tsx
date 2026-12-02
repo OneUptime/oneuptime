@@ -1,6 +1,5 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import MoreSideMenu from "./SideMenu";
 import Route from "Common/Types/API/Route";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -105,27 +104,27 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
   };
 
   return (
+    /*
+     * One page, so no side menu: it held a Communication section with Send
+     * Email alone (#9216), as the Feedback page has none.
+     */
     <Page
       title={t("pages.moreEmail.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
-          title: t("breadcrumbs.more"),
-          to: RouteUtil.populateRouteParams(
-            RouteMap[PageMap.MORE_EMAIL] as Route,
-          ),
-        },
-        {
           title: t("breadcrumbs.sendEmail"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.MORE_EMAIL] as Route,
           ),
         },
       ]}
-      sideMenu={<MoreSideMenu />}
     >
       <Card
         title={t("pages.moreEmail.cardTitle")}
@@ -178,6 +177,7 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
             <div className="flex w-full justify-end mt-3 space-x-3">
               <Button
                 title={t("pages.moreEmail.sendTestButton")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.NORMAL}
                 onClick={() => {
                   const subject: string = String(
@@ -203,6 +203,7 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
               />
               <Button
                 title={t("pages.moreEmail.sendAllButton")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.PRIMARY}
                 isLoading={isSendingAll}
                 onClick={() => {
@@ -233,6 +234,7 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
       {showTestModal ? (
         <Modal
           title={t("pages.moreEmail.testModalTitle")}
+          isTitleTranslated={true}
           description={t("pages.moreEmail.testModalDescription")}
           onClose={() => {
             setShowTestModal(false);
@@ -283,6 +285,7 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
       {showConfirmModal ? (
         <ConfirmModal
           title={t("pages.moreEmail.confirmTitle")}
+          isTitleTranslated={true}
           description={t("pages.moreEmail.confirmDescription")}
           submitButtonText={t("pages.moreEmail.confirmButton")}
           onSubmit={async () => {

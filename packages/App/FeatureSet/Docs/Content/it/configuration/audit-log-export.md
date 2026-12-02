@@ -1,6 +1,6 @@
-# Esportazione del registro di audit
+# Esportazione del log di audit
 
-Invia il registro di audit, man mano che viene registrato, allo storage o al servizio che scegli: Amazon S3 o uno storage compatibile con S3, Google Cloud Storage, Azure Blob Storage, un webhook o syslog. Conserva lì le voci per tutto il tempo richiesto dalle tue verifiche di conformità, e cercale nel tuo SIEM. I proprietari e gli amministratori di un progetto ne esportano il registro di audit dalle impostazioni del progetto, e gli amministratori principali esportano quello di tutti i progetti dall'Admin Dashboard. Fa parte del piano Enterprise su OneUptime Cloud, e dell'Enterprise Edition quando ospiti OneUptime in proprio.
+Invia il log di audit, man mano che viene registrato, allo storage o al servizio che scegli: Amazon S3 o uno storage compatibile con S3, Google Cloud Storage, Azure Blob Storage, un webhook o syslog. Conserva lì le voci per tutto il tempo richiesto dalle tue verifiche di conformità, e cercale nel tuo SIEM. I Proprietari del progetto e gli Amministratori del progetto esportano il log di audit di un progetto dalle sue impostazioni, e gli amministratori principali esportano quello di tutti i progetti dall'Admin Dashboard. Fa parte del piano Enterprise su OneUptime Cloud, e dell'Enterprise Edition quando ospiti OneUptime in proprio.
 
 :::cards
 - [Configurare un'esportazione](#configurare-unesportazione): Scegli una destinazione, provala, salvala.
@@ -25,16 +25,16 @@ flowchart TB
 ## Prima di iniziare
 
 - **Su OneUptime Cloud, il piano Enterprise.** Con gli altri piani, la pagina mostra che cosa fa la funzionalità e come ottenerla.
-- **Quando ospiti OneUptime in proprio, l'Enterprise Edition**, con una licenza che includa i registri di audit. Vedi [Edizione Enterprise](/docs/self-hosted/enterprise).
-- **La registrazione di audit attiva** in ogni progetto che esporti. Vedi [Registri di audit](/docs/configuration/audit-logs).
-- **Un Project Owner o un Project Admin** per esportare il registro di audit di un progetto, oppure un amministratore principale per esportare quello dell'istanza.
+- **Quando ospiti OneUptime in proprio, l'Enterprise Edition**, con una licenza che includa i log di audit. Vedi [Edizione Enterprise](/docs/self-hosted/enterprise).
+- **La registrazione di audit attiva** in ogni progetto che esporti. Vedi [Log di audit](/docs/configuration/audit-logs).
+- **Un Project Owner o un Project Admin** per esportare il log di audit di un progetto, oppure un amministratore principale per esportare quello dell'istanza.
 
 ## Configurare un'esportazione
 
 :::steps
 ### Apri la pagina di esportazione
 
-Per un progetto, vai a **Impostazioni del progetto → Registri di audit → Esporta**. Per l'intera istanza, vai a **Impostazioni → Esportazione del registro di audit** nell'Admin Dashboard.
+Per un progetto, vai a **Impostazioni del progetto → Sicurezza → Log di audit** e apri la scheda **Esporta**. Per l'intera istanza, vai a **Impostazioni → Esportazione del log di audit** nell'Admin Dashboard.
 
 ### Scegli una destinazione
 
@@ -118,13 +118,17 @@ La **Credenziale**, come `Bearer <token>`, viene inviata nell'intestazione che s
 
 ### Syslog
 
-Ogni voce è un messaggio RFC 5424 inviato all'**Host** e alla **Porta**, via TLS sulla porta `6514` a meno che **Protocollo** non indichi TCP, con facility 13 (log audit) e severity 6 (informational):
+Ogni voce è un messaggio RFC 5424 inviato all'**Host** e alla **Porta**, via TLS sulla porta `6514` a meno che **Protocollo** non indichi TCP o UDP, con facility 13 (log audit) e severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-I messaggi sono delimitati dal conteggio degli ottetti (RFC 5425), a meno che **Delimitazione** non indichi un messaggio per riga. Un ricevitore il cui certificato è firmato da una CA privata ha bisogno del certificato di quella CA in **Certificato della CA**. Entrambi aspettano in **Altri campi**.
+Su TLS e TCP, i messaggi sono delimitati dal conteggio degli ottetti (RFC 5425), a meno che **Delimitazione** non indichi un messaggio per riga. Un ricevitore il cui certificato è firmato da una CA privata ha bisogno del certificato di quella CA in **Certificato della CA**. Entrambi aspettano in **Altri campi**.
+
+Su UDP, **Porta** parte da `514`, e ogni messaggio è un datagramma a sé (RFC 5426), quindi nessuno viene delimitato. UDP invia il log di audit in chiaro, e niente conferma che un messaggio sia arrivato: quando l'host del ricevitore risponde che la sua porta è chiusa, il lotto fallisce e viene ritentato, ma un messaggio perso per strada non viene inviato di nuovo. Dopo un test su UDP, controlla che la voce di test sia arrivata. Quando ogni voce deve arrivare, scegli TLS o TCP.
+
+Su UDP, un messaggio è lungo al massimo quanto **Dimensione massima dei messaggi**, in byte: `8192`, a meno che tu non la cambi in **Altri campi**, da `1024` a `65507`. Una voce più lunga viene accorciata per rientrarci e resta un unico oggetto JSON: prima vengono tagliati i suoi valori, come li taglia il log di audit, ad esempio `[… 1,234 more characters]` o `[12.3 KB of JSON]`, poi le modifiche che ancora non rientrano vengono contate in una sola, ad esempio `[… 12 more changes]`.
 
 ## Cosa viene inviato
 
@@ -132,22 +136,36 @@ Ogni voce è un oggetto JSON, con le chiavi sempre in quest'ordine:
 
 | Chiave | Cosa contiene |
 | --- | --- |
-| `schemaVersion` | `1`. Una modifica allo schema arriva con una nuova versione. |
+| `schemaVersion` | `3` per una nuova esportazione, `1` per una salvata prima della versione 2. Una versione aggiunge solo chiavi. |
 | `id` | L'id della voce. La stessa voce inviata due volte ha lo stesso id. |
 | `createdAt` | Quando è stata registrata la modifica, in UTC. |
 | `projectId` | Il progetto in cui è stata fatta la modifica. |
-| `action` | `Create`, `Update`, `Delete` o `Download`. |
+| `action` | `Create`, `Update`, `Delete` o `Download`, oppure per un accesso o una sessione `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` o `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Che cosa è stato modificato. |
 | `rootResourceType`, `rootResourceId` | La risorsa a cui appartiene, come uno SLO per la sua regola. |
 | `userId`, `userName`, `userEmail`, `userType` | Chi ha fatto la modifica. |
 | `apiKeyId`, `apiKeyName` | La chiave API con cui è stata fatta, se c'è. |
 | `mcpOAuthGrantId`, `mcpClientName` | Il client MCP tramite cui è stata fatta, se c'è. |
-| `workflowId`, `workflowName` | Il workflow che l'ha fatta, se c'è. |
-| `changes` | Ogni campo modificato: `field`, con `oldValue` e `newValue`. |
+| `workflowId`, `workflowName` | Il flusso di lavoro che l'ha fatta, se c'è. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | Nella versione 3, come è stato eseguito il passaggio del flusso di lavoro: `Default`, `ProjectOwner` o `CustomRole`, e il nome che il ruolo aveva allora. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | Nella versione 3, con i permessi di chi è stato eseguito: l'id della persona o della chiave API del progetto, e il nome che aveva allora. Ognuna di queste cinque chiavi è `null` quando nessun flusso di lavoro ha fatto la modifica. |
+| `changes` | Ogni campo modificato: `field`, con `oldValue` e `newValue`, e nella versione 2 `summary`. |
 
 Un file contiene una voce per riga, compresso con gzip, ed è archiviato sotto l'ora della sua prima voce: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Ogni `oldValue` e `newValue` è il valore del campo: testo, un numero, `true` o `false`, oppure JSON per un'impostazione fatta di più parti. Un numero di telefono, un indirizzo email o un URL è il suo testo, ad esempio `+14155550100`, e una porta è il suo numero.
+
 Chiavi, token e password non escono mai: vengono registrati come `[REDACTED]`, e i campi che nessuno può leggere sono esclusi da ogni voce.
+
+## Versioni del record
+
+| Versione | Cosa invia |
+| --- | --- |
+| `3` | Ogni voce dice anche come è stato eseguito il passaggio del flusso di lavoro che ha fatto la modifica, e con i permessi di chi, in cinque chiavi dopo `workflowName`. |
+| `2` | Ogni modifica porta anche `summary`: cosa è cambiato, nelle righe che mostra il log di audit, come `Added "Send Email" (send-email-1)` per un passaggio di un flusso di lavoro o il percorso cambiato nel JSON, altrimenti `null`. Le righe nominano impostazioni e percorsi, mai valori. |
+| `1` | La voce com'era inviata all'inizio, senza `summary`. I passaggi di un flusso di lavoro escono come la loro dimensione prima e dopo, come `3 steps and 2 connections`. |
+
+Una nuova esportazione invia la versione 3. Un'esportazione salvata prima della versione 2 continua a inviare la versione 1, e una salvata prima della versione 3 continua a inviare la versione 2, quindi ciò che la legge non deve cambiare nulla: quando è pronto per ciò che aggiunge una versione più recente, fai clic su **Modifica** sull'esportazione e scegli la versione 3 in **Versione del record**, sotto **Altri campi**. La versione vale per le voci inviate da quel momento, e ogni voce indica la propria in `schemaVersion`.
 
 ## Quando vengono inviate le voci
 
@@ -158,13 +176,13 @@ Chiavi, token e password non escono mai: vengono registrati come `[REDACTED]`, e
 
 ## Quando una destinazione non risponde
 
-Un lotto viene tentato tre volte, a pochi secondi di distanza, poi l'esportazione aspetta prima di riprovare: un minuto, poi due, quattro e così via, fino a un'ora. La sua riga dice **In errore**, e **Visualizza errore** mostra cosa ha risposto la destinazione e quando verrà ritentata.
+Un lotto viene tentato tre volte, a pochi secondi di distanza, poi l'esportazione aspetta prima di riprovare: un minuto, poi due, quattro e così via, fino a un'ora. La sua riga dice **In errore**, e **Visualizza errore** mostra cosa ha risposto la destinazione, quando verrà ritentata e da quando le voci in attesa di invio iniziano a essere eliminate, oppure, una volta passato quel momento, da quando vengono eliminate.
 
-Nulla viene saltato: le voci aspettano nel registro di audit, e la prossima consegna che riesce recupera dalla più vecchia. Ogni voce viene comunque eliminata appena è più vecchia della conservazione con cui è stata registrata, inviata o no, quindi correggi un'esportazione in errore entro quel tempo. Una conservazione più lunga trattiene più a lungo solo le voci registrate dopo averla cambiata.
+Nulla viene saltato: le voci aspettano nel log di audit, e la prossima consegna che riesce recupera dalla più vecchia. Ogni voce viene comunque eliminata appena è più vecchia della conservazione con cui è stata registrata, inviata o no, quindi correggi un'esportazione in errore entro quel tempo. Una conservazione più lunga trattiene più a lungo solo le voci registrate dopo averla cambiata.
 
-Un'esportazione in errore invia un'email a chi può correggerla: ai proprietari del progetto per l'esportazione di un progetto, e a tutti gli amministratori principali per quella dell'istanza. La prima email parte dopo 30 minuti di errori, con ciò che ha risposto la destinazione. Una seconda parte un giorno prima che venga eliminata la voce più vecchia che l'esportazione non ha inviato, con il momento da cui le voci iniziano a perdersi. Ognuna parte una volta finché gli errori continuano, e una consegna che riesce le azzera entrambe.
+Un'esportazione in errore invia un'email a chi può correggerla: ai Proprietari del progetto per l'esportazione di un progetto, e a tutti gli amministratori principali per quella dell'istanza. La prima email parte dopo 30 minuti di errori, con ciò che ha risposto la destinazione. Una seconda parte un giorno prima che venga eliminata la prima delle voci che l'esportazione non ha inviato, con il momento da cui le voci iniziano a perdersi. Se quel momento è già passato, per esempio quando **Esporta da** risale più indietro della conservazione, la seconda email parte al posto della prima, dopo 30 minuti, e dice che le voci si stanno già perdendo. Ognuna parte una volta finché gli errori continuano, e una consegna che riesce le azzera entrambe.
 
-Per mettere in pausa un'esportazione, scegli **Disattiva** nel menu della sua riga: mantiene la sua posizione, e **Attiva** invia ciò che è stato registrato nel frattempo. Su OneUptime Cloud, un progetto che lascia il piano Enterprise smette di esportare, e le sue esportazioni aspettano sotto la scheda di upgrade, dove possono essere disattivate o eliminate. Quando ospiti OneUptime in proprio, l'esportazione si ferma finché la licenza non include i registri di audit, e riprende da dove si era fermata appena una licenza li include.
+Per mettere in pausa un'esportazione, scegli **Disattiva** nel menu della sua riga: mantiene la sua posizione, e **Attiva** invia ciò che è stato registrato nel frattempo. Su OneUptime Cloud, un progetto che lascia il piano Enterprise smette di esportare, e le sue esportazioni aspettano sotto la scheda di upgrade, dove possono essere disattivate o eliminate. Quando ospiti OneUptime in proprio, l'esportazione si ferma finché la licenza non include i log di audit, e riprende da dove si era fermata appena una licenza li include.
 
 ## Risoluzione dei problemi
 
@@ -177,13 +195,13 @@ L'esportazione di un progetto su OneUptime Cloud non può raggiungere un indiriz
 :::
 
 :::details Non arriva nulla
-Controlla che la registrazione di audit sia attiva nel progetto, e che qualcuno abbia cambiato qualcosa dopo il salvataggio dell'esportazione. Uno storage riceve un file solo quando un lotto è pieno o ha cinque minuti.
+Controlla che la registrazione di audit sia attiva nel progetto, e che qualcuno abbia cambiato qualcosa dopo il salvataggio dell'esportazione. Uno storage riceve un file solo quando un lotto è pieno o ha cinque minuti. Su UDP, un firewall scarta i messaggi senza dirlo: controlla che UDP possa raggiungere la porta del ricevitore.
 :::
 
 ## Passi successivi
 
 :::cards
-- [Registri di audit](/docs/configuration/audit-logs): Che cosa viene registrato e per quanto tempo viene conservato.
+- [Log di audit](/docs/configuration/audit-logs): Che cosa viene registrato e per quanto tempo viene conservato.
 - [Utenti, team e autorizzazioni](/docs/permissions/index): Decidere chi può configurare un'esportazione.
-- [Edizione Enterprise](/docs/self-hosted/enterprise): I registri di audit su un'installazione in proprio.
+- [Edizione Enterprise](/docs/self-hosted/enterprise): I log di audit su un'installazione in proprio.
 :::

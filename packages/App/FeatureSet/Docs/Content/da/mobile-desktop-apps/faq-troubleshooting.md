@@ -34,19 +34,19 @@ Ja. Hver telefon eller tablet er sin egen push-enhed, med sine egne vagtregler o
 :::details Hvad kan jeg gøre i appen?
 - **Home**: hvad der kræver opmærksomhed i projektet: aktive hændelser og advarsler, åbne sikkerhedssager, hvis din rolle giver dig adgang til dem, monitorer med problemer og grupperede hændelser.
 - **Monitors**: alle monitorer, filtreret efter tilstand, med deres detaljer.
-- **Inbox**: hændelser og advarsler, og de episoder, der grupperer dem. Åbn en for at bruge **Acknowledge**, **Resolve** eller **Add Note**. Giver din rolle dig adgang til projektets sikkerhedssager, viser **Security** de åbne: åbn en for at bruge **Approve** eller **Reject** på et playbook-trin, der venter på godkendelse, tage sagen med **Assign to me** eller bruge **Close case**.
+- **Inbox**: hændelser og advarsler, og de episoder, der grupperer dem. Åbn en for at bruge **Acknowledge**, **Resolve** eller **Add Note**. Giver din rolle dig adgang til projektets sikkerhedssager, viser **Security** de åbne: åbn en for at bruge **Approve** eller **Reject** på et playbook-trin, der venter på godkendelse, tage sagen med **Assign to me** eller bruge **Close case**. Et trin, der venter på godkendelse, viser, hvad det vil gøre, og beviserne bag det, og **Undo** frigiver det, en playbook har inddæmmet.
 - **On-Call**: om du har vagt og til hvornår, hvem der ellers har, de alarmer, der er sendt til dig, og **Cover for me**, som giver dine alarmer videre til en kollega i et stykke tid.
-- **Settings**: dine projekter og single sign-on, udseendet, kritiske advarsler og alarmlyden, **Biometrics Login**, dit vagtkalenderfeed og **Log Out**.
+- **Settings**: dine projekter og single sign-on, udseendet, kritiske advarsler og alarmlyden, **Biometric Unlock**, dit vagtkalenderfeed og **Sign Out**.
 
 Alt andet finder du i dashboardet.
 :::
 
 :::details Kan jeg kvittere for en alarm fra notifikationen?
-Nej. Tryk på notifikationen: appen åbner den hændelse, advarsel, episode eller sikkerhedssag, den handler om, i det rigtige projekt, og du kvitterer dér. Er appen låst, eller er du logget ud, åbner den alarmen, så snart du er inde.
+Ja. Tryk længe på notifikationen på en iPhone, eller fold den ud på Android: en vagtalarm tilbyder **Acknowledge** og **Escalate**, en alarm, der kun holder dig orienteret, tilbyder **I've seen it**, og en testalarm tilbyder **Acknowledge test page**. Hver af dem åbner appen på sagen, så snart telefonen er låst op, og gør det, sagens egen knap gør, men spørger først, før den eskalerer. Trykker du på selve notifikationen, åbner appen den hændelse, advarsel, episode eller sikkerhedssag, den handler om, i det rigtige projekt. Er appen låst, eller er du logget ud, åbner den alarmen, så snart du er inde.
 :::
 
 :::details Er mit login sikkert på telefonen?
-Appen taler kun med dit OneUptime over HTTPS. Dit login gemmes i appens eget lager på telefonen, og **Log Out** sletter det og logger også sessionen ud på serveren. Slå **Biometrics Login** til, så appen spørger om dit ansigt, dit fingeraftryk eller din kode, hver gang den starter.
+Appen taler kun med dit OneUptime over HTTPS. Dit login gemmes i appens eget lager på telefonen, og **Sign Out** sletter det og logger også sessionen ud på serveren. Slå **Biometric Unlock** til, så appen spørger om dit ansigt, dit fingeraftryk eller din kode, hver gang den starter.
 :::
 
 :::details Virker appen offline?
@@ -109,11 +109,11 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 :::
 
 :::details »No SSO configuration found for the email«
-Ingen af de projekter, den e-mail er medlem af, har sat single sign-on op, eller e-mailen har ingen konto på dette OneUptime. Tjek e-mailen, eller log ind med din adgangskode. Udbydere, som din administrator har sat op for hele installationen, står før e-mailfeltet.
+Intet projekt på dette OneUptime tilbyder endnu single sign-on for den e-mails domæne: en Projektejer eller Projektadministrator tilføjer domænet til projektets SSO-udbyder, uanset hvem e-mailen tilhører. Tjek e-mailen, eller log ind med din adgangskode. Udbydere, som din administrator har sat op for hele installationen, står før e-mailfeltet.
 :::
 
 :::details En sikkerhedsnøgle er din eneste anden faktor
-Appen kan ikke bruge en sikkerhedsnøgle. Log ind med en af dine backupkoder, eller tilføj en godkendelsesapp til din konto i dashboardet: se [Slå totrinsgodkendelse til](/docs/introduction/your-account#slå-totrinsgodkendelse-til).
+Appen kan ikke bruge en sikkerhedsnøgle. Log ind med en af dine backupkoder, eller tilføj en godkendelsesapp til din konto i dashboardet: se [Slå tofaktorgodkendelse til](/docs/introduction/your-account#slå-tofaktorgodkendelse-til).
 :::
 
 :::details Login med adgangsnøgle mislykkes
@@ -126,7 +126,7 @@ Adgangsnøgler kræver, at dit OneUptimes adresse starter med `https://`, og en 
 - Tjek, at telefonen tillader notifikationer fra OneUptime On-Call, og at Forstyr ikke eller et Fokus ikke holder dem tilbage.
 - Tjek under **Brugerindstillinger → Notifikationsmetoder** på fanen **Push-notifikationer**, at telefonen står på listen, og send den en **Testnotifikation**.
 - Er den markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind: se [Når en telefon skal registreres igen](#når-en-telefon-skal-registreres-igen).
-- Tjek dine vagtregler under **Brugerindstillinger → Vagtregler**: de bestemmer, hvilke alarmer der når hvilken metode.
+- Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**: de bestemmer, hvilke alarmer der når hvilken metode.
 - På et selv-hostet OneUptime skal du tjekke, at serveren kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
 :::
 
@@ -135,7 +135,7 @@ Sæt appens batteriforbrug til **Ubegrænset** i Androids indstillinger for OneU
 :::
 
 :::details Kritiske advarsler ringer ikke igennem lydløs
-Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Vagtregler**, at den vagtregel, der sendte alarmen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
+Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Sådan når man mig**, at den vagtregel, der sendte alarmen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
 :::
 
 ### Desktop-app

@@ -38,21 +38,22 @@ flowchart TB
 :::steps
 ### Ihr Twilio-Konto hinzufügen
 
-Öffnen Sie **Projekteinstellungen** > **Benachrichtigungen** > **Benachrichtigungseinstellungen** und dort **Weitere Einstellungen**. Klicken Sie in der Karte **Twilio-Konfiguration** auf **Twilio-Konfiguration erstellen** und füllen Sie das Formular aus:
+Öffnen Sie **Projekteinstellungen** > **Benachrichtigungen** > **Benachrichtigungskanäle** und dort **Weitere Einstellungen**. Klicken Sie in der Karte **Twilio-Konfiguration** auf **Twilio-Konfiguration erstellen** und füllen Sie das Formular aus:
 
 - **Name** und **Beschreibung**: wofür das Konto da ist, etwa „Support-Hotline“.
+- **Dieses Konto verwenden für**: **Anrufe und SMS** oder **Nur Anrufe**, wenn die Nummern des Kontos keine SMS senden können. Eingehende Anrufe funktionieren mit beidem.
 - **Twilio Account SID**: aus der Twilio-Konsole. Sie beginnt mit `AC`.
 - **Twilio Auth Token**: aus der Twilio-Konsole.
-- **Twilio-Primärrufnummer**: eine Nummer dieses Kontos für die SMS und Anrufe, die es sendet. Unter **Weitere Felder**, optional: Nummern für Empfänger in anderen Ländern und Nummern für SMS, wenn die Nummern des Kontos nur Anrufe tätigen können (siehe [Getrennte Nummern für Anrufe und SMS](/docs/self-hosted/twilio-integration#getrennte-nummern-für-anrufe-und-sms)).
-- **Als Projektstandard festlegen**: für die erste Twilio-Konfiguration des Projekts eingeschaltet, sodass auch SMS und Anrufe an die Mitglieder des Projekts über dieses Konto laufen. Schalten Sie es aus, wenn dieses Konto nur für eingehende Anrufe gedacht ist.
+- **Twilio-Primärrufnummer**: eine Nummer dieses Kontos für die Anrufe, die es tätigt, und für seine SMS, wenn es welche sendet. Unter **Weitere Felder**, optional: Nummern für Empfänger in anderen Ländern und Nummern für SMS, wenn die Nummern des Kontos nur Anrufe tätigen können (siehe [Getrennte Nummern für Anrufe und SMS](/docs/self-hosted/twilio-integration#getrennte-nummern-für-anrufe-und-sms)).
+- **Als Projektstandard festlegen**: für die erste Twilio-Konfiguration des Projekts eingeschaltet, sodass auch Anrufe an die Mitglieder des Projekts über dieses Konto laufen, und ihre SMS, wenn es für **Anrufe und SMS** verwendet wird. Schalten Sie es aus, wenn dieses Konto nur für eingehende Anrufe gedacht ist.
 
 ### Die Richtlinie anlegen
 
-Öffnen Sie **Bereitschaftsdienst** > **Richtlinien für eingehende Anrufe** und klicken Sie auf **Richtlinie für eingehende Anrufe erstellen**. Geben Sie ihr einen **Name**, etwa „Support-Hotline“; **Beschreibung** und **Beschriftungen** sind optional, unter **Weitere Felder**. Die neue Richtlinie öffnet sich in ihrer **Übersicht**.
+Öffnen Sie **Bereitschaft** > **Richtlinien für eingehende Anrufe** und klicken Sie auf **Richtlinie für eingehende Anrufe erstellen**. Geben Sie ihr einen **Name**, etwa „Support-Hotline“; **Beschreibung** und **Beschriftungen** sind optional, unter **Weitere Felder**. Die neue Richtlinie öffnet sich in ihrer **Übersicht**.
 
 ### Das Twilio-Konto wählen
 
-Die **Übersicht** der Richtlinie zeigt eine Karte **Einrichtung** mit drei nummerierten Schritten. Klicken Sie im ersten auf **Auswählen**, wählen Sie das Konto unter **Twilio-Konfiguration** und klicken Sie auf **Speichern**.
+Die **Übersicht** der Richtlinie zeigt eine Karte **Einrichtung** mit drei nummerierten Schritten. Klicken Sie im ersten auf **Auswählen**, wählen Sie das Konto unter **Twilio-Konfiguration** und klicken Sie auf **Speichern**. Die Liste bietet nur Konfigurationen an, die für **Anrufe und SMS** oder **Nur Anrufe** verwendet werden. Eine Richtlinie, deren Konfiguration später auf **Nur SMS** gestellt wird, behält sie, und ihre Karte sagt, was zu ändern ist.
 
 ### Eine Telefonnummer hinzufügen
 
@@ -143,7 +144,7 @@ Eine Nummer, deren Anrufe schon woandershin gehen, sagt „Currently has a webho
 
 OneUptime setzt den Sprach-Webhook der Nummer auf `https://<your host>/notification/incoming-call/voice`, bei einer selbst gehosteten Installation gebildet aus `HOST` und `HTTP_PROTOCOL`. Um eine Richtlinie auf ein anderes Twilio-Konto umzustellen, geben Sie zuerst ihre Nummern frei: Das Konto lässt sich nur ändern, solange die Richtlinie keine hat.
 
-Um eine Nummer freizugeben, klicken Sie daneben auf **Freigeben** und bestätigen mit **Nummer freigeben**.
+Um eine Nummer freizugeben, klicken Sie daneben auf **Nummer freigeben** und bestätigen mit **Nummer freigeben**.
 
 > [!CAUTION]
 > Eine freigegebene Nummer geht an Twilio zurück, auch eine, die Sie mit **Vorhandene Telefonnummer verwenden** eingebracht haben, und Sie bekommen sie womöglich nicht wieder. Wird eine Richtlinie oder die Twilio-Konfiguration gelöscht, die sie nutzt, werden ihre Nummern ebenfalls freigegeben.
@@ -153,14 +154,14 @@ Um eine Nummer freizugeben, klicken Sie daneben auf **Freigeben** und bestätige
 Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie in diesem Projekt für eingehende Anrufe verifiziert hat, und überspringt jeden, der keine hat. Jede Person fügt ihre eigene hinzu:
 
 :::steps
-1. Öffnen Sie **Benutzereinstellungen** > **Richtlinie für eingehende Anrufe** > **Eingehende Telefonnummern**. **Richtlinie für eingehende Anrufe** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
+1. Öffnen Sie **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern**. **Alarmierung und Anrufe** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
 2. Klicken Sie in der Karte **Telefonnummern für eingehende Anrufweiterleitung** auf **Telefonnummer für eingehende Anrufweiterleitung hinzufügen** und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
-3. Geben Sie den 6-stelligen Code, den OneUptime per SMS an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Send a new code** sendet einen weiteren.
+3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren.
 :::
 
 Jede Person kann pro Projekt eine verifizierte Nummer haben. Um sie zu ändern, löschen Sie zuerst die alte Nummer. Diese Nummern sind getrennt von den Telefonnummern unter **Benachrichtigungsmethoden**, die die Bereitschaftsalarmierung nutzt. Siehe [Benachrichtigungsmethoden](/docs/notifications/notification-methods).
 
-Nummern für eingehende Anrufe werden per SMS verifiziert, deshalb muss **SMS** im Projekt zuerst eingeschaltet sein. Ein Projekteigentümer oder jemand mit der Rolle **Abrechnungs-Administrator** oder der Berechtigung **Manage Billing** schaltet es in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungseinstellungen** ein.
+Nummern für eingehende Anrufe werden per SMS verifiziert, deshalb muss **SMS** im Projekt zuerst eingeschaltet sein. Ein Projektinhaber oder jemand mit der Rolle **Abrechnungs-Administrator** oder der Berechtigung **Manage Billing** schaltet es in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle** ein.
 
 ## Sprachnachrichten und Richtlinieneinstellungen
 
@@ -168,21 +169,28 @@ Nummern für eingehende Anrufe werden per SMS verifiziert, deshalb muss **SMS** 
 
 - **Anrufe annehmen**: **Anrufe an die Nummern dieser Richtlinie annehmen** speichert, sobald Sie den Schalter umlegen. Ausgeschaltet hören Anrufer, dass die Leitung nicht verfügbar ist, und niemand wird angerufen; Nummern, Regeln und Anrufprotokolle bleiben erhalten. Vor dem Ausschalten fragt die Seite nach, mit **Keine Anrufe mehr annehmen**. Solange er aus ist, sagt die **Übersicht** der Richtlinie das, mit **Anrufe wieder annehmen** zum Wiedereinschalten.
 - **Wiederholungsrichtlinie**: was passiert, wenn nach der letzten Regel niemand annimmt. **Bearbeiten** fragt **Wenn nach der letzten Regel niemand annimmt**: **Anruf beenden** oder **Erneut ab der ersten Regel klingeln** und **Wie oft noch?**.
-- **Sprachnachrichten**: was Anrufer hören. **Nachrichten bearbeiten** ändert sie.
+- **Sprachnachrichten**: was Anrufer hören, und die Sprache, in der sie geschrieben sind. **Nachrichten bearbeiten** ändert sie.
 
 | Einstellung | Was sie bewirkt | Bei einer neuen Richtlinie |
 | --- | --- | --- |
 | **Begrüßungsnachricht** | Wird vorgelesen, wenn jemand anruft, bevor jemand angerufen wird. | "Please wait while we connect you to the on-call engineer." |
 | **Keine-Antwort-Nachricht** | Wird vorgelesen, wenn jede Regel geklingelt hat und niemand angenommen hat, bevor der Anruf endet. | "No one is available. Please try again later." |
 | **Niemand-verfügbar-Nachricht** | Wird vorgelesen, wenn niemand angerufen werden kann, etwa weil niemand Bereitschaft hat. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Sprache** | Die Sprache, in der die Nachrichten geschrieben sind und in der Anrufer sie hören. Unter **Weitere Felder** in **Nachrichten bearbeiten**. | Englisch |
 | **Anrufe an die Nummern dieser Richtlinie annehmen** | Ausgeschaltet hört jeder Anrufer "Sorry, this service is currently disabled.", und der Anruf endet. | An |
 | **Wenn nach der letzten Regel niemand annimmt** | **Anruf beenden** oder **Erneut ab der ersten Regel klingeln**. | **Anruf beenden** |
 
-Twilio liest die Nachrichten mit einer Sprachausgabe vor; schreiben Sie sie also so, wie sie klingen sollen. Eine leer gelassene Nachricht wird mit den eigenen Worten von OneUptime vorgelesen, die die Karte an ihrer Stelle zeigt.
+Twilio liest die Nachrichten mit einer Sprachausgabe vor; schreiben Sie sie also so, wie sie klingen sollen. Eine leer gelassene Nachricht wird mit den eigenen Worten von OneUptime vorgelesen, die die Karte an ihrer Stelle zeigt. Diese Worte und eine Nachricht, die Sie seit dem Anlegen der Richtlinie nicht geändert haben, sind mit **Standard** markiert.
+
+### Nachrichten in Ihrer Sprache
+
+Schreiben Sie die Nachrichten in der Sprache Ihres Teams und wählen Sie diese unter **Sprache**: Anrufer hören sie mit einer Stimme dieser Sprache, einer Frauenstimme, wenn die Twilio-Konfiguration der Richtlinie mit einer Frauenstimme spricht, und einer Männerstimme, wenn sie mit einer Männerstimme spricht. Auch die eigenen Worte von OneUptime im Anruf werden in ihr gesprochen: eine leer gelassene Nachricht, „Sie werden mit dem nächsten verfügbaren Ingenieur verbunden.“, bevor es bei der nächsten Person klingelt, und der Satz einer Richtlinie, die keine Anrufe annimmt. Unter der Sprache nennt die Karte die Stimme, die sie spricht, etwa **Gesprochen von Vicki · Amazon Polly.**
+
+Eine Twilio-Konfiguration, die die Standardstimme ihres Kontos behält, spricht nur Englisch, daher sind ihre Anrufe unabhängig von der Sprache auf Englisch, und die Karte sagt das. Wählen Sie für sie eine Stimme in **Stimme für Anrufe**: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen). Jede Sprache, in der ein Anruf gesprochen werden kann, wird angeboten; Persisch nicht, weil keine Stimme es spricht. Eine Richtlinie, deren Sprache Englisch ist, was jede Richtlinie ist, bis Sie eine andere wählen, klingt wie bisher.
 
 ## Anrufprotokolle
 
-Jeder Anruf steht auf der Seite **Anrufprotokolle** der Richtlinie, unter **Protokolle** im Seitenmenü: der **Anrufer**, die **Angerufene Nummer**, sein **Status**, wer abgenommen hat (**Beantwortet von**), die **Dauer** und wann er begann (**Gestartet am**). Klicken Sie bei einem Anruf auf **Zeitachse anzeigen**, um seinen **Anrufverlauf** zu sehen: jede Person, bei der es geklingelt hat, auf welcher Nummer und wie jeder Versuch endete.
+Jeder Anruf steht auf der Seite **Anrufprotokolle** der Richtlinie, unter **Grundlegend** im Seitenmenü: der **Anrufer**, die **Angerufene Nummer**, sein **Status**, wer abgenommen hat (**Beantwortet von**), die **Dauer** und wann er begann (**Gestartet am**). Klicken Sie bei einem Anruf auf **Zeitachse anzeigen**, um seinen **Anrufverlauf** zu sehen: jede Person, bei der es geklingelt hat, auf welcher Nummer und wie jeder Versuch endete.
 
 | Status | Was passiert ist |
 | --- | --- |
@@ -198,7 +206,7 @@ Ein Anruf ist verpasst, wenn er endet, ohne jemanden zu erreichen: Sein Status i
 
 ### Wer benachrichtigt wird
 
-Wird ein Anruf verpasst, benachrichtigt OneUptime die Eigentümer der Richtlinie: die Benutzer und die Mitglieder der Teams, die auf der Seite **Eigentümer** der Richtlinie eingetragen sind. Hat die Richtlinie keine Eigentümer, werden stattdessen die Eigentümer des Projekts benachrichtigt.
+Wird ein Anruf verpasst, benachrichtigt OneUptime die Eigentümer der Richtlinie: die Benutzer und die Mitglieder der Teams, die auf der Seite **Eigentümer** der Richtlinie eingetragen sind. Hat die Richtlinie keine Eigentümer, werden stattdessen die Projektinhaber benachrichtigt.
 
 Die Benachrichtigung sagt, wer angerufen hat, welche Nummer gewählt wurde, warum niemand abgenommen hat und bei wem es geklingelt hat und wie jeder Versuch endete. Sie verlinkt den Anruf im Anrufprotokoll.
 
@@ -208,15 +216,15 @@ Eigentümer erhalten standardmäßig eine E-Mail. Jede Person kann andere Kanäl
 
 Protokolle eingehender Anrufe stehen als Workflow-Auslöser zur Verfügung:
 
-- **On Create Incoming Call Log** läuft, wenn ein Anruf eingeht.
-- **On Update Incoming Call Log** läuft, während der Anruf fortschreitet. Die Aktualisierung, die **Ended At** setzt, ist das Ende des Anrufs.
+- **Bei Erstellung: Eingangsanruf-Protokoll** läuft, wenn ein Anruf eingeht.
+- **Bei Aktualisierung: Eingangsanruf-Protokoll** läuft, während der Anruf fortschreitet. Die Aktualisierung, die **Ended At** setzt, ist das Ende des Anrufs.
 
 Um nur auf verpasste Anrufe zu reagieren, etwa um sie in Slack oder Microsoft Teams zu posten oder ein Ticket zu eröffnen:
 
 :::steps
-1. Fügen Sie den Auslöser **On Update Incoming Call Log** hinzu. Setzen Sie **Fields to watch** auf **Ended At** und wählen Sie die Felder, die Sie nutzen möchten, etwa **Status**, **Caller Phone Number** und **Routing Phone Number**.
-2. Fügen Sie einen Schritt **If / Else** hinzu. Prüfen Sie den **Status** des Auslösers mit dem Vergleich **ist ungleich** und `Completed`.
-3. Verbinden Sie Ihre Schritte mit dem Port **Yes**.
+1. Fügen Sie den Auslöser **Bei Aktualisierung: Eingangsanruf-Protokoll** hinzu. Setzen Sie **Beobachtete Felder** auf **Ended At** und wählen Sie die Felder, die Sie nutzen möchten, etwa **Status**, **Caller Phone Number** und **Routing Phone Number**.
+2. Fügen Sie einen Schritt **Wenn / Sonst** hinzu. Prüfen Sie den **Status** des Auslösers mit dem Vergleich **ist ungleich** und `Completed`.
+3. Verbinden Sie Ihre Schritte mit dem Port **Ja**.
 :::
 
 Ein Workflow kann Anrufprotokolle mit **Find One** und **Find Many** lesen, aber keine anlegen oder ändern.
@@ -228,7 +236,7 @@ Die Telefonnummern einer Richtlinie folgen denselben Rollen wie die Richtlinie s
 - **Nummern nachschlagen** - bei Twilio nach einer Nummer zum Reservieren suchen oder die Nummern auflisten, die Ihr Twilio-Konto schon hat - braucht die Berechtigung, Richtlinien für eingehende Anrufe zu lesen und Anruf- und SMS-Konfigurationen zu lesen, weil dabei Ihr Twilio-Konto über eine solche gelesen wird. **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Betrachter**, **Einstellungs-Administrator**, **Einstellungs-Mitglied** und **Einstellungs-Betrachter** haben beide. In einer benutzerdefinierten Rolle sind das **Read Incoming Call Policy** und **Read Call and SMS**.
 - **Eine Nummer reservieren, eine vorhandene verwenden und eine freigeben** brauchen die Berechtigung, Richtlinien für eingehende Anrufe zu bearbeiten: **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Einstellungs-Administrator** und **Einstellungs-Mitglied** oder **Edit Incoming Call Policy** in einer benutzerdefinierten Rolle. Sie ändern die Nummern einer Richtlinie, die Sie bearbeiten dürfen: bei einer auf bestimmte Beschriftungen beschränkten Rolle die Richtlinien mit diesen Beschriftungen.
 
-Ein Teamblock ohne Beschriftungen auf einer dieser Berechtigungen nimmt sie weg. Für alle anderen bleiben **Telefonnummer hinzufügen** und **Freigeben** gesperrt auf der Seite, und ihr Tooltip sagt, was nötig ist. Die API lehnt ihre Anfrage mit einem Satz ab, der sagt, was nötig ist: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." oder "Adding or releasing a phone number needs permission to edit incoming call policies." Eine Nummer zu reservieren, belastet Ihr eigenes Twilio-Konto, nicht Ihr OneUptime-Guthaben, und braucht deshalb keine Abrechnungsberechtigung.
+Ein Teamblock ohne Beschriftungen auf einer dieser Berechtigungen nimmt sie weg. Für alle anderen bleiben **Telefonnummer hinzufügen** und **Nummer freigeben** gesperrt auf der Seite, und ihr Tooltip sagt, was nötig ist. Die API lehnt ihre Anfrage mit einem Satz ab, der sagt, was nötig ist: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." oder "Adding or releasing a phone number needs permission to edit incoming call policies." Eine Nummer zu reservieren, belastet Ihr eigenes Twilio-Konto, nicht Ihr OneUptime-Guthaben, und braucht deshalb keine Abrechnungsberechtigung.
 
 ## Richtlinien mit der API oder Terraform anlegen
 
@@ -240,6 +248,8 @@ Ein Teamblock ohne Beschriftungen auf einer dieser Berechtigungen nimmt sie weg.
 | Anrufprotokolle, nur lesend | `/api/incoming-call-log` |
 
 Eine über die API ohne `escalateAfterSeconds` angelegte Regel klingelt 20 Sekunden lang, ebenso eine, die Terraform ohne `escalate_after_seconds` anlegt.
+
+Die Nachrichten einer Richtlinie sind ihre Felder `greetingMessage`, `noAnswerMessage` und `noOneAvailableMessage`, und ihre Sprache ist ihr Feld `greetingLanguage`: `de`, `ja`, `zh-TW` oder eine andere Sprache, in der ein Anruf gesprochen werden kann, oder leer für Englisch. Eine Sprache, in der kein Anruf gesprochen werden kann, wird abgelehnt.
 
 ### Einstellungen einer Eskalationsregel
 
@@ -259,7 +269,7 @@ Eine über die API ohne `escalateAfterSeconds` angelegte Regel klingelt 20 Sekun
 :::
 
 :::details Der Anruf wird angenommen, aber bei niemandem klingelt es
-Das Anrufprotokoll zeigt **Fehlgeschlagen**. Prüfen Sie, dass **Anrufe annehmen** in den **Einstellungen** der Richtlinie eingeschaltet ist, dass im Bereitschaftsplan jeder Regel gerade jemand Bereitschaft hat und dass die Personen, bei denen die Regeln klingeln lassen, unter **Benutzereinstellungen** > **Richtlinie für eingehende Anrufe** > **Eingehende Telefonnummern** eine verifizierte Nummer in diesem Projekt haben. Regeln lassen nur bei Mitgliedern des Projekts klingeln.
+Das Anrufprotokoll zeigt **Fehlgeschlagen**. Prüfen Sie, dass **Anrufe annehmen** in den **Einstellungen** der Richtlinie eingeschaltet ist, dass im Bereitschaftsplan jeder Regel gerade jemand Bereitschaft hat und dass die Personen, bei denen die Regeln klingeln lassen, unter **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern** eine verifizierte Nummer in diesem Projekt haben. Regeln lassen nur bei Mitgliedern des Projekts klingeln.
 :::
 
 :::details Anrufe landen in der Mailbox
@@ -275,7 +285,7 @@ Das Konto lässt sich nur ändern, solange die Richtlinie keine Telefonnummern h
 :::
 
 :::details Der Code für die Nummer einer Person kommt nicht an
-SMS muss im Projekt eingeschaltet sein. In OneUptime Cloud bezahlt ein Projekt ohne eigene Standard-Twilio-Konfiguration die SMS von seinem Guthaben, das über 1 USD liegen muss. Codes können eine Minute brauchen; klicken Sie auf **Send a new code**, um einen weiteren zu senden, und **Projekteinstellungen** > **Benachrichtigungen** > **Benachrichtigungsprotokolle** zeigt, was mit ihm passiert ist.
+SMS muss im Projekt eingeschaltet sein. In OneUptime Cloud bezahlt ein Projekt ohne eigene Standard-Twilio-Konfiguration die SMS von seinem Guthaben, das über 1 USD liegen muss. Codes können eine Minute brauchen; klicken Sie auf **Neuen Code senden**, um einen weiteren zu senden, und **Projekteinstellungen** > **Benachrichtigungen** > **Benachrichtigungsprotokolle** zeigt, was mit ihm passiert ist. Wer diese Protokolle lesen darf, bekommt im Dialog **Benachrichtigungsprotokolle öffnen**, das ihren SMS-Reiter öffnet.
 :::
 
 ## Nächste Schritte

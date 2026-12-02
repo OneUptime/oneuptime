@@ -463,7 +463,7 @@ describe("the messages people act on name Runbooks", () => {
       '"No secret variables yet. Add one under {{location}}, then pick it here."',
     );
     expect(copy).toContain(
-      '"No secret variables yet. Ask a project owner or admin to add one under {{location}}, then pick it here."',
+      '"No secret variables yet. Ask a Project Owner or Project Admin to add one under {{location}}, then pick it here."',
     );
     expect(steps).not.toContain("Settings › Credentials");
     expect(steps).not.toContain("Runbooks › Runners › Credentials");
@@ -647,8 +647,8 @@ describe("the side menu labels are translated in every locale", () => {
     })
     .sort();
 
-  test("there are 17 locales", () => {
-    expect(LOCALE_FILES).toHaveLength(17);
+  test("there are 18 locales", () => {
+    expect(LOCALE_FILES).toHaveLength(18);
   });
 
   test.each(LOCALE_FILES)(

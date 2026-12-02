@@ -35,6 +35,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * The table's columns as its last collection read them, in their order: each
@@ -134,7 +135,7 @@ const ColumnLinksCell: FunctionComponent<{
   const links: Array<ColumnLink> = props.links || [];
 
   if (links.length === 0) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -173,7 +174,7 @@ const ColumnSensitivityCell: FunctionComponent<{
   const translator: Translator = useTranslator();
 
   if (!props.sensitivity) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -259,7 +260,7 @@ const TableColumnsPage: FunctionComponent<
       title="Columns"
       description="The table's columns at its last collection. Changes to them are on the Timeline and on Schema Changes."
     >
-      <div className="overflow-x-auto px-6 pb-6">
+      <div className="overflow-x-auto">
         {columns.length === 0 ? (
           <p className="text-sm text-gray-500">
             {dataAsset?.assetKind === DataAssetKind.StoragePath
@@ -358,7 +359,7 @@ const TableColumnsPage: FunctionComponent<
                 {columns.map((column: DataAssetColumn): ReactElement => {
                   return (
                     <tr key={column.name}>
-                      <td className="py-2 pr-4 text-gray-400">
+                      <td className="py-2 pr-4 text-gray-500">
                         {column.position}
                       </td>
                       <td className="py-2 pr-4 font-mono text-gray-900">

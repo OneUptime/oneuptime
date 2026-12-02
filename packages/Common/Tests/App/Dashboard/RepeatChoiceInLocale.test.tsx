@@ -120,30 +120,14 @@ import {
   ON_CALL_POLICY_REPEAT,
   RepeatChoiceConfig,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/RepeatChoice/RepeatChoice";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const ON_CALL_SUMMARY: string = "Start again from Level 1, up to {{times}}";
 const INCOMING_CALL_SUMMARY: string =
@@ -270,8 +254,9 @@ describe("the repeat summary reads as one sentence in the reader's language", ()
   test("Japanese", async () => {
     await readIn("ja");
 
+    // "最大" meets the count's own words with no space between them (#8532).
     expect(summaryText(ON_CALL_POLICY_REPEAT, onCallPair(2))).toBe(
-      "Level 1 からやり直す（最大 あと 2 回）",
+      "Level 1 からやり直す（最大あと 2 回）",
     );
   });
 

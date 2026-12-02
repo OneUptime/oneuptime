@@ -94,13 +94,15 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 `$`、`#`、空白、引用符を含むパスワードは単一引用符で囲みます ([vCenter がログインを拒否する](#トラブルシューティング) を参照)。エージェントを起動します:
@@ -115,7 +117,7 @@ Collector、設定、ユニットをダウンロードし、`/opt/oneuptime-vmwa
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -141,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### OneUptime で vCenter を見つける
 
-最初のインベントリ巡回が完了するまで何も送信されないため、収集間隔 1 回分 (既定では 2 分) 待ちます。その後 **製品 → インフラストラクチャ → VMware → すべての vCenter** を開くと、vCenter がデータセンター、クラスター、ESXi ホスト、仮想マシン、データストア、リソースプールとともに表示されています。その **トポロジー** ページは、これらすべてを 1 つのマップに描き、対応が必要なものに印を付けます。[トポロジー](/docs/telemetry/topology#リソースごとのマップを開く) を参照してください。
+最初のインベントリ巡回が完了するまで何も送信されないため、収集間隔 1 回分 (既定では 2 分) 待ちます。その後 **製品 → インフラストラクチャ → VMware → すべての vCenter** を開くと、vCenter がデータセンター、クラスター、ESXi ホスト、仮想マシン、データストア、リソースプールとともに表示されています。その **トポロジー** ページは、これらすべてを 1 つのマップに描き、対応が必要なものに印を付けます。[トポロジー](/docs/telemetry/topology#リソースごとのマップを開く) を参照してください。**インベントリ** では、各 VM、ESXi ホスト、クラスター、データストアが、vCenter が付けたとおりの名前の項目になり、名前の下にその場所が表示されます。VM ならホストとクラスター、ホストならクラスターとデータセンターです。
 :::
 
 ## 環境変数
@@ -195,13 +197,15 @@ Docker Compose はこれらを `.env` (`docker-compose.yml` の横にあるも�
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `VMWARE_VCENTER_NAME` | いいえ | OneUptime での vCenter の名前で、すべてのメトリクスに `vmware.vcenter.name` リソース属性として付与されます。変えないでください。あとで変更すると別の vCenter として登録されます。既定は `vmware-vcenter` です。 |
 | `VCENTER_ENDPOINT` | はい | vCenter Server またはスタンドアロンの ESXi ホストのスキームとホスト。 **末尾に** `/sdk` **は付けません** (例: `https://vcsa.example.com`)。 |
 | `VCENTER_USERNAME` | はい | Read-Only ロールを持つ vSphere ユーザー。例: `oneuptime@vsphere.local` (Active Directory の ID ソースの場合は `DOMAIN\user`)。 |
 | `VCENTER_PASSWORD` | はい | そのユーザーのパスワード。`$`、`#`、空白、引用符を含む場合は、Docker でのインストールの `.env` では単一引用符で囲み (`install.sh` が自動で行います)、systemd でのインストールのものでは二重引用符で囲みます ([トラブルシューティング](#トラブルシューティング) を参照)。 |
 | `VCENTER_INSECURE_SKIP_VERIFY` | いいえ | `true` は vCenter 既定の自己署名 (VMCA) 証明書を受け入れます。`false` は TLS 検証を有効なままにします。既定は `false` です。 |
 | `VCENTER_COLLECTION_INTERVAL` | いいえ | インベントリ全体を読み取る間隔。非常に大きな vCenter では `5m` か `10m` に上げます。既定は `2m` です。 |
+| `VMWARE_AGENT_CONTAINER_NAME` | いいえ | Collector のコンテナー名。既定は `oneuptime-vmware-agent` です。同じマシン上で別の vCenter のエージェントには専用の名前が必要です ([複数の vCenter を監視する](#複数の-vcenter-を監視する) を参照)。設定しない場合、インストールスクリプトは新しいエージェントのコンテナーにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します。 |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名。既定は `oneuptime-vmware-ai-agent` で、別のエージェントでは `oneuptime-vmware-ai-agent-vcenter2` のように Collector の名前と並ぶ名前になります。 |
 
 AI エージェント自身の設定は [AI エージェント](#ai-エージェント) にあります。
 
@@ -234,6 +238,8 @@ AI エージェント自身の設定は [AI エージェント](#ai-エージェ
 
 単位はレシーバー独自の OTLP 単位で、OneUptime が表示用に換算します。CPU の使用量と容量は `MHz`、使用率と CPU レディは `%`、ホスト、VM、リソースプールのメモリは `MiBy`、クラスターとデータセンターのメモリおよびすべてのディスク容量は `By`、ホストと VM のディスクレイテンシは `ms`、vSAN のレイテンシは `us` (マイクロ秒) です。モニターの条件では、識別属性には `resource.` の接頭辞が付き (`resource.vcenter.host.name`、`resource.vmware.vcenter.name`)、データポイント属性は接頭辞なしのままです (`disk_state`、`power_state`、`status`)。
 
+OneUptime は、各 VM とリソースプールの判定に使うスワップの速度 `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` と `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate` も、レシーバーが送るデータから書き込みます。[スワップ済みのメモリはスワップ中ではない](#スワップ済みのメモリはスワップ中ではない) を参照してください。
+
 `vcenter.host.memory.capacity` はアップストリームでは既定でオフですが、同梱の設定ではオンにしています。OneUptime がホストのメモリ使用率の計算でこの値で割るためです。`otel-collector-config.yaml` のコメントには、その他のオプションのメトリクス (`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`) が記載されています。どれも同じ方法でオンにできます。
 
 ### VM の電源状態
@@ -246,7 +252,7 @@ AI エージェント自身の設定は [AI エージェント](#ai-エージェ
 
 **概要** ページは、まず「この vCenter は正常か」に答えます。ヘッダーは、データが届いているか、vCenter がどういう状態かを示します。**正常**、何かを確認する必要がある間は **機能低下**、何かにすぐ対応が必要な間は **異常**、vCenter が切断されている間は最後の報告がもう事実ではないため **ヘルス: 不明** です。チップは、データセンター、クラスター、全体のうち vCenter が到達できる ESXi ホスト、全体のうちパワーオンの VM、テンプレート、データストアを数え、データセンター以外はそれぞれの一覧を開きます。
 
-続いて **対応が必要** が表示されます。対応が必要なものすべてを、最も緊急なものから順に、理由とそのページへのワンステップのリンクとともに示します。vCenter が到達できない ESXi ホスト、90% を超えて埋まったデータストア、ホストがメモリをディスクにスワップしている VM は重大です。90% を超えてビジーなホスト、80% を超えて埋まったデータストア、空き CPU を待っている VM やホストにメモリを回収されている VM、有効でないホストがあるクラスターやホストを 1 台失うだけのメモリがないクラスター、そして vCenter が各データセンターで数えるアラームは確認が必要です。各しきい値は、対応する [アラートテンプレート](/docs/monitor/vmware-monitor#組み込みのアラートテンプレート) が発報する値です。対応が必要なものがなければ、カードは表示されません。
+続いて **対応が必要** が表示されます。対応が必要なものすべてを、最も緊急なものから順に、理由とそのページへのワンステップのリンクとともに示します。vCenter が到達できない ESXi ホスト、90% を超えて埋まったデータストア、ホストがメモリを今スワップアウトしている VM は重大です。90% を超えてビジーなホスト、80% を超えて埋まったデータストア、空き CPU を待っている VM、ホストにメモリを回収されている VM、スワップされたメモリを読み戻している VM やそれを 1 GiB を超えて保持している VM、有効でないホストがあるクラスターやホストを 1 台失うだけのメモリがないクラスター、そして vCenter が各データセンターで数えるアラームは確認が必要です。どのしきい値も、プロジェクトで変更したりオフにしたりできます。[ヘルスルール](#ヘルスルール) を参照してください。対応が必要なものがなければ、カードは表示されません。
 
 その下には、有効なホスト、容量で重み付けしたホストの CPU とメモリ、最も使用率の高いデータストア、VM の最悪の CPU レディ時間とそのグラフ、各ホストの状態と負荷をそのページへのワンステップで示す **ESXi ホスト**、そして上位の消費者が並びます。
 
@@ -263,6 +269,47 @@ vCenter がホストの CPU とメモリの使用量を報告するのは、ホ�
 | **電源オフまたはスタンバイ** | 使用量を報告せず、そのデータセンターには電源オフのホストとスタンバイのホストがあります。 |
 | **使用量の報告なし** | 使用量を報告せず、データセンターの数からは理由が分かりません。確認が必要です。 |
 | **報告なし** | vCenter が 15 分を超えて報告していません。 |
+
+### スワップ済みのメモリはスワップ中ではない
+
+`vcenter.vm.memory.swapped` は、VM のメモリのうちホストのスワップファイルにある量です。ESXi はスワップしたページを VM が再びアクセスするまでそこに残すため、VM は、そのページをそこへ追いやったメモリの逼迫が解消してから何週間も、数 MiB をスワップしたままにしていることがあります。以前から残っているメモリはそれ自体では問題ではありません。問題なのは、ホストが今メモリをスワップアウトしていることです。
+
+プローブが vCenter を収集する場合、プローブは vSphere 独自のスワップの速度 `mem.swapoutRate` と `mem.swapinRate` を、前回の収集以降の平均として読み取ります。これには 2 回の報告の間にスワップアウトされて読み戻されたメモリも含まれます。エージェントの `vcenter` レシーバーはスワップの速度を送らないため、エージェントが収集する vCenter では、OneUptime は 2 回の報告の間に VM のスワップされたメモリがどう変化したかから速度を求めます。VM のページは、メモリがどちらへ動いているかと、速度の出どころ (**vSphere による測定** または **直近 2 回の報告から算出**) を **現在のスワップ** に示します。既定のルールでは次のとおりです。
+
+| VM のスワップされたメモリ | 「対応が必要」の表示 |
+| --- | --- |
+| ホストが今スワップアウトしている | 重大 |
+| VM がスワップされたメモリを 1 MiB/s より速く読み戻している | 確認が必要 |
+| 変わらず、1 GiB を超えている | 確認が必要 (以前のスワップとして) |
+| 変わらず、1 GiB 以下 | なし |
+
+算出する速度には 15 分未満の間隔の 2 回の報告が必要なため、VM の最初の報告や、途切れた後の報告では、スワップされている量しか分かりません。リソースプールが確認が必要になるのは、そのメモリがスワップアウトされている間だけです。vSphere にはプール独自のスワップの速度がないため、プールの速度は常に算出したものです。
+
+OneUptime は、判定に使う速度を独自のメトリクス `oneuptime.vmware.vm.memory.swap_out.rate` と `oneuptime.vmware.resource_pool.memory.swap_out.rate` (およびそれぞれの `swap_in` の対) として、プローブとエージェントのどちらが vCenter を収集していても書き込みます。**VM Memory Swapping** と **Resource Pool Memory Swapping** の [アラートテンプレート](/docs/monitor/vmware-monitor#組み込みのアラートテンプレート) はこれらを読み取ります。
+
+### ヘルスルール
+
+上の各しきい値は、プロジェクトで変更できるルールです。**製品 → インフラストラクチャ → VMware** を開き、**設定 → ヘルスルール** を開きます。ルールはプロジェクトのすべての vCenter に適用されます ([独自のルール](#個々の-vcenterクラスターホストvm-のルール) があるものを除く)。**対応が必要**、各オブジェクトのページ、一覧のステータス列とバー、そしてトポロジーです。ホストや VM の平均を示す概要のタイルは、独自のしきい値を使います。しきい値を空にすると、そのルールはオフになります。しきい値のないものは常に表示されます。vCenter が到達できないホスト、ホストを 1 台失うだけのメモリがないクラスター、そして vCenter が数えるアラームです。
+
+| カード | ルール | 既定値 |
+| --- | --- | --- |
+| **負荷の高い ESXi ホスト** | CPU、メモリ | それぞれ 90% を超えると警告 |
+| **満杯に近いデータストア** | 使用済み容量 | 80% を超えると警告、90% を超えると重大 |
+| **VM のスワップ** | 今のスワップアウト | 0 KiB/s を超えると重大: 少しでもあれば |
+| **VM のスワップ** | スワップされたメモリの読み戻し | 1024 KiB/s を超えると警告 |
+| **VM のスワップ** | 以前のスワップ、現在スワップなし | 1024 MiB を超えると警告 |
+| **VM のバルーニングと CPU Ready** | バルーニングで回収されたメモリ、CPU レディ | 0 MiB を超えると警告 (少しでもあれば)、10% を超えると警告 |
+| **リソースプールのスワップ** | 今のスワップアウト | 0 KiB/s を超えると警告: 少しでもあれば |
+
+既定値は、[アラートテンプレート](/docs/monitor/vmware-monitor#組み込みのアラートテンプレート) が発報する値と同じです。VM Memory Swapping はホストが VM のメモリをスワップアウトしている間に発報し、VM Swapped Memory High はスワップファイルに 1 GiB を超えるメモリが残っていると発報します。ルールを変更すると、ページが印を付けるものは変わりますが、モニターは変わりません。モニターは独自の条件を保ちます。
+
+**最小継続時間。** 各カードは、オブジェクトに印を付ける前に待つことができます。カードの **その他の項目** を開き、**最小継続時間（分）** を設定します。そうすると、その時間内のすべての報告がしきい値を超えていた場合にのみ印が付くため、一度の報告でだけ高負荷だったホストが、ずっと高負荷だったホストのように扱われることはありません。既定値の 0 では最新の報告で判定し、最も長い待機時間は 30 分です。**対応が必要** には、待機したルールがいつ成立し始めたかが表示されます。
+
+#### 個々の vCenter、クラスター、ホスト、VM のルール
+
+同じページの下部にある **ルールの上書き** で **上書きを追加** を使うと、特定の vCenter、クラスター、ESXi ホスト、または VM に独自のルールを与えられます。たとえば、誰も呼び出してはならない検証用の vCenter や、高負荷で動かす前提のバッチホストのクラスターです。適用先を選び、次に変更するルールを選びます。各ルールには、それが置き換えるものが表示されます。上書きに含まれないルールはそのままです。
+
+ルールごとに、最も限定的な上書きが優先されます。VM の上書きはそのホストの上書きより、ホストの上書きはそのクラスターの上書きより、クラスターの上書きはその vCenter の上書きより、vCenter の上書きはプロジェクトのルールより優先されます。クラスターのルールはそのホスト、ホスト上の VM、クラスターのリソースプールも判定し、ホストのルールはその VM も判定します。データストアは所属する vCenter のルールに従います。**ルールの上書き** の各行には、適用対象、どの vCenter か、何を変更するかが表示されます。上書きを削除すると、そのオブジェクトはより広いルールに戻ります。
 
 ### ESXi ホスト
 
@@ -285,7 +332,7 @@ vCenter がホストの報告を止めると、ページはタブの上でその
 
 パワーオフの仮想マシンとテンプレートも一覧に表示されます。vCenter が CPU カウンターを報告するのはパワーオンの VM だけなので、それらの CPU 列には誤解を招くゼロではなく N/A が表示されます。
 
-VM のページは、VM が何をしているか (**実行中**、**電源オフ**、**テンプレート**、または vCenter がホストに到達できない間は **切断済み**) と、どこで動いているかを示し、ホストとクラスターへはワンステップで移動できます。**概要** には、VM の **対応が必要**、CPU、CPU レディ、メモリ、ディスク、VM で未解決のインシデントとアラート、7 つの VM のアラートのうちオンになっているもの、そして詳細があります。**メトリクス** にはグラフがあります。
+VM のページは、VM が何をしているか (**実行中**、**電源オフ**、**テンプレート**、または vCenter がホストに到達できない間は **切断済み**) と、どこで動いているかを示し、ホストとクラスターへはワンステップで移動できます。**概要** には、VM の **対応が必要**、CPU、CPU レディ、メモリ、ディスク、VM で未解決のインシデントとアラート、8 つの VM のアラートのうちオンになっているもの、そして詳細があり、詳細にはメモリのうちスワップされている量と、ホストが今それを移動しているか (**現在のスワップ**) が含まれます。**メトリクス** にはグラフがあります。
 
 ### データストア
 
@@ -346,6 +393,20 @@ processors:
 
 Collector は起動時にしか設定を読み込みません。`docker compose restart oneuptime-vmware-agent` を実行するか、systemd の場合は `sudo systemctl restart oneuptime-vmware-agent` を実行してください。すると、vCenter に `team:platform` と `env:production` のラベルが表示されます。ラベルは大文字と小文字を区別せずに照合されるため、既存の `Production` ラベルは重複せずに再利用されます。また、OneUptime で誰かが追加したラベルをエージェントが削除することはありません。
 
+## 複数の vCenter を監視する
+
+1 つのエージェントが読み取るのは 1 つの vCenter です。同じマシンから複数を監視するには、2 つのコンテナーが同じ名前を持つことはできないため、それぞれを専用の `.env` と専用のコンテナー名を持つ専用のフォルダーにインストールします:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+スクリプトは、フォルダーにちなんでエージェントのコンテナーに `oneuptime-vmware-agent-vcenter2` と `oneuptime-vmware-ai-agent-vcenter2` という名前を付けます。自分で選ぶには、スクリプトの実行時に `VMWARE_AGENT_CONTAINER_NAME` と `VMWARE_AI_AGENT_CONTAINER_NAME` を設定します。スクリプトはその名前をそのエージェントの `.env` に保存するため、エージェントをアップグレードするためにスクリプトを再実行しても名前は維持されます。また、`container_name` を以前 `docker-compose.yml` で編集したエージェントも、その名前を維持します。フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、別の場所ですでにエージェントを実行しているフォルダーと同じ名前のフォルダーはスクリプトが拒否します。Docker Compose の場合は、代わりに各エージェントの `.env` で名前を設定します。
+
+systemd ユニットは `/opt/oneuptime-vmware-agent` を前提としています。別のフォルダーの場合は、`oneuptime-vmware-agent-vcenter2.service` のような別の名前で保存し、その `WorkingDirectory` を変更します。フォルダーは `-d` で診断スクリプトに渡します。
+
+最初のエージェントが [syslog](#オプション-esxi-の-syslog-を送信する) のポートを公開している場合は、2 つ目のエージェントのポートを `5515:5514` のように別のポートで公開し、その vCenter のホストをそこに向けます。Docker なしのインストールではコンテナーを実行しません。そこでの 2 つ目のエージェントは、別の名前で保存した 2 つ目のユニットで、その `EnvironmentFile` と `ExecStart` が自身のフォルダーを指し、その Collector は自身のメトリクスを `8890` 以外のポートで報告します。
+
 ## systemd サービスとして実行する
 
 Docker でのインストールも systemd の下で実行でき、マシンの起動時に開始し、失敗時に再起動するようにできます。そのユニットは Docker Compose をラップし、インストールスクリプトが配置する `/opt/oneuptime-vmware-agent` にエージェントがあることを前提としています:
@@ -366,7 +427,7 @@ Collector は `docker-compose.yml` で (Docker なしの場合はダウンロー
 
 :::tabs
 @tab install.sh
-`install.sh` を再実行してください。既存の `.env` のすべての値を再利用し (何も尋ねられません)、`docker-compose.yml` と `otel-collector-config.yaml` を更新し、エージェントを作り直すため、Collector は新しい設定を読み込みます。
+`install.sh` を再実行してください。既存の `.env` のすべての値を再利用し (何も尋ねられません)、`docker-compose.yml` と `otel-collector-config.yaml` を更新し、エージェントを作り直すため、Collector は新しい設定を読み込みます。`/opt/oneuptime-vmware-agent` の外にインストールしたエージェントには、`INSTALL_DIR=<folder> bash install.sh` のようにそのフォルダーを指定する必要があり、コンテナー名はそのまま維持されます。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh
@@ -386,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz

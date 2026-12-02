@@ -159,8 +159,11 @@ const NOT_TYPE_CHANGES: ReadonlySet<string> = new Set([
   "RESTART",
 ]);
 
-// The step that undoes a migration: everything from it on is left out.
-const DOWN_STEP: RegExp =
+/*
+ * The step that undoes a migration: everything from it on is left out -
+ * here, and by the Sensitive data section's migration rules.
+ */
+export const DOWN_STEP: RegExp =
   /\b(?:public\s+)?(?:async\s+)?down\s*\(|\bdef\s+down(?:grade)?\b|\bdown\s*:\s*(?:async\s*)?(?:\(|function)|\bexports\.down\b|--\s*\+migrate\s+down|--\s*migrate:down/i;
 
 const MIGRATION_DIRECTORY: RegExp =
@@ -177,8 +180,13 @@ const DOWN_FILE: RegExp = /\.down\.sql$/i;
 const SYMBOL_OR_STRING: RegExp = /^:?["']?\w+["']?$/;
 // Alembic's alter_column changing a type.
 const TYPE_ARGUMENT: RegExp = /\btype_\s*=/;
-// The languages a migration directory's migrations are read in.
-const MIGRATION_LANGUAGE: RegExp = /\.(rb|py|ts|js|mjs|cjs)$/;
+/*
+ * The languages a migration directory's migrations are read in: Rails',
+ * Django's and Alembic's, Sequelize's, TypeORM's and Knex's - and Ecto's
+ * (.exs, .ex) and Liquibase's changelogs (.xml), whose new columns the
+ * Sensitive data section reads (#10779).
+ */
+const MIGRATION_LANGUAGE: RegExp = /\.(rb|py|ts|js|mjs|cjs|exs|ex|xml)$/;
 const JAVASCRIPT_FILE: RegExp = /\.(ts|js|mjs|cjs)$/;
 
 /*

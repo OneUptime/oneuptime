@@ -1,3 +1,8 @@
+import {
+  ReaderDateTimeFormat,
+  getDateLocale,
+  getDateTimeFormat,
+} from "Common/Types/DateLanguage";
 import { formatRelativeTime, toDate } from "./HomeRelativeTime";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
 import AppLink from "../AppLink/AppLink";
@@ -15,7 +20,14 @@ import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useLiveRefresh from "Common/UI/Utils/UseLiveRefresh";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import {
+  getLineDirection,
+  LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
+} from "Common/UI/Utils/LineDirection";
+import { ReadingDirection } from "Common/Types/ReadingDirection";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import React, {
@@ -36,6 +48,11 @@ import React, {
  */
 
 export const UPCOMING_MAINTENANCE_LIMIT: number = 3;
+
+// What the card shows: a change to an event can move it in or out.
+export const UPCOMING_MAINTENANCE_LIVE_MODEL_TYPES: ReadonlyArray<{
+  new (): BaseModel;
+}> = [ScheduledMaintenance];
 
 export const fetchUpcomingMaintenance: (
   projectId: ObjectID,
@@ -102,15 +119,18 @@ export const formatCalendarPart: (data: {
   const options: Intl.DateTimeFormatOptions =
     data.part === "month" ? { month: "short" } : { day: "numeric" };
 
-  try {
-    return new Intl.DateTimeFormat(data.language || "en", {
-      ...options,
-      timeZone: OneUptimeDate.getCurrentTimezone().toString(),
-    }).format(data.date);
-  } catch {
-    // An unknown language or zone: the browser's own, in English.
-    return new Intl.DateTimeFormat("en", options).format(data.date);
-  }
+  /*
+   * The day from OneUptime's own zone data, as every date (#10038), on the
+   * Gregorian calendar the dashboard counts in: a bare "fa" named the
+   * month of the Solar Hijri one. A language Intl does not know is English.
+   */
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getDateLocale(data.language),
+    timezones: [OneUptimeDate.getCurrentTimezone().toString()],
+    options: options,
+  });
+
+  return format ? format.format(data.date) : "";
 };
 
 export interface ComponentProps {
@@ -135,6 +155,28 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
   const answeredProjectId: MutableRefObject<string | null> = useRef<
     string | null
   >(null);
+
+  /*
+   * Bumped when a maintenance event of the project changes (#8963): one
+   * scheduled, moved, or starting at its time - which takes it from here to
+   * Needs attention's maintenance in progress, read again beside it
+   * (UseHomeOverview). Read again as Refresh reads it, keeping what is on
+   * screen; at most once every few seconds, never while the tab is hidden.
+   */
+  const [liveRefreshKey, setLiveRefreshKey] = useState<number>(0);
+
+  useLiveRefresh({
+    modelTypes: UPCOMING_MAINTENANCE_LIVE_MODEL_TYPES,
+    isEnabled: true,
+    getTenantId: (): ObjectID => {
+      return props.projectId;
+    },
+    refresh: async (): Promise<void> => {
+      setLiveRefreshKey((key: number): number => {
+        return key + 1;
+      });
+    },
+  });
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -165,7 +207,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
     return () => {
       isCurrent = false;
     };
-  }, [projectIdString, props.refreshKey]);
+  }, [projectIdString, props.refreshKey, liveRefreshKey]);
 
   /*
    * Nothing coming up, or a role that may not read maintenance: the card is
@@ -194,6 +236,10 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
         {items.map((event: ScheduledMaintenance): ReactElement => {
           const id: string = event._id?.toString() || "";
           const startsAt: Date | undefined = toDate(event.startsAt);
+          const titleDirection: ReadingDirection | undefined = getLineDirection(
+            event.title,
+            translator.language,
+          );
 
           return (
             <li key={id}>
@@ -202,7 +248,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
                   RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW] as Route,
                   { modelId: id },
                 )}
-                className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
+                className="group flex items-center gap-3 px-5 py-3 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
               >
                 <span
                   data-testid="home-upcoming-row"
@@ -239,7 +285,19 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
                     )}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-gray-900">
+                    {/*
+                     * Cut short at its own end: an English title on an
+                     * Arabic page loses its end, not its start
+                     * (LineDirection).
+                     */}
+                    <span
+                      className={`block truncate text-sm font-medium text-gray-900${
+                        titleDirection
+                          ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                          : ""
+                      }`}
+                      dir={titleDirection}
+                    >
                       {event.title || translator.translateText("Untitled")}
                     </span>
                     {startsAt ? (
@@ -273,7 +331,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
                 </span>
                 <Icon
                   icon={IconProp.ChevronRight}
-                  className="h-4 w-4 flex-none text-gray-400"
+                  className="h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                 />
               </AppLink>
             </li>
@@ -284,7 +342,10 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div data-testid="home-upcoming-maintenance">
+    <div
+      data-testid="home-upcoming-maintenance"
+      className="ou-animate-panel-in"
+    >
       {/*
        * The last card of Home's side column: it runs down to the end of the
        * row, level with Needs attention, with any room under its rows.

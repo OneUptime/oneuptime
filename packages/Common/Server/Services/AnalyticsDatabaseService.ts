@@ -14,6 +14,12 @@ import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import FindOneBy from "../Types/AnalyticsDatabase/FindOneBy";
 import FindOneByID from "../Types/AnalyticsDatabase/FindOneByID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
+import SpanUtil from "../Utils/Telemetry/SpanUtil";
+import TelemetryUsageIngestTracker, {
+  TelemetryUsageRowSummary,
+} from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
   OnCreate,
@@ -29,11 +35,14 @@ import UpdateBy from "../Types/AnalyticsDatabase/UpdateBy";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../Utils/AnalyticsDatabase/StatementGenerator";
 import {
+  getGlobalReadGuardrailSettings,
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
   TimeoutOverflowMode,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
-import ClickhouseReadResult from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
+import ClickhouseReadResult, {
+  ClickhouseRowsRead,
+} from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import {
   getDistributedDdlTaskTimeoutSeconds,
   getStorageTableName,
@@ -53,14 +62,16 @@ import Query from "../Types/AnalyticsDatabase/Query";
 import { OwnedThroughMetadata } from "../../Types/Database/AccessControl/OwnedThrough";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import StreamUtil from "../Utils/Stream";
+import JsonEachRowBody from "../Utils/AnalyticsDatabase/JsonEachRowBody";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
+  CommandResult,
+  ExecParams,
   ExecResult,
   ResponseJSON,
   ResultSet,
 } from "@clickhouse/client";
-import { nextInsertDedupToken } from "../Utils/AnalyticsDatabase/InsertDedupContext";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import { WorkflowRoute } from "../../ServiceRoute";
 import Protocol from "../../Types/API/Protocol";
@@ -95,10 +106,20 @@ import Sort from "../Types/AnalyticsDatabase/Sort";
 import AggregatedModel from "../../Types/BaseDatabase/AggregatedModel";
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import CallerPlan from "../Utils/Billing/CallerPlan";
+import ProductWriteRefusal from "../Utils/ServerProducts/ProductWriteRefusal";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import PlanGates from "../Types/Database/Permissions/PlanGates";
 
 export type Results = ResultSet<"JSON">;
+
+// How a read is sent (AnalyticsDatabaseService.toReadRequest).
+interface ClickhouseReadRequest {
+  client: ClickhouseClient;
+  query: string;
+  queryParams: Record<string, unknown> | undefined;
+  timeLimitInSeconds: number | undefined;
+  clickhouseSettings: ClickHouseSettings | undefined;
+}
 export type DbJSONResponse = ResponseJSON<{
   data?: Array<JSONObject>;
 }>;
@@ -190,45 +211,92 @@ export const MigrationExecuteOptions: ClickhouseExecuteOptions = {
 };
 
 /*
- * The insert-dedup ambient context lives in
- * Utils/AnalyticsDatabase/InsertDedupContext so that both this service and
- * TelemetryFanInWriter can consume deterministic tokens without an import
- * cycle. Re-exported here for existing callers.
+ * The settings an insertJsonRows sends (#11536). A dedup token rides only a
+ * SYNCHRONOUS insert: OneUptime inserts into Distributed tables, and
+ * through one an async flush is deduplicated under its first entry's token
+ * alone, so a retry under a token that led an earlier flush drops a later
+ * flush it leads whole - other inserts' rows with it - while a synchronous
+ * insert keeps its own token for its own block, on a local shard and
+ * through a batched background send to a remote one (#11441, App's
+ * InsertDedupTokensAsyncClickhouse). So:
  *
- * The ack mode is independent of tokening: TELEMETRY_WAIT_FOR_ASYNC_INSERT
- * (shouldWaitForAsyncInsert below) is applied to EVERY insertJsonRows call,
- * with or without a dedup token. Whether a telemetry queue job's writes
- * carry per-job tokens from this context is a separate policy decided in
- * the worker: the high-volume signals (traces/logs/metrics) run untokened
- * so the fan-in writer can merge them into cross-job INSERTs under minted
- * per-batch tokens — see shouldUseInsertDedup in
- * App/FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry.ts.
+ *   - an explicit token makes the insert synchronous, carrying it;
+ *   - a caller that asks for an async insert (async_insert: 1) - the fan-in
+ *     writer always does - is sent without its token: a retry may then land
+ *     twice, and never drops anyone else's rows;
+ *   - with no token, the insert is async as it always was.
+ *
+ * Only an explicit token counts. No telemetry job carries one of its own
+ * (ProcessTelemetry, #11545), so a job's direct inserts stay async however
+ * much it sends. TELEMETRY_WAIT_FOR_ASYNC_INSERT (shouldWaitForAsyncInsert
+ * below) is the ack mode of every async insert.
  */
-export {
-  runWithInsertDedup,
-  nextInsertDedupToken,
-  type InsertDedupContextStore,
-} from "../Utils/AnalyticsDatabase/InsertDedupContext";
+export function getInsertJsonRowsSettings(data: {
+  dedupToken?: string | undefined;
+  clickhouseSettings?: ClickHouseSettings | undefined;
+  waitsForAsyncInsert: boolean;
+}): ClickHouseSettings {
+  const asked: ClickHouseSettings = data.clickhouseSettings || {};
+  const asksForAsync: boolean = String(asked.async_insert) === "1";
+
+  if (data.dedupToken && !asksForAsync) {
+    return {
+      ...asked,
+      async_insert: 0,
+      insert_deduplication_token: data.dedupToken,
+    };
+  }
+
+  const settings: ClickHouseSettings = {
+    async_insert: 1,
+    wait_for_async_insert: data.waitsForAsyncInsert ? 1 : 0,
+    ...asked,
+  };
+
+  // Never a token on an async insert, whoever asked for one.
+  delete settings.insert_deduplication_token;
+  delete settings.async_insert_deduplicate;
+
+  return settings;
+}
 
 /*
  * Ack mode for telemetry ClickHouse inserts.
  *
- * Default (false): wait_for_async_insert=0 — fire-and-forget. ClickHouse
- * acks as soon as the batch is accepted into its async-insert buffer and
- * owns flushing from there; inserts release their query slot almost
- * immediately. The trade: flush-time errors surface only in server logs
- * (system.asynchronous_inserts / part log), and a ClickHouse crash between
- * buffer-accept and flush loses that buffer even though callers were acked.
+ * Default (true): wait_for_async_insert=1 — an insert is acked once
+ * ClickHouse has flushed its async-insert buffer into a part, so an ack
+ * means the rows are stored, and a flush that fails (TOO_MANY_PARTS,
+ * MEMORY_LIMIT_EXCEEDED) fails the insert that carried them: the fan-in
+ * writer retries it, and holds it while ClickHouse keeps refusing (HOLD,
+ * DON'T DROP), instead of the rows vanishing after the job completed.
  *
- * Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true to make every tokened insert
- * wait for the durable flush before acking (ack-after-flush end to end
- * through the fan-in writer and writer tier) — at the cost of each waiting
- * insert holding a ClickHouse query slot until its buffer flushes.
+ * Until 2026-11-30 the default was false, fire-and-forget: ClickHouse acked
+ * once a batch was in its buffer, and a flush that failed - or a ClickHouse
+ * that restarted before flushing - lost rows whose jobs had completed, with
+ * nothing but a line in system.asynchronous_insert_log to say so. On
+ * 2026-11-27 ClickHouse refused metric inserts for an hour; whatever it
+ * refused at flush time is gone without a record.
+ *
+ * The cost of waiting is time, not throughput: the fan-in writer sends few,
+ * large inserts (TelemetryFanInWriter), each insert waits at most the
+ * buffer's busy timeout (about a second) for its flush, and a pod never has
+ * more than TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS inserts open, so
+ * ClickHouse sees at most (pods × that) inserts waiting at once - the
+ * telemetry-writer tier makes it (writer pods × that).
+ *
+ * Every create of an analytics row follows it too (createMany, #11819):
+ * audit log entries, incident and alert metrics, the REST API's creates. A
+ * create's rows wait in the buffer at most StatementGenerator's
+ * CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS (200 ms), and then for their write.
+ *
+ * TELEMETRY_WAIT_FOR_ASYNC_INSERT=false keeps the fire-and-forget acks, for
+ * both.
  */
 export function shouldWaitForAsyncInsert(): boolean {
-  const raw: string | undefined =
-    process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
-  return raw === "true" || raw === "1";
+  const raw: string = (process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] || "")
+    .trim()
+    .toLowerCase();
+  return raw !== "false" && raw !== "0";
 }
 
 /*
@@ -257,6 +325,17 @@ export interface SortKeyPageBound {
   withClause: Statement;
   whereCondition: Statement;
   offset: Statement;
+}
+
+/*
+ * One attribute a usage scan reads its rows by (groupTelemetryUsageByService,
+ * getDaysWithRows): the rows whose `attributes` map holds `value` under
+ * `key` (isEqual true), or every other row (isEqual false).
+ */
+export interface TelemetryUsageAttributeFilter {
+  key: string;
+  value: string;
+  isEqual: boolean;
 }
 
 export default class AnalyticsDatabaseService<
@@ -314,10 +393,11 @@ export default class AnalyticsDatabaseService<
     rows: Array<JSONObject>,
     options?: {
       /**
-       * Explicit deduplication token for this insert. Overrides the
-       * ambient runWithInsertDedup context. Callers must guarantee the
-       * token is stable across retries of the same logical insert and
-       * unique otherwise.
+       * Explicit deduplication token for this insert, which makes it
+       * synchronous (getInsertJsonRowsSettings, #11536) - unless the
+       * caller asks for an async insert, which is then sent without it.
+       * Callers must guarantee the token is stable across retries of the
+       * same logical insert and unique otherwise.
        */
       dedupToken?: string | undefined;
       /** Extra per-insert ClickHouse settings, merged last. */
@@ -339,57 +419,62 @@ export default class AnalyticsDatabaseService<
       );
     }
 
-    let dedupToken: string | undefined = options?.dedupToken;
-
-    if (!dedupToken) {
-      dedupToken = nextInsertDedupToken(tableName);
-    }
-
-    const waitForAsyncInsert: 0 | 1 = shouldWaitForAsyncInsert() ? 1 : 0;
-
-    let clickhouseSettings: ClickHouseSettings = {
-      async_insert: 1,
-      wait_for_async_insert: waitForAsyncInsert,
-    };
-
-    if (dedupToken) {
-      /*
-       * Dedup settings ride along in both ack modes. For async inserts
-       * ClickHouse dedups by content hash of the insert body when
-       * async_insert_deduplicate=1 (the explicit token is not yet honored
-       * for async inserts — ClickHouse #52018), so byte-identical queue
-       * retries are still dropped. The ack mode is a separate, deliberate
-       * trade (see shouldWaitForAsyncInsert): by default ClickHouse owns
-       * flushing and an ack means "accepted into the async-insert buffer";
-       * with TELEMETRY_WAIT_FOR_ASYNC_INSERT=true the ack waits for the
-       * durable flush instead.
-       */
-      clickhouseSettings = {
-        async_insert: 1,
-        wait_for_async_insert: waitForAsyncInsert,
-        async_insert_deduplicate: 1,
-        insert_deduplication_token: dedupToken,
-      };
-    }
-
-    if (options?.clickhouseSettings) {
-      clickhouseSettings = {
-        ...clickhouseSettings,
-        ...options.clickhouseSettings,
-      };
-    }
+    const clickhouseSettings: ClickHouseSettings = getInsertJsonRowsSettings({
+      dedupToken: options?.dedupToken,
+      clickhouseSettings: options?.clickhouseSettings,
+      waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+    });
 
     try {
-      await client.insert({
-        table: tableName,
-        values: rows,
-        format: "JSONEachRow",
-        clickhouse_settings: clickhouseSettings,
+      /*
+       * What client.insert({ table, values: rows, format: "JSONEachRow" })
+       * sends - the statement, the settings, the same body bytes - but with
+       * the body written in pieces rather than as one string of every row
+       * (JsonEachRowBody). Rows that cannot be written throw here, before
+       * a request is made, as they did in the client's encoder.
+       */
+      const body: Array<Buffer> = JsonEachRowBody.encode(rows);
+      let encodedBytes: number = 0;
+      for (const chunk of body) {
+        encodedBytes += chunk.byteLength;
+      }
+
+      SpanUtil.addAttributesToCurrentSpan({
+        "db.collection.name": tableName,
+        "db.clickhouse.rows": rows.length,
+        "db.clickhouse.bytes": encodedBytes,
       });
 
+      const result: ExecResult<Stream> = (await client.exec({
+        query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
+        values: JsonEachRowBody.toStream(body),
+        clickhouse_settings: clickhouseSettings,
+      })) as ExecResult<Stream>;
+
+      // Read to its end, so the connection goes back to the pool.
+      await JsonEachRowBody.drain(result.stream);
+
+      try {
+        const persistedAttributes: Record<string, string> = {
+          "db.collection.name": tableName,
+        };
+        AppMetrics.getIngestPersistedRowsCounter().add(
+          rows.length,
+          persistedAttributes,
+        );
+        if (encodedBytes > 0) {
+          AppMetrics.getIngestPersistedBytesCounter().add(
+            encodedBytes,
+            persistedAttributes,
+          );
+        }
+      } catch {
+        // Self-observability metrics must never fail ClickHouse inserts.
+      }
+
       logger.debug(
-        `ClickHouse insert succeeded for table ${tableName} at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
-        { tableName } as LogAttributes,
+        `ClickHouse insert succeeded for table ${tableName} (${rows.length} rows, ${encodedBytes} bytes) at ${OneUptimeDate.toString(OneUptimeDate.getCurrentDate())}`,
+        { tableName, rows: rows.length, bytes: encodedBytes } as LogAttributes,
       );
     } catch (error) {
       logger.error(
@@ -406,11 +491,7 @@ export default class AnalyticsDatabaseService<
     const statement: string =
       this.statementGenerator.toDoesColumnExistStatement(columnName);
 
-    const dbResult: ExecResult<Stream> = await this.execute(statement);
-
-    const strResult: string = await StreamUtil.convertStreamToText(
-      dbResult.stream,
-    );
+    const strResult: string = await this.executeAndReadText(statement);
 
     return strResult.trim().length > 0;
   }
@@ -432,11 +513,7 @@ export default class AnalyticsDatabaseService<
     const statement: string =
       this.statementGenerator.getColumnTypesStatement(columnName);
 
-    const dbResult: ExecResult<Stream> = await this.execute(statement);
-
-    let strResult: string = await StreamUtil.convertStreamToText(
-      dbResult.stream,
-    );
+    let strResult: string = await this.executeAndReadText(statement);
 
     /*
      * Unwrap LowCardinality(...) first so dictionary-encoded columns
@@ -476,6 +553,8 @@ export default class AnalyticsDatabaseService<
       if (!countBy.props?.ignoreHooks) {
         countBy = await this.onBeforeCount(countBy);
       }
+
+      countBy.query = await this.bindReadQueryOf(countBy.query, countBy.props);
 
       // A grouped count counts the distinct values of its group-by column.
       const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
@@ -599,12 +678,18 @@ export default class AnalyticsDatabaseService<
    * caller's, and the read stops with an error at the interactive time
    * limit (a QueryTimeoutException, answered as 504) rather than return a
    * partial count that would read as quiet windows.
+   *
+   * The windows start on a multiple of their length since the Unix epoch,
+   * or, with `windowsStartAt`, every `windowInSeconds` from that whole
+   * second: a rule's preview starts them so the newest ends at now, as the
+   * monitor's own check counts (TelemetryRulePreviewUtil.getRange, #7470).
    */
   @CaptureSpan()
   public async countPerWindow(data: {
     query: Query<TBaseModel>;
     timeColumnName: string;
     windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
     props: DatabaseCommonInteractionProps;
   }): Promise<Array<{ time: Date; count: number }>> {
     try {
@@ -623,10 +708,23 @@ export default class AnalyticsDatabaseService<
         );
       }
 
+      const windowsStartAtMs: number | undefined = data.windowsStartAt
+        ? data.windowsStartAt.getTime()
+        : undefined;
+
+      if (
+        windowsStartAtMs !== undefined &&
+        (!Number.isFinite(windowsStartAtMs) || windowsStartAtMs % 1000 !== 0)
+      ) {
+        throw new BadDataException(
+          "The time the windows start at (windowsStartAt) is not on a whole second. Round it to the second and ask again.",
+        );
+      }
+
       const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
         await ModelPermission.checkReadPermission(
           this.modelType,
-          data.query,
+          await this.bindReadQueryOf(data.query, data.props),
           null,
           data.props,
         );
@@ -638,7 +736,33 @@ export default class AnalyticsDatabaseService<
       const databaseName: string =
         this.database.getDatasourceOptions().database!;
 
-      const statement: Statement = SQL`
+      /*
+       * A window from an instant of the caller's is counted in whole seconds
+       * from it: the row's second, less the start's, rounded down to the
+       * window, read back as the second its window starts on. Plain integer
+       * arithmetic, so it reads the same on every ClickHouse version.
+       */
+      const statement: Statement =
+        windowsStartAtMs !== undefined
+          ? SQL`
+            SELECT
+                intDiv(toUnixTimestamp(${data.timeColumnName}) - ${{
+                  type: TableColumnType.BigNumber,
+                  value: windowsStartAtMs / 1000,
+                }}, ${{
+                  type: TableColumnType.Number,
+                  value: data.windowInSeconds,
+                }}) * ${{
+                  type: TableColumnType.Number,
+                  value: data.windowInSeconds,
+                }} + ${{
+                  type: TableColumnType.BigNumber,
+                  value: windowsStartAtMs / 1000,
+                }} AS windowStart,
+                count() AS windowCount
+            FROM ${databaseName}.${this.model.tableName}
+            WHERE TRUE `
+          : SQL`
             SELECT
                 toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
                   type: TableColumnType.Number,
@@ -654,7 +778,7 @@ export default class AnalyticsDatabaseService<
             checkReadPermissionType.query,
           ),
         )
-        .append(this.getRetentionReadFilter())
+        .append(this.getReadFilter())
         .append(" GROUP BY windowStart ORDER BY windowStart ASC")
         .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
 
@@ -665,11 +789,167 @@ export default class AnalyticsDatabaseService<
       return (resultInJSON.data || []).map(
         (row: JSONObject): { time: Date; count: number } => {
           return {
-            time: OneUptimeDate.fromString(row["windowStart"] as string),
+            // Seconds since the epoch, or ClickHouse's DateTime text.
+            time:
+              windowsStartAtMs !== undefined
+                ? new Date(Number(row["windowStart"]) * 1000)
+                : OneUptimeDate.fromString(row["windowStart"] as string),
             count: Number(row["windowCount"] || 0),
           };
         },
       );
+    } catch (error) {
+      throw this.getException(error as Exception);
+    }
+  }
+
+  /**
+   * How many rows match a query in each of several time windows, for each
+   * value of a column: in one statement, what a countBy per value and per
+   * window - the query and `valueColumnName = value` and
+   * `timeColumnName >= startsAt AND timeColumnName <= endsAt`, both ends in
+   * as InBetween has them - would count, read with the same permission
+   * check, retention filter and time limit as a count. The AI insight scan
+   * counts each exception's occurrences in its two windows this way: one
+   * statement a project, not two an exception.
+   *
+   * A statement that runs out of its time fails (QueryTimeoutException):
+   * ClickHouse answers a grouped read it breaks off with an empty or cut-off
+   * body (ExplorerReadsStopWithErrorGuard), never with counts to trust. The
+   * scan then files nothing from the detector for the project, as when its
+   * counts broke off at 0, and reads again on its next tick.
+   *
+   * Returns, for each value that has a row in any window, its count in each
+   * window, in the order the windows were given. A value with no row in any
+   * window is not there: its counts are all 0.
+   */
+  @CaptureSpan()
+  public async countPerValueInWindows(data: {
+    query: Query<TBaseModel>;
+    valueColumnName: string;
+    timeColumnName: string;
+    windows: Array<{ startsAt: Date; endsAt: Date }>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Map<string, Array<number>>> {
+    try {
+      const valueColumn: AnalyticsTableColumn | null =
+        this.model.getTableColumn(data.valueColumnName);
+      const timeColumn: AnalyticsTableColumn | null = this.model.getTableColumn(
+        data.timeColumnName,
+      );
+
+      if (!valueColumn || !timeColumn) {
+        throw new BadDataException(
+          `This table has no column named ${valueColumn ? data.timeColumnName : data.valueColumnName}. Name one of its columns.`,
+        );
+      }
+
+      if (data.windows.length === 0) {
+        return new Map<string, Array<number>>();
+      }
+
+      const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
+        await ModelPermission.checkReadPermission(
+          this.modelType,
+          await this.bindReadQueryOf(data.query, data.props),
+          null,
+          data.props,
+        );
+
+      if (!this.database) {
+        this.useDefaultDatabase();
+      }
+
+      const databaseName: string =
+        this.database.getDatasourceOptions().database!;
+
+      const statement: Statement = SQL`
+            SELECT
+                ${data.valueColumnName} AS countedValue`;
+
+      data.windows.forEach(
+        (window: { startsAt: Date; endsAt: Date }, index: number): void => {
+          statement
+            .append(
+              SQL`,
+                countIf(${data.timeColumnName} >= ${{
+                  value: window.startsAt,
+                  type: timeColumn.type,
+                }} AND ${data.timeColumnName} <= ${{
+                  value: window.endsAt,
+                  type: timeColumn.type,
+                }})`,
+            )
+            // The window's place, a number of this method's: never a value sent.
+            .append(` AS windowCount${index}`);
+        },
+      );
+
+      // The rows of every window, and no other: the counts read only these.
+      const startsAt: Date = new Date(
+        Math.min(
+          ...data.windows.map((window: { startsAt: Date }): number => {
+            return window.startsAt.getTime();
+          }),
+        ),
+      );
+      const endsAt: Date = new Date(
+        Math.max(
+          ...data.windows.map((window: { endsAt: Date }): number => {
+            return window.endsAt.getTime();
+          }),
+        ),
+      );
+
+      statement
+        .append(
+          SQL`
+            FROM ${databaseName}.${this.model.tableName}
+            WHERE TRUE `,
+        )
+        .append(
+          this.statementGenerator.toWhereStatement(
+            checkReadPermissionType.query,
+          ),
+        )
+        .append(
+          SQL` AND ${data.timeColumnName} >= ${{
+            value: startsAt,
+            type: timeColumn.type,
+          }} AND ${data.timeColumnName} <= ${{
+            value: endsAt,
+            type: timeColumn.type,
+          }}`,
+        )
+        .append(this.getReadFilter())
+        .append(" GROUP BY countedValue")
+        .append(
+          getQuerySettings({
+            maxExecutionTimeInSeconds: COUNT_MAX_EXECUTION_TIME_IN_SECONDS,
+            timeoutOverflowMode: "throw",
+          }),
+        );
+
+      const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+      const resultInJSON: ResponseJSON<JSONObject> =
+        await dbResult.json<JSONObject>();
+
+      const counts: Map<string, Array<number>> = new Map<
+        string,
+        Array<number>
+      >();
+
+      for (const row of resultInJSON.data || []) {
+        // A UInt64 arrives as a JSON string or a number (see countBy).
+        counts.set(
+          String(row["countedValue"]),
+          data.windows.map((_window: unknown, index: number): number => {
+            return Number(row[`windowCount${index}`] || 0);
+          }),
+        );
+      }
+
+      return counts;
     } catch (error) {
       throw this.getException(error as Exception);
     }
@@ -689,7 +969,7 @@ export default class AnalyticsDatabaseService<
       const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
         await ModelPermission.checkReadPermission(
           this.modelType,
-          existsBy.query,
+          await this.bindReadQueryOf(existsBy.query, existsBy.props),
           null,
           existsBy.props,
         );
@@ -877,6 +1157,14 @@ export default class AnalyticsDatabaseService<
      * statement exactly as it was.
      */
     excludeNames?: Array<string> | undefined;
+    /*
+     * Only the rows whose `attributes` hold - or, with isEqual false, do not
+     * hold - this value under this key: for a table that keeps rows two
+     * products bill apart, as the exceptions found in spans and in logs are
+     * (ExceptionSource). A row without the key reads it as '' and so is
+     * never equal to a value. Absent leaves the statement as it was.
+     */
+    attributeFilter?: TelemetryUsageAttributeFilter | undefined;
   }): Promise<
     Array<{
       primaryEntityId: string;
@@ -911,22 +1199,67 @@ export default class AnalyticsDatabaseService<
       );
     }
 
+    this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
+
+    /*
+     * Fast path (#11741): when incremental ingest byte/row tracking has been
+     * active for the full UTC day and the Redis daily hash is populated, serve
+     * usage directly without running a full-column `sum(byteSize(*))` scan
+     * across petabytes of ClickHouse data. Falls back transparently to
+     * ClickHouse for historical days, rollout days, partial windows, or when
+     * Redis counters are absent.
+     */
+    const trackedUsage: Array<TelemetryUsageRowSummary> | null =
+      await TelemetryUsageIngestTracker.getDailyUsageByService({
+        tableName: this.model.tableName,
+        projectId: data.projectId,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        excludeNames: data.excludeNames,
+        attributeFilter: data.attributeFilter,
+      });
+
+    if (trackedUsage !== null) {
+      return trackedUsage;
+    }
+
     if (!this.database) {
       this.useDefaultDatabase();
     }
     const databaseName: string =
       this.database!.getDatasourceOptions().database!;
 
-    const statement: Statement = SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
-      type: TableColumnType.ObjectID,
-      value: data.projectId,
-    }} AND ${timestampColumnName} >= ${{
-      type: TableColumnType.DateTime64,
-      value: data.startDate,
-    }} AND ${timestampColumnName} <= ${{
-      type: TableColumnType.DateTime64,
-      value: data.endDate,
-    }}`;
+    /*
+     * Optional operator escape hatch for catch-up / historical days without
+     * Redis tracker data: skip `sum(byteSize(*))` so ClickHouse never has to
+     * decompress body/attributes/stackTrace/events/links columns; returning 0
+     * causes TelemetryUsageBillingService to estimate bytes from
+     * `rowCount * Average*RowSizeInBytes`.
+     */
+    const skipByteSizeScan: boolean =
+      process.env["TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN"] === "true";
+
+    const statement: Statement = skipByteSizeScan
+      ? SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, 0 AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`
+      : SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startDate,
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endDate,
+        }}`;
 
     /*
      * Inside the WHERE, before the grouping, so an excluded row is never
@@ -941,6 +1274,8 @@ export default class AnalyticsDatabaseService<
         }}`,
       );
     }
+
+    this.appendTelemetryUsageAttributeFilter(statement, data.attributeFilter);
 
     statement.append(SQL` GROUP BY primaryEntityId, primaryEntityType`);
 
@@ -1001,6 +1336,8 @@ export default class AnalyticsDatabaseService<
     endDate: Date;
     // Rows never billed, left out as groupTelemetryUsageByService leaves them out.
     excludeNames?: Array<string> | undefined;
+    // The rows one product bills, as groupTelemetryUsageByService reads them.
+    attributeFilter?: TelemetryUsageAttributeFilter | undefined;
   }): Promise<Array<string>> {
     const timestampColumnName: string = data.timestampColumnName.toString();
 
@@ -1021,6 +1358,8 @@ export default class AnalyticsDatabaseService<
         `excludeNames needs a required name column, and ${this.model.tableName} has none`,
       );
     }
+
+    this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
 
     if (!this.database) {
       this.useDefaultDatabase();
@@ -1048,6 +1387,8 @@ export default class AnalyticsDatabaseService<
       );
     }
 
+    this.appendTelemetryUsageAttributeFilter(statement, data.attributeFilter);
+
     statement.append(SQL` GROUP BY day ORDER BY day`);
 
     /*
@@ -1074,11 +1415,81 @@ export default class AnalyticsDatabaseService<
     return days;
   }
 
+  /*
+   * A usage scan's attribute filter can only read a table whose `attributes`
+   * is a required map of strings: on any other column ClickHouse fails
+   * mid-billing run, or a missing map compares as nothing and every row
+   * drops out of the bill. Refused before the scan, as excludeNames is.
+   */
+  private assertTelemetryUsageAttributeFilter(
+    filter: TelemetryUsageAttributeFilter | undefined,
+  ): void {
+    if (!filter) {
+      return;
+    }
+
+    const column: AnalyticsTableColumn | null =
+      this.model.getTableColumn("attributes");
+
+    if (
+      !column ||
+      !column.required ||
+      column.type !== TableColumnType.MapStringString
+    ) {
+      throw new BadDataException(
+        `An attribute filter needs a table with a required attributes map, and ${this.model.tableName} has none.`,
+      );
+    }
+
+    if (!filter.key) {
+      throw new BadDataException("An attribute filter needs a key.");
+    }
+  }
+
+  // The filter inside the WHERE, its key and value as parameters, never SQL.
+  private appendTelemetryUsageAttributeFilter(
+    statement: Statement,
+    filter: TelemetryUsageAttributeFilter | undefined,
+  ): void {
+    if (!filter) {
+      return;
+    }
+
+    statement.append(
+      filter.isEqual
+        ? SQL` AND attributes[${{
+            type: TableColumnType.Text,
+            value: filter.key,
+          }}] = ${{
+            type: TableColumnType.Text,
+            value: filter.value,
+          }}`
+        : SQL` AND attributes[${{
+            type: TableColumnType.Text,
+            value: filter.key,
+          }}] != ${{
+            type: TableColumnType.Text,
+            value: filter.value,
+          }}`,
+    );
+  }
+
   @CaptureSpan()
   public async aggregateBy(
     aggregateBy: AggregateBy<TBaseModel>,
   ): Promise<AggregatedResult> {
     return await this._aggregateBy(aggregateBy);
+  }
+
+  /*
+   * Whether one caller's aggregate may be handed to another whose read the
+   * permission check scopes to the same query - BaseAnalyticsAPI's
+   * short-lived cache. False for a table that holds what a read answers to
+   * its caller beyond that query: the audit log, which holds names and
+   * values to what each reader may read of the records (AuditLogService).
+   */
+  public sharesAggregatesAcrossReaders(): boolean {
+    return true;
   }
 
   private async _aggregateBy(
@@ -1119,6 +1530,13 @@ export default class AnalyticsDatabaseService<
         );
       }
 
+      /*
+       * The reader's zone the day, week, month and year buckets follow
+       * (#7277): a name in the Timezone list or nothing, refused with a 400
+       * otherwise, before any statement is built.
+       */
+      AggregateUtil.readTimezone(aggregateBy.timezone);
+
       if (!aggregateBy.aggregationTimestampColumnName) {
         throw new BadDataException(
           "aggregationTimestampColumnName is required",
@@ -1147,11 +1565,15 @@ export default class AnalyticsDatabaseService<
         );
       }
 
-      // Every row carries the columns the aggregate groups by.
+      /*
+       * Every row carries the columns the aggregate groups by, and the rows
+       * come in the order its sort asks for: both are held to the caller's
+       * read (#8839).
+       */
       const result: CheckReadPermissionType<TBaseModel> =
         await ModelPermission.checkReadPermission(
           this.modelType,
-          aggregateBy.query,
+          await this.bindReadQueryOf(aggregateBy.query, aggregateBy.props),
           ModelPermission.getSelectWithGroupBy(
             this.modelType,
             {
@@ -1161,6 +1583,8 @@ export default class AnalyticsDatabaseService<
             aggregateBy.groupBy,
           ),
           aggregateBy.props,
+          undefined,
+          aggregateBy.sort,
         );
 
       aggregateBy.query = result.query;
@@ -1169,21 +1593,6 @@ export default class AnalyticsDatabaseService<
         statement: Statement;
         columns: Array<string>;
       } = this.toAggregateStatement(aggregateBy);
-
-      const dbResult: ResultSet<"JSON"> = await this.executeQuery(
-        findStatement.statement,
-      );
-
-      logger.debug(`${this.model.tableName} Aggregate Statement executed`, {
-        tableName: this.model.tableName,
-      } as LogAttributes);
-
-      const responseJSON: ResponseJSON<JSONObject> =
-        await dbResult.json<JSONObject>();
-
-      const items: Array<JSONObject> = responseJSON.data
-        ? responseJSON.data
-        : [];
 
       const aggregatedItems: Array<AggregatedModel> = [];
 
@@ -1206,57 +1615,72 @@ export default class AnalyticsDatabaseService<
         groupByColumnNames.push("attributes");
       }
 
-      for (const item of items) {
-        if (
-          !(item as JSONObject)[
-            aggregateBy.aggregationTimestampColumnName as string
-          ]
-        ) {
-          continue;
+      /*
+       * A grouped read is a row per series and bucket - 40,000 of them for
+       * a monitor over 16,000 series (#10108) - so the loop hands the event
+       * loop back as it goes.
+       */
+      const budget: EventLoopBudget = new EventLoopBudget();
+
+      // How many rows ClickHouse answered with, and the first of them.
+      const answered: { count: number; first: JSONObject | undefined } = {
+        count: 0,
+        first: undefined,
+      };
+
+      const addItem: (item: JSONObject) => void = (item: JSONObject): void => {
+        if (answered.count === 0) {
+          answered.first = item;
         }
 
-        // if value is of type string then convert it to number.
+        answered.count++;
 
-        if (
-          typeof (item as JSONObject)[
-            aggregateBy.aggregateColumnName as string
-          ] === Typeof.String
-        ) {
-          (item as JSONObject)[aggregateBy.aggregateColumnName as string] =
-            Number.parseFloat(
-              (item as JSONObject)[
-                aggregateBy.aggregateColumnName as string
-              ] as string,
-            );
+        const aggregatedModel: AggregatedModel | null = this.toAggregatedModel({
+          item: item,
+          aggregateBy: aggregateBy,
+          groupByColumnNames: groupByColumnNames,
+        });
+
+        if (aggregatedModel) {
+          aggregatedItems.push(aggregatedModel);
         }
+      };
 
+      if (this.readsAggregateRowsAsTheyArrive(aggregateBy)) {
         /*
-         * Preserve every group-by column on the aggregated row. The
-         * previous implementation only copied the first column, which
-         * silently dropped the rest when callers grouped by more than
-         * one dimension (e.g. attributes + name). `AggregatedModel`'s
-         * index signature already accepts arbitrary keys, so existing
-         * single-column consumers still work.
+         * A row per series and bucket, read as the rows arrive (#10316):
+         * the answer is never held as text or as one document, and no
+         * parse of it holds the event loop for longer than the budget.
          */
-        const aggregatedModel: AggregatedModel = {
-          timestamp: OneUptimeDate.fromString(
-            (item as JSONObject)[
-              aggregateBy.aggregationTimestampColumnName as string
-            ] as string,
-          ),
-          value: (item as JSONObject)[
-            aggregateBy.aggregateColumnName as string
-          ] as number,
-        };
+        await this.readRowsAsTheyArrive({
+          statement: findStatement.statement,
+          onRow: addItem,
+          budget: budget,
+        });
+      } else {
+        const dbResult: ResultSet<"JSON"> = await this.executeQuery(
+          findStatement.statement,
+        );
 
-        for (const groupByColumnName of groupByColumnNames) {
-          aggregatedModel[groupByColumnName] = (item as JSONObject)[
-            groupByColumnName
-          ] as AggregatedModel[string];
+        const responseJSON: ResponseJSON<JSONObject> =
+          await dbResult.json<JSONObject>();
+
+        const items: Array<JSONObject> = responseJSON.data
+          ? responseJSON.data
+          : [];
+
+        for (const item of items) {
+          if (budget.isSpent()) {
+            await budget.handBack();
+          }
+
+          addItem(item);
         }
-
-        aggregatedItems.push(aggregatedModel);
       }
+
+      logger.debug(`${this.model.tableName} Aggregate Statement executed`, {
+        tableName: this.model.tableName,
+      } as LogAttributes);
 
       /*
        * Top-K statements (see MetricService) carry the pre-trim group
@@ -1266,7 +1690,7 @@ export default class AnalyticsDatabaseService<
        * the helper column never reaches the rows themselves.
        */
       let totalGroups: number | undefined = undefined;
-      const firstItem: JSONObject | undefined = items[0];
+      const firstItem: JSONObject | undefined = answered.first;
       if (firstItem && firstItem["__total_groups"] !== undefined) {
         const parsedTotalGroups: number = Number(firstItem["__total_groups"]);
         if (Number.isFinite(parsedTotalGroups)) {
@@ -1286,7 +1710,7 @@ export default class AnalyticsDatabaseService<
       let truncated: boolean =
         Number.isFinite(appliedLimit) &&
         appliedLimit > 0 &&
-        items.length >= appliedLimit;
+        answered.count >= appliedLimit;
       if (
         aggregateBy.topK &&
         totalGroups !== undefined &&
@@ -1306,10 +1730,82 @@ export default class AnalyticsDatabaseService<
     }
   }
 
+  /*
+   * Whether an aggregate's rows are read as they arrive (readRowsAsTheyArrive,
+   * #10316) rather than as one FORMAT JSON document: an aggregate grouped by
+   * attribute keys, a row per series and bucket - 40,000 rows and 10 MB of
+   * JSON a read for a grouped Metrics monitor over 16,000 series (#10108) -
+   * whose single JSON.parse was the longest block left in its evaluation.
+   * Every other aggregate is a few rows, read as before. Both are turned
+   * into aggregated rows by toAggregatedModel, so the result is the same.
+   */
+  protected readsAggregateRowsAsTheyArrive(
+    aggregateBy: AggregateBy<TBaseModel>,
+  ): boolean {
+    return Boolean(
+      aggregateBy.groupByAttributeKeys &&
+        aggregateBy.groupByAttributeKeys.length > 0,
+    );
+  }
+
+  /*
+   * One row of an aggregate's answer as an aggregated row, or null for a row
+   * with no time, which is left out. The row's value is read as a number
+   * when ClickHouse wrote it as text (a 64-bit figure), in place.
+   */
+  private toAggregatedModel(data: {
+    item: JSONObject;
+    aggregateBy: AggregateBy<TBaseModel>;
+    groupByColumnNames: Array<string>;
+  }): AggregatedModel | null {
+    const item: JSONObject = data.item;
+    const aggregateBy: AggregateBy<TBaseModel> = data.aggregateBy;
+
+    if (!item[aggregateBy.aggregationTimestampColumnName as string]) {
+      return null;
+    }
+
+    // if value is of type string then convert it to number.
+
+    if (
+      typeof item[aggregateBy.aggregateColumnName as string] === Typeof.String
+    ) {
+      item[aggregateBy.aggregateColumnName as string] = Number.parseFloat(
+        item[aggregateBy.aggregateColumnName as string] as string,
+      );
+    }
+
+    /*
+     * Preserve every group-by column on the aggregated row. The
+     * previous implementation only copied the first column, which
+     * silently dropped the rest when callers grouped by more than
+     * one dimension (e.g. attributes + name). `AggregatedModel`'s
+     * index signature already accepts arbitrary keys, so existing
+     * single-column consumers still work.
+     */
+    const aggregatedModel: AggregatedModel = {
+      timestamp: OneUptimeDate.fromString(
+        item[aggregateBy.aggregationTimestampColumnName as string] as string,
+      ),
+      value: item[aggregateBy.aggregateColumnName as string] as number,
+    };
+
+    for (const groupByColumnName of data.groupByColumnNames) {
+      aggregatedModel[groupByColumnName] = item[
+        groupByColumnName
+      ] as AggregatedModel[string];
+    }
+
+    return aggregatedModel;
+  }
+
   private async _findBy(
     findBy: FindBy<TBaseModel>,
   ): Promise<Array<TBaseModel>> {
     try {
+      // The order the caller asked for, before the model's own is put in.
+      const askedSort: Sort<TBaseModel> | undefined = findBy.sort;
+
       if (!findBy.sort || Object.keys(findBy.sort).length === 0) {
         /*
          * Default sort uses the model's declared `defaultSortColumn`
@@ -1336,6 +1832,11 @@ export default class AnalyticsDatabaseService<
       const onBeforeFind: FindBy<TBaseModel> = { ...onFind.findBy };
       const carryForward: any = onFind.carryForward;
 
+      onBeforeFind.query = await this.bindReadQueryOf(
+        onBeforeFind.query,
+        onBeforeFind.props,
+      );
+
       if (
         !onBeforeFind.select ||
         Object.keys(onBeforeFind.select).length === 0
@@ -1361,7 +1862,8 @@ export default class AnalyticsDatabaseService<
 
       /*
        * A group by is checked with the select: toFindStatement selects its
-       * columns in place of the select.
+       * columns in place of the select. The sort is held to the caller's
+       * read of each column it names, as the select is (#8839).
        */
       const result: CheckReadPermissionType<TBaseModel> =
         await ModelPermission.checkReadPermission(
@@ -1373,6 +1875,8 @@ export default class AnalyticsDatabaseService<
             onBeforeFind.groupBy,
           ),
           onBeforeFind.props,
+          undefined,
+          askedSort,
         );
 
       onBeforeFind.query = result.query;
@@ -1494,6 +1998,127 @@ export default class AnalyticsDatabaseService<
   }
 
   /*
+   * A read's query as this table's service binds it before it is compiled
+   * - a place holder method used for overriding. Every read of the table
+   * takes it, after its find or count hook and before its read permission:
+   * a list, a count, a grouped count, a count per window, a count per
+   * value, an aggregate and an existence check, so they all read the same
+   * rows. Logs, spans and exceptions bind a search for an IP address to the
+   * project's Hash token for it too (HashedAddressSearch, #10418). A
+   * binding widens what a filter matches - never narrows a read - and the
+   * permission check still applies to what it hands back. A read that asks
+   * for no hooks (props.ignoreHooks) is not bound.
+   */
+  protected async bindReadQuery(data: {
+    query: Query<TBaseModel>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Query<TBaseModel>> {
+    return Promise.resolve(data.query);
+  }
+
+  // The read's query, bound unless the read asks for no hooks.
+  protected async bindReadQueryOf(
+    query: Query<TBaseModel>,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<Query<TBaseModel>> {
+    if (!query || props?.ignoreHooks) {
+      return query;
+    }
+
+    return await this.bindReadQuery({ query, props });
+  }
+
+  /*
+   * How many distinct values an expression takes over the rows a query
+   * matches, '' left out: the query read as countBy reads it - its count
+   * hooks, then the read permission - so it counts among exactly the rows
+   * a count of the same query would. The expression is SQL written in
+   * code, never a request's: a mobile app's install, the first of two
+   * attributes with a value (MobileAppTelemetry.STORED_APP_INSTALL_SQL,
+   * #9924). Exact, as countBy's exact count is, and stopped as that one is
+   * when the time limit passes: with an error, a QueryTimeoutException,
+   * never a number counted from part of the rows.
+   */
+  @CaptureSpan()
+  public async countDistinctNonEmpty(input: {
+    query: Query<TBaseModel>;
+    expression: string;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<number> {
+    let countBy: CountBy<TBaseModel> = {
+      query: input.query,
+      props: input.props,
+      skip: 0,
+      limit: 1,
+    };
+
+    if (!countBy.props?.ignoreHooks) {
+      countBy = await this.onBeforeCount(countBy);
+    }
+
+    const permission: CheckReadPermissionType<TBaseModel> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(countBy.query, countBy.props),
+        null,
+        countBy.props,
+      );
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(
+      this.toCountDistinctNonEmptyStatement({
+        query: permission.query,
+        expression: input.expression,
+      }),
+    );
+    const response: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const raw: unknown = response.data?.[0]?.["count"];
+    const count: number =
+      typeof raw === "number" || typeof raw === "string" ? Number(raw) : 0;
+
+    return Number.isFinite(count) && count > 0 ? count : 0;
+  }
+
+  public toCountDistinctNonEmptyStatement(input: {
+    query: Query<TBaseModel>;
+    expression: string;
+  }): Statement {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    const statement: Statement = new Statement();
+
+    statement.append(
+      `SELECT uniqExactIf(${input.expression}, ${input.expression} != '') AS count`,
+    );
+    statement
+      .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
+      .append(this.statementGenerator.toWhereStatement(input.query))
+      .append(this.getReadFilter());
+
+    /*
+     * 'throw', as an exact count stops (issue #4707). This count is one side
+     * of an Exceptions monitor's share of installs, which the monitor alerts
+     * on and shows ("6 of 400 installs"): one side counted from part of its
+     * rows makes the share wrong, and a denominator cut short reads more of
+     * the installs as crashed than were. 'break' never handed back part of
+     * the count anyway: ClickHouse answers a count it broke off with an
+     * empty body (see countBy), which executeQuery already reads as a stop.
+     */
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: COUNT_MAX_EXECUTION_TIME_IN_SECONDS,
+        timeoutOverflowMode: "throw",
+      }),
+    );
+
+    return statement;
+  }
+
+  /*
    * Whether ClickHouse refused to finish a query in the time it was given:
    * TIMEOUT_EXCEEDED (159) once max_execution_time passes with
    * timeout_overflow_mode 'throw', TOO_SLOW (160) when the server estimates
@@ -1545,6 +2170,18 @@ export default class AnalyticsDatabaseService<
     return " AND retentionDate >= now()";
   }
 
+  /**
+   * What every centrally generated read of this model's own table is held
+   * to after its query: the retention filter, and whatever else a model
+   * leaves out of its reads - a metric's stale markers (MetricService,
+   * #11647). Its columns are named through the table, so a SELECT that
+   * names an aggregate after a column (`count(...) as count`) cannot
+   * shadow them. Returns "" or a fragment that starts with " AND ".
+   */
+  protected getReadFilter(): string {
+    return this.getRetentionReadFilter();
+  }
+
   public toCountStatement(countBy: CountBy<TBaseModel>): Statement {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -1574,7 +2211,7 @@ export default class AnalyticsDatabaseService<
             WHERE TRUE `,
       )
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (countBy.limit) {
       statement.append(SQL`
@@ -1649,7 +2286,7 @@ export default class AnalyticsDatabaseService<
             FROM ${databaseName}.${this.model.tableName}
             WHERE TRUE `
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     statement.append(SQL` LIMIT 1`);
 
@@ -1740,7 +2377,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     /*
      * The time bucket is a grouping key only when we ARE bucketing by
@@ -2107,7 +2744,7 @@ export default class AnalyticsDatabaseService<
       SQL` FROM (SELECT ${leadingSortKey} FROM ${options.databaseName}.${this.model.tableName} WHERE TRUE `,
     );
     withClause.append(narrowWhereStatement);
-    withClause.append(this.getRetentionReadFilter());
+    withClause.append(this.getReadFilter());
     withClause.append(SQL` ORDER BY ${leadingSortKey} `);
     withClause.append(isDescending ? SQL`DESC` : SQL`ASC`);
     withClause.append(
@@ -2209,7 +2846,7 @@ export default class AnalyticsDatabaseService<
     statement
       .append(SQL` WHERE TRUE `)
       .append(whereStatement)
-      .append(this.getRetentionReadFilter());
+      .append(this.getReadFilter());
 
     if (pageBound) {
       statement.append(pageBound.whereCondition);
@@ -2341,6 +2978,12 @@ export default class AnalyticsDatabaseService<
       DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite(
         deleteBy.props,
       );
+
+      // So is a record of a product switched off on the server (#7479).
+      await ProductWriteRefusal.refuseWhileProductIsOff({
+        tableName: this.model.tableName,
+        props: deleteBy.props,
+      });
 
       const onDelete: OnDelete<TBaseModel> = deleteBy.props.ignoreHooks
         ? { deleteBy, carryForward: [] }
@@ -2558,6 +3201,12 @@ export default class AnalyticsDatabaseService<
         updateBy.props,
       );
 
+      // So is a record of a product switched off on the server (#7479).
+      await ProductWriteRefusal.refuseWhileProductIsOff({
+        tableName: this.model.tableName,
+        props: updateBy.props,
+      });
+
       const onUpdate: OnUpdate<TBaseModel> = updateBy.props.ignoreHooks
         ? { updateBy, carryForward: [] }
         : await this.onBeforeUpdate(updateBy);
@@ -2655,28 +3304,91 @@ export default class AnalyticsDatabaseService<
     this.migrationDatabaseClient = this.migrationDatabase.getDataSource();
   }
 
+  /*
+   * Runs a statement whose answer nobody reads - an INSERT ... VALUES, an
+   * ALTER ... UPDATE or DELETE, a CREATE, a DROP - and gives its connection
+   * back to the pool before it returns.
+   *
+   * It used to hand back the response stream (client.exec), which no caller
+   * read. The HTTP connection stays checked out until its response is read
+   * to the end, so each one stayed out until ClickHouse closed the idle
+   * keep-alive (30 s on the image's own config) or the client's 58 s idle
+   * timer did. A pool has CLICKHOUSE_MAX_OPEN_CONNECTIONS (100) of them: two
+   * or three such statements a second - every create, update and delete of
+   * an analytics row, such as an incident's or an alert's metrics - held
+   * them all, and every read from the pool queued behind them (#6086). On
+   * the perf kit's stack, seeding incidents and alerts left 3,317 requests
+   * queued for half an hour, among them the telemetry monitor checks, which
+   * share the telemetry queue's 100 workers with OTLP ingest and so stopped
+   * it too. client.command() reads the answer to its end (and nothing else
+   * differs: the same request, settings and query id), so the connection is
+   * free when this returns.
+   */
   @CaptureSpan()
   public async execute(
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
-  ): Promise<ExecResult<Stream>> {
-    const client: ClickhouseClient = options?.useMigrationConnection
-      ? this.getMigrationClient()
-      : this.getDatabaseClient();
+  ): Promise<CommandResult> {
+    return await this.getClientFor(options).command(
+      this.toExecParams(statement, options),
+    );
+  }
 
+  /*
+   * Runs a statement and reads its answer, as text, to the end - which is
+   * what gives the connection back. For the few statements whose answer is
+   * read (whether a column exists, and its type).
+   */
+  @CaptureSpan()
+  public async executeAndReadText(
+    statement: Statement | string,
+    options?: ClickhouseExecuteOptions,
+  ): Promise<string> {
+    const result: ExecResult<Stream> = (await this.getClientFor(options).exec(
+      this.toExecParams(statement, options),
+    )) as ExecResult<Stream>;
+
+    return await StreamUtil.convertStreamToText(result.stream);
+  }
+
+  private getClientFor(options?: ClickhouseExecuteOptions): ClickhouseClient {
+    if (options?.useMigrationConnection) {
+      return this.getMigrationClient();
+    }
+
+    /*
+     * execute() / executeAndReadText() run write statements (INSERT, ALTER
+     * DELETE/UPDATE, DDL). When ClickhouseAppInstance points at a dedicated
+     * read replica (CLICKHOUSE_READ_HOST), route writes to the primary ingest
+     * pool instead of the read replica.
+     */
+    if (
+      typeof this.database?.isReadReplicaDatabase === "function" &&
+      this.database.isReadReplicaDatabase()
+    ) {
+      return this.getIngestClient();
+    }
+
+    return this.getDatabaseClient();
+  }
+
+  private toExecParams(
+    statement: Statement | string,
+    options?: ClickhouseExecuteOptions,
+  ): ExecParams {
     const query: string =
       statement instanceof Statement ? statement.query : statement;
     const queryParams: Record<string, unknown> | undefined =
       statement instanceof Statement ? statement.query_params : undefined;
 
-    return (await client.exec({
+    return {
       query: query,
       query_params: queryParams || (undefined as any), // undefined is not specified in the type for query_params, but its ok to pass undefined.
       ...(options?.clickhouseSettings
         ? { clickhouse_settings: options.clickhouseSettings }
         : {}),
       ...(options?.queryId ? { query_id: options.queryId } : {}),
-    })) as ExecResult<Stream>;
+    };
   }
 
   /*
@@ -2692,6 +3404,97 @@ export default class AnalyticsDatabaseService<
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
   ): Promise<ResultSet<"JSON">> {
+    const read: ClickhouseReadRequest = this.toReadRequest(statement, options);
+
+    let resultSet: ResultSet<"JSON">;
+
+    try {
+      resultSet = await read.client.query({
+        query: read.query,
+        format: "JSON",
+        query_params: read.queryParams || (undefined as any), // undefined is not specified in the type for query_params, but its ok to pass undefined.
+        ...(read.clickhouseSettings
+          ? { clickhouse_settings: read.clickhouseSettings }
+          : {}),
+        ...(options?.queryId ? { query_id: options.queryId } : {}),
+      });
+    } catch (error) {
+      throw ClickhouseReadResult.toReadError(error, {
+        timeLimitInSeconds: read.timeLimitInSeconds,
+      });
+    }
+
+    return ClickhouseReadResult.guard(resultSet, {
+      timeLimitInSeconds: read.timeLimitInSeconds,
+    });
+  }
+
+  /*
+   * Runs a read and hands each row of its answer to onRow as it arrives,
+   * keyed by column as a FORMAT JSON row is (issue #10316): the answer is
+   * never held as text or as one document, and the event loop is handed
+   * back between rows once the budget is spent (ClickhouseReadResult
+   * .readRows). Sent as executeQuery sends a read - the same settings,
+   * time limit and query id - and failed the same way: a stop at the time
+   * limit is a QueryTimeoutException, an answer that ended early is never
+   * passed off as whole. Resolves once every row has been handed on.
+   */
+  @CaptureSpan()
+  public async readRowsAsTheyArrive(data: {
+    statement: Statement | string;
+    onRow: (row: JSONObject) => void;
+    budget?: EventLoopBudget | undefined;
+    options?: ClickhouseExecuteOptions | undefined;
+  }): Promise<ClickhouseRowsRead> {
+    const read: ClickhouseReadRequest = this.toReadRequest(
+      data.statement,
+      data.options,
+    );
+
+    let result: ExecResult<Stream>;
+
+    try {
+      result = (await read.client.exec({
+        query: ClickhouseReadResult.withRowsFormat(read.query),
+        query_params: read.queryParams || (undefined as any), // undefined is not specified in the type for query_params, but its ok to pass undefined.
+        ...(read.clickhouseSettings
+          ? { clickhouse_settings: read.clickhouseSettings }
+          : {}),
+        ...(data.options?.queryId ? { query_id: data.options.queryId } : {}),
+      })) as ExecResult<Stream>;
+    } catch (error) {
+      throw ClickhouseReadResult.toReadError(error, {
+        timeLimitInSeconds: read.timeLimitInSeconds,
+      });
+    }
+
+    const exceptionTag: unknown =
+      result.response_headers?.["x-clickhouse-exception-tag"];
+
+    return await ClickhouseReadResult.readRows(
+      result.stream as unknown as AsyncIterable<unknown>,
+      data.onRow,
+      {
+        timeLimitInSeconds: read.timeLimitInSeconds,
+        exceptionTag: Array.isArray(exceptionTag)
+          ? String(exceptionTag[0] || "") || undefined
+          : typeof exceptionTag === "string"
+            ? exceptionTag || undefined
+            : undefined,
+        budget: data.budget,
+      },
+    );
+  }
+
+  /*
+   * How a read is sent, the same for every format: its client, its text and
+   * parameters, its time limit and the settings that go with it
+   * (getReadSettings).
+   */
+  private toReadRequest(
+    statement: Statement | string,
+    options?: ClickhouseExecuteOptions,
+  ): ClickhouseReadRequest {
     const client: ClickhouseClient = options?.useMigrationConnection
       ? this.getMigrationClient()
       : this.getDatabaseClient();
@@ -2707,34 +3510,17 @@ export default class AnalyticsDatabaseService<
         options?.clickhouseSettings,
       );
 
-    const clickhouseSettings: ClickHouseSettings | undefined =
-      AnalyticsDatabaseService.getReadSettings({
+    return {
+      client: client,
+      query: query,
+      queryParams: queryParams,
+      timeLimitInSeconds: timeLimitInSeconds,
+      clickhouseSettings: AnalyticsDatabaseService.getReadSettings({
         clickhouseSettings: options?.clickhouseSettings,
         hasTimeLimit: timeLimitInSeconds !== undefined,
         useMigrationConnection: Boolean(options?.useMigrationConnection),
-      });
-
-    let resultSet: ResultSet<"JSON">;
-
-    try {
-      resultSet = await client.query({
-        query: query,
-        format: "JSON",
-        query_params: queryParams || (undefined as any), // undefined is not specified in the type for query_params, but its ok to pass undefined.
-        ...(clickhouseSettings
-          ? { clickhouse_settings: clickhouseSettings }
-          : {}),
-        ...(options?.queryId ? { query_id: options.queryId } : {}),
-      });
-    } catch (error) {
-      throw ClickhouseReadResult.toReadError(error, {
-        timeLimitInSeconds: timeLimitInSeconds,
-      });
-    }
-
-    return ClickhouseReadResult.guard(resultSet, {
-      timeLimitInSeconds: timeLimitInSeconds,
-    });
+      }),
+    };
   }
 
   /*
@@ -2754,12 +3540,20 @@ export default class AnalyticsDatabaseService<
     hasTimeLimit: boolean;
     useMigrationConnection: boolean;
   }): ClickHouseSettings | undefined {
-    if (data.useMigrationConnection || !data.hasTimeLimit) {
+    if (data.useMigrationConnection) {
+      return data.clickhouseSettings;
+    }
+
+    const globalGuardrails: Record<string, string> | undefined =
+      getGlobalReadGuardrailSettings();
+
+    if (!data.hasTimeLimit && !globalGuardrails) {
       return data.clickhouseSettings;
     }
 
     return {
-      http_wait_end_of_query: 1,
+      ...(globalGuardrails || {}),
+      ...(data.hasTimeLimit ? { http_wait_end_of_query: 1 } : {}),
       ...(data.clickhouseSettings || {}),
     };
   }
@@ -2915,6 +3709,12 @@ export default class AnalyticsDatabaseService<
     // Refused before any hook runs; see assertCredentialCanWrite.
     DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite(createBy.props);
 
+    // So is a record of a product switched off on the server (#7479).
+    await ProductWriteRefusal.refuseWhileProductIsOff({
+      tableName: this.model.tableName,
+      props: createBy.props,
+    });
+
     /*
      * The project's plan, read once when the props act in it without one and
      * a plan decides the create of any row of the batch (CallerPlan).
@@ -3030,8 +3830,15 @@ export default class AnalyticsDatabaseService<
     );
 
     try {
+      /*
+       * Acknowledged once ClickHouse has stored the rows, so a create that
+       * resolves is stored and one ClickHouse refuses fails here (#11819).
+       */
       const insertStatement: string = this.statementGenerator.toCreateStatement(
-        { item: items },
+        {
+          item: items,
+          waitsForAsyncInsert: shouldWaitForAsyncInsert(),
+        },
       );
 
       await this.execute(insertStatement);
@@ -3291,7 +4098,8 @@ export default class AnalyticsDatabaseService<
    *
    * A service that narrows its reads further on its own (onBeforeFind, or a
    * findBy of its own) is not modelled here, so nobody hears about its rows
-   * rather than everybody.
+   * rather than everybody - unless its find hook is one that narrows no
+   * one's read (getFindHookThatNarrowsNoRead).
    */
   public getRealtimeReadAccess(): RealtimeReadAccess {
     if (this.realtimeReadAccess) {
@@ -3394,8 +4202,31 @@ export default class AnalyticsDatabaseService<
   }
 
   /*
+   * This service's find hook (onBeforeFind), when it narrows no one's read
+   * of a row: it keeps rows out of what a read lists, but leaves a read of
+   * rows by their _id as it was, so whoever may read a row - the read check
+   * and the read scope, which every read is held to after the hook - still
+   * reads it by asking. ExceptionInstanceService's keeps a crash's second
+   * report out of every list and count, and finds it by its _id or by the
+   * report it repeats (#9923). Such a hook changes what a list shows, not
+   * who may read a row, so the table's live updates are still decided by
+   * the read check and the read scope (getRealtimeReadAccess).
+   *
+   * Named as the hook itself, so a service that overrides it again narrows
+   * its reads on its own once more. Null for a service that keeps the base
+   * hook or narrows its reads in it. RealtimeEmitGuard holds every service
+   * whose model sends live updates to what its hook does.
+   */
+  public getFindHookThatNarrowsNoRead():
+    | ((findBy: FindBy<TBaseModel>) => Promise<OnFind<TBaseModel>>)
+    | null {
+    return null;
+  }
+
+  /*
    * Whether this service's reads are narrowed by the permission check
-   * alone: it adds nothing in onBeforeFind and replaces no read.
+   * alone: it adds nothing in onBeforeFind but a hook that narrows no one's
+   * read (getFindHookThatNarrowsNoRead), and replaces no read.
    */
   private readsThroughThePermissionCheck(): boolean {
     const service: Record<string, unknown> = this as unknown as Record<
@@ -3404,6 +4235,8 @@ export default class AnalyticsDatabaseService<
     >;
     const base: Record<string, unknown> =
       AnalyticsDatabaseService.prototype as unknown as Record<string, unknown>;
+    const findHookNarrowingNoRead: unknown =
+      this.getFindHookThatNarrowsNoRead();
 
     return [
       "findBy",
@@ -3412,7 +4245,12 @@ export default class AnalyticsDatabaseService<
       "onBeforeFind",
       "onFindSuccess",
     ].every((method: string): boolean => {
-      return service[method] === base[method];
+      return (
+        service[method] === base[method] ||
+        (method === "onBeforeFind" &&
+          findHookNarrowingNoRead !== null &&
+          service[method] === findHookNarrowingNoRead)
+      );
     });
   }
 }

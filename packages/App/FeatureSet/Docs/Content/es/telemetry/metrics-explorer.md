@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Un widget de panel"]
 ```
 
-El explorador tiene cinco pestañas:
+El explorador tiene seis pestañas:
 
 | Pestaña | Para qué sirve |
 | --- | --- |
 | **Visor** | La lista de métricas, cada una con un pequeño gráfico y su último valor. Se abre con la última hora. |
 | **Análisis** | Qué servicios informan métricas, y cuántas. |
 | **IA** | Los problemas que OneUptime encuentra en sus métricas (demasiados valores, buckets de histograma que no encajan, métricas que faltan), y lo que la IA de OneUptime hizo al respecto. Consulte [Mejorar las métricas y añadir las que faltan con IA](#mejorar-las-métricas-y-añadir-las-que-faltan-con-ia). |
+| **PromQL** | Consulte sus métricas con PromQL, el lenguaje de consulta de Prometheus, y conecte Grafana a ellas. Consulte [Consultar métricas con PromQL](/docs/telemetry/promql). |
 | **Guía de configuración** | Cómo enviar métricas con OpenTelemetry, usando una de sus claves de ingesta. |
 | **Ajustes** | **Reglas de canalización** y **Reglas de grabación**: lo que les pasa a las métricas al llegar. |
 
 ## Antes de empezar
 
-- **Métricas que llegan.** Envíelas con [OpenTelemetry](/docs/telemetry/open-telemetry), o desde un agente como el [colector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector) o el [agente de Kubernetes](/docs/telemetry/kubernetes-agent).
-- **Un rol que pueda leer telemetría.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member o Telemetry Viewer, o un rol personalizado con el permiso Read Telemetry Service Metrics. Consulte [Telemetría](/docs/permissions/index#telemetría) para saber qué métricas lee.
+- **Métricas que llegan.** Envíelas con [OpenTelemetry](/docs/telemetry/open-telemetry), o desde un agente como el [colector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector) o el [agente de Kubernetes](/docs/telemetry/kubernetes-agent). Hasta que llegan los primeros datos, esta página ofrece **Configuración guiada**, que te lleva desde tus primeros registros, métricas y trazas hasta las alertas sobre ellos, junto a **Enviar tus primeras métricas**, la guía de configuración sola.
+- **Un rol que pueda leer telemetría.** Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor, Administrador de telemetría, Miembro de telemetría o Visor de telemetría, o un rol personalizado con el permiso Read Metrics. Consulte [Telemetría](/docs/permissions/index#telemetría) para saber qué métricas lee.
 
 ## Encontrar una métrica
 
@@ -71,6 +72,8 @@ Abra **Ajustes de visualización** para elegir el **Tipo de gráfico** (líneas,
 
 Cada consulta dibuja su propio gráfico. Para dibujar una consulta en el mismo gráfico que la anterior, active **Superponer con la consulta anterior** en sus **Ajustes de visualización**.
 
+Un gráfico superpuesto lee su eje de valores izquierdo en la unidad de su primera consulta, y convierte a ella una consulta en otra unidad del mismo tipo, como megabytes en un gráfico en gigabytes. Una consulta en una unidad de otro tipo, como bytes en un gráfico en porcentaje, se dibuja sobre un segundo eje de valores a la derecha del gráfico, en su propia unidad, y la leyenda bajo el gráfico indica sobre qué eje se dibuja cada serie. Solo un tercer tipo de unidad no encaja en ningún eje: se dibuja con una escala propia, sin eje, y el gráfico y el interruptor lo indican. Lee sus valores en la leyenda y en la información emergente.
+
 ## Combinar consultas con una fórmula
 
 :::steps
@@ -84,6 +87,10 @@ Haga clic en **Añadir fórmula** y escriba la **Fórmula** con las variables de
 :::
 
 Una variable se puede escribir con o sin su `$`, en mayúsculas o minúsculas. Una fórmula que nombra una consulta que no ha definido lo indica en lugar de dibujar.
+
+Una consulta que cuenta lo que ocurrió, la suma o el recuento de un contador o un histograma, no tiene ningún punto de datos en un paso en el que no ocurrió nada, así que una fórmula la lee como 0 ahí: `$b / $a * 100` dibuja 0 en un paso sin fallos. Un indicador, un promedio o un percentil sin punto de datos es desconocido, y la fórmula omite ese paso. También omite un paso en el que ninguna de sus consultas tiene un punto de datos, y uno que terminó hace menos de un minuto, cuyos últimos puntos de datos aún pueden estar llegando.
+
+Una serie que un collector marcó como obsoleta, porque su recopilación falló o la serie ha desaparecido, no tiene ningún punto de datos desde ese momento hasta su siguiente valor. Un gráfico muestra un hueco ahí, nunca un 0, y un promedio, un mínimo o un recuento del paso solo lee los valores reales.
 
 ## Explorar alrededor de un gráfico
 
@@ -108,7 +115,7 @@ Arrastre sobre un gráfico para acercarse a un momento y haga doble clic para al
 
 ## Análisis de métricas
 
-La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios de informes** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan.
+La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Métricas activas**, **Servicios que envían datos** y la media por servicio. Agrupa las métricas en categorías y enumera los servicios que las informan.
 
 ## Mejorar las métricas y añadir las que faltan con IA
 
@@ -145,8 +152,8 @@ En **Más campos** una regla elige los repositorios de código, los servidores M
 
 ### Ver lo que hizo
 
-- **Métricas → IA → Análisis** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas y **Abrir en Métricas**, que abre su métrica para su servicio, de la hora en que se encontró. Un servicio sin métricas, o sin métricas de sus solicitudes, ofrece en su lugar **Abrir en Trazas**: los spans que sus métricas medirían.
-- **Métricas → IA → Registros** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una y lo que encontró cada investigación.
+- **Métricas → IA → Hallazgos** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas y **Abrir en Métricas**, que abre su métrica para su servicio, de la hora en que se encontró. Un servicio sin métricas, o sin métricas de sus solicitudes, ofrece en su lugar **Abrir en Trazas**: los spans que sus métricas medirían.
+- **Métricas → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una y lo que encontró cada investigación. Una pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra la pull request que abrió.
 - En Código, la tarea indica que OneUptime la inició, con un enlace a su hallazgo, y la pull request explica por qué se abrió.
 
 ### Registrar métricas de solicitudes sin cambiar el código
@@ -186,8 +193,10 @@ Reinicie el collector. Cada servicio cuyas trazas pasan por él envía entonces 
 | Renombrar atributo | Cambia la clave de un atributo en los puntos de datos que coinciden. |
 | Añadir atributo | Añade un atributo a los puntos de datos que coinciden. |
 | Eliminar atributo | Quita un atributo, como uno con demasiados valores para ser útil. |
-| Redactar atributo | Sustituye el valor de un atributo por un marcador. |
+| Ocultar atributo | Sustituye el valor de un atributo por un marcador. |
 | Muestra | Conserva un porcentaje de los puntos de datos que coinciden. |
+
+Una regla actúa sobre cada punto de datos, o solo sobre los que coinciden con sus filtros. Un filtro compara el nombre de la métrica o un atributo con un valor o una expresión regular, o pregunta con **Coincide con el tipo de patrón** si contiene una dirección de correo electrónico, un número de tarjeta de crédito, un número de la Seguridad Social, un número de teléfono, una dirección IP, un código postal o una coordenada, encontrados como los encuentra una regla de depuración de registros o de trazas de ese **Tipo de patrón**, bajo la clave del atributo: un número de teléfono nacional solo bajo `user.phone` es uno de ellos, y también un código ZIP de EE. UU. solo bajo `address.zip`. Un atributo que contiene una lista o un mapa se lee como el texto JSON con el que se guarda, tanto con **Coincide con el tipo de patrón** como con una expresión regular, así que un número de teléfono enviado como número en `[{"system": "phone", "value": 2012345678}]` es uno de ellos. La regla **Ocultar atributo** que [Seguridad de datos](/docs/data-security/telemetry) crea para una dirección IP, una dirección de correo electrónico, un número de tarjeta, un número de teléfono, un número de la Seguridad Social, un código postal o una ubicación precisa en un atributo lo usa. Una regla de tipo Descartar, Eliminar atributo u Ocultar atributo, que oculta datos, también aplica su expresión regular a un valor leído como lo lee Seguridad de datos: con sus escapes de porcentaje decodificados, como un formulario escribe la cadena de consulta de una URL, con un signo más por cada espacio, con los dígitos de cada escritura leídos como dígitos ASCII, con los signos y separadores de ancho completo de un número y los otros tipos de guion entre sus dígitos leídos como caracteres ASCII, y con las letras de ancho completo leídas como caracteres ASCII. Las demás reglas comparan el valor tal como está escrito.
 
 **Métricas → Ajustes → Reglas de grabación** calcula cada minuto métricas nuevas a partir de otras métricas. Consulte [Reglas de grabación de registros](/docs/telemetry/log-recording-rules) para ver cómo funcionan las reglas de grabación.
 

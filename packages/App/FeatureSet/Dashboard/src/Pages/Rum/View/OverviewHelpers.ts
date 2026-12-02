@@ -2,6 +2,7 @@ import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
+import { getTimeRangeButtonLabel } from "Common/UI/Components/Date/TimeRangeLabel";
 import {
   RecordingHealthDiagnosis,
   RecordingHealthState,
@@ -9,12 +10,15 @@ import {
 import { SessionReplayHealthError } from "../../../Components/SessionReplay/SessionReplayHealthError";
 import {
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
 } from "../../../Components/TelemetryResource/telemetryFormat";
 import {
+  composedValue,
+  getGlobalTranslator,
   translatePlural,
   translateTemplate,
   translationKey,
+  Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -28,19 +32,27 @@ import {
  */
 
 /*
- * The range a tile counted, in the tile's own words - "past 1 hour", not
- * "selected range" - so a viewer who clicks through to a list showing a
- * different default window is never told two counts for one thing without
- * being shown why (correlation-11).
+ * The range a tile counted, named as the range picker above the tiles names
+ * it - "Past 1 Hour", not "selected range" - so a viewer who clicks through
+ * to a list showing a different default window is never told two counts for
+ * one thing without being shown why (correlation-11).
+ *
+ * In the reader's language (issue #10552). A quick range is the picker's own
+ * label, an English key every Dashboard language words, which the tile draws
+ * in the reader's language (ResourceOverviewTile.sublabel). A custom range,
+ * a zoom among them, is the window's two ends, which the shared helper
+ * writes in the reader's language, on their clock and in their time zone,
+ * naming a day once when the window is within it
+ * (OneUptimeDate.getLocalDateTimeRangeEnds): "Nov 5, 2025, 5:14 AM – 6:14
+ * AM", what the picker's button says. The range used to be lowercased out of
+ * the TimeRange value ("past 1 hour", "custom range"), which no locale words
+ * and which read English on every page; lowercasing a translated label would
+ * be wrong too, as German keeps a noun's capital.
  */
 export function describeTimeRangeForTile(
   timeRange: RangeStartAndEndDateTime,
 ): string {
-  if (timeRange.range === TimeRange.CUSTOM) {
-    return "custom range";
-  }
-
-  return String(timeRange.range).toLowerCase();
+  return getTimeRangeButtonLabel(timeRange);
 }
 
 /*
@@ -112,7 +124,7 @@ export const RECORDING_HEALTH_ROW_FAILED: string = translationKey(
  * The "Recording Health" detail row's value, in English (the page draws it
  * in the reader's language), or undefined to leave the row out entirely.
  *
- * A viewer without the Read Session Replay permission (or on a plan that
+ * A viewer without the List Session Replays permission (or on a plan that
  * does not include replay) is shown nothing rather than a permission error
  * in a list of SDK facts - they cannot act on it here, and the settings
  * page is where that conversation belongs. Every other failure IS named,
@@ -149,7 +161,8 @@ export function describeRecordingHealthRow(health: {
 export const PAGE_LOAD_SPAN_NAME: string = "documentLoad";
 
 export interface TileText {
-  value: string;
+  // None, and the tile draws the figure's quiet dash (#8262).
+  value?: string | undefined;
   sublabel: string;
 }
 
@@ -173,16 +186,16 @@ export function describePageLoadsTile(input: {
   eventsTotal: number | null;
 }): TileText {
   if (input.failed) {
-    return { value: "—", sublabel: "could not load" };
+    return { value: undefined, sublabel: "could not load" };
   }
 
   if (!input.stats) {
-    return { value: "—", sublabel: "full page loads" };
+    return { value: undefined, sublabel: "full page loads" };
   }
 
   if (input.stats.count <= 0) {
     return {
-      value: "0",
+      value: formatCompact(0, getGlobalTranslator()),
       sublabel:
         input.eventsTotal !== null && input.eventsTotal > 0
           ? translateTemplate("no {{spanName}} spans", {
@@ -193,13 +206,18 @@ export function describePageLoadsTile(input: {
   }
 
   return {
-    value: formatCompact(input.stats.count),
+    value: formatCompact(input.stats.count, getGlobalTranslator()),
     sublabel:
       input.stats.errorCount > 0
         ? translatePlural(
             { one: "{{count}} failed", other: "{{count}} failed" },
             input.stats.errorCount,
-            { count: formatCompact(input.stats.errorCount) },
+            {
+              count: formatCompact(
+                input.stats.errorCount,
+                getGlobalTranslator(),
+              ),
+            },
           )
         : "full page loads",
   };
@@ -215,17 +233,22 @@ export function describePageLoadTimeTile(input: {
   failed: boolean;
 }): TileText {
   if (input.failed) {
-    return { value: "—", sublabel: "could not load" };
+    return { value: undefined, sublabel: "could not load" };
   }
 
   if (!input.stats || input.stats.count <= 0) {
-    return { value: "—", sublabel: "no page loads" };
+    return { value: undefined, sublabel: "no page loads" };
   }
 
   return {
-    value: formatDurationMs(input.stats.p95DurationMs),
+    value: formatDurationMsInLanguage(
+      input.stats.p95DurationMs,
+      getGlobalTranslator(),
+    ),
     sublabel: translateTemplate("median {{duration}}", {
-      duration: formatDurationMs(input.stats.p50DurationMs),
+      duration: composedValue((sentence: Translator): string => {
+        return formatDurationMsInLanguage(input.stats!.p50DurationMs, sentence);
+      }),
     }),
   };
 }
@@ -268,20 +291,30 @@ export function sumTimeSeries(
  * "Exceptions". Only the total: the histogram's handled / unhandled split
  * comes from exception.escaped, which a browser's recordException never
  * sets, so every browser exception would read as "handled".
+ *
+ * An app that has never reported one (isNotSetUp, from RumSignalDiagnosis)
+ * shows a dash and "not set up", not a confident 0: the OpenTelemetry
+ * browser SDK reports no errors on its own, so zero there says nothing
+ * about how many happened (issue #5770).
  */
 export function describeExceptionsTile(input: {
   exceptions: { total: number; failed: boolean } | null;
+  isNotSetUp?: boolean | undefined;
 }): TileText {
   if (!input.exceptions) {
-    return { value: "—", sublabel: "reported by your app" };
+    return { value: undefined, sublabel: "reported by your app" };
   }
 
   if (input.exceptions.failed) {
-    return { value: "—", sublabel: "could not load" };
+    return { value: undefined, sublabel: "could not load" };
+  }
+
+  if (input.isNotSetUp && input.exceptions.total === 0) {
+    return { value: undefined, sublabel: "not set up" };
   }
 
   return {
-    value: formatCompact(input.exceptions.total),
+    value: formatCompact(input.exceptions.total, getGlobalTranslator()),
     sublabel: "reported by your app",
   };
 }

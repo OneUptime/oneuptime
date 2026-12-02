@@ -1,3 +1,4 @@
+import Domain from "./Domain";
 import Project from "./Project";
 import Team from "./Team";
 import User from "./User";
@@ -48,7 +49,7 @@ import {
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
     Permission.ProjectUser,
-    Permission.UnAuthorizedSsoUser,
+    Permission.ProjectApiKey,
     Permission.ProjectMember,
     Permission.Viewer,
     Permission.SettingsAdmin,
@@ -90,7 +91,7 @@ export default class ProjectOIDC extends BaseModel {
       Permission.ProjectAdmin,
       Permission.ProjectUser,
       Permission.Public,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.SettingsAdmin,
@@ -133,7 +134,7 @@ export default class ProjectOIDC extends BaseModel {
       Permission.ProjectAdmin,
       Permission.ProjectUser,
       Permission.Public,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.SettingsAdmin,
@@ -170,7 +171,7 @@ export default class ProjectOIDC extends BaseModel {
       Permission.ProjectAdmin,
       Permission.ProjectUser,
       Permission.Public,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.SettingsAdmin,
@@ -211,7 +212,7 @@ export default class ProjectOIDC extends BaseModel {
       Permission.ProjectAdmin,
       Permission.ProjectUser,
       Permission.Public,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.SettingsAdmin,
@@ -505,6 +506,64 @@ export default class ProjectOIDC extends BaseModel {
   })
   public teams?: Array<Team> = undefined; // teams that teammember should be added to when they sign into OIDC for the first time.
 
+  /*
+   * The project's verified domains this provider serves: "Sign in with SSO"
+   * offers it to an address on one of them, whoever types it, and never
+   * reads an account to decide (Server/Utils/ProjectSsoDiscovery, #9824).
+   * A provider with none is offered to nobody by email. Each must be a
+   * domain of the provider's own project (ProjectOidcService's reference
+   * check).
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectOIDC,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectOIDC,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectOIDC,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: Domain,
+    title: "Domains",
+    description:
+      "Domains of the project this provider serves. Once a domain is verified, Sign in with SSO offers the provider to anyone whose email address is on it.",
+    example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
+  })
+  @ManyToMany(
+    () => {
+      return Domain;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "ProjectOidcDomain",
+    inverseJoinColumn: {
+      name: "domainId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "projectOidcId",
+      referencedColumnName: "_id",
+    },
+  })
+  public domains?: Array<Domain> = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -579,72 +638,6 @@ export default class ProjectOIDC extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectOIDC,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectOIDC,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -654,7 +647,7 @@ export default class ProjectOIDC extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.ProjectUser,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.SettingsAdmin,
@@ -709,6 +702,51 @@ export default class ProjectOIDC extends BaseModel {
     default: false,
   })
   public isTested?: boolean = undefined;
+
+  /*
+   * Whether signing out of OneUptime signs the person out of this provider
+   * too (Types/SSO/IdentityProviderSignOut, #9535): for shared computers.
+   * Off by default, since on a single-user laptop it also signs the person
+   * out of every other app that uses the provider. Turning it on asks the
+   * provider's discovery document for its end_session_endpoint first
+   * (Utils/SSO/IdentityProviderSignOutCheck), and is refused without one.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectOIDC,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectOIDC,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectOIDC,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Sign Out of the Identity Provider Too",
+    description:
+      "When enabled, signing out of OneUptime also signs the person out of this identity provider (OpenID Connect RP-initiated sign-out), so the next person on a shared computer signs in as themselves. It also signs them out of every other app that uses the provider. The provider must publish an end_session_endpoint and allow OneUptime's sign-in page as a sign-out redirect URI (post_logout_redirect_uri).",
+    defaultValue: false,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: false,
+  })
+  public signOutOfIdentityProvider?: boolean = undefined;
 
   /*
    * When this provider was last turned off. Turning a provider off ends the

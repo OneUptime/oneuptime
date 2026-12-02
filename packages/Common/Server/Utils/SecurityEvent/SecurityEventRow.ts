@@ -3,8 +3,15 @@ import Dictionary from "../../../Types/Dictionary";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import NormalizedSecurityEvent from "../../../Types/SecurityEvent/NormalizedSecurityEvent";
+import { SECURITY_EVENT_MAX_FUTURE_SKEW_IN_MINUTES } from "../../../Types/SecurityEvent/SecurityEventArrival";
+import { SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE } from "../../../Types/SecurityCase/SecurityConnection";
 import { TelemetryServiceMetadata } from "../../Services/OpenTelemetryIngestService";
 import TelemetryUtil, { AttributeType } from "../Telemetry/Telemetry";
+import { copyOwnValues } from "../../../Utils/LookupTable";
+import {
+  foldResourceIdObservables,
+  getResourceIdMatchKey,
+} from "../../../Utils/SecurityCase/SecurityConnectionMatch";
 
 /*
  * Events whose source timestamp is outside this window are stamped with
@@ -13,7 +20,9 @@ import TelemetryUtil, { AttributeType } from "../Telemetry/Telemetry";
  * must not be allowed to create arbitrary partitions.
  */
 export const MAX_SECURITY_EVENT_AGE_IN_DAYS: number = 366;
-export const MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES: number = 60;
+// Shared with what reads by arrival, which allows for the same skew (SecurityEventArrival).
+export const MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES: number =
+  SECURITY_EVENT_MAX_FUTURE_SKEW_IN_MINUTES;
 
 /*
  * A W3C trace id is 32 characters and a span id 16; other sources use
@@ -21,6 +30,30 @@ export const MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES: number = 60;
  * kept.
  */
 export const MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH: number = 128;
+
+/*
+ * The cloud resource an event's log line or span was of
+ * (SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE), as every row keeps it: an Azure
+ * resource ID by its key, in lower case, whatever case the line was stamped
+ * in (#10034) - the one spelling the resource's own page and Connected
+ * Signals look it up by. An ARN or a Google Cloud name is kept as written.
+ * Changes the row's own copy of the attributes.
+ */
+export function foldCloudResourceAttribute(
+  attributes: Dictionary<AttributeType | Array<AttributeType>>,
+): void {
+  const value: unknown = Object.prototype.hasOwnProperty.call(
+    attributes,
+    SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+  )
+    ? attributes[SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE]
+    : undefined;
+
+  if (typeof value === "string") {
+    attributes[SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE] =
+      getResourceIdMatchKey(value);
+  }
+}
 
 // A trace, span or session id as the row keeps it: trimmed, '' when absent.
 export function readSecurityEventTelemetryId(value: unknown): string {
@@ -49,13 +82,17 @@ export function buildSecurityEventDbRow(data: {
   const ingestionDate: Date = OneUptimeDate.getCurrentDate();
 
   let eventTime: Date = normalized.time;
-  let attributes: Dictionary<AttributeType | Array<AttributeType>> = {
-    ...(normalized.attributes as Dictionary<
-      AttributeType | Array<AttributeType>
-    >),
-  };
+  /*
+   * A copy with every key the source wrote as its own (copyOwnValues): the
+   * spread this was, compiled to Object.assign, dropped an attribute named
+   * "__proto__".
+   */
+  const attributes: Dictionary<AttributeType | Array<AttributeType>> =
+    copyOwnValues<AttributeType | Array<AttributeType>>(
+      normalized.attributes as Dictionary<AttributeType | Array<AttributeType>>,
+    );
 
-  const ageInDays: number = OneUptimeDate.getNumberOfDaysBetweenDates(
+  const ageInDays: number = OneUptimeDate.getWholeDaysOfTimeBetween(
     eventTime,
     ingestionDate,
   );
@@ -67,14 +104,14 @@ export function buildSecurityEventDbRow(data: {
     ageInDays > MAX_SECURITY_EVENT_AGE_IN_DAYS ||
     futureSkewInMinutes > MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES
   ) {
-    attributes = {
-      ...attributes,
-      "oneuptime.original_time": String(normalized.time),
-    };
+    // The copy is this row's own, so the key is added to it.
+    attributes["oneuptime.original_time"] = String(normalized.time);
     eventTime = ingestionDate;
   }
 
-  const retentionDate: Date = OneUptimeDate.addRemoveDays(
+  foldCloudResourceAttribute(attributes);
+
+  const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
     ingestionDate,
     retentionDays,
   );
@@ -117,7 +154,7 @@ export function buildSecurityEventDbRow(data: {
     targetIp: normalized.targetIp,
     targetPort: normalized.targetPort,
     targetResource: normalized.targetResource,
-    observables: normalized.observables,
+    observables: foldResourceIdObservables(normalized.observables),
     traceId: readSecurityEventTelemetryId(normalized.traceId),
     spanId: readSecurityEventTelemetryId(normalized.spanId),
     sessionId: readSecurityEventTelemetryId(normalized.sessionId),

@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### Abrir os critérios do monitor
 
-Vá em **Monitores**, abra o monitor e clique em **Critérios** no menu lateral dele. Clique em **Editar: Critérios de Monitoramento**.
+Vá em **Monitores**, abra o monitor e clique em **Critérios** no menu lateral dele. Clique em **Editar critérios**.
 
 ### Ativar o incidente ou o alerta
 
@@ -196,7 +196,7 @@ Estas variáveis descrevem a série para a qual um monitor agrupado abriu o inci
 | `requestMethod` | O método HTTP, como `POST`. | `string` |
 | `incomingRequestReceivedAt` | Quando a requisição foi recebida, como um carimbo de data/hora ISO 8601. | `string` |
 
-Quando o critério tem **Group incidents and alerts by a payload field** ativado, a chave de agrupamento também é uma variável, com o nome do **último segmento** do caminho de agrupamento: agrupar por `requestBody.alerts[*].labels.alertname` dá `{{alertname}}`, e agrupar por `requestBody.alerts[*].fingerprint` dá `{{fingerprint}}`. O `requestBody` inteiro continua disponível ao lado.
+Quando o critério tem **Agrupar incidentes e alertas por um campo da carga útil** ativado, a chave de agrupamento também é uma variável, com o nome do **último segmento** do caminho de agrupamento: agrupar por `requestBody.alerts[*].labels.alertname` dá `{{alertname}}`, e agrupar por `requestBody.alerts[*].fingerprint` dá `{{fingerprint}}`. O `requestBody` inteiro continua disponível ao lado.
 
 > [!NOTE]
 > `[*]` só funciona nos campos de caminho de agrupamento. Em um modelo ele não lê nada, então o marcador fica como foi escrito. `{{requestBody.alerts[0].annotations.summary}}` sempre lê o primeiro alerta do payload, não aquele para o qual o incidente foi aberto: use a variável de agrupamento e os campos compartilhados do payload, como `commonLabels` e `commonAnnotations`. Veja [Monitor de requisições recebidas](/docs/monitor/incoming-request-monitor).
@@ -416,6 +416,11 @@ Para mostrar a captura de tela de cada execução que falhou, coloque a imagem e
 | `trapOid` | O OID do trap. Só quando um trap SNMP disparou a verificação. | `string` |
 | `trapSourceIp` | O endereço de onde veio o trap. Só quando um trap SNMP disparou a verificação. | `string` |
 | `trapVarbinds` | Os varbinds do trap, cada um como `{oid, value}`. Só quando um trap SNMP disparou a verificação. | `Array<Object>` |
+| `trapInterface` | A interface de que o trap trata: o nome que o trap traz ou, se não houver, o que o último walk do dispositivo registrou para o seu índice. Só quando um trap SNMP disparou a verificação. | `string` |
+| `trapAlarmCounter` | Em um trap de alarme RMON (um alarme de port-monitor do MDS), o contador que ultrapassou o limite. Vazio para qualquer outro trap. | `string` |
+| `trapAlarmDirection` | Em um trap de alarme RMON, `rising` ou `falling`. Vazio para qualquer outro trap. | `string` |
+| `trapAlarmValue` | Em um trap de alarme RMON, o valor do contador quando ultrapassou o limite. Vazio para qualquer outro trap. | `string` |
+| `trapAlarmThreshold` | Em um trap de alarme RMON, o limite que o contador ultrapassou. Vazio para qualquer outro trap. | `string` |
 
 Um dispositivo de rede recebe ping a cada coleta e só é varrido por SNMP quando tem credenciais, então **`isOnline` é a única variável acima que um dispositivo só com ping preenche**: todas as outras vêm da varredura SNMP e, sem ela, ficam como escritas. Comece com `{{isOnline}}` e o nome do dispositivo nos modelos que possam ser usados para dispositivos sem credenciais. Veja [Monitor de dispositivos de rede](/docs/monitor/network-device-monitor#o-que-uma-sondagem-realmente-faz) para o que cada tipo de coleta reúne.
 
@@ -452,17 +457,17 @@ Os nomes de série em `metrics` contêm pontos, como `oneuptime.monitor.database
 
 ### Monitores de métricas e infraestrutura
 
-Os monitores Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, Ceph, Storage Array e IoT Device têm uma variável própria:
+Os monitores Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Array de armazenamento e IoT Device têm uma variável própria:
 
 | Variável | O que contém | Tipo |
 | --- | --- | --- |
 | `metricName` | O nome da métrica que a primeira consulta do monitor lê, como `container.cpu.time`. | `string` |
 
-Agrupados, eles também têm o valor de cada atributo de **Agrupar por**, e `seriesLabels`: veja [Valores de um monitor agrupado](#valores-de-um-monitor-agrupado). Os modelos do monitor IoT Device agrupam por dispositivo, por isso um monitor criado a partir de um deles também tem `{{device.id}}`.
+Agrupados, eles também têm o valor de cada atributo de **Agrupar por**, e `seriesLabels`: veja [Valores de um monitor agrupado](#valores-de-um-monitor-agrupado). Os modelos do monitor Dispositivo IoT agrupam por dispositivo, por isso um monitor criado a partir de um deles também tem `{{device.id}}`.
 
 ### Outros tipos de monitor
 
-Os monitores Logs, Traces, Exceptions, Security Events, AI / LLM e SQL Query não têm variáveis próprias. Use as [variáveis de todo monitor](#variáveis-de-todo-monitor) e, em um monitor Logs agrupado, os [valores do grupo](#valores-de-um-monitor-agrupado).
+Os monitores Logs, Traces, Exceptions, Eventos de segurança, IA / LLM e SQL Query não têm variáveis próprias. Use as [variáveis de todo monitor](#variáveis-de-todo-monitor) e, em um monitor Logs agrupado, os [valores do grupo](#valores-de-um-monitor-agrupado).
 
 ## Exemplos
 

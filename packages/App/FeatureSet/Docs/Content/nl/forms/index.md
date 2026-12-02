@@ -1,6 +1,6 @@
 # Formulieren – overzicht
 
-Een formulier is een pagina die iedereen met de link kan invullen, zonder OneUptime-account. Elke inzending maakt iets aan in uw project: een **incident**, voor probleemmeldingen, of een **geplande onderhoudsgebeurtenis**, voor wijzigings- en onderhoudsverzoeken. U bouwt de vragen van het formulier in een editor met slepen en neerzetten, bepaalt hoe de antwoorden het record worden en deelt de link met de mensen die het moeten gebruiken.
+Een formulier is een pagina die iedereen met de link kan invullen, zonder OneUptime-account. Elke inzending maakt iets aan in uw project: een **incident**, voor probleemmeldingen, een **waarschuwing**, voor signalen en zaken om na te kijken, of een **onderhoudsgebeurtenis**, voor wijzigings- en onderhoudsverzoeken. U bouwt de vragen van het formulier in een editor met slepen en neerzetten, bepaalt hoe de antwoorden het record worden en deelt de link met de mensen die het moeten gebruiken.
 
 Gebruik een formulier als de mensen die een probleem opmerken, of een wijziging nodig hebben, niet degenen zijn die uw incidenten en onderhoud afhandelen: supportmedewerkers, collega's van een andere afdeling, een filiaalmanager, het operationele team van een klant. Ze openen de link, beantwoorden uw vragen en klikken op **Verzenden**. Uw team krijgt een gewoon incident of een gewone gebeurtenis, met de antwoorden in de velden en een privénotitie die vastlegt wie het heeft verzonden.
 
@@ -8,21 +8,25 @@ Gebruik een formulier als de mensen die een probleem opmerken, of een wijziging 
 - [Uw eerste formulier maken](#uw-eerste-formulier-maken): Van een leeg formulier naar een link die u kunt delen.
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, verborgen vragen, sjablonen en huisstijl.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen een incident of een onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten en probleemoplossing.
 :::
 
 ## Zo werkt een formulier
 
-```mermaid title="Van een ingevuld formulier naar een incident of onderhoudsgebeurtenis"
+```mermaid title="Van een ingevuld formulier naar een incident, waarschuwing of onderhoudsgebeurtenis"
 flowchart TB
     submitter["Iemand met de link,<br/>zonder account"] --> page["De pagina van het formulier"]
     page -->|Verzenden| checks["Beveiliging en<br/>controle van de antwoorden"]
     checks --> submission["Inzending, bewaard<br/>bij het formulier"]
     submission --> target{"Elke inzending maakt aan"}
-    target -->|Incident| incident["Incident, verborgen<br/>op statuspagina's"]
-    target -->|Gepland onderhoud| event["Onderhoudsgebeurtenis,<br/>verborgen tenzij ingesteld"]
+    target -->|Incident| incident["Incident,<br/>verborgen op<br/>statuspagina's"]
+    target -->|Waarschuwing| alert["Waarschuwing,<br/>na te kijken door<br/>haar eigenaren"]
+    target -->|Gepland onderhoud| event["Onderhoudsgebeurtenis,<br/>verborgen tenzij<br/>ingesteld"]
     incident --> response["Dienstbeleid en<br/>regels worden uitgevoerd"]
-    incident --> note["Privénotitie: wie het verzond,<br/>overige antwoorden"]
+    alert --> response
+    incident --> note["Privénotitie:<br/>wie het verzond,<br/>overige antwoorden"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ Wanneer u een formulier maakt, kiest u wat **Elke inzending maakt aan**. U kunt 
 | Elke inzending maakt aan | Gebruiken voor | Wat er gebeurt |
 | --- | --- | --- |
 | **Incident** | Probleemmeldingen | Er wordt meteen een incident gemeld, zodat uw dienstbeleid en regels worden uitgevoerd en de mensen met dienst worden ingelicht. Het blijft van statuspagina's af tot iemand die het afhandelt het publiceert. |
-| **Geplande onderhoud** | Wijzigings- en onderhoudsverzoeken | Er wordt een onderhoudsgebeurtenis gepland voor het tijdvak dat de inzender vraagt. Tenzij het formulier anders zegt, blijft ze van de statuspagina's af en licht ze geen abonnees in. |
+| **Waarschuwing** | Signalen en zaken om na te kijken | Er wordt een waarschuwing aangemaakt, zodat haar eigenaren worden ingelicht en haar dienstbeleid en regels worden uitgevoerd, zonder dat er een incident wordt gemeld. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept niemand op. |
+| **Gepland onderhoud** | Wijzigings- en onderhoudsverzoeken | Er wordt een onderhoudsgebeurtenis gepland voor het tijdvak dat de inzender vraagt. Tenzij het formulier anders zegt, blijft ze van de statuspagina's af en licht ze geen abonnees in. |
 
-Formulieren beginnen met deze twee; meer soorten records volgen.
+Een formulier instellen vraagt daarnaast de machtiging om aan te maken wat elke inzending aanmaakt: zie [Machtigingen](#machtigingen).
 
 ## Voordat u begint
 
 - **Een abonnement met formulieren.** Op OneUptime Cloud hebben formulieren het abonnement **Growth** of hoger nodig. Zie [Abonnement](#abonnement).
-- **De machtiging om formulieren te maken.** **Create Form** hebben projecteigenaren en -beheerders, en de rollen waaraan u het geeft. Zie [Machtigingen](#machtigingen).
+- **De machtiging om formulieren te maken.** **Create Form** hebben Projecteigenaren en Projectbeheerders, en de rollen waaraan u het geeft. Zie [Machtigingen](#machtigingen).
 - **Voor een incidentformulier een ernst.** Elk incident heeft er een nodig: uit een vraag, uit de instellingen van het formulier of uit het incidentsjabloon. Zonder ernst wordt elke inzending geweigerd. Zie [Wat een inzending aanmaakt](/docs/forms/on-submit#hoe-een-inzending-een-incident-wordt).
+- **Voor een waarschuwingsformulier een ernst.** Ook elke waarschuwing heeft er een nodig: uit een vraag of uit de instellingen van het formulier. Zie [Hoe een inzending een waarschuwing wordt](/docs/forms/on-submit#hoe-een-inzending-een-waarschuwing-wordt).
 
 ## Uw eerste formulier maken
 
@@ -93,10 +99,13 @@ Kopieer onder **Delen** de link en stuur hem naar de mensen die het formulier mo
 | **Bouwen** | Naam en beschrijving van het formulier, de **Huisstijl** (logo en favicon, ingeklapt) en de editor: de vragen, het vragenpalet en **Voorbeeld**. |
 | **Sjablonen** | Benoemde sets antwoorden waarmee men het formulier kan beginnen, hoe elk sjabloon de vragen stelt, het sjabloon waarmee het formulier opent en de eigen link van elk sjabloon. |
 | **Bij verzenden** | Wat elke inzending aanmaakt en hoe elk veld ervan wordt ingevuld. **Instellingen bewerken** wijzigt de standaardwaarden en wat altijd geldt. |
-| **Delen** | **Accepteert inzendingen**, de **Deellink**, het bericht na het verzenden en, onder **Meer instellingen**, de **IP-toelatingslijst**. |
-| **Aangepaste domeinen** | De eigen domeinen van het formulier, zoals `report.acme.com`, met hun DNS-records en certificaten. Zie [Aangepaste domeinen](/docs/forms/sharing-and-security#aangepaste-domeinen). |
 | **Inzendingen** | Elke inzending via het formulier, de nieuwste eerst, met de antwoorden en wat ze heeft aangemaakt. |
+| **Delen** | **Accepteert inzendingen**, de **Deellink**, **Wie dit formulier kan openen**, het bericht na het verzenden en, onder **Meer instellingen**, de **IP-toelatingslijst**. |
+| **Aangepaste domeinen** | De eigen domeinen van het formulier, zoals `report.acme.com`, met hun DNS-records en certificaten. Zie [Aangepaste domeinen](/docs/forms/sharing-and-security#aangepaste-domeinen). |
+| **Privégebruikers** | De mensen die mogen inloggen om het formulier te openen, als alleen mensen die inloggen het kunnen openen. Zie [Alleen mensen die inloggen](/docs/forms/sharing-and-security#alleen-mensen-die-inloggen). |
+| **Single Sign-On** | De SAML- en OpenID Connect-identiteitsproviders die mensen bij het formulier aanmelden, en **SSO vereisen om aan te melden**. |
 | **Formulier dupliceren** | Onder **Geavanceerd**: een kopie van het formulier, voor u benoemd, met de vragen, sjablonen, instellingen onder Bij verzenden, huisstijl, bedankbericht en IP-toelatingslijst, en een eigen link. De kopie staat eerst uit en opent in haar editor. |
+| **Auditlogboeken** | Onder **Geavanceerd**: elke wijziging aan het formulier, de aangepaste domeinen en de inzendingen, wie die maakte en wanneer. |
 | **Formulier verwijderen** | Het verwijderen van het formulier, onder **Geavanceerd**. De inzendingen worden mee verwijderd; de incidenten en gebeurtenissen die het heeft aangemaakt niet. |
 
 De sectie **Ontwikkelaars** in het menu van het formulier bevat de pagina's voor Terraform, de API en AI-assistenten, zoals bij elke andere resource.
@@ -113,7 +122,7 @@ Een sjabloon en een formulier besparen u allebei het twee keer intypen van hetze
 | Wat men ziet | Uw monitoren, beleid, eigenaren en elk veld | Naam, beschrijving en vragen van het formulier, en alleen de opties die u aanbiedt |
 | Statuspagina's | Wat het sjabloon en het meldformulier zeggen | Verborgen tot iemand die het afhandelt het incident publiceert |
 
-Ze werken samen. Geef een incidentformulier op de pagina **Bij verzenden** een **Incident Sjabloon**, en elk incident dat het meldt, wordt vanuit dat sjabloon gemeld: bouw het sjabloon voor wat uw team bij het incident nodig heeft, en het formulier voor wat u de inzender wilt vragen.
+Ze werken samen. Geef een incidentformulier op de pagina **Bij verzenden** een **Incidentsjabloon**, en elk incident dat het meldt, wordt vanuit dat sjabloon gemeld: bouw het sjabloon voor wat uw team bij het incident nodig heeft, en het formulier voor wat u de inzender wilt vragen.
 
 ## Inzendingen
 
@@ -126,22 +135,24 @@ Inzendingen worden door het formulier geschreven, nooit met de hand, en kunnen n
 
 ## Machtigingen
 
-Met formulieren kunnen mensen buiten uw team incidenten en onderhoudsgebeurtenissen in uw project aanmaken, dus worden ze beheerd door projecteigenaren en -beheerders, en door de rollen waaraan u de machtigingen **Form** geeft. Ze staan in de groep **Form** van de [Machtigingsreferentie](/docs/permissions/reference):
+Met formulieren kunnen mensen buiten uw team incidenten en onderhoudsgebeurtenissen in uw project aanmaken, dus worden ze beheerd door Projecteigenaren en Projectbeheerders, en door de rollen waaraan u de machtigingen **Form** geeft. Ze staan in de groep **Form** van de [Machtigingsreferentie](/docs/permissions/reference):
 
 | Machtiging | Wat ze toestaat | Wie ze standaard heeft |
 | --- | --- | --- |
-| **Create Form** | Formulieren maken en dupliceren. | Project Owner, Project Admin |
-| **Edit Form** | Een formulier wijzigen: de vragen, de huisstijl, de sjablonen, de instellingen onder Bij verzenden, **Accepteert inzendingen**, de link en de **IP-toelatingslijst**. | Project Owner, Project Admin |
-| **Delete Form** | Een formulier verwijderen, en daarmee de inzendingen. | Project Owner, Project Admin |
-| **Read Form** | Formulieren, hun vragen, instellingen en links bekijken. | De bovenstaande, plus Project Member, Viewer en de rollen voor incidenten en gepland onderhoud |
-| **Read Form Submission** | De inzendingen en hun antwoorden bekijken. | Project Owner, Project Admin |
-| **Delete Form Submission** | Inzendingen verwijderen. | Project Owner, Project Admin |
-| **Create Form Domain** | Een [aangepast domein](/docs/forms/sharing-and-security#aangepaste-domeinen) aan een formulier toevoegen. | Project Owner, Project Admin en **Edit Form** |
-| **Edit Form Domain** | De aangepaste domeinen van een formulier controleren, en hun certificaten bestellen, opnieuw laten uitgeven of wisselen. | Project Owner, Project Admin en **Edit Form** |
-| **Delete Form Domain** | De aangepaste domeinen van een formulier verwijderen. | Project Owner, Project Admin en **Edit Form** |
+| **Create Form** | Formulieren maken en dupliceren. | Projecteigenaar, Projectbeheerder |
+| **Edit Form** | Een formulier wijzigen: de vragen, de huisstijl, de sjablonen, de instellingen onder Bij verzenden, **Accepteert inzendingen**, de link en de **IP-toelatingslijst**. | Projecteigenaar, Projectbeheerder |
+| **Delete Form** | Een formulier verwijderen, en daarmee de inzendingen. | Projecteigenaar, Projectbeheerder |
+| **Read Form** | Formulieren, hun vragen, instellingen en links bekijken. | De bovenstaande, plus Projectlid, Kijker en de rollen voor incidenten en gepland onderhoud |
+| **Read Form Submission** | De inzendingen en hun antwoorden bekijken. | Projecteigenaar, Projectbeheerder |
+| **Delete Form Submission** | Inzendingen verwijderen. | Projecteigenaar, Projectbeheerder |
+| **Create Form Domain** | Een [aangepast domein](/docs/forms/sharing-and-security#aangepaste-domeinen) aan een formulier toevoegen. | Projecteigenaar, Projectbeheerder en **Edit Form** |
+| **Edit Form Domain** | De aangepaste domeinen van een formulier controleren, en hun certificaten bestellen, opnieuw laten uitgeven of wisselen. | Projecteigenaar, Projectbeheerder en **Edit Form** |
+| **Delete Form Domain** | De aangepaste domeinen van een formulier verwijderen. | Projecteigenaar, Projectbeheerder en **Edit Form** |
 | **Read Form Domain** | De aangepaste domeinen van een formulier zien, hun DNS-records en hoe ver elk is op weg naar HTTPS. | Iedereen met **Read Form** |
 
-Inzendingen bevatten wat onbekenden hebben ingetypt (namen, e-mailadressen en antwoorden die misschien nooit in het record terechtkomen), dus alleen projecteigenaren en -beheerders zien ze, tenzij u **Read Form Submission** verleent. Wie een formulier kan lezen, kan de link zien en delen. Een formulier verzenden vraagt helemaal geen machtiging. Hoe rollen en gedetailleerde machtigingen samenwerken, leest u in [Gebruikers, teams en machtigingen](/docs/permissions/index).
+**Een formulier instellen vraagt de machtiging om aan te maken wat het aanmaakt.** Iedereen met de link van een formulier kan items in je project aanmaken, hun eigenaren op de hoogte brengen en de wachtdienst oproepen, dus een formulier aanmaken, het doel ervan veranderen en de vragen, sjablonen of instellingen onder **Bij verzenden** wijzigen vragen allemaal ook een machtiging om dat soort item aan te maken: Projecteigenaar, Projectbeheerder of Projectlid, plus Incidentbeheerder, Incidentlid of **Create Incident** voor incidenten, Waarschuwingsbeheerder, Waarschuwingslid of **Create Alert** voor waarschuwingen, en Onderhoudsbeheerder, Onderhoudslid of **Create Scheduled Maintenance** voor onderhoudsgebeurtenissen. De naam, de link, **Accepteert inzendingen**, de huisstijl en de **IP-toelatingslijst** vragen alleen de machtigingen voor **Form**. Zonder machtiging om een doel aan te maken wordt dat doel niet aangeboden bij het aanmaken van een formulier — en zonder machtiging voor enig doel is **Formulier aanmaken** vergrendeld — en op de pagina **Bij verzenden** van het formulier is het vergrendeld met een tooltip die de machtiging noemt; een verzoek dat het toch probeert wordt geweigerd met "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." of "Only people who may create maintenance events can set up a form that creates them."
+
+Inzendingen bevatten wat onbekenden hebben ingetypt (namen, e-mailadressen en antwoorden die misschien nooit in het record terechtkomen), dus alleen Projecteigenaren en Projectbeheerders zien ze, tenzij u **Read Form Submission** verleent. Wie een formulier kan lezen, kan de link zien en delen. Een formulier verzenden vraagt helemaal geen machtiging. Hoe rollen en gedetailleerde machtigingen samenwerken, leest u in [Gebruikers, teams en machtigingen](/docs/permissions/index).
 
 ## Abonnement
 
@@ -153,7 +164,7 @@ Formulieren zijn een gewone API-resource op `/api/form`, en hun inzendingen op `
 
 ### Vragen en instellingen
 
-De vragen van een formulier zijn de kolom `fields`, een JSON-lijst in de volgorde waarin het formulier ze stelt, en de instellingen onder Bij verzenden zijn de `targetSettings`:
+Het `targetType` van een formulier is wat elke inzending aanmaakt: `Incident`, `Alert` of `ScheduledMaintenance`. De vragen zijn de kolom `fields`, een JSON-lijst in de volgorde waarin het formulier ze stelt, en de instellingen onder Bij verzenden zijn de `targetSettings` — voor een waarschuwingsformulier `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` en `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Elke vraag heeft een eigen `id` (letters, cijfers, `-` en `_`), een `source`, ee
 | `source` | Wat ze vraagt |
 | --- | --- |
 | `Question` | Een eigen vraag van het formulier, beantwoord volgens `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` of `MultipleFiles`. Een keuzelijst toont haar `dropdownOptions`, één per regel. |
-| `TargetField` | Een veld van wat het formulier aanmaakt, aangewezen door `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` en `impactStartedAt` voor een incident; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` en `labels` voor een onderhoudsgebeurtenis. Een veld dat door te kiezen wordt beantwoord, toont de records die het aanbiedt in `allowedOptionIds`. |
-| `TargetCustomField` | Een van de aangepaste velden van het incident of de gebeurtenis, aangewezen door `customFieldId`. |
+| `TargetField` | Een veld van wat het formulier aanmaakt, aangewezen door `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` en `impactStartedAt` voor een incident; `title`, `description`, `alertSeverityId`, `monitor`, `labels` en `impactStartedAt` voor een waarschuwing; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` en `labels` voor een onderhoudsgebeurtenis. Een veld dat door te kiezen wordt beantwoord, toont de records die het aanbiedt in `allowedOptionIds`. |
+| `TargetCustomField` | Een van de aangepaste velden van het incident, de waarschuwing of de gebeurtenis, aangewezen door `customFieldId`. |
 | `Submitter` | `Name` of `Email` van de inzender, aangewezen door `submitterField`. |
 
 Een vraag met `isHidden` op `true` wordt niet op de openbare pagina getoond, is nooit verplicht en wordt alleen beantwoord vanuit het sjabloon dat een inzending noemt, tenzij dat sjabloon haar stelt. `isRequired` en `isHidden` zijn de standaard van het formulier; elk sjabloon kan een vraag op zijn eigen manier stellen.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ Het antwoord op een bestandsvraag zijn de bestanden zoals ze zijn opgeslagen, el
 
 ### Workflows
 
-Formulieren hebben de gegenereerde workflowcomponenten: **On Create Form**, **On Update Form** enzovoort. Gebruik **On Create Incident** of **On Create Scheduled Maintenance Event** om te reageren op wat een formulier heeft aangemaakt.
+Formulieren hebben de gegenereerde workflowcomponenten: **Bij aanmaken: Formulier**, **Bij bijwerken: Formulier** enzovoort. Gebruik **Bij aanmaken: Incident**, **Bij aanmaken: Waarschuwing** of **Bij aanmaken: Onderhoudsgebeurtenis** om te reageren op wat een formulier heeft aangemaakt.
 
 ### De eigen eindpunten van de openbare pagina
 
 De openbare pagina praat met twee routes die geen API-sleutel nodig hebben: `GET /api/form/public/<shareKey>`, die naam, beschrijving en vragen van het formulier teruggeeft (en, als die er zijn, het logo, de alternatieve tekst van het logo en de favicon, de afbeeldingen als base64, en de sjablonen, met hun antwoorden op de vragen die de pagina stelt), en `POST /api/form/public/<shareKey>/submit`, die het formulier verzendt en in `templateId` het sjabloon noemt waarmee de inzender begon. Het zijn de eigen eindpunten van de pagina, geen API om op te bouwen: elke aanroep gaat langs de beveiliging van het formulier (zie [Delen & beveiliging](/docs/forms/sharing-and-security)), en ze veranderen mee met de pagina. Gebruik `POST /api/incident` met een API-sleutel om incidenten vanuit uw eigen code aan te maken: zie [Een incident melden](/docs/incidents/declaring-incidents). Op een [aangepast domein](/docs/forms/sharing-and-security#aangepaste-domeinen) van een formulier gebruikt de pagina in plaats daarvan `GET /api/form/custom-domain` en `POST /api/form/custom-domain/submit` op dat domein, die geen sleutel bevatten: het domein wijst het formulier aan.
+
+Bij een formulier dat alleen mensen die inloggen kunnen openen, antwoorden deze routes `401` aan iedereen die niet als een van zijn privégebruikers is ingelogd. De pagina leest eerst `GET /api/form/public/<shareKey>/sign-in-state`, of `GET /api/form/custom-domain/sign-in-state` op een aangepast domein, dat alleen zegt of het formulier zijn bezoekers vraagt in te loggen en, als het dat doet, zijn ID, zijn naam en wie er is ingelogd.
 
 ## Waar uw incidentformulieren zijn gebleven
 
@@ -278,6 +291,7 @@ De oude dashboardpagina's verwijzen door naar de nieuwe.
 :::cards
 - [Een formulier bouwen](/docs/forms/building): Vragen, antwoordtypen, gekoppelde velden, aangepaste velden en het voorbeeld.
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen onder Bij verzenden een incident of onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link, de IP-toelatingslijst, snelheidslimieten, de captcha en probleemoplossing.
 - [Een incident melden](/docs/incidents/declaring-incidents): De andere manieren om incidenten te melden.
 :::

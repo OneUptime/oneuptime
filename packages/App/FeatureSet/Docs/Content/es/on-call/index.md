@@ -1,6 +1,9 @@
 # Visión general de las guardias
 
-La guardia es la forma en que OneUptime pone a una persona ante un problema, a cualquier hora. Cuando un incidente, una alerta o un episodio necesita a alguien, sus políticas de guardia avisan a personas nivel a nivel hasta que alguien lo reconoce, y cada persona recibe el aviso como eligió: una notificación push, un SMS, una llamada, un correo o un mensaje de chat. Esta página muestra cómo encajan las piezas y dónde está cada una.
+La guardia es la forma en que OneUptime pone a una persona ante un problema, a cualquier hora. Cuando un incidente, una alerta o un episodio necesita a alguien, sus políticas de guardia avisan a personas nivel a nivel hasta que alguien lo reconoce, y cada persona recibe el aviso como eligió: una notificación push, un SMS, una llamada, un correo o un mensaje de chat. Esta página muestra cómo encajan las piezas y dónde está cada una. El [Glosario](/docs/introduction/glossary#política-de-guardia) explica en una o dos frases cada palabra que se usa en las guardias.
+
+> [!TIP]
+> ¿Eres nuevo? Sigue primero la guía: [Recibir avisos por llamada, SMS o push](/docs/guides/paging).
 
 :::cards
 - [Cómo llega un aviso a alguien](#cómo-llega-un-aviso-a-alguien): De un incidente nuevo a la persona que responde.
@@ -37,13 +40,15 @@ La primera vez que un aviso llega a alguien, OneUptime lo registra en el inciden
 
 ## Las piezas
 
+Las palabras que se usan en todo OneUptime están en el [Glosario](/docs/introduction/glossary).
+
 | Pieza | Qué decide | Más información |
 | --- | --- | --- |
 | Política de guardia | A quién se avisa por un incidente o una alerta, nivel a nivel | [Políticas de guardia](/docs/on-call/policies) |
 | Regla de escalado | Un nivel de una política: a quién avisa y cuánto espera a que alguien reconozca | [Reglas de escalado](/docs/on-call/escalation-rules) |
 | Programación de guardia | Quién está de guardia en cada momento, por turnos | [Programaciones de guardia](/docs/on-call/schedules) |
 | Sustitución de usuario | Quién cubre a alguien mientras está ausente | [Sustituciones de usuarios](/docs/on-call/user-overrides) |
-| Reglas de guardia personales | Cómo se llega a una persona: por qué método y al cabo de cuánto tiempo | [Reglas de guardia personales](/docs/notifications/on-call-rules) |
+| Cómo contactarme | Cómo se llega a una persona: por qué método y al cabo de cuánto tiempo | [Cómo contactarme](/docs/notifications/on-call-rules) |
 | Política de llamadas entrantes | Un número de teléfono que hace sonar a quien está de guardia | [Política de llamadas entrantes](/docs/on-call/incoming-call-policy) |
 
 Las políticas, las reglas de escalado, las programaciones y las sustituciones pertenecen al proyecto, en **Guardia**. Los métodos de notificación y las reglas de guardia personales pertenecen a cada persona, en **Ajustes de usuario**: un administrador puede ver la configuración de alguien, pero solo esa persona puede verificar su teléfono o su correo. Consulta [Cómo te contacta OneUptime](/docs/notifications/index).
@@ -57,7 +62,7 @@ Abre **Guardia** desde el menú **Productos** y ve a **Programaciones de guardia
 
 ### Crear una política
 
-Ve a **Políticas de guardia** y haz clic en **Crear Política de guardia**. En **¿A quién se avisa primero?**, elige la programación. Se convierte en la primera regla de escalado de la política, **Level 1**, que espera 30 minutos a que alguien reconozca.
+Ve a **Políticas de guardia** y haz clic en **Crear política de guardia**. En **¿A quién se avisa primero?**, elige la programación. Se convierte en la primera regla de escalado de la política, **Level 1**, que espera 30 minutos a que alguien reconozca.
 
 ### Añadir los niveles siguientes
 
@@ -65,7 +70,7 @@ En la página **Reglas de escalado** de la política, haz clic en **Añadir regl
 
 ### Ejecutar la política automáticamente
 
-La primera política de un proyecto puede hacerlo al crearla: deja activado **Activarla con cada nuevo incidente y cada nueva alerta**. Para cualquier otra política, ve a **Incidentes → Reglas → Reglas de guardia** o **Alertas → Reglas → Reglas de guardia** y añade una regla que la ejecute para los incidentes o las alertas que coincidan, por ejemplo cada uno crítico. Consulta [Qué ejecuta una política](/docs/on-call/policies#qué-ejecuta-una-política).
+La primera política de un proyecto puede hacerlo al crearla: deja activado **Activarla con cada nuevo incidente y cada nueva alerta**. A una política posterior se le pregunta lo mismo, desactivado de entrada. Para ejecutar una política solo con algunos incidentes o alertas, por ejemplo cada uno crítico, ve a **Incidentes → Reglas → Reglas de guardia** o **Alertas → Reglas → Reglas de guardia** y añade una regla que coincida con ellos. Consulta [Qué ejecuta una política](/docs/on-call/policies#qué-ejecuta-una-política).
 
 ### Comprobar que todos son localizables
 
@@ -81,23 +86,22 @@ Abre **Guardia** desde el menú **Productos** de la barra superior. Se abre en *
 
 | Sección | Páginas |
 | --- | --- |
-| **Políticas** | **Políticas de guardia** y **Preparación**: a quién llegan de verdad tus políticas |
-| **Programaciones** | **Programaciones de guardia**, **Cronología de la programación** y **Feeds de calendario** |
-| **Llamadas entrantes** | **Políticas de llamadas entrantes**: un número de teléfono que hace sonar a quien está de guardia |
-| **Avanzado** | **Sustituciones de usuarios**, **Registros de ejecución** y **Políticas archivadas** |
+| **Políticas** | **Políticas de guardia**, **Preparación**: a quién llegan de verdad tus políticas, y **Políticas de llamadas entrantes**: un número de teléfono que hace sonar a quien está de guardia |
+| **Programaciones** | **Programaciones de guardia**, **Cronología de la programación**, **Sustituciones de usuarios**: quién cubre a alguien mientras está ausente, y **Feeds de calendario** |
+| **Avanzado** | **Registros de ejecución** y **Políticas archivadas** |
 | **Informes** | **Tiempo de guardia del usuario**: cuánto tiempo estuvo de guardia cada persona |
 | **Espacio de trabajo** | **Slack**, **Microsoft Teams** y **Mattermost**: reglas que publican los eventos de guardia en un canal |
 | **Ajustes** | **Campos personalizados**, **Reglas de etiquetas** y **Reglas del propietario** |
-| **Desarrolladores** | **Terraform**, **API**, **CLI** y **Asistentes de IA**: las guardias configuradas desde código |
+| **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: las guardias configuradas desde código |
 
-**Políticas**, **Programaciones** y **Llamadas entrantes** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** muestra las herramientas de chat que el proyecto ha conectado, o **Conectar un espacio de trabajo** si no tiene ninguna.
+**Políticas** y **Programaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** muestra las herramientas de chat que el proyecto ha conectado, o **Conectar un espacio de trabajo** si no tiene ninguna.
 
 Cuando estás de guardia para una política, la campana de arriba a la derecha lo indica. Haz clic en ella para abrir **Mis políticas de guardia**: cada política para la que estás de guardia, en todos tus proyectos, y si apareces en ella directamente, en un equipo o en una programación.
 
 ## Solución de problemas
 
 :::details No se avisó a nadie por un incidente nuevo
-Abre la página **Ejecuciones de guardia** del incidente. Si está vacía, el incidente no tenía ninguna política de guardia: no se eligió ninguna en él y ninguna regla de guardia coincidió. Una ejecución con **Execution Completed - No One Notified** recorrió todas las reglas de escalado sin encontrar a nadie: normalmente una programación sin nadie de guardia. Consulta [Registros de ejecución](/docs/on-call/policies#registros-de-ejecución). Una ejecución **Esperando** espera al horario laboral, por una regla de guardia configurada como **Solo en horario laboral**, y no avisa a nadie hasta que empiece.
+Abre la página **Ejecuciones de guardia** del incidente. Si está vacía, el incidente no tenía ninguna política de guardia: no se eligió ninguna en él y ninguna regla de guardia coincidió. Una ejecución con **Ejecución completada - no se notificó a nadie** recorrió todas las reglas de escalado sin encontrar a nadie: normalmente una programación sin nadie de guardia. Consulta [Registros de ejecución](/docs/on-call/policies#registros-de-ejecución). Una ejecución **Esperando** espera al horario laboral, por una regla de guardia configurada como **Solo en horario laboral**, y no avisa a nadie hasta que empiece.
 :::
 
 :::details Alguien recibió el aviso por el canal equivocado, o no lo recibió
@@ -105,7 +109,7 @@ Abre **Guardia → Preparación** y haz clic en **Cobertura** en su fila. Verás
 :::
 
 :::details Una persona de vacaciones sigue recibiendo avisos
-Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en **Guardia → Avanzado → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
+Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en **Guardia → Programaciones → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
 :::
 
 ## Próximos pasos

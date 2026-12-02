@@ -37,6 +37,11 @@ import OnCallDutyPolicyTimeLog from "Common/Models/DatabaseModels/OnCallDutyPoli
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import {
+  OnCallPersonPageNotice,
+  getOnCallPersonPageEmailMessageLine,
+  getOnCallPersonPageLead,
+} from "Common/Types/OnCallDutyPolicy/OnCallPersonPage";
 import OnCallDutyExecutionLogTimelineStatus from "Common/Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import {
   DEFAULT_ESCALATE_AFTER_IN_MINUTES,
@@ -47,6 +52,27 @@ import {
   getOnCallPolicyRepeatRefusal,
   getOnCallPolicyRepeatsAllowed,
 } from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";
+import { isOnCallTestPage } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
+import {
+  OnCallAcknowledgePageRun,
+  isOnCallPageAnsweredAsAPage,
+  isOnCallPageEndedOnlyByAnAnswer,
+} from "Common/Types/OnCallDutyPolicy/OnCallAcknowledgePage";
+import {
+  getOnCallPolicyStartedOnResolvedRecordMessage,
+  isOnCallPolicyStartedByHand,
+} from "Common/Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import {
+  OnCallPageCoverKind,
+  getOnCallPageMergedLine,
+  getOnCallPageMergedMessage,
+  isOnCallPageACover,
+  isOnCallPageMergeable,
+} from "Common/Types/OnCallDutyPolicy/OnCallPageMerge";
+import UserNotificationExecutionStatus from "Common/Types/UserNotification/UserNotificationExecutionStatus";
+import { ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT } from "Common/Server/Services/OnCallDutyPolicyExecutionLogService";
+import { isOnCallPageLineReached } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import UserNotificationEventType from "Common/Types/UserNotification/UserNotificationEventType";
 import {
   DEFAULT_ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_IN_MINUTES,
   MAX_ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_IN_MINUTES,
@@ -64,14 +90,35 @@ import {
   ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyArchive";
 import { AWAY_TIMELINE_MESSAGE_PREFIX } from "Common/Types/OnCallDutyPolicy/AwayTimelineMessage";
+import {
+  getOnCallPolicyRunRetryWaitInMinutes,
+  ON_CALL_POLICY_RUN_MAX_TRIES,
+  ON_CALL_POLICY_RUN_RETRY_LONGEST_WAIT_IN_MINUTES,
+} from "Common/Types/OnCallDutyPolicy/OnCallPolicyRunRetry";
 import UserOverrideUtil, {
   UserOverrideRecord,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
+import UserOverrideOverlap, {
+  USER_OVERRIDE_OVERLAPS_LABEL,
+  UserOverrideTimes,
+  UserOverrideUseReason,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import UserOverrideEdit, {
+  USER_OVERRIDE_END_IN_PAST_REFUSAL,
+  USER_OVERRIDE_END_NOW_NOT_STARTED_REFUSAL,
+  USER_OVERRIDE_END_NOW_ROUTE,
+  USER_OVERRIDE_ENDED_REFUSAL,
+  USER_OVERRIDE_START_IN_PAST_REFUSAL,
+  USER_OVERRIDE_STARTED_REFUSAL,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import OnCallRuleKind, {
   ON_CALL_RULE_KINDS,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
 import TimeRange from "Common/Types/Time/TimeRange";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission, {
+  PermissionHelper,
+  PermissionProps,
+} from "Common/Types/Permission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import ModelImportExport from "Common/Utils/ModelImportExport";
 import { EVERY_MINUTE, EVERY_WEEK } from "Common/Utils/CronTime";
@@ -82,7 +129,7 @@ import path from "path";
 /*
  * Docs overhaul task 34: the On Call group's new pages - the overview, on-call
  * policies, user overrides, and readiness & reports - name a lot of the
- * product: the On-Call Duty menu and a policy's own menu, the create form, the
+ * product: the On-Call menu and a policy's own menu, the create form, the
  * list and its bulk actions, what runs a policy, the repeat settings, the
  * statuses a run moves through and where its logs are, archiving, roles and
  * plans, the API; the override form, its cards and which override wins; the
@@ -187,16 +234,23 @@ function firstColumn(markdown: string): Array<string> {
 
 /*
  * A table of a menu's sections: its rows as sections, each the bold names of
- * its second cell before any ": " that says what they are for.
+ * its second cell before any ": " that says what they are for. A cell can say
+ * what more than one page is for ("**Readiness**: who ..., and **Incoming
+ * Call Policies**: a phone number ...", since Incoming Call Policies joined
+ * Policies in #9216), so each ", " part of the cell is read up to its own ": ".
  */
 function menuTable(markdown: string): Array<MenuSection> {
   return tableRows(markdown).map((row: string): MenuSection => {
     const cells: Array<string> = tableCells(row);
-    const pages: string = (cells[1] || "").split(": ")[0] || "";
+    const items: Array<string> = (cells[1] || "")
+      .split(", ")
+      .flatMap((part: string): Array<string> => {
+        return boldNames(part.split(": ")[0] || "");
+      });
 
     return {
       title: boldNames(cells[0] || "")[0] || "",
-      items: boldNames(pages),
+      items: items,
     };
   });
 }
@@ -251,7 +305,7 @@ function listed(names: Array<string>): string {
 // ---- The menus --------------------------------------------------------------
 
 /*
- * The On-Call Duty menu's sections, from where the menu lists them: the
+ * The On-Call menu's sections, from where the menu lists them: the
  * "Timeline" link above them is the sub-item Execution Logs shows while a log
  * is open, not a section.
  */
@@ -272,7 +326,7 @@ const POLICY_MENU_SOURCE: string = POLICY_MENU_FILE.slice(
 
 const CONNECT_ENTRY_TITLE: string = "Connect a workspace";
 
-// The On-Call Duty menu, with the sections it adds from elsewhere.
+// The On-Call menu, with the sections it adds from elsewhere.
 function onCallDutyMenu(): Array<MenuSection> {
   return menuSections(ON_CALL_DUTY_MENU_SOURCE, {
     "...(workspaceSection ?": workspaceSection(),
@@ -305,6 +359,10 @@ const READINESS_PAGE: string = readDashboardSource(
 );
 const READINESS_SERVICE: string = readCommonSource(
   "Server/Services/OnCallReadinessService.ts",
+);
+// The types the service answers in, the responder sources among them.
+const READINESS_TYPES: string = readCommonSource(
+  "Types/OnCallDutyPolicy/OnCallReadiness.ts",
 );
 const USER_OVERRIDE_FORM: string = readDashboardSource(
   "Components/OnCallPolicy/UserOverrides/UserOverrideForm.ts",
@@ -348,7 +406,7 @@ describe("the On Call group in the docs", () => {
     }
   });
 
-  it("titles the policies and overrides pages as the On-Call Duty menu names the pages they document", () => {
+  it("titles the policies and overrides pages as the On-Call menu names the pages they document", () => {
     const entries: Array<string> = onCallDutyMenu().flatMap(
       (menuSection: MenuSection): Array<string> => {
         return menuSection.items;
@@ -363,7 +421,7 @@ describe("the On Call group in the docs", () => {
 
 // ---- The overview: where on-call lives -------------------------------------------
 
-describe("the On-Call Duty menu, as the overview draws it", () => {
+describe("the On-Call menu, as the overview draws it", () => {
   it("has a row per section of the menu, with its pages, in the menu's order", () => {
     const table: string = section(
       english(ON_CALL_OVERVIEW),
@@ -394,7 +452,8 @@ describe("the On-Call Duty menu, as the overview draws it", () => {
       ON_CALL_DUTY_MENU_SOURCE,
     );
 
-    expect(open).toEqual(["Policies", "Schedules", "Incoming Calls"]);
+    // Incoming Call Policies is in Policies: its own section went in #9216.
+    expect(open).toEqual(["Policies", "Schedules"]);
     expect(english(ON_CALL_OVERVIEW)).toContain(
       `${listed(open)} are open; the other sections start folded, and a section opens by itself when you are on one of its pages.`,
     );
@@ -437,7 +496,7 @@ describe("the On-Call Duty menu, as the overview draws it", () => {
     );
   });
 
-  it("writes every path through On-Call Duty as its menu has it", () => {
+  it("writes every path through On-Call as its menu has it", () => {
     const menu: Array<MenuSection> = onCallDutyMenu();
     const entries: Array<string> = menu.flatMap(
       (menuSection: MenuSection): Array<string> => {
@@ -448,7 +507,7 @@ describe("the On-Call Duty menu, as the overview draws it", () => {
 
     for (const entry of NEW_ON_CALL_PAGES) {
       for (const segments of boldPaths(english(entry.page))) {
-        if (segments[0] !== "On-Call Duty") {
+        if (segments[0] !== "On-Call") {
           continue;
         }
 
@@ -465,7 +524,7 @@ describe("the On-Call Duty menu, as the overview draws it", () => {
           continue;
         }
 
-        // On-Call Duty → a section → one of its pages.
+        // On-Call → a section → one of its pages.
         expect({
           path: segments,
           found: sectionByTitle(menu, segments[1]!).items.includes(
@@ -637,8 +696,16 @@ describe("creating a policy", () => {
       return match[1] as string;
     });
 
-    expect(list).toContain('title: "On-Call Duty Policies"');
-    expect(columnTitles).toEqual(["Name", "Description", "Labels", "Owners"]);
+    expect(list).toContain('title: "On-Call Policies"');
+    /*
+     * The Name column comes first, from the hook that marks a policy that
+     * shares its name with another (#9746, Components/SharedName).
+     */
+    expect(columns.indexOf("sharedNames.nameColumn,")).toBeGreaterThan(0);
+    expect(
+      readDashboardSource("Components/SharedName/UseSharedNames.tsx"),
+    ).toContain('title: "Name",');
+    expect(columnTitles).toEqual(["Description", "Labels", "Owners"]);
     expect(list).toContain(
       "...labelBulkActions,\n            ...ownerBulkActions,\n            ...archiveBulkActions,",
     );
@@ -661,7 +728,7 @@ describe("creating a policy", () => {
     }
 
     expect(english(ON_CALL_POLICIES)).toContain(
-      "The **On-Call Duty Policies** list shows each policy's **Name**, **Description**, **Labels** and **Owners**. Select policies to **Add Labels**, **Remove Labels**, **Add Owner**, **Remove Owner**, **Archive**, **Export JSON** or delete them. **Import JSON** creates policies from an export",
+      "The **On-Call Policies** list shows each policy's **Name**, **Paged First**, **Description**, **Labels** and **Owners**. **Paged First** is who the policy's first escalation rule pages: its schedules, each with who is on call in it now, its teams and its people, or **No escalation rules** or **No responders** where it pages nobody. Select policies to **Add Labels**, **Remove Labels**, **Add Owner**, **Remove Owner**, **Archive**, **Export JSON** or delete them. **Import JSON** creates policies from an export",
     );
   });
 
@@ -773,7 +840,7 @@ describe("what runs a policy", () => {
       readCommonSource("Server/Utils/Workspace/WorkspaceCommands.ts"),
     ).toContain('Page = "page"');
     expect(readCommonSource("Types/Workflow/Components/OnCall.ts")).toContain(
-      'title: "Page an On-Call Policy"',
+      'title: translationKey("Page an On-Call Policy"),',
     );
     expect(english(ON_CALL_POLICIES)).toContain(
       "| Chat and workflows | `/oneuptime page` in Slack or Microsoft Teams, and a workflow's **Page an On-Call Policy** step |",
@@ -829,7 +896,7 @@ describe("a policy's pages", () => {
       "Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx",
     );
     const order: Array<number> = [
-      overview.indexOf('title: "On-Call Policy Details"'),
+      overview.indexOf('data-testid="on-call-policy-hero"'),
       overview.indexOf("<OnCallPolicySummary"),
       overview.indexOf("<ResponderReadinessCard"),
       overview.indexOf("<OnCallDutyPolicyFeedElement"),
@@ -875,7 +942,7 @@ describe("a policy's pages", () => {
     expect(owners).toContain("if (policyOwners.length > 0) {");
     expect(owners.slice(0, 2500)).toContain("await ProjectService.getOwners(");
     expect(english(ON_CALL_POLICIES)).toContain(
-      "When a page it sends finds no rule for someone, or cannot be delivered, they are emailed; a policy with no owners emails the project's owners instead.",
+      "When a page it sends finds no rule for someone, or cannot be delivered, they are emailed; a policy with no owners emails the Project Owners instead.",
     );
   });
 
@@ -890,7 +957,13 @@ describe("a policy's pages", () => {
       ),
     ).toContain("<NotificationLogsTabs");
 
-    for (const channel of ["Email", "SMS", "Call", "Push"]) {
+    // A phone call and a push notification, by keys of their own (#11418).
+    for (const channel of [
+      "Email",
+      "SMS",
+      "Call (phone call)",
+      "Push (push notification)",
+    ]) {
       expect(tabs).toContain(`name: "${channel}"`);
     }
 
@@ -1028,9 +1101,47 @@ describe("repeating a policy", () => {
         "OnCallDutyPolicyExecutionLog/ExecutePendingExecutions.ts",
       ),
     ).toContain("OnCallEscalationAdvance");
+    const advance: string = readCommonSource(
+      "Server/Utils/OnCall/OnCallEscalationAdvance.ts",
+    );
+
+    expect(advance).toMatch(
+      /repeatCount\s*<=\s*this\.getRepeatsAllowed\(run\)/,
+    );
+
+    /*
+     * The run's repeats (#6946) are the policy's, read as above - and none
+     * for a test page, which walks the levels once. A page from an incident
+     * or alert is never a test page, so it repeats as the policy says.
+     */
+    const repeatsAllowed: string =
+      advance
+        .split("public static getRepeatsAllowed(")[1]
+        ?.split(/\n {2}\}\n/)[0] || "";
+
+    expect(repeatsAllowed).toMatch(
+      /if \(isOnCallTestPage\(run\)\) \{\s*return 0;\s*\}\s*return getOnCallPolicyRepeatsAllowed\(run\.onCallDutyPolicy\);\s*$/,
+    );
+    expect(advance).toContain(
+      'import { getOnCallPolicyRepeatsAllowed } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";',
+    );
+
+    for (const eventType of [
+      UserNotificationEventType.IncidentCreated,
+      UserNotificationEventType.AlertCreated,
+      UserNotificationEventType.IncidentEpisodeCreated,
+      UserNotificationEventType.AlertEpisodeCreated,
+    ]) {
+      expect(isOnCallTestPage({ userNotificationEventType: eventType })).toBe(
+        false,
+      );
+    }
+
     expect(
-      readCommonSource("Server/Utils/OnCall/OnCallEscalationAdvance.ts"),
-    ).toMatch(/<=\s*getOnCallPolicyRepeatsAllowed\(run\.onCallDutyPolicy\)/);
+      isOnCallTestPage({
+        userNotificationEventType: UserNotificationEventType.TestPage,
+      }),
+    ).toBe(true);
     // The switch on with 0 more times never repeats: the card reads it as Stop.
     expect(
       getOnCallPolicyRepeatsAllowed({
@@ -1363,6 +1474,525 @@ describe("paging again when an acknowledged incident or alert is not resolved", 
   });
 });
 
+// ---- The incident role of the people a policy pages ---------------------------------
+
+/*
+ * A policy can give everybody it pages a role on the incident or episode
+ * (OnCallDutyPolicy.incidentRoleId, OnCallPolicyIncidentRole). These hold
+ * the page's words to the card that sets it and the code that gives it.
+ */
+describe("giving the people a policy pages an incident role", () => {
+  const escalationPage: string = readDashboardSource(
+    "Pages/OnCallDuty/OnCallDutyPolicy/Escalation.tsx",
+  );
+  const card: string = readDashboardSource(
+    "Components/OnCallPolicy/IncidentRole/PagedPeopleIncidentRoleCard.tsx",
+  );
+  const copy: string = readDashboardSource(
+    "Components/OnCallPolicy/IncidentRole/PagedPeopleIncidentRole.ts",
+  );
+  const givesRole: string = readCommonSource(
+    "Server/Utils/OnCall/OnCallPolicyIncidentRole.ts",
+  );
+  const paging: string = readCommonSource(
+    "Server/Services/UserNotificationRuleService.ts",
+  );
+  const incidentRoleSection: () => string = (): string => {
+    return section(
+      english(ON_CALL_POLICIES),
+      "## Give the people it pages an incident role",
+    );
+  };
+
+  it("names the card folded under More settings, its Edit button, the dialog, its one question and No role", () => {
+    const fold: number = escalationPage.indexOf("<AdvancedPageSection");
+    const cardAt: number = escalationPage.indexOf(
+      "<PagedPeopleIncidentRoleCard",
+    );
+    const foldEnd: number = escalationPage.indexOf("</AdvancedPageSection>");
+
+    expect(fold).toBeGreaterThan(-1);
+    expect(cardAt).toBeGreaterThan(fold);
+    expect(foldEnd).toBeGreaterThan(cardAt);
+    expect(card).toContain('editButtonText="Edit"');
+    expect(card).toContain(
+      "editModalTitle={PagedPeopleIncidentRoleCopy.dialogTitle}",
+    );
+
+    for (const fact of [
+      'cardTitle: translationKey("Incident Role")',
+      'dialogTitle: translationKey("Edit Incident Role")',
+      'fieldTitle: translationKey("Role")',
+      'noRole: translationKey("No role")',
+      'rowTitle: translationKey("Role of the people it pages")',
+    ]) {
+      expect({ fact, inCode: copy.includes(fact) }).toEqual({
+        fact,
+        inCode: true,
+      });
+    }
+
+    expect(incidentRoleSection()).toContain(
+      "open its **Escalation Rules** page, open **More settings** at the bottom, and click **Edit** on the **Incident Role** card. **Edit Incident Role** asks for a **Role**: one of your project's incident roles, or **No role**, which every policy starts with.",
+    );
+  });
+
+  it("starts every policy at No role: the column is empty until somebody picks one", () => {
+    const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+    const column: ReturnType<OnCallDutyPolicy["getTableColumnMetadata"]> =
+      policy.getTableColumnMetadata("incidentRoleId");
+
+    expect(column).toBeDefined();
+    expect(column?.required).toBe(false);
+    expect(column?.defaultValue).toBeUndefined();
+    expect(card).toContain("placeholder: PagedPeopleIncidentRoleCopy.noRole");
+  });
+
+  it("says who is given it as the code gives it: responders, members, once, one-person roles first come, no second message", () => {
+    // Observers are not: the paging code asks before it gives the role.
+    expect(paging).toContain("isKnownResponderPage: true");
+    expect(paging).toContain(
+      "this.isObserverRun(options.onCallPolicyExecutionLogId)",
+    );
+    expect(incidentRoleSection()).toContain(
+      "Somebody it pages as an observer is not.",
+    );
+
+    expect(givesRole).toContain("TeamMemberService.isUserMemberOfProject");
+    expect(givesRole).toContain("PagedPersonRoleOutcome.AlreadyHeld");
+    expect(givesRole).toContain("PagedPersonRoleOutcome.HeldBySomebodyElse");
+    expect(givesRole).toContain("member.isMemberNotified = true;");
+    expect(incidentRoleSection()).toContain(
+      "as long as they are a member of the project",
+    );
+    expect(incidentRoleSection()).toContain(
+      "a role that takes one person, such as **Incident Commander**, goes to the first person paged while nobody holds it",
+    );
+    expect(incidentRoleSection()).toContain(
+      "they are sent no separate message about the role",
+    );
+  });
+
+  it("names the card's row and what More settings shows while folded", () => {
+    expect(escalationPage).toContain(
+      "foldedSectionItem(PagedPeopleIncidentRoleCopy.cardTitle",
+    );
+    expect(card).toContain("title: PagedPeopleIncidentRoleCopy.rowTitle");
+    expect(incidentRoleSection()).toContain(
+      "The card's **Role of the people it pages** row says which role the policy gives, and **More settings** names it while it is folded.",
+    );
+  });
+
+  it("maps the setting to its API field", () => {
+    expect(english(ON_CALL_POLICIES)).toContain(
+      "| **Role** | `incidentRoleId` |",
+    );
+    expect(english(ON_CALL_POLICIES)).toContain(
+      "`incidentRoleId` is the ID of one of the project's incident roles, or `null` for **No role**.",
+    );
+  });
+});
+
+// ---- When several policies page ---------------------------------------------------
+
+/*
+ * What #7596 asked: a person on call in two of an incident's policies, what
+ * an acknowledgement stops, and a policy started by hand on an acknowledged
+ * incident. OnCallConcurrentPaging (Common) runs the real paging for each
+ * answer; these hold the page's words to the rules it runs on.
+ */
+describe("when several policies page", () => {
+  const severalPolicies: () => string = (): string => {
+    return section(english(ON_CALL_POLICIES), "## When several policies page");
+  };
+  const troubleshooting: () => string = (): string => {
+    return section(english(ON_CALL_POLICIES), "## Troubleshooting");
+  };
+
+  // Runs as the workers read them: who, or what, started each.
+  const POLICY_ID: string = "a-policy";
+  const PERSON_ID: string = "a-person";
+  const WORKFLOW_ID: string = "a-workflow";
+  const startedByOneUptime: OnCallAcknowledgePageRun = {
+    onCallDutyPolicyId: POLICY_ID,
+  };
+  const startedByAWorkflow: OnCallAcknowledgePageRun = {
+    onCallDutyPolicyId: POLICY_ID,
+    triggeredByUserId: PERSON_ID,
+    triggeredByWorkflowId: "a-workflow",
+  };
+  const aTestPage: OnCallAcknowledgePageRun = {
+    onCallDutyPolicyId: POLICY_ID,
+    triggeredByUserId: PERSON_ID,
+    userNotificationEventType: UserNotificationEventType.TestPage,
+  };
+  const startedByHand: OnCallAcknowledgePageRun = {
+    onCallDutyPolicyId: POLICY_ID,
+    triggeredByUserId: PERSON_ID,
+  };
+
+  // The pages the section names as going on, in its order.
+  const pagesThatGoOn: Array<{ name: string; run: OnCallAcknowledgePageRun }> =
+    [
+      {
+        name: "a page again",
+        run: { onCallDutyPolicyId: POLICY_ID, pageAgainNumber: 1 },
+      },
+      {
+        name: "a page to observers",
+        run: {
+          onCallDutyPolicyId: POLICY_ID,
+          triggeredByUserId: PERSON_ID,
+          isObserverPage: true,
+        },
+      },
+      {
+        name: "a page someone sent to people from Slack or Microsoft Teams",
+        run: { triggeredByUserId: PERSON_ID },
+      },
+      { name: "a policy started by hand", run: startedByHand },
+    ];
+
+  const workers: Array<string> = [
+    "OnCallDutyPolicyExecutionLog/ExecutePendingExecutions.ts",
+    "UserOnCallLog/ExecutePendingExecutions.ts",
+  ];
+
+  /*
+   * #7837: somebody two of a record's policies page is paged once - the
+   * second policy's page of them is merged into their open page from the
+   * first (OnCallPageMerge). OnCallConcurrentPaging (Common) runs it.
+   */
+  it("pages someone on call in two policies once, and someone a level names twice once", () => {
+    const levels: string = readCommonSource(
+      "Server/Services/OnCallDutyPolicyEscalationRuleService.ts",
+    );
+    const levelRun: string = levels.slice(
+      levels.indexOf("public async startRuleExecution("),
+    );
+
+    // Each run of a level keeps whom it has paged, and pages each once...
+    expect(levelRun).toContain("const uniqueUserIds: Array<ObjectID> = [];");
+    expect(levelRun).toMatch(
+      /if \(!alreadyNotified\(pagedUserId\)\) \{\s*uniqueUserIds\.push\(pagedUserId\);/,
+    );
+    // ...and merges its page of somebody another policy is paging into that page.
+    expect(levelRun).toContain("await OnCallPageMerge.findCovers(");
+    expect(levelRun).toContain(
+      "OnCallDutyExecutionLogTimelineStatus.AlreadyPaged",
+    );
+    expect(getOnCallPageMergedMessage({ policyName: "Payments" })).toBe(
+      "Already paged about this by Payments, so not paged again.",
+    );
+
+    // The level waits for somebody merged, as for anybody it paged.
+    expect(
+      isOnCallPageLineReached(
+        OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
+      ),
+    ).toBe(true);
+
+    expect(severalPolicies()).toContain(
+      "Someone on call in two of them is paged once. When a policy's level reaches someone another policy is already paging about it, it does not page them again: its execution log shows them as **Already Paged**",
+    );
+    expect(severalPolicies()).toContain(
+      "The level still waits its minutes before the next level, as it does for anybody it paged. Answering that one page answers it for both policies. Within one policy, someone a level names twice, in person and through a team or a schedule, is paged once.",
+    );
+    expect(troubleshooting()).toContain(
+      "Someone on call in two of the policies the incident runs is paged once, by the first policy to reach them, and so is someone a policy and a page from Slack, Microsoft Teams or a workflow both reach.",
+    );
+    expect(troubleshooting()).toContain(
+      "A person the second page did not page again shows **Already Paged** in its **View Timeline**.",
+    );
+  });
+
+  /*
+   * #8859: a page sent to people directly - from a chat, or by a
+   * workflow's paging block - stands for a policy's page of them, and a
+   * workflow's page of somebody another page is paging is merged into it.
+   */
+  it("pages someone a direct page and a policy both reach once", () => {
+    const personPage: OnCallAcknowledgePageRun = {
+      triggeredByUserId: PERSON_ID,
+    };
+    const workflowPage: OnCallAcknowledgePageRun = {
+      triggeredByWorkflowId: WORKFLOW_ID,
+    };
+
+    // A page sent from a chat stands for a policy's page, and is never merged.
+    expect(isOnCallPageACover(personPage)).toBe(true);
+    expect(isOnCallPageMergeable(personPage)).toBe(false);
+    // A workflow's page stands for one, and is merged into one.
+    expect(isOnCallPageACover(workflowPage)).toBe(true);
+    expect(isOnCallPageMergeable(workflowPage)).toBe(true);
+
+    // The line names who sent the page, or the workflow.
+    expect(
+      getOnCallPageMergedLine({
+        kind: OnCallPageCoverKind.PersonPage,
+        name: "Jane Doe",
+      }),
+    ).toBe(
+      "Already paged directly about this by Jane Doe, so not paged again.",
+    );
+    expect(
+      getOnCallPageMergedLine({
+        kind: OnCallPageCoverKind.WorkflowPage,
+        name: "Nightly Checks",
+      }),
+    ).toBe(
+      "Already paged about this through the workflow Nightly Checks, so not paged again.",
+    );
+
+    // A direct page reads covers too, and stays open while a page of it waits.
+    const levels: string = readCommonSource(
+      "Server/Services/OnCallDutyPolicyEscalationRuleService.ts",
+    );
+    const directPage: string = levels.slice(
+      levels.indexOf("public async startDirectPage("),
+      levels.indexOf("private static assertTriggerMatchesEventType("),
+    );
+    expect(directPage).toContain("await this.pageTargets(");
+    expect(
+      levels.slice(levels.indexOf("private async pageTargets(")),
+    ).not.toContain("const covers: Map<string, OnCallPageCover> = ruleId");
+    expect(ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT).toContain(
+      UserNotificationExecutionStatus.AlreadyPaged,
+    );
+
+    expect(severalPolicies()).toContain(
+      "- A page sent to people directly counts too. When a policy's level reaches someone a page from Slack or Microsoft Teams, or a workflow's paging block, is paging about it already, it does not page them again: its execution log names who sent that page, or the workflow. A workflow's paging block does not page again someone a policy or another page is paging already, either.",
+    );
+  });
+
+  it("merges only the pages of a policy that ends on the acknowledgement, and never an observer's page with a responder's", () => {
+    const anObserverPage: OnCallAcknowledgePageRun = {
+      onCallDutyPolicyId: POLICY_ID,
+      isObserverPage: true,
+    };
+
+    for (const run of [startedByOneUptime, startedByAWorkflow]) {
+      expect(isOnCallPageMergeable(run)).toBe(true);
+    }
+
+    // A page again, a page to observers, a page from a chat, a policy started by hand.
+    for (const page of pagesThatGoOn) {
+      expect({
+        page: page.name,
+        merged: isOnCallPageMergeable(page.run),
+      }).toEqual({ page: page.name, merged: false });
+    }
+
+    expect(isOnCallPageMergeable(aTestPage)).toBe(false);
+
+    /*
+     * What a page is merged into: a responder's page - a policy's, or one
+     * sent to people directly (#8859) - never an observer's.
+     */
+    expect(isOnCallPageACover(startedByHand)).toBe(true);
+    expect(isOnCallPageACover(anObserverPage)).toBe(false);
+    expect(isOnCallPageACover({ triggeredByUserId: PERSON_ID })).toBe(true);
+    expect(
+      isOnCallPageACover({
+        triggeredByUserId: PERSON_ID,
+        isObserverPage: true,
+      }),
+    ).toBe(false);
+
+    expect(severalPolicies()).toContain(
+      "A page again, a policy started by hand and a page someone sent from Slack or Microsoft Teams always page their people themselves, even someone another policy is paging. An observer's page and a responder's page are never merged.",
+    );
+  });
+
+  it("hands the page over when the one it stands on ends without an answer, and answers it with that one", () => {
+    const worker: string = readWorkerSource(
+      "UserOnCallLog/ExecutePendingExecutions.ts",
+    );
+
+    expect(worker).toContain("UserNotificationExecutionStatus.AlreadyPaged,");
+    expect(worker).toContain("await OnCallPageMerge.readMergedPage(");
+    expect(worker).toContain("getOnCallPageMergeTakenOverMessage(");
+    expect(
+      readCommonSource("Server/Services/UserOnCallLogTimelineService.ts"),
+    ).toContain("await this.answerMergedPages(page);");
+
+    expect(severalPolicies()).toContain(
+      "Nobody misses a page for being paged once. Their page can end without their answer: they escalate it from one of its messages, which escalates that page only, it cannot be sent, or it stops. Then the other policy, or the workflow's block, pages them itself within a minute, without sending again what reached them. **Escalate** on the incident's page or in the mobile app escalates both.",
+    );
+  });
+
+  it("stops the policies OneUptime or a workflow started within a minute of an acknowledgement", () => {
+    for (const worker of workers) {
+      expect(readWorkerSource(worker)).toMatch(/schedule:[^,]*EVERY_MINUTE,/);
+    }
+
+    expect(EVERY_MINUTE).toBe("* * * * *");
+
+    for (const run of [startedByOneUptime, startedByAWorkflow]) {
+      expect(isOnCallPageEndedOnlyByAnAnswer(run)).toBe(false);
+    }
+
+    expect(severalPolicies()).toContain(
+      "Acknowledging the incident or alert stops every policy running for it within a minute, wherever it is acknowledged",
+    );
+  });
+
+  it("names the pages that go on after an acknowledgement, as both workers tell them apart", () => {
+    for (const page of pagesThatGoOn) {
+      expect({
+        page: page.name,
+        goesOn: isOnCallPageEndedOnlyByAnAnswer(page.run),
+      }).toEqual({ page: page.name, goesOn: true });
+    }
+
+    for (const worker of workers) {
+      expect(readWorkerSource(worker)).toContain(
+        "isOnCallPageEndedOnlyByAnAnswer(",
+      );
+    }
+
+    const names: Array<string> = pagesThatGoOn.map(
+      (page: { name: string }): string => {
+        return page.name;
+      },
+    );
+
+    expect(severalPolicies()).toContain(
+      `Some pages go on after it is acknowledged, until somebody they paged answers or it is resolved: ${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}.`,
+    );
+    expect(troubleshooting()).toContain(
+      "It was started by hand, or it is a page again: it goes on until somebody it paged answers, or the incident is resolved.",
+    );
+  });
+
+  it("starts a policy by hand only for a person, offers its people Acknowledge again, and refuses a resolved record", () => {
+    expect(isOnCallPolicyStartedByHand(startedByHand)).toBe(true);
+
+    for (const run of [startedByOneUptime, startedByAWorkflow, aTestPage]) {
+      expect(isOnCallPolicyStartedByHand(run)).toBe(false);
+    }
+
+    // Answered as a page, as a page again is: with Acknowledge again.
+    expect(isOnCallPageAnsweredAsAPage(startedByHand)).toBe(true);
+    expect(
+      readDashboardSource("Components/OnCallPolicy/PassOn/PassOnPage.ts"),
+    ).toContain('button: translationKey("Acknowledge again")');
+
+    // A person's run for a resolved record is refused, and says why.
+    expect(getOnCallPolicyStartedOnResolvedRecordMessage("incident")).toBe(
+      "This incident is resolved, so no on-call policy was started.",
+    );
+    expect(
+      readCommonSource(
+        "Server/Services/OnCallDutyPolicyExecutionLogService.ts",
+      ),
+    ).toContain(
+      "getOnCallPolicyStartedOnResolvedRecordMessage(resolvedRecordKind)",
+    );
+
+    expect(severalPolicies()).toContain(
+      "A policy started by hand is one started with **Execute On-Call Policy**, or by a page from Slack or Microsoft Teams that names it.",
+    );
+    expect(severalPolicies()).toContain(
+      "once the incident is acknowledged, its page offers them **Acknowledge again**. **Escalate** passes it to the next level. On an incident, alert or episode that is resolved, nothing is started, and you are told why: the dashboard turns **Execute On-Call Policy** off and shows the reason.",
+    );
+
+    /*
+     * Issue #7839: every record's feed turns Execute On-Call Policy off on a
+     * resolved record, with the reason, before any form is filled in.
+     */
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPolicyWords.ts",
+      ),
+    ).toContain("if (data.standing === EventStanding.Resolved) {");
+
+    for (const feed of [
+      "Components/Incident/IncidentFeed.tsx",
+      "Components/Alert/AlertFeed.tsx",
+      "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
+      "Components/AlertEpisode/AlertEpisodeFeed.tsx",
+    ]) {
+      const source: string = readDashboardSource(feed);
+
+      expect({
+        feed,
+        locked: source.includes("getExecuteOnCallPolicyMenuLock({"),
+      }).toEqual({
+        feed,
+        locked: true,
+      });
+      expect({
+        feed,
+        disabled: source.includes("isDisabled={executePolicyLock.isDisabled}"),
+      }).toEqual({ feed, disabled: true });
+      // Archived policies page no one, so the form offers none.
+      expect({
+        feed,
+        liveOnly: source.includes("query: { isArchived: false },"),
+      }).toEqual({ feed, liveOnly: true });
+    }
+  });
+
+  /*
+   * The incident feed's own docs say what its Execute On-Call Policy does
+   * (#7839): it pages until somebody it paged answers, the incident
+   * acknowledged or not; it is turned off on a resolved incident; and the
+   * archived policies, which page nobody, are not offered.
+   */
+  it("says on the incident feed's page what Execute On-Call Policy does by where the incident stands", () => {
+    const feedPage: string = readPage("en", "incidents/notes-owners-and-feed");
+
+    expect(feedPage).toContain(
+      "- **Execute On-Call Policy** — page a policy on demand. It pages the policy's people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered.",
+    );
+
+    // Goes on until answered, whoever acknowledged: a policy started by hand.
+    expect(isOnCallPageEndedOnlyByAnAnswer(startedByHand)).toBe(true);
+
+    const incidentFeed: string = readDashboardSource(
+      "Components/Incident/IncidentFeed.tsx",
+    );
+
+    expect(incidentFeed).toContain(
+      "recordType: OnCallPageRecordType.Incident,",
+    );
+    expect(incidentFeed).toContain("query: { isArchived: false },");
+  });
+
+  /*
+   * A policy started by hand's notifications said what an automatic run's
+   * say - "A new incident has been created" - from nobody (#7838): they now
+   * name who started which policy, and carry the message a page from Slack
+   * or Microsoft Teams that names it wrote, on the run as it is created.
+   */
+  it("says its notifications name who started which policy and carry the page's message, as they word them", () => {
+    const notice: OnCallPersonPageNotice = {
+      pagedByName: "Alice Kim",
+      policyName: "Database escalation",
+      policyLevel: 1,
+      message: "Can you check the database?",
+    };
+
+    expect(getOnCallPersonPageLead(notice)).toBe(
+      "Alice Kim started Database escalation",
+    );
+    expect(getOnCallPersonPageEmailMessageLine(notice)).toBe(
+      "Alice Kim wrote: “Can you check the database?”",
+    );
+    expect(readCommonSource("Server/Services/OnCallPageService.ts")).toContain(
+      "OnCallRunPageMessage.startWith(",
+    );
+    expect(
+      readCommonSource("Server/Services/UserNotificationRuleService.ts"),
+    ).toContain("isOnCallPolicyStartedByHand(run)");
+
+    expect(severalPolicies()).toContain(
+      "shows the reason. Its notifications say who started which policy, and carry the message sent with a page from Slack or Microsoft Teams.",
+    );
+  });
+});
+
 // ---- Execution logs --------------------------------------------------------------
 
 describe("execution logs", () => {
@@ -1391,7 +2021,12 @@ describe("execution logs", () => {
     );
   });
 
-  it("stops a run still Scheduled or Started after 5 minutes as Error", () => {
+  /*
+   * A run that did not finish starting is handed to its escalation, which
+   * pages what its start did not (issue #8405); a direct page or a test
+   * page, which has no escalation to walk, is still stopped as Error.
+   */
+  it("hands a run still Scheduled or Started after 5 minutes to its escalation, and stops a direct or test page as Error", () => {
     const timeout: string = readWorkerSource(
       "OnCallDutyPolicyExecutionLog/TimeoutStuckExecutions.ts",
     );
@@ -1399,9 +2034,56 @@ describe("execution logs", () => {
     expect(timeout).toContain("OneUptimeDate.getSomeMinutesAgo(5)");
     expect(timeout).toContain("status: OnCallDutyPolicyStatus.Started,");
     expect(timeout).toContain("status: OnCallDutyPolicyStatus.Scheduled,");
-    expect(timeout).toContain("OnCallDutyPolicyStatus.Error");
+    expect(timeout).toContain(
+      "OnCallDutyPolicyExecutionLogService.handStartedRunToEscalation",
+    );
+    expect(timeout).toContain(
+      "if (!isOnCallDirectPage(run) && !isOnCallTestPage(run)) {",
+    );
+    expect(timeout).toContain("status: OnCallDutyPolicyStatus.Error,");
     expect(statusTable()).toContain(
-      "| **Scheduled**, **Started** | The run is being set up. One still here after 5 minutes is stopped as **Error**. |",
+      "| **Scheduled**, **Started** | The run is being set up. One still here after 5 minutes did not finish starting: it moves on to **Executing** and pages from where its start stopped. A direct page or a test page still here is stopped as **Error**. |",
+    );
+  });
+
+  /*
+   * A run's step that fails for a moment is tried again, waiting longer
+   * each time, and a run whose step fails every try ends in Error (issues
+   * #8167, #8409): the waits and the tries the table names are the ones
+   * the worker keeps (OnCallPolicyRunRetry).
+   */
+  it("says a failed step is tried again after 1, 2 and 4 minutes, then every 5, and a run stops as Error after 10 tries, about 37 minutes", () => {
+    const waits: Array<number> = [];
+
+    for (
+      let failedTries: number = 1;
+      failedTries < ON_CALL_POLICY_RUN_MAX_TRIES;
+      failedTries++
+    ) {
+      waits.push(getOnCallPolicyRunRetryWaitInMinutes(failedTries));
+    }
+
+    expect(waits.slice(0, 4)).toEqual([1, 2, 4, 5]);
+    expect(
+      waits.slice(3).every((wait: number): boolean => {
+        return wait === ON_CALL_POLICY_RUN_RETRY_LONGEST_WAIT_IN_MINUTES;
+      }),
+    ).toBe(true);
+    expect(ON_CALL_POLICY_RUN_RETRY_LONGEST_WAIT_IN_MINUTES).toBe(5);
+    expect(ON_CALL_POLICY_RUN_MAX_TRIES).toBe(10);
+
+    // From the first try to the tenth.
+    expect(
+      waits.reduce((total: number, wait: number): number => {
+        return total + wait;
+      }, 0),
+    ).toBe(37);
+
+    expect(statusTable()).toContain(
+      "| **Executing** | The run is paging. OneUptime moves it on every minute. A step that fails for a moment, because the database could not be reached for example, is tried again a minute later, then 2 and 4 minutes later, then every 5 minutes. |",
+    );
+    expect(statusTable()).toContain(
+      "| **Error** | The run failed: a step failed in a way a retry cannot fix, such as an escalation rule that was deleted, or failed 10 tries in a row, over about 37 minutes. **View Status Message** says why. |",
     );
   });
 
@@ -1433,14 +2115,14 @@ describe("execution logs", () => {
       readCommonSource("UI/Components/OnCallDirectPage/DirectPageLabel.tsx"),
     ).toContain('DIRECT_PAGE_LABEL: string = translationKey("Direct page")');
     expect(statusTable()).toContain(
-      "- **On-Call Duty → Advanced → Execution Logs**, for every policy, with direct pages from workflows and chat listed as **Direct page**;",
+      "- **On-Call → Advanced → Execution Logs**, for every policy, with direct pages from workflows and chat listed as **Direct page**;",
     );
     expect(statusTable()).toContain(
       "- the **On-Call Executions** page of an incident or an alert.",
     );
   });
 
-  it("names the timeline's button, title and columns, and the line for a schedule with nobody on call", () => {
+  it("names the timeline's button, title and columns - how each page reached its person among them - and the line for a schedule with nobody on call", () => {
     const table: string = readDashboardSource(
       "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
     );
@@ -1462,11 +2144,27 @@ describe("execution logs", () => {
       expect(timeline).toContain(`title: "${column}"`);
     }
 
-    expect(timeline).toContain(
-      'translator.translateText("No one was on call")',
+    expect(timeline).toContain('text="No one was on call"');
+
+    /*
+     * "Notified Via" (#6585): the channels each page went out by, by the
+     * names its chips give them.
+     */
+    const notifiedVia: string = readDashboardSource(
+      "Components/OnCallPolicy/ExecutionLogs/NotifiedVia.tsx",
     );
+
+    expect(timeline).toContain("title: NOTIFIED_VIA_TITLE,");
+    expect(notifiedVia).toContain(
+      'NOTIFIED_VIA_TITLE: string = translationKey("Notified Via")',
+    );
+
+    for (const label of ["Phone call", "SMS", "Email", "Push notification"]) {
+      expect(notifiedVia).toContain(`translationKey("${label}")`);
+    }
+
     expect(statusTable()).toContain(
-      "**View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. A schedule with nobody on call shows **No one was on call** instead of a person.",
+      "**View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person.",
     );
   });
 
@@ -1525,7 +2223,7 @@ describe("archiving and deleting a policy", () => {
       readCommonSource("UI/Components/BulkUpdate/BulkArchiveActions.tsx"),
     ).toContain('title: "Unarchive"');
     expect(english(ON_CALL_POLICIES)).toContain(
-      "- It leaves the **On-Call Policies** list for **On-Call Duty → Advanced → Archived Policies**, where **Unarchive** puts it back in service.",
+      "- It leaves the **On-Call Policies** list for **On-Call → Advanced → Archived Policies**, where **Unarchive** puts it back in service.",
     );
   });
 
@@ -1622,7 +2320,7 @@ describe("who can change a policy, and the policy API", () => {
       section(english(ON_CALL_POLICIES), "## API and Terraform"),
     ).map(tableCells);
 
-    expect(rows.length).toBe(6);
+    expect(rows.length).toBe(7);
 
     for (const row of rows) {
       const column: string = (row[1] || "").replace(/`/g, "");
@@ -1651,8 +2349,9 @@ describe("user overrides", () => {
       "Starts",
       "Ends",
     ]);
+    // Said when adding one; an edit says what it may change instead.
     expect(USER_OVERRIDE_FORM).toContain(
-      'description: "It starts now unless you pick another time."',
+      ': "It starts now unless you pick another time.",',
     );
     expect(USER_OVERRIDE_FORM).toContain('"Next person in the rotation"');
     expect(english(USER_OVERRIDES)).toContain(
@@ -1694,8 +2393,9 @@ describe("user overrides", () => {
       "**Global User Overrides**",
       "**On-Call Policy User Overrides**",
     ]);
+    // The global page is under Schedules since #9701.
     expect(placement).toEqual([
-      "**On-Call Duty → Advanced → User Overrides**",
+      "**On-Call → Schedules → User Overrides**",
       "A policy's **User Overrides**",
     ]);
     expect(english(USER_OVERRIDES)).toContain(
@@ -1732,7 +2432,361 @@ describe("user overrides", () => {
       }),
     ).toEqual([3, 2, 1, 0]);
     expect(english(USER_OVERRIDES)).toContain(
-      "When two overrides for the same person overlap, the policy's own one wins over a global one, and one that names who covers wins over a skip.",
+      "A policy's own override may overlap a global one for the same person: on that policy, the policy's own one is used while both apply, and the form says so.",
+    );
+    expect(english(USER_OVERRIDES)).toContain(
+      "one that names who covers over a skip, then the one that starts first, then the one added first.",
+    );
+  });
+
+  /*
+   * Issue #7630: two overrides of one person may not overlap in one scope -
+   * both on a policy, or both global. The server refuses the second one,
+   * added or moved, under the project's lock on override times, naming the
+   * one it overlaps; the form says so as soon as the times are picked, with
+   * Edit that override. Back to back is no overlap, and a policy's own
+   * override over a global one is allowed.
+   */
+  it("refuses two overrides of one person that overlap on one policy, or both globally, as the rule, the service and the form hold it", () => {
+    const at: (hour: number) => Date = (hour: number): Date => {
+      return new Date(Date.UTC(2026, 11, 22, hour));
+    };
+    const override: (
+      policy: string | null,
+      from: number,
+      until: number,
+    ) => UserOverrideTimes = (
+      policy: string | null,
+      from: number,
+      until: number,
+    ): UserOverrideTimes => {
+      return {
+        overrideUserId: "away",
+        routeAlertsToUserId: "cover",
+        onCallDutyPolicyId: policy,
+        startsAt: at(from),
+        endsAt: at(until),
+      };
+    };
+
+    // On one policy, and both global: refused.
+    expect(
+      UserOverrideOverlap.isConflict(
+        override("policy", 9, 17),
+        override("policy", 13, 19),
+      ),
+    ).toBe(true);
+    expect(
+      UserOverrideOverlap.isConflict(
+        override(null, 9, 17),
+        override(null, 13, 19),
+      ),
+    ).toBe(true);
+    // Back to back: one ends as the next one starts.
+    expect(
+      UserOverrideOverlap.isConflict(
+        override("policy", 9, 17),
+        override("policy", 17, 19),
+      ),
+    ).toBe(false);
+    // A policy's own over a global one: allowed, and said.
+    expect(
+      UserOverrideOverlap.isConflict(
+        override("policy", 9, 17),
+        override(null, 13, 19),
+      ),
+    ).toBe(false);
+    expect(
+      UserOverrideOverlap.getOtherScopeOverlaps(override("policy", 9, 17), [
+        override(null, 13, 19),
+      ]),
+    ).toHaveLength(1);
+
+    const service: string = readCommonSource(
+      "Server/Services/OnCallDutyPolicyUserOverrideService.ts",
+    );
+
+    expect(service).toContain("protected override async getCreateLimit(");
+    expect(service).toContain("protected override async getUpdateLimit(");
+    expect(service).toContain("UserOverrideOverlap.getConflictSentence({");
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/UserOverrides/UserOverrideOverlapNotice.tsx",
+      ),
+    ).toContain('translationKey("Edit that override")');
+    // Skip until... says it beside its times too (issue #7898).
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/OnCallScheduleLayer/SkipLayerUserModal.tsx",
+      ),
+    ).toContain("<UserOverrideOverlapNotice");
+
+    const page: string = english(USER_OVERRIDES);
+
+    expect(page).toContain(
+      "Two overrides for the same person cannot overlap on the same policy, or when both are global. The form, and **Skip until…** on a schedule's layers, say so beside the times as soon as they are picked, with **Edit that override** to change that one instead. One can end as the next one starts.",
+    );
+    expect(page).toContain(
+      "So is one that overlaps another override for the same person on the same policy, or when both are global: the refusal names the one it overlaps.",
+    );
+  });
+
+  /*
+   * Overlaps saved before the rule are left as they were. Where two
+   * overlap, the one used is the one paging and the schedules follow
+   * (compareUse): one that names who covers over a skip, then the one that
+   * starts first, then the one added first. The lists mark both.
+   */
+  it("marks overlaps saved before the rule, and says which one is used, in the order paging follows", () => {
+    const base: UserOverrideTimes = {
+      overrideUserId: "away",
+      routeAlertsToUserId: "cover",
+      onCallDutyPolicyId: "policy",
+      startsAt: new Date("2026-12-22T09:00:00Z"),
+      endsAt: new Date("2026-12-22T17:00:00Z"),
+      createdAt: new Date("2026-12-01T00:00:00Z"),
+    };
+    const skip: UserOverrideTimes = { ...base, routeAlertsToUserId: null };
+    const later: UserOverrideTimes = {
+      ...base,
+      startsAt: new Date("2026-12-22T10:00:00Z"),
+    };
+    const addedLater: UserOverrideTimes = {
+      ...base,
+      createdAt: new Date("2026-12-02T00:00:00Z"),
+    };
+
+    expect(UserOverrideOverlap.compareUse(base, skip)).toBeLessThan(0);
+    expect(UserOverrideOverlap.compareUse(base, later)).toBeLessThan(0);
+    expect(UserOverrideOverlap.compareUse(base, addedLater)).toBeLessThan(0);
+    expect(UserOverrideOverlap.getUseReason(base, skip)).toBe(
+      UserOverrideUseReason.NamesCover,
+    );
+    expect(UserOverrideOverlap.getUseReason(base, later)).toBe(
+      UserOverrideUseReason.StartsFirst,
+    );
+    expect(UserOverrideOverlap.getUseReason(base, addedLater)).toBe(
+      UserOverrideUseReason.AddedFirst,
+    );
+    expect(USER_OVERRIDE_OVERLAPS_LABEL).toBe("Overlaps");
+    expect(english(USER_OVERRIDES)).toContain(
+      "Overrides that overlapped before this rule are left as they are. Both are marked **Overlaps**, which says which one is used: one that names who covers over a skip, then the one that starts first, then the one added first.",
+    );
+
+    // Shortening one adds no time, so the rule does not hold it back.
+    expect(
+      UserOverrideOverlap.addsTime(
+        { startsAt: base.startsAt, endsAt: base.endsAt },
+        {
+          startsAt: base.startsAt,
+          endsAt: new Date("2026-12-22T12:00:00Z"),
+        },
+      ),
+    ).toBe(false);
+    expect(
+      UserOverrideOverlap.addsTime(
+        { startsAt: base.startsAt, endsAt: base.endsAt },
+        {
+          startsAt: base.startsAt,
+          endsAt: new Date("2026-12-22T18:00:00Z"),
+        },
+      ),
+    ).toBe(true);
+    expect(english(USER_OVERRIDES)).toContain(
+      "Either one can still be shortened, or ended with **End Now**: only a change that adds time is held to the rule.",
+    );
+  });
+
+  /*
+   * Issue #7631: an override is edited in place. Who covers and both
+   * times can change - who is away and the policy cannot (no update
+   * permission on their columns) - an ended override cannot change, nor the
+   * start of one that has started, and a time moved is never moved into
+   * the past (UserOverrideEdit, which the service and the form share).
+   */
+  it("edits an override as the model, the edit rule and the form hold it", () => {
+    const override: OnCallDutyPolicyUserOverride =
+      new OnCallDutyPolicyUserOverride();
+    const updatable: (column: string) => boolean = (
+      column: string,
+    ): boolean => {
+      return (
+        (override.getColumnAccessControlFor(column)?.update || []).length > 0
+      );
+    };
+
+    expect(
+      [
+        "routeAlertsToUserId",
+        "startsAt",
+        "endsAt",
+        "overrideUserId",
+        "onCallDutyPolicyId",
+      ].map(updatable),
+    ).toEqual([true, true, true, false, false]);
+
+    const now: Date = new Date("2026-12-22T12:00:00Z");
+    const inForce: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-22T09:00:00Z"),
+      endsAt: new Date("2026-12-22T17:00:00Z"),
+    };
+    const upcoming: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-23T09:00:00Z"),
+      endsAt: new Date("2026-12-23T17:00:00Z"),
+    };
+    const ended: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-21T09:00:00Z"),
+      endsAt: new Date("2026-12-21T17:00:00Z"),
+    };
+
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: ended,
+        change: { endsAt: new Date("2026-12-24T09:00:00Z") },
+        now: now,
+      }),
+    ).toBe(USER_OVERRIDE_ENDED_REFUSAL);
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: inForce,
+        change: { startsAt: new Date("2026-12-22T13:00:00Z") },
+        now: now,
+      }),
+    ).toBe(USER_OVERRIDE_STARTED_REFUSAL);
+    // Ending it now: the current minute is allowed.
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: inForce,
+        change: { endsAt: now },
+        now: now,
+      }),
+    ).toBeNull();
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: inForce,
+        change: { endsAt: new Date("2026-12-22T11:00:00Z") },
+        now: now,
+      }),
+    ).toBe(USER_OVERRIDE_END_IN_PAST_REFUSAL);
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: upcoming,
+        change: { startsAt: new Date("2026-12-22T11:00:00Z") },
+        now: now,
+      }),
+    ).toBe(USER_OVERRIDE_START_IN_PAST_REFUSAL);
+    expect(
+      UserOverrideEdit.getRefusal({
+        saved: upcoming,
+        change: {
+          startsAt: new Date("2026-12-23T08:00:00Z"),
+          endsAt: new Date("2026-12-23T18:00:00Z"),
+        },
+        now: now,
+      }),
+    ).toBeNull();
+
+    // Each row's own Edit, locked on an override that has ended.
+    expect(USER_OVERRIDE_TABLE).toContain('title: "Edit",');
+    expect(USER_OVERRIDE_TABLE).toContain(
+      "return USER_OVERRIDE_ENDED_REFUSAL;",
+    );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx",
+      ),
+    ).toContain('dataTestId="active-override-edit"');
+
+    const page: string = english(USER_OVERRIDES);
+
+    expect(page).toContain(
+      "Click **Edit** on an override's row, on either **User Overrides** page or in the list of user overrides on a schedule's **Layers** page.",
+    );
+    expect(page).toContain(
+      "- **Who covers?** can change until the override ends. Set it back to **Next person in the rotation** to skip the person instead.",
+    );
+    expect(page).toContain(
+      "- **Starts** can move until the override starts, and then stays as it is. **Ends** can move until the override ends: to end it now, use **End Now**. Neither can be moved into the past.",
+    );
+    expect(page).toContain(
+      "- **Who is away?** cannot change. For somebody else, add a new override.",
+    );
+    expect(page).toContain(
+      "An override that has ended cannot be changed: its **Edit** is locked and says why.",
+    );
+    expect(page).not.toContain("An override cannot be edited");
+  });
+
+  /*
+   * Issue #7899: End Now ends an override under way at once, from its
+   * row's menu, the schedule's list of overrides and its edit form, asking
+   * first. One that has not started has nothing to end; the API ends one
+   * at the server's clock.
+   */
+  it("ends an override under way early, as End Now, its route and the rule hold it", () => {
+    const now: Date = new Date("2026-12-22T12:00:30Z");
+    const inForce: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-22T09:00:00Z"),
+      endsAt: new Date("2026-12-22T17:00:00Z"),
+    };
+    const upcoming: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-23T09:00:00Z"),
+      endsAt: new Date("2026-12-23T17:00:00Z"),
+    };
+    const ended: { startsAt: Date; endsAt: Date } = {
+      startsAt: new Date("2026-12-21T09:00:00Z"),
+      endsAt: new Date("2026-12-21T17:00:00Z"),
+    };
+
+    // At the start of the current minute, which an edit may set too.
+    expect(UserOverrideEdit.getEndNow(inForce, now)?.toISOString()).toBe(
+      "2026-12-22T12:00:00.000Z",
+    );
+    expect(UserOverrideEdit.getEndNowRefusal(upcoming, now)).toBe(
+      USER_OVERRIDE_END_NOW_NOT_STARTED_REFUSAL,
+    );
+    expect(UserOverrideEdit.getEndNowRefusal(ended, now)).toBe(
+      USER_OVERRIDE_ENDED_REFUSAL,
+    );
+    expect(USER_OVERRIDE_END_NOW_NOT_STARTED_REFUSAL).toContain(
+      "To call it off, delete it.",
+    );
+
+    const endNow: string = readDashboardSource(
+      "Components/OnCallPolicy/UserOverrides/UserOverrideEndNow.tsx",
+    );
+    expect(endNow).toContain('translationKey("End Now")');
+    // In the row's menu, beside it on the schedule, under Ends in its form.
+    expect(USER_OVERRIDE_TABLE).toContain(
+      "title: USER_OVERRIDE_END_NOW_ACTION,",
+    );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx",
+      ),
+    ).toContain('dataTestId="active-override-end-now"');
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/UserOverrides/UserOverrideFormModal.tsx",
+      ),
+    ).toContain('dataTestId="user-override-end-now"');
+
+    expect(USER_OVERRIDE_END_NOW_ROUTE).toBe("/:id/end-now");
+    expect(
+      readCommonSource("Server/API/OnCallDutyPolicyUserOverrideAPI.ts"),
+    ).toContain("USER_OVERRIDE_END_NOW_ROUTE");
+
+    const page: string = english(USER_OVERRIDES);
+
+    expect(page).toContain("## End an override early");
+    expect(page).toContain(
+      "To bring someone back before their override ends, click **End Now**: in the override's row menu on either **User Overrides** page, beside it in the list of user overrides on a schedule's **Layers** page, or under **Ends** in its edit form. It asks first,",
+    );
+    expect(page).toContain(
+      "**End Now** is offered only while an override is under way: one that has not started yet has nothing to end, so delete it instead.",
+    );
+    expect(page).toContain(
+      "To end an override that is under way, send `POST /api/on-call-duty-policy-user-override/<override-id>/end-now`. It ends at the server's clock, and the answer gives its new `endsAt`.",
     );
   });
 
@@ -1809,6 +2863,8 @@ describe("user overrides", () => {
       Permission.EditOnCallDutyPolicyUserOverride,
       Permission.DeleteOnCallDutyPolicyUserOverride,
       Permission.ReadOnCallDutyPolicyUserOverride,
+      // A custom permission too, never a role's: its own paragraph names it.
+      Permission.ManageTeamOnCallDutyPolicyUserOverride,
     ];
     const changers: Array<string> = roleTitles(
       override.createRecordPermissions,
@@ -1824,11 +2880,15 @@ describe("user overrides", () => {
     expect(changers).toEqual(
       roleTitles(override.deleteRecordPermissions, custom),
     );
+    expect(changers).toEqual(
+      roleTitles(override.updateRecordPermissions, custom),
+    );
     expect(override.createBillingPlan).toBe(PlanType.Growth);
     expect(english(USER_OVERRIDES)).toContain(
-      `${listed(changers)} can add and delete overrides; ${listed(readersOnly)} can see them. In a custom role, the permissions are ${listed(
+      `${listed(changers)} can add, edit and delete overrides; ${listed(readersOnly)} can see them. In a custom role, the permissions are ${listed(
         permissionTitles([
           Permission.CreateOnCallDutyPolicyUserOverride,
+          Permission.EditOnCallDutyPolicyUserOverride,
           Permission.DeleteOnCallDutyPolicyUserOverride,
           Permission.ReadOnCallDutyPolicyUserOverride,
         ]),
@@ -1857,6 +2917,9 @@ describe("user overrides", () => {
       'this.checkGlobalOverrideAccess(createBy.props, "create");',
     );
     expect(service).toContain(
+      'this.checkGlobalOverrideAccess(updateBy.props, "update");',
+    );
+    expect(service).toContain(
       'this.checkGlobalOverrideAccess(deleteBy.props, "delete");',
     );
     expect(access).toContain("projectWideOnly: true,");
@@ -1871,13 +2934,113 @@ describe("user overrides", () => {
       "An override on a policy follows the policy's scope.",
     );
     expect(page).toContain(
-      "A global override applies to every policy, another team's included, so adding or deleting one takes the override permission over the whole project.",
+      "A global override applies to every policy, another team's included, so adding, editing or deleting one takes the override permission over the whole project.",
     );
     expect(page).toContain(
-      "**Add User Override** and **Delete** on **On-Call Duty → Advanced → User Overrides** are locked and say why",
+      "**Add User Override**, **Edit**, **End Now** and **Delete** on **On-Call → Schedules → User Overrides** are locked and say why",
     );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/UserOverrides/GlobalUserOverrideLock.ts",
+      ),
+    ).toContain("[ModelAction.Update]: GLOBAL_USER_OVERRIDE_EDIT_REFUSAL,");
     expect(page).toContain(
       "an override with no `onCallDutyPolicyId` is refused for a permission limited to labels or to owned policies.",
+    );
+  });
+
+  /*
+   * Issue #9733: Manage On-Call Policy User Overrides for Own Team lets
+   * people add, edit and delete the overrides of the people of the teams
+   * that give it to them, and nobody else's. It is a custom permission, not
+   * a role's; it writes overrides but does not read them; the service
+   * refuses anyone else, and an API key, in no team, reaches nobody; the
+   * pickers list those teams' people, and an override naming anyone else
+   * has its buttons locked - Skip until... beside anyone else on a layer
+   * too (#9884), and in the mobile app as on the Dashboard (#9883).
+   */
+  it("says Manage On-Call Policy User Overrides for Own Team reaches only the people of the teams given it, as the service and the pages hold it", () => {
+    const override: OnCallDutyPolicyUserOverride =
+      new OnCallDutyPolicyUserOverride();
+    const team: Permission = Permission.ManageTeamOnCallDutyPolicyUserOverride;
+    const props: PermissionProps | undefined =
+      PermissionHelper.getAllPermissionProps().find(
+        (candidate: PermissionProps): boolean => {
+          return candidate.permission === team;
+        },
+      );
+
+    expect(props?.isAssignableToTenant).toBe(true);
+    expect(props?.isRolePermission).toBe(false);
+    expect(override.createRecordPermissions).toContain(team);
+    expect(override.updateRecordPermissions).toContain(team);
+    expect(override.deleteRecordPermissions).toContain(team);
+    expect(override.readRecordPermissions).not.toContain(team);
+    expect(override.readRecordPermissions).toContain(Permission.OnCallViewer);
+
+    const service: string = readCommonSource(
+      "Server/Services/OnCallDutyPolicyUserOverrideService.ts",
+    );
+
+    expect(service).toContain(
+      "UserOverrideTeamAccess.reachesEveryone(held, modelPermissions)",
+    );
+    expect(service).toContain("USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL,");
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/UserOverrides/UserOverrideForm.ts",
+      ),
+    ).toContain("onlyMembersOfTeamIds: teamLimit.teamIds,");
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/UserOverrides/UserOverrideTable.tsx",
+      ),
+    ).toContain("return getUserOverrideTeamLock({");
+
+    const page: string = english(USER_OVERRIDES);
+
+    expect(page).toContain(
+      `give it **${PermissionHelper.getTitle(team)}**, directly or through a custom role.`,
+    );
+    expect(page).toContain(
+      "the person who is away and the person who covers are each in one of their teams given this permission; their other teams do not count.",
+    );
+    expect(page).toContain(
+      "**Who is away?** and **Who covers?** list only those teams' people and say why, and **Edit**, **End Now** and **Delete** are locked, saying why, on an override that names anyone else.",
+    );
+
+    // Skip until... on a layer (#9884), and the mobile app's screens (#9883).
+    expect(page).toContain(
+      "**Skip until…** on a schedule's layers is locked beside anyone else, saying why, and the mobile app lists and locks the same way.",
+    );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/OnCallScheduleLayer/Layers.tsx",
+      ),
+    ).toContain("getUserOverrideTeamAwayLock({");
+    expect(
+      readPackageFile("MobileApp/src/screens/CreateOnCallOverrideScreen.tsx"),
+    ).toContain("getOverrideTeamHint(teamPeople.teamNames)");
+    expect(
+      readPackageFile("MobileApp/src/screens/OnCallOverridesScreen.tsx"),
+    ).toContain("return getOverrideTeamLock({");
+    expect(
+      readPackageFile("MobileApp/src/screens/EditOnCallOverrideScreen.tsx"),
+    ).toContain('testID="edit-override-team-locked"');
+    expect(page).toContain(
+      `To see the overrides, they still need **${PermissionHelper.getTitle(
+        Permission.ReadOnCallDutyPolicyUserOverride,
+      )}**, or a role that has it, such as **${PermissionHelper.getTitle(
+        Permission.OnCallViewer,
+      )}**.`,
+    );
+    expect(page).toContain(
+      "an API key, which is in no team, reaches nobody with it.",
+    );
+    expect(page).toContain(
+      `Someone who also holds **${PermissionHelper.getTitle(
+        Permission.OnCallMember,
+      )}**, or another permission that reaches everyone, is not limited by it.`,
     );
   });
 
@@ -1985,6 +3148,27 @@ describe("user overrides", () => {
       "User overrides are the `/api/on-call-duty-policy-user-override` resource:",
     );
   });
+
+  /*
+   * A change is the resource's own update - PUT on the record, the fields
+   * in `data` - checked by the same rule as the form (UserOverrideEdit),
+   * with who is away and the policy left as they are.
+   */
+  it("says how the API changes an override, and what it refuses, as the service holds it", () => {
+    expect(readCommonSource("Server/API/BaseAPI.ts")).toContain(
+      "router.put(\n      `${new this.entityType().getCrudApiPath()?.toString()}/:id`,",
+    );
+
+    const service: string = readCommonSource(
+      "Server/Services/OnCallDutyPolicyUserOverrideService.ts",
+    );
+
+    expect(service).toContain("UserOverrideEdit.getRefusal({");
+
+    expect(english(USER_OVERRIDES)).toContain(
+      "To change an override, send `PUT /api/on-call-duty-policy-user-override/<override-id>` with the fields to change in `data`: `routeAlertsToUserId` (`null` to skip the person instead), `startsAt` and `endsAt`. `overrideUserId` and `onCallDutyPolicyId` cannot change. An override that has ended cannot be changed, nor can the start of one that has started, and a time that is changed cannot be moved into the past.",
+    );
+  });
 });
 
 // ---- Readiness ---------------------------------------------------------------------
@@ -2085,7 +3269,7 @@ describe("readiness", () => {
     expect(READINESS_SERVICE).toContain(
       "addResponder(row.routeAlertsToUserId, ResponderSource.Override);",
     );
-    expect(READINESS_SERVICE).toContain(
+    expect(READINESS_TYPES).toContain(
       '  Direct = "Direct",\n  Team = "Team",\n  Schedule = "Schedule",\n  Override = "Override",',
     );
     /*
@@ -2182,20 +3366,53 @@ describe("readiness", () => {
       "Project Owner",
       "Project Admin",
       "On-Call Admin",
-      "Edit On-Call Duty Policy",
+      "Edit On-Call Policy",
     ]);
     expect(english(READINESS_AND_REPORTS)).toContain(
-      "Nobody is reminded more than once in 24 hours, and one go reminds at most 250 people. Sending reminders takes **Project Owner**, **Project Admin** or **On-Call Admin**, or **Edit On-Call Duty Policy** in a custom role.",
+      "Nobody is reminded more than once in 24 hours, and one go reminds at most 250 people. Sending reminders takes **Project Owner**, **Project Admin** or **On-Call Admin**, or **Edit On-Call Policy** in a custom role.",
     );
   });
 
-  it("does not let ready responders be ticked", () => {
-    expect(READINESS_PAGE).toContain("isItemSelectable={isRemindable}");
+  it("reminds a ready responder only of a phone method the project asks for", () => {
+    /*
+     * A ready responder is reminded only when the project asks people on
+     * call for a phone method and they have none (#7449); anybody may be
+     * ticked by someone who may apply the project's default ladder (#7450).
+     */
+    expect(READINESS_PAGE).toContain("isItemSelectable={isSelectable}");
+    /*
+     * The rule the reminder, Readiness and the bell share (#7040): anything
+     * but Ready, or a phone method the project asks for and they lack.
+     */
     expect(READINESS_PAGE).toContain(
-      "return row.status !== READINESS_STATUS_READY;",
+      "return hasNotificationSetupToFinish(row.readiness);",
+    );
+    expect(
+      readCommonSource("Types/OnCallDutyPolicy/NotificationSetupToFinish.ts"),
+    ).toContain(
+      "readiness.status !== READY_READINESS_STATUS ||\n    readiness.isMissingPhoneMethod === true",
+    );
+    expect(READINESS_PAGE).toContain(
+      "return isDefaultLadderOffered || isRemindable(row);",
+    );
+    expect(READINESS_PAGE).toContain(
+      "await sendSetupReminders(onClickProps.items.filter(isRemindable));",
     );
     expect(english(READINESS_AND_REPORTS)).toContain(
-      "Ready responders cannot be ticked: there is nothing to remind them about.",
+      "A ready responder is reminded only when they have **No phone method**: there is nothing else to remind them about.",
+    );
+  });
+
+  it("applies the default ladder from the same list, to the people ticked", () => {
+    expect(READINESS_PAGE).toContain("useApplyDefaultLadderBulkAction");
+    expect(READINESS_PAGE).toContain(
+      "defaultLadder.length > 0 && canApplyDefaultLadder();",
+    );
+    expect(english(READINESS_AND_REPORTS)).toContain(
+      "2. Click **Apply Default Ladder**. The confirmation shows the ladder and names everyone it changes.",
+    );
+    expect(english(READINESS_AND_REPORTS)).toContain(
+      "Applying it takes **Project Owner** or **Project Admin**, or **Edit User Notification Rules** in a custom role.",
     );
   });
 
@@ -2228,6 +3445,30 @@ describe("readiness", () => {
       "- Under **Users**, open a member, then **Readiness** in the **On-Call** section: their status, their methods and their coverage grid.",
     );
   });
+
+  /*
+   * The bell's own line (#7040): everyone a policy pages whose setup is not
+   * finished, by the rule the setup reminder and Readiness use
+   * (hasNotificationSetupToFinish), opening their checklist.
+   */
+  it("says the bell asks anyone on a policy to finish their own setup, by the rule Readiness uses", () => {
+    const nudge: string = readDashboardSource(
+      "Components/Header/NotificationSetupNudge.ts",
+    ).replace(/\s+/g, " ");
+
+    expect(nudge).toContain(
+      'title: translationKey("Finish setting up your notifications")',
+    );
+    expect(nudge).toContain(
+      "if (!hasNotificationSetupToFinish(readiness)) { return null; }",
+    );
+    expect(nudge).toContain(
+      "if (!readiness || readiness.reachedVia.length === 0) { return null; }",
+    );
+    expect(english(READINESS_AND_REPORTS)).toContain(
+      "- Anyone on a policy whose own setup is not finished sees **Finish setting up your notifications** in the bell at the top of every page, which opens their setup checklist.",
+    );
+  });
 });
 
 // ---- The weekly readiness email ---------------------------------------------------
@@ -2245,7 +3486,7 @@ describe("the weekly readiness email", () => {
     );
     expect(digest).toContain("await ProjectService.sendEmailToProjectOwners(");
     expect(english(READINESS_AND_REPORTS)).toContain(
-      "When anyone in it is **Unreachable** or **Needs setup**, the project's owners get one email",
+      "When anyone in it is **Unreachable** or **Needs setup**, the Project Owners get one email",
     );
     expect(english(READINESS_AND_REPORTS)).toContain(
       "A week with everyone ready sends nothing",
@@ -2266,14 +3507,14 @@ describe("the weekly readiness email", () => {
 
 // ---- User On Call Time ---------------------------------------------------------------
 
-describe("User On Call Time", () => {
+describe("User On-Call Time", () => {
   const report: string = readDashboardSource(
     "Components/OnCallPolicy/TimeLog/OnCallDutyTimeLogTable.tsx",
   );
 
   it("is under Reports, with the columns and the starting range the page has", () => {
     expect(sectionByTitle(onCallDutyMenu(), "Reports").items).toEqual([
-      "User On Call Time",
+      "User On-Call Time",
     ]);
     expect(report).toContain('title: "User",');
     expect(report).toContain('title: "Time user was on call",');
@@ -2281,18 +3522,29 @@ describe("User On Call Time", () => {
     expect(TimeRange.PAST_ONE_MONTH).toBe("Past 1 Month");
     expect(
       firstColumn(
-        section(english(READINESS_AND_REPORTS), "## User On Call Time"),
+        section(english(READINESS_AND_REPORTS), "## User On-Call Time"),
       ),
     ).toEqual(["**User**", "**Time user was on call**"]);
     expect(english(READINESS_AND_REPORTS)).toContain(
-      "**On-Call Duty → Reports → User On Call Time** shows how long each person was on call, over a range you pick: **Past 1 Month** to start with.",
+      "**On-Call → Reports → User On-Call Time** shows how long each person was on call, over a range you pick: **Past 1 Month** to start with.",
     );
   });
 
   it("counts time on call through two policies once, and time still going on up to now", () => {
-    expect(report).toContain("// Merge overlapping time periods");
+    const timeInRange: string = readCommonSource(
+      "Types/OnCallDutyPolicy/OnCallTimeInRange.ts",
+    );
+
+    expect(report).toContain("getMinutesOnCallInRange({");
+    expect(report).toContain("now: now,");
     expect(report).toContain(
-      "let endDate: Date = log.endsAt || OneUptimeDate.getCurrentDate();",
+      "const now: Date = OneUptimeDate.getCurrentDate();",
+    );
+    expect(timeInRange).toContain(
+      "// Merge overlapping time periods: time on call through two policies at once counts once.",
+    );
+    expect(timeInRange).toContain(
+      "const stintEnd: Date = stint.endsAt || data.now;",
     );
     expect(english(READINESS_AND_REPORTS)).toContain(
       "Time on call through two policies at once counts once, and time still going on counts up to now.",

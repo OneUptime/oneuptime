@@ -20,14 +20,16 @@ OneUptime Cloud では、API キーはプロジェクトが **Growth** プラン
 `oneuptime login` は API キーと OneUptime のアドレスをコンテキストとして保存し、現在のコンテキストにします。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引数またはオプション | 内容 |
 | --- | --- |
-| `<api-key>` | プロジェクトの API キー |
-| `<instance-url>` | OneUptime のアドレス: `https://oneuptime.com`、または `https://oneuptime.example.com` のような自社サーバーのアドレス |
+| `[api-key]` | プロジェクトの API キー（省略すると安全に対話入力、`--api-key-stdin` または `ONEUPTIME_API_KEY` を使用可能） |
+| `[instance-url]` | OneUptime のアドレス: `https://oneuptime.com`、または `https://oneuptime.example.com` のような自社サーバーのアドレス |
 | `--context-name <name>` | コンテキストを保存する名前。既定値: `default` |
+| `--api-key-stdin` | 標準入力から API キーを読み取ります |
+| `--skip-verify` | OneUptime での検証を行わずに認証情報を保存します |
 
 たとえば `production` という名前のコンテキストの場合:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 `Logged in successfully. Context "production" is now active.` と応答します。アドレス末尾のスラッシュは取り除かれ、同じ名前でもう一度ログインするとそのコンテキストが置き換わります。
 
 > [!NOTE]
-> `login` はキーについて OneUptime に問い合わせずに保存します。OneUptime がキーを受け付けることを確かめるには `oneuptime whoami --check` を実行してください。
+> `login` は `--skip-verify` が指定されない限り、保存前に OneUptime でキーを検証します。ターミナルでは `[api-key]` を省略して非表示プロンプトから入力するか、`--api-key-stdin` でパイプ入力できます。
 
 ## コンテキスト
 
@@ -199,7 +201,7 @@ oneuptime whoami --check
 :::
 
 :::details 「API error (400): Invalid API Key」というメッセージ
-キーが OneUptime の API キーではないか、期限切れか、リセットされています。**プロジェクト設定 → 詳細 → API キー** にあるキーのページからもう一度コピーし(**有効期限** の日付もそこにあります)、同じコンテキスト名でもう一度ログインしてください。コマンドは終了コード `2` で終了します。
+キーが OneUptime の API キーではないか、期限切れか、リセットされています。**プロジェクト設定 → 詳細 → API キー** で、末尾の文字からキーを見つけ、**有効期限** の日付を確認してください。手元にないキーを再び表示することはできません。キーのページでリセットし、新しいキーを使って同じコンテキスト名でもう一度ログインしてください。コマンドは終了コード `2` で終了します。
 :::
 
 :::details 「API error (402): API keys need the Growth plan」というメッセージ

@@ -13,7 +13,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
   ErrorFunction,
@@ -60,6 +60,14 @@ import {
 } from "../Utils/SystemdUnits";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/UI/Components/Detail/EmptyValue";
+import SystemdUnitKind from "../../../Components/Host/SystemdUnitKind";
+import SystemdUnitFailedPill, {
+  SystemdFailedUnitsPill,
+} from "../../../Components/Host/SystemdUnitFailedPill";
+import { SystemdFailedUnit } from "../Utils/SystemdUnitFailure";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * Like processes and Windows services, unit state is a point-in-time sample
@@ -257,19 +265,23 @@ const HostSystemdUnits: FunctionComponent<
       });
   }, [rows, translator.language]);
 
+  /*
+   * One option per kind, as systemd writes it (service, socket, timer) and
+   * as the Type column shows it: never a word looked up in the locale.
+   */
   const unitTypeOptions: Array<FilterChipDropdownOption> = useMemo(() => {
     const counts: Map<string, number> = new Map();
     for (const row of rows) {
-      counts.set(row.unitTypeLabel, (counts.get(row.unitTypeLabel) || 0) + 1);
+      counts.set(row.unitType, (counts.get(row.unitType) || 0) + 1);
     }
     return Array.from(counts.entries())
       .sort((a: [string, number], b: [string, number]) => {
         return a[0].localeCompare(b[0]);
       })
-      .map(([label, count]: [string, number]) => {
+      .map(([kind, count]: [string, number]) => {
         return {
-          value: label,
-          label: translator.translateTerm(label),
+          value: kind,
+          label: kind || EMPTY_VALUE_MARK,
           sublabel: translator.translatePlural(
             { one: "{{count}} unit", other: "{{count}} units" },
             count,
@@ -297,7 +309,7 @@ const HostSystemdUnits: FunctionComponent<
 
     if (unitTypeFilter.length > 0) {
       data = data.filter((row: SystemdUnitRow) => {
-        return unitTypeFilter.includes(row.unitTypeLabel);
+        return unitTypeFilter.includes(row.unitType);
       });
     }
 
@@ -307,13 +319,13 @@ const HostSystemdUnits: FunctionComponent<
         sortKey === "activeState"
           ? a.stateLabel
           : sortKey === "unitType"
-            ? a.unitTypeLabel
+            ? a.unitType
             : a.name;
       const bVal: string =
         sortKey === "activeState"
           ? b.stateLabel
           : sortKey === "unitType"
-            ? b.unitTypeLabel
+            ? b.unitType
             : b.name;
       const cmp: number = aVal.localeCompare(bVal, undefined, {
         sensitivity: "base",
@@ -350,6 +362,9 @@ const HostSystemdUnits: FunctionComponent<
     stateFilter.length > 0 ||
     unitTypeFilter.length > 0;
 
+  // The host's name, as its journal lines carry it: what a failed unit reads why by.
+  const hostIdentifier: string = (host?.hostIdentifier as string) || "";
+
   const tableColumns: Array<Column<SystemdUnitRow>> = useMemo(() => {
     return [
       {
@@ -382,10 +397,10 @@ const HostSystemdUnits: FunctionComponent<
         headerTooltip: HOST_METRIC_DESCRIPTIONS.unitListType,
         hideOnMobile: true,
         getElement: (row: SystemdUnitRow): ReactElement => {
-          return (
-            <span className="text-sm text-gray-600">
-              {translator.translateText(row.unitTypeLabel)}
-            </span>
+          return row.unitType ? (
+            <SystemdUnitKind kind={row.unitType} />
+          ) : (
+            <TableEmptyValue />
           );
         },
       },
@@ -396,6 +411,23 @@ const HostSystemdUnits: FunctionComponent<
         headerTooltip: HOST_METRIC_DESCRIPTIONS.unitListState,
         getElement: (row: SystemdUnitRow): ReactElement => {
           const meta: SystemdStateMeta = activeStateMeta(row.activeState);
+          const route: Route | null = unitViewRouteFor(row);
+
+          /*
+           * A failed unit's Failed opens why it failed (#9960): the dialog
+           * its page opens, with View to that page.
+           */
+          if (row.activeState === "failed" && hostIdentifier) {
+            return (
+              <SystemdUnitFailedPill
+                hostIdentifier={hostIdentifier}
+                unitName={row.name}
+                unitRoute={route || undefined}
+                testId="systemd-units-unit-failed"
+              />
+            );
+          }
+
           return (
             <span
               className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset ${meta.pill}`}
@@ -413,7 +445,24 @@ const HostSystemdUnits: FunctionComponent<
         disableSort: true,
       },
     ];
-  }, [modelId]);
+  }, [modelId, hostIdentifier]);
+
+  /*
+   * The units the snapshot reads as failed, each with its page: what the
+   * count above the list opens (#9960), whatever the filters show.
+   */
+  const failedUnits: Array<SystemdFailedUnit> = useMemo(() => {
+    return rows
+      .filter((row: SystemdUnitRow): boolean => {
+        return row.activeState === "failed";
+      })
+      .map((row: SystemdUnitRow): SystemdFailedUnit => {
+        return {
+          name: row.name,
+          route: unitViewRouteFor(row) || undefined,
+        };
+      });
+  }, [rows, modelId]);
 
   const actionButtons: Array<ActionButtonSchema<SystemdUnitRow>> = [
     {
@@ -570,26 +619,41 @@ const HostSystemdUnits: FunctionComponent<
           {translator.translateText("Clear filters")}
         </button>
       )}
-      <span className="ml-auto text-xs text-gray-500">
-        {hasActiveFilters
-          ? translator.translatePlural(
-              {
-                one: "{{shown}} of {{count}} unit",
-                other: "{{shown}} of {{count}} units",
-              },
-              rows.length,
-              { shown: translator.formatNumber(processedData.length) },
-            )
-          : translator.translatePlural(
-              { one: "{{count}} unit", other: "{{count}} units" },
-              rows.length,
-            )}
-      </span>
+      <div className="ms-auto flex flex-wrap items-center gap-2">
+        {/*
+         * How many units failed, opening which and why (#9960): a unit on
+         * any page of the list, whatever the filters show.
+         */}
+        {failedUnits.length > 0 && hostIdentifier ? (
+          <SystemdFailedUnitsPill
+            hostIdentifier={hostIdentifier}
+            units={failedUnits}
+            testId="systemd-units-failed"
+          />
+        ) : (
+          <></>
+        )}
+        <span className="text-xs text-gray-500">
+          {hasActiveFilters
+            ? translator.translatePlural(
+                {
+                  one: "{{shown}} of {{count}} unit",
+                  other: "{{shown}} of {{count}} units",
+                },
+                rows.length,
+                { shown: translator.formatNumber(processedData.length) },
+              )
+            : translator.translatePlural(
+                { one: "{{count}} unit", other: "{{count}} units" },
+                rows.length,
+              )}
+        </span>
+      </div>
     </div>
   );
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -607,7 +671,7 @@ const HostSystemdUnits: FunctionComponent<
    */
   const noItemsMessage: string =
     rows.length === 0
-      ? `No systemd unit metrics in the last ${UNIT_LOOKBACK_MINUTES} minutes. Add the systemd receiver to your collector: see the Documentation tab.`
+      ? `No systemd unit metrics in the last ${UNIT_LOOKBACK_MINUTES}${NO_BREAK_SPACE}minutes. Add the systemd receiver to your collector: see the Documentation tab.`
       : "No units match the current filters.";
 
   /*

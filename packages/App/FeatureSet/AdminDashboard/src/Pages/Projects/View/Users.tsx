@@ -18,8 +18,18 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
-import { useUserEmailRegistrationStatus } from "Common/UI/Utils/UserEmailRegistrationStatus";
+import {
+  drawInviteeEmailField,
+  getInviteeEmailError,
+  readFormTeamId,
+} from "Common/UI/Components/InviteeEmailField/InviteeEmailFormField";
+import {
+  INVITEE_NAME_DESCRIPTION,
+  shouldAskForInviteeName,
+} from "Common/UI/Utils/InviteeName";
+import { InviteSuggestion } from "Common/Types/Team/InviteSuggestions";
 import { InviteTeam } from "Common/UI/Utils/DefaultInviteTeam";
 import { JSONObject } from "Common/Types/JSON";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
@@ -29,6 +39,21 @@ import ModelPage from "Common/UI/Components/Page/ModelPage";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import InvitationLinkModal, {
+  INVITATION_LINK_COPY,
+  getInvitationLinkRowAction,
+} from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  MembersNotSignedUp,
+  useMembersNotSignedUp,
+} from "Common/UI/Components/InvitationLink/MembersNotSignedUp";
+import {
+  InvitationEmailsNotSent,
+  useInvitationEmailsNotSent,
+} from "Common/UI/Components/InvitationLink/InvitationEmailsNotSent";
+import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
+import PendingInvitationPill from "../../../Components/User/PendingInvitationPill";
 import React, {
   Fragment,
   FunctionComponent,
@@ -37,6 +62,7 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ProjectUsers: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
@@ -45,6 +71,37 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
   const [showInviteUserModal, setShowInviteUserModal] =
     useState<boolean>(false);
   const [isFilterApplied, setIsFilterApplied] = useState<boolean>(false);
+
+  /*
+   * A server that cannot send email sends no invitation (#6825): the dialog
+   * says so, and once the invitation is made this master admin is handed
+   * the link to send - then goes on to the person's page. A pending row's
+   * Get Invitation Link reads it again, and stays on the list (#7168).
+   */
+  const cannotSendEmail: boolean = useServerCanSendEmail() === false;
+
+  /*
+   * A member whose invitation was accepted for them before they had an
+   * account still has to sign up (#8191): their row says so, and offers
+   * their link.
+   */
+  const membersNotSignedUp: MembersNotSignedUp =
+    useMembersNotSignedUp(cannotSendEmail);
+  const [invitationLinkFor, setInvitationLinkFor] = useState<{
+    teamMemberId: ObjectID;
+    userPage: Route | null;
+    // Their latest invitation email was not sent, on a server that sends email.
+    isEmailNotSent: boolean;
+  } | null>(null);
+
+  /*
+   * A pending person whose latest invitation email the mail service refused
+   * says Email Not Sent, not Invitation Sent (#9518), read from the
+   * project's Email Logs; their row offers the link, and Resend Invitation
+   * (#9519).
+   */
+  const invitationEmailsNotSent: InvitationEmailsNotSent =
+    useInvitationEmailsNotSent(!cannotSendEmail, { isAcrossProjects: true });
 
   /*
    * The team Invite User starts on: the project's members team, found by the
@@ -57,7 +114,16 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
   );
   const [isPreparingInvite, setIsPreparingInvite] = useState<boolean>(false);
 
+  /*
+   * The address of the person last picked from the email box's
+   * suggestions: someone with an account, so Invite New User asks no name
+   * for them (Common/UI/Utils/InviteeName).
+   */
+  const [pickedInviteeEmail, setPickedInviteeEmail] = useState<string>("");
+
   const openInviteUserModal: () => Promise<void> = async (): Promise<void> => {
+    // A new invitation: nobody is picked yet.
+    setPickedInviteeEmail("");
     setIsPreparingInvite(true);
 
     const team: InviteTeam | null = await findProjectDefaultTeam({
@@ -82,12 +148,6 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
     } as FormValues<TeamMember>;
   }, [defaultInviteTeam]);
 
-  const { isEmailRegistered, checkEmail } = useUserEmailRegistrationStatus({
-    getRequestHeaders: () => {
-      return AdminModelAPI.getCommonHeaders();
-    },
-  });
-
   return (
     <ModelPage<Project>
       modelId={projectId}
@@ -95,19 +155,23 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
       modelType={Project}
       modelAPI={AdminModelAPI}
       title={t("pages.projectUsers.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.projects"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.PROJECTS] as Route,
           ),
         },
         {
           title: t("breadcrumbs.project"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.PROJECT_VIEW] as Route,
             { modelId: projectId },
@@ -115,6 +179,7 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
         },
         {
           title: t("breadcrumbs.projectUsers"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.PROJECT_USERS] as Route,
             { modelId: projectId },
@@ -137,12 +202,42 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
           isEditable={false}
           isCreateable={false}
           isViewable={true}
+          // Whose invitation email a pending row asks about, and in which project (#9518).
+          selectMoreFields={{
+            userId: true,
+            projectId: true,
+          }}
+          actionButtons={[
+            getInvitationLinkRowAction<TeamMember>({
+              isAvailable: cannotSendEmail,
+              isNotSignedUp: membersNotSignedUp.isNotSignedUp,
+              isEmailNotSent: (item: TeamMember): boolean => {
+                return Boolean(invitationEmailsNotSent.getNotSent(item));
+              },
+              onOpen: (teamMemberId: ObjectID, item: TeamMember) => {
+                setInvitationLinkFor({
+                  teamMemberId: teamMemberId,
+                  userPage: null,
+                  isEmailNotSent:
+                    !cannotSendEmail &&
+                    Boolean(invitationEmailsNotSent.getNotSent(item)),
+                });
+              },
+            }),
+            getResendInvitationRowAction<TeamMember>({
+              isAvailable: !cannotSendEmail,
+            }),
+          ]}
+          onFetchSuccess={(rows: Array<TeamMember>) => {
+            membersNotSignedUp.onFetchSuccess(rows);
+            invitationEmailsNotSent.onFetchSuccess(rows);
+          }}
           onFilterApplied={(isApplied: boolean) => {
             setIsFilterApplied(isApplied);
           }}
           cardProps={{
             title: t("pages.projectUsers.cardTitle"),
-            description: t("pages.projectUsers.cardDescription"),
+            description: t("pages.projectUsers.listDescription"),
             buttons: [
               {
                 title: t("pages.projectUsers.inviteUser"),
@@ -162,7 +257,7 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
           noItemsMessage={
             isFilterApplied
               ? t("pages.projectUsers.noItemsFiltered")
-              : t("pages.projectUsers.noItems")
+              : t("pages.projectUsers.emptyMessage")
           }
           query={{
             projectId: projectId,
@@ -232,7 +327,12 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                       ? `${name} (${email})`
                       : name || email || userId;
 
-                  options.push({ value: userId, label: label });
+                  // A person's name and email, as they gave them.
+                  options.push({
+                    value: userId,
+                    label: label,
+                    isUserContent: true,
+                  });
                 }
 
                 return options;
@@ -289,15 +389,15 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
               type: FieldType.Element,
               getElement: (item: TeamMember): ReactElement => {
                 if (!item.user) {
-                  return <p>-</p>;
+                  return <TableEmptyValue />;
                 }
                 const name: string =
                   item.user.name?.toString() ||
                   item.user.email?.toString() ||
-                  "-";
+                  "";
                 return (
                   <div>
-                    <p className="font-medium">{name}</p>
+                    <p className="font-medium">{name || <TableEmptyValue />}</p>
                     {item.user.email ? (
                       <p className="text-xs text-gray-500">
                         {item.user.email.toString()}
@@ -317,9 +417,11 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
               type: FieldType.Element,
               getElement: (item: TeamMember): ReactElement => {
                 if (!item.team) {
-                  return <p>-</p>;
+                  return <TableEmptyValue />;
                 }
-                return <p>{item.team.name?.toString() || "-"}</p>;
+                return (
+                  <p>{item.team.name?.toString() || <TableEmptyValue />}</p>
+                );
               },
             },
             {
@@ -330,9 +432,25 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
               type: FieldType.Element,
               getElement: (item: TeamMember): ReactElement => {
                 if (item.hasAcceptedInvitation) {
-                  return <Pill text="Member" color={Green} />;
+                  return (
+                    <div className="flex space-x-2">
+                      <Pill text="Member" color={Green} />
+                      {membersNotSignedUp.isNotSignedUp(item) && (
+                        <Pill
+                          text={INVITATION_LINK_COPY.notSignedUpPill}
+                          color={Yellow}
+                        />
+                      )}
+                    </div>
+                  );
                 }
-                return <Pill text="Invitation Sent" color={Yellow} />;
+                // Invited, Email Not Sent (#9518) or Invitation Sent.
+                return (
+                  <PendingInvitationPill
+                    cannotSendEmail={cannotSendEmail}
+                    notSent={invitationEmailsNotSent.getNotSent(item)}
+                  />
+                );
               },
             },
           ]}
@@ -344,6 +462,7 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
             modelAPI={AdminModelAPI}
             name="Invite New User"
             title={t("pages.projectUsers.inviteUserTitle")}
+            isTitleTranslated={true}
             description={t("pages.projectUsers.inviteUserDescription")}
             onClose={() => {
               setShowInviteUserModal(false);
@@ -359,16 +478,25 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                 teamMember.user?.id?.toString() ||
                 teamMember.userId?.toString() ||
                 "";
-              if (userId) {
-                Navigation.navigate(
-                  RouteUtil.populateRouteParams(
+              const userPage: Route | null = userId
+                ? RouteUtil.populateRouteParams(
                     RouteMap[PageMap.PROJECT_USER_VIEW] as Route,
                     {
                       modelId: projectId,
                       subModelId: new ObjectID(userId),
                     },
-                  ),
-                );
+                  )
+                : null;
+
+              // No email went out: the link to send first, then the page.
+              if (cannotSendEmail && teamMember.id) {
+                setInvitationLinkFor({
+                  teamMemberId: teamMember.id,
+                  userPage: userPage,
+                  isEmailNotSent: false,
+                });
+              } else if (userPage) {
+                Navigation.navigate(userPage);
               }
               setShowInviteUserModal(false);
             }}
@@ -378,8 +506,8 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
               modelAPI: AdminModelAPI,
               id: "invite-user-form",
               /*
-               * One page, as the Dashboard's Invite User is: the email (and a
-               * name when the address has no account yet), the team - the
+               * One page, as the Dashboard's Invite User is: the email (and,
+               * once one is typed, a name for a new account), the team - the
                * members team to start with, named in its description - and
                * the master admin's auto-accept box. It was two steps (User,
                * Team), whose Invite could be pressed on the first one without
@@ -391,32 +519,57 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                     user: true,
                   },
                   title: "Email",
-                  description:
-                    "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to the team you selected.",
-                  fieldType: FormFieldSchemaType.Email,
+                  description: cannotSendEmail
+                    ? INVITATION_LINK_COPY.inviteDescriptionForAdmin
+                    : "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to the team you selected.",
+                  /*
+                   * The form's text box, which suggests people as it is
+                   * typed in, as the Dashboard's Invite User does, each with
+                   * where they stand for the team picked below (#9826,
+                   * Common/UI/Components/InviteeEmailField): the project's
+                   * people, and on a server somebody runs its other
+                   * accounts.
+                   */
+                  fieldType: FormFieldSchemaType.CustomComponent,
                   required: true,
                   placeholder: "member@company.com",
                   overrideFieldKey: "email",
-                  onChange: (value: string) => {
-                    checkEmail(value);
+                  customValidation: getInviteeEmailError,
+                  getCustomElement: (
+                    values: FormValues<TeamMember>,
+                    customProps: CustomElementProps,
+                  ): ReactElement => {
+                    return drawInviteeEmailField({
+                      customProps: customProps,
+                      projectId: projectId.toString(),
+                      teamId: readFormTeamId((values as JSONObject)["team"]),
+                      onPick: (suggestion: InviteSuggestion) => {
+                        setPickedInviteeEmail(suggestion.email);
+                      },
+                    });
                   },
                 },
                 {
                   field: {
                     user: true,
                   },
+                  /*
+                   * Asked for every address typed, as the Dashboard's forms
+                   * ask it (#9745): the server uses it only for an account
+                   * nobody has signed up to yet. Not for the person picked
+                   * from the suggestions, who has an account and a name.
+                   */
                   title: "Name",
-                  description:
-                    "This email is not registered on OneUptime yet. Enter the name of the user you would like to invite — we will use it to set up their new account.",
+                  description: INVITEE_NAME_DESCRIPTION,
                   fieldType: FormFieldSchemaType.Text,
                   required: false,
                   placeholder: "John Smith",
                   overrideFieldKey: "name",
                   showIf: (values: FormValues<TeamMember>): boolean => {
-                    return (
-                      Boolean((values as JSONObject)["email"]) &&
-                      isEmailRegistered === false
-                    );
+                    return shouldAskForInviteeName({
+                      email: (values as JSONObject)["email"],
+                      pickedEmail: pickedInviteeEmail,
+                    });
                   },
                 },
                 {
@@ -454,6 +607,8 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                       return {
                         label: team.name?.toString() || "",
                         value: team._id?.toString() || "",
+                        // A team's name is its project's, drawn as written.
+                        isUserContent: true,
                       };
                     });
                   },
@@ -472,6 +627,21 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                 },
               ],
               formType: FormType.Create,
+            }}
+          />
+        )}
+
+        {invitationLinkFor && (
+          <InvitationLinkModal
+            teamMemberId={invitationLinkFor.teamMemberId}
+            isEmailNotSent={invitationLinkFor.isEmailNotSent}
+            onClose={() => {
+              const userPage: Route | null = invitationLinkFor.userPage;
+              setInvitationLinkFor(null);
+
+              if (userPage) {
+                Navigation.navigate(userPage);
+              }
             }}
           />
         )}

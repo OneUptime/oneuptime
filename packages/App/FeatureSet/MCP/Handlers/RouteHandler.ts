@@ -41,7 +41,10 @@ import {
   ExpressResponse,
   NextFunction,
   ExpressJson,
+  RequestHandler,
 } from "Common/Server/Utils/Express";
+import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
+import { getRequestBodyLimit } from "Common/Server/Utils/RequestBodyLimit";
 import { createMCPServerInstance, McpServer } from "../Server/MCPServer";
 import { registerToolHandlers } from "./ToolHandler";
 import { BearerChallenge } from "../OAuth/BearerChallenge";
@@ -49,10 +52,18 @@ import { setupMcpOAuthRoutes } from "../OAuth/OAuthRoutes";
 import RequestGate, { CredentialResolution } from "../OAuth/RequestGate";
 import { McpCredential } from "../Types/McpCredential";
 import { McpToolInfo } from "../Types/McpTypes";
+import {
+  AVAILABLE_TOOLSET_NAMES,
+  ResolvedRequestTools,
+  resolveRequestTools,
+} from "../Tools/Toolsets";
 import { ROUTE_PREFIXES, API_KEY_HEADERS } from "../Config/ServerConfig";
 import {
   ACCEPT_HEADER,
   AcceptNegotiationResult,
+  CONTENT_TYPE_HEADER,
+  ContentTypeNegotiationResult,
+  JSON_CONTENT_TYPE,
   KNOWN_PROTOCOL_VERSIONS,
   MCP_PROTOCOL_VERSION_HEADER,
   NORMALIZED_ACCEPT_HEADER,
@@ -63,14 +74,19 @@ import {
   getLatestSupportedProtocolVersion,
   isInitializeRequestBody,
   negotiateProtocolVersion,
+  negotiateRequestContentType,
   negotiateResponseFormat,
   readHeaderValue,
   removeRequestHeader,
+  requestHasBody,
   sanitizeForLog,
   setRequestHeader,
 } from "../Utils/TransportNegotiation";
 import logger from "Common/Server/Utils/Logger";
 import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
+import McpOAuthRateLimit, {
+  McpOAuthRateLimitBucket,
+} from "Common/Server/Middleware/McpOAuthRateLimit";
 
 const WWW_AUTHENTICATE_HEADER: string = "WWW-Authenticate";
 
@@ -167,6 +183,46 @@ function sendChallenge(res: ExpressResponse, challenge: BearerChallenge): void {
   res.status(challenge.statusCode).json(challenge.body);
 }
 
+/*
+ * The Content-Type a request's body was relabelled from, kept for the
+ * diagnostics: by the time they are written the header says
+ * application/json. Undefined for a body that came with no Content-Type.
+ */
+const relabelledContentTypes: WeakMap<ExpressRequest, string | undefined> =
+  new WeakMap<ExpressRequest, string | undefined>();
+
+/**
+ * Label a JSON-RPC body JSON when its client labelled it `text/plain` or
+ * `application/octet-stream`, or sent no Content-Type (TransportNegotiation,
+ * item 3). It runs before the route's parser, which reads only a body
+ * labelled JSON, and so before the SDK, which answers 415 to any other
+ * label. A body that turns out not to be JSON is refused by the parser
+ * (400), as one labelled JSON is.
+ */
+function labelJsonRpcBodyAsJson(
+  req: ExpressRequest,
+  _res: ExpressResponse,
+  next: NextFunction,
+): void {
+  const negotiation: ContentTypeNegotiationResult = negotiateRequestContentType(
+    {
+      contentTypeHeader: req.headers[CONTENT_TYPE_HEADER],
+      hasBody: requestHasBody(req.headers),
+    },
+  );
+
+  if (negotiation.readAsJson) {
+    relabelledContentTypes.set(req, negotiation.requestedContentType);
+    setRequestHeader(
+      asHeaderMutable(req),
+      CONTENT_TYPE_HEADER,
+      JSON_CONTENT_TYPE,
+    );
+  }
+
+  next();
+}
+
 /**
  * Setup routes for a specific prefix
  */
@@ -178,9 +234,48 @@ function setupRoutesForPrefix(
   const mcpEndpoint: string = prefix;
   const mcpHandler: McpHandlerFunction = createMCPHandler(tools);
 
+  /*
+   * The JSON-RPC body. StartServer parses one sent uncompressed before this
+   * runs, held to the route's limit (RequestBodyLimit); a gzip one it only
+   * inflates, under the same limit, and this parses it from those bytes
+   * (RequestBodyParser) - where body-parser alone read the spent stream
+   * again and answered a valid body 500 (#10643). Held to the route's limit
+   * too, so a body gzipped is taken as the same body sent as it is.
+   */
+  const readJsonRpcBody: RequestHandler = RequestBodyParser.create(
+    ExpressJson,
+    { limit: getRequestBodyLimit(mcpEndpoint).bytes },
+  );
+
+  const mcpRateLimitMiddleware: RequestHandler =
+    McpOAuthRateLimit.getMiddleware(
+      McpOAuthRateLimitBucket.McpRequest,
+      (data: {
+        req: ExpressRequest;
+        res: ExpressResponse;
+        statusCode: number;
+      }): void => {
+        data.res.status(data.statusCode).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32000,
+            message: "Too many MCP requests. Please try again later.",
+          },
+          id: null,
+        });
+      },
+    );
+
   // MCP endpoint for all methods (GET for SSE, POST for requests, DELETE for cleanup)
   app.get(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
-  app.post(mcpEndpoint, mcpCorsMiddleware, ExpressJson(), mcpHandler);
+  app.post(
+    mcpEndpoint,
+    mcpCorsMiddleware,
+    mcpRateLimitMiddleware,
+    labelJsonRpcBodyAsJson,
+    readJsonRpcBody,
+    mcpHandler,
+  );
   app.delete(mcpEndpoint, mcpCorsMiddleware, mcpHandler);
 
   // OPTIONS handler for CORS preflight requests
@@ -284,6 +379,27 @@ async function handleStatelessRequest(
   res: ExpressResponse,
   tools: McpToolInfo[],
 ): Promise<void> {
+  const resolvedTools: ResolvedRequestTools = resolveRequestTools(
+    tools,
+    req.query?.["toolsets"],
+  );
+
+  if (resolvedTools.invalidToolsets.length > 0) {
+    res.status(400).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32602,
+        message: `Unknown MCP toolset(s): ${resolvedTools.invalidToolsets.join(", ")}. Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+        data: {
+          invalidToolsets: resolvedTools.invalidToolsets,
+          availableToolsets: AVAILABLE_TOOLSET_NAMES,
+        },
+      },
+      id: null,
+    });
+    return;
+  }
+
   /*
    * Who is calling, read fresh from this request's headers: an API key, an
    * OAuth access token, or nobody (which is enough for the public tools). A
@@ -303,7 +419,7 @@ async function handleStatelessRequest(
 
   const challenge: BearerChallenge | null = RequestGate.getChallenge({
     body: req.body,
-    tools,
+    tools: resolvedTools.callableTools,
     credential,
   });
 
@@ -318,6 +434,12 @@ async function handleStatelessRequest(
    * this server's own normalized headers.
    */
   const snapshot: McpRequestSnapshot = snapshotMcpRequest(req);
+
+  if (relabelledContentTypes.has(req)) {
+    logger.info(
+      `MCP: read a request body not labelled ${JSON_CONTENT_TYPE} as JSON ${describeMcpRequest(snapshot)}`,
+    );
+  }
 
   /*
    * Settle the protocol version and the response format BEFORE the SDK sees the
@@ -355,7 +477,12 @@ async function handleStatelessRequest(
         : {},
     );
 
-  registerToolHandlers(mcpServer, tools, credential);
+  registerToolHandlers(
+    mcpServer,
+    resolvedTools.callableTools,
+    credential,
+    resolvedTools.listedTools,
+  );
 
   transport.onerror = (error: Error): void => {
     /*
@@ -414,12 +541,16 @@ async function handleStatelessRequest(
  * The negotiation deliberately overwrites the protocol-version and Accept
  * headers in place, so reading them back later would report this server's own
  * values. A diagnostic that echoes what we wrote is worse than none at all —
- * the whole point of these logs is to identify the offending client.
+ * the whole point of these logs is to identify the offending client. The
+ * Content-Type is rewritten earlier still, before the body is parsed
+ * (labelJsonRpcBodyAsJson), so the label the client sent is read from what
+ * that kept.
  */
 interface McpRequestSnapshot {
   jsonrpcMethod: string;
   protocolVersion: string;
   accept: string;
+  contentType: string;
   userAgent: string;
 }
 
@@ -427,6 +558,10 @@ function snapshotMcpRequest(req: ExpressRequest): McpRequestSnapshot {
   const body: { method?: unknown } | undefined = req.body as
     | { method?: unknown }
     | undefined;
+
+  const clientContentType: string | undefined = relabelledContentTypes.has(req)
+    ? relabelledContentTypes.get(req)
+    : readHeaderValue(req.headers[CONTENT_TYPE_HEADER]);
 
   return {
     jsonrpcMethod:
@@ -439,6 +574,7 @@ function snapshotMcpRequest(req: ExpressRequest): McpRequestSnapshot {
       ) || "none",
     accept:
       sanitizeForLog(readHeaderValue(req.headers[ACCEPT_HEADER])) || "none",
+    contentType: sanitizeForLog(clientContentType) || "none",
     userAgent:
       sanitizeForLog(readHeaderValue(req.headers["user-agent"])) || "unknown",
   };
@@ -454,6 +590,7 @@ function describeMcpRequest(snapshot: McpRequestSnapshot): string {
     `jsonrpcMethod=${snapshot.jsonrpcMethod}`,
     `protocolVersion=${snapshot.protocolVersion}`,
     `accept=${snapshot.accept}`,
+    `contentType=${snapshot.contentType}`,
     `userAgent=${snapshot.userAgent}`,
   ];
 
@@ -616,16 +753,34 @@ function setupToolsEndpoint(
 ): void {
   const endpoint: string = `${prefix}/tools`;
 
-  app.get(endpoint, (_req: ExpressRequest, res: ExpressResponse) => {
-    const toolsList: Array<{ name: string; description: string }> = tools.map(
-      (tool: McpToolInfo) => {
+  app.get(endpoint, (req: ExpressRequest, res: ExpressResponse) => {
+    const resolvedTools: ResolvedRequestTools = resolveRequestTools(
+      tools,
+      req.query?.["toolsets"],
+    );
+
+    if (resolvedTools.invalidToolsets.length > 0) {
+      res.status(400).json({
+        error: `Unknown MCP toolset(s): ${resolvedTools.invalidToolsets.join(", ")}. Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
+        invalidToolsets: resolvedTools.invalidToolsets,
+        availableToolsets: AVAILABLE_TOOLSET_NAMES,
+      });
+      return;
+    }
+
+    const toolsList: Array<{ name: string; description: string }> =
+      resolvedTools.listedTools.map((tool: McpToolInfo) => {
         return {
           name: tool.name,
           description: tool.description,
         };
-      },
-    );
-    res.json({ tools: toolsList, count: toolsList.length });
+      });
+    res.json({
+      tools: toolsList,
+      count: toolsList.length,
+      activeToolsets: resolvedTools.activeToolsets,
+      availableToolsets: AVAILABLE_TOOLSET_NAMES,
+    });
   });
 }
 

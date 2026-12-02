@@ -6,7 +6,7 @@
 - [Глобальные параметры](#глобальные-параметры): Параметры, которые принимает каждая команда.
 - [Вход и контексты](#вход-и-контексты): login и команды context.
 - [Команды ресурсов](#команды-ресурсов): Операции, поля и действия каждого ресурса.
-- [Другие команды](#другие-команды): deploy, dbt upload, data-checks apply, whoami, resources, version и help.
+- [Другие команды](#другие-команды): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version и help.
 :::
 
 ## Команды
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-Сохраняет API-ключ и адрес как контекст и делает его текущим. См. [Вход](/docs/cli/authentication#вход).
+Проверяет и сохраняет API-ключ и адрес как контекст и делает его текущим. См. [Вход](/docs/cli/authentication#вход).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Аргумент или параметр | Обязателен | Что это | По умолчанию |
 | --- | --- | --- | --- |
-| `<api-key>` | Да | API-ключ вашего проекта | |
-| `<instance-url>` | Да | Адрес вашего OneUptime, например `https://oneuptime.com` | |
+| `[api-key]` | Нет | API-ключ вашего проекта (запрашивается, если не указан) | |
+| `[instance-url]` | Нет | Адрес вашего OneUptime, например `https://oneuptime.com` | |
 | `--context-name <name>` | Нет | Имя, под которым сохраняется контекст | `default` |
+| `--api-key-stdin` | Нет | Прочитать API-ключ из стандартного ввода | |
+| `--skip-verify` | Нет | Сохранить учетные данные без проверки в OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Выводит записи, сначала самые новые. Метки же выводятся по названию, сначала нумерованные (`2. Team` перед `10. Owner`).
+Выводит записи, сначала самые новые. Метки же выводятся по названию, сначала нумерованные (`2. Team` перед `10. Owner`). Записи, порядок которых вы задаёте перетаскиванием, например состояния инцидентов, выводятся в этом порядке.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Сразу удаляет запись, ничего не спрашивая.
+Удаляет запись. Запрашивает подтверждение в терминале и требует `--force` или `-y` в неинтерактивном режиме.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Аргумент или параметр | Обязателен | Что это |
 | --- | --- | --- |
 | `<id>` | Да | ID записи |
-| `--force` | Нет | Принимается и ничего не меняет: `delete` никогда не просит подтверждения |
+| `--force` | Нет | Пропустить подтверждение (обязательно в неинтерактивном режиме) |
+| `-y, --yes` | Нет | Пропустить подтверждение (псевдоним `--force`) |
+| `--workflows-run-as <value>` | Нет | Только пользовательские роли: с чем будут выполняться после удаления роли рабочие процессы, которые выполняются с ней, `Default` или `CustomRole`. Роль, с которой выполняются рабочие процессы, удаляется только с этим флагом |
+| `--workflows-run-as-custom-role-id <id>` | Нет | Только пользовательские роли: вместе с `--workflows-run-as CustomRole` другая пользовательская роль, с которой они будут выполняться |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Переводит событие планового обслуживания в состояние «продолжается» вашего проекта.
+Переводит событие обслуживания в состояние «продолжается» вашего проекта.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Переводит событие планового обслуживания в состояние «закончено» вашего проекта.
+Переводит событие обслуживания в состояние «закончено» вашего проекта.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Добавляет заметку к инциденту, оповещению, эпизоду одного из них или к событию планового обслуживания.
+Добавляет заметку к инциденту, оповещению, эпизоду одного из них или к событию обслуживания.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -255,7 +262,45 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | --- | --- | --- |
 | `<id>` | Да | ID записи |
 | `--note <markdown>` | Да | Заметка в Markdown |
-| `--public` | Нет | Публикует её на страницах состояния записи, где об этом узнают её подписчики. Только инциденты, их эпизоды и плановое обслуживание |
+| `--public` | Нет | Публикует её на страницах статуса записи, где об этом узнают её подписчики. Только инциденты, их эпизоды и плановое обслуживание |
+
+### `oneuptime <resource> breakdown`
+
+Только `cloud-cost`. Во сколько обошлись облака за период, с разбивкой, как её делает **Облако → Расходы → Затраты**, и с предыдущим периодом рядом с каждой строкой: по сервису, региону, аккаунту, ресурсу, среде платформ приложений, приложению, значению тега или группам представления затрат. Читает так, как ключу разрешено читать затраты. См. [Отчёты и экспорт](/docs/telemetry/cloud-costs#отчёты-и-экспорт).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Параметр | Обязателен | Что это | По умолчанию |
+| --- | --- | --- | --- |
+| `--by <dimension>` | Нет | По чему разбивать расходы: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` или `group` | `service` |
+| `--tag-key <key>` | С `--by tag` | Тег, по значениям которого разбиваются расходы, например `team` | |
+| `--view <id>` | С `--by group` | Представление затрат, по группам которого разбиваются расходы | |
+| `--period <period>` | Нет | Дни для чтения: `this-month`, `last-month`, `last-week` или `last-30-days`, по календарю UTC | `this-month` |
+| `--start-date <date>` | Нет | Первый день, например `2026-11-01`, вместо `--period` | |
+| `--end-date <date>` | Нет | Последний день, например `2026-11-30`, вместе с `--start-date` | |
+| `--account <id...>` | Нет | Только затраты этого облачного аккаунта; повторите для нескольких | Все аккаунты |
+| `--currency <code>` | Нет | Валюта, например `USD` | Та, в которой выставляются счета большинству ваших аккаунтов |
+| `--basis <basis>` | Нет | Основа затрат: `billed`, `amortized` или `net` | Основа проекта |
+| `--no-compare` | Нет | Не показывает предыдущий период | |
+| `--csv` | Нет | Выводит CSV, который даёт **Скачать CSV** на странице «Затраты» | |
+
+### `oneuptime <resource> export`
+
+Только `cloud-cost`. Все затраты периода файлом FOCUS 1.2 — для финансовых инструментов, которые читают FOCUS. Не более 93 дней за раз. См. [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Параметр | Обязателен | Что это | По умолчанию |
+| --- | --- | --- | --- |
+| `--period <period>` | Нет | Дни для экспорта: `this-month`, `last-month`, `last-week` или `last-30-days` | `last-month` |
+| `--start-date <date>` | Нет | Первый день, например `2026-10-01`, вместо `--period` | |
+| `--end-date <date>` | Нет | Последний день, например `2026-12-31`, вместе с `--start-date` | |
+| `--account <id...>` | Нет | Только затраты этого облачного аккаунта; повторите для нескольких | Все аккаунты |
+| `--file <path>` | Нет | Записывает файл сюда | Стандартный вывод |
 
 ### Ресурсы
 
@@ -275,7 +320,7 @@ CLI выпускается вместе с OneUptime, поэтому `oneuptime 
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | Нет |
+| `delete` | `DELETE /api/<path>/<id>/` | Нет, или `miscDataProps` с `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 Действие читает состояния вашего проекта и запись, затем создаёт строку в хронологии состояний записи, как кнопка панели управления: `acknowledge` для инцидента создаёт `incident-state-timeline`. `add-note` создаёт `incident-internal-note`, а с `--public` — `incident-public-note`. Флаг почты сначала выводит участников команд проекта с этим адресом. Когда OneUptime отклоняет поле, которое ключ не может читать, список или чтение запрашивает снова без него.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | Нет | Имя проекта dbt, нужно, только когда манифест не отправляется | Проект из манифеста |
 | `--ingestion-key <key>` | Нет | Ключ приёма телеметрии проекта | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Отправляет dSYM приложения iOS после сборки, из CI или фазы сборки Xcode, чтобы кадры его сбоев и зависаний в разделе **Исключения** назывались по своим функциям и группировались по ним от одного релиза к следующему. Команда читает каждый dSYM на вашем компьютере: пакет `.dSYM`, папку с ними, например папку `dSYMs` архива, zip-архив с ними в том виде, в каком их выдаёт App Store Connect, или файл DWARF из dSYM. Она отправляет только UUID, архитектуру и имена функций каждого двоичного файла и пишет с ключом приёма телеметрии, а не с API-ключом. Двоичный файл, из которого удалены его функции, пропускается с предупреждением. См. [Загружайте файлы dSYM](/docs/rum/mobile-setup#загружайте-файлы-dsym).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Параметр | Обязателен | Что это | По умолчанию |
+| --- | --- | --- | --- |
+| `--app <name>` | Нет | Приложение, к которому они относятся, в виде его `service.name`, которое хранится рядом с ними | |
+| `--ingestion-key <key>` | Нет | Ключ приёма телеметрии проекта | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Приводит проверки данных проекта в соответствие с YAML-файлом, чтобы они хранились в репозитории и проходили ревью как код. Ошибка в любом месте файла ничего не применяет и завершается с ошибкой. Формат файла описан в разделе [Проверки и сверки](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Выводит каждый вид записей, для которого у CLI есть команда: его команду, названия в единственном и множественном числе, тип и путь в API, а также общее число. JSON даёт для каждого `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` и `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Параметр | Обязателен | Что это | По умолчанию |
 | --- | --- | --- | --- |
 | `--type <type>` | Нет | `database` для записей, `analytics` для телеметрии | Оба |
+| `--search <term>` | Нет | Фильтрует ресурсы по имени команды, имени в единственном или множественном числе, или пути API | |
+
+### `oneuptime doctor`
+
+Проверяет учетные данные CLI, доступность сервера, соответствие версий CLI и сервера, аутентификацию и `/api/admin/health/doctor` при использовании ключа администратора.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Запрашивает и отслеживает журналы приложений с удобными фильтрами по сервису, уровню важности, периоду и тексту.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Параметр | Обязателен | Что это | По умолчанию |
+| --- | --- | --- | --- |
+| `--service <name>` | Нет | Фильтр по имени сервиса или UUID | |
+| `--severity <level>` | Нет | Фильтр по уровню важности: `Trace`, `Debug`, `Information`, `Warning`, `Error` или `Fatal` | |
+| `--since <duration>` | Нет | Относительный период, например `15m`, `1h`, `24h`, `7d`, или метка времени ISO | `1h` |
+| `--search <text>` | Нет | Фильтр записей журнала, содержащих этот текст | |
+| `--limit <n>` | Нет | Максимальное число записей журнала на запрос | `50` |
+| `-f, --follow` | Нет | Продолжать опрос новых записей до прерывания | |
+| `--interval <seconds>` | Нет | Интервал опроса в секундах при включенном `--follow` | `2` |
+
+### `oneuptime completion`
+
+Генерирует скрипт автодополнения оболочки для `bash`, `zsh` или `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Аргумент | Обязателен | Что это |
+| --- | --- | --- |
+| `<shell>` | Да | Целевая оболочка: `bash`, `zsh` или `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | API-ключ, когда его не задаёт флаг `--api-key` |
 | `ONEUPTIME_URL` | Адрес вашего OneUptime, когда его не задаёт флаг `--url` |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ключ приёма телеметрии, с которым пишет `oneuptime deploy`, когда его не задаёт флаг `--ingestion-key` |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ключ приёма телеметрии, с которым пишут `oneuptime deploy`, `oneuptime dbt upload` и `oneuptime dsym upload`, когда его не задаёт флаг `--ingestion-key` |
 | `NO_COLOR` | Заданная с любым значением, отключает цвета |
 
 ## Файлы

@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,11 +111,12 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_SERVICE_TOKEN` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `DOCKER_SWARM_CLUSTER_NAME` | नहीं | OneUptime में क्लस्टर का नाम, और वह कुंजी जिससे हर नोड का डेटा जुड़ता है: हर चीज़ पर `docker.swarm.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा क्लस्टर रजिस्टर होता है। डिफ़ॉल्ट `docker-swarm` है। |
 | `DOCKER_SWARM_NODE_NAME` | नहीं | नोड का नाम, जो उसके कंटेनरों के मेट्रिक्स और लॉग पर `docker.swarm.node.name` रिसोर्स एट्रिब्यूट के रूप में लगाया जाता है, और जिससे [Docker Swarm मॉनिटर](/docs/monitor/docker-swarm-monitor#मॉनिटर-सेटिंग्स) फ़िल्टर करता है। इंस्टॉल स्क्रिप्ट इसे नोड के होस्ट नाम पर सेट करती है, जैसा `docker node ls` दिखाता है। खाली होने पर कोई नोड नाम नहीं लगाया जाता। |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | नहीं | इन्वेंटरी पोलर कितनी बार स्नैपशॉट लेता है, सेकंड में। डिफ़ॉल्ट `300` है। |
 | `DOCKER_API_VERSION` | नहीं | Docker Engine API का वह वर्शन जिसे कलेक्टर और इन्वेंटरी पोलर बोलते हैं। डिफ़ॉल्ट रूप से खाली: वे डेमन का अपना वर्शन उपयोग करते हैं, इसलिए 20.10 और उसके बाद का हर Docker Engine काम करता है। इसे केवल कोई वर्शन पिन करने के लिए सेट करें ([समस्या निवारण](#समस्या-निवारण) देखें)। जब तक आप कोई वर्शन तय न करें, AI एजेंट इसे खुद तय करता है। |
+| `ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक | नहीं | आपके अपने कलेक्टर operators, हर एक अपने वेरिएबल में JSON के रूप में, ऐसे लॉग फ़ॉर्मेट के लिए जिसे एजेंट नहीं पढ़ता। [अपना खुद का लॉग फ़ॉर्मेट पढ़ना](#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना) देखें। |
 
 AI एजेंट की अपनी सेटिंग्स [AI एजेंट](#ai-एजेंट) के अंतर्गत हैं।
 
@@ -162,6 +163,23 @@ processors:
 
 कलेक्टर अपना कॉन्फ़िगरेशन सिर्फ़ शुरू होते समय पढ़ता है: `docker compose restart oneuptime-docker-swarm-agent` चलाएँ। इसके बाद क्लस्टर `team:platform` और `env:production` लेबल दिखाता है। लेबल का मिलान अक्षरों के बड़े-छोटे होने की परवाह किए बिना होता है, इसलिए मौजूदा `Production` लेबल दोहराया नहीं जाता बल्कि फिर से उपयोग होता है, और एजेंट कभी वह लेबल नहीं हटाता जिसे किसी ने OneUptime में जोड़ा हो।
 
+## अपना खुद का लॉग फ़ॉर्मेट पढ़ना
+
+एजेंट उन फ़ॉर्मेट के स्तर पढ़ता है जिनमें ज़्यादातर प्रोग्राम लॉग लिखते हैं। जिस फ़ॉर्मेट को वह नहीं पढ़ता, जैसे आपके संगठन में बना कोई फ़ॉर्मेट, उसके लिए उसे अपने खुद के अधिकतम पाँच कलेक्टर operators दें, हर एक को JSON के रूप में `ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक के वेरिएबल में। ये हर कंटेनर लॉग लाइन पर चलते हैं: एजेंट द्वारा उसका कंटेनर और स्ट्रीम पढ़ने के बाद, और लाइन का स्तर पढ़ने से पहले। किसी लाइन का स्तर सेट करने के लिए उसे `attributes.severity_text` में ऐसे शब्द के रूप में लिखें जिसे एजेंट पढ़ता है, जैसे `ERROR`, `warn` या `critical`, और लाइन को `severity-router` को सौंपें, जो एजेंट का पहला चरण है। जो operator गंभीरता खुद सेट करता है, जैसे `severity_parser`, उसका नतीजा ओवरराइट हो जाता है: एजेंट आपके operators के बाद हर लाइन का स्तर पढ़ता है।
+
+`<<E>> payment failed` जैसी लाइनों के लिए, जिनमें अक्षर ही स्तर है, operator सेट करके इंस्टॉल स्क्रिप्ट चलाएँ:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+sh install.sh
+```
+
+स्क्रिप्ट हर operator को सिंगल कोट्स में `.env` में लिखती है, और आपकी मौजूदा `.env` को बदलने से पहले उन्हें कलेक्टर के अपने `validate` से जाँचती है। अगर कलेक्टर उन्हें अस्वीकार करता है, तो स्क्रिप्ट कलेक्टर के संदेश के साथ रुक जाती है, और एजेंट उसी पर चलता रहता है जो उसके पास था। जो operator `.env` में है, वह वहीं रहता है जब आप स्क्रिप्ट को उसके बिना फिर से चलाते हैं; सिंगल कोट वाला operator अस्वीकार कर दिया जाता है, क्योंकि `.env` उसे नहीं रख सकती।
+
+Docker Compose के साथ, इन्हें `docker-compose.yml` के बगल की `.env` में रखें, हर मान सिंगल कोट्स में, और `docker compose up -d` चलाएँ। `oneuptime-docker-swarm-agent-config-check` सेवा पहले यही जाँच चलाती है, और एजेंट तभी शुरू होता है जब जाँच सफल हो।
+
+[Kubernetes एजेंट](/docs/telemetry/kubernetes-agent#अपना-खुद-का-लॉग-फ़ॉर्मेट-पढ़ना) उदाहरण के operators को समझाता है, जिन्हें Kubernetes एजेंट भी स्वीकार करता है।
+
 ## systemd सेवा के रूप में चलाएँ
 
 एजेंट को नोड के साथ शुरू करने और विफल होने पर फिर से शुरू करने के लिए उसकी systemd यूनिट इंस्टॉल करें। यह मानती है कि एजेंट `/opt/oneuptime-docker-swarm-agent` में है, जहाँ इंस्टॉल स्क्रिप्ट उसे रखती है:
@@ -183,7 +201,7 @@ curl -fsSL https://oneuptime.com/install/docker-swarm-agent -o install.sh
 sh install.sh
 ```
 
-स्क्रिप्ट आपके जवाबों से `.env` फिर से लिखती है। यह सिर्फ़ AI एजेंट की लक्ष्य सूचियाँ और AI क्या कर सकता है (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`) रखती है: कोई भी वेरिएबल जिसे आपने खुद सेट किया था, जैसे `DOCKER_API_VERSION`, फिर से जोड़ें। AI सुधार चालू किए थे? उन्हें चालू रखने के लिए इसे `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` के रूप में चलाएँ। AI एजेंट छोड़ दिया था? फिर से `--no-ai-agent` दें।
+स्क्रिप्ट आपके जवाबों से `.env` फिर से लिखती है। यह सिर्फ़ AI एजेंट की लक्ष्य सूचियाँ, AI क्या कर सकता है (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`) और आपके लॉग operators (`ONEUPTIME_LOG_OPERATOR_1` से `ONEUPTIME_LOG_OPERATOR_5` तक) रखती है: कोई भी वेरिएबल जिसे आपने खुद सेट किया था, जैसे `DOCKER_API_VERSION`, फिर से जोड़ें। AI सुधार चालू किए थे? उन्हें चालू रखने के लिए इसे `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` के रूप में चलाएँ। AI एजेंट छोड़ दिया था? फिर से `--no-ai-agent` दें।
 
 Docker Compose के साथ, एजेंट के फ़ोल्डर में तीनों फ़ाइलें फिर से डाउनलोड करें (फिर `docker-compose.yml` में किए गए बदलाव फिर से करें), और पुल करके फिर से शुरू करें:
 
@@ -203,7 +221,7 @@ docker compose down
 
 ## AI एजेंट
 
-swarm की `docker-compose.yml` (और `install.sh`) **Docker Swarm AI एजेंट** भी चलाती है: एक तीसरा कंटेनर, `oneuptime-docker-swarm-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो OneUptime AI के माँगे केवल-पढ़ने वाले `docker` कमांड चलाता है जब वह इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी नामित सेवा का रोलिंग रीस्टार्ट। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` और `DOCKER_SWARM_CLUSTER_NAME` पढ़ता है, इसलिए ठीक इसी क्लस्टर की सेवा करता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
+swarm की `docker-compose.yml` (और `install.sh`) **Docker Swarm AI एजेंट** भी चलाती है: एक तीसरा कंटेनर, `oneuptime-docker-swarm-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`), जो OneUptime AI के माँगे केवल-पढ़ने वाले `docker` कमांड चलाता है जब वह इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी नामित सेवा का रोलिंग रीस्टार्ट। यह कलेक्टर वाले ही `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` और `DOCKER_SWARM_CLUSTER_NAME` पढ़ता है, इसलिए ठीक इसी क्लस्टर की सेवा करता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस क्लस्टर की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और क्लस्टर का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - इन्वेंटरी पोलर की तरह इसे **किसी मैनेजर नोड पर ही चलना चाहिए**: नोड, सेवा और टास्क कमांड सिर्फ़ मैनेजर पर उपलब्ध हैं। किसी वर्कर पर यह कुछ नहीं चलाता और जब तक नोड मैनेजर न बने, क्लस्टर के लिए रजिस्टर नहीं होता (इसका `/status` कारण बताता है)। हर क्लस्टर के लिए एक चलाएँ।
@@ -225,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details क्लस्टर कभी दिखाई नहीं देता
-पहले डायग्नोस्टिक स्क्रिप्ट चलाएँ। वरना कलेक्टर के लॉग पढ़ें (`docker compose logs oneuptime-docker-swarm-agent`), जाँचें कि `.env` में `ONEUPTIME_SERVICE_TOKEN` और `ONEUPTIME_URL` सही हैं, और नोड आपके OneUptime URL तक पहुँचता है।
+पहले डायग्नोस्टिक स्क्रिप्ट चलाएँ। वरना कलेक्टर के लॉग पढ़ें (`docker compose logs oneuptime-docker-swarm-agent`), जाँचें कि `.env` में `ONEUPTIME_INGESTION_KEY` और `ONEUPTIME_URL` सही हैं, और नोड आपके OneUptime URL तक पहुँचता है।
 :::
 
 :::details कोई इन्वेंटरी दिखाई नहीं देती

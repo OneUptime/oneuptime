@@ -30,7 +30,7 @@ Värden för hela projektet som du sparar en gång och återanvänder i varje ar
 :::steps
 ### Öppna de globala variablerna
 
-Gå till **Arbetsflöden → Globala variabler** och klicka på **Skapa Arbetsflöde Variabel**.
+Gå till **Arbetsflöden → Globala variabler** och klicka på **Skapa Arbetsflödesvariabel**.
 
 ### Namnge variabeln
 
@@ -48,7 +48,7 @@ Fyll i steget **Värde**:
 - **Innehåll** — själva värdet. Det är ett fält för lång text, så värden på flera rader fungerar.
 - **Hemlighet** — när den är påslagen tas värdet bort från körningsloggar och stegspår.
 
-Klicka på **Skapa Arbetsflöde Variabel**. För att ändra namnet eller beskrivningen dessförinnan klickar du på **Variabel** i listan över steg bredvid formuläret (visas på breda skärmar); det du skrev i båda stegen behålls.
+Klicka på **Skapa Arbetsflödesvariabel**. För att ändra namnet eller beskrivningen dessförinnan klickar du på **Variabel** i listan över steg bredvid formuläret (visas på breda skärmar); det du skrev i båda stegen behålls.
 :::
 
 Använd en global variabel i vilket arbetsflöde som helst med:
@@ -63,18 +63,18 @@ Listan visar varje variabels namn och beskrivning. Klicka på **Visa** på en ra
 
 | Knapp                                      | Vad den gör                                                                                                                                      |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Redigera Variabel**                      | Ändrar namnet, beskrivningen och — för en statisk variabel som ännu inte är hemlig — hemlighetsmarkeringen. När en variabel väl är hemlig förblir den hemlig. |
-| **Update Content**                         | Ersätter ett statiskt värde. Det sparade innehållet kan inte läsas tillbaka, så du skriver det nya värdet i sin helhet.                          |
-| **Use in Workflows**                       | Visar den exakta referensen att klistra in i dina block, med en kopieringsknapp.                                                                 |
-| **Ta bort Arbetsflöde Variabel**           | Tar bort den efter att ha bett dig bekräfta. Bekräftelsen nämner variabeln, så att du kan kontrollera att det är rätt.                            |
+| **Redigera variabel**                      | Ändrar namnet, beskrivningen och — för en statisk variabel som ännu inte är hemlig — hemlighetsmarkeringen. När en variabel väl är hemlig förblir den hemlig. |
+| **Uppdatera innehåll**                         | Ersätter ett statiskt värde. Det sparade innehållet kan inte läsas tillbaka, så du skriver det nya värdet i sin helhet.                          |
+| **Använd i arbetsflöden**                       | Visar den exakta referensen att klistra in i dina block, med en kopieringsknapp.                                                                 |
+| **Ta bort Arbetsflödesvariabel**           | Tar bort den efter att ha bett dig bekräfta. Bekräftelsen nämner variabeln, så att du kan kontrollera att det är rätt.                            |
 
-För att i stället skapa en variabel för en **OAuth 2.0-åtkomsttoken** öppnar du menyn **Mer** (**⋯**) bredvid **Skapa Arbetsflöde Variabel** och väljer **Create OAuth 2.0 Variable**. OAuth 2.0-variabler har [ett eget avsnitt](#oauth-20-variabler-token-som-förnyar-sig-själva) nedan. En variabels typ kan inte ändras efter att den har sparats.
+För att i stället skapa en variabel för en **OAuth 2.0-åtkomsttoken** öppnar du menyn **Mer** (**⋯**) bredvid **Skapa Arbetsflödesvariabel** och väljer **Skapa OAuth 2.0-variabel**. OAuth 2.0-variabler har [ett eget avsnitt](#oauth-20-variabler-token-som-förnyar-sig-själva) nedan. En variabels typ kan inte ändras efter att den har sparats.
 
 Du kan också uppdatera en variabel via API:t, vilket beskrivs [i slutet av den här sidan](#uppdatera-en-variabel-från-ett-arbetsflöde). Globala variabler och arbetsflödesvariabler är en funktion i planen Growth.
 
 ## Lokala arbetsflödesvariabler
 
-Variabler som hör till ett arbetsflöde, hanterade under **Arbetsflödesvariabler** i det arbetsflödets meny. De fungerar på samma sätt som globala variabler: **Skapa Arbetsflöde Variabel** skapar en statisk variabel, menyn **Mer** (**⋯**) skapar en OAuth 2.0-variabel och **Visa** öppnar en variabels sida. Hänvisa till dem med:
+Variabler som hör till ett arbetsflöde, hanterade under **Arbetsflödesvariabler** i det arbetsflödets meny. De fungerar på samma sätt som globala variabler: **Skapa Arbetsflödesvariabel** skapar en statisk variabel, menyn **Mer** (**⋯**) skapar en OAuth 2.0-variabel och **Visa** öppnar en variabels sida. Hänvisa till dem med:
 
 ```text
 {{local.variables.NAME}}
@@ -123,7 +123,7 @@ sequenceDiagram
 
 ### Skapa en
 
-**Create OAuth 2.0 Variable** frågar efter en sak per steg:
+**Skapa OAuth 2.0-variabel** frågar efter en sak per steg:
 
 1. **Variabel**: namnet som arbetsflöden hänvisar till den med, och en beskrivning.
 2. **Leverantör**: välj din **Identitetsleverantör**, så fyller OneUptime i dess **Token-URL**:
@@ -142,11 +142,11 @@ sequenceDiagram
    - **Ytterligare parametrar**: extra formulärfält för tokenförfrågan, som `audience` för Auth0 (krävs för Client Credentials) eller `resource` för Azure AD v1. Alla som kan läsa variabeln kan läsa dem, så lägg inte hemligheter här.
    - **Klientautentisering**: om klient-ID och hemlighet skickas i en HTTP Basic-header (standard) eller i förfrågans body. Svarar din leverantör `invalid_client` provar du det andra.
 
-Under vissa fält lägger formuläret till en hjälprad för leverantören du valde, till exempel var Microsoft Entra ID visar ditt tenant-ID, och att dess klienthemlighet är hemlighetens **Value**, inte dess **Secret ID**.
+Under vissa fält lägger formuläret till en hjälprad för leverantören du valde, till exempel var Microsoft Entra ID visar ditt tenant-ID, och att dess klienthemlighet är hemlighetens **Värde**, inte dess **Secret ID**.
 
 När du sparar en ny OAuth 2.0-variabel hämtar OneUptime dess första token direkt och berättar vad leverantören svarade. Ett stavfel i hemligheten eller URL:en syns då, inte timmar senare i en misslyckad körning. Att hämta en token skriver till variabeln, så det kräver behörighet att redigera arbetsflödesvariabler; kan du skapa variabler men inte redigera dem är det den första arbetsflödeskörningen som använder variabeln som hämtar dess token.
 
-Variabelns sida (klicka på **Visa** på dess rad) har ett kort **OAuth 2.0 Settings**. **Redigera inställningar** går igenom samma steg **Leverantör** (token-URL), **Autentiseringsuppgifter** (klient-ID) och **Avancerad** (omfattning, ytterligare parametrar, klientautentisering). **Nästa** går vidare, och **Spara ändringar** finns på det sista steget. Varje steg är redan ifyllt, så steglistan bredvid formuläret öppnar vilket som helst av dem: ändra en inställning på dess steg, öppna sedan det sista steget och spara. Beviljandetypen är fast när den har sparats.
+Variabelns sida (klicka på **Visa** på dess rad) har ett kort **OAuth 2.0-inställningar**. **Redigera inställningar** går igenom samma steg **Leverantör** (token-URL), **Autentiseringsuppgifter** (klient-ID) och **Avancerad** (omfattning, ytterligare parametrar, klientautentisering). **Nästa** går vidare, och **Spara ändringar** finns på det sista steget. Varje steg är redan ifyllt, så steglistan bredvid formuläret öppnar vilket som helst av dem: ändra en inställning på dess steg, öppna sedan det sista steget och spara. Beviljandetypen är fast när den har sparats.
 
 ### Kortet Åtkomsttoken
 
@@ -154,13 +154,13 @@ Kortet **Åtkomsttoken** på en OAuth 2.0-variabels sida visar en av de här sta
 
 | Status                     | Vad den betyder                                                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Valid**                  | Den cachade token har inte gått ut ännu.                                                                                             |
+| **Giltig**                 | Den cachade token har inte gått ut ännu.                                                                                             |
 | **Utgången**               | Normalt för en variabel som inget arbetsflöde har använt på sistone. Nästa körning som använder den hämtar en ny token.             |
 | **Inte hämtad ännu**       | Ingen token har hämtats sedan variabeln skapades eller dess inställningar ändrades.                                                 |
-| **No expiry reported**     | Leverantören sa inte när token går ut, så varje körning hämtar en ny.                                                                |
-| **Refresh failed**         | Det senaste försöket att hämta en token misslyckades. Leverantörens orsak visas i sin helhet, med när det hände. Nästa lyckade förnyelse rensar den. |
+| **Ingen utgångstid angiven** | Leverantören sa inte när token går ut, så varje körning hämtar en ny.                                                                |
+| **Uppdateringen misslyckades** | Det senaste försöket att hämta en token misslyckades. Leverantörens orsak visas i sin helhet, med när det hände. Nästa lyckade förnyelse rensar den. |
 
-**Uppdatera nu**, under statusen, hämtar en ny token direkt. Använd den för att kontrollera nya inställningar utan att köra ett arbetsflöde. **Uppdatera inloggningsuppgifter**, på kortet **OAuth 2.0 Settings**, ersätter klienthemligheten eller refresh token och hämtar sedan en token med dem. Ändrar du en inställning (token-URL, klient-ID, omfattning och så vidare) kasseras den cachade token, så att nästa körning hämtar en med de nya inställningarna.
+**Uppdatera nu**, under statusen, hämtar en ny token direkt. Använd den för att kontrollera nya inställningar utan att köra ett arbetsflöde. **Uppdatera inloggningsuppgifter**, på kortet **OAuth 2.0-inställningar**, ersätter klienthemligheten eller refresh token och hämtar sedan en token med dem. Ändrar du en inställning (token-URL, klient-ID, omfattning och så vidare) kasseras den cachade token, så att nästa körning hämtar en med de nya inställningarna.
 
 ### När leverantören säger nej
 
@@ -195,8 +195,8 @@ Hänvisa till ett tidigare blocks utdata så här:
 | Efter ett block som …                                     | Läs                                                                                    |
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | Ett **API**-block med ID:t `lookup-user`                  | Dess statuskod: `{{local.components.lookup-user.returnValues.response-status}}`. Dess body: `{{local.components.lookup-user.returnValues.response-body}}`. |
-| Ett **Run Custom JavaScript**-block med ID:t `transform`  | Det det returnerade: `{{local.components.transform.returnValues.returnValue}}`.       |
-| En **On Create Incident**-utlösare med ID:t `incident-on-create-1` | Incidentens titel: `{{local.components.incident-on-create-1.returnValues.model.title}}`. Postutlösare returnerar posten som `model`, som du går ned i. |
+| Ett **Kör egen JavaScript**-block med ID:t `transform`  | Det det returnerade: `{{local.components.transform.returnValues.returnValue}}`.       |
+| En **Vid skapande: Incident**-utlösare med ID:t `incident-on-create-1` | Incidentens titel: `{{local.components.incident-on-create-1.returnValues.model.title}}`. Postutlösare returnerar posten som `model`, som du går ned i. |
 
 Blockvärden finns bara under den aktuella körningen. Varje ny körning börjar om från början.
 
@@ -208,22 +208,22 @@ Nästan alla textfält tar emot variabler:
 - Meddelandetexten på Slack, Teams, Discord, Telegram, IRC, Mattermost, Email.
 - Ämnet och bodyn i ett e-postmeddelande.
 - Headers och fält i bodyn (inuti strängvärden).
-- Båda sidor av ett **If / Else**-block.
+- Båda sidor av ett **Om / Annars**-block.
 
-I JSON-fält — **Data (JSON Object)** och **Query** på postkomponenterna, ett API-blocks **Request Body**, **Arguments** på **Run Custom JavaScript** — fylls en referens i beroende på var den står:
+I JSON-fält — **Data (JSON-objekt)** och **Fråga** på postkomponenterna, ett API-blocks **Begärandekropp**, **Argument** på **Kör egen JavaScript** — fylls en referens i beroende på var den står:
 
 - **Inom citattecken är den text.** `{"title": "Down: {{local.components.ci-webhook.returnValues.request-body.service}}"}` sätter in värdet i strängen. Citattecken, omvända snedstreck och radbrytningar i värdet escapas, så att JSON:en förblir giltig och värdet förblir en sträng.
 - **Ensam är den själva värdet.** `{"customFields": {{local.components.transform.returnValues.returnValue}}}` infogar hela objektet, en lista förblir en lista och ett tal förblir ett tal. Text som själv är JSON — `5`, `true` eller ett objekt som ett block returnerade som JSON-text — infogas som det värdet. All annan text infogas som en sträng.
 
-En referens inom en nyckels citattecken är också text. Behöver du bygga en struktur dynamiskt bygger du den med ett **Run Custom JavaScript**-block och skickar dess utdata vidare till nästa block.
+En referens inom en nyckels citattecken är också text. Behöver du bygga en struktur dynamiskt bygger du den med ett **Kör egen JavaScript**-block och skickar dess utdata vidare till nästa block.
 
-**Run Custom JavaScript**-blocket får inte variabler automatiskt — inget injiceras i sandlådan. Lägg `{{global.variables.NAME}}` (eller valfri komponentreferens) i blockets JSON-fält **Arguments**; de värdena infogas innan skriptet körs och kommer fram som `args`.
+**Kör egen JavaScript**-blocket får inte variabler automatiskt — inget injiceras i sandlådan. Lägg `{{global.variables.NAME}}` (eller valfri komponentreferens) i blockets JSON-fält **Argument**; de värdena infogas innan skriptet körs och kommer fram som `args`.
 
 ## Loopa över arrayer
 
 I ett textfält kan du upprepa en textbit för varje element i en lista med `{{#each path}}…{{/each}}`. Inne i blocket läser `{{property}}` från det aktuella elementet, `{{@index}}` är dess position från 0 och `{{this}}` är själva elementet i listor med enkla värden. Namn inne i ett `{{#each}}`-block trimmas, så extra mellanslag gör ingen skada där — till skillnad från överallt annars.
 
-Till exempel visar den här **Message Text** varje larm som en webhook skickade:
+Till exempel visar den här **Meddelandetext** varje larm som en webhook skickade:
 
 ```text title="Message Text"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
@@ -238,8 +238,8 @@ Till exempel visar den här **Message Text** varje larm som en webhook skickade:
 En webhook kommer med en body som `{ "service": "checkout", "status": "failed" }`. För att göra den till en OneUptime-incident:
 
 1. En **Webhook**-utlösare med ID:t `ci-webhook`.
-2. Ett **If / Else**-block: **Värde att kontrollera** är fältet `status` i webhookens Request Body (`{{local.components.ci-webhook.returnValues.request-body.status}}`), **Jämförelse** är **är lika med** och **Jämför med** är `failed`.
-3. Från grenen **Yes** ett **Create One Incident**-block med:
+2. Ett **Om / Annars**-block: **Värde att kontrollera** är fältet `status` i webhookens Request Body (`{{local.components.ci-webhook.returnValues.request-body.status}}`), **Jämförelse** är **är lika med** och **Jämför med** är `failed`.
+3. Från grenen **Ja** ett **Skapa Incident (en post)**-block med:
    - Titel: `CI build failed: {{local.components.ci-webhook.returnValues.request-body.service}}`
    - Beskrivning: `See {{local.components.ci-webhook.returnValues.request-body.url}} for the logs.`
 
@@ -259,7 +259,7 @@ Det första anropet ger dig ett ID som det andra behöver:
 1. **API**-komponenten `lookup-order`: i dess **URL**, efter `/orders?email=`, använder du **{ }** för att infoga den manuella utlösarens JSON med sökvägen `email`.
 2. **API**-komponenten `cancel-order`: `POST /orders/{{local.components.lookup-order.returnValues.response-body.id}}/cancel`.
 
-Om `lookup-order` misslyckas aktiveras dess utgång **Error** i stället för **Success**. Koppla den till ett Email- eller Slack-block så att fel inte går obemärkta förbi.
+Om `lookup-order` misslyckas aktiveras dess utgång **Fel** i stället för **Framgång**. Koppla den till ett Email- eller Slack-block så att fel inte går obemärkta förbi.
 
 ## Uppdatera en variabel från ett arbetsflöde
 
@@ -290,8 +290,8 @@ Två saker att se upp med:
 
 - **Använd { } (eller skriv `{{`).** Det infogar de exakta komponent-, returvärdes- och variabel-ID:n som körmotorn förväntar sig och erbjuder bara värden som finns när blocket körs.
 - **Variabelnamn är skiftlägeskänsliga.** `{{global.variables.MyKey}}` och `{{global.variables.mykey}}` är olika.
-- **En referens som inte kan lösas upp lämnas som den är och blir inte tom.** Att hänvisa till något som inte finns är inget fel, och det ger dig inte heller en tom sträng: klammerparenteserna skickas vidare som de är, så `{{local.components.api-get-1.returnValues.body}}` med ett felstavat steg-ID hamnar ordagrant i ditt Slack-meddelande, din URL eller din förfrågans body, och körningen rapporterar ändå **Utförd**. Körningens flik **Steg** visar en varning på steget som nämner varje referens som slank igenom och markerar inställningen den stod i med **Did not resolve**; körningens logg har samma varningsrad. Undantaget är ett id som en datakomponent läser eller skriver, som `_id` i dess **Query**: där stannar steget innan det läser eller skriver något, aktiverar sin utgång **Error** och säger vilken referens som inte löstes upp och vad du ska kontrollera.
-- **Ett fält utan innehåll kommer fram tomt.** Alla poster har inte alla fält. Ett larm som ingen monitor har utlöst, till exempel från ett SLO eller skapat för hand, har ingen monitor, så `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` har inget att ge: i ett meddelande står det ingenting, och ensamt i JSON är det `null`. Detsamma gäller en beskrivning som ingen har skrivit, ett anpassat fält som posten inte har, en **Find One** som inte hittade någon post, en lista utan det objektet och ett fält som blocket inte skickar vidare, vilket också sätter en varning på steget om vad som ska läggas till i **Fields to pass on**. En URL och ett block som läser eller skriver poster är undantagen, eftersom något tomt skulle ändra vad blocket verkar på: där står referensen kvar, och ett id stoppar blocket. För att ta en annan väg kontrollerar du värdet med **är tom** i en **If / Else**. För att nämna SLO:t bakom ett larm skickar du vidare dess namn och använder `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
+- **En referens som inte kan lösas upp lämnas som den är och blir inte tom.** Att hänvisa till något som inte finns är inget fel, och det ger dig inte heller en tom sträng: klammerparenteserna skickas vidare som de är, så `{{local.components.api-get-1.returnValues.body}}` med ett felstavat steg-ID hamnar ordagrant i ditt Slack-meddelande, din URL eller din förfrågans body, och körningen rapporterar ändå **Utförd**. Körningens flik **Steg** visar en varning på steget som nämner varje referens som slank igenom och markerar inställningen den stod i med **Did not resolve**; körningens logg har samma varningsrad. Undantaget är ett id som en datakomponent läser eller skriver, som `_id` i dess **Fråga**: där stannar steget innan det läser eller skriver något, aktiverar sin utgång **Fel** och säger vilken referens som inte löstes upp och vad du ska kontrollera.
+- **Ett fält utan innehåll kommer fram tomt.** Alla poster har inte alla fält. Ett larm som ingen monitor har utlöst, till exempel från ett SLO eller skapat för hand, har ingen monitor, så `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` har inget att ge: i ett meddelande står det ingenting, och ensamt i JSON är det `null`. Detsamma gäller en beskrivning som ingen har skrivit, ett anpassat fält som posten inte har, en **Find One** som inte hittade någon post, en lista utan det objektet och ett fält som blocket inte skickar vidare, vilket också sätter en varning på steget om vad som ska läggas till i **Fält att skicka vidare**. En URL och ett block som läser eller skriver poster är undantagen, eftersom något tomt skulle ändra vad blocket verkar på: där står referensen kvar, och ett id stoppar blocket. För att ta en annan väg kontrollerar du värdet med **är tom** i en **Om / Annars**. För att nämna SLO:t bakom ett larm skickar du vidare dess namn och använder `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Problempanelen kan inte kontrollera variabelnamn.** Den flaggar komponentreferenser som den inte kan matcha — ett okänt steg-ID, ett okänt returvärde, en ogiltig rot — innan du sparar. Den kan inte se om en variabel finns. Ett blocks inställningar kan det: en referens till en saknad variabel visas där som en orange bricka. Annars fångas en variabel som bytt namn bara av körningens logg.
 - **Mellanslag inom klammerparenteserna trimmas inte.** `{{ local.variables.NAME }}` är en annan uppslagning än `{{local.variables.NAME}}` och löses aldrig upp. Det enda undantaget är inne i ett `{{#each}}`-block, där namn trimmas.
 

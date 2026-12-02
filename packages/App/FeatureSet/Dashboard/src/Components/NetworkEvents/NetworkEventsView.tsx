@@ -1,4 +1,5 @@
 import NetworkEventAlertsModal from "./NetworkEventAlertsModal";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import { getNetworkEventTitle } from "./NetworkEventCopy";
 import NetworkEventDetails from "./NetworkEventDetails";
 import NetworkEventSourcesCard from "./NetworkEventSourcesCard";
@@ -46,7 +47,6 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEndDateView";
 import Dropdown, {
   DropdownOption,
@@ -82,6 +82,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * THE EVENTS PAGE - a device's, or the whole network's.
@@ -641,7 +642,7 @@ const NetworkEventsView: FunctionComponent<ComponentProps> = (
          */
         headerLayout="stacked"
       >
-        {!hasLoaded && isLoading ? <ComponentLoader /> : <></>}
+        {!hasLoaded && isLoading ? <TableSkeleton /> : <></>}
 
         {/*
          * The first read failed: what failed, the server's reason and a way
@@ -677,10 +678,10 @@ const NetworkEventsView: FunctionComponent<ComponentProps> = (
               className="h-4 w-4 shrink-0 text-red-500"
             />
             <span>
-              {translator.translateTemplate(
-                "Couldn't refresh — showing previously loaded data. {{error}}",
-                { error: error },
-              )}
+              <ErrorSentence
+                template="Couldn't refresh — showing previously loaded data. {{error}}"
+                error={error}
+              />
             </span>
           </div>
         ) : (

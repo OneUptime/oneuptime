@@ -15,8 +15,22 @@ import OpenStackCloudConnectionTestService from "../../../Server/Services/OpenSt
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
 import Encryption from "../../../Server/Utils/Encryption";
 import logger from "../../../Server/Utils/Logger";
+import {
+  SET_ASIDE_FOR_MINUTES,
+  SET_ASIDE_SPREAD_IN_MINUTES,
+} from "../../../Server/Utils/Probe/ClaimSetAside";
 import OpenStackCloudConnection from "../../../Server/Utils/OpenStack/OpenStackCloudConnection";
-import { OpenStackCollectionReportOutcome } from "../../../Server/Utils/OpenStack/OpenStackProbeCollectionStore";
+import OpenStackProbeCollectionStore, {
+  OpenStackCollectionReportOutcome,
+} from "../../../Server/Utils/OpenStack/OpenStackProbeCollectionStore";
+import {
+  createReferencingTable,
+  expectClaimLocksHoldOnlyTheRow,
+  expectConcurrentClaimsHandOutEachRowOnce,
+  expectHeldRowSkipped,
+  expectOneSelfCommittingClaim,
+  statementsSentBy,
+} from "../TestingUtils/Postgres/ClaimRowLocks";
 import { Gray500 } from "../../../Types/BrandColors";
 import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import ObjectID from "../../../Types/ObjectID";
@@ -34,8 +48,9 @@ import { DataSource } from "typeorm";
 
 /*
  * Probe collection's hand-written SQL against a real Postgres: the probe's claim of the clouds
- * it collects (FOR UPDATE SKIP LOCKED, its tenancy backstop, the subscription rule), what a
- * report writes, the settings version bump a settings change makes, and the connection tests'
+ * it collects (one statement, FOR NO KEY UPDATE SKIP LOCKED, its interval rule, its tenancy
+ * backstop, the subscription rule, and the locks it holds), what a report writes, the settings
+ * version bump a settings change makes, and the connection tests'
  * claim, report and expiry, each keyed on the probe. The unit suites pin the statements' text,
  * and this runs them.
  *
@@ -111,6 +126,8 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
     .toString()
     .replace(DASHES, "")}`;
   let database: DataSource;
+  // Rows that name a cloud by a foreign key, as an incident or a feed entry does.
+  let referencingTable: string;
 
   const projectId: ObjectID = ObjectID.generate();
   const otherProjectId: ObjectID = ObjectID.generate();
@@ -165,6 +182,12 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
         `ALTER TABLE "${schema}"."${column.table_name}" ALTER COLUMN "${column.column_name}" DROP NOT NULL`,
       );
     }
+
+    referencingTable = await createReferencingTable({
+      database: database,
+      schema: schema,
+      parentTable: "OpenStackCloud",
+    });
 
     expect(
       (await database.query("SELECT current_schema()"))[0].current_schema,
@@ -418,7 +441,14 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
       const noCredential: ObjectID = await insertCloud({
         isCredentialSet: false,
       });
-      const archived: ObjectID = await insertCloud({ archived: true });
+      /*
+       * Archived, and still collected, as an archived vCenter is and as its Archived page says
+       * (OneUptime issue #8324). Due after `due`, so it is handed out second.
+       */
+      const archived: ObjectID = await insertCloud({
+        archived: true,
+        nextCollectionAt: minutesFromNow(-2),
+      });
       const deleted: ObjectID = await insertCloud({ deleted: true });
       const running: ObjectID = await insertCloud({});
       const anotherProbes: ObjectID = await insertCloud({
@@ -429,14 +459,13 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
         project: otherProjectId,
       });
 
-      const untouched: Array<ObjectID> = [
-        notDue,
+      // Left as they are: not due, still running, or another probe's.
+      const untouched: Array<ObjectID> = [notDue, running, anotherProbes];
+      // Due on this probe, but nothing may collect them: set aside.
+      const uncollectable: Array<ObjectID> = [
         agent,
         noCredential,
-        archived,
         deleted,
-        running,
-        anotherProbes,
         otherProjects,
       ];
 
@@ -446,6 +475,7 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
         before.set(id.toString(), (await readCloud(id)).nextCollectionAt);
       }
 
+      const claimedAt: number = Date.now();
       const jobs: Array<OpenStackCollectionJob> =
         await OpenStackCloudService.claimForCollection({
           probeId: probeId,
@@ -453,9 +483,17 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
           limit: 10,
         });
 
-      expect(idsOf(jobs)).toEqual([neverCollected.toString(), due.toString()]);
+      /*
+       * The read is `nextCollectionAt <= now`, a range of the index: a cloud
+       * never collected has no due time, so the set-aside after the claim
+       * makes it due, and the next claim hands it out.
+       */
+      expect(idsOf(jobs)).toEqual([due.toString(), archived.toString()]);
+      expect(
+        (await readCloud(neverCollected)).nextCollectionAt!.getTime(),
+      ).toBeLessThanOrEqual(Date.now());
 
-      expect(jobs[1]).toEqual({
+      expect(jobs[0]).toEqual({
         openStackCloudId: due.toString(),
         cloudName: expect.any(String),
         authUrl: expect.stringMatching(
@@ -488,7 +526,29 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
         }).toEqual({ id: id.toString(), next: before.get(id.toString()) });
       }
 
-      // A second claim right away hands nothing out twice.
+      // Set aside a quarter of an hour on, plus the spread (ClaimSetAside).
+      for (const id of uncollectable) {
+        const next: number = (await readCloud(id)).nextCollectionAt!.getTime();
+
+        expect(next).toBeGreaterThanOrEqual(
+          claimedAt + SET_ASIDE_FOR_MINUTES * 60_000,
+        );
+        expect(next).toBeLessThanOrEqual(
+          Date.now() +
+            (SET_ASIDE_FOR_MINUTES + SET_ASIDE_SPREAD_IN_MINUTES) * 60_000,
+        );
+      }
+
+      // A second claim right away hands out the one made due, nothing twice.
+      expect(
+        idsOf(
+          await OpenStackCloudService.claimForCollection({
+            probeId: probeId,
+            runningOpenStackCloudIds: [running.toString()],
+            limit: 10,
+          }),
+        ),
+      ).toEqual([neverCollected.toString()]);
       expect(
         await OpenStackCloudService.claimForCollection({
           probeId: probeId,
@@ -596,7 +656,7 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
       ).toEqual(IsBillingEnabled ? [] : [cloud.toString()]);
     });
 
-    test("hands out no more than the free slots, and two claims at once never hand out one cloud twice", async () => {
+    test("hands out no more than the free slots, and four claims at once hand out each cloud once", async () => {
       const ids: Array<string> = [];
 
       for (let index: number = 0; index < 6; index++) {
@@ -617,22 +677,139 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
         });
       expect(idsOf(firstTwo)).toEqual(ids.slice(0, 2));
 
-      const [left, right] = await Promise.all([
-        OpenStackCloudService.claimForCollection({
-          probeId: probeId,
-          runningOpenStackCloudIds: [],
-          limit: 4,
-        }),
-        OpenStackCloudService.claimForCollection({
-          probeId: probeId,
-          runningOpenStackCloudIds: [],
-          limit: 4,
-        }),
-      ]);
+      // The rest, shared by four claims at once: none twice, none lost.
+      await expectConcurrentClaimsHandOutEachRowOnce({
+        due: ids.slice(2),
+        claim: async (limit: number): Promise<Array<string>> => {
+          return idsOf(
+            await OpenStackCloudService.claimForCollection({
+              probeId: probeId,
+              runningOpenStackCloudIds: [],
+              limit: limit,
+            }),
+          );
+        },
+      });
+    });
 
-      const handedOut: Array<string> = [...idsOf(left!), ...idsOf(right!)];
-      expect(new Set(handedOut).size).toBe(handedOut.length);
-      expect([...handedOut].sort()).toEqual([...ids.slice(2)].sort());
+    /*
+     * The claim moves each cloud on in SQL now, by getSafeInterval's rule:
+     * none or not positive is the default, otherwise 1 to 60 minutes. The
+     * job is handed the same interval the row is moved by.
+     */
+    test("moves each claimed cloud's next collection by its own interval, held to getSafeInterval's bounds", async () => {
+      // [interval stored, minutes to the next collection]
+      const intervals: Array<[number | null, number]> = [
+        [null, 2],
+        [-3, 2],
+        [0, 2],
+        [1, 1],
+        [2, 2],
+        [7, 7],
+        [59, 59],
+        [60, 60],
+        [61, 60],
+        [500, 60],
+      ];
+      const ids: Array<ObjectID> = [];
+
+      for (const [index, [stored]] of intervals.entries()) {
+        ids.push(
+          await insertCloud({
+            nextCollectionAt: minutesFromNow(-30 + index),
+            intervalInMinutes: stored,
+          }),
+        );
+      }
+
+      const before: number = Date.now();
+      const jobs: Array<OpenStackCollectionJob> =
+        await OpenStackCloudService.claimForCollection({
+          probeId: probeId,
+          runningOpenStackCloudIds: [],
+          limit: 20,
+        });
+      const after: number = Date.now();
+
+      expect(idsOf(jobs)).toEqual(
+        ids.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      );
+
+      for (const [index, [stored, minutes]] of intervals.entries()) {
+        expect([
+          stored,
+          OpenStackProbeCollectionStore.getSafeInterval(stored),
+          jobs[index]!.collectionIntervalInMinutes,
+        ]).toEqual([stored, minutes, minutes]);
+
+        // The claim read its clock between before and after.
+        const next: number = (
+          await readCloud(ids[index]!)
+        ).nextCollectionAt!.getTime();
+        expect([stored, Math.round((next - before) / 60_000)]).toEqual([
+          stored,
+          minutes,
+        ]);
+        expect(next).toBeGreaterThanOrEqual(before + minutes * 60_000);
+        expect(next).toBeLessThanOrEqual(after + minutes * 60_000);
+      }
+    });
+
+    test("a cloud another writer holds is skipped, not waited for, and is handed out once it is free", async () => {
+      const held: ObjectID = await insertCloud({
+        nextCollectionAt: minutesFromNow(-9),
+      });
+      const free: Array<ObjectID> = [
+        await insertCloud({ nextCollectionAt: minutesFromNow(-8) }),
+        await insertCloud({ nextCollectionAt: minutesFromNow(-7) }),
+      ];
+
+      await expectHeldRowSkipped({
+        database: database,
+        schema: schema,
+        table: "OpenStackCloud",
+        held: held,
+        free: free,
+        claim: async (): Promise<Array<string>> => {
+          return idsOf(
+            await OpenStackCloudService.claimForCollection({
+              probeId: probeId,
+              runningOpenStackCloudIds: [],
+              limit: 10,
+            }),
+          );
+        },
+      });
+    });
+
+    /*
+     * The failure OneUptime issue #7194 reported, at its root: a claim held
+     * every cloud it handed out FOR UPDATE for a whole transaction, and
+     * every row that names one - an incident, an alert, a feed entry -
+     * waited for it, past lock_timeout on a busy database.
+     */
+    test("while a claim's row locks are held, a row that names the cloud is still written; only the cloud row itself waits", async () => {
+      const cloud: ObjectID = await insertCloud({});
+
+      await expectClaimLocksHoldOnlyTheRow({
+        database: database,
+        schema: schema,
+        service: OpenStackCloudService,
+        table: "OpenStackCloud",
+        referencingTable: referencingTable,
+        id: cloud,
+        claim: async (): Promise<Array<string>> => {
+          return idsOf(
+            await OpenStackCloudService.claimForCollection({
+              probeId: probeId,
+              runningOpenStackCloudIds: [],
+              limit: 10,
+            }),
+          );
+        },
+      });
     });
   });
 
@@ -956,6 +1133,105 @@ describePostgres("OpenStack probe collection SQL against Postgres", () => {
       expect((await readTest(runningNow)).status).toBe(
         OpenStackConnectionTestStatus.Running,
       );
+    });
+
+    async function claimTests(limit: number = 10): Promise<Array<string>> {
+      return (
+        await OpenStackCloudConnectionTestService.claimPendingTests({
+          probeId: probeId,
+          limit: limit,
+        })
+      ).map((job: OpenStackConnectionTestJob): string => {
+        return job.openStackCloudConnectionTestId;
+      });
+    }
+
+    test("hands out the oldest first, and no more than the limit", async () => {
+      const third: ObjectID = await insertTest({
+        createdAt: secondsFromNow(-10),
+      });
+      const first: ObjectID = await insertTest({
+        createdAt: secondsFromNow(-30),
+      });
+      const second: ObjectID = await insertTest({
+        createdAt: secondsFromNow(-20),
+      });
+
+      expect(await claimTests(2)).toEqual([
+        first.toString(),
+        second.toString(),
+      ]);
+      expect(await claimTests(2)).toEqual([third.toString()]);
+      expect(await claimTests(2)).toEqual([]);
+    });
+
+    /*
+     * OneUptime issue #7392: the claim was START TRANSACTION, SELECT ... FOR
+     * UPDATE, an UPDATE of the ids and COMMIT on every probe tick. What
+     * follows it - one read of the claimed tests and the wipe of each one's
+     * secret - is as it was.
+     */
+    test("the claim is one statement, with no transaction around it; then one read, and one wipe a test", async () => {
+      await insertTest({});
+      await insertTest({});
+
+      const withWork: { result: Array<string>; statements: Array<string> } =
+        await statementsSentBy(() => {
+          return claimTests();
+        });
+
+      expect(withWork.result).toHaveLength(2);
+      expect(withWork.statements[0]).toBe(
+        expectOneSelfCommittingClaim(withWork.statements),
+      );
+      expect(withWork.statements).toHaveLength(1 + 1 + 2);
+
+      const empty: { result: Array<string>; statements: Array<string> } =
+        await statementsSentBy(() => {
+          return claimTests();
+        });
+
+      expect(empty.result).toEqual([]);
+      expect(empty.statements).toHaveLength(1);
+    });
+
+    test("a test another writer holds is skipped at once, and handed out once it is free", async () => {
+      const held: ObjectID = await insertTest({
+        createdAt: secondsFromNow(-20),
+      });
+      const free: ObjectID = await insertTest({
+        createdAt: secondsFromNow(-10),
+      });
+
+      await expectHeldRowSkipped({
+        database: database,
+        schema: schema,
+        table: "OpenStackCloudConnectionTest",
+        held: held,
+        free: [free],
+        claim: (): Promise<Array<string>> => {
+          return claimTests();
+        },
+      });
+    });
+
+    test("claims at once hand out each test exactly once", async () => {
+      const due: Array<string> = [];
+
+      for (let index: number = 0; index < 12; index++) {
+        due.push(
+          (
+            await insertTest({ createdAt: secondsFromNow(-(12 - index)) })
+          ).toString(),
+        );
+      }
+
+      await expectConcurrentClaimsHandOutEachRowOnce({
+        due: due,
+        claim: (limit: number): Promise<Array<string>> => {
+          return claimTests(limit);
+        },
+      });
     });
   });
 });

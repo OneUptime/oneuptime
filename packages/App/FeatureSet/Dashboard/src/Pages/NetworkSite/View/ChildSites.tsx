@@ -13,10 +13,15 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Navigation from "Common/UI/Utils/Navigation";
-import { SITE_MORE_FIELDS } from "../SiteFormSections";
+import {
+  SITE_LABELS_FIELD_DESCRIPTION,
+  SITE_MORE_FIELDS,
+} from "../SiteFormSections";
+import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Sites nested directly under this one. New child sites created here are
@@ -78,8 +83,9 @@ const NetworkSiteChildSites: FunctionComponent<
           },
         ]}
         /*
-         * One page: the child's type and name, with its location folded
-         * under More fields. Two rows and a fold need no steps (the parent
+         * One page: the child's type and name, with its site code (what
+         * naming rules write as {site.code}) and location folded under More
+         * fields. Two rows and a fold need no steps (the parent
          * is this site, so there is no hierarchy step to walk to).
          */
         formFields={[
@@ -104,6 +110,18 @@ const NetworkSiteChildSites: FunctionComponent<
             fieldType: FormFieldSchemaType.Text,
             required: true,
             placeholder: "Second floor",
+          },
+          {
+            field: {
+              code: true,
+            },
+            title: "Site Code",
+            collapsibleSection: SITE_MORE_FIELDS,
+            description:
+              "A short code, such as a store or unit number. Naming rules can put it in device names with {site.code}.",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "1216",
           },
           {
             field: {
@@ -139,6 +157,10 @@ const NetworkSiteChildSites: FunctionComponent<
             required: false,
             placeholder: "-89.6501",
           },
+          getLabelsFormField<NetworkSite>({
+            collapsibleSection: SITE_MORE_FIELDS,
+            description: SITE_LABELS_FIELD_DESCRIPTION,
+          }),
         ]}
         columns={[
           {
@@ -159,7 +181,7 @@ const NetworkSiteChildSites: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -175,7 +197,7 @@ const NetworkSiteChildSites: FunctionComponent<
             getElement: (item: NetworkSite): ReactElement => {
               if (!item.networkSiteType?.name) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("Not set")}
                   </span>
                 );
@@ -200,7 +222,7 @@ const NetworkSiteChildSites: FunctionComponent<
             getElement: (item: NetworkSite): ReactElement => {
               if (!item.currentMonitorStatus) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("No Data")}
                   </span>
                 );

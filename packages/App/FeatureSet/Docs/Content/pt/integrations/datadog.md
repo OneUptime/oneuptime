@@ -3,7 +3,7 @@
 Envie os alertas dos monitores do [Datadog](https://www.datadoghq.com) para o OneUptime, para que cada um vire um incidente ou um alerta, chame a sua equipe de plantão quando for urgente e seja resolvido quando o monitor do Datadog se recuperar. O Datadog envia os alertas pela [integração Webhooks](https://docs.datadoghq.com/integrations/webhooks/) dele, então não há nada a instalar em nenhum dos lados.
 
 :::cards
-- [Escolher como o OneUptime recebe os alertas](#escolher-como-o-oneuptime-recebe-os-alertas): Um modelo de workflow ou um monitor Incoming Request.
+- [Escolher como o OneUptime recebe os alertas](#escolher-como-o-oneuptime-recebe-os-alertas): Um modelo de workflow ou um monitor de requisições recebidas.
 - [Começar pelo modelo](#começar-pelo-modelo): Escolha quem chamar, copie a URL e veja o que cada alerta faz.
 - [Receber alertas com um monitor](#receber-alertas-com-um-monitor): Um incidente por alerta, resolvido na recuperação.
 - [Configurar o Datadog](#configurar-o-datadog): Um webhook e os monitores que o notificam.
@@ -36,7 +36,7 @@ Configure primeiro o OneUptime: ele lhe dá a URL para a qual o Datadog envia.
 | Caminho | Use quando |
 | --- | --- |
 | O modelo de workflow (recomendado) | Você quer cada alerta como um incidente ou um alerta em uma gravidade que vem da prioridade do monitor, com o plantão chamado para P1 e P2, com os avisos anotados nele, e resolvido na recuperação. Não há nada a construir. |
-| Um monitor Incoming Request | Você quer incidentes sem um workflow, em qualquer plano, e um monitor cujo status acompanha o Datadog. |
+| Um monitor de requisições recebidas | Você quer incidentes sem um workflow, em qualquer plano, e um monitor cujo status acompanha o Datadog. |
 
 Os dois recebem o mesmo JSON do mesmo webhook, então você pode começar com um e trocar depois mudando uma URL no Datadog.
 
@@ -55,7 +55,7 @@ Depois [configure o Datadog](#configurar-o-datadog) para enviar os alertas dele 
 
 ### O que o workflow faz
 
-Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` lê o `transition` que o Datadog envia, e **Incident From Another Tool**, ou **Alert From Another Tool** no modelo de alertas, faz o que ele significa, pela chave de ciclo do alerta. O Datadog mantém essa chave desde o momento em que um alerta dispara até ele se recuperar, e na próxima vez que disparar a chave é nova, então cada vez ganha um incidente próprio. O incidente guarda a chave no seu campo personalizado `datadogAlertCycleKey`.
+Depois do gatilho **Webhook**, a etapa **Verificar com JavaScript** `read-event-1` lê o `transition` que o Datadog envia, e **Incidente de outra ferramenta**, ou **Alerta de outra ferramenta** no modelo de alertas, faz o que ele significa, pela chave de ciclo do alerta. O Datadog mantém essa chave desde o momento em que um alerta dispara até ele se recuperar, e na próxima vez que disparar a chave é nova, então cada vez ganha um incidente próprio. O incidente guarda a chave no seu campo personalizado `datadogAlertCycleKey`.
 
 | Transição | O que o workflow faz |
 | --- | --- |
@@ -64,7 +64,7 @@ Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` 
 | `Warn`, `Re-Warn`, `No Data`, `Re-No Data` | Adiciona uma nota privada ao incidente do alerta, dizendo qual é agora o estado do monitor. |
 | `Renotify` | Nada: o alerta ainda está aberto. |
 
-Um aviso ou uma recuperação de um alerta sem incidente não muda nada. Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **No**, e as **Etapas** da execução dizem por quê. Nada volta para o Datadog: ele resolve os próprios alertas quando o sinal se recupera, e é isso que resolve o incidente.
+Um aviso ou uma recuperação de um alerta sem incidente não muda nada. Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **Não**, e as **Etapas** da execução dizem por quê. Nada volta para o Datadog: ele resolve os próprios alertas quando o sinal se recupera, e é isso que resolve o incidente.
 
 ### Prioridades e chamadas
 
@@ -82,16 +82,16 @@ Um novo incidente chama as políticas de plantão que você escolheu quando o mo
 Com gravidades próprias, P1, P2 e sem prioridade vão para a sua mais grave, P3 para a do meio, e P4 e P5 para a sua menos grave.
 
 - Para mapear uma prioridade para uma das suas pelo nome, edite `SEVERITY_BY_NAME` na etapa `read-event-1`, como `{ P3: 'Minor Incident' }`.
-- Para chamar o plantão também para P3, defina **Compare with** da etapa `if-page-1` **If / Else** como `3`.
+- Para chamar o plantão também para P3, defina **Comparar com** da etapa `if-page-1` **Se / Senão** como `3`.
 
 ## Receber alertas com um monitor
 
-Um [monitor Incoming Request](/docs/monitor/incoming-request-monitor) lhe dá uma URL, e os critérios dele decidem o que cada alerta faz.
+Um [monitor de requisições recebidas](/docs/monitor/incoming-request-monitor) lhe dá uma URL, e os critérios dele decidem o que cada alerta faz.
 
 :::steps
 ### Criar o monitor
 
-Vá em **Monitores** e clique em **Criar monitor**. Escolha **Incoming Request** em **Tipo de monitor**, dê o nome `Datadog` e clique em **Próximo**.
+Vá em **Monitores** e clique em **Criar monitor**. Escolha **Requisição recebida** em **Tipo de monitor**, dê o nome `Datadog` e clique em **Próximo**.
 
 ### Declarar um incidente para cada alerta
 
@@ -105,13 +105,13 @@ Na etapa **Critérios**, abra o primeiro critério, o que marca o monitor como o
 
 ### Abrir um incidente por alerta
 
-No mesmo critério, abra **Configurações** e ative **Group incidents and alerts by a payload field**. Preencha como abaixo, para que cada alerta tenha o próprio incidente e a recuperação dele o resolva:
+No mesmo critério, abra **Configurações** e ative **Agrupar incidentes e alertas por um campo da carga útil**. Preencha como abaixo, para que cada alerta tenha o próprio incidente e a recuperação dele o resolva:
 
 | Campo | Valor |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alert_key` |
-| **Field that signals recovery** | `requestBody.transition` |
-| **Value that means recovered** | `Recovered` |
+| **Abrir um incidente separado para cada…** | `requestBody.alert_key` |
+| **Campo que sinaliza a recuperação** | `requestBody.transition` |
+| **Valor que significa recuperado** | `Recovered` |
 
 ### Colocar o monitor online de novo
 
@@ -200,7 +200,7 @@ curl -X POST "<url>" \
 
 Com o modelo, um incidente abre, com o título `Datadog: High CPU`, e as políticas de plantão que você escolheu são chamadas. Com o monitor, um incidente abre, com o título `[Triggered] High CPU`. Envie a mesma requisição com `transition` em `Recovered` e o incidente é resolvido.
 
-Depois teste a partir do Datadog: abra um monitor que mencione o webhook, clique em **Test Notifications** e envie a notificação **Alert** dele. Para ver que ela chegou, abra **Registros → Execuções** do workflow, ou a linha do tempo do monitor do OneUptime.
+Depois teste a partir do Datadog: abra um monitor que mencione o webhook, clique em **Test Notifications** e envie a notificação **Alert** dele. Para ver que ela chegou, abra **Execuções** do workflow, ou a linha do tempo do monitor do OneUptime.
 
 ## Solução de problemas
 
@@ -211,7 +211,7 @@ Depois teste a partir do Datadog: abra um monitor que mencione o webhook, clique
 :::
 
 :::details O workflow roda, mas não abre nada
-Abra a execução em **Registros → Execuções**. A entrada `read-event-1` em **Etapas** diz por que ela seguiu por **No**.
+Abra a execução em **Execuções**. A entrada `read-event-1` em **Etapas** diz por que ela seguiu por **Não**.
 
 - `Datadog named no alert cycle key`: adicione `"alert_cycle_key": "$ALERT_CYCLE_KEY"` ao payload do webhook no Datadog.
 - `Datadog named no transition`: adicione `"transition": "$ALERT_TRANSITION"` ao payload do webhook no Datadog.
@@ -225,14 +225,14 @@ Abra a execução em **Registros → Execuções**. A entrada `read-event-1` em 
 
 :::details Os incidentes abrem mas nunca são resolvidos
 - O monitor do Datadog também precisa notificar o webhook das recuperações dele. Uma mensagem que menciona o webhook só para os alertas, dentro de uma condição, não envia nenhuma recuperação.
-- Com o modelo, abra a execução da recuperação em **Registros → Execuções**: a última etapa dela diz por quê. O `alert_cycle_key` da recuperação deve ser o do alerta, então mantenha `$ALERT_CYCLE_KEY` como está no payload.
+- Com o modelo, abra a execução da recuperação em **Execuções**: a última etapa dela diz por quê. O `alert_cycle_key` da recuperação deve ser o do alerta, então mantenha `$ALERT_CYCLE_KEY` como está no payload.
 - Com o monitor, o incidente do critério precisa de **Resolver incidente automaticamente**, em **Mais campos**.
-- **Value that means recovered** deve ser exatamente `Recovered`. A comparação diferencia maiúsculas de minúsculas.
+- **Valor que significa recuperado** deve ser exatamente `Recovered`. A comparação diferencia maiúsculas de minúsculas.
 - O `alert_key` da recuperação deve ser o do alerta: mantenha `$ALERT_ID $ALERT_SCOPE` como está no payload.
 :::
 
 :::details Um campo mostra o nome de uma variável, ou nada
-O Datadog só preenche as variáveis que se aplicam ao evento. Envie uma notificação de teste e veja o que chegou: na linha do tempo do monitor, ou para um workflow em **Registros → Execuções**.
+O Datadog só preenche as variáveis que se aplicam ao evento. Envie uma notificação de teste e veja o que chegou: na linha do tempo do monitor, ou para um workflow em **Execuções**.
 :::
 
 :::details Todos os alertas de um monitor se juntam em um incidente

@@ -32,7 +32,7 @@ Every minute, OneUptime counts the logs that match the monitor's filters and arr
 :::steps
 ### Start a new monitor
 
-Go to **Monitors** and click **Create Monitor**. Or, in the logs explorer, search for the logs you want to hear about and click **Create monitor** (the bell) in its toolbar: the new monitor starts out watching the explorer's search, severities, services and attributes.
+Go to **Monitors** and click **Create Monitor**. Or, in the logs explorer, search for the logs you want to hear about and click **Create monitor** (the bell) in its toolbar: the new monitor starts out watching the explorer's search, severities, services and attributes. A service's **Logs** tab has the same button, and its monitor watches that service.
 
 ### Choose Logs
 
@@ -72,7 +72,7 @@ Click **Create Monitor**. The monitor opens on its **Overview** page, and its fi
 | **Time window** (in **When to alert**) | Logs from the last 5 seconds up to the last 24 hours. | **Last 5 minutes** |
 | **Group by Attributes** | Not a filter: counts each combination of these attributes' values separately. | Empty: one count |
 | **Resolved by Attributes** | Not a filter: the log that resolves a group. Shows once **Group by Attributes** has an attribute; see [Resolved by a log](#resolved-by-a-log). | Empty: a group resolves when its logs stop |
-| **Filter by Telemetry Service** (under **More fields**) | Logs from any of the chosen services. | Empty: every service |
+| **Filter by Service** (under **More fields**) | Logs from any of the chosen services. | Empty: every service |
 | **Filter by Infrastructure Entity** (under **More fields**) | Logs from any of the chosen hosts, pods, containers and other entities. | Empty: every entity |
 | **Filter by Attributes** (under **More fields**) | Logs whose attributes meet every condition. Each condition has its own operator, such as equals or contains. | Empty: no condition |
 
@@ -91,6 +91,8 @@ Every log is stored with one of seven severities. For OpenTelemetry logs it come
 | **Error** | 17–20 |
 | **Fatal** | 21–24 |
 | **Unspecified** | Anything else |
+
+A log that sets no severity number takes its severity from its severity text, in any case: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`, their numbered steps such as `WARN2`, and spellings such as `warning`, `notice`, `critical` and `emerg`. Any other text leaves the severity unspecified.
 
 ## How it is evaluated
 
@@ -140,7 +142,7 @@ You want an incident when the checkout service logs more than 50 errors in five 
 
 - **Log Severity**: **Error**
 - **Time window**: **Last 5 minutes**
-- **Filter by Telemetry Service**: `checkout`
+- **Filter by Service**: `checkout`
 - **When to alert**: **More than** `50`
 - **What happens**: **Declare an incident**
 
@@ -232,15 +234,15 @@ Every group-by attribute's value is a [template variable](/docs/monitor/incident
 
 ### Criteria evaluation differs
 
-- **Every criteria is evaluated**, as on a grouped metrics monitor, so different groups can meet different criteria at once. A group that meets two criteria still gets one alert, from the first, so order the criteria most severe first.
+- **Every criteria is evaluated**, as on a grouped metrics monitor, so different groups can meet different criteria at once. Every criteria reads the group's log count, so two that one group meets are bands of one check: the group still gets one alert, from the first, so order the criteria most severe first.
 - **A group only exists when it logged something in the time window.** **Equal To 0** and **Less Than** criteria therefore only fire for groups that logged at least once; to alert when logs stop arriving altogether, use a monitor without Group By.
 - **Anomaly detection** (**Anomalously High**, **Anomalously Low**, **Anomalous**) is not evaluated per group - its baseline covers the whole monitor - so those filters never match on a grouped monitor.
-- The monitor's status follows the first criteria any group meets. When no group meets any criteria, the monitor returns to its default status.
+- The monitor's status follows the first criteria any group meets among those that change the status: one that only alerts sets none. A criteria that only brings the monitor back to its default status, opening no alert or incident, waits for the groups that met a criteria setting another status, until each of them meets it or logs nothing in the time window. When no group meets a criteria that changes the status and none is waited for, the monitor returns to its default status.
 
 ## Troubleshooting
 
 :::details The monitor is offline, but my service is logging
-The count was 0, so the filters match none of the logs the service sends. Open the monitor's **Criteria** page (under **Configuration**) and click **Edit Monitoring Criteria**: **Matching logs** shows what the filters match right now, and the chart in **When to alert** counts them in each window. The usual causes are a severity picked by the text the logger prints instead of its severity number (see [Log severity](#log-severity)), a service or attribute filter that does not match, and a time window shorter than the gap between the service's logs.
+The count was 0, so the filters match none of the logs the service sends. Open the monitor's **Criteria** page (under **Configuration**) and click **Edit Criteria**: **Matching logs** shows what the filters match right now, and the chart in **When to alert** counts them in each window. The usual causes are a severity picked by the text the logger prints instead of its severity number (see [Log severity](#log-severity)), a service or attribute filter that does not match, and a time window shorter than the gap between the service's logs.
 :::
 
 :::details A spike happened, but nothing alerted

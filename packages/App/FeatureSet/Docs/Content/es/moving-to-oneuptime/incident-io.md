@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los propietarios y administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
+- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los Propietarios del proyecto y los Administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
 - **Una clave de API de incident.io que solo puede ver datos.** La importación nunca escribe en incident.io, así que la clave no necesita permiso para crear, editar ni gestionar nada.
 
 ## Importa tu cuenta de incident.io
@@ -54,9 +54,9 @@ El informe cuenta lo que se creó, se invitó y no se trajo, y muestra cada elem
 | En incident.io | En OneUptime | Cómo |
 | --- | --- | --- |
 | Usuarios | Miembros del proyecto | Se emparejan por dirección de correo. Quien aún no esté en el proyecto recibe una invitación al equipo que elijas. Los usuarios desactivados no se traen. |
-| Equipos | Equipos | Se crean con sus miembros. Un equipo cuyo nombre ya tiene el proyecto se usa tal cual, y sus miembros no se tocan. |
-| Programaciones | Programaciones de guardia | Cada rotación se convierte en una capa con las mismas personas, el mismo inicio, la misma duración de turno y el mismo horario laboral, en la zona horaria de la programación. Se trae la versión de la rotación vigente ahora. |
-| Rutas de escalado | Políticas de guardia | Cada nivel se convierte en una regla de escalado que avisa a las mismas programaciones, usuarios y equipos, tras la misma espera. Una repetición pasa a ser las repeticiones de la política, y de una bifurcación se trae la primera ruta. |
+| Equipos | Equipos | Se crean con sus miembros. Un equipo cuyo nombre ya tiene el proyecto se usa tal cual, y sus miembros no se tocan. Si dos equipos tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Platform 2`, y el informe indica el nombre con el que se creó. |
+| Programaciones | Programaciones de guardia | Cada rotación se convierte en una capa con las mismas personas, el mismo inicio, la misma duración de turno y el mismo horario laboral, en la zona horaria de la programación. Se trae la versión de la rotación vigente ahora. Si dos programaciones tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Primary 2`, y el informe indica el nombre con el que se creó. |
+| Rutas de escalado | Políticas de guardia | Cada nivel se convierte en una regla de escalado que avisa a las mismas programaciones, usuarios y equipos, tras la misma espera. Una repetición pasa a ser las repeticiones de la política, y de una bifurcación se trae la primera ruta. Si dos rutas de escalado tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Primary 2`, y el informe indica el nombre con el que se creó. |
 | Servicios del catálogo | Servicios | Las entradas de tus tipos de catálogo de la categoría de servicio, creadas en el catálogo de servicios. Las entradas archivadas se omiten. |
 | Gravedades | Gravedades de incidente | Se crean en su orden de incident.io, la más grave primero. Una gravedad cuyo nombre ya tiene el proyecto se usa tal cual. |
 | Estados | Estados de incidente | Un estado de triaje equivale al estado en el que OneUptime empieza los incidentes, y un estado cerrado al estado en el que se resuelven. Los estados activos y en pausa se crean entre Reconocido y Resuelto. |
@@ -79,7 +79,7 @@ Una importación crea como máximo 2.000 registros: como máximo 500 personas, 2
 
 En OneUptime Cloud, los registros que tu plan no incluye se muestran como no traídos, con el plan que necesitan.
 
-Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los propietarios y administradores del proyecto ven el progreso y el informe de cada importación.
+Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los Propietarios del proyecto y los Administradores del proyecto ven el progreso y el informe de cada importación.
 
 ## Completa el cambio
 
@@ -89,6 +89,9 @@ Abre cada programación en **Guardia** > **Programaciones de guardia** y comprue
 
 ### Asegúrate de que se pueda avisar a todos
 Las personas invitadas aceptan su invitación y luego añaden un número de teléfono, una dirección de correo o la aplicación móvil para recibir los avisos. **Guardia** > **Preparación** muestra a quién todavía no se puede localizar.
+
+### Enviar un aviso de prueba
+En el informe, selecciona **Probar esta política** para avisar una vez a una política que trajiste, sin un incidente: cada mensaje dice PRUEBA. Si hay varias políticas, elige una primero.
 
 ### Continúa la numeración de tus incidentes
 Si tu equipo nombra los incidentes por su número, haz que los de OneUptime empiecen después del último que tuviste en incident.io: en **Incidentes** > **Ajustes** > **Numeración**, fija **Próximo número de incidente** en la tarjeta **Próximo número** al número que le sigue. Así un número nunca designa dos incidentes distintos.

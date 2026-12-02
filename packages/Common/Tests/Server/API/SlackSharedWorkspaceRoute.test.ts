@@ -1666,7 +1666,7 @@ describe("one Slack workspace connected to two OneUptime projects", () => {
       expect(timelines).toEqual([]);
       expect(answers()).toEqual([
         expect.stringContaining(
-          "You do not have permission to acknowledge this incident. You do not have permissions to create Incident State Timeline.",
+          "You do not have permission to acknowledge this incident. You do not have permission to create incident state timelines.",
         ),
       ]);
       expect(answers()[0]).not.toContain("not found");
@@ -1686,7 +1686,7 @@ describe("one Slack workspace connected to two OneUptime projects", () => {
 
       expect(timelines).toEqual([]);
       expect(answers()).toEqual([
-        "You do not have permission to resolve this incident: your access in this project does not include this incident. Ask a project admin for access to it.",
+        "You do not have permission to resolve this incident: your access in this project does not include this incident. Ask a Project Admin for access to it.",
       ]);
     });
 
@@ -1721,7 +1721,7 @@ describe("one Slack workspace connected to two OneUptime projects", () => {
 
       expect(timelines).toHaveLength(1);
       expect(answers()).toEqual([
-        "You do not have permission to resolve this incident: this incident is private, so only its owners and the project's owners and admins can see it. Ask one of them to add you as an owner.",
+        "You do not have permission to resolve this incident: this incident is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner.",
       ]);
     });
 
@@ -3617,7 +3617,7 @@ describe("one Slack workspace connected to two OneUptime projects", () => {
 
       expect(directPages).toBe(0);
       expect(answers()).toEqual([
-        expect.stringContaining("Please upgrade your plan to Growth"),
+        expect.stringContaining("This feature needs the Growth plan"),
       ]);
       expect(answers()[0]).not.toContain(CallerPlan.PLAN_UNKNOWN_MESSAGE);
     });
@@ -3657,7 +3657,8 @@ describe("one Slack workspace connected to two OneUptime projects", () => {
       await settle();
 
       expect(answers()).toEqual([
-        "Could not execute an on-call policy for this incident: Please upgrade your plan to Growth to access this feature",
+        // Slack's text writes > as &gt;, which Slack shows as >.
+        "Could not execute an on-call policy for this incident: This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings &gt; Billing and Invoices &gt; Billing, then try again.",
       ]);
     });
   });

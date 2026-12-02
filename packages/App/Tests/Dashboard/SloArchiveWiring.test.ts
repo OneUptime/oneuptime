@@ -121,7 +121,14 @@ describe("the live SLO list leaves archived SLOs out", () => {
     expect(SLOS_CODE).toContain(
       squash("extraFacets: SLO_LIST_FACETS, persistKey: SLOS_TABLE_ID,"),
     );
-    expect(SLOS_CODE).toContain("topContent={filterBar}");
+    /*
+     * The facet bar is held back only while the project has no SLO at all,
+     * when the page explains the product under the empty table
+     * (Components/ProductOnboarding).
+     */
+    expect(SLOS_CODE).toContain(
+      "topContent={firstRun.getTopContent(filterBar)}",
+    );
     expect(SLOS_CODE).toContain("id={SLOS_TABLE_ID}");
     expect(SLOS_CODE).toContain("userPreferencesKey={SLOS_TABLE_ID}");
   });
@@ -191,9 +198,10 @@ describe("the live SLO list leaves archived SLOs out", () => {
   });
 
   test("a new SLO opens on its own page once it is created", () => {
+    // The product's explanation, if it was showing, gives way first.
     expect(SLOS_CODE).toContain(
       squash(
-        "onCreateSuccess={( item: ServiceLevelObjective, modalType?: ModalType, ): Promise<ServiceLevelObjective> => { if (modalType === ModalType.Create && item._id) { Navigation.navigate(getSloViewRoute(item)); } return Promise.resolve(item); }}",
+        "onCreateSuccess={( item: ServiceLevelObjective, modalType?: ModalType, ): Promise<ServiceLevelObjective> => { firstRun.onRecordCreated(); if (modalType === ModalType.Create && item._id) { Navigation.navigate(getSloViewRoute(item)); } return Promise.resolve(item); }}",
       ),
     );
   });
@@ -201,14 +209,18 @@ describe("the live SLO list leaves archived SLOs out", () => {
   test("the in-app help explains monitors, monitor rules, settings and archiving", () => {
     const source: string = readSource("Pages", "Slo", "Slos.tsx");
 
-    expect(source).toContain("### Choosing What an SLO Measures");
+    // Each `##` is a topic of the help dialog (#8889).
+    expect(source).toContain("## Set Up an SLO 1. Create an SLO");
+    expect(source).toContain("choose what it measures:");
     expect(source).toContain("**Monitor Rules**");
-    expect(source).toContain("### SLO Settings");
-    expect(source).toContain("### Archiving");
+    expect(source).toContain("## Settings, Archiving and History - ");
+    expect(source).toContain(
+      "An SLO's **Settings** page changes what it measures",
+    );
     expect(source).toContain("**Archived** page");
     // The side menu keeps Archived in its collapsed Advanced section.
     expect(source).toContain(
-      "Find them on the **Archived** page, under **Advanced** in the side menu,",
+      "Archived SLOs are on the **Archived** page, under **Advanced** in the side menu,",
     );
     expect(source).toContain("| **Disabled** |");
   });
@@ -359,14 +371,39 @@ describe("surfaces that count or offer SLOs leave archived ones out", () => {
     expect(sloCase).toContain(
       squash("pickableQuery: { isArchived: false } as Query<BaseModel>,"),
     );
-    expect(sloCase).toContain('unpickableLabelSuffix: " (archived)",');
+    // An archived SLO reads as one sentence of the reader's language (#8297).
+    expect(sloCase).toContain("unpickableLabelTemplate: ARCHIVED_SLO_LABEL,");
 
-    // Only SLOs narrow what can be picked; every other entity type is as it was.
-    expect(dropdown.split("pickableQuery: {").length - 1).toBe(1);
+    /*
+     * Only SLOs narrow what can be picked to the live ones, and a saved
+     * product analytics view to its kind (a Funnel widget lists saved
+     * funnels, a User Retention widget saved retention tables); every other
+     * entity type is as it was.
+     */
+    const savedViewCase: string = between(
+      dropdown,
+      "case EntityFilterModelType.ProductAnalyticsSavedFunnel:",
+      "case EntityFilterModelType.NetworkSiteType:",
+    );
 
+    expect(savedViewCase).toContain("pickableQuery: { viewType:");
+    expect(savedViewCase).not.toContain("isArchived");
+    expect(dropdown.split("pickableQuery: {").length - 1).toBe(2);
+
+    /*
+     * Both reads of what can be picked take the pickable query (#10580): the
+     * pages of every pickable record, read to the end, and the picker's own
+     * search as the reader types. What a widget already holds is read by
+     * its ids, archived or not.
+     */
     expect(dropdown).toContain(
       squash(
-        "query: { ...(def.pickableQuery || {}), projectId: projectId, } as Query<BaseModel>,",
+        "query: { ...(data.def.pickableQuery || {}), projectId: data.projectId, } as Query<BaseModel>,",
+      ),
+    );
+    expect(dropdown).toContain(
+      squash(
+        "query={def.pickableQuery as Record<string, unknown> | undefined}",
       ),
     );
     expect(dropdown).toContain("_id: new Includes(");

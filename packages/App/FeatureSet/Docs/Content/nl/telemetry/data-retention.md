@@ -38,10 +38,12 @@ Volledig uitgeschreven leest OneUptime deze instellingen in deze volgorde, en de
 - **Instellingen 1 tot en met 5 zijn bewaringsoverschrijvingen.** Ze maken deel uit van de [Enterprise Edition](/docs/self-hosted/enterprise), en van het Scale-abonnement op OneUptime Cloud. Zonder deze overschrijvingen wordt elk record bewaard volgens de standaard van het project.
 - **Een wijziging geldt voor nieuwe telemetrie.** Een record houdt de datum waarmee het is voorzien: een kortere bewaring verwijdert het niet eerder, en een langere bewaart het niet langer. Nieuwe records volgen een wijziging binnen ongeveer vijf minuten.
 - **Uitzonderingen volgen waarin ze zijn gevonden.** Een uitzondering wordt even lang bewaard als de span of logboekregel waar ze vandaan komt. Session Replays hebben een eigen bewaring: zie [Andere gegevens met een eigen bewaring](#andere-gegevens-met-een-eigen-bewaring).
+- **Beveiligingsgebeurtenissen worden op dezelfde manier bewaard.** Detectieregels, Uitvoeren op eerdere gebeurtenissen en hunts lezen alleen zo ver terug als beveiligingsgebeurtenissen worden bewaard, en zeggen het waar ze meer nodig zouden hebben: zie [Beveiligingsgebeurtenissen](/docs/telemetry/security-events).
+- **Serverbrede maximale bewaring.** Op een zelfgehoste installatie kan de instantiebeheerder **Maximale telemetriebewaring (dagen)** en **Standaard telemetriebewaring (dagen)** instellen in het Admin Dashboard (met optionele uitzonderingen per project). Nieuwe records overschrijden het geldende maximum nooit, terwijl opgeslagen instellingen ongewijzigd blijven.
 
 ## Voordat u begint
 
-- **Een rol die het project wijzigt.** Project Owner of Project Admin wijzigen de bewaring van het project. De bewaring van een service of resource vraagt de rol die de andere instellingen ervan wijzigt.
+- **Een rol die het project wijzigt.** Projecteigenaar of Projectbeheerder wijzigen de bewaring van het project. De bewaring van een service of resource vraagt de rol die de andere instellingen ervan wijzigt.
 - **Voor overschrijvingen, de Enterprise Edition of het Scale-abonnement.** Een zelfgehoste installatie heeft een Enterprise-licentie nodig, en een OneUptime Cloud-project het Scale-abonnement of hoger. De standaardbewaring van het project zit in elke editie en elk abonnement.
 
 ## De bewaring van het project wijzigen
@@ -53,7 +55,7 @@ Ga naar **Projectinstellingen → Telemetrie & APM → Gegevensbewaring**. **Tel
 
 ### Het aantal dagen instellen
 
-Klik op **Edit Retention Settings**, voer het aantal dagen in, minstens 1, en klik op **Wijzigingen opslaan**.
+Klik op **Bewaarinstellingen bewerken**, voer het aantal dagen in, minstens 1, en klik op **Wijzigingen opslaan**.
 :::
 
 Het nieuwe getal geldt voor elk record dat vanaf dan binnenkomt en geen eigen overschrijving heeft.
@@ -64,14 +66,14 @@ Overschrijvingen bewaren wat u nodig hebt langer en de rest korter: foutlogboeke
 
 ### Voor het hele project
 
-Onder de standaard, ingeklapt onder **Meer instellingen**, stelt de kaart **Bewaring per telemetrietype** dagen in voor elk soort telemetrie. Klik op **Edit Overrides**, vul de velden in die u nodig hebt, en laat de rest leeg:
+Onder de standaard, ingeklapt onder **Meer instellingen**, stelt de kaart **Bewaring per telemetrietype** dagen in voor elk soort telemetrie. Klik op **Overschrijvingen bewerken**, vul de velden in die u nodig hebt, en laat de rest leeg:
 
 | Type | Velden |
 | --- | --- |
-| Logboeken | **Logs default (days)**, en één veld voor elke logboekernst |
-| Traces | **Traces default (days)**, en één veld voor elke spanstatus: Fout, Ok en Niet ingesteld |
-| Metrieken | **Metrics default (days)** |
-| Profielen | **Profiles default (days)** |
+| Logboeken | **Standaard voor logs (dagen)**, en één veld voor elke logboekernst |
+| Traces | **Standaard voor traces (dagen)**, en één veld voor elke spanstatus: Fout, Ok en Niet ingesteld |
+| Metrieken | **Standaard voor metrieken (dagen)** |
+| Profielen | **Standaard voor profielen (dagen)** |
 
 Een leeg veld valt terug op de volgende instelling in de volgorde hierboven, dus een ernstniveau zonder eigen dagen bewaart zijn logboeken volgens de standaard voor logboeken.
 
@@ -79,7 +81,7 @@ Een leeg veld valt terug op de volgende instelling in de volgorde hierboven, dus
 
 Open de pagina **Instellingen** van de service of resource, en dan **Meer instellingen**. De kaart **Bewaartermijn telemetriegegevens** bevat **Telemetriegegevens bewaren gedurende (dagen)**, één getal voor alles wat hij stuurt, en de kaart **Bewaring per telemetrietype** heeft dezelfde velden als die van het project. Laat een veld leeg om de instellingen van het project te gebruiken.
 
-Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Proxmox- en Ceph-clusters, opslagarrays, vCenters, databases, serverless functies, cloud-omgevingen, RUM-applicaties en IoT-vloten hebben allemaal deze kaarten. Zie de [Servicecatalogus](/docs/telemetry/services#een-service-wijzigen) voor de pagina **Instellingen** van een service.
+Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Proxmox- en Ceph-clusters, opslagarrays, vCenters, databases, serverless functies, cloud-omgevingen, RUM-applicaties en IoT-vloten hebben allemaal deze kaarten. Zie [Services](/docs/telemetry/services#een-service-wijzigen) voor de pagina **Instellingen** van een service.
 
 ### Als het abonnement of de licentie geen overschrijvingen meer omvat
 
@@ -93,10 +95,12 @@ Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Pr
 | Session Replays | 7 dagen, tenzij gewijzigd | Het replaybeleid van de RUM-applicatie: zie [Applicaties beheren](/docs/rum/applications#bewaring-van-sessieherhalingen). |
 | Monitorlogboeken, één rij per controle | 1 dag, tenzij gewijzigd | Op een zelfgehoste installatie, **Logbewaring van monitor (dagen)** in het Admin Dashboard |
 | Monitormetrieken, en de metrieken die SLO's vastleggen | 30 dagen, tenzij gewijzigd | Op een zelfgehoste installatie, **Metriekbewaring van monitor (dagen)** in het Admin Dashboard |
+| [Telemetriegebruik](/docs/telemetry/usage), één telling per resource, signaal en dag | 120 dagen, tenzij gewijzigd | Op een zelfgehoste installatie, **Bewaring van telemetriegebruik (dagen)** in het Admin Dashboard |
+| Opgeloste incidenten en waarschuwingen, met hun tijdlijnen, notities en bestanden | Tot het project een periode kiest | **Incidenten → Instellingen → Gegevensbewaring** en **Waarschuwingen → Instellingen → Gegevensbewaring**: zie [Gegevensbewaring](/docs/incidents/settings#gegevensbewaring). Op een zelfgehoste installatie houdt **Maximaal bewaren** in het Admin Dashboard alle projecten aan een limiet |
 
 ## Wat bewaring kost
 
-- **Op OneUptime Cloud** wordt telemetrie gefactureerd per opgenomen GB, en de prijs per GB omvat 15 dagen bewaring. Langere bewaring kost naar verhouding meer: 30 dagen kost per GB twee keer zoveel als 15. Kortere bewaring kost naar verhouding minder, maar bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen. **Projectinstellingen → Facturering en facturen → Gebruiksgeschiedenis** toont per dag hoeveel elke service stuurde en hoe lang dat wordt bewaard.
+- **Op OneUptime Cloud** wordt telemetrie gefactureerd per opgenomen GB, en de prijs per GB omvat 15 dagen bewaring. Langere bewaring kost naar verhouding meer: 30 dagen kost per GB twee keer zoveel als 15. Kortere bewaring kost naar verhouding minder, maar bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen. **Projectinstellingen → Telemetrie & APM → Gebruik** toont per dag hoeveel elke service stuurde en hoe lang dat wordt bewaard.
 - **Bij zelf hosten** staat telemetrie in ClickHouse, en bewaring vermenigvuldigt de schijfruimte ervan. Zie [Sizing](/docs/installation/sizing#de-bewaartermijn-en-het-effect-op-opslag).
 
 Telemetrie die u niet nodig hebt, kost niets als ze nooit wordt opgeslagen: [Drop-filters en scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules) gooien haar weg zodra ze binnenkomt.
@@ -120,6 +124,6 @@ Verlopen records verschijnen niet meer in zoekopdrachten, grafieken en lijsten z
 :::cards
 - [Ingestiesleutels](/docs/telemetry/ingestion-keys): Stuur telemetrie naar uw project.
 - [Drop-filters en scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules): Houd alleen de telemetrie die u nodig hebt.
-- [Servicecatalogus](/docs/telemetry/services): Stel de eigen bewaring van een service in.
+- [Services](/docs/telemetry/services): Stel de eigen bewaring van een service in.
 - [Enterprise Edition](/docs/self-hosted/enterprise): Wat bewaringsoverschrijvingen meebrengen.
 :::

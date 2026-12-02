@@ -31,6 +31,11 @@ import SlackActionAnswer, {
   SlackAnswerDelivery,
   SlackAnswerPlace,
 } from "./Answer";
+import WorkspacePublicNoteApproval from "../../WorkspacePublicNoteApproval";
+import WorkspaceSecurityPlaybookApprovalPress from "../../WorkspaceSecurityPlaybookApprovalPress";
+import SlackRequestWorkspaceUtil, {
+  SlackRequestWorkspace,
+} from "../SlackRequestWorkspace";
 
 /*
  * "CONNECT YOUR SLACK ACCOUNT TO ACKNOWLEDGE THIS INCIDENT."
@@ -329,7 +334,7 @@ const CREATE_INCIDENT: CommandPress = {
 };
 
 const CREATE_SCHEDULED_MAINTENANCE: CommandPress = {
-  purpose: "create a scheduled maintenance event",
+  purpose: "create a maintenance event",
   command: WorkspaceCommandName.Maintenance,
   shortcut: "Create Scheduled Event",
 };
@@ -421,6 +426,35 @@ export default class SlackConnectPrompt {
     }
 
     /*
+     * A public note waiting for approval: Approve is decided for them once
+     * they connect, only while the note is what its message showed; Reject
+     * asks why in a form, so it is pressed again.
+     */
+    const approvalPress: SlackPressDescription | null =
+      WorkspacePublicNoteApproval.describePress({
+        actionType: actionType,
+        actionValue: data.actionValue,
+      });
+
+    if (approvalPress) {
+      return approvalPress;
+    }
+
+    /*
+     * A playbook step waiting for approval: never decided for somebody
+     * once they connect - containment is decided by a press made knowing
+     * who they are, so they press again.
+     */
+    const stepPress: SlackPressDescription | null =
+      WorkspaceSecurityPlaybookApprovalPress.describe({
+        actionType: actionType,
+      });
+
+    if (stepPress) {
+      return stepPress;
+    }
+
+    /*
      * A fix OneUptime AI proposes: never approved or dismissed for somebody
      * once they connect - they read what it runs and press again.
      */
@@ -491,6 +525,21 @@ export default class SlackConnectPrompt {
     projectId: ObjectID;
     place: SlackAnswerPlace;
     slackTeamId?: string | undefined;
+    /*
+     * The workspace of the channel the press was made in, when it is known
+     * (SlackRequest.slackChannelTeamId): where the settings page's "Back to
+     * Slack" opens the channel - else the press's own workspace, kept until
+     * the person comes back connected and Slack is asked for the channel's
+     * (SlackOrganization.getWorkspaceIdToOpenChannelIn).
+     */
+    slackChannelTeamId?: string | undefined;
+    /*
+     * The workspace and, in a Slack Enterprise organization, the
+     * organization the press was made in: the projects connected to either
+     * are the ones it could be about (SlackRequestWorkspace). Without it,
+     * the workspace alone.
+     */
+    slackWorkspace?: SlackRequestWorkspace | undefined;
     description: SlackPressDescription;
   }): Promise<SlackAnswerDelivery> {
     const link: WorkspaceConnectLink =
@@ -502,7 +551,7 @@ export default class SlackConnectPrompt {
         pendingAction: data.description.pendingAction,
         again: data.description.again,
         slack: {
-          teamId: data.slackTeamId,
+          teamId: data.slackChannelTeamId || data.slackTeamId,
           channelId: data.place.slackChannelId,
           threadTs: data.place.slackThreadTs,
           responseUrl: data.place.responseUrl,
@@ -519,7 +568,10 @@ export default class SlackConnectPrompt {
       projectName: await WorkspaceProjectResolver.getSharedWorkspaceProjectName(
         {
           workspaceType: WorkspaceType.Slack,
-          workspaceId: data.slackTeamId,
+          workspaceId: SlackRequestWorkspaceUtil.getConnectionIds(
+            data.slackWorkspace ||
+              SlackRequestWorkspaceUtil.ofTeam(data.slackTeamId),
+          ),
           projectId: data.projectId,
         },
       ),
@@ -547,6 +599,7 @@ export default class SlackConnectPrompt {
     projectId: ObjectID;
     place: SlackAnswerPlace;
     slackTeamId?: string | undefined;
+    slackWorkspace?: SlackRequestWorkspace | undefined;
     description: SlackPressDescription;
     // The conversation, and who is asking in it.
     conversation: WorkspaceConversationPerson;
@@ -562,6 +615,7 @@ export default class SlackConnectPrompt {
       projectId: data.projectId,
       place: data.place,
       slackTeamId: data.slackTeamId,
+      slackWorkspace: data.slackWorkspace,
       description: data.description,
     });
 

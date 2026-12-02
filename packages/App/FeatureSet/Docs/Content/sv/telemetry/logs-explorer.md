@@ -31,13 +31,13 @@ Utforskaren har fem flikar:
 | **Tittare** | Sök i, filtrera och läs loggar. Den öppnas på den senaste timmen, nyaste först, 100 loggar per sida. |
 | **Insikter** | Vad dina tjänster har loggat i ett tidsintervall, och vad som gick fel. |
 | **AI** | De felloggar, den saknade loggning och de brusiga loggar som OneUptime hittar i dina loggar, och vad OneUptime AI gjorde åt dem. Se [Hitta och åtgärda felloggar, saknade och brusiga loggar med AI](#hitta-och-åtgärda-felloggar-saknade-och-brusiga-loggar-med-ai). |
-| **Installationsguide** | Hur du skickar loggar med OpenTelemetry, Fluent Bit eller Fluentd med en av dina [inmatningsnycklar](/docs/telemetry/ingestion-keys). |
+| **Installationsguide** | Hur du skickar loggar med OpenTelemetry, Fluent Bit eller Fluentd med en av dina [intagningsnycklar](/docs/telemetry/ingestion-keys). |
 | **Inställningar** | Vad som händer med loggar när de kommer in: **Pipelines**, **Drop-filter**, **Scrub-regler** och **Inspelningsregler**. |
 
 ## Innan du börjar
 
-- **Loggar som kommer in.** Skicka dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fliken **Installationsguide** visar konfigurationen för ditt språk eller din collector.
-- **En roll som får läsa telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en anpassad roll med behörigheten Read Telemetry Service Log. Dess omfång avgör vems loggar du ser: se [Telemetri](/docs/permissions/index#telemetri).
+- **Loggar som kommer in.** Skicka dem med [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) eller [Syslog](/docs/telemetry/syslog). Fliken **Installationsguide** visar konfigurationen för ditt språk eller din collector. Tills de första data kommer erbjuder den här sidan **Guidad installation**, som tar dig från dina första loggar, mätvärden och spår till larm på dem, bredvid **Skicka dina första loggar**, installationsguiden ensam. För att kontrollera endpointen och din nyckel innan du konfigurerar en app öppnar du **Skicka en testlogg** i guidens första steg: det skickar en logg från tjänsten `oneuptime-test`, som du kan ta bort efteråt.
+- **En roll som får läsa telemetri.** Projektägare, Projektadministratör, Projektmedlem, Tittare, Telemetriadministratör, Telemetrimedlem eller Telemetritittare, eller en anpassad roll med behörigheten Read Logs. Dess omfång avgör vems loggar du ser: se [Telemetri](/docs/permissions/index#telemetri).
 
 ## Hitta en loggrad
 
@@ -63,7 +63,7 @@ Klicka på ett värde i sidopanelen **Filter** för att lägga till det som ett 
 Klicka på en rad. Dess detaljer öppnas bredvid listan.
 :::
 
-Din sökning, dina chips och tidsintervallet sparas i sidans adress, så en omladdning, ett bokmärke eller en delad länk öppnar samma loggar.
+Din sökning, dina chips och tidsintervallet sparas i sidans adress, så en omladdning, ett bokmärke eller en delad länk öppnar samma loggar. En länk till en enda loggrad, till exempel en säkerhetshändelses **Visa loggrad**, öppnar den raden ovanför listan, läst med dina egna behörigheter. **Kopiera länk** i en rads detaljer kopierar en sådan länk, med listan du kopierade den från under raden, över samma tidsintervall. Varje rad i listan har också **Kopiera länk**, bredvid meddelandet, så att du kan kopiera en rads länk utan att öppna den.
 
 ## Läs en logg
 
@@ -112,13 +112,15 @@ Sparade vyer hör till projektet, så alla i det ser samma vyer, och varje vy st
 
 ## Visa dina loggar i diagram
 
-Växla listan till **Analyser** för att räkna loggar i stället för att läsa dem. Välj en tidsserie, en topplista eller en tabell; räkna varje logg, eller de unika värdena i ett fält; och gruppera efter allvarlighetsgrad, tjänst, spår, span eller valfritt attribut, och sedan efter ett andra fält. En topplista eller en tabell visar de översta 5, 10, 25 eller 50 grupperna.
+Växla listan till **Analyser** för att visa loggar i diagram i stället för att läsa dem. Välj en tidsserie, en topplista eller en tabell, och vad den mäter: varje logg räknad, de unika värdena i ett fält, eller summan, genomsnittet, medianen, P90, P95, P99, minimum eller maximum av ett numeriskt attribut, som P95 av `duration_ms`. Gruppera efter allvarlighetsgrad, tjänst, spår, span eller valfritt attribut, och sedan efter ett andra fält. En topplista eller en tabell visar de översta 5, 10, 25 eller 50 grupperna.
+
+Ett numeriskt attribut läses bara där värdet är ett tal: ett heltal eller ett decimaltal, med eller utan tecken, i vetenskaplig notation eller inte, som `42`, `-7`, `3.14` eller `1e3`. En logg utan attributet, eller med något annat i det, som `12ms` eller `n/a`, utelämnas i stället för att läsas som 0. En percentil beräknas utifrån upp till 8 192 värden per punkt, så en punkt med fler loggar har en nära uppskattning i stället för det exakta värdet.
 
 Klicka på **Lista** för att gå tillbaka till själva raderna.
 
 ## Öppna tillhörande spår och mätvärden
 
-Knapparna **Spår** och **Mätvärden** bredvid **Sparade vyer** öppnar [Spårutforskare](/docs/telemetry/traces-explorer) eller [Måttutforskare](/docs/telemetry/metrics-explorer) för samma tidsfönster, med så mycket av din filtrering som den utforskaren kan använda. Peka på en knapp för att se vad den inte kan ta med sig.
+Knapparna **Spår** och **Mätvärden** bredvid **Sparade vyer** öppnar [Spårutforskare](/docs/telemetry/traces-explorer) eller [Mätvärdesutforskare](/docs/telemetry/metrics-explorer) för samma tidsfönster, med så mycket av din filtrering som den utforskaren kan använda. Peka på en knapp för att se vad den inte kan ta med sig.
 
 ## Insikter i loggar
 
@@ -141,7 +143,7 @@ OneUptime registrerar tre sorters fynd:
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
-| **Fellogg** | En tjänst loggade samma meddelande med Error eller Fatal 20 gånger eller fler under timmen, ett meddelande med egna ord och utan undantag. Ett meddelande som loggas med ett undantag, eller med en stackspårning i sig, följs i stället i [Undantagsspårning](/docs/telemetry/exceptions). | Åtgärdar orsaken till att felet loggas, eller loggar det på den nivå det förtjänar. |
+| **Fellogg** | En tjänst loggade samma meddelande med Error eller Fatal 20 gånger eller fler under timmen, ett meddelande med egna ord och utan undantag. Ett meddelande som loggas med ett undantag, eller med en stackspårning i sig, följs i stället i [Undantag](/docs/telemetry/exceptions). | Åtgärdar orsaken till att felet loggas, eller loggar det på den nivå det förtjänar. |
 | **Saknad loggning** | Minst 20 av en operations spans misslyckades under timmen, 5 % eller fler av dem, medan minst 100 av tjänstens loggar bär ett spår-id, och ingen av operationens 20 senaste misslyckade förfrågningar skrev en loggrad. Eller en tjänst skickade 500 loggar eller fler och 100 spans eller fler under timmen, och färre än 1 % av dess loggar bär ett spår-id. | Loggar misslyckandet där det sker, eller får tjänstens loggar att bära spår-id:t. |
 | **Brusig logg** | Ett meddelande som loggas under Error utgör 25 % eller mer av en tjänsts rader under timmen, omkring 10 000 rader eller fler. | Loggar raden mindre: med Debug, en gång per omgång eller inte alls. |
 
@@ -170,7 +172,7 @@ Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LL
 ### Se vad den gjorde
 
 - **Loggar → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Loggar**, som öppnar de rader det gäller, från timmen då det hittades, i **Tittare**. Ett misslyckande som inte skriver någon loggrad har inga rader att öppna: **Öppna i Spår** öppnar i stället dess misslyckade spans. För en fellogg skapar **Skapa monitor** en loggmonitor som räknar meddelandets rader.
-- **Loggar → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står. En avslutad utredning säger också vad OneUptime AI hittade, till exempel orsaken till ett fel utanför koden, och därför fick den felloggen ingen pull request av sig själv.
+- **Loggar → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står. En avslutad utredning säger också vad OneUptime AI hittade, till exempel orsaken till ett fel utanför koden, och därför fick den felloggen ingen pull request av sig själv. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
 - I Kod säger uppgiften att OneUptime startade den, med en länk till dess fynd, och pull requesten säger varför den öppnades.
 
 ## Vad som händer med loggar när de kommer in
@@ -192,6 +194,7 @@ Tryck på `?` i Tittare för att se dem.
 | --- | --- |
 | `j` / `k` | Gå till nästa eller föregående logg. |
 | Enter | Öppna eller stäng den valda loggen. |
+| `l` | Kopiera en länk till den valda loggen. |
 | Esc | Stäng detaljpanelen. |
 | `/` | Hoppa till sökrutan. |
 | ⌘ + Enter eller Ctrl + Enter | Tillämpa sökningen. |
@@ -215,7 +218,7 @@ Live-läget följer bara de nyaste loggarna, så en ändring av sökningen, ett 
 
 :::cards
 - [Söksyntax](/docs/telemetry/search-syntax): Varje filter som sökrutan förstår.
-- [Loggövervakning](/docs/monitor/logs-monitor): Få en avisering när loggarna du söker efter dyker upp.
+- [Loggövervakning](/docs/monitor/logs-monitor): Få ett larm när loggarna du söker efter dyker upp.
 - [Loggpipelines](/docs/telemetry/log-pipelines): Gör delar av en loggrad till attribut du kan filtrera på.
 - [Spårutforskare](/docs/telemetry/traces-explorer): Följ en loggs förfrågan genom dina tjänster.
 :::

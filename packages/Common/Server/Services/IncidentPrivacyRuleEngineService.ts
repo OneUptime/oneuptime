@@ -13,8 +13,8 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { MarkdownText, mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import logger, { LogAttributes } from "../Utils/Logger";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import {
@@ -22,9 +22,17 @@ import {
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import PatternWorkScope, { RuleEvaluation } from "../Utils/PatternWorkScope";
+import ObjectID from "../../Types/ObjectID";
+import {
+  PrivacyRulePlan,
+  getPrivacyRulesThatApply,
+  makePrivacyRulePlan,
+} from "../Utils/Rules/PrivacyRulePlan";
 
 class IncidentPrivacyRuleEngineServiceClass
   implements RuleRunEngine<Incident, IncidentPrivacyRule>
@@ -79,23 +87,9 @@ class IncidentPrivacyRuleEngineServiceClass
     }
 
     try {
-      const rules: Array<IncidentPrivacyRule> =
-        await IncidentPrivacyRuleService.findBy({
-          query: {
-            projectId: incident.projectId,
-            isEnabled: true,
-          },
-          props: { isRoot: true },
-          select: this.ruleSelect,
-          limit: MAX_RULES_EVALUATED_PER_PROJECT,
-          skip: 0,
-        });
-
-      logIfRuleReadWasTruncated({
-        ruleKind: "IncidentPrivacyRule",
-        projectId: incident.projectId,
-        rulesRead: rules.length,
-      });
+      const rules: Array<IncidentPrivacyRule> = await this.getEnabledRules(
+        incident.projectId,
+      );
 
       if (rules.length === 0) {
         return false;
@@ -117,45 +111,56 @@ class IncidentPrivacyRuleEngineServiceClass
   }
 
   /*
-   * "Run now": the same evaluation, for an incident that already exists and
-   * only the rules being run.
+   * The project's enabled rules, as every evaluation of a new incident reads
+   * them - the create and "When this goes down" alike. Kept until any of
+   * the project's rules changes (RuleSetCache).
    */
   @CaptureSpan()
-  public async applyRulesToExistingResource(
-    data: ApplyRulesToExistingResourceData<Incident, IncidentPrivacyRule>,
-  ): Promise<RuleApplicationResult> {
-    try {
-      return await this.applyRules({
-        incident: data.resource,
-        rules: data.rules,
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentPrivacyRule>> {
+    const rules: Array<IncidentPrivacyRule> =
+      await RuleSetCache.findEnabledRules<IncidentPrivacyRule>({
+        service: IncidentPrivacyRuleService,
+        projectId: projectId,
+        select: this.ruleSelect,
       });
-    } catch (error) {
-      logger.error(`Error running incident privacy rules: ${error}`, {
-        projectId: data.resource.projectId?.toString(),
-        incidentId: data.resource.id?.toString(),
-      } as LogAttributes);
 
-      return RuleApplicationResultUtil.failed();
-    }
+    logIfRuleReadWasTruncated({
+      ruleKind: "IncidentPrivacyRule",
+      projectId: projectId,
+      rulesRead: rules.length,
+    });
+
+    return rules;
   }
 
+  /*
+   * Which of `rules` make the incident private (PrivacyRulePlan) - read,
+   * never written. The create and a run carry it out (applyRules), and
+   * "When this goes down" (WhoIsToldService) reads it for the incident a
+   * monitor's criteria would open, held in memory, so the two never
+   * disagree (#7213). `monitorCache` is shared by many matchings, and a
+   * reader of a monitor not saved yet hands it in seeded with that monitor.
+   */
   @RuleEvaluation()
-  private async applyRules(data: {
+  public async planRules(data: {
     incident: Incident;
     rules: Array<IncidentPrivacyRule>;
-  }): Promise<RuleApplicationResult> {
-    const { incident, rules } = data;
-
-    if (!incident.id || !incident.projectId || rules.length === 0) {
-      return RuleApplicationResultUtil.noMatch();
-    }
-
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<PrivacyRulePlan<IncidentPrivacyRule>> {
     const matchedRules: Array<IncidentPrivacyRule> = [];
     const uncheckedRules: Array<IncidentPrivacyRule> = [];
+    const monitorCache: MonitorRuleCriteriaCache =
+      data.monitorCache || new MonitorRuleCriteriaCache();
 
-    for (const rule of rules) {
+    for (const rule of data.rules) {
       const stoppedBefore: number = PatternWorkScope.stoppedQuestions();
-      const matches: boolean = await this.doesIncidentMatchRule(incident, rule);
+      const matches: boolean = await this.doesIncidentMatchRule(
+        data.incident,
+        rule,
+        monitorCache,
+      );
 
       if (matches) {
         matchedRules.push(rule);
@@ -171,9 +176,59 @@ class IncidentPrivacyRuleEngineServiceClass
       }
     }
 
-    if (matchedRules.length === 0 && uncheckedRules.length === 0) {
+    return makePrivacyRulePlan({
+      matchedRules: matchedRules,
+      uncheckedRules: uncheckedRules,
+    });
+  }
+
+  /*
+   * "Run now": the same evaluation, for an incident that already exists and
+   * only the rules being run.
+   */
+  @CaptureSpan()
+  public async applyRulesToExistingResource(
+    data: ApplyRulesToExistingResourceData<Incident, IncidentPrivacyRule>,
+  ): Promise<RuleApplicationResult> {
+    try {
+      return await this.applyRules({
+        incident: data.resource,
+        rules: data.rules,
+        props: data.props,
+      });
+    } catch (error) {
+      logger.error(`Error running incident privacy rules: ${error}`, {
+        projectId: data.resource.projectId?.toString(),
+        incidentId: data.resource.id?.toString(),
+      } as LogAttributes);
+
+      return RuleApplicationResultUtil.failed();
+    }
+  }
+
+  // Carries the plan out (planRules): the one place a privacy rule writes.
+  private async applyRules(data: {
+    incident: Incident;
+    rules: Array<IncidentPrivacyRule>;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<RuleApplicationResult> {
+    const { incident, rules } = data;
+
+    if (!incident.id || !incident.projectId || rules.length === 0) {
       return RuleApplicationResultUtil.noMatch();
     }
+
+    const plan: PrivacyRulePlan<IncidentPrivacyRule> = await this.planRules({
+      incident: incident,
+      rules: rules,
+    });
+
+    if (!plan.makesPrivate) {
+      return RuleApplicationResultUtil.noMatch();
+    }
+
+    const { matchedRules, uncheckedRules } = plan;
 
     /*
      * The create hook returns before evaluating an already-private incident;
@@ -186,7 +241,7 @@ class IncidentPrivacyRuleEngineServiceClass
     await IncidentService.updateOneById({
       id: incident.id,
       data: { isPrivate: true },
-      props: { isRoot: true },
+      props: RuleRunWriteProps.get(data.props),
     });
 
     // Mirror in memory so downstream onCreateSuccess steps see the change.
@@ -226,9 +281,11 @@ class IncidentPrivacyRuleEngineServiceClass
        * The rules that matched; or, when none did, the ones that could not
        * be checked in full and so counted as matching.
        */
-      const ruleNames: Array<string> = (
-        matchedRules.length > 0 ? matchedRules : uncheckedRules
-      )
+      const ruleNames: Array<string> = getPrivacyRulesThatApply({
+        matchedRules: matchedRules,
+        uncheckedRules: uncheckedRules,
+        makesPrivate: true,
+      })
         .map((r: IncidentPrivacyRule) => {
           return r.name?.toString() || "Unnamed Rule";
         })
@@ -249,7 +306,7 @@ class IncidentPrivacyRuleEngineServiceClass
               ruleNames: ruleNames,
             });
 
-      const feedInfoInMarkdown: MarkdownText = mdText`${headline}\n\nIncident has been marked **private** — visible only to its owners, project admins, and project owners.`;
+      const feedInfoInMarkdown: MarkdownText = mdText`${headline}\n\nIncident has been marked **private** — visible only to its owners, Project Admins, and Project Owners.`;
 
       await IncidentFeedService.createIncidentFeedItem({
         incidentId: incident.id,
@@ -275,10 +332,8 @@ class IncidentPrivacyRuleEngineServiceClass
   private async doesIncidentMatchRule(
     incident: Incident,
     rule: IncidentPrivacyRule,
+    monitorCache: MonitorRuleCriteriaCache = new MonitorRuleCriteriaCache(),
   ): Promise<boolean> {
-    const monitorCache: MonitorRuleCriteriaCache =
-      new MonitorRuleCriteriaCache();
-
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
       legacyFields: [

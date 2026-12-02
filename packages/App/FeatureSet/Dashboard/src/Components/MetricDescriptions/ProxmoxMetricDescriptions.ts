@@ -84,6 +84,7 @@ export type ProxmoxMetric =
   | "nodesTableMemory"
   | "nodesTableUptime"
   | "nodesTableGuests"
+  | "nodesTableDisk"
   // Guests list.
   | "guestsTableStatus"
   | "guestsTableCpu"
@@ -91,9 +92,9 @@ export type ProxmoxMetric =
   | "guestsTableUptime"
   | "guestsTableHaState"
   | "guestsTableBackup"
+  | "guestsTableDisk"
   // Storage list.
   | "storageTableStatus"
-  | "storageTableUsage"
   // Insights.
   | "insightsDiskThroughput";
 
@@ -140,7 +141,7 @@ export const PROXMOX_METRIC_DESCRIPTIONS: Record<ProxmoxMetric, string> = {
     "Unhealthy if a node is offline, the cluster is not quorate, a storage is unavailable or over 95% full, or an HA resource is in error or fence; Degraded if a storage is over 85% full, a start-on-boot guest is stopped, a guest is in no backup job or its last backup failed, or replication fails. Unknown if the agent is disconnected.",
   ),
   agentStatus: translationKey(
-    "Whether the OneUptime Proxmox agent is sending data for this cluster. It switches to Disconnected 15 to 20 minutes after data stops arriving, and the numbers on this page may then be out of date.",
+    "Whether the OneUptime Proxmox agent is reading this cluster from the Proxmox VE API; it switches to Disconnected 15 to 20 minutes after data stops arriving, and to Can't read API when the agent is still running but has not read the cluster for that long. Either way, the numbers on this page are as it last read them.",
   ),
   backupsLastOk: translationKey(
     "Guests whose last backup succeeded, as Proxmox VE's notifications reported it, with templates left out.",
@@ -270,6 +271,9 @@ export const PROXMOX_METRIC_DESCRIPTIONS: Record<ProxmoxMetric, string> = {
   nodesTableGuests: translationKey(
     "Guests running on each node out of all guests on it, templates left out, at their latest report.",
   ),
+  nodesTableDisk: translationKey(
+    "Space used on each node's root filesystem, at its latest report: amber above 85% and red above 95%, as storage is.",
+  ),
 
   // Guests list.
   guestsTableStatus: translationKey(
@@ -290,13 +294,13 @@ export const PROXMOX_METRIC_DESCRIPTIONS: Record<ProxmoxMetric, string> = {
   guestsTableBackup: translationKey(
     "How each guest's last backup went and when, from Proxmox VE's notifications; before any arrive, In a backup job or In no backup job. A dash means nothing is reported yet.",
   ),
+  guestsTableDisk: translationKey(
+    "Space used on each container's root disk: amber above 85% and red above 95%. Proxmox cannot see inside a VM, so a VM says Not reported.",
+  ),
 
   // Storage list.
   storageTableStatus: translationKey(
     "Available or Unavailable, as Proxmox last reported for each storage volume.",
-  ),
-  storageTableUsage: translationKey(
-    "Space used compared with the volume's total size, with the percentage used, at its latest report. Shows N/A when Proxmox has not reported both numbers.",
   ),
 
   // Insights.

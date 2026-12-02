@@ -108,7 +108,7 @@ Det returnerer optagerens version, sessions-id'et, dens `state` (`recording`, `u
 copy(JSON.stringify(window.__ONEUPTIME_SESSION_REPLAY_DEBUG__.records, null, 2));
 ```
 
-Indsæt et af dem i din supportsag — eller i **Ask the browser** på applikationens side **Sundhed**, som forklarer hver kode i det. Ofte er det nok i sig selv.
+Indsæt et af dem i din supportsag — eller i **Spørg browseren** på applikationens side **Sundhed**, som forklarer hver kode i det. Ofte er det nok i sig selv.
 
 ## Når stilhed er normalt: den fejlstyrede politik
 
@@ -185,7 +185,7 @@ Hver linje bærer en stabil `code`. Slå din op her.
 | `disabled-by-default` | `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` på dette deployment. Sæt det til `true` — og sæt først `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`, hvis du selv hoster, fordi afspilning er den tungeste tabel, du har. |
 | `ingest-disabled` | `SESSION_REPLAY_INGEST_ENABLED=false` på dette deployment. |
 | `policy-unavailable` | Serveren kunne ikke afgøre politikken — normalt Redis eller Postgres. Fejler lukket med vilje. Tjek OneUptime-appens logs. |
-| `not-reported` | Serveren er ældre end dette felt. Brug i stedet panelet **Test your installation** i dashboardet, på siden **Afspilningspolitik**. |
+| `not-reported` | Serveren er ældre end dette felt. Brug i stedet panelet **Test din installation** i dashboardet, på siden **Afspilningspolitik**. |
 
 ### Artefaktet
 
@@ -252,6 +252,9 @@ Hver linje bærer en stabil `code`. Slå din op her.
 | `session-ended-idle` | Der skete intet på siden i 30 minutter, så sessionen sluttede — med datoen for den seneste aktivitet, ikke for det tidspunkt, hvor optageren opdagede det (`idleForMs` siger, hvor længe siden det var). Intet mere uploades, og forespørgsler til din egen oprindelse bærer intet sessions-id, før brugeren vender tilbage; en åben fane uden nogen foran starter ikke en ny session hver halve time. |
 | `recording-paused-idle` | Ingen trykkede på en tast, klikkede, bevægede musen, rullede eller rørte siden i 5 minutter, så optagelsen satte på pause (`idleForMs` siger, hvor længe det havde været). Intet bliver fanget eller uploadet, og forespørgsler til din egen oprindelse bærer intet sessions-id, før det næste input genoptager den samme session — se [Inaktiv tid](/docs/telemetry/session-replay#inaktiv-tid). Normalt på enhver fane, der efterlades alene. |
 | `recording-resumed` | Brugeren vendte tilbage, mens optagelsen var på pause, så den blev genoptaget i den samme session på et nyt snapshot (`pausedForMs` siger, hvor længe den var på pause). Afspilleren springer strækningen imellem over. |
+| `recording-paused-page` | Siden satte optagelsen på pause med `OneUptimeReplay.pause()`. Intet optages, før siden kalder `OneUptimeReplay.resume()`; den besøgendes handlinger holder sessionen åben, men genoptager ikke optagelsen. Hvis denne side skal optages, så find stedet, hvor den kalder `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | Siden genoptog optagelsen med `OneUptimeReplay.resume()`. Optagelsen fortsætter i samme session på et nyt snapshot eller i en ny session, hvis den forrige sluttede under pausen. |
+| `recording-paused-page-rule` | Denne applikations afspilningspolitik optager ikke denne side (**Optag kun disse sider** eller **Optag aldrig disse sider** på dens side **Afspilningspolitik**), så optagelsen er sat på pause, og intet af siden eller dens adresse optages. Optagelsen fortsætter i samme session på den næste side, politikken optager. Hvis denne side skal optages, så tjek de to lister. |
 | `session-rotated` | En ny session begyndte (brugeren vendte tilbage efter 30 minutters inaktivitet, sessionen nåede 4 timer, `identify()` nævnte en anden bruger end sessionens — `rotationReason: "identity-change"` — eller en anden fane fra den samme besøgende startede en først — `rotationReason: "adopted"`). Optagelsen fortsætter med et nyt id, lyttere på `onSessionChange` får besked, og fra da af bærer forespørgsler til din egen oprindelse det nye id. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` er ikke et array, så alle kommandoer i køen blev ignoreret. Det skal være et array af `[command, ...arguments]`-elementer. |
 | `command-queue-unknown-command` | Navnet på en kommando i køen blev ikke genkendt — tjek stavningen mod [JavaScript-API'et](/docs/telemetry/session-replay#javascript-api). |
@@ -284,6 +287,18 @@ Disse registrerer, hvad din egen kode bad optageren om. De er til for at bekræf
 | `api-revoke-consent` | `revokeConsent()` blev kaldt. Alt i bufferen blev smidt væk, og upload stoppede; optageren kører videre kun i hukommelsen, så en senere `grantConsent()` fortsætter med en ny session. |
 | `api-stop` | `stop()` blev kaldt. Den sidste chunk blev uploadet, og sessionen blev forseglet; intet optages resten af sidens levetid. |
 | `api-no-recorder` | Et af kaldene ovenfor kørte uden nogen aktiv optager — normalt fordi det kørte, før optagerens artefakt blev indlæst. Læg i stedet `[command, ...arguments]`-elementer i `window.OneUptimeReplayQueue`, så anvendes de, så snart den ankommer. |
+
+### Produktanalysebegivenheder
+
+Disse kommer fra de begivenheder, optageren sender til [Produktanalyse](/docs/rum/product-analytics#send-begivenheder-og-metrikker), ved siden af optagelsen.
+
+| code | hvad det betyder |
+| --- | --- |
+| `analytics-started` | Applikationen har produktanalysebegivenheder slået til, så optageren sender hver sessions start, dens sidevisninger og dine kald til `track()` og `metric()`. `userPropertyKeys` siger, hvor mange brugeregenskaber den beholder. |
+| `analytics-stopped` | Serveren tager ikke imod denne sides begivenheder, så der sendes ikke flere fra den. `status` 204 betyder, at applikationen har dem eller Sessionsafspilning slået fra, 403, at sidens oprindelse ikke er tilladt, og 400, at denne optager sendte en portion, serveren ikke kan læse; `reason` siger hvilken. |
+| `metric-analytics-off` | `metric()` blev kaldt, mens applikationen har produktanalysebegivenheder slået fra. Intet blev sendt: slå dem til under **Analyseindstillinger**. |
+| `metric-name-refused` | `metric()` fik et navn, den ikke kan sende. Et navn begynder med et bogstav, indeholder kun bogstaver, cifre, `_`, `.`, `-` og `/`, er højst 100 tegn langt og begynder ikke med `oneuptime.`. |
+| `metric-value-refused` | `metric()` fik en værdi, der ikke er et endeligt tal. Intet blev sendt. |
 
 ## Ingen forespørgsel på fanen Netværk
 
@@ -358,7 +373,7 @@ Huller er ikke det samme som inaktive strækninger: en inaktiv strækning er opt
 
 ## Afspilleren siger Buffering, eller et segment kunne ikke indlæses
 
-Afspilleren henter optagelsen i segmenter på 15 sekunder, efterhånden som afspilningshovedet nærmer sig dem. _Buffering_ betyder, at det næste segment ikke er ankommet endnu; efter otte sekunder tilbyder den **Prøv igen**. Et segment, der fejler for godt, viser en fejl med **Prøv igen** og **Copy diagnostic** — sidstnævnte bærer sessions-id'et, fanen, segmentet og generationen, som er det, support har brug for. En session, hvis optagelse er udløbet, viser en forklaring i stedet for scenen, mens fanerne Logs, Traces og Errors bliver ved med at virke på din telemetri.
+Afspilleren henter optagelsen i segmenter på 15 sekunder, efterhånden som afspilningshovedet nærmer sig dem. _Buffering_ betyder, at det næste segment ikke er ankommet endnu; efter otte sekunder tilbyder den **Prøv igen**. Et segment, der fejler for godt, viser en fejl med **Prøv igen** og **Kopiér diagnose** — sidstnævnte bærer sessions-id'et, fanen, segmentet og generationen, som er det, support har brug for. En session, hvis optagelse er udløbet, viser en forklaring i stedet for scenen, mens fanerne Logs, Traces og Errors bliver ved med at virke på din telemetri.
 
 ## Billeder, ikoner eller typografi mangler i afspilningen
 
@@ -373,7 +388,7 @@ En optagelse gemmer adressen på hvert billede, og på hvert typografiark, som o
 
 ### Tjek dette først
 
-1. **Læs optagelsesnoterne under afspilleren.** Når billeder eller typografiark ikke kunne indlæses i din browser, siger den første note det — for eksempel _2 images didn't load in this replay_ — og nævner de sites, de kom fra. Den dækker hver fane, afspilleren har afspillet, siden du åbnede sessionen. **Sessionsdetaljer** (`I`) → **Fidelity** → **Missing assets** viser hver adresse, op til de første 200. Webskrifttyper, CSS-baggrundsbilleder og billeder, som din side har oprettet i browseren (`blob:`-adresser), er ikke på den liste; kig efter dem i DevTools (nedenfor).
+1. **Læs optagelsesnoterne under afspilleren.** Når billeder eller typografiark ikke kunne indlæses i din browser, siger den første note det — for eksempel _2 images didn't load in this replay_ — og nævner de sites, de kom fra. Den dækker hver fane, afspilleren har afspillet, siden du åbnede sessionen. **Sessionsdetaljer** (`I`) → **Nøjagtighed** → **Manglende ressourcer** viser hver adresse, op til de første 200. Webskrifttyper, CSS-baggrundsbilleder og billeder, som din side har oprettet i browseren (`blob:`-adresser), er ikke på den liste; kig efter dem i DevTools (nedenfor).
 2. **Tjek maskeringstilstanden.** En session, der er optaget med _Mask all text_, indlæser hverken sine billeder eller sine webskrifttyper, med vilje (et billede, som siden havde som `data:`-URL, er en del af optagelsen og vises stadig), og dens optagelsesnoter siger _Images and web fonts are not loaded_. Det samme gælder en session, hvis maskeringstilstand ikke blev rapporteret, eller som ikke er en, dashboardet genkender. Typografiark indlæses stadig i begge tilfælde. **Sessionsdetaljer** → **Privatliv** viser den tilstand, sessionen rapporterer, som er tilstanden for dens seneste sideindlæsning.
 3. **Tjek, om det også fejlede for din bruger.** Åbn hændelsespanelets fane **Fejl** på det tidspunkt: en række _Resource failed to load_ for den samme fil betyder, at den også var ødelagt på din brugers skærm, og at afspilningen viser det trofast.
 
@@ -402,11 +417,11 @@ En optagelse gemmer adressen på hvert billede, og på hvert typografiark, som o
 
 Portaloptagelser, der blev lavet, før OneUptime indlæste disse filer under afspilning, dem, der viste offlinebjælken ved hver afspilning, afspilles nu også med den skjult, så længe det typografiark, de nævner, stadig leveres: der er intet at ændre i en optagelse.
 
-## RUM-appen siger «Afbrudt»
+## RUM-appen siger «Ingen nylig trafik»
 
-Statusetiketten og **Sidst set** på applikationens side rapporterer, hvornår der sidst kom telemetri ind for den applikation. Sessionsafspilning tæller med: både en optager, der henter sin politik, og en accepteret chunk opdaterer dem, så en applikation, der kun er instrumenteret med afspilningssnippetten, forbliver Forbundet. I tidligere versioner gjorde kun RUM-telemetri fra OpenTelemetry det, så en applikation med kun afspilning viste «Afbrudt» med et Sidst set fra dage før, mens dens optagere virkede fint.
+Statusetiketten og **Sidst set** på applikationens side rapporterer, hvornår der sidst kom telemetri ind for den applikation. Sessionsafspilning tæller med: både en optager, der henter sin politik, og en accepteret chunk opdaterer dem, så en applikation, der kun er instrumenteret med afspilningssnippetten, viser **Modtager data**, mens folk bruger sitet. I tidligere versioner gjorde kun RUM-telemetri fra OpenTelemetry det, så en applikation med kun afspilning så inaktiv ud, med et Sidst set fra dage før, mens dens optagere virkede fint.
 
-Så «Forbundet» betyder, at *noget* rapporterer — ikke at alt gør. Sidevisninger, fejlrate, p95-varighed og klienter kommer fra OpenTelemetry-browser-SDK'et, som installeres separat; når de står på nul, mens optagelser kommer ind, siger applikationens side Oversigt det direkte.
+Så **Modtager data** betyder, at *noget* rapporterer — ikke at alt gør. Sidevisninger, fejlrate, p95-varighed og klienter kommer fra OpenTelemetry-browser-SDK'et, som installeres separat; når de står på nul, mens optagelser kommer ind, siger applikationens side Oversigt det direkte.
 
 ## RUM-telemetri er adskilt
 
@@ -467,8 +482,8 @@ Saml dette, før du beder om hjælp:
 
 - Outputtet fra `OneUptimeReplay.getDiagnostics()`.
 - Statussen for forespørgslen `session-replay/v1/config`.
-- Hvad applikationens side **Sundhed** og panelet **Test your installation** på **Afspilningspolitik** siger. De svarer fra serversiden, som er den halvdel, en browser ikke kan se.
-- For manglende billeder, ikoner eller typografi: adressen på en fil, der ikke blev indlæst (**Missing assets** viser dem), og den linje, browserkonsollen udskrev for den.
+- Hvad applikationens side **Sundhed** og panelet **Test din installation** på **Afspilningspolitik** siger. De svarer fra serversiden, som er den halvdel, en browser ikke kan se.
+- For manglende billeder, ikoner eller typografi: adressen på en fil, der ikke blev indlæst (**Manglende ressourcer** viser dem), og den linje, browserkonsollen udskrev for den.
 
 Skriv derefter til support@oneuptime.com, eller opret et issue på [GitHub](https://github.com/OneUptime/oneuptime).
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import AzureArm from "../../../../Server/Utils/CloudConnection/Azure/AzureArm";
+import { kql } from "../../../../Server/Utils/CloudConnection/Azure/AzureKql";
 import {
   CloudReadBudget,
   CloudReadBudgetSpent,
@@ -53,6 +54,14 @@ describe("which failures are asked again", () => {
     expect(isRetryableCloudFailure(failure(502))).toBe(true);
     expect(isRetryableCloudFailure(failure(503))).toBe(true);
     expect(isRetryableCloudFailure(failure(504))).toBe(true);
+  });
+
+  test("Azure Monitor's metrics answering 529 while their queries are throttled", () => {
+    expect(isRetryableCloudFailure(failure(529))).toBe(true);
+    // Whatever kind the failure was read as.
+    expect(
+      isRetryableCloudFailure(failure(529, CloudConnectionFailureKind.Other)),
+    ).toBe(true);
   });
 
   test("never a refusal, a bad request, a timeout or an error that is not the provider's", () => {
@@ -255,7 +264,7 @@ describe("Azure Resource Graph, asked page after page", () => {
       waits,
     ).queryResourceGraph({
       subscriptionIds: ["00000000-0000-4000-8000-000000000003"],
-      query: "Resources | project id",
+      query: kql`Resources | project id`,
     });
 
     expect(result.rows).toHaveLength(1);
@@ -275,7 +284,7 @@ describe("Azure Resource Graph, asked page after page", () => {
     await expect(
       arm(fake, budget, []).queryResourceGraph({
         subscriptionIds: ["00000000-0000-4000-8000-000000000003"],
-        query: "Resources | project id",
+        query: kql`Resources | project id`,
       }),
     ).rejects.toBeInstanceOf(CloudReadBudgetSpent);
     expect(fake.queries).toHaveLength(2);

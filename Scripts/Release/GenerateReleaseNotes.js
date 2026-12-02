@@ -2,7 +2,7 @@
 
 /*
  * Writes the notes of a GitHub release from what it ships: every pull request
- * and every commit pushed straight to master between the last published
+ * and every commit pushed straight to main between the last published
  * release and the commit being released, sorted by what they mean to the
  * person reading the release page.
  *
@@ -25,7 +25,7 @@
  *     --version 14.0.98 --output notes.md
  *   gh release edit 14.0.98 --notes-file notes.md
  *
- * With --to master and no --version, it shows what the next release will say.
+ * With --to main and no --version, it shows what the next release will say.
  *
  * Options:
  *   --version <x.y.z>    the release (default: the VERSION file)
@@ -36,6 +36,11 @@
  *   --repo <owner/name>  the repository (default: GITHUB_REPOSITORY, else
  *                        OneUptime/oneuptime)
  *   --output <path>      where to write the notes (default: standard output)
+ *   --toolchain <text>   what the infrastructure agent was built with, as
+ *                        Scripts/Release/ReleaseToolchain.js describes it
+ *                        ("Go 1.27.4, GoReleaser v2.20.3 and syft v1.57.2"):
+ *                        the notes name it, so the release can be built again
+ *                        the same way (#11464). Left out when empty
  *   --fallback-on-error  when GitHub cannot be read, warn and write notes that
  *                        link to the changes, rather than fail. The release
  *                        job passes this: a release that has spent 90 minutes
@@ -409,10 +414,10 @@ function isReleaseGate(pullRequest) {
 
 /*
  * Sorts the commits of a release into the pull requests that brought them and
- * the commits pushed straight to master. GitHub answers a commit pushed to
- * master with the gate pull request that later carried it, so the gate is no
+ * the commits pushed straight to main. GitHub answers a commit pushed to
+ * main with the gate pull request that later carried it, so the gate is no
  * answer at all: those commits are the ones the notes must not lose (fixes
- * made on master just before a cut). The version bump and merges of branches
+ * made on main just before a cut). The version bump and merges of branches
  * into each other change nothing of their own.
  */
 function sortChanges(commits, pullRequestsOfCommits) {
@@ -466,7 +471,22 @@ function entryOf(title, labels, reference) {
   };
 }
 
-function buildEntries({ pullRequests, directCommits }, repository) {
+/*
+ * A pull request as this repository's release page names it, "#123", which
+ * GitHub links to the pull request. The Terraform provider's release page,
+ * in a repository of its own, names it in full instead
+ * (Scripts/TerraformProvider/GenerateReleaseNotes.js): there, "#123" would
+ * be the provider repository's.
+ */
+function referenceInThisRepository(pullRequest) {
+  return `#${pullRequest.number}`;
+}
+
+function buildEntries(
+  { pullRequests, directCommits },
+  repository,
+  referenceOf = referenceInThisRepository,
+) {
   const entries = pullRequests
     .filter((pullRequest) => {
       return !labelsOf(pullRequest).includes(LEFT_OUT_LABEL);
@@ -475,14 +495,14 @@ function buildEntries({ pullRequests, directCommits }, repository) {
       return entryOf(
         pullRequest.title,
         labelsOf(pullRequest),
-        `#${pullRequest.number}`,
+        referenceOf(pullRequest),
       );
     });
 
   const seen = new Set();
   for (const commit of directCommits) {
     const subject = subjectOf(commit);
-    // A fix made on master and picked onto `release` is one change.
+    // A fix made on main and picked onto `release` is one change.
     if (!seen.has(subject)) {
       seen.add(subject);
       const url = `https://github.com/${repository}/commit/${commit.sha}`;
@@ -648,6 +668,16 @@ function renderUpgrade(version) {
 }
 
 /*
+ * What the infrastructure agent was built with, so anyone can build this tag
+ * again the same way and get the same bytes (#11464); nothing without it.
+ */
+function renderToolchain(toolchain) {
+  return toolchain
+    ? `**Built with:** ${toolchain}. The infrastructure agent's archives, packages and SBOMs, built from this tag with them, are the same bytes.`
+    : "";
+}
+
+/*
  * Keeps the notes within what GitHub takes. Maintenance goes first, since
  * nobody reads it for what changed for them; only then are the changes cut,
  * and what closes the notes (the way to the full list) always stays.
@@ -675,7 +705,14 @@ function assembleNotes({ changes, folded, closing }) {
   return `${start.slice(0, start.lastIndexOf("\n"))}\n\n${end}`;
 }
 
-function renderNotes({ version, previous, repository, entries, contributors }) {
+function renderNotes({
+  version,
+  previous,
+  repository,
+  entries,
+  contributors,
+  toolchain,
+}) {
   const sectionsWithEntries = SECTIONS.map((section) => {
     return {
       section,
@@ -720,17 +757,24 @@ function renderNotes({ version, previous, repository, entries, contributors }) {
             })
             .join(", ")}`
         : "",
+      renderToolchain(toolchain),
     ],
   });
 }
 
 // What a release gets when GitHub could not be read: never an empty page.
-function renderFallbackNotes({ version, previous, repository }) {
+function renderFallbackNotes({ version, previous, repository, toolchain }) {
   const changes = previous
     ? `https://github.com/${repository}/compare/${previous}...${version}`
     : `https://github.com/${repository}/commits/${version}`;
 
-  return `**Full changelog:** ${changes}\n\n${renderUpgrade(version)}`;
+  return [
+    `**Full changelog:** ${changes}`,
+    renderUpgrade(version),
+    renderToolchain(toolchain),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function sleepFor(milliseconds) {
@@ -747,8 +791,11 @@ function canSucceedLater(status) {
 /*
  * The two calls the notes need, each repeated on what is likely to pass by:
  * the draft job died on a 503 on 2026-08-17 with every image already pushed.
+ * `api` is GitHub's REST API, https://api.github.com unless a caller names
+ * another (the Terraform provider's notes take GITHUB_API_URL, which Actions
+ * sets, and which its tests point at a stand-in).
  */
-function createGitHub({ token, fetcher, sleep }) {
+function createGitHub({ token, fetcher, sleep, api = GITHUB_API }) {
   const headers = {
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${token}`,
@@ -775,8 +822,12 @@ function createGitHub({ token, fetcher, sleep }) {
           return readAnswer(await response.json());
         }
 
-        failure = new Error(
-          `${url} answered ${response.status}: ${await response.text()}`,
+        // The status goes with it, so a caller can tell "no such tag" (404).
+        failure = Object.assign(
+          new Error(
+            `${url} answered ${response.status}: ${await response.text()}`,
+          ),
+          { status: response.status },
         );
         if (!canSucceedLater(response.status)) {
           throw Object.assign(failure, { permanent: true });
@@ -794,14 +845,14 @@ function createGitHub({ token, fetcher, sleep }) {
 
   return {
     rest(route) {
-      return send(`${GITHUB_API}${route}`, { method: "GET" }, (answer) => {
+      return send(`${api}${route}`, { method: "GET" }, (answer) => {
         return answer;
       });
     },
 
     graphql(query) {
       return send(
-        `${GITHUB_API}/graphql`,
+        `${api}/graphql`,
         { method: "POST", body: JSON.stringify({ query }) },
         (answer) => {
           // A commit GitHub cannot find is one line less. Anything else it
@@ -916,6 +967,7 @@ async function generateReleaseNotes({
   version,
   previous,
   to,
+  toolchain,
 }) {
   const commits = await listCommits(github, repository, previous, to);
   const changes = sortChanges(
@@ -929,6 +981,7 @@ async function generateReleaseNotes({
     repository,
     entries: buildEntries(changes, repository),
     contributors: findContributors(changes),
+    toolchain,
   });
 }
 
@@ -944,6 +997,7 @@ function parseArguments(argumentList, environment = process.env) {
     to: environment.GITHUB_SHA || null,
     repository: environment.GITHUB_REPOSITORY || DEFAULT_REPOSITORY,
     output: null,
+    toolchain: null,
     fallbackOnError: false,
   };
   const withValue = new Map([
@@ -952,6 +1006,7 @@ function parseArguments(argumentList, environment = process.env) {
     ["--to", "to"],
     ["--repo", "repository"],
     ["--output", "output"],
+    ["--toolchain", "toolchain"],
   ]);
 
   for (let index = 0; index < argumentList.length; index += 1) {
@@ -960,7 +1015,12 @@ function parseArguments(argumentList, environment = process.env) {
       options.fallbackOnError = true;
     } else if (withValue.has(argument) && index + 1 < argumentList.length) {
       index += 1;
-      options[withValue.get(argument)] = argumentList[index];
+      // An empty --toolchain is one left out: the release job passes it so
+      // when the pins could not be read.
+      options[withValue.get(argument)] =
+        argument === "--toolchain"
+          ? argumentList[index].trim() || null
+          : argumentList[index];
     } else {
       throw new Error(`Unknown or incomplete option: ${argument}`);
     }
@@ -1009,6 +1069,7 @@ async function run(options, tools = {}) {
         version,
         previous,
         to: options.to || version,
+        toolchain: options.toolchain,
       }),
     );
   } catch (error) {
@@ -1024,6 +1085,7 @@ async function run(options, tools = {}) {
         version,
         previous,
         repository: options.repository,
+        toolchain: options.toolchain,
       }),
     );
   }
@@ -1042,19 +1104,34 @@ if (require.main === module) {
   });
 }
 
+/*
+ * The Terraform provider's notes (Scripts/TerraformProvider/
+ * GenerateReleaseNotes.js) list the changes of OneUptime's that are the
+ * provider's, read and sorted as these are, so they use the same parts.
+ */
 module.exports = {
   MAX_NOTES_LENGTH,
+  SECTIONS,
   assembleNotes,
   areaName,
   buildEntries,
+  compareVersions,
+  createGitHub,
   escapeMarkdown,
   findContributors,
   findPreviousRelease,
+  findPullRequestsOfCommits,
+  findStartOfRange,
+  listCommits,
   parseArguments,
   parseTitle,
+  parseVersion,
+  partsOfArea,
+  renderEntries,
   renderFallbackNotes,
   renderNotes,
   run,
+  sleepFor,
   sortChanges,
   startSentence,
 };

@@ -2,16 +2,19 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { expectPageLoadsOnlyItsLanguage } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The reading direction, in real Chromium. A Persian page sets <html
  * lang="fa" dir="rtl"> through the production helper (Common/UI/Utils/
- * PageLanguage), Tailwind's left and right utilities follow it (Common/UI/
- * Styles/TailwindReadingDirection.js), and the shared components that
- * place things themselves turn with it: the switch's knob, the status dot,
- * the table's stuck Actions column, a dialog's words, a note in the reader's
- * way or its own, chevrons and arrows. A German or English page is laid
- * out exactly as before.
+ * PageLanguage), and an Arabic one <html lang="ar" dir="rtl">; Tailwind's
+ * left and right utilities follow it (Common/UI/Styles/
+ * TailwindReadingDirection.js), and the shared components that place
+ * things themselves turn with it: the switch's knob, the status dot, the
+ * table's stuck Actions column, a dialog's words, a note in the reader's
+ * way or its own, chevrons and arrows. An Arabic page also writes its
+ * dates, its pages and its calendar in Latin digits, and draws its letters
+ * in Vazirmatn. A German or English page is laid out exactly as before.
  *
  * Every box is measured against the box it sits in, in both directions.
  */
@@ -132,7 +135,17 @@ const LANGUAGES: Array<{ lang: string; dir: "ltr" | "rtl" }> = [
   { lang: "en", dir: "ltr" },
   { lang: "de", dir: "ltr" },
   { lang: "fa", dir: "rtl" },
+  { lang: "ar", dir: "rtl" },
 ];
+
+// The languages that read right to left, each laid out the same way.
+const RIGHT_TO_LEFT: Array<string> = LANGUAGES.filter(
+  (language: { lang: string; dir: "ltr" | "rtl" }): boolean => {
+    return language.dir === "rtl";
+  },
+).map((language: { lang: string; dir: "ltr" | "rtl" }): string => {
+  return language.lang;
+});
 
 test.describe("the page says its language and which way it reads", () => {
   for (const language of LANGUAGES) {
@@ -164,7 +177,7 @@ test.describe("left and right utilities follow the reading direction", () => {
   }: {
     page: Page;
   }) => {
-    for (const language of ["en", "fa"]) {
+    for (const language of ["en", ...RIGHT_TO_LEFT]) {
       await open(page, `lang=${language}`);
 
       const box: Locator = page.getByTestId("spacing-box");
@@ -217,7 +230,7 @@ test.describe("left and right utilities follow the reading direction", () => {
 });
 
 test.describe("the switch", () => {
-  for (const language of ["en", "fa"]) {
+  for (const language of ["en", ...RIGHT_TO_LEFT]) {
     test(`${language}: the knob stays inside its track, at the start when off and the end when on`, async ({
       page,
     }: {
@@ -243,7 +256,7 @@ test.describe("the switch", () => {
         const isAtRight: boolean =
           knobBox.left - trackBox.left > trackBox.right - knobBox.right;
         // On sits at the end: the right left to right, the left right to left.
-        expect(isAtRight).toBe(language === "fa" ? !isOn : isOn);
+        expect(isAtRight).toBe(language === "en" ? isOn : !isOn);
       }
     });
   }
@@ -343,7 +356,7 @@ test.describe("the product bar", () => {
 });
 
 test.describe("the status dot", () => {
-  for (const language of ["en", "fa"]) {
+  for (const language of ["en", ...RIGHT_TO_LEFT]) {
     test(`${language}: the dot starts the line and keeps 10px from the words`, async ({
       page,
     }: {
@@ -377,7 +390,7 @@ test.describe("the status dot", () => {
 
 test.describe("a table whose rows scroll sideways", () => {
   for (const theme of ["light", "dark"]) {
-    for (const language of ["en", "fa"]) {
+    for (const language of ["en", ...RIGHT_TO_LEFT]) {
       test(`${language}, ${theme}: the Actions column sticks at the table's end, ruled and shadowed on its start side`, async ({
         page,
       }: {
@@ -466,7 +479,7 @@ test.describe("a table whose rows scroll sideways", () => {
 });
 
 test.describe("a dialog", () => {
-  for (const language of ["en", "fa"]) {
+  for (const language of ["en", ...RIGHT_TO_LEFT]) {
     test(`${language}: its words start where the page's do, and the close button sits at the end`, async ({
       page,
     }: {
@@ -497,7 +510,7 @@ test.describe("a dialog", () => {
 });
 
 test.describe("a side panel", () => {
-  for (const language of ["en", "fa"]) {
+  for (const language of ["en", ...RIGHT_TO_LEFT]) {
     test(`${language}: it stands at the end of the page, its words at its start and its close button at its end`, async ({
       page,
     }: {
@@ -793,7 +806,7 @@ test.describe("values someone wrote, shown and typed", () => {
     );
   });
 
-  test("fa: what is typed reads its own way, and an empty field shows its placeholder the page's way", async ({
+  test("fa: what is typed reads its own way, an empty field shows its placeholder the page's way, and a number keeps its minus sign", async ({
     page,
   }: {
     page: Page;
@@ -814,9 +827,32 @@ test.describe("values someone wrote, shown and typed", () => {
 
     await empty.fill("Payments gateway");
     expect(await styleOf(empty, "unicode-bidi")).toBe("plaintext");
+
+    /*
+     * A number - a site's longitude, -71.0589 - laid out the page's way had
+     * its minus sign drawn after its digits ("71.0589-"), and so had the
+     * field's example. It reads left to right, at the field's right where
+     * it always was, in a field that keeps the page's direction.
+     */
+    const number: Locator = page.getByTestId("field-number").locator("input");
+    const emptyNumber: Locator = page
+      .getByTestId("field-number-empty")
+      .locator("input");
+
+    await expect(number).toHaveValue("-71.0589");
+    expect(await styleOf(number, "unicode-bidi")).toBe("plaintext");
+    expect(await styleOf(number, "text-align")).toBe("right");
+    expect(await styleOf(number, "direction")).toBe("rtl");
+    expect(await styleOf(emptyNumber, "direction")).toBe("rtl");
+    expect(await styleOf(emptyNumber, "text-align")).toBe("right");
+    expect(
+      await emptyNumber.evaluate((element: Element): string => {
+        return window.getComputedStyle(element, "::placeholder").unicodeBidi;
+      }),
+    ).toBe("plaintext");
   });
 
-  test("en: a Persian value on an English page reads right to left", async ({
+  test("en: a Persian value on an English page reads right to left, and a number field is drawn as before", async ({
     page,
   }: {
     page: Page;
@@ -830,6 +866,13 @@ test.describe("values someone wrote, shown and typed", () => {
 
     expect(await values[0]!.locator("bdi").getAttribute("dir")).toBe("ltr");
     expect(await values[1]!.locator("bdi").getAttribute("dir")).toBe("rtl");
+
+    // A number field is drawn as it always was.
+    const number: Locator = page.getByTestId("field-number").locator("input");
+
+    await expect(number).toHaveValue("-71.0589");
+    expect(await styleOf(number, "unicode-bidi")).toBe("normal");
+    expect(await styleOf(number, "text-align")).toBe("start");
   });
 });
 
@@ -935,7 +978,7 @@ test.describe("what a page says back", () => {
   }: {
     page: Page;
   }) => {
-    for (const language of ["en", "fa"]) {
+    for (const language of ["en", ...RIGHT_TO_LEFT]) {
       await open(page, `lang=${language}`);
 
       const field: Locator = page.getByTestId("error-server-field");
@@ -954,7 +997,7 @@ test.describe("what a page says back", () => {
       );
 
       // The icon sits at the field's end; the field keeps it clear of what is typed.
-      if (language === "fa") {
+      if (language !== "en") {
         expect(icon.left - box.left).toBeLessThan(box.right - icon.right);
         expect(box.left + paddings.left).toBeGreaterThanOrEqual(icon.right);
       } else {
@@ -1009,8 +1052,15 @@ test.describe("values cut short to their column", () => {
       .locator(":scope > div");
 
     expect(await styleOf(summary, "direction")).toBe("ltr");
-    // Its end is the page's start: a value that fits starts at the right.
-    expect(await styleOf(summary, "text-align")).toBe("end");
+    /*
+     * Its end is the page's start: a value that fits starts at the right.
+     * A later column's value gives way, so its box is lined up by its last
+     * line (text-align-last), which a one-line value always is: cut short to
+     * one clamped line, it keeps its whole "..."
+     * (LINE_OR_CLAMPED_LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME). The next test
+     * holds a short value there, at the right.
+     */
+    expect(await styleOf(summary, "text-align-last")).toBe("end");
 
     const summaryBox: Box = await boxOf(summary);
     const summaryStart: Box = await boxOfText(summary, "Polled");
@@ -1197,6 +1247,512 @@ test.describe("a narrow month's events", () => {
 
     expect(persianBox.right - persianStart.right).toBeLessThan(1.5);
   });
+});
+
+/*
+ * A calendar on a Persian page. Persian has no short names for its days, so
+ * a narrow month cut its full names to "چها…": a narrow column now shows a
+ * day's one-letter name ("چ"), a wide one its full name. The current-time
+ * line's dot, the lines between the days and a block's stripe sit on the
+ * start side - the right - where the dot sat at the far end of today's
+ * column, the lines one day off and the stripes on the blocks' trailing
+ * edges. An English calendar is drawn as it always was.
+ */
+test.describe("a calendar read right to left", () => {
+  interface DayName {
+    // The name a reader sees above the column.
+    shown: string;
+    isCutShort: boolean;
+  }
+
+  const dayNamesOf: (
+    page: Page,
+    section: string,
+  ) => Promise<Array<DayName>> = async (
+    page: Page,
+    section: string,
+  ): Promise<Array<DayName>> => {
+    const headers: Locator = page
+      .getByTestId(section)
+      .locator(
+        ".rbc-month-header .rbc-header, .rbc-time-header-content .rbc-header",
+      );
+
+    await expect(headers.first()).toBeVisible();
+
+    return headers.evaluateAll((elements: Array<Element>): Array<DayName> => {
+      return elements.map((header: Element): DayName => {
+        const forms: Array<Element> = Array.from(
+          header.querySelectorAll(
+            ".oneuptime-calendar-day-name__full, .oneuptime-calendar-day-name__narrow",
+          ),
+        );
+        const shown: Element | undefined = forms.find(
+          (form: Element): boolean => {
+            return window.getComputedStyle(form).display !== "none";
+          },
+        );
+
+        return {
+          shown: ((shown || header).textContent || "").trim(),
+          isCutShort: header.scrollWidth > header.clientWidth,
+        };
+      });
+    });
+  };
+
+  const shownNames: (names: Array<DayName>) => Array<string> = (
+    names: Array<DayName>,
+  ): Array<string> => {
+    return names.map((name: DayName): string => {
+      return name.shown;
+    });
+  };
+
+  const cutNames: (names: Array<DayName>) => Array<string> = (
+    names: Array<DayName>,
+  ): Array<string> => {
+    return names
+      .filter((name: DayName): boolean => {
+        return name.isCutShort;
+      })
+      .map((name: DayName): string => {
+        return name.shown;
+      });
+  };
+
+  test("fa: a narrow month names each day in one letter, none cut short", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa");
+
+    const names: Array<DayName> = await dayNamesOf(page, "section-calendar");
+
+    expect(shownNames(names)).toEqual(["ی", "د", "س", "چ", "پ", "ج", "ش"]);
+    expect(cutNames(names)).toEqual([]);
+    // A screen reader still reads the whole name.
+    await expect(
+      page
+        .getByTestId("section-calendar")
+        .locator(".rbc-month-header .sr-only")
+        .nth(3),
+    ).toHaveText("چهارشنبه");
+  });
+
+  test("fa: a wide month names each day in full, none cut short", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa");
+
+    const names: Array<DayName> = await dayNamesOf(
+      page,
+      "section-calendar-wide",
+    );
+
+    expect(shownNames(names)).toEqual([
+      "یکشنبه",
+      "دوشنبه",
+      "سه‌شنبه",
+      "چهارشنبه",
+      "پنجشنبه",
+      "جمعه",
+      "شنبه",
+    ]);
+    expect(cutNames(names)).toEqual([]);
+  });
+
+  test("fa: a phone's week names each day in one letter with its date", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    /*
+     * A phone's week: its columns about 45px wide, its day names with a
+     * phone's narrow padding. A table that narrow is drawn as cards.
+     */
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, "lang=fa&width=390", false);
+
+    const names: Array<DayName> = await dayNamesOf(
+      page,
+      "section-calendar-week",
+    );
+
+    expect(shownNames(names)).toEqual([
+      "ی ۲۵",
+      "د ۲۶",
+      "س ۲۷",
+      "چ ۲۸",
+      "پ ۲۹",
+      "ج ۳۰",
+      "ش ۳۱",
+    ]);
+    expect(cutNames(names)).toEqual([]);
+  });
+
+  test("en: a narrow month's day names are the ones it always drew", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=en");
+
+    const names: Array<DayName> = await dayNamesOf(page, "section-calendar");
+
+    expect(shownNames(names)).toEqual([
+      "Sun",
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+    ]);
+    await expect(
+      page
+        .getByTestId("section-calendar")
+        .locator(".oneuptime-calendar-day-name"),
+    ).toHaveCount(0);
+  });
+
+  /*
+   * A positioned box's left and right are read as the places they come to
+   * (CSSOM's resolved values), so each side is a length: the start side's
+   * is the one the stylesheet set.
+   */
+  interface WeekSides {
+    // The current-time dot's inset from the line's left and right ends.
+    dotLeft: string;
+    dotRight: string;
+    // Whether the hours' column is on today's right.
+    hoursOnTheRight: boolean;
+    // The width of each day column's left and right lines, past the hours.
+    dayLines: Array<string>;
+    // The same, of each day's name above it but the first.
+    headerLines: Array<string>;
+    // The gap a day's blocks leave, left and right.
+    blocksGap: string;
+    // A soft block's inline shadow, its stripe first.
+    softStripe: string;
+    // Where an override block's stripe is placed, from its left and right.
+    overrideLeft: string;
+    overrideRight: string;
+  }
+
+  const weekSidesOf: (page: Page) => Promise<WeekSides> = async (
+    page: Page,
+  ): Promise<WeekSides> => {
+    const week: Locator = page.getByTestId("section-calendar-week");
+
+    await expect(week.locator(".rbc-current-time-indicator")).toBeVisible();
+
+    return week.evaluate((section: Element): WeekSides => {
+      const style: (
+        element: Element,
+        pseudo?: string,
+      ) => CSSStyleDeclaration = (
+        element: Element,
+        pseudo?: string,
+      ): CSSStyleDeclaration => {
+        return window.getComputedStyle(element, pseudo || null);
+      };
+      const indicator: Element = section.querySelector(
+        ".rbc-current-time-indicator",
+      )!;
+      const today: Element = indicator.closest(".rbc-day-slot")!;
+      const gutter: Element = section.querySelector(
+        ".rbc-time-content > .rbc-time-gutter",
+      )!;
+      const soft: Element = section.querySelector(
+        ".rbc-event.oneuptime-calendar-event--soft",
+      )!;
+      const override: Element = section.querySelector(
+        ".rbc-event.oneuptime-calendar-event--override",
+      )!;
+      const events: Element = section.querySelector(
+        ".rbc-day-slot .rbc-events-container",
+      )!;
+
+      return {
+        dotLeft: style(indicator, "::before").left,
+        dotRight: style(indicator, "::before").right,
+        hoursOnTheRight:
+          gutter.getBoundingClientRect().left >=
+          today.getBoundingClientRect().right - 1,
+        dayLines: Array.from(
+          section.querySelectorAll(
+            ".rbc-time-content > .rbc-day-slot > .rbc-timeslot-group:first-child",
+          ),
+        ).map((group: Element): string => {
+          return `${style(group).borderLeftWidth} ${style(group).borderRightWidth}`;
+        }),
+        headerLines: Array.from(
+          section.querySelectorAll(
+            ".rbc-time-header-content .rbc-header + .rbc-header",
+          ),
+        ).map((header: Element): string => {
+          return `${style(header).borderLeftWidth} ${style(header).borderRightWidth}`;
+        }),
+        blocksGap: `${style(events).marginLeft} ${style(events).marginRight}`,
+        softStripe: style(soft).boxShadow,
+        overrideLeft: style(override, "::before").left,
+        overrideRight: style(override, "::before").right,
+      };
+    });
+  };
+
+  test("fa: a week's dot, its lines and its stripes are on the start side, the right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa");
+
+    const sides: WeekSides = await weekSidesOf(page);
+
+    // The dot at the line's start, beside the hours on today's right.
+    expect(sides.hoursOnTheRight).toBe(true);
+    expect(sides.dotRight).toBe("-5px");
+    expect(sides.dotLeft).not.toBe("-5px");
+    // Every day's line on its right side, where the day before it ends.
+    expect(sides.dayLines).toHaveLength(7);
+    expect(new Set(sides.dayLines)).toEqual(new Set(["0px 1px"]));
+    expect(new Set(sides.headerLines)).toEqual(new Set(["0px 1px"]));
+    // The blocks' gap at the day's end, the left.
+    expect(sides.blocksGap).toBe("10px 0px");
+    // The stripes down the blocks' right edges.
+    expect(sides.softStripe).toContain("-3px 0px 0px 0px inset");
+    expect(sides.overrideRight).toBe("0px");
+    expect(sides.overrideLeft).not.toBe("0px");
+  });
+
+  test("en: a week's dot, its lines and its stripes are where they always were, on the left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=en");
+
+    const sides: WeekSides = await weekSidesOf(page);
+
+    expect(sides.hoursOnTheRight).toBe(false);
+    expect(sides.dotLeft).toBe("-5px");
+    expect(sides.dotRight).not.toBe("-5px");
+    expect(new Set(sides.dayLines)).toEqual(new Set(["1px 0px"]));
+    expect(new Set(sides.headerLines)).toEqual(new Set(["1px 0px"]));
+    expect(sides.blocksGap).toBe("0px 10px");
+    expect(sides.softStripe).toContain(" 3px 0px 0px 0px inset");
+    expect(sides.overrideLeft).toBe("0px");
+    expect(sides.overrideRight).not.toBe("0px");
+  });
+
+  test("fa: each line between two days of a month lies on a day's edge, one per edge", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa");
+
+    const edges: { lines: Array<number>; days: Array<number> } = await page
+      .getByTestId("section-calendar-wide")
+      .evaluate((section: Element) => {
+        const row: Element = section.querySelector(".rbc-month-row")!;
+        const days: Array<Element> = Array.from(
+          row.querySelectorAll(".rbc-day-bg"),
+        );
+
+        return {
+          // Where each drawn line is: the side of its day it is on.
+          lines: days
+            .filter((day: Element): boolean => {
+              return window.getComputedStyle(day).borderRightWidth === "1px";
+            })
+            .map((day: Element): number => {
+              return Math.round(day.getBoundingClientRect().right);
+            })
+            .sort((a: number, b: number): number => {
+              return a - b;
+            }),
+          // Where one day meets the next.
+          days: days
+            .slice(0, -1)
+            .map((day: Element): number => {
+              return Math.round(day.getBoundingClientRect().left);
+            })
+            .sort((a: number, b: number): number => {
+              return a - b;
+            }),
+        };
+      });
+
+    // Six lines, one where each day meets the next: none at the month's far edge.
+    expect(edges.lines).toHaveLength(6);
+    expect(edges.lines).toEqual(edges.days);
+  });
+
+  /*
+   * Two blocks at once on a day: the first, earlier one lies on the day's
+   * start side and the second beside it - from the day's right edge on a
+   * Persian page, where react-big-calendar, placing each block by its own
+   * left edge, put the first at the day's far end and the gap beside it.
+   */
+  interface TwoBlocks {
+    dayLeft: number;
+    dayRight: number;
+    first: Box;
+    second: Box;
+  }
+
+  const twoBlocksOf: (page: Page) => Promise<TwoBlocks> = async (
+    page: Page,
+  ): Promise<TwoBlocks> => {
+    const week: Locator = page.getByTestId("section-calendar-week");
+
+    await expect(
+      week.locator(".rbc-event", { hasText: "Cache flush" }),
+    ).toBeVisible();
+
+    // Every box in one frame.
+    return week.evaluate((section: Element): TwoBlocks => {
+      const blocks: Array<Element> = Array.from(
+        section.querySelectorAll(".rbc-event"),
+      );
+      const blockOf: (title: string) => Element = (title: string): Element => {
+        return blocks.find((block: Element): boolean => {
+          return (block.textContent || "").includes(title);
+        })!;
+      };
+      const boxIn: (element: Element) => Box = (element: Element): Box => {
+        const rect: DOMRect = element.getBoundingClientRect();
+
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        };
+      };
+      const first: Element = blockOf("Database upgrade");
+      const day: DOMRect = first
+        .closest(".rbc-day-slot")!
+        .getBoundingClientRect();
+
+      return {
+        dayLeft: day.left,
+        dayRight: day.right,
+        first: boxIn(first),
+        second: boxIn(blockOf("Cache flush")),
+      };
+    });
+  };
+
+  test("fa: two blocks at once lie from the day's right edge, the first at its start", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=fa");
+
+    const blocks: TwoBlocks = await twoBlocksOf(page);
+
+    // The first block at the day's start side, the right.
+    expect(Math.abs(blocks.dayRight - blocks.first.right)).toBeLessThan(2);
+    // The second beside it, towards the day's end, the left.
+    expect(blocks.second.right).toBeLessThanOrEqual(blocks.first.left + 1);
+    // The day's gap at its end: the left, clear of the first block.
+    expect(blocks.second.left - blocks.dayLeft).toBeGreaterThan(5);
+  });
+
+  test("en: two blocks at once lie from the day's left edge, as they always did", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=en");
+
+    const blocks: TwoBlocks = await twoBlocksOf(page);
+
+    expect(Math.abs(blocks.first.left - blocks.dayLeft)).toBeLessThan(2);
+    expect(blocks.second.left).toBeGreaterThanOrEqual(blocks.first.right - 1);
+    expect(blocks.dayRight - blocks.second.right).toBeGreaterThan(5);
+  });
+});
+
+/*
+ * A chart's time axis reads left to right in every language: time runs that
+ * way along it. But each label along it is a phrase of the page's language
+ * - "۱ نوامبر، ۰۶:۰۰" - and reads the way its own words do (Theme.css): laid
+ * out left to right, a Persian label put its day at the far end of its hour
+ * ("۱ ۰۶:۰۰ نوامبر،").
+ */
+test.describe("a chart's time axis", () => {
+  interface AxisLabel {
+    words: string;
+    // Where the label's day and its hour are drawn, along the axis.
+    dayX: number;
+    hourX: number;
+    // Its middle against its tick's, which the label is centred on.
+    offCentre: number;
+  }
+
+  const firstAxisLabelOf: (page: Page) => Promise<AxisLabel> = async (
+    page: Page,
+  ): Promise<AxisLabel> => {
+    const label: Locator = page
+      .getByTestId("chart")
+      .locator(
+        ".recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value",
+      )
+      .first();
+
+    await expect(label).toBeVisible();
+
+    return label.evaluate((element: Element): AxisLabel => {
+      const text: SVGTextElement = element as SVGTextElement;
+      const words: string = text.textContent || "";
+      // The hour's first digit, two before its colon: "06:00".
+      const hourAt: number = words.indexOf(":") - 2;
+      const box: DOMRect = text.getBoundingClientRect();
+      const anchor: number = Number(text.getAttribute("x") || "0");
+      const surface: DOMRect = text.closest("svg")!.getBoundingClientRect();
+
+      return {
+        words,
+        dayX: text.getStartPositionOfChar(0).x,
+        hourX: text.getStartPositionOfChar(hourAt).x,
+        offCentre: Math.abs(box.left + box.width / 2 - (surface.left + anchor)),
+      };
+    });
+  };
+
+  for (const language of LANGUAGES) {
+    test(`${language.lang}: a label reads ${language.dir === "rtl" ? "from the right" : "from the left"}, its day before its hour, centred on its tick`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language.lang}`);
+
+      const label: AxisLabel = await firstAxisLabelOf(page);
+
+      expect(label.words).toContain(":");
+
+      if (language.dir === "rtl") {
+        // The day on the right, the hour at the label's left end.
+        expect(label.dayX).toBeGreaterThan(label.hourX + 20);
+      } else {
+        expect(label.dayX).toBeLessThan(label.hourX - 20);
+      }
+
+      expect(label.offCentre).toBeLessThan(2);
+    });
+  }
 });
 
 test.describe("lists and sentences in the reader's way", () => {
@@ -1403,8 +1959,11 @@ test.describe("a canvas", () => {
       expect(stepStop.left).toBeGreaterThan(stepWord.right);
 
       if (language.dir === "rtl") {
-        // A Persian one reads from the right: its full stop is at its left.
-        const word: Box = await boxOfText(node, "درگاه");
+        // A Persian or Arabic one reads from the right: its full stop is at its left.
+        const word: Box = await boxOfText(
+          node,
+          language.lang === "ar" ? "بوابة" : "درگاه",
+        );
         const stop: Box = await boxOfText(node, ".");
 
         expect(stop.right).toBeLessThanOrEqual(word.left + 0.5);
@@ -1432,6 +1991,44 @@ test.describe("a canvas", () => {
 
     expect(await styleOf(panel, "direction")).toBe("rtl");
   });
+
+  /*
+   * The zoom buttons sit where a line starts: at the canvas's bottom left
+   * on a page read left to right, and - mirrored with every panel - at its
+   * bottom right on a Persian page, where they stayed at the far end.
+   */
+  for (const language of LANGUAGES) {
+    test(`${language.lang}: the zoom buttons sit at the canvas's bottom ${language.dir === "rtl" ? "right" : "left"}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language.lang}`);
+
+      const canvas: Locator = page.getByTestId("canvas");
+      const controls: Locator = canvas.locator(".react-flow__controls");
+
+      await expect(controls).toBeVisible();
+
+      const canvasBox: Box = await boxOf(canvas);
+      const controlsBox: Box = await boxOf(controls);
+
+      // At the bottom, its margin below it.
+      expect(canvasBox.bottom - controlsBox.bottom).toBeLessThan(20);
+
+      if (language.dir === "rtl") {
+        expect(canvasBox.right - controlsBox.right).toBeLessThan(20);
+        expect(controlsBox.left).toBeGreaterThan(
+          canvasBox.left + canvasBox.width / 2,
+        );
+      } else {
+        expect(controlsBox.left - canvasBox.left).toBeLessThan(20);
+        expect(controlsBox.right).toBeLessThan(
+          canvasBox.left + canvasBox.width / 2,
+        );
+      }
+    });
+  }
 });
 
 test.describe("chevrons and arrows point the way the line reads", () => {
@@ -1463,6 +2060,41 @@ test.describe("chevrons and arrows point the way the line reads", () => {
         .first();
 
       expect(await styleOf(crumbChevron, "scale")).toBe(mirrored);
+    });
+  }
+
+  /*
+   * The Pill's icon (#9243): an escalation step's Forward arrow, which is
+   * not one of the icons that point along the line, turns round when the
+   * Pill is asked to; a clock beside it keeps its shape. The icon still
+   * starts the chip, on the right of its words in Arabic and Persian.
+   */
+  for (const language of ["en", ...RIGHT_TO_LEFT]) {
+    test(`${language}: a Pill's Forward arrow points the way the words run, and its clock keeps its shape`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language}`);
+
+      const forward: Locator = page.getByTestId("pill-forward");
+      const icon: Locator = forward.locator("svg");
+
+      expect(await styleOf(icon, "scale")).toBe(
+        language === "en" ? "none" : "-1 1",
+      );
+      expect(
+        await styleOf(page.getByTestId("pill-clock").locator("svg"), "scale"),
+      ).toBe("none");
+
+      const iconBox: Box = await boxOf(icon);
+      const wordsBox: Box = await boxOf(forward.getByTestId("pill-text"));
+
+      if (language === "en") {
+        expect(iconBox.right).toBeLessThanOrEqual(wordsBox.left);
+      } else {
+        expect(iconBox.left).toBeGreaterThanOrEqual(wordsBox.right);
+      }
     });
   }
 
@@ -1680,6 +2312,11 @@ test.describe("Korean keeps its words whole", () => {
   }
 });
 
+// ٠-٩ and the Persian ۰-۹: an Arabic page writes neither (Locales/ARABIC.md).
+const ARABIC_INDIC_DIGIT: RegExp = /[٠-٩۰-۹]/;
+const EVERY_ARABIC_INDIC_DIGIT: RegExp = /[٠-٩۰-۹]/g;
+const LATIN_DIGIT: RegExp = /[0-9]/;
+
 test.describe("dates in the reader's digits", () => {
   test("fa: a date is written in Persian digits on the Gregorian calendar", async ({
     page,
@@ -1696,6 +2333,21 @@ test.describe("dates in the reader's digits", () => {
     expect(text).not.toMatch(/[0-9]/);
   });
 
+  test("ar: a date is written in Arabic on the Gregorian calendar, in Latin digits", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=ar");
+
+    const text: string =
+      (await page.getByTestId("date-text").textContent()) || "";
+
+    expect(text).toContain("2026");
+    expect(text).toContain("أكتوبر");
+    expect(text).not.toMatch(ARABIC_INDIC_DIGIT);
+  });
+
   test("de and en: Latin digits, as ever", async ({ page }: { page: Page }) => {
     for (const language of ["de", "en"]) {
       await open(page, `lang=${language}`);
@@ -1710,31 +2362,647 @@ test.describe("dates in the reader's digits", () => {
 test.describe("a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("fa: nothing runs past the page's edge", async ({
+  for (const language of RIGHT_TO_LEFT) {
+    test(`${language}: nothing runs past the page's edge`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      // A phone draws a table's rows as cards: no cells to wait for.
+      await open(page, `lang=${language}&width=340`, false);
+
+      await expectNoSidewaysScroll(page);
+
+      // The switch's knob stays in its track at this width too.
+      const track: Box = await boxOf(page.getByTestId("toggle-on"));
+      const knob: Box = await boxOf(
+        page.getByTestId("toggle-on").locator("[data-ou-toggle-knob]"),
+      );
+
+      expect(knob.left).toBeGreaterThanOrEqual(track.left);
+      expect(knob.right).toBeLessThanOrEqual(track.right);
+    });
+  }
+});
+
+/*
+ * An Arabic page: the Dashboard's own Arabic words, its letters in the
+ * product's Arabic font, and Latin digits wherever the product writes a
+ * number - a date, a page of a list, a month's days, a chart's axis.
+ */
+test.describe("an Arabic page", () => {
+  test("ar: the product bar names Home in the Dashboard's Arabic", async ({
     page,
   }: {
     page: Page;
   }) => {
-    // A phone draws a table's rows as cards: no cells to wait for.
-    await open(page, "lang=fa&width=340", false);
+    await open(page, "lang=ar");
 
-    await expectNoSidewaysScroll(page);
+    await expect(
+      page.locator("[data-testid=product-bar-home-only] #home-nav-bar-item"),
+    ).toContainText("الرئيسية");
+  });
 
-    // The switch's knob stays in its track at this width too.
-    const track: Box = await boxOf(page.getByTestId("toggle-on"));
-    const knob: Box = await boxOf(
-      page.getByTestId("toggle-on").locator("[data-ou-toggle-knob]"),
-    );
+  test("ar: its Arabic letters are drawn in Vazirmatn, Inter's face for them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=ar");
 
-    expect(knob.left).toBeGreaterThanOrEqual(track.left);
-    expect(knob.right).toBeLessThanOrEqual(track.right);
+    const faces: Array<{ family: string; unicodeRange: string }> =
+      await page.evaluate(
+        async (): Promise<Array<{ family: string; unicodeRange: string }>> => {
+          await document.fonts.ready;
+
+          return Array.from(document.fonts)
+            .filter((face: FontFace): boolean => {
+              return face.status === "loaded";
+            })
+            .map((face: FontFace): { family: string; unicodeRange: string } => {
+              return {
+                family: face.family.replace(/["']/g, ""),
+                unicodeRange: face.unicodeRange,
+              };
+            });
+        },
+      );
+
+    expect(faces).toContainEqual({
+      family: "Inter",
+      unicodeRange: expect.stringContaining("U+600-6FF"),
+    });
+  });
+
+  test("ar: the product writes Latin digits - a date, a page of a list, a month's days, a chart's axis", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, "lang=ar");
+
+    for (const testId of [
+      "section-dates",
+      "section-pagination",
+      "section-calendar",
+      "section-chart",
+    ]) {
+      const text: string = await page.getByTestId(testId).innerText();
+
+      expect({ testId, hasLatinDigit: LATIN_DIGIT.test(text) }).toEqual({
+        testId,
+        hasLatinDigit: true,
+      });
+      expect({
+        testId,
+        arabicIndic: text.match(EVERY_ARABIC_INDIC_DIGIT) || [],
+      }).toEqual({
+        testId,
+        arabicIndic: [],
+      });
+    }
   });
 });
 
 /*
- * The whole fixture, for a person to look at: Persian beside English and
- * German, light and dark, a laptop and a phone, and the dialog and the side
- * panel over it.
+ * Code in an Arabic or Persian help text - a path, a flag, a function, a
+ * cron line, a file, an address a value fills in - is drawn as it is
+ * written: each of its characters right of the one before it on its line.
+ * Every frontend's i18next sets the code apart as it hands a sentence of a
+ * language read from the right to the page (Common/UI/Utils/
+ * CodeReadsAsWritten). With code=raw the page draws the sentences as the
+ * locale files hold them, and code read backwards: the negative control.
+ */
+test.describe("code in a sentence read from the right", () => {
+  const CODE_IN_HELP: Array<{ testId: string; codes: Array<string> }> = [
+    { testId: "code-path", codes: ["/var/lib/docker/containers"] },
+    { testId: "code-flag-help", codes: ["--help"] },
+    {
+      testId: "code-flag-metric",
+      codes: ["--disable-metric=neutron-quota_network"],
+    },
+    { testId: "code-function", codes: ["grantConsent()"] },
+    { testId: "code-cron", codes: ["0 9 * * 1-5"] },
+    { testId: "code-file", codes: [".env"] },
+    { testId: "code-call", codes: ["OneUptimeReplay.grantConsent()"] },
+    { testId: "code-template", codes: ["https://oneuptime.example.com/otlp"] },
+  ];
+
+  const CODE_HELP_IDS: Array<string> = CODE_IN_HELP.map(
+    (item: { testId: string }): string => {
+      return item.testId;
+    },
+  );
+
+  // Help texts that name more products in Latin letters than they have words.
+  const NAMES_HELP_IDS: Array<string> = [
+    "names-smtp",
+    "names-authenticator",
+    "names-provider",
+  ];
+
+  interface CharacterBox {
+    left: number;
+    right: number;
+    top: number;
+  }
+
+  /*
+   * Where each character of `code` is drawn, where the element's words
+   * first name it - the isolates' marks, which draw nothing, left out.
+   * Null when the words do not name it (Persian leaves a few sentences in
+   * English).
+   */
+  const characterBoxesOf: (
+    locator: Locator,
+    code: string,
+  ) => Promise<Array<CharacterBox> | null> = async (
+    locator: Locator,
+    code: string,
+  ): Promise<Array<CharacterBox> | null> => {
+    return locator.evaluate(
+      (element: Element, needle: string): Array<CharacterBox> | null => {
+        const MARK: RegExp = /[\u{2066}-\u{2069}]/u;
+        const units: Array<{ node: Node; offset: number; unit: string }> = [];
+        const walker: TreeWalker = document.createTreeWalker(
+          element,
+          NodeFilter.SHOW_TEXT,
+        );
+
+        for (
+          let node: Node | null = walker.nextNode();
+          node;
+          node = walker.nextNode()
+        ) {
+          const text: string = node.textContent || "";
+
+          for (let offset: number = 0; offset < text.length; offset++) {
+            if (!MARK.test(text[offset] as string)) {
+              units.push({ node, offset, unit: text[offset] as string });
+            }
+          }
+        }
+
+        const written: string = units
+          .map((unit: { unit: string }): string => {
+            return unit.unit;
+          })
+          .join("");
+        const start: number = written.indexOf(needle);
+
+        if (start < 0) {
+          return null;
+        }
+
+        return units
+          .slice(start, start + needle.length)
+          .map((unit: { node: Node; offset: number }): CharacterBox => {
+            const range: Range = document.createRange();
+
+            range.setStart(unit.node, unit.offset);
+            range.setEnd(unit.node, unit.offset + 1);
+
+            const rect: DOMRect = range.getBoundingClientRect();
+
+            return { left: rect.left, right: rect.right, top: rect.top };
+          });
+      },
+      code,
+    );
+  };
+
+  // Each two characters on one line: whether the second is drawn right of the first.
+  const readsForward: (boxes: Array<CharacterBox>) => Array<boolean> = (
+    boxes: Array<CharacterBox>,
+  ): Array<boolean> => {
+    const steps: Array<boolean> = [];
+
+    for (let index: number = 1; index < boxes.length; index++) {
+      const before: CharacterBox = boxes[index - 1] as CharacterBox;
+      const after: CharacterBox = boxes[index] as CharacterBox;
+
+      if (Math.abs(after.top - before.top) > 3) {
+        continue;
+      }
+
+      steps.push(after.left + after.right > before.left + before.right + 0.5);
+    }
+
+    return steps;
+  };
+
+  interface Drawn {
+    code: string;
+    steps: Array<boolean>;
+  }
+
+  const drawnCode: (page: Page) => Promise<Array<Drawn>> = async (
+    page: Page,
+  ): Promise<Array<Drawn>> => {
+    const drawn: Array<Drawn> = [];
+
+    for (const item of CODE_IN_HELP) {
+      for (const code of item.codes) {
+        const boxes: Array<CharacterBox> | null = await characterBoxesOf(
+          page.getByTestId(item.testId),
+          code,
+        );
+
+        if (boxes) {
+          drawn.push({ code, steps: readsForward(boxes) });
+        }
+      }
+    }
+
+    return drawn;
+  };
+
+  interface SentenceStart {
+    testId: string;
+    // Whether the help is drawn in a box of its own read from the left.
+    readFromTheLeft: boolean;
+    // Whether its first character is drawn at the right end of its first line.
+    startsAtTheRight: boolean;
+  }
+
+  /*
+   * Where each help's sentence starts, for the helps worded in the page's
+   * own letters (Persian leaves a few in English, which read from the left).
+   */
+  const sentenceStarts: (
+    page: Page,
+    testIds: Array<string>,
+  ) => Promise<Array<SentenceStart>> = async (
+    page: Page,
+    testIds: Array<string>,
+  ): Promise<Array<SentenceStart>> => {
+    const starts: Array<SentenceStart> = [];
+
+    for (const testId of testIds) {
+      const start: Omit<SentenceStart, "testId"> | null = await page
+        .locator(`#${testId}-help`)
+        .evaluate((element: Element): Omit<SentenceStart, "testId"> | null => {
+          const ARABIC_LETTER: RegExp = /\p{Script=Arabic}/u;
+          // A space, or a mark that draws nothing: LRM, RLM, an isolate's.
+          const UNDRAWN: RegExp = /[\s\u{200E}\u{200F}\u{2066}-\u{2069}]/u;
+
+          if (!ARABIC_LETTER.test(element.textContent || "")) {
+            return null;
+          }
+
+          const boxes: Array<{ left: number; right: number; top: number }> = [];
+          const walker: TreeWalker = document.createTreeWalker(
+            element,
+            NodeFilter.SHOW_TEXT,
+          );
+
+          for (
+            let node: Node | null = walker.nextNode();
+            node;
+            node = walker.nextNode()
+          ) {
+            const text: string = node.textContent || "";
+
+            for (let offset: number = 0; offset < text.length; offset++) {
+              if (UNDRAWN.test(text[offset] as string)) {
+                continue;
+              }
+
+              const range: Range = document.createRange();
+
+              range.setStart(node, offset);
+              range.setEnd(node, offset + 1);
+
+              const rect: DOMRect = range.getBoundingClientRect();
+
+              if (rect.width > 0) {
+                boxes.push({
+                  left: rect.left,
+                  right: rect.right,
+                  top: rect.top,
+                });
+              }
+            }
+          }
+
+          const first: { left: number; right: number; top: number } =
+            boxes[0] as { left: number; right: number; top: number };
+          const rightEnd: number = Math.max(
+            ...boxes
+              .filter((box: { top: number }): boolean => {
+                return Math.abs(box.top - first.top) <= 3;
+              })
+              .map((box: { right: number }): number => {
+                return box.right;
+              }),
+          );
+
+          return {
+            readFromTheLeft: element.querySelector('bdi[dir="ltr"]') !== null,
+            startsAtTheRight: first.right >= rightEnd - 1,
+          };
+        });
+
+      if (start) {
+        starts.push({ testId, ...start });
+      }
+    }
+
+    return starts;
+  };
+
+  // The Dashboard's locale file for `language`, as the page is handed it.
+  const localeOf: (
+    language: string,
+  ) => Promise<Record<string, string>> = async (
+    language: string,
+  ): Promise<Record<string, string>> => {
+    return JSON.parse(
+      await fs.readFile(
+        path.resolve(
+          __dirname,
+          `../../App/FeatureSet/Dashboard/src/Locales/${language}.json`,
+        ),
+        "utf8",
+      ),
+    ) as Record<string, string>;
+  };
+
+  for (const language of RIGHT_TO_LEFT) {
+    /*
+     * Each piece of code, each character right of the one before it; the
+     * sentence round it still read from the right. The code an Arabic
+     * sentence names is in Latin letters, and they may outnumber its
+     * Arabic ones: counted, the code laid the whole sentence out from the
+     * left, its words in the wrong order. Set apart, it is not counted, and
+     * a help text in the page's language reads as the page does
+     * (readAsWritten). Copied, a sentence is the locale file's again.
+     */
+    test(`${language}: code reads as written, the sentence round it from the right, and a copy pastes as written`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language}`);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+
+      const drawn: Array<Drawn> = await drawnCode(page);
+
+      // A path, a flag, a function, a cron line, an address: at least five.
+      expect(drawn.length).toBeGreaterThanOrEqual(5);
+
+      for (const piece of drawn) {
+        expect({ code: piece.code, steps: piece.steps.length > 0 }).toEqual({
+          code: piece.code,
+          steps: true,
+        });
+        expect({
+          code: piece.code,
+          backwards: piece.steps.filter((step: boolean): boolean => {
+            return !step;
+          }).length,
+        }).toEqual({ code: piece.code, backwards: 0 });
+      }
+
+      const starts: Array<SentenceStart> = await sentenceStarts(
+        page,
+        CODE_HELP_IDS,
+      );
+
+      // Arabic words all eight; Persian leaves two in English.
+      expect(starts.length).toBeGreaterThanOrEqual(6);
+      expect(starts).toEqual(
+        starts.map((start: SentenceStart): SentenceStart => {
+          return {
+            testId: start.testId,
+            readFromTheLeft: false,
+            startsAtTheRight: true,
+          };
+        }),
+      );
+
+      const copy: { shown: string; copied: string; prevented: boolean } =
+        await page.evaluate(
+          (): { shown: string; copied: string; prevented: boolean } => {
+            const help: HTMLElement = document.getElementById(
+              "code-path-help",
+            ) as HTMLElement;
+            const range: Range = document.createRange();
+
+            range.selectNodeContents(help);
+
+            const selection: Selection = window.getSelection() as Selection;
+
+            selection.removeAllRanges();
+            selection.addRange(range);
+
+            const clipboard: DataTransfer = new DataTransfer();
+            const event: ClipboardEvent = new ClipboardEvent("copy", {
+              clipboardData: clipboard,
+              bubbles: true,
+              cancelable: true,
+            });
+
+            help.dispatchEvent(event);
+
+            return {
+              shown: help.textContent || "",
+              copied: clipboard.getData("text/plain"),
+              prevented: event.defaultPrevented,
+            };
+          },
+        );
+      const locale: Record<string, string> = await localeOf(language);
+
+      // The page holds the marks; the copy is the locale file's sentence.
+      expect(copy.shown).toMatch(/[\u{2066}-\u{2069}]/u);
+      expect(copy.prevented).toBe(true);
+      expect(copy.copied).toBe(
+        locale[
+          "Make sure the Docker agent's filelog receiver is collecting logs from /var/lib/docker/containers."
+        ],
+      );
+    });
+
+    /*
+     * A help text worded in the page's language that names more products
+     * in Latin letters than it has words of its own: read by most of its
+     * letters, it was drawn in an isolate read from the left, its words in
+     * the wrong order - the SMTP server's help on both pages, and Arabic's
+     * authenticator and provider ones. It reads as the page does.
+     */
+    test(`${language}: a help text that names more products in Latin letters than it has words reads from the right`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language}`);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+
+      const starts: Array<SentenceStart> = await sentenceStarts(
+        page,
+        NAMES_HELP_IDS,
+      );
+
+      /*
+       * Both languages word all three. Persian left the authenticator's
+       * help in English until 7ef63100d98 worded it (#8658).
+       */
+      expect(
+        starts.map((start: SentenceStart): string => {
+          return start.testId;
+        }),
+      ).toEqual(NAMES_HELP_IDS);
+      expect(starts).toEqual(
+        starts.map((start: SentenceStart): SentenceStart => {
+          return {
+            testId: start.testId,
+            readFromTheLeft: false,
+            startsAtTheRight: true,
+          };
+        }),
+      );
+    });
+
+    /*
+     * The negative control, with the sentences as the locale files hold
+     * them (code=raw): code read backwards. (A sentence with more code than
+     * words still reads from the right: a help text in the page's language
+     * reads as the page does, whatever it names.)
+     */
+    test(`${language}: as the locale file holds the sentences, code reads backwards`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `lang=${language}&code=raw`);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+
+      const backwards: Array<string> = (await drawnCode(page))
+        .filter((piece: Drawn): boolean => {
+          return piece.steps.includes(false);
+        })
+        .map((piece: Drawn): string => {
+          return piece.code;
+        });
+
+      // Persian's --help read help--; Arabic's flag and file their sign last.
+      expect(backwards).toEqual(
+        expect.arrayContaining(
+          language === "fa"
+            ? ["--help"]
+            : ["--disable-metric=neutron-quota_network", ".env"],
+        ),
+      );
+    });
+  }
+
+  /*
+   * For a person to look at: the help texts in Arabic and Persian, light
+   * and dark (one page, its dark class turned on), on a laptop and a
+   * phone, and as the locale files held them.
+   */
+  const SHOTS: Array<{
+    name: string;
+    query: string;
+    width: number;
+    alsoDark: boolean;
+  }> = RIGHT_TO_LEFT.flatMap(
+    (
+      language: string,
+    ): Array<{
+      name: string;
+      query: string;
+      width: number;
+      alsoDark: boolean;
+    }> => {
+      return [
+        {
+          name: language,
+          query: `lang=${language}`,
+          width: 1280,
+          alsoDark: true,
+        },
+        {
+          name: language,
+          query: `lang=${language}&width=340`,
+          width: 390,
+          alsoDark: true,
+        },
+        {
+          name: `${language}-as-the-file-holds-it`,
+          query: `lang=${language}&code=raw`,
+          width: 1280,
+          alsoDark: false,
+        },
+      ];
+    },
+  );
+
+  for (const shot of SHOTS) {
+    test(`screen: ${shot.name} at ${shot.width} pixels${shot.alsoDark ? ", light and dark" : ""}`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({ width: shot.width, height: 900 });
+      await open(page, shot.query, shot.width > 640);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+
+      const section: Locator = page.getByTestId("section-code-in-sentences");
+
+      await expect(section).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await fs.mkdir(SCREENSHOTS, { recursive: true });
+      await section.screenshot({
+        path: path.join(
+          SCREENSHOTS,
+          `code-in-sentences-${shot.name}-${shot.width}.png`,
+        ),
+        animations: "disabled",
+      });
+
+      if (!shot.alsoDark) {
+        return;
+      }
+
+      // The Dashboard's dark mode: the class ?theme=dark puts on <html>.
+      await page.evaluate(() => {
+        document.documentElement.classList.add("dark");
+      });
+      await expect(page.locator("html.dark")).toHaveCount(1);
+      await expect
+        .poll(async (): Promise<string> => {
+          return section.evaluate((element: Element): string => {
+            return getComputedStyle(element.querySelector("div") as Element)
+              .backgroundColor;
+          });
+        })
+        .not.toBe("rgb(255, 255, 255)");
+      await expectNoSidewaysScroll(page);
+      await section.screenshot({
+        path: path.join(
+          SCREENSHOTS,
+          `code-in-sentences-${shot.name}-dark-${shot.width}.png`,
+        ),
+        animations: "disabled",
+      });
+    });
+  }
+});
+
+/*
+ * The whole fixture, for a person to look at: Persian and Arabic beside
+ * English and German, light and dark, a laptop and a phone, and the dialog
+ * and the side panel over it.
  */
 test.describe("screens for review", () => {
   const SCREENS: Array<{ name: string; query: string; width: number }> = [
@@ -1748,6 +3016,16 @@ test.describe("screens for review", () => {
     {
       name: "fa-phone-dark",
       query: "lang=fa&width=340&theme=dark",
+      width: 390,
+    },
+    { name: "ar", query: "lang=ar", width: 1280 },
+    { name: "ar-dark", query: "lang=ar&theme=dark", width: 1280 },
+    { name: "ar-dialog", query: "lang=ar&dialog=open", width: 1280 },
+    { name: "ar-drawer", query: "lang=ar&drawer=open", width: 1280 },
+    { name: "ar-phone", query: "lang=ar&width=340", width: 390 },
+    {
+      name: "ar-phone-dark",
+      query: "lang=ar&width=340&theme=dark",
       width: 390,
     },
   ];
@@ -1770,6 +3048,39 @@ test.describe("screens for review", () => {
         fullPage: true,
         animations: "disabled",
       });
+    });
+  }
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8366). It imported
+ * Arabic, German, Persian and Korean whole, 30 MB of JSON in every page's
+ * scripts, parsed on every page load of every test. English is in the bundle
+ * now, and each other language a chunk of its own, loaded only by a page
+ * drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard ships
+ * it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+test.describe("the page's language, loaded as the Dashboard loads it", () => {
+  for (const language of ["en", "ar", "de", "fa", "ko"]) {
+    test(`a page in ${language} loads its own locale and no other`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await expectPageLoadsOnlyItsLanguage(
+        page,
+        {
+          address: (code: string): string => {
+            return `/reading-direction?${code === "en" ? "" : `lang=${code}`}`;
+          },
+          ready: (shown: Page, code: string): Locator => {
+            return shown
+              .locator(`html[lang='${code}']`)
+              .getByTestId("section-dates");
+          },
+        },
+        language,
+      );
     });
   }
 });

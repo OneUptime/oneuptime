@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#side-menus
 import {
   afterEach,
   beforeEach,
@@ -205,48 +206,56 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
   "Alerts",
   "Attention Required",
   "Episodes",
-  "Incidents",
-  "Incoming Calls",
+  /*
+   * "Incidents" and "Incoming Calls" left this list with the one-entry
+   * sections that held an incident episode's Member Incidents and the
+   * on-call menu's Incoming Call Policies: each now sits in a neighbouring
+   * section (#9216).
+   */
   "Monitors",
-  "More",
-  "Scheduled Events",
+  /*
+   * "More" left this list with the Status Pages menu's, the one menu that
+   * had it: its Announcements moved up beside All Status Pages (#9126).
+   */
+  /*
+   * "Scheduled Events" left this list with Home's side menu, the one menu
+   * that had it: Home is one page with no side menu (#6857).
+   */
   "Schedules",
   /*
-   * Scheduled maintenance's Maintenance Calendar, a page of its own under a
-   * section of its own, where maintenance is planned: the maintainer asked
-   * for it there, and it is opened as often as the list.
+   * "Calendar" left this list when scheduled maintenance's Maintenance
+   * Calendar moved into its open Overview section, beside the list it is
+   * opened as often as (#9216).
    */
-  "Calendar",
   /*
    * "Topology" left this list when the Network menu folded its Topology
    * section (the deeper wiring views and the hand-drawn links): Network's
    * everyday pages are Overview, Devices, Sites, Map and Discovery.
    */
-  // What an OpenStack cloud is made of, which its menu exists to open.
+  // OpenStack's everyday section: Compute stays open; secondary domains fold.
   "Compute",
-  "Control Plane",
-  "Network",
-  "Tenancy",
   // A resource's own views.
   "Activity",
   /*
    * "Alert Notes", "Episode Notes" and "Timeline" left this list when the
    * alert, alert episode and maintenance event menus took an incident's
-   * sections: their notes are under Notes and their state timeline under
-   * Overview, as an incident's are.
+   * sections: their state timeline is under Overview, as an incident's is,
+   * and their private notes under Investigation (#9216).
    */
   "Infrastructure",
   "Investigation",
   "Members",
   "Members & Access",
-  "Membership",
+  /*
+   * "Membership" and "On-Call" left this list with the one-entry sections
+   * a user's and a team's menus had: a user's Teams and a team's On-Call
+   * Schedules are in Overview now (#9216).
+   */
   "Notes",
   "Observability",
-  "On-Call",
   "Operations",
   "Resolve",
   "Resources",
-  "Session Replay",
   "Storage",
   "Team",
   "Telemetry",
@@ -258,13 +267,11 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
   "Investigate",
   /*
    * Security Events: the case queue's pages (Open Cases, Assigned to Me,
-   * Unassigned...), the events and how they connect, and the playbooks
-   * with the runs held for an approval - whose count must stay in sight.
-   * Its Detections and Connections, set up once, fold.
+   * Unassigned...) and Events stay open (12 items); Detections, Playbooks,
+   * AI, Workspace, Connections and Settings fold until opened or visited.
    */
   "Security Cases",
   "Events",
-  "Playbooks",
   /*
    * Cloud's Spend: what the accounts cost, the ways to spend less and the
    * budgets that alert (Costs, Savings, Budgets). Everyone with a cloud
@@ -273,6 +280,16 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
    * search finds Cloud by its costs' words.
    */
   "Spend",
+  /*
+   * Data Observability's Quality and Usage: the Checks on what tables hold
+   * and the Reconciliations of tables that must agree - what a data engineer
+   * comes back to when a number looks wrong - and the Data Products
+   * promised to consumers, the BI Dashboards built on the data, Warehouse
+   * Spend and the Unused Tables nobody reads. Its Rules, Help and Advanced
+   * fold (DataObservabilityNavigation.ts).
+   */
+  "Quality",
+  "Usage",
 ];
 
 /*
@@ -281,16 +298,11 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
  */
 const KEPT_OPEN_ON_PURPOSE: Readonly<Record<string, Record<string, string>>> = {
   /*
-   * A workflow's run history is how it is checked: the runs moved out of
-   * Advanced into a Logs section of their own precisely so that they are
-   * never folded away (WorkflowRunsLogsMenus.test.tsx).
+   * None today. The workflow menus' runs had an open "Logs" section of
+   * their own so they were never folded away; they now close the open
+   * Workflows and Basic sections instead (#9216), and stay on screen
+   * without an exception here (WorkflowRunsLogsMenus.test.tsx).
    */
-  "Dashboard/src/Pages/Workflow/SideMenu.tsx": {
-    Logs: "workflow runs are how workflows are checked, so they stay on screen",
-  },
-  "Dashboard/src/Pages/Workflow/View/SideMenu.tsx": {
-    Logs: "a workflow's runs are how it is checked, so they stay on screen",
-  },
 };
 
 const FEATURE_SETS_DIR: string = path.join(
@@ -770,7 +782,6 @@ describe("the sweep finds the product's menus", () => {
     "Dashboard/src/Pages/Settings/SideMenu.tsx",
     "Dashboard/src/Pages/StatusPages/View/SideMenu.tsx",
     "Dashboard/src/Pages/UserSettings/SideMenu.tsx",
-    "StatusPage/src/Pages/Subscribe/SideMenu.tsx",
   ];
 
   test("finds every app's menus", () => {

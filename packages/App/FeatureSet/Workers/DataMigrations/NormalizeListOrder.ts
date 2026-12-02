@@ -6,6 +6,7 @@ import AlertMeasurementService from "Common/Server/Services/AlertMeasurementServ
 import AlertReminderRuleService from "Common/Server/Services/AlertReminderRuleService";
 import AlertSeverityService from "Common/Server/Services/AlertSeverityService";
 import AlertStateService from "Common/Server/Services/AlertStateService";
+import CloudCostGroupService from "Common/Server/Services/CloudCostGroupService";
 import DatabaseService from "Common/Server/Services/DatabaseService";
 import HostCollectorConfigService from "Common/Server/Services/HostCollectorConfigService";
 import IncidentCustomFieldService from "Common/Server/Services/IncidentCustomFieldService";
@@ -25,6 +26,8 @@ import MetricPipelineRuleService from "Common/Server/Services/MetricPipelineRule
 import MonitorStatusService from "Common/Server/Services/MonitorStatusService";
 import NetworkDeviceRoleService from "Common/Server/Services/NetworkDeviceRoleService";
 import NetworkSiteAssignmentRuleService from "Common/Server/Services/NetworkSiteAssignmentRuleService";
+import NetworkDeviceNamingRuleService from "Common/Server/Services/NetworkDeviceNamingRuleService";
+import PublicNoteApprovalStepService from "Common/Server/Services/PublicNoteApprovalStepService";
 import ScheduledMaintenanceMeasurementService from "Common/Server/Services/ScheduledMaintenanceMeasurementService";
 import ScheduledMaintenanceReminderRuleService from "Common/Server/Services/ScheduledMaintenanceReminderRuleService";
 import ScheduledMaintenanceStateService from "Common/Server/Services/ScheduledMaintenanceStateService";
@@ -83,6 +86,7 @@ export default class NormalizeListOrder extends DataMigrationBase {
       AlertGroupingRuleService,
       NetworkDeviceRoleService,
       NetworkSiteAssignmentRuleService,
+      NetworkDeviceNamingRuleService,
       LogPipelineService,
       LogPipelineProcessorService,
       LogDropFilterService,
@@ -117,6 +121,10 @@ export default class NormalizeListOrder extends DataMigrationBase {
       // A project's security case statuses and priorities, the same since they began.
       SecurityCaseStatusService,
       SecurityCasePriorityService,
+      // A project's public note approval steps of each kind, the same since they began.
+      PublicNoteApprovalStepService,
+      // A cost view's groups, the first that matches a cost taking it (#11006), the same since they began.
+      CloudCostGroupService,
     ] as Array<DatabaseService<any>>;
   }
 

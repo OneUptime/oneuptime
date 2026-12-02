@@ -31,10 +31,10 @@ A sonda envia apenas:
 
 | Valor | O que é |
 |---|---|
-| **Row Count** | O número de linhas que a consulta retornou (limitado pelo Max Rows). |
+| **Número de linhas** | O número de linhas que a consulta retornou (limitado pelo Max Rows). |
 | **Valor escalar** | A primeira coluna da primeira linha. É o valor natural de uma consulta no estilo `SELECT COUNT(*)`. |
-| **First Row** | A primeira linha como pares de coluna/valor, mostrada no resumo da verificação para dar contexto. |
-| **Execution Time** | Quanto tempo a verificação levou, em milissegundos, incluindo a conexão, não só a consulta. |
+| **Primeira linha** | A primeira linha como pares de coluna/valor, mostrada no resumo da verificação para dar contexto. |
+| **Tempo de execução** | Quanto tempo a verificação levou, em milissegundos, incluindo a conexão, não só a consulta. |
 | **Erro da consulta** | Uma mensagem de erro higienizada, se a consulta falhou. |
 
 O conjunto completo de resultados nunca é enviado ao OneUptime, então os dados dos seus clientes não são replicados no armazenamento do OneUptime.
@@ -108,7 +108,7 @@ Para uma permissão mais restrita, dê ao usuário `SELECT` apenas nas tabelas q
 :::steps
 ### Começar um novo monitor
 
-Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **SQL Query** em **Monitoramento de bancos de dados**, ou digite `query` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
+Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Consulta SQL** em **Monitoramento de bancos de dados**, ou digite `query` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
 
 ### Informar os dados de conexão
 
@@ -116,7 +116,7 @@ Escolha o **Database Type** (a porta muda para o padrão desse mecanismo) e pree
 
 ### Digitar a consulta
 
-Digite uma única instrução somente leitura em **SQL Query** (veja [Escrever a consulta](#escrever-a-consulta)).
+Digite uma única instrução somente leitura em **Consulta SQL** (veja [Escrever a consulta](#escrever-a-consulta)).
 
 ### Testar
 
@@ -142,7 +142,7 @@ Selecione as **Sondas** que alcançam o banco de dados e um **Intervalo de monit
 | **Autenticação** | Somente Microsoft SQL Server: **Usuário e senha**, o padrão, ou **Windows Integrated Authentication**, que entra com a conta que executa a sonda. Veja [Autenticação integrada do Windows](#autenticação-integrada-do-windows). |
 | **Nome de usuário** | Um usuário de banco de dados somente leitura e com privilégio mínimo. |
 | **Senha** | A senha do banco de dados. Recomendamos fortemente fazer referência a um [segredo do monitor](/docs/monitor/monitor-secrets) com `{{monitorSecrets.name}}` em vez de digitar a senha em texto simples (veja [Usar um segredo do monitor para a senha](#usar-um-segredo-do-monitor-para-a-senha)). |
-| **SQL Query** | A consulta somente leitura a executar (veja [Escrever a consulta](#escrever-a-consulta)). |
+| **Consulta SQL** | A consulta somente leitura a executar (veja [Escrever a consulta](#escrever-a-consulta)). |
 | **Use SSL/TLS** | Ative para se conectar via TLS. Quando ativado, você pode desligar **Verify server certificate** se o banco de dados usar um certificado autoassinado. |
 
 ### Mais campos
@@ -151,7 +151,7 @@ Selecione as **Sondas** que alcançam o banco de dados e um **Intervalo de monit
 |---|---|---|---|
 | **Connection Timeout (ms)** | `10000` | `30000` | Quanto tempo esperar para estabelecer uma conexão. |
 | **Statement Timeout (ms)** | `15000` | `60000` | O limite rígido de duração da consulta. |
-| **Max Rows** | `100` | `1000` | O teto de linhas lidas de volta do banco de dados. |
+| **Máx. de linhas** | `100` | `1000` | O teto de linhas lidas de volta do banco de dados. |
 
 Um valor acima do máximo é reduzido ao máximo.
 
@@ -204,19 +204,19 @@ WHERE status = 'CANCELLED'
 :::
 
 > [!TIP]
-> Em uma consulta no estilo `COUNT(*)`, a contagem está disponível tanto como **Row Count** (que é `1`, já que uma linha é retornada) quanto como **Valor escalar** (a própria contagem, da primeira coluna). Para alertar sobre "quantos", compare com o **Valor escalar**.
+> Em uma consulta no estilo `COUNT(*)`, a contagem está disponível tanto como **Número de linhas** (que é `1`, já que uma linha é retornada) quanto como **Valor escalar** (a própria contagem, da primeira coluna). Para alertar sobre "quantos", compare com o **Valor escalar**.
 
 ## Usar um segredo do monitor para a senha
 
 Para que a senha do banco de dados nunca seja armazenada em texto simples no monitor, crie um [segredo do monitor](/docs/monitor/monitor-secrets) e faça referência a ele no campo Senha:
 
 :::steps
-1. Vá para **Monitores → Configurações → Segredos** e crie um segredo do monitor.
+1. Vá para **Monitores → Configurações → Segredos de monitor de saída** e crie um segredo do monitor.
 2. Dê um nome a ele (por exemplo, `dbPassword`) e dê acesso a este monitor.
 3. No campo **Senha** do monitor, digite `{{monitorSecrets.dbPassword}}`.
 :::
 
-O OneUptime resolve o segredo no servidor antes de entregar a configuração à sonda. O OneUptime nunca cria esses segredos por você: fazer referência a um é escolha sua. Os campos **Nome de usuário**, **Host**, **Nome do Banco de Dados** e **SQL Query** também aceitam referências a segredos; **Porta** não.
+O OneUptime resolve o segredo no servidor antes de entregar a configuração à sonda. O OneUptime nunca cria esses segredos por você: fazer referência a um é escolha sua. Os campos **Nome de usuário**, **Host**, **Nome do Banco de Dados** e **Consulta SQL** também aceitam referências a segredos; **Porta** não.
 
 ## Configurar os critérios
 
@@ -224,16 +224,16 @@ Adicione critérios para decidir quando o monitor é considerado online, degrada
 
 | Tipo de filtro | O que verifica |
 |---|---|
-| **SQL Is Online** | Se o banco de dados estava acessível e a consulta teve sucesso. |
-| **SQL Query Row Count** | O número de linhas retornadas. Compare com operadores como maior que, menor que ou igual a. |
-| **SQL Query Scalar Value** | A primeira coluna da primeira linha. Comparada como número quando o valor informado é um número; caso contrário, como string. É a verificação a usar em consultas no estilo `COUNT(*)`. |
-| **SQL Query Execution Time (in ms)** | Quanto tempo a consulta levou. Útil para perceber um banco de dados lento. |
-| **SQL Query Error** | A mensagem de erro da consulta. Alerte quando ela estiver (ou não) vazia, ou corresponder a uma string específica. |
-| **JavaScript Expression** | Avaliar uma expressão JavaScript personalizada sobre `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` e `isOnline`. Veja [Expressões JavaScript](/docs/monitor/javascript-expression#monitores-de-consultas-sql). |
+| **SQL online** | Se o banco de dados estava acessível e a consulta teve sucesso. |
+| **Quantidade de linhas da consulta SQL** | O número de linhas retornadas. Compare com operadores como maior que, menor que ou igual a. |
+| **Valor escalar da consulta SQL** | A primeira coluna da primeira linha. Comparada como número quando o valor informado é um número; caso contrário, como string. É a verificação a usar em consultas no estilo `COUNT(*)`. |
+| **Tempo de execução da consulta SQL (em ms)** | Quanto tempo a consulta levou. Útil para perceber um banco de dados lento. |
+| **Erro da consulta SQL** | A mensagem de erro da consulta. Alerte quando ela estiver (ou não) vazia, ou corresponder a uma string específica. |
+| **Expressão JavaScript** | Avaliar uma expressão JavaScript personalizada sobre `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` e `isOnline`. Veja [Expressões JavaScript](/docs/monitor/javascript-expression#monitores-de-consultas-sql). |
 
-Os limites numéricos são números inteiros: escreva `10`, não `10.5`. Os filtros de SQL Query não podem ser avaliados ao longo de um período; cada verificação é independente.
+Os limites numéricos são números inteiros: escreva `10`, não `10.5`. Os filtros de Consulta SQL não podem ser avaliados ao longo de um período; cada verificação é independente.
 
-Um novo monitor de consultas SQL começa com dois critérios: **SQL Is Online** é falso (o monitor fica offline e declara um incidente que se resolve sozinho) e **SQL Is Online** é verdadeiro, o que o marca como online. **Adicionar critérios** adiciona um no final; arraste-o para cima do critério online, porque os critérios são verificados de cima para baixo e o primeiro que corresponde decide.
+Um novo monitor de consultas SQL começa com dois critérios: **SQL online** é falso (o monitor fica offline e declara um incidente que se resolve sozinho) e **SQL online** é verdadeiro, o que o marca como online. **Adicionar critérios** adiciona um no final; arraste-o para cima do critério online, porque os critérios são verificados de cima para baixo e o primeiro que corresponde decide.
 
 ### Exemplo: alertar quando os cancelamentos disparam
 
@@ -250,7 +250,7 @@ Associe uma política de plantão ao critério para que as pessoas certas sejam 
 
 - A consulta roda a cada verificação, então mantenha-a barata. Use índices e janelas de tempo estreitas, e conte com o Statement Timeout como proteção.
 - Só o número de linhas, a primeira célula (escalar) e a primeira linha são enviados: monte sua consulta de forma que o valor sobre o qual quer alertar esteja na primeira coluna.
-- Se o resultado for truncado por ter passado do Max Rows, o resumo da verificação mostra **Rows Truncated**: "Yes (result capped)". Aumente o Max Rows só se precisar; conjuntos de resultados maiores custam mais memória na sonda.
+- Se o resultado for truncado por ter passado do Max Rows, o resumo da verificação mostra **Linhas truncadas**: "Sim (resultado limitado)". Aumente o Max Rows só se precisar; conjuntos de resultados maiores custam mais memória na sonda.
 - Escritas e DDL são sempre rejeitadas. Se você precisa testar um caminho de escrita, este monitor não serve para isso.
 - Prefira um segredo do monitor a uma senha em texto simples, para que a credencial fique criptografada em repouso.
 - Uma verificação cuja consulta falha é tentada de novo um segundo depois, até mais três vezes, antes de informar o erro, para que uma queda breve de conexão não deixe o monitor offline. Em uma sonda auto-hospedada, `PROBE_MONITOR_RETRY_LIMIT` define quantas vezes.

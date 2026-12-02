@@ -58,6 +58,7 @@ flowchart TB
 | PostgreSQL | `postgres` | `postgresql`、または `postgresOperator.cnpg` | プロジェクト、モニター、インシデント、ユーザー、その他すべての設定と状態。 |
 | ClickHouse | `clickhouse` | `clickhouse`、または `clickhouseOperator.altinity` | ログ、メトリクス、トレース、例外、プロファイル、モニターのログ。 |
 | Valkey | `valkey` | `valkey` | キャッシュ、ジョブのキュー、保留中のプッシュの受領確認のような短期間の状態。 |
+| ClamAV | `clamav` | `clamav` (既定ではオフ) | 送信されたファイルを保存する前にマルウェアがないかスキャンします。有効にしたときだけ動きます。Docker Compose では `COMPOSE_PROFILES=clamav`、Helm では `clamav.enabled` です。 |
 
 アプリの役割はすべて同じイメージです。Docker Compose はそれらを 1 つの `app` コンテナで実行し、Helm チャートでは worker と telemetry writer をそれぞれ独立したデプロイメントとして実行できます。各層のサイズの決め方は [サイジングとキャパシティプランニング](/docs/installation/sizing) を参照してください。
 
@@ -80,10 +81,12 @@ flowchart TB
 | Slack と Microsoft Teams | ワークスペースへの通知と操作 | [Slack 連携](/docs/self-hosted/slack-integration) |
 | OpenAI、Anthropic、Microsoft Foundry、自分で動かすモデルなどの LLM プロバイダー | OneUptime AI | [LLM プロバイダー](/docs/ai/llm-provider) |
 | `oneuptime.com` | Enterprise ライセンスのオンラインでの有効化 | [エンタープライズ版](/docs/self-hosted/enterprise) |
+| Let's Encrypt | OneUptime が自ら発行を依頼する証明書: `PROVISION_SSL=true` (Helm チャートでは `ssl.provision`) のときのインストールのアドレス用と、ステータスページ独自のドメイン用 | [ステータスページの証明書](/docs/status-pages/branding-and-domains#ssl-証明書) |
+| ClamAV のシグネチャ更新 (`database.clamav.net` から) | 送られてくるファイルのマルウェアスキャン。OneUptime に同梱の ClamAV を有効にしたとき | [マルウェアスキャン](/docs/forms/sharing-and-security#マルウェアスキャン) |
 
 逆向きの接続、つまり SendGrid による受信メールの配信や、Slack と Microsoft Teams からのコールバックには、ingress にインターネットから到達できる必要があります。アプリとプローブがどのプライベートアドレスに到達してよいかは、あなたが決めます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
 
-OneUptime のロゴは OneUptime が送るすべてのメールの中に含まれているため、インターネットに接続できないネットワークでも表示され、メールを開いても他のホストに何かを要求することはありません。独自のロゴやステータスページのロゴなど、自分でアップロードしたロゴも、512 KB 以下の PNG、JPEG、GIF であればメールの中に含まれます。それ以外にアップロードした画像は OneUptime の URL から表示されるため、それらのメールを読む人がその URL に到達できる必要があります。
+OneUptime のロゴは OneUptime が送るすべてのメールの中に含まれているため、インターネットに接続できないネットワークでも表示され、メールを開いても他のホストに何かを要求することはありません。自分でアップロードしたロゴもメールの中に含まれます。独自のロゴは PNG、JPEG、GIF の場合に含まれ、ステータスページのロゴは PNG、JPEG、GIF、WebP、SVG の場合に、OneUptime がメールのヘッダーに合ったサイズの画像にして含めます。それ以外にアップロードした画像は OneUptime の URL から表示されるため、それらのメールを読む人がその URL に到達できる必要があります。文字を図形ではなくテキストとして含むステータスページの SVG ロゴも同様です。
 
 ## 次のステップ
 

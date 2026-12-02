@@ -53,6 +53,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
+import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
 
 /*
  * ---------------------------------------------------------------------------
@@ -451,6 +452,8 @@ function suggestionRow(
     projectId: PROJECT_ID,
     incidentId: INCIDENT_ID,
     status: AutoRemediationSuggestionStatus.Suggested,
+    // The row's version, which every write moves on.
+    version: 1,
     suggestionType: AutoRemediationSuggestionType.CommandPlan,
     commandPlan: { commands: [bashCommandJson()] } as JSONObject,
     verificationWindowMinutes: 15,
@@ -458,6 +461,15 @@ function suggestionRow(
     ...overrides,
   };
 }
+
+/*
+ * The fixes here are for incidents and alerts that are not private, or that
+ * the person reaches: what a fix's buttons ask of a private record's owning
+ * teams (#8913) is RemediationPrivateRecord's own suite.
+ */
+beforeEach(() => {
+  jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(true);
+});
 
 describe("POST /auto-remediation/approve — Enable AI is the one project gate", () => {
   let getPropsSpy: jest.SpyInstance;
@@ -655,7 +667,7 @@ describe("POST /auto-remediation/approve — Enable AI is the one project gate",
   });
 
   describe("the project read", () => {
-    test("is one read, as root, of the suggestion's project, for exactly { _id, enableAi }", async () => {
+    test("is one read, as root, of the suggestion's project, for exactly { _id, enableAi, requireTwoApprovalsForRiskierFixes }", async () => {
       expectApproved(await callRoute(APPROVE_ROUTE));
 
       expect(projectFindSpy).toHaveBeenCalledTimes(1);
@@ -669,7 +681,12 @@ describe("POST /auto-remediation/approve — Enable AI is the one project gate",
         props: { isRoot?: boolean };
       };
       expect(args.id.toString()).toBe(PROJECT_ID.toString());
-      expect(args.select).toEqual({ _id: true, enableAi: true });
+      // Enable AI, and whether two people approve a riskier fix.
+      expect(args.select).toEqual({
+        _id: true,
+        enableAi: true,
+        requireTwoApprovalsForRiskierFixes: true,
+      });
       expect(args.props.isRoot).toBe(true);
     });
 

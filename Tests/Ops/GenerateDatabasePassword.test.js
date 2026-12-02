@@ -224,10 +224,8 @@ describe("replacing a shipped DATABASE_PASSWORD in config.env", () => {
         after: `DATABASE_PASSWORD=${NEW_PASSWORD}`,
       }),
     ]);
-    // The backup settings that point at it are left for the operator.
-    expect(result.contents).toContain(
-      "DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}",
-    );
+    // The backup password stays empty so backups fall back to DATABASE_PASSWORD.
+    expect(result.contents).toContain("DATABASE_BACKUP_PASSWORD=\n");
     // Every other secret keeps its placeholder: this step owns one setting.
     expect(result.contents).toContain(`ENCRYPTION_SECRET=${PLACEHOLDER}`);
     expect(result.contents).toContain(`CLICKHOUSE_PASSWORD=${PLACEHOLDER}`);
@@ -252,6 +250,21 @@ describe("replacing a shipped DATABASE_PASSWORD in config.env", () => {
       "DATABASE_PASSWORD=",
       "",
     ]);
+  });
+
+  // Compose gets `export DATABASE_PASSWORD=...` as DATABASE_PASSWORD (WithConfig.sh).
+  test("an export before the name is read as that setting, and kept", () => {
+    const before = `export DATABASE_PASSWORD=${PLACEHOLDER}\nexport\tHOST=localhost\n`;
+    const result = replaceDatabasePassword(before, NEW_PASSWORD);
+
+    expect(result).toEqual({
+      contents: `export DATABASE_PASSWORD=${NEW_PASSWORD}\nexport\tHOST=localhost\n`,
+      replaced: true,
+    });
+    expect(readSettings(result.contents).get("DATABASE_PASSWORD")).toBe(
+      NEW_PASSWORD,
+    );
+    expect(readSettings(before).get("HOST")).toBe("localhost");
   });
 
   test("leaves a password the operator chose, and a second run changes nothing", () => {

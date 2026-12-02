@@ -38,6 +38,7 @@ import {
 import AIRunEventType from "../../../../Types/AI/AIRunEventType";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
+import Timezone from "../../../../Types/Timezone";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
@@ -209,6 +210,8 @@ describe("InvestigationThreadService.sendMessage", () => {
     expect(runTurn).toHaveBeenCalledTimes(1);
     const turn: ChatTurnRequest = runTurn.mock.calls[0]![0] as ChatTurnRequest;
     expect(turn.isSharedThread).toBe(true);
+    // The project's external MCP servers, for whoever asked (#10879).
+    expect(turn.offersExternalMcpServers).toBe(true);
     expect(turn.feature).toBe(INVESTIGATION_THREAD_FEATURE);
     expect(turn.additionalSystemInstructions).toBe("# This conversation");
     expect(turn.pageContext?.entityId).toBe(INCIDENT_ID.toString());
@@ -236,6 +239,50 @@ describe("InvestigationThreadService.sendMessage", () => {
       aiRunId: RUN_ID,
       props: ASKER_PROPS,
     });
+  });
+
+  /*
+   * A monitor the thread sets up names its criteria in the language the
+   * asker reads the Dashboard in (#7247): the turn carries it, and with
+   * none, the asker's saved language decides further down.
+   */
+  test("hands the turn the asker's Dashboard language", async () => {
+    await send({ language: "de" });
+    await flush();
+
+    expect((runTurn.mock.calls[0]![0] as ChatTurnRequest).language).toBe("de");
+  });
+
+  test("with no language, the turn carries none", async () => {
+    await send();
+    await flush();
+
+    expect(
+      (runTurn.mock.calls[0]![0] as ChatTurnRequest).language,
+    ).toBeUndefined();
+  });
+
+  /*
+   * A chart the thread draws over more than a week cuts its days at the
+   * asker's midnight (#7922): the turn carries their zone, and with none
+   * its days are UTC's.
+   */
+  test("hands the turn the asker's time zone", async () => {
+    await send({ timezone: Timezone.AmericaNew_York });
+    await flush();
+
+    expect((runTurn.mock.calls[0]![0] as ChatTurnRequest).timezone).toBe(
+      Timezone.AmericaNew_York,
+    );
+  });
+
+  test("with no time zone, the turn carries none", async () => {
+    await send();
+    await flush();
+
+    expect(
+      (runTurn.mock.calls[0]![0] as ChatTurnRequest).timezone,
+    ).toBeUndefined();
   });
 
   test("acts on clear requests by default (auto-run)", async () => {
@@ -278,6 +325,8 @@ describe("InvestigationThreadService.sendMessage", () => {
     expect(turn.isSharedThread).toBe(true);
     expect(turn.additionalSystemInstructions).toBeUndefined();
     expect(turn.extraTools).toBeUndefined();
+    // The servers need none of the context: they are offered all the same.
+    expect(turn.offersExternalMcpServers).toBe(true);
   });
 
   test.each([[""], ["   "]])(
@@ -502,6 +551,53 @@ describe("InvestigationThreadService.respondToApproval", () => {
     expect(turn.isSharedThread).toBe(true);
     expect(turn.permissionMode).toBe(AIChatPermissionMode.AskForApproval);
     expect(decisions).toEqual([{ toolCallId: "call-1", approved: true }]);
+  });
+
+  test("the resumed turn - the one that makes an approved setup - carries the decider's Dashboard language (#7247)", async () => {
+    await InvestigationThreadService.respondToApproval({
+      projectId: PROJECT_ID,
+      subject: SUBJECT,
+      userId: VIEWER_ID,
+      props: deciderProps,
+      assistantMessageId: ASSISTANT_MESSAGE_ID,
+      approved: true,
+      language: "ar",
+    });
+    await flush();
+
+    const [turn] = resumeTurn.mock.calls[0]! as [ChatTurnRequest];
+    expect(turn.language).toBe("ar");
+  });
+
+  test("the resumed turn carries the decider's time zone, for the charts it goes on to draw (#7922)", async () => {
+    await InvestigationThreadService.respondToApproval({
+      projectId: PROJECT_ID,
+      subject: SUBJECT,
+      userId: VIEWER_ID,
+      props: deciderProps,
+      assistantMessageId: ASSISTANT_MESSAGE_ID,
+      approved: true,
+      timezone: Timezone.AsiaKathmandu,
+    });
+    await flush();
+
+    const [turn] = resumeTurn.mock.calls[0]! as [ChatTurnRequest];
+    expect(turn.timezone).toBe(Timezone.AsiaKathmandu);
+  });
+
+  test("a resumed turn with no language carries none", async () => {
+    await InvestigationThreadService.respondToApproval({
+      projectId: PROJECT_ID,
+      subject: SUBJECT,
+      userId: VIEWER_ID,
+      props: deciderProps,
+      assistantMessageId: ASSISTANT_MESSAGE_ID,
+      approved: true,
+    });
+    await flush();
+
+    const [turn] = resumeTurn.mock.calls[0]! as [ChatTurnRequest];
+    expect(turn.language).toBeUndefined();
   });
 
   test("a resumed turn's commands are the decider's: its context is built with their props", async () => {

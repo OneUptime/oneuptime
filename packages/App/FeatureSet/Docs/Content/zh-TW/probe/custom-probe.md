@@ -1,6 +1,6 @@
-# 自訂探針
+# 自訂探測器
 
-自訂探測器是在你自己的網路中執行的小型代理程式。它會檢查你加入它的監測器（例如內部網站、API 和防火牆後的伺服器），並把結果傳送到 OneUptime。它只透過 HTTPS 建立對外連線，因此你的網路中不需要有任何東西接受來自網際網路的連線。
+自訂探測器是在你自己的網路中執行的小型代理程式。它會檢查你加入它的監測器（例如內部網站、API 和防火牆後的伺服器），並把結果傳送到 OneUptime。它只透過 HTTPS 建立對外連線，因此你的網路中不需要有任何東西接受來自網際網路的連線。如需在探測器、代理程式、收集器和 Runner 之間做選擇，請參閱 [該用哪一個？](/docs/introduction/which-one#探測器代理程式收集器還是-runner)。
 
 :::cards
 - [運作方式](#運作方式): 探測器做什麼，以及 OneUptime 如何知道它正在執行。
@@ -25,12 +25,12 @@ sequenceDiagram
 
 - **探測器向外連線。** 每個請求都從探測器透過 HTTPS 送往 `ONEUPTIME_URL`。網路外部不需要連到探測器。
 - **它只檢查自己的監測器。** 探測器向 OneUptime 詢問加入了它的監測器，在每個監測器到期時進行檢查，並把結果傳回。監測器的狀態是否改變，由 OneUptime 根據結果決定。
-- **OneUptime 會留意它是否在執行。** 探測器的每個請求都算作存活訊號，探測器至少每分鐘傳送一次。大約三分鐘內沒有任何請求時，探測器會顯示 **已中斷** ，並通知它的擁有者。沒有擁有者的探測器會通知專案的擁有者。如需像對待任何故障一樣收到通知，並在恢復前只保留一個事件，請新增 [探針狀態監控](/docs/monitor/probe-status-monitor)：在探測器頁面上點選 **監測此探針** 即可建立。
+- **OneUptime 會留意它是否在執行。** 探測器的每個請求都算作存活訊號，探測器至少每分鐘傳送一次。大約三分鐘內沒有任何請求時，探測器會顯示 **已中斷** ，並通知它的擁有者。沒有擁有者的探測器會通知專案擁有者。如需像對待任何故障一樣收到通知，並在恢復前只保留一個事件，請新增 [探測器狀態監控](/docs/monitor/probe-status-monitor)：在探測器頁面上點選 **監測此探測器** 即可建立。
 
 ## 開始之前
 
 - **在 OneUptime Cloud 上需要 Growth 方案。** 建立探測器需要它。自行託管的安裝沒有方案限制。
-- **建立探測器的權限。** 專案擁有者、管理員和成員擁有此權限，角色允許建立探測器的任何人也有。
+- **建立探測器的權限。** 專案擁有者、專案管理員和專案成員擁有此權限，角色允許建立探測器的任何人也有。
 - **要監控的網路中的一台機器。** 它需要 Docker、Docker Compose 或 Kubernetes，一條通往探測器要檢查之服務的路由，以及到 `ONEUPTIME_URL` 的對外 HTTPS。
 
 ## 安裝探測器
@@ -38,17 +38,19 @@ sequenceDiagram
 :::steps
 ### 建立探測器
 
-開啟 **監測 → 設定 → 探測器** ，按一下 **建立探測器** 。填寫 **名稱** 和 **描述** ：兩者都是必填。 **更多欄位** 中有 **探測器標誌** 、 **加入新監測器** （讓每個新監測器一開始就選取此探測器）以及 **標籤** 。
+開啟 **監測器 → 設定 → 探測器** ，按一下 **建立探測器** 。填寫 **名稱** 和 **描述** ：兩者都是必填。 **更多欄位** 中有 **探測器標誌** 、 **加入新監測器** （讓每個新監測器一開始就選取此探測器）以及 **標籤** 。
 
 ### 複製它的 ID 和金鑰
 
-探測器需要 ID 和金鑰才能連線。若要複製，請在 **自訂探針** 表格中開啟探測器的選單，選擇 **顯示 ID 和金鑰** 。能看到該表格的人都能複製探測器的 ID；只有專案擁有者和管理員能看到金鑰，他們看到的是 **顯示 ID 和金鑰** ，其他人看到的是 **顯示 ID** 。
+探測器需要 ID 和金鑰才能連線。若要複製，請在 **自訂探測器** 表格中開啟探測器的選單，選擇 **顯示 ID 和金鑰** 。能看到該表格的人都能複製探測器的 ID；只有專案擁有者和專案管理員能看到金鑰，他們看到的是 **顯示 ID 和金鑰** ，其他人看到的是 **顯示 ID** 。
 
-專案擁有者和管理員也可以按一下探測器：其頁面上的 **Set up your Custom Probe** 卡片會顯示已填好 ID 和金鑰的 Docker 指令。
+專案擁有者和專案管理員也可以按一下探測器：其頁面上的 **Set up your Custom Probe** 卡片會顯示已填好 ID 和金鑰的 Docker 指令。
 
 ### 執行探測器
 
 在選好的機器上，用探測器的 ID 和金鑰執行它。如果你自行託管 OneUptime，請把 `ONEUPTIME_URL` 設為你的安裝網址，而不是 `https://oneuptime.com`。
+
+每個 OneUptime 都提供其自身發行版本的安裝指令碼：下面的命令從 `https://oneuptime.com` 下載它，因此在自行架設的 OneUptime 上請把這個位址換成你的 URL。安裝指令碼會先儲存為 `install.sh`，讓你可以在執行前先閱讀它。
 
 :::tabs
 @tab Docker
@@ -99,16 +101,30 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 接著用 `kubectl apply -f oneuptime-probe.yaml` 套用它。
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 主機網路（`--network host`、`network_mode: host`）讓探測器使用主機本身的網路，包括 IPv6。在不使用主機網路執行之前，請先閱讀 [監控 IPv6 目標](#監控-ipv6-目標)。
 
+不使用主機網路時，例如上方的 Kubernetes Deployment，或 Docker 的橋接網路，探測器的檢查會從主機自身的位址離開機器，而探測器在容器內看不到這個位址。`PROBE_HOST_IP_ADDRESSES` 把這個位址告訴它，讓 [安全事件](/docs/telemetry/security-events) 能將探測器的輪詢、探索與監控檢查認作它自己的工作。Kubernetes Deployment 從 `status.hostIPs` 設定它，其中包含雙堆疊節點的兩個位址；在早於 1.29 的 Kubernetes 上，請使用 `status.hostIP`。在 Docker 橋接網路上，請自行提供主機的位址，例如 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`。
+
 ### 確認它已連線
 
-一兩分鐘內， **自訂探針** 表格中探測器的 **狀態** 會變成 **已連線** 。如果仍是 **已中斷** ，原因寫在探測器的記錄中：請參閱 [診斷已中斷的探測器](#診斷已中斷的探測器)。
+一兩分鐘內， **自訂探測器** 表格中探測器的 **狀態** 會變成 **已連線** 。如果仍是 **已中斷** ，原因寫在探測器的記錄中：請參閱 [診斷已中斷的探測器](#診斷已中斷的探測器)。
 
 ### 讓探測器檢查監測器
 
@@ -122,7 +138,50 @@ spec:
 :::
 
 > [!TIP]
-> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
+> 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 如果不需要在主機連接埠被動接收 Syslog 或流量資料，請設定 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 與 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用伺服器提供的 `/install/probe` 指令碼，它預設會關閉這兩個監聽器）。
+
+## 更新探測器
+
+探測器執行的是啟動它的映像檔的版本，因此要更新它，請使用同一個探測器 ID 和金鑰，從較新的映像檔重新啟動它。`oneuptime/probe:release` 映像檔永遠是最新版本。
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+然後再次執行[執行探測器](#執行探測器)中的指令。
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+將 `<version>` 替換為要執行的版本，例如 `17.1.0`，並在 `oneuptime-probe.yaml` 中寫入同一個映像檔，這樣再次套用該檔案時它會保留。
+:::
+
+探測器的頁面在 **探測器狀態** 下顯示它執行的版本。早於 17.1.0 的探測器無法產生[一次性驗證碼密鑰](/docs/monitor/monitor-secrets#使用一次性驗證碼登入)的驗證碼：它的頁面會說明這一點，它檢查的監測器的表單也會。過舊而無法傳送 JSON 陣列、單一值或文字形式的 API 監測器請求本文的探測器也是如此。
+
+當探測器落後 OneUptime 一個或更多主要版本時，它的擁有者會收到一次通知，說明它缺少什麼，並附上本節的連結；沒有擁有者的探測器會通知專案擁有者。只有當它落後於更新的主要版本，或在更新後再次落後時，才會再次通知他們。每個人在 **使用者設定 → 通知設定** 下的 **探測器落後一個主要版本** 中選擇接收方式：預設透過電子郵件。只落後幾個次要版本的探測器會在其頁面上顯示，不會通知任何人。
+
+## 探測器回報時傳送的內容
+
+探測器的每個請求都帶有它的 ID 與金鑰、它執行的版本以及它能做什麼，並且每分鐘回報一次它用來識別自己的位址。除了檢查結果，不會傳送關於您網路的任何其他內容。
+
+| 欄位 | 傳送時機 | OneUptime 如何使用 |
+| --- | --- | --- |
+| `probeVersion` | 每個請求 | 保存探測器執行的版本。它的頁面與 **自訂探測器** 會在它比 OneUptime 舊時顯示出來，並在它落後一個主要版本時通知其擁有者一次。 |
+| `probeCapabilities` | 每個請求 | 只把探測器能做的工作交給它。需要較新探測器才能執行的檢查會失敗，並附一句提示更新探測器。 |
+| `probeInterfaceAddresses` | 每分鐘一次 | 保存探測器網路介面上的位址，以及 `PROBE_HOST_IP_ADDRESSES` 提供給它的位址。[安全事件](/docs/telemetry/security-events) 據此在您的網路流量中辨識探測器自身的輪詢、探索與監控檢查，封鎖清單也從不封鎖這些位址。迴路、連結本機與多點傳送位址不會保留。 |
+
+OneUptime 也會保存探測器回報時所用的位址，即 OneUptime 看到的位址：如果您的網路有 NAT，就是 NAT 的位址。探測器的頁面會在 **探測器狀態** 下，以 **回報位址** 與 **介面位址** 向能讀取該探測器的人顯示這兩項，尚未回報過的探測器則兩項都不顯示。
+
+探測器對自身位址的說法只是它的片面之詞，任何持有其金鑰的人都能宣稱任何位址。因此安全事件從不僅憑位址就把流量擱置：它到達的每個主機與連接埠也必須是探測器被設定要到達的，超出的部分都會被回報，並註明該探測器。
 
 ## 透過 Proxy 連線
 
@@ -195,13 +254,17 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
 會經過 Proxy 的內容：
 
 - **探測器本身送往 OneUptime 的請求。**
-- **監測器的 HTTP 檢查** ：Website、API、External Status Page、Custom Code、SSL 憑證、合成和網域監測器。SSL 憑證和合成監測器使用 `HTTPS_PROXY_URL`，只設定了 `HTTP_PROXY_URL` 時則使用它。
+- **監測器的 HTTP 檢查** ：Website、API、外部狀態頁面、Custom Code、SSL 憑證、合成和網域監測器。SSL 憑證和合成監測器使用 `HTTPS_PROXY_URL`，只設定了 `HTTP_PROXY_URL` 時則使用它。
 - **不包括其他檢查。** Ping、Port、DNS、SNMP 等非 HTTP 的檢查會直接連線。
 
 `NO_PROXY` 的項目可以是主機名稱（`api.internal`）、以點或 `*.` 開頭表示其下所有名稱的網域（`.internal.example.com`）、它們加上 `:port` 的形式，或表示全部的 `*`。不會讀取 IP 範圍：請逐一列出位址。小寫的 `http_proxy`、`https_proxy` 和 `no_proxy`，以及 `HTTP_PROXY` 和 `HTTPS_PROXY`，同樣有效。
@@ -280,14 +343,15 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 
 | 變數 | 預設值 | 作用 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 探測器同時檢查的監測器批次數。 |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 一個批次中的監測器數量。 |
+| `PROBE_MONITORING_WORKERS` | `10` | 探測器同時檢查的監測器批次數。 |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 一個批次中的監測器數量。 |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 監測器檢查首次失敗後的重試次數，在步驟沒有設定自己的重試次數時使用，因此最多嘗試 4 次。`0` 會關閉重試。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 檢查一個監測器的期限，超過後放棄本次檢查並在下一個週期重試。提高合成指令碼逾時時，預設值也會隨之增加，因此指令碼永遠不會被中途截斷。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成監測器指令碼的逾時時間，單位為毫秒。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | 設為 `true` 後，合成監測器中的 Chromium 會在它自己的沙箱中執行。只有在探測器的容器使用允許沙箱的 seccomp 設定檔（例如 Playwright 的設定檔）執行時才開啟它：沒有這樣的設定檔，Chromium 無法啟動。關閉時，探測器會在啟動時記錄一則警告。 |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 監測器指令碼的逾時時間，單位為毫秒。 |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | 設為 `true` 後，此探測器上的 Website、API、External Status Page 和 Custom Code 監測器可以連到私有位址。請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | 設為 `true` 後，此探測器上的 Website、API、外部狀態頁面 和 Custom Code 監測器可以連到私有位址。請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | 此探測器上的 SSL 憑證、Website 和 API 監測器會像瀏覽器一樣，詢問憑證的簽發者是否已撤銷該憑證。設為 `false` 可停止詢問，例如在無法存取網際網路的探測器上。探測器無法連到的簽發者永遠不會被當作撤銷：對於每個無法連到的回應程式，探測器大約每 5 分鐘會等待幾秒。請參閱 [SSL 憑證監控](/docs/monitor/ssl-certificate-monitor)。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探測器同時輪詢的網路裝置數量。輪詢裝置很多的探測器可以調高它。 |
 
 合成監測器執行時的限制（同時執行的數量、記憶體和磁碟）請見 [合成監控](/docs/monitor/synthetic-monitor) 頁面。
@@ -299,6 +363,13 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `HTTP_PROXY_URL`、`HTTPS_PROXY_URL`、`NO_PROXY` | 無 | Proxy 設定：請參閱 [透過 Proxy 連線](#透過-proxy-連線)。 |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 探測器送往 OneUptime 的每個請求的期限。 |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | 送往 OneUptime 的請求慢於此值時記錄警告。 |
+| `PROBE_HOST_IP_ADDRESSES` | 無 | 不使用主機網路的探測器的主機 IP 位址，以逗號分隔：每次回報時與探測器自身的位址一起列出。請參閱 [執行探測器](#執行探測器)。 |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 探測器在單次批次請求中傳送給 OneUptime 的最大檢查結果數，範圍 1 到 200。 |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探測器傳送未滿批次檢查結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。 |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探測器在單次批次請求中傳送給 OneUptime 的最大網路裝置輪詢結果數，範圍 1 到 100。 |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探測器傳送未滿批次網路裝置輪詢結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。 |
 
 ### 網路探索
 
@@ -383,10 +454,28 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 在 OneUptime 伺服器端，回應緩慢的探測器請求，或在傳送回應前探測器已放棄的請求，也會連同探測器的 id 一起被記錄。把這兩份記錄放在一起，就能看出問題出在連線的哪一端。
 
+### 探測器落後
+
+當探測器的監測器在檢查時間過後等待超過 1 分鐘、因而檢查頻率低於設定時，探測器為 **落後**。此時 **自訂探測器** 表格中探測器的 **狀態** 會顯示落後多久，例如 15 分鐘：即等待最久的監測器在檢查時間過後已等待的時長。探測器頁面的 **監測器檢查** 也會顯示這一點，以及從何時開始。對於自行託管的 OneUptime 自己執行的探測器，管理員儀表板中的 OneUptime 健康狀態也會提示這一點，以及落後多久、從何時開始。 它輪詢的網路裝置也是如此：當裝置在輪詢時間過後等待超過 1 分鐘時，探測器的 **狀態** 也會顯示 **落後**，探測器頁面會顯示 **網路裝置輪詢**，以及落後多久、從何時開始。全域探測器落後時會通知主要管理員，[探測器狀態監控](/docs/monitor/probe-status-monitor) 可以在你自己的探測器落後時發出警示。
+
+探測器也可能因為 OneUptime 沒有把工作分派給它而落後：OneUptime 的 App 副本對大多數探測器的工作請求都回覆忙碌，所有探測器會同時落後。此時探測器頁面會說明這一點以及從何時開始，而不是告訴你要在探測器上變更什麼。探測器上無需做任何變更，一旦 OneUptime 重新分派工作，它就會趕上進度。在自行託管的 OneUptime 上，管理員儀表板中的 OneUptime 健康狀態會列出這些 App 副本的名稱，並說明該怎麼做，首先是重新啟動它們。主要管理員會透過 [故障通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知) 收到通知，這些副本也會各自在日誌中寫入一行 `Probe alarm:`。
+
+探測器一次最多檢查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 個監測器（預設 10 個），一有空位就會請求更多。它在每分鐘的同一時刻請求監測器；當處理到期的監測器拖到下一分鐘時，它此後會在每分鐘中更早的時刻請求，因此它的監測器仍會每分鐘檢查一次。當到期的監測器多於它能檢查的數量時，例如很多檢查一直執行到逾時，它就會落後。要讓它趕上來：
+
+- 更新探測器。較舊的探測器每分鐘只請求一次監測器，因此每分鐘最多檢查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 個監測器。
+- 讓它一次檢查更多監測器：調高 `PROBE_MONITORING_WORKERS`，然後重新啟動探測器。對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中是 `config.env` 裡的 `GLOBAL_PROBE_1_MONITORING_WORKERS`，在 Helm chart 中是值裡該探測器的 `monitoringWorkers`。
+- 給它更多 CPU 和記憶體，或用相同的 `PROBE_ID` 和 `PROBE_KEY` 再執行一個副本：副本會分擔它的監測器。
+
+探測器一次最多輪詢 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 台網路裝置（預設 25 台），一有空位就會請求更多。當到期的裝置多於它能輪詢的數量時，例如很多裝置沒有回應、輪詢一直執行到逾時，它就會落後。要讓它趕上來：
+
+- 更新探測器。舊版探測器每分鐘只請求一次裝置，因此每分鐘最多輪詢 `NETWORK_DEVICE_POLL_FETCH_LIMIT` 台裝置（預設 250 台）。
+- 讓它一次輪詢更多裝置：調高 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`，然後重新啟動探測器。對於自行託管的 OneUptime 執行的探測器，使用 Docker Compose 時是 `config.env` 中的 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`，使用 Helm chart 時是 values 中該探測器的 `networkDevicePollConcurrency`。
+- 把它的一部分裝置移到另一個探測器。
+
 ### 其他問題
 
 :::details 探測器啟動後立即停止
-它的記錄會說明缺少什麼：`PROBE_KEY is not set`、`PROBE_INGEST_URL or ONEUPTIME_URL is not set` 或 `PROBE_ID or REGISTER_PROBE_KEY should be set`。如果三者都已設定，但 ID 和金鑰與任何探測器都不符合，探測器會每隔 30 秒嘗試一次，共 10 次，然後以 `Unable to register probe after 10 attempts` 停止。請用 **顯示 ID 和金鑰** 重新複製 ID 和金鑰。
+它的記錄會說明缺少什麼：`PROBE_KEY is not set`、`Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 或 `PROBE_ID is not set`。如果三者都已設定，但 ID 和金鑰與任何探測器都不符合，探測器會每隔 30 秒嘗試一次，共 10 次，然後以 `Unable to register probe after 10 attempts` 停止。請用 **顯示 ID 和金鑰** 重新複製 ID 和金鑰。
 :::
 
 :::details 探測器一直正常，直到有人重設了它的金鑰

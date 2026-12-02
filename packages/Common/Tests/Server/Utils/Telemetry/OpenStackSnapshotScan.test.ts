@@ -21,6 +21,9 @@ import {
   OpenStackServiceType,
 } from "../../../../Types/OpenStack/OpenStackResourceKind";
 import { readOpenStackRatedByPeriod } from "../../../../Types/OpenStack/OpenStackSpendSnapshot";
+import { readOpenStackInventories } from "../../../../Types/OpenStack/OpenStackCapacity";
+import { readOwnValue } from "../../../../Utils/LookupTable";
+import { INHERITED_PROPERTY_NAMES } from "../../../Helpers/InheritedNames";
 
 /*
  * The OpenStack snapshot scan, fed with OTLP datapoints in the exact JSON shape
@@ -2345,4 +2348,415 @@ describe("a scrape of a service this product knows and a cloud may not run", () 
       ).name,
     ).toBe("orchestration");
   });
+});
+
+/*
+ * Issue #8025: a Placement resource class and a subnet are named by the
+ * exporter's labels (resourcetype, subnet_name or cidr), and each was read
+ * from its entry's map with a plain read. For one named __proto__ that read
+ * found the prototype every object shares, and the fold wrote the reading
+ * onto it - total, reserved, ratio and usage, or total, used, cidr and
+ * ipVersion - into every object of the ingest process. A class or subnet of
+ * each such name is a reading of its own now, and nothing else changes.
+ */
+describe("a resource class or a subnet named like what every object inherits", () => {
+  const PROTOTYPE_KEYS: Array<string> = Object.getOwnPropertyNames(
+    Object.prototype,
+  ).sort();
+  const OBJECT_FUNCTION_KEYS: Array<string> =
+    Object.getOwnPropertyNames(Object).sort();
+
+  afterEach(() => {
+    expect(Object.getOwnPropertyNames(Object.prototype).sort()).toEqual(
+      PROTOTYPE_KEYS,
+    );
+    expect(Object.getOwnPropertyNames(Object).sort()).toEqual(
+      OBJECT_FUNCTION_KEYS,
+    );
+  });
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "a Placement resource class named %s is the hypervisor's own reading",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+
+      for (const [metric, value] of [
+        ["total", 8],
+        ["reserved", 1],
+        ["allocation_ratio", 2],
+        ["usage", 3],
+      ] as Array<[string, number]>) {
+        fold(buffer, `openstack_placement_resource_${metric}`, {
+          value,
+          labels: { hostname: "compute-01", resourcetype: name },
+        });
+      }
+
+      expect(({} as Record<string, unknown>)["total"]).toBeUndefined();
+      expect(({} as Record<string, unknown>)["usage"]).toBeUndefined();
+
+      const entry: OpenStackResourceBufferEntry | undefined = buffer.get(
+        `${OpenStackResourceKind.Hypervisor}/RegionOne/compute-01`,
+      );
+
+      expect(entry).toBeDefined();
+      expect(Object.keys(entry!.placement)).toEqual([name]);
+      expect(readOwnValue(entry!.placement, name)).toEqual({
+        total: 8,
+        reserved: 1,
+        ratio: 2,
+        usage: 3,
+      });
+      expect(Object.getPrototypeOf(entry!.placement)).toBe(Object.prototype);
+
+      // The finished row's facts, read back as the capacity pages read them.
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Hypervisor,
+        "RegionOne/compute-01",
+      );
+
+      expect(
+        readOwnValue(
+          readOpenStackInventories(row.facts) as unknown as Record<
+            string,
+            unknown
+          >,
+          name,
+        ),
+      ).toEqual({ total: 8, reserved: 1, allocationRatio: 2, used: 3 });
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "a subnet named %s is the network's own, and counts towards its addresses",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+      const labels: LabelMap = {
+        network_id: "net-1",
+        network_name: "public",
+        subnet_name: name,
+        cidr: "10.0.0.0/24",
+        ip_version: "4",
+        project_id: "admin",
+      };
+
+      fold(buffer, "openstack_neutron_network_ip_availabilities_total", {
+        value: 250,
+        labels,
+      });
+      fold(buffer, "openstack_neutron_network_ip_availabilities_used", {
+        value: 10,
+        labels,
+      });
+
+      expect(({} as Record<string, unknown>)["cidr"]).toBeUndefined();
+      expect(({} as Record<string, unknown>)["used"]).toBeUndefined();
+
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Network,
+        "net-1",
+      );
+      const subnets: JSONObject = row.facts["ipsBySubnet"] as JSONObject;
+
+      expect(Object.keys(subnets)).toEqual([name]);
+      expect(readOwnValue(subnets, name)).toEqual({
+        total: 250,
+        used: 10,
+        cidr: "10.0.0.0/24",
+        ipVersion: "4",
+      });
+      expect(row.facts["ipsTotal"]).toBe(250);
+      expect(row.facts["ipsUsed"]).toBe(10);
+    },
+  );
+});
+
+/*
+ * Issue #8220: five more of the scan's maps are keyed by the exporter's
+ * labels - a Neutron or Heat agent's records by its id, an instance's Nova
+ * metadata by the operator's label names, a flavor's Placement answer by
+ * zone and aggregate, a router's L3 agents by agent id and a project's
+ * CloudKitty ratings by period - and each was written with an assignment.
+ * A key named __proto__ was dropped there (a number or a boolean under it
+ * is ignored), and for the L3 agents and the ratings, whose values are
+ * objects, the record replaced the map's prototype instead. Each is written
+ * as the map's own key now: every name is a key like any other, read back
+ * as the pages read it, and nothing is written onto Object.prototype.
+ */
+describe("the snapshot's maps keyed by an exporter's label, for a label named like what every object inherits", () => {
+  const PROTOTYPE_KEYS: Array<string> = Object.getOwnPropertyNames(
+    Object.prototype,
+  ).sort();
+  const OBJECT_FUNCTION_KEYS: Array<string> =
+    Object.getOwnPropertyNames(Object).sort();
+
+  afterEach(() => {
+    expect(Object.getOwnPropertyNames(Object.prototype).sort()).toEqual(
+      PROTOTYPE_KEYS,
+    );
+    expect(Object.getOwnPropertyNames(Object).sort()).toEqual(
+      OBJECT_FUNCTION_KEYS,
+    );
+  });
+
+  // The map's own keys and their values, as JSON writes them to the row.
+  function ownEntries(map: unknown): Array<[string, unknown]> {
+    expect(Object.getPrototypeOf(map)).toBe(Object.prototype);
+
+    return Object.keys(map as JSONObject).map(
+      (key: string): [string, unknown] => {
+        return [key, readOwnValue(map as JSONObject, key)];
+      },
+    );
+  }
+
+  function agentRow(
+    records: Array<[string, number]>,
+  ): OpenStackResourceBufferEntry {
+    const buffer: Buffer = new Map();
+
+    for (const [id, value] of records) {
+      fold(buffer, "openstack_neutron_agent_state", {
+        value,
+        labels: {
+          id,
+          hostname: "compute-01",
+          service: "ovn-controller",
+          adminState: "up",
+        },
+      });
+    }
+
+    return rowOf(
+      buffer,
+      OpenStackResourceKind.Service,
+      "RegionOne/network/compute-01/ovn-controller",
+    );
+  }
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "an agent whose only live record has the id %s is up, with the stale one named",
+    (name: string) => {
+      // The live record first: until the records are finished, the row reads the last one.
+      const row: OpenStackResourceBufferEntry = agentRow([
+        [name, 1],
+        ["0-old", 0],
+      ]);
+
+      expect(row.status).toBe("up");
+      expect(row.facts["agentId"]).toBe(name);
+      expect(row.facts["staleAgentIds"]).toEqual(["0-old"]);
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "an agent whose stale record has the id %s names it as stale",
+    (name: string) => {
+      const row: OpenStackResourceBufferEntry = agentRow([
+        ["0-new", 1],
+        [name, 0],
+      ]);
+
+      expect(row.status).toBe("up");
+      expect(row.facts["agentId"]).toBe("0-new");
+      expect(row.facts["staleAgentIds"]).toEqual([name]);
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "an instance's Nova metadata label named %s is one of its labels",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+
+      /*
+       * The label is a key here, so the datapoint is written out rather
+       * than built by datapoint(), whose copy of its labels is a spread.
+       */
+      bufferOpenStackSnapshotMetric({
+        metricName: "openstack_nova_server_status",
+        datapoint: {
+          asDouble: 1,
+          timeUnixNano: `${BASE_MS}000000`,
+          attributes: [
+            ["id", "uuid-8220"],
+            ["status", "ACTIVE"],
+            ["team", "payments"],
+            [name, `the ${name} label`],
+            ["openstack.region.name", "RegionOne"],
+          ].map(([key, value]: Array<string>) => {
+            return { key: key, value: { stringValue: value } };
+          }),
+        } as unknown as JSONObject,
+        buffer,
+      });
+
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Instance,
+        "uuid-8220",
+      );
+
+      expect(ownEntries(row.facts["labels"])).toEqual([
+        ["team", "payments"],
+        [name, `the ${name} label`],
+      ]);
+      // As the row is stored: facts go to the database as their JSON.
+      expect(
+        readOwnValue(
+          JSON.parse(JSON.stringify(row.facts))["labels"] as JSONObject,
+          name,
+        ),
+      ).toBe(`the ${name} label`);
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "a flavor's Placement answer for a zone and an aggregate named %s counts under that name",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+      const flavor: LabelMap = { flavor_id: "f-1", flavor: "m1.small" };
+
+      fold(buffer, "openstack_placement_flavor_fits", {
+        value: 7,
+        labels: {
+          ...flavor,
+          scope: "region",
+          asked_at: "2026-11-15T10:00:00Z",
+          hosts_with_room: "3",
+          is_capped: "false",
+        },
+      });
+      fold(buffer, "openstack_placement_flavor_fits", {
+        value: 4,
+        labels: { ...flavor, scope: "zone", scope_name: name },
+      });
+      fold(buffer, "openstack_placement_flavor_fits", {
+        value: 3,
+        labels: { ...flavor, scope: "zone", scope_name: "nova" },
+      });
+      fold(buffer, "openstack_placement_flavor_fits", {
+        value: 2,
+        labels: { ...flavor, scope: "aggregate", scope_name: name },
+      });
+
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Flavor,
+        "RegionOne/f-1",
+      );
+      const answer: JSONObject = row.facts["placementAnswer"] as JSONObject;
+
+      expect(answer["fits"]).toBe(7);
+      expect(ownEntries(answer["byZone"])).toEqual([
+        [name, 4],
+        ["nova", 3],
+      ]);
+      expect(ownEntries(answer["byAggregate"])).toEqual([[name, 2]]);
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "a router's L3 agent with the id %s is one of its agents, and never the map's prototype",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+
+      for (const [agentId, host] of [
+        [name, "network-01"],
+        ["agent-2", "network-02"],
+      ] as Array<[string, string]>) {
+        fold(buffer, "openstack_neutron_l3_agent_of_router", {
+          value: 1,
+          labels: {
+            router_id: "router-8220",
+            l3_agent_id: agentId,
+            ha_state: "active",
+            agent_alive: "true",
+            agent_admin_up: "true",
+            agent_host: host,
+          },
+        });
+      }
+
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Router,
+        "router-8220",
+      );
+      const agents: JSONObject = row.facts["l3Agents"] as JSONObject;
+
+      expect(ownEntries(agents)).toEqual([
+        [
+          name,
+          {
+            host: "network-01",
+            isAlive: true,
+            isAdminUp: true,
+            haState: "active",
+          },
+        ],
+        [
+          "agent-2",
+          {
+            host: "network-02",
+            isAlive: true,
+            isAdminUp: true,
+            haState: "active",
+          },
+        ],
+      ]);
+      // Nothing of an agent's record is reachable by name through a prototype.
+      expect(
+        (agents as unknown as Record<string, unknown>)["host"],
+      ).toBeUndefined();
+    },
+  );
+
+  test.each(INHERITED_PROPERTY_NAMES)(
+    "a CloudKitty rating for a period named %s is that period's, through to the sum the spend page reads",
+    (name: string) => {
+      const buffer: Buffer = new Map();
+
+      fold(buffer, "openstack_cloudkitty_rated", {
+        value: 2.5,
+        region: "RegionOne",
+        labels: { project_id: "payments", period: name },
+      });
+      fold(buffer, "openstack_cloudkitty_rated", {
+        value: 1,
+        region: "RegionTwo",
+        labels: { project_id: "payments", period: name },
+      });
+      fold(buffer, "openstack_cloudkitty_rated", {
+        value: 40,
+        region: "RegionOne",
+        labels: { project_id: "payments", period: "2026-10" },
+      });
+
+      const row: OpenStackResourceBufferEntry = rowOf(
+        buffer,
+        OpenStackResourceKind.Project,
+        "payments",
+      );
+      const one: JSONObject = row.facts["rated:RegionOne"] as JSONObject;
+
+      expect(Object.keys(one)).toEqual([name, "2026-10"]);
+      expect((readOwnValue(one, name) as JSONObject)["total"]).toBe(2.5);
+      expect(Object.getPrototypeOf(one)).toBe(Object.prototype);
+      expect(
+        (one as unknown as Record<string, unknown>)["total"],
+      ).toBeUndefined();
+
+      // The project's regions added up, as the spend page reads them, from the stored JSON.
+      const rated: Record<string, unknown> = readOpenStackRatedByPeriod(
+        JSON.parse(JSON.stringify(row.facts)),
+      ) as unknown as Record<string, unknown>;
+
+      expect(Object.getPrototypeOf(rated)).toBe(Object.prototype);
+      expect(Object.keys(rated).sort()).toEqual(["2026-10", name].sort());
+      expect((readOwnValue(rated, name) as JSONObject)["total"]).toBe(3.5);
+      expect((readOwnValue(rated, "2026-10") as JSONObject)["total"]).toBe(40);
+    },
+  );
 });

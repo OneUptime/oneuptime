@@ -17,16 +17,19 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadImage,
   WorkspacePayloadInlineImage,
   WorkspacePayloadMarkdown,
+  WorkspacePayloadMention,
   WorkspacePayloadMenu,
   WorkspacePayloadMenuOption,
   WorkspaceTextAreaBlock,
   WorkspaceTextBoxBlock,
 } from "../../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceMentions from "../WorkspaceMentions";
 import logger from "../../Logger";
 import Dictionary from "../../../../Types/Dictionary";
 import WorkspaceBase, {
   WorkspaceChannel,
   WorkspaceChannelToCreate,
+  WorkspaceDirectMessageLocation,
   WorkspaceMessageLocation,
   WorkspaceSendMessageResponse,
   WorkspaceThread,
@@ -78,8 +81,10 @@ import {
   ResourceResponse,
 } from "./Botbuilder";
 import { ExpressRequest, ExpressResponse } from "../../Express";
+import BotFrameworkRouting from "./BotFrameworkRouting";
 import MicrosoftTeamsServiceUrl from "./MicrosoftTeamsServiceUrl";
 import MicrosoftTeamsHosts from "./MicrosoftTeamsHosts";
+import MicrosoftTeamsCutChatIds from "./MicrosoftTeamsCutChatIds";
 // Teams action handlers and types
 import MicrosoftTeamsAuthAction, {
   MicrosoftTeamsAccountNotLinkedException,
@@ -87,6 +92,9 @@ import MicrosoftTeamsAuthAction, {
 } from "./Actions/Auth";
 import MicrosoftTeamsIncidentActions from "./Actions/Incident";
 import MicrosoftTeamsRemediationActions from "./Actions/Remediation";
+import MicrosoftTeamsPublicNoteApprovalActions from "./Actions/PublicNoteApproval";
+import MicrosoftTeamsSecurityPlaybookApprovalActions from "./Actions/SecurityPlaybookApproval";
+import WorkspaceSecurityPlaybookApproval from "../WorkspaceSecurityPlaybookApproval";
 import {
   MicrosoftTeamsActionType,
   MicrosoftTeamsScheduledMaintenanceActionType,
@@ -115,6 +123,8 @@ import MicrosoftTeamsPage from "./MicrosoftTeamsPage";
 import WorkspaceAiContext from "../WorkspaceAiContext";
 import MicrosoftTeamsMentionText from "./MicrosoftTeamsMentionText";
 import MicrosoftTeamsHome from "./MicrosoftTeamsHome";
+import { getProductOfMicrosoftTeamsAction } from "./Actions/ProductOfAction";
+import WorkspaceProductRefusal from "../WorkspaceProductRefusal";
 import MicrosoftTeamsCommands, {
   MicrosoftTeamsListCommand,
 } from "./MicrosoftTeamsCommands";
@@ -128,6 +138,11 @@ import MicrosoftTeamsMessageSize, {
 import MicrosoftTeamsReplies from "./MicrosoftTeamsReplies";
 import MicrosoftTeamsAiAnswer from "./MicrosoftTeamsAiAnswer";
 import MicrosoftTeamsInlineImages from "./MicrosoftTeamsInlineImages";
+import WorkspaceDeliveryMetrics, {
+  WorkspaceChannelPost,
+  WorkspaceChannelPosts,
+} from "../WorkspaceDeliveryMetrics";
+import { NotificationProviderConfig } from "../../Telemetry/NotificationDeliveryMetrics";
 import MicrosoftTeamsCardProject from "./MicrosoftTeamsCardProject";
 import MicrosoftTeamsAffectedResources from "./MicrosoftTeamsAffectedResources";
 import MicrosoftTeamsProjectChoice, {
@@ -136,6 +151,8 @@ import MicrosoftTeamsProjectChoice, {
 } from "./MicrosoftTeamsProjectChoice";
 import { WorkspaceProjectChoiceTaken } from "../WorkspaceProjectChoiceStore";
 import WorkspaceInlineImages from "../WorkspaceInlineImages";
+import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
+import MicrosoftTeamsRefusal from "./MicrosoftTeamsRefusal";
 import ChatInlineImages from "../../../../Utils/Markdown/ChatInlineImages";
 import { replacePipeTables } from "../../../../Utils/Markdown/PipeTables";
 import { cutToLength } from "../../../../Utils/Markdown/OverLongText";
@@ -143,10 +160,13 @@ import {
   FULL_WIDTH_COLON,
   MessageCardFact,
   MessageCardLink,
+  MessageCardPart,
+  MessageCardSection,
   findFact,
   findMessageCardLinks,
   isOnlyLinks,
   toLabelKey,
+  toMessageCardSections,
   withLinksAsText,
 } from "./MicrosoftTeamsMessageCardText";
 import { getEveryWordingOf } from "../../ServerTranslation";
@@ -385,8 +405,10 @@ const MICROSOFT_TEAMS_CHAT_TOPIC_LOOKUP_CONCURRENCY: number = 5;
 const MICROSOFT_TEAMS_CHAT_TOPIC_LOOKUP_TIMEOUT_IN_MS: number = 15000;
 
 /*
- * Chat names are kept well under the 100-character ShortText columns that
- * store them in notification logs — Teams chat names can be much longer.
+ * Chat names are kept short enough to read at a glance where OneUptime
+ * shows them (a rule's chat picker, Notification Logs) — Teams chat names
+ * can be much longer. A chat's id is never shortened: it is how the chat is
+ * reached again (WorkspaceStoredValue).
  */
 const MICROSOFT_TEAMS_CHAT_NAME_MAX_LENGTH: number = 80;
 
@@ -464,8 +486,13 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     logger.debug(`App Type: ${MICROSOFT_TEAMS_APP_TYPE}`);
     logger.debug(`Tenant ID: ${MicrosoftTeamsAppTenantId}`);
 
+    /*
+     * Each of the SDK's requests - the token check of every incoming
+     * activity, the bot's own tokens, its replies - on the outbound proxy's
+     * route, as every other request of the server (issue #10763).
+     */
     const botFrameworkAuthentication: ConfigurationBotFrameworkAuthentication =
-      new ConfigurationBotFrameworkAuthentication(
+      BotFrameworkRouting.createAuthentication(
         this.getBotAuthenticationOptions(),
       );
     const adapter: CloudAdapter = new CloudAdapter(botFrameworkAuthentication);
@@ -934,9 +961,9 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       });
 
     let title: string = "";
-    const facts: Array<JSONObject> = [];
     const actions: Array<JSONObject> = [];
-    const bodyTextParts: Array<string> = [];
+    // The card's text and facts, in the order the message wrote them.
+    const cardParts: Array<MessageCardPart> = [];
 
     /*
      * Extract title from the first non-empty line and strip markdown heading
@@ -998,7 +1025,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           openFenceRun = null;
         }
 
-        bodyTextParts.push(escapeMessageCardCode(line));
+        cardParts.push({ text: escapeMessageCardCode(line) });
         continue;
       }
 
@@ -1006,7 +1033,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
 
       if (opening !== null) {
         openFenceRun = opening;
-        bodyTextParts.push(escapeMessageCardCode(line));
+        cardParts.push({ text: escapeMessageCardCode(line) });
         continue;
       }
 
@@ -1068,14 +1095,14 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             : ":";
 
           // Both parts come out of the Markdown line: they stay Markdown.
-          bodyTextParts.push(
-            mdText`**${FeedMarkdown.asMarkdown(name)}${FeedMarkdown.asMarkdown(colon)}** ${FeedMarkdown.asMarkdown(value)}`.toString(),
-          );
+          cardParts.push({
+            text: mdText`**${FeedMarkdown.asMarkdown(name)}${FeedMarkdown.asMarkdown(colon)}** ${FeedMarkdown.asMarkdown(value)}`.toString(),
+          });
         } else {
-          facts.push({ name: name, value: value });
+          cardParts.push({ fact: { name: name, value: value } });
         }
       } else if (lineWithoutLinks) {
-        bodyTextParts.push(sanitizeMarkdownText(lineWithoutLinks));
+        cardParts.push({ text: sanitizeMarkdownText(lineWithoutLinks) });
       }
     }
 
@@ -1091,16 +1118,17 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       summary: title.replace(MARKDOWN_BACKSLASH_ESCAPE_PATTERN, "$1"),
     };
 
-    // Build a single section so we can enable markdown explicitly
-    const section: JSONObject = { markdown: true } as any;
-    if (bodyTextParts.length > 0) {
-      section["text"] = bodyTextParts.join("\n\n");
-    }
-    if (facts.length > 0) {
-      section["facts"] = facts;
-    }
-    if (section["text"] || section["facts"]) {
-      payload["sections"] = [section];
+    /*
+     * Its text and facts in the order the message wrote them, each section
+     * read as Markdown (toMessageCardSections): Teams draws a section's text
+     * above its facts, so one section put a description written under the
+     * severity above it.
+     */
+    const sections: Array<MessageCardSection> =
+      toMessageCardSections(cardParts);
+
+    if (sections.length > 0) {
+      payload["sections"] = sections as unknown as Array<JSONObject>;
     }
 
     if (actions.length > 0) {
@@ -1110,13 +1138,44 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     return payload;
   }
 
+  /*
+   * Posts to an incoming webhook - a status page subscriber's - recorded
+   * for the platform's operator (WorkspaceDeliveryMetrics): a success when
+   * Teams took it, a failure when it did not, or the address is not a Teams
+   * webhook's.
+   */
   @CaptureSpan()
   public static override async sendMessageToChannelViaIncomingWebhook(data: {
     url: URL;
     text: string;
+    // Whose webhook it is: a project's, unless said otherwise.
+    providerConfig?: NotificationProviderConfig | undefined;
+    // False for a post that is no notification (a workflow's step): not counted.
+    isNotification?: boolean | undefined;
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
-    logger.debug("Sending message to Teams channel via incoming webhook:");
-    logger.debug(data);
+    return await WorkspaceDeliveryMetrics.measureIncomingWebhookPost(
+      {
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        providerConfig: data.providerConfig,
+        isNotification: data.isNotification,
+      },
+      (): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+        return this.postToIncomingWebhook({ url: data.url, text: data.text });
+      },
+    );
+  }
+
+  private static async postToIncomingWebhook(data: {
+    url: URL;
+    text: string;
+  }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
+    /*
+     * Never the webhook's address: it is the channel's credential, kept
+     * encrypted at rest (#9013).
+     */
+    logger.debug(
+      `Sending a message of ${data.text.length} characters to a Teams channel via its incoming webhook.`,
+    );
 
     /*
      * Enforced at the sink, not only at the callers: this URL reaches here from
@@ -1288,6 +1347,10 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
    * provided the OneUptime app is installed for that user. When the personal
    * chat was already captured from a bot activity, it is reused instead, which
    * also preserves the regional serviceUrl captured with it.
+   *
+   * Says where the card landed - the personal chat, the activity's id and
+   * the service the chat is at - so it can be edited later (updateMessage),
+   * or null when Teams did not say.
    */
   @CaptureSpan()
   public static async sendDirectMessageToUserAsBot(data: {
@@ -1299,10 +1362,18 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
      * page notifies, so it says something readable, not "sent a card".
      */
     text?: string | undefined;
-  }): Promise<void> {
-    const adaptiveCard: JSONObject = this.buildAdaptiveCardFromMessageBlocks({
-      messageBlocks: data.messageBlocks,
-    });
+  }): Promise<WorkspaceDirectMessageLocation | null> {
+    /*
+     * Sent for one project, so its buttons carry it (MicrosoftTeamsCardProject):
+     * in an organization connected to several projects, a press of one - a
+     * public note's Approve, which names no record - is read there.
+     */
+    const adaptiveCard: JSONObject = MicrosoftTeamsCardProject.markCard(
+      this.buildAdaptiveCardFromMessageBlocks({
+        messageBlocks: data.messageBlocks,
+      }),
+      data.projectId.toString(),
+    );
 
     const projectAuth: WorkspaceProjectAuthToken | null =
       await WorkspaceProjectAuthTokenService.getProjectAuth({
@@ -1347,13 +1418,23 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     });
 
     if (capturedPersonalChat) {
-      await this.sendAdaptiveCardToChat({
+      const thread: WorkspaceThread = await this.sendAdaptiveCardToChat({
         chatId: capturedPersonalChat.id,
         projectId: data.projectId,
         adaptiveCard: adaptiveCard,
         ...(data.text ? { summary: data.text } : {}),
       });
-      return;
+
+      // The service it was sent to: the chat's, else the cloud's default.
+      return thread?.threadId && thread.channel?.id
+        ? {
+            channelId: thread.channel.id,
+            messageId: thread.threadId,
+            serviceUrl:
+              capturedPersonalChat.serviceUrl ||
+              MicrosoftTeamsServiceUrl.getDefault(),
+          }
+        : null;
     }
 
     /*
@@ -1399,6 +1480,9 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       },
     };
 
+    // Where the card landed, as the conversation it was sent in names it.
+    let sent: WorkspaceDirectMessageLocation | null = null;
+
     try {
       await adapter.createConversationAsync(
         MicrosoftTeamsAppClientId,
@@ -1416,7 +1500,26 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             message.summary = data.text;
           }
 
-          await context.sendActivity(message);
+          const response: ResourceResponse | undefined =
+            await context.sendActivity(message);
+
+          const conversationId: unknown = context.activity?.conversation?.id;
+          const activityServiceUrl: unknown = context.activity?.serviceUrl;
+
+          if (
+            typeof conversationId === "string" &&
+            conversationId &&
+            response?.id
+          ) {
+            sent = {
+              channelId: conversationId,
+              messageId: response.id,
+              serviceUrl:
+                typeof activityServiceUrl === "string" && activityServiceUrl
+                  ? activityServiceUrl
+                  : serviceUrl,
+            };
+          }
         },
       );
     } catch (error) {
@@ -1441,6 +1544,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
 
       throw error;
     }
+
+    return sent;
   }
 
   @CaptureSpan()
@@ -1759,6 +1864,14 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     return null;
   }
 
+  /*
+   * Posts a message in each channel and chat it names, as the project's
+   * bot. Each post is recorded for the platform's operator
+   * (WorkspaceChannelPosts): a success or a failure for every channel or
+   * chat it was posted in or not - one that could not be found or read
+   * among them - and, when the message fails as a whole before every one
+   * was tried (it names no team), a failure for each left.
+   */
   @CaptureSpan()
   public static override async sendMessage(data: {
     workspaceMessagePayload: WorkspaceMessagePayload;
@@ -1766,6 +1879,28 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     userId: string;
     projectId: ObjectID;
   }): Promise<WorkspaceSendMessageResponse> {
+    const posts: WorkspaceChannelPosts = new WorkspaceChannelPosts({
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      payload: data.workspaceMessagePayload,
+    });
+
+    try {
+      return await this.postMessageInChannels(data, posts);
+    } catch (err) {
+      posts.recordRestAsFailed();
+      throw err;
+    }
+  }
+
+  private static async postMessageInChannels(
+    data: {
+      workspaceMessagePayload: WorkspaceMessagePayload;
+      authToken: string;
+      userId: string;
+      projectId: ObjectID;
+    },
+    posts: WorkspaceChannelPosts,
+  ): Promise<WorkspaceSendMessageResponse> {
     logger.debug("=== MicrosoftTeamsUtil.sendMessage called ===", {
       projectId: data.projectId.toString(),
     });
@@ -1861,6 +1996,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         workspaceChannelsToPostTo.push(channel);
       } else {
         logger.warn(`Channel not found: ${channelName}`);
+        posts.recordChannelNotFound();
         workspaceMessageResponse.errors!.push({
           channel: {
             id: "",
@@ -1868,7 +2004,10 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.MicrosoftTeams,
             teamId: data.workspaceMessagePayload.teamId,
           },
-          error: `Channel "${channelName}" was not found in this Microsoft Teams team. It may have been renamed or deleted.`,
+          error: WorkspaceChannelNotFound.getReason({
+            workspaceType: WorkspaceType.MicrosoftTeams,
+            channelName: channelName,
+          }),
         });
       }
     }
@@ -1907,6 +2046,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           },
         );
         logger.error(err);
+        // Not posted in - unless it is a channel the message is not for.
+        posts.recordChannelNotFound(channelId);
         workspaceMessageResponse.errors!.push({
           channel: {
             id: channelId,
@@ -1914,7 +2055,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.MicrosoftTeams,
             teamId: data.workspaceMessagePayload.teamId,
           },
-          error: WorkspaceBase.getSendErrorMessage(err),
+          error: this.describeError(err),
         });
       }
     }
@@ -1946,6 +2087,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     logger.debug(`Channels: ${JSON.stringify(workspaceChannelsToPostTo)}`);
 
     for (const channel of workspaceChannelsToPostTo) {
+      const post: WorkspaceChannelPost = posts.startPost();
+
       try {
         logger.debug(
           `Attempting to send message to channel: ${JSON.stringify(channel)}`,
@@ -1977,6 +2120,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           });
         }
 
+        post.succeeded();
+
         if (lastThread) {
           logger.debug(
             `Message sent successfully to channel ${channel.name}, thread: ${JSON.stringify(lastThread)}`,
@@ -1984,6 +2129,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           workspaceMessageResponse.threads.push(lastThread);
         }
       } catch (e) {
+        post.failed();
         logger.error(`Error sending message to channel ID ${channel.id}:`, {
           projectId: data.projectId.toString(),
           channelId: channel.id,
@@ -1991,7 +2137,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         logger.error(e);
         workspaceMessageResponse.errors!.push({
           channel: channel,
-          error: WorkspaceBase.getSendErrorMessage(e),
+          error: this.describeError(e),
         });
       }
     }
@@ -2015,6 +2161,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           workspaceType: WorkspaceType.MicrosoftTeams,
         };
 
+        const post: WorkspaceChannelPost = posts.startPost();
+
         try {
           let lastThread: WorkspaceThread | undefined;
           for (let index: number = 0; index < adaptiveCards.length; index++) {
@@ -2033,6 +2181,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             });
           }
 
+          post.succeeded();
+
           if (lastThread) {
             logger.debug(
               `Message sent successfully to chat ${chatAsChannel.name}, thread: ${JSON.stringify(lastThread)}`,
@@ -2040,6 +2190,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             workspaceMessageResponse.threads.push(lastThread);
           }
         } catch (e) {
+          post.failed();
           logger.error(`Error sending message to chat ID ${chatId}:`, {
             projectId: data.projectId.toString(),
             chatId: chatId,
@@ -2047,7 +2198,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           logger.error(e);
           workspaceMessageResponse.errors!.push({
             channel: chatAsChannel,
-            error: WorkspaceBase.getSendErrorMessage(e),
+            error: this.describeError(e),
           });
         }
       }
@@ -2624,13 +2775,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
   /*
    * Edits a card the bot posted, in place (Bot Framework updateActivity): the
    * post keeps its place in the channel or chat, and an edit notifies nobody.
-   *
-   * A post the bot started in a channel is the root of its own thread, and is
-   * addressed as that thread - "<channel id>;messageid=<post id>" - the same
-   * way OneUptime's replies into a thread are (sendTextReplyToChannelThread).
-   * A chat has no threads: the chat itself is the conversation. The
-   * serviceUrl is the one captured when the app was installed in the team or
-   * added to the chat, as for a new post.
+   * Where the post is, as the Bot Framework addresses it:
+   * getMessageConversationReference.
    */
   @CaptureSpan()
   public static override async updateMessage(data: {
@@ -2641,6 +2787,100 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     messageBlocks: Array<WorkspaceMessageBlock>;
     text?: string | undefined;
   }): Promise<void> {
+    const conversationReference: ConversationReference =
+      await this.getMessageConversationReference({
+        projectId: data.projectId,
+        location: data.location,
+        messageId: data.messageId,
+        action: "update",
+      });
+
+    const adaptiveCard: JSONObject = this.buildAdaptiveCardFromMessageBlocks({
+      messageBlocks: data.messageBlocks,
+    });
+
+    const adapter: CloudAdapter = this.getBotAdapter();
+
+    await adapter.continueConversationAsync(
+      MicrosoftTeamsAppClientId!,
+      conversationReference,
+      async (context: TurnContext) => {
+        const update: Partial<Activity> = MessageFactory.attachment({
+          contentType: "application/vnd.microsoft.card.adaptive",
+          content: adaptiveCard,
+        });
+
+        update.id = data.messageId;
+
+        if (data.text) {
+          update.summary = data.text;
+        }
+
+        await context.updateActivity(update);
+      },
+    );
+  }
+
+  /*
+   * Deletes a card the bot posted (Bot Framework deleteActivity), where the
+   * post is as an edit finds it (getMessageConversationReference). A post
+   * that is gone already (isMessageGoneError) was deleted.
+   */
+  @CaptureSpan()
+  public static override async deleteMessage(data: {
+    authToken: string;
+    projectId: ObjectID;
+    location: WorkspaceMessageLocation;
+    messageId: string;
+  }): Promise<void> {
+    const conversationReference: ConversationReference =
+      await this.getMessageConversationReference({
+        projectId: data.projectId,
+        location: data.location,
+        messageId: data.messageId,
+        action: "delete",
+      });
+
+    const adapter: CloudAdapter = this.getBotAdapter();
+
+    try {
+      await adapter.continueConversationAsync(
+        MicrosoftTeamsAppClientId!,
+        conversationReference,
+        async (context: TurnContext) => {
+          await context.deleteActivity(data.messageId);
+        },
+      );
+    } catch (error) {
+      if (this.isMessageGoneError(error)) {
+        return;
+      }
+
+      throw error;
+    }
+  }
+
+  /*
+   * Where a post the bot made is, as the Bot Framework addresses it to edit
+   * or delete it.
+   *
+   * A post the bot started in a channel is the root of its own thread, and is
+   * addressed as that thread - "<channel id>;messageid=<post id>" - the same
+   * way OneUptime's replies into a thread are (sendTextReplyToChannelThread).
+   * A chat has no threads: the chat itself is the conversation. The
+   * serviceUrl is the one captured when the app was installed in the team or
+   * added to the chat, as for a new post - or, for a personal chat the bot
+   * opened itself and never captured (sendDirectMessageToUserAsBot), the
+   * one the chat was opened at, as the location names it. Either is held to
+   * Microsoft's hosts (MicrosoftTeamsServiceUrl).
+   */
+  private static async getMessageConversationReference(data: {
+    projectId: ObjectID;
+    location: WorkspaceMessageLocation;
+    messageId: string;
+    // What is done to the post, for the refusal that says why it cannot be.
+    action: "update" | "delete";
+  }): Promise<ConversationReference> {
     if (!MicrosoftTeamsAppClientId) {
       throw new BadDataException(
         "Microsoft Teams App Client ID not configured",
@@ -2649,7 +2889,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
 
     if (!data.location.channelId || !data.messageId) {
       throw new BadDataException(
-        "A channel or chat and a message id are required to update a Microsoft Teams message",
+        `A channel or chat and a message id are required to ${data.action} a Microsoft Teams message`,
       );
     }
 
@@ -2683,20 +2923,29 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       const chat: MicrosoftTeamsChat | undefined =
         miscData.availableChats?.[data.location.channelId];
 
-      if (!chat) {
+      if (chat) {
+        conversation = {
+          id: chat.id,
+          name: chat.name,
+          isGroup: chat.chatType === "groupChat",
+          conversationType: chat.chatType,
+          tenantId: tenantId,
+        } as ConversationReference["conversation"];
+        serviceUrl = MicrosoftTeamsServiceUrl.resolve(chat.serviceUrl);
+      } else if (data.location.serviceUrl) {
+        // A personal chat the bot opened, at the service it was opened at.
+        conversation = {
+          id: data.location.channelId,
+          isGroup: false,
+          conversationType: "personal",
+          tenantId: tenantId,
+        } as ConversationReference["conversation"];
+        serviceUrl = MicrosoftTeamsServiceUrl.resolve(data.location.serviceUrl);
+      } else {
         throw new BadDataException(
           "This chat is not connected to OneUptime. Please add the OneUptime app to the chat in Microsoft Teams and try again.",
         );
       }
-
-      conversation = {
-        id: chat.id,
-        name: chat.name,
-        isGroup: chat.chatType === "groupChat",
-        conversationType: chat.chatType,
-        tenantId: tenantId,
-      } as ConversationReference["conversation"];
-      serviceUrl = MicrosoftTeamsServiceUrl.resolve(chat.serviceUrl);
     } else {
       const installedTeam: MicrosoftTeamsInstalledTeam | undefined = data
         .location.teamId
@@ -2714,11 +2963,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       serviceUrl = MicrosoftTeamsServiceUrl.resolve(installedTeam?.serviceUrl);
     }
 
-    const adaptiveCard: JSONObject = this.buildAdaptiveCardFromMessageBlocks({
-      messageBlocks: data.messageBlocks,
-    });
-
-    const conversationReference: ConversationReference = {
+    return {
       bot: {
         id: MicrosoftTeamsAppClientId,
         name: "OneUptime Bot",
@@ -2727,27 +2972,17 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       channelId: "msteams",
       serviceUrl: serviceUrl,
     };
+  }
 
-    const adapter: CloudAdapter = this.getBotAdapter();
-
-    await adapter.continueConversationAsync(
-      MicrosoftTeamsAppClientId,
-      conversationReference,
-      async (context: TurnContext) => {
-        const update: Partial<Activity> = MessageFactory.attachment({
-          contentType: "application/vnd.microsoft.card.adaptive",
-          content: adaptiveCard,
-        });
-
-        update.id = data.messageId;
-
-        if (data.text) {
-          update.summary = data.text;
-        }
-
-        await context.updateActivity(update);
-      },
-    );
+  /*
+   * What a person reads of a Microsoft Teams call that failed: OneUptime's
+   * own sentence when OneUptime refused it (the app not installed in the
+   * team, a shared channel), else Microsoft's refusal in OneUptime's words,
+   * with Microsoft's status, code and words after them
+   * (MicrosoftTeamsRefusal).
+   */
+  public static override describeError(error: unknown): string {
+    return MicrosoftTeamsRefusal.describe(error);
   }
 
   /*
@@ -3308,6 +3543,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     let imageBytes: number = 0;
     // A menu's dropdown is on the card: the card's own buttons leave it out.
     let hasMenuInput: boolean = false;
+    // The people the card's text mentions on purpose (issue #7968).
+    const mentions: Array<WorkspacePayloadMention> = [];
 
     for (const block of data.messageBlocks) {
       logger.debug(`Processing message block of type: ${block._type}`);
@@ -3348,6 +3585,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           payloadMarkdownBlock: markdownBlock,
         });
         body.push(markdownObj);
+        mentions.push(...(markdownBlock.mentions || []));
 
         // Its menu, under it (getMenuElements).
         if (markdownBlock.menu) {
@@ -3420,6 +3658,28 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
 
     card["body"] = body;
     card["actions"] = actions;
+
+    /*
+     * Teams notifies the person of each <at> tag the text holds only with
+     * a mention entity for it (WorkspaceMentions).
+     */
+    if (mentions.length > 0) {
+      const entities: Array<JSONObject> =
+        WorkspaceMentions.getMicrosoftTeamsEntities({
+          texts: body
+            .filter((element: JSONObject): boolean => {
+              return typeof element["text"] === "string";
+            })
+            .map((element: JSONObject): string => {
+              return element["text"] as string;
+            }),
+          mentions: mentions,
+        });
+
+      if (entities.length > 0) {
+        card["msteams"] = { entities: entities };
+      }
+    }
 
     logger.debug(
       `Built adaptive card with ${body.length} body elements and ${actions.length} actions`,
@@ -4344,6 +4604,30 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         return;
       }
 
+      /*
+       * A command of a product the server switched off (#7479) - "incident",
+       * "maintenance", "oncall", "page", or a list of its records - is
+       * answered with what happened and who can switch it on, and nothing
+       * is opened or read out (WorkspaceProductRefusal).
+       */
+      const commandRefusal: string | null =
+        await WorkspaceProductRefusal.getRefusal(
+          listCommand
+            ? MicrosoftTeamsCommands.getProductOfListCommand(listCommand)
+            : WorkspaceProductRefusal.getProductOfCommand(input.command),
+        );
+
+      if (commandRefusal) {
+        await MicrosoftTeamsActionAnswer.reply({
+          turnContext: data.turnContext,
+          answer: {
+            markdown: mdText`${commandRefusal}`.toString(),
+            text: commandRefusal,
+          },
+        });
+        return;
+      }
+
       if (listCommand) {
         /*
          * Teams' own lists, read as the member the sender's account is
@@ -5079,6 +5363,12 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             projectId: projectId,
             botName: MicrosoftTeamsCommands.getBotName(turnContext),
           }),
+          /*
+           * The project's external MCP servers, for the person who asked:
+           * their tools that read, as their linked OneUptime account may
+           * (#11082).
+           */
+          offersExternalMcpServers: true,
           pageContext: await WorkspaceAiContext.getChannelRecord({
             projectId: projectId,
             channelId: MicrosoftTeamsPage.getChannelId(activity),
@@ -5096,6 +5386,17 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       let replyText: MarkdownText = FeedMarkdown.aiWrittenForTeams(
         result.contentInMarkdown,
       );
+
+      /*
+       * An answer a limit stopped says so under it, in OneUptime's own
+       * words with the link to the setting - placed after the model's text
+       * is made safe, so the link stays a link.
+       */
+      if (result.stopNoteInMarkdown) {
+        replyText = replyText.isEmpty()
+          ? FeedMarkdown.asMarkdown(result.stopNoteInMarkdown)
+          : mdText`${replyText}\n\n${FeedMarkdown.asMarkdown(result.stopNoteInMarkdown)}`;
+      }
 
       // Build a compact "Sources" footer from the server-minted citations.
       if (result.citations && result.citations.length > 0) {
@@ -5563,6 +5864,27 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         });
       }
 
+      /*
+       * A button or card of a product the server switched off (#7479):
+       * answered where it was pressed, and nothing is opened, read out or
+       * changed (WorkspaceProductRefusal).
+       */
+      const productRefusal: string | null =
+        await WorkspaceProductRefusal.getRefusal(
+          getProductOfMicrosoftTeamsAction(actionType),
+        );
+
+      if (productRefusal) {
+        await MicrosoftTeamsActionAnswer.reply({
+          turnContext: data.turnContext,
+          answer: {
+            markdown: mdText`${productRefusal}`.toString(),
+            text: productRefusal,
+          },
+        });
+        return;
+      }
+
       const fromObj: JSONObject = ((data.activity["from"] as JSONObject) ||
         {}) as JSONObject;
       const teamsUserId: string | undefined =
@@ -5606,6 +5928,48 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           userId: oneUptimeUserId,
           projectId: projectId,
         });
+
+      /*
+       * A public note waiting for approval, in its approvers' personal
+       * chats: Approve, Reject and the card Reject answers with.
+       */
+      if (
+        MicrosoftTeamsPublicNoteApprovalActions.isPublicNoteApprovalAction(
+          actionType,
+        )
+      ) {
+        await MicrosoftTeamsPublicNoteApprovalActions.handle({
+          actionType,
+          actionValue,
+          value,
+          projectId,
+          oneUptimeUserId,
+          databaseProps,
+          turnContext: data.turnContext,
+        });
+        return;
+      }
+
+      /*
+       * A playbook step waiting for approval, on its card in a channel,
+       * a chat or an approver's personal chat: Approve, Approve Some… and
+       * the card it answers with, and Reject.
+       */
+      if (
+        MicrosoftTeamsSecurityPlaybookApprovalActions.isSecurityPlaybookApprovalAction(
+          actionType,
+        )
+      ) {
+        await MicrosoftTeamsSecurityPlaybookApprovalActions.handle({
+          actionType,
+          actionValue,
+          value,
+          projectId,
+          oneUptimeUserId,
+          turnContext: data.turnContext,
+        });
+        return;
+      }
 
       /*
        * A fix OneUptime AI proposes for approval: Review and approve, its
@@ -5812,8 +6176,14 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         return;
       }
 
-      // Tell the user why they were refused; the message is written for them.
-      if (error instanceof NotAuthorizedException) {
+      /*
+       * Tell the user why they were refused; the message is written for
+       * them - a product switched off on the server too (#7479).
+       */
+      if (
+        error instanceof NotAuthorizedException ||
+        WorkspaceProductRefusal.isRefusal(error)
+      ) {
         logger.debug("Bot invoke activity refused: " + error.message, {
           actionType: actionType,
         });
@@ -6265,9 +6635,18 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       | undefined;
     const from: JSONObject =
       (data.activity["from"] as JSONObject | undefined) || {};
+    /*
+     * The project a card was sent for (MicrosoftTeamsCardProject), or the
+     * one a playbook step's approval value was signed for - a card posted
+     * to a channel or chat of no one project names it that way
+     * (WorkspaceSecurityPlaybookApproval).
+     */
     const drawnForProjectId: string | undefined =
       data.chosenProjectId?.toString() ||
-      MicrosoftTeamsCardProject.readDrawnForProjectId(data.activity["value"]);
+      MicrosoftTeamsCardProject.readDrawnForProjectId(data.activity["value"]) ||
+      WorkspaceSecurityPlaybookApproval.readValue(
+        data.actionValue,
+      )?.projectId.toString();
 
     return {
       recordIds: data.actionValue ? [data.actionValue] : [],
@@ -6768,6 +7147,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         },
         select: {
           _id: true,
+          projectId: true,
           miscData: true,
         },
         limit: LIMIT_MAX,
@@ -6781,6 +7161,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
       const miscData: MicrosoftTeamsMiscData = {
         ...((projectAuth.miscData as MicrosoftTeamsMiscData) || {}),
       } as MicrosoftTeamsMiscData;
+
+      const isNewlyListed: boolean = !miscData.availableChats?.[data.chat.id];
 
       miscData.availableChats = {
         ...(miscData.availableChats || {}),
@@ -6796,6 +7178,24 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           isRoot: true,
         },
       });
+
+      /*
+       * A chat the connection did not list until now - the app removed from
+       * the chat and added again, or a connection made after the upgrade -
+       * may have pages asked for in it before #9284, kept with its id cut to
+       * 100 characters, that the upgrade could not put back: it puts back
+       * only the chats listed then. They reach the chat again from the next
+       * change of their run (#9330). A chat already listed (a re-capture,
+       * a staleness refresh) had its places put back at the upgrade, so
+       * nothing is done for it: this is the bot's activity path.
+       */
+      if (isNewlyListed && projectAuth.projectId) {
+        await MicrosoftTeamsCutChatIds.restoreKeptMessages({
+          projectId: projectAuth.projectId,
+          chatId: data.chat.id,
+          availableChats: miscData.availableChats,
+        });
+      }
     }
   }
 
@@ -7295,9 +7695,10 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
   /*
    * The AAD group id for a team, which is what Graph calls the team id and what
    * every notification rule stores. Teams normally puts it on the activity as
-   * channelData.team.aadGroupId; when it does not, TeamsInfo.getTeamDetails
-   * fetches it. Returns undefined rather than throwing — a missing group id
-   * degrades the record, it does not invalidate the install.
+   * channelData.team.aadGroupId; when it does not, the team's details from
+   * the Bot Connector have it (BotFrameworkRouting.getTeamDetails). Returns
+   * undefined rather than throwing — a missing group id degrades the
+   * record, it does not invalidate the install.
    */
   public static async resolveGraphTeamIdFromBotActivity(data: {
     team: JSONObject | undefined;
@@ -7311,7 +7712,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
     }
 
     try {
-      const teamDetails: TeamDetails = await TeamsInfo.getTeamDetails(
+      // On the bot's HttpClient: TeamsInfo's own client takes no route.
+      const teamDetails: TeamDetails = await BotFrameworkRouting.getTeamDetails(
         data.turnContext,
       );
 

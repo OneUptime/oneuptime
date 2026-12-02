@@ -1,5 +1,7 @@
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
-import Alert, { AlertType } from "../Alerts/Alert";
+import { getLoadWhatFailed } from "../../Utils/DialogWhatFailed";
+import { Translator } from "../../Utils/TranslateTemplate";
+import useTranslator from "../../Utils/UseTranslator";
 import { ButtonStyleType } from "../Button/Button";
 import ButtonType from "../Button/ButtonTypes";
 import { BasicFormHandle, FormProps } from "../Forms/BasicForm";
@@ -28,6 +30,8 @@ import React, { MutableRefObject, ReactElement, useRef, useState } from "react";
 
 export interface ComponentProps<TBaseModel extends BaseModel> {
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's own prop).
+  isTitleTranslated?: boolean | undefined;
   // A line under the title; an element can carry a link (Modal).
   description?: string | ReactElement | undefined;
   modelAPI?: typeof ModelAPI | undefined;
@@ -51,6 +55,11 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    */
   beforeFormElement?: ReactElement | undefined;
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
+  /*
+   * Override whether dirty dialogs ask before discarding edits (Modal).
+   * Defaults to true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
 }
 
 const ModelFormModal: <TBaseModel extends BaseModel>(
@@ -58,7 +67,9 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
 ) => ReactElement = <TBaseModel extends BaseModel>(
   props: ComponentProps<TBaseModel>,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [isFormLoading, setIsFormLoading] = useState<boolean>(false);
+  const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
 
   const hasSteps: boolean = Boolean(
     props.formProps.steps && props.formProps.steps.length > 0,
@@ -94,7 +105,16 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
   const formRef: MutableRefObject<FormProps<FormValues<TBaseModel>>> =
     props.formRef || ownFormRef;
 
+  /*
+   * Why the record the form edits could not be read (ModelForm's onError):
+   * the form is put away, and the dialog says so - once, in its own alert,
+   * where it was said twice, a second alert under the first with the same
+   * words - starting with what failed when nobody explained it: "The
+   * monitor could not be loaded." (#7680).
+   */
   const [error, setError] = useState<string>("");
+  const singularName: string =
+    new props.modelType().singularName?.trim() || "Item";
 
   const footer: SteppedModalFooter = getSteppedModalFooter({
     hasSteps: hasSteps,
@@ -134,11 +154,14 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
       modalWidth={modalWidth}
       submitButtonType={ButtonType.Submit}
       isLoading={isFormLoading}
+      isDirty={isFormDirty}
+      confirmCloseWhenDirty={props.confirmCloseWhenDirty}
       description={props.description}
       disableSubmitButton={isFormLoading}
       onSubmit={footer.onSubmit}
       secondaryButton={footer.secondaryButton}
       error={error}
+      errorWhatFailed={getLoadWhatFailed(translator, singularName)}
     >
       {!error ? (
         <OpenFormSectionsContext.Provider
@@ -162,6 +185,11 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
             modelType={props.modelType}
             onIsLastFormStep={(isLastFormStep: boolean) => {
               setIsOnLastFormStep(isLastFormStep);
+              props.formProps.onIsLastFormStep?.(isLastFormStep);
+            }}
+            onDirtyChange={(isDirty: boolean) => {
+              setIsFormDirty(isDirty);
+              props.formProps.onDirtyChange?.(isDirty);
             }}
             allowAnyStepNavigation={isEditFormWithSteps}
             modelIdToEdit={props.modelIdToEdit}
@@ -190,8 +218,6 @@ const ModelFormModal: <TBaseModel extends BaseModel>(
       ) : (
         <></>
       )}
-
-      {error ? <Alert title={error} type={AlertType.DANGER} /> : <></>}
     </Modal>
   );
 };

@@ -24,35 +24,34 @@ export const NOTIFICATION_METHODS: string =
 export const PERSONAL_ON_CALL_RULES: string = "notifications/on-call-rules";
 export const NOTIFICATION_SETTINGS: string =
   "notifications/notification-settings";
+// What every status of the notification logs means (#11138).
+export const NOTIFICATION_LOGS: string = "notifications/notification-logs";
 
 // The Notifications nav group, page for page.
 export const NOTIFICATION_PAGES: ReadonlyArray<NotificationDocsPageEntry> = [
   { page: REACHING_YOU, navTitle: "How OneUptime Reaches You" },
   { page: NOTIFICATION_METHODS, navTitle: "Notification Methods" },
-  { page: PERSONAL_ON_CALL_RULES, navTitle: "Personal On-Call Rules" },
+  { page: PERSONAL_ON_CALL_RULES, navTitle: "How to Reach Me" },
   { page: NOTIFICATION_SETTINGS, navTitle: "Notification Settings" },
+  { page: NOTIFICATION_LOGS, navTitle: "Notification Logs" },
 ];
 
 // The nav group's title, its section, and the group it follows there.
 export const NOTIFICATIONS_NAV_GROUP: string = "Notifications";
 export const NOTIFICATIONS_NAV_SECTION: string = "Incident Response";
-export const NOTIFICATIONS_NAV_GROUP_AFTER: string = "On Call";
+export const NOTIFICATIONS_NAV_GROUP_AFTER: string = "On-Call";
 
 /*
  * The group's title in each docs language is the Dashboard's own word for
  * "Notifications" (its Project Settings section), except where that word is
- * already the title of another group of the same section. The Norwegian
- * Dashboard reads "Varsler" for Notifications and Alerts alike, and the
- * Alerts group is "Varsler", so the Notifications group takes the word the
- * Norwegian User Settings menu uses for it in "Varsler og notifikasjoner"
- * (Alerts & Notifications): two groups called "Varsler" side by side would
- * leave a reader guessing.
+ * already the title of another group of the same section. None is now: the
+ * Norwegian Dashboard read "Varsler" for Notifications and Alerts alike, so
+ * the group was "Notifikasjoner" until Notifications became "Varslinger"
+ * there (#8719). OneAlertWordPerLanguage keeps every language's two apart.
  */
 export const NOTIFICATIONS_GROUP_TITLE_OVERRIDES: Readonly<
   Record<string, string>
-> = {
-  no: "Notifikasjoner",
-};
+> = {};
 
 /*
  * Bold words every language writes as the English does: the names of the
@@ -91,6 +90,7 @@ export const DIAGRAM_KINDS: Readonly<Record<string, string>> = {
   [NOTIFICATION_METHODS]: "flowchart TB",
   [PERSONAL_ON_CALL_RULES]: "flowchart TB",
   [NOTIFICATION_SETTINGS]: "flowchart TB",
+  [NOTIFICATION_LOGS]: "flowchart TB",
 };
 
 /*

@@ -1,6 +1,6 @@
 # モニターステップ
 
-`monitor_steps` は `oneuptime_monitor` の属性で、モニターが何をチェックし、各結果をどう判定するかを表します。チェックするアドレス、送信するリクエスト、そして結果をモニターステータス、インシデント、アラートに変える条件です。このページでは、そのすべての部分を説明します。
+`monitor_steps` は `oneuptime_monitor` の属性で、モニターが何をチェックし、各結果をどう判定するかを表します。チェックするアドレス、送信するリクエスト、そして結果をモニターステータス、インシデント、アラートに変える条件です。このページでは、そのすべての部分を説明します。ダッシュボードでは、ステップの条件はモニターの **条件** ページに表示されます。詳しくは [条件とステータス](/docs/monitor/criteria-and-statuses) を参照してください。
 
 :::cards
 - [チェックの判定のしかた](#チェックの判定のしかた): 順番に並んだ条件と、最初に一致したもの。
@@ -11,7 +11,7 @@
 
 ## チェックの判定のしかた
 
-各チェックは結果を返します。プローブの応答、スクリプトの戻り値、またはチェックが読み取るテレメトリーです。ステップの条件は、それを順番に判定します。フィルターが最初に一致した条件が、何が起きるかを決めます。モニターのステータスを変えたり、インシデントやアラートを開いたりできます。そのチェックでは、それより後の条件は見られません。
+各チェックは結果を返します。プローブの応答、スクリプトの戻り値、またはチェックが読み取るテレメトリーです。ステップの条件は、それを順番に判定します。フィルターが最初に一致した条件が、何が起きるかを決めます。モニターのステータスを変えたり、インシデントやアラートを開いたりできます。そのチェックでは、それより後の条件は見られません。ただし、その条件がステータスを変えない（`change_monitor_status` がオフの）場合は、それより後のステータスを変える条件がステータスのためだけに判定され、そのうち最初に一致したものがステータスを設定します。どれも一致しない場合、モニターはデフォルトのステータスになります。
 
 ```mermaid title="各チェックの判定のしかた"
 flowchart TB
@@ -165,6 +165,7 @@ resource "oneuptime_monitor" "website" {
 | `request_type` | string | ウェブサイト、API | HTTP メソッド: `GET`、`POST`、`PUT`、`DELETE`、`HEAD`、`PATCH`。未設定ならサーバーは `GET` を使います。 |
 | `request_headers` | map(string) | ウェブサイト、API | 送信するヘッダー: `{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | テキストで書いたリクエストボディ。 |
+| `request_body_format` | string | API | `request_body` の送り方。`json`（既定）は任意の JSON 値、`text` は XML やフォームのフィールドなど、書いたとおりに送るボディです。 |
 | `do_not_follow_redirects` | bool | ウェブサイト、API | リダイレクトをたどらず、最初の応答で止めます。 |
 | `allow_self_signed_certificates` | bool | ウェブサイト、API | 自己署名の TLS 証明書を受け入れます。 |
 | `tls_client_certificate` | string | ウェブサイト、API | 相互 TLS 用のクライアント証明書: PEM、または `{{monitorSecrets.name}}` の参照。 |
@@ -172,15 +173,16 @@ resource "oneuptime_monitor" "website" {
 | `tls_client_key_passphrase` | string (機密) | ウェブサイト、API | 秘密鍵のパスフレーズ。 |
 | `request_timeout_in_ms` | number | プローブが行うチェック | 試行ごとにかけられる時間 (ミリ秒)。プローブは 60000 を超える値を 60000 に下げます。 |
 | `retry_count` | number | プローブが行うチェック | 最初の試行が失敗した後の再試行回数。`0` なら一度だけ、`3` なら最大四回チェックします。プローブは 3 を超える値を 3 に下げます。 |
-| `custom_code` | string | Custom JavaScript Code、Synthetic | ステップが実行するスクリプト。 |
+| `custom_code` | string | カスタム JavaScript コード、Synthetic | ステップが実行するスクリプト。 |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`、`Tablet`、`Desktop`。 |
 | `browser_types` | list(string) | Synthetic | `Chromium` と `Firefox`。 |
 | `retry_count_on_error` | number | Synthetic | スクリプトが失敗したときの再試行回数。`0` なら一度だけ実行します。 |
+| `do_not_sync_fields` | list(string) | モニターテンプレート | テンプレートがステップを同期するときに、テンプレートから作られた各モニターが自分の値として残すフィールドです。たとえば `monitorDestination` や `dnsMonitor.queryName` で、テンプレートの **テンプレートの同期設定** カードに一覧されるものです。 |
 | `criteria` | list (必須) | すべて | 各結果の判定のしかた: [条件の属性](#条件の属性) を参照。 |
 
 ### モニタータイプごとの設定
 
-アドレス以外にも設定することがあるモニタータイプは、その設定 (ログのクエリ、データベース接続、監視するクラスターなど) を専用の属性に、`jsonencode()` で書いた生の JSON として持ちます: `log_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor`、`probe_status_monitor`。
+アドレス以外にも設定することがあるモニタータイプは、その設定 (ログのクエリ、データベース接続、監視するクラスターなど) を専用の属性に、`jsonencode()` で書いた生の JSON として持ちます: `log_monitor`、`security_events_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`xcp_ng_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor`、`probe_status_monitor`。
 
 その JSON はダッシュボードのものと同じで、キーは camelCase です。中の ID は、API と同じく `{ _type = "ObjectID", value = "..." }` と書きます。1 つのサービスのエラーを数える Logs モニターの例です。
 
@@ -237,6 +239,10 @@ resource "oneuptime_monitor" "checkout_errors" {
 | `description` | string | ダッシュボードに表示される説明。 |
 | `filter_condition` | string (必須) | `All`: すべてのフィルターが一致する必要があります。`Any`: ひとつで十分です。 |
 | `filters` | list (必須) | 条件式。少なくともひとつ必要です: [フィルターのリファレンス](#フィルターのリファレンス) を参照。 |
+| `recovery_filters` | list | `filters` と同じ形のフィルターです。`filters` が一致しなくなった時点ではなく、これらが一致してはじめて条件は働かなくなります。 |
+| `recovery_filter_condition` | string | `recovery_filters` の組み合わせ方: `All` (既定) または `Any`。 |
+| `active_hours` | object | 条件を判定するのは、これらの `days` (月曜が `0`、日曜が `6`) の `from` から `to` まで (`"08:00"`) だけです。それ以外の時間は、無効な条件と同じくスキップされます。 |
+| `active_hours_timezone` | string | `active_hours` を読むタイムゾーン。例: `Europe/Oslo`。`active_hours` と一緒に設定します。 |
 | `change_monitor_status` | bool | 一致したときにモニターのステータスを変えるかどうか。 |
 | `monitor_status_id` | string | 変更先の `oneuptime_monitor_status` の ID。`change_monitor_status` が `true` のときに設定します。 |
 | `create_incidents` | bool | 一致したときにインシデントを開くかどうか。 |
@@ -249,7 +255,7 @@ resource "oneuptime_monitor" "checkout_errors" {
 
 ### インシデントとアラート
 
-`incidents` の項目は、`title` と `description` (どちらも必須)、`incident_severity_id`、`auto_resolve_incident`、`remediation_notes`、`on_call_policy_ids`、`label_ids`、`owner_team_ids`、`owner_user_ids`、`show_incident_on_status_page`、`is_private` を受け付けます。`alerts` の項目も同じものを受け付けますが、`alert_severity_id` と `auto_resolve_alert` があり、`show_incident_on_status_page` はありません。
+`incidents` の項目は、`title` と `description` (どちらも必須)、`incident_severity_id`、`auto_resolve_incident`、`remediation_notes`、`on_call_policy_ids`、`label_ids`、`owner_team_ids`、`owner_user_ids`、`incident_member_roles`、`show_incident_on_status_page`、`is_private` を受け付けます。`alerts` の項目も同じものを受け付けますが、`alert_severity_id` と `auto_resolve_alert` があり、`show_incident_on_status_page` と `incident_member_roles` はありません。`incident_member_roles` は、条件が開く各インシデントで人にロールを与えます。たとえばインシデントコマンダーです。人とロールごとに `{ role_id, user_id }` を 1 つ書きます。
 
 この条件はモニターを offline にし、オンコールポリシーを呼び出すインシデントを開き、サイトが戻ったらそれを解決します。
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### 回復するときと判定されるとき
+
+この条件は、オスロの営業時間 (月曜から金曜) だけサイトを判定し、10 分間すべてのチェックに応答するまでサイトを offline のままにします。
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## フィルターのリファレンス
 
 フィルターには `check_on` (何を見るか)、`filter_type` (どう比較するか)、`value` (何と比較するか。文字列で書きます。`True` や `False` のような真偽のチェックでは書きません) があります。
 
-フィルターは、最新のチェックの代わりに時間枠を判定することもできます。`evaluate_over_time = true` を設定し、`evaluate_over_time_minutes` に時間枠の長さを、`evaluate_over_time_type` に時間枠の読み方を指定します: `Average`、`Sum`、`Maximum Value`、`Minimum Value`、`All Values`、`Any Value`。
+フィルターは、最新のチェックの代わりに時間枠を判定することもできます。`evaluate_over_time = true` を設定し、`evaluate_over_time_minutes` に時間枠の長さを、`evaluate_over_time_type` に時間枠の読み方を指定します: `Average`、`Sum`、`Maximum Value`、`Minimum Value`、`Percentile`、`All Values`、`Any Value`、`Count`、`Percentage`、`Status Changes`、`Previous Check`。`Percentile` は `evaluate_over_time_percentile` のパーセンタイルをフィルターの値と比較します (未設定なら 95)。`Count`、`Percentage`、`Status Changes` は、プローブごとに、条件を満たした期間内のチェックの数、その割合 (%)、または条件を満たす状態と満たさない状態の間で変化した回数を数え、その数を `evaluate_over_time_count_filter_type` の指定どおりに `evaluate_over_time_count_value` と比較します (未設定なら `Greater Than` 0)。
 
 `All Values` は時間枠内のすべてのチェックがルールに違反したことを意味するので、時間枠がデータで埋まってはじめて一致します。作成したばかりのモニターは、最初のチェックで一致するのではなく、時間枠が埋まるのを待ちます。時間枠はモニターの `monitoring_interval` の 2 倍以上にしてください。そうしないと時間枠にはチェックが 1 回しか入らず、「すべての値」は「いずれかの値」と同じ意味になります。`Any Value` は、ルールに違反したチェックが 1 回あれば一致します。これは意図した動作です。
 
 `evaluate_over_time_no_data_policy` は、時間枠に十分なデータがない間にフィルターがどうするかを決めます。`Ignore` (既定) は一致せず、`Trigger` は heartbeat と同じようにデータがないことを障害として扱い、`Treat As Zero` は時間枠を 1 つのゼロとして比較します。
+
+`Previous Check` は、各チェックを、`evaluate_over_time_minutes` 以内に行われた同じプローブの前回のチェックと比較します。測定値は `value` を取りません。`filter_type` が、前回の値を `evaluate_over_time_change_value` だけ動かした値と比較します (`Greater Than` では上へ、`Less Than` では下へ)。その変化は `evaluate_over_time_change_type` の指定どおり、チェック自体の単位での `Amount` か、前回の値に対する `Percentage` です (未設定なら `Amount` 0: どんな上昇や下降でも)。真か偽のフィルターは、条件を満たし始めたチェックで一致します。前回のチェックがない場合は `evaluate_over_time_no_data_policy` が決めます。
+
+この条件は、チェックに前回の 2 倍を超える時間がかかったときにアラートを開きます。
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### フィルターがチェックできるもの
 
@@ -302,7 +380,7 @@ criteria = [
 | ウェブサイト / API | `Is Online`、`Response Time (in ms)`、`Response Status Code`、`Response Body`、`Response Header`、`Response Header Value`、`JavaScript Expression`、`Is Request Timeout` |
 | Ping / IP | `Is Online`、`Response Time (in ms)`、`Packet Loss (in %)`、`Jitter (in ms)`、`Is Request Timeout` |
 | ポート | `Is Online`、`Response Time (in ms)` (ダッシュボードの合計接続時間)、`Port DNS Lookup Time (in ms)`、`Port TCP Connect Time (in ms)`、`Is Request Timeout` |
-| SSL 証明書 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Expires In Days`、`Expires In Hours` |
+| SSL 証明書 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Expires In Days`、`Expires In Hours` |
 | 受信リクエスト | `Incoming Request`、`Request Body`、`Request Header`、`Request Header Value`、`JavaScript Expression` |
 | 受信メール | `Email Received`、`Email Subject`、`Email From Address`、`Email To Address`、`Email Body` |
 | サーバー | `Is Online`、`CPU Usage (in %)`、`Memory Usage (in %)`、`Disk Usage (in %)` (`disk_path` と一緒に)、`Server Process Name` |
@@ -402,6 +480,14 @@ monitor_steps = [{
 ## ステップのないモニター
 
 `monitor_steps` は省略できますが、これなしで作成したモニターには結果を判定する条件がありません。プローブはステップのないモニターを飛ばし、モニターは開始時のステータスのままになります。state ではこの属性は空のままで、プランもきれいなままです。手動モニターにはステップは必要ありません。ステータスは自分で設定します。それ以外のタイプは、何かをチェックするために少なくとも 1 つのステップが必要です。
+
+## apply が残すもの
+
+`monitor_steps` を変更する apply はステップ全体を送り、OneUptime は保持しているステップをそれで置き換えます。構成で書けるのに書かれていない設定は、plan が示すとおり削除されます。ただし 2 種類の設定は、plan に表示できないため、OneUptime が保持しているとおりに残されます。apply はまず OneUptime が保持しているステップを読み、読めなければ何も書かずに失敗します。
+
+プロバイダーに属性がない設定、たとえば廃止された SNMP モニタータイプのステップがまだ保持している `snmpMonitor` や、新しい OneUptime にはあってもお使いのバージョンのプロバイダーがまだ知らない設定は、そのステップ、条件、インシデント、アラートに残ります。それぞれは、OneUptime が ID を保つために対応付けるのと同じ方法で対応付けられます。ステップは位置で、条件は名前で、インシデントやアラートはタイトルで、それ以外は位置で対応付けます。構成からそのステップ、条件、インシデント、アラートを取り除くと、設定も一緒に消えます。
+
+`jsonencode()` で書く設定、たとえば `dns_monitor`、`incident_grouping`、フィルターの `metric_monitor_options` は、書いた内容で比較されます。OneUptime がその中にさらに多くを保持していることがあります。OneUptime 自身の既定値や、ダッシュボードで設定されたキーです。これは変更ではなく、apply もそれを残します。`jsonencode()` から取り除いたキーは削除されます。リストの中では、リストの項目数が OneUptime のリストと同じである限り、OneUptime が余分に保持しているものが項目ごとに残されます。
 
 ## 通信フォーマット
 

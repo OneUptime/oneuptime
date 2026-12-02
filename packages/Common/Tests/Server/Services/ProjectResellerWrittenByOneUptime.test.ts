@@ -40,6 +40,7 @@ import {
   test,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
 jest.mock("../../../Server/EnvironmentConfig", () => {
   const billingFlag: typeof import("../Enterprise/TestBillingFlag") =
@@ -471,6 +472,8 @@ describe("a project created from a reseller's promo code (the sign-up a reseller
         onCreate.createBy.data,
         onCreate.createBy.props,
         DatabaseRequestType.Create,
+        // Who created it is the hook's stamp: the create's own write.
+        columnsTheCreateWrote(onCreate.createBy.data),
       );
     }).not.toThrow();
   });
@@ -521,7 +524,7 @@ describe("a project created from a reseller's promo code (the sign-up a reseller
         creator(),
       ),
     ).toBe(
-      "This promocode is assigned to a different user and cannot be used.",
+      "This promo code belongs to another account. Leave Promo Code empty to create the project without it.",
     );
     expect(save).not.toHaveBeenCalled();
   });

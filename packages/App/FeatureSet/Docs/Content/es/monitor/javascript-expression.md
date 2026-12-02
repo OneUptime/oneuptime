@@ -1,6 +1,6 @@
 # Expresiones JavaScript
 
-Un filtro de criterio **JavaScript Expression** decide si se cumple el criterio de un monitor con una línea de JavaScript en lugar de una comparación fija. Úselo cuando los filtros integrados no puedan expresar la condición — un campo dentro de una respuesta JSON, dos valores comparados entre sí, o varias comprobaciones combinadas con `&&` y `||`.
+Un filtro de criterio **Expresión de JavaScript** decide si se cumple el criterio de un monitor con una línea de JavaScript en lugar de una comparación fija. Úselo cuando los filtros integrados no puedan expresar la condición — un campo dentro de una respuesta JSON, dos valores comparados entre sí, o varias comprobaciones combinadas con `&&` y `||`.
 
 :::cards
 - [Cómo funciona](#cómo-funciona): Se rellenan los marcadores y luego se ejecuta la expresión.
@@ -24,16 +24,16 @@ flowchart TB
 
 Como los marcadores se sustituyen como texto, `{{responseBody.item}}` se convierte en el valor sin procesar. Una cadena tiene que ir entre comillas para ser una cadena de JavaScript; un número o un booleano no — consulte [Reglas de comillas](#reglas-de-comillas). Las expresiones se ejecutan en el servidor de OneUptime, en un entorno aislado.
 
-## Añadir un filtro JavaScript Expression
+## Añadir un filtro Expresión de JavaScript
 
 :::steps
 ### Abrir los criterios
 
-En el monitor, abra **Configuración → Criterios** y haga clic en **Editar criterios de monitoreo**, o use el paso **Criterios** de **Crear monitor**. Trabaje en el criterio que quiera cambiar, o haga clic en **Añadir criterios** para uno nuevo.
+En el monitor, abra **Configuración → Criterios** y haga clic en **Editar criterios**, o use el paso **Criterios** de **Crear monitor**. Trabaje en el criterio que quiera cambiar, o haga clic en **Añadir criterios** para uno nuevo.
 
 ### Añadir un filtro
 
-En **Filtros**, haga clic en **Añadir filtro** y ponga su **Tipo de filtro** en **JavaScript Expression**. La **Condición de filtro** es **Evaluates To True**.
+En **Filtros**, haga clic en **Añadir filtro** y ponga su **Tipo de filtro** en **Expresión de JavaScript**. La **Condición de filtro** es **Se evalúa como verdadero**.
 
 ### Escribir la expresión
 
@@ -46,7 +46,7 @@ Guarde el monitor. El filtro se evalúa en la siguiente comprobación del monito
 
 ## Variables por tipo de monitor
 
-Las expresiones JavaScript se ofrecen para los monitores de tipo Sitio web, API, Solicitud entrante, Incoming Email, Consulta SQL y Salud de la base de datos.
+Las expresiones JavaScript se ofrecen para los monitores de tipo Sitio web, API, Solicitud entrante, Correo entrante, Consulta SQL y Salud de la base de datos.
 
 ### Monitores de sitio web y de API
 

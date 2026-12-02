@@ -537,6 +537,7 @@ const TRANSLATED_LOCALES: Array<string> = [
   "de",
   "es",
   "fa",
+  "ar",
   "fr",
   "hi",
   "it",
@@ -709,13 +710,14 @@ describe("every screen this file asserts on was located in Login.tsx", () => {
     );
   });
 
-  test("all seventeen locale files are being looked at", () => {
+  test("all eighteen locale files are being looked at", () => {
     /*
      * The locale loops prove nothing if the directory read comes back short.
      * i18next's fallbackLng is "en", so a locale file that simply is not there
      * renders an English sign-in page with no error to notice.
      */
     expect(localeFileNames).toEqual([
+      "ar.json",
       "da.json",
       "de.json",
       "en.json",
@@ -1062,16 +1064,17 @@ describe("the recovery link is offered to everyone, not only to accounts that ha
      */
     expect(loginSource).toContain("setIsUsingBackupCode(false)");
     expect(loginSource).toMatch(
-      /\(selectedTotpAuth \|\| selectedWebAuthn \|\| isUsingBackupCode\) \?/,
+      /\(isUsingBackupCode \|\| \(totpAuthList\.length \+ webAuthnList\.length > 1 && \(selectedTotpAuth \|\| selectedWebAuthn\)\)\) \?/,
     );
 
     /*
      * The clear and the two selections happen together, in the one handler.
      * Clearing only the selections leaves `isUsingBackupCode` true, the picker
-     * hidden, and the recovery screen still on screen.
+     * hidden, and the recovery screen still on screen. For a single TOTP-only
+     * account (#11933), going back returns straight to its authenticator input.
      */
     expect(loginSource).toMatch(
-      /setSelectedTotpAuth\(undefined\); setSelectedWebAuthn\(undefined\); setIsUsingBackupCode\(false\);/,
+      /setSelectedTotpAuth\(\s*isSingleTotpOnly \? totpAuthList\[0\] : undefined,?\s*\); setSelectedWebAuthn\(undefined\); setIsUsingBackupCode\(false\);/,
     );
   });
 });
@@ -1171,12 +1174,13 @@ describe("codes the server mints are shown once, before anything redirects", () 
 
   test("every second-factor handler goes through completeTwoFactorLogin", () => {
     /*
-     * Four call sites: the TOTP challenge, the security key, the backup code
-     * and the enrolment. Any one of them calling `login` directly skips the
-     * show-once screen for its path -- and for the enrolment path that means
-     * navigating away from the only copy of the codes.
+     * Five call sites: the TOTP challenge, the security key, the backup code,
+     * the authenticator app's enrolment and the security key's enrolment
+     * (#9764). Any one of them calling `login` directly skips the show-once
+     * screen for its path -- and for an enrolment that means navigating away
+     * from the only copy of the codes.
      */
-    expect(countOccurrences(loginSource, "completeTwoFactorLogin(")).toBe(4);
+    expect(countOccurrences(loginSource, "completeTwoFactorLogin(")).toBe(5);
     expect(guardedBlockFor(TOTP_FORM).block).toContain(
       "completeTwoFactorLogin(",
     );
@@ -1187,6 +1191,29 @@ describe("codes the server mints are shown once, before anything redirects", () 
     expect(loginSource).toMatch(
       /verifyResult instanceof HTTPErrorResponse[\s\S]{0,400}?completeTwoFactorLogin\(/,
     );
+
+    /*
+     * The security key's enrolment (#9764) is a handler of its own: it hands
+     * the codes its answer carried on, as the authenticator app's does.
+     */
+    const marker: string =
+      "const registerSecurityKey: RegisterSecurityKeyFunction";
+    const start: number = loginSource.indexOf(marker);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const securityKeyEnrolment: string = loginSource.slice(
+      start,
+      loginSource.indexOf("finally {", start),
+    );
+
+    expect(securityKeyEnrolment).toContain(
+      "const enrolmentMiscData: JSONObject = getMiscData(result);",
+    );
+    expect(securityKeyEnrolment).toMatch(
+      /completeTwoFactorLogin\(\s*user,\s*enrolmentMiscData,\s*enrolmentMiscData\["hasBackupCodes"\] !== true,/,
+    );
+    expect(securityKeyEnrolment).not.toMatch(DIRECT_LOGIN_CALL);
   });
 
   test("the password-only path still signs in directly", () => {

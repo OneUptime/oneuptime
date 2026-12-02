@@ -7,6 +7,10 @@ import Protocol from "../../Types/API/Protocol";
 import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import Email from "../../Types/Email/EmailMessage";
+import {
+  getCcAddresses,
+  getReplyToAddress,
+} from "../../Types/Email/EmailRecipients";
 import EmailServer from "../../Types/Email/EmailServer";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -14,6 +18,7 @@ import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 
 export class MailService extends BaseService {
   @CaptureSpan()
@@ -50,6 +55,7 @@ export class MailService extends BaseService {
     const blockedProjectRefusal: HTTPErrorResponse | null =
       await BlockedProjectNotifications.getRefusal({
         channel: "Email",
+        deliveryChannel: NotificationDeliveryChannel.Email,
         projectId: options?.projectId,
         userOnCallLogTimelineId: options?.userOnCallLogTimelineId,
       });
@@ -58,10 +64,39 @@ export class MailService extends BaseService {
       return blockedProjectRefusal;
     }
 
+    const { ccEmails, replyToEmail, ...envelope }: Email = mail;
+
+    /*
+     * The envelope as JSON: the files it carries (a cost report's CSV,
+     * EmailAttachment) are plain objects of text, read back by the mail
+     * API (readEmailAttachments).
+     */
     const body: JSONObject = {
-      ...mail,
+      ...(envelope as unknown as JSONObject),
       toEmail: mail.toEmail.toString(),
     };
+
+    /*
+     * Who is copied and where a reply goes (Give Feedback, #8893), as text:
+     * an Email crosses JSON as an object of its own. Left out when unset, so
+     * every other email is posted exactly as before.
+     */
+    const ccAddresses: Array<string> = getCcAddresses({
+      toEmail: mail.toEmail,
+      ccEmails: ccEmails,
+    });
+
+    if (ccAddresses.length > 0) {
+      body["ccEmails"] = ccAddresses;
+    }
+
+    const replyToAddress: string | null = getReplyToAddress({
+      replyToEmail: replyToEmail,
+    });
+
+    if (replyToAddress) {
+      body["replyToEmail"] = replyToAddress;
+    }
 
     if (options && options.mailServer) {
       body["SMTP_ID"] = options.mailServer.id?.toString();
@@ -95,6 +130,27 @@ export class MailService extends BaseService {
       body["SMTP_SCOPE"] = options.mailServer.scope || undefined;
       body["SMTP_OAUTH_PROVIDER_TYPE"] =
         options.mailServer.oauthProviderType || undefined;
+      /*
+       * The keys of a provider with an HTTP API of its own (Amazon SES,
+       * SendGrid, Mailgun, Postmark, Resend). Only the transport's own are
+       * set on the EmailServer (ProjectSmtpConfigService.toEmailServer), and
+       * the notification service reads them back the same way
+       * (MailService.getEmailServer).
+       */
+      body["SMTP_API_KEY"] = options.mailServer.apiKey || undefined;
+      body["SMTP_AWS_ACCESS_KEY_ID"] =
+        options.mailServer.awsAccessKeyId || undefined;
+      body["SMTP_AWS_SECRET_ACCESS_KEY"] =
+        options.mailServer.awsSecretAccessKey || undefined;
+      body["SMTP_AWS_REGION"] = options.mailServer.awsRegion || undefined;
+      // A project's Amazon SES role (#7378): its ARN, and the config row's own project.
+      body["SMTP_AWS_ROLE_ARN"] = options.mailServer.awsRoleArn || undefined;
+      body["SMTP_AWS_ROLE_PROJECT_ID"] =
+        options.mailServer.awsRoleProjectId || undefined;
+      body["SMTP_MAILGUN_DOMAIN"] =
+        options.mailServer.mailgunDomain || undefined;
+      body["SMTP_MAILGUN_REGION"] =
+        options.mailServer.mailgunRegion || undefined;
     }
 
     if (options?.userOnCallLogTimelineId) {

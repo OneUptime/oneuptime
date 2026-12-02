@@ -1,4 +1,3 @@
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import NotificationRuleConditionElement from "./NotificationRuleCondition";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationRuleCondition, {
@@ -7,10 +6,12 @@ import NotificationRuleCondition, {
   NotificationRuleConditionUtil,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
-import Button, { ButtonSize } from "Common/UI/Components/Button/Button";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import RuleAppliesToChoice from "Common/UI/Components/RuleCriteria/RuleAppliesToChoice";
 import React, { FunctionComponent, ReactElement, useEffect } from "react";
-import Label from "Common/Models/DatabaseModels/Label";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
@@ -19,6 +20,9 @@ import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMai
 import SecurityCasePriority from "Common/Models/DatabaseModels/SecurityCasePriority";
 import SecurityCaseStatus from "Common/Models/DatabaseModels/SecurityCaseStatus";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import Team from "Common/Models/DatabaseModels/Team";
+import FilterCondition from "Common/Types/Filter/FilterCondition";
+import { RULE_CRITERIA_LIST_CLASS_NAME } from "Common/UI/Components/RuleCriteria/RuleCriteriaRowLayout";
 import HorizontalRule from "Common/UI/Components/HorizontalRule/HorizontalRule";
 import ObjectID from "Common/Types/ObjectID";
 import { isFilterConditionNeeded } from "Common/Types/Filter/FilterConditionUtil";
@@ -32,8 +36,11 @@ export interface ComponentProps {
   value: Array<NotificationRuleCondition> | undefined;
   onChange?: undefined | ((value: Array<NotificationRuleCondition>) => void);
   eventType: NotificationRuleEventType;
-  monitors: Array<Monitor>;
-  labels: Array<Label>;
+  /*
+   * The short lists a condition picks from whole. Its monitors, labels,
+   * SLOs and policies are searched on the server, and the ones it holds
+   * read by their ids (RecordConditionPicker, #10646, #10689).
+   */
   alertStates: Array<AlertState>;
   alertSeverities: Array<AlertSeverity>;
   incidentSeverities: Array<IncidentSeverity>;
@@ -42,7 +49,17 @@ export interface ComponentProps {
   // A security case rule's: the project's own case priorities and statuses.
   securityCasePriorities?: Array<SecurityCasePriority> | undefined;
   securityCaseStatuses?: Array<SecurityCaseStatus> | undefined;
+  /*
+   * Teams the page knows already, among an owners condition's picks: the
+   * others are read by their ids (useTeamIdsAmong, #10689).
+   */
+  teams?: Array<Team> | undefined;
   monitorStatus: Array<MonitorStatus>;
+  /*
+   * How the rule combines its conditions, the form's Match Condition: the
+   * conditions after the first read "And" for All, "Or" for Any.
+   */
+  filterCondition?: FilterCondition | undefined;
   /*
    * When the conditions are checked, in English: drawn over them while
    * "Only ... that match conditions" is picked, and left out while the rule
@@ -181,40 +198,48 @@ const NotificationRuleConditions: FunctionComponent<ComponentProps> = (
         matchingDescription={props.conditionsDescription}
         dataTestId="notification-rule-applies-to"
       >
-        <div data-testid="notification-rule-conditions">
-          {rows.map((row: ConditionRow) => {
-            return (
-              <NotificationRuleConditionElement
-                {...props}
-                key={row.key}
-                initialValue={row.condition}
-                onDelete={() => {
-                  setRows((current: Array<ConditionRow>) => {
-                    return current.filter((item: ConditionRow): boolean => {
-                      return item.key !== row.key;
+        <div
+          className="space-y-4 rounded-lg border border-gray-200 bg-white p-4"
+          data-testid="notification-rule-conditions"
+        >
+          <ol className={RULE_CRITERIA_LIST_CLASS_NAME}>
+            {rows.map((row: ConditionRow, index: number) => {
+              return (
+                <NotificationRuleConditionElement
+                  {...props}
+                  key={row.key}
+                  index={index}
+                  filterCondition={props.filterCondition}
+                  initialValue={row.condition}
+                  onDelete={() => {
+                    setRows((current: Array<ConditionRow>) => {
+                      return current.filter((item: ConditionRow): boolean => {
+                        return item.key !== row.key;
+                      });
                     });
-                  });
-                }}
-                onChange={(value: NotificationRuleCondition) => {
-                  setRows((current: Array<ConditionRow>) => {
-                    return current.map((item: ConditionRow): ConditionRow => {
-                      return item.key === row.key
-                        ? { key: item.key, condition: value }
-                        : item;
+                  }}
+                  onChange={(value: NotificationRuleCondition) => {
+                    setRows((current: Array<ConditionRow>) => {
+                      return current.map((item: ConditionRow): ConditionRow => {
+                        return item.key === row.key
+                          ? { key: item.key, condition: value }
+                          : item;
+                      });
                     });
-                  });
-                }}
-              />
-            );
-          })}
+                  }}
+                />
+              );
+            })}
+          </ol>
           {/*
-           * From md up a Button sits 12px in (md:ml-3, for a dialog's
-           * footer), taken back here so it lines up with the conditions.
-           * Below md it has no such margin and is as wide as they are.
+           * Adding a condition is a step inside the form, not its action:
+           * an outline button, sized to its words and in line with the
+           * conditions at every width, as the rule builder's is (#9116).
            */}
-          <div className="mt-3 md:-ml-3">
+          <div>
             <Button
               title="Add Condition"
+              buttonStyle={ButtonStyleType.OUTLINE}
               buttonSize={ButtonSize.Small}
               icon={IconProp.Add}
               disabled={checkOnByEventType.length === 0}

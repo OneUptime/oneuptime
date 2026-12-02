@@ -28,9 +28,10 @@ import {
   MAX_SESSION_REPLAY_CHUNK_BYTES,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayBudgetMetricType from "Common/Types/Rum/SessionReplayBudgetMetricType";
+import { SESSION_REPLAY_SIGNAL_SESSIONS_METRIC } from "Common/Types/Rum/SessionReplaySignalMetric";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
-import { formatBytesForCopy } from "Common/Utils/Rum/SessionReplayHealth";
+import { formatBytesForCopy } from "Common/Utils/SessionReplay/SessionReplayHealth";
 import SessionReplayBudgetMetricTypeUtil, {
   SESSION_REPLAY_BUDGET_METRIC_INTERVAL_MINUTES,
   SESSION_REPLAY_BUDGET_METRIC_PROJECT_ID_ATTRIBUTE,
@@ -500,9 +501,15 @@ describe("Session replay storage budget alerts docs", (): void => {
      * a customer copies it into a metric query as written. The reserved
      * prefix itself may be named - the page says it is refused at ingest.
      */
-    it("documents no oneuptime.rum.session.replay name the sweep does not post, on either page", (): void => {
+    it("documents no oneuptime.rum.session.replay name OneUptime does not post, on either page", (): void => {
       const allowed: Set<string> = new Set<string>([
         ...ALL_METRICS,
+        /*
+         * The other series under the prefix: the sessions that hit each of
+         * an application's own signals, which the replay ingest posts
+         * (issue #6518) and its Frustration signals section documents.
+         */
+        SESSION_REPLAY_SIGNAL_SESSIONS_METRIC,
         stripTrailingDots(SESSION_REPLAY_METRIC_NAME_PREFIX),
       ]);
 
@@ -1160,7 +1167,13 @@ describe("Session replay storage budget alerts docs", (): void => {
 
       expect(limit).toBe(GIB);
 
-      const healthCopy: string = formatBytesForCopy(limit);
+      /*
+       * The Health page holds the figure to its unit with a no-break space
+       * (#8303); the docs write the same words with a plain one.
+       */
+      const healthCopy: string = formatBytesForCopy(limit)
+        .split("\u00A0")
+        .join(" ");
       const chartCopy: string = ValueFormatter.formatValue(
         limit,
         SessionReplayBudgetMetricTypeUtil.getUnit(
@@ -1177,8 +1190,9 @@ describe("Session replay storage budget alerts docs", (): void => {
 
       expect(own).toContain("Alert on the percent, not the bytes");
       expect(own).toContain('the Health page\'s "GB" is 1024³ bytes');
+      // The chart holds its figure to its unit (#8457); the page writes a plain space.
       expect(own).toContain(
-        `a day that spends the default ${healthCopy} limit charts as about ${chartCopy}`,
+        `a day that spends the default ${healthCopy} limit charts as about ${chartCopy.replace(/\u00A0/g, " ")}`,
       );
     });
   });
@@ -1277,8 +1291,12 @@ describe("Session replay storage budget alerts docs", (): void => {
         "Common/Server/Services/TelemetryUsageBillingService.ts",
       );
 
+      /*
+       * The session replay series lead the exclusion list; since #5917 the
+       * telemetry ingestion budget series follow them in the same list.
+       */
       expect(billing).toMatch(
-        /TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES:\s*ReadonlyArray<string>\s*=\s*SessionReplayBudgetMetricTypeUtil\.getAll\(\)/,
+        /TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES:\s*ReadonlyArray<string>\s*=\s*\[\s*\.\.\.SessionReplayBudgetMetricTypeUtil\.getAll\(\)/,
       );
       expect(billing).toMatch(
         /excludeNames:[^\n]*TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES/,
@@ -1356,37 +1374,60 @@ describe("Session replay storage budget alerts docs", (): void => {
       );
 
       /*
-       * `default <chart-wide> <component>`: a component's own non-empty
-       * extraEnv wins outright - the two lists are not merged.
+       * `oneuptime.mergeExtraEnv`: merges chart-wide `extraEnv` with the
+       * component's own `extraEnv`, with a component entry winning over a
+       * chart-wide entry of the same name.
        */
       for (const component of ["app", "worker"]) {
         expect(
           readCheckout(
             `HelmChart/Public/oneuptime/templates/${component}.yaml`,
           ),
-        ).toContain(`default $.Values.extraEnv $.Values.${component}.extraEnv`);
+        ).toContain(
+          `include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.${component}.extraEnv)`,
+        );
       }
 
       /*
        * Valkey keeps nothing across a restart, on either install path:
        * neither an append-only file nor RDB snapshots.
        */
+      const valkeyService: string =
+        readCheckout("docker-compose.base.yml")
+          .split(/^ {2}valkey:\n/m)[1]
+          ?.split(/^ {2}\S[^\n]*:\n/m)[0] || "";
       const composeCommand: string =
-        readCheckout("docker-compose.base.yml").match(
-          /command: (valkey-server[^\n]*)/,
-        )?.[1] || "";
+        valkeyService.match(/^ {4}command:\s*((?:[^\n]|\n {6})*)/m)?.[1] || "";
 
+      expect(composeCommand).toContain("valkey-server");
       expect(composeCommand).toContain("--appendonly no");
       expect(composeCommand).toContain('--save ""');
 
-      // The block scalar's own lines: those indented deeper than its key.
-      const helmConfiguration: string =
-        readCheckout("HelmChart/Public/oneuptime/values.yaml").match(
-          /^([ \t]*)commonConfiguration: \|-\n((?:\1[ \t]+\S[^\n]*\n)+)/m,
-        )?.[2] || "";
+      /*
+       * The chart writes Valkey's persistence lines itself, from
+       * valkey.master.persistence (#11421): off by default, which is no
+       * append-only file, and no RDB snapshots either way.
+       */
+      const helmConfiguration: string = readCheckout(
+        "HelmChart/Public/oneuptime/templates/valkey-configmap.yaml",
+      );
+      const [withoutPersistence, afterPersistence] = (
+        helmConfiguration
+          .split("{{- if (($valkey.master).persistence).enabled }}")[1]
+          ?.split("{{- else }}")[1] || ""
+      ).split("{{- end }}");
 
-      expect(helmConfiguration).toMatch(/^\s*appendonly no\s*$/m);
-      expect(helmConfiguration).toMatch(/^\s*save ""\s*$/m);
+      // valkey.master.persistence.enabled, in the values' own valkey block.
+      const valkeyValues: string =
+        readCheckout("HelmChart/Public/oneuptime/values.yaml")
+          .split(/^valkey:\n/m)[1]
+          ?.split(/^\S/m)[0] || "";
+
+      expect(
+        valkeyValues.match(/^ {4}persistence:\n {6}enabled: (\S+)$/m)?.[1],
+      ).toBe("false");
+      expect(withoutPersistence).toMatch(/^\s*appendonly no\s*$/m);
+      expect(afterPersistence).toMatch(/^\s*save ""\s*$/m);
 
       const bullet: string =
         section(readContent(SESSION_REPLAY_PAGE), "## Self-hosted notes")
@@ -1400,8 +1441,8 @@ describe("Session replay storage budget alerts docs", (): void => {
       for (const phrase of [
         "from its own copy of the variable",
         "On Docker Compose, set it in `config.env`: one `app` container runs both.",
-        "set it in the chart-wide `extraEnv`, and also in `app.extraEnv` or `worker.extraEnv` if you set either",
-        "replaces the chart-wide list instead of adding to it",
+        "set it in the chart-wide `extraEnv`, and keep `app.extraEnv` and `worker.extraEnv` aligned if either overrides the variable",
+        "a component's own `extraEnv` entry wins over the chart-wide entry of the same name",
         "which runs without persistence by default, so a Valkey restart resets them",
       ]) {
         expect([phrase, bullet.includes(phrase)]).toEqual([phrase, true]);

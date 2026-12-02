@@ -20,13 +20,25 @@ import ObjectID from "../../Types/ObjectID";
 import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import { OnFind } from "../Types/AnalyticsDatabase/Hooks";
 import ResourceEntityFilter from "../Utils/Telemetry/ResourceEntityFilter";
+import HashedAddressSearch from "../Utils/Telemetry/HashedAddressSearch";
+import { HashedAddressSignal } from "../../Types/Telemetry/HashedAddressSearch";
 import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { JSONObject } from "../../Types/JSON";
 import { ResponseJSON } from "@clickhouse/client";
+import ModelPermission, {
+  CheckReadPermissionType,
+} from "../Types/AnalyticsDatabase/ModelPermission";
+import Query from "../Types/AnalyticsDatabase/Query";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import BadDataException from "../../Types/Exception/BadDataException";
+import MinuteRollupRange, {
+  MinuteRollupEdge,
+  MinuteRollupSplit,
+} from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 
 /**
- * Columns the proj_hist_by_minute projection can answer with. If a count
+ * Columns the proj_hist_by_minute_v2 projection can answer with. If a count
  * query touches only these columns, we can route it through the projection
  * for a 100x+ speedup over scanning the raw 1.8B-row span table. Any other
  * column (kind, name, traceId, attributes, …) forces a fallback to the
@@ -36,9 +48,49 @@ const PROJECTION_ELIGIBLE_KEYS: Set<string> = new Set([
   "projectId",
   "startTime",
   "isRootSpan",
+  "isEntrySpan",
+  "hasException",
   "primaryEntityId",
   "statusCode",
 ]);
+
+// The longest a group's value is kept, as a Logs monitor's group is.
+const MAX_SPAN_GROUP_VALUE_LENGTH: number = 256;
+
+export interface SpanAttributeGroupCount {
+  // One value per group-by attribute, in the order they were asked for.
+  values: Array<string>;
+  count: number;
+  /*
+   * The last value each context attribute asked for had in the group's
+   * spans, by attribute: what a device's group says about the device
+   * (TraceGroupAbsence, #9925). Only an attribute some span gave a value.
+   */
+  lastValues?: Record<string, string> | undefined;
+}
+
+// A group seen between two times: its values, and its context attributes'.
+export interface SpanAttributeGroup {
+  values: Array<string>;
+  lastValues?: Record<string, string> | undefined;
+}
+
+export interface SpanAttributeGroupCountResult {
+  // The groups with the most spans first, at most `limit` of them.
+  groups: Array<SpanAttributeGroupCount>;
+  // Spans matched across every group - not just the groups returned.
+  totalCount: number;
+  // Distinct groups matched, before `limit` cut them.
+  totalGroupCount: number;
+}
+
+// count() is a UInt64, a JSON string or a JSON number by server setting.
+function toSpanCount(value: unknown): number {
+  const parsed: number =
+    typeof value === "number" || typeof value === "string" ? Number(value) : 0;
+
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
 
 export class SpanService extends AnalyticsDatabaseService<Span> {
   public constructor(clickhouseDatabase?: ClickhouseDatabase | undefined) {
@@ -86,6 +138,22 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
     return countBy;
   }
 
+  /*
+   * A search for an IP address also finds the spans whose address an IP
+   * Address rule hashed, by the project's token for it (#10418): every
+   * read of spans takes it (AnalyticsDatabaseService.bindReadQuery).
+   */
+  protected override async bindReadQuery(data: {
+    query: Query<Span>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Query<Span>> {
+    return await HashedAddressSearch.bindQuery({
+      query: data.query,
+      props: data.props,
+      signal: HashedAddressSignal.Traces,
+    });
+  }
+
   /**
    * Normalize a JSON-deserialized date value to a Date instance. When a query
    * crosses the API boundary, InBetween's startValue/endValue come back as ISO
@@ -112,10 +180,11 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
    *
    * Trade-off: time bounds get rounded to the minute, so the count can be
    * inflated by spans that started in the same minute as the boundary, and
-   * the projection cannot apply the retention read filter either. That is
-   * fine for a threshold, which is what the projection serves. An exact
+   * the projection cannot apply the retention read filter either. An exact
    * count is a total the traces explorer prints beside its list, where an
    * extra minute of spans reads as a wrong total — so it reads the table.
+   * So is a telemetry check's window (MinuteRollupRange): rounded, a Traces
+   * check counted the minute it shared with the next check twice (#11334).
    */
   public override toCountStatement(countBy: CountBy<Span>): Statement {
     if (countBy.exact) {
@@ -143,6 +212,9 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
 
     // Bail out if the query references any column the projection doesn't store.
     for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
       if (!PROJECTION_ELIGIBLE_KEYS.has(key)) {
         return null;
       }
@@ -177,37 +249,120 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       return null;
     }
 
+    /*
+     * A check's window is counted exactly (MinuteRollupRange): whole by the
+     * projection when its ends are whole minutes, its whole minutes by the
+     * projection and its partial ones from the rows when it holds some
+     * (#11373), from the rows otherwise.
+     */
+    const split: MinuteRollupSplit | null =
+      MinuteRollupRange.split(startTimeFilter);
+
+    if (!MinuteRollupRange.canServe(startTimeFilter) && !split) {
+      return null;
+    }
+
+    // The projection's own key columns, as it can filter by them.
+    const projectionFilter: Statement | null =
+      SpanService.toProjectionFilter(query);
+
+    if (!projectionFilter) {
+      return null;
+    }
+
+    if (split) {
+      return this.toSplitProjectionCountStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        query: query,
+        split: split,
+        projectionFilter: projectionFilter,
+      });
+    }
+
     const statement: Statement = SQL`SELECT count() AS count FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: projectId,
     }} AND toStartOfMinute(startTime) >= toStartOfMinute(${{
       type: TableColumnType.Date,
       value: startValue,
-    }}) AND toStartOfMinute(startTime) <= toStartOfMinute(${{
-      type: TableColumnType.Date,
-      value: endValue,
-    }})`;
+    }}) AND toStartOfMinute(startTime) `;
+    statement.append(MinuteRollupRange.getEndOperator(startTimeFilter));
+    statement.append(
+      SQL` toStartOfMinute(${{
+        type: TableColumnType.Date,
+        value: endValue,
+      }})`,
+    );
+    statement.append(projectionFilter);
+
+    /*
+     * optimize_use_projections is on by default in modern ClickHouse but we
+     * set it explicitly to make the intent obvious. The 45s cap is defense
+     * in depth — projection scans should complete in <1s. This is the
+     * default (non-exact) count: 'break' keeps it what its callers have
+     * always read, 0 when the count was broken off (see countBy). A total a
+     * person reads is an exact count, which never takes this path.
+     */
+    statement.append(SpanService.getProjectionCountSettings());
+
+    return statement;
+  }
+
+  /*
+   * The filters a span projection can evaluate beside the project and the
+   * minute - isRootSpan, isEntrySpan, hasException, primaryEntityId,
+   * statusCode - as their AND terms, over the table's columns; null for a
+   * form of one it cannot (the generic path reads it). Scalar = equality,
+   * Includes = IN.
+   */
+  private static toProjectionFilter(
+    query: Record<string, unknown>,
+    tableAlias?: string | undefined,
+  ): Statement | null {
+    const column: (name: string) => string = (name: string): string => {
+      return tableAlias ? `${tableAlias}.${name}` : name;
+    };
+    const filter: Statement = new Statement();
 
     if (query["isRootSpan"] !== undefined) {
-      statement.append(
-        SQL` AND isRootSpan = ${{
+      filter.append(` AND ${column("isRootSpan")}`).append(
+        SQL` = ${{
           type: TableColumnType.Boolean,
           value: Boolean(query["isRootSpan"]),
         }}`,
       );
     }
 
+    if (query["isEntrySpan"] !== undefined) {
+      filter.append(` AND ${column("isEntrySpan")}`).append(
+        SQL` = ${{
+          type: TableColumnType.Boolean,
+          value: Boolean(query["isEntrySpan"]),
+        }}`,
+      );
+    }
+
+    if (query["hasException"] !== undefined) {
+      filter.append(` AND ${column("hasException")}`).append(
+        SQL` = ${{
+          type: TableColumnType.Boolean,
+          value: Boolean(query["hasException"]),
+        }}`,
+      );
+    }
+
     const primaryEntityIdValue: unknown = query["primaryEntityId"];
     if (primaryEntityIdValue instanceof ObjectID) {
-      statement.append(
-        SQL` AND primaryEntityId = ${{
+      filter.append(` AND ${column("primaryEntityId")}`).append(
+        SQL` = ${{
           type: TableColumnType.ObjectID,
           value: primaryEntityIdValue,
         }}`,
       );
     } else if (primaryEntityIdValue instanceof Includes) {
-      statement.append(
-        SQL` AND primaryEntityId IN (${{
+      filter.append(` AND ${column("primaryEntityId")}`).append(
+        SQL` IN (${{
           type: TableColumnType.ObjectID,
           value: primaryEntityIdValue,
         }})`,
@@ -219,15 +374,15 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
 
     const statusCodeValue: unknown = query["statusCode"];
     if (typeof statusCodeValue === "number") {
-      statement.append(
-        SQL` AND statusCode = ${{
+      filter.append(` AND ${column("statusCode")}`).append(
+        SQL` = ${{
           type: TableColumnType.Number,
           value: statusCodeValue,
         }}`,
       );
     } else if (statusCodeValue instanceof Includes) {
-      statement.append(
-        SQL` AND statusCode IN (${{
+      filter.append(` AND ${column("statusCode")}`).append(
+        SQL` IN (${{
           type: TableColumnType.Number,
           value: statusCodeValue,
         }})`,
@@ -236,23 +391,80 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       return null;
     }
 
-    /*
-     * optimize_use_projections is on by default in modern ClickHouse but we
-     * set it explicitly to make the intent obvious. The 45s cap is defense
-     * in depth — projection scans should complete in <1s. This is the
-     * default (non-exact) count: 'break' keeps it what its callers have
-     * always read, 0 when the count was broken off (see countBy). A total a
-     * person reads is an exact count, which never takes this path.
-     */
-    statement.append(
-      getQuerySettings({
-        maxExecutionTimeInSeconds: 45,
-        timeoutOverflowMode: "break",
-        additionalSettings: { optimize_use_projections: 1 },
-      }),
-    );
+    return filter;
+  }
+
+  private static getProjectionCountSettings(): string {
+    return getQuerySettings({
+      maxExecutionTimeInSeconds: 45,
+      timeoutOverflowMode: "break",
+      additionalSettings: { optimize_use_projections: 1 },
+    });
+  }
+
+  /*
+   * A check's window the projection cannot count whole (issue #11373),
+   * counted in three parts that follow on: its whole minutes by the
+   * projection, and the spans of each partial minute at its ends from the
+   * rows - from its start, up to its end - with the filters the rows' read
+   * of the whole window had. Every span in the window is counted once, and
+   * one starting on its end, which belongs to the next check, by none. A
+   * Traces check over the past hour counts the projection's minutes of its
+   * service and a minute of spans, where it counted the hour's spans.
+   */
+  private toSplitProjectionCountStatement(data: {
+    databaseName: string;
+    projectId: ObjectID;
+    query: Record<string, unknown>;
+    split: MinuteRollupSplit;
+    projectionFilter: Statement;
+  }): Statement {
+    const statement: Statement = SQL`SELECT sum(part) AS count FROM (SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND toStartOfMinute(startTime) >= toStartOfMinute(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeFrom,
+    }}) AND toStartOfMinute(startTime) < toStartOfMinute(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeTo,
+    }})`;
+    statement.append(data.projectionFilter);
+
+    for (const edge of MinuteRollupRange.getEdges(data.split)) {
+      statement
+        .append(
+          SQL` UNION ALL SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE TRUE `,
+        )
+        .append(this.toEdgeWhereStatement(data.query, edge))
+        .append(this.getRetentionReadFilter());
+    }
+
+    statement.append(`)`);
+    statement.append(SpanService.getProjectionCountSettings());
 
     return statement;
+  }
+
+  /*
+   * The rows' read of one partial minute of a split window: the read's own
+   * filters, as the generic path writes them, over that minute's part of
+   * the window, from `from` up to, not including, `to`.
+   */
+  private toEdgeWhereStatement(
+    query: Record<string, unknown>,
+    edge: MinuteRollupEdge,
+    tableAlias?: string | undefined,
+  ): Statement {
+    return this.statementGenerator.toWhereStatement(
+      {
+        ...query,
+        startTime: new InBetween<Date>(edge.from, edge.to, {
+          includesEnd: false,
+        }),
+      } as unknown as Query<Span>,
+      tableAlias ? { tableAlias: tableAlias } : undefined,
+    );
   }
 
   /**
@@ -276,7 +488,9 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
    * Two things are load-bearing for the optimizer to pick the projection:
    *   1. The time predicates AND the bucket expression must be written
    *      over toStartOfMinute(startTime) — the projection's key
-   *      expression — never raw startTime.
+   *      expression — never raw startTime. (The predicates name the
+   *      column as s.startTime, through the table's alias, since the
+   *      bucket is aliased startTime; the projection still serves it.)
    *   2. The aggregate must byte-match a stored expression: count() (NOT
    *      count(durationUnixNano) — equivalent here since the column is
    *      non-nullable), avg(durationUnixNano) or
@@ -284,7 +498,8 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
    *
    * Trade-off (same as the count override): window edges round to the
    * minute, so the boundary buckets may include spans from the partial
-   * boundary minute.
+   * boundary minute. A telemetry check's window is never rounded: it is
+   * served here only when its ends are whole minutes (MinuteRollupRange).
    */
   public override toAggregateStatement(aggregateBy: AggregateBy<Span>): {
     statement: Statement;
@@ -357,10 +572,11 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
     /*
      * Filters the projections can evaluate. Avg/P99 are served by
      * proj_agg_by_service, which is keyed only on (projectId,
-     * primaryEntityId, minute) — a statusCode/isRootSpan filter must bail.
-     * Count is also served by proj_hist_by_minute, whose key includes
-     * statusCode and isRootSpan, so those filters stay projection-servable
-     * for Count (this is the error-rate series on the overview pages).
+     * primaryEntityId, minute) — a statusCode/isRootSpan/isEntrySpan/
+     * hasException filter must bail. Count is also served by
+     * proj_hist_by_minute_v2, whose key includes statusCode, isRootSpan,
+     * isEntrySpan and hasException, so those filters stay projection-servable
+     * for Count (the error-rate and entry-span series on overview pages).
      */
     const eligibleKeys: Array<string> = [
       "projectId",
@@ -368,11 +584,19 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       "primaryEntityId",
     ];
     if (aggregateBy.aggregationType === AggregationType.Count) {
-      eligibleKeys.push("statusCode", "isRootSpan");
+      eligibleKeys.push(
+        "statusCode",
+        "isRootSpan",
+        "isEntrySpan",
+        "hasException",
+      );
     }
 
     // Bail out on any filter the projections cannot evaluate.
     for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
       if (!eligibleKeys.includes(key)) {
         return null;
       }
@@ -409,6 +633,24 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
       });
 
     /*
+     * A check's window is read exactly (MinuteRollupRange): whole by the
+     * projection when its ends are whole minutes; in minute buckets, its
+     * whole minutes by the projection and its partial ones from the rows
+     * (#11373), each partial minute a bucket of its own. In a coarser
+     * bucket an edge minute shares the bucket with whole ones, and the
+     * projection's quantile states do not merge into another quantile's,
+     * so such a window is read from the rows, as it was.
+     */
+    const split: MinuteRollupSplit | null =
+      aggregationInterval === AggregationInterval.Minute
+        ? MinuteRollupRange.split(startTimeFilter)
+        : null;
+
+    if (!MinuteRollupRange.canServe(startTimeFilter) && !split) {
+      return null;
+    }
+
+    /*
      * Bucket expression derived from the projection key via the shared
      * interval-expression map (the sub-hour tiers are not valid
      * date_trunc units): bucketing the minute-truncated timestamp
@@ -417,77 +659,120 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
      * result parsing applies.
      */
     const statement: Statement = new Statement();
+    statement
+      .append(`SELECT ${aggregateExpression} as durationUnixNano, `)
+      .append(
+        AggregateUtil.buildBucketTimestampStatement(
+          aggregationInterval,
+          "toStartOfMinute(startTime)",
+          aggregateBy.timezone,
+        ),
+      )
+      .append(` as startTime`);
+    /*
+     * The WHERE reads the table's columns through the table's alias (s).
+     * ClickHouse reads a bare name as the SELECT's alias before the
+     * column, so a bare `startTime` here was the bucket above, not the
+     * span's start: the window's first bucket starts before the window,
+     * so all of its spans were filtered out (a day chart lost its first
+     * day), and the last bucket kept spans after the window's end. The
+     * qualified reads are the columns, and the projections still serve
+     * the query.
+     */
     statement.append(
-      `SELECT ${aggregateExpression} as durationUnixNano, ${AggregateUtil.buildBucketTimestampExpression(aggregationInterval, "toStartOfMinute(startTime)")} as startTime`,
-    );
-    statement.append(
-      SQL` FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+      SQL` FROM ${databaseName}.${this.model.tableName} AS s WHERE s.projectId = ${{
         type: TableColumnType.ObjectID,
         value: projectId,
-      }} AND toStartOfMinute(startTime) >= toStartOfMinute(${{
+      }} AND toStartOfMinute(s.startTime) >= toStartOfMinute(${{
         type: TableColumnType.Date,
-        value: startValue,
-      }}) AND toStartOfMinute(startTime) <= toStartOfMinute(${{
+        value: split ? split.wholeFrom : startValue,
+      }}) AND toStartOfMinute(s.startTime) `,
+    );
+    statement.append(
+      split ? "<" : MinuteRollupRange.getEndOperator(startTimeFilter),
+    );
+    statement.append(
+      SQL` toStartOfMinute(${{
         type: TableColumnType.Date,
-        value: endValue,
+        value: split ? split.wholeTo : endValue,
       }})`,
     );
 
-    const primaryEntityIdValue: unknown = query["primaryEntityId"];
-    if (primaryEntityIdValue instanceof ObjectID) {
-      statement.append(
-        SQL` AND primaryEntityId = ${{
-          type: TableColumnType.ObjectID,
-          value: primaryEntityIdValue,
-        }}`,
-      );
-    } else if (primaryEntityIdValue instanceof Includes) {
-      statement.append(
-        SQL` AND primaryEntityId IN (${{
-          type: TableColumnType.ObjectID,
-          value: primaryEntityIdValue,
-        }})`,
-      );
-    } else if (primaryEntityIdValue !== undefined) {
-      return null;
-    }
-
     /*
-     * Only reachable for Count (the whitelist above rejects these keys for
-     * Avg/P99). Predicate translation mirrors
+     * The filters, in the order the count's are written: primaryEntityId,
+     * and (only reachable for Count: the whitelist above rejects these keys
+     * for Avg/P99) isRootSpan and statusCode. Predicate translation mirrors
      * tryBuildProjectionCountStatement: scalar = equality, Includes = IN,
      * anything else = bail to the generic path.
      */
-    if (query["isRootSpan"] !== undefined) {
-      statement.append(
-        SQL` AND isRootSpan = ${{
-          type: TableColumnType.Boolean,
-          value: Boolean(query["isRootSpan"]),
-        }}`,
+    const primaryEntityFilter: Statement | null =
+      SpanService.toProjectionFilter(
+        { primaryEntityId: query["primaryEntityId"] },
+        "s",
       );
-    }
+    const otherFilters: Statement | null = SpanService.toProjectionFilter(
+      {
+        isRootSpan: query["isRootSpan"],
+        isEntrySpan: query["isEntrySpan"],
+        hasException: query["hasException"],
+        statusCode: query["statusCode"],
+      },
+      "s",
+    );
 
-    const statusCodeValue: unknown = query["statusCode"];
-    if (typeof statusCodeValue === "number") {
-      statement.append(
-        SQL` AND statusCode = ${{
-          type: TableColumnType.Number,
-          value: statusCodeValue,
-        }}`,
-      );
-    } else if (statusCodeValue instanceof Includes) {
-      statement.append(
-        SQL` AND statusCode IN (${{
-          type: TableColumnType.Number,
-          value: statusCodeValue,
-        }})`,
-      );
-    } else if (statusCodeValue !== undefined) {
+    if (!primaryEntityFilter || !otherFilters) {
       return null;
     }
 
+    statement.append(primaryEntityFilter).append(otherFilters);
+
     statement.append(" GROUP BY startTime");
 
+    if (split) {
+      /*
+       * Each partial minute at the window's ends, aggregated from its rows
+       * into a bucket of its own: the same aggregate, by the same minute,
+       * over the read's own filters as the generic path writes them,
+       * through the table's alias (the bucket is aliased startTime).
+       */
+      const parts: Statement = new Statement()
+        .append(`SELECT durationUnixNano, startTime FROM (`)
+        .append(statement);
+
+      for (const edge of MinuteRollupRange.getEdges(split)) {
+        parts
+          .append(
+            ` UNION ALL SELECT ${aggregateExpression} as durationUnixNano, `,
+          )
+          .append(
+            AggregateUtil.buildBucketTimestampStatement(
+              aggregationInterval,
+              "toStartOfMinute(s.startTime)",
+              aggregateBy.timezone,
+            ),
+          )
+          .append(` as startTime`)
+          .append(
+            SQL` FROM ${databaseName}.${this.model.tableName} AS s WHERE TRUE `,
+          )
+          .append(this.toEdgeWhereStatement(query, edge, "s"))
+          .append(this.getRetentionReadFilter())
+          .append(" GROUP BY startTime");
+      }
+
+      parts.append(`)`);
+
+      return this.finishProjectionAggregateStatement(parts, aggregateBy);
+    }
+
+    return this.finishProjectionAggregateStatement(statement, aggregateBy);
+  }
+
+  // A span projection aggregate's order, page and settings.
+  private finishProjectionAggregateStatement(
+    statement: Statement,
+    aggregateBy: AggregateBy<Span>,
+  ): { statement: Statement; columns: Array<string> } {
     const sortOrder: SortOrder | undefined = aggregateBy.sort
       ? (Object.values(aggregateBy.sort)[0] as SortOrder | undefined)
       : undefined;
@@ -580,6 +865,318 @@ export class SpanService extends AnalyticsDatabaseService<Span> {
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
 
     return (response.data || []) as Array<JSONObject>;
+  }
+
+  /*
+   * A grouped Traces monitor's count (#9711): one span count per distinct
+   * combination of its group-by attributes' values, the busiest first, at
+   * most `limit` of them, with the total and the number of groups before
+   * the cut. The statement a grouped Logs monitor runs
+   * (LogService.toAttributeGroupCountStatement), on spans.
+   */
+  @CaptureSpan()
+  public async countByAttributeGroups(input: {
+    query: Query<Span>;
+    groupByAttributes: Array<string>;
+    limit: number;
+    props: DatabaseCommonInteractionProps;
+    // Attributes whose last value each group's spans carried is read too.
+    contextAttributes?: Array<string> | undefined;
+  }): Promise<SpanAttributeGroupCountResult> {
+    const query: Query<Span> = await this.readableQuery(input);
+
+    const dbResult: Results = await this.executeQuery(
+      this.toAttributeGroupCountStatement({
+        query: query,
+        groupByAttributes: input.groupByAttributes,
+        limit: input.limit,
+        contextAttributes: input.contextAttributes,
+      }),
+    );
+    const response: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const rows: Array<JSONObject> = response.data || [];
+    const firstRow: JSONObject | undefined = rows[0];
+
+    return {
+      groups: rows.map((row: JSONObject): SpanAttributeGroupCount => {
+        const lastValues: Record<string, string> | undefined =
+          SpanService.readContextValues(row, input.contextAttributes);
+
+        return {
+          values: SpanService.readGroupValues(row, input.groupByAttributes),
+          count: toSpanCount(row["groupCount"]),
+          ...(lastValues ? { lastValues: lastValues } : {}),
+        };
+      }),
+      totalCount: firstRow ? toSpanCount(firstRow["totalCount"]) : 0,
+      totalGroupCount: firstRow ? toSpanCount(firstRow["totalGroupCount"]) : 0,
+    };
+  }
+
+  /*
+   * The groups the monitor's spans were in from `since` up to `until`, not
+   * included, the most recently seen first, at most `limit`: what a grouped
+   * monitor expects to keep hearing from (TraceGroupAbsence). `until` is
+   * where the check's window starts, and the window holds its start
+   * (TelemetryCheckWindow), so the two never share a span. A group whose
+   * every value is empty is none - a span that names no install is no
+   * install. With `contextAttributes`, each group carries the last value its
+   * spans gave each of them (a quiet device's name and model, #9925).
+   */
+  @CaptureSpan()
+  public async findRecentAttributeGroups(input: {
+    query: Query<Span>;
+    groupByAttributes: Array<string>;
+    since: Date;
+    until: Date;
+    limit: number;
+    props: DatabaseCommonInteractionProps;
+    contextAttributes?: Array<string> | undefined;
+  }): Promise<Array<SpanAttributeGroup>> {
+    const query: Query<Span> = await this.readableQuery({
+      query: {
+        ...input.query,
+        startTime: new InBetween(input.since, input.until, {
+          includesEnd: false,
+        }),
+      },
+      props: input.props,
+    });
+
+    const statement: Statement = this.toGroupSelectStatement({
+      query: query,
+      groupByAttributes: input.groupByAttributes,
+      select: "max(startTime) AS lastSeen",
+      contextAttributes: input.contextAttributes,
+    });
+
+    statement.append(
+      ` HAVING ${SpanService.groupAliases(input.groupByAttributes)
+        .map((alias: string) => {
+          return `${alias} != ''`;
+        })
+        .join(" OR ")}`,
+    );
+    statement.append(" ORDER BY lastSeen DESC");
+    statement.append(
+      SQL` LIMIT ${{
+        value: SpanService.toGroupLimit(input.limit),
+        type: TableColumnType.Number,
+      }}`,
+    );
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: 45,
+        timeoutOverflowMode: "throw",
+        boundScanMemory: true,
+      }),
+    );
+
+    const dbResult: Results = await this.executeQuery(statement);
+    const response: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+
+    return (response.data || []).map((row: JSONObject): SpanAttributeGroup => {
+      const lastValues: Record<string, string> | undefined =
+        SpanService.readContextValues(row, input.contextAttributes);
+
+      return {
+        values: SpanService.readGroupValues(row, input.groupByAttributes),
+        ...(lastValues ? { lastValues: lastValues } : {}),
+      };
+    });
+  }
+
+  /*
+   * The grouped count as one statement - the window functions run over the
+   * grouped rows before LIMIT, so the total and the number of groups cover
+   * every group. Attribute keys are bound as parameters, never spliced in;
+   * the aliases are built from the key's position. 'throw' on a timeout,
+   * not countBy's 'break': a partial set of groups would read as devices
+   * that stopped reporting.
+   */
+  public toAttributeGroupCountStatement(input: {
+    query: Query<Span>;
+    groupByAttributes: Array<string>;
+    limit: number;
+    contextAttributes?: Array<string> | undefined;
+  }): Statement {
+    const aliases: Array<string> = SpanService.groupAliases(
+      input.groupByAttributes,
+    );
+
+    const statement: Statement = this.toGroupSelectStatement({
+      query: input.query,
+      groupByAttributes: input.groupByAttributes,
+      select:
+        "count() AS groupCount, sum(count()) OVER () AS totalCount, count() OVER () AS totalGroupCount",
+      contextAttributes: input.contextAttributes,
+    });
+
+    // Busiest first; the values break ties so the cut is stable.
+    statement.append(
+      ` ORDER BY groupCount DESC, ${aliases
+        .map((alias: string) => {
+          return `${alias} ASC`;
+        })
+        .join(", ")}`,
+    );
+    statement.append(
+      SQL` LIMIT ${{
+        value: SpanService.toGroupLimit(input.limit),
+        type: TableColumnType.Number,
+      }}`,
+    );
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: 45,
+        timeoutOverflowMode: "throw",
+        boundScanMemory: true,
+      }),
+    );
+
+    return statement;
+  }
+
+  /*
+   * SELECT <select>, <the group values>[, <the context values>] FROM Span
+   * WHERE <query> GROUP BY <the group values>. A context value is the last
+   * value an attribute had in the group's spans, the latest span that gave
+   * one winning (argMaxIf): a device renamed in the window reads by its new
+   * name, and a span that names none does not blank it.
+   */
+  private toGroupSelectStatement(input: {
+    query: Query<Span>;
+    groupByAttributes: Array<string>;
+    select: string;
+    contextAttributes?: Array<string> | undefined;
+  }): Statement {
+    if (input.groupByAttributes.length === 0) {
+      throw new BadDataException(
+        "At least one attribute is needed to group spans by.",
+      );
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+    const aliases: Array<string> = SpanService.groupAliases(
+      input.groupByAttributes,
+    );
+
+    const statement: Statement = new Statement();
+    statement.append(`SELECT ${input.select}`);
+
+    input.groupByAttributes.forEach((key: string, index: number) => {
+      statement.append(
+        SQL`, substringUTF8(attributes[${{
+          value: key,
+          type: TableColumnType.Text,
+        }}], 1, `,
+      );
+      statement.append(`${MAX_SPAN_GROUP_VALUE_LENGTH}) AS ${aliases[index]}`);
+    });
+
+    (input.contextAttributes || []).forEach((key: string, index: number) => {
+      statement.append(
+        SQL`, argMaxIf(substringUTF8(attributes[${{
+          value: key,
+          type: TableColumnType.Text,
+        }}], 1, `,
+      );
+      statement.append(`${MAX_SPAN_GROUP_VALUE_LENGTH}), startTime, `);
+      statement.append(
+        SQL`attributes[${{
+          value: key,
+          type: TableColumnType.Text,
+        }}] != '')`,
+      );
+      statement.append(` AS ${SpanService.contextAlias(index)}`);
+    });
+
+    statement
+      .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
+      .append(this.statementGenerator.toWhereStatement(input.query))
+      .append(this.getRetentionReadFilter());
+
+    statement.append(` GROUP BY ${aliases.join(", ")}`);
+
+    return statement;
+  }
+
+  // The query after the count hooks and the read permission, as countBy reads it.
+  private async readableQuery(input: {
+    query: Query<Span>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Query<Span>> {
+    const countBy: CountBy<Span> = await this.onBeforeCount({
+      query: input.query,
+      props: input.props,
+      skip: 0,
+      limit: 1,
+    });
+
+    const permission: CheckReadPermissionType<Span> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(countBy.query, input.props),
+        null,
+        input.props,
+      );
+
+    return permission.query;
+  }
+
+  private static groupAliases(groupByAttributes: Array<string>): Array<string> {
+    return groupByAttributes.map((_key: string, index: number) => {
+      return `__group_${index}`;
+    });
+  }
+
+  private static toGroupLimit(limit: number): number {
+    const value: number = Math.floor(Number(limit));
+
+    if (!Number.isFinite(value) || value < 1) {
+      throw new BadDataException("The group limit must be a positive number.");
+    }
+
+    return value;
+  }
+
+  private static readGroupValues(
+    row: JSONObject,
+    groupByAttributes: Array<string>,
+  ): Array<string> {
+    return groupByAttributes.map((_key: string, index: number): string => {
+      const value: unknown = row[`__group_${index}`];
+
+      return value === undefined || value === null ? "" : String(value);
+    });
+  }
+
+  private static contextAlias(index: number): string {
+    return `__context_${index}`;
+  }
+
+  // The context attributes a row gave a value, by attribute; undefined if none.
+  private static readContextValues(
+    row: JSONObject,
+    contextAttributes: Array<string> | undefined,
+  ): Record<string, string> | undefined {
+    const values: Record<string, string> = {};
+
+    (contextAttributes || []).forEach((key: string, index: number) => {
+      const value: unknown = row[SpanService.contextAlias(index)];
+
+      if (value !== undefined && value !== null && String(value) !== "") {
+        values[key] = String(value);
+      }
+    });
+
+    return Object.keys(values).length > 0 ? values : undefined;
   }
 }
 

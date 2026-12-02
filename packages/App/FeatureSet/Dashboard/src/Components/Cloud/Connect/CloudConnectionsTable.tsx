@@ -1,3 +1,6 @@
+import LinkedConnectionNotice, {
+  LinkedConnectionState,
+} from "../../Connections/LinkedConnection";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -13,17 +16,23 @@ import {
   readCloudConnectionReadSummary,
 } from "Common/Types/CloudConnection/CloudConnectionTest";
 import { getAwsCloudStreamDeleteCommand } from "Common/Types/CloudConnection/CloudStreamTemplate";
+import { getAwsOrganizationManagementAccountId } from "Common/Types/CloudConnection/CloudOrganizationAgents";
+import { getAwsCloudStreamOrganizationDeleteCommand } from "Common/Types/CloudConnection/CloudStreamOrganization";
 import OneUptimeDate from "Common/Types/Date";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
+import {
+  ActionButtonPlacement,
+  RowActionConfirmation,
+} from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -31,7 +40,12 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  composedValue,
+  formatList,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
@@ -50,15 +64,25 @@ import {
   getLastReadKey,
   hasCloudConnectionReadEnded,
   readCloudConnectionNow,
+  readCloudStreamHostSubscription,
   stopCloudStreaming,
 } from "./CloudConnectApi";
 import CloudConnectionLogo from "./CloudConnectionLogo";
 import CloudConnectionTestDialog from "./CloudConnectionTestDialog";
+import { getAzureStreamStopCommand } from "./CloudStreamAzureSetup";
+import CloudStreamAzureDialog from "./CloudStreamAzureDialog";
 import CloudStreamDialog from "./CloudStreamDialog";
+import { CLOUD_STREAM_COMMAND_MAX_HEIGHT } from "./CloudStreamParts";
+import { getGcpStreamStopCommand } from "./CloudStreamGcpSetup";
+import CloudStreamGcpDialog from "./CloudStreamGcpDialog";
 import {
   CloudStreamStatusWords,
+  CloudStreamUpdateWords,
+  STREAM_OLDER_STACKS_SENTENCE,
+  STREAM_UPDATE_LABEL,
   getCloudStreamStackRegions,
   getCloudStreamStatusWords,
+  getCloudStreamUpdateWords,
 } from "./CloudStreamWords";
 import {
   CloudConnectionHealth,
@@ -68,15 +92,23 @@ import {
   NOT_READ_YET,
   READING_NOW,
   doesNameSayCloud,
+  drawCloudFailureDetails,
   drawCloudTemplate,
   getAccountsNotInName,
   getChangesRecordedWords,
   getCloudConnectionHealth,
+  getCloudReadWarnings,
   getCloudReadFailureWords,
   getCloudReadIntervalWords,
   getCloudRegionNames,
+  getReadWarningsWords,
   getResourceCountWords,
+  READ_WARNINGS_DESCRIPTION,
+  READ_WARNINGS_TITLE,
 } from "./CloudConnectionWords";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * The project's cloud connections, a row each, in three columns: the
@@ -88,8 +120,10 @@ import {
  *
  * What can be done with a connection: read it now (the row then says it
  * is reading, and the list catches up by itself when the read ends), test
- * it, see why it failed, stream an AWS account's metrics and logs (and
- * stop), turn it off or on, edit or remove it. A
+ * it, see why it failed, stream its metrics and logs - an AWS account's
+ * through Firehose, an Azure subscription's through event hubs OneUptime
+ * reads, a Google Cloud project's logs through Pub/Sub - and stop, turn it
+ * off or on, edit or remove it. A
  * connection waiting for its first read is watched the same way, quietly:
  * its row shows what the read found once it ends. Create and
  * edit go through CloudConnectionFormModal (opened by the page): its
@@ -100,6 +134,11 @@ import {
 export interface ComponentProps {
   refreshToggle: string;
   updateGate: PermissionGateResult;
+  /*
+   * The connection a link names, for a reader who may only see connections
+   * (#11553): the list shows it alone, named, until they show them all.
+   */
+  linkedConnection?: LinkedConnectionState | undefined;
   // Where the resources are listed: Cloud > All Resources.
   resourcesRoute: Route;
   onEdit: (connection: CloudConnection) => void;
@@ -126,7 +165,11 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
   const [testItem, setTestItem] = useState<CloudConnection | null>(null);
   const [testRun, setTestRun] = useState<number>(0);
   const [errorItem, setErrorItem] = useState<CloudConnection | null>(null);
-  // The AWS connection whose streaming dialog is open.
+  // The connection whose last read's warnings are open.
+  const [warningsItem, setWarningsItem] = useState<CloudConnection | null>(
+    null,
+  );
+  // The connection whose streaming dialog is open, of whichever cloud.
   const [streamItem, setStreamItem] = useState<CloudConnection | null>(null);
   const [notice, setNotice] = useState<
     { type: AlertType; text: string } | undefined
@@ -300,8 +343,8 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
 
   /*
    * Why a read failed, in the words a test uses for the same failure - what
-   * went wrong and what to do - with the cloud's own answer under them, and
-   * the cloud's step-by-step guide.
+   * went wrong and what to do - with the cloud's own answer folded under
+   * them (OtherSystemDetails), and the cloud's step-by-step guide.
    */
   const renderLastError: (item: CloudConnection) => ReactElement = (
     item: CloudConnection,
@@ -333,19 +376,17 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        <div>
-          <div className="text-xs font-medium text-gray-500">
-            {translator.translateText("Details")}
-          </div>
-          <pre
-            aria-label={translator.translateText("Full error message")}
-            tabIndex={0}
-            className="mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 p-4 text-sm text-gray-800"
-            data-testid="cloud-connection-error"
-          >
-            {item.lastError}
-          </pre>
-        </div>
+        {/*
+         * The cloud's own answer, folded under Details with its copy
+         * button (#7268): open when no words of OneUptime's say what it
+         * means, as it is then all there is to read.
+         */}
+        <OtherSystemDetails
+          details={drawCloudFailureDetails(translator, item.lastError || "")}
+          isOpenByDefault={!words}
+          className=""
+          dataTestId="cloud-connection-error-details"
+        />
 
         {definition ? (
           <a
@@ -362,6 +403,133 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
         )}
       </div>
     );
+  };
+
+  // The streaming dialog closes: what it saw arrive, in the row too.
+  const closeStreamDialog: () => void = (): void => {
+    setStreamItem(null);
+    refresh();
+  };
+
+  /*
+   * Stop streaming asks first, in its cloud's words: what stops at once,
+   * what stays in the cloud - and is billed - until it is deleted, and the
+   * command, for the cloud's own shell, that deletes it.
+   */
+  const getStopStreamingConfirmation: (
+    item: CloudConnection,
+  ) => RowActionConfirmation = (
+    item: CloudConnection,
+  ): RowActionConfirmation => {
+    const connectionId: string = item.id?.toString() || "";
+    const name: string = item.name || "";
+    let description: string;
+    let stays: string | undefined;
+    let command: string;
+    /*
+     * A connection that reads an AWS Organization may stream every account
+     * of it: its command, for the management account, deletes that
+     * account's stacks and, when there is one, the StackSet's.
+     */
+    let isOrganization: boolean = false;
+
+    if (item.provider === CloudProvider.Azure) {
+      description = translator.translateTemplate(
+        "OneUptime stops reading the event hubs of {{name}} at once, and the connection reads all its metrics on its schedule again. What was read stays.",
+        { name },
+      );
+      stays = translator.translateText(
+        translationKey(
+          "The event hubs and the diagnostic settings stay in Azure, and Azure bills them, until they are deleted. To delete them, run this in Azure Cloud Shell:",
+        ),
+      );
+      // The subscription its event hubs are read in, then the ones it reads.
+      command = getAzureStreamStopCommand({
+        connectionId,
+        hostSubscriptionId: readCloudStreamHostSubscription(item.streamState),
+        config: item.config,
+        lastPullResult: item.lastPullResult,
+      });
+    } else if (item.provider === CloudProvider.GCP) {
+      description = translator.translateTemplate(
+        "Every stream key of {{name}} stops working at once, and what Pub/Sub pushes is refused from now on. What was delivered stays.",
+        { name },
+      );
+      stays = translator.translateText(
+        translationKey(
+          "The log sinks, the topic and its push subscription stay in Google Cloud, and Pub/Sub keeps pushing, until they are deleted. To delete them, run this in Google Cloud Shell:",
+        ),
+      );
+      command = getGcpStreamStopCommand({
+        connectionId,
+        config: item.config,
+        lastPullResult: item.lastPullResult,
+      });
+    } else {
+      // Where its streams delivered from, then where the read found resources.
+      const regions: Array<string> = getCloudStreamStackRegions({
+        streamSummary: item.streamSummary,
+        lastPullResult: item.lastPullResult,
+      });
+      const managementAccountId: string | null =
+        getAwsOrganizationManagementAccountId(item.config);
+
+      isOrganization = Boolean(managementAccountId);
+      description = translator.translateTemplate(
+        "Every stream key of {{name}} stops working at once, and the connection reads all its metrics on its schedule again. What was delivered stays.",
+        { name },
+      );
+      // One paragraph that ends at the command: for an organization, where to run it.
+      stays = managementAccountId
+        ? translator.translateTemplate(
+            "The streams stay in AWS, and AWS bills them, until their stacks are deleted. To delete them, the member accounts' too, run this in AWS CloudShell in the management account {{account}}:",
+            { account: managementAccountId },
+            { setsValuesApart: true },
+          )
+        : translator.translateText(
+            translationKey(
+              "The streams stay in AWS, and AWS bills them, until their stacks are deleted. To delete them, run this in AWS CloudShell:",
+            ),
+          );
+      command = managementAccountId
+        ? getAwsCloudStreamOrganizationDeleteCommand({ connectionId, regions })
+        : getAwsCloudStreamDeleteCommand({ connectionId, regions });
+    }
+
+    return {
+      title: "Stop streaming",
+      description,
+      submitButtonText: "Stop streaming",
+      submitButtonType: ButtonStyleType.DANGER,
+      details: (
+        <div
+          className="space-y-2"
+          data-testid="cloud-connection-stop-streaming"
+        >
+          <p
+            className="text-sm text-gray-700"
+            data-testid={
+              isOrganization
+                ? "cloud-connection-stop-streaming-organization"
+                : undefined
+            }
+          >
+            {stays}
+          </p>
+          {/*
+           * As tall as the streaming dialog's command at most: Azure's runs
+           * to twenty lines, and the question and its buttons stay in view
+           * with it. Its copy button takes it all.
+           */}
+          <CodeBlock
+            code={command}
+            language="bash"
+            wrapLongLines={true}
+            maxHeight={CLOUD_STREAM_COMMAND_MAX_HEIGHT}
+          />
+        </div>
+      ),
+    };
   };
 
   return (
@@ -388,7 +556,19 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           userPreferencesKey="cloud-connections-table"
           query={{
             projectId: ProjectUtil.getCurrentProjectId()!,
+            ...(props.linkedConnection?.filterId
+              ? { _id: props.linkedConnection.filterId }
+              : {}),
           }}
+          topContent={
+            props.linkedConnection?.connection ? (
+              <LinkedConnectionNotice
+                connection={props.linkedConnection.connection}
+                onShowAll={props.linkedConnection.showAll}
+                dataTestId="cloud-connections-linked-connection"
+              />
+            ) : undefined
+          }
           selectMoreFields={{
             provider: true,
             config: true,
@@ -399,6 +579,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
             lastError: true,
             streamKeyCreatedAt: true,
             streamSummary: true,
+            streamState: true,
           }}
           onFetchSuccess={(
             data: Array<CloudConnection>,
@@ -545,18 +726,43 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
             /*
              * An AWS account's CloudWatch metrics and logs, delivered by
              * Amazon Data Firehose within minutes of CloudWatch having them
-             * (CloudStreamDialog) - and the way to stop.
+             * (CloudStreamDialog); an Azure subscription's, sent to event
+             * hubs OneUptime reads every minute (CloudStreamAzureDialog);
+             * a Google Cloud project's logs, pushed through Pub/Sub as they
+             * are written (CloudStreamGcpDialog) - and the way to stop.
              */
             {
               title: "Stream metrics and logs",
               icon: IconProp.Signal,
               buttonStyleType: ButtonStyleType.OUTLINE,
               isVisible: (item: CloudConnection): boolean => {
-                return item.provider === CloudProvider.AWS;
+                return (
+                  item.provider === CloudProvider.AWS ||
+                  item.provider === CloudProvider.Azure
+                );
               },
               disabled: !props.updateGate.isAllowed,
               tooltip: props.updateGate.isAllowed
-                ? "Have Amazon Data Firehose deliver its CloudWatch metrics and logs within minutes."
+                ? "Have the cloud send its metrics and logs within minutes, between reads."
+                : props.updateGate.disabledReason,
+              onClick: (
+                item: CloudConnection,
+                onCompleteAction: VoidFunction,
+              ): void => {
+                setStreamItem(item);
+                onCompleteAction();
+              },
+            },
+            {
+              title: "Stream logs",
+              icon: IconProp.Signal,
+              buttonStyleType: ButtonStyleType.OUTLINE,
+              isVisible: (item: CloudConnection): boolean => {
+                return item.provider === CloudProvider.GCP;
+              },
+              disabled: !props.updateGate.isAllowed,
+              tooltip: props.updateGate.isAllowed
+                ? "Have Cloud Logging push its logs through Pub/Sub as they are written."
                 : props.updateGate.disabledReason,
               onClick: (
                 item: CloudConnection,
@@ -572,50 +778,18 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
               buttonStyleType: ButtonStyleType.OUTLINE,
               isVisible: (item: CloudConnection): boolean => {
                 return (
-                  item.provider === CloudProvider.AWS &&
+                  (item.provider === CloudProvider.AWS ||
+                    item.provider === CloudProvider.Azure ||
+                    item.provider === CloudProvider.GCP) &&
                   Boolean(item.streamKeyCreatedAt)
                 );
               },
               disabled: !props.updateGate.isAllowed,
               tooltip: props.updateGate.isAllowed
-                ? "Refuse what its streams deliver from now on."
+                ? "Stop taking what its streams send from now on."
                 : props.updateGate.disabledReason,
               getConfirmation: (item: CloudConnection) => {
-                return {
-                  title: "Stop streaming",
-                  description: translator.translateTemplate(
-                    "Every stream key of {{name}} stops working at once, and the connection reads all its metrics on its schedule again. What was delivered stays.",
-                    { name: item.name || "" },
-                  ),
-                  submitButtonText: "Stop streaming",
-                  submitButtonType: ButtonStyleType.DANGER,
-                  details: (
-                    <div
-                      className="space-y-2"
-                      data-testid="cloud-connection-stop-streaming"
-                    >
-                      <p className="text-sm text-gray-700">
-                        {translator.translateText(
-                          translationKey(
-                            "The streams stay in AWS, and AWS bills them, until their stacks are deleted. To delete them, run this in AWS CloudShell:",
-                          ),
-                        )}
-                      </p>
-                      <CodeBlock
-                        code={getAwsCloudStreamDeleteCommand({
-                          connectionId: item.id?.toString() || "",
-                          // Where its streams delivered from, then where the read found resources.
-                          regions: getCloudStreamStackRegions({
-                            streamSummary: item.streamSummary,
-                            lastPullResult: item.lastPullResult,
-                          }),
-                        })}
-                        language="bash"
-                        wrapLongLines={true}
-                      />
-                    </div>
-                  ),
-                };
+                return getStopStreamingConfirmation(item);
               },
               onClick: async (
                 item: CloudConnection,
@@ -673,6 +847,8 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
               field: { name: true },
               title: "Account",
               type: FieldType.Element,
+              // A mark beside the name: the name reads its own way, the cell the page's.
+              getLineText: drawsItsOwnLines,
               getElement: (item: CloudConnection): ReactElement => {
                 const definition: CloudConnectionDefinition | undefined =
                   getCloudConnectionDefinition(item.provider);
@@ -710,12 +886,11 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                     <CloudConnectionLogo provider={item.provider} size="md" />
                     {/* A long name or account list is cut, not the table widened. */}
                     <div className="min-w-0 max-w-[15rem]">
-                      <div
+                      <IsolatedLine
+                        text={item.name || ""}
                         className="truncate text-sm font-medium text-gray-900"
                         title={item.name || ""}
-                      >
-                        {item.name}
-                      </div>
+                      />
                       {subtitle ? (
                         <div
                           className="truncate text-xs text-gray-500"
@@ -725,7 +900,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                           {cloud || ""}
                           {accounts.length > 0 ? (
                             <span data-testid="cloud-connection-accounts">
-                              {cloud ? " · " : ""}
+                              {cloud ? <InlineSeparator /> : null}
                               {accounts.join(", ")}
                             </span>
                           ) : (
@@ -755,8 +930,11 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                   getCloudConnectionDefinition(item.provider);
                 // How its streams are doing: nothing while it streams nothing.
                 const stream: CloudStreamStatusWords | null =
-                  item.provider === CloudProvider.AWS
+                  item.provider === CloudProvider.AWS ||
+                  item.provider === CloudProvider.Azure ||
+                  item.provider === CloudProvider.GCP
                     ? getCloudStreamStatusWords({
+                        provider: item.provider,
                         streamKeyCreatedAt: item.streamKeyCreatedAt,
                         streamSummary: item.streamSummary,
                         now: new Date(),
@@ -806,6 +984,22 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                   );
                 }
 
+                // What its last read could not read, though it worked.
+                const warnings: Array<string> = getCloudReadWarnings(item);
+                /*
+                 * A stream from stacks made before OneUptime streamed every
+                 * key metric: the dialog's command updates them.
+                 */
+                const stacksToUpdate: CloudStreamUpdateWords | null =
+                  stream && stream.state === "receiving"
+                    ? getCloudStreamUpdateWords({
+                        provider: item.provider,
+                        streamKeyCreatedAt: item.streamKeyCreatedAt,
+                        streamSummary: item.streamSummary,
+                        now: new Date(),
+                      })
+                    : null;
+
                 return (
                   <div className="min-w-0 space-y-1">
                     <Pill
@@ -813,11 +1007,36 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                       text={health.label}
                       tooltip={
                         health.tooltipIsError
-                          ? health.tooltip
+                          ? drawCloudFailureDetails(translator, health.tooltip)
                           : translator.translateText(health.tooltip)
                       }
+                      isTooltipUserContent={true}
                     />
                     {lastRead}
+                    {warnings.length > 0 ? (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        data-testid="cloud-connection-warnings"
+                        className="flex items-center gap-1 text-start text-xs font-medium text-amber-700 hover:underline"
+                        onClick={(): void => {
+                          setWarningsItem(item);
+                        }}
+                      >
+                        <Icon
+                          icon={IconProp.Alert}
+                          className="h-3 w-3 flex-shrink-0"
+                        />
+                        <span>
+                          {drawCloudTemplate(
+                            translator,
+                            getReadWarningsWords(warnings.length),
+                          )}
+                        </span>
+                      </button>
+                    ) : (
+                      <></>
+                    )}
                     {/* How often it is read - not while it is turned off. */}
                     {definition && item.isEnabled !== false ? (
                       <div
@@ -851,6 +1070,40 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                         />
                         <span>{translator.translateText(stream.label)}</span>
                       </div>
+                    ) : (
+                      <></>
+                    )}
+                    {stacksToUpdate ? (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        data-testid="cloud-connection-stream-update"
+                        className="flex items-center gap-1 text-start text-xs font-medium text-amber-700 hover:underline"
+                        title={translator.translateTemplate(
+                          STREAM_OLDER_STACKS_SENTENCE,
+                          {
+                            regions: composedValue(
+                              (sentence: Translator): string => {
+                                return formatList(
+                                  stacksToUpdate.regions,
+                                  sentence,
+                                );
+                              },
+                            ),
+                          },
+                        )}
+                        onClick={(): void => {
+                          setStreamItem(item);
+                        }}
+                      >
+                        <Icon
+                          icon={IconProp.Refresh}
+                          className="h-3 w-3 flex-shrink-0"
+                        />
+                        <span>
+                          {translator.translateText(STREAM_UPDATE_LABEL)}
+                        </span>
+                      </button>
                     ) : (
                       <></>
                     )}
@@ -926,17 +1179,29 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
         />
       </div>
 
-      {streamItem && (
+      {streamItem && streamItem.provider === CloudProvider.Azure ? (
+        <CloudStreamAzureDialog
+          key={streamItem.id?.toString()}
+          connection={streamItem}
+          onClose={closeStreamDialog}
+          onChanged={refresh}
+        />
+      ) : streamItem && streamItem.provider === CloudProvider.GCP ? (
+        <CloudStreamGcpDialog
+          key={streamItem.id?.toString()}
+          connection={streamItem}
+          onClose={closeStreamDialog}
+          onChanged={refresh}
+        />
+      ) : streamItem ? (
         <CloudStreamDialog
           key={streamItem.id?.toString()}
           connection={streamItem}
-          onClose={(): void => {
-            setStreamItem(null);
-            // What the dialog saw arrive, in the row too.
-            refresh();
-          }}
+          onClose={closeStreamDialog}
           onChanged={refresh}
         />
+      ) : (
+        <></>
       )}
 
       {testItem && (
@@ -971,6 +1236,45 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
           }
         >
           {renderLastError(errorItem)}
+        </Modal>
+      )}
+
+      {warningsItem && (
+        <Modal
+          title={READ_WARNINGS_TITLE}
+          description={translator.translateTemplate(READ_WARNINGS_DESCRIPTION, {
+            name: warningsItem.name || "",
+          })}
+          modalWidth={ModalWidth.Medium}
+          closeButtonText="Close"
+          onClose={(): void => {
+            setWarningsItem(null);
+          }}
+        >
+          {/*
+           * The cloud's and the read's own words, in English: each starts
+           * where an English sentence does, on a page laid out right to
+           * left too.
+           */}
+          <ul
+            data-testid="cloud-connection-warning-list"
+            className="divide-y divide-gray-100 rounded-md border border-gray-200"
+          >
+            {getCloudReadWarnings(warningsItem).map(
+              (warning: string, index: number): ReactElement => {
+                return (
+                  <li
+                    key={`warning-${index}`}
+                    dir="auto"
+                    data-testid="cloud-connection-warning"
+                    className="break-words px-4 py-3 text-sm text-gray-700"
+                  >
+                    {warning}
+                  </li>
+                );
+              },
+            )}
+          </ul>
         </Modal>
       )}
     </Fragment>

@@ -12,6 +12,9 @@ import RankedBars, {
   RankedBarItem,
 } from "../../Components/SecurityOverview/RankedBars";
 import RiskiestEntities from "../../Components/SecurityOverview/RiskiestEntities";
+import SecurityAiOverviewBar, {
+  isSecurityAiOverviewBarShown,
+} from "../../Components/SecurityOverview/SecurityAiOverviewBar";
 import SecurityGettingStarted, {
   forgetSecurityGetStartedDismissed,
   isSecurityGetStartedDismissed,
@@ -21,6 +24,7 @@ import SecurityOverviewStatus, {
   SecurityOverviewFailed,
   SecurityOverviewLoading,
 } from "../../Components/SecurityOverview/SecurityOverviewStatus";
+import SecurityPrivateAddressesNotice from "../../Components/SecurityOverview/SecurityPrivateAddressesNotice";
 import {
   NONE_URGENT,
   SecurityHeadlineKind,
@@ -68,6 +72,8 @@ import Card from "Common/UI/Components/Card/Card";
 import CardGrid from "Common/UI/Components/Card/CardGrid";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -75,6 +81,13 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import { NOTHING_DETECTED_BUT_REFUSED } from "../../Components/SecurityEvents/RefusedTelemetry/RefusedTelemetryCopy";
+import { getRefusedTelemetryBetween } from "Common/Utils/SecurityEvent/RefusedTelemetry";
+
+// The days Top Detections and the Detections chart count.
+export const DETECTIONS_WINDOW_IN_DAYS: number = 14;
 
 // Each detection source's color on the detections chart.
 export const DETECTION_SOURCE_COLORS: Record<SecurityDetectionSource, string> =
@@ -111,6 +124,8 @@ export const SECURITY_OVERVIEW_LATELY_ID: string = "security-overview-lately";
  * by the same scores) show once there is something to chart. A month whose
  * only news is risk - rules that raise alerts rather than cases still add
  * it - shows the riskiest entities alone: every other card would be empty.
+ * Under the card, a project that still trusts every private address as a
+ * proxy is told so once, by whom may change it (#11499).
  */
 const SecurityOverviewPage: FunctionComponent<
   PageComponentProps
@@ -276,6 +291,18 @@ const SecurityOverviewPage: FunctionComponent<
   };
   // What "Last event 3 days ago" counts from.
   const now: Date = OneUptimeDate.getCurrentDate();
+  /*
+   * Part of the telemetry Security Events reads was refused within Top
+   * Detections' two weeks (#10431): its empty list says so, rather than
+   * that nothing happened.
+   */
+  const isTelemetryRefusedInDetectionsWindow: boolean =
+    getRefusedTelemetryBetween({
+      refusals: status?.refusedTelemetry || [],
+      from: OneUptimeDate.addRemoveDays(now, -DETECTIONS_WINDOW_IN_DAYS),
+      to: now,
+      now,
+    }).length > 0;
   const headlineKind: SecurityHeadlineKind = getSecurityHeadline({
     queue,
     status,
@@ -344,7 +371,12 @@ const SecurityOverviewPage: FunctionComponent<
     .map((priority: SecurityOverviewValue): RankedBarItem => {
       return {
         key: priority._id,
-        label: translator.translateText(priority.name) || priority.name,
+        // By its list: a priority the project named "Open" as written.
+        label: translateRecordName(
+          translator,
+          StateListType.SecurityCasePriority,
+          priority.name,
+        ),
         count: metrics.openByPriority[priority._id] || 0,
         color: priority.color || Gray500.toString(),
       };
@@ -360,7 +392,11 @@ const SecurityOverviewPage: FunctionComponent<
       .map((status: SecurityOverviewValue): RankedBarItem => {
         return {
           key: status._id,
-          label: translator.translateText(status.name) || status.name,
+          label: translateRecordName(
+            translator,
+            StateListType.SecurityCaseStatus,
+            status.name,
+          ),
           count: metrics.openByStatus[status._id] || 0,
           color: status.color || Gray500.toString(),
         };
@@ -430,6 +466,13 @@ const SecurityOverviewPage: FunctionComponent<
     <div className={SECURITY_OVERVIEW_SPACING_CLASS_NAME}>
       {showStatusCard && !showGetStarted ? statusCard : <></>}
 
+      {/*
+       * A project that still trusts every private address as a proxy is
+       * told so once, with the way to stop (#11499): never while it is
+       * being set up, when Get started is the page's one next step.
+       */}
+      {showGetStarted ? <></> : <SecurityPrivateAddressesNotice />}
+
       {status && showGetStarted ? (
         <SecurityGettingStarted
           status={status}
@@ -440,6 +483,16 @@ const SecurityOverviewPage: FunctionComponent<
           onDismiss={() => {
             setShowGetStarted(false);
           }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {/* What Security Events does, under its setup (ProductOnboarding). */}
+      {status && showGetStarted ? (
+        <ProductShowcase
+          product={ProductKey.SecurityEvents}
+          hidesSteps={true}
         />
       ) : (
         <></>
@@ -461,9 +514,7 @@ const SecurityOverviewPage: FunctionComponent<
                */}
               <EventStatBar
                 columns={isPipelineShown ? 3 : 4}
-                ariaLabel={translator.translateText(
-                  "Security operations figures",
-                )}
+                ariaLabel="Security operations figures"
               >
                 {[
                   ...(isPipelineShown
@@ -542,6 +593,19 @@ const SecurityOverviewPage: FunctionComponent<
                   />,
                 ]}
               </EventStatBar>
+
+              {/*
+               * How OneUptime AI worked the cases (#10352), drawn as the case
+               * figures are, once it worked or asked about one in the window.
+               */}
+              {isSecurityAiOverviewBarShown(overview.aiMeasures) ? (
+                <SecurityAiOverviewBar
+                  measures={overview.aiMeasures}
+                  caseWindowInDays={overview.caseWindowInDays}
+                />
+              ) : (
+                <></>
+              )}
 
               {/*
                * Rows of cards (CardGrid): every card fills its cell, so each row
@@ -653,7 +717,11 @@ const SecurityOverviewPage: FunctionComponent<
                 >
                   <RankedBars
                     items={topRules}
-                    emptyText="Nothing was detected in the last 14 days."
+                    emptyText={
+                      isTelemetryRefusedInDetectionsWindow
+                        ? NOTHING_DETECTED_BUT_REFUSED
+                        : "Nothing was detected in the last 14 days."
+                    }
                   />
                 </Card>
                 <Card

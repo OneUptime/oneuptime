@@ -58,25 +58,15 @@ const DOCS_ONEUPTIME_URL: string = "https://oneuptime.com";
  * translation from the Dashboard's locale file), and their commands are the
  * ones the dialog shows. Markdown is not compiled, so this reads the guides.
  *
- * The infrastructure agent guides of docs task 21 (Kubernetes, Docker,
- * Podman, the host collector, Proxmox) name the Dashboard as each language's
- * Dashboard draws it, Persian included (drawnLabelIn). The other guides here
- * still keep the English labels in Persian (labelIn).
+ * Every guide here names the Dashboard as each language's Dashboard draws
+ * it, Persian included (drawnLabelIn).
  */
 
 const CONTENT_DIR: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
 );
-const LOCALES_DIR: string = path.resolve(
-  __dirname,
-  "../../../FeatureSet/Dashboard/src/Locales",
-);
-
-// The guides that keep the dashboard's English labels.
-const ENGLISH_LABEL_LANGUAGES: Array<string> = ["en", "fa"];
-
-// The task 21 guides: each language's drawn labels, Persian's included.
+// Each language's drawn labels, Persian's included.
 function drawnLabelIn(language: string, english: string): string {
   return drawnDashboardLabel(language, english);
 }
@@ -84,23 +74,6 @@ function drawnLabelIn(language: string, english: string): string {
 function readGuide(language: string, guide: string): string | null {
   const file: string = path.join(CONTENT_DIR, language, guide);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-}
-
-const locales: Map<string, Record<string, string>> = new Map();
-
-function labelIn(language: string, english: string): string {
-  if (ENGLISH_LABEL_LANGUAGES.includes(language)) {
-    return english;
-  }
-  let locale: Record<string, string> | undefined = locales.get(language);
-  if (!locale) {
-    locale = JSON.parse(
-      fs.readFileSync(path.join(LOCALES_DIR, `${language}.json`), "utf8"),
-    ) as Record<string, string>;
-    locales.set(language, locale);
-  }
-  expect(typeof locale[english]).toBe("string");
-  return locale[english] as string;
 }
 
 // A line that opens a component (":::tabs", "@tab Docker CLI") or closes one.
@@ -202,15 +175,7 @@ describe("the agents' guides say an outdated version shows a sign, in every lang
        * and names the Dashboard as each language's Dashboard draws it,
        * Persian included (RunbookDocsTranslations).
        */
-      const runnerVersion: string =
-        language === "fa"
-          ? (
-              JSON.parse(
-                fs.readFileSync(path.join(LOCALES_DIR, "fa.json"), "utf8"),
-              ) as Record<string, string>
-            )["Runner Version"] || "Runner Version"
-          : labelIn(language, "Runner Version");
-      expect(note).toContain(`**${runnerVersion}**`);
+      expect(note).toContain(`**${drawnLabelIn(language, "Runner Version")}**`);
       expect(guide).toContain(
         "```bash\n" + getRunnerUpgradeCommand() + "\n```",
       );
@@ -414,9 +379,12 @@ describe("the host collector guide stamps the pin and says how to upgrade, in ev
         language,
         "telemetry/host-otel-collector.md",
       ) as string;
-      // The page's configs are the dashboard's: the filter goes into that pipeline.
+      /*
+       * The page's configs are the dashboard's: the filter goes into that
+       * pipeline, ahead of the two detection steps (the cloud one, #11013).
+       */
       expect(guide).toContain(
-        "      processors: [filter/drop-metrics, resourcedetection, resource, batch]",
+        "      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
       );
       expect(guide).toContain("      exporters: [otlphttp/oneuptime]");
       expect(guide).not.toContain(
@@ -631,7 +599,12 @@ describe("the Docker Swarm page says the agent's version is its files'", () => {
       path.join(CONTENT_DIR, "en", "telemetry", "docker-swarm.md"),
       "utf8",
     );
-    const oldVersion: string = DOCKER_SWARM_AGENT_COLLECTOR_VERSION;
+    /*
+     * What the files before #5076's CPU processors report: collector
+     * 0.161.0's first set. Not the collector the files pin now, which moved
+     * on (0.165.0) and is the version of the newest files.
+     */
+    const oldVersion: string = "0.161.0";
 
     expect(page).toContain(
       `Such an agent reports version ${oldVersion} or earlier, so a warning sign shows beside its version`,

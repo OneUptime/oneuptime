@@ -40,7 +40,7 @@ En APK uppdaterar sig inte själv: installera den senaste ovanpå då och då. D
 flowchart TB
     Address["Du anger adressen<br/>till ditt OneUptime"]
     Check["Appen kontrollerar att<br/>ditt OneUptime svarar"]
-    SignIn["Du loggar in: lösenord,<br/>passkey eller SSO"]
+    SignIn["Du loggar in: lösenord,<br/>passnyckel eller SSO"]
     Allow["Du tillåter aviseringar"]
     Register["Appen registrerar<br/>telefonen i vart och<br/>ett av dina projekt"]
     Rules["Varje projekt visar<br/>telefonen, med<br/>standardjourreglerna"]
@@ -56,7 +56,7 @@ Använd det sätt ditt konto loggar in på:
 
 - Din e-postadress och ditt lösenord, sedan **Sign In**. **Forgot password?** mejlar dig en länk för att välja ett nytt.
 - **Sign in with SSO**, om din organisation använder enkel inloggning. Välj din leverantör, eller ange din jobbmejladress och tryck på **Continue**. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
-- **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passkey](/docs/introduction/your-account#lägg-till-en-passnyckel). Webbläsaren öppnas för att bekräfta den och skickar dig sedan tillbaka.
+- **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passnyckel](/docs/introduction/your-account#lägg-till-en-passnyckel). Webbläsaren öppnas för att bekräfta den och skickar dig sedan tillbaka.
 
 Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din autentiseringsapp, eller en av dina reservkoder. En säkerhetsnyckel kan inte användas i appen. Kräver din administratör tvåfaktorsautentisering och du inte har konfigurerat den ännu, konfigurerar appen först en autentiseringsapp tillsammans med dig.
 
@@ -68,6 +68,8 @@ Appen registrerar sedan telefonen i vart och ett av dina projekt. Varje projekt 
 
 Appen visar ett projekt i taget: tryck på projektets namn högst upp på en skärm för att byta. Ett projekt som kräver enkel inloggning står som **SSO Required** under **Settings → Manage Projects** tills du trycker på **Authenticate with SSO** där.
 
+Vid en ny installation öppnar appen sedan **Get Ready for On-Call** en gång: tre steg så att ett larm når telefonen, även på natten med Stör ej på. Tillåt aviseringar, tryck på **Turn On Critical Alerts**, sedan på **Send Test Page**, och bekräfta testlarmet från dess avisering. **Not Now** lägger undan skärmen, och **Settings → Get Ready for On-Call** öppnar den igen när som helst. Måste åtkomst till Stör ej tillåtas i Android-inställningarna slås kritiska larm på så fort du kommer tillbaka till appen.
+
 ## Kontrollera att larmen når telefonen
 
 :::steps
@@ -78,7 +80,7 @@ Appen visar ett projekt i taget: tryck på projektets namn högst upp på en sk�
 Klicka på **Testavisering** på telefonens rad. En avisering kommer fram på telefonen; tryck på den för att öppna appen.
 :::
 
-Dina jourregler avgör vilka larm som går till telefonen, och hur snabbt: se **Användarinställningar → Jourregler**. En ny telefon får samma standardregler som alla andra metoder du lägger till.
+Dina jourregler avgör vilka larm som går till telefonen, och hur snabbt: se **Användarinställningar → Så når man mig**. En ny telefon får samma standardregler som alla andra metoder du lägger till.
 
 ## Ring igenom tyst läge
 
@@ -121,12 +123,12 @@ OneUptime skickar jourlarm med hög prioritet, som Android levererar även till 
 
 ## Lås appen
 
-Slå på **Biometrics Login** under **Settings** i appen, så frågar appen efter ditt fingeravtryck, ditt ansikte eller telefonens skärmlås varje gång den startar. Reglaget visas när telefonen har upplåsning med fingeravtryck eller ansikte konfigurerad. **Appearance** på samma skärm väljer ljust eller mörkt utseende, eller följer telefonen.
+Slå på **Biometric Unlock** under **Settings** i appen, så frågar appen efter ditt fingeravtryck, ditt ansikte eller telefonens skärmlås varje gång den startar. Reglaget visas när telefonen har upplåsning med fingeravtryck eller ansikte konfigurerad. **Appearance** på samma skärm väljer ljust eller mörkt utseende, eller följer telefonen.
 
 ## Uppdatera, logga ut eller avinstallera
 
 - **Uppdatera.** Google Play uppdaterar appen. För APK-filen installerar du den senaste ovanpå. Appens version står längst ner på dess skärm **Settings**.
-- **Logga ut.** **Settings → Log Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
+- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
 - **Avinstallera.** Ta bort appen som vilken annan app som helst. Var du fortfarande inloggad ligger telefonen kvar i din lista tills en push till den misslyckas: OneUptime markerar den då som **Tar inte emot aviseringar**. Ta bort den posten med **Ta bort**: installerar du appen igen och loggar in läggs telefonen till som en ny post med standardreglerna.
 
 ## Felsökning
@@ -139,7 +141,7 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 - Kontrollera i Androids inställningar att aviseringar är på för appen, och att Stör ej är av eller kritiska larm på.
 - Kontrollera att telefonen står under **Push-aviseringar** i **Användarinställningar → Aviseringsmetoder**, och skicka en **Testavisering** till den.
 - Är telefonen markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad. Den registrerar telefonen igen; se [När en telefon måste registreras igen](/docs/mobile-desktop-apps/faq-troubleshooting#när-en-telefon-måste-registreras-igen).
-- Kontrollera dina jourregler under **Användarinställningar → Jourregler**.
+- Kontrollera dina jourregler under **Användarinställningar → Så når man mig**.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).
 :::
 
@@ -151,7 +153,7 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 OneUptime On-Call finns redan på telefonen från en annan källa, som Google Play, och Android installerar inte den ena ovanpå den andra. Avinstallera den, installera APK-filen och logga in igen.
 :::
 
-:::details Inget reglage för Biometrics Login
+:::details Inget reglage för Biometric Unlock
 Reglaget visas när upplåsning med fingeravtryck eller ansikte är konfigurerad i Androids inställningar.
 :::
 

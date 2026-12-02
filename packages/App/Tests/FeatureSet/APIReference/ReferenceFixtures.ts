@@ -12,6 +12,7 @@ import {
   ReferenceNavSection,
 } from "../../../FeatureSet/APIReference/Utils/Navigation";
 import { ModelDocumentation } from "../../../FeatureSet/APIReference/Utils/Resources";
+import { DocsSiteLinks } from "Common/Types/HelpAndSupport/HelpAndSupport";
 import ejs from "ejs";
 import path from "path";
 
@@ -311,6 +312,41 @@ export const PAGE_FIXTURES: Record<string, PageFixture> = {
   model: { page: "model", slug: "monitor", pageData: MODEL_PAGE_DATA },
 };
 
+/*
+ * A data type page. Not one of the fixtures above: the suites that walk every
+ * page add it themselves.
+ */
+export const DATA_TYPE_PAGE: PageFixture = {
+  page: "data-type",
+  slug: "monitor-steps",
+  pageData: {
+    title: "MonitorSteps",
+    description: "The checks a monitor runs (one step per target).",
+    isEnum: false,
+    properties: [
+      {
+        name: "monitorStepsInstanceArray",
+        required: true,
+        type: "Array<MonitorStep>",
+        typeLinks: [
+          { label: "Array<", path: "" },
+          { label: "MonitorStep", path: "monitor-step" },
+          { label: ">", path: "" },
+        ],
+        description: "An ordered array of steps (usually one).",
+      },
+    ],
+    values: [],
+    jsonExample: '{ "_type": "MonitorSteps", "value": {} }',
+    relatedTypes: [],
+    typeHierarchy: [],
+    propertyCount: 1,
+    valueCount: 0,
+    jsonWrapperType: "MonitorSteps",
+    jsonWrapperKeys: ["value"],
+  },
+};
+
 export interface RenderOptions {
   lang?: string;
   /*
@@ -320,6 +356,11 @@ export interface RenderOptions {
   dir?: string | undefined;
   showMasterAdminApis?: boolean;
   enableGoogleTagManager?: boolean;
+  /*
+   * What the top bar and footer link to (#10940), as the services hand it;
+   * left out, the page is rendered as one that was never handed it.
+   */
+  helpLinks?: DocsSiteLinks | null | undefined;
 }
 
 /** Render a page through the real layout, exactly as the services do. */
@@ -361,6 +402,9 @@ export async function renderPage(
       searchIndex: buildSearchIndex(navSections),
       pager: findAdjacentPages(navSections, fixture.slug),
       currentLocation: findNavLocation(navSections, fixture.slug),
+      ...(options && "helpLinks" in options
+        ? { helpLinks: options.helpLinks }
+        : {}),
     },
     { views: [VIEWS_ROOT] },
   )) as string;

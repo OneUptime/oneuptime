@@ -1,9 +1,83 @@
+import {
+  DataBiDatasetFacts,
+  DataBiSource,
+  DataDashboardDataset,
+  DataDashboardUpstream,
+} from "../../../../Types/DataObservability/DataBiLineage";
+import { DataBiDatasetRead } from "../../../../Types/DataObservability/DataBiRefreshAlert";
 import DataBiTool from "../../../../Types/DataObservability/DataBiTool";
+import { DataDashboardRefreshHistory } from "../../../../Types/DataObservability/DataDashboardActivity";
 import { JSONObject } from "../../../../Types/JSON";
+import RetryAfter from "../../../../Utils/RetryAfter";
 import DataSourceHttpFetch, {
   DataSourceHttpRequest,
   DataSourceHttpResponse,
 } from "../../DataSource/HttpFetch";
+import BiRequestError from "./BiRequestError";
+import {
+  BiSourceRead,
+  BiSourceReader,
+  buildBiDashboardUpstream,
+  collectBiSources,
+  getNamedBiTableSource,
+} from "./BiSources";
+import {
+  BiTableRef,
+  MAX_BI_NAME_LENGTH,
+  readQualifiedName,
+  readSqlTables,
+  uniqueTables,
+} from "./BiTables";
+import { BiUsageRead } from "./BiUsage";
+import { PowerBiUsageCursor, readPowerBiUsage } from "./PowerBiActivity";
+import {
+  combineRefreshHistories,
+  PowerBiRefreshRead,
+  PowerBiRefreshTarget,
+  readPowerBiRefreshes,
+} from "./PowerBiRefreshes";
+import { PowerBiDataflowsRead, readPowerBiDataflows } from "./PowerBiDataflows";
+import { BiReadKeptStateError } from "./BiReadState";
+import {
+  getPowerBiPickUps,
+  getPowerBiWorkspacesToScan,
+  mergePowerBiWorkspaces,
+  planPowerBiScan,
+  POWER_BI_READ_STATE_VERSION,
+  PowerBiReadState,
+  PowerBiScanMerge,
+  PowerBiScanPlan,
+  readPowerBiReadState,
+  writePowerBiReadState,
+} from "./PowerBiReadState";
+import {
+  composePowerBiScan,
+  getChartedDataflowEntities,
+  getPowerBiDatasetFacts,
+  getPowerBiTables,
+  getPowerBiUpstream,
+  indexWorkspaceDataflows,
+  PowerBiDataset,
+  PowerBiItem,
+  PowerBiScanRead,
+  PowerBiWorkspaceRead,
+  readPowerBiWorkspaces,
+} from "./PowerBiScan";
+import {
+  describeRunningScans,
+  describeUnscannedWorkspaces,
+  listPowerBiWorkspaces,
+  POWER_BI_ASKED_SCAN_WAIT_IN_MS,
+  POWER_BI_SCHEDULED_SCAN_WAIT_IN_MS,
+  PowerBiPendingScan,
+  PowerBiScannerApi,
+  PowerBiScanOutcome,
+  PowerBiScanRun,
+  PowerBiScanTiming,
+  PowerBiUnscanned,
+  runPowerBiScans,
+  settlePowerBiScans,
+} from "./PowerBiScanner";
 
 /*
  * EACH BI TOOL'S DASHBOARDS, AND THE TABLES BEHIND THEM.
@@ -22,7 +96,16 @@ import DataSourceHttpFetch, {
  *     explore, whose base view's sql_table_name is the table.
  *   - Power BI: a service principal allowed to use the admin APIs. A scan
  *     of the workspaces says each dataset's tables, from their Power Query
- *     sources; a report charts its dataset.
+ *     sources; a report charts its dataset, and a dashboard its tiles'.
+ *     Each read scans only the workspaces that changed since the last; the
+ *     hourly read lists the whole tenant once a day, which drops what is
+ *     gone, and scans again what changed or is a week old
+ *     (PowerBiReadState), at most 16 scans at once, each waited for
+ *     patiently (PowerBiScanner).
+ *     Each also says how often it is viewed, from the activity log
+ *     (PowerBiActivity), and how fresh its datasets are, from their
+ *     refreshes (PowerBiRefreshes); the datasets themselves are read with
+ *     their refreshes, for the alerts on failed ones (DataBiRefreshAlert).
  *   - Hightouch: an API key. Each sync's model is a table, or SQL naming them.
  *   - Census: a workspace API key. Each sync's source is a table.
  *
@@ -34,15 +117,6 @@ import DataSourceHttpFetch, {
  * afterwards (BiMatching). Only names and links are read, never a row.
  */
 
-export interface BiTableRef {
-  database: string | null;
-  schema: string | null;
-  table: string;
-  // The engine as the tool names it: postgres, snowflake, bigquery...
-  engine: string | null;
-  host: string | null;
-}
-
 export interface BiDashboardRead {
   externalId: string;
   name: string;
@@ -51,6 +125,45 @@ export interface BiDashboardRead {
   owner: string | null;
   changedAt: Date | null;
   tables: Array<BiTableRef>;
+  /*
+   * The refreshes of the data it charts, where its tool says (Power BI):
+   * null when it has none, and left out when they were not read, so what
+   * was read before is kept.
+   */
+  refresh?: DataDashboardRefreshHistory | null | undefined;
+  /*
+   * What it is built on, where its tool says: its datasets, explores or
+   * models, and where their data comes from. Left out where the tool does
+   * not say.
+   */
+  upstream?: DataDashboardUpstream | undefined;
+}
+
+// What a tool says: its dashboards, the views read with them, and what could not be read.
+export interface BiToolRead {
+  dashboards: Array<BiDashboardRead>;
+  // The views read this time, where the tool says (Power BI); null otherwise.
+  usage: BiUsageRead | null;
+  // What was not read while the dashboards were: views or refreshes.
+  warnings: Array<string>;
+  /*
+   * The datasets behind its dashboards, each with its refreshes, where the
+   * tool says (Power BI); left out otherwise.
+   */
+  datasets?: Array<DataBiDatasetRead> | undefined;
+  // What the tool said of those datasets' tables (Power BI); left out otherwise.
+  datasetFacts?: DataBiDatasetFacts | undefined;
+  /*
+   * Where those datasets' data comes from (Power BI), each source with how
+   * many datasets read it and the tables read from it; left out otherwise.
+   */
+  sources?: Array<BiSourceRead> | undefined;
+  /*
+   * What the reader keeps so its next read reads less (Power BI: each
+   * workspace's scan, its dataflows' definitions); null to keep nothing,
+   * and left out by a tool that keeps nothing.
+   */
+  readState?: JSONObject | null | undefined;
 }
 
 export type BiTransport = (
@@ -61,13 +174,21 @@ export interface BiReadInput {
   baseUrl: string;
   credentials: JSONObject;
   transport?: BiTransport | undefined;
+  // The hours of views read already (Power BI): the read goes on from them.
+  usageCursor?: PowerBiUsageCursor | undefined;
+  // What the last read kept (Power BI's workspaces and dataflows): this one reads less for it.
+  readState?: JSONObject | null | undefined;
+  /*
+   * The hourly read, not one someone asked for: it scans the whole tenant
+   * when that is due, and waits longer for a slow scan.
+   */
+  isScheduled?: boolean | undefined;
+  now?: Date | undefined;
 }
 
 // The most dashboards read from one tool, and tables kept of one.
 export const MAX_BI_DASHBOARDS: number = 2_000;
-const MAX_TABLES_PER_DASHBOARD: number = 200;
 const REQUEST_TIMEOUT_IN_MS: number = 30_000;
-const MAX_NAME_LENGTH: number = 240;
 const POWER_BI_API: string = "https://api.powerbi.com/v1.0/myorg";
 const HIGHTOUCH_API: string = "https://api.hightouch.com/api/v1";
 const HIGHTOUCH_PAGE_SIZE: number = 100;
@@ -75,10 +196,11 @@ const CENSUS_API: string = "https://app.getcensus.com/api/v1";
 const CENSUS_EU_API: string = "https://app-eu.getcensus.com/api/v1";
 const CENSUS_PAGE_SIZE: number = 100;
 const REVERSE_ETL_FOLDER: string = "Reverse ETL";
-const POWER_BI_SCAN_POLLS: number = 30;
-const POWER_BI_SCAN_WAIT_IN_MS: number = 2_000;
 
-function readText(value: unknown, maxLength: number = MAX_NAME_LENGTH): string {
+function readText(
+  value: unknown,
+  maxLength: number = MAX_BI_NAME_LENGTH,
+): string {
   return typeof value === "string" || typeof value === "number"
     ? String(value).trim().slice(0, maxLength)
     : "";
@@ -118,129 +240,6 @@ function requireText(
   return value;
 }
 
-// A name as SQL writes it: bare, or quoted with "", `` or [].
-const IDENT: string =
-  '(?:"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][A-Za-z0-9_$]*)';
-const QUALIFIED: string = `${IDENT}(?:\\s*\\.\\s*${IDENT}){0,2}`;
-const FROM_OR_JOIN: RegExp = new RegExp(
-  `\\b(?:FROM|JOIN)\\s+(${QUALIFIED})`,
-  "gi",
-);
-const CTE_NAME: RegExp =
-  /(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/gi;
-
-// A name in quotes, backticks or brackets.
-const QUOTED_START: RegExp = /^["`[]/;
-
-function unquote(part: string): string {
-  const trimmed: string = part.trim();
-
-  return trimmed.length >= 2 && QUOTED_START.test(trimmed)
-    ? trimmed.slice(1, -1)
-    : trimmed;
-}
-
-/*
- * A qualified name as its parts, the last the table: db.schema.table,
- * schema.table or table. A BigQuery name in one pair of backticks
- * (`project.dataset.table`) is split on its dots.
- */
-export function readQualifiedName(
-  value: string,
-  defaults: {
-    database?: string | null;
-    engine?: string | null;
-    host?: string | null;
-  } = {},
-): BiTableRef | null {
-  const parts: Array<string> = (value.match(new RegExp(IDENT, "g")) || [])
-    .map(unquote)
-    .flatMap((part: string): Array<string> => {
-      return part.includes(".") ? part.split(".") : [part];
-    })
-    .filter(Boolean);
-
-  if (parts.length === 0 || parts.length > 3) {
-    return null;
-  }
-
-  const table: string = parts[parts.length - 1]!.slice(0, MAX_NAME_LENGTH);
-
-  return {
-    database:
-      parts.length === 3
-        ? parts[0]!.slice(0, MAX_NAME_LENGTH)
-        : defaults.database || null,
-    schema:
-      parts.length >= 2
-        ? parts[parts.length - 2]!.slice(0, MAX_NAME_LENGTH)
-        : null,
-    table,
-    engine: defaults.engine || null,
-    host: defaults.host || null,
-  };
-}
-
-/*
- * The tables a query reads: every name after FROM or JOIN, but a common
- * table expression's own name. Template tags ({{...}}) and subqueries are
- * not names.
- */
-export function readSqlTables(
-  sql: string,
-  defaults: {
-    database?: string | null;
-    engine?: string | null;
-    host?: string | null;
-  } = {},
-): Array<BiTableRef> {
-  const text: string = sql
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\{\{[^}]*\}\}/g, " ")
-    .replace(/'(?:[^']|'')*'/g, "''");
-  const ctes: Set<string> = new Set(
-    Array.from(text.matchAll(CTE_NAME)).map(
-      (match: RegExpMatchArray): string => {
-        return match[1]!.toLowerCase();
-      },
-    ),
-  );
-  const tables: Array<BiTableRef> = [];
-
-  for (const match of text.matchAll(FROM_OR_JOIN)) {
-    const ref: BiTableRef | null = readQualifiedName(match[1]!, defaults);
-
-    if (ref && !(ref.schema === null && ctes.has(ref.table.toLowerCase()))) {
-      tables.push(ref);
-    }
-  }
-
-  return tables;
-}
-
-// Each table once, by its parts in lower case.
-export function uniqueTables(tables: Array<BiTableRef>): Array<BiTableRef> {
-  const seen: Set<string> = new Set();
-
-  return tables
-    .filter((ref: BiTableRef): boolean => {
-      const key: string = [ref.database, ref.schema, ref.table]
-        .map((part: string | null): string => {
-          return (part || "").toLowerCase();
-        })
-        .join("\u0000");
-
-      if (seen.has(key)) {
-        return false;
-      }
-
-      seen.add(key);
-      return true;
-    })
-    .slice(0, MAX_TABLES_PER_DASHBOARD);
-}
-
 // One JSON request to a tool: its body, or an error naming the tool and status.
 async function requestJson(data: {
   transport: BiTransport;
@@ -270,7 +269,23 @@ async function requestJson(data: {
       readText(body["error"], 300) ||
       (response.bodyText || "").slice(0, 200);
 
-    throw new Error(`${data.tool} answered ${response.statusCode}: ${message}`);
+    throw new BiRequestError(
+      `${data.tool} answered ${response.statusCode}: ${message}`,
+      response.statusCode,
+      RetryAfter.parseMs(RetryAfter.readHeader(response.headers)),
+    );
+  }
+
+  // A file's JSON can start with a byte order mark (a dataflow's exported definition).
+  if (
+    response.bodyJson === undefined &&
+    (response.bodyText || "").startsWith("\uFEFF")
+  ) {
+    try {
+      return JSON.parse(response.bodyText.slice(1));
+    } catch {
+      return undefined;
+    }
   }
 
   return response.bodyJson;
@@ -415,6 +430,7 @@ export class MetabaseConnector {
         await get(`/api/dashboard/${encodeURIComponent(id)}`),
       );
       const refs: Array<BiTableRef> = [];
+      const cardSources: Array<DataBiSource> = [];
 
       for (const dashcard of [
         ...readArray(dashboard["dashcards"]),
@@ -430,23 +446,44 @@ export class MetabaseConnector {
           refs.push(table);
         }
 
+        const queryDatabase:
+          | {
+              database: string | null;
+              engine: string | null;
+              host: string | null;
+            }
+          | undefined = databases.get(readText(query["database"]));
+
+        if (queryDatabase) {
+          const source: DataBiSource | null = getNamedBiTableSource({
+            database: queryDatabase.database,
+            schema: null,
+            table: "",
+            engine: queryDatabase.engine,
+            host: queryDatabase.host,
+          });
+
+          if (source) {
+            cardSources.push(source);
+          }
+        }
+
         const native: string = readText(
           readObject(query["native"])["query"],
           100_000,
         );
 
         if (native) {
-          const database:
-            | {
-                database: string | null;
-                engine: string | null;
-                host: string | null;
-              }
-            | undefined = databases.get(readText(query["database"]));
-
-          refs.push(...readSqlTables(native, database || {}));
+          refs.push(...readSqlTables(native, queryDatabase || {}));
         }
       }
+
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          tables: uniqueRefs,
+          sources: cardSources,
+        });
 
       dashboards.push({
         externalId: id,
@@ -462,7 +499,8 @@ export class MetabaseConnector {
           readText(readObject(summary["creator"])["common_name"]) ||
           null,
         changedAt: readDate(dashboard["updated_at"] ?? summary["updated_at"]),
-        tables: uniqueTables(refs),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       });
     }
 
@@ -527,6 +565,8 @@ export class SupersetConnector {
           }),
         );
         const refs: Array<BiTableRef> = [];
+        const upstreamDatasets: Array<DataDashboardDataset> = [];
+        const seenDatasets: Set<string> = new Set();
 
         for (const datasetValue of readArray(datasets["result"])) {
           const dataset: JSONObject = readObject(datasetValue);
@@ -535,17 +575,58 @@ export class SupersetConnector {
             database: readText(database["database_name"]) || null,
             engine: readText(database["backend"]) || null,
           };
+          const datasetTables: Array<BiTableRef> = [];
           const sql: string = readText(dataset["sql"], 100_000);
+          const tableName: string = readText(dataset["table_name"]);
+          const schemaName: string | null = readText(dataset["schema"]) || null;
 
           if (sql) {
-            refs.push(...readSqlTables(sql, defaults));
-          } else if (readText(dataset["table_name"])) {
-            refs.push({
+            datasetTables.push(...readSqlTables(sql, defaults));
+          } else if (tableName) {
+            datasetTables.push({
               ...defaults,
-              schema: readText(dataset["schema"]) || null,
-              table: readText(dataset["table_name"]),
+              schema: schemaName,
+              table: tableName,
               host: null,
             });
+          }
+
+          refs.push(...datasetTables);
+
+          if (tableName) {
+            const datasetId: string = readText(dataset["id"]);
+            const workspace: string | null = schemaName || defaults.database;
+            const key: string = datasetId
+              ? `superset:${datasetId.toLowerCase()}`
+              : `${(workspace || "").toLowerCase()}|${tableName.toLowerCase()}`;
+
+            if (!seenDatasets.has(key)) {
+              seenDatasets.add(key);
+              const baseSource: DataBiSource | null = getNamedBiTableSource({
+                database: defaults.database,
+                schema: null,
+                table: "",
+                engine: defaults.engine,
+                host: null,
+              });
+              const datasetSources: Array<DataBiSource> = [
+                ...(baseSource ? [baseSource] : []),
+                ...datasetTables
+                  .map(getNamedBiTableSource)
+                  .filter(
+                    (source: DataBiSource | null): source is DataBiSource => {
+                      return source !== null;
+                    },
+                  ),
+              ];
+
+              upstreamDatasets.push({
+                id: datasetId ? `superset:${datasetId.toLowerCase()}` : null,
+                name: tableName,
+                workspace,
+                sources: datasetSources,
+              });
+            }
           }
         }
 
@@ -557,6 +638,12 @@ export class SupersetConnector {
           },
         );
         const path: string = readText(dashboard["url"], 1_000);
+        const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+        const upstream: DataDashboardUpstream | undefined =
+          buildBiDashboardUpstream({
+            datasets: upstreamDatasets,
+            tables: uniqueRefs,
+          });
 
         dashboards.push({
           externalId: id,
@@ -567,7 +654,8 @@ export class SupersetConnector {
           folder: null,
           owner: owners.filter(Boolean)[0] || null,
           changedAt: readDate(dashboard["changed_on_utc"]),
-          tables: uniqueTables(refs),
+          tables: uniqueRefs,
+          ...(upstream ? { upstream } : {}),
         });
       }
 
@@ -672,6 +760,30 @@ export class TableauConnector {
           continue;
         }
 
+        const uniqueRefs: Array<BiTableRef> = uniqueTables(
+          readArray(dashboard["upstreamTables"])
+            .map((tableValue: unknown): BiTableRef | null => {
+              const table: JSONObject = readObject(tableValue);
+              const database: JSONObject = readObject(table["database"]);
+              const name: string = readText(table["name"]);
+
+              return name
+                ? {
+                    database: readText(database["name"]) || null,
+                    schema: readText(table["schema"]) || null,
+                    table: name,
+                    engine: readText(database["connectionType"]) || null,
+                    host: null,
+                  }
+                : null;
+            })
+            .filter((ref: BiTableRef | null): ref is BiTableRef => {
+              return ref !== null;
+            }),
+        );
+        const upstream: DataDashboardUpstream | undefined =
+          buildBiDashboardUpstream({ tables: uniqueRefs });
+
         dashboards.push({
           externalId: id,
           name: readText(dashboard["name"]) || id,
@@ -681,27 +793,8 @@ export class TableauConnector {
           folder: readText(workbook["projectName"]) || null,
           owner: readText(readObject(workbook["owner"])["name"]) || null,
           changedAt: readDate(dashboard["updatedAt"]),
-          tables: uniqueTables(
-            readArray(dashboard["upstreamTables"])
-              .map((tableValue: unknown): BiTableRef | null => {
-                const table: JSONObject = readObject(tableValue);
-                const database: JSONObject = readObject(table["database"]);
-                const name: string = readText(table["name"]);
-
-                return name
-                  ? {
-                      database: readText(database["name"]) || null,
-                      schema: readText(table["schema"]) || null,
-                      table: name,
-                      engine: readText(database["connectionType"]) || null,
-                      host: null,
-                    }
-                  : null;
-              })
-              .filter((ref: BiTableRef | null): ref is BiTableRef => {
-                return ref !== null;
-              }),
-          ),
+          tables: uniqueRefs,
+          ...(upstream ? { upstream } : {}),
         });
       }
 
@@ -799,6 +892,7 @@ export class LookerConnector {
         ),
       );
       const refs: Array<BiTableRef> = [];
+      const seenExplores: Map<string, DataDashboardDataset> = new Map();
 
       for (const elementValue of readArray(dashboard["dashboard_elements"])) {
         const element: JSONObject = readObject(elementValue);
@@ -817,9 +911,31 @@ export class LookerConnector {
             if (ref) {
               refs.push(ref);
             }
+
+            const exploreKey: string = `${model.toLowerCase()}\u0000${explore.toLowerCase()}`;
+
+            if (!seenExplores.has(exploreKey)) {
+              const source: DataBiSource | null = ref
+                ? getNamedBiTableSource(ref)
+                : null;
+
+              seenExplores.set(exploreKey, {
+                id: `looker:${model.toLowerCase()}/${explore.toLowerCase()}`,
+                name: explore,
+                workspace: model,
+                sources: source ? [source] : [],
+              });
+            }
           }
         }
       }
+
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(refs);
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          datasets: Array.from(seenExplores.values()),
+          tables: uniqueRefs,
+        });
 
       dashboards.push({
         externalId: id,
@@ -828,7 +944,8 @@ export class LookerConnector {
         folder: readText(readObject(dashboard["folder"])["name"]) || null,
         owner: readText(dashboard["user_name"]) || null,
         changedAt: readDate(dashboard["updated_at"]),
-        tables: uniqueTables(refs),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       });
     }
 
@@ -836,69 +953,14 @@ export class LookerConnector {
   }
 }
 
-/*
- * The tables a Power Query expression reads: a database's navigation steps
- * ([Schema="dbo",Item="orders"], or [Name="ORDERS",Kind="Table"] with its
- * schema and database steps), and a native query's SQL.
- */
-export function readPowerQueryTables(expression: string): Array<BiTableRef> {
-  const refs: Array<BiTableRef> = [];
-  const sqlDatabase: RegExpMatchArray | null = expression.match(
-    /Sql\.Databases?\(\s*"([^"]+)"\s*(?:,\s*"([^"]+)")?/i,
-  );
-  const host: string | null = sqlDatabase ? sqlDatabase[1]! : null;
-  let database: string | null = sqlDatabase?.[2] || null;
-  let schema: string | null = null;
-
-  for (const match of expression.matchAll(
-    /\[Schema\s*=\s*"([^"]+)"\s*,\s*Item\s*=\s*"([^"]+)"\]/gi,
-  )) {
-    refs.push({
-      database,
-      schema: match[1]!,
-      table: match[2]!,
-      engine: sqlDatabase ? "sqlserver" : null,
-      host,
-    });
-  }
-
-  for (const match of expression.matchAll(
-    /\[Name\s*=\s*"([^"]+)"\s*,\s*Kind\s*=\s*"(Database|Schema|Table|View)"\]/gi,
-  )) {
-    const kind: string = match[2]!.toLowerCase();
-
-    if (kind === "database") {
-      database = match[1]!;
-    } else if (kind === "schema") {
-      schema = match[1]!;
-    } else {
-      refs.push({ database, schema, table: match[1]!, engine: null, host });
-    }
-  }
-
-  const native: RegExpMatchArray | null = expression.match(
-    /Value\.NativeQuery\([^,]+,\s*"((?:[^"]|"")*)"/i,
-  );
-
-  if (native) {
-    refs.push(
-      ...readSqlTables(
-        native[1]!.replace(/""/g, '"').replace(/#\(lf\)/g, "\n"),
-        {
-          database,
-          host,
-        },
-      ),
-    );
-  }
-
-  return refs;
-}
-
 export class PowerBiConnector {
   public static async read(
-    input: BiReadInput & { wait?: ((ms: number) => Promise<void>) | undefined },
-  ): Promise<Array<BiDashboardRead>> {
+    input: BiReadInput & {
+      // How the read waits between asks of a scan's status, and tells the time: replaced in tests.
+      wait?: ((ms: number) => Promise<void>) | undefined;
+      clock?: (() => number) | undefined;
+    },
+  ): Promise<BiToolRead> {
     const transport: BiTransport = transportOf(input);
     const tool: string = DataBiTool.PowerBI;
     const tenantId: string = requireText(input.credentials, "tenantId", tool);
@@ -921,127 +983,385 @@ export class PowerBiConnector {
       Authorization: `Bearer ${readText(token["access_token"], 8_192)}`,
       "Content-Type": "application/json",
     };
-    const wait: (ms: number) => Promise<void> =
-      input.wait ||
-      ((ms: number): Promise<void> => {
-        return new Promise((resolve: () => void) => {
-          setTimeout(resolve, ms);
-        });
-      });
-    const workspaceIds: Array<string> = readArray(
-      await requestJson({
+    const get: (path: string) => Promise<unknown> = (
+      path: string,
+    ): Promise<unknown> => {
+      return requestJson({
         transport,
         tool,
         method: "GET",
-        url: `${POWER_BI_API}/admin/workspaces/modified?excludePersonalWorkspaces=true`,
+        url: `${POWER_BI_API}${path}`,
         headers,
-      }),
-    )
-      .map((value: unknown): string => {
-        return readText(readObject(value)["id"], 100);
-      })
-      .filter(Boolean);
-    const dashboards: Array<BiDashboardRead> = [];
-
-    for (let start: number = 0; start < workspaceIds.length; start += 100) {
-      const scan: JSONObject = readObject(
-        await requestJson({
+      });
+    };
+    const now: Date = input.now || new Date();
+    const timing: PowerBiScanTiming = {
+      wait:
+        input.wait ||
+        ((ms: number): Promise<void> => {
+          return new Promise((resolve: () => void) => {
+            setTimeout(resolve, ms);
+          });
+        }),
+      clock:
+        input.clock ||
+        ((): number => {
+          return Date.now();
+        }),
+    };
+    const api: PowerBiScannerApi = {
+      get,
+      post: (path: string, body: JSONObject): Promise<unknown> => {
+        return requestJson({
           transport,
           tool,
           method: "POST",
-          url: `${POWER_BI_API}/admin/workspaces/getInfo?lineage=True&datasourceDetails=True&datasetSchema=True&datasetExpressions=True`,
+          url: `${POWER_BI_API}${path}`,
           headers,
-          body: JSON.stringify({
-            workspaces: workspaceIds.slice(start, start + 100),
-          }),
-        }),
-      );
-      const scanId: string = readText(scan["id"], 100);
+          body: JSON.stringify(body),
+        });
+      },
+    };
+    /*
+     * Only the workspaces that changed since the last read, and those it
+     * could not scan (PowerBiReadState, #9552). The whole tenant is listed
+     * when nothing is kept, and once a day for the hourly read, which drops
+     * what is gone; that read asks for the changes too, and scans again
+     * only those, what is new, and what is a week old (#9901). The scans
+     * earlier reads stopped waiting for are picked up first, while Power BI
+     * keeps their results (#9697).
+     */
+    const kept: PowerBiReadState | null = readPowerBiReadState(input.readState);
+    const plan: PowerBiScanPlan = planPowerBiScan({
+      state: kept,
+      now,
+      isScheduled: Boolean(input.isScheduled),
+    });
+    const listed: Array<string> = await listPowerBiWorkspaces({
+      api,
+      modifiedSince: plan.isFull ? null : plan.modifiedSince,
+      timing,
+    });
+    /*
+     * A whole read's changes, one more of Power BI's 30 listings an hour:
+     * what it scans again. Without them it scans every workspace, as it did
+     * before #9901.
+     */
+    let changed: Array<string> | null = null;
 
-      for (let poll: number = 0; ; poll++) {
-        const status: JSONObject = readObject(
-          await requestJson({
-            transport,
-            tool,
-            method: "GET",
-            url: `${POWER_BI_API}/admin/workspaces/scanStatus/${encodeURIComponent(scanId)}`,
-            headers,
-          }),
-        );
-
-        if (readText(status["status"]) === "Succeeded") {
-          break;
-        }
-
-        if (
-          poll >= POWER_BI_SCAN_POLLS ||
-          readText(status["status"]) === "Failed"
-        ) {
-          throw new Error("Power BI's workspace scan did not finish.");
-        }
-
-        await wait(POWER_BI_SCAN_WAIT_IN_MS);
-      }
-
-      const result: JSONObject = readObject(
-        await requestJson({
-          transport,
-          tool,
-          method: "GET",
-          url: `${POWER_BI_API}/admin/workspaces/scanResult/${encodeURIComponent(scanId)}`,
-          headers,
-        }),
-      );
-
-      for (const workspaceValue of readArray(result["workspaces"])) {
-        const workspace: JSONObject = readObject(workspaceValue);
-        const workspaceId: string = readText(workspace["id"], 100);
-        const datasetTables: Map<string, Array<BiTableRef>> = new Map();
-
-        for (const datasetValue of readArray(workspace["datasets"])) {
-          const dataset: JSONObject = readObject(datasetValue);
-          const refs: Array<BiTableRef> = [];
-
-          for (const tableValue of readArray(dataset["tables"])) {
-            for (const source of readArray(readObject(tableValue)["source"])) {
-              refs.push(
-                ...readPowerQueryTables(
-                  readText(readObject(source)["expression"], 100_000),
-                ),
-              );
-            }
-          }
-
-          datasetTables.set(readText(dataset["id"], 100), refs);
-        }
-
-        for (const reportValue of readArray(workspace["reports"])) {
-          const report: JSONObject = readObject(reportValue);
-          const id: string = readText(report["id"], 100);
-
-          if (!id || dashboards.length >= MAX_BI_DASHBOARDS) {
-            continue;
-          }
-
-          dashboards.push({
-            externalId: id,
-            name: readText(report["name"]) || `Report ${id}`,
-            url: `https://app.powerbi.com/groups/${encodeURIComponent(workspaceId)}/reports/${encodeURIComponent(id)}`,
-            folder: readText(workspace["name"]) || null,
-            owner:
-              readText(report["modifiedBy"]) ||
-              readText(report["createdBy"]) ||
-              null,
-            changedAt: readDate(report["modifiedDateTime"]),
-            tables: uniqueTables(
-              datasetTables.get(readText(report["datasetId"], 100)) || [],
-            ),
-          });
-        }
+    if (plan.isFull && plan.modifiedSince) {
+      try {
+        changed = await listPowerBiWorkspaces({
+          api,
+          modifiedSince: plan.modifiedSince,
+          timing,
+        });
+      } catch {
+        changed = null;
       }
     }
 
-    return dashboards;
+    const pickUps: ReturnType<typeof getPowerBiPickUps> = getPowerBiPickUps({
+      state: kept,
+      now,
+    });
+    const requestedIds: Array<string> = getPowerBiWorkspacesToScan({
+      state: kept,
+      plan,
+      listedIds: listed,
+      changedIds: changed,
+      pickUp: pickUps.pickUp,
+      expiredWorkspaceIds: pickUps.expiredWorkspaceIds,
+      now,
+    });
+    const waitInMs: number = input.isScheduled
+      ? POWER_BI_SCHEDULED_SCAN_WAIT_IN_MS
+      : POWER_BI_ASKED_SCAN_WAIT_IN_MS;
+    const run: PowerBiScanRun = await runPowerBiScans({
+      api,
+      workspaceIds: requestedIds,
+      pickUp: pickUps.pickUp,
+      timing,
+      waitInMs,
+    });
+    const merged: ReturnType<typeof mergePowerBiWorkspaces> =
+      mergePowerBiWorkspaces({
+        kept: kept?.workspaces || [],
+        isFull: plan.isFull,
+        listedIds: listed,
+        scans: run.outcomes.map(
+          (outcome: PowerBiScanOutcome): PowerBiScanMerge => {
+            if (outcome.kind === "scanned") {
+              return {
+                workspaceIds: outcome.workspaceIds,
+                // Each with when its scan started: how old it is, for the daily read.
+                read: readPowerBiWorkspaces([outcome.result]).map(
+                  (workspace: PowerBiWorkspaceRead): PowerBiWorkspaceRead => {
+                    return { ...workspace, scannedAt: outcome.startedAt };
+                  },
+                ),
+              };
+            }
+
+            return outcome.kind === "running"
+              ? {
+                  workspaceIds: outcome.workspaceIds,
+                  pending: {
+                    scanId: outcome.scanId,
+                    workspaceIds: outcome.workspaceIds,
+                    startedAt: outcome.startedAt,
+                  },
+                }
+              : { workspaceIds: outcome.workspaceIds };
+          },
+        ),
+      });
+    /*
+     * What the next read starts from, kept even when this one shows nothing
+     * yet. Every workspace listed is in it - read, kept, or still to scan -
+     * unless the tenant is too big to keep, which lets go of what shows
+     * least (writePowerBiReadState, #9901).
+     */
+    const nextState: (
+      dataflows: Pick<PowerBiReadState, "dataflows" | "dataflowExports">,
+    ) => JSONObject | null = (
+      dataflows: Pick<PowerBiReadState, "dataflows" | "dataflowExports">,
+    ): JSONObject | null => {
+      return writePowerBiReadState(
+        {
+          version: POWER_BI_READ_STATE_VERSION,
+          scannedFrom: now.toISOString(),
+          fullScanAt:
+            plan.isFull || !kept ? now.toISOString() : kept.fullScanAt,
+          pendingWorkspaceIds: merged.pendingWorkspaceIds,
+          pendingScans: merged.pendingScans,
+          workspaces: merged.workspaces,
+          hasEveryWorkspace: true,
+          ...dataflows,
+        },
+        MAX_BI_DASHBOARDS,
+      );
+    };
+    const settled: {
+      unscanned: Array<PowerBiUnscanned>;
+      running: Array<PowerBiPendingScan>;
+    } = settlePowerBiScans(run.outcomes);
+
+    /*
+     * Nothing read, and nothing kept to stand in for it - a first read, or
+     * one of a tenant too big to keep any workspace of (#9901): the read
+     * fails, with Power BI's reason, and changes no dashboard. Scans still
+     * running are kept all the same, so the next read picks them up rather
+     * than starting over.
+     */
+    if (
+      (!kept || !kept.hasEveryWorkspace) &&
+      run.scanned.length === 0 &&
+      merged.workspaces.length === 0 &&
+      (settled.unscanned.length > 0 || settled.running.length > 0)
+    ) {
+      if (settled.running.length > 0) {
+        throw new BiReadKeptStateError(
+          describeRunningScans(settled.running, waitInMs, {
+            isFirstRead: !kept,
+          })!,
+          nextState({
+            dataflows: kept?.dataflows || new Map(),
+            dataflowExports: kept?.dataflowExports || [],
+          }),
+        );
+      }
+
+      throw new Error(settled.unscanned[0]!.reason);
+    }
+    /*
+     * The dataflows the charted datasets read: each one's definition, kept
+     * or exported now within Power BI's hourly limit, says which tables its
+     * entities read (PowerBiDataflows, #9551).
+     */
+    const dataflowRead: PowerBiDataflowsRead = await readPowerBiDataflows({
+      entities: getChartedDataflowEntities(
+        composePowerBiScan(
+          merged.workspaces,
+          MAX_BI_DASHBOARDS,
+          kept?.dataflows,
+        ),
+      ),
+      index: indexWorkspaceDataflows(merged.workspaces),
+      kept: kept?.dataflows || new Map(),
+      exportedAt: kept?.dataflowExports || [],
+      now,
+      exportDefinition: (dataflowId: string): Promise<unknown> => {
+        return get(`/admin/dataflows/${encodeURIComponent(dataflowId)}/export`);
+      },
+    });
+    const scanned: PowerBiScanRead = composePowerBiScan(
+      merged.workspaces,
+      MAX_BI_DASHBOARDS,
+      dataflowRead.definitions,
+    );
+    const scanWarnings: Array<string> = [
+      describeUnscannedWorkspaces(settled.unscanned),
+      describeRunningScans(settled.running, waitInMs),
+    ].filter((warning: string | null): warning is string => {
+      return Boolean(warning);
+    });
+    const datasets: Map<string, PowerBiDataset> = scanned.datasets;
+    const items: Array<{ read: BiDashboardRead; datasetIds: Array<string> }> =
+      scanned.items.map(
+        (
+          item: PowerBiItem,
+        ): { read: BiDashboardRead; datasetIds: Array<string> } => {
+          return {
+            read: {
+              externalId: item.externalId,
+              name: item.name,
+              url: item.url,
+              folder: item.folder,
+              owner: item.owner,
+              changedAt: item.changedAt,
+              tables: getPowerBiTables(datasets, item.datasetIds),
+              upstream: getPowerBiUpstream(datasets, item.datasetIds),
+            },
+            datasetIds: item.datasetIds,
+          };
+        },
+      );
+    // Every dataset a report or dashboard read charts, in lower case.
+    const chartedIds: Array<string> = Array.from(
+      new Set(
+        items.flatMap(
+          (item: {
+            read: BiDashboardRead;
+            datasetIds: Array<string>;
+          }): Array<string> => {
+            return item.datasetIds;
+          },
+        ),
+      ),
+    );
+    const warnings: Array<string> = [];
+    let refreshRead: PowerBiRefreshRead = {
+      refreshes: new Map(),
+      warnings: [],
+    };
+
+    try {
+      refreshRead = await readPowerBiRefreshes({
+        get,
+        datasets: chartedIds
+          .map((datasetId: string): PowerBiRefreshTarget | null => {
+            const dataset: PowerBiDataset | undefined = datasets.get(datasetId);
+
+            return dataset
+              ? {
+                  datasetId: dataset.datasetId,
+                  workspaceId: dataset.workspaceId,
+                  onCapacity: dataset.onCapacity,
+                }
+              : null;
+          })
+          .filter(
+            (
+              target: PowerBiRefreshTarget | null,
+            ): target is PowerBiRefreshTarget => {
+              return target !== null;
+            },
+          ),
+        now,
+      });
+    } catch (error) {
+      warnings.push(
+        `Refreshes were not read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    for (const item of items) {
+      item.read.refresh = combineRefreshHistories(
+        item.datasetIds.map(
+          (
+            datasetId: string,
+          ): DataDashboardRefreshHistory | null | undefined => {
+            return refreshRead.refreshes.has(datasetId)
+              ? refreshRead.refreshes.get(datasetId)
+              : undefined;
+          },
+        ),
+      );
+    }
+
+    const dashboards: Array<BiDashboardRead> = items.map(
+      (item: { read: BiDashboardRead }): BiDashboardRead => {
+        return item.read;
+      },
+    );
+    const chartedDatasets: Array<PowerBiDataset> = chartedIds
+      .map((datasetId: string): PowerBiDataset | undefined => {
+        return datasets.get(datasetId);
+      })
+      .filter(
+        (dataset: PowerBiDataset | undefined): dataset is PowerBiDataset => {
+          return dataset !== undefined;
+        },
+      );
+    // Each charted dataset with its refreshes: undefined where they were not read.
+    const datasetReads: Array<DataBiDatasetRead> = chartedDatasets.map(
+      (dataset: PowerBiDataset): DataBiDatasetRead => {
+        const datasetId: string = dataset.datasetId.toLowerCase();
+
+        return {
+          datasetId,
+          name: dataset.name,
+          workspace: dataset.workspace,
+          refresh: refreshRead.refreshes.has(datasetId)
+            ? refreshRead.refreshes.get(datasetId)
+            : undefined,
+        };
+      },
+    );
+    let usage: BiUsageRead | null = null;
+
+    try {
+      const usageRead: Awaited<ReturnType<typeof readPowerBiUsage>> =
+        await readPowerBiUsage({
+          get,
+          cursor: input.usageCursor || { from: null, until: null },
+          now,
+          items: new Map(
+            dashboards.map((dashboard: BiDashboardRead): [string, string] => {
+              return [dashboard.externalId.toLowerCase(), dashboard.externalId];
+            }),
+          ),
+        });
+
+      usage = usageRead.usage;
+
+      if (usageRead.warning) {
+        warnings.push(usageRead.warning);
+      }
+    } catch (error) {
+      warnings.push(
+        `Views were not read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return {
+      dashboards,
+      usage,
+      warnings: [...scanWarnings, ...refreshRead.warnings, ...warnings],
+      datasets: datasetReads,
+      datasetFacts: getPowerBiDatasetFacts(chartedDatasets),
+      sources: collectBiSources(
+        chartedDatasets.map((dataset: PowerBiDataset): BiSourceReader => {
+          return { sources: dataset.sources, tables: dataset.tables };
+        }),
+      ),
+      // What the next read starts from: null for a tenant too big to keep, scanned whole each time.
+      readState: nextState({
+        dataflows: dataflowRead.kept,
+        dataflowExports: dataflowRead.exportedAt,
+      }),
+    };
   }
 }
 
@@ -1111,8 +1431,32 @@ export class HightouchConnector {
         models.get(readText(sync["modelId"])) || ({} as JSONObject);
       const destination: JSONObject =
         destinations.get(readText(sync["destinationId"])) || ({} as JSONObject);
-      const from: string = readText(model["name"]) || readText(sync["slug"]);
+      const modelName: string = readText(model["name"]);
+      const modelId: string = readText(model["id"]);
+      const from: string = modelName || readText(sync["slug"]);
       const to: string = readText(destination["name"]);
+      const uniqueRefs: Array<BiTableRef> = uniqueTables(
+        readHightouchModelTables(model),
+      );
+      const modelSources: Array<DataBiSource> = uniqueRefs
+        .map(getNamedBiTableSource)
+        .filter((source: DataBiSource | null): source is DataBiSource => {
+          return source !== null;
+        });
+      const upstream: DataDashboardUpstream | undefined =
+        buildBiDashboardUpstream({
+          datasets: modelName
+            ? [
+                {
+                  id: modelId ? `hightouch:${modelId.toLowerCase()}` : null,
+                  name: modelName,
+                  workspace: null,
+                  sources: modelSources,
+                },
+              ]
+            : [],
+          tables: uniqueRefs,
+        });
 
       return {
         externalId: readText(sync["id"]),
@@ -1121,7 +1465,8 @@ export class HightouchConnector {
         folder: REVERSE_ETL_FOLDER,
         owner: null,
         changedAt: readDate(sync["lastRunAt"]),
-        tables: uniqueTables(readHightouchModelTables(model)),
+        tables: uniqueRefs,
+        ...(upstream ? { upstream } : {}),
       };
     });
   }
@@ -1189,6 +1534,26 @@ export function readCensusSync(sync: JSONObject): BiDashboardRead {
   const to: string = readText(
     readObject(sync["destination_attributes"])["object"],
   );
+  const tables: Array<BiTableRef> = table
+    ? [
+        {
+          database: readText(source["table_catalog"]) || null,
+          schema: readText(source["table_schema"]) || null,
+          table,
+          engine: null,
+          host: null,
+        },
+      ]
+    : [];
+  const sourceType: string = readText(source["type"]).toLowerCase();
+  const modelName: string =
+    !table && sourceType === "model" ? readText(source["name"]) : "";
+  const upstream: DataDashboardUpstream | undefined = buildBiDashboardUpstream({
+    datasets: modelName
+      ? [{ id: null, name: modelName, workspace: null, sources: [] }]
+      : [],
+    tables,
+  });
 
   return {
     externalId: readText(sync["id"]),
@@ -1197,40 +1562,45 @@ export function readCensusSync(sync: JSONObject): BiDashboardRead {
     folder: REVERSE_ETL_FOLDER,
     owner: null,
     changedAt: readDate(sync["updated_at"]),
-    tables: table
-      ? [
-          {
-            database: readText(source["table_catalog"]) || null,
-            schema: readText(source["table_schema"]) || null,
-            table,
-            engine: null,
-            host: null,
-          },
-        ]
-      : [],
+    tables,
+    ...(upstream ? { upstream } : {}),
   };
+}
+
+// A tool's dashboards, read by the tool's own reader, with its views and what could not be read.
+export async function readBiTool(
+  tool: DataBiTool,
+  input: BiReadInput,
+): Promise<BiToolRead> {
+  const dashboardsOnly: (dashboards: Array<BiDashboardRead>) => BiToolRead = (
+    dashboards: Array<BiDashboardRead>,
+  ): BiToolRead => {
+    return { dashboards, usage: null, warnings: [] };
+  };
+
+  switch (tool) {
+    case DataBiTool.Metabase:
+      return dashboardsOnly(await MetabaseConnector.read(input));
+    case DataBiTool.Superset:
+      return dashboardsOnly(await SupersetConnector.read(input));
+    case DataBiTool.Tableau:
+      return dashboardsOnly(await TableauConnector.read(input));
+    case DataBiTool.Looker:
+      return dashboardsOnly(await LookerConnector.read(input));
+    case DataBiTool.PowerBI:
+      return await PowerBiConnector.read(input);
+    case DataBiTool.Hightouch:
+      return dashboardsOnly(await HightouchConnector.read(input));
+    case DataBiTool.Census:
+      return dashboardsOnly(await CensusConnector.read(input));
+    default:
+      throw new Error(`OneUptime cannot read ${String(tool)} yet.`);
+  }
 }
 
 export async function readBiDashboards(
   tool: DataBiTool,
   input: BiReadInput,
 ): Promise<Array<BiDashboardRead>> {
-  switch (tool) {
-    case DataBiTool.Metabase:
-      return await MetabaseConnector.read(input);
-    case DataBiTool.Superset:
-      return await SupersetConnector.read(input);
-    case DataBiTool.Tableau:
-      return await TableauConnector.read(input);
-    case DataBiTool.Looker:
-      return await LookerConnector.read(input);
-    case DataBiTool.PowerBI:
-      return await PowerBiConnector.read(input);
-    case DataBiTool.Hightouch:
-      return await HightouchConnector.read(input);
-    case DataBiTool.Census:
-      return await CensusConnector.read(input);
-    default:
-      throw new Error(`OneUptime cannot read ${String(tool)} yet.`);
-  }
+  return (await readBiTool(tool, input)).dashboards;
 }

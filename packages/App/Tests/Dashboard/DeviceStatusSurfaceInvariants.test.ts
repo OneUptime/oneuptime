@@ -309,6 +309,95 @@ describe("every device-status surface selects the whole rule", () => {
   );
 
   /*
+   * The "Monitoring off" and "Monitor archived" qualifiers (issue #6965) are
+   * decided from the bound monitor's own two switches, which are not part of
+   * DEVICE_STATUS_SELECT either. Each surface that prints them spreads
+   * DEVICE_BOUND_MONITOR_SELECT after monitorId - the qualifier needs both -
+   * and decides them with getBoundMonitorNotCheckedQualifier; one that
+   * forgot the spread would print the bound monitor's "waiting for its
+   * first check" sentence for a device whose monitor will never check it.
+   */
+  test.each([
+    {
+      name: "the device list",
+      parts: ["Pages", "NetworkDevice", "Devices.tsx"],
+    },
+    {
+      name: "the device Overview hero",
+      parts: ["Components", "NetworkDevice", "DeviceStatusHero.tsx"],
+    },
+    {
+      name: "a site's Devices tab",
+      parts: ["Pages", "NetworkSite", "View", "Devices.tsx"],
+    },
+  ])(
+    "$name selects the bound monitor's switches after monitorId, and decides the qualifier with the shared function",
+    ({ parts }: { parts: Array<string> }) => {
+      const select: string = deviceSelectLiteral(...parts);
+
+      expect(select).toContain("...DEVICE_BOUND_MONITOR_SELECT");
+      expect(select.indexOf("...DEVICE_BOUND_MONITOR_SELECT")).toBeGreaterThan(
+        select.indexOf("monitorId: true"),
+      );
+      // Nothing after the spread narrows the relation back down.
+      expect(select).not.toMatch(/\bmonitor: \{/);
+
+      const source: string = readSource(...parts);
+      expect(source).toContain("getBoundMonitorNotCheckedQualifier(");
+
+      /*
+       * The words come from the shared qualifiers, never typed in place -
+       * comments aside, which name them to say what a line is for.
+       */
+      const code: string = readRawSource(...parts)
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+      expect(code).not.toContain("Monitoring off");
+      expect(code).not.toContain("Monitor archived");
+    },
+  );
+
+  /*
+   * The Network Map (issue #7346) draws the same qualifiers for a device
+   * node drawn "unknown" because nothing checks its bound monitor. It has no
+   * device row to decide them from: the topology API decides them with
+   * Common's getBoundMonitorNotCheckedReason - the rule
+   * getBoundMonitorNotCheckedQualifier is built on - and puts the reason on
+   * the node, and the drawer and the graph's tooltip map it to the shared
+   * qualifier. Neither types the words in place.
+   */
+  test("the Network Map decides the qualifier with the shared rule, and draws its words from the shared qualifiers", () => {
+    const api: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../FeatureSet/BaseAPI/API/NetworkDeviceTopology.ts",
+      ),
+      "utf8",
+    );
+    expect(api).toContain("getBoundMonitorNotCheckedReason(device)");
+    expect(api).toMatch(/monitor: \{\s*\.\.\.MONITORED_SELECT,?\s*\}/);
+
+    expect(
+      readSource("Components", "NetworkDevice", "DeviceStatusUtil.ts"),
+    ).toContain(
+      "return getMonitorNotCheckedQualifier(getBoundMonitorNotCheckedReason(device));",
+    );
+
+    for (const parts of [
+      ["Components", "Topology", "NetworkDeviceDetailPanel.tsx"],
+      ["Components", "Topology", "NetworkTopologyViewModel.ts"],
+    ]) {
+      expect(readSource(...parts)).toContain("getMonitorNotCheckedQualifier(");
+
+      const code: string = readRawSource(...parts)
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+      expect(code).not.toContain("Monitoring off");
+      expect(code).not.toContain("Monitor archived");
+    }
+  });
+
+  /*
    * The regression in one assertion: the select the surfaces share has to
    * carry the monitor columns, not just the poll ones. Without these two a
    * correctly bound ping-only device reads "Pending" on every screen above.

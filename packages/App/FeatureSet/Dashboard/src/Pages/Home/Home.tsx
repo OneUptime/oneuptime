@@ -1,23 +1,45 @@
 import ExploreProducts from "../../Components/Home/ExploreProducts";
-import GettingStarted from "../../Components/Home/GettingStarted";
+import GettingStarted, {
+  WelcomeCardView,
+} from "../../Components/Home/GettingStarted";
 import HomeCommandBar, {
   getCurrentCreateActionGates,
 } from "../../Components/Home/HomeCommandBar";
-import { getHomeCounts } from "../../Components/Home/HomeOverviewData";
+import {
+  HomeCounts,
+  HomeOverviewData,
+  getHomeCounts,
+  getHomeOverviewOnServer,
+} from "../../Components/Home/HomeOverviewData";
+import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
+import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { getProductsInUse } from "Common/Types/Product/ProductUsage";
+import { getUnlistedProducts } from "Common/Types/Product/ProjectProducts";
 import NeedsAttention from "../../Components/Home/NeedsAttention";
+import {
+  ProjectHealthKind,
+  getProjectHealth,
+} from "../../Components/Home/ProjectHealth";
 import ProjectHealthCard from "../../Components/Home/ProjectHealthCard";
 import ProjectResources from "../../Components/Home/ProjectResources";
+import HiddenProductsWithData from "../../Components/ProjectProducts/HiddenProductsWithData";
+import ServerSetupCard from "../../Components/ServerSetup/ServerSetupCard";
+import SetupCheckInCard from "../../Components/Feedback/SetupCheckInCard";
+import useSetupHealthSummary from "../../Components/SetupHealth/UseSetupHealthSummary";
 import UpcomingMaintenance from "../../Components/Home/UpcomingMaintenance";
 import useHomeOverview, {
   UseHomeOverviewResult,
 } from "../../Components/Home/UseHomeOverview";
 import { PaletteCreateActionGates } from "../../Components/CommandPalette/DashboardCommandPaletteHelpers";
+import MemberOnboardingApi from "../../Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi";
 import PageMap from "../../Utils/PageMap";
-import RouteMap from "../../Utils/RouteMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
+import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnboarding";
 import ObjectID from "Common/Types/ObjectID";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -37,16 +59,29 @@ import React, {
  * It answers, top to bottom:
  *   1. Can I find or start what I came for?  Search and the create actions.
  *   2. Is anything wrong?                    The health headline and strip.
- *   3. Is this project set up?               Getting Started, until it is.
+ *   3. Is this project set up?               Getting Started, until it is;
+ *                                            then what else to set up.
  *   4. What exactly needs me?                The open work, by name.
  *   5. What is in this project?              Its resources, and what is
  *                                            coming up.
  *   6. What else can OneUptime do?           The product directory.
  *
+ * Except while a new project's quickstart shows (#8897): the question
+ * "What do you want to do first?", then the steps its goals bring. Then
+ * Home is the quickstart and nothing else - no search bar, no row of
+ * zeros, no empty lists - so a new person meets one thing to do, not
+ * eight. Only what cannot wait shows above it: an incident or anything
+ * else that needs someone (the health card), and a server that is not set
+ * up, to its admin. Hiding the quickstart, or finishing it, brings the
+ * rest of Home back, and the line left behind shows it again. Home keeps
+ * the full page width in both modes so breadcrumbs, the title, and cards
+ * never jump horizontally.
+ *
  * The headline, the strip and the open-work list are drawn from ONE parallel
  * batch (UseHomeOverview / HomeOverviewData), so they always agree and the
  * page asks the database each question once. The other cards fetch their
- * own small reads beside it, never behind it.
+ * own small reads beside it, never behind it: while the quickstart's answer
+ * is read, they are drawn out of sight, already reading.
  */
 
 /*
@@ -75,6 +110,82 @@ export const HOME_ROW_MAIN_COLUMN_CLASS_NAME: string = `${HOME_ROW_COLUMN_CLASS_
 export const HOME_ROW_SIDE_COLUMN_CLASS_NAME: string =
   HOME_ROW_COLUMN_CLASS_NAME;
 
+// What the quickstart said it draws (GettingStarted's onViewChange).
+export interface HomeWelcome {
+  view: WelcomeCardView | null;
+  isTakingHome: boolean;
+  /*
+   * The Welcome card offers to create the first monitor: its step is left,
+   * on the checklist or among what else to set up (#7759).
+   */
+  offersFirstMonitor: boolean;
+}
+
+/*
+ * Whether the health card's headline ends on "Create your first monitor"
+ * (#7759): for whoever may create a monitor, unless the Welcome card
+ * already offers that step - one start for one job on a page, never two
+ * that lead to the same guided setup.
+ */
+export const isCreateFirstMonitorShown: (data: {
+  canCreateMonitor: boolean;
+  welcome: HomeWelcome;
+}) => boolean = (data: {
+  canCreateMonitor: boolean;
+  welcome: HomeWelcome;
+}): boolean => {
+  return data.canCreateMonitor && !data.welcome.offersFirstMonitor;
+};
+
+// What Home is drawing.
+export enum HomeMode {
+  // The quickstart's answer is not read yet: nothing is decided.
+  Deciding = "deciding",
+  // A new project's quickstart, the question or its steps: Home is that.
+  Quickstart = "quickstart",
+  // Everything else: the overview, top to bottom.
+  Overview = "overview",
+}
+
+/*
+ * Which page Home is, by what the quickstart says it draws: nothing decided
+ * until its answer is read, the quickstart alone while it is a new
+ * project's (GettingStarted's isQuickstartTakingHome), the overview
+ * otherwise - with the checklist in it when an older project has one.
+ */
+export const getHomeMode: (welcome: HomeWelcome) => HomeMode = (
+  welcome: HomeWelcome,
+): HomeMode => {
+  if (welcome.view === null) {
+    return HomeMode.Deciding;
+  }
+
+  return welcome.isTakingHome ? HomeMode.Quickstart : HomeMode.Overview;
+};
+
+/*
+ * Whether the quickstart makes room for the health card above it: an open
+ * incident, or anything else that needs someone - an alert, a monitor that
+ * is not operational, an SLO at risk. A first monitor that goes down while
+ * its project is still being set up is said at the top, as on any Home.
+ * Nothing open, maintenance in progress or nothing monitored yet is the
+ * quickstart's to say.
+ */
+export const needsSomeoneDuringQuickstart: (
+  counts: HomeCounts | null,
+) => boolean = (counts: HomeCounts | null): boolean => {
+  if (!counts) {
+    return false;
+  }
+
+  const kind: ProjectHealthKind = getProjectHealth(counts).kind;
+
+  return (
+    kind === ProjectHealthKind.Incidents ||
+    kind === ProjectHealthKind.NeedsAttention
+  );
+};
+
 export interface ComponentProps extends PageComponentProps {
   isLoadingProjects: boolean;
   projects: Array<Project>;
@@ -97,7 +208,34 @@ const Home: FunctionComponent<ComponentProps> = (
     return currentProjectIdString ? new ObjectID(currentProjectIdString) : null;
   }, [currentProjectIdString]);
 
-  const overview: UseHomeOverviewResult = useHomeOverview(currentProjectId);
+  /*
+   * What Home shows of it in this project (#7478, #11666, #11668): a product
+   * switched off on the server or hidden for this project has no rows in Needs
+   * attention and no number in the headline, as its cell is gone from the
+   * strip and its resources from the sidebar. Active/in-use products drive
+   * both product-gated attention signals and the health verdict when the
+   * project has zero synthetic monitors.
+   */
+  const products: ProjectProductsState = useProjectProducts();
+  const unlistedProducts: Array<ProductKey> = getUnlistedProducts({
+    hidden: products.answer.hidden,
+    offOnServer: products.answer.offOnServer,
+  });
+  const activeProducts: Array<ProductKey> = getProductsInUse(
+    products.answer.usage,
+  ).filter((product: ProductKey): boolean => {
+    return !unlistedProducts.includes(product);
+  });
+  const activeProductsCount: number = activeProducts.length;
+
+  const overview: UseHomeOverviewResult = useHomeOverview(
+    currentProjectId,
+    activeProducts,
+  );
+
+  const data: HomeOverviewData | null = overview.data
+    ? getHomeOverviewOnServer(overview.data, unlistedProducts)
+    : null;
 
   // Re-read once a minute, so "2 minutes ago" does not stay "just now".
   const now: Date = useClockTick(false);
@@ -107,6 +245,25 @@ const Home: FunctionComponent<ComponentProps> = (
    * along with the batch.
    */
   const [refreshKey, setRefreshKey] = useState<number>(0);
+
+  /*
+   * What the quickstart draws (GettingStarted reads it, and says): null
+   * until its answer is read, for each project in turn.
+   */
+  const [welcome, setWelcome] = useState<HomeWelcome>({
+    view: null,
+    isTakingHome: false,
+    offersFirstMonitor: false,
+  });
+
+  /*
+   * How many things in the setup need a look (Setup health, #6812): read
+   * beside the batch, and said at the end of "Needs attention".
+   */
+  const setupHealthCount: number | null = useSetupHealthSummary(
+    currentProjectId,
+    refreshKey,
+  );
 
   /*
    * What the user may create, by the command palette's rule. Read on every
@@ -126,8 +283,46 @@ const Home: FunctionComponent<ComponentProps> = (
     });
   }, [props.projects]);
 
+  /*
+   * When a Project Admin has turned on Automatic Member Onboarding (#11797),
+   * route newly joined members directly into the guided onboarding flow once
+   * on first entry. Project creators, existing members from before the setting
+   * was turned on, and anyone who already finished or deferred stay on Home.
+   */
+  useEffect(() => {
+    if (
+      !currentProjectIdString ||
+      props.isLoadingProjects ||
+      props.projects.length === 0
+    ) {
+      return;
+    }
+
+    let isActive: boolean = true;
+
+    MemberOnboardingApi.getAnswer()
+      .then((answer: MemberOnboardingAnswer): void => {
+        if (isActive && answer.shouldAutoOpen) {
+          Navigation.navigate(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+            ),
+          );
+        }
+      })
+      .catch((): void => {
+        // Non-blocking: Home renders normally if onboarding status cannot be read.
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [currentProjectIdString, props.isLoadingProjects, props.projects.length]);
+
+  const mode: HomeMode = getHomeMode(welcome);
+
   if (!currentProjectId || !currentProjectIdString) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   const refresh: () => void = (): void => {
@@ -137,65 +332,176 @@ const Home: FunctionComponent<ComponentProps> = (
     });
   };
 
-  return (
-    <div data-testid="home-overview" className="space-y-5">
-      <HomeCommandBar projectId={currentProjectIdString} gates={gates} />
+  const counts: HomeCounts | null = data
+    ? getHomeCounts(data, activeProductsCount)
+    : null;
 
-      <ProjectHealthCard
-        counts={overview.data ? getHomeCounts(overview.data) : null}
-        isLoading={overview.isLoading}
-        isRefreshing={overview.isRefreshing}
-        error={overview.error}
-        loadedAt={overview.loadedAt}
-        now={now}
-        onRefresh={refresh}
-        canCreateMonitor={gates.canCreateMonitor}
+  const commandBar: ReactElement = (
+    <HomeCommandBar projectId={currentProjectIdString} gates={gates} />
+  );
+
+  const healthCard: ReactElement = (
+    <ProjectHealthCard
+      counts={counts}
+      isLoading={overview.isLoading}
+      isRefreshing={overview.isRefreshing}
+      error={overview.error}
+      loadedAt={overview.loadedAt}
+      now={now}
+      onRefresh={refresh}
+      canCreateMonitor={isCreateFirstMonitorShown({
+        // Monitors off on the server or hidden in this project: no monitor prompt (#7478, #11666).
+        canCreateMonitor:
+          gates.canCreateMonitor &&
+          !unlistedProducts.includes(ProductKey.Monitors),
+        welcome: welcome,
+      })}
+    />
+  );
+
+  return (
+    <div
+      data-testid="home-overview"
+      data-home-mode={mode}
+      className="space-y-5"
+    >
+      {mode === HomeMode.Deciding ? (
+        <div
+          data-testid="home-deciding"
+          aria-hidden="true"
+          className="h-64 animate-pulse rounded-2xl border border-gray-200 bg-white"
+        ></div>
+      ) : (
+        <></>
+      )}
+
+      {mode === HomeMode.Quickstart ? (
+        needsSomeoneDuringQuickstart(counts) ? (
+          healthCard
+        ) : (
+          <></>
+        )
+      ) : (
+        /*
+         * Drawn out of sight while Home decides, so its reads run beside
+         * the quickstart's instead of behind it.
+         */
+        <div
+          hidden={mode === HomeMode.Deciding}
+          className="space-y-5 ou-animate-fade-in"
+        >
+          {commandBar}
+          {healthCard}
+        </div>
+      )}
+
+      {/*
+       * Is this server set up? For its master admins only, while email,
+       * HTTPS or the choice about sign-ups is still open. It is the one
+       * place Home asks for the server's setup: the Welcome checklist has
+       * no step of its own for the server's email (#7018).
+       */}
+      <ServerSetupCard />
+
+      <GettingStarted
+        projectId={currentProjectId}
+        className="!mb-0"
+        onViewChange={(
+          view: WelcomeCardView | null,
+          isTakingHome: boolean,
+          offersFirstMonitor: boolean,
+        ) => {
+          setWelcome({
+            view: view,
+            isTakingHome: isTakingHome,
+            offersFirstMonitor: offersFirstMonitor,
+          });
+        }}
       />
 
-      <GettingStarted projectId={currentProjectId} className="!mb-0" />
-
-      <div data-testid="home-overview-row" className={HOME_ROW_CLASS_NAME}>
+      {mode === HomeMode.Quickstart ? (
+        <></>
+      ) : (
         <div
-          data-testid="home-overview-row-main"
-          className={HOME_ROW_MAIN_COLUMN_CLASS_NAME}
+          hidden={mode === HomeMode.Deciding}
+          className="space-y-5 ou-animate-fade-in"
         >
-          <NeedsAttention
-            data={overview.data}
-            isLoading={overview.isLoading}
-            now={now}
-          />
-        </div>
-        <div
-          data-testid="home-overview-row-side"
-          className={HOME_ROW_SIDE_COLUMN_CLASS_NAME}
-        >
-          <ProjectResources
-            projectId={currentProjectId}
-            totalMonitors={
-              overview.data
-                ? overview.data.totalMonitors
-                : overview.isLoading
-                  ? null
-                  : undefined
-            }
-            totalSlos={
-              overview.data
-                ? overview.data.totalSlos
-                : overview.isLoading
-                  ? null
-                  : undefined
-            }
-            refreshKey={refreshKey}
-          />
-          <UpcomingMaintenance
-            projectId={currentProjectId}
-            now={now}
-            refreshKey={refreshKey}
-          />
-        </div>
-      </div>
+          {/*
+           * Is OneUptime set up the way you wanted? Once, for the project's
+           * creator in its first weeks, never while something is open
+           * (#6832). It asks the server whether to ask, which counts as
+           * asked, so it waits until Home has decided to show it.
+           */}
+          {mode === HomeMode.Overview ? (
+            <SetupCheckInCard
+              projectId={currentProjectIdString}
+              isInIncident={
+                data
+                  ? data.activeIncidents.count + data.activeAlerts.count > 0
+                  : null
+              }
+              setupHealthCount={setupHealthCount}
+            />
+          ) : (
+            <></>
+          )}
 
-      <ExploreProducts projectId={currentProjectIdString} />
+          {/*
+           * A product the project hides that started receiving data (#6814):
+           * one line, for whoever may choose the project's products.
+           */}
+          <HiddenProductsWithData />
+
+          <div data-testid="home-overview-row" className={HOME_ROW_CLASS_NAME}>
+            <div
+              data-testid="home-overview-row-main"
+              className={HOME_ROW_MAIN_COLUMN_CLASS_NAME}
+            >
+              <NeedsAttention
+                data={data}
+                isLoading={overview.isLoading}
+                now={now}
+                setupHealthCount={setupHealthCount}
+                activeProductsCount={activeProductsCount}
+              />
+            </div>
+            <div
+              data-testid="home-overview-row-side"
+              className={HOME_ROW_SIDE_COLUMN_CLASS_NAME}
+            >
+              <ProjectResources
+                projectId={currentProjectId}
+                totalMonitors={
+                  overview.data
+                    ? overview.data.totalMonitors
+                    : overview.isLoading
+                      ? null
+                      : undefined
+                }
+                totalSlos={
+                  overview.data
+                    ? overview.data.totalSlos
+                    : overview.isLoading
+                      ? null
+                      : undefined
+                }
+                refreshKey={refreshKey}
+              />
+              {unlistedProducts.includes(ProductKey.ScheduledMaintenance) ? (
+                <></>
+              ) : (
+                <UpcomingMaintenance
+                  projectId={currentProjectId}
+                  now={now}
+                  refreshKey={refreshKey}
+                />
+              )}
+            </div>
+          </div>
+
+          <ExploreProducts projectId={currentProjectIdString} />
+        </div>
+      )}
     </div>
   );
 };

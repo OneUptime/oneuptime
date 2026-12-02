@@ -121,19 +121,19 @@ describe("describePageLoadsTile", () => {
   test("a failed lookup is unknown, never zero", () => {
     expect(
       describePageLoadsTile({ stats: null, failed: true, eventsTotal: 500 }),
-    ).toEqual({ value: "—", sublabel: "could not load" });
+    ).toEqual({ value: undefined, sublabel: "could not load" });
   });
 
   test("a failed flag wins over stale stats", () => {
     expect(
       describePageLoadsTile({ stats: STATS, failed: true, eventsTotal: 500 }),
-    ).toEqual({ value: "—", sublabel: "could not load" });
+    ).toEqual({ value: undefined, sublabel: "could not load" });
   });
 
   test("before any stats arrive it shows a dash, not 0", () => {
     expect(
       describePageLoadsTile({ stats: null, failed: false, eventsTotal: null }),
-    ).toEqual({ value: "—", sublabel: "full page loads" });
+    ).toEqual({ value: undefined, sublabel: "full page loads" });
   });
 
   test("no page loads while other events arrived names the missing span", () => {
@@ -244,14 +244,14 @@ describe("describePageLoadsTile", () => {
 describe("describePageLoadTimeTile", () => {
   test("a failed lookup is unknown", () => {
     expect(describePageLoadTimeTile({ stats: STATS, failed: true })).toEqual({
-      value: "—",
+      value: undefined,
       sublabel: "could not load",
     });
   });
 
   test("no stats yet is 'no page loads', never '0 ms'", () => {
     expect(describePageLoadTimeTile({ stats: null, failed: false })).toEqual({
-      value: "—",
+      value: undefined,
       sublabel: "no page loads",
     });
   });
@@ -262,13 +262,13 @@ describe("describePageLoadTimeTile", () => {
         stats: { ...STATS, count: 0, p95DurationMs: 1200, p50DurationMs: 300 },
         failed: false,
       }),
-    ).toEqual({ value: "—", sublabel: "no page loads" });
+    ).toEqual({ value: undefined, sublabel: "no page loads" });
   });
 
   test("the value is the p95 and the sublabel the median", () => {
     expect(describePageLoadTimeTile({ stats: STATS, failed: false })).toEqual({
-      value: "2.34 s",
-      sublabel: "median 850 ms",
+      value: "2.34\u00A0s",
+      sublabel: "median 850\u00A0ms",
     });
   });
 
@@ -278,17 +278,17 @@ describe("describePageLoadTimeTile", () => {
       failed: false,
     });
 
-    expect(text.value).toBe("900 ms");
-    expect(text.sublabel).toBe("median 100 ms");
+    expect(text.value).toBe("900\u00A0ms");
+    expect(text.sublabel).toBe("median 100\u00A0ms");
   });
 
   test.each([
-    [0.5, "500 µs"],
-    [9.5, "9.5 ms"],
-    [120, "120 ms"],
-    [999, "999 ms"],
-    [1000, "1.00 s"],
-    [12_345, "12.35 s"],
+    [0.5, "500\u00A0µs"],
+    [9.5, "9.5\u00A0ms"],
+    [120, "120\u00A0ms"],
+    [999, "999\u00A0ms"],
+    [1000, "1.00\u00A0s"],
+    [12_345, "12.35\u00A0s"],
   ])("a p95 of %d ms reads %s", (p95: number, value: string) => {
     expect(
       describePageLoadTimeTile({
@@ -309,14 +309,14 @@ describe("describePageLoadTimeTile", () => {
         },
         failed: false,
       }),
-    ).toEqual({ value: "700 ms", sublabel: "median 700 ms" });
+    ).toEqual({ value: "700\u00A0ms", sublabel: "median 700\u00A0ms" });
   });
 });
 
 describe("describeExceptionsTile", () => {
   test("before the lookup returns it shows a dash", () => {
     expect(describeExceptionsTile({ exceptions: null })).toEqual({
-      value: "—",
+      value: undefined,
       sublabel: "reported by your app",
     });
   });
@@ -324,13 +324,13 @@ describe("describeExceptionsTile", () => {
   test("a failed lookup is unknown, not zero", () => {
     expect(
       describeExceptionsTile({ exceptions: { total: 0, failed: true } }),
-    ).toEqual({ value: "—", sublabel: "could not load" });
+    ).toEqual({ value: undefined, sublabel: "could not load" });
   });
 
   test("a failed flag wins over a total", () => {
     expect(
       describeExceptionsTile({ exceptions: { total: 12, failed: true } }),
-    ).toEqual({ value: "—", sublabel: "could not load" });
+    ).toEqual({ value: undefined, sublabel: "could not load" });
   });
 
   test("zero that is really zero shows 0", () => {
@@ -356,10 +356,62 @@ describe("describeExceptionsTile", () => {
       { total: 5, failed: false },
       { total: 5, failed: true },
     ]) {
-      const text: TileText = describeExceptionsTile({ exceptions });
+      for (const isNotSetUp of [false, true]) {
+        const text: TileText = describeExceptionsTile({
+          exceptions,
+          isNotSetUp,
+        });
 
-      expect(text.sublabel).not.toMatch(/handled/i);
+        expect(text.sublabel).not.toMatch(/handled/i);
+      }
     }
+  });
+
+  /*
+   * The OpenTelemetry browser SDK reports no errors on its own, so an app
+   * that has never reported one says nothing about how many happened: the
+   * tile shows a dash and "not set up", not a confident 0 (issue #5770).
+   */
+  test("an app that has never reported an exception is not set up, not 0", () => {
+    expect(
+      describeExceptionsTile({
+        exceptions: { total: 0, failed: false },
+        isNotSetUp: true,
+      }),
+    ).toEqual({ value: undefined, sublabel: "not set up" });
+  });
+
+  test("an exception in the range always shows its count", () => {
+    expect(
+      describeExceptionsTile({
+        exceptions: { total: 3, failed: false },
+        isNotSetUp: true,
+      }),
+    ).toEqual({ value: "3", sublabel: "reported by your app" });
+  });
+
+  test("a failed lookup stays unknown, whatever the diagnosis says", () => {
+    expect(
+      describeExceptionsTile({
+        exceptions: { total: 0, failed: true },
+        isNotSetUp: true,
+      }),
+    ).toEqual({ value: undefined, sublabel: "could not load" });
+  });
+
+  test("before the lookup returns it shows a dash, not 'not set up'", () => {
+    expect(
+      describeExceptionsTile({ exceptions: null, isNotSetUp: true }),
+    ).toEqual({ value: undefined, sublabel: "reported by your app" });
+  });
+
+  test("an app set up but quiet keeps its real 0", () => {
+    expect(
+      describeExceptionsTile({
+        exceptions: { total: 0, failed: false },
+        isNotSetUp: false,
+      }),
+    ).toEqual({ value: "0", sublabel: "reported by your app" });
   });
 });
 
@@ -589,7 +641,7 @@ describe("Overview.tsx wiring: tiles", () => {
     expect(exceptions).toContain("sublabel: exceptionsTile.sublabel");
     expect(exceptions).toContain("loading: signalsLoading");
     expect(OVERVIEW).toContain(
-      "describeExceptionsTile({ exceptions: signals ? signals.exceptions : null, })",
+      'describeExceptionsTile({ exceptions: signals ? signals.exceptions : null, isNotSetUp: exceptionsDiagnosis.state === "not-set-up" && exceptionsDiagnosis.cause === "signal", })',
     );
   });
 
@@ -601,7 +653,8 @@ describe("Overview.tsx wiring: tiles", () => {
     );
 
     expect(events).toContain('"spans, selected range"');
-    expect(events).toContain("formatCompact(m.total)");
+    // In the reader's digits (#8481).
+    expect(events).toContain("formatCompact(m.total, translator)");
   });
 
   /*
@@ -735,7 +788,7 @@ describe("Overview.tsx wiring: the telemetry loader", () => {
   const loader: string = between(
     OVERVIEW,
     "const loadTelemetry: (showLoading: boolean) => void = useCallback(",
-    "[modelIdString, timeRangeKey],",
+    "[modelIdString, timeRangeKey, isMobileApp, loadMobileSignals],",
   );
   const guarded: string = between(
     loader,
@@ -795,11 +848,16 @@ describe("Overview.tsx wiring: the telemetry loader", () => {
     });
 
     /*
-     * all spans (then/catch), web vitals (then/catch), INP by route
-     * (then/catch, chained off web vitals), page loads (then/catch),
-     * signals (then/catch), sessions (then/catch).
+     * all spans (then/catch), web vitals (then/catch), the newest web vital
+     * (then/catch, chained off web vitals when the range has none), INP by
+     * route (then/catch, chained off web vitals), page loads (then/catch),
+     * signals (then/catch), the newest exception (then/catch, chained off
+     * signals when the range has none), sessions (then/catch), and the
+     * sessions with an error, for the empty Exceptions chart (then/catch).
+     * The newest web vital and the sessions with an error say why a card is
+     * empty (#6379).
      */
-    expect(stateWriters).toBe(12);
+    expect(stateWriters).toBe(18);
   });
 
   test("page loads are two requests for the documentLoad span, waited on together", () => {
@@ -835,7 +893,7 @@ describe("Overview.tsx wiring: the telemetry loader", () => {
 describe("RUM_METRIC_DESCRIPTIONS say what the page computes", () => {
   const D: Record<RumMetric, string> = RUM_METRIC_DESCRIPTIONS;
 
-  test("covers every tile, every chart, the web-vitals card and INP by route - sixteen texts", () => {
+  test("covers every tile, every chart and card of a browser app's Overview and of a mobile app's - thirty-one texts", () => {
     expect(Object.keys(D).sort()).toEqual(
       [
         "pageLoads",
@@ -854,6 +912,22 @@ describe("RUM_METRIC_DESCRIPTIONS say what the page computes", () => {
         "logsChart",
         "webVitals",
         "inpByRoute",
+        // A mobile app's (#9588).
+        "sessions",
+        "crashFreeSessions",
+        "crashes",
+        "anrs",
+        "appStarts",
+        "coldStartTime",
+        "frozenFrames",
+        "errorRateMobile",
+        "appStartsChart",
+        "startupTimeChart",
+        "crashesChart",
+        "framesChart",
+        "eventsChartMobile",
+        "logsChartMobile",
+        "framesByScreen",
       ].sort(),
     );
   });
@@ -965,7 +1039,7 @@ describe("RUM_METRIC_DESCRIPTIONS say what the page computes", () => {
     );
 
     expect(errorRateTile).toContain(
-      'translator.translateTemplate("{{errors}} errored", { errors: formatCompact(m.errors), })',
+      'translator.translateTemplate("{{errors}} errored", { errors: formatCompact(m.errors, translator), })',
     );
     expect(D.errorRate).toContain("the line below is how many errored");
   });

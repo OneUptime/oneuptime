@@ -94,13 +94,15 @@ Create a `.env` file next to them. It holds a password, so keep it private with 
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 A password with `$`, `#`, spaces or quotes goes in single quotes (see [vCenter rejects the login](#troubleshooting)). Start the agent:
@@ -115,7 +117,7 @@ Download the collector, the config and the unit, and install them to `/opt/oneup
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -141,7 +143,7 @@ Put this in it:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### Find the vCenter in OneUptime
 
-Nothing is sent until the first full inventory walk completes, so give it one collection interval (2 minutes by default). Then open **Products → Infrastructure → VMware → All vCenters**: the vCenter is there, with its datacenters, clusters, ESXi hosts, virtual machines, datastores and resource pools. Its **Topology** page draws them all as one map, with what needs attention marked: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
+Nothing is sent until the first full inventory walk completes, so give it one collection interval (2 minutes by default). Then open **Products → Infrastructure → VMware → All vCenters**: the vCenter is there, with its datacenters, clusters, ESXi hosts, virtual machines, datastores and resource pools. Its **Topology** page draws them all as one map, with what needs attention marked: see [Topology](/docs/telemetry/topology#open-a-resources-own-map). In **Inventory**, each VM, ESXi host, cluster and datastore is an item named as vCenter names it, with where it sits under the name: a VM's host and cluster, a host's cluster and datacenter.
 :::
 
 ## Environment variables
@@ -195,13 +197,15 @@ Docker Compose reads these from the `.env` next to `docker-compose.yml`; the sys
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime URL, such as `https://oneuptime.com` or your self-hosted instance. Use `http://` and its port if the instance is HTTP-only. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
+| `ONEUPTIME_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys**. |
 | `VMWARE_VCENTER_NAME` | No | The vCenter's name in OneUptime, stamped on every metric as the `vmware.vcenter.name` resource attribute. Keep it stable: changing it later registers a second vCenter. Defaults to `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Yes | The scheme and host of vCenter Server or a standalone ESXi host, **without** `/sdk`, such as `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Yes | The vSphere user with the Read-Only role, such as `oneuptime@vsphere.local` (or `DOMAIN\user` for an Active Directory identity source). |
 | `VCENTER_PASSWORD` | Yes | That user's password. If it contains `$`, `#`, spaces or quotes, single-quote it in the Docker install's `.env` (`install.sh` does this for you), and double-quote it in the systemd install's (see [Troubleshooting](#troubleshooting)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | No | `true` accepts vCenter's default self-signed (VMCA) certificate; `false` keeps TLS verification on. Defaults to `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | No | How often the whole inventory is read. Raise it to `5m` or `10m` for very large vCenters. Defaults to `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | No | The collector's container name. Defaults to `oneuptime-vmware-agent`. A second vCenter's agent on the same machine needs names of its own: see [Monitoring several vCenters](#monitoring-several-vcenters). The install script names a new agent's containers after its folder unless you set them, and keeps them when you run the script again. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | The AI agent's container name. Defaults to `oneuptime-vmware-ai-agent`, and for a second agent to a name beside its collector's, such as `oneuptime-vmware-ai-agent-vcenter2`. |
 
 The AI agent's own settings are under [AI agent](#ai-agent).
 
@@ -234,6 +238,8 @@ Count and capacity metrics fan out over **datapoint attributes**, which are exac
 
 Units are the receiver's own OTLP units, which OneUptime scales for display: `MHz` for CPU usage and capacity, `%` for utilization and CPU readiness, `MiBy` for host, VM and resource pool memory, `By` for cluster and datacenter memory and all disk space, `ms` for host and VM disk latency, and `us` (microseconds) for vSAN latency. In monitor criteria the identity attributes take a `resource.` prefix (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), while datapoint attributes stay bare (`disk_state`, `power_state`, `status`).
 
+OneUptime also writes the swap rates it judges each VM and resource pool by, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` and `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, from what the receiver sends: see [Swapped memory is not swapping](#swapped-memory-is-not-swapping).
+
 `vcenter.host.memory.capacity` is off by default upstream; the shipped config turns it on, because OneUptime divides by it for host memory utilization. A comment in `otel-collector-config.yaml` lists the other optional metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): turn any of them on the same way.
 
 ### VM power state
@@ -246,7 +252,7 @@ The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` *
 
 The **Overview** answers "is this vCenter healthy" first. Its header says whether data is arriving and how the vCenter is: **Healthy**, **Degraded** while something needs a look, **Unhealthy** while something needs someone now, or **Health Unknown** while the vCenter is disconnected, since its last report is no longer the truth. Its chips count the datacenters, the clusters, the ESXi hosts vCenter can reach out of all of them, the VMs powered on out of all of them, the templates and the datastores, and all but the datacenters open their list.
 
-**Needs attention** comes next: everything that needs someone, the most urgent first, each with why and one step to its page. An ESXi host vCenter cannot reach, a datastore more than 90% full and a VM whose memory its host swaps to disk are critical. A host more than 90% busy, a datastore more than 80% full, a VM that waits for a free CPU or whose memory the host takes back, a cluster with hosts that are not effective or without the memory to lose one, and the alarms vCenter counts in each datacenter need a look. Each threshold is the one its [alert template](/docs/monitor/vmware-monitor#pre-built-alert-templates) fires at. When nothing needs attention, there is no card.
+**Needs attention** comes next: everything that needs someone, the most urgent first, each with why and one step to its page. An ESXi host vCenter cannot reach, a datastore more than 90% full and a VM whose memory its host is swapping out now are critical. A host more than 90% busy, a datastore more than 80% full, a VM that waits for a free CPU, whose memory the host takes back, or that reads swapped memory back or keeps more than 1 GiB of it, a cluster with hosts that are not effective or without the memory to lose one, and the alarms vCenter counts in each datacenter need a look. Every level is one your project can change or turn off: see [Health rules](#health-rules). When nothing needs attention, there is no card.
 
 Under it are the effective hosts, host CPU and memory weighted by capacity, the fullest datastore and the worst VM CPU ready time, with their charts; **ESXi Hosts**, each host's status and load one step from its page; and the top consumers.
 
@@ -263,6 +269,47 @@ vCenter reports a host's CPU and memory use only while the host is connected and
 | **Powered off or in standby** | It reports no use, and its datacenter has hosts powered off and others in standby. |
 | **No usage reported** | It reports no use, and its datacenter's counts cannot say why. It needs a look. |
 | **Not reporting** | vCenter has not reported it for more than 15 minutes. |
+
+### Swapped memory is not swapping
+
+`vcenter.vm.memory.swapped` is how much of a VM's memory sits in its host's swap file. ESXi leaves a swapped page there until the VM touches it again, so a VM can keep a few MiB swapped for weeks after the memory pressure that put them there has gone. Memory left from earlier is not a problem by itself: the host swapping memory out now is.
+
+Where a probe collects the vCenter, it reads vSphere's own swap rates, `mem.swapoutRate` and `mem.swapinRate`, averaged since the previous collection: they also catch memory swapped out and read back between two reports. The agent's `vcenter` receiver sends no swap rate, so for a vCenter the agent collects, OneUptime works the rate out from how a VM's swapped memory changes between two reports. A VM's page says which way its memory moves, under **Swapping Now**, and where the rate came from: **Measured by vSphere** or **Worked out from the last two reports**. With the default rules:
+
+| A VM's swapped memory | Needs attention says |
+| --- | --- |
+| The host is swapping it out now | Critical |
+| The VM reads swapped memory back faster than 1 MiB/s | Needs a look |
+| Stays the same, more than 1 GiB of it | Needs a look, as swapped earlier |
+| Stays the same, 1 GiB or less | Nothing |
+
+A rate worked out needs two reports less than 15 minutes apart, so a VM's first report, or one after a gap, says only how much is swapped. A resource pool needs a look only while its memory is swapped out; vSphere has no swap rate of its own for a pool, so its rate is always worked out.
+
+OneUptime writes the rate it judges by as metrics of its own, `oneuptime.vmware.vm.memory.swap_out.rate` and `oneuptime.vmware.resource_pool.memory.swap_out.rate` (and their `swap_in` pairs), whichever collects the vCenter. The **VM Memory Swapping** and **Resource Pool Memory Swapping** [alert templates](/docs/monitor/vmware-monitor#pre-built-alert-templates) read them.
+
+### Health rules
+
+Every level above is a rule your project can change: open **Products → Infrastructure → VMware**, then **Settings → Health Rules**. The rules apply to every vCenter of the project, unless one has [rules of its own](#rules-for-one-vcenter-cluster-host-or-vm): **Needs attention**, each part's page, the lists' Status column and bars, and the Topology. The Overview's tiles that average across hosts or VMs keep levels of their own. Leave a threshold empty to turn its rule off. What has no threshold is always shown: a host vCenter cannot reach, a cluster without the memory to lose a host, and the alarms vCenter counts.
+
+| Card | Rule | Default |
+| --- | --- | --- |
+| **Busy ESXi Hosts** | CPU, memory | A warning above 90% each |
+| **Full Datastores** | Space used | A warning above 80%, critical above 90% |
+| **VM Swapping** | Swapping out now | Critical above 0 KiB/s: any |
+| **VM Swapping** | Reading swapped memory back | A warning above 1024 KiB/s |
+| **VM Swapping** | Swapped earlier, none swapping now | A warning above 1024 MiB |
+| **VM Ballooning and CPU Ready** | Ballooned memory, CPU ready | A warning above 0 MiB (any), above 10% |
+| **Resource Pool Swapping** | Swapping out now | A warning above 0 KiB/s: any |
+
+The defaults are the levels the [alert templates](/docs/monitor/vmware-monitor#pre-built-alert-templates) fire at: VM Memory Swapping fires while the host swaps a VM's memory out, and VM Swapped Memory High on more than 1 GiB left in the swap file. Changing a rule changes what the pages mark, not your monitors, which keep their own criteria.
+
+**For at least.** Each card can wait before it marks a part: open **More fields** on the card and set **For At Least (Minutes)**. A part is then marked only once every report for that long was past the line, so a host busy for one report is not flagged as one busy all along. 0, the default, judges the latest report; the longest wait is 30 minutes. **Needs attention** says when a rule that waited began to hold.
+
+#### Rules for one vCenter, cluster, host or VM
+
+Under **Overrides**, at the foot of the same page, **Add Override** gives one vCenter, cluster, ESXi host or VM rules of its own: a lab vCenter that should never page, or a cluster of batch hosts meant to run hot. Choose where they apply, then the rules they change; each rule says what it replaces. Rules an override does not hold stay as they are.
+
+Rule by rule, the most specific override wins: a VM's over its host's, a host's over its cluster's, a cluster's over its vCenter's, and a vCenter's over the project's. A cluster's rules also judge its hosts, their VMs and its resource pools, and a host's rules judge its VMs; a datastore follows its vCenter's. Each row of **Overrides** says what it applies to, in which vCenter, and what it changes. Delete one to give the part back to the broader rules.
 
 ### ESXi hosts
 
@@ -285,7 +332,7 @@ The six host alerts (a host not responding, CPU and memory saturation, high disk
 
 Powered-off virtual machines and templates are listed too. vCenter reports CPU counters only for powered-on VMs, so their CPU columns read N/A rather than a misleading zero.
 
-A VM's page says what it is doing (**Running**, **Powered off**, **Template**, or **Disconnected** while vCenter cannot reach its host) and where it runs, its host and cluster one step away. Its **Overview** has **Needs attention** for the VM, its CPU, CPU ready, memory and disk, the incidents and alerts open on it, which of the seven VM alerts are on, and its details. **Metrics** has its charts.
+A VM's page says what it is doing (**Running**, **Powered off**, **Template**, or **Disconnected** while vCenter cannot reach its host) and where it runs, its host and cluster one step away. Its **Overview** has **Needs attention** for the VM, its CPU, CPU ready, memory and disk, the incidents and alerts open on it, which of the eight VM alerts are on, and its details, with how much of its memory is swapped and whether the host is moving it now (**Swapping Now**). **Metrics** has its charts.
 
 ### Datastores
 
@@ -346,6 +393,20 @@ processors:
 
 The collector reads its config only when it starts: run `docker compose restart oneuptime-vmware-agent`, or `sudo systemctl restart oneuptime-vmware-agent` with systemd. The vCenter then shows the labels `team:platform` and `env:production`. Labels are matched without regard to case, so an existing `Production` label is reused rather than duplicated, and the agent never removes a label someone added in OneUptime.
 
+## Monitoring several vCenters
+
+One agent reads one vCenter. To monitor several from the same machine, install each into its own folder, with its own `.env` and container names of its own, since two containers cannot share a name:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+The script names the agent's containers after the folder: `oneuptime-vmware-agent-vcenter2` and `oneuptime-vmware-ai-agent-vcenter2`. To choose them yourself, set `VMWARE_AGENT_CONTAINER_NAME` and `VMWARE_AI_AGENT_CONTAINER_NAME` when you run it. It keeps the names in that agent's `.env`, so running the script again to upgrade the agent keeps them, and an agent whose `container_name` you once edited in `docker-compose.yml` keeps that name. Give each folder a name of its own: Docker Compose names a project after its folder alone, so the script refuses a folder named like one that already runs an agent elsewhere. With Docker Compose, set the names in each agent's `.env` instead.
+
+The systemd unit assumes `/opt/oneuptime-vmware-agent`: for another folder, save it under another name, such as `oneuptime-vmware-agent-vcenter2.service`, and change its `WorkingDirectory`. Pass the folder to the diagnostic script with `-d`.
+
+If the first agent publishes the [syslog](#optional-ship-esxi-syslog) port, publish the second's on another one, such as `5515:5514`, and point that vCenter's hosts at it. The install without Docker runs no container: a second one there is a second unit, saved under another name, whose `EnvironmentFile` and `ExecStart` name its own folder, and whose collector reports its own metrics on another port than `8890`.
+
 ## Run as a systemd service
 
 The Docker install can also run under systemd, so it starts with the machine and restarts when it fails. Its unit wraps Docker Compose and assumes the agent lives in `/opt/oneuptime-vmware-agent`, where the install script puts it:
@@ -366,7 +427,7 @@ The collector is pinned in `docker-compose.yml` (or, without Docker, by the rele
 
 :::tabs
 @tab install.sh
-Run `install.sh` again: it reuses every value in your existing `.env` (nothing is prompted for again), refreshes `docker-compose.yml` and `otel-collector-config.yaml`, and recreates the agent so the collector reads its new config.
+Run `install.sh` again: it reuses every value in your existing `.env` (nothing is prompted for again), refreshes `docker-compose.yml` and `otel-collector-config.yaml`, and recreates the agent so the collector reads its new config. An agent installed outside `/opt/oneuptime-vmware-agent` needs its folder, `INSTALL_DIR=<folder> bash install.sh`, and keeps its container names.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh
@@ -386,7 +447,7 @@ Run the install commands again: they download the release this OneUptime pins wi
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz

@@ -5,9 +5,14 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import Models from "../../../Models/DatabaseModels/Index";
 import OpenAPIUtil from "../../../Server/Utils/OpenAPI";
 import { JSONObject } from "../../../Types/JSON";
+import {
+  getListOrderFacts,
+  listOrderFactsToJSON,
+} from "../../../Utils/DeveloperDocs/ListOrderFacts";
 import { OpenAPIParser } from "../../../../../Scripts/TerraformProvider/Core/OpenAPIParser";
 import { StringUtils } from "../../../../../Scripts/TerraformProvider/Core/StringUtils";
 import {
+  TerraformAttribute,
   TerraformDataSource,
   TerraformResource,
 } from "../../../../../Scripts/TerraformProvider/Core/Types";
@@ -288,6 +293,70 @@ describe("OpenAPI specification", () => {
       expect(withoutDescription).toEqual([]);
     });
 
+    /*
+     * OpenAPI wants each tag declared once, and a generator groups a tag's
+     * endpoints under its name. A status page's subscriber notification
+     * template had the template's own name until #10664: two tags of one
+     * name, so one section, held both models' endpoints.
+     */
+    it("declares each tag once, by a name of its own", () => {
+      const counts: Map<string, number> = new Map<string, number>();
+
+      for (const tag of (spec["tags"] || []) as Array<{ name: string }>) {
+        counts.set(tag.name, (counts.get(tag.name) || 0) + 1);
+      }
+
+      expect(
+        Array.from(counts.entries()).filter(
+          ([, count]: [string, number]): boolean => {
+            return count > 1;
+          },
+        ),
+      ).toEqual([]);
+    });
+
+    it("tags a template's link to a status page with its own name, and names the one it had", () => {
+      const tags: Array<JSONObject> = (spec["tags"] || []) as Array<JSONObject>;
+      const tagOf: (table: string) => JSONObject | undefined = (
+        table: string,
+      ): JSONObject | undefined => {
+        return tags.find((tag: JSONObject): boolean => {
+          return tag["x-oneuptime-table"] === table;
+        });
+      };
+
+      const link: JSONObject | undefined = tagOf(
+        "StatusPageSubscriberNotificationTemplateStatusPage",
+      );
+      const template: JSONObject | undefined = tagOf(
+        "StatusPageSubscriberNotificationTemplate",
+      );
+
+      expect(link?.["name"]).toBe(
+        "Status Page Subscriber Notification Template",
+      );
+      expect(link?.["x-former-names"]).toEqual([
+        "Subscriber Notification Template",
+      ]);
+      expect(template?.["name"]).toBe("Subscriber Notification Template");
+      expect(template?.["x-former-names"]).toBeUndefined();
+
+      const linkTags: Array<string> = operations
+        .filter((entry: { path: string }): boolean => {
+          return entry.path.startsWith(
+            "/status-page-subscriber-notification-template-status-page",
+          );
+        })
+        .flatMap((entry: { operation: Operation }): Array<string> => {
+          return entry.operation.tags || [];
+        });
+
+      expect(linkTags.length).toBeGreaterThan(0);
+      expect(new Set(linkTags)).toEqual(
+        new Set(["Status Page Subscriber Notification Template"]),
+      );
+    });
+
     it("sorts the declared tags", () => {
       const names: Array<string> = (
         (spec["tags"] || []) as Array<{ name: string }>
@@ -302,6 +371,185 @@ describe("OpenAPI specification", () => {
       );
 
       expect(names).toEqual(sorted);
+    });
+  });
+
+  describe("relations", () => {
+    /*
+     * A relation's id column and a relation list name the model they point
+     * at (x-oneuptime-relation) by the tag of that model's endpoints, and a
+     * client finds the model by it: the Terraform provider says which of its
+     * resources an id belongs to, holds the id to one and refers to that
+     * resource in its examples, and the Crossplane provider resolves a
+     * reference to it. A tag no endpoint has names nothing.
+     *
+     * #6817 tagged a renamed model's endpoints by the name the API keeps
+     * (On-Call Policy Schedule) while its relations went on naming it by its
+     * new screen name (On-Call Schedule): the provider lost every relation to
+     * the model, and its docs example of an on-call user group gave the
+     * schedules as objects instead of ids, which Terraform refused.
+     */
+    it("names the model of every relation by the tag of that model's endpoints", () => {
+      const tagOfTable: Map<string, string> = new Map<string, string>();
+
+      for (const tag of (spec["tags"] || []) as Array<JSONObject>) {
+        tagOfTable.set(
+          tag["x-oneuptime-table"] as string,
+          tag["name"] as string,
+        );
+      }
+
+      const problems: Array<string> = [];
+      const checked: Set<string> = new Set<string>();
+
+      for (const schemaName of Object.keys(schemas)) {
+        const properties: JSONObject = ((schemas[schemaName] as JSONObject)[
+          "properties"
+        ] || {}) as JSONObject;
+
+        for (const propertyName of Object.keys(properties)) {
+          const relation: JSONObject | undefined = (
+            properties[propertyName] as JSONObject
+          )["x-oneuptime-relation"] as JSONObject | undefined;
+          const endpointsTag: string | undefined = relation
+            ? tagOfTable.get(relation["tableName"] as string)
+            : undefined;
+
+          // A model with no endpoints of its own has no tag to be found by.
+          if (!relation || endpointsTag === undefined) {
+            continue;
+          }
+
+          checked.add(relation["tableName"] as string);
+
+          if (relation["tag"] !== endpointsTag) {
+            problems.push(
+              `${schemaName}.${propertyName}: "${relation["tag"]}", its endpoints' tag is "${endpointsTag}"`,
+            );
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+
+      // The models #6817 renamed are among those checked.
+      expect(Array.from(checked)).toEqual(
+        expect.arrayContaining([
+          "OnCallDutyPolicySchedule",
+          "ScheduledMaintenance",
+        ]),
+      );
+    });
+  });
+
+  /*
+   * A drag-ordered list's tag says what a write of its number does
+   * (x-oneuptime-list-order, Utils/DeveloperDocs/ListOrderFacts): the
+   * Terraform provider writes the Order section of the resource's page from
+   * it (#9652). Since #9650 a write of the number places that row and moves
+   * no other on every such list, so every one of them says so, and nothing
+   * else does.
+   */
+  describe("drag-ordered lists", () => {
+    function documentedListModels(): Array<DatabaseBaseModel> {
+      return Models.map((ModelClass: { new (): DatabaseBaseModel }) => {
+        return new ModelClass();
+      }).filter((model: DatabaseBaseModel): boolean => {
+        return Boolean(
+          model.tableName &&
+            model.enableDocumentation &&
+            model.crudApiPath &&
+            model.getListOrder()?.column,
+        );
+      });
+    }
+
+    function tagOf(table: string): JSONObject | undefined {
+      return ((spec["tags"] || []) as Array<JSONObject>).find(
+        (tag: JSONObject): boolean => {
+          return tag["x-oneuptime-table"] === table;
+        },
+      );
+    }
+
+    it("marks every drag-ordered list's tag with the facts of its list", () => {
+      const models: Array<DatabaseBaseModel> = documentedListModels();
+
+      // Every @ListOrderColumn model of #9609.
+      expect(models.length).toBeGreaterThanOrEqual(39);
+
+      for (const model of models) {
+        expect({
+          table: model.tableName,
+          facts: tagOf(model.tableName!)?.["x-oneuptime-list-order"],
+        }).toEqual({
+          table: model.tableName,
+          facts: listOrderFactsToJSON(getListOrderFacts(model)!),
+        });
+      }
+    });
+
+    it("marks no other tag", () => {
+      const lists: Set<string> = new Set<string>(
+        documentedListModels().map((model: DatabaseBaseModel): string => {
+          return model.tableName!;
+        }),
+      );
+
+      const marked: Array<string> = ((spec["tags"] || []) as Array<JSONObject>)
+        .filter((tag: JSONObject): boolean => {
+          return tag["x-oneuptime-list-order"] !== undefined;
+        })
+        .map((tag: JSONObject): string => {
+          return tag["x-oneuptime-table"] as string;
+        });
+
+      expect(marked.sort()).toEqual(Array.from(lists).sort());
+      // The five lists numbered by `order` have their own page words.
+      expect(tagOf("StatusPageGroup")?.["x-oneuptime-list-order"]).toBe(
+        undefined,
+      );
+    });
+
+    it("gives the Terraform provider each list's facts, and the number is an attribute of its resource", () => {
+      const parser: OpenAPIParser = new OpenAPIParser();
+      parser.setSpec(spec as never);
+
+      const resources: Array<TerraformResource> = parser
+        .getResources()
+        .filter((resource: TerraformResource): boolean => {
+          return Boolean(resource.listOrder);
+        });
+
+      expect(resources.length).toBe(documentedListModels().length);
+
+      for (const resource of resources) {
+        const attribute: string = StringUtils.toLegacySnakeCase(
+          resource.listOrder!.column,
+        );
+
+        expect({
+          resource: resource.name,
+          hasNumber: Boolean(resource.schema[attribute]),
+        }).toEqual({ resource: resource.name, hasNumber: true });
+      }
+
+      // A state list's page says where a new state goes, and what stays in order.
+      const incidentState: TerraformResource | undefined = resources.find(
+        (resource: TerraformResource): boolean => {
+          return resource.name === "incident_state";
+        },
+      );
+
+      expect(incidentState?.listOrder).toEqual({
+        column: "order",
+        descending: false,
+        singular: "incident state",
+        plural: "incident states",
+        parent: "project",
+        insertsAbove: "resolved state",
+        keepsInOrder: ["created state", "acknowledged state", "resolved state"],
+      });
     });
   });
 
@@ -819,6 +1067,634 @@ describe("OpenAPI specification", () => {
           expect.any(Array),
         ]);
       }
+    });
+  });
+
+  /*
+   * A LIST'S COUNT UP TO A CAP (#8114). A database model's list takes
+   * countUpTo (BaseAPI.getCountUpTo) and answers isCountCapped when more
+   * match than it counted; a telemetry list counts every row and takes
+   * neither (AnalyticsBaseAPI).
+   */
+  describe("a list's count up to a cap", () => {
+    function listOperation(path: string): JSONObject {
+      return ((paths[path] as JSONObject)["post"] || {}) as JSONObject;
+    }
+
+    function requestProperties(operation: JSONObject): JSONObject {
+      return (
+        (
+          ((operation["requestBody"] as JSONObject)["content"] as JSONObject)[
+            "application/json"
+          ] as JSONObject
+        )["schema"] as JSONObject
+      )["properties"] as JSONObject;
+    }
+
+    function answerProperties(operation: JSONObject): JSONObject {
+      return (
+        (
+          (
+            ((operation["responses"] as JSONObject)["200"] as JSONObject)[
+              "content"
+            ] as JSONObject
+          )["application/json"] as JSONObject
+        )["schema"] as JSONObject
+      )["properties"] as JSONObject;
+    }
+
+    it("takes countUpTo, a whole number of at least 1, on every database model's list, and answers isCountCapped", () => {
+      const problems: Array<string> = [];
+      let lists: number = 0;
+
+      for (const modelType of Models) {
+        const model: DatabaseBaseModel = new modelType();
+
+        if (
+          !model.tableName ||
+          !model.enableDocumentation ||
+          !model.crudApiPath
+        ) {
+          continue;
+        }
+
+        const path: string = `${model.crudApiPath.toString()}/get-list`;
+
+        if (!paths[path]) {
+          continue;
+        }
+
+        lists++;
+
+        const operation: JSONObject = listOperation(path);
+        const countUpTo: JSONObject | undefined = requestProperties(operation)[
+          "countUpTo"
+        ] as JSONObject | undefined;
+        const isCountCapped: JSONObject | undefined = answerProperties(
+          operation,
+        )["isCountCapped"] as JSONObject | undefined;
+
+        if (
+          !countUpTo ||
+          countUpTo["type"] !== "integer" ||
+          countUpTo["minimum"] !== 1
+        ) {
+          problems.push(`${path}: countUpTo ${JSON.stringify(countUpTo)}`);
+        }
+
+        if (!isCountCapped || isCountCapped["type"] !== "boolean") {
+          problems.push(
+            `${path}: isCountCapped ${JSON.stringify(isCountCapped)}`,
+          );
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(lists).toBeGreaterThan(100);
+    });
+
+    it("says what the cap is and what the answer says when more match", () => {
+      const operation: JSONObject = listOperation("/monitor/get-list");
+
+      expect(
+        (requestProperties(operation)["countUpTo"] as JSONObject)[
+          "description"
+        ],
+      ).toBe(
+        "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
+      );
+      expect(
+        (answerProperties(operation)["isCountCapped"] as JSONObject)[
+          "description"
+        ],
+      ).toBe(
+        "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
+      );
+    });
+
+    it("leaves both off a telemetry table's list, which counts every row", () => {
+      const problems: Array<string> = [];
+
+      for (const modelType of AnalyticsModels) {
+        const model: AnalyticsBaseModel = new modelType();
+
+        if (!model.crudApiPath) {
+          continue;
+        }
+
+        const path: string = `${model.crudApiPath.toString()}/get-list`;
+
+        if (!paths[path]) {
+          continue;
+        }
+
+        const operation: JSONObject = listOperation(path);
+
+        if (
+          requestProperties(operation)["countUpTo"] ||
+          answerProperties(operation)["isCountCapped"]
+        ) {
+          problems.push(path);
+        }
+      }
+
+      expect(problems).toEqual([]);
+    });
+  });
+
+  /*
+   * A PROJECT'S OWN TWILIO ACCOUNT AND MAIL SERVER (#7737).
+   *
+   * Settings > Notification Channels: the Twilio account that sends a
+   * project's SMS and makes its calls, and the mail server that sends its
+   * email, in place of OneUptime's own. Both had a CRUD API that the API
+   * reference and this spec left out, and so did the Terraform provider
+   * generated from it: a customer who sets OneUptime up from Terraform
+   * could not set these up there. They are documented now. Every credential
+   * of theirs is a secret as the spec says it (ModelSchema.isSecretColumn),
+   * and the provider marks it Sensitive, so a plan, a log or an output
+   * never prints it.
+   */
+  describe("a project's own Twilio account and mail server", () => {
+    interface Channel {
+      tableName: string;
+      tag: string;
+      crudApiPath: string;
+      resource: string;
+      secrets: Array<string>;
+      // The secrets the spec also writes as format: password.
+      passwords: Array<string>;
+      /*
+       * Whether a read answers the credentials. A project's mail
+       * credentials are write-only (#8989): written on create and update,
+       * never read back.
+       */
+      readsCredentialsBack: boolean;
+    }
+
+    const TWILIO: Channel = {
+      tableName: "ProjectCallSMSConfig",
+      tag: "Call and SMS Config",
+      crudApiPath: "/call-sms-config",
+      resource: "call_and_sms_config",
+      secrets: ["twilioAuthToken"],
+      passwords: ["twilioAuthToken"],
+      readsCredentialsBack: true,
+    };
+
+    const MAIL: Channel = {
+      tableName: "ProjectSMTPConfig",
+      tag: "SMTP Config",
+      crudApiPath: "/smtp-config",
+      resource: "smtp_config",
+      secrets: [
+        "amazonSesSecretAccessKey",
+        "clientSecret",
+        "mailgunApiKey",
+        "password",
+        "postmarkServerToken",
+        "resendApiKey",
+        "sendgridApiKey",
+      ],
+      // Every one is encrypted text now, the OAuth client secret included (#8989).
+      passwords: [
+        "amazonSesSecretAccessKey",
+        "clientSecret",
+        "mailgunApiKey",
+        "password",
+        "postmarkServerToken",
+        "resendApiKey",
+        "sendgridApiKey",
+      ],
+      readsCredentialsBack: false,
+    };
+
+    const CHANNELS: Array<Channel> = [TWILIO, MAIL];
+
+    const SCHEMA_KINDS: Array<string> = [
+      "",
+      "CreateSchema",
+      "ReadSchema",
+      "UpdateSchema",
+    ];
+
+    let parser: OpenAPIParser;
+
+    beforeAll(() => {
+      parser = new OpenAPIParser();
+      parser.setSpec(spec as never);
+    });
+
+    function getProperties(name: string): JSONObject {
+      return ((schemas[name] as JSONObject | undefined)?.["properties"] ||
+        {}) as JSONObject;
+    }
+
+    function getResource(channel: Channel): TerraformResource {
+      const resource: TerraformResource | undefined = parser
+        .getResources()
+        .find((candidate: TerraformResource): boolean => {
+          return candidate.name === channel.resource;
+        });
+
+      if (!resource) {
+        throw new Error(`no resource ${channel.resource}`);
+      }
+
+      return resource;
+    }
+
+    function getDataSource(channel: Channel): TerraformDataSource {
+      const dataSource: TerraformDataSource | undefined = parser
+        .getDataSources()
+        .find((candidate: TerraformDataSource): boolean => {
+          return candidate.name === channel.resource;
+        });
+
+      if (!dataSource) {
+        throw new Error(`no data source ${channel.resource}`);
+      }
+
+      return dataSource;
+    }
+
+    function getSnakeNames(names: Array<string>): Array<string> {
+      return names
+        .map((name: string): string => {
+          return StringUtils.toLegacySnakeCase(name);
+        })
+        .sort();
+    }
+
+    it.each(CHANNELS)(
+      "documents every endpoint of $tableName, under its own tag",
+      (channel: Channel) => {
+        const tagged: Array<string> = operations
+          .filter(
+            (entry: {
+              path: string;
+              method: string;
+              operation: Operation;
+            }): boolean => {
+              return Boolean(entry.operation.tags?.includes(channel.tag));
+            },
+          )
+          .map(
+            (entry: {
+              path: string;
+              method: string;
+              operation: Operation;
+            }): string => {
+              return `${entry.method} ${entry.path}`;
+            },
+          )
+          .sort();
+
+        expect(tagged).toEqual(
+          [
+            `post ${channel.crudApiPath}/get-list`,
+            `post ${channel.crudApiPath}/count`,
+            `post ${channel.crudApiPath}`,
+            `post ${channel.crudApiPath}/{id}/get-item`,
+            `put ${channel.crudApiPath}/{id}`,
+            `delete ${channel.crudApiPath}/{id}`,
+          ].sort(),
+        );
+
+        const tag: JSONObject | undefined = (
+          spec["tags"] as Array<JSONObject>
+        ).find((candidate: JSONObject): boolean => {
+          return candidate["name"] === channel.tag;
+        });
+
+        expect(tag?.["x-oneuptime-table"]).toBe(channel.tableName);
+      },
+    );
+
+    /*
+     * The tag's description is what the API reference and the provider's
+     * docs say the endpoints are for. The Twilio account's said "Manage
+     * Custom SMTP Servers for your project", copied from the mail server's.
+     */
+    it("describes the Twilio account as one, not as a mail server", () => {
+      const tag: JSONObject | undefined = (
+        spec["tags"] as Array<JSONObject>
+      ).find((candidate: JSONObject): boolean => {
+        return candidate["name"] === TWILIO.tag;
+      });
+      const description: string = String(tag?.["description"] || "");
+
+      expect(description).toContain("Twilio account");
+      expect(description).not.toContain("SMTP");
+    });
+
+    // The schemas a credential is in: a write-only one's are the writes'.
+    function holdsCredentials(channel: Channel, kind: string): boolean {
+      return (
+        channel.readsCredentialsBack ||
+        kind === "CreateSchema" ||
+        kind === "UpdateSchema"
+      );
+    }
+
+    it.each(CHANNELS)(
+      "marks each credential of $tableName secret, and nothing else",
+      (channel: Channel) => {
+        for (const kind of SCHEMA_KINDS) {
+          const properties: JSONObject = getProperties(
+            `${channel.tableName}${kind}`,
+          );
+          const secrets: Array<string> = Object.keys(properties)
+            .filter((name: string): boolean => {
+              return (
+                (properties[name] as JSONObject)["x-oneuptime-secret"] === true
+              );
+            })
+            .sort();
+          const passwords: Array<string> = Object.keys(properties)
+            .filter((name: string): boolean => {
+              return (properties[name] as JSONObject)["format"] === "password";
+            })
+            .sort();
+
+          expect([kind, secrets]).toEqual([
+            kind,
+            holdsCredentials(channel, kind) ? channel.secrets : [],
+          ]);
+          expect([kind, passwords]).toEqual([
+            kind,
+            holdsCredentials(channel, kind) ? channel.passwords : [],
+          ]);
+        }
+      },
+    );
+
+    it.each(CHANNELS)(
+      "makes $resource a resource and a data source of the provider",
+      (channel: Channel) => {
+        const resource: TerraformResource = getResource(channel);
+
+        expect(resource.tableName).toBe(channel.tableName);
+        expect(getDataSource(channel).name).toBe(channel.resource);
+        expect(
+          parser.warnings.filter((warning: string): boolean => {
+            return warning.includes(`"${channel.resource}"`);
+          }),
+        ).toEqual([]);
+      },
+    );
+
+    it.each(CHANNELS)(
+      "makes each credential of $resource Sensitive, and nothing else",
+      (channel: Channel) => {
+        const resource: TerraformResource = getResource(channel);
+        const sensitive: Array<string> = Object.keys(resource.schema)
+          .filter((name: string): boolean => {
+            return Boolean(resource.schema[name]?.sensitive);
+          })
+          .sort();
+
+        expect(sensitive).toEqual(getSnakeNames(channel.secrets));
+
+        const dataSource: TerraformDataSource = getDataSource(channel);
+
+        for (const name of getSnakeNames(channel.secrets)) {
+          // A lookup reads no write-only credential.
+          if (!channel.readsCredentialsBack) {
+            expect([name, dataSource.schema[name]]).toEqual([name, undefined]);
+            continue;
+          }
+
+          expect([name, dataSource.schema[name]?.sensitive]).toEqual([
+            name,
+            true,
+          ]);
+          // Nobody looks a record up by its password.
+          expect([name, dataSource.schema[name]?.isLookupFilter]).toEqual([
+            name,
+            undefined,
+          ]);
+        }
+      },
+    );
+
+    /*
+     * A credential is written on create and on every update that changes it,
+     * so a token changed in the configuration is sent. One that is read back
+     * lets a refresh compare what the server holds; a write-only one (a
+     * project's mail credentials, #8989) is never answered, and the provider
+     * keeps the value configured.
+     */
+    it.each(CHANNELS)(
+      "writes each credential of $resource on create and update, and reads back only what is not write-only",
+      (channel: Channel) => {
+        const resource: TerraformResource = getResource(channel);
+
+        for (const name of getSnakeNames(channel.secrets)) {
+          expect([
+            name,
+            Boolean(resource.operationSchemas?.create?.[name]),
+            Boolean(resource.operationSchemas?.update?.[name]),
+            Boolean(resource.operationSchemas?.read?.[name]),
+          ]).toEqual([name, true, true, channel.readsCredentialsBack]);
+        }
+      },
+    );
+
+    /*
+     * Which account is the project's default for SMS and which for calls is
+     * written by the server alone, from is_project_default and what each
+     * account is used for (#6574): Terraform reads them and never plans one.
+     */
+    it("reads the Twilio account's defaults for SMS and calls, and never writes them", () => {
+      const resource: TerraformResource = getResource(TWILIO);
+
+      for (const field of [
+        "isProjectDefaultForSms",
+        "isProjectDefaultForCalls",
+      ]) {
+        const name: string = StringUtils.toLegacySnakeCase(field);
+
+        expect([
+          name,
+          resource.schema[name]?.computed,
+          Boolean(resource.schema[name]?.required),
+          Boolean(resource.operationSchemas?.create?.[name]),
+          Boolean(resource.operationSchemas?.update?.[name]),
+          Boolean(resource.operationSchemas?.read?.[name]),
+        ]).toEqual([name, true, false, false, false, true]);
+      }
+
+      expect(
+        Boolean(resource.operationSchemas?.create?.["is_project_default"]),
+      ).toBe(true);
+    });
+
+    /*
+     * A status page names the Twilio account and the mail server that reach
+     * its subscribers, and an incoming call policy the account that takes
+     * its calls. Their IDs now say which resource they are the IDs of.
+     */
+    it.each([
+      ["status_page", "callSmsConfigId", TWILIO.resource],
+      ["status_page", "smtpConfigId", MAIL.resource],
+      ["incoming_call_policy", "projectCallSMSConfigId", TWILIO.resource],
+    ])(
+      "points %s's %s at %s",
+      (resourceName: string, apiFieldName: string, target: string) => {
+        const resource: TerraformResource | undefined = parser
+          .getResources()
+          .find((candidate: TerraformResource): boolean => {
+            return candidate.name === resourceName;
+          });
+        const attribute: TerraformAttribute | undefined = Object.values(
+          resource?.schema || {},
+        ).find((candidate: TerraformAttribute): boolean => {
+          return candidate.apiFieldName === apiFieldName;
+        });
+
+        expect(attribute?.relation).toEqual({ name: target, isList: false });
+        expect(attribute?.description).toContain(
+          `The ID of a \`oneuptime_${target}\`.`,
+        );
+      },
+    );
+  });
+
+  /*
+   * OneUptime keeps a phone number as written when it reads as three digits,
+   * three and four, and any other as its digits (Types/Phone.ts). The
+   * Terraform provider writes a phone column as a plain string and compares
+   * it as OneUptime keeps it (Scripts/TerraformProvider/StaticFiles/phone.go,
+   * #7777), so that "+1 415 555 0100" applies cleanly. The generator knows a
+   * phone column by the wrapper's marker.
+   */
+  describe("phone numbers", () => {
+    let parser: OpenAPIParser;
+
+    beforeAll(() => {
+      parser = new OpenAPIParser();
+      parser.setSpec(spec as never);
+    });
+
+    // The columns of a schema the spec writes as the Phone wrapper.
+    function getPhoneColumns(schemaName: string): Array<string> {
+      const properties: JSONObject = ((
+        schemas[schemaName] as JSONObject | undefined
+      )?.["properties"] || {}) as JSONObject;
+
+      return Object.keys(properties)
+        .filter((name: string): boolean => {
+          const example: unknown = (properties[name] as JSONObject)["example"];
+
+          return (
+            typeof example === "object" &&
+            example !== null &&
+            (example as JSONObject)["_type"] === "Phone"
+          );
+        })
+        .sort();
+    }
+
+    it("marks every phone column of every schema as one", () => {
+      let columns: number = 0;
+
+      for (const schemaName of Object.keys(schemas)) {
+        const properties: JSONObject = ((schemas[schemaName] as JSONObject)[
+          "properties"
+        ] || {}) as JSONObject;
+
+        for (const name of getPhoneColumns(schemaName)) {
+          columns++;
+          expect([
+            schemaName,
+            name,
+            (properties[name] as JSONObject)["x-oneuptime-type"],
+          ]).toEqual([schemaName, name, "Phone"]);
+        }
+      }
+
+      // The Twilio account's number and a subscriber's, at the least.
+      expect(columns).toBeGreaterThanOrEqual(8);
+    });
+
+    it("makes every phone column of a resource a phone number, written as a plain string", () => {
+      const writable: Array<string> = [];
+
+      for (const resource of parser.getResources()) {
+        const phoneColumns: Array<string> = getPhoneColumns(
+          resource.tableName || "",
+        );
+        const phones: Array<[string, TerraformAttribute]> = Object.entries(
+          resource.schema,
+        ).filter(([, attribute]: [string, TerraformAttribute]): boolean => {
+          return Boolean(attribute.isPhone);
+        });
+
+        expect([
+          resource.name,
+          phones
+            .map(([, attribute]: [string, TerraformAttribute]): string => {
+              return attribute.apiFieldName || "";
+            })
+            .sort(),
+        ]).toEqual([
+          resource.name,
+          phoneColumns.filter((column: string): boolean => {
+            return Object.values(resource.schema).some(
+              (attribute: TerraformAttribute): boolean => {
+                return attribute.apiFieldName === column;
+              },
+            );
+          }),
+        ]);
+
+        for (const [name, attribute] of phones) {
+          expect([
+            `${resource.name}.${name}`,
+            attribute.type,
+            Boolean(attribute.isComplexObject),
+          ]).toEqual([`${resource.name}.${name}`, "string", false]);
+
+          if (!attribute.computed || attribute.optional) {
+            writable.push(`${resource.name}.${name}`);
+          }
+        }
+      }
+
+      expect(writable).toEqual(
+        expect.arrayContaining([
+          "call_and_sms_config.twilio_primary_phone_number",
+          "incoming_call_log_item.user_phone_number",
+          "status_page_subscriber.subscriber_phone",
+        ]),
+      );
+    });
+
+    it("reads phone numbers in data sources, and looks nothing up by one", () => {
+      const phones: Array<string> = [];
+
+      for (const dataSource of parser.getDataSources()) {
+        for (const [name, attribute] of Object.entries(dataSource.schema)) {
+          if (!attribute.isPhone) {
+            continue;
+          }
+
+          phones.push(`${dataSource.name}.${name}`);
+          expect([
+            `${dataSource.name}.${name}`,
+            attribute.isLookupFilter,
+          ]).toEqual([`${dataSource.name}.${name}`, undefined]);
+        }
+      }
+
+      expect(phones).toEqual(
+        expect.arrayContaining([
+          "call_and_sms_config.twilio_primary_phone_number",
+          "call_log.from_number",
+          "status_page_subscriber.subscriber_phone",
+        ]),
+      );
     });
   });
 

@@ -2,6 +2,9 @@
 
 OneUptime Kubernetes エージェントは Helm チャートで、クラスターのメトリクス、イベント、Pod ログ、eBPF で取得したアプリケーショントレース、ノードごとの OS メトリクスを収集し、OneUptime に送信します。`helm install` を 1 回実行するだけで配置でき、アプリのコードを変更する必要はありません。[Kubernetes モニター](/docs/monitor/kubernetes-monitor) は、エージェントが送信するデータでアラートを出します。
 
+> [!NOTE]
+> このページと Kubernetes エージェント は同じ OneUptime Kubernetes Agent Helm チャートをインストールします。プラットフォーム別プリセットを使った手順別の素早い Helm インストールにはこのページを、すべてのオプション・Amazon EKS アドオン・OpenShift・Kubernetes AI エージェントを含む完全な公式リファレンスには [Kubernetes エージェント](/docs/telemetry/kubernetes-agent) をご覧ください。
+
 :::cards
 - [エージェントをインストールする](#エージェントをインストールする): Helm を使った四つのステップ。
 - [プリセットを選ぶ](#プリセットを選ぶ): 標準のクラスター、GKE Autopilot、EKS Fargate、OpenShift。
@@ -30,8 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | クラスターコレクター | Deployment | クラスターのメトリクス、Kubernetes イベント、Pod、ノード、ワークロードの完全な仕様を Kubernetes API から収集します。 | はい |
 | ノードコレクター | DaemonSet | `/var/log/pods` からの Pod ログ、kubelet と cAdvisor のメトリクス、ノードの OS メトリクス。 | はい |
-| eBPF インストルメンテーション (OBI) | DaemonSet | すべての Pod からの HTTP、gRPC、SQL、Redis のトレースとリクエストメトリクス、およびサービスマップ。 | はい |
-| Kubernetes AI エージェント | Deployment | OneUptime AI がこのクラスターのインシデントやアラートを調査するときに、読み取り専用の `kubectl` を実行できるようにします。 | はい |
+| eBPF インストルメンテーション (OBI) | DaemonSet | すべての Pod からの HTTP、gRPC、SQL、Redis のトレースとリクエストメトリクス、およびサービスマップ。 | いいえ |
+| Kubernetes AI エージェント | Deployment | OneUptime AI がこのクラスターのインシデントやアラートを調査するときに、読み取り専用の `kubectl` を実行できるようにします。 | いいえ |
+| コストエンジンとポーラー | Deployments | 各名前空間とワークロードのコスト: OpenCost、それが必要とする小さな Prometheus、そしてそれらが算出した結果を送信するコストエージェント。 | はい (`gke-autopilot` と `eks-fargate` のプリセットを除く) |
 | ログテイラー | Deployment | ノードコレクターが読めない場合に、Kubernetes API 経由で Pod ログを取得します。 | `gke-autopilot`、`eks-fargate`、`openshift-restricted` のプリセットで有効 |
 | eBPF プロファイラー | DaemonSet | すべてのプロセスの継続的な CPU フレームグラフ。 | いいえ |
 | kube-state-metrics | Deployment | Pod のフェーズ、コンテナーの待機理由、リソースクォータ。 | いいえ |
@@ -64,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -107,7 +111,7 @@ OpenShift では、デフォルトのセキュリティコンテキスト制約 
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -115,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -124,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -133,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -150,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -162,7 +166,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -314,7 +318,7 @@ ebpf:
 
 | オプション | デフォルト | 動作 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | eBPF の DaemonSet を実行します。`false` にすると含めません。 |
+| `ebpf.enabled` | `false` | eBPF の DaemonSet を実行します。`false` にすると含めません。 |
 | `ebpf.image.tag` | `v0.14.0` | OBI のイメージ。OBI は 1.0 より前の段階です。テストしたバージョンに固定し、変更する前にもう一度テストしてください。 |
 | `ebpf.autoTargetExe` | `*` | 計装する実行ファイルのグロブ (カンマ区切り)。`*/python,*/java` のように絞り込むと、計装するランタイムを減らせます。 |
 | `ebpf.excludeExePaths` | シェル、クラスターの基盤コンポーネント、サービスメッシュのサイドカー、CNI エージェント、ブラウザー、ClickHouse、コレクター、OBI 自身 | スキップする実行ファイルのグロブ (カンマ区切り)。広すぎるグロブは、あなた自身のバイナリもスキップします。 |
@@ -331,7 +335,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 ## 継続的な CPU プロファイリング
 
-[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) も、`otel/opentelemetry-collector-ebpf-profiler` イメージとして各ノードで実行できます。Go、Java、.NET、Python、Ruby、Node.js、PHP、Perl、C、C++、Rust で、すべてのプロセスが実行している内容を 1 秒間に 19 回サンプリングし、プロファイルを OneUptime に送信します。プロファイルは **製品 → パフォーマンスプロファイル** に表示され、トレースの各スパンにもフレームグラフとして表示されます。
+[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) も、`otel/opentelemetry-collector-ebpf-profiler` イメージとして各ノードで実行できます。Go、Java、.NET、Python、Ruby、Node.js、PHP、Perl、C、C++、Rust で、すべてのプロセスが実行している内容を 1 秒間に 19 回サンプリングし、プロファイルを OneUptime に送信します。プロファイルは **製品 → プロファイル** に表示され、トレースの各スパンにもフレームグラフとして表示されます。
 
 **プロファイリングはデフォルトではオフです。** ノードあたりの CPU とメモリのコストが eBPF インストルメンテーションより大きいためです。`--set profiling.enabled=true` でオンにしてください。
 
@@ -354,21 +358,21 @@ eBPF インストルメンテーションもオンにしていると (デフォ�
 | --- | --- | --- |
 | `hostMetrics.enabled` | オン | `/proc` と `/sys` からの各ノードの OS メトリクス: ディスク I/O キュー、ファイルシステムの inode、ネットワークインターフェイスのエラー、ページング、ロードアベレージ。ノードコレクターの中で動作し、追加の Pod は不要です。 |
 | `kubeletstats.utilizationMetrics.enabled` | オン | コンテナーと Pod の CPU とメモリを、request と limit に対する割合で。Pod CPU Saturating Container Limit と Pod Memory Saturating Container Limit のテンプレートがこれを読み取ります。limit (または request) のないコンテナーにはこれらのシリーズがなく、Pod にはそのすべてのコンテナーにある場合にだけあります。 |
-| `kubeletstats.volumeMetrics.enabled` | オン | 各 PVC の空き容量と合計容量 (`k8s.volume.available`、`k8s.volume.capacity`)。独自のグラフやメトリクスモニター向けで、組み込みのテンプレートはこれを読み取りません。PVC と Pod の組ごとに 1 シリーズです。 |
+| `kubeletstats.volumeMetrics.enabled` | オン | 各 PVC の空き容量と合計容量 (`k8s.volume.available`、`k8s.volume.capacity`) を、そのクレーム名付きで送ります。永続ボリュームクレームのページの使用量・空き容量・容量と、PVC Almost Full テンプレートが読む値です。使用率が 80% 以上のクレームは、クラスターの「対応が必要」に表示されます。データを保持するボリューム (クレーム、emptyDir、hostPath) について、ボリュームと Pod ごとに数個のシリーズです。Pod の configMap、secret、downwardAPI、サービスアカウントトークンのボリュームはノード上で破棄されます。 |
 | `cadvisor.enabled` | オン | 各 kubelet の `/metrics/cadvisor` からの CPU スロットリングと OOM kill: `container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total`、`container_oom_events_total` だけです。 |
 | `kubeStateMetrics.enabled` | オフ | kube-state-metrics からの Pod のフェーズ (Pending、Terminating)、スケジュールできない Pod、コンテナーの待機理由 (CrashLoopBackOff、ImagePullBackOff)、リソースクォータの使用量。`kubeStateMetrics.mode: bundled` (デフォルト) は小さな kube-state-metrics を実行し、`external` はすでに実行しているものを `kubeStateMetrics.endpoint` で読み取ります。 |
 | `auditLogs.enabled` | オフ | Kubernetes の監査ログ `/var/log/kubernetes/audit.log`: API へのすべてのリクエストと、誰が何に対して行ったか。セルフマネージドのクラスターのみ: マネージドのクラスター (EKS、GKE、AKS、DOKS) はこれをクラウドプロバイダーに送ります。 |
 | `csi.enabled` | オフ | `app=csi-driver` または `app.kubernetes.io/component=csi-driver` のラベルが付いた Pod からの CSI ストレージドライバーのメトリクス: ボリュームのアタッチとデタッチの時間、プロビジョニングの失敗、IOPS。 |
 | `coreDns.enabled` | オフ | `:9153/metrics` 上の CoreDNS のメトリクス: クエリレート、レイテンシ、キャッシュヒット、エラー。 |
 | `controlPlane.enabled` | オフ | クラスター内のアドレスにある API サーバーと、指定したエンドポイントにある etcd、スケジューラー、コントローラーマネージャー ([コントロールプレーンの監視を有効にする](/docs/telemetry/kubernetes-agent#コントロールプレーンの監視を有効にする))。セルフマネージドのクラスターのみ: マネージドのクラスターはこれらを公開しません。 |
-| `cost.enabled` | オフ | 各ワークロードのコスト。[Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照してください。 |
+| `cost.enabled` | `false` | 各名前空間とワークロードのコスト。アイドル容量と効率を含み、アラートを設定できるメトリクスとしても送られます。`gke-autopilot` と `eks-fargate` のプリセットを除いて有効で、`false` にすると無効になります。[Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照してください。 |
 
 ## よく使うオプション
 
 | オプション | デフォルト | 動作 |
 | --- | --- | --- |
 | `oneuptime.url` | (必須) | あなたの OneUptime URL。 |
-| `oneuptime.apiKey` | (必須) | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。`x-oneuptime-token` ヘッダーとして送信されます。プロジェクトの API キーは使えません。 |
+| `oneuptime.ingestionKey` | (必須) | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。`x-oneuptime-token` ヘッダーとして送信されます。プロジェクトの API キーは使えません。 旧エイリアス: `oneuptime.apiKey`。 |
 | `clusterName` | (必須) | クラスターの名前。プロジェクト内で一意です。すべてのレコードが `k8s.cluster.name` としてこれを持ちます。 |
 | `preset` | (空: `standard`) | `standard`、`gke-autopilot`、`eks-fargate`、`openshift`、`openshift-restricted` のいずれか。[プリセットを選ぶ](#プリセットを選ぶ) を参照してください。 |
 | `oneuptime.labels` | `{}` | このエージェントからのすべてのレコードに付けるラベル。[クラスターにラベルを付ける](#クラスターにラベルを付ける) を参照してください。 |
@@ -380,12 +384,13 @@ eBPF インストルメンテーションもオンにしていると (デフォ�
 | `logs.mode` | (`preset` から) | `daemonset`、`api`、`disabled` のいずれか。プリセットより優先されます。 |
 | `logs.windowsPods.enabled` | `false` | Windows ノード上の Pod も追跡します。[複数の OS が混在するクラスター](#複数の-os-が混在するクラスター-windows-ノードプール) を参照してください。 |
 | `logs.api.replicas` | `1` | `api` モードでのログテイラーのレプリカ数。 |
-| `ebpf.enabled` | `true` | eBPF のトレースとリクエストメトリクス。[eBPF によるアプリケーショントレース](#ebpf-によるアプリケーショントレース) を参照してください。 |
+| `logs.extraOperators` | `[]` | エージェントが読み取らないログ形式のための、独自の Collector の operators (`daemonset` モード)。[独自のログ形式を読み取る](/docs/telemetry/kubernetes-agent#独自のログ形式を読み取る) を参照してください。 |
+| `ebpf.enabled` | `false` | eBPF のトレースとリクエストメトリクス。[eBPF によるアプリケーショントレース](#ebpf-によるアプリケーショントレース) を参照してください。 |
 | `profiling.enabled` | `false` | CPU フレームグラフ。[継続的な CPU プロファイリング](#継続的な-cpu-プロファイリング) を参照してください。 |
 | `kubeStateMetrics.enabled` | `false` | kube-state-metrics からのクラスターの状態。 |
-| `aiAgent.enabled` | `true` | Kubernetes AI エージェント。何ができるかは [Kubernetes AI エージェント](/docs/telemetry/kubernetes-agent#kubernetes-ai-エージェント) を参照してください。 |
+| `aiAgent.enabled` | `false` | Kubernetes AI エージェント。何ができるかは [Kubernetes AI エージェント](/docs/telemetry/kubernetes-agent#kubernetes-ai-エージェント) を参照してください。 |
 
-チャートの [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/kubernetes-agent/values.yaml) はすべてのオプションを一覧で説明しています。[Kubernetes エージェント](/docs/telemetry/kubernetes-agent) では、フィルタリング、サンプリング、データ量を抑える方法を説明しています。
+チャートの [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) はすべてのオプションを一覧で説明しています。[Kubernetes エージェント](/docs/telemetry/kubernetes-agent) では、フィルタリング、サンプリング、データ量を抑える方法を説明しています。
 
 ## アップグレード
 

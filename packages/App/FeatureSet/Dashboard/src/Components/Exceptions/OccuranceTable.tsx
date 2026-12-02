@@ -2,6 +2,8 @@ import SpanStatusElement from "../Span/SpanStatusElement";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ProjectUtil from "Common/UI/Utils/Project";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -35,9 +37,11 @@ import {
 } from "../../Utils/RumSessionLookup";
 import { makeExceptionSignalId } from "../SessionReplay/Rail/ReplaySignalTypes";
 import { buildExceptionOccurrenceQuery } from "../../Utils/ExceptionDetailData";
+import { findRepeatedOccurrences } from "../../Utils/ExceptionRepeats";
 import { formatRelativeTime } from "../../Utils/ExceptionDetailPresentation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 function toOccurrenceDate(value: unknown): Date | undefined {
   if (!value) {
@@ -127,6 +131,28 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
     [],
   );
 
+  /*
+   * The occurrences another report repeats: an iOS crash KSCrash and
+   * MetricKit both reported, counted once (#9923). Read once per fetched
+   * page; the second report is kept as evidence and listed nowhere.
+   */
+  const [repeatedIds, setRepeatedIds] = useState<Set<string>>(new Set());
+
+  const resolveRepeats: (instances: Array<ExceptionInstance>) => Promise<void> =
+    useCallback(async (instances: Array<ExceptionInstance>): Promise<void> => {
+      const repeated: Set<string> = await findRepeatedOccurrences({
+        projectId: ProjectUtil.getCurrentProjectId()!,
+        occurrences: instances.map((instance: ExceptionInstance) => {
+          return {
+            id: instance.id?.toString() || "",
+            time: toOccurrenceDate(instance.time),
+          };
+        }),
+      });
+
+      setRepeatedIds(repeated);
+    }, []);
+
   const logsRoute: Route = useMemo(() => {
     return RouteUtil.populateRouteParams(RouteMap[PageMap.LOGS] as Route);
   }, []);
@@ -162,6 +188,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
           })}
           onFetchSuccess={(data: Array<ExceptionInstance>) => {
             void resolveSessionAnchors(data);
+            void resolveRepeats(data);
           }}
           showViewIdButton={true}
           noItemsMessage={
@@ -237,7 +264,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
 
                 if (!occurredAt) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Unknown")}
                     </span>
                   );
@@ -297,7 +324,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
                       plainLabel={true}
                     />
                     {exceptionInstance.spanName && exceptionInstance.spanId && (
-                      <div className="ml-5 mt-0.5 font-mono text-xs text-gray-400">
+                      <div className="ml-5 mt-0.5 font-mono text-xs text-gray-500">
                         {exceptionInstance.spanId.toString()}
                       </div>
                     )}
@@ -314,14 +341,28 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
               getElement: (
                 exceptionInstance: ExceptionInstance,
               ): ReactElement => {
-                return exceptionInstance.escaped ? (
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-600/20">
-                    {translator.translateText("Unhandled")}
-                  </span>
+                const handling: ReactElement = exceptionInstance.escaped ? (
+                  <Pill text="Unhandled" tone={PillTone.Danger} />
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20">
-                    {translator.translateText("Handled")}
-                  </span>
+                  <Pill text="Handled" tone={PillTone.Warning} />
+                );
+
+                if (!repeatedIds.has(exceptionInstance.id?.toString() || "")) {
+                  return handling;
+                }
+
+                return (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-testid="occurrence-reported-twice"
+                  >
+                    {handling}
+                    <Pill
+                      text="Reported twice"
+                      tone={PillTone.Info}
+                      tooltip="KSCrash and MetricKit both reported this crash. It is counted once, as this occurrence."
+                    />
+                  </div>
                 );
               },
             },
@@ -341,7 +382,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
                         {exceptionInstance.release}
                       </div>
                     ) : (
-                      <div className="text-gray-400">
+                      <div className="text-gray-500">
                         {translator.translateText("No release")}
                       </div>
                     )}
@@ -367,7 +408,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
                   exceptionInstance.traceId?.toString().trim() || "";
 
                 if (!traceId) {
-                  return <span className="text-gray-400">-</span>;
+                  return <TableEmptyValue />;
                 }
 
                 return (
@@ -425,7 +466,7 @@ const OccouranceTable: FunctionComponent<ComponentProps> = (
                   exceptionInstance.id?.toString() || "";
 
                 if (!logsLink && !(sessionId && anchor)) {
-                  return <span className="text-gray-400">-</span>;
+                  return <TableEmptyValue />;
                 }
 
                 return (

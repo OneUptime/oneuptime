@@ -168,7 +168,7 @@ Cree un monitor de **Métricas** (consulte [Monitor de métricas](/docs/monitor/
 
 1. **Consulta de métrica:** `sdwan.gateway.latency.ms`, agregación **Promedio**, **Agrupar por** `gw_name` y `profile_name`.
 2. **Ventana de tiempo móvil:** Últimos 15 minutos. El firewall informa cada pocos minutos, así que la ventana contiene varios puntos por puerta de enlace.
-3. **Estrategia de agregación:** **All Values**: todos los puntos de la ventana deben superar el umbral, para que un único resumen lento no avise a nadie. Use **Promedio** en su lugar para alertar sobre un promedio alto.
+3. **Estrategia de agregación:** **Todos los valores**: todos los puntos de la ventana deben superar el umbral, para que un único resumen lento no avise a nadie. Use **Promedio** en su lugar para alertar sobre un promedio alto.
 4. **Criterios:** Metric value **Mayor que** `150` abre una alerta.
 5. Si quiere, use los valores de agrupación en el título de la alerta, por ejemplo `SD-WAN latency high on {{gw_name}} ({{profile_name}})`.
 
@@ -180,7 +180,7 @@ Con la agrupación definida, cada puerta de enlace es su propia serie: si WAN2 s
 - **Las marcas de tiempo vienen de los registros.** Un registro cae en el minuto de su propia marca de tiempo. Un dispositivo cuyo reloj va desfasado más de un poco deja sus registros en el minuto equivocado, o totalmente fuera de la ventana.
 - **Sin cálculo retroactivo.** Una regla nueva empieza por el minuto anterior a su primera ejecución; los registros más antiguos no se calculan.
 - **Eliminar una regla** la detiene. Los puntos que ya escribió permanecen hasta que caducan.
-- **Las reglas de grabación ven todos los registros del proyecto.** Quien pueda leer la métrica de salida ve números calculados a partir de cada registro que coincide con el filtro de la regla, así que crear y editar reglas de grabación de registros está limitado a los propietarios y administradores del proyecto y a los permisos **Create / Edit Log Recording Rule**.
+- **Las reglas de grabación ven todos los registros del proyecto.** Quien pueda leer la métrica de salida ve números calculados a partir de cada registro que coincide con el filtro de la regla, así que crear y editar reglas de grabación de registros está limitado a los Propietarios del proyecto y Administradores del proyecto y a los permisos **Create / Edit Log Recording Rule**.
 
 ## Permisos
 
@@ -191,7 +191,7 @@ Con la agrupación definida, cada puerta de enlace es su propia serie: si WAN2 s
 | Delete Log Recording Rule | Eliminar reglas. |
 | Read Log Recording Rule | Ver las reglas y lo que calculan. |
 
-Los propietarios y administradores del proyecto pueden hacer todo esto. Los miembros del proyecto, los lectores y los roles de telemetría pueden leer las reglas.
+Los Propietarios del proyecto y Administradores del proyecto pueden hacer todo esto. Los Miembros del proyecto, los Visores y los roles de telemetría pueden leer las reglas.
 
 ## Próximos pasos
 

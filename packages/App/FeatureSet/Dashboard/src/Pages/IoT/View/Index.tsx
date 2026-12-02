@@ -1,9 +1,11 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import IoTDeviceModel from "Common/Models/DatabaseModels/IoTDevice";
 import Card from "Common/UI/Components/Card/Card";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import PageMap from "../../../Utils/PageMap";
 import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
 import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
@@ -21,11 +23,13 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import OneUptimeDate from "Common/Types/Date";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -59,16 +63,29 @@ import RangeStartAndEndDateTime, {
 import TimeRange from "Common/Types/Time/TimeRange";
 import GoldenMetricTile from "../../../Components/Infrastructure/GoldenMetricTile";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { IOT_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/IoTMetricDescriptions";
 import {
   fetchIoTInventoryRows,
   routeParamFromExternalId,
-  displayNameForDevice,
-  METRIC_STALE_MS,
 } from "../Utils/IoTDeviceUtils";
-import useTranslator from "Common/UI/Utils/UseTranslator";
+// One rule for the Overview, the Devices list, a device's page and the Fleets list.
+import { isIoTFleetConnected } from "../Utils/IoTFleetConnection";
 import {
-  TemplateValues,
+  IOT_LOW_BATTERY_PERCENT,
+  IoTAtRiskDevice,
+  IoTAtRiskReason,
+  getIoTAtRiskDevices,
+  getIoTOfflineDeviceItems,
+} from "../Utils/IoTDeviceAttention";
+import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import Link from "Common/UI/Components/Link/Link";
+import {
+  PluralTemplate,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -82,27 +99,70 @@ interface GoldenStats {
 }
 
 /*
- * Why a device needs attention, as a sentence to translate when it is drawn
- * (so a language switch rewords it without reloading the inventory).
+ * What the devices-online chip and the Online Devices tile open (#9594):
+ * the devices offline, each with when it last reported.
  */
-interface AtRiskReason {
-  template: string;
-  values?: TemplateValues | undefined;
-}
+export const IOT_DEVICES_OFFLINE: PluralTemplate = {
+  one: "{{count}} offline",
+  other: "{{count}} offline",
+};
+export const IOT_DEVICES_HINT: string = translationKey(
+  "Show which devices and why",
+);
+export const IOT_DEVICES_OFFLINE_TITLE: PluralTemplate = {
+  one: "{{count}} device offline",
+  other: "{{count}} devices offline",
+};
+export const IOT_NO_DEVICE_OFFLINE: string = translationKey(
+  "Every device is online now.",
+);
 
-interface AtRiskDevice {
-  externalId: string;
-  name: string;
-  reasons: Array<AtRiskReason>;
-  /* true = drives the red (offline) treatment, false = amber (warning). */
-  isCritical: boolean;
+/*
+ * What the Online Devices tile says while the fleet itself is disconnected
+ * (#9730): the fleet, not its devices, is what stopped reporting.
+ */
+export const IOT_FLEET_DISCONNECTED: string =
+  translationKey("fleet disconnected");
+
+/*
+ * The pill that opens the devices offline, or none while every device the
+ * inventory holds is online. A count of offline devices is red: an offline
+ * device is critical.
+ */
+export function getIoTOfflineDevicesPill(data: {
+  testId: string;
+  items: Array<ResourceAttentionItem>;
+  translator: Translator;
+}): ResourceAttentionPillProps | undefined {
+  if (data.items.length === 0) {
+    return undefined;
+  }
+  return {
+    testId: data.testId,
+    label: data.translator.translatePlural(
+      IOT_DEVICES_OFFLINE,
+      data.items.length,
+    ),
+    tone: "danger",
+    hint: IOT_DEVICES_HINT,
+    dialog: {
+      title: data.translator.translatePlural(
+        IOT_DEVICES_OFFLINE_TITLE,
+        data.items.length,
+      ),
+      description: IOT_METRIC_DESCRIPTIONS.onlineDevices,
+      items: data.items,
+      emptyMessage: IOT_NO_DEVICE_OFFLINE,
+      showKind: false,
+    },
+  };
 }
 
 const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${value.toFixed(1)}%`;
 };
@@ -111,18 +171,10 @@ const formatDbm: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${value.toFixed(0)} dBm`;
+  return `${value.toFixed(0)}\u00A0dBm`;
 };
-
-/*
- * Thresholds that drive the "at risk" device list and the battery/
- * signal tile coloring. Match the default IoT alert templates
- * (lowBattery < 20%, weakSignal < -100 dBm).
- */
-const LOW_BATTERY_PERCENT: number = 20;
-const WEAK_SIGNAL_DBM: number = -100;
 
 const DEFAULT_TIME_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_THIRTY_MINS,
@@ -131,6 +183,38 @@ const DEFAULT_TIME_RANGE: RangeStartAndEndDateTime = {
 const REFRESH_STORAGE_KEY: string = "iot-overview-auto-refresh-interval";
 
 const ATTENTION_TITLE: string = translationKey("Devices needing attention");
+
+const AT_RISK_DEVICE_LINE_CLASS_NAME: string =
+  "flex items-start gap-3 px-5 py-3.5 transition-colors";
+
+/*
+ * A line of the attention list: a link to the device's page when the device
+ * has an ID to open it by, so Tab reaches it and Enter opens it, and plain
+ * text when it has none (#9222).
+ */
+const AtRiskDeviceLine: FunctionComponent<{
+  to: Route | undefined;
+  children: ReactElement | Array<ReactElement>;
+}> = (props: {
+  to: Route | undefined;
+  children: ReactElement | Array<ReactElement>;
+}): ReactElement => {
+  if (!props.to) {
+    return (
+      <div className={AT_RISK_DEVICE_LINE_CLASS_NAME}>{props.children}</div>
+    );
+  }
+
+  return (
+    <Link
+      to={props.to}
+      dataTestId="iot-at-risk-device-link"
+      className={`${AT_RISK_DEVICE_LINE_CLASS_NAME} hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500`}
+    >
+      {props.children}
+    </Link>
+  );
+};
 
 const IoTFleetOverview: FunctionComponent<
   PageComponentProps
@@ -148,7 +232,9 @@ const IoTFleetOverview: FunctionComponent<
   const [goldenError, setGoldenError] = useState<string>("");
 
   // At-risk device list — derived from the Postgres inventory (instant).
-  const [atRiskDevices, setAtRiskDevices] = useState<Array<AtRiskDevice>>([]);
+  const [atRiskDevices, setAtRiskDevices] = useState<Array<IoTAtRiskDevice>>(
+    [],
+  );
   const [isInventoryLoading, setIsInventoryLoading] = useState<boolean>(true);
 
   const [timeRange, setTimeRange] =
@@ -184,64 +270,8 @@ const IoTFleetOverview: FunctionComponent<
         iotFleetId: modelId,
       });
 
-      const now: number = Date.now();
-      const atRisk: Array<AtRiskDevice> = [];
-
-      for (const row of rows) {
-        const name: string = displayNameForDevice(row);
-        const externalId: string = row.externalId || "";
-        const reasons: Array<AtRiskReason> = [];
-        let isCritical: boolean = false;
-
-        if (row.isUp === false) {
-          reasons.push({ template: translationKey("Offline") });
-          isCritical = true;
-        }
-
-        const metricsFresh: boolean = row.metricsUpdatedAt
-          ? now - new Date(row.metricsUpdatedAt as Date).getTime() <=
-            METRIC_STALE_MS
-          : false;
-
-        if (metricsFresh) {
-          if (
-            row.latestBatteryPercent !== null &&
-            row.latestBatteryPercent !== undefined &&
-            Number(row.latestBatteryPercent) < LOW_BATTERY_PERCENT
-          ) {
-            reasons.push({
-              template: translationKey("Battery {{percent}}%"),
-              values: {
-                percent: Number(row.latestBatteryPercent).toFixed(0),
-              },
-            });
-          }
-          if (
-            row.latestSignalStrengthDbm !== null &&
-            row.latestSignalStrengthDbm !== undefined &&
-            Number(row.latestSignalStrengthDbm) < WEAK_SIGNAL_DBM
-          ) {
-            reasons.push({
-              template: translationKey("Signal {{dbm}} dBm"),
-              values: { dbm: Number(row.latestSignalStrengthDbm).toFixed(0) },
-            });
-          }
-        }
-
-        if (reasons.length > 0) {
-          atRisk.push({ externalId, name, reasons, isCritical });
-        }
-      }
-
-      // Critical (offline) devices first, then by name for a stable list.
-      atRisk.sort((a: AtRiskDevice, b: AtRiskDevice): number => {
-        if (a.isCritical !== b.isCritical) {
-          return a.isCritical ? -1 : 1;
-        }
-        return a.name.localeCompare(b.name);
-      });
-
-      setAtRiskDevices(atRisk);
+      // One rule for the card, the chip and the tile (IoTDeviceAttention).
+      setAtRiskDevices(getIoTAtRiskDevices({ rows: rows, now: Date.now() }));
     } catch {
       // At-risk list is supplementary — keep it empty on failure.
     } finally {
@@ -510,7 +540,7 @@ const IoTFleetOverview: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -528,22 +558,51 @@ const IoTFleetOverview: FunctionComponent<
   const onlinePct: number | null =
     totalDevices > 0 ? (onlineDevices / totalDevices) * 100 : null;
 
-  const navigateToDevice: (externalId: string) => void = (
+  // A device's own page, which its line in the attention list links to.
+  const getDeviceRoute: (externalId: string) => Route = (
     externalId: string,
-  ): void => {
-    if (!externalId) {
-      return;
-    }
-    Navigation.navigate(
-      RouteUtil.populateRouteParams(
-        RouteMap[PageMap.IOT_FLEET_VIEW_DEVICE_DETAIL] as Route,
-        {
-          modelId: modelId,
-          subModelId: routeParamFromExternalId(externalId),
-        },
-      ),
+  ): Route => {
+    return RouteUtil.populateRouteParams(
+      RouteMap[PageMap.IOT_FLEET_VIEW_DEVICE_DETAIL] as Route,
+      {
+        modelId: modelId,
+        subModelId: routeParamFromExternalId(externalId),
+      },
     );
   };
+
+  /*
+   * While the fleet itself is disconnected (#9730), its offline-device
+   * counts say so and blame no device. Its collector stopped, or never
+   * started: every device's last state is from before, and when the
+   * collector is what went away every device can read offline then. So
+   * the devices chip says how many devices the fleet has, the Online
+   * Devices tile says the fleet is disconnected, and no device is listed
+   * as offline or needing attention - as every other product's counts of
+   * what is wrong wait for its agent. The hero's connection pill and the
+   * card under it say why, and what to check.
+   */
+  const isFleetConnected: boolean = isIoTFleetConnected(
+    fleet.otelCollectorStatus as string | undefined,
+  );
+
+  /*
+   * The devices the online count leaves out, by the same rule as the
+   * attention card: each offline device, when it last reported and why.
+   */
+  const offlineDeviceItems: Array<ResourceAttentionItem> =
+    isInventoryLoading || !isFleetConnected
+      ? []
+      : getIoTOfflineDeviceItems({
+          devices: atRiskDevices,
+          routeFor: getDeviceRoute,
+        });
+  const offlineDevicesPill: ResourceAttentionPillProps | undefined =
+    getIoTOfflineDevicesPill({
+      testId: "iot-hero-devices-offline",
+      items: offlineDeviceItems,
+      translator: translator,
+    });
 
   const renderRefreshControl: () => ReactElement = (): ReactElement => {
     return (
@@ -578,8 +637,7 @@ const IoTFleetOverview: FunctionComponent<
         })
       : translator.translateText("Never seen") || "Never seen";
 
-    const isConnected: boolean =
-      status.toLowerCase() === "connected" || status.toLowerCase() === "active";
+    const isConnected: boolean = isFleetConnected;
 
     const displayName: string =
       (fleet.name as string | undefined) || "Untitled IoT fleet";
@@ -603,14 +661,24 @@ const IoTFleetOverview: FunctionComponent<
     if (totalDevices > 0) {
       specChips.push({
         icon: IconProp.Cube,
-        label: translator.translatePlural(
-          {
-            one: "{{online}}/{{count}} device online",
-            other: "{{online}}/{{count}} devices online",
-          },
-          totalDevices,
-          { online: onlineDevices },
-        ),
+        label: isConnected
+          ? translator.translatePlural(
+              {
+                one: "{{online}}/{{count}} device online",
+                other: "{{online}}/{{count}} devices online",
+              },
+              totalDevices,
+              // In the reader's digits, as the count beside it is.
+              { online: translator.formatNumber(onlineDevices) },
+            )
+          : /*
+             * Disconnected: how many devices it has, and no more - which of
+             * them are online now is not known.
+             */
+            translator.translatePlural(
+              { one: "{{count}} device", other: "{{count}} devices" },
+              totalDevices,
+            ),
       });
     }
     /*
@@ -657,7 +725,7 @@ const IoTFleetOverview: FunctionComponent<
                   <ResourceHeroDescription
                     text={fleet.description as string | undefined}
                   />
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -678,18 +746,24 @@ const IoTFleetOverview: FunctionComponent<
                     idx: number,
                   ): ReactElement => {
                     return (
-                      <span
+                      <Pill
                         key={`spec-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        <span className="font-medium">{chip.label}</span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
+                )}
+                {/*
+                 * Beside "3/5 devices online": which are offline, since
+                 * when, a step from each device's page.
+                 */}
+                {totalDevices > 0 && offlineDevicesPill ? (
+                  <ResourceAttentionPill {...offlineDevicesPill} />
+                ) : (
+                  <></>
                 )}
                 <AgentVersion
                   kind={AgentKind.IoTExporter}
@@ -697,17 +771,36 @@ const IoTFleetOverview: FunctionComponent<
                   variant="chip"
                 />
                 {/*
-                 * One (i) for the devices-online chip; a row holding only
-                 * the agent version chip is metadata and gets none.
+                 * One (i) for the devices chip, about what it counts: the
+                 * devices online, or - while the fleet is disconnected -
+                 * the devices it has, as the Total Devices tile counts
+                 * them. A row holding only the agent version chip is
+                 * metadata and gets none.
                  */}
-                {hasCountChips && (
+                {hasCountChips && isConnected && (
                   <InfoTooltip
                     label="Devices online"
                     text={IOT_METRIC_DESCRIPTIONS.heroDevicesOnline}
                   />
                 )}
+                {hasCountChips && !isConnected && (
+                  <InfoTooltip
+                    label="Total Devices"
+                    text={IOT_METRIC_DESCRIPTIONS.totalDevices}
+                  />
+                )}
               </div>
             )}
+          </div>
+          {/*
+           * The fleet's line, at the hero's foot: its ID, who created it
+           * and who last modified it (#10461).
+           */}
+          <div
+            data-testid="iot-hero-record-line"
+            className="border-t border-gray-100 px-6 py-3"
+          >
+            <RecordActivityLine modelType={IoTFleet} recordId={modelId} />
           </div>
         </div>
       </div>
@@ -768,18 +861,33 @@ const IoTFleetOverview: FunctionComponent<
           description={IOT_METRIC_DESCRIPTIONS.onlineDevices}
           icon={IconProp.Heartbeat}
           iconColor="emerald"
-          value={onlinePct === null ? "—" : `${onlineDevices}/${totalDevices}`}
-          sublabel="devices reporting up"
-          percent={onlinePct}
+          /*
+           * While the fleet is disconnected its devices' last states are no
+           * count of who is online now: the tile says what stopped (#9730).
+           */
+          value={
+            !isFleetConnected || onlinePct === null
+              ? undefined
+              : `${onlineDevices}/${totalDevices}`
+          }
+          sublabel={
+            isFleetConnected ? "devices reporting up" : IOT_FLEET_DISCONNECTED
+          }
+          percent={isFleetConnected ? onlinePct : null}
           thresholds={{ warn: 99, danger: 75 }}
           higherIsBetter={true}
+          attention={getIoTOfflineDevicesPill({
+            testId: "iot-tile-devices-offline",
+            items: offlineDeviceItems,
+            translator: translator,
+          })}
         />
         <GoldenMetricTile
           title="Total Devices"
           description={IOT_METRIC_DESCRIPTIONS.totalDevices}
           icon={IconProp.Cube}
           iconColor="sky"
-          value={totalDevices > 0 ? `${totalDevices}` : "—"}
+          value={totalDevices > 0 ? `${totalDevices}` : undefined}
           sublabel="in this fleet"
         />
         <GoldenMetricTile
@@ -790,7 +898,7 @@ const IoTFleetOverview: FunctionComponent<
           value={formatPercent(batteryPct)}
           sublabel="across reporting devices"
           percent={batteryPct}
-          thresholds={{ warn: 40, danger: LOW_BATTERY_PERCENT }}
+          thresholds={{ warn: 40, danger: IOT_LOW_BATTERY_PERCENT }}
           higherIsBetter={true}
         />
         <GoldenMetricTile
@@ -809,26 +917,28 @@ const IoTFleetOverview: FunctionComponent<
   };
 
   const renderAtRiskDevices: () => ReactElement = (): ReactElement => {
-    if (isInventoryLoading || atRiskDevices.length === 0) {
+    /*
+     * Folded away while the fleet is disconnected (#9730): its devices'
+     * last states blame them for what the collector did.
+     */
+    if (isInventoryLoading || !isFleetConnected || atRiskDevices.length === 0) {
       return <Fragment />;
     }
 
     return (
       <Card
         title={
-          <span className="inline-flex items-center gap-1.5">
-            {translator.translateText(ATTENTION_TITLE)}
-            <InfoTooltip
-              label={ATTENTION_TITLE}
-              text={IOT_METRIC_DESCRIPTIONS.devicesNeedingAttention}
-            />
-          </span>
+          <WordsWithInfoTooltip
+            text={translator.translateText(ATTENTION_TITLE) || ATTENTION_TITLE}
+            label={ATTENTION_TITLE}
+            description={IOT_METRIC_DESCRIPTIONS.devicesNeedingAttention}
+          />
         }
         description="Devices that are offline, low on battery, or have a weak signal. Click through to investigate."
       >
         <div className="divide-y divide-gray-100">
           {atRiskDevices.map(
-            (item: AtRiskDevice, index: number): ReactElement => {
+            (item: IoTAtRiskDevice, index: number): ReactElement => {
               const iconBgClass: string = item.isCritical
                 ? "bg-red-100"
                 : "bg-amber-100";
@@ -839,14 +949,13 @@ const IoTFleetOverview: FunctionComponent<
                 ? "bg-red-50 text-red-700 border-red-200"
                 : "bg-amber-50 text-amber-700 border-amber-200";
               return (
-                <div
+                <AtRiskDeviceLine
                   key={`at-risk-${index}`}
-                  onClick={() => {
-                    navigateToDevice(item.externalId);
-                  }}
-                  className={`flex items-start gap-3 px-5 py-3.5 transition-colors ${
-                    item.externalId ? "hover:bg-gray-50 cursor-pointer" : ""
-                  }`}
+                  to={
+                    item.externalId
+                      ? getDeviceRoute(item.externalId)
+                      : undefined
+                  }
                 >
                   <div
                     className={`flex-shrink-0 mt-0.5 w-6 h-6 rounded-full ${iconBgClass} flex items-center justify-center`}
@@ -861,7 +970,7 @@ const IoTFleetOverview: FunctionComponent<
                       <span className="text-sm font-medium text-gray-900 truncate">
                         {item.name}
                       </span>
-                      {item.reasons.map((reason: AtRiskReason) => {
+                      {item.reasons.map((reason: IoTAtRiskReason) => {
                         return (
                           <span
                             key={reason.template}
@@ -875,11 +984,11 @@ const IoTFleetOverview: FunctionComponent<
                         );
                       })}
                     </div>
-                    <p className="text-xs text-gray-400 font-mono">
+                    <p className="text-xs text-gray-500 font-mono">
                       {item.externalId}
                     </p>
                   </div>
-                </div>
+                </AtRiskDeviceLine>
               );
             },
           )}

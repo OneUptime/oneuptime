@@ -93,22 +93,27 @@ export interface AutoImportRuleRunResult {
   // Matched hosts whose create threw. Logged server-side, never fatal.
   devicesFailed: number;
   /*
-   * Active Network Device monitors a dry run predicts it would create from
-   * the rule's selected Monitor Template. Always zero on a real run: real
-   * work is counted by monitorsCreated / monitorsFailed instead.
+   * Active monitors a dry run predicts it would create from the rule's
+   * selected Monitor Template - a Network Device, Ping, IP, Port or NTP one
+   * (issue #9510). Always zero on a real run: real work is counted by
+   * monitorsCreated / monitorsFailed instead.
    */
   monitorsWouldCreate: number;
-  // Active Network Device monitors actually created and linked to a template.
+  // Active monitors actually created and linked to a template.
   monitorsCreated: number;
   /*
-   * Matched devices left alone because a Network Device monitor already
-   * watches them. Existing manual monitors count too: automation must never
-   * add a duplicate simply because it did not create the first one.
+   * Matched devices left alone because they already have the monitor: one
+   * from the same template, or - for a Ping, IP, Port, NTP, Website, API or
+   * SSL Certificate template - one of the same kind that checks the same
+   * thing (issue #9509), however the device came to have it. Automation must
+   * never add a duplicate simply because it did not create the first one. A
+   * monitor of another template, or of none, is no duplicate (issue #10990).
    */
   monitorsSkippedAlreadyExisting: number;
   /*
-   * Matched hosts that can become inventory records but cannot be backed by a
-   * Network Device monitor, such as a ping-only discovery result.
+   * Matched devices a Network Device template's monitor cannot watch: they
+   * take their status from a monitor bound to them, so nothing polls them
+   * and the monitor would have nothing to read.
    */
   monitorsSkippedUnsupportedHost: number;
   // Monitor creates that failed after the device was available.
@@ -121,7 +126,7 @@ export interface AutoImportRuleRunResult {
    * identical sentence. See OneUptime/oneuptime#3643.
    */
   deviceFailureReasons: Array<string>;
-  // Why active Network Device monitors could not be created. Same contract.
+  // Why active monitors could not be created. Same contract.
   monitorFailureReasons: Array<string>;
   /*
    * True when the run stopped ATTEMPTING monitor creates because the failure
@@ -240,10 +245,12 @@ function discoveredHosts(count: number): string {
   return `${count} discovered ${count === 1 ? "host" : "hosts"}`;
 }
 
+/*
+ * Monitors of any kind a rule's template makes: a Network Device template's,
+ * or a Ping, IP, Port or NTP template's (issue #9510).
+ */
 function activeMonitors(count: number): string {
-  return `${count} active Network Device ${
-    count === 1 ? "monitor" : "monitors"
-  }`;
+  return `${count} active ${count === 1 ? "monitor" : "monitors"}`;
 }
 
 /*
@@ -318,7 +325,7 @@ function mergeReasons(lists: Array<Array<string>>): Array<string> {
 
 /*
  * What a capped run left behind, as a phrase — "409 hosts still to import",
- * "409 active Network Device monitors still to create", or both.
+ * "409 active monitors still to create", or both.
  *
  * The two halves of the work have separate caps, so either can be the only
  * thing left over: an estate that is fully imported but unmonitored hits the
@@ -384,6 +391,18 @@ export class RuleRunResultUtil {
             wouldImport,
           )} as network devices. Nothing was written — this was a dry run.`,
         );
+      } else if (result.monitorsWouldCreate > 0) {
+        /*
+         * Every host it matched is a device already, and the run is about
+         * their monitors (issue #10990): "This rule would import nothing"
+         * read as "there is nothing to do" right above the monitors it
+         * would make.
+         */
+        lines.push(
+          `This rule would import no new network devices: the ${hosts(
+            result.hostsMatched,
+          )} it matched are devices already. Nothing was written — this was a dry run.`,
+        );
       } else {
         lines.push(
           `This rule would import nothing. It matched ${hosts(
@@ -401,7 +420,7 @@ export class RuleRunResultUtil {
       /*
        * A backfill run over an estate that is ALREADY imported creates no
        * devices at all, and the flat "No devices were imported" read as a
-       * failure right above "Created 500 active Network Device monitors".
+       * failure right above "Created 500 active monitors".
        * Name what did not happen precisely instead.
        */
       lines.push(
@@ -423,8 +442,11 @@ export class RuleRunResultUtil {
      * dry run predicts monitor work without claiming anything was written.
      */
     if (result.isDryRun && result.monitorsWouldCreate > 0) {
+      const wouldImportAny: boolean =
+        result.hostsMatched - result.hostsSkippedAlreadyRegistered > 0;
+
       lines.push(
-        `It would also create ${activeMonitors(
+        `It would ${wouldImportAny ? "also " : ""}create ${activeMonitors(
           result.monitorsWouldCreate,
         )} from the selected Monitor Template.`,
       );
@@ -439,21 +461,21 @@ export class RuleRunResultUtil {
     if (result.monitorsSkippedAlreadyExisting > 0) {
       const skippedRequestedMonitors: string = `${
         result.monitorsSkippedAlreadyExisting
-      } requested active Network Device ${
+      } requested active ${
         result.monitorsSkippedAlreadyExisting === 1 ? "monitor" : "monitors"
       }`;
       lines.push(
         `${skippedRequestedMonitors} ${
           result.monitorsSkippedAlreadyExisting === 1 ? "was" : "were"
-        } skipped because the device already had the requested automatic monitor or a manually configured Network Device monitor.`,
+        } skipped because the device already had one: from the same template, or of the same kind and checking the same thing.`,
       );
     }
 
     if (result.monitorsSkippedUnsupportedHost > 0) {
       lines.push(
-        `${activeMonitors(
-          result.monitorsSkippedUnsupportedHost,
-        )} could not be provisioned because the discovery result was not SNMP-capable (for example, a ping-only host).`,
+        `${activeMonitors(result.monitorsSkippedUnsupportedHost)} ${
+          result.monitorsSkippedUnsupportedHost === 1 ? "was" : "were"
+        } not made because the device takes its status from a monitor bound to it, which a Network Device monitor cannot read.`,
       );
     }
 

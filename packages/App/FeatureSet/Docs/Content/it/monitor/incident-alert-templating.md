@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### Aprire i criteri del monitor
 
-Vai su **Monitor**, apri il monitor e fai clic su **Criteri** nel suo menu laterale. Fai clic su **Modifica: Criteri di monitoraggio**.
+Vai su **Monitor**, apri il monitor e fai clic su **Criteri** nel suo menu laterale. Fai clic su **Modifica criteri**.
 
 ### Attivare l'incidente o l'avviso
 
@@ -92,7 +92,7 @@ Un valore può avere qualsiasi dimensione - un corpo di risposta o un log di mol
 
 - **Email**: ogni descrizione, nota o causa principale trasporta fino a circa 256 KB del testo dell'email, e la nota alla fine di un testo più lungo rimanda all'incidente o all'avviso. Un'email intera - il testo e gli screenshot - resta sotto i 3 MB, che ogni server di posta e Microsoft Graph accettano: uno screenshot che non ci sta accanto al testo viene omesso, con una nota al suo posto.
 - **La pagina dell'incidente o dell'avviso** mostra tutto. Una descrizione di oltre 128 KB che richiederebbe molto tempo per essere impaginata viene mostrata come testo semplice, riga per riga.
-- **Slack** trasporta al massimo ciò che Slack mostra di un messaggio (circa 30.000 caratteri). **Microsoft Teams** trasporta circa 40.000 caratteri in un messaggio dell'app OneUptime, e circa 12.000 tramite un webhook in ingresso (iscritti alle pagine di stato, workflow) - misurati al momento dell'invio, quindi una tabella conta come l'HTML che diventa.
+- **Slack** trasporta al massimo ciò che Slack mostra di un messaggio (circa 30.000 caratteri). **Microsoft Teams** trasporta circa 40.000 caratteri in un messaggio dell'app OneUptime, e circa 12.000 tramite un webhook in ingresso (iscritti alle pagine di stato, flussi di lavoro) - misurati al momento dell'invio, quindi una tabella conta come l'HTML che diventa.
 - **SMS, chiamate telefoniche, notifiche push, WhatsApp e Telegram** trasportano ciò che accettano i loro fornitori: vedi [Come i livelli avvisano le persone](/docs/on-call/escalation-rules#come-i-livelli-avvisano-le-persone).
 
 Ogni canale visualizza il testo in un tempo che cresce con la sua lunghezza. Una parte che richiederebbe a un renderer molto più tempo - una riga di oltre 64 KB, un lungo paragrafo di righe semplici, un paragrafo pieno di `*`, `_` o `[` che non si chiudono mai, citazioni o elenchi annidati oltre sedici livelli e, nella pagina dell'incidente o dell'avviso, una tabella o un elenco di oltre mille righe - si legge come testo semplice dove si trova, e il resto della descrizione viene visualizzato come al solito.
@@ -196,7 +196,7 @@ Queste variabili descrivono la serie per cui un monitor raggruppato ha aperto l'
 | `requestMethod` | Il metodo HTTP, come `POST`. | `string` |
 | `incomingRequestReceivedAt` | Quando è stata ricevuta la richiesta, come timestamp ISO 8601. | `string` |
 
-Quando il criterio ha **Group incidents and alerts by a payload field** attivato, anche la chiave di raggruppamento è una variabile, con il nome dell'**ultimo segmento** del percorso di raggruppamento: raggruppare per `requestBody.alerts[*].labels.alertname` dà `{{alertname}}`, e raggruppare per `requestBody.alerts[*].fingerprint` dà `{{fingerprint}}`. L'intero `requestBody` resta disponibile accanto.
+Quando il criterio ha **Raggruppa incidenti e avvisi per un campo del payload** attivato, anche la chiave di raggruppamento è una variabile, con il nome dell'**ultimo segmento** del percorso di raggruppamento: raggruppare per `requestBody.alerts[*].labels.alertname` dà `{{alertname}}`, e raggruppare per `requestBody.alerts[*].fingerprint` dà `{{fingerprint}}`. L'intero `requestBody` resta disponibile accanto.
 
 > [!NOTE]
 > `[*]` funziona solo nei campi del percorso di raggruppamento. In un modello non legge nulla, quindi il segnaposto resta come scritto. `{{requestBody.alerts[0].annotations.summary}}` legge sempre il primo avviso del payload, non quello per cui è stato aperto l'incidente: usa la variabile di raggruppamento e i campi condivisi del payload, come `commonLabels` e `commonAnnotations`. Vedi [Monitor richieste in arrivo](/docs/monitor/incoming-request-monitor).
@@ -367,7 +367,7 @@ Lo screenshot compare quindi nella pagina dell'incidente o dell'avviso, nelle pa
 - Il caricamento su Slack richiede il permesso `files:write` dell'app. Se il tuo workspace ha collegato Slack prima che OneUptime lo chiedesse, ricollega Slack in **Impostazioni del progetto → Area di lavoro → Slack** (su un server self-hosted, aggiungi prima il permesso alla tua app Slack - vedi [Integrazione Slack](/docs/self-hosted/slack-integration#immagini-nei-messaggi)).
 - Uno screenshot che una chat non può mostrare - un WebP, uno oltre quei limiti, uno che Slack o Teams rifiutano, o qualsiasi screenshot in un messaggio inviato tramite un webhook in ingresso - viene mostrato come il suo testo alternativo, o «[image]» quando non ne ha, quindi dai un testo alternativo a ogni immagine. Il base64 dell'immagine non raggiunge mai la chat.
 - Viene mostrata solo un'immagine che scrivi nel modello. Un'immagine in un valore riportato dalla pagina o dallo script monitorato - un messaggio di errore, una riga di log - appare comunque come testo (vedi [Valori nelle descrizioni e nelle note di rimedio](#valori-nelle-descrizioni-e-nelle-note-di-rimedio)).
-- OneUptime AI legge il testo intorno a uno screenshot, non lo screenshot. Ciò che un'indagine, un postmortem o una nota redatti, il passaggio AI di un runbook o il passaggio AI di un workflow danno al modello ha una breve nota al posto dell'immagine, come `[image omitted: PNG, 340 KB]`: un modello legge testo, non immagini, e il base64 di uno screenshot sarebbe centinaia di migliaia di token a ogni chiamata. L'attività dell'indagine indica cosa è stato omesso.
+- OneUptime AI legge il testo intorno a uno screenshot, non lo screenshot. Ciò che un'indagine, un postmortem o una nota redatti, il passaggio IA di un runbook o il passaggio IA di un flusso di lavoro danno al modello ha una breve nota al posto dell'immagine, come `[image omitted: PNG, 340 KB]`: un modello legge testo, non immagini, e il base64 di uno screenshot sarebbe centinaia di migliaia di token a ogni chiamata. L'attività dell'indagine indica cosa è stato omesso.
 
 Per mostrare lo screenshot di ogni esecuzione fallita, metti l'immagine in un ciclo. Qui lo script salva ogni screenshot come `screenshots["failure"]`:
 
@@ -416,6 +416,11 @@ Per mostrare lo screenshot di ogni esecuzione fallita, metti l'immagine in un ci
 | `trapOid` | L'OID del trap. Solo quando un trap SNMP ha avviato il controllo. | `string` |
 | `trapSourceIp` | L'indirizzo da cui è arrivato il trap. Solo quando un trap SNMP ha avviato il controllo. | `string` |
 | `trapVarbinds` | I varbind del trap, ognuno come `{oid, value}`. Solo quando un trap SNMP ha avviato il controllo. | `Array<Object>` |
+| `trapInterface` | L'interfaccia di cui parla il trap: il nome che il trap porta, altrimenti quello che l'ultimo walk del dispositivo ha registrato per il suo indice. Solo quando un trap SNMP ha avviato il controllo. | `string` |
+| `trapAlarmCounter` | Su un trap di allarme RMON (un allarme di port-monitor MDS), il contatore che ha superato la soglia. Vuoto per qualsiasi altro trap. | `string` |
+| `trapAlarmDirection` | Su un trap di allarme RMON, `rising` o `falling`. Vuoto per qualsiasi altro trap. | `string` |
+| `trapAlarmValue` | Su un trap di allarme RMON, il valore del contatore quando ha superato la soglia. Vuoto per qualsiasi altro trap. | `string` |
+| `trapAlarmThreshold` | Su un trap di allarme RMON, la soglia che il contatore ha superato. Vuoto per qualsiasi altro trap. | `string` |
 
 Un dispositivo di rete riceve un ping a ogni interrogazione e viene scansionato via SNMP solo quando ha credenziali, quindi **`isOnline` è l'unica variabile qui sopra che un dispositivo solo ping compila**: tutte le altre vengono dalla scansione SNMP e, senza di essa, restano come scritte. Comincia con `{{isOnline}}` e il nome del dispositivo nei modelli che possono essere usati per dispositivi senza credenziali. Vedi [Monitor dispositivi di rete](/docs/monitor/network-device-monitor#cosa-fa-davvero-un-polling) per cosa raccoglie ogni tipo di interrogazione.
 
@@ -452,17 +457,17 @@ I nomi delle serie in `metrics` contengono punti, come `oneuptime.monitor.databa
 
 ### Monitor di metriche e infrastruttura
 
-I monitor Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, Ceph, Storage Array e IoT Device hanno una variabile propria:
+I monitor Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Array di storage e IoT Device hanno una variabile propria:
 
 | Variabile | Cosa contiene | Tipo |
 | --- | --- | --- |
 | `metricName` | Il nome della metrica che legge la prima query del monitor, come `container.cpu.time`. | `string` |
 
-Se raggruppati, hanno anche il valore di ogni attributo di **Raggruppa per**, e `seriesLabels`: vedi [Valori di un monitor raggruppato](#valori-di-un-monitor-raggruppato). I modelli del monitor IoT Device raggruppano per dispositivo, quindi un monitor creato da uno di essi ha anche `{{device.id}}`.
+Se raggruppati, hanno anche il valore di ogni attributo di **Raggruppa per**, e `seriesLabels`: vedi [Valori di un monitor raggruppato](#valori-di-un-monitor-raggruppato). I modelli del monitor Dispositivo IoT raggruppano per dispositivo, quindi un monitor creato da uno di essi ha anche `{{device.id}}`.
 
 ### Altri tipi di monitor
 
-I monitor Logs, Traces, Exceptions, Security Events, AI / LLM e SQL Query non hanno variabili proprie. Usa le [variabili di ogni monitor](#variabili-di-ogni-monitor) e, su un monitor Logs raggruppato, i [valori del gruppo](#valori-di-un-monitor-raggruppato).
+I monitor Logs, Traces, Exceptions, Eventi di sicurezza, IA / LLM e SQL Query non hanno variabili proprie. Usa le [variabili di ogni monitor](#variabili-di-ogni-monitor) e, su un monitor Logs raggruppato, i [valori del gruppo](#valori-di-un-monitor-raggruppato).
 
 ## Esempi
 

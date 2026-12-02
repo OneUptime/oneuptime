@@ -1,5 +1,10 @@
 import { describe, expect, test } from "@jest/globals";
-import { DataSourceHttpRequest } from "../../../../Server/Utils/DataSource/HttpFetch";
+import {
+  DataSourceHttpRequest,
+  DataSourceHttpResponse,
+} from "../../../../Server/Utils/DataSource/HttpFetch";
+import { DataSourceStatusException } from "../../../../Server/Utils/DataSource/HttpFailure";
+import DataSourceHttpRetry from "../../../../Server/Utils/DataSource/HttpRetry";
 import LlmProviderError, {
   MAX_LLM_PROVIDER_ERROR_LENGTH,
 } from "../../../../Server/Utils/LlmObservability/LlmProviderError";
@@ -58,6 +63,51 @@ describe("LlmProviderError.from", () => {
     expect(error.responseBody).toBe('{"error":"invalid key [REDACTED]"}');
   });
 
+  /*
+   * BigQuery signs in to Google through the retry client's transport, which
+   * says a status in a sentence of its own: the status and the provider's
+   * words are read from what it keeps, so a refused key is still one.
+   */
+  test("the retry client's HTTP failure is classified by the status and words it keeps, not its sentence", async () => {
+    const retry: DataSourceHttpRetry = new DataSourceHttpRetry({
+      transport: async (): Promise<DataSourceHttpResponse> => {
+        return {
+          statusCode: 401,
+          bodyText: `{"error":"invalid_client ${SECRET}"}`,
+          bodyJson: { error: `invalid_client ${SECRET}` },
+        };
+      },
+      classify: (): null => {
+        return null;
+      },
+      provider: "Google BigQuery",
+    });
+
+    const error: unknown = await LlmProviderHttp.requestJson({
+      transport: retry.asTransport({
+        isSafeToRepeat: (): boolean => {
+          return true;
+        },
+      }),
+      method: "POST",
+      url: "https://oauth2.googleapis.com/token",
+      step: "sign-in",
+      providerTitle: "Google BigQuery",
+      secretValues: [SECRET],
+    }).catch((thrown: unknown): unknown => {
+      return thrown;
+    });
+
+    expect(error).toBeInstanceOf(LlmProviderError);
+    expect(error).toMatchObject({
+      kind: LlmConnectionFailureKind.Authentication,
+      statusCode: 401,
+      message:
+        'Google BigQuery sign-in failed with HTTP 401: {"error":"invalid_client [REDACTED]"}',
+      responseBody: '{"error":"invalid_client [REDACTED]"}',
+    });
+  });
+
   test("anything else is a provider that could not be reached", () => {
     const error: LlmProviderError = LlmProviderError.from({
       error: new Error("getaddrinfo ENOTFOUND api.openai.com"),
@@ -114,6 +164,23 @@ describe("LlmProviderError.redact", () => {
     expect(LlmProviderError.redact(guidance)).toBe(guidance);
   });
 
+  test("keeps Azure provider error codes readable while still redacting OAuth and TOTP codes (#10391)", () => {
+    const azureError: string =
+      'Azure cost query failed with HTTP 403:\n{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization."}}';
+
+    expect(LlmProviderError.redact(azureError)).toBe(azureError);
+
+    expect(
+      LlmProviderError.redact(
+        'OAuth callback failed: {"code":"4/0Adeu5BW-secret-oauth-code","totp":"123456"}',
+      ),
+    ).toBe('OAuth callback failed: {"code":"[REDACTED]","totp":"[REDACTED]"}');
+
+    expect(LlmProviderError.redact('MFA check failed: {"code":"123456"}')).toBe(
+      'MFA check failed: {"code":"[REDACTED]"}',
+    );
+  });
+
   test("short or empty secret values never blank out ordinary words", () => {
     expect(
       LlmProviderError.redact("the key was refused", ["", "the", "e"]),
@@ -153,6 +220,14 @@ describe("LlmProviderError.redact", () => {
         new Error("Data source responded with HTTP 429: slow down\nplease"),
       ),
     ).toEqual({ status: 429, body: "slow down\nplease" });
+    expect(
+      LlmProviderError.readTransportHttpError(
+        new DataSourceStatusException(
+          "Example answered HTTP 429 to GET https://api.example.com/x. slow down",
+          { statusCode: 429, bodyText: "slow down" },
+        ),
+      ),
+    ).toEqual({ status: 429, body: "slow down" });
     expect(
       LlmProviderError.readTransportHttpError(new Error("socket hang up")),
     ).toBeNull();

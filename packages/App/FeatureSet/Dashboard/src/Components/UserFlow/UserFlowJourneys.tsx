@@ -10,18 +10,23 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import {
   buildUserFlowJourneySteps,
+  getUserFlowPageText,
   UserFlowJourney,
   UserFlowJourneySteps,
   UserFlowJourneyStep,
 } from "Common/Utils/Rum/UserFlow";
 import Icon from "Common/UI/Components/Icon/Icon";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
+import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import AppLink from "../AppLink/AppLink";
 import { RUM_USER_FLOW_METRIC_DESCRIPTIONS } from "../MetricDescriptions/RumMetricDescriptions";
 import { buildReplayLinkRoute } from "../SessionReplay/ReplayLinkRoute";
-import { formatUserFlowCount, formatUserFlowDuration } from "./UserFlowFormat";
+import {
+  formatUserFlowCount,
+  formatUserFlowDuration,
+  getUserFlowPathLineDirection,
+} from "./UserFlowFormat";
 
 /*
  * What the map cannot show about one person: each of their sessions on a line
@@ -29,9 +34,10 @@ import { formatUserFlowCount, formatUserFlowDuration } from "./UserFlowFormat";
  * a page already seen and a page with a problem are marked where they
  * happened, and a session with footage links to it.
  *
- * Rows are drawn a page at a time: a person is usually a handful of sessions,
- * but a shared browser or a kiosk can be thousands, and the map and the tables
- * sit under this list.
+ * The page puts the list under the map, which it reads with, and above the
+ * tables (UserFlowPageSections.ts). Rows are drawn a page at a time: a person
+ * is usually a handful of sessions, but a shared browser or a kiosk can be
+ * thousands, and the tables sit under this list.
  */
 
 export const USER_FLOW_JOURNEYS_PAGE_SIZE: number = 10;
@@ -61,7 +67,7 @@ function stepTitle(step: UserFlowJourneyStep, translator: Translator): string {
   ];
 
   return [
-    step.page,
+    getUserFlowPageText(step.page),
     ...notes.filter((note: string | undefined): note is string => {
       return Boolean(note);
     }),
@@ -69,7 +75,7 @@ function stepTitle(step: UserFlowJourneyStep, translator: Translator): string {
 }
 
 const MARKER_CLASS: string =
-  "text-[10px] font-semibold uppercase tracking-wide text-gray-500";
+  "text-xs font-semibold uppercase tracking-wide text-gray-500";
 
 function Step(props: {
   step: UserFlowJourneyStep;
@@ -116,7 +122,16 @@ function Step(props: {
         ) : (
           <></>
         )}
-        <span className="truncate">{step.page}</span>
+        {/*
+         * A path reads from the left on any page: "/home", not "home/", and
+         * "/الرئيسية", not "الرئيسية/".
+         */}
+        <span
+          className="truncate"
+          dir={getUserFlowPathLineDirection(step.page, translator.language)}
+        >
+          {getUserFlowPageText(step.page)}
+        </span>
         {step.hadError ? (
           <span
             className="h-1.5 w-1.5 flex-none rounded-full bg-rose-500"
@@ -158,7 +173,7 @@ function Journey(props: {
     sessionId: journey.sessionId,
   });
   const facts: Array<string> = [
-    formatUserFlowDuration(journey.durationMs),
+    formatUserFlowDuration(journey.durationMs, translator),
     journey.browserName,
     journey.deviceType,
     journey.countryCode,
@@ -187,7 +202,7 @@ function Journey(props: {
             className="text-xs text-gray-500"
             data-testid="user-flow-journey-facts"
           >
-            {facts.join(" · ")}
+            {formatInline(facts, translator)}
           </span>
           {journey.errorCount > 0 ? (
             <span
@@ -221,7 +236,7 @@ function Journey(props: {
         </div>
         {journey.hasRecording === false ? (
           <span
-            className="text-xs text-gray-400"
+            className="text-xs text-gray-500"
             data-testid="user-flow-journey-no-recording"
           >
             {translator.translateText("No recording")}
@@ -255,28 +270,42 @@ function Journey(props: {
         })}
       </ol>
 
+      {/*
+       * Set apart as the reader's language does (formatInline): a middle dot
+       * beside a Persian count read as its zero, so "۷ صفحه · ۱ بازگشت" said
+       * ten returns.
+       */}
       <p
         className="mt-1.5 text-xs text-gray-500"
         data-testid="user-flow-journey-summary"
       >
-        {steps.length === 1 && !journey.isTruncated
-          ? translator.translateText("Left without navigating")
-          : translator.translatePlural(
-              { one: "{{count}} page", other: "{{count}} pages" },
-              steps.length,
-            )}
-        {revisits > 0
-          ? ` · ${translator.translatePlural(
-              {
-                one: "{{count}} return to an earlier page",
-                other: "{{count}} returns to an earlier page",
-              },
-              revisits,
-            )}`
-          : ""}
-        {journey.isTruncated
-          ? ` · ${translator.translateText("the session went on past these pages")}`
-          : ""}
+        {formatInline(
+          [
+            steps.length === 1 && !journey.isTruncated
+              ? translator.translateText("Left without navigating") || ""
+              : translator.translatePlural(
+                  { one: "{{count}} page", other: "{{count}} pages" },
+                  steps.length,
+                ),
+            revisits > 0
+              ? translator.translatePlural(
+                  {
+                    one: "{{count}} return to an earlier page",
+                    other: "{{count}} returns to an earlier page",
+                  },
+                  revisits,
+                )
+              : "",
+            journey.isTruncated
+              ? translator.translateText(
+                  "the session went on past these pages",
+                ) || ""
+              : "",
+          ].filter((part: string): boolean => {
+            return Boolean(part);
+          }),
+          translator,
+        )}
       </p>
     </li>
   );
@@ -300,16 +329,15 @@ const UserFlowJourneys: FunctionComponent<ComponentProps> = (
       data-testid="user-flow-journeys"
     >
       <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <h3 className="text-sm font-semibold text-gray-900">
-            {translator.translateText("Journeys")}
-          </h3>
-          <InfoTooltip
-            label={translator.translateText("Journeys") as string}
-            text={RUM_USER_FLOW_METRIC_DESCRIPTIONS.journeys}
-            dataTestId="user-flow-journeys-info"
+        {/* The (i) after the heading's last word (#7348, #8044). */}
+        <h3 className="min-w-0 text-sm font-semibold text-gray-900">
+          <WordsWithInfoTooltip
+            text={translator.translateText("Journeys") || "Journeys"}
+            label="Journeys"
+            description={RUM_USER_FLOW_METRIC_DESCRIPTIONS.journeys}
+            infoDataTestId="user-flow-journeys-info"
           />
-        </div>
+        </h3>
         <span
           className="flex-none text-xs text-gray-500"
           data-testid="user-flow-journeys-count"
@@ -359,7 +387,7 @@ const UserFlowJourneys: FunctionComponent<ComponentProps> = (
             }}
           >
             {translator.translateTemplate("Show more ({{left}} left)", {
-              left: formatUserFlowCount(total - shown),
+              left: formatUserFlowCount(total - shown, translator),
             })}
           </button>
         </div>

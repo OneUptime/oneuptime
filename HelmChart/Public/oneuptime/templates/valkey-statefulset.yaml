@@ -26,7 +26,12 @@ spec:
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/component: valkey
         appname: oneuptime
+      annotations:
+        # Roll the Valkey pod whenever valkey.conf.template inputs change (e.g.
+        # maxmemory, io-threads, persistence, resources limit, commonConfiguration).
+        checksum/config: {{ printf "%s|%s|%s|%v|%s|%s" (toString ($valkey.maxmemory | default "")) (toString ($valkey.maxmemoryPercentOfMemoryLimit | default "")) (include "oneuptime.valkey.ioThreads" .) ((($valkey.master).persistence).enabled | default false) (include "oneuptime.valkey.resources" .) (toString ($valkey.commonConfiguration | default "")) | sha256sum }}
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $valkey.master.terminationGracePeriodSeconds "Default" 90) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" $valkey.master.nodeSelector | nindent 8 }}
       {{- with $valkey.master.affinity }}
@@ -71,13 +76,30 @@ spec:
           - sh
           - -c
           - |
-            # `set -e` is load-bearing, not hygiene. Without it a sed that cannot
+            # `set -e` is load-bearing, not hygiene. Without it a substitution that cannot
             # read the template leaves an EMPTY /tmp/valkey.conf behind, and the
             # server would boot on stock defaults -- no requirepass, open to the
             # whole pod network. Failing the container is the only safe outcome.
             set -e
-            # Replace ${VALKEY_PASSWORD} with actual password in config file
-            sed "s/\${VALKEY_PASSWORD}/${VALKEY_PASSWORD}/g" /etc/valkey/valkey.conf.template > /tmp/valkey.conf
+            # Replace ${VALKEY_PASSWORD} literally (safe for passwords with /, &, \, ", #, spaces, etc.)
+            awk '
+              function replace_all(str, pat, rep,    out, pos, plen) {
+                out = ""
+                plen = length(pat)
+                while ((pos = index(str, pat)) > 0) {
+                  out = out substr(str, 1, pos - 1) rep
+                  str = substr(str, pos + plen)
+                }
+                return out str
+              }
+              BEGIN {
+                pw = ENVIRON["VALKEY_PASSWORD"]
+                pw = replace_all(pw, "\\", "\\\\")
+                pw = replace_all(pw, "\"", "\\\"")
+                pw = "\"" pw "\""
+              }
+              { print replace_all($0, "${VALKEY_PASSWORD}", pw) }
+            ' /etc/valkey/valkey.conf.template > /tmp/valkey.conf
             exec valkey-server /tmp/valkey.conf
         ports:
         - name: valkey
@@ -94,14 +116,30 @@ spec:
               name: {{ .Release.Name }}-valkey
               key: valkey-password
               {{- end }}
+        {{- $vkSp := $valkey.startupProbe | default dict }}
+        {{- if ne $vkSp.enabled false }}
+        startupProbe:
+          tcpSocket:
+            port: valkey
+          initialDelaySeconds: {{ $vkSp.initialDelaySeconds | default 5 }}
+          timeoutSeconds: {{ $vkSp.timeoutSeconds | default 5 }}
+          periodSeconds: {{ $vkSp.periodSeconds | default 5 }}
+          failureThreshold: {{ $vkSp.failureThreshold | default 60 }}
+        {{- end }}
         {{- if $valkey.livenessProbe.enabled }}
+        {{- /*
+          A TCP connect, not a PING. A PING waits its turn behind every command
+          queued before it, so a server that is busy - draining a deep queue,
+          loading its AOF - misses the timeout while it is doing its job, and
+          killing it then throws away everything it holds (the 2026-11-27
+          restart). The kernel completes the connect as long as the process is
+          listening, which is the one thing a restart fixes. Readiness keeps the
+          PING: a busy server can stop taking new connections without losing a
+          byte.
+        */}}
         livenessProbe:
-          exec:
-            command:
-            - valkey-cli
-            - -a
-            - $(VALKEY_PASSWORD)
-            - ping
+          tcpSocket:
+            port: valkey
           initialDelaySeconds: {{ $valkey.livenessProbe.initialDelaySeconds }}
           timeoutSeconds: {{ $valkey.livenessProbe.timeoutSeconds }}
           periodSeconds: {{ $valkey.livenessProbe.periodSeconds }}
@@ -120,7 +158,7 @@ spec:
           periodSeconds: {{ $valkey.readinessProbe.periodSeconds }}
           failureThreshold: {{ $valkey.readinessProbe.failureThreshold }}
         {{- end }}
-        {{- with $valkey.master.resources }}
+        {{- with (include "oneuptime.valkey.resources" . | fromYaml) }}
         resources:
           {{- toYaml . | nindent 10 }}
         {{- end }}
@@ -152,15 +190,37 @@ spec:
     spec:
       accessModes:
         - ReadWriteOnce
-      {{- if $valkey.master.persistence.storageClass }}
+      {{- /*
+        volumeClaimTemplates cannot be changed on a live StatefulSet, so an
+        install that already has this StatefulSet keeps the storage class its
+        data volume was created with -- including none at all. Without this,
+        an install created before the global.storageClass fallback below
+        existed fails every upgrade with "updates to statefulset spec ... are
+        forbidden". lookup returns nothing under `helm template`, so fresh
+        installs and rendering take the normal path.
+      */}}
+      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey" .Release.Name) }}
+      {{- $existingClaim := dict }}
+      {{- range (dig "spec" "volumeClaimTemplates" list $existingStatefulSet) }}
+      {{- if eq (dig "metadata" "name" "" .) "data" }}
+      {{- $existingClaim = . }}
+      {{- end }}
+      {{- end }}
+      {{- if $existingClaim }}
+      {{- if hasKey ($existingClaim.spec | default dict) "storageClassName" }}
+      storageClassName: {{ $existingClaim.spec.storageClassName | quote }}
+      {{- end }}
+      {{- else if $valkey.master.persistence.storageClass }}
       {{- if (eq "-" $valkey.master.persistence.storageClass) }}
       storageClassName: ""
       {{- else }}
       storageClassName: {{ $valkey.master.persistence.storageClass }}
       {{- end }}
+      {{- else if .Values.global.storageClass }}
+      storageClassName: {{ .Values.global.storageClass }}
       {{- end }}
       resources:
         requests:
-          storage: {{ $valkey.master.persistence.size }}
+          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "valkey" "Configured" $valkey.master.persistence.size "StockDefault" "8Gi") }}
   {{- end }}
 {{- end }}

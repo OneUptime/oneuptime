@@ -41,6 +41,25 @@ export interface ActiveFilter {
    * the chip's tooltip. Display only.
    */
   lockedDetail?: LockedFilterDetail | undefined;
+  /*
+   * An attribute filter's stored value, when it holds an operator (contains,
+   * is any of, is empty: a Search, an Includes, an IsNull...). The chip then
+   * says the filter as one sentence in the reader's language
+   * (DictionaryFilterSentence) - "http.route stimmt überein /api/*" - in
+   * place of "key: value", whose value would put the operator's English
+   * word before it (#8309). Display only: `value` stays what removal and
+   * keys read.
+   */
+  filterValue?: unknown;
+  /*
+   * The record the chip names is gone - deleted since a link or a saved
+   * view named it, or out of the reader's reach - by every read the viewer
+   * made of it (#11213): drawn "No longer available", never as its id.
+   * `value` still filters as saved. Display only.
+   */
+  isNotFound?: boolean | undefined;
+  // The record the chip names is archived: drawn "{{name}} (archived)".
+  isArchived?: boolean | undefined;
 }
 
 /*

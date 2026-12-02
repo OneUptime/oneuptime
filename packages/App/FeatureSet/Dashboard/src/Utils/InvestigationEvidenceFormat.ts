@@ -4,7 +4,9 @@ import {
   isAIResourceType,
 } from "Common/Types/AI/AIResourceContext";
 import OneUptimeDate from "Common/Types/Date";
+import { withDurationWordsHeld } from "Common/Types/NoBreakSpaces";
 import IconProp from "Common/Types/Icon/IconProp";
+import { EXPLAIN_NO_FIX_TOOL_NAME } from "Common/Types/AutoRemediation/RemediationRound";
 import { JSONObject } from "Common/Types/JSON";
 import {
   LIST_CLUSTER_ACCESS_TOOL_NAME,
@@ -16,6 +18,7 @@ import {
 } from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
+  CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolNames";
 import {
@@ -24,6 +27,7 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatDurationInUnit, formatMilliseconds } from "./Milliseconds";
 
 /*
  * Plain-language formatting for the "Evidence checked" list of an AI
@@ -91,6 +95,14 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     "query_alerts",
     {
       description: "Searched alerts",
+      icon: IconProp.Bell,
+      category: "Alerts",
+    },
+  ],
+  [
+    "search_alerts",
+    {
+      description: "Searched past alerts",
       icon: IconProp.Bell,
       category: "Alerts",
     },
@@ -231,6 +243,40 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
       category: "Teams",
     },
   ],
+  // Whether the project's setup tells the right people (#6812).
+  [
+    "get_setup_health",
+    {
+      description: "Checked the setup health",
+      icon: IconProp.Wrench,
+      category: "Setup Health",
+    },
+  ],
+  // OneUptime's own docs, and the page of the project a thing is done on (#6828).
+  [
+    "search_docs",
+    {
+      description: "Searched the docs",
+      icon: IconProp.Book,
+      category: "Docs",
+    },
+  ],
+  [
+    "read_docs",
+    {
+      description: "Read the docs",
+      icon: IconProp.Book,
+      category: "Docs",
+    },
+  ],
+  [
+    "find_dashboard_page",
+    {
+      description: "Found the page in OneUptime",
+      icon: IconProp.ArrowRight,
+      category: "Docs",
+    },
+  ],
   [
     "query_ai_insights",
     {
@@ -353,12 +399,102 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
       category: "Data security",
     },
   ],
+  // Data Security's buttons as actions, made as the person once allowed (#10378).
+  [
+    "scrub_data_security_finding",
+    {
+      description: "Scrubbed a finding",
+      icon: IconProp.EyeSlash,
+      category: "Data security",
+    },
+  ],
+  [
+    "judge_data_security_finding",
+    {
+      description: "Decided on a finding",
+      icon: IconProp.CheckCircle,
+      category: "Data security",
+    },
+  ],
+  [
+    "change_data_security_issue",
+    {
+      description: "Changed a data security issue",
+      icon: IconProp.ShieldExclamation,
+      category: "Data security",
+    },
+  ],
+  [
+    "set_data_store_owners",
+    {
+      description: "Changed a data store's owners",
+      icon: IconProp.User,
+      category: "Data security",
+    },
+  ],
+  [
+    "draft_data_security_rule",
+    {
+      description: "Drafted a rule from your words",
+      icon: IconProp.Sparkles,
+      category: "Data security",
+    },
+  ],
+  [
+    "save_data_security_rule",
+    {
+      description: "Saved a data security rule",
+      icon: IconProp.Filter,
+      category: "Data security",
+    },
+  ],
+  [
+    "respond_on_data_store",
+    {
+      description: "Changed a data store through its cloud connection",
+      icon: IconProp.Lock,
+      category: "Data security",
+    },
+  ],
+  [
+    "fix_data_security_issue_with_ai",
+    {
+      description: "Asked OneUptime AI for a fix",
+      icon: IconProp.Code,
+      category: "Data security",
+    },
+  ],
+  [
+    "query_data_security_proposals",
+    {
+      description: "Read what OneUptime AI proposes",
+      icon: IconProp.Sparkles,
+      category: "Data security",
+    },
+  ],
+  [
+    "decide_data_security_proposal",
+    {
+      description: "Decided on a proposal of OneUptime AI's",
+      icon: IconProp.CheckCircle,
+      category: "Data security",
+    },
+  ],
   // Data Observability: whether a watched table is fresh, and why not.
   [
     "get_data_table_freshness",
     {
       description: "Checked whether a table is fresh",
       icon: IconProp.TableCells,
+      category: "Data observability",
+    },
+  ],
+  // What a watched table is built from, and what is built from it.
+  [
+    "get_data_table_lineage",
+    {
+      description: "Read a table's lineage",
+      icon: IconProp.Workflow,
       category: "Data observability",
     },
   ],
@@ -569,6 +705,18 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     },
   ],
   /*
+   * Ask AI and an incident's or alert's conversation: a tool that may
+   * change something, called once a person approved it (#10879).
+   */
+  [
+    CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
+    {
+      description: "Used a tool of an MCP server that may change something",
+      icon: IconProp.PuzzlePiece,
+      category: "MCP servers",
+    },
+  ],
+  /*
    * The tools that reach a Kubernetes cluster rather than the project's
    * telemetry. Components/AI/ClusterToolFormat words their outcomes (a
    * kubectl call has no rows) and reads these descriptions from here.
@@ -639,6 +787,15 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     {
       description: "Rolled back a change",
       icon: IconProp.ArrowUturnLeft,
+      category: "Remediation",
+    },
+  ],
+  // Why a fix's round ended without a fix (RemediationRound, issue #6436).
+  [
+    EXPLAIN_NO_FIX_TOOL_NAME,
+    {
+      description: "Explained why there is no fix",
+      icon: IconProp.Info,
       category: "Remediation",
     },
   ],
@@ -756,6 +913,104 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     {
       description: "Paged an on-call policy",
       icon: IconProp.Call,
+      category: "On-call",
+    },
+  ],
+  // Setting things up by conversation (#6829), and who it reaches.
+  [
+    "set_up_website_monitoring",
+    {
+      description: "Set up monitoring",
+      icon: IconProp.Heartbeat,
+      category: "Monitors",
+    },
+  ],
+  [
+    "set_up_paging",
+    {
+      description: "Set up paging",
+      icon: IconProp.Call,
+      category: "On-call",
+    },
+  ],
+  [
+    "publish_status_page",
+    {
+      description: "Published a status page",
+      icon: IconProp.Globe,
+      category: "Status pages",
+    },
+  ],
+  [
+    "add_monitors_to_status_page",
+    {
+      description: "Added monitors to a status page",
+      icon: IconProp.Globe,
+      category: "Status pages",
+    },
+  ],
+  [
+    "add_to_on_call_policy",
+    {
+      description: "Added people to an on-call policy",
+      icon: IconProp.Call,
+      category: "On-call",
+    },
+  ],
+  [
+    "set_how_to_reach_me",
+    {
+      // What it did: "Set how pages reach you" is the card's, what it will do.
+      description: "Changed how pages reach you",
+      icon: IconProp.Notification,
+      category: "On-call",
+    },
+  ],
+  [
+    "invite_people",
+    {
+      description: "Invited people to this project",
+      icon: IconProp.UserPlus,
+      category: "Teams",
+    },
+  ],
+  [
+    "set_up_service_monitor",
+    {
+      description: "Created a recommended monitor",
+      icon: IconProp.Heartbeat,
+      category: "Monitors",
+    },
+  ],
+  [
+    "set_up_monitor",
+    {
+      description: "Set up a monitor",
+      icon: IconProp.Heartbeat,
+      category: "Monitors",
+    },
+  ],
+  [
+    "set_up_slo",
+    {
+      description: "Created an SLO",
+      icon: IconProp.ArrowTrendingUp,
+      category: "SLOs",
+    },
+  ],
+  [
+    "apply_setup_health_fix",
+    {
+      description: "Applied a Setup Health fix",
+      icon: IconProp.Wrench,
+      category: "Setup Health",
+    },
+  ],
+  [
+    "who_is_told",
+    {
+      description: "Checked who is told",
+      icon: IconProp.Team,
       category: "On-call",
     },
   ],
@@ -881,7 +1136,7 @@ const TARGET_PAGE_NAMES: { [key in AIChatCitationTargetType]: string } = {
     "Infrastructure resource",
   ),
   [AIChatCitationTargetType.ServiceView]: translationKey("Service"),
-  [AIChatCitationTargetType.Profiles]: translationKey("Profiler"),
+  [AIChatCitationTargetType.Profiles]: translationKey("Profiles"),
   [AIChatCitationTargetType.Exceptions]: translationKey("Exceptions"),
   [AIChatCitationTargetType.Incidents]: translationKey("Incidents"),
   [AIChatCitationTargetType.IncidentView]: translationKey("Incident"),
@@ -892,9 +1147,8 @@ const TARGET_PAGE_NAMES: { [key in AIChatCitationTargetType]: string } = {
   [AIChatCitationTargetType.ScheduledMaintenanceEvents]: translationKey(
     "Scheduled maintenance",
   ),
-  [AIChatCitationTargetType.ScheduledMaintenanceView]: translationKey(
-    "Scheduled maintenance event",
-  ),
+  [AIChatCitationTargetType.ScheduledMaintenanceView]:
+    translationKey("Maintenance event"),
   [AIChatCitationTargetType.OnCallPolicies]: translationKey("On-call policies"),
   [AIChatCitationTargetType.OnCallPolicyView]: translationKey("On-call policy"),
   [AIChatCitationTargetType.StatusPages]: translationKey("Status pages"),
@@ -916,6 +1170,8 @@ const TARGET_PAGE_NAMES: { [key in AIChatCitationTargetType]: string } = {
   [AIChatCitationTargetType.DataStores]: translationKey("Data stores"),
   [AIChatCitationTargetType.DataStoreView]: translationKey("Data store"),
   [AIChatCitationTargetType.DataTableView]: translationKey("Data table"),
+  // The table's Lineage tab, by the tab's own name.
+  [AIChatCitationTargetType.DataTableLineageView]: translationKey("Lineage"),
   [AIChatCitationTargetType.DataSecurityIssues]: translationKey(
     "Data security issues",
   ),
@@ -925,6 +1181,9 @@ const TARGET_PAGE_NAMES: { [key in AIChatCitationTargetType]: string } = {
   [AIChatCitationTargetType.DataSecurityAccess]: translationKey(
     "Data Security access",
   ),
+  [AIChatCitationTargetType.DocsPage]: translationKey("Docs"),
+  // A page of the Dashboard an answer sends the reader to (#6828).
+  [AIChatCitationTargetType.DashboardPage]: translationKey("Page"),
 };
 
 // The page an evidence target opens, for "Open in <page>".
@@ -1006,9 +1265,19 @@ function formatInteger(value: number): string {
   return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-// "340 ms", "1.2 s", "2 min 5 s". Undefined for a missing/invalid duration.
+// "2 min 5 s": a duration of a minute or more, in the reader's units.
+export const EVIDENCE_MINUTES_AND_SECONDS_TEMPLATE: string = translationKey(
+  "{{minutes}} min {{seconds}} s",
+);
+
+/*
+ * "340 ms", "1.2 s", "2 min 5 s". Undefined for a missing/invalid duration.
+ * Every unit is the reader's, in the reader's digits ("۳۴۰ میلی‌ثانیه",
+ * "۱٫۲ ثانیه", "2 Min. 5 s"; issues #7418, #8348).
+ */
 export function formatEvidenceDuration(
   durationInMs: number | null | undefined,
+  translator: Translator = getGlobalTranslator(),
 ): string | undefined {
   if (
     typeof durationInMs !== "number" ||
@@ -1019,20 +1288,35 @@ export function formatEvidenceDuration(
   }
 
   if (durationInMs < 1000) {
-    return `${Math.round(durationInMs)} ms`;
+    return formatMilliseconds(translator, durationInMs, {
+      maximumFractionDigits: 0,
+    });
   }
 
   if (durationInMs < 60_000) {
     const seconds: number = Math.round(durationInMs / 100) / 10;
 
-    return seconds >= 60 ? "1 min" : `${seconds} s`;
+    return seconds >= 60
+      ? formatDurationInUnit(translator, 1, "minute", { decimals: 0 })
+      : formatDurationInUnit(translator, seconds, "second", {
+          decimals: 1,
+          dropTrailingZeros: true,
+        });
   }
 
   const totalSeconds: number = Math.round(durationInMs / 1000);
   const minutes: number = Math.floor(totalSeconds / 60);
   const seconds: number = totalSeconds % 60;
 
-  return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`;
+  return seconds > 0
+    ? translator.translateTemplate(EVIDENCE_MINUTES_AND_SECONDS_TEMPLATE, {
+        minutes: translator.formatNumber(minutes),
+        seconds: translator.formatNumber(seconds),
+      })
+    : formatDurationInUnit(translator, minutes, "minute", {
+        decimals: 0,
+        dropTrailingZeros: true,
+      });
 }
 
 const ISO_DATE_PREFIX_REGEX: RegExp = /^\d{4}-\d{2}-\d{2}/;
@@ -1417,8 +1701,11 @@ export function toTitleCaseLabel(key: string): string {
     .join(" ");
 }
 
+// "7 days": a duration's figure held to its word, as a page draws it (#8823).
 function pluralize(count: number, singular: string): string {
-  return `${formatNumber(count)} ${singular}${count === 1 ? "" : "s"}`;
+  return withDurationWordsHeld(
+    `${formatNumber(count)} ${singular}${count === 1 ? "" : "s"}`,
+  );
 }
 
 // "24 hours", but "90 days" rather than "2,160 hours" for whole days.
@@ -1545,7 +1832,16 @@ function formatArgument(
 
     return {
       key,
-      label: key === "startTime" ? "From" : key === "endTime" ? "Until" : "At",
+      /*
+       * A window's start alone: a range's start, never a message's sender,
+       * which the bare "From" is in most languages (#8201).
+       */
+      label:
+        key === "startTime"
+          ? "From (range start)"
+          : key === "endTime"
+            ? "Until"
+            : "At",
       value: text,
     };
   }

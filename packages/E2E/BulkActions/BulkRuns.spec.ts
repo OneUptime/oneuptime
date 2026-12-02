@@ -26,7 +26,7 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 const PROJECT: string = "/dashboard/10000000-0000-4000-8000-000000000001";
 const USERS: string = "/admin/users?page=users";
-const SUBSCRIBERS: string = `${PROJECT}/status-pages/30000000-0000-4000-8000-000000000001/email-subscribers?page=subscribers`;
+const SUBSCRIBERS: string = `${PROJECT}/status-pages/30000000-0000-4000-8000-000000000001/subscribers?page=subscribers`;
 
 const PAYMENTS: string = "90000000-0000-4000-8000-000000000001";
 const PAYMENTS_MEMBERS: string = "91000000-0000-4000-8000-000000000001";
@@ -428,7 +428,9 @@ test.describe("the Admin Dashboard's Users list", () => {
       "1 User not added",
     );
     await expect(page.getByTestId("bulk-action-failed-items-group")).toHaveText(
-      ["User: Grace HopperThis user has already been invited to this team."],
+      [
+        "User: Grace HopperThis person has already been invited to this team, or is a member of it. If they have not joined yet, use Resend Invitation on their row to send their invitation email again.",
+      ],
     );
     await screenshot(page, "admin-users-add-to-project-completed");
 

@@ -6,7 +6,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import DashboardLogsViewer from "../../../Components/Logs/LogsViewer";
@@ -22,6 +22,8 @@ import useDockerSwarmPart, {
   DockerSwarmPart,
 } from "../../../Components/DockerSwarm/Part/UseDockerSwarmPart";
 import { getDockerSwarmAttribute } from "../Utils/DockerSwarmHealth";
+import { getDockerSwarmPartAttention } from "../Utils/DockerSwarmPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import {
   externalIdFromRouteParam,
   keyForDockerSwarmCluster,
@@ -92,7 +94,7 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
   }, [clusterName, containerId]);
 
   if (part.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (part.error) {
@@ -114,12 +116,20 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
     "Node",
     part.row?.nodeHostname,
   );
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getDockerSwarmPartAttention({
+    kind: "Task",
+    externalId: externalId,
+    row: part.row,
+    routeFor: routes.getPartRoute,
+    now: part.readAt,
+  });
 
   const tabs: Array<Tab> = [
     {
       name: "Overview",
       children: part.isLoadingRows ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : part.rowError ? (
         <ResourcePartReadError
           testId="docker-swarm-task-read-error"
@@ -133,6 +143,7 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
           clusterName={clusterName}
           externalId={externalId}
           row={part.row}
+          attention={attention}
           routes={routes}
           serviceExternalId={serviceExternalId}
           nodeExternalId={nodeExternalId}
@@ -147,6 +158,7 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
       name: "Logs",
       children: (
         <DashboardLogsViewer
+          offersCreateMonitor={true}
           id={`docker-swarm-task-logs-${externalId}`}
           logQuery={logQuery}
           attributeFilterDisplayKeys={{
@@ -183,8 +195,9 @@ const DockerSwarmClusterTaskDetail: FunctionComponent<
         serviceExternalId={serviceExternalId}
         nodeExternalId={nodeExternalId}
         now={part.readAt}
+        attention={attention}
       />
-      <ResourcePartTabs tabs={tabs} />
+      <ResourcePartTabs label="Task" tabs={tabs} />
     </div>
   );
 };

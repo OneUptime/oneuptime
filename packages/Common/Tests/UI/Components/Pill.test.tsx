@@ -1,6 +1,7 @@
 import Pill, {
   PILL_TEXT_CLASS_NAME,
   PillSize,
+  WHOLE_WORDS_PILL_TEXT_CLASS_NAME,
   WRAPPING_PILL_CLASS_NAME,
   WRAPPING_PILL_DOT_CLASS_NAME,
   WRAPPING_PILL_ICON_CLASS_NAME,
@@ -15,8 +16,11 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import Color from "../../../Types/Color";
 import { Black, Gray500, Green, Red } from "../../../Types/BrandColors";
 import IconProp from "../../../Types/Icon/IconProp";
+import { ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME } from "../../../UI/Components/Icon/Icon";
 import * as React from "react";
 import { describe, expect, test } from "@jest/globals";
+import { createInstance, i18n } from "i18next";
+import { I18nextProvider } from "react-i18next";
 
 /*
  * The pill is a soft badge: a dot in the caller's colour, a pale wash of it,
@@ -291,6 +295,55 @@ describe("<Pill />", () => {
       );
 
       expect(container.querySelector("svg")).toHaveClass("h-[1em]", "w-[1em]");
+    });
+
+    /*
+     * #9243: an escalation step's Forward arrow means "on to the next
+     * level", so on an Arabic or Persian page it points the way the words
+     * run. It is not one of the icons that point along the line, which turn
+     * by themselves, so the Pill is asked to turn it.
+     */
+    test("turns its icon round on a page read right to left when asked to", () => {
+      const { container } = render(
+        <Pill
+          text="Skipped at once"
+          icon={IconProp.Forward}
+          isIconMirroredRightToLeft={true}
+        />,
+      );
+
+      expect(container.querySelector("svg")).toHaveClass(
+        ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME,
+      );
+    });
+
+    test("left to itself, an icon turns only if it points along the line", () => {
+      const { container } = render(
+        <>
+          <Pill text="Skipped" icon={IconProp.Forward} />
+          <Pill text="Next" icon={IconProp.ArrowRight} />
+          <Pill text="Waits" icon={IconProp.Clock} />
+        </>,
+      );
+      const icons: NodeListOf<SVGElement> = container.querySelectorAll("svg");
+
+      expect(icons[0]).not.toHaveClass(ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME);
+      expect(icons[1]).toHaveClass(ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME);
+      expect(icons[2]).not.toHaveClass(ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME);
+    });
+
+    test("false keeps an arrow that means a fixed side as it is drawn", () => {
+      const { container } = render(
+        <Pill
+          text="Later"
+          icon={IconProp.ArrowRight}
+          isIconMirroredRightToLeft={false}
+        />,
+      );
+
+      expect(container.querySelector("svg")).not.toHaveClass(
+        ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME,
+      );
     });
   });
 
@@ -602,5 +655,120 @@ describe("<Pill />", () => {
         ),
       ).toBe(true);
     });
+
+    /*
+     * A state's few words in a table's column wrap between one another and
+     * are never broken inside one (#6891): a label's one long key and value
+     * breaks where it must ([overflow-wrap:anywhere], which also lets a
+     * table squeeze the pill to a letter's width), while a state's pill is
+     * never narrower than its longest word ([overflow-wrap:break-word]).
+     */
+    test("a wrapping pill may keep its words whole, and is never narrower than its longest one", () => {
+      render(
+        <Pill
+          text="Расписание приостановлено"
+          color={Gray500}
+          isWrapping={true}
+          isKeepingWordsWhole={true}
+        />,
+      );
+
+      expect(getWords().className).toBe(WHOLE_WORDS_PILL_TEXT_CLASS_NAME);
+      expect(getWords()).toHaveClass(
+        "min-w-0",
+        "whitespace-normal",
+        "[overflow-wrap:break-word]",
+      );
+      expect(getWords()).not.toHaveClass("[overflow-wrap:anywhere]");
+      expect(getWords()).not.toHaveClass("truncate");
+      // Everything else is the wrapping pill's.
+      expect(getPill().className.trim()).toBe(WRAPPING_PILL_CLASS_NAME);
+      expect(getDot().className).toContain(WRAPPING_PILL_DOT_CLASS_NAME);
+      expect(getPill()).not.toHaveAttribute("data-table-shrinks");
+      expect(getPill().textContent).toBe("Расписание приостановлено");
+
+      // A label's wrapping pill still breaks a word where it must.
+      expect(WRAPPING_PILL_TEXT_CLASS_NAME).toContain(
+        "[overflow-wrap:anywhere]",
+      );
+      expect(WRAPPING_PILL_TEXT_CLASS_NAME).not.toBe(
+        WHOLE_WORDS_PILL_TEXT_CLASS_NAME,
+      );
+    });
+
+    test("keeping words whole changes nothing in a pill that stays on one line", () => {
+      render(<Pill text={LONG} color={Green} isKeepingWordsWhole={true} />);
+
+      expect(getWords().className).toBe(PILL_TEXT_CLASS_NAME);
+      expect(getWords()).toHaveClass("truncate");
+      expect(getPill()).toHaveAttribute("data-table-shrinks", "true");
+    });
+  });
+});
+
+/*
+ * A NAME IS DRAWN AS WRITTEN (#7780). A pill looks its text up in the
+ * reader's language - the product's words, "Active" - and drew a name the
+ * same way: a label named "Network" read "Red" on a Spanish page. A pill
+ * told its text is a name (isUserContent) draws it as given.
+ */
+describe("<Pill /> on a Spanish page", () => {
+  const spanish: i18n = createInstance();
+
+  spanish.init({
+    lng: "es",
+    resources: {
+      es: {
+        translation: {
+          Network: "Red",
+          Active: "Activo",
+          Arabic: "árabe",
+        },
+      },
+    },
+    interpolation: { escapeValue: false },
+    keySeparator: false,
+    nsSeparator: false,
+    initAsync: false,
+  });
+
+  function renderInSpanish(element: React.ReactElement): void {
+    render(<I18nextProvider i18n={spanish}>{element}</I18nextProvider>);
+  }
+
+  test("looks the product's words up, as it always has", () => {
+    renderInSpanish(<Pill text="Active" color={Green} />);
+
+    expect(getPill().textContent).toBe("Activo");
+  });
+
+  test("draws a name as written", () => {
+    renderInSpanish(<Pill text="Network" color={Green} isUserContent={true} />);
+
+    expect(getPill().textContent).toBe("Network");
+  });
+
+  test("and looked a name up when nothing said it was one", () => {
+    renderInSpanish(<Pill text="Network" color={Green} />);
+
+    expect(getPill().textContent).toBe("Red");
+  });
+
+  test("a name cut short shows itself whole under the pointer, as written", () => {
+    renderInSpanish(<Pill text="Network" color={Green} isUserContent={true} />);
+
+    const words: HTMLElement = within(getPill()).getByTestId("pill-text");
+
+    Object.defineProperty(words, "scrollWidth", {
+      configurable: true,
+      value: 200,
+    });
+    Object.defineProperty(words, "clientWidth", {
+      configurable: true,
+      value: 50,
+    });
+    fireEvent.mouseEnter(words);
+
+    expect(words).toHaveAttribute("title", "Network");
   });
 });

@@ -1,4 +1,4 @@
-# Kontinuerlig profilering
+# Profiler
 
 Kontinuerlig profilering viser hva applikasjonen din bruker CPU-tid og minne på, funksjon for funksjon. OneUptime tilbyr et **Pyroscope-kompatibelt inntaks-API**, så alt som kan sende til en Pyroscope-server (eBPF-profileren i Grafana Alloy eller et Pyroscope-SDK for språket ditt) kan sende til OneUptime, og du leser resultatet som flammegrafer ved siden av loggene, målingene og sporene dine.
 
@@ -11,7 +11,7 @@ Kontinuerlig profilering viser hva applikasjonen din bruker CPU-tid og minne på
 
 ## Slik fungerer det
 
-En profiler tar stikkprøver av prosessene dine og laster opp en profil med noen sekunders mellomrom til OneUptimes endepunkt `/pyroscope`, med inntaksnøkkelen din. OneUptime lagrer hver profil under tjenesten den nevner, og tegner den som en flammegraf under **Ytelsesprofiler**.
+En profiler tar stikkprøver av prosessene dine og laster opp en profil med noen sekunders mellomrom til OneUptimes endepunkt `/pyroscope`, med inntaksnøkkelen din. OneUptime lagrer hver profil under tjenesten den nevner, og tegner den som en flammegraf under **Profiler**.
 
 ```mermaid title="Slik kommer profiler til OneUptime"
 flowchart TB
@@ -35,11 +35,11 @@ Du trenger en telemetri-inntaksnøkkel av typen **Server**. Hvis du ikke har en 
 
 Gå til **Produkter → Prosjektinnstillinger**, åpne **Telemetri og APM** i sidemenyen, og velg **Inntaksnøkler**.
 
-![Siden med telemetri-inntaksnøkler i prosjektinnstillingene](/docs/static/images/TelemetryIngestionKeys.png)
+![Listen «Inntaksnøkler», med «Opprett inntaksnøkkel» uthevet](screen:ingestion-keys)
 
 ### Opprett en nøkkel
 
-Klikk på **Opprett ingestion-nøkkel**. Dialogen har allerede fylt ut nøkkelens navn og valgt **Server** (den typen nøkkel en applikasjon eller en collector sender med), så klikk på **Opprett ingestion-nøkkel** for å opprette den, eller gi den et nytt navn først.
+Klikk på **Opprett inntaksnøkkel**. Dialogen har allerede fylt ut nøkkelens navn og valgt **Server** (den typen nøkkel en applikasjon eller en collector sender med), så klikk på **Opprett inntaksnøkkel** for å opprette den, eller gi den et nytt navn først.
 
 ### Kopier hemmeligheten
 
@@ -270,7 +270,7 @@ Et gyldig token gir `200` med `{"valid": true, ...}`, og `keyType` må være `Se
 
 ### Åpne profilsiden
 
-Gå til **Produkter → Ytelsesprofiler** i OneUptime-dashbordet. Med Alloys innsamlingsintervall på 15 sekunder (eller SDK-enes opplastingsintervall på 10 til 15 sekunder) vises de første profilene og flammegrafene deres innen et minutt eller to etter at agenten har startet.
+Gå til **Produkter → Profiler** i OneUptime-dashbordet. Med Alloys innsamlingsintervall på 15 sekunder (eller SDK-enes opplastingsintervall på 10 til 15 sekunder) vises de første profilene og flammegrafene deres innen et minutt eller to etter at agenten har startet.
 
 ### Sjekk tjenesten
 
@@ -283,13 +283,26 @@ For .NET-profileren setter du `DD_TRACE_DEBUG=1` på applikasjonen i ett minutt:
 
 ## Utforsk profiler i OneUptime
 
-**Produkter → Ytelsesprofiler** åpner profilereren på **Oversikt**. Den svarer med ord før noe diagram: hvor tiden går ("I checkout gikk 42% av CPU-tid til JSON.parse.") og, når den travleste funksjonen hører til et bibliotek eller kjøretiden, funksjonen i din egen kode som tar mest, med biblioteks- og kjøretidskoden den kaller. Øverst velger du en tjeneste, en profiltype den har data for (**CPU-tid**, **Veggklokketid**, **Minne**, **Allokeringer**, **Låser** eller **Goroutines**, eller én type under **Flere profiltyper**), og et tidsvindu.
+**Produkter → Profiler** åpner profilereren på **Oversikt**. Den svarer med ord før noe diagram: hvor tiden går ("I checkout gikk 42% av CPU-tid til JSON.parse.") og, når den travleste funksjonen hører til et bibliotek eller kjøretiden, funksjonen i din egen kode som tar mest, med biblioteks- og kjøretidskoden den kaller. Øverst velger du en tjeneste, en profiltype den har data for (**CPU-tid**, **Veggklokketid**, **Minne**, **Allokeringer**, **Låser** eller **Goroutines**, eller én type under **Flere profiltyper**), og et tidsvindu.
 
 | Kort | Hva det viser |
 | --- | --- |
 | **Hvor CPU-tiden går** | Alle profiler i tidsvinduet, slått sammen til én flammegraf. Jo bredere en ramme er, desto større andel har den. Klikk på en ramme for å zoome inn. |
 | **Funksjoner** | Funksjonene som tar mest, sortert etter **Egen** (tiden i funksjonens egen kode), **Totalt** (med alt den kaller) eller **Koden din** (dine egne funksjoner, hver med biblioteks- og kjøretidskoden den kaller: tiden en endring i dem kan vinne tilbake). |
-| **Profilerte tjenester** | Alle profilerte tjenester, travleste først. Kjernetråder som eBPF-profilereren sampler, skjules. |
+| **Profilerte tjenester** | Alle profilerte tjenester, travleste først, hver med hvor dens egen tid går: dens egen kode som tar mest. Med flere tjenester og ingen valgt kommer dette kortet først. Kjernetråder som eBPF-profilereren sampler, skjules. |
+
+### Slik leser du en flammegraf
+
+En flammegraf slår sammen alle profilene i tidsvinduet til ett bilde. Hver stolpe er en funksjon: jo bredere den er, desto større andel av tiden har den, og stolpene under den er funksjonene den kaller. **Slik leser du den**, ved siden av tittelen på grafen, forklarer det på siden.
+
+- **Egen** er tiden i funksjonens egen kode, og **Totalt** legger til alt den kaller. En bred stolpe med lite under seg gjør arbeidet selv: begynn der.
+- Fargene viser hvem sin kode en stolpe er: **Koden din** (oransje), **Bibliotek** (blå), **Kjøretid** (grå), **System** (lilla) og **Ingen symboler** (lysegrå). Listen ved siden av grafen bruker de samme ordene.
+- En stolpe viser det korte navnet til en funksjon, for eksempel `aggregate.(*Builder).Sum`. Hold pekeren over den for å se hele navnet, filen og andelene egen og totalt.
+- Klikk på en stolpe for å zoome inn, og trykk Esc for å zoome ut igjen.
+
+### Kode uten symboler
+
+Native kode bygget uten symboler når profilereren bare som adresser, for eksempel `0x270675`. Flammegrafen samler dem i én stolpe **Ingen symboler** under funksjonen som kalte dem, og viser under grafen hvor mye av den som mangler symboler. For å se funksjonene ved navn må du beholde symbolene i binærfilen: ikke fjern dem (for Go: utelat `-ldflags="-s -w"`; for C, C++ og Rust: bygg med feilsøkingsinformasjon), eller installer pakken med feilsøkingssymboler der profilereren kjører.
 
 ### Sammenlign to tidsvinduer
 
@@ -297,7 +310,7 @@ For .NET-profileren setter du `DD_TRACE_DEBUG=1` på applikasjonen i ett minutt:
 
 ### Én funksjon
 
-Klikk på en funksjon for å åpne panelet: andelen som **Egen**, **Totalt** og **Koden din**, **Hvem kaller den** og **Hva den kaller**, en lenke til filen og linjen i repositoryet ditt når et er koblet til, og **Uthev i flammegrafen**. For en funksjon fra et bibliotek eller kjøretiden nevner panelet funksjonen i din egen kode som kaller den, der en endring kan gjøre den billigere. En lenke under andelene setter opp et varsel om funksjonens andel, over det den tar i dag: se [Profil-overvåking](/docs/monitor/profiles-monitor).
+Klikk på en funksjon for å åpne panelet: andelen som **Egen**, **Totalt** og **Koden din**, **Hvem kaller den** og **Hva den kaller**, en lenke til filen og linjen i repositoryet ditt når et er koblet til, og **Uthev i flammegrafen**. For en funksjon fra et bibliotek eller kjøretiden nevner panelet funksjonen i din egen kode som kaller den, der en endring kan gjøre den billigere. En lenke under andelene setter opp et varsel om funksjonens andel, over det den tar i dag: se [Profil-monitor](/docs/monitor/profiles-monitor).
 
 Når en funksjon i din egen kode tar minst 5 % av profilens tid eller minne, eller andelen har vokst med 3 poeng eller mer siden tidsvinduet den sammenlignes med, tilbyr panelet **Fiks med AI**: OneUptime AI starter en oppgave i repositoryet som inneholder funksjonen, med profilen som bevis, og åpner en pull request som du går gjennom (se [Code](/docs/ai/ai-agent)). OneUptime AI leser også profiler i svarene og undersøkelsene sine, så du kan spørre hvilke funksjoner som bruker mest CPU-tid.
 
@@ -309,7 +322,7 @@ Når en funksjon i din egen kode tar minst 5 % av profilens tid eller minne, ell
 | --- | --- |
 | **Flammegraf** | Hver stolpe er en funksjon i kallstakken, og bredden er proporsjonal med tiden eller ressursene den brukte. Klikk på en funksjon for å zoome inn og se hvem som kaller den, og hvem den kaller. |
 | **Top functions** | Profilens funksjoner, sortert etter egen eller total tid. **Bare koden min** skjuler biblioteksrammer. |
-| **Diff vs. baseline** | Profilen sammenlignet med en tidligere periode (**vs. for 1 time siden**, **vs. i går** eller **vs. forrige uke**), med funksjonene under **Størst forverring** og **Størst forbedring**. |
+| **Forskjell fra baseline** | Profilen sammenlignet med en tidligere periode (**vs. for 1 time siden**, **vs. i går** eller **vs. forrige uke**), med funksjonene under **Størst forverring** og **Størst forbedring**. |
 
 **Last ned pprof** lagrer profilen for lokale verktøy som `go tool pprof`.
 
@@ -319,7 +332,7 @@ Når en profil har trace- og span-ID-er (for eksempel som sample-etiketter `trac
 
 Fanen **Profilprøver** for et span inneholder også samplene som er knyttet til spans som ligger under det, fordi profilere ofte tilskriver en forespørsels CPU-tid et underordnet span i stedet for selve forespørselsspanet.
 
-Siden for et spor lenker også til profilereren for sporets tjeneste i de 15 minuttene før og etter, når tjenesten ble profilert da, og siden **Ytelsesprofiler** for en tjeneste eller en vert åpner profilereren for den tjenesten eller verten.
+Siden for et spor lenker også til profilereren for sporets tjeneste i de 15 minuttene før og etter, når tjenesten ble profilert da, og siden **Profiler** for en tjeneste eller en vert åpner profilereren for den tjenesten eller verten.
 
 ## Finn og rett treg kode med KI
 
@@ -332,7 +345,7 @@ En funksjon i din egen kode registreres når tjenesten har sendt minst 500 sampl
 
 ### Slå det på
 
-**Produkter → Ytelsesprofiler → KI → Innstillinger** har bryteren **Finn og rett treg kode**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
+**Produkter → Profiler → KI → Innstillinger** har bryteren **Finn og rett treg kode**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir treg kode fortsatt funnet, men OneUptime AI gjør ingenting med den. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
 OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
@@ -350,8 +363,8 @@ Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandø
 
 ### Se hva den gjorde
 
-- **Produkter → Ytelsesprofiler → KI → Innsikt** viser den trege koden som er funnet, hvert funn med bevisene og **Åpne i Profilering**.
-- **Produkter → Ytelsesprofiler → KI → Logger** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant.
+- **Produkter → Profiler → KI → Innsikt** viser den trege koden som er funnet, hvert funn med bevisene og **Åpne i Profiler**.
+- **Produkter → Profiler → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
 - I Kode sier oppgaven at OneUptime startet den, med en lenke til funnet, og pull-forespørselen sier hvorfor den ble åpnet.
 
 ## Dataoppbevaring
@@ -361,7 +374,7 @@ Profiler oppbevares like lenge som prosjektets telemetri: **Prosjektinnstillinge
 ## Neste trinn
 
 :::cards
-- [Profil-overvåking](/docs/monitor/profiles-monitor): Få varsel på profilene tjenestene dine sender, etter antall og type.
+- [Profil-monitor](/docs/monitor/profiles-monitor): Få varsel på profilene tjenestene dine sender, etter antall og type.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Send sporene profilene dine kobles til.
 - [Kubernetes-agent](/docs/telemetry/kubernetes-agent): Profiler en hel klynge med agentens eBPF-profiler.
 :::

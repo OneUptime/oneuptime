@@ -2,9 +2,11 @@ import {
   buildPageSearchCommandDescriptors,
   getEntitySearchResultTitle,
   getEntitySearchSpecs,
+  getPageSearchCommandRanking,
   getPageSearchIndexEntries,
   PageSearchCommandDescriptor,
   PageSearchIndexEntry,
+  PALETTE_LIST_CREATE_ACTIONS,
   PaletteEntitySearchSpec,
 } from "../../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import {
@@ -87,7 +89,7 @@ describe("Home Page & Shortcuts explains Search", () => {
   test("every page it names is one Search offers, under that name", () => {
     for (const title of [
       "API Keys",
-      "Danger Zone",
+      "Delete Project",
       "On-Call Schedules",
       "Incident Severity",
       "Notification Methods",
@@ -116,7 +118,7 @@ describe("Home Page & Shortcuts explains Search", () => {
       ["escalation", "On-Call Policies"],
       ["rota", "On-Call Schedules"],
       ["2fa", "Two-factor authentication"],
-      ["delete project", "Danger Zone"],
+      ["remove project", "Delete Project"],
     ];
 
     for (const [word, title] of promises) {
@@ -133,7 +135,7 @@ describe("Home Page & Shortcuts explains Search", () => {
     expect(SECTION).toContain("offered only to people allowed to do it");
 
     const action: PageSearchAction | undefined = (
-      findEntry("Danger Zone").page.actions || []
+      findEntry("Delete Project").page.actions || []
     ).find((candidate: PageSearchAction): boolean => {
       return candidate.title === "Delete Project";
     });
@@ -170,6 +172,12 @@ describe("Home Page & Shortcuts explains Search", () => {
         breadcrumb: descriptor.breadcrumb,
         breadcrumbKeywords: descriptor.breadcrumbKeywords,
         category: "Pages",
+        /*
+         * Ranked, and held to a whole name, as the palette does
+         * (DashboardCommandPalette): the import from incident.io is found by
+         * its name alone, never by Incidents' words (#7034).
+         */
+        ...getPageSearchCommandRanking(descriptor),
         onSelect: (): void => {},
       };
     });
@@ -201,9 +209,11 @@ describe("Home Page & Shortcuts explains Search", () => {
 
 /*
  * The settings on a page are found by the names their cards show
- * (PageSearchPage.settings), in English and in the reader's language. The
- * page names two, in every docs language: each, typed as that language's
- * dashboard draws it, finds the page the setting is on first.
+ * (PageSearchPage.settings, and a folded card's action), in English and in
+ * the reader's language. The page names two, in every docs language: each,
+ * typed as that language's dashboard draws it, finds the page the setting
+ * is on first. The second was the Notification Channels card, until its
+ * page took the name (#6817): a card named as its page shows nothing.
  */
 const SETTING_EXAMPLES: Array<{
   setting: string;
@@ -211,16 +221,30 @@ const SETTING_EXAMPLES: Array<{
   pageKey: string;
 }> = [
   {
-    setting: "Require SSO for Login",
+    setting: "Require SSO to Sign In",
     page: "SSO",
     pageKey: PageMap.SETTINGS_SSO,
   },
   {
-    setting: "Notification Channels",
-    page: "Notification Settings",
+    setting: "Custom SMTP Configs",
+    page: "Notification Channels",
     pageKey: PageMap.SETTINGS_NOTIFICATION_SETTINGS,
   },
 ];
+
+// The names Search finds a page's cards by: its settings, and its actions.
+function cardNamesOf(entry: PageSearchIndexEntry): Array<string> {
+  return [
+    ...(entry.page.settings || []).map(
+      (setting: string | { name: string }): string => {
+        return typeof setting === "string" ? setting : setting.name;
+      },
+    ),
+    ...(entry.page.actions || []).map((action: PageSearchAction): string => {
+      return action.title;
+    }),
+  ];
+}
 
 const DASHBOARD_LOCALES: string = path.join(
   __dirname,
@@ -291,20 +315,23 @@ function firstPageKey(
     },
   );
 
-  return (opened?.routePath || "").replace("/dashboard/project/", "");
+  // A folded card's result opens the page at the card ("#custom-smtp-configs").
+  return (opened?.routePath || "")
+    .replace("/dashboard/project/", "")
+    .split("#")[0] as string;
 }
 
 describe("Home Page & Shortcuts finds a setting by its name", () => {
   test("it names the settings, and the pages they are on", () => {
     expect(SECTION).toContain("**The settings on a page**");
     expect(SECTION).toContain(
-      "*Require SSO for Login* finds SSO, and *Notification Channels* finds Notification Settings",
+      "*Require SSO to Sign In* finds SSO, and *Custom SMTP Configs* finds Notification Channels",
     );
     expect(SECTION).toContain("Type the name in English or in your language.");
 
     for (const example of SETTING_EXAMPLES) {
       expect(
-        findEntry(example.page, "project-settings").page.settings || [],
+        cardNamesOf(findEntry(example.page, "project-settings")),
       ).toContain(example.setting);
     }
   });
@@ -406,4 +433,58 @@ describe("Home Page & Shortcuts finds incidents and alerts by number", () => {
       example: true,
     });
   });
+});
+
+/*
+ * Search opens the form of a list that has no page of its own (#7035), and
+ * finds the project's people (#7036). The page names each of those actions
+ * as Search draws it, and the Users group the people are listed under, in
+ * every docs language: a name the dashboard does not show finds nothing.
+ */
+describe("Home Page & Shortcuts names the lists' create forms and the project's people", () => {
+  test("in English, every action that opens a list's form, and the people", () => {
+    for (const action of PALETTE_LIST_CREATE_ACTIONS) {
+      expect({
+        title: action.title,
+        named: SECTION.includes(action.title),
+      }).toEqual({
+        title: action.title,
+        named: true,
+      });
+    }
+
+    expect(SECTION).toContain("open the form on their list.");
+    expect(SECTION).toContain(
+      "**The people in your project**, by name or email, listed under Users: each opens that person's page.",
+    );
+    expect(SECTION).toContain("You find the people the Users page shows you.");
+  });
+
+  test.each(
+    SUPPORTED_DOCS_LANGUAGE_CODES.map((code: string) => {
+      return [code];
+    }),
+  )(
+    "in %s, each of those actions as the dashboard names it, and Users",
+    (language: string) => {
+      const translate: (text: string) => string = dashboardTranslator(language);
+      const page: string = readPage(language, "introduction/home");
+
+      for (const action of PALETTE_LIST_CREATE_ACTIONS) {
+        const shown: string = translate(action.title);
+
+        expect({ language, shown, written: page.includes(shown) }).toEqual({
+          language,
+          shown,
+          written: true,
+        });
+      }
+
+      expect({
+        language,
+        users: translate("Users"),
+        written: page.includes(translate("Users")),
+      }).toEqual({ language, users: translate("Users"), written: true });
+    },
+  );
 });

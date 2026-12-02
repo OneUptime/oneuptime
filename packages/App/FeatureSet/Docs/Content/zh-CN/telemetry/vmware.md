@@ -22,7 +22,7 @@ flowchart TB
     ai -->|"只读的<br/>govc 命令"| vsphere
 ```
 
-vCenter 会随其第一批数据，以代理作为 `vmware.vcenter.name` 打到每个指标上的名称自行注册。若要完全不运行代理来监控 vCenter，请参见 [无需代理的 VMware](/docs/telemetry/vmware-agentless)：你的某个探针会用只读帐户收集相同的数据。
+vCenter 会随其第一批数据，以代理作为 `vmware.vcenter.name` 打到每个指标上的名称自行注册。若要完全不运行代理来监控 vCenter，请参见 [无需代理的 VMware](/docs/telemetry/vmware-agentless)：你的某个探测器会用只读帐户收集相同的数据。
 
 ## 开始之前
 
@@ -94,13 +94,15 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 包含 `$`、`#`、空格或引号的密码要放在单引号中（参见 [vCenter 拒绝登录](#故障排查)）。启动代理：
@@ -115,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -141,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### 在 OneUptime 中找到 vCenter
 
-在第一次完整的清单遍历完成之前不会发送任何数据，因此请等待一个收集间隔（默认 2 分钟）。然后打开 **产品 → 基础设施 → VMware → 所有 vCenter**：vCenter 就在那里，带有它的数据中心、集群、ESXi 主机、虚拟机、数据存储和资源池。它的 **拓扑** 页面将这一切绘制在一张地图上，并标出需要关注的内容：请参阅 [拓扑](/docs/telemetry/topology#打开资源自己的地图)。
+在第一次完整的清单遍历完成之前不会发送任何数据，因此请等待一个收集间隔（默认 2 分钟）。然后打开 **产品 → 基础设施 → VMware → 所有 vCenter**：vCenter 就在那里，带有它的数据中心、集群、ESXi 主机、虚拟机、数据存储和资源池。它的 **拓扑** 页面将这一切绘制在一张地图上，并标出需要关注的内容：请参阅 [拓扑](/docs/telemetry/topology#打开资源自己的地图)。在 **资产清单** 中，每个 VM、ESXi 主机、集群和数据存储都是一个条目，名称与 vCenter 中的名称一致，名称下方显示它所在的位置：VM 显示其主机和集群，主机显示其集群和数据中心。
 :::
 
 ## 环境变量
@@ -195,13 +197,15 @@ Docker Compose 从 `.env`（位于 `docker-compose.yml` 旁边）中读取这些
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `VMWARE_VCENTER_NAME` | 否 | vCenter 在 OneUptime 中的名称，作为 `vmware.vcenter.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个 vCenter。默认为 `vmware-vcenter`。 |
 | `VCENTER_ENDPOINT` | 是 | vCenter Server 或独立 ESXi 主机的协议和主机，**不带** `/sdk`，例如 `https://vcsa.example.com`。 |
 | `VCENTER_USERNAME` | 是 | 具有 Read-Only 角色的 vSphere 用户，例如 `oneuptime@vsphere.local`（对于 Active Directory 身份源则为 `DOMAIN\user`）。 |
 | `VCENTER_PASSWORD` | 是 | 该用户的密码。如果其中包含 `$`、`#`、空格或引号，在 Docker 安装的 `.env` 中要用单引号括起来（`install.sh` 会替你完成），在 systemd 安装的文件中则用双引号括起来（参见 [故障排除](#故障排查)）。 |
 | `VCENTER_INSECURE_SKIP_VERIFY` | 否 | `true` 接受 vCenter 默认的自签名（VMCA）证书；`false` 保持 TLS 验证开启。默认为 `false`。 |
 | `VCENTER_COLLECTION_INTERVAL` | 否 | 读取整个清单的频率。对于非常大的 vCenter，请调高到 `5m` 或 `10m`。默认为 `2m`。 |
+| `VMWARE_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名称。默认为 `oneuptime-vmware-agent`。同一台机器上第二个 vCenter 的代理需要自己的容器名称：参见 [监控多个 vCenter](#监控多个-vcenter)。除非你自行设置，否则安装脚本会按新代理的文件夹为其容器命名，并在你再次运行脚本时保留这些名称。 |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理的容器名称。默认为 `oneuptime-vmware-ai-agent`，第二个代理则默认使用与其 Collector 名称并列的名称，例如 `oneuptime-vmware-ai-agent-vcenter2`。 |
 
 AI 代理自己的设置见 [AI 代理](#ai-代理)。
 
@@ -234,6 +238,8 @@ AI 代理自己的设置见 [AI 代理](#ai-代理)。
 
 单位是接收器自己的 OTLP 单位，由 OneUptime 换算后显示：CPU 使用量和容量为 `MHz`，利用率和 CPU 就绪为 `%`，主机、VM 和资源池的内存为 `MiBy`，集群和数据中心的内存以及所有磁盘空间为 `By`，主机和 VM 的磁盘延迟为 `ms`，vSAN 延迟为 `us`（微秒）。在监控条件中，身份属性要加上 `resource.` 前缀（`resource.vcenter.host.name`、`resource.vmware.vcenter.name`），而数据点属性保持原样（`disk_state`、`power_state`、`status`）。
 
+OneUptime 还会根据接收器发送的数据，写入它用来判断每个 VM 和资源池的交换速率：`oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`。请参阅 [已换出的内存不等于正在交换](#已换出的内存不等于正在交换)。
+
 `vcenter.host.memory.capacity` 在上游默认关闭；随附的配置将其打开，因为 OneUptime 计算主机内存利用率时要除以它。`otel-collector-config.yaml` 中的一条注释列出了其他可选指标（`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`）：可以用同样的方式打开其中任何一个。
 
 ### VM 电源状态
@@ -246,7 +252,7 @@ AI 代理自己的设置见 [AI 代理](#ai-代理)。
 
 **概览** 页面首先回答“这个 vCenter 是否健康”。它的标题区显示数据是否在到达，以及 vCenter 的状况：**健康**；有需要查看的问题时为 **性能下降**；有需要立即有人处理的问题时为 **不健康**；vCenter 断开连接期间则为 **健康状况未知**，因为它的最后一次报告已不再反映实际情况。它的标签统计数据中心、集群、vCenter 能连接到的 ESXi 主机占全部主机的数量、已开机的 VM 占全部 VM 的数量、模板和数据存储，除数据中心外，每个标签都会打开对应的列表。
 
-接下来是 **需要关注**：所有需要有人处理的问题，最紧急的排在最前，每一项都附有原因，并且一步即可打开它的页面。vCenter 无法连接的 ESXi 主机、使用率超过 90% 的数据存储，以及内存被主机交换到磁盘的 VM 属于严重问题。繁忙度超过 90% 的主机、使用率超过 80% 的数据存储、在等待空闲 CPU 或内存被主机收回的 VM、存在未生效主机或没有足够内存承受失去一台主机的集群，以及 vCenter 在每个数据中心统计的告警，都需要查看。每个阈值都与其 [告警模板](/docs/monitor/vmware-monitor#预置告警模板) 的触发值相同。没有需要关注的问题时，不显示该卡片。
+接下来是 **需要关注**：所有需要有人处理的问题，最紧急的排在最前，每一项都附有原因，并且一步即可打开它的页面。vCenter 无法连接的 ESXi 主机、使用率超过 90% 的数据存储，以及内存正被主机换出的 VM 属于严重问题。繁忙度超过 90% 的主机、使用率超过 80% 的数据存储、在等待空闲 CPU 的 VM、内存被主机收回的 VM、正在读回已换出内存或已换出内存超过 1 GiB 的 VM、存在未生效主机或没有足够内存承受失去一台主机的集群，以及 vCenter 在每个数据中心统计的警报，都需要查看。每个阈值都可以由你的项目更改或关闭：请参阅 [健康规则](#健康规则)。没有需要关注的问题时，不显示该卡片。
 
 其下是有效主机、按容量加权的主机 CPU 和内存、最满的数据存储以及 VM 最差的 CPU 就绪时间，并附有它们的图表；**ESXi 主机** 显示每台主机的状态和负载，一步即可打开它的页面；最后是资源消耗最多的对象。
 
@@ -263,6 +269,47 @@ vCenter 只在主机已连接并运行时报告它的 CPU 和内存使用量，�
 | **已关机或待机** | 它不报告任何使用量，而它所在的数据中心既有已关机的主机，也有待机的主机。 |
 | **未报告使用量** | 它不报告任何使用量，而它所在数据中心的统计无法说明原因。需要查看。 |
 | **未上报** | vCenter 已超过 15 分钟没有报告它。 |
+
+### 已换出的内存不等于正在交换
+
+`vcenter.vm.memory.swapped` 是 VM 内存中位于其主机交换文件里的量。ESXi 会把换出的页面留在那里，直到 VM 再次访问它，因此在把这些页面推到那里的内存压力消失后，VM 仍可能在几周内保留几 MiB 已换出的内存。之前遗留的内存本身不是问题：主机现在正在换出内存才是问题。
+
+由探测器采集 vCenter 时，探测器会读取 vSphere 自身的交换速率 `mem.swapoutRate` 和 `mem.swapinRate`（自上次采集以来的平均值）：它们也能捕捉到在两次报告之间换出又读回的内存。代理的 `vcenter` 接收器不发送交换速率，因此对于由代理采集的 vCenter，OneUptime 根据 VM 已换出内存在两次报告之间的变化计算速率。VM 的页面在 **当前交换** 下显示其内存的变化方向，以及速率的来源：**由 vSphere 测量** 或 **根据最近两次报告计算得出**。在默认规则下：
+
+| VM 的已换出内存 | “需要关注”显示的内容 |
+| --- | --- |
+| 主机正在换出它 | 严重 |
+| VM 正以超过 1 MiB/s 的速度读回已换出的内存 | 需要查看 |
+| 保持不变，超过 1 GiB | 需要查看，视为之前换出的内存 |
+| 保持不变，1 GiB 或更少 | 无 |
+
+计算得出的速率需要间隔不到 15 分钟的两次报告，因此 VM 的第一次报告，或中断之后的报告，只能说明有多少内存已换出。资源池只在其内存正被换出时才需要查看；vSphere 没有资源池自己的交换速率，因此资源池的速率总是计算得出的。
+
+无论 vCenter 由探测器还是代理采集，OneUptime 都会把它用来判断的速率写成自己的指标：`oneuptime.vmware.vm.memory.swap_out.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate`（以及与之配对的 `swap_in`）。**VM Memory Swapping** 和 **Resource Pool Memory Swapping** [警报模板](/docs/monitor/vmware-monitor#预置警报模板) 读取的就是它们。
+
+### 健康规则
+
+上面的每个阈值都是你的项目可以更改的规则：打开 **产品 → 基础设施 → VMware**，然后打开 **设置 → 健康规则**。这些规则适用于项目的每个 vCenter，除非某个 vCenter 有 [自己的规则](#单个-vcenter集群主机或-vm-的规则)：**需要关注**、每个对象的页面、列表的状态列和条形，以及拓扑。概览中对主机或 VM 取平均值的磁贴保留各自的阈值。将阈值留空即可关闭其规则。没有阈值的情况始终会显示：vCenter 无法连接的主机、没有足够内存承受失去一台主机的集群，以及 vCenter 统计的警报。
+
+| 卡片 | 规则 | 默认值 |
+| --- | --- | --- |
+| **繁忙的 ESXi 主机** | CPU、内存 | 各自超过 90% 时警告 |
+| **已满的数据存储** | 已用空间 | 超过 80% 时警告，超过 90% 时严重 |
+| **虚拟机交换** | 当前换出 | 超过 0 KiB/s 时严重：任何换出 |
+| **虚拟机交换** | 读回已换出的内存 | 超过 1024 KiB/s 时警告 |
+| **虚拟机交换** | 之前换出，当前没有换出 | 超过 1024 MiB 时警告 |
+| **虚拟机气球回收和 CPU 就绪** | 气球回收的内存、CPU 就绪 | 超过 0 MiB（任何气球回收）或超过 10% 时警告 |
+| **资源池交换** | 当前换出 | 超过 0 KiB/s 时警告：任何换出 |
+
+默认值就是 [警报模板](/docs/monitor/vmware-monitor#预置警报模板) 的触发值：VM Memory Swapping 在主机换出 VM 的内存时触发，VM Swapped Memory High 在交换文件中遗留的内存超过 1 GiB 时触发。更改规则会改变页面标出的内容，但不会改变你的监视器，它们保留自己的条件。
+
+**最短持续时间。** 每个卡片都可以先等待一段时间再标记对象：在卡片上打开 **更多字段**，然后设置 **最短持续时间（分钟）**。这样，只有在这段时间内的每次报告都越过阈值时，对象才会被标记，因此只在一次报告中繁忙的主机不会被当作一直繁忙的主机标出。默认值 0 表示根据最新报告判断；最长可等待 30 分钟。**需要关注** 会显示等待过的规则从何时开始成立。
+
+#### 单个 vCenter、集群、主机或 VM 的规则
+
+在同一页面底部的 **规则覆盖** 下，**添加规则覆盖** 可以为单个 vCenter、集群、ESXi 主机或 VM 设置自己的规则：例如不应呼叫任何人的实验环境 vCenter，或预期高负载运行的批处理主机集群。先选择规则适用的位置，再选择要更改的规则；每条规则都会显示它所替代的内容。规则覆盖中没有包含的规则保持不变。
+
+对每条规则而言，范围最具体的规则覆盖优先：VM 的优先于其主机的，主机的优先于其集群的，集群的优先于其 vCenter 的，vCenter 的优先于项目的。集群的规则也会判断它的主机、这些主机上的 VM 和它的资源池，主机的规则会判断它的 VM；数据存储遵循其 vCenter 的规则。**规则覆盖** 中的每一行都会说明它适用于什么、位于哪个 vCenter，以及它更改了什么。删除某个规则覆盖，即可让该对象重新遵循范围更大的规则。
 
 ### ESXi 主机
 
@@ -285,7 +332,7 @@ vCenter 只在主机已连接并运行时报告它的 CPU 和内存使用量，�
 
 已关机的虚拟机和模板也会列出。vCenter 只为已开机的 VM 报告 CPU 计数器，因此它们的 CPU 列显示 N/A，而不是一个具有误导性的零。
 
-VM 的页面显示它在做什么（**正在运行**、**已关机**、**模板**，或在 vCenter 无法连接其主机期间显示 **已断开**）以及它在哪里运行，一步即可打开它的主机和集群。它的 **概览** 包括该 VM 的 **需要关注**、它的 CPU、CPU 就绪、内存和磁盘、它上面未解决的事件和警报、七个 VM 警报中哪些已开启，以及它的详细信息。**指标** 包含它的图表。
+VM 的页面显示它在做什么（**正在运行**、**已关机**、**模板**，或在 vCenter 无法连接其主机期间显示 **已断开**）以及它在哪里运行，一步即可打开它的主机和集群。它的 **概览** 包括该 VM 的 **需要关注**、它的 CPU、CPU 就绪、内存和磁盘、它上面未解决的事件和警报、八个 VM 警报中哪些已开启，以及它的详细信息，其中包括它有多少内存已换出，以及主机现在是否正在移动这些内存（**当前交换**）。**指标** 包含它的图表。
 
 ### 数据存储
 
@@ -346,6 +393,20 @@ processors:
 
 Collector 只在启动时读取其配置：请运行 `docker compose restart oneuptime-vmware-agent`，使用 systemd 时则运行 `sudo systemctl restart oneuptime-vmware-agent`。之后 vCenter 会显示标签 `team:platform` 和 `env:production`。标签匹配不区分大小写，因此现有的 `Production` 标签会被复用而不是重复创建，并且代理绝不会删除别人在 OneUptime 中添加的标签。
 
+## 监控多个 vCenter
+
+一个代理读取一个 vCenter。要从同一台机器监控多个 vCenter，请把每个代理安装到各自的文件夹中，并使用各自的 `.env` 和各自的容器名称，因为两个容器不能同名：
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+脚本会按文件夹为代理的容器命名：`oneuptime-vmware-agent-vcenter2` 和 `oneuptime-vmware-ai-agent-vcenter2`。若要自行选择名称，请在运行脚本时设置 `VMWARE_AGENT_CONTAINER_NAME` 和 `VMWARE_AI_AGENT_CONTAINER_NAME`。它会把名称保存在该代理的 `.env` 中，所以再次运行脚本来升级代理时会保留这些名称；而若代理的 `container_name` 曾由你在 `docker-compose.yml` 中编辑过，它也会保留那个名称。请为每个文件夹取一个独有的名称：Docker Compose 只按文件夹为项目命名，因此如果某个文件夹与别处已在运行代理的文件夹同名，脚本会拒绝它。使用 Docker Compose 时，请改为在每个代理的 `.env` 中设置这些名称。
+
+systemd 单元假定代理位于 `/opt/oneuptime-vmware-agent`：若使用其他文件夹，请以另一个名称保存它，例如 `oneuptime-vmware-agent-vcenter2.service`，并修改它的 `WorkingDirectory`。用 `-d` 把文件夹传给诊断脚本。
+
+如果第一个代理发布了 [syslog](#可选-发送-esxi-syslog) 端口，请把第二个代理的端口发布到另一个端口上，例如 `5515:5514`，并让该 vCenter 的主机指向它。不使用 Docker 的安装不运行容器：在那里，第二个代理是以另一个名称保存的第二个单元，其 `EnvironmentFile` 和 `ExecStart` 指向它自己的文件夹，其 Collector 在 `8890` 以外的端口上报告自己的指标。
+
 ## 作为 systemd 服务运行
 
 Docker 安装也可以在 systemd 下运行，使其随机器启动并在失败时重启。它的单元封装了 Docker Compose，并假定代理位于 `/opt/oneuptime-vmware-agent`，即安装脚本放置它的位置：
@@ -366,7 +427,7 @@ Collector 固定在 `docker-compose.yml` 中（不使用 Docker 时则由你下�
 
 :::tabs
 @tab install.sh
-请再次运行 `install.sh`：它会复用你现有 `.env` 中的每个值（不会再询问任何内容），刷新 `docker-compose.yml` 和 `otel-collector-config.yaml`，并重新创建代理，使 Collector 读取新的配置。
+请再次运行 `install.sh`：它会复用你现有 `.env` 中的每个值（不会再询问任何内容），刷新 `docker-compose.yml` 和 `otel-collector-config.yaml`，并重新创建代理，使 Collector 读取新的配置。安装在 `/opt/oneuptime-vmware-agent` 之外的代理需要指定它的文件夹，即 `INSTALL_DIR=<folder> bash install.sh`，并会保留它的容器名称。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh
@@ -386,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -517,7 +578,7 @@ vSphere 没有自己的 OpenTelemetry 推送，因此代理（或任何带有 `v
 
 :::cards
 - [VMware 监控](/docs/monitor/vmware-monitor): 针对主机、VM、数据存储、集群、数据中心和 vSAN 发出警报。
-- [无需代理的 VMware](/docs/telemetry/vmware-agentless): 改为让探针收集 vCenter。
+- [无需代理的 VMware](/docs/telemetry/vmware-agentless): 改为让探测器收集 vCenter。
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): VMware AI 代理可以运行什么，以及修复如何工作。
 - [主机 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): VM 内部或代理所在机器的操作系统视图。
 :::

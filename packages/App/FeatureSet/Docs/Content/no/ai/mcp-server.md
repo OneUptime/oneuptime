@@ -41,7 +41,7 @@ Serveren er tilstandsløs: den utsteder ingen økt-ID-er, og hver forespørsel s
 - **Planlagt vedlikehold**: opprett og administrer vedlikeholdshendelser.
 - **Telemetri**: spør etter logger, målinger, spor, unntak, monitorlogger, sikkerhetshendelser og mer, kun lesing.
 
-Det finnes verktøy for å opprette, hente, liste, oppdatere, slette og telle for 52 typer poster, verktøy for å liste og telle for 9 typer telemetri, og verktøy laget for hendelseshåndtering. Skrivebeskyttede verktøy har `readOnlyHint`, alle verktøy som endrer noe, har `destructiveHint`, og bare verktøyene for offentlige statussider har `openWorldHint`, så en klient kan kjøre skrivebeskyttede kall selv og spørre deg før enhver endring. Et mislykket verktøykall kommer tilbake som et verktøyresultat (`isError: true`) med en `statusCode`, detaljene og et forslag, ikke som en MCP-protokollfeil, så agenten kan lese feilen og rette seg selv.
+Det finnes verktøy for å opprette, hente, liste, oppdatere, slette og telle for 66 typer poster, verktøy for å liste og telle for 9 typer telemetri, og verktøy laget for hendelseshåndtering. En type post uten et felt du kan endre etter at den er opprettet, som en hendelses kobling til et varsel, har ikke noe verktøy for å oppdatere. Skrivebeskyttede verktøy har `readOnlyHint`, og alle verktøy som endrer noe, har `destructiveHint`, så en klient kan kjøre skrivebeskyttede kall selv og spørre deg før enhver endring. `openWorldHint` markerer verktøyene som når utover prosjektet ditt: verktøyene for offentlige statussider; endringene som vises på en statusside og sendes til abonnentene på den, som en ny hendelse, en endring av tilstanden dens eller et offentlig notat; invitasjoner, som sendes på e-post til folk som ikke trenger å være med i prosjektet ditt ennå; og verktøyene som oppretter eller endrer en monitor, et datalager eller et BI-verktøy, siden OneUptime deretter kontakter adressen du oppgir. Et mislykket verktøykall kommer tilbake som et verktøyresultat (`isError: true`) med en `statusCode`, detaljene og et forslag, ikke som en MCP-protokollfeil, så agenten kan lese feilen og rette seg selv. Som standard returnerer `tools/list` det kuraterte `core`-verktøysettet (under 60 verktøy) slik at IDE-klienter holder seg innenfor grensene sine; legg til `?toolsets=core,incidents,monitors,telemetry` eller `?toolsets=all` for å velge hvilke verktøygrupper som listes. Dato- og fargefelter godtar vanlige ISO-8601-strenger (`"2026-07-04T00:00:00Z"`) og heksadesimale farger (`"#ff0000"`) i tillegg til typede objekter.
 
 ## Før du begynner
 
@@ -88,7 +88,7 @@ Legg dette til i MCP-konfigurasjonen din (se [VS Code med GitHub Copilot](#vs-co
 
 Enhver annen klient som støtter MCP-autorisasjon, fungerer på samme måte: gi den adressen, så finner den resten selv. Se [Logg inn (OAuth 2.1)](#logg-inn-oauth-21) for protokollen.
 
-Dashbordet har også disse stegene, med instansens adresse fylt inn: **Prosjektinnstillinger → KI → MCP-server**. Og fra enhver ressurs (en monitor, en hendelse, en statusside og så videre) utvider du **Utvikler** i sidemenyen og velger **AI-assistenter**: den siden foreslår også prompter som nevner ressursen og ID-en, så assistenten finner den med en gang. For en ressurs som MCP-serveren ennå ikke har verktøy for, for eksempel en arbeidsflyt, viser siden hvordan en assistent som kan kjøre kommandoer, i stedet kan jobbe med den gjennom REST-API-et.
+Dashbordet har også disse stegene, med instansens adresse fylt inn: **Prosjektinnstillinger → KI → MCP-server**. Og fra enhver ressurs (en monitor, en hendelse, en statusside og så videre) utvider du **Utvikler** i sidemenyen og velger **AI-assistenter**: den siden foreslår også prompter som nevner ressursen og ID-en, så assistenten finner den med en gang. For en ressurs som MCP-serveren ennå ikke har verktøy for, for eksempel en monitorgruppe, viser siden hvordan en assistent som kan kjøre kommandoer, i stedet kan jobbe med den gjennom REST-API-et.
 
 ## Logg inn med OneUptime
 
@@ -113,7 +113,7 @@ Hva en tilkoblet klient kan gjøre:
 
 ### Administrer tilkoblede klienter
 
-Hver klient som er koblet til ved innlogging, står på **Prosjektinnstillinger → KI → MCP-server**, under **Tilkoblede MCP-klienter**, med hvem som koblet den til, hva den kan gjøre og når den sist ble brukt. Du ser klientene du har koblet til; prosjektets eiere og administratorer ser alles.
+Hver klient som er koblet til ved innlogging, står på **Prosjektinnstillinger → KI → MCP-server**, under **Tilkoblede MCP-klienter**, med hvem som koblet den til, hva den kan gjøre og når den sist ble brukt. Du ser klientene du har koblet til; Prosjekteiere og Prosjektadministratorer ser alles.
 
 Klikk **Koble fra** for å logge ut en klient. Den slutter å virke med en gang.
 
@@ -144,7 +144,7 @@ Under **Tilgang** velger du **Leser** for en agent som bare leser, eller **Prosj
 
 ### Kopier nøkkelen
 
-Klikk **Opprett API-nøkkel**: nøkkelens side åpnes. Kopier nøkkelen derfra.
+Klikk **Opprett API-nøkkel**. OneUptime viser nøkkelen én gang, i dialogen **Kopier API-nøkkelen din**: kopier den før du trykker på **Ferdig**.
 :::
 
 API-nøkler hører til ett prosjekt: MCP-serveren tar prosjektet fra nøkkelen, så opprettingsverktøy trenger aldri et `projectId`-argument.
@@ -251,9 +251,11 @@ Uten en API-nøkkel eller en innlogging kan en klient bruke de offentlige verkt�
 - **`oneuptime_help`**: hjelp og veiledning om OneUptimes MCP-verktøy
 - **`oneuptime_list_resources`**: ressursene og hva du kan gjøre med hver av dem
 - **`oneuptime_describe_resource`**: feltene til en ressurs og hvordan du filtrerer, sorterer og velger på dem
+- **`search_docs`**: søk i OneUptimes innebygde dokumentasjon
+- **`read_docs`**: les en dokumentasjonsside i full Markdown
 - **`get_public_status_page_overview`**: oversikten over en offentlig statusside
 - **`get_public_status_page_incidents`**: hendelsene på en offentlig statusside
-- **`get_public_status_page_scheduled_maintenance`**: de planlagte vedlikeholdshendelsene dens
+- **`get_public_status_page_scheduled_maintenance`**: vedlikeholdshendelsene dens
 - **`get_public_status_page_announcements`**: kunngjøringene dens
 
 Verktøyene for offentlige statussider tar en statussides ID (en UUID) eller domenenavnet dens. For å bruke bare disse kobler du til med adressen og uten påloggingsdetaljer:
@@ -269,7 +271,7 @@ Verktøyene for offentlige statussider tar en statussides ID (en UUID) eller dom
 }
 ```
 
-En statussides eiere kan slå av MCP-tilgang for den siden: på statussiden åpner du **MCP** i delen **KI** i sidemenyen og slår av **Aktiver MCP-server**. Bryteren lagres så snart den slås om. MCP-tilgang er på som standard. Mens den er av, returnerer de fire verktøyene `get_public_status_page_*` en feil for den statussiden; statussidens nettsted, RSS-feeden og det offentlige JSON-API-et påvirkes ikke, og statussideverktøyene som krever innlogging (`get_status_page`, `list_status_pages` og så videre), fortsetter å virke for sidens eget prosjekt.
+En statussides eiere kan slå av MCP-tilgang for den siden: på statussiden åpner du **Deling og rapporter** i delen **Avansert** i sidemenyen, åpner fanen **MCP** og slår av **Aktiver MCP-server**. Bryteren lagres så snart den slås om. MCP-tilgang er på som standard. Mens den er av, returnerer de fire verktøyene `get_public_status_page_*` en feil for den statussiden; statussidens nettsted, RSS-feeden og det offentlige JSON-API-et påvirkes ikke, og statussideverktøyene som krever innlogging (`get_status_page`, `list_status_pages` og så videre), fortsetter å virke for sidens eget prosjekt.
 
 ### Logg inn (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Ved siden av verktøyene for hver type post har serveren verktøy laget for å h
 
 - **`acknowledge_incident`** / **`resolve_incident`**: flytt en hendelse til prosjektets tilstand Acknowledged eller Resolved, slik dashbordets knapp gjør
 - **`acknowledge_alert`** / **`resolve_alert`**: det samme for varsler
-- **`add_incident_note`**: legg til et notat på en hendelse med `visibility: "internal"` (bare teamet, standard) eller `visibility: "public"` (publisert på statussiden). Markdown støttes
+- **`add_incident_note`**: legg til et notat på en hendelse med `visibility: "internal"` (bare de som kan se hendelsen, standard) eller `visibility: "public"` (publisert på statussiden). Markdown støttes
 - **`add_alert_note`**: legg til et internt notat på et varsel
 
 En typisk sløyfe: `list_incidents` → `acknowledge_incident` → undersøk med `list_logs` → `add_incident_note` (offentlig) → `resolve_incident`.
 
 Verktøyet **`oneuptime_whoami`** returnerer prosjektet påloggingsdetaljene dine hører til (ID og navn). For en klient som logget inn, sier det også hvem den er logget inn som, og om den kan gjøre endringer. Det er et godt første kall for at en agent skal finne fotfeste, og siden opprettingsverktøy tar `projectId` fra påloggingsdetaljene, trenger agenten aldri å sende en prosjekt-ID.
 
+Verktøyet **`get_setup_health`** sjekker hva som er feilkonfigurert eller mangler i prosjektet (monitorer uten vaktordning, ubekreftede varslingsmetoder, frakoblede sonder, statussider uten monitorer) og returnerer anbefalt løsning for hvert funn. Det endrer ingenting.
+
 Verktøyet **`get_data_table_freshness`** forteller en agent om en tabell som Data Observability overvåker er fersk før den bruker dataene: fersk eller forsinket målt mot tabellens egen rytme, når den sist ble endret, de åpne varslene, og hvordan den siste kjøringen av hver pipeline som skriver den gikk. Oppgi `table` som `schema.table`, bare tabellens navn eller ID-en. Det endrer ingenting.
+
+Verktøyet **`get_data_table_lineage`** forteller en agent hva en overvåket tabell er bygget fra og hva som er bygget fra den, før den endrer tabellen eller stoler på dataene: oppstrøms- og nedstrømstabellene som er forsinket, slettet, har åpne varsler eller der pipelinen feilet på siste kjøring, de nærmeste først, hver med hvor mange trinn unna den er, så resten, pipelinene som laster kildene dens utenfra, og BI-dashbordene som er bygget på den. Det går tre trinn i hver retning, eller opptil fem med `depth`. Oppgi `table` som for `get_data_table_freshness`. Det endrer ingenting.
+
+Verktøyet **`oneuptime_move_in_list`** flytter en rad i en ordnet liste, for eksempel en alvorlighetsgrad, en hendelsestilstand eller en monitorstatus, til en annen rads plass, slik det å dra den i dashbordet gjør: radene imellom flytter seg én plass, og det svarer med hver rad der nummeret endret seg. Oppgi `resource` (for eksempel `Incident Severity`), radens `id` og `placeOfId`, ID-en til raden den tar plassen til. Å skrive en rads nummer med dens `update_`-verktøy plasserer bare den raden, ved siden av en rad som allerede har det nummeret.
+
+## Verktøy for å sette opp ting
+
+Serveren har også oppsettshandlingene til Spør AI, ett kall hver: det du setter opp, i stedet for én post om gangen. Hver oppretter postene som Spør AI og de veiledede oppsettene oppretter for de samme svarene, med de samme kontrollene:
+
+- **`set_up_website_monitoring`**: en monitor for et nettsted eller et API på en adresse, som åpner en hendelse når adressen ikke svarer eller svarer med en feil. Den er din, og en adresse som en monitor allerede sjekker, får ikke en til
+- **`set_up_service_monitor`**: en av monitorene det veiledede oppsettet for telemetri anbefaler for en tjeneste som sender telemetri: for mislykkede forespørsler, trege forespørsler, ubehandlede unntak eller en økning i feillogger. Den åpner et varsel for teamet ditt, og en monitor tjenesten allerede har, får ikke en til
+- **`set_up_paging`**: i et prosjekt som ennå ikke tilkaller noen, den første vaktpolicyen, som tilkaller deg og personene og teamene du nevner ved hver ny hendelse og hvert nytt varsel
+- **`add_to_on_call_policy`**: medlemmer og team lagt til i en vaktpolicy prosjektet har, på et av nivåene eller som et nytt nivå som tilkaller dem når ingen kvitterer. Den et nivå allerede tilkaller, blir ikke lagt til to ganger. Den som er invitert og ikke har blitt med ennå, blir lagt til med adressen invitasjonen gikk til, og tilkalt når de blir med. En adresse uten invitasjon til prosjektet blir ikke lagt til
+- **`invite_people`**: personer invitert til prosjektet på e-post. Hver av dem får en invitasjon på e-post i ditt navn, og en adresse som allerede er i prosjektet, blir ikke invitert på nytt. De blir først tilkalt når de blir med, og `add_to_on_call_policy` kan legge dem til i en vaktpolicy med adressen deres før det
+- **`set_how_to_reach_me`**: hvordan tilkallinger når deg, for eksempel en SMS med en gang og en samtale etter fem minutter. Den erstatter innstillingene dine i Slik når man meg og bruker bare metodene du har bekreftet
+- **`publish_status_page`**: en offentlig statusside som viser monitorene du nevner
+- **`add_monitors_to_status_page`**: monitorer satt på en statusside prosjektet har
+- **`who_is_told`**: hvem som får beskjed når en monitor er nede, og hva som ville hindret at noen blir nådd. Den endrer ingenting
+
+De handler som deg, pålogget med OAuth: en API-nøkkel for et prosjekt kan ikke bruke de åtte som oppretter noe. Klienten din spør deg før hver av dem, og svaret sier hva som ble opprettet. Det som mangler, for eksempel en tillatelse, en adresse eller plass i abonnementet, sies før noe opprettes.
+
+## Verktøy for Datasikkerhet
+
+Serveren har også [Datasikkerhet-handlingene til Spør AI](/docs/data-security/integrations#spør-ai), ett kall hver. Hver gjør nøyaktig den endringen knappen gjør i Datasikkerhet, som deg og med dine tillatelser, etter de samme sjekkene:
+
+- **`query_data_security_proposals`**: det OneUptime AI foreslår og som venter på en person, de mest risikable først. Med `which: "data-types"` datatypene det har funnet og som skanninger ennå ikke ser etter: navn, kategori og sensitivitet for hver, hvordan den ble bevist, og datalagrene og feltene den står i, aldri en verdi. Den endrer ingenting
+- **`draft_data_security_rule`**: en residens-, eier- eller etikettregel laget fra en setning, som «personopplysninger fra EU må bli i EU», med datalagrene den treffer i dag. Den endrer ingenting
+- **`scrub_data_security_finding`**: **Rens** på et funn i telemetrien
+- **`judge_data_security_finding`**: **Bekreft**, eller **Ikke sensitivt** med en begrunnelse, og det samme for lignende funn
+- **`change_data_security_issue`**: **Gjenåpne**, **Tildel**, **Godta risiko** eller **Ikke et problem**
+- **`set_data_store_owners`**: eierne av et datalager, lagt til eller fjernet
+- **`save_data_security_rule`**: en regel som `draft_data_security_rule` laget
+- **`respond_on_data_store`**: en responshandling gjennom datalagerets skytilkobling, som **Blokker offentlig tilgang**
+- **`fix_data_security_issue_with_ai`**: **Fiks med AI**, en pull-forespørsel som noen går gjennom og fletter
+- **`decide_data_security_proposal`**: **Godkjenn** eller **Skjul** på et forslag
+
+Spør AI spør en person før noen av disse i alle moduser, på et kort som sier hva som endres, hva som slutter å virke og hva det koster: å respondere på et datalager, **Ikke sensitivt**, **Godta risiko**, **Ikke et problem**, å endre eierne av et datalager, å lagre en regel, å avgjøre et forslag, en rensing som noe leser, og **Bekreft** i et prosjekt som varsler noen ved et kritisk problem. Denne serveren kan ikke vise deg det kortet, så den avviser dem, sier hvorfor og nevner siden i OneUptime der du gjør endringen. Ingenting kjøres noen gang uten det.
+
+Det samme gjelder verktøyene for å opprette, oppdatere og slette, både for en klient som er pålogget med OAuth og for en API-nøkkel, uansett hvilke tillatelser den har: En skriveoperasjon som gjør en av de endringene, avvises med de samme ordene, og svaret nevner den samme siden. `update_data_security_issue` setter ikke `status` til `Accepted` eller `Not an issue`, `update_data_store_finding` slår ikke på `isSuppressed`, og heller ikke `isConfirmed` der noen varsles ved et kritisk problem, og `create_residency_rule` lagrer ingen regel. De gjør heller ikke det OneUptime AI spør en person om først, uansett hva reglene dens sier: en datatype som slås av i `disabledDataTypeIds`, et sted som holdes utenfor skanningene av et datalager i `scanExclusions`, eller et steg i en sikkerhetsplaybook som begrenser en trussel eller responderer på et datalager uten at noen har godkjent det. Og `update_label` gir ikke en etikett som sier produksjon, som `Production` eller `env: prod`, et navn som ikke sier det, og `delete_label` sletter ingen slik: En slik etikett holder skyressursene den står på unna tidsplaner utenfor arbeidstid og AI-regler som handler uten å spørre, og avvisningen nevner **Prosjektinnstillinger → Grunnleggende → Etiketter**, der du gjør endringen.
+
+Alle andre skriveoperasjoner gjøres som før: et problem som gjenåpnes, tildeles eller løses, et funn som merkes som sensitivt igjen, en regel som får nytt navn eller slås av, en datatype som slås på igjen, enhver annen etikett som får nytt navn eller slettes. `oneuptime_describe_resource` sier hvilke skriveoperasjoner for en ressurs som avvises, og agenten får beskjed om ikke å prøve noen av dem igjen og heller ikke å gjøre dem på en annen måte.
+
+De andre handler som deg, pålogget med OAuth: En API-nøkkel for prosjektet kan ikke bruke dem og bruker bare de to som ikke endrer noe. På en selvdriftet server lar `MCP_READ_ONLY=true` bare verktøyene som ikke endrer noe, være igjen, og `MCP_ALLOW_DESTRUCTIVE=false` avviser å fjerne eierne av et datalager, noe som sletter dem.
 
 ## Spørre etter telemetri
 
@@ -358,6 +405,8 @@ Spør alltid etter telemetri med et tidsrom. Et spørrefelt tar en verdi, eller 
 Operatorene er `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` og `Includes`. Sorteringsverdier er `"ASC"` eller `"DESC"`.
 
 Verktøyene `list_` og `count_` tar et hvilket som helst felt, slik at listen over verktøy er liten nok til at en klient kan laste den inn på én gang. For å se feltene til en ressurs, hva hvert felt betyr og hvilke operatorer det tar, kaller en agent `oneuptime_describe_resource` med ressursen eller ett av verktøyene dens, for eksempel `Incident` eller `list_incidents`.
+
+De andre `list_`-verktøyene, for hendelser, monitorer og alle andre slags poster, sorterer slik API-et gjør: et felt tar en retning, eller `{ "direction": "DESC", "nulls": "LAST" }` for å sette postene uten en verdi i det sist, og en relasjon til én post sorterer etter et felt i posten den nevner, som i `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` merker hver slik relasjon med `sort` og nevner feltene den sorterer etter under `sortBy`.
 
 ## Feltvalg og paginering
 
@@ -412,7 +461,7 @@ Disse fungerer uten påloggingsdetaljer, med bare verktøyene for offentlige sta
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ Disse fungerer uten påloggingsdetaljer, med bare verktøyene for offentlige sta
 | Hva agenten gjør | Velg under **Tilgang** |
 | --- | --- |
 | Leser bare | **Leser**, eller legg til lesetillatelser på nøkkelens side |
-| Oppretter, oppdaterer og sletter også | **Prosjektadministrator**, eller legg til rollen Project Admin på nøkkelens side |
+| Oppretter, oppdaterer og sletter også | **Prosjektadministrator**, eller legg til rollen Prosjektadministrator på nøkkelens side |
 
 Gi hver nøkkel det minste den trenger, roter nøkler jevnlig, ha en egen nøkkel for hvert miljø, og følg med på hva hver nøkkel gjør i OneUptime.
 
@@ -478,15 +527,18 @@ MCP-serveren er tilstandsløs: den verken utsteder eller sporer økt-ID-er, så 
 | Område | Poster med verktøy for å opprette, hente, liste, oppdatere, slette og telle |
 | --- | --- |
 | Overvåking | Monitor, Monitor Status, Monitor Status Event |
-| Hendelser | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Hendelser | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Varsler | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statussider | Status Page, Status Page Announcement |
-| Planlagt vedlikehold | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Team og vakt | Team, On-Call Policy |
+| Planlagt vedlikehold | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Team og vakt | Team, On-Call Policy, On-Call Schedule |
 | Etiketter | Label |
+| Tjenester, SLO-er og verter | Service, Service Level Objective, Host |
+| Arbeidsflyter og runbooks | Workflow, Runbook |
 | Sikkerhet | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Datasikkerhet | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Datasikkerhet | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Dataobserverbarhet | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Sky | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Område | Telemetri med bare verktøy for å liste og telle |
 | --- | --- |
@@ -494,7 +546,7 @@ MCP-serveren er tilstandsløs: den verken utsteder eller sporer økt-ID-er, så 
 | Sikkerhet | Security Event, Threat Intel Indicator |
 | Endringer og kostnader | Change Event, Kubernetes Cost Allocation |
 
-Verktøyene har navn i snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` og `count_incidents`, eller `list_logs` og `count_spans` for telemetri.
+Verktøyene har navn i snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` og `count_incidents`, eller `list_logs` og `count_spans` for telemetri. `create_incident` og `create_alert` tar også `ownerUsers` og `ownerTeams`: id-ene til brukerne og teamene som eier posten fra starten, og som får beskjed om at den er opprettet.
 
 ## Neste steg
 

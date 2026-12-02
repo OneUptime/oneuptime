@@ -20,7 +20,9 @@ import UserWebhookService from "./UserWebhookService";
 import UserWhatsAppService from "./UserWhatsAppService";
 import WebhookService from "./WebhookService";
 import WhatsAppService from "./WhatsAppService";
-import WorkspaceUserNotificationService from "./WorkspaceUserNotificationService";
+import WorkspaceUserNotificationService, {
+  WorkspaceSentDirectMessage,
+} from "./WorkspaceUserNotificationService";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import { EmailEnvelope } from "../../Types/Email/EmailMessage";
@@ -37,6 +39,7 @@ import TelegramMessage, {
   TelegramMessagePayload,
 } from "../../Types/Telegram/TelegramMessage";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import WhatsAppMessage, {
   WhatsAppMessagePayload,
 } from "../../Types/WhatsApp/WhatsAppMessage";
@@ -88,6 +91,8 @@ export const SECURITY_CASE_NOTIFICATION_EVENT_TYPES: ReadonlyArray<NotificationS
     NotificationSettingEventType.SEND_SECURITY_PLAYBOOK_APPROVAL_NOTIFICATION,
     NotificationSettingEventType.SEND_SECURITY_CASE_TARGET_NOTIFICATION,
     NotificationSettingEventType.SEND_SECURITY_CASE_TASK_ASSIGNED_NOTIFICATION,
+    NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION,
+    NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION,
   ];
 
 // The events SecurityHuntNotifications sends, in the order the settings list them.
@@ -175,6 +180,32 @@ export const SLA_BREACH_CHANNELS: ReadonlyArray<NotificationSettingChannel> = [
   "alertByCustomChannel",
 ];
 
+/*
+ * The channels a cloud budget's early threshold
+ * (SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION) starts on for a person who has
+ * no setting for it yet, besides email: the chat accounts - Slack, Microsoft
+ * Teams, Mattermost - they have on for "Alert created", where a budget's
+ * alerts reach them. Never SMS, a call or WhatsApp: a threshold below the
+ * budget pages nobody (addCloudBudgetNotificationSettings, #11008).
+ */
+export const CLOUD_BUDGET_NOTICE_CHANNELS: ReadonlyArray<NotificationSettingChannel> =
+  ["alertBySlack", "alertByMicrosoftTeams", "alertByMattermost"];
+
+/*
+ * Which of the channels a person turned on for an event one notification
+ * goes to (sendUserNotification's `channels`): every one of them, or one
+ * side alone of their chat accounts - Slack, Microsoft Teams, Mattermost -
+ * and the rest: email, SMS, call, push, WhatsApp, Telegram, webhooks and
+ * custom channels. One side alone is for a notification the other side
+ * had already: an approval request asked again in chat only, the message
+ * there having changed (PublicNoteApprovalNotifications).
+ */
+export enum UserNotificationChannels {
+  All = "All",
+  ChatOnly = "ChatOnly",
+  AllButChat = "AllButChat",
+}
+
 export class Service extends DatabaseService<UserNotificationSetting> {
   public constructor() {
     super(UserNotificationSetting);
@@ -191,12 +222,52 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     pushNotificationMessage: PushNotificationMessage;
     /*
      * Optional: WhatsApp only delivers Meta-approved template payloads, so a
-     * caller whose event type has no registered template leaves this out and
-     * the channel is skipped (the body of this method already guards for it)
-     * instead of failing at the notification service.
+     * caller whose event type has no registered template
+     * (Types/WhatsApp/WhatsAppEventTemplates) leaves this out and the channel
+     * is skipped instead of failing at the notification service. So is a
+     * payload with no template (#9715).
      */
     whatsAppMessage?: WhatsAppMessagePayload | undefined;
     telegramMessage?: TelegramMessagePayload | undefined;
+    /*
+     * Optional: the direct message the person's chat accounts get - Slack,
+     * Microsoft Teams and Mattermost, each as the person turned it on - for
+     * an event that has one of its own: a public note waiting for their
+     * approval, with Approve and Reject on it (WorkspacePublicNoteApproval).
+     * Left out, the chat message is made from the email's subject and the
+     * SMS, as for every other event.
+     */
+    workspaceMessage?:
+      | {
+          messageBlocks: Array<WorkspaceMessageBlock>;
+          /*
+           * The message as each chat draws it, when they differ - a
+           * playbook step's approval, whose lines a Microsoft Teams card
+           * sets as paragraphs (WorkspaceSecurityPlaybookApproval). A chat
+           * it does not name gets the message made from the email's
+           * subject and the SMS, as for every other event: Mattermost,
+           * whose posts have no buttons for it.
+           */
+          messageBlocksByWorkspaceType?:
+            | Partial<Record<WorkspaceType, Array<WorkspaceMessageBlock>>>
+            | undefined;
+          // What the message's notification says.
+          notificationText: string;
+          /*
+           * Told where each copy of it landed, to keep it: an approval
+           * message is replaced once its note is decided
+           * (WorkspacePublicNoteApprovalMessages).
+           */
+          onSent?:
+            | ((sent: WorkspaceSentDirectMessage) => Promise<void>)
+            | undefined;
+        }
+      | undefined;
+    /*
+     * Optional: which of the channels the person turned on this goes to
+     * (UserNotificationChannels). Left out, every one of them.
+     */
+    channels?: UserNotificationChannels | undefined;
     /*
      * Bypasses burst coalescing for this send, before any rollup bookkeeping
      * runs: for a message that is urgent although its event type can be
@@ -266,7 +337,16 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       });
 
     if (notificationSettings) {
-      if (notificationSettings.alertByEmail) {
+      const channels: UserNotificationChannels =
+        data.channels || UserNotificationChannels.All;
+      // Their Slack, Microsoft Teams and Mattermost accounts.
+      const isSentInChat: boolean =
+        channels !== UserNotificationChannels.AllButChat;
+      // Everything else they turned on.
+      const isSentElsewhere: boolean =
+        channels !== UserNotificationChannels.ChatOnly;
+
+      if (isSentElsewhere && notificationSettings.alertByEmail) {
         // get all the emails of the user.
         const userEmails: Array<UserEmail> = await UserEmailService.findBy({
           query: {
@@ -368,16 +448,18 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      /*
-       * If the project has a default Twilio config set, all SMS and Calls
-       * sent to project team members will use it instead of the global config.
-       */
-      const projectTwilioConfig: TwilioConfig | undefined =
-        await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-          data.projectId,
-        );
+      if (isSentElsewhere && notificationSettings.alertBySMS) {
+        /*
+         * The project's default Twilio config for SMS, when it has one: the
+         * SMS to project team members go through it instead of the global
+         * config (Types/CallAndSMS/TwilioConfigDefaults).
+         */
+        const projectTwilioConfigForSms: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            data.projectId,
+            TwilioMessageKind.SMS,
+          );
 
-      if (notificationSettings.alertBySMS) {
         const userSmses: Array<UserSMS> = await UserSmsService.findBy({
           query: {
             userId: data.userId,
@@ -419,7 +501,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             },
             {
               projectId: data.projectId,
-              customTwilioConfig: projectTwilioConfig,
+              customTwilioConfig: projectTwilioConfigForSms,
               incidentId: data.incidentId,
               alertId: data.alertId,
               alertEpisodeId: data.alertEpisodeId,
@@ -443,7 +525,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      if (notificationSettings.alertByWhatsApp) {
+      if (isSentElsewhere && notificationSettings.alertByWhatsApp) {
         const userWhatsApps: Array<UserWhatsApp> =
           await UserWhatsAppService.findBy({
             query: {
@@ -461,9 +543,17 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             },
           });
 
-        if (!data.whatsAppMessage) {
+        /*
+         * WhatsApp delivers only a message made from a template Meta
+         * approved. A payload with no template is refused by the
+         * notification service, a failed WhatsApp log each time, and reaches
+         * nobody: it is skipped here, as a missing one is (#9715). Every
+         * sender builds its payload from Types/WhatsApp/WhatsAppEventTemplates,
+         * and Notification Settings offers WhatsApp only for those events.
+         */
+        if (!data.whatsAppMessage?.templateKey) {
           logger.warn(
-            "Skipping WhatsApp notification because WhatsApp template payload is missing.",
+            `Skipping WhatsApp notification for "${data.eventType}": WhatsApp delivers only approved templates, and none was handed over.`,
           );
         } else {
           for (const userWhatsApp of userWhatsApps) {
@@ -497,7 +587,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      if (notificationSettings.alertByTelegram) {
+      if (isSentElsewhere && notificationSettings.alertByTelegram) {
         const userTelegrams: Array<UserTelegram> =
           await UserTelegramService.findBy({
             query: {
@@ -604,9 +694,10 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       }
 
       if (
-        notificationSettings.alertBySlack ||
-        notificationSettings.alertByMicrosoftTeams ||
-        notificationSettings.alertByMattermost
+        isSentInChat &&
+        (notificationSettings.alertBySlack ||
+          notificationSettings.alertByMicrosoftTeams ||
+          notificationSettings.alertByMattermost)
       ) {
         /*
          * Slack, Microsoft Teams and Mattermost share one derived message:
@@ -633,18 +724,70 @@ export class Service extends DatabaseService<UserNotificationSetting> {
           workspaceMarkdown = lines.join("\n");
         }
 
-        if (!workspaceMarkdown) {
+        const markdownBlock: WorkspacePayloadMarkdown = {
+          _type: "WorkspacePayloadMarkdown",
+          text: workspaceMarkdown,
+        };
+
+        /*
+         * What one chat is sent: the event's own message, as that chat
+         * draws it, when it has one - with its notification line, and told
+         * where it landed - else the message made from the subject and the
+         * SMS. Null when there is nothing to send.
+         */
+        const getChatMessage: (workspaceType: WorkspaceType) => {
+          messageBlocks: Array<WorkspaceMessageBlock>;
+          notificationText?: string | undefined;
+          onSent?:
+            | ((sent: WorkspaceSentDirectMessage) => Promise<void>)
+            | undefined;
+        } | null = (
+          workspaceType: WorkspaceType,
+        ): {
+          messageBlocks: Array<WorkspaceMessageBlock>;
+          notificationText?: string | undefined;
+          onSent?:
+            | ((sent: WorkspaceSentDirectMessage) => Promise<void>)
+            | undefined;
+        } | null => {
+          const byType:
+            | Partial<Record<WorkspaceType, Array<WorkspaceMessageBlock>>>
+            | undefined = data.workspaceMessage?.messageBlocksByWorkspaceType;
+          const ownMessageBlocks: Array<WorkspaceMessageBlock> =
+            (byType
+              ? byType[workspaceType]
+              : data.workspaceMessage?.messageBlocks) || [];
+
+          if (ownMessageBlocks.length > 0) {
+            return {
+              messageBlocks: ownMessageBlocks,
+              notificationText:
+                data.workspaceMessage?.notificationText || undefined,
+              // Who keeps where the event's own message landed.
+              onSent: data.workspaceMessage?.onSent || undefined,
+            };
+          }
+
+          return workspaceMarkdown ? { messageBlocks: [markdownBlock] } : null;
+        };
+
+        if (
+          !getChatMessage(WorkspaceType.Slack) &&
+          !getChatMessage(WorkspaceType.MicrosoftTeams) &&
+          !getChatMessage(WorkspaceType.Mattermost)
+        ) {
           logger.warn(
             "Skipping workspace notification because message body is empty.",
           );
         } else {
-          const markdownBlock: WorkspacePayloadMarkdown = {
-            _type: "WorkspacePayloadMarkdown",
-            text: workspaceMarkdown,
-          };
-          const messageBlocks: Array<WorkspaceMessageBlock> = [markdownBlock];
+          const slackMessage: ReturnType<typeof getChatMessage> =
+            getChatMessage(WorkspaceType.Slack);
+          const teamsMessage: ReturnType<typeof getChatMessage> =
+            getChatMessage(WorkspaceType.MicrosoftTeams);
+          const mattermostMessage: ReturnType<typeof getChatMessage> =
+            getChatMessage(WorkspaceType.Mattermost);
 
-          if (notificationSettings.alertBySlack) {
+          if (notificationSettings.alertBySlack && slackMessage) {
             const userSlacks: Array<UserSlack> = await UserSlackService.findBy({
               query: {
                 userId: data.userId,
@@ -670,7 +813,11 @@ export class Service extends DatabaseService<UserNotificationSetting> {
                 projectId: data.projectId,
                 workspaceType: WorkspaceType.Slack,
                 workspaceUserId: userSlack.slackUserId,
-                messageBlocks: messageBlocks,
+                messageBlocks: slackMessage.messageBlocks,
+                ...(slackMessage.notificationText
+                  ? { notificationText: slackMessage.notificationText }
+                  : {}),
+                ...(slackMessage.onSent ? { onSent: slackMessage.onSent } : {}),
                 messageSummary: subject || smsBody,
                 userId: data.userId,
                 incidentId: data.incidentId,
@@ -687,7 +834,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             }
           }
 
-          if (notificationSettings.alertByMicrosoftTeams) {
+          if (notificationSettings.alertByMicrosoftTeams && teamsMessage) {
             const userMicrosoftTeamsAccounts: Array<UserMicrosoftTeams> =
               await UserMicrosoftTeamsService.findBy({
                 query: {
@@ -714,7 +861,11 @@ export class Service extends DatabaseService<UserNotificationSetting> {
                 projectId: data.projectId,
                 workspaceType: WorkspaceType.MicrosoftTeams,
                 workspaceUserId: userMicrosoftTeams.microsoftTeamsUserId,
-                messageBlocks: messageBlocks,
+                messageBlocks: teamsMessage.messageBlocks,
+                ...(teamsMessage.notificationText
+                  ? { notificationText: teamsMessage.notificationText }
+                  : {}),
+                ...(teamsMessage.onSent ? { onSent: teamsMessage.onSent } : {}),
                 messageSummary: subject || smsBody,
                 userId: data.userId,
                 incidentId: data.incidentId,
@@ -731,7 +882,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             }
           }
 
-          if (notificationSettings.alertByMattermost) {
+          if (notificationSettings.alertByMattermost && mattermostMessage) {
             const userMattermostAccounts: Array<UserMattermost> =
               await UserMattermostService.findBy({
                 query: {
@@ -758,7 +909,13 @@ export class Service extends DatabaseService<UserNotificationSetting> {
                 projectId: data.projectId,
                 workspaceType: WorkspaceType.Mattermost,
                 workspaceUserId: userMattermost.mattermostUserId,
-                messageBlocks: messageBlocks,
+                messageBlocks: mattermostMessage.messageBlocks,
+                ...(mattermostMessage.notificationText
+                  ? { notificationText: mattermostMessage.notificationText }
+                  : {}),
+                ...(mattermostMessage.onSent
+                  ? { onSent: mattermostMessage.onSent }
+                  : {}),
                 messageSummary: subject || smsBody,
                 userId: data.userId,
                 incidentId: data.incidentId,
@@ -777,7 +934,18 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      if (notificationSettings.alertByCall) {
+      if (isSentElsewhere && notificationSettings.alertByCall) {
+        /*
+         * The project's default Twilio config for calls, when it has one:
+         * the calls to project team members go through it instead of the
+         * global config.
+         */
+        const projectTwilioConfigForCalls: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            data.projectId,
+            TwilioMessageKind.Call,
+          );
+
         const userCalls: Array<UserCall> = await UserCallService.findBy({
           query: {
             userId: data.userId,
@@ -802,7 +970,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             },
             {
               projectId: data.projectId,
-              customTwilioConfig: projectTwilioConfig,
+              customTwilioConfig: projectTwilioConfigForCalls,
               incidentId: data.incidentId,
               alertId: data.alertId,
               alertEpisodeId: data.alertEpisodeId,
@@ -826,7 +994,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      if (notificationSettings.alertByPush) {
+      if (isSentElsewhere && notificationSettings.alertByPush) {
         logger.debug(
           `Sending push notification to user ${data.userId.toString()} for event ${data.eventType}`,
         );
@@ -851,7 +1019,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         });
       }
 
-      if (notificationSettings.alertByWebhook) {
+      if (isSentElsewhere && notificationSettings.alertByWebhook) {
         const userWebhooks: Array<UserWebhook> =
           await UserWebhookService.findBy({
             query: {
@@ -944,7 +1112,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         }
       }
 
-      if (notificationSettings.alertByCustomChannel) {
+      if (isSentElsewhere && notificationSettings.alertByCustomChannel) {
         logger.debug(
           `Sending custom channel notifications to user ${data.userId.toString()} for event ${data.eventType}`,
         );
@@ -1129,10 +1297,42 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     await this.addIncidentEpisodeNotificationSettings(userId, projectId);
     await this.addScheduledMaintenanceNotificationSettings(userId, projectId);
     await this.addSloNotificationSettings(userId, projectId);
+    await this.addDataOwnerNotificationSettings(userId, projectId);
+    await this.addResourceOwnerNotificationSettings(userId, projectId);
     await this.addIncomingCallNotificationSettings(userId, projectId);
     await this.addSecurityCaseNotificationSettings(userId, projectId);
     await this.addSecurityHuntNotificationSettings(userId, projectId);
+    await this.addNewMemberCloudBudgetNotificationSettings(userId, projectId);
     await this.addExceptionNotificationSettings(userId, projectId);
+    await this.addPublicNoteApprovalNotificationSettings(userId, projectId);
+  }
+
+  /*
+   * Public note approval (PublicNoteApprovalNotifications): a note waiting
+   * for the person's approval by email and push - it is published only once
+   * somebody approves it, and customers wait for it - and how a note they
+   * sent was decided by email. Every member gets them, as with every other
+   * event; only the approvers of a note, and whoever sent it, are ever told.
+   * Idempotent: the notifications seed these too before sending, for the
+   * members who joined before they existed.
+   */
+  @CaptureSpan()
+  public async addPublicNoteApprovalNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION,
+      { alertByPush: true },
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_DECIDED_NOTIFICATION,
+    );
   }
 
   /*
@@ -1164,6 +1364,22 @@ export class Service extends DatabaseService<UserNotificationSetting> {
    * seed it too before sending.
    */
   @CaptureSpan()
+  /*
+   * A cloud budget's early threshold (#11008), by email: what a member who
+   * joins now starts with. One who joined before is given theirs the first
+   * time a budget tells them (addCloudBudgetNotificationSettings).
+   */
+  public async addNewMemberCloudBudgetNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
+    );
+  }
+
   public async addSecurityHuntNotificationSettings(
     userId: ObjectID,
     projectId: ObjectID,
@@ -1173,6 +1389,24 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       projectId,
       NotificationSettingEventType.SEND_SECURITY_HUNT_FOUND_NOTIFICATION,
       { alertByPush: true },
+    );
+  }
+
+  /*
+   * Scheduled cloud cost reports (CloudCostReportSender, #11009), by email
+   * only: a report is read, never paged. Idempotent - the sender seeds it
+   * before each send, so a member who joined before the event existed gets
+   * it then.
+   */
+  @CaptureSpan()
+  public async addCloudCostReportNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_CLOUD_COST_REPORT_NOTIFICATION,
     );
   }
 
@@ -1227,6 +1461,20 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       NotificationSettingEventType.SEND_SECURITY_CASE_TASK_ASSIGNED_NOTIFICATION,
       { alertByPush: true },
     );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION,
+      { alertByPush: true },
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION,
+      { alertByPush: true },
+    );
   }
 
   /*
@@ -1265,6 +1513,117 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     );
   }
 
+  /*
+   * Being made an owner of a table, a pipeline or a data store (#9681), by
+   * an owner rule whose Notify Owners is on or by a person on its Owners
+   * page: on by email, as being made an SLO's or a probe's owner is. The
+   * owner jobs (Workers DataAssetOwners, DataPipelineOwners,
+   * DataStoreOwners) seed it too before they send, for the members who
+   * joined before it existed.
+   */
+  public async addDataOwnerNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_DATA_ASSET_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_DATA_PIPELINE_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_DATA_STORE_OWNER_ADDED_NOTIFICATION,
+    );
+  }
+
+  /*
+   * Being made an owner of a service or a piece of infrastructure, of a
+   * dashboard, a workflow or a runbook, or of an on-call policy, schedule
+   * or incoming call policy (#9700), or of a monitor group or a runner
+   * (#9758), by an owner rule whose Notify Owners is on or by a person on
+   * its Owners page: on by email, as being made the owner of a table is.
+   * The owner jobs (Workers ResourceOwnersAdded) seed each too before they
+   * send, for the members who joined before it existed.
+   */
+  public async addResourceOwnerNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+    );
+
+    /*
+     * By email, as the owner events start: the API token of an XCP-ng
+     * connection that reads pools they own is about to expire (#11316).
+     * The job seeds it too before it tells, for the members who joined
+     * before it existed (Workers XcpNg:WarnExpiringApiTokens).
+     */
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION,
+    );
+
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_INCOMING_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+    );
+  }
+
   private async addScheduledMaintenanceNotificationSettings(
     userId: ObjectID,
     projectId: ObjectID,
@@ -1290,6 +1649,18 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       userId,
       projectId,
       NotificationSettingEventType.SEND_PROBE_STATUS_CHANGED_OWNER_NOTIFICATION,
+    );
+
+    /*
+     * By email, as a probe's status changes are: told once for each major
+     * release of OneUptime a probe they own falls behind (#9977). The job
+     * seeds it too before it tells, for the members who joined before it
+     * existed (Workers Probe:NotifyMajorReleaseBehind).
+     */
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_PROBE_MAJOR_RELEASE_BEHIND_OWNER_NOTIFICATION,
     );
   }
 
@@ -1405,6 +1776,74 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     });
   }
 
+  /*
+   * Gives a person their cloud budget setting when they have none (see
+   * CLOUD_BUDGET_NOTICE_CHANNELS for what it starts with); one they have is
+   * never touched. Idempotent. CloudBudgetNotices makes sure of it before
+   * it tells anyone - sendUserNotification sends nothing for an event a
+   * person has no setting for - so a member who joined before the event
+   * existed is told too.
+   */
+  @CaptureSpan()
+  public async addCloudBudgetNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    const existing: PositiveNumber = await this.countBy({
+      query: {
+        userId,
+        projectId,
+        eventType:
+          NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (existing.toNumber() > 0) {
+      return;
+    }
+
+    const alertCreated: UserNotificationSetting | null = await this.findOneBy({
+      query: {
+        userId,
+        projectId,
+        eventType:
+          NotificationSettingEventType.SEND_ALERT_CREATED_OWNER_NOTIFICATION,
+      },
+      select: {
+        alertBySlack: true,
+        alertByMicrosoftTeams: true,
+        alertByMattermost: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const item: UserNotificationSetting = new UserNotificationSetting();
+    item.userId = userId;
+    item.projectId = projectId;
+    item.eventType =
+      NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION;
+
+    for (const channel of CLOUD_BUDGET_NOTICE_CHANNELS) {
+      if (alertCreated?.[channel] === true) {
+        item[channel] = true;
+      }
+    }
+
+    item.alertByEmail = true;
+
+    await this.create({
+      data: item,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
   private async addMonitorNotificationSettings(
     userId: ObjectID,
     projectId: ObjectID,
@@ -1432,11 +1871,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER,
     );
 
-    await this.addNotificationSettingIfNotExists(
-      userId,
-      projectId,
-      NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER,
-    );
+    /*
+     * SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER starts off for new members
+     * (#11840): on weekly or multi-day rotations it fires days or weeks early
+     * at the preceding handoff. New members instead get a default 24-hour
+     * shift reminder (UserOnCallShiftReminderService.addDefaultReminderForUser)
+     * delivered through SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS below, and can
+     * still opt in to "You are up next on-call" under Notification Settings.
+     */
 
     await this.addNotificationSettingIfNotExists(
       userId,

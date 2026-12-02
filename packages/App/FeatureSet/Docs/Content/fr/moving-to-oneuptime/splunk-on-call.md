@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Votre API ID Splunk On-Call et une clé API en lecture seule.** Les deux se trouvent sous **Integrations** > **API** dans Splunk On-Call. L'import n'écrit jamais dans Splunk On-Call : une clé en lecture seule suffit.
 
 ## Importer votre compte Splunk On-Call
@@ -54,9 +54,9 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Dans Splunk On-Call | Dans OneUptime | Comment |
 | --- | --- | --- |
 | Utilisateurs | Membres du projet | Rapprochés par adresse e-mail. Toute personne qui n'est pas encore dans le projet est invitée dans l'équipe que vous choisissez. |
-| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. |
-| Rotations | Plannings d'astreinte | Chaque rotation devient un planning détenu par son équipe, et chacun de ses créneaux une couche avec les mêmes personnes, le même début, la même passation et les mêmes jours et heures d'astreinte. La personne d'astreinte maintenant dans Splunk On-Call l'est aussi dans OneUptime. |
-| Politiques d'escalade | Politiques d'astreinte | Détenues par l'équipe de la politique. Chaque étape devient une règle d'escalade qui alerte les mêmes rotations et utilisateurs. Le délai d'une étape devient l'attente qui la précède, et les étapes sans délai entre elles alertent ensemble. |
+| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. Si deux équipes portent le même nom, le second élément est importé avec un numéro, par exemple `Platform 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Rotations | Plannings d'astreinte | Chaque rotation devient un planning détenu par son équipe, et chacun de ses créneaux une couche avec les mêmes personnes, le même début, la même passation et les mêmes jours et heures d'astreinte. La personne d'astreinte maintenant dans Splunk On-Call l'est aussi dans OneUptime. Si deux rotations portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Politiques d'escalade | Politiques d'astreinte | Détenues par l'équipe de la politique. Chaque étape devient une règle d'escalade qui alerte les mêmes rotations et utilisateurs. Le délai d'une étape devient l'attente qui la précède, et les étapes sans délai entre elles alertent ensemble. Si deux politiques d'escalade portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
 
 Les créneaux d'une rotation qui sont d'astreinte en même temps deviennent chacun un planning OneUptime, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait la rotation les alerte tous. Le planning garde le fuseau horaire du premier créneau de la rotation, et un créneau défini dans un autre fuseau horaire voit ses heures converties dans celui-ci.
 
@@ -74,7 +74,7 @@ Un import crée au plus 2 000 enregistrements : au plus 500 personnes, 200 équi
 
 Sur OneUptime Cloud, les enregistrements que votre offre n'inclut pas sont affichés comme non importés, avec l'offre nécessaire.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -84,6 +84,9 @@ Ouvrez chaque planning sous **Astreinte** > **Plannings d'astreinte** et vérifi
 
 ### S'assurer que chacun peut être alerté
 Les personnes invitées acceptent leur invitation, puis ajoutent un numéro de téléphone, une adresse e-mail ou l'application mobile sur lesquels être alertées. **Astreinte** > **Disponibilité** montre qui ne peut pas encore être joint.
+
+### Envoyer un appel de test
+Dans le rapport, sélectionnez **Tester cette politique** pour alerter une fois une politique importée, sans incident : chaque message indique TEST. S'il y a plusieurs politiques, choisissez-en d'abord une.
 
 ### Poursuivre vos numéros d'incident
 Si votre équipe désigne les incidents par leur numéro, faites commencer ceux de OneUptime après votre dernier dans Splunk On-Call : sous **Incidents** > **Paramètres** > **Numérotation**, réglez **Prochain numéro d'incident** sur la carte **Prochain numéro** au numéro qui le suit. Un numéro ne désigne alors jamais deux incidents différents.

@@ -3,7 +3,7 @@
 Varje gång ett arbetsflöde körs sparar OneUptime en redogörelse för vad som hände — när det kördes, om det lyckades och vad varje block tog emot och returnerade. Den redogörelsen kallas en **körning**. Med körningar bekräftar du att ett arbetsflöde fungerade, felsöker ett som inte gjorde det och ser tillbaka på tidigare aktivitet.
 
 :::cards
-- [Status för en körning](#status-för-en-körning): Vad Schemalagd, Väntar, Executed och de andra statusarna betyder.
+- [Status för en körning](#status-för-en-körning): Vad Schemalagd, Väntar, Utförd och de andra statusarna betyder.
 - [Läs en körning](#läs-en-körning): Följ vägen en körning tog, block för block.
 - [Felsökning](#felsökning): Ett arbetsflöde som inte kördes, ett block som aldrig kördes, ett värde som kom fram tomt.
 :::
@@ -12,8 +12,8 @@ Varje gång ett arbetsflöde körs sparar OneUptime en redogörelse för vad som
 
 | Sida                                                 | Vad du ser                                                                                         |
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| **Arbetsflöden → Loggar → Körningar**                | Varje körning av varje arbetsflöde i projektet. Filtrera på arbetsflödets namn, status och tid.    |
-| **Arbetsflöde → Loggar → Körningar**                 | Bara körningarna av just det här arbetsflödet. Här finns ett filter **Körnings-ID** i stället för ett arbetsflödesfilter. |
+| **Arbetsflöden → Körningar**                | Varje körning av varje arbetsflöde i projektet. Filtrera på arbetsflödets namn, status och tid.    |
+| **Arbetsflöde → Körningar**                 | Bara körningarna av just det här arbetsflödet. Här finns ett filter **Körnings-ID** i stället för ett arbetsflödesfilter. |
 | **En enskild körning**                               | Öppnas med knappen **Visa loggar** på en körnings rad — själva raderna går inte att klicka på.     |
 
 Startar du en körning från **Byggare** öppnas samma vy **Arbetsflödeskörning**, som redan följer körningen, så att du kan se den hända i stället för att leta efter den efteråt.
@@ -27,9 +27,9 @@ stateDiagram-v2
     state "Schemalagd" as Scheduled
     state "Körs" as Running
     state "Väntar" as Waiting
-    state "Executed" as Executed
+    state "Utförd" as Executed
     state "Fel" as Failed
-    state "Timeout" as TimedOut
+    state "Tidsgränsen överskreds" as TimedOut
     [*] --> Scheduled: utlösaren<br/>aktiveras
     Scheduled --> Running: körmotorn<br/>plockar upp den
     Scheduled --> Failed: inte upplockad<br/>inom 5 minuter
@@ -47,13 +47,13 @@ stateDiagram-v2
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Schemalagd**                      | Utlösaren aktiverades och körningen står i kö för körmotorn. Vanligtvis en bråkdel av en sekund. En körning som fortfarande är schemalagd efter 5 minuter misslyckas: inget plockade upp den.                                                                       |
 | **Körs**                            | Arbetsflödet pågår.                                                                                                                                                                                                                                                   |
-| **Väntar**                          | Körningen står parkerad vid ett **Sleep**-block och fortsätter av sig själv. Den håller ingen worker medan den väntar.                                                                                                                                              |
+| **Väntar**                          | Körningen står parkerad vid ett **Paus**-block och fortsätter av sig själv. Den håller ingen worker medan den väntar.                                                                                                                                              |
 | **Utförd**                        | Körningen nådde slutet utan att misslyckas. Det är det lyckade läget: etiketten säger **Utförd**, inte ”Lyckades”.                                                                                                                                                 |
-| **Fel**                             | Ett block stoppade körningen, eller misslyckades utan att något var kopplat till dess utgång **Error**. Används också när en köad körning aldrig plockas upp, när återupptagningen av en sovande körning går förlorad, när ett schemauttryck inte kan lösas upp och när arbetsflödet stängdes av eller arkiverades medan körningen väntade vid ett **Sleep**-block. |
-| **Timeout**                         | Körningen tog längre tid än tillåtet: 2 minuter som standard. Se [Hur länge en körning får ta](/docs/workflows/configuration#hur-länge-en-körning-får-ta).                                                                                                              |
-| **Execution Exceeded Current Plan** | Projektet har förbrukat sina arbetsflödeskörningar för de senaste 30 dagarna, eller så är abonnemanget obetalt. Körningen registreras men utförs inte. Endast OneUptime Cloud.                                                                                      |
+| **Fel**                             | Ett block stoppade körningen, eller misslyckades utan att något var kopplat till dess utgång **Fel**. Används också när en köad körning aldrig plockas upp, när återupptagningen av en sovande körning går förlorad, när ett schemauttryck inte kan lösas upp och när arbetsflödet stängdes av eller arkiverades medan körningen väntade vid ett **Paus**-block. |
+| **Tidsgränsen överskreds**          | Körningen tog längre tid än tillåtet: 2 minuter som standard. Se [Hur länge en körning får ta](/docs/workflows/configuration#hur-länge-en-körning-får-ta).                                                                                                              |
+| **Exekvering överskred aktuell plan** | Projektet har förbrukat sina arbetsflödeskörningar för de senaste 30 dagarna, eller så är abonnemanget obetalt. Körningen registreras men utförs inte. Endast OneUptime Cloud.                                                                                      |
 
-Ett block som tar sin utgång **Error** — ett API-block som fick ett 4xx-svar, till exempel — får bara körningen att misslyckas när inget är kopplat till **Error**. Är block kopplade dit körs de, och körningen kan ändå sluta som **Utförd**. Är inget kopplat körs resten av körningen vidare, sedan slutar den som **Fel**, och den sista raden i dess **Full Log** nämner blocket. Hur som helst ritas själva steget i rött, så att du hittar det.
+Ett block som tar sin utgång **Fel** — ett API-block som fick ett 4xx-svar, till exempel — får bara körningen att misslyckas när inget är kopplat till **Fel**. Är block kopplade dit körs de, och körningen kan ändå sluta som **Utförd**. Är inget kopplat körs resten av körningen vidare, sedan slutar den som **Fel**, och den sista raden i dess **Full Log** nämner blocket. Hur som helst ritas själva steget i rött, så att du hittar det.
 
 ## Läs en körning
 
@@ -81,15 +81,19 @@ Några körningar läses annorlunda:
 - **En testkörning.** En körning som någon startade med **Kör arbetsflöde** eller **Run just this step** medan arbetsflödet var avstängt säger **Testkörning** högst upp, med vem som startade den, och båda listorna över körningar markerar den som **Testkörning** bredvid dess status. Dess block kördes på riktigt; bara arbetsflödets utlösare var pausad. Filtrera på **Testkörning** för att bara visa testkörningarna, eller bara de andra.
 - **Ett test av ett steg.** En körning som startades med **Run just this step** säger **Only this step ran** högst upp. Stegen före det kördes inte, så värden som det läser från dem saknas (räkna med en varning **Did not resolve** för dem), och stegen efter det säger **(not run in this test)**. Använd **Kör arbetsflöde** för att prova hela vägen.
 - **En körning som stoppades mellan steg.** Om körningen stoppades av en orsak som inget steg förklarar — den fick slut på tid mellan två steg, eller misslyckades före sitt första steg — slutar vägen med **The run stopped here** och orsaken.
-- **En sovande körning.** En körning som väntar vid ett **Sleep**-block slutar med **Sleeping** och tidpunkten då den fortsätter av sig själv; stegen efter Sleep säger **(not run yet)**.
+- **En sovande körning.** En körning som väntar vid ett **Paus**-block slutar med **Sleeping** och tidpunkten då den fortsätter av sig själv; stegen efter Sleep säger **(not run yet)**.
 
 ID:t under varje stegs titel är exakt det som ska stå i en `{{local.components.<id>.returnValues.…}}`-referens, vilket gör det här till det snabbaste sättet att få en referens rätt.
 
 Värdena som visas är det blocket tog emot, efter att variablerna fyllts i och innan blocket gjorde något med dem, med två undantag: hemligheter och fält som blocket markerar som känsliga döljs, och ett värde på mer än 4 000 tecken kapas med "… (truncated)". En körning behåller sina senaste 100 steg; en lång eller ofta återupptagen körning visar en orange notering där de tidigare släpptes. Körningar som registrerades innan utgångarnas namn sparades visar utgången med dess ID, utan vart den ledde.
 
+Ett värde som ett block markerar som känsligt, som bilderna som **Hämta filer från Markdown** returnerar, förblir dolt i varje block efter det, även efter en **Paus**. Ett senare block som får det visar det dolt i det som det tog emot och i det som det returnerade, och dess text döljs överallt där den förekommer i det som körningen registrerar: ett meddelande som innehåller det eller ett fel som citerar det. Korta delar av det som säger vad som lämnades vidare, som en fils namn eller typ, finns kvar. Blocken själva får fortfarande det verkliga värdet.
+
 ### Fliken Full Log
 
-Den råa loggen rad för rad som körmotorn skrev den, inklusive allt blocken loggade själva, som ett **Log**-blocks värde eller ett skripts `console.log`. Använd den när fliken Steg inte förklarar felet.
+Den råa loggen rad för rad som körmotorn skrev den, inklusive allt blocken loggade själva, som ett **Logg**-blocks värde eller ett skripts `console.log`. Använd den när fliken Steg inte förklarar felet.
+
+Varje värde som loggen skriver, oavsett om det är det som ett block tog emot, det som det returnerade eller det som det loggade, kapas till sina första 65 536 tecken och slutar med hur många som utelämnades, som `… (10,420,113 more characters left out)`. Ett blocks mottagna värden och returnerade värden kapas var för sig, så att ett långt värde inte döljer de andra. Hemligheter och känsliga värden döljs innan ett värde kapas, så att ett värde som kapningen skulle dela ändå döljs helt.
 
 ## Kopiera och ladda ner en körning
 
@@ -110,18 +114,18 @@ En nedladdning innehåller inget som du inte redan kunde läsa i körningen. Hem
 
 :::details Mitt arbetsflöde kördes inte
 1. Se till att arbetsflödet är **Aktiverad**: brytaren sitter högst upp i dess **Byggare**, som säger det ovanför arbetsytan när arbetsflödet är avstängt. Nya arbetsflöden börjar inaktiverade, och medan ett arbetsflöde är avstängt startar dess utlösare det inte: bara **Kör arbetsflöde** och **Run just this step** gör det, som testkörningar. Ett webhook-anrop till det får HTTP 400 med ett meddelande om hur du slår på det.
-2. För en utlösare för OneUptime-händelser bekräftar du att händelsen faktiskt inträffade: öppna posten och kontrollera dess historik. En **On Update**-utlösare med **Fields to watch** aktiveras bara när något av de fälten ändrades.
+2. För en utlösare för OneUptime-händelser bekräftar du att händelsen faktiskt inträffade: öppna posten och kontrollera dess historik. En **On Update**-utlösare med **Fält att bevaka** aktiveras bara när något av de fälten ändrades.
 3. För en webhook-utlösare bekräftar du att det andra systemet skickar till rätt URL. De flesta verktyg loggar när de skickar en webhook — kontrollera där.
 4. För en schemautlösare bekräftar du att cron-uttrycket stämmer med tiden du förväntar dig. Scheman körs i UTC.
 
-Om körningen syns, med statusen **Execution Exceeded Current Plan**, har projektet förbrukat alla sina arbetsflödeskörningar för de senaste 30 dagarna, eller så är abonnemanget obetalt. Körningens logg nämner antalet och din plans gräns. Det gäller bara OneUptime Cloud.
+Om körningen syns, med statusen **Exekvering överskred aktuell plan**, har projektet förbrukat alla sina arbetsflödeskörningar för de senaste 30 dagarna, eller så är abonnemanget obetalt. Körningens logg nämner antalet och din plans gräns. Det gäller bara OneUptime Cloud.
 :::
 
 :::details Ett senare block kördes aldrig
 Ett block som inte körs är oftast ett kopplingsproblem. Öppna **Byggare** och kontrollera:
 
 - Är det tidigare blockets utgång kopplad till det här blockets ingång?
-- Tog det tidigare blocket en annan utgång än du förväntade dig — **Error** i stället för **Success**, eller **No** i stället för **Yes**? Fliken **Steg** säger vilken utgång det tog och vart den ledde, eller att inget är kopplat till den.
+- Tog det tidigare blocket en annan utgång än du förväntade dig — **Fel** i stället för **Framgång**, eller **Nej** i stället för **Ja**? Fliken **Steg** säger vilken utgång det tog och vart den ledde, eller att inget är kopplat till den.
 :::
 
 :::details Ett värde kom fram tomt, eller som {{…}}-text

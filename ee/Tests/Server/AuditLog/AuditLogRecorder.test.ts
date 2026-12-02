@@ -33,11 +33,15 @@ import User from "Common/Models/DatabaseModels/User";
 import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import OneUptimeDate from "Common/Types/Date";
 import Email from "Common/Types/Email";
 import { JSONObject } from "Common/Types/JSON";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import UserType from "Common/Types/UserType";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "Common/Server/Utils/TeamMember/PendingInviteeProfiles";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -995,7 +999,7 @@ describe("where entries are written", () => {
     expect(findProjectMock).toHaveBeenCalledTimes(2);
   });
 
-  test("the retention date is clamped to 1-180 days from now", async () => {
+  test("the retention date is clamped to 7-180 days from now", async () => {
     const now: number = Date.now();
 
     project = makeProject({ enableAuditLogs: true });
@@ -1014,6 +1018,62 @@ describe("where entries are written", () => {
     expect(days).toBeGreaterThan(179);
     expect(days).toBeLessThan(181);
   });
+
+  /*
+   * #6383: a retention under 7 days, which the API took before the server
+   * checked it, kept entries for a day (-3, 0, 0.5) or for what it said (3,
+   * 6), while a failing export reckoned a week for -3 and warned after the
+   * entries were gone. A stored one is still read: as the week the export
+   * reckons (Common/Types/AuditLog/AuditLogRetention).
+   */
+  test.each([[-3], [0], [0.5], [1], [3], [6], [null]])(
+    "a stored retention of %p keeps the entry 7 calendar days, never less",
+    async (stored: number | null) => {
+      const recordedAt: Date = new Date("2026-06-01T09:30:00.000Z");
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(recordedAt);
+
+      project = makeProject({ enableAuditLogs: true });
+      project.auditLogsRetentionInDays = stored as number;
+      harness.recorder.invalidateProjectSettings(PROJECT_ID);
+
+      await harness.recorder.recordCreate({
+        model: new ServiceLevelObjective(),
+        createdItem: makeSlo(),
+        props: USER_PROPS,
+      });
+
+      expect((onlyEntry().retentionDate as Date).toISOString()).toBe(
+        OneUptimeDate.addRemoveDays(recordedAt, 7).toISOString(),
+      );
+    },
+  );
+
+  test.each([
+    [7, 7],
+    [30, 30],
+    [180, 180],
+    [181, 180],
+  ])(
+    "a stored retention of %p keeps the entry %p calendar days",
+    async (stored: number, days: number) => {
+      const recordedAt: Date = new Date("2026-06-01T09:30:00.000Z");
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(recordedAt);
+
+      project = makeProject({ enableAuditLogs: true });
+      project.auditLogsRetentionInDays = stored;
+      harness.recorder.invalidateProjectSettings(PROJECT_ID);
+
+      await harness.recorder.recordCreate({
+        model: new ServiceLevelObjective(),
+        createdItem: makeSlo(),
+        props: USER_PROPS,
+      });
+
+      expect((onlyEntry().retentionDate as Date).toISOString()).toBe(
+        OneUptimeDate.addRemoveDays(recordedAt, days).toISOString(),
+      );
+    },
+  );
 });
 
 describe("resource identity", () => {
@@ -1074,6 +1134,68 @@ describe("update diffs", () => {
 
     expect(harness.inserted).toHaveLength(0);
     expect(harness.findProject).not.toHaveBeenCalled();
+  });
+
+  test("an evaluation that freezes deployments records the deploy gate's answer as a system event, without the time it froze", async () => {
+    project = makeProject({
+      enableAuditLogs: true,
+      storeSystemEventsInAuditLogs: true,
+    });
+
+    const before: ServiceLevelObjective = makeSlo();
+    before.currentSliPercentage = 99.95;
+    before.deploymentsAllowed = true;
+
+    await harness.recorder.recordUpdate({
+      model: new ServiceLevelObjective(),
+      before,
+      updatedFields: {
+        currentSliPercentage: 99.1,
+        sloStatus: "BudgetExhausted",
+        deploymentsAllowed: false,
+        deploymentsFrozenAt: new Date("2026-09-15T10:05:00.000Z"),
+      },
+      itemId: SLO_ID,
+      props: SYSTEM_PROPS,
+    });
+
+    const entry: AuditLog = onlyEntry();
+
+    // OneUptime's own change, under the answer CI/CD reads; the time is bookkeeping.
+    expect(entry.userId).toBeUndefined();
+    expect(fieldsOf(entry)).toEqual(["deploymentsAllowed"]);
+
+    const change: JSONObject | undefined = changeFor(
+      entry,
+      "deploymentsAllowed",
+    );
+
+    expect(JSON.stringify(change?.["oldValue"])).toContain("true");
+    expect(JSON.stringify(change?.["newValue"])).toContain("false");
+  });
+
+  test("the deploy gate's answer written back as it stood records nothing", async () => {
+    project = makeProject({
+      enableAuditLogs: true,
+      storeSystemEventsInAuditLogs: true,
+    });
+
+    const before: ServiceLevelObjective = makeSlo();
+    before.deploymentsAllowed = false;
+    before.deploymentsFrozenAt = new Date("2026-09-15T10:05:00.000Z");
+
+    await harness.recorder.recordUpdate({
+      model: new ServiceLevelObjective(),
+      before,
+      updatedFields: {
+        deploymentsAllowed: false,
+        deploymentsFrozenAt: new Date("2026-09-15T11:00:00.000Z"),
+      },
+      itemId: SLO_ID,
+      props: SYSTEM_PROPS,
+    });
+
+    expect(harness.inserted).toHaveLength(0);
   });
 
   test("a person's edit that lands with worker columns records the edit alone", async () => {
@@ -1537,6 +1659,78 @@ describe("relation values are recorded as named references", () => {
     expect(harness.relatedLookups).toHaveLength(0);
   });
 
+  /*
+   * Someone only invited is named as the project knows them (#9823): the
+   * name typed for them, else the address they were invited at - never
+   * their account's own name, nor the address it has moved to (#10175).
+   */
+  test("someone only invited is named by the name typed, else the address invited, never the account's new address", async () => {
+    // Two people only invited; the person who made the change has joined.
+    const TYPED_ID: ObjectID = new ObjectID(
+      "77777777-7777-4777-8777-777777777777",
+    );
+
+    usersById.set(
+      OWNER_USER_ID.toString(),
+      makeUser(OWNER_USER_ID, "Grace Own", "grace.new@example.com"),
+    );
+    usersById.set(
+      TYPED_ID.toString(),
+      makeUser(TYPED_ID, "Ada Own", "ada.new@example.com"),
+    );
+
+    const withheldIn: jest.SpyInstance = jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [
+            OWNER_USER_ID.toString().toLowerCase(),
+            { inviteeName: null, inviteeEmail: "grace.old@example.com" },
+          ],
+          [
+            TYPED_ID.toString().toLowerCase(),
+            { inviteeName: "Ada (typed)", inviteeEmail: "ada.old@example.com" },
+          ],
+        ]),
+      );
+
+    try {
+      const before: ServiceLevelObjectiveBurnRateRule = makeBurnRateRule();
+      before.alertOwnerUsers = [];
+
+      await harness.recorder.recordUpdate({
+        model: new ServiceLevelObjectiveBurnRateRule(),
+        before,
+        updatedFields: {
+          alertOwnerUsers: [
+            OWNER_USER_ID.toString(),
+            { _id: TYPED_ID.toString() },
+          ],
+        } as unknown as JSONObject,
+        itemId: RULE_ID,
+        props: USER_PROPS,
+      });
+
+      expect(changeFor(onlyEntry(), "alertOwnerUsers")?.["newValue"]).toEqual([
+        { _id: OWNER_USER_ID.toString(), name: "grace.old@example.com" },
+        { _id: TYPED_ID.toString(), name: "Ada (typed)" },
+      ]);
+
+      const recorded: string = JSON.stringify(onlyEntry());
+
+      for (const own of [
+        "Grace Own",
+        "grace.new@example.com",
+        "Ada Own",
+        "ada.new@example.com",
+      ]) {
+        expect(recorded).not.toContain(own);
+      }
+    } finally {
+      withheldIn.mockRestore();
+    }
+  });
+
   test("a many-to-one relation is recorded as a single named reference", async () => {
     const minor: AlertSeverity = new AlertSeverity();
     minor._id = SEVERITY_2;
@@ -1630,10 +1824,12 @@ describe("relation values are recorded as named references", () => {
       props: USER_PROPS,
     });
 
+    // With the paths that changed (AuditLogValues), never a related name.
     expect(changeFor(onlyEntry(), "metricQueryConfig")).toEqual({
       field: "metricQueryConfig",
       oldValue: { _id: "query-1", query: "a" },
       newValue: { _id: "query-1", query: "b", name: "Errors" },
+      summary: ["Added name", "Changed query"],
     });
     expect(harness.relatedLookups).toHaveLength(0);
   });

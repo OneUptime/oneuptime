@@ -12,7 +12,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ProfileTable from "../../../Components/Profiles/ProfileTable";
@@ -97,7 +97,7 @@ const KubernetesClusterProfiles: FunctionComponent<
   }, [cluster?.clusterIdentifier]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -124,7 +124,7 @@ const KubernetesClusterProfiles: FunctionComponent<
     <Fragment>
       <ProfileTable
         profileQuery={profileQuery}
-        noItemsMessage="No performance profiles found for this cluster."
+        noItemsMessage="No performance profiles for this cluster yet."
       />
     </Fragment>
   );

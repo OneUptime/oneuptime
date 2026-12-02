@@ -7,6 +7,7 @@ Ein Host-Monitor überwacht einen einzelnen Rechner – seine CPU, seinen Arbeit
 - [Vorlagen](#fertige-warnungsvorlagen): Zehn fertige Warnungen für einen verstummten oder neu gestarteten Host, CPU, Arbeitsspeicher, Swap, Festplatte, Inodes, Last, Prozesse und fehlgeschlagene Systemd-Units.
 - [Metriken](#erfasste-metriken): Die Host-Metriken, bei denen Sie warnen können, und ihre Einheiten.
 - [Host oder Server / VM?](#host-monitor-oder-server-vm-monitor): Welchen der beiden Rechner-Monitore Sie verwenden.
+- [Mehrere Festplatten](#hosts-mit-mehreren-festplatten): Ein Monitor für alle Festplatten, ein Vorfall pro Festplatte.
 :::
 
 ## So funktioniert es
@@ -73,7 +74,7 @@ Ein neuer Monitor beginnt mit **Host Stopped Reporting** unter **Worüber benach
 
 ### Die Kriterien prüfen
 
-Öffnen Sie unter **Monitor-Kriterien** jedes Kriterium und prüfen Sie seine **Metrik**, **Aggregation**, **Bedingung** und seinen **Schwellenwert**. Eine Vorlage füllt diese aus. Mit **Custom Metric** oder **Erweitert** beginnt der Monitor mit den [Standardkriterien](#standardkriterien), die nur bemerken, wenn die Metrik keine Daten sendet; legen Sie daher Ihren eigenen Schwellenwert fest.
+Öffnen Sie unter **Kriterien** jedes Kriterium und prüfen Sie seine **Metrik**, **Aggregation**, **Bedingung** und seinen **Schwellenwert**. Eine Vorlage füllt diese aus. Mit **Custom Metric** oder **Erweitert** beginnt der Monitor mit den [Standardkriterien](#standardkriterien), die nur bemerken, wenn die Metrik keine Daten sendet; legen Sie daher Ihren eigenen Schwellenwert fest.
 
 ### Den Monitor erstellen
 
@@ -124,6 +125,22 @@ Ein Kriterium löst nur aus, wenn die Bedingung in jeder Minute seines Zeitfenst
 - **Lastdurchschnitt** ist eine rohe Länge der Ausführungswarteschlange, nicht durch die Anzahl der Kerne geteilt: 4 ist auf einem Host mit 2 Kernen Sättigung und auf einem mit 32 Kernen Routine; erhöhen Sie ihn daher auf großen Hosts.
 - **Prozessanzahl** vergleicht den größten einzelnen Prozesszustand (`running`, `sleeping`, …), nicht die Gesamtzahl des Hosts, und stimmt daher nicht mit einer Prozessliste überein. Der Scraper für Prozesse meldet unter Linux, macOS und BSD, nicht unter Windows.
 - **Systemd Unit Failed** löst eine Warnung pro systemd-Dienst im Zustand `failed` aus, aus dem Receiver `systemd` des Collectors, den die Standardkonfiguration von OneUptime auf Linux-Hosts mit systemd liest. Sie wird aufgelöst, wenn die Unit wieder läuft oder `systemctl reset-failed` sie zurücksetzt.
+
+## Android-Geräte
+
+Einem Host, dessen Betriebssystem Android ist, etwa einem Kiosk oder einem POS-Terminal, auf dem der [Android-Agent](/docs/telemetry/android-agent) läuft, werden eigene Vorlagen angeboten, die lesen, was der Agent sendet, dazu Host Stopped Reporting, Host Restarted und High Memory Utilization. Vorlagen für das, was ein Gerät nie sendet, etwa Swap, Inodes, Last oder Systemd-Units, werden ihm nicht angeboten.
+
+| Vorlage | Schweregrad | Überwacht | Löst aus, wenn | Wiederhergestellt, wenn |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Warnung | `android.battery.plugged`, Max, letzte 10 Minuten | Das Gerät läuft im gesamten Zeitfenster auf Akku | Es hängt wieder am Strom |
+| Low Battery | Warnung | `hw.battery.charge`, Min, als Prozentsatz, letzte 5 Minuten | Unter 20 % | Bei oder über 20 % |
+| Device Overheating | Warnung | `android.thermal.status`, Max, letzte 5 Minuten | 3 (schwerwiegend) oder schlimmer | Unter 3 |
+| Restart Loop | Kritisch | `android.boot.recent_count`, Max, letzte Stunde | Ein Wert liegt bei 3 oder mehr | Jeder Wert liegt unter 3 |
+| Storage Nearly Full | Kritisch | `system.filesystem.utilization`, Max pro `mountpoint`, als Prozentsatz, letzte 5 Minuten | Über 90 % | Bei oder unter 90 % |
+| Security Patch Out of Date | Warnung | `android.os.security_patch.age`, die Tage seit der Sicherheitspatch-Ebene des Geräts, Min, letzte Stunde | Im gesamten Zeitfenster älter als 90 Tage | Ein Messwert von 90 Tagen oder weniger, sobald das Gerät aktualisiert ist |
+| High CPU Utilization | Warnung | `system.cpu.utilization` für den Zustand `idle`, Belegtzeit als 1 minus Leerlauf, als Prozentsatz, letzte 5 Minuten | Über 80 % | Bei oder unter 80 % |
+
+High CPU Utilization wird angeboten, sobald das Gerät seine CPU-Auslastung meldet, wofür der Agent unter Android 8 und neuer sein Geräteinhaber sein muss. Die Warnung eines Android-Geräts beginnt mit adb-Befehlen, die zuerst auszuführen sind, etwa `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` oder `adb shell getprop ro.build.version.security_patch`, statt mit den Shell-Befehlen eines Servers.
 
 ## Erfasste Metriken
 
@@ -182,8 +199,8 @@ Ein Kriterium vergleicht eine der Abfragen oder Formeln des Monitors mit einem S
 | Feld | Was es tut |
 | --- | --- |
 | **Metrik** | Die zu prüfende Abfrage oder Formel, anhand ihres Variablennamens. |
-| **Aggregation** | Wie die Werte im Zeitfenster zu einer Antwort werden: **Durchschnitt**, **Summe**, **Maximum Value**, **Minimum Value**, **All Values** (jeder Wert muss zutreffen, im ganzen Zeitfenster) oder **Any Value** (einer genügt). |
-| **Bedingung** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** oder **Gleich** – oder eine Anomaliebedingung: **Anomalously High**, **Anomalously Low** oder **Anomalous**. **Keine Daten** trifft zu, wenn die Abfrage im Zeitfenster nichts lieferte, **Daten vorhanden**, wenn sie etwas lieferte. **Steigt voraussichtlich über** und **Fällt voraussichtlich unter** treffen zu, wenn der Trend der Metrik im Zeitfenster am Ende der unter **Prognosezeitraum** gewählten Zeit jenseits des Schwellenwerts liegt. |
+| **Aggregation** | Wie die Werte im Zeitfenster zu einer Antwort werden: **Durchschnitt**, **Summe**, **Maximalwert**, **Minimalwert**, **Alle Werte** (jeder Wert muss zutreffen, im ganzen Zeitfenster) oder **Beliebiger Wert** (einer genügt). |
+| **Bedingung** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich**, **Gleich** oder **Ungleich** – oder eine Anomaliebedingung: **Anomal hoch**, **Anomal niedrig** oder **Anomal**. **Keine Daten** trifft zu, wenn die Abfrage im Zeitfenster nichts lieferte, **Daten vorhanden**, wenn sie etwas lieferte. **Steigt voraussichtlich über** und **Fällt voraussichtlich unter** treffen zu, wenn der Trend der Metrik im Zeitfenster am Ende der unter **Prognosezeitraum** gewählten Zeit jenseits des Schwellenwerts liegt. |
 | **Schwellenwert** | Der Vergleichswert. Daneben steht eine Einheitenliste, wenn die Metrik eine Einheit hat. Wird bei Anomaliebedingungen nicht angezeigt. |
 | **Empfindlichkeit** | Nur bei Anomaliebedingungen. **Niedrig** (4σ), **Mittel** (3σ, der Standard) oder **Hoch** (2σ). |
 | **Baseline-Fenster** | Nur bei Anomaliebedingungen. 14 Tage (der Standard), 28, 60 oder 90 Tage Verlauf. |
@@ -199,11 +216,32 @@ Ein Monitor, den Sie nicht aus einer Vorlage erstellen, beginnt mit zwei Kriteri
 
 | Reihenfolge | Kriterium | Trifft zu, wenn | Dann |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | Die erste Abfrage hat im ganzen Zeitfenster keine Daten | Markiert den Monitor als **Offline** und meldet den Vorfall „_monitor name_ is offline“, der sich von selbst auflöst, wenn der Monitor sich erholt. |
-| 2 | Check if _monitor name_ is online | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
+| 1 | Prüfen, ob _Monitorname_ offline ist | Die erste Abfrage hat im ganzen Zeitfenster keine Daten | Markiert den Monitor als **Offline** und meldet den Vorfall „_Monitorname_ ist offline“, der sich von selbst auflöst, wenn der Monitor sich erholt. |
+| 2 | Prüfen, ob _Monitorname_ online ist | Die erste Abfrage hat Daten | Markiert den Monitor als **Betriebsbereit**. |
 
 > [!IMPORTANT]
 > Ein Wert von `0` sind Daten: Eine Metrik, die oft null ist, etwa Neustarts oder Fehler, setzt den Monitor nicht auf offline. Um bei einem Wert benachrichtigt zu werden, beginnen Sie mit einer Vorlage oder fügen Sie ein Kriterium mit einem Schwellenwert hinzu. Kommen gar keine Daten an und trifft kein Kriterium zu, behält der Monitor seinen Status, und offene Vorfälle bleiben offen: Stille ist keine Erholung. Zeit, in der OneUptime selbst keine Daten empfing, gilt nie als fehlende Daten: Eine Prüfung, deren Zeitfenster solche Zeit enthält, wartet stattdessen, wie [Wenn OneUptime keine Daten empfängt](/docs/monitor/when-oneuptime-is-not-receiving) erklärt.
+
+## Hosts mit mehreren Festplatten
+
+Ein einziger Host-Monitor deckt jede Festplatte ab, die der Host meldet. Die Vorlagen High Filesystem Usage und Running Out of Inodes gruppieren ihre Abfrage nach `mountpoint` und `device`, daher prüft der Monitor jede Festplatte für sich und eröffnet einen Vorfall pro Festplatte: Eine zweite Festplatte, die vollläuft, verschwindet nicht hinter dem offenen Vorfall der ersten.
+
+| Wo | Was es für jede Festplatte zeigt |
+| --- | --- |
+| Die Seite **Metriken** des Monitors | Eine Linie pro Festplatte, benannt nach ihrem `mountpoint` und ihrem `device`. |
+| Die Seite **Übersicht** des Monitors | **Serie** listet jede Festplatte, die die letzte Prüfung gelesen hat: ihren letzten Wert, die Kriterien, die sie erfüllt, und ihren offenen Vorfall oder ihre offene Warnung. |
+| **Überwachungsprotokolle** | Die Spalte **Beobachtet** zählt die Reihen, die jede Prüfung gelesen hat: eine pro Festplatte. |
+| **Vorfälle** und **Warnungen** | Ein Eintrag pro Festplatte, der Mount und Gerät der Festplatte nennt. |
+| Die Karte **Dateisysteme** des Hosts | Jede Festplatte, die der Collector meldet, egal was Ihre Monitore überwachen. |
+
+Jedes Kriterium wird für jede Festplatte geprüft:
+
+- Solange der Vorfall einer Festplatte offen ist, eröffnet das Kriterium, das ihn eröffnet hat, für diese Festplatte keinen weiteren. Eine andere Festplatte, die es erfüllt, eröffnet ihren eigenen.
+- Eine Festplatte, die zwei Kriterien zu derselben Metrik erfüllt, etwa eines über 98 % und eines über 90 %, erhält einen einzigen Vorfall, vom ersten der beiden in der Liste. Stellen Sie das strengere an die erste Stelle. Kriterien zu verschiedenen Metriken eröffnen jeweils einen eigenen Vorfall für die Festplatte.
+- Der Vorfall einer Festplatte wird aufgelöst, sobald diese Festplatte das Kriterium, das ihn eröffnet hat, nicht mehr erfüllt, egal was die anderen Festplatten tun.
+- Der Monitor hat einen einzigen Status. Ein Kriterium, das ihn auf einen anderen Status setzt, etwa **Offline**, legt ihn fest, sobald eine Festplatte es erfüllt. Das Kriterium, das den Monitor auf seinen **Standard-Überwachungsstatus** zurückbringt, wartet auf die Festplatten, die ein solches Kriterium erfüllt haben, und greift, sobald jede von ihnen es erfüllt, egal was die anderen Festplatten tun. Eine Festplatte, die von 96 % auf 89 % fällt, hält den Monitor daher **Offline**, bis sie bei oder unter 81 % liegt, dem Abstand von 10 % für die Wiederherstellung, obwohl ihr Vorfall aufgelöst wird, sobald sie nicht mehr über 90 % liegt. **Serie** zeigt diese Festplatte als **Hält den Status**. Eine Festplatte, die nicht mehr gemeldet wird, hält den Status nicht mehr.
+
+Um nur einige Festplatten zu überwachen, öffnen Sie **Erweitert** und legen Sie in der Abfrage unter **Metriken auswählen** mit **Nach Attributen filtern** einen Filter auf `mountpoint` an: **ist eines von** für die zu überwachenden Festplatten oder **ist keines von** für die auszulassenden. Behalten Sie **Gruppieren nach** bei, und schreiben Sie jede Festplatte so, wie die Karte **Dateisysteme** sie zeigt, etwa `C:` oder `/var`. Um eine Festplatte gar nicht mehr zu erfassen, sodass sie auch von den Seiten des Hosts verschwindet, setzen Sie `include_mount_points` oder `exclude_mount_points` im Scraper `filesystem` des Collectors ([Host-Metriken](/docs/telemetry/host-otel-collector#host-metriken)).
 
 ## Fehlerbehebung
 
@@ -221,6 +259,10 @@ Der Monitor beschränkt jede Abfrage auf `resource.host.name` gleich dem Host, d
 
 :::details High Filesystem Usage löst für ein Mount aus, das immer voll ist
 Schreibgeschützte Pseudo-Dateisysteme wie snap-Loop-Mounts vom Typ `squashfs` unter `/snap` oder `devfs` unter macOS sind konstruktionsbedingt zu 100 % voll und erholen sich nie. Die Konfigurationen, die OneUptime ausführt und ausgibt, lassen sie mit `exclude_fs_types` aus; eine eigene Konfiguration oder eine Collector-Konfiguration, die vorher entstanden ist, braucht dasselbe: Übernehmen Sie es aus [Host-Metriken](/docs/telemetry/host-otel-collector#host-metriken). Lassen Sie ein anderes Mount, das immer voll ist, etwa eine eingehängte `.dmg`, mit `exclude_mount_points` aus.
+:::
+
+:::details High Filesystem Usage zeigt auf einem Host mit mehreren Festplatten nur eine Reihe
+In der Abfrage ist **Gruppieren nach** nicht gesetzt. Jede Prüfung liest dann nur die vollste Festplatte, und ein einziger Vorfall steht für alle Festplatten: Die Seite **Metriken** des Monitors zeichnet eine einzige Linie, benannt nach der Abfrage, und die Spalte **Beobachtet** in **Überwachungsprotokolle** zählt Datenpunkte statt Reihen. Klicken Sie auf der Seite **Kriterien** des Monitors auf **Kriterien bearbeiten**, öffnen Sie **Erweitert** unter **Weitere Felder** und setzen Sie **Gruppieren nach** in der Abfrage unter **Metriken auswählen** auf `mountpoint` und `device`. Die Vorlage unter **Worüber benachrichtigt wird** erneut zu wählen, setzt es ebenfalls, ersetzt aber Ihre Kriterien durch die der Vorlage. Bei der nächsten Prüfung eröffnet jede Festplatte über dem Schwellenwert ihren eigenen Vorfall, und der für den ganzen Monitor offene Vorfall wird aufgelöst, wenn sein Kriterium Vorfälle automatisch auflöst.
 :::
 
 ## Nächste Schritte

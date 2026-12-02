@@ -1,5 +1,7 @@
 import { getHandDrawnLookClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -7,6 +9,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { PlaylistEntry } from "./PlaylistDashboards";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The player's one bar (issue #5235), above the dashboard on screen: what
@@ -176,12 +179,12 @@ const PlaylistPlayerBar: FunctionComponent<ComponentProps> = (
                   <IsolatedText text={title} />
                 </h1>
                 {props.isPaused ? (
-                  <span
-                    className="inline-flex flex-shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] font-medium text-amber-700"
-                    data-testid="playlist-player-paused"
-                  >
-                    {translator.translateText("Paused")}
-                  </span>
+                  <Pill
+                    dataTestId="playlist-player-paused"
+                    text="Paused"
+                    tone={PillTone.Paused}
+                    className="flex-shrink-0"
+                  />
                 ) : (
                   <></>
                 )}
@@ -196,7 +199,9 @@ const PlaylistPlayerBar: FunctionComponent<ComponentProps> = (
                   </span>
                   {props.position > 0 ? (
                     <>
-                      <span aria-hidden="true">·</span>
+                      <span aria-hidden="true">
+                        <InlineSeparator markOnly />
+                      </span>
                       <span className="flex-none whitespace-nowrap">
                         {translator.translateTemplate(
                           "{{position}} of {{count}}",
@@ -213,7 +218,7 @@ const PlaylistPlayerBar: FunctionComponent<ComponentProps> = (
                   {upcoming ? (
                     <>
                       <span aria-hidden="true" className="max-sm:hidden">
-                        ·
+                        <InlineSeparator markOnly />
                       </span>
                       <span
                         className="min-w-0 truncate max-sm:hidden"

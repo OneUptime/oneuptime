@@ -4,6 +4,7 @@ import {
   DataTypeDetector,
   digitsOnly,
   isPlaceholderDigits,
+  withEveryReading,
 } from "../Detector";
 import {
   base58Check,
@@ -2086,6 +2087,23 @@ const bitcoinPrivateKeyDetector: DataTypeDetector = {
   },
 };
 
+/*
+ * Every secret read percent-encoded too (readsPercentEncoded, #11031): a
+ * redirect's GitHub token after an encoded "=" (?next=...%3Ftoken%3Dghp_...,
+ * which a token's own look-behind refuses as written), an AWS secret whose
+ * "/" and "+" are %2F and %2B, a Slack webhook's URL inside another URL's
+ * query string, "password%3Dhunter2". Read decoded, each is found as its
+ * provider writes it, and placed on the characters it is written with,
+ * escapes and all - what a scrub rule made from its patterns hides too, as
+ * a Custom Regex rule reads a value's escapes (ScrubRule.ts).
+ *
+ * And read however else a value is written (withEveryReading, #11340): as
+ * a URL's query string reads it - authorization:+Bearer+..., the words
+ * before a secret, aws+secret+access+key= - in every script's digits and
+ * typed in fullwidth. A secret's "+" is its own, a base64 key's
+ * (readsPlusAsItsOwn): a text a form wrote is read with its escapes alone
+ * too, so a key escaped but for its "+" is found whole, as it was.
+ */
 export const SECRET_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   awsAccessKeyIdDetector,
   awsSecretAccessKeyDetector,
@@ -2128,6 +2146,8 @@ export const SECRET_DETECTORS: ReadonlyArray<DataTypeDetector> = [
   authorizationBearerDetector,
   genericSecretDetector,
   bitcoinPrivateKeyDetector,
-];
+].map((detector: DataTypeDetector): DataTypeDetector => {
+  return { ...withEveryReading(detector), readsPlusAsItsOwn: true };
+});
 
 export default SECRET_DETECTORS;

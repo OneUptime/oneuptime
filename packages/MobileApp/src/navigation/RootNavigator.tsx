@@ -14,28 +14,50 @@ import { useProject } from "../hooks/useProject";
 import { usePushNotifications } from "../hooks/usePushNotifications";
 import { useBiometric } from "../hooks/useBiometric";
 import { processPendingNotification } from "../notifications/handlers";
+import {
+  processPendingDeepLink,
+  setDeepLinkNavigationRef,
+  setServerPairingHandler,
+  subscribeToDeepLinks,
+} from "./deepLinking";
+import { getServerUrl, setServerUrl } from "../storage/serverUrl";
+import { validateServerUrl } from "../api/auth";
+import {
+  flushOfflineMutationQueue,
+  hydrateOfflineMutationQueue,
+  isNetworkOnline,
+  type QueuedOfflineMutation,
+} from "../api/offlineMutationQueue";
+import { registerDefaultOfflineMutationExecutor } from "../api/offlineMutationReplay";
+import { queryClient } from "../api/queryClient";
+import { isFirstRunOfThisInstall } from "../onboarding/firstRun";
 import AuthStackNavigator from "./AuthStackNavigator";
 import MainTabNavigator from "./MainTabNavigator";
 import BiometricLockScreen from "../screens/BiometricLockScreen";
-import { View, ActivityIndicator } from "react-native";
+import { View, ActivityIndicator, Alert } from "react-native";
 
 const prefix: string = Linking.createURL("/");
 
 const linking: React.ComponentProps<typeof NavigationContainer>["linking"] = {
   prefixes: [prefix, "oneuptime://"],
   /*
-   * Disable automatic deep link URL resolution via NavigationContainer.
-   * On Android with React Native's new architecture (Fabric), the async
-   * getInitialURL resolution inside NavigationContainer's useLinking hook
-   * sets state inside a microtask callback which never triggers a re-render,
-   * causing screens to never appear (blank screen after loading).
-   * Deep link navigation from push notifications is handled separately in
-   * usePushNotifications via Notifications.getLastNotificationResponseAsync().
+   * Keep NavigationContainer's internal `useLinking` hook disabled to avoid
+   * the Android Fabric blank-screen bug (async getInitialURL resolving inside
+   * a microtask without re-rendering). Universal and custom-scheme deep links
+   * are actively handled by `navigation/deepLinking.ts` via explicit
+   * `Linking.getInitialURL()` + `Linking.addEventListener("url", ...)` below,
+   * which also defers delivery across auth, biometric lock, and project switch.
    */
   enabled: false,
   config: {
     screens: {
       Home: "home",
+      Monitors: {
+        screens: {
+          MonitorsList: "monitors",
+          MonitorDetail: "monitor/:projectId/:monitorId",
+        },
+      },
       Inbox: {
         screens: {
           InboxList: "inbox",
@@ -48,7 +70,10 @@ const linking: React.ComponentProps<typeof NavigationContainer>["linking"] = {
       },
       OnCall: {
         screens: {
-          OnCallList: "on-call",
+          OnCallOverview: "on-call",
+          WhoIsOnCall: "on-call/schedules",
+          OnCallOverrides: "on-call/overrides",
+          OnCallList: "on-call/policies",
         },
       },
     },
@@ -57,7 +82,13 @@ const linking: React.ComponentProps<typeof NavigationContainer>["linking"] = {
 
 export default function RootNavigator(): React.JSX.Element {
   const { theme } = useTheme();
-  const { isAuthenticated, isLoading, needsServerUrl } = useAuth();
+  const {
+    isAuthenticated,
+    isLoading,
+    needsServerUrl,
+    setNeedsServerUrl,
+    logout,
+  } = useAuth();
   const { activeProject } = useProject();
   const navigationRef: ReturnType<typeof useNavigationContainerRef> =
     useNavigationContainerRef();
@@ -66,6 +97,97 @@ export default function RootNavigator(): React.JSX.Element {
   const [biometricPassed, setBiometricPassed] = useState(false);
 
   usePushNotifications(navigationRef);
+
+  // Register navigation ref and listen for universal & custom-scheme deep links.
+  useEffect((): (() => void) => {
+    setDeepLinkNavigationRef(navigationRef);
+    const unsubscribe: () => void = subscribeToDeepLinks(getServerUrl);
+    return (): void => {
+      unsubscribe();
+      setDeepLinkNavigationRef(null);
+    };
+  }, [navigationRef]);
+
+  // Handle `oneuptime://connect?server=<url>` QR / server pairing links.
+  useEffect((): (() => void) => {
+    const applyServerPairing: (serverUrl: string) => Promise<void> = async (
+      serverUrl: string,
+    ): Promise<void> => {
+      const isReachable: boolean = await validateServerUrl(serverUrl);
+
+      if (!isReachable) {
+        setNeedsServerUrl(true);
+        if (navigationRef.isReady()) {
+          (
+            navigationRef as unknown as {
+              navigate: (name: string, params?: unknown) => void;
+            }
+          ).navigate("ServerUrl", { prefillServerUrl: serverUrl });
+        }
+        Alert.alert(
+          "Could not connect",
+          `We could not reach ${serverUrl}. Check the address and try again.`,
+        );
+        return;
+      }
+
+      await setServerUrl(serverUrl);
+      setNeedsServerUrl(false);
+
+      if (navigationRef.isReady()) {
+        (
+          navigationRef as unknown as {
+            navigate: (name: string, params?: unknown) => void;
+          }
+        ).navigate("Login");
+      }
+
+      Alert.alert(
+        "Server connected",
+        `Connected to ${serverUrl}. Sign in to continue.`,
+      );
+    };
+
+    setServerPairingHandler((serverUrl: string): void => {
+      if (isAuthenticated) {
+        Alert.alert(
+          "Switch server?",
+          `Sign out of your current workspace and connect to ${serverUrl}?`,
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Switch Server",
+              style: "destructive",
+              onPress: (): void => {
+                void logout().then((): Promise<void> => {
+                  return applyServerPairing(serverUrl);
+                });
+              },
+            },
+          ],
+        );
+        return;
+      }
+
+      void applyServerPairing(serverUrl);
+    });
+
+    processPendingDeepLink();
+
+    return (): void => {
+      setServerPairingHandler(null);
+    };
+  }, [isAuthenticated, logout, navigationRef, setNeedsServerUrl]);
+
+  /*
+   * Whether this is a new install's first launch, decided now - before
+   * anybody signs in or the phone registers for pushes, which leave the
+   * marks it reads (onboarding/firstRun.ts). GetReadyFirstRun reads the
+   * answer once the person is signed in to a project.
+   */
+  useEffect((): void => {
+    void isFirstRunOfThisInstall();
+  }, []);
 
   /*
    * Passing the lock is a property of the SESSION, not of the process.
@@ -86,6 +208,28 @@ export default function RootNavigator(): React.JSX.Element {
     }
   }, [isAuthenticated]);
 
+  useEffect((): (() => void) | void => {
+    if (
+      !isAuthenticated ||
+      isLoading ||
+      (biometric.isEnabled && !biometricPassed)
+    ) {
+      return;
+    }
+    let active: boolean = true;
+    registerDefaultOfflineMutationExecutor();
+    void hydrateOfflineMutationQueue().then(
+      (items: QueuedOfflineMutation[]): void => {
+        if (active && isNetworkOnline() && items.length > 0) {
+          void flushOfflineMutationQueue({ queryClient });
+        }
+      },
+    );
+    return (): void => {
+      active = false;
+    };
+  }, [isAuthenticated, isLoading, biometric.isEnabled, biometricPassed]);
+
   // Hide the native splash screen once initial loading completes
   useEffect(() => {
     if (!isLoading) {
@@ -94,16 +238,16 @@ export default function RootNavigator(): React.JSX.Element {
   }, [isLoading]);
 
   /*
-   * Process pending notification when auth/biometric state settles and the
-   * MainTabNavigator mounts (covers the case where onReady already fired for
-   * AuthStackNavigator before the user logged in, or after biometric unlock).
+   * Process pending notification and deep link when auth/biometric state
+   * settles and MainTabNavigator mounts (covers the case where onReady already
+   * fired for AuthStackNavigator before the user signed in, or after biometric unlock).
    */
   useEffect(() => {
     if (isAuthenticated && !isLoading) {
-      const timer: ReturnType<typeof setTimeout> = setTimeout(
-        processPendingNotification,
-        100,
-      );
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        processPendingNotification();
+        processPendingDeepLink();
+      }, 100);
       return () => {
         return clearTimeout(timer);
       };
@@ -113,6 +257,7 @@ export default function RootNavigator(): React.JSX.Element {
 
   const handleNavigationReady: () => void = useCallback((): void => {
     processPendingNotification();
+    processPendingDeepLink();
   }, []);
 
   // Memoised so the container does not re-theme every screen on each render.

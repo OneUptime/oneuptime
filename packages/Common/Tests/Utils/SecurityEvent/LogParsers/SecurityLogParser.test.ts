@@ -63,6 +63,16 @@ import {
   entraSignIn,
 } from "../Connectors/EntraIdFixtures";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
+import {
+  accountKeyStorageRecord,
+  anonymousStorageRecord,
+  batchOf,
+  keyVaultChallenge,
+  keyVaultRecord,
+  sasStorageRecord,
+  sqlAuditRecord,
+  sqlDatabaseRecord,
+} from "./AzureResourceLogFixtures";
 
 function parse(body: string): Array<NormalizedSecurityEvent> {
   return SecurityLogParser.parse(logLine(body, { "host.name": "web-03" }));
@@ -226,6 +236,11 @@ const EVENT_LINES: Array<[SecurityLogFormat, string]> = [
       records: [entraExport("SignInLogs", entraFailedSignIn())],
     }),
   ],
+  // An Azure resource's own audit log (#10110).
+  [SecurityLogFormat.AzureResourceLogs, batchOf([keyVaultRecord()])],
+  [SecurityLogFormat.AzureResourceLogs, batchOf([anonymousStorageRecord()])],
+  [SecurityLogFormat.AzureResourceLogs, JSON.stringify(sasStorageRecord())],
+  [SecurityLogFormat.AzureResourceLogs, batchOf([sqlDatabaseRecord()])],
 ];
 
 describe("SecurityLogParser", () => {
@@ -273,6 +288,10 @@ describe("SecurityLogParser", () => {
       JSON.stringify(
         entraExport("NonInteractiveUserSignInLogs", entraSignIn()),
       ),
+      // A storage account's own reads, the Azure SDK's token challenge and a pooled sign-in.
+      batchOf([accountKeyStorageRecord()]),
+      batchOf([keyVaultChallenge()]),
+      batchOf([sqlAuditRecord()]),
       ...NAMED_SHAPES.map(
         ([, render]: [
           WindowsShape,
@@ -390,6 +409,7 @@ describe("SECURITY_LOG_PREFILTER", () => {
         ): Array<string> => {
           return [
             group.requires,
+            ...(group.requiresAnyOf || []),
             ...group.anyOf,
             ...(group.noneOf || []),
             ...(group.unlessAnyOf || []),
@@ -719,6 +739,16 @@ describe("the recommended rules fire on what the log parsers make", () => {
     ["SQL injection attempts", WEB_LINES.sqlInjectionEncoded],
     ["Path traversal attempts", WEB_LINES.pathTraversal],
     ["Log4Shell exploit attempt", WEB_LINES.log4ShellInUserAgent],
+    // A scanner asking for a file the site does not have (#10745).
+    [
+      "Scanning for sensitive files",
+      '203.0.113.45 - - [24/Nov/2026:10:00:00 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0 zgrab/0.x"',
+    ],
+    // A site that served its .env: its type says it was the file (#10912).
+    [
+      "Sensitive file served",
+      '{"remote_addr":"203.0.113.46","request":"GET /.env HTTP/1.1","status":200,"body_bytes_sent":412,"sent_http_content_type":"text/plain","http_user_agent":"Mozilla/5.0 zgrab/0.x"}',
+    ],
     ["Shell opened in a pod", AUDIT_EXEC],
     ["Privileged pod created", AUDIT_PRIVILEGED_POD],
     ["Cluster-admin granted", AUDIT_CLUSTER_ADMIN],

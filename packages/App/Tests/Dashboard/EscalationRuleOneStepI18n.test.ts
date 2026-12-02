@@ -35,16 +35,27 @@ const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 // Every key this change added, by where it is drawn.
 const NEW_STRINGS: Array<string> = [
-  // The dialog.
-  "Who gets paged at this level, and how long to wait for an acknowledgement before escalating.",
+  /*
+   * The dialog, saying which level it adds or edits (#7373), so the rule,
+   * its level and the card's "Level 2" read as one thing.
+   */
+  "Adds level {{number}} of this policy: who is paged, and when.",
+  "Level {{number}} of this policy: who is paged, and how long to wait for an acknowledgement before the next level.",
+  /*
+   * A new rule after the first asks when it is paged, saved as the wait of
+   * the level before it (#7373), and says so when that save fails.
+   */
+  "Paged after (in minutes)",
+  "How long {{level}} waits for someone to acknowledge before this level is paged. Saved as the wait of {{level}}.",
+  "The rule was added, but the wait of {{level}} was not changed",
   // Its Notify field and picker.
   "On-call schedules page whoever is on call. Teams page every member.",
   "Add responder",
   "Search schedules, teams or people...",
   "No on-call schedules, teams or people to pick from.",
   "Add at least one on-call schedule, team or person to notify.",
-  // The wait.
-  "If nobody acknowledges within this time, the next level is paged.",
+  // The wait: how long this level has (EscalationRuleForm's ESCALATE_AFTER_DESCRIPTION).
+  "If nobody acknowledges this level within this time, the level after it is paged.",
   // The name, under Advanced.
   "Leave it empty to name this rule after its level.",
   // The people picker's on-call schedule kind (Common).
@@ -66,6 +77,8 @@ const RETIRED_STRINGS: Array<string> = [
   "How long to wait for an acknowledgement before escalating to the next rule.",
   "Escalation rules determine who to contact, and when, once an incident is triggered.",
   "Update the rule's details and change who it notifies.",
+  // The dialog's line before it named its level (#7373).
+  "Who gets paged at this level, and how long to wait for an acknowledgement before escalating.",
 ];
 
 const SENTENCE_ENDINGS: Array<string> = [".", "。", "।"];
@@ -127,8 +140,8 @@ const CODE: string = [...listSources(DASHBOARD_SRC), ...listSources(COMMON_UI)]
   .join("\n");
 
 describe("the one-step escalation rule dialog's strings", () => {
-  test("seventeen locales are checked", () => {
-    expect(LOCALE_FILES).toHaveLength(17);
+  test("eighteen locales are checked", () => {
+    expect(LOCALE_FILES).toHaveLength(18);
     expect(LOCALE_FILES).toContain("en.json");
   });
 

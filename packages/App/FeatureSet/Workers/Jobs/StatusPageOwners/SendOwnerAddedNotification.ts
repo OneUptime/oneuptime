@@ -1,5 +1,7 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import Select from "Common/Server/Types/Database/Select";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import Dictionary from "Common/Types/Dictionary";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
@@ -12,182 +14,129 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import StatusPageOwnerTeamService from "Common/Server/Services/StatusPageOwnerTeamService";
 import StatusPageOwnerUserService from "Common/Server/Services/StatusPageOwnerUserService";
 import StatusPageService from "Common/Server/Services/StatusPageService";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
-import StatusPageOwnerTeam from "Common/Models/DatabaseModels/StatusPageOwnerTeam";
-import StatusPageOwnerUser from "Common/Models/DatabaseModels/StatusPageOwnerUser";
-import User from "Common/Models/DatabaseModels/User";
 import { createWhatsAppMessageFromTemplate } from "Common/Server/Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "Common/Types/WhatsApp/WhatsAppMessage";
+import OwnerNotificationDeliveries, {
+  OwnerNotificationDelivery,
+} from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
+import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
+import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+
+// What the statusPage the owners were added to is read with.
+const STATUS_PAGE_SELECT: Select<StatusPage> = {
+  _id: true,
+  name: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+};
 
 RunCron(
   "StatusPageOwner:SendOwnerAddedEmail",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
-    const statusPageOwnerTeams: Array<StatusPageOwnerTeam> =
-      await StatusPageOwnerTeamService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        skip: 0,
-        select: {
-          _id: true,
-          statusPageId: true,
-          teamId: true,
-        },
-      });
-
-    const statusPageOwnersMap: Dictionary<Array<User>> = {};
-
-    for (const statusPageOwnerTeam of statusPageOwnerTeams) {
-      const statusPageId: ObjectID = statusPageOwnerTeam.statusPageId!;
-      const teamId: ObjectID = statusPageOwnerTeam.teamId!;
-
-      const users: Array<User> = await TeamMemberService.getUsersInTeams([
-        teamId,
-      ]);
-
-      if (statusPageOwnersMap[statusPageId.toString()] === undefined) {
-        statusPageOwnersMap[statusPageId.toString()] = [];
-      }
-
-      for (const user of users) {
-        (statusPageOwnersMap[statusPageId.toString()] as Array<User>).push(
-          user,
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    /*
+     * The owners a run that stopped part way left untold - a worker killed
+     * between the take and the last owner (#8509) - told first, exactly
+     * them, from the status page as it is now (OwnerNotificationDeliveries).
+     */
+    await OwnerNotificationDeliveries.resume({
+      kinds: [OwnerNotificationKind.StatusPageOwnerAdded],
+      notify: async (delivery: OwnerNotificationDelivery): Promise<void> => {
+        const statusPage: StatusPage | null = await readStatusPage(
+          delivery.notification.resourceId,
         );
-      }
 
-      // mark this as notified.
-      await StatusPageOwnerTeamService.updateOneById({
-        id: statusPageOwnerTeam.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
+        if (!statusPage) {
+          await delivery.giveUp("the status page is gone");
+          return;
+        }
 
-    const statusPageOwnerUsers: Array<StatusPageOwnerUser> =
-      await StatusPageOwnerUserService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        skip: 0,
-        select: {
-          _id: true,
-          statusPageId: true,
-          userId: true,
-          user: {
-            email: true,
-            name: true,
-          },
-        },
-      });
-
-    for (const statusPageOwnerUser of statusPageOwnerUsers) {
-      const statusPageId: ObjectID = statusPageOwnerUser.statusPageId!;
-      const user: User = statusPageOwnerUser.user!;
-
-      if (statusPageOwnersMap[statusPageId.toString()] === undefined) {
-        statusPageOwnersMap[statusPageId.toString()] = [];
-      }
-
-      (statusPageOwnersMap[statusPageId.toString()] as Array<User>).push(user);
-
-      // mark this as notified.
-      await StatusPageOwnerUserService.updateOneById({
-        id: statusPageOwnerUser.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    // send email to all of these users.
-
-    for (const statusPageId in statusPageOwnersMap) {
-      if (!statusPageOwnersMap[statusPageId]) {
-        continue;
-      }
-
-      if ((statusPageOwnersMap[statusPageId] as Array<User>).length === 0) {
-        continue;
-      }
-
-      const ownerUsers: Array<User> = statusPageOwnersMap[
-        statusPageId
-      ] as Array<User>;
-
-      // get all scheduled events of all the projects.
-      const statusPage: StatusPage | null = await StatusPageService.findOneById(
-        {
-          id: new ObjectID(statusPageId),
-          props: {
-            isRoot: true,
-          },
-
-          select: {
-            _id: true,
-            name: true,
-            description: true,
-            projectId: true,
-            project: {
-              name: true,
-            },
-          },
-        },
-      );
-
-      if (!statusPage) {
-        continue;
-      }
-
-      /*
-       * A team row expands to every member row, pending invitations included,
-       * and a pending invitee has no notification settings yet (the defaults
-       * are added on accept). Tell only the accepted members of the project -
-       * the same people findOwners reports as owners.
-       */
-      const users: Array<User> =
-        await TeamMemberService.filterUsersToProjectMembers({
-          projectId: statusPage.projectId!,
-          users: ownerUsers,
+        await notifyOwnersAdded({
+          statusPage: statusPage,
+          deliveries: [delivery],
         });
+      },
+    });
 
-      if (users.length === 0) {
-        continue;
-      }
+    /*
+     * Every record's new owner rows, a page at a time, oldest first: its
+     * team rows and user rows told of together, each person once, each row
+     * taken by one run alone; the run stops between records at its deadline
+     * and the next carries on (OwnersAdded, issue #8862).
+     */
+    await tellOwnersAdded<StatusPage>({
+      jobName: "StatusPageOwner:SendOwnerAddedEmail",
+      kind: OwnerNotificationKind.StatusPageOwnerAdded,
+      recordIdColumn: "statusPageId",
+      teamService: StatusPageOwnerTeamService,
+      userService: StatusPageOwnerUserService,
+      recordService: StatusPageService,
+      recordSelect: STATUS_PAGE_SELECT,
+      deadline: deadline,
+      tell: async (
+        record: StatusPage,
+        deliveries: Array<OwnerNotificationDelivery>,
+      ): Promise<void> => {
+        await notifyOwnersAdded({
+          statusPage: record,
+          deliveries: deliveries,
+        });
+      },
+    });
+  },
+);
 
-      const vars: Dictionary<string> = {
-        statusPageName: statusPage.name!,
-        projectName: statusPage.project!.name!,
-        statusPageDescription: await Markdown.convertToHTML(
-          statusPage.description! || "",
-          MarkdownContentType.Email,
-        ),
-        statusPageViewLink: (
-          await StatusPageService.getStatusPageLinkInDashboard(
-            statusPage.projectId!,
-            statusPage.id!,
-          )
-        ).toString(),
-      };
+async function readStatusPage(
+  statusPageId: ObjectID,
+): Promise<StatusPage | null> {
+  return await StatusPageService.findOneById({
+    id: statusPageId,
+    props: {
+      isRoot: true,
+    },
+    select: STATUS_PAGE_SELECT,
+  });
+}
 
-      for (const user of users) {
+/*
+ * Tells each delivery's owners that they were added as owners of the
+ * status page, each once (OwnerNotificationDelivery.tell).
+ */
+async function notifyOwnersAdded(data: {
+  statusPage: StatusPage;
+  deliveries: Array<OwnerNotificationDelivery>;
+}): Promise<void> {
+  const statusPage: StatusPage = data.statusPage;
+
+  if (ownersToTell(data.deliveries).length === 0) {
+    return;
+  }
+
+  const vars: Dictionary<string> = {
+    statusPageName: statusPage.name!,
+    projectName: statusPage.project!.name!,
+    statusPageDescription: await Markdown.convertToHTML(
+      statusPage.description! || "",
+      MarkdownContentType.Email,
+    ),
+    statusPageViewLink: (
+      await StatusPageService.getStatusPageLinkInDashboard(
+        statusPage.projectId!,
+        statusPage.id!,
+      )
+    ).toString(),
+  };
+
+  for (const delivery of data.deliveries) {
+    for (const user of delivery.owners) {
+      await delivery.tell(user, async (): Promise<void> => {
         const emailMessage: EmailEnvelope = {
           templateType: EmailTemplateType.StatusPageOwnerAdded,
           vars: vars,
@@ -246,7 +195,7 @@ RunCron(
           statusPageId: statusPage.id!,
           eventType,
         });
-      }
+      });
     }
-  },
-);
+  }
+}

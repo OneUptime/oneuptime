@@ -24,6 +24,12 @@ import StatusPageTheme, {
   STATUS_PAGE_THEMES,
   STATUS_PAGE_THEME_COLUMN,
 } from "Common/Types/StatusPage/StatusPageTheme";
+import {
+  EmailLogoSourceType,
+  STATUS_PAGE_EMAIL_LOGO_BOX,
+  svgDrawsText,
+  toPixelBox,
+} from "Common/Server/Utils/Mail/EmailLogoImage";
 
 /*
  * A status page's branding is one Branding page now, where it was five
@@ -117,9 +123,9 @@ describe("Status Page Branding & Domains (English)", () => {
     for (const heading of [
       "### Logo and cover image",
       "### Theme",
-      "### Title, description and favicon",
       "### Header links",
-      "### Overview page description",
+      "### Intro text",
+      "### Three descriptions, three readers",
       "### Footer",
       "### More settings",
     ]) {
@@ -137,6 +143,8 @@ describe("Status Page Branding & Domains (English)", () => {
     );
 
     for (const card of [
+      "**Title and Search Engine Description**",
+      "**Favicon**",
       "**Default Bar Color**",
       "**Bar Color Rules**",
       "**Bar Color Preview**",
@@ -146,9 +154,13 @@ describe("Status Page Branding & Domains (English)", () => {
       expect([card, advanced.includes(card)]).toEqual([card, true]);
     }
 
-    // Folded, its header names the four sections by the names the chips use.
+    /*
+     * Folded, its header names the first four of its six sections by the
+     * names the chips use, then how many more (#9130 folded the title and
+     * the favicon in first).
+     */
     expect(advanced).toContain(
-      "Folded, its header names its four sections — **Default Bar Color**, **Bar Color Rules**, **Languages** and **Search Engine Indexing** — and shows each one that differs from what a new status page starts with",
+      "Folded, its header names its first four sections — **Title and Search Engine Description**, **Favicon**, **Default Bar Color** and **Bar Color Rules** — then how many more there are (**Languages** and **Search Engine Indexing**), and shows each one that differs from what a new status page starts with",
     );
     expect(advanced).not.toContain("**Configured**");
   });
@@ -256,11 +268,11 @@ describe("Status Page Branding & Domains (English)", () => {
   });
 
   it("names every language a status page ships in", () => {
-    expect(SUPPORTED_STATUS_PAGE_LANGUAGES).toHaveLength(17);
-    expect(page).toContain("Seventeen languages ship with OneUptime:");
+    expect(SUPPORTED_STATUS_PAGE_LANGUAGES).toHaveLength(18);
+    expect(page).toContain("Eighteen languages ship with OneUptime:");
 
     const sentence: string = page.split("\n").find((line: string): boolean => {
-      return line.startsWith("Seventeen languages ship with OneUptime:");
+      return line.startsWith("Eighteen languages ship with OneUptime:");
     })!;
 
     for (const language of SUPPORTED_STATUS_PAGE_LANGUAGES) {
@@ -271,18 +283,22 @@ describe("Status Page Branding & Domains (English)", () => {
     }
   });
 
-  it("says a Persian page is laid out right to left, its uptime bars still from the left, as the servers and the page draw it", () => {
+  it("says a Persian or Arabic page is laid out right to left, its uptime bars still from the left, as the servers and the page draw it", () => {
     const sentence: string = page.split("\n").find((line: string): boolean => {
-      return line.startsWith("Seventeen languages ship with OneUptime:");
+      return line.startsWith("Eighteen languages ship with OneUptime:");
     })!;
 
     expect(sentence).toContain(
-      "Persian reads right to left, so a page shown in Persian is laid out from the right, from its first moment when Persian is its default language. Its uptime bars still run from the oldest day on the left.",
+      "Persian and Arabic read right to left, so a page shown in either is laid out from the right, from its first moment when that language is its default. Its uptime bars still run from the oldest day on the left.",
     );
 
-    // Served right to left from the start when Persian is the default.
+    // Served right to left from the start when Persian or Arabic is the default.
     expect(getStatusPageLanguageHead("fa")).toEqual({
       lang: "fa",
+      dir: "rtl",
+    });
+    expect(getStatusPageLanguageHead("ar")).toEqual({
+      lang: "ar",
       dir: "rtl",
     });
 
@@ -297,7 +313,7 @@ describe("Status Page Branding & Domains (English)", () => {
     }
   });
 
-  it("sends readers to Advanced Settings for the overall uptime % and the downtime statuses", () => {
+  it("sends readers to Settings for the overall uptime % and the downtime statuses", () => {
     expect(page).toContain("## Uptime percent and downtime statuses");
 
     const section: string = page.slice(
@@ -306,7 +322,7 @@ describe("Status Page Branding & Domains (English)", () => {
     );
 
     expect(section).toContain(
-      "**Status Pages → your page → Advanced → Advanced Settings** (`{id}/settings`)",
+      "**Status Pages → your page → Advanced → Settings** (`{id}/settings`)",
     );
   });
 
@@ -387,7 +403,7 @@ describe("the Theme section", () => {
   const page: string = readPage(BRANDING_PAGE);
   const section: string = page.slice(
     page.indexOf("### Theme"),
-    page.indexOf("### Title, description and favicon"),
+    page.indexOf("### Header links"),
   );
 
   const choiceNamed: (theme: StatusPageTheme) => StatusPageThemeChoice = (
@@ -589,7 +605,7 @@ describe("the rest of the English docs", () => {
     expect(pages).toEqual([]);
   });
 
-  it("the status pages overview maps the Branding section as three entries", () => {
+  it("the status pages overview maps the Branding section as two entries", () => {
     const overview: string = readPage("en/status-pages/index.md");
 
     const row: string | undefined = overview
@@ -598,7 +614,8 @@ describe("the rest of the English docs", () => {
         return line.startsWith("| **Branding** ");
       });
 
-    expect(row).toContain("**Custom Domains**, **HTML, CSS & JavaScript**");
+    expect(row).toContain("**Appearance**");
+    expect(row).toContain("**Custom Domains**");
     expect(row).not.toContain("**Essential Branding**");
     expect(row).not.toContain("**Header**");
     expect(overview).toContain(
@@ -640,10 +657,75 @@ describe("the rest of the English docs", () => {
     expect(resources).not.toContain("**Overview Page** branding screen");
     expect(resources).not.toContain("**Downtime Monitor Statuses** card");
     expect(resources).toContain(
-      "in **Counts as downtime**, in the **What your status page shows** card on **Advanced Settings**",
+      "in **Counts as downtime**, in the **What your status page shows** card on **Settings**",
     );
     expect(resources).toContain(
       "The colors of the history chart bars are set under **More settings** on the **Branding** page",
     );
+  });
+});
+
+/*
+ * A status page's emails carry its logo inside them, made into an image for
+ * the email's header when it is not one every mail client draws already
+ * (Common/Server/Utils/Mail/EmailLogoImage): an SVG, a WebP, a file over
+ * 512 KB. An SVG whose words are text keeps its address, since the server
+ * has no font to draw them with. The page says which logos go, and how to
+ * make one that does not.
+ */
+describe("Status Page Branding & Domains: the logo inside the page's emails", () => {
+  const page: string = readPage(BRANDING_PAGE);
+
+  it("says the emails carry a PNG, JPEG, GIF, WebP or SVG logo, as an image sized for the email's header", () => {
+    expect(page).toContain(
+      "Those emails carry the logo inside them, so it shows even where a mail client loads no images from the internet or cannot reach OneUptime: a PNG, JPEG, GIF, WebP or SVG logo goes in as an image sized for the email's header.",
+    );
+
+    // The five types a logo is made from, and no others.
+    expect(Object.values(EmailLogoSourceType).sort()).toEqual([
+      "gif",
+      "jpeg",
+      "png",
+      "svg",
+      "webp",
+    ]);
+
+    // The header of a status page's emails, three times over.
+    expect(toPixelBox(STATUS_PAGE_EMAIL_LOGO_BOX)).toEqual({
+      width: 600,
+      height: 144,
+    });
+  });
+
+  it("says an SVG logo whose words are text keeps its address, and how to make one that goes", () => {
+    expect(page).toContain(
+      "An SVG logo whose words are text, rather than shapes, is shown from its address instead, because the server has no font to draw the words with: turn the text into outlines in your design tool, or upload a PNG.",
+    );
+
+    const svg: (body: string) => Buffer = (body: string): Buffer => {
+      return Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">${body}</svg>`,
+      );
+    };
+
+    // Words as text keep the address; the same words as outlines go.
+    expect(svgDrawsText(svg('<text x="5" y="30">Acme</text>'))).toBe(true);
+    expect(
+      svgDrawsText(svg('<path d="M5 30 L15 5 L25 30 Z" fill="#0f172a"/>')),
+    ).toBe(false);
+  });
+
+  it("puts it right after what the page's emails show of its logo, before the theme", () => {
+    const shown: number = page.indexOf(
+      "a logo the page cannot show is left out of them too, rather than shown as a broken image.",
+    );
+    const carried: number = page.indexOf(
+      "Those emails carry the logo inside them",
+    );
+    const theme: number = page.indexOf("### Theme");
+
+    expect(shown).toBeGreaterThan(-1);
+    expect(carried).toBeGreaterThan(shown);
+    expect(theme).toBeGreaterThan(carried);
   });
 });

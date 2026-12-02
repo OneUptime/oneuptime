@@ -19,6 +19,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import { beforeEach, describe, expect, it } from "@jest/globals";
+import { SessionEndCause } from "Common/Types/UserSession/SessionEndCause";
 
 /*
  * ---------------------------------------------------------------------------
@@ -55,6 +56,21 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
       "./SsoNotRequiredStandIn",
     ) as typeof import("./SsoNotRequiredStandIn")
   ).ssoNotRequired();
+});
+
+/*
+ * Single sign-on manages nobody's sign-in here: setting up a second step at
+ * sign-in, claiming an invited account with a password and a password reset
+ * link each ask SsoManagedSignIn first, which reads the server's rule and,
+ * since #9763, every project the person is in. Driven for real in
+ * SignInMatrixSsoAndTwoFactor.test.ts and ForgotPasswordSsoManaged.test.ts.
+ */
+jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
+  return (
+    jest.requireActual(
+      "./SsoManagedSignInStandIn",
+    ) as typeof import("./SsoManagedSignInStandIn")
+  ).ssoManagesNobody();
 });
 
 jest.mock("Common/Server/Utils/Express", () => {
@@ -542,9 +558,7 @@ describe("POST /login — a blocked user", () => {
     await invoke("/login", credentials({}, "a wrong password"));
 
     expect(sendErrorResponse).toHaveBeenCalledTimes(1);
-    expect(sentError()?.message).toBe(
-      "Invalid login: Email or password does not match.",
-    );
+    expect(sentError()?.message).toBe("Email or password does not match.");
     expect(createSession).not.toHaveBeenCalled();
   });
 
@@ -674,7 +688,7 @@ describe("POST /refresh-token", () => {
       "77777777-7777-4777-8777-777777777777",
     );
     expect(revokeSessionById.mock.calls[0]![1]).toEqual({
-      reason: "User blocked",
+      cause: SessionEndCause.AccountBlocked,
     });
     expect(removeAllCookies).toHaveBeenCalledTimes(1);
   });

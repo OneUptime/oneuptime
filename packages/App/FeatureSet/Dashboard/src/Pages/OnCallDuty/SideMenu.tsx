@@ -68,6 +68,19 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           },
           icon: IconProp.ShieldCheck,
         },
+        /*
+         * The policies that answer a phone number, beside the policies that
+         * page. It was a section of its own, "Incoming Calls" (#9216).
+         */
+        {
+          link: {
+            title: "Incoming Call Policies",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_INCOMING_CALL_POLICIES] as Route,
+            ),
+          },
+          icon: IconProp.IncomingCall,
+        },
       ],
     },
     {
@@ -97,6 +110,22 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
           icon: IconProp.Timeline,
         },
         /*
+         * Who covers for whom while someone is away, for every policy at
+         * once. It changes who the schedules page, so it sits with them,
+         * beside the timeline that draws the cover (#9701); it was the first
+         * entry of the folded Advanced section, a click away from where
+         * people look for it. Its address is the same, so links to it work.
+         */
+        {
+          link: {
+            title: "User Overrides",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_POLICY_USER_OVERRIDES] as Route,
+            ),
+          },
+          icon: IconProp.User,
+        },
+        /*
          * Next to the schedules it exports: the project-wide feed and the
          * pointers to the personal and per-schedule links live here.
          */
@@ -112,31 +141,8 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       ],
     },
     {
-      title: "Incoming Calls",
-      items: [
-        {
-          link: {
-            title: "Incoming Call Policies",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.ON_CALL_DUTY_INCOMING_CALL_POLICIES] as Route,
-            ),
-          },
-          icon: IconProp.IncomingCall,
-        },
-      ],
-    },
-    {
       title: "Advanced",
       items: [
-        {
-          link: {
-            title: "User Overrides",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.ON_CALL_DUTY_POLICY_USER_OVERRIDES] as Route,
-            ),
-          },
-          icon: IconProp.User,
-        },
         {
           link: {
             title: "Execution Logs",
@@ -170,7 +176,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       items: [
         {
           link: {
-            title: "User On Call Time",
+            title: "User On-Call Time",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ON_CALLDUTY_USER_TIME_LOGS] as Route,
             ),

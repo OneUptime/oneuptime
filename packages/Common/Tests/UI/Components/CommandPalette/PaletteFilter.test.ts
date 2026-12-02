@@ -702,6 +702,287 @@ describe("filterPaletteCommands", () => {
   });
 
   /*
+   * A command named for another product ("Import from PagerDuty", #6809)
+   * gives up points: a page that goes by the word typed, even as the start
+   * of one of its other names, comes first; a word only it holds still
+   * finds it first.
+   */
+  describe("a command's searchPenalty", () => {
+    const policies: PaletteCommand = makePage(
+      "page-policies",
+      "On-Call Policies",
+      ["On-Call Duty"],
+      ["pager", "escalation policy"],
+    );
+    const importPagerDuty: PaletteCommand = {
+      ...makePage("import-pagerduty", "Import from PagerDuty", [
+        "Project Settings",
+      ]),
+      searchPenalty: 12,
+    };
+    const commands: Array<PaletteCommand> = [importPagerDuty, policies];
+
+    test("a word a page holds as one of its names opens that page first, the start of one too", () => {
+      expect(ids(filterPaletteCommands(commands, "pager"))).toEqual([
+        "page-policies",
+        "import-pagerduty",
+      ]);
+      expect(ids(filterPaletteCommands(commands, "esc"))).toEqual([
+        "page-policies",
+      ]);
+    });
+
+    test("without the penalty, the title match would have won", () => {
+      expect(
+        ids(
+          filterPaletteCommands(
+            [{ ...importPagerDuty, searchPenalty: undefined }, policies],
+            "pager",
+          ),
+        )[0],
+      ).toBe("import-pagerduty");
+    });
+
+    test("a word only it holds still finds it first, and its score says what it gave up", () => {
+      const found: Array<PaletteCommandMatch> = filterPaletteCommands(
+        commands,
+        "pagerduty",
+      );
+
+      expect(ids(found)).toEqual(["import-pagerduty"]);
+
+      const unpenalized: PaletteCommandMatch = filterPaletteCommands(
+        [{ ...importPagerDuty, searchPenalty: undefined }],
+        "pagerduty",
+      )[0]!;
+
+      expect(found[0]!.score).toBe(unpenalized.score - 12);
+      expect(found[0]!.rank).toBe(unpenalized.rank);
+    });
+
+    test("its whole name still opens it first", () => {
+      expect(
+        ids(filterPaletteCommands(commands, "import from pagerduty"))[0],
+      ).toBe("import-pagerduty");
+    });
+
+    test("it never pushes another's fallback out: initials still find their page first", () => {
+      const apiKeys: PaletteCommand = makePage("page-api-keys", "API Keys", [
+        "Project Settings",
+      ]);
+      const importStatusCake: PaletteCommand = {
+        ...makePage("import-statuscake", "Import from StatusCake", [
+          "Project Settings",
+        ]),
+        searchPenalty: 12,
+      };
+
+      const apiKeyEvents: PaletteCommand = makePage(
+        "page-api-key-events",
+        "API Key Events",
+        ["Project Settings"],
+      );
+
+      // "ak" is inside StatusCake, and the initials of API Keys.
+      expect(
+        ids(filterPaletteCommands([importStatusCake, apiKeys], "ak")),
+      ).toEqual(["page-api-keys", "import-statuscake"]);
+      // "ake" is inside StatusCake too, and the initials of API Key Events.
+      expect(
+        ids(filterPaletteCommands([importStatusCake, apiKeyEvents], "ake")),
+      ).toEqual(["page-api-key-events", "import-statuscake"]);
+      /*
+       * Without the penalty, its letters would have hidden the initials (one
+       * or two letters inside a word never do: see below).
+       */
+      expect(
+        ids(
+          filterPaletteCommands(
+            [{ ...importStatusCake, searchPenalty: undefined }, apiKeyEvents],
+            "ake",
+          ),
+        ),
+      ).toEqual(["import-statuscake"]);
+    });
+
+    test("one or two letters inside a word never push initials out: a sentence holds them anywhere", () => {
+      const apiKeys: PaletteCommand = makePage("page-api-keys", "API Keys", [
+        "Project Settings",
+      ]);
+      const onCallSetup: PaletteCommand = makePage(
+        "on-call-setup",
+        "Page the right person when something breaks",
+        ["On-Call Duty"],
+      );
+
+      // "ak" is inside "breaks": found, and listed after the initials.
+      expect(ids(filterPaletteCommands([onCallSetup, apiKeys], "ak"))).toEqual([
+        "page-api-keys",
+        "on-call-setup",
+      ]);
+      // Letters that start a word still push initials out (see 'ai' above).
+    });
+  });
+
+  /*
+   * A command found only by its whole name (#7034): "Import from
+   * incident.io" is named for a tool whose name starts with Incidents'
+   * word, so "incident.io" and its near-exact forms find it - first - and
+   * "incident" and "incidents" never list it, so they open Incidents first,
+   * as they did while the import was left out of Search.
+   */
+  describe("a command found only by its whole name", () => {
+    const incidents: PaletteCommand = {
+      ...makeCommand("nav-incidents", "Incidents", "Essentials", [
+        "outage",
+        "downtime",
+      ]),
+      searchPriority: 2,
+    };
+    const allIncidents: PaletteCommand = makePage(
+      "page-all-incidents",
+      "All Incidents",
+      ["Incidents", "Overview"],
+    );
+    const incidentSettings: PaletteCommand = makePage(
+      "page-incident-settings",
+      "Settings",
+      ["Incidents", "Settings"],
+    );
+    const importIncidentIo: PaletteCommand = {
+      ...makePage(
+        "import-incident-io",
+        "Import from incident.io",
+        ["Project Settings", "Advanced", "Import from another tool"],
+        ["incident.io"],
+      ),
+      searchPenalty: 12,
+      foundOnlyByWholeName: ["incident.io"],
+    };
+    const importPagerDuty: PaletteCommand = {
+      ...makePage("import-pagerduty", "Import from PagerDuty", [
+        "Project Settings",
+      ]),
+      searchPenalty: 12,
+    };
+    const commands: Array<PaletteCommand> = [
+      importIncidentIo,
+      importPagerDuty,
+      incidents,
+      allIncidents,
+      incidentSettings,
+    ];
+
+    test.each([
+      "incident.io",
+      "incidentio",
+      "incident io",
+      "INCIDENT.IO",
+      "Incident.io",
+      "incident-io",
+      "  incident.io  ",
+      "import from incident.io",
+      "import incident.io",
+      "incident.io import",
+    ])("%p offers the import from incident.io first", (query: string) => {
+      expect(ids(filterPaletteCommands(commands, query))[0]).toBe(
+        "import-incident-io",
+      );
+    });
+
+    test.each(["incident", "incidents", "Incident", "INCIDENTS", "inc"])(
+      "%p opens Incidents first, and never lists the import",
+      (query: string) => {
+        const found: Array<string> = ids(
+          filterPaletteCommands(commands, query),
+        );
+
+        expect(found[0]).toBe("nav-incidents");
+        expect(found).not.toContain("import-incident-io");
+      },
+    );
+
+    test.each([
+      "incident i",
+      "incident.i",
+      "incidentoi",
+      "incidnet.io",
+      "incident settings",
+      "import from",
+      "io",
+    ])(
+      "%p is not its whole name: the import is not listed",
+      (query: string) => {
+        expect(ids(filterPaletteCommands(commands, query))).not.toContain(
+          "import-incident-io",
+        );
+      },
+    );
+
+    test("one command's whole-name rule is its own: another import is found by any start of its name", () => {
+      expect(ids(filterPaletteCommands(commands, "pager"))).toContain(
+        "import-pagerduty",
+      );
+      expect(ids(filterPaletteCommands(commands, "import from"))).toContain(
+        "import-pagerduty",
+      );
+    });
+
+    test("matching one command says the same as filtering: no match, not a weak one", () => {
+      expect(matchPaletteCommand(importIncidentIo, "incident")).toBeNull();
+      expect(rankPaletteCommand(importIncidentIo, "incidents")).toBeNull();
+      expect(
+        matchPaletteCommand(importIncidentIo, "incident.io"),
+      ).not.toBeNull();
+    });
+
+    test("without the rule, 'incident' would have listed the import", () => {
+      expect(
+        ids(
+          filterPaletteCommands(
+            [{ ...importIncidentIo, foundOnlyByWholeName: undefined }],
+            "incident",
+          ),
+        ),
+      ).toEqual(["import-incident-io"]);
+    });
+
+    test("an empty list, or names with no letter or digit, hold the command to nothing", () => {
+      for (const foundOnlyByWholeName of [[], ["..."], [" - "]]) {
+        expect(
+          ids(
+            filterPaletteCommands(
+              [{ ...importIncidentIo, foundOnlyByWholeName }],
+              "incident",
+            ),
+          ),
+        ).toEqual(["import-incident-io"]);
+      }
+    });
+
+    test("any one of several whole names lets it be found, by what it matches", () => {
+      const withTwoNames: PaletteCommand = {
+        ...importIncidentIo,
+        keywords: ["incident.io", "incident dot io"],
+        foundOnlyByWholeName: ["incident.io", "incident dot io"],
+      };
+
+      expect(
+        ids(filterPaletteCommands([withTwoNames], "incident dot io")),
+      ).toEqual(["import-incident-io"]);
+      expect(ids(filterPaletteCommands([withTwoNames], "incident"))).toEqual(
+        [],
+      );
+    });
+
+    test("browsing, with nothing typed, still lists it as before", () => {
+      expect(ids(filterPaletteCommands([importIncidentIo], ""))).toEqual([
+        "import-incident-io",
+      ]);
+    });
+  });
+
+  /*
    * A setting found by the name its card shows (the Dashboard's page index)
    * names the page it is on. "saml" is a word for the SSO page and the name
    * of its SAML card, which matches better on its own: the page still comes
@@ -792,6 +1073,25 @@ describe("filterPaletteCommands", () => {
       rank: PaletteMatchRank.TitleExact,
       score: 100,
     });
+  });
+
+  test("an exact word-set match in another order outranks a longer title with extra words", () => {
+    const matches: Array<PaletteCommandMatch> = filterPaletteCommands(
+      [
+        makePage("incident-policy", "Incident On-Call Policy", [
+          "Incidents",
+          "Settings",
+        ]),
+        makePage("on-call-policies", "On-Call Policies", [
+          "On-Call",
+          "Policies",
+        ]),
+      ],
+      "policies on-call",
+    );
+
+    expect(ids(matches)).toEqual(["on-call-policies", "incident-policy"]);
+    expect(matches[0]!.score).toBeGreaterThan(matches[1]!.score);
   });
 });
 

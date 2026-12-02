@@ -36,7 +36,7 @@ flowchart TB
 
 ## 开始之前
 
-- 一个你可以在其中创建摄取密钥的 OneUptime 项目：项目所有者和管理员可以创建，拥有 **Create Telemetry Ingestion Key** 权限的任何人也可以。
+- 一个你可以在其中创建摄取密钥的 OneUptime 项目：项目所有者和项目管理员可以创建，拥有 Create Ingestion Key 权限的任何人也可以。
 - 一个可以添加 OpenTelemetry SDK 的应用，或者一个 OpenTelemetry Collector。
 - 从应用或 Collector 到 `oneuptime.com`（或你自己的 OneUptime 主机）的出站 HTTPS（端口 443）。
 
@@ -52,7 +52,7 @@ flowchart TB
 2. 在侧边菜单中展开 **遥测与 APM**，然后选择 **摄取密钥**。
 3. 点击 **创建摄取密钥**。对话框会填好名称，并选择 **服务器** 密钥类型，这是应用或 Collector 发送数据时使用的类型。可以按需改名，然后点击 **创建摄取密钥**。
 
-![项目设置中的遥测摄取密钥页面](/docs/static/images/TelemetryIngestionKeys.png)
+![“摄取密钥”列表，“创建摄取密钥”已框出](screen:ingestion-keys)
 
 新密钥会在它自己的页面中打开。复制它的 **密钥**，这就是你通过 `x-oneuptime-token` 发送的令牌。
 
@@ -89,9 +89,9 @@ export OTEL_SERVICE_NAME="my-service"
 安装 SDK、自动插桩和 OTLP/HTTP 导出器：
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 在单独的文件中创建 SDK：
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -373,7 +375,7 @@ OneUptime 在与 Web 应用相同的主机上、通过 TLS 在端口 443 提供 
 
 在自托管安装中，gRPC 只能通过 HTTPS 到达 OneUptime：明文 HTTP（h2c）连接会被拒绝。如果你的实例通过普通 HTTP 提供服务，请使用 OTLP/HTTP。
 
-密钥的两项设置只对 OTLP/HTTP 生效：**Requests Per Minute Limit** 和 **固定的服务名称**。通过 gRPC 发送的数据保留发送时的 `service.name`，也不计入限额。
+密钥的两项设置只对 OTLP/HTTP 生效：**每分钟请求数上限** 和 **固定的服务名称**。通过 gRPC 发送的数据保留发送时的 `service.name`，也不计入限额。
 
 ### 响应
 
@@ -387,7 +389,7 @@ OneUptime 在与 Web 应用相同的主机上、通过 TLS 在端口 443 提供 
 | `413` | — | 请求超过大小限制。 | 发送更小的批次。 |
 | `415` | — | 不支持的 `Content-Encoding`。 | 使用 `gzip`、`deflate` 或 `zstd`，或者不压缩。 |
 | `422` | `PERMISSION_DENIED` | 密钥已停用，或者是在允许来源之外使用的浏览器密钥。 | 重新启用密钥，或使用服务器密钥发送。 |
-| `429` | — | 已达到密钥的 **Requests Per Minute Limit**。 | 一开始无需处理：导出器会在 `Retry-After` 时间之后重试。如果经常发生，请提高限额。 |
+| `429` | `RESOURCE_EXHAUSTED` | 已达到密钥的 **每分钟请求数上限**。 | 一开始无需处理：导出器会在 `Retry-After` 时间之后重试。如果经常发生，请提高限额。 |
 | `503` | `UNAVAILABLE` | OneUptime 正在启动，或摄取队列不可用。 | 无需处理：OTLP 导出器会自行重试 `503`。 |
 
 `401`、`402`、`413`、`415` 和 `422` 对 OTLP 导出器来说是永久性错误：导出器会丢弃该批次并记录错误，而不会重试。
@@ -407,8 +409,8 @@ OneUptime 重启或升级期间，会以 `503` 和 `Retry-After: 5` 响应导出
 | **固定的服务名称** | 设置后，会替换通过 OTLP/HTTP 用此密钥发送的所有数据的 `service.name`。 |
 | **已启用** | 关闭后会立即停止接受用此密钥发送的数据，而无需删除密钥。 |
 | **过期时间** | 超过此日期后密钥会被拒绝。留空表示永不过期。 |
-| **Requests Per Minute Limit** | 使用此密钥的所有客户端合计，每分钟可被接受的 OTLP/HTTP 请求数上限。留空时，服务器密钥不限，浏览器密钥为 6,000。 |
-| **Last Used At** | 最近一次用此密钥接受数据的时间。可用来找出可以安全轮换或删除的密钥。 |
+| **每分钟请求数上限** | 使用此密钥的所有客户端合计，每分钟可被接受的 OTLP/HTTP 请求数上限。留空时，服务器密钥不限，浏览器密钥为 6,000。 |
+| **上次使用时间** | 最近一次用此密钥接受数据的时间。可用来找出可以安全轮换或删除的密钥。 |
 
 密钥页面上的 **重置密钥** 会替换密钥值。所有仍在使用旧密钥发送的应用和 Collector 都会被拒绝，直到你更新它们。关于浏览器密钥、如何安全轮换密钥以及每种拒绝的含义，请参阅 [摄取密钥](/docs/telemetry/ingestion-keys)。
 
@@ -429,9 +431,9 @@ OneUptime 会在你的 **日志** 中查找异常，并把它们汇入追踪错�
 | 检测方式 | 适用的日志 | 工作方式 |
 | --- | --- | --- |
 | **异常属性**（推荐） | 任意日志 | 带有 OpenTelemetry `exception.type`、`exception.message` 或 `exception.stacktrace` 属性的日志记录会直接变成异常。大多数日志集成在你记录异常时都会设置这些属性：Logback 和 Log4j appender、Serilog、Python 日志插桩。这种方式精确，并适用于任何语言。 |
-| **正文中的堆栈跟踪** | 不带追踪 ID 和 span ID 的错误级和致命级日志 | OneUptime 会在正文的前 16 KB 中查找 JavaScript、Python、Java、Go、Ruby、C#/.NET 或 PHP 堆栈跟踪，并从中提取类型、消息和帧。在 span 内写入的日志会被跳过，因为该 span 本身会上报异常。 |
+| **正文中的堆栈跟踪** | 不带追踪 ID 和 span ID 的错误级和致命级日志 | OneUptime 会在正文的前 16 KB 中查找 JavaScript、Python、Java、Go、Ruby、C#/.NET 或 PHP 堆栈追踪，并从中提取类型、消息和帧。在 span 内写入的日志会被跳过，因为该 span 本身会上报异常。 |
 
-正文扫描适用于 Collector 读取的纯文本日志，例如原始 stdout、journald 或 syslog。多行堆栈跟踪必须作为一条日志记录到达，因此请在 Collector 中启用多行合并，参见 [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 指南。
+正文扫描适用于 Collector 读取的纯文本日志，例如原始 stdout、journald 或 syslog。多行堆栈追踪必须作为一条日志记录到达，因此请在 Collector 中启用多行合并，参见 [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector) 指南。
 
 检测默认开启。在自托管安装中，在 `app` 服务上设置 `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` 即可关闭；如果你运行了 Helm chart 的专用 worker，也要在 `worker` 上设置。
 
@@ -470,6 +472,6 @@ SDK 很可能在通过 gRPC 向 HTTP 端点或 `localhost` 导出。设置 `OTEL
 :::cards
 - [搜索语法](/docs/telemetry/search-syntax): 在查看器中筛选日志、追踪、指标和异常。
 - [日志流水线](/docs/telemetry/log-pipelines): 在日志到达时进行解析和补充。
-- [日志监控](/docs/monitor/logs-monitor): 出现匹配的日志时发出告警。
+- [日志监控](/docs/monitor/logs-monitor): 出现匹配的日志时发出警报。
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 用 Collector 采集主机指标和日志文件。
 :::

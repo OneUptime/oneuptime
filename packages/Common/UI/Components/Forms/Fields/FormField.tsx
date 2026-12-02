@@ -1,3 +1,4 @@
+import readAsWritten from "../../IsolatedText/ReadAsWritten";
 import FieldError from "./FieldError";
 import Dictionary from "../../../../Types/Dictionary";
 import { GetReactElementFunction } from "../../../Types/FunctionTypes";
@@ -8,13 +9,18 @@ import CheckboxElement, {
 } from "../../Checkbox/Checkbox";
 import type { CodeEditorActions } from "../../CodeEditor/CodeEditor";
 import CodeEditor from "../../CodeEditor/LazyCodeEditor";
-import DictionaryForm, { ValueType } from "../../Dictionary/Dictionary";
-import Dropdown, { DropdownValue } from "../../Dropdown/Dropdown";
+import DictionaryForm from "../../Dictionary/LazyDictionary";
+import { ValueType } from "../../Dictionary/DictionaryValueType";
+import Dropdown, {
+  DROPDOWN_NO_MATCHES_MESSAGE,
+  DropdownValue,
+} from "../../Dropdown/Dropdown";
 import {
   DropdownChange,
   getDropdownChange,
 } from "../../Dropdown/DropdownChange";
-import EntityDropdown from "../../EntityDropdown/EntityDropdown";
+import EntityDropdown from "../../EntityDropdown/LazyEntityDropdown";
+import { shouldAutoEnableQuickCreate } from "../../EntityDropdown/QuickCreateConfig";
 import FilePicker from "../../FilePicker/LazyFilePicker";
 import Input, { InputType } from "../../Input/Input";
 import TimePicker from "../../TimePicker/Index";
@@ -26,8 +32,8 @@ import RadioButtons, {
 } from "../../RadioButtons/GroupRadioButtons";
 import TextArea from "../../TextArea/TextArea";
 import Toggle from "../../Toggle/Toggle";
-import ColorPicker from "../Fields/ColorPicker";
-import IconPicker from "../Fields/IconPicker";
+import ColorPicker from "../Fields/LazyColorPicker";
+import IconPicker from "../Fields/LazyIconPicker";
 import FieldLabelElement from "../Fields/FieldLabel";
 import Field, { FormFieldStyleType } from "../Types/Field";
 import FormFieldSchemaType from "../Types/FormFieldSchemaType";
@@ -50,7 +56,7 @@ import { BasicRadioButtonOption } from "../../RadioButtons/BasicRadioButtons";
 import HorizontalRule from "../../HorizontalRule/HorizontalRule";
 import MarkdownEditor from "../../Markdown.tsx/LazyMarkdownEditor";
 import YamlEditor from "../../CodeEditor/LazyYamlEditor";
-import PeoplePicker from "../../PeoplePicker/PeoplePicker";
+import PeoplePicker from "../../PeoplePicker/LazyPeoplePicker";
 import {
   getPeoplePickerKinds,
   PeoplePickerChange,
@@ -122,9 +128,15 @@ const FormField: <T extends GenericObject>(
 ): ReactElement => {
   const { translateString, translateValue } = useTranslateValue();
   const translator: Translator = useTranslator();
-  const translatedPlaceholder: string | undefined = translateString(
-    props.field.placeholder,
-  );
+  /*
+   * The field's placeholder as written, in English. The control that draws
+   * it looks it up in the reader's language, once, as it does a placeholder
+   * it is given anywhere else. Looked up here too, it was looked up twice,
+   * and a translation that is itself an English key was translated again:
+   * Spanish read "Network" as "Red" and then "Rojo", German an OpenStack
+   * domain's "Default" as "Standard" and then "Normal" (#7663).
+   */
+  const fieldPlaceholder: string | undefined = props.field.placeholder;
 
   /*
    * Unique, stable id used to programmatically associate the field's <label>
@@ -481,9 +493,9 @@ const FormField: <T extends GenericObject>(
        */
       fieldDescription = (
         <>
-          {translatedDescription}
+          {readAsWritten(translatedDescription, translator.language)}
           {translatedDescription ? " " : null}
-          {timezoneSentence}
+          {readAsWritten(timezoneSentence, translator.language)}
         </>
       );
     }
@@ -605,6 +617,7 @@ const FormField: <T extends GenericObject>(
             description={getFieldDescription()}
             descriptionId={describedBy}
             sideLink={props.field.sideLink}
+            glossaryTerm={props.field.glossaryTerm}
             required={required}
             hideOptionalLabel={props.field.hideOptionalLabel}
             isHeading={props.field.styleType === FormFieldStyleType.Heading}
@@ -647,7 +660,8 @@ const FormField: <T extends GenericObject>(
                 (props.field.defaultValue as any) ||
                 undefined
               }
-              placeholder={translatedPlaceholder || undefined}
+              placeholder={fieldPlaceholder || undefined}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
             />
           )}
 
@@ -668,7 +682,8 @@ const FormField: <T extends GenericObject>(
                */
               isClearable={!required}
               disabled={props.isDisabled || props.field.disabled}
-              placeholder={translatedPlaceholder || ""}
+              placeholder={fieldPlaceholder || ""}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
               // The form holds the value; the field shows exactly that.
               value={
                 (props.currentValues &&
@@ -690,7 +705,8 @@ const FormField: <T extends GenericObject>(
                 props.setFieldTouched(props.fieldName, true);
               }}
               tabIndex={0}
-              placeholder={translatedPlaceholder || ""}
+              placeholder={fieldPlaceholder || ""}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
               initialValue={
                 props.currentValues &&
                 (props.currentValues as any)[props.fieldName]
@@ -727,6 +743,15 @@ const FormField: <T extends GenericObject>(
                  * server itself.
                  */
                 disabled={props.field.disabled}
+                /*
+                 * A required pick has no Clear, as the plain Dropdown below
+                 * has none: one is always picked, and another is picked from
+                 * the list in its place. A required record - a new
+                 * incident's severity, a status page resource's monitor -
+                 * offered Clear, and pressing it only made the form say the
+                 * field was required.
+                 */
+                isClearable={!required}
                 onChange={(
                   value: DropdownValue | Array<DropdownValue> | null,
                   change?: DropdownChange,
@@ -747,9 +772,23 @@ const FormField: <T extends GenericObject>(
                 valueField={props.field.dropdownModal.valueField}
                 query={props.field.dropdownModal.query}
                 emptyListText={props.field.dropdownModal.emptyListText}
+                notFoundLabel={props.field.dropdownModal.notFoundLabel}
+                heldValueQuery={props.field.dropdownModal.heldValueQuery}
+                searchFields={props.field.dropdownModal.searchFields}
+                descriptionField={props.field.dropdownModal.descriptionField}
+                allowQuickCreate={
+                  props.field.dropdownModal.allowQuickCreate !== undefined
+                    ? props.field.dropdownModal.allowQuickCreate
+                    : shouldAutoEnableQuickCreate({
+                        modelType: props.field.dropdownModal.type,
+                        valueField: props.field.dropdownModal.valueField,
+                        query: props.field.dropdownModal.query,
+                      })
+                }
                 onLabelsBulkAdded={props.field.onLabelsBulkAdded}
                 options={props.field.dropdownOptions || []}
-                placeholder={translatedPlaceholder || ""}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
                 value={
                   props.currentValues &&
                   (props.currentValues as any)[props.fieldName]
@@ -807,7 +846,24 @@ const FormField: <T extends GenericObject>(
                  */
                 isClearable={!required}
                 options={props.field.dropdownOptions || []}
-                placeholder={translatedPlaceholder || ""}
+                /*
+                 * The field's own words for an empty list (noOptionsText),
+                 * in the reader's language; a search that finds nothing
+                 * still says so as every dropdown does.
+                 */
+                {...(props.field.noOptionsText
+                  ? {
+                      noOptionsMessage: (inputValue: string): string => {
+                        return translator.translateText(
+                          inputValue.trim()
+                            ? DROPDOWN_NO_MATCHES_MESSAGE
+                            : props.field.noOptionsText!,
+                        ) as string;
+                      },
+                    }
+                  : {})}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
                 /*
                  * What the form holds, 0 included: an option whose value is
                  * 0 ("Don't repeat", "Immediately") is a choice, and a
@@ -977,6 +1033,7 @@ const FormField: <T extends GenericObject>(
                 dataTestId={props.field.dataTestId}
                 disableSpellCheck={props.field.disableSpellCheck}
                 autoGrow={props.field.autoGrow}
+                readsLeftToRight={props.field.readsLeftToRight}
                 onChange={async (value: string) => {
                   onChange(value);
                   props.setFieldValue(props.fieldName, value);
@@ -990,7 +1047,8 @@ const FormField: <T extends GenericObject>(
                     ? (props.currentValues as any)[props.fieldName]
                     : ""
                 }
-                placeholder={translatedPlaceholder || ""}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
               />,
             )}
 
@@ -1030,7 +1088,8 @@ const FormField: <T extends GenericObject>(
                     ? (props.currentValues as any)[props.fieldName]
                     : ""
                 }
-                placeholder={translatedPlaceholder || ""}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
               />,
             )}
 
@@ -1061,7 +1120,8 @@ const FormField: <T extends GenericObject>(
                   ? (props.currentValues as any)[props.fieldName]
                   : ""
               }
-              placeholder={translatedPlaceholder || ""}
+              placeholder={fieldPlaceholder || ""}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
             />
           )}
 
@@ -1092,7 +1152,8 @@ const FormField: <T extends GenericObject>(
                   ? (props.currentValues as any)[props.fieldName]
                   : ""
               }
-              placeholder={translatedPlaceholder || ""}
+              placeholder={fieldPlaceholder || ""}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
             />
           )}
 
@@ -1115,13 +1176,19 @@ const FormField: <T extends GenericObject>(
                   ? (props.currentValues as any)[props.fieldName]
                   : "",
 
-              placeholder: translatedPlaceholder || "",
+              placeholder: fieldPlaceholder || "",
+              isPlaceholderTranslated: props.field.isPlaceholderTranslated,
 
               ariaLabelledby: customElementDrawsOwnLabel
                 ? undefined
                 : fieldLabelId,
 
               ariaDescribedby: describedBy,
+
+              // Enter in a custom text box submits, as in the form's own.
+              onEnterPress: () => {
+                props.submitForm?.();
+              },
             })}
 
           {/*
@@ -1175,6 +1242,11 @@ const FormField: <T extends GenericObject>(
                   props.currentValues,
                 )}
                 whenNobodyPicked={props.field.peoplePicker.whenNobodyPicked}
+                onlyMembersOfTeamIds={
+                  props.field.peoplePicker.onlyMembersOfTeamIds
+                }
+                searchHint={props.field.peoplePicker.searchHint}
+                readOnly={props.field.peoplePicker.isReadOnly}
                 disabled={props.field.disabled}
                 error={props.touched && props.error ? props.error : undefined}
                 ariaLabelledby={fieldLabelId}
@@ -1210,7 +1282,8 @@ const FormField: <T extends GenericObject>(
                     ? (props.currentValues as any)[props.fieldName]
                     : ""
                 }
-                placeholder={translatedPlaceholder || ""}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
               />,
             )}
 
@@ -1278,7 +1351,8 @@ const FormField: <T extends GenericObject>(
                     ? []
                     : undefined
               }
-              placeholder={translatedPlaceholder || ""}
+              placeholder={fieldPlaceholder || ""}
+              isPlaceholderTranslated={props.field.isPlaceholderTranslated}
             />
           )}
 
@@ -1403,6 +1477,18 @@ const FormField: <T extends GenericObject>(
                     : undefined)
                 }
                 isOwnCredential={props.field.isOwnCredential}
+                showPasswordToggle={props.field.showPasswordToggle}
+                /*
+                 * A phone number: a phone offers its dial pad, and the field
+                 * reads left to right on every page (Input).
+                 */
+                inputMode={
+                  props.field.fieldType === FormFieldSchemaType.Phone
+                    ? "tel"
+                    : undefined
+                }
+                // A list of phone numbers typed as text reads so too.
+                readsLeftToRight={props.field.readsLeftToRight}
                 onChange={(value: string) => {
                   onChange(value);
                   props.setFieldValue(props.fieldName, value);
@@ -1418,7 +1504,13 @@ const FormField: <T extends GenericObject>(
                     ? inputInitialValue
                     : String(inputInitialValue ?? "")
                 }
-                placeholder={translatedPlaceholder || ""}
+                placeholder={fieldPlaceholder || ""}
+                isPlaceholderTranslated={props.field.isPlaceholderTranslated}
+                /*
+                 * An identifier (a claim's name) reads as written in every
+                 * language: Input does not look it up.
+                 */
+                isPlaceholderIdentifier={props.field.isPlaceholderIdentifier}
               />,
             )}
         </div>

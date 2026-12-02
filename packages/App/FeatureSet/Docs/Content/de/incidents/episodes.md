@@ -25,7 +25,7 @@ Beide nehmen bis zu 100 ausgewählte Vorfälle. Das Ergebnis sagt, wie viele hin
 
 ## Was das Hinzufügen bewirkt
 
-- **Ein Eintrag im Feed der Episode** nennt jeden hinzugefügten Vorfall: die ersten 20 mit Nummer und Titel, dann wie viele noch. Er wird einmal in den Slack- oder Microsoft-Teams-Kanal der Episode gepostet, nicht einmal pro Vorfall. Ein privater Vorfall wird nur mit seiner Nummer genannt.
+- **Ein Eintrag im Feed der Episode** nennt jeden hinzugefügten Vorfall: die ersten 20 mit Nummer und Titel, dann wie viele noch. Er wird einmal in den Slack- oder Microsoft-Teams-Kanal der Episode gepostet, nicht einmal pro Vorfall, und bei einer Episode, die mit den Vorfällen erstellt wird, folgt er dort auf die Erstellungsnachricht der Episode. Ein privater Vorfall wird nur mit seiner Nummer genannt.
 - **Der eigene Feed jedes Vorfalls** sagt, zu welcher Episode er hinzugefügt wurde.
 - **Der Schweregrad der Episode** wird auf den schwersten Vorfall angehoben, der einer bestehenden Episode hinzugefügt wird, und nie gesenkt. Eine neue Episode beginnt mit dem Schweregrad, den Sie wählen.
 - **Eine behobene Episode bleibt behoben.** Hinzufügen öffnet sie nicht wieder, und Hinzufügen ändert nie den Status eines Vorfalls.
@@ -37,7 +37,7 @@ Unter **Mitglieder-Vorfälle** nimmt **Entfernen** in einer Zeile, oder für die
 
 ## Eine Episode pro Vorfall
 
-Ein Vorfall kann gleichzeitig in mehreren Episoden sein. Damit jeder Vorfall in höchstens einer Episode ist, schalten Sie **Ein Vorfall kann nur in einer Episode sein** unter **Vorfälle → Einstellungen → Episodenzugehörigkeit** ein. Für Warnungen heißt der Schalter **Eine Warnung kann nur in einer Episode sein**, unter **Warnungen → Einstellungen → Episodenzugehörigkeit**. Beide sind aus, bis Sie sie einschalten, und nur Project Owners und Project Admins können sie ändern.
+Ein Vorfall kann gleichzeitig in mehreren Episoden sein. Damit jeder Vorfall in höchstens einer Episode ist, schalten Sie **Ein Vorfall kann nur in einer Episode sein** unter **Vorfälle → Einstellungen → Episodenzugehörigkeit** ein. Für Warnungen heißt der Schalter **Eine Warnung kann nur in einer Episode sein**, unter **Warnungen → Einstellungen → Episodenzugehörigkeit**. Beide sind aus, bis Sie sie einschalten, und nur Projektinhaber und Projektadministratoren können sie ändern.
 
 Solange er an ist, wird ein Vorfall, der in einer Episode ist, keiner anderen hinzugefügt:
 
@@ -51,7 +51,7 @@ Das Einschalten nimmt keinen Vorfall aus einer Episode heraus: Ein Vorfall, der 
 
 ## Wer hinzufügen darf
 
-Zum Hinzufügen braucht man die Berechtigung, Vorfälle zu einer Episode hinzuzufügen. Die Rollen Project Owner, Project Admin, Project Member, Incident Admin und Incident Member haben sie, ebenso eine eigene Rolle mit Create Incident Episode Member. Sie können nur Vorfälle hinzufügen, die Sie sehen können: Einen privaten Vorfall können nur seine Eigentümer und die Eigentümer und Admins des Projekts hinzufügen. Zu neuer Episode hinzufügen braucht außerdem die Berechtigung, eine Episode zu erstellen. Können Sie eine Aktion nicht nutzen, ist sie gesperrt, und ihr Tooltip nennt die fehlende Berechtigung.
+Zum Hinzufügen braucht man die Berechtigung, Vorfälle zu einer Episode hinzuzufügen. Die Rollen Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator und Vorfall-Mitglied haben sie, ebenso eine eigene Rolle mit Create Incident Episode Member. Sie können nur Vorfälle hinzufügen, die Sie sehen können: Einen privaten Vorfall können nur seine Eigentümer und die Projektinhaber und Projektadministratoren hinzufügen. Zu neuer Episode hinzufügen braucht außerdem die Berechtigung, eine Episode zu erstellen. Können Sie eine Aktion nicht nutzen, ist sie gesperrt, und ihr Tooltip nennt die fehlende Berechtigung.
 
 ## Mit der API
 
@@ -85,3 +85,11 @@ Die Antwort nennt jeden gesendeten Vorfall genau einmal: hinzugefügt, schon in 
 In einem Projekt, in dem ein Vorfall nur in einer Episode sein kann, kommt ein Vorfall, der in einer anderen Episode ist, unter `notAdded` zurück, mit `Already in another episode. An incident can be in only one episode in this project.` als Begründung.
 
 Für Warnungen senden Sie `alertEpisodeId` und `alertIds` an `/api/alert-episode-member/add-alerts`. Um eine Episode mit Vorfällen darin zu erstellen, senden Sie deren IDs mit der Anfrage, die die Episode erstellt, `POST /api/incident-episode`, als `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; für eine Warnungsepisode `POST /api/alert-episode` mit `alertIdsToAdd`. Lässt sich einer davon nicht hinzufügen, wird keine Episode erstellt.
+
+## Wer eine Vorfallepisode leitet
+
+Die **Übersicht** einer Vorfallepisode nennt in der Kopfzeile die Rolle **Vorfall-Kommandant** – wer die primäre Rolle Ihres Projekts unter den **Episodenrollen** der Episode innehat – und daneben die **Eigentümer** der Episode. Solange niemand die Rolle innehat und die Episode offen ist, öffnet **Zuweisen** direkt darunter eine Liste der Personen Ihres Projekts. Solange die Episode offen ist, übergibt der Name des Kommandanten die Rolle: Zeigen Sie darauf, und darunter erscheint **Zum Neuzuweisen klicken**; klicken Sie dann darauf oder drücken Sie darauf die Eingabetaste, und wen Sie auswählen, übernimmt die Rolle in einem Schritt, in der Episode und in jedem ihrer Vorfälle. Eine Rolle zu übergeben braucht die Berechtigung, die Rollen der Episode zu ändern: die Rollen **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Vorfall-Administrator** und **Vorfall-Mitglied** oder **Edit Incident Episode Role Member** in einer benutzerdefinierten Rolle, sofern die Berechtigung diese Episode erreicht. Für alle anderen und in einer behobenen Episode ist der Name einfacher Text. Warnungsepisoden haben keine Rollen.
+
+## Die Grundursache festhalten
+
+Auf der Seite **Grundursache** einer Episode halten Sie fest, warum sie eingetreten ist, einmal für alle ihre Vorfälle. Neben der Grundursache zeigt sie die Metriken hinter der Episode: die ihres ersten Vorfalls, des am frühesten gemeldeten, so wie die Telemetriekarte der **Übersicht** der Episode sie zeigt, rund um den Beginn der Episode und mit deren eigenen Zeitpunkten markiert. Wählen Sie einen anderen Zeitraum, ziehen Sie über ein Diagramm, um hineinzuzoomen, oder ändern und ergänzen Sie Metriken direkt dort; die Adresse der Seite behält, was Sie geändert haben, sodass ein Link darauf dieselben Diagramme öffnet. Hat dieser Vorfall keine Momentaufnahme einer Metrikprüfung behalten (etwa einer, der von Hand für einen Metrik-Monitor gemeldet wurde), zeigt die Seite die Metriken dieses Monitors so, wie der Monitor sie jetzt liest, und sagt das. Eine Episode, hinter deren erstem Vorfall keine Metriken stehen, zeigt nur die Grundursache.

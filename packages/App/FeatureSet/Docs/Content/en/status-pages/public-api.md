@@ -1,6 +1,6 @@
 # Public API
 
-Every status page answers a small set of read-only JSON endpoints: its overview, a summary, uptime, incidents, episodes, scheduled maintenance events and announcements. They are the endpoints the status page itself loads, so they return exactly what a visitor sees, and a public page needs no API key. Use them to show your status in your own app, a chat bot or a wall display.
+Every status page answers a small set of read-only JSON endpoints: its overview, a summary, uptime, incidents, episodes, maintenance events and announcements. They are the endpoints the status page itself loads, so they return exactly what a visitor sees, and a public page needs no API key. Use them to show your status in your own app, a chat bot or a wall display.
 
 :::cards
 - [Endpoints](#endpoints): One endpoint for each thing the page shows.
@@ -57,8 +57,8 @@ Wherever a path below says `{statusPageIdOrDomain}`, you can send the page's ID 
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | One incident. |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | The incident episodes the page lists. |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | One episode. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | The scheduled maintenance events the page lists, with their public notes and state changes. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | One scheduled maintenance event. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | The maintenance events the page lists, with their public notes and state changes. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | One maintenance event. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | The announcements the page lists. |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | One announcement. |
 
@@ -70,9 +70,13 @@ The endpoints follow the page's own settings, in the **What your status page sho
 
 **Which incidents a page returns.** The incidents endpoint returns the incidents on the page's monitors, less the ones limited to other status pages, and less every incident not limited to this page if the page only shows incidents scoped to it (see [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience)). Which pages an incident is limited to is never part of the response.
 
+**How a page lays its incidents out.** The overview and the incident and episode lists name the page's mode in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, or `None` on the overview of a page that shows neither. While the page shows both incidents and episodes, each episode in `episodes` and `activeEpisodes` carries `incidents`: the incidents of it the page shows, newest first, each with its `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` and `monitors`. An incident read by its ID then carries `partOfEpisodes`: each episode it is part of, with its `_id` and `title`. Grouped by episode, with **Show Incidents Grouped by Episode** on, the page draws an episode as one card and leaves its incidents out of the incident cards, and an episode with none of them is left out of the lists; `incidents` and `activeIncidents` still hold every incident the page shows, so a reader that ignores episodes misses none. Wherever an incident or an episode names its `monitors`, they are only the page's own.
+
 ## Read the overview
 
 The overview is one request for the whole page. It is the same data the status page draws, and it is at most 15 seconds old.
+
+The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-The overall status is the worst current status of the monitors and monitor groups on the page, the one with the highest priority. A monitor status looks like this:
+The overall status is the worst current status of the monitors and monitor groups on the page, the one with the highest priority. Resources the page shows as **Not monitored**, listed in `notMonitoredResourceIds`, are left out of it. A monitor status looks like this:
 
 ```json
 {
@@ -127,23 +131,27 @@ The overall status is the worst current status of the monitors and monitor group
 
 | Key | What it holds |
 | --- | ------------- |
-| `overallStatus` | The page's overall status, a monitor status as above. A page with nothing on it gets the project's lowest-priority status. |
+| `overallStatus` | The page's overall status, a monitor status as above. A page with nothing on it gets the project's lowest-priority status, and a page whose resources are all **Not monitored** gets `null`. |
 | `statusPage` | The page's public settings: its title, description, branding and what it shows. |
 | `statusPageResources` | Each resource: its display name, description, group, monitor or monitor group, and display options. |
 | `resourceGroups` | The groups, with `parentStatusPageGroupId` for nested groups. |
 | `monitorStatuses` | Every monitor status of the project, from the lowest priority to the highest. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | The current status of each monitor group on the page, and the monitors in it. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |
+| `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |
+| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | The unresolved incidents the page shows, their public notes and state changes, and the project's incident states. |
 | `timelineIncidents` | The incidents in the uptime bars' window, resolved ones included, for the bars' tooltips. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | The same for incident episodes. |
-| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | The scheduled maintenance events that are still to come or in progress, their public notes and state changes. |
-| `timelineScheduledMaintenanceEvents` | The scheduled maintenance events in the uptime bars' window that have started, in progress or over, for the bars' tooltips and day dialogs: the ones the page shows that hold one of its monitors, each listing only the page's monitors. |
+| `timelineEpisodes` | On a page that shows episodes but not incidents, what the uptime bars' tooltips and day dialogs list instead: each episode behind an incident in the bars' window, with only the `declaredAt` and the page's `monitors` of each of its incidents the page would show on its own. Empty on every other page. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | The same for incident episodes. Each episode carries `monitors`, the page's monitors that its shown incidents are on, and while the page shows incidents too, `incidents`. |
+| `incidentListMode` | How the page lays its incidents and episodes out: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` or `None`. |
+| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | The maintenance events that are still to come or in progress, their public notes and state changes. |
+| `timelineScheduledMaintenanceEvents` | The maintenance events in the uptime bars' window that have started, in progress or over, for the bars' tooltips and day dialogs: the ones the page shows that hold one of its monitors, each listing only the page's monitors. |
 | `activeAnnouncements` | The announcements showing now: started, and not ended. |
 
 ## Read the summary
 
-The summary is the overview cut down to what a monitoring tool asks of a page: each resource's status, and whether a scheduled maintenance event in progress affects it. It stays small however much history the page shows, and it is what another OneUptime's [External Status Page monitor](/docs/monitor/external-status-page-monitor#oneuptime-status-pages) reads. It comes from the same cache as the overview, after the same access rules.
+The summary is the overview cut down to what a monitoring tool asks of a page: each resource's status, and whether a maintenance event in progress affects it. It stays small however much history the page shows, and it is what another OneUptime's [External Status Page monitor](/docs/monitor/external-status-page-monitor#oneuptime-status-pages) reads. It comes from the same cache as the overview, after the same access rules.
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ The response:
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ The response:
 
 | Key | In the summary |
 | --- | -------------- |
-| `overallStatus` | The page's overall status, as its banner shows it: `name`, `color` and `isOperational`. |
-| `resources` | Each resource the page shows, in its order: its `name` on the page, its `groupName` with the groups above it, its `currentStatus`, and `isUnderMaintenance`. |
-| `activeIncidents` | The unresolved incidents the page shows, each with the `affectedResourceIds` of the resources it affects. |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | The scheduled maintenance events in progress and still to come, each with its `affectedResourceIds`. |
+| `overallStatus` | The page's overall status, as its banner shows it: `name`, `color` and `isOperational`. `null` when every resource on the page is **Not monitored**. |
+| `resources` | Each resource the page shows, in its order: its `name` on the page, its `groupName` with the groups above it, its `currentStatus`, `isMonitored`, and `isUnderMaintenance`. |
+| `activeIncidents` | The unresolved incidents the page shows, each with the `affectedResourceIds` of the resources it affects. On a page that shows episodes but not incidents, its active episodes, which its overview lists as its active incidents. |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | The maintenance events in progress and still to come, each with its `affectedResourceIds`. |
 
-A resource's `currentStatus` is `null` when the page does not show it. `isUnderMaintenance` is `true` while an event in progress names one of the resource's monitors, or a monitor in its monitor group, whatever status those monitors are in.
+A resource's `currentStatus` is `null` when the page does not show it, and when `isMonitored` is `false`: nothing checks the resource, because its monitor's monitoring is off or every monitor of its monitor group has it off, so the page shows it as **Not monitored**, or nothing has checked it yet, so the page shows it as **Not monitored yet**. `isUnderMaintenance` is `true` while an event in progress names one of the resource's monitors, or a monitor in its monitor group, whatever status those monitors are in.
 
 ## Uptime for a date range
 
@@ -276,7 +285,8 @@ The response:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ The response:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ The response:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,6 +337,7 @@ The response:
 | `groupUptimes` | One entry per group. A group's `uptimePercent` and `currentStatus` cover every resource beneath it, nested groups included; its `statusPageResourceUptimes` lists only the resources directly in it. Rebuild the tree with `parentStatusPageGroupId`. |
 | `uptimePercent` | Rounded to the resource's or group's own precision. `null` when the resource or group does not show an uptime percentage. |
 | `currentStatus` | `null` when the resource or group does not show its current status. |
+| `isMonitored` | `false` when the page shows the resource as **Not monitored**, and for a group when every resource beneath it is. Its `currentStatus` is then `null`. |
 
 Time counts as downtime when its monitor status is one of the page's **Counts as downtime** statuses.
 
@@ -338,7 +351,7 @@ The list endpoints answer `GET` as well as `POST`; the single-item endpoints and
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | Endpoint | Keys in the response |
 | -------- | -------------------- |
-| Incidents | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Episodes | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Scheduled maintenance events | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
+| Incidents | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Episodes | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Maintenance events | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
 | Announcements | `announcements`, `statusPageResources`, `monitorsInGroup` |
 
 A single-item request answers with the same keys, holding that one record.
@@ -398,9 +411,9 @@ An error answers with a status code and a JSON body that says why:
 
 ## Other ways to read a status page
 
-- **RSS.** Every status page serves `/rss`, a feed of its incidents, announcements and scheduled maintenance events, each dated as the page dates it. See [The embeddable badge and the RSS feed](/docs/status-pages/index#the-embeddable-badge-and-the-rss-feed).
+- **RSS.** Every status page serves `/rss`, a feed of its incidents and episodes, announcements and maintenance events, each dated as the page dates it, its incidents laid out as the page lays them out. See [The embeddable badge and the RSS feed](/docs/status-pages/index#the-embeddable-badge-and-the-rss-feed).
 - **llms.txt.** Next to `/rss`, every status page serves `/llms.txt`, which points AI agents at the RSS feed and the overview JSON.
-- **MCP.** AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **AI → MCP** in the page's side menu. See [MCP Server](/docs/ai/mcp-server).
+- **MCP.** AI agents can read the page through OneUptime's MCP server at `https://oneuptime.com/mcp`, with no API key, by passing the page's ID or domain as `statusPageIdOrDomain`. It is on by default; turn it off with **Enable MCP Server** under **Advanced → Sharing & Reports** (on the **MCP** tab) in the page's side menu. See [MCP Server](/docs/ai/mcp-server).
 - **The REST API.** To create or change status pages, resources, subscribers and announcements, use the [OneUptime API](/docs/api-reference/api-reference) with an API key.
 
 ## Next steps

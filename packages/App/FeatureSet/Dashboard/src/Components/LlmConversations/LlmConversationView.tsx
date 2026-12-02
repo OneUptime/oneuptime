@@ -1,6 +1,7 @@
 import React, {
   FunctionComponent,
   ReactElement,
+  ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -21,6 +22,7 @@ import {
   LlmConversationKey,
   LlmConversationKeyKind,
   LlmConversationKeyUtil,
+  LlmLogEventsRead,
 } from "Common/Types/Telemetry/LlmConversationApi";
 import {
   LlmTranscript,
@@ -30,13 +32,14 @@ import {
   LlmAnswerIssue,
   LlmAnswerIssueUtil,
 } from "Common/Types/Telemetry/LlmAnswerIssue";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import LlmIssueBadge from "./LlmIssueBadge";
 import LlmReplayBar from "./LlmReplayBar";
 import LlmTranscriptStepView from "./LlmTranscriptStepView";
+import LlmLogEventsNote from "./LlmLogEventsNote";
 import {
   LlmConversationView as LlmConversationViewData,
   fetchLlmConversation,
@@ -63,6 +66,12 @@ import {
   truncateLlmText,
 } from "./LlmConversationFormat";
 import { LlmServiceNames, useLlmServiceNames } from "./useLlmServiceNames";
+import LlmHiddenByScrubRule from "./LlmHiddenByScrubRule";
+import {
+  LlmConversationPeople,
+  getLlmConversationPeople,
+  getLlmConversationSpeaker,
+} from "./LlmConversationPeople";
 
 /*
  * ONE CONVERSATION, TO READ OR TO REPLAY.
@@ -93,7 +102,7 @@ const NO_STEPS: Array<LlmTranscriptStep> = [];
 interface Fact {
   key: string;
   icon: IconProp;
-  text: string;
+  content: ReactNode;
 }
 
 export function getLlmConversationTitle(data: {
@@ -377,41 +386,60 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
 
   const appNames: Array<string> = transcript.serviceIds
     .map((id: string): string => {
-      return services.names.get(id) || "";
+      return services.nameOf(id);
     })
     .filter((name: string): boolean => {
       return name.length > 0;
     });
 
   const firstTraceId: string = steps[0]?.call.traceId || "";
-  const personLabel: string = transcript.users[0] || "";
+  /*
+   * Who it was with: the people named, then "Hidden by a scrub rule" when
+   * a rule hid anyone in it (#10631). Who speaks the person's messages:
+   * their name, or "User" where a rule hid anyone, as any message could be
+   * theirs (getLlmConversationSpeaker).
+   */
+  const people: LlmConversationPeople = getLlmConversationPeople(
+    transcript.users,
+  );
+  const personLabel: string = getLlmConversationSpeaker(transcript.users);
 
   const facts: Array<Fact> = [];
 
-  if (personLabel) {
+  if (people.names.length > 0 || people.hasHidden) {
     facts.push({
       key: "person",
       icon: IconProp.User,
-      text: transcript.users.join(", "),
+      content: (
+        <>
+          {people.names.join(", ")}
+          {people.names.length > 0 && people.hasHidden ? ", " : ""}
+          {people.hasHidden ? <LlmHiddenByScrubRule /> : <></>}
+        </>
+      ),
     });
   }
 
   if (appNames.length > 0) {
-    facts.push({ key: "app", icon: IconProp.Cube, text: appNames.join(", ") });
+    facts.push({
+      key: "app",
+      icon: IconProp.Cube,
+      content: appNames.join(", "),
+    });
   }
 
   if (transcript.models.length > 0) {
     facts.push({
       key: "models",
       icon: IconProp.Sparkles,
-      text: transcript.models.join(", "),
+      content: transcript.models.join(", "),
     });
   }
 
   facts.push({
     key: "started",
     icon: IconProp.Calendar,
-    text: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+    content: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
       new Date(transcript.startMs),
     ),
   });
@@ -419,13 +447,13 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
   facts.push({
     key: "duration",
     icon: IconProp.Clock,
-    text: formatLlmDuration(transcript.endMs - transcript.startMs),
+    content: formatLlmDuration(transcript.endMs - transcript.startMs),
   });
 
   facts.push({
     key: "answers",
     icon: IconProp.ChatBubbleLeftRight,
-    text: translator.translatePlural(
+    content: translator.translatePlural(
       { one: "{{count}} answer", other: "{{count}} answers" },
       transcript.answerCount,
     ),
@@ -435,7 +463,7 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
     facts.push({
       key: "cost",
       icon: IconProp.CurrencyDollar,
-      text: formatLlmCost(transcript.costUsd),
+      content: formatLlmCost(transcript.costUsd),
     });
   }
 
@@ -443,7 +471,7 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
     facts.push({
       key: "tokens",
       icon: IconProp.Hashtag,
-      text: translator.translateTemplate("{{tokens}} tokens", {
+      content: translator.translateTemplate("{{tokens}} tokens", {
         tokens: formatLlmTokens(
           transcript.inputTokens + transcript.outputTokens,
         ),
@@ -516,7 +544,7 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
                         icon={fact.icon}
                         className="h-4 w-4 flex-shrink-0 text-gray-400"
                       />
-                      <div className="truncate">{fact.text}</div>
+                      <div className="truncate">{fact.content}</div>
                     </div>
                   );
                 })}
@@ -582,7 +610,26 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
           <></>
         )}
 
-        {!transcript.contentRecorded ? (
+        {/*
+         * Prompts and answers the app sends as GenAI log events that were
+         * not shown: the reader may not read its logs, or they could not be
+         * read. Said instead of "not recorded", which they may well be.
+         */}
+        {data.logEvents === LlmLogEventsRead.NotAllowed ||
+        data.logEvents === LlmLogEventsRead.Failed ? (
+          <LlmLogEventsNote
+            state={
+              data.logEvents === LlmLogEventsRead.NotAllowed
+                ? "notAllowed"
+                : "failed"
+            }
+            testIdPrefix="llm-conversation"
+            className="mt-4"
+            onRetry={() => {
+              setReloadToken(reloadToken + 1);
+            }}
+          />
+        ) : !transcript.contentRecorded ? (
           <div
             className="mt-4 flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800"
             data-testid="llm-conversation-no-content-note"
@@ -665,6 +712,10 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
                   step.call.spanId,
                 )}
                 setupRoute={setupRoute}
+                isContentHidden={
+                  data.logEvents === LlmLogEventsRead.NotAllowed ||
+                  data.logEvents === LlmLogEventsRead.Failed
+                }
                 onReplayFromHere={() => {
                   replay.goToStep(index);
                   replay.play();
@@ -702,11 +753,29 @@ const LlmConversationView: FunctionComponent = (): ReactElement => {
                   : pending.isTool
                     ? translator.translateTemplate(
                         "Running the tool… {{duration}}",
-                        { duration: formatLlmDuration(pending.elapsedMs) },
+                        {
+                          duration: composedValue(
+                            (sentence: Translator): string => {
+                              return formatLlmDuration(
+                                pending.elapsedMs,
+                                sentence,
+                              );
+                            },
+                          ),
+                        },
                       )
                     : translator.translateTemplate(
                         "AI is answering… {{duration}}",
-                        { duration: formatLlmDuration(pending.elapsedMs) },
+                        {
+                          duration: composedValue(
+                            (sentence: Translator): string => {
+                              return formatLlmDuration(
+                                pending.elapsedMs,
+                                sentence,
+                              );
+                            },
+                          ),
+                        },
                       )}
               </span>
             </div>

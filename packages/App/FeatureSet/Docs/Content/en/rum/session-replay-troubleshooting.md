@@ -252,6 +252,9 @@ Every line carries a stable `code`. Look yours up here.
 | `session-ended-idle` | Nothing happened on the page for 30 minutes, so the session ended — dated at the last activity, not at the moment the recorder noticed (`idleForMs` says how long ago that was). Nothing more is uploaded, and requests to your own origin carry no session id, until the user comes back; a tab left open with nobody at it does not start a new session every half hour. |
 | `recording-paused-idle` | Nobody pressed a key, clicked, moved the mouse, scrolled with the wheel or touched the page for 5 minutes, so recording paused (`idleForMs` says how long it had been). Nothing is captured or uploaded, and requests to your own origin carry no session id, until the next input resumes the same session — see [Idle time](/docs/telemetry/session-replay#idle-time). Normal on any tab left alone. |
 | `recording-resumed` | The user came back while recording was paused, so it resumed in the same session on a fresh snapshot (`pausedForMs` says for how long it had been paused). The player skips the stretch in between. |
+| `recording-paused-page` | The page paused recording with `OneUptimeReplay.pause()`. Nothing is captured until the page calls `OneUptimeReplay.resume()`; the visitor's input keeps the session open but does not resume recording. If this page should be recorded, find where it calls `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | The page resumed recording with `OneUptimeReplay.resume()`. Recording goes on in the same session from a fresh snapshot, or in a new session if that one ended while recording was paused. |
+| `recording-paused-page-rule` | This application's replay policy does not record this page (**Record only these pages** or **Never record these pages** on its **Replay Policy** page), so recording paused, and nothing of the page or its address is recorded. Recording goes on in the same session on the next page the policy records. If this page should be recorded, check those two lists. |
 | `session-rotated` | A new session started (the user came back after 30 minutes idle, the session reached 4 hours, `identify()` named a different user than the one the session belonged to — `rotationReason: "identity-change"` — or another tab of the same visitor started one first — `rotationReason: "adopted"`). The recording continues under a new id, `onSessionChange` listeners are told, and requests to your own origin carry the new id from then on. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` is not an array, so every command queued on it was ignored. It must be an array of `[command, ...arguments]` entries. |
 | `command-queue-unknown-command` | A queued command name was not recognised — check the spelling against the [JavaScript API](/docs/telemetry/session-replay#javascript-api). |
@@ -284,6 +287,18 @@ These record what your own code asked the recorder to do. They are useful for co
 | `api-revoke-consent` | `revokeConsent()` was called. Everything buffered was dropped and uploading stopped; the recorder keeps running into memory only, so a later `grantConsent()` continues on a fresh session. |
 | `api-stop` | `stop()` was called. The last chunk was uploaded and the session sealed; nothing records for the rest of the page's life. |
 | `api-no-recorder` | One of the calls above ran while no recorder was active — usually because it ran before the recorder artifact loaded. Push `[command, ...arguments]` entries onto `window.OneUptimeReplayQueue` instead, and they are applied as soon as it arrives. |
+
+### Product analytics events
+
+These come from the events the recorder sends for [Product Analytics](/docs/rum/product-analytics#send-events-and-metrics), beside the recording.
+
+| code | what it means |
+| --- | --- |
+| `analytics-started` | The application has product analytics events on, so the recorder sends each session's start, its page views and your `track()` and `metric()` calls. `userPropertyKeys` says how many user properties it keeps. |
+| `analytics-stopped` | The server will not take this page's events, so none are sent from it again. `status` 204 means the application has them or Session Replay off, 403 that the page's origin is not allowed, and 400 that this recorder sent a batch the server cannot read; `reason` says which. |
+| `metric-analytics-off` | `metric()` was called while the application has product analytics events off. Nothing was sent: turn them on under **Analytics Settings**. |
+| `metric-name-refused` | `metric()` was given a name it cannot send. A name starts with a letter, holds only letters, digits, `_`, `.`, `-` and `/`, is at most 100 characters, and does not start with `oneuptime.`. |
+| `metric-value-refused` | `metric()` was given a value that is not a finite number. Nothing was sent. |
 
 ## No request at all in the Network tab
 
@@ -402,11 +417,11 @@ Open your browser's developer tools on the dashboard tab (F12, or Cmd+Option+I o
 
 Recordings of a portal made before OneUptime loaded these files during playback, the ones that showed the offline bar on every replay, now play back with it hidden too, as long as the stylesheet they name is still served: nothing in a recording has to change.
 
-## The RUM application says "Disconnected"
+## The RUM application says "No recent traffic"
 
-The status pill and **Last Seen** on the application's page report when telemetry last arrived for that application. Session replay counts: both a recorder fetching its policy and an accepted chunk refresh it, so an application instrumented with the replay snippet alone stays Connected. In older versions only OpenTelemetry RUM telemetry did, so a replay-only application read "Disconnected" with a Last Seen days old while its recorders were working perfectly.
+The status pill and **Last Seen** on the application's page report when telemetry last arrived for that application. Session replay counts: both a recorder fetching its policy and an accepted chunk refresh it, so an application instrumented with the replay snippet alone shows **Receiving data** while people use the site. In older versions only OpenTelemetry RUM telemetry did, so a replay-only application looked idle, with a Last Seen days old, while its recorders were working perfectly.
 
-"Connected" therefore means *something* is reporting — not that everything is. Page views, error rate, p95 duration and clients come from the OpenTelemetry browser SDK, which is a separate install; when those read zero while recordings are arriving, the application's Overview page says so directly.
+**Receiving data** therefore means *something* is reporting — not that everything is. Page views, error rate, p95 duration and clients come from the OpenTelemetry browser SDK, which is a separate install; when those read zero while recordings are arriving, the application's Overview page says so directly.
 
 ## RUM telemetry is separate
 

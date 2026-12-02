@@ -30,7 +30,7 @@ const mockRouter: MockIdentityRouter = createMockIdentityRouter();
 
 /*
  * ---------------------------------------------------------------------------------------------
- * A private status page's "Require SSO for login", in every edition.
+ * A private status page's "Require SSO to sign in", in every edition.
  *
  * The three password surfaces of a status page - /login, /forgot-password and
  * /reset-password - and its two sign-in link surfaces - /send-magic-link and
@@ -329,7 +329,7 @@ const resetPassword: () => Promise<InvokeResult> =
       data: {
         statusPageId: STATUS_PAGE_ID,
         resetPasswordToken: "a-reset-token",
-        password: { _type: "HashedString", value: "a-new-password" },
+        password: { _type: "HashedString", value: "violet river lantern" },
       },
     });
   };

@@ -53,7 +53,7 @@ In **What happens**, pick **Create an alert**, **Declare an incident** or **Both
 
 ### Create the monitor
 
-Click **Create Monitor**. The monitor opens on its **Overview** page, and its first evaluation runs within a minute.
+Click **Create Monitor**. The monitor opens on its **Overview** page, and its first evaluation runs within a minute. The card at the top of the page charts what the monitor checks, as it reads it, over the past three hours: each criteria's value is a line across the query or formula it compares, the side that alerts shaded, and the monitor's status changes and the incidents and alerts it opens are marked on the timeline, so you can see how close the metric is to alerting. Pick another time range, drag across a chart to zoom in, or change and add metrics right there; a value on a sum or a count is drawn on ranges whose points are a minute long, as the monitor counts them.
 :::
 
 ## What it queries
@@ -97,7 +97,7 @@ The longer the window, the wider each time bucket, so one data point stands for 
 ## How it is evaluated
 
 - **Every minute.** A Metrics monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
-- **Queries, then formulas.** Each query returns one data point per time bucket of the time range, using its **Aggregate by**. Formulas are worked out for each bucket from the queries' data points.
+- **Queries, then formulas.** Each query returns one data point per time bucket of the time range, using its **Aggregate by**. Formulas are worked out for each bucket from the queries' data points. A query that counts what happened, the sum or the count of a counter or a histogram, counts 0 in a bucket it has no data point in, once the bucket has been over for a minute, so a failure share reads 0% where nothing failed. A gauge, an average or a percentile with no data point is unknown, and the formula leaves that bucket out.
 - **Then the rule's measure.** The rule reduces the data points of its metric to what it compares with its value, as **Measured as** says:
 
 | Measured as | In the custom criteria | The condition is checked against… |
@@ -111,12 +111,13 @@ The longer the window, the wider each time bucket, so one data point stands for 
 
 - **Criteria from top to bottom.** On a monitor without Group By, the first criteria that matches decides, so put the most severe one first. A grouped monitor checks every criteria for every series — see [Criteria evaluation differs](#criteria-evaluation-differs).
 - **No data is not zero.** When the query returns no data points in the time range, the rule does what **If there is no data** says, under **More fields** in **When to alert**: **Nothing** (the default — the rule does not match), **Count it as zero**, or **Alert, as if it matched**.
+- **A series that ends is no data.** When a collector's Prometheus receiver can no longer read a series, because its scrape failed or the series is gone, it sends a stale marker: a data point with no value. The series ends there. A marker is never a value of 0: a time bucket that holds only markers has no data point, and a marker beside real values changes none of them. So a failed scrape never fires a rule that alerts below a threshold, and a rule that alerts on silence fires once the time range holds nothing else.
 - **Every value needs the whole time range.** A series meets a rule measured as **Every value (the whole window)** only once its data points cover the time range, from its start to now, with no gap of more than one missing data point. Data that keeps arriving late — from CloudWatch, or from a collector whose clock runs behind — counts as far as it reaches, and the alert or incident says how late it arrives. A host, container or deployment that only just started reporting, or that went quiet for a while, waits until it has a whole time range of data, and the evaluation log says how far it has got: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. A series whose alert or incident is already open is judged on its data points alone, so a short gap in its data does not resolve it. When the metric reports less often than the time range is long, a lone data point counts for the whole range once it is a few minutes old; to judge how long a value lasts, make the time range at least two reporting intervals long.
 - **OneUptime's own downtime is not silence.** While the time range holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved, whatever **If there is no data** says. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Criteria
 
-These monitors always evaluate the **Metric Value** — the aggregated value of the configured metric query or formula. **When to alert** sets up one criteria from **Measured as**, **Time window**, **Condition** and **Value**. When the metric has a unit, pick the value's unit next to it. Its **Condition** reads **Above**, **At or above**, **Below**, **At or below**, **Exactly**, **Unusually high**, **Unusually low**, **Unusually high or low**, **Forecast to rise above** or **Forecast to fall below**. For several criteria, such as severity bands, click **Edit as custom criteria** under **More fields** in **What happens**: each criteria there has a **Metric**, an **Aggregation**, a **Condition** and a **Threshold**.
+These monitors always evaluate the **Metric Value** — the aggregated value of the configured metric query or formula. **When to alert** sets up one criteria from **Measured as**, **Time window**, **Condition** and **Value**. When the metric has a unit, pick the value's unit next to it. Its **Condition** reads **Above**, **At or above**, **Below**, **At or below**, **Exactly**, **Anything but**, **Unusually high**, **Unusually low**, **Unusually high or low**, **Forecast to rise above** or **Forecast to fall below**. For several criteria, such as severity bands, click **Edit as custom criteria** under **More fields** in **What happens**: each criteria there has a **Metric**, an **Aggregation**, a **Condition** and a **Threshold**.
 
 | Condition | Matches when the value is… |
 | --- | --- |
@@ -125,6 +126,7 @@ These monitors always evaluate the **Metric Value** — the aggregated value of 
 | **Less Than** | below the threshold |
 | **Less Than Or Equal To** | the threshold or below |
 | **Equal To** | exactly the threshold |
+| **Not Equal To** | anything but the threshold |
 | **Anomalously High** | above the range expected for this hour of the week |
 | **Anomalously Low** | below that range |
 | **Anomalous** | outside that range, either way |
@@ -193,10 +195,24 @@ Without Group By, the same monitor is a single scalar: the query collapses every
 
 Each per-group alert tracks its own group. When host A drops back under the threshold its alert resolves on its own, and host B's alert stays open until host B recovers. One group recovering never closes another group's alert.
 
+### Each series on the Overview
+
+The monitor's **Overview** lists each series its last check read in **Series**: the series' labels, as its alerts name them, its latest value, the criteria it meets and its open incident or alert. A series that keeps the monitor's status reads **Keeps the status**. A monitor with many series lists 50 of them, those that keep the status or meet a criteria first, and says how many there are.
+
+### What each alert keeps
+
+Each alert or incident opened for one group keeps the check that opened it for that group only: its series, its points and the evaluation summary. No kept check is larger than 256 KB, and the logs of one that had to be trimmed to fit say so.
+
+Alerts and incidents opened before this kept every group of the evaluation, up to tens of megabytes each, on the record and again on each of its state changes. After the upgrade, a job that runs every hour trims them a little at a time, keeping each record's own group, until none are left.
+
+> [!NOTE]
+> On a self-hosted install, PostgreSQL reuses the space the trimmed checks leave, but does not give it back to the disk. To shrink the database once they are trimmed, run `VACUUM FULL` on the biggest tables in a maintenance window, as it locks each table while it rewrites it, or use `pg_repack`, which does not.
+
 ### Criteria evaluation differs
 
-- **Grouped monitors evaluate every criteria.** Severity bands can therefore fire on different groups at the same time: with "Critical — greater than 95" above "Warning — greater than 80", a host at 96% opens a critical alert while a host at 85% opens a warning alert on the same check. A host that breaches both bands still gets exactly one alert — from the first matching criteria, so **order the criteria most severe first**.
+- **Grouped monitors evaluate every criteria.** Severity bands can therefore fire on different groups at the same time: with "Critical — greater than 95" above "Warning — greater than 80", a host at 96% opens a critical alert while a host at 85% opens a warning alert on the same check. A host that breaches both bands still gets exactly one alert — from the first matching criteria, so **order the criteria most severe first**. Bands are criteria on the same metric that differ only in their thresholds. Criteria on different metrics each open their own alert: a host past its CPU threshold and its memory threshold on one check gets two alerts.
 - **Ungrouped monitors stop at the first matching criteria.** Only that one criteria fires, which is another reason to put the alerting criteria above the healthy one: a broad healthy criteria placed first matches on nearly every check and prevents the alerting criteria below it from ever being evaluated.
+- **A grouped monitor's status comes back with the series that changed it.** The monitor has one status, set by the first criteria that matches among those that change the status: a warning that only alerts sets none. A criteria that only brings it back to its **Default Monitor Status**, opening no alert or incident, waits for the series that met a criteria setting another status, and matches once each of them meets it: a host that was never near the threshold does not bring the monitor back. Until then the monitor keeps its status, even when no criteria that changes the status matches, so a healthy criteria a little below the threshold keeps a series that hovers at it from flipping the status. Each series' alert still resolves on its own.
 
 | Host | Disk used | Critical (> 95) | Warning (> 80) | Alert raised |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Group by an attribute that genuinely identifies a distinct thing you would page 
 Do not group a metric that is already a single scalar for the whole system — a cluster-wide leader flag, a scheduler backlog, or a single host's CPU on a single-host monitor. Grouping those produces exactly one series and changes nothing except the alert titles.
 
 The grouping attribute values are also available as [template variables](/docs/monitor/incident-alert-templating) in the alert or incident title, description, and remediation notes — grouping by `host.name` lets the title read `Disk almost full on {{host.name}}`.
+
+## Alert on a PromQL expression
+
+A step can watch a PromQL expression instead of metric queries: the query language of Prometheus, over your project's metrics, as on the [PromQL](/docs/telemetry/promql) page. Each series the expression returns is judged on its own, as a grouped query's are: it opens its own alert or incident, which resolves when that series recovers or is no longer returned.
+
+:::steps
+### Switch to PromQL
+
+In **Metric to watch**, click **PromQL**. **Query Builder** goes back to metric queries.
+
+### Write the expression
+
+Type it, such as `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, or start from **Add a metric name**. The chart under it draws each series over the time window, and says what is wrong with an expression that does not run.
+
+### Set the rule
+
+In **When to alert**, pick how each series is **Measured as**, a **Time window**, a **Condition** and a **Value**, as for metric queries. The expression is evaluated at every minute of the window, so **Every value (the whole window)** over **Last 5 minutes** asks a series to breach for five minutes, as `for: 5m` does in a Prometheus alert rule.
+:::
+
+- **A comparison in the expression** keeps only the series it holds true for: `rate(errors_total[5m]) > 0.1` returns the series above 0.1, and no other. Click **Move to When to alert** to make it the rule's, so the chart shows every series and the rule judges each one.
+- **At most 100 series a check.** When the expression returns more, a check judges 100: first the series with an alert or incident open, then the others in the order of their labels. The rest are not judged on that check, so nothing opens or resolves for them, and the editor says the expression returns too many. Aggregate it with `sum by (...)`, or add label matchers.
+- **The limits of every PromQL query hold**, over the metrics of the services the monitor names, or of the whole project when it names none.
+- **Its charts draw the expression.** The card at the top of the monitor's **Overview** page charts every series the expression returns, and an incident or alert it opens charts the one series that opened it, with the criteria's value as a line and the side that alerts shaded. They read it as you may read it, with the same limits as the [PromQL](/docs/telemetry/promql) page.
+- **Its status changes link to the series' logs and traces.** **View Cause** on the monitor's **Status Timeline**, and the notification of the change, end with links to the logs and the traces of the series that set the status. They filter by the attributes the series' labels came from, as logs and spans keep them: `resource_host_name` is `resource.host.name`, and `job` is its service's name. A label that no one attribute made is left out: one the expression made, as `label_replace` does, one only metrics have, such as `le` and `quantile`, and one that two differently named attributes made. Each link says what it filters by and what it leaves out.
+- **The anomaly conditions are not offered**: an expression has no history of its own to compare with. The forecast conditions are.
 
 ## Troubleshooting
 

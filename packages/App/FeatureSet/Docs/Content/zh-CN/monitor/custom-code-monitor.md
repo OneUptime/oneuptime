@@ -38,7 +38,7 @@ sequenceDiagram
 :::steps
 ### 开始一个新监视器
 
-进入 **监视器**，点击 **创建监视器**。在 **监视器类型** 下点击 **更多监视器类型**，然后在 **合成监控** 下选择 **Custom JavaScript Code**，或在搜索框中输入 `script`。输入 **名称**，然后点击 **下一步**。
+进入 **监视器**，点击 **创建监视器**。在 **监视器类型** 下点击 **更多监视器类型**，然后在 **合成监控** 下选择 **自定义 JavaScript 代码**，或在搜索框中输入 `script`。输入 **名称**，然后点击 **下一步**。
 
 ### 添加脚本
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 包含引号的密钥值会破坏它周围的字符串。监视器无权使用的引用会按原样留在脚本中。如何创建密钥并选择哪些监视器可以使用它，请参阅 [监控密钥](/docs/monitor/monitor-secrets)。
 
+一次性验证码密钥保存的是网站的双因素设置密钥，而不是一个值。它的 `{{monitorSecrets.NAME}}` 是脚本开始时的验证码，而 `await oneuptime.getTotpCode("NAME")` 会在脚本请求时生成新的验证码。请参阅[使用一次性验证码登录](/docs/monitor/monitor-secrets#使用一次性验证码登录)。
+
 ## 自定义指标
 
 你可以在脚本中用 `oneuptime.captureMetric()` 函数记录自定义指标。这些指标存储在 OneUptime 中，可以通过 Metric Explorer 在仪表板上绘制成图表。
@@ -149,7 +151,7 @@ return {
 };
 ```
 
-记录之后，这些指标会以 `custom.monitor.api.response.time` 这样的名称出现在 Metric Explorer 中，也会出现在监视器 **指标** 页面的 **自定义指标** 下。OneUptime 会给每个数据点加上监视器和探测器，因此你可以绘制图表、设置告警，并按监视器、探测器或你提供的任何自定义属性筛选。
+记录之后，这些指标会以 `custom.monitor.api.response.time` 这样的名称出现在 Metric Explorer 中，也会出现在监视器 **指标** 页面的 **自定义指标** 下。OneUptime 会给每个数据点加上监视器和探测器，因此你可以绘制图表、设置警报，并按监视器、探测器或你提供的任何自定义属性筛选。
 
 ### 限制
 
@@ -165,11 +167,11 @@ return {
 
 有些属性名称属于 OneUptime 自己，脚本无法写入。如果你的脚本设置了其中之一，该属性会被丢弃（指标本身仍会记录），并且会在 OneUptime 服务器日志中写入一条指出该键名的警告。它们是：
 
-- 监视器的标识：`monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`isCustomMetric`。
+- 监视器的标识：`monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`monitorStepId`、`isCustomMetric`。
 - `oneuptime.` 或 `resource.` 命名空间中的所有内容，它们承载 OneUptime 在接收数据时打上的标识符。
-- 资源标识属性：`service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`ceph.cluster.name`、`storage.array.name` 和 `docker.swarm.cluster.name`。
+- 资源标识属性：`service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`xcp_ng.pool.id`、`ceph.cluster.name`、`storage.array.name` 和 `docker.swarm.cluster.name`。
 
-这些名称不只是标签：OneUptime 会把它们读回，当作数据点属于哪个资源的声明。带有 `service.name: payments-api` 的指标会出现在该服务的指标选项卡上；如果你之后创建按 `service.name` 分组的指标监视器，它的告警会关联到该服务、呼叫该服务的负责人，并在该服务的维护窗口期间保持静默。要把监视器与服务或主机关联起来，请改用监视器自己的标签。
+这些名称不只是标签：OneUptime 会把它们读回，当作数据点属于哪个资源的声明。带有 `service.name: payments-api` 的指标会出现在该服务的指标选项卡上；如果你之后创建按 `service.name` 分组的指标监视器，它的警报会关联到该服务、呼叫该服务的负责人，并在该服务的维护窗口期间保持静默。要把监视器与服务或主机关联起来，请改用监视器自己的标签。
 
 ## 条件
 
@@ -178,16 +180,16 @@ return {
 | 过滤器类型 | 检查内容 | 过滤条件 |
 | --- | --- | --- |
 | **错误** | 脚本抛出的错误（如果有）。 | 包含、不包含、等于、不等于、为空、不为空 |
-| **Result Value** | 脚本返回的 `data`。如果它是数字，就按数字比较。 | 同上，另加：大于、小于、大于或等于、小于或等于、是、否 |
+| **结果值** | 脚本返回的 `data`。如果它是数字，就按数字比较。 | 同上，另加：大于、小于、大于或等于、小于或等于、是、否 |
 | **执行时间（毫秒）** | 脚本运行了多长时间。 | 数值比较 |
 
-默认条件在 **错误** 为空时将监视器标记为在线，不为空时标记为离线，并附带一个事件，脚本再次成功时该事件会自动解决。在事件和告警模板中，这次运行可以用 `{{result}}`、`{{scriptError}}`、`{{logMessages}}` 和 `{{executionTimeInMs}}` 引用：请参阅 [事件与告警模板](/docs/monitor/incident-alert-templating)。
+默认条件在 **错误** 为空时将监视器标记为在线，不为空时标记为离线，并附带一个事件，脚本再次成功时该事件会自动解决。在事件和警报模板中，这次运行可以用 `{{result}}`、`{{scriptError}}`、`{{logMessages}}` 和 `{{executionTimeInMs}}` 引用：请参阅 [事件与警报模板](/docs/monitor/incident-alert-templating)。
 
-### 根据返回的数据告警
+### 根据返回的数据警报
 
-脚本作为 `data` 返回的内容就是监视器的 **Result Value**，条件可以对它进行比较，例如 _Result Value 等于 `UP`_。
+脚本作为 `data` 返回的内容就是监视器的 **结果值**，条件可以对它进行比较，例如 _结果值 等于 `UP`_。
 
-当 `data` 是对象或数组时，在 Result Value 过滤器上填写 **字段路径（可选）**，即可只比较其中一个字段而不是整个值。嵌套字段用点号，数组元素用 `[n]`：
+当 `data` 是对象或数组时，在“结果值”过滤器上填写 **字段路径（可选）**，即可只比较其中一个字段而不是整个值。嵌套字段用点号，数组元素用 `[n]`：
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ return {
 | `http`、`https` | 只有它们的 `Agent` 类，用于传给 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。没有 `request` 或 `get`。 |
 | `console.log` | 记录用于调试的数据。只有 `console.log`，没有 `console.error` 等其他方法。 |
 | `oneuptime.captureMetric` | 记录自定义指标。请参阅[自定义指标](#自定义指标)。 |
+| `oneuptime.getTotpCode` | 生成一次性验证码密钥的当前验证码：`await oneuptime.getTotpCode("NAME")`。请参阅[使用监控密钥](#使用监控密钥)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在脚本中等待。延迟永远不会超过脚本的超时时间。 |
 
 ## 注意事项
@@ -257,5 +260,5 @@ return {
 :::cards
 - [合成监控](/docs/monitor/synthetic-monitor): 驱动真实浏览器，而不是调用 API。
 - [监控密钥](/docs/monitor/monitor-secrets): 保存脚本使用的凭据。
-- [事件与告警模板](/docs/monitor/incident-alert-templating): 把脚本的结果和日志放进事件。
+- [事件与警报模板](/docs/monitor/incident-alert-templating): 把脚本的结果和日志放进事件。
 :::

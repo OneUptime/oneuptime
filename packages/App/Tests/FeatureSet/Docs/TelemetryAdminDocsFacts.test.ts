@@ -10,6 +10,8 @@ import {
   TelemetryAdminDocsPageEntry,
 } from "./TelemetryAdminDocsPages";
 import { readPage } from "./DocsContentSupport";
+import { withoutProductLevels } from "./DocsProductLevels";
+import ProductKey from "Common/Types/Product/ProductKey";
 import {
   MenuSection,
   PACKAGES_DIR,
@@ -49,10 +51,19 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "../../../FeatureSet/Telemetry/Services/LogDropFilterService";
 import LogScrubRuleService from "../../../FeatureSet/Telemetry/Services/LogScrubRuleService";
+import ExceptionUtil, {
+  ExceptionGroupingContent,
+  OccurrenceFingerprints,
+} from "../../../FeatureSet/Telemetry/Utils/Exception";
+import TraceScrubRuleService from "../../../FeatureSet/Telemetry/Services/TraceScrubRuleService";
+import SessionReplayScrubService from "../../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
+import { SessionReplayFormFieldNames } from "../../../FeatureSet/Telemetry/Utils/SessionReplayFormFields";
+import { compileScrubRule } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
 import TelemetryIngest, {
   getEffectiveRequestsPerMinuteLimit,
 } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
+import CacheGenerations from "Common/Server/Infrastructure/CacheGenerations";
 import Response from "Common/Server/Utils/Response";
 import TelemetryIngestionKeyRateLimiter, {
   TelemetryIngestionKeyLimitOutcome,
@@ -77,7 +88,7 @@ import {
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import Exception from "Common/Types/Exception/Exception";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONArray, JSONObject } from "Common/Types/JSON";
 import LogDropFilterAction from "Common/Types/Log/LogDropFilterAction";
 import LogScrubAction from "Common/Types/Log/LogScrubAction";
 import LogScrubField from "Common/Types/Log/LogScrubField";
@@ -94,18 +105,25 @@ import {
   shouldDropBySampling,
 } from "Common/Types/Telemetry/DropFilterSampling";
 import {
+  checkScrubRuleCustomRegex,
   LOG_SCRUB_RULE_DEFAULTS,
   SCRUB_RULE_REGEX_FLAGS,
   ScrubRegExp,
   TRACE_SCRUB_RULE_DEFAULTS,
 } from "Common/Types/Telemetry/ScrubRule";
+import { isScrubHashToken } from "Common/Types/Telemetry/ScrubHashTokenFormat";
+import { getScrubRuleFingerprint } from "Common/Types/Telemetry/ScrubRuleProof";
+import { buildScrubPatternForDataType } from "Common/Server/Utils/DataSecurity/Telemetry/TelemetryScrubCoverage";
 import TelemetryIngestionKeyPolicy, {
   DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE,
+  DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE,
 } from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
+import { TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryUsage";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
   IDENTITY_REGISTRATION_SURFACES,
+  MOBILE_ALLOWED_INGEST_SURFACES,
 } from "Common/Types/Telemetry/TelemetryIngestSurface";
 import TelemetryRetentionConfig, {
   HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS,
@@ -115,13 +133,28 @@ import { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TraceScrubField from "Common/Types/Trace/TraceScrubField";
+import TraceScrubPatternType from "Common/Types/Trace/TraceScrubPatternType";
 import OriginAllowList from "Common/Utils/Telemetry/OriginAllowList";
+import {
+  SCRUB_MAX_NESTED_VALUES_PER_RECORD,
+  SCRUB_MAX_VALUE_DEPTH,
+} from "Common/Utils/Telemetry/ScrubNestedValues";
+import { MAX_JSON_TEXTS_INSIDE_STRINGS } from "Common/Utils/Telemetry/ScrubJsonText";
+import SyslogAttribute from "Common/Types/Syslog/SyslogAttribute";
+import {
+  ParsedSyslogMessage,
+  parseSyslogMessage,
+  syslogStructuredDataAttributeKey,
+} from "Common/Utils/Syslog/SyslogMessageParser";
+import SyslogRawCopies from "Common/Utils/Syslog/SyslogRawCopies";
+import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
 /*
  * `jest` deliberately NOT imported from @jest/globals: the `jest.Mock`
  * type below must resolve to the same @types/jest global namespace as the
  * jest.fn()/jest.mock() calls (the StatusPageCertsJobs pattern).
  */
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 
@@ -307,6 +340,19 @@ function inlineCodes(text: string): Array<string> {
   );
 }
 
+// The list item a page writes under a bold lead, which must be there.
+function listItemOf(markdown: string, lead: string): string {
+  const item: string | undefined = markdown
+    .split("\n")
+    .find((line: string): boolean => {
+      return line.startsWith(`- **${lead}**`);
+    });
+
+  expect({ lead, found: item !== undefined }).toEqual({ lead, found: true });
+
+  return item as string;
+}
+
 // Every capture of a pattern in a piece of source, in order.
 function allMatches(source: string, pattern: RegExp): Array<string> {
   return Array.from(source.matchAll(pattern)).map(
@@ -444,6 +490,17 @@ function browserPolicy(
   });
 }
 
+// A Mobile key (#6457): pinned, as a Mobile key always is.
+function mobilePolicy(
+  overrides: Partial<TelemetryIngestionKeyPolicy>,
+): TelemetryIngestionKeyPolicy {
+  return policy({
+    keyType: TelemetryIngestionKeyType.Mobile,
+    pinnedServiceName: "storefront-ios",
+    ...overrides,
+  });
+}
+
 interface GuardAnswer {
   // The status the refusal is sent with, or 200 when the request went on.
   status: number;
@@ -517,6 +574,13 @@ async function guardAnswer(data: {
 
 const WITH_KEY: Record<string, string> = { "x-oneuptime-token": SECRET };
 
+/*
+ * The page for other tools' protocols, and its Sentry SDKs section: a
+ * Browser key carries a browser app's DSN, and the Sends row links there.
+ */
+const COMPATIBLE_ENDPOINTS: string = "telemetry/compatible-endpoints";
+const SENTRY_SDKS_LINK: string = `/docs/${COMPATIBLE_ENDPOINTS}#sentry-sdks`;
+
 describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
   const page: string = english(INGESTION_KEYS);
   const listPage: string = readDashboardSource(
@@ -549,7 +613,12 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
       "Telemetry & APM",
     );
 
-    expect(telemetry.items).toEqual(["Ingestion Keys", "Data Retention"]);
+    expect(telemetry.items).toEqual([
+      "Ingestion Keys",
+      "Data Retention",
+      "Privacy & Scrubbing",
+      "Usage",
+    ]);
     expect(startsCollapsed(SETTINGS_MENU, "Telemetry & APM")).toBe(true);
     expect(page).toContain(
       "Go to **Project Settings → Telemetry & APM → Ingestion Keys**. **Telemetry & APM** starts collapsed in the side menu: click it to open it.",
@@ -707,13 +776,15 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
     expect(page).toContain("x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY");
   });
 
-  it("accepts a Browser key only for traces, logs, metrics and session replays", () => {
+  it("accepts a Browser key only for traces, logs, metrics, session replays and Sentry events", () => {
     expect(Array.from(BROWSER_ALLOWED_INGEST_SURFACES).sort()).toEqual(
       [
         TelemetryIngestSurface.OtelTraces,
         TelemetryIngestSurface.OtelLogs,
         TelemetryIngestSurface.OtelMetrics,
         TelemetryIngestSurface.SessionReplay,
+        // A browser app's Sentry DSN, which is public by design (#7742).
+        TelemetryIngestSurface.Sentry,
       ].sort(),
     );
 
@@ -734,7 +805,7 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
     }
 
     const rows: Array<Array<string>> = tableRows(
-      section(page, "## Server or Browser"),
+      section(page, "## Server, Browser or Mobile"),
       "",
     );
 
@@ -746,10 +817,83 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
     expect(rows[1]).toEqual([
       "Sends",
       "Every kind of telemetry, to every endpoint",
-      "Traces, logs, metrics and session replays",
+      `Traces, logs, metrics, session replays and [Sentry events](${SENTRY_SDKS_LINK})`,
+      "That app's traces, logs and metrics, over OTLP/HTTP, and its session replays",
     ]);
+
+    /*
+     * A Mobile key sends what the Sends row says, and nothing else (#6457):
+     * its app's OTLP signals, and that app's session replays (#10540).
+     */
+    expect([...MOBILE_ALLOWED_INGEST_SURFACES].sort()).toEqual(
+      [
+        TelemetryIngestSurface.OtelTraces,
+        TelemetryIngestSurface.OtelLogs,
+        TelemetryIngestSurface.OtelMetrics,
+        TelemetryIngestSurface.SessionReplay,
+      ].sort(),
+    );
+    expect(rows[3]).toEqual([
+      "Origins",
+      "Not checked",
+      "Only the listed origins are accepted",
+      "A request from a web page is refused",
+    ]);
+    // The link opens the section that gives a browser app's DSN a Browser key.
+    expect(section(english(COMPATIBLE_ENDPOINTS), "## Sentry SDKs")).toContain(
+      "A browser app's DSN is public, so use a **Browser** ingestion key there, with your site's origins on it.",
+    );
     expect(page).toContain(
-      "OneUptime refuses a Browser key everywhere else, such as over gRPC and MQTT, for profiles, syslog, Fluent Bit and Fluentd, and for source map uploads.",
+      "OneUptime refuses a Browser key everywhere else, such as over gRPC and MQTT, for profiles, syslog, Fluent Bit and Fluentd, and for source map uploads, and a Mobile key anywhere but OTLP traces, logs and metrics over HTTP and its app's session replays.",
+    );
+  });
+
+  /*
+   * What a copy of a Mobile key can and cannot do (#6457), as the guard
+   * and the worker hold it: one app, its OTLP signals over HTTP, the
+   * Browser key's limit, the kill switch - and, said plainly, made-up data
+   * for that app.
+   */
+  it("says what a Mobile key limits, and what it cannot stop", () => {
+    const limits: string = section(page, "## What a Mobile key limits");
+
+    expect(limits).toContain(
+      "- **It writes only as one app.** Everything it sends is filed under its **Pinned Service Name** as a mobile RUM application, whatever service or host the sender names.",
+    );
+    expect(limits).toContain(
+      "- **It sends only that app's telemetry.** OTLP traces, logs and metrics over HTTP, and the app's session replays from its React Native recorder, with the key's **Pinned Service Name** as their `appIdentifier`. It is refused over gRPC and MQTT, for another app's session replays, profiles and source maps, on every other endpoint, and from any web page.",
+    );
+    // Its own app's session replays, and no other app's (#10540).
+    expect(
+      MOBILE_ALLOWED_INGEST_SURFACES.has(TelemetryIngestSurface.SessionReplay),
+    ).toBe(true);
+    for (const surface of [
+      TelemetryIngestSurface.Grpc,
+      TelemetryIngestSurface.Mqtt,
+      TelemetryIngestSurface.OtelProfiles,
+      TelemetryIngestSurface.SourceMap,
+      TelemetryIngestSurface.Sentry,
+    ]) {
+      expect({
+        surface,
+        mobile: MOBILE_ALLOWED_INGEST_SURFACES.has(surface),
+      }).toEqual({ surface, mobile: false });
+    }
+
+    expect(DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE).toBe(6000);
+    expect(
+      getEffectiveRequestsPerMinuteLimit(
+        mobilePolicy({}),
+        TelemetryIngestSurface.OtelTraces,
+      ),
+    ).toBe(DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE);
+    expect(limits).toContain(
+      `- **It is rate limited.** ${DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE.toLocaleString(
+        "en-US",
+      )} requests per minute for all copies together, unless you set its **Requests Per Minute Limit**.`,
+    );
+    expect(limits).toContain(
+      "What it cannot stop: someone who has your app can still send made-up traces, logs, metrics and session replays for that one app, up to the key's limit, until you turn the key off or it expires.",
     );
   });
 
@@ -779,7 +923,9 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
       DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE.toLocaleString("en-US");
 
     expect(page).toContain(
-      `| Requests per minute | No limit, unless you set one | ${limit}, unless you set another limit |`,
+      `| Requests per minute | No limit, unless you set one | ${limit}, unless you set another limit | ${DEFAULT_MOBILE_KEY_REQUESTS_PER_MINUTE.toLocaleString(
+        "en-US",
+      )}, unless you set another limit |`,
     );
     expect(page).toContain(
       `A Browser key gets ${limit} when you leave it empty.`,
@@ -873,7 +1019,7 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
       ].sort(),
     );
     expect(page).toContain(
-      "| **Pinned Service Name** | Files everything the key sends over OTLP/HTTP under this one service, whatever `service.name` the sender set.",
+      "| **Pinned Service Name** | Files everything the key sends over OTLP/HTTP under this one application, whatever `service.name` the sender set.",
     );
     expect(page).toContain(
       "The Kubernetes agent's Runner and AI agent, and the infrastructure AI agents, do not register with a pinned key: give them an unpinned Server key.",
@@ -891,9 +1037,7 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
     expect(keyPage).toContain('title={"Reset Secret Key"}');
     expect(keyPage).toContain("<ModelDelete");
     // The card's edit button and the delete card are drawn with the model's name.
-    expect(new TelemetryIngestionKey().singularName).toBe(
-      "Telemetry Ingestion Key",
-    );
+    expect(new TelemetryIngestionKey().singularName).toBe("Ingestion Key");
     expect(
       readCommonSource("UI/Components/ModelDetail/CardModelDetail.tsx"),
     ).toContain('template: "Edit {{itemName}}",');
@@ -916,18 +1060,43 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
       "`401`",
     ]);
     expect(rows[0]?.[1]).toContain(
-      "Click **Edit Telemetry Ingestion Key**, open **Access & Limits** and turn **Enabled** off.",
+      "Click **Edit Ingestion Key**, open **Access & Limits** and turn **Enabled** off.",
     );
   });
 
-  it("reaches every server within a minute, and records Last Used At every few minutes", () => {
+  /*
+   * Issue #8370: the lookup by secret - the HTTP and gRPC ingest paths - is
+   * kept under each key's generation, which an update or a delete renews
+   * through Redis, so a change reaches every server within
+   * CacheGenerations.SHARED_READ_TTL_MS (a second). While a server cannot
+   * reach Redis, its entries are kept for POSITIVE_TTL_MS, a minute.
+   */
+  it("reaches every server within seconds, a minute while a server cannot reach the cache, and records Last Used At every few minutes", () => {
+    expect(CacheGenerations.SHARED_READ_TTL_MS).toBe(1000);
     expect(numberConstant(keyService, "POSITIVE_TTL_MS")).toBe(60 * 1000);
+    expect(
+      between(
+        keyService,
+        "public async getPolicyFromSecretKey(",
+        "private async readPolicyBySecret(",
+      ),
+    ).toContain("=== cached.generation");
+    expect(
+      between(keyService, "protected override async onUpdateSuccess(", "\n  }"),
+    ).toContain("await this.forgetKeys(updatedItemIds);");
+    expect(
+      between(keyService, "protected override async onDeleteSuccess(", "\n  }"),
+    ).toContain("await this.forgetKeys(itemIdsBeforeDelete);");
     expect(numberConstant(keyService, "LAST_USED_THROTTLE_MS")).toBe(
       5 * 60 * 1000,
     );
     expect(page).toContain(
-      "**Changes reach every server within a minute.** Turning a key off, resetting its secret, or changing its origins, expiry or limit takes effect within about a minute.",
+      "**Changes reach every server within seconds.** Turning a key off, resetting its secret, or changing its origins, expiry or limit takes effect on every server within a few seconds.",
     );
+    expect(page).toContain(
+      ":::details Data still arrives after I turned the key off\nEach OneUptime server checks for a change to a key at least once a second, so a change reaches all of them within a few seconds, and requests after that are refused. While a server cannot reach OneUptime's cache, it may go by what it knew of the key for up to a minute.",
+    );
+    expect(page).not.toContain("within about a minute");
     expect(page).toContain(
       "**Last Used At** is updated every few minutes, not on every request.",
     );
@@ -977,6 +1146,9 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
         [422, "This telemetry ingestion key has been disabled."],
         [422, "A browser ingestion key cannot be used for"],
         [422, "did not send an Origin header"],
+        [422, "A mobile ingestion key cannot be used for"],
+        [422, "A mobile ingestion key can send session replays only"],
+        [422, "A mobile ingestion key cannot be used from a web page"],
         [422, "is not allowed for this browser ingestion key"],
         [422, "is pinned to a single service"],
         [429, "Too many telemetry requests for this ingestion key"],
@@ -1030,6 +1202,31 @@ describe("Ingestion Keys (telemetry/ingestion-keys)", () => {
           surface: TelemetryIngestSurface.OtelLogs,
           headers: WITH_KEY,
           resolvesTo: browserPolicy({}),
+        },
+      },
+      {
+        fragment: "A mobile ingestion key cannot be used for",
+        request: {
+          surface: TelemetryIngestSurface.OtelProfiles,
+          headers: WITH_KEY,
+          resolvesTo: mobilePolicy({}),
+        },
+      },
+      // A page's recording, sent with a Mobile key (#10540).
+      {
+        fragment: "A mobile ingestion key can send session replays only",
+        request: {
+          surface: TelemetryIngestSurface.SessionReplay,
+          headers: WITH_KEY,
+          resolvesTo: mobilePolicy({}),
+        },
+      },
+      {
+        fragment: "A mobile ingestion key cannot be used from a web page",
+        request: {
+          surface: TelemetryIngestSurface.OtelTraces,
+          headers: { ...WITH_KEY, origin: ALLOWED_ORIGIN },
+          resolvesTo: mobilePolicy({}),
         },
       },
       {
@@ -1299,6 +1496,25 @@ describe("Data Retention (telemetry/data-retention)", () => {
     );
   });
 
+  /*
+   * #10432: security events are kept by the same settings, and what reads
+   * them back - detection rules, Run on Past Events, hunts - reads only as
+   * far as they go, as the card that sets the default says.
+   */
+  it("keeps security events the same way, and says what reads them back is held to it", () => {
+    const ingest: string = readPackageFile(
+      "App/FeatureSet/Telemetry/Services/SecurityEventsIngestService.ts",
+    );
+
+    expect(ingest).toContain('pillar: "securityEvents",');
+    expect(settings).toContain(
+      "How long telemetry is kept when no override applies, security events included: Security Events' rules, Run on Past Events and hunts read back only this far.",
+    );
+    expect(page).toContain(
+      "**Security events are kept the same way.** Detection rules, Run on Past Events and hunts read back only as far as security events are kept, and say so where they would need more: see [Security Events](/docs/telemetry/security-events).",
+    );
+  });
+
   it("names the resources whose Settings page has the two retention cards", () => {
     const pages: Array<string> = [
       "Service",
@@ -1443,9 +1659,22 @@ describe("Data Retention (telemetry/data-retention)", () => {
 
     expect(admin).toContain("Leave empty for 1 day.");
     expect(admin).toContain("Leave empty for 30 days.");
+    expect(admin).toContain(
+      `Leave empty for ${TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS} days.`,
+    );
+
+    // The limit on resolved incidents and alerts, a card of its own (#6941).
+    const limits: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/ResolvedRecordRetentionLimitsCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
-      expect(admin).toContain(`title: "${label}",`);
+      expect({
+        label,
+        isDrawn:
+          admin.includes(`title: "${label}",`) ||
+          limits.includes(`translationKey("${label}")`),
+      }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
     }
 
@@ -1459,6 +1688,9 @@ describe("Data Retention (telemetry/data-retention)", () => {
       `${DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS} days unless changed`,
       "1 day unless changed",
       "30 days unless changed",
+      `${TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS} days unless changed`,
+      // Every project starts at Never (Types/Retention/ResolvedRecordRetention).
+      "Until the project picks a length",
     ]);
   });
 
@@ -1471,8 +1703,11 @@ describe("Data Retention (telemetry/data-retention)", () => {
     ).toContain(
       "this.getBillableRetentionInDays(data.retentionInDays) *\n      this.unitCostInUSD",
     );
+    // The telemetry plans are made where their class is (#11566).
     expect(
-      readCommonSource("Server/Types/Billing/MeteredPlan/AllMeteredPlans.ts"),
+      readCommonSource(
+        "Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan.ts",
+      ),
     ).toContain(
       "TELEMETRY_PRICE_IN_USD_PER_GB / TELEMETRY_PRICE_RETENTION_IN_DAYS;",
     );
@@ -1483,11 +1718,12 @@ describe("Data Retention (telemetry/data-retention)", () => {
 
     expect(usage).toContain('title: "Telemetry Usage History",');
     expect(usage).toContain('title: "Data Retention (in Days)",');
+    // The Usage page is a telemetry setting, on every install (issue #5916).
     expect(
-      sectionByTitle(menuSections(SETTINGS_MENU), "Billing and Invoices").items,
-    ).toContain("Usage History");
+      sectionByTitle(menuSections(SETTINGS_MENU), "Telemetry & APM").items,
+    ).toContain("Usage");
     expect(page).toContain(
-      "telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. **Project Settings → Billing and Invoices → Usage History**",
+      "telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. **Project Settings → Telemetry & APM → Usage**",
     );
   });
 
@@ -1501,13 +1737,14 @@ describe("Data Retention (telemetry/data-retention)", () => {
     expect(meteredPlan).toContain(
       "return Math.max(retentionInDays, this.minimumBillableRetentionInDays);",
     );
-    // The row keeps the days the telemetry is kept: Usage History shows them.
+    // The row keeps the days the telemetry is kept: the Usage page shows them.
     expect(
       readCommonSource("Server/Services/TelemetryUsageBillingService.ts"),
     ).toContain("retainTelemetryDataForDays: data.retentionInDays,");
 
+    // The telemetry plans, made where their class is (#11566).
     const plans: string = readCommonSource(
-      "Server/Types/Billing/MeteredPlan/AllMeteredPlans.ts",
+      "Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan.ts",
     );
 
     for (const productType of [
@@ -1616,6 +1853,44 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
       { body, attributes: {} },
       rules as never,
     )["body"] as string;
+  }
+
+  // A log's attributes after one rule of the pattern type, which redacts.
+  function scrubbedAttributes(
+    attributes: JSONObject,
+    patternType: string,
+  ): JSONObject {
+    return LogScrubRuleService.scrubLog({ body: "", attributes }, [
+      scrubRule(patternType, LogScrubAction.Redact),
+    ] as never)["attributes"] as JSONObject;
+  }
+
+  const getTraceRegex: GetRegex = (
+    TraceScrubRuleService as unknown as { getRegexForPattern: GetRegex }
+  ).getRegexForPattern.bind(TraceScrubRuleService);
+
+  // A compiled trace scrub rule that redacts, as ingest loads one.
+  function traceScrubRule(
+    patternType: string,
+    fields: string,
+  ): { rule: TraceScrubRule; regex: ScrubRegExp } {
+    const rule: TraceScrubRule = new TraceScrubRule();
+    rule.patternType = patternType;
+    rule.scrubAction = LogScrubAction.Redact;
+    rule.fieldsToScrub = fields;
+
+    return { rule, regex: getTraceRegex(patternType) as ScrubRegExp };
+  }
+
+  // A value inside `lists` lists, as OTLP arrayValues that deep are read.
+  function nested(value: unknown, lists: number): unknown {
+    let wrapped: unknown = value;
+
+    for (let level: number = 0; level < lists; level++) {
+      wrapped = [wrapped];
+    }
+
+    return wrapped;
   }
 
   it("lives under Logs → Settings and Traces → Settings, with Pipelines and Recording Rules", () => {
@@ -1732,6 +2007,123 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     ).toContain("LogService.");
     expect(page).toContain(
       "**A dropped record is gone.** No search, chart, monitor or recording rule ever sees it, and no exception is made from it. On OneUptime Cloud, it is not billed either.",
+    );
+  });
+
+  /*
+   * #10434: an exception is grouped by what it said before the rules ran,
+   * so a rule added later never makes an exception a new one; and a new one
+   * whose grouped text a rule hid is grouped under a fingerprint keyed to
+   * the project, as a Hash token is.
+   */
+  it("groups an exception by what it said before scrubbing, keyed to the project where a rule hid what groups it", () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const primaryEntityId: ObjectID = ObjectID.generate();
+    const arrived: ExceptionGroupingContent = {
+      exceptionType: "CartNotFoundError",
+      message: "No cart for ada@example.com",
+      stackTrace: "",
+    };
+    const stored: ExceptionGroupingContent = {
+      ...arrived,
+      message: scrubbedBody(arrived.message, [
+        scrubRule(LogScrubPatternType.Email, LogScrubAction.Redact),
+      ]),
+    };
+    const asItArrived: {
+      projectId: ObjectID;
+      primaryEntityId: ObjectID;
+    } & ExceptionGroupingContent = { projectId, primaryEntityId, ...arrived };
+
+    expect(stored.message).toBe("No cart for [REDACTED]");
+
+    const fingerprints: OccurrenceFingerprints =
+      ExceptionUtil.getOccurrenceFingerprints({
+        projectId,
+        primaryEntityId,
+        arrived,
+        stored,
+        findsGroupsOfStoredText: true,
+      });
+
+    // The exception from before the rule is found by what it said as it arrived.
+    expect(fingerprints.fingerprintCandidates).toContain(
+      ExceptionUtil.getFingerprint(asItArrived),
+    );
+    expect(fingerprints.fingerprintCandidates).toContain(
+      ExceptionUtil.getFingerprintV2(asItArrived),
+    );
+    /*
+     * An address is folded before it is hashed (<EMAIL>), so it reaches no
+     * fingerprint: a new exception is made under grouping v4's (#10898) as
+     * it would be without the rule, and nothing is moved.
+     */
+    expect(fingerprints.fingerprintV2).toBe(
+      ExceptionUtil.getFingerprintV4(asItArrived),
+    );
+    expect(fingerprints.fingerprintRekeys).toBeUndefined();
+
+    // A value nothing folds reaches it: a name, which the keyed one hides.
+    const named: ExceptionGroupingContent = {
+      exceptionType: "AccountError",
+      message: "No account for Ada Lovelace",
+      stackTrace: "",
+    };
+    const namedFingerprints: OccurrenceFingerprints =
+      ExceptionUtil.getOccurrenceFingerprints({
+        projectId,
+        primaryEntityId,
+        arrived: named,
+        stored: { ...named, message: "No account for [REDACTED]" },
+      });
+    const namedAsItArrived: {
+      projectId: ObjectID;
+      primaryEntityId: ObjectID;
+    } & ExceptionGroupingContent = { projectId, primaryEntityId, ...named };
+
+    expect(namedFingerprints.fingerprintV2).not.toBe(
+      ExceptionUtil.getFingerprintV4(namedAsItArrived),
+    );
+    // An exception made before the rule under an unkeyed one moves (#10619).
+    expect(
+      namedFingerprints.fingerprintRekeys?.[
+        ExceptionUtil.getFingerprintV4(namedAsItArrived)
+      ],
+    ).toBe(namedFingerprints.fingerprintV2);
+    // And one made under v3's moves to v3's keyed one, as before.
+    expect(
+      namedFingerprints.fingerprintRekeys?.[
+        ExceptionUtil.getFingerprintV3(namedAsItArrived)
+      ],
+    ).toBeDefined();
+    expect(
+      namedFingerprints.fingerprintRekeys?.[
+        ExceptionUtil.getFingerprintV3(namedAsItArrived)
+      ],
+    ).not.toBe(namedFingerprints.fingerprintV2);
+
+    // The keyed one is keyed per project from the installation's secret.
+    const keyed: string = readCommonSource(
+      "Server/Utils/Telemetry/KeyedExceptionFingerprint.ts",
+    );
+    expect(keyed).toContain(
+      '.createHmac("sha256", EncryptionSecret.toString())',
+    );
+    expect(keyed).toContain("`${PROJECT_KEY_DERIVATION_LABEL}:${id}`");
+
+    // Both ingests group an exception so, the logs ingest off the record as it arrived.
+    for (const ingest of [logsIngest, tracesIngest]) {
+      expect(ingest).toContain("ExceptionUtil.getOccurrenceFingerprints({");
+    }
+    expect(logsIngest).toContain(
+      "LogPipelineService.processLog(data.arrivedRow, data.pipelines)",
+    );
+
+    expect(page).toContain(
+      "Each exception is still grouped by what it said before scrubbing, so adding a rule never turns an exception you already have into a new one, or sets off **New Exception** for it again.",
+    );
+    expect(page).toContain(
+      "When a rule hides part of what a new exception is grouped by, its fingerprint is keyed to your project, as a Hash token is, so no one can work it back to what was hidden. An exception made before the rule moves to such a fingerprint on its next occurrence the rule changes; its occurrences recorded before keep the old one until their retention ends.",
     );
   });
 
@@ -2004,22 +2396,79 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     );
 
     const examples: Record<string, Array<string>> = {
-      [LogScrubPatternType.Email]: ["jane@example.com"],
-      [LogScrubPatternType.CreditCard]: ["4111 1111 1111 1111"],
-      [LogScrubPatternType.SSN]: ["123-45-6789"],
-      [LogScrubPatternType.PhoneNumber]: ["555-123-4567"],
-      [LogScrubPatternType.IPAddress]: ["192.168.1.1"],
+      // In another script too (#10960), and typed in fullwidth (#11385).
+      [LogScrubPatternType.Email]: [
+        "jane@example.com",
+        "张伟@example.com",
+        "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+      ],
+      // In another script's digits too (#10960), typed wholly in fullwidth (#11115), and apart by another dash (#11385).
+      [LogScrubPatternType.CreditCard]: [
+        "4111 1111 1111 1111",
+        "４１１１ １１１１ １１１１ １１１１",
+        "４１１１－１１１１－１１１１－１１１１",
+        "4111–1111–1111–1111",
+      ],
+      // In another script's digits too (#11030).
+      [LogScrubPatternType.SSN]: ["123-45-6789", "１２３-４５-６７８９"],
+      // An international one too (#11025), and one typed wholly in fullwidth (#11115).
+      [LogScrubPatternType.PhoneNumber]: [
+        "555-123-4567",
+        "+44 20 7946 0958",
+        "＋８１ ３－１２３４－５６７８",
+      ],
+      /*
+       * Public ones: a private address is no one's, and is kept (#10393). One
+       * group each side of "::" is an address too (#10466).
+       */
+      [LogScrubPatternType.IPAddress]: [
+        "203.0.113.7",
+        "2001:db8::1",
+        "2001::1",
+      ],
+      // UK and Canadian postcodes by their own shapes (#11502).
+      [LogScrubPatternType.PostalCode]: ["SW1A 2AA", "K1A 0B1"],
+      // A pair of coordinates by its own shape (#11502).
+      [LogScrubPatternType.Coordinates]: ["51.50722, -0.12750"],
+    };
+    /*
+     * A row's key that names its type (#11383): a value alone under it is
+     * one - each key is held to the value its row says it names. A US ZIP
+     * code and one coordinate are found only so, or beside a word (#11502).
+     */
+    const keys: Record<string, [string, string]> = {
+      [LogScrubPatternType.SSN]: ["customer.ssn", "536221234"],
+      [LogScrubPatternType.PhoneNumber]: ["user.phone", "02012345678"],
+      [LogScrubPatternType.PostalCode]: ["address.zip", "94107"],
+      [LogScrubPatternType.Coordinates]: ["location.lat", "37.77493"],
     };
     const rows: Array<Array<string>> = tableRows(page, "Pattern Type");
 
     Object.keys(examples).forEach(
       (patternType: string, index: number): void => {
-        const written: Array<string> = inlineCodes(rows[index]?.[1] || "");
+        const codes: Array<string> = inlineCodes(rows[index]?.[1] || "");
+        const key: [string, string] | undefined = keys[patternType];
+        const written: Array<string> = key
+          ? codes.filter((code: string): boolean => {
+              return code !== key[0];
+            })
+          : codes;
 
         expect({ patternType, written }).toEqual({
           patternType,
           written: examples[patternType],
         });
+
+        if (key) {
+          expect(codes).toContain(key[0]);
+          expect(
+            scrubbedAttributes({ [key[0]]: key[1] }, patternType)[key[0]],
+          ).toBe("[REDACTED]");
+          // Under a key that names nothing, the same value is kept.
+          expect(
+            scrubbedAttributes({ "order.id": key[1] }, patternType)["order.id"],
+          ).toBe(key[1]);
+        }
 
         for (const example of written) {
           const regex: ScrubRegExp = getRegexForPattern(
@@ -2042,7 +2491,15 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
       LogScrubPatternType.SensitiveKeys,
     ) as ScrubRegExp;
 
-    for (const key of inlineCodes(rows[5]?.[1] || "")) {
+    const keysRow: Array<string> | undefined = rows.find(
+      (row: Array<string>): boolean => {
+        return unbold(row[0] as string) === "Sensitive Attribute Keys";
+      },
+    );
+
+    expect(inlineCodes(keysRow?.[1] || "").length).toBeGreaterThan(0);
+
+    for (const key of inlineCodes(keysRow?.[1] || "")) {
       expect({ key, caught: keyRegex.test(key) }).toEqual({
         key,
         caught: true,
@@ -2051,6 +2508,126 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
 
     // A custom pattern is matched with its case, and only with the g flag.
     expect(SCRUB_RULE_REGEX_FLAGS).toBe("g");
+  });
+
+  /*
+   * #11025, #11030: what the SSN and Phone Number rows say beside their
+   * examples - each written the other ways the row names, and what the
+   * Phone Number rule leaves.
+   */
+  it("hides a Social Security number and a phone number the ways their rows say, and leaves what is no phone number", () => {
+    const rows: Array<Array<string>> = tableRows(page, "Pattern Type");
+    const rowOf: (label: string) => string = (label: string): string => {
+      return rows.find((row: Array<string>): boolean => {
+        return unbold(row[0] as string) === label;
+      })![1] as string;
+    };
+    const leftOf: (patternType: string, value: string) => string = (
+      patternType: string,
+      value: string,
+    ): string => {
+      return (getRegexForPattern(patternType) as ScrubRegExp).replace(
+        value,
+        (): string => {
+          return "";
+        },
+      );
+    };
+
+    expect(rowOf("SSN (Social Security Number)")).toContain(
+      "also set apart by dots, spaces or another dash, in a URL, in another script's digits, such as `１２３-４５-６７８９`, and typed wholly in fullwidth, and nine digits in a row beside a word that names them or alone under a key that names them, such as `customer.ssn`",
+    );
+    for (const value of [
+      "536.22.8731",
+      "536 22 8731",
+      "٥٣٦-٢٢-٨٧٣١",
+      // In a URL, with %20 or a form's "+" between its groups (#11199).
+      "536%2022%208731",
+      "536+22+8731",
+      // Typed wholly in fullwidth (#11115).
+      "５３６－２２－８７３１",
+      "５３６　２２　８７３１",
+      // Set apart by another dash (#11385).
+      "536\u201322\u20138731",
+      "536\u221222\u22128731",
+      "５３６ー２２ー８７３１",
+    ]) {
+      expect({ value, left: leftOf(LogScrubPatternType.SSN, value) }).toEqual({
+        value,
+        left: "",
+      });
+    }
+    // Nine digits in a row beside a word that names them, and not beside none (#11114).
+    expect(leftOf(LogScrubPatternType.SSN, "SSN 536221234")).toBe("SSN ");
+    expect(leftOf(LogScrubPatternType.SSN, "ref 536221234")).toBe(
+      "ref 536221234",
+    );
+
+    expect(rowOf("Phone Number")).toContain(
+      "international ones in the groups people write them in, also set apart by another dash, in a percent-encoded URL, as a form writes one, in another script's digits and typed wholly in fullwidth, such as `＋８１ ３－１２３４－５６７８`, and a national number beside a word that names it or alone under a key that names it, such as `user.phone`, but not a decimal, a time zone's offset or a version",
+    );
+    for (const value of [
+      "+49 30 123456",
+      "+44 (0)20 7946 0958",
+      "%2B44%2020%207946%200958",
+      // As a form writes one, a "+" for each space (#11199).
+      "%2B44+20+7946+0958",
+      "+٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨",
+      // Typed wholly in fullwidth, an ideographic space too (#11115).
+      "＋８１　３－１２３４－５６７８",
+      "（４１５）３２１－８７３１",
+      // Set apart by another dash (#11385).
+      "＋８１ ３ー１２３４ー５６７８",
+      "+44 20 7123\u20114567",
+      "(415) 321\u20138731",
+    ]) {
+      expect({
+        value,
+        left: leftOf(LogScrubPatternType.PhoneNumber, value),
+      }).toEqual({ value, left: "" });
+    }
+    for (const value of [
+      "+51.507217",
+      "UTC +1 2026-11-24",
+      "v1.2.3+build.5",
+      "＋５１．５０７２１７",
+    ]) {
+      expect({
+        value,
+        left: leftOf(LogScrubPatternType.PhoneNumber, value),
+      }).toEqual({ value, left: value });
+    }
+    // A national number beside a word that names it, and not beside none (#11114).
+    expect(leftOf(LogScrubPatternType.PhoneNumber, "tel 02012345678")).toBe(
+      "tel ",
+    );
+    expect(leftOf(LogScrubPatternType.PhoneNumber, "order 02012345678")).toBe(
+      "order 02012345678",
+    );
+    expect(rowOf("Custom Regex")).toContain(
+      "in another script's digits and typed wholly in fullwidth, letters too",
+    );
+    // Typed in fullwidth: an email address, its letters too (#11385).
+    expect(rowOf("Email Address")).toContain(
+      "and typed in fullwidth, such as `ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ`",
+    );
+    expect(
+      leftOf(LogScrubPatternType.Email, "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ"),
+    ).toBe("");
+    // Under a key that names it, as Data Security reads a field (#11383).
+    for (const [patternType, key, value] of [
+      [LogScrubPatternType.SSN, "customer.ssn", "536221234"],
+      [LogScrubPatternType.PhoneNumber, "user.phone", "02012345678"],
+    ] as Array<[string, string, string]>) {
+      expect(
+        (
+          LogScrubRuleService.scrubLog(
+            { body: "", attributes: { [key]: value } },
+            [scrubRule(patternType, LogScrubAction.Redact)] as never,
+          )["attributes"] as JSONObject
+        )[key],
+      ).toBe("[REDACTED]");
+    }
   });
 
   it("redacts, masks or hashes the example as the page shows, and redacts unless told otherwise", () => {
@@ -2082,7 +2659,6 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     for (const [label, action] of [
       ["Redact", LogScrubAction.Redact],
       ["Mask", LogScrubAction.Mask],
-      ["Hash", LogScrubAction.Hash],
     ] as Array<[string, string]>) {
       expect({
         label,
@@ -2091,6 +2667,883 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
         ]),
       }).toEqual({ label, stored: shown[label] });
     }
+
+    /*
+     * A token is the project's own (#10394), so the page shows one token's
+     * shape: "[HASHED:" and 16 hex characters, as a rule of any project
+     * stores it - not the unkeyed hash it used to show.
+     */
+    const token: RegExp = /^Payment failed for \[HASHED:[0-9a-f]{16}\]$/;
+    const hashRule: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+      LogScrubPatternType.Email,
+      LogScrubAction.Hash,
+    );
+
+    hashRule.rule.projectId = ObjectID.generate();
+
+    expect(shown["Hash"]).toMatch(token);
+    expect(scrubbedBody(before, [hashRule])).toMatch(token);
+    expect(shown["Hash"]).not.toContain(
+      crypto
+        .createHash("sha256")
+        .update("jane@example.com")
+        .digest("hex")
+        .slice(0, 8),
+    );
+  });
+
+  it("hides and keeps the addresses the IP Address list item names, and its custom pattern hides the rest (#10393)", () => {
+    const item: string = listItemOf(
+      page,
+      "An IP Address rule hides the addresses that are personal data.",
+    );
+    const redact: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.IPAddress, LogScrubAction.Redact),
+    ];
+    const codes: Array<string> = inlineCodes(item);
+
+    expect(codes).toEqual([
+      "2001:db8::1",
+      "::",
+      "2001::1",
+      "[2001:db8::1]:443",
+      "2001:db8::2%eth0",
+      "::ffff:203.0.113.7",
+      "peer ip:2001:db8::1",
+      "remote:2001:db8::1",
+      "::",
+      "10::30",
+      "ab::cd",
+      "2001%3Adb8%3A%3A1",
+      "/geo?ip=2001%3Adb8%3A%3A1",
+      "10.0.0.12",
+      "127.0.0.1",
+      "fe80::1",
+      "169.254.169.254",
+      "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b",
+    ]);
+
+    // Hidden: shortened, whole when IPv4 written as IPv6; a port and a zone kept.
+    expect(scrubbedBody("2001:db8::1", redact)).toBe("[REDACTED]");
+    // Right after a key's colon, the key whole (#10936).
+    expect(scrubbedBody("peer ip:2001:db8::1", redact)).toBe(
+      "peer ip:[REDACTED]",
+    );
+    expect(scrubbedBody("remote:2001:db8::1", redact)).toBe(
+      "remote:[REDACTED]",
+    );
+    // One group each side of "::", in the range public addresses are in (#10466).
+    expect(scrubbedBody("2001::1", redact)).toBe("[REDACTED]");
+    expect(scrubbedBody("2a00::1", redact)).toBe("[REDACTED]");
+
+    for (const kept of ["10::30", "ab::cd"]) {
+      expect(scrubbedBody(kept, redact)).toBe(kept);
+    }
+
+    // Percent-encoded in a URL: read decoded, hidden as written, the rest kept (#10467).
+    expect(scrubbedBody("/geo?ip=2001%3Adb8%3A%3A1", redact)).toBe(
+      "/geo?ip=[REDACTED]",
+    );
+    expect(scrubbedBody("[2001:db8::1]:443", redact)).toBe("[[REDACTED]]:443");
+    expect(scrubbedBody("2001:db8::2%eth0", redact)).toBe("[REDACTED]%eth0");
+    expect(scrubbedBody("::ffff:203.0.113.7", redact)).toBe("[REDACTED]");
+
+    // Kept: private, loopback, link-local, and the cloud metadata address.
+    for (const kept of ["10.0.0.12", "127.0.0.1", "fe80::1"]) {
+      expect(scrubbedBody(kept, redact)).toBe(kept);
+    }
+
+    expect(
+      scrubbedBody(
+        "GET /fetch?target=http://169.254.169.254/latest/meta-data/",
+        redact,
+      ),
+    ).toBe("GET /fetch?target=http://169.254.169.254/latest/meta-data/");
+
+    // The custom pattern it suggests saves, and hides every IPv4 address.
+    const pattern: string = codes[codes.length - 1]!;
+    const custom: { rule: LogScrubRule; regex: ScrubRegExp } = {
+      rule: scrubRule(LogScrubPatternType.Custom, LogScrubAction.Redact).rule,
+      regex: getRegexForPattern(
+        LogScrubPatternType.Custom,
+        pattern,
+      ) as ScrubRegExp,
+    };
+
+    custom.rule.customRegex = pattern;
+
+    expect(checkScrubRuleCustomRegex(pattern)).toBeNull();
+    expect(scrubbedBody("from 10.0.0.12 via 127.0.0.1", [custom])).toBe(
+      "from [REDACTED] via [REDACTED]",
+    );
+    expect(item).toContain(
+      "[Security Events](/docs/telemetry/security-events)",
+    );
+  });
+
+  it("says a Hash token is the project's, one per address however written, and 16 characters where older ones are 8 (#10394)", () => {
+    const item: string = listItemOf(
+      page,
+      "A Hash token is your project's own.",
+    );
+    const projectId: ObjectID = ObjectID.generate();
+    const hashRule: () => { rule: LogScrubRule; regex: ScrubRegExp } = (): {
+      rule: LogScrubRule;
+      regex: ScrubRegExp;
+    } => {
+      const rule: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+        LogScrubPatternType.IPAddress,
+        LogScrubAction.Hash,
+      );
+
+      rule.rule.projectId = projectId;
+
+      return rule;
+    };
+
+    expect(inlineCodes(item)).toEqual([
+      "ENCRYPTION_SECRET",
+      "::ffff:203.0.113.7",
+      "203.0.113.7",
+      "2001%3Adb8%3A%3A1",
+      "2001:db8::1",
+      "jane%40example.com",
+      "jane@example.com",
+      "jos%C3%A9%40example.com",
+      "josé@example.com",
+      "4111+1111+1111+1111",
+      "4111 1111 1111 1111",
+      "＋８１ ３－１２３４－５６７８",
+      "+81 3-1234-5678",
+      "536–22–8731",
+      "536-22-8731",
+      "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+      "jane@example.com",
+      "[HASHED:8c87b489]",
+      "ENCRYPTION_SECRET",
+    ]);
+
+    // A number set apart by another dash, and an address typed in fullwidth, share the plain one's (#11385).
+    for (const [patternType, written, plain] of [
+      [LogScrubPatternType.SSN, "536–22–8731", "536-22-8731"],
+      [
+        LogScrubPatternType.Email,
+        "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+        "jane@example.com",
+      ],
+    ] as Array<[string, string, string]>) {
+      const hash: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+        patternType,
+        LogScrubAction.Hash,
+      );
+
+      hash.rule.projectId = projectId;
+      expect(scrubbedBody(written, [hash])).toBe(scrubbedBody(plain, [hash]));
+      expect(scrubbedBody(plain, [hash])).toMatch(/^\[HASHED:[0-9a-f]{16}\]$/);
+    }
+
+    // A number typed wholly in fullwidth and in ASCII share one (#11115).
+    const phoneHash: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+      LogScrubPatternType.PhoneNumber,
+      LogScrubAction.Hash,
+    );
+
+    phoneHash.rule.projectId = projectId;
+    expect(scrubbedBody("＋８１ ３－１２３４－５６７８", [phoneHash])).toBe(
+      scrubbedBody("+81 3-1234-5678", [phoneHash]),
+    );
+    expect(scrubbedBody("+81 3-1234-5678", [phoneHash])).toMatch(
+      /^\[HASHED:[0-9a-f]{16}\]$/,
+    );
+
+    // An email address percent-encoded, and a card in another script's digits, have the plain value's token (#10935, #10960).
+    const emailHash: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+      LogScrubPatternType.Email,
+      LogScrubAction.Hash,
+    );
+    const cardHash: { rule: LogScrubRule; regex: ScrubRegExp } = scrubRule(
+      LogScrubPatternType.CreditCard,
+      LogScrubAction.Hash,
+    );
+
+    emailHash.rule.projectId = projectId;
+    cardHash.rule.projectId = projectId;
+
+    expect(scrubbedBody("jane%40example.com", [emailHash])).toBe(
+      scrubbedBody("jane@example.com", [emailHash]),
+    );
+    // Its letters' UTF-8 bytes percent-encoded too (#11032).
+    expect(scrubbedBody("jos%C3%A9%40example.com", [emailHash])).toBe(
+      scrubbedBody("josé@example.com", [emailHash]),
+    );
+
+    // What a Custom Regex rule finds, by what it reads (#11031, #11033).
+    const customHash: { rule: LogScrubRule; regex: ScrubRegExp } = {
+      rule: scrubRule(LogScrubPatternType.Custom, LogScrubAction.Hash).rule,
+      regex: getRegexForPattern(
+        LogScrubPatternType.Custom,
+        "\\+44 \\d{2} \\d{4} \\d{4}",
+      ) as ScrubRegExp,
+    };
+
+    customHash.rule.customRegex = "\\+44 \\d{2} \\d{4} \\d{4}";
+    customHash.rule.projectId = projectId;
+
+    for (const written of ["%2B44%2020%207946%200958", "+٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨"]) {
+      expect(scrubbedBody(written, [customHash])).toBe(
+        scrubbedBody("+44 20 7946 0958", [customHash]),
+      );
+    }
+    expect(item).toContain(
+      "what a **Custom Regex** rule finds, by what it reads",
+    );
+    expect(
+      scrubbedBody("４１１１ １１１１ １１１１ １１１１", [cardHash]),
+    ).toBe(scrubbedBody("4111 1111 1111 1111", [cardHash]));
+    // A card written in a URL and written plainly share one (#11199).
+    for (const written of [
+      "4111+1111+1111+1111",
+      "4111%201111%201111%201111",
+    ]) {
+      expect(scrubbedBody(written, [cardHash])).toBe(
+        scrubbedBody("4111 1111 1111 1111", [cardHash]),
+      );
+    }
+    expect(scrubbedBody("::ffff:203.0.113.7", [hashRule()])).toBe(
+      scrubbedBody("203.0.113.7", [hashRule()]),
+    );
+    // Percent-encoded, one token with the address as it reads (#10467).
+    expect(scrubbedBody("2001%3Adb8%3A%3A1", [hashRule()])).toBe(
+      scrubbedBody("2001:db8::1", [hashRule()]),
+    );
+    expect(scrubbedBody("203.0.113.7", [hashRule()])).toMatch(
+      /^\[HASHED:[0-9a-f]{16}\]$/,
+    );
+    expect(isScrubHashToken("[HASHED:8c87b489]")).toBe(true);
+    expect(item).toContain("8-character");
+    expect(item).toContain("16-character");
+  });
+
+  it("hides the addresses the Email Address list item names, encoded or in any script, and masks an encoded one as the address it is (#10935, #10960)", () => {
+    const item: string = listItemOf(
+      page,
+      "An Email Address rule hides what Data Security calls an email address.",
+    );
+    const redact: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.Email, LogScrubAction.Redact),
+    ];
+
+    expect(inlineCodes(item)).toEqual([
+      "张伟@example.com",
+      "josé@example.com",
+      "user@例え.jp",
+      "jane%40example.com",
+      "/signup?email=jane%40example.com",
+      "jos%C3%A9%40example.com",
+      "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+      "＠",
+    ]);
+    expect(item).toContain(
+      "**Mask** reads such an address decoded and in ASCII, so it keeps its first letter and the end of its domain",
+    );
+    // Typed in fullwidth, or with only its at sign so (#11385): hidden, masked as it reads.
+    for (const address of [
+      "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+      "jane＠example.com",
+    ]) {
+      expect(scrubbedBody(`mail ${address}`, redact)).toBe("mail [REDACTED]");
+      expect(
+        scrubbedBody(address, [
+          scrubRule(LogScrubPatternType.Email, LogScrubAction.Mask),
+        ]),
+      ).toBe("j***@***.com");
+    }
+
+    for (const address of [
+      "张伟@example.com",
+      "josé@example.com",
+      "user@例え.jp",
+      "jane%40example.com",
+      // Its letters' UTF-8 bytes percent-encoded too (#11032).
+      "jos%C3%A9%40example.com",
+    ]) {
+      expect({ address, stored: scrubbedBody(address, redact) }).toEqual({
+        address,
+        stored: "[REDACTED]",
+      });
+    }
+
+    expect(scrubbedBody("/signup?email=jane%40example.com", redact)).toBe(
+      "/signup?email=[REDACTED]",
+    );
+    expect(
+      scrubbedBody("jane%40example.com", [
+        scrubRule(LogScrubPatternType.Email, LogScrubAction.Mask),
+      ]),
+    ).toBe("j***@***.com");
+  });
+
+  it("hides the cards the Credit Card Number list item names, in any script's digits, and masks one's last four as ASCII digits (#10960)", () => {
+    const item: string = listItemOf(
+      page,
+      "A Credit Card Number rule hides what Data Security calls a card number.",
+    );
+    const redact: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Redact),
+    ];
+
+    expect(inlineCodes(item)).toEqual([
+      "４１１１ １１１１ １１１１ １１１１",
+      "4111%201111%201111%201111",
+      "4111+1111+1111+1111",
+      "/pay?card=4111+1111+1111+1111",
+      "next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111",
+      "４１１１－１１１１－１１１１－１１１１",
+      "ー",
+      "4111–1111–1111–1111",
+      '{"payment": {"ref": 4111111111111111}}',
+    ]);
+    // Apart by another dash, read as a hyphen between two digits (#11385).
+    expect(item).toContain(
+      "or apart by another dash, read as a hyphen between two digits",
+    );
+    for (const card of [
+      "4111\u20131111\u20131111\u20131111",
+      "4111\u20121111\u20121111\u20121111",
+      "4111\u22121111\u22121111\u22121111",
+      "４１１１ー１１１１ー１１１１ー１１１１",
+    ]) {
+      expect({ card, left: scrubbedBody(card, redact) }).toEqual({
+        card,
+        left: "[REDACTED]",
+      });
+    }
+    expect(scrubbedBody("４１１１ １１１１ １１１１ １１１１", redact)).toBe(
+      "[REDACTED]",
+    );
+    // Typed wholly in fullwidth, its groups apart by fullwidth hyphens or ideographic spaces (#11115).
+    expect(scrubbedBody("４１１１－１１１１－１１１１－１１１１", redact)).toBe(
+      "[REDACTED]",
+    );
+    expect(scrubbedBody("４１１１　１１１１　１１１１　１１１１", redact)).toBe(
+      "[REDACTED]",
+    );
+    expect(item).toContain(
+      "a card typed wholly in fullwidth, its groups apart by fullwidth hyphens or ideographic spaces",
+    );
+    // In a URL, its groups apart by an escaped space or a form's "+", the rest of the URL kept (#11199).
+    expect(scrubbedBody("4111%201111%201111%201111", redact)).toBe(
+      "[REDACTED]",
+    );
+    expect(scrubbedBody("/pay?card=4111+1111+1111+1111", redact)).toBe(
+      "/pay?card=[REDACTED]",
+    );
+    // In a query string written inside another's, its plus signs escaped (#11341).
+    expect(scrubbedBody(`/login?${inlineCodes(item)[4]}`, redact)).toBe(
+      "/login?next=%2Fpay%3Fcard%3D[REDACTED]",
+    );
+    // Sent as a number, as JSON writes one, under a key that names nothing (#11565).
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: JSON.parse(inlineCodes(item)[8]!) },
+        redact as never,
+      )["attributes"],
+    ).toEqual({ payment: { ref: "[REDACTED]" } });
+    expect(item).toContain(
+      "while a number that is no card, such as a timestamp or an id that fails a card's check digit, is kept",
+    );
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: { payment: { at: 1795000000000, ref: 4111111111111112 } },
+        },
+        redact as never,
+      )["attributes"],
+    ).toEqual({ payment: { at: 1795000000000, ref: 4111111111111112 } });
+    expect(
+      scrubbedBody("4111+1111+1111+1111", [
+        scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Mask),
+      ]),
+    ).toBe("****-****-****-1111");
+    // An American Express number, in groups of four, six and five.
+    expect(scrubbedBody("card 3782 822463 10005", redact)).toBe(
+      "card [REDACTED]",
+    );
+    // Arabic-Indic and Persian digits, and a card typed in two scripts.
+    expect(scrubbedBody("٤١١١١١١١١١١١١١١١", redact)).toBe("[REDACTED]");
+    expect(scrubbedBody("۴۱۱۱-۱۱۱۱-۱۱۱۱-۱۱۱۱", redact)).toBe("[REDACTED]");
+    expect(scrubbedBody("４１１１ 1111 1111 1111", redact)).toBe("[REDACTED]");
+    expect(
+      scrubbedBody("４１１１ １１１１ １１１１ １１１１", [
+        scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Mask),
+      ]),
+    ).toBe("****-****-****-1111");
+  });
+
+  it("hides what the Custom Regex list item says a custom pattern finds, encoded or in another script's digits, and masks it as it reads (#11031, #11033)", () => {
+    const item: string = listItemOf(
+      page,
+      "A Custom Regex rule reads a value as Data Security reads it.",
+    );
+    const codes: Array<string> = inlineCodes(item);
+
+    expect(codes).toEqual([
+      "\\+44 \\d{2} \\d{4} \\d{4}",
+      "%2B44%2020%207946%200958",
+      "%2B44+20+7946+0958",
+      "+٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨",
+      // Typed wholly in fullwidth (#11115).
+      "＋４４ ２０ ７９４６ ０９５８",
+      "DE44+5001+0517+5407+3249+31",
+      // Typed in fullwidth letters (#11385).
+      "ＤＥ４４　５００１　０５１７　５４０７　３２４９　３１",
+      // A map read as its JSON text, its keys never changed (#11502).
+      "123",
+      '{"cvv": "123"}',
+    ]);
+    expect(item).toContain(
+      "then with a number's fullwidth plus sign, hyphens, parentheses, full stops, slashes and ideographic spaces, and the other dashes between two digits, read as ASCII ones, then with every fullwidth letter, digit and sign read as its ASCII character",
+    );
+
+    const pattern: string = codes[0]!;
+    const customOf: (action: string) => {
+      rule: LogScrubRule;
+      regex: ScrubRegExp;
+    } = (action: string): { rule: LogScrubRule; regex: ScrubRegExp } => {
+      const custom: { rule: LogScrubRule; regex: ScrubRegExp } = {
+        rule: scrubRule(LogScrubPatternType.Custom, action).rule,
+        regex: getRegexForPattern(
+          LogScrubPatternType.Custom,
+          pattern,
+        ) as ScrubRegExp,
+      };
+
+      custom.rule.customRegex = pattern;
+
+      return custom;
+    };
+
+    expect(checkScrubRuleCustomRegex(pattern)).toBeNull();
+
+    for (const written of codes.slice(1, 5)) {
+      expect({
+        written,
+        stored: scrubbedBody(`GET /callback?to=${written}&step=2`, [
+          customOf(LogScrubAction.Redact),
+        ]),
+      }).toEqual({
+        written,
+        stored: "GET /callback?to=[REDACTED]&step=2",
+      });
+      // Masked as it reads: its first and last characters, in ASCII digits.
+      expect(scrubbedBody(written, [customOf(LogScrubAction.Mask)])).toBe(
+        scrubbedBody("+44 20 7946 0958", [customOf(LogScrubAction.Mask)]),
+      );
+    }
+
+    expect(item).toContain(
+      "The **Custom Regex** rules **Scrub It** makes for other data types, such as a GitHub token or an IBAN, read a value the same ways, so an IBAN typed into a form, such as `DE44+5001+0517+5407+3249+31`, or typed in fullwidth letters, such as `ＤＥ４４　５００１　０５１７　５４０７　３２４９　３１`, is hidden whole.",
+    );
+
+    /*
+     * Scrub It's rule for a data type hides a number of that type sent as a
+     * number, under any key, where Data Security finds the type in it; a
+     * pattern a person wrote keeps the number (#11565).
+     */
+    expect(item).toContain(
+      "Such a rule also hides a number of its data type sent as a number, under any key, where Data Security finds the type in it, such as a PESEL or a CPF",
+    );
+    expect(item).toContain(
+      "A **Custom Regex** rule you wrote keeps a number sent as a number.",
+    );
+
+    const peselRule: ReturnType<typeof compileScrubRule> = compileScrubRule({
+      _id: "0192f1a0-0000-7000-8000-000000115652",
+      projectId: new ObjectID("0192f1a0-0000-7000-8000-000000115650"),
+      patternType: LogScrubPatternType.Custom,
+      customRegex: buildScrubPatternForDataType("pl-pesel")!,
+      scrubAction: LogScrubAction.Redact,
+      fieldsToScrub: LogScrubField.Both,
+    } as never);
+    const ownRule: ReturnType<typeof compileScrubRule> = compileScrubRule({
+      _id: "0192f1a0-0000-7000-8000-000000115653",
+      projectId: new ObjectID("0192f1a0-0000-7000-8000-000000115650"),
+      patternType: LogScrubPatternType.Custom,
+      customRegex: "\\b\\d{11}\\b",
+      scrubAction: LogScrubAction.Redact,
+      fieldsToScrub: LogScrubField.Both,
+    } as never);
+    // A PESEL of 1990-07-12 with its check digit, sent as a number.
+    const pesel: number = 90071234561;
+
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: { "payment.ref": pesel } },
+        [peselRule] as never,
+      )["attributes"],
+    ).toEqual({ "payment.ref": "[REDACTED]" });
+    expect(
+      LogScrubRuleService.scrubLog(
+        { body: "", attributes: { "payment.ref": pesel } },
+        [ownRule] as never,
+      )["attributes"],
+    ).toEqual({ "payment.ref": pesel });
+
+    // Scrub It's IBAN rule hides the IBAN a form wrote whole, the rest of the URL kept (#11199).
+    const ibanPattern: string = buildScrubPatternForDataType("iban")!;
+    const iban: { rule: LogScrubRule; regex: ScrubRegExp } = {
+      rule: scrubRule(LogScrubPatternType.Custom, LogScrubAction.Redact).rule,
+      regex: getRegexForPattern(
+        LogScrubPatternType.Custom,
+        ibanPattern,
+      ) as ScrubRegExp,
+    };
+
+    iban.rule.customRegex = ibanPattern;
+    expect(scrubbedBody(`GET /payout?iban=${codes[5]}&step=2`, [iban])).toBe(
+      "GET /payout?iban=[REDACTED]&step=2",
+    );
+
+    /*
+     * A list or a map read as the JSON text it is stored as (#11502): Scrub
+     * It's card security code pattern finds the code beside the key that
+     * names it there, and hides it in the value, never the key.
+     */
+    const cvvPattern: string = buildScrubPatternForDataType(
+      "card-verification-code",
+    )!;
+    const cvv: { rule: LogScrubRule; regex: ScrubRegExp } = {
+      rule: scrubRule(LogScrubPatternType.Custom, LogScrubAction.Redact).rule,
+      regex: getRegexForPattern(
+        LogScrubPatternType.Custom,
+        cvvPattern,
+      ) as ScrubRegExp,
+    };
+
+    cvv.rule.customRegex = cvvPattern;
+    expect(item).toContain(
+      "A list or a map is read as the JSON text it is stored as too, as Data Security reads it, and what the pattern finds there is hidden in the value's texts and numbers, never its keys",
+    );
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: { payment: JSON.parse(codes[8]!), note: codes[7]! },
+        },
+        [cvv] as never,
+      )["attributes"],
+    ).toEqual({ payment: { cvv: "[REDACTED]" }, note: "123" });
+  });
+
+  /*
+   * #11115, #11114: what the Phone Number and SSN list item says those
+   * rules hide - a number typed wholly in fullwidth, a national number or
+   * nine digits beside the word that names them - and what it says they
+   * keep, through the log rule ingest runs.
+   */
+  it("hides the phone and Social Security numbers its list item names, typed in fullwidth or beside their words, and keeps those it says it keeps", () => {
+    const item: string = listItemOf(
+      page,
+      "A Phone Number or SSN rule hides what Data Security calls one.",
+    );
+    const phone: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+    ];
+    const ssn: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.SSN, LogScrubAction.Redact),
+    ];
+
+    expect(inlineCodes(item)).toEqual([
+      "＋８１ ３－１２３４－５６７８",
+      "５３６－２２－８７３１",
+      "tel 02012345678",
+      "tel 03-1234-5678",
+      "SSN 536221234",
+      "order 02012345678",
+      "ref 536221234",
+      "call 02031234567",
+      "cell 104857600 bytes",
+      "user.phone",
+      "customer.ssn",
+      "020 1234 5678",
+      '[{"system": "phone", "value": "02012345678"}]',
+      '[{"system": "phone", "value": 2012345678}]',
+      "order.id",
+      "＋８１ ３ー１２３４ー５６７８",
+      "536–22–8731",
+      "ＴＥＬ",
+    ]);
+    // In the groups its country writes it in, beside its word (#11493).
+    expect(scrubbedBody("tel 03-1234-5678", phone)).toBe("tel [REDACTED]");
+    // Call, cell and contact name a number only in a phrase or before its trunk prefix (#11496).
+    expect(scrubbedBody("call 02031234567", phone)).toBe("call [REDACTED]");
+    expect(scrubbedBody("cell 104857600 bytes", phone)).toBe(
+      "cell 104857600 bytes",
+    );
+    expect(scrubbedBody("call me on 612345678 later", phone)).toBe(
+      "call me on [REDACTED] later",
+    );
+    expect(item).toContain(
+      "Call, cell and contact name a number only in a phrase such as call me on, cell number or contact number, or before a number with its trunk prefix",
+    );
+
+    // Typed wholly in fullwidth: hidden whole.
+    expect(scrubbedBody("＋８１ ３－１２３４－５６７８", phone)).toBe(
+      "[REDACTED]",
+    );
+    expect(scrubbedBody("５３６－２２－８７３１", ssn)).toBe("[REDACTED]");
+    // Beside the word that names it: the number hidden, the word kept.
+    expect(scrubbedBody("tel 02012345678", phone)).toBe("tel [REDACTED]");
+    expect(scrubbedBody("SSN 536221234", ssn)).toBe("SSN [REDACTED]");
+    // Beside no such word: kept.
+    expect(scrubbedBody("order 02012345678", phone)).toBe("order 02012345678");
+    expect(scrubbedBody("ref 536221234", ssn)).toBe("ref 536221234");
+    // Under a key whose name names it, as Data Security reads a field (#11383).
+    const attributesAfter: (
+      attributes: JSONObject,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ) => JSONObject = (
+      attributes: JSONObject,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ): JSONObject => {
+      return LogScrubRuleService.scrubLog(
+        { body: "sms sent", attributes },
+        rules as never,
+      )["attributes"] as JSONObject;
+    };
+
+    expect(attributesAfter({ "user.phone": "02012345678" }, phone)).toEqual({
+      "user.phone": "[REDACTED]",
+    });
+    expect(
+      attributesAfter(
+        { "customer.ssn": "536221234", "applicant.ssn": 536221234 },
+        ssn,
+      ),
+    ).toEqual({ "customer.ssn": "[REDACTED]", "applicant.ssn": "[REDACTED]" });
+    // A whole value of a phone's shape under such a key.
+    expect(attributesAfter({ "user.phone": "020 1234 5678" }, phone)).toEqual({
+      "user.phone": "[REDACTED]",
+    });
+    // A list read as its JSON text: the number beside a word another value writes.
+    expect(
+      attributesAfter(
+        {
+          "patient.telecom": JSON.parse(
+            '[{"system": "phone", "value": "02012345678"}]',
+          ),
+        },
+        phone,
+      ),
+    ).toEqual({
+      "patient.telecom": [{ system: "phone", value: "[REDACTED]" }],
+    });
+    // One sent as a number inside it, written as the rule's text (#11500).
+    expect(
+      attributesAfter(
+        {
+          "patient.telecom": JSON.parse(
+            '[{"system": "phone", "value": 2012345678}]',
+          ),
+        },
+        phone,
+      ),
+    ).toEqual({
+      "patient.telecom": [{ system: "phone", value: "[REDACTED]" }],
+    });
+    expect(item).toContain("written as the rule's text");
+    // Under a key that names nothing: kept, unless the own pattern finds it, as any ten digits.
+    expect(attributesAfter({ "order.id": "02012345678" }, phone)).toEqual({
+      "order.id": "02012345678",
+    });
+    expect(attributesAfter({ "order.id": "0201234567" }, phone)).toEqual({
+      "order.id": "[REDACTED]",
+    });
+    expect(item).toContain("as it finds any ten digits");
+    // Set apart by another dash, and beside a word typed in fullwidth (#11385).
+    expect(scrubbedBody("＋８１ ３ー１２３４ー５６７８", phone)).toBe(
+      "[REDACTED]",
+    );
+    expect(scrubbedBody("536–22–8731", ssn)).toBe("[REDACTED]");
+    expect(scrubbedBody("ＴＥＬ　０３１２３４５６７８", phone)).toBe(
+      "ＴＥＬ　[REDACTED]",
+    );
+    // Masked to its last four digits, in ASCII.
+    expect(
+      scrubbedBody("tel ０２０１２３４５６７８", [
+        scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Mask),
+      ]),
+    ).toBe("tel ***-***-5678");
+    expect(item).toContain(
+      "**Mask** keeps the last four digits, written as ASCII digits.",
+    );
+  });
+
+  /*
+   * #11502: what the Postal Code and Coordinates list item says those
+   * rules hide - a US ZIP code and one coordinate beside their words or
+   * alone under their keys, as text or as a number, in a list or a map,
+   * and a postcode typed into a form or in fullwidth - and what it says
+   * they keep, through the log rule ingest runs.
+   */
+  it("hides the postal codes and coordinates its list item names, beside their words, under their keys and in lists and maps, and keeps those it says it keeps", () => {
+    const item: string = listItemOf(
+      page,
+      "A Postal Code or Coordinates rule hides what Data Security calls one.",
+    );
+    const postal: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.PostalCode, LogScrubAction.Redact),
+    ];
+    const coordinates: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.Coordinates, LogScrubAction.Redact),
+    ];
+    const attributesAfter: (
+      attributes: JSONObject,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ) => JSONObject = (
+      attributes: JSONObject,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ): JSONObject => {
+      return LogScrubRuleService.scrubLog(
+        { body: "shipped", attributes },
+        rules as never,
+      )["attributes"] as JSONObject;
+    };
+
+    expect(inlineCodes(item)).toEqual([
+      "zip 94107",
+      "address.zip",
+      "lat 37.77493",
+      "location.lat",
+      '{"zip": 94107}',
+      "[51.50722, -0.12750]",
+      "order 94107",
+      "price.total",
+      "postcode=SW1A+2AA",
+      "ＳＷ１Ａ ２ＡＡ",
+    ]);
+
+    // Their own shapes, as a rule of the type's patterns hid them.
+    expect(scrubbedBody("ship to SW1A 2AA", postal)).toBe("ship to [REDACTED]");
+    expect(scrubbedBody("mail K1A 0B1 today", postal)).toBe(
+      "mail [REDACTED] today",
+    );
+    expect(scrubbedBody("at 51.50722, -0.12750 now", coordinates)).toBe(
+      "at [REDACTED] now",
+    );
+    // Beside the word that names it: hidden, the word kept, a ZIP+4 whole.
+    expect(scrubbedBody("zip 94107", postal)).toBe("zip [REDACTED]");
+    expect(scrubbedBody("zip code: 94107-1234", postal)).toBe(
+      "zip code: [REDACTED]",
+    );
+    expect(scrubbedBody("lat 37.77493", coordinates)).toBe("lat [REDACTED]");
+    expect(scrubbedBody("longitude -122.41942", coordinates)).toBe(
+      "longitude [REDACTED]",
+    );
+    // Alone under a key that names it, sent as text or as a number.
+    expect(
+      attributesAfter(
+        { "address.zip": "94107", "shipping.zip": 94107 },
+        postal,
+      ),
+    ).toEqual({ "address.zip": "[REDACTED]", "shipping.zip": "[REDACTED]" });
+    expect(
+      attributesAfter(
+        { "location.lat": 37.77493, "location.lng": "-122.41942" },
+        coordinates,
+      ),
+    ).toEqual({ "location.lat": "[REDACTED]", "location.lng": "[REDACTED]" });
+    // A list or a map read as its JSON text: a ZIP code under its key, a pair as two numbers.
+    expect(
+      attributesAfter({ shipping: JSON.parse('{"zip": 94107}') }, postal),
+    ).toEqual({ shipping: { zip: "[REDACTED]" } });
+    expect(
+      attributesAfter(
+        { route: JSON.parse("[51.50722, -0.12750]") },
+        coordinates,
+      ),
+    ).toEqual({ route: ["[REDACTED]", "[REDACTED]"] });
+    // Beside no such word, under a key that names nothing: kept.
+    expect(scrubbedBody("order 94107", postal)).toBe("order 94107");
+    expect(attributesAfter({ "order.id": "94107" }, postal)).toEqual({
+      "order.id": "94107",
+    });
+    expect(attributesAfter({ "price.total": 37.77493 }, coordinates)).toEqual({
+      "price.total": 37.77493,
+    });
+    // Typed into a form, or in fullwidth: hidden as written.
+    expect(scrubbedBody("GET /x?postcode=SW1A+2AA&step=2", postal)).toBe(
+      "GET /x?postcode=[REDACTED]&step=2",
+    );
+    expect(scrubbedBody("ＳＷ１Ａ ２ＡＡ", postal)).toBe("[REDACTED]");
+  });
+
+  it("says every pattern rule but the two that read keys reads only the attributes it lists under More fields, as the form draws it (#10751)", () => {
+    const item: string = listItemOf(
+      page,
+      "A rule can name the attributes it reads.",
+    );
+    const field: string = between(
+      scrubForm,
+      'title: "Only in These Attributes",',
+      "customValidation",
+    );
+
+    expect(item).toContain("**Only in These Attributes**, one a line");
+    expect(item).toContain("**More fields**");
+    expect(field).toContain("showIf: isPatternReadingValues");
+    // Folded under More fields, as the help says: one a line, empty for every attribute.
+    expect(field).toContain("getFoldedValue: getOnlyInAttributesFoldedValue");
+    // Not Named Attributes, whose Attributes to Hide holds them, nor Sensitive Attribute Keys.
+    expect(between(scrubForm, "const isPatternReadingValues", "};")).toContain(
+      "!isNamedKeysPattern(values) &&\n    !isSensitiveKeysPattern(values)",
+    );
+    expect(
+      between(scrubForm, "LOG_SCRUB_RULE_ONLY_IN_ATTRIBUTES_HELP", ");"),
+    ).toContain(
+      "Reads only these attributes, one key a line, or every attribute when empty.",
+    );
+    expect(inlineCodes(item)).toEqual(["db.password_old"]);
+  });
+
+  it("says Proven goes away when the rule changes what was proven, and stays for the same attributes in another order or case (#10751)", () => {
+    const item: string = listItemOf(
+      page,
+      "A rule Data Security proved says so.",
+    );
+    const rule: Parameters<typeof getScrubRuleFingerprint>[0] = {
+      signal: "log",
+      patternType: LogScrubPatternType.Custom,
+      customRegex: "ghp_[A-Za-z0-9]{36}",
+      attributeKeys: ["db.password", "db.password_old"],
+      scrubAction: LogScrubAction.Redact,
+      fieldsToScrub: LogScrubField.Attributes,
+      serviceId: ObjectID.generate().toString(),
+    };
+    const proven: string = getScrubRuleFingerprint(rule);
+
+    expect(item).toContain(
+      "Change what it finds, the attributes it reads, how it scrubs, what it scrubs or its service, and **Proven** goes away. The same attributes in another order or case keep it.",
+    );
+
+    // What it finds, the attributes it reads, how and what it scrubs, its service.
+    for (const changed of [
+      { customRegex: "ghp_[A-Za-z0-9]{40}" },
+      { attributeKeys: ["db.password"] },
+      { scrubAction: LogScrubAction.Hash },
+      { fieldsToScrub: LogScrubField.Both },
+      { serviceId: ObjectID.generate().toString() },
+    ]) {
+      expect(getScrubRuleFingerprint({ ...rule, ...changed })).not.toBe(proven);
+    }
+
+    expect(
+      getScrubRuleFingerprint({
+        ...rule,
+        attributeKeys: ["DB.Password_Old", "db.password"],
+      }),
+    ).toBe(proven);
   });
 
   it("masks each kind of value the way the Mask row says", () => {
@@ -2108,9 +3561,24 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     expect(mask(LogScrubPatternType.PhoneNumber, "555-123-4567")).toBe(
       "***-***-4567",
     );
-    expect(mask(LogScrubPatternType.IPAddress, "192.168.1.1")).toBe(
+    // An IP address is hidden completely: its shape, and none of its digits.
+    expect(mask(LogScrubPatternType.IPAddress, "203.0.113.7")).toBe(
       "***.***.***.***",
     );
+    expect(mask(LogScrubPatternType.IPAddress, "2001:db8::1")).toBe(
+      "****:****:****:****:****:****:****:****",
+    );
+    // A postal code and a coordinate keep their first and last characters (#11502).
+    expect(mask(LogScrubPatternType.PostalCode, "SW1A 2AA")).toBe("S******A");
+    expect(mask(LogScrubPatternType.PostalCode, "zip 94107")).toBe("zip 9***7");
+    expect(mask(LogScrubPatternType.Coordinates, "lat 37.77493")).toBe(
+      "lat 3******3",
+    );
+    expect(
+      between(page, "| **Mask** |", "|\n").includes(
+        "a custom match, a postal code, a coordinate or a secret value its first and last characters",
+      ),
+    ).toBe(true);
 
     // A sensitive value keeps its first and last characters.
     const secret: JSONObject = LogScrubRuleService.scrubLog(
@@ -2150,6 +3618,542 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     );
   });
 
+  it("scrubs a span's link attributes with the span's own attributes, never with its name or events alone", () => {
+    const span: () => JSONObject = (): JSONObject => {
+      return {
+        name: "GET /cart",
+        attributes: {},
+        events: [],
+        links: [
+          {
+            traceId: "0af7651916cd43dd8448eb211c80319c",
+            spanId: "b7ad6b7169203331",
+            attributes: { "peer.user": "jane@example.com" },
+          },
+        ],
+      };
+    };
+    const linkAfter: (fields: string) => unknown = (
+      fields: string,
+    ): unknown => {
+      const scrubbed: JSONObject = TraceScrubRuleService.scrubSpan(span(), [
+        traceScrubRule(TraceScrubPatternType.Email, fields),
+      ] as never);
+
+      return ((scrubbed["links"] as JSONArray)[0]!["attributes"] as JSONObject)[
+        "peer.user"
+      ];
+    };
+
+    expect({
+      all: linkAfter(TraceScrubField.All),
+      attributes: linkAfter(TraceScrubField.Attributes),
+      name: linkAfter(TraceScrubField.Name),
+      events: linkAfter(TraceScrubField.Events),
+    }).toEqual({
+      all: "[REDACTED]",
+      attributes: "[REDACTED]",
+      name: "jane@example.com",
+      events: "jane@example.com",
+    });
+    expect(page).toContain(
+      "or **Event Attributes Only**. The attributes of a span's links are scrubbed with the span's own attributes, and **All (Name, Attributes & Events)** also scrubs a span's status message and its events' names.",
+    );
+  });
+
+  // Issue #6513: the texts no rule read before.
+  it("scrubs a span's status message and its events' names under All, and under no other choice", () => {
+    const after: (fields: string) => JSONObject = (
+      fields: string,
+    ): JSONObject => {
+      return TraceScrubRuleService.scrubSpan(
+        {
+          name: "GET /cart",
+          statusMessage: "card declined for jane@example.com",
+          attributes: {},
+          events: [{ name: "retry for jane@example.com", attributes: {} }],
+          links: [],
+        },
+        [traceScrubRule(TraceScrubPatternType.Email, fields)] as never,
+      );
+    };
+    const read: (row: JSONObject) => Array<unknown> = (
+      row: JSONObject,
+    ): Array<unknown> => {
+      return [row["statusMessage"], (row["events"] as JSONArray)[0]!["name"]];
+    };
+
+    expect({
+      all: read(after(TraceScrubField.All)),
+      name: read(after(TraceScrubField.Name)),
+      attributes: read(after(TraceScrubField.Attributes)),
+      events: read(after(TraceScrubField.Events)),
+    }).toEqual({
+      all: ["card declined for [REDACTED]", "retry for [REDACTED]"],
+      name: [
+        "card declined for jane@example.com",
+        "retry for jane@example.com",
+      ],
+      attributes: [
+        "card declined for jane@example.com",
+        "retry for jane@example.com",
+      ],
+      events: [
+        "card declined for jane@example.com",
+        "retry for jane@example.com",
+      ],
+    });
+  });
+
+  it("a Sensitive Attribute Keys rule reads keys, whatever its fields say: in attributes, and in a log's JSON body", () => {
+    const body: string = JSON.stringify({ user: "jane", password: "hunter2" });
+    const row: JSONObject = LogScrubRuleService.scrubLog(
+      { body: body, attributes: { api_key: "abc" } },
+      [
+        scrubRule(
+          LogScrubPatternType.SensitiveKeys,
+          LogScrubAction.Redact,
+          LogScrubField.Body,
+        ),
+      ] as never,
+    );
+
+    expect((row["attributes"] as JSONObject)["api_key"]).toBe("[REDACTED]");
+    expect(row["body"]).toBe(
+      JSON.stringify({ user: "jane", password: "[REDACTED]" }),
+    );
+    expect(page).toContain(
+      "A **Sensitive Attribute Keys** rule reads keys, so it always scrubs the values under them: in attributes, and in a log's JSON body.",
+    );
+  });
+
+  it("reads every text inside a list, a list of lists and a key-value list, keeping the value's shape", () => {
+    // Attributes as ingest reads them from OTLP, a fresh copy for each rule.
+    const attributes: () => JSONObject = (): JSONObject => {
+      return TelemetryUtil.getAttributes({
+        prefixKeysWithString: "",
+        items: [
+          {
+            key: "http.request.header.x-user",
+            value: {
+              arrayValue: {
+                values: [
+                  { stringValue: "jane@example.com" },
+                  { stringValue: "web" },
+                ],
+              },
+            },
+          },
+          {
+            key: "matrix",
+            value: {
+              arrayValue: {
+                values: [
+                  {
+                    arrayValue: {
+                      values: [{ stringValue: "jane@example.com" }],
+                    },
+                  },
+                  {
+                    arrayValue: {
+                      values: [{ doubleValue: 1.5 }, { boolValue: true }],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            key: "contacts",
+            value: {
+              arrayValue: {
+                values: [
+                  {
+                    kvlistValue: {
+                      values: [
+                        {
+                          key: "email",
+                          value: { stringValue: "jane@example.com" },
+                        },
+                        { key: "password", value: { stringValue: "hunter2" } },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ] as JSONArray,
+      }) as JSONObject;
+    };
+
+    expect(scrubbedAttributes(attributes(), LogScrubPatternType.Email)).toEqual(
+      {
+        "http.request.header.x-user": ["[REDACTED]", "web"],
+        matrix: [["[REDACTED]"], [1.5, true]],
+        contacts: [
+          { "contacts.email": "[REDACTED]", "contacts.password": "hunter2" },
+        ],
+      },
+    );
+    // A Sensitive Attribute Keys rule reads the keys inside the value too.
+    expect(
+      scrubbedAttributes(attributes(), LogScrubPatternType.SensitiveKeys)[
+        "contacts"
+      ],
+    ).toEqual([
+      {
+        "contacts.email": "jane@example.com",
+        "contacts.password": "[REDACTED]",
+      },
+    ]);
+    // The span engine reads them the same way.
+    expect(
+      TraceScrubRuleService.scrubSpan(
+        { name: "", attributes: attributes(), events: [], links: [] },
+        [
+          traceScrubRule(
+            TraceScrubPatternType.Email,
+            TraceScrubField.Attributes,
+          ),
+        ] as never,
+      )["attributes"],
+    ).toEqual(scrubbedAttributes(attributes(), LogScrubPatternType.Email));
+    expect(page).toContain(
+      "- **Lists and nested values are read too.** A rule reads every text inside a list, a list of lists or a key-value list, such as the values of an HTTP header, and keeps the value's shape: numbers and true or false stay as they are, but for a number a pattern rule finds its data type in, such as a phone number sent as a number beside the key that names it, which is written as the rule's text. A **Sensitive Attribute Keys** rule also reads the keys inside a value, so the `password` inside a key-value list is hidden too, and hides a number under such a key where Data Security finds data in it, such as a card or an SSN sent as a number, `{\"card_number\": 4111111111111111}`, while a count, a time or an AI call's token counts under one stay numbers.",
+    );
+
+    // A number under a key that looks secret, hidden where Data Security finds data in it (#11565).
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: {
+            ...(JSON.parse('{"card_number": 4111111111111111}') as JSONObject),
+            ssn: 536221234,
+            "gen_ai.usage.input_tokens": 1234,
+          },
+        },
+        [
+          scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+        ] as never,
+      )["attributes"],
+    ).toEqual({
+      card_number: "[REDACTED]",
+      ssn: "[REDACTED]",
+      "gen_ai.usage.input_tokens": 1234,
+    });
+
+    // A number the rule finds its type in is written as its text; one it finds nothing in stays a number (#11500).
+    expect(
+      LogScrubRuleService.scrubLog(
+        {
+          body: "",
+          attributes: {
+            contacts: [{ system: "phone", value: 2012345678 }],
+            sizes: [104857600, true],
+          },
+        },
+        [
+          scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+        ] as never,
+      )["attributes"],
+    ).toEqual({
+      contacts: [{ system: "phone", value: "[REDACTED]" }],
+      sizes: [104857600, true],
+    });
+  });
+
+  it("stores a log body sent as a map or a list as its JSON text, which a pattern rule scrubs and a keys rule reads", () => {
+    const body: string = JSON.stringify({
+      kvlistValue: {
+        values: [
+          { key: "user", value: { stringValue: "jane@example.com" } },
+          { key: "password", value: { stringValue: "hunter2" } },
+        ],
+      },
+    });
+
+    expect(logsIngest).toContain('body = JSON.stringify(log["body"] || "");');
+    expect(
+      scrubbedBody(body, [
+        scrubRule(LogScrubPatternType.Email, LogScrubAction.Redact),
+      ]),
+    ).toBe(body.replace("jane@example.com", "[REDACTED]"));
+    // Issue #6513: the keys inside it, and those of a body written as JSON.
+    expect(
+      scrubbedBody(body, [
+        scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      ]),
+    ).toBe(body.replace('"hunter2"', '"[REDACTED]"'));
+    expect(
+      scrubbedBody('{"user":"jane","password":"hunter2"}', [
+        scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      ]),
+    ).toBe('{"user":"jane","password":"[REDACTED]"}');
+    expect(page).toContain(
+      "A log body sent as a map or a list is stored as its JSON text, and a **Sensitive Attribute Keys** rule reads the keys inside it, as it does in a body written as JSON.",
+    );
+
+    /*
+     * Issue #8923: the body stays JSON. An address right after a line
+     * break - written `\n` in the JSON text - is found after it, not with
+     * the escape's letter; a card number at the start of a line is found
+     * at all; and a number a rule matches becomes a string.
+     */
+    const lines: string = JSON.stringify({
+      message: "line one\njane@example.com",
+      paid: "with\n4111 1111 1111 1111",
+      phone: 5551234567,
+    });
+
+    expect(
+      JSON.parse(
+        scrubbedBody(lines, [
+          scrubRule(LogScrubPatternType.Email, LogScrubAction.Redact),
+          scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Redact),
+          scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+        ]),
+      ),
+    ).toEqual({
+      message: "line one\n[REDACTED]",
+      paid: "with\n[REDACTED]",
+      phone: "[REDACTED]",
+    });
+
+    // So does an attribute written as JSON.
+    const messages: string = JSON.stringify([
+      { role: "user", content: "mail me\njane@example.com" },
+    ]);
+
+    expect(
+      JSON.parse(
+        scrubbedAttributes(
+          { "gen_ai.input.messages": messages } as JSONObject,
+          LogScrubPatternType.Email,
+        )["gen_ai.input.messages"] as string,
+      ),
+    ).toEqual([{ role: "user", content: "mail me\n[REDACTED]" }]);
+    expect(page).toContain(
+      "A pattern rule keeps such a body JSON, and an attribute written as JSON too, such as an AI call's messages: it reads the text as your application wrote it, an escape such as `\\n` read as the line break it stands for, and replaces what it finds only inside its texts and numbers.",
+    );
+  });
+
+  // Issue #8924: a record's own session id, which its column keeps.
+  it("keeps the session.id that holds a record's session, and hides a login session", () => {
+    const row: JSONObject = LogScrubRuleService.scrubLog(
+      {
+        body: "",
+        sessionId: "5f2c9e1a7b3d4c6e8f0a1b2c3d4e5f60",
+        attributes: {
+          "resource.session.id": "5f2c9e1a7b3d4c6e8f0a1b2c3d4e5f60",
+          session_id: "login-1",
+          sessionid: "login-2",
+          "http.request.header.cookie": "theme=dark",
+        },
+      },
+      [
+        scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      ] as never,
+    );
+
+    expect(row["attributes"]).toEqual({
+      "resource.session.id": "5f2c9e1a7b3d4c6e8f0a1b2c3d4e5f60",
+      session_id: "[REDACTED]",
+      sessionid: "[REDACTED]",
+      "http.request.header.cookie": "[REDACTED]",
+    });
+
+    // An AI call's conversation id the same way.
+    const span: JSONObject = TraceScrubRuleService.scrubSpan(
+      {
+        name: "chat",
+        llmConversationId: "chat-1",
+        attributes: { "langfuse.session.id": "chat-1" },
+        events: [],
+        links: [],
+      },
+      [
+        traceScrubRule(
+          TraceScrubPatternType.SensitiveKeys,
+          TraceScrubField.All,
+        ),
+      ] as never,
+    );
+
+    expect((span["attributes"] as JSONObject)["langfuse.session.id"]).toBe(
+      "chat-1",
+    );
+    expect(page).toContain(
+      "- **A record's session id is kept.** A **Sensitive Attribute Keys** rule hides a login session, such as a `session_id`, a `sessionid` or a cookie, but keeps `session.id` when it holds the session the log or span belongs to: the random id [Session Replay](/docs/telemetry/session-replay) files the record under, which the record keeps as its session either way. An AI call's conversation id is kept the same way. Don't send a login session's secret as `session.id`.",
+    );
+  });
+
+  it("reads a value too deep or too large as its JSON text, at the bounds the page names", () => {
+    const deepest: unknown = nested("jane@example.com", SCRUB_MAX_VALUE_DEPTH);
+    const tooDeep: unknown = nested(
+      "jane@example.com",
+      SCRUB_MAX_VALUE_DEPTH + 1,
+    );
+    const tooLarge: Array<string> = new Array<string>(
+      SCRUB_MAX_NESTED_VALUES_PER_RECORD + 1,
+    ).fill("jane@example.com");
+    const redact: (value: unknown) => unknown = (value: unknown): unknown => {
+      return JSON.parse(
+        JSON.stringify(value).split("jane@example.com").join("[REDACTED]"),
+      );
+    };
+
+    // Each value alone in its record.
+    expect(
+      scrubbedAttributes(
+        { value: deepest } as JSONObject,
+        LogScrubPatternType.Email,
+      )["value"],
+    ).toEqual(redact(deepest));
+    expect(
+      scrubbedAttributes(
+        { value: tooDeep } as JSONObject,
+        LogScrubPatternType.Email,
+      )["value"],
+    ).toBe(JSON.stringify(redact(tooDeep)));
+    expect(
+      scrubbedAttributes(
+        { value: tooLarge } as JSONObject,
+        LogScrubPatternType.Email,
+      )["value"],
+    ).toBe(JSON.stringify(redact(tooLarge)));
+
+    // Held as text, a value is hidden whole when it names a secret.
+    expect(
+      scrubbedAttributes(
+        {
+          notes: nested("the token is abc", SCRUB_MAX_VALUE_DEPTH + 1),
+          plain: nested("nothing to hide", SCRUB_MAX_VALUE_DEPTH + 1),
+        } as JSONObject,
+        LogScrubPatternType.SensitiveKeys,
+      ),
+    ).toEqual({
+      notes: "[REDACTED]",
+      plain: JSON.stringify(
+        nested("nothing to hide", SCRUB_MAX_VALUE_DEPTH + 1),
+      ),
+    });
+
+    expect(page).toContain(
+      `A value nested more than ${SCRUB_MAX_VALUE_DEPTH} levels deep, or one that would take a record past ${SCRUB_MAX_NESTED_VALUES_PER_RECORD.toLocaleString("en-US")} values inside its lists and maps, is read and stored as its JSON text. A pattern rule scrubs what it finds in that text, and a **Sensitive Attribute Keys** rule hides the whole value when a word such as \`password\` or \`token\` appears in it.`,
+    );
+
+    // Issue #6513: in a log body, only the part past the bounds is text.
+    const body: string = JSON.stringify({
+      user: { password: "hunter2" },
+      deep: nested({ token: "t-1" }, SCRUB_MAX_VALUE_DEPTH + 1),
+      notes: nested("nothing to hide", SCRUB_MAX_VALUE_DEPTH + 1),
+    });
+
+    expect(
+      JSON.parse(
+        scrubbedBody(body, [
+          scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+        ]),
+      ),
+    ).toEqual({
+      user: { password: "[REDACTED]" },
+      deep: nested("[REDACTED]", SCRUB_MAX_VALUE_DEPTH - 1),
+      notes: nested("nothing to hide", SCRUB_MAX_VALUE_DEPTH + 1),
+    });
+    // Issue #8993: so in JSON held in a string, an attribute's.
+    expect(
+      JSON.parse(
+        scrubbedAttributes(
+          { "request.body": body } as JSONObject,
+          LogScrubPatternType.SensitiveKeys,
+        )["request.body"] as string,
+      ),
+    ).toEqual({
+      user: { password: "[REDACTED]" },
+      deep: nested("[REDACTED]", SCRUB_MAX_VALUE_DEPTH - 1),
+      notes: nested("nothing to hide", SCRUB_MAX_VALUE_DEPTH + 1),
+    });
+    expect(page).toContain(
+      "In a log body, and in JSON held in a string, only the part past these bounds is read as text: the rest is still read key by key.",
+    );
+  });
+
+  // Issue #8993: the keys of a JSON text held in a string.
+  it("reads JSON held in a string, as deep as the page says, and changes nothing but the hidden values", () => {
+    const requestBody: string =
+      '{ "user": "jane", "password": "hunter2", "id": 12345678901234567890 }';
+
+    expect(
+      scrubbedAttributes(
+        { "http.request.body": requestBody } as JSONObject,
+        LogScrubPatternType.SensitiveKeys,
+      )["http.request.body"],
+    ).toBe(requestBody.replace('"hunter2"', '"[REDACTED]"'));
+
+    // A Fluentd record's log line inside a log body.
+    const record: string = JSON.stringify({
+      log: '{"level":"info","password":"hunter2"}',
+      stream: "stdout",
+    });
+
+    expect(
+      scrubbedBody(record, [
+        scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      ]),
+    ).toBe(record.replace('\\"hunter2\\"', '\\"[REDACTED]\\"'));
+
+    // As deep as the page says, and deeper read as text.
+    let chain: string = '{"password":"hunter2","user":"jane"}';
+
+    for (
+      let level: number = 0;
+      level < MAX_JSON_TEXTS_INSIDE_STRINGS;
+      level++
+    ) {
+      chain = JSON.stringify({ payload: chain });
+    }
+
+    let read: unknown = JSON.parse(
+      scrubbedAttributes(
+        { chain: chain } as JSONObject,
+        LogScrubPatternType.SensitiveKeys,
+      )["chain"] as string,
+    );
+
+    for (
+      let level: number = 0;
+      level < MAX_JSON_TEXTS_INSIDE_STRINGS;
+      level++
+    ) {
+      read = JSON.parse((read as Record<string, string>)["payload"]!);
+    }
+
+    expect(read).toEqual({ password: "[REDACTED]", user: "jane" });
+
+    const deeper: string = JSON.stringify({ payload: chain });
+
+    expect(
+      scrubbedAttributes(
+        { chain: deeper } as JSONObject,
+        LogScrubPatternType.SensitiveKeys,
+      )["chain"],
+    ).not.toContain("hunter2");
+
+    // A text that only looks like JSON is left as it is.
+    expect(
+      scrubbedAttributes(
+        { note: "{token}" } as JSONObject,
+        LogScrubPatternType.SensitiveKeys,
+      ),
+    ).toEqual({ note: "{token}" });
+
+    expect(page).toContain(
+      `- **JSON held in a string is read too.** A text that is JSON of its own, such as an attribute \`http.request.body\` holding \`{"password":"hunter2"}\`, or a Fluentd record's \`log\` line inside a log body, is read as JSON, up to ${MAX_JSON_TEXTS_INSIDE_STRINGS} levels of JSON one inside another, and deeper as text. A **Sensitive Attribute Keys** rule hides the values under the keys in it that look secret, and nothing else: its numbers, spaces and other texts stay as your application wrote them. A text that only looks like JSON, such as \`{token}\`, is left as it is.`,
+    );
+  });
+
   it("scrubs exceptions with their records, and session replays with the log rules", () => {
     expect(logsIngest).toContain("so scrubbed secrets never reach the");
     expect(
@@ -2161,9 +4165,329 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
       readPackageFile(
         "App/FeatureSet/Telemetry/Services/SessionReplayScrubService.ts",
       ),
-    ).toContain("return await LogScrubRuleService.loadScrubRules(projectId);");
+    ).toContain(
+      "return getScrubRulesOfRecord(\n      await LogScrubRuleService.loadScrubRules(projectId),\n      rumApplicationId,\n    );",
+    );
+    // A replay belongs to a RUM application, never a service (#10433).
     expect(page).toContain(
-      "**Session replays are scrubbed too.** Log scrub rules also run over session replay recordings, behind the masking the recorder does in the browser.",
+      "**Session replays are scrubbed too.** Log scrub rules for every service also run over session replay recordings, behind the masking the recorder does in the browser.",
+    );
+  });
+
+  /*
+   * #11501, #11500: a session replay's form field is read under what names
+   * it - its name, id, autocomplete and type - in the field, in what was
+   * typed into it and in a mutation of it, and a number a custom event
+   * sends under a key that names its type is hidden, as the list item says.
+   */
+  it("reads a recording's form fields under their names, and a custom event's number under its key, as the list item says", async () => {
+    const item: string = listItemOf(page, "Session replays are scrubbed too.");
+
+    expect(inlineCodes(item)).toEqual([
+      '<input name="phone">',
+      '{"phone": 2012345678}',
+    ]);
+    expect(item).toContain(
+      "A form field's value, and what is typed into it, is read under the field's name, id, autocomplete and type, as a log's value is under its key",
+    );
+
+    const events: Array<JSONObject> = [
+      {
+        type: 2,
+        data: {
+          node: {
+            type: 0,
+            id: 1,
+            childNodes: [
+              {
+                type: 2,
+                tagName: "input",
+                id: 10,
+                attributes: { name: "phone", value: "020 3123 4567" },
+                childNodes: [],
+              },
+              {
+                type: 2,
+                tagName: "input",
+                id: 11,
+                attributes: { type: "password", value: "hunter2!" },
+                childNodes: [],
+              },
+              {
+                type: 2,
+                tagName: "input",
+                id: 12,
+                attributes: { name: "search", value: "020 3123 4567" },
+                childNodes: [],
+              },
+            ],
+          },
+        },
+      },
+      { type: 3, data: { source: 5, id: 10, text: "020 3123 4567" } },
+      { type: 3, data: { source: 5, id: 11, text: "hunter2!" } },
+      {
+        type: 5,
+        data: { tag: "checkout", payload: JSON.parse(inlineCodes(item)[1]!) },
+      },
+    ];
+
+    await SessionReplayScrubService.scrubEvents(events, [
+      scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+      scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+    ] as never);
+
+    const fields: Array<JSONObject> = (
+      (events[0]!["data"] as JSONObject)["node"] as JSONObject
+    )["childNodes"] as Array<JSONObject>;
+
+    expect(
+      fields.map((field: JSONObject): unknown => {
+        return (field["attributes"] as JSONObject)["value"];
+      }),
+    ).toEqual(["[REDACTED]", "[REDACTED]", "020 3123 4567"]);
+    expect((events[1]!["data"] as JSONObject)["text"]).toBe("[REDACTED]");
+    expect((events[2]!["data"] as JSONObject)["text"]).toBe("[REDACTED]");
+    expect((events[3]!["data"] as JSONObject)["payload"]).toEqual({
+      phone: "[REDACTED]",
+    });
+  });
+
+  /*
+   * #11563: a recording reaches OneUptime in parts, cut by the recorder's
+   * timer, and a field's names are remembered for the session: what is
+   * typed into a field one part serialized is read under them in a later
+   * part. #11565: a card a custom event sends as a number, under any key.
+   */
+  it("reads what is typed into a field one part of a recording showed under its names in every part after it, as the list item says", async () => {
+    const item: string = listItemOf(page, "Session replays are scrubbed too.");
+
+    expect(item).toContain(
+      "A recording reaches OneUptime in parts, and a field's names are remembered for the session, so what is typed into a field that one part showed is read under them in every part after it.",
+    );
+    expect(item).toContain("and so is a card sent as a number under any key");
+
+    const rules: unknown = [
+      scrubRule(LogScrubPatternType.PhoneNumber, LogScrubAction.Redact),
+      scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      scrubRule(LogScrubPatternType.CreditCard, LogScrubAction.Redact),
+    ];
+    const firstPart: Array<JSONObject> = [
+      {
+        type: 2,
+        data: {
+          node: {
+            type: 0,
+            id: 1,
+            childNodes: [
+              {
+                type: 2,
+                tagName: "input",
+                id: 10,
+                attributes: { name: "phone" },
+                childNodes: [],
+              },
+              {
+                type: 2,
+                tagName: "input",
+                id: 11,
+                attributes: { type: "password" },
+                childNodes: [],
+              },
+            ],
+          },
+        },
+      },
+    ];
+    const laterPart: () => Array<JSONObject> = (): Array<JSONObject> => {
+      return [
+        { type: 3, data: { source: 5, id: 10, text: "020 3123 4567" } },
+        { type: 3, data: { source: 5, id: 11, text: "hunter2!" } },
+        {
+          type: 5,
+          data: { tag: "checkout", payload: { ref: 4111111111111111 } },
+        },
+      ];
+    };
+    const textsOf: (events: Array<JSONObject>) => Array<unknown> = (
+      events: Array<JSONObject>,
+    ): Array<unknown> => {
+      return [
+        (events[0]!["data"] as JSONObject)["text"],
+        (events[1]!["data"] as JSONObject)["text"],
+        ((events[2]!["data"] as JSONObject)["payload"] as JSONObject)["ref"],
+      ];
+    };
+
+    // The session's fields, as ingest carries them from one part to the next.
+    const session: SessionReplayFormFieldNames =
+      new SessionReplayFormFieldNames();
+    const later: Array<JSONObject> = laterPart();
+
+    await SessionReplayScrubService.scrubEvents(
+      firstPart,
+      rules as never,
+      session,
+    );
+    await SessionReplayScrubService.scrubEvents(later, rules as never, session);
+
+    expect(textsOf(later)).toEqual(["[REDACTED]", "[REDACTED]", "[REDACTED]"]);
+
+    // A part read with no session's fields knows no field's names: what was typed in it stays.
+    const alone: Array<JSONObject> = laterPart();
+
+    await SessionReplayScrubService.scrubEvents(alone, rules as never);
+
+    expect(textsOf(alone)).toEqual(["020 3123 4567", "hunter2!", "[REDACTED]"]);
+  });
+
+  // Issue #10433: a rule for one service, and what a rule would break.
+  it("says a rule can be for one service, and that the form says what it would break", () => {
+    expect(scrubForm).toContain('title: "Only for one service"');
+    expect(scrubForm).toContain("service: true,");
+    // The service is in the form's folded section, which is titled More fields.
+    expect(scrubForm).toContain("getAdvancedFormSection<LogScrubRule>({");
+    expect(page).toContain(
+      "- **A rule can be for one service.** Under **More fields**, pick the service in **Only for one service**: the rule scrubs that service's records, and other services' records stay as they are.",
+    );
+    expect(page).toContain(
+      "- **The form says what a rule would change for others.** Before you create a rule, and when you turn one on,",
+    );
+
+    for (const rulesPage of [
+      "Pages/Logs/Settings/ScrubRules.tsx",
+      "Pages/Traces/Settings/ScrubRules.tsx",
+    ]) {
+      const code: string = readDashboardSource(rulesPage);
+
+      expect(code).toContain('title: "Scope"');
+      expect(code).toContain("<ScrubRuleReadersPreview");
+      expect(code).toContain("getRowConfirmation:");
+    }
+  });
+
+  // Issue #9039: a syslog line's raw copies.
+  it("puts a syslog line's raw copies together again from what the rules left of its parts", () => {
+    const httpIngest: string = readPackageFile(
+      "App/FeatureSet/Telemetry/Services/SyslogIngestService.ts",
+    );
+    const probeIngest: string = readPackageFile(
+      "App/FeatureSet/Telemetry/Services/ProbeSyslogIngestService.ts",
+    );
+
+    // Both ways keep the structured data; syslog posted over HTTP, the line.
+    expect(httpIngest).toContain("[SyslogAttribute.Raw]: parsed.raw,");
+    expect(httpIngest).toContain(
+      "attributes[SyslogAttribute.StructuredRaw] = parsed.structuredDataRaw;",
+    );
+    expect(probeIngest).toContain(
+      "attributes[SyslogAttribute.StructuredRaw] = read.structuredDataRaw;",
+    );
+    expect(probeIngest).not.toContain("SyslogAttribute.Raw]");
+
+    // Both scrub through SyslogRawCopies, before a pipeline reads the copies.
+    for (const source of [httpIngest, probeIngest]) {
+      const scrubbed: number = source.indexOf("SyslogRawCopies.scrubLog(");
+
+      expect(scrubbed).toBeGreaterThan(-1);
+      expect(scrubbed).toBeLessThan(
+        source.indexOf("LogPipelineService.processLog("),
+      );
+    }
+
+    // A line's row as syslog posted over HTTP builds it, after the rules.
+    const scrubbedRow: (
+      line: string,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ) => JSONObject = (
+      line: string,
+      rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }>,
+    ): JSONObject => {
+      const parsed: ParsedSyslogMessage = parseSyslogMessage(
+        line,
+      ) as ParsedSyslogMessage;
+      const attributes: JSONObject = {
+        [SyslogAttribute.Raw]: parsed.raw,
+        [SyslogAttribute.Hostname]: parsed.hostname!,
+        [SyslogAttribute.AppName]: parsed.appName!,
+        [SyslogAttribute.StructuredRaw]: parsed.structuredDataRaw!,
+      };
+
+      for (const [sdId, params] of Object.entries(
+        parsed.structuredData || {},
+      )) {
+        for (const [name, value] of Object.entries(params)) {
+          attributes[syslogStructuredDataAttributeKey(sdId, name)] = value;
+        }
+      }
+
+      return SyslogRawCopies.scrubLog({
+        logRow: { body: parsed.message, attributes: attributes },
+        line: parsed,
+        scrub: (row: JSONObject): JSONObject => {
+          return LogScrubRuleService.scrubLog(row, rules as never);
+        },
+      });
+    };
+    const header: string =
+      "<165>1 2026-11-16T10:11:12.003Z web-01 checkout - -";
+    const rules: Array<{ rule: LogScrubRule; regex: ScrubRegExp }> = [
+      scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+      scrubRule(
+        LogScrubPatternType.Email,
+        LogScrubAction.Redact,
+        LogScrubField.Body,
+      ),
+    ];
+
+    // What the keys rule hid in a parameter, and the Body Only rule in the message.
+    const secret: JSONObject = scrubbedRow(
+      `${header} [auth@1 password="hunter2"] mail from jane@example.com`,
+      rules,
+    );
+    const secretAttributes: JSONObject = secret["attributes"] as JSONObject;
+
+    expect(secretAttributes["syslog.structured.auth_1.password"]).toBe(
+      "[REDACTED]",
+    );
+    expect(secretAttributes[SyslogAttribute.StructuredRaw]).toBe(
+      '[auth@1 password="[REDACTED\\]"]',
+    );
+    expect(secretAttributes[SyslogAttribute.Raw]).toBe(
+      `${header} [auth@1 password="[REDACTED\\]"] mail from [REDACTED]`,
+    );
+
+    // Then read as the attributes they are: an Attributes Only rule's address.
+    const read: JSONObject = scrubbedRow(
+      `${header} [auth@1 password="hunter2"] mail from jane@example.com`,
+      [
+        scrubRule(LogScrubPatternType.SensitiveKeys, LogScrubAction.Redact),
+        scrubRule(
+          LogScrubPatternType.Email,
+          LogScrubAction.Redact,
+          LogScrubField.Attributes,
+        ),
+      ],
+    );
+
+    expect(read["body"]).toBe("mail from jane@example.com");
+    expect((read["attributes"] as JSONObject)[SyslogAttribute.Raw]).toBe(
+      `${header} [auth@1 password="[REDACTED\\]"] mail from [REDACTED]`,
+    );
+
+    // Nothing for the rules to change: the copies as the line arrived.
+    const quiet: string = `${header} [meta seq="9" note="a \\"b\\" \\] c"] all quiet`;
+    const quietAttributes: JSONObject = scrubbedRow(quiet, rules)[
+      "attributes"
+    ] as JSONObject;
+
+    expect(quietAttributes[SyslogAttribute.Raw]).toBe(quiet);
+    expect(quietAttributes[SyslogAttribute.StructuredRaw]).toBe(
+      '[meta seq="9" note="a \\"b\\" \\] c"]',
+    );
+
+    expect(page).toContain(
+      "- **A syslog line's raw copies hide what the rules hid in its parts.** Syslog keeps an RFC 5424 line's structured data as it arrived in `syslog.structured.raw`, and syslog sent over HTTP keeps the whole line in `syslog.raw`. Each copy is put together again from what the rules left of the header's fields, each structured-data parameter and the message, and the rules then read it as they read any attribute. So a password a **Sensitive Attribute Keys** rule hides in `syslog.structured.auth_1.password`, or an address a **Body Only** rule hides in the message, is hidden in the copies too, written as RFC 5424 writes a value: `password=\"[REDACTED\\]\"`. A line the rules change nothing in keeps its copies as it arrived.",
     );
   });
 
@@ -2214,29 +4538,30 @@ describe("Topology (telemetry/topology)", () => {
     };
   }
 
-  it("opens from Products → Observability → Topology, and from Inventory → Topology Map", () => {
+  it("opens from Products → Observability → Topology, and from Inventory → Topology", () => {
     expect(navbarValue("items", "topologyTitle")).toBe("Topology");
     expect(productsMenuCategory("topologyTitle")).toBe("observability");
     expect(
       between(
         readDashboardSource("Pages/Inventory/SideMenu.tsx"),
-        'title: "Topology Map",',
+        'title: "Topology",',
         "},",
       ),
     ).toContain("RouteMap[PageMap.TOPOLOGY]");
     expect(page).toContain(
-      "Go to **Products → Observability → Topology**. **Inventory → Topology Map** opens the same page.",
+      "Go to **Products → Observability → Topology**. **Inventory → Topology** opens the same page.",
     );
   });
 
   it("names every resource that has a Topology page of its own, and each page is in its side menu", () => {
     expect(page).toContain(
-      "A vCenter, a Kubernetes cluster, a host, a Docker or Podman host, a Docker Swarm, Proxmox or Ceph cluster, an OpenStack cloud and a storage array each have a **Topology** page of their own.",
+      "A vCenter, an XCP-ng pool, a Kubernetes cluster, a host, a Docker or Podman host, a Docker Swarm, Proxmox or Ceph cluster, an OpenStack cloud and a storage array each have a **Topology** page of their own.",
     );
 
-    // Each of the ten is a page of the resource, under Topology in its side menu.
+    // Each of the eleven is a page of the resource, under Topology in its side menu.
     for (const [menu, key] of [
       ["VMware", "VMWARE_VCENTER_VIEW_TOPOLOGY"],
+      ["XcpNg", "XCP_NG_POOL_VIEW_TOPOLOGY"],
       ["Kubernetes", "KUBERNETES_CLUSTER_VIEW_TOPOLOGY"],
       ["Host", "HOST_VIEW_TOPOLOGY"],
       ["Docker", "DOCKER_HOST_VIEW_TOPOLOGY"],
@@ -2260,7 +4585,7 @@ describe("Topology (telemetry/topology)", () => {
       );
     }
 
-    // The ten are the ones the master map links into, and no others.
+    // The eleven are the ones the master map links into, and no others.
     const links: string = readDashboardSource(
       "Components/ResourceTopology/ResourceTopologyLinks.ts",
     );
@@ -2277,6 +4602,7 @@ describe("Topology (telemetry/topology)", () => {
         "PROXMOX_CLUSTER_VIEW_TOPOLOGY",
         "STORAGE_ARRAY_VIEW_TOPOLOGY",
         "VMWARE_VCENTER_VIEW_TOPOLOGY",
+        "XCP_NG_POOL_VIEW_TOPOLOGY",
       ].sort(),
     );
   });
@@ -2349,12 +4675,13 @@ describe("Topology (telemetry/topology)", () => {
         "Open cloud topology",
         "Open cluster topology",
         "Open host topology",
+        "Open pool topology",
         "Open storage array topology",
         "Open vCenter topology",
       ].sort(),
     );
     expect(page).toContain(
-      "**Open in Topology** opens the resource on **Infrastructure**, and its **Open vCenter topology**, **Open cluster topology**, **Open host topology** or **Open storage array topology** button leads back.",
+      "**Open in Topology** opens the resource on **Infrastructure**, and its **Open vCenter topology**, **Open pool topology**, **Open cluster topology**, **Open host topology** or **Open storage array topology** button leads back.",
     );
     expect(
       readDashboardSource("Components/Topology/InfrastructureExplorer.tsx"),
@@ -2569,17 +4896,18 @@ describe("Topology (telemetry/topology)", () => {
       "Components/Topology/NetworkTopologyToolbar.tsx",
     );
 
-    expect(infrastructure).toContain(
-      '{ id: "list", label: "List", icon: IconProp.TableCells },',
+    // Each view's name is a key the toggle looks up (#7725).
+    expect(infrastructure).toMatch(
+      /id: "list",\s+label: translationKey\("List"\),\s+icon: IconProp\.TableCells,/,
     );
-    expect(infrastructure).toContain(
-      '{ id: "map", label: "Map", icon: IconProp.FlowDiagram },',
+    expect(infrastructure).toMatch(
+      /id: "map",\s+label: translationKey\("Map"\),\s+icon: IconProp\.FlowDiagram,/,
     );
     expect(infrastructure).toContain('t("View details")');
     expect(infrastructure).toContain(
       "Where your services run. Replicas of one workload are grouped; open anything to look inside.",
     );
-    expect(network).toContain('devices: "All devices"');
+    expect(network).toContain('devices: translationKey("All devices")');
     expect(toolbar).toContain('translateString("Map options")');
     expect(
       readDashboardSource("Components/Topology/NetworkTopologyLiveView.tsx"),
@@ -2602,9 +4930,29 @@ describe("Topology (telemetry/topology)", () => {
       Permission.ReadTelemetryService,
     );
 
-    expect(permissionTitles(new InventoryItem().readRecordPermissions)).toEqual(
-      [...TOPOLOGY_READ_ROLES, permission],
+    /*
+     * The Inventory product's levels (#10289) read it too, Inventory Admin
+     * as Project Admin and Inventory Viewer as Viewer: the permissions page
+     * describes them once for every product, as the other pages leave them
+     * to it.
+     */
+    const readers: Array<Permission> = new InventoryItem()
+      .readRecordPermissions;
+
+    expect(readers).toEqual(
+      expect.arrayContaining([
+        Permission.InventoryAdmin,
+        Permission.InventoryViewer,
+      ]),
     );
+    expect(
+      permissionTitles(
+        withoutProductLevels({
+          permissions: readers,
+          product: ProductKey.Inventory,
+        }),
+      ),
+    ).toEqual([...TOPOLOGY_READ_ROLES, permission]);
     expect(page).toContain(
       `**A role that reads telemetry.** ${writtenList(TOPOLOGY_READ_ROLES, "or")}, or a custom role with the ${permission} permission.`,
     );
@@ -2629,36 +4977,45 @@ describe("the four pages together", () => {
   );
 
   it("keep in English only the labels no Dashboard locale has, where the Dashboard draws them so", () => {
-    const drawnIn: Record<string, string> = {
-      "Service Map": "Pages/Topology/TopologyPage.tsx",
-      "Some errors": "Components/Topology/ServiceMapViewModel.ts",
-      "High error rate": "Components/Topology/ServiceMapViewModel.ts",
-      "Entry point": "Components/Topology/ServiceMapViewModel.ts",
-      "No calls observed": "Components/Topology/ServiceMapViewModel.ts",
-    };
-    const keptOnTopology: Array<string> = [
-      ...(KEPT_AS_WRITTEN[TOPOLOGY] || []),
-    ];
-
-    expect([...keptOnTopology].sort()).toEqual(Object.keys(drawnIn).sort());
-
-    for (const word of [
-      ...keptOnTopology,
-      ...(KEPT_AS_WRITTEN[DATA_RETENTION] || []),
-    ]) {
+    for (const word of Object.values(KEPT_AS_WRITTEN).flat()) {
       expect({ word, isKey: word in DASHBOARD_ENGLISH }).toEqual({
         word,
         isKey: false,
       });
     }
 
-    for (const word of keptOnTopology) {
-      expect({
+    /*
+     * The service map's legend looks every status up in the locale. Entry
+     * point and No calls observed were English in every language, and the
+     * pages kept them so, until #8260 made them keys too: each language now
+     * names all five as its Dashboard draws them.
+     */
+    expect(
+      readDashboardSource("Components/Topology/ServiceMapGraph.tsx"),
+    ).toContain("{t(SERVICE_STATUS_LABELS[status])}");
+    expect(KEPT_AS_WRITTEN[TOPOLOGY]).toBeUndefined();
+
+    for (const word of Object.values(SERVICE_STATUS_LABELS)) {
+      expect({ word, isKey: word in DASHBOARD_ENGLISH }).toEqual({
         word,
-        drawn: readDashboardSource(drawnIn[word] as string).includes(
-          `"${word}"`,
-        ),
-      }).toEqual({ word, drawn: true });
+        isKey: true,
+      });
+    }
+
+    // The retention-by-type form's fields, keys since #8461.
+    expect(KEPT_AS_WRITTEN[DATA_RETENTION]).toBeUndefined();
+
+    for (const word of [
+      "Edit Overrides",
+      "Logs default (days)",
+      "Traces default (days)",
+      "Metrics default (days)",
+      "Profiles default (days)",
+    ]) {
+      expect({ word, isKey: word in DASHBOARD_ENGLISH }).toEqual({
+        word,
+        isKey: true,
+      });
     }
   });
 
@@ -2667,7 +5024,7 @@ describe("the four pages together", () => {
       [INGESTION_KEYS]: ["Project Settings → Telemetry & APM → Ingestion Keys"],
       [DATA_RETENTION]: [
         "Project Settings → Telemetry & APM → Data Retention",
-        "Project Settings → Billing and Invoices → Usage History",
+        "Project Settings → Telemetry & APM → Usage",
       ],
       [DROP_FILTERS_AND_SCRUB_RULES]: [
         "Logs → Settings → Drop Filters",
@@ -2677,7 +5034,7 @@ describe("the four pages together", () => {
       ],
       [TOPOLOGY]: [
         "Products → Observability → Topology",
-        "Inventory → Topology Map",
+        "Inventory → Topology",
       ],
     };
 

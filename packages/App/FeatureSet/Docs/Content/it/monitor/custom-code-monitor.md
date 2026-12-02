@@ -38,7 +38,7 @@ La sandbox non è Node.js: non ci sono `require`, `process`, `fetch` né un file
 :::steps
 ### Iniziare un nuovo monitor
 
-Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Custom JavaScript Code** sotto **Monitoraggio sintetico**, oppure digitate `script` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
+Andate in **Monitor** e fate clic su **Crea monitor**. In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Codice JavaScript personalizzato** sotto **Monitoraggio sintetico**, oppure digitate `script` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
 
 ### Aggiungere lo script
 
@@ -93,7 +93,7 @@ return {
 | Far fallire il controllo | `throw new Error("...")` | L'**Errore di script**, che i criteri predefiniti trasformano in un incidente. |
 | Lasciare una traccia | `console.log(...)` | I **Messaggi di log**, fino a 1.000 per esecuzione. |
 
-Per vedere un'esecuzione, aprite la **Panoramica** del monitor: la scheda **Riepilogo del monitor** mostra la sonda, il tempo di esecuzione e l'errore, e **Mostra altri dettagli** mostra il risultato, l'errore di script e i messaggi di log. **Registri di monitoraggio** contiene lo stesso riepilogo per i controlli precedenti.
+Per vedere un'esecuzione, aprite la **Panoramica** del monitor: la scheda **Riepilogo del monitor** mostra la sonda, il tempo di esecuzione e l'errore, e **Mostra altri dettagli** mostra il risultato, l'errore di script e i messaggi di log. **Log di monitoraggio** contiene lo stesso riepilogo per i controlli precedenti.
 
 > [!NOTE]
 > In questa sandbox `axios` non segue i reindirizzamenti, e le sue richieste non passano da un proxy configurato sulla sonda. Richiedete l'URL finale.
@@ -115,6 +115,8 @@ console.log(apiKey.length > 0);
 ```
 
 Un valore segreto che contiene un carattere di virgolette spezza la stringa che lo circonda. Un riferimento che il monitor non può usare resta nello script così come è scritto. Per creare un segreto e scegliere quali monitor possono usarlo, consultate [Segreti del monitor](/docs/monitor/monitor-secrets).
+
+Un segreto di tipo codice monouso contiene la chiave di configurazione dell'autenticazione a due fattori di un sito invece di un valore. Il suo `{{monitorSecrets.NAME}}` è il codice del momento in cui lo script si avvia, e `await oneuptime.getTotpCode("NAME")` genera un codice nuovo quando lo script lo chiede. Consultate [Accedere con un codice monouso](/docs/monitor/monitor-secrets#accedere-con-un-codice-monouso).
 
 ## Metriche personalizzate
 
@@ -165,9 +167,9 @@ Una volta catturate, queste metriche compaiono nell'esploratore di metriche con 
 
 Alcuni nomi di attributo appartengono a OneUptime, e uno script non può scriverli. Se il vostro script ne imposta uno, l'attributo viene scartato (la metrica viene comunque registrata) e un avviso con il nome della chiave viene scritto nei log del server OneUptime. Sono:
 
-- L'identità del monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- L'identità del monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Tutto ciò che si trova negli spazi dei nomi `oneuptime.` o `resource.`: contengono gli identificatori che OneUptime aggiunge in fase di acquisizione.
-- Gli attributi di identità delle risorse: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` e `docker.swarm.cluster.name`.
+- Gli attributi di identità delle risorse: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` e `docker.swarm.cluster.name`.
 
 Questi nomi non sono semplici etichette: OneUptime li rilegge come l'indicazione della risorsa a cui appartiene un punto dati. Una metrica con `service.name: payments-api` comparirebbe nella scheda Metriche di quel servizio, e se in seguito creaste un monitor di metriche raggruppato per `service.name`, i suoi avvisi sarebbero collegati a quel servizio, avviserebbero i proprietari di quel servizio e tacerebbero durante una finestra di manutenzione su di esso. Per associare un monitor a un servizio o a un host, usate invece le etichette del monitor stesso.
 
@@ -178,16 +180,16 @@ I criteri di un monitor Custom Code possono controllare:
 | Tipo di filtro | Cosa controlla | Condizioni del filtro |
 | --- | --- | --- |
 | **Errore** | L'errore generato dallo script, se presente. | Contiene, Non contiene, Uguale a, Diverso da, È vuoto, Non è vuoto |
-| **Result Value** | I `data` restituiti dallo script. Confrontati come numero quando lo sono. | Le stesse, più Maggiore di, Minore di, Maggiore o uguale a, Minore o uguale a, Vero e Falso |
+| **Valore del risultato** | I `data` restituiti dallo script. Confrontati come numero quando lo sono. | Le stesse, più Maggiore di, Minore di, Maggiore o uguale a, Minore o uguale a, Vero e Falso |
 | **Tempo di esecuzione (in ms)** | Quanto è durato lo script. | Confronti numerici |
 
 I criteri predefiniti segnano il monitor online quando **Errore** è vuoto, e offline (con un incidente che si risolve da solo quando lo script torna a funzionare) quando non lo è. Nei modelli di incidente e di avviso, l'esecuzione è disponibile come `{{result}}`, `{{scriptError}}`, `{{logMessages}}` e `{{executionTimeInMs}}`: consultate [Modelli di incidenti e avvisi](/docs/monitor/incident-alert-templating).
 
 ### Avvisi sui dati restituiti
 
-Ciò che lo script restituisce come `data` è il **Result Value** del monitor, e un criterio può confrontarlo: per esempio _Result Value è Uguale a `UP`_.
+Ciò che lo script restituisce come `data` è il **Valore del risultato** del monitor, e un criterio può confrontarlo: per esempio _Valore del risultato è Uguale a `UP`_.
 
-Quando `data` è un oggetto o un array, compilate **Percorso del campo (facoltativo)** nel filtro Result Value per confrontare uno dei suoi campi invece del valore intero. Usate i punti per i campi annidati e `[n]` per gli elementi di un array:
+Quando `data` è un oggetto o un array, compilate **Percorso del campo (facoltativo)** nel filtro Valore del risultato per confrontare uno dei suoi campi invece del valore intero. Usate i punti per i campi annidati e `[n]` per gli elementi di un array:
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Aggiungete un filtro per ogni campo da controllare; ognuno può avere la propria
 | `http`, `https` | Solo la loro classe `Agent`, da passare ad `axios`: per esempio `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Non ci sono `request` né `get`. |
 | `console.log` | Registra dati per il debug. Esiste solo `console.log`; `console.error` e gli altri non esistono. |
 | `oneuptime.captureMetric` | Cattura una metrica personalizzata. Consultate [Metriche personalizzate](#metriche-personalizzate). |
+| `oneuptime.getTotpCode` | Genera il codice attuale di un segreto di tipo codice monouso: `await oneuptime.getTotpCode("NAME")`. Consultate [Usare i segreti del monitor](#usare-i-segreti-del-monitor). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Attendere all'interno dello script. Un'attesa non supera mai il tempo limite dello script. |
 
 ## Aspetti da considerare

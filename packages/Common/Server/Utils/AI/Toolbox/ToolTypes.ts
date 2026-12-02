@@ -9,13 +9,19 @@ import TelemetryReadScopeUtil, {
 import LlmConversationPrivacy from "../../LlmObservability/LlmConversationPrivacy";
 import OneUptimeDate from "../../../../Types/Date";
 import Permission from "../../../../Types/Permission";
+import Timezone from "../../../../Types/Timezone";
 import {
   AIChatCitationTarget,
   AIChatWidget,
+  AIToolRefusal,
 } from "../../../../Types/AI/AIChatTypes";
 import { CodeRepositoryAllowance } from "../../../../Types/CodeRepository/CodeRepositoryAllowance";
 import { AIChatPageContext } from "../../../../Types/AI/AIChatPageContext";
-import { AIActionSentence } from "../../../../Types/AI/AIActionWords";
+import {
+  AIActionEffects,
+  AIActionSentence,
+} from "../../../../Types/AI/AIActionWords";
+import { AIChatRecordSeen } from "../../../../Types/AI/AIChatRecordSeen";
 
 /*
  * The execution context for a tool call. projectId is ALWAYS the tenant from
@@ -43,6 +49,118 @@ export interface ToolContext {
    * Slack, Microsoft Teams, an autonomous investigation.
    */
   pageContext?: AIChatPageContext | undefined;
+  /*
+   * The alert a run of OneUptime's own investigates (AIInvestigationEngine,
+   * read as root), whose readers read what it writes: in the alert's feed,
+   * and in the Slack and Microsoft Teams channels it is posted to. A tool
+   * that tells such a run only what nobody in particular may read still
+   * tells it what the alert names itself - Data Observability's tools, the
+   * alert's own table or pipeline, whoever owns it (#9562). Never a
+   * permission: left out of every chat, where the person reads as
+   * themselves.
+   */
+  subjectAlertId?: ObjectID | undefined;
+  /*
+   * The chat the tools run in: Ask AI's conversation, or an incident's or
+   * alert's AI conversation (ChatAgentRunner). A pull request a chat opens
+   * carries the chat's subject (#9186), read from it as OneUptime: the
+   * incident or alert whose conversation it is. Never a permission. Left
+   * out where no chat runs the tools.
+   */
+  conversationId?: ObjectID | undefined;
+  /*
+   * What the model had been shown of records it may change when it asked
+   * for the call being prepared, oldest first (Types/AI/AIChatRecordSeen):
+   * the citations of this turn's earlier results and of the history it
+   * replays - never one of a result the call was asked for alongside,
+   * which the model had not seen yet. Handed to a prepare only
+   * (ChatAgentRunner), so the card can say what the change would undo that
+   * was saved since (issue #6291). Never a permission, and never what a
+   * change is saved by.
+   */
+  recordsSeen?: ReadonlyArray<AIChatRecordSeen> | undefined;
+  /*
+   * The setup actions the model asked for in the same answer as the call
+   * being prepared or checked, itself included, in the order it asked
+   * (#6829): one plan, approved on one card. A status page that shows a
+   * monitor the same plan sets up first names it as new, rather than as a
+   * monitor the project does not have. Handed to a prepare and a check
+   * only, never to a run: by then the monitor exists, or was skipped.
+   */
+  plannedCalls?: ReadonlyArray<PlannedToolCall> | undefined;
+  /*
+   * The language the person reads the Dashboard in, as the request that
+   * started or approved the turn said it (ChatTurnRequest.language): one of
+   * the codes OneUptime writes in (Types/ReaderLanguage), never anything
+   * else. Read by a tool that writes OneUptime's words into a record it
+   * makes - a new monitor's criteria names, the incident and alert they
+   * open (SetupTools) - so the record is the one the Dashboard would make
+   * for this person (#7247). Left out - Slack, Microsoft Teams, an older
+   * Dashboard - such a tool falls back to the person's saved language,
+   * else English. Never a permission, and never the model's language.
+   */
+  language?: string | undefined;
+  /*
+   * The time zone of the person asking, as the request that started or
+   * approved the turn said it (ChatTurnRequest.timezone): a name the
+   * Timezone list names, in its current name, never anything else
+   * (AggregationIntervalUtil.readRequestedTimezone). A tool that charts a
+   * window asks for its day, week, month and year buckets in it
+   * (AggregationIntervalUtil.withTimezone), as every dashboard chart does
+   * since issue #7277, because the chat draws them on that person's
+   * calendar: in UTC's days, each day's total sat under the day before in
+   * New York (issue #7922). Left out - Slack, Microsoft Teams, an
+   * autonomous investigation, an older Dashboard - those buckets are UTC's.
+   * Never a permission.
+   */
+  readerTimezone?: Timezone | undefined;
+  /*
+   * Set when the tool runs outside Ask AI's chat (#7241): one of the setup
+   * actions the MCP server offers as tools of its own, run by
+   * SetupActionRunner for an agent the person connected. Ask AI's answer
+   * carries what a run leaves under it - the approval card that said what
+   * is missing, a test page to send - and an MCP client draws none of it:
+   * there a tool's words point to the page in OneUptime where the same is
+   * done (SetupPlan's getTestPageOfferForModel). Never a permission: the
+   * person, their props and every check are the same.
+   */
+  isOutsideChat?: boolean | undefined;
+}
+
+// A tool call of the answer being prepared (ToolContext.plannedCalls).
+export interface PlannedToolCall {
+  name: string;
+  arguments: JSONObject;
+}
+
+/*
+ * Why a setup action is not proposed at all (ObservabilityTool.
+ * checkBeforeApproval): what is missing - a permission, an address that is
+ * not one, monitors the project does not have, paging the project has set
+ * up already - said before a card is shown, never after the person approved
+ * it.
+ */
+export interface SetupActionRefusal {
+  // What the model is told instead of a card: what is needed, plainly.
+  toldModel: string;
+  // Set when it is the person's permissions or the project's plan.
+  refusal?: AIToolRefusal | undefined;
+}
+
+/*
+ * A setup action (#6829): it makes something that pages people or that
+ * customers see, so it waits for a person's approval in every permission
+ * mode, Auto-run included (ChatAgentRunner), and is checked before its card
+ * is shown (checkBeforeApproval).
+ */
+export interface SetupActionInfo {
+  /*
+   * Where the action runs in its plan once approved, lowest first: who is
+   * paged, then what is checked, then where it is shown - so a status page
+   * finds the monitor the same plan set up, whatever order the model asked
+   * in.
+   */
+  planOrder: number;
 }
 
 /*
@@ -86,13 +204,76 @@ export interface PreparedMutation {
    * then leaves out: it would only say them again.
    */
   describedArguments?: Array<string> | undefined;
+  /*
+   * Set when the action would undo what was saved after the model last saw
+   * the record - a workflow saved after Ask AI read it (issue #6291), a
+   * file pushed to after Ask AI read it (issue #6313) - so it is made only
+   * once a person approves it. Asked for approval, the card
+   * says so (description). In a conversation that runs actions without
+   * asking (Auto-run) nobody would, so it is not run: the model is told
+   * this instead, and reads the record again before it changes it.
+   */
+  notRunWithoutApproval?:
+    | {
+        // What the model is told instead of the action's result.
+        toldModel: string;
+        // What the action's record says of it (resultSummary), in English.
+        summary: string;
+        /*
+         * The same, as a sentence of Types/AI/AIActionWords, which the
+         * action's Skipped row says under its title in the reader's
+         * language (issue #6982): a code change's. Left out, the row is
+         * its status and title, as it always was.
+         */
+        reason?: AIActionSentence | undefined;
+      }
+    | undefined;
+  /*
+   * What the action does, as the card says it under its title (#10378):
+   * what changes, what stops working and what it costs - each only where
+   * it applies - and, for an action that asks in every mode, why it does.
+   * Read with the person's own permissions, in sentences of
+   * Types/AI/AIActionWords; never a value, a sample or a record. Left out,
+   * the card is its title and line, as every action's was.
+   */
+  effects?: AIActionEffects | undefined;
+  /*
+   * The page in OneUptime where a person makes the same change by hand,
+   * with its button (#10378): a finding's store, an issue, a store's
+   * owners, a kind of rule's settings. Where an MCP client is sent when the
+   * action asks in every mode and it can show no card OneUptime waits on
+   * (DataSecurityActionRunner). Never a permission.
+   */
+  buttonPage?: AIChatCitationTarget | undefined;
 }
+
+/*
+ * Whether a call of a mutation waits for a person's approval in every
+ * permission mode, Auto-run included (#10378), decided by the tool from the
+ * arguments it will run with and what its prepare read - `prepared` is
+ * undefined when the tool has no prepare or its prepare failed, and a tool
+ * whose answer rests on a read then answers true: it fails closed. The
+ * actions a person must see before they happen ask in every mode: one that
+ * changes who can reach data or stops a finding or an issue counting, and
+ * one whose arguments text an attacker can write (a store's name, a
+ * finding's evidence) could have talked the model into.
+ */
+export type AsksInEveryMode = (
+  args: JSONObject,
+  prepared: PreparedMutation | undefined,
+) => boolean;
 
 export interface ToolExecutionResult {
   // Serialized, truncated and redacted data that goes into the LLM prompt.
   dataForLlm: string;
   rowCount: number;
   citationLabel: string;
+  /*
+   * The label as a sentence of Types/AI/AIActionWords (issue #7980), whose
+   * English is citationLabel: the chip under Sources says it in the
+   * reader's language (ReadTableWords' citationOf builds both at once).
+   */
+  citationWords?: AIActionSentence | undefined;
   citationTarget?: AIChatCitationTarget | undefined;
   redactionCount: number;
   isTruncated: boolean;
@@ -103,6 +284,15 @@ export interface ToolExecutionResult {
    * already has RBAC access to this data.
    */
   widget?: AIChatWidget | undefined;
+  /*
+   * What the result showed the model of a record it may change from it
+   * later (Types/AI/AIChatRecordSeen): a workflow's steps, read or as Ask AI
+   * saved them, or a repository's file on a branch, read or as a commit of
+   * Ask AI's own wrote it - a list for a commit's files. Built by the tool
+   * from its own read, never from the model's arguments, and kept with the
+   * citation (issues #6291 and #6313).
+   */
+  recordSeen?: AIChatRecordSeen | Array<AIChatRecordSeen> | undefined;
 }
 
 export interface ObservabilityTool {
@@ -156,6 +346,40 @@ export interface ObservabilityTool {
   prepareMutation?:
     | ((args: JSONObject, ctx: ToolContext) => Promise<PreparedMutation>)
     | undefined;
+  /*
+   * Set on Ask AI's setup actions (#6829, SetupTools): they ask for
+   * approval in every mode, and run in their plan's order once approved.
+   */
+  setupAction?: SetupActionInfo | undefined;
+  /*
+   * For a mutation that is not a setup action: whether this call asks for
+   * approval in every mode, Auto-run included (AsksInEveryMode, #10378).
+   * Left out, the call follows the conversation's mode.
+   */
+  asksInEveryMode?: AsksInEveryMode | undefined;
+  /*
+   * The model hands this action only what its schema takes, as a setup
+   * action (#10041): whatever else it sends is dropped before the prepare
+   * reads anything, so what the prepare writes beside the schema's
+   * arguments - the findings like one a decision also settles, the plan a
+   * fix was shown - is the action's own, read as the person, and never the
+   * model's (#10378).
+   */
+  takesOnlyItsSchema?: boolean | undefined;
+  /*
+   * For a setup action, or a Data Security action (#10378): why it cannot
+   * be proposed, read with the person's props from the prepared arguments,
+   * before any card is shown - null when nothing stops it. The toolbox's
+   * own gates (the person, the project, the permissions) are checked first
+   * (AIToolbox.checkBeforeApproval). Never throws: a read that fails lets
+   * the card show, and running the action says what went wrong.
+   */
+  checkBeforeApproval?:
+    | ((
+        args: JSONObject,
+        ctx: ToolContext,
+      ) => Promise<SetupActionRefusal | null>)
+    | undefined;
   execute(args: JSONObject, ctx: ToolContext): Promise<ToolExecutionResult>;
 }
 
@@ -206,6 +430,27 @@ export class ToolArgs {
     }
 
     return Math.min(options.max, Math.max(options.min, Math.floor(parsed)));
+  }
+
+  public static getOptionalNumber(
+    args: JSONObject,
+    key: string,
+  ): number | undefined {
+    const value: unknown = args[key];
+
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+
+    if (typeof value === "number") {
+      return value;
+    }
+
+    if (typeof value === "string" && value.trim().length > 0) {
+      return Number(value);
+    }
+
+    return NaN;
   }
 
   public static getBoolean(args: JSONObject, key: string): boolean | undefined {

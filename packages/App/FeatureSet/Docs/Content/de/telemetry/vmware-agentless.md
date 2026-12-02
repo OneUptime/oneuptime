@@ -18,7 +18,7 @@ flowchart TB
     OU --> V["VMware-Seiten,<br/>Monitore, Alarme und KI"]
 ```
 
-Alle paar Minuten meldet sich die Sonde mit dem gespeicherten Konto bei vCenter an, liest das Inventar, die Leistungszähler und die vSAN-Statistiken und sendet sie an OneUptime. Sie kommen genau so an wie die des VMware-Agents, sodass jede VMware-Seite, jeder [VMware-Monitor](/docs/monitor/vmware-monitor), jede Alarmvorlage und OneUptime AI sie gleich lesen. Die Sonde behält ihre vCenter-Sitzung zwischen den Erfassungen, damit sich das Ereignisprotokoll von vCenter nicht mit Anmeldungen füllt.
+Alle paar Minuten meldet sich die Sonde mit dem gespeicherten Konto bei vCenter an, liest das Inventar, die Leistungszähler und die vSAN-Statistiken und sendet sie an OneUptime. Sie kommen genau so an wie die des VMware-Agents, sodass jede VMware-Seite, jeder [VMware-Monitor](/docs/monitor/vmware-monitor), jede Warnungsvorlage und OneUptime AI sie gleich lesen. Die Sonde behält ihre vCenter-Sitzung zwischen den Erfassungen, damit sich das Ereignisprotokoll von vCenter nicht mit Anmeldungen füllt.
 
 ## Sonde oder Agent?
 
@@ -29,8 +29,9 @@ Alle paar Minuten meldet sich die Sonde mit dem gespeicherten Konto bei vCenter 
 | Was erreichbar sein muss | vCenter über TCP 443, von der Sonde aus | vCenter über TCP 443, vom Agent aus |
 | Größtes vCenter | Etwa 48 MiB Metriken pro Erfassung | Keine Grenze |
 | ESXi-Syslog und der KI-Agent | Nicht enthalten | Enthalten |
+| Ob bei einer VM gerade ausgelagert wird | Die eigenen Auslagerungsraten von vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Errechnet daraus, wie sich ihr ausgelagerter Arbeitsspeicher zwischen zwei Meldungen verändert |
 
-Beide senden dieselben Daten. Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
+Beide senden dieselben Daten, und eine Sonde fügt die eigenen Auslagerungsraten von vSphere hinzu, die der Collector des Agents nicht lesen kann: siehe [Ausgelagerter Arbeitsspeicher ist keine laufende Auslagerung](/docs/telemetry/vmware#ausgelagerter-arbeitsspeicher-ist-keine-laufende-auslagerung). Sie können ein vCenter jederzeit auf seiner Seite **Einstellungen** vom einen zum anderen wechseln.
 
 ## Bevor Sie beginnen
 
@@ -61,6 +62,8 @@ Der Name ist standardmäßig der Hostname von vCenter. Klicken Sie auf **vCenter
 
 Die **Übersicht** des vCenter zeigt eine Karte **Datenerfassung**. Sie zeigt **Wird geprüft** bis zur ersten Erfassung, die innerhalb einer Minute beginnt, dann **Wird erfasst**, und das Inventar füllt sich.
 
+Kommt 20 Minuten lang keine Sonde für das vCenter, weil sie offline oder zu alt ist, zeigt die Karte **Wird nicht erfasst** und sagt das, unabhängig davon, was die letzte Erfassung ergeben hat. Darf keine Sonde das vCenter erfassen, zeigt sie sofort **Wird nicht erfasst** und sagt, warum und was zu ändern ist: Es ist kein Passwort gespeichert, die Adresse oder der Benutzername von vCenter fehlt, keine Sonde ist für die Erfassung eingestellt, seine Sonde darf es nicht erfassen (eine gemeinsame Sonde auf OneUptime Cloud oder die eines anderen Projekts), oder seine Sonde ist getrennt. **Nächste Erfassung** nennt die Zeit, zu der eine Sonde es als Nächstes erfasst, **Jetzt fällig**, solange es auf eine wartet, **Überfällig**, sobald 20 Minuten lang keine gekommen ist, und **Nicht geplant**, solange keine Sonde es erfassen darf. Ein archiviertes vCenter wird weiter erfasst.
+
 ## Zertifikate
 
 Die Sonde überspringt die Zertifikatsprüfung nie. Jede Verbindung durchläuft einen vollständigen TLS-Handshake, und dann gilt:
@@ -82,8 +85,8 @@ Ein gespeichertes Passwort wird immer nur an die Adresse, über die Sonde und an
 
 Öffnen Sie die Seite **Einstellungen** des vCenter. Seine Karte **Datenerfassung** bietet **Mit einer Sonde erfassen** für ein vCenter, das der Agent sendet, und **VMware-Agent verwenden** für eines, das eine Sonde erfasst. Beim Wechsel zum Agent wird das gespeicherte Passwort vergessen.
 
-> [!WARNING]
-> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Solange beide laufen, kommt jede Metrik doppelt an.
+> [!TIP]
+> Beenden Sie den VMware-Agent, sobald die erste Erfassung durch die Sonde erfolgreich war. Von da an lässt OneUptime die Metriken weg, die der Agent noch für das vCenter sendet, sodass keine doppelt ankommt, und der Feed des vCenter sagt das einmal am Tag, solange sie weiter ankommen.
 
 ## Referenz
 
@@ -123,7 +126,7 @@ Seine Metriken sind größer, als ein Upload einer Sonde sein darf. Verwenden Si
 ## Nächste Schritte
 
 :::cards
-- [VMware-Monitor](/docs/monitor/vmware-monitor): Alarme zu Hosts, virtuellen Maschinen, Datenspeichern und Clustern.
+- [VMware-Monitor](/docs/monitor/vmware-monitor): Warnungen zu Hosts, virtuellen Maschinen, Datenspeichern und Clustern.
 - [Benutzerdefinierte Sonde](/docs/probe/custom-probe): Eine Sonde im Netzwerk von vCenter betreiben.
 - [VMware-Agent](/docs/telemetry/vmware): Ein vCenter stattdessen mit dem Agent erfassen.
 :::

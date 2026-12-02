@@ -1,6 +1,15 @@
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import ProjectLimitLock from "../../../Server/Utils/Database/ProjectLimitLock";
+import PendingInviteeProfiles from "../../../Server/Utils/TeamMember/PendingInviteeProfiles";
 import { DataSource, EntityManager } from "typeorm";
+
+// The statements that read who is only invited, for a person and for a project.
+const PENDING_MEMBERSHIPS_STATEMENTS: Array<string> = [
+  PendingInviteeProfiles.getPendingMembershipsStatement({ userId: "" }),
+  PendingInviteeProfiles.getPendingMembershipsStatement({ projectId: "" }),
+  PendingInviteeProfiles.getProjectPendingInviteesStatement(),
+  `SELECT DISTINCT "projectId" FROM "TeamMember" WHERE "userId" = $1::uuid AND "deletedAt" IS NULL`,
+];
 
 /*
  * THE TRANSACTION A CREATE HELD TO A LIMIT IS INSERTED IN, FOR A SUITE
@@ -16,9 +25,12 @@ import { DataSource, EntityManager } from "typeorm";
  * already (StatusPageSubscriberService). A suite that drives the whole
  * create with its tables in memory hands this the answers its tables give:
  * the count each statement reads, where a row the transaction saves goes,
- * and - for a check that reads rows - what a find of a table answers.
- * Everything the transactions did is recorded, in order: "lock", each
- * statement, "find <table>" and "save <table>".
+ * and - for a check that reads rows - what a find of a table answers. An
+ * update held to a rule the same way (DatabaseService.getUpdateLimit: a
+ * user override's new times) is written in such a transaction too, where
+ * `update` writes it. Everything the transactions did is recorded, in
+ * order: "lock", each statement, "find <table>", "save <table>" and
+ * "update <table>".
  */
 export interface LimitTransactions {
   events: Array<string>;
@@ -35,7 +47,17 @@ export function useInMemoryLimitTransactions(data: {
   find?:
     | ((tableName: string, options: unknown) => Promise<Array<unknown>>)
     | undefined;
+  // Writes an UPDATE the transaction makes: the row it names, the values it sets.
+  update?:
+    | ((
+        tableName: string,
+        criteria: unknown,
+        values: unknown,
+      ) => Promise<unknown>)
+    | undefined;
 }): LimitTransactions {
+  PendingInviteeProfiles.clearCache();
+
   const log: LimitTransactions = { events: [], opened: 0 };
 
   const manager: EntityManager = {
@@ -49,6 +71,15 @@ export function useInMemoryLimitTransactions(data: {
       }
 
       log.events.push(sql);
+
+      /*
+       * Who is only invited, read in the transaction by a check that names
+       * people under its lock (an override's refusal): nobody, as outside
+       * one below.
+       */
+      if (PENDING_MEMBERSHIPS_STATEMENTS.includes(sql)) {
+        return [];
+      }
 
       return [{ count: data.count(sql, parameters || []) }];
     },
@@ -69,6 +100,20 @@ export function useInMemoryLimitTransactions(data: {
 
           return await data.find(tableName, options);
         },
+        update: async (
+          criteria: unknown,
+          values: unknown,
+        ): Promise<unknown> => {
+          log.events.push(`update ${tableName}`);
+
+          if (!data.update) {
+            throw new Error(
+              `LimitTransactionsInMemory: no update for ${tableName}`,
+            );
+          }
+
+          return await data.update(tableName, criteria, values);
+        },
       };
     },
   } as unknown as EntityManager;
@@ -80,6 +125,21 @@ export function useInMemoryLimitTransactions(data: {
     ): Promise<unknown> => {
       log.opened++;
       return await run(manager);
+    },
+    /*
+     * Who of some people is only invited to a project, asked to name them
+     * as the project knows them (PendingInviteeProfiles, #9823): nobody,
+     * where the tables are in memory. Any other read outside a transaction
+     * is one these tables cannot answer.
+     */
+    query: async (sql: string): Promise<Array<unknown>> => {
+      if (PENDING_MEMBERSHIPS_STATEMENTS.includes(sql)) {
+        return [];
+      }
+
+      throw new Error(
+        `LimitTransactionsInMemory: no read outside a transaction for ${sql}`,
+      );
     },
   } as unknown as DataSource);
 

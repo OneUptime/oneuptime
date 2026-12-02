@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import Domain from "../../../../Models/DatabaseModels/Domain";
 import GlobalOIDC from "../../../../Models/DatabaseModels/GlobalOidc";
 import ProjectOIDC from "../../../../Models/DatabaseModels/ProjectOidc";
 import StatusPageOIDC from "../../../../Models/DatabaseModels/StatusPageOidc";
@@ -22,6 +23,8 @@ import {
 import {
   GLOBAL_OIDC_ADVANCED_DEFAULTS_SUMMARY,
   OIDC_ADVANCED_DEFAULTS_SUMMARY,
+  OIDC_IDENTITY_PROVIDER_SIGN_OUT_DESCRIPTION,
+  OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE,
   OIDC_ISSUER_URL_ERROR,
   OIDC_SCOPES_WITHOUT_OPENID_ERROR,
   OidcIssuerChange,
@@ -33,6 +36,7 @@ import {
   isOidcAdvancedAtDefaults,
 } from "../../../../UI/Components/Sso/OidcProviderFormFields";
 import {
+  SSO_PROVIDER_DOMAINS_EMPTY_LIST,
   SSO_PROVIDER_STEP_ID,
   SSO_SIGN_IN_STEP_ID,
   getSsoProviderDescriptionAfterRename,
@@ -110,12 +114,20 @@ function isUnseenColumn<TEntity>(field: Field<TEntity>): boolean {
   });
 }
 
+// As Settings > SSO builds it.
 const PROJECT_FIELDS: Array<Field<ProjectOIDC>> =
-  getOidcProviderFormFields<ProjectOIDC>({ withTeams: true });
+  getOidcProviderFormFields<ProjectOIDC>({
+    withTeams: true,
+    withDomains: true,
+    withIdentityProviderSignOut: true,
+  });
 const STATUS_PAGE_FIELDS: Array<Field<StatusPageOIDC>> =
   getOidcProviderFormFields<StatusPageOIDC>();
 const GLOBAL_FIELDS: Array<Field<GlobalOIDC>> =
-  getOidcProviderFormFields<GlobalOIDC>({ withGlobalAccessSwitches: true });
+  getOidcProviderFormFields<GlobalOIDC>({
+    withGlobalAccessSwitches: true,
+    withIdentityProviderSignOut: true,
+  });
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -139,7 +151,7 @@ describe("the steps", () => {
 });
 
 describe("the fields each form gets", () => {
-  test("a project's provider: the provider, then the teams newcomers join, Enabled and Advanced", () => {
+  test("a project's provider: the provider, then the teams newcomers join, the domains it serves, Enabled and Advanced", () => {
     expect(keysOn(PROJECT_FIELDS, "provider")).toEqual([
       "name",
       "issuerURL",
@@ -148,12 +160,14 @@ describe("the fields each form gets", () => {
     ]);
     expect(keysOn(PROJECT_FIELDS, "sign-in")).toEqual([
       "teams",
+      "domains",
       "isEnabled",
       "discoveryURL",
       "scopes",
       "emailClaimName",
       "nameClaimName",
       "description",
+      "signOutOfIdentityProvider",
     ]);
   });
 
@@ -190,6 +204,7 @@ describe("the fields each form gets", () => {
       "disableSignUpWithSso",
       "restrictToAttachedProjects",
       "restrictToAttachedProjects",
+      "signOutOfIdentityProvider",
     ]);
   });
 
@@ -289,6 +304,47 @@ describe("the fields each form gets", () => {
     expect(teams.description).toBe(
       "Add users to these teams when they sign up.",
     );
+  });
+
+  /*
+   * Sign in with SSO finds a project's provider by an address's domain
+   * (#9824): the field lists only the domains the project has verified - an
+   * unverified one serves nobody - is never required (a provider with none
+   * still signs people in from the identity provider), and says what it does
+   * and where a domain is verified.
+   */
+  test("domains pick from the project's verified domains, are optional, and say what they do and where to verify one", () => {
+    const domains: Field<ProjectOIDC> = fieldFor(PROJECT_FIELDS, "domains");
+
+    expect(domains.title).toBe("Domains");
+    expect(domains.fieldType).toBe(FormFieldSchemaType.MultiSelectDropdown);
+    expect(domains.dropdownModal).toEqual({
+      type: Domain,
+      labelField: "domain",
+      valueField: "_id",
+      query: { isVerified: true },
+      emptyListText: SSO_PROVIDER_DOMAINS_EMPTY_LIST,
+    });
+    expect(Boolean(domains.required)).toBe(false);
+    expect(domains.collapsibleSection).toBeUndefined();
+    expect(domains.description).toBe(
+      "Sign in with SSO offers this provider to anyone whose email is on one of these domains, which you verify in Project Settings > Advanced > Domains.",
+    );
+    expect(SSO_PROVIDER_DOMAINS_EMPTY_LIST).toBe(
+      "No verified domains yet. Verify one in Project Settings > Advanced > Domains.",
+    );
+  });
+
+  test("only a project's provider asks for its domains", () => {
+    for (const fields of [STATUS_PAGE_FIELDS, GLOBAL_FIELDS] as Array<
+      Array<Field<unknown>>
+    >) {
+      expect(
+        fields.some((field: Field<unknown>): boolean => {
+          return keyOf(field) === "domains";
+        }),
+      ).toBe(false);
+    }
   });
 
   test("Enabled is a switch that says why it starts off, with no default of its own", () => {
@@ -734,6 +790,99 @@ describe("the folded Advanced section", () => {
         discoveryURL: URL.fromString(
           "https://dev-123456.okta.com/oauth2/default/.well-known/openid-configuration",
         ),
+      }),
+    ).toBe(true);
+  });
+});
+
+/*
+ * "Sign out of the identity provider too" (#9535): a provider people sign
+ * in to OneUptime with - a project's, or the instance-wide one - can sign
+ * them out of the identity provider too when they sign out. Off by default,
+ * folded with the rest of what has an answer, last, as it is about the
+ * sign-out. A status page's provider signs nobody in to OneUptime, so its
+ * form never has it.
+ */
+describe("the switch to sign out of the identity provider too", () => {
+  test("is a switch, off to start with and never required, at the end of the Advanced section", () => {
+    for (const fields of [PROJECT_FIELDS, GLOBAL_FIELDS] as Array<
+      Array<Field<unknown>>
+    >) {
+      const signOut: Field<unknown> = fieldFor(
+        fields,
+        "signOutOfIdentityProvider",
+      );
+
+      expect(signOut.fieldType).toBe(FormFieldSchemaType.Toggle);
+      expect(signOut.defaultValue).toBe(false);
+      expect(signOut.required).toBe(false);
+      expect(signOut.stepId).toBe(SSO_SIGN_IN_STEP_ID);
+      expect(signOut.collapsibleSection).toBe(
+        fieldFor(fields, "scopes").collapsibleSection,
+      );
+      expect(keyOf(fields[fields.length - 1]!)).toBe(
+        "signOutOfIdentityProvider",
+      );
+    }
+  });
+
+  test("says what on does, and when to turn it on, in one short sentence", () => {
+    const signOut: Field<ProjectOIDC> = fieldFor(
+      PROJECT_FIELDS,
+      "signOutOfIdentityProvider",
+    );
+
+    expect(signOut.title).toBe(OIDC_IDENTITY_PROVIDER_SIGN_OUT_TITLE);
+    expect(signOut.title).toBe("Sign Out of the Identity Provider Too");
+    expect(signOut.description).toBe(
+      OIDC_IDENTITY_PROVIDER_SIGN_OUT_DESCRIPTION,
+    );
+    expect(String(signOut.description).length).toBeLessThanOrEqual(150);
+    expect(String(signOut.description)).toMatch(/shared computers/);
+  });
+
+  test("a status page's provider form has none", () => {
+    expect(keysOn(STATUS_PAGE_FIELDS, "sign-in")).not.toContain(
+      "signOutOfIdentityProvider",
+    );
+    expect(
+      keysOn(
+        getOidcProviderFormFields<ProjectOIDC>({ withTeams: true }),
+        "sign-in",
+      ),
+    ).not.toContain("signOutOfIdentityProvider");
+  });
+
+  test("turned on, the folded section says Configured instead of its defaults", () => {
+    const AT_DEFAULTS: Record<string, unknown> = {
+      name: "Okta",
+      issuerURL: "https://acme.okta.com",
+      discoveryURL: URL.fromString(
+        "https://acme.okta.com/.well-known/openid-configuration",
+      ),
+      scopes: DEFAULT_OIDC_SCOPES,
+      emailClaimName: DEFAULT_OIDC_EMAIL_CLAIM_NAME,
+      nameClaimName: DEFAULT_OIDC_NAME_CLAIM_NAME,
+      description: "Sign in with Okta",
+    };
+
+    expect(
+      isOidcAdvancedAtDefaults(
+        { ...AT_DEFAULTS, signOutOfIdentityProvider: false },
+        { withIdentityProviderSignOut: true },
+      ),
+    ).toBe(true);
+    expect(
+      isOidcAdvancedAtDefaults(
+        { ...AT_DEFAULTS, signOutOfIdentityProvider: true },
+        { withIdentityProviderSignOut: true },
+      ),
+    ).toBe(false);
+    // A form without the switch never reads it.
+    expect(
+      isOidcAdvancedAtDefaults({
+        ...AT_DEFAULTS,
+        signOutOfIdentityProvider: true,
       }),
     ).toBe(true);
   });

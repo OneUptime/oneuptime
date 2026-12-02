@@ -282,6 +282,14 @@ import Validation from "../../../UI/Components/Forms/Validation";
 import Fields from "../../../UI/Components/Forms/Types/Fields";
 import FormValues from "../../../UI/Components/Forms/Types/FormValues";
 import Dictionary from "../../../Types/Dictionary";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/network-device-discovery-import/active"]);
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -1122,7 +1130,7 @@ describe("Rescan Interval is validated where it is asked, under More fields", ()
         isRecurring: true,
         rescanIntervalInMinutes: 5,
       }),
-    ).toContain("at least 15 minutes");
+    ).toContain("at least 15\u00A0minutes");
   });
 
   test("a fractional interval is rejected even though it clears the floor", async () => {
@@ -1691,10 +1699,15 @@ describe("Name identifies the scan in the list", () => {
     expect(edit?.isVisible?.(scan)).toBe(true);
   });
 
-  test("a one-time scan reads as one-time", async () => {
+  /*
+   * A scan that does not repeat runs when it is created and whenever someone
+   * presses Run Again (issue #10334): "On demand", where "One-time" said it
+   * ran once and never again.
+   */
+  test("a scan that does not repeat reads as on demand", async () => {
     await renderPage();
 
-    expect(renderRecurrenceCell({ isRecurring: false })).toContain("One-time");
+    expect(renderRecurrenceCell({ isRecurring: false })).toContain("On demand");
   });
 
   test("a scheduled recurring scan says when it next runs", async () => {
@@ -1707,7 +1720,7 @@ describe("Name identifies the scan in the list", () => {
       nextScanAt: new Date(Date.now() + 30 * 60000),
     });
 
-    expect(cell).toContain("Every 60 min");
+    expect(cell).toContain("Every 60\u00A0min");
     expect(cell).toContain("Next scan");
   });
 
@@ -1727,7 +1740,7 @@ describe("Name identifies the scan in the list", () => {
       status: "Completed",
     });
 
-    expect(cell).toContain("Every 60 min");
+    expect(cell).toContain("Every 60\u00A0min");
     expect(cell).toContain("No next scan is scheduled");
   });
 
@@ -1996,15 +2009,15 @@ describe("Scan Target is reachable as a column, not only as a filter", () => {
   });
 
   /*
-   * `cidr` is NOT NULL so this is close to hypothetical, but a bare text cell
-   * renders "" for a missing value and the mobile card drops the whole
-   * labelled block when the value is empty — so the "Scan Target" label itself
-   * would disappear, where every other cell on this table shows an em-dash.
+   * `cidr` is NOT NULL so this is close to hypothetical. An empty value is
+   * the quiet dash every empty cell is (TableEmptyValue) with no words set,
+   * and a dash written as the column's words is that dash too (#7264), so
+   * the column sets none.
    */
   test("an empty target reads like every other empty cell here", async () => {
     await renderPage();
 
-    expect(columnByTitle("Scan Target").noValueMessage).toBe("—");
+    expect(columnByTitle("Scan Target").noValueMessage).toBeUndefined();
   });
 
   /*
@@ -3478,10 +3491,10 @@ describe("long status messages wrap inside their own column (issue #3585)", () =
   });
 
   // The two branches the fix had no business touching at all.
-  test("a one-time scan still reads as one-time", async () => {
+  test("a scan that does not repeat still reads as on demand", async () => {
     await renderPage();
 
-    expect(renderRecurrenceCell({ isRecurring: false })).toBe("One-time");
+    expect(renderRecurrenceCell({ isRecurring: false })).toBe("On demand");
   });
 
   test("a scheduled scan still hangs the exact date off a tooltip", async () => {
@@ -3792,7 +3805,10 @@ describe("the Scan cell's status message (issue #3842)", () => {
     await renderPage();
     installLayout();
     const { container } = renderScanCell(REPORTED_SWITCH_SCAN);
-    const text: string = container.textContent || "";
+    // The scan's interval holds its figure to its unit (#8302): read as words.
+    const text: string = (container.textContent || "")
+      .split("\u00A0")
+      .join(" ");
 
     expect(text.indexOf("Switch Discovery - WBHQ Unit/Core Switches")).toBe(0);
     expect(text.indexOf("10.240-249.0-255.220-225")).toBeLessThan(

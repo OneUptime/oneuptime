@@ -97,6 +97,7 @@ import {
 @Entity({
   name: "StatusPageAnnouncement",
 })
+@Index(["projectId", "createdAt"])
 export default class StatusPageAnnouncement extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -584,70 +585,17 @@ export default class StatusPageAnnouncement extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
+  /*
+   * Whether the status page's subscribers were told about the announcement,
+   * and how it went (subscriberNotificationStatusMessage below): OneUptime's
+   * record of the notification, so nobody may give a new announcement either
+   * (#8907). The create decides it from shouldStatusPageSubscribersBeNotified
+   * - queued, or skipped saying why - and the job that sends it writes the
+   * rest. Editors may still write it back to Pending: that is how the
+   * dashboard sends it again.
+   */
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.StatusPageViewer,
-      Permission.ReadStatusPageAnnouncement,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.CreateStatusPageAnnouncement,
-    ],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -686,14 +634,7 @@ export default class StatusPageAnnouncement extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.CreateStatusPageAnnouncement,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -837,15 +778,15 @@ export default class StatusPageAnnouncement extends BaseModel {
   })
   public shouldStatusPageSubscribersBeNotified?: boolean = undefined;
 
+  /*
+   * Whether the owners of the announcement's status pages were told about it:
+   * OneUptime's to say, written by the job that tells them
+   * (StatusPageOwner:SendAnnouncementCreatedEmail), so nobody may give a new
+   * announcement a value in it (#8907), as for a note's. One created as
+   * already told was never announced to the owners.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.CreateStatusPageAnnouncement,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,

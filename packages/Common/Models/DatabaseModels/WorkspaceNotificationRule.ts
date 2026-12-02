@@ -276,11 +276,56 @@ class WorkspaceNotificationRule extends BaseModel {
   })
   @TableColumn({
     title: "Workspace Notification Rules",
-    description: "Notification Rules for the Workspace",
+    /*
+     * What the API reference, the OpenAPI spec, the Terraform provider and
+     * MCP's tools say about the rule's JSON. The values updatesToPost takes
+     * are NotificationRuleUpdateKind's: the API refuses a rule saved with
+     * one its kind of rule cannot choose (NotificationRuleUpdates
+     * .getValidationError). An on-call policy rule's
+     * shouldMentionWhoIsOnCall is true or false, and true on no other kind
+     * of rule (getMentionValidationError, issue #7968). The last sentence is
+     * the conditions': the API refuses people, teams and policies of another
+     * project (NotificationRuleConditionIds). No Dashboard form shows this
+     * text: the rule form's steps draw their own words
+     * (hideColumnDescription).
+     *
+     * A new on-call policy rule that leaves updatesToPost out starts on the
+     * key updates, as the Dashboard's does, and an edit that leaves it out
+     * keeps the rule's (NotificationRuleUpdates.withNewRuleUpdates,
+     * withKeptUpdates, issue #7971): null asks for every update.
+     */
+    description:
+      "The rule, as JSON: the events it is for (filters, filterCondition), where it posts, and for incident, alert, incident episode, alert episode, scheduled maintenance, on-call policy and security case rules, updatesToPost: the updates it posts after the record's first message, any of ResolvedAndReopened, StateChanges, SeverityChanges, PublicNotes, PrivateNotes, Owners, Paging, EpisodeMembers, Postmortem, AI, Edits, CustomFields, Reminders and Other - for an on-call policy rule, any of OnCallNow, OnCallNext, NobodyOnCall, Overrides, PolicyChanges and Owners; for a security case rule, any of PriorityReached, Assigned, ApprovalRequested and ResponseTargets - as its kind of rule allows. null posts every update, and so does leaving it out, except on an on-call policy rule: a new one that leaves it out posts the key updates, OnCallNow and NobodyOnCall, as one made in the Dashboard does, and an edit that leaves it out keeps the updates the rule posts. The first message, and a video call's Join button, are posted whatever it lists. An on-call policy rule that posts OnCallNow can set shouldMentionWhoIsOnCall to true: its hand-off line then mentions the person who comes on call, where they connected their chat account. Owner and On-Call Policy conditions in filters name people, teams and policies of this project by ID.",
     required: true,
     unique: false,
     type: TableColumnType.JSON,
     canReadOnRelationQuery: true,
+    /*
+     * An incident rule that posts to an existing channel and, there, only
+     * the key updates. updatesToPost is for incident, alert, episode,
+     * scheduled maintenance, on-call policy and security case rules: left
+     * out, the rule posts every update - an on-call policy rule's key
+     * updates, when it is new (NotificationRuleUpdates).
+     */
+    example: {
+      _type: "IncidentNotificationRule",
+      filterCondition: "All",
+      filters: [],
+      shouldPostToExistingChannel: true,
+      existingChannelNames: "executive-alerts",
+      shouldCreateNewChannel: false,
+      inviteTeamsToNewChannel: [],
+      inviteUsersToNewChannel: [],
+      shouldInviteOwnersToNewChannel: false,
+      shouldAutomaticallyInviteOnCallUsersToNewChannel: false,
+      archiveChannelAutomatically: false,
+      updatesToPost: [
+        "ResolvedAndReopened",
+        "SeverityChanges",
+        "PublicNotes",
+        "Postmortem",
+      ],
+    },
   })
   @Column({
     type: ColumnType.JSON,
@@ -469,100 +514,6 @@ class WorkspaceNotificationRule extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.CreateWorkspaceNotificationRule,
-    ],
-    read: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadWorkspaceNotificationRule,
-    ],
-    update: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditWorkspaceNotificationRule,
-    ],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  // deleted by userId
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.CreateWorkspaceNotificationRule,
-    ],
-    read: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadWorkspaceNotificationRule,
-    ],
-    update: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditWorkspaceNotificationRule,
-    ],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }
 
 export default WorkspaceNotificationRule;

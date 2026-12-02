@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesResourceTable from "../../../Components/Kubernetes/KubernetesResourceTable";
@@ -13,7 +14,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
@@ -78,7 +79,8 @@ const KubernetesClusterPods: FunctionComponent<
               status: row.status,
               spec: row.spec,
             });
-            resource.additionalAttributes["ready"] = facts.ready || "-";
+            resource.additionalAttributes["ready"] =
+              facts.ready || EMPTY_VALUE_MARK;
             resource.additionalAttributes["restarts"] = String(facts.restarts);
 
             const containers: Array<Record<string, unknown>> =
@@ -145,7 +147,7 @@ const KubernetesClusterPods: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -169,11 +171,13 @@ const KubernetesClusterPods: FunctionComponent<
           title: "Ready",
           key: "ready",
           description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.podReady,
+          isCount: true,
         },
         {
           title: "Restarts",
           key: "restarts",
           description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.podRestarts,
+          isCount: true,
         },
         {
           title: "Node",
@@ -183,6 +187,7 @@ const KubernetesClusterPods: FunctionComponent<
           title: "Containers",
           key: "containers",
           description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.podContainers,
+          isCount: true,
         },
       ]}
       getViewRoute={(resource: KubernetesResource): Route => {

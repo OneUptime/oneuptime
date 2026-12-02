@@ -2,7 +2,7 @@ import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import ResourcePartReadError from "../../../Components/ResourcePart/ResourcePartReadError";
@@ -19,6 +19,8 @@ import useDockerSwarmPart, {
 import { getDockerSwarmNodeRows } from "../Utils/DockerSwarmHealth";
 import { countDockerSwarmTasks } from "../Utils/DockerSwarmPartFacts";
 import { externalIdFromRouteParam } from "../Utils/DockerSwarmResourceUtils";
+import { getDockerSwarmPartAttention } from "../Utils/DockerSwarmPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 
 /*
  * A Docker Swarm node's page: its hero (its state by the swarm's rules, its
@@ -45,7 +47,7 @@ const DockerSwarmClusterNodeDetail: FunctionComponent<
   });
 
   if (part.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (part.error) {
@@ -58,12 +60,24 @@ const DockerSwarmClusterNodeDetail: FunctionComponent<
 
   const clusterName: string = part.cluster.name;
   const routes: DockerSwarmPartRoutes = getDockerSwarmPartRoutes(modelId);
+  /*
+   * What needs attention on the node and the tasks it runs, read once: the
+   * Overview's card lists it, the hero's status opens it.
+   */
+  const attention: ResourcePartAttention = getDockerSwarmPartAttention({
+    kind: "Node",
+    externalId: externalId,
+    row: part.row,
+    rows: part.rows,
+    routeFor: routes.getPartRoute,
+    now: part.readAt,
+  });
 
   const tabs: Array<Tab> = [
     {
       name: "Overview",
       children: part.isLoadingRows ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : part.rowError ? (
         <ResourcePartReadError
           testId="docker-swarm-node-read-error"
@@ -78,6 +92,7 @@ const DockerSwarmClusterNodeDetail: FunctionComponent<
           externalId={externalId}
           row={part.row}
           rows={part.rows}
+          attention={attention}
           routes={routes}
           now={part.readAt}
         />
@@ -102,8 +117,9 @@ const DockerSwarmClusterNodeDetail: FunctionComponent<
             : undefined
         }
         now={part.readAt}
+        attention={attention}
       />
-      <ResourcePartTabs tabs={tabs} />
+      <ResourcePartTabs label="Node" tabs={tabs} />
     </div>
   );
 };

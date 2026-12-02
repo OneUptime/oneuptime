@@ -48,6 +48,17 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
+import { getInlineSeparator } from "Common/Types/Translator";
+import { useSharedNameFacts } from "Common/UI/Utils/SharedNameFactsReads";
+import {
+  SharedNameFacts,
+  SharedNameMark,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "Common/UI/Utils/SharedNameOptions";
+import { SharedNamePill } from "Common/UI/Components/Dropdown/SharedNameOptionLines";
 import React, { FunctionComponent, ReactElement, useId } from "react";
 
 /*
@@ -99,7 +110,7 @@ export const UPCOMING_SHIFT_NOW_TILE_CLASS_NAME: string =
   "flex h-12 w-12 flex-none flex-col items-center justify-center rounded-lg border border-green-200 bg-green-50 text-center";
 
 export const UPCOMING_SHIFT_TILE_MONTH_CLASS_NAME: string =
-  "max-w-full truncate px-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide";
+  "max-w-full truncate px-0.5 text-xs font-semibold uppercase leading-none tracking-wide";
 
 export const UPCOMING_SHIFT_TILE_DAY_CLASS_NAME: string =
   "mt-1 text-lg font-semibold leading-none";
@@ -293,6 +304,42 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
     }
   }
 
+  /*
+   * Policies named alike before names were held to one policy each
+   * (#10314): in Get cover's menu each wears its list's pill, and says what
+   * sets it apart after its name - read on their own, since a shift names
+   * its policies alone.
+   */
+  const coverPolicyFacts: Map<string, SharedNameFacts> = useSharedNameFacts(
+    OnCallDutyPolicy,
+    coverPolicies,
+  );
+  const coverPolicyMarks: Map<string, SharedNameMark> = getSharedNameMarks(
+    coverPolicies.map((policy: UserOverridePolicy) => {
+      return {
+        value: policy.id,
+        label: policy.name,
+        sharedName: coverPolicyFacts.get(policy.id) || {
+          kind: SharedNameKind.OnCallPolicy,
+        },
+      };
+    }),
+    translator,
+  );
+
+  // A policy's item in Get cover's menu: its name, and what sets a twin apart.
+  const getCoverPolicyText: (policy: UserOverridePolicy) => string = (
+    policy: UserOverridePolicy,
+  ): string => {
+    const mark: SharedNameMark | undefined = coverPolicyMarks.get(
+      getSharedNameOptionKey(policy.id),
+    );
+
+    return mark?.detail
+      ? `${policy.name}${getInlineSeparator(translator.language)}${mark.detail}`
+      : policy.name;
+  };
+
   // Get cover on one policy: Add User Override on that policy's own page.
   const getPolicyCoverRoute: (
     window: UserOverrideCoverWindow,
@@ -412,12 +459,13 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
       ? formatShiftTime(span.end, clock)
       : formatShiftDateTime(span.end, clock);
 
-    spokenWhen = `${translator.translateText(
-      "On call now",
-    )}, ${translator.translateTemplate(
-      span.mayContinue ? "until at least {{time}}" : "until {{time}}",
+    // One sentence, as the reader's language joins its two halves (#8076).
+    spokenWhen = translator.translateTemplate(
+      span.mayContinue
+        ? "On call now, until at least {{time}}"
+        : "On call now, until {{time}}",
       { time: until },
-    )}`;
+    );
 
     when = (
       <>
@@ -448,11 +496,12 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
     // formatShiftEnd wrote the end as a bare time: it is on the start's day.
     const endsOnStartDay: boolean = isSameShiftDay(span.start, span.end, clock);
 
-    spokenWhen = `${formatShiftDateTime(span.start, clock)} – ${
-      span.mayContinue
-        ? translator.translateTemplate("at least {{time}}", { time: end })
-        : end
-    }`;
+    spokenWhen = span.mayContinue
+      ? translator.translateTemplate("{{start}} – at least {{end}}", {
+          start: formatShiftDateTime(span.start, clock),
+          end: end,
+        })
+      : `${formatShiftDateTime(span.start, clock)} – ${end}`;
 
     when = (
       <>
@@ -617,7 +666,26 @@ const UpcomingShiftRow: FunctionComponent<ComponentProps> = (
                   <MoreMenuItem
                     key={policy.id}
                     icon={IconProp.Call}
-                    text={policy.name}
+                    text={getCoverPolicyText(policy)}
+                    /*
+                     * A policy's name is its project's, drawn as written;
+                     * what sets a twin apart is in the reader's words
+                     * already.
+                     */
+                    isUserContent={true}
+                    rightElement={
+                      coverPolicyMarks.get(
+                        getSharedNameOptionKey(policy.id),
+                      ) ? (
+                        <SharedNamePill
+                          mark={
+                            coverPolicyMarks.get(
+                              getSharedNameOptionKey(policy.id),
+                            )!
+                          }
+                        />
+                      ) : undefined
+                    }
                     dataTestId="upcoming-shift-cover-policy"
                     onClick={() => {
                       Navigation.navigate(

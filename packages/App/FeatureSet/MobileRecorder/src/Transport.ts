@@ -3,6 +3,7 @@ import {
   CHUNK_PATH,
   encodeSessionReplayEnvelopeLine,
   MAX_SESSION_REPLAY_CHUNK_BYTES,
+  MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST,
   SESSION_REPLAY_CONTENT_TYPE,
   SessionReplayChunkEnvelope,
   SessionReplayChunkResponse,
@@ -20,6 +21,7 @@ import ReplayOutbox, {
   OutboxMutationResult,
   StoredReplayFrame,
 } from "./Outbox";
+import RetryAfter from "./RetryAfter";
 
 /*
  * Attempts a frame gets against a server that ANSWERS and fails (a 5xx with
@@ -32,7 +34,20 @@ import ReplayOutbox, {
 const MAX_ATTEMPTS_PER_FRAME: number = 3;
 const DEFAULT_RETRY_MS: number = 15_000;
 const MAX_RETRY_MS: number = 5 * 60_000;
+const MAX_RETRY_JITTER_MS: number = 15_000;
 export const CHUNK_POST_TIMEOUT_MS: number = 10_000;
+
+export function addRetryJitter(baseMs: number): number {
+  const safeBase: number = Math.max(0, baseMs);
+  const spread: number = Math.min(
+    Math.round(safeBase * 0.25),
+    MAX_RETRY_JITTER_MS,
+  );
+  if (spread <= 0) {
+    return safeBase;
+  }
+  return safeBase + Math.floor(Math.random() * spread);
+}
 
 /*
  * Waits after a request that never reached the server: short while a drop
@@ -154,18 +169,29 @@ async function readDirective(
   }
 }
 
+/*
+ * Retry-After as RFC 9110 writes it (src/RetryAfter.ts, a copy of Common's):
+ * whole seconds or an HTTP-date, from one second to 300. Null for anything
+ * else, so the default wait applies: Number() read "1.5" as a second and a
+ * half and "" or "  " as 0 - a retry at once, and a server that kept
+ * answering so was asked again in a loop.
+ */
 function parseRetryAfter(value: string | null): number | null {
-  if (!value) {
-    return null;
-  }
-
-  const seconds: number = Number(value);
-  return Number.isFinite(seconds) && seconds >= 0
-    ? Math.min(300, seconds)
-    : null;
+  return RetryAfter.parseSeconds(value, { maxMs: 300 * 1000 }) ?? null;
 }
 
-type PostOutcome = "remove" | "remove-and-halt" | "retry" | "wait" | "stop";
+type PostOutcome =
+  | "remove"
+  | "remove-and-halt"
+  | "retry"
+  | "wait"
+  | "stop"
+  | "split-batch";
+
+interface PreparedReplayFrame {
+  frame: StoredReplayFrame;
+  encoded: EncodedReplayFrame;
+}
 
 export default class ReplayTransport {
   private readonly options: ReplayTransportOptions;
@@ -299,73 +325,171 @@ export default class ReplayTransport {
 
   private async drainLoop(): Promise<void> {
     /*
-     * Index entries only; each frame's payload is read as it is posted, so a
-     * long offline backlog is never all in memory at once.
+     * Index entries only; frames are loaded in bounded batches of up to
+     * MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST (8) within
+     * MAX_SESSION_REPLAY_CHUNK_BYTES so offline catch-up packs multiple chunks
+     * per POST without loading an entire outage backlog into memory at once.
      */
     const entries: Array<OutboxEntry> = await this.options.outbox.entries();
-    for (const entry of entries) {
+    let entryIndex: number = 0;
+    let deferred: PreparedReplayFrame | null = null;
+
+    while (deferred !== null || entryIndex < entries.length) {
       if (this.stopped || this.reportedOffline) {
         return;
       }
 
-      const frame: StoredReplayFrame | "unreadable" | null =
-        await this.options.outbox.load(entry.id);
-      if (frame === "unreadable") {
-        this.options.onDiagnostic("outbox-frame-unreadable");
-        continue;
+      const batch: Array<PreparedReplayFrame> = [];
+      let batchBytes: number = 0;
+
+      if (deferred !== null) {
+        batch.push(deferred);
+        batchBytes += deferred.encoded.body.byteLength;
+        deferred = null;
       }
-      if (!frame) {
+
+      while (
+        entryIndex < entries.length &&
+        batch.length < MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST
+      ) {
+        if (this.stopped || this.reportedOffline) {
+          return;
+        }
+
+        const entry: OutboxEntry = entries[entryIndex]!;
+        entryIndex += 1;
+
+        const frame: StoredReplayFrame | "unreadable" | null =
+          await this.options.outbox.load(entry.id);
+        if (frame === "unreadable") {
+          this.options.onDiagnostic("outbox-frame-unreadable");
+          continue;
+        }
+        if (!frame) {
+          continue;
+        }
+
+        const encoded: EncodedReplayFrame = encodeCompressedReplayFrame(
+          frame.envelope,
+          frame.compressedPayload,
+        );
+        if (encoded.body.byteLength > MAX_SESSION_REPLAY_CHUNK_BYTES) {
+          this.options.onDiagnostic("chunk-too-large", {
+            chunkIndex: frame.envelope.chunkIndex,
+            bytes: encoded.body.byteLength,
+          });
+          await this.options.outbox.remove(frame.id);
+          continue;
+        }
+
+        if (
+          batch.length > 0 &&
+          batchBytes + encoded.body.byteLength > MAX_SESSION_REPLAY_CHUNK_BYTES
+        ) {
+          deferred = { frame, encoded };
+          break;
+        }
+
+        batch.push({ frame, encoded });
+        batchBytes += encoded.body.byteLength;
+      }
+
+      if (batch.length === 0) {
         continue;
       }
 
-      const outcome: PostOutcome = await this.post(frame);
-      if (outcome === "remove") {
-        await this.options.outbox.remove(frame.id);
-        continue;
-      }
-      if (outcome === "remove-and-halt") {
-        await this.options.outbox.remove(frame.id);
+      const shouldContinue: boolean = await this.deliverBatch(batch);
+      if (!shouldContinue) {
         return;
       }
-      if (outcome === "stop") {
-        return;
-      }
-
-      this.flushFailures += 1;
-      if (outcome === "wait") {
-        /* Offline or throttled: the frame keeps its place and its attempts. */
-        return;
-      }
-
-      const attempts: number = await this.options.outbox.incrementAttempts(
-        frame.id,
-      );
-      if (attempts >= MAX_ATTEMPTS_PER_FRAME) {
-        await this.options.outbox.remove(frame.id);
-        this.options.onDiagnostic("chunk-retry-exhausted", {
-          chunkIndex: frame.envelope.chunkIndex,
-        });
-        continue;
-      }
-
-      if (this.retryAfterDrainMs === null) {
-        this.retryAfterDrainMs = DEFAULT_RETRY_MS;
-      }
-      return;
     }
   }
 
-  private async post(frame: StoredReplayFrame): Promise<PostOutcome> {
-    const encoded: EncodedReplayFrame = encodeCompressedReplayFrame(
-      frame.envelope,
-      frame.compressedPayload,
-    );
-    if (encoded.body.byteLength > MAX_SESSION_REPLAY_CHUNK_BYTES) {
-      this.options.onDiagnostic("chunk-too-large", {
-        chunkIndex: frame.envelope.chunkIndex,
-        bytes: encoded.body.byteLength,
-      });
-      return "remove";
+  private async deliverBatch(
+    batch: Array<PreparedReplayFrame>,
+  ): Promise<boolean> {
+    const outcome: PostOutcome = await this.postBatch(batch);
+
+    if (outcome === "split-batch") {
+      for (const single of batch) {
+        if (this.stopped || this.reportedOffline) {
+          return false;
+        }
+        const ok: boolean = await this.deliverBatch([single]);
+        if (!ok) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (outcome === "remove") {
+      for (const item of batch) {
+        await this.options.outbox.remove(item.frame.id);
+      }
+      return true;
+    }
+
+    if (outcome === "remove-and-halt") {
+      for (const item of batch) {
+        await this.options.outbox.remove(item.frame.id);
+      }
+      return false;
+    }
+
+    if (outcome === "stop") {
+      return false;
+    }
+
+    this.flushFailures += 1;
+    if (outcome === "wait") {
+      /* Offline or throttled: frames keep their place and attempts. */
+      return false;
+    }
+
+    let anyRemaining: boolean = false;
+    for (const item of batch) {
+      const attempts: number = await this.options.outbox.incrementAttempts(
+        item.frame.id,
+      );
+      if (attempts >= MAX_ATTEMPTS_PER_FRAME) {
+        await this.options.outbox.remove(item.frame.id);
+        this.options.onDiagnostic("chunk-retry-exhausted", {
+          chunkIndex: item.frame.envelope.chunkIndex,
+        });
+      } else {
+        anyRemaining = true;
+      }
+    }
+
+    if (!anyRemaining) {
+      return true;
+    }
+
+    if (this.retryAfterDrainMs === null) {
+      this.retryAfterDrainMs = addRetryJitter(DEFAULT_RETRY_MS);
+    }
+    return false;
+  }
+
+  private async postBatch(
+    batch: Array<PreparedReplayFrame>,
+  ): Promise<PostOutcome> {
+    const primary: PreparedReplayFrame = batch[0]!;
+    let body: Uint8Array;
+    if (batch.length === 1) {
+      body = primary.encoded.body;
+    } else {
+      let totalBytes: number = 0;
+      for (const item of batch) {
+        totalBytes += item.encoded.body.byteLength;
+      }
+      body = new Uint8Array(totalBytes);
+      let offset: number = 0;
+      for (const item of batch) {
+        body.set(item.encoded.body, offset);
+        offset += item.encoded.body.byteLength;
+      }
     }
 
     let response: ReplayFetchResponse;
@@ -390,7 +514,7 @@ export default class ReplayTransport {
             ...mobileRequestHeaders(this.options.startOptions),
             "Content-Type": SESSION_REPLAY_CONTENT_TYPE,
           },
-          body: encoded.body,
+          body: body,
         };
         if (controller) {
           requestInit.signal = controller.signal;
@@ -425,7 +549,7 @@ export default class ReplayTransport {
       this.options.onDiagnostic(
         timedOut ? "chunk-post-timeout" : "chunk-network-failure",
         {
-          chunkIndex: frame.envelope.chunkIndex,
+          chunkIndex: primary.frame.envelope.chunkIndex,
         },
       );
 
@@ -435,10 +559,14 @@ export default class ReplayTransport {
        * waits, with no attempt counted, for as long as the outage lasts.
        */
       this.connectivityFailures += 1;
-      this.retryAfterDrainMs =
+      const baseOfflineWaitMs: number =
         OFFLINE_RETRY_MS[
           Math.min(this.connectivityFailures, OFFLINE_RETRY_MS.length) - 1
         ]!;
+      this.retryAfterDrainMs = Math.min(
+        MAX_RETRY_MS,
+        addRetryJitter(baseOfflineWaitMs),
+      );
       return "wait";
     } finally {
       if (timeout) {
@@ -470,9 +598,13 @@ export default class ReplayTransport {
 
     if (response.status >= 200 && response.status < 300) {
       if (said.directive === "throttle") {
-        this.retryAfterDrainMs = Math.min(
+        const baseRetryMs: number = Math.min(
           MAX_RETRY_MS,
           (said.retryAfterSeconds ?? DEFAULT_RETRY_MS / 1_000) * 1_000,
+        );
+        this.retryAfterDrainMs = Math.min(
+          MAX_RETRY_MS,
+          addRetryJitter(baseRetryMs),
         );
         return "remove-and-halt";
       }
@@ -484,9 +616,12 @@ export default class ReplayTransport {
       response.status === 413 ||
       response.status === 422
     ) {
+      if (batch.length > 1) {
+        return "split-batch";
+      }
       this.options.onDiagnostic("chunk-refused", {
         status: response.status,
-        chunkIndex: frame.envelope.chunkIndex,
+        chunkIndex: primary.frame.envelope.chunkIndex,
         reason: said.reason,
       });
       return "remove";
@@ -507,11 +642,14 @@ export default class ReplayTransport {
       return "stop";
     }
 
-    const retryMs: number = Math.min(
+    const baseRetryMs: number = Math.min(
       MAX_RETRY_MS,
       (said.retryAfterSeconds ?? DEFAULT_RETRY_MS / 1_000) * 1_000,
     );
-    this.retryAfterDrainMs = retryMs;
+    this.retryAfterDrainMs = Math.min(
+      MAX_RETRY_MS,
+      addRetryJitter(baseRetryMs),
+    );
 
     /*
      * A 429, or any answer that says when to come back (a throttle directive

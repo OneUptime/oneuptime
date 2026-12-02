@@ -70,7 +70,8 @@ export default class MetricValueFormatter {
 
   /*
    * The per-platform metric catalogs (Kubernetes, Ceph, Proxmox, Docker
-   * Swarm, storage arrays) were written for humans reading a metric picker,
+   * Swarm, storage arrays, XCP-ng) were written for humans reading a metric
+   * picker,
    * so they spell two dimensionless concepts in English rather than in
    * UCUM. "count" appears on 43 catalog entries and means exactly what
    * UCUM's "1" means on a counter — printing it gives "15 count", which
@@ -78,7 +79,8 @@ export default class MetricValueFormatter {
    * metric: a value in [0, 1] that a reader wants as a percentage. A ratio
    * that is not a share — a storage array's data reduction ratio, 4.2 for
    * 4.2:1 — is told apart by its name (ValueFormatter.isFractionMetric)
-   * and stays a bare number.
+   * and stays a bare number; so is a share whose name does not say so
+   * (Xen Orchestra's xcp_vm_cpu_usage), which still reads as a percentage.
    *
    * Rewriting them here rather than in each catalog keeps the catalogs
    * legible to the people who edit them and still gives every consumer of
@@ -142,6 +144,12 @@ export default class MetricValueFormatter {
 
   /**
    * Format one metric sample for a notification.
+   *
+   * The figure and its unit are joined as on the dashboard: by a no-break
+   * space before a unit's symbol ("1.07\u00A0GB"), so an email, a chat
+   * message or the incident's page never ends a line with the figure and
+   * starts the next with its unit (#8457); a text message turns it back
+   * into a space, as GSM-7 has no other (Utils/Sms/Gsm7Text).
    *
    * Units with a scale ladder are rescaled, exactly as the dashboard does:
    *   format({ value: 1073741824, unit: "By" })            → "1.07 GB"
@@ -227,7 +235,7 @@ export default class MetricValueFormatter {
     const unitSymbol: string =
       ValueFormatter.getCompactUnit(unit, formatOptions) || unit;
 
-    return `${MetricValueFormatter.formatBareNumber(input.value)} ${unitSymbol}`;
+    return `${MetricValueFormatter.formatBareNumber(input.value)}\u00A0${unitSymbol}`;
   }
 
   /**

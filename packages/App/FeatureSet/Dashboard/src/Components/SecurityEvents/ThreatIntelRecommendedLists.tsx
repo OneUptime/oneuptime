@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "Common/Types/Database/RequiredUniqueNames";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -34,6 +35,8 @@ import {
   ThreatIntelSourceText,
   getRecommendedThreatIntelListText,
 } from "./ThreatIntelSourcesCopy";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 export const THREAT_INTEL_RECOMMENDED_LISTS_ID: string =
   "threat-intel-recommended-lists";
@@ -169,6 +172,8 @@ const ThreatIntelRecommendedLists: FunctionComponent<ComponentProps> = (
       await ModelAPI.create<ThreatIntelFeed>({
         model: buildFeedFromRecommendedList(list),
         modelType: ThreatIntelFeed,
+        // The list's title: numbered, not refused, if it is taken.
+        miscDataProps: getNumbersTakenNameData(),
       });
 
       setListUrls((current: Array<string>): Array<string> => {
@@ -180,7 +185,7 @@ const ThreatIntelRecommendedLists: FunctionComponent<ComponentProps> = (
       setError(
         translator.translateTemplate("Could not add {{list}}: {{reason}}", {
           list: list.title,
-          reason: API.getFriendlyMessage(err),
+          reason: errorInSentence(API.getFriendlyMessage(err)),
         }),
       );
     }
@@ -269,9 +274,9 @@ const ThreatIntelRecommendedLists: FunctionComponent<ComponentProps> = (
                       >
                         {/* A publisher's name is a name, never translated. */}
                         {list.provider}
-                        {" · "}
+                        <InlineSeparator />
                         {everyHour(list.pollIntervalInMinutes)}
-                        {" · "}
+                        <InlineSeparator />
                         <Link
                           to={URL.fromString(list.termsUrl)}
                           openInNewTab={true}

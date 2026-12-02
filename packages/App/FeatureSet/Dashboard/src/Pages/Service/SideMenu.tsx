@@ -48,6 +48,28 @@ const ServiceSideMenu: FunctionComponent = (): ReactElement => {
           },
           icon: IconProp.Tag,
         },
+        {
+          link: {
+            title: "Custom Fields",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS] as Route,
+            ),
+          },
+          icon: IconProp.TableCells,
+        },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Rule Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS] as Route,
+            ),
+          },
+          icon: IconProp.List,
+        },
       ],
     },
     /*

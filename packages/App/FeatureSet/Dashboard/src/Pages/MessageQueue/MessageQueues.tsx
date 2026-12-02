@@ -33,7 +33,7 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { FilterChipDropdownOption } from "../../Components/ResourceOwners/FilterChipDropdownTypes";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -80,6 +80,9 @@ import {
   validateMessageQueueNamespace,
   validateMessageQueueOtherSystem,
 } from "./Utils/MessageQueuePresentation";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Width caps for the two cells whose text can be long: a queue name is a
@@ -250,7 +253,7 @@ const MessageQueues: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   return (
@@ -540,7 +543,7 @@ const MessageQueues: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 break-words hover:underline"
                   >
-                    {name || destination || "—"}
+                    {name || destination || <TableEmptyValue />}
                   </AppLink>
                   {/*
                    * A renamed queue still shows the destination its
@@ -568,7 +571,9 @@ const MessageQueues: FunctionComponent<
             getElement: (item: MessageQueue): ReactElement => {
               return (
                 <span className="text-sm text-gray-700">
-                  {getMessageQueueSystemLabel(item.messagingSystem)}
+                  {getValueOrQuietDash(
+                    getMessageQueueSystemLabel(item.messagingSystem),
+                  )}
                 </span>
               );
             },
@@ -591,7 +596,7 @@ const MessageQueues: FunctionComponent<
               const broker: MessageQueueBrokerLabel =
                 getMessageQueueBrokerLabel(item);
               if (!broker.text) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <span
@@ -599,7 +604,7 @@ const MessageQueues: FunctionComponent<
                   title={broker.title}
                   data-testid="message-queue-broker"
                 >
-                  {broker.text}
+                  {getValueOrQuietDash(broker.text)}
                 </span>
               );
             },
@@ -644,7 +649,7 @@ const MessageQueues: FunctionComponent<
                   title={lastSeen.title || undefined}
                   data-testid="message-queue-last-seen"
                 >
-                  {lastSeen.text}
+                  {getValueOrQuietDash(lastSeen.text)}
                 </span>
               );
             },

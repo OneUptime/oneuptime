@@ -25,7 +25,7 @@ Begge tar opptil 100 valgte hendelser. Resultatet sier hvor mange som ble lagt t
 
 ## Hva det å legge til gjør
 
-- **Én oppføring i episodens feed** nevner hver hendelse som ble lagt til: de første 20 med nummer og tittel, deretter hvor mange flere. Den legges ut én gang i episodens Slack- eller Microsoft Teams-kanal, ikke én gang per hendelse. En privat hendelse nevnes bare med nummeret sitt.
+- **Én oppføring i episodens feed** nevner hver hendelse som ble lagt til: de første 20 med nummer og tittel, deretter hvor mange flere. Den legges ut én gang i episodens Slack- eller Microsoft Teams-kanal, ikke én gang per hendelse, og for en episode som opprettes med dem, kommer den der etter episodens opprettelsesmelding. En privat hendelse nevnes bare med nummeret sitt.
 - **Hver hendelses egen feed** sier hvilken episode den ble lagt til i.
 - **Episodens alvorlighetsgrad** heves til den mest alvorlige hendelsen som legges til i en eksisterende episode, og senkes aldri. En ny episode starter med alvorlighetsgraden du velger.
 - **En løst episode forblir løst.** Å legge til i den gjenåpner den ikke, og det endrer aldri statusen til en hendelse.
@@ -37,7 +37,7 @@ Under **Medlemshendelser** tar **Fjern** på en rad, eller på de valgte radene 
 
 ## Én episode per hendelse
 
-En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Project Owners og Project Admins kan endre dem.
+En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Prosjekteiere og Prosjektadministratorer kan endre dem.
 
 Så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen:
 
@@ -51,7 +51,7 @@ Så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til
 
 ## Hvem kan legge til
 
-Å legge til krever tillatelse til å legge hendelser til en episode, som rollene Project Owner, Project Admin, Project Member, Incident Admin og Incident Member har, i likhet med en egendefinert rolle med Create Incident Episode Member. Du kan bare legge til hendelser du kan se: en privat hendelse kan bare legges til av eierne sine og av prosjektets eiere og administratorer. Legg til i ny episode krever også tillatelse til å opprette en episode. Når du ikke kan bruke en handling, er den låst, og verktøytipset nevner tillatelsen som mangler.
+Å legge til krever tillatelse til å legge hendelser til en episode, som rollene Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator og Hendelsesmedlem har, i likhet med en egendefinert rolle med Create Incident Episode Member. Du kan bare legge til hendelser du kan se: en privat hendelse kan bare legges til av eierne sine og av Prosjekteiere og Prosjektadministratorer. Legg til i ny episode krever også tillatelse til å opprette en episode. Når du ikke kan bruke en handling, er den låst, og verktøytipset nevner tillatelsen som mangler.
 
 ## Med API-et
 
@@ -85,3 +85,11 @@ Svaret nevner hver hendelse som ble sendt, nøyaktig én gang: lagt til, allered
 I et prosjekt der en hendelse bare kan være i én episode, kommer en hendelse som er i en annen episode, tilbake under `notAdded` med `Already in another episode. An incident can be in only one episode in this project.` som begrunnelse.
 
 For varsler sender du `alertEpisodeId` og `alertIds` til `/api/alert-episode-member/add-alerts`. For å opprette en episode med hendelser i sender du ID-ene deres med forespørselen som oppretter episoden, `POST /api/incident-episode`, som `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; for en varselepisode `POST /api/alert-episode` med `alertIdsToAdd`. Kan en av dem ikke legges til, opprettes ingen episode.
+
+## Hvem som leder en hendelsesepisode
+
+**Oversikt** for en hendelsesepisode viser **Hendelsesleder** i overskriften, den som har prosjektets primære rolle i episodens **Episoderoller**, ved siden av **Eiere**. Så lenge ingen har den rollen og episoden er åpen, åpner **Tildel** en liste over prosjektets personer rett under den. Så lenge episoden er åpen, gir hendelseslederens navn rollen videre: Pek på det, så vises **Klikk for å tildele på nytt** under det. Klikk så på det, eller trykk Enter på det, og den du velger, overtar rollen i ett trinn, på episoden og på hver hendelse i den. Å gi en rolle videre krever tillatelse til å endre episodens roller: rollene **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Hendelsesadministrator** og **Hendelsesmedlem**, eller **Edit Incident Episode Role Member** i en egendefinert rolle, når tillatelsen deres når denne episoden. For alle andre, og på en løst episode, er navnet vanlig tekst. Varselepisoder har ingen roller.
+
+## Skrive ned rotårsaken
+
+Siden **Rotårsak** for en episode er der du skriver ned hvorfor den skjedde, én gang for alle hendelsene i den. Ved siden av rotårsaken viser den målingene bak episoden: målingene til den første hendelsen, den som ble erklært tidligst, slik telemetrikortet på episodens **Oversikt** viser dem, rundt da episoden startet og med episodens egne øyeblikk markert. Velg et annet tidsrom, dra over et diagram for å zoome inn, eller endre og legg til målinger rett der; sidens adresse husker hva du endret, så en lenke til den åpner de samme diagrammene. Når den hendelsen ikke har tatt vare på et øyeblikksbilde av en målingskontroll (en som er erklært for hånd på en målingsmonitor, for eksempel), viser siden målingene til den monitoren slik monitoren leser dem nå, og sier fra om det. En episode der den første hendelsen ikke har målinger bak seg, viser bare rotårsaken.

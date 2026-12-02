@@ -7,9 +7,12 @@ concurrency:
 
 on:
   pull_request:
-  push:
-    branches:
-      - master
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
 
 # Read-only: these jobs check out and test the code, nothing more.
 permissions:
@@ -60,6 +63,22 @@ jobs:
         env:
           RUN_REAL_SIDECAR_PRUNE_TESTS: "1"
         run: npx jest --config ./jest.config.json --runInBand PruneUnreachablePackages
+
+  # Every action a workflow or composite action names must exist on GitHub,
+  # which resolves a `uses:` ref only when a job that runs it starts. Some
+  # jobs start only on release day: 14.0.104's "Sign the release's images"
+  # never started, because sigstore/cosign-installer publishes no v4 tag
+  # (#6151). This reads each repository's tags and branches once (git
+  # ls-remote, no token) and fails the pull request that names a ref that is
+  # neither, or a commit pin that is not the tag its comment names. A job of
+  # its own: it needs only the checkout, and a red here skips nothing.
+  action-refs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every action a workflow names exists on GitHub
+        run: bash ./Scripts/GHA/check_action_refs.sh
 
   test:
     runs-on: ubuntu-latest
@@ -128,11 +147,29 @@ jobs:
       # when docker is not usable. The same flag starts docker-compose.yml's
       # ClickHouse and Valkey (ComposeDatastorePasswordRuntime.test.js) to
       # check they take the new passwords npm start gives an existing install.
+      #
+      # RUN_NODE_HEAP_CONTAINER_TESTS runs the Node.js images' heap rule
+      # (NodeImageHeapLimit.test.js) in node:26-alpine3.24 containers with
+      # real memory limits, so the kernel's cgroup files and BusyBox's ash
+      # check what the start scripts hand node.
+      #
+      # RUN_STATUS_CHECK_INGRESS_TESTS runs npm start's status check against
+      # the real ingress (StatusCheckIngress.test.js): the ingress template
+      # under the nginx image the ingress is built FROM, in front of a
+      # stand-in App on node:26-alpine3.24, published on 127.0.0.1, [::1],
+      # an address of the runner's own and a port alone, as
+      # ONEUPTIME_HTTP_PORT can publish it (#10024). The check must pass on
+      # each, and the check it replaced must fail on one address. A second
+      # ingress serves HOST over HTTPS (PROVISION_SSL, a certificate made
+      # with the runner's openssl), published as STATUS_PAGE_HTTPS_PORT can
+      # publish it, and the check must ask for HOST over HTTPS there (#10169).
       - run: cd Tests/Ops && npm run test
         env:
           RUN_ENTERPRISE_IMAGE_RUNTIME_TESTS: "1"
           RUN_NPM_CLI_UPDATE_TESTS: "1"
           RUN_COMPOSE_DATABASE_RUNTIME_TESTS: "1"
+          RUN_NODE_HEAP_CONTAINER_TESTS: "1"
+          RUN_STATUS_CHECK_INGRESS_TESTS: "1"
       # The eBPF end-to-end test (the "Kubernetes Agent eBPF E2E" workflow)
       # needs a cluster and only runs when the chart changes; its assertions
       # do not. These unit tests feed Tests/Ops/agent-ebpf-e2e/analyze.py
@@ -149,9 +186,10 @@ jobs:
       # collector binary the agent images are built FROM.
       #
       # Runs the pinned collector image over the Docker, Podman, Docker Swarm,
-      # VMware, Proxmox and Ceph agent configs, the Storage Array agent's three
-      # configs (also with their syslog receivers uncommented), every Database
-      # agent config,
+      # VMware, Proxmox and Ceph agent configs, the Storage Array agent's
+      # configs (Pure's also with their syslog receivers uncommented, the
+      # PowerStore syslog collector's also with its TLS receiver), every
+      # Database agent config,
       # and both collector ConfigMaps rendered out of the kubernetes-agent chart
       # (the Deployment's also with the opt-in ebpf.dropUnlinkedClientCalls on,
       # and both again on collector 0.96.0, which an upgrade with
@@ -181,6 +219,26 @@ jobs:
       # namespaces) must leave as WARN, Normal Events and resource specs as
       # INFO, none dropped.
       - run: bash Tests/Ops/agent-event-severity-behaviour.sh
+      # And for pod and container logs (issue #10972): the severity chain of
+      # the Kubernetes agent's DaemonSet (on the collector the chart pins and
+      # on 0.96.0, with and without filters.logs.minSeverity=ERROR) and of the
+      # Docker, Docker Swarm and Podman agents, each config exactly as it
+      # ships, over the log lines of Tests/Ops/Utils/LogSeverityCorpus.js
+      # written as each runtime writes them to disk. Every line must leave at
+      # the level it names (hclog behind a time ending in Z, klog's letter,
+      # PostgreSQL's LOG, Spring Boot 3, pino's numbers, an exception's
+      # header), a line that names none on stderr with no severity rather
+      # than ERROR, none dropped or doubled, nothing below ERROR kept under
+      # the filter, and no error logged by the chain.
+      - run: bash Tests/Ops/agent-log-severity-behaviour.sh
+      # And for a host's journal (issue #9748): the journald operators of
+      # OneUptime's default host collector config, as the server sends it,
+      # on the release the host installers pin, fed entries as journalctl
+      # hands them over. Each must leave as its message, at its level, filed
+      # under its systemd unit, with systemd's own result and exit status
+      # only where PID 1 said them - and nothing else of the entry (its
+      # command line, user, cursor).
+      - run: bash Tests/Ops/host-collector-journal-behaviour.sh
       # And for kubelet CPU: the node collector's filter/cpu-utilization and
       # transform/cpu-utilization as the chart renders them, fed what the
       # kubeletstats receiver sends, on the collector the chart pins and on
@@ -216,6 +274,16 @@ jobs:
       # the count's attributes; and the count itself and everything beside
       # it as it came.
       - run: bash Tests/Ops/agent-job-failures-increase-behaviour.sh
+      # And for a pod's volumes (issues #9644, #9842): the node collector's
+      # filter/volume-series as the chart renders it, on the collector the
+      # chart pins and on 0.96.0, fed one scrape of the kubeletstats volume
+      # group for every kind of volume. It must drop configMap, secret and
+      # downwardAPI volumes, a volume typed projected whatever it is called,
+      # and with no type the Kubernetes, EKS, Azure, Istio and Linkerd
+      # tokens by name; and keep a claim's volume, a generic ephemeral one
+      # typed or not, an emptyDir, a hostPath, any other volume with no type,
+      # and the node's, pods' and containers' own series, as they came.
+      - run: bash Tests/Ops/agent-volume-series-behaviour.sh
       # And for container CPU: the Docker, Podman and Docker Swarm agents
       # build container.cpu.utilization from container.cpu.usage.total
       # (copy, cumulative_to_delta, delta_to_rate, scale to percent of one
@@ -255,6 +323,51 @@ jobs:
       # the third changing only its last node - must all be read in full,
       # with their metrics.
       - run: bash Tests/Ops/swarm-agent-inventory-behaviour.sh
+      # And for the Proxmox agent's node failover (#6844): its collector and
+      # pve-api-failover container exactly as they ship (scraping every 5
+      # seconds instead of 30), against three stand-in Proxmox VE nodes and a
+      # stand-in pve-exporter. The cluster must be read from PVE_HOST while it
+      # answers, from the next node of PVE_NODES when it goes down or loses
+      # quorum, and from PVE_HOST again once it is back - the scrape's target
+      # following within an interval each time - with the token never on a
+      # command line. Its stand-ins run on the node image warmed above.
+      - run: bash Tests/Ops/proxmox-agent-failover-behaviour.sh
+      # And for the Storage Array agent on a Dell PowerStore (#11002): its
+      # compose file under the powerstore profile exactly as it ships (scraping
+      # every 15 seconds instead of every 1 and 5 minutes), building Dell's
+      # real powerstore-metrics-exporter release into the image the agent
+      # runs, against a stand-in PowerStore REST API on the node image warmed
+      # above. The exporter must log in with the password .env holds, byte for
+      # byte, and never log it; every part of the cluster must reach a
+      # stand-in OneUptime stamped as the array, with a healthy node reading
+      # 1 and each used percent used / total; and PowerStore's syslog over TCP
+      # and UDP must arrive as logs of the array with Dell's severities.
+      - run: bash Tests/Ops/storage-array-agent-powerstore-behaviour.sh
+      # And for the Storage Array Agent's NetApp ONTAP chain (#11001): NetApp
+      # Harvest and the collector from agents/StorageArrayAgent/docker-compose.yml
+      # exactly as they ship (scraping every 10 seconds instead of 60), against a
+      # stand-in ONTAP 9.16.1 cluster and a stand-in Amazon FSx file system that
+      # refuses fsxadmin what Amazon does (Tests/Ops/Fixtures/NetAppOntap). What
+      # reaches OneUptime must carry the array's identity and no service.name,
+      # be named netapp_* and labelled scrape_endpoint=harvest, and hold every
+      # object with its values (KeyPerf and RestPerf rates, EMS events, SnapMirror
+      # schedules in seconds) and none of Harvest's self-timing; the password
+      # O'ne "up" #time: \ $HOME must reach the cluster exactly and be in no log.
+      - run: bash Tests/Ops/storage-array-agent-netapp-behaviour.sh
+      # And for the XCP-ng Agent's scrape of Xen Orchestra (#10995): its
+      # collector exactly as it ships (scraping every 5 seconds instead of 60)
+      # against a stand-in Xen Orchestra serving the recorded OpenMetrics
+      # scrape over HTTPS, exporting through a stand-in OneUptime into an
+      # OTLP sink. Each pool must arrive as one resource carrying its
+      # identity, every served sample with its value and the second Xen
+      # Orchestra served, the eight rate series it types counter as gauges,
+      # nothing without a pool and nothing but xcp_*; a wrong secret, a
+      # certificate that is not the pinned one, and Xen Orchestra's own
+      # self-signed certificate (which names no host) must each send
+      # nothing. The run is also held to the OTLP fixtures the ingest tests
+      # read (packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg).
+      # Its stand-ins run on the node image warmed above.
+      - run: bash Tests/Ops/xcp-ng-agent-scrape-behaviour.sh
       # The VMware agent without Docker, end to end: the install, upgrade and
       # uninstall commands of the docs page, run as written by a sudo user in
       # a systemd container (root umask 077) against a vCenter simulator and a
@@ -330,7 +443,7 @@ jobs:
       # the development render, without building anything; the jest suite
       # above pins what the stages contain.
       - run: bash Tests/Ops/lint-app-dockerfile.sh
-      # The same for the image Anthropic's OSS Scanner builds from master
+      # The same for the image Anthropic's OSS Scanner builds from main
       # (.oss-scanner/Dockerfile): BuildKit's checks, without building it.
       # The image is about 10 GB, more than a standard runner has to spare,
       # and the scanner emails security@oneuptime.com when its build fails;

@@ -138,11 +138,20 @@ const EXPECTED_SECTIONS: Array<ExpectedMenuSection> = [
         getBreadcrumbs: getNetworkDeviceBreadcrumbs,
         breadcrumbTitles: ["Project", "Network", "Topology", "Device Topology"],
       },
+      /*
+       * Every device discovery has seen, monitored or not (issue #5775):
+       * named for what it lists, at the address the Endpoints page had.
+       */
       {
-        title: "Endpoints",
+        title: "Discovered Devices",
         pageMapKey: PageMap.NETWORK_DEVICE_ENDPOINTS,
         getBreadcrumbs: getNetworkDeviceBreadcrumbs,
-        breadcrumbTitles: ["Project", "Network", "Topology", "Endpoints"],
+        breadcrumbTitles: [
+          "Project",
+          "Network",
+          "Topology",
+          "Discovered Devices",
+        ],
       },
       {
         title: "Latency Matrix",
@@ -186,6 +195,12 @@ const EXPECTED_SECTIONS: Array<ExpectedMenuSection> = [
         ],
       },
       {
+        title: "Naming Rules",
+        pageMapKey: PageMap.NETWORK_DEVICE_SETTINGS_NAMING_RULES,
+        getBreadcrumbs: getNetworkDeviceBreadcrumbs,
+        breadcrumbTitles: ["Project", "Network", "Rules", "Naming Rules"],
+      },
+      {
         title: "Owner Rules",
         pageMapKey: PageMap.NETWORK_DEVICE_SETTINGS_OWNER_RULES,
         getBreadcrumbs: getNetworkDeviceBreadcrumbs,
@@ -202,6 +217,16 @@ const EXPECTED_SECTIONS: Array<ExpectedMenuSection> = [
         pageMapKey: PageMap.NETWORK_DEVICE_SETTINGS_LINK_RULES,
         getBreadcrumbs: getNetworkDeviceBreadcrumbs,
         breadcrumbTitles: ["Project", "Network", "Rules", "Link Rules"],
+      },
+      /*
+       * Who changed the rules above, what and when (#10462): most of them
+       * have no page of their own to hold their history.
+       */
+      {
+        title: "Audit Logs",
+        pageMapKey: PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS,
+        getBreadcrumbs: getNetworkDeviceBreadcrumbs,
+        breadcrumbTitles: ["Project", "Network", "Rules", "Audit Logs"],
       },
     ],
   },
@@ -314,6 +339,12 @@ const EXPECTED_SECTIONS: Array<ExpectedMenuSection> = [
         pageMapKey: "NETWORK_DEVICES_DEVELOPER_TERRAFORM",
         getBreadcrumbs: getNetworkDeviceBreadcrumbs,
         breadcrumbTitles: ["Project", "Network", "Devices", "Terraform"],
+      },
+      {
+        title: "Crossplane",
+        pageMapKey: "NETWORK_DEVICES_DEVELOPER_CROSSPLANE",
+        getBreadcrumbs: getNetworkDeviceBreadcrumbs,
+        breadcrumbTitles: ["Project", "Network", "Devices", "Crossplane"],
       },
       {
         title: "API",
@@ -524,7 +555,7 @@ describe("Network side menu", () => {
 
       for (const title of [
         "Device Topology",
-        "Endpoints",
+        "Discovered Devices",
         "Latency Matrix",
         "Site Links",
         "Device Links",
@@ -540,7 +571,7 @@ describe("Network side menu", () => {
         }),
       ).toEqual([
         "Device Topology",
-        "Endpoints",
+        "Discovered Devices",
         "Latency Matrix",
         "Site Links",
         "Device Links",
@@ -589,7 +620,7 @@ describe("Network side menu", () => {
 
       expect(isExpanded("Rules")).toBe(false);
       expect(sectionBody("Rules")).toHaveClass("max-h-0", "opacity-0");
-      expect(linksIn("Rules")).toHaveLength(5);
+      expect(linksIn("Rules")).toHaveLength(7);
 
       fireEvent.click(sectionToggle("Rules"));
 
@@ -643,11 +674,11 @@ describe("Network side menu", () => {
   });
 
   describe("coverage", () => {
-    test("keeps all twenty-nine destinations reachable exactly once", async () => {
+    test("keeps all thirty-two destinations reachable exactly once", async () => {
       await renderNetworkMenu();
 
-      expect(EXPECTED_ENTRIES).toHaveLength(29);
-      expect(allLinks()).toHaveLength(29);
+      expect(EXPECTED_ENTRIES).toHaveLength(32);
+      expect(allLinks()).toHaveLength(32);
       expect(hrefsInMenu().sort()).toEqual(
         EXPECTED_ENTRIES.map(expectedHref).sort(),
       );
@@ -708,7 +739,7 @@ describe("Network side menu", () => {
   describe("active routes", () => {
     test.each([
       [PageMap.NETWORK_DEVICE_TOPOLOGY, "Device Topology"],
-      [PageMap.NETWORK_DEVICE_ENDPOINTS, "Endpoints"],
+      [PageMap.NETWORK_DEVICE_ENDPOINTS, "Discovered Devices"],
       [PageMap.NETWORK_DEVICE_LATENCY_MATRIX, "Latency Matrix"],
       [PageMap.NETWORK_SITE_LINKS, "Site Links"],
       [PageMap.NETWORK_DEVICE_LINKS, "Device Links"],
@@ -758,6 +789,17 @@ describe("Network side menu", () => {
       expect(sectionBody("Rules")).toHaveClass("opacity-100");
       expect(isExpanded("Settings")).toBe(false);
       expectActiveLink("Link Rules");
+    });
+
+    test("the rules' Audit Logs page expands Rules and highlights its item", async () => {
+      goTo(routeFor(PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS));
+
+      await renderNetworkMenu();
+
+      expect(isExpanded("Rules")).toBe(true);
+      expect(sectionBody("Rules")).toHaveClass("opacity-100");
+      expect(isExpanded("Settings")).toBe(false);
+      expectActiveLink("Audit Logs");
     });
 
     // A Settings page from each route family: Network Sites, then Devices.
@@ -866,7 +908,7 @@ describe("Network side menu", () => {
 
   describe("mobile summaries", () => {
     test.each([
-      [PageMap.NETWORK_DEVICE_ENDPOINTS, "Topology / Endpoints"],
+      [PageMap.NETWORK_DEVICE_ENDPOINTS, "Topology / Discovered Devices"],
       [PageMap.NETWORK_DEVICE_DISCOVERY, "Network / Discovery"],
       [PageMap.NETWORK_TRAFFIC, "Network / Traffic"],
       [PageMap.NETWORK_EVENTS, "Network / Events"],

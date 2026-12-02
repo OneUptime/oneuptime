@@ -1,3 +1,9 @@
+/*
+ * First, before the database configuration below: modules it loads read it
+ * while this file is still loading them (WorkspacePendingActionKind says
+ * why).
+ */
+import { WorkspacePendingActionKind } from "./WorkspacePendingActionKind";
 import crypto from "crypto";
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import DatabaseConfig from "../../DatabaseConfig";
@@ -11,7 +17,7 @@ import ConnectCallbackUtil, {
   CONNECT_REQUEST_QUERY_PARAM,
   ConnectStartPage,
 } from "../../../Types/Workspace/ConnectCallback";
-import { WorkspaceEventType } from "./WorkspaceMemberActions";
+import { WorkspaceEventType } from "./WorkspaceEventType";
 
 /*
  * SOMEBODY PRESSED A BUTTON IN SLACK OR MICROSOFT TEAMS BEFORE CONNECTING
@@ -46,15 +52,7 @@ import { WorkspaceEventType } from "./WorkspaceMemberActions";
  */
 
 // What a press does that OneUptime can finish once the account is connected.
-export enum WorkspacePendingActionKind {
-  Acknowledge = "Acknowledge",
-  Resolve = "Resolve",
-  MarkAsOngoing = "MarkAsOngoing",
-  MarkAsComplete = "MarkAsComplete",
-  // A message pinned, or given a note emoji: saved as a note on the record.
-  SavePrivateNote = "SavePrivateNote",
-  SavePublicNote = "SavePublicNote",
-}
+export { WorkspacePendingActionKind };
 
 // The message a pin or a note emoji is on, to save it once connected.
 export interface WorkspacePendingMessage {
@@ -72,10 +70,18 @@ export interface WorkspacePendingAction {
   eventId: ObjectID;
   // For a note: the message to save.
   message?: WorkspacePendingMessage | undefined;
+  /*
+   * For Approve on a public note: what its button carried, signed
+   * (WorkspacePublicNoteApproval), read again when it is finished.
+   */
+  publicNoteApproval?: string | undefined;
 }
 
 // The longest id a pending message keeps: generous next to any chat's.
 const MAX_PENDING_MESSAGE_ID_LENGTH: number = 512;
+
+// The longest value of a public note's Approve a pending press keeps.
+const MAX_PENDING_APPROVAL_VALUE_LENGTH: number = 1024;
 
 // Whether a pending press saves a message as a note.
 export const isSaveNoteKind: (kind: WorkspacePendingActionKind) => boolean = (
@@ -122,6 +128,12 @@ export interface WorkspacePressDescription {
 
 // Where Slack answers the press: the channel, its thread, the press's response_url.
 export interface WorkspaceConnectRequestSlackPlace {
+  /*
+   * The workspace "Back to Slack" opens the channel in. For a whole Slack
+   * Enterprise organization's installation it is the channel's when
+   * OneUptime knew the channel, else the person's own until they come back
+   * connected (SlackOrganization.getWorkspaceIdToOpenChannelIn).
+   */
   teamId?: string | undefined;
   channelId?: string | undefined;
   threadTs?: string | undefined;
@@ -240,6 +252,11 @@ export default class WorkspaceConnectRequest {
             messageId: data.pendingAction.message.messageId,
             teamId: data.pendingAction.message.teamId,
           });
+      }
+
+      if (data.pendingAction.publicNoteApproval) {
+        (record["pendingAction"] as JSONObject)["publicNoteApproval"] =
+          data.pendingAction.publicNoteApproval;
       }
     }
 
@@ -580,6 +597,21 @@ export default class WorkspaceConnectRequest {
     const messageId: string | undefined = WorkspaceConnectRequest.asId(
       message?.["messageId"],
     );
+
+    // A public note's Approve is only kept with what its button carried.
+    if (kind === WorkspacePendingActionKind.ApprovePublicNote) {
+      const approval: string | undefined = WorkspaceConnectRequest.asString(
+        action["publicNoteApproval"],
+      );
+
+      if (!approval || approval.length > MAX_PENDING_APPROVAL_VALUE_LENGTH) {
+        return undefined;
+      }
+
+      pendingAction.publicNoteApproval = approval;
+
+      return pendingAction;
+    }
 
     // A note's press is only kept with the message it is on.
     const isNote: boolean = isSaveNoteKind(kind);

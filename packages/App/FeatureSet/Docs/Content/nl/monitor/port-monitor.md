@@ -27,11 +27,11 @@ sequenceDiagram
 
 De sonde opent alleen TCP-verbindingen: een dienst die alleen op UDP luistert, zoals een SNMP-agent, kan niet met een poortmonitor worden gecontroleerd.
 
-Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Network Path at Time of Failure**, zodat u ziet waar de route brak. Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw dienst dus niet als offline markeren.
+Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Netwerkpad op het moment van de storing**, zodat u ziet waar de route brak. Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw dienst dus niet als offline markeren.
 
 ## Voordat u begint
 
-- **Een rol die monitoren mag maken**: Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die de poort kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de dienst, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe om met de poort te verbinden. Een dienst in een privénetwerk, zoals een database, heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig.
 
 ## Een poortmonitor maken
@@ -41,21 +41,21 @@ Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoe
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies onder **Monitortype** het type **Poort**.
 
-### Hem een naam geven
-
-Vul een **Naam** in, zoals `Orders database`, en klik dan op **Volgende**.
-
 ### De host en de poort invullen
 
 Vul onder **Hostnaam of IP-adres** de host in waarop de poort zit, zoals `db.example.com` of `10.0.0.12`. Vul onder **Poort** het poortnummer in, zoals `5432`.
 
+### Hem een naam geven
+
+De **Naam** wordt ingevuld met wat u invulde, zoals `db.example.com:5432`. Houd die of vul uw eigen naam in, zoals `Orders database`, en klik dan op **Volgende**.
+
 ### Hem testen
 
-Klik op **Monitor testen**, kies een sonde onder **Selecteer sonde** en klik op **Test uitvoeren**. **Testresultaat van monitor** toont of de verbinding openging, en hoe lang elk deel duurde.
+Klik op **Monitor testen**: de test begint op een sonde die de monitor controleert. Kies desgewenst een andere onder **Selecteer sonde** en klik dan op **Test uitvoeren**. **Testresultaat van monitor** toont of de verbinding openging, en hoe lang elk deel duurde. Het zegt ook aan welk criterium het antwoord voldoet en wat er zou volgen: de status, het incident of de waarschuwing, en wie bericht krijgt.
 
 ### De criteria nakijken
 
-**Monitorcriteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de poort geen verbinding accepteert, online wanneer hij er een accepteert. Wijzig ze indien nodig en klik dan op **Volgende**.
+**Criteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de poort geen verbinding accepteert, online wanneer hij er een accepteert. Wijzig ze indien nodig en klik dan op **Volgende**.
 
 ### Sondes kiezen en maken
 
@@ -98,7 +98,7 @@ Voor een hostnaam meet de sonde de controle in twee fasen:
 | **DNS-opzoeking** | Het begin van de controle | De eerste TCP-verbindingspoging |
 | **TCP-verbinding** | De eerste TCP-verbindingspoging | Het accepteren van de verbinding, inclusief de tijd die nodig is om tussen IPv6- en IPv4-adressen te wisselen |
 
-**Total Connection Time (DNS + TCP)** loopt van het begin van de controle tot de verbinding wordt geaccepteerd. Het is ook de reactietijd van de poortmonitor, zodat bestaande criteria, waarschuwingen en grafieken die de reactietijd gebruiken blijven werken.
+**Totale verbindingstijd (DNS + TCP)** loopt van het begin van de controle tot de verbinding wordt geaccepteerd. Het is ook de reactietijd van de poortmonitor, zodat bestaande criteria, waarschuwingen en grafieken die de reactietijd gebruiken blijven werken.
 
 Wanneer het doel een IP-adres is, is er geen DNS-opzoeking, dus die fase valt weg. Controleresultaten van vóór de fasetijden tonen alleen de totale verbindingstijd.
 
@@ -108,11 +108,11 @@ Criteria bepalen wanneer de poort als online, verminderd of offline telt, en of 
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
-| **Is Online** | **Waar**, **Onwaar** | Of de poort een verbinding accepteerde. |
+| **Is online** | **Waar**, **Onwaar** | Of de poort een verbinding accepteerde. |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De volledige verbindingstijd, inclusief het DNS-opzoeken voor een hostnaam. |
-| **Port DNS Lookup Time (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het DNS-opzoeken vóór de eerste TCP-poging. Het heeft geen waarde wanneer het doel een IP-adres is. |
-| **Port TCP Connect Time (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Van de eerste TCP-poging tot de verbinding wordt geaccepteerd, inclusief het wisselen tussen IPv6 en IPv4. |
-| **Is Request Timeout** | **Waar**, **Onwaar** | Of het DNS-opzoeken of de TCP-verbinding bij elke poging de time-out overschreed. |
+| **DNS-opzoektijd van poort (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Het DNS-opzoeken vóór de eerste TCP-poging. Het heeft geen waarde wanneer het doel een IP-adres is. |
+| **TCP-verbindingstijd van poort (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Van de eerste TCP-poging tot de verbinding wordt geaccepteerd, inclusief het wisselen tussen IPv6 en IPv4. |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of het DNS-opzoeken of de TCP-verbinding bij elke poging de time-out overschreed. |
 
 Een criterium op de DNS-opzoektijd heeft niets te evalueren wanneer het doel een IP-adres is. Gebruik voor criteria die met hostnamen en IP-adressen gelijk moeten werken de totale tijd of de TCP-verbindingstijd.
 
@@ -122,24 +122,26 @@ Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of **Alle** moeten o
 
 Een nieuwe poortmonitor begint met twee criteria:
 
-- **Offline** — de poort accepteert na alle nieuwe pogingen geen verbinding. De monitor wordt als **Offline** gemarkeerd en er wordt een incident met de naam "_monitor name_ is offline" gemaakt. Het incident lost zichzelf op wanneer de poort weer verbindingen accepteert.
+- **Offline** — de poort accepteert na alle nieuwe pogingen geen verbinding. De monitor wordt als **Offline** gemarkeerd en er wordt een incident met de naam "_monitornaam_ is offline" gemaakt. Het incident lost zichzelf op wanneer de poort weer verbindingen accepteert.
 - **Bereikbaar** — de poort accepteert een verbinding. De monitor wordt als **Operationeel** gemarkeerd.
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Komt er geen overeen, dan toont de monitor zijn standaardstatus: **Operationeel**, tenzij u onder **Meer velden** onder de criteria een andere kiest.
 
 ### Over een periode evalueren
 
-**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** en **Is Request Timeout**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 tot 60 minuten, onder **Voor de laatste (in minuten)**.
+**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Total Connection Time (DNS + TCP) (in ms)**, **DNS-opzoektijd van poort (in ms)**, **TCP-verbindingstijd van poort (in ms)** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
 
 | Aggregatie | Komt overeen wanneer |
 | --- | --- |
-| **Gemiddelde**, **Som**, **Maximum Value**, **Minimum Value** | Dat getal, over het venster, aan de voorwaarde voldoet. Alleen numerieke filters. |
-| **All Values** | Elke controle in het venster aan de voorwaarde voldoet. |
-| **Any Value** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Gemiddelde**, **Som**, **Maximale waarde**, **Minimale waarde**, **Percentiel** | Dat getal, over het venster, aan de voorwaarde voldoet, zoals de p95-reactietijd. Alleen numerieke filters. |
+| **Alle waarden** | Elke controle in het venster aan de voorwaarde voldoet. |
+| **Willekeurige waarde** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Aantal**, **Percentage**, **Statuswijzigingen** | Hoeveel controles aan de voorwaarde voldeden, hun aandeel, of hoe vaak ze wisselden tussen wel en niet voldoen, wordt vergeleken met het getal dat eronder is ingesteld. |
+| **Vorige controle** | Deze controle, vergeleken met de vorige controle van de sonde zoals ingesteld onder **Verschil met de vorige controle**: bijvoorbeeld een reactietijd die meer dan 50% hoger ligt. Een filter dat waar of onwaar is, voldoet bij de controle die aan de voorwaarde begon te voldoen. |
 
-**All Values** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Any Value** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
+De optie **Alle waarden** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Willekeurige waarde** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
 
-**Is Request Timeout** is geen getal dat OneUptime vastlegt. OneUptime legt daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **All Values** of **Any Value**.
+**Time-out van aanvraag** is geen getal dat OneUptime vastlegt. OneUptime legt daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **Alle waarden** of **Willekeurige waarde**. Of het telt dat met **Aantal**, **Percentage** of **Statuswijzigingen**. Met **Vorige controle** voldoet het filter bij de controle waarbij het begon te voldoen.
 
 Maak het venster langer dan het monitoringinterval, zodat het meerdere controles bevat: een monitor die elke 5 minuten wordt gecontroleerd, heeft in elk venster van 5 minuten maar één controle.
 
@@ -155,20 +157,20 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 
 | Doel | Filter | Voorwaarde | Waarde |
 | --- | --- | --- | --- |
-| Offline wanneer de poort dicht is | **Is Online** | **Onwaar** | — |
+| Offline wanneer de poort dicht is | **Is online** | **Onwaar** | — |
 | Waarschuwen wanneer verbinden traag gaat | **Total Connection Time (DNS + TCP) (in ms)** | **Groter dan** | `500` |
 | De dienst als verminderd markeren wanneer hij traag verbindt | **Total Connection Time (DNS + TCP) (in ms)** | **Groter dan** | `200` |
-| Waarschuwen wanneer DNS traag is | **Port DNS Lookup Time (in ms)** | **Groter dan** | `100` |
-| Waarschuwen wanneer de TCP-handshake traag is | **Port TCP Connect Time (in ms)** | **Groter dan** | `250` |
+| Waarschuwen wanneer DNS traag is | **DNS-opzoektijd van poort (in ms)** | **Groter dan** | `100` |
+| Waarschuwen wanneer de TCP-handshake traag is | **TCP-verbindingstijd van poort (in ms)** | **Groter dan** | `250` |
 
 ## Problemen oplossen
 
 :::details De dienst draait, maar de monitor meldt offline
-De sonde kon geen verbinding openen: een firewall laat haar vallen, de dienst luistert alleen op een privé-interface, of de poort klopt niet. De hoofdoorzaak van het incident, en **Monitoringlogboeken** bij de monitor, tonen de fout, en **Network Path at Time of Failure** toont hoe ver de route kwam. Laat de sondes door de firewall, of gebruik een [aangepaste sonde](/docs/probe/custom-probe) binnen het netwerk.
+De sonde kon geen verbinding openen: een firewall laat haar vallen, de dienst luistert alleen op een privé-interface, of de poort klopt niet. De hoofdoorzaak van het incident, en **Monitoringlogboeken** bij de monitor, tonen de fout, en **Netwerkpad op het moment van de storing** toont hoe ver de route kwam. Laat de sondes door de firewall, of gebruik een [aangepaste sonde](/docs/probe/custom-probe) binnen het netwerk.
 :::
 
 :::details De DNS-opzoektijd is altijd leeg
-Het doel is een IP-adres, dus er valt niets op te zoeken. Gebruik in plaats daarvan **Total Connection Time (DNS + TCP) (in ms)** of **Port TCP Connect Time (in ms)**.
+Het doel is een IP-adres, dus er valt niets op te zoeken. Gebruik in plaats daarvan **Total Connection Time (DNS + TCP) (in ms)** of **TCP-verbindingstijd van poort (in ms)**.
 :::
 
 :::details Ik moet een UDP-dienst controleren
@@ -181,5 +183,5 @@ Poortmonitoren openen alleen TCP-verbindingen. Gebruik voor een DNS-server een [
 - [Ping-monitor](/docs/monitor/ping-monitor): Controleren of de host zelf bereikbaar is.
 - [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor): Het certificaat op een TLS-poort controleren.
 - [Databasegezondheid-monitor](/docs/monitor/database-health-monitor): Verder kijken dan een open poort en de gezondheid van een database bewaken.
-- [Aangepaste probes](/docs/probe/custom-probe): Poorten in uw eigen netwerk controleren.
+- [Aangepaste sondes](/docs/probe/custom-probe): Poorten in uw eigen netwerk controleren.
 :::

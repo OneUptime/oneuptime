@@ -1414,12 +1414,12 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         },
         {
           key: "personal-rules",
-          title: "Personal on-call rules",
+          title: "How to Reach Me",
           description:
             "Each person chooses which of their methods is tried, and after how long.",
           icon: "settings",
           link: {
-            label: "Personal on-call rules",
+            label: "How to Reach Me",
             href: "/docs/notifications/on-call-rules",
           },
         },
@@ -1796,8 +1796,8 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           name: "Webhook subscribers",
           usually: "Any address that is not private",
           inside:
-            "Private addresses are always refused here, because anyone on a public page can subscribe one. To reach your own tools, use a project webhook or a workflow.",
-          status: "needs-a-route",
+            "Ones your team adds reach your own tools once webhooks may reach private addresses. People who subscribe themselves on the page still need a public address.",
+          status: "change-a-setting",
         },
       ],
     },
@@ -1938,7 +1938,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           },
           {
             label: "Ready-made alerts",
-            detail: "Twenty-one templates",
+            detail: "Twenty-six templates",
             icon: "bell",
           },
           {
@@ -1977,7 +1977,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         },
         {
           key: "alerts",
-          title: "Twenty-one ready-made alerts",
+          title: "Twenty-six ready-made alerts",
           description:
             "Start from a template, from a silent cluster to etcd, on the metrics the agent sends.",
           icon: "bell",
@@ -2030,7 +2030,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           name: "Agent images",
           usually: "Docker Hub, `registry.k8s.io`, `ghcr.io` and `quay.io`",
           inside:
-            "Mirror each one, and set its `repository` in your values. Images you turn on later, such as cost or profiling, take theirs the same way.",
+            "Mirror each one, and set its `repository` in your values. Images you turn on later, such as profiling, take theirs the same way.",
           status: "change-a-setting",
         },
         {
@@ -2102,11 +2102,21 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           "aiAgent:",
           "  image:",
           "    repository: registry.example.com/oneuptime/kubernetes-ai-agent",
+          "cost:",
+          "  opencost:",
+          "    image:",
+          "      repository: registry.example.com/opencost/opencost",
+          "  prometheus:",
+          "    image:",
+          "      repository: registry.example.com/prometheus/prometheus",
+          "  agent:",
+          "    image:",
+          "      repository: registry.example.com/oneuptime/kubernetes-cost-agent",
         ].join("\n"),
         separator: ": ",
       },
       caption:
-        "These are the images a default install runs. A test renders the chart with exactly these values: every image comes from your registry.",
+        "These are the images the full profile runs. A test renders the chart with exactly these values: every image comes from your registry.",
       link: {
         label: "Install the Kubernetes agent",
         href: "/docs/monitor/kubernetes-agent",
@@ -2240,7 +2250,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "traps",
           title: "SNMP traps",
           description:
-            "A probe takes v1 and v2c traps and informs, on UDP 162 by default.",
+            "A probe takes v1, v2c and v3 traps and informs, on UDP 162 by default.",
           icon: "bell",
           link: {
             label: "SNMP traps",

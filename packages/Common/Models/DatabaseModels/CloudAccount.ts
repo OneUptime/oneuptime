@@ -1,3 +1,5 @@
+import ServerOwned from "../../Types/Database/ServerOwned";
+import { CloudResourceEnvironment } from "../../Types/Cloud/CloudResourceEnvironment";
 import CloudConnection from "./CloudConnection";
 import Label from "./Label";
 import Project from "./Project";
@@ -14,6 +16,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
@@ -47,6 +50,15 @@ const createPermissions: Array<Permission> = [
   Permission.CreateCloudResource,
 ];
 
+/*
+ * Through a relation too (#10310). A data store names the cloud account it
+ * is in, and the Security tiers and a custom role that reads stores read the
+ * store: of the account, which one it is - its name and its provider - and
+ * nothing else. Its account id, its name at the provider, its counts, when
+ * it was last seen and its connection are held to the account's own read
+ * (RelationReaders.ColumnReaders); a store says its own account number to
+ * its own readers.
+ */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -208,6 +220,30 @@ export default class CloudAccount extends BaseModel {
   public description?: string = undefined;
 
   @ColumnAccessControl({
+    create: [],
+    read: readPermissions,
+    update: updatePermissions,
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: true,
+    allowedValues: Object.values(CloudResourceEnvironment),
+    title: "Environment",
+    description:
+      "Whether the account holds production: Production, NonProduction or Unknown. A resource of a non-production account is non-production unless its own tags say production; off-hours schedules stop only non-production resources, and no AI rule acts on production without a person.",
+    defaultValue: CloudResourceEnvironment.Unknown,
+    isDefaultValueColumn: true,
+    example: "NonProduction",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    nullable: false,
+    length: ColumnLength.ShortText,
+    default: CloudResourceEnvironment.Unknown,
+  })
+  public environment?: CloudResourceEnvironment = undefined;
+
+  @ColumnAccessControl({
     create: createPermissions,
     read: readPermissions,
     update: [],
@@ -239,6 +275,7 @@ export default class CloudAccount extends BaseModel {
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Account ID",
     description:
       "The cloud's own id for the account: an AWS account id, an Azure subscription id or a Google Cloud project id.",
@@ -260,6 +297,7 @@ export default class CloudAccount extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Name in the Cloud",
     description:
       "What the cloud calls the account: an AWS account alias, an Azure subscription's or a Google Cloud project's name.",
@@ -308,6 +346,7 @@ export default class CloudAccount extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Connection ID",
     description: "ID of the connection that reads this account, if one does.",
   })
@@ -327,6 +366,7 @@ export default class CloudAccount extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Resources",
     description: "How many live resources the account has in OneUptime.",
     example: 42,
@@ -346,6 +386,7 @@ export default class CloudAccount extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Regions",
     description: "How many regions the account's live resources are in.",
     example: 3,
@@ -431,6 +472,7 @@ export default class CloudAccount extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Last Read At",
     description: "When a cloud connection last reached the account.",
   })
@@ -526,49 +568,6 @@ export default class CloudAccount extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this account.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this account.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
   /*
    * OneUptime AI access through the account's Cloud AI agent (the
    * resource AI agent in its cloud, one AiResourceType per cloud). The same
@@ -592,6 +591,7 @@ export default class CloudAccount extends BaseModel {
     description:
       "When on, OneUptime AI reads this account live while investigating incidents and alerts linked to its resources — a resource's settings and status, its recent events, load balancer target health and quota usage — through the account's read-only cloud connection, and uses what it read as evidence; it needs no Cloud AI agent for that. Nothing is ever changed by an investigation. On by default. Anyone who may edit the account can turn it on or off.",
     defaultValue: true,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -641,6 +641,7 @@ export default class CloudAccount extends BaseModel {
       "Disabled: AI never proposes or runs a change on this account. RequireApproval: AI composes a command plan and a human approves it with one click before anything runs. Automatic: safe changes (SafeWrite) run without a human; a riskier change is proposed for approval unless the account's allowlist names its exact shape. BypassApproval: every change the policy allows — safe AND riskier — runs on its own, except what always needs a human. In EVERY mode: Denied commands never run, commands the policy marks requiresHuman always ask, and the agent itself refuses every write unless it was started with ONEUPTIME_AI_ALLOW_WRITES=true (and then only on the targets ONEUPTIME_AI_WRITE_TARGETS allows, never its protected targets). The Cloud AI agent's own configuration (ONEUPTIME_AI_FIXES, which its setup command writes) sets the mode once it connects. Anyone who may edit the account can lower the mode; raising it needs Project Owner, Project Admin or Edit AI Rule.",
     defaultValue: ResourceAiRemediationMode.Disabled,
     example: ResourceAiRemediationMode.RequireApproval,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -728,4 +729,50 @@ export default class CloudAccount extends BaseModel {
     nullable: true,
   })
   public aiAccessConfiguredAt?: Date = undefined;
+
+  /*
+   * When someone last reset this account's AI agent (Reset agent, on its AI
+   * agent page): every key of its Cloud AI agent stopped working at once,
+   * and the agent stays disconnected until its setup command runs again with
+   * a new one. Only the server writes it, as the reset is made, and the
+   * reset's audit log entry names it (issue #6302): the agent's own row is
+   * what the agent reports, which the audit log leaves out.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: readPermissions,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "AI Agent Reset At",
+    description:
+      "When this account's Cloud AI agent was last reset: every key it had stopped working, and it stays disconnected until its setup command runs again. Set by the server.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiAgentResetAt?: Date = undefined;
+
+  /*
+   * The SHA-256 of the keys this account's Cloud AI agent may connect with
+   * (Types/CloudConnection/CloudAiAgentKey): the agent's own, the ones made
+   * for a setup command that has not connected yet, and whether the
+   * project's ingestion key may still connect it. The keys themselves are
+   * never stored, and even their hashes are nobody's to read: the key route
+   * and Reset agent write this column, registration reads it. Empty for an
+   * account whose agent was set up before agents had keys of their own.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "AI Agent Keys",
+    description:
+      "SHA-256 of the keys the account's Cloud AI agent connects with, and of the ones made for a setup command. Server only; never readable.",
+  })
+  @Column({ type: ColumnType.JSON, nullable: true })
+  public aiAgentKeys?: JSONObject = undefined;
 }

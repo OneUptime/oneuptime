@@ -49,6 +49,7 @@ import LabelService from "Common/Server/Services/LabelService";
 import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
 import StorageArrayService from "Common/Server/Services/StorageArrayService";
 import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
+import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
 import Host from "Common/Models/DatabaseModels/Host";
 import ObjectID from "Common/Types/ObjectID";
 import { HEARTBEAT_ROW_PRESENT } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
@@ -65,12 +66,14 @@ import {
 } from "@jest/globals";
 
 /*
- * Hosts, Proxmox, Ceph, VMware and storage arrays show an agent version, with
+ * Hosts, Proxmox, Ceph, VMware, XCP-ng and storage arrays show an agent version, with
  * a sign when a newer one is out, only if the server stores the
  * oneuptime.agent.version their collectors now stamp. This walks the ingest
  * boundary with the attributes those collectors really send - read from the
  * agents' own configs, not typed here - and checks the version reaches each
- * resource's updateLastSeen (the write ResourceHeartbeat gates;
+ * resource's heartbeat (the write ResourceHeartbeat gates: updateLastSeen,
+ * or for a Proxmox cluster updateAgentLastSeen, since hearing its agent is
+ * not reading the cluster - issue #7439;
  * VMwareVCenterService.test and CollectorAgentVersionHeartbeat.test cover
  * that it lands on the row). The Docker Swarm agent, which stamped its
  * version first, is the reference the others follow.
@@ -118,9 +121,11 @@ type DiscoverCase = {
   method: string;
   // The identity attributes the agent's config stamps (or the host sends).
   identity: JSONArray;
-  // The service whose updateLastSeen carries the version.
+  // The service whose heartbeat carries the version.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   service: any;
+  // That heartbeat, when it is not updateLastSeen.
+  heartbeat?: string | undefined;
   // The version the agent's files stamp.
   version: () => string;
 };
@@ -133,6 +138,11 @@ const CASES: Array<DiscoverCase> = [
       stringAttribute("proxmox.cluster.name", "pve-prod"),
     ] as JSONArray,
     service: ProxmoxClusterService,
+    /*
+     * The agent was heard, which is not the cluster read: the version rides
+     * the agent's own heartbeat, never lastSeenAt (issue #7439).
+     */
+    heartbeat: "updateAgentLastSeen",
     version: (): string => {
       return stampOf("ProxmoxAgent");
     },
@@ -183,6 +193,24 @@ const CASES: Array<DiscoverCase> = [
     },
   },
   {
+    /*
+     * One agent beside a Xen Orchestra reads every pool it manages, each
+     * by its UUID. As for a Proxmox cluster, hearing the agent is not the
+     * pool read: the version rides the agent's own heartbeat.
+     */
+    name: "an XCP-ng pool",
+    method: "autoDiscoverXcpNgPool",
+    identity: [
+      stringAttribute("xcp_ng.pool.id", "b7569d99-30f8-178a-7d94-801de3e29b5b"),
+      stringAttribute("xcp_ng.pool.name", "Production"),
+    ] as JSONArray,
+    service: XcpNgPoolService,
+    heartbeat: "updateAgentLastSeen",
+    version: (): string => {
+      return stampOf("XcpNgAgent");
+    },
+  },
+  {
     // The reference: the first collector agent that stamped its version.
     name: "a Docker Swarm cluster",
     method: "autoDiscoverDockerSwarmCluster",
@@ -209,8 +237,8 @@ const CASES: Array<DiscoverCase> = [
 ];
 
 describe.each(CASES)(
-  "$name: the version the collector stamps reaches updateLastSeen",
-  ({ method, identity, service, version }: DiscoverCase) => {
+  "$name: the version the collector stamps reaches its heartbeat",
+  ({ method, identity, service, heartbeat, version }: DiscoverCase) => {
     let calls: Array<Record<string, unknown>>;
 
     beforeEach(() => {
@@ -228,7 +256,7 @@ describe.each(CASES)(
         .spyOn(LabelService, "findOrCreateLabelsByNames")
         .mockResolvedValue([]);
       jest
-        .spyOn(service, "updateLastSeen")
+        .spyOn(service, heartbeat || "updateLastSeen")
         .mockImplementation(async (_id: unknown, extra?: unknown) => {
           calls.push((extra ?? {}) as Record<string, unknown>);
         });

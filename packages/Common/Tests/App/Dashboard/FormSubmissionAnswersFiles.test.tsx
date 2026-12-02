@@ -7,6 +7,7 @@ import FormSubmission from "../../../Models/DatabaseModels/FormSubmission";
 import { CustomFieldFile } from "../../../Types/CustomField/CustomFieldFile";
 import MimeType from "../../../Types/File/MimeType";
 import { JSONObject } from "../../../Types/JSON";
+import { EMPTY_VALUE_MARK } from "../../../UI/Components/Detail/EmptyValue";
 
 /*
  * A submission's View Answers, for a form with file questions: each file
@@ -98,7 +99,10 @@ describe("a submission's file answers", () => {
       rows.map((row: HTMLElement): string | null => {
         return row.textContent;
       }),
-    ).toEqual(["gateway-errors.csv18 KB", "capture-eu-west-1.pcap2.4 MB"]);
+    ).toEqual([
+      "gateway-errors.csv18\u00A0KB",
+      "capture-eu-west-1.pcap2.4\u00A0MB",
+    ]);
 
     // Listed, not linked: their downloads are on the record.
     expect(screen.queryByRole("link")).toBeNull();
@@ -136,7 +140,7 @@ describe("a submission's file answers", () => {
 
     expect(screen.getByText("Checkout fails")).toBeInTheDocument();
     expect(screen.getByText("Yes")).toBeInTheDocument();
-    expect(screen.getByText("-")).toBeInTheDocument();
+    expect(screen.getByText(EMPTY_VALUE_MARK)).toBeInTheDocument();
     expect(screen.queryByTestId("custom-field-file")).toBeNull();
   });
 

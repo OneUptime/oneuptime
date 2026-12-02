@@ -15,10 +15,10 @@ flowchart TB
     OU["OneUptime"] -->|"立即收集，每隔几分钟"| P["您的探测器"]
     P -->|"HTTPS 443，只读 vSphere API"| VC["vCenter Server 或 ESXi 主机"]
     P -->|"指标，与 VMware 代理发送的一致"| OU
-    OU --> V["VMware 页面、监控器、告警和 AI"]
+    OU --> V["VMware 页面、监视器、告警和 AI"]
 ```
 
-探测器每隔几分钟使用您保存的账户登录 vCenter，读取清单、性能计数器和 vSAN 统计信息，并将其发送到 OneUptime。这些数据的到达方式与 VMware 代理的完全相同，因此每个 VMware 页面、[VMware 监控器](/docs/monitor/vmware-monitor)、告警模板和 OneUptime AI 都以相同方式读取它们。探测器在两次收集之间保持 vCenter 会话，因此 vCenter 的事件日志不会被登录记录填满。
+探测器每隔几分钟使用您保存的账户登录 vCenter，读取清单、性能计数器和 vSAN 统计信息，并将其发送到 OneUptime。这些数据的到达方式与 VMware 代理的完全相同，因此每个 VMware 页面、[VMware 监视器](/docs/monitor/vmware-monitor)、警报模板和 OneUptime AI 都以相同方式读取它们。探测器在两次收集之间保持 vCenter 会话，因此 vCenter 的事件日志不会被登录记录填满。
 
 ## 探测器还是代理？
 
@@ -29,8 +29,9 @@ flowchart TB
 | 需要访问什么 | 从探测器通过 TCP 443 访问 vCenter | 从代理通过 TCP 443 访问 vCenter |
 | 最大的 vCenter | 每次收集约 48 MiB 指标 | 无限制 |
 | ESXi syslog 和 AI 代理 | 不包含 | 包含 |
+| VM 当前是否正在交换 | vSphere 自身的交换速率（`mem.swapoutRate`、`mem.swapinRate`） | 根据两次报告之间已换出内存的变化计算得出 |
 
-两者发送相同的数据。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
+两者发送相同的数据，而探测器还会添加 vSphere 自身的交换速率，代理的收集器无法读取这些速率：请参阅 [已换出的内存不等于正在交换](/docs/telemetry/vmware#已换出的内存不等于正在交换)。您可以随时在 vCenter 的 **设置** 页面上将其从一种方式切换到另一种方式。
 
 ## 开始之前
 
@@ -61,6 +62,8 @@ vCenter 默认使用其自有证书颁发机构签发的证书，探测器不信
 
 vCenter 的 **概览** 会显示一张 **数据收集** 卡片。在一分钟内开始的首次收集之前，它显示 **检查中**，之后显示 **正在收集**，清单也会随之填充。
 
+如果 20 分钟内没有探测器为该 vCenter 工作，原因是探测器离线或版本过旧，则无论上次收集的结果如何，卡片都显示 **未在收集** 并给出说明。当没有探测器可以收集该 vCenter 时，卡片会立即显示 **未在收集**，并说明原因和需要更改的地方：没有保存密码、缺少 vCenter 的地址或用户名、没有设置收集它的探测器、它的探测器不能收集它（OneUptime Cloud 上的共享探测器，或另一个项目的探测器），或它的探测器已断开连接。**下次收集** 显示探测器下次收集它的时间；等待探测器时显示 **即将进行**，20 分钟内没有探测器来时显示 **已逾期**，没有探测器可以收集它时显示 **未安排**。已归档的 vCenter 仍会被收集。
+
 ## 证书
 
 探测器从不跳过证书验证。每次连接都会完成完整的 TLS 握手，然后：
@@ -82,8 +85,8 @@ vCenter 的 **概览** 会显示一张 **数据收集** 卡片。在一分钟内
 
 打开 vCenter 的 **设置** 页面。其 **数据收集** 卡片为由代理发送数据的 vCenter 提供 **使用探测器收集**，为由探测器收集的 vCenter 提供 **使用 VMware 代理**。切换到代理会删除已保存的密码。
 
-> [!WARNING]
-> 探测器的首次收集成功后，请停止 VMware 代理。两者同时运行期间，每个指标都会收到两次。
+> [!TIP]
+> 探测器的首次收集成功后，请停止 VMware 代理。从那时起，OneUptime 会舍弃代理仍在为该 vCenter 发送的指标，因此不会有指标收到两次；只要这些指标仍在到达，vCenter 的动态每天会提示一次。
 
 ## 参考
 
@@ -113,7 +116,7 @@ vCenter 出示的是其自有证书颁发机构签发的证书。将显示的指
 :::
 
 :::details 探测器未领取此任务
-探测器处于离线状态，或运行的 OneUptime 版本早于 VMware 收集功能。请在 **自定义探针** 表中确认它已连接，并更新它。
+探测器处于离线状态，或运行的 OneUptime 版本早于 VMware 收集功能。请在 **自定义探测器** 表中确认它已连接，并更新它。
 :::
 
 :::details 此 vCenter 太大，无法由探测器收集
@@ -123,7 +126,7 @@ vCenter 出示的是其自有证书颁发机构签发的证书。将显示的指
 ## 后续步骤
 
 :::cards
-- [VMware 监控器](/docs/monitor/vmware-monitor)：针对主机、虚拟机、数据存储和集群的告警。
+- [VMware 监视器](/docs/monitor/vmware-monitor)：针对主机、虚拟机、数据存储和集群的警报。
 - [自定义探测器](/docs/probe/custom-probe)：在 vCenter 网络中运行探测器。
 - [VMware 代理](/docs/telemetry/vmware)：改用代理收集 vCenter。
 :::

@@ -1,8 +1,10 @@
 import APIException from "../../../../Types/Exception/ApiException";
 import Dictionary from "../../../../Types/Dictionary";
 import { JSONValue } from "../../../../Types/JSON";
+import { withRequestErrorCause } from "../../../../Utils/RequestErrorCode";
 import { DataSourceHttpResponse } from "../../DataSource/HttpFetch";
 import { redactLogString, redactLogValue } from "../../LogRedaction";
+import { TargetTlsOptions } from "../../OutboundProxyAgents";
 import { ConnectorTransport } from "../Connectors/Types";
 
 /*
@@ -20,12 +22,27 @@ export interface ResponseHttpRequest {
   headers?: Dictionary<string> | undefined;
   body?: string | Dictionary<string> | undefined;
   formUrlEncoded?: boolean | undefined;
+  /*
+   * Answer every status with its headers, rather than the transport
+   * throwing for one outside 2xx: for a caller that reads a throttled
+   * answer's Retry-After (the blocklist's endpoint destinations, #10346).
+   */
+  acceptAnyStatus?: boolean | undefined;
+  /*
+   * How the target's certificate is checked, and the client certificate
+   * the request signs in with, for this request alone: CrowdSec's Local API
+   * behind the organization's own CA, and a machine that signs in with a
+   * TLS certificate (#11517). Unset, it is checked as every request's is.
+   */
+  tls?: TargetTlsOptions | undefined;
 }
 
 export interface ResponseHttpResult {
   statusCode: number;
   bodyText: string;
   bodyJson: unknown;
+  // Lower-cased names; only when the transport kept them (acceptAnyStatus, or a 2xx).
+  headers?: Dictionary<string> | undefined;
 }
 
 const TRANSPORT_STATUS_ERROR_PATTERN: RegExp =
@@ -61,6 +78,8 @@ export default class ResponseHttp {
         body: data.request.body,
         formUrlEncoded: data.request.formUrlEncoded,
         timeoutInMs: RESPONSE_ACTION_TIMEOUT_IN_MS,
+        ...(data.request.acceptAnyStatus ? { acceptAnyStatus: true } : {}),
+        ...(data.request.tls ? { tls: data.request.tls } : {}),
       });
     } catch (error) {
       const message: string =
@@ -79,9 +98,18 @@ export default class ResponseHttp {
         };
       }
 
-      // No status: a timeout, a refused connection, or the egress guard.
-      throw new APIException(
-        `${data.step} could not be completed: ${ResponseHttp.scrub(redactLogString(message), data.secrets)}`,
+      /*
+       * No status: a timeout, a refused connection, a refused certificate,
+       * or the egress guard. The transport's error stays under it as its
+       * cause, never in its words (they are scrubbed of every secret), so a
+       * caller reads the request's code (getRequestErrorCode) and words a
+       * refused certificate by which one it was.
+       */
+      throw withRequestErrorCause(
+        new APIException(
+          `${data.step} could not be completed: ${ResponseHttp.scrub(redactLogString(message), data.secrets)}`,
+        ),
+        error,
       );
     }
 
@@ -92,6 +120,7 @@ export default class ResponseHttp {
         response.bodyJson !== undefined
           ? response.bodyJson
           : tryParseJson(response.bodyText || ""),
+      ...(response.headers ? { headers: response.headers } : {}),
     };
   }
 

@@ -5,8 +5,8 @@ A Kubernetes monitor alerts on the metrics the OneUptime Kubernetes agent sends 
 :::cards
 - [Install the agent](/docs/monitor/kubernetes-agent): One Helm command puts the cluster into OneUptime.
 - [Create the monitor](#create-a-kubernetes-monitor): Pick the cluster, then a template, a metric or a query.
-- [Alert templates](#pre-built-alert-templates): Twenty-one ready-made alerts, from a silent cluster to etcd.
-- [Criteria](#monitoring-criteria): Static thresholds and anomaly detection.
+- [Alert templates](#pre-built-alert-templates): Twenty-six ready-made alerts, from a silent cluster to etcd.
+- [Criteria](#criteria): Static thresholds and anomaly detection.
 :::
 
 ## How it works
@@ -24,6 +24,7 @@ flowchart TB
 
 - The OneUptime Kubernetes agent running in the cluster. See [Install the Kubernetes Agent](/docs/monitor/kubernetes-agent); the cluster appears under **Kubernetes** a few minutes after the install.
 - For the control-plane templates (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): the agent's control-plane scrape, `controlPlane.enabled`, which reads the API server out of the box; etcd and the scheduler also need their endpoints listed (see [Enable control plane monitoring](/docs/telemetry/kubernetes-agent#enable-control-plane-monitoring)). Managed clusters (EKS, GKE, AKS) do not expose these endpoints, so those monitors never receive data there.
+- For the cost templates (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): the agent's cost monitoring, on by default except with the `gke-autopilot` and `eks-fargate` presets (see [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost)).
 
 ## Create a Kubernetes monitor
 
@@ -48,7 +49,7 @@ A new monitor starts on **Cluster Stopped Reporting**, under **What to alert on*
 
 ### Set the criteria
 
-Set when the monitor changes status and when it opens an alert or incident — see [Monitoring criteria](#monitoring-criteria). A template has already filled them in: review the thresholds, severities and on-call policies.
+Set when the monitor changes status and when it opens an alert or incident — see [Criteria](#criteria). A template has already filled them in: review the thresholds, severities and on-call policies.
 
 ### Save the monitor
 
@@ -85,17 +86,18 @@ The **Custom Metric** tab offers these metrics, grouped by resource type:
 
 | Category | Metrics |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| Node | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| Container | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
+| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Volume Capacity, Volume Free Space, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
+| Node | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available, Node Filesystem Capacity |
+| Container | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready, Container Filesystem Available, Container Filesystem Capacity |
 | Workload | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
 | HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
 | Control Plane | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Cost | Cluster Cost, Idle Cost, Workload Cost, Workload Cost Efficiency |
 
 > [!NOTE]
 > **Pod CPU Usage** and **Node CPU Usage** are in cores, not percent: `0.18` is 0.18 of a core. **Pod Phase (Code)** is a code (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) — aggregate it with Maximum or Minimum, never Sum. **Node Ready Condition** is 1 when Ready, 0 when NotReady and -1 when Unknown, which is what a node that went down reports: alert on less than 1. **Container Restarts** is the container's running restart count; **Container Restarts (Increase)** is what the agent sends with every sample, the restarts since its previous sample of the container, so its sum over a window is the restarts in it. It carries what **Container Restarts** carries, the workload names of the container's pod included, but not the container's ID, which changes with every restart. **Job Failed Pods** is a Job's running count of failed pods; **Job Failed Pods (Increase)** is what the agent sends with every sample, the Job's pods that failed since its previous sample of the Job, so its sum over a window is the failures in it. It carries what **Job Failed Pods** carries: the Job's name and namespace. Control-plane metrics only arrive when the agent's control-plane scrape is on.
 
-## Monitoring criteria
+## Criteria
 
 ### What gets evaluated
 
@@ -114,7 +116,7 @@ These monitors always evaluate the **Metric Value** — the value of the configu
 
 ### Conditions
 
-Static thresholds are compared against the **Threshold** you enter: **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** and **Equal To**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.
+Static thresholds are compared against the **Threshold** you enter: **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To**, **Equal To** and **Not Equal To**. **Has No Data** matches when the query sent nothing in the window, **Has Data** when it sent anything.
 
 Baseline anomaly detection needs no threshold. Pick one of these conditions, and the form shows **Sensitivity** and **Baseline Window** instead:
 
@@ -147,7 +149,9 @@ The **What to alert on** list holds these templates, grouped by category. Each o
 | etcd No Leader | Control Plane | etcd has no elected leader | Critical |
 | API Server Request Saturation | Control Plane | The API server holds 200 or more in-flight requests for the whole window | Critical |
 | Scheduler Backlog | Scheduling | The scheduler's pending-pod queue is non-empty for 5 minutes | Warning |
-| High Node Disk Usage | Storage | A node's filesystem is more than 90% full | Warning |
+| High Node Disk Usage | Storage | A node's filesystem is more than 85% full | Warning |
+| Node Image Disk Almost Full | Storage | The disk a node keeps its container images on is more than 85% full | Warning |
+| PVC Almost Full | Storage | A persistent volume claim is more than 90% full | Warning |
 | DaemonSet Pods Not Ready | Workload | A DaemonSet has nodes without a ready pod of it for 15 minutes | Warning |
 | DaemonSet Misscheduled Nodes | Workload | A DaemonSet runs pods on nodes that no longer match its node selector, affinity or tolerations | Warning |
 | High Node CPU Request Commitment | Node | A node's summed container CPU requests exceed 90% of its allocatable CPU | Warning |
@@ -155,10 +159,17 @@ The **What to alert on** list holds these templates, grouped by category. Each o
 | HPA Saturated at Max Replicas | Workload | An HPA scaled above its `minReplicas` runs at 90% or more of its `maxReplicas` | Critical |
 | Pod Memory Saturating Container Limit | Workload | A pod uses more than 90% of its container memory limit | Critical |
 | Pod CPU Saturating Container Limit | Workload | A pod uses more than 90% of its container CPU limit | Warning |
+| Cluster Daily Cost Over Budget | Cost | The cluster's cost over the past day passes 100, a budget to set to your own | Warning |
+| Namespace Daily Cost Over Budget | Cost | A namespace's cost over the past day passes 20, a budget to set to your own | Warning |
+| High Idle Spend | Cost | More than 40% of the cluster's cost over the past day paid for idle capacity | Warning |
 
 Templates on per-object metrics evaluate each node, pod, deployment, job, DaemonSet or HPA on its own, so a cluster with several unhealthy pods gets an incident per pod rather than one for the whole cluster.
 
+The cost templates read the metrics OneUptime writes from the agent's hourly cost rows, one point an hour, so they add up the past day; their budgets are in the cluster's currency, USD by default.
+
 **High Node CPU Request Commitment** and **High Node Memory Request Commitment** count only the requests of pods that have not finished, as the scheduler does. The cluster keeps reporting the requests of a pod that has Succeeded or Failed, such as a finished Job's, until the pod is deleted: those are left out.
+
+**Node Image Disk Almost Full** reads the disk the kubelet reports each running container's own files on, because the agent does not report a node's image disk itself. That is the image disk on the usual layouts, but not on every node: where a node keeps its images on its root filesystem, as most do, it is the root filesystem, so the template fires together with **High Node Disk Usage**; with the kubelet's split image filesystem (`KubeletSeparateDiskGC`) it is the disk the containers write to rather than the images' disk; and a node running no container reports nothing. A cluster's recommendations offer it once some node keeps its images on a disk of its own, which the Nodes list then shows in an **Image Disk** column; the **What to alert on** list holds it for any cluster. By default the kubelet deletes unused images once a disk that holds the images is 85% full, and evicts pods when less than 15% of it is free, so this template and **High Node Disk Usage** fire at 85% and go back online at 80%, the level image garbage collection cleans the disk down to. On a node whose images have a disk of their own, the kubelet evicts pods by its root filesystem from 90%, so there **High Node Disk Usage** fires before eviction starts.
 
 **Cluster Stopped Reporting** fires when nothing arrives from the cluster's agent for ten minutes: the agent was uninstalled or keeps crashing, its API key was revoked, it lost its route to OneUptime, or the cluster's API server stopped answering it. It resolves when data comes back. When data stops, the other templates have nothing to compare and keep their last status, so this is the one that tells you.
 

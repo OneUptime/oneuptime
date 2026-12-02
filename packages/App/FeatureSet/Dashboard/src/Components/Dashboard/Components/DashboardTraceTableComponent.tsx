@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import DashboardTraceTableComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceTableComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import API from "Common/UI/Utils/API/API";
@@ -15,10 +16,20 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { APP_API_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
+import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
+import {
+  DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import JSONFunctions from "Common/Types/JSONFunctions";
@@ -28,7 +39,7 @@ import {
   buildTraceTableRequest,
   dimensionLabel,
   displayGroupValue,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   isTraceTableGroupSortable,
 } from "./TraceTableData";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -55,6 +66,7 @@ import useDashboardWidgetColumns, {
   DashboardWidgetColumns,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardTraceTableComponent;
@@ -62,7 +74,7 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 
 // The rank column's header; the sortable ones draw their own.
 const HEADER_CELL: string =
-  "px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-gray-400";
+  "px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-gray-500";
 
 // The metric columns, by their sort keys and header words.
 const METRIC_HEADERS: Array<{ key: string; label: string }> = [
@@ -115,6 +127,12 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const groupByAttribute: string | undefined =
     props.component.arguments.groupByAttribute?.trim() || undefined;
+
+  // What the table says while no dimension is picked, for where it is drawn.
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.GroupByDimension,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
 
   const sortColumns: Array<DashboardWidgetSortColumnInfo> =
     getTraceTableSortColumns(groupByAttribute);
@@ -327,55 +345,55 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
                   key={index}
                   className="border-b border-gray-100/80 transition-colors last:border-b-0 hover:bg-gray-50/50"
                 >
-                  <td className="px-3 py-2 font-mono text-[11px] text-gray-300">
+                  <td className="px-3 py-2 font-mono text-xs text-gray-500">
                     {index + 1}
                   </td>
                   {groupKeys.map((key: string) => {
                     return (
-                      <td
+                      <DashboardWidgetLine
                         key={key}
-                        className="max-w-[280px] truncate whitespace-nowrap px-3 py-2 text-sm text-gray-700"
-                      >
-                        {displayGroupValue(
+                        as="td"
+                        text={displayGroupValue(
                           key,
                           row.groupValues[key] || "",
                           translator,
                         )}
-                      </td>
+                        className="max-w-[280px] truncate whitespace-nowrap px-3 py-2 text-sm text-gray-700"
+                      />
                     );
                   })}
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm font-semibold tabular-nums text-gray-800">
-                    {row.count.toLocaleString()}
+                    {row.count.toLocaleString(getReaderNumberLocale())}
                   </td>
                   <td
                     className={`whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums ${
                       row.errorCount > 0
                         ? "font-semibold text-red-600"
-                        : "text-gray-400"
+                        : "text-gray-500"
                     }`}
                   >
-                    {row.errorCount.toLocaleString()}
+                    {row.errorCount.toLocaleString(getReaderNumberLocale())}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums text-gray-700">
-                    {formatDurationMs(row.avgDurationMs)}
+                    {formatDurationMsInLanguage(row.avgDurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums text-gray-700">
-                    {formatDurationMs(row.p50DurationMs)}
+                    {formatDurationMsInLanguage(row.p50DurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums text-gray-700">
-                    {formatDurationMs(row.p90DurationMs)}
+                    {formatDurationMsInLanguage(row.p90DurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums text-gray-700">
-                    {formatDurationMs(row.p95DurationMs)}
+                    {formatDurationMsInLanguage(row.p95DurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-sm tabular-nums text-gray-700">
-                    {formatDurationMs(row.p99DurationMs)}
+                    {formatDurationMsInLanguage(row.p99DurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-xs tabular-nums text-gray-500">
-                    {formatDurationMs(row.minDurationMs)}
+                    {formatDurationMsInLanguage(row.minDurationMs, translator)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-xs tabular-nums text-gray-500">
-                    {formatDurationMs(row.maxDurationMs)}
+                    {formatDurationMsInLanguage(row.maxDurationMs, translator)}
                   </td>
                 </tr>
               );
@@ -385,6 +403,43 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
       </div>
     );
   };
+
+  /*
+   * A table is a breakdown by a dimension: with none picked it has no rows
+   * to draw, and says so as a setup line for where it is drawn - a click on
+   * the board being edited, the settings below in the Live Preview, only
+   * what is missing to a reader (issue #7329). It said "Choose a “Group
+   * rows by” dimension in the widget settings to populate this table." in
+   * every place, in pale gray, to readers who cannot open its settings. A
+   * public dashboard reads no traces at all, and says that instead.
+   */
+  if (!groupByAttribute && !DashboardResourceList.isPublic()) {
+    const setupTitle: string =
+      props.component.arguments.title?.trim() ||
+      translator.translateText("Trace Table") ||
+      "Trace Table";
+
+    return (
+      <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
+        <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center flex-none">
+          <div className="h-5 w-5 text-indigo-300">
+            <Icon icon={IconProp.Waterfall} />
+          </div>
+        </div>
+        <DashboardWidgetLine
+          as="p"
+          text={setupTitle}
+          className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}
+        />
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {translator.translateText(setupMessage)}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full w-full flex-col">
@@ -401,7 +456,7 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
          */}
         {isLoading && (rows.length === 0 || Boolean(error)) && (
           <div className="flex h-full items-center justify-center">
-            <ComponentLoader />
+            <TableSkeleton rows={5} />
           </div>
         )}
         {!isLoading &&
@@ -413,19 +468,13 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
           (DashboardResourceList.isPublic() ? (
             <WidgetPlaceholder icon={IconProp.Waterfall} message={error} />
           ) : (
-            <ErrorMessage message={error} />
+            <DashboardWidgetError icon={IconProp.Waterfall} error={error} />
           ))}
-        {!isLoading && !error && !groupByAttribute && (
-          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-gray-400">
-            {translator.translateText(
-              "Choose a “Group rows by” dimension in the widget settings to populate this table.",
-            )}
-          </div>
-        )}
         {!isLoading && !error && groupByAttribute && rows.length === 0 && (
-          <div className="flex h-full items-center justify-center text-xs text-gray-400">
-            {translator.translateText("No data for the selected time range")}
-          </div>
+          <DashboardWidgetEmpty
+            icon={IconProp.Waterfall}
+            message="No data for the selected time range"
+          />
         )}
         {!error && groupByAttribute && rows.length > 0 && (
           <div

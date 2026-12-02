@@ -1,7 +1,14 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import PacketCaptureService from "Common/Server/Services/PacketCaptureService";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import Response from "Common/Server/Utils/Response";
+import getRequestBodyLimit, {
+  RequestBodyLimit,
+} from "Common/Server/Utils/RequestBodyLimit";
 import logger from "Common/Server/Utils/Logger";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
@@ -18,6 +25,10 @@ import {
 } from "Common/Types/PacketCapture/PacketCaptureLimits";
 import PacketCaptureStatus from "Common/Types/PacketCapture/PacketCaptureStatus";
 import { PacketCaptureCapability } from "Common/Types/PacketCapture/PacketCaptureCapability";
+import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeSchedulingLimiterInstance, {
+  ProbeSchedulingBusyError,
+} from "Common/Server/Utils/Probe/ProbeSchedulingLimiter";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
 import {
   ExpressRequest,
@@ -26,7 +37,14 @@ import {
 } from "Common/Server/Utils/Express";
 import fs from "fs";
 import path from "path";
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 jest.mock("Common/Server/Utils/Express", () => {
   return {
@@ -160,15 +178,57 @@ function makeRequest(data: {
 
 type NextSpy = ReturnType<typeof jest.fn>;
 
+type RouteStep = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => void | Promise<void>;
+
+/*
+ * Runs a route as Express does, after the probe is authenticated (stood in
+ * for here): each function in turn while the one before passes the request
+ * on, and an error passed on goes to `next`. The list route answers in two
+ * steps - its running captures are heard from before the probe scheduling
+ * limit, the claim after it.
+ */
 async function call(
   uri: string,
   req: ExpressRequest,
 ): Promise<{ next: NextSpy }> {
   const next: NextSpy = jest.fn();
+  const route: {
+    middlewares: Array<RouteStep>;
+    handlerFunction: RouteStep;
+  } = mockRouter.match("post", uri);
 
-  await mockRouter
-    .match("post", uri)
-    .handlerFunction(req, mockResponse, next as unknown as NextFunction);
+  const steps: Array<RouteStep> = [
+    ...route.middlewares.filter((step: RouteStep): boolean => {
+      return (
+        step !==
+        (ProbeAuthorization.isAuthorizedServiceMiddleware as unknown as RouteStep)
+      );
+    }),
+    route.handlerFunction,
+  ];
+
+  for (const step of steps) {
+    let passedOn: boolean = false;
+    let passedError: unknown = undefined;
+
+    await step(req, mockResponse, ((error?: unknown): void => {
+      passedOn = true;
+      passedError = error;
+    }) as NextFunction);
+
+    if (!passedOn) {
+      return { next };
+    }
+
+    if (passedError !== undefined) {
+      next(passedError);
+      return { next };
+    }
+  }
 
   return { next };
 }
@@ -246,7 +306,7 @@ describe("wiring", () => {
     async (uri: string) => {
       await call(uri, makeRequest({ probeId: null }));
 
-      expect(refusal()).toBe("Probe not found");
+      expect(refusal()).toBe(ProbeConnectionRefusals.unknownProbe);
     },
   );
 
@@ -392,7 +452,11 @@ describe("POST /probe/packet-capture/capability", () => {
     await call(CAPABILITY_URI, makeRequest({ body: body }));
 
     expect(refusal()).toBe(
-      "packetCaptureCapability must be an object with isEnabled true or false",
+      getUnreadableProbeReport({
+        report: "what it can capture",
+        problem:
+          "packetCaptureCapability is not an object with isEnabled true or false",
+      }),
     );
     expect(service.recordProbeCapability).not.toHaveBeenCalled();
   });
@@ -400,7 +464,7 @@ describe("POST /probe/packet-capture/capability", () => {
   test("a body that is not an object is no report", async () => {
     await call(CAPABILITY_URI, makeRequest({ body: ["x"] }));
 
-    expect(refusal()).toContain("packetCaptureCapability must be an object");
+    expect(refusal()).toContain("packetCaptureCapability is not an object");
   });
 
   test("a failure of the service is passed on", async () => {
@@ -593,6 +657,134 @@ describe("POST /probe/packet-capture/list", () => {
 
     expect(next).toHaveBeenCalledWith(failure);
     expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+  });
+
+  test("a heartbeat that fails is passed on, and nothing is claimed", async () => {
+    const failure: Error = new Error("database unavailable");
+    service.findCapturesToStop.mockRejectedValue(failure as never);
+
+    const { next } = await call(
+      LIST_URI,
+      makeRequest({
+        body: { limit: 2, runningPacketCaptureIds: [CAPTURE_ID] },
+      }),
+    );
+
+    expect(next).toHaveBeenCalledWith(failure);
+    expect(service.claimPendingForProbe).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * The claim runs under the probe scheduling limit (issue #8051); the
+ * running captures' heartbeat, and the stops it answers, do not. A capture
+ * no probe names for two minutes is failed by the sweep, and a busy answer
+ * must not do that to the ones a probe is running, nor keep a Stop from it.
+ */
+describe("POST /probe/packet-capture/list when the server is busy", () => {
+  const EVERY_RETRY_CAPABILITY: Array<string> = [
+    ProbeCapability.RetryWhenBusy,
+    ProbeCapability.RetryAllWorkWhenBusy,
+  ];
+
+  function busy(): ReturnType<typeof jest.spyOn> {
+    return jest
+      .spyOn(ProbeSchedulingLimiterInstance, "acquire")
+      .mockRejectedValue(new ProbeSchedulingBusyError() as never);
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the heartbeat runs after probe authentication and before the limit, the claim after it", () => {
+    const route: { middlewares: Array<unknown> } = mockRouter.match(
+      "post",
+      LIST_URI,
+    );
+
+    expect(route.middlewares).toHaveLength(3);
+    expect(route.middlewares[0]).toBe(
+      ProbeAuthorization.isAuthorizedServiceMiddleware,
+    );
+    expect((route.middlewares[1] as { name: string }).name).toBe(
+      "recordRunningCaptures",
+    );
+  });
+
+  test.each([
+    [
+      "a probe that reads a 429 from all its work fetches",
+      EVERY_RETRY_CAPABILITY,
+    ],
+    ["an older probe", [ProbeCapability.NetworkDevicePing]],
+  ])(
+    "%s is answered with the stops alone: its captures are heard from, nothing is claimed, never a 429",
+    async (_label: string, capabilities: Array<string>) => {
+      busy();
+      service.findCapturesToStop.mockResolvedValue([
+        SECOND_CAPTURE_ID,
+      ] as never);
+
+      const { next } = await call(
+        LIST_URI,
+        makeRequest({
+          body: {
+            limit: 1,
+            runningPacketCaptureIds: [CAPTURE_ID, SECOND_CAPTURE_ID],
+            probeCapabilities: capabilities,
+          },
+        }),
+      );
+
+      expect(service.findCapturesToStop).toHaveBeenCalledTimes(1);
+      expect(service.claimPendingForProbe).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+      expect(sentBody()).toEqual({
+        packetCaptures: [],
+        stopPacketCaptureIds: [SECOND_CAPTURE_ID],
+      });
+    },
+  );
+
+  test("a probe with no capture slot free is answered without waiting for a scheduling slot", async () => {
+    const acquire: ReturnType<typeof jest.spyOn> = busy();
+    service.findCapturesToStop.mockResolvedValue([CAPTURE_ID] as never);
+
+    await call(
+      LIST_URI,
+      makeRequest({
+        body: {
+          limit: 0,
+          runningPacketCaptureIds: [CAPTURE_ID, SECOND_CAPTURE_ID],
+          probeCapabilities: EVERY_RETRY_CAPABILITY,
+        },
+      }),
+    );
+
+    expect(acquire).not.toHaveBeenCalled();
+    expect(service.claimPendingForProbe).not.toHaveBeenCalled();
+    expect(sentBody()).toEqual({
+      packetCaptures: [],
+      stopPacketCaptureIds: [CAPTURE_ID],
+    });
+  });
+
+  test("with a slot, the claim waits for it, under the probe's own key", async () => {
+    const acquire: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      ProbeSchedulingLimiterInstance,
+      "acquire",
+    );
+    service.claimPendingForProbe.mockResolvedValue([job()] as never);
+
+    await call(LIST_URI, makeRequest({ body: { limit: 1 } }));
+
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(acquire.mock.calls[0]![0]).toBe(PROBE_ID.toString());
+    expect(sentBody()["packetCaptures"]).toEqual([job()]);
+    // The bare test response has no events: the slot is given back at once.
+    expect(ProbeSchedulingLimiterInstance.runningCount()).toBe(0);
   });
 });
 
@@ -791,7 +983,12 @@ describe("POST /probe/packet-capture/response/ingest", () => {
       makeRequest({ body: { status: PacketCaptureStatus.Failed, ...body } }),
     );
 
-    expect(refusal()).toBe("packetCaptureId is not a valid id");
+    expect(refusal()).toBe(
+      getUnreadableProbeReport({
+        report: "a packet capture's result",
+        problem: "packetCaptureId is not an ID",
+      }),
+    );
     expect(service.recordFailure).not.toHaveBeenCalled();
   });
 
@@ -807,7 +1004,12 @@ describe("POST /probe/packet-capture/response/ingest", () => {
       }),
     );
 
-    expect(refusal()).toBe("statusMessage must be a string");
+    expect(refusal()).toBe(
+      getUnreadableProbeReport({
+        report: "a packet capture's result",
+        problem: "statusMessage is not text",
+      }),
+    );
   });
 
   test("a status other than Completed or Failed is refused", async () => {
@@ -824,7 +1026,12 @@ describe("POST /probe/packet-capture/response/ingest", () => {
         makeRequest({ body: { packetCaptureId: CAPTURE_ID, status: status } }),
       );
 
-      expect(refusal()).toBe('status must be "Completed" or "Failed"');
+      expect(refusal()).toBe(
+        getUnreadableProbeReport({
+          report: "a packet capture's result",
+          problem: 'status is neither "Completed" nor "Failed"',
+        }),
+      );
     }
 
     expect(service.recordCompletion).not.toHaveBeenCalled();
@@ -847,7 +1054,11 @@ describe("POST /probe/packet-capture/response/ingest", () => {
       );
 
       expect(refusal()).toBe(
-        "pcapBase64 must be the capture file as base64, within the capture's size limit",
+        getUnreadableProbeReport({
+          report: "a packet capture's result",
+          problem:
+            "pcapBase64 is not the capture file as base64 within the capture's size limit",
+        }),
       );
     }
 
@@ -864,7 +1075,12 @@ describe("POST /probe/packet-capture/response/ingest", () => {
       }),
     );
 
-    expect(refusal()).toBe("pcapBase64 is not base64");
+    expect(refusal()).toBe(
+      getUnreadableProbeReport({
+        report: "a packet capture's result",
+        problem: "pcapBase64 is not base64",
+      }),
+    );
     expect(service.recordCompletion).not.toHaveBeenCalled();
   });
 
@@ -929,7 +1145,6 @@ describe("the largest upload fits on its way in", () => {
   // A body parser or nginx limit such as "50mb" / "50M", in bytes.
   const SIZE: RegExp = /^(\d+)\s*(k|m|g)?b?$/i;
   const NGINX_BODY_LIMIT: RegExp = /client_max_body_size\s+([^;]+);/;
-  const BODY_PARSER_LIMIT: RegExp = /limit:\s*"([^"]+)"/;
 
   function toBytes(value: string): number {
     const match: RegExpExecArray | null = SIZE.exec(value.trim());
@@ -969,20 +1184,19 @@ describe("the largest upload fits on its way in", () => {
     expect(toBytes(limit![1]!)).toBeGreaterThanOrEqual(largestReport);
   });
 
-  test("through the server's JSON body parser", () => {
-    const source: string = fs.readFileSync(
-      path.join(repository, "packages/Common/Server/Utils/StartServer.ts"),
-      "utf8",
-    );
-    const start: number = source.indexOf("export const jsonBodyParserOptions");
+  /*
+   * The server's parsers hold each route to its own limit (RequestBodyLimit,
+   * #10183): the upload route, under every prefix a probe sends it to, is
+   * one of the large ones. A report is one base64 string: a few values.
+   */
+  test("through the server's JSON body parser, at the upload route's limit", () => {
+    for (const prefix of ["/probe-ingest", "/ingestor", ""]) {
+      const limit: RequestBodyLimit = getRequestBodyLimit(
+        `${prefix}${INGEST_URI}`,
+      );
 
-    expect(start).toBeGreaterThan(-1);
-
-    const limit: RegExpExecArray | null = BODY_PARSER_LIMIT.exec(
-      source.substring(start),
-    );
-
-    expect(limit).not.toBeNull();
-    expect(toBytes(limit![1]!)).toBeGreaterThanOrEqual(largestReport);
+      expect(limit.bytes).toBeGreaterThanOrEqual(largestReport);
+      expect(limit.objectsArraysAndStrings).toBeGreaterThanOrEqual(100);
+    }
   });
 });

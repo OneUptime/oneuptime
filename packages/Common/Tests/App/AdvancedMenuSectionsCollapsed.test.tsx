@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#side-menus
 import {
   afterEach,
   beforeEach,
@@ -204,6 +205,8 @@ const DECLARES_ADVANCED_SECTION: RegExp =
  * (the sweep below renders every menu and holds this list to what it draws).
  */
 const ADVANCED_DECLARED_IN_DATA: Readonly<Record<string, string>> = {
+  "Dashboard/src/Pages/DataObservability/SideMenu.tsx":
+    "Data Observability's sections are DATA_OBSERVABILITY_MENU, in Utils/DataObservabilityNavigation.ts",
   "Dashboard/src/Pages/DataSecurity/IssueView/SideMenu.tsx":
     "a data security issue's sections are DATA_SECURITY_ISSUE_MENU, in Components/DataSecurity/IssueViewMenu.ts",
   "Dashboard/src/Pages/DataSecurity/SideMenu.tsx":
@@ -394,9 +397,12 @@ describe("every Advanced side-menu section starts collapsed", () => {
 
 describe("the sweep finds the product's menus", () => {
   /*
-   * A sample the walk must find, from each app and each way a menu is
-   * written, so a change to the folders or to RENDERS_SIDE_MENU shows up here
-   * instead of as a suite that checks nothing.
+   * A sample the walk must find, from each app that renders the shared
+   * SideMenu and each way a menu is written, so a change to the folders or to
+   * RENDERS_SIDE_MENU shows up here instead of as a suite that checks nothing.
+   * StatusPage/src/Pages/Subscribe/SideMenu.tsx moved to its own flat channel
+   * nav (#11859), though StatusPage stays in APP_SOURCE_DIRS so any shared
+   * SideMenu added there is checked automatically.
    */
   const KNOWN_MENUS: ReadonlyArray<string> = [
     "AdminDashboard/src/Pages/Projects/View/SideMenu.tsx",
@@ -408,7 +414,6 @@ describe("the sweep finds the product's menus", () => {
     "Dashboard/src/Pages/StatusPages/View/AnnouncementSideMenu.tsx",
     "Dashboard/src/Pages/Workflow/SideMenu.tsx",
     "Dashboard/src/Pages/Workflow/View/SideMenu.tsx",
-    "StatusPage/src/Pages/Subscribe/SideMenu.tsx",
   ];
 
   test("finds every app's menus", () => {

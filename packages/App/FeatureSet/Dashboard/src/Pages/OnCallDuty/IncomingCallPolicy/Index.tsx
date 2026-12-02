@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import IncomingCallPolicy from "Common/Models/DatabaseModels/IncomingCallPolicy";
@@ -17,8 +18,9 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green } from "Common/Types/BrandColors";
 import Card from "Common/UI/Components/Card/Card";
 import Link from "Common/UI/Components/Link/Link";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -30,7 +32,7 @@ import PhoneNumberPurchase from "../../../Components/CallSMS/PhoneNumberPurchase
 import ProjectUtil from "Common/UI/Utils/Project";
 import useAsyncEffect from "use-async-effect";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -44,8 +46,24 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import IncomingCallAnswerCallsOffBanner from "../../../Components/IncomingCallPolicy/IncomingCallAnswerCallsOffBanner";
+import {
+  getIncomingCallTwilioConfigQuery,
+  IncomingCallTwilioConfigCopy,
+  isIncomingCallTwilioConfig,
+} from "../../../Components/IncomingCallPolicy/IncomingCallTwilioConfigCopy";
 import { TWILIO_CONFIG_PLACE } from "../../../Components/NotificationMethods/OwnSendersFold";
 import { getRouteToPageAnchor } from "Common/UI/Utils/PageAnchor";
+
+/*
+ * How many of the project's Twilio configs the picker would list - the ones
+ * used for calls - and how many it has at all, read as the picker opens: a
+ * project with none is asked to add one, and one whose configs are all used
+ * for SMS only is told so (IncomingCallTwilioConfigCopy).
+ */
+interface TwilioConfigCounts {
+  forCalls: number;
+  total: number;
+}
 
 const IncomingCallPolicyView: FunctionComponent<
   PageComponentProps
@@ -63,9 +81,8 @@ const IncomingCallPolicyView: FunctionComponent<
   const [refreshToggle, setRefreshToggle] = useState<boolean>(false);
   const [showTwilioConfigModal, setShowTwilioConfigModal] =
     useState<boolean>(false);
-  const [twilioConfigCount, setTwilioConfigCount] = useState<number | null>(
-    null,
-  );
+  const [twilioConfigCounts, setTwilioConfigCounts] =
+    useState<TwilioConfigCounts | null>(null);
   const [isLoadingTwilioConfigs, setIsLoadingTwilioConfigs] =
     useState<boolean>(false);
   const [escalationRulesCount, setEscalationRulesCount] = useState<number>(0);
@@ -95,6 +112,8 @@ const IncomingCallPolicyView: FunctionComponent<
               projectCallSMSConfigId: true,
               projectCallSMSConfig: {
                 name: true,
+                // One used for SMS only is listed no more: its card says so.
+                usedFor: true,
               },
               projectId: true,
               routingPhoneNumber: true,
@@ -158,7 +177,10 @@ const IncomingCallPolicyView: FunctionComponent<
     });
   };
 
-  // Fetch Twilio config count when modal opens
+  /*
+   * When the picker opens: how many configs it would list - the ones used
+   * for calls - and how many the project has at all.
+   */
   useAsyncEffect(async () => {
     if (!showTwilioConfigModal) {
       return;
@@ -166,20 +188,26 @@ const IncomingCallPolicyView: FunctionComponent<
 
     try {
       setIsLoadingTwilioConfigs(true);
-      const count: number = await ModelAPI.count({
-        modelType: ProjectCallSMSConfig,
-        query: {},
-      });
-      setTwilioConfigCount(count);
+      const [forCalls, total] = await Promise.all([
+        ModelAPI.count({
+          modelType: ProjectCallSMSConfig,
+          query: getIncomingCallTwilioConfigQuery(),
+        }),
+        ModelAPI.count({
+          modelType: ProjectCallSMSConfig,
+          query: {},
+        }),
+      ]);
+      setTwilioConfigCounts({ forCalls: forCalls, total: total });
     } catch {
-      setTwilioConfigCount(0);
+      setTwilioConfigCounts({ forCalls: 0, total: 0 });
     } finally {
       setIsLoadingTwilioConfigs(false);
     }
   }, [showTwilioConfigModal]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -188,6 +216,15 @@ const IncomingCallPolicyView: FunctionComponent<
 
   // Determine step completion status
   const hasTwilioConfig: boolean = Boolean(policy?.projectCallSMSConfigId);
+  /*
+   * A config made SMS only after it was picked: the policy keeps it - calls
+   * to its numbers still ring - and the card says what to change. A config
+   * whose use could not be read is not called SMS only.
+   */
+  const isTwilioConfigSmsOnly: boolean =
+    hasTwilioConfig &&
+    Boolean(policy?.projectCallSMSConfig) &&
+    !isIncomingCallTwilioConfig(policy?.projectCallSMSConfig?.usedFor);
   const hasPhoneNumbers: boolean = phoneNumbers.length > 0;
   const hasEscalationRules: boolean = escalationRulesCount > 0;
   const isSetupComplete: boolean =
@@ -254,7 +291,7 @@ const IncomingCallPolicyView: FunctionComponent<
               if (item.isEnabled) {
                 return <Pill text="Enabled" color={Green} />;
               }
-              return <Pill text="Disabled" color={Red} />;
+              return <Pill text="Disabled" tone={PillTone.Paused} />;
             },
           },
           {
@@ -299,7 +336,29 @@ const IncomingCallPolicyView: FunctionComponent<
             <div className="flex items-center justify-center w-8 h-8 shrink-0 rounded-full bg-gray-200 text-gray-700 font-semibold text-sm">
               1
             </div>
-            {hasTwilioConfig ? (
+            {hasTwilioConfig && isTwilioConfigSmsOnly ? (
+              <div
+                className="flex min-w-0 items-center gap-3"
+                data-testid="incoming-call-twilio-config-sms-only"
+              >
+                <div className="w-10 h-10 shrink-0 bg-yellow-100 rounded-full flex items-center justify-center">
+                  <Icon
+                    icon={IconProp.ExclaimationCircle}
+                    className="h-6 w-6 text-yellow-600"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-medium text-gray-900">
+                    {policy?.projectCallSMSConfig?.name}
+                  </p>
+                  <p className="text-sm text-gray-500">
+                    {translator.translateText(
+                      IncomingCallTwilioConfigCopy.smsOnlyNote,
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : hasTwilioConfig ? (
               <div className="flex min-w-0 items-center gap-3">
                 <div className="w-10 h-10 shrink-0 bg-green-100 rounded-full flex items-center justify-center">
                   <Icon
@@ -387,12 +446,12 @@ const IncomingCallPolicyView: FunctionComponent<
         {/* Step 2: Phone Number */}
         <div className="flex items-start gap-4">
           <div
-            className={`flex items-center justify-center w-8 h-8 rounded-full font-semibold text-sm flex-shrink-0 ${!hasTwilioConfig ? "bg-gray-100 text-gray-400" : "bg-gray-200 text-gray-700"}`}
+            className={`flex items-center justify-center w-8 h-8 rounded-full font-semibold text-sm flex-shrink-0 ${!hasTwilioConfig ? "bg-gray-100 text-gray-500" : "bg-gray-200 text-gray-700"}`}
           >
             2
           </div>
           {!hasTwilioConfig && !hasPhoneNumbers ? (
-            <div className="flex min-w-0 items-center gap-3 text-gray-400 pt-1">
+            <div className="flex min-w-0 items-center gap-3 text-gray-500 pt-1">
               <Icon icon={IconProp.Lock} className="h-5 w-5 shrink-0" />
               <p>
                 {translator.translateText(
@@ -421,12 +480,12 @@ const IncomingCallPolicyView: FunctionComponent<
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="flex min-w-0 items-center gap-4">
             <div
-              className={`flex items-center justify-center w-8 h-8 shrink-0 rounded-full font-semibold text-sm ${!hasPhoneNumbers ? "bg-gray-100 text-gray-400" : "bg-gray-200 text-gray-700"}`}
+              className={`flex items-center justify-center w-8 h-8 shrink-0 rounded-full font-semibold text-sm ${!hasPhoneNumbers ? "bg-gray-100 text-gray-500" : "bg-gray-200 text-gray-700"}`}
             >
               3
             </div>
             {!hasPhoneNumbers ? (
-              <div className="flex min-w-0 items-center gap-3 text-gray-400">
+              <div className="flex min-w-0 items-center gap-3 text-gray-500">
                 <Icon icon={IconProp.Lock} className="h-5 w-5 shrink-0" />
                 <p>
                   {translator.translateText(
@@ -532,6 +591,18 @@ const IncomingCallPolicyView: FunctionComponent<
               <p className="font-medium text-gray-900">
                 {policy?.projectCallSMSConfig?.name}
               </p>
+              {isTwilioConfigSmsOnly ? (
+                <p
+                  className="text-sm text-gray-500"
+                  data-testid="incoming-call-twilio-config-sms-only"
+                >
+                  {translator.translateText(
+                    IncomingCallTwilioConfigCopy.smsOnlyNote,
+                  )}
+                </p>
+              ) : (
+                <></>
+              )}
             </div>
           </div>
           <p className="ml-auto text-xs text-gray-500">
@@ -628,12 +699,21 @@ const IncomingCallPolicyView: FunctionComponent<
 
       <div className="mt-5">{isSetupComplete ? setupCard : detailsCard}</div>
 
-      {/* Twilio Configuration Modal - No Configs Warning */}
+      {/*
+       * Twilio Configuration Modal - nothing to pick: no config at all, or
+       * only configs used for SMS only, which take no calls - each said as
+       * it is, with the way to the Twilio Config table.
+       */}
       {showTwilioConfigModal &&
         !isLoadingTwilioConfigs &&
-        twilioConfigCount === 0 && (
+        twilioConfigCounts !== null &&
+        twilioConfigCounts.forCalls === 0 && (
           <Modal
-            title="No Twilio Configuration Found"
+            title={
+              twilioConfigCounts.total > 0
+                ? IncomingCallTwilioConfigCopy.noCallConfigTitle
+                : "No Twilio Configuration Found"
+            }
             onClose={() => {
               setShowTwilioConfigModal(false);
             }}
@@ -652,7 +732,11 @@ const IncomingCallPolicyView: FunctionComponent<
           >
             <Alert
               type={AlertType.WARNING}
-              title="Add a Twilio configuration first, under Project Settings > Notifications > Notification Settings."
+              title={
+                twilioConfigCounts.total > 0
+                  ? IncomingCallTwilioConfigCopy.noCallConfigMessage
+                  : "Add a Twilio configuration first, under Project Settings > Notifications > Notification Channels."
+              }
             />
           </Modal>
         )}
@@ -665,15 +749,15 @@ const IncomingCallPolicyView: FunctionComponent<
             setShowTwilioConfigModal(false);
           }}
         >
-          <PageLoader isVisible={true} />
+          <DetailListSkeleton fields={3} columns={1} />
         </Modal>
       )}
 
       {/* Twilio Configuration Modal - Form */}
       {showTwilioConfigModal &&
         !isLoadingTwilioConfigs &&
-        twilioConfigCount !== null &&
-        twilioConfigCount > 0 && (
+        twilioConfigCounts !== null &&
+        twilioConfigCounts.forCalls > 0 && (
           <ModelFormModal<IncomingCallPolicy>
             title="Select Twilio Configuration"
             description="The Twilio account this policy's numbers and calls run on."
@@ -699,14 +783,20 @@ const IncomingCallPolicyView: FunctionComponent<
                   },
                   title: "Twilio Configuration",
                   fieldType: FormFieldSchemaType.Dropdown,
+                  /*
+                   * Only the configs that make calls: a policy takes calls,
+                   * and a config used for SMS only takes none
+                   * (IncomingCallTwilioConfigCopy, #8885) - as a status
+                   * page's picker lists only the configs that send SMS.
+                   */
                   dropdownModal: {
                     type: ProjectCallSMSConfig,
                     labelField: "name",
                     valueField: "_id",
+                    query: getIncomingCallTwilioConfigQuery(),
                   },
                   required: true,
-                  description:
-                    "Select the Twilio configuration to use for incoming calls.",
+                  description: IncomingCallTwilioConfigCopy.pickerDescription,
                 },
               ],
             }}

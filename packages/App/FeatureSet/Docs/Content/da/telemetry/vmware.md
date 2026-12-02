@@ -22,7 +22,7 @@ flowchart TB
     ai -->|"skrivebeskyttede<br/>govc-kommandoer"| vsphere
 ```
 
-vCenter registrerer sig med sine første data under det navn, agenten stempler på hver metrik som `vmware.vcenter.name`. Vil du overvåge et vCenter helt uden at køre agenten, så se [VMware uden agent](/docs/telemetry/vmware-agentless): En af dine probes indsamler de samme data med en skrivebeskyttet konto.
+vCenter registrerer sig med sine første data under det navn, agenten stempler på hver metrik som `vmware.vcenter.name`. Vil du overvåge et vCenter helt uden at køre agenten, så se [VMware uden agent](/docs/telemetry/vmware-agentless): En af dine sonder indsamler de samme data med en skrivebeskyttet konto.
 
 ## Før du begynder
 
@@ -94,13 +94,15 @@ Opret en `.env`-fil ved siden af dem. Den indeholder en adgangskode, så hold de
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 En adgangskode med `$`, `#`, mellemrum eller anførselstegn skal i enkelte anførselstegn (se [vCenter afviser login](#fejlfinding)). Start agenten:
@@ -115,7 +117,7 @@ Hent collectoren, konfigurationen og enheden, og installér dem i `/opt/oneuptim
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -141,7 +143,7 @@ Skriv dette i den:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### Find vCenter i OneUptime
 
-Intet sendes, før den første fulde gennemgang af inventaret er færdig, så giv det ét indsamlingsinterval (som standard 2 minutter). Åbn derefter **Produkter → Infrastruktur → VMware → Alle vCenter**: vCenter er der med sine datacentre, klynger, ESXi-værter, virtuelle maskiner, datastores og ressourcepuljer. Dets side **Topologi** tegner dem alle på ét kort og markerer det, der kræver opmærksomhed: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort).
+Intet sendes, før den første fulde gennemgang af inventaret er færdig, så giv det ét indsamlingsinterval (som standard 2 minutter). Åbn derefter **Produkter → Infrastruktur → VMware → Alle vCenter**: vCenter er der med sine datacentre, klynger, ESXi-værter, virtuelle maskiner, datastores og ressourcepuljer. Dets side **Topologi** tegner dem alle på ét kort og markerer det, der kræver opmærksomhed: se [Topologi](/docs/telemetry/topology#åbn-en-ressources-eget-kort). I **Inventar** er hver VM, ESXi-vært, klynge og datastore et element, der er navngivet, som vCenter navngiver det, med hvor det befinder sig under navnet: en VM's vært og klynge, en værts klynge og datacenter.
 :::
 
 ## Miljøvariabler
@@ -195,13 +197,15 @@ Docker Compose læser disse fra `.env` ved siden af `docker-compose.yml`; system
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. Brug `http://` og dens port, hvis instansen kun bruger HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `VMWARE_VCENTER_NAME` | Nej | vCenters navn i OneUptime, stemplet på hver metrik som ressourceattributten `vmware.vcenter.name`. Hold det stabilt: at ændre det senere registrerer et andet vCenter. Standard er `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Skemaet og værten for vCenter Server eller en selvstændig ESXi-vært, **uden** `/sdk`, fx `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | vSphere-brugeren med rollen Read-Only, fx `oneuptime@vsphere.local` (eller `DOMAIN\user` for en Active Directory-identitetskilde). |
 | `VCENTER_PASSWORD` | Ja | Den brugers adgangskode. Indeholder den `$`, `#`, mellemrum eller anførselstegn, så sæt den i enkelte anførselstegn i Docker-installationens `.env` (`install.sh` gør det for dig), og i dobbelte i systemd-installationens (se [Fejlfinding](#fejlfinding)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | Nej | `true` accepterer vCenters selvsignerede standardcertifikat (VMCA); `false` holder TLS-verifikationen slået til. Standard er `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | Nej | Hvor ofte hele inventaret læses. Hæv det til `5m` eller `10m` for meget store vCentre. Standard er `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | Nej | Collectorens containernavn. Standard er `oneuptime-vmware-agent`. Et andet vCenters agent på samme maskine skal have sine egne navne: se [Overvågning af flere vCentre](#overvågning-af-flere-vcentre). Installationsscriptet navngiver en ny agents containere efter dens mappe, medmindre du angiver dem, og beholder dem, når du kører scriptet igen. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | Nej | AI-agentens containernavn. Standard er `oneuptime-vmware-ai-agent`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-vmware-ai-agent-vcenter2`. |
 
 AI-agentens egne indstillinger findes under [AI-agent](#ai-agent).
 
@@ -234,6 +238,8 @@ Tællings- og kapacitetsmetrikker fordeler sig over **datapunktattributter**, so
 
 Enhederne er receiverens egne OTLP-enheder, som OneUptime skalerer til visning: `MHz` for CPU-forbrug og -kapacitet, `%` for udnyttelse og CPU-ready, `MiBy` for hukommelse i værter, VM'er og ressourcepuljer, `By` for hukommelse i klynger og datacentre og al diskplads, `ms` for disklatens i værter og VM'er og `us` (mikrosekunder) for vSAN-latens. I monitorkriterier får identitetsattributterne præfikset `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), mens datapunktattributter står uden præfiks (`disk_state`, `power_state`, `status`).
 
+OneUptime skriver også de swaprater, som hver VM og ressourcepulje bedømmes efter, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` og `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, ud fra det, receiveren sender: se [Swappet hukommelse betyder ikke, at der swappes](#swappet-hukommelse-betyder-ikke-at-der-swappes).
+
 `vcenter.host.memory.capacity` er som standard slået fra upstream; den medfølgende konfiguration slår den til, fordi OneUptime dividerer med den for værternes hukommelsesudnyttelse. En kommentar i `otel-collector-config.yaml` viser de andre valgfrie metrikker (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå enhver af dem til på samme måde.
 
 ### VM'ers strømtilstand
@@ -246,7 +252,7 @@ Receiveren sender ingen metrik for en VM's strømtilstand. Den sender `vcenter.v
 
 Siden **Oversigt** besvarer først "er dette vCenter sundt". Dens sidehoved viser, om der kommer data, og hvordan vCenter har det: **Sund**, **Forringet** mens noget trænger til et kig, **Usund** mens noget kræver nogen nu, eller **Tilstand ukendt** mens vCenter er afbrudt, fordi dets seneste rapport så ikke længere er sandheden. Dens chips tæller datacentrene, klyngerne, de ESXi-værter, vCenter når, ud af alle, de tændte VM'er ud af alle, skabelonerne og datastorene, og alle undtagen datacentrene åbner deres liste.
 
-Derefter kommer **Kræver opmærksomhed**: alt, hvad der kræver nogen, det mest presserende først, hver med årsagen og et skridt fra sin side. En ESXi-vært, som vCenter ikke når, en datastore, der er mere end 90 % fuld, og en VM, hvis hukommelse værten swapper til disk, er kritiske. En vært, der er mere end 90 % optaget, en datastore, der er mere end 80 % fuld, en VM, der venter på en ledig CPU, eller hvis hukommelse værten tager tilbage, en klynge med værter, der ikke er effektive, eller uden hukommelsen til at miste en af dem, og de alarmer, vCenter tæller i hvert datacenter, trænger til et kig. Hver tærskel er den, som dens [advarselsskabelon](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) udløses ved. Når intet kræver opmærksomhed, er der intet kort.
+Derefter kommer **Kræver opmærksomhed**: alt, hvad der kræver nogen, det mest presserende først, hver med årsagen og et skridt fra sin side. En ESXi-vært, som vCenter ikke når, en datastore, der er mere end 90 % fuld, og en VM, hvis hukommelse værten swapper ud lige nu, er kritiske. En vært, der er mere end 90 % optaget, en datastore, der er mere end 80 % fuld, en VM, der venter på en ledig CPU, hvis hukommelse værten tager tilbage, eller som læser swappet hukommelse tilbage eller beholder mere end 1 GiB af den, en klynge med værter, der ikke er effektive, eller uden hukommelsen til at miste en af dem, og de alarmer, vCenter tæller i hvert datacenter, trænger til et kig. Hver tærskel er en, dit projekt kan ændre eller slå fra: se [Sundhedsregler](#sundhedsregler). Når intet kræver opmærksomhed, er der intet kort.
 
 Under det står de effektive værter, værternes CPU og hukommelse vægtet efter kapacitet, den fyldteste datastore og den værste CPU-ready-tid for en VM, med deres diagrammer; **ESXi-værter**, hver værts status og belastning et skridt fra dens side; og de største forbrugere.
 
@@ -263,6 +269,47 @@ vCenter rapporterer kun en værts CPU- og hukommelsesforbrug, mens værten er fo
 | **Slukket eller i standby** | Den rapporterer intet forbrug, og dens datacenter har slukkede værter og andre i standby. |
 | **Intet forbrug rapporteret** | Den rapporterer intet forbrug, og det, dens datacenter tæller, siger ikke hvorfor. Den trænger til et kig. |
 | **Rapporterer ikke** | vCenter har ikke rapporteret den i mere end 15 minutter. |
+
+### Swappet hukommelse betyder ikke, at der swappes
+
+`vcenter.vm.memory.swapped` er, hvor meget af en VM's hukommelse der ligger i dens værts swapfil. ESXi lader en swappet side ligge der, indtil VM'en tilgår den igen, så en VM kan beholde nogle få MiB swappet i ugevis, efter at det hukommelsespres, der lagde dem der, er forsvundet. Hukommelse, der er tilbage fra tidligere, er ikke et problem i sig selv: Det er, at værten swapper hukommelse ud lige nu.
+
+Hvor en sonde indsamler vCenter, læser den vSpheres egne swaprater, `mem.swapoutRate` og `mem.swapinRate`, i gennemsnit siden den forrige indsamling: de fanger også hukommelse, der er swappet ud og læst tilbage mellem to rapporter. Agentens `vcenter`-receiver sender ingen swaprate, så for et vCenter, som agenten indsamler, udleder OneUptime raten af, hvordan en VM's swappede hukommelse ændrer sig mellem to rapporter. En VM's side viser under **Swapping nu**, hvilken vej dens hukommelse bevæger sig, og hvor raten kom fra: **Målt af vSphere** eller **Udregnet ud fra de to seneste rapporter**. Med standardreglerne:
+
+| En VM's swappede hukommelse | Kræver opmærksomhed siger |
+| --- | --- |
+| Værten swapper den ud lige nu | Kritisk |
+| VM'en læser swappet hukommelse tilbage hurtigere end 1 MiB/s | Trænger til et kig |
+| Forbliver den samme, mere end 1 GiB af den | Trænger til et kig, som swappet tidligere |
+| Forbliver den samme, 1 GiB eller mindre | Intet |
+
+En udregnet rate kræver to rapporter med mindre end 15 minutters mellemrum, så en VM's første rapport, eller en efter et hul, siger kun, hvor meget der er swappet. En ressourcepulje trænger kun til et kig, mens dens hukommelse swappes ud; vSphere har ingen egen swaprate for en pulje, så dens rate udregnes altid.
+
+Den rate, som VM'er og puljer bedømmes efter, skriver OneUptime som egne metrikker, `oneuptime.vmware.vm.memory.swap_out.rate` og `oneuptime.vmware.resource_pool.memory.swap_out.rate` (og deres `swap_in`-modstykker), uanset om en sonde eller agenten indsamler vCenter. [Advarselsskabelonerne](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) **VM Memory Swapping** og **Resource Pool Memory Swapping** læser dem.
+
+### Sundhedsregler
+
+Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → Infrastruktur → VMware**, derefter **Indstillinger → Sundhedsregler**. Reglerne gælder for hvert vCenter i projektet, medmindre det har [egne regler](#regler-for-ét-vcenter-én-klynge-én-vært-eller-én-vm): **Kræver opmærksomhed**, hvert objekts side, listernes kolonne Status og bjælker samt Topologi. Oversigtens felter, der tager gennemsnittet på tværs af værter eller VM'er, har deres egne tærskler. Lad en tærskel stå tom for at slå dens regel fra. Det, der ikke har nogen tærskel, vises altid: en vært, som vCenter ikke når, en klynge uden hukommelsen til at miste en vært, og de alarmer, vCenter tæller.
+
+| Kort | Regel | Standard |
+| --- | --- | --- |
+| **Travle ESXi-værter** | CPU, hukommelse | En advarsel over 90 % hver |
+| **Fulde datastores** | Brugt plads | En advarsel over 80 %, kritisk over 90 % |
+| **Swapping i VM'er** | Swapping ud nu | Kritisk over 0 KiB/s: al swapping ud |
+| **Swapping i VM'er** | Læser swappet hukommelse tilbage | En advarsel over 1024 KiB/s |
+| **Swapping i VM'er** | Swappet tidligere, ingen swapping nu | En advarsel over 1024 MiB |
+| **Ballooning og CPU Ready for VM'er** | Hukommelse taget ved ballooning, CPU ready | En advarsel over 0 MiB (al ballooning), over 10 % |
+| **Swapping i ressourcepuljer** | Swapping ud nu | En advarsel over 0 KiB/s: al swapping ud |
+
+Standardværdierne er de tærskler, som [advarselsskabelonerne](/docs/monitor/vmware-monitor#færdige-advarselsskabeloner) udløses ved: VM Memory Swapping udløses, mens værten swapper en VM's hukommelse ud, og VM Swapped Memory High ved mere end 1 GiB tilbage i swapfilen. At ændre en regel ændrer, hvad siderne markerer, ikke dine monitorer, som beholder deres egne kriterier.
+
+**Minimumsvarighed.** Hvert kort kan vente, før det markerer et objekt: Åbn **Flere felter** på kortet, og angiv **Minimumsvarighed (minutter)**. Et objekt markeres så først, når hver rapport i så lang tid har ligget over tærsklen, så en vært, der er travl i én rapport, ikke markeres som en, der har været travl hele tiden. 0, standardværdien, bedømmer kun den seneste rapport; den længste ventetid er 30 minutter. **Kræver opmærksomhed** viser, hvornår en regel, der ventede, begyndte at gælde.
+
+#### Regler for ét vCenter, én klynge, én vært eller én VM
+
+Under **Tilsidesættelser**, nederst på samme side, giver **Tilføj tilsidesættelse** ét vCenter, én klynge, én ESXi-vært eller én VM sine egne regler: et lab-vCenter, der aldrig må tilkalde nogen, eller en klynge af batchværter, der er beregnet til at køre med høj belastning. Vælg, hvor de gælder, og derefter de regler, de ændrer; hver regel viser, hvad den erstatter. Regler, som en tilsidesættelse ikke indeholder, forbliver, som de er.
+
+Regel for regel har den mest specifikke tilsidesættelse forrang: en VM's frem for dens værts, en værts frem for dens klynges, en klynges frem for dens vCenters, og et vCenters frem for projektets. En klynges regler bedømmer også dens værter, deres VM'er og dens ressourcepuljer, og en værts regler bedømmer dens VM'er; en datastore følger sit vCenters regler. Hver række under **Tilsidesættelser** viser, hvad den gælder for, i hvilket vCenter, og hvad den ændrer. Slet en for at give objektet tilbage til de bredere regler.
 
 ### ESXi-værter
 
@@ -285,7 +332,7 @@ De seks værtsadvarsler (en vært, der ikke svarer, CPU- og hukommelsesmætning,
 
 Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
 
-En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de syv VM-advarsler der er slået til, og dens detaljer. **Metrikker** har dens diagrammer.
+En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de otte VM-advarsler der er slået til, og dens detaljer, med hvor meget af dens hukommelse der er swappet, og om værten flytter den lige nu (**Swapping nu**). **Metrikker** har dens diagrammer.
 
 ### Datastores
 
@@ -346,6 +393,20 @@ processors:
 
 Collectoren læser kun sin konfiguration, når den starter: Kør `docker compose restart oneuptime-vmware-agent` eller `sudo systemctl restart oneuptime-vmware-agent` med systemd. vCenter viser derefter etiketterne `team:platform` og `env:production`. Etiketter sammenlignes uden hensyn til store og små bogstaver, så en eksisterende etiket `Production` genbruges i stedet for at blive dubleret, og agenten fjerner aldrig en etiket, som nogen har tilføjet i OneUptime.
 
+## Overvågning af flere vCentre
+
+Én agent læser ét vCenter. For at overvåge flere fra den samme maskine skal du installere hver i sin egen mappe, med sin egen `.env` og sine egne containernavne, for to containere kan ikke dele et navn:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Scriptet navngiver agentens containere efter mappen: `oneuptime-vmware-agent-vcenter2` og `oneuptime-vmware-ai-agent-vcenter2`. For at vælge dem selv skal du sætte `VMWARE_AGENT_CONTAINER_NAME` og `VMWARE_AI_AGENT_CONTAINER_NAME`, når du kører det. Det gemmer navnene i den agents `.env`, så når du kører scriptet igen for at opgradere agenten, beholdes navnene, og en agent, hvis `container_name` du engang redigerede i `docker-compose.yml`, beholder det navn. Giv hver mappe sit eget navn: Docker Compose navngiver et projekt efter dets mappe alene, så scriptet afviser en mappe, der hedder det samme som en, der allerede kører en agent et andet sted. Med Docker Compose sætter du i stedet navnene i hver agents `.env`.
+
+Agentens systemd-enhed antager `/opt/oneuptime-vmware-agent`: til en anden mappe skal du gemme den under et andet navn, fx `oneuptime-vmware-agent-vcenter2.service`, og ændre dens `WorkingDirectory`. Giv mappen til diagnosescriptet med `-d`.
+
+Hvis den første agent udgiver porten til [syslog](#valgfrit-send-esxi-syslog), skal du udgive den andens på en anden, fx `5515:5514`, og pege det vCenters værter mod den. Installationen uden Docker kører ingen container: dér er en anden agent en anden enhed, gemt under et andet navn, hvis `EnvironmentFile` og `ExecStart` nævner dens egen mappe, og hvis collector rapporterer sine egne metrikker på en anden port end `8890`.
+
 ## Kør som en systemd-tjeneste
 
 Docker-installationen kan også køre under systemd, så den starter med maskinen og genstarter, når den fejler. Dens enhed omslutter Docker Compose og antager, at agenten bor i `/opt/oneuptime-vmware-agent`, hvor installationsscriptet lægger den:
@@ -366,7 +427,7 @@ Collectoren er fastlåst i `docker-compose.yml` (eller, uden Docker, af den udgi
 
 :::tabs
 @tab install.sh
-Kør `install.sh` igen: Det genbruger hver værdi i din eksisterende `.env` (der spørges ikke om noget igen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` og genopretter agenten, så collectoren læser sin nye konfiguration.
+Kør `install.sh` igen: Det genbruger hver værdi i din eksisterende `.env` (der spørges ikke om noget igen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` og genopretter agenten, så collectoren læser sin nye konfiguration. En agent, der er installeret uden for `/opt/oneuptime-vmware-agent`, skal have sin mappe, `INSTALL_DIR=<folder> bash install.sh`, og beholder sine containernavne.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh
@@ -386,7 +447,7 @@ Kør installationskommandoerne igen: De henter den udgivelse, denne OneUptime fa
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -517,7 +578,7 @@ vSphere har ingen egen OpenTelemetry-push, så agenten (eller enhver OpenTelemet
 
 :::cards
 - [VMware-monitor](/docs/monitor/vmware-monitor): Advar om værter, VM'er, datastores, klynger, datacentre og vSAN.
-- [VMware uden agent](/docs/telemetry/vmware-agentless): Lad i stedet en probe indsamle vCenter.
+- [VMware uden agent](/docs/telemetry/vmware-agentless): Lad i stedet en sonde indsamle vCenter.
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Hvad VMware-AI-agenten må køre, og hvordan rettelser virker.
 - [OpenTelemetry-collector på værten](/docs/telemetry/host-otel-collector): Operativsystemets visning inde i VM'erne eller af agentens maskine.
 :::

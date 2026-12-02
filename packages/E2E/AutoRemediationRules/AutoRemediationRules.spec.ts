@@ -9,6 +9,10 @@ import {
 } from "Common/Types/ReadingDirection";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  dashboardWord,
+  expectPageLoadsOnlyItsLanguage,
+} from "../SuiteHelpers/LocaleChunks";
 
 /*
  * AI rules - which new incidents (or alerts) OneUptime AI investigates, and
@@ -2400,7 +2404,12 @@ test.describe("code repositories and pull requests", () => {
     await expect(page.getByRole("option")).toHaveCount(1);
     await page.getByRole("option", { name: /^billing/ }).click();
     await page.keyboard.press("Escape");
-    await expect(repositoryChips(dialog)).toHaveText(["billing", "checkout"]);
+    /*
+     * The chips in the order they were picked, as the rule holds them: the
+     * field searches the server (#10764), so it no longer holds the whole
+     * list to put its chips in.
+     */
+    await expect(repositoryChips(dialog)).toHaveText(["checkout", "billing"]);
 
     await create(page, dialog);
 
@@ -3537,10 +3546,10 @@ test.describe("a rule's AI context", () => {
 
         await expectNoSidewaysScroll(page);
 
-        const dialogBox: { x: number; width: number } =
-          (await dialog.boundingBox())!;
-        const fieldBox: { x: number; width: number } =
-          (await aiContextEditor(dialog).boundingBox())!;
+        const [dialogBox, fieldBox] = (await boxesInOneFrame([
+          dialog,
+          aiContextEditor(dialog),
+        ])) as [FrameBox, FrameBox];
         expect(fieldBox.x).toBeGreaterThanOrEqual(dialogBox.x);
         expect(fieldBox.x + fieldBox.width).toBeLessThanOrEqual(
           dialogBox.x + dialogBox.width,
@@ -3886,6 +3895,41 @@ test.describe("the Runner field on the Global Runner, in German and Persian", ()
       await page.keyboard.press("Escape");
 
       await expectNoSidewaysScroll(page);
+    });
+  }
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8366). It imported
+ * German and Persian whole, 15 MB of JSON in every page's scripts, parsed on
+ * every page load of every test. English is in the bundle now, and each
+ * other language a chunk of its own, loaded only by a page drawn in it
+ * (SuiteHelpers/FixtureLocales.js), built as the Dashboard ships it
+ * (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+test.describe("the page's language, loaded as the Dashboard loads it", () => {
+  for (const language of ["en", "de", "fa", "ru"]) {
+    test(`a page in ${language} loads its own locale and no other, in its words`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      const settings: string = `/dashboard/${PROJECT_ID}/incidents/ai/settings`;
+
+      await expectPageLoadsOnlyItsLanguage(
+        page,
+        {
+          address: (code: string): string => {
+            return code === "en" ? settings : `${settings}?lang=${code}`;
+          },
+          ready: (shown: Page, code: string): Locator => {
+            return advancedSection(shown, "incident")
+              .getByTestId("folded-section-title")
+              .filter({ hasText: dashboardWord(code, "More settings") });
+          },
+        },
+        language,
+      );
     });
   }
 });

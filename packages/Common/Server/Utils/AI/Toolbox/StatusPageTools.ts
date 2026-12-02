@@ -17,9 +17,22 @@ import StatusPageSubscriberService from "../../../Services/StatusPageSubscriberS
 import Query from "../../../Types/Database/Query";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import OneUptimeDate from "../../../../Types/Date";
-import ArchivedMonitorResources from "../../../../Utils/StatusPage/ArchivedMonitorResources";
+import FrozenMonitorResources, {
+  MONITOR_NOT_MONITORED_YET_SELECT,
+  StartingStatusIds,
+} from "../../../../Utils/StatusPage/FrozenMonitorResources";
+import { STARTING_STATUS_SELECT } from "../../../../Utils/Monitor/MonitorFirstCheck";
+import MonitorStatus from "../../../../Models/DatabaseModels/MonitorStatus";
+import MonitorStatusService from "../../../Services/MonitorStatusService";
+import MonitorGroupService from "../../../Services/MonitorGroupService";
+import MonitorGroupResource from "../../../../Models/DatabaseModels/MonitorGroupResource";
+import Dictionary from "../../../../Types/Dictionary";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
+import {
+  getStatusPageCardWords,
+  StatusPageResourceCardData,
+} from "./ReadCardWords";
 import {
   ObservabilityTool,
   ToolArgs,
@@ -27,6 +40,19 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  AI_READ_CARD_VALUES,
+  AIActionTableCell,
+  aiActionSentence,
+  aiActionTerm,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_RECORD_TABLE_LINES,
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countFigure } from "./ReadTableWords";
 
 /*
  * Derived from the model ACL so the tool gate can never drift from RBAC.
@@ -94,12 +120,15 @@ function joinNames(items: Array<{ name?: string }> | undefined): string {
 
 /*
  * The resources a page shows: an archived monitor's are left off the public
- * page (ArchivedMonitorResources). Whether a resource's monitor is archived
- * is read here as OneUptime, for the monitors of the resources the caller
- * read and only those, in their project. A relation read never reads it
- * (Monitor.isArchived is not readable on a relation query): asking for it
- * along with the resources refused every member's read of a page by id -
- * "Column isArchived on Monitor does not support read on relation query."
+ * page (FrozenMonitorResources). Whether a resource's monitor is archived,
+ * and whether its monitoring is off, is read here as OneUptime, for the
+ * monitors of the resources the caller read and only those, in their
+ * project. It was read apart because a relation read could not read it
+ * then: asking for it along with the resources refused every member's read
+ * of a page by id - "Column isArchived on Monitor does not support read on
+ * relation query." Both flags are readable on a relation query now (issue
+ * #6965); the read stays here, as OneUptime, so a member's own column
+ * permissions never decide which resources a page's answer leaves out.
  */
 async function withoutArchivedMonitors(
   ctx: ToolContext,
@@ -121,14 +150,18 @@ async function withoutArchivedMonitors(
     return resources;
   }
 
-  const archivedMonitors: Array<Monitor> = await MonitorService.findBy({
+  const monitors: Array<Monitor> = await MonitorService.findBy({
     query: {
       _id: QueryHelper.any(monitorIds),
       projectId: ctx.projectId,
-      isArchived: true,
     },
     select: {
       _id: true,
+      isArchived: true,
+      disableActiveMonitoring: true,
+      // Whether anything has checked it yet, and its status (issue #8899).
+      ...MONITOR_NOT_MONITORED_YET_SELECT,
+      currentMonitorStatusId: true,
     },
     limit: LIMIT_MAX,
     skip: 0,
@@ -137,11 +170,11 @@ async function withoutArchivedMonitors(
     },
   });
 
-  const archivedIds: Set<string> = new Set(
-    archivedMonitors.map((monitor: Monitor): string => {
-      return monitor.id?.toString() || "";
-    }),
-  );
+  const monitorsById: Map<string, Monitor> = new Map();
+
+  for (const monitor of monitors) {
+    monitorsById.set(monitor.id?.toString() || "", monitor);
+  }
 
   for (const resource of resources) {
     const monitorId: string | undefined = resource.monitorId?.toString();
@@ -150,12 +183,143 @@ async function withoutArchivedMonitors(
       continue;
     }
 
+    const read: Monitor | undefined = monitorsById.get(monitorId);
     const monitor: Monitor = resource.monitor || new Monitor();
-    monitor.isArchived = archivedIds.has(monitorId);
+    monitor.isArchived = read?.isArchived === true;
+    monitor.disableActiveMonitoring = read?.disableActiveMonitoring === true;
+
+    /*
+     * As read, NULL included: an empty firstMeasuredAt is what says
+     * nothing has checked the monitor. One not read stays unread.
+     */
+    if (read) {
+      if (read.firstMeasuredAt !== undefined) {
+        monitor.firstMeasuredAt = read.firstMeasuredAt;
+      }
+
+      if (read.monitorType) {
+        monitor.monitorType = read.monitorType;
+      }
+
+      if (read.currentMonitorStatusId) {
+        monitor.currentMonitorStatusId = read.currentMonitorStatusId;
+      }
+    }
+
     resource.monitor = monitor;
   }
 
-  return ArchivedMonitorResources.withoutArchivedMonitors(resources);
+  return FrozenMonitorResources.withoutArchivedMonitors(resources);
+}
+
+/*
+ * The project's statuses a monitor can start in - read only when one of
+ * these monitors has never been measured, so a page whose monitors all have
+ * been costs nothing more. A read that fails tells no monitor apart: the
+ * page's answer says only what is off, as it did before.
+ */
+async function readStartingStatusIds(data: {
+  ctx: ToolContext;
+  monitors: Array<unknown>;
+}): Promise<StartingStatusIds> {
+  const hasNeverMeasured: boolean = data.monitors.some(
+    (monitor: unknown): boolean => {
+      return (
+        Boolean(monitor) &&
+        (monitor as { firstMeasuredAt?: unknown }).firstMeasuredAt === null
+      );
+    },
+  );
+
+  if (!hasNeverMeasured) {
+    return new Set<string>();
+  }
+
+  try {
+    const monitorStatuses: Array<MonitorStatus> =
+      await MonitorStatusService.findBy({
+        query: {
+          projectId: data.ctx.projectId,
+        },
+        select: {
+          _id: true,
+          ...STARTING_STATUS_SELECT,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return FrozenMonitorResources.getStartingStatusIds(monitorStatuses);
+  } catch {
+    return new Set<string>();
+  }
+}
+
+// The resources the public page draws as not monitored, and why.
+interface NotMonitoredResources {
+  // Every one the page draws as not monitored.
+  notMonitored: Set<string>;
+  // Of those, the ones nothing has checked yet: Not monitored yet.
+  notMonitoredYet: Set<string>;
+}
+
+/*
+ * The ids of the resources the public page draws as not monitored: a
+ * monitor whose monitoring is off or that nothing has checked yet, a
+ * monitor group whose monitors all are one or the other
+ * (FrozenMonitorResources). Pass the resources withoutArchivedMonitors
+ * returned, which carry what their monitor says of itself; a group's members
+ * and the project's statuses are read as OneUptime, as the public page reads
+ * them.
+ */
+async function getNotMonitoredResourceIds(
+  ctx: ToolContext,
+  resources: Array<StatusPageResource>,
+): Promise<NotMonitoredResources> {
+  const monitorGroupResources: Dictionary<Array<MonitorGroupResource>> =
+    await MonitorGroupService.getMonitorGroupResourcesByGroupIds(
+      resources
+        .map((resource: StatusPageResource): ObjectID | undefined => {
+          return resource.monitorGroupId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
+
+  const startingStatusIds: StartingStatusIds = await readStartingStatusIds({
+    ctx: ctx,
+    monitors: [
+      ...resources.map((resource: StatusPageResource): unknown => {
+        return resource.monitor;
+      }),
+      ...Object.values(monitorGroupResources)
+        .flat()
+        .map((member: MonitorGroupResource): unknown => {
+          return member.monitor;
+        }),
+    ],
+  });
+
+  return {
+    notMonitored: new Set<string>(
+      FrozenMonitorResources.getNotMonitoredResourceIds({
+        statusPageResources: resources,
+        monitorGroupResources: monitorGroupResources,
+        startingStatusIds: startingStatusIds,
+      }),
+    ),
+    notMonitoredYet: new Set<string>(
+      FrozenMonitorResources.getNotMonitoredYetResourceIds({
+        statusPageResources: resources,
+        monitorGroupResources: monitorGroupResources,
+        startingStatusIds: startingStatusIds,
+      }),
+    ),
+  };
 }
 
 /*
@@ -164,22 +328,54 @@ async function withoutArchivedMonitors(
  * the internal monitor it maps to.
  */
 function describeResource(resource: StatusPageResource): string {
+  const named: StatusPageResourceCardData | null = nameResource(
+    resource,
+    false,
+  );
+
+  if (!named) {
+    return "";
+  }
+
+  if (named.source) {
+    const sourceKind: string = named.source.isMonitorGroup
+      ? "monitor group"
+      : "monitor";
+    return `${named.name} (${sourceKind}: ${named.source.name})`;
+  }
+
+  return named.name;
+}
+
+/*
+ * The same, as the card says it in the reader's language (issue #7175):
+ * the names are data, the words around them the reader's. Null for a
+ * resource with no name to show.
+ */
+function nameResource(
+  resource: StatusPageResource,
+  isNotMonitored: boolean,
+): StatusPageResourceCardData | null {
   const monitorName: string =
     resource.monitor?.name || resource.monitorGroup?.name || "";
   const displayName: string = resource.displayName || monitorName;
 
   if (!displayName) {
-    return "";
+    return null;
   }
 
-  if (monitorName && monitorName !== displayName) {
-    const sourceKind: string = resource.monitor?.name
-      ? "monitor"
-      : "monitor group";
-    return `${displayName} (${sourceKind}: ${monitorName})`;
-  }
-
-  return displayName;
+  return {
+    name: displayName,
+    ...(monitorName && monitorName !== displayName
+      ? {
+          source: {
+            name: monitorName,
+            isMonitorGroup: !resource.monitor?.name,
+          },
+        }
+      : {}),
+    isNotMonitored,
+  };
 }
 
 /*
@@ -200,7 +396,7 @@ function buildPagingPrefix(data: {
 export const QueryStatusPagesTool: ObservabilityTool = {
   name: "query_status_pages",
   description:
-    "List the status pages in this project and what each one shows to the outside world. Use this BEFORE post_incident_status_update so you know which status pages exist, what an incident affects publicly, and how many subscribers a post will reach. List mode returns every page's id, name, description, visibility and public URL; archived status pages are left out, as they are offline. Pass statusPageId (an id from the list) for detail mode: the monitors/resources displayed on that page and the count of active (confirmed, not unsubscribed) email/SMS/webhook subscribers a public post notifies. Use query_status_page_announcements to see what has already been announced.",
+    "List the status pages in this project and what each one shows to the outside world. Use this BEFORE post_incident_status_update so you know which status pages exist, what an incident affects publicly, and how many subscribers a post will reach. List mode returns every page's id, name, description, visibility and public URL; archived status pages are left out, as they are offline. Pass statusPageId (an id from the list) for detail mode: the monitors/resources displayed on that page and the count of active (confirmed, not unsubscribed) email/SMS/webhook subscribers a public post notifies. A resource marked 'not monitored' has its monitoring turned off: the page shows it as Not monitored, with no status, and it counts toward no status on the page. Use query_status_page_announcements to see what has already been announced.",
   inputSchema: {
     type: "object",
     properties: {
@@ -256,7 +452,10 @@ export const QueryStatusPagesTool: ObservabilityTool = {
         return {
           dataForLlm: serializedEmpty.text,
           rowCount: 0,
-          citationLabel: `Status page ${statusPageId.toString()}`,
+          // In the reader's language (issue #8311).
+          ...citationSentence(AI_TOOL_CITATIONS.statusPageById, {
+            id: statusPageId.toString(),
+          }),
           citationTarget: {
             type: AIChatCitationTargetType.StatusPageView,
             params: { statusPageId: statusPageId.toString() },
@@ -287,6 +486,7 @@ export const QueryStatusPagesTool: ObservabilityTool = {
             _id: true,
             displayName: true,
             monitorId: true,
+            monitorGroupId: true,
             monitor: {
               name: true,
             },
@@ -320,9 +520,38 @@ export const QueryStatusPagesTool: ObservabilityTool = {
       const shownResources: Array<StatusPageResource> =
         await withoutArchivedMonitors(ctx, resources);
 
+      /*
+       * A resource whose monitoring is off stays on the page, drawn as Not
+       * monitored, and counts toward no status: say so, so a reply never
+       * reads its frozen status as live. One nothing has checked yet is
+       * drawn as Not monitored yet: its Operational is only the status it
+       * was created in.
+       */
+      const notMonitoredResources: NotMonitoredResources =
+        await getNotMonitoredResourceIds(ctx, shownResources);
+      const notMonitoredResourceIds: Set<string> =
+        notMonitoredResources.notMonitored;
+
       const resourceSummaries: string = shownResources
         .map((resource: StatusPageResource) => {
-          return describeResource(resource);
+          const description: string = describeResource(resource);
+
+          if (
+            !description ||
+            !FrozenMonitorResources.isNotMonitored(
+              resource,
+              notMonitoredResourceIds,
+            )
+          ) {
+            return description;
+          }
+
+          return FrozenMonitorResources.isNotMonitored(
+            resource,
+            notMonitoredResources.notMonitoredYet,
+          )
+            ? `${description} - not monitored yet`
+            : `${description} - not monitored`;
         })
         .filter((value: string) => {
           return value.length > 0;
@@ -351,28 +580,26 @@ export const QueryStatusPagesTool: ObservabilityTool = {
       const serialized: SerializedResult =
         ToolResultSerializer.serializeRows(rows);
 
-      const cardFields: Array<{ label: string; value: string }> = [
-        { label: "Visibility", value: visibility },
-      ];
-      if (statusPage.isArchived === true) {
-        cardFields.push({
-          label: "Archived",
-          value: "Yes - offline, sends nothing",
-        });
-      }
-      if (publicUrl) {
-        cardFields.push({ label: "Public URL", value: publicUrl });
-      }
-      cardFields.push({
-        label: "Resources shown",
-        value: resourceSummaries
-          ? `${shownResources.length}: ${resourceSummaries}`
-          : "0",
-      });
-      cardFields.push({
-        label: "Active subscribers",
-        value: activeSubscribers.toNumber().toString(),
-      });
+      // The resources the card names, as the reply's summary names them.
+      const cardResources: Array<StatusPageResourceCardData> = shownResources
+        .map(
+          (resource: StatusPageResource): StatusPageResourceCardData | null => {
+            return nameResource(
+              resource,
+              FrozenMonitorResources.isNotMonitored(
+                resource,
+                notMonitoredResourceIds,
+              ),
+            );
+          },
+        )
+        .filter(
+          (
+            resource: StatusPageResourceCardData | null,
+          ): resource is StatusPageResourceCardData => {
+            return resource !== null;
+          },
+        );
 
       return {
         dataForLlm:
@@ -380,7 +607,9 @@ export const QueryStatusPagesTool: ObservabilityTool = {
             ? `${ARCHIVED_STATUS_PAGE_NOTE}\n${serialized.text}`
             : serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `Status page "${statusPage.name || statusPageId.toString()}"`,
+        ...citationSentence(AI_READ_CITATIONS.statusPage, {
+          name: statusPage.name || statusPageId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.StatusPageView,
           params: { statusPageId: statusPageId.toString() },
@@ -389,10 +618,17 @@ export const QueryStatusPagesTool: ObservabilityTool = {
         isTruncated: serialized.isTruncated,
         widget: WidgetBuilder.resourceCard({
           title: `Status page: ${statusPage.name || statusPageId.toString()}`,
-          resourceType: "Status Page",
           heading: statusPage.name || statusPageId.toString(),
-          subheading: statusPage.description,
-          fields: cardFields,
+          // In the reader's language (issue #7175).
+          words: getStatusPageCardWords({
+            description: statusPage.description || undefined,
+            isPublic: statusPage.isPublicStatusPage !== false,
+            isArchived: statusPage.isArchived === true,
+            publicUrl: publicUrl || undefined,
+            resourceCount: shownResources.length,
+            resources: cardResources,
+            activeSubscribers: activeSubscribers.toNumber(),
+          }),
           link: {
             type: AIChatCitationTargetType.StatusPageView,
             params: { statusPageId: statusPageId.toString() },
@@ -462,7 +698,10 @@ export const QueryStatusPagesTool: ObservabilityTool = {
     return {
       dataForLlm: `${pagingPrefix}${serialized.text}`,
       rowCount: serialized.rowCount,
-      citationLabel: `Status pages (${totalCount.toNumber()} total)`,
+      // In the reader's language (issue #7980).
+      ...citationSentence(AI_READ_CITATIONS.statusPages, {
+        count: countFigure(totalCount.toNumber()),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.StatusPages,
       },
@@ -471,7 +710,27 @@ export const QueryStatusPagesTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Status pages (${totalCount.toNumber()})`,
+              /*
+               * In the reader's language (issue #7977): its title, and each
+               * page's Public or Private as a status page's card says it.
+               */
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.statusPages,
+                  { count: countFigure(totalCount.toNumber()) },
+                ),
+                cells: rows.map(
+                  (row: JSONObject): Record<string, AIActionTableCell> => {
+                    return {
+                      visibility: aiActionTerm(
+                        row["visibility"] === "Private"
+                          ? AI_READ_CARD_VALUES.private
+                          : AI_READ_CARD_VALUES.public,
+                      ),
+                    };
+                  },
+                ),
+              },
               columns: [
                 { key: "name", title: translationKey("Name"), type: "text" },
                 {
@@ -556,7 +815,7 @@ export const QueryStatusPageAnnouncementsTool: ObservabilityTool = {
     });
 
     const endTime: Date = OneUptimeDate.getCurrentDate();
-    const startTime: Date = OneUptimeDate.addRemoveDays(
+    const startTime: Date = OneUptimeDate.addRemoveDurationInDays(
       endTime,
       -1 * withinDays,
     );
@@ -632,7 +891,10 @@ export const QueryStatusPageAnnouncementsTool: ObservabilityTool = {
     return {
       dataForLlm: `${pagingPrefix}${serialized.text}`,
       rowCount: serialized.rowCount,
-      citationLabel: `Status page announcements, last ${withinDays}d (${totalCount.toNumber()} total)`,
+      ...citationSentence(AI_READ_CITATIONS.statusPageAnnouncements, {
+        days: countFigure(withinDays),
+        count: countFigure(totalCount.toNumber()),
+      }),
       citationTarget: statusPageId
         ? {
             type: AIChatCitationTargetType.StatusPageView,
@@ -646,8 +908,17 @@ export const QueryStatusPageAnnouncementsTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Status page announcements (${rows.length})`,
-              description: `Shown in the last ${withinDays}d`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.statusPageAnnouncements,
+                  { count: countFigure(rows.length) },
+                ),
+                description: aiActionSentence(
+                  AI_READ_RECORD_TABLE_LINES.announcementsShownInDays,
+                  { days: countFigure(withinDays) },
+                ),
+              },
               columns: [
                 { key: "title", title: translationKey("Title"), type: "text" },
                 {

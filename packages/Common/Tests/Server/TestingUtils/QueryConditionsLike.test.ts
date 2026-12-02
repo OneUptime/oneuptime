@@ -53,6 +53,16 @@ describe("an ILIKE pattern", () => {
   test("a value of several lines is searched whole", () => {
     expect(matchesLikePattern("%second%", "first\nsecond\nthird")).toBe(true);
   });
+
+  test("read as LIKE reads it, case counts: a site's subtree, by its path", () => {
+    const options: { isCaseSensitive: boolean } = { isCaseSensitive: true };
+
+    expect(matchesLikePattern("/abc/%", "/abc/def/", options)).toBe(true);
+    expect(matchesLikePattern("/abc/%", "/ABC/def/", options)).toBe(false);
+    expect(matchesLikePattern("/abc/%", "/abd/def/", options)).toBe(false);
+    // ILIKE, as before, when it is not asked for.
+    expect(matchesLikePattern("/abc/%", "/ABC/def/")).toBe(true);
+  });
 });
 
 describe("the two text searches", () => {
@@ -82,13 +92,16 @@ describe("the two text searches", () => {
     );
   });
 
-  test("contains: one run of characters, with % and _ left as the wildcards they are", () => {
+  test("contains: one run of characters, a typed % or _ read as itself", () => {
     const contains: unknown = QueryHelper.search("Data");
 
     expect(meetsCondition(contains, "the database")).toBe(true);
     expect(meetsCondition(contains, "the cache")).toBe(false);
-    // QueryHelper.search does not escape: a % typed there is still "anything".
-    expect(meetsCondition(QueryHelper.search("100%"), "at 1000")).toBe(true);
+    // QueryHelper.search escapes what was typed (#10545): a % is a percent sign.
+    expect(meetsCondition(QueryHelper.search("100%"), "at 1000")).toBe(false);
+    expect(meetsCondition(QueryHelper.search("100%"), "at 100% full")).toBe(
+      true,
+    );
   });
 
   test("a plain value is no condition", () => {

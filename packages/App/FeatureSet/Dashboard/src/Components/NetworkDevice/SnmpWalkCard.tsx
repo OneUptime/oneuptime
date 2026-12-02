@@ -1,4 +1,5 @@
 import { getHandDrawnLookClassName } from "Common/UI/Components/Button/ButtonStates";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import SnmpWalkResults from "./SnmpWalkResults";
 import {
   SNMP_WALK_HISTORY_LIMIT,
@@ -72,7 +73,6 @@ import {
   SnmpWalkExportFormat,
   buildSnmpWalkExport,
 } from "./SnmpWalkExport";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Input from "Common/UI/Components/Input/Input";
 import Link from "Common/UI/Components/Link/Link";
@@ -90,6 +90,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   networkDeviceId: ObjectID;
@@ -144,11 +145,10 @@ export const SNMP_WALK_RESULT_SUMMARY_CLASS_NAME: string =
  * The actions: Download, and Continue walking when there is more. On a
  * phone, one a line and each as wide as the card, as a phone's buttons
  * are; from sm up side by side, each its own width, at the summary's end
- * or under it. The gap spaces them, so Button's own dialog-footer margin
- * (md:ml-3) is cleared.
+ * or under it. The gap spaces them.
  */
 export const SNMP_WALK_RESULT_ACTIONS_CLASS_NAME: string =
-  "grid grid-cols-1 gap-2 sm:flex sm:flex-none sm:flex-wrap sm:items-center [&>button]:ml-0 [&>button]:md:ml-0 [&>button]:sm:w-auto";
+  "grid grid-cols-1 gap-2 sm:flex sm:flex-none sm:flex-wrap sm:items-center";
 
 /*
  * The Download menu's trigger: a small bordered button, as Continue
@@ -841,7 +841,7 @@ const SnmpWalkCard: FunctionComponent<ComponentProps> = (
               }}
             />
           </div>
-          <div className="[&>button]:ml-0 [&>button]:md:ml-0">
+          <div>
             <Button
               title="Walk"
               icon={IconProp.Play}
@@ -1053,7 +1053,7 @@ const SnmpWalkCard: FunctionComponent<ComponentProps> = (
           </div>
         ) : (
           <>
-            <div className="[&>button]:ml-0 [&>button]:md:ml-0">
+            <div>
               <Button
                 title="Continue walking"
                 icon={IconProp.ChevronDown}
@@ -1329,13 +1329,13 @@ const SnmpWalkCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <TableSkeleton />;
     }
 
     if (loadError) {
       return (
         <p className="text-sm text-red-700" data-testid="snmp-walk-load-error">
-          {loadError}
+          <ErrorInSentence message={loadError} showWhereToLook={true} />
         </p>
       );
     }

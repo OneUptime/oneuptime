@@ -1,5 +1,6 @@
 import Models from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import Form from "../../../Models/DatabaseModels/Form";
 import FormSubmission from "../../../Models/DatabaseModels/FormSubmission";
@@ -18,6 +19,7 @@ import { ON_HIGHEST_PLAN } from "../../Server/TestingUtils/RequestPlan";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import ColumnType from "../../../Types/Database/ColumnType";
+import { RECORD_ACTOR_COLUMNS } from "../../../Types/Database/RecordActor";
 import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { getUniqueColumnBy } from "../../../Types/Database/UniqueColumnBy";
@@ -100,17 +102,25 @@ const OWNERS_AND_ADMINS: Array<Permission> = [
   Permission.ProjectAdmin,
 ];
 
+/*
+ * Each list ends with Forms' levels (#10289), which follow the project-wide
+ * roles on Forms' records: Form Admin builds, changes and deletes what
+ * Project Admin does, Form Viewer reads what Viewer reads.
+ */
 const FORM_CREATORS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
   Permission.CreateForm,
+  Permission.FormAdmin,
 ];
 const FORM_EDITORS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
   Permission.EditForm,
+  Permission.FormAdmin,
 ];
 const FORM_DELETERS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
   Permission.DeleteForm,
+  Permission.FormAdmin,
 ];
 const FORM_READERS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
@@ -123,15 +133,19 @@ const FORM_READERS: Array<Permission> = [
   Permission.ScheduledMaintenanceMember,
   Permission.ScheduledMaintenanceViewer,
   Permission.ReadForm,
+  Permission.FormAdmin,
+  Permission.FormViewer,
 ];
 
 const SUBMISSION_READERS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
   Permission.ReadFormSubmission,
+  Permission.FormAdmin,
 ];
 const SUBMISSION_DELETERS: Array<Permission> = [
   ...OWNERS_AND_ADMINS,
   Permission.DeleteFormSubmission,
+  Permission.FormAdmin,
 ];
 
 const GRANULAR_PERMISSIONS: Array<[Permission, string]> = [
@@ -146,6 +160,19 @@ const GRANULAR_PERMISSIONS: Array<[Permission, string]> = [
   [Permission.DeleteFormDomain, "Delete Form Domain"],
   [Permission.EditFormDomain, "Edit Form Domain"],
   [Permission.ReadFormDomain, "Read Form Domain"],
+  // Who may sign in to a form that asks its visitors to (#10249).
+  [Permission.CreateFormPrivateUser, "Create Form Private User"],
+  [Permission.DeleteFormPrivateUser, "Delete Form Private User"],
+  [Permission.EditFormPrivateUser, "Edit Form Private User"],
+  [Permission.ReadFormPrivateUser, "Read Form Private User"],
+  [Permission.CreateFormSSO, "Create Form SSO"],
+  [Permission.DeleteFormSSO, "Delete Form SSO"],
+  [Permission.EditFormSSO, "Edit Form SSO"],
+  [Permission.ReadFormSSO, "Read Form SSO"],
+  [Permission.CreateFormOIDC, "Create Form OIDC"],
+  [Permission.DeleteFormOIDC, "Delete Form OIDC"],
+  [Permission.EditFormOIDC, "Edit Form OIDC"],
+  [Permission.ReadFormOIDC, "Read Form OIDC"],
 ];
 
 const BASE_COLUMNS: Array<string> = [
@@ -154,6 +181,11 @@ const BASE_COLUMNS: Array<string> = [
   "updatedAt",
   "deletedAt",
   "version",
+  /*
+   * What created each record and who last modified it, which every model
+   * has (#10290, AddRecordCreatedByAndLastModifiedColumns).
+   */
+  ...RECORD_ACTOR_COLUMNS,
 ];
 
 const FORM_COLUMNS: Array<string> = [
@@ -169,6 +201,8 @@ const FORM_COLUMNS: Array<string> = [
   "templates",
   "targetSettings",
   "successMessage",
+  // Whether its submitters can follow what they sent (Types/Form/FormFollowUp).
+  "enableFollowUps",
   "ipWhitelist",
   // Its branding (AddFormBranding1797700000000).
   "logoFile",
@@ -176,10 +210,11 @@ const FORM_COLUMNS: Array<string> = [
   "logoAltText",
   "faviconFile",
   "faviconFileId",
+  // Who may open it (AddFormPrivateUsersAndSingleSignOn, #10249).
+  "requireSignIn",
+  "requireSsoForLogin",
   "createdByUser",
   "createdByUserId",
-  "deletedByUser",
-  "deletedByUserId",
 ];
 
 // The columns a form editor changes once the form exists.
@@ -192,12 +227,15 @@ const FORM_SETTINGS_COLUMNS: Array<string> = [
   "templates",
   "targetSettings",
   "successMessage",
+  "enableFollowUps",
   "ipWhitelist",
   "logoFile",
   "logoFileId",
   "logoAltText",
   "faviconFile",
   "faviconFileId",
+  "requireSignIn",
+  "requireSsoForLogin",
 ];
 
 const SUBMISSION_COLUMNS: Array<string> = [
@@ -206,11 +244,16 @@ const SUBMISSION_COLUMNS: Array<string> = [
   "form",
   "formId",
   "answers",
+  // The title its record was created with (Types/Form/FormFollowUp).
+  "title",
   "submitterName",
   "submitterEmail",
   "targetType",
   "incident",
   "incidentId",
+  // What an alert form's submission created (#10760).
+  "alert",
+  "alertId",
   "scheduledMaintenance",
   "scheduledMaintenanceId",
 ];
@@ -415,7 +458,7 @@ describe("Form and FormSubmission registration", () => {
   );
 });
 
-describe("the ten form permissions", () => {
+describe("the form permissions", () => {
   test.each(GRANULAR_PERMISSIONS)(
     "%s is a tenant-assignable Form permission titled %j",
     (permission: Permission, title: string) => {
@@ -641,18 +684,20 @@ describe("Form: who may build, read and change a form", () => {
   });
 
   /*
-   * Who created or deleted a form is OneUptime's to say (UserAttribution):
-   * DatabaseService takes both out of every write it does not make itself,
-   * and the column check skips them as computed, so a client that still
-   * sends one is not refused for it - and the value is never stored.
+   * Who created a form is OneUptime's to say (UserAttribution):
+   * DatabaseService takes it out of every write it does not make itself,
+   * and the column check skips it as computed, so a client that still sends
+   * one is not refused for it - and the value is never stored. Who deleted
+   * one is no column at all: a form is deleted outright (#10469).
    */
-  test("nobody can set who deleted a form", () => {
+  test("nobody can set who created a form", () => {
     const model: Form = new Form();
 
-    expect(model.getTableColumnMetadata("deletedByUserId").computed).toBe(true);
+    expect(model.getTableColumnMetadata("createdByUserId").computed).toBe(true);
     expect(UserAttribution.getColumns(model)).toEqual(
-      expect.arrayContaining(["deletedByUser", "deletedByUserId"]),
+      expect.arrayContaining(["createdByUser", "createdByUserId"]),
     );
+    expect(model.hasColumn("deletedByUserId")).toBe(false);
   });
 });
 
@@ -677,7 +722,39 @@ describe("Form.shareKey: the key in the form's link", () => {
     expect(control.update).toEqual(model.getUpdatePermissions());
   });
 
-  test("a key in a create request passes the permission check, to be replaced by the service", () => {
+  /*
+   * A key a create sends is dropped before the create's hooks run, never
+   * refused (ComputedColumnsReplacedOnCreate): FormService mints the one the
+   * form starts with, and the check of the record as written takes the
+   * minted key as the create's own (columnsSetByServer).
+   */
+  test("a key in a create request is dropped, not refused, to be replaced by the service", () => {
+    const form: Form = formPayload();
+    form.shareKey = ObjectID.generate();
+
+    expect(
+      ModelPermission.checkComputedColumnsSentOnCreate(
+        Form,
+        form,
+        propsWith(Permission.CreateForm),
+      ),
+    ).toEqual([]);
+    expect(form.shareKey).toBeUndefined();
+
+    // The key the service mints passes the check of the record as written.
+    form.shareKey = ObjectID.generate();
+
+    expect(() => {
+      ModelPermission.checkCreatePermissions(
+        Form,
+        form,
+        propsWith(Permission.CreateForm),
+        ["shareKey"],
+      );
+    }).not.toThrow();
+  });
+
+  test("a key the create itself carries is no key the check of the record takes as the service's", () => {
     const form: Form = formPayload();
     form.shareKey = ObjectID.generate();
 
@@ -687,7 +764,7 @@ describe("Form.shareKey: the key in the form's link", () => {
         form,
         propsWith(Permission.CreateForm),
       );
-    }).not.toThrow();
+    }).toThrow(/shareKey/);
   });
 
   test.each([Permission.EditForm, Permission.ProjectAdmin])(
@@ -777,17 +854,6 @@ describe("Form columns", () => {
         update: [],
       });
       expect(model.getTableColumnMetadata(column).computed).toBe(true);
-    },
-  );
-
-  test.each(["deletedByUser", "deletedByUserId"])(
-    "%s cannot be written or read through the API",
-    (column: string) => {
-      expect(access(model, column)).toEqual({
-        create: [],
-        read: [],
-        update: [],
-      });
     },
   );
 
@@ -1035,12 +1101,6 @@ describe("Form columns", () => {
       modelType: User,
       onDelete: "SET NULL",
     },
-    {
-      relation: "deletedByUser",
-      idColumn: "deletedByUserId",
-      modelType: User,
-      onDelete: "SET NULL",
-    },
   ] as Array<RelationCase>)(
     "$relation points at its model through $idColumn, and is $onDelete on delete",
     ({ relation, idColumn, modelType, onDelete }: RelationCase) => {
@@ -1250,15 +1310,21 @@ describe("FormSubmission: written by the submit route alone", () => {
 describe("FormSubmission columns", () => {
   const model: FormSubmission = new FormSubmission();
 
-  test("has exactly the columns the migration creates - no created-by or deleted-by user", () => {
+  test("has exactly the columns its migrations create - no created-by or deleted-by user", () => {
     expect([...model.getTableColumns().columns].sort()).toEqual(
       [...BASE_COLUMNS, ...SUBMISSION_COLUMNS].sort(),
     );
   });
 
-  test("the project, form, incident and event ids are indexed", () => {
+  test("the project, form, incident, alert and event ids are indexed", () => {
     expect(indexedColumns(FormSubmission)).toEqual(
-      ["formId", "incidentId", "projectId", "scheduledMaintenanceId"].sort(),
+      [
+        "alertId",
+        "formId",
+        "incidentId",
+        "projectId",
+        "scheduledMaintenanceId",
+      ].sort(),
     );
   });
 
@@ -1319,6 +1385,13 @@ describe("FormSubmission columns", () => {
       nullable: true,
     },
     {
+      relation: "alert",
+      idColumn: "alertId",
+      modelType: Alert,
+      onDelete: "SET NULL",
+      nullable: true,
+    },
+    {
       relation: "scheduledMaintenance",
       idColumn: "scheduledMaintenanceId",
       modelType: ScheduledMaintenance,
@@ -1346,6 +1419,9 @@ describe("FormSubmission columns", () => {
       "CASCADE",
     );
     expect(relationArgs(FormSubmission, "incident").options.onDelete).toBe(
+      "SET NULL",
+    );
+    expect(relationArgs(FormSubmission, "alert").options.onDelete).toBe(
       "SET NULL",
     );
     expect(

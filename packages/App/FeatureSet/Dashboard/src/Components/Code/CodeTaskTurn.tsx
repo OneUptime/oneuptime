@@ -13,12 +13,19 @@ import {
   getPullRequestCopy,
 } from "./CodeHostCopy";
 import {
+  CODE_TASK_ASKED_AGAIN,
   CODE_TASK_CONTEXT_KINDS,
   CODE_TASK_CONTEXT_RECORD_PAGES,
   CODE_TASK_ORIGIN_SENTENCES,
   CODE_TASK_PROFILE_CHIP_LABEL,
-  CODE_TURN_FAILED,
 } from "./CodeTaskCopy";
+import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import CodeTaskRetryNote, {
+  RETRY_NOTE_CONTAINER_CLASS_NAME,
+  WIDE_NOTE_ROW_CLASS_NAME,
+} from "./CodeTaskRetryNote";
+import { getFailedTurnTitle } from "./CodeTaskStatusCopy";
 import CodeTaskStateBadge from "./CodeTaskStateBadge";
 import CodeTaskSteps, { ARRIVED_STEP_CLASS_NAME } from "./CodeTaskSteps";
 import CodeTimeAgo from "./CodeTimeAgo";
@@ -53,6 +60,7 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Link from "Common/UI/Components/Link/Link";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -128,9 +136,23 @@ export interface ComponentProps {
   isLatest: boolean;
   // What started the task, for a first turn nobody asked for in Code.
   origin?: CodeTaskOriginJSON | undefined;
-  // Show "Try again" on a failed or stopped latest request.
+  /*
+   * Show "Try again" on a failed or stopped latest turn: a request, or a
+   * fix OneUptime started.
+   */
   onRetry?: (() => void) | undefined;
   isRetrying?: boolean | undefined;
+  /*
+   * Why a failed or stopped latest turn - a fix OneUptime started - is not
+   * asked again (it may already have written): said where Try again would
+   * be (#6509).
+   */
+  tryAgainRefusal?: string | undefined;
+  /*
+   * Start the next attempt of a latest turn AI tries again by itself now,
+   * instead of after its wait (Retry now).
+   */
+  onRetryNow?: (() => void) | undefined;
   // Link to this turn's full log.
   logRoute?: Route | undefined;
   /*
@@ -307,10 +329,10 @@ export const ContextChips: FunctionComponent<{
 };
 
 // A person's initials, small, beside their name over what they asked.
-const PersonMark: FunctionComponent<{ name: string; seed: string }> = (props: {
+export const PersonMark: FunctionComponent<{
   name: string;
   seed: string;
-}): ReactElement => {
+}> = (props: { name: string; seed: string }): ReactElement => {
   return (
     <div
       aria-hidden="true"
@@ -561,6 +583,10 @@ export const CODE_TASK_ORIGIN_RECORD_PAGES: Partial<
   [CodeTaskOriginType.Incident]: PageMap.INCIDENT_VIEW,
   [CodeTaskOriginType.Alert]: PageMap.ALERT_VIEW,
   [CodeTaskOriginType.Insight]: PageMap.AI_INSIGHT_VIEW,
+  [CodeTaskOriginType.SecurityCase]: PageMap.SECURITY_CASE_VIEW,
+  // A service's telemetry leaks (#10367): the riskiest issue its fix is for.
+  [CodeTaskOriginType.DataSecurityTelemetryLeaks]:
+    PageMap.DATA_SECURITY_ISSUE_VIEW,
 };
 
 /*
@@ -586,6 +612,64 @@ export function getCodeTaskOriginRecordPage(
 
   return CODE_TASK_ORIGIN_RECORD_PAGES[origin.type];
 }
+
+/*
+ * What started a task, by name, linked to where it is: the OneUptime record
+ * (an exception, an incident), or another host's thread (a GitHub issue) in
+ * a new tab. A name with nowhere to open is said in bold. The conversation's
+ * first message and the task's Details both draw it.
+ */
+export const CodeTaskOriginLabel: FunctionComponent<{
+  origin: CodeTaskOriginJSON;
+  className?: string | undefined;
+  dataTestId?: string | undefined;
+}> = (props: {
+  origin: CodeTaskOriginJSON;
+  className?: string | undefined;
+  dataTestId?: string | undefined;
+}): ReactElement => {
+  const origin: CodeTaskOriginJSON = props.origin;
+  const recordPage: PageMap | undefined = origin.recordId
+    ? getCodeTaskOriginRecordPage(origin)
+    : undefined;
+  const linkClassName: string = `font-medium text-indigo-600 hover:text-indigo-500 ${props.className || ""}`;
+
+  if (recordPage && origin.recordId) {
+    return (
+      <Link
+        to={RouteUtil.populateRouteParams(RouteMap[recordPage] as Route, {
+          modelId: new ObjectID(origin.recordId),
+        })}
+        className={linkClassName}
+        dataTestId={props.dataTestId}
+      >
+        <>{origin.label}</>
+      </Link>
+    );
+  }
+
+  if (origin.url) {
+    return (
+      <Link
+        to={URL.fromString(origin.url)}
+        openInNewTab={true}
+        className={linkClassName}
+        dataTestId={props.dataTestId}
+      >
+        <>{origin.label}</>
+      </Link>
+    );
+  }
+
+  return (
+    <span
+      data-testid={props.dataTestId}
+      className={`font-medium text-gray-900 ${props.className || ""}`}
+    >
+      {origin.label}
+    </span>
+  );
+};
 
 /*
  * One turn of a task's conversation: what the person asked (or what started
@@ -645,7 +729,44 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
       return renderOrigin();
     }
 
+    // A fix OneUptime started, asked again by a person (#6509).
+    if (turn.recipe !== CodeFixTaskType.CodeRequest) {
+      return renderAskedAgain();
+    }
+
     return <></>;
+  };
+
+  /*
+   * A fix asked again has no words of its own - it is asked with the
+   * context it started with - so its side of the turn says who asked it
+   * again, on the right, where people ask.
+   */
+  const renderAskedAgain: () => ReactElement = (): ReactElement => {
+    return (
+      <li
+        data-testid="code-turn-asked-again"
+        data-turn-id={turn.runId}
+        tabIndex={-1}
+        className="flex flex-col items-end focus:outline-none"
+      >
+        <div className="flex max-w-full items-center gap-2">
+          <PersonMark
+            name={personName}
+            seed={turn.requestedBy?.id || personName}
+          />
+          <span className="min-w-0 text-xs font-medium text-gray-700">
+            {translator.translateTemplate(CODE_TASK_ASKED_AGAIN, {
+              name: personName,
+            })}
+          </span>
+          <CodeTimeAgo
+            date={turn.createdAt}
+            className={`${BYLINE_FACT_CLASS_NAME} whitespace-nowrap`}
+          />
+        </div>
+      </li>
+    );
   };
 
   const renderRequest: () => ReactElement = (): ReactElement => {
@@ -654,7 +775,12 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
     }
 
     return (
-      <li data-testid="code-turn-request" className="flex flex-col items-end">
+      <li
+        data-testid="code-turn-request"
+        data-turn-id={turn.runId}
+        tabIndex={-1}
+        className="flex flex-col items-end focus:outline-none"
+      >
         <div className="flex max-w-full items-center gap-2">
           <PersonMark
             name={personName}
@@ -692,43 +818,21 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
   const renderOrigin: () => ReactElement = (): ReactElement => {
     if (props.origin) {
       const origin: CodeTaskOriginJSON = props.origin;
-      const recordPage: PageMap | undefined = origin.recordId
-        ? getCodeTaskOriginRecordPage(origin)
-        : undefined;
-      const recordRoute: Route | null =
-        recordPage && origin.recordId
-          ? RouteUtil.populateRouteParams(RouteMap[recordPage] as Route, {
-              modelId: new ObjectID(origin.recordId),
-            })
-          : null;
-
-      const label: ReactElement = recordRoute ? (
-        <Link
-          to={recordRoute}
-          className="font-medium text-indigo-600 hover:text-indigo-500"
-        >
-          <>{origin.label}</>
-        </Link>
-      ) : origin.url ? (
-        <Link
-          to={URL.fromString(origin.url)}
-          openInNewTab={true}
-          className="font-medium text-indigo-600 hover:text-indigo-500"
-        >
-          <>{origin.label}</>
-        </Link>
-      ) : (
-        <span className="font-medium text-gray-900">{origin.label}</span>
-      );
+      const label: ReactElement = <CodeTaskOriginLabel origin={origin} />;
 
       return (
-        <li data-testid="code-turn-origin" className={MESSAGE_CLASS_NAME}>
+        <li
+          data-testid="code-turn-origin"
+          data-turn-id={turn.runId}
+          tabIndex={-1}
+          className={`${MESSAGE_CLASS_NAME} focus:outline-none`}
+        >
           <div className={MESSAGE_MARK_CLASS_NAME}>
             <OneUptimeMark />
           </div>
           <div className={MESSAGE_BYLINE_CLASS_NAME}>
             <span className="text-sm font-semibold text-gray-900">
-              OneUptime
+              {translator.translateText("OneUptime")}
             </span>
             {/* What kind of task it is, the header already says. */}
             <CodeTimeAgo
@@ -787,20 +891,26 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
       <li
         data-testid="code-turn-reply"
         data-turn-state={turn.state}
-        className={MESSAGE_CLASS_NAME}
+        data-turn-id={turn.runId}
+        tabIndex={-1}
+        className={`${MESSAGE_CLASS_NAME} focus:outline-none`}
       >
         <div className={MESSAGE_MARK_CLASS_NAME}>
           <AIMark />
         </div>
         <div className={MESSAGE_BYLINE_CLASS_NAME}>
           <span className="text-sm font-semibold text-gray-900">
-            OneUptime AI
+            {translator.translateText("OneUptime AI")}
           </span>
           {/* Done is what a turn usually ends as: its reply says so. */}
           {turn.state === CodeTaskState.Done ? (
             <></>
           ) : (
-            <CodeTaskStateBadge state={turn.state} isQueued={isQueued} />
+            <CodeTaskStateBadge
+              state={turn.state}
+              isQueued={isQueued}
+              isRetrying={Boolean(isQueued && turn.retry?.nextAttemptAt)}
+            />
           )}
           {/*
             How long it took and its Log go together: on a phone they wrap
@@ -830,7 +940,24 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
             hasEndedInView ? ` ${ARRIVED_STEP_CLASS_NAME}` : ""
           }`}
         >
-          {isWorking && (isQueued || turn.steps.length === 0) ? (
+          {/*
+            A turn AI tries again by itself: its attempt, why the one before
+            failed, and while it waits, when the next starts.
+          */}
+          {isWorking && turn.retry ? (
+            <CodeTaskRetryNote
+              retry={turn.retry}
+              onRetryNow={props.isLatest ? props.onRetryNow : undefined}
+              isRetryingNow={props.isRetrying}
+              dataTestId="code-turn-retry-note"
+            />
+          ) : (
+            <></>
+          )}
+
+          {isWorking &&
+          !turn.retry?.nextAttemptAt &&
+          (isQueued || turn.steps.length === 0) ? (
             <div
               role="status"
               data-testid="code-turn-working"
@@ -939,45 +1066,91 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
           )}
 
           {turn.state === CodeTaskState.Failed ? (
+            /*
+             * Try again beside the reason where the turn is wide, under it
+             * on a phone: beside it there, a long reason ran a word a line.
+             */
             <div
               data-testid="code-turn-failed"
-              className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800"
+              className={RETRY_NOTE_CONTAINER_CLASS_NAME}
             >
-              <Icon
-                icon={IconProp.ExclaimationCircle}
-                className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-600"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">
-                  {translator.translateText(CODE_TURN_FAILED)}
-                </p>
-                {turn.errorMessage ? (
-                  <p className="mt-0.5 break-words text-red-700">
-                    {turn.errorMessage}
-                  </p>
-                ) : (
-                  <></>
-                )}
-              </div>
-              {props.isLatest && props.onRetry ? (
-                <button
-                  type="button"
-                  data-testid="code-turn-retry"
-                  disabled={props.isRetrying}
-                  onClick={props.onRetry}
-                  className={`flex-shrink-0 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-red-700 shadow-sm ring-1 ring-inset ring-red-200 ${getHandDrawnButtonStateClassName(
-                    {
-                      isBusy: props.isRetrying,
-                      hoverClassName: "hover:bg-red-50",
-                    },
-                  )}`}
+              <div className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
+                <Icon
+                  icon={IconProp.ExclaimationCircle}
+                  className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-600"
+                />
+                <div
+                  className={`flex min-w-0 flex-1 flex-col items-start gap-2 ${WIDE_NOTE_ROW_CLASS_NAME}`}
                 >
-                  {translator.translateText("Try again")}
-                </button>
-              ) : (
-                <></>
-              )}
+                  <div className="min-w-0 max-w-full flex-1">
+                    {/*
+                     * After how many attempts, when AI tried it again by
+                     * itself: "AI could not finish after 3 attempts."
+                     */}
+                    <p
+                      data-testid="code-turn-failed-title"
+                      data-attempts={
+                        turn.retry && turn.retry.attempt > 1
+                          ? turn.retry.attempt
+                          : undefined
+                      }
+                      className="font-medium"
+                    >
+                      {getFailedTurnTitle({ retry: turn.retry, translator })}
+                    </p>
+                    {turn.errorMessage ? (
+                      <p className="mt-0.5 break-words text-red-700">
+                        {/* As it was written: its full stop at its end. */}
+                        <IsolatedText text={turn.errorMessage} />
+                      </p>
+                    ) : (
+                      <></>
+                    )}
+                    {props.isLatest && props.tryAgainRefusal ? (
+                      <p
+                        data-testid="code-turn-try-again-refusal"
+                        className="mt-1.5 break-words text-red-800"
+                      >
+                        <ErrorInSentence message={props.tryAgainRefusal} />
+                      </p>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                  {props.isLatest && props.onRetry ? (
+                    <button
+                      type="button"
+                      data-testid="code-turn-retry"
+                      disabled={props.isRetrying}
+                      onClick={props.onRetry}
+                      className={`flex-shrink-0 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-red-700 shadow-sm ring-1 ring-inset ring-red-200 ${getHandDrawnButtonStateClassName(
+                        {
+                          isBusy: props.isRetrying,
+                          hoverClassName: "hover:bg-red-50",
+                        },
+                      )}`}
+                    >
+                      {translator.translateText("Try again")}
+                    </button>
+                  ) : (
+                    <></>
+                  )}
+                </div>
+              </div>
             </div>
+          ) : (
+            <></>
+          )}
+
+          {turn.state === CodeTaskState.Stopped &&
+          props.isLatest &&
+          props.tryAgainRefusal ? (
+            <p
+              data-testid="code-turn-try-again-refusal"
+              className="break-words text-sm text-gray-600"
+            >
+              <ErrorInSentence message={props.tryAgainRefusal} />
+            </p>
           ) : (
             <></>
           )}

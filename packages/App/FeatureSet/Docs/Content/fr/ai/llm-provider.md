@@ -15,7 +15,7 @@ Un fournisseur LLM est le modèle derrière chaque fonctionnalité d'IA de OneUp
 - **Questions** : **Demander à l'IA** répond à partir des données de votre projet, avec une source pour chaque affirmation. Voir [Demander à l'IA](/docs/ai/ask-ai).
 - **Brouillons** : **Rédiger avec l'IA** dans les notes des incidents, des alertes et des maintenances planifiées, et les postmortems, rédigés à la demande ou lorsqu'un incident est résolu.
 - **Code** : des pull requests qui corrigent les exceptions, les traces lentes et les causes que trouvent les investigations, depuis OneUptime ou depuis GitHub. Voir [Code](/docs/ai/ai-agent).
-- **Tout le reste** : le tri d'AI Insights, les étapes d'IA des workflows et des runbooks, et les réponses dans Slack et Microsoft Teams.
+- **Tout le reste** : le tri d'AI Insights, les étapes d'IA des flux de travail et des runbooks, et les réponses dans Slack et Microsoft Teams.
 
 ## Quel fournisseur l'IA utilise
 
@@ -107,13 +107,13 @@ Dans **Connexion**, le formulaire ne demande que ce que ce fournisseur utilise, 
 - **URL de base** : le point de terminaison, requis pour Azure OpenAI, Ollama et OpenAI Compatible ; pour les autres, seulement pour passer par un proxy ou une passerelle
 - **Nom du modèle** : le modèle à utiliser, comme `gpt-5.1`, `claude-sonnet-5-5` ou `llama3.1`. Laissé vide, OneUptime utilise le modèle par défaut du fournisseur ; un serveur compatible OpenAI n'en a pas, alors OneUptime lui demande quels modèles il sert et utilise le premier qu'il liste
 - **Nom** : le nom du fournisseur, jusqu'à ce que vous saisissiez le vôtre, comme "Production OpenAI" ou "Local Ollama"
-- **Plus de champs**, replié sous les champs ci-dessus : une **Description**, **Définir par défaut**, activé pour un nouveau fournisseur parce que les fonctionnalités d'IA n'utilisent que le fournisseur par défaut du projet, et **Paramètres supplémentaires**, un objet JSON facultatif de paramètres en plus envoyés au fournisseur avec chaque requête (par exemple `{"temperature": 0.2}`)
+- **Plus de champs**, replié sous les champs ci-dessus : une **Description**, **Définir par défaut**, activé pour un nouveau fournisseur parce que les fonctionnalités d'IA n'utilisent que le fournisseur par défaut du projet, **Paramètres supplémentaires**, un objet JSON facultatif de paramètres en plus envoyés au fournisseur avec chaque requête (par exemple `{"temperature": 0.2}`), et **Délai de réponse (secondes)**, le temps pendant lequel OneUptime attend la réponse du fournisseur à une requête, de 10 à 3 600 secondes. Laissé vide, ce délai est de 120 secondes (300 pour Ollama) ; augmentez-le pour un modèle lent ou auto-hébergé
 
-**Qui peut voir un fournisseur.** Les fournisseurs LLM d'un projet ne sont lus que par ses membres qui peuvent lire les paramètres du projet : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Lecteur**, **Administrateur des paramètres**, **Membre des paramètres**, **Lecteur des paramètres** et **Read LLM**. La **Clé API** et les **Paramètres supplémentaires** d'un fournisseur ne sont lus que par les propriétaires et les administrateurs du projet, car les paramètres sont envoyés au fournisseur avec chaque requête et peuvent contenir un jeton ou un en-tête, tout comme la clé. Les autres membres voient si des paramètres sont enregistrés, pas lesquels. Les membres qui peuvent modifier un fournisseur peuvent toujours remplacer sa clé API ou ses paramètres sans les lire : dans le formulaire de modification, ces champs sont vides au départ, et en laisser un vide conserve la valeur enregistrée. Pour supprimer les paramètres, enregistrez `{}`. Seuls les propriétaires et les administrateurs du projet peuvent changer l'**URL de base** d'un fournisseur, car sa clé API et ses paramètres supplémentaires sont envoyés à cette adresse ; les autres membres qui peuvent modifier un fournisseur peuvent changer tout le reste. Quiconque peut lire un fournisseur peut lire son **URL de base**, alors n'y mettez jamais de clé, de jeton ou de mot de passe : utilisez la **Clé API**. La liste **Fournisseurs LLM globaux** sur la même page, les fournisseurs partagés sur lesquels un projet se rabat, affiche leur nom, leur description et leur prix à toute personne connectée, et rien d'autre à leur sujet.
+**Qui peut voir un fournisseur.** Les fournisseurs LLM d'un projet ne sont lus que par ses membres qui peuvent lire les paramètres du projet : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Lecteur**, **Administrateur des paramètres**, **Membre des paramètres**, **Lecteur des paramètres** et **Read LLM**. La **Clé API** et les **Paramètres supplémentaires** d'un fournisseur ne sont lus que par les Propriétaires du projet et les Administrateurs du projet, car les paramètres sont envoyés au fournisseur avec chaque requête et peuvent contenir un jeton ou un en-tête, tout comme la clé. Les autres membres voient si des paramètres sont enregistrés, pas lesquels. Les membres qui peuvent modifier un fournisseur peuvent toujours remplacer sa clé API ou ses paramètres sans les lire : dans le formulaire de modification, ces champs sont vides au départ, et en laisser un vide conserve la valeur enregistrée. Pour supprimer les paramètres, enregistrez `{}`. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent changer l'**URL de base** d'un fournisseur, car sa clé API et ses paramètres supplémentaires sont envoyés à cette adresse ; les autres membres qui peuvent modifier un fournisseur peuvent changer tout le reste. Quiconque peut lire un fournisseur peut lire son **URL de base**, alors n'y mettez jamais de clé, de jeton ou de mot de passe : utilisez la **Clé API**. La liste **Fournisseurs LLM globaux** sur la même page, les fournisseurs partagés sur lesquels un projet se rabat, affiche leur nom, leur description et leur prix à toute personne connectée, et rien d'autre à leur sujet.
 
 ### Le tester
 
-**Tester un fournisseur.** **Tester**, sur la page du fournisseur ou dans le menu de sa ligne, envoie au fournisseur un court prompt avec sa **Clé API**, son **Nom du modèle**, son **URL de base** et ses **Paramètres supplémentaires**, et indique s'il a répondu et appelé un outil, ce dont les fonctionnalités d'IA de OneUptime ont besoin. Un test échoué indique d'abord quoi vérifier, puis ce que le fournisseur a répondu. Quiconque peut modifier un fournisseur peut le tester : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Administrateur des paramètres**, **Membre des paramètres** et **Edit LLM**. Toutes les autres personnes qui voient le fournisseur trouvent **Tester** verrouillé. Un fournisseur LLM global est testé par un administrateur du serveur, dans l'Admin Dashboard sous **Paramètres → Fournisseurs LLM globaux**.
+**Tester un fournisseur.** **Tester**, sur la page du fournisseur ou dans le menu de sa ligne, envoie au fournisseur un court prompt avec sa **Clé API**, son **Nom du modèle**, son **URL de base** et ses **Paramètres supplémentaires**, et indique s'il a répondu et appelé un outil, ce dont les fonctionnalités d'IA de OneUptime ont besoin. Un test échoué indique d'abord quoi vérifier, puis ce que le fournisseur a répondu. Quiconque peut modifier un fournisseur peut le tester : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Administrateur des paramètres**, **Membre des paramètres** et **Edit LLM**. Toutes les autres personnes qui voient le fournisseur trouvent **Tester** verrouillé. Un fournisseur LLM global est testé par un administrateur du serveur, dans l'Admin Dashboard sous **Paramètres → Fournisseurs LLM globaux**. OneUptime lit au plus 16 Mo de la réponse d'un fournisseur, lors d'un test comme dans chaque fonctionnalité d'IA. Une réponse plus grande n'est pas lue : la requête échoue, et le test le dit.
 :::
 
 ## Configuration propre à chaque fournisseur
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Après l'enregistrement, utilisez **Tester** sur le fournisseur pour vérifier la connexion, le nom du modèle et l'URL de base.
 
+**Modèles de raisonnement.** Un modèle de raisonnement, comme DeepSeek-R1, QwQ ou un modèle Qwen3 à réflexion, réfléchit avant de répondre. OneUptime laisse cette réflexion hors de chaque réponse, résumé, postmortem et titre, que votre serveur l'envoie à part (vLLM ou SGLang démarré avec un `--reasoning-parser`, l'API de DeepSeek, Ollama) ou la laisse dans le texte : entre des balises `<think>`, ou avant un `</think>` qui ferme le bloc ouvert par le gabarit de conversation du modèle. La réflexion n'est jamais affichée ni conservée comme réponse. Les Journaux IA ne gardent que la réponse, et les jetons de la réflexion comptent toujours dans les jetons et le coût de l'appel. Un modèle que votre fournisseur ne sert qu'en streaming, comme QwQ sur Alibaba Cloud Model Studio, a besoin de `{"stream": true}` dans les **Paramètres supplémentaires** : OneUptime lit la réponse en streaming en entier.
+
 ### vLLM auto-hébergé sur Kubernetes (Helm)
 
 Si vous auto-hébergez OneUptime avec le chart Helm, vous pouvez exécuter [vLLM](https://docs.vllm.ai), un serveur d'inférence compatible OpenAI, dans votre cluster et servir des modèles locaux sur vos propres GPU. Aucune donnée ne quitte votre infrastructure.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Avec la facturation activée, ou avec `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` dans les valeurs Helm), le fournisseur propre d'un projet ne peut pas joindre cette adresse interne au cluster, qui se résout en une IP privée du cluster. Créez plutôt le fournisseur dans l'Admin Dashboard sous **Paramètres → Fournisseurs LLM globaux**, avec les mêmes champs : un fournisseur LLM global peut joindre cette adresse.
 
-Voir le [guide vLLM du chart Helm](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) pour la planification des GPU, les modèles à accès restreint et les options de réglage.
+Voir le [guide vLLM du chart Helm](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) pour la planification des GPU, les modèles à accès restreint et les options de réglage.
 
 ## Bonnes pratiques
 
 - **Nommez clairement les fournisseurs**, comme "Production OpenAI" ou "Development Ollama", pour qu'un collègue sache lequel est lequel.
-- **Gardez les clés dans le champ Clé API.** Les clés API sont chiffrées au repos, et seuls les propriétaires et les administrateurs du projet les lisent.
+- **Gardez les clés dans le champ Clé API.** Les clés API sont chiffrées au repos, et seuls les Propriétaires du projet et les Administrateurs du projet les lisent.
 - **Testez après chaque modification**, avec **Tester** sur le fournisseur.
-- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Journaux IA**.
+- **Surveillez ce que coûte l'IA.** Chaque appel est listé avec ses jetons et son coût sous **Paramètres du projet → IA → Activité IA**. Sur OneUptime Cloud, les journaux IA sont conservés pendant 30 jours puis supprimés ; les installations auto-hébergées les conservent indéfiniment.
 
 ## Dépannage
 
@@ -300,6 +302,10 @@ Vérifiez l'orthographe du nom du modèle. Pour Ollama, téléchargez d'abord le
 :::details La fenêtre de contexte est trop petite
 - **"…the request is larger than the model's context window"** : la requête ne tenait pas dans la fenêtre de contexte du modèle, généralement parce qu'une investigation IA a rassemblé beaucoup de preuves. Augmentez `num_ctx` dans les **Paramètres supplémentaires** du fournisseur, ou `OLLAMA_CONTEXT_LENGTH` sur le serveur Ollama ; voir [Ollama (auto-hébergé)](#ollama-auto-hébergé)
 - **"no user query found in messages"** : le même problème, tel que Qwen le signale. OneUptime envoie toujours la question ; Ollama l'a supprimée pour faire tenir le reste de la requête
+:::
+
+:::details Le modèle s'est arrêté sans réponse
+**"The model stopped without an answer: its reply was only its reasoning."** Un modèle de raisonnement s'est arrêté après sa réflexion, avant d'écrire une réponse ou d'appeler un outil, il n'y avait donc aucune réponse à afficher. Réessayez, ou choisissez un autre modèle pour le fournisseur.
 :::
 
 Toujours bloqué ? Cherchez votre erreur dans les [issues GitHub de OneUptime](https://github.com/OneUptime/oneuptime/issues), ou contactez le support si votre offre l'inclut.

@@ -1,11 +1,11 @@
 "use strict";
 
 /**
- * How the release workflows run the e2e suite, and what keeps the master
+ * How the release workflows run the e2e suite, and what keeps the main
  * pipeline (test-release.yaml) both fast and honest.
  *
- * test-release.yaml runs on every push to master. A started run is allowed to
- * finish - it used to be cancelled by the next merge, so master went most
+ * test-release.yaml runs on every push to main. A started run is allowed to
+ * finish - it used to be cancelled by the next merge, so the branch went most
  * days without an e2e result - which makes three things load-bearing:
  *
  *   - every job has a timeout, or one hang holds the queue for six hours;
@@ -623,12 +623,12 @@ function runGithubScript(
  * on a commit merged two minutes before it), and the tag and the release
  * page's source archives were not the code the release was built from.
  *
- * Every step that can create the release names the run's commit:
+ * The one step that creates the release names the run's commit:
  * ncipollo/release-action as `commit` (it sends it when it updates a draft,
- * too), softprops/action-gh-release as `target_commitish` - before
- * publication it always creates a draft of its own, and keeps it if it
- * cannot find draft-github-release's. The publish names the commit once
- * more, so the tag is right whichever draft it publishes.
+ * too). Nothing else can create one: the files are attached to that draft by
+ * its id (Scripts/Release/AttachReleaseAssets.js, #11466), as
+ * softprops/action-gh-release, by the tag, used to, and the publish names the
+ * draft by its id, and the commit once more.
  */
 describe(`${RELEASE}: the release is tagged on the commit the run built`, () => {
   const workflow = readYaml(RELEASE);
@@ -646,7 +646,17 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
   }
 
   const draftSteps = stepsUsing("ncipollo/release-action");
-  const uploadSteps = stepsUsing("softprops/action-gh-release");
+  const uploadSteps = Object.entries(workflow.jobs).flatMap(
+    ([jobName, job]) => {
+      return (job.steps || [])
+        .filter((step) => {
+          return /AttachReleaseAssets\.js/.test(step.run || "");
+        })
+        .map((step) => {
+          return [`${jobName}: ${step.name}`, step];
+        });
+    },
+  );
   const publish = (workflow.jobs["finalize-github-release"].steps || []).find(
     (step) => {
       return /^actions\/github-script@/.test(step.uses || "");
@@ -656,8 +666,9 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
   test("finds the steps that create, fill and publish the release (the checks below are not vacuous)", () => {
     // The draft step is written out three times, as retries.
     expect(draftSteps.length).toBeGreaterThanOrEqual(3);
-    // SBOMs, the infrastructure agent, and the Android and iOS apps.
-    expect(uploadSteps.length).toBeGreaterThanOrEqual(4);
+    // SBOMs, the reports, the infrastructure agent, the Android agent, and
+    // the Android and iOS apps.
+    expect(uploadSteps.length).toBeGreaterThanOrEqual(6);
     expect(publish).toBeDefined();
   });
 
@@ -668,29 +679,43 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
     },
   );
 
+  test("nothing writes the release by its tag: softprops/action-gh-release is gone", () => {
+    expect(stepsUsing("softprops/action-gh-release")).toEqual([]);
+  });
+
   test.each(uploadSteps)(
-    "%s passes target_commitish: ${{ github.sha }}, for a draft it creates",
+    "%s attaches to draft-github-release's release, by its id, and creates none",
     (_label, step) => {
-      expect(step.with.target_commitish).toBe("${{ github.sha }}");
+      expect(step.run).toContain(
+        'node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION"',
+      );
+      expect(step.env).toEqual({
+        GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+        RELEASE_ID: "${{ needs.draft-github-release.outputs.release_id }}",
+        VERSION: "${{ needs.read-version.outputs.major_minor }}",
+      });
     },
   );
 
   describe("finalize-github-release", () => {
     const sha = "5a55eface9b1d6f0c2e8a4b7d3c9e1f2a6b8c0d4";
 
-    // Runs the publish script for 9.9.9, whose draft is release 42.
-    async function runPublish(updateRelease, waits = jest.fn()) {
+    /*
+     * Runs the publish script for 9.9.9, whose draft is release 42
+     * (draft-github-release's release_id), as GitHub answers for `release`.
+     */
+    async function runPublish(
+      updateRelease,
+      waits = jest.fn(),
+      {
+        release = { id: 42, tag_name: "9.9.9", draft: true },
+        releaseId = "42",
+      } = {},
+    ) {
+      const getRelease = jest.fn().mockResolvedValue({ data: release });
       const github = {
-        paginate: jest.fn().mockResolvedValue([
-          { id: 41, tag_name: "9.9.8", draft: false },
-          {
-            id: 42,
-            tag_name: "9.9.9",
-            draft: true,
-            target_commitish: "master",
-          },
-        ]),
-        rest: { repos: { listReleases: jest.fn(), updateRelease } },
+        paginate: jest.fn(),
+        rest: { repos: { getRelease, listReleases: jest.fn(), updateRelease } },
       };
       const log = jest.spyOn(console, "log").mockImplementation(() => {
         return undefined;
@@ -700,7 +725,10 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
         await runGithubScript(publish, {
           github,
           context: { repo: { owner: "OneUptime", repo: "oneuptime" }, sha },
-          expressions: { "needs.read-version.outputs.major_minor": "9.9.9" },
+          expressions: {
+            "needs.read-version.outputs.major_minor": "9.9.9",
+            "needs.draft-github-release.outputs.release_id": releaseId,
+          },
           // The back-off between attempts returns at once, recorded in
           // `waits`, so a retry shows up as calls rather than minutes.
           setTimeout: (resolve, ms) => {
@@ -712,11 +740,57 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
         log.mockRestore();
       }
 
-      expect(github.paginate).toHaveBeenCalledWith(
-        github.rest.repos.listReleases,
-        expect.objectContaining({ owner: "OneUptime", repo: "oneuptime" }),
-      );
+      // By its id: never listed, never found by its tag.
+      expect(github.paginate).not.toHaveBeenCalled();
+      return { getRelease, log };
     }
+
+    test("reads the release by the id draft-github-release gave, never by its tag", async () => {
+      const updateRelease = jest.fn().mockResolvedValue({ data: {} });
+      const { getRelease } = await runPublish(updateRelease);
+
+      expect(getRelease).toHaveBeenCalledWith({
+        owner: "OneUptime",
+        repo: "oneuptime",
+        release_id: 42,
+      });
+    });
+
+    test("leaves a release that is published already as it is", async () => {
+      const updateRelease = jest.fn().mockResolvedValue({ data: {} });
+      await runPublish(updateRelease, jest.fn(), {
+        release: { id: 42, tag_name: "9.9.9", draft: false },
+      });
+
+      expect(updateRelease).not.toHaveBeenCalled();
+    });
+
+    test("publishes no release that is another version's, and does not try again", async () => {
+      const updateRelease = jest.fn().mockResolvedValue({ data: {} });
+      const waits = jest.fn();
+
+      await expect(
+        runPublish(updateRelease, waits, {
+          release: { id: 42, tag_name: "9.9.8", draft: true },
+        }),
+      ).rejects.toThrow(
+        "Release 42 is 9.9.8's, not 9.9.9's: it is not published.",
+      );
+      expect(updateRelease).not.toHaveBeenCalled();
+      expect(waits).not.toHaveBeenCalled();
+    });
+
+    test.each(["", "none", "0"])(
+      "publishes nothing when draft-github-release named no release (%j)",
+      async (releaseId) => {
+        const updateRelease = jest.fn().mockResolvedValue({ data: {} });
+
+        await expect(
+          runPublish(updateRelease, jest.fn(), { releaseId }),
+        ).rejects.toThrow("draft-github-release named no release for 9.9.9");
+        expect(updateRelease).not.toHaveBeenCalled();
+      },
+    );
 
     test("publishes the draft with target_commitish set to the run's commit", async () => {
       const updateRelease = jest.fn().mockResolvedValue({ data: {} });
@@ -752,7 +826,7 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
 
     /*
      * The workflow token may not create a ref at a commit whose workflows
-     * differ from master's, so the publish is refused if master changed a
+     * differ from main's, so the publish is refused if main changed a
      * workflow during the run. That is not transient: retrying it only
      * waited out 150 seconds of back-off before failing with a bare 403.
      */
@@ -802,7 +876,12 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
 describe(`${RELEASE}: nothing writes the release once it is published`, () => {
   const jobs = readYaml(RELEASE).jobs;
   const PUBLISH = "finalize-github-release";
-  const APP_JOBS = ["mobile-app-android-build", "mobile-app-ios-build"];
+  // The two apps, and the Android device agent's APK, which is optional the same way.
+  const APP_JOBS = [
+    "mobile-app-android-build",
+    "mobile-app-ios-build",
+    "android-agent-build",
+  ];
   const SCAN_JOB = "scan-sbom-vulnerabilities";
   const OPTIONAL_JOBS = [...APP_JOBS, SCAN_JOB];
 
@@ -811,7 +890,9 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     return (
       /^(softprops\/action-gh-release|ncipollo\/release-action)@/.test(
         step.uses || "",
-      ) || /\bgh release (create|upload|edit)\b/.test(commandOf(step))
+      ) ||
+      /\bgh release (create|upload|edit)\b/.test(commandOf(step)) ||
+      /\bAttachReleaseAssets\.js\b/.test(commandOf(step))
     );
   }
 
@@ -910,6 +991,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       "Attach SBOMs to release",
       "Attach vulnerability reports to release",
       "Attach the infrastructure agent to release",
+      "Attach the Android agent to release",
       "Upload APK to GitHub Release",
       "Upload IPA to GitHub Release",
     ]);
@@ -1003,7 +1085,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     });
 
     test("not for a run of another branch", () => {
-      expect(publishRuns({ ref: "refs/heads/master" })).toBe(false);
+      expect(publishRuns({ ref: "refs/heads/main" })).toBe(false);
     });
   });
 });
@@ -1083,9 +1165,9 @@ describe(`${TERRAFORM_E2E}: each release run's suite is its own`, () => {
     );
   });
 
-  test("two pushes to master share a group, so the newer supersedes the older", () => {
-    expect(ownRunGroup("refs/heads/master", "1")).toEqual(
-      ownRunGroup("refs/heads/master", "2"),
+  test("two pushes to main share a group, so the newer supersedes the older", () => {
+    expect(ownRunGroup("refs/heads/main", "1")).toEqual(
+      ownRunGroup("refs/heads/main", "2"),
     );
   });
 
@@ -1100,23 +1182,129 @@ describe(`${TERRAFORM_E2E}: each release run's suite is its own`, () => {
 });
 
 /*
+ * Every gate release.yml calls (`uses: ./.github/workflows/...`) supersedes
+ * its own in-flight run with cancel-in-progress, in a group worked out with
+ * the caller's github context. Within one release run those groups must all
+ * differ: two gates in one group cancel each other, and the release they
+ * hold back never publishes. crossplane-provider.yml reads the group
+ * terraform-provider-e2e.yml does, so release.yml passes it the run id with
+ * "-crossplane"; docs-screens.yml's group names the workflow itself (#7510).
+ * Nor may a gate share a group with a run of the same workflow on main, or
+ * with the gate of another release run. The check of the registries after
+ * the provider is published (terraform-provider-registry-checksums.yml,
+ * #11016) holds nothing back, and its group names the workflow and the run,
+ * cancelling none.
+ */
+describe(`${RELEASE}: no gate it calls cancels another`, () => {
+  const release = readYaml(RELEASE);
+  const calls = Object.entries(release.jobs).filter(([, job]) => {
+    return typeof job.uses === "string" && job.uses.startsWith("./");
+  });
+
+  function groupOf(calledPath, context) {
+    const concurrency = readYaml(calledPath).concurrency;
+    const group =
+      typeof concurrency === "string"
+        ? concurrency
+        : concurrency && concurrency.group;
+    return group === undefined
+      ? undefined
+      : evaluateExpressions(group, context);
+  }
+
+  // The group of the gate a release run's job calls, with the inputs it passes.
+  function releaseRunGroup(job, runId) {
+    const github = {
+      workflow: release.name,
+      ref: "refs/heads/release",
+      run_id: runId,
+      event: {},
+    };
+    const inputs = Object.fromEntries(
+      Object.entries(job.with || {}).map(([name, value]) => {
+        return [name, evaluateExpressions(String(value), { github })];
+      }),
+    );
+    return groupOf(job.uses.slice(2), { github, inputs });
+  }
+
+  // The group of the called workflow's own run on main, for a push.
+  function mainRunGroup(job) {
+    const called = readYaml(job.uses.slice(2));
+    return groupOf(job.uses.slice(2), {
+      github: {
+        workflow: called.name,
+        ref: "refs/heads/main",
+        run_id: "1",
+        event: {},
+      },
+      inputs: {},
+    });
+  }
+
+  test("calls its gates, each in a group (the checks below are not vacuous)", () => {
+    expect(
+      calls
+        .map(([name]) => {
+          return name;
+        })
+        .sort(),
+    ).toEqual([
+      "check-terraform-provider-registries",
+      "crossplane-provider-e2e",
+      "docs-screens",
+      "terraform-provider-e2e",
+    ]);
+    for (const [name, job] of calls) {
+      expect({
+        name,
+        group: Boolean(releaseRunGroup(job, "43706120443")),
+      }).toEqual({
+        name,
+        group: true,
+      });
+    }
+  });
+
+  test("each gate of one release run is in a group of its own", () => {
+    const groups = calls.map(([, job]) => {
+      return releaseRunGroup(job, "43706120443");
+    });
+
+    expect(new Set(groups).size).toBe(groups.length);
+  });
+
+  test.each(calls)(
+    "%s shares no group with its workflow's runs on main, or with another release run's",
+    (_name, job) => {
+      expect(releaseRunGroup(job, "43706120443")).not.toEqual(
+        mainRunGroup(job),
+      );
+      expect(releaseRunGroup(job, "43706120443")).not.toEqual(
+        releaseRunGroup(job, "43537389521"),
+      );
+    },
+  );
+});
+
+/*
  * HashiCorp asks the providers it lists as Partner for tests that run nightly
  * as a GitHub Action, so terraform-provider-e2e.yml also runs on a schedule.
- * The nightly run is master's, and its group is its own, worked out from
+ * The nightly run is main's, and its group is its own, worked out from
  * github.event.schedule, which GitHub sets on scheduled runs only. In the
- * group master's pushes share, a merge landing during the three-hour suite
+ * group main's pushes share, a merge landing during the three-hour suite
  * would cancel the nightly run, or the nightly run the merge's.
  */
 describe(`${TERRAFORM_E2E}: runs every night, in a group of its own`, () => {
   const suite = readYaml(TERRAFORM_E2E);
   const schedules = (suite.on && suite.on.schedule) || [];
 
-  // The group of one of the suite's runs on master, for the event's payload.
+  // The group of one of the suite's runs on main, for the event's payload.
   function masterRunGroup(runId, event) {
     return evaluateExpressions(suite.concurrency.group, {
       github: {
         workflow: suite.name,
-        ref: "refs/heads/master",
+        ref: "refs/heads/main",
         run_id: runId,
         event,
       },
@@ -1134,7 +1322,7 @@ describe(`${TERRAFORM_E2E}: runs every night, in a group of its own`, () => {
     expect(fields.slice(2)).toEqual(["*", "*", "*"]);
   });
 
-  test("a nightly run and a push to master never share a group, so neither cancels the other", () => {
+  test("a nightly run and a push to main never share a group, so neither cancels the other", () => {
     const nightly = masterRunGroup("1", { schedule: schedules[0].cron });
 
     expect(nightly).not.toEqual(masterRunGroup("2", {}));

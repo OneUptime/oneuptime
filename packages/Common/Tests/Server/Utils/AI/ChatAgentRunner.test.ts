@@ -1,5 +1,6 @@
 import ChatAgentRunner, {
   ChatTurnRequest,
+  MAX_LLM_CALL_ERROR_LENGTH,
   applyHistoryTokenBudget,
   buildEvidenceDigest,
   buildReplayedHistoryMessage,
@@ -19,6 +20,8 @@ import AIRunService from "../../../../Server/Services/AIRunService";
 import AIConversation from "../../../../Models/DatabaseModels/AIConversation";
 import AIConversationMessage from "../../../../Models/DatabaseModels/AIConversationMessage";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import AIRunEvent from "../../../../Models/DatabaseModels/AIRunEvent";
+import AIRunEventType from "../../../../Types/AI/AIRunEventType";
 import AIChatMessageRole from "../../../../Types/AI/AIChatMessageRole";
 import AIChatMessageStatus from "../../../../Types/AI/AIChatMessageStatus";
 import AIChatPageContextType, {
@@ -38,8 +41,15 @@ import {
   AIChatWidgetType,
 } from "../../../../Types/AI/AIChatTypes";
 import { JSONObject } from "../../../../Types/JSON";
+import LLMService from "../../../../Server/Utils/LLM/LLMService";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
+import OnCallTestPageService from "../../../../Server/Services/OnCallTestPageService";
+import {
+  OnCallTestPageKind,
+  OnCallTestPageResult,
+  OnCallTestPageStatus,
+} from "../../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -381,11 +391,16 @@ function buildRun(status: AIRunStatus): AIRun {
   return run;
 }
 
-function chatResponse(content: string, stopReason?: string): AILogResponse {
+function chatResponse(
+  content: string,
+  stopReason?: string,
+  reasoning?: { startedInsideReasoning: boolean },
+): AILogResponse {
   return {
     content: content,
     toolCalls: undefined,
     stopReason: stopReason,
+    ...(reasoning ? { reasoning } : {}),
     llmLog: { totalTokens: 10, costInUSDCents: 1 },
   } as unknown as AILogResponse;
 }
@@ -762,6 +777,284 @@ describe("ChatAgentRunner.runTurn — history replay", () => {
     // A long conversation gets no generated title.
     expect(spies.executeWithLogging).toHaveBeenCalledTimes(1);
   });
+
+  /*
+   * #7249: a test page sent from an answer is kept on it, and the next
+   * turn's model reads what became of it - read now, as the person asking,
+   * after that answer's own words - so "did the test page reach Ana?" is
+   * answered from it.
+   */
+  test("an answer a test page was sent from ends with what became of it, read as the person asking", async () => {
+    const runId: string = "72490000-0000-4000-8000-0000000000aa";
+    const history: Array<AIConversationMessage> = [
+      buildHistoryMessage({
+        role: AIChatMessageRole.User,
+        content: "Did the test page reach Ana?",
+      }),
+      buildHistoryMessage({
+        role: AIChatMessageRole.Assistant,
+        content: "Set up: the monitor and who is paged.",
+        widgets: [
+          {
+            id: "W1",
+            type: AIChatWidgetType.ResourceCard,
+            title: "Created",
+            data: {
+              heading: "Default on-call policy",
+              testPage: {
+                kind: "policy",
+                policyId: "72490000-0000-4000-8000-0000000000bb",
+                sent: {
+                  executionLogId: runId,
+                  sentAt: "2026-11-19T10:15:00.000Z",
+                },
+              },
+            },
+          },
+        ],
+      }),
+    ];
+
+    const spies: RunnerSpies = installRunnerSpies({ history, titleCount: 5 });
+    const request: ChatTurnRequest = buildRequest();
+    const getResult: jest.SpyInstance = jest
+      .spyOn(OnCallTestPageService, "getResult")
+      .mockResolvedValue({
+        executionLogId: runId,
+        kind: OnCallTestPageKind.Policy,
+        policyId: "72490000-0000-4000-8000-0000000000bb",
+        policyName: "Default on-call policy",
+        recordKind: "Incident",
+        severityName: "Critical",
+        walksEscalation: false,
+        status: OnCallTestPageStatus.Acknowledged,
+        statusMessage: "",
+        startedAt: "2026-11-19T10:15:00.000Z",
+        endsAt: "2026-11-19T10:45:00.000Z",
+        acknowledgedByName: "Ana",
+        acknowledgedChannel: "SMS",
+        acknowledgedAfterSeconds: 42,
+        steps: [],
+      } as unknown as OnCallTestPageResult);
+
+    await ChatAgentRunner.runTurn(request);
+    await flushAsync();
+
+    expect(getResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: request.projectId,
+        props: request.props,
+      }),
+    );
+    expect(
+      (
+        getResult.mock.calls[0]?.[0] as { executionLogId: ObjectID }
+      ).executionLogId.toString(),
+    ).toBe(runId);
+
+    const llmRequest: AILogRequest = spies.executeWithLogging.mock
+      .calls[0]?.[0] as AILogRequest;
+    const answer: string =
+      llmRequest.messages.find((message: { content: string }): boolean => {
+        return message.content.startsWith("Set up:");
+      })?.content || "";
+
+    expect(answer).toContain("[A test page was sent from this answer.");
+    expect(answer).toContain("status=Acknowledged");
+    expect(answer).toContain("acknowledgedBy=Ana");
+    expect(answer).toContain("acknowledgedAfterSeconds=42");
+    // After the answer's own words.
+    expect(answer.indexOf("Set up:")).toBeLessThan(
+      answer.indexOf("[A test page was sent"),
+    );
+  });
+
+  /*
+   * Issue #11255: an answer saved before replies were read for reasoning
+   * holds the model's - a stray "</think>", or the whole of it - and the
+   * model is never fed that as something it said.
+   */
+  test("an answer saved with the model's reasoning in it replays without it", async () => {
+    const history: Array<AIConversationMessage> = [
+      buildHistoryMessage({
+        role: AIChatMessageRole.User,
+        content: "And what should we do now?",
+      }),
+      buildHistoryMessage({
+        role: AIChatMessageRole.Assistant,
+        content:
+          "Okay, the user wants the cause. The deploy came first.\n</think>\n\nThe deploy at 02:38 is the cause [C1].",
+        citations: [buildCitation()],
+      }),
+      buildHistoryMessage({
+        role: AIChatMessageRole.Assistant,
+        content: "</think>I now have a comprehensive picture of this incident.",
+      }),
+      buildHistoryMessage({
+        role: AIChatMessageRole.User,
+        content: "Why do you think <think> tags show up?",
+      }),
+    ];
+
+    const spies: RunnerSpies = installRunnerSpies({ history, titleCount: 5 });
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const llmRequest: AILogRequest = spies.executeWithLogging.mock
+      .calls[0]?.[0] as AILogRequest;
+    const contents: Array<string> = llmRequest.messages.map(
+      (message: { content: string }) => {
+        return message.content;
+      },
+    );
+
+    // The person's own words are never read for reasoning.
+    expect(contents).toContain("Why do you think <think> tags show up?");
+    expect(contents).toContain(
+      "I now have a comprehensive picture of this incident.",
+    );
+
+    const replayedAnswer: string =
+      contents.find((content: string): boolean => {
+        return content.startsWith("The deploy at 02:38");
+      }) || "";
+
+    expect(replayedAnswer).toContain("The deploy at 02:38 is the cause.");
+    expect(replayedAnswer).toContain("C1 query_incidents");
+
+    for (const content of contents.slice(1)) {
+      expect(content).not.toContain("</think>");
+      expect(content).not.toContain("The deploy came first.");
+    }
+  });
+});
+
+/*
+ * Issue #11255: a model whose chat template opens its reasoning
+ * (DeepSeek-R1, QwQ, Qwen3's thinking models) and thinks for longer than the
+ * output limit writes a first reply that is all reasoning, with no tag in
+ * it. The continuation that reaches "</think>" says so, and the answer is
+ * what came after it.
+ */
+describe("ChatAgentRunner.runTurn — an answer finished in parts, from a model that thinks out loud", () => {
+  const replyWithReasoning: (data: {
+    content: string;
+    stopReason: string;
+    startedInsideReasoning: boolean;
+  }) => AILogResponse = (data: {
+    content: string;
+    stopReason: string;
+    startedInsideReasoning: boolean;
+  }): AILogResponse => {
+    return {
+      ...chatResponse(data.content, data.stopReason),
+      reasoning: { startedInsideReasoning: data.startedInsideReasoning },
+    } as AILogResponse;
+  };
+
+  test("a first reply cut off inside its reasoning is not part of the answer", async () => {
+    const spies: RunnerSpies = installRunnerSpies({ titleCount: 5 });
+
+    spies.executeWithLogging
+      .mockResolvedValueOnce(
+        chatResponse(
+          "Okay, so the user wants the most likely root cause. The deploy at 02:38",
+          "length",
+        ) as never,
+      )
+      .mockResolvedValueOnce(
+        replyWithReasoning({
+          content: "The deploy at 02:38 is the most likely root cause.",
+          stopReason: "stop",
+          startedInsideReasoning: true,
+        }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const finalized: JSONObject | undefined = findCallWithDataKey(
+      spies.messageUpdateOneBy,
+      "contentInMarkdown",
+    );
+
+    expect(finalized?.["contentInMarkdown"]).toBe(
+      "The deploy at 02:38 is the most likely root cause.",
+    );
+
+    // The model was given its own reply to go on from, as it wrote it.
+    const continuation: AILogRequest = spies.executeWithLogging.mock
+      .calls[1]?.[0] as AILogRequest;
+    const lastTwo: Array<{ role: string; content: string }> =
+      continuation.messages.slice(-2) as Array<{
+        role: string;
+        content: string;
+      }>;
+
+    expect(lastTwo[0]).toEqual({
+      role: "assistant",
+      content:
+        "Okay, so the user wants the most likely root cause. The deploy at 02:38",
+    });
+    expect(lastTwo[1]?.role).toBe("user");
+  });
+
+  test("an answer cut off after its reasoning keeps both parts", async () => {
+    const spies: RunnerSpies = installRunnerSpies({ titleCount: 5 });
+
+    spies.executeWithLogging
+      .mockResolvedValueOnce(
+        replyWithReasoning({
+          content: "The deploy at 02:38",
+          stopReason: "length",
+          startedInsideReasoning: true,
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        replyWithReasoning({
+          content: " exhausted the connection pool.",
+          stopReason: "stop",
+          startedInsideReasoning: true,
+        }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const finalized: JSONObject | undefined = findCallWithDataKey(
+      spies.messageUpdateOneBy,
+      "contentInMarkdown",
+    );
+
+    expect(finalized?.["contentInMarkdown"]).toBe(
+      "The deploy at 02:38 exhausted the connection pool.",
+    );
+  });
+
+  test("a model with no reasoning has its parts joined as before", async () => {
+    const spies: RunnerSpies = installRunnerSpies({ titleCount: 5 });
+
+    spies.executeWithLogging
+      .mockResolvedValueOnce(
+        chatResponse("The deploy at 02:38", "length") as never,
+      )
+      .mockResolvedValueOnce(
+        chatResponse(" exhausted the connection pool.", "stop") as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const finalized: JSONObject | undefined = findCallWithDataKey(
+      spies.messageUpdateOneBy,
+      "contentInMarkdown",
+    );
+
+    expect(finalized?.["contentInMarkdown"]).toBe(
+      "The deploy at 02:38 exhausted the connection pool.",
+    );
+  });
 });
 
 describe("ChatAgentRunner.runTurn — output truncation notice", () => {
@@ -827,6 +1120,109 @@ describe("ChatAgentRunner.runTurn — conversation titles", () => {
       "title",
     );
     expect(titleUpdate?.["title"]).toBe("Checkout Failure Investigation");
+  });
+
+  /*
+   * Issue #11255: a model whose template opens its reasoning spends the
+   * title's small output limit thinking, and its cut-off reply has no tag
+   * that says so: it is no title, and the conversation keeps its name.
+   */
+  test("a title reply the output limit cut off is no title", async () => {
+    const firstUserMessage: AIConversationMessage = buildHistoryMessage({
+      role: AIChatMessageRole.User,
+      content: "Why is checkout failing?",
+    });
+
+    const spies: RunnerSpies = installRunnerSpies({
+      history: [firstUserMessage],
+      historyCount: 2,
+      titleCount: 2,
+    });
+
+    spies.messageFindOneBy.mockResolvedValue(firstUserMessage as never);
+    spies.executeWithLogging
+      .mockResolvedValueOnce(chatResponse("Checkout is failing.") as never)
+      .mockResolvedValueOnce(
+        chatResponse(
+          "Okay, the user wants a title for a conversation about checkout failing. Let me think of",
+          "length",
+        ) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(spies.executeWithLogging).toHaveBeenCalledTimes(2);
+    expect(
+      findCallWithDataKey(spies.conversationUpdateOneById, "title"),
+    ).toBeUndefined();
+  });
+
+  test("a title reply cut off while reasoning is retried once with room to think (#11446)", async () => {
+    const firstUserMessage: AIConversationMessage = buildHistoryMessage({
+      role: AIChatMessageRole.User,
+      content: "Why is checkout failing?",
+    });
+
+    const spies: RunnerSpies = installRunnerSpies({
+      history: [firstUserMessage],
+      historyCount: 2,
+      titleCount: 2,
+    });
+
+    spies.messageFindOneBy.mockResolvedValue(firstUserMessage as never);
+    spies.executeWithLogging
+      .mockResolvedValueOnce(chatResponse("Checkout is failing.") as never)
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      )
+      .mockResolvedValueOnce(
+        chatResponse("Checkout Failure Investigation", "stop", {
+          startedInsideReasoning: false,
+        }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(spies.executeWithLogging).toHaveBeenCalledTimes(3);
+    const retryCall: JSONObject = spies.executeWithLogging.mock
+      .calls[2]![0] as JSONObject;
+    expect(retryCall["maxTokens"]).toBe(100 + LLMService.THINKING_ROOM_TOKENS);
+    expect(
+      findCallWithDataKey(spies.conversationUpdateOneById, "title")?.["title"],
+    ).toBe("Checkout Failure Investigation");
+  });
+
+  test("a title retry that still hits the output limit is dropped (#11446)", async () => {
+    const firstUserMessage: AIConversationMessage = buildHistoryMessage({
+      role: AIChatMessageRole.User,
+      content: "Why is checkout failing?",
+    });
+
+    const spies: RunnerSpies = installRunnerSpies({
+      history: [firstUserMessage],
+      historyCount: 2,
+      titleCount: 2,
+    });
+
+    spies.messageFindOneBy.mockResolvedValue(firstUserMessage as never);
+    spies.executeWithLogging
+      .mockResolvedValueOnce(chatResponse("Checkout is failing.") as never)
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      )
+      .mockResolvedValueOnce(
+        chatResponse("", "length", { startedInsideReasoning: false }) as never,
+      );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(spies.executeWithLogging).toHaveBeenCalledTimes(3);
+    expect(
+      findCallWithDataKey(spies.conversationUpdateOneById, "title"),
+    ).toBeUndefined();
   });
 
   test("a title failure never affects the finished turn", async () => {
@@ -1006,5 +1402,111 @@ describe("ChatAgentRunner.runTurn — one chat is one conversation in OneUptime'
     expect(requests[1]!.conversationId?.toString()).toBe(
       firstTurn.conversationId.toString(),
     );
+  });
+});
+
+/*
+ * Issue #6488: a model call of an Ask AI turn that fails for good (after
+ * LLMService's own retries) says so in the turn's activity, as an
+ * investigation's does: its LlmCallStarted is closed by an LlmCallFailed
+ * that keeps the provider's words, so the call's "Thinking" ends, failed,
+ * instead of spinning until the turn's error notice replaces it.
+ */
+describe("ChatAgentRunner.runTurn — a model call that fails says so in the activity", () => {
+  function emittedEvents(spy: jest.SpyInstance): Array<AIRunEvent> {
+    return spy.mock.calls.map((call: Array<unknown>): AIRunEvent => {
+      return (call[0] as { data: AIRunEvent }).data;
+    });
+  }
+
+  test("writes one LlmCallFailed after its LlmCallStarted, with the provider's message, and the turn fails as before", async () => {
+    const spies: RunnerSpies = installRunnerSpies({});
+    const eventCreate: jest.SpyInstance = jest
+      .spyOn(AIRunEventService, "create")
+      .mockResolvedValue({} as never);
+    spies.executeWithLogging.mockRejectedValue(
+      new Error(
+        "OpenAICompatible API request failed: 503 upstream connect error",
+      ) as never,
+    );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const events: Array<AIRunEvent> = emittedEvents(eventCreate);
+    const types: Array<AIRunEventType | undefined> = events.map(
+      (event: AIRunEvent): AIRunEventType | undefined => {
+        return event.eventType;
+      },
+    );
+
+    expect(
+      types.filter((type: AIRunEventType | undefined): boolean => {
+        return type === AIRunEventType.LlmCallFailed;
+      }),
+    ).toHaveLength(1);
+    expect(types.indexOf(AIRunEventType.LlmCallFailed)).toBe(
+      types.indexOf(AIRunEventType.LlmCallStarted) + 1,
+    );
+
+    const failed: AIRunEvent = events.find((event: AIRunEvent): boolean => {
+      return event.eventType === AIRunEventType.LlmCallFailed;
+    })!;
+    expect(failed.resultSummary?.errorMessage).toBe(
+      "OpenAICompatible API request failed: 503 upstream connect error",
+    );
+    // Sequenced before the turn's own RunFailed, which comes last.
+    expect(types[types.length - 1]).toBe(AIRunEventType.RunFailed);
+
+    // The turn still fails, with the provider's words on its notice.
+    const errored: JSONObject | undefined = findCallWithDataKey(
+      spies.messageUpdateOneBy,
+      "errorMessage",
+    );
+    expect(errored?.["status"]).toBe(AIChatMessageStatus.Error);
+    expect(errored?.["errorMessage"]).toBe(
+      "OpenAICompatible API request failed: 503 upstream connect error",
+    );
+  });
+
+  test("keeps no more of a long provider error than an investigation's step does", async () => {
+    const spies: RunnerSpies = installRunnerSpies({});
+    const eventCreate: jest.SpyInstance = jest
+      .spyOn(AIRunEventService, "create")
+      .mockResolvedValue({} as never);
+    spies.executeWithLogging.mockRejectedValue(
+      new Error(`Provider error: ${"x".repeat(5000)}`) as never,
+    );
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    const failed: AIRunEvent | undefined = emittedEvents(eventCreate).find(
+      (event: AIRunEvent): boolean => {
+        return event.eventType === AIRunEventType.LlmCallFailed;
+      },
+    );
+    expect(failed?.resultSummary?.errorMessage).toHaveLength(
+      MAX_LLM_CALL_ERROR_LENGTH,
+    );
+    expect(MAX_LLM_CALL_ERROR_LENGTH).toBe(400);
+  });
+
+  test("a call that answers writes no LlmCallFailed", async () => {
+    installRunnerSpies({});
+    const eventCreate: jest.SpyInstance = jest
+      .spyOn(AIRunEventService, "create")
+      .mockResolvedValue({} as never);
+
+    await ChatAgentRunner.runTurn(buildRequest());
+    await flushAsync();
+
+    expect(
+      emittedEvents(eventCreate).map(
+        (event: AIRunEvent): AIRunEventType | undefined => {
+          return event.eventType;
+        },
+      ),
+    ).not.toContain(AIRunEventType.LlmCallFailed);
   });
 });

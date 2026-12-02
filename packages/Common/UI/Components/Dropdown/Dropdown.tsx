@@ -1,11 +1,29 @@
 import FieldError from "../Forms/Fields/FieldError";
 import ObjectID from "../../../Types/ObjectID";
 import ArchivedTag from "../ArchivedTag/ArchivedTag";
+import Pill from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+  SharedNameValueDetail,
+} from "./SharedNameOptionLines";
 import DROPDOWN_MENU_Z_INDEX from "./DropdownMenuZIndex";
+import { passEscapeOn } from "./DropdownEscape";
 import { getDropdownLabelDirection } from "./DropdownLabelDirection";
 import joinAriaIds from "../../Utils/AriaIds";
+import {
+  SharedNameFacts,
+  SharedNameMark,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "../../Utils/SharedNameOptions";
 import useTranslateValue from "../../Utils/Translation";
-import { createTranslator } from "../../Utils/TranslateTemplate";
+import {
+  createTranslator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -57,10 +75,27 @@ export interface DropdownOption {
    */
   aliases?: Array<DropdownValue>;
   /*
-   * The label is something a person named - a variable, a record - drawn as
-   * it is, never looked up as a translation key: a variable named
-   * "Password" stays "Password" in German, never "Passwort". Left out, the
-   * label is English to look up.
+   * HOW AN OPTION'S LABEL READS - ONE RULE, WHEREVER THE OPTION IS DRAWN:
+   * the menu, the value picked, and the chip a filter leaves above its
+   * table (FilterViewer). Each draws it through getDropdownOptionText, so
+   * none of them reads it another way.
+   *
+   *   - Left out, the label is the product's own words, in English - a key
+   *     of the front end's locale files ("Unhealthy", "Production"): it is
+   *     looked up in the reader's language wherever it is drawn, so a
+   *     Spanish filter reads "Con problemas" in its menu and in its chip.
+   *   - Set, the label is drawn as it is, never looked up: something a
+   *     person named - a record, a variable, a value read from data - or a
+   *     product's own name ("AWS", "Google Cloud"). A monitor named
+   *     "Network" stays "Network" in Spanish, never "Red"; a variable
+   *     named "Password" stays "Password" in German, never "Passwort".
+   *     Words the page already put in the reader's language are marked
+   *     too, never looked up a second time - with isInPageDirection, so
+   *     they read the page's way.
+   *
+   * A filter's options keep the rule: FilterOptionLabelsGuard reads every
+   * filter's options in the front ends and fails on a label that is
+   * neither a key nor marked.
    */
   isUserContent?: boolean | undefined;
   /*
@@ -74,11 +109,47 @@ export interface DropdownOption {
    */
   isInPageDirection?: boolean | undefined;
   /*
+   * The way the label reads, when the caller knows better than its letters:
+   * a page path in RUM User Flows ("/الرئيسية (12)") reads from the left on
+   * every page, as a path does in the address bar, whatever language its
+   * words are in (UserFlowFormat). Left out, the rules above decide.
+   */
+  labelDirection?: "ltr" | "rtl" | undefined;
+  /*
+   * The description is drawn as it is, never looked up as a translation
+   * key: something a person wrote - what was asked in a turn of a Code
+   * task - or words the picker already put in the reader's language. It
+   * reads the way its words are written (IsolatedLine), so an English
+   * request on an Arabic page keeps its full stop and its "…" at its own
+   * end and wraps from its own start, rather than being laid out right to
+   * left. Left out, the description is English to look up, read the
+   * page's way.
+   */
+  isDescriptionUserContent?: boolean | undefined;
+  /*
    * An archived value a record still has (Common/Utils/ArchivableValues):
    * a picker never lists one, but shows the one already picked, marked
    * Archived, so it can be kept or changed.
    */
   isArchived?: boolean | undefined;
+  /*
+   * A team, a label, an on-call policy or an on-call schedule, with what
+   * tells it from another of its kind of the same name (SharedNameOptions,
+   * #10064): records named alike before names were held to one record
+   * each keep their names. Among the options, those whose names read as
+   * one are marked with the pill their list draws, and a line that sets
+   * each apart - its description, or when it was made. Left out, nothing
+   * is marked.
+   */
+  sharedName?: SharedNameFacts | undefined;
+  /*
+   * A value a record still holds that names nothing now - a severity, a
+   * label or an on-call policy since deleted (#7807): its label says so
+   * ("No longer in this project"), and it is drawn in muted italics, as the
+   * record's own card draws it. It can be taken out like any pick, and is
+   * never offered for one (isDisabled).
+   */
+  isNotFound?: boolean | undefined;
   /*
    * Shown in the menu but never picked: a choice that is not open here,
    * with its description saying why ("Runs JavaScript steps only."). The
@@ -94,35 +165,107 @@ export interface DropdownOptionGroup {
   options: Array<DropdownOption>;
 }
 
+/*
+ * An option's label as its reader reads it, by the rule on isUserContent:
+ * the product's words looked up with `translate` (useTranslateValue's
+ * translateString), a name drawn as written. The menu, the value picked and
+ * a filter's chip all draw an option through this, so they never disagree.
+ */
+export function getDropdownOptionText(
+  option: Pick<DropdownOption, "label" | "isUserContent">,
+  translate: (value: string | undefined) => string | undefined,
+): string {
+  if (option.isUserContent) {
+    return option.label;
+  }
+
+  return translate(option.label) ?? option.label;
+}
+
 export { DROPDOWN_MENU_Z_INDEX };
 
+/*
+ * A compact picker's height (isCompact): a bar's 28px, and 44px under a
+ * finger, WCAG 2.2's comfortable target.
+ */
+export const DROPDOWN_COMPACT_CONTROL_HEIGHT_CLASS_NAME: string =
+  "!min-h-[28px] [@media(pointer:coarse)]:!min-h-11";
+
+/*
+ * What the open menu says when it has nothing to list, in the reader's
+ * language, when the caller words nothing of its own (noOptionsMessage):
+ * react-select's own "No options" was English on every page (#7805). A
+ * search that finds nothing says so; a list with nothing in it says that.
+ */
+export const DROPDOWN_NO_OPTIONS_MESSAGE: string = translationKey(
+  "No options available",
+);
+export const DROPDOWN_NO_MATCHES_MESSAGE: string =
+  translationKey("No matches found");
+
+// And while the options are on their way, unless the caller words it.
+export const DROPDOWN_LOADING_MESSAGE: string = translationKey("Loading...");
+
+// The empty menu's words, in English, by whether its search holds anything.
+export const getDropdownNoOptionsMessage: (inputValue: string) => string = (
+  inputValue: string,
+): string => {
+  return inputValue.trim()
+    ? DROPDOWN_NO_MATCHES_MESSAGE
+    : DROPDOWN_NO_OPTIONS_MESSAGE;
+};
+
 // What react-select hands a filter for each option it considers.
-interface SearchableOption {
+export interface SearchableOption {
   readonly label: string;
   readonly value: string;
   readonly data: DropdownOption;
 }
 
+export type DropdownSearchFilter = (
+  option: SearchableOption,
+  rawInput: string,
+) => boolean;
+
 /*
  * react-select's own filter — case- and accent-insensitive, trimmed — over
  * the label and value as before, and over an option's aliases too, so typing
  * a retired spelling ("Calcutta", "US/Eastern") still finds the option it
- * now lives under. An option without aliases is searched exactly as it was.
+ * now lives under.
+ *
+ * And over the label as the menu shows it, when the reader's language words
+ * it otherwise: a label is an English key, so a German reader who typed
+ * "Anderes" for the option listed as "Anderes Messaging-System..." (or
+ * "stimmt" for an operator) was told there were no options. The English
+ * still finds it too. An option shown as its own label - in English, or a
+ * name someone gave - is searched exactly as it was.
  */
-const filterOption: (option: SearchableOption, rawInput: string) => boolean =
-  createFilter<DropdownOption>({
+export const createDropdownSearchFilter: (
+  getShownLabel: (option: DropdownOption) => string,
+) => DropdownSearchFilter = (
+  getShownLabel: (option: DropdownOption) => string,
+): DropdownSearchFilter => {
+  return createFilter<DropdownOption>({
     stringify: (option: SearchableOption): string => {
-      return [option.label, option.value, ...(option.data.aliases || [])].join(
-        " ",
-      );
+      const shownLabel: string = getShownLabel(option.data);
+
+      return [
+        option.label,
+        option.value,
+        ...(option.data.aliases || []),
+        ...(shownLabel && shownLabel !== option.label ? [shownLabel] : []),
+      ].join(" ");
     },
   });
+};
 
 export interface ComponentProps {
   options: Array<DropdownOption | DropdownOptionGroup>;
   initialValue?: undefined | DropdownOption | Array<DropdownOption>;
   onClick?: undefined | (() => void);
   placeholder?: undefined | string;
+  // In the reader's words already: drawn as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   className?: undefined | string;
   onChange?:
     | undefined
@@ -136,7 +279,20 @@ export interface ComponentProps {
   id?: string | undefined;
   dataTestId?: string | undefined;
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   ariaLabelledby?: string | undefined;
+  /*
+   * The id of the box a person types into: a <label htmlFor> names the
+   * picker by it, and pressing the label puts the focus in the picker, as
+   * it did for the raw <select> the picker replaced. `id` names the box
+   * around the picker instead.
+   */
+  inputId?: string | undefined;
   // What describes the list besides its error, read first: its field's help.
   ariaDescribedby?: string | undefined;
   disabled?: boolean | undefined;
@@ -170,13 +326,16 @@ export interface ComponentProps {
   autoFocus?: boolean | undefined;
   /*
    * The options are on their way: the control shows a spinner and the open
-   * menu says loadingMessage (in the reader's language).
+   * menu says loadingMessage (in the reader's language). Left out, it says
+   * "Loading...", looked up here.
    */
   isLoading?: boolean | undefined;
   loadingMessage?: string | undefined;
   /*
    * What the open menu says when no option matches what was typed, in the
-   * reader's language. Left out: react-select's own "No options".
+   * reader's language. Left out, the product's own words, looked up here:
+   * "No matches found" after a search, "No options available" before one
+   * (getDropdownNoOptionsMessage).
    */
   noOptionsMessage?: ((inputValue: string) => string) | undefined;
   // The menu opened: a list that is read only once it is needed.
@@ -197,6 +356,15 @@ export interface ComponentProps {
    * list stays open, at the same place, for the next one.
    */
   closeMenuOnSelect?: boolean | undefined;
+  /*
+   * The picker of a bar of small controls - a list's rows per page, a
+   * chart's sort, a query builder's field - 28px tall with the bar's small
+   * words, where a 40px field stood taller than every control beside it.
+   * The border, focus ring, menu, search, keyboard and dark look are every
+   * other picker's; under a finger it is 44px tall, as the bar's buttons
+   * are (#9136). Off unless set: a form's field keeps its 40px.
+   */
+  isCompact?: boolean | undefined;
 }
 
 // Whether text names an option of the list, as a typed value would.
@@ -238,6 +406,23 @@ export const SINGLE_SELECT_WRAPPED_VALUE_LABEL_CLASS_NAME: string =
 
 export const MULTI_SELECT_CHIP_LABEL_CLASS_NAME: string =
   "min-w-0 whitespace-normal [overflow-wrap:anywhere] text-sm font-medium text-gray-900";
+
+/*
+ * A picked value that names nothing now (isNotFound), in the muted italics
+ * a rule's card says "No longer in this project" in.
+ */
+export const NOT_FOUND_VALUE_LABEL_CLASS_NAME: string =
+  "min-w-0 whitespace-normal [overflow-wrap:anywhere] text-sm font-normal italic text-gray-500";
+
+/*
+ * A description someone wrote, under its option in the open menu
+ * (isDescriptionUserContent): the description's look, on lines that wrap
+ * and break a word too long for the menu - which also tells IsolatedLine
+ * it is more than one line, so one that reads the other way from the page
+ * is as wide as its words at the page's start, each line from its own.
+ */
+export const DROPDOWN_OPTION_TYPED_DESCRIPTION_CLASS_NAME: string =
+  "whitespace-normal [overflow-wrap:anywhere] text-xs text-gray-500";
 
 /*
  * The colours of one option in the open menu. A picked option is indigo-200,
@@ -303,12 +488,12 @@ const Dropdown: FunctionComponent<ComponentProps> = (
   const getOptionLabelText: (option: DropdownOption) => string = (
     option: DropdownOption,
   ): string => {
-    if (option.isUserContent) {
-      return option.label;
-    }
-
-    return tx(option.label) ?? option.label;
+    return getDropdownOptionText(option, tx);
   };
+
+  // Typing finds an option by the words the menu shows, and by its English.
+  const filterOption: DropdownSearchFilter =
+    createDropdownSearchFilter(getOptionLabelText);
 
   /*
    * Which way an option's label reads, picked or listed: the page's way
@@ -321,6 +506,10 @@ const Dropdown: FunctionComponent<ComponentProps> = (
   ) => "ltr" | "rtl" | undefined = (
     option: DropdownOption,
   ): "ltr" | "rtl" | undefined => {
+    if (option.labelDirection) {
+      return option.labelDirection;
+    }
+
     return getDropdownLabelDirection({
       label: option.label,
       shownText: getOptionLabelText(option),
@@ -347,6 +536,26 @@ const Dropdown: FunctionComponent<ComponentProps> = (
       return [item];
     },
   );
+
+  /*
+   * The options whose records share a name, each with its list's pill and
+   * what sets it apart (SharedNameOptions, #10064), in the reader's
+   * language: found among every option, whatever the search shows.
+   */
+  const sharedNameMarks: Map<string, SharedNameMark> = getSharedNameMarks(
+    flatOptions,
+    createTranslator(translateString, undefined, { drawsOnPage: true }),
+  );
+
+  const getSharedNameMark: (
+    option: DropdownOption,
+  ) => SharedNameMark | undefined = (
+    option: DropdownOption,
+  ): SharedNameMark | undefined => {
+    return option.sharedName
+      ? sharedNameMarks.get(getSharedNameOptionKey(option.value))
+      : undefined;
+  };
 
   /*
    * An option's own value wins over another option's alias, so adding an
@@ -713,12 +922,24 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           );
         })}
         {hiddenLabelCount > 0 ? (
-          <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-            +{hiddenLabelCount}
-          </span>
+          <Pill
+            text={`+${hiddenLabelCount}`}
+            isUserContent={true}
+            tone={PillTone.Neutral}
+            isDotHidden={true}
+          />
         ) : null}
       </div>
     );
+  };
+
+  // A compact picker's pick is in its bar's small words too (isCompact).
+  const getCompactLabelClassName: (className: string) => string = (
+    className: string,
+  ): string => {
+    return props.isCompact
+      ? className.replace("text-sm", "text-xs")
+      : className;
   };
 
   const formatDropdownOptionLabel: (
@@ -738,6 +959,8 @@ const Dropdown: FunctionComponent<ComponentProps> = (
       normalizedLabels.length - visibleLabels.length,
       0,
     );
+    const sharedNameMark: SharedNameMark | undefined =
+      getSharedNameMark(option);
 
     if (meta.context === "value") {
       /*
@@ -761,15 +984,18 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           <div className="flex min-w-0 max-w-full items-center gap-2">
             {renderOptionColorIndicator(option.color)}
             <span
-              className={
-                props.isMultiSelect
-                  ? MULTI_SELECT_CHIP_LABEL_CLASS_NAME
-                  : props.wrapsPickedValue
-                    ? SINGLE_SELECT_WRAPPED_VALUE_LABEL_CLASS_NAME
-                    : SINGLE_SELECT_VALUE_LABEL_CLASS_NAME
-              }
+              className={getCompactLabelClassName(
+                option.isNotFound
+                  ? NOT_FOUND_VALUE_LABEL_CLASS_NAME
+                  : props.isMultiSelect
+                    ? MULTI_SELECT_CHIP_LABEL_CLASS_NAME
+                    : props.wrapsPickedValue
+                      ? SINGLE_SELECT_WRAPPED_VALUE_LABEL_CLASS_NAME
+                      : SINGLE_SELECT_VALUE_LABEL_CLASS_NAME,
+              )}
               dir={getOptionLabelDirection(option)}
               data-testid="dropdown-value-label"
+              data-not-found={option.isNotFound ? "true" : undefined}
             >
               {getOptionLabelText(option)}
             </span>
@@ -782,6 +1008,14 @@ const Dropdown: FunctionComponent<ComponentProps> = (
                 isCompact={Boolean(props.isMultiSelect)}
                 dataTestId="dropdown-archived-tag"
               />
+            ) : null}
+            {/*
+             * One of records that share a name: what sets the one picked
+             * apart, quieter than its name, so two picked twins read as
+             * two (#10064).
+             */}
+            {sharedNameMark ? (
+              <SharedNameValueDetail mark={sharedNameMark} />
             ) : null}
           </div>
           {renderAssociatedLabels(
@@ -814,11 +1048,36 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           {option.isArchived ? (
             <ArchivedTag dataTestId="dropdown-archived-tag" />
           ) : null}
+          {/*
+           * Another option has the same name: the pill its list draws
+           * beside it (#9746, #10064).
+           */}
+          {sharedNameMark ? <SharedNamePill mark={sharedNameMark} /> : null}
         </div>
-        {option.description ? (
-          <span className="text-xs text-gray-500">
+        {option.description && option.isDescriptionUserContent ? (
+          <IsolatedLine
+            as="span"
+            text={option.description}
+            className={DROPDOWN_OPTION_TYPED_DESCRIPTION_CLASS_NAME}
+            dataTestId="dropdown-option-description"
+          />
+        ) : option.description ? (
+          <span
+            className="text-xs text-gray-500"
+            data-testid="dropdown-option-description"
+          >
             {tx(option.description) ?? option.description}
           </span>
+        ) : null}
+        {/*
+         * What sets it apart from the others of its name: its owner's words
+         * as written, or when it was made, in the reader's language.
+         */}
+        {sharedNameMark ? (
+          <SharedNameDetail
+            mark={sharedNameMark}
+            className={DROPDOWN_OPTION_TYPED_DESCRIPTION_CLASS_NAME}
+          />
         ) : null}
         {renderAssociatedLabels(visibleLabels, meta.context, hiddenLabelCount)}
       </div>
@@ -859,10 +1118,10 @@ const Dropdown: FunctionComponent<ComponentProps> = (
         GroupBase<DropdownOption>
       >,
     ): ReactElement => {
-      const optionLabel: string = removeProps.data.isUserContent
-        ? removeProps.data.label
-        : translateStringRef.current(removeProps.data.label) ??
-          removeProps.data.label;
+      const optionLabel: string = getDropdownOptionText(
+        removeProps.data,
+        translateStringRef.current,
+      );
 
       return (
         <ReactSelectComponents.MultiValueRemove
@@ -871,6 +1130,8 @@ const Dropdown: FunctionComponent<ComponentProps> = (
             ...removeProps.innerProps,
             "aria-label": createTranslator(
               translateStringRef.current,
+              undefined,
+              { drawsOnPage: true },
             ).translateTemplate("Remove {{option}}", { option: optionLabel }),
           }}
         />
@@ -1006,27 +1267,32 @@ const Dropdown: FunctionComponent<ComponentProps> = (
       }
     : {};
 
-  // What the open menu says while loading, or when nothing matches.
-  const menuMessageProps: Record<string, unknown> = {};
+  /*
+   * What the open menu says while loading, or when nothing matches: the
+   * caller's words, already in the reader's language, or the product's
+   * own, looked up here. react-select's own "Loading..." and "No options"
+   * were English on every page.
+   */
+  const loadingMessage: string =
+    props.loadingMessage || tx(DROPDOWN_LOADING_MESSAGE) || "";
+  const noOptionsMessage: (inputValue: string) => string =
+    props.noOptionsMessage ||
+    ((inputValue: string): string => {
+      return tx(getDropdownNoOptionsMessage(inputValue)) || "";
+    });
 
-  if (props.loadingMessage) {
-    const loadingMessage: string = props.loadingMessage;
-
-    menuMessageProps["loadingMessage"] = (): string => {
+  const menuMessageProps: Record<string, unknown> = {
+    loadingMessage: (): string => {
       return loadingMessage;
-    };
-  }
-
-  if (props.noOptionsMessage) {
-    const noOptionsMessage: (inputValue: string) => string =
-      props.noOptionsMessage;
-
-    menuMessageProps["noOptionsMessage"] = (input: {
-      inputValue: string;
-    }): string => {
+    },
+    noOptionsMessage: (input: { inputValue: string }): string => {
       return noOptionsMessage(input.inputValue);
-    };
-  }
+    },
+  };
+
+  // A compact picker's words and chevron are the small ones of its bar.
+  const textSizeClassName: string = props.isCompact ? "text-xs" : "text-sm";
+  const indicatorPadding: number = props.isCompact ? 4 : 8;
 
   return (
     <div
@@ -1060,21 +1326,36 @@ const Dropdown: FunctionComponent<ComponentProps> = (
         onFocus={() => {
           props.onFocus?.();
         }}
-        aria-label={tx(props.ariaLabel)}
+        aria-label={
+          props.isAriaLabelTranslated ? props.ariaLabel : tx(props.ariaLabel)
+        }
         aria-labelledby={props.ariaLabelledby}
+        {...(props.inputId ? { inputId: props.inputId } : {})}
         aria-invalid={props.error ? true : undefined}
         classNames={{
           control: (
             state: ControlProps<DropdownOption, boolean, GroupBase<any>>,
           ): string => {
+            /*
+             * One fill, never two: a locked dropdown is grey, as a locked
+             * Input is. With !bg-white always on the control and
+             * !bg-gray-100 added for a locked one, the stylesheet's order
+             * decided, and white won - a locked dropdown looked as open
+             * as any other until someone tried it.
+             */
             const classes: Array<string> = [
-              "!min-h-[40px] !rounded-lg !border !bg-white !shadow-sm !transition-all !duration-150",
+              props.isCompact
+                ? DROPDOWN_COMPACT_CONTROL_HEIGHT_CLASS_NAME
+                : "!min-h-[40px]",
+              "!rounded-lg !border !shadow-sm !transition-all !duration-150",
               state.isFocused
                 ? "!border-indigo-400 !ring-2 !ring-indigo-100"
-                : "!border-gray-300 hover:!border-indigo-300",
+                : state.isDisabled
+                  ? "!border-gray-300"
+                  : "!border-gray-300 hover:!border-indigo-300",
               state.isDisabled
                 ? "!bg-gray-100 !text-gray-400"
-                : "!cursor-pointer",
+                : "!bg-white !cursor-pointer",
             ];
 
             if (props.error) {
@@ -1084,22 +1365,25 @@ const Dropdown: FunctionComponent<ComponentProps> = (
             return classes.join(" ");
           },
           valueContainer: () => {
-            return "!gap-2 !px-2";
+            return props.isCompact ? "!gap-2 !px-2 !py-0" : "!gap-2 !px-2";
           },
           placeholder: () => {
-            return "text-sm text-gray-400";
+            return `${textSizeClassName} text-gray-400`;
           },
           input: () => {
-            return "text-sm text-gray-900";
+            return `${textSizeClassName} text-gray-900`;
           },
           singleValue: () => {
-            return "text-sm text-gray-900 font-medium";
+            return `${textSizeClassName} text-gray-900 font-medium`;
           },
           indicatorsContainer: () => {
             return "!gap-1 !px-1";
           },
-          dropdownIndicator: () => {
-            return "text-gray-500 transition-colors duration-150 hover:text-indigo-400";
+          // A locked picker's chevron never lights up: nothing can open it.
+          dropdownIndicator: (state: { isDisabled: boolean }) => {
+            return state.isDisabled
+              ? "text-gray-500"
+              : "text-gray-500 transition-colors duration-150 hover:text-indigo-400";
           },
           clearIndicator: () => {
             return "text-gray-400 transition-colors duration-150 hover:text-red-500";
@@ -1161,7 +1445,7 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           ): CSSObjectWithLabel => {
             return {
               ...provided,
-              padding: 8,
+              padding: indicatorPadding,
             };
           },
           clearIndicator: (
@@ -1169,8 +1453,14 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           ): CSSObjectWithLabel => {
             return {
               ...provided,
-              padding: 8,
+              padding: indicatorPadding,
             };
+          },
+          // A compact picker's search line takes no room of its own.
+          input: (provided: CSSObjectWithLabel): CSSObjectWithLabel => {
+            return props.isCompact
+              ? { ...provided, margin: 0, paddingTop: 0, paddingBottom: 0 }
+              : provided;
           },
           indicatorSeparator: (): CSSObjectWithLabel => {
             return {
@@ -1249,8 +1539,8 @@ const Dropdown: FunctionComponent<ComponentProps> = (
            * A message of the caller's own is a sentence or two ("Could not
            * load the components of status.example.com. Type a component's
            * name..."): it starts where the options start, as text reads,
-           * not centred line by line. react-select's own "No options"
-           * stays centred.
+           * not centred line by line. The product's own short line ("No
+           * matches found") stays centred, as react-select drew its own.
            */
           noOptionsMessage: (
             provided: CSSObjectWithLabel,
@@ -1275,6 +1565,19 @@ const Dropdown: FunctionComponent<ComponentProps> = (
         isLoading={Boolean(props.isLoading)}
         closeMenuOnSelect={props.closeMenuOnSelect ?? true}
         {...menuMessageProps}
+        onKeyDown={(event: React.KeyboardEvent<HTMLElement>): void => {
+          /*
+           * With its menu closed, Escape is not the picker's: the dialog
+           * around it closes, as it did for a raw <select> (DropdownEscape).
+           */
+          if (
+            event.key === "Escape" &&
+            (event.target as HTMLElement).getAttribute("aria-expanded") !==
+              "true"
+          ) {
+            passEscapeOn(event.nativeEvent);
+          }
+        }}
         onMenuOpen={() => {
           props.onMenuOpen?.();
         }}
@@ -1285,7 +1588,11 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           props.onSearchTextChange?.(inputValue);
         }}
         filterOption={filterOption}
-        placeholder={tx(props.placeholder) ?? props.placeholder}
+        placeholder={
+          props.isPlaceholderTranslated
+            ? props.placeholder
+            : tx(props.placeholder) ?? props.placeholder
+        }
         options={props.options as any}
         onChange={(option: any | null) => {
           if (option) {

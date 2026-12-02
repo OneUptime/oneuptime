@@ -74,6 +74,7 @@ import {
 import Columns from "Common/UI/Components/ModelTable/Columns";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -93,6 +94,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 /*
  * ARCHIVE AND UNARCHIVE FOR THE VALUES RECORDS PICK FROM
@@ -597,6 +599,8 @@ const useArchivableValues: <T extends BaseModel>(
       title: "Name",
       type: FieldType.Text,
       isNotCustomizable: true,
+      // A badge: its words read their own way (Pill), its dot the page's.
+      getLineText: drawsItsOwnLines,
       getElement: (item: T): ReactElement => {
         if (data.getNameElement) {
           return data.getNameElement(item);
@@ -607,6 +611,10 @@ const useArchivableValues: <T extends BaseModel>(
             isMinimal={true}
             color={(item.getColumnValue("color") as Color) || Gray500}
             text={readName(item)}
+            isUserContent={isRecordNameAsWritten(
+              definition.tableName,
+              readName(item),
+            )}
           />
         );
       },
@@ -686,6 +694,7 @@ const useArchivableValues: <T extends BaseModel>(
               model.singularName ||
               "",
           })}
+          isTitleTranslated={true}
           description={
             <div data-testid="archivable-value-archive-confirmation">
               <p>{translator.translateText(copy.archiveMessage)}</p>

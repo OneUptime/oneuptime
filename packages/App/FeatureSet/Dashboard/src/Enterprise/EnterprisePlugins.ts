@@ -54,6 +54,11 @@ export interface AuditLogsTableProps {
   title: string;
   description: string;
   resourceType?: string | undefined;
+  /*
+   * Entries about any of these types, where a page lists the history of a
+   * family of records rather than one: a product's rules (#10290).
+   */
+  resourceTypes?: ReadonlyArray<string> | undefined;
   resourceId?: ObjectID | undefined;
   /*
    * Lists every entry that rolls up to this resource: its own, and those of
@@ -130,7 +135,7 @@ export interface StatusPageSettingCardProps {
 }
 
 /*
- * Props of a status page's Powered by OneUptime card (Advanced Settings),
+ * Props of a status page's Powered by OneUptime card (Settings),
  * which waits folded under the page's More settings: it tells the page
  * whether visitors see the line, once read and after each save, so the
  * folded header can mark it while the line is hidden.
@@ -188,8 +193,13 @@ export interface IpAllowlistCardProps {
   description: string;
   editButtonText: string;
   fieldDescription: string;
-  // Shown while no allow-list is set.
+  // Shown while no allow-list is set: English, looked up by the card.
   emptyText: string;
+  /*
+   * The empty text is in the reader's words already: drawn as given, never
+   * looked up again (#8423).
+   */
+  isEmptyTextTranslated?: boolean | undefined;
   // Shown for an allow-list with no address in it.
   noAddressText: string;
   // The test id of the list of entries.

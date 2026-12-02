@@ -61,6 +61,10 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormBuilderData",
   () => {
     return {
+      // The real module, its loaders replaced below.
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormBuilderData",
+      ) as Record<string, unknown>),
       __esModule: true,
       loadFormCustomFields: (...args: Array<unknown>): unknown => {
         return loadCustomFieldsMock(...args);
@@ -146,10 +150,13 @@ jest.mock("../../../UI/Utils/Project", () => {
 
 import FormBuilder from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/Builder/FormBuilder";
 import { FORM_BRANDING_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/Branding/FormBrandingValues";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import File from "../../../Models/DatabaseModels/File";
 import MimeType from "../../../Types/File/MimeType";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
 import {
   FormField,
@@ -160,6 +167,7 @@ import { FormTargetOptionsSource } from "../../../Types/Form/FormTargetCatalog";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import Field from "../../../UI/Components/Forms/Types/Field";
 import ObjectID from "../../../Types/ObjectID";
+import { subscribeToModelHeaderChanged } from "../../../UI/Components/Page/ModelHeaderEvents";
 import PermissionGate, {
   ModelAction,
   PermissionGateResult,
@@ -829,15 +837,35 @@ describe("Preview and the name and description", () => {
     // Saved: the header reads the new name, and the draft is still there.
     (stored as StoredForm).name = "Report an Outage";
 
-    await act(async () => {
-      (dialog["onSuccess"] as () => void)();
+    /*
+     * And the page's heading - "Form - Report an Outage", the layout's
+     * ModelPage - is told to read it again, once, for this form (issue
+     * #6766: it kept the old name until a reload).
+     */
+    const headingsTold: Array<string> = [];
+    const stopListening: () => void = subscribeToModelHeaderChanged({
+      modelType: Form,
+      modelId: new ObjectID(FORM_ID),
+      onChanged: (): void => {
+        headingsTold.push(FORM_ID);
+      },
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("form-builder-name")).toHaveTextContent(
-        "Report an Outage",
-      );
-    });
+    try {
+      await act(async () => {
+        (dialog["onSuccess"] as () => void)();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("form-builder-name")).toHaveTextContent(
+          "Report an Outage",
+        );
+      });
+      expect(headingsTold).toEqual([FORM_ID]);
+    } finally {
+      stopListening();
+    }
+
     expect(questionIds()).toHaveLength(defaultFields().length + 1);
     expect(status()).toHaveTextContent(FormsCopy.unsavedChanges);
   });
@@ -1030,4 +1058,67 @@ describe("someone who may not edit the form", () => {
     expect(model).toBeInstanceOf(Form);
     expect(action).toBe(ModelAction.Update);
   });
+
+  test.each([
+    [
+      FormTargetType.Incident,
+      Incident,
+      "You need the Create Incident permission.",
+    ],
+    [FormTargetType.Alert, Alert, "You need the Create Alert permission."],
+    [
+      FormTargetType.ScheduledMaintenance,
+      ScheduledMaintenance,
+      "You need the Create Scheduled Maintenance permission.",
+    ],
+  ])(
+    "someone who may edit forms but may not create %s sees questions read-only while name and branding stay editable",
+    async (
+      targetType: FormTargetType,
+      targetModel: new () => unknown,
+      reason: string,
+    ) => {
+      stored = {
+        name: "Report a Problem",
+        description: "Tell us what is wrong.",
+        targetType,
+        fields: startingFields(targetType),
+      };
+
+      getJestSpyOn(PermissionGate, "check").mockImplementation(((
+        model: unknown,
+      ): PermissionGateResult => {
+        return model instanceof targetModel
+          ? { isAllowed: false, disabledReason: reason }
+          : { isAllowed: true };
+      }) as never);
+
+      await renderBuilder();
+
+      expect(screen.getByTestId("form-builder-read-only")).toHaveTextContent(
+        reason,
+      );
+      expect(
+        screen.queryByTestId("form-builder-palette"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen
+          .queryAllByTestId("card-button")
+          .some((button: HTMLElement): boolean => {
+            return (button.textContent || "").includes(FormsCopy.saveChanges);
+          }),
+      ).toBe(false);
+
+      // Form-only edits (name, description, branding) still take Edit Form alone.
+      expect(
+        screen.getByTestId("form-builder-edit-details"),
+      ).toBeInTheDocument();
+      await click(
+        within(screen.getByTestId("form-branding")).getByTestId(
+          "folded-section-header",
+        ),
+      );
+      expect(screen.getByTestId("form-branding-edit")).toBeInTheDocument();
+    },
+  );
 });

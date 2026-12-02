@@ -100,10 +100,63 @@ describe("records with no labels of their own", () => {
 
     expect(anyKind).toEqual({
       AutoRemediationSuggestion: ["resourceId"],
+      /*
+       * The Runner or AI agent a minted code repository token was handed to
+       * (workerId), which kind the run says. Only OneUptime reads the table
+       * (every access list is empty, and it has no API), so no read of it
+       * runs under a block.
+       */
+      CodeRepositoryMintedToken: ["workerId"],
+      /*
+       * The resource that turned a compliance framework off for its own
+       * stores (resourceId): a Kubernetes cluster, a container host, a
+       * database, a cloud resource or a service, which kind its
+       * resourceType column says (#9555). People read the table through
+       * its API, and a resource's settings are its own: a grant of the
+       * Data Security check setting permissions limited to labels keeps
+       * the settings of the resources that carry them, and a block with
+       * labels leaves out those of a resource that carries one - the
+       * label scope PermissionScopeNarrowing offers for those permissions.
+       */
+      DataSecurityComplianceSetting: ["resourceId"],
       InventoryItem: ["resourceId"],
+      /*
+       * The incident or alert an owner notification is about (resourceId),
+       * and the record whose notification it is (eventId: the incident or
+       * alert, its state change, its note or its owner row, which kind its
+       * `kind` column says), so one owner is told once (#8199, #8517). Only
+       * OneUptime reads the table (every access list is empty, and it has
+       * no API), so no read of it runs under a block.
+       */
+      OwnerNotificationDelivery: ["eventId", "resourceId"],
+      /*
+       * The public note a request to approve was about - an incident's, an
+       * episode's or a scheduled maintenance event's, which kind its note
+       * column says - so the unique index holds each request once. Only
+       * OneUptime reads the table (every access list is empty, and it has
+       * no API), so no read of it runs under a block.
+       */
+      PublicNoteApprovalRequest: ["noteId"],
       RecommendationDismissal: ["resourceId"],
       ResourceAiAgent: ["resourceId"],
       RunnerJob: ["assignedAgentId", "resourceId"],
+      /*
+       * The connection a destination enforces the blocklist through
+       * (connectionId): a security event connection or a cloud
+       * connection, which kind its provider column says (#10338). People
+       * read the table through the Blocklist page, and a block with labels
+       * leaves out the rows of a connection that carries one.
+       */
+      SecurityBlockEnforcement: ["connectionId"],
+      /*
+       * The record that shows an inline image (recordId), of the kind its
+       * recordTableName column names: an incident, a note, a monitor... -
+       * any record that can show images (#11478). Only OneUptime reads the
+       * table (every access list is empty, and it has no API), so no read
+       * of it runs under a block: the image route reads each record again
+       * as the person, through its own service.
+       */
+      ShownImage: ["recordId"],
       /*
        * The record an import created, of the kind its `kind` column names
        * (a monitor, a policy, a team...), so of any kind. Only OneUptime
@@ -112,6 +165,14 @@ describe("records with no labels of their own", () => {
        * weigh the record against every model that carries labels.
        */
       ToolImportRecord: ["recordId"],
+      /*
+       * The incident, episode or scheduled maintenance event the note a
+       * kept approval message asks about is on - which kind, its note
+       * column says - read to replace the message once the record is
+       * deleted. Only OneUptime reads the table (every access list is
+       * empty, and it has no API), so no read of it runs under a block.
+       */
+      WorkspacePublicNoteApprovalMessage: ["recordId"],
     });
   });
 

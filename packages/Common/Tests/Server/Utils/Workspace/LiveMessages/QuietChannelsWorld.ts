@@ -17,6 +17,10 @@ import OnCallDutyPolicySchedule from "../../../../../Models/DatabaseModels/OnCal
 import Team from "../../../../../Models/DatabaseModels/Team";
 import User from "../../../../../Models/DatabaseModels/User";
 import UserOnCallLogTimeline from "../../../../../Models/DatabaseModels/UserOnCallLogTimeline";
+import {
+  ON_CALL_PAGE_CHANNELS,
+  OnCallPageNotificationMethods,
+} from "../../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import WorkspaceNotificationRule from "../../../../../Models/DatabaseModels/WorkspaceNotificationRule";
 import WorkspaceProjectAuthToken from "../../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import DatabaseConfig from "../../../../../Server/DatabaseConfig";
@@ -88,9 +92,11 @@ import OnCallEscalationAdvance from "../../../../../Server/Utils/OnCall/OnCallEs
 import UserNotificationEventType from "../../../../../Types/UserNotification/UserNotificationEventType";
 import UserNotificationStatus from "../../../../../Types/UserNotification/UserNotificationStatus";
 import NotificationRuleEventType from "../../../../../Types/Workspace/NotificationRules/EventType";
+import { NotificationRuleUpdateKind } from "../../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationRuleWorkspaceChannel from "../../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
 import PositiveNumber from "../../../../../Types/PositiveNumber";
+import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import FeedMarkdown, {
   mdText,
   MarkdownText,
@@ -347,6 +353,19 @@ export default class QuietChannelsWorld {
    * where it was asked for (OnCallPolicyRunMessage's page request places).
    */
   public recordTitle: string | undefined = undefined;
+  /*
+   * The updates the rule chose (its Updates step), when a suite sets them.
+   * Left unset, the rule posts every update, as a rule saved before rules
+   * chose does.
+   */
+  public ruleUpdatesToPost: Array<NotificationRuleUpdateKind> | undefined =
+    undefined;
+  /*
+   * The Microsoft Teams chats the OneUptime app was added to, by id, as the
+   * project's connection lists them (miscData.availableChats): a suite that
+   * pages from a chat lists it here. None by default.
+   */
+  public teamsChats: Record<string, JSONObject> = {};
 
   // The people in the project, and the rule's people for a new channel.
   public members: Set<string> = new Set<string>([
@@ -474,6 +493,23 @@ export default class QuietChannelsWorld {
         return [this.workspaceRule(data.workspaceType)];
       }) as never);
 
+    /*
+     * The project's rules, as stored: the same one rule, for every kind of
+     * record. An on-call run's message is Paging, posted only in the
+     * record's channels whose rule wants Paging (NotificationRuleUpdates),
+     * so posting it reads the rules the record's channels name. The rule
+     * posts every update unless a suite sets ruleUpdatesToPost.
+     */
+    jest
+      .spyOn(WorkspaceNotificationRuleService, "findBy")
+      .mockImplementation((async (data: {
+        query: { workspaceType?: WorkspaceType };
+      }): Promise<Array<WorkspaceNotificationRule>> => {
+        return data.query.workspaceType
+          ? [this.workspaceRule(data.query.workspaceType)]
+          : [];
+      }) as never);
+
     jest
       .spyOn(WorkspaceNotificationLogService, "create")
       .mockImplementation((async (data: { data: unknown }) => {
@@ -561,6 +597,9 @@ export default class QuietChannelsWorld {
       inviteTeamsToNewChannel: [],
       shouldInviteOwnersToNewChannel: true,
       shouldAutomaticallyInviteOnCallUsersToNewChannel: true,
+      ...(this.ruleUpdatesToPost
+        ? { updatesToPost: this.ruleUpdatesToPost }
+        : {}),
     } as never;
     return rule;
   }
@@ -583,7 +622,7 @@ export default class QuietChannelsWorld {
           serviceUrl: "https://smba.trafficmanager.net/teams/",
         },
       },
-      availableChats: {},
+      availableChats: this.teamsChats,
     };
   }
 
@@ -890,16 +929,40 @@ export default class QuietChannelsWorld {
           return this.ruleModel(script);
         });
       }) as never);
+    /*
+     * A rule read as the database answers it: of the policy's rules, those
+     * the query names - by their place, by their id - in the order it sorts
+     * them, the first. A run starts at the policy's first rule, the lowest
+     * place, which need not be 1: that read names no place and sorts by it
+     * (findFirstOfPolicy, #9369).
+     */
     jest
       .spyOn(OnCallDutyPolicyEscalationRuleService, "findOneBy")
       .mockImplementation((async (data: {
-        query: { order?: number };
+        query: { order?: number; _id?: ObjectID | string };
+        sort?: { order?: SortOrder };
       }): Promise<OnCallDutyPolicyEscalationRule | null> => {
-        const script: RuleScript | undefined = this.rules.find(
+        const named: Array<RuleScript> = this.rules.filter(
           (candidate: RuleScript): boolean => {
-            return candidate.order === data.query.order;
+            return (
+              (data.query.order === undefined ||
+                candidate.order === data.query.order) &&
+              (data.query._id === undefined ||
+                candidate.id.toString() === data.query._id.toString())
+            );
           },
         );
+
+        if (data.sort?.order) {
+          const direction: number =
+            data.sort.order === SortOrder.Descending ? -1 : 1;
+
+          named.sort((a: RuleScript, b: RuleScript): number => {
+            return (a.order - b.order) * direction;
+          });
+        }
+
+        const script: RuleScript | undefined = named[0];
         return script ? this.ruleModel(script) : null;
       }) as never);
     /*
@@ -1117,17 +1180,57 @@ export default class QuietChannelsWorld {
 
     this.installDirectPages(hook);
 
+    /*
+     * The step's own list of the channels its page went out by, kept by
+     * the notifications' hooks (refreshNotificationChannels) in a
+     * transaction of its own: its statements, answered from the rows here.
+     */
+    jest
+      .spyOn(OnCallDutyPolicyExecutionLogTimelineService, "executeTransaction")
+      .mockImplementation((async (
+        run: (entityManager: unknown) => Promise<unknown>,
+      ): Promise<unknown> => {
+        return await run({
+          query: async (
+            sql: string,
+            parameters: Array<unknown>,
+          ): Promise<Array<Record<string, unknown>>> => {
+            return this.answerStepChannelsStatement(sql, parameters);
+          },
+        });
+      }) as never);
+
     // How each page reached its person.
     jest
       .spyOn(UserOnCallLogTimelineService, "findBy")
       .mockImplementation((async (data: {
-        query: { _id?: unknown; onCallDutyPolicyExecutionLogId?: unknown };
+        query: {
+          _id?: unknown;
+          onCallDutyPolicyExecutionLogId?: unknown;
+          onCallDutyPolicyExecutionLogTimelineId?: unknown;
+        };
       }): Promise<Array<UserOnCallLogTimeline>> => {
         if (data.query._id) {
           const ids: Array<string> = idsOfAnyFilter(data.query._id);
           return this.deliveries.filter(
             (delivery: UserOnCallLogTimeline): boolean => {
               return ids.includes(delivery.id!.toString());
+            },
+          );
+        }
+
+        // One page's notifications: the record's feed names their channels.
+        if (data.query.onCallDutyPolicyExecutionLogTimelineId) {
+          const stepId: string = String(
+            data.query.onCallDutyPolicyExecutionLogTimelineId,
+          );
+
+          return this.deliveries.filter(
+            (delivery: UserOnCallLogTimeline): boolean => {
+              return (
+                delivery.onCallDutyPolicyExecutionLogTimelineId?.toString() ===
+                stepId
+              );
             },
           );
         }
@@ -1247,6 +1350,8 @@ export default class QuietChannelsWorld {
       delivery.projectId = PROJECT_ID;
       delivery.userId = userId;
       delivery.onCallDutyPolicyExecutionLogId = this.run!.id!;
+      delivery.onCallDutyPolicyExecutionLogTimelineId = stepId;
+      delivery.createdAt = this.nextDeliveryTime();
       delivery.status = UserNotificationStatus.Sending;
       delivery[method] = ObjectID.generate();
       this.deliveries.push(delivery);
@@ -1302,6 +1407,247 @@ export default class QuietChannelsWorld {
       },
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * The deliveries' own clock: the run's, a millisecond on for each, so the
+   * page's notifications are in the order they went out.
+   */
+  private deliveriesWritten: number = 0;
+
+  private nextDeliveryTime(): Date {
+    this.deliveriesWritten++;
+    return new Date(this.clock.getTime() + this.deliveriesWritten);
+  }
+
+  /*
+   * What the run's Execution Timeline shows as "Notified Via" on a person's
+   * page: the channels its step keeps (#6585) - null for one that keeps no
+   * list.
+   */
+  public notifiedVia(userId: ObjectID): unknown {
+    return this.latestPageOf(userId)?.notificationChannels ?? null;
+  }
+
+  /*
+   * A statement of the step's own list of the channels its page went out by
+   * (OnCallDutyPolicyExecutionLogTimelineService.refreshNotificationChannels),
+   * answered from the rows kept here: the step's row, the step's
+   * notifications as Postgres hands them back, and the list written.
+   */
+  private answerStepChannelsStatement(
+    sql: string,
+    parameters: Array<unknown>,
+  ): Array<Record<string, unknown>> {
+    if (sql.includes('FROM "OnCallDutyPolicyExecutionLogTimeline"')) {
+      const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
+        this.steps.find(
+          (candidate: OnCallDutyPolicyExecutionLogTimeline): boolean => {
+            return candidate.id!.toString() === String(parameters[0]);
+          },
+        );
+
+      return step
+        ? [{ notificationChannels: step.notificationChannels ?? null }]
+        : [];
+    }
+
+    if (sql.includes('FROM "UserOnCallLogTimeline"')) {
+      return this.deliveries
+        .filter((delivery: UserOnCallLogTimeline): boolean => {
+          return (
+            delivery.onCallDutyPolicyExecutionLogTimelineId?.toString() ===
+            String(parameters[0])
+          );
+        })
+        .map((delivery: UserOnCallLogTimeline): Record<string, unknown> => {
+          const row: Record<string, unknown> = { status: delivery.status };
+
+          for (const info of ON_CALL_PAGE_CHANNELS) {
+            row[info.field] = delivery[info.field]?.toString() ?? null;
+          }
+
+          return row;
+        });
+    }
+
+    if (sql.startsWith('UPDATE "OnCallDutyPolicyExecutionLogTimeline"')) {
+      const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
+        this.steps.find(
+          (candidate: OnCallDutyPolicyExecutionLogTimeline): boolean => {
+            return candidate.id!.toString() === String(parameters[1]);
+          },
+        );
+
+      if (step) {
+        step.notificationChannels = JSON.parse(String(parameters[0]));
+      }
+
+      return [];
+    }
+
+    throw new Error(`The world does not answer: ${sql}`);
+  }
+
+  // A person's page as it stands: their latest step that paged them.
+  private latestPageOf(
+    userId: ObjectID,
+  ): OnCallDutyPolicyExecutionLogTimeline | undefined {
+    return [...this.steps]
+      .reverse()
+      .find((candidate: OnCallDutyPolicyExecutionLogTimeline): boolean => {
+        return (
+          candidate.alertSentToUserId?.toString() === userId.toString() &&
+          candidate.status !== OnCallDutyExecutionLogTimelineStatus.Skipped
+        );
+      });
+  }
+
+  /*
+   * One more notification of a person's page goes out after the page's own
+   * entry - a call by a later rule of their own On-Call Rules: written as
+   * Sending, through the delivery's real create hook, then marked Sent.
+   */
+  public async notifyAgain(
+    userId: ObjectID,
+    method: keyof OnCallPageNotificationMethods,
+  ): Promise<UserOnCallLogTimeline> {
+    const step: OnCallDutyPolicyExecutionLogTimeline =
+      this.latestPageOf(userId)!;
+
+    const delivery: UserOnCallLogTimeline = new UserOnCallLogTimeline();
+    delivery.id = ObjectID.generate();
+    delivery.projectId = PROJECT_ID;
+    delivery.userId = userId;
+    delivery.onCallDutyPolicyExecutionLogId = this.run!.id!;
+    delivery.onCallDutyPolicyExecutionLogTimelineId = step.id!;
+    delivery.createdAt = this.nextDeliveryTime();
+    delivery.status = UserNotificationStatus.Sending;
+    delivery[method] = ObjectID.generate();
+    this.deliveries.push(delivery);
+
+    await (
+      UserOnCallLogTimelineService as unknown as Record<
+        string,
+        (...args: Array<unknown>) => Promise<unknown>
+      >
+    )["onCreateSuccess"]!.call(
+      UserOnCallLogTimelineService,
+      {
+        createBy: { data: delivery, props: { isRoot: true } },
+        carryForward: null,
+      },
+      delivery,
+    );
+
+    delivery.status = UserNotificationStatus.Sent;
+
+    await (
+      UserOnCallLogTimelineService as unknown as Record<
+        string,
+        (...args: Array<unknown>) => Promise<unknown>
+      >
+    )["onUpdateSuccess"]!.call(
+      UserOnCallLogTimelineService,
+      {
+        updateBy: {
+          query: { _id: delivery.id.toString() },
+          data: { status: UserNotificationStatus.Sent },
+          props: { isRoot: true },
+        },
+        carryForward: null,
+      },
+      [delivery.id],
+    );
+
+    await this.settle();
+
+    return delivery;
+  }
+
+  /*
+   * A notification of a person's page could not be sent after all - its
+   * provider refused it: marked Error through the delivery's real update
+   * hook, with the status it had before, as the notification services mark
+   * one. The latest of the page's notifications by that method.
+   */
+  public async failNotification(
+    userId: ObjectID,
+    method: keyof OnCallPageNotificationMethods,
+  ): Promise<void> {
+    await this.markNotification({
+      userId: userId,
+      method: method,
+      status: UserNotificationStatus.Error,
+      statusMessage: "The provider refused the message.",
+    });
+  }
+
+  /*
+   * A call of a person's page rang and was not picked up - Twilio says so
+   * when the call ends (the notification server's call status callback):
+   * marked Not Answered through the delivery's real update hook, with the
+   * status it had before, as the callback marks one. The latest of the
+   * page's calls.
+   */
+  public async missCall(userId: ObjectID): Promise<void> {
+    await this.markNotification({
+      userId: userId,
+      method: "userCallId",
+      status: UserNotificationStatus.NotAnswered,
+      statusMessage: "The call was not answered: it rang out.",
+    });
+  }
+
+  // The latest of a person's page's notifications by a method, marked so.
+  private async markNotification(data: {
+    userId: ObjectID;
+    method: keyof OnCallPageNotificationMethods;
+    status: UserNotificationStatus;
+    statusMessage: string;
+  }): Promise<void> {
+    const step: OnCallDutyPolicyExecutionLogTimeline = this.latestPageOf(
+      data.userId,
+    )!;
+
+    const delivery: UserOnCallLogTimeline = this.deliveries
+      .filter((candidate: UserOnCallLogTimeline): boolean => {
+        return (
+          candidate.onCallDutyPolicyExecutionLogTimelineId?.toString() ===
+            step.id!.toString() && Boolean(candidate[data.method])
+        );
+      })
+      .pop()!;
+
+    const statusBefore: UserNotificationStatus | undefined = delivery.status;
+
+    delivery.status = data.status;
+    delivery.statusMessage = data.statusMessage;
+
+    await (
+      UserOnCallLogTimelineService as unknown as Record<
+        string,
+        (...args: Array<unknown>) => Promise<unknown>
+      >
+    )["onUpdateSuccess"]!.call(
+      UserOnCallLogTimelineService,
+      {
+        updateBy: {
+          query: { _id: delivery.id!.toString() },
+          data: {
+            status: data.status,
+            statusMessage: delivery.statusMessage,
+          },
+          props: { isRoot: true },
+        },
+        carryForward: {
+          statusBeforeUpdate: { [delivery.id!.toString()]: statusBefore },
+        },
+      },
+      [delivery.id],
+    );
+
+    await this.settle();
   }
 
   // ---- Driving the run ----
@@ -1367,13 +1713,23 @@ export default class QuietChannelsWorld {
     return ended;
   }
 
-  // A run of PolicyX, created as OneUptime creates one, and its first rule.
-  public async startRun(): Promise<void> {
+  /*
+   * A run of PolicyX, created as OneUptime creates one, and its first rule -
+   * or, with startedByUserId, as a person's Execute On-Call Policy creates
+   * it: a policy started by hand (OnCallPolicyStartedByHand).
+   */
+  public async startRun(
+    options?: { startedByUserId?: ObjectID | undefined } | undefined,
+  ): Promise<void> {
     const run: OnCallDutyPolicyExecutionLog =
       new OnCallDutyPolicyExecutionLog();
     run.id = ObjectID.generate();
     run.projectId = PROJECT_ID;
     run.onCallDutyPolicyId = POLICY_ID;
+
+    if (options?.startedByUserId) {
+      run.triggeredByUserId = options.startedByUserId;
+    }
     run.status = OnCallDutyPolicyStatus.Scheduled;
     run.statusMessage = "Scheduled.";
     run.onCallPolicyExecutionRepeatCount = 1;
@@ -1531,17 +1887,33 @@ export default class QuietChannelsWorld {
    * is the page they were sent - not a line that says they were skipped,
    * which is no page to acknowledge.
    */
-  public async acknowledge(userId: ObjectID): Promise<void> {
-    const step: OnCallDutyPolicyExecutionLogTimeline | undefined = [
-      ...this.steps,
-    ]
-      .reverse()
-      .find((candidate: OnCallDutyPolicyExecutionLogTimeline): boolean => {
-        return (
-          candidate.alertSentToUserId?.toString() === userId.toString() &&
-          candidate.status !== OnCallDutyExecutionLogTimelineStatus.Skipped
-        );
-      });
+  public async acknowledge(
+    userId: ObjectID,
+    via?: keyof OnCallPageNotificationMethods | undefined,
+  ): Promise<void> {
+    const step: OnCallDutyPolicyExecutionLogTimeline | undefined =
+      this.latestPageOf(userId);
+
+    /*
+     * Answered from one of the page's notifications - a call's 1, an SMS's
+     * link: that notification is acknowledged first, as answering one is.
+     */
+    if (via && step) {
+      const answeredFrom: UserOnCallLogTimeline | undefined = this.deliveries
+        .filter((delivery: UserOnCallLogTimeline): boolean => {
+          return (
+            delivery.onCallDutyPolicyExecutionLogTimelineId?.toString() ===
+              step.id!.toString() && Boolean(delivery[via])
+          );
+        })
+        .pop();
+
+      if (answeredFrom) {
+        answeredFrom.isAcknowledged = true;
+        answeredFrom.acknowledgedAt = new Date(this.clock);
+        answeredFrom.status = UserNotificationStatus.Acknowledged;
+      }
+    }
 
     this.recordAcknowledged = true;
     this.recordStateName = "Acknowledged";
@@ -1677,6 +2049,8 @@ export default class QuietChannelsWorld {
         delivery.projectId = PROJECT_ID;
         delivery.userId = target.userId;
         delivery.onCallDutyPolicyExecutionLogId = this.run!.id!;
+        delivery.onCallDutyPolicyExecutionLogTimelineId = created.id!;
+        delivery.createdAt = this.nextDeliveryTime();
         delivery.status = UserNotificationStatus.Sending;
         delivery[method] = ObjectID.generate();
         this.deliveries.push(delivery);

@@ -7,28 +7,18 @@ import {
   AIChatCitationTargetType,
 } from "../../../../Types/AI/AIChatTypes";
 import Includes from "../../../../Types/BaseDatabase/Includes";
+import Select from "../../../Types/Database/Select";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
-import {
-  CheckRemediation,
-  DataSecurityCheckInfo,
-  fillRemediationText,
-  getCheckRemediation,
-  getDataSecurityCheck,
-} from "../../../../Types/DataSecurity/DataSecurityCheckCatalog";
 import DataSecurityIssueStatus from "../../../../Types/DataSecurity/DataSecurityIssueStatus";
 import DataSensitivity, {
   DATA_SENSITIVITY_RANK,
   isDataSensitivity,
 } from "../../../../Types/DataSecurity/DataSensitivity";
-import {
-  DATA_TYPE_CATALOG,
-  DataTypeInfo,
-  getBuiltInDataType,
-} from "../../../../Types/DataSecurity/DataTypeCatalog";
-import {
-  DataStoreKind,
-  DataStoreProvider,
-} from "../../../../Types/DataSecurity/DataStoreKind";
+import { isBuiltInDataType } from "../../../../Types/DataSecurity/DataTypeCatalog";
+import { isCustomDataTypeId } from "../../../../Types/DataSecurity/CustomDataTypeId";
+import DataTypeNamer from "../../../../Types/DataSecurity/DataTypeNamer";
+import ProjectDataTypeNames from "../../DataSecurity/ProjectDataTypeNames";
+import { DataStoreProvider } from "../../../../Types/DataSecurity/DataStoreKind";
 import { DataStoreExposure } from "../../../../Types/DataSecurity/DataStorePosture";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
@@ -40,8 +30,17 @@ import DataSecurityIssueService from "../../../Services/DataSecurityIssueService
 import DataStoreAccessService from "../../../Services/DataStoreAccessService";
 import DataStoreFindingService from "../../../Services/DataStoreFindingService";
 import DataStoreService from "../../../Services/DataStoreService";
+import QueryPermission from "../../../Types/Database/Permissions/QueryPermission";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
+import DataSecurityAiInput, {
+  AiIssueGroupRecord,
+} from "../DataSecurity/DataSecurityAiInput";
+import DataSecurityIssueGroups from "../../DataSecurity/DataSecurityIssueGroups";
+import {
+  DataSecurityIssueGroupJSON,
+  describeIssueGroupCause,
+} from "../../../../Types/DataSecurity/DataSecurityIssueGroup";
 import WidgetBuilder from "./WidgetBuilder";
 import {
   ObservabilityTool,
@@ -50,6 +49,26 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  aiActionSentence,
+  AI_READ_CARD_NAME,
+  AIActionSentence,
+  aiActionList,
+  aiActionTerm,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+  AI_READ_DATA_SECURITY_TERMS,
+  AI_READ_OPEN_STATUS_TERM,
+} from "../../../../Types/AI/AIReadTableWords";
+import {
+  countFigure,
+  citationSentence,
+  ToolCitation,
+  termCells,
+  termsByValue,
+} from "./ReadTableWords";
 
 /*
  * THE DATA SECURITY TOOLS: how OneUptime AI reads what Data Security found,
@@ -127,23 +146,84 @@ function effectiveSensitivity(
   return isDataSensitivity(level) ? level : DataSensitivity.Public;
 }
 
-function dataTypeName(id: string): string {
-  return getBuiltInDataType(id)?.name || id;
-}
+// Names the built-in types, and a project's own as one.
+const BUILT_IN_NAMER: DataTypeNamer = DataTypeNamer.withoutCustomTypes();
 
 /*
  * A data type the model named, as Data Security keys it: a built-in type's
  * id, or its name in any case ("Credit card number"), or a custom type's id.
+ * A project's own type by its name is found with the project's names
+ * (ToolDataTypeNames.findIds).
  */
 export function resolveDataTypeId(value: string): string {
-  const wanted: string = value.trim().toLowerCase();
-  const byName: DataTypeInfo | undefined = DATA_TYPE_CATALOG.find(
-    (info: DataTypeInfo): boolean => {
-      return info.id === wanted || info.name.toLowerCase() === wanted;
+  return BUILT_IN_NAMER.findIds(value)[0] || value.trim();
+}
+
+/*
+ * The data types one tool call names and finds (#10363): a built-in type by
+ * the catalog's name, a project's own by the name the project gave it -
+ * never by its "custom:" id. The project's types are read once for the
+ * call, as the caller may read them (ProjectDataTypeNames), and only when
+ * something to name or find is one of them: a reader who may not read them
+ * sees each named "Custom data type", as the Dashboard names it for them.
+ */
+export interface ToolDataTypeNames {
+  // A namer for these ids.
+  namerFor: (dataTypeIds: Iterable<string>) => Promise<DataTypeNamer>;
+  // The ids of the type the model named: a built-in one, or the project's own.
+  findIds: (text: string) => Promise<Array<string>>;
+}
+
+export function getToolDataTypeNames(ctx: ToolContext): ToolDataTypeNames {
+  let projectNames: Promise<DataTypeNamer> | null = null;
+
+  const readProjectNames: () => Promise<DataTypeNamer> =
+    (): Promise<DataTypeNamer> => {
+      if (!projectNames) {
+        projectNames = ProjectDataTypeNames.read({
+          projectId: ctx.projectId,
+          props: ctx.props,
+        });
+      }
+
+      return projectNames;
+    };
+
+  return {
+    namerFor: async (dataTypeIds: Iterable<string>): Promise<DataTypeNamer> => {
+      for (const dataTypeId of dataTypeIds) {
+        if (isCustomDataTypeId(dataTypeId)) {
+          return await readProjectNames();
+        }
+      }
+
+      return projectNames ? await projectNames : BUILT_IN_NAMER;
+    },
+    findIds: async (text: string): Promise<Array<string>> => {
+      const found: Array<string> = BUILT_IN_NAMER.findIds(text);
+      const first: string = found[0] || "";
+
+      // A built-in type, or a custom one by its id: nothing to read.
+      if (!first || isBuiltInDataType(first) || isCustomDataTypeId(first)) {
+        return found;
+      }
+
+      return (await readProjectNames()).findIds(text);
+    },
+  };
+}
+
+// Every data type id of these rows, for a namer that names them all.
+function dataTypeIdsOf(
+  rows: ReadonlyArray<{ dataTypeIds?: Array<string> | undefined } | undefined>,
+): Array<string> {
+  return rows.flatMap(
+    (
+      row: { dataTypeIds?: Array<string> | undefined } | undefined,
+    ): Array<string> => {
+      return row?.dataTypeIds || [];
     },
   );
-
-  return byName ? byName.id : value.trim();
 }
 
 function readEnumValue<T extends string>(
@@ -218,24 +298,12 @@ const STORE_SELECT: {
   isPublicByDesign: true,
 };
 
-export function describeStoreRow(store: DataStore): JSONObject {
-  return {
-    dataStoreId: store.id?.toString() || "",
-    name: store.name || "",
-    kind: store.kind || "",
-    provider: store.provider || "",
-    region: store.region || "",
-    environment: store.environment || "",
-    sensitivity: effectiveSensitivity(store),
-    dataTypes: (store.dataTypeIds || []).map(dataTypeName).join(", "),
-    exposure: store.exposure || DataStoreExposure.Unknown,
-    publicByDesign: Boolean(store.isPublicByDesign),
-    openIssues: store.openIssueCount || 0,
-    highestIssueSeverity: store.highestIssueSeverity || "",
-    riskScore: store.riskScore || 0,
-    contentScannedAt: store.contentScannedAt || null,
-    configurationReadAt: store.configurationReadAt || null,
-  };
+// A store as the tools list it: the allow-list's row (DataSecurityAiInput).
+export function describeStoreRow(
+  store: DataStore,
+  dataTypeNamer: DataTypeNamer = BUILT_IN_NAMER,
+): JSONObject {
+  return DataSecurityAiInput.storeRow(store, dataTypeNamer);
 }
 
 /*
@@ -325,9 +393,11 @@ export const QueryDataStoresTool: ObservabilityTool = {
       args,
       "dataType",
     );
-    const dataTypeId: string | undefined = dataTypeText
-      ? resolveDataTypeId(dataTypeText)
-      : undefined;
+    const dataTypeNames: ToolDataTypeNames = getToolDataTypeNames(ctx);
+    // A project's own type by its name too: "which stores hold employee IDs".
+    const dataTypeIds: Array<string> = dataTypeText
+      ? await dataTypeNames.findIds(dataTypeText)
+      : [];
     const name: string | undefined = ToolArgs.getString(args, "name")?.trim();
     const limit: number = ToolArgs.getNumber(args, "limit", {
       defaultValue: 15,
@@ -368,13 +438,25 @@ export const QueryDataStoresTool: ObservabilityTool = {
           return false;
         }
 
-        return !dataTypeId || (store.dataTypeIds || []).includes(dataTypeId);
+        return (
+          dataTypeIds.length === 0 ||
+          (store.dataTypeIds || []).some((id: string): boolean => {
+            return dataTypeIds.includes(id);
+          })
+        );
       },
     );
 
-    const rows: Array<JSONObject> = stores
-      .slice(0, limit)
-      .map(describeStoreRow);
+    const listed: Array<DataStore> = stores.slice(0, limit);
+    const namer: DataTypeNamer = await dataTypeNames.namerFor([
+      ...dataTypeIdsOf(listed),
+      ...dataTypeIds,
+    ]);
+    const rows: Array<JSONObject> = listed.map(
+      (store: DataStore): JSONObject => {
+        return describeStoreRow(store, namer);
+      },
+    );
     const serialized: SerializedResult = ToolResultSerializer.serializeRows(
       rows,
       stores.length,
@@ -382,27 +464,73 @@ export const QueryDataStoresTool: ObservabilityTool = {
     const target: AIChatCitationTarget = {
       type: AIChatCitationTargetType.DataStores,
     };
-    const filters: Array<string> = [
-      sensitivity ? `${sensitivity} or above` : "",
-      dataTypeId ? `holding ${dataTypeName(dataTypeId)}` : "",
-      exposure ? exposure : "",
-      provider ? provider : "",
-      name ? `named like "${name}"` : "",
-    ].filter((part: string): boolean => {
-      return part.length > 0;
-    });
+    /*
+     * What the stores were filtered by, in the reader's language (issue
+     * #8311): a sensitivity and an exposure are words, a data type's name,
+     * a provider and a name are data.
+     */
+    const filters: Array<AIActionSentence> = [
+      ...(sensitivity
+        ? [
+            aiActionSentence(AI_TOOL_CITATIONS.dataStoreSensitivityOrAbove, {
+              sensitivity: aiActionTerm(sensitivity),
+            }),
+          ]
+        : []),
+      ...(dataTypeIds[0]
+        ? [
+            aiActionSentence(AI_TOOL_CITATIONS.dataStoreHolding, {
+              dataType: namer.nameOf(dataTypeIds[0]),
+            }),
+          ]
+        : []),
+      ...(exposure
+        ? [
+            aiActionSentence(AI_READ_CARD_NAME, {
+              name: aiActionTerm(exposure),
+            }),
+          ]
+        : []),
+      ...(provider
+        ? [aiActionSentence(AI_READ_CARD_NAME, { name: provider })]
+        : []),
+      ...(name
+        ? [aiActionSentence(AI_TOOL_CITATIONS.dataStoreNamedLike, { name })]
+        : []),
+    ];
 
     return {
       dataForLlm: serialized.text,
       rowCount: stores.length,
-      citationLabel: `Data stores${filters.length > 0 ? ` (${filters.join(", ")})` : ""} - ${stores.length} found`,
+      ...(filters.length > 0
+        ? citationSentence(AI_TOOL_CITATIONS.dataStoresFiltered, {
+            filters: aiActionList(filters),
+            count: countFigure(stores.length),
+          })
+        : citationSentence(AI_TOOL_CITATIONS.dataStores, {
+            count: countFigure(stores.length),
+          })),
       citationTarget: target,
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated || stores.length > rows.length,
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Data stores (${rows.length})`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.dataStores,
+                  {
+                    count: countFigure(rows.length),
+                  },
+                ),
+                // As Data Security's pills say them (issue #8313).
+                cells: termCells(rows, {
+                  kind: DATA_SECURITY_WORDS,
+                  sensitivity: DATA_SECURITY_WORDS,
+                  exposure: DATA_SECURITY_WORDS,
+                }),
+              },
               columns: [
                 { key: "name", title: translationKey("Store"), type: "text" },
                 { key: "kind", title: translationKey("Kind"), type: "text" },
@@ -537,8 +665,16 @@ async function readOneStore(
     return serialized.text;
   };
 
+  // The store's and its findings' data types, named by one read.
+  const namer: DataTypeNamer = await getToolDataTypeNames(ctx).namerFor([
+    ...(store.dataTypeIds || []),
+    ...findings.value.map((finding: DataStoreFinding): string => {
+      return finding.dataTypeId || "";
+    }),
+  ]);
+
   const lines: Array<string> = [
-    serialize([describeStoreRow(store)]),
+    serialize([describeStoreRow(store, namer)]),
     "",
     findings.isReadable
       ? `What was found (${findings.value.length}):`
@@ -546,26 +682,7 @@ async function readOneStore(
     findings.isReadable
       ? serialize(
           findings.value.map((finding: DataStoreFinding): JSONObject => {
-            return {
-              dataType:
-                finding.dataTypeName || dataTypeName(finding.dataTypeId || ""),
-              location: finding.location || "",
-              locationKind: finding.locationKind || "",
-              confidence: finding.confidence || "",
-              matches: finding.matchCount || 0,
-              ofValuesSampled: finding.valueCount || 0,
-              distinctValues: finding.distinctValues || 0,
-              scrubbedAtIngest: Boolean(finding.isScrubbed),
-              /*
-               * OneUptime AI's suggestion from the field's name and the
-               * shapes of its values: it counts only once a person confirms it.
-               */
-              ...(finding.isAiSuggested
-                ? { suggestedByOneUptimeAi: true }
-                : {}),
-              ...(finding.isConfirmed ? { confirmedByAPerson: true } : {}),
-              lastSeenAt: finding.lastSeenAt || null,
-            };
+            return DataSecurityAiInput.findingRow(finding, namer);
           }),
         )
       : "",
@@ -583,13 +700,7 @@ async function readOneStore(
     issues.isReadable
       ? serialize(
           issues.value.map((issue: DataSecurityIssue): JSONObject => {
-            return {
-              dataSecurityIssueId: issue.id?.toString() || "",
-              title: issue.title || "",
-              checkId: issue.checkId || "",
-              severity: issue.severity || "",
-              riskScore: issue.riskScore || 0,
-            };
+            return DataSecurityAiInput.storeIssueRow(issue);
           }),
         )
       : "",
@@ -600,7 +711,10 @@ async function readOneStore(
   return {
     dataForLlm: text,
     rowCount: 1,
-    citationLabel: `Data store ${store.name || store.id.toString()}`,
+    // In the reader's language (issue #8311).
+    ...citationSentence(AI_TOOL_CITATIONS.dataStore, {
+      name: store.name || store.id.toString(),
+    }),
     citationTarget: {
       type: AIChatCitationTargetType.DataStoreView,
       params: { dataStoreId: store.id.toString() },
@@ -643,18 +757,9 @@ export function sortAccess(
   });
 }
 
+// An access entry as the tools list it: the allow-list's row (DataSecurityAiInput).
 export function describeAccessRow(entry: DataStoreAccess): JSONObject {
-  return {
-    principal: entry.principalName || entry.principal || "",
-    principalId: entry.principal || "",
-    type: entry.principalType || "",
-    level: entry.accessLevel || "",
-    grantedVia: entry.grantedVia || "",
-    public: Boolean(entry.isPublic),
-    outsideYourAccounts: Boolean(entry.isExternal),
-    seenInTraces: Boolean(entry.isSeenInTraces),
-    lastUsedAt: entry.lastUsedAt || null,
-  };
+  return DataSecurityAiInput.accessRow(entry);
 }
 
 /*
@@ -662,6 +767,71 @@ export function describeAccessRow(entry: DataStoreAccess): JSONObject {
  * query_data_security_issues
  * ---------------------------------------------------------------------------
  */
+/*
+ * What a list of issues names under Sources, in the reader's language
+ * (issue #8311): which status it lists, and the severity it narrows to.
+ */
+const ISSUES_CITATIONS: Readonly<
+  Record<string, { any: string; ofSeverity: string }>
+> = {
+  open: {
+    any: AI_TOOL_CITATIONS.openDataSecurityIssues,
+    ofSeverity: AI_TOOL_CITATIONS.openDataSecurityIssuesOfSeverity,
+  },
+  accepted: {
+    any: AI_TOOL_CITATIONS.acceptedDataSecurityIssues,
+    ofSeverity: AI_TOOL_CITATIONS.acceptedDataSecurityIssuesOfSeverity,
+  },
+  resolved: {
+    any: AI_TOOL_CITATIONS.resolvedDataSecurityIssues,
+    ofSeverity: AI_TOOL_CITATIONS.resolvedDataSecurityIssuesOfSeverity,
+  },
+  "not-an-issue": {
+    any: AI_TOOL_CITATIONS.notAnIssueDataSecurityIssues,
+    ofSeverity: AI_TOOL_CITATIONS.notAnIssueDataSecurityIssuesOfSeverity,
+  },
+  all: {
+    any: AI_TOOL_CITATIONS.allDataSecurityIssues,
+    ofSeverity: AI_TOOL_CITATIONS.allDataSecurityIssuesOfSeverity,
+  },
+};
+
+export function getDataSecurityIssuesCitation(data: {
+  status: string;
+  severity?: SecuritySeverity | undefined;
+  count: number;
+}): ToolCitation {
+  const templates: { any: string; ofSeverity: string } =
+    ISSUES_CITATIONS[data.status] || ISSUES_CITATIONS["open"]!;
+
+  return data.severity
+    ? citationSentence(templates.ofSeverity, {
+        severity: aiActionTerm(data.severity),
+        count: countFigure(data.count),
+      })
+    : citationSentence(templates.any, { count: countFigure(data.count) });
+}
+
+/*
+ * The words of Data Security's tables that are OneUptime's (issue #8313):
+ * a sensitivity, an exposure, a severity, an issue's status but Open, an
+ * access level and a kind of store that is OneUptime's own telemetry. A
+ * cloud's kind of store is a product's name: data.
+ */
+const DATA_SECURITY_WORDS: Readonly<Record<string, string>> = termsByValue(
+  AI_READ_DATA_SECURITY_TERMS,
+);
+
+/*
+ * An issue's status, as the issues list's pill says it: "Open" by its
+ * meaning key, "Open (status)", since "Open" alone is every Open button's
+ * verb in every language (#8512). Its English, stored, is "Open".
+ */
+export const ISSUE_STATUS_WORDS: Readonly<Record<string, string>> = {
+  ...DATA_SECURITY_WORDS,
+  [DataSecurityIssueStatus.Open]: AI_READ_OPEN_STATUS_TERM,
+};
+
 const STATUS_FILTERS: Readonly<
   Record<string, Array<DataSecurityIssueStatus> | null>
 > = {
@@ -672,10 +842,31 @@ const STATUS_FILTERS: Readonly<
   all: null,
 };
 
+/*
+ * An issue's group of issues one mistake made, as a row says it (#10370):
+ * as the asker may read it - DataSecurityIssueGroups answers a reader held
+ * to labels each group cut down to their stores, with no OneUptime AI name
+ * (#10739) - so its cause and counts are theirs alone.
+ */
+export function toAiIssueGroup(
+  group: DataSecurityIssueGroupJSON | null | undefined,
+): AiIssueGroupRecord | null {
+  if (!group) {
+    return null;
+  }
+
+  return {
+    cause: group.name || describeIssueGroupCause(group.facts),
+    issueCount: group.issueCount,
+    openIssueCount: group.openIssueCount,
+    fixedIssueCount: group.fixedIssueCount,
+  };
+}
+
 export const QueryDataSecurityIssuesTool: ObservabilityTool = {
   name: "query_data_security_issues",
   description:
-    'Data Security issues: what is wrong with how a data store keeps its data - a public bucket, a database open to the internet, no encryption or backups, secrets or plaintext passwords in a store, sensitive data in logs, data outside its allowed regions - each with a severity and a risk score from 0 to 100. Pass dataSecurityIssueId for one issue with its evidence, why it matters and how to fix it on the store\'s cloud (console steps, the CLI command and Terraform). Without it, list issues riskiest first: status (open by default, accepted, resolved, not-an-issue or all), severity (Critical, High, Medium, Low), dataStoreId or checkId. Answers "what should we fix first".',
+    'Data Security issues: what is wrong with how a data store keeps its data - a public bucket, a database open to the internet, no encryption or backups, secrets or plaintext passwords in a store, sensitive data in logs, data outside its allowed regions - each with a severity and a risk score from 0 to 100. Pass dataSecurityIssueId for one issue with its evidence, why it matters and how to fix it on the store\'s cloud (console steps, the CLI command and Terraform). Without it, list issues riskiest first: status (open by default, accepted, resolved, not-an-issue or all), severity (Critical, High, Medium, Low), dataStoreId or checkId. An issue one mistake made together with others says so: issueGroup is the cause they share (a module, a stack, a tag, who created them or a name pattern), with how many issues the group holds, open and fixed - Fix the Cause on Data Security > Issues fixes every one at once. Answers "what should we fix first".',
   inputSchema: {
     type: "object",
     properties: {
@@ -794,6 +985,7 @@ export const QueryDataSecurityIssuesTool: ObservabilityTool = {
           status: true,
           firstDetectedAt: true,
           dataStoreId: true,
+          dataSecurityIssueGroupId: true,
           dataStore: { name: true, kind: true },
         },
         sort: { riskScore: SortOrder.Descending },
@@ -801,21 +993,22 @@ export const QueryDataSecurityIssuesTool: ObservabilityTool = {
         limit,
         props: ctx.props,
       });
+    // Each issue's group of issues one mistake made, as the asker may read it (#10739).
+    const groups: Map<string, DataSecurityIssueGroupJSON> =
+      await DataSecurityIssueGroups.forIssues({
+        projectId: ctx.projectId,
+        issues,
+        props: ctx.props,
+      });
 
     const rows: Array<JSONObject> = issues.map(
       (issue: DataSecurityIssue): JSONObject => {
-        return {
-          dataSecurityIssueId: issue.id?.toString() || "",
-          title: issue.title || "",
-          store: issue.dataStore?.name || "",
-          storeKind: issue.dataStore?.kind || "",
-          dataStoreId: issue.dataStoreId?.toString() || "",
-          checkId: issue.checkId || "",
-          severity: issue.severity || "",
-          riskScore: issue.riskScore || 0,
-          status: issue.status || "",
-          firstDetectedAt: issue.firstDetectedAt || null,
-        };
+        return DataSecurityAiInput.issueListRow(
+          issue,
+          toAiIssueGroup(
+            groups.get((issue.id || issue._id)?.toString().toLowerCase() || ""),
+          ),
+        );
       },
     );
     const serialized: SerializedResult =
@@ -827,14 +1020,28 @@ export const QueryDataSecurityIssuesTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Data security issues (${statusText}${severity ? `, ${severity}` : ""}) - ${serialized.rowCount} found`,
+      // In the reader's language (issue #8311).
+      ...getDataSecurityIssuesCitation({
+        status: statusText,
+        severity,
+        count: serialized.rowCount,
+      }),
       citationTarget: target,
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Data security issues (${rows.length})`,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.dataSecurityIssues,
+                  { count: countFigure(rows.length) },
+                ),
+                cells: termCells(rows, {
+                  severity: DATA_SECURITY_WORDS,
+                  status: ISSUE_STATUS_WORDS,
+                }),
+              },
               columns: [
                 { key: "title", title: translationKey("Issue"), type: "text" },
                 { key: "store", title: translationKey("Store"), type: "text" },
@@ -862,40 +1069,55 @@ export const QueryDataSecurityIssuesTool: ObservabilityTool = {
   },
 };
 
-async function readOneIssue(
+// What the tool reads of one issue, and of the store it is on.
+export const ONE_ISSUE_SELECT: Select<DataSecurityIssue> = {
+  _id: true,
+  title: true,
+  checkId: true,
+  checkGroup: true,
+  evidence: true,
+  severity: true,
+  riskScore: true,
+  status: true,
+  dataTypeIds: true,
+  firstDetectedAt: true,
+  lastDetectedAt: true,
+  resolvedAt: true,
+  acceptedUntil: true,
+  securityCaseId: true,
+  alertId: true,
+  incidentId: true,
+  dataStoreId: true,
+  // Its group of issues one mistake made, read as the asker may read it (#10739).
+  dataSecurityIssueGroupId: true,
+  dataStore: {
+    name: true,
+    kind: true,
+    region: true,
+    sensitivity: true,
+    sensitivityOverride: true,
+    exposure: true,
+  },
+};
+
+export async function readOneIssue(
   issueId: ObjectID,
   ctx: ToolContext,
 ): Promise<ToolExecutionResult> {
   const issue: DataSecurityIssue | null =
     await DataSecurityIssueService.findOneBy({
       query: { _id: issueId, projectId: ctx.projectId },
-      select: {
-        _id: true,
-        title: true,
-        checkId: true,
-        checkGroup: true,
-        evidence: true,
-        severity: true,
-        riskScore: true,
-        status: true,
-        dataTypeIds: true,
-        firstDetectedAt: true,
-        lastDetectedAt: true,
-        resolvedAt: true,
-        acceptedUntil: true,
-        securityCaseId: true,
-        alertId: true,
-        incidentId: true,
-        dataStoreId: true,
-        dataStore: {
-          name: true,
-          kind: true,
-          region: true,
-          sensitivity: true,
-          sensitivityOverride: true,
-          exposure: true,
-        },
-      },
+      /*
+       * Of its store, what the caller may read through the issue: a store's
+       * region, sensitivity and exposure only by who may read the store
+       * (#10281). A custom role that reads issues and not stores is told
+       * the issue and its store's name and kind, not refused the issue.
+       */
+      select: QueryPermission.getSelectReadableThroughRelations({
+        modelType: DataSecurityIssue,
+        select: ONE_ISSUE_SELECT,
+        props: ctx.props,
+      }),
       props: ctx.props,
     });
 
@@ -905,60 +1127,22 @@ async function readOneIssue(
     );
   }
 
-  const check: DataSecurityCheckInfo | undefined = getDataSecurityCheck(
-    issue.checkId || "",
+  /*
+   * What its check saw, its store, and the fix: the allow-list's row - with
+   * the group of issues one mistake made it is one of, as the asker may read
+   * it (#10739): a reader held to labels hears only of their own stores.
+   */
+  const groups: Map<string, DataSecurityIssueGroupJSON> =
+    await DataSecurityIssueGroups.forIssues({
+      projectId: ctx.projectId,
+      issues: [issue],
+      props: ctx.props,
+    });
+  const row: JSONObject = DataSecurityAiInput.issueRow(
+    issue,
+    await getToolDataTypeNames(ctx).namerFor(issue.dataTypeIds || []),
+    toAiIssueGroup(groups.get(issue.id.toString().toLowerCase())),
   );
-  const kind: DataStoreKind | undefined = issue.dataStore?.kind as
-    | DataStoreKind
-    | undefined;
-  const remediation: CheckRemediation | undefined =
-    check && kind ? getCheckRemediation(check, kind) : undefined;
-  const values: { name: string; region?: string | undefined } = {
-    name: issue.dataStore?.name || "<store>",
-    region: issue.dataStore?.region,
-  };
-
-  const row: JSONObject = {
-    dataSecurityIssueId: issue.id.toString(),
-    title: issue.title || check?.title || "",
-    checkId: issue.checkId || "",
-    group: issue.checkGroup || check?.group || "",
-    severity: issue.severity || "",
-    riskScore: issue.riskScore || 0,
-    status: issue.status || "",
-    store: issue.dataStore?.name || "",
-    storeKind: kind || "",
-    region: issue.dataStore?.region || "",
-    dataStoreId: issue.dataStoreId?.toString() || "",
-    storeSensitivity: issue.dataStore
-      ? effectiveSensitivity(issue.dataStore)
-      : "",
-    exposure: issue.dataStore?.exposure || "",
-    dataTypes: (issue.dataTypeIds || []).map(dataTypeName).join(", "),
-    evidence: issue.evidence || "",
-    whatIsWrong: check?.description || "",
-    whyItMatters: check?.whyItMatters || "",
-    fixSteps: remediation
-      ? remediation.steps
-          .map((step: string, index: number): string => {
-            return `${index + 1}. ${fillRemediationText(step, values)}`;
-          })
-          .join(" ")
-      : "",
-    fixCli: remediation?.cli
-      ? fillRemediationText(remediation.cli, values)
-      : "",
-    fixTerraform: remediation?.terraform
-      ? fillRemediationText(remediation.terraform, values)
-      : "",
-    firstDetectedAt: issue.firstDetectedAt || null,
-    lastDetectedAt: issue.lastDetectedAt || null,
-    resolvedAt: issue.resolvedAt || null,
-    acceptedUntil: issue.acceptedUntil || null,
-    securityCaseId: issue.securityCaseId?.toString() || "",
-    alertId: issue.alertId?.toString() || "",
-    incidentId: issue.incidentId?.toString() || "",
-  };
   const serialized: SerializedResult = ToolResultSerializer.serializeRows([
     row,
   ]);
@@ -966,7 +1150,9 @@ async function readOneIssue(
   return {
     dataForLlm: serialized.text,
     rowCount: 1,
-    citationLabel: `Data security issue: ${issue.title || issue.checkId || issue.id.toString()}`,
+    ...citationSentence(AI_TOOL_CITATIONS.dataSecurityIssue, {
+      title: issue.title || issue.checkId || issue.id.toString(),
+    }),
     citationTarget: {
       type: AIChatCitationTargetType.DataSecurityIssueView,
       params: { dataSecurityIssueId: issue.id.toString() },
@@ -1092,7 +1278,9 @@ export const QueryDataStoreAccessTool: ObservabilityTool = {
       return {
         dataForLlm: serialized.text,
         rowCount: sorted.length,
-        citationLabel: `Who can reach the data store - ${sorted.length} found`,
+        ...citationSentence(AI_TOOL_CITATIONS.whoCanReachDataStore, {
+          count: countFigure(sorted.length),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.DataStoreView,
           params: { dataStoreId: dataStoreId },
@@ -1169,6 +1357,9 @@ export const QueryDataStoreAccessTool: ObservabilityTool = {
         return [store.id!.toString(), store];
       }),
     );
+    const namer: DataTypeNamer = await getToolDataTypeNames(ctx).namerFor(
+      dataTypeIdsOf(stores),
+    );
 
     const reachable: Array<JSONObject> = entries
       .filter((entry: DataStoreAccess): boolean => {
@@ -1177,15 +1368,7 @@ export const QueryDataStoreAccessTool: ObservabilityTool = {
       .map((entry: DataStoreAccess): JSONObject => {
         const store: DataStore = storesById.get(entry.dataStoreId!.toString())!;
 
-        return {
-          ...describeAccessRow(entry),
-          store: store.name || "",
-          dataStoreId: store.id!.toString(),
-          storeKind: store.kind || "",
-          sensitivity: effectiveSensitivity(store),
-          dataTypes: (store.dataTypeIds || []).map(dataTypeName).join(", "),
-          riskScore: store.riskScore || 0,
-        };
+        return DataSecurityAiInput.reachableStoreRow(entry, store, namer);
       })
       .sort((a: JSONObject, b: JSONObject): number => {
         const rank: number =
@@ -1209,14 +1392,29 @@ export const QueryDataStoreAccessTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: reachable.length,
-      citationLabel: `Data stores "${principal}" can reach - ${reachable.length} found`,
+      ...citationSentence(AI_TOOL_CITATIONS.dataStoresPrincipalCanReach, {
+        principal: principal || "",
+        count: countFigure(reachable.length),
+      }),
       citationTarget: target,
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated || reachable.length > listed.length,
       widget:
         listed.length > 0
           ? WidgetBuilder.table({
-              title: `What "${principal}" can reach (${listed.length})`,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.principalCanReach,
+                  {
+                    principal: principal || "",
+                    count: countFigure(listed.length),
+                  },
+                ),
+                cells: termCells(listed, {
+                  sensitivity: DATA_SECURITY_WORDS,
+                  level: DATA_SECURITY_WORDS,
+                }),
+              },
               columns: [
                 { key: "store", title: translationKey("Store"), type: "text" },
                 {

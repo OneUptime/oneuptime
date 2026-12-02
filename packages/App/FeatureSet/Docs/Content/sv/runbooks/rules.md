@@ -1,6 +1,6 @@
 # Runbook-regler
 
-Runbook-regler startar runbooks automatiskt när en **incident**, ett **larm** eller en **schemalagd underhållshändelse** skapas, så att ingen behöver komma ihåg att köra dem mitt i ett avbrott. Varje produkt har sin egen regelsida i sin meny **Regler**:
+Runbook-regler startar runbooks automatiskt när en **incident**, ett **larm** eller en **underhållshändelse** skapas, så att ingen behöver komma ihåg att köra dem mitt i ett avbrott. Varje produkt har sin egen regelsida i sin meny **Regler**:
 
 - Incidenter → Regler → **Runbook-regler**
 - Larm → Regler → **Runbook-regler**
@@ -35,21 +35,21 @@ När en regel utlöses händer följande för varje runbook som den pekar på:
 1. Runbooket läses in.
 2. Dess steg kopieras som en **ögonblicksbild** till en ny runbook-körning.
 3. Körningen läggs i runbook-workerns kö.
-4. Körningen kopplas till källentiteten: den visas på sidan **Runbooks** för incidenten, larmet eller den schemalagda underhållshändelsen och i runbookets lista **Körningar**.
+4. Körningen kopplas till källentiteten: den visas på sidan **Runbooks** för incidenten, larmet eller underhållshändelsen och i runbookets lista **Körningar**.
 
 Du ser alla körningar, startade av en regel eller inte, under **Runbooks → Körningar**, filtrerade efter status, runbook eller startdatum.
 
 ## Innan du börjar
 
 - **Ett runbook som kan köras.** Det behöver minst ett steg och **Kör det här runbooket** påslaget på sin sida **Inställningar**. Se [Skriva ett runbook](/docs/runbooks/authoring).
-- **Behörighet att hantera regler.** Project Owner, Project Admin och Runbook Admin skapar runbook-regler, liksom alla med behörigheten **Create Runbook Rule**.
+- **Behörighet att hantera regler.** Projektägare, Projektadministratör och Runbook-administratör skapar runbook-regler, liksom alla med behörigheten **Create Runbook Rule**.
 
 ## Skapa en runbook-regel
 
 :::steps
 ### Öppna Runbook-regler
 
-I **Incidenter**, **Larm** eller **Schemalagt underhåll** öppnar du **Regler → Runbook-regler** och klickar på **Skapa Runbook Rule**.
+I **Incidenter**, **Larm** eller **Schemalagt underhåll** öppnar du **Regler → Runbook-regler** och klickar på **Skapa Runbook-regel**.
 
 ### Lägg till villkor
 
@@ -57,7 +57,7 @@ Under **Matcha** börjar **Gäller för** på varje ny händelse av det här sla
 
 ### Välj runbooks
 
-Under **Runbooks** väljer du ett eller flera **Runbooks att starta**. Regelns **Namn** följer dem, till exempel "Starta Database failover", tills du skriver ett eget, och en **Beskrivning** väntar under **Fler fält**. Klicka på **Skapa Runbook Rule**. Regeln är aktiv så snart den har skapats och visas i listan med statusen **Aktiverad**.
+Under **Runbooks** väljer du ett eller flera **Runbooks att starta**. Regelns **Namn** följer dem, till exempel "Starta Database failover", tills du skriver ett eget, och en **Beskrivning** väntar under **Fler fält**. Klicka på **Skapa Runbook-regel**. Regeln är aktiv så snart den har skapats och visas i listan med statusen **Aktiverad**.
 :::
 
 ## Hur en regel är uppbyggd
@@ -72,16 +72,16 @@ Under **Runbooks** väljer du ett eller flera **Runbooks att starta**. Regelns *
 
 ## Villkor
 
-Varje villkor jämför en sak hos incidenten, larmet eller den schemalagda underhållshändelsen med ett värde som du anger. En runbook-regel erbjuder samma kriterier som produktens andra regler: en runbook-regel för incidenter matchar på samma saker som en sekretess- eller jourregel för incidenter.
+Varje villkor jämför en sak hos incidenten, larmet eller underhållshändelsen med ett värde som du anger. En runbook-regel erbjuder samma kriterier som produktens andra regler: en runbook-regel för incidenter matchar på samma saker som en sekretess- eller jourregel för incidenter.
 
 | Kriterium | Vad det kontrollerar |
 | --- | --- |
-| **Monitorer** | De monitorer som incidenten eller den schemalagda underhållshändelsen påverkar, eller den monitor som utlöste larmet. |
-| **Incident Allvarligheter** / **Larm Allvarligheter** | Incidentens eller larmets allvarlighetsgrad. Schemalagda underhållshändelser har ingen allvarlighetsgrad, så deras regler erbjuder det inte. |
+| **Monitorer** | De monitorer som incidenten eller underhållshändelsen påverkar, eller den monitor som utlöste larmet. |
+| **Allvarlighetsgrader för incidenter** / **Allvarlighetsgrader för larm** | Incidentens eller larmets allvarlighetsgrad. Underhållshändelser har ingen allvarlighetsgrad, så deras regler erbjuder det inte. |
 | **Incidentetiketter** / **Larmetiketter** / **Händelseetiketter** | Etiketterna på själva incidenten, larmet eller händelsen, inklusive dem som etikettregler lade till när den skapades. |
 | **Övervakningsetiketter** | Etiketterna på dess monitorer. Ge dina monitorer etiketten `production` eller `staging` för att köra ett runbook i bara en miljö. |
 | **Incidenttitel** / **Larmtitel** / **Händelsetitel** | Dess titel. |
-| **Incidentbeskrivning** / **Larmbeskrivning** | Dess beskrivning (för händelser heter kriteriet **Händelsebeskrivning**). |
+| **Incidentbeskrivning** / **Larmbeskrivning** / **Händelsebeskrivning** | Dess beskrivning (för händelser heter kriteriet **Händelsebeskrivning**). |
 | **Övervakningsnamn** / **Övervakningsbeskrivning** | Namnet eller beskrivningen på dess monitorer. |
 
 Välj en operator för varje villkor:
@@ -98,7 +98,7 @@ Med två eller fler villkor väljer du **Matcha alla** (varje villkor måste var
 - Monitorvillkor kontrolleras en monitor i taget. Med **Matcha alla** kräver "**Övervakningsnamn** innehåller `api`" och "**Övervakningsetiketter** har någon av _Production_" en monitor som uppfyller båda, inte en monitor för vartdera.
 - Runbook-regler körs efter etikettregler, så en etikett som en etikettregel sätter på en ny incident, ett nytt larm eller en ny händelse kan starta ett runbook.
 - En incident eller ett larm som skapas redan löst startar inget runbook: det var över innan det registrerades. Se [Deklarerad redan bekräftad eller löst](/docs/incidents/declaring-incidents#deklarerad-redan-bekräftad-eller-löst).
-- Ett villkor på en annan produkts allvarlighetsgrad — till exempel **Larm Allvarligheter** i en incidentregel — kan aldrig bli sant, så API:et vägrar spara det.
+- Ett villkor på en annan produkts allvarlighetsgrad — till exempel **Allvarlighetsgrader för larm** i en incidentregel — kan aldrig bli sant, så API:et vägrar spara det.
 - Regler utvärderas en gång, när händelsen skapas. Att redigera en incidents titel, allvarlighetsgrad eller etiketter senare utlöser inte reglerna igen.
 
 ## Exempel
@@ -165,7 +165,7 @@ Regler ser händelsen som den skapades, med de etiketter som etikettregler lade 
 :::
 
 :::details API:et avvisar en regel med "can only be used by"
-Ett allvarlighetskriterium hör till en produkt. **Larm Allvarligheter** i en incidentregel, eller **Incident Allvarligheter** i en larmregel, skulle aldrig kunna matcha, så regeln avvisas med ett meddelande som "Alert Severities can only be used by alert runbook rules." Ta bort det villkoret. Instrumentpanelen erbjuder bara varje produkts egna kriterier.
+Ett allvarlighetskriterium hör till en produkt. **Allvarlighetsgrader för larm** i en incidentregel, eller **Allvarlighetsgrader för incidenter** i en larmregel, skulle aldrig kunna matcha, så regeln avvisas med ett meddelande som "Alert Severities can only be used by alert runbook rules." Ta bort det villkoret. Instrumentpanelen erbjuder bara varje produkts egna kriterier.
 :::
 
 ## Nästa steg

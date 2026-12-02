@@ -44,6 +44,7 @@ import KubernetesClusterAILogs, {
   getInvestigationSummary,
   parseKubernetesAiLogs,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/AI/Logs";
+import { COMMAND_JOBS_NONE_YOU_CAN_SEE } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceAiAgent/CommandJobsHidden";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import RunnerJob from "../../../Models/DatabaseModels/RunnerJob";
@@ -77,12 +78,18 @@ import User from "../../../UI/Utils/User";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
 import { toHeadline } from "../../../UI/Components/Table/EmptyTableMessage";
 
+/*
+ * English, as it is - but for the words a case below gives a wording of
+ * their own, to see how often each is looked up.
+ */
+const mockLookedUpWords: Record<string, string> = {};
+
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
       return {
         t: (value: string): string => {
-          return value;
+          return mockLookedUpWords[value] ?? value;
         },
       };
     },
@@ -492,6 +499,7 @@ describe("parseKubernetesAiLogs", () => {
         incidentId: INCIDENT_ID,
         alertId: null,
         approvedAt: null,
+        firstApprovedAt: null,
       },
       {
         id: SECOND_FIX_ID,
@@ -503,6 +511,7 @@ describe("parseKubernetesAiLogs", () => {
         incidentId: null,
         alertId: ALERT_ID,
         approvedAt: null,
+        firstApprovedAt: null,
       },
     ]);
   });
@@ -524,10 +533,12 @@ describe("parseKubernetesAiLogs", () => {
     ).toEqual({
       investigations: [expect.objectContaining({ aiRunId: RUN_ID })],
       fixes: [],
+      hiddenCommandCount: 0,
     });
     expect(parseKubernetesAiLogs({ fixes: [waitingFix()] })).toEqual({
       investigations: [],
       fixes: [expect.objectContaining({ id: FIX_ID })],
+      hiddenCommandCount: 0,
     });
   });
 
@@ -708,6 +719,44 @@ describe("status words", () => {
     expect(getFixStatusLook(AutoRemediationSuggestionStatus.Dismissed)).toEqual(
       { label: "Dismissed", color: Gray500 },
     );
+  });
+
+  /*
+   * A fix that waits for the second of the two approvals a riskier fix
+   * needs says what it waits for (#6422), not "Waiting for approval".
+   */
+  test("a fix approved once that still waits says it waits for a second approval", () => {
+    expect(
+      getFixStatusLook(
+        AutoRemediationSuggestionStatus.Suggested,
+        "2026-09-22T09:06:00.000Z",
+      ),
+    ).toEqual({ label: "Waiting for a second approval", color: Yellow500 });
+    // Negative controls: nobody approved it yet, or it no longer waits.
+    expect(
+      getFixStatusLook(AutoRemediationSuggestionStatus.Suggested, null),
+    ).toEqual({ label: "Waiting for approval", color: Yellow500 });
+    expect(
+      getFixStatusLook(
+        AutoRemediationSuggestionStatus.Approved,
+        "2026-09-22T09:06:00.000Z",
+      ).label,
+    ).toBe("Applied after approval");
+  });
+
+  test("reads when a fix that still waits was approved first", () => {
+    const parsed: KubernetesAiLogs | null = parseKubernetesAiLogs({
+      investigations: [],
+      fixes: [
+        {
+          id: FIX_ID,
+          status: AutoRemediationSuggestionStatus.Suggested,
+          firstApprovedAt: "2026-09-22T09:06:00.000Z",
+        },
+      ],
+    });
+
+    expect(parsed!.fixes[0]!.firstApprovedAt).toBe("2026-09-22T09:06:00.000Z");
   });
 
   test("a status a newer server added shows as it is, in a neutral pill", () => {
@@ -1061,6 +1110,29 @@ describe("AI Logs page", () => {
       within(row).getByText("No reason was recorded."),
     ).toBeInTheDocument();
     expect(within(row).queryByRole("link")).toBeNull();
+  });
+
+  test("a fix approved once that waits for its second approval says so", async () => {
+    serve(
+      ok({
+        investigations: [],
+        fixes: [
+          { ...waitingFix(), firstApprovedAt: "2026-09-22T09:06:00.000Z" },
+          { ...waitingFix(), id: SECOND_FIX_ID },
+        ],
+      }),
+    );
+    openLogsPage();
+    await findText("Fixes");
+
+    const rows: Array<HTMLElement> = fixRows();
+    expect(
+      within(rows[0]!).getByText("Waiting for a second approval"),
+    ).toBeInTheDocument();
+    // Nobody approved the other one yet.
+    expect(
+      within(rows[1]!).getByText("Waiting for approval"),
+    ).toBeInTheDocument();
   });
 
   test("shows no KPI tiles: the command counts the route returns are not rendered", async () => {
@@ -1526,6 +1598,108 @@ describe("AI Logs page", () => {
       expect(within(row as HTMLElement).getByText("Fix")).toBeInTheDocument();
     });
 
+    /*
+     * How a command ended, in the words its Result filter offers and the
+     * incidents' and alerts' AI Logs draw (#7781): never the job's own
+     * status value, "TimedOut" or "Claimed", which no language reads.
+     */
+    test("says how a command ended in words: Not picked up in time and Starting, never TimedOut or Claimed", async () => {
+      jobs = [
+        makeJob("timed-out", {
+          status: RunnerJobStatus.TimedOut,
+          exitCode: undefined,
+        }),
+        makeJob("claimed", {
+          status: RunnerJobStatus.Claimed,
+          exitCode: undefined,
+        }),
+        makeJob("cancelled", {
+          status: RunnerJobStatus.Cancelled,
+          exitCode: 137,
+        }),
+      ];
+      openLogsPage();
+
+      const rowOf: (command: string) => HTMLElement = (
+        command: string,
+      ): HTMLElement => {
+        return screen.getByText(command).closest("tr") as HTMLElement;
+      };
+
+      expect(
+        await findText("kubectl get pods -n web-timed-out"),
+      ).toBeInTheDocument();
+      expect(
+        within(rowOf("kubectl get pods -n web-timed-out")).getByText(
+          "Not picked up in time",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(rowOf("kubectl get pods -n web-claimed")).getByText("Starting"),
+      ).toBeInTheDocument();
+      expect(
+        within(rowOf("kubectl get pods -n web-cancelled")).getByText(
+          "Cancelled (exit 137)",
+        ),
+      ).toBeInTheDocument();
+      expect(document.body.textContent || "").not.toMatch(/TimedOut|Claimed/);
+    });
+
+    /*
+     * The Result pill's words are worded once, by the page (#8178): a status
+     * alone, and "Failed (exit 1)" around its code. The pill looked the
+     * finished sentence up again; where that sentence, or the status's
+     * wording, is itself a key, it read as another word. Here each is one,
+     * and reads "Looked up twice".
+     */
+    test("words a command's result once: the pill never looks the page's words up again", async () => {
+      const TWICE: string = "Looked up twice";
+      const TIMED_OUT_WORDING: string = "Not picked up in time, worded";
+
+      mockLookedUpWords["Failed (exit 1)"] = TWICE;
+      mockLookedUpWords["Not picked up in time"] = TIMED_OUT_WORDING;
+      mockLookedUpWords[TIMED_OUT_WORDING] = TWICE;
+
+      try {
+        jobs = [
+          makeJob("failed", {
+            status: RunnerJobStatus.Failed,
+            exitCode: 1,
+          }),
+          makeJob("timed-out", {
+            status: RunnerJobStatus.TimedOut,
+            exitCode: undefined,
+          }),
+        ];
+        openLogsPage();
+
+        const rowOf: (command: string) => HTMLElement = (
+          command: string,
+        ): HTMLElement => {
+          return screen.getByText(command).closest("tr") as HTMLElement;
+        };
+
+        expect(
+          await findText("kubectl get pods -n web-failed"),
+        ).toBeInTheDocument();
+        expect(
+          within(rowOf("kubectl get pods -n web-failed")).getByText(
+            "Failed (exit 1)",
+          ),
+        ).toBeInTheDocument();
+        expect(
+          within(rowOf("kubectl get pods -n web-timed-out")).getByText(
+            TIMED_OUT_WORDING,
+          ),
+        ).toBeInTheDocument();
+        expect(document.body).not.toHaveTextContent(TWICE);
+      } finally {
+        for (const key of Object.keys(mockLookedUpWords)) {
+          delete mockLookedUpWords[key];
+        }
+      }
+    });
+
     test("is titled 'kubectl commands' and says when nothing ran yet", async () => {
       openLogsPage();
 
@@ -1535,6 +1709,71 @@ describe("AI Logs page", () => {
       expect(
         screen.getAllByText(KUBECTL_COMMANDS_CARD_TITLE).length,
       ).toBeGreaterThan(0);
+      // It leaves nothing out, and says nothing of it.
+      expect(
+        screen.queryByTestId("kubectl-jobs-hidden-note"),
+      ).not.toBeInTheDocument();
+    });
+
+    /*
+     * A job of an AI run is read only by those who may read the run, and a
+     * private incident's or alert's only by those who see it (#9155): the
+     * table lists what the reader may read, and says how many it leaves out.
+     */
+    test("says how many commands it leaves out, and why, over the ones it lists", async () => {
+      jobs = [makeJob("listed", { aiRunId: new ObjectID(RUN_ID) })];
+      serve(ok({ ...fullLogs(), hiddenCommandCount: 3 }));
+      openLogsPage();
+
+      expect(
+        await findText("kubectl get pods -n web-listed"),
+      ).toBeInTheDocument();
+
+      const note: HTMLElement = await findTestId("kubectl-jobs-hidden-note");
+
+      expect(note).toHaveTextContent(
+        "3 commands that ran here aren't listed: they were run for AI chats, incidents or alerts you can't open.",
+      );
+      // Only the number: no command it leaves out is named.
+      expect(note).not.toHaveTextContent("kubectl");
+    });
+
+    test("says it of one command as one", async () => {
+      serve(ok({ ...fullLogs(), hiddenCommandCount: 1 }));
+      openLogsPage();
+
+      expect(await findTestId("kubectl-jobs-hidden-note")).toHaveTextContent(
+        "1 command that ran here isn't listed: it was run for an AI chat, incident or alert you can't open.",
+      );
+    });
+
+    test("with every command left out, says there are none the reader can see, not that none ran", async () => {
+      serve(ok({ ...emptyLogs(), hiddenCommandCount: 2 }));
+      openLogsPage();
+
+      expect(
+        await findText(toHeadline(COMMAND_JOBS_NONE_YOU_CAN_SEE)),
+      ).toBeInTheDocument();
+      expect(await findTestId("kubectl-jobs-hidden-note")).toHaveTextContent(
+        "2 commands that ran here aren't listed",
+      );
+      expect(
+        screen.queryByText(toHeadline(KUBECTL_COMMANDS_EMPTY_MESSAGE)),
+      ).not.toBeInTheDocument();
+    });
+
+    test("reads how many commands the reader may not read, and anything else as none", () => {
+      expect(
+        parseKubernetesAiLogs({ ...fullLogs(), hiddenCommandCount: 5 })!
+          .hiddenCommandCount,
+      ).toBe(5);
+
+      for (const value of [undefined, null, 0, -2, 1.5, "3", Number.NaN]) {
+        expect(
+          parseKubernetesAiLogs({ ...fullLogs(), hiddenCommandCount: value })!
+            .hiddenCommandCount,
+        ).toBe(0);
+      }
     });
   });
 
@@ -1558,8 +1797,17 @@ describe("AI Logs page", () => {
         const note: HTMLElement = await findTestId(
           "kubectl-jobs-permission-note",
         );
-        expect(note).toHaveTextContent("Runbook Viewer");
-        expect(note).toHaveTextContent("Viewer");
+        /*
+         * Said as every list the reader may not read says it: its lock, and
+         * the permission to ask for - not eight roles.
+         */
+        expect(note).toHaveAttribute("data-empty-state-kind", "no-access");
+        expect(note).toHaveTextContent(
+          "You don't have access to this list" +
+            "You need this permission: Read Runbook Execution. Ask a Project Admin for access.",
+        );
+        expect(note).not.toHaveTextContent("Runbook Viewer");
+        expect(note).not.toHaveTextContent("Runner job");
         expect(
           screen.getByText(KUBECTL_COMMANDS_CARD_TITLE),
         ).toBeInTheDocument();

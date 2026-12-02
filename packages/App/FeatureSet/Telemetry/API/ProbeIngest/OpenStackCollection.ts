@@ -1,9 +1,13 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { PROBE_COLLECTION_MIDDLEWARES } from "../../Middleware/ProbeCollectionRequest";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
 import { ProbeExpressRequest } from "../../Types/Request";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -23,6 +27,7 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
+import ProbeCapability from "Common/Types/Probe/ProbeCapability";
 import { OpenStackCollectionStatusUtil } from "Common/Types/OpenStack/OpenStackCollectionStatus";
 import {
   OPENSTACK_PROBE_COLLECTION_CONCURRENCY,
@@ -137,35 +142,6 @@ export function readRunningOpenStackCloudIds(value: unknown): Array<string> {
 }
 
 /*
- * A probe sends a collection gzip-compressed: its metrics are several megabytes of JSON
- * for a large cloud, and compress tenfold. The server's gzip body reader
- * (GzipRequestBody - bounded, 50 MiB inflated) leaves the inflated bytes in req.body; this
- * reads them as the JSON they are, before the probe is authenticated from them. A plain
- * JSON body passes untouched.
- */
-export function parseInflatedJsonBody(
-  req: ProbeExpressRequest,
-  res: ExpressResponse,
-  next: NextFunction,
-): void {
-  const body: unknown = req.body;
-
-  if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
-    try {
-      req.body = JSON.parse(Buffer.from(body).toString("utf8"));
-    } catch {
-      return Response.sendErrorResponse(
-        req,
-        res,
-        new BadDataException("The collection report is not JSON."),
-      );
-    }
-  }
-
-  return next();
-}
-
-/*
  * How many new collections a probe may start: the free slots of the most a probe
  * collects at once.
  */
@@ -181,6 +157,21 @@ export function createOpenStackCollectionRouter(
   router.post(
     "/probe/openstack/work",
     ProbeAuthorization.isAuthorizedServiceMiddleware,
+    /*
+     * Under the probe scheduling limit (issue #8051); a refused request claims nothing and
+     * is answered busy (ProbeSchedulingMiddleware): the clouds and tests stay due for the
+     * probe's next tick. The collections it is running carry on; their reports are not
+     * held to the limit.
+     */
+    ProbeSchedulingMiddleware.limit(
+      (req: ExpressRequest, res: ExpressResponse): void => {
+        return Response.sendJsonObjectResponse(req, res, {
+          collections: [],
+          tests: [],
+        });
+      },
+      { retriesWhenBusy: ProbeCapability.RetryAllWorkWhenBusy },
+    ),
     async (
       req: ProbeExpressRequest,
       res: ExpressResponse,
@@ -193,7 +184,7 @@ export function createOpenStackCollectionRouter(
           return Response.sendErrorResponse(
             req,
             res,
-            new BadDataException("Probe not found"),
+            new BadDataException(ProbeConnectionRefusals.unknownProbe),
           );
         }
 
@@ -230,10 +221,15 @@ export function createOpenStackCollectionRouter(
     },
   );
 
+  /*
+   * A probe sends a collection gzip-compressed: its metrics are megabytes of JSON for a
+   * large cloud, and compress tenfold. Its key is checked before the report is parsed,
+   * and the report parsed whole only for a probe whose key is right
+   * (ProbeCollectionRequest).
+   */
   router.post(
     "/probe/openstack/collection",
-    parseInflatedJsonBody,
-    ProbeAuthorization.isAuthorizedServiceMiddleware,
+    ...PROBE_COLLECTION_MIDDLEWARES,
     async (
       req: ProbeExpressRequest,
       res: ExpressResponse,
@@ -246,7 +242,7 @@ export function createOpenStackCollectionRouter(
           return Response.sendErrorResponse(
             req,
             res,
-            new BadDataException("Probe not found"),
+            new BadDataException(ProbeConnectionRefusals.unknownProbe),
           );
         }
 
@@ -355,7 +351,7 @@ export function createOpenStackCollectionRouter(
           return Response.sendErrorResponse(
             req,
             res,
-            new BadDataException("Probe not found"),
+            new BadDataException(ProbeConnectionRefusals.unknownProbe),
           );
         }
 

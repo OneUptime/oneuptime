@@ -227,6 +227,35 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
   };
 });
 
+/*
+ * What OneUptime AI learned about the service, and the team's notes for it
+ * (#7672): cards that read on their own while the project uses AI, held to
+ * their reads by ServiceAiMemoryCards.test.tsx.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/ServiceAiMemory/ServiceKnowledgeCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/ServiceAiMemory/ServiceAiNotesTable",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
 import ServiceView from "../../../../App/FeatureSet/Dashboard/src/Pages/Service/View/Index";
 import DatabaseServerOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/Database/View/Overview";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
@@ -267,6 +296,7 @@ import {
   windowOf,
   zoomCharts,
 } from "./TimeRangeZoomPageHarness";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PAGE_PROPS: PageComponentProps = {} as PageComponentProps;
 const PAST_HOUR: string = presetLabel(TimeRange.PAST_ONE_HOUR);
@@ -645,6 +675,7 @@ async function mountPainted(overview: OverviewCase): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();
@@ -711,6 +742,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
 });
 
@@ -988,7 +1020,7 @@ describe.each(OVERVIEWS)(
       await backlog.fail(endsAt(NOW), new Error("ClickHouse is down"));
 
       expect(tileOf(overview.countTile)).toHaveAttribute("aria-busy", "false");
-      expect(tileValue(overview.countTile)).toBe("—");
+      expect(tileValue(overview.countTile)).toBe(QUIET_DASH_TEXT);
       expect(screen.getAllByText("No data in this time range")).toHaveLength(4);
 
       // 12:00:30: nothing is running any more, so the tick loads again.
@@ -1158,7 +1190,7 @@ describe("Database overview: what scopes its telemetry", () => {
 
     expect(telemetryMock).not.toHaveBeenCalled();
     expect(tileOf("Queries")).toHaveAttribute("aria-busy", "false");
-    expect(tileValue("Queries")).toBe("—");
+    expect(tileValue("Queries")).toBe(QUIET_DASH_TEXT);
     expect(
       screen.getByTestId("database-server-unscoped-banner"),
     ).toHaveAttribute("data-variant", "unscoped");

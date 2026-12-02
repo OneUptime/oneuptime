@@ -79,6 +79,7 @@ flowchart TB
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -98,6 +99,7 @@ flowchart TB
 | `recordType`、`record` | 呼叫涉及的对象：`incident`、`alert`、`incidentEpisode` 或 `alertEpisode` |
 | `onCallPolicy`、`escalationRule` | 呼叫此人的策略和级别 |
 | `isPageAgain` | 当记录在一段时间前已被确认但仍未解决时为 `true` |
+| `isObserverPage` | 作为观察者被呼叫时为 `true`：在其他人处理时获知进展，确认呼叫只表示已看到 |
 | `actions` | 你的服务为 [处理呼叫](#处理呼叫) 而调用的链接 |
 
 发给多人的呼叫会为每人发送一个请求，每个请求都带有该人自己的链接，这样 OneUptime 就知道是谁做出的回应。标题、消息和描述合计不超过 16,384 个字符；更长的描述会被截断，并以“… (truncated — see OneUptime for the full text)”结尾。
@@ -127,9 +129,9 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 | 操作 | 作用 |
 | --- | --- |
-| `acknowledge` | 确认此人的呼叫，并随之确认事件、告警或片段 |
+| `acknowledge` | 确认此人的呼叫，并随之确认事件、警报或片段 |
 | `escalate` | 此人无法处理：立即呼叫值班策略的下一级，并停止呼叫此人 |
-| `resolve` | 在此人自己的权限允许时，解决事件、告警或片段 |
+| `resolve` | 在此人自己的权限允许时，解决事件、警报或片段 |
 
 ```bash title="Acknowledge a page"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
@@ -170,6 +172,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 ## 投递与重试
 
-当你的服务在 10 秒内以 2xx 状态应答时，请求即视为已投递。没有应答，或以 408、429 或 5xx 状态应答的请求，会在 1 秒后以及再过 4 秒后重新发送：总共三次尝试。其他任何 4xx 状态都不会重新发送。
+当你的服务在 10 秒内以 2xx 状态应答时，请求即视为已投递。没有应答，或以 408、429 或 5xx 状态应答的请求，会在 1 秒后以及再过 4 秒后重新发送：总共三次尝试。其他任何 4xx 状态都不会重新发送。每条消息的结果都按渠道的 ID 和名称计入[通知投递指标](/docs/self-hosted/notification-delivery-metrics)。
 
 每次尝试的结果都会记录在此人的值班日志中，包括渠道名称和你的服务应答的状态，但绝不包括 URL。未投递的呼叫不会停止值班策略：如果没有人确认，它会照常升级。如果你的服务是联系人们的唯一途径，请在规则靠后的位置保留一条电子邮件或短信规则。
 

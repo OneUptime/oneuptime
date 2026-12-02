@@ -56,6 +56,8 @@ import {
 } from "../../Types/OnCallDutyPolicy/CalendarFeedWindow";
 import MaterializedShiftUtil from "../../Types/OnCallDutyPolicy/MaterializedShift";
 import { OnCallCalendarFeedKind } from "../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * The HTTP face of the on-call calendar feeds.
@@ -170,7 +172,7 @@ export const MY_SHIFTS_MAX_DAYS: number = 120;
 export const ROTATE_LOCK_NAMESPACE: string = "OnCallCalendarFeed.rotate";
 
 export const READ_EVERY_SCHEDULE_MESSAGE: string =
-  "You can see only some of this project's on-call schedules, so its calendar link, which shows every schedule, is not yours to use. Ask a project admin for access to every schedule.";
+  "You can see only some of this project's on-call schedules, so its calendar link, which shows every schedule, is not yours to use. Ask a Project Admin for access to every schedule.";
 export const ROTATE_LOCK_TIMEOUT_MS: number = 10000;
 
 const STALE_WARNING_HEADER: string = '110 - "Response is Stale"';
@@ -1560,6 +1562,7 @@ router.post(
   FEED_ROTATE_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1760,6 +1763,7 @@ router.post(
   SCHEDULE_FEED_PUBLISH_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1858,6 +1862,7 @@ router.post(
   SCHEDULE_FEED_ROTATE_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -1892,9 +1897,11 @@ router.post(
         props,
       });
 
+      // Recorded in the audit log as this person's reset of the link.
       const rotation: CalendarFeedRotation =
         await OnCallDutyPolicyScheduleCalendarFeedService.rotateTokenById({
           id: existing.id,
+          props,
         });
 
       await OnCallCalendarFeedCache.purgeForSchedule(scheduleId.toString());
@@ -2033,6 +2040,7 @@ router.post(
   PROJECT_FEED_PUBLISH_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -2098,6 +2106,7 @@ router.post(
   PROJECT_FEED_ROTATE_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -2129,9 +2138,11 @@ router.post(
         props,
       });
 
+      // Recorded in the audit log as this person's reset of the link.
       const rotation: CalendarFeedRotation =
         await ProjectOnCallCalendarFeedService.rotateTokenById({
           id: existing.id,
+          props,
         });
 
       await OnCallCalendarFeedCache.purgeForProject(projectId.toString());

@@ -18,12 +18,13 @@ import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import ServiceService from "Common/Server/Services/ServiceService";
 import SpanService from "Common/Server/Services/SpanService";
 import Service from "Common/Models/DatabaseModels/Service";
-import Span from "Common/Models/AnalyticsModels/Span";
+import Span, { SpanKind } from "Common/Models/AnalyticsModels/Span";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import TelemetryReadAccess from "Common/Server/Utils/Telemetry/TelemetryReadAccess";
 import TelemetryReadScopeUtil, {
   TelemetryReadScope,
 } from "Common/Server/Utils/Telemetry/TelemetryReadScope";
+import { getQuerySettings } from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 
 /*
  * On-demand call history for one service-dependency edge: time-bucketed
@@ -50,8 +51,91 @@ const MAX_RANGE_DAYS: number = 93;
 const MAX_RESULT_BUCKETS: number = 500;
 const MAX_SPANS_PER_SIDE: number = 500000;
 
-const QUERY_SETTINGS: string =
-  "SETTINGS max_execution_time = 30, timeout_overflow_mode = 'break', max_memory_usage = 2000000000";
+const ENTRY_KINDS_SQL: string = `('${SpanKind.Server}', '${SpanKind.Consumer}')`;
+
+const QUERY_SETTINGS: string = getQuerySettings({
+  maxExecutionTimeInSeconds: 30,
+  timeoutOverflowMode: "throw",
+  maxMemoryUsageInBytes: 2000000000,
+  boundScanMemory: true,
+  tier: "interactive",
+}).trimStart();
+
+export interface ServiceDependencyTimeseriesSqlParams {
+  projectIdSql: string;
+  serviceTypeSql: string;
+  callerIdSql: string;
+  calleeIdSql: string;
+  startSql: string;
+  endSql: string;
+  bucketSeconds?: number | undefined;
+}
+
+export function buildServiceDependencyTimeseriesCountSql(
+  params: ServiceDependencyTimeseriesSqlParams,
+): string {
+  return `
+            SELECT
+              countIf(primaryEntityId = '${params.callerIdSql}' AND kind != '${SpanKind.Internal}') AS callerCount,
+              countIf(primaryEntityId = '${params.calleeIdSql}' AND kind IN ${ENTRY_KINDS_SQL} AND parentSpanId IS NOT NULL AND parentSpanId != '') AS calleeCount
+            FROM oneuptime.SpanItemV3
+            WHERE projectId = '${params.projectIdSql}'
+              AND startTime >= ${params.startSql}
+              AND startTime < ${params.endSql}
+              AND retentionDate >= now()
+              AND primaryEntityType = '${params.serviceTypeSql}'
+              AND primaryEntityId IN ('${params.callerIdSql}', '${params.calleeIdSql}')
+              AND kind != '${SpanKind.Internal}'
+            ${QUERY_SETTINGS}
+          `;
+}
+
+export function buildServiceDependencyTimeseriesSql(
+  params: ServiceDependencyTimeseriesSqlParams & { bucketSeconds: number },
+): string {
+  return `
+            SELECT
+              toStartOfInterval(callee.startTime, INTERVAL ${params.bucketSeconds} second) AS bucketStart,
+              count() AS callCount,
+              countIf(callee.statusCode = 2) AS errorCount,
+              avg(callee.durationUnixNano) AS avgDurationNano
+            FROM
+            (
+              SELECT traceId, spanId
+              FROM oneuptime.SpanItemV3
+              WHERE projectId = '${params.projectIdSql}'
+                AND startTime >= ${params.startSql}
+                AND startTime < ${params.endSql}
+                AND retentionDate >= now()
+                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND primaryEntityId = '${params.callerIdSql}'
+                AND kind != '${SpanKind.Internal}'
+              ORDER BY startTime DESC
+              LIMIT ${MAX_SPANS_PER_SIDE}
+            ) AS caller
+            GLOBAL INNER JOIN
+            (
+              SELECT traceId, parentSpanId, startTime, statusCode, durationUnixNano
+              FROM oneuptime.SpanItemV3
+              WHERE projectId = '${params.projectIdSql}'
+                AND startTime >= ${params.startSql}
+                AND startTime < ${params.endSql}
+                AND retentionDate >= now()
+                AND primaryEntityType = '${params.serviceTypeSql}'
+                AND primaryEntityId = '${params.calleeIdSql}'
+                AND kind IN ${ENTRY_KINDS_SQL}
+                AND parentSpanId IS NOT NULL
+                AND parentSpanId != ''
+              ORDER BY startTime DESC
+              LIMIT ${MAX_SPANS_PER_SIDE}
+            ) AS callee
+            ON caller.traceId = callee.traceId AND caller.spanId = callee.parentSpanId
+            GROUP BY bucketStart
+            ORDER BY bucketStart
+            LIMIT ${MAX_RESULT_BUCKETS}
+            ${QUERY_SETTINGS}
+          `;
+}
 
 export interface DependencyTimeseriesBucket {
   bucketStart: string;
@@ -250,18 +334,14 @@ export default class ServiceDependencyTimeseriesAPI {
            * sort key) so the client can say "partial data" instead of
            * silently charting a corrupted series.
            */
-          const countSql: string = `
-            SELECT
-              countIf(primaryEntityId = '${callerIdSql}') AS callerCount,
-              countIf(primaryEntityId = '${calleeIdSql}' AND parentSpanId IS NOT NULL AND parentSpanId != '') AS calleeCount
-            FROM oneuptime.SpanItemV3
-            WHERE projectId = '${projectIdSql}'
-              AND startTime >= ${startSql}
-              AND startTime < ${endSql}
-              AND primaryEntityType = '${serviceTypeSql}'
-              AND primaryEntityId IN ('${callerIdSql}', '${calleeIdSql}')
-            ${QUERY_SETTINGS}
-          `;
+          const countSql: string = buildServiceDependencyTimeseriesCountSql({
+            projectIdSql,
+            serviceTypeSql,
+            callerIdSql,
+            calleeIdSql,
+            startSql,
+            endSql,
+          });
 
           const countResultSet: {
             json: () => Promise<{
@@ -285,45 +365,18 @@ export default class ServiceDependencyTimeseriesAPI {
            * callee span's start time. ORDER BY startTime DESC before the
            * caps so that when a side IS truncated, the kept spans are a
            * contiguous most-recent window instead of an arbitrary subset.
+           * GLOBAL INNER JOIN avoids ClickHouse Code 288 on multi-shard
+           * Distributed self-joins.
            */
-          const sql: string = `
-            SELECT
-              toStartOfInterval(callee.startTime, INTERVAL ${bucketSeconds} second) AS bucketStart,
-              count() AS callCount,
-              countIf(callee.statusCode = 2) AS errorCount,
-              avg(callee.durationUnixNano) AS avgDurationNano
-            FROM
-            (
-              SELECT traceId, spanId
-              FROM oneuptime.SpanItemV3
-              WHERE projectId = '${projectIdSql}'
-                AND startTime >= ${startSql}
-                AND startTime < ${endSql}
-                AND primaryEntityType = '${serviceTypeSql}'
-                AND primaryEntityId = '${callerIdSql}'
-              ORDER BY startTime DESC
-              LIMIT ${MAX_SPANS_PER_SIDE}
-            ) AS caller
-            INNER JOIN
-            (
-              SELECT traceId, parentSpanId, startTime, statusCode, durationUnixNano
-              FROM oneuptime.SpanItemV3
-              WHERE projectId = '${projectIdSql}'
-                AND startTime >= ${startSql}
-                AND startTime < ${endSql}
-                AND primaryEntityType = '${serviceTypeSql}'
-                AND primaryEntityId = '${calleeIdSql}'
-                AND parentSpanId IS NOT NULL
-                AND parentSpanId != ''
-              ORDER BY startTime DESC
-              LIMIT ${MAX_SPANS_PER_SIDE}
-            ) AS callee
-            ON caller.traceId = callee.traceId AND caller.spanId = callee.parentSpanId
-            GROUP BY bucketStart
-            ORDER BY bucketStart
-            LIMIT ${MAX_RESULT_BUCKETS}
-            ${QUERY_SETTINGS}
-          `;
+          const sql: string = buildServiceDependencyTimeseriesSql({
+            projectIdSql,
+            serviceTypeSql,
+            callerIdSql,
+            calleeIdSql,
+            startSql,
+            endSql,
+            bucketSeconds,
+          });
 
           const resultSet: {
             json: () => Promise<{

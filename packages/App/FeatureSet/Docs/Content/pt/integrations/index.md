@@ -16,7 +16,7 @@ Toda integração move dados em um sentido ou nos dois. **De entrada**: outra fe
 ```mermaid title="De entrada e de saída"
 flowchart TB
     tool["Ferramenta de alerta<br/>ou de segurança"] -->|"de entrada"| record["Incidente ou alerta,<br/>plantão chamado"]
-    record -->|"de saída"| workflow["Workflow, como<br/>On Create Incident"]
+    record -->|"de saída"| workflow["Workflow, como<br/>Ao criar: Incidente"]
     workflow -->|"chamada de API<br/>ou mensagem"| other["Ferramenta de tickets,<br/>chamadas ou chat"]
     other -.->|"webhook de volta"| record
 ```
@@ -29,7 +29,7 @@ Uma integração bidirecional, como Jira ou Dynamics 365, usa os dois sentidos: 
 | --- | --- | --- |
 | Uma conexão integrada | Ferramentas às quais o OneUptime se conecta sozinho. Você preenche um formulário e não há nada a montar. | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), as conexões de [Eventos de segurança](/docs/telemetry/security-events) |
 | Um modelo de workflow | Ferramentas de tickets, sincronizadas nos dois sentidos, problemas de monitoramento, relatórios de incidentes de segurança e mensagens de chat. Você escolhe um modelo e preenche algumas configurações. | [Jira](/docs/integrations/jira), [Microsoft Dynamics 365](/docs/integrations/microsoft-dynamics-365), [Huntress](/docs/integrations/huntress), [Zabbix](/docs/integrations/zabbix), [Datadog](/docs/integrations/datadog), [New Relic](/docs/integrations/new-relic) |
-| Um monitor Incoming Request | Ferramentas de alerta que enviam um webhook. Você recebe um incidente por alerta, encaminhado ao plantão e resolvido quando o alerta se recupera, sem workflow. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
+| Um monitor de requisições recebidas | Ferramentas de alerta que enviam um webhook. Você recebe um incidente por alerta, encaminhado ao plantão e resolvido quando o alerta se recupera, sem workflow. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
 | Um workflow que você monta | Qualquer ferramenta com um webhook ou uma API REST, e qualquer lógica sua. | [PagerDuty](/docs/integrations/pagerduty), [Opsgenie](/docs/integrations/opsgenie), [ServiceNow](/docs/integrations/servicenow) |
 
 Comece pelo topo da tabela: quanto mais alta uma forma, menos há para manter.
@@ -61,6 +61,9 @@ Comece pelo topo da tabela: quanto mais alta uma forma, menos há para manter.
 | [Okta System Log](/docs/integrations/okta) | De entrada | Traz os logins, as mudanças de conta e as detecções de ameaças do Okta para Eventos de segurança. |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | De entrada | Traz os logins e as mudanças de diretório do Microsoft Entra ID, e o log de auditoria do Microsoft 365, para Eventos de segurança. |
 | [Google Workspace](/docs/integrations/google-workspace) | De entrada | Traz os logins, as mudanças de administração e as detecções do Google Workspace para Eventos de segurança. |
+| [Cloudflare](/docs/integrations/cloudflare) | De entrada | Traz o que o firewall da Cloudflare bloqueou, desafiou e registrou para Eventos de segurança, ao lado do que chegou ao seu app. |
+| [CrowdSec](/docs/integrations/crowdsec) | De entrada | Traz os alertas do CrowdSec para Eventos de segurança, e bane no CrowdSec os endereços que você bloqueia. |
+| [NeuVector](/docs/integrations/neuvector) | De entrada | Traz alertas de tempo de execução de contêineres e relatórios de varredura de CVE do NeuVector para Eventos de segurança, e coloca contêineres comprometidos em quarentena a partir de playbooks. |
 
 ### Tickets e gestão de serviços de TI
 
@@ -112,14 +115,14 @@ Uma ferramenta sem guia ainda se encaixa em um de dois padrões. Se ela pode env
 
 ### De entrada: outra ferramenta envia dados para o OneUptime
 
-Para uma ferramenta de alerta, comece com um [monitor Incoming Request](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema): ele abre um incidente por alerta e o resolve na recuperação, sem nada a montar. Monte um workflow quando você precisar de uma lógica própria:
+Para uma ferramenta de alerta, comece com um [monitor de requisições recebidas](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema): ele abre um incidente por alerta e o resolve na recuperação, sem nada a montar. Monte um workflow quando você precisar de uma lógica própria:
 
 :::steps
 1. Abra **Fluxos de trabalho**, clique em **Criar fluxo de trabalho** e depois em **Começar do zero**. Dê um nome ao workflow e clique em **Criar fluxo de trabalho**.
 2. Clique no bloco tracejado **Escolha o que inicia este fluxo de trabalho** e escolha **Webhook**. Clique no gatilho e depois em **Copiar URL**.
 3. Na outra ferramenta, envie o webhook dela para essa URL como um `POST` com `Content-Type: application/json`.
-4. Adicione os blocos que agem sobre ele. Eles leem a requisição com referências como `{{local.components.webhook-1.returnValues.request-body.status}}`: um bloco **If / Else** para verificar um campo e depois **Create One Incident** para declarar um incidente.
-5. Ative **Habilitado** no topo do **Construtor**, envie um teste a partir da outra ferramenta e abra **Registros → Execuções** para ver o que chegou.
+4. Adicione os blocos que agem sobre ele. Eles leem a requisição com referências como `{{local.components.webhook-1.returnValues.request-body.status}}`: um bloco **Se / Senão** para verificar um campo e depois **Criar: Incidente (um registro)** para declarar um incidente.
+5. Ative **Habilitado** no topo do **Construtor**, envie um teste a partir da outra ferramenta e abra **Execuções** para ver o que chegou.
 :::
 
 A URL é a única credencial, então trate-a como uma senha. Veja [Webhook](/docs/workflows/triggers#webhook).
@@ -128,9 +131,9 @@ A URL é a única credencial, então trate-a como uma senha. Veja [Webhook](/doc
 
 :::steps
 1. Salve a chave de API da ferramenta como uma variável global secreta, como mostrado [abaixo](#proteger-as-credenciais).
-2. Crie um workflow, clique no bloco tracejado e escolha um gatilho de evento, como **On Create Incident**. Clique no gatilho: os seus **Fields to pass on** começam com **Título**, então clique em **Adicionar campo** e escolha os outros campos a enviar, como **Descrição**.
-3. Clique em **Adicionar componente** e adicione um bloco **API Post (JSON)**. Ligue a ele o ponto **Success** do gatilho.
-4. Preencha a **URL**, os **Request Headers** com o cabeçalho `Authorization` e o **Request Body** com os campos do incidente, como `{{local.components.incident-on-create-1.returnValues.model.title}}`.
+2. Crie um workflow, clique no bloco tracejado e escolha um gatilho de evento, como **Ao criar: Incidente**. Clique no gatilho: os seus **Campos a repassar** começam com **Título**, então clique em **Adicionar campo** e escolha os outros campos a enviar, como **Descrição**.
+3. Clique em **Adicionar componente** e adicione um bloco **Chamada de API POST (JSON)**. Ligue a ele o ponto **Sucesso** do gatilho.
+4. Preencha a **URL**, os **Cabeçalhos da Requisição** com o cabeçalho `Authorization` e o **Corpo da Requisição** com os campos do incidente, como `{{local.components.incident-on-create-1.returnValues.model.title}}`.
 5. Clique em **Executar fluxo de trabalho**, escolha um incidente em **Incidente** e execute. Uma execução de teste envia a requisição de verdade. Depois, ative **Habilitado**.
 :::
 
@@ -141,9 +144,9 @@ Quando a ferramenta precisa dos dados em outro formato, adicione um bloco [Run C
 Nunca cole uma chave de API ou um token em um bloco. Salve-o uma vez como uma variável global secreta:
 
 :::steps
-1. Vá para **Fluxos de trabalho → Variáveis globais** e clique em **Criar: Fluxo de trabalho Variável**.
+1. Vá para **Fluxos de trabalho → Variáveis globais** e clique em **Criar: Variável do fluxo de trabalho**.
 2. Dê um nome a ela, como `JIRA_AUTH`, e clique em **Próximo**.
-3. Cole a chave em **Conteúdo**, ative **Segredo** e clique em **Criar: Fluxo de trabalho Variável**.
+3. Cole a chave em **Conteúdo**, ative **Segredo** e clique em **Criar: Variável do fluxo de trabalho**.
 :::
 
 Qualquer bloco a lê como `{{global.variables.JIRA_AUTH}}`. O conteúdo de uma variável não pode ser lido de novo depois de salvo, e o de uma variável secreta é substituído por `[REDACTED]` nos logs de execução. Para tokens que expiram, como os do Microsoft Entra ID, uma [variável OAuth 2.0](/docs/workflows/variables#variáveis-oauth-20-tokens-que-se-renovam-sozinhos) busca um novo sozinha. Veja [Variáveis de workflow](/docs/workflows/variables#variáveis-globais).

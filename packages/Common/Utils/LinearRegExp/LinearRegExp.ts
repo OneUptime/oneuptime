@@ -60,6 +60,13 @@ export interface LinearRegExpOptions {
   captures?: boolean | undefined;
   // How many steps the pattern may compile to (Program.ts DEFAULT_MAX_STEPS).
   maxSteps?: number | undefined;
+  /*
+   * How long the source may be, in code units (MAX_PATTERN_LENGTH). Longer
+   * only for a source written from a pattern a person wrote and already
+   * held to MAX_PATTERN_LENGTH, such as a PromQL pattern written out for
+   * JavaScript: the steps limit still bounds what it compiles to.
+   */
+  maxLength?: number | undefined;
 }
 
 export interface LinearRegExpMatch {
@@ -74,6 +81,12 @@ export interface LinearRegExpMatch {
    * no part. Empty unless the pattern was compiled with captures.
    */
   captures: Array<string | undefined>;
+  /*
+   * Where each group's capture starts and ends in the text, group 1 first,
+   * as JavaScript's d flag gives them; undefined for a group that took no
+   * part. Empty unless the pattern was compiled with captures.
+   */
+  captureIndices: Array<[number, number] | undefined>;
   // Named groups' captures, by name (with captures only).
   groups: Record<string, string | undefined>;
 }
@@ -89,15 +102,19 @@ const SUPPORTED_FLAGS: string = "gims";
 export const MAX_PATTERN_LENGTH: number = 20_000;
 
 /*
- * Refuses a pattern longer than MAX_PATTERN_LENGTH, as too large. Asked
- * before anything reads the pattern - or keeps it: a filter or a request can
- * carry megabytes of text.
+ * Refuses a pattern longer than MAX_PATTERN_LENGTH - or than the longer
+ * `maxLength` a written-out source is given (LinearRegExpOptions) - as too
+ * large. Asked before anything reads the pattern - or keeps it: a filter or
+ * a request can carry megabytes of text.
  */
-export function refusePatternTooLong(source: string): void {
-  if (source.length > MAX_PATTERN_LENGTH) {
+export function refusePatternTooLong(
+  source: string,
+  maxLength: number = MAX_PATTERN_LENGTH,
+): void {
+  if (source.length > maxLength) {
     throw new PatternProblemError(
       PatternProblemReason.TooLarge,
-      `The pattern is longer than ${MAX_PATTERN_LENGTH} characters.`,
+      `The pattern is longer than ${maxLength} characters.`,
     );
   }
 }
@@ -127,7 +144,7 @@ export default class LinearRegExp {
     }
 
     // Refused before anything reads it: a filter can carry megabytes.
-    refusePatternTooLong(source);
+    refusePatternTooLong(source, options?.maxLength);
 
     /*
      * The allowance of the piece of work under way, if any: nothing is
@@ -329,6 +346,27 @@ export default class LinearRegExp {
   }
 
   /*
+   * Where every match is, as replace finds them - left to right, none
+   * overlapping, one code unit on after an empty match - as [start, end)
+   * pairs: for a caller that replaces each match in a text of its own
+   * making (Utils/Telemetry/ScrubJsonText.ts). Bounded the same way as
+   * replace, and as cheap: no match's text or groups are built.
+   */
+  public matchRanges(text: string): Array<[number, number]> {
+    const ranges: Array<[number, number]> = [];
+
+    if (!this.test(text)) {
+      return ranges;
+    }
+
+    this.forEachMatch(text, false, (slots: Array<number>): void => {
+      ranges.push([slots[0]!, slots[1]!]);
+    });
+
+    return ranges;
+  }
+
+  /*
    * Every match, as String.prototype.matchAll finds them with a global
    * pattern; bounded the same way as replace.
    */
@@ -452,7 +490,14 @@ export default class LinearRegExp {
     const index: number = slots[0]!;
     const end: number = slots[1]!;
     const captures: Array<string | undefined> = [];
-    const groups: Record<string, string | undefined> = {};
+    const captureIndices: Array<[number, number] | undefined> = [];
+    /*
+     * With no prototype, as JavaScript's own: a group may be named
+     * constructor or toString, and a name no group has reads undefined.
+     */
+    const groups: Record<string, string | undefined> = Object.create(
+      null,
+    ) as Record<string, string | undefined>;
 
     if (this.capturesGroups) {
       for (
@@ -462,10 +507,13 @@ export default class LinearRegExp {
       ) {
         const start: number = slots[group * 2]!;
         const stop: number = slots[group * 2 + 1]!;
-        const value: string | undefined =
-          start >= 0 && stop >= 0 ? text.slice(start, stop) : undefined;
+        const tookPart: boolean = start >= 0 && stop >= 0;
+        const value: string | undefined = tookPart
+          ? text.slice(start, stop)
+          : undefined;
 
         captures.push(value);
+        captureIndices.push(tookPart ? [start, stop] : undefined);
 
         const name: string | null | undefined =
           this.compiled.captureNames[group - 1];
@@ -485,6 +533,7 @@ export default class LinearRegExp {
       end: end,
       value: text.slice(index, end),
       captures: captures,
+      captureIndices: captureIndices,
       groups: groups,
     };
   }

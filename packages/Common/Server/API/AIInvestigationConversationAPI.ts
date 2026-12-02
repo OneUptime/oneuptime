@@ -11,6 +11,8 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import { readRequestedReaderLanguage } from "../../Types/ReaderLanguage";
+import AggregationIntervalUtil from "../../Types/BaseDatabase/AggregationIntervalUtil";
 import {
   assertSubjectReadableInTenant,
   getLoggedInProps,
@@ -24,6 +26,9 @@ import {
   InvestigationThreadSubjectType,
 } from "../Utils/AI/SRE/InvestigationThread";
 import { ChatRunCancellationResult } from "../Utils/AI/Chat/ChatRunCancellation";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductsOfRequest from "../Utils/ServerProducts/ProductsOfRequest";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * The conversation inside an incident's / alert's AI investigation box.
@@ -35,6 +40,11 @@ import { ChatRunCancellationResult } from "../Utils/AI/Chat/ChatRunCancellation"
  * touch the shared thread. Anyone who can see the incident can read the
  * thread, ask in it, decide on an action it paused on, or stop an answer;
  * the tools the AI runs for them still run under their own permissions.
+ *
+ * Asking, deciding and stopping write to the thread - a conversation with
+ * OneUptime AI, AI Chat's - and to the incident or alert it is about, as
+ * the server: each is refused while either product is switched off on the
+ * server (#9489). Reading the thread is not.
  */
 
 const router: ExpressRouter = Express.getRouter();
@@ -137,6 +147,8 @@ router.post(
 router.post(
   "/ai-investigation/conversation/send-message",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -163,6 +175,12 @@ router.post(
           content,
           permissionMode:
             typeof permissionMode === "string" ? permissionMode : undefined,
+          // The language the asker reads the Dashboard in (#7247).
+          language: readRequestedReaderLanguage(req.body["language"]),
+          // The asker's time zone: a chart over days cuts them there (#7922).
+          timezone: AggregationIntervalUtil.readRequestedTimezone(
+            req.body["timezone"],
+          ),
         });
 
       Response.sendJsonObjectResponse(req, res, {
@@ -183,6 +201,8 @@ router.post(
 router.post(
   "/ai-investigation/conversation/respond-to-approval",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -217,6 +237,15 @@ router.post(
             typeof req.body["approved"] === "boolean"
               ? (req.body["approved"] as boolean)
               : undefined,
+          /*
+           * The language the decider reads the Dashboard in: what an
+           * approved setup action writes into the records it makes (#7247).
+           */
+          language: readRequestedReaderLanguage(req.body["language"]),
+          // The decider's time zone, for the charts the turn goes on to draw.
+          timezone: AggregationIntervalUtil.readRequestedTimezone(
+            req.body["timezone"],
+          ),
         });
 
       Response.sendJsonObjectResponse(req, res, {
@@ -235,6 +264,8 @@ router.post(
 router.post(
   "/ai-investigation/conversation/cancel-run",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert),
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
   async (
     req: ExpressRequest,
     res: ExpressResponse,

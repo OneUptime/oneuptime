@@ -23,6 +23,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { DOCS_DIR, DOCS_LANGUAGES, readPage } from "./DocsContentSupport";
+import { defaultTitlesAsQuoted, isQuotedIn } from "./DocsDefaultTitles";
 
 /*
  * The NTP monitor page against the product it describes (#4617).
@@ -74,7 +75,7 @@ const UI_LABELS: Array<string> = [
   "Select Probe",
   "Run Test",
   "Monitor Test Result",
-  "Monitor Criteria",
+  "Criteria",
   "Probes",
   "Monitoring Interval",
   "Every 5 Minutes",
@@ -86,7 +87,7 @@ const UI_LABELS: Array<string> = [
   "Actions",
   "Evaluate this criteria over a period of time",
   "Evaluate",
-  "For the last (in minutes)",
+  "For the last",
   "If No Data",
   "Average",
   "Synchronized",
@@ -268,9 +269,9 @@ describe("the page quotes the product's defaults", () => {
     );
   });
 
-  test("the Monitoring Criteria table lists exactly the checks the form offers, in its order", () => {
+  test("the Criteria table lists exactly the checks the form offers, in its order", () => {
     const rows: Array<Array<string>> = tableRows(
-      section(page, "## Monitoring Criteria"),
+      section(page, "## Criteria"),
     ).slice(0, NTP_CHECK_ONS.length);
 
     expect(
@@ -290,7 +291,7 @@ describe("the page quotes the product's defaults", () => {
     "the conditions listed for %s are the ones the form offers",
     (checkOn: CheckOn) => {
       const row: Array<string> | undefined = tableRows(
-        section(page, "## Monitoring Criteria"),
+        section(page, "## Criteria"),
       ).find((candidate: Array<string>) => {
         return candidate[0] === `**${checkOn}**`;
       });
@@ -371,7 +372,10 @@ describe.each(DOCS_LANGUAGES)("the %s page", (lang: string) => {
   test("keeps the defaults the English page quotes", () => {
     expect(page).toContain(`\`${DEFAULT_NTP_PORT}\``);
     expect(page).toContain(`\`${DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS}\``);
-    expect(page).toContain("is not serving good time");
+    // The incident a new monitor opens, in this language's words (#8526).
+    expect(
+      isQuotedIn(page, defaultTitlesAsQuoted(MonitorType.NTP, lang)[0]!),
+    ).toBe(true);
     expect(page).toContain("PROBE_MONITOR_RETRY_LIMIT");
   });
 });

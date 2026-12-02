@@ -25,9 +25,14 @@ import {
   EVENT_SUBSCRIBER_NOTIFICATIONS_DESCRIPTION,
   SUBSCRIBER_NOTIFICATIONS_SECTION_ID,
   SUBSCRIBER_NOTIFICATION_SUMMARIES,
-  getEventSubscriberNotificationsSection,
-  getSubscriberNotificationsSection,
 } from "../../FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenanceForm";
+import {
+  getEventSubscriberNotificationsFold,
+  getTemplateSubscriberNotificationsFold,
+} from "../../FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenanceReach";
+import { PickedStatusPagesReachResult } from "Common/Types/StatusPage/PickedStatusPagesReach";
+import { PublicNoteNothingSentReason } from "Common/Types/StatusPage/PublicNoteReach";
+import { MaintenanceStatusPagesReason } from "Common/Types/ScheduledMaintenance/ScheduledMaintenanceSubscriberReach";
 import {
   getColumnChoiceInForm,
   getValuesForColumnChoice,
@@ -43,6 +48,7 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * Publishing a scheduled maintenance event at a chosen time (#5249), as the
@@ -65,24 +71,7 @@ const LOCALES_DIR: string = path.join(
   "Locales",
 );
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const readLocale: (locale: string) => Record<string, string> = (
   locale: string,
@@ -96,6 +85,9 @@ const readLocale: (locale: string) => Record<string, string> = (
 const CREATED_ON: Date = new Date("2026-10-01T08:00:00.000Z");
 const PUBLISH_AT: Date = new Date("2026-11-24T09:00:00.000Z");
 const STARTS_AT: Date = new Date("2026-12-01T02:00:00.000Z");
+
+// A status page picked on the form, one that shows the event and notifies.
+const STATUS_PAGE_ID: string = "b0000000-0000-4000-8000-000000000001";
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -229,7 +221,7 @@ describe("the folded Publishing line", () => {
     expect(summary).toBe(
       `Shown on its status pages from ${OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(PUBLISH_AT)}.`,
     );
-    expect(summary).toContain("09:00");
+    expect(summary).toContain("9:00 AM");
   });
 
   test("the same instant reads in another reader's timezone as their own clock says it", () => {
@@ -248,10 +240,10 @@ describe("the folded Publishing line", () => {
     );
 
     // 09:00 UTC is half past two in the afternoon in India.
-    expect(inIndia).toContain("02:30 PM");
+    expect(inIndia).toContain("2:30 PM");
     expect(inIndia).toContain("IST");
-    expect(inIndia).not.toContain("09:00");
-    expect(inUtc).toContain("09:00 AM");
+    expect(inIndia).not.toContain("9:00 AM");
+    expect(inUtc).toContain("9:00 AM");
     expect(inIndia).not.toBe(inUtc);
   });
 
@@ -298,14 +290,19 @@ describe("the folded Publishing line", () => {
   /*
    * On Create the question is the first of the folded Subscriber
    * Notifications - publishing is when their subscribers are told it is
-   * scheduled - and the section's line starts with when the event shows.
+   * scheduled - and the section's line starts with when the event shows,
+   * once a status page is picked that shows it (#9920).
    */
   test("is the first sentence of the event's Subscriber Notifications line, before who is told", () => {
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(CREATED_ON);
     OneUptimeDate.setUserTimezone(Timezone.UTC);
 
     const section: FormFieldCollapsibleSection<ScheduledMaintenance> =
-      getEventSubscriberNotificationsSection<ScheduledMaintenance>();
+      getEventSubscriberNotificationsFold<ScheduledMaintenance>(
+        (): PickedStatusPagesReachResult => {
+          return { nothingSentReason: null };
+        },
+      );
 
     expect(section.id).toBe(SUBSCRIBER_NOTIFICATIONS_SECTION_ID);
     expect(section.title).toBe("Subscriber Notifications");
@@ -313,16 +310,21 @@ describe("the folded Publishing line", () => {
       EVENT_SUBSCRIBER_NOTIFICATIONS_DESCRIPTION,
     );
 
-    expect(section.getSummary!({} as FormValues<ScheduledMaintenance>)).toEqual(
-      [
-        PUBLISHING_SUMMARIES.rightAway,
-        SUBSCRIBER_NOTIFICATION_SUMMARIES["scheduled,started,ended"],
-      ],
-    );
+    expect(
+      section.getSummary!({
+        statusPages: [STATUS_PAGE_ID],
+      } as FormValues<ScheduledMaintenance>),
+    ).toEqual([
+      PUBLISHING_SUMMARIES.rightAway,
+      SUBSCRIBER_NOTIFICATION_SUMMARIES["scheduled,started,ended"],
+    ]);
 
     expect(
       section.getSummary!({
+        statusPages: [STATUS_PAGE_ID],
         publishOnStatusPageAt: PUBLISH_AT,
+        startsAt: STARTS_AT,
+        endsAt: new Date(STARTS_AT.getTime() + 60 * 60 * 1000),
         shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: false,
       } as FormValues<ScheduledMaintenance>),
     ).toEqual([
@@ -333,12 +335,18 @@ describe("the folded Publishing line", () => {
 
   test("a template's section, published nowhere, says nothing of publishing", () => {
     const section: FormFieldCollapsibleSection<ScheduledMaintenance> =
-      getSubscriberNotificationsSection<ScheduledMaintenance>();
+      getTemplateSubscriberNotificationsFold<ScheduledMaintenance>(
+        (): PickedStatusPagesReachResult => {
+          return { nothingSentReason: null };
+        },
+      );
 
     expect(section.title).toBe("Subscriber Notifications");
-    expect(section.getSummary!({} as FormValues<ScheduledMaintenance>)).toEqual(
-      [SUBSCRIBER_NOTIFICATION_SUMMARIES["scheduled,started,ended"]],
-    );
+    expect(
+      section.getSummary!({
+        statusPages: [STATUS_PAGE_ID],
+      } as FormValues<ScheduledMaintenance>),
+    ).toEqual([SUBSCRIBER_NOTIFICATION_SUMMARIES["scheduled,started,ended"]]);
   });
 });
 
@@ -437,14 +445,20 @@ describe("the event's page while it waits", () => {
     expect(getWaitingPublishAt(null, CREATED_ON)).toBeNull();
   });
 
+  // Its status pages show maintenance events, and one of them notifies.
+  const PAGES_NOTIFY: null = null;
+
   test("names the subscribers only when they are told it is scheduled", () => {
-    expect(areSubscribersToldWhenPublished(waitingEvent())).toBe(true);
+    expect(areSubscribersToldWhenPublished(waitingEvent(), PAGES_NOTIFY)).toBe(
+      true,
+    );
     // A switch never set is on, as on the model.
     expect(
       areSubscribersToldWhenPublished(
         waitingEvent({
           shouldStatusPageSubscribersBeNotifiedOnEventCreated: undefined,
         }),
+        PAGES_NOTIFY,
       ),
     ).toBe(true);
     expect(
@@ -452,6 +466,7 @@ describe("the event's page while it waits", () => {
         waitingEvent({
           shouldStatusPageSubscribersBeNotifiedOnEventCreated: false,
         }),
+        PAGES_NOTIFY,
       ),
     ).toBe(false);
     expect(
@@ -460,9 +475,47 @@ describe("the event's page while it waits", () => {
           subscriberNotificationStatusOnEventScheduled:
             StatusPageSubscriberNotificationStatus.Skipped,
         }),
+        PAGES_NOTIFY,
       ),
     ).toBe(false);
-    expect(areSubscribersToldWhenPublished(null)).toBe(false);
+    expect(areSubscribersToldWhenPublished(null, PAGES_NOTIFY)).toBe(false);
+  });
+
+  /*
+   * #9920: the 'scheduled' notification goes out at the publish time only
+   * when the event is shown on its status pages then, and one of them shows
+   * maintenance events and notifies its subscribers - as its job decides it
+   * (App/Tests/Workers/Jobs/ScheduledMaintenance
+   * /SubscriberNotificationsAsTheFormSays runs the two side by side).
+   */
+  test.each([
+    ["pages that never notify", PublicNoteNothingSentReason.NotificationsOff],
+    [
+      "pages that hide maintenance events, or are archived",
+      PublicNoteNothingSentReason.NoStatusPages,
+    ],
+  ] as Array<[string, MaintenanceStatusPagesReason]>)(
+    "names no subscriber for %s",
+    (_label: string, reason: MaintenanceStatusPagesReason) => {
+      expect(areSubscribersToldWhenPublished(waitingEvent(), reason)).toBe(
+        false,
+      );
+    },
+  );
+
+  test("names no subscriber while what its status pages do is not known", () => {
+    expect(areSubscribersToldWhenPublished(waitingEvent(), undefined)).toBe(
+      false,
+    );
+  });
+
+  test("names no subscriber of an event hidden from its status pages, whatever they do", () => {
+    expect(
+      areSubscribersToldWhenPublished(
+        waitingEvent({ isVisibleOnStatusPage: false }),
+        PAGES_NOTIFY,
+      ),
+    ).toBe(false);
   });
 
   test("its subscriber notification, queued until then, is sent when it is published - not Sending Soon", () => {

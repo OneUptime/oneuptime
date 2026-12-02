@@ -1,17 +1,20 @@
-import {
-  SQL,
-  Statement,
-  escapeIlikePattern,
-} from "../Utils/AnalyticsDatabase/Statement";
+import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
+import HashedAddressSearch, {
+  HashedAddressTokens,
+} from "../Utils/Telemetry/HashedAddressSearch";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
+import { ClickhouseRowsRead } from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import LogDatabaseService from "./LogService";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
@@ -28,6 +31,49 @@ import {
   buildLogErrorPatternExpression,
   clampLogErrorPattern,
 } from "../Utils/Telemetry/LogErrorPatternSql";
+import LogNumericAttributeSql from "../Utils/Telemetry/LogNumericAttributeSql";
+import { buildTelemetryFilterCondition } from "../Utils/Telemetry/TelemetryFilterQuerySql";
+import {
+  readTelemetryFilterQuery,
+  ReadTelemetryFilterQuery,
+} from "../../Utils/Telemetry/TelemetryFilterQuery";
+import AggregationType from "../../Types/BaseDatabase/AggregationType";
+import {
+  getLogAnalyticsNumericAggregationType,
+  LOG_ANALYTICS_AGGREGATIONS,
+  LogAnalyticsAggregation,
+} from "../../Types/Log/LogAnalyticsAggregation";
+
+export interface ExportLogsRequest {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  limit: number;
+  serviceIds?: Array<ObjectID> | undefined;
+  // Resources whose rows are left out whatever else matches.
+  excludedServiceIds?: Array<ObjectID> | undefined;
+  entityKeys?: Array<string> | undefined;
+  resourceScopes?: Array<ResourceEntityScope> | undefined;
+  severityTexts?: Array<string> | undefined;
+  // Severities whose rows are left out (an explorer's "Severity is not").
+  excludedSeverityTexts?: Array<string> | undefined;
+  bodySearchText?: string | undefined;
+  traceIds?: Array<string> | undefined;
+  spanIds?: Array<string> | undefined;
+  sessionIds?: Array<string> | undefined;
+  attributes?: LogAttributeFilters | undefined;
+  // The project's IP Address Hash tokens, as the histogram's (HistogramRequest).
+  hashedAddresses?: HashedAddressTokens | undefined;
+}
+
+export interface LogContextRequest {
+  projectId: ObjectID;
+  primaryEntityId: ObjectID;
+  time: Date;
+  logId: string;
+  count: number;
+  sessionIds?: Array<string> | undefined;
+}
 
 export interface HistogramBucket {
   time: string;
@@ -57,6 +103,12 @@ export interface HistogramRequest {
   startTime: Date;
   endTime: Date;
   bucketSizeInMinutes: number;
+  /*
+   * The reader's zone (a name the Timezone list holds): a bar of a day
+   * starts at its midnight, not UTC's (TelemetryHistogramBuckets, #7923).
+   * Every shorter bar, and a day bar without it, is counted from the epoch.
+   */
+  timezone?: Timezone | undefined;
   serviceIds?: Array<ObjectID> | undefined;
   // Resources whose rows are left out whatever else matches.
   excludedServiceIds?: Array<ObjectID> | undefined;
@@ -79,6 +131,13 @@ export interface HistogramRequest {
   spanIds?: Array<string> | undefined;
   sessionIds?: Array<string> | undefined;
   attributes?: LogAttributeFilters | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's search names
+   * an address and the project hashes addresses out of its logs: its free
+   * text and attribute filters then match an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
 }
 
 export interface FacetValue {
@@ -115,23 +174,56 @@ export interface FacetRequest {
   spanIds?: Array<string> | undefined;
   sessionIds?: Array<string> | undefined;
   attributes?: LogAttributeFilters | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's search names
+   * an address and the project hashes addresses out of its logs: its free
+   * text and attribute filters then match an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
 }
 
 export type AnalyticsChartType = "timeseries" | "toplist" | "table";
-export type AnalyticsAggregation = "count" | "unique";
+/*
+ * What a row measures: its rows, the distinct values of `aggregationField`,
+ * or `aggregationField` read as a number and summed, averaged, its minimum,
+ * its maximum or a percentile of it (Types/Log/LogAnalyticsAggregation) -
+ * the duration_ms of a request, or the frames a mobile app's app.jank events
+ * report in app.jank.frame_count (#9588), where one event stands for several
+ * frames.
+ */
+export type AnalyticsAggregation = LogAnalyticsAggregation;
+
+export const ANALYTICS_AGGREGATIONS: ReadonlyArray<AnalyticsAggregation> =
+  LOG_ANALYTICS_AGGREGATIONS;
 
 export interface AnalyticsRequest {
   projectId: ObjectID;
   startTime: Date;
   endTime: Date;
   bucketSizeInMinutes: number;
+  /*
+   * The reader's zone (a name the Timezone list holds): a bar of a day
+   * starts at its midnight, not UTC's (TelemetryHistogramBuckets, #7923).
+   * Every shorter bar, and a day bar without it, is counted from the epoch.
+   */
+  timezone?: Timezone | undefined;
   chartType: AnalyticsChartType;
   groupBy?: Array<string> | undefined;
   aggregation: AnalyticsAggregation;
+  /*
+   * The field a unique count counts the values of, or the numeric
+   * attribute every other aggregation but a count reads.
+   */
   aggregationField?: string | undefined;
   serviceIds?: Array<ObjectID> | undefined;
   // Resources whose rows are left out whatever else matches.
   excludedServiceIds?: Array<ObjectID> | undefined;
+  /*
+   * Entity keys a row must carry one of, as the histogram's: a host's, a
+   * pod's or a container's own Logs tab charts only that resource's logs.
+   */
+  entityKeys?: Array<string> | undefined;
   /*
    * Resource-facet selections (host / Kubernetes cluster / Proxmox
    * cluster / ... — any ResourceFacetCatalog type) already resolved to
@@ -149,9 +241,26 @@ export interface AnalyticsRequest {
   traceIds?: Array<string> | undefined;
   spanIds?: Array<string> | undefined;
   sessionIds?: Array<string> | undefined;
+  /*
+   * Attribute filters, compiled as the histogram and the facets compile
+   * them: only the app.jank events at one threshold, say.
+   */
+  attributes?: LogAttributeFilters | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's search names
+   * an address and the project hashes addresses out of its logs: its free
+   * text and attribute filters then match an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
   limit?: number | undefined;
 }
 
+/*
+ * A row's `count` is what it measures - its logs, the unique values, or the
+ * sum, average, minimum, maximum or percentile of a numeric attribute - as
+ * a sum's total has always come back in it.
+ */
 export interface AnalyticsTimeseriesRow {
   time: string;
   count: number;
@@ -201,6 +310,13 @@ export interface ErrorPatternFilters {
   spanIds?: Array<string> | undefined;
   sessionIds?: Array<string> | undefined;
   attributes?: LogAttributeFilters | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's search names
+   * an address and the project hashes addresses out of its logs: its free
+   * text and attribute filters then match an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
   /*
    * Leave out the lines that record an exception in their attributes
    * (LOG_EXCEPTION_ATTRIBUTE_KEYS): an error with an exception is grouped,
@@ -459,8 +575,6 @@ export class LogAggregationService {
   }
 
   private static buildHistogramStatement(request: HistogramRequest): Statement {
-    const intervalSeconds: number = request.bucketSizeInMinutes * 60;
-
     /*
      * Two-stage aggregation mirroring TraceAggregationService.getHistogram.
      * The inner query groups by toStartOfInterval(time, INTERVAL 1 MINUTE) —
@@ -470,7 +584,10 @@ export class LogAggregationService {
      * column the aggregate projection does not store, so ClickHouse rejects
      * the projection and full-scans (verified: 2.1M rows / ~46ms vs 978 rows /
      * ~7ms with this form). The outer query re-buckets the tiny minute-level
-     * result to the requested size. The start edge rounds down to the minute,
+     * result to the requested size - a day bar from the reader's midnight
+     * when the request names their zone, exact because every zone's offset is
+     * a whole number of minutes (TelemetryHistogramBuckets). The start edge
+     * rounds down to the minute,
      * which is consistent with the minute-bucketed output and only widens the
      * first bucket by the partial boundary minute when the range is not
      * minute-aligned.
@@ -488,10 +605,17 @@ export class LogAggregationService {
      */
     const statement: Statement = SQL`
       SELECT
-        toStartOfInterval(minute, INTERVAL ${{
-          type: TableColumnType.Number,
-          value: intervalSeconds,
-        }} SECOND) AS bucket,
+        `;
+
+    statement.append(
+      TelemetryHistogramBuckets.buildBucketStatement({
+        timestampExpression: "minute",
+        bucketSizeInMinutes: request.bucketSizeInMinutes,
+        timezone: request.timezone,
+      }),
+    );
+
+    statement.append(SQL` AS bucket,
         severityText,
         sum(cnt_minute) AS cnt
       FROM (
@@ -512,7 +636,7 @@ export class LogAggregationService {
             type: TableColumnType.DateTime64,
             value: request.endTime,
           }}
-    `;
+    `);
 
     LogAggregationService.appendCommonFilters(statement, request);
 
@@ -552,23 +676,26 @@ export class LogAggregationService {
   }
 
   /*
-   * Whether a histogram request filters on anything proj_severity_histogram
-   * does not store (it keeps projectId, severityText and the minute) - that
-   * is, whether its query reads the base table anyway. A severity left out
-   * is a severity filter too: the projection answers it. Decided by what the
-   * filters render, not by which fields are set: an empty attribute list or
-   * resource scope renders nothing and leaves the projection in use.
+   * Whether a histogram request filters on anything proj_severity_histogram_v2
+   * does not store (it keeps projectId, minute, primaryEntityId and
+   * severityText) - that is, whether its query reads the base table anyway.
+   * Service and severity filters (included or excluded) are answered directly
+   * by the projection. Decided by what the filters render, not by which fields
+   * are set: an empty attribute list or resource scope renders nothing and
+   * leaves the projection in use.
    */
   private static histogramScansBaseTable(request: HistogramRequest): boolean {
-    const filtersBeyondSeverity: Statement = new Statement();
+    const filtersBeyondProjection: Statement = new Statement();
 
-    LogAggregationService.appendCommonFilters(filtersBeyondSeverity, {
+    LogAggregationService.appendCommonFilters(filtersBeyondProjection, {
       ...request,
       severityTexts: undefined,
       excludedSeverityTexts: undefined,
+      serviceIds: undefined,
+      excludedServiceIds: undefined,
     });
 
-    return filtersBeyondSeverity.query.trim().length > 0;
+    return filtersBeyondProjection.query.trim().length > 0;
   }
 
   private static buildFacetStatement(request: FacetRequest): Statement {
@@ -648,7 +775,10 @@ export class LogAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -684,6 +814,7 @@ export class LogAggregationService {
 
   private static readonly DEFAULT_ANALYTICS_LIMIT: number = 10;
   private static readonly MAX_GROUP_BY_DIMENSIONS: number = 2;
+  private static readonly MAX_TIMESERIES_ROWS: number = 50000;
 
   @CaptureSpan()
   public static async getAnalyticsTimeseries(
@@ -829,11 +960,12 @@ export class LogAggregationService {
   }
 
   /*
-   * What a row counts: its rows, or the distinct values of one field. A
-   * top-level column is one of TOP_LEVEL_COLUMNS, named as it is; an
-   * attribute key is bound as a query parameter, as every other attribute
-   * read in this service binds it, so no character of it is ever read as
-   * SQL (validateFacetKey limits the key as well).
+   * What a row measures: its rows, the distinct values of one field, or an
+   * aggregate of one numeric attribute. A top-level column is one of
+   * TOP_LEVEL_COLUMNS, named as it is; an attribute key is bound as a query
+   * parameter, as every other attribute read in this service binds it, so
+   * no character of it is ever read as SQL (validateFacetKey limits the key
+   * as well).
    */
   private static getAggregationExpression(
     request: AnalyticsRequest,
@@ -842,16 +974,100 @@ export class LogAggregationService {
       LogAggregationService.validateFacetKey(request.aggregationField);
 
       if (LogAggregationService.isTopLevelColumn(request.aggregationField)) {
-        return new Statement().append(`uniqExact(${request.aggregationField})`);
+        return new Statement().append(`uniq(${request.aggregationField})`);
       }
 
-      return SQL`uniqExact(attributes[${{
+      /*
+       * The values of the logs that carry the attribute. A log without it
+       * reads '' from the map, and was counted as one more value: three
+       * logs, two users and a log with no user.id made three unique users.
+       * Uses `uniqIf` (HyperLogLog++ / exact up to ~65K) instead of
+       * `uniqExactIf` so high-cardinality fields cannot blow scan memory.
+       */
+      return SQL`uniqIf(attributes[${{
         type: TableColumnType.Text,
         value: request.aggregationField,
-      }}])`;
+      }}], mapContains(attributes, ${{
+        type: TableColumnType.Text,
+        value: request.aggregationField,
+      }}))`;
+    }
+
+    /*
+     * The sum, average, minimum, maximum or a percentile of an attribute
+     * read as a number, over the logs whose value is a finite number
+     * (appendAggregationFilter leaves the others out): what counts as a
+     * number is LogNumericAttributeSql's, which a log recording rule reads
+     * too.
+     */
+    const numeric: { aggregationType: AggregationType; field: string } | null =
+      LogAggregationService.getNumericAggregation(request);
+
+    if (numeric) {
+      return LogNumericAttributeSql.buildAggregateExpression(
+        numeric.aggregationType,
+        numeric.field,
+      );
     }
 
     return new Statement().append("count()");
+  }
+
+  /*
+   * The rows an aggregation reads: an aggregate of a number reads only the
+   * logs whose attribute is a finite number. A log without it, or with
+   * "n/a", "12ms" or "nan" in it, is left out - never read as 0, never
+   * failing the chart. A group or a time bucket with no such log has no
+   * value, rather than a 0 nobody measured.
+   */
+  private static appendAggregationFilter(
+    statement: Statement,
+    request: AnalyticsRequest,
+  ): void {
+    const numeric: { aggregationType: AggregationType; field: string } | null =
+      LogAggregationService.getNumericAggregation(request);
+
+    if (numeric) {
+      LogNumericAttributeSql.appendIsNumberFilter(statement, numeric.field);
+    }
+  }
+
+  /*
+   * The aggregate a request's numeric aggregation computes and the
+   * attribute it reads, or null for a count and a unique count. Refused
+   * without a field, and for one of a log's own fields - its severity,
+   * service, trace and span hold no number.
+   */
+  private static getNumericAggregation(
+    request: AnalyticsRequest,
+  ): { aggregationType: AggregationType; field: string } | null {
+    const aggregationType: AggregationType | null =
+      getLogAnalyticsNumericAggregationType(request.aggregation);
+
+    if (!aggregationType) {
+      return null;
+    }
+
+    const field: unknown = request.aggregationField;
+
+    if (field === undefined || field === null || field === "") {
+      throw new BadDataException(
+        "A sum, an average, a minimum, a maximum or a percentile reads a numeric log attribute. Set aggregationField to its key, such as duration_ms.",
+      );
+    }
+
+    LogAggregationService.validateFacetKey(field);
+
+    if (
+      LogAggregationService.isTopLevelColumn(field) ||
+      LogAggregationService.RESOURCE_FACET_KEYS.has(field)
+    ) {
+      throw new BadDataException(
+        "A sum, an average, a minimum, a maximum or a percentile reads a numeric log attribute, such as duration_ms. A log's severity, service, trace and span hold no number.",
+      );
+    }
+
+    return { aggregationType, field };
   }
 
   private static validateGroupBy(groupBy: Array<string> | undefined): void {
@@ -875,16 +1091,21 @@ export class LogAggregationService {
   ): Statement {
     LogAggregationService.validateGroupBy(request.groupBy);
 
-    const intervalSeconds: number = request.bucketSizeInMinutes * 60;
     const aggExpr: Statement =
       LogAggregationService.getAggregationExpression(request);
 
+    // A day from the reader's midnight, when the request names their zone.
     const statement: Statement = SQL`
       SELECT
-        toStartOfInterval(time, INTERVAL ${{
-          type: TableColumnType.Number,
-          value: intervalSeconds,
-        }} SECOND) AS bucket`;
+        `
+      .append(
+        TelemetryHistogramBuckets.buildBucketStatement({
+          timestampExpression: "time",
+          bucketSizeInMinutes: request.bucketSizeInMinutes,
+          timezone: request.timezone,
+        }),
+      )
+      .append(" AS bucket");
 
     statement.append(", ").append(aggExpr).append(" AS cnt");
 
@@ -913,13 +1134,17 @@ export class LogAggregationService {
 
     LogAggregationService.appendCommonFilters(statement, request);
 
+    LogAggregationService.appendAggregationFilter(statement, request);
+
     statement.append(" GROUP BY bucket");
 
     if (request.groupBy && request.groupBy.length > 0) {
       LogAggregationService.appendGroupByClause(statement, request.groupBy);
     }
 
-    statement.append(" ORDER BY bucket ASC");
+    statement.append(
+      ` ORDER BY bucket ASC LIMIT ${LogAggregationService.MAX_TIMESERIES_ROWS}`,
+    );
 
     /*
      * Defense in depth: cap runtime below the client's 58s request_timeout
@@ -984,7 +1209,10 @@ export class LogAggregationService {
 
     if (!isTopLevel) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: groupByKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: groupByKey,
         }})`,
@@ -994,6 +1222,8 @@ export class LogAggregationService {
     statement.append(LogAggregationService.RETENTION_FILTER);
 
     LogAggregationService.appendCommonFilters(statement, request);
+
+    LogAggregationService.appendAggregationFilter(statement, request);
 
     statement.append(
       SQL` GROUP BY val ORDER BY cnt DESC LIMIT ${{
@@ -1053,6 +1283,8 @@ export class LogAggregationService {
 
     LogAggregationService.appendCommonFilters(statement, request);
 
+    LogAggregationService.appendAggregationFilter(statement, request);
+
     // Build GROUP BY from aliases
     const aliases: Array<string> = groupByKeys.map((key: string) => {
       if (LogAggregationService.isTopLevelColumn(key)) {
@@ -1100,6 +1332,7 @@ export class LogAggregationService {
       | "spanIds"
       | "sessionIds"
       | "attributes"
+      | "hashedAddresses"
     >,
   ): void {
     TelemetryReadScopeUtil.appendServiceFilter(statement, request);
@@ -1175,11 +1408,12 @@ export class LogAggregationService {
        * treatment here a "100% CPU" filter counted every log line in the
        * chart while the table below it showed only the matching ones.
        */
-      statement.append(
-        SQL` AND body ILIKE ${{
-          type: TableColumnType.Text,
-          value: `%${escapeIlikePattern(request.bodySearchText.trim())}%`,
-        }}`,
+      statement.append(" AND ").append(
+        HashedAddressSearch.containsCondition({
+          column: "body",
+          text: request.bodySearchText.trim(),
+          tokens: request.hashedAddresses,
+        }),
       );
     }
 
@@ -1197,7 +1431,10 @@ export class LogAggregationService {
      */
     appendAttributeFilters({
       statement: statement,
-      attributes: request.attributes,
+      attributes: HashedAddressSearch.bindSerializedAttributes(
+        request.attributes,
+        request.hashedAddresses,
+      ),
       validateKey: (attributeKey: string): void => {
         LogAggregationService.validateFacetKey(attributeKey);
       },
@@ -1210,26 +1447,19 @@ export class LogAggregationService {
    * filter, an entity key and a resource picked in the facets included — so
    * an export holds the rows the search shows and no others.
    */
-  @CaptureSpan()
-  public static async getExportLogs(request: {
-    projectId: ObjectID;
-    startTime: Date;
-    endTime: Date;
-    limit: number;
-    serviceIds?: Array<ObjectID> | undefined;
-    // Resources whose rows are left out whatever else matches.
-    excludedServiceIds?: Array<ObjectID> | undefined;
-    entityKeys?: Array<string> | undefined;
-    resourceScopes?: Array<ResourceEntityScope> | undefined;
-    severityTexts?: Array<string> | undefined;
-    // Severities whose rows are left out (an explorer's "Severity is not").
-    excludedSeverityTexts?: Array<string> | undefined;
-    bodySearchText?: string | undefined;
-    traceIds?: Array<string> | undefined;
-    spanIds?: Array<string> | undefined;
-    sessionIds?: Array<string> | undefined;
-    attributes?: LogAttributeFilters | undefined;
-  }): Promise<Array<JSONObject>> {
+  /*
+   * Progressive half-window widths (in minutes) used by getLogContext:
+   * ±15 minutes -> ±2 hours -> ±24 hours. Each step searches only the new
+   * disjoint band and stops as soon as `count` surrounding rows have been
+   * found, preventing unbounded scans across all historical partitions.
+   */
+  public static readonly LOG_CONTEXT_WINDOW_MINUTES: ReadonlyArray<number> = [
+    15, 120, 1440,
+  ];
+
+  public static buildExportLogsStatement(
+    request: ExportLogsRequest,
+  ): Statement {
     const maxLimit: number = Math.min(request.limit || 10000, 10000);
 
     const statement: Statement = SQL`
@@ -1273,8 +1503,25 @@ export class LogAggregationService {
      * pool connection on a large export. An export stopped at the limit
      * fails with a QueryTimeoutException: a file missing rows it says
      * nothing about is worse than no file (see INTERACTIVE_READ_TIME_LIMIT).
+     * Deliberately NOT boundScanMemory: ORDER BY time DESC LIMIT n aligns
+     * with the sorting key prefix so ClickHouse exits early.
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "export",
+      }),
+    );
+
+    return statement;
+  }
+
+  @CaptureSpan()
+  public static async getExportLogs(
+    request: ExportLogsRequest,
+  ): Promise<Array<JSONObject>> {
+    const statement: Statement =
+      LogAggregationService.buildExportLogsStatement(request);
 
     const dbResult: Results = await LogDatabaseService.executeQuery(statement);
     const response: DbJSONResponse = await dbResult.json<{
@@ -1284,18 +1531,39 @@ export class LogAggregationService {
     return response.data || [];
   }
 
+  /*
+   * Streams export rows directly from ClickHouse one row at a time via
+   * JSONCompactEachRowWithNames instead of buffering up to 10,000 full log
+   * rows in Node heap (issue #11742).
+   */
   @CaptureSpan()
-  public static async getLogContext(request: {
-    projectId: ObjectID;
-    primaryEntityId: ObjectID;
-    time: Date;
-    logId: string;
-    count: number;
-    sessionIds?: Array<string> | undefined;
-  }): Promise<{ before: Array<JSONObject>; after: Array<JSONObject> }> {
-    const count: number = Math.min(request.count || 5, 20);
+  public static async streamExportLogs(
+    request: ExportLogsRequest,
+    onRow: (row: JSONObject) => void,
+  ): Promise<ClickhouseRowsRead> {
+    const statement: Statement =
+      LogAggregationService.buildExportLogsStatement(request);
 
-    const beforeStatement: Statement = SQL`
+    return await LogDatabaseService.readRowsAsTheyArrive({
+      statement,
+      onRow,
+    });
+  }
+
+  private static buildLogContextSideStatement(data: {
+    request: LogContextRequest;
+    direction: "before" | "after";
+    lowerBound: Date;
+    upperBound: Date;
+    lowerInclusive: boolean;
+    upperInclusive: boolean;
+    limit: number;
+  }): Statement {
+    const lowerOp: string = data.lowerInclusive ? ">=" : ">";
+    const upperOp: string = data.upperInclusive ? "<=" : "<";
+    const orderDirection: string = data.direction === "before" ? "DESC" : "ASC";
+
+    const statement: Statement = SQL`
       SELECT
         _id,
         time,
@@ -1310,103 +1578,157 @@ export class LogAggregationService {
       FROM ${LogAggregationService.TABLE_NAME}
       WHERE projectId = ${{
         type: TableColumnType.ObjectID,
-        value: request.projectId,
+        value: data.request.projectId,
       }}
         AND primaryEntityId = ${{
           type: TableColumnType.ObjectID,
-          value: request.primaryEntityId,
-        }}
-        AND time <= ${{
-          type: TableColumnType.Date,
-          value: request.time,
-        }}
-        AND _id != ${{
-          type: TableColumnType.Text,
-          value: request.logId,
-        }}
-        AND retentionDate >= now()
-    `;
+          value: data.request.primaryEntityId,
+        }}`;
 
-    const afterStatement: Statement = SQL`
-      SELECT
-        _id,
-        time,
-        timeUnixNano,
-        primaryEntityId,
-        severityText,
-        severityNumber,
-        body,
-        traceId,
-        spanId,
-        attributes
-      FROM ${LogAggregationService.TABLE_NAME}
-      WHERE projectId = ${{
-        type: TableColumnType.ObjectID,
-        value: request.projectId,
-      }}
-        AND primaryEntityId = ${{
-          type: TableColumnType.ObjectID,
-          value: request.primaryEntityId,
-        }}
-        AND time >= ${{
-          type: TableColumnType.Date,
-          value: request.time,
-        }}
+    statement.append(` AND time ${lowerOp} `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.DateTime64,
+        value: data.lowerBound,
+      }}`,
+    );
+    statement.append(` AND time ${upperOp} `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.DateTime64,
+        value: data.upperBound,
+      }}`,
+    );
+
+    statement.append(
+      SQL`
         AND _id != ${{
           type: TableColumnType.Text,
-          value: request.logId,
+          value: data.request.logId,
         }}
         AND retentionDate >= now()
-    `;
+    `,
+    );
 
     /*
      * Session scoping keeps "surrounding" logs within the same RUM
      * session instead of interleaving every session the service handled
      * at that instant.
      */
-    if (request.sessionIds && request.sessionIds.length > 0) {
-      for (const contextStatement of [beforeStatement, afterStatement]) {
-        contextStatement.append(
-          SQL` AND sessionId IN (${{
-            type: TableColumnType.Text,
-            value: new Includes(request.sessionIds),
-          }})`,
-        );
+    if (data.request.sessionIds && data.request.sessionIds.length > 0) {
+      statement.append(
+        SQL` AND sessionId IN (${{
+          type: TableColumnType.Text,
+          value: new Includes(data.request.sessionIds),
+        }})`,
+      );
+    }
+
+    /*
+     * Order strictly on `time` (the sort-key prefix `(projectId, time,
+     * primaryEntityId)`, DateTime64(9) nanosecond precision) with
+     * `optimize_read_in_order = 1` so ClickHouse exits immediately once
+     * `LIMIT` rows are read instead of sorting off-key `timeUnixNano`.
+     */
+    statement.append(` ORDER BY time ${orderDirection} LIMIT `);
+    statement.append(
+      SQL`${{
+        type: TableColumnType.Number,
+        value: data.limit,
+      }}`,
+    );
+
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+        additionalSettings: {
+          optimize_read_in_order: 1,
+        },
+      }),
+    );
+
+    return statement;
+  }
+
+  private static async fetchLogContextSide(data: {
+    request: LogContextRequest;
+    direction: "before" | "after";
+    count: number;
+  }): Promise<Array<JSONObject>> {
+    const collected: Array<JSONObject> = [];
+    let previousMinutes: number = 0;
+
+    for (const windowMinutes of LogAggregationService.LOG_CONTEXT_WINDOW_MINUTES) {
+      const remaining: number = data.count - collected.length;
+      if (remaining <= 0) {
+        break;
+      }
+
+      const isBefore: boolean = data.direction === "before";
+      const lowerBound: Date = isBefore
+        ? OneUptimeDate.addRemoveMinutes(data.request.time, -windowMinutes)
+        : OneUptimeDate.addRemoveMinutes(data.request.time, previousMinutes);
+      const upperBound: Date = isBefore
+        ? OneUptimeDate.addRemoveMinutes(data.request.time, -previousMinutes)
+        : OneUptimeDate.addRemoveMinutes(data.request.time, windowMinutes);
+
+      const statement: Statement =
+        LogAggregationService.buildLogContextSideStatement({
+          request: data.request,
+          direction: data.direction,
+          lowerBound,
+          upperBound,
+          lowerInclusive: isBefore || previousMinutes === 0,
+          upperInclusive: !isBefore || previousMinutes === 0,
+          limit: remaining,
+        });
+
+      const result: Results = await LogDatabaseService.executeQuery(statement);
+      const response: DbJSONResponse = await result.json<{
+        data?: Array<JSONObject>;
+      }>();
+
+      const rows: Array<JSONObject> = response.data || [];
+      if (rows.length > 0) {
+        collected.push(...rows);
+      }
+
+      previousMinutes = windowMinutes;
+
+      if (collected.length >= data.count) {
+        break;
       }
     }
 
-    beforeStatement.append(
-      SQL` ORDER BY time DESC, timeUnixNano DESC
-      LIMIT ${{
-        type: TableColumnType.Number,
-        value: count,
-      }}`,
-    );
+    return collected.slice(0, data.count);
+  }
 
-    afterStatement.append(
-      SQL` ORDER BY time ASC, timeUnixNano ASC
-      LIMIT ${{
-        type: TableColumnType.Number,
-        value: count,
-      }}`,
-    );
+  @CaptureSpan()
+  public static async getLogContext(
+    request: LogContextRequest,
+  ): Promise<{ before: Array<JSONObject>; after: Array<JSONObject> }> {
+    const count: number = Math.max(1, Math.min(request.count || 5, 20));
 
-    const [beforeResult, afterResult] = await Promise.all([
-      LogDatabaseService.executeQuery(beforeStatement),
-      LogDatabaseService.executeQuery(afterStatement),
-    ]);
+    const [beforeDescRows, afterRows]: [Array<JSONObject>, Array<JSONObject>] =
+      await Promise.all([
+        LogAggregationService.fetchLogContextSide({
+          request,
+          direction: "before",
+          count,
+        }),
+        LogAggregationService.fetchLogContextSide({
+          request,
+          direction: "after",
+          count,
+        }),
+      ]);
 
-    const beforeResponse: DbJSONResponse = await beforeResult.json<{
-      data?: Array<JSONObject>;
-    }>();
-    const afterResponse: DbJSONResponse = await afterResult.json<{
-      data?: Array<JSONObject>;
-    }>();
-
-    const beforeRows: Array<JSONObject> = (beforeResponse.data || []).reverse();
-    const afterRows: Array<JSONObject> = afterResponse.data || [];
-
-    return { before: beforeRows, after: afterRows };
+    return {
+      before: beforeDescRows.reverse(),
+      after: afterRows,
+    };
   }
 
   @CaptureSpan()
@@ -1453,9 +1775,21 @@ export class LogAggregationService {
      * count it breaks off with an empty body, so a window too wide to count
      * fails with a QueryTimeoutException (see INTERACTIVE_READ_TIME_LIMIT).
      */
-    totalStatement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    totalStatement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
-    // Get matching count using the filter query as body search
+    /*
+     * The logs the filter's query matches, read as ingest reads it
+     * (TelemetryFilterQuerySql, #10436). It was searched for as text in the
+     * body, so "severityText = 'Debug'" counted the logs whose body held
+     * those words. A query ingest cannot read matches nothing there, and so
+     * nothing here.
+     */
     const matchStatement: Statement = SQL`
       SELECT count() AS cnt
       FROM ${LogAggregationService.TABLE_NAME}
@@ -1475,13 +1809,29 @@ export class LogAggregationService {
 
     matchStatement.append(LogAggregationService.RETENTION_FILTER);
 
-    LogAggregationService.appendCommonFilters(matchStatement, {
-      ...request,
-      bodySearchText: request.filterQuery,
-    });
+    LogAggregationService.appendCommonFilters(matchStatement, request);
+
+    const filter: ReadTelemetryFilterQuery = readTelemetryFilterQuery(
+      request.filterQuery,
+    );
+
+    if (filter.kind === "expr") {
+      matchStatement.append(" AND ");
+      matchStatement.append(
+        buildTelemetryFilterCondition({ signal: "log", expr: filter.expr }),
+      );
+    } else {
+      matchStatement.append(" AND 0");
+    }
 
     // Same cap, and the same stop, as the total above.
-    matchStatement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    matchStatement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     const [totalResult, matchResult] = await Promise.all([
       LogDatabaseService.executeQuery(totalStatement),
@@ -2324,7 +2674,7 @@ export class LogAggregationService {
     statement.append(", argMax(ifNull(body, ''), time) AS sampleBody");
     statement.append(", min(time) AS firstSeen");
     statement.append(", max(time) AS lastSeen");
-    statement.append(", uniqExact(primaryEntityId) AS resourceCount");
+    statement.append(", uniq(primaryEntityId) AS resourceCount");
     statement.append(
       `, groupUniqArray(${sampleLimit})(toString(primaryEntityId)) AS resourceIds`,
     );
@@ -2332,7 +2682,7 @@ export class LogAggregationService {
       `, groupUniqArray(${severityLimit})(toString(severityText)) AS severities`,
     );
     statement.append(
-      ", uniqExactIf(traceId, ifNull(traceId, '') != '') AS traceCount",
+      ", uniqIf(traceId, ifNull(traceId, '') != '') AS traceCount",
     );
     statement.append(
       `, groupUniqArrayIf(${sampleLimit})(ifNull(traceId, ''), ifNull(traceId, '') != '') AS sampleTraceIds`,

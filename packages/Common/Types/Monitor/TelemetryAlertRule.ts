@@ -1,6 +1,9 @@
+import AggregationInterval from "../BaseDatabase/AggregationInterval";
 import FilterCondition from "../Filter/FilterCondition";
+import MetricQueryCloudAggregation from "../../Utils/Metrics/MetricQueryCloudAggregation";
 import ObjectID from "../ObjectID";
 import RollingTime from "../RollingTime/RollingTime";
+import RollingTimeUtil from "../RollingTime/RollingTimeUtil";
 import { CriteriaAlert } from "./CriteriaAlert";
 import {
   CheckOn,
@@ -17,20 +20,66 @@ import { CriteriaIncident } from "./CriteriaIncident";
 import MonitorCriteria from "./MonitorCriteria";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorStep from "./MonitorStep";
+import MonitorStepCephMonitor, {
+  MonitorStepCephMonitorUtil,
+} from "./MonitorStepCephMonitor";
+import MonitorStepDockerMonitor, {
+  MonitorStepDockerMonitorUtil,
+} from "./MonitorStepDockerMonitor";
+import MonitorStepDockerSwarmMonitor, {
+  MonitorStepDockerSwarmMonitorUtil,
+} from "./MonitorStepDockerSwarmMonitor";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "./MonitorStepExceptionMonitor";
+import MonitorStepHostMonitor, {
+  MonitorStepHostMonitorUtil,
+} from "./MonitorStepHostMonitor";
+import MonitorStepIoTMonitor, {
+  MonitorStepIoTMonitorUtil,
+} from "./MonitorStepIoTMonitor";
+import MonitorStepKubernetesMonitor, {
+  MonitorStepKubernetesMonitorUtil,
+} from "./MonitorStepKubernetesMonitor";
+import MonitorStepLlmMonitor, {
+  MonitorStepLlmMonitorUtil,
+} from "./MonitorStepLlmMonitor";
 import MonitorStepLogMonitor, {
   MonitorStepLogMonitorUtil,
 } from "./MonitorStepLogMonitor";
 import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "./MonitorStepMetricMonitor";
+import MonitorStepMetricViewConfigUtil from "./MonitorStepMetricViewConfigUtil";
+import MonitorStepOpenStackMonitor, {
+  MonitorStepOpenStackMonitorUtil,
+} from "./MonitorStepOpenStackMonitor";
+import MonitorStepPodmanMonitor, {
+  MonitorStepPodmanMonitorUtil,
+} from "./MonitorStepPodmanMonitor";
+import MonitorStepProfileMonitor, {
+  MonitorStepProfileMonitorUtil,
+} from "./MonitorStepProfileMonitor";
+import MonitorStepProxmoxMonitor, {
+  MonitorStepProxmoxMonitorUtil,
+} from "./MonitorStepProxmoxMonitor";
+import MonitorStepSecurityEventsMonitor, {
+  MonitorStepSecurityEventsMonitorUtil,
+} from "./MonitorStepSecurityEventsMonitor";
+import MonitorStepStorageArrayMonitor, {
+  MonitorStepStorageArrayMonitorUtil,
+} from "./MonitorStepStorageArrayMonitor";
 import MonitorStepTraceMonitor, {
   MonitorStepTraceMonitorUtil,
 } from "./MonitorStepTraceMonitor";
-import MonitorType from "./MonitorType";
-import { EXCEPTION_MEASURES } from "./ExceptionMonitor/ExceptionMonitorEvaluation";
+import MonitorStepVMwareMonitor, {
+  MonitorStepVMwareMonitorUtil,
+} from "./MonitorStepVMwareMonitor";
+import MonitorStepXcpNgMonitor, {
+  MonitorStepXcpNgMonitorUtil,
+} from "./MonitorStepXcpNgMonitor";
+import MonitorType, { MonitorTypeHelper } from "./MonitorType";
+import { EXCEPTION_RULE_MEASURES } from "./ExceptionMonitor/ExceptionMonitorEvaluation";
 import {
   getRecoveryFilterType,
   getRecoveryThreshold,
@@ -161,9 +210,11 @@ export interface TelemetryAlertRuleReadResult {
 /*
  * The comparisons the rule editor offers, in the order it offers them. The
  * same set the full criteria editor offers for these checks
- * (CriteriaFilterUtil.getFilterTypeOptionsByCheckOn in the Dashboard), plus
- * Not Equal To, which only an older or hand-written criteria holds: read,
- * and offered back to such a rule, so it keeps meaning what it meant.
+ * (CriteriaFilterUtil.getFilterTypeOptionsByCheckOn in the Dashboard): a
+ * metric's value is also offered Not Equal To, after Equal To (#10449),
+ * since many metrics are a state written as a number. A count is not; a
+ * rule of one that holds Not Equal To - an older or hand-written criteria -
+ * has it read, and offered back, so it keeps meaning what it meant.
  */
 const STATIC_COMPARISONS: Array<FilterType> = [
   FilterType.GreaterThan,
@@ -171,6 +222,11 @@ const STATIC_COMPARISONS: Array<FilterType> = [
   FilterType.LessThan,
   FilterType.LessThanOrEqualTo,
   FilterType.EqualTo,
+];
+
+const METRIC_STATIC_COMPARISONS: Array<FilterType> = [
+  ...STATIC_COMPARISONS,
+  FilterType.NotEqualTo,
 ];
 
 const ANOMALY_COMPARISONS: Array<FilterType> = [
@@ -182,6 +238,30 @@ const ANOMALY_COMPARISONS: Array<FilterType> = [
 const FORECAST_COMPARISONS: Array<FilterType> = [
   FilterType.ForecastAbove,
   FilterType.ForecastBelow,
+];
+
+const PRESENCE_COMPARISONS: Array<FilterType> = [
+  FilterType.IsEmpty,
+  FilterType.IsNotEmpty,
+];
+
+const PROFILE_RULE_MEASURES: ReadonlyArray<CheckOn> = [
+  CheckOn.ProfileCount,
+  CheckOn.ProfileFunctionShare,
+];
+
+const LLM_RULE_MEASURES: ReadonlyArray<CheckOn> = [
+  CheckOn.LlmBadAnswerPercent,
+  CheckOn.LlmBadAnswerCount,
+  CheckOn.LlmAnswerCount,
+];
+
+const PERCENT_MEASURES: ReadonlyArray<CheckOn> = [
+  CheckOn.ExceptionCountIncreasePercent,
+  CheckOn.SessionsWithExceptionsPercent,
+  CheckOn.InstallsWithExceptionsPercent,
+  CheckOn.ProfileFunctionShare,
+  CheckOn.LlmBadAnswerPercent,
 ];
 
 const READ_ONLY_COMPARISONS: Array<FilterType> = [FilterType.NotEqualTo];
@@ -205,7 +285,10 @@ export default class TelemetryAlertRuleUtil {
     MonitorType.Logs,
     MonitorType.Traces,
     MonitorType.Exceptions,
-    MonitorType.Metrics,
+    MonitorType.Profiles,
+    MonitorType.SecurityEvents,
+    MonitorType.Llm,
+    ...MonitorTypeHelper.getMetricBackedMonitorTypes(),
   ];
 
   public static isRuleMonitorType(
@@ -217,8 +300,18 @@ export default class TelemetryAlertRuleUtil {
     );
   }
 
+  public static isMetricRuleMonitorType(
+    monitorType: MonitorType | undefined,
+  ): boolean {
+    return MonitorTypeHelper.isMetricBackedMonitor(monitorType);
+  }
+
   // What a rule of this monitor type compares.
   public static getMeasureCheckOn(monitorType: MonitorType): CheckOn | null {
+    if (MonitorTypeHelper.isMetricBackedMonitor(monitorType)) {
+      return CheckOn.MetricValue;
+    }
+
     switch (monitorType) {
       case MonitorType.Logs:
         return CheckOn.LogCount;
@@ -226,8 +319,12 @@ export default class TelemetryAlertRuleUtil {
         return CheckOn.SpanCount;
       case MonitorType.Exceptions:
         return CheckOn.ExceptionCount;
-      case MonitorType.Metrics:
-        return CheckOn.MetricValue;
+      case MonitorType.Profiles:
+        return CheckOn.ProfileCount;
+      case MonitorType.SecurityEvents:
+        return CheckOn.SecurityEventCount;
+      case MonitorType.Llm:
+        return CheckOn.LlmBadAnswerPercent;
       default:
         return null;
     }
@@ -235,14 +332,25 @@ export default class TelemetryAlertRuleUtil {
 
   /*
    * What a rule of this monitor type may compare: an Exceptions rule its
-   * count, new exceptions, regressed exceptions or the increase over the
-   * usual count (ExceptionMonitorEvaluation); every other type its one.
+   * count, new exceptions, regressed exceptions, the increase over the
+   * usual count or the share of sessions/installs with an exception; a
+   * Profiles rule its profile count or function share; an AI / LLM rule its
+   * bad answer share, bad answer count, or answer count; every other type
+   * its one.
    */
   public static getMeasureOptions(
     monitorType: MonitorType,
   ): ReadonlyArray<CheckOn> {
     if (monitorType === MonitorType.Exceptions) {
-      return EXCEPTION_MEASURES;
+      return EXCEPTION_RULE_MEASURES;
+    }
+
+    if (monitorType === MonitorType.Profiles) {
+      return PROFILE_RULE_MEASURES;
+    }
+
+    if (monitorType === MonitorType.Llm) {
+      return LLM_RULE_MEASURES;
     }
 
     const measure: CheckOn | null =
@@ -270,21 +378,27 @@ export default class TelemetryAlertRuleUtil {
     return TelemetryAlertRuleUtil.getMeasureCheckOn(data.monitorType);
   }
 
-  // Whether the measure is a count of things in the window (not a metric).
+  // Whether the measure is a window-in-seconds telemetry monitor (not a metric).
   public static isCountMonitorType(monitorType: MonitorType): boolean {
     return (
       monitorType === MonitorType.Logs ||
       monitorType === MonitorType.Traces ||
-      monitorType === MonitorType.Exceptions
+      monitorType === MonitorType.Exceptions ||
+      monitorType === MonitorType.Profiles ||
+      monitorType === MonitorType.SecurityEvents ||
+      monitorType === MonitorType.Llm
     );
+  }
+
+  public static isPercentMeasure(measure: CheckOn | null | undefined): boolean {
+    return Boolean(measure && PERCENT_MEASURES.includes(measure));
   }
 
   /*
    * The anomaly conditions are offered where the server judges them: log
-   * and span counts against their hourly baselines, metrics against theirs,
-   * and an exception count against its own earlier weeks
-   * (ExceptionLearnedBaseline). New exceptions, regressed ones and the rise
-   * over the usual have no baseline, so an Exceptions rule on one has none.
+   * and span counts against their hourly baselines, metrics (and all
+   * metric-backed infrastructure monitors) against theirs, and an exception
+   * count against its own earlier weeks (ExceptionLearnedBaseline).
    */
   public static supportsAnomaly(
     monitorType: MonitorType,
@@ -297,7 +411,7 @@ export default class TelemetryAlertRuleUtil {
     return (
       monitorType === MonitorType.Logs ||
       monitorType === MonitorType.Traces ||
-      monitorType === MonitorType.Metrics
+      MonitorTypeHelper.isMetricBackedMonitor(monitorType)
     );
   }
 
@@ -309,10 +423,26 @@ export default class TelemetryAlertRuleUtil {
     monitorType: MonitorType;
     measure?: CheckOn | null | undefined;
     current?: FilterType | undefined;
+    /*
+     * A PromQL step's expression has no hourly baseline of its own, which
+     * the anomaly conditions compare with (issue #7712).
+     */
+    isPromQL?: boolean | undefined;
   }): Array<FilterType> {
-    const comparisons: Array<FilterType> = [...STATIC_COMPARISONS];
+    const isMetric: boolean = MonitorTypeHelper.isMetricBackedMonitor(
+      data.monitorType,
+    );
+    const comparisons: Array<FilterType> =
+      isMetric || data.monitorType === MonitorType.Llm
+        ? [...METRIC_STATIC_COMPARISONS]
+        : [...STATIC_COMPARISONS];
+
+    if (MonitorTypeHelper.isInfrastructureMonitor(data.monitorType)) {
+      comparisons.push(...PRESENCE_COMPARISONS);
+    }
 
     if (
+      !data.isPromQL &&
       TelemetryAlertRuleUtil.supportsAnomaly(data.monitorType, data.measure)
     ) {
       comparisons.push(...ANOMALY_COMPARISONS);
@@ -335,13 +465,27 @@ export default class TelemetryAlertRuleUtil {
     return CriteriaFilterUtil.isAnomalyFilterType(filterType);
   }
 
+  public static isPresence(filterType: FilterType | undefined): boolean {
+    return (
+      filterType === FilterType.IsEmpty || filterType === FilterType.IsNotEmpty
+    );
+  }
+
+  public static hasNoThreshold(filterType: FilterType | undefined): boolean {
+    return (
+      TelemetryAlertRuleUtil.isAnomaly(filterType) ||
+      TelemetryAlertRuleUtil.isPresence(filterType)
+    );
+  }
+
   /*
    * The forecast conditions are a metric's: a trend is fitted to a metric's
-   * values over its time window (MetricMonitorCriteria). A count of logs,
-   * spans or exceptions has no such series of values.
+   * values over its time window (MetricMonitorCriteria). Every metric-backed
+   * monitor type (Metrics plus the infrastructure metric types) evaluates
+   * through MetricMonitorCriteria.
    */
   public static supportsForecast(monitorType: MonitorType): boolean {
-    return monitorType === MonitorType.Metrics;
+    return MonitorTypeHelper.isMetricBackedMonitor(monitorType);
   }
 
   public static isForecast(filterType: FilterType | undefined): boolean {
@@ -381,14 +525,41 @@ export default class TelemetryAlertRuleUtil {
           data.monitorStep.data?.exceptionMonitor?.lastXSecondsOfExceptions ||
           MonitorStepExceptionMonitorUtil.getDefault().lastXSecondsOfExceptions
         );
+      case MonitorType.Profiles:
+        return (
+          data.monitorStep.data?.profileMonitor?.lastXSecondsOfProfiles ||
+          MonitorStepProfileMonitorUtil.getDefault().lastXSecondsOfProfiles
+        );
+      case MonitorType.SecurityEvents:
+        return (
+          data.monitorStep.data?.securityEventsMonitor?.lastXSecondsOfEvents ||
+          MonitorStepSecurityEventsMonitorUtil.getDefault().lastXSecondsOfEvents
+        );
+      case MonitorType.Llm:
+        return (
+          data.monitorStep.data?.llmMonitor?.lastXSecondsOfCalls ||
+          MonitorStepLlmMonitorUtil.getDefault().lastXSecondsOfCalls
+        );
       default:
         return undefined;
     }
   }
 
-  public static getRollingTime(monitorStep: MonitorStep): RollingTime {
-    return (
-      monitorStep.data?.metricMonitor?.rollingTime || RollingTime.Past1Minute
+  /*
+   * The window the step's checks read: one written another way ("15
+   * minutes") is the one it means, and one that means none - or none at
+   * all - the default, as the worker reads it. Works across Metrics and
+   * every metric-backed infrastructure monitor type.
+   */
+  public static getRollingTime(
+    monitorStep: MonitorStep,
+    monitorType?: MonitorType | undefined,
+  ): RollingTime {
+    return RollingTimeUtil.fromValueOrDefault(
+      MonitorStepMetricViewConfigUtil.getRollingTime(
+        monitorStep.data,
+        monitorType,
+      ),
     );
   }
 
@@ -396,34 +567,45 @@ export default class TelemetryAlertRuleUtil {
    * The aliases a metric rule can compare: every query's and formula's
    * variable, queries first - the order the evaluator resolves them in.
    */
-  public static getMetricAliases(monitorStep: MonitorStep): Array<string> {
-    const config: MonitorStepMetricMonitor | undefined =
-      monitorStep.data?.metricMonitor;
-    const viewConfig: ReturnType<
-      typeof MonitorStepMetricMonitorUtil.getMetricViewConfig
-    > = MonitorStepMetricMonitorUtil.getMetricViewConfig(config);
+  public static getMetricAliases(
+    monitorStep: MonitorStep,
+    monitorType?: MonitorType | undefined,
+  ): Array<string> {
+    if (
+      monitorType === MonitorType.Metrics ||
+      (!monitorType && monitorStep.data?.metricMonitor)
+    ) {
+      const config: MonitorStepMetricMonitor | undefined =
+        monitorStep.data?.metricMonitor;
+      // A PromQL step's one expression (issue #7712), else the builder's.
+      const viewConfig: ReturnType<
+        typeof MonitorStepMetricMonitorUtil.getEvaluatedViewConfig
+      > = MonitorStepMetricMonitorUtil.getEvaluatedViewConfig(config);
 
-    const aliases: Array<string> = [];
+      const aliases: Array<string> = [];
 
-    for (const queryConfig of viewConfig.queryConfigs) {
-      const alias: string | undefined =
-        queryConfig.metricAliasData?.metricVariable;
+      for (const queryConfig of viewConfig.queryConfigs) {
+        const alias: string | undefined =
+          queryConfig.metricAliasData?.metricVariable;
 
-      if (alias && !aliases.includes(alias)) {
-        aliases.push(alias);
+        if (alias && !aliases.includes(alias)) {
+          aliases.push(alias);
+        }
       }
+
+      for (const formulaConfig of viewConfig.formulaConfigs) {
+        const alias: string | undefined =
+          formulaConfig.metricAliasData?.metricVariable;
+
+        if (alias && !aliases.includes(alias)) {
+          aliases.push(alias);
+        }
+      }
+
+      return aliases;
     }
 
-    for (const formulaConfig of viewConfig.formulaConfigs) {
-      const alias: string | undefined =
-        formulaConfig.metricAliasData?.metricVariable;
-
-      if (alias && !aliases.includes(alias)) {
-        aliases.push(alias);
-      }
-    }
-
-    return aliases;
+    return MonitorStepMetricViewConfigUtil.getMetricVariables(monitorStep.data);
   }
 
   /*
@@ -545,7 +727,9 @@ export default class TelemetryAlertRuleUtil {
     }
 
     const ruleData: MonitorCriteriaInstance["data"] = ruleInstance.data;
-    const isMetric: boolean = data.monitorType === MonitorType.Metrics;
+    const isMetric: boolean = MonitorTypeHelper.isMetricBackedMonitor(
+      data.monitorType,
+    );
     const metricOptions: MetricMonitorOptions | undefined =
       ruleFilter.metricMonitorOptions;
 
@@ -553,7 +737,7 @@ export default class TelemetryAlertRuleUtil {
       // Only when it is not the type's own: a count rule reads as it did.
       ...(ruleMeasure !== measure ? { measure: ruleMeasure } : {}),
       filterType: ruleFilter.filterType!,
-      threshold: TelemetryAlertRuleUtil.isAnomaly(ruleFilter.filterType)
+      threshold: TelemetryAlertRuleUtil.hasNoThreshold(ruleFilter.filterType)
         ? undefined
         : TelemetryAlertRuleUtil.toNumber(ruleFilter.value),
       windowInSeconds: TelemetryAlertRuleUtil.getWindowInSeconds({
@@ -561,7 +745,10 @@ export default class TelemetryAlertRuleUtil {
         monitorStep: data.monitorStep,
       }),
       rollingTime: isMetric
-        ? TelemetryAlertRuleUtil.getRollingTime(data.monitorStep)
+        ? TelemetryAlertRuleUtil.getRollingTime(
+            data.monitorStep,
+            data.monitorType,
+          )
         : undefined,
       metricAlias: isMetric ? metricOptions?.metricAlias : undefined,
       metricAggregationType: isMetric
@@ -783,14 +970,190 @@ export default class TelemetryAlertRuleUtil {
       });
     }
 
+    if (monitorType === MonitorType.Profiles && rule.windowInSeconds) {
+      const profileMonitor: MonitorStepProfileMonitor =
+        monitorStep.data.profileMonitor ||
+        MonitorStepProfileMonitorUtil.getDefault();
+      monitorStep.setProfileMonitor({
+        ...profileMonitor,
+        lastXSecondsOfProfiles: rule.windowInSeconds,
+      });
+    }
+
+    if (monitorType === MonitorType.SecurityEvents && rule.windowInSeconds) {
+      const securityEventsMonitor: MonitorStepSecurityEventsMonitor =
+        monitorStep.data.securityEventsMonitor ||
+        MonitorStepSecurityEventsMonitorUtil.getDefault();
+      monitorStep.setSecurityEventsMonitor({
+        ...securityEventsMonitor,
+        lastXSecondsOfEvents: rule.windowInSeconds,
+      });
+    }
+
+    if (monitorType === MonitorType.Llm && rule.windowInSeconds) {
+      const llmMonitor: MonitorStepLlmMonitor =
+        monitorStep.data.llmMonitor || MonitorStepLlmMonitorUtil.getDefault();
+      monitorStep.setLlmMonitor({
+        ...llmMonitor,
+        lastXSecondsOfCalls: rule.windowInSeconds,
+      });
+    }
+
     if (monitorType === MonitorType.Metrics && rule.rollingTime) {
       const metricMonitor: MonitorStepMetricMonitor =
         monitorStep.data.metricMonitor ||
         MonitorStepMetricMonitorUtil.getDefault();
-      monitorStep.setMetricMonitor({
+      const next: MonitorStepMetricMonitor = {
         ...metricMonitor,
         rollingTime: rule.rollingTime,
+      };
+      const from: AggregationInterval =
+        MetricQueryCloudAggregation.getMetricMonitorReadInterval(metricMonitor);
+      const to: AggregationInterval =
+        MetricQueryCloudAggregation.getMetricMonitorReadInterval(next);
+
+      /*
+       * A window that moves the monitor to other intervals takes each
+       * query's default aggregation for them: a namespace's messages
+       * waiting add up by the minute, a window of up to 3 hours, and keep
+       * the average past it (MetricQueryCloudAggregation). A picked one
+       * stays.
+       */
+      monitorStep.setMetricMonitor(
+        from === to
+          ? next
+          : {
+              ...next,
+              metricViewConfig: {
+                ...MonitorStepMetricMonitorUtil.getMetricViewConfig(next),
+                queryConfigs:
+                  MetricQueryCloudAggregation.withQueriesFollowingInterval({
+                    queryConfigs:
+                      MonitorStepMetricMonitorUtil.getMetricViewConfig(next)
+                        .queryConfigs,
+                    from,
+                    to,
+                  }),
+              },
+            },
+      );
+    }
+
+    if (
+      MonitorTypeHelper.isInfrastructureMonitor(monitorType) &&
+      rule.rollingTime
+    ) {
+      TelemetryAlertRuleUtil.writeInfrastructureRollingTime({
+        monitorType,
+        monitorStep,
+        rollingTime: rule.rollingTime,
       });
+    }
+  }
+
+  private static writeInfrastructureRollingTime(data: {
+    monitorType: MonitorType;
+    monitorStep: MonitorStep;
+    rollingTime: RollingTime;
+  }): void {
+    const { monitorType, monitorStep, rollingTime } = data;
+
+    if (!monitorStep.data) {
+      return;
+    }
+
+    switch (monitorType) {
+      case MonitorType.Host: {
+        const hostMonitor: MonitorStepHostMonitor =
+          monitorStep.data.hostMonitor ||
+          MonitorStepHostMonitorUtil.getDefault();
+        monitorStep.setHostMonitor({ ...hostMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.Kubernetes: {
+        const kubernetesMonitor: MonitorStepKubernetesMonitor =
+          monitorStep.data.kubernetesMonitor ||
+          MonitorStepKubernetesMonitorUtil.getDefault();
+        monitorStep.setKubernetesMonitor({ ...kubernetesMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.Docker: {
+        const dockerMonitor: MonitorStepDockerMonitor =
+          monitorStep.data.dockerMonitor ||
+          MonitorStepDockerMonitorUtil.getDefault();
+        monitorStep.setDockerMonitor({ ...dockerMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.Podman: {
+        const podmanMonitor: MonitorStepPodmanMonitor =
+          monitorStep.data.podmanMonitor ||
+          MonitorStepPodmanMonitorUtil.getDefault();
+        monitorStep.setPodmanMonitor({ ...podmanMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.DockerSwarm: {
+        const dockerSwarmMonitor: MonitorStepDockerSwarmMonitor =
+          monitorStep.data.dockerSwarmMonitor ||
+          MonitorStepDockerSwarmMonitorUtil.getDefault();
+        monitorStep.setDockerSwarmMonitor({
+          ...dockerSwarmMonitor,
+          rollingTime,
+        });
+        break;
+      }
+      case MonitorType.Proxmox: {
+        const proxmoxMonitor: MonitorStepProxmoxMonitor =
+          monitorStep.data.proxmoxMonitor ||
+          MonitorStepProxmoxMonitorUtil.getDefault();
+        monitorStep.setProxmoxMonitor({ ...proxmoxMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.OpenStack: {
+        const openstackMonitor: MonitorStepOpenStackMonitor =
+          monitorStep.data.openstackMonitor ||
+          MonitorStepOpenStackMonitorUtil.getDefault();
+        monitorStep.setOpenStackMonitor({ ...openstackMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.VMware: {
+        const vmwareMonitor: MonitorStepVMwareMonitor =
+          monitorStep.data.vmwareMonitor ||
+          MonitorStepVMwareMonitorUtil.getDefault();
+        monitorStep.setVMwareMonitor({ ...vmwareMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.XcpNg: {
+        const xcpNgMonitor: MonitorStepXcpNgMonitor =
+          monitorStep.data.xcpNgMonitor ||
+          MonitorStepXcpNgMonitorUtil.getDefault();
+        monitorStep.setXcpNgMonitor({ ...xcpNgMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.Ceph: {
+        const cephMonitor: MonitorStepCephMonitor =
+          monitorStep.data.cephMonitor ||
+          MonitorStepCephMonitorUtil.getDefault();
+        monitorStep.setCephMonitor({ ...cephMonitor, rollingTime });
+        break;
+      }
+      case MonitorType.StorageArray: {
+        const storageArrayMonitor: MonitorStepStorageArrayMonitor =
+          monitorStep.data.storageArrayMonitor ||
+          MonitorStepStorageArrayMonitorUtil.getDefault();
+        monitorStep.setStorageArrayMonitor({
+          ...storageArrayMonitor,
+          rollingTime,
+        });
+        break;
+      }
+      case MonitorType.IoTDevice: {
+        const iotMonitor: MonitorStepIoTMonitor =
+          monitorStep.data.iotMonitor || MonitorStepIoTMonitorUtil.getDefault();
+        monitorStep.setIoTMonitor({ ...iotMonitor, rollingTime });
+        break;
+      }
+      default:
+        break;
     }
   }
 
@@ -839,6 +1202,10 @@ export default class TelemetryAlertRuleUtil {
 
     if (READ_ONLY_COMPARISONS.includes(data.current)) {
       return true;
+    }
+
+    if (PRESENCE_COMPARISONS.includes(data.current)) {
+      return MonitorTypeHelper.isMetricBackedMonitor(data.monitorType);
     }
 
     if (FORECAST_COMPARISONS.includes(data.current)) {
@@ -909,15 +1276,26 @@ export default class TelemetryAlertRuleUtil {
       return TelemetryAlertRuleShapeProblem.GroupedIncidents;
     }
 
-    if (data.monitorType === MonitorType.Metrics) {
+    if (MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)) {
       const alias: string | undefined =
         filter.metricMonitorOptions?.metricAlias;
+      const isPromQL: boolean =
+        data.monitorType === MonitorType.Metrics &&
+        MonitorStepMetricMonitorUtil.isPromQL(
+          data.monitorStep.data?.metricMonitor,
+        );
 
+      /*
+       * A PromQL step has one expression, and every criteria compares it
+       * (issue #7712): an alias kept from its builder queries names it too.
+       */
       if (
         alias &&
-        !TelemetryAlertRuleUtil.getMetricAliases(data.monitorStep).includes(
-          alias,
-        )
+        !isPromQL &&
+        !TelemetryAlertRuleUtil.getMetricAliases(
+          data.monitorStep,
+          data.monitorType,
+        ).includes(alias)
       ) {
         return TelemetryAlertRuleShapeProblem.UnknownMetric;
       }
@@ -968,23 +1346,9 @@ export default class TelemetryAlertRuleUtil {
       return null;
     }
 
-    const ruleValue: number | undefined = TelemetryAlertRuleUtil.toNumber(
-      ruleFilter.value,
+    const isMetric: boolean = MonitorTypeHelper.isMetricBackedMonitor(
+      data.monitorType,
     );
-    const recoveryValue: number | undefined = TelemetryAlertRuleUtil.toNumber(
-      recoveryFilter.value,
-    );
-
-    if (
-      ruleValue === undefined ||
-      recoveryValue === undefined ||
-      !ruleFilter.filterType ||
-      !recoveryFilter.filterType
-    ) {
-      return null;
-    }
-
-    const isMetric: boolean = data.monitorType === MonitorType.Metrics;
 
     /*
      * A metric's recovery must read the same number the rule reads: the
@@ -1008,9 +1372,41 @@ export default class TelemetryAlertRuleUtil {
       }
     }
 
+    if (
+      TelemetryAlertRuleUtil.isPresence(ruleFilter.filterType) ||
+      TelemetryAlertRuleUtil.isPresence(recoveryFilter.filterType)
+    ) {
+      const isPresenceOpposite: boolean =
+        (ruleFilter.filterType === FilterType.IsEmpty &&
+          recoveryFilter.filterType === FilterType.IsNotEmpty) ||
+        (ruleFilter.filterType === FilterType.IsNotEmpty &&
+          recoveryFilter.filterType === FilterType.IsEmpty);
+
+      return isPresenceOpposite ? TelemetryAlertRuleRecovery.Opposite : null;
+    }
+
+    const ruleValue: number | undefined = TelemetryAlertRuleUtil.toNumber(
+      ruleFilter.value,
+    );
+    const recoveryValue: number | undefined = TelemetryAlertRuleUtil.toNumber(
+      recoveryFilter.value,
+    );
+
+    if (
+      ruleValue === undefined ||
+      recoveryValue === undefined ||
+      !ruleFilter.filterType ||
+      !recoveryFilter.filterType
+    ) {
+      return null;
+    }
+
+    const isWholeNumberCount: boolean =
+      !isMetric && !TelemetryAlertRuleUtil.isPercentMeasure(ruleFilter.checkOn);
+
     const comparison: FilterSetComparison =
       TelemetryAlertRuleUtil.compareFilterSets({
-        isCount: !isMetric,
+        isCount: isWholeNumberCount,
         rule: { filterType: ruleFilter.filterType, value: ruleValue },
         recovery: {
           filterType: recoveryFilter.filterType,
@@ -1168,7 +1564,7 @@ export default class TelemetryAlertRuleUtil {
     previous: CriteriaFilter | undefined;
   }): CriteriaFilter {
     const { rule } = data;
-    const isAnomaly: boolean = TelemetryAlertRuleUtil.isAnomaly(
+    const hasNoThreshold: boolean = TelemetryAlertRuleUtil.hasNoThreshold(
       rule.filterType,
     );
 
@@ -1178,7 +1574,7 @@ export default class TelemetryAlertRuleUtil {
      * unchanged must save what was there.
      */
     const previousValue: CriteriaFilter["value"] = data.previous?.value;
-    const value: CriteriaFilter["value"] = isAnomaly
+    const value: CriteriaFilter["value"] = hasNoThreshold
       ? undefined
       : previousValue !== undefined &&
           TelemetryAlertRuleUtil.toNumber(previousValue) === rule.threshold
@@ -1192,7 +1588,7 @@ export default class TelemetryAlertRuleUtil {
       value: value,
     };
 
-    if (data.monitorType === MonitorType.Metrics) {
+    if (MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)) {
       const options: MetricMonitorOptions = {
         ...(data.previous?.metricMonitorOptions || {}),
       };
@@ -1279,7 +1675,7 @@ export default class TelemetryAlertRuleUtil {
      * A metric's recovery reads the same query, unit and aggregation as the
      * rule; the other options (a no-data policy of its own) stay its own.
      */
-    if (data.monitorType === MonitorType.Metrics) {
+    if (MonitorTypeHelper.isMetricBackedMonitor(data.monitorType)) {
       const options: MetricMonitorOptions = {
         ...(previousRecoveryFilter.metricMonitorOptions || {}),
       };
@@ -1305,6 +1701,16 @@ export default class TelemetryAlertRuleUtil {
 
     // Unchanged comparison: the recovery keeps its own wording of it.
     if (!data.ruleChanged) {
+      return recoveryFilter;
+    }
+
+    if (TelemetryAlertRuleUtil.isPresence(ruleFilter.filterType)) {
+      recoveryFilter.filterType =
+        ruleFilter.filterType === FilterType.IsEmpty
+          ? FilterType.IsNotEmpty
+          : FilterType.IsEmpty;
+      recoveryFilter.value = undefined;
+
       return recoveryFilter;
     }
 

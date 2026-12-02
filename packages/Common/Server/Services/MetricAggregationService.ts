@@ -9,6 +9,7 @@ import { MutableMetricService as MutableMetricServiceClass } from "./MutableMetr
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
@@ -85,6 +86,10 @@ export interface MetricsForTraceRequest {
   traceId: string;
   /** Optional span-level narrowing within the trace (bloom-indexed). */
   spanIds?: Array<string> | undefined;
+  /** Optional trace start time to prune ClickHouse time partitions. */
+  startTime?: Date | undefined;
+  /** Optional trace end time to prune ClickHouse time partitions. */
+  endTime?: Date | undefined;
   limit?: number | undefined;
   // The services the caller may read (TelemetryReadScope).
   serviceIds?: Array<ObjectID> | undefined;
@@ -172,6 +177,8 @@ export class MetricAggregationService {
    * means a pathological instrumentation loop — truncating is safe.
    */
   private static readonly MAX_METRICS_FOR_TRACE_LIMIT: number = 500;
+  public static readonly TRACE_TIME_SLACK_IN_MINUTES: number = 5;
+  public static readonly DEFAULT_TRACE_LOOKBACK_DAYS: number = 7;
 
   /**
    * Reverse exemplar lookup: every Metric row whose exemplar traceId
@@ -206,6 +213,30 @@ export class MetricAggregationService {
     });
   }
 
+  private static resolveTraceTimeWindow(request: {
+    startTime?: Date | undefined;
+    endTime?: Date | undefined;
+  }): { startTime: Date; endTime: Date } {
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const slack: number = MetricAggregationService.TRACE_TIME_SLACK_IN_MINUTES;
+
+    const upperBound: Date = request.endTime
+      ? OneUptimeDate.addRemoveMinutes(request.endTime, slack)
+      : OneUptimeDate.addRemoveMinutes(now, slack);
+
+    const lowerBound: Date = request.startTime
+      ? OneUptimeDate.addRemoveMinutes(request.startTime, -slack)
+      : OneUptimeDate.addRemoveDurationInDays(
+          request.endTime || now,
+          -MetricAggregationService.DEFAULT_TRACE_LOOKBACK_DAYS,
+        );
+
+    return {
+      startTime: lowerBound,
+      endTime: upperBound,
+    };
+  }
+
   private static buildMetricsForTraceStatement(
     request: MetricsForTraceRequest,
   ): Statement {
@@ -213,6 +244,8 @@ export class MetricAggregationService {
       request.limit || MetricAggregationService.MAX_METRICS_FOR_TRACE_LIMIT,
       MetricAggregationService.MAX_METRICS_FOR_TRACE_LIMIT,
     );
+    const timeWindow: { startTime: Date; endTime: Date } =
+      MetricAggregationService.resolveTraceTimeWindow(request);
 
     const statement: Statement = SQL`
       SELECT
@@ -227,6 +260,14 @@ export class MetricAggregationService {
         type: TableColumnType.ObjectID,
         value: request.projectId,
       }}
+        AND time >= ${{
+          type: TableColumnType.Date,
+          value: timeWindow.startTime,
+        }}
+        AND time <= ${{
+          type: TableColumnType.Date,
+          value: timeWindow.endTime,
+        }}
         AND traceId = ${{
           type: TableColumnType.Text,
           value: request.traceId,
@@ -262,7 +303,12 @@ export class MetricAggregationService {
      * pool connection, and say so when it is reached (see
      * INTERACTIVE_READ_TIME_LIMIT).
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+      }),
+    );
 
     return statement;
   }
@@ -312,6 +358,60 @@ export class MetricAggregationService {
       MetricAggregationService.isTopLevelColumn(request.facetKey);
     const useMutableMetricTable: boolean =
       MetricAggregationService.shouldUseMutableMetricTable(request);
+
+    const attributeFilterProbe: Statement = new Statement();
+    appendAttributeFilters({
+      statement: attributeFilterProbe,
+      attributes: request.attributes,
+      validateKey: (attributeKey: string): void => {
+        MetricAggregationService.validateFacetKey(attributeKey);
+      },
+    });
+    const hasAttributeFilters: boolean = attributeFilterProbe.query.length > 0;
+    const canRouteToMinuteMV: boolean =
+      !useMutableMetricTable &&
+      !hasAttributeFilters &&
+      request.facetKey === "name";
+
+    if (canRouteToMinuteMV) {
+      /*
+       * Fast path: MetricItemAggMV1m is keyed by
+       * (projectId, name, primaryEntityId, bucketTime), so simple `name`
+       * facets without attribute filters can merge pre-aggregated 1-minute
+       * counts instead of scanning raw MetricItemV3. `primaryEntityId`
+       * facets stay on MetricItemV3 so they preserve the `primaryEntityType`
+       * discriminator (Services vs Host/K8s/etc. resources).
+       */
+      const mvStatement: Statement = SQL`SELECT toString(${request.facetKey}) AS val, countMerge(valueCountState) AS cnt FROM ${AnalyticsTableName.MetricItemAggMV1m} WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }} AND bucketTime >= toStartOfMinute(${{
+        type: TableColumnType.Date,
+        value: request.startTime,
+      }}) AND bucketTime <= toStartOfMinute(${{
+        type: TableColumnType.Date,
+        value: request.endTime,
+      }}) AND retentionDate >= now()`;
+
+      MetricAggregationService.appendCommonFilters(mvStatement, request);
+
+      mvStatement.append(
+        SQL` GROUP BY val ORDER BY cnt DESC LIMIT ${{
+          type: TableColumnType.Number,
+          value: limit,
+        }}`,
+      );
+
+      mvStatement.append(
+        getQuerySettings({
+          ...INTERACTIVE_READ_TIME_LIMIT,
+          tier: "interactive",
+          boundScanMemory: true,
+        }),
+      );
+
+      return mvStatement;
+    }
 
     const statement: Statement = new Statement();
 
@@ -371,7 +471,10 @@ export class MetricAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -398,7 +501,13 @@ export class MetricAggregationService {
      * so a slow facet never starves the endpoint. A facet stopped at the
      * limit is named in the facets endpoint's timedOutFacets.
      */
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
 
     return statement;
   }
@@ -433,6 +542,7 @@ export class MetricAggregationService {
           metricPointId,
           argMax(time, version) AS time,
           argMax(attributes, version) AS attributes,
+          argMax(attributeKeys, version) AS attributeKeys,
           argMax(retentionDate, version) AS retentionDate,
           argMax(isDeleted, version) AS isDeleted
         FROM ${MetricAggregationService.MUTABLE_TABLE_NAME}
@@ -541,6 +651,8 @@ export class MetricAggregationService {
         maxExecutionTimeInSeconds:
           MetricAggregationService.INSIGHT_READ_MAX_EXECUTION_SECONDS,
         timeoutOverflowMode: "throw",
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
   }

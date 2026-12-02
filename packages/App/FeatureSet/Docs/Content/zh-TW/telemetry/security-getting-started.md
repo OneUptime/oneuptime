@@ -11,7 +11,7 @@ OneUptime 會從您已有的資料中找出威脅——您的日誌、您使用�
 
 ## 開始之前
 
-設定安全性需要 Project Owner、Project Admin 或 Security Admin 角色。Security Member 和 Security Viewer 角色可以查看找到的內容；請參閱 [角色](/docs/permissions/reference#角色)。
+設定安全性需要專案擁有者、專案管理員或安全性管理員角色。安全性成員和安全性檢視者角色可以查看找到的內容；請參閱 [角色](/docs/permissions/reference#角色)。
 
 ## 完成設定
 
@@ -50,6 +50,8 @@ flowchart LR
 
 在 **概覽** 頂端，需要有人處理的內容下方，每個部分都會顯示其數字：來源及其最近 24 小時的事件、已開啟的規則、未結案件，以及進行回應的劇本。尚未設定的部分會如實顯示，並開啟用來設定它的頁面。
 
+在它們下方，**概覽** 會列出您的專案還沒有的每條建議的規則，附上它能找出什麼以及 **開啟**，後者會像規則庫那樣新增這條規則。之後才成為建議的規則，也會顯示在那裡。對於其他所有建議的規則都已開啟的專案，升級時已為其開啟 **Sensitive file served**，**概覽** 會在一個月內說明這一點，並提供 **關閉**。
+
 ## 在日誌中尋找安全性事件
 
 **連線** 頂端的 **你的日誌** 不需要安裝任何東西。開啟 **在日誌中尋找安全事件** 後，OneUptime 每分鐘讀取專案的新日誌，並把辨識出的行轉成安全性事件：
@@ -62,6 +64,7 @@ flowchart LR
 | AWS CloudTrail | 主控台登入、在您的 AWS 帳戶中所做的變更，以及被 AWS 拒絕的呼叫 |
 | Google Cloud 稽核日誌 | 在您的 Google Cloud 專案中所做的變更、被 Google 拒絕的呼叫，以及與 Google Cloud 共用的 Google Workspace 登入 |
 | Azure 活動與 Entra ID 日誌 | 在您的 Azure 訂用帳戶中所做的變更、Defender for Cloud 警示，以及 Microsoft Entra ID 的登入和目錄變更 |
+| Azure Key Vault、Storage 與 SQL 日誌 | Key Vault 機密的讀取與變更、被拒絕的儲存體要求、匿名要求和透過 SAS 變更資料，以及 Azure SQL 的登入、拒絕與權限變更 |
 | OpenStack 稽核軌跡 | Keystone 中失敗的登入、角色授予與變更，稽核過濾器對每個 API 所看到的內容，對全世界開放的安全群組，以及被設為公開的映像檔 |
 | CEF | 傳送 Common Event Format 的防火牆、IDS、WAF 和其他安全性產品產生的威脅、被封鎖的連線和登入 |
 | LEEF | 來自傳送 Log Event Extended Format 的產品的同類內容，許多產品為 IBM QRadar 傳送這種格式 |
@@ -69,9 +72,11 @@ flowchart LR
 | Fortinet FortiGate | 來自 FortiGate 本身 syslog 的 IPS 和防毒發現、被拒絕的流量、VPN 和管理員登入以及設定變更 |
 | Cisco ASA | 來自 Cisco ASA 和 Firepower Threat Defense 的被拒絕連線、威脅偵測和 IPS 發現、VPN 和管理員登入以及命令 |
 | Kubernetes 稽核日誌 | 對叢集的變更、在 Pod 中開啟的 shell、被讀取的 secret 和被拒絕的要求 |
-| Web 攻擊 | Web 伺服器存取日誌中嘗試 SQL 注入、路徑周遊或 Log4Shell 的要求 |
+| Web 攻擊 | Web 伺服器存取日誌中嘗試 SQL 注入、路徑周遊或 Log4Shell 的要求，以及要求 `/.env` 或 `/.git/config` 等敏感檔案、但被你的網站拒絕或網站上並不存在的要求，以及你的網站提供出去的含有機密資訊的檔案 |
 
 您的日誌會保持原樣。只有對安全性重要的行才會變成事件：絕不會是 Web 伺服器回傳的每個頁面，也不會是對 API 的每次讀取。
+
+你的網站提供出去的含有機密資訊的檔案（例如 `/.env`）是外洩，規則庫中的 **Sensitive file served** 會為它開啟一個 Critical 案件。單頁應用程式為它沒有的路徑回傳的自己的頁面則永遠不是。請參閱[你的網站提供出去的敏感檔案](/docs/telemetry/security-events#你的網站提供出去的敏感檔案)。
 
 安全性產品寫入日誌的威脅，例如 CEF 或 LEEF 的發現，或 FortiGate 的 IPS 發現，會像已連線產品的警示一樣開啟案件。**你的日誌** 上的 **從以下等級開啟案例** 決定從哪個嚴重程度開始：預設為 **高及以上**，你也可以選擇其他等級或 **從未**。
 
@@ -84,7 +89,7 @@ flowchart LR
 ## 疑難排解
 
 :::details Turn on recommended 呈現灰色
-您的角色無法新增偵測規則、劇本或日誌來源。請聯絡 Project Owner、Project Admin 或 Security Admin，或請他們為您指派 Security Admin 角色。
+您的角色無法新增偵測規則、劇本或日誌來源。請聯絡專案擁有者、專案管理員或安全性管理員，或請他們為您指派安全性管理員角色。
 :::
 
 :::details Turn on recommended 未能全部開啟

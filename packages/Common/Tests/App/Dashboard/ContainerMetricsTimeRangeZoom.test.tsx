@@ -133,6 +133,15 @@ import {
   windowText,
   zoomOfChart,
 } from "./ContainerChartZoomStandIn";
+import { CHART_TITLE_ROW_TEST_ID } from "../../../UI/Components/Charts/ChartGroup/ChartGroup";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/metrics/aggregate"]);
 
 const NOW: Date = new Date("2026-09-24T12:00:00.000Z");
 const HOUR_START: Date = new Date("2026-09-24T11:00:00.000Z");
@@ -207,6 +216,11 @@ function serveMetrics(buildHost: () => DockerHost | PodmanHost): void {
       } as never);
     });
   jest
+    .spyOn(MetricUtil, "checkMetricsHaveExemplars")
+    .mockImplementation((): Promise<never> => {
+      return Promise.resolve({} as never);
+    });
+  jest
     .spyOn(MetricUtil, "fetchExemplars")
     .mockImplementation((): Promise<never> => {
       return Promise.resolve([] as never);
@@ -259,8 +273,12 @@ function chart(title: string): HTMLElement {
 
 function hintOf(title: string): string {
   const heading: HTMLElement = screen.getByRole("heading", { name: title });
+  // The chart's title row: its title group, then the hint (#8048).
+  const row: Element | null = heading.closest(
+    `[data-testid="${CHART_TITLE_ROW_TEST_ID}"]`,
+  );
 
-  return (heading.parentElement?.textContent || "").replace(title, "").trim();
+  return (row?.textContent || "").replace(title, "").trim();
 }
 
 function customLabel(start: Date, end: Date): string {

@@ -1,8 +1,27 @@
 import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
+import { AUDIT_LOG_SESSION_RESOURCE_TYPE } from "Common/Types/AuditLog/AuditLogSessionEvent";
+import { AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE } from "Common/Types/AuditLog/AuditLogSignInFailure";
+import {
+  AUDIT_LOG_STATUS_PAGE_READER_ACTOR_TYPE,
+  AUDIT_LOG_STATUS_PAGE_SESSION_RESOURCE_TYPE,
+} from "Common/Types/AuditLog/AuditLogStatusPageSession";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import Query from "Common/Types/BaseDatabase/Query";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import type { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { getAuditLogResourceTypeSpellings } from "Common/Utils/AuditLog/AuditLogResourceTypes";
+import {
+  getKeptSingularName,
+  getScreenSingularName,
+} from "Common/Utils/ModelApiName";
 import { getNameInitials } from "Common/Utils/NameInitials";
+import { translationKey, Translator } from "Common/Types/Translator";
+import {
+  WorkflowRunAs,
+  readWorkflowRunAs,
+} from "Common/Types/Workflow/WorkflowRunAs";
+import type { WorkflowRunRanAs } from "Common/UI/Components/Workflow/WorkflowRunRanAs";
 import PageMap from "../../Utils/PageMap";
 
 /*
@@ -32,6 +51,15 @@ export interface ResourceMeta {
    * back to viewRoute.
    */
   childViewRoute?: PageMap | undefined;
+  /*
+   * What the resource type is called on screen, when the type an entry is
+   * stored under is a name the model kept after it was renamed (#6817:
+   * entries about an On-Call Schedule are stored as "On-Call Policy
+   * Schedule", as they always were). Left out, a kept name is called what
+   * its model is called now (getScreenSingularName), and any other type is
+   * its own name.
+   */
+  label?: string | undefined;
 }
 
 export const RESOURCE_META: { [key: string]: ResourceMeta } = {
@@ -78,6 +106,7 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     viewRoute: PageMap.STATUS_PAGE_VIEW,
   },
   "Scheduled Maintenance Event": {
+    label: "Maintenance Event",
     icon: IconProp.Clock,
     color: "text-yellow-700",
     bgColor: "bg-yellow-50 border-yellow-100",
@@ -90,6 +119,7 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     viewRoute: PageMap.ON_CALL_DUTY_POLICY_VIEW,
   },
   "On-Call Policy Schedule": {
+    label: "On-Call Schedule",
     icon: IconProp.Calendar,
     color: "text-purple-700",
     bgColor: "bg-purple-50 border-purple-100",
@@ -122,6 +152,14 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     color: "text-emerald-700",
     bgColor: "bg-emerald-50 border-emerald-100",
     viewRoute: PageMap.SLO_VIEW_BURN_RATE_RULES,
+    viewRouteModelId: "root",
+  },
+  // A tier is edited in place on its SLO's Error Budget Policy page.
+  "SLO Error Budget Policy Tier": {
+    icon: IconProp.Scale,
+    color: "text-emerald-700",
+    bgColor: "bg-emerald-50 border-emerald-100",
+    viewRoute: PageMap.SLO_VIEW_ERROR_BUDGET_POLICY,
     viewRouteModelId: "root",
   },
   /*
@@ -196,6 +234,34 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     color: "text-violet-600",
     bgColor: "bg-violet-50 border-violet-100",
   },
+  /*
+   * A person's session (issue #6762): who signed in, signed out, and whose
+   * session timed out or was revoked, named by the device it signed in
+   * from. No view route: a session is not a page.
+   */
+  [AUDIT_LOG_SESSION_RESOURCE_TYPE]: {
+    icon: IconProp.ComputerDesktop,
+    color: "text-slate-700",
+    bgColor: "bg-slate-50 border-slate-200",
+  },
+  /*
+   * A sign-in that failed (issue #6788), named by the device it came from.
+   * No view route: an attempt is not a page.
+   */
+  [AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE]: {
+    icon: IconProp.ShieldExclamation,
+    color: "text-orange-600",
+    bgColor: "bg-orange-50 border-orange-100",
+  },
+  /*
+   * A private status page's reader's session (issue #6790), named by the
+   * device it signed in from. It has no page, so it opens its status page.
+   */
+  [AUDIT_LOG_STATUS_PAGE_SESSION_RESOURCE_TYPE]: {
+    icon: IconProp.ComputerDesktop,
+    color: "text-slate-700",
+    bgColor: "bg-slate-50 border-slate-200",
+  },
   Label: {
     icon: IconProp.Label,
     color: "text-pink-600",
@@ -206,6 +272,13 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     color: "text-cyan-700",
     bgColor: "bg-cyan-50 border-cyan-100",
     viewRoute: PageMap.TEAM_VIEW,
+  },
+  // A custom role, and what rolls up to it: the permissions it gives (#10293).
+  "Custom Role": {
+    icon: IconProp.Identification,
+    color: "text-violet-700",
+    bgColor: "bg-violet-50 border-violet-100",
+    viewRoute: PageMap.TEAM_ROLE_VIEW,
   },
   Probe: {
     icon: IconProp.Signal,
@@ -219,6 +292,195 @@ export const RESOURCE_META: { [key: string]: ResourceMeta } = {
     bgColor: "bg-slate-50 border-slate-200",
     viewRoute: PageMap.WORKFLOW_VIEW,
   },
+  // The Queues product (MessageQueue).
+  Queue: {
+    icon: IconProp.QueueList,
+    color: "text-amber-700",
+    bgColor: "bg-amber-50 border-amber-100",
+    viewRoute: PageMap.MESSAGE_QUEUE_VIEW,
+  },
+  // The Databases product (DatabaseServer).
+  Database: {
+    icon: IconProp.Database,
+    color: "text-sky-700",
+    bgColor: "bg-sky-50 border-sky-100",
+    viewRoute: PageMap.DATABASE_SERVER_VIEW,
+  },
+  "RUM Application": {
+    icon: IconProp.Globe,
+    color: "text-rose-700",
+    bgColor: "bg-rose-50 border-rose-100",
+    viewRoute: PageMap.RUM_APPLICATION_VIEW,
+  },
+  "Podman Host": {
+    icon: IconProp.Cube,
+    color: "text-violet-700",
+    bgColor: "bg-violet-50 border-violet-100",
+    viewRoute: PageMap.PODMAN_HOST_VIEW,
+  },
+  "DockerSwarm Cluster": {
+    icon: IconProp.Cube,
+    color: "text-cyan-700",
+    bgColor: "bg-cyan-50 border-cyan-100",
+    viewRoute: PageMap.DOCKER_SWARM_CLUSTER_VIEW,
+  },
+  "Proxmox Cluster": {
+    icon: IconProp.Server,
+    color: "text-orange-700",
+    bgColor: "bg-orange-50 border-orange-100",
+    viewRoute: PageMap.PROXMOX_CLUSTER_VIEW,
+  },
+  "Ceph Cluster": {
+    icon: IconProp.Database,
+    color: "text-red-700",
+    bgColor: "bg-red-50 border-red-100",
+    viewRoute: PageMap.CEPH_CLUSTER_VIEW,
+  },
+  "Storage Array": {
+    icon: IconProp.Database,
+    color: "text-slate-700",
+    bgColor: "bg-slate-50 border-slate-200",
+    viewRoute: PageMap.STORAGE_ARRAY_VIEW,
+  },
+  "IoT Fleet": {
+    icon: IconProp.Signal,
+    color: "text-teal-700",
+    bgColor: "bg-teal-50 border-teal-100",
+    viewRoute: PageMap.IOT_FLEET_VIEW,
+  },
+  "OpenStack Cloud": {
+    icon: IconProp.Cloud,
+    color: "text-red-700",
+    bgColor: "bg-red-50 border-red-100",
+    viewRoute: PageMap.OPENSTACK_CLOUD_VIEW,
+  },
+  vCenter: {
+    icon: IconProp.Server,
+    color: "text-emerald-700",
+    bgColor: "bg-emerald-50 border-emerald-100",
+    viewRoute: PageMap.VMWARE_VCENTER_VIEW,
+  },
+  "XCP-ng Pool": {
+    icon: IconProp.XcpNg,
+    color: "text-fuchsia-700",
+    bgColor: "bg-fuchsia-50 border-fuchsia-100",
+    viewRoute: PageMap.XCP_NG_POOL_VIEW,
+  },
+  "Inventory Item": {
+    icon: IconProp.Cube,
+    color: "text-gray-700",
+    bgColor: "bg-gray-50 border-gray-200",
+    viewRoute: PageMap.INVENTORY_VIEW,
+  },
+  "Security Case": {
+    icon: IconProp.ShieldCheck,
+    color: "text-red-700",
+    bgColor: "bg-red-50 border-red-100",
+    viewRoute: PageMap.SECURITY_CASE_VIEW,
+  },
+  /*
+   * The resources that gained an Audit Logs page after the Queues (issue
+   * #6246), each drawn with its own model's icon.
+   */
+  "Network Device": {
+    icon: IconProp.Signal,
+    color: "text-cyan-600",
+    bgColor: "bg-cyan-50 border-cyan-100",
+    viewRoute: PageMap.NETWORK_DEVICE_VIEW,
+  },
+  "Network Site": {
+    icon: IconProp.BuildingOffice,
+    color: "text-cyan-800",
+    bgColor: "bg-cyan-50 border-cyan-100",
+    viewRoute: PageMap.NETWORK_SITE_VIEW,
+  },
+  Form: {
+    icon: IconProp.ClipboardDocumentList,
+    color: "text-teal-600",
+    bgColor: "bg-teal-50 border-teal-100",
+    viewRoute: PageMap.FORM_VIEW,
+  },
+  "Cloud Account": {
+    icon: IconProp.Cloud,
+    color: "text-sky-600",
+    bgColor: "bg-sky-50 border-sky-100",
+    viewRoute: PageMap.CLOUD_ACCOUNT_VIEW,
+  },
+  /*
+   * A resource in a cloud account, or an environment in App Platforms: the
+   * same table. An environment's link opens …/cloud/:id, which forwards it
+   * to its page in App Platforms (Utils/CloudResourceViewPages).
+   */
+  "Cloud Resource": {
+    icon: IconProp.Cloud,
+    color: "text-sky-700",
+    bgColor: "bg-sky-50 border-sky-100",
+    viewRoute: PageMap.CLOUD_RESOURCE_VIEW,
+  },
+  "Serverless Function": {
+    icon: IconProp.Bolt,
+    color: "text-yellow-600",
+    bgColor: "bg-yellow-50 border-yellow-100",
+    viewRoute: PageMap.SERVERLESS_FUNCTION_VIEW,
+  },
+  /*
+   * Data Observability's tables (DataAsset), pipelines and data products.
+   */
+  "Data Asset": {
+    icon: IconProp.TableCells,
+    color: "text-violet-700",
+    bgColor: "bg-violet-50 border-violet-100",
+    viewRoute: PageMap.DATA_OBSERVABILITY_TABLE_VIEW,
+  },
+  "Data Pipeline": {
+    icon: IconProp.Workflow,
+    color: "text-violet-600",
+    bgColor: "bg-violet-50 border-violet-100",
+    viewRoute: PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW,
+  },
+  "Data Product": {
+    icon: IconProp.Layers,
+    color: "text-violet-800",
+    bgColor: "bg-violet-50 border-violet-100",
+    viewRoute: PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW,
+  },
+  /*
+   * An exception (TelemetryException): who resolved, archived, assigned or
+   * merged it.
+   */
+  Exception: {
+    icon: IconProp.Error,
+    color: "text-red-600",
+    bgColor: "bg-red-50 border-red-100",
+    viewRoute: PageMap.EXCEPTIONS_VIEW,
+  },
+  /*
+   * Data Security's stores and the issues its checks open.
+   */
+  "Data Store": {
+    icon: IconProp.Database,
+    color: "text-rose-600",
+    bgColor: "bg-rose-50 border-rose-100",
+    viewRoute: PageMap.DATA_SECURITY_STORE_VIEW,
+  },
+  "Data Security Issue": {
+    icon: IconProp.ShieldExclamation,
+    color: "text-rose-700",
+    bgColor: "bg-rose-50 border-rose-100",
+    viewRoute: PageMap.DATA_SECURITY_ISSUE_VIEW,
+  },
+  "Code Repository": {
+    icon: IconProp.Code,
+    color: "text-gray-800",
+    bgColor: "bg-gray-50 border-gray-200",
+    viewRoute: PageMap.CODE_REPOSITORY_VIEW,
+  },
+  "Status Page Announcement": {
+    icon: IconProp.Announcement,
+    color: "text-indigo-600",
+    bgColor: "bg-indigo-50 border-indigo-100",
+    viewRoute: PageMap.ANNOUNCEMENT_VIEW,
+  },
 };
 
 export const DEFAULT_RESOURCE_META: ResourceMeta = {
@@ -227,13 +489,116 @@ export const DEFAULT_RESOURCE_META: ResourceMeta = {
   bgColor: "bg-gray-50 border-gray-200",
 };
 
+/*
+ * How an entry's type is drawn. RESOURCE_META knows a renamed type by the
+ * name it is stored under (the kept name), so an entry stored under its
+ * name on screen is drawn - and links - as the others of its type are.
+ */
 export const getResourceMeta: (type: string | undefined) => ResourceMeta = (
   type: string | undefined,
 ): ResourceMeta => {
   if (!type) {
     return DEFAULT_RESOURCE_META;
   }
-  return RESOURCE_META[type] || DEFAULT_RESOURCE_META;
+  return (
+    RESOURCE_META[type] ||
+    RESOURCE_META[getKeptSingularName(type)] ||
+    DEFAULT_RESOURCE_META
+  );
+};
+
+/*
+ * The resource type an entry shows: what the thing is called now, though
+ * the entry keeps the type it was stored under (ResourceMeta's label). The
+ * same words whichever of its names the entry was stored under.
+ */
+export const getResourceTypeLabel: (type: string | undefined) => string = (
+  type: string | undefined,
+): string => {
+  if (!type) {
+    return "Resource";
+  }
+
+  const keptType: string = getKeptSingularName(type);
+
+  return RESOURCE_META[keptType]?.label || getScreenSingularName(keptType);
+};
+
+/*
+ * THE RESOURCE TYPE FILTER'S CHOICES (#7580): the types the entries are
+ * about, each once, by the name the product shows today.
+ *
+ * The audit log stores a renamed model's entries under the name it kept
+ * (an On-Call Schedule's as "On-Call Policy Schedule"), and the Resource
+ * column shows them by today's name. A free-text filter on the stored
+ * value found nothing for "On-Call Schedule", so the filter offers the
+ * types instead, each:
+ *
+ *   - labelled as the rows draw the type (getResourceTypeLabel), a key of
+ *     the Dashboard's locales, so the menu, its chip and the rows read the
+ *     same words in the reader's language;
+ *   - valued by its kept name, so the filter asks for the entries as they
+ *     are stored, and the server finds those stored under either name
+ *     (Common/Utils/AuditLog/AuditLogResourceTypes);
+ *   - with its other name as an alias, so typing the old name in the
+ *     menu's search still finds it;
+ *   - once, though entries were stored under both of its names.
+ *
+ * Read from `types`, the stored values the page's entries carry (empty
+ * ones left out). `compareLabels` orders them as the reader reads their
+ * labels; left out, by the English.
+ */
+export const getResourceTypeFilterOptions: (
+  types: ReadonlyArray<string | null | undefined>,
+  compareLabels?: (first: string, second: string) => number,
+) => Array<DropdownOption> = (
+  types: ReadonlyArray<string | null | undefined>,
+  compareLabels?: (first: string, second: string) => number,
+): Array<DropdownOption> => {
+  const options: Array<DropdownOption> = [];
+  const seen: Set<string> = new Set<string>();
+
+  for (const type of types) {
+    const storedType: string = (type || "").trim();
+
+    if (!storedType) {
+      continue;
+    }
+
+    const keptType: string = getKeptSingularName(storedType);
+
+    if (seen.has(keptType)) {
+      continue;
+    }
+
+    seen.add(keptType);
+
+    const aliases: Array<string> = getAuditLogResourceTypeSpellings(
+      keptType,
+    ).filter((spelling: string): boolean => {
+      return spelling !== keptType;
+    });
+
+    options.push({
+      label: getResourceTypeLabel(keptType),
+      value: keptType,
+      ...(aliases.length > 0 ? { aliases: aliases } : {}),
+      // OneUptime's own words for the type: looked up in the reader's language.
+      isUserContent: false,
+    });
+  }
+
+  const compare: (first: string, second: string) => number =
+    compareLabels ||
+    ((first: string, second: string): number => {
+      return first.localeCompare(second);
+    });
+
+  return options.sort(
+    (first: DropdownOption, second: DropdownOption): number => {
+      return compare(first.label, second.label);
+    },
+  );
 };
 
 /*
@@ -264,28 +629,140 @@ export interface ActorCredentialInput {
  * Also null for a project API key or a workflow step. Neither entry has a
  * person behind it - the key, or the workflow, IS the actor, and is shown as
  * one - so there is no "via" to add.
+ *
+ * In the reader's language when handed their translator (#8319): one
+ * sentence each, the client's or the key's name drawn as it was recorded.
+ * Without one, English, as the server and a plain-node test read it.
  */
 export const getActorCredentialLabel: (
   entry: ActorCredentialInput,
-) => string | null = (entry: ActorCredentialInput): string | null => {
+  translator?: Translator | undefined,
+) => string | null = (
+  entry: ActorCredentialInput,
+  translator?: Translator | undefined,
+): string | null => {
   if (entry.userType === "API" || entry.userType === "Workflow") {
     return null;
   }
 
   if (entry.mcpClientName) {
-    return `via ${entry.mcpClientName} (MCP client)`;
+    return translator
+      ? translator.translateTemplate("via {{name}} (MCP client)", {
+          name: entry.mcpClientName,
+        })
+      : `via ${entry.mcpClientName} (MCP client)`;
   }
 
   if (entry.apiKeyName) {
-    return `via ${entry.apiKeyName}`;
+    return translator
+      ? translator.translateTemplate("via {{name}}", {
+          name: entry.apiKeyName,
+        })
+      : `via ${entry.apiKeyName}`;
   }
 
   return null;
 };
 
+/*
+ * The words a person's entry says they acted as, under their name, by the
+ * actor type the entry stored (UserType, or "System" for OneUptime acting on
+ * its own): keys of the locales, so the line reads in the reader's language
+ * (#8319). It printed the stored value, "MasterAdmin" among them.
+ */
+export const AUDIT_LOG_ACTOR_TYPE_LABELS: Readonly<Record<string, string>> = {
+  User: translationKey("User"),
+  MasterAdmin: translationKey("Master Admin"),
+  System: translationKey("System"),
+  // A private status page's reader (issue #6790): no OneUptime user.
+  [AUDIT_LOG_STATUS_PAGE_READER_ACTOR_TYPE]: translationKey(
+    "Status Page Private User",
+  ),
+};
+
+/*
+ * What a person's entry says they acted as: the words for its stored actor
+ * type, "User" when it stored none, and a type these do not know as it was
+ * stored.
+ */
+export const getActorTypeLabel: (userType: string | undefined) => string = (
+  userType: string | undefined,
+): string => {
+  if (!userType) {
+    return AUDIT_LOG_ACTOR_TYPE_LABELS["User"]!;
+  }
+
+  return AUDIT_LOG_ACTOR_TYPE_LABELS[userType] || userType;
+};
+
+/*
+ * WHAT A WORKFLOW'S STEP RAN AS, AS ITS ENTRY RECORDED IT (#9766): Default,
+ * Project Owner or a custom role by its name then, and - for the last two -
+ * whose permissions, a person's or a project API key's (#9765). Null for an
+ * entry that recorded none: no workflow made it, or it was recorded before
+ * entries said it - never read as Default, which it may not have been.
+ */
+export const getAuditLogWorkflowRanAs: (
+  entry: Pick<
+    AuditLog,
+    | "workflowRunAs"
+    | "workflowRunAsCustomRoleName"
+    | "workflowRunAsGiverName"
+    | "workflowRunAsGiverApiKeyId"
+  >,
+) => WorkflowRunRanAs | null = (
+  entry: Pick<
+    AuditLog,
+    | "workflowRunAs"
+    | "workflowRunAsCustomRoleName"
+    | "workflowRunAsGiverName"
+    | "workflowRunAsGiverApiKeyId"
+  >,
+): WorkflowRunRanAs | null => {
+  if (!entry.workflowRunAs) {
+    return null;
+  }
+
+  const runAs: WorkflowRunAs | null = readWorkflowRunAs(entry.workflowRunAs);
+
+  if (!runAs) {
+    return null;
+  }
+
+  if (runAs === WorkflowRunAs.Default) {
+    return { runAs: runAs };
+  }
+
+  return {
+    runAs: runAs,
+    roleName: entry.workflowRunAsCustomRoleName || null,
+    givenBy: entry.workflowRunAsGiverName || null,
+    isGivenByApiKey: Boolean(entry.workflowRunAsGiverApiKeyId),
+  };
+};
+
+/*
+ * The Workflow Ran As filter's choices: what a workflow's step can run as,
+ * by its name, valued as entries store it.
+ */
+export const AUDIT_LOG_WORKFLOW_RAN_AS_FILTER_OPTIONS: Array<DropdownOption> = [
+  { label: translationKey("Default"), value: WorkflowRunAs.Default },
+  {
+    label: translationKey("Project Owner"),
+    value: WorkflowRunAs.ProjectOwner,
+  },
+  { label: translationKey("Custom Role"), value: WorkflowRunAs.CustomRole },
+];
+
 export interface AuditLogsQueryOptions {
   projectId: ObjectID | null;
   resourceType?: string | undefined;
+  /*
+   * Entries about any of these types: a product's rules, each kind its own
+   * type (Alerts > Rules > Audit Logs, #10290). resourceType, when given,
+   * wins.
+   */
+  resourceTypes?: ReadonlyArray<string> | undefined;
   resourceId?: ObjectID | undefined;
   rootResourceId?: ObjectID | undefined;
 }
@@ -307,6 +784,12 @@ export const getAuditLogsQuery: (
 
   if (options.resourceType) {
     query.resourceType = options.resourceType;
+  } else if (options.resourceTypes && options.resourceTypes.length > 0) {
+    /*
+     * Each type by every name it is stored under: the server reads a list
+     * of types so (withAuditLogResourceTypeSpellings).
+     */
+    query.resourceType = new Includes([...options.resourceTypes]) as never;
   }
 
   if (options.resourceId) {
@@ -325,6 +808,12 @@ export interface ResourceLinkInput {
   action: string | undefined;
   resourceId: ObjectID | undefined;
   rootResourceId: ObjectID | undefined;
+  /*
+   * How the resource the entry rolls up to is drawn: a row that has no page
+   * of its own - a queue's owner, a status page's domain, a workflow's
+   * variable - opens its resource's page instead.
+   */
+  rootMeta?: ResourceMeta | undefined;
 }
 
 type GetParentResourceIdFunction = (data: ResourceLinkInput) => ObjectID | null;
@@ -419,9 +908,18 @@ export const getResourceLink: GetResourceLinkFunction = (
 
   const modelId: ObjectID | null = getResourceLinkModelId(data);
 
-  if (!data.meta.viewRoute || !modelId) {
-    return null;
+  if (data.meta.viewRoute && modelId) {
+    return { page: data.meta.viewRoute, modelId };
   }
 
-  return { page: data.meta.viewRoute, modelId };
+  /*
+   * No page of its own, but it belongs to a resource that has one: its
+   * entry opens that resource - which outlives the row, so a deleted
+   * owner's entry still opens the queue it belonged to.
+   */
+  if (!data.meta.viewRoute && parentResourceId && data.rootMeta?.viewRoute) {
+    return { page: data.rootMeta.viewRoute, modelId: parentResourceId };
+  }
+
+  return null;
 };

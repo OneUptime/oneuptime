@@ -25,7 +25,7 @@ ARG BASE_TAG=26.12.1-npm12-yarn4
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/runner:14.0.102 AS release
+FROM oneuptime/runner:16.0.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -41,6 +41,18 @@ USER root
 
 COPY --from=release /usr/local/share/ca-certificates /usr/local/share/ca-certificates
 COPY --from=release /usr/local/bin/kubectl /usr/local/bin/kubectl
+
+# A global Runner's JavaScript sandbox, as the release builds it: the launcher
+# that starts each step's process as a user of its own (setuid root, run by
+# the node group alone), the no-network filter that keeps that process off
+# every socket (root's, runnable by all, never setuid) and the bundle that
+# process runs. Their owners and modes are set again here, as the release's
+# last stage sets them.
+COPY --from=release /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner
+RUN chown 0:1000 /usr/lib/oneuptime-runner/javascript-sandbox \
+    && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox \
+    && chown 0:0 /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network
 
 # The release's Debian packages: what runbook steps run with (bash, curl, git,
 # wget, ssh, archive tools) and tini, the entrypoint. Iron Bank's pipeline
@@ -70,14 +82,12 @@ COPY --from=shipped /usr/src /usr/src
 # The release's labels that Iron Bank's schema does not let
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
-LABEL org.opencontainers.image.revision="eabb86bd64e59edcecab13b7f8bc3512babb2483"
+LABEL org.opencontainers.image.revision="dec5b8392bb8cb875251584a5d1b27774c3bf5a4"
 
 ENV NODE_OPTIONS="--use-openssl-ca"
 ENV PRODUCTION=true
-ENV APP_VERSION=14.0.102
-ENV GIT_SHA=eabb86bd64e59edcecab13b7f8bc3512babb2483
-# The release type-checked the runner when it was built.
-ENV TS_NODE_TRANSPILE_ONLY=1
+ENV APP_VERSION=16.0.0
+ENV GIT_SHA=dec5b8392bb8cb875251584a5d1b27774c3bf5a4
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
@@ -85,5 +95,9 @@ WORKDIR /usr/src/app
 
 USER node
 
-# The release's start command: sh execs node under tini.
-CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts" ]
+# The release's start command: sh sizes node's heap to the container's memory
+# limit and execs node under tini, and node runs Index.js, the JavaScript the
+# release compiled from its TypeScript (see packages/App/Dockerfile.tpl). So
+# the pinned release must be one that ships it: Scripts/IronBank/PinRelease.js
+# refuses a release whose own start command runs another file.
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]

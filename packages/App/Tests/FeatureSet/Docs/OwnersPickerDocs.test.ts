@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
+import { escapeRegExp } from "./DocsTranslationChecks";
 
 /*
  * The dashboard asks for owners with one Owners field - people and teams in
@@ -38,6 +40,27 @@ const RETIRED_FIELD_NAMES: Array<string> = [
   "Default Assignees",
 ];
 
+/*
+ * Owner Users and Owner Teams are also the settings of a workflow's Create
+ * One Incident and Create One Alert steps (OwnersOnCreateArgument,
+ * f64838646d6): a step takes the record's owners as two settings, which the
+ * workflow builder draws, not the dashboard's Owners picker. A line that
+ * names one of those steps may name the two settings.
+ */
+const WORKFLOW_OWNER_SETTINGS: ReadonlySet<string> = new Set<string>([
+  "Owner Users",
+  "Owner Teams",
+]);
+const NAMES_A_WORKFLOW_CREATE_STEP: RegExp =
+  /\*\*Create One (Incident|Alert)\*\*/;
+
+// Whether a line names `name` as a workflow step's setting rather than a dashboard field.
+export function namesWorkflowOwnerSetting(line: string, name: string): boolean {
+  return (
+    WORKFLOW_OWNER_SETTINGS.has(name) && NAMES_A_WORKFLOW_CREATE_STEP.test(line)
+  );
+}
+
 function listMarkdown(directory: string): Array<string> {
   return fs
     .readdirSync(directory, { withFileTypes: true })
@@ -50,6 +73,16 @@ function listMarkdown(directory: string): Array<string> {
 
       return entry.name.endsWith(".md") ? [full] : [];
     });
+}
+
+// A Dashboard label in bold, as this language's Dashboard draws it.
+function bold(language: string, english: string): string {
+  return `**${drawnDashboardLabel(language, english)}**`;
+}
+
+// The same, as a regular expression source.
+function boldPattern(language: string, english: string): string {
+  return escapeRegExp(bold(language, english));
 }
 
 function read(language: string, page: string): string {
@@ -75,16 +108,52 @@ describe("the docs on picking owners", () => {
     const hits: Array<string> = [];
 
     for (const page of pages) {
-      const markdown: string = fs.readFileSync(page, "utf8");
+      const lines: Array<string> = fs.readFileSync(page, "utf8").split("\n");
 
       for (const name of RETIRED_FIELD_NAMES) {
-        if (markdown.includes(`**${name}**`)) {
+        const named: boolean = lines.some((line: string): boolean => {
+          return (
+            line.includes(`**${name}**`) &&
+            !namesWorkflowOwnerSetting(line, name)
+          );
+        });
+
+        if (named) {
           hits.push(`${path.relative(CONTENT_DIR, page)}: **${name}**`);
         }
       }
     }
 
     expect(hits).toEqual([]);
+  });
+
+  test("let a workflow's create steps name their own two owner settings, and nothing else", () => {
+    expect(
+      namesWorkflowOwnerSetting(
+        "**Create One Incident** and **Create One Alert** have **Owner Users** and **Owner Teams** settings",
+        "Owner Users",
+      ),
+    ).toBe(true);
+    expect(
+      namesWorkflowOwnerSetting(
+        "A workflow's **Create One Alert** step takes them under **Owner Teams**",
+        "Owner Teams",
+      ),
+    ).toBe(true);
+    // The dashboard's old dropdowns, on a line with no create step.
+    expect(
+      namesWorkflowOwnerSetting(
+        "Pick them under **Owner Users**.",
+        "Owner Users",
+      ),
+    ).toBe(false);
+    // Another retired name, even beside a create step.
+    expect(
+      namesWorkflowOwnerSetting(
+        "**Create One Incident** has **Owner - Users**",
+        "Owner - Users",
+      ),
+    ).toBe(false);
   });
 
   /*
@@ -98,14 +167,18 @@ describe("the docs on picking owners", () => {
       const settings: string = read(language, "incidents/settings");
       const declaring: string = read(language, "incidents/declaring-incidents");
 
-      expect(settings).not.toMatch(/^- \*\*Owners\*\* — \*\*Owners\*\*/m);
-      expect(settings).toMatch(/^ {2}- \*\*Owners\*\* — /m);
-      expect(settings).toContain("**Add owner**");
+      const owners: string = boldPattern(language, "Owners");
+
+      expect(settings).not.toMatch(new RegExp(`^- ${owners} — ${owners}`, "m"));
+      expect(settings).toMatch(new RegExp(`^ {2}- ${owners} — `, "m"));
+      expect(settings).toContain(bold(language, "Add owner"));
       expect(declaring).toMatch(
-        /\*\*Owners\*\*.{1,10}\*\*Labels\*\*.{1,40}\*\*More fields\*\*/,
+        new RegExp(
+          `${owners}.{1,10}${boldPattern(language, "Labels")}.{1,40}${boldPattern(language, "More fields")}`,
+        ),
       );
       // One row for owners in the template fields table.
-      expect(declaring).toMatch(/^\| \*\*Owners\*\* +\|/m);
+      expect(declaring).toMatch(new RegExp(`^\\| ${owners} +\\|`, "m"));
     },
   );
 
@@ -130,13 +203,20 @@ describe("the docs on picking owners", () => {
       const settings: string = read(language, "incidents/settings");
 
       expect(settings).toMatch(
-        /\*\*On-Call & Ownership\*\* \([^)]*\*\*Episode Owners\*\*/,
+        new RegExp(
+          `${boldPattern(language, "On-Call & Ownership")} \\([^)]*${boldPattern(language, "Episode Owners")}`,
+        ),
       );
-      expect(settings).toContain("**Episode Owners**");
-      expect(settings).toContain("**Add owner**");
-      expect(settings).toContain("**Default assignee**");
-      expect(settings).toContain("**Add as owners**");
-      expect(settings).toContain("**Remove**");
+
+      for (const label of [
+        "Episode Owners",
+        "Add owner",
+        "Default assignee",
+        "Add as owners",
+        "Remove",
+      ]) {
+        expect(settings).toContain(bold(language, label));
+      }
       // The API keeps its contract, and says so by the columns' names.
       for (const column of [
         "`defaultAssignToUser`",
@@ -164,8 +244,9 @@ describe("the docs on picking owners", () => {
   test("the Forms On Submit settings and table have one Owners field and row", () => {
     const onSubmit: string = read("en", "forms/on-submit");
 
+    // The step, then an incident, an alert (#10760) and a maintenance form.
     expect(onSubmit).toMatch(
-      /^\| \*\*Owners\*\* +\| \*\*Owners\*\* +\| \*\*Owners\*\* +\|$/m,
+      /^\| \*\*Owners\*\* +\| \*\*Owners\*\* +\| \*\*Owners\*\* +\| \*\*Owners\*\* +\|$/m,
     );
     expect(onSubmit).toContain("**Owners** is one picker for people and teams");
   });

@@ -20,6 +20,7 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
+import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -71,6 +72,7 @@ import usePostmortemStatuses, {
 } from "../../../Components/Postmortem/usePostmortemStatuses";
 import useAiOffered from "../../../Utils/UseAiOffered";
 import ApplyPostmortemTemplateModal from "../../../Components/Postmortem/ApplyPostmortemTemplateModal";
+import PostmortemActionItems from "../../../Components/Postmortem/ActionItems/PostmortemActionItems";
 
 // Whether the postmortem is on the status page, and so what it says there.
 const isPublished: (item: Incident) => boolean = (item: Incident): boolean => {
@@ -93,6 +95,9 @@ const isPublished: (item: Incident) => boolean = (item: Incident): boolean => {
  *   the AI draft fold into its ⋯ - they replace the note, which is rarely
  *   what a written postmortem needs. Publishing on the status page stays the
  *   editor's second step.
+ *
+ * Under the card, its Action Items (#6801): what the team will do, tracked,
+ * and the items the note lists that are not tracked yet, to track at once.
  */
 const IncidentPostmortem: FunctionComponent<
   PageComponentProps
@@ -115,12 +120,22 @@ const IncidentPostmortem: FunctionComponent<
   const postmortemStatuses: PostmortemStatusesState = usePostmortemStatuses();
   const [showTemplateModal, setShowTemplateModal] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in the reader's words, said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [refreshToggle, setRefreshToggle] = useState<boolean>(false);
   /*
    * Whether the incident has a postmortem note, once it is read: what the
    * card offers depends on it. Null until the incident is read.
    */
   const [hasNote, setHasNote] = useState<boolean | null>(null);
+  /*
+   * The note as it is stored, for the action items under the card: the ones
+   * it lists that are not tracked yet are offered to track.
+   */
+  const [note, setNote] = useState<string>("");
   /*
    * The note a template or AI wrote, while the postmortem's editor is open
    * on it. Everything else in that editor is what the incident holds.
@@ -211,6 +226,13 @@ const IncidentPostmortem: FunctionComponent<
         // Refresh the data to show updated status
         refresh();
       } catch (err) {
+        setErrorWhatFailed(
+          getDialogWhatFailed(
+            translator,
+            translator.translateText("Resend notification") ||
+              "Resend notification",
+          ) || "",
+        );
         setError(API.getFriendlyMessage(err));
       }
     };
@@ -333,6 +355,7 @@ const IncidentPostmortem: FunctionComponent<
             setHasNote(
               IncidentPostmortemPublication.hasNote(item.postmortemNote),
             );
+            setNote(item.postmortemNote || "");
           },
           /*
            * Where it stands and who owns it, then the write-up and its
@@ -452,7 +475,7 @@ const IncidentPostmortem: FunctionComponent<
 
                 if (!modelIdString) {
                   return (
-                    <div className="text-sm text-gray-400 italic">
+                    <div className="text-sm text-gray-500 italic">
                       {translator.translateText(
                         "Attachments are available but the incident identifier is missing, so they cannot be displayed.",
                       )}
@@ -539,7 +562,6 @@ const IncidentPostmortem: FunctionComponent<
               },
               title: "Postmortem Published At",
               fieldType: FieldType.DateTime,
-              placeholder: "-",
               showIf: isPublished,
             },
           ],
@@ -547,10 +569,21 @@ const IncidentPostmortem: FunctionComponent<
         }}
       />
 
+      {/*
+       * What the postmortem says the team will do, tracked: each with its
+       * owner and due date, and what it became (#6801).
+       */}
+      <PostmortemActionItems
+        incidentId={modelId}
+        postmortemNote={note}
+        refreshToken={String(refreshToggle)}
+      />
+
       {error ? (
         <ConfirmModal
           title={`Error`}
           description={`${error}`}
+          errorWhatFailed={errorWhatFailed || undefined}
           submitButtonText={"Close"}
           onSubmit={() => {
             setError("");

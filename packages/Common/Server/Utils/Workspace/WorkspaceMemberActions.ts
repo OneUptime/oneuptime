@@ -1,3 +1,8 @@
+/*
+ * First, before the services below: modules they load read it while this
+ * file is still loading them (WorkspaceEventType says why).
+ */
+import { WorkspaceEventType } from "./WorkspaceEventType";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertEpisodeStateTimeline from "../../../Models/DatabaseModels/AlertEpisodeStateTimeline";
@@ -49,7 +54,9 @@ import ScheduledMaintenanceStateService from "../../Services/ScheduledMaintenanc
 import ScheduledMaintenanceStateTimelineService from "../../Services/ScheduledMaintenanceStateTimelineService";
 import Query from "../../Types/Database/Query";
 import Select from "../../Types/Database/Select";
+import DatabaseRequestType from "../../Types/BaseDatabase/DatabaseRequestType";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import type { OnCallPersonPageRecordKind } from "../OnCall/OnCallPersonPageAnswer";
 import WorkspaceActionAuthorization, {
   WorkspaceActionResource,
 } from "./WorkspaceActionAuthorization";
@@ -98,13 +105,7 @@ import WorkspaceActionAuthorization, {
  */
 
 // The records Slack and Microsoft Teams buttons act on.
-export enum WorkspaceEventType {
-  Incident = "Incident",
-  Alert = "Alert",
-  ScheduledMaintenance = "ScheduledMaintenance",
-  IncidentEpisode = "IncidentEpisode",
-  AlertEpisode = "AlertEpisode",
-}
+export { WorkspaceEventType };
 
 export interface WorkspaceEvent {
   type: WorkspaceEventType;
@@ -201,8 +202,8 @@ const EVENT_TYPES: Record<WorkspaceEventType, EventTypeDefinition> = {
     moveRecord: StateMoveRecord.AlertEpisode,
   },
   [WorkspaceEventType.ScheduledMaintenance]: {
-    noun: "scheduled maintenance event",
-    subject: "Scheduled maintenance event",
+    noun: "maintenance event",
+    subject: "Maintenance event",
     stateList: null,
     moveRecord: StateMoveRecord.ScheduledMaintenance,
   },
@@ -227,6 +228,28 @@ function readerOf(props: DatabaseCommonInteractionProps): string | null {
 export default class WorkspaceMemberActions {
   public static getNoun(type: WorkspaceEventType): string {
     return EVENT_TYPES[type].noun;
+  }
+
+  /*
+   * The record as the pages about it name it (OnCallPersonPageAnswer): an
+   * incident, an alert or an episode. Null for a scheduled maintenance
+   * event, which nobody is paged about.
+   */
+  public static getPageRecordKind(
+    type: WorkspaceEventType,
+  ): OnCallPersonPageRecordKind | null {
+    switch (type) {
+      case WorkspaceEventType.Incident:
+        return "incident";
+      case WorkspaceEventType.Alert:
+        return "alert";
+      case WorkspaceEventType.IncidentEpisode:
+        return "incident episode";
+      case WorkspaceEventType.AlertEpisode:
+        return "alert episode";
+      default:
+        return null;
+    }
   }
 
   /*
@@ -726,7 +749,7 @@ export default class WorkspaceMemberActions {
   }): Promise<void> {
     if (data.event.type !== WorkspaceEventType.ScheduledMaintenance) {
       throw new BadDataException(
-        `Only a scheduled maintenance event can be marked as ongoing, not this ${this.getNoun(data.event.type)}.`,
+        `Only a maintenance event can be marked as ongoing, not this ${this.getNoun(data.event.type)}.`,
       );
     }
 
@@ -749,8 +772,8 @@ export default class WorkspaceMemberActions {
       // Started already: say whether it is over, too.
       throw new BadDataException(
         standing.isComplete
-          ? "Scheduled maintenance event is already complete."
-          : "Scheduled maintenance event is already ongoing.",
+          ? "Maintenance event is already complete."
+          : "Maintenance event is already ongoing.",
       );
     }
 
@@ -855,6 +878,14 @@ export default class WorkspaceMemberActions {
    * log the dashboard's Execute On-Call Policy creates, triggered by the
    * record. The log service pages from there; an archived policy pages no
    * one and says so on the log (OnCallDutyPolicyArchive).
+   *
+   * A page about a private incident, alert or episode is made only with the
+   * permissions of the teams that own it, of the people named as its
+   * owners, and of Project Owners and Admins (#8913): the create holds it
+   * to that (DatabaseService.checkNamedPrivateRecords). A press in Slack,
+   * Microsoft Teams or Mattermost is asked it before, in the chat's own
+   * words (authorize, with the execution log as what it writes), and so is
+   * OneUptime AI's page_on_call_policy.
    */
   @CaptureSpan()
   public static async executeOnCallPolicy(data: {
@@ -895,13 +926,46 @@ export default class WorkspaceMemberActions {
         break;
       case WorkspaceEventType.ScheduledMaintenance:
         throw new BadDataException(
-          "On-call policies are executed for incidents, alerts and episodes, not for scheduled maintenance events.",
+          "On-call policies are executed for incidents, alerts and episodes, not for maintenance events.",
         );
     }
 
     await OnCallDutyPolicyExecutionLogService.create({
       data: executionLog,
       props: data.props,
+    });
+  }
+
+  /*
+   * Throws NotAuthorizedException, worded for the person, when they may not
+   * page about `event` (#8913): a private incident, alert or episode is
+   * paged about only with the permissions of the teams that own it, of the
+   * people named as its owners, and of Project Owners and Admins - the
+   * permission to start an on-call run (the execution log's create), team by
+   * team. For a path that reads the record itself before it pages -
+   * OneUptime AI's page_on_call_policy - so the person is told why before
+   * anyone is paged; a chat's button asks the same in authorize. `readRecord`
+   * is the record as they read it, isPrivate with it: one read as not
+   * private is asked nothing more.
+   */
+  @CaptureSpan()
+  public static async assertMayPageAbout(data: {
+    event: WorkspaceEvent;
+    props: DatabaseCommonInteractionProps;
+    readRecord?: DatabaseBaseModel | undefined;
+  }): Promise<void> {
+    if (data.event.type === WorkspaceEventType.ScheduledMaintenance) {
+      return;
+    }
+
+    await WorkspaceActionAuthorization.assertReachesPrivateRecord({
+      props: data.props,
+      modelType: OnCallDutyPolicyExecutionLog,
+      type: DatabaseRequestType.Create,
+      service: this.getEventResource(data.event).service,
+      id: data.event.id,
+      action: `execute an on-call policy for this ${this.getNoun(data.event.type)}`,
+      readRecord: data.readRecord,
     });
   }
 

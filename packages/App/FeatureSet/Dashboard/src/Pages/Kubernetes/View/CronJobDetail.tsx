@@ -17,7 +17,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -33,6 +33,7 @@ import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetri
 import { KubernetesCronJobObject } from "../Utils/KubernetesObjectParser";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
@@ -167,7 +168,7 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
   const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -195,12 +196,12 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "cronjob_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU utilization for pods in cronjob {{cronJobName}}",
         { cronJobName: cronJobName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -227,12 +228,12 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "cronjob_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pods in cronjob {{cronJobName}}",
         { cronJobName: cronJobName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -303,13 +304,15 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
         title: "Successful Jobs History Limit",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.cronJobSuccessfulJobsHistoryLimit,
-        value: String(cronJobObject.spec.successfulJobsHistoryLimit ?? "N/A"),
+        value: formatKubernetesCount(
+          cronJobObject.spec.successfulJobsHistoryLimit,
+        ),
       },
       {
         title: "Failed Jobs History Limit",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.cronJobFailedJobsHistoryLimit,
-        value: String(cronJobObject.spec.failedJobsHistoryLimit ?? "N/A"),
+        value: formatKubernetesCount(cronJobObject.spec.failedJobsHistoryLimit),
       },
       {
         title: "Last Schedule Time",
@@ -320,7 +323,7 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
       {
         title: "Active Jobs",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.cronJobActiveJobs,
-        value: String(cronJobObject.status.activeCount ?? 0),
+        value: formatKubernetesCount(cronJobObject.status.activeCount ?? 0),
       },
       {
         title: "Created",
@@ -402,10 +405,11 @@ const KubernetesClusterCronJobDetail: FunctionComponent<
         name={cronJobName}
         read={partState.read}
         clusterName={cluster.name || clusterIdentifier}
+        clusterIdentifier={clusterIdentifier}
         routes={routes}
         namespace={namespaceParam}
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="CronJob" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

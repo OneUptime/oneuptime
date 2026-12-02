@@ -1,9 +1,12 @@
 import Semaphore, { SemaphoreMutex } from "../../../Infrastructure/Semaphore";
+import { DeclaredCodeChangeTaskContext } from "../../../../Utils/AiRemediation/DeclaredCodeChange";
 import AIRunService from "../../../Services/AIRunService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import CodeFixOnItsWay, { CodeFixProblem } from "../CodeFix/CodeFixOnItsWay";
 import FixRunBudget from "../CodeFix/FixRunBudget";
+import CodeTaskFixRetry from "./CodeTaskFixRetry";
 import CodeTaskLive from "./CodeTaskLive";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
@@ -11,6 +14,9 @@ import AIRunStatus, {
   AIRunStatusHelper,
 } from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
+import CarriedRecords, {
+  CarriedRecordIds,
+} from "../../../../Types/AI/CarriedRecords";
 import { getCodeTaskRequest } from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
@@ -23,6 +29,10 @@ import {
   CodeTaskStateUtil,
   CodeTaskTitle,
 } from "../../../../Types/AI/CodeTask";
+import {
+  CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
+  CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+} from "../../../../Types/AI/CodeTaskTryAgain";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../../Types/Date";
 import BadDataException from "../../../../Types/Exception/BadDataException";
@@ -31,10 +41,12 @@ import ObjectID from "../../../../Types/ObjectID";
 /*
  * STARTS, CONTINUES AND STOPS CODE TASKS.
  *
- * Every turn is a Queued code-fix run of the CodeRequest recipe, written as
- * root (runs are server-written only), for a Runner to claim like any other
- * code fix. The caller has already been allowed to ask (CodeTaskAccess) and
- * AI has been found able to work (CodeTaskGate); this records the work.
+ * Every turn is a Queued code-fix run of the CodeRequest recipe - or, for a
+ * fix OneUptime started that is asked again, of its own recipe
+ * (CodeTaskFixRetry) - written as root (runs are server-written only), for
+ * a Runner to claim like any other code fix. The caller has already been
+ * allowed to ask (CodeTaskAccess) and AI has been found able to work
+ * (CodeTaskGate); this records the work.
  *
  * A task takes one turn at a time. A reply, or a retry, while a turn is still
  * queued or running is refused: two turns on the same branch at once would
@@ -97,6 +109,31 @@ export default class CodeTaskRuns {
      * found, whose rule asks before fixing - its pull request says why.
      */
     triggeredByAiInsightId?: ObjectID | undefined;
+    /*
+     * The Data Security issue the person asked from, when the task fixes
+     * one (Fix with AI, DataSecurityCodeTask): its run says what it is
+     * about (#10364).
+     */
+    triggeredByDataSecurityIssueId?: ObjectID | undefined;
+    /*
+     * The fix of OneUptime AI's the person asked from, when they asked for
+     * the code that declares a cloud resource to make the fix's change
+     * (Utils/AiRemediation/DeclaredCodeChange): the fix, and its step.
+     */
+    declaredCodeChange?: DeclaredCodeChangeTaskContext | undefined;
+    /*
+     * The incidents and alerts the task carries beside those its context
+     * names (#9186): a postmortem action item's incident, which its request
+     * is about. What the context names is carried whatever this says
+     * (AIRunService).
+     */
+    carries?: CarriedRecordIds | undefined;
+    /*
+     * The problems the request is a fix of, when a path starts it as one: a
+     * profile's slow function (ProfileFixTaskTrigger). It is written only
+     * while no fix of them is on its way (CodeFixOnItsWay.createHeldTo).
+     */
+    holdsTo?: Array<CodeFixProblem> | undefined;
   }): Promise<AIRun> {
     const message: string = CodeTaskRuns.readMessage(data.message);
 
@@ -122,10 +159,25 @@ export default class CodeTaskRuns {
       run.triggeredByAiInsightId = data.triggeredByAiInsightId;
     }
 
-    return await AIRunService.create({
-      data: run,
-      props: { isRoot: true },
-    });
+    if (data.triggeredByDataSecurityIssueId) {
+      run.triggeredByDataSecurityIssueId = data.triggeredByDataSecurityIssueId;
+    }
+
+    if (data.declaredCodeChange) {
+      run.triggeredByAutoRemediationSuggestionId = new ObjectID(
+        data.declaredCodeChange.suggestionId,
+      );
+      run.taskContext = {
+        ...(run.taskContext || {}),
+        declaredCodeChange: data.declaredCodeChange,
+      };
+    }
+
+    if (data.carries) {
+      CarriedRecords.writeTo(run, data.carries);
+    }
+
+    return await CodeTaskRuns.createFirstTurn(run, data.holdsTo);
   }
 
   /*
@@ -146,6 +198,8 @@ export default class CodeTaskRuns {
     context: Array<CodeTaskContextItem>;
     triggeredByAiInsightId: ObjectID;
     llmProviderId?: ObjectID | undefined;
+    // The problems it is a fix of beyond its insight (start's holdsTo).
+    holdsTo?: Array<CodeFixProblem> | undefined;
   }): Promise<AIRun> {
     const message: string = CodeTaskRuns.readMessage(data.message);
 
@@ -165,9 +219,71 @@ export default class CodeTaskRuns {
       run.llmProviderId = data.llmProviderId;
     }
 
-    return await AIRunService.create({
-      data: run,
-      props: { isRoot: true },
+    return await CodeTaskRuns.createFirstTurn(run, data.holdsTo);
+  }
+
+  /*
+   * A task OneUptime starts for a Data Security issue a security case is
+   * about (#10740): a playbook's Fix the code with AI step, on a case whose
+   * issue is in no group, asks Fix with AI for that issue itself. Nobody
+   * typed the request - DataSecurityAiInput built it - and the run names the
+   * issue and the case: the case keeps its pull request, as it keeps one the
+   * step asks for an exception or a group, and Code says the case is where
+   * it came from. An ordinary Code task from then on.
+   */
+  @CaptureSpan()
+  public static async startForDataSecurityIssue(data: {
+    projectId: ObjectID;
+    repository: CodeRepository;
+    message: string;
+    triggeredByDataSecurityIssueId: ObjectID;
+    triggeredBySecurityCaseId?: ObjectID | undefined;
+  }): Promise<AIRun> {
+    const message: string = CodeTaskRuns.readMessage(data.message);
+
+    // Subjectless AI work: no daily fix-task limit applies (FixRunBudget).
+    await FixRunBudget.assertWithinBudget(data.projectId, {});
+
+    const run: AIRun = CodeTaskRuns.newTurn({
+      projectId: data.projectId,
+      codeRepositoryId: data.repository.id!,
+      request: { message, context: [] },
+    });
+
+    run.title = CodeTaskTitle.fromMessage(message);
+    run.triggeredByDataSecurityIssueId = data.triggeredByDataSecurityIssueId;
+
+    if (data.triggeredBySecurityCaseId) {
+      run.triggeredBySecurityCaseId = data.triggeredBySecurityCaseId;
+    }
+
+    return await CodeTaskRuns.createFirstTurn(run, undefined);
+  }
+
+  /*
+   * A task's first turn, written as root - held, when a path starts it as a
+   * fix of problems it names in no column, to no fix of them being on its
+   * way (CodeFixOnItsWay.createHeldTo).
+   */
+  private static async createFirstTurn(
+    run: AIRun,
+    holdsTo: Array<CodeFixProblem> | undefined,
+  ): Promise<AIRun> {
+    const create: () => Promise<AIRun> = async (): Promise<AIRun> => {
+      return await AIRunService.create({
+        data: run,
+        props: { isRoot: true },
+      });
+    };
+
+    if (!holdsTo || holdsTo.length === 0) {
+      return await create();
+    }
+
+    return await CodeFixOnItsWay.createHeldTo({
+      run,
+      problems: holdsTo,
+      create,
     });
   }
 
@@ -182,7 +298,7 @@ export default class CodeTaskRuns {
   }): Promise<AIRun> {
     const message: string = CodeTaskRuns.readMessage(data.message);
 
-    return await CodeTaskRuns.addTurn({
+    return await CodeTaskRuns.addRequestTurn({
       projectId: data.projectId,
       userId: data.userId,
       task: data.task,
@@ -192,8 +308,15 @@ export default class CodeTaskRuns {
 
   /*
    * Ask again what the latest turn asked, when it failed or was stopped: a
-   * new turn with the same request, so the conversation keeps the failed
-   * one. Only a request from Code can be asked again this way.
+   * new turn, so the conversation keeps the failed one. A request from
+   * Code is asked in the same words; a fix OneUptime started, with the
+   * context it started with, while nothing says it may already have
+   * written (CodeTaskFixRetry, #6509). A task asked for on GitHub, or a
+   * production review, is not asked again here.
+   *
+   * A latest turn that waits to be tried again by itself
+   * (CodeFixAutoRetry) is started now instead: its wait ends, and the next
+   * worker takes it.
    */
   @CaptureSpan()
   public static async retry(data: {
@@ -207,12 +330,50 @@ export default class CodeTaskRuns {
       withTaskContext: true,
     });
 
+    if (
+      latest.status === AIRunStatus.Queued &&
+      latest.nextAttemptAt &&
+      new Date(latest.nextAttemptAt).getTime() > Date.now()
+    ) {
+      await AIRunService.updateOneBy({
+        query: {
+          _id: latest.id!.toString(),
+          projectId: data.projectId,
+          status: AIRunStatus.Queued,
+        },
+        data: { nextAttemptAt: OneUptimeDate.getCurrentDate() } as never,
+        props: { isRoot: true },
+      });
+
+      return latest;
+    }
+
     const state: CodeTaskState = CodeTaskStateUtil.fromRun(latest);
 
     if (state !== CodeTaskState.Failed && state !== CodeTaskState.Stopped) {
-      throw new BadDataException(
-        "Only a turn that failed or was stopped can be tried again.",
-      );
+      throw new BadDataException(CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE);
+    }
+
+    // A fix OneUptime started: asked again with its own context.
+    if (
+      latest.id &&
+      CodeFixTaskTypeHelper.isFixAskedAgain(latest.codeFixTaskType) &&
+      !CodeFixTaskTypeHelper.isProductionReview(data.task.codeFixTaskType)
+    ) {
+      const turnId: ObjectID = latest.id;
+
+      return await CodeTaskRuns.addTurn({
+        projectId: data.projectId,
+        task: data.task,
+        createTurn: async (): Promise<AIRun> => {
+          return await CodeTaskFixRetry.createTurn({
+            projectId: data.projectId,
+            userId: data.userId,
+            task: data.task,
+            turnId,
+          });
+        },
+      });
     }
 
     const request: CodeTaskRequest | null = CodeFixTaskTypeHelper.isCodeRequest(
@@ -222,16 +383,14 @@ export default class CodeTaskRuns {
       : null;
 
     if (!request) {
-      throw new BadDataException(
-        "This turn was not asked for in Code, so it cannot be asked again. Reply with what you want AI to do instead.",
-      );
+      throw new BadDataException(CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE);
     }
 
     /*
      * The same words and context. The branch the task starts from stays on
      * its first turn, where every turn reads it.
      */
-    return await CodeTaskRuns.addTurn({
+    return await CodeTaskRuns.addRequestTurn({
       projectId: data.projectId,
       userId: data.userId,
       task: data.task,
@@ -338,6 +497,7 @@ export default class CodeTaskRuns {
         status: true,
         needsUserInput: true,
         codeFixTaskType: true,
+        nextAttemptAt: true,
         ...(data.withTaskContext ? { taskContext: true } : {}),
       },
       sort: { createdAt: SortOrder.Descending },
@@ -356,6 +516,7 @@ export default class CodeTaskRuns {
           status: true,
           needsUserInput: true,
           codeFixTaskType: true,
+          nextAttemptAt: true,
           taskContext: true,
         },
         props: { isRoot: true },
@@ -367,11 +528,45 @@ export default class CodeTaskRuns {
     return data.task;
   }
 
-  private static async addTurn(data: {
+  // A request's next turn: a reply, or a request asked again.
+  private static async addRequestTurn(data: {
     projectId: ObjectID;
     userId: ObjectID;
     task: AIRun;
     request: CodeTaskRequest;
+  }): Promise<AIRun> {
+    return await CodeTaskRuns.addTurn({
+      projectId: data.projectId,
+      task: data.task,
+      createTurn: async (): Promise<AIRun> => {
+        await FixRunBudget.assertWithinBudget(data.projectId, {});
+
+        const run: AIRun = CodeTaskRuns.newTurn({
+          projectId: data.projectId,
+          userId: data.userId,
+          codeRepositoryId: data.task.codeRepositoryId!,
+          request: data.request,
+        });
+
+        run.codeTaskId = data.task.id!;
+
+        return await AIRunService.create({
+          data: run,
+          props: { isRoot: true },
+        });
+      },
+    });
+  }
+
+  /*
+   * The task's next turn, made by `createTurn` while the task is held: a
+   * task takes one turn at a time, so it is made only once the latest turn
+   * is no longer working, and two asked the same moment make one.
+   */
+  private static async addTurn(data: {
+    projectId: ObjectID;
+    task: AIRun;
+    createTurn: () => Promise<AIRun>;
   }): Promise<AIRun> {
     if (!data.task.codeRepositoryId) {
       throw new BadDataException(
@@ -397,21 +592,7 @@ export default class CodeTaskRuns {
         throw new BadDataException(CODE_TASK_BUSY_MESSAGE);
       }
 
-      await FixRunBudget.assertWithinBudget(data.projectId, {});
-
-      const run: AIRun = CodeTaskRuns.newTurn({
-        projectId: data.projectId,
-        userId: data.userId,
-        codeRepositoryId: data.task.codeRepositoryId,
-        request: data.request,
-      });
-
-      run.codeTaskId = data.task.id!;
-
-      return await AIRunService.create({
-        data: run,
-        props: { isRoot: true },
-      });
+      return await data.createTurn();
     } finally {
       await CodeTaskRuns.unlockTask(mutex);
     }

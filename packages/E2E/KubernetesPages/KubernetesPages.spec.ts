@@ -2,7 +2,9 @@ import { expect, Locator, Page, Route, test } from "@playwright/test";
 import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
+import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * A Kubernetes cluster's pages, in a browser, against the offline fixture
@@ -225,6 +227,16 @@ async function openPart(
 
 function heroId(kind: string): string {
   return `kubernetes-${kind.toLowerCase()}-hero`;
+}
+
+/*
+ * The facts in a part's hero, in order. Each is the shared Pill since
+ * 88536f777a1 (they were hand-drawn chips, found by their data-key), and
+ * only the hero's tags, which a Kubernetes part has none of, are pills
+ * with a test id of their own.
+ */
+function heroChips(hero: Locator, kind: string): Locator {
+  return hero.getByTestId(`${heroId(kind)}-chips`).getByTestId("pill");
 }
 
 /*
@@ -533,11 +545,14 @@ test.describe("a Deployment's page", () => {
         .getByTestId("kubernetes-deployment-hero-location")
         .getByRole("link", { name: "shop" }),
     ).toHaveAttribute("href", `${CLUSTER_PATH}/namespaces/shop`);
-    await expect(
-      hero
-        .getByTestId("kubernetes-deployment-hero-chips")
-        .locator("[data-key]"),
-    ).toHaveText(["3 replicas", "3 pods"]);
+    await expect(heroChips(hero, "Deployment")).toHaveText([
+      "3 replicas",
+      "3 pods",
+    ]);
+    // Facts, not states: each reads in the Pill's neutral tone.
+    for (const chip of await heroChips(hero, "Deployment").all()) {
+      await expect(chip).toHaveAttribute("data-tone", "neutral");
+    }
     await expect(
       hero.getByTestId("kubernetes-deployment-hero-last-report"),
     ).toHaveText("Last reported 1 minute ago");
@@ -731,11 +746,10 @@ test.describe("a Deployment's page", () => {
     );
     expect(await statusLabel(status)).toBe("Available");
     await expect(status).toHaveAttribute("data-tone", "positive");
-    await expect(
-      hero
-        .getByTestId("kubernetes-deployment-hero-chips")
-        .locator("[data-key]"),
-    ).toHaveText(["2 replicas", "2 pods"]);
+    await expect(heroChips(hero, "Deployment")).toHaveText([
+      "2 replicas",
+      "2 pods",
+    ]);
     // Nothing on it needs a look, and nothing is open on it.
     await expect(
       page.getByTestId("kubernetes-deployment-alerts-turn-on"),
@@ -834,9 +848,11 @@ test.describe("a pod's page", () => {
       "href",
       partPath("nodes", NODE_A),
     );
-    await expect(
-      hero.getByTestId("kubernetes-pod-hero-chips").locator("[data-key]"),
-    ).toHaveText(["0/1 container ready", "14 restarts", "QoS Burstable"]);
+    await expect(heroChips(hero, "Pod")).toHaveText([
+      "0/1 container ready",
+      "14 restarts",
+      "QoS Burstable",
+    ]);
 
     const card: Locator = page.getByTestId("kubernetes-pod-attention");
     expect(await attentionRows(card)).toEqual([
@@ -986,9 +1002,7 @@ test.describe("a node's page", () => {
     await expect(hero.getByTestId("kubernetes-node-hero-location")).toHaveText(
       "Node of cluster EKS Production (eu-west-1)",
     );
-    await expect(
-      hero.getByTestId("kubernetes-node-hero-chips").locator("[data-key]"),
-    ).toHaveText([
+    await expect(heroChips(hero, "Node")).toHaveText([
       "1 pod",
       "4 cores",
       "15.33 GB memory",
@@ -1142,9 +1156,10 @@ test.describe("a StatefulSet's, a DaemonSet's, a CronJob's and a Job's page", ()
     expect(
       await statusLabel(hero.getByTestId("kubernetes-daemonset-hero-status")),
     ).toBe("Ready on 3 of 4 nodes");
-    await expect(
-      hero.getByTestId("kubernetes-daemonset-hero-chips").locator("[data-key]"),
-    ).toHaveText(["Runs on 4 nodes", "4 pods"]);
+    await expect(heroChips(hero, "DaemonSet")).toHaveText([
+      "Runs on 4 nodes",
+      "4 pods",
+    ]);
     const card: Locator = page.getByTestId("kubernetes-daemonset-attention");
     expect(await attentionRows(card)).toEqual([
       { key: "DaemonSet:kube-system/fluent-bit", severity: "warning" },
@@ -1174,20 +1189,31 @@ test.describe("a StatefulSet's, a DaemonSet's, a CronJob's and a Job's page", ()
     expect(await statusLabel(status)).toBe("Last run failed");
     // Amber, as its row in Needs attention: a warning, not an outage.
     await expect(status).toHaveAttribute("data-tone", "warning");
-    await expect(
-      hero.getByTestId("kubernetes-cronjob-hero-chips").locator("[data-key]"),
-    ).toHaveText(["Schedule 0 2 * * *", "2 runs kept"]);
+    await expect(heroChips(hero, "CronJob")).toHaveText([
+      "Schedule 0 2 * * *",
+      "2 runs kept",
+    ]);
 
+    /*
+     * The run, then why it failed: its failed pod, after the rest, with how
+     * its container ended (#9595).
+     */
     const card: Locator = page.getByTestId("kubernetes-cronjob-attention");
     expect(await attentionRows(card)).toEqual([
       { key: "CronJob:shop/nightly-report", severity: "warning" },
       { key: `Job:shop/${FAILED_RUN}`, severity: "warning" },
+      { key: `Pod:shop/${FAILED_RUN}-k2j4h`, severity: "warning" },
     ]);
     await expect(
       attentionRow(card, `Job:shop/${FAILED_RUN}`).getByTestId(
         "kubernetes-cronjob-attention-reason",
       ),
     ).toHaveText(["Failed", "BackoffLimitExceeded"]);
+    await expect(
+      attentionRow(card, `Pod:shop/${FAILED_RUN}-k2j4h`).getByTestId(
+        "kubernetes-cronjob-attention-reason",
+      ),
+    ).toHaveText(["Failed", "Error, exit code 1"]);
     await expect(
       page.getByTestId("kubernetes-cronjob-alerts-turn-on"),
     ).toHaveText("Turn on 1 alert");
@@ -1242,16 +1268,48 @@ test.describe("a StatefulSet's, a DaemonSet's, a CronJob's and a Job's page", ()
     await expect(
       location.getByRole("link", { name: "CronJob nightly-report" }),
     ).toHaveAttribute("href", partPath("cronjobs", "nightly-report", "shop"));
+    /*
+     * Its one chip, "3 pods failed", opens which pods failed and why
+     * (#9595): red, since the Job gave up.
+     */
+    const chips: Locator = hero.getByTestId("kubernetes-job-hero-chips");
+    await expect(heroChips(hero, "Job")).toHaveCount(0);
+    await expect(chips.getByRole("button")).toHaveText(["3 pods failed"]);
+    const failedPods: Locator = chips.getByTestId("kubernetes-job-failed-pods");
+    await expect(failedPods).toHaveAttribute("data-tone", "danger");
+    // Its Needs attention: the Job, then the pod that says why it failed.
+    const card: Locator = page.getByTestId("kubernetes-job-attention");
+    expect(await attentionRows(card)).toEqual([
+      { key: `Job:shop/${FAILED_RUN}`, severity: "warning" },
+      { key: `Pod:shop/${FAILED_RUN}-k2j4h`, severity: "warning" },
+    ]);
     await expect(
-      hero.getByTestId("kubernetes-job-hero-chips").locator("[data-key]"),
-    ).toHaveText(["3 pods failed"]);
-    await expect(
-      page.getByTestId("kubernetes-job-attention-reason"),
+      attentionRow(card, `Job:shop/${FAILED_RUN}`).getByTestId(
+        "kubernetes-job-attention-reason",
+      ),
     ).toHaveText(["Failed", "BackoffLimitExceeded"]);
+    await expect(
+      attentionRow(card, `Pod:shop/${FAILED_RUN}-k2j4h`).getByTestId(
+        "kubernetes-job-attention-reason",
+      ),
+    ).toHaveText(["Failed", "Error, exit code 1"]);
+    // Pressed, the chip lists that pod with how its container ended.
+    await failedPods.click();
+    const dialog: Locator = page.getByTestId(
+      "kubernetes-job-failed-pods-dialog-list",
+    );
+    await expect(
+      dialog.getByTestId("kubernetes-job-failed-pods-dialog-item"),
+    ).toHaveCount(1);
+    await expect(
+      dialog.locator(`[data-key="Pod:shop/${FAILED_RUN}-k2j4h"]`),
+    ).toContainText("Error, exit code 1");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
     const overview: Locator = page.getByRole("tabpanel", { name: "Overview" });
     await expect(overview).not.toContainText(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
     await expect(overview).toContainText(
-      /Start Time\s*[A-Z][a-z]{2} \d{2} \d{4}, \d{2}:\d{2}/,
+      /Start Time\s*[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}/,
     );
   });
 });
@@ -1355,6 +1413,33 @@ test.describe("the lists", () => {
       "Running",
     );
     await expectNoSidewaysScroll(page);
+  });
+});
+
+/*
+ * What a card holds lines up with its title (#6956): the Overview's
+ * Workloads and Infrastructure links and its Pod Health bar sat in a second
+ * padding (py-4 pr-4 pl-1, p-4), 4 to 16px in from the title.
+ */
+test.describe("the Overview's cards line up with their titles", () => {
+  test("Workloads, Infrastructure and Pod Health start under their titles, on a laptop and a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openOverview(page);
+
+    await expectCardsFit(page, [
+      page
+        .getByTestId("card")
+        .filter({ hasText: "Explore workload resources" }),
+      page
+        .getByTestId("card")
+        .filter({ hasText: "Explore infrastructure resources" }),
+      page
+        .getByTestId("card")
+        .filter({ hasText: "Distribution of pod statuses" }),
+    ]);
   });
 });
 
@@ -1578,4 +1663,59 @@ test.describe("at a phone's width, in dark mode, in German and in Persian", () =
     await expectNoSidewaysScroll(page);
     await screenshot(page, "persian-phone-deployment");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? CLUSTER_PATH
+      : `${CLUSTER_PATH}?lang=${language}`;
+  },
+});
+
+/*
+ * While the pages load (#9220): every read is held (hold=1), and each page
+ * draws the shapes of its content - the overview's and the pods list's
+ * skeletons - never the grey bar, at a desktop's width and a phone's, in
+ * both themes.
+ */
+test.describe("while the cluster pages load", () => {
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      test(`they draw skeletons at ${width} pixels, ${theme}`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        const query: string = `hold=1${theme === "dark" ? "&theme=dark" : ""}`;
+
+        for (const [name, address] of [
+          ["overview", `${CLUSTER_PATH}?${query}`],
+          ["pods", `${CLUSTER_PATH}/pods?${query}`],
+        ] as Array<[string, string]>) {
+          await page.goto(address);
+
+          const loading: Locator = page.getByRole("status", {
+            name: "Loading",
+          });
+          await expect(loading.first()).toBeVisible();
+          for (const status of await loading.all()) {
+            await expect(status).toHaveAttribute("aria-busy", "true");
+          }
+          await expect(page.getByTestId("bar-loader")).toHaveCount(0);
+          await expectNoSidewaysScroll(page);
+          await screenshot(page, `cluster-loading-${name}-${width}-${theme}`);
+        }
+      });
+    }
+  }
 });

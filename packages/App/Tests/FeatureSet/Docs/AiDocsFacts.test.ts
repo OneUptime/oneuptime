@@ -33,7 +33,30 @@ import AIChatPermissionMode, {
   AIChatPermissionModeHelper,
 } from "Common/Types/AI/AIChatPermissionMode";
 import { AUTOMATIC_FIX_SWITCH_COLUMNS } from "Common/Types/AI/AutomaticFixPullRequests";
+import {
+  DEFAULT_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES,
+  DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES,
+  MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES,
+} from "Common/Types/AI/AIAgentRunLimits";
+import { PROJECT_AI_RUN_COMMAND_TIME_LIMIT_COLUMN } from "Common/Types/AI/ProjectAiRunLimits";
+import {
+  PROJECT_AI_RUN_LIMIT_FIELDS,
+  ProjectAiRunLimitField,
+  ProjectAiRunLimitsCopy,
+} from "../../../FeatureSet/Dashboard/src/Components/AISettings/ProjectAiSettingsCopy";
 import { INCIDENT_AND_ALERT_TRIGGER_ENTITIES } from "Common/Types/AutoRemediation/AutoRemediationTriggerEntity";
+import {
+  REMEDIATION_ROUND_TRY_AGAIN_REFUSALS,
+  RemediationRoundTryAgainRefusal,
+} from "Common/Types/AutoRemediation/RemediationRound";
+import AutoRemediationRoundRateLimit, {
+  AutoRemediationRoundRateLimitBucket,
+} from "Common/Server/Middleware/AutoRemediationRoundRateLimit";
+import {
+  REMEDIATION_FIX_STEP_COPY,
+  REMEDIATION_ROUND_COPY,
+} from "../../../FeatureSet/Dashboard/src/Components/AutoRemediation/RemediationStepCopy";
+import { REMEDIATION_STEP_STATUS_TEXT } from "../../../FeatureSet/Dashboard/src/Components/AutoRemediation/RemediationStepStatus";
 import {
   CODE_TASK_LIMITS,
   CODE_TASK_LOG_WINDOWS_IN_HOURS,
@@ -41,6 +64,10 @@ import {
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "Common/Types/AI/CodeFixTaskType";
+import {
+  CODE_TASK_MAX_ATTEMPTS,
+  CODE_TASK_RETRY_DELAYS_IN_MINUTES,
+} from "Common/Types/AI/CodeTaskRetry";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import {
   CodeHost,
@@ -55,6 +82,15 @@ import {
   ProductionReviewSection,
   ProductionReviewUtil,
 } from "Common/Types/CodeRepository/ProductionReview";
+import {
+  NOT_SENSITIVE_MARKER,
+  SENSITIVE_DATA_LIMITS,
+  SensitiveDataLeakKind,
+  SensitiveDataPosting,
+  SensitiveDataSink,
+} from "Common/Types/CodeRepository/ProductionReviewSensitiveData";
+import DataSensitivity from "Common/Types/DataSecurity/DataSensitivity";
+import SecuritySeverity from "Common/Types/SecuritySeverity";
 import LlmType from "Common/Types/LLM/LlmType";
 import {
   CodeRepositoryRunnerChoiceKind,
@@ -158,7 +194,11 @@ describe("Ask AI", () => {
     const dialog: string = dashboardSource("Components/AIChat/AskAiPanel.tsx");
     const anyPage: string = rowStartingWith(open, "Any page").join(" | ");
 
-    expect(header).toContain('name="Ask AI"');
+    // The button's name is the docs' "Ask AI", in the reader's language.
+    expect(header).toContain(
+      'ASK_AI_BUTTON_LABEL: string = translationKey("Ask AI")',
+    );
+    expect(header).toContain("name={label}");
     expect(header).toContain('shortcut={[KeyboardKey.Mod, "I"]}');
     expect(dialog).toContain('event.key.toLowerCase() !== "i"');
     expect(dialog).toContain('target.tagName === "TEXTAREA"');
@@ -203,26 +243,22 @@ describe("Ask AI", () => {
   });
 
   /*
-   * Products → AI → Chat, and a conversation's own address, open the panel
-   * beside the page the person was on (Pages/AICopilot passes the browser
-   * back to it), not a second, full-page design.
+   * A saved /ai/chat conversation address opens the Ask AI panel beside the
+   * page the person was on (Pages/AICopilot passes the browser back to it),
+   * not a second full-page design, while Ask AI itself opens from the header
+   * and command palette rather than as a Products menu redirect stub.
    */
-  it("opens from the products menu beside the page you were on, a conversation at an address of its own", () => {
-    const items: string = dashboardSource("Utils/NavigationItems.tsx");
+  it("opens from a saved conversation address beside the page you were on", () => {
     const routes: string = flat(dashboardSource("Utils/RouteMap.ts"));
     const address: string = dashboardSource("Pages/AICopilot/AICopilot.tsx");
 
-    expect(flat(items)).toContain(
-      'title: t("navbar.items.aiChatTitle", "Chat")',
-    );
-    expect(items).toContain('t("navbar.categories.ai", "AI")');
     expect(routes).toContain(
       "[PageMap.AI_COPILOT_CONVERSATION]: new Route( `/dashboard/${RouteParams.ProjectID}/ai/chat/${RouteParams.ModelID}`, )",
     );
     expect(address).toContain("openAskAi({");
     expect(address).toContain("Navigation.goBack();");
-    expect(rowStartingWith(open, "The products menu")[1]).toContain(
-      `Open ${bold("Products → AI → Chat")}. Ask AI opens beside the page you were on. Each conversation has its own address`,
+    expect(rowStartingWith(open, "A conversation link")[1]).toContain(
+      "Open a saved conversation address (`/ai/chat`). Ask AI opens beside the page you were on. Each conversation has its own address",
     );
   });
 
@@ -333,7 +369,7 @@ describe("Ask AI", () => {
     }
 
     expect(said).toContain(
-      "On an incident, an alert, a monitor or a scheduled maintenance event, the questions also follow where that record stands, read each time Ask AI opens on it. A resolved incident asks how the response went and what would stop it happening again, a resolved alert whether it was a real problem and how often alerts like it fire, and a monitor that is not operational asks why. A maintenance event that has not started asks whether its monitors are healthy before it does, and one that has ended whether they are back to normal.",
+      "On an incident, an alert, a monitor or a maintenance event, the questions also follow where that record stands, read each time Ask AI opens on it. A resolved incident asks how the response went and what would stop it happening again, a resolved alert whether it was a real problem and how often alerts like it fire, and a monitor that is not operational asks why. A maintenance event that has not started asks whether its monitors are healthy before it does, and one that has ended whether they are back to normal.",
     );
   });
 
@@ -445,10 +481,14 @@ describe("Ask AI", () => {
       });
     }
 
-    // Chat-authored commits never land where nobody has to merge them.
+    /*
+     * Chat-authored commits never land where nobody has to merge them: said
+     * in the Code changes section the list of actions points to (#6983).
+     */
     expect(toolbox).toContain("These never touch the default or a protected");
-    expect(actions).toContain(
-      "It never writes to the default branch or a protected one, so a person still merges the change.",
+    expect(actions).toContain("See [Code changes](#code-changes).");
+    expect(flat(englishSection(ASK_AI, "## Code changes"))).toContain(
+      "Ask AI never writes to the default branch or a protected one, so a person still merges the change.",
     );
 
     /*
@@ -656,18 +696,18 @@ describe("Ask AI", () => {
       "A change through the agent, such as restarting a service, never runs from Ask AI: it gives you the exact command instead",
     );
 
-    // At most so many for one answer, through each kind of agent's toolkit.
-    const perAnswer: number = numberConstant(
-      readRepoFile("Common/Server/Utils/AI/Chat/ChatInfrastructureAccess.ts"),
-      "MAX_INFRASTRUCTURE_COMMANDS_PER_ANSWER",
-    );
-    expect(access).toContain(
-      "maxCommands: MAX_INFRASTRUCTURE_COMMANDS_PER_ANSWER,",
-    );
+    /*
+     * As many as the answer needs (#6440): no count of its own, only a cap
+     * a caller passes, through each kind of agent's toolkit, and none does.
+     */
+    expect(access).not.toContain("MAX_INFRASTRUCTURE_COMMANDS_PER_ANSWER");
+    expect(access).toContain("maxCommands?: number | undefined;");
     expect(access.split("maxCommands: data.maxCommands,").length - 1).toBe(2);
+    expect(api).not.toContain("maxCommands");
     expect(section).toContain(
-      `at most ${perAnswer} for one answer through each kind of agent`,
+      "as many as the answer needs, checked by OneUptime and again by the agent",
     );
+    expect(section).not.toMatch(/at most \d+ for one answer/);
 
     /*
      * The commands only read; Ask AI's own actions - a runbook among them -
@@ -717,7 +757,7 @@ describe("Code", () => {
     const page: string = flat(englishPage(CODE_PAGE));
 
     expect(items).toContain('title: t("navbar.items.codeTitle", "Code")');
-    expect(items).toContain("category: codeCategory,");
+    expect(items).toContain("category: aiCategory,");
     expect(items).not.toContain("navbar.items.aiAgentsTitle");
     expect(repositoryMenu).toContain('title: "Tasks"');
     expect(repositoryMenu).toContain('title: "Settings"');
@@ -738,14 +778,139 @@ describe("Code", () => {
       dashboardSource("Components/Code/CodeTaskLogTurns.ts"),
     );
 
-    // The picker lists the task's turns, and shows only with more than one.
+    /*
+     * The picker lists the task's turns, and shows only with more than one
+     * listed - a long task's turn a link names among them (issue #7130).
+     */
     expect(turns).toContain('label: translationKey("Turn"),');
-    expect(log).toContain("<CodeTaskLogTurnPicker");
-    expect(log).toContain("turns.length > 1");
+    expect(log).toContain("{listedTurnCount > 1 ? ( <CodeTaskLogTurnPicker");
     expect(
       flat(englishSection(CODE_PAGE, "## A task's conversation")),
     ).toContain(
       `On a task with more than one turn, a picker at the top of the ${bold("Log")} page moves between its turns.`,
+    );
+  });
+
+  /*
+   * Issue #9882: one fix at a time sees a reply working in the task, and is
+   * decided again with the task's INSERT, under the project's lock.
+   */
+  it("says every trigger finds a fix task on its way, a reply in it too, and that two at the same moment start one", () => {
+    const rule: string = flat(
+      readRepoFile("Common/Server/Utils/AI/CodeFix/CodeFixOnItsWay.ts"),
+    );
+    const subject: string = flat(
+      readRepoFile("Common/Server/Utils/AI/SRE/SubjectCodeFixRun.ts"),
+    );
+    const runs: string = flat(
+      readRepoFile("Common/Server/Services/AIRunService.ts"),
+    );
+
+    // A turn on its way that is a fix of the record, or whose task's first turn is: a reply.
+    expect(rule).toContain(
+      "AND ($" + '{isFixOf("turn")} OR $' + '{isFixOf("task")})',
+    );
+    // The incident's and alert's triggers and their button ask that rule.
+    expect(subject).toContain(
+      "return await CodeFixOnItsWay.findTurn(CodeFixOnItsWay.ofSubject(data));",
+    );
+    // And it is asked again as the task is written, under the project's lock.
+    expect(runs).toContain(
+      "return CodeFixOnItsWay.getCreateLimit(createBy.data);",
+    );
+    expect(rule).toContain("limitName: CODE_FIX_ON_ITS_WAY_LIMIT_NAME,");
+
+    expect(flat(englishPage(CODE_PAGE))).toContain(
+      "Every trigger first looks for a fix task already queued or running for the same incident or alert, also when what runs is a reply in the task, so an automatic trigger and a click become one task, not two pull requests. The check is made again as the task is written, under a lock, so two triggers at the very same moment start one task.",
+    );
+  });
+
+  // Issue #6529: a task kept open past what one read of its turns takes.
+  it("says a long task's page shows its first turn and its newest, with a line for the turns between, and counts every turn", () => {
+    const thread: string = flat(
+      readRepoFile("Common/Server/Utils/AI/CodeTask/CodeTaskThread.ts"),
+    );
+    const presenter: string = flat(
+      readRepoFile("Common/Server/Utils/AI/CodeTask/CodeTaskPresenter.ts"),
+    );
+    const conversation: string = flat(
+      dashboardSource("Pages/Code/Task/Conversation.tsx"),
+    );
+    const notShown: string = flat(
+      dashboardSource("Components/Code/CodeTaskTurnsNotShown.tsx"),
+    );
+
+    // A conversation reads its first turn and its newest replies, at most MAX_TURNS_PER_TASK in all.
+    const declaration: string = "export const MAX_TURNS_PER_TASK: number = ";
+    const declaredAt: number = thread.indexOf(declaration);
+    expect(declaredAt).toBeGreaterThanOrEqual(0);
+    const maxTurns: number = parseInt(
+      thread.substring(declaredAt + declaration.length),
+      10,
+    );
+    expect(maxTurns).toBeGreaterThan(1);
+    expect(thread).toContain(
+      "sort: { createdAt: SortOrder.Descending }, limit: MAX_TURNS_PER_TASK - 1,",
+    );
+
+    // Between the first turn and the newest, a line says how many are not shown.
+    expect(notShown).toContain(
+      'other: "{{count}} earlier turns are not shown",',
+    );
+    expect(conversation).toContain(
+      "const entries: Array<CodeTaskConversationEntry> = getConversationEntries({ turns, turnsNotShown: data.turnsNotShown?.count || 0, earlier, });",
+    );
+    expect(conversation).toContain("count={entry.count}");
+
+    /*
+     * Show earlier turns (#7128): the line reads the turns before the ones
+     * shown, MAX_EARLIER_TURNS_PER_READ at a time, and the Log page's
+     * picker lists them; Jump to newest (#7129) takes the reader to the
+     * newest turn.
+     */
+    const types: string = flat(readRepoFile("Common/Types/AI/CodeTask.ts"));
+    const perRead: string =
+      "export const MAX_EARLIER_TURNS_PER_READ: number = ";
+    const perReadAt: number = types.indexOf(perRead);
+    expect(perReadAt).toBeGreaterThanOrEqual(0);
+    const turnsPerRead: number = parseInt(
+      types.substring(perReadAt + perRead.length),
+      10,
+    );
+    expect(turnsPerRead).toBeGreaterThan(1);
+    expect(notShown).toContain(
+      'CODE_TASK_SHOW_EARLIER_TURNS: string = translationKey("Show earlier turns");',
+    );
+    expect(conversation).toContain(
+      "void showEarlierTurns(entry.beforeRunId, line);",
+    );
+    expect(flat(dashboardSource("Pages/Code/Task/Log.tsx"))).toContain(
+      "earlierTurns: task ? getKeptEarlierTurns(taskKey) : [],",
+    );
+    expect(
+      flat(dashboardSource("Components/Code/CodeTaskJumpToNewest.tsx")),
+    ).toContain(
+      'CODE_TASK_JUMP_TO_NEWEST: string = translationKey("Jump to newest");',
+    );
+    expect(conversation).toContain("<CodeTaskJumpToNewest");
+    expect(
+      flat(englishSection(CODE_PAGE, "## A task's conversation")),
+    ).toContain(
+      `${bold("Show earlier turns")}, under that line, shows the ${turnsPerRead} turns before the ones shown, each time you press it, and the ${bold("Log")} page's picker lists them too. A task opens at its top; while its newest turn is out of view, ${bold("Jump to newest")} above the reply box takes you there.`,
+    );
+
+    // The top of the page counts every turn: the ones not shown too.
+    expect(presenter).toContain(
+      "turnCount: turns.length + read.olderTurnsLeftOut,",
+    );
+    expect(conversation).toContain(
+      "notShownMilliseconds={data.turnsNotShown?.workMilliseconds}",
+    );
+
+    expect(
+      flat(englishSection(CODE_PAGE, "## A task's conversation")),
+    ).toContain(
+      `A task with more than ${maxTurns} turns shows its first turn and its newest ${maxTurns - 1}, with a line between them that says how many earlier turns are not shown. The top of the page still counts every turn.`,
     );
   });
 
@@ -864,7 +1029,7 @@ describe("Code", () => {
       "ToolResultSerializer.redactAndOmitEmbeddedData(text).text",
     );
     expect(flat(ask)).toContain(
-      "Tokens, keys, passwords and email addresses in what OneUptime reads are redacted before AI sees them",
+      "Tokens, keys, passwords, email addresses, phone numbers and Social Security numbers in what OneUptime reads are redacted before AI sees them",
     );
   });
 
@@ -893,6 +1058,17 @@ describe("Code", () => {
       expect(copy).toContain(`label: translationKey("${state}"),`);
     }
 
+    /*
+     * A turn queued for an attempt AI makes by itself says Retrying, as its
+     * list row and an insight's card do (CodeTaskStateBadge).
+     */
+    expect(dashboardSource("Components/Code/CodeTaskStatusCopy.ts")).toContain(
+      'label: translationKey("Retrying"),',
+    );
+    expect(dashboardSource("Components/Code/CodeTaskStateBadge.tsx")).toContain(
+      "CODE_TASK_STAGE_COPY[CodeTaskStage.Retrying]",
+    );
+
     expect(
       states.map((row: Array<string>): string => {
         return row[0] as string;
@@ -900,12 +1076,16 @@ describe("Code", () => {
     ).toEqual(
       [
         "Queued",
+        "Retrying",
         "Working…",
         "Waiting for you",
         "Done",
         "Failed",
         "Stopped",
       ].map(bold),
+    );
+    expect(rowStartingWith(states, bold("Queued"))[1]).toBe(
+      "It waits for a Runner to pick it up.",
     );
     expect(conversation).toContain('translator.translateText("Stop")');
     expect(turn).toContain('translator.translateText("Try again")');
@@ -914,6 +1094,21 @@ describe("Code", () => {
     );
     expect(rowStartingWith(states, bold("Failed"))[1]).toContain(
       `${bold("Try again")} asks the same again.`,
+    );
+
+    /*
+     * A fix OneUptime started is asked again too (#6509), unless it may
+     * already have written: the server's own words say why
+     * (CodeTaskFixRetry).
+     */
+    expect(rowStartingWith(states, bold("Failed"))[1]).toContain(
+      "A fix OneUptime started is asked again with what it started from, unless it may already have pushed a branch or opened a pull request: then the turn says so instead.",
+    );
+    expect(readRepoFile("Common/Types/AI/CodeFixTaskType.ts")).toContain(
+      "public static getTaskTypesAskedAgain(): Array<CodeFixTaskType> {",
+    );
+    expect(readRepoFile("Common/Types/AI/CodeTaskTryAgain.ts")).toContain(
+      '"OneUptime AI may already have pushed a branch or opened a pull request for this task, so it does not start it again: that could open a second one. Reply with what you want AI to do instead.";',
     );
   });
 
@@ -960,12 +1155,22 @@ describe("Code", () => {
       "Components/AI/TelemetryImprovementCard.tsx",
     );
 
-    for (const name of [
-      "Fix with AI",
-      "Generate Regression Test",
-      "Improve Error Handling",
+    /*
+     * An exception's Fix with AI page: its one task, and Start on each of
+     * the others folded under Other AI tasks.
+     */
+    expect(exceptionTasks).toContain(
+      'startActionName: translationKey("Fix with AI"),',
+    );
+    expect(exceptionTasks).toContain(
+      'startActionName: translationKey("Start"),',
+    );
+    for (const title of [
+      "Write a regression test",
+      "Fix the code",
+      "Handle the error better",
     ]) {
-      expect(exceptionTasks).toContain(`startActionName: "${name}"`);
+      expect(exceptionTasks).toContain(`title: "${title}",`);
     }
 
     expect(remediationStep).toContain(
@@ -983,18 +1188,18 @@ describe("Code", () => {
       starts.map((row: Array<string>): string => {
         return row[1] as string;
       }),
-    ).toEqual(
-      [
-        "Fix with AI",
-        "Generate Regression Test",
-        "Improve Error Handling",
+    ).toEqual([
+      bold("Fix with AI"),
+      `${bold("Start")} on ${bold("Write a regression test")}`,
+      `${bold("Start")} on ${bold("Fix the code")} or ${bold("Handle the error better")}`,
+      ...[
         "Open fix pull request",
         "Fix performance with AI",
         "Improve Logging",
         "Improve Tracing",
         "Fix with AI",
       ].map(bold),
-    );
+    ]);
   });
 
   it("offers a function's Fix with AI only on own code that takes a real share, or grew, as the shared rule decides", () => {
@@ -1051,7 +1256,7 @@ describe("Code", () => {
       "Common/Utils/Suggestions/TelemetryImprovementSuggestion.ts",
     );
 
-    // AI off: the exception menu leaves AI Assistance out, and its page says so.
+    // AI off: the exception menu leaves Fix with AI out, and its page says so.
     expect(menu).toContain("const isAiOffered: boolean = useAiOffered();");
     expect(menu).toContain(
       '{isAiOffered ? ( <SideMenuSection title="Resolve">',
@@ -1081,30 +1286,125 @@ describe("Code", () => {
     ).toContain("CodeFixStartGate.check(");
 
     expect(section).toContain(
-      `These buttons show only where they can start a task. With AI switched off for the project, none of them is shown and an exception's side menu has no ${bold("AI Assistance")}. ${bold("Improve Logging")} and ${bold("Improve Tracing")} show once a repository is connected and nothing stops AI working in it (such as the plan, used-up AI credits or no Runner online), and ${bold("Fix performance with AI")} only on a trace worth fixing (see [Traces Explorer](/docs/telemetry/traces-explorer)).`,
+      `These buttons show only where they can start a task. With AI switched off for the project, none of them is shown and an exception's side menu has no ${bold("Fix with AI")}. ${bold("Improve Logging")} and ${bold("Improve Tracing")} show once a repository is connected and nothing stops AI working in it (such as the plan, used-up AI credits or no Runner online), and ${bold("Fix performance with AI")} only on a trace worth fixing (see [Traces Explorer](/docs/telemetry/traces-explorer)).`,
     );
     expect(rowStartingWith(starts, "A trace worth fixing")?.[2]).toBe(
       "Fixes the slow pattern the button names, such as an N+1 query or calls that could run in parallel.",
     );
   });
 
-  it("opens an exception's AI Assistance from its side menu, under Resolve", () => {
+  /*
+   * #11075, #11209: the buttons that start a code task in the person's name
+   * outside Code are held to the repositories they may use there - read,
+   * and ask OneUptime AI to work in - by one rule on the server
+   * (CodeFixPersonRepository), which asks for a pick when several are
+   * theirs and none matched, pins the run to the repository decided, and
+   * leaves the fixes OneUptime AI opens on its own to their AI rules.
+   */
+  it("says the buttons that start a task in your name work only in a repository you may use in Code, as the server holds them", () => {
+    const section: string = flat(
+      englishSection(CODE_PAGE, "## Where fix tasks start"),
+    );
+    const rule: string = readRepoFile(
+      "Common/Server/Utils/AI/CodeFix/CodeFixPersonRepository.ts",
+    );
+    const routes: string = readRepoFile(
+      "Common/Server/API/AIInvestigationAPI.ts",
+    );
+
+    // One rule, for each of the four buttons' triggers.
+    for (const trigger of [
+      "FixPerformanceTaskTrigger",
+      "FixFromIncidentTaskTrigger",
+      "TelemetryImprovementTaskTrigger",
+    ]) {
+      expect(
+        readRepoFile(`Common/Server/Utils/AI/SRE/${trigger}.ts`),
+      ).toContain("CodeFixPersonRepository.decideRepository({");
+    }
+
+    // Read it, and ask AI in it; none theirs, a pick to make, the pin.
+    expect(rule).toContain("CodeTaskAccess.listReadableRepositoriesByIds({");
+    expect(rule).toContain("CodeTaskAccess.keepAskableRepositories<");
+    expect(rule).toContain(
+      "refusal = new NotAuthorizedException(NO_REPOSITORY_YOU_MAY_USE_MESSAGE);",
+    );
+    expect(rule).toContain(
+      "throw new BadDataException(data.refusals.pickARepository);",
+    );
+    expect(rule).toContain(
+      "data.taskContext.pickedCodeRepositoryId = repositoryId;",
+    );
+    // And held to it when the run starts, the improvements' included.
+    expect(
+      readRepoFile("Common/Server/API/AIAgentDataAPI.ts").split(
+        "allowance: getRunRepositoryAllowance(run.taskContext),",
+      ).length - 1,
+    ).toBeGreaterThanOrEqual(3);
+
+    // The three create routes take the pick the page asks for.
+    for (const route of [
+      '"/ai-investigation/create-performance-fix-task"',
+      '"/ai-investigation/create-fix-task"',
+      '"/ai-investigation/create-telemetry-improvement-task"',
+    ]) {
+      const handler: string = routes.slice(routes.indexOf(route));
+      expect(handler.slice(0, handler.indexOf("router.post(", 1))).toContain(
+        "readPickedRepositoryId(",
+      );
+    }
+
+    // Each page asks which repository holds the code, in one question.
+    for (const page of [
+      "Components/Traces/TraceDetail/TracePerformanceSuggestion.tsx",
+      "Components/AutoRemediation/RemediationCodeFix.tsx",
+      "Components/AI/TelemetryImprovementCard.tsx",
+    ]) {
+      const source: string = dashboardSource(page);
+      expect(source).toContain("TELEMETRY_AI_FIX_COPY.pickRepository");
+      expect(source).toContain("isAskableOnly={true}");
+    }
+
+    expect(section).toContain(
+      `${bold("Open fix pull request")}, ${bold("Fix performance with AI")}, ${bold("Improve Logging")} and ${bold("Improve Tracing")} start a task in your name, so each works only in a repository you may use in Code: one you can read and may ask OneUptime AI to work in, which takes permission to edit it. If you may use none of the connected repositories, you are not offered them. With several of yours connected and none matched to the incident's or alert's monitor, the trace's service or code, or the service, the button first asks which repository holds the code, and offers only yours. The task stays in that repository, even if the repositories change before it starts. The fix pull requests OneUptime AI opens on its own (see below) work in the repositories their AI rules allow instead.`,
+    );
+    expect(
+      flat(
+        englishSection(
+          CODE_PAGE,
+          "## Automatic code fixes from investigations",
+        ),
+      ),
+    ).toContain(
+      `A fix that opens on its own works in the repositories the matching rules name, or any connected one when they name none. ${bold("Open fix pull request")} works only in a repository the person who presses it may use in Code, and asks which one first when several are theirs and none is named like the monitor (see [Where fix tasks start](#where-fix-tasks-start)).`,
+    );
+    expect(flat(englishPage(AI_SRE))).toContain(
+      `${bold("Open fix pull request")} works only in a repository you may use in Code: one you can read and may ask OneUptime AI to work in, which takes permission to edit it. With several of yours connected and none named like the incident's or alert's monitor, the step first asks which repository holds the code, and offers only yours. If you may use none of the connected repositories, the step does not offer it. See [Where fix tasks start](/docs/ai/ai-agent#where-fix-tasks-start).`,
+    );
+  });
+
+  it("opens an exception's Fix with AI page from its side menu, under Resolve", () => {
     const menu: string = flat(
       dashboardSource("Pages/Exceptions/View/SideMenu.tsx"),
     );
 
     expect(menu).toContain('<SideMenuSection title="Resolve">');
-    expect(menu.indexOf('title: "AI Assistance"')).toBeGreaterThan(
+    expect(menu.indexOf('title: "Fix with AI"')).toBeGreaterThan(
       menu.indexOf('<SideMenuSection title="Resolve">'),
     );
     expect(
       flat(englishSection(CODE_PAGE, "## Where fix tasks start")),
     ).toContain(
-      `open the exception under ${bold("Products → Observability → Exceptions")} and choose ${bold("AI Assistance")} in its side menu`,
+      `open the exception under ${bold("Products → Observability → Exceptions")} and choose ${bold("Fix with AI")} in its side menu`,
     );
   });
 
-  it("states the run's budgets as the server enforces them", () => {
+  /*
+   * Issue #6440: a run has no count of its own, only its time limit and the
+   * project's limits per run; a Runner from before still winds down on the
+   * numbers the server tells it.
+   */
+  it("states the run's limits as the server enforces them, and an older Runner's", () => {
     const completion: string = readRepoFile(
       "Common/Server/Utils/AI/CodeFix/CodeFixAgentCompletion.ts",
     );
@@ -1113,16 +1413,34 @@ describe("Code", () => {
     );
     const calls: number = numberConstant(
       completion,
-      "MAX_COMPLETION_CALLS_PER_RUN",
+      "LEGACY_MAX_COMPLETION_CALLS",
     );
     const tokens: number = numberConstant(
       completion,
-      "MAX_OUTPUT_TOKENS_PER_RUN",
+      "LEGACY_MAX_OUTPUT_TOKENS",
     );
 
-    expect(run).toContain(
-      `at most ${bold(`${calls} LLM calls`)} and ${bold(`${tokens.toLocaleString("en-US")} output tokens`)}`,
+    expect(completion).not.toMatch(
+      /MAX_COMPLETION_CALLS_PER_RUN|MAX_OUTPUT_TOKENS_PER_RUN|MAX_TELEMETRY_TOOL_CALLS_PER_RUN/,
     );
+    expect(run).toContain(
+      `A run makes as many LLM calls and production telemetry queries as its work needs, within its time limit: ${DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES} minutes unless the project sets its own.`,
+    );
+    expect(run).toContain(
+      `The project can hold every run to less in ${bold("Limits per run")}, under ${bold("More settings")} on ${bold("Project Settings → AI → AI Features")}; a run that reaches a limit finishes with a summary of the work so far.`,
+    );
+    expect(run).toContain(
+      `A Runner from before this release still stops a run at ${calls} LLM calls and ${tokens.toLocaleString("en-US")} output tokens: upgrade it to lift them.`,
+    );
+    expect(run).not.toMatch(/budget|at most \*\*\d/i);
+
+    // A production query is one tool call of the run.
+    expect(
+      flat(englishSection(CODE_PAGE, "## Production telemetry in a fix")),
+    ).toContain(
+      `${bold("Bounded.")} By the run's time limit, and by ${bold("Tool Calls per Run")} when the project sets it: each query is one tool call.`,
+    );
+    expect(flat(englishPage(CODE_PAGE))).not.toMatch(/budget/i);
   });
 
   it("names an exception fix's branch as the Runner names it", () => {
@@ -1147,7 +1465,11 @@ describe("Code", () => {
       numberConstant(verification, "VERIFICATION_COMMAND_TIMEOUT_MS") / 60000;
     const repairs: number = numberConstant(verification, "MAX_REPAIR_ATTEMPTS");
 
-    expect(verification).toContain('CI: "true"');
+    // CI=true, in the environment every code-fix command gets.
+    expect(verification).toContain("env: getCodeFixCommandEnvironment(),");
+    expect(readRepoFile("Runner/Utils/RunnerOwnEnvironment.ts")).toContain(
+      'environment["CI"] = "true";',
+    );
     expect(section).toContain(
       `Each one gets up to ${minutes} minutes and runs with \`CI=true\``,
     );
@@ -1187,7 +1509,7 @@ describe("Code", () => {
     );
   });
 
-  it("has a Runner of the project's own build and test the change, 2 minutes a command or up to 10 when asked, without its credentials, and Global Runner run no command", () => {
+  it("has a Runner of the project's own build and test the change, 2 minutes a command or up to 10 when asked - or the project's Time Limit per Command - without its credentials, and Global Runner run no command", () => {
     const agent: string = readRepoFile("Runner/CodeAgents/InHouseCodeAgent.ts");
     const limits: string = readRepoFile("Runner/Utils/AgentCommandLimits.ts");
     const checks: Array<Array<string>> = tableWithHeader(
@@ -1196,8 +1518,26 @@ describe("Code", () => {
     );
     const minutes: number =
       numberConstant(limits, "DEFAULT_AGENT_COMMAND_TIMEOUT_SECONDS") / 60;
-    const mostMinutes: number =
-      numberConstant(limits, "MAX_AGENT_COMMAND_TIMEOUT_SECONDS") / 60;
+    // Ten minutes unless the project set its own (issue #6532).
+    const mostMinutes: number = DEFAULT_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES;
+    const commandField: ProjectAiRunLimitField =
+      PROJECT_AI_RUN_LIMIT_FIELDS.find(
+        (field: ProjectAiRunLimitField): boolean => {
+          return field.column === PROJECT_AI_RUN_COMMAND_TIME_LIMIT_COLUMN;
+        },
+      )!;
+
+    // The Runner's most is the setting's default, and its ceiling the setting's.
+    expect(flat(limits)).toContain(
+      "export const MAX_AGENT_COMMAND_TIMEOUT_SECONDS: number = DEFAULT_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES * 60;",
+    );
+    expect(flat(limits)).toContain(
+      "export const CEILING_AGENT_COMMAND_TIMEOUT_SECONDS: number = MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES * 60;",
+    );
+    // The agent holds each command to the project's setting, as the server sends it.
+    expect(flat(agent)).toContain(
+      "commandTimeLimitInMinutes: this.runLimits?.commandTimeLimitInMinutes,",
+    );
 
     // The agent's commands take their time from the limits, and may ask for more.
     expect(agent).toContain("getAgentCommandTimeoutMs(");
@@ -1208,13 +1548,27 @@ describe("Code", () => {
       "canRunCommands: runsProjectAuthoredCommands(),",
     );
 
-    // A command the model composed runs without the Runner's own key.
-    expect(flat(agent)).toContain(
-      'for (const name of [ "ONEUPTIME_RUNNER_KEY", "ONEUPTIME_RUNNER_ID", "GIT_ASKPASS", "ONEUPTIME_GIT_ACCESS_TOKEN", ]) { delete environment[name]; }',
+    /*
+     * A command the model composed runs without the Runner's own settings -
+     * its key and id among them - nor the pipeline's git credentials.
+     */
+    const environment: string = flat(
+      readRepoFile("Runner/Utils/RunnerOwnEnvironment.ts"),
+    );
+
+    expect(flat(agent)).toContain("return getCodeFixCommandEnvironment();");
+    expect(environment).toContain(
+      'export const RUNNER_OWN_ENVIRONMENT_PREFIX: string = "ONEUPTIME_RUNNER_";',
+    );
+    expect(environment).toContain(
+      'export const CODE_FIX_PIPELINE_ENVIRONMENT_NAMES: ReadonlyArray<string> = [ "GIT_ASKPASS", "ONEUPTIME_GIT_ACCESS_TOKEN", ];',
     );
 
     expect(rowStartingWith(checks, "One of your Runners")[1]).toContain(
       `Each command it runs gets ${minutes} minutes, or up to ${mostMinutes} for a slow install, build or test suite, without the Runner's own credentials in its environment.`,
+    );
+    expect(rowStartingWith(checks, "One of your Runners")[1]).toContain(
+      `${bold(commandField.title)}, in the project's ${bold(ProjectAiRunLimitsCopy.cardTitle)}, lets a command run up to ${MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES} minutes, never past the run's time limit.`,
     );
     expect(rowStartingWith(checks, bold("Global Runner"))[1]).toBe(
       "Runs no command: it writes the change and opens the pull request, and your repository's own CI checks it.",
@@ -1252,7 +1606,7 @@ describe("Code", () => {
     );
   });
 
-  it("fails a run that stops reporting after 12 minutes, and a task no Runner takes after 30", () => {
+  it("tries a run that stops reporting after 12 minutes again only when it pushed nothing, and fails a task no Runner takes after 30", () => {
     const stuck: string = readRepoFile(
       "App/FeatureSet/Workers/Jobs/AIChat/TimeoutStuckRuns.ts",
     );
@@ -1266,8 +1620,11 @@ describe("Code", () => {
     expect(numberConstant(stuck, "RUN_HEARTBEAT_TIMEOUT_MINUTES")).toBe(12);
     expect(stuck).toContain("CodeFixRunQueue.markStaleRunAsError");
     expect(numberConstant(queue, "ORPHANED_QUEUED_TIMEOUT_MINUTES")).toBe(30);
+    // The sweeper asks CodeFixAutoRetry first, as a Runner that went away.
+    expect(queue).toContain("CodeFixAutoRetry.tryAgainLater({");
+    expect(queue).toContain("kind: TransientAIFailureKind.RunnerWentAway,");
     expect(fails).toContain(
-      "A run whose heartbeat has been silent for more than 12 minutes is failed with an error. It is never queued again on its own",
+      "A run whose heartbeat has been silent for more than 12 minutes is tried again by itself in the same way when it has pushed nothing, its task has no pull request, and it has attempts left. Otherwise it fails with an error, because the Runner may already have pushed part of a fix branch",
     );
     expect(fails).toContain(
       "A task that waits more than 30 minutes while the Runner that should take it is not connected - the one its repository picks, the project's default Runner for a repository that picks none, or a global Runner - fails, with a message that says which",
@@ -1297,6 +1654,73 @@ describe("Code", () => {
     );
     expect(flat(englishSection(CODE_PAGE, "## When a fix fails"))).toContain(
       "A command the code agent runs keeps the heartbeat going while it runs, so a long build or test suite is not taken for a stopped Runner.",
+    );
+  });
+
+  it("tries a failure that may pass again by itself, as many times and after the waits Types/AI/CodeTaskRetry sets, and says so on the task", () => {
+    const fails: string = flat(
+      englishSection(CODE_PAGE, "## When a fix fails"),
+    );
+    const conversation: string = flat(
+      englishSection(CODE_PAGE, "## A task's conversation"),
+    );
+    const ask: string = flat(
+      englishSection(CODE_PAGE, "## Ask AI in a repository"),
+    );
+    const retry: string = readRepoFile(
+      "Common/Server/Utils/AI/CodeFix/CodeFixAutoRetry.ts",
+    );
+
+    // One wait before each attempt after the first.
+    expect(CODE_TASK_RETRY_DELAYS_IN_MINUTES).toHaveLength(
+      CODE_TASK_MAX_ATTEMPTS - 1,
+    );
+    expect(fails).toContain(
+      `is tried again by itself, up to ${CODE_TASK_MAX_ATTEMPTS} attempts in all, the second after ${CODE_TASK_RETRY_DELAYS_IN_MINUTES[0]} minute and the third after ${CODE_TASK_RETRY_DELAYS_IN_MINUTES[1]}, unless the run may already have pushed a branch or opened a pull request.`,
+    );
+    // Never a second push or pull request: what it may have written stops it.
+    expect(retry).toContain("CodeFixAutoRetry.mayHaveWritten({");
+    // What may pass, and what would happen again, is the shared classifier's.
+    expect(retry).toContain("TransientAIFailure.classify(data.failure)");
+
+    // A Retrying turn says which attempt comes next, and may start now.
+    expect(conversation).toContain(
+      `${bold("Retrying")} | A turn AI tries again by itself says which attempt comes next and when; ${bold("Retry now")} starts it at once.`,
+    );
+    expect(dashboardSource("Components/Code/CodeTaskStatusCopy.ts")).toContain(
+      'CODE_TASK_RETRY_NOW: string = translationKey("Retry now")',
+    );
+    expect(conversation).toContain(
+      "and after how many attempts when AI tried it again by itself.",
+    );
+
+    /*
+     * The list's filters, its search and Retry selected - on Code's own
+     * page too, across repositories (#6508): a row offers it where the
+     * server says the reader may try its task again (CodeTaskTryAgain).
+     */
+    expect(ask).toContain(
+      "filter them by how they stand, each filter with its count, or search them by title or number.",
+    );
+    expect(ask).toContain(
+      `On both pages you can tick the tasks that failed or were stopped, in the repositories where you may ask AI, and try them all again with ${bold("Retry selected")}; a task that cannot be tried again says why.`,
+    );
+    expect(flat(dashboardSource("Components/Code/CodeTaskList.tsx"))).toContain(
+      "task.canTryAgain === true &&",
+    );
+    expect(flat(readRepoFile("Common/Server/API/CodeTaskAPI.ts"))).toContain(
+      "await CodeTaskTryAgain.markWhoMayTryAgain({",
+    );
+    // The shared Button translates its title (302656298df).
+    expect(dashboardSource("Components/Code/CodeTaskList.tsx")).toMatch(
+      /<Button\s+title="Retry selected"/,
+    );
+    expect(dashboardSource("Pages/Code/Repository/Tasks.tsx")).toContain(
+      "canRetry={repository.canAsk && !repository.blocker}",
+    );
+    // The task's header: its files and lines, and how long AI worked on it.
+    expect(conversation).toContain(
+      "how many files and lines it changed, how long AI has worked on it,",
     );
   });
 
@@ -1731,7 +2155,7 @@ describe("GitHub App", () => {
         ),
       ),
     ).toContain(
-      "A project admin can turn them back on in OneUptime under Code → this repository → Settings → More settings.",
+      "A Project Admin can turn them back on in OneUptime under Code → this repository → Settings → More settings.",
     );
     // ... with a link that opens More settings at the switch itself.
     expect(
@@ -1799,14 +2223,19 @@ describe("GitHub App", () => {
     );
   });
 
-  it("states a run's budget as a fix task's", () => {
-    const completion: string = readRepoFile(
-      "Common/Server/Utils/AI/CodeFix/CodeFixAgentCompletion.ts",
-    );
+  it("states a run's limits as a fix task's", () => {
+    const page: string = flat(englishPage(GITHUB_APP));
 
-    expect(flat(englishPage(GITHUB_APP))).toContain(
-      `a clone, up to ${numberConstant(completion, "MAX_COMPLETION_CALLS_PER_RUN")} LLM calls and ${numberConstant(completion, "MAX_OUTPUT_TOKENS_PER_RUN").toLocaleString("en-US")} output tokens`,
+    expect(page).toContain(
+      `a clone, as many LLM calls as the work needs within the run's time limit (${DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES} minutes unless the project sets its own)`,
     );
+    expect(page).toContain(
+      "A review's production queries count as tool calls toward the project's limits per run.",
+    );
+    expect(page).toContain(
+      "It is the same agent and the same Runner as in [Code](/docs/ai/ai-agent), with the same limits; only the trigger differs.",
+    );
+    expect(page).not.toMatch(/budget/i);
   });
 
   it("connects a repository in Products → Code", () => {
@@ -2010,11 +2439,29 @@ describe("MCP Server", () => {
      * and Data Observability's watched tables (Data Asset, #5647), the
      * checks on their values (Data Check), its settings, and what is built
      * on tables: pipelines, data products, reconciliations, BI tools and
-     * dashboards, and warehouse jobs.
+     * dashboards, and warehouse jobs; and Cloud's monthly budgets (Cloud
+     * Budget), so agents manage them as people do; and a postmortem's action
+     * items (Postmortem Action Item, #6801), so an agent can track what an
+     * incident's postmortem says the team will do; and the compliance
+     * frameworks and requirements a resource turned off (Compliance Setting,
+     * #9555, #9708), a Data Security setting like Check Setting, so an agent
+     * can say what is off where and why, as Data Security's Integrations
+     * page promises; and Cloud's cost views, groups and custom line items
+     * (Cloud Cost View, Cloud Cost Group, Cloud Cost Line Item, #11006), so
+     * finance and agents sort the spend as the Cost Groups pages do; and
+     * the tags Cloud requires (Required Tag, #11012), set the way Cloud
+     * Budget is; and Cloud's scheduled cost reports (Cloud Cost Report,
+     * #11229), so an agent sets up who gets what the clouds cost, weekly or
+     * monthly, as the Cost Reports page does; and the six missing core SRE
+     * models (Service Level Objective, On-Call Schedule, Workflow, Runbook,
+     * Service, Host, #11689).
      */
-    expect(records()).toHaveLength(52);
+    expect(records()).toHaveLength(66);
     expect(namesIn(0)).toEqual(records());
-    // Every database model with MCP on gets all six tools.
+    /*
+     * Every database model with MCP on gets these tools, the update tool
+     * when it has a field to change (Tools/ToolGenerator).
+     */
     for (const tool of [
       "createCreateTool(",
       "createReadTool(",
@@ -2047,6 +2494,7 @@ describe("MCP Server", () => {
     const helper: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/HelperTools.ts",
     );
+    const docs: string = readRepoFile("App/FeatureSet/MCP/Tools/DocsTools.ts");
     const status: string = readRepoFile(
       "App/FeatureSet/MCP/Tools/PublicStatusPageTools.ts",
     );
@@ -2064,6 +2512,7 @@ describe("MCP Server", () => {
           "oneuptime_describe_resource",
         ],
       ],
+      [docs, ["search_docs", "read_docs"]],
       [
         status,
         [
@@ -2083,12 +2532,19 @@ describe("MCP Server", () => {
           "add_incident_note",
           "add_alert_note",
           "get_data_table_freshness",
+          "get_data_table_lineage",
           "oneuptime_whoami",
+          "get_setup_health",
         ],
       ],
     ] as Array<[string, Array<string>]>) {
       for (const name of names) {
-        expect({ name, served: source.includes(`name: "${name}"`) }).toEqual({
+        expect({
+          name,
+          served:
+            source.includes(`name: "${name}"`) ||
+            source.includes(`= "${name}"`),
+        }).toEqual({
           name,
           served: true,
         });
@@ -2098,6 +2554,42 @@ describe("MCP Server", () => {
         });
       }
     }
+  });
+
+  /*
+   * The move of a row of an ordered list (#9651): one tool for every list,
+   * named by the server's constant, taking the arguments the page names, and
+   * doing what the page says - the API's move, as the dashboard's drag.
+   */
+  it("names the tool that moves a row of an ordered list by the server's own name, with the arguments it takes", () => {
+    const move: string = readRepoFile("App/FeatureSet/MCP/Tools/MoveInList.ts");
+    const paragraph: string =
+      englishSection(MCP_SERVER, "## Tools for incident response")
+        .split("\n")
+        .find((line: string): boolean => {
+          return line.includes("**`oneuptime_move_in_list`**");
+        }) || "";
+
+    expect(move).toContain(
+      'MOVE_IN_LIST_TOOL_NAME: string = "oneuptime_move_in_list"',
+    );
+    expect(move).toContain('required: ["resource", "id", "placeOfId"]');
+    // The API's move request, as the dashboard's drag sends it.
+    expect(move).toContain("${getMoveInListRoute(id)}");
+    expect(move).toContain("body: { placeOfId: placeOfId }");
+
+    for (const argument of ["`resource`", "`id`", "`placeOfId`"]) {
+      expect({ argument, named: paragraph.includes(argument) }).toEqual({
+        argument,
+        named: true,
+      });
+    }
+
+    expect(paragraph).toContain("as dragging it in the dashboard does");
+    expect(paragraph).toContain("such as `Incident Severity`");
+    expect(paragraph).toContain(
+      "Writing a row's number with its `update_` tool places only that row",
+    );
   });
 
   it("pages lists with the server's default and largest limit", () => {
@@ -2223,18 +2715,37 @@ describe("MCP Server", () => {
     );
   });
 
-  it("turns a status page's MCP access off on its MCP page, in the AI section of its menu", () => {
+  /*
+   * MCP is a tab on Sharing & Reports in Advanced (its one-entry "AI" section
+   * went in #9216, and Reports / Embedded Status / MCP consolidated into
+   * Sharing & Reports). The menu's JSX comments are dropped before reading.
+   */
+  it("turns a status page's MCP access off on the MCP tab of Sharing & Reports in the Advanced section of its menu", () => {
     const menu: string = flat(
-      dashboardSource("Pages/StatusPages/View/SideMenu.tsx"),
+      dashboardSource("Pages/StatusPages/View/SideMenu.tsx").replace(
+        /\{\/\*[\s\S]*?\*\/\}/g,
+        "",
+      ),
+    );
+    const sharingAndReports: string = dashboardSource(
+      "Pages/StatusPages/View/SharingAndReports.tsx",
+    );
+    const tabs: string = dashboardSource(
+      "Components/StatusPage/StatusPageViewTabs.ts",
     );
     const mcp: string = dashboardSource("Pages/StatusPages/View/Mcp.tsx");
 
-    expect(menu).toContain(
-      '<SideMenuSection title="AI"> <SideMenuItem link={{ title: "MCP",',
+    expect(menu).toContain('<SideMenuSection title="Advanced">');
+    expect(menu).toContain('title: "Sharing & Reports",');
+    expect(menu).not.toContain('<SideMenuSection title="AI">');
+    expect(tabs).toContain(
+      '[StatusPageSharingReportsTab.Mcp]: translationKey("MCP")',
     );
+    expect(sharingAndReports).toContain("StatusPageSharingReportsTab.Mcp");
+    expect(sharingAndReports).toContain("<StatusPageMcp");
     expect(mcp).toContain('title="Enable MCP Server"');
     expect(flat(englishPage(MCP_SERVER))).toContain(
-      `open ${bold("MCP")} in the ${bold("AI")} section of its side menu and switch off ${bold("Enable MCP Server")}`,
+      `open ${bold("Sharing & Reports")} in the ${bold("Advanced")} section of its side menu, open the ${bold("MCP")} tab, and switch off ${bold("Enable MCP Server")}`,
     );
   });
 
@@ -2579,6 +3090,10 @@ describe("Production review of pull requests", () => {
     expect(rowStartingWith(reads, bold("Data"))[1]).toContain(
       "migrations and dbt models",
     );
+    // The Sensitive data section reads the diff, not production (#10376).
+    expect(rowStartingWith(reads, bold("Sensitive data"))[1]).toContain(
+      "The change itself, read from its diff before it merges",
+    );
     expect(Object.values(ProductionReviewSection).sort()).toEqual(
       [
         "Data",
@@ -2587,6 +3102,7 @@ describe("Production review of pull requests", () => {
         "Incidents",
         "Operations",
         "Profiles",
+        "SensitiveData",
         "Services",
       ].sort(),
     );
@@ -2605,8 +3121,48 @@ describe("Production review of pull requests", () => {
     expect(section).toContain(
       `It runs only while AI is on for the project, at most ${PRODUCTION_REVIEW_LIMITS.maxAiReadsPerPullRequestPerDay} times a day for a pull request and ${PRODUCTION_REVIEW_LIMITS.maxAiReadsPerRepositoryPerDay} for a repository`,
     );
+    // No comment only when neither production nor the diff's sensitive data says anything.
+    const quiet: Parameters<typeof ProductionReviewUtil.hasSignal>[0] = {
+      exceptions: [],
+      operations: [],
+      hotFunctions: [],
+      incidents: { total: 0, open: 0, items: [] },
+      suspectDeploys: [],
+    };
+
+    expect(ProductionReviewUtil.hasSignal(quiet)).toBe(false);
+    expect(
+      ProductionReviewUtil.hasSignal({
+        ...quiet,
+        sensitiveData: {
+          points: [
+            {
+              key: "a1b2c3d4e5f60718",
+              kind: SensitiveDataLeakKind.Telemetry,
+              checkId: "sensitive-data-in-telemetry",
+              path: "src/signup.ts",
+              line: 12,
+              subject: "email",
+              dataTypeIds: ["email-address"],
+              dataTypeNames: ["Email address"],
+              sensitivity: DataSensitivity.Confidential,
+              severity: SecuritySeverity.Medium,
+              isBlocking: false,
+              failsCheck: false,
+              text: "Writes an email address to a log: `email`.",
+              fix: "Leave `email` out.",
+              isAiWorded: false,
+            },
+          ],
+          moreCount: 0,
+          droppedCount: 0,
+          isFailOn: false,
+          isAiRead: false,
+        },
+      }),
+    ).toBe(true);
     expect(section).toContain(
-      "When production shows nothing about the change, OneUptime posts no comment.",
+      "When production shows nothing about the change and its diff holds no sensitive data, OneUptime posts no comment.",
     );
   });
 
@@ -2643,8 +3199,51 @@ describe("Production review of pull requests", () => {
     expect(copy).toContain(
       'title: translationKey("The review, even on a public repository"),',
     );
+    /*
+     * The Sensitive data section (#10376): on a public repository, or one
+     * whose visibility is unknown, only what the diff shows, whatever the
+     * repository chose - and nothing at all with only a link.
+     */
+    for (const content of [
+      undefined,
+      ProductionReviewPullRequestContent.ReviewEvenIfPublic,
+    ]) {
+      expect(
+        ProductionReviewUtil.getSensitiveDataPosting({
+          content,
+          isPublic: true,
+        }),
+      ).toBe(SensitiveDataPosting.DiffOnly);
+      expect(
+        ProductionReviewUtil.getSensitiveDataPosting({
+          content,
+          isPublic: null,
+        }),
+      ).toBe(SensitiveDataPosting.DiffOnly);
+      expect(
+        ProductionReviewUtil.getSensitiveDataPosting({
+          content,
+          isPublic: false,
+        }),
+      ).toBe(SensitiveDataPosting.Full);
+    }
+    for (const isPublic of [true, false]) {
+      expect(
+        ProductionReviewUtil.getSensitiveDataPosting({
+          content: ProductionReviewPullRequestContent.Link,
+          isPublic,
+        }),
+      ).toBe(SensitiveDataPosting.None);
+    }
+
     expect(section).toContain(
-      `${bold("Production Review Comment")}, under ${bold("More settings")} on the repository's ${bold("Settings")} page, can post ${bold("Only a link to the review")} everywhere, or ${bold("The review, even on a public repository")}.`,
+      "there the comment links to the review in OneUptime, which only the project's members can open, under its Sensitive data section, which says only what the diff shows.",
+    );
+    expect(section).toContain(
+      `${bold("Production Review Comment")}, under ${bold("More settings")} on the repository's ${bold("Settings")} page, can post ${bold("Only a link to the review")} everywhere, with no Sensitive data section, or ${bold("The review, even on a public repository")}.`,
+    );
+    expect(section).toContain(
+      `a public repository's comment says only what the diff shows, even with ${bold("The review, even on a public repository")}, and ${bold("Only a link to the review")} posts no Sensitive data section at all.`,
     );
   });
 
@@ -2761,10 +3360,11 @@ describe("Production review of pull requests", () => {
 
   /*
    * On GitHub a review adds a check to the pull request's commit
-   * (GitHubCheckRuns): never failing - neutral or success - and only with
-   * the App's Checks permission to write.
+   * (GitHubCheckRuns): neutral or success, failing only on a leak in a
+   * repository that asked it to (#10376) - and only with the App's Checks
+   * permission to write.
    */
-  it("adds a check on GitHub that never fails a pull request, with the Checks permission to write", () => {
+  it("adds a check on GitHub that fails a pull request only on a leak the repository asked it to fail on, with the Checks permission to write", () => {
     const checkRuns: string = flat(
       readRepoFile(
         "Common/Server/Utils/CodeRepository/GitHub/GitHubCheckRuns.ts",
@@ -2781,11 +3381,16 @@ describe("Production review of pull requests", () => {
       ),
     );
 
-    // Its only conclusions: success and neutral, never a failure.
+    // Its conclusions: success and neutral, and a failure only on a leak.
     expect(checkRuns).toContain(
-      'export enum GitHubCheckConclusion { // Production has nothing to say about the change. Success = "success", // Something in production is worth a look, or the review is elsewhere. Neutral = "neutral", }',
+      'export enum GitHubCheckConclusion { // Production has nothing to say about the change. Success = "success", // Something in production is worth a look, or the review is elsewhere. Neutral = "neutral", // The change leaks sensitive data, and the repository fails its check on it. Failure = "failure", }',
     );
-    expect(checkRuns).not.toContain('"failure"');
+    expect(composer).toContain(
+      "if (ProductionReviewSensitiveDataUtil.failsCheck(report.sensitiveData)) { return { conclusion: GitHubCheckConclusion.Failure,",
+    );
+    expect(
+      composer.split("conclusion: GitHubCheckConclusion.Failure").length - 1,
+    ).toBe(1);
     expect(checkRuns).toContain(
       'permissions: { checks: "write", metadata: "read" }',
     );
@@ -2795,11 +3400,375 @@ describe("Production review of pull requests", () => {
       'worthALook: "Something in production is worth a look", nothingFound: "Nothing in production runs through these changes",',
     );
     expect(section).toContain(
-      `On GitHub, each review also adds a check to the pull request's latest commit, ${bold("OneUptime production review")}, titled ${bold("Something in production is worth a look")} or, when production shows nothing, ${bold("Nothing in production runs through these changes")}, with the review or its link. It never fails a pull request: it ends neutral or successful, so no branch rule waits on it.`,
+      `On GitHub, each review also adds a check to the pull request's latest commit, ${bold("OneUptime production review")}, titled ${bold("Something in production is worth a look")} or, when production shows nothing, ${bold("Nothing in production runs through these changes")}, with the review or its link; a review with sensitive data says so in its title. It fails a pull request only on a leak, in a repository that asks it to; otherwise it ends neutral or successful, so no branch rule waits on it.`,
     );
     expect(section).toContain(
       `It needs the GitHub App's ${bold("Checks")} permission with ${bold("Read & write")} (see [Set the permissions](/docs/self-hosted/github-integration#set-the-permissions)); without it, the comment is all a review posts.`,
     );
+  });
+
+  /*
+   * The Sensitive data section (#10376): found by OneUptime's own rules in
+   * the lines a pull request adds, worded by OneUptime AI that may never
+   * add a point nor drop one that fails the check, sharpened by what
+   * production knows only where that may be read, and failing the check
+   * only behind the repository's own switch, off by default.
+   */
+  describe("its Sensitive data section", () => {
+    const SUBSECTION: string = "### Sensitive data in a pull request";
+    const sensitive: string = flat(englishSection(CODE_PAGE, SUBSECTION));
+    const kinds: Array<Array<string>> = tableWithHeader(
+      englishSection(CODE_PAGE, SUBSECTION),
+      "The change",
+    );
+
+    it("reads the three kinds of change the rules find, in the lines the pull request adds", () => {
+      const rules: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/SensitiveDataRules.ts",
+        ),
+      );
+      const infrastructure: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/InfrastructureRules.ts",
+        ),
+      );
+
+      expect(Object.values(SensitiveDataLeakKind).sort()).toEqual(
+        ["Infrastructure", "Migration", "Telemetry"].sort(),
+      );
+      expect(
+        kinds.map((row: Array<string>): string => {
+          return row[0]!;
+        }),
+      ).toEqual([
+        "Code that writes telemetry",
+        "Terraform, CloudFormation, Bicep, ARM, Kubernetes, Pulumi or CDK",
+        "A migration or a model",
+      ]);
+
+      for (const kind of [
+        "Terraform",
+        "CloudFormation",
+        "Bicep",
+        "Arm",
+        "Kubernetes",
+        "Pulumi",
+        "Cdk",
+      ]) {
+        expect(infrastructure).toContain(`${kind} = "`);
+      }
+
+      // Tests, fixtures and generated code: infrastructure only; vendored code: nothing.
+      expect(rules).toContain("isVendoredPath(");
+      expect(rules).toContain("isTestPath(");
+      expect(rules).toContain("isGeneratedPath(");
+      expect(sensitive).toContain(
+        "Tests, fixtures and generated code are read for their infrastructure only, and vendored code not at all.",
+      );
+
+      // The marker an author writes on a line that is no leak.
+      expect(NOT_SENSITIVE_MARKER).toBe("oneuptime:not-sensitive");
+      expect(codeIn(sensitive)).toContain(NOT_SENSITIVE_MARKER);
+    });
+
+    it("lists as many points as the comment does, and suggests each one-line change on GitHub once", () => {
+      const runner: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewRunner.ts",
+        ),
+      );
+
+      expect(SENSITIVE_DATA_LIMITS.maxPointsInComment).toBe(5);
+      expect(sensitive).toContain(
+        `The comment lists the first ${SENSITIVE_DATA_LIMITS.maxPointsInComment} and links to the rest in OneUptime.`,
+      );
+      // Once per point: the keys a review already suggested are remembered.
+      expect(runner).toContain("return !posted.includes(point.key);");
+      expect(sensitive).toContain(
+        "Each point whose change fixes one line is also posted on that line, once, in the host's own review comments: on GitHub and GitLab as a suggestion its author can apply, and on Forgejo from version 18 too.",
+      );
+    });
+
+    /*
+     * Each host's own review comments (#10777): GitLab's suggestion block
+     * names its line, Forgejo applies one from 18, Gitea none - there the
+     * change is a diff - and a line a host refuses stays in the comment.
+     */
+    it("posts each one-line change on its line in each host's own words, and keeps a refused one in the comment", () => {
+      const composer: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts",
+        ),
+      );
+      const host: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewHost.ts",
+        ),
+      );
+      const forgejo: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/CodeHost/ForgejoApi.ts",
+        ),
+      );
+
+      expect(composer).toContain('? "suggestion:-0+0"');
+      expect(host).toContain("createMergeRequestDiffDiscussion(");
+      expect(host).toContain("forgejo.createPullRequestReview(");
+      expect(forgejo).toContain(
+        "export const FORGEJO_SUGGESTIONS_VERSION: number = 18;",
+      );
+      expect(sensitive).toContain(
+        "Gitea and older versions of Forgejo cannot apply a suggestion, so there the change is posted on its line as a diff.",
+      );
+      expect(sensitive).toContain(
+        "A line the host will not take, such as one a later push moved, keeps its change in the comment alone.",
+      );
+    });
+
+    // Exceptions are telemetry too (#10778), and a field's name is no value.
+    it("reads an exception's message and an error tracker's report as telemetry", () => {
+      const rules: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/TelemetryWriteRules.ts",
+        ),
+      );
+
+      expect(Object.values(SensitiveDataSink)).toContain("Exception");
+      expect(rules).toContain('"captureexception",');
+      expect(rules).toContain('"recordexception",');
+      expect(rules).toContain('"errorf",');
+      expect(flat(kinds[0]!.join(" "))).toContain(
+        "an exception's message, an error tracker's report or a prompt sent to an LLM",
+      );
+      expect(flat(kinds[0]!.join(" "))).toContain(
+        "and nor does a message that names only the field it is about, such as `email is required`.",
+      );
+    });
+
+    /*
+     * A recorded session's user is telemetry too (#11395): each session
+     * recorder and product analytics tool the docs name is one the rules
+     * read, an opaque id is no point, and a front end's points are told
+     * what its RUM application's session replays held.
+     */
+    it("reads who a recorded session's user is, by each tool it names, and tells a front end's code apart", () => {
+      const rules: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/SensitiveData/TelemetryWriteRules.ts",
+        ),
+      );
+      const scope: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewScope.ts",
+        ),
+      );
+      const sensitiveData: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewSensitiveData.ts",
+        ),
+      );
+      const row: string = flat(kinds[0]!.join(" "));
+
+      expect(Object.values(SensitiveDataSink)).toContain("Session");
+      expect(row).toContain(
+        "OneUptime's [session recorder](/docs/telemetry/session-replay#identify-your-users), LogRocket, FullStory, PostHog, Datadog RUM, OpenReplay, Hotjar, Smartlook, Mixpanel, Amplitude and Heap, each called as its own documentation calls it (`identify()`, `setUser()`, `setUserId()`)",
+      );
+
+      // Each tool the docs name is a receiver the rules read.
+      for (const receiver of [
+        "oneuptimereplay",
+        "logrocket",
+        "fs",
+        "posthog",
+        "datadogrum",
+        "tracker",
+        "hotjar",
+        "smartlook",
+        "mixpanel",
+        "amplitude",
+        "heap",
+      ]) {
+        expect(rules).toContain(`"${receiver}",`);
+      }
+
+      for (const method of ["identify", "setuser", "setuserid"]) {
+        expect(rules).toContain(`"${method}",`);
+      }
+
+      expect(row).toContain(
+        "Nor does a session identified or tagged by an opaque id, such as the user's id or a hash of their email.",
+      );
+
+      // A session's tags too (#11458): setTags() and addTag(), on OneUptime's recorder alone.
+      expect(row).toContain(
+        "So are the tags it gives a session of OneUptime's recorder (`setTags()`, `addTag()`, or the same pushed onto its command queue), which everyone who can list sessions reads.",
+      );
+      expect(rules).toContain(
+        'const SESSION_TAG_METHODS: ReadonlySet<string> = new Set<string>([ "settags", "addtag", ]);',
+      );
+
+      // A front end's points: its RUM application's session replays.
+      expect(sensitiveData).toContain(
+        "[SensitiveDataSink.Session]: [DataStoreKind.TelemetrySessionReplays],",
+      );
+      expect(sensitive).toContain(
+        "For a web or mobile app's code it is where the app's [RUM application](/docs/data-security/telemetry) held it in its session replays: in its browser logs for a log, its browser spans for a span, its sessions' users for who a session is, and its sessions' tags for a session's tags.",
+      );
+      // A tag's point is told what the sessions' tags held, a user's what their users did.
+      expect(sensitiveData).toContain("getRumSessionPart(");
+      // How the repository's application is found, and its code told apart.
+      expect(scope).toContain(
+        "export async function findRumApplicationsOfRepository(",
+      );
+      expect(sensitive).toContain(
+        `A RUM application's code is in the repository when its ${bold("App Identifier")} names the repository or a service the repository serves, or when the repository is the project's only one.`,
+      );
+
+      for (const extension of ["go", "py", "rb"]) {
+        expect(scope).toContain(`"${extension}",`);
+      }
+
+      expect(sensitive).toContain(
+        "A changed file is taken for that code unless OneUptime knows it is not: it is outside the application's folder, when OneUptime knows where its code is, or written in a language only a server runs, such as Go, Python or Ruby.",
+      );
+    });
+
+    // A migration's table (#10779): only in a private repository.
+    it("says what Data Security knows of a migration's table in a private repository alone", () => {
+      const runner: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewRunner.ts",
+        ),
+      );
+      const sensitiveData: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewSensitiveData.ts",
+        ),
+      );
+
+      expect(runner).toContain(
+        "return (await isRepositoryPublic()) === false;",
+      );
+      expect(sensitiveData).toContain("(await data.isRepositoryPrivate())");
+      expect(sensitive).toContain(
+        "For a migration, and only in a private repository, it names the data store the table is in and what that store holds",
+      );
+      expect(sensitive).toContain(
+        "a public repository's review never looks it up.",
+      );
+    });
+
+    it("has OneUptime AI word the points, never add one or drop one that fails the check, and never read production", () => {
+      const read: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/AI/DataSecurity/PullRequestLeakReview.ts",
+        ),
+      );
+      const runner: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewRunner.ts",
+        ),
+      );
+
+      expect(read).toContain("DataSecurityAiCall.ask(");
+      expect(runner).toContain("data.update.aiReadsToday = readsToday + 1;");
+      expect(sensitive).toContain(
+        "It never adds a point no rule found, and never leaves out one that fails the check.",
+      );
+      expect(sensitive).toContain(
+        "and never what production holds (see [OneUptime AI in Data Security](/docs/data-security/ai)).",
+      );
+      expect(sensitive).toContain(
+        `It reads with the same LLM provider as ${bold("What to watch")}, within the same daily reads: a review that reads both is one read.`,
+      );
+    });
+
+    it("says what production knows only where it may be read", () => {
+      expect(SENSITIVE_DATA_LIMITS.heldBeforeDays).toBe(7);
+      expect(sensitive).toContain(
+        `where the service's telemetry held the same kind of data in the last ${SENSITIVE_DATA_LIMITS.heldBeforeDays} days`,
+      );
+      expect(
+        ProductionReviewUtil.getSensitiveDataPosting({
+          content: undefined,
+          isPublic: false,
+        }),
+      ).toBe(SensitiveDataPosting.Full);
+      expect(sensitive).toContain(
+        "That is said only in a private repository's comment, and in Code only to those who may read Data Security's findings",
+      );
+      expect(sensitive).toContain(
+        `A store marked ${bold("Public By Design")} makes no point for being public.`,
+      );
+    });
+
+    it("fails the check only behind the repository's switch, off by default, and sets a commit status elsewhere only while it is on", () => {
+      const copy: string = flat(
+        dashboardSource("Components/Code/CodeProductionReviewCopy.ts"),
+      );
+      const settings: string = flat(
+        dashboardSource("Pages/Code/Repository/Settings.tsx"),
+      );
+      const model: string = flat(
+        readRepoFile("Common/Models/DatabaseModels/CodeRepository.ts"),
+      );
+      const runner: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewRunner.ts",
+        ),
+      );
+      const composer: string = flat(
+        readRepoFile(
+          "Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts",
+        ),
+      );
+
+      expect(copy).toContain(
+        'failOnLeakCardTitle: translationKey("Sensitive Data Check"),',
+      );
+      expect(copy).toContain(
+        'failOnLeakSwitchTitle: translationKey("Fail the Check on a Leak"),',
+      );
+      expect(
+        isUnderMoreSettings(
+          settings,
+          'column="isProductionReviewFailOnLeakEnabled"',
+        ),
+      ).toBe(true);
+      // Off until a repository turns it on: no default, read as "=== true".
+      expect(model).toContain(
+        "public isProductionReviewFailOnLeakEnabled?: boolean = undefined;",
+      );
+      expect(runner).toContain(
+        "data.repository.isProductionReviewFailOnLeakEnabled !== true ||",
+      );
+      expect(composer).toContain(
+        'sensitiveDataFails: "Sensitive data in these changes fails this check",',
+      );
+      expect(sensitive).toContain(
+        `A leak leaves the check neutral, unless the repository turns on ${bold("Fail the Check on a Leak")}, under ${bold("Sensitive Data Check")} in ${bold("More settings")} on its ${bold("Settings")} page; it is off by default.`,
+      );
+      expect(sensitive).toContain(
+        `While it is on, the check fails, titled ${bold("Sensitive data in these changes fails this check")}`,
+      );
+      expect(sensitive).toContain(
+        `GitLab, Forgejo and Gitea have no checks: while the switch is on, a review there sets a commit status, ${bold("OneUptime production review")}, success or failed, which a branch rule can require.`,
+      );
+    });
+
+    it("counts each leak on AI Results, under the card's own name", () => {
+      const results: string = flat(
+        dashboardSource("Components/AI/Results/AiResultsData.ts"),
+      );
+
+      expect(results).toContain(
+        'translationKey( "Leaks Caught Before Merge", )',
+      );
+      expect(sensitive).toContain(
+        `on ${bold("Leaks Caught Before Merge")} in ${bold("Project Settings → AI → AI Results")}`,
+      );
+    });
   });
 
   it("is on for repositories connected from now on, and off for those connected before it", () => {
@@ -2836,6 +3805,195 @@ describe("Production review of pull requests", () => {
     );
     expect(app).toContain(
       `turn on ${bold("Review Pull Requests Against Production")} in the repository's settings: see [Production review of pull requests](/docs/ai/ai-agent#production-review-of-pull-requests).`,
+    );
+  });
+});
+
+/*
+ * WHY ONEUPTIME AI FOUND NO FIX, OR STOPPED (#6522): the part of What
+ * auto-remediation did that says how the Remediation step explains a fix
+ * that found no safe fix (#6436), and Try again on one that stopped
+ * (#6487). Its words are the card's own, read from the Dashboard's source,
+ * and its refusals are the server's, so the page cannot drift from the
+ * card. AiDocsTranslations holds every language to the English lines.
+ */
+describe("AI SRE: a fix that found no safe fix, or stopped", () => {
+  const HEADING: string = "### Why OneUptime AI found no fix, or stopped";
+
+  function part(): string {
+    return flat(englishSection(AI_SRE, HEADING));
+  }
+
+  it("sits under What auto-remediation did, right before Before you approve a fix", () => {
+    const lines: Array<string> = englishPage(AI_SRE).split("\n");
+    const at: number = lines.indexOf(HEADING);
+    const section: number = lines.lastIndexOf(
+      "## What auto-remediation did",
+      at,
+    );
+
+    expect(at).toBeGreaterThan(0);
+    expect(section).toBeGreaterThan(0);
+    expect(
+      lines.slice(section + 1, at).some((line: string): boolean => {
+        return line.startsWith("## ");
+      }),
+    ).toBe(false);
+    expect(
+      lines.slice(at + 1).find((line: string): boolean => {
+        return line.startsWith("#");
+      }),
+    ).toBe("### Before you approve a fix");
+  });
+
+  it("names the plan step and what opens under it in the card's own words, in the card's order", () => {
+    const words: string = part();
+
+    for (const label of [
+      REMEDIATION_FIX_STEP_COPY.noSafeFix,
+      REMEDIATION_FIX_STEP_COPY.noRunbook,
+      REMEDIATION_ROUND_COPY.showFullReasoning,
+      REMEDIATION_ROUND_COPY.ruledOutHeading,
+      REMEDIATION_ROUND_COPY.checksHeading,
+      REMEDIATION_ROUND_COPY.unfinishedFix,
+      REMEDIATION_ROUND_COPY.unfinishedRunbook,
+      REMEDIATION_STEP_STATUS_TEXT.didNotFinish,
+    ]) {
+      expect({ label, named: words.includes(bold(label)) }).toEqual({
+        label,
+        named: true,
+      });
+    }
+
+    // The fixes it ruled out come before what it checked, as on the card.
+    expect(
+      words.indexOf(bold(REMEDIATION_ROUND_COPY.ruledOutHeading)),
+    ).toBeLessThan(words.indexOf(bold(REMEDIATION_ROUND_COPY.checksHeading)));
+    expect(
+      flat(
+        dashboardSource(
+          "Components/AutoRemediation/RemediationRoundDetails.tsx",
+        ),
+      ),
+    ).toContain(
+      "{ruledOutFixes.length > 0 ? ( <RuledOutFixList fixes={ruledOutFixes} /> ) : ( <></> )} {round && (round.checks.length > 0 || round.otherCheckCount > 0) ? (",
+    );
+  });
+
+  it("says that nothing ran and nobody was asked, in the step's words", () => {
+    const sentence: string = REMEDIATION_ROUND_COPY.nothingAskedNoFix;
+
+    expect(sentence).toBe(
+      "No fix ran, and nobody was asked to approve one: OneUptime AI asks for approval only when it proposes a fix.",
+    );
+    expect(part()).toContain(
+      `the step says that no fix ran and nobody was asked to approve one: ${sentence.slice(sentence.indexOf(": ") + 2)}`,
+    );
+  });
+
+  it("says the failure notice's Details and Try again as the card draws them, and who may press it", () => {
+    const notice: string = dashboardSource(
+      "Components/AI/AiRunFailureNotice.tsx",
+    );
+    const button: string = dashboardSource(
+      "Components/AI/AiRunTryAgainButton.tsx",
+    );
+
+    expect(notice).toContain('translator.translateText("Details")');
+    expect(button).toContain('props.label || "Try again"');
+    expect(part()).toContain(
+      `the provider's own error under ${bold("Details")}`,
+    );
+    expect(part()).toContain(
+      `${bold("Try again")} starts the fix again with a new run, for anyone who may edit the incident or alert.`,
+    );
+    // Who may: who may edit the incident or alert, as the server checks it.
+    expect(
+      readRepoFile("Common/Server/Utils/AutoRemediation/RemediationRound.ts"),
+    ).toContain("await IncidentService.findOneUpdatableById({");
+  });
+
+  it("says What it checked lists the reads of the project's MCP servers too, as the round's read lists them", () => {
+    const round: string = readRepoFile(
+      "Common/Server/Utils/AutoRemediation/RemediationRound.ts",
+    );
+
+    expect(part()).toContain(
+      "each command it ran on the cluster or resource and each tool of the project's MCP servers it read with, with why, when and how it went, and how many times it queried the project's telemetry besides.",
+    );
+    expect(flat(round)).toContain(
+      "const CHECK_TOOL_NAMES: ReadonlyArray<string> = [ ...COMMAND_CHECK_TOOL_NAMES, CALL_MCP_TOOL_TOOL_NAME, ];",
+    );
+  });
+
+  /*
+   * Every refusal of a round's Try again (RemediationRoundTryAgainRefusal)
+   * a person can meet once it is offered, each said on the page. A fix no
+   * AI run worked out offers no Try again (NoRound), and a queue that took
+   * nothing for no reason it could name (NotStarted) says to try again in a
+   * few minutes, as any failure does.
+   */
+  it("lists every reason Try again is refused, from the server's refusals and its limit", () => {
+    const words: string = part();
+    const limit: { perUserLimit: number; windowSeconds: number } =
+      AutoRemediationRoundRateLimit.getConfig(
+        AutoRemediationRoundRateLimitBucket.TryAgain,
+      );
+    const said: Record<RemediationRoundTryAgainRefusal, string | null> = {
+      [RemediationRoundTryAgainRefusal.NoRound]: null,
+      [RemediationRoundTryAgainRefusal.NotStarted]: null,
+      [RemediationRoundTryAgainRefusal.PartlyApplied]:
+        "- when the fix made a change before it stopped, since starting it again could make the same change twice: check what it changed, then finish the fix yourself;",
+      [RemediationRoundTryAgainRefusal.StillWorking]:
+        "- while the fix is still working, or once it has finished;",
+      [RemediationRoundTryAgainRefusal.Finished]:
+        "- while the fix is still working, or once it has finished;",
+      [RemediationRoundTryAgainRefusal.IncidentResolved]:
+        "- when the incident or alert is resolved;",
+      [RemediationRoundTryAgainRefusal.AlertResolved]:
+        "- when the incident or alert is resolved;",
+      [RemediationRoundTryAgainRefusal.AiOff]: "- when AI is off,",
+      [RemediationRoundTryAgainRefusal.NoProvider]:
+        "the project has no LLM provider,",
+      [RemediationRoundTryAgainRefusal.CreditsUsedUp]:
+        "its AI credits are used up",
+      [RemediationRoundTryAgainRefusal.LimitReached]:
+        "or it reached a daily AI limit;",
+      [RemediationRoundTryAgainRefusal.IncidentTokenLimitPaused]:
+        "or it reached a daily AI limit;",
+      [RemediationRoundTryAgainRefusal.IncidentTokenLimitUsedUp]:
+        "or it reached a daily AI limit;",
+      [RemediationRoundTryAgainRefusal.AlertTokenLimitPaused]:
+        "or it reached a daily AI limit;",
+      [RemediationRoundTryAgainRefusal.AlertTokenLimitUsedUp]:
+        "or it reached a daily AI limit;",
+      [RemediationRoundTryAgainRefusal.AlreadyStarted]:
+        "- when someone else has just pressed it,",
+      [RemediationRoundTryAgainRefusal.TooManyTries]: `or you have pressed Try again ${limit.perUserLimit} times in ${limit.windowSeconds / 60} minutes.`,
+    };
+
+    expect(Object.keys(said).sort()).toEqual(
+      Object.values(RemediationRoundTryAgainRefusal).sort(),
+    );
+
+    for (const [refusal, phrase] of Object.entries(said)) {
+      if (phrase === null) {
+        continue;
+      }
+
+      expect({ refusal, said: words.includes(phrase) }).toEqual({
+        refusal,
+        said: true,
+      });
+    }
+
+    // The server's own reason for refusing a fix that made a change.
+    expect(
+      REMEDIATION_ROUND_TRY_AGAIN_REFUSALS[
+        RemediationRoundTryAgainRefusal.PartlyApplied
+      ],
+    ).toContain(
+      "that could make the same change twice. Check what it changed, then finish the fix yourself.",
     );
   });
 });

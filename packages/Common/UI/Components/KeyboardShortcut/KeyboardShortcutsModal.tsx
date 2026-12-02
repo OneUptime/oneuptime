@@ -26,6 +26,8 @@ export interface KeyboardShortcutGroup {
 export interface ComponentProps {
   groups: Array<KeyboardShortcutGroup>;
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   description?: string | undefined;
   /**
    * The word between two chords of a sequence, e.g. "then". Passed in so the
@@ -65,6 +67,7 @@ const KeyboardShortcutsModal: FunctionComponent<ComponentProps> = (
   return (
     <Modal
       title={props.title}
+      isTitleTranslated={props.isTitleTranslated}
       description={props.description}
       modalWidth={props.modalWidth ?? ModalWidth.Large}
       closeButtonText={props.closeButtonText}
@@ -77,7 +80,7 @@ const KeyboardShortcutsModal: FunctionComponent<ComponentProps> = (
         {visibleGroups.map((group: KeyboardShortcutGroup) => {
           return (
             <section key={group.id} data-testid={`shortcut-group-${group.id}`}>
-              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
                 {group.title}
               </h4>
 
@@ -102,7 +105,7 @@ const KeyboardShortcutsModal: FunctionComponent<ComponentProps> = (
                               return (
                                 <React.Fragment key={`chord-${index}`}>
                                   {index > 0 && (
-                                    <span className="text-xs text-gray-400">
+                                    <span className="text-xs text-gray-500">
                                       {props.thenLabel}
                                     </span>
                                   )}

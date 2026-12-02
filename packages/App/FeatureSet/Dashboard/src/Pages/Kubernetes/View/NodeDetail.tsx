@@ -15,7 +15,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -38,7 +38,7 @@ import KubernetesYamlTab from "../../../Components/Kubernetes/KubernetesYamlTab"
 import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/KubernetesResourceMetricDescriptions";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -58,6 +58,15 @@ import {
   getKubernetesPartRoutes,
 } from "../Utils/KubernetesPartRoutes";
 import { getKubernetesPartDetailsCard } from "../Utils/KubernetesPartFacts";
+import KubernetesNodeDiskCard from "../../../Components/Kubernetes/KubernetesNodeDiskCard";
+import {
+  KubernetesNodeDisk,
+  getKubernetesNodeDisk,
+} from "../Utils/KubernetesNodeDisk";
+import {
+  KubernetesNodeDiskCharts,
+  getKubernetesNodeDiskCharts,
+} from "../Utils/KubernetesNodeDiskCharts";
 
 const KubernetesClusterNodeDetail: FunctionComponent<
   PageComponentProps
@@ -150,7 +159,7 @@ const KubernetesClusterNodeDetail: FunctionComponent<
   const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -176,12 +185,12 @@ const KubernetesClusterNodeDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "node_cpu",
-      title: "CPU Utilization",
+      title: translator.translateText("CPU Utilization"),
       description: translator.translateTemplate(
         "CPU usage as a percentage of allocatable CPU for node {{nodeName}}",
         { nodeName: nodeName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -205,12 +214,12 @@ const KubernetesClusterNodeDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "node_memory",
-      title: "Memory Usage",
+      title: translator.translateText("Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for node {{nodeName}}",
         { nodeName: nodeName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -230,33 +239,25 @@ const KubernetesClusterNodeDetail: FunctionComponent<
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
   };
 
-  const filesystemQuery: MetricQueryConfigData = {
-    metricAliasData: {
-      metricVariable: "node_filesystem",
-      title: "Filesystem Usage",
-      description: translator.translateTemplate(
-        "Filesystem usage for node {{nodeName}}",
-        { nodeName: nodeName },
-      ),
-      legend: "Filesystem",
-      legendUnit: "",
-    },
-    metricQueryData: {
-      filterData: {
-        metricName: "k8s.node.filesystem.usage",
-        attributes: {
-          "resource.k8s.cluster.name": clusterIdentifier,
-          "resource.k8s.node.name": nodeName,
-        },
-        aggegationType: AggregationType.Avg,
-        aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
-      },
-    },
-    yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
-  };
+  /*
+   * The node's disks as the inventory last read them (#9645): its root
+   * filesystem, and its image filesystem when that is a disk of its own.
+   */
+  const disk: KubernetesNodeDisk | null = partState.read?.part
+    ? getKubernetesNodeDisk(partState.read.part)
+    : null;
+
+  /*
+   * Its disks over time: capacity with the free space on the same chart,
+   * and the share used against the lines the Nodes list's bar turns amber
+   * and red at, as a claim's page charts a claim.
+   */
+  const diskCharts: KubernetesNodeDiskCharts = getKubernetesNodeDiskCharts({
+    clusterIdentifier: clusterIdentifier,
+    nodeName: nodeName,
+    hasImageDisk: Boolean(disk?.image),
+    translator: translator,
+  });
 
   /*
    * What Kubernetes reports about it, in one Details card under the hero,
@@ -356,6 +357,12 @@ const KubernetesClusterNodeDetail: FunctionComponent<
         value: `${nodeObject.status.capacity["memory"] || "N/A"} / ${nodeObject.status.allocatable["memory"] || "N/A"}`,
       },
       {
+        title: "Ephemeral Storage (Capacity / Allocatable)",
+        description:
+          KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeEphemeralStorageCapacity,
+        value: `${nodeObject.status.capacity["ephemeral-storage"] || "N/A"} / ${nodeObject.status.allocatable["ephemeral-storage"] || "N/A"}`,
+      },
+      {
         title: "Pods (Capacity)",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodePodCapacity,
         value: nodeObject.status.capacity["pods"] || "N/A",
@@ -404,6 +411,24 @@ const KubernetesClusterNodeDetail: FunctionComponent<
             error={partState.error}
             onRetry={partState.refresh}
             routes={routes}
+            /*
+             * Its alerts card lists Node Image Disk Almost Full only for a
+             * node whose images have a disk of their own (#10056): on any
+             * other it reads the root filesystem High Node Disk Usage
+             * watches.
+             */
+            alertContext={{
+              kubernetesHasSeparateImageDisk: Boolean(disk?.image),
+            }}
+          />
+          {/*
+           * How full its disk is: a node out of disk evicts its pods and
+           * pulls no image (#9645).
+           */}
+          <KubernetesNodeDiskCard
+            disk={disk}
+            isLoading={partState.isLoading && !partState.read}
+            error={partState.read ? "" : partState.error}
           />
           <OpenStackPlacementOfKubernetesNode
             clusterId={modelId}
@@ -435,10 +460,11 @@ const KubernetesClusterNodeDetail: FunctionComponent<
           title={translator.translateTemplate("Node Metrics: {{nodeName}}", {
             nodeName: nodeName,
           })}
-          description="CPU, memory, filesystem, and network usage for this node over the selected time range (the past hour by default)."
+          description="CPU, memory, disk, and network usage for this node over the selected time range (the past hour by default)."
         >
           <KubernetesMetricsTab
-            queryConfigs={[cpuQuery, memoryQuery, filesystemQuery]}
+            queryConfigs={[cpuQuery, memoryQuery, ...diskCharts.queryConfigs]}
+            formulaConfigs={diskCharts.formulaConfigs}
             renderExtraCharts={(dateRange: InBetween<Date>): ReactElement => {
               /*
                * The tab's card hands this chart its zoom: a drag here
@@ -448,12 +474,14 @@ const KubernetesClusterNodeDetail: FunctionComponent<
               return (
                 <div className="group/zoomhint mt-4">
                   <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-                    <span>
-                      {translator.translateText("Network Throughput")}
-                    </span>
-                    <InfoTooltip
-                      label="Network Throughput"
+                    <WordsWithInfoTooltip
+                      className="min-w-0"
                       text={
+                        translator.translateText("Network Throughput") ||
+                        "Network Throughput"
+                      }
+                      label="Network Throughput"
+                      description={
                         KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.nodeNetworkThroughput
                       }
                     />
@@ -500,7 +528,7 @@ const KubernetesClusterNodeDetail: FunctionComponent<
         clusterName={cluster.name || clusterIdentifier}
         routes={routes}
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="Node" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

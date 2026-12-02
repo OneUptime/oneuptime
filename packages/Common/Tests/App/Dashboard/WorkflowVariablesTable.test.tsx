@@ -366,7 +366,7 @@ const PAGE_CASES: Array<PageCase> = [
     page: "global",
     workflowId: undefined,
     cardTitle: "Global Variables",
-    noItemsMessage: "No global variables found.",
+    noItemsMessage: "No global variables yet.",
     reference: "{{global.variables.THIS_NAME}}",
     otherReference: "{{local.variables.THIS_NAME}}",
     viewRoute: `/dashboard/${PROJECT_ID.toString()}/workflows/variables/${VARIABLE_ID.toString()}`,
@@ -376,7 +376,7 @@ const PAGE_CASES: Array<PageCase> = [
     page: "local",
     workflowId: WORKFLOW_ID,
     cardTitle: "Workflow Variables",
-    noItemsMessage: "No workflow variables found.",
+    noItemsMessage: "No workflow variables yet.",
     reference: "{{local.variables.THIS_NAME}}",
     otherReference: "{{global.variables.THIS_NAME}}",
     viewRoute: `/dashboard/${PROJECT_ID.toString()}/workflows/${WORKFLOW_ID.toString()}/variables/${VARIABLE_ID.toString()}`,
@@ -1159,14 +1159,18 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
   });
 
   describe("the More menu", () => {
-    test("holds exactly one entry: Create OAuth 2.0 Variable", () => {
+    test("holds Create OAuth 2.0 Variable (plus Runbook Global Variables on the global page)", () => {
       renderPage(pageCase.page);
+
+      const expectedTitles: Array<string> = pageCase.workflowId
+        ? [OAUTH_MENU_TITLE]
+        : [OAUTH_MENU_TITLE, "Runbook Global Variables"];
 
       expect(
         moreMenuButtons().map((entry: CardButtonEntry) => {
           return entry.title;
         }),
-      ).toEqual([OAUTH_MENU_TITLE]);
+      ).toEqual(expectedTitles);
     });
 
     /*
@@ -1195,7 +1199,7 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
       expect(table().cardProps?.description).toContain("OAuth 2.0");
     });
 
-    test("is enabled for a project admin, and says what an OAuth variable is", () => {
+    test("is enabled for a Project Admin, and says what an OAuth variable is", () => {
       permissionsForTest = [Permission.ProjectAdmin];
 
       renderPage(pageCase.page);
@@ -1287,7 +1291,15 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
 
       renderPage(pageCase.page);
 
-      expect(moreMenuButtons()).toEqual([]);
+      const expectedTitles: Array<string> = pageCase.workflowId
+        ? []
+        : ["Runbook Global Variables"];
+
+      expect(
+        moreMenuButtons().map((entry: CardButtonEntry) => {
+          return entry.title;
+        }),
+      ).toEqual(expectedTitles);
     });
 
     /*
@@ -1300,7 +1312,15 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
 
       renderPage(pageCase.page);
 
-      expect(moreMenuButtons()).toEqual([]);
+      const expectedWithoutOAuth: Array<string> = pageCase.workflowId
+        ? []
+        : ["Runbook Global Variables"];
+
+      expect(
+        moreMenuButtons().map((entry: CardButtonEntry) => {
+          return entry.title;
+        }),
+      ).toEqual(expectedWithoutOAuth);
 
       permissionsForTest = [Permission.ProjectAdmin];
 

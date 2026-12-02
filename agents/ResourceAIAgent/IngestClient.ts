@@ -1,15 +1,21 @@
+import * as zlib from "zlib";
+import { promisify } from "util";
 import { AgentPosture } from "./Posture";
 import {
   RESOURCE_AI_AGENT_INGEST_PATH,
   ResourceAiAgentRegisterRequest,
 } from "./Common/Types/ResourceAiAgent/ResourceAiAccess";
+import RetryAfter from "./Common/Utils/RetryAfter";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+export const GZIP_MIN_PAYLOAD_BYTES: number = 1024;
 
 /*
  * The agent's only way to talk to OneUptime: JSON POSTs to
  * `${ONEUPTIME_URL}/resource-ai-agent-ingest/*` (the server's
  * ResourceAiAgentIngress). Registration presents the collector's ingestion key
- * in `x-oneuptime-token`; every other call carries the agent id and key the
- * server issued, in the body.
+ * - or a Cloud AI agent's own key - in `x-oneuptime-token`; every other call
+ * carries the agent id and key the server issued, in the body.
  *
  * Every answer is classified once, here, so the loops above decide what to
  * do from a kind rather than from status codes:
@@ -46,9 +52,6 @@ export const DEFAULT_REQUEST_TIMEOUT_MS: number = 30_000;
  * must stay inside a deadline (shutdown) wait at most this long for it.
  */
 export const CANCELLED_REQUEST_SETTLE_MS: number = 1_000;
-
-// Retry-After as delta-seconds.
-const RETRY_AFTER_SECONDS_PATTERN: RegExp = /^\d+$/;
 
 // The longest server message carried into logs and /status.
 const MAX_MESSAGE_CHARS: number = 500;
@@ -131,8 +134,10 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 
 /*
  * Retry-After as a number of seconds: the body's retryAfterSeconds when the
- * server sent one, else the header (delta-seconds or an HTTP date). Null
- * when neither says anything usable.
+ * server sent one, else the header, read as RFC 9110 writes it (Common's
+ * RetryAfter, copied into Common/): whole seconds or an HTTP date, at least
+ * one second. Null when neither says anything usable - "1.5", "-5" or
+ * "5 seconds" included, which Date.parse took for a day gone by.
  */
 export function parseRetryAfterSeconds(data: {
   header: string | null;
@@ -145,23 +150,7 @@ export function parseRetryAfterSeconds(data: {
     return Math.max(0, fromBody);
   }
 
-  const header: string = (data.header || "").trim();
-
-  if (!header) {
-    return null;
-  }
-
-  if (RETRY_AFTER_SECONDS_PATTERN.test(header)) {
-    return parseInt(header, 10);
-  }
-
-  const dateMs: number = Date.parse(header);
-
-  if (Number.isNaN(dateMs)) {
-    return null;
-  }
-
-  return Math.max(0, Math.ceil((dateMs - (data.nowMs ?? Date.now())) / 1000));
+  return RetryAfter.parseSeconds(data.header, { nowMs: data.nowMs }) ?? null;
 }
 
 function describeServerMessage(
@@ -325,6 +314,7 @@ export default class IngestClient {
     options: RequestOptions & {
       headers?: Record<string, string> | undefined;
       timeoutMs?: number | undefined;
+      gzip?: boolean | undefined;
     } = {},
   ): Promise<IngestResponse> {
     const url: string = `${this.baseUrl}${path}`;
@@ -352,15 +342,24 @@ export default class IngestClient {
     }
 
     try {
+      const serialized: string = JSON.stringify(body);
+      const rawBytes: Buffer = Buffer.from(serialized, "utf8");
+      const shouldGzip: boolean =
+        options.gzip === true && rawBytes.length > GZIP_MIN_PAYLOAD_BYTES;
+      const wireBody: string | Uint8Array<ArrayBuffer> = shouldGzip
+        ? new Uint8Array(await gzipAsync(rawBytes))
+        : serialized;
+
       const response: Response = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(shouldGzip ? { "Content-Encoding": "gzip" } : {}),
           Accept: "application/json",
           "User-Agent": this.userAgent,
           ...(options.headers || {}),
         },
-        body: JSON.stringify(body),
+        body: wireBody,
         signal: controller.signal,
         /*
          * A redirect is reported, not followed: fetch would turn the POST

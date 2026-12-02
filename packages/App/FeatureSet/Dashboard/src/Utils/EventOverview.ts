@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   EventDurationPart,
   EventStateTimelineDate,
@@ -12,9 +13,10 @@ import {
   Translator,
   composedValue,
   getGlobalTranslator,
-  translatableTerm,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 
 /*
  * Pure helpers shared by the incident and alert overview pages: the response
@@ -176,6 +178,8 @@ export const getEventResponseTimes: (
 };
 
 export interface TimeToStateTextInput {
+  // The list the state is of: the incident states, or the alert states.
+  stateList: StateListType;
   startedAt?: Date | undefined;
   reachedAt?: Date | undefined;
   // The project's own name for the state, e.g. "Mitigated".
@@ -185,24 +189,30 @@ export interface TimeToStateTextInput {
 }
 
 /*
- * "Not yet acknowledged": one sentence, looked up whole. The state goes in
- * as a term, so one of OneUptime's own names ("Acknowledged") reads in the
- * reader's words, as the state's badge reads it, and a name the project
- * gave its state reads as written.
+ * "Not yet acknowledged": one sentence, looked up whole, with the state's
+ * name read by its list (Common/Utils/DefaultRecordNames): one of
+ * OneUptime's own names ("Acknowledged") goes in as a term, in the
+ * reader's words and cased for the middle of the sentence, as the state's
+ * badge reads it; a name the project gave its state reads as written -
+ * "Not yet Mitigated", and a state named "Open" never the verb "Abrir".
  */
 export const NOT_YET_IN_STATE_TEMPLATE: string = translationKey(
   "Not yet {{stateName}}",
 );
 
 export const getNotYetInStateText: (
+  stateList: StateListType,
   stateName: string,
   translator?: Translator,
 ) => string = (
+  stateList: StateListType,
   stateName: string,
   translator: Translator = getGlobalTranslator(),
 ): string => {
   return translator.translateTemplate(NOT_YET_IN_STATE_TEMPLATE, {
-    stateName: translatableTerm(stateName.trim(), { inSentence: true }),
+    stateName: recordNameInSentence(stateList, stateName.trim(), {
+      inSentence: true,
+    }),
   });
 };
 
@@ -221,13 +231,14 @@ export const getTimeToStateText: (
 ): string => {
   if (!input.reachedAt) {
     return getNotYetInStateText(
+      input.stateList,
       input.stateName?.trim() || input.fallbackStateName,
       translator,
     );
   }
 
   if (!input.startedAt) {
-    return "-";
+    return EMPTY_VALUE_MARK;
   }
 
   const endDate: Date =
@@ -368,7 +379,7 @@ export const getEventCreatorName: (input: EventCreatorInput) => string = (
 export const NON_BREAKING_SPACE: string = "\u00a0";
 
 export interface EventStartTileParts {
-  // "Sep 14, 06:01 PM": the date and the time, each held together.
+  // "Sep 14, 6:01 PM": the date and the time, each held together.
   dateTime: string;
   // "GMT": the reader's time zone at that moment, or "" when it has none.
   zone: string;
@@ -376,15 +387,15 @@ export interface EventStartTileParts {
 
 /*
  * When a record started, as the first tile of its stat bar says it: "Sep 14,
- * 06:01 PM" and "GMT", in the reader's time zone and clock, with the year
+ * 6:01 PM" and "GMT", in the reader's time zone and clock, with the year
  * only when it was not this year. The tile's neighbours say how long after
  * it the record was acknowledged and resolved, so this is the headline of
- * the three; the full stamp ("Sep 14 2026, 06:01 PM GMT", as their own dates
+ * the three; the full stamp ("Sep 14, 2026, 6:01 PM GMT", as their own dates
  * read) did not fit a tile of the episode's four-tile bar on one line.
  *
  * Where a tile is too narrow even for this (three tiles at 640px, four
  * beside the side menu at 1024px), it breaks after the date's comma - "Sep
- * 14," over "06:01 PM" - and then before the zone, never inside the date,
+ * 14," over "6:01 PM" - and then before the zone, never inside the date,
  * the time or the zone: each holds together with no-break spaces.
  */
 export const getEventStartTileParts: (
@@ -410,11 +421,11 @@ export const getEventStartTileParts: (
 
   const datePart: string = format(
     startedAt,
-    isThisYear ? "MMM DD" : "MMM DD YYYY",
+    isThisYear ? "MMM D" : "MMM D, YYYY",
   );
   const timePart: string = format(
     startedAt,
-    OneUptimeDate.getUserPrefers12HourFormat() ? "hh:mm A" : "HH:mm",
+    OneUptimeDate.getUserPrefers12HourFormat() ? "h:mm A" : "HH:mm",
   );
   const zone: string = OneUptimeDate.getZoneAbbrByTimezone(
     OneUptimeDate.getCurrentTimezone(),
@@ -425,8 +436,16 @@ export const getEventStartTileParts: (
     return text.split(" ").join(NON_BREAKING_SPACE);
   };
 
+  /*
+   * The comma of the script the date is written in: "14 سبتمبر، 06:01 م" in
+   * Arabic and Persian, whose comma is turned. Joined with English's, the
+   * Arabic tile read "14 سبتمبر, 06:01 م". Every other language keeps the
+   * comma and space it had (OneUptimeDate.getDateTimeSeparator).
+   */
+  const comma: string = OneUptimeDate.getDateTimeSeparator(datePart);
+
   return {
-    dateTime: `${keepTogether(datePart)}, ${keepTogether(timePart)}`,
+    dateTime: `${keepTogether(datePart)}${comma}${keepTogether(timePart)}`,
     zone: keepTogether(zone || ""),
   };
 };

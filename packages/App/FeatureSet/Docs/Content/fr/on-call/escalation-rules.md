@@ -2,6 +2,9 @@
 
 Une politique d'astreinte alerte les personnes par niveaux. Chaque règle d'escalade est un niveau : qui est alerté, et combien de temps attendre qu'une personne accuse réception avant d'alerter le niveau suivant. Les règles d'une politique sont listées, dans l'ordre, sur sa page **Règles d'escalade**.
 
+> [!TIP]
+> Vous débutez ? Suivez d'abord le guide : [Être alerté par appel, SMS ou push](/docs/guides/paging).
+
 ```mermaid title="Une politique d'astreinte alerte niveau par niveau jusqu'à un accusé de réception"
 flowchart TB
     trigger["Incident ou alerte"] --> level1["Level 1 alerte"]
@@ -29,10 +32,10 @@ flowchart TB
 Lorsque vous créez une politique d'astreinte sur la page **Politiques d'astreinte**, le formulaire demande son **Nom** et **Qui est alerté en premier ?**. La question utilise le même sélecteur que **Notifier** : plannings d'astreinte, équipes et personnes, autant qu'il en faut. Les personnes choisies forment la première règle d'escalade de la politique, **Level 1**, qui attend **30 minutes** un accusé de réception avant d'alerter le niveau suivant.
 
 :::steps
-1. Allez dans **Astreinte** > **Politiques d'astreinte** et cliquez sur **Créer : Politique d'astreinte**.
+1. Allez dans **Astreinte** > **Politiques d'astreinte** et cliquez sur **Créer une politique d'astreinte**.
 2. Saisissez un **Nom**.
 3. Sous **Qui est alerté en premier ?**, cliquez sur **Ajouter un intervenant** et choisissez les plannings d'astreinte, les équipes et les personnes à alerter en premier.
-4. Cliquez sur **Créer : Politique d'astreinte**. La nouvelle politique s'ouvre ensuite sur sa page **Règles d'escalade**, où vous pouvez ajouter d'autres niveaux.
+4. Cliquez sur **Créer une politique d'astreinte**. La nouvelle politique s'ouvre ensuite sur sa page **Règles d'escalade**, où vous pouvez ajouter d'autres niveaux.
 :::
 
 **Qui est alerté en premier ?** est facultatif. Si vous le laissez vide, la politique démarre sans règles d'escalade : elle n'alerte personne tant que vous n'en ajoutez pas, et sa vue d'ensemble le signale. La description et les étiquettes se trouvent sous **Plus de champs**. La question n'est posée qu'aux personnes autorisées à ajouter des règles d'escalade.
@@ -42,7 +45,7 @@ Lorsque vous créez une politique d'astreinte sur la page **Politiques d'astrein
 :::steps
 ### Ouvrir les règles d'escalade de la politique
 
-Ouvrez la politique d'astreinte, choisissez **Règles d'escalade** dans son menu latéral et cliquez sur **Ajouter une règle d'escalade**. La boîte de dialogue tient sur une seule page courte.
+Ouvrez la politique d'astreinte, choisissez **Règles d'escalade** dans son menu latéral et cliquez sur **Ajouter une règle d'escalade**. La boîte de dialogue tient sur une seule page courte. Elle indique quel niveau de la politique la règle ajoute.
 
 ### Choisir qui notifier
 
@@ -58,6 +61,10 @@ Sous **Notifier**, cliquez sur **Ajouter un intervenant**, recherchez et choisis
 ### Définir le délai d'attente
 
 **Escalader après (en minutes)** est le temps d'attente d'un accusé de réception avant d'alerter le niveau suivant. La valeur de départ est **30 minutes** ; adaptez-la au niveau.
+
+![La boîte de dialogue « Ajouter une règle d'escalade » d'une politique à un niveau, avec « Appelé après (en minutes) » entouré](screen:escalation-rule-paged-after)
+
+Une règle ajoutée après la première demande plutôt **Appelé après (en minutes)** : le temps pendant lequel le niveau précédent attend un accusé de réception avant que celui-ci soit appelé. La valeur de départ est le délai de ce niveau, et elle est enregistrée comme son délai ; le nouveau niveau attend lui-même 30 minutes jusqu'à ce que vous en ajoutiez un après lui. Une personne qui peut ajouter des règles sans pouvoir les modifier voit **Escalader après (en minutes)**, et la boîte de dialogue indique quand le nouveau niveau est appelé.
 
 ### Nommer la règle, si vous le souhaitez
 
@@ -89,7 +96,7 @@ Le résumé en haut de la page **Règles d'escalade** montre toute l'échelle : 
 
 ### Comment chaque personne est jointe
 
-Chaque personne alertée par un niveau est jointe selon ses propres règles d'astreinte : **Paramètres utilisateur** > **Règles d'astreinte**, avec un onglet pour les incidents, les épisodes d'incident, les alertes et les épisodes d'alerte, et une carte par gravité qui indique quelle méthode de notification est utilisée et après combien de temps. Un administrateur du projet peut consulter et modifier les règles d'un membre dans **Utilisateurs** > le membre > **Règles d'astreinte**. Voir [Règles d'astreinte personnelles](/docs/notifications/on-call-rules).
+Chaque personne alertée par un niveau est jointe selon ses propres règles d'astreinte : **Paramètres utilisateur** > **Comment me joindre**, avec un onglet pour les incidents, les épisodes d'incident, les alertes et les épisodes d'alerte, et une carte par gravité qui indique quelle méthode de notification est utilisée et après combien de temps. Un Administrateur du projet peut consulter et modifier les règles d'un membre dans **Utilisateurs** > le membre > **Comment me joindre**. Voir [Comment me joindre](/docs/notifications/on-call-rules).
 
 ```mermaid title="Qui un niveau alerte, et comment chaque personne est jointe"
 flowchart TB
@@ -162,16 +169,18 @@ Une alerte non envoyée indique pourquoi dans les **Journaux d'astreinte** de la
 - le solde du projet n'a pas pu la payer, et qui peut ajouter du solde ;
 - le canal est désactivé dans le projet, et qui peut l'activer.
 
-Les propriétaires du projet en sont informés une fois par e-mail, jusqu'à ce que le solde soit rechargé ou que le canal soit réactivé.
+Les Propriétaires du projet en sont informés une fois par e-mail, jusqu'à ce que le solde soit rechargé ou que le canal soit réactivé.
 
-Sur OneUptime Cloud, chaque SMS, appel, message WhatsApp et Telegram est payé sur le solde du projet dans **Paramètres du projet > Notifications > Paramètres de notification** : son coût exact est débité du solde lorsque le fournisseur l'accepte, quel que soit le nombre de messages envoyés en même temps.
+Une alerte qui n'a pas pu atteindre le service de notification de OneUptime indique `Could not reach the Notification service to send this (ECONNREFUSED).`, avec le code de l'erreur réseau entre les parenthèses. Une alerte dont l'envoi ne s'est jamais terminé, par exemple parce qu'un serveur a redémarré pendant l'envoi, indique `Sending did not finish within 15 minutes, so this notification may not have been sent.` Si l'envoi se termine finalement, son résultat remplace ce message.
+
+Sur OneUptime Cloud, chaque SMS, appel, message WhatsApp et Telegram est payé sur le solde du projet dans **Paramètres du projet > Notifications > Canaux de notification** : son coût exact est débité du solde lorsque le fournisseur l'accepte, quel que soit le nombre de messages envoyés en même temps.
 
 - Avec le **Rechargement automatique** activé à cet endroit, le message qui trouve le solde sous son seuil ajoute d'abord le montant défini pour le rechargement automatique, en débitant la carte du projet ; les messages qui le trouvent bas au même moment ne débitent la carte qu'une fois.
-- Si ce débit échoue (aucun moyen de paiement, ou carte refusée), le rechargement automatique réessaie la carte une heure plus tard, et **Paramètres de notification** l'indique en haut de la page jusque-là. Ajouter du solde à la main, ou enregistrer à nouveau le rechargement automatique, réessaie immédiatement.
+- Si ce débit échoue (aucun moyen de paiement, ou carte refusée), le rechargement automatique réessaie la carte une heure plus tard, et **Canaux de notification** l'indique en haut de la page jusque-là. Ajouter du solde à la main, ou enregistrer à nouveau le rechargement automatique, réessaie immédiatement.
 - Les alertes continuent de partir sur le solde restant tant que le rechargement automatique ne peut pas débiter la carte.
 
 > [!IMPORTANT]
-> Les SMS, les appels téléphoniques, WhatsApp et Telegram sont désactivés dans un nouveau projet : sur OneUptime Cloud, chaque message est payé sur le solde du projet, et une installation auto-hébergée a d'abord besoin d'un compte Twilio, d'une passerelle SMS et appels ou d'un bot Telegram configuré. Tant qu'un canal est désactivé, personne dans le projet ne peut y ajouter de méthode. Seul un propriétaire du projet ou une personne disposant du rôle **Administrateur de la facturation** ou de l'autorisation **Manage Billing** peut en activer un, dans la carte **Canaux de notification** de **Paramètres du projet > Notifications > Paramètres de notification** — un administrateur du projet ne le peut pas. Partout où un canal est désactivé, tous les autres apprennent exactement qui peut l'activer : au-dessus de leur propre liste de méthodes sur ce canal, dans leur liste de configuration et dans le message qu'ils reçoivent quand quelque chose en a besoin.
+> Les SMS, les appels téléphoniques, WhatsApp et Telegram sont désactivés dans un nouveau projet : sur OneUptime Cloud, chaque message est payé sur le solde du projet, et une installation auto-hébergée a d'abord besoin d'un compte Twilio, d'une passerelle SMS et appels ou d'un bot Telegram configuré. Tant qu'un canal est désactivé, personne dans le projet ne peut y ajouter de méthode. Seul un Propriétaire du projet ou une personne disposant du rôle **Administrateur de la facturation** ou de l'autorisation **Manage Billing** peut en activer un, dans la carte **Canaux de notification** de **Paramètres du projet > Notifications > Canaux de notification** — un Administrateur du projet ne le peut pas. Partout où un canal est désactivé, tous les autres apprennent exactement qui peut l'activer : au-dessus de leur propre liste de méthodes sur ce canal, dans leur liste de configuration et dans le message qu'ils reçoivent quand quelque chose en a besoin.
 
 ## Escalader vers la personne suivante de la rotation
 
@@ -185,7 +194,7 @@ Un niveau peut alerter la personne suivante de la rotation d'un planning d'astre
 
 :::steps
 1. Vérifiez que le premier niveau de la politique, **Level 1**, notifie le planning d'astreinte.
-2. Cliquez sur **Ajouter une règle d'escalade**, puis sur **Ajouter un intervenant**, et choisissez le même planning sous **Suivant dans la rotation**. Définissez **Escalader après (en minutes)** et cliquez sur **Créer une règle**.
+2. Cliquez sur **Ajouter une règle d'escalade**, puis sur **Ajouter un intervenant**, et choisissez le même planning sous **Suivant dans la rotation**. Définissez **Appelé après (en minutes)** et cliquez sur **Créer une règle**.
 3. Ajoutez un niveau de plus pour l'équipe ou le manager qui doit être prévenu ensuite.
 :::
 
@@ -238,7 +247,7 @@ La suite dépend des autres personnes encore alertées :
 
 Escalader une alerte n'en accuse pas réception : l'incident ou l'alerte attend toujours que quelqu'un en accuse réception, et la personne qui l'a escaladée peut encore en accuser réception elle-même. Cette exécution ne l'alerte plus à ce sujet : un niveau suivant, ou une répétition, qui la nomme la passe. Une fois que tous ceux qu'elle a alertés l'ont escaladée et qu'il ne reste personne à alerter, les alertes s'arrêtent, et le fil d'activité de l'incident l'indique.
 
-Une alerte qu'un workflow envoie directement à des personnes n'a pas de niveaux : l'escalader arrête de vous alerter, et une fois que tous ceux qu'elle a alertés l'ont escaladée, les alertes s'arrêtent.
+Une alerte qu'un flux de travail envoie directement à des personnes n'a pas de niveaux : l'escalader arrête de vous alerter, et une fois que tous ceux qu'elle a alertés l'ont escaladée, les alertes s'arrêtent.
 
 Chaque escalade est enregistrée. La **Chronologie d'exécution** de l'exécution marque la ligne de la personne **Escaladé**, le fil d'activité de l'incident indique « Alex Kim escalated the page from on-call policy Payments at Level 1 of 3. », le message de l'exécution dans Slack et Microsoft Teams indique qu'elle l'a escaladée, et ses **Journaux d'astreinte** montrent l'alerte comme **Escaladé**. Un niveau sauté pour un niveau plus loin est marqué **Ignoré** dans la **Chronologie d'exécution**, et le fil d'activité indique « On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it. »
 
@@ -258,6 +267,7 @@ Les règles d'escalade sont la ressource `/api/on-call-duty-policy-escalation-ru
 - `escalateAfterInMinutes` n'a pas de valeur par défaut en dehors du tableau de bord. Une règle créée sans cette valeur n'attend pas : le niveau suivant est alerté dès que celui-ci s'est exécuté. Définissez-la explicitement — 30 est la valeur que propose le tableau de bord.
 - Une règle créée avec `onCallSchedules`, `teams` ou `users` (des listes d'identifiants) dans ses `miscDataProps` reçoit ces intervenants ; c'est ainsi que le sélecteur **Notifier** du tableau de bord les envoie. Une règle créée sans eux n'alerte personne tant que vous n'ajoutez pas d'intervenants via les ressources ci-dessus.
 - Une règle créée avec `nextInRotationSchedules` (une liste d'identifiants de plannings) dans ses `miscDataProps` alerte la personne suivante de la rotation de chacun de ces plannings. Sur la ressource `-schedule`, une ligne dont `pageNextInRotation` vaut `true` fait de même ; cette valeur est fixée à la création de la ligne.
+- Une règle alerte chaque personne, équipe et planning une seule fois, et un planning une fois pour chaque façon dont elle l'alerte. Ajouter un intervenant que la règle alerte déjà, via les ressources ci-dessus ou Terraform, est refusé avec une erreur qui nomme l'intervenant et la règle, et rien ne change. Un identifiant présent deux fois dans une liste de `miscDataProps` est ajouté une fois.
 - Les règles qui portent le nom de leur niveau sont renommées lorsque vous déplacez ou supprimez des règles dans le tableau de bord. Modifier `order` via l'API ou Terraform ne change que l'ordre.
 - Créer une politique d'astreinte via `/api/on-call-duty-policy` avec `onCallSchedules`, `teams` ou `users` (des listes d'identifiants) dans ses `miscDataProps` lui donne sa première règle d'escalade, comme le fait le tableau de bord : **Level 1**, qui les alerte, avec un `escalateAfterInMinutes` de 30. Chaque identifiant doit appartenir au projet et l'appelant doit être autorisé à créer des règles d'escalade, sinon la politique n'est pas créée. Une politique créée sans eux n'a pas de règles, comme auparavant ; la ressource Terraform des politiques ne les envoie pas.
 

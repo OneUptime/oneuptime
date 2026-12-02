@@ -505,7 +505,7 @@ describe("POST /status-page/send-magic-link", () => {
     ];
 
     expect(message.toEmail.toString()).toBe(READER_EMAIL);
-    expect(message.subject).toBe("Log in to Acme Status");
+    expect(message.subject).toBe("Sign in to Acme Status");
     expect(message.isSubjectLiteral).toBe(true);
     expect(message.templateType).toBe(EmailTemplateType.StatusPageMagicLink);
     expect(message.vars["statusPageName"]).toBe("Acme Status");
@@ -830,6 +830,19 @@ describe("POST /status-page/login-with-magic-link/:statusPageId", () => {
     expect(session["statusPageOidcId"]).toBeUndefined();
     expect(session["ipAddress"]).toBe("203.0.113.7");
     expect(session["userAgent"]).toBe("Mozilla/5.0");
+  });
+
+  // Issue #6790: what the audit log's Sign In says of the reader's sign-in.
+  it("tells the session it was a sign-in link, and where the request came from", async () => {
+    await loginWithMagicLink(TOKEN);
+
+    const session: Record<string, unknown> = createSession.mock
+      .calls[0]![0] as Record<string, unknown>;
+
+    expect(session["signIn"]).toEqual({ method: "Sign-in link" });
+    expect(session["requestOrigin"]).toEqual(
+      expect.objectContaining({ ipAddress: "203.0.113.7" }),
+    );
   });
 
   it("sets the page's sign-in cookies for that session", async () => {

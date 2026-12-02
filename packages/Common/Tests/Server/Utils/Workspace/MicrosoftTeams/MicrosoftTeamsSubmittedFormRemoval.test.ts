@@ -46,8 +46,9 @@ import { stubPrivateRecords } from "../../../TestingUtils/PrivateRecords";
  * handler - the 14 "Hide the form card" sites, the 4 cards of the incident
  * card's menu (Change Severity, Assign Role, Page Someone, Edit Custom
  * Fields), the two create forms (whose create flow
- * MicrosoftTeamsCreateSubmit.test.ts covers in depth) and the approval card
- * of a fix OneUptime AI proposes (Approve and run) - with
+ * MicrosoftTeamsCreateSubmit.test.ts covers in depth), the approval card
+ * of a fix OneUptime AI proposes (Approve and run) and the card a public
+ * note's Reject answers with (its reason sent) - with
  * Teams refusing the removal, removing it, answering it only later, and with
  * no form to remove; then once more through handleBotInvokeActivity, where
  * "Sorry, that action failed" would come from. The rest of the contract
@@ -136,15 +137,36 @@ import ScheduledMaintenancePublicNoteService from "../../../../../Server/Service
 import ScheduledMaintenanceService from "../../../../../Server/Services/ScheduledMaintenanceService";
 import { UnreadableReferenceException } from "../../../../../Server/Utils/Database/ProjectScopedReferenceRefusal";
 import logger, { LogAttributes } from "../../../../../Server/Utils/Logger";
+import { everyServerProductIsOn } from "../../../TestingUtils/ServerProductsOn";
 import {
   MicrosoftTeamsAlertActionType,
   MicrosoftTeamsAlertEpisodeActionType,
   MicrosoftTeamsIncidentActionType,
   MicrosoftTeamsIncidentEpisodeActionType,
+  MicrosoftTeamsPublicNoteApprovalActionType,
   MicrosoftTeamsRemediationActionType,
   MicrosoftTeamsScheduledMaintenanceActionType,
+  MicrosoftTeamsSecurityPlaybookApprovalActionType,
 } from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/ActionTypes";
 import MicrosoftTeamsRemediationActions from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/Remediation";
+import MicrosoftTeamsPublicNoteApprovalActions from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/PublicNoteApproval";
+import MicrosoftTeamsSecurityPlaybookApprovalActions from "../../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/SecurityPlaybookApproval";
+import { SecurityPlaybookApprovalRound } from "../../../../../Server/Utils/SecurityPlaybook/SecurityPlaybookApprovalReader";
+import WorkspaceSecurityPlaybookApproval from "../../../../../Server/Utils/Workspace/WorkspaceSecurityPlaybookApproval";
+import WorkspaceSecurityPlaybookApprovalActions, {
+  SecurityPlaybookApprovalPressAnswer,
+  SecurityPlaybookApprovalPressOutcome,
+} from "../../../../../Server/Utils/Workspace/WorkspaceSecurityPlaybookApprovalActions";
+import { SecurityPlaybookApprovalAnswerKind } from "../../../../../Utils/SecurityPlaybook/SecurityPlaybookApprovalWords";
+import { PublicNoteKind } from "../../../../../Server/Utils/Notes/PublicNoteApprovalEngine";
+import WorkspacePublicNoteApproval, {
+  PUBLIC_NOTE_REJECT_REASON_FIELD,
+  PublicNoteApprovalButtonValue,
+} from "../../../../../Server/Utils/Workspace/WorkspacePublicNoteApproval";
+import WorkspacePublicNoteApprovalActions, {
+  PublicNoteApprovalPressAnswer,
+  PublicNoteApprovalPressOutcome,
+} from "../../../../../Server/Utils/Workspace/WorkspacePublicNoteApprovalActions";
 import AutoRemediationSuggestion from "../../../../../Models/DatabaseModels/AutoRemediationSuggestion";
 import RemediationApproval from "../../../../../Server/Utils/AutoRemediation/RemediationApproval";
 import RemediationChatMessage from "../../../../../Server/Utils/AutoRemediation/RemediationChatMessage";
@@ -186,6 +208,10 @@ import WorkspaceMemberActions, {
 import CustomFieldType from "../../../../../Types/CustomField/CustomFieldType";
 import URL from "../../../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import {
+  NO_MONITORS_SUBSCRIBERS_LINE,
+  stubSubscriberAudience,
+} from "../WorkspaceSubscriberAudienceTestHelpers";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 
@@ -220,6 +246,70 @@ const CREATED_ID: ObjectID = new ObjectID(
 // A fix OneUptime AI proposes for an incident, and its plan's fingerprint.
 const SUGGESTION_ID: string = "bf2a3b4c-5d6e-4f7a-8b8c-9d0e1f2a3b4c";
 const PLAN_FINGERPRINT: string = "0123456789abcdef";
+
+/*
+ * A public note waiting for approval on the incident, as the signed value of
+ * the card its Reject answers with names it, and the reason typed there.
+ */
+const PUBLIC_NOTE_ID: string = "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f";
+const PUBLIC_NOTE_APPROVAL_VALUE: PublicNoteApprovalButtonValue = {
+  kind: PublicNoteKind.Incident,
+  projectId: PROJECT_ID,
+  recordId: new ObjectID(INCIDENT_ID),
+  noteId: new ObjectID(PUBLIC_NOTE_ID),
+  submittedAt: "2026-11-07T09:00:00.000Z",
+  stepId: "5e000000-0000-4000-8000-000000000001",
+  isFinal: false,
+  isEdit: false,
+  textDigest: WorkspacePublicNoteApproval.getTextDigest(
+    "We are looking into it.",
+  ),
+};
+const PUBLIC_NOTE_REJECT_REASON: string =
+  "The time we give for the fix is not confirmed yet.";
+
+// What rejecting it answers; its words are pinned in WorkspacePublicNoteApprovalActions.test.ts.
+const PUBLIC_NOTE_REJECTED: PublicNoteApprovalPressAnswer = {
+  outcome: PublicNoteApprovalPressOutcome.Decided,
+  answer: {
+    markdown:
+      "↩️ You rejected a **public note** on Incident INC-42. It is not published, and its author sees your reason.",
+    text: "You rejected a public note",
+  },
+};
+
+/*
+ * A playbook step waiting for approval (#10341), as its card's buttons
+ * carry it, signed: Approve Some's card submits it with its boxes.
+ */
+const PLAYBOOK_APPROVAL_ROUND: SecurityPlaybookApprovalRound = {
+  projectId: PROJECT_ID,
+  runId: new ObjectID("5e000000-0000-4000-8000-000000000002"),
+  securityCaseId: new ObjectID("5e000000-0000-4000-8000-000000000003"),
+  stepIndex: 0,
+  stepId: "contain",
+  targetsDigest: "Qx7Lp0aZ3vN8sT2wY5cR1e",
+};
+
+// What approving the ones left ticked answers; its words are pinned in the approval's own tests.
+const PLAYBOOK_STEP_APPROVED: SecurityPlaybookApprovalPressAnswer = {
+  outcome: SecurityPlaybookApprovalPressOutcome.Decided,
+  answer: {
+    markdown: "✅ You approved this playbook step for **db-02**.",
+    text: "You approved this playbook step",
+  },
+  language: "en",
+};
+
+/*
+ * A press the playbook engine could not act on is answered by the handler
+ * itself - nothing was decided, and where to decide instead - never by the
+ * bot's catch.
+ */
+const PLAYBOOK_COULD_NOT_CHECK: { markdown: string; text: string } =
+  WorkspaceSecurityPlaybookApprovalActions.getAnswer({
+    kind: SecurityPlaybookApprovalAnswerKind.CouldNotCheck,
+  });
 
 const NOTE: string = "Rolled back the 14:02 deploy; the error rate is normal.";
 
@@ -265,9 +355,10 @@ const MAINTENANCE_ACTION_FAILED: string =
 const INCIDENT_CREATE_FAILED: string = `❌ Could not create the incident because of an unexpected error. Please try again, or create it in OneUptime: ${DASHBOARD_URL}/${PROJECT_ID.toString()}/incidents/create`;
 const INCIDENT_CREATE_FAILED_WITHOUT_LINK: string =
   "❌ Could not create the incident because of an unexpected error. Please try again, or create it in OneUptime.";
-const MAINTENANCE_CREATE_FAILED: string = `❌ Could not create the scheduled maintenance event because of an unexpected error. Please try again, or create it in OneUptime: ${DASHBOARD_URL}/${PROJECT_ID.toString()}/scheduled-maintenance-events/create`;
+// A maintenance event, as the model has named it since #6817.
+const MAINTENANCE_CREATE_FAILED: string = `❌ Could not create the maintenance event because of an unexpected error. Please try again, or create it in OneUptime: ${DASHBOARD_URL}/${PROJECT_ID.toString()}/scheduled-maintenance-events/create`;
 const MAINTENANCE_CREATE_FAILED_WITHOUT_LINK: string =
-  "❌ Could not create the scheduled maintenance event because of an unexpected error. Please try again, or create it in OneUptime.";
+  "❌ Could not create the maintenance event because of an unexpected error. Please try again, or create it in OneUptime.";
 
 /*
  * Why a create was refused when a value it picked is not in the project.
@@ -444,7 +535,9 @@ type HandlerFamily =
   | "alert episode"
   | "incident episode"
   | "scheduled maintenance"
-  | "remediation";
+  | "remediation"
+  | "public note approval"
+  | "security playbook approval";
 
 /*
  * THE INCIDENT CARD'S MENU (…). Each of its cards, submitted, acts on the
@@ -777,7 +870,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       incidentDescription: "Payments time out after 30 seconds.",
       incidentSeverity: SEVERITY_ID,
     },
-    confirmation: `✅ Incident created successfully. [View incident](${INCIDENT_LINK})`,
+    confirmation: `✅ Incident created successfully. [View incident](${INCIDENT_LINK})\n\n${NO_MONITORS_SUBSCRIBERS_LINE}`,
     failureReply: INCIDENT_CREATE_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       const created: Incident = new Incident();
@@ -1267,7 +1360,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       endTime: "11:00",
     },
     // The submit names no time zone, so the times are read and shown in UTC.
-    confirmation: `✅ Scheduled maintenance created successfully.\n\n**Starts:** Jun 1, 2099, 10:00 (UTC)\n\n**Ends:** Jun 1, 2099, 11:00 (UTC)\n\n[View scheduled maintenance](${MAINTENANCE_LINK})`,
+    confirmation: `✅ Maintenance event created successfully.\n\n**Starts:** Jun 1, 2099, 10:00 (UTC)\n\n**Ends:** Jun 1, 2099, 11:00 (UTC)\n\n[View maintenance event](${MAINTENANCE_LINK})`,
     failureReply: MAINTENANCE_CREATE_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       const created: ScheduledMaintenance = new ScheduledMaintenance();
@@ -1348,6 +1441,106 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       };
     },
   },
+  {
+    name: "public note: Reject, with its reason",
+    family: "public note approval",
+    actionType:
+      MicrosoftTeamsPublicNoteApprovalActionType.SubmitRejectPublicNote,
+    actionValue: WorkspacePublicNoteApproval.encodeValue(
+      PUBLIC_NOTE_APPROVAL_VALUE,
+    ),
+    fields: { [PUBLIC_NOTE_REJECT_REASON_FIELD]: PUBLIC_NOTE_REJECT_REASON },
+    confirmation: menuConfirmation(
+      PUBLIC_NOTE_REJECTED.answer.markdown,
+      PUBLIC_NOTE_REJECTED.answer.text,
+    ),
+    failureReply: ACTION_FAILED,
+    stubWrite: (failure?: Error): WriteCheck => {
+      // What the press decides is pinned in WorkspacePublicNoteApprovalActions.test.ts.
+      const reject: SpyInstance<
+        typeof WorkspacePublicNoteApprovalActions.reject
+      > = jest
+        .spyOn(WorkspacePublicNoteApprovalActions, "reject")
+        .mockImplementation((): Promise<PublicNoteApprovalPressAnswer> => {
+          return writeOutcome(PUBLIC_NOTE_REJECTED, failure);
+        });
+      jest
+        .spyOn(WorkspacePublicNoteApprovalActions, "logPress")
+        .mockResolvedValue();
+
+      return (): void => {
+        expect(reject).toHaveBeenCalledTimes(1);
+        expect(reject).toHaveBeenCalledWith({
+          // The note, its round and its step, as the value was signed.
+          value: PUBLIC_NOTE_APPROVAL_VALUE,
+          // Rejected by the member, with their own props.
+          props: MEMBER_PROPS,
+          reason: PUBLIC_NOTE_REJECT_REASON,
+        });
+      };
+    },
+  },
+  /*
+   * Approve Some's card of a playbook step's targets (#10341, b7406d75682):
+   * its Approve approves the ones left ticked, and the card is removed once
+   * it has, as left on screen it would invite another press.
+   */
+  {
+    name: "security playbook step: Approve Some's Approve, one target unticked",
+    family: "security playbook approval",
+    actionType:
+      MicrosoftTeamsSecurityPlaybookApprovalActionType.SubmitApproveSomeSecurityPlaybookStep,
+    actionValue: WorkspaceSecurityPlaybookApproval.encodeValue(
+      PLAYBOOK_APPROVAL_ROUND,
+    ),
+    fields: { approveTarget0: "false", approveTarget1: "true" },
+    confirmation: menuConfirmation(
+      PLAYBOOK_STEP_APPROVED.answer.markdown,
+      PLAYBOOK_STEP_APPROVED.answer.text,
+    ),
+    failureReply: menuConfirmation(
+      PLAYBOOK_COULD_NOT_CHECK.markdown,
+      PLAYBOOK_COULD_NOT_CHECK.text,
+    ),
+    stubWrite: (failure?: Error): WriteCheck => {
+      const press: SpyInstance<
+        typeof WorkspaceSecurityPlaybookApprovalActions.press
+      > = jest
+        .spyOn(WorkspaceSecurityPlaybookApprovalActions, "press")
+        .mockImplementation(
+          (): Promise<SecurityPlaybookApprovalPressAnswer> => {
+            return writeOutcome(PLAYBOOK_STEP_APPROVED, failure);
+          },
+        );
+
+      return (): void => {
+        expect(press).toHaveBeenCalledTimes(1);
+        expect(press).toHaveBeenCalledWith(
+          expect.objectContaining({
+            actionType:
+              MicrosoftTeamsSecurityPlaybookApprovalActionType.SubmitApproveSomeSecurityPlaybookStep,
+            // The step's round, as the value was signed.
+            round: PLAYBOOK_APPROVAL_ROUND,
+            // Approved by the member.
+            userId: USER_ID,
+            projectId: PROJECT_ID,
+            from: WorkspaceType.MicrosoftTeams,
+          }),
+        );
+
+        /*
+         * The boxes as the card sent them: the first unticked. Approve
+         * Some hands them on; without them the engine reads none ticked.
+         */
+        const isTicked: ((field: string) => boolean) | undefined =
+          press.mock.calls[0]![0].isTicked;
+
+        expect(isTicked).toBeInstanceOf(Function);
+        expect(isTicked?.("approveTarget0")).toBe(false);
+        expect(isTicked?.("approveTarget1")).toBe(true);
+      };
+    },
+  },
 ];
 
 const CREATE_FORMS: ReadonlyArray<SubmittedForm> = SUBMITTED_FORMS.filter(
@@ -1382,9 +1575,9 @@ const CREATE_SUBMIT_DETAILS: Record<string, CreateSubmitDetails> = {
     {
       failureReplyWithoutLink: MAINTENANCE_CREATE_FAILED_WITHOUT_LINK,
       failureLogSummary:
-        "Could not create a scheduled maintenance event from Microsoft Teams",
-      unavailableReferenceReply: `❌ Could not create the scheduled maintenance event: ${UNAVAILABLE_REFERENCE}`,
-      subject: "scheduled maintenance event",
+        "Could not create a maintenance event from Microsoft Teams",
+      unavailableReferenceReply: `❌ Could not create the maintenance event: ${UNAVAILABLE_REFERENCE}`,
+      subject: "maintenance event",
       monitorsField: "scheduledMaintenanceMonitors",
     },
 };
@@ -1434,6 +1627,16 @@ function failureLogCalls(
     ];
   }
 
+  // A press the playbook engine could not act on is logged, and answered, by its handler.
+  if (form.family === "security playbook approval") {
+    return [
+      [
+        `MicrosoftTeamsSecurityPlaybookApprovalActions: could not act on ${form.actionType}: ${reason}`,
+        { projectId: PROJECT_ID.toString() },
+      ],
+    ];
+  }
+
   const attributes: LogAttributes = {
     actionType: form.actionType,
     projectId: PROJECT_ID.toString(),
@@ -1454,6 +1657,8 @@ const FAMILY_SOURCE_FILES: Record<HandlerFamily, string> = {
   "incident episode": "Actions/IncidentEpisode.ts",
   "scheduled maintenance": "Actions/ScheduledMaintenance.ts",
   remediation: "Actions/Remediation.ts",
+  "public note approval": "Actions/PublicNoteApproval.ts",
+  "security playbook approval": "Actions/SecurityPlaybookApproval.ts",
 };
 
 // The submit's value: the card's action data plus what the user filled in.
@@ -1577,6 +1782,27 @@ const HANDLERS: Record<HandlerFamily, SubmitHandler> = {
       turnContext: turnContext,
     });
   },
+  "public note approval": (
+    form: SubmittedForm,
+    turnContext: TurnContext,
+  ): Promise<void> => {
+    return MicrosoftTeamsPublicNoteApprovalActions.handle(
+      botActionArguments(form, turnContext),
+    );
+  },
+  "security playbook approval": (
+    form: SubmittedForm,
+    turnContext: TurnContext,
+  ): Promise<void> => {
+    return MicrosoftTeamsSecurityPlaybookApprovalActions.handle({
+      actionType: form.actionType,
+      actionValue: form.actionValue,
+      value: submitValue(form),
+      projectId: PROJECT_ID,
+      oneUptimeUserId: USER_ID,
+      turnContext: turnContext,
+    });
+  },
 };
 
 /*
@@ -1637,6 +1863,14 @@ function errorLogCalls(): Array<Array<unknown>> {
 beforeEach((): void => {
   debugLog = jest.spyOn(logger, "debug").mockImplementation((): void => {});
   errorLog = jest.spyOn(logger, "error").mockImplementation((): void => {});
+  /*
+   * Every product is on. An action asks what the server has switched off
+   * before it acts (WorkspaceProductRefusal), a read of the database, which
+   * nothing connects here.
+   */
+  everyServerProductIsOn();
+  // A declared incident is on no monitor.
+  stubSubscriberAudience();
 
   // Permissions are pinned in the action authorization tests.
   jest
@@ -2360,6 +2594,16 @@ const RAW_REMOVAL: RegExp = /\.\s*deleteActivity\s*\(/g;
 const BEST_EFFORT_REMOVAL: RegExp =
   /MicrosoftTeamsReplies\s*\.\s*deleteBestEffort\s*\(/g;
 
+/*
+ * The one removal that is no form's: deleteMessage, the workspace's delete
+ * of a post OneUptime takes back on purpose (a call's transcript gone,
+ * 7d68709f7d6), outside any turn. Its caller is told when Teams refuses -
+ * a post gone already was deleted - so it is not best-effort. The method,
+ * from its signature to its closing brace, is set aside before the count.
+ */
+const DELETE_MESSAGE_METHOD: RegExp =
+  /public static override async deleteMessage\([\s\S]*?\n {2}\}\n/;
+
 describe("the forms above are every form removal there is", (): void => {
   test("the Teams bot removes messages only through deleteBestEffort, and only in the submits driven above", (): void => {
     const teamsDirectory: string = path.join(
@@ -2379,10 +2623,22 @@ describe("the forms above are every form removal there is", (): void => {
     );
 
     for (const relativePath of sourceFiles) {
-      const source: string = fs.readFileSync(
+      let source: string = fs.readFileSync(
         path.join(teamsDirectory, relativePath),
         "utf8",
       );
+
+      if (relativePath === "MicrosoftTeams.ts") {
+        const deleteMessage: RegExpMatchArray | null = source.match(
+          DELETE_MESSAGE_METHOD,
+        );
+
+        // Found, and holding the one raw call it makes.
+        expect(deleteMessage).not.toBeNull();
+        expect(countMatches(deleteMessage![0], RAW_REMOVAL)).toBe(1);
+        source = source.replace(DELETE_MESSAGE_METHOD, "");
+      }
+
       const rawRemovals: number = countMatches(source, RAW_REMOVAL);
 
       if (relativePath === "MicrosoftTeamsReplies.ts") {

@@ -1,6 +1,9 @@
 import "@testing-library/jest-dom";
+import type { SpyInstance } from "jest-mock";
 import {
+  afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -15,7 +18,9 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import i18next from "i18next";
 import React, { ReactElement } from "react";
+import { initReactI18next } from "react-i18next";
 import {
   MemoryRouter,
   NavigateFunction,
@@ -42,8 +47,10 @@ import {
   AIChatToolActionStatus,
 } from "../../../Types/AI/AIChatTypes";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
+import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Timezone from "../../../Types/Timezone";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -58,6 +65,7 @@ import {
   ASK_AI_PANEL_WIDTH_KEY,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/AskAiPanelLayout";
 import { PAGE_START_ALIGN_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/TitleDirection";
+import * as LazyChartWidgetModule from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/Widgets/LazyChartWidget";
 import AskAI from "../../../../App/FeatureSet/Dashboard/src/Components/Header/AskAI";
 import AICopilot from "../../../../App/FeatureSet/Dashboard/src/Pages/AICopilot/AICopilot";
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
@@ -523,6 +531,14 @@ function homePath(): string {
   return `/dashboard/${PROJECT_ID}/home/`;
 }
 
+/*
+ * A page with no context of its own: Home has one since #7062 (where a
+ * project is set up), so "no page behind it" is the project's Users.
+ */
+function noContextPath(): string {
+  return `/dashboard/${PROJECT_ID}/users`;
+}
+
 function Shell(): ReactElement {
   const location: ReturnType<typeof useLocation> = useLocation();
   Navigation.setLocation(location);
@@ -737,6 +753,35 @@ describe("Ask AI opens from every way in", () => {
 
     expect(askAi()).not.toBeNull();
     expect(screen.getByText(QUESTION)).toBeInTheDocument();
+  });
+});
+
+/*
+ * A chart in an answer is a file of its own (LazyChartWidget), so recharts
+ * is not in the first load of every page the panel is part of (issue #9335).
+ * The panel asks for it as it opens, so it is there by the time an answer
+ * draws one.
+ */
+describe("an answer's chart is on its way before the answer", () => {
+  test("the chart's file is asked for as the panel opens, and not while it is closed", async () => {
+    const load: SpyInstance = jest
+      .spyOn(LazyChartWidgetModule, "loadChartWidget")
+      .mockImplementation(() => {
+        return new Promise<never>((): void => {});
+      });
+
+    try {
+      await renderAt();
+      expect(askAi()).toBeNull();
+      expect(load).not.toHaveBeenCalled();
+
+      await toggle();
+
+      expect(askAi()).not.toBeNull();
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      load.mockRestore();
+    }
   });
 });
 
@@ -1066,7 +1111,7 @@ describe("it stays while the page beside it moves", () => {
     );
 
     await act(async () => {
-      navigate(homePath());
+      navigate(noContextPath());
     });
     await settle();
 
@@ -1495,6 +1540,8 @@ describe("what the question is about", () => {
           type: AIChatPageContextType.Incident,
           entityId: INCIDENT_ID,
           entityTitle: "#42 Checkout latency above 2s",
+          // The page on screen, as its route: no id in it (#7062).
+          page: "/dashboard/:projectId/incidents/:id",
         },
       }),
     );
@@ -1530,7 +1577,7 @@ describe("what the question is about", () => {
   });
 
   test("with no page behind it, the start says where answers come from, once", async () => {
-    await renderAt([homePath()]);
+    await renderAt([noContextPath()]);
 
     await toggle();
 
@@ -1945,7 +1992,11 @@ describe("an answer, quietly", () => {
     const toggleSteps: HTMLElement = screen.getByTestId(
       "ai-chat-live-steps-toggle",
     );
-    expect(toggleSteps).toHaveTextContent("3 steps");
+    /*
+     * Starting and the search: the model call that chose the search
+     * answered, and is no step of its own (issue #6437).
+     */
+    expect(toggleSteps).toHaveTextContent("2 steps");
     expect(toggleSteps).toHaveAttribute("aria-expanded", "false");
 
     await act(async () => {
@@ -1960,6 +2011,43 @@ describe("an answer, quietly", () => {
     expect(
       screen.getByRole("button", { name: "Stop generating" }),
     ).toBeInTheDocument();
+  });
+
+  /*
+   * Issue #6488: the chat runner closes a model call that failed for good
+   * with LlmCallFailed, as an investigation does. Its steps say which call
+   * failed - "Thinking · failed" - and nothing goes on spinning; the
+   * provider's words are the error notice's, once, not the step's too.
+   */
+  test("a model call that failed reads 'Thinking · failed' in its steps, with nothing still spinning", async () => {
+    server.messages.set(CONVERSATION_ID, workingConversation());
+    server.events = [
+      runEvent(0, AIRunEventType.RunStarted),
+      runEvent(1, AIRunEventType.LlmCallStarted),
+      runEvent(2, AIRunEventType.LlmCallFailed),
+    ];
+    await renderAt();
+
+    await toggle({ conversationId: CONVERSATION_ID });
+
+    // Nothing runs: the line says it is thinking about what comes next.
+    expect(screen.getByTestId("ai-chat-live-step")).toHaveTextContent(
+      "Thinking…",
+    );
+
+    const toggleSteps: HTMLElement = screen.getByTestId(
+      "ai-chat-live-steps-toggle",
+    );
+    // Starting, and the call that failed: a failed call is a step.
+    expect(toggleSteps).toHaveTextContent("2 steps");
+
+    await act(async () => {
+      fireEvent.click(toggleSteps);
+    });
+
+    const steps: HTMLElement = screen.getByTestId("ai-chat-live-steps");
+    expect(steps).toHaveTextContent("Thinking · failed");
+    expect(steps.querySelectorAll(".animate-spin")).toHaveLength(0);
   });
 
   test("the answer leads; its sources, its time and its actions sit on one row under it", async () => {
@@ -2128,7 +2216,7 @@ describe("the composer asks only what there is to choose", () => {
 
     await toggle();
 
-    expect(screen.queryByTitle("Choose AI provider")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Choose LLM provider")).not.toBeInTheDocument();
     expect(
       screen.getByTitle("Choose what the AI is allowed to do"),
     ).toBeInTheDocument();
@@ -2140,15 +2228,17 @@ describe("the composer asks only what there is to choose", () => {
     await toggle();
 
     await act(async () => {
-      fireEvent.click(screen.getByTitle("Choose AI provider"));
+      fireEvent.click(screen.getByTitle("Choose LLM provider"));
     });
-    const menu: HTMLElement = screen.getByRole("menu", { name: "AI provider" });
+    const menu: HTMLElement = screen.getByRole("menu", {
+      name: "LLM provider",
+    });
     expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(2);
 
     await pressKeys("Escape", {}, menu);
 
     expect(
-      screen.queryByRole("menu", { name: "AI provider" }),
+      screen.queryByRole("menu", { name: "LLM provider" }),
     ).not.toBeInTheDocument();
     expect(askAi()).not.toBeNull();
   });
@@ -2396,6 +2486,8 @@ describe("the questions follow the incident on screen", () => {
           type: AIChatPageContextType.Incident,
           entityId: INCIDENT_ID,
           entityTitle: "#42 Checkout latency above 2s",
+          // The page on screen, as its route: no id in it (#7062).
+          page: "/dashboard/:projectId/incidents/:id",
         },
       }),
     );
@@ -2501,7 +2593,7 @@ describe("the questions follow the incident on screen", () => {
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
     });
     await act(async () => {
-      navigate(homePath());
+      navigate(noContextPath());
     });
     await settle();
     await toggle();
@@ -2509,5 +2601,258 @@ describe("the questions follow the incident on screen", () => {
 
     expect(screen.queryByTestId("ai-chat-context")).not.toBeInTheDocument();
     expect(suggestionTitles()).not.toContain("Prevent a repeat");
+  });
+});
+
+/*
+ * THE ZONE THE DASHBOARD'S CHARTS ARE READ IN GOES WITH THE TURN (#7922).
+ *
+ * A chart Ask AI draws over more than a week reads its days on the server,
+ * and the chat draws them on the reader's calendar, so the panel sends the
+ * reader's zone (User Settings', else the browser's) with every question,
+ * and again with an approval, whose turn goes on to read and draw. A zone
+ * the Timezone list does not name is not sent: the server would drop it.
+ */
+describe("the reader's time zone goes with every question and approval (#7922)", () => {
+  afterEach(() => {
+    OneUptimeDate.setUserTimezone(null);
+  });
+
+  const approvalWaiting: () => void = (): void => {
+    server.messages.set(CONVERSATION_ID, [
+      message({
+        id: "a1111111-1111-4111-8111-111111111111",
+        role: AIChatMessageRole.User,
+        content: "Monitor https://acme.example",
+      }),
+      message({
+        id: "a5555555-5555-4555-8555-555555555555",
+        role: AIChatMessageRole.Assistant,
+        content: "",
+        status: AIChatMessageStatus.WaitingForApproval,
+        toolActions: [
+          {
+            id: "call_setup",
+            toolName: "set_up_website_monitoring",
+            title: "Set up website monitoring",
+            arguments: { url: "https://acme.example" },
+            isMutation: true,
+            requiresApproval: true,
+            status: AIChatToolActionStatus.Pending,
+          },
+        ],
+      }),
+    ]);
+  };
+
+  test.each([Timezone.AmericaNew_York, Timezone.AsiaKathmandu])(
+    "read in %s, a question carries it",
+    async (timezone: Timezone) => {
+      OneUptimeDate.setUserTimezone(timezone);
+      await renderAt();
+      await toggle();
+
+      await sendQuestion("Orders over the past month");
+
+      expect(sentRequests("/ai-chat/send-message")[0]!.data).toEqual(
+        expect.objectContaining({
+          content: "Orders over the past month",
+          timezone: timezone,
+        }),
+      );
+    },
+  );
+
+  test("changed while the panel is open, the next question carries the new zone", async () => {
+    OneUptimeDate.setUserTimezone(Timezone.EuropeLondon);
+    await renderAt();
+    await toggle();
+    OneUptimeDate.setUserTimezone(Timezone.AsiaKolkata);
+
+    await sendQuestion("Orders over the past month");
+
+    expect(sentRequests("/ai-chat/send-message")[0]!.data).toEqual(
+      expect.objectContaining({ timezone: Timezone.AsiaKolkata }),
+    );
+  });
+
+  test("a zone the list does not name is not sent", async () => {
+    const zone: SpyInstance<() => Timezone> = jest
+      .spyOn(OneUptimeDate, "getCurrentTimezone")
+      .mockReturnValue("Mars/Olympus_Mons" as Timezone);
+
+    try {
+      await renderAt();
+      await toggle();
+
+      await sendQuestion("Orders over the past month");
+
+      expect(sentRequests("/ai-chat/send-message")[0]!.data).not.toHaveProperty(
+        "timezone",
+      );
+    } finally {
+      zone.mockRestore();
+    }
+  });
+
+  test("the approval that resumes the answer carries it too", async () => {
+    OneUptimeDate.setUserTimezone(Timezone.AmericaNew_York);
+    approvalWaiting();
+    await renderAt();
+    await toggle({ conversationId: CONVERSATION_ID });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Run 1 action" }));
+    });
+    await settle();
+
+    expect(sentRequests("/ai-chat/respond-to-approval")[0]!.data).toEqual(
+      expect.objectContaining({
+        assistantMessageId: "a5555555-5555-4555-8555-555555555555",
+        timezone: Timezone.AmericaNew_York,
+      }),
+    );
+  });
+});
+
+/*
+ * THE LANGUAGE THE DASHBOARD IS READ IN GOES WITH THE TURN (#7247).
+ *
+ * A monitor Ask AI sets up names its criteria, and the incident and alert
+ * they open, in the language the person reads the Dashboard in, as the
+ * website guided setup does. The panel sends that language with every
+ * question, and again with an approval - a setup is made when it is
+ * approved - and sends the one the Dashboard is read in at that moment.
+ *
+ * Last in the file: it sets up the app's i18next, which the rest of the
+ * file runs without. The languages have no words here, so the panel
+ * reads in English and only the language it sends changes.
+ */
+describe("the language the Dashboard is read in goes with every question and approval (#7247)", () => {
+  beforeAll(async () => {
+    await i18next.use(initReactI18next).init({
+      lng: "en",
+      fallbackLng: "en",
+      resources: {
+        de: { translation: {} },
+        ar: { translation: {} },
+        ja: { translation: {} },
+      },
+      interpolation: { escapeValue: false },
+      keySeparator: false,
+      nsSeparator: false,
+    });
+  });
+
+  afterEach(async () => {
+    await act(async (): Promise<void> => {
+      await i18next.changeLanguage("en");
+    });
+  });
+
+  afterAll(async () => {
+    await act(async (): Promise<void> => {
+      await i18next.changeLanguage("en");
+    });
+  });
+
+  const readIn: (language: string) => Promise<void> = async (
+    language: string,
+  ): Promise<void> => {
+    await act(async (): Promise<void> => {
+      await i18next.changeLanguage(language);
+    });
+  };
+
+  const approvalWaiting: () => void = (): void => {
+    server.messages.set(CONVERSATION_ID, [
+      message({
+        id: "a1111111-1111-4111-8111-111111111111",
+        role: AIChatMessageRole.User,
+        content: "Monitor https://acme.example",
+      }),
+      message({
+        id: "a5555555-5555-4555-8555-555555555555",
+        role: AIChatMessageRole.Assistant,
+        content: "",
+        status: AIChatMessageStatus.WaitingForApproval,
+        toolActions: [
+          {
+            id: "call_setup",
+            toolName: "set_up_website_monitoring",
+            title: "Set up website monitoring",
+            arguments: { url: "https://acme.example" },
+            isMutation: true,
+            requiresApproval: true,
+            status: AIChatToolActionStatus.Pending,
+          },
+        ],
+      }),
+    ]);
+  };
+
+  test("in English, a question says so", async () => {
+    await renderAt();
+    await toggle();
+
+    await sendQuestion("Monitor https://acme.example");
+
+    expect(sentRequests("/ai-chat/send-message")[0]!.data).toEqual(
+      expect.objectContaining({
+        content: "Monitor https://acme.example",
+        language: "en",
+      }),
+    );
+  });
+
+  test.each(["de", "ar", "ja"])(
+    "read in %s, a question carries it",
+    async (language: string) => {
+      await readIn(language);
+      await renderAt();
+      await toggle();
+
+      await sendQuestion("Monitor https://acme.example");
+
+      expect(sentRequests("/ai-chat/send-message")[0]!.data).toEqual(
+        expect.objectContaining({
+          content: "Monitor https://acme.example",
+          language: language,
+        }),
+      );
+    },
+  );
+
+  test("switched while the panel is open, the next question carries the new one", async () => {
+    await renderAt();
+    await toggle();
+    await readIn("de");
+
+    await sendQuestion("Monitor https://acme.example");
+
+    expect(sentRequests("/ai-chat/send-message")[0]!.data).toEqual(
+      expect.objectContaining({ language: "de" }),
+    );
+  });
+
+  test("the approval that makes the setup carries it too", async () => {
+    await readIn("ar");
+    approvalWaiting();
+    await renderAt();
+    await toggle({ conversationId: CONVERSATION_ID });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Run 1 action" }));
+    });
+    await settle();
+
+    expect(sentRequests("/ai-chat/respond-to-approval")[0]!.data).toEqual(
+      expect.objectContaining({
+        conversationId: CONVERSATION_ID,
+        assistantMessageId: "a5555555-5555-4555-8555-555555555555",
+        decisions: [{ toolCallId: "call_setup", approved: true }],
+        language: "ar",
+      }),
+    );
   });
 });

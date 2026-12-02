@@ -205,7 +205,15 @@ describe("the Security Events menu", () => {
       ],
       [
         "Playbooks",
-        ["Playbooks", "Approvals", "Playbook Runs", "Protected Entities"],
+        [
+          "Playbooks",
+          "Approvals",
+          "Playbook Runs",
+          "Automatic Response",
+          "Blocklist",
+          "Blocklist Feeds",
+          "Protected Entities",
+        ],
       ],
       // What OneUptime AI does on its own; the triage is on each case.
       ["AI", ["Settings"]],
@@ -215,7 +223,9 @@ describe("the Security Events menu", () => {
        * fast a case at each priority must be worked right under the
        * priorities themselves; the rest of how its cases are kept - their
        * own fields, the text their notes start from, their numbers - as
-       * those products keep theirs; and Risk Scoring, about entities, last.
+       * those products keep theirs; Risk Scoring, about entities; and
+       * Erasure Requests, a person erased from Security Events on request
+       * (#10908), last.
        */
       [
         "Settings",
@@ -227,6 +237,7 @@ describe("the Security Events menu", () => {
           "Note Templates",
           "Numbering",
           "Risk Scoring",
+          "Erasure Requests",
         ],
       ],
     ]);
@@ -261,6 +272,9 @@ describe("the Security Events menu", () => {
       ["Playbooks", "SECURITY_PLAYBOOKS"],
       ["Approvals", "SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL"],
       ["Playbook Runs", "SECURITY_PLAYBOOK_RUNS"],
+      ["Automatic Response", "SECURITY_AUTOMATIC_RESPONSE"],
+      ["Blocklist", "SECURITY_BLOCKLIST"],
+      ["Blocklist Feeds", "SECURITY_BLOCKLIST_FEEDS"],
       ["Protected Entities", "SECURITY_PROTECTED_ENTITIES"],
       ["Settings", "SECURITY_EVENTS_SETTINGS_AI"],
       ["Connections", "SECURITY_EVENTS_CONNECTIONS"],
@@ -272,14 +286,16 @@ describe("the Security Events menu", () => {
       ["Note Templates", "SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATES"],
       ["Numbering", "SECURITY_EVENTS_SETTINGS_NUMBERING"],
       ["Risk Scoring", "SECURITY_EVENTS_SETTINGS_RISK_SCORING"],
+      ["Erasure Requests", "SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS"],
     ]);
   });
 
-  test("lights Hunts on a hunt's page, Entity Risk on an entity's, Watchlists on a list's and Note Templates on a template's, the pages in its layout no entry names", () => {
+  test("lights Hunts on a hunt's page, Entity Risk on an entity's, Watchlists on a list's, Blocklist Feeds on a feed's and Note Templates on a template's, the pages in its layout no entry names", () => {
     expect(getSecurityEventsMenuDetailPages()).toEqual([
       "SECURITY_EVENTS_HUNT_VIEW",
       "SECURITY_EVENTS_ENTITY_RISK_VIEW",
       "SECURITY_EVENTS_WATCHLIST_VIEW",
+      "SECURITY_BLOCKLIST_FEED_VIEW",
       "SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATE_VIEW",
     ]);
     expect(
@@ -294,6 +310,7 @@ describe("the Security Events menu", () => {
       ["Hunts", ["SECURITY_EVENTS_HUNT_VIEW"]],
       ["Entity Risk", ["SECURITY_EVENTS_ENTITY_RISK_VIEW"]],
       ["Watchlists", ["SECURITY_EVENTS_WATCHLIST_VIEW"]],
+      ["Blocklist Feeds", ["SECURITY_BLOCKLIST_FEED_VIEW"]],
       ["Note Templates", ["SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATE_VIEW"]],
     ]);
     // Not pages that open on their own, outside the menu.
@@ -305,6 +322,9 @@ describe("the Security Events menu", () => {
     );
     expect(SECURITY_EVENTS_DETAIL_PAGES).not.toContain(
       "SECURITY_EVENTS_WATCHLIST_VIEW",
+    );
+    expect(SECURITY_EVENTS_DETAIL_PAGES).not.toContain(
+      "SECURITY_BLOCKLIST_FEED_VIEW",
     );
   });
 
@@ -327,7 +347,7 @@ describe("the Security Events menu", () => {
     ).toEqual(Object.keys(SecurityEventsRoutePath).sort());
   });
 
-  test("folds the sections set up once - Detections, AI, Connections and Settings - and keeps the everyday ones open", () => {
+  test("folds the secondary sections - Detections, Playbooks, AI, Connections and Settings - and keeps the everyday ones open", () => {
     expect(
       SECURITY_EVENTS_MENU.map(
         (section: SecurityEventsMenuSection): [string, boolean] => {
@@ -339,8 +359,7 @@ describe("the Security Events menu", () => {
       ["Security Cases", false],
       ["Events", false],
       ["Detections", true],
-      // Open: a run held for an approval does nothing until somebody decides.
-      ["Playbooks", false],
+      ["Playbooks", true],
       ["AI", true],
       ["Connections", true],
       ["Settings", true],
@@ -512,7 +531,7 @@ describe("the case queue's pages are the queue's views", () => {
     );
   });
 
-  test("Playbooks lists the two runs pages after the playbooks, with their names and icons, then the protected entities", () => {
+  test("Playbooks lists the two runs pages after the playbooks, with their names and icons, then automatic response, the blocklist and the protected entities", () => {
     const items: Array<SecurityEventsMenuItem> =
       sectionTitled("Playbooks").items;
 
@@ -535,7 +554,12 @@ describe("the case queue's pages are the queue's views", () => {
         .map((item: SecurityEventsMenuItem): string => {
           return item.title;
         }),
-    ).toEqual(["Protected Entities"]);
+    ).toEqual([
+      "Automatic Response",
+      "Blocklist",
+      "Blocklist Feeds",
+      "Protected Entities",
+    ]);
   });
 });
 
@@ -715,6 +739,9 @@ describe("where each page says it is", () => {
       ["Security Events", "Playbooks"],
       ["Security Events", "Playbooks", "Approvals"],
       ["Security Events", "Playbooks", "Playbook Runs"],
+      ["Security Events", "Playbooks", "Automatic Response"],
+      ["Security Events", "Playbooks", "Blocklist"],
+      ["Security Events", "Playbooks", "Blocklist Feeds"],
       ["Security Events", "Playbooks", "Protected Entities"],
       ["Security Events", "AI", "Settings"],
       ["Security Events", "Connections"],
@@ -726,6 +753,7 @@ describe("where each page says it is", () => {
       ["Security Events", "Settings", "Note Templates"],
       ["Security Events", "Settings", "Numbering"],
       ["Security Events", "Settings", "Risk Scoring"],
+      ["Security Events", "Settings", "Erasure Requests"],
     ]);
   });
 

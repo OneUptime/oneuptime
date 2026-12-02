@@ -33,6 +33,15 @@ import useDashboardNavigationItems, {
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/NavigationItems";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests leave that read unanswered: refused at
+ * once, as the network refused it, and the menu lists every product
+ * (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project-products"]);
 
 /*
  * "OneUptime is really complicated to use." Part of knowing where you are is
@@ -206,21 +215,24 @@ function pagesUnder(area: string): Array<ProjectPage> {
 
 /*
  * The pages of a project that belong to no product, so the bar rightly names
- * none: Home and the lists its tiles open (Home is its own item, left of the
- * products), the project's address itself (it sends the user to Home), the
- * SSO sign-in page (it hides the nav bar) and three addresses no page is
- * mounted at any more.
+ * none: Home (its own item, left of the products - the lists its numbers
+ * open are the products' own, so the bar names their product), Setup health
+ * (#6812: a page of Home about the whole project, whose findings in Monitors,
+ * Incidents, Alerts, On-Call and Status Pages each open their product's own
+ * page), the project's address itself (it sends the user to Home), the SSO
+ * sign-in page (it hides the nav bar) and three addresses no page is mounted
+ * at any more.
  */
 const PAGES_OF_NO_PRODUCT: Array<string> = [
   PageMap.INIT_PROJECT,
   PageMap.PROJECT_SSO,
   PageMap.HOME,
-  PageMap.HOME_ACTIVE_INCIDENTS,
-  PageMap.HOME_ACTIVE_ALERTS,
-  PageMap.HOME_ACTIVE_EPISODES,
-  PageMap.HOME_ACTIVE_INCIDENT_EPISODES,
-  PageMap.HOME_NOT_OPERATIONAL_MONITORS,
-  PageMap.HOME_ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
+  PageMap.HOME_CONNECT,
+  PageMap.HOME_SETUP_HEALTH,
+  PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+  // Ask AI opens the header side drawer and bounces back; it is not a Products menu page.
+  PageMap.AI_COPILOT,
+  PageMap.AI_COPILOT_CONVERSATION,
   PageMap.AUTOMATION_SCRIPTS,
   PageMap.REPORTS,
   PageMap.ERROR_TRACKER,
@@ -381,11 +393,16 @@ describe("every page of a project names where it is", () => {
     }
   });
 
-  test("User Settings still opens on Notification Methods", () => {
+  /*
+   * User Settings' own address: it forwards to the setup checklist while
+   * essential steps are left on it, and to Notification Methods after
+   * (#7039, UserSettingsLanding).
+   */
+  test("User Settings opens its own address, which picks the first page", () => {
     const items: DashboardNavigationItems = readCatalog();
 
     expect(items.rightElement.route.toString()).toBe(
-      `/dashboard/${PROJECT_ID}/user-settings/notification-methods`,
+      `/dashboard/${PROJECT_ID}/user-settings/`,
     );
   });
 
@@ -488,7 +505,7 @@ describe("what the nav bar reads, on the pages it used to get wrong", () => {
         name: copy("navbar.userSettings"),
       });
       expect(userSettings).toHaveAttribute("aria-current", "page");
-      expect(userSettings).toHaveClass("bg-gray-100", "text-gray-900");
+      expect(userSettings).toHaveClass("bg-indigo-50", "text-indigo-700");
     },
   );
 
@@ -499,7 +516,7 @@ describe("what the nav bar reads, on the pages it used to get wrong", () => {
       name: copy("navbar.userSettings"),
     });
     expect(userSettings).not.toHaveAttribute("aria-current");
-    expect(userSettings).not.toHaveClass("bg-gray-100");
+    expect(userSettings).not.toHaveClass("bg-indigo-50");
   });
 
   test("Home is the current page on Home, and only there", () => {

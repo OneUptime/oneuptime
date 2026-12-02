@@ -6,7 +6,6 @@ import Monitor from "../../Models/DatabaseModels/Monitor";
 import AlertFeedService from "./AlertFeedService";
 import AlertPrivacyRuleService from "./AlertPrivacyRuleService";
 import AlertService from "./AlertService";
-import MonitorService from "./MonitorService";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
 import { Red500 } from "../../Types/BrandColors";
 import Select from "../Types/Database/Select";
@@ -14,17 +13,26 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { MarkdownText, mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import logger, { LogAttributes } from "../Utils/Logger";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import PatternWorkScope, { RuleEvaluation } from "../Utils/PatternWorkScope";
+import ObjectID from "../../Types/ObjectID";
+import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
+import {
+  PrivacyRulePlan,
+  getPrivacyRulesThatApply,
+  makePrivacyRulePlan,
+} from "../Utils/Rules/PrivacyRulePlan";
 
 class AlertPrivacyRuleEngineServiceClass
   implements RuleRunEngine<Alert, AlertPrivacyRule>
@@ -78,23 +86,9 @@ class AlertPrivacyRuleEngineServiceClass
     }
 
     try {
-      const rules: Array<AlertPrivacyRule> =
-        await AlertPrivacyRuleService.findBy({
-          query: {
-            projectId: alert.projectId,
-            isEnabled: true,
-          },
-          props: { isRoot: true },
-          select: this.ruleSelect,
-          limit: MAX_RULES_EVALUATED_PER_PROJECT,
-          skip: 0,
-        });
-
-      logIfRuleReadWasTruncated({
-        ruleKind: "AlertPrivacyRule",
-        projectId: alert.projectId,
-        rulesRead: rules.length,
-      });
+      const rules: Array<AlertPrivacyRule> = await this.getEnabledRules(
+        alert.projectId,
+      );
 
       if (rules.length === 0) {
         return false;
@@ -116,45 +110,56 @@ class AlertPrivacyRuleEngineServiceClass
   }
 
   /*
-   * "Run now": the same evaluation, for an alert that already exists and
-   * only the rules being run.
+   * The project's enabled rules, as every evaluation of a new alert reads
+   * them - the create and "When this goes down" alike. Kept until any of
+   * the project's rules changes (RuleSetCache).
    */
   @CaptureSpan()
-  public async applyRulesToExistingResource(
-    data: ApplyRulesToExistingResourceData<Alert, AlertPrivacyRule>,
-  ): Promise<RuleApplicationResult> {
-    try {
-      return await this.applyRules({
-        alert: data.resource,
-        rules: data.rules,
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertPrivacyRule>> {
+    const rules: Array<AlertPrivacyRule> =
+      await RuleSetCache.findEnabledRules<AlertPrivacyRule>({
+        service: AlertPrivacyRuleService,
+        projectId: projectId,
+        select: this.ruleSelect,
       });
-    } catch (error) {
-      logger.error(`Error running alert privacy rules: ${error}`, {
-        projectId: data.resource.projectId?.toString(),
-        alertId: data.resource.id?.toString(),
-      } as LogAttributes);
 
-      return RuleApplicationResultUtil.failed();
-    }
+    logIfRuleReadWasTruncated({
+      ruleKind: "AlertPrivacyRule",
+      projectId: projectId,
+      rulesRead: rules.length,
+    });
+
+    return rules;
   }
 
+  /*
+   * Which of `rules` make the alert private (PrivacyRulePlan) - read, never
+   * written. The create and a run carry it out (applyRules), and "When this
+   * goes down" (WhoIsToldService) reads it for the alert a monitor's
+   * criteria would open, held in memory (#7213). The monitor is read
+   * through `monitorCache`: one shared by many matchings, or seeded with a
+   * monitor not saved yet.
+   */
   @RuleEvaluation()
-  private async applyRules(data: {
+  public async planRules(data: {
     alert: Alert;
     rules: Array<AlertPrivacyRule>;
-  }): Promise<RuleApplicationResult> {
-    const { alert, rules } = data;
-
-    if (!alert.id || !alert.projectId || rules.length === 0) {
-      return RuleApplicationResultUtil.noMatch();
-    }
-
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<PrivacyRulePlan<AlertPrivacyRule>> {
     const matchedRules: Array<AlertPrivacyRule> = [];
     const uncheckedRules: Array<AlertPrivacyRule> = [];
+    const monitorCache: MonitorRuleCriteriaCache =
+      data.monitorCache || new MonitorRuleCriteriaCache();
 
-    for (const rule of rules) {
+    for (const rule of data.rules) {
       const stoppedBefore: number = PatternWorkScope.stoppedQuestions();
-      const matches: boolean = await this.doesAlertMatchRule(alert, rule);
+      const matches: boolean = await this.doesAlertMatchRule(
+        data.alert,
+        rule,
+        monitorCache,
+      );
 
       if (matches) {
         matchedRules.push(rule);
@@ -170,9 +175,59 @@ class AlertPrivacyRuleEngineServiceClass
       }
     }
 
-    if (matchedRules.length === 0 && uncheckedRules.length === 0) {
+    return makePrivacyRulePlan({
+      matchedRules: matchedRules,
+      uncheckedRules: uncheckedRules,
+    });
+  }
+
+  /*
+   * "Run now": the same evaluation, for an alert that already exists and
+   * only the rules being run.
+   */
+  @CaptureSpan()
+  public async applyRulesToExistingResource(
+    data: ApplyRulesToExistingResourceData<Alert, AlertPrivacyRule>,
+  ): Promise<RuleApplicationResult> {
+    try {
+      return await this.applyRules({
+        alert: data.resource,
+        rules: data.rules,
+        props: data.props,
+      });
+    } catch (error) {
+      logger.error(`Error running alert privacy rules: ${error}`, {
+        projectId: data.resource.projectId?.toString(),
+        alertId: data.resource.id?.toString(),
+      } as LogAttributes);
+
+      return RuleApplicationResultUtil.failed();
+    }
+  }
+
+  // Carries the plan out (planRules): the one place a privacy rule writes.
+  private async applyRules(data: {
+    alert: Alert;
+    rules: Array<AlertPrivacyRule>;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<RuleApplicationResult> {
+    const { alert, rules } = data;
+
+    if (!alert.id || !alert.projectId || rules.length === 0) {
       return RuleApplicationResultUtil.noMatch();
     }
+
+    const plan: PrivacyRulePlan<AlertPrivacyRule> = await this.planRules({
+      alert: alert,
+      rules: rules,
+    });
+
+    if (!plan.makesPrivate) {
+      return RuleApplicationResultUtil.noMatch();
+    }
+
+    const { matchedRules, uncheckedRules } = plan;
 
     /*
      * The create hook returns before evaluating an already-private alert; a
@@ -185,7 +240,7 @@ class AlertPrivacyRuleEngineServiceClass
     await AlertService.updateOneById({
       id: alert.id,
       data: { isPrivate: true },
-      props: { isRoot: true },
+      props: RuleRunWriteProps.get(data.props),
     });
 
     // Mirror in memory so downstream onCreateSuccess steps see the change.
@@ -224,9 +279,11 @@ class AlertPrivacyRuleEngineServiceClass
        * The rules that matched; or, when none did, the ones that could not
        * be checked in full and so counted as matching.
        */
-      const ruleNames: Array<string> = (
-        matchedRules.length > 0 ? matchedRules : uncheckedRules
-      )
+      const ruleNames: Array<string> = getPrivacyRulesThatApply({
+        matchedRules: matchedRules,
+        uncheckedRules: uncheckedRules,
+        makesPrivate: true,
+      })
         .map((r: AlertPrivacyRule) => {
           return r.name?.toString() || "Unnamed Rule";
         })
@@ -247,7 +304,7 @@ class AlertPrivacyRuleEngineServiceClass
               ruleNames: ruleNames,
             });
 
-      const feedInfoInMarkdown: MarkdownText = mdText`${headline}\n\nAlert has been marked **private** — visible only to its owners, project admins, and project owners.`;
+      const feedInfoInMarkdown: MarkdownText = mdText`${headline}\n\nAlert has been marked **private** — visible only to its owners, Project Admins, and Project Owners.`;
 
       await AlertFeedService.createAlertFeedItem({
         alertId: alert.id,
@@ -273,6 +330,7 @@ class AlertPrivacyRuleEngineServiceClass
   private async doesAlertMatchRule(
     alert: Alert,
     rule: AlertPrivacyRule,
+    monitorCache: MonitorRuleCriteriaCache = new MonitorRuleCriteriaCache(),
   ): Promise<boolean> {
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
@@ -290,7 +348,11 @@ class AlertPrivacyRuleEngineServiceClass
       matchesLegacyRule: async (
         legacyRule: AlertPrivacyRule,
       ): Promise<boolean> => {
-        return await this.doesAlertMatchLegacyRule(alert, legacyRule);
+        return await this.doesAlertMatchLegacyRule(
+          alert,
+          legacyRule,
+          monitorCache,
+        );
       },
     });
   }
@@ -298,6 +360,7 @@ class AlertPrivacyRuleEngineServiceClass
   private async doesAlertMatchLegacyRule(
     alert: Alert,
     rule: AlertPrivacyRule,
+    monitorCache: MonitorRuleCriteriaCache,
   ): Promise<boolean> {
     if (rule.monitors && rule.monitors.length > 0) {
       if (!alert.monitorId) {
@@ -354,15 +417,10 @@ class AlertPrivacyRuleEngineServiceClass
       if (!alert.monitorId) {
         return false;
       }
-      const monitor: Monitor | null = await MonitorService.findOneById({
-        id: alert.monitorId,
-        select: {
-          name: true,
-          description: true,
-          labels: { _id: true },
-        },
-        props: { isRoot: true },
-      });
+      // Its name, description and labels (MonitorRuleCriteriaCache.getMonitor).
+      const monitor: Monitor | null = await monitorCache.getMonitor(
+        alert.monitorId,
+      );
       if (!monitor) {
         return false;
       }

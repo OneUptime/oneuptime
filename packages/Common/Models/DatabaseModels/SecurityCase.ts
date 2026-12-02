@@ -19,6 +19,7 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -27,6 +28,11 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityCaseAiVerdict from "../../Types/SecurityCase/SecurityCaseAiVerdict";
+import {
+  SecurityCaseAiResponseState,
+  SecurityCaseHandOffReason,
+} from "../../Types/SecurityCase/SecurityCaseAi";
+import { SecurityCaseAiHoldOutcome } from "../../Types/SecurityCase/SecurityCaseAiHold";
 import SecurityCaseVerdict from "../../Types/SecurityCase/SecurityCaseVerdict";
 import SecurityDetectionSource from "../../Types/SecurityCase/SecurityDetectionSource";
 import {
@@ -56,6 +62,15 @@ import {
  * project-wide Viewer must not be handed by default. Working a case
  * (assigning, changing status and priority, closing) is the Member tier's
  * job; deleting one destroys that trail, so it is the Admin tier's.
+ */
+/*
+ * Through a relation too (#10310). A data security issue names the case it
+ * is worked in, and a custom role that reads issues reads the issue: of the
+ * case, which one it is, by its number, and nothing of the investigation.
+ * Its title, verdict, status and priority, who it is assigned to, where it
+ * came from, its detections, its incident and its due and missed dates are
+ * held to the case's own read (RelationReaders.ColumnReaders), as the rest
+ * of a case is.
  */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -229,6 +244,7 @@ export default class SecurityCase extends BaseModel {
     required: true,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Title",
     description: "What the case is about, in a line.",
   })
@@ -300,6 +316,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Status ID",
     description:
       "ID of the case's status. Optional on create: a new case starts in the project's new status.",
@@ -355,6 +372,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Priority ID",
     description:
       "ID of the case's priority. Optional on create: a case opened by hand starts at the project's medium priority.",
@@ -377,6 +395,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SecurityCaseVerdict),
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Verdict",
     description:
       "What the case turned out to be, set when it is closed: True Positive, Benign Positive, False Positive or Undetermined.",
@@ -441,6 +460,7 @@ export default class SecurityCase extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Assigned To User ID",
     description: "ID of the person working the case.",
   })
@@ -487,6 +507,7 @@ export default class SecurityCase extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Assigned To Team ID",
     description: "ID of the team whose queue the case is in.",
   })
@@ -504,6 +525,7 @@ export default class SecurityCase extends BaseModel {
     allowedValues: Object.values(SecurityDetectionSource),
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Source",
     description:
       "What opened the case: a Detection Rule, Threat Intel, a Connected Product, Entity Risk, or a person (Manual).",
@@ -600,6 +622,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Number,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Detection Count",
     description: "How many distinct detections the case holds.",
     defaultValue: 0,
@@ -617,6 +640,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "First Detected At",
     description: "When the case's earliest detection fired.",
   })
@@ -632,6 +656,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Last Detected At",
     description: "When a detection of the case last fired.",
   })
@@ -646,6 +671,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Acknowledged At",
     description:
       "When somebody first took the case on: assigned it to a person, or moved it out of New. The time to acknowledge is measured to here.",
@@ -661,6 +687,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Contained At",
     description:
       "When the case first reached Contained. The time to contain is measured to here.",
@@ -671,12 +698,51 @@ export default class SecurityCase extends BaseModel {
   })
   public containedAt?: Date = undefined;
 
+  /*
+   * TIME TO BLOCK (#10350): when an automatic response policy's block of
+   * one of the case's addresses first took hold at an edge, and how long
+   * that was after the address's first malicious request. Written once, by
+   * OneUptime, as the block takes hold.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Blocked At",
+    description:
+      "When an automatic response policy's block of one of the case's addresses first took hold at an edge.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public blockedAt?: Date = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Number,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Time to Block (Seconds)",
+    description:
+      "Seconds from the address's first malicious request to an automatic response policy's block of it taking hold.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public timeToBlockInSeconds?: number = undefined;
+
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Closed At",
     description:
       "When the case was closed. Cleared if it is reopened. The time to close is measured to here.",
@@ -702,6 +768,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Acknowledge By",
     description:
       "When the case must be acknowledged by, from its priority's Acknowledge Within target. Empty when its priority has no target, or when it was acknowledged as it opened.",
@@ -717,6 +784,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Contain By",
     description:
       "When the case must be contained or closed by, from its priority's Contain Within target. Empty when its priority has no target.",
@@ -746,6 +814,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Acknowledge Target Missed At",
     description:
       "When the case passed its acknowledge due time without being acknowledged. Empty while it has not.",
@@ -775,6 +844,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Contain Target Missed At",
     description:
       "When the case passed its contain due time without being contained or closed. Empty while it has not.",
@@ -794,6 +864,7 @@ export default class SecurityCase extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Next Due At",
     description:
       "The earliest due time of a response target the case has not met yet, a missed one included. Empty when every target is met or the case has none.",
@@ -823,6 +894,29 @@ export default class SecurityCase extends BaseModel {
     nullable: true,
   })
   public nextTargetCheckAt?: Date = undefined;
+
+  /*
+   * When OneUptime next checks the steps of the case's Response Plan
+   * itself (#10340, Server/Utils/SecurityCase/StepChecks): now, as the case
+   * opens and whenever something changes what a step's check would find -
+   * a task ticked, a playbook step finished, the case reopened - then as
+   * often as its steps need. The every-minute check reads the cases whose
+   * moment has come, by this index. Empty once the case is closed.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @Index()
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "Next Step Check At",
+    description:
+      "When OneUptime next checks the steps of the case's Response Plan itself. Empty once the case is closed.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public nextStepCheckAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -929,9 +1023,16 @@ export default class SecurityCase extends BaseModel {
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
+  /*
+   * Indexed: deleting the record it points at finds these rows by it
+   * (the foreign key's ON DELETE), as the purge of resolved incidents
+   * and alerts does in batches (#6903), without reading the whole table.
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Incident ID",
     description: "ID of the OneUptime incident declared for this case.",
   })
@@ -1049,6 +1150,207 @@ export default class SecurityCase extends BaseModel {
   })
   public aiTriagePromptInjectionSuspected?: boolean = undefined;
 
+  /*
+   * The case's exposure assessment (#10377), when it is about a data store
+   * that was exposed: which store, who started it, where a person said the
+   * people live, and OneUptime AI's write-up - what it means and the three
+   * notices it drafted or a person edited - with the facts each rests on
+   * (Types/DataSecurity/ExposureAssessment). Never read through the API:
+   * it names what the store holds, so its own route serves it, to the
+   * case's readers who may read the store's findings too.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Exposure Assessment",
+    description:
+      "The case's exposure assessment: which store, where the people live, and OneUptime AI's write-up and drafted notices, with the facts each rests on.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public exposureAssessment?: JSONObject = undefined;
+
+  /*
+   * Where OneUptime AI stands on the case when it works it (#10352,
+   * Types/SecurityCase/SecurityCaseAi): Working once it took the case (the
+   * case is on OneUptime AI's queue), Waiting For People while it waits for
+   * an approval or a person's step, Handed To People once it handed the
+   * case over - and why, below - and Finished once the case is closed.
+   * Empty for a case OneUptime AI never worked. Only OneUptime writes it.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    computed: true,
+    allowedValues: Object.values(SecurityCaseAiResponseState),
+    title: "AI Response State",
+    description:
+      "Where OneUptime AI stands on the case when it works it: Working, WaitingForPeople, HandedToPeople or Finished. Empty for a case OneUptime AI never worked.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public aiResponseState?: SecurityCaseAiResponseState = undefined;
+
+  // Why OneUptime AI last handed the case to people (SecurityCaseHandOffReason).
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    computed: true,
+    allowedValues: Object.values(SecurityCaseHandOffReason),
+    title: "AI Hand Off Reason",
+    description:
+      "Why OneUptime AI last handed the case to people, such as SteeringText, HighestPriority or ProtectedTarget.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public aiHandOffReason?: SecurityCaseHandOffReason = undefined;
+
+  /*
+   * When OneUptime AI next looks at the case while it works it: now, when
+   * something it waits on changes (an approval decided, a step's check, a
+   * new detection), else when what it waits on is due - the end of the
+   * quiet window before it closes the case. The every-minute job reads the
+   * cases whose moment has come, by this index (SecurityCaseResponse).
+   * Empty when OneUptime AI is not working the case.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @Index()
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "AI Next Look At",
+    description:
+      "When OneUptime AI next looks at the case while it works it. Empty when it is not working the case.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiNextLookAt?: Date = undefined;
+
+  // When OneUptime AI took the case: what the overview's times "with AI" count.
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "AI Took Case At",
+    description:
+      "When OneUptime AI took the case to work it. Empty for a case it never took.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiTookCaseAt?: Date = undefined;
+
+  /*
+   * When OneUptime AI closed the case - on its own, or once a person
+   * approved its close: the overview's "resolved by OneUptime AI". Cleared
+   * when the case is reopened.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "AI Closed At",
+    description:
+      "When OneUptime AI closed the case, on its own or once a person approved it. Empty for a case it did not close.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiClosedAt?: Date = undefined;
+
+  /*
+   * OneUptime AI responding first to the case (#10353,
+   * Types/SecurityCase/SecurityCaseAiHold): Holding while the notice people
+   * get when it opens, and the Page On-Call steps its playbooks reach on
+   * their own, wait for OneUptime AI; then how the hold ended - resolved
+   * with nobody alerted, handed to people (and why), or stopped by a
+   * person. Empty for a case never held. Only OneUptime writes it.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    computed: true,
+    allowedValues: Object.values(SecurityCaseAiHoldOutcome),
+    title: "AI Hold Outcome",
+    description:
+      "Whether OneUptime AI is responding first to the case before anyone is alerted (Holding), and how that ended: Resolved with nobody alerted, handed to people (NeedsApproval, HandedOff, TimeRanOut and the rest), or stopped by a person (PageNow, TakenByPerson) or a priority rise (RoseInPriority). Empty for a case never held.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public aiHoldOutcome?: SecurityCaseAiHoldOutcome = undefined;
+
+  /*
+   * When the hold time runs out while OneUptime AI responds first: people
+   * are alerted then, if nothing ended the hold before. The every-minute
+   * review reads the held cases by this index (SecurityCaseAiHold); empty
+   * once the hold ends.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @Index()
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "AI Hold Until",
+    description:
+      "When people are alerted about the case at the latest while OneUptime AI responds first to it. Empty when it is not held.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiHoldUntil?: Date = undefined;
+
+  // When the hold ended: what the digest and the summary measure to.
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "AI Hold Ended At",
+    description:
+      "When OneUptime AI's hold of the case's alerts ended. Empty while it holds them, and for a case never held.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiHoldEndedAt?: Date = undefined;
+
+  /*
+   * The person who ended the hold - pressed Page now, or took the case -
+   * who is not alerted about what they did. Empty when OneUptime ended it.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    computed: true,
+    title: "AI Hold Ended By User ID",
+    description:
+      "The person who ended OneUptime AI's hold of the case's alerts, by pressing Page now or taking the case. Empty when OneUptime ended it.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public aiHoldEndedByUserId?: ObjectID = undefined;
+
   @ColumnAccessControl({
     create: createPermissions,
     read: readPermissions,
@@ -1123,47 +1425,4 @@ export default class SecurityCase extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "The person who deleted the case.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the person who deleted the case.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

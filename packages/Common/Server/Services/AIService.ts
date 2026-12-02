@@ -15,6 +15,7 @@ import LLMService, {
 import LLMCallTelemetry from "../Utils/LLM/LLMCallTelemetry";
 import LLMPromptCacheKey from "../Utils/LLM/LLMPromptCacheKey";
 import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import { Attributes, Span, trace } from "@opentelemetry/api";
 import LlmProvider from "../../Models/DatabaseModels/LlmProvider";
 import LlmLog from "../../Models/DatabaseModels/LlmLog";
@@ -35,6 +36,7 @@ import ProjectAiDailyLimits, {
   ProjectAiDailyUsage,
 } from "../../Types/AI/ProjectAiDailyLimits";
 import AiTokenCount from "../../Types/AI/AiTokenCount";
+import { getRecordAiTokenLimitRunError } from "../../Types/AI/RecordAiTokenLimit";
 import ProjectAiDailyLimitOwnerNotice from "../Utils/AI/ProjectAiDailyLimitOwnerNotice";
 import AiCreditsUsedUpOwnerNotice from "../Utils/AI/AiCreditsUsedUpOwnerNotice";
 import { PROJECT_AI_CREDITS_USED_UP_MESSAGE } from "../../Utils/Project/ProjectBalance";
@@ -196,6 +198,181 @@ export const AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE: string =
   "AI Data Security Field Suggestion";
 
 /*
+ * The LlmLog feature name for OneUptime AI's verdicts on the Data Security
+ * findings that wait for a person (DataSecurityFindingVerdicts, #10372):
+ * after a store's scan, at most two constrained calls judge its Low
+ * findings, the field suggestions and the findings with a sign of a wrong
+ * match, from their facts and the team's earlier decisions - with no human
+ * in the loop, and every store's scan can start one, so the daily budget
+ * covers it. Its AI Logs rows keep no previews, as every Data Security
+ * call's do not.
+ */
+export const AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE: string =
+  "AI Data Security Finding Verdicts";
+
+/*
+ * The LlmLog feature name for Explain with AI on a Data Security issue
+ * (DataSecurityAPI): one request, started by a person on the issue's page
+ * and answered while they wait. Not autonomous. Written since Explain
+ * shipped, before labels were constants, so its value keeps that spelling:
+ * stored labels are never renamed (#10361). Its AI Logs rows keep no
+ * previews - which store holds what, and how it is exposed, is the issue's
+ * to tell, and AI Logs are every Project Member's and Viewer's to read.
+ */
+export const AI_DATA_SECURITY_ISSUE_EXPLANATION_FEATURE: string =
+  "DataSecurityIssueExplanation";
+
+/*
+ * The LlmLog feature name for OneUptime AI's own analysis of a new or
+ * reopened Data Security issue (DataSecurityIssueAnalysis, #10364): the
+ * explanation Explain with AI writes, written with no one pressing it, as
+ * the project's Data Security AI rules say - out of the box, for every
+ * Critical and High issue. A scan can open many issues at once, so the
+ * daily budget covers it. Its AI Logs rows keep no previews, as Explain's
+ * do not.
+ */
+export const AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE: string =
+  "AI Data Security Issue Analysis";
+
+/*
+ * The LlmLog feature name for OneUptime AI's owner proposals for data
+ * stores (DataStoreOwnerPlanner, #10374): one constrained call per store
+ * that has no owners, picking from the evidence of who owns it. Started
+ * by an issue that opens, the day's new stores and a cloud connection's
+ * first read - one read can find hundreds of stores - so the daily budget
+ * covers it. Its AI Logs rows keep no previews, as every Data Security
+ * call's do not.
+ */
+export const AI_DATA_SECURITY_STORE_OWNERS_FEATURE: string =
+  "AI Data Security Store Owners";
+
+/*
+ * The LlmLog feature name for OneUptime AI's name for a group of Data
+ * Security issues one mistake made (DataSecurityIssueGroupNaming, #10370):
+ * one constrained call per group whose facts changed, written from those
+ * facts only, after the grouping that follows an evaluation - with no one
+ * pressing it, and one evaluation can form several groups, so the daily
+ * budget covers it. Its AI Logs rows keep no previews, as every Data
+ * Security call's do not.
+ */
+export const AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE: string =
+  "AI Data Security Issue Group Name";
+
+/*
+ * The LlmLog feature name for the scrub rules OneUptime AI writes for the
+ * telemetry findings no rule of Scrub It's can hide (ScrubRuleWriter,
+ * #10366): one constrained call per issue it contains, from each finding's
+ * data type, place, the names around it and the shapes of its values -
+ * never a value. Started by an issue that opens, or a new finding of one,
+ * so the daily budget covers it. Its AI Logs rows keep no previews, as
+ * every Data Security call's do not.
+ */
+export const AI_DATA_SECURITY_SCRUB_RULES_FEATURE: string =
+  "AI Data Security Scrub Rules";
+
+/*
+ * The LlmLog feature name for OneUptime AI's read of the Sensitive data
+ * section of a pull request's production review (PullRequestLeakReview,
+ * #10376): one constrained call per
+ * review whose rules found sensitive data in the change, started by every
+ * push to a pull request of a repository with Production Review on - so
+ * storm-shaped, with no human in the loop. Its AI Logs rows keep no
+ * previews, as every Data Security call's do not: the diff it reads is the
+ * repository's, and the AI Logs are every Project Member's to read.
+ */
+export const AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE: string =
+  "AI Data Security Pull Request Review";
+
+/*
+ * The LlmLog feature name for OneUptime AI's drafts of a store's record of
+ * processing (RecordOfProcessingDrafter, #10375) written on their own: one
+ * constrained call per store with personal data whose drafts' facts
+ * changed, in the daily run, with no one pressing it - a project can hold
+ * hundreds of such stores - so the daily budget covers it. Its AI Logs
+ * rows keep no previews, as every Data Security call's do not.
+ */
+export const AI_DATA_SECURITY_RECORD_DRAFT_FEATURE: string =
+  "AI Data Security Record Draft";
+
+/*
+ * The same drafts when a person asks for one store's on Review Drafts
+ * (#10375): one request, answered while they wait. Not autonomous - the
+ * project's daily limits cover it like any other request.
+ */
+export const AI_DATA_SECURITY_RECORD_DRAFT_REQUEST_FEATURE: string =
+  "AI Data Security Record Draft Request";
+
+/*
+ * The LlmLog feature name for a store's data protection impact assessment
+ * (ImpactAssessmentDrafter, #10375): one request, started by a person on
+ * the store's Impact Assessment and answered while they wait. Not
+ * autonomous.
+ */
+export const AI_DATA_SECURITY_IMPACT_ASSESSMENT_FEATURE: string =
+  "AI Data Security Impact Assessment";
+
+/*
+ * The LlmLog feature name for a framework's audit evidence
+ * (AuditEvidenceDrafter, #10375): one request for the framework's
+ * requirements, started by a person on its Audit Evidence and answered
+ * while they wait. Not autonomous.
+ */
+export const AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE: string =
+  "AI Data Security Audit Evidence";
+
+/*
+ * The LlmLog feature name for the data types OneUptime AI drafts from the
+ * fields scans could not place (DataTypeDiscovery, #10371): one constrained
+ * call per group of fields that share an unknown shape across stores, from
+ * their names and shapes - never a value - started by the scans that kept
+ * them, with no one pressing it, so the daily budget covers it. Its AI Logs
+ * rows keep no previews, as every Data Security call's do not.
+ */
+export const AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE: string =
+  "AI Data Security Data Type Draft";
+
+/*
+ * The LlmLog feature name for Describe It on the data type form
+ * (DataTypeFromSentence, #10371): one request, started by a person from a
+ * sentence and the shapes of their examples - never the examples - and
+ * answered while they wait. Not autonomous. Its AI Logs rows keep no
+ * previews, as every Data Security call's do not.
+ */
+export const AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE: string =
+  "AI Data Security Data Type Describe";
+
+/*
+ * The LlmLog feature name for a Data Security rule drafted from a sentence
+ * (RuleFromSentence, #10378): one request, started by a person asking Ask
+ * AI or an agent through the MCP server for a residency, owner or label
+ * rule in their own words - never a store, a finding or a value - and
+ * answered while they wait. Not autonomous. Its AI Logs rows keep no
+ * previews, as every Data Security call's do not.
+ */
+export const AI_DATA_SECURITY_RULE_DRAFT_FEATURE: string =
+  "AI Data Security Rule Draft";
+
+/*
+ * The LlmLog feature name for OneUptime AI's write-up of an exposure's
+ * assessment (ExposureAssessmentDrafter, #10377) written on its own: one
+ * constrained call per security case Data Security opens for a Critical
+ * exposure of a store with Restricted or Confidential data, with no one
+ * pressing it - one scan can open several - so the daily budget covers
+ * it. Its AI Logs rows keep no previews, as every Data Security call's do
+ * not.
+ */
+export const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE: string =
+  "AI Data Security Exposure Assessment";
+
+/*
+ * The same write-up when a person asks for it on a case's Was It a
+ * Breach? card (#10377): one request, answered while they wait. Not
+ * autonomous - the project's daily limits cover it like any other request.
+ */
+export const AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_REQUEST_FEATURE: string =
+  "AI Data Security Exposure Assessment Request";
+
+/*
  * The LlmLog feature name for drafting a detection rule from a description
  * (DetectionRuleDraft): one request, started by a person on the Detection
  * Rules form and answered while they wait. Not autonomous - the project's
@@ -214,6 +391,16 @@ export const AI_DETECTION_RULE_DRAFT_FEATURE: string =
 export const AI_DATA_CHECK_DRAFT_FEATURE: string = "AI Data Check Draft";
 
 /*
+ * The LlmLog feature name for converting one query of a dashboard or an
+ * alert rule being imported from Grafana, Prometheus or Datadog
+ * (ImportQueryConversion): one request, started by a person on the
+ * import's preview and answered while they wait. Not autonomous, like a
+ * detection rule's draft.
+ */
+export const AI_IMPORT_QUERY_CONVERSION_FEATURE: string =
+  "AI Import Query Conversion";
+
+/*
  * The pre-rename values of the six labels that carried the "Sentinel" codename.
  * These are NOT written by anything any more — they exist only so the daily
  * budget keeps counting rows that ALREADY carry them:
@@ -227,9 +414,9 @@ export const AI_DATA_CHECK_DRAFT_FEATURE: string = "AI Data Check Draft";
  * Without them, the first deploy day hands every project a second full budget.
  *
  * SAFE TO DELETE once no LlmLog row carries an old label. Retention is the
- * clock: LlmLogService hard-deletes rows older than 3 days by createdAt — but
+ * clock: LlmLogService hard-deletes rows older than 30 days by createdAt — but
  * ONLY when billing is enabled. So on OneUptime cloud these entries are dead
- * weight 3 days after the deploy; on a self-hosted instance (no billing, no
+ * weight 30 days after the deploy; on a self-hosted instance (no billing, no
  * retention sweep) LlmLog rows live forever, so they must stay until the
  * backfill migration has demonstrably rewritten every row.
  *
@@ -316,7 +503,8 @@ export const AUTONOMOUS_AI_FEATURES: Array<string> = [
   /*
    * Auto-remediation command composition/execution
    * (RemediationExecutionRunner). Same trigger shape as planning, with a
-   * larger per-run tool budget — the daily subject lane must cover it.
+   * run that may make as many tool calls as the fix needs — the daily subject
+   * lane must cover it.
    */
   AI_REMEDIATION_EXECUTION_FEATURE,
   /*
@@ -336,6 +524,59 @@ export const AUTONOMOUS_AI_FEATURES: Array<string> = [
    * most one constrained call per store scan, started by the scan.
    */
   AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
+  /*
+   * OneUptime AI's verdicts on the findings that wait for a person
+   * (DataSecurityFindingVerdicts): at most two constrained calls per store
+   * scan, started by the scan.
+   */
+  AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
+  /*
+   * OneUptime AI's analysis of a new Data Security issue
+   * (DataSecurityIssueAnalysis): one constrained call per issue that opens,
+   * and one scan can open many.
+   */
+  AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE,
+  /*
+   * OneUptime AI's owner proposals for data stores (DataStoreOwnerPlanner):
+   * one constrained call per store with no owners, and a cloud
+   * connection's first read can find hundreds.
+   */
+  AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+  /*
+   * OneUptime AI's name for a group of Data Security issues
+   * (DataSecurityIssueGroupNaming): one constrained call per group whose
+   * facts changed, after each grouping.
+   */
+  AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+  /*
+   * The scrub rules OneUptime AI writes for what Scrub It cannot cover
+   * (ScrubRuleWriter, #10366): one constrained call per issue it contains.
+   */
+  AI_DATA_SECURITY_SCRUB_RULES_FEATURE,
+  /*
+   * The Sensitive data section of a pull request's production review
+   * (PullRequestLeakReview): one constrained call per review
+   * whose rules found something, and every push can start one.
+   */
+  AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE,
+  /*
+   * OneUptime AI's drafts of a store's record of processing
+   * (RecordOfProcessingDrafter, #10375) in the daily run: one constrained
+   * call per store whose drafts' facts changed.
+   */
+  AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+  /*
+   * The data types OneUptime AI drafts from the fields scans could not
+   * place (DataTypeDiscovery, #10371): one constrained call per new group,
+   * started by the scans that kept its fields.
+   */
+  AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE,
+  /*
+   * OneUptime AI's write-up of an exposure's assessment
+   * (ExposureAssessmentDrafter, #10377) on its own: one constrained call
+   * per case Data Security opens for a Critical exposure.
+   */
+  AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
   /*
    * Pre-rename labels. Keeps the budget honest for rows already persisted
    * under the old names — read the LEGACY_AUTONOMOUS_AI_FEATURES comment
@@ -485,6 +726,19 @@ export const getProjectDailyLimitMessage: (
   )} OneUptime AI starts again at midnight UTC. ${ProjectAiDailyLimits.getWhoCanChangeSentence()}`;
 };
 
+/*
+ * What an AI Logs row holds in place of a preview, for a call that keeps
+ * none (storeContentPreviews: false), and of a provider's error, for one
+ * that keeps no error details (storeErrorDetails: false). A migration that
+ * takes previews out of rows already written writes these same words
+ * (RedactDataSecurityIssueExplanationLogs).
+ */
+export const LLM_LOG_PREVIEW_NOT_KEPT: string =
+  "[Redacted — this content is private to the requesting user]";
+
+export const LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS: string =
+  "The LLM provider request failed. Review the provider under Project Settings → AI → LLM Providers, then try again.";
+
 export interface AILogRequest {
   projectId: ObjectID;
   userId?: ObjectID | undefined;
@@ -534,6 +788,15 @@ export interface AILogRequest {
    */
   storeContentPreviews?: boolean | undefined;
   /*
+   * When false, what the call sent and got is never recorded on its span in
+   * OneUptime's own telemetry (LLMCallTelemetry), even where the server's
+   * operator turned recording on: for a feature whose prompts only some of
+   * the project may read, such as Data Security's (#10365), the operator's
+   * telemetry is one more place they would be kept. The span still says
+   * which model was called, its tokens, its cost and why it stopped.
+   */
+  recordContentInTelemetry?: boolean | undefined;
+  /*
    * Send the messages exactly as given, embedded files included. Every
    * other call has them left out (PromptText.omitEmbeddedDataFromMessages):
    * a model reads text, and a screenshot is hundreds of kilobytes of base64
@@ -553,6 +816,11 @@ export interface AILogResponse {
    * presenting a cut-off answer as complete.
    */
   stopReason?: LLMCompletionResponse["stopReason"];
+  /*
+   * Set when the reply carried the model's reasoning, which content leaves
+   * out (LLMService.toAnswer): what joining the parts of one answer needs.
+   */
+  reasoning?: LLMCompletionResponse["reasoning"];
   llmLog: LlmLog;
 }
 
@@ -1272,7 +1540,7 @@ export class Service extends BaseService {
           })
           .join("\n")
           .substring(0, 5000) // Store first 5000 chars
-      : "[Redacted — this content is private to the requesting user]";
+      : LLM_LOG_PREVIEW_NOT_KEPT;
     logEntry.requestStartedAt = startTime;
 
     // Set optional fields only if they have values
@@ -1361,6 +1629,13 @@ export class Service extends BaseService {
           alreadyTold: project!.lowAiBalanceNotificationSentToOwners,
         });
 
+        this.recordGenAiMetrics({
+          provider: String(llmProvider.llmType),
+          model: llmProvider.modelName,
+          outcome: "insufficient_balance",
+          durationMs: logEntry.durationMs || 0,
+        });
+
         throw new BadDataException(PROJECT_AI_CREDITS_USED_UP_MESSAGE);
       }
     }
@@ -1404,6 +1679,13 @@ export class Service extends BaseService {
         projectDailyLimit,
       );
 
+      this.recordGenAiMetrics({
+        provider: String(llmProvider.llmType),
+        model: llmProvider.modelName,
+        outcome: "budget_exceeded",
+        durationMs: logEntry.durationMs || 0,
+      });
+
       throw new BadDataException(limitMessage);
     }
 
@@ -1413,6 +1695,13 @@ export class Service extends BaseService {
      * (G9); interactive features are never blocked here. A run that crosses
      * the limit mid-flight errors on its next LLM call, which marks the AIRun
      * Error with this message — visible in the investigation panel.
+     *
+     * The message names the record's own setting - the Daily Incident (or
+     * Alert) AI Token Limit, under its AI settings' More settings - and
+     * tells a limit of 0, which pauses the work until someone raises it,
+     * from a limit used up today, which lifts at midnight UTC (#7157,
+     * Types/AI/RecordAiTokenLimit). The run's failure is read back from
+     * these words (AIRunAttempt, AIInvestigationEngine).
      */
     if (AUTONOMOUS_AI_FEATURES.includes(request.feature)) {
       const budget: AutonomousBudgetStatus =
@@ -1422,10 +1711,13 @@ export class Service extends BaseService {
         });
 
       if (budget.exhausted) {
-        const settingsLocation: string = request.incidentId
-          ? "Incidents > AI > Settings"
-          : "Alerts > AI > Settings";
-        const budgetMessage: string = `Daily autonomous AI token budget exhausted (${budget.usedTokensToday.toLocaleString()} of ${budget.limitInTokens?.toLocaleString()} tokens used today). Autonomous AI requests resume tomorrow (UTC) — raise or unset the limit under ${settingsLocation}.`;
+        const budgetMessage: string = getRecordAiTokenLimitRunError(
+          request.incidentId ? "incident" : "alert",
+          {
+            limitInTokens: budget.limitInTokens,
+            usedTokensToday: budget.usedTokensToday,
+          },
+        );
 
         logEntry.status = LlmLogStatus.BudgetExceeded;
         logEntry.statusMessage = budgetMessage.substring(0, 490);
@@ -1435,6 +1727,13 @@ export class Service extends BaseService {
         await LlmLogService.create({
           data: logEntry,
           props: { isRoot: true },
+        });
+
+        this.recordGenAiMetrics({
+          provider: String(llmProvider.llmType),
+          model: llmProvider.modelName,
+          outcome: "budget_exceeded",
+          durationMs: logEntry.durationMs || 0,
         });
 
         throw new BadDataException(budgetMessage);
@@ -1459,6 +1758,11 @@ export class Service extends BaseService {
         llmConfig.modelName = llmProvider.modelName;
       }
 
+      // How long a slow or self-hosted model is given to answer.
+      if (llmProvider.requestTimeoutInSeconds) {
+        llmConfig.requestTimeoutInSeconds = llmProvider.requestTimeoutInSeconds;
+      }
+
       /*
        * Lets an operator-configured provider reach a private address, such as
        * the Helm chart's in-cluster vLLM, where project-owned providers are
@@ -1477,7 +1781,9 @@ export class Service extends BaseService {
        * and - when the operator turned recording on - what was sent. Set
        * before the call, so a call that fails shows too.
        */
-      const recordContent: boolean = LLMCallTelemetry.isContentRecordingOn();
+      const recordContent: boolean =
+        request.recordContentInTelemetry !== false &&
+        LLMCallTelemetry.isContentRecordingOn();
 
       this.setLlmSpanAttributes(() => {
         return LLMCallTelemetry.getRequestAttributes({
@@ -1540,9 +1846,18 @@ export class Service extends BaseService {
       logEntry.completionTokens = response.usage?.completionTokens || 0;
       logEntry.cachedInputTokens = response.usage?.cachedInputTokens || 0;
       logEntry.cacheCreationTokens = response.usage?.cacheCreationTokens || 0;
+      /*
+       * The answer, never the model's reasoning (LLMService.toAnswer leaves
+       * it out of content): the log shows what the feature was given, which
+       * a long reasoning would push out of the preview; the reasoning is
+       * scratch work that can repeat whatever the prompt held, and every
+       * member of the project reads AI Logs; and its tokens are still in
+       * completionTokens, as the provider counted them. A provider's raw
+       * answer, reasoning and all, is what Test LLM Provider shows.
+       */
       logEntry.responsePreview = storeContentPreviews
         ? response.content.substring(0, 2000) // Store first 2000 chars
-        : "[Redacted — this content is private to the requesting user]";
+        : LLM_LOG_PREVIEW_NOT_KEPT;
       logEntry.requestCompletedAt = endTime;
       logEntry.durationMs = endTime.getTime() - startTime.getTime();
 
@@ -1613,19 +1928,35 @@ export class Service extends BaseService {
         props: { isRoot: true },
       });
 
+      this.recordGenAiMetrics({
+        provider: String(llmConfig.llmType),
+        model: response.modelName || llmConfig.modelName,
+        outcome: "success",
+        durationMs: logEntry.durationMs || 0,
+        usage: response.usage,
+      });
+
       return {
         content: response.content,
         toolCalls: response.toolCalls,
         stopReason: response.stopReason,
+        ...(response.reasoning ? { reasoning: response.reasoning } : {}),
         llmLog: savedLog,
       };
     } catch (error) {
-      const rawErrorMessage: string =
-        error instanceof Error ? error.message : String(error);
+      /*
+       * Keep no provider error details when the caller asked not to; for all
+       * other callers, keep only a safe first line with no quoted text so a
+       * provider echoing the prompt never lands in LlmLog, which every member
+       * of the project can read (#10457).
+       */
       const errorMessage: string =
         request.storeErrorDetails === false
-          ? "The AI provider request failed. Review the provider configuration and try again."
-          : rawErrorMessage;
+          ? LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
+          : LLMService.formatProviderErrorForLog(
+              error,
+              LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
+            );
 
       /*
        * Log the error without persisting private provider details when asked.
@@ -1649,6 +1980,13 @@ export class Service extends BaseService {
         return LLMCallTelemetry.getFailureAttributes(error);
       });
 
+      this.recordGenAiMetrics({
+        provider: String(llmProvider.llmType),
+        model: llmProvider.modelName,
+        outcome: "error",
+        durationMs: logEntry.durationMs || 0,
+      });
+
       await LlmLogService.create({
         data: logEntry,
         props: { isRoot: true },
@@ -1659,6 +1997,105 @@ export class Service extends BaseService {
       }
 
       throw error;
+    }
+  }
+
+  private recordGenAiMetrics(data: {
+    provider: string;
+    model?: string | undefined;
+    outcome: "success" | "error" | "budget_exceeded" | "insufficient_balance";
+    durationMs: number;
+    usage?:
+      | {
+          promptTokens?: number | undefined;
+          completionTokens?: number | undefined;
+          totalTokens?: number | undefined;
+          cachedInputTokens?: number | undefined;
+          cacheCreationTokens?: number | undefined;
+        }
+      | undefined;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const rawModel: string = (data.model || "unknown").trim() || "unknown";
+      const model: string =
+        rawModel.length > 64 ? rawModel.slice(0, 64) : rawModel;
+      const baseAttrs: Record<string, string> = {
+        "gen_ai.provider.name": data.provider || "unknown",
+        "gen_ai.request.model": model,
+        "gen_ai.operation.name": "chat",
+        outcome: data.outcome,
+      };
+
+      if (typeof AppMetrics.getGenAiOperationCounter === "function") {
+        AppMetrics.getGenAiOperationCounter().add(1, baseAttrs);
+      }
+
+      if (
+        (data.outcome === "success" || data.outcome === "error") &&
+        typeof AppMetrics.getGenAiOperationDuration === "function"
+      ) {
+        AppMetrics.getGenAiOperationDuration().record(
+          Math.max(0, data.durationMs),
+          baseAttrs,
+        );
+      }
+
+      if (
+        data.usage &&
+        typeof AppMetrics.getGenAiTokenUsageCounter === "function"
+      ) {
+        const tokenCounter: ReturnType<
+          typeof AppMetrics.getGenAiTokenUsageCounter
+        > = AppMetrics.getGenAiTokenUsageCounter();
+        const tokenBase: Record<string, string> = {
+          "gen_ai.provider.name": data.provider || "unknown",
+          "gen_ai.request.model": model,
+        };
+
+        const inputTokens: number =
+          data.usage.promptTokens ??
+          Math.max(
+            0,
+            (data.usage.totalTokens || 0) - (data.usage.completionTokens || 0),
+          );
+        const outputTokens: number = data.usage.completionTokens || 0;
+        const cacheReadTokens: number = data.usage.cachedInputTokens || 0;
+        const cacheCreationTokens: number = data.usage.cacheCreationTokens || 0;
+
+        if (inputTokens > 0) {
+          tokenCounter.add(inputTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "input",
+          });
+        }
+        if (outputTokens > 0) {
+          tokenCounter.add(outputTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "output",
+          });
+        }
+        if (cacheReadTokens > 0) {
+          tokenCounter.add(cacheReadTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "cache_read",
+          });
+        }
+        if (cacheCreationTokens > 0) {
+          tokenCounter.add(cacheCreationTokens, {
+            ...tokenBase,
+            "gen_ai.token.type": "cache_creation",
+          });
+        }
+      }
+    } catch {
+      // Metrics must never fail LLM calls.
     }
   }
 

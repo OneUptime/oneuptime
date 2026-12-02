@@ -36,12 +36,16 @@ import {
 } from "../../Utils/Form/DiscoveredResourceFormFields";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Green, Red } from "Common/Types/BrandColors";
+import {
+  RumApplicationStatusDescription,
+  describeRumApplicationStatus,
+} from "Common/Types/Rum/RumApplicationStatus";
+import { getRumApplicationStatusPillColor } from "../../Components/Rum/RumApplicationStatusColor";
 import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import useShowcaseCreateForm, {
@@ -49,6 +53,7 @@ import useShowcaseCreateForm, {
 } from "../../Components/ResourceShowcase/UseShowcaseCreateForm";
 import RUM_APPLICATION_SHOWCASE from "../../Components/Rum/RumApplicationShowcase";
 import RumApplicationAddedModal from "../../Components/Rum/RumApplicationAddedModal";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const RumApplications: FunctionComponent<
   PageComponentProps
@@ -126,7 +131,7 @@ const RumApplications: FunctionComponent<
   }
 
   if (count === null) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   /*
@@ -198,6 +203,8 @@ const RumApplications: FunctionComponent<
         selectMoreFields={{
           appIdentifier: true,
           clientType: true,
+          // The Status column reads it too, even with Last Seen hidden.
+          lastSeenAt: true,
         }}
         /*
          * Also what the empty list says: in plain words, not the resource
@@ -277,6 +284,10 @@ const RumApplications: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: RumApplication): string | undefined => {
+              return item.name;
+            },
             getElement: (item: RumApplication): ReactElement => {
               const id: string = (item.appIdentifier as string) || "";
               const name: string = (item.name as string) || "";
@@ -293,7 +304,7 @@ const RumApplications: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {name || "—"}
+                    {name || <TableEmptyValue />}
                   </AppLink>
                   {showId && (
                     <div className="text-xs text-gray-500 font-mono truncate">
@@ -314,7 +325,7 @@ const RumApplications: FunctionComponent<
             getElement: (item: RumApplication): ReactElement => {
               const clientType: string = (item.clientType as string) || "";
               if (!clientType) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <span className="text-sm text-gray-700 capitalize">
@@ -329,13 +340,23 @@ const RumApplications: FunctionComponent<
             },
             title: "Status",
             type: FieldType.Element,
+            /*
+             * What is true, not "Disconnected" in red: an application
+             * nobody has used for a while is idle, and says so in grey
+             * (RumApplicationStatus, issue #6191). Hovering says what the
+             * status means and what, if anything, to do.
+             */
             getElement: (item: RumApplication): ReactElement => {
-              const isConnected: boolean =
-                item.otelCollectorStatus === "connected";
+              const status: RumApplicationStatusDescription =
+                describeRumApplicationStatus({
+                  otelCollectorStatus: item.otelCollectorStatus,
+                  lastSeenAt: item.lastSeenAt,
+                });
               return (
                 <Pill
-                  text={isConnected ? "Connected" : "Disconnected"}
-                  color={isConnected ? Green : Red}
+                  text={status.label}
+                  color={getRumApplicationStatusPillColor(status.tone)}
+                  tooltip={status.description}
                 />
               );
             },

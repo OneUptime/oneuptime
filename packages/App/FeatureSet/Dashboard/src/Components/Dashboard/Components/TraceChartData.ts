@@ -1,11 +1,22 @@
 import { JSONObject } from "Common/Types/JSON";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import QueryOperator from "Common/Types/BaseDatabase/QueryOperator";
 import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getSpanStatusPresentation } from "../../../Utils/SpanStatusPresentation";
+import {
+  getDateDisplayLanguage,
+  getReaderNumberLocale,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
+import {
+  formatDurationInUnit,
+  formatMilliseconds,
+} from "../../../Utils/Milliseconds";
 
 /*
  * Pure, React-free data helpers for the trace chart widget. Kept out of the
@@ -159,30 +170,63 @@ export function isDurationMetric(metric: string): boolean {
   return metric !== "count" && metric !== "errorCount";
 }
 
-export function formatDurationMs(ms: number): string {
+/*
+ * A span's duration in the unit that reads best ("500 µs", "5.0 ms", "42
+ * ms", "1.50 s", "1.5 min"), in the reader's words and digits: "۴۲
+ * میلی‌ثانیه", "1,50 Sek.", "1,5 Min.". In a table's cell, and on a chart's
+ * value axis and in its tooltip alike, which write their figures as the
+ * tiles beside them do (#8349). English reads exactly as it always did.
+ */
+export function formatDurationMsInLanguage(
+  ms: number,
+  translator: Translator,
+): string {
   if (!isFinite(ms)) {
-    return "-";
+    return EMPTY_VALUE_MARK;
   }
   if (ms < 1) {
-    return `${Math.round(ms * 1000)} µs`;
+    return formatDurationInUnit(translator, ms * 1000, "microsecond", {
+      decimals: 0,
+    });
   }
   if (ms < 1000) {
-    return `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
+    // "5.0 ms" under ten, "42 ms" from ten up.
+    return ms < 10
+      ? formatMilliseconds(translator, ms, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        })
+      : formatMilliseconds(translator, ms, { maximumFractionDigits: 0 });
   }
   if (ms < 60000) {
-    return `${(ms / 1000).toFixed(2)} s`;
+    return formatDurationInUnit(translator, ms / 1000, "second", {
+      decimals: 2,
+    });
   }
-  return `${(ms / 60000).toFixed(1)} min`;
+  return formatDurationInUnit(translator, ms / 60000, "minute", {
+    decimals: 1,
+  });
 }
 
+/*
+ * A count of spans: "42", "1.5K", "12K", "1.2M", in the page's digits and
+ * decimal sign ("1,5K", "۱٫۵K"), the scale letter kept, as a chart's axis
+ * and the tiles beside it write a count (#8349).
+ */
 export function formatCount(value: number): string {
   if (value >= 1000000) {
-    return `${(value / 1000000).toFixed(1)}M`;
+    return writeFigureInLanguage(
+      `${(value / 1000000).toFixed(1)}M`,
+      getDateDisplayLanguage(),
+    );
   }
   if (value >= 1000) {
-    return `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K`;
+    return writeFigureInLanguage(
+      `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K`,
+      getDateDisplayLanguage(),
+    );
   }
-  return Math.round(value).toLocaleString();
+  return Math.round(value).toLocaleString(getReaderNumberLocale());
 }
 
 export function formatTickTime(time: string): string {
@@ -217,14 +261,23 @@ export function computeBucketSizeInMinutes(
 }
 
 /*
- * Normalize the saved attribute filters into a flat key=value record the
- * trace analytics endpoint expects. Accepts both the structured record the
- * editor now writes and the legacy "key=value; key2=value2" string.
+ * Normalize the saved attribute filters into a record the trace analytics
+ * endpoint expects. Accepts structured records (scalars and QueryOperator
+ * instances such as Search, Wildcard, NotEqual, GreaterThan, Includes) as
+ * well as the legacy "key=value; key2=value2" string.
  */
 export function parseAttributeFilters(
   raw: string | Record<string, unknown> | undefined,
-): Record<string, string> {
-  const filters: Record<string, string> = {};
+): Record<
+  string,
+  string | QueryOperator<string | number | Record<string, unknown>> | JSONObject
+> {
+  const filters: Record<
+    string,
+    | string
+    | QueryOperator<string | number | Record<string, unknown>>
+    | JSONObject
+  > = {};
   if (!raw) {
     return filters;
   }
@@ -250,9 +303,25 @@ export function parseAttributeFilters(
     if (!key || rawValue === undefined || rawValue === null) {
       continue;
     }
+
+    if (rawValue instanceof QueryOperator) {
+      filters[key] = rawValue;
+      continue;
+    }
+
+    if (
+      typeof rawValue === "object" &&
+      !Array.isArray(rawValue) &&
+      typeof (rawValue as { _type?: unknown })._type === "string"
+    ) {
+      filters[key] = rawValue as JSONObject;
+      continue;
+    }
+
     /*
-     * Equality filters serialize to scalars; an object (operator-wrapped
-     * value) is unwrapped defensively so a value still reaches the query.
+     * Equality filters serialize to scalars; a plain wrapper object without
+     * an operator `_type` is unwrapped defensively so a value still reaches
+     * the query.
      */
     const scalar: unknown =
       typeof rawValue === "object"
@@ -270,11 +339,14 @@ export function parseAttributeFilters(
 }
 
 /*
- * The exact-attribute predicate map the trace analytics endpoint expects.
- * A single value is `attributes[key] = v`; a list is `attributes[key] IN (...)`
- * — see TraceAggregationService.appendCommonFilters.
+ * The attribute predicate map the trace analytics endpoint expects:
+ * scalars (`attributes[key] = v`), lists (`IN (...)`), and QueryOperator JSON
+ * (`{_type, value}`) — all handled natively by TraceAggregationService.
  */
-export type TraceAttributeFilters = Record<string, string | Array<string>>;
+export type TraceAttributeFilters = Record<
+  string,
+  string | Array<string> | JSONObject
+>;
 
 /*
  * Layer the dashboard's TelemetryAttribute variable selections on top of the
@@ -304,6 +376,19 @@ export function resolveTraceAttributeFilters(data: {
       if (values.length > 0) {
         filters[key] = values;
       }
+      continue;
+    }
+    if (value instanceof QueryOperator) {
+      filters[key] = value.toJSON();
+      continue;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      typeof (value as { _type?: unknown })._type === "string"
+    ) {
+      filters[key] = value as JSONObject;
       continue;
     }
     if (value === undefined || value === null) {

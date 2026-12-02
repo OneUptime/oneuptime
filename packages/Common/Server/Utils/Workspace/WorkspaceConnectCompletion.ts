@@ -39,13 +39,22 @@ import WorkspaceReactionNote, {
   WorkspaceNoteResource,
 } from "./WorkspaceReactionNote";
 import SlackReactionNoteActions from "./Slack/Actions/ReactionNote";
-import OnCallPersonPageAnswer from "../OnCall/OnCallPersonPageAnswer";
+import OnCallPersonPageAnswer, {
+  OnCallPersonPageRecordKind,
+} from "../OnCall/OnCallPersonPageAnswer";
 import MicrosoftTeamsReactionNoteSync from "./MicrosoftTeams/ReactionNoteSync";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
   WorkspaceEventStanding,
   WorkspaceEventType,
 } from "./WorkspaceMemberActions";
+import WorkspacePublicNoteApproval, {
+  PublicNoteApprovalButtonValue,
+} from "./WorkspacePublicNoteApproval";
+import WorkspacePublicNoteApprovalActions, {
+  PublicNoteApprovalPressAnswer,
+  PublicNoteApprovalPressOutcome,
+} from "./WorkspacePublicNoteApprovalActions";
 
 /*
  * FINISHING A PRESS ONCE THE ACCOUNT IS CONNECTED.
@@ -208,6 +217,11 @@ export default class WorkspaceConnectCompletion {
       return await WorkspaceConnectCompletion.finishNoteSave(data);
     }
 
+    // A public note's Approve, decided as the press would have decided it.
+    if (pendingAction.kind === WorkspacePendingActionKind.ApprovePublicNote) {
+      return await WorkspaceConnectCompletion.finishPublicNoteApproval(data);
+    }
+
     try {
       const props: DatabaseCommonInteractionProps =
         await WorkspaceActionAuthorization.getProjectMemberProps({
@@ -232,26 +246,25 @@ export default class WorkspaceConnectCompletion {
       if (
         WorkspaceConnectCompletion.isDoneAlready(pendingAction.kind, standing)
       ) {
+        /*
+         * Acknowledge on an incident, an alert or an episode somebody else
+         * is on answers the presser's own pages about it, as the button
+         * does once they are connected (OnCallPersonPageAnswer).
+         */
+        const pageRecordKind: OnCallPersonPageRecordKind | null =
+          WorkspaceMemberActions.getPageRecordKind(event.type);
+
         return {
           answer: await WorkspaceActionAnswers.getAlreadyAnswer({
             event: event,
             press:
               LATE_PRESSES[pendingAction.kind] ||
               WorkspaceLatePress.Acknowledge,
-            /*
-             * Acknowledge on an incident or an alert somebody else is on
-             * answers the presser's own person's pages about it, as the
-             * button does once they are connected (OnCallPersonPageAnswer).
-             */
             answeredPageCount:
               pendingAction.kind === WorkspacePendingActionKind.Acknowledge &&
-              (event.type === WorkspaceEventType.Incident ||
-                event.type === WorkspaceEventType.Alert)
+              pageRecordKind
                 ? await OnCallPersonPageAnswer.onAcknowledgePressed({
-                    kind:
-                      event.type === WorkspaceEventType.Incident
-                        ? "incident"
-                        : "alert",
+                    kind: pageRecordKind,
                     recordId: event.id,
                     projectId: event.projectId,
                     pressedByUserId: data.userId,
@@ -350,6 +363,9 @@ export default class WorkspaceConnectCompletion {
       case WorkspacePendingActionKind.SavePrivateNote:
       case WorkspacePendingActionKind.SavePublicNote:
         return false;
+      // A public note is decided once by the engine (finishPublicNoteApproval).
+      case WorkspacePendingActionKind.ApprovePublicNote:
+        return false;
     }
   }
 
@@ -373,6 +389,73 @@ export default class WorkspaceConnectCompletion {
         return `save_${record}_private_note`;
       case WorkspacePendingActionKind.SavePublicNote:
         return `save_${record}_public_note`;
+      case WorkspacePendingActionKind.ApprovePublicNote:
+        return "approve_public_note";
+    }
+  }
+
+  /*
+   * Approve on a public note's approval message, pressed before the account
+   * was connected: decided now as the member it was connected to, exactly
+   * as the press would have been (WorkspacePublicNoteApprovalActions) - with
+   * the Dashboard's rules, and only while the note is still what the message
+   * showed. A note somebody decided meanwhile, or that changed since, is
+   * answered with what became of it; a refusal with its reason.
+   */
+  private static async finishPublicNoteApproval(data: {
+    request: WorkspaceConnectRequestRecord;
+    pendingAction: WorkspacePendingAction;
+    userId: ObjectID;
+  }): Promise<PendingActionResult> {
+    const { request, pendingAction } = data;
+
+    try {
+      const result: PublicNoteApprovalPressAnswer =
+        await WorkspacePublicNoteApprovalActions.approveOnceConnected({
+          value: pendingAction.publicNoteApproval || "",
+          projectId: request.projectId,
+          userId: data.userId,
+        });
+
+      const isDone: boolean =
+        result.outcome === PublicNoteApprovalPressOutcome.Decided;
+
+      if (isDone) {
+        const value: PublicNoteApprovalButtonValue | null =
+          WorkspacePublicNoteApproval.readValue(
+            pendingAction.publicNoteApproval,
+          );
+
+        if (value) {
+          await WorkspacePublicNoteApprovalActions.logPress({
+            value: value,
+            workspaceType: request.workspaceType,
+            userId: data.userId,
+            buttonAction: "approve_public_note",
+            channelId:
+              request.slack?.channelId || request.teams?.conversationId,
+          });
+        }
+      }
+
+      return { answer: result.answer, isDone: isDone };
+    } catch (err) {
+      logger.error(
+        "Could not approve a public note once its chat account was connected.",
+        { projectId: request.projectId.toString() },
+      );
+      logger.error(err, { projectId: request.projectId.toString() });
+
+      const productName: string = ProductBrandingText.getProductName();
+
+      return {
+        answer: {
+          markdown:
+            mdText`${productName} could not ${request.purpose} just now. Please press the button again.`.toString(),
+          text: `${productName} could not ${request.purpose} just now`,
+        },
+        isDone: false,
+      };
     }
   }
 

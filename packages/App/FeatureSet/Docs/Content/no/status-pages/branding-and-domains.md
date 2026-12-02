@@ -1,6 +1,9 @@
 # Statusside – merkevare og domener
 
-Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den bør ligne din egen og ligge på ditt eget domene, som `status.yourcompany.com`. Denne siden går gjennom siden **Merkevare** kort for kort og legger deretter statussiden på domenet ditt: legg til domenet, legg til én DNS-post, så følger det gratis SSL-sertifikatet av seg selv.
+Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den bør ligne din egen og ligge på ditt eget domene, som `status.yourcompany.com`. Denne siden går gjennom siden **Merkevare** kort for kort og legger deretter statussiden på domenet ditt: legg til domenet, legg til DNS-postene dets, så følger det gratis SSL-sertifikatet av seg selv.
+
+> [!TIP]
+> Ny her? Følg guiden først: [Publiser en statusside](/docs/guides/status-page).
 
 :::cards
 - [Siden Merkevare](#siden-merkevare): Logo, tema, tittel, favicon, lenker, bunntekst, farger og språk.
@@ -15,30 +18,32 @@ Statussiden din er den ene skjermen i OneUptime kundene dine ser på, så den b�
 
 | Side | Hva du angir der |
 | ---- | ------------------ |
-| **Merkevare** | Logo og forsidebilde, temaet (lyst, mørkt eller slik hver besøkendes enhet er innstilt), sidetittel og -beskrivelse, favicon, topptekstlenker, beskrivelsen av oversiktssiden, opphavsrettslinjen og bunntekstlenker. Sammenslått under **Flere innstillinger**: historikkdiagrammets farger, språk og indeksering i søkemotorer. |
+| **Merkevare** | Logo og forsidebilde, temaet (lyst, mørkt eller slik hver besøkendes enhet er innstilt), topptekstlenker, introteksten, opphavsrettslinjen og bunntekstlenker. Sammenslått under **Flere innstillinger**: sidetittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språk og indeksering i søkemotorer. |
 | **Egendefinerte domener** | Ditt eget domene, DNS-posten og det gratis SSL-sertifikatet. |
 | **HTML, CSS og JavaScript** | Topptekst-HTML, bunntekst-HTML, egendefinert CSS, egendefinert JavaScript. |
 
-Tre ting som ligner merkevare, ligger i stedet under **Statussider → siden din → Avansert → Avanserte innstillinger** (`{id}/settings`), fordi de avgjør hva siden viser, og ikke hvordan den ser ut: den samlede oppetidsprosenten, hvilke monitorstatuser som teller mot oppetiden, og linjen «Powered by OneUptime». De to første er rader på kortet **Hva statussiden din viser** der, og linjen har sitt eget kort rett under, sammenfoldet under **Flere innstillinger**.
+Tre ting som ligner merkevare, ligger i stedet under **Statussider → siden din → Avansert → Innstillinger** (`{id}/settings`), fordi de avgjør hva siden viser, og ikke hvordan den ser ut: den samlede oppetidsprosenten, hvilke monitorstatuser som teller mot oppetiden, og linjen «Powered by OneUptime». De to første er rader på kortet **Hva statussiden din viser** der, og linjen har sitt eget kort rett under, sammenfoldet under **Flere innstillinger**.
 
 Merkevaren var tidligere delt på separate skjermer for **Grunnleggende merkevare**, **Topptekst**, **Bunntekst**, **Oversiktsside** og **Språk**. De gamle adressene deres (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` og `{id}/languages`) åpner nå siden **Merkevare**, så gamle bokmerker og lenker virker fortsatt.
 
 ## Siden Merkevare
 
-**Statussider → siden din → Merkevare → Merkevare** (`{id}/branding`). Hvert kort lagres for seg. Etter logoen, temaet, tittelen og faviconet følger kortene statussiden din fra topp til bunn: lenkene i toppteksten, teksten øverst i oversikten og deretter bunnteksten. Det få endrer, ligger sammenslått under **Flere innstillinger** nederst.
+**Statussider → siden din → Merkevare → Merkevare** (`{id}/branding`). Hvert kort lagres for seg. Etter logoen og temaet følger kortene statussiden din fra topp til bunn: lenkene i toppteksten, introteksten øverst i oversikten og deretter bunnteksten. Det få endrer, ligger sammenslått under **Flere innstillinger** nederst: tittelen og søkemotorbeskrivelsen, faviconet, historikkdiagrammets farger, språkene og indeksering i søkemotorer.
 
 ### Logo og forsidebilde
 
-Det første kortet, **Logo og forsidebilde**, har knappen **Edit Images**, som åpner to trinn:
+Det første kortet, **Logo og forsidebilde**, har knappen **Rediger bilder**, som åpner to trinn:
 
 | Trinn | Felt |
 | ---- | ------ |
-| **Logo** | Opplastingen av logoen (plassholder `Upload logo`), **Logo for mørkt tema** (plassholder `Upload logo for the dark theme`), en valgfri logo laget for en mørk bakgrunn, og **Logo Alt Text** (plassholder `Logo of My Company`). La alt-teksten stå tom, så brukes statussidens tittel i stedet. |
-| **Forsidebilde** | **Forside**, en opplasting (plassholder `Upload cover image`) for det brede banneret bak toppteksten, og **Cover Image Alt Text**. La alt-teksten stå tom hvis forsiden bare er pynt. |
+| **Logo** | Opplastingen av logoen (plassholder `Upload logo`), **Logo for mørkt tema** (plassholder `Upload logo for the dark theme`), en valgfri logo laget for en mørk bakgrunn, og **Alternativ tekst for logo** (plassholder `Logo of My Company`). La alt-teksten stå tom, så brukes statussidens tittel i stedet. |
+| **Forsidebilde** | **Forside**, en opplasting (plassholder `Upload cover image`) for det brede banneret bak toppteksten, og **Alternativ tekst for forsidebilde**. La alt-teksten stå tom hvis forsiden bare er pynt. |
 
 Logoen, logoen for mørkt tema, forsidebildet og faviconet er filer som er lastet opp i statussidens eget prosjekt, og det sjekkes hver gang ett av dem lagres, fra dashbordet, API-et, Terraform eller en arbeidsflyt. En fil som er lastet opp i et annet prosjekt, avvises med ordene en fil som ikke lenger finnes, får: «The logo's file could not be found. Upload the logo again.», «The dark theme logo's file could not be found. Upload the dark theme logo again.», «The cover image's file could not be found. Upload the cover image again.» eller «The favicon's file could not be found. Upload the favicon again.» Å laste opp bildet på nytt fra siden løser det.
 
 Statussiden din viser bare bilder fra sitt eget prosjekt; et bilde den ikke kan vise, utelates, som om siden ikke hadde noe. Dashbordet, API-et og Terraform leser sidens bilder på samme måte: et bilde fra et annet prosjekt kommer tilbake som ikke noe bilde i det hele tatt. E-postene siden sender (til abonnenter, og til private brukere om påloggingen deres), viser logoen på samme måte: en logo siden ikke kan vise, utelates også fra dem i stedet for å vises som et ødelagt bilde.
+
+Disse e-postene har logoen inne i seg, så den vises selv der et e-postprogram ikke laster bilder fra internett eller ikke når OneUptime: en PNG-, JPEG-, GIF-, WebP- eller SVG-logo kommer med som et bilde i størrelse med e-postens topptekst. En SVG-logo der ordene er tekst og ikke former, vises i stedet fra adressen sin, fordi serveren ikke har noen skrift å tegne ordene med: gjør teksten om til konturer i designverktøyet ditt, eller last opp en PNG.
 
 ### Tema
 
@@ -60,33 +65,45 @@ Temaet ligger i sidens HTML, så siden tegnes i det fra starten: en mørk side b
 
 Den egendefinerte CSS-en og HTML-en din gjelder i begge temaene; [Egendefinert HTML, CSS og JavaScript](#egendefinert-html-css-og-javascript) forteller hvordan du styler det mørke.
 
-### Tittel, beskrivelse og favicon
-
-- **Tittel og beskrivelse**: sidens navn i nettleserfanen og i e-poster til abonnenter, og beskrivelsen søkemotorer viser. **Rediger** åpner **Sidetittel** (plassholder `e.g., Acme Status`) og **Sidebeskrivelse**. Søkemotorer og forhåndsvisninger av lenker viser dem, så skriv dem for en kunde, ikke for teamet ditt.
-- **Favicon**: **Rediger favikon** åpner opplastingen **Favicon**: det lille ikonet i nettleserfanen.
-
 ### Topptekstlenker
 
 Tabellen **Topptekstlenker** inneholder lenkene i statussidens topptekst, som nettstedet ditt, dokumentasjonen din eller en kundestøtteportal. Hver lenke har en **Tittel** og en **Lenke** (en URL, plassholder `https://link.com`), og du endrer rekkefølgen ved å dra. Uten lenker sier tabellen hva de er til, med **Legg til Topptekstlenke** under.
 
-### Beskrivelse av oversiktssiden
+### Introtekst
 
-**Beskrivelse av oversiktsside** er det første på statussidens oversikt, over kunngjøringene, den samlede statusen og ressursene dine. **Rediger beskrivelse** åpner et markdown-felt. Bruk det til en setning med kontekst: hva siden dekker, og hvor man får hjelp. Et bilde du legger i det, vises til alle som besøker siden.
+**Introtekst** er det første besøkende leser på statussidens oversikt, over kunngjøringene, den samlede statusen og ressursene dine. **Rediger introtekst** åpner et markdown-felt. Den het tidligere **Beskrivelse av oversiktsside**. Bruk den til en setning med kontekst: hva siden dekker, og hvor man får hjelp. Et bilde du legger i den, vises til alle som besøker siden.
+
+### Tre beskrivelser, tre lesere
+
+En statusside har tre beskrivelser, hver oppkalt etter hvem som leser den:
+
+| Felt | Hvor det angis | Hvem som leser det |
+| --- | --- | --- |
+| **Intern beskrivelse** | Kortet **Detaljer for statusside** på sidens **Oversikt** | Bare teamet ditt. Besøkende ser den aldri. |
+| **Søkemotorbeskrivelse** | **Tittel og søkemotorbeskrivelse**, under **Flere innstillinger** på **Merkevare** | Søkemotorer og forhåndsvisninger av lenker. |
+| **Introtekst** | **Introtekst** på **Merkevare** | Besøkende, øverst på statussiden. |
+
+For å endre hva besøkende leser på siden, rediger **Introtekst**.
 
 ### Bunntekst
 
-- **Opphavsrettsinformasjon**: **Edit Copyright** åpner ett felt, **Opphavsrettsinformasjon**, med plassholderen `Acme, Inc.`.
+- **Opphavsrettsinformasjon**: **Rediger opphavsrett** åpner ett felt, **Opphavsrettsinformasjon**, med plassholderen `Acme, Inc.`.
 - **Bunntekstlenker**: det samme paret **Tittel** og **Lenke** som topptekstlenkene, sortert ved å dra og lagt til med **Legg til Bunntekstlenke**.
 
 Topptekstlenker er for navigering; bunntekstlenker er for det med liten skrift, som juridisk informasjon, personvern og vilkår.
 
 ### Flere innstillinger
 
-Sidens siste seksjon ligger sammenslått under **Flere innstillinger**, fordi få noen gang endrer det som står der. Sammenslått nevner overskriften de fire seksjonene (**Standard stolpefarge**, **Regler for stolpefarger**, **Språk** og **Indeksering i søkemotorer**) og viser hver av dem som avviker fra det en ny statusside starter med: en annen standard stolpefarge enn den grønne alle sider starter med, andre regler for stolpefarger enn de anbefalte, et annet standardspråk enn engelsk, en kortere liste over språk eller indeksering i søkemotorer slått av. Klikk på den for å åpne den: det er ett kort med seksjonene under hverandre, hver med egen tittel, atskilt med skillelinjer.
+Sidens siste seksjon ligger sammenslått under **Flere innstillinger**, fordi få noen gang endrer det som står der. Sammenslått nevner overskriften de fire første seksjonene (**Tittel og søkemotorbeskrivelse**, **Favicon**, **Standard stolpefarge** og **Regler for stolpefarger**), deretter hvor mange flere det er (**Språk** og **Indeksering i søkemotorer**), og viser hver av dem som avviker fra det en ny statusside starter med: en sidetittel eller søkemotorbeskrivelse, et favicon, en annen standard stolpefarge enn den grønne alle sider starter med, andre regler for stolpefarger enn de anbefalte, et annet standardspråk enn engelsk, en kortere liste over språk eller indeksering i søkemotorer slått av. Klikk på den for å åpne den: det er ett kort med seksjonene under hverandre, hver med egen tittel, atskilt med skillelinjer.
+
+**Tittel og søkemotorbeskrivelse, og favicon.** De angis én gang, om i det hele tatt, og ingen av dem er det besøkende leser på siden: det er **Introtekst**.
+
+- **Tittel og søkemotorbeskrivelse**: sidens navn i nettleserfanen og i e-poster til abonnenter, og beskrivelsen søkemotorer viser. **Rediger** åpner **Sidetittel** (plassholder `e.g., Acme Status`) og **Søkemotorbeskrivelse**. Søkemotorer og forhåndsvisninger av lenker viser dem, så skriv dem for en kunde, ikke for teamet ditt.
+- **Favicon**: **Rediger favikon** åpner opplastingen **Favicon**: det lille ikonet i nettleserfanen.
 
 **Historikkdiagrammets farger.** Utenom **Tema** er dette de eneste innebygde fargeinnstillingene på en statusside. Hver stolpe i oppetidshistorikken er en dag.
 
-- **Standard stolpefarge**: **Edit Default Bar Color** åpner velgeren **Standard stolpefarge**. Det er fargen til en dag som ingen stolpefargeregel samsvarer med. Alle nye statussider starter med grønn.
+- **Standard stolpefarge**: **Rediger standardfarge for stolper** åpner velgeren **Standard stolpefarge**. Det er fargen til en dag som ingen stolpefargeregel samsvarer med. Alle nye statussider starter med grønn.
 - **Regler for stolpefarger**: en ordnet tabell med regler du sorterer ved å dra. Hver regel har **Når oppetid % er større enn eller lik** og **Bruk så denne stolpefargen**; tabellens kolonner heter `When Uptime Percent >=` og `Then, Bar Color is`. Reglene sjekkes ovenfra, og den første som en dags oppetid når, bestemmer fargen, så hold høyere prosenter over lavere: en regel under en med samme eller lavere prosent farger aldri en dag. Fargen på en ny regel er allerede valgt, en som de andre reglene ikke bruker ennå; velg heller den du vil ha.
 - **Forhåndsvisning av stolpefarger**: hver farge en dag kan få, slik de fleste ser den (**Fullt fargesyn**), og slik personer med rød-grønn fargeblindhet ser den (**Deuteranopi (rød-grønn)**, **Protanopi (rød-grønn)**). Den advarer når to farger ser like ut for dem, og når en regel aldri farger en dag.
 
@@ -101,7 +118,7 @@ En dag siden ikke har data for, tegnes alltid grå med diagonale striper, uanset
 
 En dags oppetid måles over den delen av dagen som har data, og teller statusene som er valgt i **Teller som nedetid**. De anbefalte fargene skiller seg i lyshet så vel som i fargetone, så personer med rød-grønn fargeblindhet, omtrent én av tolv menn, kan skille dem fra hverandre; den grønne for Operational og den røde for Offline som monitorstatuser starter med, ser nesten like ut for dem. En side som er opprettet før disse reglene, eller via API-et eller Terraform, har ingen regler før du legger til noen: en tom tabell **Regler for stolpefarger** og **Forhåndsvisning av stolpefarger** tilbyr begge **Bruk anbefalte regler**. Via API-et sender du `"miscDataProps": {"addRecommendedBarColorRules": true}` med forespørselen som oppretter statussiden.
 
-Hvor mange dager diagrammet dekker, angis ikke her. Det er **Oppetidshistorikk** på kortet **Hva statussiden din viser** under **Avansert → Avanserte innstillinger**, fra 1 til 90 dager. Hvilke monitorstatuser som teller som nede, er **Teller som nedetid**, i samme rad på det kortet.
+Hvor mange dager diagrammet dekker, angis ikke her. Det er **Oppetidshistorikk** på kortet **Hva statussiden din viser** under **Avansert → Innstillinger**, fra 1 til 90 dager. Hvilke monitorstatuser som teller som nede, er **Teller som nedetid**, i samme rad på det kortet.
 
 **Språk.** Seksjonen **Språk** angir språkvelgeren besøkende får i sidens bunntekst. **Rediger språk** åpner to felt:
 
@@ -110,7 +127,7 @@ Hvor mange dager diagrammet dekker, angis ikke her. Det er **Oppetidshistorikk**
 | **Standardspråk** | Språket førstegangsbesøkende ser, valgt fra en liste som nevner hvert språk på språket selv og på engelsk (`Deutsch (German)`). Standard er engelsk, og besøkende kan alltid bytte fra bunnteksten. Abonnenter får også meldingene sine på det, med mindre de leste siden på et annet språk da de abonnerte. |
 | **Aktiverte språk** | En flervalgsliste, plassholder `All languages`. La den stå tom, så tilbys alle støttede språk; velg noen få, så viser bunnteksten bare dem. |
 
-OneUptime leveres med sytten språk: engelsk, tysk, fransk, spansk, italiensk, portugisisk, nederlandsk, dansk, norsk, svensk, russisk, japansk, koreansk, kinesisk (forenklet), kinesisk (tradisjonell), hindi og persisk. Persisk leses fra høyre mot venstre, så en side som vises på persisk, er bygget opp fra høyre, fra første øyeblikk når persisk er standardspråket. Oppetidsstolpene begynner fortsatt til venstre med den eldste dagen.
+OneUptime leveres med atten språk: engelsk, tysk, fransk, spansk, italiensk, portugisisk, nederlandsk, dansk, norsk, svensk, russisk, japansk, koreansk, kinesisk (forenklet), kinesisk (tradisjonell), hindi, persisk og arabisk. Persisk og arabisk leses fra høyre mot venstre, så en side som vises på et av dem, er bygget opp fra høyre, fra første øyeblikk når det språket er standardspråket. Oppetidsstolpene begynner fortsatt til venstre med den eldste dagen.
 
 **Indeksering i søkemotorer.** Én bryter, **Tillat søkemotorer å indeksere denne statussiden**, avgjør om Google, Bing og andre søkemotorer kan vise siden. Den er slått på som standard. Det finnes ingen knapp **Rediger**: bryteren lagres i det øyeblikket du slår den om. Slå den av, så serveres siden med `noindex, nofollow` (en robots-metatag og hodet `X-Robots-Tag`); alle med lenken kan fortsatt åpne den. Søkemotorer kan bruke noen uker på å fjerne en side de allerede har indeksert. Bryteren gjelder bare siden på dens egendefinerte domener. Forhåndsvisnings-URL-en dens serveres alltid med `noindex, nofollow`, så en statusside vises først i søkeresultater når den har et egendefinert domene.
 
@@ -119,12 +136,12 @@ OneUptime leveres med sytten språk: engelsk, tysk, fransk, spansk, italiensk, p
 
 ## Oppetidsprosent og nedetidsstatuser
 
-Begge ligger i raden **Oppetidshistorikk** på kortet **Hva statussiden din viser** under **Statussider → siden din → Avansert → Avanserte innstillinger** (`{id}/settings`). Det finnes ingen knapp **Rediger**: hver innstilling lagres i det øyeblikket du endrer den.
+Begge ligger i raden **Oppetidshistorikk** på kortet **Hva statussiden din viser** under **Statussider → siden din → Avansert → Innstillinger** (`{id}/settings`). Det finnes ingen knapp **Rediger**: hver innstilling lagres i det øyeblikket du endrer den.
 
 - **Vis samlet oppetidsprosent**: en bryter, slått av som standard. Mens den er slått på, velger **Presisjon** ved siden av hvor mange desimaler prosenten viser: `99%`, `99.9%`, `99.99%` (standard) eller `99.999%`. På OneUptime Cloud krever det planen **Scale** å slå på prosenten; presisjonen kan endres på alle planer.
 - **Teller som nedetid**: monitorstatusene, som fargede merker, der tiden teller mot oppetiden på denne siden. Her avgjør du for eksempel om en redusert status teller mot oppetiden. Minst én status forblir valgt.
 
-De var tidligere to egne kort, **Samlet oppetidsprosent** og **Overvåkerstatuser for nedetid**, hvert bak en knapp **Rediger**. Se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden) for resten av kortet.
+De var tidligere to egne kort, **Samlet oppetidsprosent** og **Monitorstatuser for nedetid**, hvert bak en knapp **Rediger**. Se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden) for resten av kortet.
 
 ## Egendefinert HTML, CSS og JavaScript
 
@@ -153,20 +170,20 @@ På OneUptime Cloud krever det planen **Growth** å legge til eller endre noen a
 
 Som standard kan en statusside nås på forhåndsvisnings-URL-en på skjermen **Oversikt**. For å legge den på ditt eget vertsnavn går du til **Statussider → siden din → Merkevare → Egendefinerte domener** (`{id}/domains`).
 
-Kortet **Egendefinerte domener** sier hva du skal gjøre: pek hvert domenes CNAME-post til installasjonens CNAME-post for statussider, så utsteder OneUptime domenets SSL-sertifikat og fornyer det for deg. Uten noe satt opp sier tabellen **Ingen egendefinerte domener funnet**, med **Opprett Statusside Domene** under. Tabellen har to kolonner, **Domene** og **Status**, og filtre for **Domene**, **CNAME gyldig** og **SSL klargjort**.
+Kortet **Egendefinerte domener** sier hva du skal gjøre: pek hvert domenes CNAME-post til installasjonens CNAME-post for statussider, så utsteder OneUptime domenets SSL-sertifikat og fornyer det for deg. Uten noe satt opp sier tabellen **Ingen egendefinerte domener ennå**, med **Legg til egendefinert domene** under. Tabellen har to kolonner, **Domene** og **Status**, og filtre for **Domene**, **CNAME gyldig** og **SSL klargjort**.
 
-Å legge siden på domenet ditt tar tre trinn, og bare de to første er dine:
+Å legge siden på domenet ditt tar tre trinn, alle på denne siden, og bare de to første er dine:
 
-1. **Legg til domenet**: et underdomene og ett av de verifiserte domenene dine.
-2. **Legg til CNAME-posten** hos DNS-leverandøren din. Dialogen **DNS-oppsett** viser posten så snart du legger til domenet.
-3. **Det gratis SSL-sertifikatet utstedes automatisk** så snart posten er funnet. Det finnes ingen knapp å trykke på.
+1. **Legg til domenet**: skriv inn adressen folk skal åpne, som `status.yourcompany.com`.
+2. **Legg til DNS-postene** hos DNS-leverandøren din. Dialogen **DNS-oppsett** viser dem: en CNAME-post for adressen og, første gang prosjektet bruker et domene, en TXT-post som viser at prosjektet eier det.
+3. **Det gratis SSL-sertifikatet utstedes automatisk** så snart postene er funnet. Det finnes ingen knapp å trykke på.
 
 ```mermaid title="Fra et nytt egendefinert domene til HTTPS"
 flowchart TB
-    A["Legg til domenet"] --> B["DNS-oppsett viser CNAME-posten"]
-    B --> C["Legg til posten hos DNS-leverandøren"]
-    C --> D{"Post funnet?"}
-    D -->|"Ikke ennå"| E["Sjekk nå, eller sjekken hvert 15. minutt"]
+    A["Skriv inn adressen"] --> B["DNS-oppsett viser postene"]
+    B --> C["Legg dem til hos DNS-leverandøren"]
+    C --> D{"Poster funnet?"}
+    D -->|"Ikke ennå"| E["Sjekk nå sier hva den fant"]
     E --> D
     D -->|"Ja"| F["Domene verifisert"]
     F --> G["Gratis sertifikat bestilt fra Let's Encrypt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Før du starter
 
-- **Det overordnede domenet må være verifisert.** Nedtrekkslisten **Domene** viser bare domenene som er verifisert under **Prosjektinnstillinger → Avansert → Domener**, der du med en TXT-post beviser at du eier et domene. Lenken **Legg til et domene** ved siden av feltet åpner den siden i en ny fane.
-- **Installasjonen din trenger en CNAME-post for statussider.** OneUptime Cloud har en. På en egendriftet installasjon setter du den til et vertsnavn som peker på OneUptime-serveren din (en A-post), og sørger for at serveren svarer på port 80, der Let's Encrypt sjekker den. Uten den sier kortet og dialogen **DNS-oppsett** «Custom Domains not enabled for this OneUptime installation» i stedet for å vise en post.
+- **Installasjonen din trenger en CNAME-post for statussider.** OneUptime Cloud har en. På en egendriftet installasjon setter du den til et vertsnavn som peker på OneUptime-serveren din (en A-post), og sørger for at serveren svarer på port 80 og 443: besøkende og Let's Encrypt når hvert egendefinerte domene der. Uten den sier kortet og dialogen **DNS-oppsett** «Custom Domains not enabled for this OneUptime installation» i stedet for å vise en post.
+- **En egendriftet server sjekkes først.** **Legg til egendefinert domene** og **DNS-oppsett** sier hva serveren fortsatt trenger før noe egendefinert domene kan fungere, under «Denne serveren er ikke klar for egendefinerte domener ennå»: om innstillingen for CNAME-posten er satt, om vertsnavnet kan slås opp, om det når denne OneUptime-installasjonen på port 80 og tar imot tilkoblinger på port 443, og om serveren utsteder gratis sertifikater. Hver linje sier hva som må endres, og hvor. Sjekkene kjøres fra selve serveren, så folk utenfor nettverket ditt må nå vertsnavnet på de samme portene.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Legg til domenet
 
 :::steps
-#### Åpne Opprett Statusside Domene
+#### Åpne Legg til egendefinert domene
 
-Klikk på **Opprett Statusside Domene** under **Egendefinerte domener**. Dialogen består av én side.
+Klikk på **Legg til egendefinert domene** under **Egendefinerte domener**. Dialogen ber om én ting.
 
-#### Skriv inn underdomenet
+#### Skriv inn adressen
 
-I **Underdomene** (plassholder `status (leave blank for root)`) skriver du bare etiketten, som `status`, ikke hele vertsnavnet. La det stå tomt, eller skriv `@`, for å bruke rotdomenet (apex).
-
-#### Velg domenet
-
-I **Domene** (plassholder `Select domain`) velger du ett av de verifiserte domenene dine. Et domene du ikke har verifisert, vises ikke, fordi det ville blitt avvist.
+I **Domene** (plassholder `status.example.com`) skriver du hele adressen folk skal åpne, som `status.yourcompany.com`. En innlimt lenke fungerer også: bare vertsnavnet beholdes. For å bruke roten av et domene skriver du selve domenet.
 
 #### Behold det gratis sertifikatet, eller last opp ditt eget
 
-**Flere felt** er slått sammen, og overskriften sier hvilket sertifikat domenet skal bruke: «Vi utsteder et gratis SSL-sertifikat for dette domenet og fornyer det automatisk.» Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim deretter inn **Sertifikat** og **Sertifikatets private nøkkel** i PEM-format. Begge er da påkrevd.
+**Flere felt** er slått sammen, og overskriften sier hvilket sertifikat domenet skal bruke: «Vi utsteder et gratis SSL-sertifikat for dette domenet og fornyer det automatisk.» Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim deretter inn **Sertifikat** og **Sertifikatets private nøkkel** i PEM-format. Begge er da påkrevd. Nøkkelen lagres kryptert og vises aldri igjen. Et sertifikat og en nøkkel som ikke hører sammen, avvises, med årsaken under feltet som er feil.
 
-#### Opprett domenet
+#### Fortsett
 
-Klikk på **Opprett Statusside Domene**. Dialogen lukkes, og **DNS-oppsett** for det nye domenet åpnes, med posten som skal legges til.
+Klikk på **Fortsett**. Hvis prosjektet har verifisert domenet adressen ligger på, legges domenet til, og **DNS-oppsett** for det åpnes, med CNAME-posten som skal legges til. Hvis ikke, legger OneUptime til det domenet under **Prosjektinnstillinger → Avansert → Domener**, og **DNS-oppsett** åpnes med begge postene, så du verifiserer domenet der og da, uten å forlate siden.
 :::
 
-Et domenes fulle navn ligger fast når du legger det til, så **Rediger** endrer bare sertifikatet. For å bruke et annet underdomene legger du til det domenet og sletter det gamle. Et navn som et dashbord eller et skjema allerede bruker, i hvilket som helst prosjekt, avvises: ett domene viser én statusside, ett dashbord eller ett skjema.
+Et domenes fulle navn ligger fast når du legger det til, så **Rediger** endrer bare sertifikatet. På et domene som serverer ditt eget sertifikat, er **Sertifikatets private nøkkel** tom i dialogen **Rediger**: la den stå tom for å beholde den lagrede nøkkelen, som er alt et sertifikat fornyet med samme nøkkel trenger, eller lim inn en ny nøkkel. På et domene med det gratis sertifikatet ber **Last opp tilpasset sertifikat** om nøkkelen når du slår det på. For å bruke en annen adresse legger du til den og sletter den gamle. Et navn som et dashbord eller et skjema allerede bruker, i hvilket som helst prosjekt, avvises: ett domene viser én statusside, ett dashbord eller ett skjema.
+
+Å legge til et domene i prosjektet krever tillatelse til å opprette prosjektdomener (**Create Domain**, eller Prosjekteier eller Prosjektadministrator), og å verifisere det krever **Edit Domain**. Uten dem sier dialogen hvem som kan gjøre det.
 
 ### DNS-oppsett og verifisering
 
-Dialogen **DNS-oppsett** viser posten du skal legge til hos DNS-leverandøren din, ett felt per rad, hvert med en kopieringsknapp:
+Dialogen **DNS-oppsett** viser hver post som fortsatt trengs hos DNS-leverandøren din, ett felt per rad, hvert med en kopieringsknapp:
 
-| Felt | Hva du skal skrive inn |
-| ----- | ------------- |
-| **Type** | `CNAME` |
-| **Navn** | Hele domenet du la til, for eksempel `status.yourcompany.com` |
-| **Verdi** | Installasjonens CNAME-post for statussider |
+| Post | **Type** | **Navn** | **Verdi** |
+| ------ | -------- | -------- | --------- |
+| Viser at prosjektet eier domenet, til det er verifisert | `TXT` | Domenet, for eksempel `yourcompany.com` | Verifiseringsteksten, `oneuptime-verification-…` |
+| Peker adressen til OneUptime | `CNAME` | Hele adressen, for eksempel `status.yourcompany.com` | Installasjonens CNAME-post for statussider |
+
+Du legger til TXT-posten én gang per domene: hver senere adresse på det trenger bare sin egen CNAME-post. For en adresse under domenet ligger de to på forskjellige navn, fordi et navn med en CNAME-post ikke kan ha noen annen post; for selve rotdomenet ligger ALIAS- eller CNAME-flattening-posten ved siden av TXT-posten.
 
 > [!NOTE]
 > For et rotdomene, uten underdomene, legger dialogen til en merknad: mange DNS-leverandører tillater ikke en CNAME-post der. Bruk i stedet leverandørens ALIAS-, ANAME- eller CNAME-flattening-post med samme verdi.
 
-OneUptime sjekker hvert uverifiserte domene hvert 15. minutt og verifiserer ditt så snart posten er aktiv, enten du kommer tilbake eller ikke. For å sjekke med en gang klikker du på **Sjekk nå**:
+Klikk på **Sjekk nå** for å slå opp postene med en gang. Den sjekker TXT-posten først, og så snart den er funnet, legger den domenet til statussiden og sjekker CNAME-posten. Hver post viser deretter sin egen status, **Funnet**, **Feil verdi**, **Ikke funnet ennå** eller **Kunne ikke sjekke**, og under den hva OneUptime slo opp og hva som kom tilbake, med hva som må endres:
 
-- **Posten er ikke funnet ennå.** Dialogen forblir åpen og sier hvilken post den lette etter. En ny DNS-post kan bruke litt tid på å dukke opp: klikk på **Sjekk nå** igjen senere, eller overlat det til sjekken hvert 15. minutt.
-- **Posten er funnet.** Dialogen sier «CNAME-posten din er verifisert.» og hva som skjer med sertifikatet videre. Det gratis sertifikatet bestilles i det øyeblikket.
+- «Vi slo opp CNAME-posten for status.yourcompany.com og fikk ingenting.» Posten er ikke der ennå, eller ikke synlig ennå: en ny post kan bruke litt tid på å dukke opp.
+- «Vi slo opp CNAME-posten for status.yourcompany.com og fikk other.example.net, men forventet oneuptime.yourcompany.com.» Posten peker et annet sted: endre verdien.
+- «Vi slo opp CNAME-posten for status.yourcompany.com og fikk ingenting, men navnet svarer med adressen 203.0.113.10.» Navnet har en A-post, eller DNS-leverandøren proxyer eller flater det ut (det gjør Cloudflares oransje sky), noe som skjuler CNAME-posten for alle: erstatt A-posten, eller sett navnet til bare DNS.
 
-Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
+OneUptime følger hele CNAME-kjeden, så en post som peker på et av dine egne navn, som igjen peker på installasjonens post, teller. Det gjør også et navn der forespørslene når OneUptime, selv når DNS-leverandøren skjuler CNAME-posten.
+
+Så snart CNAME-posten er funnet, sier dialogen «CNAME-posten din er verifisert.» og hva som skjer med sertifikatet videre. Det gratis sertifikatet bestilles i det øyeblikket. Hvis forespørsler til adressen fortsatt ikke når OneUptime, for eksempel fordi en proxy foran en egendriftet server ikke sender adressen videre, sier dialogen fra om det: sertifikatet kan ikke utstedes før de gjør det.
+
+OneUptime sjekker CNAME-posten til hvert uverifiserte domene hvert 15. minutt og verifiserer ditt så snart den er aktiv, enten du kommer tilbake eller ikke. Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
 
 ### SSL-sertifikater
 
@@ -265,7 +286,7 @@ Dialogen, **Reissue SSL Certificate for this Status Page**, ber Let's Encrypt om
 
 Handlingen vises ikke på et domene som bruker et sertifikat du har lastet opp: det finnes ikke noe Let's Encrypt-sertifikat å utstede på nytt, så last heller opp et nytt ved å redigere domenet. Den vises heller ikke før domenets første sertifikat er bestilt, noe som skjer av seg selv så snart CNAME-posten er verifisert.
 
-Den samme knappen, med den samme grensen på 24 timer, finnes på dashbordenes egendefinerte domener under **Dashbord → dashbordet ditt → Merkevare → Egendefinerte domener**, som fungerer på samme måte som statussidenes egendefinerte domener: se [Deling & offentlige dashbord](/docs/dashboards/sharing#egendefinerte-domener).
+Den samme knappen, med den samme grensen på 24 timer, finnes på dashbordenes egendefinerte domener under **Dashbord → dashbordet ditt → Offentlig lenke → Egendefinerte domener**, som fungerer på samme måte som statussidenes egendefinerte domener: se [Deling & offentlige dashbord](/docs/dashboards/sharing#egendefinerte-domener).
 
 ### Slik leser du domenets kolonne Status
 
@@ -283,7 +304,7 @@ Kolonnen **Status** sier hvor langt hvert domene har kommet på vei mot HTTPS, i
 | Bekreftet. Bruker HTTPS fra din egen proxy. | På en selvdriftet installasjon uten Let's Encrypt-kontonøkkel er posten verifisert og domenet i drift. HTTPS-en står din egen proxy for, med mindre du laster opp et sertifikat. |
 
 :::details Et domene blir stående på «Venter på DNS» lenge etter at jeg la til posten
-Sjekk at postens navn er hele domenet, som `status.yourcompany.com`, og at verdien samsvarer nøyaktig med installasjonens CNAME-post. På et rotdomene bruker du en ALIAS-, ANAME- eller flattened CNAME-post. Klikk deretter på **Sjekk nå** i **DNS-oppsett**.
+Åpne **DNS-oppsett** og klikk på **Sjekk nå**: under posten står det hva OneUptime slo opp og hva som kom tilbake. Sjekk at postens navn er hele domenet, som `status.yourcompany.com`, og at verdien samsvarer med installasjonens CNAME-post. Hvis det står at navnet svarer med en adresse, har navnet en A-post eller proxyes av DNS-leverandøren: erstatt A-posten, eller sett navnet til bare DNS. På et rotdomene bruker du en ALIAS-, ANAME- eller flattened CNAME-post.
 :::
 
 :::details Kolonnen Status sier at den ikke kunne utstede et gratis sertifikat
@@ -292,15 +313,15 @@ Se etter en CAA-post på domenet ditt som utelater `letsencrypt.org`, og sjekk p
 
 ### Hvem som kan sjekke og utstede på nytt
 
-**Sjekk nå**, bestilling av et domenes sertifikat og **Reissue SSL** endrer domenet, så de krever tillatelse til å redigere det: **Edit Status Page Domain**, eller en rolle som inneholder den (Project Owner, Project Admin, Project Member, Status Page Admin eller Status Page Member).
+**Sjekk nå**, bestilling av et domenes sertifikat og **Reissue SSL** endrer domenet, så de krever tillatelse til å redigere det: **Edit Status Page Domain**, eller en rolle som inneholder den (Prosjekteier, Prosjektadministrator, Prosjektmedlem, Statussideadministrator eller Statussidemedlem).
 
-Den som bare kan lese domenet, som en Viewer eller en Status Page Viewer, ser fortsatt kolonnen **Status** og posten som skal legges til, i **DNS-oppsett**. For dem er **Sjekk nå** og **Reissue SSL** låst og sier hvilken tillatelse som trengs. OneUptime fortsetter uansett selv å sjekke hvert domene og bestille sertifikatet.
+Den som bare kan lese domenet, som en Leser eller en Statussideleser, ser fortsatt kolonnen **Status** og posten som skal legges til, i **DNS-oppsett**. For dem er **Sjekk nå** og **Reissue SSL** låst og sier hvilken tillatelse som trengs. OneUptime fortsetter uansett selv å sjekke hvert domene og bestille sertifikatet.
 
-Det samme gjelder API-nøkler. En nøkkel som bare kan lese statussidedomener, kan ikke kalle `verify-cname`, `order-ssl` eller `reissue-ssl` på `/status-page-domain`. Gi den **Read Status Page Domain** og **Edit Status Page Domain** hvis den trenger det.
+Det samme gjelder API-nøkler. En nøkkel som bare kan lese statussidedomener, kan ikke kalle `verify-cname`, `check-dns`, `order-ssl` eller `reissue-ssl` på `/status-page-domain`. Gi den **Read Status Page Domain** og **Edit Status Page Domain** hvis den trenger det. Når posten ikke er funnet, avviser `verify-cname` med hva den slo opp og hva som kom tilbake, med de samme ordene som **DNS-oppsett** viser; `check-dns` svarer for hver post den slo opp, uansett utfall.
 
 ## Powered by OneUptime
 
-Linjen «Powered by OneUptime» er ikke en merkevareinnstilling. Den har sitt eget kort, **Powered by OneUptime**, sammenfoldet under **Flere innstillinger** under kortet **Hva statussiden din viser** under **Statussider → siden din → Avansert → Avanserte innstillinger** (`{id}/settings`): **Vis «Powered By OneUptime»-merkevarebygging**, slått på som standard. Slå den av for å skjule linjen; den lagres med en gang. På OneUptime Cloud krever det planen **Scale** å skjule den. Selvhostet er det en del av Enterprise Edition å skjule den: på Community Edition viser alle statussider linjen.
+Linjen «Powered by OneUptime» er ikke en merkevareinnstilling. Den har sitt eget kort, **Powered by OneUptime**, sammenfoldet under **Flere innstillinger** under kortet **Hva statussiden din viser** under **Statussider → siden din → Avansert → Innstillinger** (`{id}/settings`): **Vis «Powered By OneUptime»-merkevarebygging**, slått på som standard. Slå den av for å skjule linjen; den lagres med en gang. På OneUptime Cloud krever det planen **Scale** å skjule den. Selvhostet er det en del av Enterprise Edition å skjule den: på Community Edition viser alle statussider linjen.
 
 ## Neste steg
 

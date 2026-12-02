@@ -5,7 +5,7 @@ En Kubernetes-monitor advarer på de metrikker, som OneUptimes Kubernetes-agent 
 :::cards
 - [Installér agenten](/docs/monitor/kubernetes-agent): Én Helm-kommando bringer klyngen ind i OneUptime.
 - [Opret monitoren](#opret-en-kubernetes-monitor): Vælg klyngen, og derefter en skabelon, en metrik eller en forespørgsel.
-- [Advarselsskabeloner](#færdige-advarselsskabeloner): Enogtyve færdige advarsler, fra en tavs klynge til etcd.
+- [Advarselsskabeloner](#færdige-advarselsskabeloner): Seksogtyve færdige advarsler, fra en tavs klynge til etcd.
 - [Kriterier](#overvågningskriterier): Statiske tærskler og anomalidetektion.
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - OneUptimes Kubernetes-agent kører i klyngen. Se [Kubernetes-agent (Helm-installation)](/docs/monitor/kubernetes-agent); klyngen vises under **Kubernetes** et par minutter efter installationen.
 - Til kontrolplan-skabelonerne (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): agentens indsamling fra kontrolplanet, `controlPlane.enabled`, som læser API-serveren med det samme; etcd og scheduleren skal desuden have deres endpoints angivet (se [Slå overvågning af kontrolplanet til](/docs/telemetry/kubernetes-agent#slå-overvågning-af-kontrolplanet-til)). Administrerede klynger (EKS, GKE, AKS) eksponerer ikke disse endpoints, så der modtager de monitorer aldrig data.
+- Til omkostningsskabelonerne (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens omkostningsovervågning, som er slået til som standard undtagen med presets `gke-autopilot` og `eks-fargate` (se [Observability for Kubernetes-omkostninger](/docs/telemetry/kubernetes-cost)).
 
 ## Opret en Kubernetes-monitor
 
@@ -44,7 +45,7 @@ En ny monitor starter med **Cluster Stopped Reporting** under **Hvad der skal ad
 | --- | --- |
 | **Hvad der skal advares om** | En [færdig advarselsskabelon](#færdige-advarselsskabeloner). Den udfylder metrikken, omfanget, tidsintervallet og kriterierne; du kan stadig ændre **Tidsinterval**. |
 | **Custom Metric** | Én metrik fra [metrikkataloget](#metrikkatalog), derefter dens **Ressourceomfang**, filtre, **Aggregering** (Gennemsnit, Maksimum, Minimum, Sum eller Antal) og **Tidsinterval**. |
-| **Avanceret** | **Ressourceomfang**, filtre og **Tidsinterval** samt dine egne metrikforespørgsler og formler under **Vælg målinger**, med et livediagram over resultatet. |
+| **Avanceret** | **Ressourceomfang**, filtre og **Tidsinterval** samt dine egne metrikforespørgsler og formler under **Vælg metrikker**, med et livediagram over resultatet. |
 
 ### Angiv kriterierne
 
@@ -85,21 +86,22 @@ Fanen **Custom Metric** tilbyder disse metrikker, grupperet efter ressourcetype:
 
 | Kategori | Metrikker |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| Node | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| Container | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| Arbejdsbyrde | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| Kontrolplan | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Pod | Pod'ens CPU-forbrug, Pod-hukommelsesforbrug, Pod'ens fase (kode), Pod'ens filsystemforbrug, Volumenkapacitet, Ledig plads på volumen, Pod'ens udnyttelse af hukommelsesgrænsen, Pod'ens udnyttelse af CPU-grænsen, Pod'ens netværks-I/O (akkumuleret, begge retninger) |
+| Node | Nodens CPU-forbrug, Nodens allokerbare CPU, Node-hukommelsesforbrug, Nodens working set for hukommelse, Node-filsystemforbrug, Nodens allokerbare hukommelse, Nodens Ready-betingelse, Nodens MemoryPressure-betingelse, Nodens DiskPressure-betingelse, Nodens PIDPressure-betingelse, Nodens tilgængelige filsystem, Nodens filsystemkapacitet |
+| Container | Containerens genstarter, Containerens genstarter (stigning), Containerens CPU-grænse, Containerens CPU-anmodning, Containerens hukommelsesgrænse, Containerens hukommelsesanmodning, Container klar, Containerens tilgængelige filsystem, Containerens filsystemkapacitet |
+| Arbejdsbyrde | Deploymentens tilgængelige replikaer, Deploymentens ønskede replikaer, DaemonSettets ønskede noder, DaemonSettets fejlplanlagte noder, DaemonSettets klare noder, StatefulSettets ønskede replikaer, StatefulSettets klare replikaer, Jobbets mislykkede pods, Jobbets mislykkede pods (stigning), Jobbets vellykkede pods |
+| HPA | HPA'ens aktuelle replikaer, HPA'ens ønskede replikaer, HPA'ens maksimale replikaer, HPA'ens minimale replikaer |
+| Kontrolplan | etcd har en leder, API-serverens igangværende anmodninger, Schedulerens ventende pods |
+| Omkostning | Klyngens omkostning, Inaktiv omkostning, Arbejdsbelastningens omkostning, Arbejdsbelastningens omkostningseffektivitet |
 
 > [!NOTE]
-> **Pod CPU Usage** og **Node CPU Usage** er i kerner, ikke procent: `0.18` er 0,18 af en kerne. **Pod Phase (Code)** er en kode (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – aggregér den med Maksimum eller Minimum, aldrig Sum. Kontrolplan-metrikker kommer kun, når agentens indsamling fra kontrolplanet er slået til. **Node Ready Condition** er 1 ved Ready, 0 ved NotReady og -1 ved Unknown, som er det, en node, der er gået ned, rapporterer: advar ved mindre end 1. **Container Restarts** er containerens løbende genstartstæller; **Container Restarts (Increase)** er det, agenten sender med hver måling: genstarterne siden dens forrige måling af containeren, så summen over et vindue er genstarterne i det. Den bærer det, **Container Restarts** bærer, herunder navnene på arbejdsbyrderne for containerens pod, men ikke containerens ID, som skifter ved hver genstart. **Job Failed Pods** er et Jobs løbende tæller af fejlede pods; **Job Failed Pods (Increase)** er det, agenten sender med hver måling: Jobbets pods, der er fejlet siden dens forrige måling af Jobbet, så summen over et vindue er fejlene i det. Den bærer det, **Job Failed Pods** bærer: Jobbets navn og navnerum.
+> **Pod'ens CPU-forbrug** og **Nodens CPU-forbrug** er i kerner, ikke procent: `0.18` er 0,18 af en kerne. **Pod'ens fase (kode)** er en kode (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – aggregér den med Maksimum eller Minimum, aldrig Sum. Kontrolplan-metrikker kommer kun, når agentens indsamling fra kontrolplanet er slået til. **Nodens Ready-betingelse** er 1 ved Ready, 0 ved NotReady og -1 ved Unknown, som er det, en node, der er gået ned, rapporterer: advar ved mindre end 1. **Containerens genstarter** er containerens løbende genstartstæller; **Containerens genstarter (stigning)** er det, agenten sender med hver metrik: genstarterne siden dens forrige metrik af containeren, så summen over et vindue er genstarterne i det. Den bærer det, **Containerens genstarter** bærer, herunder navnene på arbejdsbyrderne for containerens pod, men ikke containerens ID, som skifter ved hver genstart. **Jobbets mislykkede pods** er et Jobs løbende tæller af fejlede pods; **Jobbets mislykkede pods (stigning)** er det, agenten sender med hver metrik: Jobbets pods, der er fejlet siden dens forrige metrik af Jobbet, så summen over et vindue er fejlene i det. Den bærer det, **Jobbets mislykkede pods** bærer: Jobbets navn og navnerum.
 
 ## Overvågningskriterier
 
 ### Hvad der evalueres
 
-Disse monitorer evaluerer altid **Metric Value** – værdien af den konfigurerede metrikforespørgsel eller formel. Kriterieformularen har ingen vælger for filtertype; den viser **Metrik**, **Aggregering**, **Betingelse** og **Tærskel**.
+Disse monitorer evaluerer altid **Metrikværdi** – værdien af den konfigurerede metrikforespørgsel eller formel. Kriterieformularen har ingen vælger for filtertype; den viser **Metrik**, **Aggregering**, **Betingelse** og **Tærskel**.
 
 ### Aggregeringstyper
 
@@ -107,24 +109,24 @@ Disse monitorer evaluerer altid **Metric Value** – værdien af den konfigurere
 | --- | --- |
 | Gennemsnit | Gennemsnitsværdi over tidsvinduet |
 | Sum | Summen af alle værdier |
-| Maximum Value | Højeste værdi i tidsvinduet |
-| Minimum Value | Laveste værdi i tidsvinduet |
-| All Values | Alle værdier skal matche kriteriet og dække hele tidsvinduet |
-| Any Value | Mindst én værdi skal matche |
+| Maksimumværdi | Højeste værdi i tidsvinduet |
+| Minimumværdi | Laveste værdi i tidsvinduet |
+| Alle værdier | Alle værdier skal matche kriteriet og dække hele tidsvinduet |
+| Vilkårlig værdi | Mindst én værdi skal matche |
 
 ### Betingelser
 
-Statiske tærskler sammenlignes med den **Tærskel**, du angiver: **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** og **Lig med**. **Har ingen data** passer, når forespørgslen intet sendte i vinduet, og **Har data**, når den sendte noget.
+Statiske tærskler sammenlignes med den **Tærskel**, du angiver: **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med**, **Lig med** og **Ikke lig med**. **Har ingen data** passer, når forespørgslen intet sendte i vinduet, og **Har data**, når den sendte noget.
 
 Anomalidetektion mod en baseline kræver ingen tærskel. Vælg en af disse betingelser, så viser formularen i stedet **Følsomhed** og **Baseline-vindue**:
 
 | Betingelse | Matcher, når værdien |
 | --- | --- |
-| **Anomalously High** | Stiger over det forventede interval |
-| **Anomalously Low** | Falder under det forventede interval |
-| **Anomalous** | Forlader det forventede interval i en af retningerne |
+| **Unormalt høj** | Stiger over det forventede interval |
+| **Unormalt lav** | Falder under det forventede interval |
+| **Unormal** | Forlader det forventede interval i en af retningerne |
 
-Hver måling sammenlignes med en baseline for samme time på ugen, bygget ud fra **Baseline-vindue** (som standard 14 dage; 28, 60 eller 90 dage). **Følsomhed** angiver, hvor bredt det forventede interval er: **Lav (4σ — kun grove afvigelser)**, **Mellem (3σ — anbefalet)**, som er standard, eller **Høj (2σ — mere støjende, meget stabile tjenester)**. Anomalibetingelser forbliver i en "Learning"-tilstand og giver ingen advarsler, før den time på ugen har to ugers historik. Denne monitor filtrerer sine forespørgsler efter attributter, så hver forespørgsel, og hver serie i en grupperet forespørgsel, sammenlignes med sin egen historik, så langt tilbage som dine metrikker gemmes. Er det under to uger, forbliver en sum, en optælling eller en forespørgsel på et histogram i den tilstand for altid, og alt andet sammenlignes med alle metrikkens serier. En percentil af et histogram forbliver altid i den tilstand.
+Hver metrik sammenlignes med en baseline for samme time på ugen, bygget ud fra **Baseline-vindue** (som standard 14 dage; 28, 60 eller 90 dage). **Følsomhed** angiver, hvor bredt det forventede interval er: **Lav (4σ — kun grove afvigelser)**, **Mellem (3σ — anbefalet)**, som er standard, eller **Høj (2σ — mere støjende, meget stabile tjenester)**. Anomalibetingelser forbliver i en "Learning"-tilstand og giver ingen advarsler, før den time på ugen har to ugers historik. Denne monitor filtrerer sine forespørgsler efter attributter, så hver forespørgsel, og hver serie i en grupperet forespørgsel, sammenlignes med sin egen historik, så langt tilbage som dine metrikker gemmes. Er det under to uger, forbliver en sum, en optælling eller en forespørgsel på et histogram i den tilstand for altid, og alt andet sammenlignes med alle metrikkens serier. En percentil af et histogram forbliver altid i den tilstand.
 
 **Hvis ingen data**, under **Flere felter**, afgør, hvad der sker, når forespørgslen intet returnerer i vinduet: **Ignore** (standard) matcher ikke, **Trigger** behandler stilheden som problemet, og **Treat As Zero** sammenligner et nul. Tid, hvor OneUptime selv ikke modtog data, er aldrig manglende data: en kontrol, hvis vindue indeholder sådan tid, venter i stedet, som [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving) forklarer.
 
@@ -147,7 +149,9 @@ Listen under **Hvad der skal advares om** viser disse skabeloner, grupperet efte
 | etcd No Leader | Kontrolplan | etcd har ingen valgt leder | Kritisk |
 | API Server Request Saturation | Kontrolplan | API-serveren holder 200 eller flere igangværende forespørgsler i hele vinduet | Kritisk |
 | Scheduler Backlog | Planlægning | Schedulerens kø af ventende pods er ikke tom i 5 minutter | Advarsel |
-| High Node Disk Usage | Lagerplads | En nodes filsystem er mere end 90 % fuldt | Advarsel |
+| High Node Disk Usage | Lagerplads | En nodes filsystem er mere end 85 % fuldt | Advarsel |
+| Node Image Disk Almost Full | Lagerplads | Den disk, en node opbevarer sine containerimages på, er mere end 85 % fuld | Advarsel |
+| PVC Almost Full | Lagerplads | Et persistent volume claim er mere end 90 % fuldt | Advarsel |
 | DaemonSet Pods Not Ready | Arbejdsbyrde | Et DaemonSet har noder uden en klar pod fra det i 15 minutter | Advarsel |
 | DaemonSet Misscheduled Nodes | Arbejdsbyrde | Et DaemonSet kører pods på noder, der ikke længere matcher dets nodeselector, affinitet eller tolerationer | Advarsel |
 | High Node CPU Request Commitment | Node | En nodes samlede CPU-requests fra containere overstiger 90 % af dens allokerbare CPU | Advarsel |
@@ -155,10 +159,17 @@ Listen under **Hvad der skal advares om** viser disse skabeloner, grupperet efte
 | HPA Saturated at Max Replicas | Arbejdsbyrde | En HPA, der er skaleret over sin `minReplicas`, kører på 90 % eller mere af sin `maxReplicas` | Kritisk |
 | Pod Memory Saturating Container Limit | Arbejdsbyrde | En pod bruger mere end 90 % af sine containeres hukommelsesgrænse | Kritisk |
 | Pod CPU Saturating Container Limit | Arbejdsbyrde | En pod bruger mere end 90 % af sine containeres CPU-grænse | Advarsel |
+| Cluster Daily Cost Over Budget | Omkostning | Klyngens omkostning over det seneste døgn overstiger 100, et budget, du selv skal sætte | Advarsel |
+| Namespace Daily Cost Over Budget | Omkostning | Et navnerums omkostning over det seneste døgn overstiger 20, et budget, du selv skal sætte | Advarsel |
+| High Idle Spend | Omkostning | Mere end 40 % af klyngens omkostning over det seneste døgn gik til tomgangskapacitet | Advarsel |
 
 Skabeloner på metrikker pr. objekt evaluerer hver node, pod, deployment, job, DaemonSet eller HPA for sig, så en klynge med flere usunde pods får en hændelse pr. pod i stedet for én for hele klyngen.
 
+Omkostningsskabelonerne læser de metrikker, OneUptime skriver ud fra agentens timevise omkostningsrækker, ét punkt i timen, så de lægger det seneste døgn sammen; deres budgetter er i klyngens valuta, USD som standard.
+
 **High Node CPU Request Commitment** og **High Node Memory Request Commitment** tæller kun requests fra pods, der ikke er færdige, sådan som scheduleren gør. Klyngen bliver ved med at rapportere requests fra en pod, der er Succeeded eller Failed, for eksempel fra et færdigt Job, indtil poden slettes: de tælles ikke med.
+
+**Node Image Disk Almost Full** læser den disk, som kubelet melder, at hver kørende container skriver sine egne filer på, fordi agenten ikke selv melder en nodes image-disk. Det er image-disken i de almindelige opsætninger, men ikke på alle noder: hvor en node opbevarer sine images på sit rodfilsystem, som de fleste gør, er det rodfilsystemet, så skabelonen udløses sammen med **High Node Disk Usage**; med kubelets opdelte image-filsystem (`KubeletSeparateDiskGC`) er det den disk, containerne skriver til, og ikke imagenes disk; og en node uden kørende containere melder intet. En klynges anbefalinger tilbyder den, når en node opbevarer sine images på sin egen disk, hvilket nodelisten så viser i kolonnen **Image-disk**; listen under **Hvad der skal advares om** har den for enhver klynge. Som standard sletter kubelet ubrugte images, når en disk med images er 85 % fuld, og smider pods ud, når under 15 % af den er ledig, så denne skabelon og **High Node Disk Usage** udløses ved 85 % og kommer online igen ved 80 %, det niveau, som kubelets oprydning af images bringer disken ned på. På en node, hvis images har deres egen disk, smider kubelet pods ud efter rodfilsystemet fra 90 %, så dér udløses **High Node Disk Usage**, før udsmidningen begynder.
 
 **Cluster Stopped Reporting** udløses, når der ikke kommer noget fra klyngens agent i ti minutter: agenten er afinstalleret eller går ned igen og igen, dens API-nøgle er tilbagekaldt, den har mistet sin rute til OneUptime, eller klyngens API-server er holdt op med at svare den. Den løser sig selv, når data kommer tilbage. Når data stopper, har de andre skabeloner intet at sammenligne og beholder deres seneste status, så det er denne skabelon, der giver dig besked.
 
@@ -191,15 +202,15 @@ Klynger registrerer sig selv ud fra agentens data under det `clusterName`, agent
 :::
 
 :::details En CPU-tærskel udløses aldrig
-**Pod CPU Usage** og **Node CPU Usage** er i kerner, ikke procent, så en tærskel på `80` betyder 80 kerner. Angiv tærsklen i kerner, eller start fra **High Node CPU Utilization** eller **Pod CPU Saturating Container Limit**, som sammenligner en procentdel.
+**Pod'ens CPU-forbrug** og **Nodens CPU-forbrug** er i kerner, ikke procent, så en tærskel på `80` betyder 80 kerner. Angiv tærsklen i kerner, eller start fra **High Node CPU Utilization** eller **Pod CPU Saturating Container Limit**, som sammenligner en procentdel.
 :::
 
 :::details CrashLoopBackOff Detection udløstes ikke ved en genstart
-Skabelonen udløses, når en container genstarter inden for 15 minutter, mens den var klar i mindre end halvdelen af dem, så en container, der genstartede én gang og straks kom tilbage, sender ingen besked. Den læser `k8s.container.restarts.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.container.restarts` voksede mellem to målinger i samme minut, og overser genstarterne mellem to minutters målinger: slet den, og opret skabelonen igen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.container.restarts.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal også have arbejdsbyrdenavnene på `k8s.container.restarts.increase`, som en ældre agent sender uden dem: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering).
+Skabelonen udløses, når en container genstarter inden for 15 minutter, mens den var klar i mindre end halvdelen af dem, så en container, der genstartede én gang og straks kom tilbage, sender ingen besked. Den læser `k8s.container.restarts.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.container.restarts` voksede mellem to metrikker i samme minut, og overser genstarterne mellem to minutters metrikker: slet den, og opret skabelonen igen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.container.restarts.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal også have arbejdsbyrdenavnene på `k8s.container.restarts.increase`, som en ældre agent sender uden dem: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering).
 :::
 
 :::details Job Failures udløstes ikke ved et fejlet Job
-Skabelonen udløses, når en pod i et Job fejler inden for 15 minutter, og rydder sig selv femten minutter efter den sidste fejl. Den læser `k8s.job.failed_pods.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.job.failed_pods` voksede mellem to målinger i samme minut, og overser fejlene mellem to minutters målinger: slet den, og opret skabelonen igen. Fejlene før agentens første måling af et Job er dér, hvor dets tælling starter, så et Job, hvis eneste pod fejler i dets første halve minut, går ubemærket hen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.job.failed_pods.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal nævne selve Jobbet: et Jobs fejlede pods bærer dets navn og navnerum, ikke den CronJob, der oprettede det.
+Skabelonen udløses, når en pod i et Job fejler inden for 15 minutter, og rydder sig selv femten minutter efter den sidste fejl. Den læser `k8s.job.failed_pods.increase`, som en ældre agent ikke sender: [opgradér agenten](/docs/monitor/kubernetes-agent#opgradering). En monitor, der blev oprettet fra skabelonen før da, læser, hvor meget `k8s.job.failed_pods` voksede mellem to metrikker i samme minut, og overser fejlene mellem to minutters metrikker: slet den, og opret skabelonen igen. Fejlene før agentens første metrik af et Job er dér, hvor dets tælling starter, så et Job, hvis eneste pod fejler i dets første halve minut, går ubemærket hen. Hvis `filters.metrics.include` angiver de metrikker, agenten sender, så føj `k8s.job.failed_pods.increase` til listen. En monitor, der er afgrænset til en arbejdsbyrde, skal nævne selve Jobbet: et Jobs fejlede pods bærer dets navn og navnerum, ikke den CronJob, der oprettede det.
 :::
 
 ## Næste trin

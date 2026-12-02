@@ -97,15 +97,20 @@ oneuptime resources
 
 | دستور | چه می‌کند | بیشتر بخوانید |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | یک کلید API و یک نشانی را به‌عنوان زمینه ذخیره می‌کند | [احراز هویت](/docs/cli/authentication#ورود) |
+| `oneuptime login [api-key] [instance-url]` | یک کلید API و یک نشانی را راستی‌آزمایی و به‌عنوان زمینه ذخیره می‌کند | [احراز هویت](/docs/cli/authentication#ورود) |
 | `oneuptime context list`, `use`, `current`, `delete` | زمینه‌های ذخیره‌شده را فهرست می‌کند، عوض می‌کند، نشان می‌دهد و حذف می‌کند | [احراز هویت](/docs/cli/authentication#زمینهها) |
 | `oneuptime whoami` | URL و کلید API را که دستور بعدی به کار می‌برد نشان می‌دهد، و با `--check` این‌که OneUptime کلید را می‌پذیرد یا نه | [احراز هویت](/docs/cli/authentication#ببینید-cli-از-چه-چیزی-استفاده-خواهد-کرد) |
+| `oneuptime doctor` | اطلاعات ورود، دسترس‌پذیری سرور، تطابق نسخهٔ CLI و سلامت مدیریتی را بررسی می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | لاگ‌های برنامه را با فیلتر سرویس، شدت یا زمان پرس‌وجو یا به‌صورت زنده دنبال می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | یک استقرار، یا تغییری دیگر، را برای نمودارها و OneUptime AI ثبت می‌کند | [استقرارها و تغییرها](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | بررسی‌های داده پروژه را با یک فایل در مخزن شما یکی می‌کند | [مرجع دستورها](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | پس از یک ساخت، آرتیفکت‌های یک پروژهٔ dbt را به مشاهده‌پذیری داده می‌فرستد | [مرجع دستورها](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | پس از یک ساخت، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا کرش‌ها و هنگ‌های آن با نام تابع‌ها خوانده شوند | [راه‌اندازی موبایل](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | با یک نوع رکورد کار می‌کند | [عملیات روی منابع](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | فیلدهای یک منبع و پرچم‌هایی را که آن‌ها را تنظیم می‌کنند فهرست می‌کند | [عملیات روی منابع](/docs/cli/resource-operations#دیدن-فیلدهای-یک-منبع) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | روی حادثه‌ها، هشدارها و تعمیر و نگهداری زمان‌بندی‌شده همان کاری را می‌کند که دکمه‌های داشبورد می‌کنند | [عملیات روی منابع](/docs/cli/resource-operations#تأیید-رفع-و-افزودن-یادداشت) |
+| `oneuptime <resource> breakdown`, `export` | هزینهٔ ابری یک دوره را تفکیک می‌کند، یا آن را به‌صورت فایل FOCUS 1.2 خروجی می‌گیرد، برای `cloud-cost` | [گزارش‌ها و خروجی‌ها](/docs/telemetry/cloud-costs#گزارشها-و-خروجیها) |
 | `oneuptime resources` | انواع رکورد را همراه با دستورهایشان فهرست می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | نسخهٔ CLI را چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | راهنمای یک دستور را نشان می‌دهد | [گرفتن راهنما](#گرفتن-راهنما) |

@@ -1,6 +1,6 @@
 # Monitor-Schritte
 
-`monitor_steps` ist das Attribut von `oneuptime_monitor`, das sagt, was ein Monitor prüft und wie jedes Ergebnis beurteilt wird: die zu prüfende Adresse, die zu sendende Anfrage und die Kriterien, die aus einem Ergebnis einen Monitor-Status, einen Vorfall oder eine Warnung machen. Diese Seite erklärt jeden Teil davon.
+`monitor_steps` ist das Attribut von `oneuptime_monitor`, das sagt, was ein Monitor prüft und wie jedes Ergebnis beurteilt wird: die zu prüfende Adresse, die zu sendende Anfrage und die Kriterien, die aus einem Ergebnis einen Monitor-Status, einen Vorfall oder eine Warnung machen. Diese Seite erklärt jeden Teil davon. Das Dashboard zeigt die Kriterien eines Schritts auf der Seite **Kriterien** des Monitors, wie [Kriterien & Status](/docs/monitor/criteria-and-statuses) beschreibt.
 
 :::cards
 - [Wie eine Prüfung beurteilt wird](#wie-eine-prüfung-beurteilt-wird): Kriterien der Reihe nach, und das erste, das passt.
@@ -11,7 +11,7 @@
 
 ## Wie eine Prüfung beurteilt wird
 
-Jede Prüfung liefert ein Ergebnis: die Antwort einer Probe, den Rückgabewert eines Skripts oder die Telemetrie, die die Prüfung liest. Die Kriterien des Schritts beurteilen es dann in ihrer Reihenfolge. Das erste Kriterium, dessen Filter passen, entscheidet, was geschieht: Es kann den Status des Monitors ändern, Vorfälle öffnen und Warnungen öffnen. Die Kriterien danach werden für diese Prüfung nicht angesehen.
+Jede Prüfung liefert ein Ergebnis: die Antwort einer Sonde, den Rückgabewert eines Skripts oder die Telemetrie, die die Prüfung liest. Die Kriterien des Schritts beurteilen es dann in ihrer Reihenfolge. Das erste Kriterium, dessen Filter passen, entscheidet, was geschieht: Es kann den Status des Monitors ändern, Vorfälle öffnen und Warnungen öffnen. Die Kriterien danach werden für diese Prüfung nicht angesehen, es sei denn, es ändert keinen Status (`change_monitor_status` aus): Dann werden die Kriterien danach, die den Status ändern, allein für den Status beurteilt, und das erste von ihnen, das passt, setzt ihn. Passt keines, geht der Monitor in seinen Standardstatus.
 
 ```mermaid title="Wie jede Prüfung beurteilt wird"
 flowchart TB
@@ -26,7 +26,7 @@ Die Reihenfolge der Kriterien zählt also: Führen Sie die Kriterien, die alarmi
 
 ## Die Schritte schreiben
 
-`monitor_steps` ist eine Liste typisierter Objekte, direkt in HCL geschrieben. Es gibt kein `jsonencode()`, keine Hülle `{_type, value}`, keinen Schlüssel in camelCase und keine ID zu schreiben: Der Provider macht aus Ihrem HCL das Format der API, und der Server gibt jedem Schritt, jedem Kriterium, jeder Vorfallvorlage und jeder Warnungsvorlage ihre ID. Er behält diese IDs über jedes Apply hinweg und ordnet jedes Kriterium und jede Vorlage der zu, die sie ersetzt, nach Name, sonst nach Position, sodass Probe-Ergebnisse bei ihrem Schritt bleiben und Vorfälle weiter auf die Kriterien zeigen, die sie ausgelöst haben.
+`monitor_steps` ist eine Liste typisierter Objekte, direkt in HCL geschrieben. Es gibt kein `jsonencode()`, keine Hülle `{_type, value}`, keinen Schlüssel in camelCase und keine ID zu schreiben: Der Provider macht aus Ihrem HCL das Format der API, und der Server gibt jedem Schritt, jedem Kriterium, jeder Vorfallvorlage und jeder Warnungsvorlage ihre ID. Er behält diese IDs über jedes Apply hinweg und ordnet jedes Kriterium und jede Vorlage der zu, die sie ersetzt, nach Name, sonst nach Position, sodass Sondenergebnisse bei ihrem Schritt bleiben und Vorfälle weiter auf die Kriterien zeigen, die sie ausgelöst haben.
 
 ```mermaid title="Die Teile von monitor_steps"
 flowchart TB
@@ -165,22 +165,24 @@ Jedes Element von `monitor_steps` ist eine Sache, die geprüft wird:
 | `request_type` | string | Website, API | Die HTTP-Methode: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` oder `PATCH`. Der Server nimmt `GET`, wenn sie nicht gesetzt ist. |
 | `request_headers` | map(string) | Website, API | Zu sendende Header: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Der Body der Anfrage, als Text. |
+| `request_body_format` | string | API | Wie `request_body` gesendet wird: `json`, der Standard, für einen beliebigen JSON-Wert; `text` für einen Body, der genau so gesendet wird, wie er geschrieben ist, etwa XML oder Formularfelder. |
 | `do_not_follow_redirects` | bool | Website, API | Bei der ersten Antwort stoppen, statt Weiterleitungen zu folgen. |
 | `allow_self_signed_certificates` | bool | Website, API | Ein selbst signiertes TLS-Zertifikat akzeptieren. |
 | `tls_client_certificate` | string | Website, API | Ein Client-Zertifikat für gegenseitiges TLS: PEM oder ein Verweis `{{monitorSecrets.name}}`. |
 | `tls_client_key` | string (sensibel) | Website, API | Der private Schlüssel des Client-Zertifikats. Setzen Sie ihn mit dem Zertifikat. |
 | `tls_client_key_passphrase` | string (sensibel) | Website, API | Die Passphrase des privaten Schlüssels. |
-| `request_timeout_in_ms` | number | Prüfungen einer Probe | Wie lange ein Versuch dauern darf, in Millisekunden. Die Probe senkt alles über 60000 auf 60000. |
-| `retry_count` | number | Prüfungen einer Probe | Wiederholungen nach einem gescheiterten ersten Versuch: `0` prüft einmal, `3` bis zu viermal. Die Probe senkt alles über 3 auf 3. |
-| `custom_code` | string | Custom JavaScript Code, Synthetic | Das Skript, das der Schritt ausführt. |
+| `request_timeout_in_ms` | number | Prüfungen einer Sonde | Wie lange ein Versuch dauern darf, in Millisekunden. Die Sonde senkt alles über 60000 auf 60000. |
+| `retry_count` | number | Prüfungen einer Sonde | Wiederholungen nach einem gescheiterten ersten Versuch: `0` prüft einmal, `3` bis zu viermal. Die Sonde senkt alles über 3 auf 3. |
+| `custom_code` | string | Benutzerdefinierter JavaScript-Code, Synthetic | Das Skript, das der Schritt ausführt. |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` und `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` und `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | Wiederholungen, wenn das Skript scheitert: `0` führt es einmal aus. |
+| `do_not_sync_fields` | list(string) | Monitorvorlagen | Die Felder, die jeder aus der Vorlage erstellte Monitor als seine eigenen behält, wenn die Vorlage ihre Schritte auf ihn synchronisiert, etwa `monitorDestination` oder `dnsMonitor.queryName`: die, die ihre Karte **Einstellungen für die Vorlagensynchronisierung** auflistet. |
 | `criteria` | list (erforderlich) | Alle | Wie jedes Ergebnis beurteilt wird: siehe [Attribute eines Kriteriums](#attribute-eines-kriteriums). |
 
 ### Einstellungen jedes Monitortyps
 
-Monitortypen, bei denen mehr als eine Adresse einzustellen ist, halten ihre Einstellungen (eine Log-Abfrage, eine Datenbankverbindung, einen zu beobachtenden Cluster) in einem eigenen Attribut, als rohes JSON, geschrieben mit `jsonencode()`: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` und `probe_status_monitor`.
+Monitortypen, bei denen mehr als eine Adresse einzustellen ist, halten ihre Einstellungen (eine Log-Abfrage, eine Datenbankverbindung, einen zu beobachtenden Cluster) in einem eigenen Attribut, als rohes JSON, geschrieben mit `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` und `probe_status_monitor`.
 
 Ihr JSON ist dasselbe wie das des Dashboards, mit Schlüsseln in camelCase. Eine ID darin wird so geschrieben, wie die API eine schreibt: `{ _type = "ObjectID", value = "..." }`. Ein Logs-Monitor, der die Fehler eines Dienstes zählt:
 
@@ -237,6 +239,10 @@ Gruppierte Metrik-Monitore sind die eine Ausnahme. Ist die Abfrage eines Metrik-
 | `description` | string | Die Beschreibung, die das Dashboard zeigt. |
 | `filter_condition` | string (erforderlich) | `All`: Jeder Filter muss passen. `Any`: Einer genügt. |
 | `filters` | list (erforderlich) | Die Bedingungen, mindestens eine: siehe [Filter-Referenz](#filter-referenz). |
+| `recovery_filters` | list | Filter wie die von `filters`, die passen müssen, bevor das Kriterium nicht mehr wirkt, statt sobald seine `filters` nicht mehr passen. |
+| `recovery_filter_condition` | string | Wie sich `recovery_filters` verbinden: `All` (Standard) oder `Any`. |
+| `active_hours` | object | Das Kriterium nur an diesen `days` (Montag ist `0`, Sonntag `6`) von `from` bis `to` (`"08:00"`) bewerten; außerhalb davon wird es wie ein deaktiviertes Kriterium übersprungen. |
+| `active_hours_timezone` | string | Die Zeitzone, in der `active_hours` gelesen werden, etwa `Europe/Oslo`. Setzen Sie sie zusammen mit `active_hours`. |
 | `change_monitor_status` | bool | Ob ein Treffer den Status des Monitors ändert. |
 | `monitor_status_id` | string | Die ID des `oneuptime_monitor_status`, zu dem gewechselt wird. Setzen Sie sie, wenn `change_monitor_status` `true` ist. |
 | `create_incidents` | bool | Ob ein Treffer Vorfälle öffnet. |
@@ -249,7 +255,7 @@ Gruppierte Metrik-Monitore sind die eine Ausnahme. Ist die Abfrage eines Metrik-
 
 ### Vorfälle und Warnungen
 
-Ein Element von `incidents` nimmt `title` und `description` (beide erforderlich), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` und `is_private`. Ein Element von `alerts` nimmt dasselbe, mit `alert_severity_id` und `auto_resolve_alert`, und ohne `show_incident_on_status_page`.
+Ein Element von `incidents` nimmt `title` und `description` (beide erforderlich), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` und `is_private`. Ein Element von `alerts` nimmt dasselbe, mit `alert_severity_id` und `auto_resolve_alert`, und ohne `show_incident_on_status_page` und `incident_member_roles`. `incident_member_roles` gibt Personen eine Rolle in jedem Vorfall, den das Kriterium eröffnet, etwa als Incident Commander: ein `{ role_id, user_id }` pro Person und Rolle.
 
 Dieses Kriterium setzt den Monitor auf offline, öffnet einen Vorfall, der die Bereitschaftsrichtlinie alarmiert, und löst ihn auf, wenn die Website wieder da ist:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### Wann es sich erholt und wann es bewertet wird
+
+Dieses Kriterium bewertet die Website nur während der Bürozeiten in Oslo, montags bis freitags, und hält sie offline, bis sie 10 Minuten lang bei jeder Prüfung geantwortet hat:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## Filter-Referenz
 
 Ein Filter hat `check_on` (was betrachtet wird), `filter_type` (wie verglichen wird) und `value` (womit verglichen wird, als String; lassen Sie ihn bei Wahr-oder-falsch-Prüfungen wie `True` und `False` weg).
 
-Ein Filter kann auch ein Zeitfenster statt der letzten Prüfung beurteilen: Setzen Sie `evaluate_over_time = true`, die Länge des Fensters in `evaluate_over_time_minutes` und in `evaluate_over_time_type`, wie das Fenster gelesen wird: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` oder `Any Value`.
+Ein Filter kann auch ein Zeitfenster statt der letzten Prüfung beurteilen: Setzen Sie `evaluate_over_time = true`, die Länge des Fensters in `evaluate_over_time_minutes` und in `evaluate_over_time_type`, wie das Fenster gelesen wird: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` oder `Previous Check`. `Percentile` vergleicht das Perzentil aus `evaluate_over_time_percentile` mit dem Wert des Filters (95, wenn nicht gesetzt). `Count`, `Percentage` und `Status Changes` zählen pro Sonde die Prüfungen des Fensters, die die Bedingung erfüllt haben, ihren Anteil in Prozent oder wie oft sie zwischen Erfüllen und Nichterfüllen gewechselt haben, und vergleichen diese Zahl mit `evaluate_over_time_count_value`, wie `evaluate_over_time_count_filter_type` es angibt (`Greater Than` 0, wenn nicht gesetzt).
 
 `All Values` bedeutet, dass jede Prüfung im Fenster die Regel verletzt hat, also passt es erst, wenn das Fenster mit Daten gefüllt ist: Ein gerade angelegter Monitor wartet, bis sich sein Fenster füllt, statt bei seiner ersten Prüfung zu passen. Geben Sie ihm ein Fenster von mindestens dem Doppelten des `monitoring_interval` des Monitors; sonst enthält das Fenster eine Prüfung, und „alle Werte“ bedeutet dasselbe wie „ein beliebiger Wert“. `Any Value` passt bewusst schon bei einer verletzenden Prüfung.
 
 `evaluate_over_time_no_data_policy` sagt, was der Filter tut, solange das Fenster nicht genug Daten enthält: `Ignore` (der Standard) passt nicht, `Trigger` wertet die fehlenden Daten als Ausfall, wie es ein Heartbeat tut, und `Treat As Zero` vergleicht das Fenster als eine einzelne Null.
+
+`Previous Check` vergleicht jede Prüfung mit der vorherigen Prüfung derselben Sonde, die höchstens `evaluate_over_time_minutes` davor liegt. Ein gemessener Wert nimmt kein `value`: `filter_type` vergleicht ihn mit dem vorherigen Wert, verschoben um `evaluate_over_time_change_value`, nach oben bei `Greater Than` und nach unten bei `Less Than`, als `Amount` in der Einheit der Prüfung oder als `Percentage` des vorherigen Werts, wie `evaluate_over_time_change_type` es angibt (`Amount` 0, wenn nicht gesetzt: jeder Anstieg oder Rückgang). Ein Filter, der wahr oder falsch ist, trifft bei der Prüfung zu, die die Bedingung zu erfüllen begann. Ohne vorherige Prüfung entscheidet `evaluate_over_time_no_data_policy`.
+
+Dieses Kriterium öffnet eine Warnung, wenn eine Prüfung mehr als doppelt so lange dauert wie die davor:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### Was ein Filter prüfen kann
 
@@ -302,7 +380,7 @@ Die `check_on`-Werte, die jeder Monitortyp am häufigsten nutzt. Der Kriterien-E
 | Website / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Port | `Is Online`, `Response Time (in ms)` (die gesamte Verbindungszeit des Dashboards), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-Zertifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-Zertifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | Eingehende Anfrage | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Eingehende E-Mail | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (mit `disk_path`), `Server Process Name` |
@@ -401,7 +479,15 @@ Eine Prüfung, auf die keines der Kriterien passt, setzt den Monitor auf seinen 
 
 ## Ein Monitor ohne Schritte
 
-`monitor_steps` ist optional, aber ein ohne das Attribut angelegter Monitor hat keine Kriterien, nach denen ein Ergebnis beurteilt wird: Probes überspringen einen Monitor ohne Schritte, und er bleibt in dem Status, in dem er begonnen hat. Ihr State hält das Attribut leer, und der Plan bleibt sauber. Ein manueller Monitor braucht nie Schritte: Sie setzen seinen Status selbst. Jeder andere Typ braucht mindestens einen Schritt, um etwas zu prüfen.
+`monitor_steps` ist optional, aber ein ohne das Attribut angelegter Monitor hat keine Kriterien, nach denen ein Ergebnis beurteilt wird: Sonden überspringen einen Monitor ohne Schritte, und er bleibt in dem Status, in dem er begonnen hat. Ihr State hält das Attribut leer, und der Plan bleibt sauber. Ein manueller Monitor braucht nie Schritte: Sie setzen seinen Status selbst. Jeder andere Typ braucht mindestens einen Schritt, um etwas zu prüfen.
+
+## Was ein Apply behält
+
+Ein Apply, das `monitor_steps` ändert, sendet alle Schritte, und OneUptime ersetzt die Schritte, die es hält, durch sie. Eine Einstellung, die Ihre Konfiguration schreiben kann und auslässt, wird entfernt, wie der Plan es zeigt. Zwei Arten von Einstellungen werden stattdessen so behalten, wie OneUptime sie hält, weil kein Plan sie zeigen kann. Das Apply liest zuerst die Schritte, die OneUptime hält, und schlägt fehl, ohne etwas zu schreiben, wenn es das nicht kann.
+
+Eine Einstellung, für die der Provider kein Attribut hat, etwa der `snmpMonitor`, den Schritte des ausgemusterten SNMP-Monitortyps noch halten, oder eine, die ein neueres OneUptime hat und Ihre Version des Providers noch nicht kennt, bleibt an ihrem Schritt, Kriterium, Vorfall oder ihrer Warnung. Jede wird so zugeordnet, wie OneUptime sie zuordnet, um ihre IDs zu behalten: ein Schritt nach seiner Position, ein Kriterium nach seinem Namen und ein Vorfall oder eine Warnung nach dem Titel, sonst nach der Position. Nimmt Ihre Konfiguration diesen Schritt, dieses Kriterium, diesen Vorfall oder diese Warnung heraus, geht die Einstellung mit.
+
+Eine Einstellung, die Sie mit `jsonencode()` schreiben, etwa `dns_monitor`, `incident_grouping` oder die `metric_monitor_options` eines Filters, wird nach dem verglichen, was sie schreibt. OneUptime kann mehr darin halten, einen eigenen Standardwert oder einen im Dashboard gesetzten Schlüssel: Das ist keine Änderung, und ein Apply behält es. Ein Schlüssel, den Sie aus dem `jsonencode()` herausnehmen, wird entfernt. In einer Liste wird, was OneUptime mehr hält, Element für Element behalten, solange die Liste so viele Elemente hat wie die von OneUptime.
 
 ## Das Übertragungsformat
 

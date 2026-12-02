@@ -32,7 +32,7 @@ import { describe, expect, test } from "@jest/globals";
  * views for its table on mount, and TableView's read list named only the
  * project-wide roles plus Settings — so the request came back
  *
- *   "You do not have permissions to read Table View. You need one of these
+ *   "You do not have permission to read table views. You need one of these
  *    permissions: Project Owner, Project Admin, Project Member, Viewer,
  *    Settings Admin, Settings Member, Settings Viewer, Read Table View"
  *
@@ -290,13 +290,15 @@ describe("The shared-resource grant does not widen anything else", () => {
   });
 
   /*
-   * ProjectUser was added to read lists only. TeamMember is left out of this
-   * sweep because its update list has always accepted CurrentUser so that a
-   * member can accept their own invitation; TenantPermission narrows that to
-   * their own row, which the last describe below pins.
+   * ProjectUser was added to read lists for Label and Team. TeamMember is left
+   * out of this sweep because its update list has always accepted CurrentUser
+   * so that a member can accept their own invitation; TenantPermission narrows
+   * that to their own row, which the last describe below pins. TableView allows
+   * ProjectUser to create, update, and delete personal saved views; ownership
+   * and project-shared visibility are enforced in TableViewService.
    */
   test("a Monitor Viewer still cannot write the shared models", () => {
-    for (const modelType of [TableView, Label, Team]) {
+    for (const modelType of [Label, Team]) {
       for (const type of [
         DatabaseRequestType.Create,
         DatabaseRequestType.Update,
@@ -323,6 +325,22 @@ describe("The shared-resource grant does not widen anything else", () => {
           type,
         );
       }).toThrow();
+    }
+  });
+
+  test("a Monitor Viewer can create, update, and delete personal saved views", () => {
+    for (const type of [
+      DatabaseRequestType.Create,
+      DatabaseRequestType.Update,
+      DatabaseRequestType.Delete,
+    ]) {
+      expect(() => {
+        TablePermission.checkTableLevelPermissions(
+          TableView,
+          monitorViewer,
+          type,
+        );
+      }).not.toThrow();
     }
   });
 
@@ -412,7 +430,7 @@ describe("The shared-resource grant does not widen anything else", () => {
         DatabaseRequestType.Read,
       );
     }).toThrow(
-      "You do not have permissions to read Table View. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Project User, Settings Admin, Settings Member, Settings Viewer, Read Table View",
+      "You do not have permission to read table views. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Project User, Settings Admin, Settings Member, Settings Viewer, Read Table View.",
     );
   });
 });

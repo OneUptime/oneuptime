@@ -1,4 +1,6 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ArchivedValuePicker from "Common/UI/Utils/ArchivedValuePicker";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -6,6 +8,8 @@ import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
+import Service from "Common/Models/DatabaseModels/Service";
+import { SERVICE_MONITOR_QUERY_PARAM } from "../../Components/Service/ServiceMonitorLinks";
 import MonitorTemplateCustomFieldUtil from "Common/Utils/Monitor/MonitorTemplateCustomFieldUtil";
 import Label from "Common/Models/DatabaseModels/Label";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
@@ -17,9 +21,11 @@ import React, {
   MutableRefObject,
   ReactElement,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import WebsiteDownSetupOffer from "../../Components/GuidedSetup/WebsiteDown/WebsiteDownSetupOffer";
 import ModelForm, { FormType } from "Common/UI/Components/Forms/ModelForm";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
@@ -27,9 +33,9 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import Navigation from "Common/UI/Utils/Navigation";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import ObjectID from "Common/Types/ObjectID";
+import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import MonitorType, {
@@ -44,7 +50,23 @@ import {
 import MonitorSteps, {
   MonitorStepSeed,
 } from "../../Components/Form/Monitor/MonitorSteps";
+import MonitorDraftWhoIsTold from "../../Components/Monitor/Overview/MonitorDraftWhoIsTold";
+import { toProbeIds } from "../../Components/Form/Monitor/MonitorTest";
+import ProbesTooOldWarning from "../../Components/Monitor/ProbesTooOldWarning";
+import {
+  getMonitorAddressFormFields,
+  getMonitorAddressSeed,
+  getMonitorAddressValues,
+  withMonitorAddress,
+  withMonitorAddressValues,
+} from "../../Components/Form/Monitor/MonitorAddressField";
+import { hasMonitorAddress } from "../../Utils/Form/Monitor/MonitorDestinationFieldCopy";
 import URL from "Common/Types/API/URL";
+import { isDeviceTargetMonitorType } from "Common/Utils/Monitor/DeviceMonitorTemplateUtil";
+import {
+  canReadMonitorDevice,
+  getMonitorNetworkDeviceFormField,
+} from "../../Components/Monitor/MonitorNetworkDeviceField";
 import DeviceWebUiUtil, {
   DEVICE_MONITOR_CHECK_QUERY_PARAM,
   DeviceMonitorCheck,
@@ -68,6 +90,9 @@ import {
 } from "Common/Types/Monitor/CriteriaFilter";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
+import RollingTimeUtil from "Common/Types/RollingTime/RollingTimeUtil";
+import InBetween from "Common/Types/BaseDatabase/InBetween";
+import MetricQueryCloudAggregation from "Common/Utils/Metrics/MetricQueryCloudAggregation";
 import OneUptimeDate from "Common/Types/Date";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
@@ -76,6 +101,7 @@ import MetricExplorerUrl, {
   SerializedMetricFormula,
   SerializedMetricQuery,
 } from "Common/Utils/Metrics/MetricExplorerUrl";
+import { MetricMonitorQueryLanguage } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import {
   buildFormulaConfigsFromSerializedFormulas,
   buildQueryConfigsFromSerializedQueries,
@@ -163,8 +189,36 @@ import {
   withDefaultMonitoringInterval,
 } from "../../Utils/Form/Monitor/MonitoringIntervalDefault";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  SERVER_EMAIL_COPY,
+  ServerEmail,
+  cannotSendEmail,
+  useServerEmail,
+} from "../../Utils/ServerEmail";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
+import PostmortemActionItemStatus from "Common/Types/Incident/PostmortemActionItemStatus";
+import {
+  ACTION_ITEM_MONITOR_QUERY_PARAM,
+  getActionItemMonitorName,
+} from "../../Components/Postmortem/ActionItems/PostmortemActionItemsModel";
+import SnmpVendorTemplateUtil from "Common/Types/Monitor/SnmpMonitor/SnmpVendorTemplate";
 import SnmpTableListUtil from "Common/Types/Monitor/SnmpMonitor/SnmpTableListUtil";
+import Host from "Common/Models/DatabaseModels/Host";
+import {
+  HOST_SERVICE_MONITOR_HOST_GONE_ERROR,
+  HOST_SERVICE_MONITOR_LINK_ERROR,
+  HostServiceMonitorLink,
+  buildHostServiceMonitorPrefill,
+  isHostServiceMonitorAddress,
+  readHostServiceMonitorLink,
+} from "../../Utils/HostServiceMonitorPrefill";
+import {
+  EMPTY_MONITOR_SEED_IDS,
+  MonitorSeedIds,
+  fetchMonitorSeedIds,
+} from "../../Utils/MonitorSeedIds";
 
 /*
  * Candidate rolling windows for "create monitor from this explorer view" —
@@ -198,7 +252,8 @@ const ROLLING_TIME_CANDIDATES: Array<{
   { minutes: 525600, rollingTime: RollingTime.Past365Days },
 ];
 
-function getNearestRollingTimeForWindow(): RollingTime {
+// The window of the view a "create monitor" link was made from, when it has one.
+function getLinkedViewWindow(): InBetween<Date> | null {
   const startTimeParam: string | null = Navigation.getQueryStringByName(
     MetricExplorerUrlParam.StartTime,
   );
@@ -206,24 +261,68 @@ function getNearestRollingTimeForWindow(): RollingTime {
     MetricExplorerUrlParam.EndTime,
   );
 
-  // No window on the link — fall back to the explorer's default hour.
   if (
     !startTimeParam ||
     !endTimeParam ||
     !OneUptimeDate.isValidDateString(startTimeParam) ||
     !OneUptimeDate.isValidDateString(endTimeParam)
   ) {
+    return null;
+  }
+
+  const startDate: Date = OneUptimeDate.fromString(startTimeParam);
+  const endDate: Date = OneUptimeDate.fromString(endTimeParam);
+
+  if (
+    !Number.isFinite(endDate.getTime() - startDate.getTime()) ||
+    endDate.getTime() <= startDate.getTime()
+  ) {
+    return null;
+  }
+
+  return new InBetween<Date>(startDate, endDate);
+}
+
+/*
+ * The queries of a monitor made from a metric view, read in the monitor's
+ * intervals instead of the view's: each that had the view's default
+ * aggregation takes the monitor's (MetricQueryCloudAggregation). A Service
+ * Bus namespace's messages waiting, read as the average of its queues in a
+ * view of 4 hours, add up by the minute in a monitor of 3; a picked
+ * aggregation stays. A link without a window was made from the explorer's
+ * default hour.
+ */
+export function getMetricViewMonitorQueryConfigs(data: {
+  queryConfigs: Array<MetricQueryConfigData>;
+  viewWindow: InBetween<Date> | null;
+  rollingTime: RollingTime;
+}): Array<MetricQueryConfigData> {
+  const viewWindow: InBetween<Date> =
+    data.viewWindow ||
+    RollingTimeUtil.convertToStartAndEndDate(RollingTime.Past1Hour);
+
+  return MetricQueryCloudAggregation.withQueriesFollowingInterval({
+    queryConfigs: data.queryConfigs,
+    from: MetricQueryCloudAggregation.getRangeReadInterval({
+      startDate: viewWindow.startValue,
+      endDate: viewWindow.endValue,
+    }),
+    to: MetricQueryCloudAggregation.getMetricMonitorReadInterval({
+      rollingTime: data.rollingTime,
+    }),
+  });
+}
+
+function getNearestRollingTimeForWindow(): RollingTime {
+  const window: InBetween<Date> | null = getLinkedViewWindow();
+
+  // No window on the link — fall back to the explorer's default hour.
+  if (!window) {
     return RollingTime.Past1Hour;
   }
 
   const windowMinutes: number =
-    (OneUptimeDate.fromString(endTimeParam).getTime() -
-      OneUptimeDate.fromString(startTimeParam).getTime()) /
-    60000;
-
-  if (!Number.isFinite(windowMinutes) || windowMinutes <= 0) {
-    return RollingTime.Past1Hour;
-  }
+    (window.endValue.getTime() - window.startValue.getTime()) / 60000;
 
   let nearest: { minutes: number; rollingTime: RollingTime } =
     ROLLING_TIME_CANDIDATES[0]!;
@@ -281,11 +380,13 @@ interface MetricViewThresholdSource {
 }
 
 /*
- * Monitor Info's More fields: the description and the labels, folded at the
- * end of the step. Neither is needed on the way to a first monitor - the
- * step asks only what to monitor and what to call it - and the section says
- * "Configured" once either is filled in (a template's labels, say). Built
- * once, so both fields fold under the one header.
+ * What to Monitor's More fields: the description, the labels and - for a
+ * monitor that checks a host - the network device it checks (issue #9545),
+ * folded at the end of the step. None is needed on the way to a first
+ * monitor - the step asks only what to monitor, where it is and what to call
+ * it - and the section says "Configured" once one is filled in (a
+ * template's labels, a device's page's device). Built once, so the fields
+ * fold under the one header.
  */
 const MONITOR_INFO_MORE_FIELDS: FormFieldCollapsibleSection<Monitor> =
   getAdvancedFormSection<Monitor>();
@@ -319,14 +420,35 @@ const MonitorCreate: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  // Whether the server can email the project's owners, as the card says.
+  const serverEmail: ServerEmail = useServerEmail();
   const monitorTemplateId: string | null =
     Navigation.getQueryStringByName("monitorTemplateId");
+
+  /*
+   * A plain Create Monitor - opened with nothing in its address but, at
+   * most, the type to start on - and not a template's, an action item's, a
+   * device's or a chart's monitor, each of which is a job of its own. Only
+   * it offers the guided setup (#7054).
+   */
+  const isPlainCreate: boolean = useMemo((): boolean => {
+    // The address as the page reads its other parameters (Navigation).
+    return Array.from(
+      new URLSearchParams(Navigation.getQueryString()).keys(),
+    ).every((key: string): boolean => {
+      return key === "monitorType";
+    });
+  }, []);
 
   const [isLoading, setIsLoading] = useState<boolean>(
     Boolean(monitorTemplateId),
   );
   const [error, setError] = useState<string>("");
   const [initialValues, setInitialValues] = useState<JSONObject>({});
+  // "Create Monitor" from a Service's Monitors tab (?serviceId=..., #11677).
+  const linkToServiceId: MutableRefObject<ObjectID | null> =
+    useRef<ObjectID | null>(null);
+  const [linkedServiceName, setLinkedServiceName] = useState<string>("");
 
   // What a "Create monitor" link from an explorer shows, for the criteria.
   const [seedQuery, setSeedQuery] = useState<
@@ -375,6 +497,14 @@ const MonitorCreate: FunctionComponent<
   const bindToNetworkDeviceId: MutableRefObject<ObjectID | null> =
     useRef<ObjectID | null>(null);
   const [isBinding, setIsBinding] = useState<boolean>(false);
+
+  /*
+   * The postmortem action item a monitor created from its link is for
+   * (#6801): once the monitor exists, the item names it and is done. A ref,
+   * as the device's: onSuccess is its only reader.
+   */
+  const linkToActionItemId: MutableRefObject<ObjectID | null> =
+    useRef<ObjectID | null>(null);
 
   /*
    * The template's custom field defaults, carried to onBeforeCreate.
@@ -479,8 +609,18 @@ const MonitorCreate: FunctionComponent<
       ? MetricExplorerUrl.parseMetricFormulasParam(rawMetricFormulas)
       : [];
 
-    const queryConfigs: Array<MetricQueryConfigData> =
-      buildQueryConfigsFromSerializedQueries(serializedQueries);
+    /*
+     * A view read for some services (issue #6266) makes a monitor limited to
+     * them: a Metrics monitor keeps its services on its step and reads every
+     * query for them, never a query's own.
+     */
+    const fromView: {
+      queryConfigs: Array<MetricQueryConfigData>;
+      serviceIds: Array<string>;
+    } = MetricQueryServices.takeServiceIds(
+      buildQueryConfigsFromSerializedQueries(serializedQueries),
+    );
+    const queryConfigs: Array<MetricQueryConfigData> = fromView.queryConfigs;
     const formulaConfigs: Array<MetricFormulaConfigData> =
       buildFormulaConfigsFromSerializedFormulas(
         serializedFormulas,
@@ -495,12 +635,27 @@ const MonitorCreate: FunctionComponent<
       return;
     }
 
+    const rollingTime: RollingTime = getNearestRollingTimeForWindow();
+
     monitorStep.data.metricMonitor = {
       metricViewConfig: {
-        queryConfigs: queryConfigs,
+        queryConfigs: getMetricViewMonitorQueryConfigs({
+          queryConfigs,
+          viewWindow: getLinkedViewWindow(),
+          rollingTime,
+        }),
         formulaConfigs: formulaConfigs,
       },
-      rollingTime: getNearestRollingTimeForWindow(),
+      rollingTime: rollingTime,
+      ...(fromView.serviceIds.length > 0
+        ? {
+            telemetryServiceIds: fromView.serviceIds.map(
+              (serviceId: string): ObjectID => {
+                return new ObjectID(serviceId);
+              },
+            ),
+          }
+        : {}),
     };
 
     /*
@@ -662,6 +817,83 @@ const MonitorCreate: FunctionComponent<
   };
 
   /*
+   * "Create monitor" from the Metrics > PromQL explorer (#11684): seeds a
+   * Metrics monitor in PromQL mode carrying the expression from ?promQL=.
+   */
+  const preSeedFromPromQLLink: (rawPromQL: string) => Promise<void> = async (
+    rawPromQL: string,
+  ): Promise<void> => {
+    const trimmedQuery: string = rawPromQL.trim();
+    if (!trimmedQuery) {
+      return;
+    }
+
+    const monitorSteps: MonitorStepsType = new MonitorStepsType();
+    const monitorStep: MonitorStep | undefined =
+      monitorSteps.data?.monitorStepsInstanceArray[0];
+
+    if (!monitorStep || !monitorStep.data) {
+      return;
+    }
+
+    const rollingTime: RollingTime = getNearestRollingTimeForWindow();
+
+    monitorStep.data.metricMonitor = {
+      queryLanguage: MetricMonitorQueryLanguage.PromQL,
+      promQLQuery: trimmedQuery,
+      metricViewConfig: {
+        queryConfigs: [],
+        formulaConfigs: [],
+      },
+      rollingTime: rollingTime,
+    };
+
+    try {
+      const monitorStatusList: ListResult<MonitorStatus> =
+        await ModelAPI.getList({
+          modelType: MonitorStatus,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            isOperationalState: true,
+            priority: true,
+          },
+          sort: {
+            priority: SortOrder.Ascending,
+          },
+        });
+
+      const operationalStatus: MonitorStatus | undefined =
+        monitorStatusList.data.find((status: MonitorStatus) => {
+          return status.isOperationalState;
+        });
+
+      if (operationalStatus?.id) {
+        monitorSteps.setDefaultMonitorStatusId(operationalStatus.id);
+      }
+    } catch {
+      // Recoverable: the user can still pick the default status in the form.
+    }
+
+    const shortLabel: string =
+      trimmedQuery.length > 60
+        ? `${trimmedQuery.slice(0, 57)}...`
+        : trimmedQuery;
+
+    setInitialValues({
+      name: `${shortLabel} Monitor`,
+      description: translator.translateTemplate(
+        "Monitors PromQL query: {{query}}",
+        { query: trimmedQuery },
+      ),
+      monitorType: MonitorType.Metrics,
+      monitorSteps: monitorSteps.toJSON(),
+      monitoringInterval: "*/5 * * * *",
+    });
+  };
+
+  /*
    * "Monitor web UI" on a device's Monitors card (DeviceWebUiUtil): a
    * Website monitor of the device's management page, https on the address
    * its probe polls, with self-signed certificates allowed - a switch's or
@@ -754,6 +986,8 @@ const MonitorCreate: FunctionComponent<
         deviceName: data.device.name || "",
         seedIds: seedIds,
         origin: PingMonitorOrigin.DevicePage,
+        // Its criteria's words in the reader's language (#6542).
+        translator: translator,
       });
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -858,6 +1092,9 @@ const MonitorCreate: FunctionComponent<
           oidTemplate: {
             tables: true,
           },
+          // And a SAN switch's Fibre Channel alerts, by its platform.
+          sysObjectId: true,
+          sysDescr: true,
         },
       });
     } catch {
@@ -959,10 +1196,16 @@ const MonitorCreate: FunctionComponent<
           ]
         : NetworkDeviceAlertPackUtil.buildCriteriaInstances({
             downMonitorStatusId: offlineStatus?.id || undefined,
+            // SNMP failing on a device that answers ping is up (issue #11071).
+            upMonitorStatusId: operationalStatus?.id || undefined,
             tables: SnmpTableListUtil.resolveEffectiveTables({
               templateTables: device?.oidTemplate?.tables,
               deviceTables: device?.snmpTables,
             }).tables,
+            vendorTemplateId: SnmpVendorTemplateUtil.matchDevice({
+              sysObjectId: device?.sysObjectId || undefined,
+              sysDescr: device?.sysDescr || undefined,
+            })?.id,
           });
 
       if (recommendedCriteria.length > 0) {
@@ -1396,6 +1639,151 @@ const MonitorCreate: FunctionComponent<
     }
   };
 
+  /*
+   * "Create Monitor" on a postmortem's action item (#6801): the monitor is
+   * named after what the item asks for, and says where it comes from. What
+   * it watches is the person's to pick - an action item is words, not a
+   * check - so nothing else is filled in. Once it is created, the item names
+   * it and is done (linkCreatedMonitorToActionItem).
+   */
+  const preSeedFromActionItem: (actionItemId: string) => Promise<void> = async (
+    actionItemId: string,
+  ): Promise<void> => {
+    /*
+     * Messages go to ErrorMessage untranslated: it translates a string
+     * message itself, and translationKey() is what lets the extractor
+     * find them.
+     */
+    if (!ObjectID.isValidUUID(actionItemId)) {
+      setError(
+        translationKey(
+          "This link does not point to an action item. Open the incident's postmortem again and choose Create Monitor on the action item.",
+        ),
+      );
+      return;
+    }
+
+    let item: IncidentPostmortemActionItem | null = null;
+
+    try {
+      item = await ModelAPI.getItem<IncidentPostmortemActionItem>({
+        modelType: IncidentPostmortemActionItem,
+        id: new ObjectID(actionItemId),
+        select: {
+          title: true,
+          incident: {
+            incidentNumber: true,
+            incidentNumberWithPrefix: true,
+          },
+        },
+      });
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+      return;
+    }
+
+    if (!item) {
+      setError(
+        translationKey(
+          "The action item this monitor was to be created for no longer exists.",
+        ),
+      );
+      return;
+    }
+
+    linkToActionItemId.current = new ObjectID(actionItemId);
+
+    const incidentNumber: string =
+      item.incident?.incidentNumberWithPrefix ||
+      (item.incident?.incidentNumber !== undefined &&
+      item.incident?.incidentNumber !== null
+        ? `#${item.incident.incidentNumber.toString()}`
+        : "");
+
+    setInitialValues({
+      name: getActionItemMonitorName(item.title || ""),
+      description: incidentNumber
+        ? translator.translateTemplate(
+            "Created for the action item {{title}}, from the postmortem of incident {{incident}}.",
+            { title: item.title || "", incident: incidentNumber },
+          )
+        : translator.translateTemplate(
+            "Created for the action item {{title}}, from an incident's postmortem.",
+            { title: item.title || "" },
+          ),
+    });
+  };
+
+  /*
+   * "Create Monitor" on a host's Windows service or systemd unit page
+   * (#10296): open on a Host monitor of that host that watches the service,
+   * with criteria built from the project's own statuses and severities
+   * (HostServiceMonitorPrefill). The host is read here - its host name is
+   * what its metrics carry, its name what the monitor is called by - so the
+   * link stays its id and the service's name.
+   */
+  const preSeedFromHostServiceLink: (
+    link: HostServiceMonitorLink,
+  ) => Promise<void> = async (link: HostServiceMonitorLink): Promise<void> => {
+    const [hostResult, seedsResult]: [
+      PromiseSettledResult<Host | null>,
+      PromiseSettledResult<MonitorSeedIds>,
+    ] = await Promise.allSettled([
+      ModelAPI.getItem<Host>({
+        modelType: Host,
+        id: new ObjectID(link.hostId),
+        select: {
+          name: true,
+          hostIdentifier: true,
+        },
+      }),
+      fetchMonitorSeedIds(),
+    ]);
+
+    if (hostResult.status === "rejected") {
+      setError(API.getFriendlyMessage(hostResult.reason));
+      return;
+    }
+
+    const host: Host | null = hostResult.value;
+
+    /*
+     * Messages go to ErrorMessage untranslated: it translates a string
+     * message itself, and translationKey() is what lets the extractor
+     * find them.
+     */
+    if (!host?.hostIdentifier) {
+      setError(HOST_SERVICE_MONITOR_HOST_GONE_ERROR);
+      return;
+    }
+
+    const prefill: JSONObject | null = buildHostServiceMonitorPrefill({
+      link: link,
+      host: {
+        id: link.hostId,
+        hostIdentifier: host.hostIdentifier,
+        name: host.name,
+      },
+      /*
+       * Recoverable: without them the criteria come without the parts that
+       * need these ids, and the form asks for them.
+       */
+      seeds:
+        seedsResult.status === "fulfilled"
+          ? seedsResult.value
+          : EMPTY_MONITOR_SEED_IDS,
+      // Its criteria's words in the reader's language (#6542).
+      translator: translator,
+    });
+
+    if (!prefill) {
+      setError(HOST_SERVICE_MONITOR_LINK_ERROR);
+      return;
+    }
+
+    setInitialValues(prefill);
+  };
+
   useEffect(() => {
     if (monitorTemplateId) {
       fetchMonitorTemplate(new ObjectID(monitorTemplateId));
@@ -1408,6 +1796,18 @@ const MonitorCreate: FunctionComponent<
     if (networkDeviceId) {
       setIsLoading(true);
       preSeedFromNetworkDeviceLink(networkDeviceId).finally(() => {
+        /*
+         * A monitor made from a device's page is that device's (issue
+         * #9545): tied to it, so its pages list it and the duplicate check
+         * counts it, whichever shape the link opened. Only for a reader the
+         * form asks the device of: the server checks they may read it.
+         */
+        if (ObjectID.isValidUUID(networkDeviceId) && canReadMonitorDevice()) {
+          setInitialValues((current: JSONObject): JSONObject => {
+            return { ...current, networkDevice: networkDeviceId };
+          });
+        }
+
         setIsLoading(false);
       });
       return;
@@ -1425,6 +1825,16 @@ const MonitorCreate: FunctionComponent<
        */
       setIsLoading(true);
       preSeedFromMetricExplorerLink(rawMetricQueries).finally(() => {
+        setIsLoading(false);
+      });
+      return;
+    }
+
+    const rawPromQL: string | null = Navigation.getQueryStringByName("promQL");
+
+    if (rawPromQL && rawPromQL.trim()) {
+      setIsLoading(true);
+      preSeedFromPromQLLink(rawPromQL).finally(() => {
         setIsLoading(false);
       });
       return;
@@ -1450,6 +1860,28 @@ const MonitorCreate: FunctionComponent<
         setIsLoading(false);
       });
       return;
+    }
+
+    const linkServiceIdParam: string | null = Navigation.getQueryStringByName(
+      SERVICE_MONITOR_QUERY_PARAM,
+    );
+
+    if (linkServiceIdParam && ObjectID.isValidUUID(linkServiceIdParam.trim())) {
+      const targetServiceId: ObjectID = new ObjectID(linkServiceIdParam.trim());
+      linkToServiceId.current = targetServiceId;
+      ModelAPI.getItem<Service>({
+        modelType: Service,
+        id: targetServiceId,
+        select: { name: true },
+      })
+        .then((svc: Service | null) => {
+          if (svc?.name) {
+            setLinkedServiceName(svc.name);
+          }
+        })
+        .catch(() => {
+          // Best-effort banner label: linking by serviceId still runs on save.
+        });
     }
 
     const aiInsightId: string | null = Navigation.getQueryStringByName(
@@ -1523,6 +1955,42 @@ const MonitorCreate: FunctionComponent<
       return;
     }
 
+    // "Create Monitor" on a postmortem's action item: its name, and where it comes from.
+    const actionItemId: string | null = Navigation.getQueryStringByName(
+      ACTION_ITEM_MONITOR_QUERY_PARAM,
+    );
+
+    if (actionItemId && actionItemId.trim()) {
+      setIsLoading(true);
+      preSeedFromActionItem(actionItemId.trim()).finally(() => {
+        setIsLoading(false);
+      });
+      return;
+    }
+
+    // "Create Monitor" on a host's Windows service or systemd unit page.
+    const readParam: (name: string) => string | null = (
+      name: string,
+    ): string | null => {
+      return Navigation.getQueryStringByName(name);
+    };
+
+    if (isHostServiceMonitorAddress(readParam)) {
+      const hostServiceLink: HostServiceMonitorLink | null =
+        readHostServiceMonitorLink(readParam);
+
+      if (!hostServiceLink) {
+        setError(HOST_SERVICE_MONITOR_LINK_ERROR);
+        return;
+      }
+
+      setIsLoading(true);
+      preSeedFromHostServiceLink(hostServiceLink).finally(() => {
+        setIsLoading(false);
+      });
+      return;
+    }
+
     /*
      * Weakest prefill, so it goes last: preselect the monitor type alone.
      * Synchronous — with no monitorSteps in the initial values the steps
@@ -1562,6 +2030,56 @@ const MonitorCreate: FunctionComponent<
       });
     }
   }, []);
+
+  /*
+   * The second half of "Create Monitor" on an action item: the item names
+   * the monitor and is done - its incident's feed says both - and the
+   * person lands on the new monitor, as any monitor created here does.
+   *
+   * ModelForm does not await onSuccess, so this must never reject. The
+   * monitor exists either way: a link that fails is said in place of the
+   * form, with where to finish it by hand.
+   */
+  const linkCreatedMonitorToActionItem: (data: {
+    actionItemId: ObjectID;
+    createdMonitor: Monitor;
+  }) => Promise<void> = async (data: {
+    actionItemId: ObjectID;
+    createdMonitor: Monitor;
+  }): Promise<void> => {
+    setIsBinding(true);
+
+    try {
+      if (!data.createdMonitor.id) {
+        throw new BadDataException(
+          "The server did not say which monitor it created. Find it under Monitors.",
+        );
+      }
+
+      await ModelAPI.updateById<IncidentPostmortemActionItem>({
+        modelType: IncidentPostmortemActionItem,
+        id: data.actionItemId,
+        data: {
+          monitorId: data.createdMonitor.id,
+          status: PostmortemActionItemStatus.Done,
+        },
+      });
+
+      Navigation.navigate(
+        RouteUtil.populateRouteParams(RouteMap[PageMap.MONITOR_VIEW] as Route, {
+          modelId: data.createdMonitor.id,
+        }),
+      );
+    } catch (err) {
+      setIsBinding(false);
+      setError(
+        translator.translateTemplate(
+          "The monitor was created, but its action item was not marked done. {{error}} Mark it done on the incident's postmortem.",
+          { error: errorInSentence(API.getFriendlyMessage(err)) },
+        ),
+      );
+    }
+  };
 
   /*
    * The second half of the monitor-backed deep link: point the device at the
@@ -1718,17 +2236,36 @@ const MonitorCreate: FunctionComponent<
         /*
          * Who is told is the first thing someone new asks of a monitor.
          * Its default criteria open an incident when it goes down (an alert
-         * for a few types), and an incident or alert nobody owns is emailed
-         * to the project's owners.
+         * for a few types). Who that tells depends on the project - its
+         * owners, owner rules and on-call rules - so the Criteria step says
+         * it for this monitor (#7055), rather than this card guessing "the
+         * Project Owners" in a project whose rules page somebody. A server
+         * that cannot send email yet says so instead, with who can set it
+         * up (Utils/ServerEmail).
          */
         description={
-          "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert and emails the project's owners."
+          cannotSendEmail(serverEmail)
+            ? serverEmail.isMasterAdmin
+              ? SERVER_EMAIL_COPY.createMonitorDescriptionForAdmin
+              : SERVER_EMAIL_COPY.createMonitorDescription
+            : "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert, and the next step shows who is told."
         }
         className="mb-10"
       >
         <div>
+          {linkedServiceName && (
+            <div
+              className="mb-4 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800"
+              data-testid="monitor-create-linked-service-banner"
+            >
+              {translator.translateTemplate(
+                "This monitor will be automatically linked to {{serviceName}}.",
+                { serviceName: linkedServiceName },
+              )}
+            </div>
+          )}
           {(isLoading || isLoadingProbes || isBinding) && (
-            <PageLoader isVisible={true} />
+            <DetailListSkeleton fields={4} columns={1} />
           )}
           {error && <ErrorMessage message={error} />}
           {!isLoading && !isLoadingProbes && !isBinding && !error && (
@@ -1742,9 +2279,16 @@ const MonitorCreate: FunctionComponent<
                  * the render above waits for the probe list.
                  */
                 withDefaultMonitoringInterval(
-                  seededProbes
-                    ? { ...initialValues, probes: seededProbes }
-                    : initialValues,
+                  /*
+                   * The address a template's or a link's steps hold, or
+                   * the one a link asked for, on the first step (#7463).
+                   */
+                  withMonitorAddressValues({
+                    values: seededProbes
+                      ? { ...initialValues, probes: seededProbes }
+                      : initialValues,
+                    linkSeed: seedStep,
+                  }),
                 )
               }
               fields={[
@@ -1757,7 +2301,29 @@ const MonitorCreate: FunctionComponent<
                  */
                 getMonitorTypeFormField<Monitor>({
                   stepId: "monitor-info",
+                  /*
+                   * Website or API picked: the guided setup does the whole
+                   * job - who is told and a test page too - on one page
+                   * (#7054). Offered on a plain Create Monitor only.
+                   */
+                  getFooterElement: (
+                    monitorType: MonitorType | undefined,
+                  ): ReactElement => {
+                    return (
+                      <WebsiteDownSetupOffer
+                        monitorType={monitorType}
+                        isOffered={isPlainCreate}
+                      />
+                    );
+                  },
                 }),
+                /*
+                 * Where it is, for a type whose check is of one address -
+                 * a website's URL, a host, a port - asked first, with the
+                 * type, before the name it fills in (#7463). It was asked
+                 * on the next step, under a heading of criteria.
+                 */
+                ...getMonitorAddressFormFields({ stepId: "monitor-info" }),
                 {
                   field: {
                     name: true,
@@ -1797,6 +2363,29 @@ const MonitorCreate: FunctionComponent<
                   stepId: "monitor-info",
                   collapsibleSection: MONITOR_INFO_MORE_FIELDS,
                 }),
+                /*
+                 * The network device the monitor checks (issue #9545), for a
+                 * kind that checks a host: what lists it on the device's
+                 * pages and keeps an import from giving the device a second
+                 * one like it. Folded, as most monitors check no device;
+                 * opened from a device's page it is that device already, and
+                 * left empty the server ties the monitor to the one device
+                 * at its address, when only one is there.
+                 */
+                ...(canReadMonitorDevice()
+                  ? [
+                      getMonitorNetworkDeviceFormField({
+                        stepId: "monitor-info",
+                        placeholder: "The one device at this address",
+                        collapsibleSection: MONITOR_INFO_MORE_FIELDS,
+                        showIf: (values: FormValues<Monitor>): boolean => {
+                          return isDeviceTargetMonitorType(
+                            values.monitorType as MonitorType | undefined,
+                          );
+                        },
+                      }),
+                    ]
+                  : []),
                 {
                   field: {
                     monitorSteps: true,
@@ -1821,28 +2410,80 @@ const MonitorCreate: FunctionComponent<
                     value: FormValues<Monitor>,
                     props: CustomElementProps,
                   ) => {
+                    /*
+                     * The address asked with the type, in the steps as
+                     * they are drawn - read for the type picked last - or
+                     * in the steps the criteria are first seeded with.
+                     */
+                    const address: { address: string; port: string } =
+                      getMonitorAddressValues(value as JSONObject);
+                    const stepsWithAddress: MonitorStepsType | undefined =
+                      withMonitorAddress({
+                        monitorSteps: props.initialValue,
+                        monitorType: value.monitorType as MonitorType,
+                        address: address.address,
+                        port: address.port,
+                      });
+
                     return (
-                      <MonitorSteps
-                        {...props}
-                        monitorType={value.monitorType || MonitorType.Manual}
-                        monitorName={value.name || ""}
-                        /*
-                         * A new monitor's criteria are defaults that suit
-                         * most monitors: each starts folded to its one-line
-                         * summary, so the step opens on what to check.
-                         */
-                        foldDefaultCriteria={true}
-                        seedQuery={seedQuery}
-                        seedStep={seedStep}
-                        /*
-                         * Not a template's monitor: criteria nobody has
-                         * worked on follow the monitor type picked, and a
-                         * telemetry monitor offers its recipes - also
-                         * after a walk back to Monitor Info, and for a
-                         * metric chart's Create monitor.
-                         */
-                        isCreating={!monitorTemplateId}
-                      />
+                      <>
+                        <MonitorSteps
+                          {...props}
+                          initialValue={stepsWithAddress || props.initialValue}
+                          isAddressAskedFirst={hasMonitorAddress(
+                            value.monitorType as MonitorType,
+                          )}
+                          monitorType={value.monitorType || MonitorType.Manual}
+                          monitorName={value.name || ""}
+                          /*
+                           * A new monitor's criteria are defaults that suit
+                           * most monitors: each starts folded to its one-line
+                           * summary, so the step opens on what to check.
+                           */
+                          foldDefaultCriteria={true}
+                          seedQuery={seedQuery}
+                          seedStep={getMonitorAddressSeed({
+                            monitorType: value.monitorType as MonitorType,
+                            address: address.address,
+                            port: address.port,
+                            linkSeed: seedStep,
+                          })}
+                          /*
+                           * Not a template's monitor: criteria nobody has
+                           * worked on follow the monitor type picked, and a
+                           * telemetry monitor offers its recipes - also
+                           * after a walk back to What to Monitor, and for a
+                           * metric chart's Create monitor.
+                           */
+                          isCreating={!monitorTemplateId}
+                          /*
+                           * Test Monitor starts on a probe the form has
+                           * picked (#7985) - the defaults until Probes &
+                           * Interval changes them - and what would follow
+                           * its result is read for the labels it holds.
+                           */
+                          testProbeIds={toProbeIds(
+                            (value as JSONObject)["probes"],
+                          )}
+                          monitorLabels={
+                            value.labels as Array<unknown> | undefined
+                          }
+                        />
+                        {/*
+                         * Who these criteria would tell, before the monitor
+                         * exists (#7055): the resolver a saved monitor's
+                         * overview reads, on the monitor this form holds.
+                         */}
+                        <MonitorDraftWhoIsTold
+                          monitorType={value.monitorType as MonitorType}
+                          name={value.name as string | undefined}
+                          description={value.description as string | undefined}
+                          monitorSteps={
+                            value.monitorSteps as MonitorStepsType | undefined
+                          }
+                          labels={value.labels as Array<unknown> | undefined}
+                        />
+                      </>
                     );
                   },
                 },
@@ -1870,6 +2511,7 @@ const MonitorCreate: FunctionComponent<
                    */
                   description:
                     "Probes are the machines that run this monitor's checks. Your project's default probes start selected. A monitor with no probes is never checked.",
+                  glossaryTerm: GlossaryTerm.Probe,
                   fieldType: FormFieldSchemaType.MultiSelectDropdown,
                   /*
                    * So the form will not create a monitor that is never
@@ -1886,6 +2528,25 @@ const MonitorCreate: FunctionComponent<
                   showIf: () => {
                     // Nothing to choose from - keep the step uncluttered.
                     return probeOptions.length > 0;
+                  },
+                  /*
+                   * A picked probe too old for what the monitor's steps
+                   * need - a one-time code (#9759), or a request body that
+                   * is a JSON array, a single value or text (#10788) - is
+                   * named under the picker.
+                   */
+                  getFooterElement: (
+                    values: FormValues<Monitor>,
+                  ): ReactElement => {
+                    return (
+                      <ProbesTooOldWarning
+                        monitorSteps={
+                          values.monitorSteps as MonitorStepsType | undefined
+                        }
+                        monitorType={values.monitorType as MonitorType}
+                        probeIds={toProbeIds((values as JSONObject)["probes"])}
+                      />
+                    );
                   },
                 },
                 {
@@ -1923,8 +2584,14 @@ const MonitorCreate: FunctionComponent<
               ]}
               steps={[
                 {
-                  title: "Monitor Info",
+                  title: "What to Monitor",
                   id: "monitor-info",
+                  /*
+                   * Named for what it holds (#7463): what to monitor - the
+                   * type, where it is and a name. It was "Monitor Info",
+                   * and the address was asked on the next step, named for
+                   * the criteria that follow it there.
+                   */
                 },
                 {
                   title: "Criteria",
@@ -1949,7 +2616,30 @@ const MonitorCreate: FunctionComponent<
                   },
                 },
               ]}
-              onBeforeCreate={async (item: Monitor): Promise<Monitor> => {
+              onBeforeCreate={async (
+                item: Monitor,
+                _miscDataProps: JSONObject,
+                formValues: JSONObject,
+              ): Promise<Monitor> => {
+                /*
+                 * The address asked with the type, as it reads for the
+                 * type created: the steps are not drawn again after a walk
+                 * back to What to Monitor.
+                 */
+                const address: { address: string; port: string } =
+                  getMonitorAddressValues(formValues || {});
+                const stepsWithAddress: MonitorStepsType | undefined =
+                  withMonitorAddress({
+                    monitorSteps: item.monitorSteps,
+                    monitorType: item.monitorType,
+                    address: address.address,
+                    port: address.port,
+                  });
+
+                if (stepsWithAddress && address.address.trim()) {
+                  item.monitorSteps = stepsWithAddress;
+                }
+
                 if (
                   shouldDropDefaultMonitoringInterval({
                     monitorType: item.monitorType,
@@ -1969,6 +2659,23 @@ const MonitorCreate: FunctionComponent<
                     templateCustomFields.current,
                   );
                 }
+                if (linkToServiceId.current) {
+                  const targetId: string = linkToServiceId.current.toString();
+                  const existingServices: Array<Service> = item.services || [];
+                  const alreadyLinked: boolean = existingServices.some(
+                    (svc: Service): boolean => {
+                      return (
+                        (svc.id?.toString() || svc._id?.toString() || "") ===
+                        targetId
+                      );
+                    },
+                  );
+                  if (!alreadyLinked) {
+                    const linkedService: Service = new Service();
+                    linkedService.id = linkToServiceId.current;
+                    item.services = [...existingServices, linkedService];
+                  }
+                }
                 return item;
               }}
               onSuccess={(createdItem: Monitor) => {
@@ -1982,6 +2689,20 @@ const MonitorCreate: FunctionComponent<
                     monitor_type: createdItem.monitorType || "",
                   },
                 );
+
+                const actionItemToLink: ObjectID | null =
+                  linkToActionItemId.current;
+
+                if (actionItemToLink) {
+                  // Not awaited, as the device's bind; the helper reports its own failure.
+                  linkCreatedMonitorToActionItem({
+                    actionItemId: actionItemToLink,
+                    createdMonitor: createdItem,
+                  }).catch(() => {
+                    // Unreachable: the helper catches everything it does.
+                  });
+                  return;
+                }
 
                 const deviceToBind: ObjectID | null =
                   bindToNetworkDeviceId.current;

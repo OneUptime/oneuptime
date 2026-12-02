@@ -11,7 +11,16 @@ import React, { FunctionComponent, ReactElement } from "react";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
+import AttemptLine from "./AttemptLine";
+import ProbeMessageLine from "./ProbeMessageLine";
+
+export const CUSTOM_MONITOR_SCRIPT_ERROR_DETAIL_TEST_ID: string =
+  "custom-monitor-script-error-detail";
+
+export const CUSTOM_MONITOR_ATTEMPT_ERROR_TEST_ID: string =
+  "custom-monitor-attempt-error";
 
 export interface ComponentProps {
   customCodeMonitorResponse: CustomCodeMonitorResponse;
@@ -60,12 +69,26 @@ const CustomMonitorRunSummary: FunctionComponent<ComponentProps> = (
     });
   }
 
+  /*
+   * The script's error once more under Show More Details, beside its result
+   * and its logs, drawn as the Error fact draws it: in a line of its own
+   * direction, so on an Arabic or Persian page an English error reads left
+   * to right from its own start, not ragged at it.
+   */
   if (customCodeMonitorResponse.scriptError) {
     fields.push({
       key: "scriptError",
       title: "Script Error",
       description: "Error message from script execution.",
-      fieldType: FieldType.Text,
+      fieldType: FieldType.Element,
+      getElement: (item: CustomCodeMonitorResponse): ReactElement => {
+        return (
+          <ProbeMessageLine
+            message={item.scriptError || ""}
+            dataTestId={CUSTOM_MONITOR_SCRIPT_ERROR_DETAIL_TEST_ID}
+          />
+        );
+      },
     });
   }
 
@@ -113,7 +136,11 @@ const CustomMonitorRunSummary: FunctionComponent<ComponentProps> = (
           )}
           <SummaryFact
             title="Execution Time (in ms)"
-            value={executionTimeInMS ? executionTimeInMS + " ms" : "-"}
+            value={
+              executionTimeInMS
+                ? formatMilliseconds(translator, executionTimeInMS)
+                : undefined
+            }
           />
           <SummaryFact
             title="Monitored At"
@@ -122,14 +149,18 @@ const CustomMonitorRunSummary: FunctionComponent<ComponentProps> = (
                 ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                     props.monitoredAt,
                   )
-                : "-"
+                : undefined
             }
           />
           {customCodeMonitorResponse.scriptError ? (
             <SummaryFact
               isWide={true}
               title="Error"
-              value={customCodeMonitorResponse.scriptError}
+              value={
+                <ProbeMessageLine
+                  message={customCodeMonitorResponse.scriptError}
+                />
+              }
             />
           ) : (
             <SummaryFact
@@ -159,36 +190,50 @@ const CustomMonitorRunSummary: FunctionComponent<ComponentProps> = (
                         key={attempt.attemptNumber}
                         className="text-sm text-gray-700"
                       >
-                        <div>
-                          <span className="font-mono">
-                            {translator.translateTemplate(
-                              "Attempt {{number}}/{{total}}",
-                              {
-                                number: attempt.attemptNumber,
-                                total: totalAttempts,
-                              },
-                            )}
-                          </span>
-                          <span className="mx-2 text-gray-400">—</span>
-                          <span
-                            className={
-                              failed ? "text-red-700" : "text-green-700"
-                            }
-                          >
-                            {translator.translateText(
-                              failed ? "Failed" : "Succeeded",
-                            )}
-                          </span>
-                          <span className="mx-2 text-gray-400">—</span>
-                          <span>
-                            {translator.translateTemplate("{{value}} ms", {
-                              value: Math.round(attempt.executionTimeInMS),
-                            })}
-                          </span>
-                        </div>
+                        <AttemptLine
+                          testId="custom-monitor-attempt-line"
+                          parts={[
+                            {
+                              text: translator.translateTemplate(
+                                "Attempt {{number}}/{{total}}",
+                                {
+                                  number: translator.formatNumber(
+                                    attempt.attemptNumber,
+                                  ),
+                                  total: translator.formatNumber(totalAttempts),
+                                },
+                              ),
+                            },
+                            {
+                              text:
+                                translator.translateText(
+                                  failed ? "Failed" : "Succeeded",
+                                ) || (failed ? "Failed" : "Succeeded"),
+                              className: failed
+                                ? "text-red-700"
+                                : "text-green-700",
+                            },
+                            {
+                              text: formatMilliseconds(
+                                translator,
+                                attempt.executionTimeInMS,
+                                { maximumFractionDigits: 0 },
+                              ),
+                            },
+                          ]}
+                        />
+                        {/*
+                         * The script's own error, in a line of its own
+                         * direction, indented from where the page's lines
+                         * start and red, as a probe's failed attempt is
+                         * (ProbeAttemptsView).
+                         */}
                         {failed && attempt.scriptError && (
-                          <div className="ml-4 mt-1 text-xs text-gray-500 break-all">
-                            {attempt.scriptError}
+                          <div className="ms-4 mt-1 text-xs text-red-700">
+                            <ProbeMessageLine
+                              message={attempt.scriptError}
+                              dataTestId={CUSTOM_MONITOR_ATTEMPT_ERROR_TEST_ID}
+                            />
                           </div>
                         )}
                       </li>

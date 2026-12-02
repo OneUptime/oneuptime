@@ -1,3 +1,5 @@
+import { KubernetesCostEngineInfo } from "./KubernetesCostPricing";
+
 /*
  * Wire contract for POST /kubernetes-cost/ingest — the payload the
  * Kubernetes agent's cost poller ships after querying an in-cluster cost
@@ -87,6 +89,13 @@ export interface KubernetesCostIngestPayload {
   currency?: string | undefined;
 
   /*
+   * Which engine priced these rows and where its prices come from
+   * (KubernetesCostPricing). Absent on agents older than #9633; read
+   * through readKubernetesCostEngineInfo, never trusted as sent.
+   */
+  costEngine?: KubernetesCostEngineInfo | undefined;
+
+  /*
    * Identity of one shipment — the agent's delivery of ONE window — and this
    * request's position within it.
    *
@@ -105,6 +114,19 @@ export interface KubernetesCostIngestPayload {
   shipmentId?: string | undefined;
   shipmentChunk?: number | undefined;
 
+  /*
+   * True when the rows are a later reading of windows the agent shipped
+   * before (#9969): a Kubecost that reads the cloud's bill reconciles its
+   * prices with it about two days after each hour, and the agent reads the
+   * hour again then. The server does not skip a window it holds for such a
+   * shipment, as it does a restart's re-ship: it brings each workload's,
+   * pod's and container's stored costs in line with the new reading, by
+   * writing the difference as a row of its own (isCostAdjustment), and the
+   * cost metrics' too. Absent on agents older than #9969; a server older
+   * than it skips the shipment as another delivery of a window it has.
+   */
+  correction?: boolean | undefined;
+
   allocations: Array<KubernetesCostAllocationIngestRow>;
 }
 
@@ -113,3 +135,21 @@ export interface KubernetesCostIngestPayload {
  * output to stay under this; the ingest endpoint rejects anything larger.
  */
 export const MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST: number = 5000;
+
+/*
+ * The engine's names for capacity that is no workload's, in the namespace
+ * column of an allocation row (the cost agent's AllocationMapper puts them
+ * there). Their spend is idle spend, never a workload's, and they have no
+ * efficiency: nothing requested the capacity they stand for.
+ */
+export const KUBERNETES_COST_IDLE_NAMESPACE: string = "__idle__";
+export const KUBERNETES_COST_UNALLOCATED_NAMESPACE: string = "__unallocated__";
+
+export function isKubernetesCostSentinelNamespace(
+  namespace: string | null | undefined,
+): boolean {
+  return (
+    namespace === KUBERNETES_COST_IDLE_NAMESPACE ||
+    namespace === KUBERNETES_COST_UNALLOCATED_NAMESPACE
+  );
+}

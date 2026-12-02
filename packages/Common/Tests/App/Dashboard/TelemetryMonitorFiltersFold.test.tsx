@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
@@ -29,7 +30,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - folded on a new monitor and on an edited one alike, its header naming
  *     what it holds;
  *   - each filter a monitor uses drawn on that header as a chip with what it
- *     is set to ("Filter by Telemetry Service: 1"), so nothing in force is
+ *     is set to ("Filter by Service: 1"), so nothing in force is
  *     hidden;
  *   - the filters most monitors use (severity, span status, text,
  *     exception types, environments) left on screen; the time window is the
@@ -101,11 +102,47 @@ jest.mock(
  */
 const mockListReads: Array<JSONObject> = [];
 
+/*
+ * What the service and infrastructure entity pickers find: they search the
+ * server (TelemetryScopePickers, #10646), and their reads are theirs, not
+ * the preview's, so they are not recorded with it.
+ */
+const mockPickerRows: Record<string, Array<Record<string, unknown>>> = {
+  Service: [{ _id: "22222222-2222-4222-8222-222222222222", name: "checkout" }],
+  InventoryItem: [
+    {
+      _id: "33333333-3333-4333-8333-333333333333",
+      entityKey: "k8s.pod/checkout-7d9f",
+      entityType: "k8s.pod",
+      displayName: "checkout-7d9f",
+    },
+  ],
+};
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
-      getList: (options: { query: JSONObject }) => {
+      getList: (options: {
+        query: JSONObject;
+        modelType?: { new (): { tableName?: string | null } };
+      }) => {
+        const table: string | null | undefined = options.modelType
+          ? new options.modelType().tableName
+          : undefined;
+        const rows: Array<Record<string, unknown>> | undefined = table
+          ? mockPickerRows[table]
+          : undefined;
+
+        if (rows) {
+          return Promise.resolve({
+            data: rows,
+            count: rows.length,
+            skip: 0,
+            limit: 50,
+          });
+        }
+
         mockListReads.push(options.query);
         return Promise.resolve({ data: [], count: 0, skip: 0, limit: 0 });
       },
@@ -127,8 +164,6 @@ import MonitorStepTraceMonitor, {
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepExceptionMonitor";
-import Service from "../../../Models/DatabaseModels/Service";
-import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import LogSeverity from "../../../Types/Log/LogSeverity";
 import { SpanStatus } from "../../../Models/AnalyticsModels/Span";
 import ObjectID from "../../../Types/ObjectID";
@@ -142,21 +177,6 @@ const SERVICE_ID: ObjectID = new ObjectID(
   "22222222-2222-4222-8222-222222222222",
 );
 const ENTITY_KEY: string = "k8s.pod/checkout-7d9f";
-
-function services(): Array<Service> {
-  const service: Service = new Service();
-  service.id = SERVICE_ID;
-  service.name = "checkout";
-  return [service];
-}
-
-function entities(): Array<InventoryItem> {
-  const entity: InventoryItem = new InventoryItem();
-  entity.entityKey = ENTITY_KEY;
-  entity.entityType = "k8s.pod" as never;
-  entity.displayName = "checkout-7d9f";
-  return [entity];
-}
 
 function moreFields(): HTMLElement {
   return screen.getByRole("button", { name: "More fields" });
@@ -194,12 +214,22 @@ function comboboxOf(title: string): HTMLElement {
   throw new Error(`No dropdown found for "${title}".`);
 }
 
-// Picks an option of a react-select, the way a pointer does.
-function pick(combobox: HTMLElement, optionText: string): void {
-  fireEvent.keyDown(combobox, { key: "ArrowDown" });
-  const option: HTMLElement = screen.getByText(optionText);
-  fireEvent.mouseDown(option);
-  fireEvent.click(option);
+/*
+ * Picks an option of a react-select, the way a pointer does.
+ * A record picked from a picker that searches the server, once it is found.
+ */
+async function pick(combobox: HTMLElement, optionName: RegExp): Promise<void> {
+  await act(async () => {
+    fireEvent.focus(combobox);
+  });
+
+  const option: HTMLElement = await screen.findByRole("option", {
+    name: optionName,
+  });
+
+  await act(async () => {
+    fireEvent.click(option);
+  });
 }
 
 function attributeKeyInput(): HTMLInputElement {
@@ -267,8 +297,6 @@ describe("Log monitor filters", () => {
           setLogMonitor({ ...value });
         }}
         attributeKeys={["http.route"]}
-        telemetryServices={services()}
-        telemetryEntities={entities()}
       />
     );
   };
@@ -302,13 +330,13 @@ describe("Log monitor filters", () => {
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
     expect(listedNames(moreFields())).toEqual([
-      "Filter by Telemetry Service",
+      "Filter by Service",
       "Filter by Infrastructure Entity",
       "Filter by Attributes",
     ]);
     expect(setChips(moreFields())).toEqual([]);
 
-    expect(fieldLabel("Filter by Telemetry Service")).not.toBeVisible();
+    expect(fieldLabel("Filter by Service")).not.toBeVisible();
     expect(fieldLabel("Filter by Infrastructure Entity")).not.toBeVisible();
     expect(fieldLabel("Filter by Attributes")).not.toBeVisible();
 
@@ -338,7 +366,7 @@ describe("Log monitor filters", () => {
     fireEvent.click(moreFields());
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "true");
-    expect(fieldLabel("Filter by Telemetry Service")).toBeVisible();
+    expect(fieldLabel("Filter by Service")).toBeVisible();
     expect(fieldLabel("Filter by Infrastructure Entity")).toBeVisible();
     expect(fieldLabel("Filter by Attributes")).toBeVisible();
     expectNoOldAdvancedLink();
@@ -355,7 +383,7 @@ describe("Log monitor filters", () => {
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
     expect(setChips(moreFields())).toEqual([
-      "Filter by Telemetry Service: 1",
+      "Filter by Service: 1",
       "Filter by Infrastructure Entity: 1",
       "Filter by Attributes: 1",
     ]);
@@ -372,12 +400,12 @@ describe("Log monitor filters", () => {
     });
   });
 
-  test("a filter picked under More fields reaches the step and the preview with the others", () => {
+  test("a filter picked under More fields reaches the step and the preview with the others", async () => {
     const recorder: Recorder = renderForm({ body: "timeout" });
 
     openMatching("Matching logs");
     fireEvent.click(moreFields());
-    pick(comboboxOf("Filter by Telemetry Service"), "checkout");
+    await pick(comboboxOf("Filter by Service"), /checkout/);
 
     expect(recorder.latest).toMatchObject({
       body: "timeout",
@@ -404,7 +432,7 @@ describe("Log monitor filters", () => {
     fireEvent.click(moreFields());
 
     expect(setChips(moreFields())).toEqual([
-      "Filter by Telemetry Service: 1",
+      "Filter by Service: 1",
       "Filter by Attributes: 1",
     ]);
   });
@@ -441,7 +469,6 @@ describe("Log monitor filters", () => {
         monitorStepLogMonitor={MonitorStepLogMonitorUtil.getDefault()}
         onMonitorStepLogMonitorChanged={() => {}}
         attributeKeys={[]}
-        telemetryServices={services()}
         focusMessageField={true}
         onMessageFieldFocused={() => {
           focused();
@@ -486,8 +513,6 @@ describe("Trace monitor filters", () => {
           setTraceMonitor({ ...value });
         }}
         attributeKeys={["http.route"]}
-        telemetryServices={services()}
-        telemetryEntities={entities()}
       />
     );
   };
@@ -520,15 +545,83 @@ describe("Trace monitor filters", () => {
     expect(screen.queryByText("Filter by Span Status")).not.toBeInTheDocument();
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
+    /*
+     * Its five fields: the first four by name - a duration floor, such as
+     * a slow cold start's (#9589), among them - and the group-by (#9711),
+     * one alert per install of a mobile app, as "1 more".
+     */
     expect(listedNames(moreFields())).toEqual([
-      "Filter by Telemetry Service",
+      "Filter by Service",
       "Filter by Infrastructure Entity",
       "Filter by Attributes",
+      "Takes at least (ms)",
+      "Group by Attributes",
     ]);
     expect(setChips(moreFields())).toEqual([]);
     expect(fieldLabel("Filter by Attributes")).not.toBeVisible();
+    expect(fieldLabel("Takes at least (ms)")).not.toBeVisible();
 
     expectNoOldAdvancedLink();
+  });
+
+  /*
+   * #9711: a Traces monitor grouped by an attribute raises one alert per
+   * value of it - Device Stopped Reporting, one per install of a mobile
+   * app. Folded with the filters, shown as a chip once set.
+   */
+  test("a saved group-by stays folded, shown as a chip, and reaches the step as it was", () => {
+    const recorder: Recorder = renderForm({
+      groupByAttributes: ["resource.app.installation.id"],
+    });
+
+    expect(moreFields()).toHaveAttribute("aria-expanded", "false");
+    expect(setChips(moreFields())).toEqual(["Group by Attributes: 1"]);
+
+    fireEvent.click(moreFields());
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Span name contains" }),
+      {
+        target: { value: "Resumed" },
+      },
+    );
+
+    expect(recorder.latest).toMatchObject({
+      spanName: "Resumed",
+      groupByAttributes: ["resource.app.installation.id"],
+    });
+  });
+
+  test("a duration floor typed under More fields reaches the step, and shows folded as a chip", () => {
+    const recorder: Recorder = renderForm({ spanName: "AppStart" });
+
+    fireEvent.click(moreFields());
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: "Takes at least (ms)" }),
+      { target: { value: "5000" } },
+    );
+
+    expect(recorder.latest).toMatchObject({ spanName: "AppStart" });
+    expect(
+      MonitorStepTraceMonitorUtil.getMinimumDurationInMs(recorder.latest!),
+    ).toBe(5000);
+
+    fireEvent.click(moreFields());
+
+    expect(setChips(moreFields())).toEqual(["Takes at least (ms): 5000"]);
+  });
+
+  test("a saved duration floor scopes the spans the preview reads", () => {
+    renderForm({ spanName: "AppStart", minimumDurationInMs: 5000 });
+
+    expect(moreFields()).toHaveAttribute("aria-expanded", "false");
+    expect(setChips(moreFields())).toEqual(["Takes at least (ms): 5000"]);
+
+    openMatching("Matching spans");
+
+    expect(mockPreviews.traces[mockPreviews.traces.length - 1]).toMatchObject({
+      spanName: "AppStart",
+      minimumDurationInMs: 5000,
+    });
   });
 
   test("an edited monitor keeps More fields folded, its filters in force shown as chips", () => {
@@ -540,7 +633,7 @@ describe("Trace monitor filters", () => {
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
     expect(setChips(moreFields())).toEqual([
-      "Filter by Telemetry Service: 1",
+      "Filter by Service: 1",
       "Filter by Attributes: 1",
     ]);
 
@@ -555,13 +648,14 @@ describe("Trace monitor filters", () => {
     });
   });
 
-  test("a filter picked under More fields reaches the step with the others", () => {
+  test("a filter picked under More fields reaches the step with the others", async () => {
     const recorder: Recorder = renderForm({ spanName: "POST /checkout" });
 
     fireEvent.click(moreFields());
-    pick(
+    // Its type is drawn beside its name, so two of one name are told apart.
+    await pick(
       comboboxOf("Filter by Infrastructure Entity"),
-      "checkout-7d9f (k8s.pod)",
+      /checkout-7d9f.*k8s\.pod/,
     );
 
     expect(recorder.latest).toMatchObject({
@@ -602,8 +696,6 @@ describe("Exception monitor filters", () => {
           props.recorder.latest = value;
           setExceptionMonitor(value);
         }}
-        telemetryServices={services()}
-        telemetryEntities={entities()}
       />
     );
   };
@@ -641,16 +733,85 @@ describe("Exception monitor filters", () => {
     ).not.toBeInTheDocument();
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
+    // The first four by name, the resolved and archived switches as "2 more".
     expect(listedNames(moreFields())).toEqual([
-      "Filter by Telemetry Service",
+      "Filter by Service",
       "Filter by Infrastructure Entity",
-      "Include Resolved Exceptions",
-      "Include Archived Exceptions",
+      "Only Unhandled Exceptions",
+      "Leave Out Exception Types",
     ]);
+    expect(
+      within(moreFields()).getByTestId("folded-section-more"),
+    ).toHaveTextContent("2 more");
     expect(setChips(moreFields())).toEqual([]);
-    expect(fieldLabel("Filter by Telemetry Service")).not.toBeVisible();
+    expect(fieldLabel("Filter by Service")).not.toBeVisible();
 
     expectNoOldAdvancedLink();
+  });
+
+  /*
+   * #9713: unhandled only, and the types to leave out, fold with the other
+   * filters: an App Crashes monitor opened for editing shows both as
+   * chips, and the preview counts what the check counts.
+   */
+  test("App Crashes' two filters stay folded, shown as chips, and narrow the preview", () => {
+    renderForm({
+      unhandledOnly: true,
+      excludedExceptionTypes: ["ANR", "Hang"],
+    });
+
+    expect(moreFields()).toHaveAttribute("aria-expanded", "false");
+    expect(setChips(moreFields())).toEqual([
+      "Only Unhandled Exceptions: On",
+      "Leave Out Exception Types: ANR, Hang",
+    ]);
+
+    openMatching("Matching exceptions");
+
+    const previewQuery: JSONObject | undefined =
+      mockPreviews.exceptions[mockPreviews.exceptions.length - 1];
+
+    expect(previewQuery?.["escaped"]).toBe(true);
+    expect(previewQuery?.["exceptionType"]).toEqual({
+      _type: "IncludesNone",
+      value: ["ANR", "Hang"],
+    });
+  });
+
+  test("switching unhandled only on, and typing types to leave out, reach the step", () => {
+    const recorder: Recorder = renderForm({ exceptionTypes: ["TypeError"] });
+
+    fireEvent.click(moreFields());
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Only Unhandled Exceptions" }),
+    );
+    fireEvent.change(screen.getByPlaceholderText("ANR, Hang"), {
+      target: { value: "ANR, , Hang, ANR" },
+    });
+
+    expect(recorder.latest).toMatchObject({
+      exceptionTypes: ["TypeError"],
+      unhandledOnly: true,
+      excludedExceptionTypes: ["ANR", "Hang"],
+    });
+  });
+
+  test("cleared, both leave the step as a monitor without them is", () => {
+    const recorder: Recorder = renderForm({
+      unhandledOnly: true,
+      excludedExceptionTypes: ["ANR"],
+    });
+
+    fireEvent.click(moreFields());
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Only Unhandled Exceptions" }),
+    );
+    fireEvent.change(screen.getByPlaceholderText("ANR, Hang"), {
+      target: { value: "" },
+    });
+
+    expect(recorder.latest).not.toHaveProperty("unhandledOnly");
+    expect(recorder.latest).not.toHaveProperty("excludedExceptionTypes");
   });
 
   test("its list of matching exceptions asks for nothing until it is opened", async () => {
@@ -696,7 +857,7 @@ describe("Exception monitor filters", () => {
 
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
     expect(setChips(moreFields())).toEqual([
-      "Filter by Telemetry Service: 1",
+      "Filter by Service: 1",
       "Include Resolved Exceptions: On",
     ]);
 

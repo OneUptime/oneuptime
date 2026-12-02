@@ -211,7 +211,7 @@ OneUptime Database Agent は、**PostgreSQL**、**MySQL / MariaDB**、**SQL Serv
 
 **1 つのエージェントで 1 台のデータベースサーバーを監視します**。エージェントが送るすべてのものに ID が付与されるため、サーバーごとに 1 つのエージェント (1 つのインストールディレクトリ) を実行し、レプリカを個別のページで見たい場合はレプリカごとに 1 つ実行してください。
 
-エージェントは [DatabaseAgent ディレクトリ](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent) にあります: `docker-compose.yml`、レシーバーごとの Collector 設定 (`configs/postgresql.yaml`、`configs/mysql.yaml`、`configs/sqlserver.yaml`、`configs/oracledb.yaml`、`configs/redis.yaml`、`configs/mongodb.yaml`、`configs/elasticsearch.yaml`、`configs/memcached.yaml`)、`install.sh`、`troubleshoot.sh`、systemd ユニットです。フォークや互換の代替エンジンは、そのファミリーの設定を実行して自分の名前を報告します。`DATABASE_SYSTEM=mariadb` は `configs/mysql.yaml` を実行し、データベースは MariaDB として表示されます。
+エージェントは [DatabaseAgent ディレクトリ](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent) にあります: `docker-compose.yml`、レシーバーごとの Collector 設定 (`configs/postgresql.yaml`、`configs/mysql.yaml`、`configs/sqlserver.yaml`、`configs/oracledb.yaml`、`configs/redis.yaml`、`configs/mongodb.yaml`、`configs/elasticsearch.yaml`、`configs/memcached.yaml`)、`install.sh`、`troubleshoot.sh`、systemd ユニットです。フォークや互換の代替エンジンは、そのファミリーの設定を実行して自分の名前を報告します。`DATABASE_SYSTEM=mariadb` は `configs/mysql.yaml` を実行し、データベースは MariaDB として表示されます。
 
 ### 始める前に
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `https://oneuptime.com` やセルフホストのホスト) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー |
 | `DATABASE_SYSTEM` | はい | エンジン。`db.system.name` として付与されます: `postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch`、`memcached`。`install.sh` は一般的な表記を受け付け、対応する設定をダウンロードします |
 | `DATABASE_ENDPOINT` | はい | エージェントが接続する `host:port`。エージェントがデータベースのマシン上で動く場合は `host.docker.internal:<port>` を使います (拒否される場合は [トラブルシューティング](#トラブルシューティング) を参照)。Elasticsearch / OpenSearch では URL: `http://host:9200`、TLS の場合は `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | `DATABASE_ENDPOINT` のホスト部分だけ。SQL Server レシーバーはホストとポートを別々に受け取ります。`install.sh` が書き込みます |
@@ -454,8 +454,19 @@ Database Agent の `docker-compose.yml` は **データベース AI エージェ
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector の ID | AI エージェントを Collector とは別のデータベースとして登録します。OneUptime での ID または `<engine>\|<address>:<port>` を指定します。空のままにしてください |
 | `LOG_LEVEL` | `info` | AI エージェントのログレベル: `debug`、`info`、`warn`、`error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` でエージェントがこのサーバーのデータベースをデータオブザーバビリティ用に読み取れるようになります。それ以外の値ではオフのままです |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | 監視用ログイン | データオブザーバビリティがカタログを読み取るログイン。そのまま書きます。`$` は二重にしません |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | そのログインのパスワード。単一引用符で囲みます |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` ではデータチェックを実行せず、カタログだけを読み取ります |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | カタログのログイン | データチェックが行を読み取るログイン |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | そのログインのパスワード。単一引用符で囲みます |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` でカスタム SQL と失敗した行のチェックを実行します |
 
 実行できるコマンド、修正の仕組み、トラブルシューティングの方法: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#データベースサーバー)。
+
+### 同じエージェントによるデータオブザーバビリティ
+
+同じエージェントで、このサーバーの PostgreSQL、MySQL、MariaDB のデータベースを [データオブザーバビリティ](/docs/data-observability/index) 用に読み取ることもできます: テーブルと列、鮮度とボリューム、スキーマの変更、設定したチェックです。エージェントは自身の環境のログインと自分で組み立てたステートメントで読み取り専用に読み取り、行もログインも返しません。同じ `.env` に `ONEUPTIME_DATA_OBSERVABILITY=true` を設定するまではオフです。エージェントの選び方と付与するログインについては、 [データベースを接続する](/docs/data-observability/connect#database-agent-経由) を参照してください。
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ OneUptime Kubernetes エージェントがあるクラスターで動くデー�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
